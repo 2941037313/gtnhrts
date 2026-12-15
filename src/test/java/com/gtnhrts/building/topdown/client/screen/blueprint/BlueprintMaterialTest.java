@@ -4,7 +4,6 @@ import com.gtnhrts.building.topdown.common.blueprint.model.BlueprintFormat;
 import com.gtnhrts.building.topdown.common.blueprint.model.RtsBlueprint;
 import com.gtnhrts.building.topdown.common.blueprint.model.RtsBlueprintBlock;
 import com.gtnhrts.building.topdown.platform.math.Vec3i;
-import net.minecraft.nbt.NBTTagCompound;
 import org.junit.jupiter.api.Test;
 
 import java.util.Arrays;
@@ -12,28 +11,6 @@ import java.util.Arrays;
 import static org.junit.jupiter.api.Assertions.*;
 
 class BlueprintMaterialTest {
-    @Test
-    void machineIdUsesTileDataInsteadOfWorldMetadata() {
-        NBTTagCompound tag = new NBTTagCompound();
-        tag.setInteger("meta", 1);
-        assertEquals(-1, BlueprintMaterial.machineId(tag));
-        tag.setInteger("mID", 422);
-        assertEquals(422, BlueprintMaterial.machineId(tag));
-        tag.setShort("mID", (short) 532);
-        assertEquals(532, BlueprintMaterial.machineId(tag));
-    }
-
-    @Test
-    void invalidMachineIdDoesNotBecomeDefaultMachine() {
-        NBTTagCompound tag = new NBTTagCompound();
-        tag.setString("mID", "422");
-        assertEquals(-1, BlueprintMaterial.machineId(tag));
-        for (int invalid : new int[] {0, -1, 32767, 65536 + 422}) {
-            tag.setInteger("mID", invalid);
-            assertEquals(-1, BlueprintMaterial.machineId(tag));
-        }
-    }
-
     @Test
     void materialsMissingFromOlderFilesAreCountedButNeverPlaceable() {
         RtsBlueprintBlock casing = new RtsBlueprintBlock(null, null, null, "gregtech:gt.blockcasings");

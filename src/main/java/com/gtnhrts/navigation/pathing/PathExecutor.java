@@ -26,7 +26,6 @@ import net.minecraft.init.Blocks;
  * 以及超净间木门自动随手关门。
  */
 public final class PathExecutor {
-    private static final double BASE_WAYPOINT_ARRIVAL_RADIUS = 0.24;
     private static final double OFF_PATH_LIMIT_SQ = 3.2 * 3.2;
     private static final int STEP_TIMEOUT_TICKS = 100;
     private static final int FLIGHT_STEP_TIMEOUT_TICKS = 140;

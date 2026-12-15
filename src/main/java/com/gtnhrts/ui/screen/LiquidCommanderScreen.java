@@ -3239,7 +3239,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
                             break;
                         }
                     }
-                    boolean stationMiss = node.missing && (node.statusNote.startsWith("缺少:") || node.statusNote.startsWith("Missing:"));
+                    boolean stationMiss = node.isStationMissing();
                     boolean isLeafBottleneck = node.missing && (!anyChildMissing || stationMiss);
                     boolean isPendingUpstream = node.missing && !isLeafBottleneck;
 
@@ -3259,6 +3259,28 @@ public final class LiquidCommanderScreen extends GuiContainer {
                             : (fn.collapsed ? RtsI18n.zhEn("已折叠 (" + node.children.size() + ")", "Folded (" + node.children.size() + ")")
                             : (node.craftedCount > 0 ? RtsI18n.zhEn("合成 ×" + node.craftedCount, "Craft ×" + node.craftedCount)
                                     : RtsI18n.zhEn("库存 ×" + node.fromStockCount, "Stock ×" + node.fromStockCount))));
+                    if (node.hasUnverifiedBranch && !stationMiss && !node.isLeaf()) {
+                        status = RtsI18n.zhEn("整条路线尚未核实", "Route not fully verified");
+                        chipTxt = RtsI18n.zhEn("待核实", "Unverified");
+                        tone = "warn";
+                    } else if (node.isLeaf() && node.hasUnverifiedBranch) {
+                        status = node.statusNote;
+                        chipTxt = RtsI18n.zhEn("待核实", "Unverified");
+                        tone = "warn";
+                    } else if (!missingRecipe && node.isGatherableShortage()) {
+                        int amount = Math.max(1, node.requiredCount - node.fromStockCount - node.fromEarlierStages);
+                        chipTxt = RtsI18n.zhEn("待采集 ", "Gather ") + amount + (node.item.isFluid() ? " mB" : "");
+                    } else if (!missingRecipe && node.isUntracedShortage()) {
+                        chipTxt = RtsI18n.zhEn("缺中间件", "Intermediate");
+                        status = RtsI18n.zhEn("未找到上游配方 · ", "No upstream recipe · ") + node.statusNote;
+                    } else if (!node.missing && node.fromEarlierStages > 0 && node.recipe == null) {
+                        chipTxt = node.catalyst ? RtsI18n.zhEn("复用", "Reuse")
+                                : RtsI18n.zhEn("余料 ×", "Surplus ×") + node.fromEarlierStages;
+                        if (node.fromStockCount > 0) {
+                            chipTxt = RtsI18n.zhEn("库存 ", "Stock ") + node.fromStockCount + " + " + chipTxt;
+                        }
+                        tone = "accent";
+                    }
                     int estChipW = (int) Math.ceil(RtsTrueTypeFont.bold(11.0f).width(chipTxt)) + 16;
                     int chipX = x + 12 + rowW - 8 - estChipW;
                     int chipW = ui.drawChip(this.fontRendererObj, chipX, ny + 9, chipTxt, tone);

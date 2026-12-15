@@ -520,8 +520,8 @@ public final class LiquidOverlays {
             } catch (Throwable ignored) {}
             if (openTree) {
                 msg = RtsI18n.zhEn(
-                        "正在规划配方树：" + name + " " + qtyLabel + "（点击节点可切换配方）",
-                        "Planning Recipe Tree: " + name + " " + qtyLabel + " (click nodes to pick recipes)");
+                        "正在生成 " + name + " " + qtyLabel + " 的配方树（右键节点可切换配方）",
+                        "Building Recipe Tree for " + name + " " + qtyLabel + " (right-click a node to choose a recipe)");
                 try {
                     MuoniumIslandBridge.publishNotice(
                             RtsI18n.zhEn("选择配方", "Pick Recipes"),

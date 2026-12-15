@@ -24,11 +24,11 @@ public final class GtnhRtsLateMixinLoader implements ILateMixinLoader {
     @Override
     public List<String> getMixins(Set<String> loadedMods) {
         List<String> mixins = new ArrayList<>();
-        if (loadedMods == null) return mixins;
+        if (loadedMods == null || loadedMods.isEmpty()) return mixins;
         if (loadedMods.contains("muonium")) {
             mixins.add("muonium.MixinMuoniumIslandAmbientStatus");
         }
-        // 无头环境没有游戏端信息，不能加载只适用于客户端的交互钩子。
+        // 启动环境尚未确定时，不加载依赖客户端类的库存与配方钩子。
         if (FMLLaunchHandler.side() != Side.CLIENT) return mixins;
         if (loadedMods.contains("appliedenergistics2")) {
             mixins.add("ae2.MixinPacketMEInventoryUpdate");

@@ -11,6 +11,10 @@ version = rtsVersion
 tasks.processResources { inputs.property("rtsPackageVersion", rtsVersion) }
 
 sourceSets {
+    // 物品栈和 NBT 兼容性测试单独存放，仍由同一个 test 任务编译并运行。
+    named("test") {
+        java.srcDir("src/minecraftTest/java")
+    }
     named("main") {
         java.srcDirs("src/main/java", "src/uiCore/java", "src/uiKit/java")
         java.exclude(

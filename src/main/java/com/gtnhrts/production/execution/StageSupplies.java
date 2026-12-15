@@ -1,0 +1,249 @@
+package com.gtnhrts.production.execution;
+
+import com.gtnhrts.production.execution.ProductionJob.FluidContainerReservationPolicy;
+import com.gtnhrts.production.execution.actions.CauldronWashAction;
+import com.gtnhrts.production.execution.actions.MachineProcessAction;
+import com.gtnhrts.production.execution.actions.MultiblockProcessAction;
+import com.gtnhrts.production.recipe.InGameRecipeSource.CokeOvenBucketPolicy;
+import com.gtnhrts.production.recipe.ItemKey;
+import com.gtnhrts.production.recipe.ItemKeyAdapter;
+import com.gtnhrts.production.recipe.ProductionPlan;
+import com.gtnhrts.production.recipe.RecipeStep;
+import com.gtnhrts.world.BlockPos3;
+import com.gtnhrts.world.GtMachineInspector;
+import com.gtnhrts.world.StationRegistry;
+import com.gtnhrts.world.StationType;
+import com.gtnhrts.world.WorldStation;
+import net.minecraft.client.Minecraft;
+import net.minecraft.item.ItemStack;
+import net.minecraft.tileentity.TileEntity;
+import net.minecraft.tileentity.TileEntityFurnace;
+
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.Map;
+
+final class StageSupplies {
+    private final JobReservations reservations;
+
+    StageSupplies(JobReservations reservations) {
+        this.reservations = reservations;
+    }
+
+    /**
+     * 为运行中工序构建单趟流式补料的目标携带量清单：
+     * 对多方块大批量固体输入按输入总线数量限流为每轮 2 组/总线（128 件），避免一次性拉取 7~10 组矿粉挤占收锭与装排液空单元的背包空位。
+     */
+    static Map<ItemKey, Integer> topUpRequirements(ActiveMachineRun run) {
+        if (run == null) return Collections.emptyMap();
+        Map<ItemKey, Integer> raw = run.getRemainingTopUpDeficits();
+        if (raw.isEmpty() || !run.isMultiblock()) {
+            return raw;
+        }
+        int inputBusCount = (run.assignedStation != null && run.assignedStation.inputBuses != null)
+                ? Math.max(1, run.assignedStation.inputBuses.size()) : 1;
+        int batches = (run.stage != null) ? Math.max(1, run.stage.batches) : 1;
+        Map<ItemKey, Integer> out = new LinkedHashMap<>();
+        for (Map.Entry<ItemKey, Integer> e : raw.entrySet()) {
+            ItemKey k = e.getKey();
+            int rem = e.getValue() != null ? e.getValue() : 0;
+            if (k == null || rem <= 0) continue;
+            if (k.isFluid() || k.isSmelteryFluid()) {
+                out.put(k, rem);
+            } else {
+                int totalForStage = (run.stage != null && run.stage.consumedInputs != null)
+                        ? run.stage.consumedInputs.getOrDefault(k, rem) : rem;
+                int singleBatchMin = Math.max(1, (totalForStage + batches - 1) / batches);
+                int capped = MultiblockProcessAction.MultiblockTopUpCollectPolicy
+                        .computeMultiblockTopUpTargetCarryPerSolidKey(rem, inputBusCount, singleBatchMin);
+                if (capped > 0) {
+                    out.put(k, capped);
+                }
+            }
+        }
+        return out;
+    }
+
+    Map<ItemKey, Integer> forCollection(Minecraft mc, ActiveMachineRun run, Map<ItemKey, Integer> inventory) {
+        Map<ItemKey, Integer> deficits = new LinkedHashMap<>();
+        for (Map.Entry<ItemKey, Integer> req : topUpRequirements(run).entrySet()) {
+            int have = StorageCapacity.countMatching(inventory, req.getKey());
+            int needed = FluidContainers.waterCarryRequirement(run.stage, req.getKey(), req.getValue(), run);
+            if (have < needed) {
+                deficits.put(req.getKey(), needed - have);
+            }
+        }
+        boolean needsResidualReclaimCell = false;
+        for (Map.Entry<ItemKey, Integer> e : run.stage.consumedInputs.entrySet()) {
+            if (e.getKey().isFluid() && e.getValue() > 0 && (e.getValue() % 1000 != 0)) {
+                String fn = e.getKey().getFluidName();
+                if (!"water".equalsIgnoreCase(fn) && !"oil".equalsIgnoreCase(fn) && !"oil_heavy".equalsIgnoreCase(fn)) {
+                    needsResidualReclaimCell = true;
+                    break;
+                }
+            }
+        }
+        boolean stalledMultiblockWithOutputHatches = run.isMultiblock()
+                && run.emptyCollectVisits >= 1
+                && run.assignedStation != null
+                && !run.assignedStation.outputHatches.isEmpty();
+        // 若为焦炉桶装杂酚油配方，在前往收取焦炭/杂酚油前自动按剩余桶数补取空铁桶或粘土桶
+        if (CokeOvenBucketPolicy.isCokeOvenBucketRecipeId(run.stage.recipe.recipeId)) {
+            int remBuckets = Math.max(0, run.stage.expectedOutputCount - run.collectedOutput);
+            if (remBuckets > 0) {
+                for (Map.Entry<ItemKey, Integer> e : run.stage.consumedInputs.entrySet()) {
+                    ItemStack probe = ItemKeyAdapter.toStack(e.getKey());
+                    if (probe != null && ItemKeyAdapter.isEmptyFluidContainer(probe)) {
+                        int wantEmpty = Math.min(16, remBuckets);
+                        int haveEmpty = StorageCapacity.countMatching(inventory, e.getKey());
+                        if (haveEmpty < wantEmpty) {
+                            deficits.putIfAbsent(e.getKey(), wantEmpty - haveEmpty);
+                        }
+                    }
+                }
+            }
+        }
+        if (run.stage.recipe.producesFluid() || needsResidualReclaimCell || stalledMultiblockWithOutputHatches) {
+            int wantCells = FluidContainers.drainCellTarget(run.stage, run.collectedOutput, true);
+            boolean allowStandardCells = !needsResidualReclaimCell
+                    && run.stage.recipe.producesFluid()
+                    && FluidContainers.isStageOutputFluidThousandMultiple(run.stage.recipe);
+            boolean allowBuckets = allowStandardCells
+                    && !FluidContainers.stageConsumesFluid(run.stage)
+                    && FluidContainers.canAnyBucketAcceptStageOutputFluids(run.stage.recipe);
+            FluidContainers.addEmptyFluidContainerDeficits(mc, deficits, wantCells, allowStandardCells, allowBuckets);
+        }
+        if (run.stage.station != null && run.stage.station.type == StationType.VANILLA_FURNACE
+                && !run.isWorkingInWorld(mc)) {
+            int remItems = run.stage.expectedOutputCount - run.collectedOutput;
+            int remBatches = remItems <= 0 ? 0 : 1 + (remItems - 1) / run.stage.recipe.primaryOutputCount;
+            addVanillaFurnaceFuelDeficits(mc, deficits, run.assignedStation, remBatches, run.stage, run.remainingItemsToLoad);
+        }
+        return deficits;
+    }
+
+    void addStationSupplies(Minecraft mc, ProductionPlan.PlannedStage stage, Map<ItemKey, Integer> deficits) {
+        // 派发需要维护检修的 GT 多方块机器时，严格优先提取可重复使用的
+        // GT 维护工具箱 / IC2 工具箱；仅当仓储中没有工具箱时才回退提取胶带（Duct Tape）。
+        if (stage.station != null && stage.station.type == StationType.GT_MULTIBLOCK && mc.theWorld != null) {
+            BlockPos3 maintPos = stage.station.getMaintenanceHatchPos();
+            if (maintPos != null
+                    && GtMachineInspector.doesMultiblockNeedMaintenance(mc.theWorld, stage.station.pos, maintPos)
+                    && MultiblockProcessAction.findDuctTapeOrToolboxSlot(mc) < 0) {
+                ItemKey gtToolbox = ItemKey.of("gregtech:gt.Item_Toolbox", ItemKey.WILDCARD_META, "GT Maintenance Toolbox");
+                ItemKey ic2Toolbox = ItemKey.of("IC2:itemToolbox", ItemKey.WILDCARD_META, "IC2 Toolbox");
+                ItemKey ductTape = ItemKey.of("gregtech:gt.metaitem.01", 32764, "Duct Tape");
+                addFirstAvailable(deficits, gtToolbox, ic2Toolbox, ductTape);
+            }
+            // 若多方块机器处于停机状态（红灯，例如更换仓室/线圈后），且玩家的软锤
+            // 被收纳在工具箱内或已卸回仓储，则自动从仓储提取一把软锤（Soft Mallet）。
+            if (GtMachineInspector.isMultiblockWorkDisabled(mc.theWorld, stage.station.pos)
+                    && MultiblockProcessAction.findSoftMalletSlot(mc) < 0) {
+                ItemKey softMallet = ItemKey.of("gregtech:gt.metatool.01", 14, "Soft Mallet");
+                if (!StationRegistry.get().findStoragesContaining(softMallet).isEmpty()) {
+                    deficits.putIfAbsent(softMallet, 1);
+                }
+            }
+        }
+
+        // 炼药锅洗矿每格水位最多可清洗 64 个物品（需水量按 (stage.batches + 63) / 64 计算）。
+        if (stage.recipe.kind == RecipeStep.Kind.CAULDRON_WASH
+                && stage.station != null && mc.theWorld != null) {
+            int waterLvl = mc.theWorld.getBlockMetadata(stage.station.pos.x, stage.station.pos.y, stage.station.pos.z);
+            int neededWaterLevels = ProductionJob.computeNeededCauldronWaterLevels(stage.batches);
+            if ((waterLvl <= 0 || neededWaterLevels > waterLvl)
+                    && !CauldronWashAction.hasAnyBucketInInv(mc)) {
+                ItemKey waterBucket = ItemKey.of("minecraft:water_bucket", 0, "Water Bucket");
+                ItemKey clayWaterBucket = ItemKey.of("IguanaTweaksTConstruct:clayBucketWater", 0, "Clay Water Bucket");
+                ItemKey emptyBucket = ItemKey.of("minecraft:bucket", 0, "Bucket");
+                ItemKey emptyClayBucket = ItemKey.of("IguanaTweaksTConstruct:clayBucketFired", 0, "Clay Bucket");
+                addFirstAvailable(deficits, waterBucket, clayWaterBucket, emptyBucket, emptyClayBucket);
+            }
+        }
+
+        // 原版熔炉燃料补充（焦煤 / 煤炭 / 烈焰棒 -> 原木 -> 木板，严格遵循 GTNH 燃烧热值换算）
+        if (stage.station != null && stage.station.type == StationType.VANILLA_FURNACE) {
+            addVanillaFurnaceFuelDeficits(mc, deficits, stage.station, stage.batches, stage, stage.consumedInputs);
+        }
+    }
+
+    private static void addFirstAvailable(Map<ItemKey, Integer> deficits, ItemKey... candidates) {
+        for (ItemKey candidate : candidates) {
+            if (!StationRegistry.get().findStoragesContaining(candidate).isEmpty()) {
+                deficits.putIfAbsent(candidate, 1);
+                return;
+            }
+        }
+    }
+
+    private void addVanillaFurnaceFuelDeficits(Minecraft mc, Map<ItemKey, Integer> deficits,
+                                               WorldStation furnaceStation, int remainingSmelts,
+                                               ProductionPlan.PlannedStage stage, Map<ItemKey, Integer> pendingInputs) {
+        if (mc == null || mc.theWorld == null || mc.thePlayer == null || furnaceStation == null || remainingSmelts <= 0) {
+            return;
+        }
+        int activeBurnTicks = 0;
+        int loadedCount = 0;
+        int loadedBurnPerItem = 0;
+        TileEntity te = mc.theWorld.getTileEntity(furnaceStation.pos.x, furnaceStation.pos.y, furnaceStation.pos.z);
+        if (te instanceof TileEntityFurnace) {
+            TileEntityFurnace fur = (TileEntityFurnace) te;
+            activeBurnTicks = fur.furnaceBurnTime;
+            ItemStack slot1 = fur.getStackInSlot(1);
+            if (slot1 != null && slot1.stackSize > 0) {
+                loadedCount = slot1.stackSize;
+                loadedBurnPerItem = TileEntityFurnace.getItemBurnTime(slot1);
+            }
+        }
+        int deficitBurn = MachineProcessAction.FurnaceFuelLogic.computeDeficitBurnTicks(
+                remainingSmelts, stage.recipe.durationTicks, activeBurnTicks, loadedCount, loadedBurnPerItem);
+        if (deficitBurn <= 0) {
+            return;
+        }
+        // 和实际投炉使用相同的本地预留口径。箱内已有的原木可以承担后续造纸需求。
+        Map<ItemKey, Integer> carryReserve = reservations.playerReservationsExcluding(stage.stageIndex);
+        pendingInputs.forEach((key, count) -> carryReserve.merge(key, count, Integer::sum));
+        Map<ItemKey, Integer> remainingCarried = StationRegistry.get().collectPlayerInventoryStock(mc.thePlayer);
+        int remBurn = deficitBurn;
+        for (ItemStack st : mc.thePlayer.inventory.mainInventory) {
+            if (st == null || st.stackSize <= 0 || !MachineProcessAction.isSafeFurnaceFuelStack(st)) continue;
+            ItemKey key = ItemKeyAdapter.fromStack(st);
+            int heldBack = FluidContainerReservationPolicy.consumeMatchingReservation(carryReserve, key, st.stackSize);
+            int usable = st.stackSize - heldBack;
+            remainingCarried.computeIfPresent(key, (k, n) -> Math.max(0, n - usable));
+            long usableTicks = (long) usable * TileEntityFurnace.getItemBurnTime(st);
+            remBurn = (int) Math.max(0L, remBurn - usableTicks);
+            if (remBurn == 0) return;
+        }
+        ItemKey[] candidates = new ItemKey[]{
+                ItemKey.of("Railcraft:fuel.coke", 0, "Coal Coke"),
+                ItemKey.of("gregtech:gt.metaitem.01", 32539, "Coal Coke"),
+                ItemKey.of("minecraft:coal", ItemKey.WILDCARD_META, "Coal"),
+                ItemKey.of("minecraft:blaze_rod", 0, "Blaze Rod"),
+                ItemKey.of("minecraft:log", ItemKey.WILDCARD_META, "Wood"),
+                ItemKey.of("minecraft:log2", ItemKey.WILDCARD_META, "Wood"),
+                ItemKey.of("minecraft:planks", ItemKey.WILDCARD_META, "Planks")
+        };
+        Map<ItemKey, Integer> storageStock = FluidContainerReservationPolicy.collectAllOtherStoragesSolidStock(
+                StationRegistry.get().getStorageContentsSnapshot(), null);
+        Map<ItemKey, Integer> globalReserve = reservations.solidReservationsExcluding(stage.stageIndex);
+        pendingInputs.forEach((key, count) -> globalReserve.merge(key, count, Integer::sum));
+        Map<ItemKey, Integer> storageReserve = FluidContainerReservationPolicy.computeLocalSolidReservationsAfterElsewhereStock(
+                globalReserve, remainingCarried);
+        for (ItemKey candidate : candidates) {
+            for (Map.Entry<ItemKey, Integer> entry : storageStock.entrySet()) {
+                ItemKey key = entry.getKey();
+                if (!key.matches(candidate)) continue;
+                ItemStack sample = ItemKeyAdapter.toStack(key);
+                if (!MachineProcessAction.isSafeFurnaceFuelStack(sample)) continue;
+                int burnPer = TileEntityFurnace.getItemBurnTime(sample);
+                int reserved = FluidContainerReservationPolicy.consumeMatchingReservation(storageReserve, key, entry.getValue());
+                int count = Math.min(entry.getValue() - reserved, 1 + (remBurn - 1) / burnPer);
+                if (count <= 0) continue;
+                deficits.merge(key, count, Integer::sum);
+                remBurn = (int) Math.max(0L, remBurn - (long) count * burnPer);
+                if (remBurn == 0) return;
+            }
+        }
+    }
+}

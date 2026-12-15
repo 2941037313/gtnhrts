@@ -1,7 +1,5 @@
 package com.gtnhrts.building.topdown.client.screen.blueprint;
 
-import net.minecraft.nbt.NBTTagCompound;
-import net.minecraftforge.common.util.ForgeDirection;
 import org.junit.jupiter.api.Test;
 
 import java.nio.file.Paths;
@@ -33,22 +31,5 @@ class BlueprintLibraryWorkflowTest {
         assertFalse(session.rotateY(1));
         assertFalse(session.confirmPinnedPreview());
         assertEquals(0, session.yRotationSteps());
-    }
-
-    @Test
-    void machineFrontRotatesWithTheBuilding() {
-        NBTTagCompound tag = new NBTTagCompound();
-        tag.setByte("mFacing", (byte) ForgeDirection.NORTH.ordinal());
-        assertEquals(ForgeDirection.EAST, BlueprintPlacementSession.machineFacing(tag, ForgeDirection.UP, 1, 0, 0));
-        assertEquals(ForgeDirection.WEST, BlueprintPlacementSession.machineFacing(tag, ForgeDirection.UP, -1, 0, 0));
-        assertEquals(ForgeDirection.NORTH, BlueprintPlacementSession.machineFacing(tag, ForgeDirection.UP, 4, 0, 0));
-    }
-
-    @Test
-    void unknownFrontDoesNotInventAnOrientation() {
-        NBTTagCompound tag = new NBTTagCompound();
-        assertEquals(ForgeDirection.SOUTH, BlueprintPlacementSession.machineFacing(tag, ForgeDirection.SOUTH, 1, 0, 0));
-        tag.setInteger("mFacing", -1);
-        assertEquals(ForgeDirection.SOUTH, BlueprintPlacementSession.machineFacing(tag, ForgeDirection.SOUTH, 1, 0, 0));
     }
 }

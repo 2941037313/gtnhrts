@@ -2,22 +2,22 @@ package com.gtnhrts.production.recipe;
 
 import com.gtnhrts.GtnhRtsMod;
 import com.gtnhrts.ai.AiToolSchema;
-import com.gtnhrts.client.lifecycle.ClientWarmupManager;
 import com.gtnhrts.compat.ChiselRecipeBridge;
-import com.gtnhrts.compat.CutCornersFurnaceTiming;
 import com.gtnhrts.compat.NasaTier1RecipeBridge;
 import com.gtnhrts.compat.tinkers.TinkersRecipeBridge;
-import com.gtnhrts.navigation.world.ToolSet1710;
+import com.gtnhrts.client.lifecycle.ClientWarmupManager;
 import com.gtnhrts.production.lines.ProductionLine;
 import com.gtnhrts.production.lines.ProductionLineRecipeBridge;
 import com.gtnhrts.production.lines.ProductionLineStore;
 import com.gtnhrts.production.recipe.ItemKeyAdapter.ItemMetaKey;
+import static com.gtnhrts.production.recipe.GtRecipeReader.CANNER_MAP;
 import com.gtnhrts.world.GtMachineInspector;
 import com.gtnhrts.world.StationType;
 import com.gtnhrts.world.WorldStation;
 import cpw.mods.fml.common.registry.GameData;
 import gregtech.api.enums.OrePrefixes;
-import gregtech.api.objects.ItemData;
+import gregtech.api.interfaces.IOreMaterial;
+import gregtech.common.WorldgenGTOreLayer;
 import gregtech.api.recipe.RecipeMap;
 import gregtech.api.util.GTOreDictUnificator;
 import gregtech.api.util.GTRecipe;
@@ -25,34 +25,31 @@ import gregtech.api.util.GTRecipeConstants;
 import net.minecraft.item.Item;
 import net.minecraft.item.ItemStack;
 import net.minecraft.item.crafting.CraftingManager;
-import net.minecraft.item.crafting.FurnaceRecipes;
 import net.minecraft.item.crafting.IRecipe;
-import net.minecraft.item.crafting.ShapedRecipes;
-import net.minecraft.item.crafting.ShapelessRecipes;
-import net.minecraft.nbt.NBTTagCompound;
 import net.minecraftforge.fluids.Fluid;
 import net.minecraftforge.fluids.FluidContainerRegistry;
 import net.minecraftforge.fluids.FluidRegistry;
 import net.minecraftforge.fluids.FluidStack;
 import net.minecraftforge.fluids.IFluidContainerItem;
 import net.minecraftforge.oredict.OreDictionary;
-import net.minecraftforge.oredict.ShapedOreRecipe;
-import net.minecraftforge.oredict.ShapelessOreRecipe;
 
-import java.lang.reflect.Field;
-import java.lang.reflect.Method;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collection;
 import java.util.Collections;
+import java.util.Deque;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * 高性能 1.7.10 / GTNH 2.9.0 实时游戏内配方源，全面支持物品、流体、多方块机器、
@@ -63,39 +60,7 @@ import java.util.concurrent.ConcurrentHashMap;
  */
 public final class InGameRecipeSource implements IRecipeSource {
     private static final InGameRecipeSource INSTANCE = new InGameRecipeSource();
-    // GTNH 2.9.0 的物品装罐和流体灌装共用 RecipeMaps.cannerRecipes。
-    private static final String CANNER_MAP = "gt.recipe.canner";
-    private static final int MAX_GT_RECIPES_PER_MAP = 2000;
-    private static final int MAX_GT_FLUID_RECIPES_PER_MAP = 2000;
-    private static final int MAX_CRAFT_RECIPES_PER_ITEM = 600;
-    private static final int MAX_ORE_ALTERNATIVES = 512;
-
-    private static final Set<String> SKIPPED_RECIPE_MAPS = new HashSet<>(Arrays.asList(
-            "gt.recipe.scanner",
-            "gt.recipe.replicator",
-            "gt.recipe.massfab",
-            "gt.recipe.uuamplifier",
-            "gt.recipe.disassembler",
-            "gt.recipe.researchstation",
-            "gt.recipe.fakeassemblyline",
-            "gt.recipe.recycler"
-    ));
-
-    private static final Set<String> PRIMARY_TOOL_MATERIALS = new HashSet<>(Arrays.asList(
-            "Iron", "Bronze", "Steel", "WroughtIron", "Flint", "Wood", "Rubber"
-    ));
-
-    private static final Set<String> PREFERRED_TOOL_MATERIALS = new HashSet<>(Arrays.asList(
-            "Iron", "Steel", "Bronze", "WroughtIron", "Copper", "Aluminium",
-            "Wood", "Rubber", "Flint", "Gold", "Silver", "Invar", "Tin", "Lead", "Brass",
-            "DamascusSteel", "StainlessSteel", "Titanium", "TungstenSteel", "TungstenCarbide",
-            "VanadiumSteel", "CobaltBrass", "BlackSteel", "RedSteel", "BlueSteel", "DarkSteel",
-            "Thaumium", "Void", "Chrome", "Nickel", "Electrum", "RoseGold", "SterlingSilver",
-            "HSSE", "HSSG", "HSSS", "VibrantAlloy", "EnergeticAlloy", "Manyullyn", "Alumite",
-            "Osmium", "Iridium", "Osmiridium", "Naquadah", "NaquadahAlloy", "Neutronium",
-            "Duranium", "Tritanium", "Cobalt", "Tungsten", "Chrome", "Ultimet", "MeteoriticIron",
-            "MeteoriticSteel", "Knightmetal", "FierySteel", "ShadowIron", "ShadowSteel"
-    ));
+    static final int MAX_ORE_ALTERNATIVES = 512;
 
     private static final String[] CROWBAR_FAMILY_REG_IDS = {
             "Railcraft:tool.crowbar",
@@ -104,7 +69,7 @@ public final class InGameRecipeSource implements IRecipeSource {
             "Railcraft:tool.crowbar.void"
     };
 
-    private static final class IndexedGtRecipe {
+    static final class IndexedGtRecipe {
         final String recipeMapName;
         final GTRecipe recipe;
         /** >= 0 表示在 recipe.mOutputs 中的下标；< 0 表示在 recipe.mFluidOutputs 中的流体下标（-1 - outputIdx）。 */
@@ -117,7 +82,7 @@ public final class InGameRecipeSource implements IRecipeSource {
         }
     }
 
-    private static final class IndexedFurnace {
+    static final class IndexedFurnace {
         final ItemStack input;
         final ItemStack output;
         final List<ItemKey> wildcardInputs;
@@ -161,12 +126,15 @@ public final class InGameRecipeSource implements IRecipeSource {
         final Map<Item, List<IRecipe>> craftByItem;
         final List<RecipeStep> cokeOvenRecipes;
         // 后台任务只写自己读到的那版缓存，换服或重载后不会覆盖新结果。
+        final Set<String> recoveryOnly = ConcurrentHashMap.newKeySet();
         final ConcurrentHashMap<String, List<RecipeStep>> resolvedCache = new ConcurrentHashMap<>();
         // 同一基地走动会在几套工作站签名之间切换，按索引版本保留最近三套。
         final LinkedHashMap<String, CompiledReachabilityGraph> graphs = new LinkedHashMap<>(4, 0.75f, true);
         final ConcurrentHashMap<String, ReachabilityMap> reachResultCache = new ConcurrentHashMap<>(8);
-        final java.util.Deque<String> reachResultOrder = new java.util.ArrayDeque<>(MAX_REACH_CACHE_ENTRIES + 1);
+        final Deque<String> reachResultOrder = new ArrayDeque<>(MAX_REACH_CACHE_ENTRIES + 1);
         volatile List<ItemKey> craftableOutputs;
+        volatile Map<ItemKey, Integer> gatherableInputs;
+        final RefillRoutes refills = new RefillRoutes();
         volatile List<SearchEntry> searchEntries;
 
         RecipeIndexSnapshot(Map<ItemMetaKey, List<IndexedGtRecipe>> gtByExact,
@@ -191,494 +159,6 @@ public final class InGameRecipeSource implements IRecipeSource {
     private static final int[] EMPTY_INTS = new int[0];
     private static final int MAX_REACH_CACHE_ENTRIES = 4;
 
-    /**
-     * 原生打包长整型数组，避免在 Horn-SAT 可达性闭包计算期间产生 500k+ 次单元素 {@code long[1]} 堆内存分配。
-     */
-    static final class LongWaiterList {
-        long[] data = new long[4];
-        int size;
-
-        void add(long packed) {
-            if (size == data.length) {
-                data = Arrays.copyOf(data, data.length << 1);
-            }
-            data[size++] = packed;
-        }
-
-        int size() {
-            return size;
-        }
-
-        long get(int idx) {
-            return data[idx];
-        }
-    }
-
-    /**
-     * 纯 Java、支持无头测试的构建器与不可变编译态 Horn-SAT 规则图。
-     * 将开销较大的 45,000 条配方规则图编译阶段（步骤 1–3e）与每次玩家/箱子库存变动时执行的
-     * &lt;1.5ms 扁平 {@code int[]} 队列 BFS 阶段彻底解耦！
-     */
-    public static final class GraphBuilder {
-        private final Map<String, Integer> keyToId = new HashMap<>(8192);
-        private final List<String> idToKey = new ArrayList<>(8192);
-        private final List<LongWaiterList> waiters = new ArrayList<>(8192);
-        private final List<int[]> ruleOutputs = new ArrayList<>(16384);
-        private final List<Integer> ruleGroupCounts = new ArrayList<>(16384);
-        private final List<Integer> zeroInputOutputTokens = new ArrayList<>();
-
-        public int intern(String key) {
-            Integer existing = keyToId.get(key);
-            if (existing != null) return existing;
-            int id = idToKey.size();
-            keyToId.put(key, id);
-            idToKey.add(key);
-            waiters.add(new LongWaiterList());
-            return id;
-        }
-
-        public void addRule(List<int[]> inputGroups, List<Integer> outs) {
-            if (outs == null || outs.isEmpty()) return;
-            if (inputGroups == null || inputGroups.isEmpty()) {
-                for (Integer outTok : outs) {
-                    if (outTok != null) zeroInputOutputTokens.add(outTok);
-                }
-                return;
-            }
-            int rIdx = ruleOutputs.size();
-            int[] outArr = new int[outs.size()];
-            for (int i = 0; i < outs.size(); i++) outArr[i] = outs.get(i);
-            ruleOutputs.add(outArr);
-            ruleGroupCounts.add(inputGroups.size());
-            for (int g = 0; g < inputGroups.size(); g++) {
-                long packed = (((long) rIdx) << 32) | (g & 0xFFFFFFFFL);
-                for (int tok : inputGroups.get(g)) {
-                    waiters.get(tok).add(packed);
-                }
-            }
-        }
-
-        public CompiledReachabilityGraph build(String signature) {
-            int numTokens = idToKey.size();
-            String[] keysArr = idToKey.toArray(new String[numTokens]);
-            LongWaiterList[] waitersArr = waiters.toArray(new LongWaiterList[numTokens]);
-            int[] wildTokIds = new int[numTokens];
-            String[] wildRegs = new String[numTokens];
-            for (int t = 0; t < numTokens; t++) {
-                String k = keysArr[t];
-                int at = k.lastIndexOf('@');
-                if (at > 0 && !k.startsWith(ItemKey.FLUID_PREFIX)
-                        && !k.startsWith(ItemKey.SMELTERY_FLUID_PREFIX)) {
-                    String reg = k.substring(0, at);
-                    wildRegs[t] = reg;
-                    Integer wid = keyToId.get(reg + "@" + ItemKey.WILDCARD_META);
-                    wildTokIds[t] = (wid != null && wid != t) ? wid : -1;
-                } else {
-                    wildTokIds[t] = -1;
-                }
-            }
-
-            int numRules = ruleOutputs.size();
-            int[][] outsArr = ruleOutputs.toArray(new int[numRules][]);
-            int[] countsArr = new int[numRules];
-            int[] offsetsArr = new int[numRules];
-            int totalGroups = 0;
-            for (int r = 0; r < numRules; r++) {
-                int gc = ruleGroupCounts.get(r);
-                countsArr[r] = gc;
-                offsetsArr[r] = totalGroups;
-                totalGroups += gc;
-            }
-
-            int[] zeroOuts;
-            if (zeroInputOutputTokens.isEmpty()) {
-                zeroOuts = EMPTY_INTS;
-            } else {
-                Set<Integer> uniq = new java.util.LinkedHashSet<>(zeroInputOutputTokens);
-                zeroOuts = new int[uniq.size()];
-                int zi = 0;
-                for (int tok : uniq) zeroOuts[zi++] = tok;
-            }
-
-            return new CompiledReachabilityGraph(
-                    signature,
-                    Collections.unmodifiableMap(keyToId),
-                    keysArr,
-                    wildTokIds,
-                    wildRegs,
-                    waitersArr,
-                    outsArr,
-                    countsArr,
-                    offsetsArr,
-                    totalGroups,
-                    zeroOuts);
-        }
-    }
-
-    public static final class CompiledReachabilityGraph {
-        public final String signature;
-        final Map<String, Integer> keyToId;
-        final String[] idToKey;
-        final int[] wildcardTokenId;
-        final String[] tokenWildReg;
-        final LongWaiterList[] waiters;
-        final int[][] ruleOutputs;
-        final int[] ruleGroupCounts;
-        final int[] ruleGroupOffsets;
-        final int totalRuleGroups;
-        final int[] zeroInputOutputTokens;
-        /** 不依赖箱内现有库存、仅从原生采集资源出发预计算的精确规范键固有正向 Horn-SAT 波次表（FIX-023）。 */
-        final Map<String, Integer> intrinsicExactOut;
-        /** 不依赖箱内现有库存预计算的物品注册名（通配损伤值）最小固有正向 Horn-SAT 波次表（FIX-023）。 */
-        final Map<String, Integer> intrinsicWildOut;
-        final ConcurrentHashMap<String, int[]> oreTagIds = new ConcurrentHashMap<>(256);
-        final ConcurrentHashMap<Item, String> itemRegCache = new ConcurrentHashMap<>(2048);
-
-        CompiledReachabilityGraph(String signature,
-                                  Map<String, Integer> keyToId,
-                                  String[] idToKey,
-                                  int[] wildcardTokenId,
-                                  String[] tokenWildReg,
-                                  LongWaiterList[] waiters,
-                                  int[][] ruleOutputs,
-                                  int[] ruleGroupCounts,
-                                  int[] ruleGroupOffsets,
-                                  int totalRuleGroups,
-                                  int[] zeroInputOutputTokens) {
-            this.signature = signature != null ? signature : "";
-            this.keyToId = keyToId;
-            this.idToKey = idToKey;
-            this.wildcardTokenId = wildcardTokenId;
-            this.tokenWildReg = tokenWildReg;
-            this.waiters = waiters;
-            this.ruleOutputs = ruleOutputs;
-            this.ruleGroupCounts = ruleGroupCounts;
-            this.ruleGroupOffsets = ruleGroupOffsets;
-            this.totalRuleGroups = totalRuleGroups;
-            this.zeroInputOutputTokens = zeroInputOutputTokens;
-            // 在编译可达性图时一次性预计算与库存无关的固有正向合成波次，供规划器 O(1) 识别逆向回磨/拆解绕路
-            Map<String, Integer>[] intrinsicMaps = computeIntrinsicWaves();
-            this.intrinsicExactOut = intrinsicMaps[0];
-            this.intrinsicWildOut = intrinsicMaps[1];
-        }
-
-        /**
-         * 预计算与玩家实时箱内库存完全无关的固有正向合成波次（FIX-023）：
-         * 仅将「无任何前置生产规则的词元」与「世界原生采集基础物（矿石、原木、沙子、燧石、粘土、水等）」置为波次 0，
-         * 零输入规则产物置为波次 1，执行单次正向 Horn-SAT BFS 传播，使逆向回磨/拆解配方始终满足输入波次不小于产物波次。
-         */
-        @SuppressWarnings("unchecked")
-        private Map<String, Integer>[] computeIntrinsicWaves() {
-            int numTokens = idToKey.length;
-            int numRules = ruleOutputs.length;
-            if (numTokens == 0) {
-                return (Map<String, Integer>[]) new Map<?, ?>[]{Collections.emptyMap(), Collections.emptyMap()};
-            }
-            boolean[] producedByAnyRule = new boolean[numTokens];
-            for (int[] outs : ruleOutputs) {
-                for (int outTok : outs) {
-                    if (outTok >= 0 && outTok < numTokens) {
-                        producedByAnyRule[outTok] = true;
-                    }
-                }
-            }
-            for (int zTok : zeroInputOutputTokens) {
-                if (zTok >= 0 && zTok < numTokens) {
-                    producedByAnyRule[zTok] = true;
-                }
-            }
-
-            int[] tokenDepth = new int[numTokens];
-            Arrays.fill(tokenDepth, -1);
-            int[] remaining = ruleGroupCounts.clone();
-            int[] ruleMaxDepth = new int[numRules];
-            boolean[] groupSat = new boolean[totalRuleGroups];
-            int[] queue = new int[numTokens + 8];
-            int qHead = 0, qTail = 0;
-
-            // 1. 种子入队：无任何生产规则或属于世界原生基础采集物的词元记为波次 0，零输入被动产线产物记为波次 1
-            String wildSuffix = "@" + ItemKey.WILDCARD_META;
-            for (int t = 0; t < numTokens; t++) {
-                String ck = idToKey[t];
-                if (ck == null || ck.endsWith(wildSuffix)) continue;
-                if (!producedByAnyRule[t] || ProductionPlanner.ForwardWavePolicy.isIntrinsicRawBaseCanonicalKey(ck)) {
-                    if (tokenDepth[t] < 0) {
-                        tokenDepth[t] = 0;
-                        queue[qTail++] = t;
-                    }
-                    int wildId = wildcardTokenId[t];
-                    if (wildId >= 0 && tokenDepth[wildId] < 0) {
-                        tokenDepth[wildId] = 0;
-                        queue[qTail++] = wildId;
-                    }
-                }
-            }
-            for (int zOutTok : zeroInputOutputTokens) {
-                if (tokenDepth[zOutTok] < 0) {
-                    tokenDepth[zOutTok] = 1;
-                    queue[qTail++] = zOutTok;
-                    int wildId = wildcardTokenId[zOutTok];
-                    if (wildId >= 0 && tokenDepth[wildId] < 0) {
-                        tokenDepth[wildId] = 1;
-                        queue[qTail++] = wildId;
-                    }
-                }
-            }
-
-            // 2. 正向 Horn-SAT 队列传播：当某条规则的所有输入组均已满足时，其产物固有波次取最大输入波次 + 1
-            while (qHead < qTail) {
-                int tok = queue[qHead++];
-                int depth = tokenDepth[tok];
-                LongWaiterList wList = waiters[tok];
-                long[] wData = wList.data;
-                int wSize = wList.size;
-                for (int i = 0; i < wSize; i++) {
-                    long packed = wData[i];
-                    int rIdx = (int) (packed >>> 32);
-                    int gIdx = (int) (packed & 0xFFFFFFFFL);
-                    int flatGroupIdx = ruleGroupOffsets[rIdx] + gIdx;
-                    if (groupSat[flatGroupIdx]) continue;
-                    groupSat[flatGroupIdx] = true;
-                    if (depth > ruleMaxDepth[rIdx]) ruleMaxDepth[rIdx] = depth;
-                    if (--remaining[rIdx] == 0) {
-                        int outDepth = ruleMaxDepth[rIdx] + 1;
-                        for (int outTok : ruleOutputs[rIdx]) {
-                            if (tokenDepth[outTok] < 0) {
-                                tokenDepth[outTok] = outDepth;
-                                queue[qTail++] = outTok;
-                                int wildId = wildcardTokenId[outTok];
-                                if (wildId >= 0 && tokenDepth[wildId] < 0) {
-                                    tokenDepth[wildId] = outDepth;
-                                    queue[qTail++] = wildId;
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            // 3. 汇总生成只读的精确键波次表与注册名最小通配波次表
-            Map<String, Integer> exact = new HashMap<>(Math.max(16, qTail * 4 / 3 + 1));
-            Map<String, Integer> wild = new HashMap<>(Math.max(16, qTail / 2 + 1));
-            for (int t = 0; t < numTokens; t++) {
-                int d = tokenDepth[t];
-                if (d < 0) continue;
-                exact.put(idToKey[t], d);
-                String reg = tokenWildReg[t];
-                if (reg != null) {
-                    Integer prev = wild.get(reg);
-                    if (prev == null || d < prev) wild.put(reg, d);
-                }
-            }
-            return (Map<String, Integer>[]) new Map<?, ?>[]{
-                    Collections.unmodifiableMap(exact),
-                    Collections.unmodifiableMap(wild)
-            };
-        }
-
-        public int tokenCount() {
-            return idToKey.length;
-        }
-
-        public int ruleCount() {
-            return ruleOutputs.length;
-        }
-
-        /** 预烘焙或注册显式的 {@code oreTag -> 规范化成员键} 映射（对无头单元测试友好）。 */
-        public void registerOreTagMembers(String oreTag, java.util.Collection<String> memberCanonicalKeys) {
-            if (oreTag == null || oreTag.isEmpty() || memberCanonicalKeys == null || memberCanonicalKeys.isEmpty()) {
-                return;
-            }
-            Set<Integer> ids = new java.util.LinkedHashSet<>();
-            for (String ck : memberCanonicalKeys) {
-                Integer id = keyToId.get(ck);
-                if (id != null) ids.add(id);
-            }
-            if (ids.isEmpty()) {
-                oreTagIds.put(oreTag, EMPTY_INTS);
-                return;
-            }
-            int[] arr = new int[ids.size()];
-            int i = 0;
-            for (int id : ids) arr[i++] = id;
-            oreTagIds.put(oreTag, arr);
-        }
-
-        int[] resolveOreTagMemberIds(String oreTag) {
-            int[] cached = oreTagIds.get(oreTag);
-            if (cached != null) return cached;
-            int[] resolved = EMPTY_INTS;
-            try {
-                if (OreDictionary.doesOreNameExist(oreTag)) {
-                    List<ItemStack> ores = OreDictionary.getOres(oreTag);
-                    if (ores != null && !ores.isEmpty()) {
-                        Set<Integer> ids = null;
-                        for (ItemStack oreStack : ores) {
-                            String ok = fastCanonicalKey(oreStack, itemRegCache);
-                            if (ok == null) continue;
-                            Integer id = keyToId.get(ok);
-                            if (id != null) {
-                                if (ids == null) ids = new java.util.LinkedHashSet<>();
-                                ids.add(id);
-                            }
-                        }
-                        if (ids != null && !ids.isEmpty()) {
-                            resolved = new int[ids.size()];
-                            int idx = 0;
-                            for (int id : ids) resolved[idx++] = id;
-                        }
-                    }
-                }
-            } catch (Throwable ignored) {}
-            int[] prev = oreTagIds.putIfAbsent(oreTag, resolved);
-            return prev != null ? prev : resolved;
-        }
-
-        /**
-         * 针对 {@code initialStock} 执行纯 O(E) 扁平 {@code int[]} Horn-SAT BFS 传播，
-         * 无需重建任何工作站/配方规则即可在 &lt;1.5ms 内完成计算。
-         */
-        public ReachabilityMap propagate(Map<ItemKey, Integer> initialStock) {
-            int numTokens = idToKey.length;
-            int numRules = ruleOutputs.length;
-            int[] tokenDepth = new int[numTokens];
-            Arrays.fill(tokenDepth, -1);
-
-            int[] remaining = ruleGroupCounts.clone();
-            int[] ruleMaxDepth = new int[numRules];
-            boolean[] groupSat = new boolean[totalRuleGroups];
-            int[] queue = new int[numTokens + 8];
-            int qHead = 0, qTail = 0;
-
-            if (initialStock != null) {
-                for (Map.Entry<ItemKey, Integer> e : initialStock.entrySet()) {
-                    if (e.getValue() == null || e.getValue() <= 0 || e.getKey() == null) continue;
-                    ItemKey k = e.getKey();
-                    Integer exactId = keyToId.get(k.canonicalKey());
-                    if (exactId != null && tokenDepth[exactId] < 0) {
-                        tokenDepth[exactId] = 0;
-                        queue[qTail++] = exactId;
-                    }
-                    if (!k.isFluid() && !k.isSmelteryFluid()) {
-                        Integer wildId = keyToId.get(k.registryId + "@" + ItemKey.WILDCARD_META);
-                        if (wildId != null && tokenDepth[wildId] < 0) {
-                            tokenDepth[wildId] = 0;
-                            queue[qTail++] = wildId;
-                        }
-                        // FIX-012：当库存已持有带 #tic= 签名的成品匠魂工具时，同步激活其裸工具 @0 与通配 @32767 词元为深度 0
-                        int ticIdx = k.registryId.indexOf("#tic=");
-                        if (ticIdx > 0) {
-                            String baseTicReg = k.registryId.substring(0, ticIdx);
-                            Integer baseZeroId = keyToId.get(baseTicReg + "@0");
-                            if (baseZeroId != null && tokenDepth[baseZeroId] < 0) {
-                                tokenDepth[baseZeroId] = 0;
-                                queue[qTail++] = baseZeroId;
-                            }
-                            Integer baseWildId = keyToId.get(baseTicReg + "@" + ItemKey.WILDCARD_META);
-                            if (baseWildId != null && tokenDepth[baseWildId] < 0) {
-                                tokenDepth[baseWildId] = 0;
-                                queue[qTail++] = baseWildId;
-                            }
-                        }
-                        for (String oreTag : k.oreTags) {
-                            if (!isEquivalenceSeedOreTag(oreTag)) continue;
-                            for (int memberId : resolveOreTagMemberIds(oreTag)) {
-                                if (tokenDepth[memberId] < 0) {
-                                    tokenDepth[memberId] = 0;
-                                    queue[qTail++] = memberId;
-                                    int mWild = wildcardTokenId[memberId];
-                                    if (mWild >= 0 && tokenDepth[mWild] < 0) {
-                                        tokenDepth[mWild] = 0;
-                                        queue[qTail++] = mWild;
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            // 将零输入规则（例如已启用的 PASSIVE 被动产线）作为深度 1 种子入队
-            for (int zOutTok : zeroInputOutputTokens) {
-                if (tokenDepth[zOutTok] < 0) {
-                    tokenDepth[zOutTok] = 1;
-                    queue[qTail++] = zOutTok;
-                    int wildId = wildcardTokenId[zOutTok];
-                    if (wildId >= 0 && tokenDepth[wildId] < 0) {
-                        tokenDepth[wildId] = 1;
-                        queue[qTail++] = wildId;
-                    }
-                }
-            }
-
-            // 2. 正向 Horn-SAT 队列传播：当某条规则的所有输入组均已满足时，其产物固有波次取最大输入波次 + 1
-            while (qHead < qTail) {
-                int tok = queue[qHead++];
-                int depth = tokenDepth[tok];
-                LongWaiterList wList = waiters[tok];
-                long[] wData = wList.data;
-                int wSize = wList.size;
-                for (int i = 0; i < wSize; i++) {
-                    long packed = wData[i];
-                    int rIdx = (int) (packed >>> 32);
-                    int gIdx = (int) (packed & 0xFFFFFFFFL);
-                    int flatGroupIdx = ruleGroupOffsets[rIdx] + gIdx;
-                    if (groupSat[flatGroupIdx]) continue;
-                    groupSat[flatGroupIdx] = true;
-                    if (depth > ruleMaxDepth[rIdx]) ruleMaxDepth[rIdx] = depth;
-                    if (--remaining[rIdx] == 0) {
-                        int outDepth = ruleMaxDepth[rIdx] + 1;
-                        for (int outTok : ruleOutputs[rIdx]) {
-                            if (tokenDepth[outTok] < 0) {
-                                tokenDepth[outTok] = outDepth;
-                                queue[qTail++] = outTok;
-                                int wildId = wildcardTokenId[outTok];
-                                if (wildId >= 0 && tokenDepth[wildId] < 0) {
-                                    tokenDepth[wildId] = outDepth;
-                                    queue[qTail++] = wildId;
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            Map<String, Integer> exactOut = new HashMap<>(Math.max(16, qTail * 4 / 3 + 1));
-            Map<String, Integer> wildOut = new HashMap<>(Math.max(16, qTail / 2 + 1));
-            for (int t = 0; t < numTokens; t++) {
-                int d = tokenDepth[t];
-                if (d < 0) continue;
-                exactOut.put(idToKey[t], d);
-                String reg = tokenWildReg[t];
-                if (reg != null) {
-                    Integer prev = wildOut.get(reg);
-                    if (prev == null || d < prev) wildOut.put(reg, d);
-                }
-            }
-            // 动态配方可能使用静态图未收录的原料。库存本身总是深度 0。
-            if (initialStock != null) {
-                initialStock.forEach((key, amount) -> {
-                    if (key != null && amount != null && amount > 0) {
-                        exactOut.put(key.canonicalKey(), 0);
-                        if (!key.isFluid() && !key.isSmelteryFluid()) {
-                            wildOut.put(key.registryId, 0);
-                            // FIX-012：同步将库存中带 #tic= 签名的成品匠魂工具映射至裸工具精确键与通配键深度 0
-                            int ticIdx = key.registryId.indexOf("#tic=");
-                            if (ticIdx > 0) {
-                                String baseTicReg = key.registryId.substring(0, ticIdx);
-                                exactOut.put(baseTicReg + "@0", 0);
-                                exactOut.put(baseTicReg + "@" + ItemKey.WILDCARD_META, 0);
-                                wildOut.put(baseTicReg, 0);
-                            }
-                        }
-                    }
-                });
-            }
-            // 将实时库存可达深度与预计算的固有正向波次表一并封装返回
-            return new ReachabilityMap(exactOut, wildOut, this.intrinsicExactOut, this.intrinsicWildOut);
-        }
-    }
-
     /** 允许在跨模组同材质物品间广播深度 0 等价性的严格单一材质矿辞形态前缀白名单。 */
     private static final String[] UNIFIED_EQUIVALENCE_ORE_PREFIXES = {
             "ingot", "nugget",
@@ -693,7 +173,7 @@ public final class InGameRecipeSource implements IRecipeSource {
             "cellMolten", "cell"
     };
 
-    /** 多树种、多染色或宽泛多态类别后缀黑名单：严禁将其作为单一材质等价种子把异种子物品全部标为深度 0。 */
+    /** 这些矿辞可能包含多种木材或颜色，不能把同标签的物品全部视为已有库存。 */
     private static final String[] POLYMORPHIC_CATEGORY_SUFFIXES = {
             "Wood", "Stone", "Cobble", "Cobblestone", "Glass", "Wool", "Cloth",
             "Sand", "Dirt", "Clay", "Dye", "Color", "Colorless", "Colored",
@@ -703,11 +183,8 @@ public final class InGameRecipeSource implements IRecipeSource {
     };
 
     /**
-     * 判断某个 OreDict 标签是否属于跨模组严格单一材质等价标签（如 {@code ingotCopper}、{@code plateBronze}、{@code dustWood}）。
-     *
-     * <p>注意：像 {@code plankWood}、{@code logWood}、{@code fenceWood}、{@code stickWood}、{@code blockWool}、
-     * {@code stone}、{@code treeSapling} 等多树种/多颜色/宽泛类别标签绝不可作为等价种子把所有成员全部标为深度 0；
-     * 否则玩家仅持有樱花木板（{@code plankWood}）时，会把柳木木板、熔融木板、橡木木板等 100+ 种异种木板及栅栏全部误判为可达！</p>
+     * 只有同种材料的等价形式才能共享初始库存深度。
+     * 石头和树苗等宽泛矿辞可能代表不同物品，搜索时需要分别检查。
      */
     public static boolean isEquivalenceSeedOreTag(String oreTag) {
         if (oreTag == null || oreTag.length() < 5) return false;
@@ -737,34 +214,13 @@ public final class InGameRecipeSource implements IRecipeSource {
 
     private final Object indexLock = new Object();
     private volatile RecipeIndexSnapshot indexSnapshot;
-    private final java.util.concurrent.atomic.AtomicLong indexRevision = new java.util.concurrent.atomic.AtomicLong();
+    private final AtomicLong indexRevision = new AtomicLong();
 
     // 预览、右键候选及执行计划共享版本号，切换禁用状态时不能复用旧计划。
     public long getIndexRevision() { return indexRevision.get() + ProductionQueue.get().disabledRevision(); }
 
     @Override
     public DisabledRecipes disabledRecipes() { return ProductionQueue.get().disabledRecipes(); }
-
-    private static volatile boolean shapedOreReflectInit;
-    private static Method shapedOreWidthMethod;
-    private static Method shapedOreHeightMethod;
-    private static volatile boolean ic2AdvReflectInit;
-    private static Method ic2AdvExpandMethod;
-    private static volatile boolean mtMcReflectInit;
-    private static Method mtMcGetItemStackMethod;
-    private static Method mtIngGetItemsMethod;
-    private static final ConcurrentHashMap<Class<?>, Method[]> MT_RECIPE_METHODS_CACHE = new ConcurrentHashMap<>(4);
-    private static volatile boolean ae2RecipeReflectInit;
-    private static Method ae2ShapedIsEnabled;
-    private static Method ae2ShapedGetWidth;
-    private static Method ae2ShapedGetHeight;
-    private static Method ae2ShapedGetIngredients;
-    private static Method ae2ShapelessIsEnabled;
-    private static Method ae2ShapelessGetInput;
-    private static Method ae2IngIsAir;
-    private static Method ae2IngGetItemStackSet;
-    private static final ConcurrentHashMap<String, Object> REFLECT_FIELD_CACHE = new ConcurrentHashMap<>(32);
-    private static final Object MISSING_REFLECT_FIELD = new Object();
 
     private InGameRecipeSource() {}
 
@@ -801,10 +257,7 @@ public final class InGameRecipeSource implements IRecipeSource {
         return entries.size();
     }
 
-    /**
-     * 非阻塞式 UI 搜索目录访问方法：预热完成后立即返回预归一化条目；
-     * 若尚未预热则调度后台构建并立即返回空列表，绝不卡顿渲染线程。
-     */
+    /** 索引未就绪时从后台加载，当前帧先返回空列表。 */
     public List<SearchEntry> getSearchEntriesNonBlocking() {
         RecipeIndexSnapshot snap = indexSnapshot;
         if (snap != null && snap.searchEntries != null) {
@@ -844,7 +297,7 @@ public final class InGameRecipeSource implements IRecipeSource {
 
     /**
      * 返回所有不重复的可合成物品输出键（涵盖 GT5U 子元数据机器、多方块控制器、
-     * 板材、导线、电路以及原版/模组合成配方），并附带实时本地化显示名称以供 AI 搜索！
+     * 板材、导线、电路以及原版/模组合成配方），并附带实时本地化显示名称以供 AI 搜索。
      */
     public List<ItemKey> getAllCraftableOutputKeys() {
         RecipeIndexSnapshot snap = ensureIndexedSnapshot();
@@ -867,7 +320,7 @@ public final class InGameRecipeSource implements IRecipeSource {
             }
             long t0 = System.currentTimeMillis();
             Map<String, ItemKey> unique = new LinkedHashMap<>(16384);
-            // 1. 优先索引工作台合成产物（包含 GT 机器、砖高炉等多方块控制器以及各类机械方块外壳！）
+            // 1. 优先索引工作台合成产物（包含 GT 机器、砖高炉等多方块控制器以及各类机械方块外壳）
             for (RecipeStep step : NasaTier1RecipeBridge.all()) {
                 unique.putIfAbsent(step.primaryOutput.canonicalKey(), step.primaryOutput);
             }
@@ -911,7 +364,7 @@ public final class InGameRecipeSource implements IRecipeSource {
                     }
                 } catch (Throwable ignored) {}
             }
-            // 4. Chisel 2 凿子雕琢产物（Bug #2：使凿子装饰变体也能出现在搜索结果中，而非只有原版圆石）
+            // 4. Chisel 2 凿子雕琢产物（使凿子装饰变体也能出现在搜索结果中，而非只有原版圆石）
             if (ChiselRecipeBridge.isAvailable()) {
                 for (List<ItemKey> grp : ChiselRecipeBridge.getAllCarvingGroups()) {
                     for (ItemKey k : grp) {
@@ -971,9 +424,9 @@ public final class InGameRecipeSource implements IRecipeSource {
             Map<Item, List<IndexedFurnace>> furnaceByItem = new IdentityHashMap<>(1024);
             Map<Item, List<IRecipe>> craftByItem = new IdentityHashMap<>(2048);
 
-            int gtCount = indexGtRecipes(gtByExact, gtByFluidName, gtByItem);
-            int furCount = indexFurnaceRecipes(furnaceByExact, furnaceByItem);
-            int craftCount = indexCraftingRecipes(craftByExact, craftByItem);
+            int gtCount = GtRecipeReader.index(gtByExact, gtByFluidName, gtByItem);
+            int furCount = FurnaceRecipeReader.index(furnaceByExact, furnaceByItem);
+            int craftCount = CraftingRecipeReader.index(craftByExact, craftByItem);
             List<RecipeStep> cokeOvenRecipes = indexRailcraftCokeOvenRecipes();
 
             snap = new RecipeIndexSnapshot(
@@ -989,111 +442,8 @@ public final class InGameRecipeSource implements IRecipeSource {
         }
     }
 
-    private int indexGtRecipes(Map<ItemMetaKey, List<IndexedGtRecipe>> gtByExact,
-                               Map<String, List<IndexedGtRecipe>> gtByFluidName,
-                               Map<Item, List<IndexedGtRecipe>> gtByItem) {
-        if (!GtMachineInspector.isGregTechLoaded()) return 0;
-        int total = 0;
-        try {
-            for (RecipeMap<?> map : RecipeMap.ALL_RECIPE_MAPS.values()) {
-                if (map == null || map.unlocalizedName == null || map.unlocalizedName.isEmpty()) continue;
-                String mapName = map.unlocalizedName;
-                if (SKIPPED_RECIPE_MAPS.contains(mapName)) continue;
-
-                boolean isCanner = CANNER_MAP.equals(mapName);
-                boolean isArcFurnaceMap = mapName.contains("arcfurnace");
-                boolean isCauldronMap = "gt.recipe.cauldron".equals(mapName);
-
-                for (GTRecipe r : map.getAllRecipes()) {
-                    if (r == null || !r.mEnabled || r.mHidden || (!isCauldronMap && r.mFakeRecipe)) continue;
-                    // 跳过仅限太空低重力环境运行的配方
-                    if (Boolean.TRUE.equals(r.getMetadataOrDefault(GTRecipeConstants.LOW_GRAVITY, Boolean.FALSE))) {
-                        continue;
-                    }
-                    // 用户指令 / Bug #97a：按三级分类精确过滤回收配方：
-                    //   第一级（显式白名单）：红砖/地狱砖/玻璃/粘土/木头/石头/砂岩/石英/黑曜石
-                    //          -> 即使被 GT5U 标记为 RECYCLE 也始终放行（例如：红砖 -> 砖粉）！
-                    //   第二级（显式黑名单）：机器/外壳/框架/工具/护甲/GT 加工零件（meta >= 17000）
-                    //          -> 在粉碎/重熔/烧炼配方表中一律拦截屏蔽！
-                    //   第三级（默认策略）：跳过其余带有 GTRecipeConstants.RECYCLE 标记的配方。
-                    boolean gtTaggedRecycle = Boolean.TRUE.equals(r.getMetadataOrDefault(GTRecipeConstants.RECYCLE, Boolean.FALSE));
-                    if (gtTaggedRecycle && !isLegitForwardCrushingRecipe(mapName, r)) {
-                        continue;
-                    }
-                    if (isArcFurnaceMap || mapName.contains("macerator") || mapName.contains("fluidextractor")
-                            || mapName.contains("extractor") || mapName.contains("hammer") || mapName.contains("alloysmelter")) {
-                        if (isUndesirableDecompressionRecipe(mapName, r)) {
-                            continue;
-                        }
-                    }
-                    boolean hasItemIn = r.mInputs != null && r.mInputs.length > 0;
-                    boolean hasFluidIn = r.mFluidInputs != null && r.mFluidInputs.length > 0;
-                    boolean hasSpecialIn = hasValidSpecialItem(r.mSpecialItems);
-                    if (!hasItemIn && !hasFluidIn && !hasSpecialIn) continue;
-                    // 预检测输入中是否包含满流体容器，供下方过滤「排空满单元换取空单元」的反向配方（FIX-028）
-                    boolean hasFilledContainerInput = hasAnyFilledFluidContainerInput(r);
-
-                    // 包括低概率副产物，例如闪锌矿电解的第三槽有 9.17% 概率出镓粉。
-                    // 规划时仍要检查实际机器有没有对应的输出槽。
-                    if (r.mOutputs != null) {
-                        for (int i = 0; i < r.mOutputs.length; i++) {
-                            ItemStack outStack = r.mOutputs[i];
-                            if (outStack == null || outStack.getItem() == null || outStack.stackSize <= 0) continue;
-                            int chance = (r.mOutputChances != null && i < r.mOutputChances.length) ? r.mOutputChances[i] : 10000;
-                            if (chance <= 0) continue;
-                            // 保留原生装罐配方，只拦截为了空容器去倒空满单元的反向路线。
-                            if (ContainerCanningFilterPolicy.shouldSkipFilledToEmptyContainerOutput(
-                                    ItemKeyAdapter.isEmptyFluidContainer(outStack), hasFilledContainerInput)) {
-                                continue;
-                            }
-
-                            Item item = outStack.getItem();
-                            ItemMetaKey key = exactKey(item, outStack.getItemDamage());
-                            IndexedGtRecipe entry = new IndexedGtRecipe(mapName, r, i);
-                            gtByExact.computeIfAbsent(key, k -> new ArrayList<>(4)).add(entry);
-                            List<IndexedGtRecipe> byItem = gtByItem.computeIfAbsent(item, k -> new ArrayList<>(4));
-                            if (byItem.size() < 256) {
-                                byItem.add(entry);
-                            }
-                            // 若机器产出装满流体的单元（例如单方块电解机 -> 氧气单元/氢气单元），
-                            // 同时将其索引到对应流体名称名下，以便下游流体工序可直接倾倒使用！
-                            if (!isCanner) {
-                                FluidStack cellFluid = ItemKeyAdapter.getContainedFluid(outStack);
-                                if (cellFluid != null && cellFluid.getFluid() != null && cellFluid.amount > 0) {
-                                    String fname = cellFluid.getFluid().getName().toLowerCase(Locale.ROOT);
-                                    gtByFluidName.computeIfAbsent(fname, k -> new ArrayList<>(4))
-                                            .add(new IndexedGtRecipe(mapName, r, 10000 + i));
-                                }
-                            }
-                            total++;
-                        }
-                    }
-
-                    // 装罐机也有真实的流体产出，例如炽热之泪瓶。只排除上面满单元映射回原液的自循环。
-                    if (r.mFluidOutputs != null) {
-                        for (int i = 0; i < r.mFluidOutputs.length; i++) {
-                            FluidStack fs = r.mFluidOutputs[i];
-                            if (fs == null || fs.getFluid() == null || fs.amount <= 0) continue;
-                            int chance = (r.mFluidOutputChances != null && i < r.mFluidOutputChances.length)
-                                    ? r.mFluidOutputChances[i] : 10000;
-                            if (chance < 10000) continue;
-
-                            String fname = fs.getFluid().getName().toLowerCase(Locale.ROOT);
-                            IndexedGtRecipe entry = new IndexedGtRecipe(mapName, r, -1 - i);
-                            gtByFluidName.computeIfAbsent(fname, k -> new ArrayList<>(4)).add(entry);
-                            total++;
-                        }
-                    }
-                }
-            }
-        } catch (LinkageError | RuntimeException e) {
-            GtnhRtsMod.LOG.warn("Error indexing GregTech RecipeMaps: {}", e.getMessage());
-        }
-        return total;
-    }
-
     /**
-     * 纯可测策略（[FIX-067 / 反馈-08]）：区分无意义的「单槽 1:1 换皮配方」与「含共享矿辞（如 {@code treeSapling}）的正向合成/杂交树苗配方」，
+     * 区分无意义的「单槽 1:1 换皮配方」与「含共享矿辞（如 {@code treeSapling}）的正向合成/杂交树苗配方」，
      * 在保留多原料或多合一配方的同时从输入候选集中精确剔除产物自身以避免自依赖死循环。
      */
     public static final class CraftingSelfLoopPolicy {
@@ -1156,9 +506,9 @@ public final class InGameRecipeSource implements IRecipeSource {
     }
 
     /**
-     * 纯可测策略（[FIX-028 / BUG-028]）：拦截装罐机（{@code gt.recipe.canner}）
+     * 拦截装罐机（{@code gt.recipe.canner}）
      * 等机器中通过排空满流体单元（如 {@code 氯单元 -> 空单元}）来生产空流体容器的反向配方，
-     * 防止在合成满流体单元或前置通用流体单元（UFC）时产生「靠排空目标氯单元来供应造氯单元所需的空单元」自依赖死锁！
+     * 防止在合成满流体单元或前置通用流体单元（UFC）时产生「靠排空目标氯单元来供应造氯单元所需的空单元」自依赖死锁。
      */
     public static final class ContainerCanningFilterPolicy {
         private ContainerCanningFilterPolicy() {}
@@ -1170,169 +520,35 @@ public final class InGameRecipeSource implements IRecipeSource {
         }
     }
 
-    /** 检查 GT 配方固体输入槽中是否包含任何已盛装流体的满流体容器物品（FIX-028）。 */
-    private static boolean hasAnyFilledFluidContainerInput(GTRecipe r) {
-        if (r == null || r.mInputs == null) return false;
-        for (ItemStack in : r.mInputs) {
-            if (in != null && in.getItem() != null && in.stackSize > 0
-                    && ItemKeyAdapter.getContainedFluid(in) != null) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    @SuppressWarnings("unchecked")
-    private int indexFurnaceRecipes(Map<ItemMetaKey, List<IndexedFurnace>> furnaceByExact,
-                                    Map<Item, List<IndexedFurnace>> furnaceByItem) {
-        int total = 0;
-        Map<ItemStack, ItemStack> smelting = FurnaceRecipes.smelting().getSmeltingList();
-        if (smelting == null) return 0;
-        Set<ItemMetaKey> inputKeys = new HashSet<>();
-        Set<ItemMetaKey> duplicateKeys = new HashSet<>();
-        for (ItemStack in : smelting.keySet()) {
-            if (in == null || in.getItem() == null) continue;
-            ItemMetaKey key = exactKey(in.getItem(), in.getItemDamage());
-            if (!inputKeys.add(key)) duplicateKeys.add(key);
-        }
-        for (Map.Entry<ItemStack, ItemStack> e : smelting.entrySet()) {
-            ItemStack in = e.getKey();
-            ItemStack out = e.getValue();
-            if (in == null || in.getItem() == null || out == null || out.getItem() == null || out.stackSize <= 0) continue;
-            // 彻底剔除所有熔炉回收/拆解配方（如板/齿轮/工具/护甲/机器 -> 金属锭）
-            if (isFurnaceRecycleInput(in)) continue;
-            // 原版表可以同时包含通配和精确条目。只对有歧义的条目查询实际生效的产物，
-            // 避免索引整个熔炼表时重复线性扫描每一条普通配方。
-            List<ItemKey> wildcardInputs = Collections.emptyList();
-            if (in.getItemDamage() == OreDictionary.WILDCARD_VALUE) {
-                wildcardInputs = new ArrayList<>();
-                addFurnaceInputIfMatching(in, out, wildcardInputs);
-                if (wildcardInputs.isEmpty()) continue;
-            } else if (duplicateKeys.contains(exactKey(in.getItem(), in.getItemDamage()))
-                    || inputKeys.contains(exactKey(in.getItem(), OreDictionary.WILDCARD_VALUE))) {
-                if (!ItemStack.areItemStacksEqual(FurnaceRecipes.smelting().getSmeltingResult(in), out)) continue;
-            }
-            Item item = out.getItem();
-            IndexedFurnace entry = new IndexedFurnace(in, out, wildcardInputs);
-            furnaceByExact.computeIfAbsent(exactKey(item, out.getItemDamage()), k -> new ArrayList<>(2)).add(entry);
-            furnaceByItem.computeIfAbsent(item, k -> new ArrayList<>(2)).add(entry);
-            total++;
-        }
-        return total;
-    }
-
-    private int indexCraftingRecipes(Map<ItemMetaKey, List<IRecipe>> craftByExact,
-                                     Map<Item, List<IRecipe>> craftByItem) {
-        int total = 0;
-        @SuppressWarnings("unchecked")
-        List<IRecipe> recipes = CraftingManager.getInstance().getRecipeList();
-        if (recipes == null) return 0;
-        Map<ItemMetaKey, Integer> primaryEndIdx = new HashMap<>();
-        Map<ItemMetaKey, Integer> preferredEndIdx = new HashMap<>();
-        for (IRecipe recipe : recipes) {
-            if (recipe == null) continue;
-            ItemStack out = recipe.getRecipeOutput();
-            if (out == null || out.getItem() == null || out.stackSize <= 0) continue;
-            Item item = out.getItem();
-            ItemMetaKey key = exactKey(item, out.getItemDamage());
-            List<IRecipe> bucket = craftByExact.computeIfAbsent(key, k -> new ArrayList<>(2));
-            // 对于 GT MetaGeneratedTools（400+ 种材质共用同一 meta），将常见主材质
-            // （铁/青铜/钢/锻铁/燧石/木）严格排在次要金属（银/金/铝/铅）之前。
-            if (isGtMetaTool(item) && hasPrimaryToolMaterial(out)) {
-                int insertAt = primaryEndIdx.getOrDefault(key, 0);
-                bucket.add(insertAt, recipe);
-                primaryEndIdx.put(key, insertAt + 1);
-                preferredEndIdx.put(key, Math.max(insertAt + 1, preferredEndIdx.getOrDefault(key, 0) + 1));
-            } else if (isGtMetaTool(item) && hasExplicitPreferredToolMaterial(out)) {
-                int insertAt = preferredEndIdx.getOrDefault(key, primaryEndIdx.getOrDefault(key, 0));
-                bucket.add(insertAt, recipe);
-                preferredEndIdx.put(key, insertAt + 1);
-            } else {
-                bucket.add(recipe);
-            }
-            List<IRecipe> byItem = craftByItem.computeIfAbsent(item, k -> new ArrayList<>(4));
-            if (byItem.size() < MAX_CRAFT_RECIPES_PER_ITEM) {
-                byItem.add(recipe);
-            }
-            total++;
-        }
-        return total;
-    }
-
-    private static boolean isGtMetaTool(Item item) {
+    static boolean isGtMetaTool(Item item) {
         if (item == null) return false;
         String cls = item.getClass().getName();
         return cls.contains("MetaGeneratedTool") || cls.contains("GT_MetaGenerated_Tool");
     }
 
-    private static boolean hasPrimaryToolMaterial(ItemStack toolStack) {
-        if (toolStack == null || !toolStack.hasTagCompound()) return false;
-        NBTTagCompound tag = toolStack.getTagCompound();
-        if (tag.hasKey("GT.ToolStats")) {
-            NBTTagCompound stats = tag.getCompoundTag("GT.ToolStats");
-            String primary = stats.getString("PrimaryMaterial");
-            return primary != null && PRIMARY_TOOL_MATERIALS.contains(primary);
-        }
-        return false;
-    }
-
-    private static boolean hasExplicitPreferredToolMaterial(ItemStack toolStack) {
-        if (toolStack == null || !toolStack.hasTagCompound()) return false;
-        NBTTagCompound tag = toolStack.getTagCompound();
-        if (tag.hasKey("GT.ToolStats")) {
-            NBTTagCompound stats = tag.getCompoundTag("GT.ToolStats");
-            String primary = stats.getString("PrimaryMaterial");
-            return primary != null && PREFERRED_TOOL_MATERIALS.contains(primary);
-        }
-        return false;
-    }
-
-    private static boolean isPreferredToolMaterial(ItemStack toolStack) {
-        if (toolStack == null) return false;
-        if (!toolStack.hasTagCompound()) return true; // 保留动态 NBT 工具合成配方（切勿误删全部 GT 工具！）
-        NBTTagCompound tag = toolStack.getTagCompound();
-        if (tag.hasKey("GT.ToolStats")) {
-            NBTTagCompound stats = tag.getCompoundTag("GT.ToolStats");
-            String primary = stats.getString("PrimaryMaterial");
-            if (primary == null || primary.isEmpty()) return true;
-            return PREFERRED_TOOL_MATERIALS.contains(primary);
-        }
-        return true;
-    }
-
     @Override
     public List<RecipeStep> findRecipesProducing(ItemKey target) {
         if (target == null) return Collections.emptyList();
-        List<RecipeStep> lineRecipes = ProductionLineRecipeBridge.findRecipesProducing(target);
+        List<RecipeStep> lineRecipes = RecipeDirection.productionRecipes(ProductionLineRecipeBridge.findRecipesProducing(target));
         String cacheKey = target.canonicalKey();
         RecipeIndexSnapshot snap = ensureIndexedSnapshot();
         List<RecipeStep> cached = snap.resolvedCache.get(cacheKey);
-        if (cached != null) {
-            if (lineRecipes.isEmpty()) return cached;
-            List<RecipeStep> merged = new ArrayList<>(lineRecipes.size() + cached.size());
-            merged.addAll(lineRecipes);
-            merged.addAll(cached);
-            return Collections.unmodifiableList(merged);
-        }
+        if (cached != null) return mergeLineRecipes(lineRecipes, cached);
 
         List<RecipeStep> found = new ArrayList<>();
         if (target.isFluid()) {
             List<IndexedGtRecipe> indexed = snap.gtByFluidName.get(target.getFluidName());
             if (ProductionPlanner.isMoltenPolyethylene(target) && GtMachineInspector.isGregTechLoaded()) {
-                indexed = withLivePolymerizationRecipes(indexed, target.getFluidName());
+                indexed = GtRecipeReader.withLivePolymerizationRecipes(indexed, target.getFluidName());
             }
-            collectGtFromIndex(indexed, found);
+            GtRecipeReader.collect(indexed, found);
             collectRailcraftCokeOvenRecipes(snap, target, found);
             collectWaterFillRecipes(target, found);
-            List<RecipeStep> unmod = Collections.unmodifiableList(found);
-            snap.resolvedCache.put(cacheKey, unmod);
-            return mergeLineRecipes(lineRecipes, unmod);
+            return cacheProductionRecipes(snap, cacheKey, found, lineRecipes);
         }
         if (target.isSmelteryFluid()) {
             found.addAll(TinkersRecipeBridge.findRecipesProducing(target));
-            List<RecipeStep> unmod = Collections.unmodifiableList(found);
-            snap.resolvedCache.put(cacheKey, unmod);
-            return mergeLineRecipes(lineRecipes, unmod);
+            return cacheProductionRecipes(snap, cacheKey, found, lineRecipes);
         }
 
         String reg = target.registryId;
@@ -1355,15 +571,15 @@ public final class InGameRecipeSource implements IRecipeSource {
         ItemMetaKey exact = exactKey(targetItem, target.meta);
 
         NasaTier1RecipeBridge.collect(target, found);
-        collectGtFromIndex(wildcard ? snap.gtByItem.get(targetItem) : snap.gtByExact.get(exact), found);
-        collectFurnaceFromIndex(wildcard ? snap.furnaceByItem.get(targetItem) : snap.furnaceByExact.get(exact), found);
-        collectCraftingFromIndex(wildcard ? snap.craftByItem.get(targetItem) : snap.craftByExact.get(exact), found);
+        GtRecipeReader.collect(wildcard ? snap.gtByItem.get(targetItem) : snap.gtByExact.get(exact), found);
+        FurnaceRecipeReader.collect(wildcard ? snap.furnaceByItem.get(targetItem) : snap.furnaceByExact.get(exact), found);
+        CraftingRecipeReader.collect(wildcard ? snap.craftByItem.get(targetItem) : snap.craftByExact.get(exact), found);
         if (hasFluidDiscriminator && !found.isEmpty()) {
-            // 剔除那些只产出空容器而非所请求的 #fluid=<name> 满流体单元的配方！
+            // 剔除那些只产出空容器而非所请求的 #fluid=<name> 满流体单元的配方。
             found.removeIf(step -> step == null || !ItemKeyAdapter.MatchLogic.matchesKey(step.primaryOutput, target));
         }
-        // Bug #9：跨模组撬棍统一 —— 无论用户点击的是 GT 撬棍还是任意铁路（Railcraft）撬棍，
-        // 统一收集全部撬棍配方，以便 ProductionPlanner 根据现有库存自动选择最优材质合成！
+        // 跨模组撬棍统一 —— 无论用户点击的是 GT 撬棍还是任意铁路（Railcraft）撬棍，
+        // 统一收集全部撬棍配方，以便 ProductionPlanner 根据现有库存自动选择最优材质合成。
         if (ProductionPlanner.isCrowbarKey(target)) {
             collectCrossModCrowbarRecipes(snap, target, found);
         }
@@ -1377,9 +593,20 @@ public final class InGameRecipeSource implements IRecipeSource {
             collectFilledFluidContainerCanningRecipes(target, found);
         }
 
-        List<RecipeStep> unmod = Collections.unmodifiableList(found);
-        snap.resolvedCache.put(cacheKey, unmod);
-        return mergeLineRecipes(lineRecipes, unmod);
+        return cacheProductionRecipes(snap, cacheKey, found, lineRecipes);
+    }
+
+    private static List<RecipeStep> cacheProductionRecipes(RecipeIndexSnapshot snap, String key,
+                                                            List<RecipeStep> found, List<RecipeStep> lines) {
+        List<RecipeStep> filtered = Collections.unmodifiableList(RecipeDirection.productionRecipes(found));
+        if (!found.isEmpty() && filtered.isEmpty()) snap.recoveryOnly.add(key);
+        snap.resolvedCache.put(key, filtered);
+        return mergeLineRecipes(lines, filtered);
+    }
+
+    @Override
+    public boolean hasOnlyRecoveryRecipes(ItemKey target) {
+        return findRecipesProducing(target).isEmpty() && ensureIndexedSnapshot().recoveryOnly.contains(target.canonicalKey());
     }
 
     private static List<RecipeStep> mergeLineRecipes(List<RecipeStep> lineRecipes, List<RecipeStep> base) {
@@ -1441,14 +668,14 @@ public final class InGameRecipeSource implements IRecipeSource {
     }
 
     /**
-     * 零 Minecraft 依赖的 Tier-0 焦炉直取杂酚油满桶比例换算策略（[FIX-007]）。
+     * 零 Minecraft 依赖的 Tier-0 焦炉直取杂酚油满桶比例换算策略。
      * 将单次产出 {@code fluidMbPerRecipe}（例如原木 {@code 250 mB}、煤炭 {@code 500 mB}）缩放至与容器容量
      * {@code containerCapacityMb}（{@code 1000 mB}）的最小整数公倍数，使无 LV 流体装罐机时即可在焦炉直接灌装粘土桶/铁桶。
      */
     public static final class CokeOvenBucketPolicy {
         /** Tier-0 焦炉输出槽直取满杂酚油桶合成配方的专用 ID 前缀。 */
         public static final String COKE_BUCKET_PREFIX = "coke_bucket:";
-        /** 单流体输出 GT5u 机器输出槽直灌满流体容器合成配方的专用 ID 前缀（FIX-027）。 */
+        /** 单流体输出 GT5u 机器输出槽直灌满流体容器合成配方的专用 ID 前缀。 */
         public static final String GT_TANK_FILL_PREFIX = "gt_tank_fill:";
 
         private CokeOvenBucketPolicy() {}
@@ -1481,7 +708,7 @@ public final class InGameRecipeSource implements IRecipeSource {
 
         /**
          * 面向全部单流体输出 GT5u 机器（如 LV 基础离心机 {@code 5x 压缩空气单元 -> 3900L 氮气 -> 3x 氮单元}、
-         * 电解机、蒸馏室、化学反应釜）的输出槽直灌容器批次换算策略（[FIX-027 / BUG-027]）。
+         * 电解机、蒸馏室、化学反应釜）的输出槽直灌容器批次换算策略。
          * <ul>
          *   <li>当最小整数公倍数批次数 {@code <= 4} 且单轮流体总量 {@code <= 16,000 mB} 时采用零余液整数公倍数。</li>
          *   <li>当单批流体产出已 {@code >= containerCapacityMb}（例如 {@code 3900 mB >= 1000 mB}，公倍数需 10 批 {@code 39,000 mB} 过大）时，
@@ -1617,8 +844,8 @@ public final class InGameRecipeSource implements IRecipeSource {
             if (!isRequestedFilledContainer(refilled, target, contained)) return;
 
             List<RecipeStep> fluidProducers = findRecipesProducing(fluidKey);
-            // [FIX-007]：Tier-0 / 蒸汽时代尚无 LV 流体装罐机时，支持直接在 GT5u 焦炉（gt.recipe.cokeoven）
-            // 内烧制原木/煤炭并用空粘土桶/铁桶/单元从焦炉输出流体槽直取满杂酚油桶！
+            // Tier-0 / 蒸汽时代尚无 LV 流体装罐机时，支持直接在 GT5u 焦炉（gt.recipe.cokeoven）
+            // 内烧制原木/煤炭并用空粘土桶/铁桶/单元从焦炉输出流体槽直取满杂酚油桶。
             if ("creosote".equalsIgnoreCase(contained.getFluid().getName())
                     && contained.amount == FluidContainerRegistry.BUCKET_VOLUME) {
                 int cokeIdx = 0;
@@ -1675,9 +902,9 @@ public final class InGameRecipeSource implements IRecipeSource {
                 }
             }
 
-            // [FIX-027 / BUG-027]：支持所有单流体槽输出（actualFluidOutputSlots == 1）的 GT5u 机器通过 ModularUI 2
+            // 支持所有单流体槽输出（actualFluidOutputSlots == 1）的 GT5u 机器通过 ModularUI 2
             // FluidSlotSyncHandler（FluidInteractions.getFullFluidContainer）直接用空单元/空桶从机器输出流体槽灌取目标满容器
-            // （例如 LV 基础离心机运行 5x 压缩空气单元 -> 3900L 氮气 -> 直接灌装氮单元 gregtech:gt.metaitem.01:30012，无需额外流体装罐机）！
+            // （例如 LV 基础离心机运行 5x 压缩空气单元 -> 3900L 氮气 -> 直接灌装氮单元 gregtech:gt.metaitem.01:30012，无需额外流体装罐机）。
             if (fluidProducers != null && !fluidProducers.isEmpty()) {
                 List<RecipeStep> sortedTankBases = new ArrayList<>();
                 for (RecipeStep base : fluidProducers) {
@@ -1869,8 +1096,8 @@ public final class InGameRecipeSource implements IRecipeSource {
                 try {
                     ItemStack inStack = (ItemStack) rec.getClass().getMethod("getInput").invoke(rec);
                     ItemStack outStack = (ItemStack) rec.getClass().getMethod("getOutput").invoke(rec);
-                    net.minecraftforge.fluids.FluidStack fluidOut =
-                            (net.minecraftforge.fluids.FluidStack) rec.getClass().getMethod("getFluidOutput").invoke(rec);
+                    FluidStack fluidOut =
+                            (FluidStack) rec.getClass().getMethod("getFluidOutput").invoke(rec);
                     int cookTime = Math.max(1, ((Number) rec.getClass().getMethod("getCookTime").invoke(rec)).intValue());
                     if (inStack == null || inStack.getItem() == null) continue;
                     ItemKey inKey = ItemKeyAdapter.fromStack(inStack);
@@ -1929,10 +1156,7 @@ public final class InGameRecipeSource implements IRecipeSource {
         }
     }
 
-    /**
-     * 纯 Java 辅助方法：在完整的 {@code completeInputs} 列表（全部物品输入 + 特殊槽物品 + 全部流体输入）组装完毕之后，
-     * 再展开不同流体用量的替代方案（{@code :flalt}），确保第 2、第 3 个流体输入槽绝不会丢失！
-     */
+    /** 替换流体用量时保留其他输入槽，配方编号用 {@code :flalt} 区分各个变体。 */
     public static List<List<IngredientSpec>> expandDiffAmountFluidVariants(
             List<IngredientSpec> completeInputs,
             List<Integer> fluidSpecIndices,
@@ -1961,515 +1185,6 @@ public final class InGameRecipeSource implements IRecipeSource {
             }
         }
         return current.size() <= 1 ? Collections.emptyList() : new ArrayList<>(current.subList(1, current.size()));
-    }
-
-    private static boolean hasValidSpecialItem(Object specialItems) {
-        if (specialItems == null) return false;
-        if (specialItems instanceof ItemStack) {
-            return ((ItemStack) specialItems).getItem() != null;
-        }
-        if (specialItems instanceof ItemStack[]) {
-            for (ItemStack st : (ItemStack[]) specialItems) {
-                if (st != null && st.getItem() != null) return true;
-            }
-            return false;
-        }
-        if (specialItems instanceof Iterable) {
-            for (Object o : (Iterable<?>) specialItems) {
-                if (o instanceof ItemStack && ((ItemStack) o).getItem() != null) return true;
-            }
-        }
-        return false;
-    }
-
-    private static List<ItemStack> extractSpecialItemStacks(Object specialItems) {
-        if (specialItems == null) return Collections.emptyList();
-        if (specialItems instanceof ItemStack) {
-            ItemStack st = (ItemStack) specialItems;
-            return st.getItem() != null ? Collections.singletonList(st) : Collections.emptyList();
-        }
-        if (specialItems instanceof ItemStack[]) {
-            ItemStack[] arr = (ItemStack[]) specialItems;
-            List<ItemStack> out = new ArrayList<>(arr.length);
-            for (ItemStack st : arr) {
-                if (st != null && st.getItem() != null) out.add(st);
-            }
-            return out;
-        }
-        if (specialItems instanceof Iterable) {
-            List<ItemStack> out = new ArrayList<>();
-            for (Object o : (Iterable<?>) specialItems) {
-                if (o instanceof ItemStack && ((ItemStack) o).getItem() != null) {
-                    out.add((ItemStack) o);
-                }
-            }
-            return out;
-        }
-        return Collections.emptyList();
-    }
-
-    // 首次解析 PE 时对照单方块化反的当前注册表。只补预热快照遗漏的流体槽，
-    // 不把返还的空单元当成目标，也不在整合包移除配方时凭空补写配方。
-    private static List<IndexedGtRecipe> withLivePolymerizationRecipes(List<IndexedGtRecipe> indexed, String fluid) {
-        String machine = "gt.recipe.chemicalreactor";
-        RecipeMap<?> map = RecipeMap.ALL_RECIPE_MAPS.get(machine);
-        if (map == null) return indexed;
-        List<IndexedGtRecipe> merged = indexed == null ? new ArrayList<>() : new ArrayList<>(indexed);
-        Set<GTRecipe> seen = Collections.newSetFromMap(new IdentityHashMap<>());
-        for (IndexedGtRecipe entry : merged) {
-            if (entry.outputIdx < 0 && machine.equals(entry.recipeMapName)) seen.add(entry.recipe);
-        }
-        int before = seen.size();
-        for (GTRecipe recipe : map.getAllRecipes()) {
-            if (recipe == null || seen.contains(recipe) || recipe.mFluidOutputs == null
-                    || !recipe.mEnabled || recipe.mFakeRecipe || recipe.mHidden) continue;
-            for (int i = 0; i < recipe.mFluidOutputs.length; i++) {
-                FluidStack out = recipe.mFluidOutputs[i];
-                if (out == null || out.getFluid() == null || out.amount <= 0
-                        || !fluid.equalsIgnoreCase(out.getFluid().getName()) || recipe.getFluidOutputChance(i) < 10000) continue;
-                if (Boolean.TRUE.equals(recipe.getMetadataOrDefault(GTRecipeConstants.LOW_GRAVITY, Boolean.FALSE))
-                        || Boolean.TRUE.equals(recipe.getMetadataOrDefault(GTRecipeConstants.RECYCLE, Boolean.FALSE))) continue;
-                merged.add(new IndexedGtRecipe(machine, recipe, -1 - i));
-                seen.add(recipe);
-                break;
-            }
-        }
-        GtnhRtsMod.LOG.debug("PE single-block reactor recipes: {} indexed, {} added from GT", before, seen.size() - before);
-        return merged;
-    }
-
-    private void collectGtFromIndex(List<IndexedGtRecipe> indexedList, List<RecipeStep> out) {
-        if (indexedList == null || indexedList.isEmpty()) return;
-        // 先按电压（mEUt）升序排列，防止 LV/MV/HV 早期配方被后期 UV/MAX 高压配方挤出候选列表！
-        List<IndexedGtRecipe> sorted = new ArrayList<>(indexedList);
-        sorted.sort((a, b) -> Integer.compare(a.recipe.mEUt, b.recipe.mEUt));
-
-        Map<String, Integer> perMapCount = new HashMap<>();
-        int added = 0;
-        for (IndexedGtRecipe entry : sorted) {
-            int cap = entry.outputIdx < 0 ? MAX_GT_FLUID_RECIPES_PER_MAP : MAX_GT_RECIPES_PER_MAP;
-            int mapSoFar = perMapCount.getOrDefault(entry.recipeMapName, 0);
-            if (mapSoFar >= cap) continue;
-            GTRecipe r = entry.recipe;
-
-            ItemKey matchedOutKey;
-            int primaryOutCount;
-            if (entry.outputIdx >= 10000) {
-                // 流体单元形式的流体产出（例如电解机产出氧气单元 -> 可直接满足 fluid:oxygen 需求！）
-                int itemIdx = entry.outputIdx - 10000;
-                ItemStack cellStack = r.mOutputs[itemIdx];
-                FluidStack cfs = ItemKeyAdapter.getContainedFluid(cellStack);
-                matchedOutKey = ItemKeyAdapter.fromFluid(cfs);
-                primaryOutCount = (cfs != null && cellStack != null) ? cfs.amount * cellStack.stackSize : 0;
-            } else if (entry.outputIdx >= 0) {
-                ItemStack outStack = r.mOutputs[entry.outputIdx];
-                matchedOutKey = ItemKeyAdapter.fromStack(outStack);
-                primaryOutCount = outStack != null ? outStack.stackSize : 0;
-            } else {
-                int flIdx = -1 - entry.outputIdx;
-                FluidStack fs = r.mFluidOutputs[flIdx];
-                matchedOutKey = ItemKeyAdapter.fromFluid(fs);
-                primaryOutCount = fs != null ? fs.amount : 0;
-            }
-            if (matchedOutKey == null || primaryOutCount <= 0) continue;
-
-            List<IngredientSpec> inputs = new ArrayList<>();
-            int requiredCircuit = -1;
-            boolean validInputs = true;
-
-            // 物品输入（Bug #95 / #103：通过 GTRecipe_WithAlt.mOreDictAlt/mOreDictIds、
-            // GTOreDictUnificator.getAssociation 以及 Forge OreDict 通配符家族进行通用 GT5U 通配符展开）
-            if (r.mInputs != null) {
-                for (int inIdx = 0; inIdx < r.mInputs.length; inIdx++) {
-                    ItemStack inStack = r.mInputs[inIdx];
-                    if (inStack == null || inStack.getItem() == null) continue;
-                    ItemKey inKey = ItemKeyAdapter.fromStack(inStack);
-                    if (inKey == null) {
-                        validInputs = false;
-                        break;
-                    }
-                    if (isGtProgrammedCircuit(inStack)) {
-                        requiredCircuit = inStack.getItemDamage();
-                        inputs.add(IngredientSpec.circuit(requiredCircuit));
-                    } else if (inStack.stackSize == 0) {
-                        List<ItemKey> oreAlts = expandGtRecipeInputKeys(r, inIdx, inStack, inKey);
-                        if (oreAlts != null && !oreAlts.isEmpty()) {
-                            inputs.add(IngredientSpec.tool(oreAlts, inKey.displayName));
-                        } else {
-                            inputs.add(IngredientSpec.nonConsumedCatalyst(inKey));
-                        }
-                    } else {
-                        List<ItemKey> oreAlts = expandGtRecipeInputKeys(r, inIdx, inStack, inKey);
-                        if (oreAlts != null && !oreAlts.isEmpty()) {
-                            inputs.add(IngredientSpec.consumedAny(oreAlts, inStack.stackSize, inKey.displayName));
-                        } else {
-                            inputs.add(IngredientSpec.consumed(inKey, inStack.stackSize));
-                        }
-                    }
-                }
-            }
-
-            // 特殊槽位催化剂/工具输入（r.mSpecialItems：支持单个 ItemStack 或 ItemStack[]）
-            if (validInputs && r.mSpecialItems != null) {
-                List<ItemStack> specialStacks = extractSpecialItemStacks(r.mSpecialItems);
-                if (!specialStacks.isEmpty()) {
-                    if (specialStacks.size() == 1 && isGtProgrammedCircuit(specialStacks.get(0))) {
-                        if (requiredCircuit < 0) {
-                            requiredCircuit = specialStacks.get(0).getItemDamage();
-                            inputs.add(IngredientSpec.circuit(requiredCircuit));
-                        }
-                    } else {
-                        List<ItemKey> spAlts = new ArrayList<>();
-                        String spLabel = null;
-                        for (ItemStack sp : specialStacks) {
-                            if (isGtProgrammedCircuit(sp)) continue;
-                            ItemKey spKey = ItemKeyAdapter.fromStack(sp);
-                            if (spKey == null) continue;
-                            if (spLabel == null) spLabel = spKey.displayName;
-                            List<ItemKey> expanded = expandGtRecipeInputKeys(r, -1, sp, spKey);
-                            if (expanded != null && !expanded.isEmpty()) {
-                                for (ItemKey ek : expanded) {
-                                    if (!spAlts.contains(ek) && spAlts.size() < MAX_ORE_ALTERNATIVES) {
-                                        spAlts.add(ek);
-                                    }
-                                }
-                            } else if (!spAlts.contains(spKey) && spAlts.size() < MAX_ORE_ALTERNATIVES) {
-                                spAlts.add(spKey);
-                            }
-                        }
-                        if (spAlts.isEmpty()) {
-                            validInputs = false;
-                        } else if (spAlts.size() == 1) {
-                            inputs.add(IngredientSpec.nonConsumedCatalyst(spAlts.get(0)));
-                        } else {
-                            inputs.add(IngredientSpec.tool(spAlts, spLabel != null ? spLabel : spAlts.get(0).displayName));
-                        }
-                    }
-                }
-            }
-
-            // 流体输入（Bug #103：在收集完全部流体槽位后，一并展开 GTRecipe.mAltFluidInputs 通配流体替代项！）
-            boolean isCauldronMap = "gt.recipe.cauldron".equals(entry.recipeMapName);
-            List<Integer> diffAltSpecIndices = null;
-            List<List<IngredientSpec>> diffAltSpecLists = null;
-            if (validInputs && !isCauldronMap && r.mFluidInputs != null) {
-                for (int flIdx = 0; flIdx < r.mFluidInputs.length; flIdx++) {
-                    FluidStack flIn = r.mFluidInputs[flIdx];
-                    if (flIn == null || flIn.getFluid() == null || flIn.amount <= 0) continue;
-                    ItemKey flKey = ItemKeyAdapter.fromFluid(flIn);
-                    if (flKey == null) {
-                        validInputs = false;
-                        break;
-                    }
-                    List<ItemKey> sameAmtAlts = new ArrayList<>();
-                    sameAmtAlts.add(flKey);
-                    List<IngredientSpec> diffAmtSpecs = null;
-                    if (r.mAltFluidInputs != null && flIdx < r.mAltFluidInputs.length && r.mAltFluidInputs[flIdx] != null) {
-                        for (FluidStack altFl : r.mAltFluidInputs[flIdx]) {
-                            if (altFl == null || altFl.getFluid() == null || altFl.amount <= 0) continue;
-                            ItemKey altKey = ItemKeyAdapter.fromFluid(altFl);
-                            if (altKey == null) continue;
-                            if (altFl.amount == flIn.amount) {
-                                if (!sameAmtAlts.contains(altKey)) sameAmtAlts.add(altKey);
-                            } else {
-                                if (diffAmtSpecs == null) diffAmtSpecs = new ArrayList<>(3);
-                                if (diffAmtSpecs.size() < 3) {
-                                    diffAmtSpecs.add(IngredientSpec.consumed(altKey, altFl.amount));
-                                }
-                            }
-                        }
-                    }
-                    int specIndex = inputs.size();
-                    if (sameAmtAlts.size() > 1) {
-                        inputs.add(IngredientSpec.consumedAny(sameAmtAlts, flIn.amount, flKey.displayName));
-                    } else {
-                        inputs.add(IngredientSpec.consumed(flKey, flIn.amount));
-                    }
-                    if (diffAmtSpecs != null && !diffAmtSpecs.isEmpty()) {
-                        if (diffAltSpecIndices == null) {
-                            diffAltSpecIndices = new ArrayList<>(2);
-                            diffAltSpecLists = new ArrayList<>(2);
-                        }
-                        diffAltSpecIndices.add(specIndex);
-                        diffAltSpecLists.add(diffAmtSpecs);
-                    }
-                }
-            }
-            if (!validInputs || inputs.isEmpty()) continue;
-
-            List<List<IngredientSpec>> extraAltFluidInputVariants = (diffAltSpecIndices != null)
-                    ? expandDiffAmountFluidVariants(inputs, diffAltSpecIndices, diffAltSpecLists)
-                    : Collections.emptyList();
-
-            // 额外物品与流体副产物（仅记录 100% 必掉产出）
-            // 注意：切勿同时追加满流体单元 ItemKey（#fluid=...）和独立的 fluid:... mB 条目 ——
-            // 满流体单元 ItemKey 本身已能同时满足单元物品需求与 fluid:... 流体需求，重复添加会导致凭空双倍造物！
-            List<RecipeStep.ItemAmount> extras = new ArrayList<>();
-            int skipItemIdx = entry.outputIdx >= 10000 ? (entry.outputIdx - 10000) : entry.outputIdx;
-            if (r.mOutputs != null) {
-                for (int i = 0; i < r.mOutputs.length; i++) {
-                    if (skipItemIdx >= 0 && i == skipItemIdx) continue;
-                    ItemStack extra = r.mOutputs[i];
-                    if (extra != null && extra.stackSize > 0) {
-                        int chance = (r.mOutputChances != null && i < r.mOutputChances.length) ? r.mOutputChances[i] : 10000;
-                        if (chance >= 10000) {
-                            ItemKey ek = ItemKeyAdapter.fromStack(extra);
-                            if (ek != null) {
-                                extras.add(new RecipeStep.ItemAmount(ek, extra.stackSize));
-                            }
-                        }
-                    }
-                }
-            }
-            if (r.mFluidOutputs != null) {
-                int skipFlIdx = entry.outputIdx < 0 ? (-1 - entry.outputIdx) : -1;
-                for (int i = 0; i < r.mFluidOutputs.length; i++) {
-                    if (i == skipFlIdx) continue;
-                    FluidStack extraFl = r.mFluidOutputs[i];
-                    if (extraFl != null && extraFl.getFluid() != null && extraFl.amount > 0) {
-                        int chance = (r.mFluidOutputChances != null && i < r.mFluidOutputChances.length)
-                                ? r.mFluidOutputChances[i] : 10000;
-                        if (chance >= 10000) {
-                            ItemKey ek = ItemKeyAdapter.fromFluid(extraFl);
-                            if (ek != null) {
-                                extras.add(new RecipeStep.ItemAmount(ek, extraFl.amount));
-                            }
-                        }
-                    }
-                }
-            }
-
-            int reqHeat = 0;
-            try {
-                Integer h = r.getMetadataOrDefault(GTRecipeConstants.COIL_HEAT, 0);
-                if (h != null && h > 0) {
-                    reqHeat = h;
-                } else if (entry.recipeMapName.contains("blastfurnace") && r.mSpecialValue > 0) {
-                    reqHeat = r.mSpecialValue;
-                }
-            } catch (Throwable ignored) {}
-
-            boolean reqCleanroom = false;
-            boolean isRecycle = false;
-            try {
-                reqCleanroom = Boolean.TRUE.equals(r.getMetadataOrDefault(GTRecipeConstants.CLEANROOM, Boolean.FALSE));
-                isRecycle = Boolean.TRUE.equals(r.getMetadataOrDefault(GTRecipeConstants.RECYCLE, Boolean.FALSE));
-            } catch (Throwable ignored) {}
-
-            int outChance = 10000;
-            if (skipItemIdx >= 0 && r.mOutputChances != null && skipItemIdx < r.mOutputChances.length) {
-                // 满单元按所含流体查询时，仍继承原物品槽的概率。
-                outChance = r.mOutputChances[skipItemIdx];
-            }
-            boolean isDtMap = entry.recipeMapName.contains("distillationtower");
-            int actualFlOutSlots = isCauldronMap ? 0
-                    : (isDtMap ? countValidFluids(r.mFluidOutputs) : countGuaranteedFluids(r.mFluidOutputs, r.mFluidOutputChances));
-            int primaryOutSlotIdx = entry.outputIdx >= 10000
-                    ? (entry.outputIdx - 10000)
-                    : Math.max(0, entry.outputIdx);
-            int minTier = isCauldronMap ? 0 : RecipeStep.euToTier(r.mEUt);
-            RecipeStep.Kind stepKind = isCauldronMap ? RecipeStep.Kind.CAULDRON_WASH : RecipeStep.Kind.GT_MACHINE;
-            // outputIdx >= 10000 表示由机器产出的满流体单元反向映射出的流体生产步骤，使用 gt_cellfl: 前缀防止被储罐直灌二次套娃包装
-            String rid = (entry.outputIdx >= 10000 ? "gt_cellfl:" : "gt:")
-                    + entry.recipeMapName + ":" + added + ":" + matchedOutKey.canonicalKey();
-            out.add(new RecipeStep(
-                    rid,
-                    stepKind,
-                    entry.recipeMapName,
-                    minTier,
-                    requiredCircuit,
-                    reqHeat,
-                    reqCleanroom,
-                    isRecycle,
-                    outChance,
-                    actualFlOutSlots,
-                    primaryOutSlotIdx,
-                    isCauldronMap ? 10 : Math.max(1, r.mDuration),
-                    inputs,
-                    Collections.emptyList(),
-                    false,
-                    matchedOutKey,
-                    primaryOutCount,
-                    extras
-            ));
-            if (!extraAltFluidInputVariants.isEmpty()) {
-                int vIdx = 0;
-                for (List<IngredientSpec> altInputs : extraAltFluidInputVariants) {
-                    out.add(new RecipeStep(
-                            rid + ":flalt" + (vIdx++),
-                            stepKind,
-                            entry.recipeMapName,
-                            minTier,
-                            requiredCircuit,
-                            reqHeat,
-                            reqCleanroom,
-                            isRecycle,
-                            outChance,
-                            actualFlOutSlots,
-                            primaryOutSlotIdx,
-                            isCauldronMap ? 10 : Math.max(1, r.mDuration),
-                            altInputs,
-                            Collections.emptyList(),
-                            false,
-                            matchedOutKey,
-                            primaryOutCount,
-                            extras
-                    ));
-                }
-            }
-            perMapCount.put(entry.recipeMapName, mapSoFar + 1);
-            added++;
-        }
-    }
-
-    private void collectFurnaceFromIndex(List<IndexedFurnace> list, List<RecipeStep> out) {
-        if (list == null || list.isEmpty()) return;
-        // 熔炉回收类输入已在 indexFurnaceRecipes 阶段提前过滤剔除！
-        int limit = Math.min(256, list.size());
-        emitFurnaceSteps(list.subList(0, limit), false, out);
-    }
-
-    private void emitFurnaceSteps(List<IndexedFurnace> list, boolean isRecycle, List<RecipeStep> out) {
-        int cookTicks = CutCornersFurnaceTiming.currentTicks();
-        for (IndexedFurnace f : list) {
-            ItemKey inKey = ItemKeyAdapter.fromStack(f.input);
-            ItemKey outKey = ItemKeyAdapter.fromStack(f.output);
-            if (inKey == null || outKey == null) continue;
-            List<ItemKey> oreAlts = expandFurnaceOreInputKeys(f.input, f.output);
-            if (oreAlts.isEmpty()) continue;
-            IngredientSpec inSpec = IngredientSpec.consumedAny(oreAlts, 1, inKey.displayName);
-
-            out.add(new RecipeStep(
-                    "furnace:" + inKey.canonicalKey() + "->" + outKey.canonicalKey(),
-                    RecipeStep.Kind.SMELTING,
-                    "vanilla:furnace",
-                    0,
-                    -1,
-                    0,
-                    false,
-                    isRecycle,
-                    cookTicks,
-                    Collections.singletonList(inSpec),
-                    Collections.emptyList(),
-                    false,
-                    outKey,
-                    f.output.stackSize,
-                    Collections.emptyList()
-            ));
-        }
-    }
-
-    /**
-     * 为原版熔炉烧炼配方展开同材质矿辞等价原料（如 {@code dustIron} 同时兼容 GT 铁粉与 EIO 铁粉，FIX-068），
-     * 并将原键与 {@code gregtech:} 官方统一变体排在前列。
-     */
-    private static List<ItemKey> expandFurnaceOreInputKeys(ItemStack inStack, ItemStack expectedOutput) {
-        List<ItemKey> alts = new ArrayList<>();
-        addFurnaceInputIfMatching(inStack, expectedOutput, alts);
-        if (alts.isEmpty()) return alts;
-        try {
-            int[] ids = OreDictionary.getOreIDs(inStack);
-            if (ids != null) {
-                for (int id : ids) {
-                    String tag = OreDictionary.getOreName(id);
-                    if (!isSmeltingOreExpandableTag(tag) || !OreDictionary.doesOreNameExist(tag)) continue;
-                    List<ItemStack> ores = OreDictionary.getOres(tag);
-                    if (ores == null) continue;
-                    // 优先加入 gregtech: 官方变体，再加入其余跨模组等价变体
-                    for (ItemStack ore : ores) {
-                        if (ore != null && ore.getItem() != null) {
-                            String rn = ItemKeyAdapter.getCachedRegistryId(ore.getItem());
-                            if (rn != null && rn.startsWith("gregtech:")) {
-                                addFurnaceInputIfMatching(ore, expectedOutput, alts);
-                            }
-                        }
-                        if (alts.size() >= MAX_ORE_ALTERNATIVES) break;
-                    }
-                    for (ItemStack ore : ores) {
-                        addFurnaceInputIfMatching(ore, expectedOutput, alts);
-                        if (alts.size() >= MAX_ORE_ALTERNATIVES) break;
-                    }
-                }
-            }
-        } catch (Throwable ignored) {}
-        return alts;
-    }
-
-    private static void addFurnaceInputIfMatching(ItemStack candidate, ItemStack expectedOutput, List<ItemKey> alts) {
-        if (candidate == null || candidate.getItem() == null || alts.size() >= MAX_ORE_ALTERNATIVES) return;
-        if (candidate.getItemDamage() == OreDictionary.WILDCARD_VALUE) {
-            // 某个具体 meta 可能覆盖通配烧炼配方，只加入查过产物的具体变体。
-            Item item = candidate.getItem();
-            addConcreteFurnaceInput(new ItemStack(item, 1, 0), expectedOutput, alts);
-            if (item.getHasSubtypes()) {
-                List<ItemStack> variants = new ArrayList<>();
-                try {
-                    item.getSubItems(item, null, variants);
-                } catch (LinkageError | RuntimeException ignored) {
-                    return;
-                }
-                for (ItemStack variant : variants) {
-                    addConcreteFurnaceInput(variant, expectedOutput, alts);
-                    if (alts.size() >= MAX_ORE_ALTERNATIVES) break;
-                }
-            }
-        } else {
-            addConcreteFurnaceInput(candidate, expectedOutput, alts);
-        }
-    }
-
-    private static void addConcreteFurnaceInput(ItemStack candidate, ItemStack expectedOutput, List<ItemKey> alts) {
-        if (candidate == null || candidate.getItem() == null || candidate.getItemDamage() == OreDictionary.WILDCARD_VALUE) return;
-        // 共享矿辞的粉末可以烧出不同的锭。按当前熔炉实际产物（含数量、meta 和 NBT）确认。
-        ItemStack result = FurnaceRecipes.smelting().getSmeltingResult(candidate);
-        if (ItemStack.areItemStacksEqual(result, expectedOutput)) addAltItemKey(candidate, alts);
-    }
-
-    private static boolean isSmeltingOreExpandableTag(String tag) {
-        if (tag == null || tag.length() < 4) return false;
-        return (tag.startsWith("dust") && !tag.startsWith("dustTiny") && !tag.startsWith("dustSmall"))
-                || (tag.startsWith("ore") && !"ore".equals(tag))
-                || tag.startsWith("crushed")
-                || (tag.startsWith("ingot") && !tag.startsWith("ingotHot"));
-    }
-
-    private static boolean isFurnaceRecycleInput(ItemStack in) {
-        if (in == null || in.getItem() == null) return false;
-        Item item = in.getItem();
-        if (item instanceof net.minecraft.item.ItemArmor
-                || item instanceof net.minecraft.item.ItemTool
-                || item instanceof net.minecraft.item.ItemSword
-                || item instanceof net.minecraft.item.ItemHoe
-                || item instanceof net.minecraft.item.ItemBow
-                || isGtMetaTool(item)) {
-            return true;
-        }
-        String reg = "";
-        String unloc = "";
-        String disp = "";
-        StringBuilder oreTags = new StringBuilder();
-        try {
-            String rn = GameData.getItemRegistry().getNameForObject(item);
-            if (rn != null) reg = stripModNamespace(rn);
-        } catch (Throwable ignored) {}
-        try {
-            String u = in.getUnlocalizedName();
-            if (u != null) unloc = u;
-        } catch (Throwable ignored) {}
-        try {
-            String d = in.getDisplayName();
-            if (d != null) disp = d;
-        } catch (Throwable ignored) {}
-        try {
-            int[] ids = OreDictionary.getOreIDs(in);
-            if (ids != null) {
-                for (int id : ids) {
-                    String tag = OreDictionary.getOreName(id);
-                    if (tag != null) oreTags.append(' ').append(tag);
-                }
-            }
-        } catch (Throwable ignored) {}
-        return isFurnaceRecycleInputToken((reg + " " + unloc + " " + disp + oreTags).toLowerCase(Locale.ROOT));
     }
 
     /**
@@ -2508,7 +1223,7 @@ public final class InGameRecipeSource implements IRecipeSource {
             Item gtTool = GameData.getItemRegistry().getObject("gregtech:gt.metatool.01");
             if (gtTool != null) {
                 List<RecipeStep> extra = new ArrayList<>();
-                collectCraftingFromIndex(snap.craftByExact.get(exactKey(gtTool, 20)), extra);
+                CraftingRecipeReader.collect(snap.craftByExact.get(exactKey(gtTool, 20)), extra);
                 for (RecipeStep r : extra) {
                     if (seenIds.add(r.recipeId)) found.add(r);
                 }
@@ -2520,7 +1235,7 @@ public final class InGameRecipeSource implements IRecipeSource {
             Item rcItem = GameData.getItemRegistry().getObject(rcId);
             if (rcItem != null) {
                 List<RecipeStep> extra = new ArrayList<>();
-                collectCraftingFromIndex(snap.craftByItem.get(rcItem), extra);
+                CraftingRecipeReader.collect(snap.craftByItem.get(rcItem), extra);
                 for (RecipeStep r : extra) {
                     if (seenIds.add(r.recipeId)) found.add(r);
                 }
@@ -2528,82 +1243,8 @@ public final class InGameRecipeSource implements IRecipeSource {
         }
     }
 
-    private void collectCraftingFromIndex(List<IRecipe> list, List<RecipeStep> out) {
-        if (list == null || list.isEmpty()) return;
-        // Bug #9：保留所有优选 GT MetaGeneratedTool 工具材质（木/燧石/青铜/铁/锻铁/钢/
-        // 大马士革钢/不锈钢/钴黄铜/钒钢/钛/钨钢等），使规划器能够从玩家现有库存中
-        // 自动挑选最优的工具材质来制作锯子、锉刀、撬棍等工具！
-        boolean hasAnyPreferredGtTool = false;
-        for (IRecipe r : list) {
-            if (r == null) continue;
-            ItemStack o = r.getRecipeOutput();
-            if (o != null && isGtMetaTool(o.getItem()) && isPreferredToolMaterial(o)) {
-                hasAnyPreferredGtTool = true;
-                break;
-            }
-        }
-        int added = 0;
-        for (IRecipe recipe : list) {
-            if (added >= MAX_CRAFT_RECIPES_PER_ITEM) break;
-            if (recipe == null) continue;
-            ItemStack output = recipe.getRecipeOutput();
-            if (output == null || output.stackSize <= 0) continue;
-            if (hasAnyPreferredGtTool && isGtMetaTool(output.getItem()) && !isPreferredToolMaterial(output)) {
-                continue;
-            }
-            ItemKey outKey = ItemKeyAdapter.fromStack(output);
-            if (outKey == null) continue;
-
-            RecipeStep parsed = parseCraftingRecipe(recipe, outKey, output.stackSize, added);
-            if (parsed != null) {
-                out.add(parsed);
-                added++;
-            }
-        }
-    }
-
-    /** 为 GT MetaGeneratedTools 与铁路撬棍计算耐久/等级品质评分（Bug #9）。 */
-    private static int computeToolQualityScore(ItemStack output) {
-        if (output == null || output.getItem() == null) return 0;
-        if (isGtMetaTool(output.getItem()) && output.hasTagCompound() && output.getTagCompound().hasKey("GT.ToolStats")) {
-            NBTTagCompound stats = output.getTagCompound().getCompoundTag("GT.ToolStats");
-            long maxDmg = stats.getLong("MaxDamage");
-            if (maxDmg <= 0) maxDmg = stats.getInteger("MaxDamage");
-            int quality = stats.getInteger("HarvestLevel");
-            if (quality <= 0) quality = stats.getInteger("ToolQuality");
-            int base = (int) Math.min(500_000L, Math.max(1L, maxDmg / 100L));
-            return base + quality * 80;
-        }
-        String reg = GameData.getItemRegistry().getNameForObject(output.getItem());
-        if ("Railcraft:tool.crowbar".equals(reg)) return 250;
-        if ("Railcraft:tool.crowbar.reinforced".equals(reg)) return 512;
-        if ("Railcraft:tool.crowbar.magic".equals(reg)) return 600;
-        if ("Railcraft:tool.crowbar.void".equals(reg)) return 700;
-        return 0;
-    }
-
-    private static boolean isGtProgrammedCircuit(ItemStack stack) {
-        if (stack == null || stack.getItem() == null) return false;
-        String reg = GameData.getItemRegistry().getNameForObject(stack.getItem());
-        if (reg != null && reg.contains("integrated_circuit")) return true;
-        try {
-            String unloc = stack.getUnlocalizedName();
-            return unloc != null && unloc.contains("integrated_circuit");
-        } catch (Throwable ignored) {
-            return false;
-        }
-    }
-
-    /**
-     * Bug #95 / #113 / #123：纯分类器，用于识别普通 GTRecipe 输入中属于严格等价功能家族的物品
-     * （{@code dreamcraft:CircuitLV..UV} 电路占位物品与 {@code craftingLens*} 透镜），其成员在 GT5U 机器配方中始终可互换。
-     *
-     * <p>对于具体的 GT 电路物品（例如电路组装机配方中的良品集成电路 {@code gt.metaitem.03@32079}），
-     * 在普通 {@link GTRecipe} 槽位上有意不将其扩展到整个 {@code circuit*} 同等级矿辞 ——
-     * 因为 GT5U 仅当配方使用 {@code dreamcraft:Circuit*} 占位符或 {@link GTRecipe.GTRecipe_WithAlt}
-     * （{@code mOreDictAlt}/{@code mOreDictIds}）时才接受任意同级电路！</p>
-     */
-    public static boolean isGtOreExpandableInput(String regId, java.util.Collection<String> oreTags) {
+    /** 电路占位符和透镜可以按功能替换。具体型号的 GT 电路只有在原配方列出替代物时才能替换。 */
+    public static boolean isGtOreExpandableInput(String regId, Collection<String> oreTags) {
         if (regId != null && regId.startsWith("dreamcraft:Circuit")) {
             return true;
         }
@@ -2615,139 +1256,8 @@ public final class InGameRecipeSource implements IRecipeSource {
         return false;
     }
 
-    private static boolean isExpandableGtOreTag(String regId, String tag) {
-        if (tag == null || tag.isEmpty()) return false;
-        if (tag.startsWith("craftingLens")) return true;
-        return tag.startsWith("circuit") && regId != null && regId.startsWith("dreamcraft:Circuit");
-    }
-
     /**
-     * Bug #95 / #103 / #113 / #114：通用 GT5U 通配符输入展开器。
-     * 综合查询 GT5U 原生的 {@link GTRecipe.GTRecipe_WithAlt#mOreDictAlt} / {@code mOreDictIds}、
-     * {@link GTOreDictUnificator#getAssociation(ItemStack)}、Forge {@link OreDictionary#WILDCARD_VALUE}（32767）
-     * 具体子物品以及严格等价的电路/透镜 OreDict 家族 —— 同时绝不错误地跨材质展开普通 {@link GTRecipe} 的特定材料槽位
-     * （例如严禁混淆硅橡胶锭与普通橡胶锭）。
-     */
-    private static List<ItemKey> expandGtRecipeInputKeys(GTRecipe recipe, int inputIdx, ItemStack inStack, ItemKey primaryKey) {
-        if (inStack == null || inStack.getItem() == null || primaryKey == null) return null;
-        List<ItemKey> alts = new ArrayList<>();
-
-        // 1. GT5U GTRecipe_WithAlt 显式声明的单槽替代物品堆叠与 OreDict ID
-        if (recipe instanceof GTRecipe.GTRecipe_WithAlt) {
-            GTRecipe.GTRecipe_WithAlt altRec = (GTRecipe.GTRecipe_WithAlt) recipe;
-            if (altRec.mOreDictAlt != null && inputIdx >= 0 && inputIdx < altRec.mOreDictAlt.length
-                    && altRec.mOreDictAlt[inputIdx] != null) {
-                for (ItemStack altStack : altRec.mOreDictAlt[inputIdx]) {
-                    addAltItemKey(altStack, alts);
-                    if (alts.size() >= MAX_ORE_ALTERNATIVES) break;
-                }
-            }
-            if (alts.size() < MAX_ORE_ALTERNATIVES && altRec.mOreDictIds != null
-                    && inputIdx >= 0 && inputIdx < altRec.mOreDictIds.length && altRec.mOreDictIds[inputIdx] >= 0) {
-                try {
-                    String oreName = OreDictionary.getOreName(altRec.mOreDictIds[inputIdx]);
-                    if (oreName != null && !oreName.isEmpty() && !"Unknown".equals(oreName)
-                            && OreDictionary.doesOreNameExist(oreName)) {
-                        List<ItemStack> ores = OreDictionary.getOres(oreName);
-                        if (ores != null) {
-                            for (ItemStack ore : ores) {
-                                addAltItemKey(ore, alts);
-                                if (alts.size() >= MAX_ORE_ALTERNATIVES) break;
-                            }
-                        }
-                    }
-                } catch (Throwable ignored) {}
-            }
-        }
-
-        // 2. Bug #114：Forge OreDictionary.WILDCARD_VALUE (32767) -> 展开为具体的 meta 0 及各子物品
-        if (alts.size() < MAX_ORE_ALTERNATIVES && inStack.getItemDamage() == OreDictionary.WILDCARD_VALUE) {
-            Item item = inStack.getItem();
-            addAltItemKey(new ItemStack(item, 1, 0), alts);
-            if (item.getHasSubtypes()) {
-                try {
-                    List<ItemStack> subs = new ArrayList<>();
-                    item.getSubItems(item, null, subs);
-                    for (ItemStack sub : subs) {
-                        addAltItemKey(sub, alts);
-                        if (alts.size() >= MAX_ORE_ALTERNATIVES) break;
-                    }
-                } catch (Throwable ignored) {}
-            }
-        }
-
-        // 3. GT5U GTOreDictUnificator 权威的“前缀+材料”统一关联（对齐 GT5U isInputStackEqual 判定）
-        // Bug #123：除非输入本身是 dreamcraft:Circuit* 等级占位符，否则绝不可将具体电路物品
-        // （如电路组装机中的良品集成电路）跨整个 OrePrefixes.circuit 电压等级强行统一！
-        if (alts.size() < MAX_ORE_ALTERNATIVES && inStack.getItemDamage() != OreDictionary.WILDCARD_VALUE) {
-            try {
-                ItemData assoc = GTOreDictUnificator.getAssociation(inStack);
-                boolean isConcreteCircuit = assoc != null && assoc.mPrefix != null
-                        && "circuit".equals(assoc.mPrefix.name())
-                        && !primaryKey.registryId.startsWith("dreamcraft:Circuit");
-                if (!isConcreteCircuit && assoc != null && assoc.hasValidPrefixMaterialData() && !GTOreDictUnificator.isBlacklisted(inStack)) {
-                    List<ItemStack> unifiedOres = GTOreDictUnificator.getOres(assoc.mPrefix, assoc.mMaterial.mMaterial);
-                    if (unifiedOres != null) {
-                        for (ItemStack ore : unifiedOres) {
-                            // FIX-024：剔除虽在 Forge 矿辞名下但被 GT5U 忽略注册、实机投入机器无法匹配配方的跨模组物品（如匠魂锌曜钢锭）
-                            if (!isGtUnifiedOreAcceptedByRecipeMap(ore, inStack, assoc)) continue;
-                            addAltItemKey(ore, alts);
-                            if (alts.size() >= MAX_ORE_ALTERNATIVES) break;
-                        }
-                    }
-                }
-            } catch (Throwable ignored) {}
-        }
-
-        // 4. 严格等价的 Forge OreDict 家族（dreamcraft:Circuit* 占位符、加工透镜）
-        if (alts.size() < MAX_ORE_ALTERNATIVES && inStack.getItemDamage() != OreDictionary.WILDCARD_VALUE) {
-            List<String> tags = new ArrayList<>();
-            try {
-                int[] ids = OreDictionary.getOreIDs(inStack);
-                if (ids != null) {
-                    for (int id : ids) {
-                        String name = OreDictionary.getOreName(id);
-                        if (name != null) tags.add(name);
-                    }
-                }
-            } catch (Throwable ignored) {}
-            if (isGtOreExpandableInput(primaryKey.registryId, tags)) {
-                for (String tag : tags) {
-                    if (!isExpandableGtOreTag(primaryKey.registryId, tag)) continue;
-                    try {
-                        if (!OreDictionary.doesOreNameExist(tag)) continue;
-                        List<ItemStack> ores = OreDictionary.getOres(tag);
-                        if (ores == null) continue;
-                        for (ItemStack ore : ores) {
-                            addAltItemKey(ore, alts);
-                            if (alts.size() >= MAX_ORE_ALTERNATIVES) break;
-                        }
-                    } catch (Throwable ignored) {}
-                }
-            }
-        }
-
-        if (alts.isEmpty()) return null;
-        if (!primaryKey.registryId.startsWith("dreamcraft:Circuit")
-                && primaryKey.meta != ItemKey.WILDCARD_META
-                && !alts.contains(primaryKey)) {
-            alts.add(0, primaryKey);
-        } else if (alts.isEmpty() || (alts.size() == 1 && alts.get(0).equals(primaryKey))) {
-            return null;
-        }
-        return alts.size() > 1 ? alts : (alts.size() == 1 && !alts.get(0).equals(primaryKey) ? alts : null);
-    }
-
-    private static void addAltItemKey(ItemStack stack, List<ItemKey> out) {
-        if (stack == null || stack.getItem() == null) return;
-        ItemKey k = ItemKeyAdapter.fromStack(stack);
-        if (k != null && !k.registryId.startsWith("dreamcraft:Circuit") && !out.contains(k)) {
-            out.add(k);
-        }
-    }
-
-    /**
-     * 纯可测策略（FIX-024 / BUG-024）：对齐 GT5U {@code RecipeMapBackend} 与 {@code GTOreDictUnificator.isInputStackEqual}
+     * 对齐 GT5U {@code RecipeMapBackend} 与 {@code GTOreDictUnificator.isInputStackEqual}
      * 对普通 {@code GTRecipe}（非 {@code GTRecipe_WithAlt} 显式矿辞槽）的输入物品匹配契约。
      *
      * <p>在 GTNH 2.9.0（{@code B:ignoreTinkerConstruct=true}）中，匠魂浇铸台产出的 {@code TConstruct:materials:15}（锌曜钢锭/Alumite Ingot）
@@ -2767,157 +1277,6 @@ public final class InGameRecipeSource implements IRecipeSource {
                                                          boolean gtIsInputStackEqual) {
             if (directStackMatch) return true;
             return candidateHasMatchingGtAssociation && gtIsInputStackEqual;
-        }
-    }
-
-    /**
-     * 校验 {@code GTOreDictUnificator.getOres} 返回的候选物品栈在实时 GT5U {@code RecipeMap} 中是否真正被接受（FIX-024）。
-     */
-    private static boolean isGtUnifiedOreAcceptedByRecipeMap(ItemStack candidate, ItemStack recipeInput, ItemData recipeAssoc) {
-        if (candidate == null || candidate.getItem() == null || recipeInput == null || recipeInput.getItem() == null) {
-            return false;
-        }
-        ItemStack unifiedTarget = recipeInput;
-        try {
-            ItemStack u = GTOreDictUnificator.get(true, recipeInput);
-            if (u != null && u.getItem() != null) {
-                unifiedTarget = u;
-            }
-        } catch (Throwable ignored) {}
-        boolean directMatch = false;
-        try {
-            directMatch = gregtech.api.util.GTUtility.areStacksEqual(candidate, recipeInput, true)
-                    || gregtech.api.util.GTUtility.areStacksEqual(candidate, unifiedTarget, true);
-        } catch (Throwable ignored) {
-            directMatch = (candidate.getItem() == recipeInput.getItem()
-                    && candidate.getItemDamage() == recipeInput.getItemDamage())
-                    || (candidate.getItem() == unifiedTarget.getItem()
-                    && candidate.getItemDamage() == unifiedTarget.getItemDamage());
-        }
-        boolean hasMatchingAssoc = false;
-        if (recipeAssoc != null && recipeAssoc.hasValidPrefixMaterialData()) {
-            try {
-                ItemData candAssoc = GTOreDictUnificator.getAssociation(candidate);
-                hasMatchingAssoc = candAssoc != null
-                        && candAssoc.hasValidPrefixMaterialData()
-                        && recipeAssoc.toString().equals(candAssoc.toString());
-            } catch (Throwable ignored) {}
-        }
-        boolean inputEqual = false;
-        try {
-            inputEqual = GTOreDictUnificator.isInputStackEqual(candidate, unifiedTarget);
-        } catch (Throwable ignored) {}
-        return GtUnifiedInputPolicy.isUnifiedCandidateAccepted(directMatch, hasMatchingAssoc, inputEqual);
-    }
-
-    private static List<String> expandGtRecipeInputCanonicalKeys(GTRecipe recipe, int inputIdx, ItemStack inStack) {
-        if (inStack == null || inStack.getItem() == null) return null;
-        List<String> keys = new ArrayList<>();
-        String primary = fastCanonicalKey(inStack);
-        if (primary != null && !primary.startsWith("dreamcraft:Circuit")
-                && inStack.getItemDamage() != OreDictionary.WILDCARD_VALUE) {
-            keys.add(primary);
-        }
-
-        if (recipe instanceof GTRecipe.GTRecipe_WithAlt) {
-            GTRecipe.GTRecipe_WithAlt altRec = (GTRecipe.GTRecipe_WithAlt) recipe;
-            if (altRec.mOreDictAlt != null && inputIdx >= 0 && inputIdx < altRec.mOreDictAlt.length
-                    && altRec.mOreDictAlt[inputIdx] != null) {
-                for (ItemStack altStack : altRec.mOreDictAlt[inputIdx]) {
-                    addAltCanonicalKey(altStack, keys);
-                    if (keys.size() >= MAX_ORE_ALTERNATIVES) break;
-                }
-            }
-            if (keys.size() < MAX_ORE_ALTERNATIVES && altRec.mOreDictIds != null
-                    && inputIdx >= 0 && inputIdx < altRec.mOreDictIds.length && altRec.mOreDictIds[inputIdx] >= 0) {
-                try {
-                    String oreName = OreDictionary.getOreName(altRec.mOreDictIds[inputIdx]);
-                    if (oreName != null && !oreName.isEmpty() && !"Unknown".equals(oreName)
-                            && OreDictionary.doesOreNameExist(oreName)) {
-                        List<ItemStack> ores = OreDictionary.getOres(oreName);
-                        if (ores != null) {
-                            for (ItemStack ore : ores) {
-                                addAltCanonicalKey(ore, keys);
-                                if (keys.size() >= MAX_ORE_ALTERNATIVES) break;
-                            }
-                        }
-                    }
-                } catch (Throwable ignored) {}
-            }
-        }
-
-        if (keys.size() < MAX_ORE_ALTERNATIVES && inStack.getItemDamage() == OreDictionary.WILDCARD_VALUE) {
-            Item item = inStack.getItem();
-            addAltCanonicalKey(new ItemStack(item, 1, 0), keys);
-            if (item.getHasSubtypes()) {
-                try {
-                    List<ItemStack> subs = new ArrayList<>();
-                    item.getSubItems(item, null, subs);
-                    for (ItemStack sub : subs) {
-                        addAltCanonicalKey(sub, keys);
-                        if (keys.size() >= MAX_ORE_ALTERNATIVES) break;
-                    }
-                } catch (Throwable ignored) {}
-            }
-        }
-
-        if (keys.size() < MAX_ORE_ALTERNATIVES && inStack.getItemDamage() != OreDictionary.WILDCARD_VALUE) {
-            try {
-                String regForAssoc = GameData.getItemRegistry().getNameForObject(inStack.getItem());
-                ItemData assoc = GTOreDictUnificator.getAssociation(inStack);
-                boolean isConcreteCircuit = assoc != null && assoc.mPrefix != null
-                        && "circuit".equals(assoc.mPrefix.name())
-                        && (regForAssoc == null || !regForAssoc.startsWith("dreamcraft:Circuit"));
-                if (!isConcreteCircuit && assoc != null && assoc.hasValidPrefixMaterialData() && !GTOreDictUnificator.isBlacklisted(inStack)) {
-                    List<ItemStack> unifiedOres = GTOreDictUnificator.getOres(assoc.mPrefix, assoc.mMaterial.mMaterial);
-                    if (unifiedOres != null) {
-                        for (ItemStack ore : unifiedOres) {
-                            // FIX-024：可达性图展开同步过滤不被 GT5U 机器实际接受的跨模组矿辞成员
-                            if (!isGtUnifiedOreAcceptedByRecipeMap(ore, inStack, assoc)) continue;
-                            addAltCanonicalKey(ore, keys);
-                            if (keys.size() >= MAX_ORE_ALTERNATIVES) break;
-                        }
-                    }
-                }
-            } catch (Throwable ignored) {}
-        }
-
-        if (keys.size() < MAX_ORE_ALTERNATIVES && inStack.getItemDamage() != OreDictionary.WILDCARD_VALUE) {
-            String reg = GameData.getItemRegistry().getNameForObject(inStack.getItem());
-            List<String> tags = new ArrayList<>();
-            try {
-                int[] ids = OreDictionary.getOreIDs(inStack);
-                if (ids != null) {
-                    for (int id : ids) {
-                        String name = OreDictionary.getOreName(id);
-                        if (name != null) tags.add(name);
-                    }
-                }
-            } catch (Throwable ignored) {}
-            if (isGtOreExpandableInput(reg, tags)) {
-                for (String tag : tags) {
-                    if (!isExpandableGtOreTag(reg, tag)) continue;
-                    try {
-                        if (!OreDictionary.doesOreNameExist(tag)) continue;
-                        List<ItemStack> ores = OreDictionary.getOres(tag);
-                        if (ores == null) continue;
-                        for (ItemStack ore : ores) {
-                            addAltCanonicalKey(ore, keys);
-                            if (keys.size() >= MAX_ORE_ALTERNATIVES) break;
-                        }
-                    } catch (Throwable ignored) {}
-                }
-            }
-        }
-        if (keys.isEmpty() && primary != null) keys.add(primary);
-        return keys.size() > 1 ? keys : (keys.size() == 1 && !keys.get(0).equals(primary) ? keys : null);
-    }
-
-    private static void addAltCanonicalKey(ItemStack stack, List<String> out) {
-        if (stack == null || stack.getItem() == null) return;
-        String ck = fastCanonicalKey(stack);
-        if (ck != null && !ck.startsWith("dreamcraft:Circuit") && !out.contains(ck)) {
-            out.add(ck);
         }
     }
 
@@ -2973,10 +1332,7 @@ public final class InGameRecipeSource implements IRecipeSource {
         return s;
     }
 
-    /**
-     * Bug #103：针对代表加工零件/机器/工具的 GT5U {@link OrePrefixes} 的纯通用分类器
-     * （此类物品绝不可作为粉碎/重熔回收的原生原料）。
-     */
+    /** 识别已经加工过的 GT 零件，避免把它们当作原生材料回收。 */
     public static boolean isFabricatedGtPrefix(String prefixName) {
         if (prefixName == null || prefixName.isEmpty()) return false;
         String p = prefixName.toLowerCase(Locale.ROOT);
@@ -3002,7 +1358,7 @@ public final class InGameRecipeSource implements IRecipeSource {
     }
 
     /**
-     * Bug #103 & FIX-056：针对代表原生/自然/矿物/建材原料的 GT5U {@link OrePrefixes} 与 Forge OreDict 前缀的纯通用分类器
+     * 针对代表原生/自然/矿物/建材原料的 GT5U {@link OrePrefixes} 与 Forge OreDict 前缀的纯通用分类器
      * （即使被 GT5U 标记为 RECYCLE=true，仍属于合法的正向粉碎加工；严格排除星系 compressedSteel 等航天压缩金属板与热锭/多重锭）。
      */
     public static boolean isRawOrNaturalPrefix(String prefixOrTag) {
@@ -3035,88 +1391,6 @@ public final class InGameRecipeSource implements IRecipeSource {
                 || p.equals("sugarcane") || p.equals("wheat");
     }
 
-    /**
-     * 第一级通用正向加工分类器：结合 GT5U {@link OrePrefixes}、Forge {@link OreDictionary} 及通用材料词干，
-     * 识别所有模组中合法的原生/自然/建材/矿物粉碎原料（砖块、粘土、玻璃、石头、木材、煤炭、农作物、矿石、宝石、金属锭、粉末）——
-     * 即使被 GT5U 标记为 RECYCLE=true 也绝不拦截，同时绝不误放行任何加工机器/零件/工具/护甲！
-     */
-    private static boolean isLegitForwardCrushingRecipe(String mapName, GTRecipe r) {
-        if (mapName == null || r == null || r.mInputs == null || r.mInputs.length == 0) return false;
-        // Bug #110：同时纳入流体提取机（fluidextractor），使 minecraft:glass -> 144L molten.glass (24t) 等干净原生原料
-        // 以及干净的金属锭/粉 -> 熔融金属不会被 GT5U 的 RECYCLE 标记误删（加工零件与聚合物重熔依然由
-        // isLegitForwardCrushStack 和 isUndesirableDecompressionRecipe 严格拦截！）。
-        if (!mapName.contains("macerator") && !mapName.contains("hammer") && !mapName.contains("fluidextractor")) {
-            return false;
-        }
-        boolean hasAnyInput = false;
-        for (ItemStack in : r.mInputs) {
-            if (in == null || in.getItem() == null || in.stackSize <= 0 || isGtProgrammedCircuit(in)) continue;
-            hasAnyInput = true;
-            if (!isLegitForwardCrushStack(in)) {
-                return false;
-            }
-        }
-        return hasAnyInput;
-    }
-
-    private static boolean isLegitForwardCrushStack(ItemStack in) {
-        Item item = in.getItem();
-        if (item instanceof net.minecraft.item.ItemArmor
-                || item instanceof net.minecraft.item.ItemTool
-                || item instanceof net.minecraft.item.ItemSword
-                || item instanceof net.minecraft.item.ItemHoe
-                || item instanceof net.minecraft.item.ItemBow
-                || isGtMetaTool(item)) {
-            return false;
-        }
-        String reg = "";
-        String unloc = "";
-        try {
-            String rn = GameData.getItemRegistry().getNameForObject(item);
-            if (rn != null) reg = rn;
-        } catch (Throwable ignored) {}
-        try {
-            String u = in.getUnlocalizedName();
-            if (u != null) unloc = u;
-        } catch (Throwable ignored) {}
-
-        // 1. 优先检查 GT5U 权威的 OrePrefixes
-        try {
-            ItemData assoc = GTOreDictUnificator.getAssociation(in);
-            if (assoc != null && assoc.mPrefix != null) {
-                String pname = assoc.mPrefix.name();
-                if (isFabricatedGtPrefix(pname)) return false;
-                if (isRawOrNaturalPrefix(pname)) return true;
-            }
-        } catch (Throwable ignored) {}
-
-        // 2. 拒绝任何 GT 加工机器/外壳/框架/零件（meta >= 17000）或黑名单组件词元
-        StringBuilder oreTags = new StringBuilder();
-        List<String> tagList = new ArrayList<>();
-        try {
-            int[] ids = OreDictionary.getOreIDs(in);
-            if (ids != null) {
-                for (int id : ids) {
-                    String tag = OreDictionary.getOreName(id);
-                    if (tag != null) {
-                        tagList.add(tag);
-                        oreTags.append(' ').append(tag);
-                    }
-                }
-            }
-        } catch (Throwable ignored) {}
-        String combined = (stripModNamespace(reg) + " " + unloc + oreTags).toLowerCase(Locale.ROOT);
-        if (isUndesirableGtRecycleInput(reg, in.getItemDamage(), combined, false)) {
-            return false;
-        }
-
-        // 3. 通用 OreDict 原生/自然/建材标签检查（跨所有模组生效！）
-        for (String tag : tagList) {
-            if (isRawOrNaturalPrefix(tag)) return true;
-        }
-        return isLegitForwardCrushInput(reg, in.getItemDamage());
-    }
-
     /** 无 OreDict 元数据时的原生/自然/建材词干纯可测回退分类器。 */
     public static boolean isLegitForwardCrushInput(String reg, int meta) {
         if (reg == null || reg.isEmpty()) return false;
@@ -3124,7 +1398,7 @@ public final class InGameRecipeSource implements IRecipeSource {
                 || reg.startsWith("gregtech:gt.blockcasings") || reg.startsWith("gregtech:gt.blockframes")) {
             return false;
         }
-        // [FIX-033a]：匠魂金属/粘土/空白模具及 GTNH/GT++ 模具与压模机模头属于可复用工装，严禁当作可正向粉碎的原生建材放行
+        // 匠魂铸模和 GT 模头可重复使用，不能按普通建材粉碎。
         String regLower = reg.toLowerCase(Locale.ROOT);
         if ("tconstruct:metalpattern".equals(regLower) || "tconstruct:claypattern".equals(regLower)
                 || "tconstruct:blankpattern".equals(regLower) || "tconstruct:pattern".equals(regLower)
@@ -3157,160 +1431,9 @@ public final class InGameRecipeSource implements IRecipeSource {
                 || path.contains("ceramic") || path.contains("porcelain") || path.contains("coke");
     }
 
-    private static boolean isUndesirableDecompressionRecipe(String mapName, GTRecipe r) {
-        boolean isArc = mapName.contains("arcfurnace");
-        boolean isAlloySmelter = mapName.contains("alloysmelter");
-        boolean isMeltOrCrush = mapName.contains("fluidextractor") || mapName.contains("extractor")
-                || mapName.contains("macerator") || mapName.contains("hammer");
-        if ((!isMeltOrCrush && !isArc && !isAlloySmelter) || r.mInputs == null || r.mInputs.length == 0) return false;
-        // 对于合金炉，过滤掉所有使用模具（锭/粒/块/板）重熔加工零件的回收配方！
-        if (isAlloySmelter) {
-            boolean hasRemeltMold = false;
-            for (ItemStack in : r.mInputs) {
-                if (in != null && in.getItem() != null) {
-                    String rn = GameData.getItemRegistry().getNameForObject(in.getItem());
-                    int dm = in.getItemDamage();
-                    if ("gregtech:gt.metaitem.01".equals(rn) && (dm == 32306 || dm == 32308 || dm == 32309)) {
-                        hasRemeltMold = true;
-                        break;
-                    }
-                }
-            }
-            if (!hasRemeltMold) return false;
-        }
-        boolean isFluidExtractor = mapName.contains("fluidextractor");
-        boolean isMaceratorOrPulverizer = mapName.contains("macerator") || mapName.contains("pulverizer");
-        String primaryFluidOut = (r.mFluidOutputs != null && r.mFluidOutputs.length > 0
-                && r.mFluidOutputs[0] != null && r.mFluidOutputs[0].getFluid() != null)
-                ? r.mFluidOutputs[0].getFluid().getName()
-                : null;
-        boolean requiresMoltenFeedstockAllowlist = isFluidExtractor
-                && PrimaryFeedstockAllowlistPolicy.isMoltenOrPolymerExtractorOutput(primaryFluidOut);
-        boolean requiresMetalRecoveryAllowlist = (isMaceratorOrPulverizer || isArc)
-                && hasMetalOrAlloyRecoveryOutput(r);
-
-        for (ItemStack in : r.mInputs) {
-            if (in == null || in.getItem() == null || in.stackSize <= 0) continue;
-            if (isGtProgrammedCircuit(in)) continue;
-            Item item = in.getItem();
-            if (item instanceof net.minecraft.item.ItemArmor
-                    || item instanceof net.minecraft.item.ItemTool
-                    || item instanceof net.minecraft.item.ItemSword
-                    || item instanceof net.minecraft.item.ItemHoe
-                    || item instanceof net.minecraft.item.ItemBow
-                    || (item.isDamageable() && !item.getHasSubtypes())
-                    || isGtMetaTool(item)) {
-                return true;
-            }
-            String reg = "";
-            String unloc = "";
-            String disp = "";
-            StringBuilder oreTags = new StringBuilder();
-            try {
-                String rn = GameData.getItemRegistry().getNameForObject(item);
-                if (rn != null) reg = rn;
-            } catch (Throwable ignored) {}
-            try {
-                String u = in.getUnlocalizedName();
-                if (u != null) unloc = u;
-            } catch (Throwable ignored) {}
-            try {
-                String d = in.getDisplayName();
-                if (d != null) disp = d;
-            } catch (Throwable ignored) {}
-            try {
-                int[] ids = OreDictionary.getOreIDs(in);
-                if (ids != null) {
-                    for (int id : ids) {
-                        String tag = OreDictionary.getOreName(id);
-                        if (tag != null) oreTags.append(' ').append(tag);
-                    }
-                }
-            } catch (Throwable ignored) {}
-
-            String prefixName = null;
-            if (!(isAlloySmelter && in.stackSize == 0)) {
-                try {
-                    ItemData assoc = GTOreDictUnificator.getAssociation(in);
-                    if (assoc != null && assoc.mPrefix != null) {
-                        prefixName = assoc.mPrefix.name();
-                        if (isFabricatedGtPrefix(prefixName)) {
-                            return true;
-                        }
-                    }
-                } catch (Throwable ignored) {}
-            }
-            // 当合金炉带有锭/粒/块模具时，跳过重熔非原生输入的配方（保留合法的 锭+模具 / 粉+模具 / 沙子+模具 配方！）
-            if (isAlloySmelter && in.stackSize == 0) continue;
-            String combined = (stripModNamespace(reg) + " " + unloc + " " + disp + oreTags).toLowerCase(Locale.ROOT);
-            if (isUndesirableGtRecycleInput(reg, in.getItemDamage(), combined, isArc || isAlloySmelter)) {
-                return true;
-            }
-            // [FIX-056 / BUG-056]：流体提取机熔化产出 molten.* 金属/玻璃/聚合物液体时，严格执行正向初级原材料白名单（默认拒绝一切未列名的成品零件）！
-            if (requiresMoltenFeedstockAllowlist) {
-                if (!PrimaryFeedstockAllowlistPolicy.isAllowedMoltenExtractorFeedstock(
-                        reg, in.getItemDamage(), prefixName, oreTags.toString(), unloc, disp, primaryFluidOut)) {
-                    return true;
-                }
-            }
-            // [FIX-056 / BUG-056]：研磨机或电弧炉产出基础金属/合金粉、锭、粒时，同步执行正向初级原材料白名单，杜绝将火箭部件/燃料罐/大型流体单元/采矿管道磨粉回炉！
-            if (requiresMetalRecoveryAllowlist) {
-                if (!PrimaryFeedstockAllowlistPolicy.isAllowedMetalMaceratorOrArcFeedstock(
-                        reg, in.getItemDamage(), prefixName, oreTags.toString(), unloc, disp)) {
-                    return true;
-                }
-            }
-        }
-        return false;
-    }
-
     /**
-     * 判断研磨机或电弧炉配方的固体产物中是否包含金属/合金粉、金属锭或金属粒（即存在对应 {@link OrePrefixes#ingot} 或标准熔融金属流体的材料，FIX-056）。
-     * 对木末、面粉、生物糠、月岩粉、火星石粉、煤粉等无对应金属锭的非金属粉碎产物返回 {@code false}，保留全部合法自然/作物/星球岩石粉碎链。
-     */
-    private static boolean hasMetalOrAlloyRecoveryOutput(GTRecipe r) {
-        if (r == null || r.mOutputs == null) return false;
-        for (ItemStack out : r.mOutputs) {
-            if (out == null || out.getItem() == null || out.stackSize <= 0) continue;
-            String outReg = "";
-            try {
-                String rn = GameData.getItemRegistry().getNameForObject(out.getItem());
-                if (rn != null) outReg = rn;
-            } catch (Throwable ignored) {}
-            if ("minecraft:iron_ingot".equals(outReg)
-                    || "minecraft:gold_ingot".equals(outReg)
-                    || "minecraft:gold_nugget".equals(outReg)) {
-                return true;
-            }
-            try {
-                ItemData assoc = GTOreDictUnificator.getAssociation(out);
-                if (assoc != null && assoc.mPrefix != null) {
-                    String p = assoc.mPrefix.name();
-                    if ("ingot".equals(p) || "nugget".equals(p)) {
-                        return true;
-                    }
-                    if ("dust".equals(p) || "dustSmall".equals(p) || "dustTiny".equals(p)) {
-                        if (assoc.mMaterial != null && assoc.mMaterial.mMaterial != null) {
-                            gregtech.api.enums.Materials mat = assoc.mMaterial.mMaterial;
-                            if (mat != gregtech.api.enums.Materials.Glass
-                                    && mat != gregtech.api.enums.Materials.Brick
-                                    && (mat.mStandardMoltenFluid != null
-                                            || GTOreDictUnificator.get(OrePrefixes.ingot, mat, 1L) != null)) {
-                                return true;
-                            }
-                        }
-                    }
-                }
-            } catch (Throwable ignored) {}
-        }
-        return false;
-    }
-
-    /**
-     * [FIX-056 / BUG-056]：面向流体提取机（{@code gt.recipe.fluidextractor -> molten.*}）、匠魂冶炼炉（{@code TinkersRecipeBridge}）
-     * 以及金属粉/金属锭粉碎与电弧炉配方的零 MC 依赖正向初级原材料白名单策略。
-     * 核心铁律：默认拒绝（Default Deny）一切未列名的合成成品零件（如星系火箭尾鳍/鼻锥/燃料罐/重型装甲板/航天压缩板、
-     * GT 大型流体单元、采矿管道、林业引擎、OpenComputers 组件等），仅放行矿辞或注册名明确的初级原材料！
+     * 限制提取、冶炼和粉碎配方使用的原料。只允许明确识别的初级原材料进入这些路线，
+     * 避免为了少量金属拆掉玩家已经做好的机器、模具或航天零件。
      */
     public static final class PrimaryFeedstockAllowlistPolicy {
         private PrimaryFeedstockAllowlistPolicy() {}
@@ -3367,7 +1490,7 @@ public final class InGameRecipeSource implements IRecipeSource {
                 return true;
             }
             if ("galacticraftcore:item.basicitem".equals(r)) {
-                // meta 2=原生硅, 3=铜锭, 4=锡锭, 5=铝锭；其余 0..1 太阳能模块、6..11 航天压缩金属板及 12..19 晶圆/频段模块一律禁熔禁磨！
+                // meta 2=原生硅, 3=铜锭, 4=锡锭, 5=铝锭；其余 0..1 太阳能模块、6..11 航天压缩金属板及 12..19 晶圆/频段模块一律禁熔禁磨。
                 return meta < 2 || meta > 5;
             }
             if ("galacticraftcore:item.meteoricironingot".equals(r) && meta != 0) {
@@ -3375,7 +1498,7 @@ public final class InGameRecipeSource implements IRecipeSource {
                 return true;
             }
             if ("galacticraftmars:item.null".equals(r) && meta != 0 && meta != 2) {
-                // meta 0=未加工戴斯(rawDesh), meta 2=戴斯锭(ingotDesh)；其余戴斯杆/T2重型装甲板/压缩戴斯板一律禁熔禁磨！
+                // meta 0=未加工戴斯(rawDesh), meta 2=戴斯锭(ingotDesh)；其余戴斯杆/T2重型装甲板/压缩戴斯板一律禁熔禁磨。
                 return true;
             }
             if ((r.startsWith("galacticraft") || r.startsWith("galaxyspace:") || r.startsWith("extraplanets:"))
@@ -3439,7 +1562,7 @@ public final class InGameRecipeSource implements IRecipeSource {
             return matchesPrimarySolidFeedstockAllowlist(r, meta, gtPrefixName, oreTagsSpaceSeparated, unloc, disp, true);
         }
 
-        /** 判断匠魂冶炼炉输入物品是否属于白名单允许的初级熔融原料（修复旧版末尾漏判放行，未列名一律返回 {@code false}）。 */
+        /** 判断匠魂冶炼炉能否把该物品作为初级熔融原料。 */
         public static boolean isAllowedSmelteryMeltFeedstock(String reg, int meta, String unloc,
                                                              String disp, String oreTagsSpaceSeparated) {
             String r = reg != null ? reg.toLowerCase(Locale.ROOT) : "";
@@ -3599,12 +1722,7 @@ public final class InGameRecipeSource implements IRecipeSource {
         return false;
     }
 
-    /**
-     * Bug #97a / 用户指令：在研磨机、锻造锤、流体提取机、提取机、电弧炉、合金炉重熔以及熔炉中，
-     * 彻底剔除所有拆解/回收配方！
-     * 任何 GT 机器、外壳、框架、工具或加工类元物品（meta >= 17000：板、外壳、细导线、齿轮、转子、杆、弹簧、
-     * 螺栓、螺丝、环、箔、单元、马达、活塞、泵、电路、模具等）严禁作为回收原料 —— 仅放行干净的矿石/粉/锭/粒/宝石/材料块！
-     */
+    /** 区分可供加工的原料和需要保留的零件。粉碎、提取与重熔各自有不同的输入限制。 */
     public static boolean isUndesirableGtRecycleInput(String reg, int meta, String combinedLower, boolean isArcOrRemelt) {
         if (reg != null) {
             if ("gregtech:gt.blockmachines".equals(reg)
@@ -3614,8 +1732,7 @@ public final class InGameRecipeSource implements IRecipeSource {
                 return true;
             }
             String regLower = reg.toLowerCase(Locale.ROOT);
-            // [FIX-033a]：语言无关注册名硬拦截——严禁流体提取机/研磨机/电弧炉/冶炼炉回炉重熔或粉碎任何匠魂金属/粘土/空白铸模、
-            // GTNH NewHorizonsCoreMod / GT++ 模具与挤压模头，或 AE2 压印模板（meta 13..21）！
+            // 先用注册名排除可重复使用的铸模和模头，避免受当前游戏语言影响。
             if ("tconstruct:metalpattern".equals(regLower)
                     || "tconstruct:claypattern".equals(regLower)
                     || "tconstruct:blankpattern".equals(regLower)
@@ -3625,7 +1742,7 @@ public final class InGameRecipeSource implements IRecipeSource {
                     || ("appliedenergistics2:item.itemmultimaterial".equals(regLower) && meta >= 13 && meta <= 21)) {
                 return true;
             }
-            // [FIX-033a & FIX-056]：gregtech:gt.metaitem.01 元数据精确硬守卫（完全与中英文本地化无关！）：
+            // gregtech:gt.metaitem.01 元数据精确硬守卫（完全与中英文本地化无关）：
             // - 12000..16999：高炉热锭与双重/三重/四重/五重锭
             // - 17000..31999：板、外壳、导线、齿轮、转子、杆、弹簧、扇叶、螺栓、螺丝、环、箔、单元
             // - 32300..32766：全部模具/模头（32300..32399）、电路板与大型金属流体单元（32400..32420）、重型合金锭（32462..32464）、覆盖板、马达、泵、活塞、机械臂、传感器、电路与电池
@@ -3634,14 +1751,14 @@ public final class InGameRecipeSource implements IRecipeSource {
                             || (meta >= 32300 && meta <= 32766))) {
                 return true;
             }
-            // Bug #109：对 gt.metaitem.02 / 03 仅屏蔽 17000..31999（保留 gt.metaitem.03@32190 砷化镓晶体等正向晶圆原料！）
+            // 对 gt.metaitem.02 / 03 仅屏蔽 17000..31999（保留 gt.metaitem.03@32190 砷化镓晶体等正向晶圆原料）
             if (("gregtech:gt.metaitem.02".equals(reg) || "gregtech:gt.metaitem.03".equals(reg))
                     && meta >= 17000 && meta < 32000) {
                 return true;
             }
         }
         if (combinedLower != null) {
-            // [FIX-033a]：补充模头、铸模、铸形、空模板、压印模板与高阶机器组件的中文名称拦截兜底
+            // 补充模头、铸模、铸形、空模板、压印模板与高阶机器组件的中文名称拦截兜底
             if (combinedLower.contains("活塞") || combinedLower.contains("马达")
                     || combinedLower.contains("机械臂") || combinedLower.contains("传送带")
                     || combinedLower.contains("电动泵") || combinedLower.contains("电路")
@@ -3736,629 +1853,15 @@ public final class InGameRecipeSource implements IRecipeSource {
             return true;
         }
         if (isArcFurnace) {
-            // 电弧炉与等离子电弧炉同样绝不回收加工过的板材/长杆/木棍/管道。
-            // 干净的原料（铁锭、铜锭、铁块、铜块、沙子、玻璃、煤炭、原木、木板、各类矿粉 dust*）正常放行！
+            // 电弧炉和等离子电弧炉也会回收板材、杆和管道，这里要跳过这些路线。
             return combinedLower.contains("plate") || combinedLower.contains("stick")
                     || combinedLower.contains("rod") || combinedLower.contains("pipe");
         }
         return false;
     }
 
-    private RecipeStep parseCraftingRecipe(IRecipe recipe, ItemKey outKey, int outCount, int idx) {
-        List<IngredientSpec> grid = new ArrayList<>(Collections.nCopies(9, null));
-        boolean shaped = false;
-        int width = 3;
-        int height = 3;
-
-        if (recipe instanceof ShapedRecipes) {
-            ShapedRecipes sr = (ShapedRecipes) recipe;
-            shaped = true;
-            width = sr.recipeWidth;
-            height = sr.recipeHeight;
-            if (width > 3 || height > 3 || sr.recipeItems == null) return null;
-            for (int r = 0; r < height && r < 3; r++) {
-                for (int c = 0; c < width && c < 3; c++) {
-                    int pos = r * width + c;
-                    ItemStack st = pos < sr.recipeItems.length ? sr.recipeItems[pos] : null;
-                    if (st != null) {
-                        IngredientSpec spec = toCraftingIngredient(st);
-                        if (spec == null) return null;
-                        grid.set(r * 3 + c, spec);
-                    }
-                }
-            }
-        } else if (recipe instanceof ShapelessRecipes) {
-            ShapelessRecipes sl = (ShapelessRecipes) recipe;
-            if (sl.recipeItems == null || sl.recipeItems.size() > 9) return null;
-            shaped = false;
-            int slot = 0;
-            for (Object obj : sl.recipeItems) {
-                if (slot >= 9) break;
-                if (obj != null) {
-                    if (!(obj instanceof ItemStack)) return null;
-                    IngredientSpec spec = toCraftingIngredient((ItemStack) obj);
-                    if (spec == null) return null;
-                    grid.set(slot++, spec);
-                }
-            }
-            width = slot <= 4 ? 2 : 3;
-            height = slot <= 4 ? 2 : 3;
-        } else if (recipe instanceof ShapedOreRecipe) {
-            ShapedOreRecipe sor = (ShapedOreRecipe) recipe;
-            shaped = true;
-            width = readShapedOreWidth(sor);
-            height = readShapedOreHeight(sor);
-            Object[] items = sor.getInput();
-            if (items == null) return null;
-            for (int r = 0; r < height && r < 3; r++) {
-                for (int c = 0; c < width && c < 3; c++) {
-                    int pos = r * width + c;
-                    if (pos < items.length && items[pos] != null) {
-                        IngredientSpec spec = toOreCraftingIngredient(items[pos]);
-                        if (spec == null) return null;
-                        grid.set(r * 3 + c, spec);
-                    }
-                }
-            }
-        } else if (recipe instanceof ShapelessOreRecipe) {
-            ShapelessOreRecipe slor = (ShapelessOreRecipe) recipe;
-            shaped = false;
-            int slot = 0;
-            for (Object obj : slor.getInput()) {
-                if (slot >= 9) break;
-                if (obj != null) {
-                    IngredientSpec spec = toOreCraftingIngredient(obj);
-                    if (spec == null) return null;
-                    grid.set(slot++, spec);
-                }
-            }
-            width = slot <= 4 ? 2 : 3;
-            height = slot <= 4 ? 2 : 3;
-        } else {
-            // 针对 IC2 AdvRecipe 与 AdvShapelessRecipe 的可选反射支持（例如：通用流体单元！）
-            String clsName = recipe.getClass().getName();
-            if ("ic2.core.AdvRecipe".equals(clsName)) {
-                shaped = true;
-                width = readIntField(recipe, "inputWidth", 3);
-                height = readIntField(recipe, "inputHeight", 3);
-                Object[] items = readObjectArrayField(recipe, "input");
-                if (items == null) return null;
-                for (int r = 0; r < height && r < 3; r++) {
-                    for (int c = 0; c < width && c < 3; c++) {
-                        int pos = r * width + c;
-                        if (pos < items.length && items[pos] != null) {
-                            IngredientSpec spec = expandIc2Input(recipe.getClass(), items[pos]);
-                            if (spec == null) return null;
-                            grid.set(r * 3 + c, spec);
-                        }
-                    }
-                }
-            } else if ("ic2.core.AdvShapelessRecipe".equals(clsName)) {
-                shaped = false;
-                Object[] items = readObjectArrayField(recipe, "input");
-                if (items == null) return null;
-                int slot = 0;
-                for (Object obj : items) {
-                    if (slot >= 9) break;
-                    if (obj != null) {
-                        IngredientSpec spec = expandIc2Input(recipe.getClass(), obj);
-                        if (spec == null) return null;
-                        grid.set(slot++, spec);
-                    }
-                }
-                width = slot <= 4 ? 2 : 3;
-                height = slot <= 4 ? 2 : 3;
-            } else if ("minetweaker.mc1710.recipes.ShapedRecipeAdvanced".equals(clsName)) {
-                // CraftTweaker/MineTweaker 高级有序合成配方（在 GTNH 2.9.0 中大量使用！）
-                Object mtRec = readObjectField(recipe, "recipe");
-                if (mtRec == null) return null;
-                shaped = true;
-                try {
-                    Method[] mtMethods = getMineTweakerRecipeMethods(mtRec.getClass(), true);
-                    if (mtMethods == null) return null;
-                    width = ((Number) mtMethods[0].invoke(mtRec)).intValue();
-                    height = ((Number) mtMethods[1].invoke(mtRec)).intValue();
-                    Object[] ings = (Object[]) mtMethods[2].invoke(mtRec);
-                    byte[] xs = (byte[]) mtMethods[3].invoke(mtRec);
-                    byte[] ys = (byte[]) mtMethods[4].invoke(mtRec);
-                    if (ings == null || xs == null || ys == null) return null;
-                    for (int i = 0; i < ings.length && i < xs.length && i < ys.length; i++) {
-                        if (ings[i] == null) continue;
-                        int c = xs[i], r = ys[i];
-                        if (r >= 0 && r < 3 && c >= 0 && c < 3) {
-                            IngredientSpec spec = expandMineTweakerInput(ings[i]);
-                            if (spec == null) return null;
-                            grid.set(r * 3 + c, spec);
-                        }
-                    }
-                } catch (Throwable ignored) {
-                    return null;
-                }
-            } else if ("minetweaker.mc1710.recipes.ShapelessRecipeAdvanced".equals(clsName)) {
-                Object mtRec = readObjectField(recipe, "recipe");
-                if (mtRec == null) return null;
-                shaped = false;
-                try {
-                    Method[] mtMethods = getMineTweakerRecipeMethods(mtRec.getClass(), false);
-                    if (mtMethods == null) return null;
-                    Object[] ings = (Object[]) mtMethods[0].invoke(mtRec);
-                    if (ings == null) return null;
-                    int slot = 0;
-                    for (Object ing : ings) {
-                        if (slot >= 9) break;
-                        if (ing != null) {
-                            IngredientSpec spec = expandMineTweakerInput(ing);
-                            if (spec == null) return null;
-                            grid.set(slot++, spec);
-                        }
-                    }
-                    width = slot <= 4 ? 2 : 3;
-                    height = slot <= 4 ? 2 : 3;
-                } catch (Throwable ignored) {
-                    return null;
-                }
-            } else if ("appeng.recipes.game.ShapedRecipe".equals(clsName)) {
-                // AE2 ShapedRecipe 有序合成配方（ME 驱动器、终端、控制器、接口、线缆！）
-                try {
-                    ensureAe2RecipeReflectInit(recipe.getClass().getClassLoader());
-                    if (ae2ShapedIsEnabled == null || Boolean.FALSE.equals(ae2ShapedIsEnabled.invoke(recipe))) return null;
-                    shaped = true;
-                    width = ((Number) ae2ShapedGetWidth.invoke(recipe)).intValue();
-                    height = ((Number) ae2ShapedGetHeight.invoke(recipe)).intValue();
-                    Object[] ings = (Object[]) ae2ShapedGetIngredients.invoke(recipe);
-                    if (ings == null) return null;
-                    for (int r = 0; r < height && r < 3; r++) {
-                        for (int c = 0; c < width && c < 3; c++) {
-                            int pos = r * width + c;
-                            if (pos < ings.length && ings[pos] != null) {
-                                IngredientSpec spec = expandAe2Input(ings[pos]);
-                                if (spec == null) return null;
-                                grid.set(r * 3 + c, spec);
-                            }
-                        }
-                    }
-                } catch (Throwable ignored) {
-                    return null;
-                }
-            } else if ("appeng.recipes.game.ShapelessRecipe".equals(clsName)) {
-                try {
-                    ensureAe2RecipeReflectInit(recipe.getClass().getClassLoader());
-                    if (ae2ShapelessIsEnabled == null || Boolean.FALSE.equals(ae2ShapelessIsEnabled.invoke(recipe))) return null;
-                    shaped = false;
-                    List<?> ings = (List<?>) ae2ShapelessGetInput.invoke(recipe);
-                    if (ings == null) return null;
-                    int slot = 0;
-                    for (Object ing : ings) {
-                        if (slot >= 9) break;
-                        if (ing != null) {
-                            IngredientSpec spec = expandAe2Input(ing);
-                            if (spec == null) return null;
-                            grid.set(slot++, spec);
-                        }
-                    }
-                    width = slot <= 4 ? 2 : 3;
-                    height = slot <= 4 ? 2 : 3;
-                } catch (Throwable ignored) {
-                    return null;
-                }
-            } else {
-                return null;
-            }
-        }
-
-        // 绝不可将有序配方整体向上或向左平移：原版 ShapedRecipes、ShapedOreRecipe、GTNH ShapedUniversalRecipe
-        // 以及 CraftTweaker ShapedRecipe 在匹配时仅允许相对于配方自身坐标的非负偏移（dx, dy >= 0）！
-        // 顶部有空行的配方（例如位于第 1..2 行的未烧制粘土桶 clayBucketUnfired）必须保留其原始行列槽位。
-        int nonEmptyCount = 0;
-        for (int i = 0; i < 9; i++) {
-            if (grid.get(i) != null) {
-                nonEmptyCount++;
-            }
-        }
-        if (nonEmptyCount == 0) return null;
-        // 无序配方统一规范化排布至左上角 2x2 子网格或紧凑连续槽位，防止稀疏槽位在 2x2 背包合成时越界丢料
-        if (!shaped) {
-            grid = RecipeStep.GridLayoutPolicy.normalize3x3ShapelessGrid(grid);
-        }
-
-        List<IngredientSpec> aggregated = aggregateGridIngredients(grid);
-        if (aggregated.isEmpty()) return null;
-
-        // [FIX-067]：仅过滤单槽等量纯换皮配方（如 1x 任意木模具桌 -> 1x 橡木模具桌）；
-        // 对多原料或多合一矿辞升级配方（如 GT++ 用 treeSapling 合成雨林橡树树苗 miscutils:blockRainforestOakSapling@0），
-        // 从矿辞候选列表中剥离产物自身以避免自环，绝不误将整条合法合成配方丢弃！
-        if (CraftingSelfLoopPolicy.isPureSingleIngredientReskin(aggregated, outKey, outCount)) {
-            return null;
-        }
-        grid = CraftingSelfLoopPolicy.pruneSelfOutputFromGrid(grid, outKey);
-        if (grid == null) {
-            return null;
-        }
-        aggregated = aggregateGridIngredients(grid);
-        if (aggregated.isEmpty()) return null;
-
-        // 有序配方要求包围盒 <= 2x2 且配料全部位于左上角 0..1 行列（且声明宽高 <= 2x2，或为 ShapedUniversalRecipe）；
-        // 无序配方仅要求非空配料总数 <= 4，并由 normalize3x3ShapelessGrid / GridLayoutPolicy 紧凑排入 2x2 槽位。
-        boolean isUniversal = "com.dreammaster.recipes.ShapedUniversalRecipe".equals(recipe.getClass().getName());
-        boolean fits2x2 = RecipeStep.GridLayoutPolicy.canLiveRecipeFit2x2(
-                grid, shaped, width, height, isUniversal);
-        RecipeStep.Kind kind = fits2x2 ? RecipeStep.Kind.CRAFTING_2X2 : RecipeStep.Kind.CRAFTING_3X3;
-
-        // Bug #7：在 extraOutputs 中记录合成返还容器（如 clayBucketWater -> clayBucketFired、water_bucket -> bucket），
-        // 使 ProductionPlanner 能够在多波次合成中循环回收并重新接水复用桶容器！
-        Map<ItemKey, Integer> returnedContainers = new LinkedHashMap<>();
-        for (IngredientSpec sp : aggregated) {
-            if (sp.nonConsumed || sp.isProgrammedCircuit || sp.alternatives.isEmpty()) continue;
-            ItemKey chosenContainer = null;
-            int chosenScale = 1;
-            for (ItemKey alt : sp.alternatives) {
-                ItemStack repStack = ItemKeyAdapter.toStack(alt);
-                if (repStack == null || repStack.getItem() == null || !repStack.getItem().hasContainerItem(repStack)) {
-                    continue;
-                }
-                try {
-                    ItemStack cont = repStack.getItem().getContainerItem(repStack);
-                    if (cont != null && cont.getItem() != null && cont.stackSize > 0) {
-                        ItemKey contKey = ItemKeyAdapter.fromStack(cont);
-                        if (contKey != null && !contKey.matches(alt)) {
-                            if (chosenContainer == null || "minecraft:bucket".equals(contKey.registryId)) {
-                                chosenContainer = contKey;
-                                chosenScale = cont.stackSize;
-                                if ("minecraft:bucket".equals(contKey.registryId)) {
-                                    break;
-                                }
-                            }
-                        }
-                    }
-                } catch (Throwable ignored) {}
-            }
-            if (chosenContainer != null) {
-                returnedContainers.merge(chosenContainer, chosenScale * Math.max(1, sp.count), Integer::sum);
-            }
-        }
-        List<RecipeStep.ItemAmount> extraOutputs = Collections.emptyList();
-        if (!returnedContainers.isEmpty()) {
-            extraOutputs = new ArrayList<>(returnedContainers.size());
-            for (Map.Entry<ItemKey, Integer> ce : returnedContainers.entrySet()) {
-                extraOutputs.add(new RecipeStep.ItemAmount(ce.getKey(), ce.getValue()));
-            }
-        }
-
-        int toolScore = computeToolQualityScore(recipe.getRecipeOutput());
-
-        return new RecipeStep(
-                "craft:" + idx + ":" + outKey.canonicalKey(),
-                kind,
-                "vanilla:crafting_table",
-                0,
-                -1,
-                0,
-                false,
-                false,
-                10000,
-                -1,
-                0,
-                1,
-                aggregated,
-                grid,
-                shaped,
-                outKey,
-                outCount,
-                extraOutputs,
-                toolScore
-        );
-    }
-
-    private static IngredientSpec expandIc2Input(Class<?> recipeClass, Object rawInput) {
-        try {
-            Method expand = getIc2AdvExpandMethod(recipeClass.getClassLoader());
-            if (expand != null) {
-                Object res = expand.invoke(null, rawInput);
-                if (res instanceof List) {
-                    return toOreCraftingIngredient(res);
-                }
-            }
-        } catch (Throwable ignored) {}
-        return toOreCraftingIngredient(rawInput);
-    }
-
-    private static void ensureMineTweakerReflectInit(ClassLoader loader) {
-        if (mtMcReflectInit) return;
-        synchronized (InGameRecipeSource.class) {
-            if (mtMcReflectInit) return;
-            try {
-                Class<?> clsMtMc = Class.forName("minetweaker.api.minecraft.MineTweakerMC", false, loader);
-                Class<?> clsIItemStack = Class.forName("minetweaker.api.item.IItemStack", false, loader);
-                Class<?> clsIIngredient = Class.forName("minetweaker.api.item.IIngredient", false, loader);
-                mtMcGetItemStackMethod = clsMtMc.getMethod("getItemStack", clsIItemStack);
-                mtIngGetItemsMethod = clsIIngredient.getMethod("getItems");
-            } catch (Throwable ignored) {
-                mtMcGetItemStackMethod = null;
-                mtIngGetItemsMethod = null;
-            }
-            mtMcReflectInit = true;
-        }
-    }
-
-    private static Method[] getMineTweakerRecipeMethods(Class<?> mtRecClass, boolean shaped) {
-        if (mtRecClass == null) return null;
-        Method[] cached = MT_RECIPE_METHODS_CACHE.get(mtRecClass);
-        if (cached != null) return cached.length == 0 ? null : cached;
-        try {
-            Method[] resolved = shaped
-                    ? new Method[]{
-                            mtRecClass.getMethod("getWidth"),
-                            mtRecClass.getMethod("getHeight"),
-                            mtRecClass.getMethod("getIngredients"),
-                            mtRecClass.getMethod("getIngredientsX"),
-                            mtRecClass.getMethod("getIngredientsY")
-                    }
-                    : new Method[]{
-                            mtRecClass.getMethod("getIngredients")
-                    };
-            MT_RECIPE_METHODS_CACHE.putIfAbsent(mtRecClass, resolved);
-            return resolved;
-        } catch (Throwable ignored) {
-            MT_RECIPE_METHODS_CACHE.putIfAbsent(mtRecClass, new Method[0]);
-            return null;
-        }
-    }
-
-    private static void ensureAe2RecipeReflectInit(ClassLoader loader) {
-        if (ae2RecipeReflectInit) return;
-        synchronized (InGameRecipeSource.class) {
-            if (ae2RecipeReflectInit) return;
-            try {
-                Class<?> clsShaped = Class.forName("appeng.recipes.game.ShapedRecipe", false, loader);
-                ae2ShapedIsEnabled = clsShaped.getMethod("isEnabled");
-                ae2ShapedGetWidth = clsShaped.getMethod("getWidth");
-                ae2ShapedGetHeight = clsShaped.getMethod("getHeight");
-                ae2ShapedGetIngredients = clsShaped.getMethod("getIngredients");
-
-                Class<?> clsShapeless = Class.forName("appeng.recipes.game.ShapelessRecipe", false, loader);
-                ae2ShapelessIsEnabled = clsShapeless.getMethod("isEnabled");
-                ae2ShapelessGetInput = clsShapeless.getMethod("getInput");
-
-                Class<?> clsIng = Class.forName("appeng.api.recipes.IIngredient", false, loader);
-                ae2IngIsAir = clsIng.getMethod("isAir");
-                ae2IngGetItemStackSet = clsIng.getMethod("getItemStackSet");
-            } catch (Throwable ignored) {
-                ae2ShapedIsEnabled = null;
-                ae2ShapelessIsEnabled = null;
-                ae2IngIsAir = null;
-                ae2IngGetItemStackSet = null;
-            }
-            ae2RecipeReflectInit = true;
-        }
-    }
-
-    /** 将 CraftTweaker/MineTweaker 的 {@code minetweaker.api.item.IIngredient} 展开为 MC 1.7.10 的 ItemStack 列表。 */
-    private static List<ItemStack> expandMineTweakerStacks(Object mtIng) {
-        if (mtIng == null) return Collections.emptyList();
-        try {
-            ensureMineTweakerReflectInit(mtIng.getClass().getClassLoader());
-            Method mGetItems = mtIngGetItemsMethod != null ? mtIngGetItemsMethod : mtIng.getClass().getMethod("getItems");
-            Method mGetStack = mtMcGetItemStackMethod;
-            if (mGetStack == null) return Collections.emptyList();
-            Object itemsObj = mGetItems.invoke(mtIng);
-            if (!(itemsObj instanceof List)) return Collections.emptyList();
-            List<?> mtItems = (List<?>) itemsObj;
-            if (mtItems.isEmpty()) return Collections.emptyList();
-            List<ItemStack> out = new ArrayList<>();
-            for (Object it : mtItems) {
-                if (it == null) continue;
-                Object mcSt = mGetStack.invoke(null, it);
-                if (mcSt instanceof ItemStack && ((ItemStack) mcSt).getItem() != null) {
-                    out.add(((ItemStack) mcSt).copy());
-                    if (out.size() >= MAX_ORE_ALTERNATIVES) break;
-                }
-            }
-            return out;
-        } catch (Throwable ignored) {
-            return Collections.emptyList();
-        }
-    }
-
-    private static IngredientSpec expandMineTweakerInput(Object mtIng) {
-        List<ItemStack> stacks = expandMineTweakerStacks(mtIng);
-        if (stacks.isEmpty()) return null;
-        return toOreCraftingIngredient(stacks);
-    }
-
-    /** 将 AE2 的 {@code appeng.api.recipes.IIngredient}（或原始 ItemStack）展开为 MC 1.7.10 的 ItemStack 列表。 */
-    private static List<ItemStack> expandAe2Stacks(Object aeIng) {
-        if (aeIng == null) return Collections.emptyList();
-        if (aeIng instanceof ItemStack) {
-            return Collections.singletonList(((ItemStack) aeIng).copy());
-        }
-        try {
-            ensureAe2RecipeReflectInit(aeIng.getClass().getClassLoader());
-            Method mIsAir = ae2IngIsAir != null ? ae2IngIsAir : aeIng.getClass().getMethod("isAir");
-            Method mGetSet = ae2IngGetItemStackSet != null ? ae2IngGetItemStackSet : aeIng.getClass().getMethod("getItemStackSet");
-            Object isAir = mIsAir.invoke(aeIng);
-            if (Boolean.TRUE.equals(isAir)) return Collections.emptyList();
-            Object setObj = mGetSet.invoke(aeIng);
-            if (setObj instanceof ItemStack[]) {
-                List<ItemStack> out = new ArrayList<>();
-                for (ItemStack st : (ItemStack[]) setObj) {
-                    if (st != null && st.getItem() != null) {
-                        out.add(st.copy());
-                        if (out.size() >= MAX_ORE_ALTERNATIVES) break;
-                    }
-                }
-                return out;
-            }
-        } catch (Throwable ignored) {}
-        return Collections.emptyList();
-    }
-
-    private static IngredientSpec expandAe2Input(Object aeIng) {
-        List<ItemStack> stacks = expandAe2Stacks(aeIng);
-        if (stacks.isEmpty()) return null;
-        return toOreCraftingIngredient(stacks);
-    }
-
-    private static void addExpandedCraftingAlternatives(ItemStack st, List<ItemKey> alts) {
-        if (st == null || st.getItem() == null) return;
-        ItemKey k = ItemKeyAdapter.fromStack(st);
-        if (k != null && !alts.contains(k)) {
-            alts.add(k);
-        }
-        if (st.getItemDamage() == OreDictionary.WILDCARD_VALUE) {
-            Item item = st.getItem();
-            // FIX-049：仅在具备子类型（hasSubtypes）或不可损耗物品上才将 meta=0 作为子类型展开；
-            // 对 ItemCanisterGeneric 等以损伤值编码液量的可损耗流体容器，damage=0 代表满液状态（#fluid=oil），绝不可混入空罐通配替代项！
-            if (!item.isDamageable() || item.getHasSubtypes()) {
-                ItemKey m0 = ItemKeyAdapter.fromStack(new ItemStack(item, 1, 0));
-                if (m0 != null && !alts.contains(m0)) {
-                    alts.add(m0);
-                }
-            }
-            if (item.getHasSubtypes()) {
-                try {
-                    List<ItemStack> subs = new ArrayList<>();
-                    item.getSubItems(item, null, subs);
-                    for (ItemStack sub : subs) {
-                        ItemKey sk = ItemKeyAdapter.fromStack(sub);
-                        if (sk != null && !alts.contains(sk)) {
-                            alts.add(sk);
-                            if (alts.size() >= MAX_ORE_ALTERNATIVES) break;
-                        }
-                    }
-                } catch (Throwable ignored) {}
-            }
-        }
-    }
-
-    private static IngredientSpec toCraftingIngredient(ItemStack stack) {
-        ItemKey key = ItemKeyAdapter.fromStack(stack);
-        if (key == null) return null;
-        boolean tool = isNonConsumedCraftingTool(stack);
-        if (stack.getItemDamage() == OreDictionary.WILDCARD_VALUE && !tool) {
-            List<ItemKey> alts = new ArrayList<>();
-            addExpandedCraftingAlternatives(stack, alts);
-            if (!alts.isEmpty()) {
-                return IngredientSpec.consumedAny(alts, 1, key.displayName);
-            }
-        }
-        if (tool) {
-            return IngredientSpec.tool(Collections.singletonList(key), key.displayName);
-        }
-        return IngredientSpec.consumed(key, 1);
-    }
-
-    private static IngredientSpec toOreCraftingIngredient(Object entry) {
-        if (entry instanceof ItemStack) {
-            return toCraftingIngredient((ItemStack) entry);
-        }
-        if (entry instanceof List) {
-            List<?> list = (List<?>) entry;
-            if (list.isEmpty()) return null;
-            List<ItemKey> alts = new ArrayList<>();
-            boolean anyTool = false;
-            String label = null;
-            for (Object o : list) {
-                if (o instanceof ItemStack) {
-                    ItemStack st = (ItemStack) o;
-                    boolean tool = isNonConsumedCraftingTool(st);
-                    if (tool) anyTool = true;
-                    int before = alts.size();
-                    addExpandedCraftingAlternatives(st, alts);
-                    if (label == null && alts.size() > before) {
-                        label = alts.get(before).displayName;
-                    }
-                    if (!anyTool && alts.size() >= MAX_ORE_ALTERNATIVES) {
-                        break;
-                    }
-                }
-            }
-            if (alts.isEmpty()) return null;
-            if (anyTool) {
-                alts.sort((a, b) -> {
-                    int pa = a.registryId.contains("metatool") ? 0 : (a.displayName.toLowerCase(Locale.ROOT).contains("single use") ? 2 : 1);
-                    int pb = b.registryId.contains("metatool") ? 0 : (b.displayName.toLowerCase(Locale.ROOT).contains("single use") ? 2 : 1);
-                    return Integer.compare(pa, pb);
-                });
-                return IngredientSpec.tool(alts, alts.get(0).displayName);
-            }
-            return IngredientSpec.consumedAny(alts, 1, label);
-        }
-        return null;
-    }
-
-    private static boolean isNonConsumedCraftingTool(ItemStack stack) {
-        if (stack == null || stack.getItem() == null) return false;
-        Item item = stack.getItem();
-        if (isGtMetaTool(item)) {
-            return true;
-        }
-        try {
-            int[] oreIds = OreDictionary.getOreIDs(stack);
-            if (oreIds != null) {
-                for (int id : oreIds) {
-                    String name = OreDictionary.getOreName(id);
-                    if (name != null && name.startsWith("craftingTool")) {
-                        return true;
-                    }
-                }
-            }
-        } catch (Throwable ignored) {}
-        // 装满流体的容器（水桶、粘土水桶、牛奶桶、流体单元）以及采用损伤值计量液位/气压/电量的星系空罐、氧气罐与电池（FIX-049）
-        // 在工作台合成中属于消耗性组件（如 oilCanisterPartial@32767 若置 damage=0 探测会假装成满油罐返还空罐），绝非免消耗合成工具！
-        if (item instanceof IFluidContainerItem
-                || ItemKeyAdapter.getContainedFluid(stack) != null
-                || ToolSet1710.isNonShatteringGaugeItem(stack)) {
-            return false;
-        }
-        if (item.hasContainerItem(stack)) {
-            try {
-                // 配方原料常带有 OreDictionary.WILDCARD_VALUE (32767) 通配损伤值；
-                // 像木砖模（WoodenBrickForm）这类可损耗合成模具在 damage >= maxDamage（32767 >= 300）时会返回 null，
-                // 因此当配方物品带有通配损伤值时，必须统一使用 damage=0 进行容器返还探测！
-                ItemStack probe = stack;
-                if (stack.getItemDamage() == OreDictionary.WILDCARD_VALUE) {
-                    probe = stack.copy();
-                    probe.setItemDamage(0);
-                    if (ItemKeyAdapter.getContainedFluid(probe) != null) {
-                        return false;
-                    }
-                }
-                ItemStack container = item.getContainerItem(probe);
-                if (container != null && container.getItem() == item) {
-                    if (item.isDamageable() || container.getItemDamage() == probe.getItemDamage()) {
-                        return true;
-                    }
-                }
-            } catch (Throwable ignored) {}
-        }
-        return false;
-    }
-
-    private static List<IngredientSpec> aggregateGridIngredients(List<IngredientSpec> grid) {
-        List<IngredientSpec> result = new ArrayList<>();
-        Map<String, IngredientSpec> consumedByKey = new LinkedHashMap<>();
-        Map<String, Integer> countsByKey = new LinkedHashMap<>();
-
-        for (IngredientSpec spec : grid) {
-            if (spec == null) continue;
-            if (spec.nonConsumed) {
-                result.add(spec);
-            } else {
-                String sig = ingredientSignature(spec);
-                consumedByKey.putIfAbsent(sig, spec);
-                countsByKey.merge(sig, Math.max(1, spec.count), Integer::sum);
-            }
-        }
-        for (Map.Entry<String, IngredientSpec> e : consumedByKey.entrySet()) {
-            IngredientSpec orig = e.getValue();
-            int total = countsByKey.get(e.getKey());
-            result.add(new IngredientSpec(orig.alternatives, total, false, false, -1, orig.label));
-        }
-        return result;
-    }
-
     /**
-     * 覆盖 {@code spec} 中全部替代项的纯 Java 无碰撞签名（绝不只截断取前 4 项！）。
+     * 为全部替代项计算签名，避免只比较前几个候选物品而合并不同的材料。
      */
     public static String ingredientSignature(IngredientSpec spec) {
         if (spec == null || spec.alternatives.isEmpty()) return "";
@@ -4388,7 +1891,7 @@ public final class InGameRecipeSource implements IRecipeSource {
 
     /**
      * 纯 Java 检查：判断有序合成格中的所有非空项是否均落在左上角 2x2 背包合成区（{@code row <= 1 && col <= 1}）内，
-     * 使前期 {@code ShapedUniversalRecipe} 2x2 配方无需 3x3 工作台即可徒手合成！
+     * 使前期 {@code ShapedUniversalRecipe} 2x2 配方无需 3x3 工作台即可徒手合成。
      */
     public static boolean fitsTopLeft2x2Grid(int width, int height, Object[] rawInputs) {
         if (width <= 0 || height <= 0) return false;
@@ -4397,7 +1900,7 @@ public final class InGameRecipeSource implements IRecipeSource {
         boolean anyNonEmpty = false;
         for (int pos = 0; pos < rawInputs.length; pos++) {
             Object o = rawInputs[pos];
-            if (o == null || (o instanceof java.util.Collection && ((java.util.Collection<?>) o).isEmpty())) {
+            if (o == null || (o instanceof Collection && ((Collection<?>) o).isEmpty())) {
                 continue;
             }
             anyNonEmpty = true;
@@ -4425,6 +1928,49 @@ public final class InGameRecipeSource implements IRecipeSource {
         final List<WorldStation> stationsCopy = stationsSnapshot != null
                 ? new ArrayList<>(stationsSnapshot) : Collections.emptyList();
         ClientWarmupManager.runWorldAsync("warmup:reachability", () -> computeReachability(stockCopy, stationsCopy));
+    }
+
+    @Override
+    public RefillRoutes refillRoutes() {
+        return ensureIndexedSnapshot().refills;
+    }
+
+    /** 仅用于估计采集难度。其他维度的矿仍可用现货、指定配方或作为唯一来源。 */
+    private static Set<String> overworldOres() {
+        if (!GtMachineInspector.isGregTechLoaded()) return Collections.emptySet();
+        Set<String> tags = new HashSet<>();
+        for (WorldgenGTOreLayer layer : WorldgenGTOreLayer.sList) {
+            if (layer == null || layer.getWeight() <= 0 || !layer.canGenerateIn("Overworld")) continue;
+            for (IOreMaterial material : new IOreMaterial[]{layer.mPrimary, layer.mSecondary, layer.mBetween, layer.mSporadic}) {
+                if (material != null) tags.add("rawOre" + material.getInternalName());
+            }
+        }
+        return tags;
+    }
+
+    /** 只用常见采集物和现货正推，未登记生产配方的卡片和容器不会凭空变成原料。 */
+    @Override
+    public ReachabilityMap computeMaterialReachability(Map<ItemKey, Integer> stock, List<WorldStation> stations) {
+        RecipeIndexSnapshot snap = ensureIndexedSnapshot();
+        Map<ItemKey, Integer> inputs = snap.gatherableInputs;
+        if (inputs == null) {
+            inputs = new LinkedHashMap<>();
+            ProductionPlanner.ForwardWavePolicy.addWorldMaterials(inputs);
+            Set<String> commonOres = overworldOres();
+            for (String tag : OreDictionary.getOreNames()) {
+                if (!tag.startsWith("rawOre") || (!commonOres.isEmpty() && !commonOres.contains(tag))) continue;
+                for (ItemStack stack : OreDictionary.getOres(tag)) {
+                    ItemKey key = ItemKeyAdapter.fromStack(stack);
+                    if (key != null) inputs.put(key, 1);
+                }
+            }
+            snap.gatherableInputs = Collections.unmodifiableMap(inputs);
+        }
+        Map<ItemKey, Integer> seeds = new LinkedHashMap<>(inputs);
+        stock.forEach((key, count) -> {
+            if (key != null && count != null && count > 0) seeds.put(key, 1);
+        });
+        return computeReachability(seeds, stations);
     }
 
     @Override
@@ -4500,7 +2046,7 @@ public final class InGameRecipeSource implements IRecipeSource {
         boolean hasNasaT1 = false;
         boolean hasTicStencil = false;
         boolean hasTicPartBuilder = false;
-        // 记录是否存在匠魂工具站与工具锻造台站点，以启用裸匠魂工具（ToolCore）组装可达性规则（FIX-012）
+        // 记录是否存在匠魂工具站与工具锻造台站点，以启用裸匠魂工具（ToolCore）组装可达性规则
         boolean hasTicToolStation = false;
         boolean hasTicToolForge = false;
         boolean hasTicSmeltery = false;
@@ -4516,7 +2062,7 @@ public final class InGameRecipeSource implements IRecipeSource {
                 if (s.type == StationType.TIC_PART_BUILDER) hasTicPartBuilder = true;
                 if (s.type == StationType.TIC_TOOL_STATION) hasTicToolStation = true;
                 if (s.type == StationType.TIC_TOOL_FORGE) {
-                    // 工具锻造台向下兼容全部工具站 2..3 部件组装配方，同时解锁 4 部件重型工具（FIX-012）
+                    // 工具锻造台向下兼容全部工具站 2..3 部件组装配方，同时解锁 4 部件重型工具
                     hasTicToolForge = true;
                     hasTicToolStation = true;
                 }
@@ -4533,7 +2079,7 @@ public final class InGameRecipeSource implements IRecipeSource {
         if (GtMachineInspector.isGregTechLoaded() && availableStations != null && !availableStations.isEmpty()) {
             try {
                 for (RecipeMap<?> map : RecipeMap.ALL_RECIPE_MAPS.values()) {
-                    if (map == null || map.unlocalizedName == null || SKIPPED_RECIPE_MAPS.contains(map.unlocalizedName)) continue;
+                    if (map == null || map.unlocalizedName == null || GtRecipeReader.skipsMap(map.unlocalizedName)) continue;
                     String mapName = map.unlocalizedName;
                     boolean anyStationSupportsMap = false;
                     for (WorldStation s : availableStations) {
@@ -4548,11 +2094,8 @@ public final class InGameRecipeSource implements IRecipeSource {
 
                     for (GTRecipe r : map.getAllRecipes()) {
                         try {
-                            if (r == null || !r.mEnabled || r.mHidden || (!isCauldronMap && r.mFakeRecipe)) continue;
-                            if (Boolean.TRUE.equals(r.getMetadataOrDefault(GTRecipeConstants.LOW_GRAVITY, Boolean.FALSE))) continue;
-                            boolean gtTaggedRec = Boolean.TRUE.equals(r.getMetadataOrDefault(GTRecipeConstants.RECYCLE, Boolean.FALSE));
-                            if (gtTaggedRec && !isLegitForwardCrushingRecipe(mapName, r)) continue;
-                            if (isUndesirableDecompressionRecipe(mapName, r)) continue;
+                            if (!GtRecipeReader.isAvailable(mapName, r, isCauldronMap)) continue;
+                            if (GtRecipeReader.isUndesirableDecompressionRecipe(mapName, r)) continue;
 
                             int tier = isCauldronMap ? 0 : RecipeStep.euToTier(r.mEUt);
                             int reqHeat = 0;
@@ -4561,14 +2104,14 @@ public final class InGameRecipeSource implements IRecipeSource {
                             else if (mapName.contains("blastfurnace") && r.mSpecialValue > 0) reqHeat = r.mSpecialValue;
                             boolean reqCr = Boolean.TRUE.equals(r.getMetadataOrDefault(GTRecipeConstants.CLEANROOM, Boolean.FALSE));
 
-                            int flIn = isCauldronMap ? 0 : countValidFluids(r.mFluidInputs);
+                            int flIn = isCauldronMap ? 0 : GtRecipeReader.countValidFluids(r.mFluidInputs);
                             int flOut = isCauldronMap ? 0
                                     : (mapName.contains("distillationtower")
-                                            ? countValidFluids(r.mFluidOutputs)
-                                            : countGuaranteedFluids(r.mFluidOutputs, r.mFluidOutputChances));
-                            int itIn = countValidNonCircuitItems(r.mInputs);
-                            int itOut = countGuaranteedItems(r.mOutputs, r.mOutputChances);
-                            int reqCircuit = extractProgrammedCircuit(r.mInputs);
+                                            ? GtRecipeReader.countValidFluids(r.mFluidOutputs)
+                                            : GtRecipeReader.countGuaranteedFluids(r.mFluidOutputs, r.mFluidOutputChances));
+                            int itIn = GtRecipeReader.countValidNonCircuitItems(r.mInputs);
+                            int itOut = GtRecipeReader.countGuaranteedItems(r.mOutputs, r.mOutputChances);
+                            int reqCircuit = GtRecipeReader.extractProgrammedCircuit(r.mInputs);
 
                             if (!anyStationCanRun(availableStations, mapName, tier, reqHeat, reqCr, reqCircuit, flIn, flOut, itIn, itOut)) {
                                 continue;
@@ -4578,8 +2121,8 @@ public final class InGameRecipeSource implements IRecipeSource {
                             if (r.mInputs != null) {
                                 for (int inIdx = 0; inIdx < r.mInputs.length; inIdx++) {
                                     ItemStack in = r.mInputs[inIdx];
-                                    if (in == null || in.getItem() == null || isGtProgrammedCircuit(in)) continue;
-                                    List<String> oreKeys = expandGtRecipeInputCanonicalKeys(r, inIdx, in);
+                                    if (in == null || in.getItem() == null || GtRecipeReader.isGtProgrammedCircuit(in)) continue;
+                                    List<String> oreKeys = GtIngredientAlternatives.expandGtRecipeInputCanonicalKeys(r, inIdx, in);
                                     if (oreKeys != null && !oreKeys.isEmpty()) {
                                         int[] toks = new int[oreKeys.size()];
                                         for (int oi = 0; oi < oreKeys.size(); oi++) {
@@ -4593,14 +2136,14 @@ public final class InGameRecipeSource implements IRecipeSource {
                                 }
                             }
                             if (r.mSpecialItems != null) {
-                                List<ItemStack> spList = extractSpecialItemStacks(r.mSpecialItems);
+                                List<ItemStack> spList = GtRecipeReader.extractSpecialItemStacks(r.mSpecialItems);
                                 if (!spList.isEmpty()) {
-                                    Set<Integer> spToks = new java.util.LinkedHashSet<>();
+                                    Set<Integer> spToks = new LinkedHashSet<>();
                                     boolean hasNonCircuitSpecial = false;
                                     for (ItemStack sp : spList) {
-                                        if (isGtProgrammedCircuit(sp)) continue;
+                                        if (GtRecipeReader.isGtProgrammedCircuit(sp)) continue;
                                         hasNonCircuitSpecial = true;
-                                        List<String> spKeys = expandGtRecipeInputCanonicalKeys(r, -1, sp);
+                                        List<String> spKeys = GtIngredientAlternatives.expandGtRecipeInputCanonicalKeys(r, -1, sp);
                                         if (spKeys != null && !spKeys.isEmpty()) {
                                             for (String sk : spKeys) {
                                                 spToks.add(builder.intern(sk));
@@ -4645,8 +2188,8 @@ public final class InGameRecipeSource implements IRecipeSource {
                             if (inputGroups.isEmpty()) continue;
 
                             int maxOutSlots = maxOutputSlotsForStations(availableStations, mapName, tier, reqHeat, reqCr, reqCircuit, flIn, flOut, itIn, itOut);
-                            // 预判该配方是否消耗满流体容器，供下方拦截反向排空换取空容器规则（FIX-028）
-                            boolean hasFilledIn = hasAnyFilledFluidContainerInput(r);
+                            // 预判该配方是否消耗满流体容器，供下方拦截反向排空换取空容器规则
+                            boolean hasFilledIn = GtRecipeReader.hasAnyFilledFluidContainerInput(r);
                             List<Integer> outs = new ArrayList<>();
                             if (r.mOutputs != null) {
                                 for (int i = 0; i < r.mOutputs.length; i++) {
@@ -4655,7 +2198,7 @@ public final class InGameRecipeSource implements IRecipeSource {
                                     if (os == null || os.getItem() == null || os.stackSize <= 0) continue;
                                     int ch = (r.mOutputChances != null && i < r.mOutputChances.length) ? r.mOutputChances[i] : 10000;
                                     if (ch <= 0) continue;
-                                    // FIX-028：可达性图同步跳过排空满流体容器换取空容器的反向规则，防止空流体单元产生自依赖虚假可达
+                                    // 可达性图同步跳过排空满流体容器换取空容器的反向规则，防止空流体单元产生自依赖虚假可达
                                     if (ContainerCanningFilterPolicy.shouldSkipFilledToEmptyContainerOutput(
                                             ItemKeyAdapter.isEmptyFluidContainer(os), hasFilledIn)) {
                                         continue;
@@ -4678,7 +2221,7 @@ public final class InGameRecipeSource implements IRecipeSource {
                                     int ch = (r.mFluidOutputChances != null && i < r.mFluidOutputChances.length) ? r.mFluidOutputChances[i] : 10000;
                                     if (ch < 10000) continue;
                                     String flLower = fs.getFluid().getName().toLowerCase(Locale.ROOT);
-                                    // FIX-027：单流体输出槽（flOut == 1）机器支持在 GUI 内直接用空容器从输出流体槽取液
+                                    // 单流体输出槽（flOut == 1）机器支持在 GUI 内直接用空容器从输出流体槽取液
                                     if (flOut == 1 && !isCanner) {
                                         tankProducedFluids.add(flLower);
                                     }
@@ -4697,7 +2240,7 @@ public final class InGameRecipeSource implements IRecipeSource {
             }
         }
 
-        // 2. 加入原版熔炉规则（回收类输入已在 indexFurnaceRecipes 阶段提前剔除！）
+        // 2. 加入原版熔炉规则（回收类输入已在 indexFurnaceRecipes 阶段提前剔除）
         if (hasFurnace) {
             for (List<IndexedFurnace> list : snap.furnaceByExact.values()) {
                 for (IndexedFurnace f : list) {
@@ -4729,9 +2272,9 @@ public final class InGameRecipeSource implements IRecipeSource {
                 if (out == null || out.getItem() == null || out.stackSize <= 0) continue;
                 String outK = fastCanonicalKey(out, itemRegCache);
                 if (outK == null) continue;
-                if (isGtMetaTool(out.getItem()) && !isPreferredToolMaterial(out)) continue;
+                if (isGtMetaTool(out.getItem()) && !CraftingRecipeReader.isPreferredToolMaterial(out)) continue;
 
-                List<int[]> groups = extractCraftingReachGroups(rec, hasCraftingTable, builder, itemRegCache);
+                List<int[]> groups = CraftingRecipeReader.reachabilityInputs(rec, hasCraftingTable, builder, itemRegCache);
                 if (groups != null && !groups.isEmpty()) {
                     builder.addRule(groups, Collections.singletonList(builder.intern(outK)));
                 }
@@ -4753,7 +2296,7 @@ public final class InGameRecipeSource implements IRecipeSource {
                     addRecipeStepReachRule(rs, builder);
                 }
             }
-            // FIX-012：当基地存在匠魂工具站或工具锻造台时，将所有合法可造的裸匠魂工具组装路线加入可达性闭包
+            // 当基地存在匠魂工具站或工具锻造台时，将所有合法可造的裸匠魂工具组装路线加入可达性闭包
             if (hasTicToolStation || hasTicToolForge) {
                 for (RecipeStep rs : TinkersRecipeBridge.getAllBareToolReachabilityRecipes(
                         hasTicToolStation, hasTicToolForge)) {
@@ -4841,10 +2384,10 @@ public final class InGameRecipeSource implements IRecipeSource {
         if (hasGtCokeOven || hasRailcraftCokeOven) {
             tankProducedFluids.add("creosote");
         }
-        // 3d-储罐直灌（[FIX-007] + [FIX-027 / BUG-027]）：
+        // 3d-储罐直灌：
         // 1) 当存在流体装罐机（gt.recipe.canner）时，所有已注册流体容器均可由「空容器 + 流体 -> 满容器」单向合成；
         // 2) 即使未建造流体装罐机，凡由在线单流体槽 GT5u 机器（如 LV 基础离心机产氮气、焦炉产杂酚油、电解机产氢气）直接产出的流体，
-        //    亦可通过机器输出流体槽（FluidSlotSyncHandler）直接用空单元/空桶灌装成对应满容器！
+        //    亦可通过机器输出流体槽（FluidSlotSyncHandler）直接用空单元/空桶灌装成对应满容器。
         if (hasFluidCanner || !tankProducedFluids.isEmpty()) {
             // 为 Forge FluidContainerRegistry 中已注册的固定容量容器（桶、粘土桶、GT/IC2 专用流体单元等）添加「空容器 + 流体 -> 满容器」规则
             try {
@@ -4943,7 +2486,7 @@ public final class InGameRecipeSource implements IRecipeSource {
 
     private static String buildGraphSignature(List<WorldStation> availableStations) {
         return stationCapabilitySignature(availableStations)
-                + "|lines=" + com.gtnhrts.production.lines.ProductionLineStore.get().getRevision();
+                + "|lines=" + ProductionLineStore.get().getRevision();
     }
 
     private static String buildStockSignature(Map<ItemKey, Integer> initialStock) {
@@ -4980,11 +2523,11 @@ public final class InGameRecipeSource implements IRecipeSource {
         builder.addRule(groups, Collections.singletonList(outTok));
     }
 
-    private static String fastCanonicalKey(ItemStack stack) {
+    static String fastCanonicalKey(ItemStack stack) {
         return fastCanonicalKey(stack, null);
     }
 
-    private static String fastCanonicalKey(ItemStack stack, Map<Item, String> itemRegCache) {
+    static String fastCanonicalKey(ItemStack stack, Map<Item, String> itemRegCache) {
         if (stack == null || stack.getItem() == null) return null;
         Item item = stack.getItem();
         String reg = itemRegCache != null ? itemRegCache.get(item) : null;
@@ -4995,9 +2538,9 @@ public final class InGameRecipeSource implements IRecipeSource {
         }
         int meta = stack.getItemDamage();
         if (item.isDamageable() && !item.getHasSubtypes()) meta = ItemKey.WILDCARD_META;
-        if (item instanceof net.minecraftforge.fluids.IFluidContainerItem) {
+        if (item instanceof IFluidContainerItem) {
             try {
-                FluidStack fs = ((net.minecraftforge.fluids.IFluidContainerItem) item).getFluid(stack);
+                FluidStack fs = ((IFluidContainerItem) item).getFluid(stack);
                 if (fs != null && fs.getFluid() != null && fs.amount > 0) {
                     reg = reg + "#fluid=" + fs.getFluid().getName().toLowerCase(Locale.ROOT);
                 }
@@ -5006,206 +2549,13 @@ public final class InGameRecipeSource implements IRecipeSource {
         return reg + "@" + meta;
     }
 
-    private List<int[]> extractCraftingReachGroups(IRecipe rec, boolean has3x3,
-                                                   GraphBuilder builder, Map<Item, String> itemRegCache) {
-        List<Object> rawSlots = new ArrayList<>();
-        int w = 3, h = 3;
-        if (rec instanceof ShapedRecipes) {
-            ShapedRecipes sr = (ShapedRecipes) rec;
-            w = sr.recipeWidth; h = sr.recipeHeight;
-            if (w > 3 || h > 3) return null;
-            if (!has3x3 && (w > 2 || h > 2)) return null;
-            if (sr.recipeItems != null) Collections.addAll(rawSlots, (Object[]) sr.recipeItems);
-        } else if (rec instanceof ShapelessRecipes) {
-            ShapelessRecipes sl = (ShapelessRecipes) rec;
-            if (sl.recipeItems == null || sl.recipeItems.size() > 9) return null;
-            if (!has3x3 && sl.recipeItems.size() > 4) return null;
-            rawSlots.addAll(sl.recipeItems);
-        } else if (rec instanceof ShapedOreRecipe) {
-            ShapedOreRecipe sor = (ShapedOreRecipe) rec;
-            w = readShapedOreWidth(sor); h = readShapedOreHeight(sor);
-            Object[] arr = sor.getInput();
-            if (arr == null) return null;
-            if (!has3x3 && (w > 2 || h > 2)) {
-                boolean isUniversal = "com.dreammaster.recipes.ShapedUniversalRecipe".equals(rec.getClass().getName());
-                if (!isUniversal || !fitsTopLeft2x2Grid(w, h, arr)) {
-                    return null;
-                }
-            }
-            Collections.addAll(rawSlots, arr);
-        } else if (rec instanceof ShapelessOreRecipe) {
-            ShapelessOreRecipe slor = (ShapelessOreRecipe) rec;
-            if (!has3x3 && slor.getInput().size() > 4) return null;
-            rawSlots.addAll(slor.getInput());
-        } else {
-            String cls = rec.getClass().getName();
-            if ("ic2.core.AdvRecipe".equals(cls) || "ic2.core.AdvShapelessRecipe".equals(cls)) {
-                if ("ic2.core.AdvRecipe".equals(cls)) {
-                    w = readIntField(rec, "inputWidth", 3); h = readIntField(rec, "inputHeight", 3);
-                    if (!has3x3 && (w > 2 || h > 2)) return null;
-                }
-                Object[] arr = readObjectArrayField(rec, "input");
-                if (arr != null) {
-                    Method expand = getIc2AdvExpandMethod(rec.getClass().getClassLoader());
-                    if (expand != null) {
-                        for (Object o : arr) {
-                            if (o != null) {
-                                try {
-                                    rawSlots.add(expand.invoke(null, o));
-                                } catch (Throwable ignored) {}
-                            }
-                        }
-                    }
-                }
-            } else if ("minetweaker.mc1710.recipes.ShapedRecipeAdvanced".equals(cls)) {
-                Object mtRec = readObjectField(rec, "recipe");
-                if (mtRec == null) return null;
-                try {
-                    Method[] mtMethods = getMineTweakerRecipeMethods(mtRec.getClass(), true);
-                    if (mtMethods == null) return null;
-                    w = ((Number) mtMethods[0].invoke(mtRec)).intValue();
-                    h = ((Number) mtMethods[1].invoke(mtRec)).intValue();
-                    if (!has3x3 && (w > 2 || h > 2)) return null;
-                    Object[] ings = (Object[]) mtMethods[2].invoke(mtRec);
-                    if (ings != null) {
-                        for (Object ing : ings) {
-                            if (ing != null) {
-                                List<ItemStack> stks = expandMineTweakerStacks(ing);
-                                if (stks.isEmpty()) return null;
-                                rawSlots.add(stks);
-                            }
-                        }
-                    }
-                } catch (Throwable ignored) {
-                    return null;
-                }
-            } else if ("minetweaker.mc1710.recipes.ShapelessRecipeAdvanced".equals(cls)) {
-                Object mtRec = readObjectField(rec, "recipe");
-                if (mtRec == null) return null;
-                try {
-                    Method[] mtMethods = getMineTweakerRecipeMethods(mtRec.getClass(), false);
-                    if (mtMethods == null) return null;
-                    Object[] ings = (Object[]) mtMethods[0].invoke(mtRec);
-                    if (ings == null) return null;
-                    if (!has3x3 && ings.length > 4) return null;
-                    for (Object ing : ings) {
-                        if (ing != null) {
-                            List<ItemStack> stks = expandMineTweakerStacks(ing);
-                            if (stks.isEmpty()) return null;
-                            rawSlots.add(stks);
-                        }
-                    }
-                } catch (Throwable ignored) {
-                    return null;
-                }
-            } else if ("appeng.recipes.game.ShapedRecipe".equals(cls)) {
-                try {
-                    ensureAe2RecipeReflectInit(rec.getClass().getClassLoader());
-                    if (ae2ShapedIsEnabled == null || Boolean.FALSE.equals(ae2ShapedIsEnabled.invoke(rec))) return null;
-                    w = ((Number) ae2ShapedGetWidth.invoke(rec)).intValue();
-                    h = ((Number) ae2ShapedGetHeight.invoke(rec)).intValue();
-                    if (!has3x3 && (w > 2 || h > 2)) return null;
-                    Object[] ings = (Object[]) ae2ShapedGetIngredients.invoke(rec);
-                    if (ings != null) {
-                        for (Object ing : ings) {
-                            if (ing != null) {
-                                List<ItemStack> stks = expandAe2Stacks(ing);
-                                if (stks.isEmpty()) return null;
-                                rawSlots.add(stks);
-                            }
-                        }
-                    }
-                } catch (Throwable ignored) {
-                    return null;
-                }
-            } else if ("appeng.recipes.game.ShapelessRecipe".equals(cls)) {
-                try {
-                    ensureAe2RecipeReflectInit(rec.getClass().getClassLoader());
-                    if (ae2ShapelessIsEnabled == null || Boolean.FALSE.equals(ae2ShapelessIsEnabled.invoke(rec))) return null;
-                    List<?> ings = (List<?>) ae2ShapelessGetInput.invoke(rec);
-                    if (ings == null) return null;
-                    if (!has3x3 && ings.size() > 4) return null;
-                    for (Object ing : ings) {
-                        if (ing != null) {
-                            List<ItemStack> stks = expandAe2Stacks(ing);
-                            if (stks.isEmpty()) return null;
-                            rawSlots.add(stks);
-                        }
-                    }
-                } catch (Throwable ignored) {
-                    return null;
-                }
-            } else {
-                return null;
-            }
-        }
-
-        List<int[]> groups = new ArrayList<>();
-        Set<String> seenSlotSigs = new HashSet<>();
-        for (Object slotObj : rawSlots) {
-            if (slotObj == null) continue;
-            if (slotObj instanceof ItemStack) {
-                String ck = fastCanonicalKey((ItemStack) slotObj, itemRegCache);
-                if (ck != null && seenSlotSigs.add(ck)) {
-                    groups.add(new int[]{builder.intern(ck)});
-                }
-            } else if (slotObj instanceof List) {
-                List<?> list = (List<?>) slotObj;
-                if (list.isEmpty()) return null;
-                Set<Integer> altToks = new java.util.LinkedHashSet<>();
-                int cap = 0;
-                for (Object o : list) {
-                    if (o instanceof ItemStack) {
-                        ItemStack st = (ItemStack) o;
-                        String ck = fastCanonicalKey(st, itemRegCache);
-                        if (ck != null && altToks.add(builder.intern(ck))) {
-                            cap++;
-                        }
-                        if (st.getItemDamage() == OreDictionary.WILDCARD_VALUE && st.getItem() != null) {
-                            String m0Ck = fastCanonicalKey(new ItemStack(st.getItem(), 1, 0), itemRegCache);
-                            if (m0Ck != null) altToks.add(builder.intern(m0Ck));
-                            if (st.getItem().getHasSubtypes() && cap < MAX_ORE_ALTERNATIVES) {
-                                try {
-                                    List<ItemStack> subs = new ArrayList<>();
-                                    st.getItem().getSubItems(st.getItem(), null, subs);
-                                    for (ItemStack sub : subs) {
-                                        String sck = fastCanonicalKey(sub, itemRegCache);
-                                        if (sck != null && altToks.add(builder.intern(sck))) {
-                                            if (++cap >= MAX_ORE_ALTERNATIVES) break;
-                                        }
-                                    }
-                                } catch (Throwable ignored) {}
-                            }
-                        }
-                        if (cap >= MAX_ORE_ALTERNATIVES) break;
-                    }
-                }
-                if (altToks.isEmpty()) return null;
-                int[] arr = new int[altToks.size()];
-                long sigHash1 = 0xcbf29ce484222325L;
-                long sigHash2 = 17L;
-                int k = 0;
-                for (int t : altToks) {
-                    arr[k++] = t;
-                    sigHash1 = (sigHash1 ^ t) * 0x100000001b3L;
-                    sigHash2 = sigHash2 * 1315423911L + t;
-                }
-                String slotSig = arr.length + ":" + arr[0] + ":" + Long.toHexString(sigHash1) + ":" + Long.toHexString(sigHash2);
-                if (seenSlotSigs.add(slotSig)) {
-                    groups.add(arr);
-                }
-            }
-        }
-        return groups;
-    }
-
     private static int maxOutputSlotsForStations(List<WorldStation> stations, String mapName, int tier,
                                                  int heat, boolean cr, int requiredCircuit,
                                                  int flIn, int flOut, int itIn, int itOut) {
         if (stations == null) return 0;
         int best = 0;
         for (WorldStation s : stations) {
-            if (!s.supportsMachine(mapName, tier, heat, cr)) continue;
+            if (s == null || !s.supportsMachine(mapName, tier, heat, cr)) continue;
             if (!s.supportsCircuit(requiredCircuit)) continue;
             if (s.type == StationType.CAULDRON) {
                 return 99;
@@ -5217,7 +2567,7 @@ public final class InGameRecipeSource implements IRecipeSource {
                 if (flIn <= s.getInputFluidTankCapacity() && flOut <= s.outputHatches.size()
                         && ((itIn == 0 && requiredCircuit < 0) || !s.inputBuses.isEmpty())
                         && (itOut == 0 || !s.outputBuses.isEmpty())) {
-                    // FIX-042：尊重蒸汽研磨机多方块（MTESteamMacerator, gt:out_slots=1）的真实产物槽上限，常规电力多方块仍返回 99
+                    // 尊重蒸汽研磨机多方块（MTESteamMacerator, gt:out_slots=1）的真实产物槽上限，常规电力多方块仍返回 99
                     best = Math.max(best, s.getItemOutputSlots());
                     if (best >= 99) {
                         return 99;
@@ -5250,156 +2600,487 @@ public final class InGameRecipeSource implements IRecipeSource {
         return false;
     }
 
-    private static int extractProgrammedCircuit(ItemStack[] arr) {
-        if (arr == null) return -1;
-        for (ItemStack s : arr) {
-            if (s != null && isGtProgrammedCircuit(s)) {
-                return s.getItemDamage();
+    /**
+     * 原生打包长整型数组，避免在 Horn-SAT 可达性闭包计算期间产生 500k+ 次单元素 {@code long[1]} 堆内存分配。
+     */
+    static final class LongWaiterList {
+        long[] data = new long[4];
+        int size;
+
+        void add(long packed) {
+            if (size == data.length) {
+                data = Arrays.copyOf(data, data.length << 1);
+            }
+            data[size++] = packed;
+        }
+
+        int size() {
+            return size;
+        }
+
+        long get(int idx) {
+            return data[idx];
+        }
+    }
+
+    /** 把配方编译成可达性规则图。玩家和箱子库存变化时可以复用这张图，只重新计算可达的产物。 */
+    public static final class GraphBuilder {
+        private final Map<String, Integer> keyToId = new HashMap<>(8192);
+        private final List<String> idToKey = new ArrayList<>(8192);
+        private final List<LongWaiterList> waiters = new ArrayList<>(8192);
+        private final List<int[]> ruleOutputs = new ArrayList<>(16384);
+        private final List<Integer> ruleGroupCounts = new ArrayList<>(16384);
+        private final List<Integer> zeroInputOutputTokens = new ArrayList<>();
+
+        public int intern(String key) {
+            Integer existing = keyToId.get(key);
+            if (existing != null) return existing;
+            int id = idToKey.size();
+            keyToId.put(key, id);
+            idToKey.add(key);
+            waiters.add(new LongWaiterList());
+            return id;
+        }
+
+        public void addRule(List<int[]> inputGroups, List<Integer> outs) {
+            if (outs == null || outs.isEmpty()) return;
+            if (inputGroups == null || inputGroups.isEmpty()) {
+                for (Integer outTok : outs) {
+                    if (outTok != null) zeroInputOutputTokens.add(outTok);
+                }
+                return;
+            }
+            int rIdx = ruleOutputs.size();
+            int[] outArr = new int[outs.size()];
+            for (int i = 0; i < outs.size(); i++) outArr[i] = outs.get(i);
+            ruleOutputs.add(outArr);
+            ruleGroupCounts.add(inputGroups.size());
+            for (int g = 0; g < inputGroups.size(); g++) {
+                long packed = (((long) rIdx) << 32) | (g & 0xFFFFFFFFL);
+                for (int tok : inputGroups.get(g)) {
+                    waiters.get(tok).add(packed);
+                }
             }
         }
-        return -1;
-    }
 
-    private static int countValidFluids(FluidStack[] arr) {
-        if (arr == null) return 0;
-        int c = 0;
-        for (FluidStack f : arr) if (f != null && f.getFluid() != null && f.amount > 0) c++;
-        return c;
-    }
-
-    private static int countGuaranteedFluids(FluidStack[] arr, int[] chances) {
-        if (arr == null) return 0;
-        int c = 0;
-        for (int i = 0; i < arr.length; i++) {
-            FluidStack f = arr[i];
-            if (f != null && f.getFluid() != null && f.amount > 0) {
-                int ch = (chances != null && i < chances.length) ? chances[i] : 10000;
-                if (ch >= 10000) c++;
+        public CompiledReachabilityGraph build(String signature) {
+            int numTokens = idToKey.size();
+            String[] keysArr = idToKey.toArray(new String[numTokens]);
+            LongWaiterList[] waitersArr = waiters.toArray(new LongWaiterList[numTokens]);
+            int[] wildTokIds = new int[numTokens];
+            String[] wildRegs = new String[numTokens];
+            for (int t = 0; t < numTokens; t++) {
+                String k = keysArr[t];
+                int at = k.lastIndexOf('@');
+                if (at > 0 && !k.startsWith(ItemKey.FLUID_PREFIX)
+                        && !k.startsWith(ItemKey.SMELTERY_FLUID_PREFIX)) {
+                    String reg = k.substring(0, at);
+                    wildRegs[t] = reg;
+                    Integer wid = keyToId.get(reg + "@" + ItemKey.WILDCARD_META);
+                    wildTokIds[t] = (wid != null && wid != t) ? wid : -1;
+                } else {
+                    wildTokIds[t] = -1;
+                }
             }
-        }
-        return c;
-    }
 
-    private static int countValidNonCircuitItems(ItemStack[] arr) {
-        if (arr == null) return 0;
-        int c = 0;
-        for (ItemStack s : arr) if (s != null && s.getItem() != null && !isGtProgrammedCircuit(s)) c++;
-        return c;
-    }
-
-    private static int countGuaranteedItems(ItemStack[] arr, int[] chances) {
-        if (arr == null) return 0;
-        int c = 0;
-        for (int i = 0; i < arr.length; i++) {
-            ItemStack s = arr[i];
-            if (s != null && s.getItem() != null && s.stackSize > 0) {
-                int ch = (chances != null && i < chances.length) ? chances[i] : 10000;
-                if (ch >= 10000) c++;
+            int numRules = ruleOutputs.size();
+            int[][] outsArr = ruleOutputs.toArray(new int[numRules][]);
+            int[] countsArr = new int[numRules];
+            int[] offsetsArr = new int[numRules];
+            int totalGroups = 0;
+            for (int r = 0; r < numRules; r++) {
+                int gc = ruleGroupCounts.get(r);
+                countsArr[r] = gc;
+                offsetsArr[r] = totalGroups;
+                totalGroups += gc;
             }
+
+            int[] zeroOuts;
+            if (zeroInputOutputTokens.isEmpty()) {
+                zeroOuts = EMPTY_INTS;
+            } else {
+                Set<Integer> uniq = new LinkedHashSet<>(zeroInputOutputTokens);
+                zeroOuts = new int[uniq.size()];
+                int zi = 0;
+                for (int tok : uniq) zeroOuts[zi++] = tok;
+            }
+
+            return new CompiledReachabilityGraph(
+                    signature,
+                    Collections.unmodifiableMap(keyToId),
+                    keysArr,
+                    wildTokIds,
+                    wildRegs,
+                    waitersArr,
+                    outsArr,
+                    countsArr,
+                    offsetsArr,
+                    totalGroups,
+                    zeroOuts);
         }
-        return c;
     }
 
-    private static Method getIc2AdvExpandMethod(ClassLoader loader) {
-        if (!ic2AdvReflectInit) {
+    public static final class CompiledReachabilityGraph {
+        public final String signature;
+        final Map<String, Integer> keyToId;
+        final String[] idToKey;
+        final int[] wildcardTokenId;
+        final String[] tokenWildReg;
+        final LongWaiterList[] waiters;
+        final int[][] ruleOutputs;
+        final int[] ruleGroupCounts;
+        final int[] ruleGroupOffsets;
+        final int totalRuleGroups;
+        final int[] zeroInputOutputTokens;
+        /** 不依赖箱内现有库存、仅从原生采集资源出发预计算的精确规范键固有正向 Horn-SAT 波次表。 */
+        final Map<String, Integer> intrinsicExactOut;
+        /** 不依赖箱内现有库存预计算的物品注册名（通配损伤值）最小固有正向 Horn-SAT 波次表。 */
+        final Map<String, Integer> intrinsicWildOut;
+        final ConcurrentHashMap<String, int[]> oreTagIds = new ConcurrentHashMap<>(256);
+        final ConcurrentHashMap<Item, String> itemRegCache = new ConcurrentHashMap<>(2048);
+
+        CompiledReachabilityGraph(String signature,
+                                  Map<String, Integer> keyToId,
+                                  String[] idToKey,
+                                  int[] wildcardTokenId,
+                                  String[] tokenWildReg,
+                                  LongWaiterList[] waiters,
+                                  int[][] ruleOutputs,
+                                  int[] ruleGroupCounts,
+                                  int[] ruleGroupOffsets,
+                                  int totalRuleGroups,
+                                  int[] zeroInputOutputTokens) {
+            this.signature = signature != null ? signature : "";
+            this.keyToId = keyToId;
+            this.idToKey = idToKey;
+            this.wildcardTokenId = wildcardTokenId;
+            this.tokenWildReg = tokenWildReg;
+            this.waiters = waiters;
+            this.ruleOutputs = ruleOutputs;
+            this.ruleGroupCounts = ruleGroupCounts;
+            this.ruleGroupOffsets = ruleGroupOffsets;
+            this.totalRuleGroups = totalRuleGroups;
+            this.zeroInputOutputTokens = zeroInputOutputTokens;
+            // 在编译可达性图时一次性预计算与库存无关的固有正向合成波次，供规划器 O(1) 识别逆向回磨/拆解绕路
+            Map<String, Integer>[] intrinsicMaps = computeIntrinsicWaves();
+            this.intrinsicExactOut = intrinsicMaps[0];
+            this.intrinsicWildOut = intrinsicMaps[1];
+        }
+
+        /**
+         * 预计算与玩家实时箱内库存完全无关的固有正向合成波次：
+         * 仅将「无任何前置生产规则的词元」与「世界原生采集基础物（矿石、原木、沙子、燧石、粘土、水等）」置为波次 0，
+         * 零输入规则产物置为波次 1，执行单次正向 Horn-SAT BFS 传播，使逆向回磨/拆解配方始终满足输入波次不小于产物波次。
+         */
+        @SuppressWarnings("unchecked")
+        private Map<String, Integer>[] computeIntrinsicWaves() {
+            int numTokens = idToKey.length;
+            int numRules = ruleOutputs.length;
+            if (numTokens == 0) {
+                return (Map<String, Integer>[]) new Map<?, ?>[]{Collections.emptyMap(), Collections.emptyMap()};
+            }
+            boolean[] producedByAnyRule = new boolean[numTokens];
+            for (int[] outs : ruleOutputs) {
+                for (int outTok : outs) {
+                    if (outTok >= 0 && outTok < numTokens) {
+                        producedByAnyRule[outTok] = true;
+                    }
+                }
+            }
+            for (int zTok : zeroInputOutputTokens) {
+                if (zTok >= 0 && zTok < numTokens) {
+                    producedByAnyRule[zTok] = true;
+                }
+            }
+
+            int[] tokenDepth = new int[numTokens];
+            Arrays.fill(tokenDepth, -1);
+            int[] remaining = ruleGroupCounts.clone();
+            int[] ruleMaxDepth = new int[numRules];
+            boolean[] groupSat = new boolean[totalRuleGroups];
+            int[] queue = new int[numTokens + 8];
+            int qHead = 0, qTail = 0;
+
+            // 1. 种子入队：无任何生产规则或属于世界原生基础采集物的词元记为波次 0，零输入被动产线产物记为波次 1
+            String wildSuffix = "@" + ItemKey.WILDCARD_META;
+            for (int t = 0; t < numTokens; t++) {
+                String ck = idToKey[t];
+                if (ck == null || ck.endsWith(wildSuffix)) continue;
+                if (!producedByAnyRule[t] || ProductionPlanner.ForwardWavePolicy.isIntrinsicRawBaseCanonicalKey(ck)) {
+                    if (tokenDepth[t] < 0) {
+                        tokenDepth[t] = 0;
+                        queue[qTail++] = t;
+                    }
+                    int wildId = wildcardTokenId[t];
+                    if (wildId >= 0 && tokenDepth[wildId] < 0) {
+                        tokenDepth[wildId] = 0;
+                        queue[qTail++] = wildId;
+                    }
+                }
+            }
+            for (int zOutTok : zeroInputOutputTokens) {
+                if (tokenDepth[zOutTok] < 0) {
+                    tokenDepth[zOutTok] = 1;
+                    queue[qTail++] = zOutTok;
+                    int wildId = wildcardTokenId[zOutTok];
+                    if (wildId >= 0 && tokenDepth[wildId] < 0) {
+                        tokenDepth[wildId] = 1;
+                        queue[qTail++] = wildId;
+                    }
+                }
+            }
+
+            // 2. 正向 Horn-SAT 队列传播：当某条规则的所有输入组均已满足时，其产物固有波次取最大输入波次 + 1
+            while (qHead < qTail) {
+                int tok = queue[qHead++];
+                int depth = tokenDepth[tok];
+                LongWaiterList wList = waiters[tok];
+                long[] wData = wList.data;
+                int wSize = wList.size;
+                for (int i = 0; i < wSize; i++) {
+                    long packed = wData[i];
+                    int rIdx = (int) (packed >>> 32);
+                    int gIdx = (int) (packed & 0xFFFFFFFFL);
+                    int flatGroupIdx = ruleGroupOffsets[rIdx] + gIdx;
+                    if (groupSat[flatGroupIdx]) continue;
+                    groupSat[flatGroupIdx] = true;
+                    if (depth > ruleMaxDepth[rIdx]) ruleMaxDepth[rIdx] = depth;
+                    if (--remaining[rIdx] == 0) {
+                        int outDepth = ruleMaxDepth[rIdx] + 1;
+                        for (int outTok : ruleOutputs[rIdx]) {
+                            if (tokenDepth[outTok] < 0) {
+                                tokenDepth[outTok] = outDepth;
+                                queue[qTail++] = outTok;
+                                int wildId = wildcardTokenId[outTok];
+                                if (wildId >= 0 && tokenDepth[wildId] < 0) {
+                                    tokenDepth[wildId] = outDepth;
+                                    queue[qTail++] = wildId;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 3. 汇总生成只读的精确键波次表与注册名最小通配波次表
+            Map<String, Integer> exact = new HashMap<>(Math.max(16, qTail * 4 / 3 + 1));
+            Map<String, Integer> wild = new HashMap<>(Math.max(16, qTail / 2 + 1));
+            for (int t = 0; t < numTokens; t++) {
+                int d = tokenDepth[t];
+                if (d < 0) continue;
+                exact.put(idToKey[t], d);
+                String reg = tokenWildReg[t];
+                if (reg != null) {
+                    Integer prev = wild.get(reg);
+                    if (prev == null || d < prev) wild.put(reg, d);
+                }
+            }
+            return (Map<String, Integer>[]) new Map<?, ?>[]{
+                    Collections.unmodifiableMap(exact),
+                    Collections.unmodifiableMap(wild)
+            };
+        }
+
+        public int tokenCount() {
+            return idToKey.length;
+        }
+
+        public int ruleCount() {
+            return ruleOutputs.length;
+        }
+
+        /** 预烘焙或注册显式的 {@code oreTag -> 规范化成员键} 映射（对无头单元测试友好）。 */
+        public void registerOreTagMembers(String oreTag, Collection<String> memberCanonicalKeys) {
+            if (oreTag == null || oreTag.isEmpty() || memberCanonicalKeys == null || memberCanonicalKeys.isEmpty()) {
+                return;
+            }
+            Set<Integer> ids = new LinkedHashSet<>();
+            for (String ck : memberCanonicalKeys) {
+                Integer id = keyToId.get(ck);
+                if (id != null) ids.add(id);
+            }
+            if (ids.isEmpty()) {
+                oreTagIds.put(oreTag, EMPTY_INTS);
+                return;
+            }
+            int[] arr = new int[ids.size()];
+            int i = 0;
+            for (int id : ids) arr[i++] = id;
+            oreTagIds.put(oreTag, arr);
+        }
+
+        int[] resolveOreTagMemberIds(String oreTag) {
+            int[] cached = oreTagIds.get(oreTag);
+            if (cached != null) return cached;
+            int[] resolved = EMPTY_INTS;
             try {
-                Class<?> advCls = Class.forName("ic2.core.AdvRecipe", false, loader);
-                ic2AdvExpandMethod = advCls.getMethod("expand", Object.class);
-            } catch (Throwable ignored) {
-                ic2AdvExpandMethod = null;
+                if (OreDictionary.doesOreNameExist(oreTag)) {
+                    List<ItemStack> ores = OreDictionary.getOres(oreTag);
+                    if (ores != null && !ores.isEmpty()) {
+                        Set<Integer> ids = null;
+                        for (ItemStack oreStack : ores) {
+                            String ok = fastCanonicalKey(oreStack, itemRegCache);
+                            if (ok == null) continue;
+                            Integer id = keyToId.get(ok);
+                            if (id != null) {
+                                if (ids == null) ids = new LinkedHashSet<>();
+                                ids.add(id);
+                            }
+                        }
+                        if (ids != null && !ids.isEmpty()) {
+                            resolved = new int[ids.size()];
+                            int idx = 0;
+                            for (int id : ids) resolved[idx++] = id;
+                        }
+                    }
+                }
+            } catch (Throwable ignored) {}
+            int[] prev = oreTagIds.putIfAbsent(oreTag, resolved);
+            return prev != null ? prev : resolved;
+        }
+
+        /**
+         * 针对 {@code initialStock} 执行纯 O(E) 扁平 {@code int[]} Horn-SAT BFS 传播，
+         * 无需重建任何工作站/配方规则即可在 &lt;1.5ms 内完成计算。
+         */
+        public ReachabilityMap propagate(Map<ItemKey, Integer> initialStock) {
+            int numTokens = idToKey.length;
+            int numRules = ruleOutputs.length;
+            int[] tokenDepth = new int[numTokens];
+            Arrays.fill(tokenDepth, -1);
+
+            int[] remaining = ruleGroupCounts.clone();
+            int[] ruleMaxDepth = new int[numRules];
+            boolean[] groupSat = new boolean[totalRuleGroups];
+            int[] queue = new int[numTokens + 8];
+            int qHead = 0, qTail = 0;
+
+            if (initialStock != null) {
+                for (Map.Entry<ItemKey, Integer> e : initialStock.entrySet()) {
+                    if (e.getValue() == null || e.getValue() <= 0 || e.getKey() == null) continue;
+                    ItemKey k = e.getKey();
+                    Integer exactId = keyToId.get(k.canonicalKey());
+                    if (exactId != null && tokenDepth[exactId] < 0) {
+                        tokenDepth[exactId] = 0;
+                        queue[qTail++] = exactId;
+                    }
+                    if (!k.isFluid() && !k.isSmelteryFluid()) {
+                        Integer wildId = keyToId.get(k.registryId + "@" + ItemKey.WILDCARD_META);
+                        if (wildId != null && tokenDepth[wildId] < 0) {
+                            tokenDepth[wildId] = 0;
+                            queue[qTail++] = wildId;
+                        }
+                        // 当库存已持有带 #tic= 签名的成品匠魂工具时，同步激活其裸工具 @0 与通配 @32767 词元为深度 0
+                        int ticIdx = k.registryId.indexOf("#tic=");
+                        if (ticIdx > 0) {
+                            String baseTicReg = k.registryId.substring(0, ticIdx);
+                            Integer baseZeroId = keyToId.get(baseTicReg + "@0");
+                            if (baseZeroId != null && tokenDepth[baseZeroId] < 0) {
+                                tokenDepth[baseZeroId] = 0;
+                                queue[qTail++] = baseZeroId;
+                            }
+                            Integer baseWildId = keyToId.get(baseTicReg + "@" + ItemKey.WILDCARD_META);
+                            if (baseWildId != null && tokenDepth[baseWildId] < 0) {
+                                tokenDepth[baseWildId] = 0;
+                                queue[qTail++] = baseWildId;
+                            }
+                        }
+                        for (String oreTag : k.oreTags) {
+                            if (!isEquivalenceSeedOreTag(oreTag)) continue;
+                            for (int memberId : resolveOreTagMemberIds(oreTag)) {
+                                if (tokenDepth[memberId] < 0) {
+                                    tokenDepth[memberId] = 0;
+                                    queue[qTail++] = memberId;
+                                    int mWild = wildcardTokenId[memberId];
+                                    if (mWild >= 0 && tokenDepth[mWild] < 0) {
+                                        tokenDepth[mWild] = 0;
+                                        queue[qTail++] = mWild;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             }
-            ic2AdvReflectInit = true;
-        }
-        return ic2AdvExpandMethod;
-    }
 
-    private static void ensureShapedOreReflectInit(Class<?> cls) {
-        if (shapedOreReflectInit) return;
-        try {
-            shapedOreWidthMethod = cls.getMethod("gt5u$getWidth");
-            shapedOreHeightMethod = cls.getMethod("gt5u$getHeight");
-        } catch (Throwable ignored) {
-            shapedOreWidthMethod = null;
-            shapedOreHeightMethod = null;
-        }
-        shapedOreReflectInit = true;
-    }
-
-    private static int readShapedOreWidth(ShapedOreRecipe sor) {
-        if (GtMachineInspector.isGregTechLoaded()) {
-            ensureShapedOreReflectInit(sor.getClass());
-            Method m = shapedOreWidthMethod;
-            if (m != null) {
-                try {
-                    Object v = m.invoke(sor);
-                    if (v instanceof Integer && (Integer) v > 0) return (Integer) v;
-                } catch (Throwable ignored) {}
+            // 将零输入规则（例如已启用的 PASSIVE 被动产线）作为深度 1 种子入队
+            for (int zOutTok : zeroInputOutputTokens) {
+                if (tokenDepth[zOutTok] < 0) {
+                    tokenDepth[zOutTok] = 1;
+                    queue[qTail++] = zOutTok;
+                    int wildId = wildcardTokenId[zOutTok];
+                    if (wildId >= 0 && tokenDepth[wildId] < 0) {
+                        tokenDepth[wildId] = 1;
+                        queue[qTail++] = wildId;
+                    }
+                }
             }
-        }
-        return readIntField(sor, "width", 3);
-    }
 
-    private static int readShapedOreHeight(ShapedOreRecipe sor) {
-        if (GtMachineInspector.isGregTechLoaded()) {
-            ensureShapedOreReflectInit(sor.getClass());
-            Method m = shapedOreHeightMethod;
-            if (m != null) {
-                try {
-                    Object v = m.invoke(sor);
-                    if (v instanceof Integer && (Integer) v > 0) return (Integer) v;
-                } catch (Throwable ignored) {}
+            // 2. 正向 Horn-SAT 队列传播：当某条规则的所有输入组均已满足时，其产物固有波次取最大输入波次 + 1
+            while (qHead < qTail) {
+                int tok = queue[qHead++];
+                int depth = tokenDepth[tok];
+                LongWaiterList wList = waiters[tok];
+                long[] wData = wList.data;
+                int wSize = wList.size;
+                for (int i = 0; i < wSize; i++) {
+                    long packed = wData[i];
+                    int rIdx = (int) (packed >>> 32);
+                    int gIdx = (int) (packed & 0xFFFFFFFFL);
+                    int flatGroupIdx = ruleGroupOffsets[rIdx] + gIdx;
+                    if (groupSat[flatGroupIdx]) continue;
+                    groupSat[flatGroupIdx] = true;
+                    if (depth > ruleMaxDepth[rIdx]) ruleMaxDepth[rIdx] = depth;
+                    if (--remaining[rIdx] == 0) {
+                        int outDepth = ruleMaxDepth[rIdx] + 1;
+                        for (int outTok : ruleOutputs[rIdx]) {
+                            if (tokenDepth[outTok] < 0) {
+                                tokenDepth[outTok] = outDepth;
+                                queue[qTail++] = outTok;
+                                int wildId = wildcardTokenId[outTok];
+                                if (wildId >= 0 && tokenDepth[wildId] < 0) {
+                                    tokenDepth[wildId] = outDepth;
+                                    queue[qTail++] = wildId;
+                                }
+                            }
+                        }
+                    }
+                }
             }
-        }
-        return readIntField(sor, "height", 3);
-    }
 
-    private static Field resolveCachedField(Class<?> rootClass, String fieldName) {
-        if (rootClass == null || fieldName == null) return null;
-        String cacheKey = rootClass.getName() + "#" + fieldName;
-        Object cached = REFLECT_FIELD_CACHE.get(cacheKey);
-        if (cached != null) {
-            return cached == MISSING_REFLECT_FIELD ? null : (Field) cached;
-        }
-        Class<?> c = rootClass;
-        while (c != null) {
-            try {
-                Field f = c.getDeclaredField(fieldName);
-                f.setAccessible(true);
-                REFLECT_FIELD_CACHE.putIfAbsent(cacheKey, f);
-                return f;
-            } catch (NoSuchFieldException ignored) {
-                c = c.getSuperclass();
-            } catch (Throwable t) {
-                REFLECT_FIELD_CACHE.putIfAbsent(cacheKey, MISSING_REFLECT_FIELD);
-                return null;
+            Map<String, Integer> exactOut = new HashMap<>(Math.max(16, qTail * 4 / 3 + 1));
+            Map<String, Integer> wildOut = new HashMap<>(Math.max(16, qTail / 2 + 1));
+            for (int t = 0; t < numTokens; t++) {
+                int d = tokenDepth[t];
+                if (d < 0) continue;
+                exactOut.put(idToKey[t], d);
+                String reg = tokenWildReg[t];
+                if (reg != null) {
+                    Integer prev = wildOut.get(reg);
+                    if (prev == null || d < prev) wildOut.put(reg, d);
+                }
             }
+            // 动态配方可能使用静态图未收录的原料。库存本身总是深度 0。
+            if (initialStock != null) {
+                initialStock.forEach((key, amount) -> {
+                    if (key != null && amount != null && amount > 0) {
+                        exactOut.put(key.canonicalKey(), 0);
+                        if (!key.isFluid() && !key.isSmelteryFluid()) {
+                            wildOut.put(key.registryId, 0);
+                            // 同步将库存中带 #tic= 签名的成品匠魂工具映射至裸工具精确键与通配键深度 0
+                            int ticIdx = key.registryId.indexOf("#tic=");
+                            if (ticIdx > 0) {
+                                String baseTicReg = key.registryId.substring(0, ticIdx);
+                                exactOut.put(baseTicReg + "@0", 0);
+                                exactOut.put(baseTicReg + "@" + ItemKey.WILDCARD_META, 0);
+                                wildOut.put(baseTicReg, 0);
+                            }
+                        }
+                    }
+                });
+            }
+            // 将实时库存可达深度与预计算的固有正向波次表一并封装返回
+            return new ReachabilityMap(exactOut, wildOut, this.intrinsicExactOut, this.intrinsicWildOut);
         }
-        REFLECT_FIELD_CACHE.putIfAbsent(cacheKey, MISSING_REFLECT_FIELD);
-        return null;
-    }
-
-    private static int readIntField(Object target, String fieldName, int fallback) {
-        if (target == null) return fallback;
-        try {
-            Field f = resolveCachedField(target.getClass(), fieldName);
-            return f != null ? f.getInt(target) : fallback;
-        } catch (Throwable ignored) {
-            return fallback;
-        }
-    }
-
-    private static Object readObjectField(Object target, String fieldName) {
-        if (target == null) return null;
-        try {
-            Field f = resolveCachedField(target.getClass(), fieldName);
-            return f != null ? f.get(target) : null;
-        } catch (Throwable ignored) {
-            return null;
-        }
-    }
-
-    private static Object[] readObjectArrayField(Object target, String fieldName) {
-        Object v = readObjectField(target, fieldName);
-        return v instanceof Object[] ? (Object[]) v : null;
     }
 }

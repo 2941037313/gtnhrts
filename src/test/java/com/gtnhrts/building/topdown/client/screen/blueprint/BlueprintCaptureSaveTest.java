@@ -1,6 +1,5 @@
 package com.gtnhrts.building.topdown.client.screen.blueprint;
 
-import net.minecraft.nbt.NBTTagCompound;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -22,22 +21,5 @@ class BlueprintCaptureSaveTest {
         Path next = root.resolve("石化_2.nbt");
         BlueprintCaptureSaveJob.publishCapture(pending, next);
         assertArrayEquals(new byte[]{1}, Files.readAllBytes(next));
-    }
-
-    @Test
-    void machineCapturePreservesIdentityWithoutCopyingStoredResources() {
-        NBTTagCompound source = new NBTTagCompound();
-        source.setInteger("mID", 532);
-        source.setShort("mFacing", (short) 4);
-        source.setString("mOwnerName", "test");
-        source.setLong("mStoredEnergy", 2048L);
-        source.setTag("Items", new NBTTagCompound());
-        NBTTagCompound result = BlueprintCaptureSaveJob.machineIdentity(source);
-        assertEquals(532, result.getInteger("mID"));
-        assertEquals(4, result.getShort("mFacing"));
-        assertFalse(result.hasKey("mOwnerName"));
-        assertFalse(result.hasKey("mStoredEnergy"));
-        assertFalse(result.hasKey("Items"));
-        assertTrue(source.hasKey("Items"));
     }
 }

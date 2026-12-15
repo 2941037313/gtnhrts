@@ -98,6 +98,17 @@ public final class DisabledRecipes {
                 return source.computeReachability(initial, stations);
             }
 
+            @Override public boolean hasOnlyRecoveryRecipes(ItemKey key) {
+                return source.hasOnlyRecoveryRecipes(key);
+            }
+
+            @Override public ReachabilityMap computeMaterialReachability(Map<ItemKey, Integer> initial,
+                    List<com.gtnhrts.world.WorldStation> stations) {
+                return source.computeMaterialReachability(initial, stations);
+            }
+
+            @Override public RefillRoutes refillRoutes() { return source.refillRoutes(); }
+
             @Override public DisabledRecipes disabledRecipes() { return DisabledRecipes.this; }
         };
     }
