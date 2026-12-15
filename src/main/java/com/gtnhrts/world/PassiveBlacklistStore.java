@@ -59,6 +59,7 @@ public final class PassiveBlacklistStore {
     private final List<Region> blockedRegions = new ArrayList<>();
     private String loadedWorldKey = "";
     private int loadedDim = Integer.MIN_VALUE;
+    private volatile int revision;
 
     private PassiveBlacklistStore() {}
 
@@ -66,7 +67,11 @@ public final class PassiveBlacklistStore {
         return INSTANCE;
     }
 
-    public void ensureLoadedFor(String worldKey, int dim) {
+    public int getRevision() {
+        return revision;
+    }
+
+    public synchronized void ensureLoadedFor(String worldKey, int dim) {
         if (worldKey == null) worldKey = "";
         if (worldKey.equals(loadedWorldKey) && dim == loadedDim) return;
         loadedWorldKey = worldKey;
@@ -77,15 +82,19 @@ public final class PassiveBlacklistStore {
         if (f != null && f.isFile()) {
             loadFromFile(f, blockedPositions, blockedRegions);
         }
+        revision++;
     }
 
-    public void clearAllInMemory() {
+    public synchronized void clearAllInMemory() {
         blockedPositions.clear();
         blockedRegions.clear();
+        loadedWorldKey = "";
+        loadedDim = Integer.MIN_VALUE;
+        revision++;
     }
 
     /** 若 {@code pos} 被直接拉黑，或位于任意被拉黑的被动产线区域内，则返回 true。 */
-    public boolean isBlacklisted(BlockPos3 pos) {
+    public synchronized boolean isBlacklisted(BlockPos3 pos) {
         if (pos == null) return false;
         if (blockedPositions.contains(pos)) return true;
         for (Region r : blockedRegions) {
@@ -95,9 +104,10 @@ public final class PassiveBlacklistStore {
     }
 
     /** 若某个 {@link WorldStation}（或多方块结构所属的任意仓室/总线）处于黑名单中，则返回 true。 */
-    public boolean isStationBlacklisted(WorldStation st) {
+    public synchronized boolean isStationBlacklisted(WorldStation st) {
         if (st == null) return false;
         if (isBlacklisted(st.pos)) return true;
+        if (isBlacklisted(st.telemetryPos)) return true;
         for (BlockPos3 p : st.inputBuses) if (isBlacklisted(p)) return true;
         for (BlockPos3 p : st.outputBuses) if (isBlacklisted(p)) return true;
         for (BlockPos3 p : st.inputHatches) if (isBlacklisted(p)) return true;
@@ -117,7 +127,7 @@ public final class PassiveBlacklistStore {
     }
 
     /** 切换单方块黑名单状态并立即持久化落盘；返回切换后的最新黑名单状态。 */
-    public boolean toggleBlock(BlockPos3 pos) {
+    public synchronized boolean toggleBlock(BlockPos3 pos) {
         if (pos == null) return false;
         ensureLoadedCurrent();
         boolean nowBlocked;
@@ -132,7 +142,7 @@ public final class PassiveBlacklistStore {
         return nowBlocked;
     }
 
-    public void addBlock(BlockPos3 pos) {
+    public synchronized void addBlock(BlockPos3 pos) {
         if (pos == null) return;
         ensureLoadedCurrent();
         if (blockedPositions.add(pos)) {
@@ -140,7 +150,7 @@ public final class PassiveBlacklistStore {
         }
     }
 
-    public void removeBlock(BlockPos3 pos) {
+    public synchronized void removeBlock(BlockPos3 pos) {
         if (pos == null) return;
         ensureLoadedCurrent();
         if (blockedPositions.remove(pos)) {
@@ -148,14 +158,14 @@ public final class PassiveBlacklistStore {
         }
     }
 
-    public void addRegion(Region region) {
+    public synchronized void addRegion(Region region) {
         if (region == null) return;
         ensureLoadedCurrent();
         blockedRegions.add(region);
         saveCurrent();
     }
 
-    public boolean removeRegionAt(BlockPos3 pos) {
+    public synchronized boolean removeRegionAt(BlockPos3 pos) {
         if (pos == null) return false;
         ensureLoadedCurrent();
         boolean removed = blockedRegions.removeIf(r -> r.contains(pos));
@@ -163,7 +173,7 @@ public final class PassiveBlacklistStore {
         return removed;
     }
 
-    public boolean removeRegion(int index) {
+    public synchronized boolean removeRegion(int index) {
         ensureLoadedCurrent();
         if (index < 0 || index >= blockedRegions.size()) return false;
         blockedRegions.remove(index);
@@ -171,7 +181,7 @@ public final class PassiveBlacklistStore {
         return true;
     }
 
-    public void clearRegions() {
+    public synchronized void clearRegions() {
         ensureLoadedCurrent();
         if (!blockedRegions.isEmpty()) {
             blockedRegions.clear();
@@ -179,19 +189,20 @@ public final class PassiveBlacklistStore {
         }
     }
 
-    public Set<BlockPos3> getBlockedPositions() {
+    public synchronized Set<BlockPos3> getBlockedPositions() {
         return Collections.unmodifiableSet(new LinkedHashSet<>(blockedPositions));
     }
 
-    public List<Region> getBlockedRegions() {
+    public synchronized List<Region> getBlockedRegions() {
         return Collections.unmodifiableList(new ArrayList<>(blockedRegions));
     }
 
-    public int totalEntryCount() {
+    public synchronized int totalEntryCount() {
         return blockedPositions.size() + blockedRegions.size();
     }
 
     private void saveCurrent() {
+        revision++;
         if (loadedWorldKey == null || loadedWorldKey.isEmpty() || loadedDim == Integer.MIN_VALUE) return;
         File f = resolveFile(loadedWorldKey, loadedDim);
         if (f != null) {

@@ -1,5 +1,7 @@
 package com.gtnhrts.production.execution.actions;
 
+import com.gtnhrts.world.StorageAccessConfig;
+
 import com.gtnhrts.navigation.control.InputOverrideHandler;
 
 import com.cleanroommc.modularui.value.sync.FluidSlotSyncHandler;
@@ -24,6 +26,8 @@ import net.minecraftforge.fluids.FluidStack;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
+import java.util.HashMap;
 
 /**
  * 多用途机器产物回收与残留清理执行步骤，服务于以下两大场景：
@@ -44,6 +48,7 @@ public final class MachineRecoveryHarvestAction implements IExecutionStep {
     }
 
     private final List<BlockPos3> targets = new ArrayList<>();
+    private final Map<BlockPos3, WorldStation> owners = new HashMap<>();
     private final boolean harvestOutputsOnlyIfWorking;
     private final GuiClickDriver clicker = new GuiClickDriver();
     private WalkAndOpenAction walkAction;
@@ -96,22 +101,34 @@ public final class MachineRecoveryHarvestAction implements IExecutionStep {
         if (rawPositions == null) return;
         for (BlockPos3 p : rawPositions) {
             if (p == null) continue;
-            WorldStation st = StationRegistry.get().getStationAt(p);
+            WorldStation st = StationRegistry.get().getRecoveryStation(p);
             if (st != null && st.type == StationType.GT_MULTIBLOCK) {
-                for (BlockPos3 ob : st.outputBuses) addUniquePos(ob);
-                for (BlockPos3 oh : st.outputHatches) addUniquePos(oh);
-                for (BlockPos3 ib : st.inputBuses) addUniquePos(ib);
-                for (BlockPos3 ih : st.inputHatches) addUniquePos(ih);
+                for (BlockPos3 ob : st.outputBuses) addUniquePos(ob, st);
+                for (BlockPos3 oh : st.outputHatches) addUniquePos(oh, st);
+                for (BlockPos3 ib : st.inputBuses) addUniquePos(ib, st);
+                for (BlockPos3 ih : st.inputHatches) addUniquePos(ih, st);
             } else {
-                addUniquePos(p);
+                addUniquePos(p, st);
             }
         }
     }
 
-    private void addUniquePos(BlockPos3 p) {
-        if (p != null && !targets.contains(p)) {
+    private void addUniquePos(BlockPos3 p, WorldStation owner) {
+        if (p != null && !owners.containsKey(p)) {
             targets.add(p);
+            owners.put(p, owner);
         }
+    }
+
+    // 多方块仓室不一定独立登记。重查所属控制器，避免保护区更新后继续执行旧的回收列表。
+    private boolean canVisit(BlockPos3 target) {
+        WorldStation old = owners.get(target);
+        if (old == null || !StorageAccessConfig.get().isStationPermitted(target, null)) return false;
+        WorldStation live = StationRegistry.get().getRecoveryStation(old.pos);
+        if (live == null || old.type != live.type || old.metaTileId != live.metaTileId
+                || !java.util.Objects.equals(old.machineId, live.machineId)) return false;
+        return target.equals(live.pos) || live.outputBuses.contains(target) || live.outputHatches.contains(target)
+                || live.inputBuses.contains(target) || live.inputHatches.contains(target);
     }
 
     public int getItemsExtracted() {
@@ -120,6 +137,9 @@ public final class MachineRecoveryHarvestAction implements IExecutionStep {
 
     @Override
     public Status tick(Minecraft mc) {
+        if (phase != Phase.NEXT_TARGET && currentPos != null && !canVisit(currentPos)) {
+            return blocked("在途机器已受保护，停止回收", "Protected machine", currentPos);
+        }
         if (mc == null || mc.thePlayer == null || mc.theWorld == null) {
             failureReason = "Not in world";
             return Status.FAILED;
@@ -136,6 +156,10 @@ public final class MachineRecoveryHarvestAction implements IExecutionStep {
                 }
                 while (targetIdx < targets.size()) {
                     BlockPos3 cand = targets.get(targetIdx++);
+                    if (!canVisit(cand)) {
+                        if (harvestOutputsOnlyIfWorking) return blocked("在途机器未登记或已受保护，请核对产物", "Unknown or protected machine", cand);
+                        continue;
+                    }
                     TileEntity te = mc.theWorld.getTileEntity(cand.x, cand.y, cand.z);
                     if (te == null && harvestOutputsOnlyIfWorking) {
                         return blocked("无法确认在途机器", "Cannot verify machine", cand);
@@ -300,7 +324,7 @@ public final class MachineRecoveryHarvestAction implements IExecutionStep {
     private BlockPos3 peekNextValidTarget(Minecraft mc, int fromIdx) {
         for (int i = fromIdx; i < targets.size(); i++) {
             BlockPos3 cand = targets.get(i);
-            if (cand == null) continue;
+            if (cand == null || !canVisit(cand)) continue;
             if (!mc.theWorld.blockExists(cand.x, cand.y, cand.z)
                     || mc.theWorld.getTileEntity(cand.x, cand.y, cand.z) != null) {
                 return cand;

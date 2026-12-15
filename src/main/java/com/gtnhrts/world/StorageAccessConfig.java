@@ -3,7 +3,9 @@ package com.gtnhrts.world;
 import com.gtnhrts.GtnhRtsMod;
 import com.gtnhrts.RtsConfig;
 import com.gtnhrts.client.RtsI18n;
+import com.gtnhrts.production.lines.ProductionLine;
 import com.gtnhrts.production.lines.ProductionLineStore;
+import com.gtnhrts.production.recipe.ItemKey;
 import net.minecraft.client.Minecraft;
 
 import java.io.File;
@@ -14,9 +16,11 @@ import java.io.OutputStreamWriter;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Properties;
 import java.util.Set;
 
@@ -63,6 +67,7 @@ public final class StorageAccessConfig {
     private final List<PassiveBlacklistStore.Region> whitelistRegions = new ArrayList<>();
     private final Set<BlockPos3> blacklistPositions = new LinkedHashSet<>();
     private final List<PassiveBlacklistStore.Region> blacklistRegions = new ArrayList<>();
+    private final Map<BlockPos3, BlockPos3> chestPartners = new HashMap<>();
 
     private StorageFilterMode filterMode = StorageFilterMode.fromString(RtsConfig.defaultStorageFilterMode);
     private int storageScanRadius = Math.max(4, Math.min(256, RtsConfig.storageScanRadius));
@@ -91,9 +96,10 @@ public final class StorageAccessConfig {
         return INSTANCE;
     }
 
-    /** 单调递增修订版本号，每当存储访问规则发生变更时自增。 */
+    /** 手工禁区、产线和仓储名单中任一项变更都要立即作废库存和规划缓存。 */
     public int getRevision() {
-        return revision;
+        return isolatedTestFile != null ? revision : revision + PassiveBlacklistStore.get().getRevision()
+                + (int) ProductionLineStore.get().getRevision();
     }
 
     /** 为无头单元测试创建独立的基于文件的配置实例，不触碰全局单例或 Minecraft 运行时。 */
@@ -122,6 +128,7 @@ public final class StorageAccessConfig {
     }
 
     private void resetInMemoryToDefaults() {
+        chestPartners.clear();
         whitelistPositions.clear();
         whitelistRegions.clear();
         blacklistPositions.clear();
@@ -394,19 +401,64 @@ public final class StorageAccessConfig {
     //  核心存储访问判定谓词（支持纯 Java 单元测试！）
     // -------------------------------------------------------------------------
 
-    /** 综合距离范围、黑/白/混合过滤模式、PassiveBlacklistStore 与 ProductionLineStore 的实时准入检查。 */
-    public synchronized boolean isStorageReadable(BlockPos3 pos, BlockPos3 playerFeet) {
-        if (pos == null) return false;
-        boolean isWireless = WorldStation.AE2_WIRELESS_POS.equals(pos)
-                || WorldStation.isVirtualBackpackPos(pos);
-        if (!isWireless && isolatedTestFile == null) {
-            if (ProductionLineStore.get().isBlockedFromPublicStorageFetch(pos)) {
-                return false;
+    /** 大箱子只要任一半受保护，就不能从另一半绕过禁令。仅保存扫描得到的实际配对。 */
+    synchronized void rememberChestPartner(BlockPos3 pos, BlockPos3 partner) {
+        if (java.util.Objects.equals(chestPartners.get(pos), partner)) return;
+        BlockPos3 old = chestPartners.remove(pos);
+        if (old != null) chestPartners.remove(old);
+        if (partner != null) {
+            BlockPos3 previous = chestPartners.put(partner, pos);
+            if (previous != null) chestPartners.remove(previous);
+            chestPartners.put(pos, partner);
+        }
+        revision++;
+    }
+
+    private boolean manuallyBlockedAt(BlockPos3 pos) {
+        return isInStorageBlacklist(pos) || (isolatedTestFile == null && !WorldStation.isZeroWalkVirtualStorage(pos)
+                && PassiveBlacklistStore.get().isBlacklisted(pos));
+    }
+
+    /** 手工禁用优先级高于任何产线的端口权限。 */
+    public synchronized boolean isManuallyBlocked(BlockPos3 pos) {
+        BlockPos3 partner = chestPartners.get(pos);
+        return manuallyBlockedAt(pos) || (partner != null && manuallyBlockedAt(partner));
+    }
+
+    /** 专属任务只可访问仍属于该产线、且没有其他禁令的端口。 */
+    public synchronized boolean isLinePortPermitted(ProductionLine line, BlockPos3 pos) {
+        return pos != null && !isManuallyBlocked(pos)
+                && ProductionLineStore.get().ownsUsablePort(line, pos, chestPartners.get(pos))
+                && (!WorldStation.AE2_WIRELESS_POS.equals(pos) || isStorageReadable(pos, null));
+    }
+
+    /** 产线锚点可在禁区内，实际交互只通过声明的端口。 */
+    public synchronized boolean isLinePermitted(ProductionLine line) {
+        if (line == null || !line.enabled) return false;
+        if (line.mode == ProductionLine.Mode.SINGLE_MACHINE_PROXY
+                && (line.machinePos == null || isMachineBlocked(line.machinePos))) return false;
+        if (line.mode != ProductionLine.Mode.PASSIVE) {
+            if (line.inputPorts.isEmpty()) return false;
+            for (ProductionLine.PortBinding input : line.inputPorts) {
+                if (!isLinePortPermitted(line, input.pos)) return false;
             }
         }
-        boolean passiveBlacklisted = (!isWireless && isolatedTestFile == null)
-                && PassiveBlacklistStore.get().isBlacklisted(pos);
-        boolean blacklisted = isInStorageBlacklist(pos) || passiveBlacklisted;
+        for (ProductionLine.PortBinding output : line.outputPorts) {
+            if (isLinePortPermitted(line, output.pos)) return true;
+        }
+        return false;
+    }
+
+    /** 综合距离范围、黑/白/混合过滤模式、PassiveBlacklistStore 与 ProductionLineStore 的实时准入检查。 */
+    public synchronized boolean isStorageReadable(BlockPos3 pos, BlockPos3 playerFeet) {
+        return isStorageReadable(pos, playerFeet, null);
+    }
+
+    public synchronized boolean isStorageReadable(BlockPos3 pos, BlockPos3 playerFeet, ItemKey item) {
+        if (pos == null) return false;
+        if (!WorldStation.isZeroWalkVirtualStorage(pos) && isolatedTestFile == null
+                && ProductionLineStore.get().isBlockedFromPublicStorageFetch(pos, chestPartners.get(pos), item)) return false;
+        boolean blacklisted = isManuallyBlocked(pos);
         boolean whitelisted = isInStorageWhitelist(pos);
         return evaluateStorageAccess(
                 pos,
@@ -420,6 +472,17 @@ public final class StorageAccessConfig {
                 whitelistRespectsRange,
                 hybridIncludeInRange,
                 allowAe2WirelessInWhitelistMode);
+    }
+
+    /** 可读但禁止归仓的产线输出箱，统计库存时须按实际物品逐项核对。 */
+    synchronized boolean hasRestrictedOutput(BlockPos3 pos) {
+        if (isolatedTestFile != null || WorldStation.isZeroWalkVirtualStorage(pos)) return false;
+        ProductionLineStore lines = ProductionLineStore.get();
+        return lines.isBlockedFromPublicDeposit(pos) || lines.isBlockedFromPublicDeposit(chestPartners.get(pos));
+    }
+
+    public synchronized boolean isStorageWritable(BlockPos3 pos, BlockPos3 playerFeet) {
+        return isStorageReadable(pos, playerFeet) && !hasRestrictedOutput(pos);
     }
 
     /** 纯无头可测的存储访问规则求值器。 */
@@ -480,8 +543,7 @@ public final class StorageAccessConfig {
         if (WorldStation.AE2_WIRELESS_POS.equals(pos) || WorldStation.isVirtualBackpackPos(pos)) {
             return isStorageReadable(pos, playerFeet);
         }
-        boolean passiveBlacklisted = (isolatedTestFile == null) && PassiveBlacklistStore.get().isBlacklisted(pos);
-        boolean blacklisted = isInStorageBlacklist(pos) || passiveBlacklisted;
+        boolean blacklisted = isMachineBlocked(pos);
         boolean whitelisted = isInStorageWhitelist(pos);
         return evaluateStationAccess(
                 pos,
@@ -494,6 +556,44 @@ public final class StorageAccessConfig {
                 hasAnyWhitelistEntries(),
                 whitelistRespectsRange,
                 hybridIncludeInRange);
+    }
+
+    /** 代理机器仍可参与规划，但不能让旧计划绕过指定端口直接开机。 */
+    public boolean canOperateDirectly(WorldStation station) {
+        return isPublicStationPermitted(station, null)
+                && (isolatedTestFile != null || ProductionLineStore.get().findSingleMachineProxy(station.pos) == null);
+    }
+
+    private boolean isMachineBlocked(BlockPos3 pos) {
+        return isManuallyBlocked(pos)
+                || (isolatedTestFile == null && ProductionLineStore.get().isBlockedFromPublicMachine(pos));
+    }
+
+    /** 扫描、缓存回退和执行均使用此判定。白名单选中控制器即可，但任一实际交互点被保护都会禁用整机。 */
+    public synchronized boolean isPublicStationPermitted(WorldStation st, BlockPos3 playerFeet) {
+        if (st == null || st.pos == null) return false;
+        if (st.type == StationType.STORAGE) return isStorageReadable(st.pos, playerFeet);
+        if (st.type == StationType.PRODUCTION_LINE) {
+            for (ProductionLine line : ProductionLineStore.get().getAllLines()) {
+                if (line.virtualStationMachineId().equals(st.machineId) && line.getAnchorPos().equals(st.pos)) {
+                    return isLinePermitted(line);
+                }
+            }
+            return false;
+        }
+        if (!isStationPermitted(st.pos, playerFeet)) return false;
+        if (isolatedTestFile == null) {
+            ProductionLine proxy = ProductionLineStore.get().findSingleMachineProxy(st.pos);
+            if (proxy != null && !isLinePermitted(proxy)) return false;
+        }
+        if (st.telemetryPos != null && !st.pos.equals(st.telemetryPos) && isMachineBlocked(st.telemetryPos)) return false;
+        BlockPos3 maintenance = st.getMaintenanceHatchPos();
+        if (maintenance != null && isMachineBlocked(maintenance)) return false;
+        for (BlockPos3 pos : st.inputBuses) if (isMachineBlocked(pos)) return false;
+        for (BlockPos3 pos : st.outputBuses) if (isMachineBlocked(pos)) return false;
+        for (BlockPos3 pos : st.inputHatches) if (isMachineBlocked(pos)) return false;
+        for (BlockPos3 pos : st.outputHatches) if (isMachineBlocked(pos)) return false;
+        return true;
     }
 
     /** 纯无头可测的全工位（含原版熔炉与机器）黑/白名单闭世界准入规则求值器（FIX-072）。 */

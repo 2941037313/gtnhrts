@@ -1,5 +1,7 @@
 package com.gtnhrts.production.execution.actions;
 
+import com.gtnhrts.world.StorageAccessConfig;
+
 import com.gtnhrts.navigation.NavigationEngine;
 import com.gtnhrts.production.execution.HeadlessContainerHelper;
 import com.gtnhrts.production.execution.NativeGuiOpenAttempt;
@@ -54,6 +56,10 @@ public final class NasaWorkbenchAction implements IExecutionStep {
 
     @Override
     public Status tick(Minecraft mc) {
+        if (stage.station != null && !StorageAccessConfig.get().isPublicStationPermitted(stage.station, null)) {
+            problem = "工作站受保护，已停止交互 @" + stage.station.pos;
+            return Status.FAILED;
+        }
         if (mc == null || mc.thePlayer == null || mc.theWorld == null || mc.playerController == null) return fail("world unavailable");
         if (world == null) world = mc.theWorld;
         if (world != mc.theWorld) return fail("world changed");

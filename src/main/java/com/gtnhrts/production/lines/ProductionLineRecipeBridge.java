@@ -5,6 +5,7 @@ import com.gtnhrts.production.recipe.ItemKey;
 import com.gtnhrts.production.recipe.RecipeStep;
 import com.gtnhrts.world.BlockPos3;
 import com.gtnhrts.world.WorldStation;
+import com.gtnhrts.world.StorageAccessConfig;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -136,6 +137,21 @@ public final class ProductionLineRecipeBridge {
         return stepRecipeId;
     }
 
+    /** 每次按当前权限生成虚拟站点和配方，不在实际机器坐标下保留过期的虚拟站点。 */
+    public static List<ProductionLine> activeLines() {
+        List<ProductionLine> lines = ProductionLineStore.get().getAllLines();
+        lines.removeIf(line -> line.mode == ProductionLine.Mode.SINGLE_MACHINE_PROXY
+                || !StorageAccessConfig.get().isLinePermitted(line));
+        return lines;
+    }
+
+    public static boolean canDeliver(ProductionLine line, ItemKey target) {
+        for (ProductionLine.PortBinding port : line.findOutputPortsFor(target)) {
+            if (StorageAccessConfig.get().isLinePortPermitted(line, port.pos)) return true;
+        }
+        return false;
+    }
+
     /** 为所有已启用的 BLACK_BOX 与 PASSIVE 产线构建虚拟 {@link WorldStation} 站点条目。 */
     public static List<WorldStation> buildVirtualLineStations(List<ProductionLine> lines) {
         if (lines == null || lines.isEmpty()) return Collections.emptyList();
@@ -156,7 +172,9 @@ public final class ProductionLineRecipeBridge {
      * 能够产出目标物品 {@code target} 的全部 {@link RecipeStep}。
      */
     public static List<RecipeStep> findRecipesProducing(ItemKey target) {
-        return findRecipesProducing(target, ProductionLineStore.get().getAllLines(), ProductionLineStore.get());
+        List<ProductionLine> lines = activeLines();
+        lines.removeIf(line -> !canDeliver(line, target));
+        return findRecipesProducing(target, lines, ProductionLineStore.get());
     }
 
     public static List<RecipeStep> findRecipesProducing(ItemKey target, List<ProductionLine> lines, ProductionLineStore store) {

@@ -22,7 +22,8 @@ import com.gtnhrts.navigation.api.Goals;
 import com.gtnhrts.navigation.control.InputOverrideHandler;
 import com.gtnhrts.production.execution.actions.Ae2PickBlockFetchAction;
 import com.gtnhrts.production.execution.actions.BlockPlaceAction;
-import com.gtnhrts.production.execution.actions.BlueprintMachineAction;
+import com.gtnhrts.production.execution.actions.BlueprintAssemblyAction;
+import com.gtnhrts.production.execution.actions.BlueprintReadAction;
 import com.gtnhrts.production.execution.actions.ChestIndexAction;
 import com.gtnhrts.production.execution.actions.IExecutionStep;
 import com.gtnhrts.production.execution.actions.MachineRecoveryHarvestAction;
@@ -79,6 +80,23 @@ public final class TaskManager {
     private WrenchConnectAction activeDirectConnect;
     private MineBlockAction activeDirectMine;
     private UseItemOnBlockAction activeDirectUse;
+    private BlueprintReadAction activeBlueprintRead;
+
+    public boolean startBlueprintRead(BlueprintReadAction read) {
+        if (read == null || isAutoControlActive() || hasPausedOrSuspendedJob()) return false;
+        activeBlueprintRead = read;
+        return true;
+    }
+
+    public boolean isBlueprintConfigActive() {
+        return activeBlueprintRead != null || activeProjectionStep instanceof BlueprintAssemblyAction;
+    }
+
+    public void cancelBlueprintRead(BlueprintReadAction read) {
+        if (read == null || activeBlueprintRead != read) return;
+        activeBlueprintRead = null;
+        read.cancel(Minecraft.getMinecraft());
+    }
     private StructureLibAutoBuildAction activeDirectStructureBuild;
     private JobRecoveryManager.RecoverySnapshot pendingResumeSnapshot;
     private JobRecoveryManager.RecoverySnapshot activeOrder;
@@ -116,7 +134,8 @@ public final class TaskManager {
             this.recovery = recovery;
             this.cap = cap;
             this.allowIndexFallback = allowIndexFallback;
-            target = projection != null ? projection.itemKey : entry != null ? entry.target : recovery.target;
+            target = projection != null ? (recovery != null ? recovery.target : projection.nextMaterial())
+                    : entry != null ? entry.target : recovery.target;
         }
 
         void cancel() {
@@ -410,6 +429,7 @@ public final class TaskManager {
                 || activeDirectPut != null
                 || activeDirectConnect != null
                 || activeDirectMine != null
+                || activeBlueprintRead != null
                 || activeDirectUse != null
                 || activeDirectStructureBuild != null
                 || CropsNhAutoController.get().isActive()
@@ -639,7 +659,7 @@ public final class TaskManager {
 
     /** 特性 5：按需一键清空世界中指定机器/工作站内所有非编程电路的残留物品与流体。 */
     public boolean cleanupStation(WorldStation station) {
-        if (station == null) return false;
+        if (station == null || StationRegistry.get().getRecoveryStation(station.pos) == null) return false;
         stopAll(false);
         pendingResumeSnapshot = null;
         activeCleanupOrRecovery = new MachineRecoveryHarvestAction(
@@ -753,7 +773,7 @@ public final class TaskManager {
         }
         for (WorldStation st : StationRegistry.get().getStationsOfType(StationType.STORAGE)) {
             if (BackpackStorageBridge.isVirtualBackpackPos(st.pos)) continue;
-            if (ProductionLineStore.get().isBlockedFromPublicDeposit(st.pos)) continue;
+            if (!StorageAccessConfig.get().isStorageWritable(st.pos, null)) continue;
             boolean isWireless = StationRegistry.AE2_WIRELESS_POS.equals(st.pos);
             if (isWireless) {
                 if (!snap.containsKey(st.pos)) continue;
@@ -1046,7 +1066,7 @@ public final class TaskManager {
         if (mc.theWorld != request.world || request.generation != ClientWarmupManager.currentSessionGeneration()
                 || (request.entry != null && index < 0)
                 || (ghost != null && (!pm.isAutoBuildEnabled() || pm.getProjection(ghost.dimensionId, ghost.pos) != ghost
-                    || ProjectionManager.matchesWorldBlock(mc.theWorld, ghost.pos, ghost.prototype)))) {
+                    || !request.target.equals(ghost.nextMaterial())))) {
             pendingPlan = null;
             request.cancel();
             if (ghost != null) releaseCraftProjection(null);
@@ -1096,7 +1116,7 @@ public final class TaskManager {
         ItemKey cell = ItemKeyAdapter.getUniversalFluidCellKey();
         if (request.origin == null) request.origin = feet;
         List<?> context = QueuePlanCache.context(request.generation, InGameRecipeSource.get().getIndexRevision(),
-                ProductionLineStore.get().getRevision(), RtsI18n.activeLanguageCode(), request.origin, cell, stations);
+                StorageAccessConfig.get().getRevision(), RtsI18n.activeLanguageCode(), request.origin, cell, stations);
         if (request.result != null && (!context.equals(request.context)
                 || CraftPlanning.stale(request.count, needed, request.stock, stock, request.pins, pins))) {
             if (++request.retries > 3) {
@@ -1304,6 +1324,7 @@ public final class TaskManager {
             activeDirectMine.cancel(mc);
             activeDirectMine = null;
         }
+        cancelBlueprintRead(activeBlueprintRead);
         if (activeDirectUse != null) {
             activeDirectUse.cancel(mc);
             activeDirectUse = null;
@@ -1431,11 +1452,20 @@ public final class TaskManager {
             DemolitionManager.get().reconcileWithWorld(mc.theWorld);
         }
 
-        if ((isProductionControlActive() || activeDirectFetch != null || activeDirectDeposit != null
+        if ((isProductionControlActive() || isBlueprintConfigActive() || activeDirectFetch != null || activeDirectDeposit != null
                 || activeCleanupOrRecovery != null || activeDirectPut != null)
                 && HeadlessContainerHelper.shouldYieldContainerActions(mc)) {
             NavigationEngine.get().input().stopAll(mc);
             setNotice(RtsI18n.zhEn("等待玩家完成容器交互", "Waiting for player container interaction"));
+            return;
+        }
+        if (activeBlueprintRead != null) {
+            IExecutionStep.Status state = activeBlueprintRead.tick(mc);
+            setNotice(state == IExecutionStep.Status.FAILED
+                    ? activeBlueprintRead.getFailureReason() : activeBlueprintRead.getStatusText());
+            if (state == IExecutionStep.Status.FAILED) activeBlueprintRead.cancel(mc);
+            if (state != IExecutionStep.Status.RUNNING) activeBlueprintRead = null;
+            NavigationEngine.get().onClientTick();
             return;
         }
         if (pendingPlan != null) {
@@ -1501,6 +1531,7 @@ public final class TaskManager {
                 setNotice(fst == IExecutionStep.Status.DONE
                         ? RtsI18n.zhEn("取料完成", "Fetch complete")
                         : (RtsI18n.zhEn("取料失败: ", "Fetch failed: ") + activeDirectFetch.getFailureReason()));
+                if (fst == IExecutionStep.Status.FAILED) activeDirectFetch.cancel(mc);
                 activeDirectFetch = null;
             }
             NavigationEngine.get().onClientTick();
@@ -1513,6 +1544,7 @@ public final class TaskManager {
                 setNotice(dst == IExecutionStep.Status.DONE
                         ? RtsI18n.zhEn("存仓整理完成", "Storage deposit complete")
                         : (RtsI18n.zhEn("存仓失败: ", "Deposit failed: ") + activeDirectDeposit.getFailureReason()));
+                if (dst == IExecutionStep.Status.FAILED) activeDirectDeposit.cancel(mc);
                 activeDirectDeposit = null;
             }
             NavigationEngine.get().onClientTick();
@@ -1572,8 +1604,8 @@ public final class TaskManager {
             if (activeJobIsForProjection && activeProjection != null && !activeJob.isPausedOrSuspended()
                     && activeJob.canYieldBeforeDispatch() && projectionTickCounter % 5 == 0
                     && (ProjectionManager.get().getProjection(activeProjection.dimensionId, activeProjection.pos) != activeProjection
-                    || JobRecoveryManager.countTargetInInventory(mc, activeProjection.itemKey) > 0
-                    || ProjectionManager.matchesWorldBlock(mc.theWorld, activeProjection.pos, activeProjection.prototype))) {
+                    || JobRecoveryManager.countTargetInInventory(mc, activeJob.getPlan().target) > 0
+                    || !activeJob.getPlan().target.equals(activeProjection.nextMaterial()))) {
                 activeJob.cancel(mc);
                 activeJob = null;
                 NavigationEngine.get().cancel();
@@ -1627,7 +1659,7 @@ public final class TaskManager {
                     if (ProjectionManager.get().getProjection(proj.pos) != null) {
                         proj.setStatus(GhostProjection.Status.PLACING,
                                 RtsI18n.tr("gtnhrts.projection.status.placing", "Placing"));
-                        activeProjectionStep = new BlockPlaceAction(proj);
+                        resumeProjectionAfterSupply(mc, proj);
                     } else {
                         activeProjection = null;
                         ProjectionManager.get().setActiveTargetPos(null);
@@ -1722,7 +1754,7 @@ public final class TaskManager {
             // 若用户在执行中途删除了该投影或切换了维度，干净地取消动作
             if (activeProjection != null
                     && (activeProjection.dimensionId != curDim
-                            || ProjectionManager.get().getProjection(activeProjection.dimensionId, activeProjection.pos) == null)) {
+                            || ProjectionManager.get().getProjection(activeProjection.dimensionId, activeProjection.pos) != activeProjection)) {
                 activeProjectionStep.cancel(mc);
                 activeProjectionStep = null;
                 if (activeProjection.dimensionId != curDim
@@ -1741,7 +1773,7 @@ public final class TaskManager {
             if (activeProjection != null) {
                 activeProjection.setStatus(
                         activeProjectionStep instanceof BlockPlaceAction
-                                || activeProjectionStep instanceof BlueprintMachineAction
+                                || activeProjectionStep instanceof BlueprintAssemblyAction
                                 || activeProjectionStep instanceof WrenchConnectAction
                                 ? GhostProjection.Status.PLACING
                                 : GhostProjection.Status.FETCHING,
@@ -1765,11 +1797,12 @@ public final class TaskManager {
                         projectionVisitedChestsThisTrip.clear();
                         activeProjection.setStatus(GhostProjection.Status.PLACING,
                                 RtsI18n.tr("gtnhrts.projection.status.placing", "Placing"));
-                        activeProjectionStep = new BlockPlaceAction(activeProjection);
+                        resumeProjectionAfterSupply(mc, activeProjection);
                     }
                 } else if (activeProjection != null) {
                     GhostProjection doneProj = activeProjection;
-                    if (finished instanceof BlockPlaceAction && doneProj.setup != null) {
+                    if (doneProj.setup != null && (finished instanceof BlockPlaceAction
+                            || finished instanceof BlueprintAssemblyAction && !doneProj.setupComplete())) {
                         doneProj.setStatus(GhostProjection.Status.PENDING, "等待蓝图配置");
                         activeProjection = null;
                         ProjectionManager.get().setActiveTargetPos(null);
@@ -1804,7 +1837,7 @@ public final class TaskManager {
                 if (failedStep instanceof Ae2PickBlockFetchAction && activeProjection != null) {
                     // AE2 直接拉取未命中（例如 ME 网络中已断货）-> 记录短暂冷却，并在下一 tick 立即回退至
                     // 实体箱子提取或多级自动合成，且不对该虚影投影施加失败惩罚！
-                    recentAe2PickBlockMissMs.put(activeProjection.itemKey.canonicalKey(), System.currentTimeMillis());
+                    recentAe2PickBlockMissMs.put(((Ae2PickBlockFetchAction) failedStep).getTarget().canonicalKey(), System.currentTimeMillis());
                     activeProjection.setStatus(GhostProjection.Status.PENDING, "");
                     activeProjection = null;
                     ProjectionManager.get().setActiveTargetPos(null);
@@ -1991,6 +2024,17 @@ public final class TaskManager {
                 && dm.pickNextTarget(activeDim, InputOverrideHandler.getPlayerFeet(mc.thePlayer)) != null;
     }
 
+    private void resumeProjectionAfterSupply(Minecraft mc, GhostProjection target) {
+        // 取回来的是板时不能再摆一次机器。重新对账后交给调度器选面，兼容中途手动贴板。
+        if (target.setup != null && ProjectionManager.matchesWorldBlock(mc.theWorld, target.pos, target.prototype)) {
+            target.setStatus(GhostProjection.Status.PENDING, "等待蓝图配置");
+            activeProjection = null;
+            ProjectionManager.get().setActiveTargetPos(null);
+        } else {
+            activeProjectionStep = new BlockPlaceAction(target);
+        }
+    }
+
     private void tryDispatchNextProjection(Minecraft mc, int activeDim) {
         ProjectionManager pm = ProjectionManager.get();
         pm.reconcileWithWorld(mc.theWorld);
@@ -2001,15 +2045,16 @@ public final class TaskManager {
         GhostProjection next = pm.pickNextReadyProjection(activeDim, mc.theWorld, feet, invStock);
         if (next == null) return;
 
-        if (next.setup != null && ProjectionManager.matchesWorldBlock(mc.theWorld, next.pos, next.prototype)) {
+        boolean assembly = next.setup != null && ProjectionManager.matchesWorldBlock(mc.theWorld, next.pos, next.prototype);
+        ItemKey required = next.nextMaterial();
+        if (assembly && (required == null || countMatchingStock(invStock, required) > 0)) {
             activeProjection = next;
             pm.setActiveTargetPos(next.pos);
             next.setStatus(GhostProjection.Status.PLACING, "应用蓝图配置");
-            activeProjectionStep = next.setup.sides.isEmpty()
-                    ? new BlueprintMachineAction(next) : new WrenchConnectAction(next.pos, next.setup.sides);
+            activeProjectionStep = new BlueprintAssemblyAction(next);
             return;
         }
-        if (!ProjectionManager.hasAdjacentSupport(mc.theWorld, next.pos)) {
+        if (!assembly && !ProjectionManager.hasAdjacentSupport(mc.theWorld, next.pos)) {
             // Bug #17：若目标周围无实体方块依附但紧邻另一处虚影投影，静默推迟直至相邻投影先放置完成！
             if (pm.hasAdjacentPendingProjection(activeDim, next.pos)) {
                 return;
@@ -2029,7 +2074,7 @@ public final class TaskManager {
         }
 
         // 情形 1：方块已在玩家背包中 -> 立即走过去放置！
-        if (countMatchingStock(invStock, next.itemKey) > 0) {
+        if (countMatchingStock(invStock, required) > 0) {
             activeProjection = next;
             pm.setActiveTargetPos(next.pos);
             next.setStatus(GhostProjection.Status.PLACING,
@@ -2050,9 +2095,9 @@ public final class TaskManager {
 
         List<WorldStation> stations = StationRegistry.get().getStationsSortedByDistance(feet);
         Map<BlockPos3, Map<ItemKey, Integer>> storageSnap = StationRegistry.get().getStorageContentsSnapshot();
-        int totalQueuedSame = Math.max(1, pm.countQueuedFor(activeDim, next.itemKey));
+        int totalQueuedSame = Math.max(1, pm.countQueuedFor(activeDim, required));
 
-        Map<ItemKey, Integer> extraNeedAll = collectAllPendingProjectionNeeds(pm, activeDim, next.itemKey);
+        Map<ItemKey, Integer> extraNeedAll = collectAllPendingProjectionNeeds(pm, activeDim, required);
         boolean isMultiItemOrMultiStack = totalQueuedSame > 64 || !extraNeedAll.isEmpty();
 
         // 情形 1b（IV 后 AE2 极速通道）：单组单一物品直接发 1 个 PacketPickBlock 瞬间拉取；
@@ -2062,45 +2107,45 @@ public final class TaskManager {
                 && UnifiedStorageBridge.hasLinkedWirelessTerminal(mc.thePlayer)
                 && UnifiedStorageBridge.isAe2PickBlockSupported()
                 && StorageAccessConfig.get().isStorageReadable(StationRegistry.AE2_WIRELESS_POS, feet)) {
-            Long lastMiss = recentAe2PickBlockMissMs.get(next.itemKey.canonicalKey());
+            Long lastMiss = recentAe2PickBlockMissMs.get(required.canonicalKey());
             boolean missCooldownActive = (lastMiss != null && (now - lastMiss) < 10000L);
             Map<ItemKey, Integer> ae2Snap = storageSnap.get(WorldStation.AE2_WIRELESS_POS);
-            boolean ae2HasCached = ae2Snap != null && countMatchingStock(ae2Snap, next.itemKey) > 0;
+            boolean ae2HasCached = ae2Snap != null && countMatchingStock(ae2Snap, required) > 0;
             boolean ae2Uncached = (ae2Snap == null);
             if (!missCooldownActive && (ae2HasCached || ae2Uncached)) {
                 activeProjection = next;
                 pm.setActiveTargetPos(next.pos);
                 next.setStatus(GhostProjection.Status.FETCHING,
-                        RtsI18n.zhEn("AE2 无线直拉: ", "AE2 Wireless Direct Pull: ") + next.itemKey.displayName);
+                        RtsI18n.zhEn("AE2 无线直拉: ", "AE2 Wireless Direct Pull: ") + required.displayName);
                 activeProjectionStep = new Ae2PickBlockFetchAction(
-                        next.itemKey, next.prototype);
+                        required, assembly ? next.nextCover().stack : next.prototype);
                 GtnhRtsMod.LOG.info("[Projection] AE2 Wireless direct pick-block pull for {} @{}",
-                        next.itemKey.displayName, next.pos);
+                        required.displayName, next.pos);
                 return;
             }
         }
 
         // 情形 2（Bug #6 与 #13）：按多物品批次重合度与总储量挑选最佳存储容器，
         // 塞满所有可用背包槽位（解除 64 个上限！），并在跑回工地前顺路串联邻近箱子！
-        Map<ItemKey, Integer> primaryReqMap = Collections.singletonMap(next.itemKey, totalQueuedSame);
+        Map<ItemKey, Integer> primaryReqMap = Collections.singletonMap(required, totalQueuedSame);
         BlockPos3 bestStoragePos = StationRegistry.get().findBestStorageForBatch(
                 primaryReqMap, extraNeedAll.keySet(), feet);
         WorldStation bestChest = bestStoragePos != null ? StationRegistry.get().getStationAt(bestStoragePos) : null;
         if (bestChest == null) {
-            bestChest = findNearestChestWith(stations, storageSnap, next.itemKey, feet);
+            bestChest = findNearestChestWith(stations, storageSnap, required, feet);
         }
         if (bestChest != null) {
             Map<ItemKey, Integer> chestMap = storageSnap.get(bestChest.pos);
             int freeSlots = countFreeMainInventorySlots(mc);
-            int primaryAlreadyInInv = countMatchingStock(invStock, next.itemKey);
+            int primaryAlreadyInInv = countMatchingStock(invStock, required);
             Map<ItemKey, Integer> batchFetch = ProjectionFetchPlanner.planBatchForContainer(
-                    next.itemKey, totalQueuedSame, primaryAlreadyInInv,
+                    required, totalQueuedSame, primaryAlreadyInInv,
                     extraNeedAll, invStock, chestMap, freeSlots);
             if (batchFetch.isEmpty()) {
-                int inChest = countMatchingStock(chestMap, next.itemKey);
-                batchFetch.put(next.itemKey, Math.max(1, Math.min(inChest, totalQueuedSame)));
+                int inChest = countMatchingStock(chestMap, required);
+                batchFetch.put(required, Math.max(1, Math.min(inChest, totalQueuedSame)));
             }
-            int fetchCount = batchFetch.getOrDefault(next.itemKey, 1);
+            int fetchCount = batchFetch.getOrDefault(required, 1);
 
             projectionChainFetchCount = 1;
             projectionVisitedChestsThisTrip.clear();
@@ -2119,7 +2164,7 @@ public final class TaskManager {
             activeProjectionStep = new StorageFetchAction(bestChest.pos, batchFetch, nextHint);
             sendChat(EnumChatFormatting.AQUA + RtsI18n.trf("chat.gtnhrts.projection.fetching",
                     "[GTNH-RTS] Fetching %dx %s (+%d extra types) from storage for projection @(%d,%d,%d)",
-                    fetchCount, next.itemKey.displayName, Math.max(0, batchFetch.size() - 1),
+                    fetchCount, required.displayName, Math.max(0, batchFetch.size() - 1),
                     next.pos.x, next.pos.y, next.pos.z));
             return;
         }
@@ -2153,7 +2198,7 @@ public final class TaskManager {
             }
             String notice = plan.availabilitySummary();
             planningFailed(request, RtsI18n.trf("chat.gtnhrts.projection.craft_failed",
-                    "[GTNH-RTS] Cannot craft %s for projection: %s", next.itemKey.displayName, notice));
+                    "[GTNH-RTS] Cannot craft %s for projection: %s", request.target.displayName, notice));
             MuoniumIslandBridge.publishNotice(RtsI18n.zhEn("当前无法生产", "Cannot craft"), notice, "warn");
             Builder3DHud.postGlobalToast(notice);
             return;
@@ -2164,7 +2209,7 @@ public final class TaskManager {
         setNotice(plan.summary);
         sendChat(EnumChatFormatting.GREEN + RtsI18n.trf("chat.gtnhrts.projection.crafting",
                 "[GTNH-RTS] Auto-crafting %dx %s (%d stage(s)) for projection @(%d,%d,%d)",
-                plan.targetCount, next.itemKey.displayName, plan.stages.size(), next.pos.x, next.pos.y, next.pos.z));
+                plan.targetCount, request.target.displayName, plan.stages.size(), next.pos.x, next.pos.y, next.pos.z));
     }
 
     private static int countFreeMainInventorySlots(Minecraft mc) {
@@ -2179,11 +2224,11 @@ public final class TaskManager {
     private static Map<ItemKey, Integer> collectAllPendingProjectionNeeds(ProjectionManager pm, int dimensionId, ItemKey excludePrimary) {
         Map<ItemKey, Integer> needs = new LinkedHashMap<>();
         for (GhostProjection gp : pm.getAllProjections(dimensionId)) {
-            if (gp == null || gp.itemKey == null || !gp.needsMaterial()) continue;
-            if (excludePrimary != null && gp.itemKey.equals(excludePrimary)) continue;
+            if (gp == null || gp.itemKey == null) continue;
             if (gp.getStatus() == GhostProjection.Status.DONE || gp.getStatus() == GhostProjection.Status.FAILED) continue;
-            needs.merge(gp.itemKey, 1, Integer::sum);
+            gp.addMaterials(needs);
         }
+        if (excludePrimary != null) needs.remove(excludePrimary);
         return needs;
     }
 

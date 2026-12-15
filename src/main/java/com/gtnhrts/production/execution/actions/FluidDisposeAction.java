@@ -1,5 +1,7 @@
 package com.gtnhrts.production.execution.actions;
 
+import com.gtnhrts.world.StorageAccessConfig;
+
 import com.gtnhrts.GtnhRtsMod;
 import com.gtnhrts.navigation.NavigationEngine;
 import com.gtnhrts.navigation.api.Goals;
@@ -107,6 +109,10 @@ public final class FluidDisposeAction implements IExecutionStep {
 
     @Override
     public Status tick(Minecraft mc) {
+        if (trashStation != null && !StorageAccessConfig.get().isPublicStationPermitted(trashStation, null)) {
+            failureReason = "工作站受保护，已停止交互 @" + trashStation.pos;
+            return Status.FAILED;
+        }
         if (mc == null || mc.thePlayer == null || mc.theWorld == null) {
             failureReason = "Player not in world";
             return Status.FAILED;

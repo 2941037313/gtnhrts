@@ -622,6 +622,11 @@ public final class UseItemOnBlockAction implements IExecutionStep {
      * </ol>
      */
     private InputOverrideHandler.AimHit resolveGtCoverAim(Minecraft mc, ForgeDirection desiredSide) {
+        return resolveGtCoverAim(mc, pos, desiredSide);
+    }
+
+    /** 安装和打开覆盖板共用同一套九宫格规则，避免邻面装了板时点错对象。 */
+    public static InputOverrideHandler.AimHit resolveGtCoverAim(Minecraft mc, BlockPos3 pos, ForgeDirection desiredSide) {
         if (mc == null || mc.theWorld == null || mc.thePlayer == null
                 || desiredSide == null || desiredSide == ForgeDirection.UNKNOWN) {
             return null;

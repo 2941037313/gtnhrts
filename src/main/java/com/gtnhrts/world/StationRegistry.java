@@ -92,14 +92,17 @@ public final class StationRegistry {
     private int storageRevision = 0;
     private long lastStationScanNanos;
     private BlockPos3 lastStationScanFeet;
+    private int lastStationScanAccessRev;
 
     public boolean hasRecentStationScan(BlockPos3 feet) {
-        return feet.equals(lastStationScanFeet) && System.nanoTime() - lastStationScanNanos < 2_000_000_000L;
+        return feet.equals(lastStationScanFeet) && lastStationScanAccessRev == StorageAccessConfig.get().getRevision()
+                && System.nanoTime() - lastStationScanNanos < 2_000_000_000L;
     }
 
     private void recordStationScan(BlockPos3 feet) {
         lastStationScanFeet = feet;
         lastStationScanNanos = System.nanoTime();
+        lastStationScanAccessRev = StorageAccessConfig.get().getRevision();
     }
     private long lastClientSyncedRefreshMs = 0L;
     private Map<ItemKey, Integer> cachedAvailableStock;
@@ -176,13 +179,11 @@ public final class StationRegistry {
         if (mc == null || mc.theWorld == null) return;
         int dim = mc.theWorld.provider != null ? mc.theWorld.provider.dimensionId : 0;
         String worldKey = StorageCacheStore.resolveCurrentWorldKey(mc);
+        ensureAccessLoaded(worldKey, dim);
         if (dim != lastDimension || !worldKey.equals(lastWorldKey)) {
             flushStorageCacheIfNeeded(true);
             clear();
             loadWorldStorageAndRoutes(mc, worldKey, dim);
-            PassiveBlacklistStore.get().ensureLoadedFor(worldKey, dim);
-            StorageAccessConfig.get().ensureLoadedFor(worldKey, dim);
-            ProductionLineStore.get().ensureLoadedFor(worldKey, dim);
             CropsFarmZoneStore.get().loadForWorld(worldKey, dim);
             BlockPos3 feet = currentPlayerFeet();
             // 为磁盘缓存中的坐标预先注册虚拟存储站点条目，使缓存库存立即可供规划使用
@@ -215,6 +216,12 @@ public final class StationRegistry {
         }
     }
 
+    private static void ensureAccessLoaded(String worldKey, int dim) {
+        StorageAccessConfig.get().ensureLoadedFor(worldKey, dim);
+        PassiveBlacklistStore.get().ensureLoadedFor(worldKey, dim);
+        ProductionLineStore.get().ensureLoadedFor(worldKey, dim);
+    }
+
     private void loadWorldStorageAndRoutes(Minecraft mc, String worldKey, int dim) {
         lastDimension = dim;
         lastWorldKey = worldKey;
@@ -226,12 +233,13 @@ public final class StationRegistry {
     /** 在退出存档或断开服务器连接时，立即将待写入的存储缓存变更刷入磁盘。 */
     public void onWorldUnloadOrDisconnect() {
         flushStorageCacheIfNeeded(true);
-        VirtualMachineShadowManager.get().clearAll();
+        PassiveBlacklistStore.get().clearAllInMemory();
+        ProductionLineStore.get().clearAllInMemory();
+        clear();
         CropsFarmZoneStore.get().clearMemory();
         StorageAccessConfig.get().clearMemory();
         JobRecoveryManager.get().clearMemoryCache();
         ProductionQueue.get().useSuccessfulRecipeWorld(null);
-        bumpStorageRevision();
         lastDimension = Integer.MIN_VALUE;
         lastWorldKey = "";
     }
@@ -306,36 +314,43 @@ public final class StationRegistry {
         return list;
     }
 
-    /**
-     * 汇总所有获 {@link StorageAccessConfig} 准入的工作站与存储站点（FIX-072）：
-     * 在 {@code WHITELIST} 闭世界模式下同步隔离白名单外的地牢熔炉与机器，并确保黑名单在所有模式下均拥有最高否决权！
-     */
     private List<WorldStation> collectEffectiveStations(BlockPos3 feet) {
-        StorageAccessConfig sac = StorageAccessConfig.get();
-        Map<BlockPos3, WorldStation> merged = new LinkedHashMap<>();
-        for (Map.Entry<BlockPos3, WorldStation> e : stations.entrySet()) {
-            WorldStation s = e.getValue();
-            if (s == null) continue;
-            if (s.type == StationType.STORAGE) {
-                if (sac.isStorageReadable(s.pos, feet)) {
-                    merged.put(e.getKey(), s);
-                }
-            } else if (sac.isStationPermitted(s.pos, feet)) {
-                merged.put(e.getKey(), s);
-            }
+        List<WorldStation> result = new ArrayList<>(stations.size());
+        visitEffectiveStations(feet, result);
+        return result;
+    }
+
+    /** 站点缓存保存发现结果。查看、统计和规划均按实时权限筛选，不能靠管理列表绕过保护。 */
+    private int visitEffectiveStations(BlockPos3 feet, List<WorldStation> result) {
+        StorageAccessConfig access = StorageAccessConfig.get();
+        int count = 0;
+        for (WorldStation station : stations.values()) {
+            if (!access.isPublicStationPermitted(station, feet)) continue;
+            if (result != null) result.add(station);
+            count++;
         }
-        for (Map.Entry<BlockPos3, WorldStation> e : allDiscoveredStations.entrySet()) {
-            WorldStation s = e.getValue();
-            if (s == null || merged.containsKey(e.getKey())) continue;
-            if (s.type == StationType.STORAGE) {
-                if (sac.isStorageReadable(s.pos, feet)) {
-                    merged.put(e.getKey(), s);
-                }
-            } else if (sac.isStationPermitted(s.pos, feet)) {
-                merged.put(e.getKey(), s);
-            }
+        for (Map.Entry<BlockPos3, WorldStation> entry : allDiscoveredStations.entrySet()) {
+            if (stations.containsKey(entry.getKey()) || !access.isPublicStationPermitted(entry.getValue(), feet)) continue;
+            if (result != null) result.add(entry.getValue());
+            count++;
         }
-        return new ArrayList<>(merged.values());
+        // 产线和实体输出箱可以是同一坐标。虚拟站点只供规划，不覆盖真实箱子，也不跨重划保留。
+        List<WorldStation> lines = ProductionLineRecipeBridge.buildVirtualLineStations(
+                ProductionLineRecipeBridge.activeLines());
+        if (result != null) result.addAll(lines);
+        return count + lines.size();
+    }
+
+    void registerScannedTile(WorldStation station, TileEntity te, BlockPos3 feet) {
+        allDiscoveredStations.put(station.pos, station);
+        if (station.type == StationType.STORAGE) {
+            tryImportClientSyncedStorageTile(station.pos, te);
+        }
+        if (StorageAccessConfig.get().isPublicStationPermitted(station, feet)) {
+            stations.put(station.pos, station);
+        } else {
+            stations.remove(station.pos);
+        }
     }
 
     public static double effectiveStorageDistSq(BlockPos3 pos, BlockPos3 origin) {
@@ -343,53 +358,23 @@ public final class StationRegistry {
     }
 
     public WorldStation getStationAt(BlockPos3 pos) {
-        BlockPos3 feet = currentPlayerFeet();
-        StorageAccessConfig sac = StorageAccessConfig.get();
-        WorldStation ws = stations.get(pos);
-        if (ws != null) {
-            boolean allowed = (ws.type == StationType.STORAGE)
-                    ? sac.isStorageReadable(pos, feet)
-                    : sac.isStationPermitted(pos, feet);
-            if (!allowed) return null;
-            return ws;
-        }
-        WorldStation disc = allDiscoveredStations.get(pos);
-        if (disc != null) {
-            boolean allowed = (disc.type == StationType.STORAGE)
-                    ? sac.isStorageReadable(pos, feet)
-                    : sac.isStationPermitted(pos, feet);
-            if (allowed) return disc;
-        }
-        return null;
+        WorldStation station = stations.get(pos);
+        if (station == null) station = allDiscoveredStations.get(pos);
+        return StorageAccessConfig.get().isPublicStationPermitted(station, currentPlayerFeet()) ? station : null;
     }
 
-    /** O(N) 统计有效活跃工作站数量，结果与 {@code getStations().size()} 一致且零集合拷贝分配。 */
+    /** 断点恢复只有坐标，必须重新找到可直接操作的机器。专属产线端口不能当普通箱子清空。 */
+    public WorldStation getRecoveryStation(BlockPos3 pos) {
+        WorldStation station = stations.get(pos);
+        if (station == null) station = allDiscoveredStations.get(pos);
+        if (station == null || station.type == StationType.STORAGE || station.type == StationType.PRODUCTION_LINE
+                || ProductionLineStore.get().findSingleMachineProxy(pos) != null
+                || !StorageAccessConfig.get().isPublicStationPermitted(station, null)) return null;
+        return station;
+    }
+
     public int getEffectiveStationCount() {
-        BlockPos3 feet = currentPlayerFeet();
-        StorageAccessConfig sac = StorageAccessConfig.get();
-        int count = 0;
-        for (WorldStation s : stations.values()) {
-            if (s == null) continue;
-            if (s.type == StationType.STORAGE) {
-                if (sac.isStorageReadable(s.pos, feet)) {
-                    count++;
-                }
-            } else if (sac.isStationPermitted(s.pos, feet)) {
-                count++;
-            }
-        }
-        for (Map.Entry<BlockPos3, WorldStation> e : allDiscoveredStations.entrySet()) {
-            WorldStation s = e.getValue();
-            if (s == null || stations.containsKey(e.getKey())) continue;
-            if (s.type == StationType.STORAGE) {
-                if (sac.isStorageReadable(s.pos, feet)) {
-                    count++;
-                }
-            } else if (sac.isStationPermitted(s.pos, feet)) {
-                count++;
-            }
-        }
-        return count;
+        return visitEffectiveStations(currentPlayerFeet(), null);
     }
 
     /** O(N) 统计可读已缓存存储容器数量，结果与 {@code getStorageContentsSnapshot().size()} 一致且零深拷贝。 */
@@ -410,7 +395,11 @@ public final class StationRegistry {
         Map<BlockPos3, Map<ItemKey, Integer>> copy = new LinkedHashMap<>();
         for (Map.Entry<BlockPos3, Map<ItemKey, Integer>> e : storageContents.entrySet()) {
             if (!StorageAccessConfig.get().isStorageReadable(e.getKey(), feet)) continue;
-            copy.put(e.getKey(), new LinkedHashMap<>(e.getValue()));
+            Map<ItemKey, Integer> available = new LinkedHashMap<>(e.getValue());
+            if (StorageAccessConfig.get().hasRestrictedOutput(e.getKey())) {
+                available.keySet().removeIf(key -> !StorageAccessConfig.get().isStorageReadable(e.getKey(), feet, key));
+            }
+            copy.put(e.getKey(), available);
         }
         return copy;
     }
@@ -430,7 +419,7 @@ public final class StationRegistry {
         BlockPos3 feet = InputOverrideHandler.getPlayerFeet(player);
         int radius = RtsConfig.stationScanRadius;
         int radiusSq = radius * radius;
-        StorageAccessConfig.get().ensureLoadedFor(worldKey, dim);
+        ensureAccessLoaded(worldKey, dim);
         int storageRadius = StorageAccessConfig.get().getStorageScanRadius();
         int scanRadius = Math.max(radius, storageRadius);
         int scanRadiusSq = scanRadius * scanRadius;
@@ -442,8 +431,6 @@ public final class StationRegistry {
             flushStorageCacheIfNeeded(true);
             clear();
             loadWorldStorageAndRoutes(mc, worldKey, dim);
-            PassiveBlacklistStore.get().ensureLoadedFor(worldKey, dim);
-            StorageAccessConfig.get().ensureLoadedFor(worldKey, dim);
         } else {
             // Bug #91：保留位于小范围方块扫描半径（24 格）与工作站扫描半径（96 格）之间的无 TileEntity 站点
             // （工作台、炼药锅、水源）—— 通过 O(1) 校验原坐标方块是否仍在，
@@ -475,11 +462,9 @@ public final class StationRegistry {
                     && world.getChunkProvider().chunkExists(p.x >> 4, p.z >> 4));
             allDiscoveredStations.keySet().removeIf(p -> !WorldStation.isZeroWalkVirtualStorage(p) && p.distSq(feet) <= scanRadiusSq
                     && world.getChunkProvider().chunkExists(p.x >> 4, p.z >> 4));
-            PassiveBlacklistStore.get().ensureLoadedFor(worldKey, dim);
-            StorageAccessConfig.get().ensureLoadedFor(worldKey, dim);
             for (WorldStation kept : preservedNonTe) {
                 allDiscoveredStations.putIfAbsent(kept.pos, kept);
-                if (!PassiveBlacklistStore.get().isBlacklisted(kept.pos)) {
+                if (StorageAccessConfig.get().isStationPermitted(kept.pos, feet)) {
                     stations.putIfAbsent(kept.pos, kept);
                 }
             }
@@ -538,20 +523,7 @@ public final class StationRegistry {
                         if (discovered.type == StationType.RAILCRAFT_COKE_OVEN && containsTelemetryStation(discovered)) {
                             continue;
                         }
-                        allDiscoveredStations.put(discovered.pos, discovered);
-                        if (discovered.type == StationType.STORAGE) {
-                            tryImportClientSyncedStorageTile(discovered.pos, te);
-                            if (StorageAccessConfig.get().isStorageReadable(discovered.pos, feet)) {
-                                stations.put(discovered.pos, discovered);
-                            }
-                        } else {
-                            boolean lockedByLine = ProductionLineStore.get()
-                                    .isStationBlockedFromPublicMachine(discovered);
-                            if (PassiveBlacklistStore.get().isStationBlacklisted(discovered) || lockedByLine) {
-                                continue;
-                            }
-                            stations.put(discovered.pos, discovered);
-                        }
+                        registerScannedTile(discovered, te, feet);
                     }
                 }
             }
@@ -606,21 +578,21 @@ public final class StationRegistry {
                         WorldStation craftSt = WorldStation.craftingStation(pos,
                                 RtsI18n.tr("gtnhrts.station.crafting_table", "Crafting Table"));
                         allDiscoveredStations.putIfAbsent(pos, craftSt);
-                        if (!PassiveBlacklistStore.get().isBlacklisted(pos)) {
+                        if (StorageAccessConfig.get().isStationPermitted(pos, feet)) {
                             stations.putIfAbsent(pos, craftSt);
                         }
                     } else if (block == Blocks.cauldron) {
                         BlockPos3 pos = new BlockPos3(x, y, z);
                         WorldStation cauldronSt = WorldStation.cauldron(pos);
                         allDiscoveredStations.putIfAbsent(pos, cauldronSt);
-                        if (!PassiveBlacklistStore.get().isBlacklisted(pos)) {
+                        if (StorageAccessConfig.get().isStationPermitted(pos, feet)) {
                             stations.putIfAbsent(pos, cauldronSt);
                         }
                     } else if (isAccessibleWaterTankOrSource(world, block, x, y, z, feet)) {
                         BlockPos3 pos = new BlockPos3(x, y, z);
                         WorldStation ws = WorldStation.waterSource(pos);
                         allDiscoveredStations.putIfAbsent(pos, ws);
-                        if (!PassiveBlacklistStore.get().isBlacklisted(pos)) {
+                        if (StorageAccessConfig.get().isStationPermitted(pos, feet)) {
                             stations.putIfAbsent(pos, ws);
                         }
                     }
@@ -636,19 +608,6 @@ public final class StationRegistry {
             deduplicateWiredAe2TerminalsAgainstWireless(mc, storageContents.get(AE2_WIRELESS_POS), System.currentTimeMillis());
         }
 
-        // 3c. 为所有已启用的 BLACK_BOX 黑盒产线与 PASSIVE 被动产线注入虚拟工作站
-        for (WorldStation vLine : ProductionLineRecipeBridge.buildVirtualLineStations(
-                ProductionLineStore.get().getAllLines())) {
-            // 若产线锚点坐标恰好与真实物理方块重合，则改用专用的负数 Y 虚拟槽位键
-            BlockPos3 vKey = vLine.pos;
-            int salt = 0;
-            while (stations.containsKey(vKey) && salt < 1000) {
-                salt++;
-                vKey = new BlockPos3(vLine.pos.x, -2000 - salt, vLine.pos.z);
-            }
-            stations.put(vKey, vLine);
-        }
-
         // 仅在当前已加载区块中确认原方块确实已被破坏移除时，才清理过期的存储缓存条目
         // （保留仅仅超出当前半径或暂被白/黑名单排除的箱子缓存，使来回切换过滤模式瞬间生效！）
         storageContents.keySet().removeIf(p -> !WorldStation.isZeroWalkVirtualStorage(p)
@@ -659,7 +618,7 @@ public final class StationRegistry {
         flushStorageCacheIfNeeded(false);
         bumpStorageRevision();
         recordStationScan(feet);
-        return stations.size();
+        return getEffectiveStationCount();
     }
 
     /**
@@ -709,7 +668,7 @@ public final class StationRegistry {
                     feet = InputOverrideHandler.getPlayerFeet(player);
                     radius = RtsConfig.stationScanRadius;
                     radiusSq = radius * radius;
-                    StorageAccessConfig.get().ensureLoadedFor(worldKey, dim);
+                    ensureAccessLoaded(worldKey, dim);
                     int storageRadius = StorageAccessConfig.get().getStorageScanRadius();
                     int scanRadius = Math.max(radius, storageRadius);
                     scanRadiusSq = scanRadius * scanRadius;
@@ -721,8 +680,6 @@ public final class StationRegistry {
                         flushStorageCacheIfNeeded(true);
                         clear();
                         loadWorldStorageAndRoutes(mc, worldKey, dim);
-                        PassiveBlacklistStore.get().ensureLoadedFor(worldKey, dim);
-                        StorageAccessConfig.get().ensureLoadedFor(worldKey, dim);
                     } else {
                         List<WorldStation> preservedNonTe = new ArrayList<>();
                         for (WorldStation existing : allDiscoveredStations.values()) {
@@ -748,11 +705,9 @@ public final class StationRegistry {
                                 && world.getChunkProvider().chunkExists(p.x >> 4, p.z >> 4));
                         allDiscoveredStations.keySet().removeIf(p -> !WorldStation.isZeroWalkVirtualStorage(p) && p.distSq(feet) <= scanRadiusSq
                                 && world.getChunkProvider().chunkExists(p.x >> 4, p.z >> 4));
-                        PassiveBlacklistStore.get().ensureLoadedFor(worldKey, dim);
-                        StorageAccessConfig.get().ensureLoadedFor(worldKey, dim);
                         for (WorldStation kept : preservedNonTe) {
                             allDiscoveredStations.putIfAbsent(kept.pos, kept);
-                            if (!PassiveBlacklistStore.get().isBlacklisted(kept.pos)) {
+                            if (StorageAccessConfig.get().isStationPermitted(kept.pos, feet)) {
                                 stations.putIfAbsent(kept.pos, kept);
                             }
                         }
@@ -849,20 +804,7 @@ public final class StationRegistry {
                                                 && containsTelemetryStation(discovered)) {
                                             continue;
                                         }
-                                        allDiscoveredStations.put(discovered.pos, discovered);
-                                        if (discovered.type == StationType.STORAGE) {
-                                            tryImportClientSyncedStorageTile(discovered.pos, te);
-                                            if (StorageAccessConfig.get().isStorageReadable(discovered.pos, feet)) {
-                                                stations.put(discovered.pos, discovered);
-                                            }
-                                        } else {
-                                            boolean lockedByLine = ProductionLineStore.get()
-                                                    .isStationBlockedFromPublicMachine(discovered);
-                                            if (PassiveBlacklistStore.get().isStationBlacklisted(discovered) || lockedByLine) {
-                                                continue;
-                                            }
-                                            stations.put(discovered.pos, discovered);
-                                        }
+                                        registerScannedTile(discovered, te, feet);
                                     }
                                 }
                             }
@@ -890,21 +832,21 @@ public final class StationRegistry {
                                 WorldStation craftSt = WorldStation.craftingStation(pos,
                                         RtsI18n.tr("gtnhrts.station.crafting_table", "Crafting Table"));
                                 allDiscoveredStations.putIfAbsent(pos, craftSt);
-                                if (!PassiveBlacklistStore.get().isBlacklisted(pos)) {
+                                if (StorageAccessConfig.get().isStationPermitted(pos, feet)) {
                                     stations.putIfAbsent(pos, craftSt);
                                 }
                             } else if (block == Blocks.cauldron) {
                                 BlockPos3 pos = new BlockPos3(x, y, z);
                                 WorldStation cauldronSt = WorldStation.cauldron(pos);
                                 allDiscoveredStations.putIfAbsent(pos, cauldronSt);
-                                if (!PassiveBlacklistStore.get().isBlacklisted(pos)) {
+                                if (StorageAccessConfig.get().isStationPermitted(pos, feet)) {
                                     stations.putIfAbsent(pos, cauldronSt);
                                 }
                             } else if (isAccessibleWaterTankOrSource(world, block, x, y, z, feet)) {
                                 BlockPos3 pos = new BlockPos3(x, y, z);
                                 WorldStation ws = WorldStation.waterSource(pos);
                                 allDiscoveredStations.putIfAbsent(pos, ws);
-                                if (!PassiveBlacklistStore.get().isBlacklisted(pos)) {
+                                if (StorageAccessConfig.get().isStationPermitted(pos, feet)) {
                                     stations.putIfAbsent(pos, ws);
                                 }
                             }
@@ -953,17 +895,6 @@ public final class StationRegistry {
                     deduplicateWiredAe2TerminalsAgainstWireless(mc, storageContents.get(AE2_WIRELESS_POS), System.currentTimeMillis());
                 }
 
-                for (WorldStation vLine : ProductionLineRecipeBridge.buildVirtualLineStations(
-                        ProductionLineStore.get().getAllLines())) {
-                    BlockPos3 vKey = vLine.pos;
-                    int salt = 0;
-                    while (stations.containsKey(vKey) && salt < 1000) {
-                        salt++;
-                        vKey = new BlockPos3(vLine.pos.x, -2000 - salt, vLine.pos.z);
-                    }
-                    stations.put(vKey, vLine);
-                }
-
                 storageContents.keySet().removeIf(p -> !AE2_WIRELESS_POS.equals(p)
                         && !BackpackStorageBridge.isVirtualBackpackPos(p)
                         && p.distSq(feet) <= scanRadiusSq
@@ -995,8 +926,8 @@ public final class StationRegistry {
      */
     public boolean ensureStorageRegisteredAt(World world, BlockPos3 pos) {
         if (world == null || pos == null) return false;
-        if (PassiveBlacklistStore.get().isBlacklisted(pos)
-                || ProductionLineStore.get().isBlockedFromPublicStorageFetch(pos)) return false;
+        StorageAccessConfig.get().rememberChestPartner(pos, findPairedDoubleChestPos(world, pos));
+        if (!StorageAccessConfig.get().isStorageReadable(pos, currentPlayerFeet())) return false;
         TileEntity te = world.getTileEntity(pos.x, pos.y, pos.z);
         WorldStation existing = stations.get(pos);
         if (existing != null) {
@@ -1049,6 +980,8 @@ public final class StationRegistry {
     }
 
     private WorldStation classifyTileEntity(World world, TileEntity te, BlockPos3 pos) {
+        StorageAccessConfig.get().rememberChestPartner(pos, te instanceof net.minecraft.tileentity.TileEntityChest
+                ? findPairedDoubleChestPos(world, pos) : null);
         // 1. GregTech 超级箱/量子箱与超级缸/量子缸（第 3 项：大容量 GT 数字存储！）
         if (UnifiedStorageBridge.isGtDigitalChest(te)
                 || UnifiedStorageBridge.isGtDigitalTank(te)) {
@@ -1479,6 +1412,7 @@ public final class StationRegistry {
             int buckets;
             if (station.type == StationType.STORAGE) {
                 if (dryTanks.contains(p)) continue;
+                if (!StorageAccessConfig.get().isStorageReadable(p, feet, ItemKey.fluid("water"))) continue;
                 net.minecraftforge.fluids.FluidStack water = UnifiedStorageBridge
                         .readStandaloneFluidTank(world.getTileEntity(p.x, p.y, p.z));
                 if (water == null || water.getFluid() != net.minecraftforge.fluids.FluidRegistry.WATER
@@ -1709,7 +1643,7 @@ public final class StationRegistry {
             tryImportClientSyncedStorageTile(pos, te);
             WorldStation updated = classifyTileEntity(world, te, pos);
             if (updated != null && updated.type == StationType.STORAGE
-                    && !PassiveBlacklistStore.get().isBlacklisted(pos)) {
+                    && !StorageAccessConfig.get().isManuallyBlocked(pos)) {
                 allDiscoveredStations.put(pos, updated);
                 BlockPos3 feet = currentPlayerFeet();
                 if (StorageAccessConfig.get().isStorageReadable(pos, feet)) {
@@ -1775,7 +1709,7 @@ public final class StationRegistry {
                     if (UnifiedStorageBridge.isDrawerControllerOrSlave(te)) continue;
 
                     BlockPos3 pos = new BlockPos3(te.xCoord, te.yCoord, te.zCoord);
-                    if (PassiveBlacklistStore.get().isBlacklisted(pos)) continue;
+                    if (sac.isManuallyBlocked(pos)) continue;
                     double dSq = pos.distSq(feet);
                     if (dSq > scanRadiusSq && !sac.isInStorageWhitelist(pos)) continue;
 
@@ -1792,8 +1726,7 @@ public final class StationRegistry {
                         if (prevDiscovered == null || !java.util.Objects.equals(prevDiscovered.displayName, ws.displayName)) {
                             changed = true;
                         }
-                        if (sac.isStorageReadable(pos, feet)
-                                && !ProductionLineStore.get().isBlockedFromPublicStorageFetch(pos)) {
+                        if (sac.isStorageReadable(pos, feet)) {
                             WorldStation prevActive = stations.put(pos, ws);
                             if (prevActive == null || !java.util.Objects.equals(prevActive.displayName, ws.displayName)) {
                                 changed = true;
@@ -1982,6 +1915,8 @@ public final class StationRegistry {
         int[][] dirs = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
         for (int[] d : dirs) {
             BlockPos3 nb = new BlockPos3(pos.x + d[0], pos.y, pos.z + d[1]);
+            if (!world.blockExists(nb.x, nb.y, nb.z)
+                    || world.getBlock(nb.x, nb.y, nb.z) != world.getBlock(pos.x, pos.y, pos.z)) continue;
             TileEntity nbTe = world.getTileEntity(nb.x, nb.y, nb.z);
             if (nbTe != null && nbTe.getClass() == selfTe.getClass()) {
                 return nb;
@@ -2117,7 +2052,7 @@ public final class StationRegistry {
 
     public void recordOpenStorageContainer(BlockPos3 pos, Container container, boolean allowEmptyAe2) {
         if (pos == null || container == null) return;
-        if (PassiveBlacklistStore.get().isBlacklisted(pos)) return;
+        if (StorageAccessConfig.get().isManuallyBlocked(pos)) return;
         Minecraft mc = Minecraft.getMinecraft();
         if (mc != null && mc.theWorld != null) {
             ensureDiskCacheLoaded(mc);
@@ -2289,7 +2224,8 @@ public final class StationRegistry {
 
     /** 返回上次扫描/打开该箱子时观测到的精确空槽位数量；若未知则返回 -1。 */
     public int getKnownFreeSlots(BlockPos3 pos) {
-        if (pos != null && readOnlyDepositStorages.contains(pos)) return 0;
+        if (pos == null || readOnlyDepositStorages.contains(pos)
+                || !StorageAccessConfig.get().isStorageWritable(pos, currentPlayerFeet())) return 0;
         Integer v = storageFreeSlots.get(pos);
         return v != null ? v : -1;
     }
@@ -2363,16 +2299,17 @@ public final class StationRegistry {
         StorageAccessConfig sac = StorageAccessConfig.get();
         for (Map.Entry<BlockPos3, Map<ItemKey, Integer>> storageEntry : storageContents.entrySet()) {
             if (!sac.isStorageReadable(storageEntry.getKey(), feet)) continue;
+            boolean restrictedOutput = sac.hasRestrictedOutput(storageEntry.getKey());
             for (Map.Entry<ItemKey, Integer> e : storageEntry.getValue().entrySet()) {
+                if (restrictedOutput && !sac.isStorageReadable(storageEntry.getKey(), feet, e.getKey())) continue;
                 total.merge(e.getKey(), e.getValue(), (a, b) -> (int) Math.min(1_000_000_000L, (long) a + b));
             }
         }
         // 将已发现且未拉黑的匠魂冶炼炉内部同步到客户端的熔融金属流体计入可用库存，并同步刷新各座冶炼炉的独立炉缸余量快照（FIX-018b）
         if (effWorld != null && TinkersRecipeBridge.isSmelteryAvailable()) {
-            PassiveBlacklistStore blacklist = PassiveBlacklistStore.get();
             for (Map.Entry<BlockPos3, WorldStation> entry : new ArrayList<>(stations.entrySet())) {
                 WorldStation st = entry.getValue();
-                if (st == null || st.type != StationType.TIC_SMELTERY) continue;
+                if (st == null || st.type != StationType.TIC_SMELTERY || !sac.isPublicStationPermitted(st, feet)) continue;
                 TileEntity te = effWorld.getTileEntity(st.pos.x, st.pos.y, st.pos.z);
                 // 实时刷新每座冶炼炉各自绑定的独立流体余量快照，供规划器与浇筑调度按炉缸精准选站
                 Map<ItemKey, Integer> tankFluids = readLiveSmelteryFluidStock(te);
@@ -2381,8 +2318,6 @@ public final class StationRegistry {
                 if (allDiscoveredStations.containsKey(st.pos)) {
                     allDiscoveredStations.put(st.pos, refreshed);
                 }
-                // 已被拉黑或未通过白名单准入的冶炼炉不将其炉内流体计入全局可用库存，避免规划器扣减白名单外炉缸的金属（FIX-072）
-                if (blacklist.isBlacklisted(st.pos) || !sac.isStationPermitted(st.pos, feet)) continue;
                 for (Map.Entry<ItemKey, Integer> fe : tankFluids.entrySet()) {
                     total.merge(fe.getKey(), fe.getValue(), (a, b) -> (int) Math.min(1_000_000_000L, (long) a + b));
                 }
@@ -2824,7 +2759,8 @@ public final class StationRegistry {
         for (Map.Entry<BlockPos3, Map<ItemKey, Integer>> entry : storageContents.entrySet()) {
             if (!StorageAccessConfig.get().isStorageReadable(entry.getKey(), feet)) continue;
             for (Map.Entry<ItemKey, Integer> itemEntry : entry.getValue().entrySet()) {
-                if (itemEntry.getValue() > 0 && itemEntry.getKey().matches(wanted)) {
+                if (itemEntry.getValue() > 0 && itemEntry.getKey().matches(wanted)
+                        && StorageAccessConfig.get().isStorageReadable(entry.getKey(), feet, itemEntry.getKey())) {
                     result.add(entry.getKey());
                     break;
                 }
@@ -2927,12 +2863,14 @@ public final class StationRegistry {
     /** 返回存储容器 {@code pos} 当前缓存中匹配 {@code wanted} 的物品总数量。 */
     public int getStoredCountIn(BlockPos3 pos, ItemKey wanted) {
         if (pos == null || wanted == null) return 0;
-        if (!StorageAccessConfig.get().isStorageReadable(pos, currentPlayerFeet())) return 0;
+        BlockPos3 feet = currentPlayerFeet();
+        if (!StorageAccessConfig.get().isStorageReadable(pos, feet)) return 0;
         Map<ItemKey, Integer> contents = storageContents.get(pos);
         if (contents == null || contents.isEmpty()) return 0;
         int total = 0;
         for (Map.Entry<ItemKey, Integer> e : contents.entrySet()) {
-            if (e.getValue() > 0 && e.getKey().matches(wanted)) {
+            if (e.getValue() > 0 && e.getKey().matches(wanted)
+                    && StorageAccessConfig.get().isStorageReadable(pos, feet, e.getKey())) {
                 total += e.getValue();
             }
         }

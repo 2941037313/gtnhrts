@@ -1,5 +1,6 @@
 package com.gtnhrts.production.execution.actions;
 
+import com.gtnhrts.building.projection.BlueprintMachineConfig;
 import com.gtnhrts.compat.BackpackStorageBridge;
 import com.gtnhrts.navigation.NavigationEngine;
 import com.gtnhrts.navigation.api.Goal;
@@ -10,9 +11,12 @@ import com.gtnhrts.production.execution.HeadlessContainerHelper;
 import com.gtnhrts.production.execution.NativeGuiOpenAttempt;
 import com.gtnhrts.production.recipe.ItemKeyAdapter;
 import com.gtnhrts.world.BlockPos3;
+import com.gtnhrts.world.GtMachineInspector;
 import net.minecraft.client.Minecraft;
 import net.minecraft.item.ItemBlock;
 import net.minecraft.item.ItemStack;
+import net.minecraft.tileentity.TileEntity;
+import net.minecraftforge.common.util.ForgeDirection;
 import net.minecraftforge.fluids.FluidContainerRegistry;
 import net.minecraftforge.fluids.IFluidContainerItem;
 
@@ -33,6 +37,11 @@ public final class WalkAndOpenAction implements IExecutionStep {
     private final BlockPos3 targetPos;
     private final String label;
     private final NativeGuiOpenAttempt<net.minecraft.inventory.Container> exactOpen;
+    private ForgeDirection coverSide;
+    private BlueprintMachineConfig.InitialSync machineSync;
+    private int borrowedSlot = -1, parkedSlot = -1;
+    private int handSettle;
+    private ItemStack parkedStack;
     private BlockPos3 nextTargetHint;
     private Phase phase = Phase.INIT;
     private int waitTicks;
@@ -48,6 +57,39 @@ public final class WalkAndOpenAction implements IExecutionStep {
 
     public WalkAndOpenAction(BlockPos3 targetPos, String label) {
         this(targetPos, label, null);
+    }
+
+    /** GT 只在玩家潜行且空手时打开该面的覆盖板界面。 */
+    public static WalkAndOpenAction forCover(BlockPos3 pos, ForgeDirection side,
+                                             NativeGuiOpenAttempt<net.minecraft.inventory.Container> attempt) {
+        if (side == null || side == ForgeDirection.UNKNOWN) throw new IllegalArgumentException("覆盖板朝向无效");
+        WalkAndOpenAction step = new WalkAndOpenAction(pos, "覆盖板 " + side, null, attempt);
+        step.coverSide = side;
+        return step;
+    }
+
+    /** 采集和校验机器时不要触发覆盖板的右键操作。普通合成沿用原来的选面逻辑。 */
+    public static WalkAndOpenAction blueprintMachine(BlockPos3 pos, String label) {
+        BlueprintMachineConfig.InitialSync sync = new BlueprintMachineConfig.InitialSync(pos);
+        WalkAndOpenAction step = new WalkAndOpenAction(pos, label, null, sync.attempt);
+        step.machineSync = sync;
+        return step;
+    }
+
+    private InputOverrideHandler.AimHit findAim(Minecraft mc) {
+        if (coverSide != null) return UseItemOnBlockAction.resolveGtCoverAim(mc, targetPos, coverSide);
+        InputOverrideHandler.AimHit hit = InputOverrideHandler.findReachableBlockHit(mc, targetPos);
+        if (machineSync == null || hit == null) return hit;
+        TileEntity te = mc.theWorld.getTileEntity(targetPos.x, targetPos.y, targetPos.z);
+        if (!GtMachineInspector.hasGregTechCoverAtSide(te, ForgeDirection.getOrientation(hit.hit.sideHit))) {
+            return hit;
+        }
+        for (ForgeDirection side : ForgeDirection.VALID_DIRECTIONS) {
+            if (GtMachineInspector.hasGregTechCoverAtSide(te, side)) continue;
+            hit = InputOverrideHandler.findReachableBlockSideHit(mc, targetPos, side, false);
+            if (hit != null) return hit;
+        }
+        return null;
     }
 
     public WalkAndOpenAction(BlockPos3 targetPos, String label, BlockPos3 nextTargetHint) {
@@ -85,7 +127,7 @@ public final class WalkAndOpenAction implements IExecutionStep {
             case INIT: {
                 // 出发寻路前先关闭任何无关的服务端容器（绝不关闭 RTS 自身的 BuilderScreen！）
                 HeadlessContainerHelper.closeServerContainerSafely(mc);
-                InputOverrideHandler.AimHit directHit = InputOverrideHandler.findReachableBlockHit(mc, targetPos);
+                InputOverrideHandler.AimHit directHit = findAim(mc);
                 double initHorizSpeed = Math.hypot(mc.thePlayer.motionX, mc.thePlayer.motionZ);
                 if (directHit != null && (isWithinSafeEarlyCancelMargin(mc, directHit) || initHorizSpeed <= 0.03D)) {
                     NavigationEngine.get().cancel();
@@ -108,7 +150,7 @@ public final class WalkAndOpenAction implements IExecutionStep {
                     NavigationEngine.get().setGoalAndPath(buildPrimaryApproachGoal(mc, false));
                 }
 
-                InputOverrideHandler.AimHit hit = InputOverrideHandler.findReachableBlockHit(mc, targetPos);
+                InputOverrideHandler.AimHit hit = findAim(mc);
                 if (hit != null && isWithinSafeEarlyCancelMargin(mc, hit)) {
                     NavigationEngine.get().cancel();
                     phase = Phase.OPENING;
@@ -117,7 +159,7 @@ public final class WalkAndOpenAction implements IExecutionStep {
                 NavigationEngine.State st = NavigationEngine.get().getState();
                 if (st == NavigationEngine.State.ARRIVED) {
                     // 到达目标点且移动速度归零站稳后，校验交互触及距离与视线
-                    if (InputOverrideHandler.findReachableBlockHit(mc, targetPos) != null) {
+                    if (findAim(mc) != null) {
                         phase = Phase.OPENING;
                         return Status.RUNNING;
                     }
@@ -132,7 +174,8 @@ public final class WalkAndOpenAction implements IExecutionStep {
                         NavigationEngine.get().setGoalAndPath(new Goals.GoalAdjacentBlock(targetPos));
                         return Status.RUNNING;
                     }
-                    failureReason = "Arrived near " + label + " @" + targetPos + " but block face is obstructed";
+                    failureReason = machineSync != null ? "无法点击机器，请留出一个未贴覆盖板的可见面 " + targetPos
+                            : "Arrived near " + label + " @" + targetPos + " but block face is obstructed";
                     return Status.FAILED;
                 }
                 if (st == NavigationEngine.State.FAILED) {
@@ -167,7 +210,11 @@ public final class WalkAndOpenAction implements IExecutionStep {
             }
 
             case OPENING: {
-                InputOverrideHandler.AimHit aim = InputOverrideHandler.findReachableBlockHit(mc, targetPos);
+                if (handSettle > 0) {
+                    handSettle--;
+                    return Status.RUNNING;
+                }
+                InputOverrideHandler.AimHit aim = findAim(mc);
                 if (aim == null) {
                     // 因惯性滑出触及范围；限制最大重试次数，严防动量来回震荡导致死循环
                     driftRetries++;
@@ -181,12 +228,23 @@ public final class WalkAndOpenAction implements IExecutionStep {
                 }
                 int playerSelection = mc.thePlayer.inventory.currentItem;
                 try {
-                    if (!selectSafeInteractionHotbarSlot(mc)) {
-                        failureReason = "No safe hand for opening " + label + " @" + targetPos;
+                    if (coverSide != null ? !selectEmptyHand(mc) : !selectSafeInteractionHotbarSlot(mc)) {
+                        failureReason = coverSide != null ? "打开覆盖板需要一个空背包格，请腾出一格"
+                                : "No safe hand for opening " + label + " @" + targetPos;
                         return Status.FAILED;
                     }
-                    HeadlessContainerHelper.runAutoContainerOpen(exactOpen,
-                            () -> NavigationEngine.get().input().rightClickBlockNow(mc, aim));
+                    // 主背包换位需要服务端确认。隔几 tick 重新核对空手和视线后再点，避免误用原物品。
+                    if (handSettle > 0) return Status.RUNNING;
+                    HeadlessContainerHelper.runAutoContainerOpen(exactOpen, () -> {
+                        if (coverSide == null) {
+                            NavigationEngine.get().input().rightClickBlockNow(mc, aim);
+                        } else {
+                            NavigationEngine.get().input().faceInteraction(mc.thePlayer, aim.rotation);
+                            InputOverrideHandler.syncPlayerPosAndLookPacket(mc, aim.rotation);
+                            InputOverrideHandler.rightClickBlockWithSneak(mc, null, targetPos.x, targetPos.y, targetPos.z,
+                                    aim.hit.sideHit, aim.hit.hitVec, true);
+                        }
+                    });
                 } finally {
                     if (mc.thePlayer.inventory.currentItem != playerSelection) {
                         mc.thePlayer.inventory.currentItem = playerSelection;
@@ -203,6 +261,17 @@ public final class WalkAndOpenAction implements IExecutionStep {
                 if (HeadlessContainerHelper.isServerContainerOpen(mc)) {
                     net.minecraft.inventory.Container open =
                             HeadlessContainerHelper.getOpenServerContainer(mc);
+                    if (machineSync != null) {
+                        if (!machineSync.attempt.accepted(open)) {
+                            failureReason = "未打开本次请求的 GT 机器界面 " + targetPos;
+                            return Status.FAILED;
+                        }
+                        if (!machineSync.ready()) {
+                            if (++waitTicks <= 80) return Status.RUNNING;
+                            failureReason = "等待服务端同步机器配置超时 " + targetPos;
+                            return Status.FAILED;
+                        }
+                    }
                     if (HeadlessContainerHelper.isAsyncSlotSyncPending(open, waitTicks)) {
                         waitTicks++;
                         openSettleTicks = 0;
@@ -317,6 +386,41 @@ public final class WalkAndOpenAction implements IExecutionStep {
             HeadlessContainerHelper.suppressLateAutoContainerOpens(1500L);
         }
         HeadlessContainerHelper.closeServerContainerSafely(mc);
+        restoreCoverHand(mc);
+    }
+
+    private boolean selectEmptyHand(Minecraft mc) {
+        if (mc.thePlayer.inventory.getItemStack() != null) return false;
+        ItemStack[] slots = mc.thePlayer.inventory.mainInventory;
+        for (int i = 0; i < 9; i++) {
+            if (slots[i] != null) continue;
+            mc.thePlayer.inventory.currentItem = i;
+            mc.playerController.updateController();
+            return true;
+        }
+        if (borrowedSlot >= 0) return false;
+        for (int i = 9; i < 36; i++) {
+            if (slots[i] != null) continue;
+            if (!HeadlessContainerHelper.swapMainInventoryToHotbar(mc, i, 8)) return false;
+            borrowedSlot = mc.thePlayer.inventory.currentItem;
+            parkedSlot = i;
+            parkedStack = ItemStack.copyItemStack(slots[i]);
+            handSettle = 3;
+            return slots[borrowedSlot] == null;
+        }
+        return false;
+    }
+
+    /** 只还原这次借用的空格，玩家期间动过任一格就不再碰它。 */
+    private void restoreCoverHand(Minecraft mc) {
+        if (borrowedSlot < 0 || parkedStack == null || mc == null || mc.thePlayer == null
+                || mc.thePlayer.inventory.getItemStack() != null || HeadlessContainerHelper.isServerContainerOpen(mc)) return;
+        ItemStack[] slots = mc.thePlayer.inventory.mainInventory;
+        if (slots[borrowedSlot] == null && ItemStack.areItemStacksEqual(parkedStack, slots[parkedSlot])) {
+            int slot = HeadlessContainerHelper.findPlayerInventoryContainerSlot(mc, parkedSlot);
+            if (slot >= 0) HeadlessContainerHelper.playerInventoryWindowClick(mc, slot, borrowedSlot, 2);
+        }
+        borrowedSlot = -1;
     }
 
     /**

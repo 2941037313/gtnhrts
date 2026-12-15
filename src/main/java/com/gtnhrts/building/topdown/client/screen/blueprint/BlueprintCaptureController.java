@@ -226,6 +226,7 @@ final class BlueprintCaptureController {
     }
 
     void clearSilently() {
+        if (saveJob != null) saveJob.cancelRead();
         saveJob = null;
         resetSelection();
         active = false;

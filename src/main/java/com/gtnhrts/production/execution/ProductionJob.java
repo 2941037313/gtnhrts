@@ -2452,7 +2452,7 @@ public final class ProductionJob {
         for (WorldStation s : storages) {
             if (WorldStation.isVirtualBackpackPos(s.pos)) continue;
             if (fullDepositChests.contains(s.pos)) continue;
-            if (ProductionLineStore.get().isBlockedFromPublicDeposit(s.pos)) continue;
+            if (!com.gtnhrts.world.StorageAccessConfig.get().isStorageWritable(s.pos, null)) continue;
             boolean isWireless = StationRegistry.AE2_WIRELESS_POS.equals(s.pos);
             if (isWireless) {
                 if (!snap.containsKey(s.pos)) continue;
@@ -3238,7 +3238,7 @@ public final class ProductionJob {
         for (WorldStation s : storages) {
             if (WorldStation.isVirtualBackpackPos(s.pos)) continue;
             if (fullDepositChests.contains(s.pos)) continue;
-            if (ProductionLineStore.get().isBlockedFromPublicDeposit(s.pos)) continue;
+            if (!com.gtnhrts.world.StorageAccessConfig.get().isStorageWritable(s.pos, null)) continue;
             boolean isWireless = StationRegistry.AE2_WIRELESS_POS.equals(s.pos);
             if (isWireless) {
                 if (!snap.containsKey(s.pos)) continue;

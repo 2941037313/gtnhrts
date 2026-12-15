@@ -1,5 +1,7 @@
 package com.gtnhrts.production.execution.actions;
 
+import com.gtnhrts.world.StorageAccessConfig;
+
 import com.gtnhrts.GtnhRtsMod;
 import com.gtnhrts.compat.UnifiedStorageBridge;
 import com.gtnhrts.navigation.world.ToolSet1710;
@@ -293,6 +295,10 @@ public final class StorageDepositAction implements IExecutionStep {
 
     @Override
     public Status tick(Minecraft mc) {
+        if (!StorageAccessConfig.get().isStorageWritable(chestPos, null)) {
+            failureReason = "禁止向受保护的容器归仓 @" + chestPos;
+            return Status.FAILED;
+        }
         if (mc == null || mc.thePlayer == null || mc.theWorld == null) {
             failureReason = "Not in world";
             return Status.FAILED;

@@ -5,6 +5,8 @@ import com.gtnhrts.building.topdown.client.controller.ClientRtsController;
 import com.gtnhrts.building.topdown.common.blueprint.transform.BlueprintTransform;
 import com.gtnhrts.building.projection.GhostProjection;
 import com.gtnhrts.building.projection.BlueprintSetup;
+import com.gtnhrts.building.projection.BlueprintCover;
+import java.util.Collections;
 import com.gtnhrts.building.projection.ProjectionManager;
 import com.gtnhrts.building.topdown.common.blueprint.model.RtsBlueprintBlock;
 import com.gtnhrts.production.recipe.ItemKey;
@@ -194,33 +196,28 @@ final class BlueprintPlacementSession {
             if ("gregtech:gt.blockmachines".equals(key.registryId)) {
                 NBTTagCompound tag = original.blockEntityTag();
                 facing = machineFacing(tag, facing, yRotation, xRotation, zRotation);
-                if (tag != null && tag.getBoolean("rtsConfig")) {
-                    if (xRotation != 0 || zRotation != 0) return reject("conflict", shortPos(p));
-                    if (tag.hasKey("mConnections", 99)) {
-                        int mask = tag.getInteger("mConnections");
-                        if (mask < 1 || mask > 63) return reject("unresolved", shortPos(p));
-                        List<ForgeDirection> sides = new ArrayList<>();
-                        for (ForgeDirection dir : ForgeDirection.VALID_DIRECTIONS) {
-                            if ((mask & dir.flag) != 0) sides.add(rotateFace(dir, dir, yRotation, 0, 0));
+                try {
+                    setup = readSetup(tag, yRotation, xRotation, zRotation);
+                    if (setup != null && !setup.sides.isEmpty()) facing = ForgeDirection.UNKNOWN;
+                } catch (IllegalArgumentException invalid) {
+                    return reject("unresolved", shortPos(p) + " " + invalid.getMessage());
+                }
+            }
+            if (setup != null && world.blockExists(pos.x, pos.y, pos.z)
+                    && ProjectionManager.matchesWorldBlock(world, pos, stack)) {
+                for (BlueprintCover cover : setup.covers) {
+                    try {
+                        ItemStack installed = BlueprintCover.installed(world.getTileEntity(pos.x, pos.y, pos.z), cover.side);
+                        if (installed != null && !cover.matches(installed)) {
+                            return reject("conflict", shortPos(p) + " " + cover.side + " 已有其他覆盖板");
                         }
-                        facing = ForgeDirection.UNKNOWN;
-                        setup = new BlueprintSetup(sides);
-                    } else {
-                        int circuit = tag.getInteger("rtsCircuit");
-                        int main = tag.getInteger("mMainFacing");
-                        if (!tag.hasKey("rtsCircuit", 99) || circuit < 0 || circuit > 24 || main < 2 || main > 5
-                                || !tag.hasKey("mFluidTransfer", 99) || !tag.hasKey("mItemTransfer", 99)
-                                || !tag.hasKey("mFacing", 99) || tag.getInteger("mFacing") != (main ^ 1)) {
-                            return reject("unresolved", shortPos(p));
-                        }
-                        facing = rotateFace(ForgeDirection.getOrientation(main), facing, yRotation, 0, 0);
-                        setup = new BlueprintSetup(circuit == 0 ? -1 : circuit,
-                                tag.getBoolean("mFluidTransfer"), tag.getBoolean("mItemTransfer"));
+                    } catch (IllegalStateException unavailable) {
+                        return reject("unresolved", shortPos(p) + " " + unavailable.getMessage());
                     }
                 }
             }
             if (existing != null) {
-                if (!key.equals(existing.itemKey) || ("gregtech:gt.blockmachines".equals(key.registryId)
+                if (!BlueprintSetup.sameSettings(existing.setup, setup) || !key.equals(existing.itemKey) || ("gregtech:gt.blockmachines".equals(key.registryId)
                         && existing.getDesiredFacing() != facing)) return reject("conflict", shortPos(p));
                 targets.put(pos, existing);
                 continue;
@@ -245,10 +242,61 @@ final class BlueprintPlacementSession {
         return true;
     }
 
+    static BlueprintSetup readSetup(NBTTagCompound tag, int y, int x, int z) {
+        List<BlueprintCover> covers = BlueprintCover.read(tag, d -> rotateFace(d, d, y, x, z));
+        if (tag == null || !tag.getBoolean("rtsConfig")) {
+            return covers.isEmpty() ? null : new BlueprintSetup(-1, false, false, null, null,
+                    null, Collections.emptyList(), covers);
+        }
+        if (tag.hasKey("mConnections", 99)) {
+            int mask = tag.getInteger("mConnections");
+            if (mask < 1 || mask > 63) throw new IllegalArgumentException("管线连接面无效");
+            int disabled = -1;
+            if (tag.hasKey("mDisableInput")) {
+                disabled = tag.getInteger("mDisableInput");
+                if (!tag.hasKey("mDisableInput", 99) || disabled < 0 || disabled > 63) {
+                    throw new IllegalArgumentException("流体管输入面无效");
+                }
+            }
+            int rotatedDisabled = disabled < 0 ? -1 : 0;
+            List<ForgeDirection> sides = new ArrayList<>();
+            for (ForgeDirection dir : ForgeDirection.VALID_DIRECTIONS) {
+                if ((mask & dir.flag) == 0) continue;
+                ForgeDirection rotated = rotateFace(dir, dir, y, x, z);
+                sides.add(rotated);
+                if (disabled >= 0 && (disabled & dir.flag) != 0) rotatedDisabled |= rotated.flag;
+            }
+            return new BlueprintSetup(-1, false, false, null, null, null, sides, covers, rotatedDisabled);
+        }
+        int circuit = tag.getInteger("rtsCircuit");
+        int face = tag.getInteger("mFacing");
+        if (!tag.hasKey("rtsCircuit", 99) || circuit < 0 || circuit > 24
+                || !tag.hasKey("mFacing", 99) || face < 0 || face > 5) {
+            throw new IllegalArgumentException("编程电路或机器朝向无效");
+        }
+        boolean bus = tag.getBoolean("rtsCircuitOnly");
+        ForgeDirection output = ForgeDirection.UNKNOWN;
+        if (!bus) {
+            int main = tag.getInteger("mMainFacing");
+            if (!tag.hasKey("mMainFacing", 99) || main < 2 || main > 5 || main == face
+                    || !tag.hasKey("mFluidTransfer", 99) || !tag.hasKey("mItemTransfer", 99)
+                    || machineFacing(tag, ForgeDirection.UNKNOWN, y, x, z).offsetY != 0) {
+                throw new IllegalArgumentException("机器正面或输出设置无效");
+            }
+            output = rotateFace(ForgeDirection.getOrientation(face), ForgeDirection.UNKNOWN, y, x, z);
+        }
+        return new BlueprintSetup(circuit == 0 ? -1 : circuit,
+                !bus && tag.getBoolean("mFluidTransfer"), !bus && tag.getBoolean("mItemTransfer"),
+                !bus && tag.hasKey("rtsWorking", 99) ? tag.getBoolean("rtsWorking") : null,
+                !bus && tag.hasKey("rtsMuffled", 99) ? tag.getBoolean("rtsMuffled") : null,
+                output, Collections.emptyList(), covers);
+    }
+
     /** 朝向是一个方向向量，沿用方块坐标的旋转次序，不加锚点位移。 */
     static ForgeDirection machineFacing(NBTTagCompound tag, ForgeDirection fallback, int y, int x, int z) {
         if (tag == null || !tag.hasKey("mFacing", 99)) return fallback;
-        int side = tag.getInteger("mFacing");
+        int side = tag.hasKey("mMainFacing", 99) && !tag.getBoolean("rtsCircuitOnly")
+                ? tag.getInteger("mMainFacing") : tag.getInteger("mFacing");
         if (side < 0 || side >= ForgeDirection.VALID_DIRECTIONS.length) return fallback;
         return rotateFace(ForgeDirection.getOrientation(side), fallback, y, x, z);
     }

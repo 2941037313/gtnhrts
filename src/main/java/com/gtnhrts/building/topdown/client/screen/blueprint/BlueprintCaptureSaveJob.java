@@ -9,6 +9,10 @@ import com.gtnhrts.building.topdown.network.blueprint.S2CBlueprintStatusPayload;
 import com.gtnhrts.building.topdown.platform.block.BlockState;
 import com.gtnhrts.building.topdown.platform.world.WorldCompat;
 import com.gtnhrts.client.RtsI18n;
+import com.gtnhrts.production.execution.TaskManager;
+import com.gtnhrts.production.execution.actions.BlueprintReadAction;
+import com.gtnhrts.production.execution.actions.IExecutionStep;
+import net.minecraftforge.common.util.ForgeDirection;
 import net.minecraft.client.Minecraft;
 import net.minecraft.init.Blocks;
 import net.minecraft.item.Item;
@@ -71,6 +75,8 @@ final class BlueprintCaptureSaveJob {
     private long lastStatusMillis;
     private long lastScanMillis;
     private boolean scanComplete;
+    private final BlueprintReadAction survey;
+    private boolean readingSettings;
     private CompletableFuture<Result> writeFuture;
 
     /**
@@ -82,6 +88,7 @@ final class BlueprintCaptureSaveJob {
     BlueprintCaptureSaveJob(World level, BlockPos first, BlockPos second, Set<BlockPos> excludedBlocks,
             String name, String fileName, Path dest, StatusSink statusSink) {
         this.level = Objects.requireNonNull(level, "level");
+        this.survey = new BlueprintReadAction(level);
         this.minX = Math.min(first.getX(), second.getX());
         this.minY = Math.min(first.getY(), second.getY());
         this.captureMinY = this.minY + 1;
@@ -116,6 +123,10 @@ final class BlueprintCaptureSaveJob {
         }
     }
 
+    void cancelRead() {
+        if (readingSettings) TaskManager.get().cancelBlueprintRead(survey);
+    }
+
     private Result advanceSave() {
         if (this.writeFuture != null) {
             if (!this.writeFuture.isDone()) {
@@ -125,6 +136,7 @@ final class BlueprintCaptureSaveJob {
             return this.writeFuture.join();
         }
         if (Minecraft.getMinecraft().theWorld != this.level) {
+            cancelRead();
             return Result.failure("screen.rtsbuilding.blueprints.status.save_failed",
                     RtsI18n.zhEn("世界已切换，请重新框选", "World changed. Select the area again."));
         }
@@ -158,6 +170,24 @@ final class BlueprintCaptureSaveJob {
             return Result.failure("screen.rtsbuilding.blueprints.status.capture_empty", "");
         }
 
+        if (!survey.isEmpty()) {
+            if (!readingSettings) {
+                if (!TaskManager.get().startBlueprintRead(survey)) {
+                    return Result.failure("screen.rtsbuilding.blueprints.status.save_failed",
+                            RtsI18n.zhEn("请先停止其他自动任务，再采集机器设置", "Stop other automation before reading machine settings"));
+                }
+                readingSettings = true;
+                return null;
+            }
+            if (survey.result() == IExecutionStep.Status.FAILED) {
+                return Result.failure("screen.rtsbuilding.blueprints.status.save_failed", survey.getFailureReason());
+            }
+            if (survey.result() != IExecutionStep.Status.DONE) {
+                updateStatus("screen.rtsbuilding.blueprints.status.save_scanning", survey.getStatusText());
+                return null;
+            }
+        }
+        trimExternalConnections(blocks);
         RtsBlueprint blueprint = RtsBlueprint.create(
                 this.name,
                 this.fileName,
@@ -182,6 +212,7 @@ final class BlueprintCaptureSaveJob {
      * 返回供状态文本使用的原始“已扫描数/总体积”计数字符串。
      */
     String progressLine() {
+        if (readingSettings) return survey.getStatusText();
         return this.scanned + "/" + this.volume;
     }
 
@@ -236,7 +267,9 @@ final class BlueprintCaptureSaveJob {
                 tag.setInteger("mID",
                         ((gregtech.api.interfaces.tileentity.IGregTechTileEntity) blockEntity).getMetaTileID());
             }
-            return machineIdentity(tag);
+            NBTTagCompound out = machineIdentity(tag);
+            survey.collect(blockEntity, out);
+            return out;
         }
         tag.removeTag("x");
         tag.removeTag("y");
@@ -252,6 +285,30 @@ final class BlueprintCaptureSaveJob {
             if (tag.hasKey(key, Constants.NBT.TAG_ANY_NUMERIC)) out.setTag(key, tag.getTag(key).copy());
         }
         return out;
+    }
+
+    // 排除选区外和手动排除的邻居，不让边界管道一直等一台不会建造的机器。
+    static void trimExternalConnections(List<RtsBlueprintBlock> blocks) {
+        Set<BlockPos> selected = new HashSet<>();
+        for (RtsBlueprintBlock b : blocks) selected.add(b.relativePos());
+        for (RtsBlueprintBlock b : blocks) {
+            NBTTagCompound tag = b.blockEntityTag();
+            if (!tag.getBoolean("rtsConfig") || !tag.hasKey("mConnections", 99)) continue;
+            int mask = tag.getInteger("mConnections") & 63;
+            for (ForgeDirection d : ForgeDirection.VALID_DIRECTIONS) {
+                if ((mask & d.flag) != 0 && !selected.contains(b.relativePos().add(d.offsetX, d.offsetY, d.offsetZ))) {
+                    mask &= ~d.flag;
+                }
+            }
+            if (mask != 0) {
+                tag.setInteger("mConnections", mask);
+                if (tag.hasKey("mDisableInput", 99)) tag.setInteger("mDisableInput", tag.getInteger("mDisableInput") & mask);
+            } else {
+                tag.removeTag("mDisableInput");
+                tag.removeTag("mConnections");
+                tag.removeTag("rtsConfig");
+            }
+        }
     }
 
     private String resolveMaterialItemId(BlockState state, BlockPos pos) {

@@ -1,5 +1,7 @@
 package com.gtnhrts.production.execution.actions;
 
+import com.gtnhrts.world.StorageAccessConfig;
+
 import com.gtnhrts.GtnhRtsMod;
 import com.gtnhrts.compat.tinkers.TinkersRecipeBridge;
 import com.gtnhrts.production.execution.HeadlessContainerHelper;
@@ -76,6 +78,10 @@ public final class TinkersCraftAction implements IExecutionStep {
 
     @Override
     public Status tick(Minecraft mc) {
+        if (station != null && !StorageAccessConfig.get().isPublicStationPermitted(station, null)) {
+            failureReason = "工作站受保护，已停止交互 @" + station.pos;
+            return Status.FAILED;
+        }
         if (mc == null || mc.thePlayer == null || mc.theWorld == null) {
             failureReason = "Not in world";
             return Status.FAILED;

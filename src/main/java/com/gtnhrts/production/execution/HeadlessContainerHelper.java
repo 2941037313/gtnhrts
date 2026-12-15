@@ -639,8 +639,9 @@ public final class HeadlessContainerHelper {
                 requested = false;
             }
         }
+        boolean backgroundAction = TaskManager.get().isProductionControlActive() || TaskManager.get().isBlueprintConfigActive();
         if (LatePopupPolicy.isPlayerOpen(manual,
-                autoActive, TaskManager.get().isProductionControlActive(), requested, late)) {
+                autoActive, backgroundAction, requested, late)) {
             // GuiOpenEvent 到达时 windowId 可能尚未写入，按 Container 对象记录归属。
             if (activeHeadlessGui == null || activeHeadlessGui.inventorySlots != container) {
                 playerWindows.add(container);
@@ -675,8 +676,7 @@ public final class HeadlessContainerHelper {
             return;
         }
 
-        boolean backgroundProduction = mc.currentScreen == null && TaskManager.get().isProductionControlActive()
-                && requested;
+        boolean backgroundProduction = mc.currentScreen == null && backgroundAction && requested;
         lastAutoOpenRequestMs = 0L;
         if (!backgroundProduction && !isHeadlessHostScreen(mc)) return;
 

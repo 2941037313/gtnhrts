@@ -10,11 +10,12 @@ import com.gtnhrts.production.execution.GtnhToolMatchLogic;
 import com.gtnhrts.production.execution.GtnhToolMatcher;
 import com.gtnhrts.production.execution.HeadlessContainerHelper;
 import com.gtnhrts.world.BlockPos3;
+import gregtech.api.enums.ToolModes;
 import gregtech.api.interfaces.metatileentity.IConnectable;
 import gregtech.api.interfaces.metatileentity.IMetaTileEntity;
 import gregtech.api.interfaces.tileentity.IGregTechTileEntity;
+import gregtech.api.metatileentity.implementations.MTEFluidPipe;
 import gregtech.api.util.GTUtility;
-import net.minecraft.block.Block;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.entity.EntityPlayerSP;
 import net.minecraft.item.ItemStack;
@@ -45,16 +46,24 @@ public final class WrenchConnectAction implements IExecutionStep {
 
     private final BlockPos3 pos;
     private final List<ForgeDirection> targetSides;
+    private final int disabledInputs;
+    private boolean changingInput;
     private int sideIdx;
     private Phase phase = Phase.WALKING;
     private boolean pathStarted;
     private int swapWaitTicks;
+    private int swapAttempts;
     private int waitTicks;
     private int retries;
     private String failureReason = "";
 
     public WrenchConnectAction(BlockPos3 pos, List<ForgeDirection> targetSides) {
+        this(pos, targetSides, -1);
+    }
+
+    public WrenchConnectAction(BlockPos3 pos, List<ForgeDirection> targetSides, int disabledInputs) {
         this.pos = pos;
+        this.disabledInputs = disabledInputs;
         this.targetSides = new ArrayList<>();
         if (targetSides != null) {
             for (ForgeDirection d : targetSides) {
@@ -67,7 +76,7 @@ public final class WrenchConnectAction implements IExecutionStep {
 
     @Override
     public Status tick(Minecraft mc) {
-        if (mc == null || mc.thePlayer == null || mc.theWorld == null) {
+        if (mc == null || mc.thePlayer == null || mc.theWorld == null || mc.playerController == null) {
             failureReason = "Not in world";
             return Status.FAILED;
         }
@@ -82,8 +91,14 @@ public final class WrenchConnectAction implements IExecutionStep {
             return Status.FAILED;
         }
 
-        // 跳过所有已经处于连通状态的目标朝向面
-        while (sideIdx < targetSides.size() && connected(te, conn, targetSides.get(sideIdx))) {
+        if (disabledInputs >= 0 && !(conn instanceof MTEFluidPipe)) {
+            failureReason = "蓝图要求设置流体管输入面，当前方块不是 GT 流体管 " + pos;
+            return Status.FAILED;
+        }
+
+        // 连接和禁入方向是两个独立的同步值，二者都满足后才能处理下一面。
+        while (sideIdx < targetSides.size() && connected(te, conn, targetSides.get(sideIdx))
+                && !needsInputToggle(conn, targetSides.get(sideIdx))) {
             GtnhRtsMod.LOG.info("[WrenchConnect] Pipe@{} already connected on {}", pos, targetSides.get(sideIdx));
             sideIdx++;
             retries = 0;
@@ -103,7 +118,9 @@ public final class WrenchConnectAction implements IExecutionStep {
                 }
                 if (!pathStarted) {
                     pathStarted = true;
-                    NavigationEngine.get().setGoalAndPath(Goals.near(pos.x, pos.y, pos.z, 3));
+                    BlockPos3 stand = InputOverrideHandler.findBestLineOfSightStandPos(mc, pos, true);
+                    NavigationEngine.get().setGoalAndPath(stand == null
+                            ? Goals.near(pos.x, pos.y, pos.z, 3) : Goals.block(stand));
                     return Status.RUNNING;
                 }
                 NavigationEngine.State st = NavigationEngine.get().getState();
@@ -112,7 +129,7 @@ public final class WrenchConnectAction implements IExecutionStep {
                         phase = Phase.CONNECTING;
                         return Status.RUNNING;
                     }
-                    failureReason = "Arrived near " + pos + " but out of wrench reach";
+                    failureReason = "无法找到能看清管线且扳手可触及的站位 " + pos;
                     return Status.FAILED;
                 }
                 if (st == NavigationEngine.State.FAILED) {
@@ -142,6 +159,10 @@ public final class WrenchConnectAction implements IExecutionStep {
                     return Status.FAILED;
                 }
                 if (foundSlot >= 9) {
+                    if (++swapAttempts > 3) {
+                        failureReason = "管线工具未同步到快捷栏 " + pos;
+                        return Status.FAILED;
+                    }
                     equipTool(mc, isCable);
                     swapWaitTicks = 2;
                     return Status.RUNNING;
@@ -154,10 +175,26 @@ public final class WrenchConnectAction implements IExecutionStep {
                 }
                 ItemStack held = mc.thePlayer.getCurrentEquippedItem();
                 if (!matchesTool(held, isCable)) {
+                    if (++swapAttempts > 3) {
+                        failureReason = "未能切换到管线工具 " + pos;
+                        return Status.FAILED;
+                    }
                     swapWaitTicks = 1;
                     return Status.RUNNING;
                 }
+                swapAttempts = 0;
+                if (mc.thePlayer.isSneaking()) {
+                    failureReason = "连接管线前请先松开潜行键 " + pos;
+                    return Status.FAILED;
+                }
+                // MetaGeneratedTool 还实现了可选的 Forestry 接口，按 GT 相同的 NBT 路径读取模式。
+                if (conn instanceof MTEFluidPipe && held.hasTagCompound()
+                        && held.getTagCompound().getCompoundTag("GT.ToolStats").getByte("Mode") != ToolModes.REGULAR.get()) {
+                    failureReason = "请将扳手切回普通模式，避免同时改动整排管线 " + pos;
+                    return Status.FAILED;
+                }
                 ForgeDirection desired = targetSides.get(sideIdx);
+                changingInput = needsInputToggle(conn, desired);
                 ClickTarget click = findWrenchClickTarget(mc, pos, desired);
                 if (click == null) {
                     failureReason = "No clickable face on pipe @" + pos + " to connect side " + desired;
@@ -172,10 +209,9 @@ public final class WrenchConnectAction implements IExecutionStep {
                     mc.getNetHandler().addToSendQueue(new C03PacketPlayer.C05PacketPlayerLook(
                             rot.yaw, rot.pitch, player.onGround));
                 }
-                boolean ok = mc.playerController.onPlayerRightClick(
-                        player, mc.theWorld, held,
-                        pos.x, pos.y, pos.z,
-                        click.clickedFace.ordinal(), click.hitVec);
+                // 先设进液方向再连通。潜行右击只切换此面的禁入状态，普通右击才切换连接。
+                boolean ok = InputOverrideHandler.rightClickBlockWithSneak(mc, held, pos.x, pos.y, pos.z,
+                        click.clickedFace.ordinal(), click.hitVec, changingInput);
                 if (ok) {
                     player.swingItem();
                 }
@@ -190,19 +226,17 @@ public final class WrenchConnectAction implements IExecutionStep {
 
             case VERIFYING: {
                 ForgeDirection desired = targetSides.get(sideIdx);
-                if (connected(te, conn, desired)) {
-                    GtnhRtsMod.LOG.info("[WrenchConnect] Verified connection @{} side={}", pos, desired);
-                    sideIdx++;
+                if (changingInput ? !needsInputToggle(conn, desired) : connected(te, conn, desired)) {
                     retries = 0;
                     phase = Phase.CONNECTING;
-                    return sideIdx >= targetSides.size() ? Status.DONE : Status.RUNNING;
+                    return Status.RUNNING;
                 }
                 waitTicks++;
-                if (waitTicks >= 8) {
+                if (waitTicks >= 20) {
                     retries++;
                     if (retries >= 3) {
-                        failureReason = "Pipe @" + pos + " did not connect on side " + desired
-                                + " (check neighbor accepts fluid/power/items)";
+                        failureReason = "管线 " + pos + " " + desired + (changingInput
+                                ? " 输入设置未生效" : " 未连通，请检查相邻方块能否接受流体、电力或物品");
                         return Status.FAILED;
                     }
                     phase = Phase.CONNECTING;
@@ -213,13 +247,13 @@ public final class WrenchConnectAction implements IExecutionStep {
         return Status.RUNNING;
     }
 
+    private boolean needsInputToggle(IConnectable conn, ForgeDirection side) {
+        return disabledInputs >= 0
+                && ((MTEFluidPipe) conn).isInputDisabledAtSide(side) != ((disabledInputs & side.flag) != 0);
+    }
+
     private boolean isWithinReach(Minecraft mc) {
-        Vec3 eye = InputOverrideHandler.getEyePosition(mc.thePlayer);
-        double dx = (pos.x + 0.5) - eye.xCoord;
-        double dy = (pos.y + 0.5) - eye.yCoord;
-        double dz = (pos.z + 0.5) - eye.zCoord;
-        double reach = Math.max(3.5, (mc.playerController != null ? mc.playerController.getBlockReachDistance() : 4.5) - 0.25);
-        return dx * dx + dy * dy + dz * dz <= reach * reach;
+        return findWrenchClickTarget(mc, pos, targetSides.get(sideIdx)) != null;
     }
 
     private static boolean connected(TileEntity te, IConnectable pipe, ForgeDirection side) {
@@ -280,11 +314,10 @@ public final class WrenchConnectAction implements IExecutionStep {
                 break;
             }
         }
-        HeadlessContainerHelper.swapMainInventoryToHotbar(mc, found, hotbarSlot);
-        return true;
+        return HeadlessContainerHelper.swapMainInventoryToHotbar(mc, found, hotbarSlot);
     }
 
-    private static boolean matchesTool(ItemStack stack, boolean needWireCutter) {
+    static boolean matchesTool(ItemStack stack, boolean needWireCutter) {
         if (!GtnhToolMatcher.isToolStackUsable(stack)) return false;
         java.util.Set<String> classes = GtnhToolMatcher.collectToolClasses(stack);
         if (classes.contains(needWireCutter ? "cutter" : "wrench")) {
@@ -326,24 +359,14 @@ public final class WrenchConnectAction implements IExecutionStep {
     }
 
     static ClickTarget findWrenchClickTarget(Minecraft mc, BlockPos3 pos, ForgeDirection desiredSide) {
-        // 对候选点击表面排序：优先选择暴露在外的面（相邻为空气或非不透明方块），其次再选其余表面
-        List<ForgeDirection> faces = new ArrayList<>(6);
-        List<ForgeDirection> blocked = new ArrayList<>(6);
-        ForgeDirection[] prefOrder = {
-                ForgeDirection.UP, ForgeDirection.NORTH, ForgeDirection.SOUTH,
-                ForgeDirection.EAST, ForgeDirection.WEST, ForgeDirection.DOWN
-        };
-        for (ForgeDirection f : prefOrder) {
-            Block nb = mc.theWorld.getBlock(pos.x + f.offsetX, pos.y + f.offsetY, pos.z + f.offsetZ);
-            if (nb == null || !nb.isOpaqueCube()) {
-                faces.add(f);
-            } else {
-                blocked.add(f);
-            }
-        }
-        faces.addAll(blocked);
-
-        for (ForgeDirection face : faces) {
+        // GT 持扳手/剪线钳选中细管时使用整格选择框。检查眼睛到点击面外沿的射线，
+        // 允许从可见面边角操作相邻面或背面，但不能隔墙点击管线。
+        Vec3 eye = InputOverrideHandler.getEyePosition(mc.thePlayer);
+        double reach = mc.playerController.getBlockReachDistance();
+        for (ForgeDirection face : ForgeDirection.VALID_DIRECTIONS) {
+            double normalDistance = (eye.xCoord - pos.x - 0.5) * face.offsetX
+                    + (eye.yCoord - pos.y - 0.5) * face.offsetY + (eye.zCoord - pos.z - 0.5) * face.offsetZ;
+            if (normalDistance <= 0.5) continue;
             for (float a : GRID_SAMPLES) {
                 for (float b : GRID_SAMPLES) {
                     float fx, fy, fz;
@@ -358,6 +381,10 @@ public final class WrenchConnectAction implements IExecutionStep {
                     }
                     if (GTUtility.determineWrenchingSide(face, fx, fy, fz) == desiredSide) {
                         Vec3 hv = Vec3.createVectorHelper(pos.x + fx, pos.y + fy, pos.z + fz);
+                        if (eye.squareDistanceTo(hv) > reach * reach) continue;
+                        Vec3 end = hv.addVector(face.offsetX * 0.001, face.offsetY * 0.001, face.offsetZ * 0.001);
+                        Vec3 start = Vec3.createVectorHelper(eye.xCoord, eye.yCoord, eye.zCoord);
+                        if (mc.theWorld.rayTraceBlocks(start, end, false) != null) continue;
                         return new ClickTarget(face, fx, fy, fz, hv);
                     }
                 }

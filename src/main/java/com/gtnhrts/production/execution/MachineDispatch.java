@@ -7,7 +7,6 @@ import com.gtnhrts.production.recipe.ProductionPlan;
 import com.gtnhrts.production.recipe.ProductionPlanner;
 import com.gtnhrts.world.BlockPos3;
 import com.gtnhrts.world.GtMachineInspector;
-import com.gtnhrts.world.PassiveBlacklistStore;
 import com.gtnhrts.world.StationRegistry;
 import com.gtnhrts.world.StationType;
 import com.gtnhrts.world.StorageAccessConfig;
@@ -64,9 +63,7 @@ final class MachineDispatch {
 
     /** 运行期校验候选工作站是否同时通过机器黑名单与闭世界白名单准入。 */
     static boolean isStationRuntimePermitted(WorldStation ws, BlockPos3 feet) {
-        if (ws == null || ws.pos == null) return false;
-        if (PassiveBlacklistStore.get().isBlacklisted(ws.pos)) return false;
-        return StorageAccessConfig.get().isStationPermitted(ws.pos, feet);
+        return StorageAccessConfig.get().isPublicStationPermitted(ws, feet);
     }
 
     /**
@@ -81,8 +78,10 @@ final class MachineDispatch {
                     && HeadlessContainerHelper.getOpenServerContainer(Minecraft.getMinecraft()) != null)
                     ? openCraftingStationPos
                     : null;
-            return StationSelectionPolicy.selectNearestNonMachineStation(
+            WorldStation selected = StationSelectionPolicy.selectNearestNonMachineStation(
                     StationRegistry.get().getStations(), s, feet, activeOpenCraft, collectOccupiedStationPositions());
+            // 旧计划可能仍引用刚被保护的工作台。
+            return selected != null && isStationRuntimePermitted(selected, feet) ? selected : null;
         }
         if (s.station == null) return null;
 

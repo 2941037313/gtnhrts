@@ -138,6 +138,8 @@ public final class JobRecoveryManager {
             for (ActiveMachineRun r : runningRuns) {
                 if (r == null) continue;
                 if (r.boundLine != null) {
+                    // 被动线没有投料，恢复时由规划器按产物和输出口过滤重新取货，不能整箱清仓。
+                    if (r.boundLine.mode == ProductionLine.Mode.PASSIVE) continue;
                     boolean addedPort = false;
                     for (ProductionLine.PortBinding pb : r.boundLine.outputPorts) {
                         if (pb != null && pb.pos != null && !pb.isAe2()) {

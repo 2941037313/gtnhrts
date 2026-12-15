@@ -1,5 +1,7 @@
 package com.gtnhrts.production.execution.actions;
 
+import com.gtnhrts.world.StorageAccessConfig;
+
 import com.gtnhrts.GtnhRtsMod;
 import com.gtnhrts.client.RtsI18n;
 import com.gtnhrts.compat.FindItBridge;
@@ -164,6 +166,11 @@ public final class ProductionLineAction implements IExecutionStep {
 
     @Override
     public Status tick(Minecraft mc) {
+        StorageAccessConfig access = StorageAccessConfig.get();
+        if (!access.isLinePermitted(line) || (activePortPos != null && !access.isLinePortPermitted(line, activePortPos))) {
+            failureReason = "产线或端口已禁用 " + line.name + " @" + activePortPos;
+            return Status.FAILED;
+        }
         if (mc == null || mc.thePlayer == null || mc.theWorld == null) {
             failureReason = "Not in world";
             return Status.FAILED;
@@ -187,7 +194,7 @@ public final class ProductionLineAction implements IExecutionStep {
                                 line.name, stage.expectedOutputCount, stage.recipe.primaryOutput.displayName);
                         return Status.DONE;
                     }
-                    buildFeedQueue(mc);
+                    if (!buildFeedQueue(mc)) return Status.FAILED;
                     if (feedQueue.isEmpty()) {
                         initHarvestTracker(mc);
                         run.loadedOnce = true;
@@ -396,6 +403,10 @@ public final class ProductionLineAction implements IExecutionStep {
                     return finishHarvestVisit(mc);
                 }
                 ProductionLine.PortBinding pb = harvestPorts.get(harvestPortIdx);
+                if (!access.isLinePortPermitted(line, pb.pos)) {
+                    harvestPortIdx++;
+                    return Status.RUNNING;
+                }
                 activePortPos = pb.pos;
                 activePortIsAe2 = pb.isAe2()
                         || ProductionLineRecipeBridge.LineExecutionPolicy.isWirelessAe2Port(activePortPos);
@@ -869,28 +880,25 @@ public final class ProductionLineAction implements IExecutionStep {
         return nextPort != null ? nextPort : nextTargetHint;
     }
 
-    private void buildFeedQueue(Minecraft mc) {
+    private boolean buildFeedQueue(Minecraft mc) {
         feedQueue.clear();
         Map<BlockPos3, Map<ItemKey, Integer>> grouped = new LinkedHashMap<>();
-        for (Map.Entry<ItemKey, Integer> e : run.remainingItemsToLoad.entrySet()) {
-            if (e.getValue() <= 0) continue;
-            ProductionLine.PortBinding pb = line.findBestInputPortFor(e.getKey());
-            if (pb != null) {
-                grouped.computeIfAbsent(pb.pos, k -> new LinkedHashMap<>())
-                        .merge(e.getKey(), e.getValue(), Integer::sum);
-            }
-        }
-        for (Map.Entry<ItemKey, Integer> e : run.remainingFluidsToLoad.entrySet()) {
-            if (e.getValue() <= 0) continue;
-            ProductionLine.PortBinding pb = line.findBestInputPortFor(e.getKey());
-            if (pb != null) {
+        // 先核对整批物品和流体，防止部分端口受保护时投了一半才发现进不去。
+        for (Map<ItemKey, Integer> input : java.util.Arrays.asList(run.remainingItemsToLoad, run.remainingFluidsToLoad)) {
+            for (Map.Entry<ItemKey, Integer> e : input.entrySet()) {
+                if (e.getValue() <= 0) continue;
+                ProductionLine.PortBinding pb = line.findBestInputPortFor(e.getKey());
+                if (pb == null || pb.isAe2() || !StorageAccessConfig.get().isLinePortPermitted(line, pb.pos)) {
+                    failureReason = line.name + " 没有允许投放 " + e.getKey().displayName + " 的输入口";
+                    return false;
+                }
                 grouped.computeIfAbsent(pb.pos, k -> new LinkedHashMap<>())
                         .merge(e.getKey(), e.getValue(), Integer::sum);
             }
         }
         if (grouped.size() <= 1 || mc == null || mc.thePlayer == null) {
             feedQueue.addAll(grouped.entrySet());
-            return;
+            return true;
         }
         BlockPos3 feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
         List<BlockPos3> orderedPos = ChestIndexAction.Routing.sortNearestNeighbor(
@@ -902,6 +910,7 @@ public final class ProductionLineAction implements IExecutionStep {
             }
         }
         feedQueue.addAll(grouped.entrySet());
+        return true;
     }
 
     private Status onFeedComplete(Minecraft mc) {
@@ -1011,7 +1020,7 @@ public final class ProductionLineAction implements IExecutionStep {
         // 若产线尚未收齐目标产量，且玩家背包里还带着该产线剩余的补料输入，立即顺手补投进去！
         if (!run.isComplete() && !didTopUpThisVisit && run.hasRemainingInputsToLoad()
                 && line.mode != ProductionLine.Mode.PASSIVE) {
-            buildFeedQueue(mc);
+            if (!buildFeedQueue(mc)) return Status.FAILED;
             if (!feedQueue.isEmpty() && hasAnyFeedableInputInPlayerInv(mc)) {
                 didTopUpThisVisit = true;
                 unitsFedThisVisit = 0;

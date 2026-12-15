@@ -1,5 +1,7 @@
 package com.gtnhrts.production.execution.actions;
 
+import com.gtnhrts.world.StorageAccessConfig;
+
 import com.gtnhrts.navigation.NavigationEngine;
 import com.gtnhrts.navigation.api.Goals;
 import com.gtnhrts.navigation.control.InputOverrideHandler;
@@ -413,6 +415,10 @@ public final class MultiblockProcessAction implements IExecutionStep {
 
     @Override
     public Status tick(Minecraft mc) {
+        if (station != null && !StorageAccessConfig.get().canOperateDirectly(station)) {
+            failureReason = "工作站受保护，已停止交互 @" + station.pos;
+            return Status.FAILED;
+        }
         if (mc == null || mc.thePlayer == null || mc.theWorld == null) {
             failureReason = "Not in world";
             return Status.FAILED;

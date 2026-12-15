@@ -3,6 +3,9 @@ package com.gtnhrts.building.projection;
 import com.gtnhrts.production.recipe.ItemKey;
 import com.gtnhrts.world.BlockPos3;
 import net.minecraft.item.ItemStack;
+import net.minecraft.tileentity.TileEntity;
+import gregtech.api.interfaces.tileentity.ICoverable;
+import java.util.Map;
 import net.minecraftforge.common.util.ForgeDirection;
 
 /**
@@ -35,7 +38,77 @@ public final class GhostProjection {
     public final int dimensionId;
     public final long createdAtMs;
     public BlueprintSetup setup;
-    boolean placedForSetup;
+    private boolean placedForSetup;
+    private int occupiedSides;
+    private int finishedSides;
+    private boolean machineConfigured;
+
+    /** 机器本体、安装覆盖板、设置过滤条件分开记进度。重试时以世界中已经装好的板为准。 */
+    void reconcileSetup(boolean placed, TileEntity te) {
+        placedForSetup = placed;
+        occupiedSides = 0;
+        if (!placed) {
+            finishedSides = 0;
+            machineConfigured = false;
+            return;
+        }
+        for (BlueprintCover c : setup.covers) {
+            if (te instanceof ICoverable && ((ICoverable) te).getCoverAtSide(c.side).isValid()) {
+                occupiedSides |= c.side.flag;
+                if ((finishedSides & c.side.flag) != 0 && !c.matches(((ICoverable) te).getCoverItemAtSide(c.side))) {
+                    finishedSides &= ~c.side.flag;
+                }
+            }
+        }
+        finishedSides &= occupiedSides;
+    }
+
+    public boolean needsBaseConfig() {
+        return !machineConfigured && setup != null && (setup.outputFacing != null || !setup.sides.isEmpty());
+    }
+
+    public BlueprintCover nextCover() {
+        if (setup != null) {
+            for (BlueprintCover c : setup.covers) if ((finishedSides & c.side.flag) == 0) return c;
+        }
+        return null;
+    }
+
+    public void confirmConfiguration(BlueprintCover cover) {
+        if (cover == null) machineConfigured = true;
+        else {
+            occupiedSides |= cover.side.flag;
+            finishedSides |= cover.side.flag;
+        }
+    }
+
+    public boolean setupComplete() { return !needsBaseConfig() && nextCover() == null; }
+
+    public ItemKey nextMaterial() {
+        if (!placedForSetup) return itemKey;
+        if (needsBaseConfig()) return null;
+        BlueprintCover c = nextCover();
+        return c != null && (occupiedSides & c.side.flag) == 0 ? c.key : null;
+    }
+
+    public int requiredCount(ItemKey key) {
+        int count = needsMaterial() && itemKey.matches(key) ? 1 : 0;
+        if (setup != null && status != Status.DONE) {
+            for (BlueprintCover c : setup.covers) {
+                if ((occupiedSides & c.side.flag) == 0 && c.key.matches(key)) count++;
+            }
+        }
+        return count;
+    }
+
+    public void addMaterials(Map<ItemKey, Integer> counts) {
+        if (needsMaterial()) counts.merge(itemKey, 1, Integer::sum);
+        if (setup != null && status != Status.DONE) {
+            for (BlueprintCover c : setup.covers) {
+                if ((occupiedSides & c.side.flag) == 0) counts.merge(c.key, 1, Integer::sum);
+            }
+        }
+    }
 
     public boolean needsMaterial() {
         return !placedForSetup && status != Status.DONE;

@@ -182,7 +182,7 @@ public final class ProductionLineStore {
     /** 若某个 {@link WorldStation}（或多方块结构的任意仓室/总线）被禁止公共机器借用，则返回 true。 */
     public synchronized boolean isStationBlockedFromPublicMachine(WorldStation st) {
         if (st == null) return false;
-        if (isBlockedFromPublicMachine(st.pos)) return true;
+        if (isBlockedFromPublicMachine(st.pos) || isBlockedFromPublicMachine(st.telemetryPos)) return true;
         for (BlockPos3 p : st.inputBuses) if (isBlockedFromPublicMachine(p)) return true;
         for (BlockPos3 p : st.outputBuses) if (isBlockedFromPublicMachine(p)) return true;
         for (BlockPos3 p : st.inputHatches) if (isBlockedFromPublicMachine(p)) return true;
@@ -192,11 +192,31 @@ public final class ProductionLineStore {
 
     /** 若 {@code pos} 被禁止公共存储取物（包括 INPUT_PORT、区域内非端口存储以及非被动产线的 OUTPUT_PORT），则返回 true。 */
     public synchronized boolean isBlockedFromPublicStorageFetch(BlockPos3 pos) {
+        return isBlockedFromPublicStorageFetch(pos, null, null);
+    }
+
+    public synchronized boolean isBlockedFromPublicStorageFetch(BlockPos3 pos, BlockPos3 partner, ItemKey item) {
         if (pos == null) return false;
         for (ProductionLine l : linesById.values()) {
-            if (l.blocksPublicStorageFetchAt(pos)) return true;
+            if (partner != null && l.enabled && (l.isOutputPort(pos) || l.isOutputPort(partner))) {
+                if (l.isInputPort(pos) || l.isInputPort(partner)
+                        || (l.isOutputPort(pos) && l.blocksPublicStorageFetchAt(pos, item))
+                        || (l.isOutputPort(partner) && l.blocksPublicStorageFetchAt(partner, item))) return true;
+            } else if (l.blocksPublicStorageFetchAt(pos, item)
+                    || (partner != null && l.blocksPublicStorageFetchAt(partner, item))) return true;
         }
         return false;
+    }
+
+    /** 不允许过期的产线任务继续操作已移除、改绑或被其他产线保护的实体端口。 */
+    public synchronized boolean ownsUsablePort(ProductionLine line, BlockPos3 pos, BlockPos3 partner) {
+        if (line == null || !line.enabled || linesById.get(line.id) != line
+                || (!line.isInputPort(pos) && !line.isOutputPort(pos))) return false;
+        if (WorldStation.AE2_WIRELESS_POS.equals(pos)) return true;
+        for (ProductionLine other : linesById.values()) {
+            if (other != line && (other.blocksPublicMachineAt(pos) || other.blocksPublicMachineAt(partner))) return false;
+        }
+        return true;
     }
 
     /** 若 {@code pos} 被禁止公共溢出清仓存入（包括所有保护区域、INPUT_PORT 与 OUTPUT_PORT），则返回 true。 */

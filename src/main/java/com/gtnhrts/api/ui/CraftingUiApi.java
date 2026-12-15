@@ -7,7 +7,6 @@ import com.gtnhrts.compat.UnifiedStorageBridge;
 import com.gtnhrts.navigation.control.InputOverrideHandler;
 import com.gtnhrts.production.execution.ProductionJob;
 import com.gtnhrts.production.execution.TaskManager;
-import com.gtnhrts.production.lines.ProductionLineStore;
 import com.gtnhrts.production.recipe.InGameRecipeSource;
 import com.gtnhrts.production.recipe.ItemKey;
 import com.gtnhrts.production.recipe.ItemKeyAdapter;
@@ -424,7 +423,7 @@ public final class CraftingUiApi {
         ItemKey fluidCell = ItemKeyAdapter.getUniversalFluidCellKey();
         int generation = ClientWarmupManager.currentSessionGeneration();
         List<?> key = choiceCacheKey(generation, InGameRecipeSource.get().getIndexRevision(),
-                ProductionLineStore.get().getRevision(), feet, item, node.requiredCount,
+                StorageAccessConfig.get().getRevision(), feet, item, node.requiredCount,
                 target, count, fluidCell, stock, pins, stations);
         RecipeChoices cached = choiceCache.get(key);
         if (cached != null && !cached.failed && !cached.cancelled) return cached;
@@ -640,7 +639,7 @@ public final class CraftingUiApi {
 
     private static List<?> previewContext(int generation, BlockPos3 feet, ItemKey cell, List<WorldStation> stations) {
         return QueuePlanCache.context(generation, InGameRecipeSource.get().getIndexRevision(),
-                ProductionLineStore.get().getRevision(), RtsI18n.activeLanguageCode(), feet, cell, stations);
+                StorageAccessConfig.get().getRevision(), RtsI18n.activeLanguageCode(), feet, cell, stations);
     }
 
     public ProductionPlan pendingTreeDiagnostic(ProductionQueue.QueueEntry row) {

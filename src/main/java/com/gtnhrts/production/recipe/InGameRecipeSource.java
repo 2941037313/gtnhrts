@@ -8,7 +8,7 @@ import com.gtnhrts.compat.tinkers.TinkersRecipeBridge;
 import com.gtnhrts.client.lifecycle.ClientWarmupManager;
 import com.gtnhrts.production.lines.ProductionLine;
 import com.gtnhrts.production.lines.ProductionLineRecipeBridge;
-import com.gtnhrts.production.lines.ProductionLineStore;
+import com.gtnhrts.world.StorageAccessConfig;
 import com.gtnhrts.production.recipe.ItemKeyAdapter.ItemMetaKey;
 import static com.gtnhrts.production.recipe.GtRecipeReader.CANNER_MAP;
 import com.gtnhrts.world.GtMachineInspector;
@@ -2425,7 +2425,7 @@ public final class InGameRecipeSource implements IRecipeSource {
         }
 
         // 3e. 将已启用的 BLACK_BOX 黑盒产线与 PASSIVE 被动产线加入可达性闭包
-        for (ProductionLine pl : ProductionLineStore.get().getAllLines()) {
+        for (ProductionLine pl : ProductionLineRecipeBridge.activeLines()) {
             if (pl == null || !pl.enabled || pl.outputPorts.isEmpty()) continue;
             if (pl.mode == ProductionLine.Mode.BLACK_BOX && !pl.inputPorts.isEmpty()) {
                 for (ProductionLine.LineRecipe lr : pl.blackBoxRecipes) {
@@ -2438,7 +2438,8 @@ public final class InGameRecipeSource implements IRecipeSource {
                     }
                     List<Integer> outToks = new ArrayList<>();
                     for (RecipeStep.ItemAmount oa : lr.outputs) {
-                        if (oa != null && oa.item != null && oa.count > 0) {
+                        if (oa != null && oa.item != null && oa.count > 0
+                                && ProductionLineRecipeBridge.canDeliver(pl, oa.item)) {
                             outToks.add(builder.intern(oa.item.canonicalKey()));
                         }
                     }
@@ -2449,7 +2450,7 @@ public final class InGameRecipeSource implements IRecipeSource {
             } else if (pl.mode == ProductionLine.Mode.PASSIVE) {
                 List<Integer> outToks = new ArrayList<>();
                 for (ItemKey pout : pl.passiveOutputs) {
-                    if (pout != null) {
+                    if (pout != null && ProductionLineRecipeBridge.canDeliver(pl, pout)) {
                         outToks.add(builder.intern(pout.canonicalKey()));
                     }
                 }
@@ -2486,7 +2487,7 @@ public final class InGameRecipeSource implements IRecipeSource {
 
     private static String buildGraphSignature(List<WorldStation> availableStations) {
         return stationCapabilitySignature(availableStations)
-                + "|lines=" + ProductionLineStore.get().getRevision();
+                + "|access=" + StorageAccessConfig.get().getRevision();
     }
 
     private static String buildStockSignature(Map<ItemKey, Integer> initialStock) {

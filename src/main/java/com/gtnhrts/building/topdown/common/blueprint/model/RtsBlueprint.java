@@ -1,6 +1,8 @@
 package com.gtnhrts.building.topdown.common.blueprint.model;
 
 import com.gtnhrts.building.topdown.common.blueprint.material.BlueprintMaterialResolver;
+import com.gtnhrts.building.topdown.platform.registry.RtsRegistries;
+import net.minecraft.item.ItemStack;
 import net.minecraft.util.ResourceLocation;
 import com.gtnhrts.building.topdown.platform.math.Vec3i;
 
@@ -35,8 +37,12 @@ public final class RtsBlueprint {
         for (RtsBlueprintBlock block : blocks) {
             if (block.isMissingBlock()) continue;
             for (ResourceLocation id : materialItemIds(block)) {
-                Integer count = requirements.get(id);
-                requirements.put(id, count == null ? 1 : count + 1);
+                requirements.merge(id, 1, Integer::sum);
+            }
+            // 覆盖板在机器放好后另行安装，不并入方块放置时的扣料列表。
+            for (ItemStack plate : BlueprintMaterialResolver.coverMaterials(block)) {
+                ResourceLocation id = RtsRegistries.ITEMS.getKey(plate.getItem());
+                if (id != null) requirements.merge(id, 1, Integer::sum);
             }
         }
         return new RtsBlueprint(isBlank(name) ? sourceName : name, sourceName == null ? "" : sourceName,

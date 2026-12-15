@@ -1,5 +1,7 @@
 package com.gtnhrts.production.execution.actions;
 
+import com.gtnhrts.world.StorageAccessConfig;
+
 import com.gtnhrts.GtnhRtsMod;
 import com.gtnhrts.compat.BackpackStorageBridge;
 import com.gtnhrts.compat.StorageDrawerBridge;
@@ -339,6 +341,12 @@ public final class StorageFetchAction implements IExecutionStep {
 
     @Override
     public Status tick(Minecraft mc) {
+        for (Map.Entry<ItemKey, Integer> request : remainingToTake.entrySet()) {
+            if (request.getValue() > 0 && !StorageAccessConfig.get().isStorageReadable(chestPos, null, request.getKey())) {
+                failureReason = "禁止从受保护的容器取出 " + request.getKey().displayName + " @" + chestPos;
+                return Status.FAILED;
+            }
+        }
         if (mc == null || mc.thePlayer == null || mc.theWorld == null) {
             failureReason = "Not in world";
             return Status.FAILED;

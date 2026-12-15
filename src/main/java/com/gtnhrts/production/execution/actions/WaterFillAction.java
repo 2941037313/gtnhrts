@@ -1,5 +1,7 @@
 package com.gtnhrts.production.execution.actions;
 
+import com.gtnhrts.world.StorageAccessConfig;
+
 import com.gtnhrts.GtnhRtsMod;
 import com.gtnhrts.compat.UnifiedStorageBridge;
 import com.gtnhrts.navigation.NavigationEngine;
@@ -196,6 +198,12 @@ public final class WaterFillAction implements IExecutionStep {
                 return Status.FAILED;
             }
             initialOutputCount = countInInv(mc, outputKey);
+        }
+        if (station != null && (!StorageAccessConfig.get().isPublicStationPermitted(station, null)
+                || (station.type == com.gtnhrts.world.StationType.STORAGE
+                    && !StorageAccessConfig.get().isStorageReadable(station.pos, null, ItemKey.fluid("water"))))) {
+            failureReason = "工作站受保护，已停止交互 @" + station.pos;
+            return Status.FAILED;
         }
         if (reservoirFill != null) return tickReservoir(mc);
         int currentCount = countInInv(mc, outputKey);

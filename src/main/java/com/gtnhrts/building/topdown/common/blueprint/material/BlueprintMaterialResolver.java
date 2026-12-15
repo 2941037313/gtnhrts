@@ -1,10 +1,13 @@
 package com.gtnhrts.building.topdown.common.blueprint.material;
 
+import com.gtnhrts.building.projection.BlueprintCover;
+import com.gtnhrts.building.topdown.common.blueprint.model.RtsBlueprintBlock;
 import net.minecraft.block.Block;
 import com.gtnhrts.building.topdown.platform.block.BlockState;
 import net.minecraft.init.Blocks;
 import net.minecraft.init.Items;
 import net.minecraft.item.Item;
+import net.minecraft.item.ItemStack;
 import net.minecraft.util.ResourceLocation;
 
 import java.util.Collections;
@@ -13,6 +16,16 @@ import java.util.List;
 /** 从可信方块状态推导建造材料，不相信导入文件自行声明的材料 ID。 */
 public final class BlueprintMaterialResolver {
     private BlueprintMaterialResolver() {}
+
+    /** 只统计 GT 机器实际需要安装的板。过滤样品是设置，不消耗对应物品。 */
+    public static List<ItemStack> coverMaterials(RtsBlueprintBlock block) {
+        if (block == null || block.isMissingBlock() || block.state() == null
+                || !block.blockEntityTag().hasKey("mID", 99)
+                || !"gregtech:gt.blockmachines".equals(Block.blockRegistry.getNameForObject(block.state().getBlock()))) {
+            return Collections.emptyList();
+        }
+        return BlueprintCover.materials(block.blockEntityTag());
+    }
 
     public static List<ResourceLocation> materialItemIds(BlockState state) {
         Item item = materialItem(state);

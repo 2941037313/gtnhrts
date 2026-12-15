@@ -216,6 +216,8 @@ public final class ProductionLine {
      */
     public boolean blocksPublicMachineAt(BlockPos3 pos) {
         if (!enabled || pos == null) return false;
+        // 单独标在选区外的端口也不能作为普通机器借用。
+        if (isInputPort(pos) || isOutputPort(pos)) return true;
         if (mode == Mode.SINGLE_MACHINE_PROXY) {
             if (pos.equals(machinePos)) return false; // 可通过代理路由正常使用！
             return region != null && region.contains(pos);
@@ -228,11 +230,21 @@ public final class ProductionLine {
      * PASSIVE 产线的 OUTPUT_PORT 保持公开可读；BLACK_BOX/PROXY 产线的 OUTPUT_PORT 除非显式执行产线收割，否则保持隔离。
      */
     public boolean blocksPublicStorageFetchAt(BlockPos3 pos) {
+        return blocksPublicStorageFetchAt(pos, null);
+    }
+
+    /** null 只检查容器是否可见。实际取料还要核对该端口和产线声明的产物。 */
+    public boolean blocksPublicStorageFetchAt(BlockPos3 pos, ItemKey key) {
         if (!enabled || pos == null || WorldStation.AE2_WIRELESS_POS.equals(pos)) return false;
         if (isInputPort(pos)) return true;
         if (isOutputPort(pos)) {
-            // PASSIVE 输出端口对外公开暴露其产物的只读库存；BLACK_BOX/PROXY 输出端口仅由产线专属动作负责收割
-            return mode != Mode.PASSIVE;
+            if (mode != Mode.PASSIVE) return true;
+            if (key == null) return false;
+            if (!passiveOutputs.isEmpty() && !producesPassiveItem(key)) return true;
+            for (PortBinding port : outputPorts) {
+                if (pos.equals(port.pos) && port.accepts(key)) return false;
+            }
+            return true;
         }
         return isInsideProtectedRegion(pos);
     }
@@ -278,7 +290,7 @@ public final class ProductionLine {
     public boolean producesPassiveItem(ItemKey key) {
         if (mode != Mode.PASSIVE || key == null) return false;
         for (ItemKey out : passiveOutputs) {
-            if (out != null && out.matches(key)) return true;
+            if (out != null && key.matches(out)) return true;
         }
         return false;
     }

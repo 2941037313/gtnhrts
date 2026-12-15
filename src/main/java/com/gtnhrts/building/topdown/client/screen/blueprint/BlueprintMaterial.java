@@ -1,5 +1,6 @@
 package com.gtnhrts.building.topdown.client.screen.blueprint;
 
+import com.gtnhrts.building.topdown.common.blueprint.material.BlueprintMaterialResolver;
 import com.gtnhrts.building.topdown.common.blueprint.model.RtsBlueprint;
 import com.gtnhrts.building.topdown.common.blueprint.model.RtsBlueprintBlock;
 import com.gtnhrts.building.topdown.platform.block.BlockState;
@@ -29,6 +30,7 @@ public final class BlueprintMaterial {
     private final String id;
     private final boolean missing;
     private int count;
+    private int coverCount;
 
     private BlueprintMaterial(ItemStack prototype, String id, boolean missing) {
         this.prototype = prototype;
@@ -37,6 +39,7 @@ public final class BlueprintMaterial {
     }
 
     public int count() { return count; }
+    int coverCount() { return coverCount; }
     public ItemStack preview() { return prototype == null ? null : prototype.copy(); }
     boolean isMissing() { return missing; }
     boolean isPlaceable() { return prototype != null; }
@@ -56,11 +59,16 @@ public final class BlueprintMaterial {
                     "Unknown GT machine (missing or invalid mID)");
             return RtsI18n.zhEn("需手动处理  ", "Manual placement  ") + id;
         }
+        String name;
         try {
-            return displayNameOrId(prototype.getDisplayName(), id);
+            name = displayNameOrId(prototype.getDisplayName(), id);
         } catch (RuntimeException | LinkageError ignored) {
-            return id;
+            name = id;
         }
+        if (coverCount == 0) return name;
+        return coverCount == count
+                ? RtsI18n.zhEn("覆盖板 · ", "Cover · ") + name
+                : name + RtsI18n.zhEn("（含覆盖板 ×" + coverCount + "）", " (incl. " + coverCount + " covers)");
     }
 
     static String displayNameOrId(String name, String id) {
@@ -83,15 +91,20 @@ public final class BlueprintMaterial {
                 id = String.valueOf(blockId);
                 if (!GT_MACHINES.equals(id)) id += "@" + block.state().getMetadata();
             }
-            String key = (stack == null ? (block.isMissingBlock() ? "missing:" : "manual:") : "item:") + id;
-            BlueprintMaterial row = rows.get(key);
-            if (row == null) {
-                row = new BlueprintMaterial(stack, id, block.isMissingBlock());
-                rows.put(key, row);
+            add(rows, stack, id, block.isMissingBlock(), false);
+            for (ItemStack cover : BlueprintMaterialResolver.coverMaterials(block)) {
+                add(rows, cover, iconId(cover), false, true);
             }
-            row.count++;
         }
         return Collections.unmodifiableList(new ArrayList<>(rows.values()));
+    }
+
+    // 同一种板既能当方块又能贴在机器上时，共用库存额度。每个安装面只需一件。
+    static void add(Map<String, BlueprintMaterial> rows, ItemStack stack, String id, boolean missing, boolean cover) {
+        String key = (stack == null ? (missing ? "missing:" : "manual:") : "item:") + id;
+        BlueprintMaterial row = rows.computeIfAbsent(key, ignored -> new BlueprintMaterial(stack, id, missing));
+        row.count++;
+        if (cover) row.coverCount++;
     }
 
     /**

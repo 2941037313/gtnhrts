@@ -1,96 +1,121 @@
 package com.gtnhrts.production.execution.actions;
 
-import com.cleanroommc.modularui.factory.PosGuiData;
-import com.cleanroommc.modularui.screen.ModularContainer;
-import com.cleanroommc.modularui.value.sync.BooleanSyncValue;
-import com.cleanroommc.modularui.value.sync.PanelSyncManager;
-import com.gtnhrts.building.projection.BlueprintSetup;
+import com.gtnhrts.building.projection.BlueprintMachineConfig;
 import com.gtnhrts.building.projection.GhostProjection;
 import com.gtnhrts.building.projection.ProjectionManager;
+import com.gtnhrts.navigation.NavigationEngine;
+import com.gtnhrts.navigation.control.InputOverrideHandler;
 import com.gtnhrts.production.execution.HeadlessContainerHelper;
-import com.gtnhrts.production.execution.gui.GtCircuitHelper;
+import gregtech.api.interfaces.metatileentity.IMetaTileEntity;
 import gregtech.api.interfaces.tileentity.IGregTechTileEntity;
 import gregtech.api.metatileentity.implementations.MTEBasicMachine;
+import gregtech.api.metatileentity.implementations.MTEHatchInputBus;
 import net.minecraft.client.Minecraft;
-import net.minecraft.inventory.Container;
+import net.minecraft.item.ItemStack;
 import net.minecraft.tileentity.TileEntity;
+import net.minecraftforge.common.util.ForgeDirection;
 
-/** Apply the same controls as a player, then reopen to verify server state. */
+/** 按 GT 交互规则校准两面，再设置机器。每次修改后重新打开界面，以服务端回读值为准。 */
 public final class BlueprintMachineAction implements IExecutionStep {
     private final GhostProjection target;
     private WalkAndOpenAction open;
     private boolean verifying;
     private int waitTicks;
+    private int frontAttempts;
+    private int outputAttempts;
     private String reason = "";
 
     public BlueprintMachineAction(GhostProjection target) {
         this.target = target;
-        open = new WalkAndOpenAction(target.pos, target.itemKey.displayName);
+        open = WalkAndOpenAction.blueprintMachine(target.pos, target.itemKey.displayName);
     }
 
     @Override
     public Status tick(Minecraft mc) {
+        if (mc == null || mc.thePlayer == null || mc.theWorld == null) {
+            reason = "设置机器时已退出世界";
+            return Status.FAILED;
+        }
         if (waitTicks > 0) {
             if (--waitTicks == 0) {
                 HeadlessContainerHelper.closeServerContainerSafely(mc);
-                open = new WalkAndOpenAction(target.pos, target.itemKey.displayName);
-                verifying = true;
+                open = WalkAndOpenAction.blueprintMachine(target.pos, target.itemKey.displayName);
             }
             return Status.RUNNING;
         }
         Status state = open.tick(mc);
-        if (state == Status.FAILED) return fail(open.getFailureReason());
+        if (state == Status.FAILED) return fail(mc, open.getFailureReason());
         if (state != Status.DONE) return state;
         if (!ProjectionManager.matchesWorldBlock(mc.theWorld, target.pos, target.prototype)) {
-            return fail("蓝图机器已变化");
+            return fail(mc, "蓝图机器已变化");
         }
         TileEntity te = mc.theWorld.getTileEntity(target.pos.x, target.pos.y, target.pos.z);
-        Container container = HeadlessContainerHelper.getOpenServerContainer(mc);
-        if (!(container instanceof ModularContainer) || !(te instanceof IGregTechTileEntity)) {
-            return fail("未打开 GT 单机界面");
-        }
-        ModularContainer gui = (ModularContainer) container;
-        if (!(gui.getGuiData() instanceof PosGuiData) || ((PosGuiData) gui.getGuiData()).getTileEntity() != te) {
-            return fail("打开的界面与蓝图坐标不符");
-        }
-        IGregTechTileEntity gt = (IGregTechTileEntity) te;
-        if (!(gt.getMetaTileEntity() instanceof MTEBasicMachine)
-                || ((MTEBasicMachine) gt.getMetaTileEntity()).mMainFacing != target.getDesiredFacing()
-                || gt.getFrontFacing() != target.getDesiredFacing().getOpposite()) {
-            return fail("请核对机器正面 " + target.getDesiredFacing() + " 和输出面 " + target.getDesiredFacing().getOpposite());
-        }
-        BlueprintSetup setup = target.setup;
         try {
-            PanelSyncManager panel = gui.getSyncManager().getMainPSM();
-            BooleanSyncValue fluid = panel.findSyncHandler("fluidAutoOutput", BooleanSyncValue.class);
-            BooleanSyncValue item = panel.findSyncHandler("itemAutoOutput", BooleanSyncValue.class);
-            if (fluid == null || item == null || !GtCircuitHelper.hasGhostCircuit(gui, null)) {
-                return fail("缺少自动输出或编程电路控件");
+            if (!(te instanceof IGregTechTileEntity)) return fail(mc, "未找到 GT 机器");
+            IGregTechTileEntity gt = (IGregTechTileEntity) te;
+            IMetaTileEntity machine = gt.getMetaTileEntity();
+            ForgeDirection main = target.getDesiredFacing();
+            ForgeDirection output = target.setup.outputFacing;
+            if (machine instanceof MTEBasicMachine && output != ForgeDirection.UNKNOWN) {
+                if (((MTEBasicMachine) machine).mMainFacing != main) return orient(mc, main, true);
+                if (gt.getFrontFacing() != output) return orient(mc, output, false);
+            } else if (machine instanceof MTEHatchInputBus && output == ForgeDirection.UNKNOWN) {
+                if (gt.getFrontFacing() != main) return orient(mc, main, false);
+            } else {
+                return fail(mc, "蓝图与机器类型不符");
             }
-            int circuit = GtCircuitHelper.readCurrentCircuit(gui, te, null);
-            if (circuit == setup.circuit && fluid.getBoolValue() == setup.fluids && item.getBoolValue() == setup.items) {
-                HeadlessContainerHelper.closeServerContainerSafely(mc);
-                return Status.DONE;
+            if (BlueprintMachineConfig.applyGui(te, HeadlessContainerHelper.getOpenServerContainer(mc),
+                    target.setup, verifying)) {
+                verifying = true;
+                waitTicks = 6;
+                return Status.RUNNING;
             }
-            if (verifying) return fail("回读不符，请检查电路、流体和物品自动输出");
-            if (circuit != setup.circuit && !GtCircuitHelper.trySetCircuit(gui, null, setup.circuit)) {
-                return fail("无法设置编程电路");
-            }
-            if (fluid.getBoolValue() != setup.fluids) fluid.setBoolValue(setup.fluids);
-            if (item.getBoolValue() != setup.items) item.setBoolValue(setup.items);
-            waitTicks = 6;
-            return Status.RUNNING;
+            HeadlessContainerHelper.closeServerContainerSafely(mc);
+            return Status.DONE;
+        } catch (IllegalStateException e) {
+            return fail(mc, e.getMessage());
         } catch (RuntimeException | LinkageError e) {
-            return fail("GT 单机同步失败 " + e.getClass().getSimpleName());
+            return fail(mc, "GT 机器同步失败 " + e.getClass().getSimpleName());
         }
     }
 
-    private Status fail(String message) {
-        reason = message;
+    // 普通右键改输出面，潜行右键改正面。二者可能互相影响，每次只改一面。
+    private Status orient(Minecraft mc, ForgeDirection desired, boolean main) {
+        if (verifying || (main ? ++frontAttempts : ++outputAttempts) > 2) {
+            return fail(mc, "无法校准机器" + (main ? "正面 " : "接口面 ") + desired);
+        }
+        HeadlessContainerHelper.closeServerContainerSafely(mc);
+        if (!main && mc.thePlayer.isSneaking()) return fail(mc, "调整机器接口面时请松开潜行键");
+        InputOverrideHandler.AimHit aim = UseItemOnBlockAction.resolveGtCoverAim(mc, target.pos, desired);
+        if (aim == null) return fail(mc, "扳手无法瞄准机器 " + desired + " 面");
+        int selected = mc.thePlayer.inventory.currentItem;
+        try {
+            if (!WrenchConnectAction.equipTool(mc, false)) return fail(mc, "调整机器朝向需要可用的 GT 扳手");
+            ItemStack held = mc.thePlayer.getCurrentEquippedItem();
+            if (!WrenchConnectAction.matchesTool(held, false)) return fail(mc, "扳手未同步到手中");
+            NavigationEngine.get().input().faceInteraction(mc.thePlayer, aim.rotation);
+            InputOverrideHandler.syncPlayerPosAndLookPacket(mc, aim.rotation);
+            HeadlessContainerHelper.markAutoNonGuiInteraction(300L);
+            InputOverrideHandler.rightClickBlockWithSneak(mc, held, target.pos.x, target.pos.y, target.pos.z,
+                    aim.hit.sideHit, aim.hit.hitVec, main);
+            mc.thePlayer.swingItem();
+            waitTicks = 6;
+            return Status.RUNNING;
+        } finally {
+            if (mc.thePlayer.inventory.currentItem != selected) {
+                mc.thePlayer.inventory.currentItem = selected;
+                mc.playerController.updateController();
+            }
+        }
+    }
+
+    private Status fail(Minecraft mc, String message) {
+        open.cancel(mc);
+        reason = message + " @" + target.pos;
         return Status.FAILED;
     }
 
     @Override public void cancel(Minecraft mc) { open.cancel(mc); }
     @Override public String getFailureReason() { return reason; }
-    @Override public String getStatusText() { return (verifying ? "回读配置 " : "设置电路和自动输出 ") + target.pos; }
+    @Override public String getStatusText() { return (verifying ? "回读机器配置 " : "设置机器朝向、电路和开关 ") + target.pos; }
 }

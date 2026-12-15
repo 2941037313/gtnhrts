@@ -380,6 +380,11 @@ public final class ChestIndexAction {
         }
 
         WorldStation target = activeTarget;
+        if (!com.gtnhrts.world.StorageAccessConfig.get().isStorageReadable(target.pos, null)) {
+            if (currentOpen != null) currentOpen.cancel(mc);
+            advanceNext();
+            return;
+        }
         boolean forceRefresh = forceRefreshPositions.contains(target.pos);
         if (!forceRefresh && StationRegistry.get().hasCachedStorage(target.pos)) {
             advanceNext();

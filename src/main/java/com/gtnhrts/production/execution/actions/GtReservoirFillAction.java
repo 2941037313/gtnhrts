@@ -1,5 +1,7 @@
 package com.gtnhrts.production.execution.actions;
 
+import com.gtnhrts.world.StorageAccessConfig;
+
 import com.cleanroommc.modularui.factory.PosGuiData;
 import com.cleanroommc.modularui.screen.ModularContainer;
 import com.cleanroommc.modularui.utils.fluid.FluidInteractions;
@@ -55,6 +57,10 @@ public final class GtReservoirFillAction implements IExecutionStep {
 
     @Override
     public Status tick(Minecraft mc) {
+        if (station != null && !StorageAccessConfig.get().isPublicStationPermitted(station, null)) {
+            failure = "工作站受保护，已停止交互 @" + station.pos;
+            return Status.FAILED;
+        }
         if (mc == null || mc.thePlayer == null || mc.theWorld == null) {
             failure = "已离开蓄水仓所在的世界";
             return Status.FAILED;

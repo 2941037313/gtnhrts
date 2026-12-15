@@ -1,0 +1,173 @@
+package com.gtnhrts.world;
+
+import com.gtnhrts.production.lines.ProductionLine;
+import com.gtnhrts.production.lines.ProductionLineRecipeBridge;
+import com.gtnhrts.production.lines.ProductionLineStore;
+import com.gtnhrts.production.recipe.ItemKey;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+
+import java.lang.reflect.Field;
+import java.util.LinkedHashMap;
+import java.util.Map;
+
+import static java.util.Collections.emptyList;
+import static java.util.Collections.singleton;
+import static java.util.Collections.singletonList;
+import static org.junit.jupiter.api.Assertions.*;
+
+class StationProtectionTest {
+    private final StationRegistry registry = StationRegistry.get();
+    private final StorageAccessConfig access = StorageAccessConfig.get();
+    private final PassiveBlacklistStore manual = PassiveBlacklistStore.get();
+    private final ProductionLineStore lines = ProductionLineStore.get();
+    private final BlockPos3 inside = new BlockPos3(11, 64, 8);
+    private final BlockPos3 outside = new BlockPos3(10, 64, 8);
+    private final PassiveBlacklistStore.Region region = new PassiveBlacklistStore.Region("测试", 14, 69, 11, 11, 64, 8);
+    private final ItemKey iron = ItemKey.of("minecraft:iron_ingot");
+    private final ItemKey coal = ItemKey.of("minecraft:coal");
+
+    @BeforeEach
+    @AfterEach
+    void clear() {
+        registry.clear();
+        lines.clearAllInMemory();
+        manual.clearAllInMemory();
+        access.clearMemory();
+    }
+
+    @Test
+    void discoveryListCannotReintroduceProtectedMachinesAndTogglingIsImmediate() {
+        ProductionLine line = ProductionLine.passive("test", "隔离区", region, emptyList(), emptyList());
+        lines.putLine(line);
+        WorldStation machine = WorldStation.gtMachine(inside, "gt.recipe.mixer", "搅拌机", 2, 10, -1);
+        registry.registerScannedTile(machine, null, outside);
+        assertEquals(singletonList(machine), registry.getAllDiscoveredSortedByDistance(outside));
+        assertNull(registry.getStationAt(inside));
+        assertTrue(registry.getStations().isEmpty());
+        assertEquals(0, registry.getEffectiveStationCount());
+        lines.putLine(line.withEnabled(false));
+        assertSame(machine, registry.getStationAt(inside));
+        assertSame(machine, registry.getRecoveryStation(inside));
+        assertEquals(1, registry.getEffectiveStationCount());
+        registry.registerScannedTile(machine, null, outside);
+        lines.putLine(line);
+        assertTrue(registry.getStationsSortedByDistance(outside).isEmpty());
+        assertFalse(access.isPublicStationPermitted(machine, outside));
+        assertNull(registry.getRecoveryStation(inside));
+        lines.removeLine(line.id);
+        assertTrue(access.isPublicStationPermitted(machine, outside));
+    }
+
+    @Test
+    void anAttachedHatchOrTheRealControllerCanVetoAnOtherwiseFreeStation() {
+        WorldStation machine = new WorldStation(outside, StationType.GT_MULTIBLOCK, "gt.recipe.chemicalreactor",
+                "反应釜", 3, 5, -1, 0, false, emptyList(), emptyList(), emptyList(), emptyList(), singletonList(inside));
+        WorldStation oven = new WorldStation(outside, inside, StationType.RAILCRAFT_COKE_OVEN, "test:oven",
+                "焦炉", 0, -1, -1, 0, false, emptyList(), emptyList(), emptyList(), emptyList(), emptyList());
+        assertTrue(access.isPublicStationPermitted(machine, outside));
+        lines.putLine(ProductionLine.passive("test", "保护", region, emptyList(), emptyList()));
+        assertFalse(access.isPublicStationPermitted(machine, outside));
+        assertFalse(access.isPublicStationPermitted(oven, outside));
+        lines.removeLine("test");
+        manual.addBlock(inside);
+        assertFalse(access.isPublicStationPermitted(machine, outside));
+        assertFalse(access.isPublicStationPermitted(oven, outside));
+        manual.removeBlock(inside);
+        access.addBlacklistRegion(region);
+        assertFalse(access.isPublicStationPermitted(machine, outside));
+    }
+
+    @Test
+    void passiveOutputIsItemFilteredAndReadOnlyAndManualBanWins() throws ReflectiveOperationException {
+        ProductionLine line = ProductionLine.passive("test", "出料", region,
+                singletonList(ProductionLine.PortBinding.filtered(inside, ProductionLine.PortRole.OUTPUT_PORT,
+                        singleton(iron.canonicalKey()), "铁")), java.util.Arrays.asList(iron, coal));
+        Map<ItemKey, Integer> stock = new LinkedHashMap<>();
+        stock.put(iron, 8);
+        stock.put(coal, 23);
+        Field field = StationRegistry.class.getDeclaredField("storageContents");
+        field.setAccessible(true);
+        @SuppressWarnings("unchecked")
+        Map<BlockPos3, Map<ItemKey, Integer>> cache = (Map<BlockPos3, Map<ItemKey, Integer>>) field.get(registry);
+        cache.put(inside, stock);
+        assertEquals(stock, registry.collectAvailableStock(null));
+        int before = access.getRevision();
+        lines.putLine(line);
+        assertNotEquals(before, access.getRevision());
+        assertFalse(access.isStationPermitted(inside, outside));
+        assertTrue(access.isLinePortPermitted(line, inside));
+        assertTrue(access.isPublicStationPermitted(WorldStation.productionLine(line), outside));
+        assertTrue(access.isStorageReadable(inside, outside, iron));
+        assertFalse(access.isStorageReadable(inside, outside, coal));
+        assertFalse(access.isStorageWritable(inside, outside));
+        assertEquals(singleton(iron), registry.collectAvailableStock(null).keySet());
+        assertEquals(singleton(iron), registry.getStorageContentsSnapshot().get(inside).keySet());
+        assertEquals(8, registry.getStoredCountIn(inside, iron));
+        assertTrue(registry.findStoragesContaining(coal).isEmpty());
+        assertTrue(ProductionLineRecipeBridge.findRecipesProducing(coal).isEmpty());
+        assertFalse(ProductionLineRecipeBridge.findRecipesProducing(iron).isEmpty());
+        before = access.getRevision();
+        manual.addBlock(inside);
+        assertNotEquals(before, access.getRevision());
+        assertFalse(access.isLinePortPermitted(line, inside));
+        assertFalse(access.isPublicStationPermitted(WorldStation.productionLine(line), outside));
+        assertTrue(ProductionLineRecipeBridge.findRecipesProducing(iron).isEmpty());
+        assertTrue(registry.getStations().isEmpty());
+        assertTrue(registry.collectAvailableStock(null).isEmpty());
+        assertTrue(registry.getStorageContentsSnapshot().isEmpty());
+    }
+
+    @Test
+    void proxyCannotOverrideANewPassiveZoneOrReuseOldPortBindings() {
+        BlockPos3 input = new BlockPos3(7, 64, 8);
+        BlockPos3 output = new BlockPos3(8, 64, 8);
+        WorldStation machine = WorldStation.gtMachine(inside, "gt.recipe.mixer", "搅拌机", 2, 10, -1);
+        ProductionLine proxy = ProductionLine.singleMachineProxy("proxy", "代理", inside,
+                singletonList(ProductionLine.PortBinding.generic(input, ProductionLine.PortRole.INPUT_PORT)),
+                singletonList(ProductionLine.PortBinding.generic(output, ProductionLine.PortRole.OUTPUT_PORT)), null);
+        lines.putLine(proxy);
+        assertTrue(access.isPublicStationPermitted(machine, outside));
+        assertTrue(access.isLinePortPermitted(proxy, input));
+        assertFalse(access.canOperateDirectly(machine));
+        assertFalse(access.isStorageReadable(output, outside));
+        lines.putLine(ProductionLine.passive("test", "保护", region, emptyList(), emptyList()));
+        assertFalse(access.isPublicStationPermitted(machine, outside));
+        assertFalse(access.isLinePermitted(proxy));
+        lines.putLine(proxy.withEnabled(false));
+        assertFalse(access.isLinePortPermitted(proxy, input));
+    }
+
+    @Test
+    void changingMaintenanceHatchProtectionAlsoStopsInFlightWork() {
+        WorldStation machine = new WorldStation(outside, StationType.GT_MULTIBLOCK, "gt.recipe.mixer",
+                "搅拌机", 3, 5, -1, 0, false, singletonList("gt:maint=11,64,8"),
+                emptyList(), emptyList(), emptyList(), emptyList());
+        registry.registerScannedTile(machine, null, outside);
+        assertSame(machine, registry.getRecoveryStation(outside));
+        manual.addBlock(inside);
+        assertFalse(access.canOperateDirectly(machine));
+        assertNull(registry.getRecoveryStation(outside));
+        assertTrue(registry.getStations().isEmpty());
+    }
+
+    @Test
+    void aDoubleChestCannotBypassTheProtectedHalf() {
+        access.rememberChestPartner(inside, outside);
+        ProductionLine line = ProductionLine.passive("test", "保护", region, emptyList(), emptyList());
+        lines.putLine(line);
+        assertFalse(access.isStorageReadable(outside, outside));
+        assertFalse(access.isStorageWritable(outside, outside));
+        lines.putLine(ProductionLine.passive("test", "保护", region,
+                singletonList(ProductionLine.PortBinding.generic(inside, ProductionLine.PortRole.OUTPUT_PORT)),
+                singletonList(iron)));
+        assertTrue(access.isStorageReadable(outside, outside, iron));
+        assertFalse(access.isStorageReadable(outside, outside, coal));
+        assertFalse(access.isStorageWritable(outside, outside));
+        manual.addBlock(outside);
+        assertFalse(access.isStorageReadable(inside, outside));
+        access.rememberChestPartner(inside, null);
+        assertTrue(access.isStorageReadable(inside, outside, iron));
+    }
+}

@@ -1,5 +1,7 @@
 package com.gtnhrts.production.execution.actions;
 
+import com.gtnhrts.world.StorageAccessConfig;
+
 import com.gtnhrts.compat.CutCornersFurnaceTiming;
 import com.gtnhrts.production.execution.HeadlessContainerHelper;
 import com.gtnhrts.production.execution.MachineCleanupHelper;
@@ -598,11 +600,20 @@ public final class MachineProcessAction implements IExecutionStep {
 
     @Override
     public Status tick(Minecraft mc) {
+        if (station != null && !StorageAccessConfig.get().canOperateDirectly(station)) {
+            failureReason = "工作站受保护，已停止交互 @" + station.pos;
+            return Status.FAILED;
+        }
         if (mc == null || mc.thePlayer == null || mc.theWorld == null) {
             failureReason = "Not in world";
             return Status.FAILED;
         }
 
+        if ((phase == Phase.AUTO_OUTPUT_CHEST_OPEN || phase == Phase.AUTO_OUTPUT_CHEST_COLLECT)
+                && !StorageAccessConfig.get().isStorageReadable(autoOutputChestPos, null, stage.recipe.primaryOutput)) {
+            failureReason = "机器自动输出箱已受保护 @" + autoOutputChestPos;
+            return Status.FAILED;
+        }
         // 仅在真正操作机器自身容器的阶段校验 machineWindow；前往/读取相邻自动输出箱期间严禁误判机器关窗重开（FIX-070）
         if (AutoOutputHarvestPolicy.requiresOpenMachineWindow(phase.name())) {
             Container open = HeadlessContainerHelper.getOpenServerContainer(mc);
@@ -2703,7 +2714,7 @@ public final class MachineProcessAction implements IExecutionStep {
         BlockPos3 adjChest =
                 GtMachineInspector.getAutoOutputAdjacentInventoryPos(mc.theWorld, tpos);
         if (!AutoOutputHarvestPolicy.shouldHarvestAdjacentAutoOutputChest(
-                adjChest != null,
+                adjChest != null && StorageAccessConfig.get().isStorageReadable(adjChest, null, stage.recipe.primaryOutput),
                 stage.recipe.primaryOutput.isFluid(),
                 active,
                 run.collectedOutput,

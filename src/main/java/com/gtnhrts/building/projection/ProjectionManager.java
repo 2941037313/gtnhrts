@@ -585,9 +585,7 @@ public final class ProjectionManager {
         if (key == null) return 0;
         int count = 0;
         for (GhostProjection p : projections.values()) {
-            if (p.needsMaterial() && p.itemKey.matches(key)) {
-                count++;
-            }
+            count += p.requiredCount(key);
         }
         return count;
     }
@@ -596,11 +594,7 @@ public final class ProjectionManager {
         if (key == null) return 0;
         int count = 0;
         for (GhostProjection p : projections.values()) {
-            if (p.dimensionId == dimensionId
-                    && p.needsMaterial()
-                    && p.itemKey.matches(key)) {
-                count++;
-            }
+            if (p.dimensionId == dimensionId) count += p.requiredCount(key);
         }
         return count;
     }
@@ -678,6 +672,9 @@ public final class ProjectionManager {
                         : rawProj;
                 if (proj.setup == null && world != null && proj.prototype != null && matchesWorldBlock(world, proj.pos, proj.prototype)) {
                     continue;
+                }
+                if (proj.setup != null && world != null && matchesWorldBlock(world, proj.pos, proj.prototype)) {
+                    proj.reconcileSetup(true, world.getTileEntity(proj.pos.x, proj.pos.y, proj.pos.z));
                 }
                 projections.put(new DimPosKey(proj.dimensionId, proj.pos), proj);
                 addedList.add(proj);
@@ -832,7 +829,8 @@ public final class ProjectionManager {
                 continue;
             }
             boolean matched = p.prototype != null && matchesWorldBlock(world, p.pos, p.prototype);
-            p.placedForSetup = p.setup != null && matched;
+            if (p.setup != null) p.reconcileSetup(matched, matched
+                    ? world.getTileEntity(p.pos.x, p.pos.y, p.pos.z) : null);
             if (p.setup == null && matched) {
                 p.setStatus(GhostProjection.Status.DONE, "");
                 if (p.pos.equals(activeTargetPos)) {
@@ -1516,7 +1514,7 @@ public final class ProjectionManager {
             if (p.getStatus() == GhostProjection.Status.DONE || p.getStatus() == GhostProjection.Status.FAILED) {
                 continue;
             }
-            counts.merge(p.itemKey, 1, Integer::sum);
+            p.addMaterials(counts);
         }
         return Collections.unmodifiableMap(counts);
     }
