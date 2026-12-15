@@ -22,14 +22,14 @@ final class RawMaterials {
     static boolean isUntracedIntermediate(ItemKey key) {
         if (key == null || canGather(key)) return false;
         if (key.isFluid() || key.isSmelteryFluid() || isProcessedOre(key)) return true;
-        if (RecipeSelection.isStandardMetalIngotKey(key)) return true;
+        if (RecipeSelection.isStandardMetalIngotKey(key) || RecipeDirection.isFinishedPart(key)) return true;
         for (String tag : key.oreTags) {
             if (tag == null) continue;
-            if (tag.startsWith("dust") || tag.startsWith("ingot") || tag.startsWith("plate")
+            if (tag.startsWith("cluster") || tag.startsWith("dust") || tag.startsWith("ingot") || tag.startsWith("plate")
                     || tag.startsWith("nugget") || tag.startsWith("wire")) return true;
         }
         String id = key.registryId.toLowerCase(Locale.ROOT);
-        return id.endsWith("_ingot") || id.endsWith("_dust") || id.endsWith("_plate");
+        return id.endsWith("_cluster") || id.endsWith("_ingot") || id.endsWith("_dust") || id.endsWith("_plate");
     }
 
     /** GT 会把部分磨矿标为回收。仅允许从矿石和选矿中间品出发的正向加工。 */
@@ -55,7 +55,7 @@ final class RawMaterials {
         }
     }
 
-    private static boolean onlyOreInputs(RecipeStep step) {
+    static boolean onlyOreInputs(RecipeStep step) {
         boolean hasOre = false;
         for (IngredientSpec input : step.inputs) {
             if (input.isProgrammedCircuit || input.nonConsumed || input.count <= 0) continue;

@@ -15,6 +15,8 @@ import com.gtnhrts.world.StationType;
 import com.gtnhrts.world.WorldStation;
 import cpw.mods.fml.common.registry.GameData;
 import gregtech.api.enums.OrePrefixes;
+import gregtech.api.interfaces.IOreMaterial;
+import gregtech.common.WorldgenGTOreLayer;
 import gregtech.api.recipe.RecipeMap;
 import gregtech.api.util.GTOreDictUnificator;
 import gregtech.api.util.GTRecipe;
@@ -129,6 +131,8 @@ public final class InGameRecipeSource implements IRecipeSource {
         final ConcurrentHashMap<String, ReachabilityMap> reachResultCache = new ConcurrentHashMap<>(8);
         final Deque<String> reachResultOrder = new ArrayDeque<>(MAX_REACH_CACHE_ENTRIES + 1);
         volatile List<ItemKey> craftableOutputs;
+        volatile Map<ItemKey, Integer> gatherableInputs;
+        final RefillRoutes refills = new RefillRoutes();
         volatile List<SearchEntry> searchEntries;
 
         RecipeIndexSnapshot(Map<ItemMetaKey, List<IndexedGtRecipe>> gtByExact,
@@ -1894,6 +1898,49 @@ public final class InGameRecipeSource implements IRecipeSource {
         final List<WorldStation> stationsCopy = stationsSnapshot != null
                 ? new ArrayList<>(stationsSnapshot) : Collections.emptyList();
         ClientWarmupManager.runWorldAsync("warmup:reachability", () -> computeReachability(stockCopy, stationsCopy));
+    }
+
+    @Override
+    public RefillRoutes refillRoutes() {
+        return ensureIndexedSnapshot().refills;
+    }
+
+    /** 仅用于估计采集难度。其他维度的矿仍可用现货、指定配方或作为唯一来源。 */
+    private static Set<String> overworldOres() {
+        if (!GtMachineInspector.isGregTechLoaded()) return Collections.emptySet();
+        Set<String> tags = new HashSet<>();
+        for (WorldgenGTOreLayer layer : WorldgenGTOreLayer.sList) {
+            if (layer == null || layer.getWeight() <= 0 || !layer.canGenerateIn("Overworld")) continue;
+            for (IOreMaterial material : new IOreMaterial[]{layer.mPrimary, layer.mSecondary, layer.mBetween, layer.mSporadic}) {
+                if (material != null) tags.add("rawOre" + material.getInternalName());
+            }
+        }
+        return tags;
+    }
+
+    /** 只用常见采集物和现货正推，未登记生产配方的卡片和容器不会凭空变成原料。 */
+    @Override
+    public ReachabilityMap computeMaterialReachability(Map<ItemKey, Integer> stock, List<WorldStation> stations) {
+        RecipeIndexSnapshot snap = ensureIndexedSnapshot();
+        Map<ItemKey, Integer> inputs = snap.gatherableInputs;
+        if (inputs == null) {
+            inputs = new LinkedHashMap<>();
+            ProductionPlanner.ForwardWavePolicy.addWorldMaterials(inputs);
+            Set<String> commonOres = overworldOres();
+            for (String tag : OreDictionary.getOreNames()) {
+                if (!tag.startsWith("rawOre") || (!commonOres.isEmpty() && !commonOres.contains(tag))) continue;
+                for (ItemStack stack : OreDictionary.getOres(tag)) {
+                    ItemKey key = ItemKeyAdapter.fromStack(stack);
+                    if (key != null) inputs.put(key, 1);
+                }
+            }
+            snap.gatherableInputs = Collections.unmodifiableMap(inputs);
+        }
+        Map<ItemKey, Integer> seeds = new LinkedHashMap<>(inputs);
+        stock.forEach((key, count) -> {
+            if (key != null && count != null && count > 0) seeds.put(key, 1);
+        });
+        return computeReachability(seeds, stations);
     }
 
     @Override

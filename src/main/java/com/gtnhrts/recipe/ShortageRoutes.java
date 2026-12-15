@@ -39,7 +39,10 @@ final class ShortageRoutes {
     private int trials;
     private final List<Cost> routes = new ArrayList<>();
 
-    ShortageRoutes() {
+    private final ReachabilityMap materials;
+
+    ShortageRoutes(ReachabilityMap materials) {
+        this.materials = materials;
         pending.add(new Trial(new int[0], 0, serial++));
     }
 
@@ -77,7 +80,7 @@ final class ShortageRoutes {
     }
 
     void consider(RecipeTreeNode tree, double stockCost) {
-        routes.add(new Cost(tree, stockCost, backwardSteps));
+        routes.add(new Cost(tree, stockCost, backwardSteps, materials));
     }
 
     /** 缺料树生成后只验证排名靠前的几条，不能让大量变体拖住预览。 */
@@ -98,10 +101,13 @@ final class ShortageRoutes {
         static final Comparator<Cost> ORDER = Comparator
                 .comparingInt((Cost cost) -> cost.tree.missing ? 1 : 0)
                 .thenComparingInt(cost -> cost.unverified)
+                .thenComparing(cost -> cost.unknownOrigin)
                 .thenComparingInt(cost -> cost.missingStations.size())
                 .thenComparingInt(cost -> cost.missingTier)
                 .thenComparingInt(cost -> cost.untracedInputs)
                 .thenComparingInt(cost -> cost.backwardSteps)
+                .thenComparingInt(cost -> cost.uncommonInputs)
+                .thenComparingInt(cost -> cost.chanceSteps)
                 .thenComparingDouble(cost -> cost.missingUnits)
                 .thenComparingInt(cost -> cost.missingKinds)
                 .thenComparingDouble(cost -> cost.materials)
@@ -114,8 +120,11 @@ final class ShortageRoutes {
         final Set<String> missingStations = new HashSet<>();
         final int backwardSteps;
         int unverified;
+        boolean unknownOrigin;
         int missingTier;
         int untracedInputs;
+        int uncommonInputs;
+        int chanceSteps;
         double missingUnits;
         int missingKinds;
         double materials;
@@ -124,13 +133,20 @@ final class ShortageRoutes {
         long ticks;
         int steps;
 
-        Cost(RecipeTreeNode tree, double stockCost, int backwardSteps) {
+        Cost(RecipeTreeNode tree, double stockCost, int backwardSteps, ReachabilityMap sources) {
             this.backwardSteps = backwardSteps;
             this.tree = tree;
             materials = stockCost;
             for (ProductionPlan.MissingRequirement gap : PlanDiagnostics.collectLeafMissingRequirements(tree)) {
                 if (gap.stationMissing) continue;
-                if (RawMaterials.isUntracedIntermediate(gap.item)) untracedInputs++;
+                // 无矿辞的跨模组零件也可能没有来源。补一件成品不能算作比多采两块矿更便宜。
+                boolean unknown = sources != null && !sources.isReachable(gap.item);
+                if (RawMaterials.canGather(gap.item)) {
+                    if (unknown) uncommonInputs++;
+                } else {
+                    if (unknown) unknownOrigin = true;
+                    if (unknown || RawMaterials.isUntracedIntermediate(gap.item)) untracedInputs++;
+                }
                 missingUnits += RecipeStep.materialUnits(gap.item, gap.missingCount);
                 missingKinds++;
             }
@@ -145,6 +161,7 @@ final class ShortageRoutes {
                 missingStations.add(step.machineId);
                 missingTier = Math.max(missingTier, step.minTier);
             }
+            if (step.outputChance < 10000) chanceSteps++;
             if (step.kind == RecipeStep.Kind.CAULDRON_WASH) cauldronWashes++;
             steps++;
             perOutput += step.consumedInputsPerOutput();

@@ -111,6 +111,18 @@ public final class ProductionPlanner {
             needed = count - have;
         }
 
+        // 刚按清单补过料时，先用现在的机器、真实库存和最新配方复核原路线。失效就继续正常求解。
+        RefillRoutes refills = recipeSource.refillRoutes();
+        Map<String, String> choices = refills == null ? null : refills.lookup(target, needed, pinnedRecipes, initialCopy);
+        if (choices != null) {
+            RecipeSearch guided = new RecipeSearch(initialCopy, availableStations, recipeSource, choices,
+                    reachability, origin, cancelled);
+            RecipeTreeNode filled = guided.solveShortRoute(target, needed, MAX_DIAGNOSTIC_DEPTH);
+            if (filled != null) {
+                return guided.finishPlan(target, count, filled, autoFluidCellKey, initialCopy, availableStations);
+            }
+        }
+
         RecipeTreeNode precomputedDiagTree = null;
         if (onDiagnostic != null) {
             precomputedDiagTree = state.buildDiagnosticTree(target, needed, count);
@@ -134,7 +146,13 @@ public final class ProductionPlanner {
         }
         if (solvedTree == null) {
             // 诊断树可能找到首次搜索遗漏的路线。沿这条路线重新核算真实用量，成功后才交给执行器。
-            if (precomputedDiagTree == null) precomputedDiagTree = state.buildDiagnosticTree(target, needed, count);
+            if (precomputedDiagTree == null) {
+                precomputedDiagTree = state.buildDiagnosticTree(target, needed, count);
+            } else if (precomputedDiagTree.hasUnverifiedBranch && reachability != null) {
+                // 首次打开大配方表时可能在加载配方期间超时。完整求解也失败后，只重试一次未核实的预览。
+                RecipeTreeNode retry = state.buildDiagnosticTree(target, needed, count);
+                if (!retry.hasUnverifiedBranch) precomputedDiagTree = retry;
+            }
             if (precomputedDiagTree != null && !precomputedDiagTree.missing) {
                 Map<String, String> guidedPins = new LinkedHashMap<>();
                 if (pinnedRecipes != null) {
@@ -1109,6 +1127,17 @@ public final class ProductionPlanner {
         ));
 
         private ForwardWavePolicy() {}
+
+        static void addWorldMaterials(Map<ItemKey, Integer> materials) {
+            for (String id : INTRINSIC_RAW_WORLD_KEYS) materials.put(ItemKey.fromCanonicalKey(id), 1);
+            materials.put(ItemKey.of("IC2:itemHarz"), 1);
+            materials.put(ItemKey.of("minecraft:iron_ore"), 1);
+            materials.put(ItemKey.of("minecraft:gold_ore"), 1);
+            materials.put(ItemKey.of("minecraft:diamond"), 1);
+            materials.put(ItemKey.of("minecraft:emerald"), 1);
+            for (int meta = 0; meta < 4; meta++) materials.put(ItemKey.of("minecraft:log", meta), 1);
+            for (int meta = 0; meta < 2; meta++) materials.put(ItemKey.of("minecraft:log2", meta), 1);
+        }
 
         /** 判断规范键是否属于固定锚定在固有波次 0 的世界原生采集物（原石、沙砾、原木、矿石、水、岩浆、树脂等）。 */
         public static boolean isIntrinsicRawBaseCanonicalKey(String canonicalKey) {

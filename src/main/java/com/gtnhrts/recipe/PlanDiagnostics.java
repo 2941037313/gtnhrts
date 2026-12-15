@@ -67,6 +67,20 @@ final class PlanDiagnostics {
         }
     }
 
+    /** 补料验证只开放树中实际选择的工序，避免重算时绕去一条完全不同的路线。 */
+    static IRecipeSource replaySource(RecipeTreeNode tree) {
+        Map<ItemKey, List<RecipeStep>> choices = new LinkedHashMap<>();
+        collectSteps(tree, choices);
+        return key -> choices.getOrDefault(key, Collections.emptyList());
+    }
+
+    private static void collectSteps(RecipeTreeNode node, Map<ItemKey, List<RecipeStep>> choices) {
+        if (node.recipe == null) return;
+        List<RecipeStep> steps = choices.computeIfAbsent(node.item, ignored -> new ArrayList<>());
+        if (!steps.contains(node.recipe)) steps.add(node.recipe);
+        for (RecipeTreeNode child : node.children) collectSteps(child, choices);
+    }
+
     private static String guidedChoice(RecipeTreeNode node) {
         List<PinnedRecipeSpec.SlotInput> selected = new ArrayList<>();
         int childIndex = 0;

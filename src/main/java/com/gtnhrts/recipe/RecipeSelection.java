@@ -20,6 +20,9 @@ final class RecipeSelection {
         final int stockReadiness;
         boolean readyFromStock;
         boolean untracedInput;
+        int materialDepth;
+        boolean naturalFluid;
+        RecipeDirection.Source source = RecipeDirection.Source.PRODUCTION;
         double materialForOrder;
         int ticksForOrder;
         int questScore;
