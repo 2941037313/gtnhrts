@@ -2,6 +2,8 @@ package com.gtnhrts.compat.muonium;
 
 import com.gtnewhorizon.gtnhmixins.ILateMixinLoader;
 import com.gtnewhorizon.gtnhmixins.LateMixin;
+import cpw.mods.fml.relauncher.FMLLaunchHandler;
+import cpw.mods.fml.relauncher.Side;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -24,19 +26,19 @@ public final class GtnhRtsLateMixinLoader implements ILateMixinLoader {
     @Override
     public List<String> getMixins(Set<String> loadedMods) {
         List<String> mixins = new ArrayList<>();
-        if (loadedMods != null && loadedMods.contains("muonium")) {
+        if (loadedMods == null || loadedMods.isEmpty()) return mixins;
+        if (loadedMods.contains("muonium")) {
             mixins.add("muonium.MixinMuoniumIslandAmbientStatus");
         }
-        if (loadedMods != null && loadedMods.contains("appliedenergistics2")
-                && cpw.mods.fml.relauncher.FMLLaunchHandler.side().isClient()) {
+        // 启动环境尚未确定时，不加载依赖客户端类的库存与配方钩子。
+        if (FMLLaunchHandler.side() != Side.CLIENT) return mixins;
+        if (loadedMods.contains("appliedenergistics2")) {
             mixins.add("ae2.MixinPacketMEInventoryUpdate");
         }
-        if (loadedMods != null && loadedMods.contains("NotEnoughItems")
-                && cpw.mods.fml.relauncher.FMLLaunchHandler.side().isClient()) {
+        if (loadedMods.contains("NotEnoughItems")) {
             mixins.add("nei.MixinFavoriteRecipes");
         }
-        if (loadedMods != null && loadedMods.contains("IC2")
-                && cpw.mods.fml.relauncher.FMLLaunchHandler.side().isClient()) {
+        if (loadedMods.contains("IC2")) {
             mixins.add("ic2.MixinKeyboardClient");
         }
         return mixins;
