@@ -1335,34 +1335,6 @@ public final class StorageFetchAction implements IExecutionStep {
         return frontStandPos;
     }
 
-    private BlockPos3 computeDrawerFrontStandPos(Minecraft mc, TileEntity te) {
-        int side = StorageDrawerBridge.getFrontSide(te);
-        ForgeDirection fd = ForgeDirection.getOrientation(side);
-        int offX = fd.offsetY == 0 ? fd.offsetX : 0;
-        int offZ = fd.offsetY == 0 ? fd.offsetZ : 0;
-        int fx = chestPos.x + offX;
-        int fz = chestPos.z + offZ;
-        // 将 Y 坐标降至地面高度，确保 3-4 格高的抽屉墙始终能在墙前生成可步行的合法落脚点！
-        int fy = chestPos.y;
-        if (mc != null && mc.theWorld != null) {
-            int minDrop = Math.max(1, chestPos.y - 4);
-            while (fy > minDrop && mc.theWorld.isAirBlock(fx, fy - 1, fz)) {
-                fy--;
-            }
-        }
-        BlockPos3 base = new BlockPos3(fx, fy, fz);
-        BlockPos3 biased = biasDrawerStandGoal(base, chestPos, offX, offZ, nextTargetHint);
-        if (!biased.equals(base) && mc != null && mc.theWorld != null) {
-            if (mc.theWorld.isAirBlock(biased.x, biased.y, biased.z)
-                    && mc.theWorld.isAirBlock(biased.x, biased.y + 1, biased.z)
-                    && !mc.theWorld.isAirBlock(biased.x, biased.y - 1, biased.z)) {
-                return biased;
-            }
-            return base;
-        }
-        return biased;
-    }
-
     private static int countInPlayerMainInv(Minecraft mc, ItemKey key) {
         if (mc == null || mc.thePlayer == null || key == null) return 0;
         int total = 0;

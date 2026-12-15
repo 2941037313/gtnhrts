@@ -918,7 +918,7 @@ public final class CropsNhAutoController {
                     }
                 }
                 if (!growingOnPlot) {
-                    if (containsNormalized(plantableSeedsNow,targetCropId) && tryStartSeedRestock(mc,targetCropId)) return;
+                    if (containsNormalized(plantableSeedsNow,targetCropId) && tryStartSeedRestock(targetCropId)) return;
                     yieldField = true;
                     statusText = RtsI18n.zhEn(
                             "CropsNH: 未找到通往 " + targetCropId + " 的可用突变路径",
@@ -1120,7 +1120,7 @@ public final class CropsNhAutoController {
         // 检查是否需要前往基地仓储补充物资！
         if (act.type == CropsNhPlanner.ActionType.PLANT_PARENT_SEED
                 && findBestSeedHotbarOrBackpackSlot(mc, act.cropHint, false) < 0) {
-            if (tryStartSeedRestock(mc, act.cropHint)) {
+            if (tryStartSeedRestock(act.cropHint)) {
                 return;
             }
             yieldField = true;
@@ -1131,7 +1131,7 @@ public final class CropsNhAutoController {
         }
         if (act.type == CropsNhPlanner.ActionType.PLACE_CROSS_STICKS
                 && findCropStickSlot(mc, false) < 0) {
-            if (tryStartCropStickRestock(mc)) {
+            if (tryStartCropStickRestock()) {
                 return;
             }
             statusText = RtsI18n.zhEn(
@@ -1220,7 +1220,7 @@ public final class CropsNhAutoController {
                         input.rightClickBlockNow(mc, aim);
                     } else {
                         // 四级安全收获守卫：若玩家身上完全没有园艺铲，优先尝试去基地仓储补一把！
-                        if (tryStartSpadeRestock(mc)) {
+                        if (tryStartSpadeRestock()) {
                             actionCooldown = 4;
                             break;
                         }
@@ -1368,7 +1368,7 @@ public final class CropsNhAutoController {
         return out;
     }
 
-    private boolean tryStartSeedRestock(Minecraft mc, String cropId) {
+    private boolean tryStartSeedRestock(String cropId) {
         long now = System.currentTimeMillis();
         if (now - lastRestockAttemptMs < 4000L) return false;
         lastRestockAttemptMs = now;
@@ -1390,7 +1390,7 @@ public final class CropsNhAutoController {
         return false;
     }
 
-    private boolean tryStartCropStickRestock(Minecraft mc) {
+    private boolean tryStartCropStickRestock() {
         long now = System.currentTimeMillis();
         if (now - lastRestockAttemptMs < 4000L) return false;
         lastRestockAttemptMs = now;
@@ -1413,7 +1413,7 @@ public final class CropsNhAutoController {
         return false;
     }
 
-    private boolean tryStartSpadeRestock(Minecraft mc) {
+    private boolean tryStartSpadeRestock() {
         long now = System.currentTimeMillis();
         if (now - lastRestockAttemptMs < 5000L) return false;
         StationRegistry.get().scanAroundPlayer();
@@ -1447,7 +1447,7 @@ public final class CropsNhAutoController {
         return false;
     }
 
-    private boolean tryStartFertilizerRestock(Minecraft mc, boolean highPotencyOnly) {
+    private boolean tryStartFertilizerRestock(boolean highPotencyOnly) {
         long now = System.currentTimeMillis();
         if (now - lastRestockAttemptMs < 5000L) return false;
         StationRegistry.get().scanAroundPlayer();
@@ -1549,7 +1549,7 @@ public final class CropsNhAutoController {
         int heldMaxCap = (fertSlot >= 0)
                 ? CropsNhRegistryBridge.getFertilizerMaxStorage(mc.thePlayer.inventory.mainInventory[fertSlot])
                 : 0;
-        if (targetTier >= 5 && heldMaxCap < 60 && tryStartFertilizerRestock(mc, true)) {
+        if (targetTier >= 5 && heldMaxCap < 60 && tryStartFertilizerRestock(true)) {
             return true;
         }
         int targetThreshold = heldMaxCap >= 60 ? 35 : Math.max(10, heldMaxCap - 10);
@@ -1579,7 +1579,7 @@ public final class CropsNhAutoController {
             return true;
         }
         if (hotbarFert < 0) {
-            return tryStartFertilizerRestock(mc, false);
+            return tryStartFertilizerRestock(false);
         }
         if (!walkCloseForPlotAction(mc, needFert.pos)) return true;
         InputOverrideHandler.AimHit aim = InputOverrideHandler.findReachableBlockHit(mc, needFert.pos);
@@ -1681,15 +1681,6 @@ public final class CropsNhAutoController {
             return Double.compare(da, db);
         });
         return list;
-    }
-
-    private ItemKey pickAvailableSubSoil(Minecraft mc, List<ItemKey> candidates) {
-        if (candidates == null || candidates.isEmpty()) return null;
-        Map<ItemKey, Integer> stock = StationRegistry.get().collectAvailableStock(mc.thePlayer);
-        for (ItemKey cand : candidates) {
-            if (countMatchingInMap(stock, cand) > 0) return cand;
-        }
-        return null; // 仅当玩家实际拥有至少一种合法底块方块时，才自动为区域分配底块！
     }
 
     private int findBestHeldStatScore(Minecraft mc, String cropId) {
