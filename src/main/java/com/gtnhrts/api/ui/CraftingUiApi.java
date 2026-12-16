@@ -374,7 +374,8 @@ public final class CraftingUiApi {
         queueViewObserved = false;
         lastObservationNanos = nextCheckNanos = 0L;
         forcedScan = false;
-        waitingForScan = previewPending = false;
+        waitingForScan = false;
+        previewState = QueuePreviewState.IDLE;
         previewSerial++;
     }
 
@@ -609,7 +610,7 @@ public final class CraftingUiApi {
     private volatile long previewSerial;
     private int previewGeneration;
     private boolean waitingForScan;
-    private boolean previewPending;
+    private QueuePreviewState previewState = QueuePreviewState.IDLE;
 
     private static final class TreeWork {
         final java.util.concurrent.CompletableFuture<List<ProductionPlan>> result = new java.util.concurrent.CompletableFuture<>();
@@ -648,7 +649,11 @@ public final class CraftingUiApi {
     }
 
     public boolean isPreviewPending() {
-        return previewPending && previewGeneration == ClientWarmupManager.currentSessionGeneration();
+        return previewState != QueuePreviewState.IDLE && previewGeneration == ClientWarmupManager.currentSessionGeneration();
+    }
+
+    public boolean showPreviewLoading(ProductionPlan displayed) {
+        return isPreviewPending() && previewState.showLoading(displayed != null && displayed.rootTree != null);
     }
 
     public void requestQueuePreview() {
@@ -660,7 +665,8 @@ public final class CraftingUiApi {
         if (mc.thePlayer == null || mc.theWorld == null) return;
         previewSerial++;
         previewGeneration = ClientWarmupManager.currentSessionGeneration();
-        waitingForScan = previewPending = true;
+        waitingForScan = true;
+        previewState = QueuePreviewState.REQUESTED;
         forcedScan |= rescan;
         if (rescan || !StationRegistry.get().hasRecentStationScan(InputOverrideHandler.getPlayerFeet(mc.thePlayer))) {
             ClientWarmupManager.get().requestStationScan(mc);
@@ -676,8 +682,9 @@ public final class CraftingUiApi {
         ProductionQueue queue = ProductionQueue.get();
         if (queue.isEmpty() && queue.getLastDiagnosticEntry() == null) {
             if (activeTreeWork != null && !activeTreeWork.result.isDone()) activeTreeWork.cancelled = true;
-            if (previewPending) previewSerial++;
-            forcedScan = waitingForScan = previewPending = false;
+            if (isPreviewPending()) previewSerial++;
+            forcedScan = waitingForScan = false;
+            previewState = QueuePreviewState.IDLE;
             lastPreviewKey = null;
             return;
         }
@@ -721,7 +728,7 @@ public final class CraftingUiApi {
             if (key.equals(lastPreviewKey) && !original.contains(null)) return;
             previewSerial++;
             previewGeneration = generation;
-            previewPending = true;
+            previewState = QueuePreviewState.REFRESHING;
         }
         final long serial = previewSerial;
         // 手动重扫同时绕过树缓存和执行器共用的单笔订单缓存。
@@ -791,7 +798,8 @@ public final class CraftingUiApi {
         }
         work.result.whenComplete((plans, error) -> mc.func_152344_a((Runnable) () -> {
             if (serial != previewSerial || generation != ClientWarmupManager.currentSessionGeneration()) return;
-            previewPending = false;
+            QueuePreviewState completed = previewState;
+            previewState = QueuePreviewState.IDLE;
             if (error != null || plans == null || mc.thePlayer == null || mc.theWorld == null) return;
             boolean busy = productionBusy();
             if (automatic && busy) return;
@@ -801,12 +809,13 @@ public final class CraftingUiApi {
                 if (original.get(i) != row.getLastPlan() && row.getLastPlan() != null) return;
                 changed = counts.get(i) != row.getCount() || !pins.get(i).equals(queue.getEffectivePinnedRecipes(row));
             }
-            // 后台规划期间也可能补料、换机器或改订单。丢弃旧结果，下一 tick 合并重算。
+            // 后台规划期间也可能补料、换机器或改订单。旧结果不能覆盖现有的树。自动预览只在界面仍可见时定期重算。
             if (changed || (!busy && (!stock.equals(registry.getAvailableStockReadOnly(mc.thePlayer))
                     || !context.equals(previewContext(generation, feet, cell, registry.getStationsSortedByDistance(feet)))))) {
-                if (!busy && (!queue.isEmpty() || queue.getLastDiagnosticEntry() != null)) {
+                if (completed.retryImmediately(busy, !queue.isEmpty() || queue.getLastDiagnosticEntry() != null)) {
                     previewSerial++;
-                    waitingForScan = previewPending = true;
+                    waitingForScan = true;
+                    previewState = QueuePreviewState.REQUESTED;
                 }
                 return;
             }
