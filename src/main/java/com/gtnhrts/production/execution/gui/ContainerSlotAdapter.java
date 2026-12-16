@@ -1,5 +1,7 @@
 package com.gtnhrts.production.execution.gui;
 
+import com.gtnhrts.compat.GtStorageTank;
+import com.gtnhrts.compat.UnifiedStorageBridge;
 import com.gtnhrts.world.GtMachineInspector;
 import com.gtnhrts.world.StationType;
 import com.gtnhrts.world.WorldStation;
@@ -187,6 +189,17 @@ public final class ContainerSlotAdapter {
                     adapter.fluidContainerInSlot = s;
                 }
             }
+            return adapter;
+        }
+
+        // 储罐的 GUI 顺序不保证和库存索引一致。展示槽不是实物，不能用作提取或寄存。
+        if (UnifiedStorageBridge.isGtDigitalTank(te)) {
+            for (Slot slot : nonPlayer) {
+                if (GtStorageTank.isContainerSlot(slot.getSlotIndex()) && !isPhantomOrDisabledSlot(slot)) {
+                    adapter.storageSlots.add(slot);
+                }
+            }
+            adapter.storageSlots.sort(Comparator.comparingInt(Slot::getSlotIndex));
             return adapter;
         }
 

@@ -30,7 +30,7 @@ import java.util.concurrent.ConcurrentHashMap;
  * <ul>
  *   <li><b>StorageDrawers 储物抽屉</b>（含抽屉控制器/从机去重，防止对单个抽屉重复计数）；</li>
  *   <li><b>GregTech 超级箱 / 量子箱</b>（{@code MTEDigitalChestBase}）&amp;
- *       <b>超级缸 / 量子缸</b>（{@code MTEDigitalTankBase}）；</li>
+ *       <b>超级缸、量子缸和 GT++ 各电压等级流体储罐</b>；</li>
  *   <li><b>JABBA 更好的木桶</b>（{@code TileEntityBarrel} 完整多组容量读取）；</li>
  *   <li><b>Applied Energistics 2 (AE2)</b>（ME 驱动器、ME 箱子、ME 接口、ME 终端 / 合成终端，
  *       客户端通过 {@code GuiMEMonitorable} 的 {@code ItemRepo} 读取库存，
@@ -64,9 +64,7 @@ public final class UnifiedStorageBridge {
     private static Class<?> clsIGtTile;
     private static Method mGetMetaTe;
     private static Class<?> clsDigitalChest;
-    private static Class<?> clsDigitalTank;
     private static Method mGetStoredItemData;
-    private static Method mGetFillableStack;
     private static Method mGetLocalName;
 
     private static volatile boolean jabbaInit;
@@ -160,8 +158,6 @@ public final class UnifiedStorageBridge {
                 mGetMetaTe = clsIGtTile.getMethod("getMetaTileEntity");
                 clsDigitalChest = Class.forName("gregtech.common.tileentities.storage.MTEDigitalChestBase");
                 mGetStoredItemData = clsDigitalChest.getMethod("getStoredItemData");
-                clsDigitalTank = Class.forName("gregtech.common.tileentities.storage.MTEDigitalTankBase");
-                mGetFillableStack = clsDigitalTank.getMethod("getFillableStack");
                 Class<?> clsIMte = Class.forName("gregtech.api.interfaces.metatileentity.IMetaTileEntity");
                 mGetLocalName = clsIMte.getMethod("getLocalName");
             } catch (Throwable ignored) {
@@ -186,10 +182,10 @@ public final class UnifiedStorageBridge {
     public static boolean isGtDigitalTank(TileEntity te) {
         if (te == null) return false;
         initGtDigital();
-        if (clsIGtTile == null || clsDigitalTank == null || !clsIGtTile.isInstance(te)) return false;
+        if (clsIGtTile == null || mGetMetaTe == null || !clsIGtTile.isInstance(te)) return false;
         try {
             Object mte = mGetMetaTe.invoke(te);
-            return mte != null && clsDigitalTank.isInstance(mte);
+            return mte != null && GtStorageTank.supports(mte.getClass());
         } catch (Throwable ignored) {
             return false;
         }
@@ -205,7 +201,7 @@ public final class UnifiedStorageBridge {
                 if (n instanceof String && !((String) n).isEmpty()) return (String) n;
             }
         } catch (Throwable ignored) {}
-        return isGtDigitalTank(te) ? "GT Super Tank" : "GT Super Chest";
+        return isGtDigitalTank(te) ? "GT Fluid Tank" : "GT Super Chest";
     }
 
     /** 从 GT 超级箱 / 量子箱读取高达数百万级的精确物品存储数量。 */
@@ -294,27 +290,22 @@ public final class UnifiedStorageBridge {
         return c;
     }
 
-    /** 从 GT 超级缸 / 量子缸读取精确的 FluidStack。 */
+    /** GT++ 分级储罐与数字储罐并非同一实现，必须在实际类型上查找取液方法。 */
     public static FluidStack readGtDigitalTank(TileEntity te) {
         if (!isGtDigitalTank(te)) return null;
         try {
             Object mte = mGetMetaTe.invoke(te);
             if (mte == null) return null;
-            Object fs = mGetFillableStack.invoke(mte);
-            if (fs instanceof FluidStack && ((FluidStack) fs).amount > 0) {
-                return (FluidStack) fs;
+            for (String name : new String[]{"getDrainableStack", "getFillableStack", "getFluid"}) {
+                Method getter = GtMachineInspector.ReflectionCache.findMethod(mte.getClass(), name);
+                if (getter == null) continue;
+                Object value = getter.invoke(mte);
+                if (value instanceof FluidStack && ((FluidStack) value).amount > 0) return ((FluidStack) value).copy();
             }
-            try {
-                Method mGetFluid = GtMachineInspector.ReflectionCache.findMethod(mte.getClass(), "getFluid");
-                Object fs2 = mGetFluid != null ? mGetFluid.invoke(mte) : null;
-                if (fs2 instanceof FluidStack && ((FluidStack) fs2).amount > 0) {
-                    return (FluidStack) fs2;
-                }
-            } catch (Throwable ignored) {}
-            return null;
-        } catch (Throwable ignored) {
-            return null;
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError ignored) {
+            // 可选模组接口不匹配时不计入库存。
         }
+        return null;
     }
 
     /**

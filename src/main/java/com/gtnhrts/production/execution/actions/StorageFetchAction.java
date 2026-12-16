@@ -6,6 +6,7 @@ import com.gtnhrts.GtnhRtsMod;
 import com.gtnhrts.compat.BackpackStorageBridge;
 import com.gtnhrts.compat.StorageDrawerBridge;
 import com.gtnhrts.compat.UnifiedStorageBridge;
+import com.gtnhrts.compat.GtStorageTank;
 import com.gtnhrts.navigation.NavigationEngine;
 import com.gtnhrts.navigation.api.Goals;
 import com.gtnhrts.navigation.control.InputOverrideHandler;
@@ -868,9 +869,16 @@ public final class StorageFetchAction implements IExecutionStep {
                 WorldStation station = StationRegistry.get().getStationAt(chestPos);
                 ContainerSlotAdapter slots = ContainerSlotAdapter.inspect(open, station, te);
 
-                // [FIX-069]：GT 超级缸 / 量子缸（MTEDigitalTankBase）专用提取通道：
-                // 超级缸内部流体存于 mFluid 而非物品槽，通过向其 0 号输入槽放入空流体单元/空桶并从 1 号输出槽收回满单元完成取液！
-                if (UnifiedStorageBridge.isGtDigitalTank(te) && slots.storageSlots.size() >= 2) {
+                if (UnifiedStorageBridge.isGtDigitalTank(te)) {
+                    // 储罐槽位未同步时不能退回普通箱子逻辑，否则会拿走输入槽的空单元。
+                    if (slots.storageSlots.size() != 2
+                            || slots.storageSlots.get(0).getSlotIndex() != GtStorageTank.INPUT
+                            || slots.storageSlots.get(1).getSlotIndex() != GtStorageTank.OUTPUT) {
+                        if (++digitalTankWaitTicks < 40) return Status.RUNNING;
+                        failureReason = "未识别到储罐的输入和输出槽 @" + chestPos;
+                        phase = Phase.CLOSING;
+                        return Status.RUNNING;
+                    }
                     if (digitalTankInitialInvCounts == null) {
                         // 记录本次提取完成后玩家背包应达到的目标流体总量（initialHave + initialNeed）
                         digitalTankInitialInvCounts = new LinkedHashMap<>();
@@ -885,11 +893,17 @@ public final class StorageFetchAction implements IExecutionStep {
                     Slot outSlot = slots.storageSlots.get(1);
                     if (outSlot.getHasStack()) {
                         ItemStack filled = outSlot.getStack();
+                        if (remainingToTake.entrySet().stream().noneMatch(req -> req.getValue() > 0
+                                && req.getKey().isFluid() && ItemKeyAdapter.stackMatches(filled, req.getKey()))) {
+                            failureReason = "储罐输出槽中有其他物品 @" + chestPos;
+                            phase = Phase.CLOSING;
+                            return Status.RUNNING;
+                        }
                         Slot dest = findPlayerDestinationSlot(slots, filled);
                         if (dest == null) {
                             stoppedByInventorySpace = true;
                             if (!fetchedAnything) {
-                                failureReason = "Player inventory full while draining Super Tank @" + chestPos;
+                                failureReason = "Player inventory full while draining GT tank @" + chestPos;
                             }
                             phase = Phase.CLOSING;
                             return Status.RUNNING;
@@ -952,14 +966,14 @@ public final class StorageFetchAction implements IExecutionStep {
                     if (emptyContainerSlot == null) {
                         if (!fetchedAnything) {
                             tankContainerUnavailable = true;
-                            failureReason = "找不到能从超级缸 " + chestPos + " 取出" + nextFluidKey.displayName + "的可用容器";
+                            failureReason = "找不到能从储罐 " + chestPos + " 取出" + nextFluidKey.displayName + "的可用容器";
                         }
                         phase = Phase.CLOSING;
                         return Status.RUNNING;
                     }
-                    int cellsNeeded = Math.max(1, (nextFluidNeed + 999) / 1000);
+                    int cellsNeeded = Math.max(1, 1 + (nextFluidNeed - 1) / 1000);
                     int moveCnt = Math.min(emptyContainerSlot.getStack().stackSize, cellsNeeded);
-                    GtnhRtsMod.LOG.info("[StorageFetch] Super Tank@{} inserting {}x empty container to fill {} mB {}",
+                    GtnhRtsMod.LOG.info("[StorageFetch] GT tank@{} inserting {}x empty container to fill {} mB {}",
                             chestPos, moveCnt, nextFluidNeed, nextFluidKey.displayName);
                     clicker.enqueueMoveExact(open, emptyContainerSlot, inSlot, moveCnt);
                     digitalTankWaitTicks = 0;
