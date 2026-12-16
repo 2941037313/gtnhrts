@@ -162,6 +162,35 @@ class ProductionQueueAndTreeTest {
     }
 
     @Test
+    void exactManualPinsSelectDifferentRoutesAfterRestartInEachWorld(@TempDir Path dir) {
+        IRecipeSource source = plateRecipes();
+        List<RecipeStep> choices = source.findRecipesProducing(BRONZE_PLATE);
+        List<WorldStation> stations = List.of(
+                WorldStation.craftingStation(new BlockPos3(0, 64, 0), "Table"),
+                WorldStation.gtMachine(new BlockPos3(1, 64, 0), choices.get(0).machineId, "Hammer", 1, 102, -1));
+        Map<ItemKey, Integer> stock = Map.of(BRONZE_INGOT, 4, GT_HAMMER, 1);
+
+        ProductionQueue original = new ProductionQueue();
+        for (RecipeStep choice : choices) {
+            original.useSuccessfulRecipeWorld(dir.resolve(choice.kind.name() + ".json").toFile());
+            assertTrue(original.manualPins().isEmpty());
+            original.pinRecipe(BRONZE_PLATE, PinnedRecipeSpec.encodeIndexedChoice(choice));
+        }
+        original.useSuccessfulRecipeWorld(null);
+
+        // 用新队列重新规划，确保实际执行的步骤也遵循各存档的钉选。
+        for (RecipeStep choice : choices) {
+            ProductionQueue reopened = new ProductionQueue();
+            reopened.useSuccessfulRecipeWorld(dir.resolve(choice.kind.name() + ".json").toFile());
+            reopened.addOrIncrement(BRONZE_PLATE, null, 2);
+            reopened.replanAll(stock, stations, source);
+            ProductionPlan plan = reopened.getSelectedEntry().getLastPlan();
+            assertTrue(plan.success, plan.summary);
+            assertEquals(choice.recipeId, plan.stages.get(0).recipe.recipeId);
+        }
+    }
+
+    @Test
     void deletingManualRouteKeepsOtherNeiRouteAcrossReload(@TempDir Path dir) {
         java.io.File world = dir.resolve("world.json").toFile();
         String key = BRONZE_PLATE.canonicalKey();
