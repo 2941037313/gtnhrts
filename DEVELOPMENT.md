@@ -55,6 +55,14 @@
 
 树上“待采集”显示还要取得的数量，流体按 mB 计。标成“缺中间件”的材料缺少可继续追溯的正向配方，仍可自行补入。遇到缺机器、循环或查找超时，分别查看机器要求和“待核实”提示。测试配方的倍率仅用于验证数量计算，详见 [RawMaterialTracingTest](src/test/java/com/gtnhrts/production/recipe/RawMaterialTracingTest.java)。
 
+### 流体供给与副产物
+
+[FluidSupply](src/main/java/com/gtnhrts/production/recipe/FluidSupply.java) 判断一道工序能不能作为目标流体的来源。GT 的物品槽和流体槽分别从零编号，做硝石时，蒸汽也可能排在流体槽零。自动合成不能为了蒸汽生产硝石。订单本来需要硝石时，已产出的蒸汽仍能供后续工序使用。投入、返还同一种流体的配方，只有净增加时才能用来生产这种流体。
+
+普通蒸汽和 IC2 蒸汽分开算。库存不足时可以用登记的供汽产线、热力锅炉或流体加热器烧水，也可以提取现有容器中的蒸汽。锅炉的额定产能不能抵扣储罐缺口。可达图按每个蒸汽槽的单批用量初筛，实际求解再按批次数扣料。改动供给来源时，同步检查 GT 配方索引、可达图和缺料树，见 [FluidSupplyTest](src/test/java/com/gtnhrts/production/recipe/FluidSupplyTest.java)。
+
+缺料时，制气优先考虑水和空气，炼油优先考虑原油脱硫和直接裂化。库存已有可用中间体时仍可走更短的加工路线。普通水默认从水源和现成材料取得，手动仍可指定蒸馏等配方。
+
 ### 工业高炉和整单校验
 
 [MultiblockPower](src/main/java/com/gtnhrts/world/MultiblockPower.java) 按坐标合并控制器和结构扫描得到的普通能源仓。单个普通能源仓按 1 A 计算，多个普通仓按平均输入电压乘以工作电流之和计算。两个 32 V、每仓可用 2 A 的普通能源仓可以满足 MV 配方。炉温另行检查，优先读控制器的实际值。仓室、电路和炉温都符合时，自动规划优先尝试工业高炉。某一批原料不足时保留砖高炉作为备选，明确钉选砖高炉也有效。

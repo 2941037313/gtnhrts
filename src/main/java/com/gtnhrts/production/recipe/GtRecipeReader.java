@@ -112,8 +112,10 @@ final class GtRecipeReader {
                                 FluidStack cellFluid = ItemKeyAdapter.getContainedFluid(outStack);
                                 if (cellFluid != null && cellFluid.getFluid() != null && cellFluid.amount > 0) {
                                     String fname = cellFluid.getFluid().getName().toLowerCase(Locale.ROOT);
-                                    gtByFluidName.computeIfAbsent(fname, k -> new ArrayList<>(4))
-                                            .add(new IndexedGtRecipe(mapName, r, 10000 + i));
+                                    if (FluidSupply.canSupply(fname, mapName)) {
+                                        gtByFluidName.computeIfAbsent(fname, k -> new ArrayList<>(4))
+                                                .add(new IndexedGtRecipe(mapName, r, 10000 + i));
+                                    }
                                 }
                             }
                             total++;
@@ -130,6 +132,7 @@ final class GtRecipeReader {
                             if (chance < 10000) continue;
 
                             String fname = fs.getFluid().getName().toLowerCase(Locale.ROOT);
+                            if (!FluidSupply.canSupply(fname, mapName)) continue;
                             IndexedGtRecipe entry = new IndexedGtRecipe(mapName, r, -1 - i);
                             gtByFluidName.computeIfAbsent(fname, k -> new ArrayList<>(4)).add(entry);
                             total++;

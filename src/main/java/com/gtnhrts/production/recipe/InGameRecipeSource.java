@@ -1956,6 +1956,8 @@ public final class InGameRecipeSource implements IRecipeSource {
         if (inputs == null) {
             inputs = new LinkedHashMap<>();
             ProductionPlanner.ForwardWavePolicy.addWorldMaterials(inputs);
+            // 只在缺料比较中假设可以补充锅炉蒸汽。这里的种子不写入实际库存和执行可达图。
+            inputs.put(ItemKey.fluid("steam"), Integer.MAX_VALUE);
             Set<String> commonOres = overworldOres();
             for (String tag : OreDictionary.getOreNames()) {
                 if (!tag.startsWith("rawOre") || (!commonOres.isEmpty() && !commonOres.contains(tag))) continue;
@@ -1968,7 +1970,7 @@ public final class InGameRecipeSource implements IRecipeSource {
         }
         Map<ItemKey, Integer> seeds = new LinkedHashMap<>(inputs);
         stock.forEach((key, count) -> {
-            if (key != null && count != null && count > 0) seeds.put(key, 1);
+            if (key != null && count != null && count > 0) seeds.putIfAbsent(key, count);
         });
         return computeReachability(seeds, stations);
     }
@@ -1976,7 +1978,8 @@ public final class InGameRecipeSource implements IRecipeSource {
     @Override
     public ReachabilityMap computeReachability(Map<ItemKey, Integer> initialStock, List<WorldStation> availableStations) {
         RecipeIndexSnapshot snap = ensureIndexedSnapshot();
-        if (initialStock == null || initialStock.isEmpty()) {
+        if (initialStock == null) initialStock = Collections.emptyMap();
+        if (initialStock.isEmpty() && ProductionLineRecipeBridge.activeLines().isEmpty()) {
             return new ReachabilityMap(Collections.emptyMap(), Collections.emptyMap());
         }
         String graphSig = buildGraphSignature(availableStations);
@@ -2180,7 +2183,7 @@ public final class InGameRecipeSource implements IRecipeSource {
                                     }
                                     int[] toks = new int[flKeys.size()];
                                     for (int fi = 0; fi < flKeys.size(); fi++) {
-                                        toks[fi] = builder.intern(flKeys.get(fi));
+                                        toks[fi] = builder.fluidInput(flKeys.get(fi), fl.amount);
                                     }
                                     inputGroups.add(toks);
                                 }
@@ -2208,8 +2211,10 @@ public final class InGameRecipeSource implements IRecipeSource {
                                     if (!isCanner) {
                                         FluidStack cfs = ItemKeyAdapter.getContainedFluid(os);
                                         if (cfs != null && cfs.getFluid() != null && cfs.amount > 0) {
-                                            String fk = ItemKey.FLUID_PREFIX + cfs.getFluid().getName().toLowerCase(Locale.ROOT) + "@0";
-                                            outs.add(builder.intern(fk));
+                                            String name = cfs.getFluid().getName().toLowerCase(Locale.ROOT);
+                                            if (FluidSupply.canSupply(name, mapName)) {
+                                                outs.add(builder.intern(ItemKey.FLUID_PREFIX + name + "@0"));
+                                            }
                                         }
                                     }
                                 }
@@ -2221,12 +2226,12 @@ public final class InGameRecipeSource implements IRecipeSource {
                                     int ch = (r.mFluidOutputChances != null && i < r.mFluidOutputChances.length) ? r.mFluidOutputChances[i] : 10000;
                                     if (ch < 10000) continue;
                                     String flLower = fs.getFluid().getName().toLowerCase(Locale.ROOT);
+                                    if (!FluidSupply.canSupply(flLower, mapName)) continue;
+                                    outs.add(builder.intern(ItemKey.FLUID_PREFIX + flLower + "@0"));
                                     // 单流体输出槽（flOut == 1）机器支持在 GUI 内直接用空容器从输出流体槽取液
                                     if (flOut == 1 && !isCanner) {
                                         tankProducedFluids.add(flLower);
                                     }
-                                    String fk = ItemKey.FLUID_PREFIX + flLower + "@0";
-                                    outs.add(builder.intern(fk));
                                 }
                             }
                             if (!outs.isEmpty()) {
@@ -2494,7 +2499,9 @@ public final class InGameRecipeSource implements IRecipeSource {
         List<String> stockKeys = new ArrayList<>(initialStock.size());
         for (Map.Entry<ItemKey, Integer> e : initialStock.entrySet()) {
             if (e.getKey() != null && e.getValue() != null && e.getValue() > 0) {
-                stockKeys.add(e.getKey().canonicalKey());
+                String key = e.getKey().canonicalKey();
+                // 装满之前和之后即使物品种类相同，能开工的蒸汽配方也可能不同。
+                stockKeys.add(FluidSupply.isSteam(e.getKey()) ? key + "=" + e.getValue() : key);
             }
         }
         Collections.sort(stockKeys);
@@ -2632,6 +2639,27 @@ public final class InGameRecipeSource implements IRecipeSource {
         private final List<int[]> ruleOutputs = new ArrayList<>(16384);
         private final List<Integer> ruleGroupCounts = new ArrayList<>(16384);
         private final List<Integer> zeroInputOutputTokens = new ArrayList<>();
+        private final Map<String, Map<Integer, Integer>> steamInputs = new HashMap<>();
+
+        /** 仅蒸汽按单批需求量建索引。同一种蒸汽、同样的用量共用一个标记。 */
+        int fluidInput(String key, int amount) {
+            if (!FluidSupply.isSteamKey(key) || amount <= 0) return intern(key);
+            return steamInputs.computeIfAbsent(key, ignored -> new HashMap<>())
+                    .computeIfAbsent(amount, needed -> intern(key + "#min=" + needed));
+        }
+
+        // 锅炉、加热器或登记产线能重复开工。先放行各种用量，求解时仍要逐批核对库存。
+        private int[] includeSteamSupply(int[] outputs) {
+            int[] result = outputs;
+            for (int token : outputs) {
+                Map<Integer, Integer> levels = steamInputs.get(idToKey.get(token));
+                if (levels == null) continue;
+                int start = result.length;
+                result = Arrays.copyOf(result, start + levels.size());
+                for (int level : levels.values()) result[start++] = level;
+            }
+            return result;
+        }
 
         public int intern(String key) {
             Integer existing = keyToId.get(key);
@@ -2690,6 +2718,7 @@ public final class InGameRecipeSource implements IRecipeSource {
             int[] offsetsArr = new int[numRules];
             int totalGroups = 0;
             for (int r = 0; r < numRules; r++) {
+                if (!steamInputs.isEmpty()) outsArr[r] = includeSteamSupply(outsArr[r]);
                 int gc = ruleGroupCounts.get(r);
                 countsArr[r] = gc;
                 offsetsArr[r] = totalGroups;
@@ -2717,7 +2746,8 @@ public final class InGameRecipeSource implements IRecipeSource {
                     countsArr,
                     offsetsArr,
                     totalGroups,
-                    zeroOuts);
+                    includeSteamSupply(zeroOuts),
+                    steamInputs);
         }
     }
 
@@ -2733,6 +2763,7 @@ public final class InGameRecipeSource implements IRecipeSource {
         final int[] ruleGroupOffsets;
         final int totalRuleGroups;
         final int[] zeroInputOutputTokens;
+        private final Map<String, Map<Integer, Integer>> steamInputs;
         /** 不依赖箱内现有库存、仅从原生采集资源出发预计算的精确规范键固有正向 Horn-SAT 波次表。 */
         final Map<String, Integer> intrinsicExactOut;
         /** 不依赖箱内现有库存预计算的物品注册名（通配损伤值）最小固有正向 Horn-SAT 波次表。 */
@@ -2750,7 +2781,8 @@ public final class InGameRecipeSource implements IRecipeSource {
                                   int[] ruleGroupCounts,
                                   int[] ruleGroupOffsets,
                                   int totalRuleGroups,
-                                  int[] zeroInputOutputTokens) {
+                                  int[] zeroInputOutputTokens,
+                                  Map<String, Map<Integer, Integer>> steamInputs) {
             this.signature = signature != null ? signature : "";
             this.keyToId = keyToId;
             this.idToKey = idToKey;
@@ -2762,6 +2794,7 @@ public final class InGameRecipeSource implements IRecipeSource {
             this.ruleGroupOffsets = ruleGroupOffsets;
             this.totalRuleGroups = totalRuleGroups;
             this.zeroInputOutputTokens = zeroInputOutputTokens;
+            this.steamInputs = steamInputs;
             // 在编译可达性图时一次性预计算与库存无关的固有正向合成波次，供规划器 O(1) 识别逆向回磨/拆解绕路
             Map<String, Integer>[] intrinsicMaps = computeIntrinsicWaves();
             this.intrinsicExactOut = intrinsicMaps[0];
@@ -2960,6 +2993,14 @@ public final class InGameRecipeSource implements IRecipeSource {
                 for (Map.Entry<ItemKey, Integer> e : initialStock.entrySet()) {
                     if (e.getValue() == null || e.getValue() <= 0 || e.getKey() == null) continue;
                     ItemKey k = e.getKey();
+                    Map<Integer, Integer> levels = steamInputs.get(k.canonicalKey());
+                    if (levels != null) {
+                        for (Map.Entry<Integer, Integer> level : levels.entrySet()) {
+                            if (e.getValue() < level.getKey()) continue;
+                            tokenDepth[level.getValue()] = 0;
+                            queue[qTail++] = level.getValue();
+                        }
+                    }
                     Integer exactId = keyToId.get(k.canonicalKey());
                     if (exactId != null && tokenDepth[exactId] < 0) {
                         tokenDepth[exactId] = 0;

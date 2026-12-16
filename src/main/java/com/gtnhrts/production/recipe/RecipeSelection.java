@@ -75,7 +75,7 @@ final class RecipeSelection {
         boolean untracedInput;
         int materialDepth;
         boolean primitiveFallback;
-        boolean naturalFluid;
+        boolean directFluidFeed;
         RecipeDirection.Source source = RecipeDirection.Source.PRODUCTION;
         double materialForOrder;
         int questScore;

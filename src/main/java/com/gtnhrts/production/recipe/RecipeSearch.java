@@ -92,8 +92,10 @@ final class RecipeSearch {
 
     private List<RecipeStep> recipesFor(ItemKey item) {
         checkCancelled();
-        return recipesByTarget.computeIfAbsent(item,
-                key -> recipeSource.enabledProductionRecipes(key));
+        return recipesByTarget.computeIfAbsent(item, key -> {
+            List<RecipeStep> recipes = recipeSource.enabledProductionRecipes(key);
+            return key.isFluid() && lookupPinned(key) == null ? FluidSupply.automaticSources(key, recipes) : recipes;
+        });
     }
 
     private void checkCancelled() {
@@ -248,7 +250,8 @@ final class RecipeSearch {
 
     List<RecipeStep> recipeChoiceCandidates(ItemKey item, int quantity) {
         Map<RecipeStep, CandidateOption> choices = new LinkedHashMap<>();
-        for (RecipeStep step : recipesFor(item)) {
+        // 右键仍可选择蒸馏取水等手动路线。
+        for (RecipeStep step : recipeSource.enabledProductionRecipes(item)) {
             if (choices.containsKey(step) || !ProductionPlanner.matchesTargetOrToolFamily(step.primaryOutput, item)) continue;
             WorldStation station = findBestStationFor(step);
             if (step.kind != RecipeStep.Kind.CRAFTING_2X2 && step.kind != RecipeStep.Kind.CHISEL && station == null) continue;
@@ -502,6 +505,10 @@ final class RecipeSearch {
                 continue;
             }
             CandidateOption option = new CandidateOption(step, assigned, estBatches, reachDepth);
+            if (pinned == null && FluidSupply.needsStockedContainer(step)) {
+                option.stockReadiness = scoreStockReadiness(step, estBatches, visiting);
+                if (!canStartFromStock(option, estBatches, stock, visiting)) continue;
+            }
             if (step.kind == RecipeStep.Kind.CHISEL && !exactPin) {
                 int reqSrc = requiredChiselSourceCount(step, estBatches);
                 int srcStock = countChiselSourceInStock(step, visiting, stock);
@@ -1801,7 +1808,7 @@ final class RecipeSearch {
         List<RecipeStep> matching = diagnosticRecipes(target, false, pinned);
         if (matching.isEmpty()) {
             if (pinned != null) return unavailablePin(target, neededCount, false);
-            if (!RawMaterials.canGather(target) && recipeSource.hasOnlyRecoveryRecipes(target)) {
+            if (!RawMaterials.isSupplyEndpoint(target) && recipeSource.hasOnlyRecoveryRecipes(target)) {
                 return RecipeTreeNode.unverifiedLeaf(target, neededCount, 0, false);
             }
             // 补到指定数量时，neededCount 已扣过成品库存，不能再扣第二次。
@@ -1809,7 +1816,9 @@ final class RecipeSearch {
         }
         List<CandidateOption> options = diagnosticOptions(target, neededCount, Collections.emptySet(), stock, matching, pinned);
         if (options.isEmpty()) {
-            if (pinned == null && RawMaterials.canGather(target)) return shortage(target, orderCount, countMatching(target), false);
+            if (pinned == null && RawMaterials.isSupplyEndpoint(target)) {
+                return shortage(target, orderCount, countMatching(target), false);
+            }
             return RecipeTreeNode.unverifiedLeaf(target, neededCount, 0, false);
         }
         ShortageRoutes routes = new ShortageRoutes(materialReachability);
@@ -1896,7 +1905,7 @@ final class RecipeSearch {
         if (matching.isEmpty()) {
             if (pinned != null) return unavailablePin(target, needed, catalyst);
             List<RecipeStep> raw = forbidChisel ? recipesFor(target) : null;
-            if ((raw != null && !raw.isEmpty()) || (!RawMaterials.canGather(target)
+            if ((raw != null && !raw.isEmpty()) || (!RawMaterials.isSupplyEndpoint(target)
                     && recipeSource.hasOnlyRecoveryRecipes(target))) {
                 return RecipeTreeNode.unverifiedLeaf(target, needed, 0, catalyst);
             }
@@ -1910,7 +1919,7 @@ final class RecipeSearch {
             // 只有金属块、金属粒等逆向配方时保留缺锭提示，不虚构矿石到锭的产率。
             boolean onlyReverse = ProductionPlanner.isCanonicalBaseMaterial(target)
                     && matching.stream().allMatch(RecipeSearch::isReversePacking);
-            if (!catalyst && pinned == null && (RawMaterials.canGather(target) || onlyReverse)) {
+            if (!catalyst && pinned == null && (RawMaterials.isSupplyEndpoint(target) || onlyReverse)) {
                 return shortage(target, needed, 0, false);
             }
             // 不能把循环中未展开的中间件算作一件便宜的原料。
@@ -2095,15 +2104,18 @@ final class RecipeSearch {
                     batches, depth >= 0 ? depth : 999);
             option.stockReadiness = scoreDiagnosticStockReadiness(recipe, batches, pool);
             option.readyFromStock = canStartFromStock(option, batches, pool, ancestors);
+            // 缺蒸汽只展开现有锅炉、烧水加热器、登记产线和可直接取用的容器。
+            if (pinned == null && FluidSupply.isSteam(target) && (!hasStation(option)
+                    || (FluidSupply.needsStockedContainer(recipe) && !option.readyFromStock))) continue;
             // 采集物可用现货转换或由已有产线供给，不能为了补水或粗矿再去索要污水或成品块。
             if (gatherable && (!hasStation(option) || (!option.readyFromStock && !recipe.inputs.isEmpty()
-                    && !RawMaterials.processesMinedDrop(target, recipe)))) continue;
+                    && !RawMaterials.processesMinedDrop(target, recipe) && !FluidSupply.compressesAir(recipe)))) continue;
             if (!explicit && !option.readyFromStock) {
                 if (recipe.kind == RecipeStep.Kind.CHISEL && !hasAnyNonChiselProducerForDiagnostic(recipe, target)) continue;
                 if (RecipeDirection.unpacksStorage(recipe)) continue;
                 if (isReversePacking(recipe) && !hasIndependentPackingSource(recipe, ancestors)) continue;
                 option.source = RecipeDirection.source(recipe);
-                option.naturalFluid = RecipeDirection.usesNaturalFluid(recipe);
+                option.directFluidFeed = FluidSupply.hasDirectFeed(recipe);
             }
             if (pinned == null && candidates.size() > 1) option.questScore = questHints.score(recipe);
             if (candidates.size() > ShortageRoutes.MAX_CHOICES) {
@@ -2117,6 +2129,8 @@ final class RecipeSearch {
             } else {
                 option.materialDepth = computeCandidateBackwardWaveRank(recipe, batches, wave, ancestors, pool);
             }
+            // 缺空单元时，正向图也会断开。保留有基础原料的制气和炼油路线与现有机器比较。
+            if (option.directFluidFeed && hasStation(option)) option.untracedInput = false;
             options.add(option);
         }
 
@@ -2142,7 +2156,7 @@ final class RecipeSearch {
         // 已有机器的全部输入都找不到来源时，先展示前置材料可取得、只差机器的工序。
         if (pinned == null) RecipeSelection.preferIndustrialFurnace(options);
         boolean hasLocalSource = options.stream().anyMatch(o -> hasStation(o) && !o.untracedInput);
-        boolean useFluidFeed = options.stream().anyMatch(o -> o.naturalFluid && hasStation(o))
+        boolean useFluidFeed = options.stream().anyMatch(o -> o.directFluidFeed && hasStation(o))
                 && (reachability == null || options.stream().noneMatch(o -> o.reachDepth < 999 && hasStation(o)));
         boolean preferSynthesis = pinned == null && ProductionPlanner.isMoltenPolyethylene(target)
                 && options.stream().anyMatch(option -> ProductionPlanner.usesEthylene(option.recipe));
@@ -2161,10 +2175,10 @@ final class RecipeSearch {
                 .thenComparing(option -> option.untracedInput)
                 .thenComparing(option -> option.primitiveFallback)
                 .thenComparingInt(option -> option.readyFromStock ? 0 : 1)
+                .thenComparingInt(option -> useFluidFeed && !option.directFluidFeed ? 1 : 0)
                 // 概率副产物可能只需两步，却要消耗大量别的矿。先找确定产出的主配方。
                 .thenComparingInt(option -> option.recipe.outputChance < 10000 ? 1 : 0)
                 .thenComparingInt(option -> option.recipe.primaryOutputSlotIndex > 0 ? 1 : 0)
-                .thenComparingInt(option -> useFluidFeed && !option.naturalFluid ? 1 : 0)
                 // 例如聚合物先有熔融液，再制成条和粉，不能因浇铸只是转形就优先倒查粉末。
                 .thenComparingInt(option -> materialReachability != null && wave > 0 && option.materialDepth > wave
                         && (reachability == null || option.reachDepth >= 999) ? 1 : 0)

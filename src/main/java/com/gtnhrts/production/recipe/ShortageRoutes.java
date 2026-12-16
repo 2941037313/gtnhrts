@@ -97,6 +97,11 @@ final class ShortageRoutes {
         if (selected.primitiveFallback) primitiveFurnaces++;
         unstockedRemelt |= selected.unstockedRemelt;
         RecipeTreeNode node = expand.apply(selected);
+        // 每个分支都缺料时，避免因一件气体单元看似便宜，倒推液氧、硅烷或裂化副产物。
+        if (node.missing && !selected.directFluidFeed && !selected.readyFromStock
+                && options.stream().anyMatch(o -> o.directFluidFeed && o.station != null)) {
+            recordBackwardStep();
+        }
         if (!node.missing || position < current.prefix.length || trials >= MAX_TRIALS
                 || !"gt.recipe.blastfurnace".equals(selected.recipe.machineId)) return node;
         for (int i = 1; i < options.size(); i++) {
@@ -183,10 +188,11 @@ final class ShortageRoutes {
                 boolean unknown = sources != null && !sources.isReachable(gap.item);
                 if (RawMaterials.canGather(gap.item)) {
                     if (unknown) uncommonInputs++;
-                } else {
+                } else if (!FluidSupply.isSteam(gap.item)) {
+                    // 锅炉供汽有明确来源，即使储罐暂时为空，也不能因此改选缺少石化原料的路线。
                     boolean untraced = RawMaterials.isUntracedIntermediate(gap.item);
                     // 还有少量库存时，可达图也会标记为可达。缺口没有上游来源的流体
-                    // 不应压过能用已有原料加工、只缺机器的路线（如加热水制蒸汽）。
+                    // 不应压过能用已有原料加工、只缺机器的路线。
                     if (unknown || (untraced && gap.item.isFluid())) unknownOrigin = true;
                     if (unknown || untraced) untracedInputs++;
                 }

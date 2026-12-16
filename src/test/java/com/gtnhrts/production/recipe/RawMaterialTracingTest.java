@@ -269,12 +269,12 @@ class RawMaterialTracingTest {
         stations.add(WorldStation.gtMultiblock(new BlockPos3(5, 64, 0), large, "LCR", 3, 1,
                 0, false, List.of(), List.of(), List.of(), List.of(first, second),
                 List.of(new BlockPos3(6, 64, 1))));
-        ItemKey steam = ItemKey.fluid("steam");
+        ItemKey distilled = ItemKey.fluid("ic2distilledwater");
         process(DISTILLERY, OIL, 1000, NAPHTHA, 500);
-        process(REACTOR, WATER, 100, steam, 1000);
+        process(DISTILLERY, WATER, 1000, distilled, 1000);
         add(new RecipeStep("polymer", RecipeStep.Kind.GT_MACHINE, large, 2, -1, 40,
-                List.of(consumed(steam, 1000), consumed(NAPHTHA, 250)), List.of(), false, POLYMER, 300, List.of()));
+                List.of(consumed(distilled, 1000), consumed(NAPHTHA, 250)), List.of(), false, POLYMER, 300, List.of()));
         craft("part", PART, 1, consumed(POLYMER, 200));
-        checkMaterials(5, Map.of(POLYMER, 100, steam, 500, WATER, 80, NAPHTHA, 250), Map.of(OIL, 1000, WATER, 220));
+        checkMaterials(5, Map.of(POLYMER, 100, distilled, 500, WATER, 80, NAPHTHA, 250), Map.of(OIL, 1000, WATER, 2920));
     }
 }

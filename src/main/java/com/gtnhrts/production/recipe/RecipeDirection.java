@@ -47,7 +47,7 @@ final class RecipeDirection {
     }
 
     private static RecipeStep productionRecipe(RecipeStep step) {
-        if (step == null || RawMaterials.isRecycling(step)
+        if (step == null || RawMaterials.isRecycling(step) || !FluidSupply.isSource(step)
                 || "gt.recipe.recycler".equals(step.machineId) || "gt.recipe.disassembler".equals(step.machineId)) return null;
         boolean destructive = RecipeSelection.isDestructiveRemeltOrCrushStep(step);
         boolean recovery = (destructive || isRemelting(step)) && isBulkMaterial(step.primaryOutput);
@@ -139,7 +139,7 @@ final class RecipeDirection {
 
     /** 例如电解水只需要水和空单元。空仓时不应先尝试拆解复杂化合物来制取氧气。 */
     static boolean usesNaturalFluid(RecipeStep step) {
-        if (!step.primaryOutput.isFluid()) return false;
+        if (ItemKeyAdapter.MatchLogic.extractFluidNameFromKey(step.primaryOutput) == null) return false;
         boolean hasFluid = false;
         for (IngredientSpec spec : step.inputs) {
             if (spec.nonConsumed || spec.isProgrammedCircuit || spec.count <= 0) continue;

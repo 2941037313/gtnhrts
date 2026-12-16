@@ -275,7 +275,8 @@ class PolyethylenePlanningTest {
         assertFalse(result.success);
         assertEquals(1, result.missing.size(), result.summary);
         ProductionPlan.MissingRequirement gap = result.missing.get(0);
-        assertTrue(gap.stationMissing && STEAM.equals(gap.item), result.summary);
+        assertFalse(gap.stationMissing, result.summary);
+        assertEquals(STEAM, gap.item, result.summary);
         assertEquals(2000, gap.missingCount);
         assertTrue(result.routeDiagnosticNote.contains("2000"), result.routeDiagnosticNote);
     }

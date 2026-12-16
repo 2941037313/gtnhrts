@@ -164,14 +164,10 @@ public final class ProductionPlan {
                 } else if (gap.item != null) {
                     materials.add(gap.materialLabel());
                 }
-                // 缺加热器时缺口记在工作站上，仍要告诉玩家可直接补多少蒸汽。
-                if (gap.item != null) {
-                    String name = gap.item.getFluidName();
-                    if ("steam".equals(name) || "ic2steam".equals(name)) {
-                        String type = "ic2steam".equals(name) ? "IC2 " : "";
-                        steamGaps.add(type + com.gtnhrts.client.RtsI18n.zhEnf(
-                                "蒸汽 %d L", "steam %d L", gap.missingCount));
-                    }
+                if (FluidSupply.isSteam(gap.item)) {
+                    String type = "ic2steam".equals(gap.item.getFluidName()) ? "IC2 " : "";
+                    steamGaps.add(type + com.gtnhrts.client.RtsI18n.zhEnf(
+                            "蒸汽 %d mB", "steam %d mB", gap.missingCount));
                 }
             }
         }
@@ -193,8 +189,8 @@ public final class ProductionPlan {
         }
         if (!steamGaps.isEmpty()) {
             String hint = com.gtnhrts.client.RtsI18n.zhEnf(
-                    "这条路线还需%s。也可以把对应蒸汽存入已登记的储罐或通用流体单元后重扫。仅给机器供汽不计入库存。",
-                    "This route still needs %s. Rescan after storing it in a registered tank or universal fluid cells. Steam powering machines does not count as stock.",
+                    "还缺%s。请将锅炉产出的对应蒸汽存入已登记的储罐或通用流体单元后重扫。仅给机器供汽不计入库存。",
+                    "This route still needs %s. Store the matching boiler steam in a registered tank or universal fluid cells and rescan. Steam powering machines does not count as stock.",
                     String.join(", ", steamGaps));
             note = note.isEmpty() ? hint : note + " " + hint;
         }

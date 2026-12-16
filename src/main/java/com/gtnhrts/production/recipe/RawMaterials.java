@@ -18,10 +18,15 @@ final class RawMaterials {
         return false;
     }
 
+    /** 外部补料的终点。锅炉供汽和野外采集的提示不同，但都不必再找上游配方。 */
+    static boolean isSupplyEndpoint(ItemKey key) {
+        return canGather(key) || FluidSupply.isSteam(key);
+    }
+
     /** 只标注有明确加工特征的物品，避免把未登记矿辞的原料一概判成半成品。 */
     static boolean isUntracedIntermediate(ItemKey key) {
-        if (key == null || canGather(key)) return false;
-        if (key.isFluid() || key.isSmelteryFluid() || isProcessedOre(key)) return true;
+        if (key == null || isSupplyEndpoint(key)) return false;
+        if (ItemKeyAdapter.MatchLogic.extractFluidNameFromKey(key) != null || isProcessedOre(key)) return true;
         if (RecipeSelection.isStandardMetalIngotKey(key) || RecipeDirection.isFinishedPart(key)) return true;
         for (String tag : key.oreTags) {
             if (tag == null) continue;

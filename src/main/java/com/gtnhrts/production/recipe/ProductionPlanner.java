@@ -1155,7 +1155,10 @@ public final class ProductionPlanner {
                 "minecraft:feather@0", "minecraft:bone@0", "minecraft:slime_ball@0",
                 "minecraft:ender_pearl@0", "minecraft:blaze_rod@0", "ic2:itemharz@0",
                 "fluid:water@0", "fluid:lava@0", "fluid:air@0", "fluid:oil@0", "fluid:naturalgas@0",
-                "fluid:oilheavy@0", "fluid:oilmedium@0", "fluid:oillight@0", "fluid:saltwater@0"
+                "fluid:oilheavy@0", "fluid:oilmedium@0", "fluid:oillight@0", "fluid:saltwater@0",
+                // GTNH 2.9.0 主世界地下流体的注册名。轻燃油、重燃油和裂化产物仍要沿炼油工序追溯。
+                "fluid:gas_natural_gas@0", "fluid:liquid_light_oil@0", "fluid:liquid_medium_oil@0",
+                "fluid:liquid_heavy_oil@0"
         ));
 
         private ForwardWavePolicy() {}
