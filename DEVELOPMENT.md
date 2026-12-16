@@ -77,6 +77,12 @@
 - 玩家背包中的满流体单元可以同时出现在实体物品和虚拟流体快照里。需要保留实体单元时，应从可自由使用的流体数量中扣除对应体积。
 - Forge 监听器由 [ClientEventRegistrar](src/main/java/com/gtnhrts/client/lifecycle/ClientEventRegistrar.java) 发现。Mixin、NEI 和可选模组还有配置文件或反射入口。删除看似没有直接调用的方法前，检查这些入口。
 
+## 发布版本
+
+GitHub 公开版本从标签读取。例如推送 `v0.1.7` 时，[发布流程](.github/workflows/release.yml)读取[该标签的更新说明](docs/releases/v0.1.7.md)，用 `-PrtsPackageVersion=0.1.7` 编译，并校验 JAR 中的 `mcmod.info`。每个新版本的说明放在 `docs/releases/<标签>.md`，比较范围从上一个公开标签开始。
+
+本地运行 [package.ps1](package.ps1) 时，仍按 [VERSION](VERSION) 的四段编号继续递增。公开发布不改动本地打包计数。
+
 ## 在本机验证
 
 仓库的 Gradle 守护进程使用 [Java 25](gradle/gradle-daemon-jvm.properties)，项目的 [编译工具链](gradle.properties) 和 [测试进程](addon.gradle) 使用 Java 17。首次运行需要下载构建插件、Minecraft 和模组依赖。
