@@ -100,6 +100,19 @@ final class RawMaterials {
         return id.contains(":crushed_") || id.contains(":purified_") || id.contains(":centrifuged_");
     }
 
+    /** GT 矿石方块还指定了围岩。同样缺料时，粗矿或普通矿石不额外限制采集地点。 */
+    static boolean requiresHostRock(ItemKey key) {
+        return key != null && key.registryId.startsWith("gregtech:gt.blockores");
+    }
+
+    static boolean requiresHostRock(RecipeStep recipe) {
+        for (IngredientSpec input : recipe.inputs) {
+            if (input.nonConsumed || input.isProgrammedCircuit || input.alternatives.isEmpty()) continue;
+            if (input.alternatives.stream().allMatch(RawMaterials::requiresHostRock)) return true;
+        }
+        return false;
+    }
+
     private static boolean isMinedOre(ItemKey key) {
         // GT 的粗矿和碎矿可能共用注册名，必须先看矿辞，不能只看物品名或语言。
         for (String tag : key.oreTags) {

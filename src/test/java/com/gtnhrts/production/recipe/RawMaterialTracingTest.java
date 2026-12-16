@@ -7,6 +7,7 @@ import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -276,5 +277,50 @@ class RawMaterialTracingTest {
                 List.of(consumed(distilled, 1000), consumed(NAPHTHA, 250)), List.of(), false, POLYMER, 300, List.of()));
         craft("part", PART, 1, consumed(POLYMER, 200));
         checkMaterials(5, Map.of(POLYMER, 100, distilled, 500, WATER, 80, NAPHTHA, 250), Map.of(OIL, 1000, WATER, 2920));
+    }
+
+    private static final ItemKey MARS = new ItemKey("gregtech:gt.blockores", 12345, "火星铁矿石",
+            Set.of("oreIron", "oreMarsIron"));
+
+    private RecipeStep sharedFurnaceRecipe() {
+        return add(new RecipeStep("furnace:" + MARS.canonicalKey() + "->" + INGOT.canonicalKey(),
+                RecipeStep.Kind.SMELTING, "vanilla:furnace", 0, -1, 200,
+                List.of(IngredientSpec.consumedAny(List.of(MARS, ORE), 1, "铁矿石")),
+                List.of(), false, INGOT, 1, List.of()));
+    }
+
+    private ProductionPlan ironPlan(Map<ItemKey, Integer> stock, String pin) {
+        return ProductionPlanner.plan(INGOT, 4, true, stock, stations, source,
+                pin.isEmpty() ? Map.of() : Map.of(INGOT.canonicalKey(), pin), null, null);
+    }
+
+    @Test
+    void unstockedFurnaceAlternativesPreferOrdinaryOreEvenWithoutWorldIndex() {
+        sharedFurnaceRecipe();
+        assertEquals(ORE, ironPlan(Map.of(), "").missing.get(0).item);
+        assertEquals(ORE, ironPlan(Map.of(), "vanilla:furnace").missing.get(0).item);
+    }
+
+    @Test
+    void furnaceUsesOreInStockAndHonorsTheActualFocusedInput() {
+        RecipeStep recipe = sharedFurnaceRecipe();
+        assertTrue(ironPlan(Map.of(MARS, 4), "").success);
+        for (ItemKey focused : List.of(ORE, MARS)) {
+            String pin = PinnedRecipeSpec.encodeWithFocusedInputs(recipe,
+                    List.of(PinnedRecipeSpec.SlotInput.single(focused, 1)));
+            ProductionPlan blocked = ironPlan(Map.of(), pin);
+            assertEquals(focused, blocked.missing.get(0).item);
+            assertEquals(4, blocked.missing.get(0).missingCount);
+            assertTrue(ironPlan(Map.of(focused, 4), pin).success);
+        }
+    }
+
+    @Test
+    void independentFurnaceCardsDoNotPreferTheFirstRegisteredSpaceOre() {
+        smelt(MARS);
+        smelt(ORE);
+        assertEquals(ORE, ironPlan(Map.of(), "").missing.get(0).item);
+        Collections.reverse(recipes.get(INGOT));
+        assertEquals(ORE, ironPlan(Map.of(), "").missing.get(0).item);
     }
 }

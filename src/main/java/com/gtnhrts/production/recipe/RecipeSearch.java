@@ -2189,6 +2189,7 @@ final class RecipeSearch {
                 .thenComparingInt(option -> option.reachDepth < 999 ? 0 : 1);
         options.sort(availability
                 .thenComparingDouble(option -> option.materialForOrder)
+                .thenComparing(option -> !option.readyFromStock && RawMaterials.requiresHostRock(option.recipe))
                 .thenComparingInt(option -> -option.questScore)
                 .thenComparingInt(option -> RecipeSelection.effectiveDepth(option) * 100 - option.stockReadiness)
                 .thenComparingInt(option -> hasStrippedWoodInput(option.recipe) ? 1 : 0)
@@ -2671,7 +2672,8 @@ final class RecipeSearch {
         }
         List<ItemKey> ordered = new ArrayList<>(scores.keySet());
         ordered.sort(Comparator.comparingInt((ItemKey key) -> materialReachability == null ? 0 : materialDepth(key))
-                .thenComparing(Comparator.comparingInt((ItemKey key) -> scores.get(key)).reversed()));
+                .thenComparing(Comparator.comparingInt((ItemKey key) -> scores.get(key)).reversed())
+                .thenComparing((ItemKey key) -> RawMaterials.requiresHostRock(key)));
         return ordered.get(routes.choose(ordered.size()));
     }
 
