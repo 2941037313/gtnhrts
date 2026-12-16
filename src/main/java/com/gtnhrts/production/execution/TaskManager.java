@@ -209,6 +209,7 @@ public final class TaskManager {
     /** 可无头测试的纯 Java 紧急停止与 GUI 意外关闭自动恢复策略（零 Minecraft / LWJGL 引用）。 */
     public static final class StopAndRecoveryPolicy {
         public static final int MAX_GUI_CLOSED_REPLANS = 1;
+        private static final int MAX_GUI_RECOVERIES_PER_ORDER = 12;
 
         private StopAndRecoveryPolicy() {}
 
@@ -254,9 +255,16 @@ public final class TaskManager {
         }
 
         public static boolean shouldAutoReplanGuiClosed(String failureText, int alreadyReplannedCount) {
+            return shouldAutoReplanGuiClosed(failureText, alreadyReplannedCount, false);
+        }
+
+        /** 同一停滞点只恢复一次。重新规划后确实做完了工序，才允许再次处理新的界面故障。 */
+        public static boolean shouldAutoReplanGuiClosed(String failureText, int alreadyReplannedCount,
+                                                        boolean madeProgress) {
             return failureText != null
                     && (failureText.contains("GUI closed") || failureText.startsWith("Timed out opening GUI of "))
-                    && alreadyReplannedCount < MAX_GUI_CLOSED_REPLANS;
+                    && alreadyReplannedCount < MAX_GUI_RECOVERIES_PER_ORDER
+                    && (madeProgress || alreadyReplannedCount < MAX_GUI_CLOSED_REPLANS);
         }
 
         /**
@@ -1680,10 +1688,10 @@ public final class TaskManager {
                 String rawFailReason = activeJob.getFailureReason();
                 // Bug #107：针对概率产出因随机数（RNG）欠产的自动差额重规划（最多重试 10 轮）
                 // 以及 Bug #83/#9：当 GT 工具损坏或部件加工台/合成材料变化时自动重规划恢复！
-                // 以及体验保护：若容器 GUI 意外关闭一次（如网络卡顿 / 误触 Esc），自动静默恢复重试一次！
+                // 容器超时仍走原有的在途机器回收和库存复核流程，不能直接重放投料动作。
                 boolean isChancedShortfall = failMsg != null && failMsg.contains("CHANCED_SHORTFALL[");
-                boolean isGuiClosedOnce = StopAndRecoveryPolicy.shouldAutoReplanGuiClosed(failMsg, activeJobGuiClosedReplanCount)
-                        || StopAndRecoveryPolicy.shouldAutoReplanGuiClosed(rawFailReason, activeJobGuiClosedReplanCount);
+                boolean retryGui = StopAndRecoveryPolicy.shouldAutoReplanGuiClosed(
+                        rawFailReason, activeJobGuiClosedReplanCount, activeJob.hasCompletedProductionStage());
                 boolean isToolOrMissShortfall = (failMsg != null
                         && (failMsg.contains("Missing crafting ingredient")
                                 || failMsg.contains("Missing Part Builder material")
@@ -1697,15 +1705,20 @@ public final class TaskManager {
                         || StopAndRecoveryPolicy.shouldAutoReplanEmptyFluidCells(rawFailReason, activeJobAutoReplanCount);
                 // Bug #10：允许最多 12 次工具/材料自动重规划，确保磨损报废的工具能够全程自动补做替换！
                 if ((isChancedShortfall && activeJobChancedReplanCount < 10)
-                        || isGuiClosedOnce
+                        || retryGui
                         || (isToolOrMissShortfall && activeJobAutoReplanCount < 12)) {
                     if (isChancedShortfall) activeJobChancedReplanCount++;
-                    else if (isGuiClosedOnce) activeJobGuiClosedReplanCount++;
+                    else if (retryGui) activeJobGuiClosedReplanCount++;
                     else activeJobAutoReplanCount++;
                     GtnhRtsMod.LOG.info("[CraftPlan] Rechecking {} after failure: {}", activeOrder.target, rawFailReason);
                     retryFromInventory(mc);
                     return;
                 }
+                GtnhRtsMod.LOG.warn("[CraftPlan] Holding order {} (completed={}/{}, running={}, GUI retries={}, "
+                                + "material retries={}, chance retries={}): {}", activeOrder.target,
+                        activeJob.getCompletedStageCount(), activeJob.getPlan().stages.size(),
+                        activeJob.getRunningMachineCount(), activeJobGuiClosedReplanCount,
+                        activeJobAutoReplanCount, activeJobChancedReplanCount, rawFailReason);
                 // 普通生产失败只暂停，保留订单和在途机器。投影失败仍由投影队列负责重试。
                 if (activeJobIsForProjection) {
                     JobRecoveryManager.RecoverySnapshot snap = checkpointJob();

@@ -298,6 +298,14 @@ public final class ProductionJob {
         return completedCount;
     }
 
+    /** 恢复后新完成的实际工序才算进展。补做空单元或沿用上次的钉选都不能刷新重试机会。 */
+    boolean hasCompletedProductionStage() {
+        for (int i = Math.max(0, plan.fluidCellBootstrapStageIndex + 1); i < completedStages.length; i++) {
+            if (completedStages[i]) return true;
+        }
+        return false;
+    }
+
     public int getRunningMachineCount() {
         return runningStages.size();
     }
@@ -592,6 +600,7 @@ public final class ProductionJob {
         } else if (st == IExecutionStep.Status.FAILED) {
             // 先暂存失败原因与工序索引并在清理现场后交由 BootstrapCompletionPolicy 判定是否可忽略辅助启动阶段错误
             String stepErr = activeStep.getFailureReason();
+            String failedAction = activeStep.getClass().getSimpleName();
             int failedIdx = activeStepStageIdx;
             interruptedLoad = unregisteredLoad();
             activeStep.cancel(mc);
@@ -617,7 +626,8 @@ public final class ProductionJob {
                 return;
             }
             failureReason = stepErr;
-            GtnhRtsMod.LOG.error("[ParallelJob] Active step FAILED (stageIdx={}): {}", failedIdx, failureReason);
+            GtnhRtsMod.LOG.error("[ParallelJob] {} failed (stageIdx={}, completed={}/{}, running={}): {}",
+                    failedAction, failedIdx, completedCount, completedStages.length, runningStages.size(), failureReason);
             state = State.FAILED;
         }
     }

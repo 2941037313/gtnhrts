@@ -493,4 +493,17 @@ public class PlayerUxErgonomicsTest {
         Path p = Paths.get(relPath);
         return new String(Files.readAllBytes(p), StandardCharsets.UTF_8);
     }
+
+    @Test
+    public void longOrderRecoversDistinctGuiFailuresOnlyAfterRealProgress() {
+        String closed = "Storage GUI closed unexpectedly";
+        String timedOut = "Timed out opening GUI of 工作台 @(0,0,0)";
+        assertTrue(TaskManager.StopAndRecoveryPolicy.shouldAutoReplanGuiClosed(closed, 0, false));
+        assertFalse(TaskManager.StopAndRecoveryPolicy.shouldAutoReplanGuiClosed(closed, 1, false));
+        assertTrue(TaskManager.StopAndRecoveryPolicy.shouldAutoReplanGuiClosed(timedOut, 1, true));
+        assertFalse(TaskManager.StopAndRecoveryPolicy.shouldAutoReplanGuiClosed(closed, 2, false));
+        assertFalse(TaskManager.StopAndRecoveryPolicy.shouldAutoReplanGuiClosed(closed, 12, true));
+        assertFalse(TaskManager.StopAndRecoveryPolicy.shouldAutoReplanGuiClosed("Missing base material", 1, true));
+        assertFalse(TaskManager.StopAndRecoveryPolicy.shouldAutoReplanGuiClosed(null, 1, true));
+    }
 }
