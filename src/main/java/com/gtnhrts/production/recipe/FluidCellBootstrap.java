@@ -33,6 +33,10 @@ final class FluidCellBootstrap {
                 mandatoryUfcBaseline,
                 FluidCellBootstrapPolicy.computeTargetEmptyFluidCells(
                         maxStageCells, fluidStageCount, singleblockDrainCells, hasFluidTrash));
+        // 即使每次搬运都用新单元，小单也用不到默认的整组储备。大批排液继续沿用原来的容量限制。
+        int upperBound = handlingLimit(stages, fluidStageCount, hasFluidTrash ? 0 : nonThousandStats[2]);
+        targetCells = Math.min(targetCells, upperBound);
+        mandatoryUfcBaseline = Math.min(mandatoryUfcBaseline, targetCells);
         boolean allowStdCellsCount = areOverflowOutputFluidsThousandMultiple(stages)
                 || (targetCells > mandatoryUfcBaseline && mandatoryUfcBaseline > 0);
         int existingUfcOnly = countEmptyCellsInStock(initialStock, cellKey, false);
@@ -53,6 +57,29 @@ final class FluidCellBootstrap {
             }
         }
         return attempts;
+    }
+
+    /**
+     * 每种实际消耗和产出的流体分别向上取整，每道涉液工序另留一个周转单元。
+     * 没有垃圾桶时还为槽内残液留出与副产物等量的空间，最多预留一整槽。
+     */
+    private static int handlingLimit(List<RawStage> stages, int fluidStages, int byproductCells) {
+        long limit = fluidStages + Math.min(byproductCells, FluidCellBootstrapPolicy.SINGLEBLOCK_RESIDUAL_TANK_BUFFER_CELLS);
+        for (RawStage stage : stages) {
+            for (Map.Entry<ItemKey, Integer> input : stage.consumedInputs.entrySet()) {
+                if (input.getKey().isFluid()) limit += cellsFor(input.getValue());
+            }
+            if (stage.recipe.primaryOutput.isFluid()) limit += cellsFor(stage.expectedOutputCount);
+            for (RecipeStep.ItemAmount extra : stage.recipe.extraOutputs) {
+                if (extra.item.isFluid()) limit += cellsFor((long) extra.count * stage.batches);
+            }
+            if (limit >= 320) return 320;
+        }
+        return Math.max(2, (int) limit);
+    }
+
+    private static long cellsFor(long mb) {
+        return (Math.max(0L, mb) + 999L) / 1000L;
     }
 
     private static boolean planRequiresFluidCells(List<RawStage> stages) {

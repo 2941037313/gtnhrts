@@ -355,6 +355,10 @@ public final class ItemKeyAdapter {
      * 若容器为空或并非流体容器则返回 null。
      */
     public static FluidStack getContainedFluid(ItemStack stack) {
+        return readContainedFluid(stack, ItemKeyAdapter::registeredFluid);
+    }
+
+    static FluidStack readContainedFluid(ItemStack stack, java.util.function.Function<ItemStack, FluidStack> registered) {
         if (stack == null || stack.getItem() == null) return null;
         Item item = stack.getItem();
         if (item instanceof IFluidContainerItem) {
@@ -363,9 +367,14 @@ public final class ItemKeyAdapter {
                 if (fs != null && fs.getFluid() != null && fs.amount > 0) {
                     return fs;
                 }
-                return null;
+                // 固定单元的液体由注册表和物品编号决定。真正带储槽的空单元才可以直接返回空。
+                if (((IFluidContainerItem) item).getCapacity(stack) > 0) return null;
             } catch (Throwable ignored) {}
         }
+        return registered.apply(stack);
+    }
+
+    private static FluidStack registeredFluid(ItemStack stack) {
         FluidStack regFs = FluidContainerRegistry.getFluidForFilledItem(stack);
         if (regFs != null && regFs.getFluid() != null && regFs.amount > 0) {
             return regFs;

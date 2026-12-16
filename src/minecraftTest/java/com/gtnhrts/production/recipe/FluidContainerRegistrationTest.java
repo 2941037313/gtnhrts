@@ -29,4 +29,19 @@ class FluidContainerRegistrationTest {
         assertSame(cell.getItem(), actual.getItem());
         assertNotSame(cell, actual);
     }
+
+    @Test
+    void onlyFixedCellsFallBackToTheRegisteredFluid() {
+        // 只替换需要完整游戏启动的注册表查询，容量和 NBT 依然由真实 Forge 物品栈处理。
+        ItemStack fixed = new ItemStack(new ItemFluidContainer(0, 0), 1, 30013);
+        ItemStack universal = new ItemStack(new ItemFluidContainer(0, 1000));
+        java.util.List<ItemStack> lookups = new java.util.ArrayList<>();
+        for (ItemStack stack : new ItemStack[]{fixed, universal}) {
+            ItemKeyAdapter.readContainedFluid(stack, candidate -> {
+                lookups.add(candidate);
+                return null;
+            });
+        }
+        assertEquals(java.util.List.of(fixed), lookups);
+    }
 }
