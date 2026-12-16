@@ -381,8 +381,8 @@ public final class StorageFetchAction implements IExecutionStep {
                     holderWindow = new NativeGuiOpenAttempt<>((gui, window) -> GtItemHolder.matches(window, te, holderSide));
                     walkAction = WalkAndOpenAction.forCover(chestPos, holderSide, holderWindow);
                     phase = Phase.WALK_AND_OPEN;
-                } else if (holderWindow != null) {
-                    // 重开时目标板已被拆除或清空，不能改为点击机器本体。
+                } else if (holderWindow != null || StationRegistry.get().requiresItemHolderWindow(chestPos)) {
+                    // 排队期间或窗口重开前，目标板可能已被拆除、清空或禁用。
                     return Status.DONE;
                 } else if (StorageDrawerBridge.isDrawerTile(te)) {
                     HeadlessContainerHelper.closeServerContainerSafely(mc);

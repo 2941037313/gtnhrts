@@ -64,4 +64,19 @@ class ItemHolderStockTest {
         assertEquals(3, stock.findSide(EXTRUDER, Map.of(MOLD, 1), Set.of()));
         assertTrue(stock.snapshot(NEIGHBOR).isEmpty());
     }
+
+    @Test
+    void emptyOrRemovedCoverDoesNotTurnMachinesIntoChests() {
+        WorldStation single = WorldStation.gtMachine(EXTRUDER, "extruder", "Extruder", 2, 1, -1);
+        WorldStation multi = WorldStation.gtMultiblock(NEIGHBOR, "ebf", "EBF", 2, 2,
+                1800, false, List.of(), List.of(), List.of(), List.of(), List.of());
+        stock.update(EXTRUDER, Map.of(2, Map.of(MOLD, 1)));
+        stock.update(EXTRUDER, Map.of());
+        assertEquals(-1, stock.findSide(EXTRUDER, Map.of(MOLD, 1), Set.of()));
+        assertTrue(ItemHolderStock.requiresCoverWindow(single));
+        assertTrue(ItemHolderStock.requiresCoverWindow(multi));
+        assertFalse(ItemHolderStock.requiresCoverWindow(WorldStation.storage(EXTRUDER, "Chest")));
+        assertFalse(ItemHolderStock.requiresCoverWindow(WorldStation.storage(NEIGHBOR, "GT Fluid Tank")));
+        assertFalse(ItemHolderStock.requiresCoverWindow(null));
+    }
 }

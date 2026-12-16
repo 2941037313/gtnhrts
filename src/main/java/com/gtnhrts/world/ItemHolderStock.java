@@ -11,6 +11,11 @@ import java.util.function.BiConsumer;
 final class ItemHolderStock {
     private final Map<BlockPos3, Map<Integer, Map<ItemKey, Integer>>> machines = new LinkedHashMap<>();
 
+    /** 按站点类型判断。即使覆盖板刚被清空，也不能把机器本体当作储物箱。 */
+    static boolean requiresCoverWindow(WorldStation station) {
+        return station != null && (station.type == StationType.GT_SINGLEBLOCK || station.type == StationType.GT_MULTIBLOCK);
+    }
+
     void clear() {
         machines.clear();
     }

@@ -352,7 +352,7 @@ public final class StationRegistry {
         }
         if (StorageAccessConfig.get().isPublicStationPermitted(station, feet)) {
             stations.put(station.pos, station);
-            if (isHolderMachine(station)) refreshHolders(station.pos, te);
+            if (ItemHolderStock.requiresCoverWindow(station)) refreshHolders(station.pos, te);
         } else {
             stations.remove(station.pos);
         }
@@ -395,8 +395,9 @@ public final class StationRegistry {
         return count;
     }
 
-    private static boolean isHolderMachine(WorldStation station) {
-        return station != null && (station.type == StationType.GT_SINGLEBLOCK || station.type == StationType.GT_MULTIBLOCK);
+    public boolean requiresItemHolderWindow(BlockPos3 pos) {
+        WorldStation station = stations.get(pos);
+        return ItemHolderStock.requiresCoverWindow(station != null ? station : allDiscoveredStations.get(pos));
     }
 
     private void refreshHolders(BlockPos3 pos, TileEntity tile) {
@@ -415,17 +416,17 @@ public final class StationRegistry {
         TileEntity tile = GtItemHolder.openMachine(window);
         if (tile == null) return false;
         BlockPos3 pos = new BlockPos3(tile.xCoord, tile.yCoord, tile.zCoord);
-        if (isHolderMachine(stations.get(pos))) {
+        if (ItemHolderStock.requiresCoverWindow(stations.get(pos))) {
             refreshHolders(pos, tile);
         } else if (!stations.containsKey(pos) && tile.getWorldObj() != null) {
             WorldStation station = classifyTileEntity(tile.getWorldObj(), tile, pos);
-            if (isHolderMachine(station)) registerScannedTile(station, tile, currentPlayerFeet());
+            if (ItemHolderStock.requiresCoverWindow(station)) registerScannedTile(station, tile, currentPlayerFeet());
         }
         return true;
     }
 
     public int findHolderSide(BlockPos3 pos, Map<ItemKey, Integer> wanted, Set<Integer> visited) {
-        if (!isHolderMachine(getStationAt(pos)) || storageContents.containsKey(pos)) return -1;
+        if (!ItemHolderStock.requiresCoverWindow(getStationAt(pos)) || storageContents.containsKey(pos)) return -1;
         return itemHolders.findSide(pos, wanted, visited);
     }
 
@@ -433,7 +434,7 @@ public final class StationRegistry {
         StorageAccessConfig access = StorageAccessConfig.get();
         itemHolders.forEach((pos, stock) -> {
             WorldStation station = stations.get(pos);
-            if (!isHolderMachine(station) || storageContents.containsKey(pos)
+            if (!ItemHolderStock.requiresCoverWindow(station) || storageContents.containsKey(pos)
                     || !access.isPublicStationPermitted(station, feet) || !access.isStorageReadable(pos, feet)) return;
             stock.keySet().removeIf(key -> !access.isStorageReadable(pos, feet, key));
             if (!stock.isEmpty()) visitor.accept(pos, stock);
@@ -2914,7 +2915,7 @@ public final class StationRegistry {
         BlockPos3 feet = currentPlayerFeet();
         if (!StorageAccessConfig.get().isStorageReadable(pos, feet)) return 0;
         Map<ItemKey, Integer> contents = storageContents.get(pos);
-        if (contents == null && isHolderMachine(stations.get(pos))
+        if (contents == null && ItemHolderStock.requiresCoverWindow(stations.get(pos))
                 && StorageAccessConfig.get().isPublicStationPermitted(stations.get(pos), feet)) {
             contents = itemHolders.snapshot(pos);
         }
