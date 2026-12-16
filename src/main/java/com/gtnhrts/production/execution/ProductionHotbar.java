@@ -12,6 +12,9 @@ final class ProductionHotbar {
     private static boolean watchingInventory;
     private static boolean inStep;
     private static int selected, lastSelected, restoreIndex;
+    // 工作台关闭后，服务端还可能补发产物和空单元的槽位。先等背包同步，再发换位点击。
+    private static final int RESTORE_DELAY_TICKS = 4;
+    private static int restoreDelay;
 
     static final class SlotNeeded extends RuntimeException {
         private SlotNeeded() { super(null, null, false, false); }
@@ -27,6 +30,7 @@ final class ProductionHotbar {
         }
         inStep = true;
         restoreIndex = 0;
+        restoreDelay = RESTORE_DELAY_TICKS;
     }
 
     static void endStep() {
@@ -74,6 +78,10 @@ final class ProductionHotbar {
         if (owner == null || owner != mc.thePlayer || mc.playerController == null) return;
         if (mc.currentScreen != null || owner.openContainer != owner.inventoryContainer
                 || owner.inventory.getItemStack() != null) return;
+        if (restoreDelay > 0) {
+            restoreDelay--;
+            return;
+        }
         if (owner.inventory.currentItem == lastSelected && lastSelected != selected) {
             owner.inventory.currentItem = selected;
             lastSelected = selected;
