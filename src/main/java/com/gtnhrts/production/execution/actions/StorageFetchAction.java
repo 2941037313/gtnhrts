@@ -897,6 +897,10 @@ public final class StorageFetchAction implements IExecutionStep {
 
                 if (UnifiedStorageBridge.isGtDigitalTank(te)) {
                     // 储罐槽位未同步时不能退回普通箱子逻辑，否则会拿走输入槽的空单元。
+                    if (!GtStorageTank.matchesWindow(open, te)) {
+                        failureReason = "打开的窗口与储罐不符 @" + chestPos;
+                        return Status.FAILED;
+                    }
                     if (slots.storageSlots.size() != 2
                             || slots.storageSlots.get(0).getSlotIndex() != GtStorageTank.INPUT
                             || slots.storageSlots.get(1).getSlotIndex() != GtStorageTank.OUTPUT) {

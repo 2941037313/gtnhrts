@@ -12,6 +12,7 @@ import com.gtnhrts.client.RtsI18n;
 import com.gtnhrts.client.RtsKeyHandler;
 import com.gtnhrts.client.lifecycle.ClientWarmupManager;
 import com.gtnhrts.compat.BackpackStorageBridge;
+import com.gtnhrts.compat.GtStorageTank;
 import com.gtnhrts.compat.UnifiedStorageBridge;
 import com.gtnhrts.compat.nei.RtsRecipeButton;
 import com.gtnhrts.features.bees.BeeBreedingAutoController;
@@ -2617,6 +2618,16 @@ public final class TaskManager {
                 && mc.thePlayer.openContainer.windowId != 0) {
             net.minecraft.inventory.Container open = mc.thePlayer.openContainer;
             if (StationRegistry.get().recordOpenItemHolder(open)) return;
+            // 分级储罐等到打开界面后才可能同步液量。只缓存罐内实际流体，不把展示格当成库存。
+            net.minecraft.tileentity.TileEntity tank = GtStorageTank.openedTank(open);
+            if (tank != null) {
+                if (!wasManualStorageOpen || mc.thePlayer.ticksExisted % 5 == 0) {
+                    BlockPos3 pos = new BlockPos3(tank.xCoord, tank.yCoord, tank.zCoord);
+                    StationRegistry.get().recordOpenStorageContainer(pos, open);
+                    wasManualStorageOpen = true;
+                }
+                return;
+            }
             // 纯客户端被动缓存：记录玩家手动打开的 AE2 无线终端或有线终端内容
             if (UnifiedStorageBridge.isAe2MonitorableContainer(open)) {
                 BlockPos3 targetPos = StationRegistry.AE2_WIRELESS_POS;
