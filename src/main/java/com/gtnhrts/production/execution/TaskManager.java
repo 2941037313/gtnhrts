@@ -700,6 +700,10 @@ public final class TaskManager {
     public boolean startPutItemIntoContainer(BlockPos3 pos, ItemKey target, int count) {
         Minecraft mc = Minecraft.getMinecraft();
         if (pos == null || target == null || count <= 0 || mc == null || mc.thePlayer == null || mc.theWorld == null) return false;
+        if (!StorageAccessConfig.get().canPutDirectly(pos)) {
+            setNotice(RtsI18n.zhEn("目标禁止存入物品 ", "Deposit disabled at ") + pos);
+            return false;
+        }
         stopAll(false);
         activeDirectPut = new PutItemAction(pos, target, count);
         setNotice(RtsI18n.zhEn("正在装填 ", "Loading ") + count + "x " + target.displayName + " -> @" + pos);

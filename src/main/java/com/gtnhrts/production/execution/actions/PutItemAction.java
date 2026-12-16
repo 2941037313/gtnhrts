@@ -11,6 +11,7 @@ import com.gtnhrts.production.recipe.ItemKeyAdapter;
 import com.gtnhrts.world.BlockPos3;
 import com.gtnhrts.world.GtMachineInspector;
 import com.gtnhrts.world.StationRegistry;
+import com.gtnhrts.world.StorageAccessConfig;
 import com.gtnhrts.world.StationType;
 import com.gtnhrts.world.WorldStation;
 import net.minecraft.client.Minecraft;
@@ -154,6 +155,11 @@ public final class PutItemAction implements IExecutionStep {
     public Status tick(Minecraft mc) {
         if (mc == null || mc.thePlayer == null || mc.theWorld == null) {
             failureReason = "Not in world";
+            return Status.FAILED;
+        }
+        if (!StorageAccessConfig.get().canPutDirectly(targetPos)) {
+            failureReason = RtsI18n.zhEn("目标禁止存入物品 ", "Deposit disabled at ") + targetPos;
+            cancel(mc);
             return Status.FAILED;
         }
         switch (phase) {

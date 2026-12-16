@@ -3983,17 +3983,29 @@ public final class LiquidCommanderScreen extends GuiContainer {
             int sScroll = ui.registerScrollRegion("storage_stations_list", x, listTop, w, listH, stations.size(), vis);
             int rowW = stations.size() > vis ? (w - 8) : w;
             int ry = listTop;
+            String[] transferLabels = { RtsI18n.zhEn("默认存取", "Default"), RtsI18n.zhEn("只取不存", "Take only"),
+                    RtsI18n.zhEn("只存不取", "Store only"), RtsI18n.zhEn("停用存取", "Disabled") };
             for (int i = sScroll; i < stations.size() && ry + 38 <= listTop + listH; i++) {
                 final CraftingUiApi.StationSnapshot s = stations.get(i);
                 boolean isVirtualAe2 = WorldStation.AE2_WIRELESS_POS.equals(s.pos) || s.pos.y < -500;
+                boolean physicalStorage = s.type == StationType.STORAGE && !WorldStation.isZeroWalkVirtualStorage(s.pos);
+                int transferWidth = physicalStorage ? 120 : 0;
                 ui.drawRow(x, ry, rowW, 38, false, false);
                 fBold.draw(fBold.trim(s.displayName + (isVirtualAe2 ? RtsI18n.zhEn(" (无线直连)", " (Wireless)") : (" (" + Math.round(s.distanceBlocks) + "m)")),
-                        Math.max(80, rowW - 210)), x + 14, ry + 5, pal.ink);
+                        Math.max(40, rowW - 210 - transferWidth)), x + 14, ry + 5, pal.ink);
                 String stTypeLbl = formatStationType(s.type);
                 fSub.draw(fSub.trim((isVirtualAe2
                                 ? RtsI18n.zhEn("虚拟无线网络 · 类型 ", "Virtual Wireless Network · Type: ")
                                 : RtsI18n.zhEn("坐标 " + s.pos + " · 类型 ", "Pos " + s.pos + " · Type: ")) + stTypeLbl,
-                        Math.max(80, rowW - 196)), x + 14, ry + 21, pal.muted);
+                        Math.max(40, rowW - 196 - transferWidth)), x + 14, ry + 21, pal.muted);
+                if (physicalStorage) {
+                    int selected = st.transferMode(s.pos).ordinal();
+                    ui.drawDropdown("storage_transfer_" + s.pos, x + rowW - 290, ry + 5, 112, 28,
+                            transferLabels[selected], transferLabels, selected, mx, my, idx -> {
+                                st.setTransferMode(s.pos, StorageAccessConfig.TransferMode.values()[idx]);
+                                showToast(s.displayName + " · " + transferLabels[idx]);
+                            });
+                }
                 if (isVirtualAe2) {
                     ui.drawChip(this.fontRendererObj, x + rowW - 86, ry + 8, RtsI18n.zhEn("无线直连", "Wireless"), "ok");
                 } else {

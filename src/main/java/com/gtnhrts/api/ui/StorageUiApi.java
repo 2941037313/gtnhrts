@@ -127,6 +127,14 @@ public final class StorageUiApi {
     // 仓储白名单与黑名单条目
     // -------------------------------------------------------------------------
 
+    public StorageAccessConfig.TransferMode transferMode(BlockPos3 pos) {
+        return StorageAccessConfig.get().transferMode(pos);
+    }
+
+    public void setTransferMode(BlockPos3 pos, StorageAccessConfig.TransferMode mode) {
+        StorageAccessConfig.get().setTransferMode(pos, mode);
+    }
+
     public boolean toggleWhitelistBlock(BlockPos3 pos) {
         return StorageAccessConfig.get().toggleWhitelistBlock(pos);
     }

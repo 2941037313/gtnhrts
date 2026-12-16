@@ -68,6 +68,8 @@ public final class StorageAccessConfig {
     private final Set<BlockPos3> blacklistPositions = new LinkedHashSet<>();
     private final List<PassiveBlacklistStore.Region> blacklistRegions = new ArrayList<>();
     private final Map<BlockPos3, BlockPos3> chestPartners = new HashMap<>();
+    private final Set<BlockPos3> noFetch = new LinkedHashSet<>();
+    private final Set<BlockPos3> noDeposit = new LinkedHashSet<>();
 
     private StorageFilterMode filterMode = StorageFilterMode.fromString(RtsConfig.defaultStorageFilterMode);
     private int storageScanRadius = Math.max(4, Math.min(256, RtsConfig.storageScanRadius));
@@ -129,6 +131,8 @@ public final class StorageAccessConfig {
 
     private void resetInMemoryToDefaults() {
         chestPartners.clear();
+        noFetch.clear();
+        noDeposit.clear();
         whitelistPositions.clear();
         whitelistRegions.clear();
         blacklistPositions.clear();
@@ -450,11 +454,48 @@ public final class StorageAccessConfig {
     }
 
     /** 综合距离范围、黑/白/混合过滤模式、PassiveBlacklistStore 与 ProductionLineStore 的实时准入检查。 */
+    /** 只约束公共取料和归仓。产线仍按自身端口配置工作，手工黑名单始终优先。 */
+    public enum TransferMode {
+        DEFAULT, FETCH_ONLY, DEPOSIT_ONLY, DISABLED
+    }
+
+    private boolean restricted(Set<BlockPos3> restrictions, BlockPos3 pos) {
+        return !restrictions.isEmpty() && (restrictions.contains(pos) || restrictions.contains(chestPartners.get(pos)));
+    }
+
+    public synchronized TransferMode transferMode(BlockPos3 pos) {
+        boolean fetchBlocked = restricted(noFetch, pos);
+        boolean depositBlocked = restricted(noDeposit, pos);
+        if (fetchBlocked && depositBlocked) return TransferMode.DISABLED;
+        if (fetchBlocked) return TransferMode.DEPOSIT_ONLY;
+        return depositBlocked ? TransferMode.FETCH_ONLY : TransferMode.DEFAULT;
+    }
+
+    public synchronized void setTransferMode(BlockPos3 pos, TransferMode mode) {
+        if (pos == null || mode == null || WorldStation.isZeroWalkVirtualStorage(pos)) return;
+        ensureLoadedCurrent();
+        applyTransferMode(pos, mode);
+        BlockPos3 partner = chestPartners.get(pos);
+        if (partner != null) applyTransferMode(partner, mode);
+        saveCurrent();
+    }
+
+    private void applyTransferMode(BlockPos3 pos, TransferMode mode) {
+        if (mode == TransferMode.DEPOSIT_ONLY || mode == TransferMode.DISABLED) noFetch.add(pos);
+        else noFetch.remove(pos);
+        if (mode == TransferMode.FETCH_ONLY || mode == TransferMode.DISABLED) noDeposit.add(pos);
+        else noDeposit.remove(pos);
+    }
+
     public synchronized boolean isStorageReadable(BlockPos3 pos, BlockPos3 playerFeet) {
         return isStorageReadable(pos, playerFeet, null);
     }
 
     public synchronized boolean isStorageReadable(BlockPos3 pos, BlockPos3 playerFeet, ItemKey item) {
+        return !restricted(noFetch, pos) && passesStorageFilter(pos, playerFeet, item);
+    }
+
+    private boolean passesStorageFilter(BlockPos3 pos, BlockPos3 playerFeet, ItemKey item) {
         if (pos == null) return false;
         if (!WorldStation.isZeroWalkVirtualStorage(pos) && isolatedTestFile == null
                 && ProductionLineStore.get().isBlockedFromPublicStorageFetch(pos, chestPartners.get(pos), item)) return false;
@@ -481,8 +522,13 @@ public final class StorageAccessConfig {
         return lines.isBlockedFromPublicDeposit(pos) || lines.isBlockedFromPublicDeposit(chestPartners.get(pos));
     }
 
+    /** 玩家明确指定目标时仍要遵守该位置的禁存设置。锅炉、机器等非仓储目标不套用箱子扫描范围。 */
+    public synchronized boolean canPutDirectly(BlockPos3 pos) {
+        return pos != null && !restricted(noDeposit, pos) && !isManuallyBlocked(pos) && !hasRestrictedOutput(pos);
+    }
+
     public synchronized boolean isStorageWritable(BlockPos3 pos, BlockPos3 playerFeet) {
-        return isStorageReadable(pos, playerFeet) && !hasRestrictedOutput(pos);
+        return !restricted(noDeposit, pos) && passesStorageFilter(pos, playerFeet, null) && !hasRestrictedOutput(pos);
     }
 
     /** 纯无头可测的存储访问规则求值器。 */
@@ -572,7 +618,8 @@ public final class StorageAccessConfig {
     /** 扫描、缓存回退和执行均使用此判定。白名单选中控制器即可，但任一实际交互点被保护都会禁用整机。 */
     public synchronized boolean isPublicStationPermitted(WorldStation st, BlockPos3 playerFeet) {
         if (st == null || st.pos == null) return false;
-        if (st.type == StationType.STORAGE) return isStorageReadable(st.pos, playerFeet);
+        // 只存或停用的箱子也要保留在站点列表中，方便玩家再次修改权限。
+        if (st.type == StationType.STORAGE) return passesStorageFilter(st.pos, playerFeet, null);
         if (st.type == StationType.PRODUCTION_LINE) {
             for (ProductionLine line : ProductionLineStore.get().getAllLines()) {
                 if (line.virtualStationMachineId().equals(st.machineId) && line.getAnchorPos().equals(st.pos)) {
@@ -695,6 +742,8 @@ public final class StorageAccessConfig {
         p.setProperty("allowAe2WirelessInWhitelistMode", Boolean.toString(allowAe2WirelessInWhitelistMode));
         p.setProperty("whitelistBlocks", serializePositions(whitelistPositions));
         p.setProperty("blacklistBlocks", serializePositions(blacklistPositions));
+        p.setProperty("noFetch", serializePositions(noFetch));
+        p.setProperty("noDeposit", serializePositions(noDeposit));
         serializeRegions(p, "whitelistRegion", whitelistRegions);
         serializeRegions(p, "blacklistRegion", blacklistRegions);
 
@@ -724,6 +773,10 @@ public final class StorageAccessConfig {
             parsePositions(p.getProperty("whitelistBlocks", ""), whitelistPositions);
             blacklistPositions.clear();
             parsePositions(p.getProperty("blacklistBlocks", ""), blacklistPositions);
+            noFetch.clear();
+            noDeposit.clear();
+            parsePositions(p.getProperty("noFetch", ""), noFetch);
+            parsePositions(p.getProperty("noDeposit", ""), noDeposit);
             whitelistRegions.clear();
             parseRegions(p, "whitelistRegion", whitelistRegions,
                     RtsI18n.zhEn("白名单仓储区", "Whitelist Storage Zone"));
