@@ -2819,6 +2819,9 @@ public final class StationRegistry {
                 }
             }
         }
+        forEachReadableHolder(feet, (pos, stock) -> {
+            if (countMatchingInMap(stock, wanted) > 0) result.add(pos);
+        });
         if (feet != null && result.size() > 1) {
             result.sort(Comparator.comparingDouble(
                     p -> ChestIndexAction.Routing.travelScore(feet, p)));
@@ -2862,20 +2865,12 @@ public final class StationRegistry {
         if (mandatoryDeficits == null || mandatoryDeficits.isEmpty()) return null;
         BlockPos3 feet = origin != null ? origin : currentPlayerFeet();
         Map<BlockPos3, Map<ItemKey, Integer>> snap = getStorageContentsSnapshot();
-        java.util.Set<BlockPos3> uniquePos = new java.util.LinkedHashSet<>();
-        for (ItemKey mk : mandatoryDeficits.keySet()) {
-            if (mk == null) continue;
-            for (BlockPos3 p : findStoragesContaining(mk)) {
-                if (excludedChests == null || !excludedChests.contains(p)) {
-                    uniquePos.add(p);
-                }
-            }
-        }
-        if (uniquePos.isEmpty()) return null;
-
-        List<StorageSelector.FetchCandidate> scored = new ArrayList<>(uniquePos.size());
-        for (BlockPos3 cPos : uniquePos) {
-            Map<ItemKey, Integer> cStock = snap.get(cPos);
+        // 快照已经按容器和物品过滤过权限，并包含槽位扩展。批量查找只需遍历一次。
+        List<StorageSelector.FetchCandidate> scored = new ArrayList<>();
+        for (Map.Entry<BlockPos3, Map<ItemKey, Integer>> entry : snap.entrySet()) {
+            BlockPos3 cPos = entry.getKey();
+            if (excludedChests != null && excludedChests.contains(cPos)) continue;
+            Map<ItemKey, Integer> cStock = entry.getValue();
             if (cStock == null || cStock.isEmpty()) continue;
             int matches = 0;
             boolean satisfiesAllMatched = true;
@@ -2919,6 +2914,10 @@ public final class StationRegistry {
         BlockPos3 feet = currentPlayerFeet();
         if (!StorageAccessConfig.get().isStorageReadable(pos, feet)) return 0;
         Map<ItemKey, Integer> contents = storageContents.get(pos);
+        if (contents == null && isHolderMachine(stations.get(pos))
+                && StorageAccessConfig.get().isPublicStationPermitted(stations.get(pos), feet)) {
+            contents = itemHolders.snapshot(pos);
+        }
         if (contents == null || contents.isEmpty()) return 0;
         int total = 0;
         for (Map.Entry<ItemKey, Integer> e : contents.entrySet()) {

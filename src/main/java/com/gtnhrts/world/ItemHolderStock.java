@@ -35,13 +35,17 @@ final class ItemHolderStock {
         return -1;
     }
 
-    void forEach(BiConsumer<BlockPos3, Map<ItemKey, Integer>> visitor) {
-        for (var machine : machines.entrySet()) {
-            Map<ItemKey, Integer> totals = new LinkedHashMap<>();
-            for (Map<ItemKey, Integer> items : machine.getValue().values()) {
-                items.forEach((item, count) -> totals.merge(item, count, Integer::sum));
-            }
-            visitor.accept(machine.getKey(), totals);
+    Map<ItemKey, Integer> snapshot(BlockPos3 pos) {
+        Map<Integer, Map<ItemKey, Integer>> sides = machines.get(pos);
+        if (sides == null) return Map.of();
+        Map<ItemKey, Integer> totals = new LinkedHashMap<>();
+        for (Map<ItemKey, Integer> items : sides.values()) {
+            items.forEach((item, count) -> totals.merge(item, count, Integer::sum));
         }
+        return totals;
+    }
+
+    void forEach(BiConsumer<BlockPos3, Map<ItemKey, Integer>> visitor) {
+        for (BlockPos3 pos : machines.keySet()) visitor.accept(pos, snapshot(pos));
     }
 }

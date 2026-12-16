@@ -51,4 +51,17 @@ class ItemHolderStockTest {
         stock.forEach((pos, snapshot) -> snapshot.clear());
         assertEquals(2, stock.findSide(EXTRUDER, Map.of(MOLD, 1), Set.of()));
     }
+
+    @Test
+    void directAndBatchCountsAgreeAfterPartialWithdrawal() {
+        stock.update(EXTRUDER, Map.of(2, Map.of(MOLD, 1, ROD, 1), 3, Map.of(MOLD, 1)));
+        assertEquals(2, stock.snapshot(EXTRUDER).get(MOLD));
+        stock.update(EXTRUDER, Map.of(2, Map.of(ROD, 1), 3, Map.of(MOLD, 1)));
+        Map<BlockPos3, Map<ItemKey, Integer>> batch = new HashMap<>();
+        stock.forEach(batch::put);
+        assertEquals(Map.of(ROD, 1, MOLD, 1), batch.get(EXTRUDER));
+        assertEquals(stock.snapshot(EXTRUDER), batch.get(EXTRUDER));
+        assertEquals(3, stock.findSide(EXTRUDER, Map.of(MOLD, 1), Set.of()));
+        assertTrue(stock.snapshot(NEIGHBOR).isEmpty());
+    }
 }
