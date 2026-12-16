@@ -682,7 +682,7 @@ public final class GtMachineInspector {
                     controllerPos.x, controllerPos.y, controllerPos.z,
                     backX, backZ, multi.getClass().getSimpleName(), mapId);
             // 只在找到候选仓时查找相邻控制器。蒸汽机器没有能源仓，不必为此扫描周围区块。
-            List<BlockPos3> nearbyOtherControllers = null;
+            MultiblockNeighbors nearbyOtherControllers = null;
 
             Set<BlockPos3> visited = new HashSet<>();
             Queue<BlockPos3> q = new ArrayDeque<>();
@@ -723,7 +723,9 @@ public final class GtMachineInspector {
                         if (nearbyOtherControllers == null) {
                             nearbyOtherControllers = findNearbyOtherMultiblockControllers(world, controllerPos, 7);
                         }
-                        if (isOwnedOrCloserToOtherController(world, next, controllerPos, nearbyOtherControllers)) continue;
+                        boolean transfersMaterials = !energyHatch
+                                && !(hmte instanceof gregtech.api.metatileentity.implementations.MTEHatchMaintenance);
+                        if (nearbyOtherControllers.conflicts(controllerPos, next, transfersMaterials)) continue;
                         if (energyHatch) {
                             MTEHatchEnergy hatch = (MTEHatchEnergy) hmte;
                             power.add(next, hatch.maxEUInput(), hatch.maxWorkingAmperesIn());
@@ -886,8 +888,8 @@ public final class GtMachineInspector {
         }
     }
 
-    private static List<BlockPos3> findNearbyOtherMultiblockControllers(World world, BlockPos3 selfPos, int rad) {
-        List<BlockPos3> others = new ArrayList<>();
+    private static MultiblockNeighbors findNearbyOtherMultiblockControllers(World world, BlockPos3 selfPos, int rad) {
+        MultiblockNeighbors others = new MultiblockNeighbors();
         for (int ox = -rad; ox <= rad; ox++) {
             for (int oy = -4; oy <= 4; oy++) {
                 for (int oz = -rad; oz <= rad; oz++) {
@@ -897,43 +899,25 @@ public final class GtMachineInspector {
                     if (te instanceof IGregTechTileEntity) {
                         IMetaTileEntity mte = ((IGregTechTileEntity) te).getMetaTileEntity();
                         if (mte instanceof MTEMultiBlockBase && !(mte instanceof MTECleanroom)) {
-                            others.add(new BlockPos3(tx, ty, tz));
+                            MTEMultiBlockBase owner = (MTEMultiBlockBase) mte;
+                            Set<BlockPos3> ports = new HashSet<>();
+                            collectHatches(owner.mInputBusses, ports);
+                            collectHatches(owner.mOutputBusses, ports);
+                            collectHatches(owner.mInputHatches, ports);
+                            collectHatches(owner.mOutputHatches, ports);
+                            collectHatches(owner.mEnergyHatches, ports);
+                            var front = ((IGregTechTileEntity) te).getFrontFacing();
+                            int bx = front != null && front.offsetY == 0 ? -front.offsetX : 0;
+                            int bz = front != null && front.offsetY == 0 ? -front.offsetZ : 0;
+                            int[] bounds = MultiblockEnvelopePolicy.computeEnvelopeBounds(
+                                    tx, ty, tz, bx, bz, owner.getClass().getSimpleName(), "");
+                            others.add(new BlockPos3(tx, ty, tz), bounds, ports);
                         }
                     }
                 }
             }
         }
         return others;
-    }
-
-    private static boolean isOwnedOrCloserToOtherController(World world, BlockPos3 hatchPos,
-                                                            BlockPos3 selfPos, List<BlockPos3> otherControllers) {
-        double selfDistSq = hatchPos.distSq(selfPos);
-        for (BlockPos3 other : otherControllers) {
-            TileEntity te = world.getTileEntity(other.x, other.y, other.z);
-            if (!(te instanceof IGregTechTileEntity)) continue;
-            IGregTechTileEntity gte = (IGregTechTileEntity) te;
-            IMetaTileEntity mte = gte.getMetaTileEntity();
-            if (!(mte instanceof MTEMultiBlockBase)) continue;
-            MTEMultiBlockBase owner = (MTEMultiBlockBase) mte;
-            if (owner.mEnergyHatches != null) {
-                for (MTEHatchEnergy hatch : owner.mEnergyHatches) {
-                    IGregTechTileEntity base = hatch == null ? null : hatch.getBaseMetaTileEntity();
-                    if (base != null && base.getXCoord() == hatchPos.x && base.getYCoord() == hatchPos.y
-                            && base.getZCoord() == hatchPos.z) return true;
-                }
-            }
-            net.minecraftforge.common.util.ForgeDirection f = gte.getFrontFacing();
-            int bx = (f != null && f.offsetY == 0) ? -f.offsetX : 0;
-            int bz = (f != null && f.offsetY == 0) ? -f.offsetZ : 0;
-            int[] env = MultiblockEnvelopePolicy.computeEnvelopeBounds(
-                    other.x, other.y, other.z, bx, bz, mte.getClass().getSimpleName(), "");
-            if (MultiblockEnvelopePolicy.isWithinEnvelope(env, hatchPos.x, hatchPos.y, hatchPos.z)
-                    && hatchPos.distSq(other) < selfDistSq) {
-                return true;
-            }
-        }
-        return false;
     }
 
     /**
