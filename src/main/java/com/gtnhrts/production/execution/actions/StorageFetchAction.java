@@ -7,6 +7,8 @@ import com.gtnhrts.compat.BackpackStorageBridge;
 import com.gtnhrts.compat.StorageDrawerBridge;
 import com.gtnhrts.compat.UnifiedStorageBridge;
 import com.gtnhrts.compat.GtStorageTank;
+import com.gtnhrts.compat.GtItemHolder;
+import com.gtnhrts.production.execution.NativeGuiOpenAttempt;
 import com.gtnhrts.navigation.NavigationEngine;
 import com.gtnhrts.navigation.api.Goals;
 import com.gtnhrts.navigation.control.InputOverrideHandler;
@@ -229,6 +231,9 @@ public final class StorageFetchAction implements IExecutionStep {
     private final Map<ItemKey, Integer> remainingToTake;
     private BlockPos3 nextTargetHint;
     private WalkAndOpenAction walkAction;
+    private ForgeDirection holderSide;
+    private NativeGuiOpenAttempt<Container> holderWindow;
+    private final java.util.Set<Integer> visitedHolders = new java.util.HashSet<>();
     private Container fetchWindow;
     private int reopenAttempts;
     // 普通箱子的精确取料可能要点多次。窗口丢失时以重开后的背包增量核对最后一次移动。
@@ -370,7 +375,16 @@ public final class StorageFetchAction implements IExecutionStep {
                     return Status.RUNNING;
                 }
                 TileEntity te = mc.theWorld.getTileEntity(chestPos.x, chestPos.y, chestPos.z);
-                if (StorageDrawerBridge.isDrawerTile(te)) {
+                int side = StationRegistry.get().findHolderSide(chestPos, remainingToTake, visitedHolders);
+                if (side >= 0) {
+                    holderSide = ForgeDirection.getOrientation(side);
+                    holderWindow = new NativeGuiOpenAttempt<>((gui, window) -> GtItemHolder.matches(window, te, holderSide));
+                    walkAction = WalkAndOpenAction.forCover(chestPos, holderSide, holderWindow);
+                    phase = Phase.WALK_AND_OPEN;
+                } else if (holderWindow != null) {
+                    // 重开时目标板已被拆除或清空，不能改为点击机器本体。
+                    return Status.DONE;
+                } else if (StorageDrawerBridge.isDrawerTile(te)) {
                     HeadlessContainerHelper.closeServerContainerSafely(mc);
                     // 严格按抽屉正面掉落拾取半径判定是否已到位；未到位则直接导航至抽屉正前方落脚格
                     if (isWithinDrawerReach(mc, te)) {
@@ -781,6 +795,11 @@ public final class StorageFetchAction implements IExecutionStep {
                     failureReason = "Storage GUI closed unexpectedly";
                     return Status.FAILED;
                 }
+                if (holderWindow != null && (!holderWindow.accepted(open)
+                        || !GtItemHolder.matches(open, mc.theWorld.getTileEntity(chestPos.x, chestPos.y, chestPos.z), holderSide))) {
+                    failureReason = "槽位扩展窗口与目标机器或朝向不符 @" + chestPos;
+                    return Status.FAILED;
+                }
                 if (!clicker.isIdle()) {
                     clicker.tick(mc);
                     return Status.RUNNING;
@@ -867,7 +886,14 @@ public final class StorageFetchAction implements IExecutionStep {
 
                 TileEntity te = mc.theWorld.getTileEntity(chestPos.x, chestPos.y, chestPos.z);
                 WorldStation station = StationRegistry.get().getStationAt(chestPos);
-                ContainerSlotAdapter slots = ContainerSlotAdapter.inspect(open, station, te);
+                ContainerSlotAdapter slots = holderSide == null ? ContainerSlotAdapter.inspect(open, station, te)
+                        : ContainerSlotAdapter.inspect(open, null, null);
+                if (holderSide != null && !GtItemHolder.matchesSlots(open, slots.storageSlots.size())) {
+                    if (++syncWaitTicks < 40) return Status.RUNNING;
+                    failureReason = "槽位扩展同步不完整 @" + chestPos;
+                    phase = Phase.CLOSING;
+                    return Status.RUNNING;
+                }
 
                 if (UnifiedStorageBridge.isGtDigitalTank(te)) {
                     // 储罐槽位未同步时不能退回普通箱子逻辑，否则会拿走输入槽的空单元。
@@ -1040,6 +1066,7 @@ public final class StorageFetchAction implements IExecutionStep {
                     for (Slot s : slots.storageSlots) {
                         ItemStack st = s.getStack();
                         if (st == null || st.stackSize <= 0) continue;
+                        if (holderSide != null && !s.canTakeStack(mc.thePlayer)) continue;
                         if (ToolSet1710.isUnusableForCrafting(st)) continue;
                         if (!ItemKeyAdapter.stackMatches(st, key)) continue;
                         if (key.isFluid()) {
@@ -1129,7 +1156,7 @@ public final class StorageFetchAction implements IExecutionStep {
                         // 提取不可堆叠物品且空闲槽位紧俏时禁用整格 Shift，改走精确移动以确保严格留足预留周转空槽
                         boolean allowFullSlotShift = stMaxStack > 1
                                 || emptyPlayerSlots > PartialFetchPolicy.MIN_SPARE_SLOTS_FOR_UNSTACKABLE + 1;
-                        if (allowFullSlotShift && takeItems >= st.stackSize && totalSpaceForStack >= st.stackSize) {
+                        if (holderSide == null && allowFullSlotShift && takeItems >= st.stackSize && totalSpaceForStack >= st.stackSize) {
                             GtnhRtsMod.LOG.info("[StorageFetch] Shift-taking {}x {} (slot {}, satisfies {})",
                                     takeItems, key.displayName, s.slotNumber, satisfiedAmount);
                             clicker.enqueueShiftClick(open, s.slotNumber);
@@ -1165,6 +1192,14 @@ public final class StorageFetchAction implements IExecutionStep {
                     }
                     StationRegistry.get().recordOpenStorageContainer(chestPos, open);
                     HeadlessContainerHelper.closeServerContainerSafely(mc);
+                }
+                if (holderSide != null && failureReason.isEmpty() && !stoppedByInventorySpace) {
+                    visitedHolders.add(holderSide.ordinal());
+                    if (StationRegistry.get().findHolderSide(chestPos, remainingToTake, visitedHolders) >= 0) {
+                        syncWaitTicks = postFetchSettleTicks = 0;
+                        phase = Phase.INIT;
+                        return Status.RUNNING;
+                    }
                 }
                 return failureReason.isEmpty() ? Status.DONE : Status.FAILED;
             }

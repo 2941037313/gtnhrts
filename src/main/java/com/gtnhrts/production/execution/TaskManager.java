@@ -2612,6 +2612,7 @@ public final class TaskManager {
                 && activeDirectFetch == null && activeDirectDeposit == null && activeDirectPut == null
                 && mc.thePlayer.openContainer.windowId != 0) {
             net.minecraft.inventory.Container open = mc.thePlayer.openContainer;
+            if (StationRegistry.get().recordOpenItemHolder(open)) return;
             // 纯客户端被动缓存：记录玩家手动打开的 AE2 无线终端或有线终端内容
             if (UnifiedStorageBridge.isAe2MonitorableContainer(open)) {
                 BlockPos3 targetPos = StationRegistry.AE2_WIRELESS_POS;

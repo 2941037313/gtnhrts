@@ -1,0 +1,54 @@
+package com.gtnhrts.world;
+
+import com.gtnhrts.production.recipe.ItemKey;
+import org.junit.jupiter.api.Test;
+
+import java.util.*;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+class ItemHolderStockTest {
+    private static final BlockPos3 EXTRUDER = new BlockPos3(4, 65, 7);
+    private static final BlockPos3 NEIGHBOR = new BlockPos3(5, 65, 7);
+    private static final ItemKey MOLD = ItemKey.of("test:plate");
+    private static final ItemKey ROD = ItemKey.of("test:rod");
+    private final ItemHolderStock stock = new ItemHolderStock();
+
+    @Test
+    void sixFacesAreCountedOnceAndEachIsVisitedAtMostOnce() {
+        Map<Integer, Map<ItemKey, Integer>> faces = new LinkedHashMap<>();
+        for (int i = 0; i < 6; i++) faces.put(i, Map.of(MOLD, 1));
+        assertTrue(stock.update(EXTRUDER, faces));
+        assertFalse(stock.update(EXTRUDER, faces));
+        Map<BlockPos3, Map<ItemKey, Integer>> totals = new HashMap<>();
+        stock.forEach(totals::put);
+        assertEquals(Map.of(EXTRUDER, Map.of(MOLD, 6)), totals);
+        Set<Integer> visited = new HashSet<>();
+        for (int i = 0; i < 6; i++) {
+            int side = stock.findSide(EXTRUDER, Map.of(MOLD, 6 - i), visited);
+            assertTrue(side >= 0 && visited.add(side));
+        }
+        assertEquals(-1, stock.findSide(EXTRUDER, Map.of(MOLD, 1), visited));
+    }
+
+    @Test
+    void changedCoverNeverBorrowsAnAdjacentMachinesSlots() {
+        stock.update(EXTRUDER, Map.of(0, Map.of(MOLD, 1), 2, Map.of(ROD, 1)));
+        stock.update(NEIGHBOR, Map.of(0, Map.of(ROD, 1)));
+        assertEquals(2, stock.findSide(EXTRUDER, Map.of(MOLD, 0, ROD, 1), Set.of()));
+        assertTrue(stock.update(EXTRUDER, Map.of(0, Map.of(MOLD, 1))));
+        assertEquals(-1, stock.findSide(EXTRUDER, Map.of(ROD, 1), Set.of()));
+        assertTrue(stock.update(EXTRUDER, Map.of()));
+        assertEquals(-1, stock.findSide(EXTRUDER, Map.of(MOLD, 1), Set.of()));
+        assertEquals(0, stock.findSide(NEIGHBOR, Map.of(ROD, 1), Set.of()));
+        stock.clear();
+        assertEquals(-1, stock.findSide(NEIGHBOR, Map.of(ROD, 1), Set.of()));
+    }
+
+    @Test
+    void filteringAReadDoesNotCorruptTheNextSnapshot() {
+        stock.update(EXTRUDER, Map.of(2, Map.of(MOLD, 1)));
+        stock.forEach((pos, snapshot) -> snapshot.clear());
+        assertEquals(2, stock.findSide(EXTRUDER, Map.of(MOLD, 1), Set.of()));
+    }
+}

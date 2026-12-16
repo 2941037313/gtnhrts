@@ -5,6 +5,7 @@ import com.gtnhrts.RtsConfig;
 import com.gtnhrts.client.RtsI18n;
 import com.gtnhrts.client.lifecycle.ClientWarmupManager;
 import com.gtnhrts.compat.BackpackStorageBridge;
+import com.gtnhrts.compat.GtItemHolder;
 import com.gtnhrts.compat.StorageDrawerBridge;
 import com.gtnhrts.compat.UnifiedStorageBridge;
 import com.gtnhrts.compat.tinkers.TinkersRecipeBridge;
@@ -73,6 +74,7 @@ public final class StationRegistry {
     /** 所有已发现的工作站（包含被列入被动产线黑名单的站点，仅供 UI 开关管理展示使用）。 */
     private final Map<BlockPos3, WorldStation> allDiscoveredStations = new LinkedHashMap<>();
     /** 按存储容器 BlockPos3 索引的已知箱子/存储内容映射表。 */
+    private final ItemHolderStock itemHolders = new ItemHolderStock();
     private final Map<BlockPos3, Map<ItemKey, Integer>> storageContents = new LinkedHashMap<>();
     /** 各存储容器最近一次观测到的精确空闲槽位数量。 */
     private final Map<BlockPos3, Integer> storageFreeSlots = new HashMap<>();
@@ -150,6 +152,7 @@ public final class StationRegistry {
         lastStationScanFeet = null;
         stations.clear();
         allDiscoveredStations.clear();
+        itemHolders.clear();
         storageContents.clear();
         storageFreeSlots.clear();
         storageLastUpdatedMs.clear();
@@ -160,6 +163,7 @@ public final class StationRegistry {
 
     /** 仅清空已缓存的存储内容（保留已发现的工作站列表），并按需将空缓存持久化落盘。 */
     public void clearStorageCache(boolean deleteDiskFile) {
+        itemHolders.clear();
         storageContents.clear();
         storageFreeSlots.clear();
         storageLastUpdatedMs.clear();
@@ -348,6 +352,7 @@ public final class StationRegistry {
         }
         if (StorageAccessConfig.get().isPublicStationPermitted(station, feet)) {
             stations.put(station.pos, station);
+            if (isHolderMachine(station)) refreshHolders(station.pos, te);
         } else {
             stations.remove(station.pos);
         }
@@ -377,7 +382,7 @@ public final class StationRegistry {
         return visitEffectiveStations(currentPlayerFeet(), null);
     }
 
-    /** O(N) 统计可读已缓存存储容器数量，结果与 {@code getStorageContentsSnapshot().size()} 一致且零深拷贝。 */
+    /** 统计可读的普通缓存容器。槽位扩展属于机器，不计入箱子数量。 */
     public int getReadableStorageCount() {
         BlockPos3 feet = currentPlayerFeet();
         StorageAccessConfig sac = StorageAccessConfig.get();
@@ -388,6 +393,51 @@ public final class StationRegistry {
             }
         }
         return count;
+    }
+
+    private static boolean isHolderMachine(WorldStation station) {
+        return station != null && (station.type == StationType.GT_SINGLEBLOCK || station.type == StationType.GT_MULTIBLOCK);
+    }
+
+    private void refreshHolders(BlockPos3 pos, TileEntity tile) {
+        Map<Integer, Map<ItemKey, Integer>> bySide;
+        try {
+            bySide = GtItemHolder.contents(tile);
+        } catch (LinkageError | RuntimeException unavailable) {
+            // 兼容没有槽位扩展接口的 GT 版本，不能让单块覆盖板中断整片基地的扫描。
+            bySide = Collections.emptyMap();
+        }
+        if (itemHolders.update(pos, bySide)) bumpStorageRevision();
+    }
+
+    /** 打开覆盖板后客户端才可能收到槽位同步。单独记账，避免把机器位置写入磁盘箱子缓存。 */
+    public boolean recordOpenItemHolder(Container window) {
+        TileEntity tile = GtItemHolder.openMachine(window);
+        if (tile == null) return false;
+        BlockPos3 pos = new BlockPos3(tile.xCoord, tile.yCoord, tile.zCoord);
+        if (isHolderMachine(stations.get(pos))) {
+            refreshHolders(pos, tile);
+        } else if (!stations.containsKey(pos) && tile.getWorldObj() != null) {
+            WorldStation station = classifyTileEntity(tile.getWorldObj(), tile, pos);
+            if (isHolderMachine(station)) registerScannedTile(station, tile, currentPlayerFeet());
+        }
+        return true;
+    }
+
+    public int findHolderSide(BlockPos3 pos, Map<ItemKey, Integer> wanted, Set<Integer> visited) {
+        if (!isHolderMachine(getStationAt(pos)) || storageContents.containsKey(pos)) return -1;
+        return itemHolders.findSide(pos, wanted, visited);
+    }
+
+    private void forEachReadableHolder(BlockPos3 feet, java.util.function.BiConsumer<BlockPos3, Map<ItemKey, Integer>> visitor) {
+        StorageAccessConfig access = StorageAccessConfig.get();
+        itemHolders.forEach((pos, stock) -> {
+            WorldStation station = stations.get(pos);
+            if (!isHolderMachine(station) || storageContents.containsKey(pos)
+                    || !access.isPublicStationPermitted(station, feet) || !access.isStorageReadable(pos, feet)) return;
+            stock.keySet().removeIf(key -> !access.isStorageReadable(pos, feet, key));
+            if (!stock.isEmpty()) visitor.accept(pos, stock);
+        });
     }
 
     public Map<BlockPos3, Map<ItemKey, Integer>> getStorageContentsSnapshot() {
@@ -401,6 +451,7 @@ public final class StationRegistry {
             }
             copy.put(e.getKey(), available);
         }
+        forEachReadableHolder(feet, copy::put);
         return copy;
     }
 
@@ -2057,6 +2108,7 @@ public final class StationRegistry {
         if (mc != null && mc.theWorld != null) {
             ensureDiskCacheLoaded(mc);
         }
+        if (recordOpenItemHolder(container)) return;
         // 通过实时 GuiMEMonitorable ItemRepo 执行纯客户端 AE2 ME 终端 / 无线终端库存同步（#74c）
         if (UnifiedStorageBridge.isAe2MonitorableContainer(container)) {
             List<UnifiedStorageBridge.StoredEntry> aeEntries =
@@ -2305,6 +2357,7 @@ public final class StationRegistry {
                 total.merge(e.getKey(), e.getValue(), (a, b) -> (int) Math.min(1_000_000_000L, (long) a + b));
             }
         }
+        forEachReadableHolder(feet, (pos, items) -> items.forEach((item, count) -> total.merge(item, count, Integer::sum)));
         // 将已发现且未拉黑的匠魂冶炼炉内部同步到客户端的熔融金属流体计入可用库存，并同步刷新各座冶炼炉的独立炉缸余量快照（FIX-018b）
         if (effWorld != null && TinkersRecipeBridge.isSmelteryAvailable()) {
             for (Map.Entry<BlockPos3, WorldStation> entry : new ArrayList<>(stations.entrySet())) {
