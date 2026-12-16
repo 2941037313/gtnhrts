@@ -495,6 +495,21 @@ public class PlayerUxErgonomicsTest {
     }
 
     @Test
+    public void arcFurnaceRechecksChangedStockOnlyAfterProgress() {
+        // 钢粉用料在第 24 道工序后已不够。按新库存走剩余工序，不能从头重做。
+        assertTrue(TaskManager.StopAndRecoveryPolicy.shouldReplanInputStall(true, true, 0));
+        assertTrue(TaskManager.StopAndRecoveryPolicy.shouldReplanInputStall(true, true, 1));
+        assertFalse(TaskManager.StopAndRecoveryPolicy.shouldReplanInputStall(true, false, 1));
+    }
+
+    @Test
+    public void inputReplanningDoesNotOverrideEquipmentFailuresOrExhaustedBudgets() {
+        assertFalse(TaskManager.StopAndRecoveryPolicy.shouldReplanInputStall(false, true, 0));
+        assertFalse(TaskManager.StopAndRecoveryPolicy.shouldReplanInputStall(true, false, 0));
+        assertFalse(TaskManager.StopAndRecoveryPolicy.shouldReplanInputStall(true, true, 12));
+    }
+
+    @Test
     public void longOrderRecoversDistinctGuiFailuresOnlyAfterRealProgress() {
         String closed = "Storage GUI closed unexpectedly";
         String timedOut = "Timed out opening GUI of 工作台 @(0,0,0)";

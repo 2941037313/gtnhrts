@@ -211,6 +211,7 @@ public final class TaskManager {
     public static final class StopAndRecoveryPolicy {
         public static final int MAX_GUI_CLOSED_REPLANS = 1;
         private static final int MAX_GUI_RECOVERIES_PER_ORDER = 12;
+        private static final int MAX_MATERIAL_REPLANS = 12;
 
         private StopAndRecoveryPolicy() {}
 
@@ -253,6 +254,11 @@ public final class TaskManager {
          */
         public static boolean shouldAutoAdvanceAfterSingleEntryStart(boolean alreadyBusy) {
             return alreadyBusy;
+        }
+
+        /** 只对已有实际进展的缺料停滞重算。重算后在原地再次受阻，就保留订单等玩家处理。 */
+        public static boolean shouldReplanInputStall(boolean missingInputs, boolean madeProgress, int materialRetries) {
+            return missingInputs && madeProgress && materialRetries < MAX_MATERIAL_REPLANS;
         }
 
         public static boolean shouldAutoReplanGuiClosed(String failureText, int alreadyReplannedCount) {
@@ -1708,10 +1714,13 @@ public final class TaskManager {
                         // FIX-029：将空流体单元耗尽导致的排液死锁纳入自动重规划恢复通道
                         || StopAndRecoveryPolicy.shouldAutoReplanEmptyFluidCells(failMsg, activeJobAutoReplanCount)
                         || StopAndRecoveryPolicy.shouldAutoReplanEmptyFluidCells(rawFailReason, activeJobAutoReplanCount);
-                // Bug #10：允许最多 12 次工具/材料自动重规划，确保磨损报废的工具能够全程自动补做替换！
+                // 长单取料期间库存可能改变。沿用 F6 的剩余量计算，保留已完成的产物和手动钉选。
+                boolean retryInputs = StopAndRecoveryPolicy.shouldReplanInputStall(
+                        activeJob.stalledOnMissingInputs(), activeJob.hasCompletedProductionStage(), activeJobAutoReplanCount);
                 if ((isChancedShortfall && activeJobChancedReplanCount < 10)
                         || retryGui
-                        || (isToolOrMissShortfall && activeJobAutoReplanCount < 12)) {
+                        || retryInputs
+                        || (isToolOrMissShortfall && activeJobAutoReplanCount < StopAndRecoveryPolicy.MAX_MATERIAL_REPLANS)) {
                     if (isChancedShortfall) activeJobChancedReplanCount++;
                     else if (retryGui) activeJobGuiClosedReplanCount++;
                     else activeJobAutoReplanCount++;

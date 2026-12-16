@@ -159,6 +159,7 @@ public final class ProductionJob {
     private Map<Integer, Map<String, Integer>> cachedStandingFluidCredits = Collections.emptyMap();
     private State state = State.RUNNING;
     private String failureReason = "";
+    private boolean stalledOnMissingInputs;
 
     public ProductionJob(ProductionPlan plan) {
         this(plan, Collections.emptyMap());
@@ -347,6 +348,11 @@ public final class ProductionJob {
 
     public State getState() {
         return state;
+    }
+
+    /** 来自调度器的缺料诊断。错误提示会本地化，不能用它判断是否需要重新核对库存。 */
+    boolean stalledOnMissingInputs() {
+        return state == State.FAILED && stalledOnMissingInputs;
     }
 
     public String getFailureReason() {
@@ -4292,6 +4298,11 @@ public final class ProductionJob {
                     lockedTools.add(tool.displayName);
                     diag.append("LOCKED_TOOL[").append(tool.displayName).append("] ");
                 }
+            }
+            // 只有补齐消耗品就能启动的工序才触发库存复核。缺电、设备占用等仍按原逻辑暂停。
+            if (!missingIn.isEmpty() && missingTools.isEmpty() && lockedTools.isEmpty()
+                    && !noFree && !underpowered && smelteryConflictDetail == null) {
+                stalledOnMissingInputs = true;
             }
             GtnhRtsMod.LOG.error("[ParallelJob] IDLE STALL blocked stage: {}", diag);
             if (friendlyFirst == null) {
