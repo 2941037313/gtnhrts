@@ -857,10 +857,10 @@ public final class StorageFetchAction implements IExecutionStep {
                         int before = countInPlayerMainInv(mc, key);
                         // SHIFT_CLICK 直接拉取最多 1 组进背包；PICKUP_SINGLE 拿取 1 个到鼠标光标（随后由 ensureCursorEmpty 落袋！）
                         boolean fullStack = itemsNeeded >= 16;
-                        if (UnifiedStorageBridge.tryWithdrawFromOpenAe2Terminal(mc, open, key, fullStack)) {
+                        if (UnifiedStorageBridge.tryWithdrawFromOpenAe2Terminal(mc, open, key, fullStack, need)) {
                             if (!loggedOpen) {
                                 loggedOpen = true;
-                                GtnhRtsMod.LOG.info("[StorageFetch] AE2 Terminal@{} withdrawing {}x {} (fullStack={})",
+                                GtnhRtsMod.LOG.info("[StorageFetch] AE2 Terminal@{} withdrawing {}x {} (allowFullStack={})",
                                         chestPos, itemsNeeded, key.displayName, fullStack);
                             }
                             ae2LastKey = key;

@@ -870,6 +870,12 @@ public final class UnifiedStorageBridge {
      */
     @SuppressWarnings({"unchecked", "rawtypes"})
     public static boolean tryWithdrawFromOpenAe2Terminal(Minecraft mc, Container open, ItemKey wanted, boolean fullStack) {
+        // 产线已按本次应收产量及投料前库存算好能否整组提取。
+        return tryWithdrawFromOpenAe2Terminal(mc, open, wanted, fullStack, 0);
+    }
+
+    public static boolean tryWithdrawFromOpenAe2Terminal(Minecraft mc, Container open, ItemKey wanted,
+                                                         boolean fullStack, int remainingUnits) {
         if (mc == null || open == null || wanted == null) return false;
         initAe2();
         if (!ae2Available || !isAe2MonitorableContainer(open)
@@ -879,6 +885,18 @@ public final class UnifiedStorageBridge {
         try {
             Object targetAeStack = findAeStackInOpenMonitorable(mc, open, wanted);
             if (targetAeStack == null) return false;
+            if (fullStack && remainingUnits > 0 && Ae2Withdrawal.requiresRealStack(wanted)) {
+                Method getItem = GtMachineInspector.ReflectionCache.findMethod(targetAeStack.getClass(), "getItemStack");
+                ItemStack actual = getItem == null ? null : (ItemStack) getItem.invoke(targetAeStack);
+                if (actual == null) return false;
+                int units = 1;
+                if (wanted.isFluid()) {
+                    FluidStack fluid = ItemKeyAdapter.getContainedFluid(actual);
+                    if (fluid == null || fluid.amount <= 0) return false;
+                    units = fluid.amount;
+                }
+                fullStack = Ae2Withdrawal.canTakeStack(remainingUnits, actual.getMaxStackSize(), units);
+            }
 
             Method mSetTarget = findSetTargetStackMethod(open.getClass());
             if (mSetTarget == null) return false;
@@ -939,8 +957,8 @@ public final class UnifiedStorageBridge {
                 } catch (Throwable ignored) {}
             }
         }
-        // 流体展示物不能取出或倒入机器。等待终端同步实际盛装流体的物品。
-        if (wanted.isFluid()) return null;
+        // 单元的 NBT 和实际装液量必须来自终端。按图标构造的满单元无法匹配半满单元。
+        if (Ae2Withdrawal.requiresRealStack(wanted)) return null;
         // 2. 回退路径：通过 AEApi.instance().storage().createItemStack(...) 直接构造 AEItemStack
         initAeStorage();
         if (aeStorageRegistry != null && mCreateAeItemStack != null) {
