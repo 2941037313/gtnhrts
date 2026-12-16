@@ -286,6 +286,10 @@ public final class Builder3DHud {
             return button == 1 && "DEMOLISH".equals(activeToolName) && !areaBoxMode;
         }
 
+        public static boolean shouldClearStorageBlock(int button, String kind, boolean boxMode) {
+            return button == 1 && !boxMode && ("whitelist".equals(kind) || "blacklist".equals(kind));
+        }
+
         /** 纯 Java 滚轮守卫：确保当鼠标悬停在模态框、弹出菜单/抽屉、HUD 外框或 NEI 上时，areaBox 绝不抢占滚轮。 */
         public static boolean shouldAdjustAreaBoxWheel(boolean overlaysOpen,
                                                        boolean uiConsumedWheel,
@@ -1325,6 +1329,8 @@ public final class Builder3DHud {
                 whisp = RtsI18n.zhEn(
                         "左键选角点 1/2 · 右键取消 · 滚轮调高 (Shift 调底 · Alt ±4) · Enter 确认 · Ctrl+移动旋转视角",
                         "L-Click Corner 1/2 · R-Click Cancel · Wheel Height (Shift Bottom · Alt ±4) · Enter Confirm · Ctrl+Move Orbit");
+            } else if (activeTool == Tool.REGION) {
+                whisp = singleRegionHint();
             } else if (activeTool == Tool.BLUEPRINT && !selectedBpFile.isEmpty()) {
                 whisp = RtsI18n.zhEn(
                         "左/右键世界：放置蓝图 · R：旋转 90° · 再次点击蓝图或 Esc：取消蓝图 · Ctrl+移动旋转视角",
@@ -2765,7 +2771,7 @@ public final class Builder3DHud {
                                 showToast(RtsI18n.zhEn("3D 区域目标：", "3D Region Target: ") + rk[1]
                                         + ("BOX".equals(regionMode)
                                         ? RtsI18n.zhEn("（框选区域）", " (Box Zone)")
-                                        : RtsI18n.zhEn("（单格切换）", " (Single Block)")));
+                                        : " · " + singleRegionHint()));
                             }
                         }
                     }, null);
@@ -2799,8 +2805,7 @@ public final class Builder3DHud {
                             showToast("BOX".equals(regionMode)
                                     ? RtsI18n.zhEn("框选区域模式：左键点世界角点 1/2 · 滚轮调高度 · Enter 保存",
                                             "Box Zone Mode: L-Click Corner 1/2 · Wheel height · Enter save")
-                                    : RtsI18n.zhEn("单格切换模式：点击世界方块立即切换名单",
-                                            "1×1 Toggle Mode: Click world blocks to toggle list"));
+                                    : singleRegionHint());
                         }
                     }, null);
                 }
@@ -3173,6 +3178,14 @@ public final class Builder3DHud {
         }, null);
     }
 
+    private String singleRegionHint() {
+        if ("passive".equals(regionKind)) {
+            return RtsI18n.zhEn("单格模式 · 点击方块切换被动保护", "Single block · Click to toggle passive protection");
+        }
+        return RtsI18n.zhEn("单格模式 · 左键切换名单 · 右键只清除这一格",
+                "Single block · Left-click to toggle · Right-click to clear this block");
+    }
+
     private void returnToCommander(LiquidCommanderScreen.Route targetRoute) {
         if (controller != null && controller.isEnabled()) {
             controller.setLocalCameraEnabled(false, false);
@@ -3285,7 +3298,9 @@ public final class Builder3DHud {
                         showToast(RtsUiApi.world().wrenchConnect(pos, Collections.singletonList(wrenchSide)).message);
                     } else if (activeTool == Tool.REGION) {
                         StorageUiApi st = RtsUiApi.storage();
-                        if ("blacklist".equals(regionKind)) {
+                        if (HudLogic.shouldClearStorageBlock(button, regionKind, isAreaBoxModeActive())) {
+                            showToast(st.clearStorageBlock(pos).message);
+                        } else if ("blacklist".equals(regionKind)) {
                             boolean added = st.toggleBlacklistBlock(pos);
                             showToast((added
                                     ? RtsI18n.zhEn("已加入存储黑名单：", "Added to storage blacklist: ")
@@ -3301,6 +3316,7 @@ public final class Builder3DHud {
                                     ? RtsI18n.zhEn("已加入存储白名单：", "Added to storage whitelist: ")
                                     : RtsI18n.zhEn("已移出存储白名单：", "Removed from storage whitelist: ")) + pos);
                         }
+                        invalidateHudDataCaches();
                     } else if (activeTool == Tool.NAV) {
                         executeNavToolAction(RtsUiApi.world(), pos);
                     }

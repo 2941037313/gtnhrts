@@ -113,6 +113,7 @@ public final class ProjectionRenderer {
 
         ProjectionMath.ToolPreviewKind toolPreviewKind = ProjectionMath.ToolPreviewKind.NONE;
         boolean hasToolHoverSolid = false;
+        boolean storageCursor = false;
         int toolHoverX = 0, toolHoverY = 0, toolHoverZ = 0;
         boolean hasAreaBox = false;
         int areaMinX = 0, areaMinY = 0, areaMinZ = 0;
@@ -142,6 +143,10 @@ public final class ProjectionRenderer {
                         placementAllowed,
                         bpCapture,
                         regionKind);
+                // 仓储单格只画中性光标，避免刚清除的方块仍然染色，或让相反的两种颜色混在一起。
+                storageCursor = !hud.isRegionBoxMode()
+                        && (toolPreviewKind == ProjectionMath.ToolPreviewKind.REGION_WHITELIST_GREEN
+                        || toolPreviewKind == ProjectionMath.ToolPreviewKind.REGION_BLACKLIST_RED);
 
                 boolean inWorld = bs.isWorldArea(bs.currentMouseX(), bs.currentMouseY());
                 RayTraceResult blockHit = null;
@@ -379,7 +384,7 @@ public final class ProjectionRenderer {
                             areaCornerA.x + 1.02, areaCornerA.y + 1.02, areaCornerA.z + 1.02,
                             rgb[0], rgb[1], rgb[2], 0.30F);
                 }
-            } else if (hasToolHoverSolid) {
+            } else if (hasToolHoverSolid && !storageCursor) {
                 boolean isLightweight = toolPreviewKind == ProjectionMath.ToolPreviewKind.WRENCH_GOLD
                         || toolPreviewKind == ProjectionMath.ToolPreviewKind.NAV_BLUE;
                 float fillAlpha = isLightweight
@@ -578,6 +583,11 @@ public final class ProjectionRenderer {
                             areaCornerA.x + 1.02, areaCornerA.y + 1.02, areaCornerA.z + 1.02,
                             1.0F, 1.0F, 1.0F, 0.92F);
                 }
+            } else if (hasToolHoverSolid && storageCursor) {
+                addWireBox(tess,
+                        toolHoverX - 0.03, toolHoverY - 0.03, toolHoverZ - 0.03,
+                        toolHoverX + 1.03, toolHoverY + 1.03, toolHoverZ + 1.03,
+                        1.0F, 1.0F, 1.0F, 0.96F);
             } else if (hasToolHoverSolid) {
                 addWireBox(tess,
                         toolHoverX - 0.012, toolHoverY - 0.012, toolHoverZ - 0.012,

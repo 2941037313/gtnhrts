@@ -63,10 +63,9 @@ public final class StorageAccessConfig {
 
     private static final StorageAccessConfig INSTANCE = new StorageAccessConfig();
 
-    private final Set<BlockPos3> whitelistPositions = new LinkedHashSet<>();
-    private final List<PassiveBlacklistStore.Region> whitelistRegions = new ArrayList<>();
-    private final Set<BlockPos3> blacklistPositions = new LinkedHashSet<>();
-    private final List<PassiveBlacklistStore.Region> blacklistRegions = new ArrayList<>();
+    private final StorageMarks whitelist = new StorageMarks();
+    private final StorageMarks blacklist = new StorageMarks();
+    private boolean whitelistCovered;
     private final Map<BlockPos3, BlockPos3> chestPartners = new HashMap<>();
     private final Set<BlockPos3> noFetch = new LinkedHashSet<>();
     private final Set<BlockPos3> noDeposit = new LinkedHashSet<>();
@@ -133,10 +132,9 @@ public final class StorageAccessConfig {
         chestPartners.clear();
         noFetch.clear();
         noDeposit.clear();
-        whitelistPositions.clear();
-        whitelistRegions.clear();
-        blacklistPositions.clear();
-        blacklistRegions.clear();
+        whitelist.clear();
+        blacklist.clear();
+        whitelistCovered = false;
         filterMode = StorageFilterMode.fromString(RtsConfig.defaultStorageFilterMode);
         storageScanRadius = Math.max(4, Math.min(256, RtsConfig.storageScanRadius));
         storageScanVerticalRadius = Math.max(0, Math.min(128, RtsConfig.storageScanVerticalRadius));
@@ -245,160 +243,175 @@ public final class StorageAccessConfig {
     //  白名单与黑名单条目管理
     // -------------------------------------------------------------------------
 
-    public synchronized boolean toggleWhitelistBlock(BlockPos3 pos) {
+    // 单格和框选使用相同的覆盖规则。一次编辑只落盘一次，避免扫描器读到中间状态。
+    private StorageMarks opposite(StorageMarks marks) {
+        return marks == whitelist ? blacklist : whitelist;
+    }
+
+    private void addBlock(StorageMarks marks, BlockPos3 pos) {
+        if (pos == null) return;
+        ensureLoadedCurrent();
+        if (marks.contains(pos)) return;
+        boolean hadWhitelist = !whitelist.isEmpty();
+        opposite(marks).erase(pos);
+        marks.blocks.add(pos);
+        finishPainting(hadWhitelist);
+    }
+
+    private void addRegion(StorageMarks marks, PassiveBlacklistStore.Region region) {
+        if (region == null) return;
+        ensureLoadedCurrent();
+        boolean hadWhitelist = !whitelist.isEmpty();
+        opposite(marks).erase(region);
+        marks.regions.add(region);
+        finishPainting(hadWhitelist);
+    }
+
+    private void finishPainting(boolean hadWhitelist) {
+        // 黑名单覆盖最后一格白名单时，混合模式不能因此放行附近所有箱子。
+        whitelistCovered = (hadWhitelist || whitelistCovered) && whitelist.isEmpty();
+        saveCurrent();
+    }
+
+    private boolean toggleBlock(StorageMarks marks, BlockPos3 pos) {
         if (pos == null) return false;
         ensureLoadedCurrent();
-        boolean added;
-        if (whitelistPositions.contains(pos)) {
-            whitelistPositions.remove(pos);
-            added = false;
-        } else {
-            whitelistPositions.add(pos);
-            added = true;
+        if (marks.erase(pos)) {
+            saveCurrent();
+            return false;
         }
+        addBlock(marks, pos);
+        return true;
+    }
+
+    /** 清除一格仓储标记，包括框内的方块。被动产线保护和存取方向由各自的规则管理。 */
+    public synchronized boolean clearStorageBlock(BlockPos3 pos) {
+        if (pos == null) return false;
+        ensureLoadedCurrent();
+        boolean removedWhite = whitelist.erase(pos);
+        boolean removedBlack = blacklist.erase(pos);
+        if (!removedWhite && !removedBlack) return false;
         saveCurrent();
-        return added;
+        return true;
+    }
+
+    public synchronized boolean toggleWhitelistBlock(BlockPos3 pos) {
+        return toggleBlock(whitelist, pos);
     }
 
     public synchronized void addWhitelistBlock(BlockPos3 pos) {
-        if (pos == null) return;
-        ensureLoadedCurrent();
-        if (whitelistPositions.add(pos)) saveCurrent();
+        addBlock(whitelist, pos);
     }
 
     public synchronized void removeWhitelistBlock(BlockPos3 pos) {
         if (pos == null) return;
         ensureLoadedCurrent();
-        if (whitelistPositions.remove(pos)) saveCurrent();
+        if (whitelist.erase(pos)) saveCurrent();
     }
 
     public synchronized void addWhitelistRegion(PassiveBlacklistStore.Region region) {
-        if (region == null) return;
-        ensureLoadedCurrent();
-        whitelistRegions.add(region);
-        saveCurrent();
+        addRegion(whitelist, region);
     }
 
+    /** 删除包含该坐标的整个框。只清一格请用 removeWhitelistBlock。 */
     public synchronized boolean removeWhitelistRegionAt(BlockPos3 pos) {
         if (pos == null) return false;
         ensureLoadedCurrent();
-        boolean removed = whitelistRegions.removeIf(r -> r.contains(pos));
+        boolean removed = whitelist.regions.removeIf(r -> r.contains(pos));
         if (removed) saveCurrent();
         return removed;
     }
 
     public synchronized boolean removeWhitelistRegion(int index) {
         ensureLoadedCurrent();
-        if (index < 0 || index >= whitelistRegions.size()) return false;
-        whitelistRegions.remove(index);
+        if (index < 0 || index >= whitelist.regions.size()) return false;
+        whitelist.regions.remove(index);
         saveCurrent();
         return true;
     }
 
     public synchronized void clearWhitelist() {
         ensureLoadedCurrent();
-        if (!whitelistPositions.isEmpty() || !whitelistRegions.isEmpty()) {
-            whitelistPositions.clear();
-            whitelistRegions.clear();
+        if (!whitelist.isEmpty() || whitelistCovered) {
+            whitelist.clear();
+            whitelistCovered = false;
             saveCurrent();
         }
     }
 
     public synchronized boolean toggleBlacklistBlock(BlockPos3 pos) {
-        if (pos == null) return false;
-        ensureLoadedCurrent();
-        boolean added;
-        if (blacklistPositions.contains(pos)) {
-            blacklistPositions.remove(pos);
-            added = false;
-        } else {
-            blacklistPositions.add(pos);
-            added = true;
-        }
-        saveCurrent();
-        return added;
+        return toggleBlock(blacklist, pos);
     }
 
     public synchronized void addBlacklistBlock(BlockPos3 pos) {
-        if (pos == null) return;
-        ensureLoadedCurrent();
-        if (blacklistPositions.add(pos)) saveCurrent();
+        addBlock(blacklist, pos);
     }
 
     public synchronized void removeBlacklistBlock(BlockPos3 pos) {
         if (pos == null) return;
         ensureLoadedCurrent();
-        if (blacklistPositions.remove(pos)) saveCurrent();
+        if (blacklist.erase(pos)) saveCurrent();
     }
 
     public synchronized void addBlacklistRegion(PassiveBlacklistStore.Region region) {
-        if (region == null) return;
-        ensureLoadedCurrent();
-        blacklistRegions.add(region);
-        saveCurrent();
+        addRegion(blacklist, region);
     }
 
+    /** 删除包含该坐标的整个框。只清一格请用 removeBlacklistBlock。 */
     public synchronized boolean removeBlacklistRegionAt(BlockPos3 pos) {
         if (pos == null) return false;
         ensureLoadedCurrent();
-        boolean removed = blacklistRegions.removeIf(r -> r.contains(pos));
+        boolean removed = blacklist.regions.removeIf(r -> r.contains(pos));
         if (removed) saveCurrent();
         return removed;
     }
 
     public synchronized boolean removeBlacklistRegion(int index) {
         ensureLoadedCurrent();
-        if (index < 0 || index >= blacklistRegions.size()) return false;
-        blacklistRegions.remove(index);
+        if (index < 0 || index >= blacklist.regions.size()) return false;
+        blacklist.regions.remove(index);
         saveCurrent();
         return true;
     }
 
     public synchronized void clearBlacklist() {
         ensureLoadedCurrent();
-        if (!blacklistPositions.isEmpty() || !blacklistRegions.isEmpty()) {
-            blacklistPositions.clear();
-            blacklistRegions.clear();
+        if (!blacklist.isEmpty()) {
+            blacklist.clear();
             saveCurrent();
         }
     }
 
     public synchronized Set<BlockPos3> getWhitelistPositions() {
-        return Collections.unmodifiableSet(new LinkedHashSet<>(whitelistPositions));
+        return Collections.unmodifiableSet(new LinkedHashSet<>(whitelist.blocks));
     }
 
     public synchronized List<PassiveBlacklistStore.Region> getWhitelistRegions() {
-        return Collections.unmodifiableList(new ArrayList<>(whitelistRegions));
+        return Collections.unmodifiableList(new ArrayList<>(whitelist.regions));
     }
 
     public synchronized Set<BlockPos3> getBlacklistPositions() {
-        return Collections.unmodifiableSet(new LinkedHashSet<>(blacklistPositions));
+        return Collections.unmodifiableSet(new LinkedHashSet<>(blacklist.blocks));
     }
 
     public synchronized List<PassiveBlacklistStore.Region> getBlacklistRegions() {
-        return Collections.unmodifiableList(new ArrayList<>(blacklistRegions));
+        return Collections.unmodifiableList(new ArrayList<>(blacklist.regions));
     }
 
     public synchronized boolean isInStorageWhitelist(BlockPos3 pos) {
-        if (pos == null) return false;
-        if (whitelistPositions.contains(pos)) return true;
-        for (PassiveBlacklistStore.Region r : whitelistRegions) {
-            if (r.contains(pos)) return true;
-        }
-        return false;
+        return whitelist.contains(pos);
     }
 
     public synchronized boolean isInStorageBlacklist(BlockPos3 pos) {
-        if (pos == null) return false;
-        if (blacklistPositions.contains(pos)) return true;
-        for (PassiveBlacklistStore.Region r : blacklistRegions) {
-            if (r.contains(pos)) return true;
-        }
-        return false;
+        return blacklist.contains(pos);
     }
 
     public synchronized boolean hasAnyWhitelistEntries() {
-        return !whitelistPositions.isEmpty() || !whitelistRegions.isEmpty();
+        return !whitelist.isEmpty();
+    }
+
+    public synchronized boolean isWhitelistCovered() {
+        return whitelistCovered;
     }
 
     // -------------------------------------------------------------------------
@@ -509,7 +522,7 @@ public final class StorageAccessConfig {
                 filterMode,
                 whitelisted,
                 blacklisted,
-                hasAnyWhitelistEntries(),
+                hasAnyWhitelistEntries() || whitelistCovered,
                 whitelistRespectsRange,
                 hybridIncludeInRange,
                 allowAe2WirelessInWhitelistMode);
@@ -599,7 +612,7 @@ public final class StorageAccessConfig {
                 filterMode,
                 whitelisted,
                 blacklisted,
-                hasAnyWhitelistEntries(),
+                hasAnyWhitelistEntries() || whitelistCovered,
                 whitelistRespectsRange,
                 hybridIncludeInRange);
     }
@@ -697,10 +710,10 @@ public final class StorageAccessConfig {
                 + ", wlRespectRange=" + whitelistRespectsRange
                 + ", hybridInRange=" + hybridIncludeInRange
                 + ", allowAe2InWl=" + allowAe2WirelessInWhitelistMode
-                + ", wlBlocks=" + whitelistPositions.size()
-                + ", wlRegions=" + whitelistRegions.size()
-                + ", blBlocks=" + blacklistPositions.size()
-                + ", blRegions=" + blacklistRegions.size();
+                + ", wlBlocks=" + whitelist.blocks.size()
+                + ", wlRegions=" + whitelist.regions.size()
+                + ", blBlocks=" + blacklist.blocks.size()
+                + ", blRegions=" + blacklist.regions.size();
     }
 
     // -------------------------------------------------------------------------
@@ -740,12 +753,13 @@ public final class StorageAccessConfig {
         p.setProperty("whitelistRespectsRange", Boolean.toString(whitelistRespectsRange));
         p.setProperty("hybridIncludeInRange", Boolean.toString(hybridIncludeInRange));
         p.setProperty("allowAe2WirelessInWhitelistMode", Boolean.toString(allowAe2WirelessInWhitelistMode));
-        p.setProperty("whitelistBlocks", serializePositions(whitelistPositions));
-        p.setProperty("blacklistBlocks", serializePositions(blacklistPositions));
+        if (whitelistCovered) p.setProperty("whitelistCovered", "true");
+        p.setProperty("whitelistBlocks", serializePositions(whitelist.blocks));
+        p.setProperty("blacklistBlocks", serializePositions(blacklist.blocks));
         p.setProperty("noFetch", serializePositions(noFetch));
         p.setProperty("noDeposit", serializePositions(noDeposit));
-        serializeRegions(p, "whitelistRegion", whitelistRegions);
-        serializeRegions(p, "blacklistRegion", blacklistRegions);
+        serializeRegions(p, "whitelistRegion", whitelist.regions);
+        serializeRegions(p, "blacklistRegion", blacklist.regions);
 
         try (OutputStreamWriter w = new OutputStreamWriter(new FileOutputStream(file), StandardCharsets.UTF_8)) {
             p.store(w, "GTNH-RTS Adjustable Storage Range & Whitelist/Blacklist/Hybrid Config");
@@ -769,20 +783,26 @@ public final class StorageAccessConfig {
             allowAe2WirelessInWhitelistMode = Boolean.parseBoolean(
                     p.getProperty("allowAe2WirelessInWhitelistMode", "true"));
 
-            whitelistPositions.clear();
-            parsePositions(p.getProperty("whitelistBlocks", ""), whitelistPositions);
-            blacklistPositions.clear();
-            parsePositions(p.getProperty("blacklistBlocks", ""), blacklistPositions);
+            whitelist.blocks.clear();
+            parsePositions(p.getProperty("whitelistBlocks", ""), whitelist.blocks);
+            blacklist.blocks.clear();
+            parsePositions(p.getProperty("blacklistBlocks", ""), blacklist.blocks);
             noFetch.clear();
             noDeposit.clear();
             parsePositions(p.getProperty("noFetch", ""), noFetch);
             parsePositions(p.getProperty("noDeposit", ""), noDeposit);
-            whitelistRegions.clear();
-            parseRegions(p, "whitelistRegion", whitelistRegions,
+            whitelist.regions.clear();
+            parseRegions(p, "whitelistRegion", whitelist.regions,
                     RtsI18n.zhEn("白名单仓储区", "Whitelist Storage Zone"));
-            blacklistRegions.clear();
-            parseRegions(p, "blacklistRegion", blacklistRegions,
+            blacklist.regions.clear();
+            parseRegions(p, "blacklistRegion", blacklist.regions,
                     RtsI18n.zhEn("黑名单仓储区", "Blacklist Storage Zone"));
+
+            // 旧文件没有操作顺序，按原来的黑名单优先规则消除交集，只在下次编辑时写回。
+            boolean hadWhitelist = !whitelist.isEmpty() || Boolean.parseBoolean(p.getProperty("whitelistCovered"));
+            for (PassiveBlacklistStore.Region region : blacklist.regions) whitelist.erase(region);
+            for (BlockPos3 pos : blacklist.blocks) whitelist.erase(pos);
+            whitelistCovered = hadWhitelist && whitelist.isEmpty();
             revision++;
         } catch (Throwable t) {
             GtnhRtsMod.LOG.warn("[StorageAccessConfig] Load failed: {}", t.toString());

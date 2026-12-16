@@ -233,8 +233,14 @@ ai.executeToolAsync("start_craft", argsJson, resJson -> { /* client thread */ })
 | `setWhitelistRespectsRange(boolean)` | 白名单模式是否受范围限制 |
 | `setHybridIncludeInRange(boolean)` | 混合模式策略：`false`=白名单大区+黑名单抠洞，`true`=范围内非黑名单+范围外白名单 |
 | `setAllowAe2InWhitelistMode(boolean)` | 白名单模式下是否允许读取 AE2 无线终端 |
-| `toggleWhitelistBlock(pos)` / `addWhitelistBlock(pos)` / `removeWhitelistBlock(pos)` / `addWhitelistRegion(label, c1, c2)` / `removeWhitelistRegionAt(pos)` / `clearWhitelist()` | 白名单单格/3D 区域管理 |
-| `toggleBlacklistBlock(pos)` / `addBlacklistBlock(pos)` / `removeBlacklistBlock(pos)` / `addBlacklistRegion(label, c1, c2)` / `removeBlacklistRegionAt(pos)` / `clearBlacklist()` | 存储黑名单单格/3D 区域管理 |
+| `toggleWhitelistBlock(pos)` / `addWhitelistBlock(pos)` / `removeWhitelistBlock(pos)` | 切换、添加或移除一格白名单，框内也只改这一格 |
+| `toggleBlacklistBlock(pos)` / `addBlacklistBlock(pos)` / `removeBlacklistBlock(pos)` | 切换、添加或移除一格仓储黑名单，框内也只改这一格 |
+| `clearStorageBlock(pos)` / `clearLookedBlockLists()` | 清除指定坐标或准星所指一格的仓储标记。保留存取方向、被动保护与产线设置 |
+| `addWhitelistRegion(label, c1, c2)` / `addBlacklistRegion(label, c1, c2)` | 单格和框选均以后一次标记为准。两种名单相交时，仅替换交集，剩余部分按原名保存为子框 |
+| `removeWhitelistRegion(index)` / `removeBlacklistRegion(index)` | 删除列表中指定的一个区域 |
+| `removeWhitelistRegionAt(pos)` / `removeBlacklistRegionAt(pos)` | 整体删除包含该坐标的所有同色区域。单格清除请使用 `clearStorageBlock` |
+| `clearWhitelist()` / `clearBlacklist()` | 清空对应名单中的单格与区域 |
+| `isWhitelistCovered()` | 旧名单重叠时保留黑名单。黑名单覆盖最后一格白名单后，默认混合模式仍限制范围扫描，直到重新标白或主动清空白名单 |
 | `isStorageReadable(pos)` / `isInWhitelist(pos)` / `isInBlacklist(pos)` | 查询单个坐标当前读写权限 |
 | `toggleLookedBlockWhitelist()` / `toggleLookedBlockBlacklist()` | 准星指向箱子一键加入/移出白名单或黑名单 |
 | `getPassiveBlockedBlocks()` / `getPassiveBlockedRegions()` / `togglePassiveBlock(pos)` / `addPassiveBlock(pos)` / `removePassiveBlock(pos)` / `addPassiveRegion(label, c1, c2)` / `removePassiveRegionAt(pos)` / `clearPassiveRegions()` | 被动产线保护黑名单管理 |

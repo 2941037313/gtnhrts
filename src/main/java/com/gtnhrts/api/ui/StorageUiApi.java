@@ -214,6 +214,24 @@ public final class StorageUiApi {
         return StorageAccessConfig.get().isInStorageBlacklist(pos);
     }
 
+    public boolean isWhitelistCovered() {
+        return StorageAccessConfig.get().isWhitelistCovered();
+    }
+
+    public UiActionResult clearStorageBlock(BlockPos3 pos) {
+        if (pos == null) {
+            return UiActionResult.fail("NO_TARGET", RtsI18n.zhEn("准星未指向任何方块。", "Aim at a block first."));
+        }
+        if (!StorageAccessConfig.get().clearStorageBlock(pos)) {
+            return UiActionResult.fail("NOT_MARKED", RtsI18n.zhEn("这格没有仓储黑白名单标记 ", "No storage mark at ") + pos);
+        }
+        return UiActionResult.ok(RtsI18n.zhEn("已清除这格的仓储黑白名单标记 ", "Cleared storage mark at ") + pos);
+    }
+
+    public UiActionResult clearLookedBlockLists() {
+        return clearStorageBlock(WorldNavUiApi.get().getLookedBlockPos());
+    }
+
     public UiActionResult toggleLookedBlockWhitelist() {
         BlockPos3 pos = WorldNavUiApi.get().getLookedBlockPos();
         if (pos == null) return UiActionResult.fail("NO_TARGET", RtsI18n.zhEn("准星未指向任何方块。", "Crosshair is not pointing at any block."));

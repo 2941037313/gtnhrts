@@ -208,6 +208,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
     private StorageUiApi.StorageConfigSnapshot cachedStorageCfg;
     private List<PassiveBlacklistStore.Region> cachedPassiveRegions = Collections.emptyList();
     private int cachedPassiveBlockCount = 0;
+    private List<StorageListRow> cachedStorageRows = Collections.emptyList();
     private OreSimUiApi.OreSimStatusSnapshot cachedOreStatus;
     private CropsUiApi.CropsStatusSnapshot cachedCropsStatus;
     private AiUiApi.AiStateSnapshot cachedAiState;
@@ -359,6 +360,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
             if (route == Route.STORAGE) {
                 cachedPassiveRegions = RtsUiApi.storage().getPassiveBlockedRegions();
                 cachedPassiveBlockCount = RtsUiApi.storage().getPassiveBlockedBlocks().size();
+                cachedStorageRows = StorageListRow.from(cachedStorageCfg, cachedPassiveRegions);
             }
         }
         if (force || cachedOreStatus == null || route == Route.HOME || route == Route.ORESIM) {
@@ -3872,11 +3874,11 @@ public final class LiquidCommanderScreen extends GuiContainer {
                 "模式：" + formatStorageFilterMode(cfg.mode) + " · 半径 " + cfg.horizontalRadius + "m · 可读箱子 " + readableBoxCnt + " 个",
                 "Mode: " + formatStorageFilterMode(cfg.mode) + " · Radius " + cfg.horizontalRadius + "m · Readable Chests: " + readableBoxCnt);
         ui.drawIconTextButton(x + w - 318, y + 2, 106, 28, RtsIcons.Icon.PLUS,
-                RtsI18n.zhEn("准星加白", "Whitelist"), "primary", mx, my, new Runnable() {
+                RtsI18n.zhEn("切换白名单", "Whitelist"), "primary", mx, my, new Runnable() {
             @Override public void run() { showToast(st.toggleLookedBlockWhitelist().message); lastSnapshotMs = 0L; }
         }, null);
         ui.drawIconTextButton(x + w - 206, y + 2, 106, 28, RtsIcons.Icon.CLOSE,
-                RtsI18n.zhEn("准星加黑", "Blacklist"), "danger", mx, my, new Runnable() {
+                RtsI18n.zhEn("切换黑名单", "Blacklist"), "danger", mx, my, new Runnable() {
             @Override public void run() { showToast(st.toggleLookedBlockBlacklist().message); lastSnapshotMs = 0L; }
         }, null);
         ui.drawIconTextButton(x + w - 94, y + 2, 94, 28, RtsIcons.Icon.RESUME,
@@ -3908,8 +3910,14 @@ public final class LiquidCommanderScreen extends GuiContainer {
         int by = ty + 44;
         if ("filter".equals(storageSubTab)) {
             ui.drawCard(x, by, w, 260, false);
-            fBold.draw(RtsI18n.zhEn("扫描范围模式（白名单 / 黑名单长方体保护生效）",
-                    "Storage Scan Policy (Whitelist / Blacklist 3D regions active)"), x + 16, by + 16, pal.ink);
+            boolean covered = cfg.mode == StorageAccessConfig.StorageFilterMode.HYBRID
+                    && !cfg.hybridIncludeInRange && st.isWhitelistCovered();
+            String policyTitle = covered
+                    ? RtsI18n.zhEn("白名单被全部覆盖。请重新加白，或清空白名单以恢复范围扫描",
+                            "Whitelist fully covered. Add a block or clear the whitelist to restore range scanning.")
+                    : RtsI18n.zhEn("扫描范围模式（白名单 / 黑名单长方体保护生效）",
+                            "Storage Scan Policy (Whitelist / Blacklist 3D regions active)");
+            fBold.draw(fBold.trim(policyTitle, w - 32), x + 16, by + 16, covered ? pal.trmWarn() : pal.ink);
             final StorageAccessConfig.StorageFilterMode[] modes = StorageAccessConfig.StorageFilterMode.values();
             String[] modeLabels = new String[modes.length];
             int activeModeIdx = 0;
@@ -3939,14 +3947,23 @@ public final class LiquidCommanderScreen extends GuiContainer {
                 @Override public void run() { st.setAllowAe2InWhitelistMode(!cfg.allowAe2InWhitelistMode); lastSnapshotMs = 0L; }
             });
 
-            ui.drawIconTextButton(x + 16, by + 196, 174, 34, RtsIcons.Icon.CHECK,
-                    RtsI18n.zhEn("准星方块切换白名单", "Toggle Target Whitelist"), "primary", mx, my, new Runnable() {
-                @Override public void run() { lastSnapshotMs = 0L; showToast(st.toggleLookedBlockWhitelist().message); }
-            }, null);
-            ui.drawIconTextButton(x + 202, by + 196, 174, 34, RtsIcons.Icon.CLOSE,
-                    RtsI18n.zhEn("准星方块切换黑名单", "Toggle Target Blacklist"), "danger", mx, my, new Runnable() {
-                @Override public void run() { lastSnapshotMs = 0L; showToast(st.toggleLookedBlockBlacklist().message); }
-            }, null);
+            int markW = Math.min(174, (w - 48) / 3);
+            int markX = x + 16;
+            ui.drawIconTextButton(markX, by + 196, markW, 34, null,
+                    RtsI18n.zhEn("准星切换白名单", "Toggle whitelist"), "primary", mx, my, () -> {
+                        showToast(st.toggleLookedBlockWhitelist().message);
+                        lastSnapshotMs = 0L;
+                    }, null);
+            ui.drawIconTextButton(markX + markW + 8, by + 196, markW, 34, null,
+                    RtsI18n.zhEn("准星切换黑名单", "Toggle blacklist"), "danger", mx, my, () -> {
+                        showToast(st.toggleLookedBlockBlacklist().message);
+                        lastSnapshotMs = 0L;
+                    }, null);
+            ui.drawIconTextButton(markX + 2 * (markW + 8), by + 196, markW, 34, null,
+                    RtsI18n.zhEn("清除准星这一格", "Clear target"), "ghost", mx, my, () -> {
+                        showToast(st.clearLookedBlockLists().message);
+                        lastSnapshotMs = 0L;
+                    }, null);
         } else if ("stations".equals(storageSubTab)) {
             final String[] stKeys = { "ALL", "GT_SINGLEBLOCK", "GT_MULTIBLOCK", "STORAGE" };
             String[] stLbls = {
@@ -4139,70 +4156,42 @@ public final class LiquidCommanderScreen extends GuiContainer {
                         }
                     });
 
-            // 已保存 3D 立方体选区的统一滚动列表（与 3D 建造器 Tool.REGION 实时双向同步！）
             int listTop = sumY + 46;
             int listH = Math.max(80, (y + h) - listTop);
-            List<Object[]> allRegions = new ArrayList<>(
-                    cfg.whitelistRegions.size() + cfg.blacklistRegions.size() + pRegs.size());
-            for (int i = 0; i < cfg.whitelistRegions.size(); i++) {
-                allRegions.add(new Object[] { "whitelist", Integer.valueOf(i), cfg.whitelistRegions.get(i) });
-            }
-            for (int i = 0; i < cfg.blacklistRegions.size(); i++) {
-                allRegions.add(new Object[] { "blacklist", Integer.valueOf(i), cfg.blacklistRegions.get(i) });
-            }
-            for (int i = 0; i < pRegs.size(); i++) {
-                allRegions.add(new Object[] { "passive", Integer.valueOf(i), pRegs.get(i) });
-            }
-
             int rowStep = 46;
             int vis = Math.max(1, listH / rowStep);
-            int rScroll = ui.registerScrollRegion("storage_regions_list", x, listTop, w, listH, allRegions.size(), vis);
-            int rowW = allRegions.size() > vis ? (w - 8) : w;
+            int count = cachedStorageRows.size();
+            int rScroll = ui.registerScrollRegion("storage_regions_list", x, listTop, w, listH, count, vis);
+            int rowW = count > vis ? (w - 8) : w;
             int ry = listTop;
-            for (int i = rScroll; i < allRegions.size() && ry + 42 <= listTop + listH; i++) {
-                final String kindKey = (String) allRegions.get(i)[0];
-                final int regListIdx = ((Integer) allRegions.get(i)[1]).intValue();
-                final PassiveBlacklistStore.Region reg = (PassiveBlacklistStore.Region) allRegions.get(i)[2];
+            for (int i = rScroll; i < count && ry + 42 <= listTop + listH; i++) {
+                StorageListRow row = cachedStorageRows.get(i);
                 boolean hov = mx >= x && mx < x + rowW && my >= ry && my < ry + 42;
                 ui.drawRow(x, ry, rowW, 42, false, hov);
 
-                String badge = "blacklist".equals(kindKey)
-                        ? RtsI18n.zhEn("黑名单", "Blacklist")
-                        : ("passive".equals(kindKey) ? RtsI18n.zhEn("被动保护", "Passive") : RtsI18n.zhEn("白名单", "Whitelist"));
-                String tone = "blacklist".equals(kindKey) ? "err" : ("passive".equals(kindKey) ? "warn" : "ok");
+                boolean black = row.kind() == StorageListRow.Kind.BLACKLIST;
+                boolean passive = row.kind() == StorageListRow.Kind.PASSIVE;
+                String badge = black ? RtsI18n.zhEn("黑名单", "Blacklist")
+                        : passive ? RtsI18n.zhEn("被动保护", "Passive") : RtsI18n.zhEn("白名单", "Whitelist");
+                String tone = black ? "err" : passive ? "warn" : "ok";
                 int chipW = ui.drawChip(this.fontRendererObj, x + 12, ry + 10, badge, tone);
                 int tx = x + 20 + chipW;
                 int delBtnX = x + rowW - 38;
                 int textMaxW = Math.max(80, delBtnX - tx - 10);
-                int rw = reg.maxX - reg.minX + 1;
-                int rh = reg.maxY - reg.minY + 1;
-                int rd = reg.maxZ - reg.minZ + 1;
-                fBold.draw(fBold.trim(reg.label, textMaxW), tx, ry + 5, pal.ink);
-                String coordTxt = "[" + reg.minX + "," + reg.minY + "," + reg.minZ
-                        + " → " + reg.maxX + "," + reg.maxY + "," + reg.maxZ
-                        + "] · " + rw + "×" + rh + "×" + rd;
-                fSub.draw(fSub.trim(coordTxt, textMaxW), tx, ry + 22, pal.muted);
+                fBold.draw(fBold.trim(row.label(), textMaxW), tx, ry + 5, pal.ink);
+                fSub.draw(fSub.trim(row.coordinates(), textMaxW), tx, ry + 22, pal.muted);
 
-                ui.drawIconButton(delBtnX, ry + 7, 28, 28, RtsIcons.Icon.CLOSE, "danger", mx, my, new Runnable() {
-                    @Override
-                    public void run() {
-                        boolean removed;
-                        if ("blacklist".equals(kindKey)) removed = st.removeBlacklistRegion(regListIdx);
-                        else if ("passive".equals(kindKey)) removed = st.removePassiveRegion(regListIdx);
-                        else removed = st.removeWhitelistRegion(regListIdx);
-                        lastSnapshotMs = 0L;
-                        showToast(removed
-                                ? RtsI18n.zhEn("已删除 3D 区域：" + reg.label, "Deleted 3D region: " + reg.label)
-                                : RtsI18n.zhEn("未能删除该区域", "Failed to delete region"));
-                    }
+                ui.drawIconButton(delBtnX, ry + 7, 28, 28, RtsIcons.Icon.CLOSE, "danger", mx, my, () -> {
+                    showToast(row.remove(st).message);
+                    lastSnapshotMs = 0L;
                 });
                 ry += rowStep;
             }
-            ui.drawThinScrollBar(x + w - 5, listTop + 2, listH - 4, rScroll, vis, allRegions.size());
-            if (allRegions.isEmpty()) {
+            ui.drawThinScrollBar(x + w - 5, listTop + 2, listH - 4, rScroll, vis, count);
+            if (count == 0) {
                 List<String> eLines = fReg.wrap(
-                        RtsI18n.zhEn("暂无已保存的 3D 长方体区域。点击上方「+ 在 3D 中划定区域」进入 3D 空间选点+滚轮调高划定，或在 3D 建造台「3D 区域与产线划区」直接框选。",
-                                "No saved 3D cuboid regions. Click + Draw Region in 3D above to pick corners & scroll height in 3D, or use the Region tool in 3D Builder."),
+                        RtsI18n.zhEn("暂无仓储单格或区域。可用准星标记单格，也可在 3D 中框选区域。单格模式下右键只清除选中的一格。",
+                                "No storage marks or regions. Mark a block under the crosshair or draw a box in 3D. Right-click in single-block mode to clear one block."),
                         Math.max(120, w - 36), 3);
                 ui.drawCard(x, listTop, w, Math.max(66, 22 + eLines.size() * 18), false);
                 int ey = listTop + 16;
