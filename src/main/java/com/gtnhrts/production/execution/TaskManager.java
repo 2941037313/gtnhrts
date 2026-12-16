@@ -2630,16 +2630,11 @@ public final class TaskManager {
             }
             // 纯客户端被动缓存：记录玩家手动打开的 AE2 无线终端或有线终端内容
             if (UnifiedStorageBridge.isAe2MonitorableContainer(open)) {
-                BlockPos3 targetPos = StationRegistry.AE2_WIRELESS_POS;
-                if (lastLookedStoragePos != null && mc.theWorld != null) {
-                    net.minecraft.tileentity.TileEntity te = mc.theWorld.getTileEntity(
-                            lastLookedStoragePos.x, lastLookedStoragePos.y, lastLookedStoragePos.z);
-                    if (UnifiedStorageBridge.isAe2TerminalOrChest(te)) {
-                        targetPos = lastLookedStoragePos;
-                    }
+                BlockPos3 targetPos = UnifiedStorageBridge.openedTerminal(mc, open, lastLookedStoragePos);
+                if (targetPos != null) {
+                    StationRegistry.get().recordOpenStorageContainer(targetPos, open);
+                    wasManualStorageOpen = true;
                 }
-                StationRegistry.get().recordOpenStorageContainer(targetPos, open);
-                wasManualStorageOpen = true;
             } else {
                 // Bug #14：同步被动缓存玩家手动打开的随身/穿戴背包（Eydamos Backpack、末影袋、金袋等）！
                 BlockPos3 backpackPos = BackpackStorageBridge.identifyOpenBackpackContainer(mc, open);

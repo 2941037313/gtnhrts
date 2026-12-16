@@ -14,6 +14,7 @@ import net.minecraft.tileentity.TileEntity;
 import net.minecraftforge.common.util.ForgeDirection;
 import net.minecraftforge.fluids.FluidStack;
 
+import com.gtnhrts.world.BlockPos3;
 import com.gtnhrts.world.GtMachineInspector;
 
 import java.lang.reflect.Constructor;
@@ -77,6 +78,7 @@ public final class UnifiedStorageBridge {
     private static Class<?> clsTileChest;
     private static Class<?> clsGuiMonitorable;
     private static Class<?> clsContainerMonitorable;
+    private static Class<?> clsGuiItemObject;
     private static Class<?> clsPacketMonitorableAction;
     private static Class<?> clsMonitorableAction;
     private static Constructor<?> ctorPacketMonitorableAction;
@@ -436,6 +438,9 @@ public final class UnifiedStorageBridge {
                 clsTileChest = Class.forName("appeng.tile.storage.TileChest");
                 clsContainerMonitorable = Class.forName("appeng.container.implementations.ContainerMEMonitorable");
                 try {
+                    clsGuiItemObject = Class.forName("appeng.api.implementations.guiobjects.IGuiItemObject");
+                } catch (ClassNotFoundException ignored) {}
+                try {
                     clsGuiMonitorable = Class.forName("appeng.client.gui.implementations.GuiMEMonitorable");
                     fGuiRepo = clsGuiMonitorable.getDeclaredField("repo");
                     fGuiRepo.setAccessible(true);
@@ -773,6 +778,36 @@ public final class UnifiedStorageBridge {
         if (open == null) return false;
         initAe2();
         return ae2Available && clsContainerMonitorable != null && clsContainerMonitorable.isInstance(open);
+    }
+
+    /** AE2 的窗口目标可能是 ME 箱、线缆上的终端部件或随身终端。 */
+    public static BlockPos3 openedTerminal(Minecraft mc, Container open, BlockPos3 lookedAt) {
+        if (mc == null || mc.theWorld == null || !isAe2MonitorableContainer(open)) return null;
+        BlockPos3 attached = null;
+        boolean handheld = false;
+        try {
+            Method getter = GtMachineInspector.ReflectionCache.findMethod(open.getClass(), "getTarget");
+            Object target = getter == null ? null : getter.invoke(open);
+            handheld = target != null && clsGuiItemObject != null && clsGuiItemObject.isInstance(target);
+            if (!handheld && target != null) {
+                if (!(target instanceof TileEntity)) {
+                    Method tile = GtMachineInspector.ReflectionCache.findMethod(target.getClass(), "getTile");
+                    target = tile == null ? null : tile.invoke(target);
+                }
+                if (target instanceof TileEntity te && !te.isInvalid() && te.getWorldObj() == mc.theWorld
+                        && isAe2TerminalOrChest(te)) {
+                    attached = new BlockPos3(te.xCoord, te.yCoord, te.zCoord);
+                }
+            }
+        } catch (ReflectiveOperationException | LinkageError ignored) {
+            // 兼容没有公开目标接口的旧版 AE2。
+        }
+        if (lookedAt != null && !isAe2TerminalOrChest(mc.theWorld.getTileEntity(lookedAt.x, lookedAt.y, lookedAt.z))) {
+            lookedAt = null;
+        }
+        boolean wirelessFallback = !handheld && attached == null && lookedAt == null
+                && hasLinkedWirelessTerminal(mc.thePlayer);
+        return Ae2TerminalLocation.resolve(attached, handheld, lookedAt, wirelessFallback);
     }
 
     private static Iterable<?> readAeRepoList(Object repo) {
