@@ -4,11 +4,17 @@ package com.gtnhrts.api.ui;
 enum QueuePreviewState {
     IDLE, REQUESTED, REFRESHING;
 
+    // 给很快完成的订单留出一次正常刷新时间，不让初步诊断在最终结果前闪现。
+    static final long CHECK_INTERVAL_NANOS = 400_000_000L;
+    static long refreshDelay(boolean alreadyShowingSnapshot) {
+        return alreadyShowingSnapshot ? 2_000_000_000L : CHECK_INTERVAL_NANOS;
+    }
+
     boolean showLoading(boolean hasPlan) {
         return this == REQUESTED || (this == REFRESHING && !hasPlan);
     }
 
-    /** 后台遇到库存变化等下一次定时检查，不能把自动复算升级为连续的手动请求。 */
+    /** 只对用户刚改过的订单立即重试。单纯的库存变化始终等下一次定时检查。 */
     boolean retryImmediately(boolean busy, boolean hasRows) {
         return this == REQUESTED && !busy && hasRows;
     }

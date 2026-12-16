@@ -335,6 +335,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
     }
 
     private static String queueStatus(ProductionPlan plan) {
+        if (RtsUiApi.crafting().showingPreviousSnapshot()) return RtsI18n.zhEn("待复核", "Recheck");
         if (RtsUiApi.crafting().showPreviewLoading(plan)) return RtsI18n.zhEn("更新中", "Updating");
         if (plan == null) return RtsI18n.zhEn("待规划", "Pending");
         return plan.success ? RtsI18n.zhEn("就绪", "Ready") : RtsI18n.zhEn("缺前置", "Blocked");
@@ -1587,7 +1588,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
                         ui.deferTooltip(qe.displayName + " ×" + qe.count, mx, my);
                     }
 
-                    boolean ready = qe.lastPlan != null && qe.lastPlan.success;
+                    boolean ready = qe.lastPlan != null && qe.lastPlan.success && !RtsUiApi.crafting().showingPreviousSnapshot();
                     int stages = qe.lastPlan != null ? qe.lastPlan.stages.size() : 0;
                     boolean activeJobMatch = cachedActiveJob != null && cachedActiveJob.active
                             && qe.displayName.equals(cachedActiveJob.targetName);
@@ -1931,7 +1932,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
         List<LiquidWidgets.MenuOption> queueOpts = new ArrayList<>();
         final CraftingUiApi cr = RtsUiApi.crafting();
         for (final CraftingUiApi.QueueEntrySnapshot qe : cachedQueueEntries) {
-            boolean ready = qe.lastPlan != null && qe.lastPlan.success;
+            boolean ready = qe.lastPlan != null && qe.lastPlan.success && !RtsUiApi.crafting().showingPreviousSnapshot();
             int stages = qe.lastPlan != null ? qe.lastPlan.stages.size() : 0;
             String sub = "×" + qe.count + " · " + (ready && !cr.showPreviewLoading(qe.lastPlan)
                     ? RtsI18n.zhEn("就绪 " + stages + " 阶段", "Ready · " + stages + (stages == 1 ? " stage" : " stages"))
@@ -2910,10 +2911,10 @@ public final class LiquidCommanderScreen extends GuiContainer {
                 ui.drawRow(x, ry, rowW, 44, qe.selected, false);
                 if (qe.iconStack != null) LiquidWidgets.drawItemStack(this.mc, this.fontRendererObj, qe.iconStack, x + 10, ry + 10);
                 fBold.draw(fBold.trim(qe.displayName + "  ×" + qe.count, rowW - 260), x + 44, ry + 8, pal.ink);
-                boolean planReady = qe.lastPlan != null && qe.lastPlan.success;
+                boolean planReady = qe.lastPlan != null && qe.lastPlan.success && !cr.showingPreviousSnapshot();
                 int stageCnt = qe.lastPlan != null ? qe.lastPlan.stages.size() : 0;
                 String detail = queueStatus(qe.lastPlan);
-                if (!cr.showPreviewLoading(qe.lastPlan) && qe.lastPlan != null) {
+                if (!cr.showingPreviousSnapshot() && !cr.showPreviewLoading(qe.lastPlan) && qe.lastPlan != null) {
                     detail = planReady
                             ? RtsI18n.zhEn("规划就绪 · 共 " + stageCnt + " 阶段",
                                     "Plan ready · " + stageCnt + (stageCnt == 1 ? " stage" : " stages"))
@@ -2970,11 +2971,12 @@ public final class LiquidCommanderScreen extends GuiContainer {
                     && (!cr.showPreviewLoading(diagEntry.getLastPlan()) || sel == null || sel.entryId.equals(diagEntry.entryId))
                     && (sel == null || sel.lastPlan == null || sel.lastPlan.rootTree == null
                     || (sel.lastPlan.success && !diagEntry.getLastPlan().success));
-            final ProductionPlan activeTreePlan = useDiagnostic
-                    ? diagEntry.getLastPlan()
-                    : (sel != null ? sel.lastPlan : null);
             final ProductionQueue.QueueEntry effEntryObj = useDiagnostic ? diagEntry
                     : (sel == null ? null : ProductionQueue.get().findByEntryId(sel.entryId));
+            ProductionPlan preview = cr.previewTree(effEntryObj);
+            final boolean previewOnly = preview != null && preview.rootTree != null;
+            final ProductionPlan activeTreePlan = previewOnly ? preview
+                    : (useDiagnostic ? diagEntry.getLastPlan() : (sel == null ? null : sel.lastPlan));
             final String activeTreeName = useDiagnostic
                     ? (diagEntry.target != null ? diagEntry.target.displayName : "?")
                     : (sel != null ? sel.displayName : "");
@@ -2987,8 +2989,10 @@ public final class LiquidCommanderScreen extends GuiContainer {
                 pendingDiagnosticPreview = null;
             }
             boolean failedRoute = activeTreePlan != null && activeTreePlan.hasFailedRoute();
+            boolean unverified = failedRoute && activeTreePlan.rootTree.hasUnverifiedBranch;
             // 自动复算会生成新的树节点。只在换单或缺料已解决时退出已展开的诊断。
-            if (!failedRoute || inspectedFailedEntry != effEntryObj) inspectedFailedEntry = null;
+            if (previewOnly) inspectedFailedEntry = effEntryObj;
+            else if (!failedRoute || inspectedFailedEntry != effEntryObj) inspectedFailedEntry = null;
             boolean showTreeControls = !failedRoute || inspectedFailedEntry != null;
 
             int btnCursor = x;
@@ -3030,7 +3034,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
                     }
                 }, null);
                 btnCursor += 94;
-            } else if (targetEntry != null && (activeTreePlan == null || activeTreePlan.success)) {
+            } else if (targetEntry != null && (previewOnly || activeTreePlan == null || activeTreePlan.success)) {
                 ui.drawIconTextButton(btnCursor, by, 118, 30, RtsIcons.Icon.PLAY,
                         RtsI18n.zhEn("立即启动此项", "Start Item"), "primary", mx, my, new Runnable() {
                     @Override public void run() { showToast(cr.startQueueEntry(targetEntry.index).message); lastSnapshotMs = 0L; }
@@ -3115,25 +3119,9 @@ public final class LiquidCommanderScreen extends GuiContainer {
 
             int treeH = Math.max(110, (y + h) - treeY);
             ui.drawCard(x, treeY, w, treeH, false);
-            if (cr.showPreviewLoading(activeTreePlan)) {
-                ProductionPlan preliminary = cr.pendingTreeDiagnostic(effEntryObj);
-                if (preliminary == null) {
-                    fBold.draw(RtsI18n.zhEn("正在核对库存和工作站…", "Checking inventory and stations..."),
-                            x + 18, treeY + 18, pal.ink);
-                } else {
-                    fBold.draw(RtsI18n.zhEn("正在核实完整路线…", "Checking the full route..."), x + 18, treeY + 18, pal.ink);
-                    String details = String.join("  ", preliminary.routeMaterialShortfalls,
-                            preliminary.routeStationShortfalls, preliminary.routeDiagnosticNote).trim();
-                    if (details.isEmpty() && preliminary.rootTree != null) details = preliminary.rootTree.statusNote;
-                    if (!details.isEmpty()) {
-                        int lineY = treeY + 41;
-                        for (String line : fSub.wrap(RtsI18n.zhEn("初步诊断：", "Preliminary: ") + details,
-                                w - 36, Math.max(1, (treeH - 47) / 16))) {
-                            fSub.draw(line, x + 18, lineY, pal.muted);
-                            lineY += 16;
-                        }
-                    }
-                }
+            if (!previewOnly && cr.showPreviewLoading(activeTreePlan)) {
+                fBold.draw(RtsI18n.zhEn("正在核对库存、工作站和配方…", "Checking inventory, stations and recipes..."),
+                        x + 18, treeY + 18, pal.ink);
             } else if (activeTreePlan == null || activeTreePlan.rootTree == null) {
                 fBold.draw(RtsI18n.zhEn("尚未选中可展开的规划配方树", "No Planned Recipe Tree Selected"), x + 18, treeY + 18, pal.ink);
                 fSub.draw(fSub.trim(RtsI18n.zhEn("请先在「生产队列」或 NEI 栏添加目标物品，再点击上方「重扫并规划」展开多阶段依赖树。",
@@ -3143,7 +3131,8 @@ public final class LiquidCommanderScreen extends GuiContainer {
                 fBold.draw(fBold.trim(activeTreePlan.availabilitySummary(), w - 36), x + 18, treeY + 14, pal.trmDanger());
                 int detailY = treeY + 34;
                 String[] details = {
-                        activeTreePlan.routeMaterialShortfalls.isEmpty() ? "" : RtsI18n.zhEn("缺少材料：", "Missing items: ")
+                        unverified ? RtsI18n.zhEn("部分分支尚未核实，请先展开查看工序。", "Inspect the unverified steps first.") : "",
+                        unverified || activeTreePlan.routeMaterialShortfalls.isEmpty() ? "" : RtsI18n.zhEn("缺少材料：", "Missing items: ")
                                 + activeTreePlan.routeMaterialShortfalls,
                         activeTreePlan.routeStationShortfalls,
                         activeTreePlan.routeDiagnosticNote
@@ -3170,10 +3159,20 @@ public final class LiquidCommanderScreen extends GuiContainer {
                     cachedFlatTree = TreeFilterPolicy.flattenTree(activeTreePlan.rootTree, collapsedTreePaths, treeMissingOnly);
                 }
                 List<TreeFilterPolicy.FlatNode> flat = cachedFlatTree;
-                fBold.draw(fBold.trim(RtsI18n.zhEn("依赖树：", "Recipe Tree: ") + activeTreeName + " ×" + activeTreeCount + " · " + activeTreePlan.summary, w - 36),
-                        x + 16, treeY + 10, activeTreePlan.success ? pal.trmOk() : pal.trmDanger());
+                String routeStatus = unverified
+                        ? RtsI18n.zhEn("部分分支待核实，可右键指定配方", "Unverified branches. Right-click to choose a recipe.")
+                        : activeTreePlan.summary;
+                if (previewOnly) {
+                    routeStatus = cr.showingPreviousSnapshot()
+                            ? RtsI18n.zhEn("库存或工作站有变化，显示上次扫描结果，开工前会重新核实",
+                                    "Stock or stations changed. Showing the last scan. Rechecked before starting.")
+                            : RtsI18n.zhEn("配方预览，正在核实完整路线", "Preview while checking the full route");
+                }
+                fBold.draw(fBold.trim(RtsI18n.zhEn("依赖树：", "Recipe Tree: ") + activeTreeName + " ×" + activeTreeCount + " · " + routeStatus, w - 36),
+                        x + 16, treeY + 10, (previewOnly || unverified) ? pal.trmWarn() : activeTreePlan.success ? pal.trmOk() : pal.trmDanger());
                 int listTop = treeY + 34;
-                if (!activeTreePlan.success && activeTreePlan.missing != null && !activeTreePlan.missing.isEmpty() && treeH >= 150) {
+                // 部分展开时的分支估算不能当作整单补料清单。各节点仍能单独查看。
+                if (!previewOnly && !unverified && !activeTreePlan.success && !activeTreePlan.missing.isEmpty() && treeH >= 150) {
                     int barY = treeY + 30;
                     ui.drawRow(x + 12, barY, w - 24, 28, true, false);
                     RtsTrueTypeFont fTag = RtsTrueTypeFont.bold(11.0f);

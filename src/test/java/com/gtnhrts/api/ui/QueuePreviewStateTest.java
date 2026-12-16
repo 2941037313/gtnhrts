@@ -22,4 +22,11 @@ class QueuePreviewStateTest {
         assertFalse(REQUESTED.retryImmediately(true, true));
         assertFalse(REQUESTED.retryImmediately(false, false));
     }
+
+    @Test
+    void aContinuouslyChangingBaseDelaysTheNextCheckWithoutRepeatedImmediateRetries() {
+        assertEquals(400_000_000L, QueuePreviewState.refreshDelay(false));
+        assertEquals(2_000_000_000L, QueuePreviewState.refreshDelay(true));
+        assertFalse(REFRESHING.retryImmediately(false, true));
+    }
 }
