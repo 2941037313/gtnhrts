@@ -133,7 +133,7 @@ public final class StorageCacheStore {
         }
         long nowMs = System.currentTimeMillis();
         NBTTagCompound root = new NBTTagCompound();
-        root.setInteger("v", 3);
+        root.setInteger("v", 4);
         root.setLong("savedAt", nowMs);
         NBTTagList chests = new NBTTagList();
         for (Map.Entry<BlockPos3, Map<ItemKey, Integer>> e : contents.entrySet()) {
@@ -233,6 +233,15 @@ public final class StorageCacheStore {
             long savedAt = root.getLong("savedAt");
             if (savedAt <= 0L) savedAt = System.currentTimeMillis();
             NBTTagList chests = root.getTagList("chests", Constants.NBT.TAG_COMPOUND);
+            // 旧版开大箱会把相邻陷阱箱也存成空占位。只让疑似复制的空记录重新参与索引。
+            Map<BlockPos3, Integer> legacySlots = new HashMap<>();
+            if (root.getInteger("v") < 4) {
+                for (int i = 0; i < chests.tagCount(); i++) {
+                    NBTTagCompound tag = chests.getCompoundTagAt(i);
+                    BlockPos3 pos = new BlockPos3(tag.getInteger("x"), tag.getInteger("y"), tag.getInteger("z"));
+                    legacySlots.put(pos, tag.getInteger("f"));
+                }
+            }
             int loaded = 0;
             for (int i = 0; i < chests.tagCount(); i++) {
                 NBTTagCompound cTag = chests.getCompoundTagAt(i);
@@ -241,6 +250,7 @@ public final class StorageCacheStore {
                 long chestTs = cTag.hasKey("t") ? cTag.getLong("t") : savedAt;
                 if (chestTs <= 0L) chestTs = savedAt;
                 NBTTagList items = cTag.getTagList("i", Constants.NBT.TAG_COMPOUND);
+                if (items.tagCount() == 0 && needsChestRescan(pos, free, legacySlots)) continue;
                 Map<ItemKey, Integer> map = new HashMap<>();
                 for (int j = 0; j < items.tagCount(); j++) {
                     NBTTagCompound iTag = items.getCompoundTagAt(j);
@@ -318,5 +328,14 @@ public final class StorageCacheStore {
         }
         return new ItemKey(id, meta, resolvedDisp,
                 mergedOres != null ? mergedOres : java.util.Collections.emptySet());
+    }
+
+    static boolean needsChestRescan(BlockPos3 pos, int free, Map<BlockPos3, Integer> legacySlots) {
+        if (legacySlots.isEmpty() || free < 0 || free > 54) return false;
+        // 旧版会给所有被误清空的邻箱复制相同的剩余格数。即使另一半真实为空，重开也不会丢失物品。
+        return legacySlots.getOrDefault(pos.offset(1, 0, 0), -1) == free
+                || legacySlots.getOrDefault(pos.offset(-1, 0, 0), -1) == free
+                || legacySlots.getOrDefault(pos.offset(0, 0, 1), -1) == free
+                || legacySlots.getOrDefault(pos.offset(0, 0, -1), -1) == free;
     }
 }

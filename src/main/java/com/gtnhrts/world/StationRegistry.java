@@ -1948,6 +1948,19 @@ public final class StationRegistry {
     public static final class DoubleChestPolicy {
         private DoubleChestPolicy() {}
 
+        private static final int[][] SIDES = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
+
+        // 普通箱和陷阱箱共用 TileEntityChest。只配对水平相邻、方块类型相同的那一半。
+        static <B> BlockPos3 partner(BlockPos3 pos, B chestBlock,
+                                     java.util.function.Function<BlockPos3, B> neighborBlock) {
+            if (chestBlock == null) return null;
+            for (int[] side : SIDES) {
+                BlockPos3 neighbor = pos.offset(side[0], 0, side[1]);
+                if (neighborBlock.apply(neighbor) == chestBlock) return neighbor;
+            }
+            return null;
+        }
+
         public static boolean isCanonicalHalf(BlockPos3 self, BlockPos3 pairedNeighbor) {
             if (self == null || pairedNeighbor == null) return true;
             if (self.x != pairedNeighbor.x) {
@@ -1964,17 +1977,28 @@ public final class StationRegistry {
         if (world == null || pos == null) return null;
         TileEntity selfTe = world.getTileEntity(pos.x, pos.y, pos.z);
         if (!(selfTe instanceof net.minecraft.tileentity.TileEntityChest)) return null;
-        int[][] dirs = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
-        for (int[] d : dirs) {
-            BlockPos3 nb = new BlockPos3(pos.x + d[0], pos.y, pos.z + d[1]);
-            if (!world.blockExists(nb.x, nb.y, nb.z)
-                    || world.getBlock(nb.x, nb.y, nb.z) != world.getBlock(pos.x, pos.y, pos.z)) continue;
-            TileEntity nbTe = world.getTileEntity(nb.x, nb.y, nb.z);
-            if (nbTe != null && nbTe.getClass() == selfTe.getClass()) {
-                return nb;
-            }
+        return DoubleChestPolicy.partner(pos, world.getBlock(pos.x, pos.y, pos.z), nb -> {
+            if (!world.blockExists(nb.x, nb.y, nb.z)) return null;
+            TileEntity other = world.getTileEntity(nb.x, nb.y, nb.z);
+            if (other == null || other.isInvalid() || other.getClass() != selfTe.getClass()) return null;
+            return world.getBlock(nb.x, nb.y, nb.z);
+        });
+    }
+
+    /** 开箱和 HoloInventory 统一写入。大箱的另一半仅作已缓存标记，不能清空旁边的独立箱子。 */
+    boolean cacheStorageSnapshot(BlockPos3 pos, BlockPos3 paired, Map<ItemKey, Integer> counts,
+                                 int freeSlots, long nowMs) {
+        boolean changed = !counts.equals(storageContents.put(pos, counts));
+        storageFreeSlots.put(pos, freeSlots);
+        storageLastUpdatedMs.put(pos, nowMs);
+        if (paired != null) {
+            Map<ItemKey, Integer> previous = storageContents.put(paired, new LinkedHashMap<>());
+            changed |= previous != null && !previous.isEmpty();
+            storageFreeSlots.put(paired, freeSlots);
+            storageLastUpdatedMs.put(paired, nowMs);
         }
-        return null;
+        cacheDirty = true;
+        return changed;
     }
 
     /**
@@ -2042,15 +2066,7 @@ public final class StationRegistry {
                         }
                     }
                 }
-                storageContents.put(primaryPos, counts);
-                storageFreeSlots.put(primaryPos, freeSlots);
-                storageLastUpdatedMs.put(primaryPos, nowMs);
-                if (secondaryPos != null) {
-                    storageContents.put(secondaryPos, new LinkedHashMap<>());
-                    storageFreeSlots.put(secondaryPos, freeSlots);
-                    storageLastUpdatedMs.put(secondaryPos, nowMs);
-                }
-                cacheDirty = true;
+                cacheStorageSnapshot(primaryPos, secondaryPos, counts, freeSlots, nowMs);
             }
         } catch (Throwable ignored) {}
     }
@@ -2201,35 +2217,13 @@ public final class StationRegistry {
         if (ProductionLineStore.get().isBlockedFromPublicStorageFetch(pos)) {
             return;
         }
-        boolean stockChanged = !counts.equals(storageContents.put(pos, counts));
-        storageFreeSlots.put(pos, freeSlots);
-        storageLastUpdatedMs.put(pos, System.currentTimeMillis());
+        BlockPos3 paired = totalStorageSlots > 27 && mc != null ? findPairedDoubleChestPos(mc.theWorld, pos) : null;
+        boolean stockChanged = cacheStorageSnapshot(pos, paired, counts, freeSlots, System.currentTimeMillis());
         if (!stations.containsKey(pos)) {
             WorldStation ws = WorldStation.storage(pos, RtsI18n.tr("gtnhrts.station.storage", "Storage"));
             stations.put(pos, ws);
             allDiscoveredStations.putIfAbsent(pos, ws);
         }
-        // 在不让相邻另一半大箱子沦为“未缓存状态”（否则会迫使执行器反复去开箱！）的前提下防止大箱子双倍计数：
-        // 在相邻半边箱子名下存入空映射表，使其既贡献 0 个重复物品，又被视为“已缓存”！
-        if (totalStorageSlots > 27) {
-            if (mc != null && mc.theWorld != null) {
-                TileEntity selfTe = mc.theWorld.getTileEntity(pos.x, pos.y, pos.z);
-                if (selfTe instanceof net.minecraft.tileentity.TileEntityChest) {
-                    int[][] dirs = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
-                    for (int[] d : dirs) {
-                        BlockPos3 nb = new BlockPos3(pos.x + d[0], pos.y, pos.z + d[1]);
-                        TileEntity nbTe = mc.theWorld.getTileEntity(nb.x, nb.y, nb.z);
-                        if (nbTe != null && nbTe.getClass() == selfTe.getClass()) {
-                            Map<ItemKey, Integer> previous = storageContents.put(nb, new LinkedHashMap<>());
-                            stockChanged |= previous != null && !previous.isEmpty();
-                            storageFreeSlots.put(nb, freeSlots);
-                            storageLastUpdatedMs.put(nb, System.currentTimeMillis());
-                        }
-                    }
-                }
-            }
-        }
-        cacheDirty = true;
         if (stockChanged) bumpStorageRevision();
         flushStorageCacheIfNeeded(false);
     }
