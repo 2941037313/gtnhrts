@@ -513,6 +513,8 @@ public class RecipePinningRegressionTest {
         assertTrue(PinnedRecipeSpec.isUnsupportedNonCraftingHandler(
                 "enhancedlootbags.nei.LootBagHandler", "enhancedlootbags", "enhancedlootbags"));
         assertTrue(PinnedRecipeSpec.isUnsupportedNonCraftingHandler(
+                "gregtech.nei.GTNEIDefaultHandler", "gt.recipe.fakeassemblyline", "gt.recipe.fakeassemblyline"));
+        assertFalse(PinnedRecipeSpec.isUnsupportedNonCraftingHandler(
                 "gregtech.nei.GTNEIDefaultHandler", "gt.recipe.fakecuttingsaw", "gt.recipe.fakecuttingsaw"));
         assertFalse(PinnedRecipeSpec.isUnsupportedNonCraftingHandler(
                 "gregtech.nei.GTNEIDefaultHandler", "gt.recipe.cuttingsaw", "gt.recipe.cuttingsaw"));
@@ -808,5 +810,24 @@ public class RecipePinningRegressionTest {
                 collectNodeKeysForTest(ch, out);
             }
         }
+    }
+
+    @Test
+    void cuttingCardPinsOnlyTheDisplayedCoolantOnTheExecutableMap() {
+        String map = PinnedRecipeSpec.executableMap("gt.recipe.fakecuttingsaw");
+        assertEquals("gt.recipe.cuttingsaw", map);
+        ItemKey log = ItemKey.of("minecraft:log");
+        ItemKey plank = ItemKey.of("minecraft:planks");
+        ItemKey lubricant = ItemKey.fluid("lubricant");
+        RecipeStep wet = new RecipeStep("water", RecipeStep.Kind.GT_MACHINE, map, 1, -1, 16,
+                List.of(IngredientSpec.consumed(log, 1), IngredientSpec.consumed(ItemKey.fluid("water"), 4)),
+                List.of(), false, plank, 6, List.of());
+        RecipeStep oil = new RecipeStep("oil", RecipeStep.Kind.GT_MACHINE, map, 1, -1, 8,
+                List.of(IngredientSpec.consumed(log, 1), IngredientSpec.consumed(lubricant, 1)),
+                List.of(), false, plank, 6, List.of());
+        List<PinnedRecipeSpec.SlotInput> slots = List.of(PinnedRecipeSpec.SlotInput.single(log, 1),
+                PinnedRecipeSpec.SlotInput.single(lubricant, 1));
+        assertSame(oil, PinnedRecipeSpec.findBestMatchingStep(List.of(wet, oil), map, -1, slots));
+        assertNull(PinnedRecipeSpec.findBestMatchingStep(List.of(wet), map, -1, slots));
     }
 }

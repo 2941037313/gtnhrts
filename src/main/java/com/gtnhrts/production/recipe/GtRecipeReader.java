@@ -51,6 +51,7 @@ final class GtRecipeReader {
             "gt.recipe.disassembler",
             "gt.recipe.researchstation",
             "gt.recipe.fakeassemblyline",
+            "gt.recipe.fakecuttingsaw",
             "gt.recipe.recycler"
     ));
 

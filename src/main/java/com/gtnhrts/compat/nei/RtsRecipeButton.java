@@ -523,6 +523,7 @@ public final class RtsRecipeButton extends GuiRecipeButton {
         List<PinnedRecipeSpec.SlotInput> slots = new ArrayList<>();
         GTRecipe gtRecipe = tryExtractGtRecipe(ref);
         boolean isTinkers = machineId != null && machineId.startsWith("tconstruct:");
+        FluidStack cuttingFluid = null;
 
         if (gtRecipe != null) {
             if (gtRecipe.mInputs != null) {
@@ -544,6 +545,15 @@ public final class RtsRecipeButton extends GuiRecipeButton {
             for (PositionedStack ps : ingStacks) {
                 if (ps == null) continue;
                 FluidStack tankFs = extractFluidFromPositionedStack(ps);
+                // 合并卡的 mFluidInputs 只记录第一种切削液，各变体用量也可能不同。
+                if ("gt.recipe.cuttingsaw".equals(machineId) && gtRecipe != null) {
+                    FluidStack shown = ps.item == null ? null : ItemKeyAdapter.getDisplayFluid(ps.item);
+                    if (shown == null) shown = tankFs;
+                    if (shown != null && shown.getFluid() != null && shown.amount > 0) {
+                        cuttingFluid = shown;
+                        continue;
+                    }
+                }
                 if (tankFs != null && tankFs.getFluid() != null && gtRecipe == null) {
                     ItemKey fk = isTinkers
                             ? ItemKeyAdapter.fromSmelteryFluid(tankFs)
@@ -636,7 +646,9 @@ public final class RtsRecipeButton extends GuiRecipeButton {
                     slots.add(PinnedRecipeSpec.SlotInput.single(ik, 1));
                 }
             }
-            if (gtRecipe.mFluidInputs != null) {
+            if (cuttingFluid != null) {
+                slots.add(PinnedRecipeSpec.SlotInput.single(ItemKeyAdapter.fromFluid(cuttingFluid), cuttingFluid.amount));
+            } else if (gtRecipe.mFluidInputs != null) {
                 for (FluidStack fs : gtRecipe.mFluidInputs) {
                     if (fs == null || fs.getFluid() == null || fs.amount <= 0) continue;
                     ItemKey fk = ItemKeyAdapter.fromFluid(fs);
@@ -795,7 +807,7 @@ public final class RtsRecipeButton extends GuiRecipeButton {
             if (handler instanceof GTNEIDefaultHandler) {
                 RecipeMap<?> map = ((GTNEIDefaultHandler) handler).getRecipeMap();
                 if (map != null && map.unlocalizedName != null && !map.unlocalizedName.isEmpty()) {
-                    return map.unlocalizedName;
+                    return PinnedRecipeSpec.executableMap(map.unlocalizedName);
                 }
             }
         } catch (LinkageError | RuntimeException ignored) {}

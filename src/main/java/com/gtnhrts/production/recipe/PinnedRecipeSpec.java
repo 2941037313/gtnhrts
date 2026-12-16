@@ -56,8 +56,7 @@ public final class PinnedRecipeSpec {
         if (cls.contains("neiinfusedseed")) return true;
         if (cls.contains("orevein") || cls.contains("gtneioreplugin")) return true;
 
-        return "gt.recipe.fakecuttingsaw".equals(mid)
-                || "gt.recipe.fakeassemblyline".equals(mid)
+        return "gt.recipe.fakeassemblyline".equals(mid)
                 || "gt.recipe.scanner".equals(mid)
                 || "gt.recipe.replicator".equals(mid)
                 || "gt.recipe.massfab".equals(mid)
@@ -65,6 +64,11 @@ public final class PinnedRecipeSpec {
                 || "gt.recipe.disassembler".equals(mid)
                 || "gt.recipe.researchstation".equals(mid)
                 || "gt.recipe.recycler".equals(mid);
+    }
+
+    /** NEI 将切割机的多种切削液合成一张展示卡，执行和钉选仍用真实配方表。 */
+    public static String executableMap(String map) {
+        return "gt.recipe.fakecuttingsaw".equals(map) ? "gt.recipe.cuttingsaw" : map;
     }
 
     public static String resolveMachineIdFromNames(String handlerClassName, String overlayId, String fallbackHandlerId) {
@@ -109,7 +113,7 @@ public final class PinnedRecipeSpec {
         if (ov.contains("cauldron") || cls.contains("cauldron")) {
             return "gt.recipe.cauldron";
         }
-        return fallbackHandlerId != null ? fallbackHandlerId : "";
+        return executableMap(fallbackHandlerId != null ? fallbackHandlerId : "");
     }
 
     /** 在已索引的配方中明确选择一条，矿辞槽仍交给规划器按库存选材。 */
