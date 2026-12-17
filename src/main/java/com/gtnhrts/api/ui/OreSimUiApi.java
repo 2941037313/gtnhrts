@@ -12,6 +12,8 @@ import com.gtnhrts.features.mining.seedcracker.GtnhSeedCracker;
 import com.gtnhrts.features.mining.seedcracker.GtnhSeedCrackerMath;
 import com.gtnhrts.features.mining.seedcracker.SeedObservations;
 import com.gtnhrts.features.mining.seedcracker.WorldFeatureScanner;
+import com.gtnhrts.features.mining.seedcracker.TerrainProfile;
+import com.gtnhrts.features.mining.seedcracker.VeinEvidence;
 import net.minecraft.client.Minecraft;
 
 import java.util.ArrayList;
@@ -29,6 +31,9 @@ public final class OreSimUiApi {
     private static final OreSimUiApi INSTANCE = new OreSimUiApi();
 
     public static final class OreSimStatusSnapshot {
+        public final TerrainProfile terrain;
+        public final VeinEvidence evidence;
+        public final boolean predictionBlocked;
         public final boolean hasSeed;
         public final long activeSeed;
         public final MiningManager.SeedSource seedSource;
@@ -56,6 +61,10 @@ public final class OreSimUiApi {
                                     boolean showVeinCenters,
                                     boolean showFluidFields,
                                     boolean showAllVeinsInEsp) {
+            MiningManager mgr = MiningManager.get();
+            this.terrain = mgr.getSeedCracker().getScanner().getTerrain();
+            this.evidence = mgr.getVeinEvidence();
+            this.predictionBlocked = mgr.isPredictionBlocked();
             this.hasSeed = hasSeed;
             this.activeSeed = activeSeed;
             this.seedSource = seedSource;
@@ -201,7 +210,11 @@ public final class OreSimUiApi {
     // -------------------------------------------------------------------------
 
     public void setWorldSeed(long seed, boolean persist) {
-        MiningManager.get().setWorldSeed(seed, MiningManager.SeedSource.MANUAL, persist);
+        applyManualSeed(seed, false, persist);
+    }
+
+    private boolean applyManualSeed(long seed, boolean oreOnly, boolean persist) {
+        if (!MiningManager.get().tryManualSeed(seed, oreOnly, persist)) return false;
         invalidateCaches();
         Minecraft mc = Minecraft.getMinecraft();
         if (mc != null && mc.theWorld != null && mc.thePlayer != null) {
@@ -209,6 +222,7 @@ public final class OreSimUiApi {
             warmSnapshotsAsync(seed, dimId, GtnhOreSimulator.getDimensionName(mc.theWorld),
                     mc.thePlayer.posX, mc.thePlayer.posZ);
         }
+        return true;
     }
 
     public void clearSeed() {
@@ -551,13 +565,17 @@ public final class OreSimUiApi {
             return UiActionResult.fail("INVALID_SEED", RtsI18n.zhEn(
                     "种子数值无效。请检查 64 位整数或 S48 的范围。", "Invalid seed. Check the 64-bit integer or S48 range."));
         }
+        if (!applyManualSeed(seed.value(), seed.oreOnly(), persist)) return seedMismatch();
         if (seed.oreOnly()) {
-            MiningManager.get().setWorldSeed(seed.value(), MiningManager.SeedSource.ORE_ONLY, false);
-            invalidateCaches();
             return UiActionResult.ok(RtsI18n.zhEn("本次仅使用 S48 预测矿脉。", "Using S48 for ore predictions this session."));
         }
-        setWorldSeed(seed.value(), persist);
         return UiActionResult.ok(RtsI18n.zhEn("已应用世界种子 ", "Applied world seed ") + seed.value());
+    }
+
+    private static UiActionResult seedMismatch() {
+        return UiActionResult.fail("SEED_MISMATCH", RtsI18n.zhEn(
+                "地形或已探明矿脉与输入不符。未应用，原种子不变。",
+                "Terrain or vein mismatch. Input rejected. Previous seed unchanged."));
     }
 
     public void setAutoScanSeedFeatures(boolean enabled) {
@@ -575,6 +593,7 @@ public final class OreSimUiApi {
         int r = Math.max(1, Math.min(8, radiusChunks));
         int scanned = MiningManager.get().getSeedCracker().getScanner()
                 .scanLoadedChunksNow(mc.theWorld, pcx, pcz, r);
+        MiningManager.get().refreshSurvey();
         return UiActionResult.ok(RtsI18n.zhEn("已扫描 " + scanned + " 个已加载区块（半径 " + r + "ch）。",
                 "Scanned " + scanned + " loaded chunks (radius " + r + "ch)."));
     }
@@ -627,8 +646,8 @@ public final class OreSimUiApi {
             if (mc.theWorld == world && manager.applyRecoveredSeed(result, revision)) invalidateCaches();
         }));
         return started
-                ? UiActionResult.ok(RtsI18n.zhEn("已启动后台多线程种子反推（48-bit S48 → 64-bit GenLayer）",
-                        "Started background multi-threaded SeedCracker (48-bit S48 -> 64-bit GenLayer)"))
+                ? UiActionResult.ok(RtsI18n.zhEn("正在反推，按主世界类型核对候选种子。",
+                        "Checking seed candidates against the Overworld type."))
                 : UiActionResult.fail("CRACK_FAILED", cracker.getStatusDetail());
     }
 

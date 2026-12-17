@@ -45,6 +45,7 @@ public final class GtnhSeedCracker {
         final AtomicLong total = new AtomicLong(1);
         Thread worker;
         volatile SeedResolution result;
+        TerrainProfile terrain;
     }
 
     private volatile Search current = new Search();
@@ -89,7 +90,8 @@ public final class GtnhSeedCracker {
 
     public boolean isCurrent(SeedResolution result) {
         Search run = current;
-        return result != null && run.result == result && !run.cancelled.get();
+        return result != null && run.result == result && !run.cancelled.get()
+                && scanner.getTerrain().compatibleWith(run.terrain);
     }
 
     public synchronized void cancel() {
@@ -129,6 +131,15 @@ public final class GtnhSeedCracker {
         crackedSeed64 = null;
         crackedStructureSeeds = Collections.emptyList();
 
+        scanner.identifyWorld(world);
+        TerrainProfile terrain = scanner.getTerrain();
+        if (world == null || world.provider == null || world.provider.dimensionId != 0 || terrain.conflict()) {
+            status = Status.FAILED;
+            statusDetail = terrain.conflict() ? terrainConflictMessage()
+                    : RtsI18n.zhEn("请回到主世界再反推种子。", "Return to the Overworld to recover the seed.");
+            return false;
+        }
+
         List<StructureObs> structs = scanner.getStructures();
         List<GtnhVeinObs> veins = scanner.getGtnhVeins();
         List<BiomeObs> biomes = scanner.getBiomes();
@@ -157,6 +168,7 @@ public final class GtnhSeedCracker {
                 : null;
 
         Search run = new Search();
+        run.terrain = terrain;
         current = run;
         status = Status.CRACKING_48;
         statusDetail = RtsI18n.trf("gtnhrts.cracker.cracking_48",
@@ -181,7 +193,7 @@ public final class GtnhSeedCracker {
                     0, 1 << 28, SeedResolution.MAX_CANDIDATES + 1, run.cancelled, run.checked, run.total);
 
             // RWG、RTG 的群系生成不服从原版 GenLayer，不能用它们补出高 16 位。
-            boolean verify = !biomes.isEmpty() && usesVanillaBiomes(worldType) && !candidates.isEmpty()
+            boolean verify = run.terrain.allowsVanillaCheck() && !biomes.isEmpty() && usesVanillaBiomes(worldType) && !candidates.isEmpty()
                     && candidates.size() <= SeedResolution.MAX_CANDIDATES;
             synchronized (this) {
                 if (current != run || run.cancelled.get()) return;
@@ -202,6 +214,26 @@ public final class GtnhSeedCracker {
             SeedResolution result = SeedResolution.resolve(candidates, biomeCheck, run.cancelled);
             synchronized (this) {
                 if (current != run || run.cancelled.get()) return;
+                TerrainProfile latest = scanner.getTerrain();
+                if (!latest.compatibleWith(run.terrain)) {
+                    status = Status.FAILED;
+                    statusDetail = terrainConflictMessage();
+                    return;
+                }
+                if (result.seed() != null) {
+                    VeinEvidence evidence = checkVeins(result.seed(), pool);
+                    if (evidence.contradictsSeed()) {
+                        status = Status.FAILED;
+                        statusDetail = RtsI18n.zhEn("候选种子与已探明矿脉不符，未应用。", "Candidate disagrees with surveyed veins. Not applied.");
+                        return;
+                    }
+                    if (result.kind() == SeedResolution.Kind.ORE_ONLY && !evidence.supportsSeed()) {
+                        status = Status.AMBIGUOUS;
+                        statusDetail = RtsI18n.zhEn("仅得到低位候选，请再探明几处矿脉后重试。",
+                                "Found a low-bit candidate. Survey more veins and retry.");
+                        return;
+                    }
+                }
                 run.result = result;
                 publish(result);
                 if (result.seed() != null && onResolved != null) onResolved.accept(result);
@@ -214,6 +246,17 @@ public final class GtnhSeedCracker {
                 statusDetail = RtsI18n.trf("gtnhrts.cracker.error", "Error: %s", String.valueOf(e.getMessage()));
             }
         }
+    }
+
+    private static String terrainConflictMessage() {
+        return RtsI18n.zhEn("地形信息不一致，已停止反推。请核对主世界并重新扫描。",
+                "Terrain mismatch. Check the Overworld and rescan.");
+    }
+
+    public VeinEvidence checkVeins(long seed, DimensionVeinPool pool) {
+        if (pool == null || !pool.respectsHeights || pool.veins.isEmpty()) return VeinEvidence.NONE;
+        return VeinEvidence.check(seed, scanner.getGtnhVeins(), pool.veins, pool.totalWeight, pool.oreVeinChance,
+                GtnhOreSimulator.placementAttempts());
     }
 
     private void publish(SeedResolution result) {

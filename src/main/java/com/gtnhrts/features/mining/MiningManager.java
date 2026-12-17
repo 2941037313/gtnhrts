@@ -11,7 +11,9 @@ import com.gtnhrts.features.mining.math.GtnhOreSimMath.PredictedOre;
 import com.gtnhrts.features.mining.math.GtnhOreSimMath.VeinRoll;
 import com.gtnhrts.features.mining.math.GtnhOreSimMath;
 import com.gtnhrts.features.mining.seedcracker.GtnhSeedCracker;
+import com.gtnhrts.features.mining.seedcracker.SeedObservations.GtnhVeinObs;
 import com.gtnhrts.features.mining.seedcracker.SeedResolution;
+import com.gtnhrts.features.mining.seedcracker.VeinEvidence;
 import cpw.mods.fml.common.Loader;
 import cpw.mods.fml.common.eventhandler.SubscribeEvent;
 import cpw.mods.fml.common.gameevent.TickEvent;
@@ -56,7 +58,7 @@ public final class MiningManager {
         }
     }
 
-    private record CachedVeinRoll(VeinRoll first, VeinRoll roll, TerrainCoverage terrain, Observation observed) {}
+    private record CachedVeinRoll(VeinRoll first, VeinRoll roll, TerrainCoverage terrain, Observation observed, GtnhVeinObs scan) {}
 
     private static final MiningManager INSTANCE = new MiningManager();
     /** 必须大于 (2 * maxChunkRadius + 1)^2 = (2 * 8 + 1)^2 = 289，以防在半径 >= 129 时发生缓存反复抖动淘汰。 */
@@ -82,6 +84,10 @@ public final class MiningManager {
     private int lastCenterCx = Integer.MIN_VALUE;
     private int lastCenterCz = Integer.MIN_VALUE;
     private int beaconRefreshCooldown = 0;
+    private long lastVeinRevision = -1;
+    private volatile VeinEvidence evidence = VeinEvidence.NONE;
+    private volatile boolean predictionBlocked;
+    private boolean recoveredLowBits;
 
     private MiningManager() {}
 
@@ -102,11 +108,19 @@ public final class MiningManager {
     }
 
     public boolean hasSeed() {
-        return hasSeed;
+        return hasSeed && !predictionBlocked;
+    }
+
+    public boolean isPredictionBlocked() {
+        return predictionBlocked;
+    }
+
+    public VeinEvidence getVeinEvidence() {
+        return evidence;
     }
 
     public boolean hasWorldSeed() {
-        return hasSeed && seedSource != SeedSource.ORE_ONLY;
+        return hasSeed() && seedSource != SeedSource.ORE_ONLY;
     }
 
     public long getSeedRevision() {
@@ -126,10 +140,27 @@ public final class MiningManager {
         this.activeSeed = seed;
         this.hasSeed = true;
         this.seedSource = source != null ? source : SeedSource.MANUAL;
+        recoveredLowBits = false;
+        lastVeinRevision = -1;
         invalidateSimulationCaches();
+        refreshSurvey();
         if (persist && hasWorldSeed() && !currentWorldKey.isEmpty()) {
             MiningConfig.saveSeed(currentWorldKey, seed);
         }
+    }
+
+    private VeinEvidence checkVeins(long seed) {
+        return Loader.isModLoaded("gregtech")
+                ? seedCracker.checkVeins(seed, GtnhOreSimulator.getDimensionPool(null, "Overworld"))
+                : VeinEvidence.NONE;
+    }
+
+    /** 先核验再切换。输错种子时继续使用原来的有效记录。 */
+    public synchronized boolean tryManualSeed(long seed, boolean oreOnly, boolean persist) {
+        refreshSurvey();
+        if (seedCracker.getScanner().getTerrain().conflict() || checkVeins(seed).contradictsSeed()) return false;
+        setWorldSeed(seed, oreOnly ? SeedSource.ORE_ONLY : SeedSource.MANUAL, persist && !oreOnly);
+        return hasSeed();
     }
 
     /** 反推结果只能更新发起任务时的世界和种子，不能覆盖手填值或单人世界的真实种子。 */
@@ -140,10 +171,16 @@ public final class MiningManager {
         boolean full = result.kind() == SeedResolution.Kind.WORLD;
         if (!full && (result.kind() != SeedResolution.Kind.ORE_ONLY || seedSource == SeedSource.CRACKED)) return false;
 
+        // 后台求解结束到主线程接收结果之间，玩家仍可增删矿点。
+        VeinEvidence latest = checkVeins(result.seed());
+        if (latest.contradictsSeed() || (!full && !latest.supportsSeed())) return false;
+
         // 老文件未区分手填和自动保存。即使中途使用过临时低位，也保留已有文件中的数值。
         boolean persist = full && MiningConfig.getSavedSeed(currentWorldKey) == null;
         setWorldSeed(result.seed(), full ? SeedSource.CRACKED : SeedSource.ORE_ONLY, persist);
-        return true;
+        recoveredLowBits = !full;
+        refreshSurvey();
+        return hasSeed();
     }
 
     public synchronized void clearSeed() {
@@ -151,7 +188,40 @@ public final class MiningManager {
         this.hasSeed = false;
         this.activeSeed = 0L;
         this.seedSource = SeedSource.NONE;
+        evidence = VeinEvidence.NONE;
+        predictionBlocked = false;
+        recoveredLowBits = false;
         invalidateSimulationCaches();
+    }
+
+    /** 只在矿点有增删时重新计分。后续观测推翻旧记录时暂停使用，保留文件供玩家核对。 */
+    public void refreshSurvey() {
+        var scanner = seedCracker.getScanner();
+        long revision = scanner.getVeinRevision();
+        if (revision != lastVeinRevision) {
+            GtnhVeinObs change = scanner.singleChangeSince(lastVeinRevision);
+            lastVeinRevision = revision;
+            if (change == null) {
+                chunkOreCache.clear();
+            } else if (change.dimId == currentDimId) {
+                // 与 simulateChunk 查找潜在矿脉中心的范围对称，避免每探明一个矿点重建整片透视缓存。
+                for (int x = change.oreseedX - 2; x <= change.oreseedX + 2; x++) {
+                    for (int z = change.oreseedZ - 2; z <= change.oreseedZ + 2; z++) {
+                        chunkOreCache.remove(GtnhOreSimMath.packChunkPos(x, z));
+                    }
+                }
+            }
+            beaconRefreshCooldown = 0;
+            if (change == null || change.dimId == 0) evidence = hasSeed ? checkVeins(activeSeed) : VeinEvidence.NONE;
+        }
+        boolean blocked = hasSeed && seedSource != SeedSource.SINGLEPLAYER
+                && (scanner.getTerrain().conflict() || evidence.contradictsSeed()
+                    || (recoveredLowBits && !evidence.supportsSeed()));
+        if (blocked != predictionBlocked) {
+            predictionBlocked = blocked;
+            if (blocked && miner.isActive()) miner.stop(false);
+            invalidateSimulationCaches();
+        }
     }
 
     public synchronized void invalidateSimulationCaches() {
@@ -233,17 +303,18 @@ public final class MiningManager {
         long key = GtnhOreSimMath.packChunkPos(first.oreseedX, first.oreseedZ);
         TerrainCoverage terrain = GtnhOreSimulator.terrainCoverage(world, first.oreseedX, first.oreseedZ);
         Observation observed = VisualProspectingBridge.getVein(world, dimId, first.oreseedX, first.oreseedZ);
-        if (terrain == TerrainCoverage.UNLOADED && observed == null) return first;
+        GtnhVeinObs scan = GtnhOreSimulator.scannedVein(world, dimId, first.oreseedX, first.oreseedZ);
+        if (terrain == TerrainCoverage.UNLOADED && observed == null && scan == null) return first;
         CachedVeinRoll cached = veinRollCache.get(key);
         // 切换语言或重建维度矿脉池时，同一个位置也需要更新显示名。
         if (cached != null && cached.first.oreveinSeed == first.oreveinSeed && cached.first.vein == first.vein
-                && cached.terrain == terrain && Objects.equals(cached.observed, observed)) {
+                && cached.terrain == terrain && cached.scan == scan && Objects.equals(cached.observed, observed)) {
             return cached.roll;
         }
         VeinRoll roll = GtnhOreSimulator.resolvePlacement(first, GtnhOreSimulator.getDimensionPool(world, dimName),
-                world, observed, terrain);
+                world, observed, scan, terrain);
         if (veinRollCache.size() >= MAX_CACHED_VEIN_ROLLS) veinRollCache.clear();
-        veinRollCache.put(key, new CachedVeinRoll(first, roll, terrain, observed));
+        veinRollCache.put(key, new CachedVeinRoll(first, roll, terrain, observed, scan));
         return roll;
     }
 
@@ -254,12 +325,10 @@ public final class MiningManager {
         if (mc == null || mc.theWorld == null || mc.thePlayer == null) {
             if (!currentWorldKey.isEmpty()) {
                 miner.stop(false);
-                seedCracker.cancel();
+                seedCracker.reset();
                 currentWorldKey = "";
                 currentDimId = Integer.MIN_VALUE;
-                hasSeed = false;
-                seedSource = SeedSource.NONE;
-                invalidateSimulationCaches();
+                clearSeed();
             }
             return;
         }
@@ -291,13 +360,16 @@ public final class MiningManager {
             tryAutoDetectSingleplayerSeed();
         }
 
+        seedCracker.getScanner().identifyWorld(world);
         // 1. 被动式 SeedCracker 世界特征扫描（限流为每 tick 最多 2 个区块）
         if (MiningConfig.autoScanSeedFeatures) {
             seedCracker.getScanner().tickScan(mc);
         }
 
+        refreshSurvey();
+
         // 2. 当 ESP 透视或自动挖矿机需要时，在玩家周围增量填充 OreSim 区块预测缓存
-        if (hasSeed && (MiningConfig.espEnabled || miner.isActive()) && Loader.isModLoaded("gregtech")) {
+        if (hasSeed() && (MiningConfig.espEnabled || miner.isActive()) && Loader.isModLoaded("gregtech")) {
             updateLocalSimulationCache(mc, world, dimId);
         }
 

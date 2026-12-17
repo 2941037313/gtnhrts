@@ -33,8 +33,8 @@ import java.util.stream.IntStream;
  *       结合 {@code INV_LCG_MULT = 0xDFE05BCB1365L} 一步逆推 {@code S48}，并同时校验
  *       {@code LootGames} 地下解谜地牢、{@code AE2} 陨石天石箱、{@code VillageNames} 海底神殿以及
  *       <b>GTNH 大型矿脉</b>（{@code Fnv1a64 + XSTR} 严格仅依赖低 48 位 {@code S48}），实现 15x~30x 加速！</li>
- *   <li><b>阶段 3（高 16 位群系/油田提升）</b>：对幸存的 {@code S48} 遍历 65,536 种高 16 位扩展还原 64 位种子；
- *       即使在 RWG / BOP 等模组世界类型下，破解出的 {@code S48} 也已可 100% 精确解锁全部维度的 GTNH 矿脉雷达！</li>
+ *   <li><b>阶段 3（世界类型核验）</b>：仅在已确认使用原版群系算法时校验高 16 位。
+ *       RWG 的低 48 位可确定矿脉抽取序列，最终矿种还需结合地形和已发现的矿石复核。</li>
  * </ol>
  */
 public final class GtnhSeedCrackerMath {

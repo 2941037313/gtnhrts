@@ -8,6 +8,7 @@ import com.gtnhrts.features.mining.math.GtnhOreSimMath.PredictedOre;
 import com.gtnhrts.features.mining.math.GtnhOreSimMath;
 import com.gtnhrts.features.mining.math.GtnhOreSimMath.VeinDef;
 import com.gtnhrts.features.mining.math.GtnhOreSimMath.VeinRoll;
+import com.gtnhrts.features.mining.seedcracker.SeedObservations.GtnhVeinObs;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -104,5 +105,16 @@ class VeinPlacementResolverTest {
                     return false;
                 });
         assertSame(match, chosen);
+    }
+    @Test
+    void realOreBandCorrectsAValidStoneLayerAndWrongSameOreHeight() {
+        var scan = new GtnhVeinObs(0, "Overworld", 0, 0, "diamond", 9, 17, 38);
+        VeinRoll[] rolls = { attempt(0, "salt", 60), attempt(1, "diamond", 43), attempt(2, "diamond", 13) };
+        assertSame(rolls[2], VeinPlacementResolver.choose(3, i -> rolls[i],
+                null, scan, r -> true, r -> true));
+        assertSame(rolls[0], VeinPlacementResolver.choose(3, i -> rolls[i],
+                new Observation("salt", false), scan, r -> true, r -> true));
+        assertNull(VeinPlacementResolver.choose(3, i -> rolls[i],
+                new Observation("diamond", true), scan, r -> true, r -> true));
     }
 }

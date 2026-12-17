@@ -768,6 +768,7 @@ public final class OreMiningController {
     }
 
     private VeinRoll recheckTarget(World world, VeinRoll selected) {
+        if (manager.isPredictionBlocked()) return null;
         if (!manager.hasSeed()) return selected;
         VeinRoll current = GtnhOreSimulator.predictVeinAtOreChunk(manager.getActiveSeed(),
                 world.provider.dimensionId, GtnhOreSimulator.getDimensionName(world),

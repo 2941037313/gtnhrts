@@ -9,6 +9,8 @@ import com.gtnhrts.features.mining.math.GtnhOreSimMath.VeinDef;
 import com.gtnhrts.features.mining.math.GtnhOreSimMath.VeinRoll;
 import com.gtnhrts.features.mining.math.GtnhOreSimMath;
 import com.gtnhrts.features.mining.math.PureXstr;
+import com.gtnhrts.features.mining.seedcracker.SeedObservations.GtnhVeinObs;
+import net.minecraft.client.Minecraft;
 import cpw.mods.fml.common.Loader;
 import galacticgreg.api.ModDimensionDef;
 import galacticgreg.api.enums.DimensionDef;
@@ -302,7 +304,21 @@ public final class GtnhOreSimulator {
         VeinRoll first = GtnhOreSimMath.rollVeinAttempt(seed, 0, pool.veins, pool.totalWeight, oreseedX, oreseedZ);
         if (world == null || first == null) return first;
         Observation observation = VisualProspectingBridge.getVein(world, dimId, oreseedX, oreseedZ);
-        return resolvePlacement(first, pool, world, observation, terrainCoverage(world, oreseedX, oreseedZ));
+        return resolvePlacement(first, pool, world, observation, scannedVein(world, dimId, oreseedX, oreseedZ),
+                terrainCoverage(world, oreseedX, oreseedZ));
+    }
+
+    static GtnhVeinObs scannedVein(World world, int dimId, int x, int z) {
+        if (world == null || !world.isRemote || world.provider == null || world.provider.dimensionId != dimId) return null;
+        Minecraft mc = Minecraft.getMinecraft();
+        if (mc == null || mc.theWorld != world || !mc.func_152345_ab()) return null;
+        GtnhVeinObs vein = MiningManager.get().getSeedCracker().getScanner().getVein(dimId, x, z);
+        // GT 普通矿脉固定九层。跨多个高度带的样本不足以确定这次放矿位置。
+        return vein != null && vein.observedMaxY - vein.observedMinY <= 8 ? vein : null;
+    }
+
+    public static int placementAttempts() {
+        return Math.min(GTValues.oreveinAttempts, GTValues.oreveinMaxPlacementAttempts);
     }
 
     enum TerrainCoverage { UNLOADED, PARTIAL, COMPLETE }
@@ -315,17 +331,18 @@ public final class GtnhOreSimulator {
     }
 
     static VeinRoll resolvePlacement(VeinRoll first, DimensionVeinPool pool, World world,
-                                     Observation observation, TerrainCoverage terrain) {
+                                     Observation observation, GtnhVeinObs scan, TerrainCoverage terrain) {
         int x = first.oreseedX;
         int z = first.oreseedZ;
         // GT 分别限制抽取次数和地形不适合时的重试次数，不能把重试上限写死为四次。
-        int attempts = Math.min(GTValues.oreveinAttempts, GTValues.oreveinMaxPlacementAttempts);
+        int attempts = placementAttempts();
         boolean checkHeight = terrain != TerrainCoverage.UNLOADED && pool.respectsHeights;
-        if (!checkHeight && observation == null) return first;
+        if (!pool.respectsHeights) scan = null;
+        if (!checkHeight && observation == null && scan == null) return first;
         return VeinPlacementResolver.choose(attempts,
                 i -> i == 0 ? first : GtnhOreSimMath.rollVeinAttempt(first.oreveinSeed, i,
                         pool.veins, pool.totalWeight, x, z),
-                observation, checkHeight ? roll -> GtnhOreSimMath.anyOreInChunk(roll, x, z,
+                observation, scan, checkHeight ? roll -> GtnhOreSimMath.anyOreInChunk(roll, x, z,
                         (bx, by, bz, role) -> isStoneOrOre(world, bx, by, bz)) : null,
                 // 没有探矿记录且完整放矿区域内无合法落点时，不能再把首抽当成矿脉。
                 // 探明过的矿可能只剩边缘，只有整条矿脉高度带都为空才排除它。

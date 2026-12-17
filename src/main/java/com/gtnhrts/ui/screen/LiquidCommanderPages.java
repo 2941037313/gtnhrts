@@ -28,6 +28,7 @@ import com.gtnhrts.features.mining.MiningConfig;
 import com.gtnhrts.features.mining.MiningManager;
 import com.gtnhrts.features.mining.seedcracker.GtnhSeedCracker;
 import com.gtnhrts.features.mining.seedcracker.SeedObservations;
+import com.gtnhrts.features.mining.seedcracker.TerrainProfile;
 import com.gtnhrts.features.mining.seedcracker.WorldFeatureScanner;
 import com.gtnhrts.production.lines.ProductionLine;
 import com.gtnhrts.ui.glass.LiquidGlassRenderer;
@@ -1300,7 +1301,7 @@ final class LiquidCommanderPages {
         RtsTrueTypeFont fSub = RtsTrueTypeFont.regular(11.0f);
 
         String srcName = formatSeedSourceLabel(st.seedSource);
-        String seedBadge = st.hasSeed
+        String seedBadge = st.predictionBlocked ? RtsI18n.zhEn("核对未通过，预测暂停", "Check failed · paused") : st.hasSeed
                 ? (srcName + ": " + st.activeSeed)
                 : RtsI18n.zhEn("未配置种子 (可反推)", "No Seed (Recovery Available)");
         String badgeTone = !st.hasSeed || st.seedSource == MiningManager.SeedSource.ORE_ONLY
@@ -1315,8 +1316,8 @@ final class LiquidCommanderPages {
                 : RtsI18n.zhEn("关闭", "OFF");
         String minerSummary = st.minerStatus.isEmpty() ? RtsI18n.zhEn("待机", "Idle") : st.minerStatus;
         fSub.draw(fSub.trim(RtsI18n.zhEn(
-                "搜索半径 " + oreRadiusChunks + "ch · ESP：" + espSummary + " · 采矿状态：" + minerSummary,
-                "Radius " + oreRadiusChunks + "ch · ESP: " + espSummary + " · Miner: " + minerSummary), Math.max(120, w)), x, y + 25, pal.muted);
+                terrainLabel(st) + " · 半径 " + oreRadiusChunks + "ch · ESP " + espSummary + " · " + minerSummary,
+                terrainLabel(st) + " · Radius " + oreRadiusChunks + "ch · ESP " + espSummary + " · " + minerSummary), Math.max(120, w)), x, y + 25, pal.muted);
 
         // 4 个带滑动指示的 TRM-UI 标签页（与定稿 Web 预览版 1:1 对齐！）
         int ty = y + 46;
@@ -1413,10 +1414,12 @@ final class LiquidCommanderPages {
             }
             ui.drawThinScrollBar(x + w - 5, listY + 2, listH - 4, vScroll, vis, veins.size());
             if (veins.isEmpty()) {
-                List<String> eLines = fReg.wrap(RtsI18n.zhEn(
-                        "暂无预测矿脉。单人请点「读取单人」，多人服请点「✦ 种子反推」纯客户端反推 48-bit S48 种子。",
-                        "No predicted veins yet. Click 'SP Seed' in singleplayer, or '✦ Seed Recovery' on multiplayer servers to crack the 48-bit S48 seed client-side."),
-                        Math.max(120, w - 32), 3);
+                String message = st.predictionBlocked
+                        ? RtsI18n.zhEn("地形或矿脉核对未通过，请在「种子反推」检查样本并重新扫描。",
+                                "Terrain or veins disagree. Check the samples and rescan in Seed Recovery.")
+                        : RtsI18n.zhEn("暂无匹配矿脉。请检查筛选条件或在「种子反推」中核对种子。",
+                                "No matching veins. Check the filter or verify the seed in Seed Recovery.");
+                List<String> eLines = fReg.wrap(message, Math.max(120, w - 32), 3);
                 ui.drawCard(x, listY, w, Math.max(64, 22 + eLines.size() * 18), false);
                 int ey = listY + 14;
                 for (String ln : eLines) { fReg.draw(ln, x + 16, ey, pal.muted); ey += 18; }
@@ -1430,7 +1433,7 @@ final class LiquidCommanderPages {
             BlockPos3 oilFeet = RtsUiApi.world().getPlayerFeet();
             int ocx = oilFeet != null ? (oilFeet.x >> 4) : 0;
             int ocz = oilFeet != null ? (oilFeet.z >> 4) : 0;
-            String oKey = activeLang + "|" + st.seedSource + "|" + st.activeSeed + "|" + ocx + "," + ocz + "|" + queryFinal;
+            String oKey = activeLang + "|" + st.hasSeed + "|" + st.seedSource + "|" + st.activeSeed + "|" + ocx + "," + ocz + "|" + queryFinal;
             long oilNow = System.currentTimeMillis();
             long oTtl = cachedOreOils.isEmpty() ? 300L : 1500L;
             if (!oKey.equals(cachedOilsKey) || (oilNow - lastOilsQueryMs) >= oTtl) {
@@ -1464,7 +1467,9 @@ final class LiquidCommanderPages {
             }
             ui.drawThinScrollBar(x + w - 5, listY + 2, listH - 4, oScroll, vis, oils.size());
             if (oils.isEmpty()) {
-                String emptyOilMessage = st.seedSource == MiningManager.SeedSource.ORE_ONLY
+                String emptyOilMessage = st.predictionBlocked
+                        ? RtsI18n.zhEn("种子核对未通过，油田预测已暂停。", "Seed check failed. Oil predictions paused.")
+                        : st.seedSource == MiningManager.SeedSource.ORE_ONLY
                         ? RtsI18n.zhEn("当前仅启用矿脉预测。请在「种子反推」里应用完整种子。若旧记录就是完整种子，重新应用一次即可。",
                                 "Ores only. Apply the full seed in Seed Recovery. If the old value is complete, reapply it once.")
                         : RtsI18n.zhEn("暂无匹配油田。请检查搜索条件及世界种子。",
@@ -1483,6 +1488,21 @@ final class LiquidCommanderPages {
         }
     }
 
+    private static String terrainLabel(OreSimUiApi.OreSimStatusSnapshot st) {
+        TerrainProfile t = st.terrain;
+        String type = switch (t.declared()) {
+            case VANILLA -> RtsI18n.zhEn("原版", "Vanilla");
+            case UNKNOWN -> RtsI18n.zhEn("主世界待识别", "Overworld unknown");
+            case OTHER -> RtsI18n.zhEn("自定义地形", "Custom terrain");
+            default -> t.declared().name();
+        };
+        if (t.conflict()) return type + RtsI18n.zhEn(" · 地形冲突", " · Terrain mismatch");
+        if (t.confirmedRwgFamily()) return type + RtsI18n.zhEn(" · 群系吻合 ", " · Matching chunks ")
+                + (t.rwgChunks() + t.rwg2Chunks());
+        if (t.allowsVanillaCheck()) return type;
+        return type + RtsI18n.zhEn(" · 待核对", " · Pending");
+    }
+
     private void renderSeedCrackerTab(FontRenderer fr, LiquidWidgets ui, final OreSimUiApi ore,
                                       OreSimUiApi.OreSimStatusSnapshot st, OreSimUiApi.SeedCrackerSnapshot sc,
                                       int x, int y, int w, int h, int mx, int my, final Consumer<String> toast) {
@@ -1495,9 +1515,13 @@ final class LiquidCommanderPages {
         // 顶部通栏世界种子管理卡片（64 位完整种子 / 48 位底层状态 S48）
         int topH = 66;
         ui.drawCard(x, y, w, topH, false);
-        fBold.draw(fBold.trim(RtsI18n.zhEn(
-                "完整种子可保存，S48=数值 仅供本次矿脉预测",
-                "World seeds are saved. S48=value is for ores this session only."), w - 28), x + 14, y + 8, pal.ink);
+        String info = terrainLabel(st);
+        if (st.evidence.checked() > 0) {
+            info += RtsI18n.zhEn(" · 矿脉吻合 ", " · Vein matches ") + st.evidence.matched() + "/" + st.evidence.checked();
+        }
+        info += st.predictionBlocked ? RtsI18n.zhEn(" · 请核对种子并重扫", " · Verify seed and rescan")
+                : RtsI18n.zhEn(" · S48 仅预测矿脉", " · S48 for ores only");
+        fBold.draw(fBold.trim(info, w - 28), x + 14, y + 8, st.predictionBlocked ? pal.trmWarn() : pal.ink);
         int btnApplyW = 102;
         int btnSpW = 116;
         int btnClearW = 68;

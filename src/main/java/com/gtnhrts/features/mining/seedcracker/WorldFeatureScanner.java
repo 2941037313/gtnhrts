@@ -29,6 +29,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
@@ -61,8 +62,12 @@ public final class WorldFeatureScanner {
     private final Set<StructureObs> structures = new LinkedHashSet<>();
     /** 记录高置信度（同时具备城镇木牌+城镇旗帜）的村庄区块键值，用于淘汰毗邻次级道路木牌。 */
     private final Set<Long> highConfidenceVillages = new HashSet<>();
-    private final Set<GtnhVeinObs> gtnhVeins = new LinkedHashSet<>();
+    private record VeinCell(int dimension, int x, int z) {}
+    private final Map<VeinCell, GtnhVeinObs> gtnhVeins = new LinkedHashMap<>();
+    private long veinRevision;
+    private GtnhVeinObs lastChange;
     private final Set<BiomeObs> biomes = new LinkedHashSet<>();
+    private final TerrainSurvey terrain = new TerrainSurvey();
     private final Set<DungeonObs> dungeons = new LinkedHashSet<>();
 
     private int lastDimId = Integer.MIN_VALUE;
@@ -73,9 +78,13 @@ public final class WorldFeatureScanner {
         structures.clear();
         highConfidenceVillages.clear();
         gtnhVeins.clear();
+        lastChange = null;
+        veinRevision++;
         biomes.clear();
+        terrain.clear();
         dungeons.clear();
         scanCursor = 0;
+        lastDimId = Integer.MIN_VALUE;
     }
 
     /** 根据当前客户端加载的整合包配置构造具有精确实时网格参数的结构观测。 */
@@ -121,7 +130,23 @@ public final class WorldFeatureScanner {
     }
 
     public synchronized boolean removeGtnhVein(GtnhVeinObs obs) {
-        return obs != null && gtnhVeins.remove(obs);
+        if (obs == null || gtnhVeins.remove(new VeinCell(obs.dimId, obs.oreseedX, obs.oreseedZ)) == null) return false;
+        lastChange = obs;
+        veinRevision++;
+        return true;
+    }
+
+    public synchronized long getVeinRevision() {
+        return veinRevision;
+    }
+
+    /** 适合增量更新的单个变动。清空或连续多次变动时让调用方完整刷新。 */
+    public synchronized GtnhVeinObs singleChangeSince(long revision) {
+        return revision + 1 == veinRevision ? lastChange : null;
+    }
+
+    public synchronized GtnhVeinObs getVein(int dimension, int x, int z) {
+        return gtnhVeins.get(new VeinCell(dimension, x, z));
     }
 
     public synchronized boolean removeBiome(BiomeObs obs) {
@@ -133,7 +158,23 @@ public final class WorldFeatureScanner {
     }
 
     public synchronized List<GtnhVeinObs> getGtnhVeins() {
-        return new ArrayList<>(gtnhVeins);
+        return new ArrayList<>(gtnhVeins.values());
+    }
+
+    public synchronized TerrainProfile getTerrain() {
+        return terrain.snapshot();
+    }
+
+    /** 手动扫描和被动扫描共享维度边界，跨维度不复用同坐标的已扫描标记。 */
+    public synchronized void identifyWorld(World world) {
+        if (world == null || world.provider == null) return;
+        int dim = world.provider.dimensionId;
+        if (dim != lastDimId) {
+            scannedChunks.clear();
+            lastDimId = dim;
+            scanCursor = 0;
+        }
+        terrain.identify(world);
     }
 
     public synchronized List<BiomeObs> getBiomes() {
@@ -150,7 +191,7 @@ public final class WorldFeatureScanner {
 
     public synchronized double getEstimatedBits() {
         // 按每条已采集结构观测的实际类型熵值（如 AE2 精确陨石 18.3b、村庄 8.6b）与 GTNH 矿脉样本精确汇总总信息熵
-        return GtnhSeedCrackerMath.estimateConstraintBits(new ArrayList<>(structures), new ArrayList<>(gtnhVeins));
+        return GtnhSeedCrackerMath.estimateConstraintBits(new ArrayList<>(structures), new ArrayList<>(gtnhVeins.values()));
     }
 
     /** 当 SeedCracker 扫描激活时，每客户端 tick 调用一次。 */
@@ -158,13 +199,7 @@ public final class WorldFeatureScanner {
         if (mc == null || mc.theWorld == null || mc.thePlayer == null) return;
         World world = mc.theWorld;
         int dimId = world.provider != null ? world.provider.dimensionId : 0;
-        if (dimId != lastDimId) {
-            synchronized (this) {
-                scannedChunks.clear();
-            }
-            lastDimId = dimId;
-            scanCursor = 0;
-        }
+        if (dimId != lastDimId) identifyWorld(world);
 
         int pcx = ((int) Math.floor(mc.thePlayer.posX)) >> 4;
         int pcz = ((int) Math.floor(mc.thePlayer.posZ)) >> 4;
@@ -174,7 +209,8 @@ public final class WorldFeatureScanner {
 
         int scannedThisTick = 0;
         for (int tries = 0; tries < total && scannedThisTick < MAX_CHUNKS_PER_TICK; tries++) {
-            int idx = (scanCursor++) % total;
+            int idx = scanCursor;
+            scanCursor = (scanCursor + 1) % total;
             int cx = pcx + (idx % side) - radius;
             int cz = pcz + (idx / side) - radius;
             long key = GtnhOreSimMath.packChunkPos(cx, cz);
@@ -186,11 +222,7 @@ public final class WorldFeatureScanner {
             if (!world.getChunkProvider().chunkExists(cx, cz)) continue;
 
             Chunk chunk = world.getChunkFromChunkCoords(cx, cz);
-            if (chunk == null || !chunk.isChunkLoaded) continue;
-
-            synchronized (this) {
-                scannedChunks.add(key);
-            }
+            if (chunk == null || !chunk.isChunkLoaded || chunk.isEmpty()) continue;
             scannedThisTick++;
             scanSingleChunk(world, dimId, chunk, cx, cz);
         }
@@ -198,35 +230,33 @@ public final class WorldFeatureScanner {
 
     /** 立即扫描 {@code radius} 区块半径内的所有已加载区块（供端到端测试或 UI 手动「扫描」按钮使用）。 */
     public int scanLoadedChunksNow(World world, int centerCx, int centerCz, int radius) {
-        if (world == null || world.getChunkProvider() == null) return 0;
+        if (world == null || world.provider == null || world.getChunkProvider() == null) return 0;
+        identifyWorld(world);
         int dimId = world.provider != null ? world.provider.dimensionId : 0;
         int count = 0;
         for (int cx = centerCx - radius; cx <= centerCx + radius; cx++) {
             for (int cz = centerCz - radius; cz <= centerCz + radius; cz++) {
                 if (!world.getChunkProvider().chunkExists(cx, cz)) continue;
                 Chunk chunk = world.getChunkFromChunkCoords(cx, cz);
-                if (chunk == null || !chunk.isChunkLoaded) continue;
-                synchronized (this) {
-                    scannedChunks.add(GtnhOreSimMath.packChunkPos(cx, cz));
-                }
-                scanSingleChunk(world, dimId, chunk, cx, cz);
-                count++;
+                if (chunk == null || !chunk.isChunkLoaded || chunk.isEmpty()) continue;
+                if (scanSingleChunk(world, dimId, chunk, cx, cz)) count++;
             }
         }
         return count;
     }
 
-    private void scanSingleChunk(World world, int dimId, Chunk chunk, int cx, int cz) {
-        // 1. 采样主世界生物群系（用于原版/BOP GenLayer 高 16 位种子提升）
-        if (dimId == 0 && biomes.size() < MAX_BIOME_SAMPLES && ((cx & 1) == 0) && ((cz & 1) == 0)) {
-            int bx = cx * 16 + 8;
-            int bz = cz * 16 + 8;
-            BiomeGenBase bg = world.getBiomeGenForCoords(bx, bz);
-            if (bg != null) {
-                synchronized (this) {
-                    biomes.add(new BiomeObs(bx, bz, bg.biomeID));
+    private boolean scanSingleChunk(World world, int dimId, Chunk chunk, int cx, int cz) {
+        BiomeGenBase center = null;
+        synchronized (this) {
+            if (dimId == 0) {
+                // 群系样本达到上限后仍要继续核对地形。尚未收到群系的区块留待下次扫描。
+                center = terrain.observe(chunk);
+                if (center == null) return false;
+                if (biomes.size() < MAX_BIOME_SAMPLES && (cx & 1) == 0 && (cz & 1) == 0) {
+                    biomes.add(new BiomeObs(cx * 16 + 8, cz * 16 + 8, center.biomeID));
                 }
             }
+            scannedChunks.add(GtnhOreSimMath.packChunkPos(cx, cz));
         }
 
         // 2. O(tiles) 零开销 TileEntity 扫描：同时识别 GTNH 现代村庄、LootGames 地下地牢、AE2 陨石天石箱与刷怪笼地牢！
@@ -244,8 +274,9 @@ public final class WorldFeatureScanner {
 
         // 4. 检测主世界方块级特征结构（雪屋、海底神殿、Witchery 柳条人、无木牌水井村庄及原版神殿）
         if (dimId == 0) {
-            detectOverworldStructure(world, cx, cz, foundVillageFromTiles);
+            detectOverworldStructure(world, cx, cz, foundVillageFromTiles, center);
         }
+        return true;
     }
 
     /**
@@ -612,16 +643,20 @@ public final class WorldFeatureScanner {
             GtnhVeinObs obs = new GtnhVeinObs(dimId, dimName, oreseedX, oreseedZ,
                     bestVein.internalName, bestMinY, bestMaxY, bestMatchedBlocks);
             synchronized (this) {
-                gtnhVeins.add(obs);
+                VeinCell cell = new VeinCell(dimId, oreseedX, oreseedZ);
+                GtnhVeinObs previous = gtnhVeins.get(cell);
+                if (previous == null || obs.matchedOreBlocks > previous.matchedOreBlocks) {
+                    gtnhVeins.put(cell, obs);
+                    lastChange = obs;
+                    veinRevision++;
+                }
             }
         }
     }
 
-    private void detectOverworldStructure(World world, int cx, int cz, boolean alreadyDetectedVillage) {
+    private void detectOverworldStructure(World world, int cx, int cz, boolean alreadyDetectedVillage, BiomeGenBase biome) {
         int bx = cx * 16;
         int bz = cz * 16;
-        BiomeGenBase biome = world.getBiomeGenForCoords(bx + 8, bz + 8);
-        if (biome == null) return;
         String bName = biome.biomeName != null ? biome.biomeName.toLowerCase(Locale.ROOT) : "";
 
         // 1. Witchery 柳条人（20x20 区块高频网格，6x8x5 干草块雕像在 4 个朝向下均 100% 落在 (cx, cz) 的 local 0..12 内！）
