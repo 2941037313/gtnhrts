@@ -20,14 +20,15 @@
   - 按 `G` 进入俯视 3D 建造空间：单方块/多方块全息投影预览（支持 `R` 旋转、`P` 钉选、连点堆叠）、安全 1×1 防误拆拆除队列、主动框选与箱子读取白/黑/被动产线名单联动。
 - **生态与辅助子系统**
   - **CropsNH 农业育种 & 林业/Gendustry 养蜂**、**Thaumcraft 4 研究台自动解题**。
-  - **矿脉和油田雷达**：实时预测与辅助定位矿脉。
+  - **匠魂定制工坊**优先升级手持或背包中的旧工具，只制作需要更换的部件，也可选择新造。
+  - **矿脉和油田雷达**核对 RWG 与 RWG2 地形，结合已探明的矿种和高度复核预测。油田预测需要完整世界种子。
   - **本地 HTTP+JSON AI API（端口 `127.0.0.1:25575`）**：参见 [UI_API_REFERENCE.md](UI_API_REFERENCE.md)。
 
 ---
 
 ## 运行环境与安装 / Requirements & Installation
 
-- [下载正式版](https://github.com/2941037313/gtnhrts/releases/latest) · [v0.1.7 更新说明](docs/releases/v0.1.7.md)
+- [下载正式版](https://github.com/2941037313/gtnhrts/releases/latest) · [v0.1.8 更新说明](docs/releases/v0.1.8.md) · [历史版本](https://github.com/2941037313/gtnhrts/releases)
 - **游戏版本**：Minecraft 1.7.10 — **GTNH 2.9.0 – 2.9.2+**（LWJGL3ify / Java 17–26）
 - **安装方式**：下载构建产物 `gtnhrts-<version>.jar`，放入 `.minecraft/mods/` 目录即可（纯客户端，无需服务端安装）。
 

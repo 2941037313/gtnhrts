@@ -297,7 +297,8 @@ ai.executeToolAsync("start_craft", argsJson, resJson -> { /* client thread */ })
 
 ### 4. OreSim 矿脉/油田预测与自动挖矿：`RtsUiApi.oresim()` (`OreSimUiApi`)
 - `getStatus()` -> `OreSimStatusSnapshot`
-- 种子：`setWorldSeed(long seed, boolean persist)` / `clearSeed()` / `tryAutoDetectSingleplayerSeed()`
+- `parseAndApplySeed(raw, persist)` 返回输入和核验结果。普通整数按完整世界种子处理，`S48=值` 仅供本次矿脉预测使用。输入与地形或已探明矿脉冲突时保留原值。
+- `setWorldSeed(long seed, boolean persist)` 设置完整种子。`clearSeed()` 清除当前值，`tryAutoDetectSingleplayerSeed()` 尝试读取单人存档种子。
 - 预测：`findNearestVeins(query, radiusChunks, maxResults)` / `findNearestOilFields(query, radiusRegions, maxResults)`
 - 自动挖矿：`startMineNearestVein(query, radiusChunks)` / `startMineVein(VeinRoll, fallbackQuery)` / `stopMiner()`
 - ESP 配置：`setEspEnabled` / `setEspStyle` / `setEspRangeBlocks` / `setShowVeinCenters` / `setShowFluidFields` / `setShowAllVeinsInEsp` / `toggleVeinEsp` / `setVeinEspEnabled` / `getEnabledVeins` / `enableAllVeins` / `disableAllVeins`
@@ -310,7 +311,9 @@ ai.executeToolAsync("start_craft", argsJson, resJson -> { /* client thread */ })
 - `isAvailable()` / `isSmelteryAvailable()`
 - `getAvailableTools()` / `getAvailableMaterials()` / `getMaterialSpec(id)`
 - `buildCustomToolKey(...)` / `buildCustomToolStack(...)`
-- `queueCustomTool(..., count)` / `craftCustomToolNow(..., count)`
+- `queueCustomTool(..., count)` 和 `craftCustomToolNow(..., count)` 默认优先换件，每单升级一把。没有同类工具时按数量新造。
+- `candidates(tool)` 获取背包中的同类工具快照，`preferred(choices)` 优先选手持或唯一一把。有多把且没有手持时由玩家选定。
+- `submit(tool, materials, count, original, createNew, now)` 传入四个槽位的材质 ID 和选定的原工具快照。`createNew=true` 明确新造，`now=true` 立即启动。旧工具失效时换件请求会失败。
 
 ### 7. 世界导航与交互：`RtsUiApi.world()` (`WorldNavUiApi`)
 - `isInWorld()` / `getPlayerFeet()` / `getLookedBlockPos()` / `getCurrentDimensionId()`
