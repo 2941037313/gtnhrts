@@ -41,4 +41,25 @@ class FurnaceWindowTest {
         }
         assertFalse(new FurnaceWindow(2, 1, 0, 0, false).needsFuel());
     }
+    @Test
+    void frozenFuelSlotNeedsOneFreshWindowPerCollectedBatch() {
+        var refresh = new FurnaceWindow.Refresh();
+        var stale = new FurnaceWindow(64, 1, 0, 0, false);
+        for (int i = 0; i < 29; i++) assertFalse(refresh.needed(stale, 0));
+        assertTrue(refresh.needed(stale, 0));
+        for (int i = 0; i < 600; i++) assertFalse(refresh.needed(stale, 0));
+        var partial = new FurnaceWindow(1, 1, 0, 0, false);
+        for (int i = 0; i < 29; i++) assertFalse(refresh.needed(partial, 3));
+        assertTrue(refresh.needed(partial, 3));
+    }
+
+    @Test
+    void realProgressEmptyAndKnownFuelShortagesDoNotCauseReopens() {
+        var refresh = new FurnaceWindow.Refresh();
+        for (int i = 0; i < 200; i++) {
+            assertFalse(refresh.needed(new FurnaceWindow(1, 0, 300 - i, i, true), 0));
+        }
+        for (int i = 0; i < 80; i++) assertFalse(refresh.needed(new FurnaceWindow(1, 0, 0, 0, false), 0));
+        for (int i = 0; i < 80; i++) assertFalse(refresh.needed(new FurnaceWindow(0, 1, 0, 0, false), 0));
+    }
 }

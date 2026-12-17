@@ -23,6 +23,29 @@ record FurnaceWindow(int inputs, int fuel, int burnTicks, int cookTicks, boolean
         return stack == null ? 0 : Math.max(0, stack.stackSize);
     }
 
+    /**
+     * 同一窗口长时间显示有原料和燃料，但进度和火焰都没有变化时，重新向服务器要一次快照。
+     * 仅在收到新成品后重置次数，避免配方本身无效时不断开关界面。
+     */
+    static final class Refresh {
+        private static final int QUIET_TICKS = 30;
+        private int unchanged;
+        private int lastRefreshAt = -1;
+        private FurnaceWindow previous;
+
+        boolean needed(FurnaceWindow window, int collected) {
+            if (!window.equals(previous)) {
+                previous = window;
+                unchanged = 0;
+            }
+            if (window.inputs == 0 || window.needsFuel() || collected == lastRefreshAt) return false;
+            if (++unchanged < QUIET_TICKS) return false;
+            lastRefreshAt = collected;
+            unchanged = 0;
+            return true;
+        }
+    }
+
     boolean cooking() {
         // 取走最后一个成品后，残余火焰不代表有下一份在烧。
         return inputs > 0 && (burnTicks > 0 || lit);

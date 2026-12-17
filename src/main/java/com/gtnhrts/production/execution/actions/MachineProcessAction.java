@@ -457,6 +457,7 @@ public final class MachineProcessAction implements IExecutionStep {
     private boolean drainedAnyFluidThisVisit;
     private boolean triedTopUpThisVisit;
     private boolean triedFuelThisVisit;
+    private final FurnaceWindow.Refresh furnaceRefresh = new FurnaceWindow.Refresh();
     private int collectSettleTicks;
     private int inlineWaitTicks;
     private int idleGraceTicks;
@@ -1417,6 +1418,16 @@ public final class MachineProcessAction implements IExecutionStep {
 
                 FurnaceWindow furnace = station.type == StationType.VANILLA_FURNACE
                         ? FurnaceWindow.read(slots, te, isLitFurnace(mc, tpos)) : null;
+                if (furnace != null && mode == Mode.FULL && furnaceRefresh.needed(furnace, run.collectedOutput)) {
+                    // 此时鼠标和点击队列都已清空，保留收料基准，重读窗口后只继续收料。
+                    GtnhRtsMod.LOG.info("[MachineProcess] Refreshing stalled furnace {} at {}/{} with {}",
+                            station.pos, run.collectedOutput, stage.expectedOutputCount, furnace);
+                    HeadlessContainerHelper.closeServerContainerSafely(mc);
+                    resumePhase = Phase.WAIT_AND_COLLECT;
+                    walkAction = new WalkAndOpenAction(station.pos, station.displayName, nextTargetHint);
+                    phase = Phase.WALK_AND_OPEN;
+                    return Status.RUNNING;
+                }
                 boolean active = furnace != null ? furnace.cooking() : isStationWorking(te);
                 if (furnace != null) run.unlitFurnaceInputs = furnace.needsFuel() ? furnace.inputs() : 0;
                 lastObservedMachineActive = active;
