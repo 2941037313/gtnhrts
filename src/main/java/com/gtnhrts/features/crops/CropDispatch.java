@@ -23,7 +23,7 @@ record CropDispatch(List<Job> jobs, List<String> warnings) {
         CropSchedule.Wave wave = new CropSchedule(survey.fields(),survey.seeds())
                 .next(route,target,mode,amount,step -> {
                     boolean fromStorage = step.work() == Work.COLLECT && step.field().count(step.target()) == 0;
-                    boolean have = step.work() != Work.LEVEL && CropSeedBank.held(mc,step.target()) >= step.quantity();
+                    boolean have = step.work() != Work.LEVEL && step.work() != Work.CROSS && CropSeedBank.held(mc,step.target()) >= step.quantity();
                     if (fromStorage || have) {
                         possible.put(step,new Job(step,null));
                         return true;

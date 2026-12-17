@@ -22,6 +22,7 @@ final class CropRotation {
     private int current, slice, retry;
     private final CropFooting footing = new CropFooting();
     private boolean leaving;
+    private final CropCleanup cleanup = new CropCleanup();
     String error = "";
 
     static final class State {
@@ -29,6 +30,7 @@ final class CropRotation {
         String goal;
         List<String> parents = List.of();
         Mode mode;
+        boolean inherited;
         boolean statOnly, improve; // 读取旧版本存档
         int gr, ga, re, amount = 1;
     }
@@ -89,12 +91,15 @@ final class CropRotation {
             zones.add(z);
         }
         if (!planWave(mc)) return false;
+        NavigationEngine.get().cancel();
+        NavigationEngine.get().input().setWalkOnly(true);
         store.putBreeding(KEY, JSON.toJson(state));
         return true;
     }
 
     private boolean planWave(Minecraft mc) {
-        CropSurvey survey = CropSurvey.capture(mc,zones);
+        var goal = new CropBreeding.StatGoal(state.gr,state.ga,state.re);
+        CropSurvey survey = CropSurvey.capture(mc,zones,goal);
         if (CropsNhRegistryBridge.machineGrowthOnly(state.goal)
                 && (state.mode != Mode.SEED || !survey.seeds().containsKey(state.goal)))
             return fail(CropsNhRegistryBridge.cropName(state.goal) + " 仅能在机器中生长");
@@ -106,11 +111,16 @@ final class CropRotation {
             Set<String> missing = new LinkedHashSet<>(state.parents);
             missing.removeAll(survey.owned());
             route = new CropRoute(List.of(recipe),missing);
-        } else route = survey.route(state.goal,state.mode);
+        } else route = state.inherited ? survey.normalRoute(state.goal,state.mode) : survey.route(state.goal,state.mode);
         CropDispatch dispatch = CropDispatch.check(mc,survey,route,state.goal,state.mode,state.amount);
+        if (dispatch.jobs().isEmpty() && state.mode == Mode.IMPROVE && !route.steps().isEmpty()) {
+            // 土壤、关键方块或亲本分布不允许走高属性路线时，保留原先能开工的方案。
+            var fallback = survey.normalRoute(state.goal,state.mode);
+            if (!fallback.equals(route)) dispatch = CropDispatch.check(mc,survey,fallback,state.goal,state.mode,state.amount);
+        }
         for (var work : dispatch.jobs()) {
             CropsNhAutoController worker = new CropsNhAutoController();
-            worker.beginStep(mc,work.step(),work.area(),survey.stock(),state.gr,state.ga,state.re);
+            worker.beginStep(mc,work.step(),work.area(),survey.stock(),goal,state.mode == Mode.IMPROVE);
             jobs.add(new Job(work.step(),worker));
         }
         if (jobs.isEmpty()) {
@@ -126,12 +136,15 @@ final class CropRotation {
     boolean improve() { return state.mode == Mode.IMPROVE; }
     String status() {
         if (leaving) return footing.status();
+        if (cleanup.busy()) return cleanup.status;
         if (jobs.isEmpty()) return error;
         return "[" + worker().getActiveZone().name + " " + (current+1) + "/" + jobs.size() + "] " + worker().getStatusText();
     }
 
     void cancel() {
+        cleanup.cancel(Minecraft.getMinecraft());
         NavigationEngine.get().input().setCarefulWalk(false);
+        NavigationEngine.get().input().setWalkOnly(false);
         for (Job job : jobs) job.worker.stop();
         jobs.clear();
     }
@@ -151,12 +164,24 @@ final class CropRotation {
     }
 
     private boolean advance(Minecraft mc) {
-        if (jobs.isEmpty() && --retry > 0) return true;
         for (var entry : state.zones.entrySet()) {
             CropsFarmZone z = store.getZone(entry.getKey());
             if (z == null || !entry.getValue().equals(CropBreeding.bounds(z))) return fail("农田已删除或修改，已暂停");
         }
-        if (jobs.isEmpty()) return planWave(mc);
+        if (cleanup.busy() || jobs.isEmpty() || worker().canYield()) {
+            switch (cleanup.tick(mc,zones)) {
+                case WORKING -> { return true; }
+                case PAUSE -> { return fail(cleanup.status); }
+                case REPLAN -> {
+                    for (Job old : jobs) old.worker.stop();
+                    jobs.clear();
+                    NavigationEngine.get().cancel();
+                    return planWave(mc);
+                }
+                case CLEAR -> {}
+            }
+        }
+        if (jobs.isEmpty()) return --retry > 0 || planWave(mc);
         Job job = jobs.get(current);
         CropsNhAutoController w = job.worker;
         if (slice == 0) {
@@ -177,6 +202,11 @@ final class CropRotation {
             jobs.remove(current);
             current = slice = 0;
             if (!w.completed) return !jobs.isEmpty();
+            if (state.mode == Mode.IMPROVE && job.step.work() == Work.CROSS
+                    && CropsNhPlanner.cropIdMatches(job.step.target(),state.goal)) {
+                state.inherited = true;
+                store.putBreeding(KEY,JSON.toJson(state));
+            }
             if (CropsNhPlanner.cropIdMatches(job.step.target(),state.goal)
                     && (job.step.work() == Work.LEVEL || state.mode == Mode.SEED || state.mode == Mode.BULK)) {
                 discard();

@@ -625,8 +625,9 @@ class CropsFarmBuilderTest {
                 com.gtnhrts.features.crops.CropsNhPlanner.Mode.AUTO_MUTATE, missingOneStick, "cropsnh:malaxia", parents3,
                 21, 31, 0, Integer.MIN_VALUE, false, new HashSet<>(parents3),
                 lay.parentParity, lay.parentCropPositions, lay.crossCropPositions);
-        assertEquals(CropsNhPlanner.ActionType.WAIT_GROWTH, act.type,
-                "Missing 1 crop stick must NOT reshuffle remaining 3-parent roles or uproot healthy parents! got=" + act.type + " " + act.detail);
+        assertEquals(CropsNhPlanner.ActionType.RESTORE_PARENT_STICK, act.type);
+        assertEquals(removed, act.targetPos, "只补丢失的亲本架，不能重排其他三个亲本");
+        assertEquals(fullRoles.get(removed), act.cropHint);
     }
 
     private static final class MockInspector implements CropsFarmBuilderPlanner.BlockInspector {

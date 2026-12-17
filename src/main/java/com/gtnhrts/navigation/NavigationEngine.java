@@ -140,7 +140,7 @@ public final class NavigationEngine {
 
     private boolean beginTakeoff(Minecraft mc) {
         EntityPlayerSP player = mc.thePlayer;
-        if (!RtsConfig.autoTakeoff || takeoffAttempted || flightRoute || !player.onGround
+        if (input.walkOnly() || !RtsConfig.autoTakeoff || takeoffAttempted || flightRoute || !player.onGround
                 || player.ridingEntity != null || player.isOnLadder() || player.isInWater()
                 || player.handleLavaMovement() || AutoInputGuard.manualProductionMovement(mc)) return false;
         if (lastLaunch != null) return false;
@@ -330,7 +330,7 @@ public final class NavigationEngine {
         MinecraftWorldView worldView = MinecraftWorldView.capture(
                 mc.theWorld, mc.thePlayer, chunkRadius, allowBreakForGoal, allowPlaceForGoal, flightRoute);
         worldView.setMiningBounds(MiningManager.get().getMiner().pathBreakBounds(start));
-        AStarPathFinder finder = new AStarPathFinder(start, goal, worldView);
+        AStarPathFinder finder = new AStarPathFinder(start, goal, worldView, input.walkOnly());
         inProgress = finder;
         state = State.CALCULATING;
 

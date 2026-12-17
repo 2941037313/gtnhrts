@@ -72,7 +72,8 @@ final class CropSchedule {
             if (notes.isEmpty()) notes.add("请先框选农田");
             return new Wave(List.of(),notes);
         }
-        if (known(goal)) {
+        boolean inherit = mode == CropPageState.Mode.IMPROVE && route.inherit();
+        if (known(goal) && !inherit) {
             Work kind = switch (mode) {
                 case SEED -> Work.COLLECT;
                 case LEVEL, IMPROVE -> Work.LEVEL;
@@ -90,7 +91,8 @@ final class CropSchedule {
         Map<String,Integer> booked = new LinkedHashMap<>();
         for (CropMutationEdge edge : route.steps()) {
             if (jobs.size() == fields.size()) break;
-            if (known(edge.outputCrop) || !edge.parents.stream().allMatch(this::known)) continue;
+            boolean finalCross = inherit && CropsNhPlanner.cropIdMatches(edge.outputCrop,goal);
+            if ((!finalCross && known(edge.outputCrop)) || !edge.parents.stream().allMatch(this::known)) continue;
             int demand = 0;
             for (CropMutationEdge child : route.steps()) {
                 if (child.parents.stream().anyMatch(p -> CropsNhPlanner.cropIdMatches(p,edge.outputCrop))) demand++;

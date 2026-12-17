@@ -101,7 +101,8 @@ public final class CropsNhAutoController {
     private CropsFarmBuilderAction activeBuilder;
     private final CrossStickPlacement crossSticks = new CrossStickPlacement();
     private BlockPos3 confirmedCross;
-    private final Map<BlockPos3, Long> recentFertilizeMs = new java.util.HashMap<>();
+    private final CropCare care = new CropCare();
+    private int optionalFetchTicks;
     private final Map<BlockPos3, Long> recentTileActionMs = new java.util.HashMap<>();
     private StorageFetchAction activeRestockFetch;
     private StorageDepositAction activeDeposit;
@@ -117,7 +118,6 @@ public final class CropsNhAutoController {
     private int pickupTicks;
     private BlockPos3 pickupOrigin;
     private boolean pickupWalkStarted;
-    private int weedBreakWaitTicks;
     private long lastRestockAttemptMs;
     private String statusText = "__IDLE__";
 
@@ -131,14 +131,15 @@ public final class CropsNhAutoController {
     private CropsFarmBuilderAction suspendedBuilder;
     private World startedWorld;
     private int requestedSeeds = 1;
+    private boolean improve;
     private CropsFarmBuilderPlanner.FarmLayout workArea;
     private CropSchedule.Work work;
     private CropsNhRegistryBridge.CrossSlotSnipePlan setup;
 
     boolean canYield() {
-        return !crossSticks.pending() && (activeBuilder == null || activeBuilder.waitingForSupply())
+        return !care.active() && !crossSticks.pending() && (activeBuilder == null || activeBuilder.waitingForSupply())
                 && activeRestockFetch == null && activeDeposit == null
-                && pickupTicks <= 0 && actionCooldown == 0 && weedBreakWaitTicks <= 0;
+                && pickupTicks <= 0 && actionCooldown == 0;
     }
 
     public boolean startParallel(List<CropsFarmZone> fields, String target, boolean improve, int gr, int ga, int re) {
@@ -276,10 +277,15 @@ public final class CropsNhAutoController {
     }
 
     public PreviewInputs captureOrder(String target, List<CropsFarmZone> fields, CropPageState.Mode mode, int amount) {
+        return captureOrder(target,fields,mode,amount,21,31,1);
+    }
+
+    public PreviewInputs captureOrder(String target, List<CropsFarmZone> fields, CropPageState.Mode mode, int amount,
+                                       int gr, int ga, int re) {
         Minecraft mc = Minecraft.getMinecraft();
         String canonical = CropsNhRegistryBridge.resolveCanonicalCropId(target);
         CropSurvey survey = !isAvailable() || mc == null || mc.thePlayer == null || mc.theWorld == null
-                ? null : CropSurvey.capture(mc,fields);
+                ? null : CropSurvey.capture(mc,fields,new CropBreeding.StatGoal(gr,ga,re));
         return new PreviewInputs(canonical,survey,mode,amount);
     }
 
@@ -306,7 +312,7 @@ public final class CropsNhAutoController {
         if (mc == null || mc.thePlayer == null || mc.theWorld == null || fields.isEmpty()
                 || !plan.reachable && plan.chain.isEmpty()) return plan;
         CropSurvey survey = CropSurvey.capture(mc,fields);
-        var dispatch = CropDispatch.check(mc,survey,new CropRoute(plan.chain,Set.of()),plan.targetCrop,mode,amount);
+        var dispatch = CropDispatch.check(mc,survey,new CropRoute(plan.chain,Set.of(),mode == CropPageState.Mode.IMPROVE && !plan.chain.isEmpty()),plan.targetCrop,mode,amount);
         return dispatch.describe(mc,plan);
     }
 
@@ -371,7 +377,7 @@ public final class CropsNhAutoController {
 
     /** 每个执行器只负责排给它的一个步骤，不能自行另选亲本或换到其他田。 */
     void beginStep(Minecraft mc, CropSchedule.Step step, CropsFarmBuilderPlanner.FarmLayout area,
-                   Map<ItemKey,Integer> stock, int gr, int ga, int re) {
+                   Map<ItemKey,Integer> stock, CropBreeding.StatGoal goal, boolean preferStats) {
         startedWorld = mc.theWorld;
         workArea = area;
         activeZone = step.field().zone();
@@ -379,7 +385,10 @@ public final class CropsNhAutoController {
         targetCropId = step.target();
         targetName = CropsNhRegistryBridge.cropName(targetCropId);
         requestedSeeds = step.quantity();
-        statGoal = new CropBreeding.StatGoal(gr,ga,re);
+        statGoal = goal;
+        improve = preferStats || step.work() == CropSchedule.Work.LEVEL;
+        if (preferStats && step.work() == CropSchedule.Work.CROSS)
+            requestedSeeds += CropSeedBank.held(mc,targetCropId);
         work = step.work();
         assigned = step.recipe();
         mode = work == CropSchedule.Work.LEVEL ? CropsNhPlanner.Mode.STAT_LEVEL : CropsNhPlanner.Mode.AUTO_MUTATE;
@@ -402,7 +411,7 @@ public final class CropsNhAutoController {
         List<String> parents = assigned != null ? assigned.parents : work == CropSchedule.Work.LEVEL
                 ? List.of(targetCropId,targetCropId) : List.of(targetCropId);
         return new CropsFarmBuilderAction(activeZone,parents,targetCropId,setup)
-                .inArea(workArea, work == CropSchedule.Work.LEVEL ? statGoal : null);
+                .inArea(workArea, improve ? statGoal : null);
     }
 
     public boolean startAutoFarmInZone(String zoneId,
@@ -447,7 +456,7 @@ public final class CropsNhAutoController {
         pickupWalkStarted = false;
         crossSticks.reset();
         confirmedCross = null;
-        recentFertilizeMs.clear();
+        care.stop(mc);
         recentTileActionMs.clear();
         mode = CropsNhPlanner.Mode.IDLE;
         statusText = "__STOPPED__";
@@ -499,6 +508,7 @@ public final class CropsNhAutoController {
             yieldField = true;
             return;
         }
+        if (care.active()) { care.tick(mc); return; }
         // 阶段 A：在玩家指定的 CropsFarmZone 内以满速 20 TPS 执行自动农田建造
         if (activeBuilder != null) {
             activeBuilder.reserved = reserved;
@@ -546,12 +556,20 @@ public final class CropsNhAutoController {
         // 阶段 B：以 20 TPS 自动补货（提取下一阶段突变亲本种子或备用作物架）
         if (activeRestockFetch != null) {
             statusText = RtsI18n.zhEn("杂交补料: ", "Breeding restock: ") + activeRestockFetch.getStatusText();
+            if (optionalFetchTicks > 0 && --optionalFetchTicks == 0) {
+                activeRestockFetch.cancel(mc);
+                activeRestockFetch = null;
+                NavigationEngine.get().cancel();
+                statusText = "水肥暂时取不到，继续杂交";
+                return;
+            }
             IExecutionStep.Status fst = activeRestockFetch.tick(mc);
             if (fst == IExecutionStep.Status.DONE || fst == IExecutionStep.Status.FAILED) {
                 if (fst == IExecutionStep.Status.FAILED) {
                     GtnhRtsMod.LOG.warn("[CropsNH] Restock fetch failed: {}", activeRestockFetch.getFailureReason());
                 }
                 activeRestockFetch = null;
+                optionalFetchTicks = 0;
                 actionCooldown = 4;
             }
             return;
@@ -715,7 +733,7 @@ public final class CropsNhAutoController {
             activeBuilder = builder();
             return;
         }
-        if (plots.isEmpty() && workArea != null) {
+        if (plots.isEmpty() && workArea != null && workArea.crossCropPositions.isEmpty()) {
             activeBuilder = builder();
             statusText = "正在补建作物架 · " + targetCropId;
             return;
@@ -744,13 +762,15 @@ public final class CropsNhAutoController {
             }
         }
 
-        // 扫描只返回已有架子。把田内缺失的杂交位也交给规划器，沿用相邻亲本成熟检查。
+        // 只为已分配的杂交位补空记录。亲本位缺记录表示需先放单层架，不能直接播种。
+        String blockedCross = "";
         if (zoneLayout != null) {
             for (BlockPos3 pos : zoneLayout.crossCropPositions) {
-                if (mc.theWorld.isAirBlock(pos.x, pos.y, pos.z)
-                        && !PassiveBlacklistStore.get().isBlacklisted(pos)
-                        && !PassiveBlacklistStore.get().isBlacklisted(pos.offset(0, -1, 0))) {
+                if (plots.stream().anyMatch(p -> p.pos.equals(pos))) continue;
+                if (canRestoreStick(mc,pos)) {
                     plots.add(new CropsNhPlanner.CropPlotState(pos, null, 1, 1, 1, false, false, false));
+                } else {
+                    blockedCross = "杂交位受保护或被占用，无法补架 @" + pos;
                 }
             }
         }
@@ -776,6 +796,7 @@ public final class CropsNhAutoController {
                 }
             }
         }
+        String missingSeed = "";
         // 手上只剩保种袋时，从成熟亲本补种，避免只剩一株无法自交。
         if (zoneLayout != null && act.type == CropsNhPlanner.ActionType.WAIT_GROWTH) {
             List<String> roles = mode == CropsNhPlanner.Mode.STAT_LEVEL ? Collections.singletonList(targetCropId) : stepParents;
@@ -783,6 +804,9 @@ public final class CropsNhAutoController {
             for (CropsNhPlanner.CropPlotState empty : plots) {
                 String need = required.get(empty.pos);
                 if (need == null || !empty.isEmpty() || containsNormalized(plantableSeedsNow,need)) continue;
+                missingSeed = CropSeedBank.hasPlant(plots,need)
+                        ? "等待 " + CropsNhRegistryBridge.cropName(need) + " 成熟留种 @" + empty.pos
+                        : "缺亲本种子 " + CropsNhRegistryBridge.cropName(need) + "，等待补种 @" + empty.pos;
                 for (CropsNhPlanner.CropPlotState p : plots) {
                     if (p.weed || !p.mature || !CropsNhPlanner.cropIdMatches(need,p.cropId)) continue;
                     act = new CropsNhPlanner.FarmAction(CropsNhPlanner.ActionType.HARVEST_TARGET_MUTATION,p.pos,p.cropId,"补充亲本种子 " + need);
@@ -813,7 +837,7 @@ public final class CropsNhAutoController {
                 if (!CropSeedBank.lastPlant(mc,plots,p)) continue;
                 if (!p.mature || p.sick) {
                     statusText = "保留最后一株 " + p.cropId + (p.sick ? "，需治疗剂" : "，等待成熟取种");
-                    if (tryMaintainHighTierNutrientsOrCureSick(mc,plots,p.cropId,lockedParity,plantableSeedsNow,act)) return;
+                    if (maintainCrops(mc,plots)) return;
                     yieldField = true;
                     return;
                 }
@@ -825,7 +849,7 @@ public final class CropsNhAutoController {
         if (backup != null) {
             if (!backup.mature || backup.sick) {
                 statusText = "改土前保留独苗 " + backup.cropId + (backup.sick ? "，需治疗剂" : "，等待成熟");
-                if (!tryMaintainHighTierNutrientsOrCureSick(mc,plots,backup.cropId,lockedParity,plantableSeedsNow,act)) yieldField = true;
+                if (!maintainCrops(mc,plots)) yieldField = true;
                 return;
             }
             act = new CropsNhPlanner.FarmAction(CropsNhPlanner.ActionType.HARVEST_TARGET_MUTATION,
@@ -848,21 +872,25 @@ public final class CropsNhAutoController {
             TaskManager.sendChat(EnumChatFormatting.GREEN + "[GTNH-RTS] " + statusText);
             return;
         }
-        // 高阶（Tier >= 4）CropsNH 自动施肥与病株救治机制：
-        // 在 CropsNH 2.0.140 中，6 阶及以上作物（如铁蕨 Ferrofern、玛玉灵花 Malaxia）在普通群系若 fertilizerStorage == 0，
-        // 会在第 1 tick 出现 calcGrowthRate()==0 并感染生病（isSick=true）！因此在插双层杂交架前预先给空杂交位施肥，
-        // 并及时清理生病亲本/子代，可维持环境分 envScore >= 85 并阻断病害传染！
-        boolean placeBase = act.type == CropsNhPlanner.ActionType.PLACE_CROSS_STICKS && act.targetPos != null
-                && mc.theWorld.isAirBlock(act.targetPos.x, act.targetPos.y, act.targetPos.z);
+        boolean restoreParent = act.type == CropsNhPlanner.ActionType.RESTORE_PARENT_STICK;
+        boolean placeBase = restoreParent || (act.type == CropsNhPlanner.ActionType.PLACE_CROSS_STICKS
+                && mc.theWorld.isAirBlock(act.targetPos.x, act.targetPos.y, act.targetPos.z));
+        if (placeBase && !canRestoreStick(mc,act.targetPos)) {
+            statusText = "原位受保护或被占用，无法补架 @" + act.targetPos;
+            yieldField = true;
+            return;
+        }
         if (act.type == CropsNhPlanner.ActionType.WAIT_GROWTH
                 || (act.type == CropsNhPlanner.ActionType.PLACE_CROSS_STICKS && !placeBase)) {
-            if (tryMaintainHighTierNutrientsOrCureSick(mc, plots, stepTarget, lockedParity, plantableSeedsNow, act)) {
+            if (maintainCrops(mc,plots)) {
                 return;
             }
             if (act.type == CropsNhPlanner.ActionType.WAIT_GROWTH) {
+                if (!missingSeed.isEmpty()) statusText = missingSeed;
+                if (!blockedCross.isEmpty()) statusText = blockedCross;
                 for (var plot : plots) {
                     if (plot.sick && !plot.readyParent()) {
-                        statusText = CropsNhRegistryBridge.cropName(plot.cropId) + " 生病，需作物治疗剂 @" + plot.pos;
+                        statusText = CropsNhRegistryBridge.cropName(plot.cropId) + " 生病，等待清理病架 @" + plot.pos;
                         break;
                     }
                 }
@@ -876,7 +904,7 @@ public final class CropsNhAutoController {
 
         // 播种和放第二根架前再次核对位置。突变池只检查作物本身，固定配方还要满足杂交条件。
         boolean placingCross = act.type == CropsNhPlanner.ActionType.PLACE_CROSS_STICKS;
-        if (placingCross || act.type == CropsNhPlanner.ActionType.PLANT_PARENT_SEED) {
+        if (placingCross || restoreParent || act.type == CropsNhPlanner.ActionType.PLANT_PARENT_SEED) {
             String crop = placingCross ? stepTarget : act.cropHint;
             BlockPos3 pos = act.targetPos;
             String light = CropBed.lightProblem(mc.theWorld,pos,crop);
@@ -904,14 +932,11 @@ public final class CropsNhAutoController {
                     "Missing parent seed: " + act.cropHint + " (not found in inventory or storage)");
             return;
         }
-        if (act.type == CropsNhPlanner.ActionType.PLACE_CROSS_STICKS
-                && findCropStickSlot(mc, false) < 0) {
+        if ((restoreParent || placingCross) && findCropStickSlot(mc, false) < 0) {
             if (tryStartCropStickRestock()) {
                 return;
             }
-            statusText = RtsI18n.zhEn(
-                    "缺少作物架（无法放置双层杂交架）",
-                    "Missing Crop Sticks (cannot place double cross-sticks)");
+            statusText = (restoreParent ? "缺少作物架，等待补亲本架 @" : "缺少作物架，等待补杂交架 @") + act.targetPos;
             yieldField = true;
             return;
         }
@@ -1027,6 +1052,7 @@ public final class CropsNhAutoController {
                 actionCooldown = 6;
                 break;
             }
+            case RESTORE_PARENT_STICK:
             case PLACE_CROSS_STICKS: {
                 BlockPos3 pos = act.targetPos;
                 if (!placeBase) {
@@ -1046,6 +1072,7 @@ public final class CropsNhAutoController {
                 input.setLookTarget(aim.rotation, false);
                 boolean accepted = input.rightClickBlockNow(mc, aim);
                 crossSticks.sent(pos, placeBase, tickCounter);
+                if (restoreParent) GtnhRtsMod.LOG.info("[CropsNH] Restoring parent stick {} @{}",act.cropHint,pos);
                 statusText = "等待确认" + (placeBase ? "第一根作物架" : "双层杂交架") + " @" + pos;
                 GtnhRtsMod.LOG.info("[CropsNH] Requested stick layer {} @{}, local={}", placeBase ? 1 : 2, pos, accepted);
                 break;
@@ -1065,6 +1092,12 @@ public final class CropsNhAutoController {
             default:
                 break;
         }
+    }
+
+    private boolean canRestoreStick(Minecraft mc, BlockPos3 pos) {
+        return activeZone.containsCropPos(pos) && mc.theWorld.isAirBlock(pos.x,pos.y,pos.z)
+                && !PassiveBlacklistStore.get().isBlacklisted(pos)
+                && !PassiveBlacklistStore.get().isBlacklisted(pos.offset(0,-1,0));
     }
 
     /** 严格在玩家指定的 {@link CropsFarmZone} 边界内扫描实时 CropsNH 作物架 TileEntity。 */
@@ -1140,7 +1173,7 @@ public final class CropsNhAutoController {
         Map<BlockPos3, Map<ItemKey, Integer>> snap = StationRegistry.get().getStorageContentsSnapshot();
         List<Map.Entry<BlockPos3, Map<ItemKey, Integer>>> sorted = sortStoragesByDistance(snap);
         ItemKey seedKey = CropsFarmBuilderAction.resolveBestAvailableSeedKey(cropId, sorted,
-                work == CropSchedule.Work.LEVEL ? statGoal : null);
+                improve ? statGoal : null);
         if (seedKey == null) return false;
         for (Map.Entry<BlockPos3, Map<ItemKey, Integer>> e : sorted) {
             int avail = countMatchingInMap(e.getValue(), seedKey);
@@ -1212,168 +1245,35 @@ public final class CropsNhAutoController {
         return false;
     }
 
-    private boolean tryStartFertilizerRestock(boolean highPotencyOnly) {
+    private boolean maintainCrops(Minecraft mc, List<CropsNhPlanner.CropPlotState> plots) {
+        if (workArea == null || plots.isEmpty()) return false;
         long now = System.currentTimeMillis();
-        if (now - lastRestockAttemptMs < 5000L) return false;
-        StationRegistry.get().scanAroundPlayer();
-        Map<BlockPos3, Map<ItemKey, Integer>> snap = StationRegistry.get().getStorageContentsSnapshot();
-        List<Map.Entry<BlockPos3, Map<ItemKey, Integer>>> sorted = sortStoragesByDistance(snap);
-        BlockPos3 bestPos = null;
-        ItemKey bestKey = null;
-        int bestPot = 0;
-        int bestAvail = 0;
-        for (Map.Entry<BlockPos3, Map<ItemKey, Integer>> e : sorted) {
-            if (e.getValue() == null) continue;
-            for (Map.Entry<ItemKey, Integer> item : e.getValue().entrySet()) {
-                if (item.getKey() == null || item.getValue() == null || item.getValue() <= 0) continue;
-                ItemStack proto = ItemKeyAdapter.toStack(item.getKey());
-                int pot = CropsNhRegistryBridge.getFertilizerPotency(proto);
-                int maxCap = CropsNhRegistryBridge.getFertilizerMaxStorage(proto);
-                if (pot <= 0) continue;
-                if (highPotencyOnly && maxCap < 60) continue;
-                if (pot > bestPot) {
-                    bestPot = pot;
-                    bestPos = e.getKey();
-                    bestKey = item.getKey();
-                    bestAvail = item.getValue();
-                    if (pot >= 100) break;
-                }
+        int slot = findFertilizerHotbarSlot(mc);
+        int cap = slot < 0 ? 100 : CropsNhRegistryBridge.getFertilizerMaxStorage(mc.thePlayer.inventory.mainInventory[slot]);
+        var hungry = care.hungryPlot(plots,workArea.parentCropPositions,improve,
+                CropsNhRegistryBridge.getCropTier(targetCropId) >= 4,cap,now);
+        boolean dry = improve && care.wantWater(plots,now);
+        int can = dry ? CropCare.canSlot(mc) : -1;
+        if (care.canFetch(now) && (hungry != null && slot < 0 || dry && can < 0) && countEmptyMainSlots(mc) >= 3) {
+            var stores = sortStoragesByDistance(StationRegistry.get().getStorageContentsSnapshot());
+            activeRestockFetch = care.supply(stores,hungry != null && slot < 0,dry && can < 0,now);
+            if (activeRestockFetch != null) {
+                optionalFetchTicks = 240;
+                statusText = "领取可用肥料和浇水壶";
+                return true;
             }
-            if (bestPot >= 100) break;
         }
-        if (bestKey != null && bestPos != null) {
-            lastRestockAttemptMs = now;
-            int want = Math.min(bestAvail, 16);
-            activeRestockFetch = new StorageFetchAction(bestPos, Collections.singletonMap(bestKey, want));
-            GtnhRtsMod.LOG.info("[CropsNH] Auto-restocking {}x {} (potency={}) for Tier 4+ fertilization from @{}",
-                    want, bestKey.displayName, bestPot, bestPos);
+        var center = workArea.crossCropPositions.isEmpty() ? null : workArea.crossCropPositions.get(0);
+        if (hungry != null && slot >= 0 && care.feed(mc,hungry,slot,now)
+                || dry && can >= 0 && care.startWater(mc,plots,center,can,now)) {
+            statusText = care.status == null ? "准备水肥" : care.status;
+            actionCooldown = 4;
             return true;
         }
         return false;
     }
 
-    /**
-     * 维持 Tier >= 4 高阶作物及其双层杂交位的养分充足，防止高阶矿石作物（如铁蕨 / 玛玉灵花）
-     * 卡在 {@code calcGrowthRate == 0} 或感染生病，并治愈或清理重置已生病的杂交位植株。
-     */
-    private boolean tryMaintainHighTierNutrientsOrCureSick(Minecraft mc,
-                                                           List<CropsNhPlanner.CropPlotState> plots,
-                                                           String stepTarget,
-                                                           int lockedParity,
-                                                           Set<String> plantableSeedsNow,
-                                                           CropsNhPlanner.FarmAction plannedAct) {
-        long nowMs = System.currentTimeMillis();
-        int targetTier = CropsNhRegistryBridge.getCropTier(stepTarget);
-        int parentParity = (lockedParity == 0 || lockedParity == 1)
-                ? lockedParity
-                : CropsNhPlanner.detectParentParity(plots, null);
-
-        // 1. 优先检查生病植株（若持有植物治疗剂 Plant Cure 则直接治愈；否则拔除生病的杂交位子代，
-        //    或在备有替换种子时拔除生病亲本，防止 spreadDisease() 反复交叉感染新长出的子代！）
-        for (CropsNhPlanner.CropPlotState p : plots) {
-            if (!p.sick || p.isEmpty() || p.weed) continue;
-            Long lastAct = recentTileActionMs.get(p.pos);
-            if (lastAct != null && (nowMs - lastAct) < 2000L) continue;
-            boolean isCross = (((p.pos.x + p.pos.z) & 1) != parentParity);
-            int cureSlot = findPlantCureHotbarSlot(mc, true);
-            if (cureSlot == -2) {
-                actionCooldown = 3;
-                return true;
-            }
-            if (cureSlot >= 0) {
-                if (!walkCloseForPlotAction(mc, p.pos)) return true;
-                InputOverrideHandler.AimHit aim = InputOverrideHandler.findReachableBlockHit(mc, p.pos);
-                if (aim == null) return false;
-                mc.thePlayer.inventory.currentItem = cureSlot;
-                mc.playerController.updateController();
-                NavigationEngine.get().input().setLookTarget(aim.rotation, false);
-                NavigationEngine.get().input().rightClickBlockNow(mc, aim);
-                recentTileActionMs.put(p.pos, nowMs);
-                GtnhRtsMod.LOG.info("[CropsNH] Cured sick crop {} @{}", p.cropId, p.pos);
-                actionCooldown = 10;
-                return true;
-            }
-            // 仍能参与本轮繁育的病株可以治疗，无药时保持原位。
-            if (!isCross && p.readyParent()) continue;
-            if ((isCross || containsNormalized(plantableSeedsNow, p.cropId))
-                    && !CropSeedBank.lastPlant(mc, plots, p)) {
-                if (!walkCloseForPlotAction(mc, p.pos)) return true;
-                InputOverrideHandler.AimHit aim = InputOverrideHandler.findReachableBlockHit(mc, p.pos);
-                if (aim == null) return false;
-                selectSafeCropClearHotbarSlot(mc);
-                syncLookAndClickBlock(mc, NavigationEngine.get().input(), aim, false);
-                recentTileActionMs.put(p.pos, nowMs);
-                GtnhRtsMod.LOG.info("[CropsNH] Cleared sick {} {} @{} to prevent disease spread",
-                        isCross ? "cross-slot" : "parent", p.cropId, p.pos);
-                actionCooldown = 10;
-                return true;
-            }
-        }
-
-        // 2. 检查当前随身携带的最高效肥料；若在 Tier>=5 农田中只带了低上限骨粉（上限=30），
-        //    则从仓储提取真正的 CropsNH 化肥或林业堆肥（上限=100），确保 6 阶以上作物绝不缺肥生病！
-        int fertSlot = findFertilizerHotbarSlot(mc, false);
-        int heldMaxCap = (fertSlot >= 0)
-                ? CropsNhRegistryBridge.getFertilizerMaxStorage(mc.thePlayer.inventory.mainInventory[fertSlot])
-                : 0;
-        if (targetTier >= 5 && heldMaxCap < 60 && tryStartFertilizerRestock(true)) {
-            return true;
-        }
-        int targetThreshold = heldMaxCap >= 60 ? 35 : Math.max(10, heldMaxCap - 10);
-
-        CropsNhPlanner.CropPlotState needFert = null;
-        for (CropsNhPlanner.CropPlotState p : plots) {
-            if (p.weed || p.fertilizerStorage >= targetThreshold) continue;
-            Long lastF = recentFertilizeMs.get(p.pos);
-            if (lastF != null && (nowMs - lastF) < 2000L) continue;
-            boolean highTierGrowing = !p.isEmpty() && !p.mature && CropsNhRegistryBridge.getCropTier(p.cropId) >= 4;
-            // 预先为活跃的双层杂交位以及即将执行 PLACE_CROSS_STICKS 的那唯一一个空杂交位精准施肥
-            // （在亲本尚未成熟前绝不在闲置空角落浪费化肥！）
-            boolean aboutToCross = plannedAct != null
-                    && plannedAct.type == CropsNhPlanner.ActionType.PLACE_CROSS_STICKS
-                    && p.pos.equals(plannedAct.targetPos);
-            boolean highTierCrossReady = p.isEmpty() && targetTier >= 4 && (p.crossCrop || aboutToCross);
-            if (highTierGrowing || highTierCrossReady) {
-                needFert = p;
-                break;
-            }
-        }
-        if (needFert == null) return false;
-
-        int hotbarFert = findFertilizerHotbarSlot(mc, true);
-        if (hotbarFert == -2) {
-            actionCooldown = 3;
-            return true;
-        }
-        if (hotbarFert < 0) {
-            return tryStartFertilizerRestock(false);
-        }
-        if (!walkCloseForPlotAction(mc, needFert.pos)) return true;
-        InputOverrideHandler.AimHit aim = InputOverrideHandler.findReachableBlockHit(mc, needFert.pos);
-        if (aim == null) return false;
-        mc.thePlayer.inventory.currentItem = hotbarFert;
-        mc.playerController.updateController();
-        NavigationEngine.get().input().setLookTarget(aim.rotation, false);
-        NavigationEngine.get().input().rightClickBlockNow(mc, aim);
-        recentFertilizeMs.put(needFert.pos, nowMs);
-        statusText = RtsI18n.zhEn("为高阶作物施肥保持生长营养 @", "Fertilizing high-tier crop @") + needFert.pos;
-        GtnhRtsMod.LOG.info("[CropsNH] Fertilized {} @{} (fertStorage was {}, cap={})",
-                needFert.isEmpty() ? ("CROSS->" + stepTarget) : needFert.cropId, needFert.pos, needFert.fertilizerStorage, heldMaxCap);
-        actionCooldown = 6;
-        return true;
-    }
-
-    private static boolean walkCloseForPlotAction(Minecraft mc, BlockPos3 targetPos) {
-        InputOverrideHandler.AimHit aim = InputOverrideHandler.findReachableBlockHit(mc, targetPos);
-        if (aim != null) {
-            NavigationEngine.get().cancel();
-            return true;
-        }
-        pathToReachablePlotStand(mc, targetPos, false);
-        return false;
-    }
-
-    private static void pathToReachablePlotStand(Minecraft mc, BlockPos3 targetPos, boolean soilTop) {
+    static void pathToReachablePlotStand(Minecraft mc, BlockPos3 targetPos, boolean soilTop) {
         if (NavigationEngine.get().isBusy()) return;
         BlockPos3 losStand = InputOverrideHandler.findBestLineOfSightStandPosForSide(mc, targetPos,
                 soilTop ? net.minecraftforge.common.util.ForgeDirection.UP : null, false, true);
@@ -1383,7 +1283,7 @@ public final class CropsNhAutoController {
         NavigationEngine.get().setGoalAndPath(goal, false, false);
     }
 
-    private static void syncLookAndClickBlock(Minecraft mc,
+    static void syncLookAndClickBlock(Minecraft mc,
                                               InputOverrideHandler input,
                                               InputOverrideHandler.AimHit aim,
                                               boolean alsoDamageBlock) {
@@ -1401,7 +1301,7 @@ public final class CropsNhAutoController {
     }
 
     /** 在玩家背包中查找肥效最高的 CropsNH 肥料（cropsnh:fertilizer 100 > 林业堆肥 50/25 > 骨粉 5）。 */
-    private static int findFertilizerHotbarSlot(Minecraft mc, boolean swapToHotbar) {
+    private static int findFertilizerHotbarSlot(Minecraft mc) {
         ItemStack[] inv = mc.thePlayer.inventory.mainInventory;
         int bestSlot = -1;
         int bestPot = 0;
@@ -1412,29 +1312,7 @@ public final class CropsNhAutoController {
                 bestSlot = i;
             }
         }
-        if (bestSlot < 0) return -1;
-        if (bestSlot < 9) return bestSlot;
-        if (swapToHotbar) {
-            HeadlessContainerHelper.swapMainInventoryToHotbar(mc, bestSlot, 4);
-            return -2;
-        }
         return bestSlot;
-    }
-
-    private static int findPlantCureHotbarSlot(Minecraft mc, boolean swapToHotbar) {
-        ItemStack[] inv = mc.thePlayer.inventory.mainInventory;
-        for (int i = 0; i < 9; i++) {
-            if (CropsNhRegistryBridge.isPlantCure(inv[i])) return i;
-        }
-        if (swapToHotbar) {
-            for (int i = 9; i < 36; i++) {
-                if (CropsNhRegistryBridge.isPlantCure(inv[i])) {
-                    HeadlessContainerHelper.swapMainInventoryToHotbar(mc, i, 4);
-                    return -2;
-                }
-            }
-        }
-        return -1;
     }
 
     private List<Map.Entry<BlockPos3, Map<ItemKey, Integer>>> sortStoragesByDistance(
@@ -1511,7 +1389,7 @@ public final class CropsNhAutoController {
     }
 
     /** 若园艺铲已在快捷栏则返回槽位 0..8（严格优先强化园艺铲！）；若刚完成背包交换则返回 -2；若无铲则返回 -1。 */
-    private static int findSpadeHotbarSlot(Minecraft mc, boolean swapToHotbar) {
+    static int findSpadeHotbarSlot(Minecraft mc, boolean swapToHotbar) {
         ItemStack[] inv = mc.thePlayer.inventory.mainInventory;
         // 第 1 轮扫描：强化园艺铲（Re>=10 时 100% 必掉种子，低 Re 时种子掉率提升至 3 倍！）
         for (int i = 0; i < 9; i++) {
@@ -1544,7 +1422,7 @@ public final class CropsNhAutoController {
      * 在左键拔除 CropsNH 作物架上的杂种前，将快捷栏切换至非园艺铲且非斧头/破木工具的槽位，
      * 确保 {@code TileEntityCropSticks.onLeftClick} 仅拔掉不需要的植株而完好保留作物架！
      */
-    private static void selectSafeCropClearHotbarSlot(Minecraft mc) {
+    static void selectSafeCropClearHotbarSlot(Minecraft mc) {
         if (mc == null || mc.thePlayer == null) return;
         ItemStack[] inv = mc.thePlayer.inventory.mainInventory;
         int cur = mc.thePlayer.inventory.currentItem;
@@ -1568,7 +1446,7 @@ public final class CropsNhAutoController {
         }
     }
 
-    private static boolean isCropStickBreaker(ItemStack st) {
+    static boolean isCropStickBreaker(ItemStack st) {
         if (st == null || st.getItem() == null) return false;
         if (CropsNhRegistryBridge.isSpade(st)) return true;
         if (st.getItem() instanceof net.minecraft.item.ItemAxe) return true;
@@ -1624,7 +1502,7 @@ public final class CropsNhAutoController {
                     || CropsFarmBuilderAction.isPickaxeOrDrillStack(st)
                     || CropsFarmBuilderAction.isHoeStack(st)
                     || CropsNhRegistryBridge.isSpade(st)
-                    || CropsNhRegistryBridge.isFertilizer(st)
+                    || CropCare.can(st) || CropsNhRegistryBridge.isFertilizer(st)
                     || CropsNhRegistryBridge.isPlantCure(st)
                     || keepWorkingSeed(st)) {
                 ItemKey k = ItemKeyAdapter.fromStack(st);

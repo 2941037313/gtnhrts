@@ -157,6 +157,36 @@ class CropBreedingTest {
         assertFalse(CropBreeding.meets(21,31,2,21,31,1));
     }
 
+    @Test void lostParentRackIsRestoredBeforeReplacingTheSurvivor() {
+        var left = plot(0,null,false);
+        var center = plot(1,null,false);
+        var right = plot(2,"oak",false);
+        List<CropsNhPlanner.CropPlotState> plots = new ArrayList<>(List.of(center,right));
+        var seats = List.of(left.pos,right.pos);
+        java.util.function.Supplier<CropsNhPlanner.FarmAction> next = () -> CropsNhPlanner.computeNextAction(
+                CropsNhPlanner.Mode.STAT_LEVEL,plots,"oak",List.of(),31,31,31,200,false,Set.of("oak"),
+                0,seats,List.of(center.pos),null);
+        assertEquals(CropsNhPlanner.ActionType.RESTORE_PARENT_STICK,next.get().type);
+        assertEquals(left.pos,next.get().targetPos);
+        plots.add(left);
+        assertEquals(CropsNhPlanner.ActionType.PLANT_PARENT_SEED,next.get().type);
+        assertEquals(left.pos,next.get().targetPos);
+        plots.set(2,plot(0,"oak",false));
+        assertEquals(CropsNhPlanner.ActionType.REPLACE_WEAKEST_PARENT,next.get().type);
+    }
+
+    @Test void lostParentUsesFixedRoleAndLeavesOtherCellsAlone() {
+        var left = plot(0,"oak",false);
+        var center = plot(1,null,true);
+        var right = plot(2,null,false);
+        var action = CropsNhPlanner.computeNextAction(CropsNhPlanner.Mode.AUTO_MUTATE,
+                List.of(left,center),"spruce",List.of("oak","pumpkin"),31,31,31,0,false,Set.of(),
+                0,List.of(left.pos,right.pos),List.of(center.pos),null);
+        assertEquals(CropsNhPlanner.ActionType.RESTORE_PARENT_STICK,action.type);
+        assertEquals(right.pos,action.targetPos);
+        assertEquals("pumpkin",action.cropHint);
+    }
+
     @Test void growthCanReach31WithoutChangingExistingTargets(@TempDir File tmp) {
         File file = new File(tmp, "fields.properties");
         var store = CropsFarmZoneStore.createIsolatedForTest(file);

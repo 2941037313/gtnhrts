@@ -23,6 +23,22 @@ import static org.junit.jupiter.api.Assertions.*;
  * 岩浆避险、对角线墙角防卡穿、梯子攀爬以及工作站邻接交互场景下的无头 JUnit 5 单元测试。
  */
 class AStarPathFinderTest {
+    @Test void breedingWalkAvoidsWaterAndJumpButNormalRouteIsUnchanged() {
+        var world = new MockWorld(63);
+        world.set(1,64,0,Cell.WATER);
+        world.set(2,64,0,Cell.SOLID);
+        var start = new BlockPos3(0,64,0);
+        var path = new AStarPathFinder(start,Goals.block(new BlockPos3(4,64,0)),world,true)
+                .calculate(1000,2000).orElseThrow();
+        assertTrue(path.reachedGoal);
+        assertTrue(path.positions.stream().allMatch(p -> p.y == 64 && !world.isWater(p.x,p.y,p.z)));
+        assertTrue(path.positions.stream().anyMatch(p -> p.z != 0));
+        var raised = Goals.block(new BlockPos3(2,65,0));
+        assertFalse(new AStarPathFinder(start,raised,world,true).calculate(30,75)
+                .map(p -> p.reachedGoal).orElse(false));
+        assertTrue(new AStarPathFinder(start,raised,world).calculate(1000,2000).orElseThrow().reachedGoal);
+    }
+
     private enum Cell {
         AIR, SOLID, WATER, LAVA, LADDER
     }

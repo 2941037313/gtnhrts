@@ -29,14 +29,13 @@ final class CropFooting {
     void inspect(Minecraft mc, List<CropsFarmZone> fields) {
         nearby = contact = false;
         var player = mc.thePlayer;
+        if (player.isSprinting()) player.setSprinting(false);
         // 仅离开碰撞箱边缘就松开潜行，服务器可能还在处理上一个位置。
         var bounds = player.boundingBox.expand(0.15,0,0.15);
         for (CropsFarmZone field : fields) {
             if (player.posX < field.minX-2 || player.posX > field.maxX+3
                     || player.posZ < field.minZ-2 || player.posZ > field.maxZ+3
                     || Math.abs(player.posY-field.y) > 2) continue;
-            if (player.isSprinting()) player.setSprinting(false);
-            NavigationEngine.get().input().setInput(InputOverrideHandler.Input.SPRINT,false);
             int x = (int) Math.floor(player.posX), z = (int) Math.floor(player.posZ);
             for (int a = x-1; a <= x+1; a++) for (int b = z-1; b <= z+1; b++) {
                 if (!mc.theWorld.blockExists(a,field.y,b)

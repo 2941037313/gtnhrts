@@ -83,6 +83,7 @@ public final class CropsFarmBuilderAction implements IExecutionStep {
     }
     private CropsFarmBuilderPlanner.FarmLayout workArea;
     private CropBreeding.StatGoal seedGoal;
+    private final Set<String> checkedParentSeed = new HashSet<>();
     private int supplyRetryTicks;
 
     boolean waitingForSupply() {
@@ -309,6 +310,27 @@ public final class CropsFarmBuilderAction implements IExecutionStep {
                 zone, inspector, parentSeedCropIds, targetOutputCrop, liveSoilResolver,
                 crossSoilOverride, underResolver,
                 heldDirt, effectiveWater, hasHoe, heldSticks, heldUnder, heldUnderBlocks, heldExtraSoils, heldSeeds);
+        // 背包里已有普通种子时，材料清单没有缺口，但仓库可能有能直接继承高属性的种子袋。
+        if (seedGoal != null && !checkedParentSeed.containsAll(parentSeedCropIds)) {
+            var stores = new ArrayList<>(StationRegistry.get().getStorageContentsSnapshot().entrySet());
+            for (String id : parentSeedCropIds) {
+                if (!checkedParentSeed.add(id)) continue;
+                int held = findSeedSlotInInv(mc,id);
+                if (held < 0 || countEmptySlots(mc) < 3) continue;
+                var better = resolveBestAvailableSeedKey(id,stores,seedGoal);
+                if (better == null || !better.registryId.contains("#seed=")) continue;
+                int rank = seedGoal.score(CropsNhRegistryBridge.readSeedStatsFromStack(ItemKeyAdapter.toStack(better)));
+                if (rank <= seedGoal.score(CropsNhRegistryBridge.readSeedStatsFromStack(mc.thePlayer.inventory.mainInventory[held]))) continue;
+                for (var source : stores) {
+                    int available = source.getValue().getOrDefault(better,0);
+                    if (available <= 0) continue;
+                    int count = Math.min(available,Collections.frequency(parentSeedCropIds,id));
+                    subFetch = new StorageFetchAction(source.getKey(),Collections.singletonMap(better,count));
+                    phase = Phase.RUNNING_SUB_FETCH;
+                    return Status.RUNNING;
+                }
+            }
+        }
         boolean wantsPickaxe = !hasPickaxeInInv(mc);
         boolean wantsSpade = !hasReinforcedSpadeInInv(mc);
         boolean wantsFertilizer = needsHighTierFertilizer() && countHighPotencyFertilizerInInv(mc) < 4;
@@ -1564,7 +1586,7 @@ public final class CropsFarmBuilderAction implements IExecutionStep {
         for (ItemStack st : mc.thePlayer.inventory.mainInventory) {
             if (st == null || st.getItem() == null) continue;
             if (isHoeStack(st) || isPickaxeOrDrillStack(st) || isCropStickStack(st) || CropsNhRegistryBridge.isSpade(st)
-                    || CropsNhRegistryBridge.isFertilizer(st) || CropsNhRegistryBridge.isPlantCure(st)
+                    || CropCare.can(st) || CropsNhRegistryBridge.isFertilizer(st) || CropsNhRegistryBridge.isPlantCure(st)
                     || CropsNhRegistryBridge.identifySeedCropId(st) != null) {
                 ItemKey k = ItemKeyAdapter.fromStack(st);
                 if (k != null) keep.add(k);

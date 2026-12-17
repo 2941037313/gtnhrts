@@ -198,6 +198,14 @@ public final class InputOverrideHandler {
 
     // 路径执行器会逐帧重设方向键。调用方要求的潜行须独立于路径按键，停止控制时一并释放。
     private boolean carefulWalk;
+    private boolean walkOnly;
+
+    /** 由整段任务持有。切换路径或临时停步不能解除，结束或暂停任务时由调用方释放。 */
+    public boolean walkOnly() { return walkOnly; }
+
+    public void setWalkOnly(boolean enabled) {
+        walkOnly = enabled;
+    }
 
     public void setCarefulWalk(boolean enabled) {
         carefulWalk = enabled;
@@ -205,6 +213,7 @@ public final class InputOverrideHandler {
 
     public boolean isForced(Input input) {
         if (carefulWalk && input == Input.SNEAK) return true;
+        if (walkOnly && (input == Input.SPRINT || input == Input.JUMP)) return false;
         if (carefulWalk && input == Input.SPRINT) return false;
         return Boolean.TRUE.equals(forcedInputs.get(input));
     }
@@ -1147,7 +1156,8 @@ public final class InputOverrideHandler {
             this.jump = handler.isForced(Input.JUMP);
             this.sneak = handler.isForced(Input.SNEAK);
 
-            if (handler.isForced(Input.MOVE_FORWARD)) this.moveForward += 1.0F;
+            // 原版快速两次前进也能开启疾跑。步行任务把前进量保持在 0.8 触发线以下。
+            if (handler.isForced(Input.MOVE_FORWARD)) this.moveForward += handler.walkOnly ? 0.79F : 1.0F;
             if (handler.isForced(Input.MOVE_BACK)) this.moveForward -= 1.0F;
             if (handler.isForced(Input.MOVE_LEFT)) this.moveStrafe += 1.0F;
             if (handler.isForced(Input.MOVE_RIGHT)) this.moveStrafe -= 1.0F;

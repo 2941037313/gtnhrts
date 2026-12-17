@@ -25,6 +25,7 @@ public final class AStarPathFinder {
     private final int startZ;
     private final Goal goal;
     private final IWorldView world;
+    private final boolean walkOnly;
     private volatile boolean cancelRequested;
 
     public AStarPathFinder(BlockPos3 start, Goal goal, IWorldView world) {
@@ -32,11 +33,35 @@ public final class AStarPathFinder {
     }
 
     public AStarPathFinder(int startX, int startY, int startZ, Goal goal, IWorldView world) {
+        this(startX, startY, startZ, goal, world, false);
+    }
+
+    public AStarPathFinder(BlockPos3 start, Goal goal, IWorldView world, boolean walkOnly) {
+        this(start.x,start.y,start.z,goal,world,walkOnly);
+    }
+
+    private AStarPathFinder(int startX, int startY, int startZ, Goal goal, IWorldView world, boolean walkOnly) {
+        this.walkOnly = walkOnly;
         this.startX = startX;
         this.startY = startY;
         this.startZ = startZ;
         this.goal = goal;
         this.world = world;
+    }
+
+    // 只走干燥且能迈过去的路。斜穿水坑边缘也会碰水，向下跳一格则可能踩坏作物架。
+    private boolean walkable(PathNode from, MoveType.MoveResult to) {
+        int dy = to.y - from.y;
+        if (Math.abs(dy) > 1 || (dy != 0 && to.x == from.x && to.z == from.z)) return false;
+        if (dy > 0 && !world.hasStepAssist() && !world.isBottomSlab(to.x,to.y-1,to.z)
+                && !world.isStair(to.x,to.y-1,to.z)) return false;
+        if (dy < 0 && !world.isBottomSlab(from.x,from.y-1,from.z)
+                && !world.isStair(from.x,from.y-1,from.z)) return false;
+        if (world.isWater(to.x,to.y,to.z) || world.isWater(to.x,to.y-1,to.z)
+                || world.isWater(to.x,to.y+1,to.z)) return false;
+        if (to.x == from.x || to.z == from.z) return true;
+        return !world.isWater(to.x,to.y,from.z) && !world.isWater(from.x,to.y,to.z)
+                && !world.isWater(to.x,to.y-1,from.z) && !world.isWater(from.x,to.y-1,to.z);
     }
 
     /** 双射 64 位方块坐标打包（26 位有符号 X、26 位有符号 Z、12 位 Y），零哈希冲突。 */
@@ -132,7 +157,7 @@ public final class AStarPathFinder {
                 move.evaluate(world, current.x, current.y, current.z, res);
                 double actionCost = res.cost;
                 if (actionCost >= ActionCosts.COST_INF || actionCost <= 0.0 || Double.isNaN(actionCost)
-                        || !goal.allowsStep(current.y, res.y)) {
+                        || !goal.allowsStep(current.y, res.y) || (walkOnly && !walkable(current,res))) {
                     continue;
                 }
 

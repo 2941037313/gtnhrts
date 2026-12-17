@@ -7,6 +7,8 @@ package com.gtnhrts.navigation.pathing;
 public interface IWorldView {
     boolean isLoaded(int x, int z);
 
+    default boolean isStair(int x, int y, int z) { return false; }
+
     default boolean isBottomSlab(int x, int y, int z) {
         return false;
     }

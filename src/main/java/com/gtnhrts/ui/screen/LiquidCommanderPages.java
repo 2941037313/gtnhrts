@@ -769,7 +769,8 @@ final class LiquidCommanderPages {
         String activeTarget = cropSelection.target;
         String activeLabel = !selectedCropDisplay.isEmpty() ? selectedCropDisplay : activeTarget;
         String pKey = fieldWorld + "|" + activeLang + "|" + activeTarget + "|" + cropSelection.main
-                + "|" + cropSelection.parallel + "|" + mode + "|" + cropSelection.amount;
+                + "|" + cropSelection.parallel + "|" + mode + "|" + cropSelection.amount
+                + "|" + cropSelection.growth + "/" + cropSelection.gain + "/" + cropSelection.resistance;
         if (!pKey.equals(cachedPreviewKey)) {
             cachedPreviewKey = pKey;
             cachedPreviewPlan = null;

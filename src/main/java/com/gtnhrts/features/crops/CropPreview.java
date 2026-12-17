@@ -53,6 +53,12 @@ final class CropPreview {
         for (String note : first.waiting()) {
             if (!note.startsWith("缺亲本 ") && !note.startsWith("缺少原种 ")) warnings.add(note);
         }
+        if (mode == Mode.IMPROVE && survey.goal() != null && !route.steps().isEmpty()) {
+            var last = route.steps().get(route.steps().size()-1);
+            var avg = CropInheritance.from(survey,survey.goal()).predict(last.parents);
+            if (avg != null) lines.add("优先选亲本 · 属性均值 " + avg[0]+"/"+avg[1]+"/"+avg[2]+"，实际子代会波动");
+        }
+        if (mode == Mode.IMPROVE || mode == Mode.LEVEL) lines.add("有肥料或浇水壶时自动养护，缺少也可继续");
         rounds(route);
         Set<String> ingredients = new LinkedHashSet<>();
         for (CropMutationEdge edge : route.steps()) ingredients.addAll(edge.parents);
@@ -91,7 +97,7 @@ final class CropPreview {
         boolean reachable = route.missing().isEmpty() && !needsSeed && (have || !route.steps().isEmpty());
         String summary;
         if (!warnings.isEmpty()) summary = warnings.get(0);
-        else if (have) summary = "已找到 " + name(goal) + " · " + mode.label;
+        else if (have && route.steps().isEmpty()) summary = "已找到 " + name(goal) + " · " + mode.label;
         else summary = route.steps().size() + " 步杂交 · " + survey.fields().size() + " 块田 · " + mode.label;
         CrossSlotSnipePlan setup = null;
         if (!route.steps().isEmpty()) {

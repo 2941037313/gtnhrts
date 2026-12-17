@@ -20,7 +20,11 @@ import static com.gtnhrts.features.crops.CropsNhPlanner.normalizeId;
  * 选定一条育种依赖链。完整的固定路线优先，缺亲本时再考虑突变池。
  * 诊断用的缺口始终与实际可先做的分支来自同一条路线。
  */
-record CropRoute(List<CropMutationEdge> steps, Set<String> missing) {
+record CropRoute(List<CropMutationEdge> steps, Set<String> missing, boolean inherit) {
+    CropRoute(List<CropMutationEdge> steps, Set<String> missing) {
+        this(steps,missing,false);
+    }
+
     CropRoute {
         steps = List.copyOf(steps);
         missing = Collections.unmodifiableSet(new LinkedHashSet<>(missing));

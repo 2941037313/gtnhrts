@@ -135,6 +135,11 @@ public final class MinecraftWorldView implements IWorldView {
     }
 
     @Override
+    public boolean isStair(int x, int y, int z) {
+        return getBlock(x,y,z) instanceof BlockStairs && (getMeta(x,y,z) & 4) == 0;
+    }
+
+    @Override
     public boolean isBottomSlab(int x, int y, int z) {
         Block block = getBlock(x, y, z);
         return block instanceof BlockSlab && !block.renderAsNormalBlock() && (getMeta(x, y, z) & 8) == 0;

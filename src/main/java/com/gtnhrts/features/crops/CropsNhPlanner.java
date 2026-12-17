@@ -40,6 +40,7 @@ public final class CropsNhPlanner {
         CLEAR_UNWANTED_CROP,
         CLEAR_WRONG_PARENT,
         REPLACE_WEAKEST_PARENT,
+        RESTORE_PARENT_STICK,
         PLACE_CROSS_STICKS,
         HARVEST_UPGRADE_PARENT,
         HARVEST_TARGET_MUTATION,
@@ -111,6 +112,7 @@ public final class CropsNhPlanner {
         public final boolean canBreed;
         /** 该作物架 TileEntity 上同步到客户端的 CropsNH 肥力储量（0..100）。 */
         public final int fertilizerStorage;
+        public final int waterStorage;
         /** 当该植株感染 CropsNH 病害（生长速率归零）且需要喷洒植物治疗剂或拔除重置时为 true。 */
         public final boolean sick;
 
@@ -127,6 +129,13 @@ public final class CropsNhPlanner {
         public CropPlotState(BlockPos3 pos, String cropId, int growth, int gain, int resistance,
                              boolean mature, boolean crossCrop, boolean weed, boolean canBreed,
                              int fertilizerStorage, boolean sick) {
+            this(pos,cropId,growth,gain,resistance,mature,crossCrop,weed,canBreed,fertilizerStorage,sick,0);
+        }
+
+        public CropPlotState(BlockPos3 pos, String cropId, int growth, int gain, int resistance,
+                             boolean mature, boolean crossCrop, boolean weed, boolean canBreed,
+                             int fertilizerStorage, boolean sick, int waterStorage) {
+            this.waterStorage = Math.max(0,waterStorage);
             this.pos = pos;
             this.cropId = cropId;
             this.growth = growth;
@@ -651,7 +660,7 @@ public final class CropsNhPlanner {
                                                List<BlockPos3> fixedParentPositions,
                                                List<BlockPos3> fixedCrossPositions,
                                                BlockPos3 playerFeet) {
-        if (mode == Mode.IDLE || plots == null || plots.isEmpty()) {
+        if (mode == Mode.IDLE || plots == null || (plots.isEmpty() && fixedParentPositions == null)) {
             return new FarmAction(ActionType.WAIT_GROWTH, null, "", "Idle");
         }
 
@@ -680,6 +689,17 @@ public final class CropsNhPlanner {
         Map<BlockPos3, CropPlotState> byPos = new HashMap<>(plots.size() * 2);
         for (CropPlotState p : plots) {
             byPos.put(p.pos, p);
+        }
+
+        // 扫描只返回存在的架子。亲本位缺架时先恢复单层架，不能把仅存的一株当作完整布局来换代。
+        if (fixedParentPositions != null && fixedCrossPositions != null && !fixedCrossPositions.isEmpty()) {
+            List<String> roles = mode == Mode.STAT_LEVEL ? List.of(targetCropId) : requiredParents;
+            for (var entry : assignParentRoles(fixedParentPositions, fixedCrossPositions, roles).entrySet()) {
+                if (!byPos.containsKey(entry.getKey())) {
+                    return new FarmAction(ActionType.RESTORE_PARENT_STICK, entry.getKey(), entry.getValue(),
+                            "补放亲本作物架 @" + entry.getKey());
+                }
+            }
         }
 
         // 在 CropsFarmZone 内作业时使用锁定的布局奇偶性，确保杂交位发芽绝不会翻转亲本棋盘格！

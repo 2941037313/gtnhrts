@@ -136,6 +136,7 @@ public final class CropsNhRegistryBridge {
     private static Method mTileCanBreed;
     private static Method mTileGetSeed;
     private static Method mTileGetFertilizerStorage;
+    private static Method mTileGetWaterStorage;
     private static Method mTileIsSick;
 
     private static Method mSeedGetCrop;
@@ -168,6 +169,7 @@ public final class CropsNhRegistryBridge {
                 try {
                     mTileGetFertilizerStorage = clsICropStickTile.getMethod("getFertilizerStorage");
                     mTileIsSick = clsICropStickTile.getMethod("isSick");
+                    mTileGetWaterStorage = clsICropStickTile.getMethod("getWaterStorage");
                 } catch (Throwable ignored) {}
 
                 Class<?> clsSeedData = Class.forName("com.gtnewhorizon.cropsnh.api.ISeedData");
@@ -468,6 +470,11 @@ public final class CropsNhRegistryBridge {
                     }
                 }
             }
+            int water = 0;
+            if (mTileGetWaterStorage != null) {
+                try { water = ((Number)mTileGetWaterStorage.invoke(te)).intValue(); }
+                catch (ReflectiveOperationException ignored) {}
+            }
             int fertStorage = 0;
             boolean sick = false;
             if (mTileGetFertilizerStorage != null) {
@@ -481,7 +488,7 @@ public final class CropsNhRegistryBridge {
                 } catch (Throwable ignored) {}
             }
             return new CropsNhPlanner.CropPlotState(pos, cropId, gr, ga, re, mature, cross, weed, canBreed,
-                    fertStorage, sick);
+                    fertStorage, sick, water);
         } catch (Throwable ignored) {
             return null;
         }

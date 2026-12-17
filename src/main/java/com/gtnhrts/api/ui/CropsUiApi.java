@@ -185,22 +185,22 @@ public final class CropsUiApi {
      */
     public CropsNhAutoController.MutationPlanSummary previewMutation(String targetCrop, String optionalZoneId) {
         CropsFarmZone z = optionalZoneId == null ? null : CropsFarmZoneStore.get().getZone(optionalZoneId.trim());
-        return preview(targetCrop,z == null ? List.of() : List.of(z),CropPageState.Mode.SEED,1,true);
+        return preview(targetCrop,z == null ? List.of() : List.of(z),CropPageState.Mode.SEED,1,true,21,31,1);
     }
 
     public CropsNhAutoController.MutationPlanSummary previewOrder(CropPageState selection) {
         return preview(selection.target,selection.fields(CropsFarmZoneStore.get()),selection.selectedMode(),
-                selection.amount,false);
+                selection.amount,false,selection.growth,selection.gain,selection.resistance);
     }
 
     private CropsNhAutoController.MutationPlanSummary preview(String targetCrop, List<CropsFarmZone> fields,
-            CropPageState.Mode mode, int amount, boolean legacy) {
+            CropPageState.Mode mode, int amount, boolean legacy, int gr, int ga, int re) {
         String normCrop = targetCrop != null ? targetCrop.trim() : "";
         if (normCrop.isEmpty()) return null;
         StringBuilder scope = new StringBuilder();
         for (var z : fields) scope.append('|').append(z.id).append('|').append(z.name).append('|').append(CropBreeding.bounds(z));
         final String key = CropsFarmZoneStore.get().worldId() + "|" + RtsI18n.activeLanguageCode()
-                + "|" + normCrop.toLowerCase(Locale.ROOT) + "|" + mode + "|" + amount + "|" + legacy + scope;
+                + "|" + normCrop.toLowerCase(Locale.ROOT) + "|" + mode + "|" + amount + "|" + legacy + "|" + gr + "/" + ga + "/" + re + scope;
         long now = System.currentTimeMillis();
         CachedPreview cached = previewCache.get(key);
         if (cached != null && (now - cached.computedAtMs) < PREVIEW_CACHE_TTL_MS) {
@@ -217,7 +217,7 @@ public final class CropsUiApi {
         final CropsNhAutoController ctrl = CropsNhAutoController.get();
         final CropsNhAutoController.PreviewInputs inputs = legacy
                 ? ctrl.capturePreviewInputsOnClientThread(normCrop,fields.isEmpty() ? null : fields.get(0))
-                : ctrl.captureOrder(normCrop,fields,mode,amount);
+                : ctrl.captureOrder(normCrop,fields,mode,amount,gr,ga,re);
         if (!inputs.available) return ctrl.computePreviewFromSnapshot(inputs);
         ClientWarmupManager.runWorldAsync(taskKey, new Runnable() {
             @Override
