@@ -656,9 +656,10 @@ public final class AiToolExecutor {
 
         String targetCrop = getString(args, "targetCrop", "").trim();
         if (targetCrop.isEmpty()) return errJson(RtsI18n.zhEn("缺少 targetCrop 参数。", "Missing 'targetCrop' parameter."));
-        int maxGr = CropBreeding.clampGrowth(getInt(args, "maxGr", 21));
-        int maxGa = clamp(getInt(args, "maxGa", 31), 1, 31);
-        int maxRe = clamp(getInt(args, "maxRe", 0), 0, 31);
+        // 沿用旧接口的参数名，三个数值都表示最低要求。
+        int minGr = CropBreeding.clampGrowth(getInt(args, "maxGr", 21));
+        int minGa = clamp(getInt(args, "maxGa", 31), 1, 31);
+        int minRe = clamp(getInt(args, "maxRe", 1), 1, 31);
         boolean alsoStat = getBool(args, "alsoStatLevelAfter", false);
 
         boolean ok;
@@ -667,11 +668,11 @@ public final class AiToolExecutor {
             java.util.List<CropsFarmZone> zones = new java.util.ArrayList<>();
             for (String id : getString(args,"zoneIds","").split(","))
                 zones.add(CropsFarmZoneStore.get().getZone(id.trim()));
-            ok = ctrl.startParallel(zones,targetCrop,alsoStat,maxGr,maxGa,maxRe);
+            ok = ctrl.startParallel(zones,targetCrop,alsoStat,minGr,minGa,minRe);
         } else if ("start_mutate".equals(action)) {
             ok = ctrl.startAutoMutation(targetCrop);
         } else if ("start_stat".equals(action)) {
-            ok = ctrl.startStatLeveling(targetCrop, maxGr, maxGa, maxRe);
+            ok = ctrl.startStatLeveling(targetCrop, minGr, minGa, minRe);
         } else if ("start_zone_mutate".equals(action) || "start_zone_stat".equals(action)) {
             String zoneId = getString(args, "zoneId", "").trim();
             CropsFarmZone zone = !zoneId.isEmpty()
@@ -694,8 +695,8 @@ public final class AiToolExecutor {
                         "Invalid farm zone (must be at least 3x3 with Y in 3..250)."));
             }
             ok = "start_zone_mutate".equals(action)
-                    ? ctrl.startAutoMutationInZone(zone, targetCrop, alsoStat, maxGr, maxGa, maxRe)
-                    : ctrl.startAutoStatLevelInZone(zone, targetCrop, maxGr, maxGa, maxRe);
+                    ? ctrl.startAutoMutationInZone(zone, targetCrop, alsoStat, minGr, minGa, minRe)
+                    : ctrl.startAutoStatLevelInZone(zone, targetCrop, minGr, minGa, minRe);
         } else {
             return errJson(RtsI18n.zhEn("未知 crops_control 操作: ", "Unknown crops_control action: ") + action);
         }

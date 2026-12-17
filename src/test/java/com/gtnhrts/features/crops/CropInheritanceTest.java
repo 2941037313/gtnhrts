@@ -22,6 +22,19 @@ class CropInheritanceTest {
         assertNull(stock.prefer("spruce",List.of(edge),List.of(),id -> true,have));
     }
 
+    @Test void highGrowthParentsCanSupplyMissingResistance() {
+        var seeds = new CropInheritance(new CropBreeding.StatGoal(21,31,31));
+        seeds.add("target",new int[]{21,31,27},1);
+        seeds.add("a",new int[]{21,31,1},1);
+        seeds.add("a",new int[]{31,31,31},1);
+        seeds.add("b",new int[]{31,31,31},1);
+        var edge = new CropMutationEdge("target",List.of("a","b"));
+        assertArrayEquals(new int[]{31,31,31},seeds.predict(edge.parents));
+        assertSame(edge,seeds.prefer("target",List.of(edge),List.of(),id -> true,have));
+        seeds.add("target",new int[]{31,31,31},1);
+        assertNull(seeds.prefer("target",List.of(edge),List.of(),id -> true,have));
+    }
+
     @Test void poolMustNotConflictWithFixedRecipeOrUseMissingParents() {
         stock.add("a",new int[]{31,31,31},2);
         stock.add("b",new int[]{3,3,1},2);

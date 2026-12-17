@@ -53,10 +53,7 @@ final class CropInheritance {
 
     int merit(List<String> parents) {
         int[] stats = predict(parents);
-        if (stats == null) return Integer.MIN_VALUE;
-        // 按离目标还有多远比较，避免单纯追求高 Gr 导致低 Gr 订单用错亲本。
-        return -(4*Math.abs(goal.growth()-stats[0]) + 5*Math.max(0,goal.gain()-stats[1])
-                + 6*Math.max(0,stats[2]-goal.resistance()));
+        return stats == null ? Integer.MIN_VALUE : goal.score(stats);
     }
 
     CropMutationEdge prefer(String target, List<CropMutationEdge> fixed, List<MutationPoolDef> pools,
@@ -66,7 +63,7 @@ final class CropInheritance {
         // 与现有原种或原计划相比，至少节省约两次单项升级才重新杂交。突变池额外计入随机等待。
         int baseline = own == null ? Integer.MIN_VALUE : merit(List.of(target,target));
         if (own == null && !normal.steps().isEmpty()) baseline = merit(normal.steps().get(normal.steps().size()-1).parents);
-        int score = Math.max(baseline,-4*goal.growth()-5*goal.gain()+9) + 8;
+        int score = Math.max(baseline, goal.score(new int[]{1,1,1})) + 8;
         CropMutationEdge choice = null;
         for (var edge : fixed) {
             if (!cropIdMatches(target,edge.outputCrop) || edge.parents.stream().anyMatch(p -> cropIdMatches(p,target))

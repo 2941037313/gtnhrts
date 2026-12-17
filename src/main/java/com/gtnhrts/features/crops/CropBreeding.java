@@ -28,7 +28,7 @@ public final class CropBreeding {
                 + "," + (z.underSoilBlock == null ? "" : z.underSoilBlock.canonicalKey());
     }
 
-    /** 提属性时，初次建田、补种和仓储取种使用同一组目标。 */
+    /** 建田、补种、仓储取种和收种共用 Gr、Ga、Re 三项下限。 */
     record StatGoal(int growth, int gain, int resistance) {
         StatGoal {
             growth = clampGrowth(growth);
@@ -45,8 +45,10 @@ public final class CropBreeding {
         }
     }
 
-    public static boolean meets(int gr, int ga, int re, int targetGr, int targetGa, int maxRe) {
-        return gr >= 1 && gr <= MAX_GROWTH && gr == targetGr && ga >= targetGa && re <= Math.max(1, maxRe);
+    public static boolean meets(int gr, int ga, int re, int targetGr, int targetGa, int targetRe) {
+        return gr >= Math.max(1, targetGr) && gr <= MAX_GROWTH
+                && ga >= Math.max(1, targetGa) && ga <= 31
+                && re >= Math.max(1, targetRe) && re <= 31;
     }
 
     /** 仅派发已具备亲本且不依赖本轮其他产物的步骤。 */
@@ -92,7 +94,7 @@ public final class CropBreeding {
     }
 
     static int score(int[] s) {
-        return CropsNhPlanner.statScore(s[0], s[1], s[2], MAX_GROWTH, 31, 1);
+        return CropsNhPlanner.statScore(s[0], s[1], s[2], MAX_GROWTH, 31, 31);
     }
 
     public static List<String> missing(String target, Set<String> owned, List<CropMutationEdge> edges,

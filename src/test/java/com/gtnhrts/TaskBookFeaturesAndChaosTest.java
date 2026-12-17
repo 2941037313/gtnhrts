@@ -322,7 +322,7 @@ public class TaskBookFeaturesAndChaosTest {
                 CropsNhPlanner.Mode.STAT_LEVEL, withWeed, "ferru", Collections.emptyList(), 21, 31, 0);
         assertEquals(CropsNhPlanner.ActionType.REMOVE_WEED, weedAct.type);
 
-        // 拒绝拔高到危险生长值 Gr=25 的狂暴子代；收获属性优良的 Gr=18/Ga=24 子代用于替换升级亲本
+        // 收获尚未达标但属性更好的 Gr=18/Ga=24 子代，用于升级亲本。
         List<CropsNhPlanner.CropPlotState> statPlots = Arrays.asList(
                 new CropsNhPlanner.CropPlotState(new BlockPos3(0, 64, 0), "ferru", 10, 12, 2, true, false, false),
                 new CropsNhPlanner.CropPlotState(new BlockPos3(2, 64, 0), "ferru", 12, 14, 1, true, false, false),
@@ -506,17 +506,17 @@ public class TaskBookFeaturesAndChaosTest {
     }
 
     @Test
-    void faultInjectionBlacklistAndDangerousCropGrowthRejection() {
-        // 1. 生长值达到危险阈值 Gr=25 的变异杂草化子代必须立即铲除（绝不能当成良种晋升！）
-        List<CropsNhPlanner.CropPlotState> dangerousPlots = Arrays.asList(
+    void faultInjectionBlacklistAndWrongCropRejection() {
+        // 1. 即使三项都达标，品种不符的子代仍需清除。
+        List<CropsNhPlanner.CropPlotState> wrongCropPlots = Arrays.asList(
                 new CropsNhPlanner.CropPlotState(new BlockPos3(0, 64, 0), "ferru", 10, 12, 1, true, false, false),
                 new CropsNhPlanner.CropPlotState(new BlockPos3(2, 64, 0), "ferru", 12, 14, 1, true, false, false),
-                new CropsNhPlanner.CropPlotState(new BlockPos3(1, 64, 0), "ferru", 25, 31, 0, true, false, false)
+                new CropsNhPlanner.CropPlotState(new BlockPos3(1, 64, 0), "wheat", 25, 31, 31, true, false, false)
         );
         CropsNhPlanner.FarmAction rejectAct = CropsNhPlanner.computeNextAction(
-                CropsNhPlanner.Mode.STAT_LEVEL, dangerousPlots, "ferru", Collections.emptyList(), 21, 31, 0);
+                CropsNhPlanner.Mode.STAT_LEVEL, wrongCropPlots, "ferru", Collections.emptyList(), 21, 31, 0);
         assertEquals(CropsNhPlanner.ActionType.CLEAR_UNWANTED_CROP, rejectAct.type,
-                "Offspring with Gr=25 (> safe cap 21) must be cleared to prevent weed spread!");
+                "High stats must not override the crop identity check.");
 
         // 2. 当高速卷板机被划入产线黑名单锁定时，传入过滤后工作站列表的规划器能干净降级改用锻造锤！
         PassiveBlacklistStore bl = PassiveBlacklistStore.get();

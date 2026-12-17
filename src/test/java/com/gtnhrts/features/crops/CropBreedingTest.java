@@ -152,9 +152,29 @@ class CropBreedingTest {
     @Test void levelingRequiresActualTargetAndHandlesOldZeroRe() {
         assertTrue(CropBreeding.meets(21,31,1,21,31,0));
         assertFalse(CropBreeding.meets(20,31,1,21,31,1));
-        assertFalse(CropBreeding.meets(22,31,1,21,31,1));
+        assertTrue(CropBreeding.meets(22,31,1,21,31,1));
         assertFalse(CropBreeding.meets(21,30,1,21,31,1));
-        assertFalse(CropBreeding.meets(21,31,2,21,31,1));
+        assertTrue(CropBreeding.meets(21,31,2,21,31,1));
+        assertFalse(CropBreeding.meets(21,31,0,21,31,0));
+    }
+
+    @Test void allThreeStatsAreIndependentMinimums() {
+        var goal = new CropBreeding.StatGoal(23, 25, 28);
+        int targetScore = goal.score(new int[]{23, 25, 28});
+        for (int gr : List.of(22, 23, 31)) {
+            for (int ga : List.of(24, 25, 31)) {
+                for (int re : List.of(27, 28, 31)) {
+                    boolean meets = gr >= 23 && ga >= 25 && re >= 28;
+                    assertEquals(meets, goal.accepts(gr, ga, re));
+                    assertEquals(meets, goal.score(new int[]{gr, ga, re}) == targetScore);
+                }
+            }
+        }
+        var perfect = new CropBreeding.StatGoal(31, 31, 31);
+        assertFalse(perfect.accepts(31, 31, 30));
+        assertFalse(perfect.accepts(31, 30, 31));
+        assertFalse(perfect.accepts(30, 31, 31));
+        assertTrue(perfect.accepts(31, 31, 31));
     }
 
     @Test void lostParentRackIsRestoredBeforeReplacingTheSurvivor() {
@@ -209,20 +229,22 @@ class CropBreedingTest {
         var previous = new CropBreeding.StatGoal(23, 31, 1);
         int[] high = {31, 31, 1}, low = {23, 31, 1};
         assertTrue(cap.score(high) > cap.score(low));
-        assertTrue(previous.score(low) > previous.score(high));
+        assertEquals(previous.score(low), previous.score(high));
         assertTrue(cap.accepts(31, 31, 1));
         assertFalse(cap.accepts(30, 31, 1));
         assertFalse(cap.accepts(31, 30, 1));
-        assertFalse(cap.accepts(31, 31, 2));
-        assertFalse(previous.accepts(31, 31, 1));
+        assertTrue(cap.accepts(31, 31, 2));
+        assertTrue(previous.accepts(31, 31, 1));
 
         Map<String,int[]> bank = new HashMap<>();
         assertTrue(CropBreeding.record(bank, "x", low));
         assertTrue(CropBreeding.record(bank, "x", high));
         assertArrayEquals(high, bank.get("x"));
+        assertTrue(CropBreeding.record(bank, "x", new int[]{31,31,31}));
+        assertFalse(CropBreeding.record(bank, "x", high));
     }
 
-    @Test void highGrowthOffspringIsKeptAt31ButRejectedForALowerGoal() {
+    @Test void offspringAtOrAboveTheMinimumIsHarvestedEvenWhenParentsQualify() {
         var left = new CropsNhPlanner.CropPlotState(new BlockPos3(0,64,0),"x",30,31,1,true,false,false);
         var right = new CropsNhPlanner.CropPlotState(new BlockPos3(2,64,0),"x",30,31,1,true,false,false);
         var child = new CropsNhPlanner.CropPlotState(new BlockPos3(1,64,0),"x",31,31,1,true,false,false);
@@ -230,10 +252,24 @@ class CropBreedingTest {
         for (int gr : List.of(23, 31)) {
             var action = CropsNhPlanner.computeNextAction(CropsNhPlanner.Mode.STAT_LEVEL, plots,
                     "x", List.of("x"), gr, 31, 1, Integer.MIN_VALUE, false, Set.of(), 0);
-            assertEquals(gr == 31 ? CropsNhPlanner.ActionType.HARVEST_UPGRADE_PARENT
-                    : CropsNhPlanner.ActionType.CLEAR_UNWANTED_CROP, action.type);
+            assertEquals(CropsNhPlanner.ActionType.HARVEST_TARGET_MUTATION, action.type);
             assertEquals(child.pos, action.targetPos);
         }
+    }
+
+    @Test void keepImmatureOffspringAboveGoalAndUpgradeWhenOnlyResistanceImproves() {
+        var parent = new CropsNhPlanner.CropPlotState(new BlockPos3(0,64,0),"x",23,31,25,true,false,false);
+        var pos = new BlockPos3(1,64,0);
+        var child = new CropsNhPlanner.CropPlotState(pos,"x",31,31,26,false,false,false);
+        var wait = CropsNhPlanner.computeNextAction(CropsNhPlanner.Mode.STAT_LEVEL, List.of(parent, child),
+                "x", List.of("x"), 23, 31, 25, Integer.MIN_VALUE, false, Set.of(), 0);
+        assertEquals(CropsNhPlanner.ActionType.WAIT_GROWTH, wait.type);
+
+        var mature = new CropsNhPlanner.CropPlotState(pos,"x",31,31,26,true,false,false);
+        var upgrade = CropsNhPlanner.computeNextAction(CropsNhPlanner.Mode.STAT_LEVEL, List.of(parent, mature),
+                "x", List.of("x"), 23, 31, 31, Integer.MIN_VALUE, false, Set.of(), 0);
+        assertEquals(CropsNhPlanner.ActionType.HARVEST_UPGRADE_PARENT, upgrade.type);
+        assertEquals(pos, upgrade.targetPos);
     }
 
     @Test void bankRetainsBestAndHistoryDoesNotCreateInventory() {

@@ -252,15 +252,15 @@ public final class CropsUiApi {
         return ok ? UiActionResult.ok(status) : UiActionResult.fail("CROPS_FAILED", status);
     }
 
-    public UiActionResult startStatLeveling(String cropId, int maxGr, int maxGa, int maxRe) {
+    public UiActionResult startStatLeveling(String cropId, int minGr, int minGa, int minRe) {
         if (cropId == null || cropId.trim().isEmpty()) {
             return UiActionResult.fail("INVALID_ARG", RtsI18n.zhEn("请填写目标作物名称或 ID。", "Please enter a target crop name or ID."));
         }
         boolean ok = CropsNhAutoController.get().startStatLeveling(
                 cropId.trim(),
-                CropBreeding.clampGrowth(maxGr),
-                Math.max(1, Math.min(31, maxGa)),
-                Math.max(0, Math.min(31, maxRe)));
+                CropBreeding.clampGrowth(minGr),
+                Math.max(1, Math.min(31, minGa)),
+                Math.max(1, Math.min(31, minRe)));
         String status = CropsNhAutoController.get().getStatusText();
         return ok ? UiActionResult.ok(status) : UiActionResult.fail("CROPS_FAILED", status);
     }
@@ -268,34 +268,34 @@ public final class CropsUiApi {
     public UiActionResult startAutoMutationInZone(CropsFarmZone zone,
                                                   String targetCrop,
                                                   boolean alsoStatLevelAfter,
-                                                  int maxGr,
-                                                  int maxGa,
-                                                  int maxRe) {
+                                                  int minGr,
+                                                  int minGa,
+                                                  int minRe) {
         if (zone == null || !zone.isValid()) {
             return UiActionResult.fail("INVALID_ZONE", RtsI18n.zhEn("农田区域无效（至少 3x3 且 Y 在 3..250）。", "Invalid farm zone (must be at least 3x3 with Y in 3..250)."));
         }
         boolean ok = CropsNhAutoController.get().startAutoMutationInZone(
                 zone, targetCrop, alsoStatLevelAfter,
-                CropBreeding.clampGrowth(maxGr),
-                Math.max(1, Math.min(31, maxGa)),
-                Math.max(0, Math.min(31, maxRe)));
+                CropBreeding.clampGrowth(minGr),
+                Math.max(1, Math.min(31, minGa)),
+                Math.max(1, Math.min(31, minRe)));
         String status = CropsNhAutoController.get().getStatusText();
         return ok ? UiActionResult.ok(status) : UiActionResult.fail("CROPS_FAILED", status);
     }
 
     public UiActionResult startAutoStatLevelInZone(CropsFarmZone zone,
                                                    String cropId,
-                                                   int maxGr,
-                                                   int maxGa,
-                                                   int maxRe) {
+                                                   int minGr,
+                                                   int minGa,
+                                                   int minRe) {
         if (zone == null || !zone.isValid()) {
             return UiActionResult.fail("INVALID_ZONE", RtsI18n.zhEn("农田区域无效（至少 3x3 且 Y 在 3..250）。", "Invalid farm zone (must be at least 3x3 with Y in 3..250)."));
         }
         boolean ok = CropsNhAutoController.get().startAutoStatLevelInZone(
                 zone, cropId,
-                CropBreeding.clampGrowth(maxGr),
-                Math.max(1, Math.min(31, maxGa)),
-                Math.max(0, Math.min(31, maxRe)));
+                CropBreeding.clampGrowth(minGr),
+                Math.max(1, Math.min(31, minGa)),
+                Math.max(1, Math.min(31, minRe)));
         String status = CropsNhAutoController.get().getStatusText();
         return ok ? UiActionResult.ok(status) : UiActionResult.fail("CROPS_FAILED", status);
     }
@@ -303,14 +303,14 @@ public final class CropsUiApi {
     public UiActionResult startAutoFarmInZoneId(String zoneId,
                                                 String targetCrop,
                                                 boolean alsoStatLevelAfter,
-                                                int maxGr,
-                                                int maxGa,
-                                                int maxRe) {
+                                                int minGr,
+                                                int minGa,
+                                                int minRe) {
         CropsFarmZone z = CropsFarmZoneStore.get().getZone(zoneId);
         if (z == null) {
             return UiActionResult.fail("ZONE_NOT_FOUND", RtsI18n.zhEn("未找到农田区域: ", "Farm zone not found: ") + zoneId);
         }
-        return startAutoMutationInZone(z, targetCrop, alsoStatLevelAfter, maxGr, maxGa, maxRe);
+        return startAutoMutationInZone(z, targetCrop, alsoStatLevelAfter, minGr, minGa, minRe);
     }
 
     public void stop() {

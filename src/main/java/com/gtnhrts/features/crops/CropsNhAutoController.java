@@ -328,9 +328,9 @@ public final class CropsNhAutoController {
         return zone;
     }
 
-    public boolean startStatLeveling(String cropId, int maxGr, int maxGa, int maxRe) {
+    public boolean startStatLeveling(String cropId, int minGr, int minGa, int minRe) {
         CropsFarmZone z = zoneAtFeet();
-        return z != null && startAutoStatLevelInZone(z, cropId, maxGr, maxGa, maxRe);
+        return z != null && startAutoStatLevelInZone(z, cropId, minGr, minGa, minRe);
     }
 
     public boolean startAutoMutation(String targetCrop) {
@@ -342,18 +342,18 @@ public final class CropsNhAutoController {
     public boolean startAutoMutationInZone(CropsFarmZone zone,
                                            String targetCrop,
                                            boolean alsoStatLevelAfter,
-                                           int maxGr,
-                                           int maxGa,
-                                           int maxRe) {
+                                           int minGr,
+                                           int minGa,
+                                           int minRe) {
         if (this != INSTANCE || isActive() || zone == null || !zone.isValid() || !isAvailable()) return false;
         CropsFarmZoneStore.get().putZone(zone);
-        return startParallel(List.of(zone),targetCrop,alsoStatLevelAfter,maxGr,maxGa,maxRe);
+        return startParallel(List.of(zone),targetCrop,alsoStatLevelAfter,minGr,minGa,minRe);
     }
 
     /** 公共 API：在玩家指定的 {@code zone} 内自动建田，并对 {@code cropId} 执行三维属性提纯升级。 */
-    public boolean startAutoStatLevelInZone(CropsFarmZone zone, String cropId, int maxGr, int maxGa, int maxRe) {
+    public boolean startAutoStatLevelInZone(CropsFarmZone zone, String cropId, int minGr, int minGa, int minRe) {
         return startAutoFarmInZone(zone, CropsNhPlanner.Mode.STAT_LEVEL, cropId,
-                Collections.singletonList(cropId), maxGr, maxGa, maxRe);
+                Collections.singletonList(cropId), minGr, minGa, minRe);
     }
 
     /** 兼容旧的单田调用。传入的亲本需要符合当前版本的田间配方。 */
@@ -361,9 +361,9 @@ public final class CropsNhAutoController {
                                        CropsNhPlanner.Mode targetMode,
                                        String targetCrop,
                                        List<String> parentSeedCropIds,
-                                       int maxGr,
-                                       int maxGa,
-                                       int maxRe) {
+                                       int minGr,
+                                       int minGa,
+                                       int minRe) {
         Minecraft mc = Minecraft.getMinecraft();
         if (!isAvailable() || mc == null || mc.thePlayer == null || zone == null || !zone.isValid()) {
             return false;
@@ -372,7 +372,7 @@ public final class CropsNhAutoController {
         CropsFarmZoneStore.get().putZone(zone);
         boolean level = targetMode == CropsNhPlanner.Mode.STAT_LEVEL;
         CropPageState.Mode action = level ? CropPageState.Mode.LEVEL : CropPageState.Mode.SEED;
-        return startRotation(List.of(zone),targetCrop,action,1,maxGr,maxGa,maxRe,parentSeedCropIds);
+        return startRotation(List.of(zone),targetCrop,action,1,minGr,minGa,minRe,parentSeedCropIds);
     }
 
     /** 每个执行器只负责排给它的一个步骤，不能自行另选亲本或换到其他田。 */
@@ -418,11 +418,11 @@ public final class CropsNhAutoController {
                                        CropsNhPlanner.Mode targetMode,
                                        String targetCrop,
                                        List<String> parentSeedCropIds,
-                                       int maxGr,
-                                       int maxGa,
-                                       int maxRe) {
+                                       int minGr,
+                                       int minGa,
+                                       int minRe) {
         CropsFarmZone zone = CropsFarmZoneStore.get().getZone(zoneId);
-        return zone != null && startAutoFarmInZone(zone, targetMode, targetCrop, parentSeedCropIds, maxGr, maxGa, maxRe);
+        return zone != null && startAutoFarmInZone(zone, targetMode, targetCrop, parentSeedCropIds, minGr, minGa, minRe);
     }
 
     public void stop() {

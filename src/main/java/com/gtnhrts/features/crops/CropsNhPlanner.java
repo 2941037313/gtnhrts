@@ -436,16 +436,12 @@ public final class CropsNhPlanner {
         return (colon >= 0 && colon + 1 < s.length()) ? s.substring(colon + 1) : s;
     }
 
-    /** Gr 必须符合玩家指定值，超出目标的种子降权。Ga 和 Re 分别按下限、上限筛选。 */
+    /** 每项只计到设定的下限，超出的属性不会扣分，也不能抵消另一项的缺口。 */
     public static int statScore(int growth, int gain, int resistance,
-                                int targetGrowth, int targetGain, int maxResistance) {
-        int gScore = Math.min(growth, targetGrowth) * 4;
-        if (growth > targetGrowth) {
-            gScore -= (growth - targetGrowth) * 80;
-        }
-        int gaScore = Math.min(gain, targetGain) * 5;
-        int rPenalty = Math.max(0, resistance - maxResistance) * 6;
-        return gScore + gaScore - rPenalty;
+                                int targetGrowth, int targetGain, int targetResistance) {
+        return Math.min(growth, Math.max(1, targetGrowth)) * 4
+                + Math.min(gain, Math.max(1, targetGain)) * 5
+                + Math.min(resistance, Math.max(1, targetResistance)) * 6;
     }
 
     /**
@@ -548,9 +544,9 @@ public final class CropsNhPlanner {
                                                List<String> requiredParents,
                                                int targetGrowth,
                                                int targetGain,
-                                               int maxResistance) {
+                                               int targetResistance) {
         return computeNextAction(mode, plots, targetCropId, requiredParents,
-                targetGrowth, targetGain, maxResistance, Integer.MIN_VALUE, false, null, -1, null, null, null);
+                targetGrowth, targetGain, targetResistance, Integer.MIN_VALUE, false, null, -1, null, null, null);
     }
 
     /** 支持在最高优先级 {@link ActionType} 层级内按玩家脚部距离 {@code playerFeet} 就近择优的 8 参数重载。 */
@@ -560,10 +556,10 @@ public final class CropsNhPlanner {
                                                List<String> requiredParents,
                                                int targetGrowth,
                                                int targetGain,
-                                               int maxResistance,
+                                               int targetResistance,
                                                BlockPos3 playerFeet) {
         return computeNextAction(mode, plots, targetCropId, requiredParents,
-                targetGrowth, targetGain, maxResistance, Integer.MIN_VALUE, false, null, -1, null, null, playerFeet);
+                targetGrowth, targetGain, targetResistance, Integer.MIN_VALUE, false, null, -1, null, null, playerFeet);
     }
 
     public static FarmAction computeNextAction(Mode mode,
@@ -572,11 +568,11 @@ public final class CropsNhPlanner {
                                                List<String> requiredParents,
                                                int targetGrowth,
                                                int targetGain,
-                                               int maxResistance,
+                                               int targetResistance,
                                                int bestHeldTargetStatScore,
                                                boolean targetAlreadyOwnedInInv) {
         return computeNextAction(mode, plots, targetCropId, requiredParents,
-                targetGrowth, targetGain, maxResistance, bestHeldTargetStatScore, targetAlreadyOwnedInInv, null);
+                targetGrowth, targetGain, targetResistance, bestHeldTargetStatScore, targetAlreadyOwnedInInv, null);
     }
 
     /**
@@ -593,12 +589,12 @@ public final class CropsNhPlanner {
                                                List<String> requiredParents,
                                                int targetGrowth,
                                                int targetGain,
-                                               int maxResistance,
+                                               int targetResistance,
                                                int bestHeldTargetStatScore,
                                                boolean targetAlreadyOwnedInInv,
                                                Set<String> plantableSeedsAvailable) {
         return computeNextAction(mode, plots, targetCropId, requiredParents, targetGrowth, targetGain,
-                maxResistance, bestHeldTargetStatScore, targetAlreadyOwnedInInv, plantableSeedsAvailable, -1);
+                targetResistance, bestHeldTargetStatScore, targetAlreadyOwnedInInv, plantableSeedsAvailable, -1);
     }
 
     /**
@@ -611,13 +607,13 @@ public final class CropsNhPlanner {
                                                List<String> requiredParents,
                                                int targetGrowth,
                                                int targetGain,
-                                               int maxResistance,
+                                               int targetResistance,
                                                int bestHeldTargetStatScore,
                                                boolean targetAlreadyOwnedInInv,
                                                Set<String> plantableSeedsAvailable,
                                                int fixedParentParity) {
         return computeNextAction(mode, plots, targetCropId, requiredParents, targetGrowth, targetGain,
-                maxResistance, bestHeldTargetStatScore, targetAlreadyOwnedInInv, plantableSeedsAvailable,
+                targetResistance, bestHeldTargetStatScore, targetAlreadyOwnedInInv, plantableSeedsAvailable,
                 fixedParentParity, null, null, null);
     }
 
@@ -630,7 +626,7 @@ public final class CropsNhPlanner {
                                                List<String> requiredParents,
                                                int targetGrowth,
                                                int targetGain,
-                                               int maxResistance,
+                                               int targetResistance,
                                                int bestHeldTargetStatScore,
                                                boolean targetAlreadyOwnedInInv,
                                                Set<String> plantableSeedsAvailable,
@@ -638,7 +634,7 @@ public final class CropsNhPlanner {
                                                List<BlockPos3> fixedParentPositions,
                                                List<BlockPos3> fixedCrossPositions) {
         return computeNextAction(mode, plots, targetCropId, requiredParents, targetGrowth, targetGain,
-                maxResistance, bestHeldTargetStatScore, targetAlreadyOwnedInInv, plantableSeedsAvailable,
+                targetResistance, bestHeldTargetStatScore, targetAlreadyOwnedInInv, plantableSeedsAvailable,
                 fixedParentParity, fixedParentPositions, fixedCrossPositions, null);
     }
 
@@ -652,7 +648,7 @@ public final class CropsNhPlanner {
                                                List<String> requiredParents,
                                                int targetGrowth,
                                                int targetGain,
-                                               int maxResistance,
+                                               int targetResistance,
                                                int bestHeldTargetStatScore,
                                                boolean targetAlreadyOwnedInInv,
                                                Set<String> plantableSeedsAvailable,
@@ -723,7 +719,7 @@ public final class CropsNhPlanner {
 
         if (mode == Mode.STAT_LEVEL) {
             return computeStatLevelAction(parentSlots, crossSlots, byPos, targetCropId,
-                    targetGrowth, targetGain, maxResistance, bestHeldTargetStatScore,
+                    targetGrowth, targetGain, targetResistance, bestHeldTargetStatScore,
                     plantableSeedsAvailable, playerFeet);
         }
 
@@ -768,7 +764,7 @@ public final class CropsNhPlanner {
                                                      String targetCropId,
                                                      int targetGrowth,
                                                      int targetGain,
-                                                     int maxResistance,
+                                                     int targetResistance,
                                                      int bestHeldTargetStatScore,
                                                      Set<String> plantableSeedsAvailable,
                                                      BlockPos3 playerFeet) {
@@ -785,7 +781,7 @@ public final class CropsNhPlanner {
                 wrongParents.add(new FarmAction(ActionType.CLEAR_WRONG_PARENT, p.pos, p.cropId,
                         RtsI18n.zhEn("清理非目标亲本 ", "Clearing wrong parent ") + p.cropId + " @" + p.pos));
             } else {
-                int sc = statScore(p.growth, p.gain, p.resistance, targetGrowth, targetGain, maxResistance);
+                int sc = statScore(p.growth, p.gain, p.resistance, targetGrowth, targetGain, targetResistance);
                 double dSq = playerFeet != null ? p.pos.distSq(playerFeet) : 0.0D;
                 if (sc < weakestParentScore || (sc == weakestParentScore && playerFeet != null && dSq < weakestParentDistSq)) {
                     weakestParentScore = sc;
@@ -804,15 +800,22 @@ public final class CropsNhPlanner {
         List<FarmAction> lowStatClears = new ArrayList<>();
         for (CropPlotState c : crossSlots) {
             if (!c.isEmpty()) {
-                if (!cropIdMatches(c.cropId, targetCropId) || c.growth > targetGrowth + 1) {
+                if (!cropIdMatches(c.cropId, targetCropId)) {
                     FarmAction act = new FarmAction(ActionType.CLEAR_UNWANTED_CROP, c.pos, c.cropId,
-                            RtsI18n.zhEn("清除品种或生长值不符的子代 ", "Clearing offspring with the wrong crop or growth ")
-                                    + c.cropId + " (Gr=" + c.growth + ")");
+                            RtsI18n.zhEn("清除品种不符的子代 ", "Clearing offspring of the wrong crop ") + c.cropId);
                     if (playerFeet == null) return act;
                     dangerousClears.add(act);
                     continue;
                 }
-                int offScore = statScore(c.growth, c.gain, c.resistance, targetGrowth, targetGain, maxResistance);
+                // 即使亲本得分同样高，达标子代也要保留到成熟取种。
+                if (CropBreeding.meets(c.growth, c.gain, c.resistance, targetGrowth, targetGain, targetResistance)) {
+                    if (c.mature) {
+                        return new FarmAction(ActionType.HARVEST_TARGET_MUTATION, c.pos, targetCropId,
+                                RtsI18n.zhEn("采集达标子代种子 ", "Harvesting offspring that meets all targets ") + c.cropId);
+                    }
+                    continue;
+                }
+                int offScore = statScore(c.growth, c.gain, c.resistance, targetGrowth, targetGain, targetResistance);
                 if (offScore > weakestParentScore && offScore > bestHeldTargetStatScore) {
                     if (c.mature) {
                         FarmAction act = new FarmAction(ActionType.HARVEST_UPGRADE_PARENT, c.pos, targetCropId,

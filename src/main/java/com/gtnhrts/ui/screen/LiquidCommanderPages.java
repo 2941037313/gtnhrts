@@ -811,7 +811,7 @@ final class LiquidCommanderPages {
         if (stats) {
             int slGap = 12;
             int slW = Math.max(60, (leftW - 28 - slGap * 2) / 3);
-            fSub.draw("Gr = " + cropSelection.growth, x + 14, slY, pal.ink);
+            fSub.draw("Gr ≥ " + cropSelection.growth, x + 14, slY, pal.ink);
             ui.drawSlider("c_gr", x + 14, slY + 16, slW, 1, CropBreeding.MAX_GROWTH, cropSelection.growth, new DoubleConsumer() {
                 @Override public void accept(double v) { cropSelection.growth = (int) Math.round(v); changedStats = true; }
             });
@@ -819,7 +819,7 @@ final class LiquidCommanderPages {
             ui.drawSlider("c_ga", x + 14 + slW + slGap, slY + 16, slW, 1, 31, cropSelection.gain, new DoubleConsumer() {
                 @Override public void accept(double v) { cropSelection.gain = (int) Math.round(v); changedStats = true; }
             });
-            fSub.draw("Re ≤ " + cropSelection.resistance, x + 14 + (slW + slGap) * 2, slY, pal.ink);
+            fSub.draw("Re ≥ " + cropSelection.resistance, x + 14 + (slW + slGap) * 2, slY, pal.ink);
             ui.drawSlider("c_re", x + 14 + (slW + slGap) * 2, slY + 16, slW, 1, 31, cropSelection.resistance, new DoubleConsumer() {
                 @Override public void accept(double v) { cropSelection.resistance = (int) Math.round(v); changedStats = true; }
             });
