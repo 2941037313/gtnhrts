@@ -40,6 +40,15 @@ public final class CraftStationAction implements IExecutionStep {
     public static final class BatchSafetyPolicy {
         private BatchSafetyPolicy() {}
 
+        static boolean canReopenBeforeResultClick(int beforeCount, int settleTicks, boolean clicksIdle) {
+            // 点击过的结果必须先走库存核对，直接重放可能多做一批。
+            return beforeCount < 0 && settleTicks == 0 && clicksIdle;
+        }
+
+        static boolean canFetchReplacement(int completed, int lastFetchBatch) {
+            return completed > 0 && completed != lastFetchBatch;
+        }
+
         public static int computeMaxOutputBatchesFitInPlayerSlots(int emptyPlayerSlots,
                                                                   int mergeableItemSpace,
                                                                   int outputMaxStackSize,
@@ -106,6 +115,9 @@ public final class CraftStationAction implements IExecutionStep {
     private BlockPos3 nextTargetHint;
     private WalkAndOpenAction walkAction;
     private int gridReopens;
+    private int missingToolTicks;
+    private int replacementAtBatch = -1;
+    private IngredientSpec missingTool;
     private final GuiClickDriver clicker = new GuiClickDriver();
     private final boolean reuseAlreadyOpen;
     private boolean keepOpenOnDone;
@@ -129,6 +141,18 @@ public final class CraftStationAction implements IExecutionStep {
     public CraftStationAction resumeAfterDeposit() {
         CraftStationAction next = new CraftStationAction(stage, false, keepOpenOnDone).withNextTargetHint(nextTargetHint);
         next.batchesCompleted = batchesCompleted;
+        next.replacementAtBatch = replacementAtBatch;
+        return next;
+    }
+
+    public IngredientSpec missingToolForResupply() {
+        if (needsStorageSpace || cleanupGridRetries != 0) return null;
+        return BatchSafetyPolicy.canFetchReplacement(batchesCompleted, replacementAtBatch) ? missingTool : null;
+    }
+
+    public CraftStationAction resumeAfterToolFetch() {
+        CraftStationAction next = resumeAfterDeposit();
+        next.replacementAtBatch = batchesCompleted;
         return next;
     }
 
@@ -186,7 +210,10 @@ public final class CraftStationAction implements IExecutionStep {
         }
 
         // 尚未点击产物，旧窗口的剩余点击可以丢弃；重开同一工作台后先清点合成格。
-        if (station != null && (phase == Phase.FILL_GRID || phase == Phase.CLEAR_GRID)
+        boolean beforeResultClick = phase == Phase.TAKE_RESULT
+                && BatchSafetyPolicy.canReopenBeforeResultClick(
+                        pendingCraftBeforeCount, pendingCraftSettleTicks, clicker.isIdle());
+        if (station != null && (phase == Phase.FILL_GRID || phase == Phase.CLEAR_GRID || beforeResultClick)
                 && activeContainer(mc) == null && gridReopens < 2
                 && mc.thePlayer.inventory.getItemStack() == null) {
             gridReopens++;
@@ -415,7 +442,10 @@ public final class CraftStationAction implements IExecutionStep {
                         if (movedThisTick > 0) {
                             return Status.RUNNING; // 等待已排队的点击序列先同步更新各槽位的物品数量
                         }
-                        GtnhRtsMod.LOG.error("[CraftStation] Missing {} for grid[{}] (recipe={}, gridFilledSoFar={})",
+                        // 合成结果和退回的工具可能分两次同步。只等非消耗工具，不重复点击结果格。
+                        if (spec.nonConsumed && missingToolTicks++ < 10) return Status.RUNNING;
+                        missingTool = spec.nonConsumed ? spec : null;
+                        GtnhRtsMod.LOG.warn("[CraftStation] Missing {} for grid[{}] (recipe={}, gridFilledSoFar={})",
                                 spec.label, targetGridIndex, stage.recipe.recipeId, dumpGrid(slots));
                         failureReason = "Missing crafting ingredient in inventory: " + spec.label;
                         phase = Phase.CLEANUP_GRID;
@@ -531,6 +561,7 @@ public final class CraftStationAction implements IExecutionStep {
                         takeResultRetries = 0;
                         int perBatch = Math.max(1, stage.recipe.primaryOutputCount);
                         batchesCompleted += craftedBatches;
+                    missingToolTicks = 0;
                         GtnhRtsMod.LOG.info("[CraftStation] Crafted {}x {} (+{} batches, total {}/{})",
                                 Math.max(perBatch, gainedItems), stage.recipe.primaryOutput.displayName,
                                 craftedBatches, batchesCompleted, stage.batches);
