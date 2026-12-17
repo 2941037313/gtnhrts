@@ -375,7 +375,16 @@ public final class WorldStation {
         if (tag == null || tag.isEmpty() || extraMachineIds.contains(tag)) return this;
         List<String> next = new ArrayList<>(extraMachineIds);
         next.add(tag);
-        // 派生带附加标签的新不可变实例时无损保留冶炼炉独立流体快照
+        return withMachineTags(next);
+    }
+
+    WorldStation withoutWaterSource() {
+        List<String> next = new ArrayList<>(extraMachineIds);
+        next.removeIf(tag -> "gtnhrts:water_source".equals(tag) || tag.startsWith("gtnhrts:fill_water_with/"));
+        return withMachineTags(next);
+    }
+
+    private WorldStation withMachineTags(List<String> next) {
         return new WorldStation(pos, telemetryPos, type, machineId, displayName, tier, metaTileId, configuredCircuit,
                 heatCapacity, insideCleanroom, next, inputBuses, outputBuses, inputHatches, outputHatches,
                 smelteryFluidInventoryKnown, smelteryFluids);

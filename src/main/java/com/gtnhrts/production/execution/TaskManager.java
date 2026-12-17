@@ -1100,7 +1100,7 @@ public final class TaskManager {
         if (ClientWarmupManager.get().isStationScanPending()) return;
         BlockPos3 feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
         StationRegistry registry = StationRegistry.get();
-        List<WorldStation> stations = registry.getStationsSortedByDistance(feet);
+        List<WorldStation> stations = registry.getPlanningStations(mc.theWorld, feet);
         Map<ItemKey, Integer> stock = registry.collectAvailableStock(mc.thePlayer);
         int needed;
         if (ghost != null) {

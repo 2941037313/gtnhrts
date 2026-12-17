@@ -91,6 +91,7 @@ public final class WaterFillAction implements IExecutionStep {
     private final Set<BlockPos3> triedSources = new HashSet<>();
     private final Set<BlockPos3> dryTanks = new HashSet<>();
     private WorldStation station;
+    private int sourceWaitTicks;
     private int consecutiveMisses;
     private final ItemKey inputKey;
     private final ItemKey outputKey;
@@ -164,7 +165,7 @@ public final class WaterFillAction implements IExecutionStep {
         ItemStack empty = slot < 0 ? ItemKeyAdapter.toStack(inputKey) : mc.thePlayer.inventory.mainInventory[slot];
         return StationRegistry.get().nextWaterSource(mc.theWorld, InputOverrideHandler.getPlayerFeet(mc.thePlayer),
                 triedSources, dryTanks, remainingBuckets(mc),
-                water -> TankContainerFill.check(empty, water, true, outputKey) != TankContainerFill.UNAVAILABLE);
+                water -> TankContainerFill.check(empty, water, true, outputKey) != TankContainerFill.UNAVAILABLE, station);
     }
 
     public int getProducedCount(Minecraft mc) {
@@ -192,11 +193,17 @@ public final class WaterFillAction implements IExecutionStep {
             return Status.FAILED;
         }
         if (initialOutputCount < 0) {
-            station = nextSource(mc);
-            if (station == null) {
+            // 分帧扫描和水箱同步期间，保留计划位置。只在第 0、5、10、15、20 tick 复查。
+            if (sourceWaitTicks++ % 5 != 0) return Status.RUNNING;
+            WorldStation source = nextSource(mc);
+            if (source == null) {
+                if (sourceWaitTicks <= 20) return Status.RUNNING;
+                GtnhRtsMod.LOG.warn("[WaterFill] No usable water for {} -> {}, planned={}",
+                        inputKey, outputKey, station == null ? null : station.pos);
                 failureReason = com.gtnhrts.client.RtsI18n.zhEn("找不到能装一桶水的水源", "No usable source for a bucket of water");
                 return Status.FAILED;
             }
+            station = source;
             initialOutputCount = countInInv(mc, outputKey);
         }
         if (station != null && (!StorageAccessConfig.get().isPublicStationPermitted(station, null)

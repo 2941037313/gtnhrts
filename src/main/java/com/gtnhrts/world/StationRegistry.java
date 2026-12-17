@@ -318,6 +318,24 @@ public final class StationRegistry {
         return list;
     }
 
+    /** 主线程创建合成快照时剔除已卸载、失效或放不出一桶水的旧记录，不改动实际的仓库登记。 */
+    public List<WorldStation> getPlanningStations(World world, BlockPos3 feet) {
+        List<WorldStation> snapshot = getStationsSortedByDistance(feet);
+        if (world == null || feet == null) return snapshot;
+        for (java.util.ListIterator<WorldStation> it = snapshot.listIterator(); it.hasNext();) {
+            WorldStation station = it.next();
+            if (!station.supportsMachine("gtnhrts:water_source", 0)
+                    || station.type == StationType.PRODUCTION_LINE) continue;
+            if (availableWaterBuckets(world, station, feet, java.util.Collections.emptySet(), null) >= 0) continue;
+            if (station.type == StationType.STORAGE) {
+                it.set(station.withoutWaterSource());
+            } else {
+                it.remove();
+            }
+        }
+        return snapshot;
+    }
+
     private List<WorldStation> collectEffectiveStations(BlockPos3 feet) {
         List<WorldStation> result = new ArrayList<>(stations.size());
         visitEffectiveStations(feet, result);
@@ -1454,57 +1472,59 @@ public final class StationRegistry {
     public WorldStation nextWaterSource(World world, BlockPos3 feet, Set<BlockPos3> tried,
                                         Set<BlockPos3> dryTanks, int remainingBuckets,
                                         java.util.function.Predicate<net.minecraftforge.fluids.FluidStack> canFillAtStandaloneTank) {
-        int needed = Math.max(1, remainingBuckets);
-        WorldStation fallback = null;
-        int bestBuckets = -1;
-        for (WorldStation station : getStationsSortedByDistance(feet)) {
-            BlockPos3 p = station.pos;
-            if ((station.type != StationType.WATER_SOURCE && station.type != StationType.STORAGE)
-                    || tried.contains(p) || !world.blockExists(p.x, p.y, p.z)) continue;
-            int buckets;
-            if (station.type == StationType.STORAGE) {
-                if (dryTanks.contains(p)) continue;
-                if (!StorageAccessConfig.get().isStorageReadable(p, feet, ItemKey.fluid("water"))) continue;
-                net.minecraftforge.fluids.FluidStack water = UnifiedStorageBridge
-                        .readStandaloneFluidTank(world.getTileEntity(p.x, p.y, p.z));
-                if (water == null || water.getFluid() != net.minecraftforge.fluids.FluidRegistry.WATER
-                        || water.amount < 1000) continue;
-                if (canFillAtStandaloneTank != null && !canFillAtStandaloneTank.test(water)) continue;
-                buckets = water.amount / 1000;
-            } else {
-                Block block = world.getBlock(p.x, p.y, p.z);
-                int meta = world.getBlockMetadata(p.x, p.y, p.z);
-                if (dryTanks.contains(p)) continue;
-                if (block == Blocks.water && meta == 0) return station;
-                TileEntity te = world.getTileEntity(p.x, p.y, p.z);
-                if (GtMachineInspector.isWaterReservoir(te)) {
-                    // 客户端常要等开仓才同步罐量。运行的蓄水仓每 100 tick 补水，由取水动作在仓内核实。
-                    int water = waterTankAmount(world, te);
-                    if (water / 1000 >= needed || GtMachineInspector.isMachineActive(te)) return station;
-                    // 满仓停用时也能取水。近在手边且罐量尚未同步，先开仓核对一次。
-                    if (water == 0 && world.isRemote && p.distSq(feet) <= 16) return station;
-                    int available = water / 1000;
-                    if (available > bestBuckets) {
-                        fallback = station;
-                        bestBuckets = available;
-                    }
-                    continue;
-                }
-                String reg = String.valueOf(cpw.mods.fml.common.registry.GameData.getBlockRegistry().getNameForObject(block));
-                if (!WaterTankPolicy.isDirectBucketFillTankBlock(reg, meta)
-                        || (!dryTanks.isEmpty() && dryTanks.contains(waterTankIdentity(world, p)))) continue;
-                if (!WaterTankPolicy.requiresFormedFluidTankCheck(reg)) return station;
-                int amount = waterTankAmount(world, te);
-                if (amount != UNCONFIRMED_WATER && amount < 1000) continue;
-                buckets = amount == UNCONFIRMED_WATER ? 0 : amount / 1000;
-            }
-            if (buckets >= needed) return station;
-            if (buckets > bestBuckets) {
-                fallback = station;
-                bestBuckets = buckets;
-            }
+        return nextWaterSource(world, feet, tried, dryTanks, remainingBuckets, canFillAtStandaloneTank, null);
+    }
+
+    public WorldStation nextWaterSource(World world, BlockPos3 feet, Set<BlockPos3> tried,
+                                        Set<BlockPos3> dryTanks, int remainingBuckets,
+                                        java.util.function.Predicate<net.minecraftforge.fluids.FluidStack> canFillAtTank,
+                                        WorldStation planned) {
+        return WaterSourceSelection.choose(planned, () -> getStationsSortedByDistance(feet), tried,
+                remainingBuckets, station -> availableWaterBuckets(world, station, feet, dryTanks, canFillAtTank));
+    }
+
+    /** 规划和执行共用实时水量校验。-1 为不可用，0 只留给客户端还没同步水量的水箱。 */
+    private static int availableWaterBuckets(World world, WorldStation station, BlockPos3 feet,
+                                             Set<BlockPos3> dryTanks,
+                                             java.util.function.Predicate<net.minecraftforge.fluids.FluidStack> canFill) {
+        BlockPos3 p = station.pos;
+        if ((station.type != StationType.WATER_SOURCE && station.type != StationType.STORAGE)
+                || dryTanks.contains(p) || !world.blockExists(p.x, p.y, p.z)
+                || !StorageAccessConfig.get().isPublicStationPermitted(station, feet)) {
+            return WaterSourceSelection.UNAVAILABLE;
         }
-        return fallback;
+        if (station.type == StationType.STORAGE) {
+            if (!StorageAccessConfig.get().isStorageReadable(p, feet, ItemKey.fluid("water"))) {
+                return WaterSourceSelection.UNAVAILABLE;
+            }
+            net.minecraftforge.fluids.FluidStack water = UnifiedStorageBridge
+                    .readStandaloneFluidTank(world.getTileEntity(p.x, p.y, p.z));
+            if (water == null || water.getFluid() != net.minecraftforge.fluids.FluidRegistry.WATER
+                    || water.amount < 1000 || (canFill != null && !canFill.test(water))) {
+                return WaterSourceSelection.UNAVAILABLE;
+            }
+            return water.amount / 1000;
+        }
+
+        Block block = world.getBlock(p.x, p.y, p.z);
+        int meta = world.getBlockMetadata(p.x, p.y, p.z);
+        if (block == Blocks.water && meta == 0) return Integer.MAX_VALUE;
+        TileEntity te = world.getTileEntity(p.x, p.y, p.z);
+        if (GtMachineInspector.isWaterReservoir(te)) {
+            if (GtMachineInspector.isMachineActive(te)) return Integer.MAX_VALUE;
+            int amount = waterTankAmount(world, te);
+            if (amount == 0 && world.isRemote && p.distSq(feet) <= 16) return WaterSourceSelection.UNKNOWN;
+            return amount >= 1000 ? amount / 1000 : WaterSourceSelection.UNAVAILABLE;
+        }
+        String reg = String.valueOf(cpw.mods.fml.common.registry.GameData.getBlockRegistry().getNameForObject(block));
+        if (!WaterTankPolicy.isDirectBucketFillTankBlock(reg, meta)
+                || (!dryTanks.isEmpty() && dryTanks.contains(waterTankIdentity(world, p)))) {
+            return WaterSourceSelection.UNAVAILABLE;
+        }
+        if (!WaterTankPolicy.requiresFormedFluidTankCheck(reg)) return Integer.MAX_VALUE;
+        int amount = waterTankAmount(world, te);
+        if (amount == UNCONFIRMED_WATER) return WaterSourceSelection.UNKNOWN;
+        return amount >= 1000 ? amount / 1000 : WaterSourceSelection.UNAVAILABLE;
     }
 
     private static boolean isAccessibleWaterTankOrSource(World world, Block block, int x, int y, int z, BlockPos3 feet) {

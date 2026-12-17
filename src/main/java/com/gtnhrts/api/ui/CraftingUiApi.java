@@ -406,7 +406,7 @@ public final class CraftingUiApi {
         ProductionQueue queue = ProductionQueue.get();
         StationRegistry registry = StationRegistry.get();
         BlockPos3 feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
-        List<WorldStation> stations = new ArrayList<>(registry.getStationsSortedByDistance(feet));
+        List<WorldStation> stations = new ArrayList<>(registry.getPlanningStations(mc.theWorld, feet));
         Map<ItemKey, Integer> stock = new LinkedHashMap<>(registry.collectAvailableStock(mc.thePlayer));
         for (ProductionQueue.QueueEntry earlier : queue.getEntries()) {
             if (earlier == entry) break;
@@ -478,7 +478,7 @@ public final class CraftingUiApi {
                 qty,
                 true,
                 StationRegistry.get().collectAvailableStock(mc.thePlayer),
-                StationRegistry.get().getStationsSortedByDistance(feet),
+                StationRegistry.get().getPlanningStations(mc.theWorld, feet),
                 InGameRecipeSource.get(),
                 ProductionQueue.get().getEffectivePinnedRecipes(target, qty),
                 ItemKeyAdapter.getUniversalFluidCellKey());
@@ -743,7 +743,7 @@ public final class CraftingUiApi {
         List<ProductionPlan> original = batch.original;
         final int generation = ClientWarmupManager.currentSessionGeneration();
         Map<ItemKey, Integer> stock = registry.getAvailableStockReadOnly(mc.thePlayer);
-        List<WorldStation> stations = new ArrayList<>(registry.getStationsSortedByDistance(feet));
+        List<WorldStation> stations = new ArrayList<>(registry.getPlanningStations(mc.theWorld, feet));
         ItemKey cell = ItemKeyAdapter.getUniversalFluidCellKey();
         List<ItemKey> targets = batch.targets;
         List<?> context = previewContext(generation, feet, cell, stations);
@@ -836,7 +836,7 @@ public final class CraftingUiApi {
             boolean busy = productionBusy();
             if (automatic && busy) return;
             boolean inputsMatch = stock.equals(registry.getAvailableStockReadOnly(mc.thePlayer))
-                    && context.equals(previewContext(generation, feet, cell, registry.getStationsSortedByDistance(feet)));
+                    && context.equals(previewContext(generation, feet, cell, registry.getPlanningStations(mc.theWorld, feet)));
             QueuePreviewBatch.Result result = batch.finish(queue, plans, inputsMatch);
             if (result == QueuePreviewBatch.Result.SUPERSEDED) return;
             if (result == QueuePreviewBatch.Result.ORDER_CHANGED) {
