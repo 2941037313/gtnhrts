@@ -1,6 +1,8 @@
 package com.gtnhrts.features.mining;
 
 import com.gtnhrts.client.RtsI18n;
+import com.gtnhrts.compat.VisualProspectingBridge;
+import com.gtnhrts.compat.VisualProspectingBridge.Observation;
 import com.gtnhrts.features.mining.GtnhOreSimulator.PredictedOilField;
 import com.gtnhrts.features.mining.automation.OreMiningController;
 import com.gtnhrts.features.mining.math.GtnhOreSimMath.OregenMode;
@@ -25,6 +27,7 @@ import java.util.Collections;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
@@ -52,15 +55,7 @@ public final class MiningManager {
         }
     }
 
-    private static final class CachedVeinRoll {
-        final VeinRoll roll;
-        final boolean verifiedLoaded;
-
-        CachedVeinRoll(VeinRoll roll, boolean verifiedLoaded) {
-            this.roll = roll;
-            this.verifiedLoaded = verifiedLoaded;
-        }
-    }
+    private record CachedVeinRoll(VeinRoll roll, boolean centerLoaded, Observation observed) {}
 
     private static final MiningManager INSTANCE = new MiningManager();
     /** 必须大于 (2 * maxChunkRadius + 1)^2 = (2 * 8 + 1)^2 = 289，以防在半径 >= 129 时发生缓存反复抖动淘汰。 */
@@ -227,19 +222,23 @@ public final class MiningManager {
 
     public VeinRoll getCachedOrPredictVeinAtOreChunk(World world, int dimId, String dimName,
                                                      int oreseedX, int oreseedZ) {
-        long key = GtnhOreSimMath.packChunkPos(oreseedX, oreseedZ);
-        boolean centerLoaded = world != null
-                && world.getChunkProvider() != null
-                && world.getChunkProvider().chunkExists(oreseedX, oreseedZ);
+        VeinRoll first = GtnhOreSimulator.predictVeinAtOreChunk(activeSeed, dimId, dimName, oreseedX, oreseedZ, null);
+        return first == null ? null : resolveVein(world, dimId, dimName, first);
+    }
+
+    /** 区块首次载入或探矿记录变化后，雷达和世界内标记都不能继续使用旧的首次抽取结果。 */
+    public VeinRoll resolveVein(World world, int dimId, String dimName, VeinRoll first) {
+        long key = GtnhOreSimMath.packChunkPos(first.oreseedX, first.oreseedZ);
+        boolean loaded = GtnhOreSimulator.isSurveyChunkLoaded(world, first.centerBlockX(), first.centerBlockZ());
+        Observation observed = VisualProspectingBridge.getVein(world, dimId, first.oreseedX, first.oreseedZ);
         CachedVeinRoll cached = veinRollCache.get(key);
-        if (cached != null && (cached.verifiedLoaded || !centerLoaded)) {
+        if (cached != null && cached.centerLoaded == loaded && Objects.equals(cached.observed, observed)) {
             return cached.roll;
         }
-        VeinRoll roll = GtnhOreSimulator.predictVeinAtOreChunk(activeSeed, dimId, dimName, oreseedX, oreseedZ, world);
-        if (veinRollCache.size() > MAX_CACHED_VEIN_ROLLS) {
-            veinRollCache.clear();
-        }
-        veinRollCache.put(key, new CachedVeinRoll(roll, centerLoaded));
+        VeinRoll roll = GtnhOreSimulator.resolvePlacement(first, GtnhOreSimulator.getDimensionPool(world, dimName),
+                world, observed, loaded);
+        if (veinRollCache.size() >= MAX_CACHED_VEIN_ROLLS) veinRollCache.clear();
+        veinRollCache.put(key, new CachedVeinRoll(roll, loaded, observed));
         return roll;
     }
 

@@ -548,6 +548,14 @@ public final class OreMiningController {
         Minecraft mc = Minecraft.getMinecraft();
         if (mc == null || mc.thePlayer == null || mc.theWorld == null) return false;
 
+        // 列表可能在玩家点选前已经过期。先核对，避免取消现有任务后才发现矿种变了。
+        vein = recheckTarget(mc.theWorld, vein);
+        if (vein == null) {
+            statusText = RtsI18n.zhEn("矿点已耗尽或与当前探测结果不符，请刷新矿脉列表。",
+                    "Vein depleted or inconsistent with the latest survey. Refresh the vein list.");
+            return false;
+        }
+
         TaskManager.get().stopAll(false);
         com.gtnhrts.building.topdown.client.controller.ClientRtsController.get().setLocalCameraEnabled(false, false);
         this.minedCount = 0;
@@ -759,8 +767,27 @@ public final class OreMiningController {
         statusText = RtsI18n.zhEnf("%s %s（距目标 %d 格）", "%s %s (%d blocks)", verb, target, Math.round(feet.dist(target)));
     }
 
+    private VeinRoll recheckTarget(World world, VeinRoll selected) {
+        if (!manager.hasSeed()) return selected;
+        VeinRoll current = GtnhOreSimulator.predictVeinAtOreChunk(manager.getActiveSeed(),
+                world.provider.dimensionId, GtnhOreSimulator.getDimensionName(world),
+                selected.oreseedX, selected.oreseedZ, world);
+        if (current == null || !selected.vein.internalName.equals(current.vein.internalName)) return null;
+        return current;
+    }
+
     private void surveyOrePockets(Minecraft mc, World world, BlockPos3 feet) {
         if (survey == null) {
+            // 远处矿点在出发时可能尚未加载。到达后复核同种矿的实际高度，不自动改挖别的矿。
+            if (!cycle.expanded()) {
+                VeinRoll current = recheckTarget(world, activeVein);
+                if (current == null) {
+                    leavePocket(mc, RtsI18n.zhEn("矿点与到达后的探测结果不符，跳过该位置。",
+                            "Survey changed on arrival. Skipping this location."));
+                    return;
+                }
+                activeVein = current;
+            }
             MiningArea predicted = new MiningArea(activeVein.veinWestX, activeVein.veinEastX,
                     activeVein.veinNorthZ, activeVein.veinSouthZ, activeVein.veinMinY - 1, activeVein.veinMinY + 7);
             boolean variableHeight = !GtnhOreSimulator.getDimensionPool(world,
@@ -853,12 +880,16 @@ public final class OreMiningController {
     }
 
     private void finishPocket(Minecraft mc, VeinSurveyCycle.Decision decision) {
-        NavigationEngine.get().cancel();
         String reason = decision == VeinSurveyCycle.Decision.COMPLETE
                 ? RtsI18n.zhEnf("本点采到 %d 块目标矿，复查未发现剩余目标矿。", "Mined %d here. No more target ore on recheck.",
                         cycle.mined(minedCount))
                 : RtsI18n.zhEn("两次搜索都未发现目标普通矿，本轮跳过该预测点。",
                         "No matching regular ore in either scan. Skipping this prediction for this run.");
+        leavePocket(mc, reason);
+    }
+
+    private void leavePocket(Minecraft mc, String reason) {
+        NavigationEngine.get().cancel();
         TaskManager.sendChat(reason);
         visitedVeinCenters.add(GtnhOreSimMath.packChunkPos(activeVein.oreseedX, activeVein.oreseedZ));
         if (!advanceToNextVein(mc)) {

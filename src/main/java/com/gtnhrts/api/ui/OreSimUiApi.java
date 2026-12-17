@@ -271,11 +271,13 @@ public final class OreSimUiApi {
         }
 
         List<GtnhOreSimulator.VeinSearchResult> out = new ArrayList<>();
-        for (GtnhOreSimMath.VeinRoll roll : snap.rolls) {
-            if (Math.abs(roll.oreseedX - pcx) > reqRadius || Math.abs(roll.oreseedZ - pcz) > reqRadius) {
+        for (GtnhOreSimMath.VeinRoll first : snap.rolls) {
+            if (Math.abs(first.oreseedX - pcx) > reqRadius || Math.abs(first.oreseedZ - pcz) > reqRadius) {
                 continue;
             }
-            if (!roll.vein.matchesQuery(qLower)) continue;
+            // 必须先复核再按关键词筛选。重抽后可能是另一类矿，先筛选会同时造成误报和漏报。
+            GtnhOreSimMath.VeinRoll roll = mgr.resolveVein(mc.theWorld, dimId, dimName, first);
+            if (roll == null || !roll.vein.matchesQuery(qLower)) continue;
             double dx = roll.centerBlockX() - px;
             double dz = roll.centerBlockZ() - pz;
             out.add(new GtnhOreSimulator.VeinSearchResult(roll, Math.sqrt(dx * dx + dz * dz)));

@@ -1,6 +1,8 @@
 package com.gtnhrts.features.mining;
 
 import com.gtnhrts.GtnhRtsMod;
+import com.gtnhrts.compat.VisualProspectingBridge;
+import com.gtnhrts.compat.VisualProspectingBridge.Observation;
 import com.gtnhrts.features.mining.math.GtnhOreSimMath.OregenMode;
 import com.gtnhrts.features.mining.math.GtnhOreSimMath.PredictedOre;
 import com.gtnhrts.features.mining.math.GtnhOreSimMath.VeinDef;
@@ -288,40 +290,34 @@ public final class GtnhOreSimulator {
     }
 
     /**
-     * 预测矿脉区块 {@code (oreseedX, oreseedZ)} 处实际生成的 GTNH 矿脉。
-     *
-     * <p>当传入了 {@code world} 且中心矿脉区块已加载时，会检查第 0 次放置尝试是否确实与石头/矿石相交
-     * （镜像复现 GT5U 最多 {@code GTValues.oreveinMaxPlacementAttempts} 次的 {@code NO_OVERLAP_AIR} 重试循环）；
-     * 区块未加载时直接返回第 0 次尝试结果。
+     * 后台预热时 world 为 null，只算首次抽取。客户端显示或选矿时再结合探矿记录和已加载的地形。
      */
     public static VeinRoll predictVeinAtOreChunk(long worldSeed, int dimId, String dimName,
                                                  int oreseedX, int oreseedZ, World world) {
         DimensionVeinPool pool = getDimensionPool(world, dimName);
         if (pool.veins.isEmpty() || pool.totalWeight <= 0) return null;
 
-        long oreveinSeed = GtnhOreSimMath.computeOreVeinSeed(worldSeed, dimId, oreseedX, oreseedZ);
-        if (!GtnhOreSimMath.rollChancePasses(oreveinSeed, pool.oreVeinChance)) {
-            return null;
-        }
+        long seed = GtnhOreSimMath.computeOreVeinSeed(worldSeed, dimId, oreseedX, oreseedZ);
+        if (!GtnhOreSimMath.rollChancePasses(seed, pool.oreVeinChance)) return null;
+        VeinRoll first = GtnhOreSimMath.rollVeinAttempt(seed, 0, pool.veins, pool.totalWeight, oreseedX, oreseedZ);
+        if (world == null || first == null) return first;
+        Observation observation = VisualProspectingBridge.getVein(world, dimId, oreseedX, oreseedZ);
+        return resolvePlacement(first, pool, world, observation, loadedChunk(world, oreseedX, oreseedZ) != null);
+    }
 
-        int maxPlacementAttempts = Math.max(1, Math.min(4, GTValues.oreveinMaxPlacementAttempts));
-        boolean centerLoaded = loadedChunk(world, oreseedX, oreseedZ) != null;
-
-        VeinRoll firstRoll = null;
-        for (int attempt = 0; attempt < maxPlacementAttempts; attempt++) {
-            VeinRoll roll = GtnhOreSimMath.rollVeinAttempt(
-                    oreveinSeed, attempt, pool.veins, pool.totalWeight, oreseedX, oreseedZ);
-            if (roll == null) break;
-            if (firstRoll == null) firstRoll = roll;
-            if (!centerLoaded || !pool.respectsHeights) {
-                return roll;
-            }
-            if (hasStoneOverlapInChunk(world, roll, oreseedX, oreseedZ)) {
-                return roll;
-            }
-        }
-        // 已加载的整片高度带都是空气时，不能再把失败的首次尝试列为候选。
-        return firstRoll != null && knownEmptyBand(world, firstRoll) ? null : firstRoll;
+    static VeinRoll resolvePlacement(VeinRoll first, DimensionVeinPool pool, World world,
+                                     Observation observation, boolean centerLoaded) {
+        int x = first.oreseedX;
+        int z = first.oreseedZ;
+        // GT 分别限制抽取次数和地形不适合时的重试次数，不能把重试上限写死为四次。
+        int attempts = Math.min(GTValues.oreveinAttempts, GTValues.oreveinMaxPlacementAttempts);
+        boolean checkHeight = centerLoaded && pool.respectsHeights;
+        if (!checkHeight && observation == null) return first;
+        return VeinPlacementResolver.choose(attempts,
+                i -> i == 0 ? first : GtnhOreSimMath.rollVeinAttempt(first.oreveinSeed, i,
+                        pool.veins, pool.totalWeight, x, z),
+                observation, checkHeight ? roll -> hasStoneOverlapInChunk(world, roll, x, z) : null,
+                roll -> knownEmptyBand(world, roll));
     }
 
     private static Chunk loadedChunk(World world, int cx, int cz) {
