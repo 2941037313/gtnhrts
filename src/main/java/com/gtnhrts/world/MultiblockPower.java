@@ -4,6 +4,7 @@ import com.gtnhrts.production.recipe.RecipeStep;
 
 import java.util.HashSet;
 import java.util.Set;
+import java.util.function.Consumer;
 
 /** 按 GT5U 普通能源仓计算配方功率。控制器列表和客户端结构扫描可能指向同一个仓。 */
 final class MultiblockPower {
@@ -15,6 +16,20 @@ final class MultiblockPower {
         if (pos == null || voltage <= 0 || amps <= 0 || !positions.add(pos)) return;
         voltageSum += Math.min(Integer.MAX_VALUE, voltage);
         workingAmps += Math.min(Integer.MAX_VALUE, amps);
+    }
+
+    /**
+     * 工业高炉底层为 b~b / bbb / bbb。两个控制器可以同时使用共墙上的能源仓，
+     * 不按离哪个控制器更近来分配。只查本炉的 8 个底座位置，物流仓仍单独判定归属。
+     */
+    static void visitBlastFurnaceBase(BlockPos3 controller, int backX, int backZ, Consumer<BlockPos3> visit) {
+        if (Math.abs(backX) + Math.abs(backZ) != 1) return;
+        for (int depth = 0; depth <= 2; depth++) {
+            for (int side = -1; side <= 1; side++) {
+                if (depth == 0 && side == 0) continue;
+                visit.accept(controller.offset(backX * depth - backZ * side, 0, backZ * depth + backX * side));
+            }
+        }
     }
 
     boolean needsScan() {

@@ -669,15 +669,24 @@ public final class GtMachineInspector {
         // 远程客户端可能只同步了输入输出仓。单独补扫能源仓，保持已绑定的物流仓不变。
         boolean scanPower = power.needsScan();
 
-        // 2. [FIX-073]：按控制器朝向解算真实多方块三维结构包络盒执行局部扫描：
-        //    - 若已成型控制器的 mInputBusses/mOutputBusses/mInputHatches/mOutputHatches 已直接读到，严禁再通过连通外壳 BFS
-        //      把紧贴/共墙隔壁多方块（如双联/四联高炉或紧邻 LCR）的总线/仓室吞入本机（仅在自身包络盒内读取线圈温度 bestCoilHeat）！
-        //    - 若纯远程客户端控制器仓室列表未同步为空，则严格限制在自身定向包络盒内且避开更靠近隔壁控制器的共享/邻机仓室！
+        // 2. 远程客户端只在本机结构内补查。电力可共用，物流仓优先按控制器的实际绑定处理。
         int bestCoilHeat = 0;
         if (world != null) {
             net.minecraftforge.common.util.ForgeDirection ctrlFront = gte.getFrontFacing();
             int backX = (ctrlFront != null && ctrlFront.offsetY == 0) ? -ctrlFront.offsetX : 0;
             int backZ = (ctrlFront != null && ctrlFront.offsetY == 0) ? -ctrlFront.offsetZ : 0;
+            boolean blastFurnace = multi instanceof MTEElectricBlastFurnace;
+            if (blastFurnace && scanPower) {
+                MultiblockPower.visitBlastFurnaceBase(controllerPos, backX, backZ, pos -> {
+                    if (!world.blockExists(pos.x, pos.y, pos.z)) return;
+                    TileEntity tile = world.getTileEntity(pos.x, pos.y, pos.z);
+                    if (tile instanceof IGregTechTileEntity base && !tile.isInvalid()
+                            && base.getMetaTileEntity() instanceof MTEHatchEnergy hatch) {
+                        power.add(pos, hatch.maxEUInput(), hatch.maxWorkingAmperesIn());
+                    }
+                });
+            }
+            boolean scanPowerViaBfs = scanPower && !blastFurnace;
             int[] envelope = MultiblockEnvelopePolicy.computeEnvelopeBounds(
                     controllerPos.x, controllerPos.y, controllerPos.z,
                     backX, backZ, multi.getClass().getSimpleName(), mapId);
@@ -712,13 +721,14 @@ public final class GtMachineInspector {
                         } catch (Throwable ignored) {}
                     }
 
-                    if (!collectHatchesViaBfs && !scanPower) continue;
+                    if (!collectHatchesViaBfs && !scanPowerViaBfs) continue;
 
                     // 对挂载在该多方块结构上的仓室进行分类（跳过带虚拟槽位的 ME 输入/输出总线与仓室！）
                     TileEntity hte = world.getTileEntity(next.x, next.y, next.z);
                     if (hte instanceof IGregTechTileEntity) {
                         IMetaTileEntity hmte = ((IGregTechTileEntity) hte).getMetaTileEntity();
                         boolean energyHatch = hmte instanceof MTEHatchEnergy;
+                        if (energyHatch && blastFurnace) continue;
                         if (!collectHatchesViaBfs && !energyHatch) continue;
                         if (nearbyOtherControllers == null) {
                             nearbyOtherControllers = findNearbyOtherMultiblockControllers(world, controllerPos, 7);
