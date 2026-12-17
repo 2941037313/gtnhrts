@@ -25,7 +25,13 @@ public final class AStarPathFinder {
     private final int startZ;
     private final Goal goal;
     private final IWorldView world;
-    private final boolean walkOnly;
+    /** 只对穿过保护区的步子限行，区外仍由原版寻路决定。异步搜索只能读区域快照。 */
+    @FunctionalInterface
+    public interface WalkArea {
+        boolean contains(int x, int y, int z);
+    }
+
+    private final WalkArea walkArea;
     private volatile boolean cancelRequested;
 
     public AStarPathFinder(BlockPos3 start, Goal goal, IWorldView world) {
@@ -33,15 +39,15 @@ public final class AStarPathFinder {
     }
 
     public AStarPathFinder(int startX, int startY, int startZ, Goal goal, IWorldView world) {
-        this(startX, startY, startZ, goal, world, false);
+        this(startX, startY, startZ, goal, world, null);
     }
 
-    public AStarPathFinder(BlockPos3 start, Goal goal, IWorldView world, boolean walkOnly) {
-        this(start.x,start.y,start.z,goal,world,walkOnly);
+    public AStarPathFinder(BlockPos3 start, Goal goal, IWorldView world, WalkArea walkArea) {
+        this(start.x,start.y,start.z,goal,world,walkArea);
     }
 
-    private AStarPathFinder(int startX, int startY, int startZ, Goal goal, IWorldView world, boolean walkOnly) {
-        this.walkOnly = walkOnly;
+    private AStarPathFinder(int startX, int startY, int startZ, Goal goal, IWorldView world, WalkArea walkArea) {
+        this.walkArea = walkArea;
         this.startX = startX;
         this.startY = startY;
         this.startZ = startZ;
@@ -51,6 +57,7 @@ public final class AStarPathFinder {
 
     // 只走干燥且能迈过去的路。斜穿水坑边缘也会碰水，向下跳一格则可能踩坏作物架。
     private boolean walkable(PathNode from, MoveType.MoveResult to) {
+        if (!walkArea.contains(from.x,from.y,from.z) && !walkArea.contains(to.x,to.y,to.z)) return true;
         int dy = to.y - from.y;
         if (Math.abs(dy) > 1 || (dy != 0 && to.x == from.x && to.z == from.z)) return false;
         if (dy > 0 && !world.hasStepAssist() && !world.isBottomSlab(to.x,to.y-1,to.z)
@@ -157,7 +164,7 @@ public final class AStarPathFinder {
                 move.evaluate(world, current.x, current.y, current.z, res);
                 double actionCost = res.cost;
                 if (actionCost >= ActionCosts.COST_INF || actionCost <= 0.0 || Double.isNaN(actionCost)
-                        || !goal.allowsStep(current.y, res.y) || (walkOnly && !walkable(current,res))) {
+                        || !goal.allowsStep(current.y, res.y) || (walkArea != null && !walkable(current,res))) {
                     continue;
                 }
 

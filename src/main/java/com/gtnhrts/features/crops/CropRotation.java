@@ -92,7 +92,12 @@ final class CropRotation {
         }
         if (!planWave(mc)) return false;
         NavigationEngine.get().cancel();
-        NavigationEngine.get().input().setWalkOnly(true);
+        // 农田外要能上下仓库台阶。寻路和按键共用同一份田界，不在工作线程读取世界。
+        var selected = List.copyOf(zones);
+        NavigationEngine.get().setWalkArea((x,y,z) -> {
+            for (var field : selected) if (field.containsXZ(x,z) && Math.abs(y-field.y) <= 1) return true;
+            return false;
+        });
         store.putBreeding(KEY, JSON.toJson(state));
         return true;
     }
@@ -144,7 +149,7 @@ final class CropRotation {
     void cancel() {
         cleanup.cancel(Minecraft.getMinecraft());
         NavigationEngine.get().input().setCarefulWalk(false);
-        NavigationEngine.get().input().setWalkOnly(false);
+        NavigationEngine.get().setWalkArea(null);
         for (Job job : jobs) job.worker.stop();
         jobs.clear();
     }

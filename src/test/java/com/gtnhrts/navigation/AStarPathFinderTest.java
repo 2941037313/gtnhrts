@@ -28,15 +28,32 @@ class AStarPathFinderTest {
         world.set(1,64,0,Cell.WATER);
         world.set(2,64,0,Cell.SOLID);
         var start = new BlockPos3(0,64,0);
-        var path = new AStarPathFinder(start,Goals.block(new BlockPos3(4,64,0)),world,true)
+        var path = new AStarPathFinder(start,Goals.block(new BlockPos3(4,64,0)),world,(x,y,z) -> true)
                 .calculate(1000,2000).orElseThrow();
         assertTrue(path.reachedGoal);
         assertTrue(path.positions.stream().allMatch(p -> p.y == 64 && !world.isWater(p.x,p.y,p.z)));
         assertTrue(path.positions.stream().anyMatch(p -> p.z != 0));
         var raised = Goals.block(new BlockPos3(2,65,0));
-        assertFalse(new AStarPathFinder(start,raised,world,true).calculate(30,75)
+        assertFalse(new AStarPathFinder(start,raised,world,(x,y,z) -> true).calculate(30,75)
                 .map(p -> p.reachedGoal).orElse(false));
         assertTrue(new AStarPathFinder(start,raised,world).calculate(1000,2000).orElseThrow().reachedGoal);
+    }
+
+    @Test void fieldWalkingDoesNotBlockRoundTripsToAHigherWarehouse() {
+        var world = new MockWorld(62);
+        // 从 Y=63 的田到 Y=67 的箱子，升降全部发生在田外。
+        for (int i=1; i<=4; i++) world.fill(4+i,63,-24,18,62+i,24,Cell.SOLID);
+        var field = new BlockPos3(0,63,0);
+        var warehouse = new BlockPos3(11,67,0);
+        AStarPathFinder.WalkArea area = (x,y,z) -> Math.abs(x)<=1 && Math.abs(z)<=1 && Math.abs(y-63)<=1;
+        for (boolean returning : new boolean[]{false,true}) {
+            var start = returning ? warehouse : field;
+            var dest = returning ? field : warehouse;
+            var path = new AStarPathFinder(start,Goals.block(dest),world,area)
+                    .calculate(500,1500).orElseThrow();
+            assertTrue(path.reachedGoal);
+            for (BlockPos3 p : path.positions) if (area.contains(p.x,p.y,p.z)) assertEquals(63,p.y);
+        }
     }
 
     private enum Cell {

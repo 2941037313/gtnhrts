@@ -42,6 +42,21 @@ public final class NavigationEngine {
     });
 
     private final InputOverrideHandler input = new InputOverrideHandler();
+    private AStarPathFinder.WalkArea walkArea;
+
+    public void setWalkArea(AStarPathFinder.WalkArea area) {
+        walkArea = area;
+        updateWalkingMode(Minecraft.getMinecraft());
+    }
+
+    private void updateWalkingMode(Minecraft mc) {
+        if (walkArea == null || mc == null || mc.thePlayer == null) {
+            input.setWalkOnly(false);
+            return;
+        }
+        var feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
+        input.setWalkOnly(walkArea.contains(feet.x, feet.y, feet.z));
+    }
 
     private volatile Goal activeGoal;
     private volatile AStarPathFinder inProgress;
@@ -123,6 +138,7 @@ public final class NavigationEngine {
             state = State.ARRIVED;
             return;
         }
+        updateWalkingMode(mc);
         if (Goals.shouldKeepActiveSearch(
                 this.activeGoal, this.allowBreakForGoal, this.allowPlaceForGoal,
                 isBusy(), goal, allowBreak, allowPlace)) {
@@ -211,6 +227,7 @@ public final class NavigationEngine {
             return;
         }
 
+        updateWalkingMode(mc);
         boolean flying = observeFlight(mc);
         if (!RtsConfig.autoTakeoff || (lastLaunch != null &&
                 (Math.abs(mc.thePlayer.posX - (lastLaunch.x + 0.5D)) >= 2.5D ||
@@ -330,7 +347,7 @@ public final class NavigationEngine {
         MinecraftWorldView worldView = MinecraftWorldView.capture(
                 mc.theWorld, mc.thePlayer, chunkRadius, allowBreakForGoal, allowPlaceForGoal, flightRoute);
         worldView.setMiningBounds(MiningManager.get().getMiner().pathBreakBounds(start));
-        AStarPathFinder finder = new AStarPathFinder(start, goal, worldView, input.walkOnly());
+        AStarPathFinder finder = new AStarPathFinder(start, goal, worldView, walkArea);
         inProgress = finder;
         state = State.CALCULATING;
 

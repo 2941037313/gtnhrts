@@ -103,6 +103,8 @@ public final class CropsFarmBuilderAction implements IExecutionStep {
 
     private StorageDepositAction subDeposit;
     private StorageFetchAction subFetch;
+    // 取料失败后先换箱子。只对本轮建田限时避开，不更改玩家的仓库设置。
+    private final Map<BlockPos3,Long> retryStorageAt = new HashMap<>();
     private ProductionJob subCraft;
     private IExecutionStep subStep;
     private CropsFarmBuilderPlanner.BuildStep activeStep;
@@ -190,6 +192,7 @@ public final class CropsFarmBuilderAction implements IExecutionStep {
                 Status st = subFetch.tick(mc);
                 if (st == Status.DONE || st == Status.FAILED) {
                     if (st == Status.FAILED) {
+                        retryStorageAt.put(subFetch.getChestPos(),mc.theWorld.getTotalWorldTime() + 200);
                         GtnhRtsMod.LOG.warn("[CropsBuilder] Sub-fetch failed: {}", subFetch.getFailureReason());
                     }
                     subFetch = null;
@@ -257,6 +260,7 @@ public final class CropsFarmBuilderAction implements IExecutionStep {
             supplyRetryTicks--;
             return Status.RUNNING;
         }
+        retryStorageAt.values().removeIf(tick -> tick <= mc.theWorld.getTotalWorldTime());
         if (++prepAttempts > 12) {
             if (workArea != null) return waitForSupply("仓储取料未完成，请检查路径和空格");
             phase = Phase.PICK_NEXT_STEP;
@@ -313,6 +317,7 @@ public final class CropsFarmBuilderAction implements IExecutionStep {
         // 背包里已有普通种子时，材料清单没有缺口，但仓库可能有能直接继承高属性的种子袋。
         if (seedGoal != null && !checkedParentSeed.containsAll(parentSeedCropIds)) {
             var stores = new ArrayList<>(StationRegistry.get().getStorageContentsSnapshot().entrySet());
+            stores.removeIf(st -> retryStorageAt.containsKey(st.getKey()));
             for (String id : parentSeedCropIds) {
                 if (!checkedParentSeed.add(id)) continue;
                 int held = findSeedSlotInInv(mc,id);
@@ -343,6 +348,7 @@ public final class CropsFarmBuilderAction implements IExecutionStep {
         StationRegistry.get().scanAroundPlayer();
         Map<BlockPos3, Map<ItemKey, Integer>> storageSnap = StationRegistry.get().getStorageContentsSnapshot();
         List<Map.Entry<BlockPos3, Map<ItemKey, Integer>>> sortedStorages = new ArrayList<>(storageSnap.entrySet());
+        sortedStorages.removeIf(st -> retryStorageAt.containsKey(st.getKey()));
         BlockPos3 zoneCenter = zone.centerPos();
         sortedStorages.sort((a, b) -> {
             double da = WorldStation.AE2_WIRELESS_POS.equals(a.getKey()) ? 25.0D : a.getKey().distSq(zoneCenter);
@@ -440,6 +446,16 @@ public final class CropsFarmBuilderAction implements IExecutionStep {
                 phase = Phase.RUNNING_SUB_FETCH;
                 GtnhRtsMod.LOG.info("[CropsBuilder] Auto-fetching farm supplies {} from @{}", canTake, stEntry.getKey());
                 return Status.RUNNING;
+            }
+        }
+
+        // 物资在暂时无法到达的箱子里时，避免不断寻路或重复合成同一件物品。
+        for (BlockPos3 pos : retryStorageAt.keySet()) {
+            var items = storageSnap.get(pos);
+            if (items == null) continue;
+            for (ItemKey key : missing.keySet()) {
+                if (countMatchingInMap(items,key) > 0)
+                    return waitForSupply("取不到 " + key.displayName + " @" + pos + "，请检查通路或放进背包");
             }
         }
 
