@@ -94,6 +94,9 @@ public final class CropsFarmBuilderPlanner {
         boolean isCropStick(int x, int y, int z);
         boolean hasPlantedCrop(int x, int y, int z);
         boolean matchesBlockKey(int x, int y, int z, ItemKey expectedBlock);
+
+        default FarmLayout layout(CropsFarmZone zone) { return computeLayout(zone); }
+        default boolean keepSoil(BlockPos3 p, String crop) { return false; }
     }
 
     /** 单格土壤规格（如小麦/亚麻用耕地、茜草花/原版花卉用未锄泥土、地狱疣用灵魂沙）。 */
@@ -334,7 +337,7 @@ public final class CropsFarmBuilderPlanner {
                                                  SoilSpec crossSlotSoilOverride,
                                                  UnderSoilResolver underSoilResolver) {
         if (zone == null || !zone.isValid() || world == null) return Collections.emptyList();
-        FarmLayout layout = computeLayout(zone);
+        FarmLayout layout = world.layout(zone);
         List<BuildStep> steps = new ArrayList<>();
 
         Map<BlockPos3, String> roles = (parentSeedCropIds != null && !parentSeedCropIds.isEmpty())
@@ -357,6 +360,10 @@ public final class CropsFarmBuilderPlanner {
         }
 
         // 阶段 1：按牛耕式（蛇形 Z 序）清理农田区域内 cropY 与 cropY + 1 层的障碍物！
+        // 限定工作位后，其余格子和上方建筑均保留。
+        Set<BlockPos3> working = new LinkedHashSet<>(layout.farmlandSoilPositions);
+        working.addAll(layout.waterPits);
+        boolean partial = working.size() < zone.area();
         int spanZ = zone.maxZ - zone.minZ + 1;
         for (int dy = 1; dy >= 0; dy--) {
             int cy = zone.y + dy;
@@ -367,6 +374,7 @@ public final class CropsFarmBuilderPlanner {
                 boolean revZ = (ix & 1) != 0;
                 for (int iz = 0; iz < spanZ; iz++) {
                     int z = revZ ? (zone.maxZ - iz) : (zone.minZ + iz);
+                    if (partial && (dy > 0 || !working.contains(new BlockPos3(x,zone.soilY(),z)))) continue;
                     if (dy == 0 && world.isCropStick(x, cy, z)) continue;
                     if (!world.isAirOrReplaceable(x, cy, z) && !world.isProtectedContainer(x, cy, z)) {
                         steps.add(new BuildStep(StepType.CLEAR_OBSTRUCTION, new BlockPos3(x, cy, z), null, ""));
@@ -432,6 +440,7 @@ public final class CropsFarmBuilderPlanner {
         for (BlockPos3 sp : snakeSoilPositions) {
             if (phase2ClosedSoil.contains(sp)) continue;
             SoilSpec spec = tileSoils.get(sp);
+            if (world.keepSoil(sp, roles.getOrDefault(new BlockPos3(sp.x,zone.y,sp.z),targetOutputCrop))) continue;
             boolean soilReady;
             if (spec.needsHoe) {
                 soilReady = world.isFarmland(sp.x, sp.y, sp.z) || world.isDirtOrGrass(sp.x, sp.y, sp.z);
@@ -493,7 +502,8 @@ public final class CropsFarmBuilderPlanner {
         List<BlockPos3> toHoe = new ArrayList<>();
         for (BlockPos3 sp : layout.farmlandSoilPositions) {
             SoilSpec spec = tileSoils.get(sp);
-            if (spec.needsHoe && !world.isFarmland(sp.x, sp.y, sp.z)) {
+            if (spec.needsHoe && !world.isFarmland(sp.x, sp.y, sp.z)
+                    && !world.keepSoil(sp, roles.getOrDefault(new BlockPos3(sp.x,zone.y,sp.z),targetOutputCrop))) {
                 toHoe.add(sp);
             }
         }
@@ -646,7 +656,7 @@ public final class CropsFarmBuilderPlanner {
         }
 
         // 同时为棋盘格杂交位预留备用作物架（双层架所需），以便建完农田后无缝立即衔接杂交！
-        FarmLayout layout = computeLayout(zone);
+        FarmLayout layout = world.layout(zone);
         if (needSticks > 0 || !steps.isEmpty()) {
             needSticks += layout.crossCropPositions.size();
         }
@@ -661,7 +671,10 @@ public final class CropsFarmBuilderPlanner {
         Map<ItemKey, Integer> missingExtraSoils = new LinkedHashMap<>();
         for (Map.Entry<ItemKey, Integer> e : needExtraSoils.entrySet()) {
             int have = (heldExtraSoils != null) ? heldExtraSoils.getOrDefault(e.getKey(), 0) : 0;
-            int miss = Math.max(0, e.getValue() - have);
+            // 石莲等作物两层可用同一种石料，已用于下层的库存不能再用于上层。
+            int bookedBelow = needUnderBlocks.getOrDefault(e.getKey(),0);
+            if (zone.underSoilBlock != null && zone.underSoilBlock.matches(e.getKey())) bookedBelow += needUnder;
+            int miss = Math.max(0, e.getValue() - Math.max(0, have - bookedBelow));
             if (miss > 0) missingExtraSoils.put(e.getKey(), miss);
         }
 

@@ -3,6 +3,7 @@ package com.gtnhrts.api.ui;
 import com.gtnhrts.client.RtsI18n;
 import com.gtnhrts.client.lifecycle.ClientWarmupManager;
 import com.gtnhrts.features.crops.CropPageState;
+import com.gtnhrts.features.crops.CropBreeding;
 import com.gtnhrts.features.crops.CropsFarmZone;
 import com.gtnhrts.features.crops.CropsFarmZoneStore;
 import com.gtnhrts.features.crops.CropsNhAutoController;
@@ -91,7 +92,7 @@ public final class CropsUiApi {
                 if (e.outputCrop == null || e.outputCrop.isEmpty()) continue;
                 String key = e.outputCrop.toLowerCase(Locale.ROOT);
                 if (!parentsByCrop.containsKey(key) && e.parents != null && !e.parents.isEmpty()) {
-                    parentsByCrop.put(key, String.join(" × ", e.parents));
+                    parentsByCrop.put(key, String.join(" × ", e.parents.stream().map(CropsNhRegistryBridge::cropName).toList()));
                 }
             }
 
@@ -105,9 +106,9 @@ public final class CropsUiApi {
                 if (p.isEmpty() && rec.id.contains(":")) {
                     p = parentsByCrop.getOrDefault(rec.id.substring(rec.id.indexOf(':') + 1).toLowerCase(Locale.ROOT), "");
                 }
-                if (inPool.contains(CropsNhPlanner.normalizeId(rec.id))) {
-                    p = "可概率突变" + (p.isEmpty() ? " · 同池亲本可同种" : " · " + p);
-                }
+                if (CropsNhRegistryBridge.machineGrowthOnly(rec.id)) p = "仅限机器生长";
+                else if (!p.isEmpty()) p = "固定 · " + p;
+                else if (inPool.contains(CropsNhPlanner.normalizeId(rec.id))) p = "突变池 · 同种双株也可尝试";
                 merged.put(rec.id.toLowerCase(Locale.ROOT), new CropCatalogEntry(
                         rec.id, rec.displayName, rec.tier, rec.category, rec.soilHint, rec.subSoilHint, p));
             }
@@ -156,6 +157,14 @@ public final class CropsUiApi {
     private static final class CachedPreview {
         final CropsNhAutoController.MutationPlanSummary summary;
         final long computedAtMs;
+        private CropsNhAutoController.MutationPlanSummary inspected;
+
+        CropsNhAutoController.MutationPlanSummary forFields(List<CropsFarmZone> fields, CropPageState.Mode mode,
+                                                            int amount, boolean legacy) {
+            if (legacy) return summary;
+            if (inspected == null) inspected = CropsNhAutoController.get().inspectOrder(summary,fields,mode,amount);
+            return inspected;
+        }
 
         CachedPreview(CropsNhAutoController.MutationPlanSummary summary, long computedAtMs) {
             this.summary = summary;
@@ -175,31 +184,41 @@ public final class CropsUiApi {
      * {@link ClientWarmupManager#runWorldAsync(String, Runnable)}，同时返回友好的加载占位提示（{@code "正在计算..."} / {@code "Calculating..."}）。
      */
     public CropsNhAutoController.MutationPlanSummary previewMutation(String targetCrop, String optionalZoneId) {
+        CropsFarmZone z = optionalZoneId == null ? null : CropsFarmZoneStore.get().getZone(optionalZoneId.trim());
+        return preview(targetCrop,z == null ? List.of() : List.of(z),CropPageState.Mode.SEED,1,true);
+    }
+
+    public CropsNhAutoController.MutationPlanSummary previewOrder(CropPageState selection) {
+        return preview(selection.target,selection.fields(CropsFarmZoneStore.get()),selection.selectedMode(),
+                selection.amount,false);
+    }
+
+    private CropsNhAutoController.MutationPlanSummary preview(String targetCrop, List<CropsFarmZone> fields,
+            CropPageState.Mode mode, int amount, boolean legacy) {
         String normCrop = targetCrop != null ? targetCrop.trim() : "";
         if (normCrop.isEmpty()) return null;
-        String normZone = optionalZoneId != null ? optionalZoneId.trim() : "";
-        final String key = CropsFarmZoneStore.get().worldId() + "|" + RtsI18n.activeLanguageCode() + "|" + normCrop.toLowerCase(Locale.ROOT) + "|" + normZone;
+        StringBuilder scope = new StringBuilder();
+        for (var z : fields) scope.append('|').append(z.id).append('|').append(z.name).append('|').append(CropBreeding.bounds(z));
+        final String key = CropsFarmZoneStore.get().worldId() + "|" + RtsI18n.activeLanguageCode()
+                + "|" + normCrop.toLowerCase(Locale.ROOT) + "|" + mode + "|" + amount + "|" + legacy + scope;
         long now = System.currentTimeMillis();
         CachedPreview cached = previewCache.get(key);
         if (cached != null && (now - cached.computedAtMs) < PREVIEW_CACHE_TTL_MS) {
-            return cached.summary;
+            return cached.forFields(fields,mode,amount,legacy);
         }
-        String calcMsg = RtsI18n.zhEn("正在计算突变路径与双层土壤狙击槽…", "Calculating mutation path & dual-layer soil snipe slots...");
+        String calcMsg = RtsI18n.zhEn("正在计算亲本和农田安排…", "Planning parents and fields…");
         final String taskKey = "crops:preview:" + key;
-        if (cached == null && ClientWarmupManager.isTaskRunning(taskKey)) {
+        if (ClientWarmupManager.isTaskRunning(taskKey)) {
+            if (cached != null) return cached.forFields(fields,mode,amount,legacy);
             return new CropsNhAutoController.MutationPlanSummary(
                     normCrop, false, false, Collections.emptyList(),
                     Collections.emptySet(), Collections.emptyList(), calcMsg);
         }
-        CropsFarmZone z = !normZone.isEmpty() ? CropsFarmZoneStore.get().getZone(normZone) : null;
         final CropsNhAutoController ctrl = CropsNhAutoController.get();
-        final CropsNhAutoController.PreviewInputs inputs = ctrl.capturePreviewInputsOnClientThread(normCrop, z);
-        if (!inputs.available || inputs.alreadyOwned) {
-            CropsNhAutoController.MutationPlanSummary immediate = ctrl.computePreviewFromSnapshot(inputs);
-            if (previewCache.size() > 64) previewCache.clear();
-            previewCache.put(key, new CachedPreview(immediate, now));
-            return immediate;
-        }
+        final CropsNhAutoController.PreviewInputs inputs = legacy
+                ? ctrl.capturePreviewInputsOnClientThread(normCrop,fields.isEmpty() ? null : fields.get(0))
+                : ctrl.captureOrder(normCrop,fields,mode,amount);
+        if (!inputs.available) return ctrl.computePreviewFromSnapshot(inputs);
         ClientWarmupManager.runWorldAsync(taskKey, new Runnable() {
             @Override
             public void run() {
@@ -209,11 +228,15 @@ public final class CropsUiApi {
                         if (previewCache.size() > 64) previewCache.clear();
                         previewCache.put(key, new CachedPreview(computed, System.currentTimeMillis()));
                     }
-                } catch (Throwable ignored) {}
+                } catch (RuntimeException ex) {
+                    com.gtnhrts.GtnhRtsMod.LOG.warn("[CropsNH] Preview failed for {}",normCrop,ex);
+                    previewCache.put(key,new CachedPreview(new CropsNhAutoController.MutationPlanSummary(
+                            normCrop,false,false,List.of(),inputs.owned,List.of(),"无法读取作物条件，稍后重试"),System.currentTimeMillis()));
+                }
             }
         });
         if (cached != null) {
-            return cached.summary;
+            return cached.forFields(fields,mode,amount,legacy);
         }
         return new CropsNhAutoController.MutationPlanSummary(
                 inputs.canonicalTarget, false, false, Collections.emptyList(),
@@ -327,7 +350,7 @@ public final class CropsUiApi {
         }
         boolean ok = CropsFarmZoneStore.get().putZone(zone);
         if (ok) {
-            CropPageState.selectZone(CropsFarmZoneStore.get(), zid);
+            CropPageState.addField(CropsFarmZoneStore.get(), zid);
             invalidatePreviewCache();
         }
         return ok

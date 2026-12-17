@@ -77,9 +77,23 @@ public final class CropsFarmBuilderAction implements IExecutionStep {
         int count = CropSeedBank.held(mc,id);
         int others = reserved.getOrDefault(CropsNhPlanner.normalizeId(id),0);
         if (count > Math.max(others,1)) return false;
-        return CropBreeding.reserveForCross(count, others, CropsNhAutoController.scanFarmPlotsInZone(mc.theWorld, zone),
-                id, parentSeedCropIds);
+        List<CropsNhPlanner.CropPlotState> plots = CropsNhAutoController.scanFarmPlotsInZone(mc.theWorld,zone);
+        if (workArea != null) plots.removeIf(p -> !workArea.parentCropPositions.contains(p.pos));
+        return CropBreeding.reserveForCross(count,others,plots,id,parentSeedCropIds);
     }
+    private CropsFarmBuilderPlanner.FarmLayout workArea;
+    private int supplyRetryTicks;
+
+    boolean waitingForSupply() {
+        return phase == Phase.PREP_MATERIALS && supplyRetryTicks > 0;
+    }
+
+    CropsFarmBuilderAction inArea(CropsFarmBuilderPlanner.FarmLayout area) {
+        if (area != null && area.zone != zone) throw new IllegalArgumentException("Wrong farm");
+        workArea = area;
+        return this;
+    }
+
     private final String targetOutputCrop;
     private final CropsNhRegistryBridge.CrossSlotSnipePlan crossSlotSnipePlan;
     private Phase phase = Phase.PREP_MATERIALS;
@@ -236,7 +250,12 @@ public final class CropsFarmBuilderAction implements IExecutionStep {
     }
 
     private Status tickPrepMaterials(Minecraft mc) {
+        if (supplyRetryTicks > 0) {
+            supplyRetryTicks--;
+            return Status.RUNNING;
+        }
         if (++prepAttempts > 12) {
+            if (workArea != null) return waitForSupply("仓储取料未完成，请检查路径和空格");
             phase = Phase.PICK_NEXT_STEP;
             return Status.RUNNING;
         }
@@ -245,7 +264,7 @@ public final class CropsFarmBuilderAction implements IExecutionStep {
         int heldWater = countInPlayerInv(mc, CropsFarmBuilderPlanner.KEY_WATER_BUCKET);
         int heldEmptyBuckets = countInPlayerInv(mc, CropsFarmBuilderPlanner.KEY_EMPTY_BUCKET);
         int activeWaterSources = 0;
-        for (BlockPos3 wp : CropsFarmBuilderPlanner.computeWaterPits(zone)) {
+        for (BlockPos3 wp : inspector.layout(zone).waterPits) {
             if (inspector.isWaterSource(wp.x, wp.y, wp.z)) activeWaterSources++;
         }
         int effectiveWater = heldWater + Math.min(heldEmptyBuckets, activeWaterSources);
@@ -361,8 +380,11 @@ public final class CropsFarmBuilderAction implements IExecutionStep {
         }
 
         // 剔除已证实无法获取的物品，避免陷入死循环重试
-        missing.entrySet().removeIf(e -> unobtainableKeys.contains(e.getKey().canonicalKey()));
+        // 首轮不能合成的物品仍可由玩家放入仓库，重试时只检查实物，避免每轮重跑合成搜索。
+        missing.entrySet().removeIf(e -> unobtainableKeys.contains(e.getKey().canonicalKey())
+                && sortedStorages.stream().noneMatch(st -> countMatchingInMap(st.getValue(),e.getKey())>0));
         if (missing.isEmpty()) {
+            if (workArea != null) return checkBeforeDigging(mc,req);
             phase = Phase.PICK_NEXT_STEP;
             return Status.RUNNING;
         }
@@ -413,7 +435,35 @@ public final class CropsFarmBuilderAction implements IExecutionStep {
             unobtainableKeys.add(need.getKey().canonicalKey());
         }
 
-        // 先利用手头已有的材料推进所有可执行的建造步骤！
+        // 回填所需的材料备齐后才开挖，避免缺料时留下坑洞。
+        return checkBeforeDigging(mc,req);
+    }
+
+    private Status waitForSupply(String reason) {
+        statusText = "等待补料 · " + reason;
+        supplyRetryTicks = 80;
+        prepAttempts = 0;
+        return Status.RUNNING;
+    }
+
+    /** 先把本轮改土和回填的材料备齐。缺第二份同种亲本时允许由田间扩种补齐。 */
+    private Status checkBeforeDigging(Minecraft mc, CropsFarmBuilderPlanner.MaterialRequirements req) {
+        if (workArea != null) {
+            if (!req.underSoilBlocksNeeded.isEmpty()) {
+                var block = req.underSoilBlocksNeeded.entrySet().iterator().next();
+                return waitForSupply("Y-2 " + block.getKey().displayName + " ×" + block.getValue());
+            }
+            if (req.underSoilNeeded > 0) return waitForSupply("Y-2 " + req.underSoilKey.displayName + " ×" + req.underSoilNeeded);
+            if (!req.extraSoilBlocksNeeded.isEmpty()) {
+                var block = req.extraSoilBlocksNeeded.entrySet().iterator().next();
+                return waitForSupply("Y-1 " + block.getKey().displayName + " ×" + block.getValue());
+            }
+            if (req.dirtNeeded > 0) return waitForSupply("泥土 ×" + req.dirtNeeded);
+            if (req.needsHoe) return waitForSupply("锄头");
+            if (req.waterBucketsNeeded > 0) return waitForSupply("水桶 ×" + req.waterBucketsNeeded);
+            if (req.cropSticksNeeded > 0) return waitForSupply("作物架 ×" + req.cropSticksNeeded);
+            if (!hasSpadeInInv(mc)) return waitForSupply("园艺铲");
+        }
         phase = Phase.PICK_NEXT_STEP;
         return Status.RUNNING;
     }
@@ -605,7 +655,9 @@ public final class CropsFarmBuilderAction implements IExecutionStep {
 
     private boolean safeStep(Minecraft mc, CropsFarmBuilderPlanner.BuildStep step) {
         BlockPos3 p = step.pos;
-        if (!CropBreeding.inBounds(zone,p) || PassiveBlacklistStore.get().isBlacklisted(p)
+        if ((workArea != null && !workArea.farmlandSoilPositions.contains(new BlockPos3(p.x,zone.soilY(),p.z))
+                && !workArea.waterPits.contains(new BlockPos3(p.x,zone.soilY(),p.z)))
+                || !CropBreeding.inBounds(zone,p) || PassiveBlacklistStore.get().isBlacklisted(p)
                 || new LiveBlockInspector(mc.theWorld).isProtectedContainer(p.x,p.y,p.z)) {
             failureReason = "建田位置越界或受保护 " + p;
             return false;
@@ -639,6 +691,21 @@ public final class CropsFarmBuilderAction implements IExecutionStep {
         if (swapWaitTicks > 0) {
             swapWaitTicks--;
             return Status.RUNNING;
+        }
+
+        // 路上可能天黑，或者别的玩家动过地块。首次建田播种也要执行与补种相同的复查。
+        if (workArea != null && activeStep.type == CropsFarmBuilderPlanner.StepType.PLANT_PARENT_SEED) {
+            String id = activeStep.seedCropHint;
+            BlockPos3 pos = activeStep.pos;
+            String light = CropBed.lightProblem(mc.theWorld,pos,id);
+            if (!light.isEmpty() || !CropBed.layersReady(mc.theWorld,pos,id,List.of())) {
+                activeStep = null;
+                phase = Phase.PREP_MATERIALS;
+                statusText = light.isEmpty() ? "播种前土壤或关键方块已变化，重新核对 " + pos : light;
+                supplyRetryTicks = 40;
+                prepAttempts = 0;
+                return Status.RUNNING;
+            }
         }
 
         int slot = findToolOrItemSlotForStep(mc, activeStep);
@@ -1174,7 +1241,7 @@ public final class CropsFarmBuilderAction implements IExecutionStep {
         }
     }
 
-    private static ItemKey resolveLiveCropStickKey() {
+    static ItemKey resolveLiveCropStickKey() {
         Item direct = GameData.getItemRegistry().getObject("cropsnh:cropSticks");
         if (direct != null) return ItemKeyAdapter.fromStack(new ItemStack(direct, 1, 0));
         for (Object k : GameData.getItemRegistry().getKeys()) {
@@ -1287,16 +1354,9 @@ public final class CropsFarmBuilderAction implements IExecutionStep {
                 Block blk = mc.theWorld.getBlock(x, underY, z);
                 int meta = mc.theWorld.getBlockMetadata(x, underY, z);
                 TileEntity te = mc.theWorld.getTileEntity(x, underY, z);
-                if (zone.underSoilBlock != null) {
-                    LiveBlockInspector insp = new LiveBlockInspector(mc.theWorld);
-                    if (insp.matchesBlockKey(x, underY, z, zone.underSoilBlock)) return true;
-                    // 若当前世界中的现有方块已经满足实时 CropsNH SubSoilRequirement，同样直接放行保留！
-                    if (isCrossSlot && !targetOutputCrop.isEmpty()
-                            && CropsNhRegistryBridge.isSubSoilValidForMutation(targetOutputCrop, parentSeedCropIds, blk, meta, te)
-                            && CropsNhRegistryBridge.cropRequiresSubSoil(targetOutputCrop)) {
-                        return true;
-                    }
-                    return false;
+                List<String> recipe = isCrossSlot ? parentSeedCropIds : Collections.emptyList();
+                if (zone.underSoilBlock != null && !CropsNhRegistryBridge.needsSubSoil(cropId, recipe)) {
+                    return new LiveBlockInspector(mc.theWorld).matchesBlockKey(x,underY,z,zone.underSoilBlock);
                 }
                 if (isCrossSlot) {
                     if (targetOutputCrop.isEmpty()) return true;
@@ -1309,7 +1369,8 @@ public final class CropsFarmBuilderAction implements IExecutionStep {
 
             @Override
             public ItemKey resolveDesiredUnderSoil(String cropId, boolean isCrossSlot) {
-                if (zone.underSoilBlock != null) return zone.underSoilBlock;
+                if (zone.underSoilBlock != null && CropsNhRegistryBridge.acceptsSubSoil(cropId,
+                        isCrossSlot ? parentSeedCropIds : Collections.emptyList(), zone.underSoilBlock)) return zone.underSoilBlock;
                 if (isCrossSlot) {
                     if (crossSlotSnipePlan != null && crossSlotSnipePlan.crossRequiresSubSoil
                             && crossSlotSnipePlan.crossSubSoil != null) {
@@ -1495,7 +1556,18 @@ public final class CropsFarmBuilderAction implements IExecutionStep {
     }
 
     /** 面向 {@link CropsFarmBuilderPlanner.BlockInspector} 的 Minecraft 1.7.10 实时客户端世界适配器。 */
-    private static final class LiveBlockInspector implements CropsFarmBuilderPlanner.BlockInspector {
+    private final class LiveBlockInspector implements CropsFarmBuilderPlanner.BlockInspector {
+        @Override
+        public CropsFarmBuilderPlanner.FarmLayout layout(CropsFarmZone zone) {
+            return workArea != null ? workArea : CropsFarmBuilderPlanner.computeLayout(zone);
+        }
+
+        @Override
+        public boolean keepSoil(BlockPos3 p, String id) {
+            return id != null && !id.isEmpty() && CropsNhRegistryBridge.isSoilBlockValidForCrop(id,
+                    world.getBlock(p.x,p.y,p.z), world.getBlockMetadata(p.x,p.y,p.z));
+        }
+
         private final World world;
 
         LiveBlockInspector(World world) {

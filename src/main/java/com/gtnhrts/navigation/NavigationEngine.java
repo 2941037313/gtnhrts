@@ -273,7 +273,7 @@ public final class NavigationEngine {
             activeGoal = null;
             state = State.ARRIVED;
             takeoffTicks = 0;
-            input.stopAll(mc);
+            input.finishPath(mc);
             return;
         }
 
@@ -291,7 +291,7 @@ public final class NavigationEngine {
                 } else {
                     activeGoal = null;
                     state = State.ARRIVED;
-                    input.stopAll(mc);
+                    input.finishPath(mc);
                     return;
                 }
             } else if (exec.isFailed()) {

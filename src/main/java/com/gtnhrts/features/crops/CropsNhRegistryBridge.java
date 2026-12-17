@@ -84,6 +84,8 @@ public final class CropsNhRegistryBridge {
     private static Class<?> clsItemReinforcedSpade;
     private static Class<?> clsItemPlantCure;
     private static Class<?> clsMachineOnlyBreeding;
+    private static Class<?> clsMachineOnlyGrowth;
+    private static Method mBreedingThreshold;
     private static Class<?> clsSubSoilRequirement;
     private static Class<?> clsMinLightReq;
     private static Class<?> clsMaxLightReq;
@@ -108,12 +110,14 @@ public final class CropsNhRegistryBridge {
     private static Method mCropGetAlternateSeeds;
     private static Method mCropGetSoilTypes;
     private static Method mCropGetGrowthReqs;
+    private static Method mCropGetEntityDamage;
     private static Method mCropGetSoilsForNei;
     private static Method mCropGetSubSoilsForNei;
 
     private static Method mSoilIsRegistered;
     private static Method mSoilGetNeiList;
     private static Method mSubSoilCanGrowBlock;
+    private static Method mValidSubSoilStack;
     private static java.lang.reflect.Field fMinLightLevel;
     private static java.lang.reflect.Field fMaxLightLevel;
 
@@ -130,7 +134,6 @@ public final class CropsNhRegistryBridge {
     private static Method mTileIsCrossCrop;
     private static Method mTileIsMature;
     private static Method mTileCanBreed;
-    private static Method mTileCanCross;
     private static Method mTileGetSeed;
     private static Method mTileGetFertilizerStorage;
     private static Method mTileIsSick;
@@ -161,7 +164,6 @@ public final class CropsNhRegistryBridge {
                 mTileGetSeed = clsICropStickTile.getMethod("getSeed");
                 try {
                     mTileCanBreed = clsICropStickTile.getMethod("canBreed");
-                    mTileCanCross = clsICropStickTile.getMethod("canCross");
                 } catch (Throwable ignored) {}
                 try {
                     mTileGetFertilizerStorage = clsICropStickTile.getMethod("getFertilizerStorage");
@@ -180,6 +182,9 @@ public final class CropsNhRegistryBridge {
                 Class<?> clsCropCard = Class.forName("com.gtnewhorizon.cropsnh.api.ICropCard");
                 mCropGetId = clsCropCard.getMethod("getId");
                 try {
+                    mCropGetEntityDamage = clsCropCard.getMethod("getEntityDamage");
+                } catch (NoSuchMethodException ignored) {}
+                try {
                     mCropGetDisplayName = clsCropCard.getMethod("getDisplayName");
                 } catch (Throwable ignored) {}
                 try {
@@ -194,6 +199,9 @@ public final class CropsNhRegistryBridge {
                 } catch (Throwable ignored) {}
                 try {
                     mCropGetGrowthReqs = clsCropCard.getMethod("getGrowthRequirements");
+                    mBreedingThreshold = clsCropCard.getMethod("getBreedingThreshold");
+                    clsMachineOnlyGrowth = Class.forName(
+                            "com.gtnewhorizon.cropsnh.farming.requirements.growth.MachineOnlyGrowthRequirement");
                 } catch (Throwable ignored) {}
                 try {
                     mCropGetSoilsForNei = clsCropCard.getMethod("getSoilsForNEI", boolean.class);
@@ -248,6 +256,7 @@ public final class CropsNhRegistryBridge {
                     clsSubSoilRequirement = Class.forName(
                             "com.gtnewhorizon.cropsnh.farming.requirements.SubSoilRequirement");
                     mSubSoilCanGrowBlock = clsSubSoilRequirement.getMethod("canGrow", Block.class, int.class, TileEntity.class);
+                mValidSubSoilStack = clsSubSoilRequirement.getMethod("isValidSubSoil", ItemStack.class);
                 } catch (Throwable ignored) {}
                 try {
                     clsMinLightReq = Class.forName(
@@ -347,7 +356,7 @@ public final class CropsNhRegistryBridge {
         boolean hasSoil = false;
         for (CropsFarmBuilderPlanner.SoilSpec s : soils) {
             if (s.needsHoe || s.isDirtBased()
-                    || (availableStock != null && countStockForKey(availableStock, s.soilBlock) >= 2)) {
+                    || (availableStock != null && countStockForKey(availableStock, s.soilBlock) > 0)) {
                 hasSoil = true;
                 break;
             }
@@ -358,7 +367,7 @@ public final class CropsNhRegistryBridge {
             boolean hasSub = false;
             if (availableStock != null) {
                 for (ItemKey sk : subs) {
-                    if (countStockForKey(availableStock, sk) >= 2) {
+                    if (countStockForKey(availableStock, sk) > 0) {
                         hasSub = true;
                         break;
                     }
@@ -408,7 +417,7 @@ public final class CropsNhRegistryBridge {
         int bestScore = Integer.MIN_VALUE;
         for (CropsFarmBuilderPlanner.SoilSpec s : cands) {
             int cnt = countStockForKey(availableStock, s.soilBlock);
-            int score = (cnt >= 4 ? 1000 : 0) + Math.min(cnt, 256);
+            int score = (cnt > 0 ? 1000 : 0) + Math.min(cnt, 256);
             if (s.soilBlock != null) {
                 String reg = s.soilBlock.registryId;
                 if ("minecraft:cobblestone".equals(reg) || "minecraft:stone".equals(reg)) score += 60;
@@ -430,7 +439,7 @@ public final class CropsNhRegistryBridge {
         }
     }
 
-    /** 读取包含实时 {@code canBreed} / {@code canCross} 繁育阈值在内的完整地块状态。 */
+    /** 以作物架的 canBreed 判断能否作为亲本，canCross 只表示可蔓延。 */
     public static CropsNhPlanner.CropPlotState readPlotState(BlockPos3 pos, TileEntity te) {
         if (!isCropStickTile(te)) return null;
         try {
@@ -441,7 +450,7 @@ public final class CropsNhRegistryBridge {
             boolean canBreed = mature;
             if (hasCrop && !weed && mTileCanBreed != null) {
                 try {
-                    canBreed = mature || Boolean.TRUE.equals(mTileCanBreed.invoke(te));
+                    canBreed = Boolean.TRUE.equals(mTileCanBreed.invoke(te));
                 } catch (Throwable ignored) {}
             }
             String cropId = null;
@@ -493,6 +502,19 @@ public final class CropsNhRegistryBridge {
             } catch (Throwable ignored) {}
         }
         return q;
+    }
+
+    /** CropsNH 的碰撞伤害由品种定义，不能仅根据成熟度或名称猜测。 */
+    static boolean hurtsOnContact(TileEntity tile) {
+        if (!isCropStickTile(tile) || mCropGetEntityDamage == null) return false;
+        try {
+            if (!Boolean.TRUE.equals(mTileHasCrop.invoke(tile))) return false;
+            Object seed = mTileGetSeed.invoke(tile);
+            Object card = seed == null ? null : mSeedGetCrop.invoke(seed);
+            return card != null && ((Number) mCropGetEntityDamage.invoke(card)).floatValue() > 0;
+        } catch (ReflectiveOperationException ignored) {
+            return false;
+        }
     }
 
     private static Object findCropCard(String query) {
@@ -620,6 +642,16 @@ public final class CropsNhRegistryBridge {
                                 if (tr != null && !tr.isEmpty() && !tr.equals(key)) disp = tr;
                             } catch (Throwable ignored) {}
                         }
+                        if (disp.isEmpty() || disp.equals(tail)) {
+                            String pool = "cropsnh_mutationPool." + tail;
+                            String label = net.minecraft.util.StatCollector.translateToLocal(pool);
+                            if (!pool.equals(label) && !label.isEmpty()) disp = label;
+                            else if (mCropGetAlternateSeeds != null) {
+                                Object alt = mCropGetAlternateSeeds.invoke(card);
+                                if (alt instanceof Collection<?> choices && !choices.isEmpty()
+                                        && choices.iterator().next() instanceof ItemStack item) disp = item.getDisplayName();
+                            }
+                        }
                         if (disp.isEmpty()) disp = tail;
 
                         int tier = 1;
@@ -693,6 +725,35 @@ public final class CropsNhRegistryBridge {
     }
 
     /** 返回所有已注册的实时 CropsNH 作物卡（含本地化名称、阶级、分类、土壤与底块提示）。 */
+    /** 读取作物卡的生长限制，与配方本身是否仅限机器分别判断。 */
+    public static boolean machineGrowthOnly(String id) {
+        return machineGrowthOnly(findCropCard(id));
+    }
+
+    private static boolean machineGrowthOnly(Object card) {
+        if (card == null || mCropGetGrowthReqs == null || clsMachineOnlyGrowth == null) return false;
+        try {
+            if (mCropGetGrowthReqs.invoke(card) instanceof Collection<?> reqs)
+                return reqs.stream().anyMatch(clsMachineOnlyGrowth::isInstance);
+        } catch (ReflectiveOperationException ignored) {}
+        return false;
+    }
+
+    private static boolean allowsParent(Object card) throws ReflectiveOperationException {
+        if (machineGrowthOnly(card)) return false;
+        if (mBreedingThreshold == null) return true;
+        float threshold = ((Number)mBreedingThreshold.invoke(card)).floatValue();
+        return threshold >= 0 && threshold <= 1;
+    }
+
+    public static String cropName(String id) {
+        if (id == null || id.isEmpty()) return "";
+        for (var c : getAllRegisteredCropRecords()) {
+            if (c.id.equalsIgnoreCase(id)) return c.displayName;
+        }
+        return id;
+    }
+
     public static List<CropCatalogRecord> getAllRegisteredCropRecords() {
         return getOrBuildCacheSnapshot().catalogRecords;
     }
@@ -858,31 +919,27 @@ public final class CropsNhRegistryBridge {
      * 拥有对应替代种子或种子袋的全部规范 CropsNH 作物 ID。
      */
     public static Set<String> findObtainableCropIdsFromStock(Map<ItemKey, Integer> stock) {
-        if (!isAvailable() || stock == null || stock.isEmpty()) return Collections.emptySet();
-        Set<String> out = new LinkedHashSet<>();
-        Map<String, String> altKeyToCrop = getOrBuildCacheSnapshot().altSeedKeyToCropId;
+        return countAvailableSeeds(stock).keySet();
+    }
 
+    /** 同一件物品只归入一个品种。种子袋按 NBT 识别，普通替代种按注册表识别。 */
+    public static Map<String, Integer> countAvailableSeeds(Map<ItemKey, Integer> stock) {
+        if (!isAvailable() || stock == null || stock.isEmpty()) return Collections.emptyMap();
+        Map<String, Integer> out = new LinkedHashMap<>();
+        Map<String, String> alternatives = getOrBuildCacheSnapshot().altSeedKeyToCropId;
         for (Map.Entry<ItemKey, Integer> e : stock.entrySet()) {
-            if (e.getKey() == null || e.getValue() == null || e.getValue() <= 0) continue;
-            String cid = altKeyToCrop.get(e.getKey().canonicalKey());
-            if (cid != null) {
-                out.add(cid);
-                continue;
+            ItemKey key = e.getKey();
+            if (key == null || e.getValue() == null || e.getValue() <= 0) continue;
+            String id = alternatives.get(key.canonicalKey());
+            if (key.registryId.contains("#seed=") || (id == null && key.registryId.startsWith("cropsnh:"))) {
+                id = identifySeedCropId(ItemKeyAdapter.toStack(key));
             }
-            // 同时检查带 NBT 的 CropsNH 通用种子袋物品栈
-            if (e.getKey().registryId.toLowerCase(Locale.ROOT).contains("cropsnh")) {
-                ItemStack st = ItemKeyAdapter.toStack(e.getKey());
-                String identified = identifySeedCropId(st);
-                if (identified != null) out.add(identified);
-            }
+            if (id != null && !id.isEmpty()) out.merge(id, e.getValue(), (a,b) -> (int) Math.min(Integer.MAX_VALUE, (long) a + b));
         }
         return out;
     }
 
-    /**
-     * 从 GTNH 2.9.0 实时 {@code MutationRegistry} 加载所有可在世界作物架上杂交的确定性突变（2、3、4 亲本），
-     * 自动跳过仅限机器合成的突变并附带所需的底块列表。
-     */
+    /** 仅返回可以在作物架上进行的固定配方。 */
     public static List<CropsNhPlanner.CropMutationEdge> loadDeterministicMutations() {
         return getOrBuildCacheSnapshot().deterministicMutations;
     }
@@ -899,11 +956,15 @@ public final class CropsNhRegistryBridge {
                 if (isMachineOnlyMutation(mut)) continue;
                 Object outCard = mMutGetOutput.invoke(mut);
                 Collection<?> parents = (Collection<?>) mMutGetParents.invoke(mut);
-                if (outCard == null || parents == null || parents.size() < 2) continue;
+                if (outCard == null || machineGrowthOnly(outCard) || parents == null || parents.size() < 2) continue;
                 String outId = String.valueOf(mCropGetId.invoke(outCard));
                 List<String> pIds = new ArrayList<>(parents.size());
                 for (Object pc : parents) {
-                    if (pc != null) pIds.add(String.valueOf(mCropGetId.invoke(pc)));
+                    if (pc == null || !allowsParent(pc)) {
+                        pIds.clear();
+                        break;
+                    }
+                    pIds.add(String.valueOf(mCropGetId.invoke(pc)));
                 }
                 if (pIds.size() < 2) continue;
                 List<ItemKey> subSoils = extractSubSoilKeys(mut, outCard);
@@ -934,7 +995,7 @@ public final class CropsNhRegistryBridge {
                 if (members == null || members.size() < 2) continue;
                 List<String> mIds = new ArrayList<>(members.size());
                 for (Object mc : members) {
-                    if (mc != null) mIds.add(String.valueOf(mCropGetId.invoke(mc)));
+                    if (mc != null && allowsParent(mc)) mIds.add(String.valueOf(mCropGetId.invoke(mc)));
                 }
                 if (mIds.size() >= 2) {
                     out.add(new CropsNhPlanner.MutationPoolDef(name, mIds));
@@ -1169,10 +1230,11 @@ public final class CropsNhRegistryBridge {
                                                                  String poolName,
                                                                  Map<ItemKey, Integer> availableStock) {
         List<CropsFarmBuilderPlanner.SoilSpec> soilCandidates = getAllCandidateSoilsForCrop(targetCrop);
-        List<ItemKey> reqSubSoils = getRequiredSubSoilsForCropAndMutation(targetCrop, parents);
-        boolean requiresSub = !reqSubSoils.isEmpty();
+        List<ItemKey> reqSubSoils = isPoolMutation ? getRequiredSubSoilsForCrop(targetCrop)
+                : getRequiredSubSoilsForCropAndMutation(targetCrop, parents);
+        boolean requiresSub = needsSubSoil(targetCrop, isPoolMutation ? Collections.emptyList() : parents);
         ItemKey chosenSubSoil = null;
-        if (requiresSub) {
+        if (!reqSubSoils.isEmpty()) {
             if (availableStock != null) {
                 // 第 1 轮：优先挑选库存数量 >= 4 的底块（足够铺满整个 3x3 农田的全部杂交位！）
                 for (ItemKey cand : reqSubSoils) {
@@ -1255,10 +1317,13 @@ public final class CropsNhRegistryBridge {
                 simSoilMeta = Math.max(0, cand.soilBlock.meta);
             }
 
+            if (!isSoilBlockValidForCrop(targetCrop, simSoilBlk, simSoilMeta)) continue;
             int availCount = (cand.needsHoe || cand.isDirtBased())
                     ? 64
                     : (availableStock != null ? countStockForKey(availableStock, cand.soilBlock) : 0);
-            int stockPenalty = availCount >= 4 ? (4 - Math.min(availCount, 64) / 16) : (availCount > 0 ? 100 : 200);
+            // 已有合法的普通土壤时，不能为减少随机副产物而强制消耗缺货的特殊土壤。
+            if (availableStock != null && availCount <= 0) continue;
+            int stockPenalty = availCount >= 4 ? 4 - Math.min(availCount, 64) / 16 : 5;
             if (!cand.needsHoe && !cand.isDirtBased() && cand.soilBlock != null && availCount >= 4) {
                 String reg = cand.soilBlock.registryId;
                 if ("minecraft:cobblestone".equals(reg) || "minecraft:stone".equals(reg)) {
@@ -1311,7 +1376,6 @@ public final class CropsNhRegistryBridge {
         if (!competitors.isEmpty()) {
             sb.append(RtsI18n.zhEn(" [屏蔽杂交池干扰 ", " [Pool filter "))
                     .append(bestBlockedComp).append("/").append(competitors.size());
-            if (bestSurviving.isEmpty()) sb.append(RtsI18n.zhEn(" 100%精准锁定!", " 100% Locked!"));
             sb.append("]");
         }
         if (totalParents > 0 && bestBlockedParents > 0) {
@@ -1337,17 +1401,7 @@ public final class CropsNhRegistryBridge {
                                                      List<CropsNhPlanner.CropMutationEdge> deterministicMutations,
                                                      Map<ItemKey, Integer> availableStock) {
         if (knownMembers == null || knownMembers.isEmpty()) return Collections.emptyList();
-        Set<String> detPairs = new HashSet<>();
-        if (deterministicMutations != null) {
-            for (CropsNhPlanner.CropMutationEdge de : deterministicMutations) {
-                if (de != null && de.parents.size() == 2) {
-                    String a = CropsNhPlanner.normalizeId(de.parents.get(0));
-                    String b = CropsNhPlanner.normalizeId(de.parents.get(1));
-                    detPairs.add(a.compareTo(b) <= 0 ? (a + "|" + b) : (b + "|" + a));
-                }
-            }
-        }
-        // 将成对组合搜索上限控制在池内前 12 个已知成员，确保规划耗时 < 1ms
+        Set<String> detPairs = CropsNhPlanner.fixedPairs(deterministicMutations);
         int lim = Math.min(knownMembers.size(), 12);
         List<String> bestPair = null;
         int bestPenalty = Integer.MAX_VALUE;
@@ -1360,10 +1414,8 @@ public final class CropsNhRegistryBridge {
                         && (!canGrowCropWithStock(p1, availableStock) || !canGrowCropWithStock(p2, availableStock))) {
                     continue;
                 }
-                String n1 = CropsNhPlanner.normalizeId(p1);
-                String n2 = CropsNhPlanner.normalizeId(p2);
-                String pk = n1.compareTo(n2) <= 0 ? (n1 + "|" + n2) : (n2 + "|" + n1);
-                int penalty = detPairs.contains(pk) ? 500 : 0;
+                if (detPairs.contains(CropsNhPlanner.pairKey(p1,p2))) continue;
+                int penalty = 0;
                 if (i == j) penalty += 5; // 条件相同优先两种不同亲本。
                 // 优先选择自身不需要稀有 y-2 底块的亲本（易于大量种植！）
                 if (cropRequiresSubSoil(p1)) penalty += 20;
@@ -1390,13 +1442,13 @@ public final class CropsNhRegistryBridge {
     }
 
     private static Object findMatchingDeterministicMutation(String outputCrop, List<String> parents) {
-        if (!isAvailable() || outputCrop == null || outputCrop.trim().isEmpty()) return null;
+        if (!isAvailable() || outputCrop == null || outputCrop.trim().isEmpty()
+                || parents == null || parents.size() < 2) return null;
         try {
             List<Object> muts = getOrBuildCacheSnapshot().rawDeterministicByOutNorm.get(CropsNhPlanner.normalizeId(outputCrop));
             if (muts == null || muts.isEmpty()) return null;
             for (Object mut : muts) {
                 if (mut == null) continue;
-                if (parents == null || parents.isEmpty()) return mut;
                 Collection<?> mp = (Collection<?>) mMutGetParents.invoke(mut);
                 if (mp != null && mp.size() == parents.size()) {
                     List<String> actual = new ArrayList<>(mp.size());
@@ -1412,6 +1464,39 @@ public final class CropsNhRegistryBridge {
             }
         } catch (Throwable ignored) {}
         return null;
+    }
+
+    static boolean needsSubSoil(String id, List<String> parents) {
+        if (cropRequiresSubSoil(id)) return true;
+        if (parents == null || parents.size() < 2) return false;
+        Object mut = findMatchingDeterministicMutation(id, parents);
+        return mut != null && !collectSubSoilReqs(mut, null).isEmpty();
+    }
+
+    /** NEI 展示的是候选并集，真正放置前要同时通过生长条件和固定杂交条件。 */
+    static boolean acceptsSubSoil(String id, List<String> parents, ItemKey candidate) {
+        if (candidate == null) return false;
+        Object mut = parents == null || parents.size() < 2 ? null : findMatchingDeterministicMutation(id, parents);
+        List<Object> requirements = mut == null ? getCachedGrowthSubSoilReqs(id)
+                : collectSubSoilReqs(mut, findCropCard(id));
+        return acceptsAll(requirements, candidate);
+    }
+
+    private static boolean acceptsAll(List<Object> requirements, ItemKey key) {
+        if (requirements.isEmpty()) return true;
+        ItemStack st = ItemKeyAdapter.toStack(key);
+        if (st == null || st.getItem() == null) return false;
+        try {
+            if (mValidSubSoilStack == null) {
+                return checkAllSubSoilReqs(requirements, Block.getBlockFromItem(st.getItem()), key.meta, null);
+            }
+            for (Object r : requirements) {
+                if (!Boolean.TRUE.equals(mValidSubSoilStack.invoke(r, st))) return false;
+            }
+            return true;
+        } catch (ReflectiveOperationException ignored) {
+            return false;
+        }
     }
 
     private static List<Object> collectSubSoilReqs(Object mut, Object card) {
@@ -1466,6 +1551,11 @@ public final class CropsNhRegistryBridge {
 
     private static int countStockForKey(Map<ItemKey, Integer> stock, ItemKey target) {
         if (stock == null || target == null) return 0;
+        // 土壤和底块按注册名与元数据索引。通配查询才需要枚举所有损伤值。
+        if (target.meta != ItemKey.WILDCARD_META) {
+            int count = Math.max(0,stock.getOrDefault(target,0));
+            return count + Math.max(0,stock.getOrDefault(ItemKey.of(target.registryId,ItemKey.WILDCARD_META),0));
+        }
         int sum = 0;
         for (Map.Entry<ItemKey, Integer> e : stock.entrySet()) {
             if (e.getKey() != null && e.getKey().matches(target) && e.getValue() != null) {
@@ -1493,21 +1583,16 @@ public final class CropsNhRegistryBridge {
         List<ItemKey> out = new ArrayList<>();
         Set<String> seen = new LinkedHashSet<>();
         try {
-            if (mut != null && mMutGetSubSoilsForNei != null) {
-                List<ItemStack> stacks = (List<ItemStack>) mMutGetSubSoilsForNei.invoke(mut, false);
-                addBlockKeys(stacks, out, seen);
-            }
-        } catch (Throwable ignored) {}
-        try {
-            if (card != null && mCropGetSubSoilsForNei != null) {
-                List<ItemStack> stacks = (List<ItemStack>) mCropGetSubSoilsForNei.invoke(card, false);
-                addBlockKeys(stacks, out, seen);
-            }
-        } catch (Throwable ignored) {}
+            if (mut != null && mMutGetSubSoilsForNei != null)
+                addBlockKeys((List<ItemStack>) mMutGetSubSoilsForNei.invoke(mut, false), out, seen);
+            if (card != null && mCropGetSubSoilsForNei != null)
+                addBlockKeys((List<ItemStack>) mCropGetSubSoilsForNei.invoke(card, false), out, seen);
+        } catch (ReflectiveOperationException ignored) {}
+        List<Object> reqs = collectSubSoilReqs(mut, card);
+        if (!reqs.isEmpty()) out.removeIf(key -> !acceptsAll(reqs, key));
         return out;
     }
 
-    @SuppressWarnings("unchecked")
     private static ItemKey extractPreferredNonFarmlandSoil(Object card) {
         if (card == null || mCropGetSoilsForNei == null) return null;
         try {

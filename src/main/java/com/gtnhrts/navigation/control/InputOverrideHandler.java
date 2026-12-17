@@ -196,7 +196,16 @@ public final class InputOverrideHandler {
         }
     }
 
+    // 路径执行器会逐帧重设方向键。调用方要求的潜行须独立于路径按键，停止控制时一并释放。
+    private boolean carefulWalk;
+
+    public void setCarefulWalk(boolean enabled) {
+        carefulWalk = enabled;
+    }
+
     public boolean isForced(Input input) {
+        if (carefulWalk && input == Input.SNEAK) return true;
+        if (carefulWalk && input == Input.SPRINT) return false;
         return Boolean.TRUE.equals(forcedInputs.get(input));
     }
 
@@ -237,7 +246,20 @@ public final class InputOverrideHandler {
         NavigationInputBridge.setOverrideMoveYaw(null);
     }
 
+    /** 导航到达一个格子时，调用方可能仍要求潜行。退出任务则直接 stopAll。 */
+    public void finishPath(Minecraft mc) {
+        if (!carefulWalk) {
+            stopAll(mc);
+            return;
+        }
+        clearAllKeys();
+        clearLookTarget();
+        stopBreaking(mc);
+        tick(mc,false);
+    }
+
     public void stopAll(Minecraft mc) {
+        carefulWalk = false;
         clearAllKeys();
         clearLookTarget();
         stopBreaking(mc);

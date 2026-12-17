@@ -19,7 +19,7 @@ import com.gtnhrts.api.ui.*;
 | `RtsUiApi.storage()` | `StorageUiApi` | 箱子读取半径/限高、黑/白/混合名单、准星箱子一键加白/黑、被动产线黑名单 |
 | `RtsUiApi.projection()` | `ProjectionUiApi` | RTS 幽灵投影、AE2 零 GUI 直拉开关、StructureLib 全息多方块自动建造 |
 | `RtsUiApi.demolition()` | `DemolitionUiApi` | GTNH 安全 1x1 拆除队列、防 3x3 误拆、破后冷却、单格/区域/连锁拆除 |
-| `RtsUiApi.crops()` | `CropsUiApi` | CropsNH 杂交路线预览、双层土壤狙击自动建田突变、提属性（Gr/Ga/Re）、农田区管理 |
+| `RtsUiApi.crops()` | `CropsUiApi` | CropsNH 目标育种、排田与种植条件预览、提属性（Gr/Ga/Re）、农田区管理 |
 | `RtsUiApi.bees()` | `BeesUiApi` | 林业 / Gendustry 自动育种、附近蜂箱扫描、突变表查询 |
 | `RtsUiApi.tc4()` | `Tc4UiApi` | 神秘时代 4（Thaumcraft 4）研究台自动解题 |
 | `RtsUiApi.oresim()` | `OreSimUiApi` | 存档种子管理、GTNH 矿脉/地下油田预测、ESP 渲染配置、种子引导自动挖矿 |
@@ -280,7 +280,10 @@ ai.executeToolAsync("start_craft", argsJson, resJson -> { /* client thread */ })
 
 ### 1. CropsNH 农业杂交与提属性：`RtsUiApi.crops()` (`CropsUiApi`)
 - `isAvailable()` / `getStatus()` -> `CropsStatusSnapshot`
-- `previewMutation(String targetCrop, String optionalZoneId)` -> `MutationPlanSummary`（多步路径、亲本、双层土壤 `y-1/y-2` 狙击方案）
+- `previewOrder(CropPageState selection)` 返回多田预览。第一次可能正在计算，随后读取缓存。用 `details` 显示步骤和本轮用料，用 `warnings` 显示缺口。`reachable` 只表示能推导出品种路线，开工还要核对具体位置、材料和光照。
+- `previewMutation(String targetCrop, String optionalZoneId)` 保留单田预览入口。
+- `CropPageState.fields(store)` 返回勾选的农田，按优先田排在前面。`selectedMode()` 可为 `SEED`、`IMPROVE`、`BULK` 或 `LEVEL`。
+- `CropsNhAutoController.get().startOrder(fields, selection)` 按选定模式启动。`pauseBreeding()` 保留进度，`resumeBreeding()` 按当前田况恢复，`stop()` 取消任务并清除断点。
 - `startAutoMutation(targetCrop)` / `startStatLeveling(cropId, maxGr, maxGa, maxRe)`
 - `startAutoMutationInZone(zone, targetCrop, alsoStatLevelAfter, maxGr, maxGa, maxRe)` / `startAutoStatLevelInZone(...)` / `startAutoFarmInZoneId(...)`
 - `stop()`

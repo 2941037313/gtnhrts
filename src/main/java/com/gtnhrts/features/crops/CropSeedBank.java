@@ -4,6 +4,7 @@ import com.google.gson.Gson;
 import com.google.gson.reflect.TypeToken;
 import com.gtnhrts.production.recipe.ItemKey;
 import com.gtnhrts.production.recipe.ItemKeyAdapter;
+import com.gtnhrts.world.BlockPos3;
 import com.gtnhrts.world.StationRegistry;
 import net.minecraft.client.Minecraft;
 import net.minecraft.item.ItemStack;
@@ -86,6 +87,14 @@ public final class CropSeedBank {
         for (CropsNhPlanner.CropPlotState p : plots)
             if (!p.weed && !p.sick && CropsNhPlanner.cropIdMatches(p.cropId,id)) return true;
         return false;
+    }
+
+    /** 仅自动清除本轮双层架上新出现的非目标子代。原有植株和亲本继续走留种检查。 */
+    static boolean isUnwantedOffspring(BlockPos3 confirmedCross, CropsNhPlanner.CropPlotState plant,
+                                       String target, CropsNhPlanner.ActionType action) {
+        return action == CropsNhPlanner.ActionType.CLEAR_UNWANTED_CROP
+                && confirmedCross != null && plant != null && confirmedCross.equals(plant.pos)
+                && !plant.isEmpty() && !CropsNhPlanner.cropIdMatches(plant.cropId,target);
     }
 
     static boolean lastPlant(Minecraft mc, List<CropsNhPlanner.CropPlotState> plots, CropsNhPlanner.CropPlotState plant) {

@@ -135,9 +135,18 @@ public final class CropsNhPlanner {
             this.mature = mature;
             this.crossCrop = crossCrop;
             this.weed = weed;
-            this.canBreed = canBreed || mature;
+            this.canBreed = canBreed;
             this.fertilizerStorage = Math.max(0, fertilizerStorage);
             this.sick = sick;
+        }
+
+        /** 病株有时仍达到 CropsNH 的繁育阈值。只由 canBreed 决定这一刻能否参与杂交。 */
+        boolean readyParent() {
+            return !weed && !isEmpty() && canBreed;
+        }
+
+        boolean usablePlant() {
+            return !weed && !isEmpty() && (!sick || canBreed);
         }
 
         public boolean isEmpty() {
@@ -248,17 +257,10 @@ public final class CropsNhPlanner {
         poolList.sort(java.util.Comparator.comparingInt(p -> p.members.size()));
 
         // 构建双亲确定性配方冲突查找表，防止突变池配对意外触发某个确定性突变配方！
-        Set<String> detPairs = new HashSet<>();
-        for (CropMutationEdge de : detList) {
-            if (de != null && de.parents.size() == 2) {
-                String a = normalizeId(de.parents.get(0));
-                String b = normalizeId(de.parents.get(1));
-                detPairs.add(a.compareTo(b) <= 0 ? (a + "|" + b) : (b + "|" + a));
-            }
-        }
+        Set<String> detPairs = fixedPairs(detList);
 
         boolean progressed = true;
-        int maxDepth = 12;
+        int maxDepth = detList.size() + poolList.size() + 1;
         for (int depth = 0; depth < maxDepth && progressed && !known.contains(targetNorm); depth++) {
             progressed = false;
             Map<String, CropMutationEdge> waveDiscovered = new LinkedHashMap<>();
@@ -266,7 +268,8 @@ public final class CropsNhPlanner {
 
             // 当前深度波次第 1 轮：确定性突变（严格优先于随机突变池抽取！）
             for (CropMutationEdge edge : detList) {
-                if (edge == null || edge.outputCrop.isEmpty() || edge.parents.size() < 2) continue;
+                if (edge == null || edge.outputCrop.isEmpty() || edge.parents.size() < 2
+                        || edge.parents.size() > 4 || edge.parents.stream().map(CropsNhPlanner::normalizeId).distinct().count() != edge.parents.size()) continue;
                 String outNorm = normalizeId(edge.outputCrop);
                 if (known.contains(outNorm)) continue;
                 boolean allKnown = true;
@@ -345,24 +348,32 @@ public final class CropsNhPlanner {
         return chain;
     }
 
-    private static List<String> pickCollisionFreePair(List<String> knownMembers, Set<String> detPairs) {
+    static Set<String> fixedPairs(List<CropMutationEdge> recipes) {
+        Set<String> pairs = new HashSet<>();
+        if (recipes != null) for (CropMutationEdge edge : recipes) {
+            if (edge != null && edge.parents.size() == 2 && !edge.poolMutation
+                    && !cropIdMatches(edge.parents.get(0),edge.parents.get(1))) {
+                pairs.add(pairKey(edge.parents.get(0),edge.parents.get(1)));
+            }
+        }
+        return pairs;
+    }
+
+    static String pairKey(String first, String second) {
+        String a = normalizeId(first);
+        String b = normalizeId(second);
+        return a.compareTo(b) <= 0 ? a + "|" + b : b + "|" + a;
+    }
+
+    static List<String> pickCollisionFreePair(List<String> knownMembers, Set<String> detPairs) {
         for (int i = 0; i < knownMembers.size(); i++) {
             for (int j = i + 1; j < knownMembers.size(); j++) {
-                String a = normalizeId(knownMembers.get(i));
-                String b = normalizeId(knownMembers.get(j));
-                String key = a.compareTo(b) <= 0 ? (a + "|" + b) : (b + "|" + a);
-                if (!detPairs.contains(key)) {
-                    List<String> pair = new ArrayList<>(2);
-                    pair.add(knownMembers.get(i));
-                    pair.add(knownMembers.get(j));
-                    return pair;
+                if (!detPairs.contains(pairKey(knownMembers.get(i),knownMembers.get(j)))) {
+                    return List.of(knownMembers.get(i),knownMembers.get(j));
                 }
             }
         }
-        List<String> fallback = new ArrayList<>(2);
-        fallback.add(knownMembers.get(0));
-        fallback.add(knownMembers.get(0));
-        return fallback;
+        return List.of(knownMembers.get(0),knownMembers.get(0));
     }
 
     private static void collectChainRecursive(String cropNorm,
@@ -447,6 +458,11 @@ public final class CropsNhPlanner {
             return roles;
         }
         int n = requiredParents.size();
+        // 单个杂交位的亲本按位置逐一指定，支持同一轴上的两株以及三、四亲本。
+        if (crossPositions != null && crossPositions.size() == 1 && parentPositions.size() == n) {
+            for (int i = 0; i < n; i++) roles.put(parentPositions.get(i), requiredParents.get(i));
+            return roles;
+        }
         if (n == 1) {
             String only = requiredParents.get(0);
             for (BlockPos3 p : parentPositions) roles.put(p, only);
@@ -1026,7 +1042,7 @@ public final class CropsNhPlanner {
         int count = 0;
         for (int[] d : dirs) {
             CropPlotState nb = byPos.get(new BlockPos3(pos.x + d[0], pos.y, pos.z + d[1]));
-            if (nb != null && !nb.isEmpty() && !nb.weed && !nb.sick && nb.canBreed && cropIdMatches(nb.cropId, cropId)) {
+            if (nb != null && nb.readyParent() && cropIdMatches(nb.cropId, cropId)) {
                 count++;
             }
         }
@@ -1054,7 +1070,7 @@ public final class CropsNhPlanner {
         Map<String, Integer> readyCounts = new HashMap<>();
         for (int[] d : dirs) {
             CropPlotState nb = byPos.get(new BlockPos3(crossPos.x + d[0], crossPos.y, crossPos.z + d[1]));
-            if (nb != null && !nb.isEmpty() && !nb.weed && !nb.sick && nb.canBreed) {
+            if (nb != null && nb.readyParent()) {
                 totalBreedable++;
                 readyCounts.merge(normalizeId(nb.cropId), 1, Integer::sum);
             }
