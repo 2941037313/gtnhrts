@@ -5,6 +5,11 @@ import com.gtnhrts.production.lines.ProductionLine;
 import com.gtnhrts.production.lines.ProductionLineStore;
 import com.gtnhrts.world.BlockPos3;
 import com.gtnhrts.world.PassiveBlacklistStore;
+import com.gtnhrts.world.StationRegistry;
+import com.gtnhrts.world.StorageAccessConfig;
+import com.gtnhrts.world.WorldStation;
+import net.minecraft.client.Minecraft;
+import net.minecraft.world.World;
 
 import java.util.Collections;
 import java.util.List;
@@ -58,6 +63,50 @@ public final class ProductionLineUiApi {
         return UiActionResult.ok(RtsI18n.zhEn("已保存产线: ", "Saved production line: ") + line.name + " (" + formatModeLabel(line.mode) + ")");
     }
 
+    public UiActionResult pickMachineIo(BlockPos3 pos) {
+        RegionDrawDraft draft = RegionDrawDraft.getActive();
+        if (draft == null || draft.machineIo == null) return UiActionResult.fail("NO_DRAFT", "没有待绑定的机器");
+        return pickMachineIo(draft.machineIo, draft.existingLineId, pos);
+    }
+
+    private UiActionResult pickMachineIo(MachineIoDraft io, String editingId, BlockPos3 pos) {
+        World world = Minecraft.getMinecraft().theWorld;
+        ProductionLineStore store = ProductionLineStore.get();
+        store.ensureLoadedCurrent();
+        if (world == null || store.getRevision() != io.revision) {
+            return UiActionResult.fail(RtsI18n.zhEn("世界或产线已改变，请取消后重选", "World or lines changed. Reopen the binding."));
+        }
+        WorldStation station = StationRegistry.get().inspectMachineIo(world, pos);
+        if (station == null) return UiActionResult.fail(io.prompt());
+        if (StorageAccessConfig.get().isManuallyBlocked(pos)) {
+            return UiActionResult.fail(RtsI18n.zhEn("此处受黑名单保护", "This block is blacklisted"));
+        }
+        return io.pick(new MachineIoDraft.Endpoint(pos, station.type,
+                StationRegistry.findPairedDoubleChestPos(world, pos)), store.getAllLines(), editingId);
+    }
+
+    UiActionResult saveMachineIo(RegionDrawDraft draft) {
+        MachineIoDraft io = draft.machineIo;
+        if (!io.ready()) return UiActionResult.fail(io.prompt());
+        // 点选到按下保存之间，玩家可能已拆除方块或把两只箱子拼成了大箱。
+        MachineIoDraft checked = new MachineIoDraft(io.revision);
+        for (MachineIoDraft.Point point : MachineIoDraft.Point.values()) {
+            UiActionResult result = pickMachineIo(checked, draft.existingLineId, io.pos(point));
+            if (!result.ok) {
+                io.select(point);
+                return result;
+            }
+        }
+        ProductionLineStore store = ProductionLineStore.get();
+        ProductionLine old = draft.isRedraw() ? store.getLine(draft.existingLineId) : null;
+        if (draft.isRedraw() && (old == null || old.mode != ProductionLine.Mode.SINGLE_MACHINE_PROXY)) {
+            return UiActionResult.fail(RtsI18n.zhEn("产线已被删除或修改", "Line was removed or changed"));
+        }
+        ProductionLine line = checked.build(old == null ? store.nextUniqueId("proxy") : old.id, draft.label, old);
+        store.putLine(line);
+        return UiActionResult.ok(RtsI18n.zhEn("已绑定外置 IO · ", "External IO saved · ") + line.name);
+    }
+
     /**
      * 严格使用用户绘制的三维包围盒 {@code (corner1, corner2)} 创建并持久化新的 {@link ProductionLine}
      * （绝不在玩家脚下自动凭空生成包围盒）。
@@ -68,6 +117,10 @@ public final class ProductionLineUiApi {
             return UiActionResult.fail("INVALID_REGION", RtsI18n.zhEn("产线 3D 区域角点不能为空。", "Production line 3D region corners cannot be null."));
         }
         ProductionLine.Mode resolvedMode = mode != null ? mode : ProductionLine.Mode.PASSIVE;
+        if (resolvedMode == ProductionLine.Mode.SINGLE_MACHINE_PROXY) {
+            return UiActionResult.fail("MISSING_PORTS", RtsI18n.zhEn("请依次点选机器、输入箱和输出箱",
+                    "Select a machine, input chest and output chest"));
+        }
         BlockPos3[] norm = RegionDrawDraft.normalizeBox(corner1, corner2);
         BlockPos3 min = norm[0];
         BlockPos3 max = norm[1];
@@ -85,10 +138,6 @@ public final class ProductionLineUiApi {
         if (resolvedMode == ProductionLine.Mode.BLACK_BOX) {
             line = ProductionLine.blackBox(id, cleanName, region,
                     Collections.emptyList(), Collections.emptyList(), Collections.emptyList());
-        } else if (resolvedMode == ProductionLine.Mode.SINGLE_MACHINE_PROXY) {
-            BlockPos3 anchor = new BlockPos3((min.x + max.x) / 2, min.y, (min.z + max.z) / 2);
-            line = ProductionLine.singleMachineProxy(id, cleanName, anchor,
-                    Collections.emptyList(), Collections.emptyList(), region);
         } else {
             line = ProductionLine.passive(id, cleanName, region,
                     Collections.emptyList(), Collections.emptyList());
@@ -121,7 +170,7 @@ public final class ProductionLineUiApi {
                 existing.name, min.x, min.y, min.z, max.x, max.y, max.z);
         BlockPos3 machinePos = existing.machinePos;
         if (existing.mode == ProductionLine.Mode.SINGLE_MACHINE_PROXY && machinePos == null) {
-            machinePos = new BlockPos3((min.x + max.x) / 2, min.y, (min.z + max.z) / 2);
+            return UiActionResult.fail("MISSING_MACHINE", RtsI18n.zhEn("请在外置 IO 中重新点选机器", "Rebind the machine in External IO"));
         }
         ProductionLine updated = new ProductionLine(
                 existing.id,

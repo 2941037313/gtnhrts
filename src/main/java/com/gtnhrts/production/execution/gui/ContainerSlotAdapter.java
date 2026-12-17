@@ -204,8 +204,7 @@ public final class ContainerSlotAdapter {
         }
 
         // 4. GT5u 单方块机器或多方块输入/输出总线（兼容 ModularUI 1 BaseSlot 与 ModularUI 2 ModularSlot）
-        if ((station != null && (station.type == StationType.GT_SINGLEBLOCK || station.type == StationType.GT_MULTIBLOCK))
-                || GtMachineInspector.inspectSlotLayout(te) != null) {
+        if (te != null) {
             GtMachineInspector.SlotLayout layout = GtMachineInspector.inspectSlotLayout(te);
             if (layout != null) {
                 for (Slot s : nonPlayer) {

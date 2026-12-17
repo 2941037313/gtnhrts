@@ -1,0 +1,112 @@
+package com.gtnhrts.production.execution.actions;
+
+import com.gtnhrts.production.execution.gui.FluidGuiHelper;
+import com.gtnhrts.production.recipe.ItemKey;
+import com.gtnhrts.production.recipe.ItemKeyAdapter;
+import net.minecraft.client.Minecraft;
+import net.minecraft.inventory.Container;
+import net.minecraft.inventory.Slot;
+import net.minecraft.item.ItemStack;
+
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+/** 产线端口的容器读数和槽位选择。只读窗口和背包，点击仍由动作驱动。 */
+final class LinePortInventory {
+    private LinePortInventory() {}
+
+    /** 点击队列完成并清空光标后才核对背包，箱内物品可能已被漏斗抽走。 */
+    record PendingMove(Container window, ItemKey key, int before, int units) {
+        int delivered(int after) { return Math.max(0, Math.min(units, before - after)); }
+    }
+
+    static int resolveFluidPerContainerMb(ItemStack st) {
+        if (st == null) return 1000;
+        net.minecraftforge.fluids.FluidStack fs = ItemKeyAdapter.getContainedFluid(st);
+        if (fs != null && fs.amount > 0) return fs.amount;
+        int cap = ItemKeyAdapter.getContainerCapacity(st);
+        return cap > 0 ? cap : 1000;
+    }
+
+    static int countPlayerUnits(Minecraft mc, ItemKey out) {
+        if (out.isFluid()) {
+            return FluidGuiHelper.countFluidInPlayerInventory(mc, out.getFluidName());
+        }
+        int sum = 0;
+        for (ItemStack st : mc.thePlayer.inventory.mainInventory) {
+            if (st != null && ItemKeyAdapter.stackMatches(st, out)) {
+                sum += st.stackSize;
+            }
+        }
+        return sum;
+    }
+
+    static Map<ItemKey, Integer> snapshotSlots(List<Slot> slots) {
+        Map<ItemKey, Integer> map = new LinkedHashMap<>();
+        for (Slot s : slots) {
+            if (!s.getHasStack()) continue;
+            ItemStack st = s.getStack();
+            ItemKey k = ItemKeyAdapter.fromStack(st);
+            if (k != null) {
+                map.merge(k, st.stackSize, Integer::sum);
+            }
+            net.minecraftforge.fluids.FluidStack fs = ItemKeyAdapter.getContainedFluid(st);
+            if (fs != null && fs.getFluid() != null && fs.amount > 0) {
+                ItemKey fk = ItemKeyAdapter.fromFluid(fs);
+                if (fk != null) {
+                    map.merge(fk, fs.amount * st.stackSize, Integer::sum);
+                }
+            }
+        }
+        return map;
+    }
+
+    static int countMatching(Map<ItemKey, Integer> map, ItemKey target) {
+        if (map == null || target == null) return 0;
+        int sum = 0;
+        for (Map.Entry<ItemKey, Integer> e : map.entrySet()) {
+            if (e.getKey() != null && e.getKey().matches(target)) {
+                sum += Math.max(0, e.getValue());
+            }
+        }
+        return sum;
+    }
+
+    static Slot findMatchingPlayerSlot(List<Slot> playerSlots, ItemKey key) {
+        for (Slot s : playerSlots) {
+            if (s.getHasStack() && ItemKeyAdapter.stackMatches(s.getStack(), key)) {
+                return s;
+            }
+        }
+        return null;
+    }
+
+    static int freeSpace(Slot slot, ItemStack sample) {
+        int limit = Math.min(slot.getSlotStackLimit(), sample.getMaxStackSize());
+        return Math.max(0, limit - (slot.getHasStack() ? slot.getStack().stackSize : 0));
+    }
+
+    static Slot findDestinationSlot(List<Slot> dstSlots, ItemStack sample) {
+        return findDestinationSlot(dstSlots, sample, 1);
+    }
+
+    /** 优先一趟放完，同样能放下时再合堆，避免漏斗每抽一件就追着补一件。 */
+    static Slot findDestinationSlot(List<Slot> dstSlots, ItemStack sample, int requested) {
+        Slot best = null;
+        int bestFit = 0;
+        for (Slot s : dstSlots) {
+            if (!s.isItemValid(sample)) continue;
+            ItemStack cur = s.getStack();
+            if (cur != null && (!cur.isItemEqual(sample) || !ItemStack.areItemStackTagsEqual(cur, sample))) continue;
+            int fit = Math.min(requested, freeSpace(s, sample));
+            if (fit <= 0) continue;
+            if (fit == requested && cur != null) return s;
+            if (best == null || fit > bestFit || (fit == bestFit && cur != null && !best.getHasStack())) {
+                best = s;
+                bestFit = fit;
+            }
+        }
+        return best;
+    }
+}

@@ -75,6 +75,16 @@
 
 整单失败时只汇总最终选中树的缺料叶节点。预览全部可做时，用真实库存重新执行求解，必须得到完整工序才能进入队列。复算失败的分支标为“待核实”，不能拿另一路线的失败物品充当本路线的缺口。参见 [MultiblockPowerTest](src/test/java/com/gtnhrts/world/MultiblockPowerTest.java) 和 [IndustrialFurnacePlanningTest](src/test/java/com/gtnhrts/production/recipe/IndustrialFurnacePlanningTest.java)。
 
+## 机器外置物品箱
+
+1. 从 [MachineIoDraft](src/main/java/com/gtnhrts/api/ui/MachineIoDraft.java) 看三点绑定。保存前 `ProductionLineUiApi.saveMachineIo` 在当前世界重读三个方块，检查双箱、重复占用和黑名单。沿用 `SINGLE_MACHINE_PROXY` 存档格式，新绑定不圈住管道沿途的机器。
+2. 规划器仍选机器原生配方。`ProductionJob` 按最终分配的机器坐标查找绑定，派发 [ProductionLineAction](src/main/java/com/gtnhrts/production/execution/actions/ProductionLineAction.java)。首次访问复用收货路线，只记录输出箱内原有数量。补料不刷新这份记录。
+3. [LinePortInventory](src/main/java/com/gtnhrts/production/execution/actions/LinePortInventory.java) 负责槽位与背包读数。物品可能刚放进箱就被抽走，投料按背包减少量确认。收货同时受已投齐的配方批次、箱内新增库存和订单剩余量限制，按背包实收记账。
+4. [PortClickReceipt](src/main/java/com/gtnhrts/production/execution/actions/PortClickReceipt.java) 按连接、窗口和交易号核对箱子点击。漏斗改动源堆导致点击被拒时，先停掉剩余点击，等服务器同步。收货时光标上可能还有旧货，必须退回输出箱。一次开箱的上限由首次读数确定，`MachineIoProgress.OutputWindow` 按背包累计增量去重，新到货留到下次。
+5. [MachineIoProgress](src/main/java/com/gtnhrts/production/lines/MachineIoProgress.java) 决定访问间隔和无进展超时。机器运转、投料和实收会刷新进度。影子模拟器的预测值可以提前触发一次验货，不能直接完成订单。
+
+回归测试用 `--tests "*MachineIo*Test"`。实机检查时在输出箱预留 8 个同种成品，把原料放在第三个仓库箱，下 257 件订单。另试输入箱只空一格、途中暂停再继续、红石暂锁输出漏斗。检查原料只投一遍、输出箱留下 8 件、其他仓储任务不会征用两个端口。
+
 ## 改代码时容易踩的坑
 
 - 生产规划需要回溯。新增可变的搜索状态时，检查快照是否应该保存和恢复它。运行中的库存预留则要读取最新的工序完成标记和机器状态。

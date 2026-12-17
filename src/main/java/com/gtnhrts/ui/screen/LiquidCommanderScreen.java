@@ -4380,7 +4380,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
                 case "STORAGE":
                     return "仓储 站点 箱子 白名单 黑名单 ae2 storage station stations chest whitelist blacklist".contains(q);
                 case "LINES":
-                    return "产线 黑箱 被动 单机代理 line lines production".contains(q);
+                    return "产线 黑箱 被动 单机代理 外置 io 输入箱 输出箱 管道 漏斗 line lines production".contains(q);
                 case "SPECIAL":
                     return "农业 作物 农田 养蜂 蜜蜂 神秘 tc4 crops crop bee bees thaum thaumcraft".contains(q);
                 case "ORESIM":

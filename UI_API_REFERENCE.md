@@ -306,6 +306,7 @@ ai.executeToolAsync("start_craft", argsJson, resJson -> { /* client thread */ })
 ### 5. 产线管理：`RtsUiApi.lines()` (`ProductionLineUiApi`)
 - `getAllLines()` / `getLinesByMode(Mode)` / `getLine(id)` / `nextUniqueId(prefix)`
 - `putLine(ProductionLine)` / `setLineEnabled(id, enabled)` / `toggleLineEnabled(id)` / `removeLine(id)`
+- 外置物品箱使用 `RegionDrawDraft.beginProductionLine(name, Mode.SINGLE_MACHINE_PROXY)` 开始绑定。按机器、输入箱、输出箱的顺序调用 `pickMachineIo(pos)`，由 `RegionDrawDraft.commitActive(null, null)` 核对并保存。重绑时用带 `existingLineId` 的重载。黑箱和被动产线仍使用区域框选。
 
 ### 6. 匠魂工具：`RtsUiApi.tinkers()` (`TinkersUiApi`)
 - `isAvailable()` / `isSmelteryAvailable()`

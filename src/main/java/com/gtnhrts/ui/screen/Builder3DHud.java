@@ -5,6 +5,7 @@ import com.gtnhrts.api.ui.CraftingUiApi;
 import com.gtnhrts.api.ui.DemolitionUiApi;
 import com.gtnhrts.api.ui.ProjectionUiApi;
 import com.gtnhrts.api.ui.RegionDrawDraft;
+import com.gtnhrts.api.ui.MachineIoDraft;
 import com.gtnhrts.api.ui.RtsUiApi;
 import com.gtnhrts.api.ui.StorageUiApi;
 import com.gtnhrts.api.ui.UiActionResult;
@@ -651,11 +652,12 @@ public final class Builder3DHud {
     }
 
     public boolean isRegionBoxMode() {
-        return activeTool == Tool.REGION
+        return activeTool == Tool.REGION && RegionDrawDraft.machineIo() == null
                 && (RegionDrawDraft.getActive() != null || "line".equals(regionKind) || "BOX".equals(regionMode));
     }
 
     public boolean isAreaBoxModeActive() {
+        if (activeTool == Tool.REGION && RegionDrawDraft.machineIo() != null) return false;
         return HudLogic.isAreaBoxMode(
                 activeTool != null ? activeTool.name() : "",
                 demoMode,
@@ -1404,6 +1406,8 @@ public final class Builder3DHud {
                 "Drawing '" + draft.label + "' (" + kindLbl + ") · L-Click Corner 1/2 · R-Click Cancel · Wheel Height · Enter Save");
         if (draft.kind == RegionDrawDraft.TargetKind.CROP_FARM)
             msg = "左键点同一高度的两个地面对角，至少 3×3 · 右键重选 · Enter 保存";
+        if (draft.machineIo != null)
+            msg = draft.machineIo.prompt() + RtsI18n.zhEn(" · 左键选择 · 右键退一步", " · Left pick · Right undo");
         int bw = Math.min(centerW - 32, (int) Math.ceil(fB.width(msg)) + 32);
         int bx = centerMidX - bw / 2;
         int by = 52;
@@ -1680,6 +1684,10 @@ public final class Builder3DHud {
                 regionKind = getRegionPreviewColorKind();
                 if (draft.lineMode != null) regionLineMode = draft.lineMode;
                 activeDrawer = null;
+                if (draft.machineIo != null) {
+                    showToast(draft.machineIo.prompt());
+                    return;
+                }
                 if (RegionDrawDraft.drawingFarm()) {
                     showToast("请左键点两处地面对角，Enter 保存农田");
                     return;
@@ -2650,7 +2658,9 @@ public final class Builder3DHud {
             }, null);
         } else if (activeTool == Tool.REGION) {
             RegionDrawDraft draft = RegionDrawDraft.getActive();
-            if (draft != null) {
+            if (draft != null && draft.machineIo != null) {
+                drawMachineIoBar(draft.machineIo, centerMidX, maxW, y, h, mx, my, pal);
+            } else if (draft != null) {
                 int w = Math.min(maxW, 588);
                 int x = centerMidX - w / 2;
                 drawCapsuleBg(x, y, w, h, pal);
@@ -2782,13 +2792,18 @@ public final class Builder3DHud {
                     String lmLbl = regionLineMode == ProductionLine.Mode.BLACK_BOX
                             ? RtsI18n.zhEn("黑箱外包", "Black-Box")
                             : (regionLineMode == ProductionLine.Mode.SINGLE_MACHINE_PROXY
-                            ? RtsI18n.zhEn("单机代理", "Proxy")
+                            ? RtsI18n.zhEn("外置 IO", "External IO")
                             : RtsI18n.zhEn("被动产线", "Passive"));
                     ui.drawIconTextButton(modeX, y + 5, modeBtnW, 26, null, lmLbl, "primary", mx, my, new Runnable() {
                         @Override
                         public void run() {
                             if (regionLineMode == ProductionLine.Mode.PASSIVE) regionLineMode = ProductionLine.Mode.BLACK_BOX;
-                            else if (regionLineMode == ProductionLine.Mode.BLACK_BOX) regionLineMode = ProductionLine.Mode.SINGLE_MACHINE_PROXY;
+                            else if (regionLineMode == ProductionLine.Mode.BLACK_BOX) {
+                                areaBox.reset();
+                                RegionDrawDraft.beginProductionLine("", ProductionLine.Mode.SINGLE_MACHINE_PROXY);
+                                showToast(RegionDrawDraft.machineIo().prompt());
+                                return;
+                            }
                             else regionLineMode = ProductionLine.Mode.PASSIVE;
                             showToast(RtsI18n.zhEn("产线模式已切换：", "Line mode: ") + LiquidCommanderPages.formatLineModeLabel(regionLineMode));
                         }
@@ -2864,6 +2879,43 @@ public final class Builder3DHud {
         if ("passive".equals(kind)) return RtsI18n.zhEn("被动保护区", "Passive");
         if ("line".equals(kind)) return RtsI18n.zhEn("产线(", "Line(") + LiquidCommanderPages.formatLineModeLabel(lineMode) + ")";
         return RtsI18n.zhEn("白名单区", "Whitelist");
+    }
+
+    private void drawMachineIoBar(MachineIoDraft io, int centerX, int maxW, int y, int h, int mx, int my,
+                                  RtsTheme.Palette palette) {
+        int width = Math.min(maxW, 720);
+        int x = centerX - width / 2;
+        drawCapsuleBg(x, y, width, h, palette);
+        int actionWidth = width >= 490 ? 72 : 34;
+        int pointWidth = (width - 24 - actionWidth * 2) / 3;
+        int left = x + 6;
+        for (MachineIoDraft.Point point : MachineIoDraft.Point.values()) {
+            BlockPos3 pos = io.pos(point);
+            String label = point.label();
+            if (pos != null) label += pointWidth >= 160 ? " " + pos : " ✓";
+            ui.drawIconTextButton(left, y + 5, pointWidth - 3, 26, null, label,
+                    io.next() == point ? "primary" : "ghost", mx, my,
+                    () -> { io.select(point); showToast(io.prompt()); }, null);
+            left += pointWidth;
+        }
+        ui.drawIconTextButton(left, y + 5, actionWidth, 26, RtsIcons.Icon.CHECK,
+                actionWidth > 40 ? RtsI18n.zhEn("保存", "Save") : "", io.ready() ? "primary" : "ghost",
+                mx, my, this::saveMachineIo, null);
+        ui.drawIconTextButton(left + actionWidth + 4, y + 5, actionWidth, 26, RtsIcons.Icon.CLOSE,
+                actionWidth > 40 ? RtsI18n.zhEn("取消", "Back") : "", "ghost",
+                mx, my, this::cancelActiveRegionDraft, null);
+    }
+
+    private void saveMachineIo() {
+        if (RegionDrawDraft.machineIo() == null) return;
+        UiActionResult result = RegionDrawDraft.commitActive(null, null);
+        if (!result.ok) {
+            showToast(result.message);
+            return;
+        }
+        areaBox.reset();
+        postGlobalToast(result.message);
+        returnFromRegionDraft("LINES");
     }
 
     private void confirmActiveAreaBox() {
@@ -3212,6 +3264,20 @@ public final class Builder3DHud {
             return true;
         }
         if ((button == 0 || button == 1) && screen.isWorldArea(mcMouseX, mcMouseY)) {
+            MachineIoDraft io = RegionDrawDraft.machineIo();
+            if (activeTool == Tool.REGION && io != null) {
+                if (button == 1) {
+                    io.undo();
+                    showToast(io.prompt());
+                } else {
+                    RayTraceResult hit = screen.pickBlockHit();
+                    if (hit != null && hit.getBlockPos() != null) {
+                        var p = hit.getBlockPos();
+                        showToast(RtsUiApi.lines().pickMachineIo(new BlockPos3(p.getX(), p.getY(), p.getZ())).message);
+                    } else showToast(io.prompt());
+                }
+                return true;
+            }
             // Bug #16：单区域恢复（Shift+右键点击任意透视剔除框）及单方块显形模式
             if (activeTool == Tool.CULLING) {
                 if (button == 1 && net.minecraft.client.gui.GuiScreen.isShiftKeyDown()) {
@@ -3392,6 +3458,10 @@ public final class Builder3DHud {
         if (ui.handleKeyTyped(typedChar, keyCode)) return true;
 
         if (keyCode == Keyboard.KEY_RETURN || keyCode == Keyboard.KEY_NUMPADENTER) {
+            if (activeTool == Tool.REGION && RegionDrawDraft.machineIo() != null) {
+                saveMachineIo();
+                return true;
+            }
             if (hasPinnedMultiblock()) {
                 confirmPinnedMultiblock(Minecraft.getMinecraft());
                 return true;
@@ -3408,6 +3478,10 @@ public final class Builder3DHud {
         if (keyCode == Keyboard.KEY_ESCAPE) {
             if (ui.handleEscape()) return true;
             if (overlays.isOpen()) { overlays.close(ui); return true; }
+            if (activeTool == Tool.REGION && RegionDrawDraft.machineIo() != null) {
+                cancelActiveRegionDraft();
+                return true;
+            }
             if (activeDrawer != null) {
                 activeDrawer = null;
                 projClearGuard.disarm();

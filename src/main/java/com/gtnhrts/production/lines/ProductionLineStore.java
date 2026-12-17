@@ -213,6 +213,9 @@ public final class ProductionLineStore {
         if (line == null || !line.enabled || linesById.get(line.id) != line
                 || (!line.isInputPort(pos) && !line.isOutputPort(pos))) return false;
         if (WorldStation.AE2_WIRELESS_POS.equals(pos)) return true;
+        if (line.mode == ProductionLine.Mode.SINGLE_MACHINE_PROXY
+                && ((line.isInputPort(pos) && (line.isOutputPort(pos) || line.isOutputPort(partner)))
+                || (line.isOutputPort(pos) && line.isInputPort(partner)))) return false;
         for (ProductionLine other : linesById.values()) {
             if (other != line && (other.blocksPublicMachineAt(pos) || other.blocksPublicMachineAt(partner))) return false;
         }

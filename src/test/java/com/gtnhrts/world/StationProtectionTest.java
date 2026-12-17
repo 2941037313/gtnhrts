@@ -120,6 +120,29 @@ class StationProtectionTest {
     }
 
     @Test
+    void proxyStopsIfSeparateChestsAreLaterMergedOrTheOtherHalfIsBlocked() {
+        BlockPos3 input = new BlockPos3(7, 64, 8);
+        BlockPos3 output = new BlockPos3(8, 64, 8);
+        BlockPos3 extra = new BlockPos3(6, 64, 8);
+        ProductionLine line = ProductionLine.singleMachineProxy("batch", "批量", inside,
+                singletonList(ProductionLine.PortBinding.generic(input, ProductionLine.PortRole.INPUT_PORT)),
+                singletonList(ProductionLine.PortBinding.generic(output, ProductionLine.PortRole.OUTPUT_PORT)), null);
+        lines.putLine(line);
+        assertTrue(access.isLinePermitted(line));
+        access.rememberChestPartner(input, output);
+        assertFalse(access.isLinePermitted(line));
+        assertFalse(access.isLinePortPermitted(line, output));
+        access.rememberChestPartner(input, extra);
+        assertTrue(access.isLinePermitted(line));
+        assertTrue(lines.isBlockedFromPublicMachine(input));
+        assertFalse(access.isStorageWritable(extra, null));
+        manual.addBlock(extra);
+        assertFalse(access.isLinePermitted(line));
+        manual.removeBlock(extra);
+        assertTrue(access.isLinePermitted(line));
+    }
+
+    @Test
     void proxyCannotOverrideANewPassiveZoneOrReuseOldPortBindings() {
         BlockPos3 input = new BlockPos3(7, 64, 8);
         BlockPos3 output = new BlockPos3(8, 64, 8);

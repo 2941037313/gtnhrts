@@ -4,6 +4,7 @@ import com.gtnhrts.production.execution.ProductionJob.FluidContainerReservationP
 import com.gtnhrts.production.execution.actions.CauldronWashAction;
 import com.gtnhrts.production.execution.actions.MachineProcessAction;
 import com.gtnhrts.production.execution.actions.MultiblockProcessAction;
+import com.gtnhrts.production.lines.ProductionLineStore;
 import com.gtnhrts.production.recipe.InGameRecipeSource.CokeOvenBucketPolicy;
 import com.gtnhrts.production.recipe.ItemKey;
 import com.gtnhrts.production.recipe.ItemKeyAdapter;
@@ -37,7 +38,7 @@ final class StageSupplies {
     static Map<ItemKey, Integer> topUpRequirements(ActiveMachineRun run) {
         if (run == null) return Collections.emptyMap();
         Map<ItemKey, Integer> raw = run.getRemainingTopUpDeficits();
-        if (raw.isEmpty() || !run.isMultiblock()) {
+        if (raw.isEmpty() || (!run.isMultiblock() && !run.usesMachineIo())) {
             return raw;
         }
         int inputBusCount = (run.assignedStation != null && run.assignedStation.inputBuses != null)
@@ -83,7 +84,7 @@ final class StageSupplies {
                 }
             }
         }
-        boolean stalledMultiblockWithOutputHatches = run.isMultiblock()
+        boolean stalledMultiblockWithOutputHatches = !run.usesMachineIo() && run.isMultiblock()
                 && run.emptyCollectVisits >= 1
                 && run.assignedStation != null
                 && !run.assignedStation.outputHatches.isEmpty();
@@ -125,6 +126,8 @@ final class StageSupplies {
     }
 
     void addStationSupplies(Minecraft mc, ProductionPlan.PlannedStage stage, Map<ItemKey, Integer> deficits) {
+        // 外置 IO 不会打开机器，燃料和维护工具不能和配方原料一起塞进输入箱。
+        if (stage.station != null && ProductionLineStore.get().findSingleMachineProxy(stage.station.pos) != null) return;
         // 派发需要维护检修的 GT 多方块机器时，严格优先提取可重复使用的
         // GT 维护工具箱 / IC2 工具箱；仅当仓储中没有工具箱时才回退提取胶带（Duct Tape）。
         if (stage.station != null && stage.station.type == StationType.GT_MULTIBLOCK && mc.theWorld != null) {

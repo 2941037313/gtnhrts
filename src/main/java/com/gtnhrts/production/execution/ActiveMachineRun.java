@@ -4,6 +4,7 @@ import com.gtnhrts.client.RtsI18n;
 import com.gtnhrts.compat.StorageDrawerBridge;
 import com.gtnhrts.production.execution.actions.MachineProcessAction;
 import com.gtnhrts.production.lines.AdaptiveHarvestTracker;
+import com.gtnhrts.production.lines.MachineIoProgress;
 import com.gtnhrts.production.lines.ProductionLine;
 import com.gtnhrts.production.lines.VirtualMachineShadow;
 import com.gtnhrts.production.lines.VirtualMachineShadowManager;
@@ -81,7 +82,8 @@ public final class ActiveMachineRun {
     public int fedShadowBatches;
     /** 4 级自适应零手动定时器收获追踪器（供 BLACK_BOX 与 PASSIVE 产线使用）。 */
     public AdaptiveHarvestTracker harvestTracker;
-    /** 向 BLACK_BOX / PASSIVE 产线投料前采集的输出端口基准数量。 */
+    private MachineIoProgress machineIo;
+    /** 按输出端口保存本轮投料前的目标物品存量，补料时不能覆盖。 */
     public final Map<BlockPos3, Integer> baselineOutputSnapshot = new LinkedHashMap<>();
     /** [FIX-059]：是否已在首次装料前采样记录过机器输入流体槽的常备初始存量。 */
     public boolean recordedInitialInputTanks;
@@ -187,7 +189,8 @@ public final class ActiveMachineRun {
     }
 
     public boolean hasRemainingInputsToLoad() {
-        if (!catalystsToLoad.isEmpty()) return true;
+        // 外置物品箱只运送消耗品，常驻模具不会通过管道反复投放。
+        if (!usesMachineIo() && !catalystsToLoad.isEmpty()) return true;
         for (int v : remainingItemsToLoad.values()) {
             if (v > 0) return true;
         }
@@ -230,8 +233,23 @@ public final class ActiveMachineRun {
         return GtMachineInspector.isMachineActive(te);
     }
 
-    public void updateActivity(Minecraft mc) {
-        if (isWorkingInWorld(mc)) {
+    public boolean usesMachineIo() {
+        return boundLine != null && boundLine.mode == ProductionLine.Mode.SINGLE_MACHINE_PROXY;
+    }
+
+    public MachineIoProgress machineIo() {
+        if (machineIo == null) {
+            long items = stage.expectedOutputCount;
+            for (int count : remainingItemsToLoad.values()) items += count;
+            machineIo = new MachineIoProgress(loadedAtTick, estimatedAssignedDurationTicks(), items);
+        }
+        return machineIo;
+    }
+
+    public void updateActivity(Minecraft mc, long nowTick) {
+        boolean active = isWorkingInWorld(mc);
+        if (usesMachineIo()) machineIo().observe(nowTick, active);
+        if (active) {
             sawActive = true;
             everSawActivity = true;
         }
@@ -399,29 +417,11 @@ public final class ActiveMachineRun {
 
     private boolean isProductionLineReadyForVisit(Minecraft mc, long nowTick) {
         long sinceVisit = nowTick - lastVisitTick;
-        if (boundLine.mode == ProductionLine.Mode.SINGLE_MACHINE_PROXY) {
-            boolean active = isWorkingInWorld(mc);
-            if (active) {
-                sawActive = true;
-                everSawActivity = true;
-            }
-            VirtualMachineShadow sh =
-                    VirtualMachineShadowManager.get().getByLineId(boundLine.id);
+        if (usesMachineIo()) {
+            VirtualMachineShadow sh = VirtualMachineShadowManager.get().getByLineId(boundLine.id);
             int neededRem = Math.max(1, stage.expectedOutputCount - collectedOutput);
-            // 数字孪生（Digital Twin）预测输出端口内成品数量达标的当个 tick 立即提前收取！
-            if (sh != null && sh.getPredictedOutputCount(stage.recipe.primaryOutput) >= neededRem && sinceVisit >= 15) {
-                return true;
-            }
-            if (sawActive && !active && sinceVisit >= 10) {
-                return true;
-            }
-            if (!active && sinceVisit >= 45) {
-                return true;
-            }
-            if (hasRemainingInputsToLoad() && !active && sinceVisit >= 20) {
-                return true;
-            }
-            return false;
+            boolean predictedReady = sh != null && sh.getPredictedOutputCount(stage.recipe.primaryOutput) >= neededRem;
+            return machineIo().shouldVisit(sinceVisit, emptyCollectVisits, hasRemainingInputsToLoad(), predictedReady);
         }
 
         // BLACK_BOX 与 PASSIVE 产线：由 4 级零手动定时器的 AdaptiveHarvestTracker 驱动！

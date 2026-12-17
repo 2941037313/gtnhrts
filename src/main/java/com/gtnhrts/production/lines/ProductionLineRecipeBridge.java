@@ -34,13 +34,10 @@ public final class ProductionLineRecipeBridge {
             return WorldStation.AE2_WIRELESS_POS.equals(portPos);
         }
 
-        /**
-         * 钳制输出端口的取物数量，确保 {@link ProductionLine.Mode#BLACK_BOX} 在 AE2、StorageDrawers 或箱子中
-         * 绝不会取走低于投料前原有 {@code baseline} 基线库存的物品。
-         */
+        /** 只有被动产线可以直接取旧库存。主动投料的产线只取本轮新增的部分。 */
         public static int computeClampableHarvest(ProductionLine.Mode mode, int remainingNeed, int liveCount, int baseline) {
             if (remainingNeed <= 0 || liveCount <= 0) return 0;
-            int avail = (mode == ProductionLine.Mode.BLACK_BOX)
+            int avail = (mode == ProductionLine.Mode.BLACK_BOX || mode == ProductionLine.Mode.SINGLE_MACHINE_PROXY)
                     ? Math.max(0, liveCount - Math.max(0, baseline))
                     : liveCount;
             return Math.min(remainingNeed, avail);
@@ -70,6 +67,19 @@ public final class ProductionLineRecipeBridge {
                 }
             }
             return Math.max(0, minComplete);
+        }
+
+        /** 多种料共用一个箱子时，先投配方中完成比例最低的原料，避免第一种料占满所有空位。 */
+        public static Iterable<Map.Entry<ItemKey, Integer>> feedOrder(
+                Map<ItemKey, Integer> needs, Map<ItemKey, Integer> totals) {
+            if (needs.size() < 2) return needs.entrySet();
+            List<Map.Entry<ItemKey, Integer>> order = new ArrayList<>(needs.entrySet());
+            order.sort((a, b) -> {
+                long totalA = Math.max(1, totals.getOrDefault(a.getKey(), a.getValue()));
+                long totalB = Math.max(1, totals.getOrDefault(b.getKey(), b.getValue()));
+                return Long.compare(b.getValue() * totalA, a.getValue() * totalB);
+            });
+            return order;
         }
 
         private static int lookupRemaining(Map<ItemKey, Integer> remMap, ItemKey key) {

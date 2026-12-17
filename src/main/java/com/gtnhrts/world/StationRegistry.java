@@ -386,6 +386,19 @@ public final class StationRegistry {
         return StorageAccessConfig.get().isPublicStationPermitted(station, currentPlayerFeet()) ? station : null;
     }
 
+    /** 编辑专用端口时允许识别已被该产线隔离的箱子，不授予公共取料权限。 */
+    public WorldStation inspectMachineIo(World world, BlockPos3 pos) {
+        if (world == null || pos == null || !world.blockExists(pos.x, pos.y, pos.z)) return null;
+        TileEntity tile = world.getTileEntity(pos.x, pos.y, pos.z);
+        if (tile == null || tile.isInvalid()) return null;
+        WorldStation station = classifyTileEntity(world, tile, pos);
+        if (station != null && station.type == StationType.STORAGE
+                && (!(tile instanceof IInventory) || UnifiedStorageBridge.isAe2TerminalOrChest(tile)
+                || StorageDrawerBridge.isStorageDrawer(tile) || UnifiedStorageBridge.isStandaloneFluidTank(tile)
+                || UnifiedStorageBridge.isGtDigitalTank(tile))) return null;
+        return station;
+    }
+
     /** 断点恢复只有坐标，必须重新找到可直接操作的机器。专属产线端口不能当普通箱子清空。 */
     public WorldStation getRecoveryStation(BlockPos3 pos) {
         WorldStation station = stations.get(pos);
@@ -1993,7 +2006,7 @@ public final class StationRegistry {
         }
     }
 
-    private static BlockPos3 findPairedDoubleChestPos(World world, BlockPos3 pos) {
+    public static BlockPos3 findPairedDoubleChestPos(World world, BlockPos3 pos) {
         if (world == null || pos == null) return null;
         TileEntity selfTe = world.getTileEntity(pos.x, pos.y, pos.z);
         if (!(selfTe instanceof net.minecraft.tileentity.TileEntityChest)) return null;

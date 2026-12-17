@@ -264,6 +264,7 @@ public final class ProductionJob {
         // 将所有运行中机器的 lastVisitTick 回拨至少 80 tick，使刚解除熔炉挂起的机器立即满足访问冷却门槛并前往验货收取
         long nudgeVisitTick = Math.max(0L, jobTick - 80L);
         for (ActiveMachineRun r : runningStages.values()) {
+            if (r != null && r.usesMachineIo()) r.machineIo().resume();
             if (r != null && r.lastVisitTick > nudgeVisitTick) {
                 r.lastVisitTick = nudgeVisitTick;
             }
@@ -415,7 +416,15 @@ public final class ProductionJob {
             for (ActiveMachineRun r : runningStages.values()) {
                 if (shown > 0) sb.append(", ");
                 WorldStation ws = r.assignedStation != null ? r.assignedStation : r.stage.station;
-                sb.append(ws != null ? ws.displayName : "#" + (r.stage.stageIndex + 1));
+                if (r.usesMachineIo()) {
+                    sb.append(r.boundLine.name)
+                            .append(r.hasRemainingInputsToLoad()
+                                    ? RtsI18n.zhEn(" 等待补料 ", " Waiting to feed ")
+                                    : RtsI18n.zhEn(" 等待出箱 ", " Waiting for output "))
+                            .append(r.collectedOutput).append('/').append(r.stage.expectedOutputCount);
+                } else {
+                    sb.append(ws != null ? ws.displayName : "#" + (r.stage.stageIndex + 1));
+                }
                 if (++shown >= 3) break;
             }
             return sb.toString();
@@ -440,7 +449,7 @@ public final class ProductionJob {
 
         // 持续实时观测每一台异步运行中机器与匠魂冶炼炉熔化任务的 TileEntity 激活状态
         for (ActiveMachineRun run : runningStages.values()) {
-            run.updateActivity(mc);
+            run.updateActivity(mc, jobTick);
         }
         if (!updateActiveSmelteryMelts(mc)) {
             return;
@@ -499,9 +508,11 @@ public final class ProductionJob {
                     boolean anyStillWorking = false;
                     boolean anyFluidOutputStage = false;
                     boolean anyFurnaceOrSmelter = false;
+                    boolean waitingForMachineIo = false;
                     long maxRemainingTicks = 0L;
                     for (ActiveMachineRun r : runningStages.values()) {
                         boolean working = r.isWorkingInWorld(mc) || r.isProductionLineRun();
+                        waitingForMachineIo |= r.usesMachineIo();
                         if (working) {
                             anyStillWorking = true;
                         }
@@ -516,7 +527,7 @@ public final class ProductionJob {
                         }
                     }
                     // 仅剩慢速熔炉时可以临时释放视角。monitorSuspendedFurnaces 会在烧制结束或倒计时到期时恢复收料。
-                    if (anyFurnaceOrSmelter && anyStillWorking && !anyFluidOutputStage) {
+                    if (anyFurnaceOrSmelter && anyStillWorking && !anyFluidOutputStage && !waitingForMachineIo) {
                         furnaceWaitIdleTicks++;
                         if (FurnaceSuspendPolicy.shouldAutoSuspendSession(
                                 false, true, maxRemainingTicks, furnaceWaitIdleTicks,
@@ -1304,7 +1315,11 @@ public final class ProductionJob {
                 if (action == HotItemSafetyHelper.AntiScaldDispatchPolicy.Action.TOP_UP_RUNNING_STAGE && hotTopUp != null) {
                     GtnhRtsMod.LOG.info("[AntiScald] Immediately topping up hot {} into running {}",
                             carriedHot.displayName, hotTopUp.stage);
-                    if (hotTopUp.isMultiblock()) {
+                    if (hotTopUp.usesMachineIo()) {
+                        ProductionLineAction io = new ProductionLineAction(hotTopUp, hotTopUp.boundLine,
+                                ProductionLineAction.Mode.LOAD_ONLY);
+                        startStep(io, hotTopUp.stage.stageIndex, false, true, io.getCurrentHighlightPos());
+                    } else if (hotTopUp.isMultiblock()) {
                         Map<ItemKey, Integer> prot = reservations.playerReservationsExcluding(hotTopUp.stage.stageIndex);
                         MultiblockProcessAction mb = new MultiblockProcessAction(hotTopUp, MultiblockProcessAction.Mode.COLLECT_OR_TOPUP, prot);
                         startStep(mb, hotTopUp.stage.stageIndex, false, true, mb.getCurrentHighlightPos());

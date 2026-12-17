@@ -1,5 +1,7 @@
 package com.gtnhrts.building.projection;
 
+import com.gtnhrts.api.ui.MachineIoDraft;
+import com.gtnhrts.api.ui.RegionDrawDraft;
 import com.gtnhrts.building.topdown.client.controller.ClientRtsController;
 import com.gtnhrts.building.topdown.client.rendering.util.LegacyGhostBlockRenderer;
 import com.gtnhrts.building.topdown.client.screen.blueprint.BlueprintPanel;
@@ -123,6 +125,7 @@ public final class ProjectionRenderer {
         MultiblockStructureExtractor.MultiblockBlueprint activeMbPreview = null;
         BlockPos3 activeMbAnchor = null;
         int activeMbRotSteps = 0;
+        MachineIoDraft machineIo = null;
 
         if (mc.currentScreen instanceof BuilderScreen) {
             BuilderScreen bs = (BuilderScreen) mc.currentScreen;
@@ -130,6 +133,7 @@ public final class ProjectionRenderer {
             Builder3DHud hud = bs.getBuilder3dHud();
             if (controller != null && controller.isEnabled() && !controller.isRotateCaptured() && hud != null) {
                 Builder3DHud.Tool activeTool = hud.getActiveTool();
+                if (activeTool == Builder3DHud.Tool.REGION) machineIo = RegionDrawDraft.machineIo();
                 boolean placementAllowed = hud.isPlacementPreviewAllowed();
                 AreaBoxSelection areaBox = hud.getActiveAreaSelection();
                 boolean bpCapture = hud.isBlueprintCaptureBoxMode()
@@ -265,7 +269,7 @@ public final class ProjectionRenderer {
                 && blacklistedBlocks.isEmpty() && blacklistedRegions.isEmpty()
                 && wlBlocks.isEmpty() && wlRegions.isEmpty()
                 && storageBlBlocks.isEmpty() && storageBlRegions.isEmpty()
-                && productionLines.isEmpty()) {
+                && productionLines.isEmpty() && machineIo == null) {
             return;
         }
 
@@ -499,6 +503,19 @@ public final class ProjectionRenderer {
                         mp.x + 1.012, mp.y + 1.012, mp.z + 1.012,
                         lrgb[0], lrgb[1], lrgb[2], 0.95F);
             }
+            if (line.mode == ProductionLine.Mode.SINGLE_MACHINE_PROXY && machineIo == null) {
+                for (ProductionLine.PortBinding input : line.inputPorts) {
+                    if (!input.isAe2()) drawIoPoint(tess, input.pos, MachineIoDraft.Point.INPUT);
+                }
+                for (ProductionLine.PortBinding output : line.outputPorts) {
+                    if (!output.isAe2()) drawIoPoint(tess, output.pos, MachineIoDraft.Point.OUTPUT);
+                }
+            }
+        }
+        if (machineIo != null) {
+            for (MachineIoDraft.Point point : MachineIoDraft.Point.values()) {
+                drawIoPoint(tess, machineIo.pos(point), point);
+            }
         }
         for (int i = 0, n = demolitions.size(); i < n; i++) {
             DemolitionManager.DemolitionTarget dt = demolitions.get(i);
@@ -649,6 +666,18 @@ public final class ProjectionRenderer {
                 || kind == ProjectionMath.ToolPreviewKind.REGION_BLACKLIST_RED
                 || kind == ProjectionMath.ToolPreviewKind.REGION_PASSIVE_ORANGE
                 || kind == ProjectionMath.ToolPreviewKind.REGION_LINE_PURPLE;
+    }
+
+    private static void drawIoPoint(Tessellator tess, BlockPos3 pos, MachineIoDraft.Point point) {
+        if (pos == null) return;
+        int rgb = switch (point) {
+            case MACHINE -> 0xBC93FF;
+            case INPUT -> 0x4BB5FF;
+            case OUTPUT -> 0x37E39F;
+        };
+        addWireBox(tess, pos.x - 0.035, pos.y - 0.035, pos.z - 0.035,
+                pos.x + 1.035, pos.y + 1.035, pos.z + 1.035,
+                (rgb >> 16) / 255F, ((rgb >> 8) & 255) / 255F, (rgb & 255) / 255F, 1F);
     }
 
     private static float[] productionLineColor(ProductionLine.Mode mode) {

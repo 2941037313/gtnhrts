@@ -4,6 +4,7 @@ import com.gtnhrts.client.RtsI18n;
 import com.gtnhrts.features.crops.CropsFarmZone;
 import com.gtnhrts.features.crops.CropsFarmZoneStore;
 import com.gtnhrts.production.lines.ProductionLine;
+import com.gtnhrts.production.lines.ProductionLineStore;
 import com.gtnhrts.world.BlockPos3;
 
 /**
@@ -36,6 +37,7 @@ public final class RegionDrawDraft {
     public final ProductionLine.Mode lineMode;
     /** 当从路由 6 重新框选现有 {@link ProductionLine} 的三维包围盒时非空。 */
     public final String existingLineId;
+    public final MachineIoDraft machineIo;
     public final String returnRouteName;
 
     private RegionDrawDraft(TargetKind kind,
@@ -49,6 +51,13 @@ public final class RegionDrawDraft {
                 ? CropsFarmZoneStore.get().worldId() : null;
         this.label = (label == null || label.trim().isEmpty()) ? defaultLabelFor(this.kind, lineMode) : label.trim();
         this.lineMode = lineMode;
+        if (this.kind == TargetKind.PRODUCTION_LINE && lineMode == ProductionLine.Mode.SINGLE_MACHINE_PROXY) {
+            ProductionLineStore.get().ensureLoadedCurrent();
+            machineIo = new MachineIoDraft(ProductionLineStore.get().getRevision());
+            machineIo.preview(ProductionLineStore.get().getLine(existingLineId));
+        } else {
+            machineIo = null;
+        }
         this.existingLineId = (this.kind != TargetKind.PRODUCTION_LINE || existingLineId == null || existingLineId.trim().isEmpty()) ? null : existingLineId.trim();
         this.returnRouteName = (returnRouteName == null || returnRouteName.trim().isEmpty()) ? ROUTE_STORAGE : returnRouteName;
     }
@@ -65,7 +74,7 @@ public final class RegionDrawDraft {
                 return RtsI18n.zhEn("杂交农田", "Breeding plot");
             case PRODUCTION_LINE:
                 if (mode == ProductionLine.Mode.BLACK_BOX) return RtsI18n.zhEn("黑箱产线", "Black-Box Line");
-                if (mode == ProductionLine.Mode.SINGLE_MACHINE_PROXY) return RtsI18n.zhEn("单机代理产线", "Single-Machine Proxy Line");
+                if (mode == ProductionLine.Mode.SINGLE_MACHINE_PROXY) return RtsI18n.zhEn("外置 IO", "External IO");
                 return RtsI18n.zhEn("被动产线", "Passive Line");
             default:
                 return RtsI18n.zhEn("3D 区域", "3D Region");
@@ -121,6 +130,11 @@ public final class RegionDrawDraft {
         return activeDraft;
     }
 
+    public static MachineIoDraft machineIo() {
+        RegionDrawDraft draft = activeDraft;
+        return draft == null ? null : draft.machineIo;
+    }
+
     public static synchronized void clear() {
         activeDraft = null;
     }
@@ -172,6 +186,11 @@ public final class RegionDrawDraft {
         RegionDrawDraft draft = activeDraft;
         if (draft == null) {
             return UiActionResult.fail("NO_DRAFT", RtsI18n.zhEn("当前没有待提交的 3D 区域划定草稿。", "No active 3D region selection draft to commit."));
+        }
+        if (draft.machineIo != null) {
+            UiActionResult result = ProductionLineUiApi.get().saveMachineIo(draft);
+            if (result.ok) clear();
+            return result;
         }
         if (corner1 == null || corner2 == null) {
             return UiActionResult.fail("INVALID_REGION", RtsI18n.zhEn("请先在 3D 世界中确定两个角点后再确认保存。", "Please select both corners in the 3D world before confirming."));

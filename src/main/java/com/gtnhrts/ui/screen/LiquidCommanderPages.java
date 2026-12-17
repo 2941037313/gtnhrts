@@ -288,8 +288,8 @@ final class LiquidCommanderPages {
 
         fTitle.draw(fTitle.trim(RtsI18n.zhEn("产线管理与 3D 区域联动", "Production Lines & 3D Region Sync"), Math.max(120, w)), x, y, pal.ink);
         fSub.draw(fSub.trim(RtsI18n.zhEn(
-                "ProductionLineUiApi · 2D 列表与 3D 建造空间双向实时同步 · 所有产线区域均在 3D 中精准划定",
-                "ProductionLineUiApi · Live two-way sync between 2D list and 3D Builder regions"), Math.max(120, w)), x, y + 25, pal.muted);
+                "外置 IO · 依次点选机器、输入箱和输出箱，管道或漏斗由你连接",
+                "External IO · Pick a machine, input chest and output chest. Connect them with pipes or hoppers."), Math.max(120, w)), x, y + 25, pal.muted);
 
         int fy = y + 48;
         final String[] filters = { "ALL", "PASSIVE", "BLACK_BOX", "SINGLE_MACHINE_PROXY" };
@@ -297,7 +297,7 @@ final class LiquidCommanderPages {
                 RtsI18n.zhEn("全部产线", "All Lines"),
                 RtsI18n.zhEn("被动保护", "Passive Protection"),
                 RtsI18n.zhEn("黑箱外包", "Black-Box"),
-                RtsI18n.zhEn("单机代理", "Machine Proxy")
+                RtsI18n.zhEn("外置 IO", "External IO")
         };
         int activeFilterIdx = 0;
         for (int i = 0; i < filters.length; i++) {
@@ -319,7 +319,7 @@ final class LiquidCommanderPages {
         String[] modeLabels = {
                 RtsI18n.zhEn("被动保护区", "Passive Zone"),
                 RtsI18n.zhEn("黑箱外包产线", "Black-Box Line"),
-                RtsI18n.zhEn("单机代理", "Machine Proxy")
+                RtsI18n.zhEn("外置 IO", "External IO")
         };
         int modeIdx = "BLACK_BOX".equals(newLineMode) ? 1 : ("SINGLE_MACHINE_PROXY".equals(newLineMode) ? 2 : 0);
         ui.drawDropdown("lines_new_mode", modeDropX, cy + 11, modeDropW, 32, modeLabels[modeIdx], modeLabels, modeIdx, mx, my, new IntConsumer() {
@@ -327,7 +327,7 @@ final class LiquidCommanderPages {
         });
         ui.drawIconTextButton(createBtnX, cy + 11, Math.max(120, (x + w - 14) - createBtnX), 32,
                 RtsIcons.Icon.CUBE_3D,
-                w < 580
+                modeIdx == 2 ? RtsI18n.zhEn("3D 绑定外置 IO", "Bind IO in 3D") : w < 580
                         ? RtsI18n.zhEn("3D 划定产线区域", "Draw in 3D")
                         : RtsI18n.zhEn("+ 在 3D 中划定产线区域", "+ Draw Line Region in 3D"),
                 "primary", mx, my, new Runnable() {
@@ -395,7 +395,12 @@ final class LiquidCommanderPages {
             fBold.draw(fBold.trim(pl.name, textMaxW), x + 16, ly + 8, pal.ink);
             ui.drawChip(fr, chipX, ly + 14, modeBadge, pl.enabled ? "ok" : "warn");
             String regSummary;
-            if (pl.region != null) {
+            boolean machineIo = pl.mode == ProductionLine.Mode.SINGLE_MACHINE_PROXY;
+            if (machineIo) {
+                regSummary = pl.inputPorts.isEmpty() || pl.outputPorts.isEmpty()
+                        ? RtsI18n.zhEn("待绑定输入箱和输出箱", "Bind both chests")
+                        : pl.inputPorts.get(0).pos + " → " + pl.machinePos + " → " + pl.outputPorts.get(0).pos;
+            } else if (pl.region != null) {
                 int rw = pl.region.maxX - pl.region.minX + 1;
                 int rh = pl.region.maxY - pl.region.minY + 1;
                 int rd = pl.region.maxZ - pl.region.minZ + 1;
@@ -408,7 +413,8 @@ final class LiquidCommanderPages {
             String subTxt = (pl.enabled ? RtsI18n.zhEn("已启用", "Enabled") : RtsI18n.zhEn("已暂停", "Paused")) + " · " + regSummary;
             fSub.draw(fSub.trim(subTxt, textMaxW), x + 16, ly + 29, pal.muted);
 
-            ui.drawIconTextButton(redrawX, ly + 11, redrawW, 28, RtsIcons.Icon.CUBE_3D, RtsI18n.zhEn("3D 重划", "3D Redraw"), "ghost", mx, my, new Runnable() {
+            ui.drawIconTextButton(redrawX, ly + 11, redrawW, 28, RtsIcons.Icon.CUBE_3D,
+                    machineIo ? RtsI18n.zhEn("绑定 IO", "Bind IO") : RtsI18n.zhEn("3D 重划", "3D Redraw"), "ghost", mx, my, new Runnable() {
                 @Override
                 public void run() {
                     RegionDrawDraft.beginProductionLine(pl.id, pl.name, pl.mode);
@@ -434,8 +440,8 @@ final class LiquidCommanderPages {
         ui.drawThinScrollBar(x + w - 5, listTop, listH, lScroll, vis, filtered.size());
         if (filtered.isEmpty()) {
             List<String> emptyLines = fReg.wrap(RtsI18n.zhEn(
-                    "暂无符合条件的产线记录。请在上方输入产线名称、选择模式并点击「+ 在 3D 中划定产线区域」，进入 3D 建造空间点选角点 1/2 并滚轮调高度完成精准划区。",
-                    "No matching production lines yet. Enter a name above, pick a mode, and click '+ Draw Line Region in 3D' to select Corner 1/2 and wheel height in 3D."),
+                    "选择「外置 IO」给机器绑定两个独立箱子。单方块点机器，多方块点控制器。其他产线用两个角点划区。",
+                    "Select External IO to bind two separate chests to a machine or multiblock controller. Use two corners for other line modes."),
                     Math.max(120, w - 36), 3);
             int emptyH = Math.max(68, 24 + emptyLines.size() * 18);
             ui.drawCard(x, ly, w, emptyH, false);
@@ -452,7 +458,7 @@ final class LiquidCommanderPages {
         switch (mode) {
             case PASSIVE: return RtsI18n.zhEn("被动保护", "Passive");
             case BLACK_BOX: return RtsI18n.zhEn("黑箱外包", "Black-Box");
-            case SINGLE_MACHINE_PROXY: return RtsI18n.zhEn("单机代理", "Proxy");
+            case SINGLE_MACHINE_PROXY: return RtsI18n.zhEn("外置 IO", "External IO");
             default: return mode.name();
         }
     }
