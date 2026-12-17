@@ -260,26 +260,38 @@ public final class GtnhOreSimMath {
         return null;
     }
 
-    /**
-     * 针对已解析的 {@link VeinRoll}，在单个区块 {@code (chunkX, chunkZ)} 上重放
-     * {@code WorldgenGTOreLayer$LayerGenerator}，将每个预测矿石方块追加至 {@code out}。
-     *
-     * <p>由于 GT5U 的 {@code LayerGenerator} 只要随机数检定通过就会直接短路执行 {@code z++}
-     * （无论目标体素实际是石头还是洞穴空气），因此生成的矿石坐标仅由 {@code roll.generationSeed}
-     * 与区块偏移量 100% 确定性决定！
-     */
+    /** 预测所有矿石和检查单个放矿位置共用同一条随机数序列。 */
     public static void simulateVeinInChunk(VeinRoll roll, int chunkX, int chunkZ, List<PredictedOre> out) {
-        if (roll == null || roll.vein == null) return;
+        anyOreInChunk(roll, chunkX, chunkZ, (x, y, z, role) -> {
+            VeinDef v = roll.vein;
+            out.add(switch (role) {
+                case PRIMARY -> new PredictedOre(x, y, z, role, v.primaryId, v.primaryName, v.internalName, v.primaryColor);
+                case SECONDARY -> new PredictedOre(x, y, z, role, v.secondaryId, v.secondaryName, v.internalName, v.secondaryColor);
+                case BETWEEN -> new PredictedOre(x, y, z, role, v.betweenId, v.betweenName, v.internalName, v.betweenColor);
+                case SPORADIC -> new PredictedOre(x, y, z, role, v.sporadicId, v.sporadicName, v.internalName, v.sporadicColor);
+            });
+            return false;
+        });
+    }
+
+    @FunctionalInterface
+    public interface OrePositionTest {
+        boolean test(int x, int y, int z, OreRole role);
+    }
+
+    /** 依次检查 GT 实际尝试放矿的坐标。地形预检命中即可退出，无需分配整层方块列表。 */
+    public static boolean anyOreInChunk(VeinRoll roll, int chunkX, int chunkZ, OrePositionTest test) {
+        if (roll == null || roll.vein == null) return false;
         int chunkBlockX = chunkX * 16;
         int chunkBlockZ = chunkZ * 16;
 
         int limitWestX = Math.max(roll.veinWestX, chunkBlockX + 2);
         int limitEastX = Math.min(roll.veinEastX, chunkBlockX + 18);
-        if (limitWestX >= limitEastX) return;
+        if (limitWestX >= limitEastX) return false;
 
         int limitNorthZ = Math.max(roll.veinNorthZ, chunkBlockZ + 2);
         int limitSouthZ = Math.min(roll.veinSouthZ, chunkBlockZ + 18);
-        if (limitNorthZ >= limitSouthZ) return;
+        if (limitNorthZ >= limitSouthZ) return false;
 
         double dx = chunkX - roll.oreseedX;
         double dz = chunkZ - roll.oreseedZ;
@@ -287,64 +299,45 @@ public final class GtnhOreSimMath {
         int localDensity = Math.max(1, roll.vein.density / Math.max(1, denom));
 
         PureXstr rng = new PureXstr(roll.generationSeed);
-        VeinDef v = roll.vein;
-        int level = roll.veinMinY - 1;
-
-        // 严格对应 WorldgenGTOreLayer.generateWithPlacement（第 877-921 行）的 9 层生成序列
-        // 层级顺序：generateLayer(副矿 secondary, 夹层矿 between, 主矿 primary)
-        replayLayer(rng, v, roll, limitWestX, limitEastX, limitNorthZ, limitSouthZ, localDensity, level++, true, false, false, out);
-        replayLayer(rng, v, roll, limitWestX, limitEastX, limitNorthZ, limitSouthZ, localDensity, level++, true, false, false, out);
-        replayLayer(rng, v, roll, limitWestX, limitEastX, limitNorthZ, limitSouthZ, localDensity, level++, true, false, false, out);
-        replayLayer(rng, v, roll, limitWestX, limitEastX, limitNorthZ, limitSouthZ, localDensity, level++, true, true, false, out);
-        replayLayer(rng, v, roll, limitWestX, limitEastX, limitNorthZ, limitSouthZ, localDensity, level++, false, true, false, out);
-        replayLayer(rng, v, roll, limitWestX, limitEastX, limitNorthZ, limitSouthZ, localDensity, level++, false, true, true, out);
-        replayLayer(rng, v, roll, limitWestX, limitEastX, limitNorthZ, limitSouthZ, localDensity, level++, false, true, true, out);
-        replayLayer(rng, v, roll, limitWestX, limitEastX, limitNorthZ, limitSouthZ, localDensity, level++, false, false, true, out);
-        replayLayer(rng, v, roll, limitWestX, limitEastX, limitNorthZ, limitSouthZ, localDensity, level, false, false, true, out);
+        // GT 从下往上生成九层。副矿在 0..3 层，夹层矿在 3..6 层，主矿在 5..8 层。
+        for (int layer = 0; layer < 9; layer++) {
+            if (replayLayer(rng, roll, limitWestX, limitEastX, limitNorthZ, limitSouthZ, localDensity, layer, test)) {
+                return true;
+            }
+        }
+        return false;
     }
 
-    private static void replayLayer(PureXstr rng, VeinDef v, VeinRoll roll,
-                                    int limitWestX, int limitEastX, int limitNorthZ, int limitSouthZ,
-                                    int localDensity, int level,
-                                    boolean secondary, boolean between, boolean primary,
-                                    List<PredictedOre> out) {
-        if (level < 1 || level > 254) {
-            // 即使高度 y 越界，也必须照常推进随机数状态以保持后续序列逐位一致！
-        }
+    private static boolean replayLayer(PureXstr rng, VeinRoll roll, int limitWestX, int limitEastX,
+                                       int limitNorthZ, int limitSouthZ, int localDensity,
+                                       int layer, OrePositionTest test) {
+        VeinDef v = roll.vein;
+        int level = roll.veinMinY - 1 + layer;
+        boolean secondary = layer <= 3;
+        boolean between = layer >= 3 && layer <= 6;
+        boolean primary = layer >= 5;
         for (int x = limitWestX; x < limitEastX; x++) {
             int placeX = Math.max(1, Math.max(Math.abs(roll.veinWestX - x), Math.abs(roll.veinEastX - x)) / localDensity);
             for (int z = limitNorthZ; z < limitSouthZ; z++) {
                 int placeZ = Math.max(1, Math.max(Math.abs(roll.veinSouthZ - z), Math.abs(roll.veinNorthZ - z)) / localDensity);
 
+                // 保留 GT 的短路次序。越界的层仍要推进随机数，否则后续矿石位置都会偏移。
+                OreRole role;
                 if (primary && (rng.nextInt(placeZ) == 0 || rng.nextInt(placeX) == 0) && v.primaryId >= 0) {
-                    if (level >= 1 && level <= 254) {
-                        out.add(new PredictedOre(x, level, z, OreRole.PRIMARY, v.primaryId,
-                                v.primaryName, v.internalName, v.primaryColor));
-                    }
+                    role = OreRole.PRIMARY;
+                } else if (between && (rng.nextInt(placeZ) == 0 || rng.nextInt(placeX) == 0) && v.betweenId >= 0) {
+                    role = OreRole.BETWEEN;
+                } else if (secondary && (rng.nextInt(placeZ) == 0 || rng.nextInt(placeX) == 0) && v.secondaryId >= 0) {
+                    role = OreRole.SECONDARY;
+                } else if (rng.nextInt(7) == 0 && (rng.nextInt(placeZ) == 0 || rng.nextInt(placeX) == 0) && v.sporadicId >= 0) {
+                    role = OreRole.SPORADIC;
+                } else {
                     continue;
                 }
-                if (between && (rng.nextInt(placeZ) == 0 || rng.nextInt(placeX) == 0) && v.betweenId >= 0) {
-                    if (level >= 1 && level <= 254) {
-                        out.add(new PredictedOre(x, level, z, OreRole.BETWEEN, v.betweenId,
-                                v.betweenName, v.internalName, v.betweenColor));
-                    }
-                    continue;
-                }
-                if (secondary && (rng.nextInt(placeZ) == 0 || rng.nextInt(placeX) == 0) && v.secondaryId >= 0) {
-                    if (level >= 1 && level <= 254) {
-                        out.add(new PredictedOre(x, level, z, OreRole.SECONDARY, v.secondaryId,
-                                v.secondaryName, v.internalName, v.secondaryColor));
-                    }
-                    continue;
-                }
-                if (rng.nextInt(7) == 0 && (rng.nextInt(placeZ) == 0 || rng.nextInt(placeX) == 0) && v.sporadicId >= 0) {
-                    if (level >= 1 && level <= 254) {
-                        out.add(new PredictedOre(x, level, z, OreRole.SPORADIC, v.sporadicId,
-                                v.sporadicName, v.internalName, v.sporadicColor));
-                    }
-                }
+                if (level >= 1 && level <= 254 && test.test(x, level, z, role)) return true;
             }
         }
+        return false;
     }
 
     /**

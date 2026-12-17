@@ -302,22 +302,34 @@ public final class GtnhOreSimulator {
         VeinRoll first = GtnhOreSimMath.rollVeinAttempt(seed, 0, pool.veins, pool.totalWeight, oreseedX, oreseedZ);
         if (world == null || first == null) return first;
         Observation observation = VisualProspectingBridge.getVein(world, dimId, oreseedX, oreseedZ);
-        return resolvePlacement(first, pool, world, observation, loadedChunk(world, oreseedX, oreseedZ) != null);
+        return resolvePlacement(first, pool, world, observation, terrainCoverage(world, oreseedX, oreseedZ));
+    }
+
+    enum TerrainCoverage { UNLOADED, PARTIAL, COMPLETE }
+
+    /** GT 在区块原点偏移 +2 到 +17 处放矿，完整预检还需要东、南、东南三个区块。 */
+    static TerrainCoverage terrainCoverage(World world, int x, int z) {
+        if (loadedChunk(world, x, z) == null) return TerrainCoverage.UNLOADED;
+        return loadedChunk(world, x + 1, z) != null && loadedChunk(world, x, z + 1) != null
+                && loadedChunk(world, x + 1, z + 1) != null ? TerrainCoverage.COMPLETE : TerrainCoverage.PARTIAL;
     }
 
     static VeinRoll resolvePlacement(VeinRoll first, DimensionVeinPool pool, World world,
-                                     Observation observation, boolean centerLoaded) {
+                                     Observation observation, TerrainCoverage terrain) {
         int x = first.oreseedX;
         int z = first.oreseedZ;
         // GT 分别限制抽取次数和地形不适合时的重试次数，不能把重试上限写死为四次。
         int attempts = Math.min(GTValues.oreveinAttempts, GTValues.oreveinMaxPlacementAttempts);
-        boolean checkHeight = centerLoaded && pool.respectsHeights;
+        boolean checkHeight = terrain != TerrainCoverage.UNLOADED && pool.respectsHeights;
         if (!checkHeight && observation == null) return first;
         return VeinPlacementResolver.choose(attempts,
                 i -> i == 0 ? first : GtnhOreSimMath.rollVeinAttempt(first.oreveinSeed, i,
                         pool.veins, pool.totalWeight, x, z),
-                observation, checkHeight ? roll -> hasStoneOverlapInChunk(world, roll, x, z) : null,
-                roll -> knownEmptyBand(world, roll));
+                observation, checkHeight ? roll -> GtnhOreSimMath.anyOreInChunk(roll, x, z,
+                        (bx, by, bz, role) -> isStoneOrOre(world, bx, by, bz)) : null,
+                // 没有探矿记录且完整放矿区域内无合法落点时，不能再把首抽当成矿脉。
+                // 探明过的矿可能只剩边缘，只有整条矿脉高度带都为空才排除它。
+                roll -> observation == null ? terrain == TerrainCoverage.COMPLETE : knownEmptyBand(world, roll));
     }
 
     private static Chunk loadedChunk(World world, int cx, int cz) {
@@ -345,48 +357,6 @@ public final class GtnhOreSimulator {
             }
         }
         return true;
-    }
-
-    /**
-     * 检查某次矿脉放置尝试在区块 (cx, cz) 内是否至少与一个合法石头/矿石体素相交，
-     * 镜像复现 GT5U {@code WorldgenGTOreLayer.executeWorldgenChunkified} 中的 dryRun 预检逻辑。
-     */
-    private static boolean hasStoneOverlapInChunk(World world, VeinRoll roll, int cx, int cz) {
-        int chunkBlockX = cx * 16;
-        int chunkBlockZ = cz * 16;
-        int lx0 = Math.max(roll.veinWestX, chunkBlockX + 2);
-        int lx1 = Math.min(roll.veinEastX, chunkBlockX + 18);
-        int lz0 = Math.max(roll.veinNorthZ, chunkBlockZ + 2);
-        int lz1 = Math.min(roll.veinSouthZ, chunkBlockZ + 18);
-        if (lx0 >= lx1 || lz0 >= lz1) {
-            int stoneCount = 0;
-            for (int dy = 0; dy < 9; dy++) {
-                int y = roll.veinMinY + dy;
-                if (y >= 1 && y <= 254 && isStoneOrOre(world, chunkBlockX + 7, y, chunkBlockZ + 9)) {
-                    stoneCount++;
-                }
-            }
-            return stoneCount >= 5;
-        }
-        // 在中心区块的矿脉高度带内执行快速抽样检查
-        int sampleX = (lx0 + lx1) >> 1;
-        int sampleZ = (lz0 + lz1) >> 1;
-        for (int dy = -1; dy <= 7; dy++) {
-            int y = roll.veinMinY + dy;
-            if (y >= 1 && y <= 254 && isStoneOrOre(world, sampleX, y, sampleZ)) {
-                return true;
-            }
-        }
-        // 回退扫描该区块内的实际预测矿石坐标
-        List<PredictedOre> check = new ArrayList<>();
-        GtnhOreSimMath.simulateVeinInChunk(roll, cx, cz, check);
-        for (int i = 0, n = check.size(); i < n; i++) {
-            PredictedOre po = check.get(i);
-            if (isStoneOrOre(world, po.x, po.y, po.z)) {
-                return true;
-            }
-        }
-        return false;
     }
 
     public static boolean isStoneOrOre(World world, int x, int y, int z) {

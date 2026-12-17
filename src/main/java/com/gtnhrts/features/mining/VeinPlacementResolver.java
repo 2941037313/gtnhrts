@@ -11,7 +11,7 @@ final class VeinPlacementResolver {
     private VeinPlacementResolver() {}
 
     static VeinRoll choose(int attempts, IntFunction<VeinRoll> generate, Observation observed,
-                           Predicate<VeinRoll> fitsTerrain, Predicate<VeinRoll> emptyBand) {
+                           Predicate<VeinRoll> fitsTerrain, Predicate<VeinRoll> ruledOut) {
         if (observed != null && observed.depleted()) return null;
 
         VeinRoll firstCandidate = null;
@@ -24,7 +24,7 @@ final class VeinPlacementResolver {
             if (fitsTerrain == null || fitsTerrain.test(roll)) return roll;
         }
         // 未加载的邻区块使地形检查不完整时保留预测。明确冲突的矿种不能冒充已探明的矿脉。
-        if (firstCandidate == null || emptyBand.test(firstCandidate)) return null;
+        if (firstCandidate == null || ruledOut.test(firstCandidate)) return null;
         return firstCandidate;
     }
 }

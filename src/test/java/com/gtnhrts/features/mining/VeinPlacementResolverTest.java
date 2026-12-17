@@ -1,6 +1,11 @@
 package com.gtnhrts.features.mining;
 
+import java.util.ArrayList;
+import java.util.HashSet;
+
 import com.gtnhrts.compat.VisualProspectingBridge.Observation;
+import com.gtnhrts.features.mining.math.GtnhOreSimMath.PredictedOre;
+import com.gtnhrts.features.mining.math.GtnhOreSimMath;
 import com.gtnhrts.features.mining.math.GtnhOreSimMath.VeinDef;
 import com.gtnhrts.features.mining.math.GtnhOreSimMath.VeinRoll;
 import org.junit.jupiter.api.Test;
@@ -11,7 +16,7 @@ class VeinPlacementResolverTest {
     private static VeinRoll attempt(int n, String name, int y) {
         var type = new VeinDef(name, name, 0, 255, 1, 2, 16,
                 1, "", 0, 2, "", 0, 3, "", 0, 4, "", 0);
-        return new VeinRoll(1, 1, n, 0L, 0L, type, y - 3, 0, 16, 0, 16, 0L);
+        return new VeinRoll(0, 0, n, 0L, 0L, type, y - 3, 0, 16, 0, 16, 0L);
     }
 
     @Test
@@ -65,5 +70,39 @@ class VeinPlacementResolverTest {
         VeinRoll first = attempt(0, "ore", 80);
         assertSame(first, VeinPlacementResolver.choose(1, i -> first, null, r -> false, r -> false));
         assertNull(VeinPlacementResolver.choose(1, i -> first, null, r -> false, r -> true));
+    }
+
+    @Test
+    void onlyActualPlacementPositionsCanSatisfyTheTerrainProbe() {
+        VeinRoll first = attempt(0, "test", 44);
+        var deposits = new ArrayList<PredictedOre>();
+        GtnhOreSimMath.simulateVeinInChunk(first, 0, 0, deposits);
+        assertFalse(deposits.isEmpty());
+        // 只在不参与这次生成的方块上有石头，不能误判成放矿成功。
+        var positions = new HashSet<Long>();
+        for (var ore : deposits) positions.add(ore.packPos());
+        assertFalse(GtnhOreSimMath.anyOreInChunk(first, 0, 0,
+                (x, y, z, role) -> !positions.contains(GtnhOreSimMath.packBlockPos(x, y, z))));
+        int[] calls = {0};
+        assertTrue(GtnhOreSimMath.anyOreInChunk(first, 0, 0, (x, y, z, role) -> {
+            var expected = deposits.get(calls[0]++);
+            assertEquals(expected.packPos(), GtnhOreSimMath.packBlockPos(x, y, z));
+            assertEquals(expected.role, role);
+            return calls[0] == 3;
+        }));
+        assertEquals(3, calls[0]);
+    }
+
+    @Test
+    void aLateUnplaceableMatchCannotFallBackToTheWrongFirstType() {
+        VeinRoll wrong = attempt(0, "wrong", 40);
+        VeinRoll match = attempt(1, "known", 55);
+        var observed = new Observation("known", false);
+        var chosen = VeinPlacementResolver.choose(2, i -> i == 0 ? wrong : match, observed,
+                r -> false, r -> {
+                    assertSame(match, r);
+                    return false;
+                });
+        assertSame(match, chosen);
     }
 }

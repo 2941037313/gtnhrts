@@ -4,6 +4,7 @@ import com.gtnhrts.client.RtsI18n;
 import com.gtnhrts.compat.VisualProspectingBridge;
 import com.gtnhrts.compat.VisualProspectingBridge.Observation;
 import com.gtnhrts.features.mining.GtnhOreSimulator.PredictedOilField;
+import com.gtnhrts.features.mining.GtnhOreSimulator.TerrainCoverage;
 import com.gtnhrts.features.mining.automation.OreMiningController;
 import com.gtnhrts.features.mining.math.GtnhOreSimMath.OregenMode;
 import com.gtnhrts.features.mining.math.GtnhOreSimMath.PredictedOre;
@@ -55,7 +56,7 @@ public final class MiningManager {
         }
     }
 
-    private record CachedVeinRoll(VeinRoll roll, boolean centerLoaded, Observation observed) {}
+    private record CachedVeinRoll(VeinRoll first, VeinRoll roll, TerrainCoverage terrain, Observation observed) {}
 
     private static final MiningManager INSTANCE = new MiningManager();
     /** 必须大于 (2 * maxChunkRadius + 1)^2 = (2 * 8 + 1)^2 = 289，以防在半径 >= 129 时发生缓存反复抖动淘汰。 */
@@ -230,16 +231,19 @@ public final class MiningManager {
     /** 区块首次载入或探矿记录变化后，雷达和世界内标记都不能继续使用旧的首次抽取结果。 */
     public VeinRoll resolveVein(World world, int dimId, String dimName, VeinRoll first) {
         long key = GtnhOreSimMath.packChunkPos(first.oreseedX, first.oreseedZ);
-        boolean loaded = GtnhOreSimulator.isSurveyChunkLoaded(world, first.centerBlockX(), first.centerBlockZ());
+        TerrainCoverage terrain = GtnhOreSimulator.terrainCoverage(world, first.oreseedX, first.oreseedZ);
         Observation observed = VisualProspectingBridge.getVein(world, dimId, first.oreseedX, first.oreseedZ);
+        if (terrain == TerrainCoverage.UNLOADED && observed == null) return first;
         CachedVeinRoll cached = veinRollCache.get(key);
-        if (cached != null && cached.centerLoaded == loaded && Objects.equals(cached.observed, observed)) {
+        // 切换语言或重建维度矿脉池时，同一个位置也需要更新显示名。
+        if (cached != null && cached.first.oreveinSeed == first.oreveinSeed && cached.first.vein == first.vein
+                && cached.terrain == terrain && Objects.equals(cached.observed, observed)) {
             return cached.roll;
         }
         VeinRoll roll = GtnhOreSimulator.resolvePlacement(first, GtnhOreSimulator.getDimensionPool(world, dimName),
-                world, observed, loaded);
+                world, observed, terrain);
         if (veinRollCache.size() >= MAX_CACHED_VEIN_ROLLS) veinRollCache.clear();
-        veinRollCache.put(key, new CachedVeinRoll(roll, loaded, observed));
+        veinRollCache.put(key, new CachedVeinRoll(first, roll, terrain, observed));
         return roll;
     }
 
