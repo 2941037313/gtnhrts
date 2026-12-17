@@ -6,7 +6,13 @@ import java.util.*;
 
 /** 不依赖世界的调度规则。作物同时生长，但同一时刻只有一块田能使用玩家。 */
 public final class CropBreeding {
+    public static final int MAX_GROWTH = 31;
+
     private CropBreeding() {}
+
+    public static int clampGrowth(int growth) {
+        return Math.max(1, Math.min(MAX_GROWTH, growth));
+    }
 
     public static boolean inBounds(CropsFarmZone z, BlockPos3 p) {
         return z != null && p != null && z.containsXZ(p.x, p.z) && p.y >= z.y - 2 && p.y <= z.y + 1;
@@ -22,8 +28,25 @@ public final class CropBreeding {
                 + "," + (z.underSoilBlock == null ? "" : z.underSoilBlock.canonicalKey());
     }
 
+    /** 提属性时，初次建田、补种和仓储取种使用同一组目标。 */
+    record StatGoal(int growth, int gain, int resistance) {
+        StatGoal {
+            growth = clampGrowth(growth);
+            gain = Math.max(1, Math.min(31, gain));
+            resistance = Math.max(1, Math.min(31, resistance));
+        }
+
+        int score(int[] stats) {
+            return CropsNhPlanner.statScore(stats[0], stats[1], stats[2], growth, gain, resistance);
+        }
+
+        boolean accepts(int gr, int ga, int re) {
+            return meets(gr, ga, re, growth, gain, resistance);
+        }
+    }
+
     public static boolean meets(int gr, int ga, int re, int targetGr, int targetGa, int maxRe) {
-        return gr == targetGr && gr <= 23 && ga >= targetGa && re <= Math.max(1, maxRe);
+        return gr >= 1 && gr <= MAX_GROWTH && gr == targetGr && ga >= targetGa && re <= Math.max(1, maxRe);
     }
 
     /** 仅派发已具备亲本且不依赖本轮其他产物的步骤。 */
@@ -68,8 +91,8 @@ public final class CropBreeding {
         return true;
     }
 
-    private static int score(int[] s) {
-        return CropsNhPlanner.statScore(s[0], s[1], s[2], 23, 31, 1);
+    static int score(int[] s) {
+        return CropsNhPlanner.statScore(s[0], s[1], s[2], MAX_GROWTH, 31, 1);
     }
 
     public static List<String> missing(String target, Set<String> owned, List<CropMutationEdge> edges,

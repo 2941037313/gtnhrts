@@ -82,15 +82,17 @@ public final class CropsFarmBuilderAction implements IExecutionStep {
         return CropBreeding.reserveForCross(count,others,plots,id,parentSeedCropIds);
     }
     private CropsFarmBuilderPlanner.FarmLayout workArea;
+    private CropBreeding.StatGoal seedGoal;
     private int supplyRetryTicks;
 
     boolean waitingForSupply() {
         return phase == Phase.PREP_MATERIALS && supplyRetryTicks > 0;
     }
 
-    CropsFarmBuilderAction inArea(CropsFarmBuilderPlanner.FarmLayout area) {
+    CropsFarmBuilderAction inArea(CropsFarmBuilderPlanner.FarmLayout area, CropBreeding.StatGoal goal) {
         if (area != null && area.zone != zone) throw new IllegalArgumentException("Wrong farm");
         workArea = area;
+        seedGoal = goal;
         return this;
     }
 
@@ -375,7 +377,7 @@ public final class CropsFarmBuilderAction implements IExecutionStep {
             }
         }
         for (Map.Entry<String, Integer> se : req.parentSeedsNeeded.entrySet()) {
-            ItemKey sk = resolveBestAvailableSeedKey(se.getKey(), sortedStorages);
+            ItemKey sk = resolveBestAvailableSeedKey(se.getKey(), sortedStorages, seedGoal);
             if (sk != null) missing.put(sk, se.getValue());
         }
 
@@ -1130,14 +1132,20 @@ public final class CropsFarmBuilderAction implements IExecutionStep {
         return out;
     }
 
-    private static int findSeedSlotInInv(Minecraft mc, String cropId) {
+    private int findSeedSlotInInv(Minecraft mc, String cropId) {
         if (cropId == null || cropId.isEmpty()) return -1;
         String lower = cropId.toLowerCase(Locale.ROOT);
         ItemStack[] inv = mc.thePlayer.inventory.mainInventory;
-        // 优先选用 CropsNH 种子袋，其次选用原版/替代种子
+        // 初次种植也要按目标选择种子袋。普通杂交仍优先使用背包中第一袋匹配的种子。
+        int slot = -1;
+        int best = Integer.MIN_VALUE;
         for (int i = 0; i < inv.length; i++) {
-            if (inv[i] != null && inv[i].hasTagCompound() && isSeedForCrop(inv[i], lower)) return i;
+            if (inv[i] == null || !inv[i].hasTagCompound() || !isSeedForCrop(inv[i], lower)) continue;
+            if (seedGoal == null) return i;
+            int score = seedGoal.score(CropsNhRegistryBridge.readSeedStatsFromStack(inv[i]));
+            if (score > best) { slot = i; best = score; }
         }
+        if (slot >= 0) return slot;
         for (int i = 0; i < inv.length; i++) {
             if (isSeedForCrop(inv[i], lower)) return i;
         }
@@ -1176,6 +1184,11 @@ public final class CropsFarmBuilderAction implements IExecutionStep {
     /** 基于实时 CropsNH 替代种子表为 {@code cropId} 挑选最佳种子 ItemKey（优先选择仓储中实际存在的物品键）。 */
     public static ItemKey resolveBestAvailableSeedKey(String cropId,
                                                       List<Map.Entry<BlockPos3, Map<ItemKey, Integer>>> sortedStorages) {
+        return resolveBestAvailableSeedKey(cropId, sortedStorages, null);
+    }
+
+    static ItemKey resolveBestAvailableSeedKey(String cropId,
+            List<Map.Entry<BlockPos3, Map<ItemKey, Integer>>> sortedStorages, CropBreeding.StatGoal goal) {
         List<ItemKey> candidates = new ArrayList<>();
         if (CropsNhRegistryBridge.isAvailable()) {
             candidates.addAll(CropsNhRegistryBridge.getAlternateSeedKeys(cropId));
@@ -1183,26 +1196,31 @@ public final class CropsFarmBuilderAction implements IExecutionStep {
         ItemKey fallback = resolveVanillaSeedKey(cropId);
         if (fallback != null) candidates.add(fallback);
 
-        // 优先选用仓储中实际有库存的候选物品键（或库存中的 CropsNH 种子袋！）
+        // 提属性时按分数选种，同分优先近处。普通任务沿用最近有货的仓储。
         if (sortedStorages != null) {
+            ItemKey best = null;
+            ItemKey alternative = null;
+            int score = Integer.MIN_VALUE;
             for (Map.Entry<BlockPos3, Map<ItemKey, Integer>> st : sortedStorages) {
                 Map<ItemKey, Integer> map = st.getValue();
                 if (map == null) continue;
-                ItemKey best = null;
-                int score = Integer.MIN_VALUE;
                 for (Map.Entry<ItemKey,Integer> e : map.entrySet()) {
                     if (e.getValue() <= 0 || !e.getKey().registryId.contains("#seed=")) continue;
                     ItemStack bag = ItemKeyAdapter.toStack(e.getKey());
                     if (!CropsNhPlanner.cropIdMatches(CropsNhRegistryBridge.identifySeedCropId(bag), cropId)) continue;
                     int[] v = CropsNhRegistryBridge.readSeedStatsFromStack(bag);
-                    int rank = CropsNhPlanner.statScore(v[0],v[1],v[2],23,31,1);
+                    int rank = goal == null ? CropBreeding.score(v) : goal.score(v);
                     if (rank > score) { best = e.getKey(); score = rank; }
                 }
-                if (best != null) return best;
-                for (ItemKey cand : candidates) {
-                    if (countMatchingInMap(map, cand) > 0) return cand;
+                if (best == null && alternative == null) {
+                    for (ItemKey cand : candidates) {
+                        if (countMatchingInMap(map, cand) > 0) { alternative = cand; break; }
+                    }
                 }
+                if (goal == null && (best != null || alternative != null)) break;
             }
+            if (best != null) return best;
+            if (alternative != null) return alternative;
         }
         return candidates.isEmpty() ? null : candidates.get(0);
     }
@@ -1539,7 +1557,7 @@ public final class CropsFarmBuilderAction implements IExecutionStep {
             for (ItemKey sub : CropsNhRegistryBridge.getRequiredSubSoilsForCrop(p)) {
                 keep.add(sub);
             }
-            ItemKey sk = resolveBestAvailableSeedKey(p, sortedStorages);
+            ItemKey sk = resolveBestAvailableSeedKey(p, sortedStorages, seedGoal);
             if (sk != null) keep.add(sk);
         }
         // 同时保护背包中当前携带的所有锄头、园艺铲以及匹配的种子袋不被误存

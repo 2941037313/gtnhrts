@@ -5,6 +5,7 @@ import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import com.gtnhrts.client.RtsI18n;
+import com.gtnhrts.features.crops.CropBreeding;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -277,7 +278,9 @@ public final class AiToolSchema {
                         prop("z2", "integer", RtsI18n.zhEn("划定农田区终点 Z2", "Farm zone end Z2")),
                         prop("y", "integer", RtsI18n.zhEn("作物架所在高度 Y（耕地与水在 y-1，环境块在 y-2）", "Crop stick Y level (farmland/water at y-1, under-block at y-2)")),
                         prop("alsoStatLevelAfter", "boolean", RtsI18n.zhEn("突变出目标作物后是否自动继续提属性，默认 false", "Automatically stat-level after mutating target crop (default false)")),
-                        prop("maxGr", "integer", RtsI18n.zhEn("提属性目标 Growth 上限（1..23），默认 21", "Target max Growth stat (1..23, default 21)")),
+                        prop("maxGr", "integer", RtsI18n.zhEn(
+                                "提属性目标 Gr（1.." + CropBreeding.MAX_GROWTH + "，默认 21）",
+                                "Target Growth (1.." + CropBreeding.MAX_GROWTH + ", default 21)")),
                         prop("maxGa", "integer", RtsI18n.zhEn("提属性目标 Gain 上限（1..31），默认 31", "Target max Gain stat (1..31, default 31)")),
                         prop("maxRe", "integer", RtsI18n.zhEn("提属性目标 Resistance 上限（1..31），默认 1", "Target max Resistance stat (1..31, default 1)"))
                 ), "action"));

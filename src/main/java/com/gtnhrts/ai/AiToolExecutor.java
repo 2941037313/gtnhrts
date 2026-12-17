@@ -1,6 +1,7 @@
 package com.gtnhrts.ai;
 
 import com.gtnhrts.features.bees.BeeBreedingAutoController;
+import com.gtnhrts.features.crops.CropBreeding;
 import com.gtnhrts.features.crops.CropSeedBank;
 import com.gtnhrts.features.crops.CropsFarmZone;
 import com.gtnhrts.features.crops.CropsFarmZoneStore;
@@ -655,7 +656,7 @@ public final class AiToolExecutor {
 
         String targetCrop = getString(args, "targetCrop", "").trim();
         if (targetCrop.isEmpty()) return errJson(RtsI18n.zhEn("缺少 targetCrop 参数。", "Missing 'targetCrop' parameter."));
-        int maxGr = clamp(getInt(args, "maxGr", 21), 1, 23);
+        int maxGr = CropBreeding.clampGrowth(getInt(args, "maxGr", 21));
         int maxGa = clamp(getInt(args, "maxGa", 31), 1, 31);
         int maxRe = clamp(getInt(args, "maxRe", 0), 0, 31);
         boolean alsoStat = getBool(args, "alsoStatLevelAfter", false);

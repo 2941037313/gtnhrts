@@ -427,12 +427,12 @@ public final class CropsNhPlanner {
         return (colon >= 0 && colon + 1 < s.length()) ? s.substring(colon + 1) : s;
     }
 
-    /** 为安全三维属性升级对植株属性打分（重罚 Gr > maxSafeGrowth 的危险高生长植株以防滋生杂草！）。 */
+    /** Gr 必须符合玩家指定值，超出目标的种子降权。Ga 和 Re 分别按下限、上限筛选。 */
     public static int statScore(int growth, int gain, int resistance,
                                 int targetGrowth, int targetGain, int maxResistance) {
         int gScore = Math.min(growth, targetGrowth) * 4;
         if (growth > targetGrowth) {
-            gScore -= (growth - targetGrowth) * 80; // 严防会滋生杂草的危险高生长属性（Growth >= 24）！
+            gScore -= (growth - targetGrowth) * 80;
         }
         int gaScore = Math.min(gain, targetGain) * 5;
         int rPenalty = Math.max(0, resistance - maxResistance) * 6;
@@ -778,7 +778,7 @@ public final class CropsNhPlanner {
             return pickNearestAction(wrongParents, playerFeet);
         }
 
-        // 1. 优先检查杂交子代位（兼顾防杂草安全与三维属性筛选！）
+        // 1. 按本次任务指定的品种与属性筛选子代。
         List<FarmAction> dangerousClears = new ArrayList<>();
         List<FarmAction> harvestUpgrades = new ArrayList<>();
         List<FarmAction> lowStatClears = new ArrayList<>();
@@ -786,7 +786,7 @@ public final class CropsNhPlanner {
             if (!c.isEmpty()) {
                 if (!cropIdMatches(c.cropId, targetCropId) || c.growth > targetGrowth + 1) {
                     FarmAction act = new FarmAction(ActionType.CLEAR_UNWANTED_CROP, c.pos, c.cropId,
-                            RtsI18n.zhEn("清除非目标/高杂草风险子代 ", "Clearing off-target / weed-risk offspring ")
+                            RtsI18n.zhEn("清除品种或生长值不符的子代 ", "Clearing offspring with the wrong crop or growth ")
                                     + c.cropId + " (Gr=" + c.growth + ")");
                     if (playerFeet == null) return act;
                     dangerousClears.add(act);

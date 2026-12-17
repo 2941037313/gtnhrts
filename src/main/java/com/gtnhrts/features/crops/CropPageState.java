@@ -38,6 +38,7 @@ public final class CropPageState {
             state = JSON.fromJson(store.getBreeding(KEY), CropPageState.class);
         } catch (JsonParseException ignored) {}
         if (state == null) state = new CropPageState();
+        state.growth = CropBreeding.clampGrowth(state.growth);
         state.amount = Math.max(1, Math.min(64, state.amount));
         if (state.target == null) state.target = "";
         if (state.parallel == null) state.parallel = new LinkedHashSet<>();

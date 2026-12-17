@@ -258,7 +258,7 @@ public final class CropsUiApi {
         }
         boolean ok = CropsNhAutoController.get().startStatLeveling(
                 cropId.trim(),
-                Math.max(1, Math.min(23, maxGr)),
+                CropBreeding.clampGrowth(maxGr),
                 Math.max(1, Math.min(31, maxGa)),
                 Math.max(0, Math.min(31, maxRe)));
         String status = CropsNhAutoController.get().getStatusText();
@@ -276,7 +276,7 @@ public final class CropsUiApi {
         }
         boolean ok = CropsNhAutoController.get().startAutoMutationInZone(
                 zone, targetCrop, alsoStatLevelAfter,
-                Math.max(1, Math.min(23, maxGr)),
+                CropBreeding.clampGrowth(maxGr),
                 Math.max(1, Math.min(31, maxGa)),
                 Math.max(0, Math.min(31, maxRe)));
         String status = CropsNhAutoController.get().getStatusText();
@@ -293,7 +293,7 @@ public final class CropsUiApi {
         }
         boolean ok = CropsNhAutoController.get().startAutoStatLevelInZone(
                 zone, cropId,
-                Math.max(1, Math.min(23, maxGr)),
+                CropBreeding.clampGrowth(maxGr),
                 Math.max(1, Math.min(31, maxGa)),
                 Math.max(0, Math.min(31, maxRe)));
         String status = CropsNhAutoController.get().getStatusText();

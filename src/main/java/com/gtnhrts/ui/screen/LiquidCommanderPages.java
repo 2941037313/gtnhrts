@@ -17,6 +17,7 @@ import com.gtnhrts.building.projection.ProjectionManager;
 import com.gtnhrts.client.RtsI18n;
 import com.gtnhrts.client.RtsKeyHandler;
 import com.gtnhrts.compat.tinkers.TinkersRecipeBridge;
+import com.gtnhrts.features.crops.CropBreeding;
 import com.gtnhrts.features.crops.CropPageState;
 import com.gtnhrts.features.crops.CropSeedBank;
 import com.gtnhrts.features.crops.CropsFarmZone;
@@ -545,8 +546,8 @@ final class LiquidCommanderPages {
                     "特色自动化 · CropsNH 杂交 / 林业养蜂 / 神秘时代 4",
                     "Special Automation · CropsNH / Forestry Bees / Thaumcraft 4"), Math.max(120, w)), x, y, pal.ink);
             fSub.draw(fSub.trim(RtsI18n.zhEn(
-                    "支持检索并选择全部已注册 CropsNH 作物与 Forestry/ExtraBees/MagicBees/GTNH 全部蜂种 · 防杂草 Gr≤23",
-                    "Full registered CropsNH & Forestry/ExtraBees/MagicBees/GTNH bee catalogs · Weed-safe Gr≤23"), Math.max(120, w)),
+                    "支持搜索已注册的作物和蜂种 · Gr 1–" + CropBreeding.MAX_GROWTH + "，生长值过高可能传播杂草",
+                    "Search crops and bees · Gr 1–" + CropBreeding.MAX_GROWTH + ". High growth may spread weeds."), Math.max(120, w)),
                     x, y + 25, pal.muted);
         }
         int ty = compact ? y : y + 48;
@@ -809,8 +810,8 @@ final class LiquidCommanderPages {
         if (stats) {
             int slGap = 12;
             int slW = Math.max(60, (leftW - 28 - slGap * 2) / 3);
-            fSub.draw("Gr = " + cropSelection.growth + RtsI18n.zhEn(" (防草23)", " (Weed≤23)"), x + 14, slY, pal.ink);
-            ui.drawSlider("c_gr", x + 14, slY + 16, slW, 1, 23, cropSelection.growth, new DoubleConsumer() {
+            fSub.draw("Gr = " + cropSelection.growth, x + 14, slY, pal.ink);
+            ui.drawSlider("c_gr", x + 14, slY + 16, slW, 1, CropBreeding.MAX_GROWTH, cropSelection.growth, new DoubleConsumer() {
                 @Override public void accept(double v) { cropSelection.growth = (int) Math.round(v); changedStats = true; }
             });
             fSub.draw("Ga ≥ " + cropSelection.gain, x + 14 + slW + slGap, slY, pal.ink);

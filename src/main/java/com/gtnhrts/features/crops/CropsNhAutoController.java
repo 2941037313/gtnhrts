@@ -108,9 +108,7 @@ public final class CropsNhAutoController {
 
     private String targetCropId = "";
     private String targetName = "";
-    private int targetGrowth = 21;
-    private int targetGain = 31;
-    private int maxResistance = 0;
+    private CropBreeding.StatGoal statGoal = new CropBreeding.StatGoal(21,31,1);
 
     private List<CropsNhPlanner.CropMutationEdge> activeMutationChain = Collections.emptyList();
     private String currentStageLabel = "";
@@ -381,9 +379,7 @@ public final class CropsNhAutoController {
         targetCropId = step.target();
         targetName = CropsNhRegistryBridge.cropName(targetCropId);
         requestedSeeds = step.quantity();
-        targetGrowth = Math.max(1, Math.min(23, gr));
-        targetGain = Math.max(1, Math.min(31, ga));
-        maxResistance = Math.max(1, Math.min(31, re));
+        statGoal = new CropBreeding.StatGoal(gr,ga,re);
         work = step.work();
         assigned = step.recipe();
         mode = work == CropSchedule.Work.LEVEL ? CropsNhPlanner.Mode.STAT_LEVEL : CropsNhPlanner.Mode.AUTO_MUTATE;
@@ -392,7 +388,7 @@ public final class CropsNhAutoController {
             case CROSS -> (assigned.poolMutation ? "突变池 · " : "固定杂交 · ") + targetName;
             case MULTIPLY -> "扩种 " + targetName + " ×" + requestedSeeds;
             case COLLECT -> "取种 " + targetName;
-            case LEVEL -> "提属性 " + targetName + " " + targetGrowth + "/" + targetGain + "/" + maxResistance;
+            case LEVEL -> "提属性 " + targetName + " " + statGoal.growth() + "/" + statGoal.gain() + "/" + statGoal.resistance();
         };
         statusText = currentStageLabel;
         if (heldGoal(mc,work == CropSchedule.Work.LEVEL) || work == CropSchedule.Work.COLLECT) return;
@@ -405,7 +401,8 @@ public final class CropsNhAutoController {
     private CropsFarmBuilderAction builder() {
         List<String> parents = assigned != null ? assigned.parents : work == CropSchedule.Work.LEVEL
                 ? List.of(targetCropId,targetCropId) : List.of(targetCropId);
-        return new CropsFarmBuilderAction(activeZone,parents,targetCropId,setup).inArea(workArea);
+        return new CropsFarmBuilderAction(activeZone,parents,targetCropId,setup)
+                .inArea(workArea, work == CropSchedule.Work.LEVEL ? statGoal : null);
     }
 
     public boolean startAutoFarmInZone(String zoneId,
@@ -465,7 +462,7 @@ public final class CropsNhAutoController {
         for (ItemStack st : mc.thePlayer.inventory.mainInventory) {
             if (!CropsNhPlanner.cropIdMatches(CropsNhRegistryBridge.identifySeedCropId(st),targetCropId)) continue;
             int[] v = CropsNhRegistryBridge.readSeedStatsFromStack(st);
-            if (CropBreeding.meets(v[0],v[1],v[2],targetGrowth,targetGain,maxResistance)) return true;
+            if (statGoal.accepts(v[0],v[1],v[2])) return true;
         }
         return false;
     }
@@ -758,7 +755,7 @@ public final class CropsNhAutoController {
             }
         }
         CropsNhPlanner.FarmAction act = CropsNhPlanner.computeNextAction(
-                mode, plots, stepTarget, stepParents, targetGrowth, targetGain, maxResistance,
+                mode, plots, stepTarget, stepParents, statGoal.growth(), statGoal.gain(), statGoal.resistance(),
                 bestHeldStatScore, targetInInventory, plantableSeedsNow, lockedParity,
                 zoneLayout != null ? zoneLayout.parentCropPositions : null,
                 zoneLayout != null ? zoneLayout.crossCropPositions : null,
@@ -798,7 +795,7 @@ public final class CropsNhAutoController {
         for (CropsNhPlanner.CropPlotState p : plots) {
             if (p.weed || !p.mature || !CropsNhPlanner.cropIdMatches(p.cropId, stepTarget)) continue;
             boolean goal = mode == CropsNhPlanner.Mode.STAT_LEVEL
-                    ? CropBreeding.meets(p.growth,p.gain,p.resistance,targetGrowth,targetGain,maxResistance)
+                    ? statGoal.accepts(p.growth,p.gain,p.resistance)
                     : stepParents.isEmpty();
             if (goal && act.type != CropsNhPlanner.ActionType.REMOVE_WEED) {
                 act = new CropsNhPlanner.FarmAction(CropsNhPlanner.ActionType.HARVEST_TARGET_MUTATION,
@@ -1142,7 +1139,8 @@ public final class CropsNhAutoController {
         StationRegistry.get().scanAroundPlayer();
         Map<BlockPos3, Map<ItemKey, Integer>> snap = StationRegistry.get().getStorageContentsSnapshot();
         List<Map.Entry<BlockPos3, Map<ItemKey, Integer>>> sorted = sortStoragesByDistance(snap);
-        ItemKey seedKey = CropsFarmBuilderAction.resolveBestAvailableSeedKey(cropId, sorted);
+        ItemKey seedKey = CropsFarmBuilderAction.resolveBestAvailableSeedKey(cropId, sorted,
+                work == CropSchedule.Work.LEVEL ? statGoal : null);
         if (seedKey == null) return false;
         for (Map.Entry<BlockPos3, Map<ItemKey, Integer>> e : sorted) {
             int avail = countMatchingInMap(e.getValue(), seedKey);
@@ -1458,7 +1456,7 @@ public final class CropsNhAutoController {
         for (ItemStack st : mc.thePlayer.inventory.mainInventory) {
             if (!CropsFarmBuilderAction.isSeedForCrop(st, cropId.toLowerCase(Locale.ROOT))) continue;
             int[] stats = CropsNhRegistryBridge.readSeedStatsFromStack(st);
-            int sc = CropsNhPlanner.statScore(stats[0], stats[1], stats[2], targetGrowth, targetGain, maxResistance);
+            int sc = statGoal.score(stats);
             if (sc > best) best = sc;
         }
         return best;
@@ -1475,7 +1473,7 @@ public final class CropsNhAutoController {
             ItemStack st = inv[i];
             if (!CropsFarmBuilderAction.isSeedForCrop(st, lower)) continue;
             int[] stats = CropsNhRegistryBridge.readSeedStatsFromStack(st);
-            int sc = CropsNhPlanner.statScore(stats[0], stats[1], stats[2], targetGrowth, targetGain, maxResistance);
+            int sc = statGoal.score(stats);
             // 属性相同时微幅优先 CropsNH 种子袋而非替代种子，且优先已在快捷栏中的物品
             if (st.hasTagCompound()) sc += 2;
             if (i < 9) sc += 1;
