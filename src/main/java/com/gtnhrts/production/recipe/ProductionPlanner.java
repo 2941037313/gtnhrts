@@ -121,6 +121,15 @@ public final class ProductionPlanner {
                     null, origin, cancelled);
             RecipeTreeNode filled = guided.solveSelectedRoute(target, needed);
             if (filled != null) {
+                // 补料时可能也带回了普通炉料。只为自动选中的匠魂工序做一次限时复查，
+                // 不让临时的补料提示变成永久钉选。复查没找到可行路线就沿用已验证的方案。
+                if (guided.usedAutomaticSmeltery(0, pinnedRecipes)) {
+                    RecipeTreeNode alternative = state.solveShortRoute(target, needed);
+                    if (alternative != null) {
+                        return state.finishPlan(target, count, alternative, autoFluidCellKey, initialCopy,
+                                availableStations, recipeSource);
+                    }
+                }
                 return guided.finishPlan(target, count, filled, autoFluidCellKey, initialCopy, availableStations, recipeSource);
             }
         }
@@ -178,7 +187,7 @@ public final class ProductionPlanner {
         return PlanDiagnostics.failure(target, count, needed, produceAdditional, initialCopy, precomputedDiagTree);
     }
 
-    /** 右键菜单先排除不能使用的机器，再按整单耗材、工时和库存逐项试算。 */
+    /** 右键菜单先排除不能使用的机器，匠魂冶炼炉路线放在其他可选工序之后。 */
     public static List<RecipeStep> recipeChoiceCandidates(ItemKey item, int quantity,
             Map<ItemKey, Integer> stock, List<WorldStation> stations, IRecipeSource source, BlockPos3 origin) {
         ReachabilityMap reach = source.computeReachability(stock, stations);
@@ -209,7 +218,6 @@ public final class ProductionPlanner {
         return "gt.recipe.chemicalreactor".equals(step.machineId) ? 0 : 1;
     }
 
-    /** 手动查缺口时也要允许选择尚未备料、尚未建造对应机器的路线。 */
     /** 手动查缺口时也允许选择尚未备料、尚未建造对应机器的路线。 */
     public static List<RecipeStep> diagnosticRecipeChoices(ItemKey item, IRecipeSource source) {
         Map<String, RecipeStep> choices = new LinkedHashMap<>();
@@ -229,7 +237,7 @@ public final class ProductionPlanner {
                     .thenComparingInt(s -> usesEthylene(s) ? s.requiredCircuit : 0)
                     .thenComparing(order);
         }
-        ordered.sort(order);
+        ordered.sort(Comparator.comparing(RecipeStep::isTinkersSmelteryRecipe).thenComparing(order));
         return ordered;
     }
 

@@ -16,13 +16,15 @@ import java.util.Set;
 final class RecipeSelection {
     private RecipeSelection() {}
 
-    /** 右键菜单、单步排序和整链回溯采用同一套耗材、用水、工时比较规则。 */
+    /** 单步排序、右键菜单和整链回溯共用同一套规则。匠魂的配方耗时不含等炉温和逐次浇铸的时间。 */
     static final class OrderCost implements Comparable<OrderCost> {
+        final boolean usesSmeltery;
         final double material;
         final int washStages;
         final long ticks;
 
-        private OrderCost(double material, int washStages, long ticks) {
+        private OrderCost(boolean usesSmeltery, double material, int washStages, long ticks) {
+            this.usesSmeltery = usesSmeltery;
             this.material = material;
             this.washStages = washStages;
             this.ticks = ticks;
@@ -31,25 +33,28 @@ final class RecipeSelection {
         static OrderCost estimate(CandidateOption option) {
             RecipeStep step = option.recipe;
             int runs = ChancedRecipePriorityPolicy.computeInitialChancedBatches(option.batches, step.outputChance);
-            return new OrderCost(step.materialCostPerBatch() * runs,
+            return new OrderCost(step.isTinkersSmelteryRecipe(), step.materialCostPerBatch() * runs,
                     step.kind == RecipeStep.Kind.CAULDRON_WASH ? 1 : 0,
                     WorldStation.estimateDurationTicksOn(option.station, step.durationTicks, step.minTier, runs));
         }
 
         static OrderCost forChain(double material, List<RawStage> stages) {
+            boolean usesSmeltery = false;
             int washes = 0;
             long ticks = 0;
             for (RawStage stage : stages) {
+                usesSmeltery |= stage.recipe.isTinkersSmelteryRecipe();
                 if (stage.recipe.kind == RecipeStep.Kind.CAULDRON_WASH) washes++;
                 ticks += WorldStation.estimateDurationTicksOn(
                         stage.station, stage.recipe.durationTicks, stage.recipe.minTier, stage.batches);
             }
-            return new OrderCost(material, washes, ticks);
+            return new OrderCost(usesSmeltery, material, washes, ticks);
         }
 
         @Override
         public int compareTo(OrderCost other) {
-            int cmp = Double.compare(material, other.material);
+            int cmp = Boolean.compare(usesSmeltery, other.usesSmeltery);
+            if (cmp == 0) cmp = Double.compare(material, other.material);
             // 炼药锅由执行器另行补水，配方输入未计水。只在已知耗材相同时比较补水工序，
             // 不把一次整组洗矿误算成每份矿粉都要一桶水。
             if (cmp == 0) cmp = Integer.compare(washStages, other.washStages);

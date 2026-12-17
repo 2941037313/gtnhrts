@@ -179,8 +179,22 @@ final class RecipeSearch {
 
     RecipeTreeNode solveShortRoute(ItemKey target, int needed, int depthFromStock) {
         maxDepth = Math.max(2, depthFromStock);
+        return solveShortRoute(target, needed);
+    }
+
+    RecipeTreeNode solveShortRoute(ItemKey target, int needed) {
         deadlineMs = System.currentTimeMillis() + SHORT_SEARCH_TIME_MS;
         return solve(target, needed);
+    }
+
+    /** 仅检查本分支新增的工序。补料复算还会带有临时钉选，这里只认玩家的原始选择。 */
+    boolean usedAutomaticSmeltery(int firstStage, Map<String, String> manualPins) {
+        for (int i = firstStage; i < stages.size(); i++) {
+            RecipeStep step = stages.get(i).recipe;
+            if (step.isTinkersSmelteryRecipe()
+                    && ProductionQueue.lookupPinnedValue(manualPins, step.primaryOutput) == null) return true;
+        }
+        return false;
     }
 
     /** 复算已选路线时直接核对每个槽位，避免再用初始库存的可达图剪掉中途产生的材料。 */
@@ -552,8 +566,10 @@ final class RecipeSearch {
         boolean hitBranchQuota = false;
         // 直接用现货的候选已经按整单耗材、耗时排好。需要补做中间件时，
         // 在根节点比较实际成功的生产链，防止一个昂贵的中间件被算成“一件原料”。
-        boolean compareChains = depth == 0 && pinned == null && diverse.size() > 1
+        boolean compareRootCosts = depth == 0 && pinned == null && diverse.size() > 1
                 && diverse.stream().anyMatch(option -> !option.readyFromStock);
+        boolean checkUpstream = depth > 0 && pinned == null && diverse.size() > 1
+                && !(recipeSource instanceof PlanDiagnostics.Replay);
         Snapshot winningState = null;
         List<RawStage> winningStages = null;
         RecipeTreeNode winningTree = null;
@@ -569,6 +585,8 @@ final class RecipeSearch {
                 CandidateOption opt = diverse.get(i);
                 if (winningOption != null) {
                     if (searchNodes >= comparisonLimit || System.currentTimeMillis() >= deadlineMs) break;
+                    // 中间件只继续找普通工序。整单也已有普通路线时，跳过浇铸及其前置。
+                    if (opt.cost.usesSmeltery && (!compareRootCosts || !bestCost.usesSmeltery)) continue;
                     if (opt.recipe.isRecycle != winningOption.recipe.isRecycle
                             || opt.recipe.outputChance < winningOption.recipe.outputChance
                             || opt.backwardRank > winningOption.backwardRank
@@ -602,13 +620,16 @@ final class RecipeSearch {
                     this.activeBranchNodeLimit = prevBranchLimit;
                 }
                 if (node != null) {
-                    if (!compareChains || (winningTree == null && i + 1 == diverse.size())) return node;
+                    if (winningTree == null && i + 1 == diverse.size()) return node;
+                    // 工作台配方也可能要先浇铸部件。中间件只有遇到这种间接路线才继续比较。
+                    if (!compareRootCosts && (!checkUpstream || opt.recipe.isTinkersSmelteryRecipe()
+                            || !usedAutomaticSmeltery(snap.stageCount, pinnedRecipes))) return node;
                     double material = 0;
                     for (Map.Entry<ItemKey, Integer> used : baseUsed.entrySet()) {
                         int fromStorage = Math.min(used.getValue(), initialStock.getOrDefault(used.getKey(), 0));
                         material += RecipeStep.materialUnits(used.getKey(), fromStorage);
                     }
-                    OrderCost actual = OrderCost.forChain(material, stages);
+                    OrderCost actual = OrderCost.forChain(material, stages.subList(snap.stageCount, stages.size()));
                     if (betterRoute(opt, actual, winningOption, bestCost)) {
                         if (winningTree == null) comparisonLimit = Math.min(activeBranchNodeLimit, searchNodes + 512);
                         bestCost = actual;
@@ -658,6 +679,8 @@ final class RecipeSearch {
             .comparingInt((CandidateOption o) -> o.pinRank)
             .thenComparingInt(o -> o.recipe.isRecycle ? 1 : 0)
             .thenComparingInt(o -> o.unstockedRemelt ? 1 : 0)
+            // 中间件通常采用第一条能做完的路线。即使炉缸已有余液，也先试普通工序。
+            .thenComparing(o -> o.cost.usesSmeltery)
             .thenComparingInt(o -> o.primitiveFallback ? 1 : 0)
             .thenComparingInt(o -> o.backwardRank)
             .thenComparingInt(o -> o.chiselRank);
@@ -1831,12 +1854,12 @@ final class RecipeSearch {
             diagNodes++;
             RecipeTreeNode tree = routes.chooseRecipe(options, selected -> expandDiagnostic(target, neededCount,
                     new HashSet<>(), false, inventory, routes, selected, pinned != null));
-            routes.consider(tree, inventory.stockCost());
+            boolean preferred = routes.consider(tree, inventory.stockCost());
             diagTimeLimitMs = Math.min(diagTimeLimitMs, SHORT_SEARCH_TIME_MS);
             long remaining = remainingDiagnosticMillis();
             // 首选工序缺料时，优先把剩余时间用于复算替代炉。已走通的树不需要虚拟补料。
             long reserve = routes.hasPreferredAlternative() ? 0L : REPLAY_TIME_MS;
-            if (!tree.missing || diagNodes >= DiagnosticBudgetPolicy.MAX_DIAGNOSTIC_NODES
+            if (preferred || diagNodes >= DiagnosticBudgetPolicy.MAX_DIAGNOSTIC_NODES
                     || remaining <= reserve + (trialStart - remaining)) break;
         }
         // 一个复杂分叉可能超出预计用时。给已完整展开的候选共用一次有界复算，避免误报待核实。
@@ -2173,6 +2196,7 @@ final class RecipeSearch {
                 .thenComparingInt(option -> hasStation(option) ? 0 : 1)
                 .thenComparingInt(option -> hasStation(option) ? 0 : option.recipe.minTier)
                 .thenComparing(option -> option.untracedInput)
+                .thenComparing(option -> option.recipe.isTinkersSmelteryRecipe())
                 .thenComparing(option -> option.primitiveFallback)
                 .thenComparingInt(option -> option.readyFromStock ? 0 : 1)
                 .thenComparingInt(option -> useFluidFeed && !option.directFluidFeed ? 1 : 0)
@@ -2345,31 +2369,32 @@ final class RecipeSearch {
         if (orderedAlts.size() <= 1) {
             return orderedAlts;
         }
-        final Map<ItemKey, Integer> priorityByAlt = new HashMap<>(orderedAlts.size() * 2);
+        final Map<ItemKey, AlternativePriority> priorityByAlt = new HashMap<>(orderedAlts.size() * 2);
         for (ItemKey alt : orderedAlts) {
             priorityByAlt.put(alt, scoreAlternativeCraftPriority(alt, needed, siblingConsumed, visiting));
         }
         orderedAlts.sort(Comparator
                 .comparingInt((ItemKey alt) -> hasDirectPin(alt) ? 0 : 1)
-                .thenComparingInt(alt -> -priorityByAlt.getOrDefault(alt, -10000))
+                .thenComparing(alt -> priorityByAlt.get(alt).fallback())
+                .thenComparingInt(alt -> -priorityByAlt.get(alt).score())
                 .thenComparingInt(alt -> reachability != null ? reachability.getDepth(alt) : 0));
         return orderedAlts;
     }
 
-    /**
-     * 评估某个可合成矿辞替代子类型（如特定树种的木栅栏）的综合制造优先级得分：
-     * 综合考量同阶段已用子材质亲和度、特定子材质原料现成库存/一步可造就绪度以及最短可达深度惩罚。
-     */
-    private int scoreAlternativeCraftPriority(ItemKey alt,
-                                              int needed,
-                                              Map<ItemKey, Integer> siblingConsumed,
-                                              Set<ItemKey> visiting) {
-        if (alt == null || RecipeSelection.matchesAnyVisiting(alt, visiting)) return -10000;
+    private record AlternativePriority(boolean fallback, int score) {
+        static final AlternativePriority UNAVAILABLE = new AlternativePriority(true, -10000);
+    }
+
+    /** 同一矿辞下先选能用普通机器制作的材料，再比较库存、同材质偏好和加工深度。 */
+    private AlternativePriority scoreAlternativeCraftPriority(ItemKey alt, int needed,
+                                                              Map<ItemKey, Integer> siblingConsumed,
+                                                              Set<ItemKey> visiting) {
+        if (alt == null || RecipeSelection.matchesAnyVisiting(alt, visiting)) return AlternativePriority.UNAVAILABLE;
         List<RecipeStep> recs = recipesFor(alt);
-        if (recs == null || recs.isEmpty()) return -10000;
+        if (recs == null || recs.isEmpty()) return AlternativePriority.UNAVAILABLE;
         String altPin = lookupPinned(alt);
         List<RecipeStep> filtered = applyStrictPinFilter(recs, altPin);
-        int bestRecScore = -10000;
+        AlternativePriority best = AlternativePriority.UNAVAILABLE;
         int inspected = 0;
         for (RecipeStep r : filtered) {
             if (r.isRecycle || !ProductionPlanner.matchesTargetOrToolFamily(r.primaryOutput, alt)) continue;
@@ -2382,6 +2407,8 @@ final class RecipeSearch {
             int estBatches = Math.max(1, (needed + r.primaryOutputCount - 1) / r.primaryOutputCount);
             if (RecipeSelection.hasImmediateCycleInput(r, visiting)) continue;
             if (inspected++ >= 16) break;
+            boolean fallback = r.isTinkersSmelteryRecipe();
+            if (fallback && !best.fallback()) continue;
 
             int readiness = scoreStockReadiness(r, estBatches, visiting);
             int specificStockBonus = 0;
@@ -2413,11 +2440,11 @@ final class RecipeSearch {
             int depthPenalty = reachability != null ? Math.max(0, reachability.getRecipeDepth(r)) * 50 : 0;
             int chancePenalty = ChancedRecipePriorityPolicy.computeAlternativeChancePenalty(r.outputChance);
             int recScore = affinityBonus + specificStockBonus + readiness * 4 - depthPenalty - chancePenalty;
-            if (recScore > bestRecScore) {
-                bestRecScore = recScore;
+            if (fallback != best.fallback() || recScore > best.score()) {
+                best = new AlternativePriority(fallback, recScore);
             }
         }
-        return bestRecScore;
+        return best;
     }
 
     /** 统计 Chisel 雕琢配方所需的消耗源方块在指定库存映射中的非祖先可用数量。 */

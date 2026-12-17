@@ -116,8 +116,11 @@ final class ShortageRoutes {
         return node;
     }
 
-    void consider(RecipeTreeNode tree, double stockCost) {
-        routes.add(new Cost(tree, stockCost, backwardSteps, primitiveFurnaces, unstockedRemelt, materials));
+    /** 已有完整的普通路线就结束预览。若上游仍需浇铸，保留这条路线并在原预算内比较其他分支。 */
+    boolean consider(RecipeTreeNode tree, double stockCost) {
+        Cost cost = new Cost(tree, stockCost, backwardSteps, primitiveFurnaces, unstockedRemelt, materials);
+        routes.add(cost);
+        return !tree.missing && !cost.usesSmeltery;
     }
 
     /** 缺料树生成后只验证排名靠前的几条，不能让大量变体拖住预览。 */
@@ -144,6 +147,7 @@ final class ShortageRoutes {
                 .thenComparingInt(cost -> cost.missingStations.size())
                 .thenComparingInt(cost -> cost.missingTier)
                 .thenComparingInt(cost -> cost.untracedInputs)
+                .thenComparing(cost -> cost.usesSmeltery)
                 .thenComparingInt(cost -> cost.primitiveFurnaces)
                 .thenComparingInt(cost -> cost.backwardSteps)
                 .thenComparingInt(cost -> cost.uncommonInputs)
@@ -165,6 +169,7 @@ final class ShortageRoutes {
         boolean unknownOrigin;
         int missingTier;
         int untracedInputs;
+        boolean usesSmeltery;
         int uncommonInputs;
         int chanceSteps;
         double missingUnits;
@@ -211,6 +216,7 @@ final class ShortageRoutes {
                 missingTier = Math.max(missingTier, step.minTier);
             }
             if (step.outputChance < 10000) chanceSteps++;
+            usesSmeltery |= step.isTinkersSmelteryRecipe();
             if (step.kind == RecipeStep.Kind.CAULDRON_WASH) cauldronWashes++;
             steps++;
             perOutput += step.consumedInputsPerOutput();
