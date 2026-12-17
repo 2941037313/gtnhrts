@@ -351,6 +351,10 @@ public final class ProductionJob {
     }
 
     /** 来自调度器的缺料诊断。错误提示会本地化，不能用它判断是否需要重新核对库存。 */
+    boolean storageShortfallObserved() {
+        return !exhaustedStoragesForKey.isEmpty();
+    }
+
     boolean stalledOnMissingInputs() {
         return state == State.FAILED && stalledOnMissingInputs;
     }

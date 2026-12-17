@@ -258,7 +258,14 @@ public final class TaskManager {
 
         /** 只对已有实际进展的缺料停滞重算。重算后在原地再次受阻，就保留订单等玩家处理。 */
         public static boolean shouldReplanInputStall(boolean missingInputs, boolean madeProgress, int materialRetries) {
-            return missingInputs && madeProgress && materialRetries < MAX_MATERIAL_REPLANS;
+            return shouldReplanInputStall(missingInputs, madeProgress, materialRetries, false);
+        }
+
+        public static boolean shouldReplanInputStall(boolean missingInputs, boolean madeProgress, int materialRetries,
+                                                     boolean stockDisagreedWithPlan) {
+            // 即使第一步还没做完，只要实取结果推翻了缓存，也按当前库存重新选一次配方。
+            return missingInputs && materialRetries < MAX_MATERIAL_REPLANS
+                    && (madeProgress || (stockDisagreedWithPlan && materialRetries == 0));
         }
 
         public static boolean shouldAutoReplanGuiClosed(String failureText, int alreadyReplannedCount) {
@@ -1716,7 +1723,8 @@ public final class TaskManager {
                         || StopAndRecoveryPolicy.shouldAutoReplanEmptyFluidCells(rawFailReason, activeJobAutoReplanCount);
                 // 长单取料期间库存可能改变。沿用 F6 的剩余量计算，保留已完成的产物和手动钉选。
                 boolean retryInputs = StopAndRecoveryPolicy.shouldReplanInputStall(
-                        activeJob.stalledOnMissingInputs(), activeJob.hasCompletedProductionStage(), activeJobAutoReplanCount);
+                        activeJob.stalledOnMissingInputs(), activeJob.hasCompletedProductionStage(), activeJobAutoReplanCount,
+                        activeJob.storageShortfallObserved());
                 if ((isChancedShortfall && activeJobChancedReplanCount < 10)
                         || retryGui
                         || retryInputs

@@ -26,6 +26,7 @@ import com.gtnhrts.world.StationRegistry;
 import com.gtnhrts.world.WorldStation;
 import net.minecraft.client.Minecraft;
 import net.minecraft.inventory.Container;
+import net.minecraft.inventory.ContainerChest;
 import net.minecraft.inventory.Slot;
 import net.minecraft.item.ItemStack;
 import net.minecraft.tileentity.TileEntity;
@@ -195,6 +196,11 @@ public final class StorageFetchAction implements IExecutionStep {
     public static final class ZeroProgressExhaustionPolicy {
         private ZeroProgressExhaustionPolicy() {}
 
+        static boolean shouldRecheckEmptyChest(int nonEmptySlots, boolean anyFetched, boolean pendingMove,
+                                                boolean alreadyChecked, boolean expectedItems) {
+            return nonEmptySlots == 0 && !anyFetched && !pendingMove && !alreadyChecked && expectedItems;
+        }
+
         /** 提取本次正常扫描完毕后在该存储容器内已确认无可取余量的未满足请求键集合。 */
         public static java.util.Set<ItemKey> collectStorageExhaustedKeys(Map<ItemKey, Integer> remainingToTake,
                                                                          boolean stoppedByInventorySpace,
@@ -236,6 +242,7 @@ public final class StorageFetchAction implements IExecutionStep {
     private final java.util.Set<Integer> visitedHolders = new java.util.HashSet<>();
     private Container fetchWindow;
     private int reopenAttempts;
+    private boolean recheckedEmptyChest;
     // 普通箱子的精确取料可能要点多次。窗口丢失时以重开后的背包增量核对最后一次移动。
     private ItemKey lastSolidKey;
     private int stockBeforeSolidMove;
@@ -1018,6 +1025,27 @@ public final class StorageFetchAction implements IExecutionStep {
                 if (nonEmptyStorage == 0 && !fetchedAnything && syncWaitTicks < 20) {
                     syncWaitTicks++;
                     return Status.RUNNING;
+                }
+
+                // 第一次整箱为空且与计划库存矛盾时，先重开一次确认。已经拿走最后一件时不能重取。
+                if (open instanceof ContainerChest && nonEmptyStorage == 0 && !recheckedEmptyChest
+                        && clicker.isIdle() && mc.thePlayer.inventory.getItemStack() == null
+                        && !HeadlessContainerHelper.isPlayerOwnedWindow(mc)) {
+                    boolean expectedItems = remainingToTake.entrySet().stream().anyMatch(e -> e.getValue() > 0
+                            && StationRegistry.get().getEffectiveStoredCountInOrPairedChest(
+                                    mc.theWorld, chestPos, e.getKey()) > 0);
+                    if (ZeroProgressExhaustionPolicy.shouldRecheckEmptyChest(nonEmptyStorage, fetchedAnything,
+                            reconcileSolidMove || lastSolidKey != null, recheckedEmptyChest, expectedItems)) {
+                        recheckedEmptyChest = true;
+                        HeadlessContainerHelper.closeServerContainerSafely(mc);
+                        fetchWindow = null;
+                        syncWaitTicks = windowSyncTicks = postFetchSettleTicks = 0;
+                        walkAction = new WalkAndOpenAction(chestPos,
+                                com.gtnhrts.client.RtsI18n.tr("gtnhrts.station.storage", "Storage"), nextTargetHint);
+                        phase = Phase.INIT;
+                        GtnhRtsMod.LOG.info("[StorageFetch] Checking unexpected empty chest {} once more", chestPos);
+                        return Status.RUNNING;
+                    }
                 }
 
                 if (reconcileSolidMove) {
