@@ -134,7 +134,8 @@ public final class MiningManager {
     /** 反推结果只能更新发起任务时的世界和种子，不能覆盖手填值或单人世界的真实种子。 */
     public synchronized boolean applyRecoveredSeed(SeedResolution result, long expectedRevision) {
         if (seedRevision != expectedRevision || !seedCracker.isCurrent(result) || result.seed() == null) return false;
-        if (seedSource == SeedSource.MANUAL || seedSource == SeedSource.SINGLEPLAYER) return false;
+        if (seedSource == SeedSource.MANUAL || seedSource == SeedSource.SINGLEPLAYER
+                || seedSource == SeedSource.SAVED) return false;
         boolean full = result.kind() == SeedResolution.Kind.WORLD;
         if (!full && (result.kind() != SeedResolution.Kind.ORE_ONLY || seedSource == SeedSource.CRACKED)) return false;
 
@@ -272,9 +273,9 @@ public final class MiningManager {
             invalidateSimulationCaches();
 
             if (!tryAutoDetectSingleplayerSeed()) {
-                Long saved = MiningConfig.getSavedSeed(worldKey);
+                MiningSeed saved = MiningConfig.readSeed(worldKey);
                 if (saved != null) {
-                    setWorldSeed(saved, SeedSource.SAVED, false);
+                    setWorldSeed(saved.value(), saved.oreOnly() ? SeedSource.ORE_ONLY : SeedSource.SAVED, false);
                 } else {
                     clearSeed();
                 }

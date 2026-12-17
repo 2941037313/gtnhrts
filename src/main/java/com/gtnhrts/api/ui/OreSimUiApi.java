@@ -5,6 +5,7 @@ import com.gtnhrts.client.lifecycle.ClientWarmupManager;
 import com.gtnhrts.features.mining.GtnhOreSimulator;
 import com.gtnhrts.features.mining.MiningConfig;
 import com.gtnhrts.features.mining.MiningManager;
+import com.gtnhrts.features.mining.MiningSeed;
 import com.gtnhrts.features.mining.automation.OreMiningController;
 import com.gtnhrts.features.mining.math.GtnhOreSimMath;
 import com.gtnhrts.features.mining.seedcracker.GtnhSeedCracker;
@@ -543,19 +544,20 @@ public final class OreSimUiApi {
                     RtsI18n.zhEn("请输入 64 位整数 / 48 位 S48 或字符串种子。",
                             "Please enter a 64-bit integer, 48-bit S48, or string seed."));
         }
-        String s = raw.trim();
-        long seed;
+        MiningSeed seed;
         try {
-            if (s.startsWith("0x") || s.startsWith("0X")) {
-                seed = Long.parseUnsignedLong(s.substring(2), 16);
-            } else {
-                seed = Long.parseLong(s);
-            }
-        } catch (NumberFormatException ex) {
-            seed = s.hashCode();
+            seed = MiningSeed.parse(raw);
+        } catch (NumberFormatException invalid) {
+            return UiActionResult.fail("INVALID_SEED", RtsI18n.zhEn(
+                    "种子数值无效。请检查 64 位整数或 S48 的范围。", "Invalid seed. Check the 64-bit integer or S48 range."));
         }
-        setWorldSeed(seed, persist);
-        return UiActionResult.ok(RtsI18n.zhEn("已应用世界种子：", "Applied world seed: ") + seed);
+        if (seed.oreOnly()) {
+            MiningManager.get().setWorldSeed(seed.value(), MiningManager.SeedSource.ORE_ONLY, false);
+            invalidateCaches();
+            return UiActionResult.ok(RtsI18n.zhEn("本次仅使用 S48 预测矿脉。", "Using S48 for ore predictions this session."));
+        }
+        setWorldSeed(seed.value(), persist);
+        return UiActionResult.ok(RtsI18n.zhEn("已应用世界种子 ", "Applied world seed ") + seed.value());
     }
 
     public void setAutoScanSeedFeatures(boolean enabled) {

@@ -1,0 +1,56 @@
+package com.gtnhrts.features.mining;
+
+import java.util.Properties;
+
+/** 低 48 位即可推算矿脉，油田和地形则需要完整种子。 */
+public record MiningSeed(long value, boolean oreOnly) {
+    private static final long MASK_48 = (1L << 48) - 1L;
+    private static final String CONFIRMED_PREFIX = "confirmed.";
+
+    /** 普通数字始终按完整种子处理，包括负数和 0。只有显式的 S48 输入才限制用途。 */
+    public static MiningSeed parse(String text) {
+        String input = text.trim();
+        boolean partial = input.regionMatches(true, 0, "S48=", 0, 4)
+                || input.regionMatches(true, 0, "S48:", 0, 4);
+        if (partial) input = input.substring(4).trim();
+        if (input.isEmpty()) throw new NumberFormatException("Missing seed");
+
+        long value;
+        if (input.startsWith("0x") || input.startsWith("0X")) {
+            value = Long.parseUnsignedLong(input.substring(2), 16);
+        } else if (partial || input.matches("[+-]?[0-9]+")) {
+            // 超出整数范围时交给界面提示，不能将误输入的长数字悄悄转换为文本哈希。
+            value = Long.parseLong(input);
+        } else {
+            value = input.hashCode();
+        }
+        if (partial && (value & ~MASK_48) != 0) throw new NumberFormatException("S48 out of range");
+        return new MiningSeed(value, partial);
+    }
+
+    static MiningSeed read(Properties saved, String key) {
+        if (key == null) return null;
+        String raw = saved.getProperty(key);
+        if (raw == null) return null;
+        try {
+            long value = Long.parseLong(raw.trim());
+            // 旧版会把未核验的 S48 存到普通种子字段，无法从数值区分合法的小种子。
+            // 保留原记录供矿脉使用。用户重新应用完整值后，即使是小种子也能恢复油田预测。
+            boolean ambiguous = key.startsWith("mp:") && (value & ~MASK_48) == 0
+                    && !Long.toString(value).equals(saved.getProperty(CONFIRMED_PREFIX + key));
+            return new MiningSeed(value, ambiguous);
+        } catch (NumberFormatException invalid) {
+            return null;
+        }
+    }
+
+    static void storeWorldSeed(Properties saved, String key, long seed) {
+        String value = Long.toString(seed);
+        saved.setProperty(key, value);
+        if (key.startsWith("mp:") && (seed & ~MASK_48) == 0) {
+            saved.setProperty(CONFIRMED_PREFIX + key, value);
+        } else {
+            saved.remove(CONFIRMED_PREFIX + key);
+        }
+    }
+}

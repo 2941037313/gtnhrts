@@ -235,7 +235,7 @@ final class LiquidCommanderPages {
         if (inZoneName != null) inZoneName.placeholder = RtsI18n.zhEn("农田名称（可选）", "Farm name (optional)");
         if (inBeeSearch != null) inBeeSearch.placeholder = RtsI18n.zhEn("检索全部蜂种（中文 / 英文 / 亲本）…", "Search all bee species (name / parents)…");
         if (inBeeCustom != null) inBeeCustom.placeholder = RtsI18n.zhEn("或直接输入任意蜂种名/UID…", "Or enter any bee species name/UID…");
-        if (inOreSeed != null) inOreSeed.placeholder = RtsI18n.zhEn("输入 64 位整数 / 48 位 S48 / 字符串种子…", "Enter 64-bit integer / 48-bit S48 / text seed…");
+        if (inOreSeed != null) inOreSeed.placeholder = RtsI18n.zhEn("完整种子或 S48=数值…", "World seed or S48=value…");
         if (inOreQuery != null) inOreQuery.placeholder = RtsI18n.zhEn("过滤矿脉/油田名称 (如 铝土 / 铁 / 重质原油)…", "Filter vein/oilfield name (e.g. Bauxite / Iron / Heavy Oil)…");
         if (inTicToolSearch != null) inTicToolSearch.placeholder = RtsI18n.zhEn("搜索全部匠魂工具…", "Search Tinkers' tools…");
         if (inTicMatSearch != null) inTicMatSearch.placeholder = RtsI18n.zhEn("搜索适用材质名/特性…", "Search compatible materials…");
@@ -1303,7 +1303,8 @@ final class LiquidCommanderPages {
         String seedBadge = st.hasSeed
                 ? (srcName + ": " + st.activeSeed)
                 : RtsI18n.zhEn("未配置种子 (可反推)", "No Seed (Recovery Available)");
-        String badgeTone = st.seedSource == MiningManager.SeedSource.CRACKED ? "accent" : (st.hasSeed ? "ok" : "warn");
+        String badgeTone = !st.hasSeed || st.seedSource == MiningManager.SeedSource.ORE_ONLY
+                ? "warn" : st.seedSource == MiningManager.SeedSource.CRACKED ? "accent" : "ok";
         int sbW = (int) Math.ceil(RtsTrueTypeFont.bold(11.0f).width(seedBadge)) + 16;
         fTitle.draw(fTitle.trim(RtsI18n.zhEn(
                 "矿脉与油田雷达 · 种子反推",
@@ -1401,7 +1402,7 @@ final class LiquidCommanderPages {
                 final int cy = vp.roll.veinMinY + 3;
                 ui.drawRow(x, ly, rowW, 38, false, false);
                 fBold.draw(fBold.trim(vp.roll.vein.displayName + "  (" + Math.round(vp.distanceBlocks) + "m)", Math.max(60, rowW - 204)), x + 14, ly + 5, pal.ink);
-                fSub.draw(fSub.trim(RtsI18n.zhEn("坐标 (", "Pos (") + cx + ", Y=" + cy + ", " + cz + ") · " + vp.roll.vein.summaryOres(), Math.max(60, rowW - 204)), x + 14, ly + 21, pal.muted);
+                fSub.draw(fSub.trim(RtsI18n.zhEn("预计位置 (", "Estimate (") + cx + ", Y=" + cy + ", " + cz + ") · " + vp.roll.vein.summaryOres(), Math.max(60, rowW - 204)), x + 14, ly + 21, pal.muted);
                 ui.drawIconTextButton(x + rowW - 182, ly + 5, 84, 28, RtsIcons.Icon.WORLD, RtsI18n.zhEn("导航前往", "Walk To"), "ghost", mx, my, new Runnable() {
                     @Override public void run() { toast.accept(RtsUiApi.world().walkTo(new BlockPos3(cx, cy, cz), 2).message); }
                 }, null);
@@ -1463,9 +1464,12 @@ final class LiquidCommanderPages {
             }
             ui.drawThinScrollBar(x + w - 5, listY + 2, listH - 4, oScroll, vis, oils.size());
             if (oils.isEmpty()) {
-                List<String> eLines = fReg.wrap(RtsI18n.zhEn(
-                        "暂无匹配油田。油田预测需要完整世界种子，只有 S48 时仅能预测矿脉。",
-                        "No matching oilfields. Oil prediction requires a full world seed. S48 supports ores only."),
+                String emptyOilMessage = st.seedSource == MiningManager.SeedSource.ORE_ONLY
+                        ? RtsI18n.zhEn("当前仅启用矿脉预测。请在「种子反推」里应用完整种子。若旧记录就是完整种子，重新应用一次即可。",
+                                "Ores only. Apply the full seed in Seed Recovery. If the old value is complete, reapply it once.")
+                        : RtsI18n.zhEn("暂无匹配油田。请检查搜索条件及世界种子。",
+                                "No matching oilfields. Check the filter and the world seed.");
+                List<String> eLines = fReg.wrap(emptyOilMessage,
                         Math.max(120, w - 32), 2);
                 ui.drawCard(x, listY, w, Math.max(60, 22 + eLines.size() * 18), false);
                 int ey = listY + 16;
@@ -1492,8 +1496,8 @@ final class LiquidCommanderPages {
         int topH = 66;
         ui.drawCard(x, y, w, topH, false);
         fBold.draw(fBold.trim(RtsI18n.zhEn(
-                "世界种子管理（支持 64-bit / 48-bit S48 · 多人服无需 OP）",
-                "World Seed Manager (64-bit / 48-bit S48 · No OP Required)"), w - 28), x + 14, y + 8, pal.ink);
+                "完整种子可保存，S48=数值 仅供本次矿脉预测",
+                "World seeds are saved. S48=value is for ores this session only."), w - 28), x + 14, y + 8, pal.ink);
         int btnApplyW = 102;
         int btnSpW = 116;
         int btnClearW = 68;
@@ -1501,13 +1505,14 @@ final class LiquidCommanderPages {
         ui.drawTextInputWithIcon(inOreSeed, x + 14, y + 29, inputW, 28, RtsIcons.Icon.ORESIM);
         int bx = x + 20 + inputW;
         ui.drawIconTextButton(bx, y + 29, btnApplyW, 28, RtsIcons.Icon.CHECK, RtsI18n.zhEn("应用种子", "Apply Seed"), "primary", mx, my, new Runnable() {
-            @Override public void run() { lastVeinsQueryMs = 0L; lastOilsQueryMs = 0L; toast.accept(ore.parseAndApplySeed(inOreSeed.value, true).message); }
+            @Override public void run() { lastOreStatusMs = 0L; lastVeinsQueryMs = 0L; lastOilsQueryMs = 0L; toast.accept(ore.parseAndApplySeed(inOreSeed.value, true).message); }
         }, null);
         bx += btnApplyW + 6;
         ui.drawIconTextButton(bx, y + 29, btnSpW, 28, RtsIcons.Icon.AI_SPARK, RtsI18n.zhEn("读取单人存档", "Read SP Save"), "ghost", mx, my, new Runnable() {
             @Override
             public void run() {
                 boolean ok = ore.tryAutoDetectSingleplayerSeed();
+                lastOreStatusMs = 0L;
                 lastVeinsQueryMs = 0L;
                 lastOilsQueryMs = 0L;
                 toast.accept(ok
@@ -1520,6 +1525,7 @@ final class LiquidCommanderPages {
             @Override public void run() {
                 ore.clearSeed();
                 inOreSeed.value = "";
+                lastOreStatusMs = 0L;
                 lastVeinsQueryMs = 0L;
                 lastOilsQueryMs = 0L;
                 toast.accept(RtsI18n.zhEn("已清空世界种子", "Cleared world seed"));

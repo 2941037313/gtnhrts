@@ -1,0 +1,71 @@
+package com.gtnhrts.features.mining;
+
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.util.Properties;
+
+import org.junit.jupiter.api.Test;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+class MiningSeedTest {
+    private static final String SERVER = "mp:test:25565";
+    private static final long LOW_MASK = (1L << 48) - 1;
+
+    @Test
+    void acceptsFullNegativeSeedsAndExplicitPartialValuesWithoutHashingNumbers() {
+        assertEquals(new MiningSeed(Long.MIN_VALUE, false), MiningSeed.parse(" -9223372036854775808 "));
+        assertEquals(new MiningSeed(-1, false), MiningSeed.parse("0xffffffffffffffff"));
+        assertEquals(new MiningSeed(17, false), MiningSeed.parse("17"));
+        assertEquals(new MiningSeed(17, true), MiningSeed.parse("s48: 17"));
+        assertEquals(new MiningSeed(LOW_MASK, true), MiningSeed.parse("S48=0xffffffffffff"));
+        assertEquals(new MiningSeed("a world".hashCode(), false), MiningSeed.parse("a world"));
+    }
+
+    @Test
+    void invalidNumbersNeverBecomeUnrelatedSeeds() {
+        for (String bad : new String[]{"S48=", "S48=-1", "S48=0x1000000000000", "S48=no",
+                "9223372036854775808", "-9223372036854775809", "0xGG"}) {
+            assertThrows(NumberFormatException.class, () -> MiningSeed.parse(bad));
+        }
+    }
+
+    @Test
+    void oldMultiplayerValuesWithoutProvenanceArePreservedForVeins() {
+        var p = new Properties();
+        p.setProperty(SERVER, Long.toString(LOW_MASK));
+        assertEquals(new MiningSeed(LOW_MASK, true), MiningSeed.read(p, SERVER));
+        assertEquals(1, p.size());
+        p.setProperty(SERVER, "-19");
+        assertEquals(new MiningSeed(-19L, false), MiningSeed.read(p, SERVER));
+        p.setProperty(SERVER, Long.toString(LOW_MASK + 1));
+        assertFalse(MiningSeed.read(p, SERVER).oreOnly());
+        p.setProperty("sp:test", "8");
+        assertFalse(MiningSeed.read(p, "sp:test").oreOnly());
+    }
+
+    @Test
+    void explicitSmallWorldSeedSurvivesSaveReloadAndServerSwitch() throws Exception {
+        var p = new Properties();
+        p.setProperty("mp:other", "42");
+        MiningSeed.storeWorldSeed(p, SERVER, 42);
+        var bytes = new ByteArrayOutputStream();
+        p.store(bytes, null);
+        var reloaded = new Properties();
+        reloaded.load(new ByteArrayInputStream(bytes.toByteArray()));
+        assertEquals(new MiningSeed(42L, false), MiningSeed.read(reloaded, SERVER));
+        assertEquals(new MiningSeed(42L, true), MiningSeed.read(reloaded, "mp:other"));
+        reloaded.setProperty(SERVER, "43");
+        assertTrue(MiningSeed.read(reloaded, SERVER).oreOnly());
+        MiningSeed.storeWorldSeed(reloaded, SERVER, -1L);
+        assertEquals(2, reloaded.size());
+    }
+
+    @Test
+    void emptyOrMalformedRecordDoesNotCreateASeed() {
+        var p = new Properties();
+        assertNull(MiningSeed.read(p, SERVER));
+        p.setProperty(SERVER, "invalid");
+        assertNull(MiningSeed.read(p, SERVER));
+    }
+}

@@ -7,9 +7,7 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.util.Collections;
-import java.util.HashMap;
 import java.util.HashSet;
-import java.util.Map;
 import java.util.Properties;
 import java.util.Set;
 
@@ -57,7 +55,7 @@ public final class MiningConfig {
     /** 显式勾选启用 3D ESP 透视的矿脉内部名称集合（集合为空且 showAllVeinsInEsp=false 时默认不显示，直至玩家勾选）。 */
     private static final Set<String> enabledVeins = new HashSet<>();
     private static volatile Set<String> enabledVeinsSnapshot = Collections.emptySet();
-    private static final Map<String, Long> savedSeeds = new HashMap<>();
+    private static final Properties savedSeeds = new Properties();
 
     private MiningConfig() {}
 
@@ -108,16 +106,10 @@ public final class MiningConfig {
             publishEnabledVeinsSnapshot();
         }
 
+        savedSeeds.clear();
         if (seedFile.exists()) {
-            Properties sp = new Properties();
             try (FileInputStream in = new FileInputStream(seedFile)) {
-                sp.load(in);
-                savedSeeds.clear();
-                for (String key : sp.stringPropertyNames()) {
-                    try {
-                        savedSeeds.put(key, Long.parseLong(sp.getProperty(key).trim()));
-                    } catch (NumberFormatException ignored) {}
-                }
+                savedSeeds.load(in);
             } catch (Exception e) {
                 GtnhRtsMod.LOG.warn("Failed to load oresim_seeds.properties: {}", e.getMessage());
             }
@@ -198,19 +190,20 @@ public final class MiningConfig {
     }
 
     public static synchronized Long getSavedSeed(String worldKey) {
-        return worldKey != null ? savedSeeds.get(worldKey) : null;
+        MiningSeed saved = readSeed(worldKey);
+        return saved == null ? null : saved.value();
+    }
+
+    static synchronized MiningSeed readSeed(String worldKey) {
+        return MiningSeed.read(savedSeeds, worldKey);
     }
 
     public static synchronized void saveSeed(String worldKey, long seed) {
         if (worldKey == null || worldKey.isEmpty()) return;
-        savedSeeds.put(worldKey, seed);
+        MiningSeed.storeWorldSeed(savedSeeds, worldKey, seed);
         if (seedFile == null) return;
-        Properties sp = new Properties();
-        for (Map.Entry<String, Long> e : savedSeeds.entrySet()) {
-            sp.setProperty(e.getKey(), Long.toString(e.getValue()));
-        }
         try (FileOutputStream out = new FileOutputStream(seedFile)) {
-            sp.store(out, "GTNH RTS OreSim Saved World Seeds");
+            savedSeeds.store(out, "GTNH RTS OreSim Saved World Seeds");
         } catch (Exception e) {
             GtnhRtsMod.LOG.warn("Failed to save oresim_seeds.properties: {}", e.getMessage());
         }

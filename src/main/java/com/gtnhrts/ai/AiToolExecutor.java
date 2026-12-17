@@ -774,9 +774,9 @@ public final class AiToolExecutor {
 
     private static String toolOreSimFindOil(Minecraft mc, JsonObject args) {
         MiningManager mgr = MiningManager.get();
-        if (!mgr.hasSeed()) {
-            return errJson(RtsI18n.zhEn("OreSim 尚未配置世界种子，无法预测地下油田。",
-                    "OreSim world seed is not configured; cannot predict underground oil fields."));
+        if (!mgr.hasWorldSeed()) {
+            return errJson(RtsI18n.zhEn("油田预测需要完整世界种子，S48 只能预测矿脉。",
+                    "Oil predictions require a full world seed. S48 only supports ore prediction."));
         }
         String query = getString(args, "query", "").trim();
         int rad = clamp(getInt(args, "radiusRegions", 3), 1, 8);
