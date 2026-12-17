@@ -129,6 +129,7 @@ gui.gtnhrts.oresim.source.singleplayer=单人自动获取
 gui.gtnhrts.oresim.source.saved=已保存配置
 gui.gtnhrts.oresim.source.manual=手动输入
 gui.gtnhrts.oresim.source.cracked=种子反推
+gui.gtnhrts.oresim.source.ore_only=仅矿脉 S48
 gui.gtnhrts.oresim.struct.gtnh_village=GTNH 村庄
 gui.gtnhrts.oresim.struct.lootgames_dungeon=LootGames 地下地牢
 gui.gtnhrts.oresim.struct.ae2_meteorite=AE2 陨石
@@ -336,11 +337,7 @@ gtnhrts.cracker.cleared=已清空采样数据
 gtnhrts.cracker.need_structs=至少需要 1 个 GTNH 网格结构 (GTNH 村庄 / 雪屋 / Witchery 柳条人)，当前 %d 个
 gtnhrts.cracker.low_entropy=信息熵不足 (%s 比特)，请继续扫描周围 GTNH 矿脉或结构 (至少需要 %s 比特)。
 gtnhrts.cracker.cracking_48=正在反推 48位结构种子 (%d 个结构, %d 个矿脉, %s 比特)...
-gtnhrts.cracker.no_match=未找到匹配的 48位种子 — 请检查手动输入的结构坐标
-gtnhrts.cracker.found_s48=已破解 S48=%d (%d 个候选, %s秒) — GTNH 矿脉雷达已解锁！
 gtnhrts.cracker.lifting=正在通过 %2$d 个群系将 %1$d 个 S48 候选还原为 64位完整种子...
-gtnhrts.cracker.cracked_64=成功破解 64位完整种子: %d (%s秒)
-gtnhrts.cracker.cracked_s48_modded=已破解 S48=%d (模组群系 — GTNH 矿脉雷达 100%% 精确可用！)
 gtnhrts.cracker.error=反推出错: %s
 
 

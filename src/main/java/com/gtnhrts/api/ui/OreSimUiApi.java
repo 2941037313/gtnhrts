@@ -142,7 +142,8 @@ public final class OreSimUiApi {
             public void run() {
                 long t0 = System.currentTimeMillis();
                 int veins = computeAndPublishVeins(seed, dimId, resolvedDim, playerX, playerZ, DEFAULT_VEIN_WARM_RADIUS);
-                int oils = computeAndPublishOils(seed, dimId, playerX, playerZ, DEFAULT_OIL_WARM_RADIUS);
+                int oils = MiningManager.get().hasWorldSeed()
+                        ? computeAndPublishOils(seed, dimId, playerX, playerZ, DEFAULT_OIL_WARM_RADIUS) : 0;
                 ClientWarmupManager.logPerf("oresim_radar", System.currentTimeMillis() - t0,
                         "dim=" + dimId + " veins=" + veins + " oils=" + oils);
             }
@@ -289,7 +290,7 @@ public final class OreSimUiApi {
     public List<GtnhOreSimulator.PredictedOilField> findNearestOilFields(String query, int radiusRegions, int maxResults) {
         Minecraft mc = Minecraft.getMinecraft();
         MiningManager mgr = MiningManager.get();
-        if (mc == null || mc.thePlayer == null || mc.theWorld == null || !mgr.hasSeed()) {
+        if (mc == null || mc.thePlayer == null || mc.theWorld == null || !mgr.hasWorldSeed()) {
             return Collections.emptyList();
         }
         final long seed = mgr.getActiveSeed();
@@ -613,9 +614,14 @@ public final class OreSimUiApi {
         if (mc == null || mc.theWorld == null) {
             return UiActionResult.fail("NO_WORLD", RtsI18n.zhEn("请先进入世界再启动种子反推。", "Please enter a world before starting SeedCracker."));
         }
-        GtnhSeedCracker cracker = MiningManager.get().getSeedCracker();
-        boolean started = cracker.startCrack(mc.theWorld, seed ->
-                MiningManager.get().setWorldSeed(seed, MiningManager.SeedSource.CRACKED, true));
+        MiningManager manager = MiningManager.get();
+        GtnhSeedCracker cracker = manager.getSeedCracker();
+        var world = mc.theWorld;
+        long revision = manager.getSeedRevision();
+        boolean started = cracker.startRecovery(world, result -> mc.func_152344_a((Runnable) () -> {
+            // 工作线程结束后，用户可能已经换服、取消或手动修改了种子。
+            if (mc.theWorld == world && manager.applyRecoveredSeed(result, revision)) invalidateCaches();
+        }));
         return started
                 ? UiActionResult.ok(RtsI18n.zhEn("已启动后台多线程种子反推（48-bit S48 → 64-bit GenLayer）",
                         "Started background multi-threaded SeedCracker (48-bit S48 -> 64-bit GenLayer)"))

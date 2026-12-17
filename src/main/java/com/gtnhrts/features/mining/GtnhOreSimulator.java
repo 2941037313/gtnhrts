@@ -157,7 +157,8 @@ public final class GtnhOreSimulator {
         int chance = 80;
         boolean respectsHeights = true;
         try {
-            ModDimensionDef def = world != null ? DimensionDef.getDefForWorld(world) : DimensionDef.getDefByName(key);
+            ModDimensionDef def = world != null && key.equals(getDimensionName(world))
+                    ? DimensionDef.getDefForWorld(world) : DimensionDef.getDefByName(key);
             if (def != null) {
                 chance = def.getOreVeinChance();
                 respectsHeights = def.respectsOreVeinHeights();

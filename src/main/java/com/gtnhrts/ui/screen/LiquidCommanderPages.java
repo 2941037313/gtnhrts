@@ -1429,7 +1429,7 @@ final class LiquidCommanderPages {
             BlockPos3 oilFeet = RtsUiApi.world().getPlayerFeet();
             int ocx = oilFeet != null ? (oilFeet.x >> 4) : 0;
             int ocz = oilFeet != null ? (oilFeet.z >> 4) : 0;
-            String oKey = activeLang + "|" + st.hasSeed + "|" + st.activeSeed + "|" + ocx + "," + ocz + "|" + queryFinal;
+            String oKey = activeLang + "|" + st.seedSource + "|" + st.activeSeed + "|" + ocx + "," + ocz + "|" + queryFinal;
             long oilNow = System.currentTimeMillis();
             long oTtl = cachedOreOils.isEmpty() ? 300L : 1500L;
             if (!oKey.equals(cachedOilsKey) || (oilNow - lastOilsQueryMs) >= oTtl) {
@@ -1464,8 +1464,8 @@ final class LiquidCommanderPages {
             ui.drawThinScrollBar(x + w - 5, listY + 2, listH - 4, oScroll, vis, oils.size());
             if (oils.isEmpty()) {
                 List<String> eLines = fReg.wrap(RtsI18n.zhEn(
-                        "暂无匹配油田预测结果（请先配置世界种子或完成 S48 种子反推）。",
-                        "No matching oilfields predicted (configure a world seed or run S48 seed recovery first)."),
+                        "暂无匹配油田。油田预测需要完整世界种子，只有 S48 时仅能预测矿脉。",
+                        "No matching oilfields. Oil prediction requires a full world seed. S48 supports ores only."),
                         Math.max(120, w - 32), 2);
                 ui.drawCard(x, listY, w, Math.max(60, 22 + eLines.size() * 18), false);
                 int ey = listY + 16;
@@ -1535,11 +1535,15 @@ final class LiquidCommanderPages {
 
         // ---- 左侧卡片：WorldFeatureScanner 特征扫描 + 信息熵进度 + 两阶段多线程求解器 ----
         ui.drawCard(x, bodyY, leftW, bodyH, false);
-        String stLabel = sc.status == GtnhSeedCracker.Status.CRACKED ? RtsI18n.zhEn("反推成功", "Cracked")
-                : (sc.status == GtnhSeedCracker.Status.CRACKING_48 ? RtsI18n.zhEn("求解 S48", "Solving S48")
-                : (sc.status == GtnhSeedCracker.Status.LIFTING_64 ? RtsI18n.zhEn("64-bit 提升", "Lifting 64b")
-                : (sc.canStartCrack ? RtsI18n.zhEn("可启动", "Ready") : RtsI18n.zhEn("观测不足", "Need Obs"))));
-        String stTone = sc.status == GtnhSeedCracker.Status.CRACKED ? "ok" : (sc.running ? "accent" : (sc.canStartCrack ? "ok" : "warn"));
+        String stLabel = sc.status == GtnhSeedCracker.Status.IDLE
+                ? (sc.canStartCrack ? RtsI18n.zhEn("可启动", "Ready") : RtsI18n.zhEn("观测不足", "Need Obs"))
+                : formatCrackerStatusLabel(sc.status);
+        String stTone = switch (sc.status) {
+            case CRACKED -> "ok";
+            case CRACKING_48, LIFTING_64, ORE_ONLY -> "accent";
+            case IDLE -> sc.canStartCrack ? "ok" : "warn";
+            default -> "warn";
+        };
         int stW = (int) Math.ceil(RtsTrueTypeFont.bold(11.0f).width(stLabel)) + 16;
         fBold.draw(fBold.trim(RtsI18n.zhEn("被动特征扫描与种子反推", "Feature Scanner · Seed Recovery"), Math.max(80, leftW - 36 - stW)), x + 14, bodyY + 10, pal.ink);
         ui.drawChip(fr, x + leftW - 14 - stW, bodyY + 8, stLabel, stTone);
@@ -1621,9 +1625,7 @@ final class LiquidCommanderPages {
                 sc.status == GtnhSeedCracker.Status.CRACKED ? pal.trmOk() : pal.accent);
         fSub.draw(fSub.trim(sc.statusDetail, leftW - 44), x + 22, progY + 35, pal.muted);
         if (sc.crackedSeed64 != null && progH >= 66) {
-            String s48Str = !sc.crackedStructureSeeds.isEmpty()
-                    ? String.format(Locale.ROOT, "S48=0x%012X", sc.crackedStructureSeeds.get(0) & 0xFFFFFFFFFFFFL)
-                    : "";
+            String s48Str = String.format(Locale.ROOT, "S48=0x%012X", sc.crackedSeed64 & 0xFFFFFFFFFFFFL);
             fMono.draw(fMono.trim("64-bit=" + sc.crackedSeed64 + (s48Str.isEmpty() ? "" : ("  ·  " + s48Str)), leftW - 44),
                     x + 22, progY + 50, pal.trmAccentText());
         }
@@ -1781,6 +1783,7 @@ final class LiquidCommanderPages {
             case SAVED: return RtsI18n.zhEn("已存配置", "Saved");
             case MANUAL: return RtsI18n.zhEn("手动指定", "Manual");
             case CRACKED: return RtsI18n.zhEn("种子反推", "Cracked");
+            case ORE_ONLY: return RtsI18n.zhEn("仅矿脉 S48", "Ore only S48");
             default: return src.name();
         }
     }
@@ -1791,7 +1794,9 @@ final class LiquidCommanderPages {
             case IDLE: return RtsI18n.zhEn("待机", "Idle");
             case CRACKING_48: return RtsI18n.zhEn("求解 S48", "Solving S48");
             case LIFTING_64: return RtsI18n.zhEn("64-bit 提升", "Lifting 64-bit");
-            case CRACKED: return RtsI18n.zhEn("反推成功", "Cracked");
+            case CRACKED: return RtsI18n.zhEn("完整种子已核验", "World seed verified");
+            case ORE_ONLY: return RtsI18n.zhEn("仅矿脉 S48", "Ore only S48");
+            case AMBIGUOUS: return RtsI18n.zhEn("需要更多观测", "More samples needed");
             case FAILED: return RtsI18n.zhEn("求解失败", "Failed");
             default: return st.name();
         }

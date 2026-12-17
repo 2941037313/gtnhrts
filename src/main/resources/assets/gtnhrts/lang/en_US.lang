@@ -129,6 +129,7 @@ gui.gtnhrts.oresim.source.singleplayer=Singleplayer Auto
 gui.gtnhrts.oresim.source.saved=Saved Config
 gui.gtnhrts.oresim.source.manual=Manual
 gui.gtnhrts.oresim.source.cracked=Seed Recovery
+gui.gtnhrts.oresim.source.ore_only=Ore only S48
 gui.gtnhrts.oresim.struct.gtnh_village=GTNH Village
 gui.gtnhrts.oresim.struct.lootgames_dungeon=LootGames Dungeon
 gui.gtnhrts.oresim.struct.ae2_meteorite=AE2 Meteorite
@@ -335,11 +336,7 @@ gtnhrts.cracker.cleared=Cleared observations
 gtnhrts.cracker.need_structs=Need >= 1 GTNH anchor structure (GTNH Village / Igloo / Witchery Wicker Man); have %d
 gtnhrts.cracker.low_entropy=Low entropy (%s bits). Scan nearby GTNH ore veins or structures (need >=%s bits).
 gtnhrts.cracker.cracking_48=Cracking 48-bit seed (%d structs, %d GTNH veins, %s bits)...
-gtnhrts.cracker.no_match=No matching 48-bit seed found — verify structure coordinates
-gtnhrts.cracker.found_s48=Found S48=%d (%d candidates, %ss) — Resource Radar unlocked!
 gtnhrts.cracker.lifting=Lifting %d S48 candidate(s) to 64-bit via %d biomes...
-gtnhrts.cracker.cracked_64=CRACKED 64-bit Seed: %d (%ss)
-gtnhrts.cracker.cracked_s48_modded=Cracked S48=%d (modded biomes — GTNH Resource Radar 100%% valid!)
 gtnhrts.cracker.error=Error: %s
 
 

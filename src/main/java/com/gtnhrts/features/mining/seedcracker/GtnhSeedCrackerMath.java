@@ -11,6 +11,7 @@ import com.gtnhrts.features.mining.seedcracker.SeedObservations.StructureObs;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -688,37 +689,18 @@ public final class GtnhSeedCrackerMath {
             totalWorkOut.set(Math.max(1L, (long) validLow20.length * approxStepsPerLow));
         }
 
-        // 使用固定种子的确定性洗牌均匀打散 validLow20，使高置信度唯一解早停在任意种子上均稳定获得期望 2x 提速
-        if (validLow20.length >= 64) {
-            long rng = 0x9E3779B97F4A7C15L;
-            for (int i = validLow20.length - 1; i > 0; i--) {
-                rng ^= (rng << 21);
-                rng ^= (rng >>> 35);
-                rng ^= (rng << 4);
-                int j = (int) ((rng & 0x7FFFFFFFL) % (i + 1));
-                int tmp = validLow20[i];
-                validLow20[i] = validLow20[j];
-                validLow20[j] = tmp;
-            }
-        }
-
-        final List<GtnhVeinObs> topVeinsRaw = prepareConsensusOverworldVeins(gtnhVeins, 16);
+        final List<GtnhVeinObs> distinctVeins = prepareConsensusOverworldVeins(gtnhVeins, Integer.MAX_VALUE);
+        final List<GtnhVeinObs> topVeinsRaw = distinctVeins.subList(0, Math.min(16, distinctVeins.size()));
         final CompiledVeinObs[] compiledTopVeins = compileOverworldVeins(topVeinsRaw, overworldVeins);
-        final CompiledVeinObs[] compiledAllVeins = (gtnhVeins != null && gtnhVeins.size() > topVeinsRaw.size())
-                ? compileOverworldVeins(gtnhVeins, overworldVeins)
+        final CompiledVeinObs[] compiledAllVeins = (distinctVeins.size() > topVeinsRaw.size())
+                ? compileOverworldVeins(distinctVeins, overworldVeins)
                 : compiledTopVeins;
         final boolean checkVeins = compiledTopVeins.length > 0 && overworldTotalWeight > 0;
         final int initialMinTopScore = checkVeins ? baseConsensusScoreFloor(compiledTopVeins.length) : 0;
 
-        // 当结构熵 + 匹配矿脉熵 >= 68 bits（全 2^48 空间期望假阳性 < 10^-6）时即可数学确认唯一真种子并立即早停！
-        final double structBits = estimateConstraintBits(ordered, Collections.emptyList());
-        final int neededVeinScoreFor68Bits = (int) Math.ceil(Math.max(16.0, 68.0 - structBits) / 0.52);
-        final int confirmedUniqueScore = (checkVeins && compiledAllVeins.length * 10 >= neededVeinScoreFor68Bits + 10)
-                ? neededVeinScoreFor68Bits
-                : Integer.MAX_VALUE;
-
+        // 高分只能用于排序，不能在其它分片尚未检查时把首个高分解当作唯一解。
         final TopKCandidateCollector collector = new TopKCandidateCollector(
-                Math.max(maxResults * 8, 128), checkVeins, initialMinTopScore, confirmedUniqueScore);
+                Math.max(maxResults * 8, 128), checkVeins, initialMinTopScore);
 
         final CrtSearchContext ctx = new CrtSearchContext(
                 anchor, c0, anchorAdd, anchorInvMult, step2, filters, checkVeins,
@@ -884,26 +866,19 @@ public final class GtnhSeedCrackerMath {
         return out.toArray(new CompiledVeinObs[0]);
     }
 
-    /**
-     * 线程安全的分支定界（Branch-and-Bound）Top-K 候选种子收集器：
-     * 当带矿脉约束时【绝不因假阳性满额而提前中止扫描】，而是动态抬升最低矿脉共识得分阈值，
-     * 既确保位于末尾分片的真种子 100% 不会漏检，又能在扫描中后期通过更高的得分下界提前剪枝假阳性！
-     */
+    /** 按矿脉吻合度保留候选。没有矿脉时，候选满额就足以判断结果不唯一。 */
     private static final class TopKCandidateCollector {
         private final int capacity;
         private final boolean hasVeins;
-        private final int confirmedUniqueFullScore;
         private final java.util.concurrent.atomic.AtomicInteger dynamicMinTopScore;
         private final long[] seeds;
         private final int[] fullScores;
         private final int[] topScores;
         private volatile int count = 0;
-        private volatile boolean confirmedUnique = false;
 
-        TopKCandidateCollector(int capacity, boolean hasVeins, int initialMinTopScore, int confirmedUniqueFullScore) {
+        TopKCandidateCollector(int capacity, boolean hasVeins, int initialMinTopScore) {
             this.capacity = Math.max(1, capacity);
             this.hasVeins = hasVeins;
-            this.confirmedUniqueFullScore = confirmedUniqueFullScore;
             this.dynamicMinTopScore = new java.util.concurrent.atomic.AtomicInteger(initialMinTopScore);
             this.seeds = new long[this.capacity];
             this.fullScores = new int[this.capacity];
@@ -911,7 +886,7 @@ public final class GtnhSeedCrackerMath {
         }
 
         boolean shouldStop() {
-            return confirmedUnique || (!hasVeins && count >= capacity);
+            return !hasVeins && count >= capacity;
         }
 
         int currentMinTopScore() {
@@ -921,9 +896,6 @@ public final class GtnhSeedCrackerMath {
         synchronized void offer(long s48, int topScore, int fullScore) {
             for (int i = 0; i < count; i++) {
                 if (seeds[i] == s48) return;
-            }
-            if (hasVeins && fullScore >= confirmedUniqueFullScore) {
-                confirmedUnique = true;
             }
             if (count < capacity) {
                 insertSorted(count++, s48, topScore, fullScore);
@@ -1131,7 +1103,7 @@ public final class GtnhSeedCrackerMath {
         return score >= requiredScore ? score : -1;
     }
 
-    /** 对通过 Top-M 分支定界初筛的幸存候选种子，在全量已观测主世界矿脉上计算完整共识总分以支持唯一真种子早停判定。 */
+    /** 对通过 Top-M 分支定界初筛的幸存候选种子，在全量已观测主世界矿脉上计算完整共识总分以排序。 */
     private static int scoreCompiledVeinsAll(long s48,
                                              CompiledVeinObs[] allVeins,
                                              int totalWeight,
@@ -1219,12 +1191,11 @@ public final class GtnhSeedCrackerMath {
                 overworldVeins, overworldTotalWeight, overworldChance);
     }
 
-    /**
-     * GTNH 2.9.x {@code GregTech.cfg} 默认配置 {@code oreveinMaxPlacementAttempts = 8}，且海洋/峡谷空气高度重掷
-     * 或邻格巨型矿脉（size=32..48）边缘渗入空矿格可能产生少量离群观测。
-     * 选取按中心矿石块数降序排列的前 {@code maxTop} 条高置信主世界矿脉并执行 {@code >= 70%} 共识校验，
-     * 在保持约 45 bits 假阳性过滤能力的同时，对地形空气重掷与邻格渗入具有强鲁棒性。
-     */
+    private static long veinCell(GtnhVeinObs obs) {
+        return ((long) obs.oreseedX << 32) | (obs.oreseedZ & 0xffffffffL);
+    }
+
+    /** 同一矿脉格只采用中心矿石最多的一条观测，避免邻格渗入和重复扫描干扰评分。 */
     private static List<GtnhVeinObs> prepareConsensusOverworldVeins(List<GtnhVeinObs> gtnhVeins, int maxTop) {
         if (gtnhVeins == null || gtnhVeins.isEmpty()) {
             return Collections.emptyList();
@@ -1241,19 +1212,10 @@ public final class GtnhSeedCrackerMath {
         }
         ow.sort((a, b) -> Integer.compare(b.matchedOreBlocks, a.matchedOreBlocks));
         List<GtnhVeinObs> top = new ArrayList<>(Math.min(maxTop, ow.size()));
-        for (int i = 0, n = ow.size(); i < n && top.size() < maxTop; i++) {
-            GtnhVeinObs cand = ow.get(i);
-            boolean duplicateCell = false;
-            for (int j = 0; j < top.size(); j++) {
-                GtnhVeinObs ex = top.get(j);
-                if (ex.oreseedX == cand.oreseedX && ex.oreseedZ == cand.oreseedZ) {
-                    duplicateCell = true;
-                    break;
-                }
-            }
-            if (!duplicateCell) {
-                top.add(cand);
-            }
+        var seen = new HashSet<Long>();
+        for (GtnhVeinObs obs : ow) {
+            if (seen.add(veinCell(obs))) top.add(obs);
+            if (top.size() >= maxTop) break;
         }
         return top;
     }
@@ -1349,24 +1311,20 @@ public final class GtnhSeedCrackerMath {
     }
 
     /**
-     * 阶段 3：遍历全部 65,536 个高 16 位前缀并调用调用方提供的 64 位断言（生物群系 / 地下油田），
+     * 阶段 3：遍历全部 65,536 个高 16 位前缀并使用调用方提供的 64 位断言（生物群系 / 地下油田），
      * 将 48 位结构种子提升还原为完整的 64 位世界种子。
      */
     public static List<Long> lift48To64(long structureSeed48, LongPredicate verifier64,
                                         AtomicBoolean cancelled, int maxResults) {
         long s48 = structureSeed48 & MASK_48;
-        CopyOnWriteArrayList<Long> results = new CopyOnWriteArrayList<>();
-
-        IntStream.range(0, 65536).parallel().forEach(upper16 -> {
-            if (cancelled != null && cancelled.get()) return;
-            if (results.size() >= maxResults) return;
-            long candidate = (((long) upper16) << 48) | s48;
-            if (verifier64.test(candidate)) {
-                results.add(candidate);
-            }
-        });
-
-        return new ArrayList<>(results);
+        // GenLayer 依赖原版的共享 IntCache。高位核验只在当前求解线程上顺序运行。
+        List<Long> results = new ArrayList<>();
+        for (int upper = 0; upper < 65536 && results.size() < maxResults; upper++) {
+            if (cancelled != null && cancelled.get()) break;
+            long candidate = ((long) upper << 48) | s48;
+            if (verifier64.test(candidate)) results.add(candidate);
+        }
+        return results;
     }
 
     /** 基于具体观测到的 GTNH 结构类型与矿脉样本精确计算总约束信息熵（比特）。 */
@@ -1379,7 +1337,12 @@ public final class GtnhSeedCrackerMath {
             }
         }
         if (gtnhVeins != null) {
-            bits += gtnhVeins.size() * 6.5;
+            // 界面会反复读取约束强度，只计主世界的不同矿脉格，不必每帧按置信度排序。
+            var cells = new HashSet<Long>();
+            for (GtnhVeinObs obs : gtnhVeins) {
+                if (obs != null && obs.dimId == 0) cells.add(veinCell(obs));
+            }
+            bits += cells.size() * 6.5;
         }
         return bits;
     }

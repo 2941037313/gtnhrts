@@ -8,6 +8,7 @@ import com.gtnhrts.features.mining.math.GtnhOreSimMath.PredictedOre;
 import com.gtnhrts.features.mining.math.GtnhOreSimMath.VeinRoll;
 import com.gtnhrts.features.mining.math.GtnhOreSimMath;
 import com.gtnhrts.features.mining.seedcracker.GtnhSeedCracker;
+import com.gtnhrts.features.mining.seedcracker.SeedResolution;
 import cpw.mods.fml.common.Loader;
 import cpw.mods.fml.common.eventhandler.SubscribeEvent;
 import cpw.mods.fml.common.gameevent.TickEvent;
@@ -35,7 +36,8 @@ public final class MiningManager {
         SINGLEPLAYER("Singleplayer Auto", "gui.gtnhrts.oresim.source.singleplayer"),
         SAVED("Saved Config", "gui.gtnhrts.oresim.source.saved"),
         MANUAL("Manual", "gui.gtnhrts.oresim.source.manual"),
-        CRACKED("SeedCracker", "gui.gtnhrts.oresim.source.cracked");
+        CRACKED("SeedCracker", "gui.gtnhrts.oresim.source.cracked"),
+        ORE_ONLY("Ore only (S48)", "gui.gtnhrts.oresim.source.ore_only");
 
         public final String label;
         private final String langKey;
@@ -77,6 +79,7 @@ public final class MiningManager {
 
     private volatile boolean hasSeed = false;
     private volatile long activeSeed = 0L;
+    private volatile long seedRevision;
     private volatile SeedSource seedSource = SeedSource.NONE;
     private String currentWorldKey = "";
     private int currentDimId = Integer.MIN_VALUE;
@@ -106,6 +109,14 @@ public final class MiningManager {
         return hasSeed;
     }
 
+    public boolean hasWorldSeed() {
+        return hasSeed && seedSource != SeedSource.ORE_ONLY;
+    }
+
+    public long getSeedRevision() {
+        return seedRevision;
+    }
+
     public long getActiveSeed() {
         return activeSeed;
     }
@@ -115,16 +126,31 @@ public final class MiningManager {
     }
 
     public synchronized void setWorldSeed(long seed, SeedSource source, boolean persist) {
+        seedRevision++;
         this.activeSeed = seed;
         this.hasSeed = true;
         this.seedSource = source != null ? source : SeedSource.MANUAL;
         invalidateSimulationCaches();
-        if (persist && !currentWorldKey.isEmpty()) {
+        if (persist && hasWorldSeed() && !currentWorldKey.isEmpty()) {
             MiningConfig.saveSeed(currentWorldKey, seed);
         }
     }
 
+    /** 反推结果只能更新发起任务时的世界和种子，不能覆盖手填值或单人世界的真实种子。 */
+    public synchronized boolean applyRecoveredSeed(SeedResolution result, long expectedRevision) {
+        if (seedRevision != expectedRevision || !seedCracker.isCurrent(result) || result.seed() == null) return false;
+        if (seedSource == SeedSource.MANUAL || seedSource == SeedSource.SINGLEPLAYER) return false;
+        boolean full = result.kind() == SeedResolution.Kind.WORLD;
+        if (!full && (result.kind() != SeedResolution.Kind.ORE_ONLY || seedSource == SeedSource.CRACKED)) return false;
+
+        // 老文件未区分手填和自动保存。即使中途使用过临时低位，也保留已有文件中的数值。
+        boolean persist = full && MiningConfig.getSavedSeed(currentWorldKey) == null;
+        setWorldSeed(result.seed(), full ? SeedSource.CRACKED : SeedSource.ORE_ONLY, persist);
+        return true;
+    }
+
     public synchronized void clearSeed() {
+        seedRevision++;
         this.hasSeed = false;
         this.activeSeed = 0L;
         this.seedSource = SeedSource.NONE;
@@ -328,7 +354,7 @@ public final class MiningManager {
                 }
             }
 
-            List<PredictedOilField> oils = MiningConfig.showFluidFields
+            List<PredictedOilField> oils = hasWorldSeed() && MiningConfig.showFluidFields
                     ? GtnhOreSimulator.findNearestOilFields(activeSeed, dimId,
                             mc.thePlayer.posX, mc.thePlayer.posZ, 2, "", 16)
                     : Collections.emptyList();

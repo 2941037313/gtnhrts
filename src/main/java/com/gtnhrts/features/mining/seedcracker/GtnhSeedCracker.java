@@ -10,12 +10,15 @@ import com.gtnhrts.features.mining.seedcracker.SeedObservations.StructureObs;
 import net.minecraft.world.World;
 import net.minecraft.world.WorldType;
 import net.minecraft.world.gen.layer.GenLayer;
+import net.minecraft.world.gen.layer.IntCache;
 
 import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Consumer;
 import java.util.function.LongConsumer;
+import java.util.function.LongPredicate;
 
 /**
  * GTNH 1.7.10 纯客户端世界种子异步反推（SeedCracker）后台控制器。
@@ -29,19 +32,27 @@ public final class GtnhSeedCracker {
         CRACKING_48,
         LIFTING_64,
         CRACKED,
+        ORE_ONLY,
+        AMBIGUOUS,
         FAILED
     }
 
     private final WorldFeatureScanner scanner = new WorldFeatureScanner();
-    private final AtomicBoolean cancelled = new AtomicBoolean(false);
-    private final AtomicLong checked = new AtomicLong(0);
-    private final AtomicLong totalWork = new AtomicLong(1);
+    // 每次求解独立计数并持有自己的取消标记。重开任务不能重新启用旧线程。
+    private static final class Search {
+        final AtomicBoolean cancelled = new AtomicBoolean();
+        final AtomicLong checked = new AtomicLong();
+        final AtomicLong total = new AtomicLong(1);
+        Thread worker;
+        volatile SeedResolution result;
+    }
+
+    private volatile Search current = new Search();
 
     private volatile Status status = Status.IDLE;
     private volatile String statusDetail = "";
     private volatile Long crackedSeed64 = null;
     private volatile List<Long> crackedStructureSeeds = Collections.emptyList();
-    private volatile Thread workerThread;
 
     public WorldFeatureScanner getScanner() {
         return scanner;
@@ -71,24 +82,26 @@ public final class GtnhSeedCracker {
     }
 
     public double getProgressFraction() {
-        long tot = totalWork.get();
-        if (tot <= 0) return 0.0;
-        return Math.min(1.0, (double) checked.get() / (double) tot);
+        if (status == Status.CRACKED || status == Status.ORE_ONLY) return 1.0;
+        Search run = current;
+        return Math.min(1.0, (double) run.checked.get() / Math.max(1L, run.total.get()));
     }
 
-    public void cancel() {
-        cancelled.set(true);
-        Thread t = workerThread;
-        if (t != null) {
-            t.interrupt();
-        }
+    public boolean isCurrent(SeedResolution result) {
+        Search run = current;
+        return result != null && run.result == result && !run.cancelled.get();
+    }
+
+    public synchronized void cancel() {
+        current.cancelled.set(true);
+        if (current.worker != null) current.worker.interrupt();
         if (isRunning()) {
             status = Status.IDLE;
             statusDetail = RtsI18n.tr("gtnhrts.cracker.cancelled", "Cancelled");
         }
     }
 
-    public void reset() {
+    public synchronized void reset() {
         cancel();
         scanner.clear();
         crackedSeed64 = null;
@@ -103,8 +116,18 @@ public final class GtnhSeedCracker {
      * @param world 当前客户端世界（用于获取主世界 GTNH 矿脉池与世界类型 WorldType）
      * @param onSeedCracked 成功反推出唯一确认的 64 位种子时触发的回调
      */
-    public synchronized boolean startCrack(World world, LongConsumer onSeedCracked) {
+    public boolean startCrack(World world, LongConsumer onSeedCracked) {
+        return startRecovery(world, result -> {
+            if (result.kind() == SeedResolution.Kind.WORLD && onSeedCracked != null) {
+                onSeedCracked.accept(result.seed());
+            }
+        });
+    }
+
+    public synchronized boolean startRecovery(World world, Consumer<SeedResolution> onResolved) {
         if (isRunning()) return false;
+        crackedSeed64 = null;
+        crackedStructureSeeds = Collections.emptyList();
 
         List<StructureObs> structs = scanner.getStructures();
         List<GtnhVeinObs> veins = scanner.getGtnhVeins();
@@ -131,130 +154,115 @@ public final class GtnhSeedCracker {
         DimensionVeinPool owPool = GtnhOreSimulator.getDimensionPool(world, "Overworld");
         WorldType wt = (world != null && world.getWorldInfo() != null && world.getWorldInfo().getTerrainType() != null)
                 ? world.getWorldInfo().getTerrainType()
-                : WorldType.DEFAULT;
+                : null;
 
-        cancelled.set(false);
-        checked.set(0);
-        totalWork.set(1);
-        crackedSeed64 = null;
-        crackedStructureSeeds = Collections.emptyList();
+        Search run = new Search();
+        current = run;
         status = Status.CRACKING_48;
         statusDetail = RtsI18n.trf("gtnhrts.cracker.cracking_48",
                 "Cracking 48-bit seed (%d structs, %d GTNH veins, %s bits)...",
                 structs.size(), veins.size(), String.format("%.1f", bits));
 
-        Thread t = new Thread(() -> runCrackWorker(structs, veins, biomes, owPool, wt, onSeedCracked),
+        Thread t = new Thread(() -> runCrackWorker(run, structs, veins, biomes, owPool, wt, onResolved),
                 "gtnhrts-seedcracker");
         t.setDaemon(true);
-        workerThread = t;
+        run.worker = t;
         t.start();
         return true;
     }
 
-    private void runCrackWorker(List<StructureObs> structs, List<GtnhVeinObs> veins,
-                                List<BiomeObs> biomes, DimensionVeinPool owPool,
-                                WorldType worldType, LongConsumer onSeedCracked) {
-        long t0 = System.currentTimeMillis();
+    private void runCrackWorker(Search run, List<StructureObs> structs, List<GtnhVeinObs> veins,
+                                List<BiomeObs> biomes, DimensionVeinPool pool, WorldType worldType,
+                                Consumer<SeedResolution> onResolved) {
         try {
-            List<Long> s48List = GtnhSeedCrackerMath.crackStructureSeeds48(
-                    structs,
-                    veins,
-                    owPool != null ? owPool.veins : Collections.emptyList(),
-                    owPool != null ? owPool.totalWeight : 0,
-                    owPool != null ? owPool.oreVeinChance : 80,
-                    0,
-                    1 << 28,
-                    32,
-                    cancelled,
-                    checked,
-                    totalWork
-            );
+            List<Long> candidates = GtnhSeedCrackerMath.crackStructureSeeds48(
+                    structs, veins, pool != null ? pool.veins : Collections.emptyList(),
+                    pool != null ? pool.totalWeight : 0, pool != null ? pool.oreVeinChance : 80,
+                    0, 1 << 28, SeedResolution.MAX_CANDIDATES + 1, run.cancelled, run.checked, run.total);
 
-            if (cancelled.get()) {
-                status = Status.IDLE;
-                statusDetail = RtsI18n.tr("gtnhrts.cracker.cancelled", "Cancelled");
-                return;
-            }
-
-            crackedStructureSeeds = s48List;
-            if (s48List.isEmpty()) {
-                status = Status.FAILED;
-                statusDetail = RtsI18n.tr("gtnhrts.cracker.no_match", "No matching 48-bit seed found — verify structure coordinates");
-                return;
-            }
-
-            // 注意：GTNH 矿脉生成【仅依赖低 48 位种子 S48】！哪怕在 64 位群系提升完成前，S48 就已经可以直接预测矿脉！
-            if (biomes.isEmpty()) {
-                long s48 = s48List.get(0);
-                crackedSeed64 = s48;
-                status = Status.CRACKED;
-                statusDetail = RtsI18n.trf("gtnhrts.cracker.found_s48",
-                        "Found S48=%d (%d candidates, %ss) — OreSim unlocked!",
-                        s48, s48List.size(), String.format("%.1f", (System.currentTimeMillis() - t0) / 1000.0));
-                if (onSeedCracked != null) onSeedCracked.accept(s48);
-                return;
-            }
-
-            // RWG / RTG 真实地形模组使用独立噪声群系分配而非原版 GenLayer 群系栈，跳过无意义的 65,536 步 GenLayer 高 16 位暴力验证，
-            // 直接采纳已能 100% 精确解锁全维度 GTNH 矿脉雷达的低 48 位结构种子 S48
-            boolean usesNonGenLayerBiomes = worldType != null
-                    && ("RWG".equalsIgnoreCase(worldType.getWorldTypeName())
-                    || "RTG".equalsIgnoreCase(worldType.getWorldTypeName()));
-            if (!usesNonGenLayerBiomes) {
-                status = Status.LIFTING_64;
-                statusDetail = RtsI18n.trf("gtnhrts.cracker.lifting",
-                        "Lifting %d S48 candidate(s) to 64-bit via %d biomes...", s48List.size(), biomes.size());
-
-                for (long s48 : s48List) {
-                    if (cancelled.get()) return;
-                    List<Long> lifted = GtnhSeedCrackerMath.lift48To64(s48, candidate64 ->
-                            matchesBiomes1710(candidate64, worldType, biomes), cancelled, 4);
-                    if (!lifted.isEmpty()) {
-                        long seed64 = lifted.get(0);
-                        crackedSeed64 = seed64;
-                        status = Status.CRACKED;
-                        statusDetail = RtsI18n.trf("gtnhrts.cracker.cracked_64",
-                                "CRACKED 64-bit Seed: %d (%ss)", seed64, String.format("%.1f", (System.currentTimeMillis() - t0) / 1000.0));
-                        if (onSeedCracked != null) onSeedCracked.accept(seed64);
-                        return;
-                    }
+            // RWG、RTG 的群系生成不服从原版 GenLayer，不能用它们补出高 16 位。
+            boolean verify = !biomes.isEmpty() && usesVanillaBiomes(worldType) && !candidates.isEmpty()
+                    && candidates.size() <= SeedResolution.MAX_CANDIDATES;
+            synchronized (this) {
+                if (current != run || run.cancelled.get()) return;
+                crackedStructureSeeds = List.copyOf(candidates);
+                if (verify) {
+                    status = Status.LIFTING_64;
+                    statusDetail = RtsI18n.trf("gtnhrts.cracker.lifting",
+                            "Checking %d candidates against %d biomes...", candidates.size(), biomes.size());
+                    run.checked.set(0);
+                    run.total.set(65536L * candidates.size());
                 }
             }
-
-            // 回退机制：若整合包/模组群系生成（如 RTG/BOP）导致原版 GenLayer 群系无法匹配，
-            // 低 48 位种子 S48 依然能够 100% 精确预测所有 GTNH 矿脉！
-            long fallbackS48 = s48List.get(0);
-            crackedSeed64 = fallbackS48;
-            status = Status.CRACKED;
-            statusDetail = RtsI18n.trf("gtnhrts.cracker.cracked_s48_modded",
-                    "Cracked S48=%d (modded biomes — GTNH OreSim 100%% valid!)", fallbackS48);
-            if (onSeedCracked != null) onSeedCracked.accept(fallbackS48);
-        } catch (Throwable e) {
-            GtnhRtsMod.LOG.error("SeedCracker worker error", e);
-            status = Status.FAILED;
-            statusDetail = RtsI18n.trf("gtnhrts.cracker.error", "Error: %s", String.valueOf(e.getMessage()));
+            LongPredicate biomeCheck = verify ? seed -> {
+                boolean matches = matchesBiomes1710(seed, worldType, biomes);
+                run.checked.incrementAndGet();
+                return matches;
+            } : null;
+            SeedResolution result = SeedResolution.resolve(candidates, biomeCheck, run.cancelled);
+            synchronized (this) {
+                if (current != run || run.cancelled.get()) return;
+                run.result = result;
+                publish(result);
+                if (result.seed() != null && onResolved != null) onResolved.accept(result);
+            }
+        } catch (RuntimeException | LinkageError e) {
+            synchronized (this) {
+                if (current != run || run.cancelled.get()) return;
+                GtnhRtsMod.LOG.error("SeedCracker worker error", e);
+                status = Status.FAILED;
+                statusDetail = RtsI18n.trf("gtnhrts.cracker.error", "Error: %s", String.valueOf(e.getMessage()));
+            }
         }
     }
 
-    /** 通过原版 1.7.10 {@code GenLayer} 校验一个 64 位候选种子是否与观测到的真实生物群系一致。 */
-    public static boolean matchesBiomes1710(long candidateSeed, WorldType worldType, List<BiomeObs> biomes) {
-        try {
-            GenLayer[] layers = GenLayer.initializeAllBiomeGenerators(candidateSeed, worldType);
-            if (layers == null || layers.length < 2 || layers[1] == null) return false;
-            GenLayer exactBiomeLayer = layers[1]; // 1:1 方块级分辨率的 Voronoi 缩放层
-            int matched = 0;
-            for (int i = 0, n = biomes.size(); i < n; i++) {
-                BiomeObs b = biomes.get(i);
-                int[] ints = exactBiomeLayer.getInts(b.blockX, b.blockZ, 1, 1);
-                if (ints != null && ints.length > 0 && ints[0] == b.biomeId) {
-                    matched++;
-                } else {
-                    return false;
-                }
+    private void publish(SeedResolution result) {
+        switch (result.kind()) {
+            case WORLD -> {
+                crackedSeed64 = result.seed();
+                status = Status.CRACKED;
+                statusDetail = RtsI18n.zhEn("群系核验通过，世界种子 ", "Verified world seed ") + result.seed();
             }
-            return matched == biomes.size();
-        } catch (Throwable t) {
-            return false;
+            case ORE_ONLY -> {
+                status = Status.ORE_ONLY;
+                statusDetail = RtsI18n.zhEn("仅矿脉可用，高 16 位未确认。", "Ore prediction only. Upper 16 bits unknown. ")
+                        + " S48=" + result.seed();
+            }
+            case AMBIGUOUS -> {
+                status = Status.AMBIGUOUS;
+                statusDetail = RtsI18n.zhEn("仍有多个候选，请继续探索新的村庄、矿脉或群系。",
+                        "Several candidates remain. Explore more structures, veins or biomes.");
+            }
+            case NO_MATCH -> {
+                status = Status.FAILED;
+                statusDetail = RtsI18n.zhEn("观测不一致，请检查结构坐标和群系样本。",
+                        "No match. Check structure coordinates and biome samples.");
+            }
+            case CANCELLED -> status = Status.IDLE;
         }
+    }
+
+    // 超平坦、自定义生成器和未知类型均不能用原版噪声图核验高 16 位。
+    static boolean usesVanillaBiomes(WorldType type) {
+        return type == WorldType.DEFAULT || type == WorldType.DEFAULT_1_1
+                || type == WorldType.LARGE_BIOMES || type == WorldType.AMPLIFIED;
+    }
+
+    public static boolean matchesBiomes1710(long candidateSeed, WorldType worldType, List<BiomeObs> biomes) {
+        if (!usesVanillaBiomes(worldType) || biomes == null || biomes.isEmpty()) return false;
+        GenLayer[] layers = GenLayer.initializeAllBiomeGenerators(candidateSeed, worldType);
+        if (layers == null || layers.length < 2 || layers[1] == null) {
+            throw new IllegalStateException("Missing block-level biome layer");
+        }
+        for (BiomeObs sample : biomes) {
+            // 1.7.10 的缓存由所有层共享。只在一次坐标查询内持锁，及时归还临时数组。
+            synchronized (IntCache.class) {
+                IntCache.resetIntCache();
+                int[] ids = layers[1].getInts(sample.blockX, sample.blockZ, 1, 1);
+                if (ids == null || ids.length == 0) throw new IllegalStateException("Empty biome sample");
+                if (ids[0] != sample.biomeId) return false;
+            }
+        }
+        return true;
     }
 }
