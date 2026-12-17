@@ -113,11 +113,13 @@ final class StageSupplies {
                     && FluidContainers.canAnyBucketAcceptStageOutputFluids(run.stage.recipe);
             FluidContainers.addEmptyFluidContainerDeficits(mc, deficits, wantCells, allowStandardCells, allowBuckets);
         }
-        if (run.stage.station != null && run.stage.station.type == StationType.VANILLA_FURNACE
-                && !run.isWorkingInWorld(mc)) {
+        // 不以熄火推断缺燃料，正常烧完也会熄火。开窗确认后只给本炉尚未烧完的原料备燃料。
+        if (run.assignedStation != null && run.assignedStation.type == StationType.VANILLA_FURNACE
+                && run.unlitFurnaceInputs > 0) {
             int remItems = run.stage.expectedOutputCount - run.collectedOutput;
             int remBatches = remItems <= 0 ? 0 : 1 + (remItems - 1) / run.stage.recipe.primaryOutputCount;
-            addVanillaFurnaceFuelDeficits(mc, deficits, run.assignedStation, remBatches, run.stage, run.remainingItemsToLoad);
+            addVanillaFurnaceFuelDeficits(mc, deficits, run.assignedStation,
+                    Math.min(remBatches, run.unlitFurnaceInputs), run.stage, run.remainingItemsToLoad, true);
         }
         return deficits;
     }
@@ -163,7 +165,7 @@ final class StageSupplies {
 
         // 原版熔炉燃料补充（焦煤 / 煤炭 / 烈焰棒 -> 原木 -> 木板，严格遵循 GTNH 燃烧热值换算）
         if (stage.station != null && stage.station.type == StationType.VANILLA_FURNACE) {
-            addVanillaFurnaceFuelDeficits(mc, deficits, stage.station, stage.batches, stage, stage.consumedInputs);
+            addVanillaFurnaceFuelDeficits(mc, deficits, stage.station, stage.batches, stage, stage.consumedInputs, false);
         }
     }
 
@@ -178,7 +180,8 @@ final class StageSupplies {
 
     private void addVanillaFurnaceFuelDeficits(Minecraft mc, Map<ItemKey, Integer> deficits,
                                                WorldStation furnaceStation, int remainingSmelts,
-                                               ProductionPlan.PlannedStage stage, Map<ItemKey, Integer> pendingInputs) {
+                                               ProductionPlan.PlannedStage stage, Map<ItemKey, Integer> pendingInputs,
+                                               boolean confirmedEmpty) {
         if (mc == null || mc.theWorld == null || mc.thePlayer == null || furnaceStation == null || remainingSmelts <= 0) {
             return;
         }
@@ -186,7 +189,7 @@ final class StageSupplies {
         int loadedCount = 0;
         int loadedBurnPerItem = 0;
         TileEntity te = mc.theWorld.getTileEntity(furnaceStation.pos.x, furnaceStation.pos.y, furnaceStation.pos.z);
-        if (te instanceof TileEntityFurnace) {
+        if (!confirmedEmpty && te instanceof TileEntityFurnace) {
             TileEntityFurnace fur = (TileEntityFurnace) te;
             activeBurnTicks = fur.furnaceBurnTime;
             ItemStack slot1 = fur.getStackInSlot(1);

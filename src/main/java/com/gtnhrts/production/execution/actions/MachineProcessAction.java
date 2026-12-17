@@ -2,6 +2,7 @@ package com.gtnhrts.production.execution.actions;
 
 import com.gtnhrts.world.StorageAccessConfig;
 
+import com.gtnhrts.client.RtsI18n;
 import com.gtnhrts.compat.CutCornersFurnaceTiming;
 import com.gtnhrts.production.execution.HeadlessContainerHelper;
 import com.gtnhrts.production.execution.MachineCleanupHelper;
@@ -455,6 +456,7 @@ public final class MachineProcessAction implements IExecutionStep {
     /** [FIX-029]：本次访问中是否已成功从机器输出流体槽抽出过任意流体（用于区分有效排液进展与空单元缺失停滞）。 */
     private boolean drainedAnyFluidThisVisit;
     private boolean triedTopUpThisVisit;
+    private boolean triedFuelThisVisit;
     private int collectSettleTicks;
     private int inlineWaitTicks;
     private int idleGraceTicks;
@@ -998,7 +1000,8 @@ public final class MachineProcessAction implements IExecutionStep {
                         }
                     }
                     // [FIX-028 / FIX-039]：高速运转机器优先挑选富余空输入槽，同时若同一矿辞配料槽已有另一变体进机，禁止挤占其余未进机配料的保底空槽
-                    boolean workingNow = isStationWorking(te);
+                    boolean workingNow = station.type == StationType.VANILLA_FURNACE
+                            ? run.isWorkingInWorld(mc) : isStationWorking(te);
                     boolean specAlreadyLoaded = isSameRecipeSpecAlreadyPresent(slots.machineInputSlots, key);
                     Slot dst = findFreeMachineInputSlot(
                             slots, key, countOtherUnloadedItemTypes(slots, key), workingNow, loadLimit, specAlreadyLoaded);
@@ -1124,8 +1127,7 @@ public final class MachineProcessAction implements IExecutionStep {
                 }
                 fluidTankFullThisPass = false;
 
-                // 5. 原版熔炉补燃：严格采用 GTNH 真实燃烧时间计算所需燃烧 tick（绝不按 >=100 虚增截断！），
-                //    若单个燃料槽仍不足以覆盖缺口则支持跨燃料槽叠加装填。
+                // 5. 按窗口里的实际进度、已有燃料和待收产物计算缺口。
                 if (station.type == StationType.VANILLA_FURNACE && slots.fuelSlot != null) {
                     int remainingItems = stage.expectedOutputCount - run.collectedOutput;
                     for (Slot output : slots.machineOutputSlots) {
@@ -1134,12 +1136,11 @@ public final class MachineProcessAction implements IExecutionStep {
                         }
                     }
                     int remainingBatches = remainingItems <= 0 ? 0 : 1 + (remainingItems - 1) / stage.recipe.primaryOutputCount;
-                    int activeBurnTicks = (te instanceof TileEntityFurnace) ? ((TileEntityFurnace) te).furnaceBurnTime : 0;
+                    FurnaceWindow furnace = FurnaceWindow.read(slots, te, isLitFurnace(mc, tpos));
+                    run.unlitFurnaceInputs = furnace.needsFuel() ? furnace.inputs() : 0;
                     ItemStack curFuel = slots.fuelSlot.getStack();
-                    int loadedCount = (curFuel != null && curFuel.stackSize > 0) ? curFuel.stackSize : 0;
-                    int loadedBurnPerItem = loadedCount > 0 ? TileEntityFurnace.getItemBurnTime(curFuel) : 0;
-                    int deficitBurn = FurnaceFuelLogic.computeDeficitBurnTicks(
-                            remainingBatches, stage.recipe.durationTicks, activeBurnTicks, loadedCount, loadedBurnPerItem);
+                    int burnPerFuel = curFuel == null ? 0 : TileEntityFurnace.getItemBurnTime(curFuel);
+                    int deficitBurn = furnace.fuelDeficit(remainingBatches, stage.recipe.durationTicks, burnPerFuel);
                     if (deficitBurn > 0) {
                         Slot fuelSrc = findSafeFuelInPlayerSlots(mc, slots, curFuel);
                         if (fuelSrc != null) {
@@ -1414,7 +1415,10 @@ public final class MachineProcessAction implements IExecutionStep {
                     return Status.RUNNING;
                 }
 
-                boolean active = isStationWorking(te);
+                FurnaceWindow furnace = station.type == StationType.VANILLA_FURNACE
+                        ? FurnaceWindow.read(slots, te, isLitFurnace(mc, tpos)) : null;
+                boolean active = furnace != null ? furnace.cooking() : isStationWorking(te);
+                if (furnace != null) run.unlitFurnaceInputs = furnace.needsFuel() ? furnace.inputs() : 0;
                 lastObservedMachineActive = active;
                 lastObservedInputSlotsNonEmpty = hasAnyNonCatalystInputInSlots(slots.machineInputSlots);
 
@@ -1434,18 +1438,18 @@ public final class MachineProcessAction implements IExecutionStep {
                     ticksSinceProgress = 0;
                 } else {
                     ticksSinceProgress++;
-                    // Bug #5：若熔炉 0 号输入槽仍有未烧完的物品但燃料已烧光，中途自动补添燃料！
-                    if (station.type == StationType.VANILLA_FURNACE && te instanceof TileEntityFurnace
-                            && slots.fuelSlot != null) {
-                        TileEntityFurnace fur = (TileEntityFurnace) te;
-                        ItemStack inStack = fur.getStackInSlot(0);
-                        ItemStack curFuel = slots.fuelSlot.getStack();
-                        boolean hasSpace = curFuel == null || curFuel.stackSize < curFuel.getMaxStackSize();
-                        if (!fur.isBurning() && inStack != null && inStack.stackSize > 0 && hasSpace
-                                && findSafeFuelInPlayerSlots(mc, slots, curFuel) != null) {
-                            phase = Phase.INSERT_INPUTS;
-                            return Status.RUNNING;
-                        }
+                    if (furnace != null && furnace.needsFuel() && slots.fuelSlot != null
+                            && ticksSinceProgress >= 4 && !triedFuelThisVisit
+                            && findSafeFuelInPlayerSlots(mc, slots, null) != null) {
+                        // 窗口同步后仍断火才补燃。一次访问只重进一次投料阶段，防止反复点击。
+                        triedFuelThisVisit = true;
+                        phase = Phase.INSERT_INPUTS;
+                        return Status.RUNNING;
+                    }
+                    if (mode == Mode.FULL && run.unlitFurnaceInputs > 0 && ticksSinceProgress >= 20) {
+                        // 原地等待时背包没燃料，转交调度器按剩余原料取燃料。未收够产物不能记完工。
+                        phase = Phase.CLOSING;
+                        return Status.RUNNING;
                     }
                 }
 
@@ -1552,7 +1556,8 @@ public final class MachineProcessAction implements IExecutionStep {
                         return Status.RUNNING;
                     }
                     if (run.emptyCollectVisits >= maxEmptyVisits) {
-                        failureReason = station.displayName + " stalled (" + run.collectedOutput + "/"
+                        failureReason = furnace != null ? furnaceStallReason(furnace)
+                                : station.displayName + " stalled (" + run.collectedOutput + "/"
                                 + stage.expectedOutputCount + ", check EU/steam/cleanroom/fluid/circuit #"
                                 + reqCirc + ")";
                         phase = Phase.RETRIEVE_AND_CLEANUP;
@@ -1611,7 +1616,8 @@ public final class MachineProcessAction implements IExecutionStep {
                     return Status.RUNNING;
                 }
                 if (ticksSinceProgress > RtsConfig.machineStallTimeoutTicks) {
-                    failureReason = station.displayName + " stalled (check EU/steam, cleanroom, fluid, or circuit #"
+                    failureReason = furnace != null ? furnaceStallReason(furnace)
+                            : station.displayName + " stalled (check EU/steam, cleanroom, fluid, or circuit #"
                             + reqCirc + ")";
                     phase = Phase.RETRIEVE_AND_CLEANUP;
                     return Status.RUNNING;
@@ -2224,12 +2230,24 @@ public final class MachineProcessAction implements IExecutionStep {
         return countSolidInPlayerIncludingCursor(mc, out);
     }
 
+    private static boolean isLitFurnace(Minecraft mc, BlockPos3 pos) {
+        return mc.theWorld.getBlock(pos.x, pos.y, pos.z) == net.minecraft.init.Blocks.lit_furnace;
+    }
+
+    private String furnaceStallReason(FurnaceWindow furnace) {
+        GtnhRtsMod.LOG.warn("[MachineProcess] Furnace {} stopped at {}/{} with {}",
+                station.pos, run.collectedOutput, stage.expectedOutputCount, furnace);
+        String reason = furnace.needsFuel()
+                ? RtsI18n.zhEn("缺少可用燃料", "no usable fuel")
+                : furnace.inputs() > 0
+                ? RtsI18n.zhEn("仍有原料但烧制未启动", "input present but smelting did not start")
+                : RtsI18n.zhEn("炉内无剩余原料，未收齐成品", "no input left and output incomplete");
+        return station.displayName + " " + reason + " (" + run.collectedOutput + "/" + stage.expectedOutputCount + ")";
+    }
+
     private boolean isStationWorking(TileEntity te) {
         if (station.type == StationType.RAILCRAFT_COKE_OVEN && te != null) {
             return isRailcraftCokeOvenCooking(te);
-        }
-        if (te instanceof TileEntityFurnace) {
-            return ((TileEntityFurnace) te).isBurning();
         }
         return GtMachineInspector.isMachineActive(te);
     }

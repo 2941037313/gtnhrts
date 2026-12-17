@@ -66,6 +66,8 @@ public final class ActiveMachineRun {
     /** [FIX-034]：上次补液访问是否因机器流体槽已满而中止（为 false 表示仅因玩家单波次携带的不可堆叠流体桶倒完，可立即取下一波续倒！）。 */
     public boolean lastFluidLoadStoppedByTankFull;
     public int emptyCollectVisits;
+    /** 上次开窗确认未烧完且已断火的输入数量。用于下次收料前按实际缺口取燃料。 */
+    public int unlitFurnaceInputs;
     /** [FIX-029 / BUG-029]：输出流体槽已满但玩家与仓储无可用空单元时的连续零进展访问次数（防无限开关窗死循环）。 */
     public int waitingForCellsVisits;
     /** [FIX-029]：当前卡在机器输出流体槽内等待空流体容器抽取的流体注册名（用于日志诊断与定向回收空单元）。 */
