@@ -98,6 +98,7 @@ public final class ProductionPlanner {
                     RtsI18n.tr("gtnhrts.plan.invalid_target_desc", "Invalid production target or count"));
         }
 
+        recipeSource = ToolReplacement.forOrder(target, count, pinnedRecipes, recipeSource, initialCopy);
         ReachabilityMap reachability = recipeSource.computeReachability(initialCopy, availableStations);
         RecipeSearch state = new RecipeSearch(initialCopy, availableStations, recipeSource,
                 pinnedRecipes, reachability, origin, cancelled);

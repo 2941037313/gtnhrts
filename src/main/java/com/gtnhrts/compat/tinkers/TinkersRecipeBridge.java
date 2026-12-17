@@ -2197,7 +2197,7 @@ public final class TinkersRecipeBridge {
      * 扫描 {@code TConstructRegistry.customMaterials} 中的全部 {@code ArrowShaftMaterial} 注册项，
      * 建立工具杆损伤值到箭杆材料 ID 的映射并将请求材质解析为有效箭杆材料 ID。
      */
-    private static int resolveEffectiveArrowShaftId(int requestedMat) {
+    static int resolveEffectiveArrowShaftId(int requestedMat) {
         java.util.Set<Integer> shaftIds = new java.util.LinkedHashSet<>();
         Map<Integer, Integer> toolRodToShaft = new HashMap<>();
         try {
@@ -2247,7 +2247,7 @@ public final class TinkersRecipeBridge {
      * 解析指定箭杆材料 ID 对应的真实已注册输入物品栈列表（支持直接 {@code input} 物品与 {@code oredict} 矿辞展开，
      * 并在注册表未命中时按原版骨头 / 甘蔗 / 烈焰棒 / 木棍兜底）。
      */
-    private static List<ItemStack> resolveArrowShaftInputStacks(int effectiveShaftId) {
+    static List<ItemStack> resolveArrowShaftInputStacks(int effectiveShaftId) {
         List<ItemStack> out = new ArrayList<>(4);
         try {
             @SuppressWarnings("unchecked")

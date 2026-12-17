@@ -21,6 +21,7 @@ public final class ProductionQueue {
         private final ItemStack iconStack;
         private int count;
         private String pinnedRecipeOverride;
+        private List<ToolReplacement> replacements = List.of();
         private final Map<String, String> routePins = new LinkedHashMap<>();
         private volatile ProductionPlan lastPlan;
 
@@ -47,7 +48,12 @@ public final class ProductionQueue {
             return count;
         }
 
+        public boolean isToolUpgrade() {
+            return !replacements.isEmpty();
+        }
+
         public void setCount(int count) {
+            if (isToolUpgrade()) return;
             int next = Math.max(1, Math.min(maxAllowedCount(target), count));
             if (next == this.count) return;
             this.count = next;
@@ -258,7 +264,7 @@ public final class ProductionQueue {
         if (key == null || count <= 0) return -1;
         for (int i = 0; i < entries.size(); i++) {
             QueueEntry e = entries.get(i);
-            if (e.target.equals(key)) {
+            if (!e.isToolUpgrade() && e.target.equals(key)) {
                 updateCount(i, count);
                 selectedIndex = i;
                 return i;
@@ -269,11 +275,26 @@ public final class ProductionQueue {
         return selectedIndex;
     }
 
+    /** 每次换件只针对一把实物。重复点击同一把工具不能追加第二单。 */
+    public int addToolUpgrade(List<ToolReplacement> steps, ItemStack icon) {
+        if (steps == null || steps.isEmpty() || steps.size() > 4) return -1;
+        for (QueueEntry entry : entries) {
+            for (ToolReplacement pending : entry.replacements) {
+                if (pending.before().equals(steps.get(0).before())) return -1;
+            }
+        }
+        QueueEntry entry = new QueueEntry(steps.get(steps.size() - 1).result(), icon, 1);
+        entry.replacements = List.copyOf(steps);
+        entries.add(entry);
+        selectedIndex = entries.size() - 1;
+        return selectedIndex;
+    }
+
     public int addOrIncrement(ItemKey key, ItemStack iconStack, int delta) {
         if (key == null || delta <= 0) return -1;
         for (int i = 0; i < entries.size(); i++) {
             QueueEntry e = entries.get(i);
-            if (e.target.equals(key)) {
+            if (!e.isToolUpgrade() && e.target.equals(key)) {
                 adjustCount(i, delta);
                 selectedIndex = i;
                 return i;
@@ -360,12 +381,13 @@ public final class ProductionQueue {
     }
 
     private Map<String, String> manualPinsFor(QueueEntry entry) {
-        if (entry.pinnedRecipeOverride == null && entry.routePins.isEmpty()) return getPinnedRecipes();
+        if (!entry.isToolUpgrade() && entry.pinnedRecipeOverride == null && entry.routePins.isEmpty()) return getPinnedRecipes();
         Map<String, String> manual = new LinkedHashMap<>(getPinnedRecipes());
         if (entry.target != null && entry.pinnedRecipeOverride != null) {
             manual.put(entry.target.canonicalKey(), entry.pinnedRecipeOverride);
         }
         manual.putAll(entry.routePins);
+        for (ToolReplacement step : entry.replacements) manual.put(step.result().canonicalKey(), step.recipeId());
         return manual;
     }
 

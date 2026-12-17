@@ -37,6 +37,7 @@ import com.gtnhrts.production.execution.actions.UseItemOnBlockAction;
 import com.gtnhrts.production.execution.actions.WrenchConnectAction;
 import com.gtnhrts.production.lines.ProductionLineStore;
 import com.gtnhrts.production.lines.VirtualMachineShadowManager;
+import com.gtnhrts.compat.tinkers.TinkersUpgrade;
 import com.gtnhrts.production.recipe.InGameRecipeSource;
 import com.gtnhrts.production.recipe.ItemKey;
 import com.gtnhrts.production.recipe.ItemKeyAdapter;
@@ -44,6 +45,7 @@ import com.gtnhrts.production.recipe.ProductionPlan;
 import com.gtnhrts.production.recipe.ProductionPlanner;
 import com.gtnhrts.production.recipe.ProductionQueue;
 import com.gtnhrts.production.recipe.QueuePlanCache;
+import com.gtnhrts.production.recipe.ToolReplacement;
 import com.gtnhrts.ui.island.MuoniumIslandBridge;
 import com.gtnhrts.ui.screen.Builder3DHud;
 import com.gtnhrts.world.BlockPos3;
@@ -1109,8 +1111,18 @@ public final class TaskManager {
         StationRegistry registry = StationRegistry.get();
         List<WorldStation> stations = registry.getPlanningStations(mc.theWorld, feet);
         Map<ItemKey, Integer> stock = registry.collectAvailableStock(mc.thePlayer);
+        Map<String, String> pins = request.entry == null && request.recovery != null && request.recovery.recipePins != null
+                ? request.recovery.recipePins : queue.getEffectivePinnedRecipes(request.entry);
         int needed;
-        if (ghost != null) {
+        if (ToolReplacement.isReplacement(pins.get(request.target.canonicalKey()))) {
+            needed = TinkersUpgrade.remaining(mc.thePlayer.inventory, stock, request.target, pins, request.recovery != null);
+            if (needed < 0) {
+                pendingPlan = null;
+                planningFailed(request, RtsI18n.zhEn("未找到原工具或换件中的半成品，请检查背包和工作站。",
+                        "Original or partially upgraded tool missing. Check inventory and station."));
+                return;
+            }
+        } else if (ghost != null) {
             boolean ready = countMatchingStock(registry.collectPlayerInventoryStock(mc.thePlayer), request.target) > 0
                     || findNearestChestWith(stations, registry.getStorageContentsSnapshot(), request.target, feet) != null;
             needed = CraftPlanning.projectionBatch(pm.countQueuedFor(ghost.dimensionId, request.target), request.cap, ready);
@@ -1137,8 +1149,6 @@ public final class TaskManager {
             sendChat(getLastNotice());
             return;
         }
-        Map<String, String> pins = request.entry == null && request.recovery != null && request.recovery.recipePins != null
-                ? request.recovery.recipePins : queue.getEffectivePinnedRecipes(request.entry);
         ItemKey cell = ItemKeyAdapter.getUniversalFluidCellKey();
         if (request.origin == null) request.origin = feet;
         List<?> context = QueuePlanCache.context(request.generation, InGameRecipeSource.get().getIndexRevision(),
@@ -1660,7 +1670,8 @@ public final class TaskManager {
             if (st == ProductionJob.State.COMPLETED) {
                 if (!activeJobIsForProjection) {
                     Map<String, String> route = activeJob.getSuccessfulRoute();
-                    if (!route.isEmpty()) {
+                    if (!route.isEmpty() && activeJob.getPlan().stages.stream()
+                            .noneMatch(s -> ToolReplacement.isReplacement(s.recipe.recipeId))) {
                         ProductionQueue.get().rememberSuccessfulRoute(activeJob.getPlan().target, route);
                     }
                     JobRecoveryManager.get().clear(mc);

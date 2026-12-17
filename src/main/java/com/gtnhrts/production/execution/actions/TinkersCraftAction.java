@@ -3,7 +3,9 @@ package com.gtnhrts.production.execution.actions;
 import com.gtnhrts.world.StorageAccessConfig;
 
 import com.gtnhrts.GtnhRtsMod;
+import com.gtnhrts.client.RtsI18n;
 import com.gtnhrts.compat.tinkers.TinkersRecipeBridge;
+import com.gtnhrts.compat.tinkers.TinkersUpgrade;
 import com.gtnhrts.production.execution.HeadlessContainerHelper;
 import com.gtnhrts.production.execution.gui.ContainerSlotAdapter;
 import com.gtnhrts.production.execution.gui.GuiClickDriver;
@@ -12,6 +14,7 @@ import com.gtnhrts.production.recipe.ItemKey;
 import com.gtnhrts.production.recipe.ItemKeyAdapter;
 import com.gtnhrts.production.recipe.ProductionPlan;
 import com.gtnhrts.production.recipe.RecipeStep;
+import com.gtnhrts.production.recipe.ToolReplacement;
 import com.gtnhrts.world.BlockPos3;
 import com.gtnhrts.world.WorldStation;
 import net.minecraft.client.Minecraft;
@@ -37,10 +40,13 @@ public final class TinkersCraftAction implements IExecutionStep {
         LOAD_INPUTS,
         WAIT_OUTPUT,
         TAKE_OUTPUT,
+        VERIFY_UPGRADE,
         CLEANUP_AND_CLOSE
     }
 
     private final ProductionPlan.PlannedStage stage;
+    private final ToolReplacement upgrade;
+    private int upgradeReturnSlot = -1;
     private final WorldStation station;
     private BlockPos3 nextTargetHint;
     private final WalkAndOpenAction walkAction;
@@ -56,6 +62,7 @@ public final class TinkersCraftAction implements IExecutionStep {
 
     public TinkersCraftAction(ProductionPlan.PlannedStage stage) {
         this.stage = stage;
+        this.upgrade = ToolReplacement.read(stage.recipe.primaryOutput, stage.recipe.recipeId);
         this.station = stage.station;
         this.walkAction = new WalkAndOpenAction(station.pos, station.displayName, nextTargetHint);
     }
@@ -72,12 +79,20 @@ public final class TinkersCraftAction implements IExecutionStep {
         return nextTargetHint;
     }
 
+    public ToolReplacement replacement() {
+        return upgrade;
+    }
+
     public WorldStation getStation() {
         return station;
     }
 
     @Override
     public Status tick(Minecraft mc) {
+        if (ToolReplacement.isReplacement(stage.recipe.recipeId) && (upgrade == null || stage.batches != 1)) {
+            failureReason = RtsI18n.zhEn("换件订单无效，请重新选择工具。", "Invalid upgrade. Select the tool again.");
+            return Status.FAILED;
+        }
         if (station != null && !StorageAccessConfig.get().isPublicStationPermitted(station, null)) {
             failureReason = "工作站受保护，已停止交互 @" + station.pos;
             return Status.FAILED;
@@ -115,6 +130,11 @@ public final class TinkersCraftAction implements IExecutionStep {
                 for (int slotIdx : getClearableInputSlots(open)) {
                     Slot s = getSlotSafe(open, slotIdx);
                     if (s != null && s.getHasStack()) {
+                        if (upgrade != null) {
+                            failureReason = RtsI18n.zhEn("换件工作站已有物品，请先清空。", "Empty the occupied station before upgrading.");
+                            HeadlessContainerHelper.closeServerContainerSafely(mc);
+                            return Status.FAILED;
+                        }
                         if (stage.recipe.kind == RecipeStep.Kind.TIC_STENCIL
                                 || stage.recipe.kind == RecipeStep.Kind.TIC_PART_BUILDER) {
                             Slot directDst = findPlayerSlotForOutput(open, s.getStack());
@@ -223,14 +243,22 @@ public final class TinkersCraftAction implements IExecutionStep {
                     // 对于模具桌与部件加工台，严禁对输出槽使用 Shift 左键：
                     // - PatternShaperContainer 会把 Shift 点击取出的模具直接转移进相邻的模具箱（Pattern Chest）！
                     // - PartCrafterContainer 的 Shift 点击会一口气把 2 号槽里的木板全部做成部件，破坏按单批计数的控制！
-                    Slot directDst = (stage.recipe.kind == RecipeStep.Kind.TIC_STENCIL
-                            || stage.recipe.kind == RecipeStep.Kind.TIC_PART_BUILDER)
-                            ? findPlayerSlotForOutput(open, outSlot.getStack()) : null;
+                    Slot directDst = null;
+                    if (upgrade != null) directDst = returnSlot(open, outSlot.getStack());
+                    else if (stage.recipe.kind == RecipeStep.Kind.TIC_STENCIL
+                            || stage.recipe.kind == RecipeStep.Kind.TIC_PART_BUILDER) {
+                        directDst = findPlayerSlotForOutput(open, outSlot.getStack());
+                    }
                     if (directDst != null) {
                         clicker.enqueueLeftClick(open, outSlot.slotNumber);
                         clicker.enqueueLeftClick(open, directDst.slotNumber);
                     } else {
                         clicker.enqueueShiftClick(open, outSlot.slotNumber);
+                    }
+                    if (upgrade != null) {
+                        waitTicks = 0;
+                        phase = Phase.VERIFY_UPGRADE;
+                        return Status.RUNNING;
                     }
                     batchesDone++;
                     GtnhRtsMod.LOG.info("[TinkersCraft] Crafted batch {}/{} of {} at {}",
@@ -264,6 +292,25 @@ public final class TinkersCraftAction implements IExecutionStep {
                 return Status.RUNNING;
             }
 
+            case VERIFY_UPGRADE: {
+                Container open = HeadlessContainerHelper.getOpenServerContainer(mc);
+                if (open != null && (!clicker.isIdle() || !clicker.ensureCursorEmpty(mc, open))) {
+                    clicker.tick(mc);
+                    return Status.RUNNING;
+                }
+                for (ItemStack stack : mc.thePlayer.inventory.mainInventory) {
+                    if (matchesExpectedOutput(stack)) {
+                        batchesDone = 1;
+                        phase = Phase.CLEANUP_AND_CLOSE;
+                        return Status.RUNNING;
+                    }
+                }
+                if (++waitTicks > 50) {
+                    failureReason = RtsI18n.zhEn("未收到换件后的工具，请检查工作站。", "Upgraded tool not received. Check the station.");
+                    phase = Phase.CLEANUP_AND_CLOSE;
+                }
+                return Status.RUNNING;
+            }
             case CLEANUP_AND_CLOSE: {
                 Container open = HeadlessContainerHelper.getOpenServerContainer(mc);
                 if (open != null) {
@@ -461,27 +508,37 @@ public final class TinkersCraftAction implements IExecutionStep {
         // ToolForgeContainer：  0 号槽 = 成品工具，1..4 号槽 = 头部 / 手柄 / 附件 / 额外大件
         List<IngredientSpec> parts = stage.recipe.inputs;
         for (int i = 0; i < parts.size(); i++) {
-            int slotIdx = i + 1;
+            boolean original = upgrade != null && i == 0;
+            int slotIdx = upgrade != null && i == 1 ? upgrade.inputSlot() : i + 1;
             Slot dst = getSlotSafe(open, slotIdx);
-            if (dst == null) {
+            if (dst == null || ContainerSlotAdapter.isPlayerInventorySlot(dst)) {
                 failureReason = "Missing Tool Station/Forge input slot " + slotIdx;
                 phase = Phase.CLEANUP_AND_CLOSE;
                 return Status.RUNNING;
             }
             IngredientSpec spec = parts.get(i);
-            if (dst.getHasStack() && matchesSpec(dst.getStack(), spec)) {
+            if (dst.getHasStack() && matchesSpec(dst.getStack(), spec)
+                    && (!original || upgrade.before().equals(TinkersUpgrade.fingerprint(dst.getStack())))) {
                 continue;
             }
             if (dst.getHasStack()) {
+                if (upgrade != null) {
+                    failureReason = RtsI18n.zhEn("工作站输入改变，已停止换件。", "Station inputs changed. Upgrade stopped.");
+                    phase = Phase.CLEANUP_AND_CLOSE;
+                    return Status.RUNNING;
+                }
                 clicker.enqueueShiftClick(open, dst.slotNumber);
                 return Status.RUNNING;
             }
-            Slot src = findPlayerSlotMatching(open, spec);
+            Slot src = original ? findOriginal(open, spec) : findPlayerSlotMatching(open, spec);
             if (src == null) {
-                failureReason = "Missing Tinkers tool part in inventory: " + spec.label;
+                failureReason = original
+                        ? RtsI18n.zhEn("未找到原工具，或工具状态已改变。请重新选择。", "Original tool changed or missing. Select it again.")
+                        : "Missing Tinkers tool part in inventory: " + spec.label;
                 phase = Phase.CLEANUP_AND_CLOSE;
                 return Status.RUNNING;
             }
+            if (original) upgradeReturnSlot = src.slotNumber;
             clicker.enqueueMoveExact(open, src, dst, 1);
             return Status.RUNNING;
         }
@@ -489,6 +546,25 @@ public final class TinkersCraftAction implements IExecutionStep {
         waitTicks = 0;
         phase = Phase.WAIT_OUTPUT;
         return Status.RUNNING;
+    }
+
+    // 有两把连强化和名字都相同的工具时，优先取玩家选中的背包格。
+    private Slot findOriginal(Container open, IngredientSpec spec) {
+        Slot matching = null;
+        for (Object obj : open.inventorySlots) {
+            if (!(obj instanceof Slot slot) || !ContainerSlotAdapter.isPlayerInventorySlot(slot)) continue;
+            if (!matchesSpec(slot.getStack(), spec) || !upgrade.before().equals(TinkersUpgrade.fingerprint(slot.getStack()))) continue;
+            if (slot.getSlotIndex() == upgrade.inventorySlot()) return slot;
+            matching = slot;
+        }
+        return matching;
+    }
+
+    private Slot returnSlot(Container open, ItemStack result) {
+        Slot source = getSlotSafe(open, upgradeReturnSlot);
+        if (source != null && ContainerSlotAdapter.isPlayerInventorySlot(source)
+                && !source.getHasStack() && source.isItemValid(result)) return source;
+        return findPlayerSlotForOutput(open, result);
     }
 
     private int getOutputSlotIndex() {
@@ -537,6 +613,10 @@ public final class TinkersCraftAction implements IExecutionStep {
 
     private boolean matchesExpectedOutput(ItemStack stack) {
         if (stack == null || stack.getItem() == null) return false;
+        if (upgrade != null) {
+            return upgrade.result().equals(ItemKeyAdapter.fromStack(stack))
+                    && upgrade.after().equals(TinkersUpgrade.fingerprint(stack));
+        }
         // 通过 TinkersRecipeBridge 深度核验组装成品工具的 InfiTool 各部件材质 ID 是否与 #tic=... 目标完全一致
         if (TinkersRecipeBridge.matchesAssembledToolOutput(stack, stage.recipe.primaryOutput)) return true;
         // 对于不带 #tic=... 材质后缀的裸 ToolCore 目标，同时兼容基础注册名匹配

@@ -1,5 +1,7 @@
 package com.gtnhrts.production.execution;
 
+import com.gtnhrts.compat.tinkers.TinkersUpgrade;
+import com.gtnhrts.production.recipe.ToolReplacement;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.entity.EntityClientPlayerMP;
 import net.minecraft.item.ItemStack;
@@ -72,6 +74,17 @@ final class ProductionHotbar {
             }
         }
         watchingInventory = visible;
+    }
+
+    /** 换件后的工具就是原件。否则收尾时会把背包里同款的备用工具换回快捷栏。 */
+    static void acceptToolUpgrade(ToolReplacement change) {
+        if (!inStep || owner == null || change == null || change.inventorySlot() >= original.length) return;
+        int slot = change.inventorySlot();
+        ItemStack result = owner.inventory.mainInventory[slot];
+        if (change.before().equals(TinkersUpgrade.fingerprint(original[slot]))
+                && change.after().equals(TinkersUpgrade.fingerprint(result))) {
+            original[slot] = result.copy();
+        }
     }
 
     static void finish(Minecraft mc) {

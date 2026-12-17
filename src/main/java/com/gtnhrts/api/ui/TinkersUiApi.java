@@ -2,16 +2,9 @@ package com.gtnhrts.api.ui;
 
 import com.gtnhrts.client.RtsI18n;
 import com.gtnhrts.compat.tinkers.TinkersRecipeBridge;
-import com.gtnhrts.navigation.control.InputOverrideHandler;
-import com.gtnhrts.production.recipe.InGameRecipeSource;
+import com.gtnhrts.compat.tinkers.TinkersUpgrade;
 import com.gtnhrts.production.recipe.ItemKey;
-import com.gtnhrts.production.recipe.ItemKeyAdapter;
-import com.gtnhrts.production.recipe.ProductionPlan;
-import com.gtnhrts.production.recipe.ProductionPlanner;
 import com.gtnhrts.production.recipe.ProductionQueue;
-import com.gtnhrts.world.BlockPos3;
-import com.gtnhrts.world.StationRegistry;
-import com.gtnhrts.world.WorldStation;
 import net.minecraft.client.Minecraft;
 import net.minecraft.item.ItemStack;
 
@@ -93,50 +86,7 @@ public final class TinkersUiApi {
                                           int accessoryMat,
                                           int extraMat,
                                           int count) {
-        ItemKey key = buildCustomToolKey(tool, headMat, handleMat, accessoryMat, extraMat);
-        ItemStack icon = buildCustomToolStack(tool, headMat, handleMat, accessoryMat, extraMat);
-        if (key == null) return UiActionResult.fail("INVALID_TOOL", RtsI18n.zhEn("无法构建匠魂工具配置。", "Unable to build Tinkers' tool configuration."));
-        int qty = Math.max(1, Math.min(64, count));
-        int idx = ProductionQueue.get().addOrIncrement(key, icon, qty);
-        // 若配方图或可达性缓存尚未预热，则异步规划新入队的匠魂工具
-        // （彻底消除点击时的 1.5s UI 卡顿，同时在预热就绪后仍能立即展开配方树！）。
-        try {
-            Minecraft mc = Minecraft.getMinecraft();
-            if (idx >= 0 && idx < ProductionQueue.get().size() && mc != null && mc.thePlayer != null) {
-                final ProductionQueue.QueueEntry entry = ProductionQueue.get().getEntries().get(idx);
-                final BlockPos3 feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
-                final java.util.Map<ItemKey, Integer> stockSnap = new java.util.LinkedHashMap<>(
-                        StationRegistry.get().collectAvailableStock(mc.thePlayer));
-                final java.util.List<WorldStation> stationsSnap = new java.util.ArrayList<>(
-                        StationRegistry.get().getStationsSortedByDistance(feet));
-                final java.util.Map<String, String> pinnedSnap = new java.util.LinkedHashMap<>(
-                        ProductionQueue.get().getEffectivePinnedRecipes(entry));
-                final ItemKey ufcKey = ItemKeyAdapter.getUniversalFluidCellKey();
-                final int targetQty = entry.getCount();
-                InGameRecipeSource src = InGameRecipeSource.get();
-                if (src.isIndexed() && src.hasCachedReachabilityFor(stockSnap, stationsSnap)) {
-                    ProductionPlan plan = ProductionPlanner.plan(
-                            entry.target, targetQty, true, stockSnap, stationsSnap, src, pinnedSnap, ufcKey);
-                    if (plan != null) {
-                        entry.setLastPlan(plan);
-                    }
-                } else {
-                    com.gtnhrts.client.lifecycle.ClientWarmupManager.runWorldAsync("tinkers_plan:" + entry.target.canonicalKey(), new Runnable() {
-                        @Override
-                        public void run() {
-                            try {
-                                ProductionPlan plan = ProductionPlanner.plan(
-                                        entry.target, targetQty, true, stockSnap, stationsSnap, src, pinnedSnap, ufcKey);
-                                if (plan != null) {
-                                    entry.setLastPlan(plan);
-                                }
-                            } catch (Throwable ignored) {}
-                        }
-                    });
-                }
-            }
-        } catch (Throwable ignored) {}
-        return UiActionResult.ok(RtsI18n.zhEn("已加入匠魂工具到队列: ", "Added Tinkers' tool to queue: ") + key.displayName + " x" + qty);
+        return submitDefault(tool, new int[]{headMat, handleMat, accessoryMat, extraMat}, count, false);
     }
 
     public UiActionResult craftCustomToolNow(TinkersRecipeBridge.ToolSpec tool,
@@ -145,8 +95,61 @@ public final class TinkersUiApi {
                                              int accessoryMat,
                                              int extraMat,
                                              int count) {
-        ItemKey key = buildCustomToolKey(tool, headMat, handleMat, accessoryMat, extraMat);
-        if (key == null) return UiActionResult.fail("INVALID_TOOL", RtsI18n.zhEn("无法构建匠魂工具配置。", "Unable to build Tinkers' tool configuration."));
-        return CraftingUiApi.get().startCraft(key, Math.max(1, Math.min(64, count)));
+        return submitDefault(tool, new int[]{headMat, handleMat, accessoryMat, extraMat}, count, true);
+    }
+
+    public List<TinkersUpgrade.Choice> candidates(TinkersRecipeBridge.ToolSpec tool) {
+        Minecraft mc = Minecraft.getMinecraft();
+        if (mc == null || mc.thePlayer == null) return List.of();
+        return TinkersUpgrade.choices(mc.thePlayer.inventory, tool);
+    }
+
+    public TinkersUpgrade.Choice preferred(List<TinkersUpgrade.Choice> choices) {
+        if (choices.isEmpty()) return null;
+        if (choices.size() == 1 || choices.get(0).slot() == Minecraft.getMinecraft().thePlayer.inventory.currentItem)
+            return choices.get(0);
+        return null;
+    }
+
+    private UiActionResult submitDefault(TinkersRecipeBridge.ToolSpec tool, int[] materials, int count, boolean now) {
+        List<TinkersUpgrade.Choice> choices = candidates(tool);
+        return submit(tool, materials, count, preferred(choices), false, now);
+    }
+
+    /** 点击前再次按原背包格检查。选择失效时绝不能自动改为新造或改用另一把。 */
+    public UiActionResult submit(TinkersRecipeBridge.ToolSpec tool, int[] materials, int count,
+                                 TinkersUpgrade.Choice original, boolean createNew, boolean now) {
+        Minecraft mc = Minecraft.getMinecraft();
+        if (mc == null || mc.thePlayer == null || mc.theWorld == null) return UiActionResult.notInWorld();
+        ProductionQueue queue = ProductionQueue.get();
+        CraftingUiApi crafting = CraftingUiApi.get();
+        int index;
+        String notice;
+        if (!createNew && original != null) {
+            if (!original.stillPresent(mc.thePlayer.inventory))
+                return UiActionResult.fail("TOOL_CHANGED", RtsI18n.zhEn("旧工具已改变，请重新选择。", "The tool changed. Select it again."));
+            if (count != 1)
+                return UiActionResult.fail("SINGLE_TOOL", RtsI18n.zhEn("每次升级一把，批量制作请切换到新造。", "Upgrade one tool at a time. Select New for batches."));
+            TinkersUpgrade.Preview preview = TinkersUpgrade.preview(tool, original, materials);
+            if (preview.steps().isEmpty()) return UiActionResult.fail("NO_REPLACEMENT", preview.error());
+            index = queue.addToolUpgrade(preview.steps(), preview.result());
+            if (index < 0) return UiActionResult.fail("ALREADY_QUEUED",
+                    RtsI18n.zhEn("这把工具已有升级订单。", "This tool is already queued for upgrade."));
+            notice = RtsI18n.zhEn("已加入换件队列 · ", "Queued upgrade · ") + original.tool().getDisplayName();
+        } else {
+            if (!createNew && !candidates(tool).isEmpty()) return UiActionResult.fail("CHOOSE_TOOL",
+                    RtsI18n.zhEn("请手持或选择要升级的工具。", "Hold or select the tool to upgrade."));
+            ItemKey key = buildCustomToolKey(tool, materials[0], materials[1], materials[2], materials[3]);
+            if (key == null) return UiActionResult.fail("INVALID_TOOL", RtsI18n.zhEn("无法构建匠魂工具配置。", "Invalid tool configuration."));
+            int qty = Math.max(1, Math.min(64, count));
+            if (now) return crafting.startCraft(key, qty);
+            ItemStack icon = buildCustomToolStack(tool, materials[0], materials[1], materials[2], materials[3]);
+            index = queue.addOrIncrement(key, icon, qty);
+            notice = RtsI18n.zhEn("已加入新造队列 · ", "Queued new tool · ") + key.displayName + " ×" + qty;
+        }
+        if (now) return crafting.startQueueEntry(index);
+        // 使用普通队列的库存预留和异步复核，避免单独规划时重复占用前面订单的材料。
+        crafting.requestQueuePreview();
+        return UiActionResult.ok(notice);
     }
 }

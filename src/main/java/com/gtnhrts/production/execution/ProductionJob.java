@@ -870,6 +870,9 @@ public final class ProductionJob {
             }
         }
 
+        if (finished instanceof TinkersCraftAction tinkers) {
+            ProductionHotbar.acceptToolUpgrade(tinkers.replacement());
+        }
         if (finished instanceof CraftStationAction) {
             CraftStationAction cs = (CraftStationAction) finished;
             if (!cs.isKeepOpenOnDone() || HeadlessContainerHelper.getOpenServerContainer(mc) == null) {

@@ -158,6 +158,7 @@ final class LiquidCommanderPages {
     String ticMatSort = "recommended"; // 材质排序模式：recommended | harvest | durability | speed | attack | handle
     final Map<String, int[]> ticMatsByTool = new HashMap<>();
     int ticCount = 1;
+    private final TinkersWorkshopOrder ticOrder = new TinkersWorkshopOrder();
     private long lastTicCatalogMs = 0L;
     private List<TinkersRecipeBridge.ToolSpec> cachedTicTools = Collections.emptyList();
     private List<TinkersRecipeBridge.MaterialSpec> cachedTicMats = Collections.emptyList();
@@ -1965,10 +1966,6 @@ final class LiquidCommanderPages {
         List<TinkersRecipeBridge.ToolSpec> allTools = cachedTicTools;
         List<TinkersRecipeBridge.MaterialSpec> allMats = cachedTicMats;
         fTitle.draw(fTitle.trim(RtsI18n.zhEn("匠魂定制工坊 · Tinkers' Construct", "Tinkers' Construct Workshop"), Math.max(120, w - 300)), x, y, pal.ink);
-        fSub.draw(fSub.trim(RtsI18n.zhEn(
-                "全部 " + allTools.size() + " 种已注册工具 · 按部件槽位自动过滤 IguanaTweaks 适用材质（含弓弦/箭羽专用材质）",
-                "All " + allTools.size() + " registered tools · Per-slot IguanaTweaks material filtering (incl. bowstrings & fletchings)"),
-                Math.max(120, w - 12)), x, y + 25, pal.muted);
 
         if (allTools.isEmpty()) {
             ui.drawCard(x, y + 52, w, 72, false);
@@ -1985,6 +1982,13 @@ final class LiquidCommanderPages {
         }
         if (pickedTool == null) {
             pickedTool = allTools.get(0);
+            ItemStack held = mc.thePlayer == null ? null : mc.thePlayer.getHeldItem();
+            for (TinkersRecipeBridge.ToolSpec candidate : allTools) {
+                if (held != null && held.getItem() == candidate.toolItem) {
+                    pickedTool = candidate;
+                    break;
+                }
+            }
             ticSelectedToolId = pickedTool.registryId;
         }
         final TinkersRecipeBridge.ToolSpec tool = pickedTool;
@@ -2014,29 +2018,42 @@ final class LiquidCommanderPages {
                 }
             }
         }
-        final int[] activeMats = slotMats;
+        ticOrder.refresh(tic, tool, ticNow);
+        final int[] defaults = slotMats;
+        final int[] activeMats = ticOrder.materials(defaults);
+        final boolean upgrading = ticOrder.upgrading();
+        final int quantity = upgrading ? 1 : ticCount;
+        ui.drawIconTextButton(x, y + 36, 110, 24, null, ticOrder.label(), upgrading ? "primary" : "ghost",
+                mx, my, ticOrder::cycle, null);
+        ui.drawIconTextButton(x + 116, y + 36, 64, 24, null, RtsI18n.zhEn("新造", "New"),
+                upgrading || ticOrder.choosing() ? "ghost" : "primary", mx, my, () -> ticOrder.createNew(defaults), null);
+        if (mc.thePlayer != null) {
+            String hint = ticOrder.hint(mc.thePlayer.inventory, activeMats);
+            fSub.draw(fSub.trim(hint, Math.max(20, w - 194)), x + 190, y + 41, pal.muted);
+        }
 
         // 顶部操作栏：数量增减与加入队列 / 立即制作
         int ax = x + w;
         ax -= 104;
-        ui.drawIconTextButton(ax, y + 2, 104, 30, RtsIcons.Icon.PLAY, RtsI18n.zhEn("立即合成", "Craft Now"), "primary", mx, my, new Runnable() {
-            @Override public void run() { toast.accept(tic.craftCustomToolNow(tool, activeMats[0], activeMats[1], activeMats[2], activeMats[3], ticCount).message); }
+        ui.drawIconTextButton(ax, y + 2, 104, 30, RtsIcons.Icon.PLAY, upgrading
+                ? RtsI18n.zhEn("立即升级", "Upgrade") : RtsI18n.zhEn("立即合成", "Craft Now"), "primary", mx, my, new Runnable() {
+            @Override public void run() { toast.accept(ticOrder.submit(tic, activeMats, quantity, true)); }
         }, null);
         ax -= 96;
         ui.drawIconTextButton(ax, y + 2, 90, 30, RtsIcons.Icon.PLUS, RtsI18n.zhEn("加入队列", "Enqueue"), "ghost", mx, my, new Runnable() {
-            @Override public void run() { toast.accept(tic.queueCustomTool(tool, activeMats[0], activeMats[1], activeMats[2], activeMats[3], ticCount).message); }
+            @Override public void run() { toast.accept(ticOrder.submit(tic, activeMats, quantity, false)); }
         }, null);
-        ax -= 88;
-        ui.drawIconButton(ax, y + 2, 26, 30, RtsIcons.Icon.MINUS, "ghost", mx, my, new Runnable() {
-            @Override public void run() { ticCount = Math.max(1, ticCount - 1); }
-        });
-        RtsTrueTypeFont.mono(12.0f, true).drawCentered("×" + ticCount, ax + 41, y + 10, pal.ink);
-        ui.drawIconButton(ax + 56, y + 2, 26, 30, RtsIcons.Icon.PLUS, "ghost", mx, my, new Runnable() {
-            @Override public void run() { ticCount = Math.min(16, ticCount + 1); }
-        });
+        if (!upgrading && !ticOrder.choosing()) {
+            ax -= 88;
+            ui.drawIconButton(ax, y + 2, 26, 30, RtsIcons.Icon.MINUS, "ghost", mx, my,
+                    () -> ticCount = Math.max(1, ticCount - 1));
+            RtsTrueTypeFont.mono(12.0f, true).drawCentered("×" + quantity, ax + 41, y + 10, pal.ink);
+            ui.drawIconButton(ax + 56, y + 2, 26, 30, RtsIcons.Icon.PLUS, "ghost", mx, my,
+                    () -> ticCount = Math.min(16, ticCount + 1));
+        }
 
         // ---- 顶部卡片：可扩展全工具分类筛选 + 搜索框 + 多列可滚动工具网格 ----
-        int topY = y + 44;
+        int topY = y + 68;
         int topH = 114;
         ui.drawCard(x, topY, w, topH, false);
 
@@ -2232,13 +2249,13 @@ final class LiquidCommanderPages {
 
         // ---- 右侧卡片：实时组装成品工具预览（按材质组合缓存！）+ 动态 2/3/4 部件槽卡片 + 实时属性块 ----
         ui.drawCard(rightX, bodyY, rightW, bodyH, true);
-        String prevKey = activeLang + "|" + tool.registryId + "|" + activeMats[0] + "," + activeMats[1] + "," + activeMats[2] + "," + activeMats[3];
+        String prevKey = activeLang + "|" + tool.registryId + "|" + ticOrder.revision() + "|" + activeMats[0] + "," + activeMats[1] + "," + activeMats[2] + "," + activeMats[3];
         if (!prevKey.equals(cachedTicPreviewKey) || (ticNow - lastTicSlotResolveMs) >= 200L) {
             boolean keyChanged = !prevKey.equals(cachedTicPreviewKey);
             cachedTicPreviewKey = prevKey;
             lastTicSlotResolveMs = ticNow;
             if (keyChanged) {
-                ItemStack built = tic.buildCustomToolStack(tool, activeMats[0], activeMats[1], activeMats[2], activeMats[3]);
+                ItemStack built = upgrading ? ticOrder.preview(activeMats) : tic.buildCustomToolStack(tool, activeMats[0], activeMats[1], activeMats[2], activeMats[3]);
                 if (built == null && tool.toolItem != null) {
                     built = new ItemStack(tool.toolItem);
                 }
@@ -2259,12 +2276,17 @@ final class LiquidCommanderPages {
         if (preview != null) LiquidWidgets.drawItemStack(mc, fr, preview, rightX + 14, bodyY + 12);
         int ticHeadMax = Math.max(60, rightW - 128);
         fBold.draw(fBold.trim(tool.displayName, ticHeadMax), rightX + 46, bodyY + 12, pal.ink);
-        fSub.draw(fSub.trim(tool.requiresToolForge()
+        fSub.draw(fSub.trim(upgrading ? RtsI18n.zhEn("工作站换件", "Station upgrade") : tool.requiresToolForge()
                 ? RtsI18n.zhEn("工具锻造台 (Tool Forge)", "Tool Forge")
                 : RtsI18n.zhEn("工具装配台 (Tool Station)", "Tool Station"), ticHeadMax), rightX + 46, bodyY + 29, pal.muted);
         ui.drawIconTextButton(rightX + rightW - 76, bodyY + 12, 64, 26, null, RtsI18n.zhEn("重置", "Reset"), "ghost", mx, my, new Runnable() {
             @Override
             public void run() {
+                if (upgrading) {
+                    ticOrder.reset();
+                    toast.accept(RtsI18n.zhEn("已恢复原工具材质。", "Restored original materials."));
+                    return;
+                }
                 for (int s = 0; s < 4; s++) {
                     activeMats[s] = s < partCount ? tic.getDefaultMaterialIdForSlot(tool, s) : 0;
                 }
@@ -2308,13 +2330,20 @@ final class LiquidCommanderPages {
         double estSpd = headMat != null ? (headMat.miningSpeed / 100.0) : 0.0;
         int estAtk = (headMat != null ? headMat.attack : 1) + (tool.requiresToolForge() ? 3 : 1);
 
+        if (upgrading && preview != null && preview.hasTagCompound()) {
+            var stats = preview.getTagCompound().getCompoundTag("InfiTool");
+            headLv = stats.getInteger("HarvestLevel");
+            estDur = stats.getInteger("TotalDurability");
+            estSpd = stats.getInteger("MiningSpeed") / 100.0;
+            estAtk = stats.getInteger("Attack");
+        }
         int stY = Math.max(sy + 4, bodyY + bodyH - 52);
         if (stY + 42 <= bodyY + bodyH) {
             int tileGap = 6;
             int tileW = (rightW - 24 - tileGap * 3) / 4;
             String[][] tiles = {
                     { RtsI18n.zhEn("挖掘Lv", "Harvest"), String.valueOf(headLv) },
-                    { RtsI18n.zhEn("估算耐久", "Est. Dur"), String.valueOf(estDur) },
+                    { upgrading ? RtsI18n.zhEn("耐久", "Durability") : RtsI18n.zhEn("估算耐久", "Est. Dur"), String.valueOf(estDur) },
                     { RtsI18n.zhEn("挖掘速度", "Speed"), String.format(Locale.ROOT, "%.1f", estSpd) },
                     { RtsI18n.zhEn("基础攻击", "Attack"), String.valueOf(estAtk) }
             };
