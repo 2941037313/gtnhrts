@@ -7,14 +7,22 @@ final class RequestTableBatch {
     private int quietTicks;
     private int waitTicks;
 
+    static boolean partialSuccess(int received, int stage) {
+        return received > 0 && stage >= 0;
+    }
+
     boolean pending() {
         return outstanding > 0;
+    }
+
+    int limitMove(int available) {
+        return pending() ? Math.min(available, outstanding) : available;
     }
 
     int start(int needed, int space, int stackLimit) {
         if (pending()) throw new IllegalStateException("Previous LP order still in transit");
         outstanding = Math.min(needed, Math.min(space, stackLimit));
-        waitTicks = 0;
+        lastCount = quietTicks = waitTicks = 0;
         return outstanding;
     }
 

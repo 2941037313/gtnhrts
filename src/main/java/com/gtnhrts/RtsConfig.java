@@ -98,8 +98,8 @@ public final class RtsConfig {
             storageScanVerticalRadius = cfg.getInt("storageScanVerticalRadius", "scanner", 0, 0, 128,
                     "Optional vertical Y radius for storage scanning (0 = spherical using storageScanRadius).");
             useLpRequestTable = cfg.getBoolean("useLpRequestTable", "scanner", false,
-                    "Prefer the nearest allowed LogisticsPipes request table for drawer items. "
-                    + "Only enable on a trusted network: LP chooses the supplying inventories.");
+                    "Use a reachable LogisticsPipes request table on a fully loaded, trusted drawer network. "
+                    + "Unsupported connections fall back to normal fetch. LP chooses the supplier.");
             defaultStorageFilterMode = cfg.getString("defaultStorageFilterMode", "scanner", "BLACKLIST",
                     "Default storage filter mode: BLACKLIST, WHITELIST, or HYBRID.");
             clickCooldownTicks = cfg.getInt("clickCooldownTicks", "execution", 1, 0, 10,

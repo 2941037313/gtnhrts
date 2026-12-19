@@ -369,7 +369,12 @@ public final class StorageFetchAction implements IExecutionStep {
 
         if (!checkedRequestTable && phase == Phase.INIT) {
             checkedRequestTable = true;
-            requestTable = RequestTableFetch.find(mc, chestPos, remainingToTake, nextTargetHint);
+            try {
+                requestTable = RequestTableFetch.find(mc, chestPos, remainingToTake, nextTargetHint);
+            } catch (java.io.IOException ex) {
+                failureReason = "LP " + ex.getMessage();
+                return Status.FAILED;
+            }
         }
         if (requestTable != null) {
             Status status = requestTable.tick(mc);
@@ -377,8 +382,11 @@ public final class StorageFetchAction implements IExecutionStep {
             if (received > 0) {
                 totalFetchedCount += received;
                 fetchedAnything = true;
+                StationRegistry.get().refreshClientSyncedStorageAt(mc.theWorld, chestPos);
             }
             stoppedByInventorySpace = requestTable.full();
+            // 已经取到部分材料时先送去加工；零进度满包走 ProductionJob 的归仓重试。
+            if (stoppedByInventorySpace && RequestTableBatch.partialSuccess(totalFetchedCount, requestingStage)) return Status.DONE;
             if (status == Status.FAILED) failureReason = requestTable.failure();
             return status;
         }

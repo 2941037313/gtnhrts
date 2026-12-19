@@ -4,6 +4,8 @@ import com.gtnhrts.RtsConfig;
 import com.gtnhrts.compat.StorageDrawerBridge;
 import com.gtnhrts.production.execution.HeadlessContainerHelper;
 import com.gtnhrts.production.execution.actions.IExecutionStep.Status;
+import com.gtnhrts.production.execution.actions.RequestTableNetwork.Kind;
+import com.gtnhrts.production.execution.actions.RequestTableNetwork.Node;
 import com.gtnhrts.production.execution.gui.GuiClickDriver;
 import com.gtnhrts.production.recipe.ItemKey;
 import com.gtnhrts.production.recipe.ItemKeyAdapter;
@@ -20,7 +22,10 @@ import net.minecraft.inventory.Container;
 import net.minecraft.inventory.Slot;
 import net.minecraft.item.ItemStack;
 import net.minecraft.tileentity.TileEntity;
+import net.minecraftforge.common.util.ForgeDirection;
 
+import java.io.IOException;
+import java.util.HashMap;
 import java.util.Map;
 
 /** Optional drawer route. The drawer remains the indexed source of stock. */
@@ -28,13 +33,16 @@ final class RequestTableFetch {
     private static final int TABLE_SLOTS = 27;
     private static final String FS = "com.hfstudio.functionalstorage.common.tile.";
 
+    private final BlockPos3 source;
+    private final String worldId;
+    private final RequestTableOrders orders;
     private final TileEntity tile;
     private final BlockPos3 pos;
     private final Object inventory;
     private final Map<ItemKey, Integer> remaining;
     private final WalkAndOpenAction walk;
     private final GuiClickDriver clicks = new GuiClickDriver();
-    private final RequestTableBatch batch = new RequestTableBatch();
+    private RequestTableBatch batch;
 
     private Container window;
     private int initialTicks = 8;
@@ -47,7 +55,11 @@ final class RequestTableFetch {
     private String failure = "";
 
     private RequestTableFetch(TileEntity tile, BlockPos3 pos, Object inventory,
-                              Map<ItemKey, Integer> remaining, BlockPos3 hint) {
+                              Map<ItemKey, Integer> remaining, BlockPos3 hint,
+                              BlockPos3 source, String worldId, RequestTableOrders orders) {
+        this.source = source;
+        this.worldId = worldId;
+        this.orders = orders;
         this.tile = tile;
         this.pos = pos;
         this.inventory = inventory;
@@ -60,44 +72,86 @@ final class RequestTableFetch {
         if (StorageDrawerBridge.isDrawerTile(source)) return true;
         return switch (source.getClass().getName()) {
             case FS + "WoodDrawerTile", FS + "FramedDrawerTile", FS + "AdaptiveDrawerTile",
-                 FS + "EnderDrawerTile", FS + "compact.CompactingDrawerTile",
-                 FS + "controller.DrawerControllerTile", FS + "controller.ControllerExtensionTile" -> true;
+                 FS + "compact.CompactingDrawerTile" -> true;
             default -> false;
         };
     }
 
-    static RequestTableFetch find(Minecraft mc, BlockPos3 source, Map<ItemKey, Integer> needs, BlockPos3 hint) {
+    static RequestTableFetch find(Minecraft mc, BlockPos3 source, Map<ItemKey, Integer> needs, BlockPos3 hint)
+            throws IOException {
         if (!RtsConfig.useLpRequestTable || !Loader.isModLoaded("LogisticsPipes")
                 || source == null || source.y < 0 || source.y > 255 || needs.isEmpty()) return null;
-        for (ItemKey item : needs.keySet()) {
-            if (item == null || item.isFluid() || item.meta == ItemKey.WILDCARD_META) return null;
-        }
-        if (!drawer(mc.theWorld.getTileEntity(source.x, source.y, source.z))) return null;
-
-        double x = mc.thePlayer.posX, y = mc.thePlayer.posY, z = mc.thePlayer.posZ;
-        BlockPos3 feet = new BlockPos3((int) Math.floor(x), (int) Math.floor(y), (int) Math.floor(z));
-        double best = Double.POSITIVE_INFINITY;
-        RequestTableFetch nearest = null;
-        for (Object entry : mc.theWorld.loadedTileEntityList) {
-            if (!(entry instanceof TileEntity t) || t.isInvalid()
-                    || !t.getClass().getName().equals("logisticspipes.pipes.basic.LogisticsTileGenericPipe")) continue;
-            double dx = t.xCoord + 0.5 - x, dy = t.yCoord + 0.5 - y, dz = t.zCoord + 0.5 - z;
-            double distance = dx * dx + dy * dy + dz * dz;
-            if (distance >= best) continue;
-            BlockPos3 target = new BlockPos3(t.xCoord, t.yCoord, t.zCoord);
-            if (!allowed(target, feet, needs)) continue;
-            try {
-                Object pipe = t.getClass().getField("pipe").get(t);
-                if (pipe == null || !pipe.getClass().getName().equals("logisticspipes.pipes.PipeBlockRequestTable")) continue;
-                Object inv = pipe.getClass().getField("inv").get(pipe);
-                if (inv == null) continue;
-                nearest = new RequestTableFetch(t, target, inv, needs, hint);
-                best = distance;
-            } catch (ReflectiveOperationException | LinkageError incompatible) {
-                return null;
+        if (!drawer(loaded(mc, source))) return null;
+        String world = StorageAccessConfig.get().worldId();
+        if (world.isEmpty()) return null;
+        RequestTableOrders orders = new RequestTableOrders(mc.mcDataDir.toPath().resolve("config/gtnhrts/lp_orders"),
+                world, mc.thePlayer.getUniqueID());
+        BlockPos3 required = null;
+        boolean compatible = true;
+        for (var entry : needs.entrySet()) {
+            if (entry.getValue() <= 0) continue;
+            ItemKey item = entry.getKey();
+            if (item == null || item.isFluid() || item.meta == ItemKey.WILDCARD_META) {
+                compatible = false;
+                continue;
+            }
+            var order = orders.read(item.canonicalKey());
+            if (order != null) {
+                if (required != null && !required.equals(order.table())) throw new IOException("多个请求桌有未收齐订单，请分别收货");
+                required = order.table();
             }
         }
-        return nearest;
+        BlockPos3 table = compatible ? select(mc, source, required, needs) : null;
+        if (table != null) {
+            TileEntity tile = loaded(mc, table);
+            if (tile != null) {
+                try {
+                    Object pipe = tile.getClass().getField("pipe").get(tile);
+                    Object inv = pipe.getClass().getField("inv").get(pipe);
+                    if (inv != null) return new RequestTableFetch(tile, table, inv, needs, hint, source, world, orders);
+                } catch (ReflectiveOperationException | RuntimeException | LinkageError incompatible) {
+                    // 不兼容时仅在没有在途订单的情况下回退。
+                }
+            }
+        }
+        if (required != null) throw new IOException("未收齐订单，请核对原请求桌 " + required);
+        return null;
+    }
+
+    private static TileEntity loaded(Minecraft mc, BlockPos3 pos) {
+        if (!mc.theWorld.blockExists(pos.x, pos.y, pos.z)) return null;
+        TileEntity tile = mc.theWorld.getTileEntity(pos.x, pos.y, pos.z);
+        return tile == null || tile.isInvalid() ? null : tile;
+    }
+
+    private static BlockPos3 select(Minecraft mc, BlockPos3 source, BlockPos3 required, Map<ItemKey, Integer> needs) {
+        double x = mc.thePlayer.posX, y = mc.thePlayer.posY, z = mc.thePlayer.posZ;
+        BlockPos3 feet = new BlockPos3((int) Math.floor(x), (int) Math.floor(y), (int) Math.floor(z));
+        Map<BlockPos3, Node> cache = new HashMap<>();
+        return RequestTableNetwork.nearest(source, required, x, y, z,
+                pos -> cache.computeIfAbsent(pos, p -> inspect(loaded(mc, p))), p -> allowed(p, feet, needs));
+    }
+
+    private static Node inspect(TileEntity tile) {
+        if (tile == null) return null;
+        if (drawer(tile)) return new Node(Kind.DRAWER, 0);
+        String type = tile.getClass().getName();
+        if (type.equals("logisticspipes.blocks.powertile.LogisticsPowerJunctionTileEntity")) return new Node(Kind.POWER, 0);
+        if (!type.equals("logisticspipes.pipes.basic.LogisticsTileGenericPipe")) return null;
+        try {
+            Object pipe = tile.getClass().getField("pipe").get(tile);
+            if (pipe == null) return null;
+            Kind kind = RequestTableNetwork.pipeKind(pipe.getClass().getName());
+            if (kind == null) return null;
+            var connected = tile.getClass().getMethod("isPipeConnected", ForgeDirection.class);
+            int mask = 0;
+            for (ForgeDirection side : ForgeDirection.VALID_DIRECTIONS) {
+                if (Boolean.TRUE.equals(connected.invoke(tile, side))) mask |= side.flag;
+            }
+            return new Node(kind, mask);
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError incompatible) {
+            return null;
+        }
     }
 
     private static boolean allowed(BlockPos3 target, BlockPos3 feet, Map<ItemKey, Integer> needs) {
@@ -145,7 +199,8 @@ final class RequestTableFetch {
 
     Status tick(Minecraft mc) {
         received = 0;
-        if (!allowed(pos, null, remaining)) return fail("仓储权限已变更");
+        if (!worldId.equals(StorageAccessConfig.get().worldId()) || !drawer(loaded(mc, source))
+                || !allowed(pos, null, remaining)) return fail("来源、维度或仓储权限已变更");
         if (window == null) {
             Status result = walk.tick(mc);
             if (result == Status.FAILED) return fail(walk.getFailureReason());
@@ -180,6 +235,16 @@ final class RequestTableFetch {
                 HeadlessContainerHelper.closeServerContainerSafely(mc);
                 return Status.DONE;
             }
+            batch = new RequestTableBatch();
+            try {
+                var pending = orders.read(key.canonicalKey());
+                if (pending != null) {
+                    if (!pos.equals(pending.table())) return fail("原请求桌已改变");
+                    batch.start(pending.quantity(), pending.quantity(), pending.quantity());
+                }
+            } catch (IOException ex) {
+                return fail("无法核对在途订单 " + ex.getMessage());
+            }
             sample = ItemKeyAdapter.toStack(key, 1);
             if (sample == null || !ItemKeyAdapter.stackMatches(sample, key)) return fail("无法识别 " + key.displayName);
         }
@@ -193,7 +258,15 @@ final class RequestTableFetch {
         lastGain = gain;
         if (++syncTicks < 60 && stableTicks < 8) return Status.RUNNING;
         int need = remaining.get(key);
+        boolean ordered = batch.pending();
         if (stableTicks < 8 || !batch.credit(gain, landed, need)) return fail("请核对背包内的 " + key.displayName);
+        if (ordered) {
+            try {
+                orders.credit(key.canonicalKey(), pos, gain);
+            } catch (IOException ex) {
+                return fail("到货记录未更新，请核对 " + key.displayName);
+            }
+        }
         received = gain;
         remaining.put(key, need - gain);
         if (need == gain) key = null;
@@ -207,10 +280,10 @@ final class RequestTableFetch {
         Slot dst = null;
         for (Object o : window.inventorySlots) {
             Slot slot = (Slot) o;
-            if (slot.inventory != mc.thePlayer.inventory) continue;
+            if (slot.inventory != mc.thePlayer.inventory || !slot.isItemValid(sample)) continue;
             ItemStack stack = slot.getStack();
             if (stack != null && !matches(stack)) continue;
-            int capacity = sample.getMaxStackSize() - amount(slot);
+            int capacity = Math.min(sample.getMaxStackSize(), slot.getSlotStackLimit()) - amount(slot);
             if (capacity <= 0) continue;
             space += capacity;
             if (dst == null || dst.getStack() == null) dst = slot;
@@ -218,7 +291,7 @@ final class RequestTableFetch {
         if (dst == null) {
             full = true;
             HeadlessContainerHelper.closeServerContainerSafely(mc);
-            return Status.DONE;
+            return fail("背包已满，无法取出 " + key.displayName);
         }
         int available = 0;
         boolean free = false;
@@ -232,19 +305,26 @@ final class RequestTableFetch {
         }
         int need = remaining.get(key);
         if (batch.ready(available) && src != null) {
+            if (!pos.equals(select(mc, source, pos, remaining))) return fail("管网或供货权限已改变");
             destination = dst;
             slotBefore = amount(dst);
             before = count(mc);
             lastGain = stableTicks = syncTicks = 0;
-            int move = Math.min(need, Math.min(amount(src), sample.getMaxStackSize() - slotBefore));
+            int room = Math.min(sample.getMaxStackSize(), dst.getSlotStackLimit()) - slotBefore;
+            int move = batch.limitMove(Math.min(need, Math.min(amount(src), room)));
             clicks.enqueueMoveExact(window, src, dst, move);
         } else if (batch.timedOut()) {
-            return fail(key.displayName + " 到货超时，请检查供能和管网连接");
+            return fail(key.displayName + " 到货超时，保留原订单，检查供能和管网后重试");
         } else if (available == 0 && !batch.pending()) {
             if (!free) return fail("请求桌已满");
+            if (!pos.equals(select(mc, source, pos, remaining))) return fail("管网或供货权限已改变");
             int quantity = batch.start(need, space, sample.getMaxStackSize());
             try {
-                Submit.send(mc, tile, sample, quantity);
+                Runnable submit = Submit.prepare(mc, tile, sample, quantity);
+                orders.submit(key.canonicalKey(), pos, quantity);
+                submit.run();
+            } catch (IOException ex) {
+                return fail("无法登记订单，已停止发送 " + key.displayName);
             } catch (LinkageError | RuntimeException ex) {
                 return fail("无法发送请求 " + ex.getClass().getSimpleName());
             }
@@ -254,10 +334,11 @@ final class RequestTableFetch {
 
     // Keep LP references out of classes loaded when the optional mod is absent.
     private static final class Submit {
-        static void send(Minecraft mc, TileEntity tile, ItemStack sample, int amount) {
-            MainProxy.sendPacketToServer(PacketHandler.getPacket(RequestSubmitPacket.class)
+        static Runnable prepare(Minecraft mc, TileEntity tile, ItemStack sample, int amount) {
+            var packet = PacketHandler.getPacket(RequestSubmitPacket.class)
                     .setDimension(MainProxy.getDimensionForWorld(mc.theWorld))
-                    .setStack(ItemIdentifier.get(sample).makeStack(amount)).setTilePos(tile));
+                    .setStack(ItemIdentifier.get(sample).makeStack(amount)).setTilePos(tile);
+            return () -> MainProxy.sendPacketToServer(packet);
         }
     }
 }
