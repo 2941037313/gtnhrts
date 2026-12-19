@@ -234,6 +234,16 @@ public final class BackpackStorageBridge {
         return WorldStation.isVirtualBackpackPos(pos);
     }
 
+    /** 从主背包调到快捷栏后，重试和库存记录必须使用实际的新槽位。 */
+    public static BlockPos3 prepareForOpen(Minecraft mc, BlockPos3 pos) {
+        if (pos.z != KIND_MAIN_INV || pos.x < 9 || pos.x >= mc.thePlayer.inventory.mainInventory.length) return pos;
+        ItemStack bag = mc.thePlayer.inventory.mainInventory[pos.x];
+        if (bag == null || !isAnyBackpackItem(bag)) return pos;
+        int slot = pickSafeHotbarSlot(mc.thePlayer);
+        if (!HeadlessContainerHelper.swapMainInventoryToHotbar(mc, pos.x, slot)) return pos;
+        return virtualPos(KIND_MAIN_INV, mc.thePlayer.inventory.currentItem);
+    }
+
     /** 纯 Java、支持无头测试的背包分类器（零 Minecraft 类引用，Bug #14）。 */
     public static final class Classifier {
         private Classifier() {}
@@ -542,11 +552,7 @@ public final class BackpackStorageBridge {
             if (slotIdx < 0 || slotIdx >= mc.thePlayer.inventory.mainInventory.length) return -1;
             ItemStack bag = mc.thePlayer.inventory.mainInventory[slotIdx];
             if (bag == null || !isAnyBackpackItem(bag)) return -1;
-            if (slotIdx >= 9) {
-                int hotbarTarget = pickSafeHotbarSlot(mc.thePlayer);
-                HeadlessContainerHelper.swapMainInventoryToHotbar(mc, slotIdx, hotbarTarget);
-                return 0; // 等待 3 tick 让服务端完成槽位交换同步，然后再右键打开
-            }
+            if (slotIdx >= 9) return 0; // 仅由 prepareForOpen 执行交换并跟踪新位置
             mc.thePlayer.inventory.currentItem = slotIdx;
             mc.playerController.updateController();
             ItemStack held = mc.thePlayer.inventory.getCurrentItem();

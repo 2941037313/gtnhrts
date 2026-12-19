@@ -31,6 +31,8 @@ public final class OreSimUiApi {
     private static final OreSimUiApi INSTANCE = new OreSimUiApi();
 
     public static final class OreSimStatusSnapshot {
+        public final int dimensionId;
+        public final String dimensionName;
         public final TerrainProfile terrain;
         public final VeinEvidence evidence;
         public final boolean predictionBlocked;
@@ -62,6 +64,8 @@ public final class OreSimUiApi {
                                     boolean showFluidFields,
                                     boolean showAllVeinsInEsp) {
             MiningManager mgr = MiningManager.get();
+            this.dimensionId = mgr.dimensionId();
+            this.dimensionName = mgr.dimensionName();
             this.terrain = mgr.getSeedCracker().getScanner().getTerrain();
             this.evidence = mgr.getVeinEvidence();
             this.predictionBlocked = mgr.isPredictionBlocked();
@@ -475,7 +479,7 @@ public final class OreSimUiApi {
     }
 
     // -------------------------------------------------------------------------
-    // SeedCracker 种子反推（1.7.10 结构 + GTNH 矿脉 -> S48 -> 64 位 GenLayer）
+    // SeedCracker 种子反推（结构求解，矿脉核验，群系还原高位）
     // -------------------------------------------------------------------------
 
     public static final class SeedCrackerSnapshot {
@@ -486,7 +490,9 @@ public final class OreSimUiApi {
         public final boolean autoScan;
         public final int scannedChunks;
         public final int dungeonCount;
-        public final double entropyBits;
+        public final String guidance;
+        public final int usableVeins;
+        public final Long pendingOreSeed;
         public final boolean canStartCrack;
         public final Long crackedSeed64;
         public final List<Long> crackedStructureSeeds;
@@ -501,8 +507,8 @@ public final class OreSimUiApi {
                                    boolean autoScan,
                                    int scannedChunks,
                                    int dungeonCount,
-                                   double entropyBits,
-                                   boolean canStartCrack,
+                                   String guidance,
+                                   boolean canStartCrack, int usableVeins, Long pendingOreSeed,
                                    Long crackedSeed64,
                                    List<Long> crackedStructureSeeds,
                                    List<SeedObservations.StructureObs> structures,
@@ -515,7 +521,9 @@ public final class OreSimUiApi {
             this.autoScan = autoScan;
             this.scannedChunks = scannedChunks;
             this.dungeonCount = dungeonCount;
-            this.entropyBits = entropyBits;
+            this.guidance = guidance;
+            this.usableVeins = usableVeins;
+            this.pendingOreSeed = pendingOreSeed;
             this.canStartCrack = canStartCrack;
             this.crackedSeed64 = crackedSeed64;
             this.crackedStructureSeeds = crackedStructureSeeds != null ? crackedStructureSeeds : Collections.emptyList();
@@ -528,23 +536,25 @@ public final class OreSimUiApi {
     public SeedCrackerSnapshot getSeedCrackerStatus() {
         GtnhSeedCracker cracker = MiningManager.get().getSeedCracker();
         WorldFeatureScanner scanner = cracker.getScanner();
-        List<SeedObservations.StructureObs> structs = scanner.getStructures();
+        List<SeedObservations.StructureObs> structs = GtnhSeedCrackerMath.validStructures(scanner.getStructures());
         List<SeedObservations.GtnhVeinObs> veins = scanner.getGtnhVeins();
         List<SeedObservations.BiomeObs> biomes = scanner.getBiomes();
-        double bits = scanner.getEstimatedBits();
-        // 统一委托 GtnhSeedCrackerMath.isReadyToCrack 判定是否满足反推条件：
-        // 支持 GTNH 三大原生结构反推器（单处精确结构或结构联合矿脉约束即可启动，无需强制凑齐 2 处 1.7 原版神殿）
-        boolean canStart = GtnhSeedCrackerMath.isReadyToCrack(structs, veins);
+        var world = Minecraft.getMinecraft().theWorld;
+        var pool = world == null ? null : GtnhOreSimulator.getDimensionPool(world, GtnhOreSimulator.getDimensionName(world));
+        var usable = cracker.usableVeins(pool);
+        var readiness = GtnhSeedCrackerMath.readiness(structs, scanner.getTerrain().conflict());
+        boolean canStart = readiness == GtnhSeedCrackerMath.Readiness.READY;
+        String guidance = cracker.guidance(readiness);
         return new SeedCrackerSnapshot(
                 cracker.getStatus(),
-                cracker.getStatusDetail(),
+                cracker.getStatus() == GtnhSeedCracker.Status.IDLE ? guidance : cracker.getStatusDetail(),
                 cracker.isRunning(),
                 cracker.getProgressFraction(),
                 MiningConfig.autoScanSeedFeatures,
                 scanner.getScannedChunkCount(),
                 scanner.getDungeons().size(),
-                bits,
-                canStart,
+                guidance,
+                canStart, usable.size(), cracker.pendingOreSeed(),
                 cracker.getCrackedSeed64(),
                 cracker.getCrackedStructureSeeds(),
                 structs,
@@ -567,7 +577,7 @@ public final class OreSimUiApi {
         }
         if (!applyManualSeed(seed.value(), seed.oreOnly(), persist)) return seedMismatch();
         if (seed.oreOnly()) {
-            return UiActionResult.ok(RtsI18n.zhEn("本次仅使用 S48 预测矿脉。", "Using S48 for ore predictions this session."));
+            return UiActionResult.ok(RtsI18n.zhEn("已为当前维度应用 S48。", "Applied S48 to this dimension."));
         }
         return UiActionResult.ok(RtsI18n.zhEn("已应用世界种子 ", "Applied world seed ") + seed.value());
     }
@@ -583,6 +593,14 @@ public final class OreSimUiApi {
         MiningConfig.save();
     }
 
+    private static boolean nearbyVillagers(Minecraft mc) {
+        for (Object entity : mc.theWorld.loadedEntityList) {
+            if (entity instanceof net.minecraft.entity.passive.EntityVillager villager
+                    && villager.getDistanceSqToEntity(mc.thePlayer) <= 64 * 64) return true;
+        }
+        return false;
+    }
+
     public UiActionResult scanLoadedChunksNow(int radiusChunks) {
         Minecraft mc = Minecraft.getMinecraft();
         if (mc == null || mc.theWorld == null || mc.thePlayer == null) {
@@ -591,9 +609,20 @@ public final class OreSimUiApi {
         int pcx = ((int) Math.floor(mc.thePlayer.posX)) >> 4;
         int pcz = ((int) Math.floor(mc.thePlayer.posZ)) >> 4;
         int r = Math.max(1, Math.min(8, radiusChunks));
-        int scanned = MiningManager.get().getSeedCracker().getScanner()
-                .scanLoadedChunksNow(mc.theWorld, pcx, pcz, r);
+        WorldFeatureScanner scanner = MiningManager.get().getSeedCracker().getScanner();
+        int scanned = scanner.scanLoadedChunksNow(mc.theWorld, pcx, pcz, r);
         MiningManager.get().refreshSurvey();
+        for (var obs : scanner.getStructures()) {
+            if ((obs.type == SeedObservations.StructureType.VILLAGE || obs.type == SeedObservations.StructureType.GTNH_VILLAGE)
+                    && !scanner.manual(obs) && Math.abs(obs.chunkX - pcx) <= r && Math.abs(obs.chunkZ - pcz) <= r) {
+                return UiActionResult.ok(obs.type.displayLabel() + RtsI18n.zhEn(" · 起始区块 ", " · Start chunk ")
+                        + obs.chunkX + ", " + obs.chunkZ);
+            }
+        }
+        if (scanned > 0 && nearbyVillagers(mc)) {
+            return UiActionResult.ok(RtsI18n.zhEn("附近有村民，尚未定位村庄中心。请靠近水井或村牌重扫。",
+                    "Villagers nearby. Rescan near the well or village sign to locate the start chunk."));
+        }
         return UiActionResult.ok(RtsI18n.zhEn("已扫描 " + scanned + " 个已加载区块（半径 " + r + "ch）。",
                 "Scanned " + scanned + " loaded chunks (radius " + r + "ch)."));
     }
@@ -605,7 +634,7 @@ public final class OreSimUiApi {
     public UiActionResult addStructureObservation(SeedObservations.StructureType type, int chunkX, int chunkZ) {
         if (type == null) return UiActionResult.fail("INVALID_TYPE", RtsI18n.zhEn("请选择 GTNH 结构类型。", "Please select a GTNH structure type."));
         // 按 GTNH 实际模组配置网格参数（spacing / separation / offsetRange）构造结构观测，而非固定 32/24 硬编码
-        SeedObservations.StructureObs obs = WorldFeatureScanner.createConfiguredStructureObs(type, chunkX, chunkZ);
+        SeedObservations.StructureObs obs = MiningManager.get().getSeedCracker().getScanner().configuredStructure(type, chunkX, chunkZ);
         if (!obs.isValidRegionOffset()) {
             int maxOff = Math.max(0, obs.offsetRange - 1);
             return UiActionResult.fail("INVALID_OFFSET",
@@ -640,14 +669,17 @@ public final class OreSimUiApi {
         MiningManager manager = MiningManager.get();
         GtnhSeedCracker cracker = manager.getSeedCracker();
         var world = mc.theWorld;
+        if (world.provider == null || world.provider.dimensionId != manager.dimensionId()) {
+            return UiActionResult.fail("SWITCHING", RtsI18n.zhEn("正在切换维度，请稍后重试。", "Dimension changing. Retry shortly."));
+        }
         long revision = manager.getSeedRevision();
         boolean started = cracker.startRecovery(world, result -> mc.func_152344_a((Runnable) () -> {
             // 工作线程结束后，用户可能已经换服、取消或手动修改了种子。
             if (mc.theWorld == world && manager.applyRecoveredSeed(result, revision)) invalidateCaches();
         }));
         return started
-                ? UiActionResult.ok(RtsI18n.zhEn("正在反推，按主世界类型核对候选种子。",
-                        "Checking seed candidates against the Overworld type."))
+                ? UiActionResult.ok(RtsI18n.zhEn("正在按当前维度的样本反推种子。",
+                        "Checking seeds against this dimension."))
                 : UiActionResult.fail("CRACK_FAILED", cracker.getStatusDetail());
     }
 

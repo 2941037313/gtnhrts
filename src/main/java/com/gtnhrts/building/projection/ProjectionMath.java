@@ -706,6 +706,7 @@ public final class ProjectionMath {
         REGION_BLACKLIST_RED,
         REGION_PASSIVE_ORANGE,
         REGION_LINE_PURPLE,
+        REGION_WORK_AREA,
         WRENCH_GOLD,
         NAV_BLUE
     }
@@ -740,6 +741,7 @@ public final class ProjectionMath {
                 if ("blacklist".equalsIgnoreCase(regionColorKind)) return ToolPreviewKind.REGION_BLACKLIST_RED;
                 if ("passive".equalsIgnoreCase(regionColorKind)) return ToolPreviewKind.REGION_PASSIVE_ORANGE;
                 if ("line".equalsIgnoreCase(regionColorKind)) return ToolPreviewKind.REGION_LINE_PURPLE;
+                if ("workArea".equalsIgnoreCase(regionColorKind)) return ToolPreviewKind.REGION_WORK_AREA;
                 return ToolPreviewKind.REGION_WHITELIST_GREEN;
             }
             case "WRENCH":
@@ -773,6 +775,7 @@ public final class ProjectionMath {
             case REGION_BLACKLIST_RED:   return new float[]{ 0.96F, 0.20F, 0.22F };
             case REGION_PASSIVE_ORANGE:  return new float[]{ 0.98F, 0.42F, 0.14F };
             case REGION_LINE_PURPLE:     return new float[]{ 0.56F, 0.38F, 1.00F };
+            case REGION_WORK_AREA:       return new float[]{ 0.27F, 0.61F, 1.00F };
             case WRENCH_GOLD:            return new float[]{ 1.00F, 0.82F, 0.24F };
             case NAV_BLUE:               return new float[]{ 0.38F, 0.78F, 1.00F };
             case NONE:

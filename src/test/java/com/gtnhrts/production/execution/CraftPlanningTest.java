@@ -1,7 +1,10 @@
 package com.gtnhrts.production.execution;
 
+import com.gtnhrts.production.recipe.IngredientSpec;
 import com.gtnhrts.production.recipe.ItemKey;
+import com.gtnhrts.production.recipe.ProductionPlan;
 import com.gtnhrts.production.recipe.ProductionQueue;
+import com.gtnhrts.production.recipe.RecipeStep;
 import com.gtnhrts.world.BlockPos3;
 import java.nio.file.Path;
 import java.util.List;
@@ -54,5 +57,60 @@ class CraftPlanningTest {
         queue.discardEntry(id);
         assertEquals(-1, queue.indexOfEntryId(restored.entryId));
         assertEquals(1, queue.size());
+    }
+
+    @Test void completedPlanIgnoresSurplusAndOtherProductionButNotAMissingToolOrNewAlternative() {
+        ItemKey tool = ItemKey.of("test:hammer");
+        ItemKey alt = ItemKey.of("test:other_plate");
+        ItemKey scrap = ItemKey.of("test:scrap");
+        RecipeStep recipe = new RecipeStep("pipe", RecipeStep.Kind.CRAFTING_3X3, "craft", 0, -1, 1,
+                List.of(IngredientSpec.consumedAny(List.of(PLATE, alt), 4, "plate"),
+                        IngredientSpec.nonConsumedCatalyst(tool)), List.of(), false, PIPE, 1, List.of());
+        ProductionPlan.PlannedStage stage = new ProductionPlan.PlannedStage(0, recipe, null, 1, 1,
+                Map.of(PLATE, 4), List.of(tool));
+        Map<ItemKey, Integer> stock = Map.of(PLATE, 40, tool, 1);
+        ProductionPlan plan = ProductionPlan.ok(PIPE, 1, List.of(stage), Map.of(PLATE, 4), stock, null);
+        assertFalse(CraftPlanning.stale(1, 1, stock, Map.of(PLATE, 4, tool, 1, scrap, 99),
+                Map.of(), Map.of(), plan, null));
+        assertTrue(CraftPlanning.stale(1, 1, stock, Map.of(PLATE, 3, tool, 1), Map.of(), Map.of(), plan, null));
+        assertTrue(CraftPlanning.stale(1, 1, stock, Map.of(PLATE, 40), Map.of(), Map.of(), plan, null));
+        assertTrue(CraftPlanning.stale(1, 1, stock, Map.of(PLATE, 40, tool, 1, alt, 4),
+                Map.of(), Map.of(), plan, null));
+        assertTrue(CraftPlanning.stale(1, 2, stock, stock, Map.of(), Map.of(), plan, null));
+        assertTrue(CraftPlanning.stale(1, 1, stock, stock, Map.of(), Map.of("pipe", "bender"), plan, null));
+    }
+
+    @Test void aFullBucketCannotAlsoSupplyTheFluidInputWhenTheTankRunsDry() {
+        ItemKey bucket = ItemKey.of("minecraft:water_bucket");
+        ItemKey water = ItemKey.fluid("water");
+        Map<ItemKey, Integer> stock = Map.of(bucket, 1, water, 3000);
+        Map<ItemKey, Integer> inputs = Map.of(bucket, 1, water, 1000);
+        RecipeStep recipe = new RecipeStep("mix", RecipeStep.Kind.GT_MACHINE, "mixer", 1, -1, 1,
+                List.of(IngredientSpec.consumed(bucket, 1), IngredientSpec.consumed(water, 1000)),
+                List.of(), false, PIPE, 1, List.of());
+        ProductionPlan.PlannedStage stage = new ProductionPlan.PlannedStage(0, recipe, null, 1, 1, inputs, List.of());
+        ProductionPlan plan = ProductionPlan.ok(PIPE, 1, List.of(stage), inputs, stock, null);
+        assertFalse(CraftPlanning.stale(1, 1, stock, Map.of(bucket, 1, water, 2000), Map.of(), Map.of(), plan, null));
+        assertTrue(CraftPlanning.stale(1, 1, stock, Map.of(bucket, 1, water, 1000), Map.of(), Map.of(), plan, null));
+    }
+
+    @Test void intermediateAndFluidCarriersRemainPartOfTheStartCheck() {
+        ItemKey empty = ItemKey.of("test:empty");
+        ItemKey water = ItemKey.fluid("water");
+        ItemKey bucket = ItemKey.of("minecraft:water_bucket");
+        Map<ItemKey, Integer> stock = Map.of(water, 2000, empty, 3, bucket, 1);
+        RecipeStep recipe = new RecipeStep("mix", RecipeStep.Kind.GT_MACHINE, "mixer", 1, -1, 1,
+                List.of(IngredientSpec.consumed(water, 1000), IngredientSpec.consumed(PLATE, 2)),
+                List.of(), false, PIPE, 1, List.of());
+        ProductionPlan.PlannedStage stage = new ProductionPlan.PlannedStage(0, recipe, null, 1, 1,
+                Map.of(water, 1000, PLATE, 2), List.of());
+        ProductionPlan plan = ProductionPlan.ok(PIPE, 1, List.of(stage), Map.of(water, 1000), stock, null);
+        for (Map<ItemKey, Integer> changed : List.of(
+                Map.of(water, 500, empty, 3, bucket, 1),
+                Map.of(water, 2000, empty, 2, bucket, 1),
+                Map.of(water, 2000, empty, 3),
+                Map.of(water, 2000, empty, 3, bucket, 1, PLATE, 1))) {
+            assertTrue(CraftPlanning.stale(1, 1, stock, changed, Map.of(), Map.of(), plan, empty));
+        }
     }
 }

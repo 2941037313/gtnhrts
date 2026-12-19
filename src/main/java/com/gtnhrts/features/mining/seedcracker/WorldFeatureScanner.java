@@ -13,6 +13,7 @@ import com.gtnhrts.features.mining.seedcracker.SeedObservations.StructureType;
 import gregtech.api.interfaces.IOreMaterial;
 import gregtech.common.ores.OreInfo;
 import gregtech.common.ores.OreManager;
+import com.gtnhrts.world.BlockPos3;
 import net.minecraft.block.Block;
 import net.minecraft.client.Minecraft;
 import net.minecraft.init.Blocks;
@@ -23,8 +24,7 @@ import net.minecraft.world.World;
 import net.minecraft.world.biome.BiomeGenBase;
 import net.minecraft.world.chunk.Chunk;
 
-import java.lang.reflect.Field;
-import java.lang.reflect.Method;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -42,7 +42,7 @@ import java.util.Set;
  * <p>无需依赖原版神殿，每客户端 tick 最多扫描周围 2 个已加载区块，自动识别采集：
  * <ul>
  *   <li><b>GTNH 现代村庄</b>（{@code VillageNames MapGenVillageVN} 50ch 网格：通过城镇中心命名木牌 + 旗帜 / 彩釉陶瓦 / 水井 {@code O(1)} 识别精确起始区块）</li>
- *   <li><b>LootGames 地下解谜地牢</b>（{@code LootGamesWorldGen}：通过 {@code PuzzleMasterBlock} TileEntity 在 {@code local(8,8)} 处 {@code O(1)} 精确识别）</li>
+ *   <li><b>LootGames 地下解谜地牢</b>（{@code LootGamesWorldGen}：通过区块中心的谜题大师、激活器或棋盘识别玩法）</li>
  *   <li><b>AE2 陨石</b>（{@code MeteoriteWorldGen}：通过原始天石包围的核心天石箱 {@code TileSkyChest} {@code O(1)} 采集方块级坐标，单颗提供 18.3 bits 熵！）</li>
  *   <li><b>VillageNames 雪屋 &amp; 海底神殿</b>、<b>Witchery 柳条人</b>（20ch 高频网格）以及兼容原版神殿</li>
  *   <li><b>GTNH 大型矿脉</b>（矿脉中心区块处的真实矿种组合与高度带）及生物群系采样点</li>
@@ -52,14 +52,59 @@ public final class WorldFeatureScanner {
     private static final int MAX_CHUNKS_PER_TICK = 2;
     private static final int MAX_BIOME_SAMPLES = 32;
 
-    /** 懒加载缓存的客户端模组结构网格参数（VillageNames / Witchery / LootGames / AE2），避免重复反射。 */
+    /** 懒加载缓存的客户端模组结构网格参数（VillageNames / Witchery），避免重复反射。 */
     private static volatile int[] cachedVnVillageGrid;
     private static volatile int[] cachedWitcheryGrid;
-    private static volatile int[] cachedLootGamesGrid;
-    private static volatile Integer cachedAe2Distance;
+    private DimensionStructures rules;
+    private final Set<StructureObs> fieldOnly = new LinkedHashSet<>();
+    private static final int[] CENTER = { 8 * 16 + 8 };
 
     private final Set<Long> scannedChunks = new HashSet<>();
     private final Set<StructureObs> structures = new LinkedHashSet<>();
+    private final Set<StructureObs> manualStructures = new HashSet<>();
+    // 雷达独立保留近期区块中心，不改变反推样本的数量和权重。
+    private final Map<Long, BiomeObs> exploredBiomes = new LinkedHashMap<>();
+    private long surveyRevision;
+    private final Map<StructureObs, LootGame> lootGames = new HashMap<>();
+
+    // 雷达用方块坐标，反推仍使用原始结构区块。附魔室不作为反推约束。
+    private final Map<StructureObs, BlockPos3> anchors = new HashMap<>();
+    private final Map<Long, List<BlockPos3>> enchantRooms = new HashMap<>();
+    // 随群系记录淘汰，每个区块缓存 256 列，避免用区块中心的高度代替山坡上另一处目标。
+    private final Map<Long, byte[]> surfaceHeights = new HashMap<>();
+
+    public synchronized BlockPos3 anchor(StructureObs obs) { return anchors.get(obs); }
+
+    public synchronized int surfaceAt(int x, int z) {
+        byte[] heights = surfaceHeights.get(GtnhOreSimMath.packChunkPos(x >> 4, z >> 4));
+        if (heights == null) return -1;
+        int height = Byte.toUnsignedInt(heights[((z & 15) << 4) | (x & 15)]);
+        return height == 0 ? -1 : height;
+    }
+
+    public synchronized List<BlockPos3> enchantingTables() {
+        List<BlockPos3> tables = new ArrayList<>();
+        enchantRooms.values().forEach(tables::addAll);
+        return tables;
+    }
+
+    public synchronized LootGame lootGame(StructureObs obs) {
+        return lootGames.getOrDefault(obs, LootGame.UNKNOWN);
+    }
+
+    public synchronized long surveyRevision() { return surveyRevision; }
+    public synchronized List<BiomeObs> exploredBiomes() { return List.copyOf(exploredBiomes.values()); }
+    public synchronized BiomeObs exploredAt(int cx, int cz) {
+        return exploredBiomes.get(GtnhOreSimMath.packChunkPos(cx, cz));
+    }
+
+    public synchronized boolean manual(StructureObs obs) { return manualStructures.contains(obs); }
+
+    private synchronized void observed(StructureObs obs, BlockPos3 pos) {
+        if (manualStructures.remove(obs)) structures.remove(obs);
+        if (structures.add(obs)) surveyRevision++;
+        if (pos != null && !pos.equals(anchors.put(obs, pos))) surveyRevision++;
+    }
     /** 记录高置信度（同时具备城镇木牌+城镇旗帜）的村庄区块键值，用于淘汰毗邻次级道路木牌。 */
     private final Set<Long> highConfidenceVillages = new HashSet<>();
     private record VeinCell(int dimension, int x, int z) {}
@@ -72,10 +117,27 @@ public final class WorldFeatureScanner {
 
     private int lastDimId = Integer.MIN_VALUE;
     private int scanCursor = 0;
+    public boolean scansSurface() { return rules != null && rules.surface(); }
+    public boolean predicts(StructureType type) { return rules != null && rules.predicts(type); }
+    public boolean hasPredictions() { return rules != null && rules.hasPredictions(); }
+    private record VillageRecheck(int cx, int cz, int due) {}
+    private final ArrayDeque<VillageRecheck> villageRechecks = new ArrayDeque<>();
+    private int scanTick;
 
     public synchronized void clear() {
         scannedChunks.clear();
+        villageRechecks.clear();
+        scanTick = 0;
+        rules = null;
+        fieldOnly.clear();
         structures.clear();
+        manualStructures.clear();
+        lootGames.clear();
+        anchors.clear();
+        surfaceHeights.clear();
+        enchantRooms.clear();
+        exploredBiomes.clear();
+        surveyRevision++;
         highConfidenceVillages.clear();
         gtnhVeins.clear();
         lastChange = null;
@@ -88,7 +150,7 @@ public final class WorldFeatureScanner {
     }
 
     /** 根据当前客户端加载的整合包配置构造具有精确实时网格参数的结构观测。 */
-    public static StructureObs createConfiguredStructureObs(StructureType type, int chunkX, int chunkZ) {
+    public StructureObs configuredStructure(StructureType type, int chunkX, int chunkZ) {
         if (type == StructureType.GTNH_VILLAGE) {
             int[] vg = resolveGtnhVillageGrid();
             if (vg[0] == 1) {
@@ -101,11 +163,11 @@ public final class WorldFeatureScanner {
             return new StructureObs(StructureType.WITCHERY_WICKER_MAN, chunkX, chunkZ, wg[0], wg[1]);
         }
         if (type == StructureType.LOOTGAMES_DUNGEON) {
-            int[] lg = resolveLootGamesGrid();
-            return new StructureObs(StructureType.LOOTGAMES_DUNGEON, chunkX, chunkZ, lg[0], lg[1]);
+            int spacing = rules != null && rules.lootSpacing() > 0 ? rules.lootSpacing() : type.spacing;
+            return new StructureObs(type, chunkX, chunkZ, spacing, spacing * 2 - 3);
         }
         if (type == StructureType.AE2_METEORITE) {
-            int grid = resolveAe2MeteoriteDistance();
+            int grid = rules == null ? type.spacing : rules.meteoriteDistance();
             int margin = Math.max(1, grid / 10);
             return new StructureObs(StructureType.AE2_METEORITE, chunkX, chunkZ, grid, Math.max(1, grid - 2 * margin));
         }
@@ -114,7 +176,11 @@ public final class WorldFeatureScanner {
 
     public synchronized void addManualStructure(StructureObs obs) {
         if (obs != null && obs.isValidRegionOffset()) {
-            structures.add(obs);
+            if (structures.add(obs)) {
+                fieldOnly.remove(obs);
+                manualStructures.add(obs);
+                surveyRevision++;
+            }
             // 手动录入的村庄观测视为高置信度锚点，防止被邻近自动扫描到的低置信度水井覆盖
             if (obs.type == StructureType.GTNH_VILLAGE || obs.type == StructureType.VILLAGE) {
                 highConfidenceVillages.add(GtnhOreSimMath.packChunkPos(obs.chunkX, obs.chunkZ));
@@ -125,8 +191,16 @@ public final class WorldFeatureScanner {
     public synchronized boolean removeStructure(StructureObs obs) {
         if (obs == null) return false;
         // 删除结构观测时同步移除对应的高置信度村庄区块标记
-        highConfidenceVillages.remove(GtnhOreSimMath.packChunkPos(obs.chunkX, obs.chunkZ));
-        return structures.remove(obs);
+        if (obs.type == StructureType.VILLAGE || obs.type == StructureType.GTNH_VILLAGE) {
+            highConfidenceVillages.remove(GtnhOreSimMath.packChunkPos(obs.chunkX, obs.chunkZ));
+            villageRechecks.removeIf(check -> check.cx() == obs.chunkX && check.cz() == obs.chunkZ);
+        }
+        manualStructures.remove(obs);
+        if (!structures.remove(obs)) return false;
+        lootGames.remove(obs);
+        anchors.remove(obs);
+        surveyRevision++;
+        return true;
     }
 
     public synchronized boolean removeGtnhVein(GtnhVeinObs obs) {
@@ -153,12 +227,32 @@ public final class WorldFeatureScanner {
         return obs != null && biomes.remove(obs);
     }
 
+    /** 雷达也显示生成规则未知的现场记录。它们不参与种子反推。 */
+    public synchronized List<StructureObs> radarStructures() {
+        var result = getStructures();
+        result.addAll(fieldOnly);
+        return result;
+    }
+
+    private synchronized void recordModStructure(StructureObs obs, BlockPos3 pos) {
+        if (predicts(obs.type) && obs.isValidRegionOffset()) {
+            observed(obs, pos);
+        } else if (!structures.contains(obs)) {
+            boolean added = fieldOnly.add(obs);
+            if (!pos.equals(anchors.put(obs, pos)) || added) surveyRevision++;
+        }
+    }
+
     public synchronized List<StructureObs> getStructures() {
         return new ArrayList<>(structures);
     }
 
     public synchronized List<GtnhVeinObs> getGtnhVeins() {
         return new ArrayList<>(gtnhVeins.values());
+    }
+
+    public synchronized int dimensionId() {
+        return lastDimId == Integer.MIN_VALUE ? 0 : lastDimId;
     }
 
     public synchronized TerrainProfile getTerrain() {
@@ -170,8 +264,9 @@ public final class WorldFeatureScanner {
         if (world == null || world.provider == null) return;
         int dim = world.provider.dimensionId;
         if (dim != lastDimId) {
-            scannedChunks.clear();
+            if (lastDimId != Integer.MIN_VALUE) clear();
             lastDimId = dim;
+            rules = DimensionStructures.load(dim, GtnhOreSimulator.getDimensionName(world));
             scanCursor = 0;
         }
         terrain.identify(world);
@@ -189,11 +284,6 @@ public final class WorldFeatureScanner {
         return scannedChunks.size();
     }
 
-    public synchronized double getEstimatedBits() {
-        // 按每条已采集结构观测的实际类型熵值（如 AE2 精确陨石 18.3b、村庄 8.6b）与 GTNH 矿脉样本精确汇总总信息熵
-        return GtnhSeedCrackerMath.estimateConstraintBits(new ArrayList<>(structures), new ArrayList<>(gtnhVeins.values()));
-    }
-
     /** 当 SeedCracker 扫描激活时，每客户端 tick 调用一次。 */
     public void tickScan(Minecraft mc) {
         if (mc == null || mc.theWorld == null || mc.thePlayer == null) return;
@@ -203,6 +293,27 @@ public final class WorldFeatureScanner {
 
         int pcx = ((int) Math.floor(mc.thePlayer.posX)) >> 4;
         int pcz = ((int) Math.floor(mc.thePlayer.posZ)) >> 4;
+        // 联机时牌子文本和旗帜可能晚于区块到达。只补查一次，不重新扫描矿石。
+        scanTick++;
+        for (int i = 0; i < MAX_CHUNKS_PER_TICK && !villageRechecks.isEmpty(); i++) {
+            VillageRecheck check = villageRechecks.peekFirst();
+            if (check.due() > scanTick) break;
+            villageRechecks.removeFirst();
+            if (!world.getChunkProvider().chunkExists(check.cx(), check.cz())) {
+                synchronized (this) {
+                    scannedChunks.remove(GtnhOreSimMath.packChunkPos(check.cx(), check.cz()));
+                }
+                continue;
+            }
+            Chunk loaded = world.getChunkFromChunkCoords(check.cx(), check.cz());
+            if (loaded != null && loaded.isChunkLoaded && !loaded.isEmpty()) {
+                inspectChunkTileEntities(world, loaded, check.cx(), check.cz(), true);
+            }
+        }
+        // 点击谜题大师后同一区块会换成激活器或棋盘，不能等到重新加载区块才更新玩法。
+        if (mc.thePlayer.ticksExisted % 10 == 0) {
+            refreshLootGame(world, pcx, pcz);
+        }
         int radius = 5;
         int side = radius * 2 + 1;
         int total = side * side;
@@ -224,7 +335,10 @@ public final class WorldFeatureScanner {
             Chunk chunk = world.getChunkFromChunkCoords(cx, cz);
             if (chunk == null || !chunk.isChunkLoaded || chunk.isEmpty()) continue;
             scannedThisTick++;
-            scanSingleChunk(world, dimId, chunk, cx, cz);
+            if (scanSingleChunk(world, dimId, chunk, cx, cz) && scansSurface()
+                    && VillageSurvey.start(cx, cz, resolveGtnhVillageGrid(), false).isValidRegionOffset()) {
+                villageRechecks.addLast(new VillageRecheck(cx, cz, scanTick + 40));
+            }
         }
     }
 
@@ -248,10 +362,36 @@ public final class WorldFeatureScanner {
     private boolean scanSingleChunk(World world, int dimId, Chunk chunk, int cx, int cz) {
         BiomeGenBase center = null;
         synchronized (this) {
+            // 非主世界只读取服务器发来的群系，不用主世界的地形生成器推算行星群系。
             if (dimId == 0) {
-                // 群系样本达到上限后仍要继续核对地形。尚未收到群系的区块留待下次扫描。
                 center = terrain.observe(chunk);
                 if (center == null) return false;
+            } else {
+                var sample = com.gtnhrts.compat.ChunkBiomeReader.sample(chunk, CENTER);
+                if (sample != null) center = sample[0];
+            }
+            if (center != null) {
+                long key = GtnhOreSimMath.packChunkPos(cx, cz);
+                BiomeObs previous = exploredBiomes.get(key);
+                if (previous == null || previous.biomeId != center.biomeID) {
+                    exploredBiomes.put(key, new BiomeObs(cx * 16 + 8, cz * 16 + 8, center.biomeID));
+                    if (exploredBiomes.size() > 8192) {
+                        long oldest = exploredBiomes.keySet().iterator().next();
+                        exploredBiomes.remove(oldest);
+                        surfaceHeights.remove(oldest);
+                    }
+                    surveyRevision++;
+                }
+                byte[] heights = surfaceHeights.computeIfAbsent(key, ignored -> new byte[256]);
+                boolean changed = false;
+                for (int i = 0; i < heights.length; i++) {
+                    byte height = (byte) Math.min(255, chunk.getHeightValue(i & 15, i >> 4));
+                    if (heights[i] != height) {
+                        heights[i] = height;
+                        changed = true;
+                    }
+                }
+                if (changed) surveyRevision++;
                 if (biomes.size() < MAX_BIOME_SAMPLES && (cx & 1) == 0 && (cz & 1) == 0) {
                     biomes.add(new BiomeObs(cx * 16 + 8, cz * 16 + 8, center.biomeID));
                 }
@@ -259,8 +399,11 @@ public final class WorldFeatureScanner {
             scannedChunks.add(GtnhOreSimMath.packChunkPos(cx, cz));
         }
 
-        // 2. O(tiles) 零开销 TileEntity 扫描：同时识别 GTNH 现代村庄、LootGames 地下地牢、AE2 陨石天石箱与刷怪笼地牢！
-        boolean foundVillageFromTiles = inspectChunkTileEntities(world, dimId, chunk, cx, cz);
+        // 激活器是普通方块，只遍历 TileEntity 会漏掉已抽取玩法的地牢。
+        inspectLootGame(world, chunk, cx, cz);
+        if (scansSurface()) inspectEnchantRooms(chunk, cx, cz);
+        boolean foundVillageFromTiles = inspectChunkTileEntities(world, chunk, cx, cz, false);
+        if (scansSurface() && !foundVillageFromTiles) detectFallbackVillageWell(world, chunk, cx, cz);
 
         // 3. 若当前区块是矿脉中心区块，则尝试识别其中的 GTNH 大型矿脉！
         try {
@@ -272,20 +415,17 @@ public final class WorldFeatureScanner {
             // 轻量级开发客户端环境下可能未安装可选依赖 GregTech5u
         }
 
-        // 4. 检测主世界方块级特征结构（雪屋、海底神殿、Witchery 柳条人、无木牌水井村庄及原版神殿）
-        if (dimId == 0) {
-            detectOverworldStructure(world, cx, cz, foundVillageFromTiles, center);
-        }
+        if (scansSurface()) detectSurfaceStructures(world, cx, cz, center);
         return true;
     }
 
     /**
      * 扫描单个已加载区块的 {@code chunkTileEntityMap}（复杂度 {@code O(tiles)}，无需遍历 65,536 个方块）：
-     * 一次性提取刷怪笼地牢、{@code VillageNames} 城镇中心木牌/旗帜、{@code LootGames} 地下解谜主控方块与 {@code AE2} 陨石天石箱。
+     * 一次性提取刷怪笼地牢、{@code VillageNames} 城镇中心木牌/旗帜与 {@code AE2} 陨石天石箱。
      *
      * @return 若通过城镇中心木牌或旗帜确认当前区块为村庄起始区块则返回 {@code true}
      */
-    private boolean inspectChunkTileEntities(World world, int dimId, Chunk chunk, int cx, int cz) {
+    private boolean inspectChunkTileEntities(World world, Chunk chunk, int cx, int cz, boolean villageOnly) {
         boolean detectedVillage = false;
         try {
             @SuppressWarnings("unchecked")
@@ -298,10 +438,10 @@ public final class WorldFeatureScanner {
             for (TileEntity te : teMap.values()) {
                 if (te == null) continue;
                 if (te instanceof TileEntityMobSpawner) {
-                    inspectDungeonFloor(world, te.xCoord, te.yCoord, te.zCoord);
+                    if (!villageOnly) inspectDungeonFloor(world, te.xCoord, te.yCoord, te.zCoord);
                     continue;
                 }
-                if (dimId != 0) continue;
+                // 资源维度也可能生成带村牌的村庄或天然陨石，观测只归当前扫描器。
 
                 if (te instanceof TileEntitySign) {
                     TileEntitySign sign = (TileEntitySign) te;
@@ -323,36 +463,17 @@ public final class WorldFeatureScanner {
                     continue;
                 }
 
-                // GTNH LootGames 地下解谜地牢：PuzzleMasterBlock 严格生成在 (chunkX*16 + 8, y, chunkZ*16 + 8)
-                if ((te.xCoord & 15) == 8 && (te.zCoord & 15) == 8
-                        && (teClsLower.contains("lootgames") || teClsLower.contains("puzzlemaster"))) {
-                    if (verifyNaturalLootGamesDungeon(world, te.xCoord, te.yCoord, te.zCoord)) {
-                        int[] lg = resolveLootGamesGrid();
-                        StructureObs obs = new StructureObs(StructureType.LOOTGAMES_DUNGEON, cx, cz, lg[0], lg[1]);
-                        if (obs.isValidRegionOffset()) {
-                            synchronized (this) {
-                                structures.add(obs);
-                            }
-                        }
-                    }
-                    continue;
-                }
-
                 // GTNH AE2 陨石核心天石箱：appeng.tile.storage.TileSkyChest（须被原始陨石天石包围以排除玩家搬回家的箱子）
-                if (teCls.equals("appeng.tile.storage.TileSkyChest") || teClsLower.endsWith("tileskychest")) {
+                if (!villageOnly && (teCls.equals("appeng.tile.storage.TileSkyChest") || teClsLower.endsWith("tileskychest"))) {
                     if (verifyNaturalAe2MeteoriteChest(world, te.xCoord, te.yCoord, te.zCoord)) {
                         StructureObs obs = StructureObs.ae2MeteoriteBlock(
-                                te.xCoord, te.zCoord, resolveAe2MeteoriteDistance());
-                        if (obs.isValidRegionOffset()) {
-                            synchronized (this) {
-                                structures.add(obs);
-                            }
-                        }
+                                te.xCoord, te.zCoord, rules.meteoriteDistance());
+                        recordModStructure(obs, new BlockPos3(te.xCoord, te.yCoord, te.zCoord));
                     }
                 }
             }
 
-            if (dimId == 0) {
+            if (townSigns != null || banners != null) {
                 if (townSigns != null && !townSigns.isEmpty()) {
                     boolean hasBanner = (banners != null && !banners.isEmpty());
                     if (!hasBanner) {
@@ -363,7 +484,8 @@ public final class WorldFeatureScanner {
                             }
                         }
                     }
-                    if (recordVillageCandidate(cx, cz, hasBanner)) {
+                    TileEntitySign sign = townSigns.get(0);
+                    if (recordVillageCandidate(cx, cz, hasBanner, new BlockPos3(sign.xCoord, sign.yCoord, sign.zCoord))) {
                         detectedVillage = true;
                     }
                 } else if (banners != null && !banners.isEmpty()) {
@@ -372,7 +494,7 @@ public final class WorldFeatureScanner {
                         if ((b.xCoord >> 4) == cx && (b.zCoord >> 4) == cz
                                 && (b.xCoord & 15) >= 2 && (b.zCoord & 15) >= 2
                                 && hasTownCenterDecorNear(world, b.xCoord, b.yCoord, b.zCoord)) {
-                            if (recordVillageCandidate(cx, cz, false)) {
+                            if (recordVillageCandidate(cx, cz, false, new BlockPos3(b.xCoord, b.yCoord, b.zCoord))) {
                                 detectedVillage = true;
                             }
                             break;
@@ -446,11 +568,12 @@ public final class WorldFeatureScanner {
      * 由于 GTNH 村庄最小间距为 30 区块（原版为 8 区块），8 区块半径内至多只属于同一个村庄：
      * 高置信度（城镇中心木牌 + 城镇旗帜）候选会自动覆盖半径 8 区块内的低置信度候选。
      */
-    private synchronized boolean recordVillageCandidate(int cx, int cz, boolean highConfidence) {
-        int[] vg = resolveGtnhVillageGrid();
-        StructureObs obs = (vg[0] == 1)
-                ? new StructureObs(StructureType.GTNH_VILLAGE, cx, cz, vg[1], vg[2])
-                : new StructureObs(StructureType.VILLAGE, cx, cz);
+    private boolean recordVillageCandidate(int cx, int cz, boolean highConfidence, BlockPos3 center) {
+        return recordVillageCandidate(VillageSurvey.start(cx, cz, resolveGtnhVillageGrid(), false), highConfidence, center);
+    }
+
+    private synchronized boolean recordVillageCandidate(StructureObs obs, boolean highConfidence, BlockPos3 center) {
+        int cx = obs.chunkX, cz = obs.chunkZ;
         if (!obs.isValidRegionOffset()) {
             return false;
         }
@@ -467,11 +590,16 @@ public final class WorldFeatureScanner {
                 long exKey = GtnhOreSimMath.packChunkPos(existing.chunkX, existing.chunkZ);
                 boolean exHigh = highConfidenceVillages.contains(exKey);
                 if (existing.chunkX == cx && existing.chunkZ == cz) {
+                    if (manualStructures.contains(existing) || existing.type != obs.type) return true;
+                    if (highConfidence || !anchors.containsKey(existing)) observed(existing, center);
                     if (highConfidence) highConfidenceVillages.add(exKey);
                     return true;
                 }
                 if (highConfidence && !exHigh) {
                     it.remove();
+                    anchors.remove(existing);
+                    manualStructures.remove(existing);
+                    surveyRevision++;
                     highConfidenceVillages.remove(exKey);
                 } else {
                     return false;
@@ -479,30 +607,89 @@ public final class WorldFeatureScanner {
             }
         }
 
-        structures.add(obs);
+        observed(obs, center);
         if (highConfidence) {
             highConfidenceVillages.add(GtnhOreSimMath.packChunkPos(cx, cz));
         }
         return true;
     }
 
-    /** 校验 {@code PuzzleMasterBlock} 周围确实存在至少 4 块天然 {@code lootgames:*} 地牢结构砖块，排除玩家手放方块。 */
-    private boolean verifyNaturalLootGamesDungeon(World world, int x, int y, int z) {
-        if (y < 5 || y > 120) return false;
-        int dungeonBlocks = 0;
-        for (int dx = -2; dx <= 2; dx += 2) {
-            for (int dz = -2; dz <= 2; dz += 2) {
-                for (int dy = -4; dy <= 1; dy++) {
-                    Block b = world.getBlock(x + dx, y + dy, z + dz);
-                    if (b == null || b == Blocks.air) continue;
-                    String reg = safeBlockName(b);
-                    if (reg.startsWith("lootgames:")) {
-                        dungeonBlocks++;
-                    }
+    /** 只读取已同步的区块，不请求加载，也不触发谜题。 */
+    public void refreshLootGame(World world, int cx, int cz) {
+        if (world.provider.dimensionId != lastDimId || !world.getChunkProvider().chunkExists(cx, cz)) return;
+        Chunk chunk = world.getChunkFromChunkCoords(cx, cz);
+        if (chunk != null && chunk.isChunkLoaded && !chunk.isEmpty()) inspectLootGame(world, chunk, cx, cz);
+    }
+
+    public void refreshEnchantRooms(World world, int cx, int cz) {
+        if (world.provider.dimensionId != lastDimId || !world.getChunkProvider().chunkExists(cx, cz)) return;
+        Chunk chunk = world.getChunkFromChunkCoords(cx, cz);
+        if (chunk != null && chunk.isChunkLoaded && !chunk.isEmpty()) inspectEnchantRooms(chunk, cx, cz);
+    }
+
+    private void inspectEnchantRooms(Chunk chunk, int cx, int cz) {
+        // DungeonsEnchant 在附魔台正上方五格放萤石。直接读方块，不依赖联机时方块实体同步的先后顺序。
+        // 地牢首层 Y=50，逐层下降 10 格。标准山地配置的附魔室在第二层。
+        List<BlockPos3> found = null;
+        for (int y = 50; y >= 10; y -= 10) {
+            for (int x = 0; x < 16; x++) {
+                for (int z = 0; z < 16; z++) {
+                    if (chunk.getBlock(x, y, z) != Blocks.enchanting_table
+                            || chunk.getBlock(x, y + 5, z) != Blocks.glowstone) continue;
+                    if (found == null) found = new ArrayList<>(1);
+                    found.add(new BlockPos3(cx * 16 + x, y, cz * 16 + z));
                 }
             }
         }
-        return dungeonBlocks >= 4;
+        long key = GtnhOreSimMath.packChunkPos(cx, cz);
+        synchronized (this) {
+            if (found == null) {
+                if (enchantRooms.remove(key) != null) surveyRevision++;
+            } else if (!found.equals(enchantRooms.put(key, found))) surveyRevision++;
+        }
+    }
+
+    private void inspectLootGame(World world, Chunk chunk, int cx, int cz) {
+        int x = cx * 16 + 8, z = cz * 16 + 8;
+        // 未开启时谜题大师在地板上方 3 格，抽取后激活器和游戏板都在地板上方 1 格。
+        for (int y = 4; y <= 120; y++) {
+            Block block = chunk.getBlock(8, y, 8);
+            if (block == null || block == Blocks.air || !block.getClass().getName().startsWith("ru.timeconqueror.lootgames.")) continue;
+            String id = safeBlockName(block);
+            LootGame game = LootGame.identify(id);
+            if ("lootgames:smart_subordinate".equals(id)) {
+                // 棋盘左上角主控距中心为半个棋盘加一圈边框，最大扫雷棋盘会跨区块。
+                for (int d = 2; d <= 10; d++) {
+                    if (!world.getChunkProvider().chunkExists((x - d) >> 4, (z - d) >> 4)) break;
+                    String corner = safeBlockName(world.getBlock(x - d, y, z - d));
+                    if (corner.endsWith("_master")) {
+                        game = LootGame.identify(corner);
+                        if (game != LootGame.UNKNOWN) break;
+                    }
+                }
+            }
+            if (game == LootGame.UNKNOWN) continue;
+            int floor = y - (game == LootGame.UNOPENED ? 3 : 1);
+            if (!hasDungeonFloor(chunk, floor)) continue;
+            synchronized (this) {
+                StructureObs room = configuredStructure(StructureType.LOOTGAMES_DUNGEON, cx, cz);
+                recordModStructure(room, new BlockPos3(x, y, z));
+                if (lootGames.put(room, game) != game) surveyRevision++;
+            }
+            return;
+        }
+    }
+
+    /** 只数房间地砖，棋盘本身不能作为天然地牢的证据。 */
+    private static boolean hasDungeonFloor(Chunk chunk, int y) {
+        int bricks = 0;
+        for (int x = 6; x <= 10; x += 2) {
+            for (int z = 6; z <= 10; z += 2) {
+                if ("lootgames:lootgamesdungeonwall".equals(safeBlockName(chunk.getBlock(x, y, z))) && ++bricks >= 4)
+                    return true;
+            }
+        }
+        return false;
     }
 
     /** 校验 {@code TileSkyChest} 为 {@code meta=0} 原始天石箱且周围 7x7x7 内包裹有 >=8 块天然原始陨石天石，彻底排除玩家搬回基地的天石箱。 */
@@ -544,7 +731,7 @@ public final class WorldFeatureScanner {
         }
         if (mossy >= 6 && (cobble + mossy) >= 18) {
             synchronized (this) {
-                dungeons.add(new DungeonObs(sx, sy, sz, cobble, mossy));
+                if (dungeons.add(new DungeonObs(sx, sy, sz, cobble, mossy))) surveyRevision++;
             }
         }
     }
@@ -561,9 +748,16 @@ public final class WorldFeatureScanner {
         Map<Integer, Integer> matMinY = new HashMap<>();
         Map<Integer, Integer> matMaxY = new HashMap<>();
 
+        int ceiling = 135;
+        if (pool.respectsHeights) {
+            for (VeinDef vein : pool.veins) ceiling = Math.max(ceiling, vein.maxY + 8);
+        } else {
+            ceiling = 255;
+        }
+        ceiling = Math.min(255, ceiling);
         for (int x = baseX + 2; x < baseX + 16; x += 2) {
             for (int z = baseZ + 2; z < baseZ + 16; z += 2) {
-                for (int y = 5; y <= 135; y++) {
+                for (int y = 0; y <= ceiling; y++) {
                     Block b = world.getBlock(x, y, z);
                     if (b == null || b == Blocks.stone || b == Blocks.air || b == Blocks.dirt
                             || b == Blocks.gravel || b == Blocks.water || b == Blocks.netherrack
@@ -625,7 +819,7 @@ public final class WorldFeatureScanner {
             int minRequiredBlocks = uniqueDefMats >= 2 ? 24 : 40;
             if (matched < minRequiredBlocks) continue;
             if (uniqueDefMats >= 2 && distinctPresent < 2) continue;
-            if (vMax < v.minY - 4 || vMin > v.maxY + 8) continue;
+            if (pool.respectsHeights && (vMax < v.minY - 4 || vMin > v.maxY + 8)) continue;
 
             int pri = matCounts.getOrDefault(v.primaryId, 0);
             int sec = matCounts.getOrDefault(v.secondaryId, 0);
@@ -654,10 +848,10 @@ public final class WorldFeatureScanner {
         }
     }
 
-    private void detectOverworldStructure(World world, int cx, int cz, boolean alreadyDetectedVillage, BiomeGenBase biome) {
+    private void detectSurfaceStructures(World world, int cx, int cz, BiomeGenBase biome) {
         int bx = cx * 16;
         int bz = cz * 16;
-        String bName = biome.biomeName != null ? biome.biomeName.toLowerCase(Locale.ROOT) : "";
+        String bName = biome != null && biome.biomeName != null ? biome.biomeName.toLowerCase(Locale.ROOT) : "";
 
         // 1. Witchery 柳条人（20x20 区块高频网格，6x8x5 干草块雕像在 4 个朝向下均 100% 落在 (cx, cz) 的 local 0..12 内！）
         detectWitcheryWickerMan(world, cx, cz, bx, bz);
@@ -665,25 +859,20 @@ public final class WorldFeatureScanner {
         // 2. VillageNames 雪屋（VNMapGenIgloo，在 RWG / BOP / 默认世界均启用，7x5x8 雪屋严格起点在 (cx*16, cz*16)）
         if (bName.contains("ice") || bName.contains("snow") || bName.contains("cold")
                 || bName.contains("frost") || bName.contains("arctic") || bName.contains("taiga")
-                || biome.getEnableSnow()) {
+                || (biome != null && biome.getEnableSnow()) || bName.contains("雪")) {
             detectGtnhIgloo(world, cx, cz, bx, bz);
         }
 
         // 3. VillageNames 海底神殿（StructureOceanMonument，中心区块 Y=48..58 含海晶石包裹的 2x2x2 金块核心）
-        if (bName.contains("ocean")) {
+        if (bName.contains("ocean") || bName.contains("海洋")) {
             detectGtnhOceanMonument(world, cx, cz, bx, bz);
         }
 
-        // 4. 村庄 6x6 起始水井兜底识别（当世界未启用新村庄木牌或木牌/旗帜均被破坏时，识别 2x2x3 封闭水井竖井）
-        if (!alreadyDetectedVillage) {
-            detectFallbackVillageWell(world, cx, cz, bx, bz);
-        }
-
         // 5. 沙漠神殿（同时兼容原版橙/蓝羊毛与 GTNH VillageNames 替换为染色硬化粘土的 1.8+ 样式，要求中心竖井在当前区块）
-        if (bName.contains("desert") || bName.contains("lush desert") || bName.contains("oasis")) {
+        if (bName.contains("desert") || bName.contains("lush desert") || bName.contains("oasis") || bName.contains("沙漠")) {
             int coloredTerracottaOrWool = 0;
             int sandstone = 0;
-            boolean hasTrapPlateOrCenterBlue = false;
+            BlockPos3 pyramid = null;
             for (int dx = 0; dx < 16; dx += 2) {
                 for (int dz = 0; dz < 16; dz += 2) {
                     for (int y = 50; y <= 82; y++) {
@@ -693,49 +882,47 @@ public final class WorldFeatureScanner {
                             if (meta == 1 || meta == 11) {
                                 coloredTerracottaOrWool++;
                                 if (meta == 11 && dx >= 8 && dx <= 12 && dz >= 8 && dz <= 12) {
-                                    hasTrapPlateOrCenterBlue = true;
+                                    pyramid = new BlockPos3(bx + dx, y, bz + dz);
                                 }
                             }
                         } else if (b == Blocks.sandstone) {
                             sandstone++;
                         } else if (b == Blocks.stone_pressure_plate) {
-                            hasTrapPlateOrCenterBlue = true;
+                            pyramid = new BlockPos3(bx + dx, y, bz + dz);
                         }
                     }
                 }
             }
-            if (!hasTrapPlateOrCenterBlue) {
+            if (pyramid == null) {
                 // 检查 (10, y, 10) 中心蓝色十字或地下压力板精确坐标
                 for (int y = 50; y <= 72; y++) {
                     Block cb = world.getBlock(bx + 10, y, bz + 10);
                     if (cb == Blocks.stone_pressure_plate
                             || ((cb == Blocks.stained_hardened_clay || cb == Blocks.wool)
                             && world.getBlockMetadata(bx + 10, y, bz + 10) == 11)) {
-                        hasTrapPlateOrCenterBlue = true;
+                        pyramid = new BlockPos3(bx + 10, y, bz + 10);
                         break;
                     }
                 }
             }
-            if (coloredTerracottaOrWool >= 6 && sandstone >= 25 && hasTrapPlateOrCenterBlue) {
+            if (coloredTerracottaOrWool >= 6 && sandstone >= 25 && pyramid != null) {
                 StructureObs obs = new StructureObs(StructureType.DESERT_PYRAMID, cx, cz);
                 if (obs.isValidRegionOffset()) {
-                    synchronized (this) {
-                        structures.add(obs);
-                    }
+                    observed(obs, pyramid);
                 }
             }
         }
 
         // 6. 女巫小屋
-        if (bName.contains("swamp") || bName.contains("bayou") || bName.contains("bog")) {
-            boolean hasCauldron = false;
+        if (bName.contains("swamp") || bName.contains("bayou") || bName.contains("bog") || bName.contains("沼泽")) {
+            BlockPos3 cauldron = null;
             boolean hasTable = false;
             int sprucePlanks = 0;
             for (int dx = 0; dx < 12; dx++) {
                 for (int dz = 0; dz < 12; dz++) {
                     for (int y = 62; y <= 76; y++) {
                         Block b = world.getBlock(bx + dx, y, bz + dz);
-                        if (b == Blocks.cauldron) hasCauldron = true;
+                        if (b == Blocks.cauldron) cauldron = new BlockPos3(bx + dx, y, bz + dz);
                         else if (b == Blocks.crafting_table) hasTable = true;
                         else if (b == Blocks.planks && world.getBlockMetadata(bx + dx, y, bz + dz) == 1) {
                             sprucePlanks++;
@@ -743,39 +930,33 @@ public final class WorldFeatureScanner {
                     }
                 }
             }
-            if (hasCauldron && hasTable && sprucePlanks >= 12) {
+            if (cauldron != null && hasTable && sprucePlanks >= 12) {
                 StructureObs obs = new StructureObs(StructureType.WITCH_HUT, cx, cz);
                 if (obs.isValidRegionOffset()) {
-                    synchronized (this) {
-                        structures.add(obs);
-                    }
+                    observed(obs, cauldron);
                 }
             }
         }
 
         // 7. 丛林神庙
-        if (bName.contains("jungle") || bName.contains("rainforest") || bName.contains("tropics")) {
+        if (bName.contains("jungle") || bName.contains("rainforest") || bName.contains("tropics") || bName.contains("丛林")) {
             int mossy = 0;
-            boolean hasDispenser = false;
-            boolean hasMechanism = false;
+            BlockPos3 mechanism = null;
             for (int dx = 0; dx < 15; dx += 2) {
                 for (int dz = 0; dz < 15; dz += 2) {
                     for (int y = 55; y <= 95; y++) {
                         Block b = world.getBlock(bx + dx, y, bz + dz);
                         if (b == Blocks.mossy_cobblestone) mossy++;
-                        else if (b == Blocks.dispenser) hasDispenser = true;
-                        else if (b == Blocks.tripwire_hook || b == Blocks.sticky_piston || b == Blocks.lever) {
-                            hasMechanism = true;
+                        else if (b == Blocks.dispenser || b == Blocks.tripwire_hook || b == Blocks.sticky_piston || b == Blocks.lever) {
+                            mechanism = new BlockPos3(bx + dx, y, bz + dz);
                         }
                     }
                 }
             }
-            if (mossy >= 18 && (hasDispenser || hasMechanism)) {
+            if (mossy >= 18 && mechanism != null) {
                 StructureObs obs = new StructureObs(StructureType.JUNGLE_TEMPLE, cx, cz);
                 if (obs.isValidRegionOffset()) {
-                    synchronized (this) {
-                        structures.add(obs);
-                    }
+                    observed(obs, mechanism);
                 }
             }
         }
@@ -804,6 +985,7 @@ public final class WorldFeatureScanner {
         }
         if (!hitHay) return;
 
+        BlockPos3 base = null;
         int hayCount = 0;
         int minY = 256;
         int maxY = -1;
@@ -812,7 +994,10 @@ public final class WorldFeatureScanner {
                 for (int y = yLo - 2; y <= yHi + 4; y++) {
                     if (world.getBlock(bx + dx, y, bz + dz) == Blocks.hay_block) {
                         hayCount++;
-                        if (y < minY) minY = y;
+                        if (y < minY) {
+                            minY = y;
+                            base = new BlockPos3(bx + dx, y, bz + dz);
+                        }
                         if (y > maxY) maxY = y;
                     }
                 }
@@ -820,9 +1005,7 @@ public final class WorldFeatureScanner {
         }
         // ComponentWickerMan 为 8 格高的站立干草巨像（约 26 块干草，跨度 >= 6 层），可完全区分村庄低矮干草堆！
         if (hayCount >= 20 && (maxY - minY) >= 5) {
-            synchronized (this) {
-                structures.add(probe);
-            }
+            observed(probe, base);
         }
     }
 
@@ -832,7 +1015,7 @@ public final class WorldFeatureScanner {
         if (!probe.isValidRegionOffset()) return;
 
         int snowBlocks = 0;
-        boolean hasCarpet = false;
+        BlockPos3 carpet = null;
         boolean hasTable = false;
         boolean hasFurnace = false;
         boolean hasTorchOrIce = false;
@@ -845,17 +1028,15 @@ public final class WorldFeatureScanner {
                 for (int y = yLo; y <= yHi; y++) {
                     Block b = world.getBlock(bx + dx, y, bz + dz);
                     if (b == Blocks.snow) snowBlocks++;
-                    else if (b == Blocks.carpet) hasCarpet = true;
+                    else if (b == Blocks.carpet) carpet = new BlockPos3(bx + dx, y, bz + dz);
                     else if (b == Blocks.crafting_table) hasTable = true;
                     else if (b == Blocks.furnace || b == Blocks.lit_furnace) hasFurnace = true;
                     else if (b == Blocks.redstone_torch || b == Blocks.ice) hasTorchOrIce = true;
                 }
             }
         }
-        if (snowBlocks >= 18 && hasCarpet && hasTable && hasFurnace && hasTorchOrIce) {
-            synchronized (this) {
-                structures.add(probe);
-            }
+        if (snowBlocks >= 18 && carpet != null && hasTable && hasFurnace && hasTorchOrIce) {
+            observed(probe, carpet);
         }
     }
 
@@ -864,6 +1045,7 @@ public final class WorldFeatureScanner {
         StructureObs probe = new StructureObs(StructureType.GTNH_OCEAN_MONUMENT, cx, cz);
         if (!probe.isValidRegionOffset()) return;
 
+        BlockPos3 core = null;
         int goldBlocks = 0;
         int prismarineOrLantern = 0;
         for (int dx = 3; dx <= 12; dx++) {
@@ -873,6 +1055,7 @@ public final class WorldFeatureScanner {
                     if (b == null || b == Blocks.air || b == Blocks.water || b == Blocks.flowing_water) continue;
                     if (b == Blocks.gold_block) {
                         goldBlocks++;
+                        core = new BlockPos3(bx + dx, y, bz + dz);
                     } else {
                         String reg = safeBlockName(b);
                         if (reg.contains("prismarine") || reg.contains("sealantern") || reg.contains("sea_lantern")) {
@@ -883,21 +1066,34 @@ public final class WorldFeatureScanner {
             }
         }
         if (goldBlocks >= 8 && prismarineOrLantern >= 16) {
-            synchronized (this) {
-                structures.add(probe);
-            }
+            observed(probe, core);
         }
     }
 
     /** 当城镇木牌与旗帜缺失时，通过检测村庄起始组件 {@code ComponentVillageStartPiece} 标志性的 2x2x3 封闭水井竖井与井顶盖兜底识别村庄。 */
-    private void detectFallbackVillageWell(World world, int cx, int cz, int bx, int bz) {
-        int[] vg = resolveGtnhVillageGrid();
-        StructureObs probe = (vg[0] == 1)
-                ? new StructureObs(StructureType.GTNH_VILLAGE, cx, cz, vg[1], vg[2])
-                : new StructureObs(StructureType.VILLAGE, cx, cz);
-        if (!probe.isValidRegionOffset()) return;
+    private void detectFallbackVillageWell(World world, Chunk chunk, int cx, int cz) {
+        int[] grid = resolveGtnhVillageGrid();
+        int bx = cx << 4, bz = cz << 4;
+        // 资源服可能沿用原版村庄。只有井的位置、深度和井亭都吻合时才采用原版网格。
+        if (lastDimId != 0) {
+            StructureObs classic = VillageSurvey.start(cx, cz, grid, true);
+            if (classic.isValidRegionOffset()) {
+                int waterY = VillageSurvey.classicWellY((x, y, z) -> {
+                    Block b = chunk.getBlock(x, y, z);
+                    if (isWaterBlock(b)) return VillageSurvey.Part.WATER;
+                    if (b == Blocks.cobblestone || b == Blocks.sandstone) return VillageSurvey.Part.MASONRY;
+                    if (b == Blocks.fence) return VillageSurvey.Part.POST;
+                    return VillageSurvey.Part.OTHER;
+                }, chunk.getTopFilledSegment() + 15);
+                if (waterY >= 0) {
+                    recordVillageCandidate(classic, true, new BlockPos3(bx + 4, waterY, bz + 4));
+                    return;
+                }
+            }
+        }
+        if (!VillageSurvey.start(cx, cz, grid, false).isValidRegionOffset()) return;
 
-        // ComponentVillageStartPiece 起始 6x6 水井严格生成于 (cx*16 + 2, cz*16 + 2)，中心 2x2 水柱位于 local (4..5, 4..5)
+        // 兼容 VillageNames 调整过位置和材质的井。
         for (int wx = 3; wx <= 10; wx++) {
             for (int wz = 3; wz <= 10; wz++) {
                 int topY = world.getTopSolidOrLiquidBlock(bx + wx, bz + wz);
@@ -907,7 +1103,7 @@ public final class WorldFeatureScanner {
                     if (!isWater2x2(world, bx + wx, wy - 1, bz + wz)) continue;
                     if (!isWater2x2(world, bx + wx, wy - 2, bz + wz)) continue;
                     if (hasWellWallRingAndRoof(world, bx + wx, wy, bz + wz)) {
-                        recordVillageCandidate(cx, cz, false);
+                        recordVillageCandidate(cx, cz, false, new BlockPos3(bx + wx, wy, bz + wz));
                         return;
                     }
                 }
@@ -1017,48 +1213,4 @@ public final class WorldFeatureScanner {
         }
     }
 
-    /** 读取 LootGames 主世界菱形网格边长（GTNH 2.9.x 默认 rhombus=20 -> bound=37）。 */
-    public static int[] resolveLootGamesGrid() {
-        int[] cached = cachedLootGamesGrid;
-        if (cached != null) return cached;
-        try {
-            Class<?> cls = Class.forName("ru.timeconqueror.lootgames.common.config.LGConfigs");
-            Object general = cls.getField("GENERAL").get(null);
-            Field wgField = general.getClass().getField("worldGen");
-            Object wg = wgField.get(general);
-            Method m = wg.getClass().getMethod("getWorldGenRhombusSize", int.class);
-            int rhombus = Math.max(5, ((Number) m.invoke(wg, 0)).intValue());
-            int[] res = {rhombus, rhombus * 2 - 3};
-            cachedLootGamesGrid = res;
-            return res;
-        } catch (Throwable ignored) {
-            int[] res = {20, 37};
-            cachedLootGamesGrid = res;
-            return res;
-        }
-    }
-
-    /** 读取 AE2 主世界陨石网格最小间距（GTNH 2.9.x 默认 707 格）。 */
-    public static int resolveAe2MeteoriteDistance() {
-        Integer cached = cachedAe2Distance;
-        if (cached != null) return cached;
-        int dist = 707;
-        try {
-            Class<?> cls = Class.forName("appeng.core.AEConfig");
-            Object inst = cls.getField("instance").get(null);
-            String[] entries = (String[]) cls.getField("minMeteoriteDistance").get(inst);
-            if (entries != null) {
-                for (String e : entries) {
-                    if (e == null) continue;
-                    String[] parts = e.split("=");
-                    if (parts.length == 2 && "0".equals(parts[0].trim())) {
-                        dist = Math.max(8, Integer.parseInt(parts[1].trim()));
-                        break;
-                    }
-                }
-            }
-        } catch (Throwable ignored) {}
-        cachedAe2Distance = dist;
-        return dist;
-    }
 }

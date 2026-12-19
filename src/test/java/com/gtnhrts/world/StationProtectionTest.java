@@ -87,11 +87,7 @@ class StationProtectionTest {
         Map<ItemKey, Integer> stock = new LinkedHashMap<>();
         stock.put(iron, 8);
         stock.put(coal, 23);
-        Field field = StationRegistry.class.getDeclaredField("storageContents");
-        field.setAccessible(true);
-        @SuppressWarnings("unchecked")
-        Map<BlockPos3, Map<ItemKey, Integer>> cache = (Map<BlockPos3, Map<ItemKey, Integer>>) field.get(registry);
-        cache.put(inside, stock);
+        cacheInside(stock);
         assertEquals(stock, registry.collectAvailableStock(null));
         int before = access.getRevision();
         lines.putLine(line);
@@ -192,5 +188,34 @@ class StationProtectionTest {
         assertFalse(access.isStorageReadable(inside, outside));
         access.rememberChestPartner(inside, null);
         assertTrue(access.isStorageReadable(inside, outside, iron));
+    }
+
+    private void cacheInside(Map<ItemKey, Integer> stock) throws ReflectiveOperationException {
+        Field field = StationRegistry.class.getDeclaredField("storageContents");
+        field.setAccessible(true);
+        @SuppressWarnings("unchecked")
+        Map<BlockPos3, Map<ItemKey, Integer>> cache = (Map<BlockPos3, Map<ItemKey, Integer>>) field.get(registry);
+        cache.put(inside, stock);
+    }
+
+    @Test
+    void returningToSupplyOriginUsesCurrentPermissionsAndRealCachedAmounts() throws ReflectiveOperationException {
+        Map<ItemKey, Integer> stock = new LinkedHashMap<>();
+        stock.put(iron, 6);
+        cacheInside(stock);
+        BlockPos3 remoteBench = inside.offset(access.getStorageScanRadius() + 1, 0, 0);
+        assertTrue(registry.estimateStockAt(null, remoteBench).isEmpty());
+        assertEquals(6, registry.estimateStockAt(null, outside).get(iron));
+        stock.put(iron, 2);
+        assertEquals(2, registry.estimateStockAt(null, outside).get(iron));
+        assertTrue(registry.estimateStockAt(null, remoteBench).isEmpty());
+        access.setTransferMode(inside, StorageAccessConfig.TransferMode.DEPOSIT_ONLY);
+        assertTrue(registry.estimateStockAt(null, outside).isEmpty());
+        access.setTransferMode(inside, StorageAccessConfig.TransferMode.DEFAULT);
+        lines.putLine(ProductionLine.passive("test", "保护", region, emptyList(), emptyList()));
+        assertTrue(registry.estimateStockAt(null, outside).isEmpty());
+        lines.clearAllInMemory();
+        access.addBlacklistBlock(inside);
+        assertTrue(registry.estimateStockAt(null, outside).isEmpty());
     }
 }

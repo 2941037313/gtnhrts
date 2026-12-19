@@ -58,27 +58,15 @@ public final class TrNeiSkinRenderer {
         if (lw >= 64 && lh >= 120) {
             LiquidGlassRenderer.drawGlassSurface(lx, ly, lw, lh, 14.0, pal.trmShellBg(), dockAlpha, true, false);
             if (!theme.trueGlass && lw >= 84 && lh >= 160) {
-                LiquidGlassRenderer.drawRoundedRect(lx + 6, ly + 8, lw - 12, lh - 16, 10.0, pal.trmWorkspaceBg());
+                LiquidGlassRenderer.drawRoundedRect(lx + 6, ly + 8, lw - 12, lh - 16, 10.0, RtsTheme.withAlpha(pal.trmWorkspaceBg(), 0.55f));
             }
             if (NeiBridge.getBookmarkCount() == 0 && !NeiBridge.isItemHovered(screen)) {
-                RtsTrueTypeFont fHead = RtsTrueTypeFont.bold(12.5f);
-                RtsTrueTypeFont fTip = RtsTrueTypeFont.regular(11.0f);
                 int cx = lx + lw / 2;
-                int cy = ly + 28;
-                int headCol = theme.trueGlass ? 0xE6F2FAFF : pal.ink;
-                int tipCol = theme.trueGlass ? 0xC8DCEBFF : pal.muted;
-                String bmTitle = RtsI18n.zhEn("NEI 书签栏", "NEI Bookmarks");
-                String bmTip1 = RtsI18n.zhEn("悬停物品按 [A] 收藏", "Hover & press [A] to bookmark");
-                String bmTip2 = RtsI18n.zhEn("左键选择 · 右键配方", "L-Click Select · R-Click Usage");
-                if (theme.trueGlass) {
-                    fHead.drawCenteredShadow(bmTitle, cx, cy, headCol);
-                    fTip.drawCenteredShadow(bmTip1, cx, cy + 20, tipCol);
-                    fTip.drawCenteredShadow(bmTip2, cx, cy + 38, tipCol);
-                } else {
-                    fHead.drawCentered(bmTitle, cx, cy, headCol);
-                    fTip.drawCentered(bmTip1, cx, cy + 20, tipCol);
-                    fTip.drawCentered(bmTip2, cx, cy + 38, tipCol);
-                }
+                int cy = ly + lh / 2;
+                RtsIcons.draw(RtsIcons.Icon.PIN, cx, cy - 14, 20, pal.muted);
+                var tip = RtsTrueTypeFont.regular(11.0f);
+                String hint = RtsI18n.zhEn("悬停物品按 A 收藏", "Press A to bookmark");
+                tip.drawCentered(tip.trim(hint, lw - 16), cx, cy + 6, pal.muted);
             }
         }
 
@@ -107,7 +95,7 @@ public final class TrNeiSkinRenderer {
                     int wellY = Math.max(ry + 38, UiScaleFrame.fromMcGuiY(ip[1], screen.height) - 2);
                     int wellB = Math.min(rb - 38, UiScaleFrame.fromMcGuiY(ip[1] + ip[3], screen.height) + 2);
                     if (wellB - wellY >= 40) {
-                        LiquidGlassRenderer.drawRoundedRect(rx + 6, wellY, rw - 12, wellB - wellY, 10.0, pal.trmWorkspaceBg());
+                        LiquidGlassRenderer.drawRoundedRect(rx + 6, wellY, rw - 12, wellB - wellY, 10.0, RtsTheme.withAlpha(pal.trmWorkspaceBg(), 0.55f));
                     }
                 }
             }

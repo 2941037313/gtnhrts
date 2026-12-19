@@ -53,4 +53,11 @@ class MultiblockPowerTest {
         higher.add(B, 128, 2);
         assertEquals(1901, higher.blastFurnaceHeat(0, 1801));
     }
+
+    @org.junit.jupiter.api.Test
+    void hammerIncludesBusesInFrontOfRecessedController() {
+        org.junit.jupiter.api.Assertions.assertArrayEquals(new int[]{8, 12, 63, 69, 19, 23},
+                GtMachineInspector.MultiblockEnvelopePolicy.computeEnvelopeBounds(10, 64, 20, 0, 1,
+                        "MTESteamForgeHammer", "gt.recipe.hammer"));
+    }
 }

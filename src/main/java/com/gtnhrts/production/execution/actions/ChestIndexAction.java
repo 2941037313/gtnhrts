@@ -684,12 +684,14 @@ public final class ChestIndexAction {
         wirelessCooldownTicks = (res == 0) ? 3 : 12;
     }
 
+    private BlockPos3 openedBag;
+
     private void tickVirtualBackpackIndex(Minecraft mc, BlockPos3 vpos) {
         Container open = HeadlessContainerHelper.getOpenServerContainer(mc);
         if (open != null) {
             holdTicks++;
             if (holdTicks >= 4) {
-                StationRegistry.get().recordOpenStorageContainer(vpos, open);
+                StationRegistry.get().recordOpenStorageContainer(openedBag != null ? openedBag : vpos, open);
                 StationRegistry.get().flushStorageCacheIfNeeded(true);
                 HeadlessContainerHelper.closeServerContainerSafely(mc);
                 forceRefreshPositions.remove(vpos);
@@ -719,7 +721,16 @@ public final class ChestIndexAction {
             advanceNext();
             return;
         }
-        int res = BackpackStorageBridge.tryOpenVirtualBackpack(mc, vpos);
+        if (openedBag == null) {
+            BlockPos3 actual = BackpackStorageBridge.prepareForOpen(mc, vpos);
+            if (!actual.equals(vpos)) {
+                StationRegistry.get().invalidateBackpack(vpos);
+                openedBag = actual;
+                wirelessCooldownTicks = 3;
+                return;
+            }
+        }
+        int res = BackpackStorageBridge.tryOpenVirtualBackpack(mc, openedBag != null ? openedBag : vpos);
         if (res < 0) {
             forceRefreshPositions.remove(vpos);
             advanceNext();
@@ -754,6 +765,7 @@ public final class ChestIndexAction {
     }
 
     private void advanceNext() {
+        openedBag = null;
         currentOpen = null;
         wirelessOpening = false;
         wirelessRetries = 0;

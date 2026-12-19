@@ -62,6 +62,24 @@ class MiningSeedTest {
     }
 
     @Test
+    void dimensionsHaveSeparateKeysAndClearingOnePreservesTheOtherWorlds() {
+        var p = new Properties();
+        String main = MiningSeed.dimensionKey(SERVER, 0);
+        String resource = MiningSeed.dimensionKey(SERVER, 42);
+        String planet = MiningSeed.dimensionKey(SERVER, -42);
+        assertEquals(SERVER, main);
+        MiningSeed.storeWorldSeed(p, main, 7);
+        MiningSeed.storeWorldSeed(p, resource, 8);
+        p.setProperty(planet, "S48=9");
+        assertEquals(new MiningSeed(8, false), MiningSeed.read(p, resource));
+        assertNull(MiningSeed.read(p, MiningSeed.dimensionKey("mp:other", -42)));
+        MiningSeed.remove(p, resource);
+        assertNull(MiningSeed.read(p, resource));
+        assertEquals(new MiningSeed(7, false), MiningSeed.read(p, main));
+        assertEquals(new MiningSeed(9, true), MiningSeed.read(p, planet));
+    }
+
+    @Test
     void emptyOrMalformedRecordDoesNotCreateASeed() {
         var p = new Properties();
         assertNull(MiningSeed.read(p, SERVER));

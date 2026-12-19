@@ -1,7 +1,5 @@
 package com.gtnhrts.production.execution.actions;
 
-import com.gtnhrts.world.StorageAccessConfig;
-
 import com.gtnhrts.navigation.control.InputOverrideHandler;
 
 import com.cleanroommc.modularui.value.sync.FluidSlotSyncHandler;
@@ -60,6 +58,7 @@ public final class MachineRecoveryHarvestAction implements IExecutionStep {
     private int drainAttempts;
     private int fluidDelay;
     private FluidSlotSyncHandler pendingDrainTank;
+    private boolean drainWholeStack;
     private int waitWorkingTicks;
     private int itemsExtracted;
     private String failureReason = "";
@@ -120,10 +119,11 @@ public final class MachineRecoveryHarvestAction implements IExecutionStep {
         }
     }
 
-    // 多方块仓室不一定独立登记。重查所属控制器，避免保护区更新后继续执行旧的回收列表。
+    // getRecoveryStation 同时复查控制器的白名单和全部仓室的工作区、禁令。
+    // 仓室只需仍属于这台机器，不要求另外加入机器白名单。
     private boolean canVisit(BlockPos3 target) {
         WorldStation old = owners.get(target);
-        if (old == null || !StorageAccessConfig.get().isStationPermitted(target, null)) return false;
+        if (old == null) return false;
         WorldStation live = StationRegistry.get().getRecoveryStation(old.pos);
         if (live == null || old.type != live.type || old.metaTileId != live.metaTileId
                 || !java.util.Objects.equals(old.machineId, live.machineId)) return false;
@@ -256,10 +256,12 @@ public final class MachineRecoveryHarvestAction implements IExecutionStep {
                     for (FluidSlotSyncHandler fh : FluidGuiHelper.findFluidHandlers(open)) {
                         FluidStack cur = fh.getValue();
                         if (cur != null && cur.getFluid() != null && cur.amount > 0 && fh.canDrainSlot()) {
-                            Slot emptyCell = FluidGuiHelper.findPlayerSlotWithEmptyContainer(slots, cur);
-                            if (emptyCell != null) {
+                            FluidGuiHelper.DrainFit fit = FluidGuiHelper.findDrainContainer(slots, cur, java.util.Collections.emptyMap());
+                            if (fit != null) {
                                 drainAttempts++;
-                                clicker.enqueueLeftClick(open, emptyCell.slotNumber);
+                                drainWholeStack = MachineProcessAction.DrainBatch.plan(cur.amount, fit.unitMb(), cur.amount,
+                                        fit.source().getStack().stackSize, fit.room(), true).wholeStack();
+                                clicker.enqueueLeftClick(open, fit.source().slotNumber);
                                 pendingDrainTank = fh;
                                 fluidDelay = 1;
                                 return Status.RUNNING;
@@ -308,7 +310,7 @@ public final class MachineRecoveryHarvestAction implements IExecutionStep {
             }
             ItemStack cursor = mc.thePlayer.inventory.getItemStack();
             if (cursor != null) {
-                FluidGuiHelper.clickFluidSlot(pendingDrainTank, true);
+                FluidGuiHelper.clickFluidSlot(pendingDrainTank, drainWholeStack);
             }
             pendingDrainTank = null;
             fluidDelay = 3;

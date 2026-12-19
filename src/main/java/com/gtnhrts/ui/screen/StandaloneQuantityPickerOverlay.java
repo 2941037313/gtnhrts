@@ -79,6 +79,7 @@ public final class StandaloneQuantityPickerOverlay {
             ui.beginFrame();
             overlays.render(mc.fontRenderer, ui, vw, vh, vmx, vmy, toastConsumer);
             ui.renderPopups(vw, vh, vmx, vmy);
+            ui.renderDeferredTooltip(vw, vh);
             LiquidGlassRenderer.renderThemeWave(vw, vh);
         } finally {
             UiScaleFrame.end();

@@ -66,6 +66,10 @@ public final class CauldronWashAction implements IExecutionStep {
         this.inputKey = foundIn;
     }
 
+    public boolean needsStorageSpace() {
+        return refillBucket != null && refillBucket.needsStorageSpace();
+    }
+
     public WorldStation getStation() {
         return station;
     }
@@ -157,6 +161,7 @@ public final class CauldronWashAction implements IExecutionStep {
                     ItemKey empty = ItemKeyAdapter.fromStack(mc.thePlayer.inventory.mainInventory[emptySlot]);
                     ItemKey filled = ItemKey.of("minecraft:bucket".equals(empty.registryId)
                             ? "minecraft:water_bucket" : "IguanaTweaksTConstruct:clayBucketWater");
+                    failureReason = "";
                     refillBucket = new WaterFillAction(empty, filled);
                 }
                 Status status = refillBucket.tick(mc);

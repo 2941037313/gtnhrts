@@ -503,7 +503,7 @@ boolean forwardUnhandledMouseClicked(double mouseX, double mouseY, int button) {
     @Override
     protected void mouseMovedOrUp(int mouseX, int mouseY, int button) {
         if (button >= 0) {
-            this.builder3dHud.mouseReleased();
+            if (this.builder3dHud.mouseReleased(mouseX, mouseY, button)) return;
         }
         mouseReleased((double) mouseX, (double) mouseY, button);
         if (button == this.legacyDragButton) {
@@ -522,7 +522,7 @@ boolean forwardUnhandledMouseClicked(double mouseX, double mouseY, int button) {
     }
     @Override
     protected void mouseClickMove(int mouseX, int mouseY, int button, long timeSinceLastClick) {
-        if (!this.blueprintNameWindowPanel.isOpen() && this.builder3dHud.mouseDragged(mouseX)) {
+        if (!this.blueprintNameWindowPanel.isOpen() && this.builder3dHud.mouseDragged(mouseX, mouseY)) {
             return;
         }
         if (!this.blueprintNameWindowPanel.isOpen()

@@ -136,6 +136,37 @@ public final class RtsCursorRay {
         }
     }
 
+    @FunctionalInterface
+    public interface Projector {
+        /** 返回标准化屏幕坐标，镜头后的点返回 null。 */
+        double[] project(double x, double y, double z);
+    }
+
+    /** 让 HUD 手柄和世界拾取使用同一帧的镜头。每帧只需取一次，绘制时无需再读 GL。 */
+    public static Projector worldProjector(Minecraft mc) {
+        Entity camera = mc.renderViewEntity;
+        if (camera == null || mc.displayHeight <= 0 || mc.displayWidth <= 0) return null;
+        CapturedFrame frame = capturedFrame;
+        long now = System.nanoTime();
+        if (frame != null && frame.matches(camera, mc.displayWidth, mc.displayHeight, now)) {
+            return (x, y, z) -> RtsCursorRayMath.projectWorldToNdc(x, y, z, frame.modelview,
+                    frame.projection, frame.viewerX, frame.viewerY, frame.viewerZ);
+        }
+
+        float tick = MinecraftCompat.renderPartialTicks(mc);
+        double vx = camera.lastTickPosX + (camera.posX - camera.lastTickPosX) * tick;
+        double vy = camera.lastTickPosY + (camera.posY - camera.lastTickPosY) * tick;
+        double vz = camera.lastTickPosZ + (camera.posZ - camera.lastTickPosZ) * tick;
+        double[] view = RtsCursorRayMath.buildMc1710ModelView(camera.yOffset,
+                camera.prevRotationYaw + (camera.rotationYaw - camera.prevRotationYaw) * tick,
+                camera.prevRotationPitch + (camera.rotationPitch - camera.prevRotationPitch) * tick,
+                mc.gameSettings != null && mc.gameSettings.thirdPersonView == 0
+                        ? RtsCursorRayMath.MC_1710_FIRST_PERSON_Z_SHIFT : 0.0D);
+        double[] projection = RtsCursorRayMath.buildPerspective(resolveEffectiveFovDegrees(mc, tick, frame, now),
+                (double) mc.displayWidth / mc.displayHeight, 0.05D, 1024.0D);
+        return (x, y, z) -> RtsCursorRayMath.projectWorldToNdc(x, y, z, view, projection, vx, vy, vz);
+    }
+
     public static Snapshot capture(Minecraft minecraft) {
         Entity camera = minecraft == null ? null : minecraft.renderViewEntity;
         if (minecraft == null || camera == null) {

@@ -5,6 +5,8 @@ import com.gtnhrts.api.ui.StorageUiApi.StorageConfigSnapshot;
 import com.gtnhrts.api.ui.UiActionResult;
 import com.gtnhrts.client.RtsI18n;
 import com.gtnhrts.world.BlockPos3;
+import com.gtnhrts.world.StorageAccessConfig;
+import com.gtnhrts.world.StorageAccessConfig.MachineRule;
 import com.gtnhrts.world.PassiveBlacklistStore.Region;
 
 import java.util.ArrayList;
@@ -12,7 +14,15 @@ import java.util.List;
 
 /** 名单页的单格或区域。只列出显式单格，不把大框展开为逐格列表。 */
 record StorageListRow(Kind kind, BlockPos3 block, Region region) {
-    enum Kind { WHITELIST, BLACKLIST, PASSIVE }
+    enum Kind { WHITELIST, BLACKLIST, PASSIVE, MACHINE_ALLOW, MACHINE_DENY }
+
+    static List<StorageListRow> all(StorageUiApi storage, StorageAccessConfig rules) {
+        List<StorageListRow> rows = from(storage.getConfig(), storage.getPassiveBlockedRegions());
+        for (BlockPos3 p : storage.getPassiveBlockedBlocks()) rows.add(new StorageListRow(Kind.PASSIVE, p, null));
+        for (BlockPos3 p : rules.machineMarks(MachineRule.WHITELIST)) rows.add(new StorageListRow(Kind.MACHINE_ALLOW, p, null));
+        for (BlockPos3 p : rules.machineMarks(MachineRule.BLACKLIST)) rows.add(new StorageListRow(Kind.MACHINE_DENY, p, null));
+        return rows;
+    }
 
     static List<StorageListRow> from(StorageConfigSnapshot cfg, List<Region> passive) {
         List<StorageListRow> rows = new ArrayList<>();
@@ -29,7 +39,10 @@ record StorageListRow(Kind kind, BlockPos3 block, Region region) {
     }
 
     String coordinates() {
-        if (block != null) return block.toString();
+        return block != null ? block.toString() : bounds(region);
+    }
+
+    static String bounds(Region region) {
         long width = (long) region.maxX - region.minX + 1;
         long height = (long) region.maxY - region.minY + 1;
         long depth = (long) region.maxZ - region.minZ + 1;
@@ -41,6 +54,18 @@ record StorageListRow(Kind kind, BlockPos3 block, Region region) {
     UiActionResult remove(StorageUiApi storage) {
         // 快照更新前可能发生了换色或切框。按原对象重新定位，不能沿用之前的行号。
         boolean removed;
+        if (kind == Kind.MACHINE_ALLOW || kind == Kind.MACHINE_DENY) {
+            StorageAccessConfig rules = StorageAccessConfig.get();
+            MachineRule old = kind == Kind.MACHINE_ALLOW ? MachineRule.WHITELIST : MachineRule.BLACKLIST;
+            if (rules.machineRule(block) != old) return stale();
+            rules.setMachineRule(block, MachineRule.DEFAULT);
+            return UiActionResult.ok(RtsI18n.zhEn("已移除机器标记 ", "Machine mark cleared ") + block);
+        }
+        if (kind == Kind.PASSIVE && block != null) {
+            if (!storage.getPassiveBlockedBlocks().contains(block)) return stale();
+            storage.removePassiveBlock(block);
+            return UiActionResult.ok(RtsI18n.zhEn("已移除单格保护 ", "Protection cleared ") + block);
+        }
         if (kind == Kind.PASSIVE) {
             removed = storage.removePassiveRegion(storage.getPassiveBlockedRegions().indexOf(region));
         } else {

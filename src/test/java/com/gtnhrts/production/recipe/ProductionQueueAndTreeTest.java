@@ -257,6 +257,27 @@ class ProductionQueueAndTreeTest {
     }
 
     @Test
+    void changingGlobalPinsLeavesExplicitOrderChoicesAlone() {
+        ProductionQueue queue = new ProductionQueue();
+        String key = BRONZE_PLATE.canonicalKey();
+        queue.addWithPinnedRecipe(BRONZE_PLATE, null, 2, "bender");
+        var order = queue.getSelectedEntry();
+        queue.addOrIncrement(BRONZE_PLATE, null, 1);
+        var normal = queue.getSelectedEntry();
+        assertFalse(queue.unpinRecipe(key));
+        queue.pinRecipe(BRONZE_PLATE, "hammer");
+        assertEquals("bender", queue.getEffectivePinnedRecipes(order).get(key));
+        assertEquals("hammer", queue.getEffectivePinnedRecipes(normal).get(key));
+        assertTrue(queue.unpinRecipe(key));
+        assertEquals("bender", queue.getEffectivePinnedRecipes(order).get(key));
+        assertNull(queue.getEffectivePinnedRecipes(normal).get(key));
+        queue.pinRecipe(BRONZE_PLATE, "bender");
+        queue.clearPinnedRecipes();
+        assertEquals("bender", queue.getEffectivePinnedRecipes(order).get(key));
+        assertNull(queue.getEffectivePinnedRecipes(normal).get(key));
+    }
+
+    @Test
     void diagnosticRecipeBelongsToOneOrderAndSurvivesRetry() {
         ProductionQueue queue = new ProductionQueue();
         IRecipeSource source = plateRecipes();
@@ -354,6 +375,34 @@ class ProductionQueueAndTreeTest {
     }
 
     @Test
+    void patternStopsForMissingMachineOrMaterialsEvenWithAFeasibleAlternative(@TempDir Path dir) {
+        var queue = new ProductionQueue();
+        queue.useSuccessfulRecipeWorld(dir.resolve("world.json").toFile());
+        var source = plateRecipes();
+        var recipes = source.findRecipesProducing(BRONZE_PLATE);
+        var machine = recipes.get(0);
+        var table = WorldStation.craftingStation(new BlockPos3(0, 64, 0), "Table");
+        var hammer = WorldStation.gtMachine(new BlockPos3(1, 64, 0), machine.machineId, "Hammer", 1, 102, -1);
+        queue.addOrIncrement(BRONZE_PLATE, null, 2);
+        var row = queue.getSelectedEntry();
+        var stock = Map.of(BRONZE_INGOT, 4, GT_HAMMER, 1);
+        queue.replanAll(stock, List.of(table), source);
+        assertTrue(row.getLastPlan().success);
+        String pin = PinnedRecipeSpec.encodeIndexedChoice(machine);
+        assertTrue(queue.savePattern(BRONZE_PLATE, pin));
+        assertNull(row.getLastPlan());
+        queue.replanAll(stock, List.of(table), source);
+        assertFalse(row.getLastPlan().success);
+        assertFalse(row.getLastPlan().routeStationShortfalls.isEmpty());
+        queue.replanAll(Map.of(BRONZE_INGOT, 2), List.of(hammer), source);
+        assertFalse(row.getLastPlan().success);
+        assertTrue(row.getLastPlan().missing.stream().anyMatch(g -> BRONZE_INGOT.equals(g.item) && g.missingCount == 1));
+        queue.replanAll(stock, List.of(hammer), source);
+        assertTrue(row.getLastPlan().success);
+        assertEquals(machine.recipeId, row.getLastPlan().rootTree.recipe.recipeId);
+    }
+
+    @Test
     void disabledRecipeOverridesPinsUntilRestoredAndIsIsolatedByWorld(@TempDir Path tmp) {
         ProductionQueue queue = new ProductionQueue();
         java.io.File world = tmp.resolve("world.json").toFile();
@@ -362,6 +411,7 @@ class ProductionQueueAndTreeTest {
         RecipeStep machine = source.findRecipesProducing(BRONZE_PLATE).get(0);
         RecipeStep hand = source.findRecipesProducing(BRONZE_PLATE).get(1);
         String pin = PinnedRecipeSpec.encode(machine);
+        queue.pinRecipe(BRONZE_PLATE, pin); // 显式保存旧版钉选；下单本身不再写入全局设置。
         queue.addNewEntryWithPinnedRecipe(BRONZE_PLATE, null, 2, pin);
         ProductionQueue.QueueEntry row = queue.getSelectedEntry();
         row.setRoutePin(BRONZE_PLATE, PinnedRecipeSpec.encodeIndexedChoice(machine));

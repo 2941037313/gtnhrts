@@ -194,6 +194,16 @@ public final class LiquidGlassRenderer {
         RtsTheme.ThemeDef theme = RtsTheme.active();
         RtsTheme.Palette pal = RtsTheme.resolvedPalette(theme);
 
+        // 指挥台和 NEI 侧栏使用半透明色层，保留原有九宫格绘制路径。
+        if (isRootShell && !theme.trueGlass) {
+            float opacity = Math.max(0.8f, Math.min(1f, tintAlpha));
+            int top = RtsTheme.blendColor(tintRgb, 0xFFFFFFFF, pal.dark ? 0.035f : 0.12f);
+            int edge = RtsTheme.withAlpha(pal.dark ? 0xFFFFFFFF : pal.ink, pal.dark ? 0.18f : 0.13f);
+            drawSdfPanel(x, y, w, h, r, RtsTheme.withAlpha(top, opacity),
+                    RtsTheme.withAlpha(tintRgb, Math.min(1f, opacity + 0.035f)), edge,
+                    1f, pal.dark ? 0.42f : 0.2f, 24f, 8f, 0f, -1f);
+            return;
+        }
         int fill;
         if (theme.trueGlass) {
             // 为旧版玻璃主题提供清爽的半透明分层面板，避免背景模糊带来的兼容性风险

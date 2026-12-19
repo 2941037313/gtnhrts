@@ -318,6 +318,7 @@ public final class GtMachineInspector {
         try {
             if (!(te instanceof IGregTechTileEntity)) return null;
             IMetaTileEntity mte = ((IGregTechTileEntity) te).getMetaTileEntity();
+            if (mte == null) return null;
             if (mte instanceof MTEBasicMachine) {
                 MTEBasicMachine bm = (MTEBasicMachine) mte;
                 int inputStart = bm.getInputSlot();
@@ -369,6 +370,8 @@ public final class GtMachineInspector {
         if (!(te instanceof IGregTechTileEntity)) return null;
         IGregTechTileEntity gte = (IGregTechTileEntity) te;
         IMetaTileEntity mte = gte.getMetaTileEntity();
+        // 区块刚加载时，客户端可能还没收到具体机型。下一轮扫描再识别。
+        if (mte == null) return null;
 
         // 1. GT5U 单方块机器
         if (mte instanceof MTEBasicMachine) {
@@ -655,6 +658,12 @@ public final class GtMachineInspector {
         collectHatches(multi.mOutputBusses, outBuses);
         collectHatches(multi.mInputHatches, inHatches);
         collectHatches(multi.mOutputHatches, outHatches);
+        // GT++ 的蒸汽总线单独保存在基类里，标准列表可能只同步了蒸汽输入仓。
+        boolean steamHammer = "MTESteamForgeHammer".equals(multi.getClass().getSimpleName());
+        if (steamHammer) {
+            collectSteamBuses(multi, "mSteamInputs", inBuses);
+            collectSteamBuses(multi, "mSteamOutputs", outBuses);
+        }
         if (multi.mEnergyHatches != null) {
             for (MTEHatchEnergy hatch : multi.mEnergyHatches) {
                 if (hatch == null || hatch.getBaseMetaTileEntity() == null) continue;
@@ -665,7 +674,10 @@ public final class GtMachineInspector {
         }
         boolean hasDirectHatches = !inBuses.isEmpty() || !outBuses.isEmpty()
                 || !inHatches.isEmpty() || !outHatches.isEmpty();
-        boolean collectHatchesViaBfs = MultiblockEnvelopePolicy.shouldCollectHatchesViaBfs(hasDirectHatches);
+        boolean collectHatchesViaBfs = MultiblockEnvelopePolicy.shouldCollectHatchesViaBfs(hasDirectHatches)
+                || (steamHammer && (inBuses.isEmpty() || outBuses.isEmpty()));
+        boolean scanHammerInput = steamHammer && inBuses.isEmpty();
+        boolean scanHammerOutput = steamHammer && outBuses.isEmpty();
         // 远程客户端可能只同步了输入输出仓。单独补扫能源仓，保持已绑定的物流仓不变。
         boolean scanPower = power.needsScan();
 
@@ -745,9 +757,9 @@ public final class GtMachineInspector {
                         boolean isMeHatch = hCls.endsWith("ME") || hCls.contains("BusME")
                                 || hCls.contains("HatchInputME") || hCls.contains("HatchOutputME");
                         if (!isMeHatch && (hmte instanceof MTEHatchInputBus || hCls.contains("SteamBusInput"))) {
-                            inBuses.add(next);
+                            if (!steamHammer || scanHammerInput) inBuses.add(next);
                         } else if (!isMeHatch && (hmte instanceof MTEHatchOutputBus || hCls.contains("SteamBusOutput"))) {
-                            outBuses.add(next);
+                            if (!steamHammer || scanHammerOutput) outBuses.add(next);
                         } else if (!isMeHatch && hmte instanceof MTEHatchInput) {
                             inHatches.add(next);
                         } else if (!isMeHatch && hmte instanceof MTEHatchOutput) {
@@ -837,7 +849,11 @@ public final class GtMachineInspector {
             int minDy = -4;
             int maxDy = 8;
 
-            if (cls.contains("electricblastfurnace") || map.contains("blastfurnace")) {
+            if (cls.equals("mtesteamforgehammer")) {
+                // StructureLib buildPiece(2, 5, 1)，控制器在第二排，前面也能放总线。
+                int centerX = cx + backX, centerZ = cz + backZ;
+                return new int[]{centerX - 2, centerX + 2, cy - 1, cy + 5, centerZ - 2, centerZ + 2};
+            } else if (cls.contains("electricblastfurnace") || map.contains("blastfurnace")) {
                 halfWidth = 1;
                 depthBack = 2;
                 minDy = 0;
@@ -1008,10 +1024,20 @@ public final class GtMachineInspector {
         return false;
     }
 
-    private static void collectHatches(List<? extends IMetaTileEntity> hatches, Set<BlockPos3> dest) {
+    private static void collectSteamBuses(Object controller, String name, Set<BlockPos3> dest) {
+        Field field = ReflectionCache.findField(controller.getClass(), name);
+        if (field == null) return;
+        try {
+            if (field.get(controller) instanceof List<?> buses) collectHatches(buses, dest);
+        } catch (IllegalAccessException ignored) {
+            // 未同步的列表交由客户端结构扫描补全。
+        }
+    }
+
+    private static void collectHatches(List<?> hatches, Set<BlockPos3> dest) {
         if (hatches == null) return;
-        for (IMetaTileEntity h : hatches) {
-            if (h == null) continue;
+        for (Object hatch : hatches) {
+            if (!(hatch instanceof IMetaTileEntity h)) continue;
             IGregTechTileEntity base = h.getBaseMetaTileEntity();
             if (base != null) {
                 dest.add(new BlockPos3(base.getXCoord(), base.getYCoord(), base.getZCoord()));

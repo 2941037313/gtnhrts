@@ -79,4 +79,16 @@ class ChestSnapshotTest {
         assertFalse(StorageCacheStore.needsChestRescan(d, 22, slots));
         assertFalse(StorageCacheStore.needsChestRescan(c, 42, Map.of()));
     }
+
+    @Test
+    void movedBackpackExpiresEvenWhenStationListWasClearedBeforeRefresh() {
+        BlockPos3 stale = new BlockPos3(6, WorldStation.VIRTUAL_BACKPACK_Y, 0);
+        BlockPos3 live = new BlockPos3(8, WorldStation.VIRTUAL_BACKPACK_Y, 0);
+        var stock = new java.util.HashMap<>(Map.of(stale, 100, live, 20, a, 1));
+        var capacity = new java.util.HashMap<>(Map.of(stale, 3, a, 2));
+        assertTrue(StationRegistry.pruneBackpacks(java.util.Set.of(live), new java.util.HashMap<>(), stock, capacity));
+        assertEquals(Map.of(live, 20, a, 1), stock);
+        assertEquals(Map.of(a, 2), capacity);
+        assertFalse(StationRegistry.pruneBackpacks(java.util.Set.of(live), stock, capacity));
+    }
 }

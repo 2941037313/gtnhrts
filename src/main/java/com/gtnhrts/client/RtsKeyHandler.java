@@ -1,6 +1,7 @@
 package com.gtnhrts.client;
 
 import com.gtnhrts.RtsConfig;
+import com.gtnhrts.features.lootgames.PuzzleController;
 import com.gtnhrts.building.projection.DemolitionManager;
 import com.gtnhrts.building.projection.ProjectionManager;
 import com.gtnhrts.building.topdown.client.bootstrap.ClientKeyMappings;
@@ -31,6 +32,8 @@ public final class RtsKeyHandler {
             new KeyBinding("key.gtnhrts.open_oresim", Keyboard.KEY_O, CATEGORY);
     public static final KeyBinding KEY_PRODUCE_HOVER =
             new KeyBinding("key.gtnhrts.nei_produce", Keyboard.KEY_K, CATEGORY);
+    public static final KeyBinding KEY_PUZZLE_HINTS =
+            new KeyBinding("key.gtnhrts.puzzle_hints", Keyboard.KEY_L, CATEGORY);
     public static final KeyBinding KEY_STOP_ALL =
             new KeyBinding("key.gtnhrts.stop_all", Keyboard.KEY_P, CATEGORY);
     public static final KeyBinding KEY_TOGGLE_HUD =
@@ -41,6 +44,7 @@ public final class RtsKeyHandler {
         ClientRegistry.registerKeyBinding(KEY_OPEN_ORESIM);
         ClientRegistry.registerKeyBinding(KEY_PRODUCE_HOVER);
         ClientRegistry.registerKeyBinding(KEY_STOP_ALL);
+        ClientRegistry.registerKeyBinding(KEY_PUZZLE_HINTS);
         ClientRegistry.registerKeyBinding(KEY_TOGGLE_HUD);
     }
 
@@ -75,6 +79,25 @@ public final class RtsKeyHandler {
     @SubscribeEvent
     public void onKeyInput(InputEvent.KeyInputEvent event) {
         Minecraft mc = Minecraft.getMinecraft();
+        // K 在容器里由 NEI 处理，世界中控制解谜。直接匹配当前按下事件，避免同键绑定和重复事件反复切换。
+        if (mc.currentScreen == null && mc.thePlayer != null && !ClientRtsController.get().isEnabled()
+                && Keyboard.getEventKeyState() && !Keyboard.isRepeatEvent() && Keyboard.getEventKey() != Keyboard.KEY_NONE) {
+            if (Keyboard.getEventKey() == KEY_PRODUCE_HOVER.getKeyCode()) {
+                String message = PuzzleController.get().toggle();
+                TaskManager.get().setNotice(message);
+                MuoniumIslandBridge.publishNotice(RtsI18n.zhEn("解谜", "Puzzles"), message, "info");
+                return;
+            }
+            if (Keyboard.getEventKey() == KEY_PUZZLE_HINTS.getKeyCode()) {
+                RtsConfig.puzzleHints = !RtsConfig.puzzleHints;
+                RtsConfig.save();
+                String message = RtsConfig.puzzleHints ? RtsI18n.zhEn("棋盘提示已开", "Puzzle hints on")
+                        : RtsI18n.zhEn("棋盘提示已关", "Puzzle hints off");
+                TaskManager.get().setNotice(message);
+                MuoniumIslandBridge.publishNotice(RtsI18n.zhEn("解谜", "Puzzles"), message, "info");
+                return;
+            }
+        }
         if (KEY_OPEN_RTS.isPressed()) {
             if (mc.currentScreen == null && mc.thePlayer != null) {
                 // 若用户将 open_rts 改绑到了 F1，原版 Minecraft 会同时切换 hideGUI —— 此处干净地恢复 HUD 显示！
@@ -82,7 +105,7 @@ public final class RtsKeyHandler {
                     mc.gameSettings.hideGUI = false;
                 }
                 // 打开统一的液态玻璃风格 GTNH-RTS 指挥官控制台
-                mc.displayGuiScreen(new LiquidCommanderScreen(LiquidCommanderScreen.Route.HOME));
+                mc.displayGuiScreen(new LiquidCommanderScreen());
             }
         }
         if (KEY_OPEN_ORESIM.isPressed()) {

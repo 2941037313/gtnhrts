@@ -67,6 +67,7 @@ public final class NavigationEngine {
     private long clientTick;
     private boolean allowBreakForGoal;
     private boolean allowPlaceForGoal;
+    private boolean allowTakeoffForGoal;
     private boolean flightRoute;
     private static final double TAKEOFF_HEIGHT = 1.0D;
     private int takeoffTicks;
@@ -112,6 +113,11 @@ public final class NavigationEngine {
         return exec != null ? exec.getIndex() : 0;
     }
 
+    /** 只允许发起者撤销自己的目标，避免切换世界或刷新雷达时中断其它任务。 */
+    public boolean ownsGoal(Goal goal) {
+        return goal != null && activeGoal == goal;
+    }
+
     public boolean isBusy() {
         return state == State.CALCULATING || state == State.PATHING;
     }
@@ -121,6 +127,10 @@ public final class NavigationEngine {
     }
 
     public void setGoalAndPath(Goal goal, boolean allowBreak, boolean allowPlace) {
+        setGoalAndPath(goal, allowBreak, allowPlace, true);
+    }
+
+    public void setGoalAndPath(Goal goal, boolean allowBreak, boolean allowPlace, boolean allowTakeoff) {
         if (goal == null) {
             cancel();
             return;
@@ -139,7 +149,7 @@ public final class NavigationEngine {
             return;
         }
         updateWalkingMode(mc);
-        if (Goals.shouldKeepActiveSearch(
+        if (allowTakeoffForGoal == allowTakeoff && Goals.shouldKeepActiveSearch(
                 this.activeGoal, this.allowBreakForGoal, this.allowPlaceForGoal,
                 isBusy(), goal, allowBreak, allowPlace)) {
             return;
@@ -149,6 +159,7 @@ public final class NavigationEngine {
         this.activeGoal = goal;
         this.allowBreakForGoal = allowBreak;
         this.allowPlaceForGoal = allowPlace;
+        this.allowTakeoffForGoal = allowTakeoff;
         flightRoute = observeFlight(mc);
         this.lastFailureReason = "";
         if (!beginTakeoff(mc)) startPathCalculation(mc, feet, goal);
@@ -156,7 +167,7 @@ public final class NavigationEngine {
 
     private boolean beginTakeoff(Minecraft mc) {
         EntityPlayerSP player = mc.thePlayer;
-        if (input.walkOnly() || !RtsConfig.autoTakeoff || takeoffAttempted || flightRoute || !player.onGround
+        if (!allowTakeoffForGoal || input.walkOnly() || !RtsConfig.autoTakeoff || takeoffAttempted || flightRoute || !player.onGround
                 || player.ridingEntity != null || player.isOnLadder() || player.isInWater()
                 || player.handleLavaMovement() || AutoInputGuard.manualProductionMovement(mc)) return false;
         if (lastLaunch != null) return false;

@@ -181,6 +181,12 @@ public final class UnifiedStorageBridge {
         }
     }
 
+    public static boolean isDisposalTank(net.minecraft.world.World world, com.gtnhrts.world.BlockPos3 pos) {
+        if (world == null || pos == null || !world.blockExists(pos.x, pos.y, pos.z)) return false;
+        TileEntity tile = world.getTileEntity(pos.x, pos.y, pos.z);
+        return isGtDigitalTank(tile) || isStandaloneFluidTank(tile);
+    }
+
     public static boolean isGtDigitalTank(TileEntity te) {
         if (te == null) return false;
         initGtDigital();

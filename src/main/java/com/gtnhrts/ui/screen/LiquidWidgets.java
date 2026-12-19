@@ -1,6 +1,8 @@
 package com.gtnhrts.ui.screen;
 
 import com.gtnhrts.RtsConfig;
+import com.gtnhrts.production.recipe.ItemKey;
+import com.gtnhrts.production.recipe.ItemKeyAdapter;
 import com.gtnhrts.ui.glass.LiquidGlassRenderer;
 import com.gtnhrts.ui.glass.RtsIcons;
 import com.gtnhrts.ui.glass.RtsTrueTypeFont;
@@ -42,8 +44,14 @@ public final class LiquidWidgets {
         public final int x, y, w, h;
         public final Runnable onLeftClick;
         public final Runnable onRightClick;
+        public final Runnable onMiddleClick;
 
         public HitZone(int x, int y, int w, int h, Runnable onLeftClick, Runnable onRightClick) {
+            this(x, y, w, h, onLeftClick, onRightClick, null);
+        }
+
+        HitZone(int x, int y, int w, int h, Runnable onLeftClick, Runnable onRightClick, Runnable middle) {
+            this.onMiddleClick = middle;
             this.x = x; this.y = y; this.w = w; this.h = h;
             this.onLeftClick = onLeftClick;
             this.onRightClick = onRightClick;
@@ -366,9 +374,20 @@ public final class LiquidWidgets {
         public final boolean dividerBefore;
         public final boolean danger;
         public final Runnable onSelect;
+        final RecipeMenuRow recipe;
 
         public MenuOption(String label, String subLabel, RtsIcons.Icon icon, boolean selected,
                           boolean dividerBefore, boolean danger, Runnable onSelect) {
+            this(label, subLabel, icon, selected, dividerBefore, danger, onSelect, null);
+        }
+
+        static MenuOption recipe(RecipeMenuRow row, boolean selected, Runnable onSelect) {
+            return new MenuOption("", "", null, selected, false, false, onSelect, row);
+        }
+
+        private MenuOption(String label, String subLabel, RtsIcons.Icon icon, boolean selected,
+                           boolean dividerBefore, boolean danger, Runnable onSelect, RecipeMenuRow recipe) {
+            this.recipe = recipe;
             this.label = label != null ? label : "";
             this.subLabel = subLabel != null ? subLabel : "";
             this.icon = icon;
@@ -376,6 +395,10 @@ public final class LiquidWidgets {
             this.dividerBefore = dividerBefore;
             this.danger = danger;
             this.onSelect = onSelect;
+        }
+
+        int height(int width) {
+            return recipe != null ? recipe.height(width) : subLabel.isEmpty() ? 30 : 42;
         }
 
         public static MenuOption item(String label, boolean selected, Runnable onSelect) {
@@ -404,6 +427,17 @@ public final class LiquidWidgets {
         String headerActionLabel;
         Runnable onHeaderAction;
         List<MenuOption> options = new ArrayList<>();
+        List<MenuOption> recipeActions;
+        String hoverLabel;
+        String hoverDetails;
+        long hoverSince;
+        final Map<ItemKey, ItemStack> icons = new HashMap<>();
+
+        ItemStack icon(ItemKey key) {
+            if (!icons.containsKey(key)) icons.put(key, ItemKeyAdapter.toStack(key));
+            return icons.get(key);
+        }
+
         boolean open;
         float progress; // 展开进度：0 表示完全收起，1 表示完全展开
         // 上一渲染帧计算出的弹出面板边界与内部滚动状态
@@ -441,6 +475,8 @@ public final class LiquidWidgets {
     private int modalSliderStart = 0;
     private int modalScrollStart = 0;
     private int modalScrollBarStart = 0;
+    private HitZone searchOverlay;
+    private int searchHitStart;
     // 顶层弹窗/下拉菜单的水平钳制边界（确保弹窗严格留在中央主外壳内，绝不遮挡两侧 NEI！）
     private int popupClampMinX = 8;
     private int popupClampMaxX = Integer.MAX_VALUE;
@@ -464,6 +500,7 @@ public final class LiquidWidgets {
         lastFrameNs = now;
 
         hits.clear();
+        searchOverlay = null;
         popupHits.clear();
         sliders.clear();
         scrollZones.clear();
@@ -514,6 +551,7 @@ public final class LiquidWidgets {
      * 滚动区域与文本输入框，确保鼠标点击绝不会穿透模态窗。
      */
     public void beginModalLayer() {
+        searchOverlay = null;
         modalHitStart = hits.size();
         modalSliderStart = sliders.size();
         modalScrollStart = scrollZones.size();
@@ -526,6 +564,20 @@ public final class LiquidWidgets {
         syncImeFocus();
     }
 
+    /** 结果面板只拦截自身范围内的输入。搜索框仍可继续编辑，随后登记的结果行优先响应。 */
+    public void beginSearchOverlay(int x, int y, int w, int h, int mx, int my) {
+        searchOverlay = new HitZone(x, y, w, h, null, null);
+        searchHitStart = hits.size();
+        if (isOverSearchOverlay(mx, my)) {
+            deferredTooltipText = null;
+            deferredTooltipSub = null;
+        }
+    }
+
+    public boolean isOverSearchOverlay(int mx, int my) {
+        return searchOverlay != null && searchOverlay.contains(mx, my);
+    }
+
     /** 排入一条顶层悬停提示，留待当前帧末尾统一绘制。 */
     public void deferTooltip(String text, int mx, int my) {
         deferTooltip(text, "", mx, my);
@@ -533,6 +585,10 @@ public final class LiquidWidgets {
 
     public void deferTooltip(String title, String sub, int mx, int my) {
         if (title == null || title.isEmpty() || isPopupOpen()) return;
+        setTooltip(title, sub, mx, my);
+    }
+
+    private void setTooltip(String title, String sub, int mx, int my) {
         this.deferredTooltipText = title;
         this.deferredTooltipSub = sub != null ? sub : "";
         this.deferredTooltipX = mx;
@@ -545,7 +601,18 @@ public final class LiquidWidgets {
 
     /** 在视口边界 {@code (vw, vh)} 内干净地绘制延迟排入的悬停提示框。 */
     public void renderDeferredTooltip(int vw, int vh) {
-        if (deferredTooltipText == null || deferredTooltipText.isEmpty() || isPopupOpen()) return;
+        if (isPopupOpen() && activePopup.recipeActions != null) {
+            // 扫过多行时不让说明框追着鼠标遮住下一条配方。
+            if (deferredTooltipText == null || !deferredTooltipText.equals(activePopup.hoverLabel)
+                    || !deferredTooltipSub.equals(activePopup.hoverDetails)) {
+                activePopup.hoverLabel = deferredTooltipText;
+                activePopup.hoverDetails = deferredTooltipSub;
+                activePopup.hoverSince = System.nanoTime();
+                return;
+            }
+            if (System.nanoTime() - activePopup.hoverSince < 250_000_000L) return;
+        }
+        if (deferredTooltipText == null || deferredTooltipText.isEmpty()) return;
         RtsTheme.Palette pal = RtsTheme.resolvedPalette();
         RtsTrueTypeFont fMain = RtsTrueTypeFont.bold(11.5f);
         RtsTrueTypeFont fSub = RtsTrueTypeFont.regular(10.5f);
@@ -662,6 +729,11 @@ public final class LiquidWidgets {
         activePopup = popup;
     }
 
+    void openRecipeMenu(String id, int x, int y, String title, List<MenuOption> actions, List<MenuOption> rows) {
+        openContextMenu(id, x, y, title, rows);
+        activePopup.recipeActions = actions;
+    }
+
     public void closePopup() {
         if (activePopup != null) {
             activePopup.open = false;
@@ -674,6 +746,10 @@ public final class LiquidWidgets {
             return true;
         }
         return false;
+    }
+
+    public void addHit(int x, int y, int w, int h, Runnable left, Runnable right, Runnable middle) {
+        hits.add(new HitZone(x, y, w, h, left, right, middle));
     }
 
     public void addHit(int x, int y, int w, int h, Runnable onLeft) {
@@ -746,6 +822,7 @@ public final class LiquidWidgets {
             }
             return true;
         }
+        if (isOverSearchOverlay(mx, my)) return true;
         int step = computeWheelRowDelta(wheelDelta, shiftDown);
         for (int i = scrollZones.size() - 1; i >= modalScrollStart; i--) {
             ScrollZone sz = scrollZones.get(i);
@@ -853,6 +930,11 @@ public final class LiquidWidgets {
             // 点击弹窗外部时收起菜单并向下透传事件，让用户能直接一步操作页面控件
         }
 
+        if (isOverSearchOverlay(mx, my)) {
+            // 间隙、空结果和右键也在这一层消耗，避免误改下方的输入框或滑块。
+            dispatchHit(mx, my, button, searchHitStart);
+            return true;
+        }
         for (TextInput ti : inputs) {
             if (ti.contains(mx, my)) {
                 ti.syncCaret();
@@ -890,9 +972,14 @@ public final class LiquidWidgets {
                 }
             }
         }
-        for (int i = hits.size() - 1; i >= modalHitStart; i--) {
+        return dispatchHit(mx, my, button, modalHitStart);
+    }
+
+    private boolean dispatchHit(int mx, int my, int button, int firstHit) {
+        for (int i = hits.size() - 1; i >= firstHit; i--) {
             HitZone hz = hits.get(i);
             if (hz.contains(mx, my)) {
+                if (button == 2 && hz.onMiddleClick != null) { hz.onMiddleClick.run(); return true; }
                 if (button == 1 && hz.onRightClick != null) { hz.onRightClick.run(); return true; }
                 if (button == 0 && hz.onLeftClick != null) { hz.onLeftClick.run(); return true; }
             }
@@ -1173,6 +1260,7 @@ public final class LiquidWidgets {
             int fg = active ? pal.ink : (hov ? pal.ink : pal.muted);
             String trimmed = font.trim(labels[i] != null ? labels[i] : "", (float) Math.max(12.0, tw - 8.0));
             font.drawCentered(trimmed, tx + tw * 0.5, y + (h - 3 - font.height()) * 0.5, fg);
+            if (hov && !trimmed.equals(labels[i])) deferTooltip(labels[i], mx, my);
 
             addHit((int) Math.floor(tx), y, (int) Math.ceil(tw), h, new Runnable() {
                 @Override
@@ -1315,6 +1403,7 @@ public final class LiquidWidgets {
         if (activePopup == null || activePopup.progress <= 0.004f) return;
 
         final PopupState ps = activePopup;
+        deferredTooltipText = null;
         RtsTheme.Palette pal = RtsTheme.resolvedPalette();
         RtsTrueTypeFont fItem = RtsTrueTypeFont.regular(12.5f);
         RtsTrueTypeFont fItemBold = RtsTrueTypeFont.bold(12.5f);
@@ -1326,20 +1415,22 @@ public final class LiquidWidgets {
 
         // 计算弹出面板的自然内容宽度与高度
         int contentW = Math.max(ps.minWidth, ps.anchorW);
-        int listH = 0;
-        for (MenuOption opt : ps.options) {
-            if (opt.dividerBefore) listH += 9;
-            int rowH = opt.subLabel.isEmpty() ? 30 : 42;
-            listH += rowH;
-            double labelW = fItemBold.width(opt.label) + (opt.icon != null ? 24 : 0) + 42;
-            if (labelW > contentW) contentW = (int) Math.ceil(labelW);
+        if (ps.recipeActions == null) {
+            for (MenuOption opt : ps.options) {
+                double labelW = fItemBold.width(opt.label) + (opt.icon != null ? 24 : 0) + 42;
+                if (labelW > contentW) contentW = (int) Math.ceil(labelW);
+            }
         }
-        if (ps.options.isEmpty()) listH = 38;
-
         int clampMinX = Math.max(8, popupClampMinX);
         int clampMaxX = Math.min(vw - 8, popupClampMaxX);
         int maxPopW = Math.min(360, Math.max(168, clampMaxX - clampMinX));
         int popW = Math.max(168, Math.min(maxPopW, contentW));
+        if (ps.recipeActions != null && popW < 116 + ps.recipeActions.size() * 26) headerH += 28;
+        int listH = ps.options.isEmpty() ? 38 : 0;
+        for (MenuOption opt : ps.options) {
+            if (opt.dividerBefore) listH += 9;
+            listH += opt.height(popW - pad * 2 - 7);
+        }
         int maxPopH = Math.min(320, vh - 24);
         int popH = Math.min(maxPopH, headerH + listH + pad * 2);
 
@@ -1394,7 +1485,26 @@ public final class LiquidWidgets {
 
         int cy = py + pad;
         if (hasHeader) {
-            fItemBold.draw(fItemBold.trim(ps.title, popW - 96), px + 12, cy + 7, pal.ink);
+            if (ps.recipeActions != null) {
+                int buttons = ps.recipeActions.size() * 26;
+                int titleW = popW - 24 - (headerH > 34 ? 0 : buttons);
+                fItemBold.draw(fItemBold.trim(ps.title, titleW), px + 12, cy + 7, pal.ink);
+                if (ps.open && mx >= px + 8 && mx < px + 12 + titleW && my >= cy && my < cy + 28
+                        && fItemBold.width(ps.title) > titleW) setTooltip(ps.title, "", mx, my);
+                int ax = px + popW - 8 - buttons, ay = cy + headerH - 32;
+                for (MenuOption action : ps.recipeActions) {
+                    boolean hover = ps.open && mx >= ax && mx < ax + 26 && my >= ay && my < ay + 26;
+                    if (hover) {
+                        LiquidGlassRenderer.drawRoundedRect(ax, ay, 26, 26, 6, pal.trmInkHover());
+                        setTooltip(action.label, action.subLabel, mx, my);
+                    }
+                    int color = action.danger || action.icon == RtsIcons.Icon.TRASH ? pal.trmDanger()
+                            : hover ? pal.trmAccentText() : pal.muted;
+                    RtsIcons.draw(action.icon, ax + 13, ay + 13, 15, color);
+                    if (ps.open) popupHits.add(new HitZone(ax, ay, 26, 26, action.onSelect, null));
+                    ax += 26;
+                }
+            } else fItemBold.draw(fItemBold.trim(ps.title, popW - 96), px + 12, cy + 7, pal.ink);
             if (ps.headerActionLabel != null && !ps.headerActionLabel.isEmpty() && ps.onHeaderAction != null) {
                 RtsTrueTypeFont fAct = RtsTrueTypeFont.regular(11.5f);
                 int aw = (int) Math.ceil(fAct.width(ps.headerActionLabel)) + 14;
@@ -1447,7 +1557,7 @@ public final class LiquidWidgets {
                     }
                     itemY += 9;
                 }
-                int rowH = opt.subLabel.isEmpty() ? 30 : 42;
+                int rowH = opt.height(popW - pad * 2 - 7);
                 int rowBot = itemY + rowH;
                 if (rowBot > listTop && itemY < maxY) {
                     int hitTop = Math.max(listTop, itemY);
@@ -1459,19 +1569,26 @@ public final class LiquidWidgets {
                         LiquidGlassRenderer.drawRoundedRect(rx, itemY, rw, rowH, 7.0, pal.trmInkHover());
                     }
 
-                    double tx = rx + 10.0;
-                    int fg = opt.danger ? pal.trmDanger() : (opt.selected ? pal.trmAccentText() : pal.ink);
-                    if (opt.icon != null) {
-                        RtsIcons.draw(opt.icon, tx + 6.5, itemY + rowH * 0.5, 13.0, opt.selected ? pal.trmAccentText() : (opt.danger ? pal.trmDanger() : pal.muted));
-                        tx += 21.0;
-                    }
-                    double textMaxW = Math.max(24.0, (rx + rw) - tx - (opt.selected ? 26.0 : 10.0));
-                    RtsTrueTypeFont lf = opt.selected ? fItemBold : fItem;
-                    if (opt.subLabel.isEmpty()) {
-                        lf.draw(lf.trim(opt.label, (float) textMaxW), tx, itemY + (rowH - lf.height()) * 0.5, fg);
+                    if (opt.recipe != null) {
+                        String label = opt.recipe.draw(rx, itemY, popW - pad * 2 - 7, hov ? mx : -1, my, ps::icon);
+                        if (hov) setTooltip(label, opt.recipe.details(), mx, my);
                     } else {
-                        lf.draw(lf.trim(opt.label, (float) textMaxW), tx, itemY + 5.5, fg);
-                        fSub.draw(fSub.trim(opt.subLabel, (float) textMaxW), tx, itemY + 23.0, pal.muted);
+                        double tx = rx + 10.0;
+                        int fg = opt.danger ? pal.trmDanger() : (opt.selected ? pal.trmAccentText() : pal.ink);
+                        if (opt.icon != null) {
+                            RtsIcons.draw(opt.icon, tx + 6.5, itemY + rowH * 0.5, 13.0, opt.selected ? pal.trmAccentText() : (opt.danger ? pal.trmDanger() : pal.muted));
+                            tx += 21.0;
+                        }
+                        double textMaxW = Math.max(24.0, (rx + rw) - tx - (opt.selected ? 26.0 : 10.0));
+                        RtsTrueTypeFont lf = opt.selected ? fItemBold : fItem;
+                        if (opt.subLabel.isEmpty()) {
+                            lf.draw(lf.trim(opt.label, (float) textMaxW), tx, itemY + (rowH - lf.height()) * 0.5, fg);
+                        } else {
+                            lf.draw(lf.trim(opt.label, (float) textMaxW), tx, itemY + 5.5, fg);
+                            fSub.draw(fSub.trim(opt.subLabel, (float) textMaxW), tx, itemY + 23.0, pal.muted);
+                        }
+                        if (hov && ps.recipeActions != null && lf.width(opt.label) > textMaxW)
+                            setTooltip(opt.label, opt.subLabel, mx, my);
                     }
                     if (opt.selected) {
                         RtsIcons.draw(RtsIcons.Icon.CHECK, rx + rw - 13.0, itemY + rowH * 0.5, 11.5, pal.trmAccentText());
@@ -1497,50 +1614,37 @@ public final class LiquidWidgets {
     //  核心 TRM-UI 基础图元（分层扁平表面与清晰 1px 细线描边）
     // =========================================================================
 
-    /** TRM-UI 卡片 / 分组容器表面（圆角 r=14px --r，填充 --group + 1px --hairline 细边框）。 */
+    /** 分组共用一层玻璃。行只在选中或悬停时着色，避免长列表堆满边框。 */
     public void drawCard(int x, int y, int w, int h, boolean accentHero) {
+        if (w <= 0 || h <= 0) return;
         RtsTheme.ThemeDef theme = RtsTheme.active();
         RtsTheme.Palette pal = RtsTheme.resolvedPalette(theme);
-        if (theme.trueGlass) {
-            float washed = RtsTheme.mpInteriorFactor(RtsConfig.uiGlassTintStrength);
-            float alpha = Math.min(0.42f, washed + (accentHero ? 0.07f : 0.025f));
-            int fill = accentHero ? RtsTheme.blendColor(pal.surface, pal.accent, 0.20f) : pal.surface;
-            int border = accentHero ? RtsTheme.withAlpha(pal.accent, 0.52f) : RtsTheme.withAlpha(0xFFFFFFFF, 0.16f);
-            LiquidGlassRenderer.drawSdfPanel(x, y, w, h, 14.0,
-                    RtsTheme.withAlpha(fill, alpha), RtsTheme.withAlpha(fill, alpha),
-                    border, 0.9f, 0f, 0f, 0f, 0f, -1f);
-            return;
-        }
-        int fill = accentHero
-                ? RtsTheme.blendColor(pal.trmGroupBg(), pal.accent, pal.dark ? 0.10f : 0.06f)
-                : pal.trmGroupBg();
-        int border = accentHero
-                ? RtsTheme.withAlpha(pal.accent, pal.dark ? 0.44f : 0.36f)
-                : pal.trmHairline();
-        LiquidGlassRenderer.drawSdfPanel(x, y, w, h, 14.0,
-                fill, fill, border, 1.0f, 0f, 0f, 0f, 0f, -1f);
+        int fill = accentHero ? RtsTheme.blendColor(pal.surface, pal.accent, 0.12f) : pal.surface;
+        float opacity = theme.trueGlass ? Math.min(0.52f,
+                RtsTheme.mpInteriorFactor(RtsConfig.uiGlassTintStrength) + 0.105f) : 0.82f;
+        int top = RtsTheme.withAlpha(fill, opacity);
+        int bottom = RtsTheme.withAlpha(fill, opacity * 0.83f);
+        int line = RtsTheme.withAlpha(accentHero ? pal.accent : pal.ink, accentHero ? 0.28f : 0.075f);
+        LiquidGlassRenderer.drawSdfPanel(x, y, w, h, 12, top, bottom, line, 0.8f, 0f, 0f, 0f, 0f, -1f);
     }
 
-    /** 卡片或列表内部的 TRM-UI 行容器（圆角 r=8px --rs，柔和内嵌表面）。 */
     public void drawRow(int x, int y, int w, int h, boolean selected, boolean hovered) {
-        RtsTheme.ThemeDef theme = RtsTheme.active();
-        RtsTheme.Palette pal = RtsTheme.resolvedPalette(theme);
-        int bg, border;
-        if (selected) {
-            bg = pal.trmAccentSoft();
-            border = RtsTheme.withAlpha(pal.accent, 0.52f);
-        } else if (hovered) {
-            bg = theme.trueGlass
-                    ? RtsTheme.withAlpha(pal.hover, 0.30f)
-                    : RtsTheme.blendColor(pal.trmWorkspaceBg(), pal.ink, pal.dark ? 0.07f : 0.045f);
-            border = pal.trmFocusLine();
-        } else {
-            bg = theme.trueGlass
-                    ? RtsTheme.withAlpha(pal.surface, 0.22f)
-                    : pal.trmWorkspaceBg();
-            border = pal.trmHairline();
+        if (w <= 0 || h <= 0) return;
+        RtsTheme.Palette pal = RtsTheme.resolvedPalette();
+        if (!selected && !hovered) {
+            if (w > 32) LiquidGlassRenderer.drawRoundedRect(x + 10, y + h - 1, w - 20, 1, 0,
+                    RtsTheme.withAlpha(pal.ink, 0.07f));
+            return;
         }
-        LiquidGlassRenderer.drawSdfPanel(x, y, w, h, 8.0, bg, bg, border, 0.9f, 0f, 0f, 0f, 0f, -1f);
+        LiquidGlassRenderer.drawRoundedRect(x, y, w, h, 8, selected
+                ? RtsTheme.withAlpha(pal.accent, hovered ? 0.22f : 0.15f) : pal.trmInkHover());
+        if (selected && h >= 20) LiquidGlassRenderer.drawRoundedRect(x, y + 6, 3, h - 12, 1.5, pal.accent);
+    }
+
+    /** 图标和提示共用同一块点击区域。 */
+    public void icon(int x, int y, int size, RtsIcons.Icon icon, String variant, String tip,
+                     int mx, int my, Runnable action) {
+        if (drawIconButton(x, y, size, size, icon, variant, mx, my, action)) deferTooltip(tip, mx, my);
     }
 
     public boolean drawButton(FontRenderer ignoredFr, int x, int y, int w, int h, String label, String variant,
@@ -1564,8 +1668,8 @@ public final class LiquidWidgets {
         RtsTheme.ThemeDef theme = RtsTheme.active();
         RtsTheme.Palette pal = RtsTheme.resolvedPalette(theme);
         boolean hover = mx >= x && mx < x + w && my >= y && my < y + h;
-        boolean circularIcon = (icon != null && (label == null || label.isEmpty()) && w == h && w >= 36);
-        double rad = circularIcon ? (h * 0.5) : 8.0;
+        boolean iconOnly = icon != null && (label == null || label.isEmpty());
+        double rad = Math.min(9, Math.min(w, h) * 0.28);
 
         int bgCol, borderCol, textCol;
         float bw = 1.0f;
@@ -1600,12 +1704,19 @@ public final class LiquidWidgets {
             textCol = pal.ink;
         }
 
-        LiquidGlassRenderer.drawSdfPanel(x, y, w, h, rad, bgCol, bgCol, borderCol, bw, shadowA, 8.0f, 2.0f, 0f, -1f);
+        if (iconOnly && !"primary".equals(variant)) {
+            bw = 0;
+            borderCol = 0;
+            if ("ghost".equals(variant)) bgCol = hover ? pal.trmInkHover() : 0;
+        }
+        if (bgCol != 0 || borderCol != 0) {
+            LiquidGlassRenderer.drawSdfPanel(x, y, w, h, rad, bgCol, bgCol, borderCol, bw, shadowA, 8.0f, 2.0f, 0f, -1f);
+        }
 
         String safeLbl = label != null ? label : "";
         RtsTrueTypeFont font = ("primary".equals(variant) || "on".equals(variant))
                 ? RtsTrueTypeFont.bold(12.5f) : RtsTrueTypeFont.regular(12.5f);
-        double icoSize = Math.min(14.0, h * 0.45);
+        double icoSize = iconOnly ? Math.min(20, Math.min(w, h) * 0.58) : Math.min(15, h * 0.5);
 
         if (icon != null && safeLbl.isEmpty()) {
             RtsIcons.draw(icon, x + w * 0.5, y + h * 0.5, icoSize, textCol);

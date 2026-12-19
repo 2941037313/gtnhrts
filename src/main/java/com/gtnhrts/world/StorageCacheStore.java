@@ -138,7 +138,7 @@ public final class StorageCacheStore {
         NBTTagList chests = new NBTTagList();
         for (Map.Entry<BlockPos3, Map<ItemKey, Integer>> e : contents.entrySet()) {
             BlockPos3 pos = e.getKey();
-            if (pos == null) continue;
+            if (pos == null || WorldStation.isVirtualBackpackPos(pos)) continue;
             NBTTagCompound cTag = new NBTTagCompound();
             cTag.setInteger("x", pos.x);
             cTag.setInteger("y", pos.y);
@@ -246,6 +246,7 @@ public final class StorageCacheStore {
             for (int i = 0; i < chests.tagCount(); i++) {
                 NBTTagCompound cTag = chests.getCompoundTagAt(i);
                 BlockPos3 pos = new BlockPos3(cTag.getInteger("x"), cTag.getInteger("y"), cTag.getInteger("z"));
+                if (WorldStation.isVirtualBackpackPos(pos)) continue;
                 int free = cTag.getInteger("f");
                 long chestTs = cTag.hasKey("t") ? cTag.getLong("t") : savedAt;
                 if (chestTs <= 0L) chestTs = savedAt;

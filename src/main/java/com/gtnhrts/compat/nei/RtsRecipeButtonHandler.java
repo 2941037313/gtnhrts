@@ -12,6 +12,7 @@ import codechicken.nei.recipe.IRecipeHandler;
 import codechicken.nei.recipe.RecipeHandlerRef;
 import cpw.mods.fml.common.eventhandler.EventPriority;
 import cpw.mods.fml.common.eventhandler.SubscribeEvent;
+import net.minecraft.client.gui.GuiButton;
 import net.minecraft.client.gui.GuiScreen;
 import net.minecraft.item.ItemStack;
 import net.minecraftforge.client.event.GuiOpenEvent;
@@ -21,8 +22,7 @@ import java.lang.reflect.Method;
 import java.util.List;
 
 /**
- * 将 {@link RtsRecipeButton} 注入到每张 GTNH 2.9.0 NEI 配方卡片上，且绝不与
- * NEI 内置填充按钮 (+)、书签星标、GTNH Planner 的 PlanButton 或 NEI-RecipeTree 按钮重叠。
+ * 在每张 NEI 配方卡片的按钮栏添加 R（下单）或 S（指定配方）。
  *
  * <p>此外，每当玩家离开 {@link GuiRecipe}（按 Esc、返回世界或切到非配方界面），或在 NEI 内跳转到
  * 完全无关且所有标签页均不产出待解析目标的物品时，自动清理过期的 {@link ProductionQueue#getPendingResolutionKey()}。</p>
@@ -31,7 +31,31 @@ public final class RtsRecipeButtonHandler {
     private static final int MAX_RECIPES_TO_PROBE = 128;
     private static final int MAX_HANDLERS_TO_PROBE = 24;
 
-    /** 纯 Java 无头可测试的按钮坐标布局与快捷合成策略（零 MC/LWJGL/NEI 类引用）。 */
+    record ButtonPosition(int x, int y) {
+        static ButtonPosition forCard(int width, int height, List<? extends GuiButton> buttons) {
+            GuiButton top = null;
+            for (GuiButton button : buttons) {
+                if (button == null) continue;
+                // NEI 2.8.178 在事件结束后统一排列 (0, 0) 的按钮，绘制和点击都使用排好后的位置。
+                // 提前减去一行会把 R 放到 (0, -13)，盖在上一张配方上。
+                if (button.xPosition == 0 && button.yPosition == 0) return new ButtonPosition(0, 0);
+                // 旧版 NEI 已经排好了按钮。找最右列的顶端，避免混用不同列的坐标。
+                if (top == null || button.xPosition > top.xPosition
+                        || (button.xPosition == top.xPosition && button.yPosition < top.yPosition)) {
+                    top = button;
+                }
+            }
+
+            int w = GuiRecipeButton.BUTTON_WIDTH;
+            int h = GuiRecipeButton.BUTTON_HEIGHT;
+            int bottom = Math.max(0, height - h - 6);
+            if (top == null) return new ButtonPosition(Math.max(0, Math.min(166, width) - w), bottom);
+            if (top.yPosition >= h + 1) return new ButtonPosition(top.xPosition, top.yPosition - h - 1);
+            return new ButtonPosition(Math.max(0, top.xPosition - w - 1), bottom);
+        }
+    }
+
+    /** 按钮点击范围与快捷合成数量。 */
     public static final class ButtonPolicy {
         public static final String TOOLTIP_HINT_ZH =
                 "左键: 选数进配方树 | Shift+左键: 立即合成1个 | Ctrl+左键: 立即合成1组";
@@ -79,10 +103,18 @@ public final class RtsRecipeButtonHandler {
         }
     }
 
+    private boolean importingPattern;
+
+    private static boolean fromPatternEditor() {
+        return net.minecraft.client.Minecraft.getMinecraft().currentScreen
+                instanceof com.gtnhrts.ui.screen.LiquidCommanderScreen screen && screen.isPatternEditor();
+    }
+
     @SubscribeEvent
     public void onGuiOpen(GuiOpenEvent event) {
         if (event == null) return;
         boolean isRecipeGui = event.gui instanceof GuiRecipe;
+        importingPattern = isRecipeGui && (fromPatternEditor() || importingPattern);
         ProductionQueue.get().onGuiChanged(isRecipeGui);
     }
 
@@ -106,22 +138,13 @@ public final class RtsRecipeButtonHandler {
             return;
         }
 
-        int x = Math.min(166, card.width) - GuiRecipeButton.BUTTON_WIDTH;
-        int y = card.height - GuiRecipeButton.BUTTON_HEIGHT - 5;
-        if (!event.buttonList.isEmpty()) {
-            int minY = Integer.MAX_VALUE;
-            for (GuiRecipeButton b : event.buttonList) {
-                x = b.xPosition;
-                if (b.yPosition < minY) {
-                    minY = b.yPosition;
-                }
-            }
-            y = minY - GuiRecipeButton.BUTTON_HEIGHT - 1;
-        }
+        ButtonPosition position = ButtonPosition.forCard(card.width, card.height, event.buttonList);
+        int x = position.x();
+        int y = position.y();
 
         boolean resolving = ProductionQueue.get().isResolvingRecipe();
         if (!resolving) {
-            event.buttonList.add(new RtsRecipeButton(ref, x, y, false));
+            event.buttonList.add(new RtsRecipeButton(ref, x, y, false, importingPattern || fromPatternEditor()));
             return;
         }
 

@@ -1339,7 +1339,7 @@ public final class TinkersRecipeBridge {
                 entries.sort(Comparator
                         .comparingInt((Object[] a) -> (Integer) a[0])
                         .thenComparingInt(a -> -((Integer) a[1])));
-                int cap = Math.min(64, entries.size());
+                int cap = entries.size(); // 手选时也需要能查到排序靠后的原料
                 List<RecipeStep> bucket = snap.smelteryMeltByFluid.computeIfAbsent(fname, k -> new ArrayList<>(cap));
                 for (int i = 0; i < cap; i++) {
                     Object[] row = entries.get(i);

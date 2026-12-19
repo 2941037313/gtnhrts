@@ -158,6 +158,15 @@ public final class NeiBridge {
         }
     }
 
+    public static void openUsagesFor(ItemStack stack) {
+        if (stack == null || !Loader.isModLoaded("NotEnoughItems")) return;
+        try {
+            GuiUsageRecipe.openRecipeGui(SidebarClickPolicy.rightClickRecipeMode(), stack.copy());
+        } catch (LinkageError | RuntimeException e) {
+            GtnhRtsMod.LOG.warn("Failed to open NEI usages: {}", e.getMessage());
+        }
+    }
+
     public static void openRecipesFor(ItemStack stack) {
         openRecipesFor(null, stack);
     }
@@ -949,6 +958,8 @@ public final class NeiBridge {
                 }
             } catch (Throwable ignored) {}
 
+            if (gui instanceof LiquidCommanderScreen screen && screen.terminalKey(keyCode)) return true;
+
             // 允许使用开关快捷键 [B] 干净地关闭独立的 TRM-UI LiquidCommanderScreen
             if (keyCode == RtsKeyHandler.getOpenRtsKeyCode() && keyCode != Keyboard.KEY_NONE) {
                 if (gui instanceof LiquidCommanderScreen && !((LiquidCommanderScreen) gui).hasFocusedInput()) {
@@ -982,6 +993,11 @@ public final class NeiBridge {
                 return false;
             }
 
+            // 样板页只导入草稿。Shift/Ctrl 快捷键也不能越过编辑器直接创建订单。
+            if (gui instanceof LiquidCommanderScreen screen && screen.isPatternEditor()) {
+                openRecipesFor(key, hovered);
+                return true;
+            }
             boolean isFluid = key.isFluid() || key.isSmelteryFluid();
             int quickCount = RtsRecipeButtonHandler.ButtonPolicy.quickCraftCount(
                     GuiScreen.isShiftKeyDown(), GuiScreen.isCtrlKeyDown(), hovered.getMaxStackSize(), isFluid);
@@ -1149,7 +1165,9 @@ public final class NeiBridge {
                     if (isBuilder && ((BuilderScreen) gui).getBuilder3dHud() != null) {
                         ((BuilderScreen) gui).getBuilder3dHud().openQuantityPicker(key, stack);
                     } else if (isLiquid) {
-                        ((LiquidCommanderScreen) gui).openQuantityPicker(key, stack, null);
+                        LiquidCommanderScreen screen = (LiquidCommanderScreen) gui;
+                        if (screen.isPatternEditor()) openRecipesFor(key, stack);
+                        else screen.openQuantityPicker(key, stack, null);
                     }
                 }
             }

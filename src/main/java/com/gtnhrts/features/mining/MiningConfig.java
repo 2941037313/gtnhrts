@@ -201,6 +201,23 @@ public final class MiningConfig {
     public static synchronized void saveSeed(String worldKey, long seed) {
         if (worldKey == null || worldKey.isEmpty()) return;
         MiningSeed.storeWorldSeed(savedSeeds, worldKey, seed);
+        flushSeeds();
+    }
+
+    static synchronized void savePartialSeed(String key, long seed) {
+        if (key.isEmpty()) return;
+        MiningSeed.remove(savedSeeds, key);
+        savedSeeds.setProperty(key, "S48=" + seed);
+        flushSeeds();
+    }
+
+    static synchronized void forgetSeed(String key) {
+        if (key.isEmpty() || !savedSeeds.containsKey(key)) return;
+        MiningSeed.remove(savedSeeds, key);
+        flushSeeds();
+    }
+
+    private static void flushSeeds() {
         if (seedFile == null) return;
         try (FileOutputStream out = new FileOutputStream(seedFile)) {
             savedSeeds.store(out, "GTNH RTS OreSim Saved World Seeds");

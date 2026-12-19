@@ -283,6 +283,34 @@ public final class StationRegistry {
         return list;
     }
 
+    /**
+     * 权限页专用。被禁用或暂时超出取料半径的实体站点也要能找到，方便解除限制。
+     * 只读已有记录，不扫描世界、不改库存。生产仍须用 getPlanningStations 核对权限和水量。
+     */
+    public List<WorldStation> getDiscoveredStationsForManagement(BlockPos3 feet) {
+        List<WorldStation> visible = new ArrayList<>(allDiscoveredStations.size());
+        for (WorldStation found : allDiscoveredStations.values()) {
+            if (!isPhysicalStation(found)) continue;
+            // 扫描结束时会给有效机器补充超净间、蒸汽等信息。箱子的最新名称以发现记录为准。
+            WorldStation active = stations.get(found.pos);
+            visible.add(active != null && active.type == found.type && found.type != StationType.STORAGE
+                    ? active : found);
+        }
+        for (WorldStation active : stations.values()) {
+            if (isPhysicalStation(active) && !isPhysicalStation(allDiscoveredStations.get(active.pos))) {
+                visible.add(active);
+            }
+        }
+        visible.sort(Comparator.comparingDouble((WorldStation st) -> effectiveStorageDistSq(st.pos, feet))
+                .thenComparingInt(st -> st.pos.x).thenComparingInt(st -> st.pos.y).thenComparingInt(st -> st.pos.z));
+        return Collections.unmodifiableList(visible);
+    }
+
+    private static boolean isPhysicalStation(WorldStation station) {
+        return station != null && station.pos != null && station.type != StationType.PRODUCTION_LINE
+                && !WorldStation.isZeroWalkVirtualStorage(station.pos);
+    }
+
     public int getServerScanRevision() {
         return 0;
     }
@@ -365,7 +393,7 @@ public final class StationRegistry {
 
     void registerScannedTile(WorldStation station, TileEntity te, BlockPos3 feet) {
         allDiscoveredStations.put(station.pos, station);
-        if (station.type == StationType.STORAGE) {
+        if (station.type == StationType.STORAGE && te != null) {
             tryImportClientSyncedStorageTile(station.pos, te);
         }
         if (StorageAccessConfig.get().isPublicStationPermitted(station, feet)) {
@@ -1727,8 +1755,7 @@ public final class StationRegistry {
         if (te != null && !te.isInvalid()) {
             tryImportClientSyncedStorageTile(pos, te);
             WorldStation updated = classifyTileEntity(world, te, pos);
-            if (updated != null && updated.type == StationType.STORAGE
-                    && !StorageAccessConfig.get().isManuallyBlocked(pos)) {
+            if (updated != null && updated.type == StationType.STORAGE) {
                 allDiscoveredStations.put(pos, updated);
                 BlockPos3 feet = currentPlayerFeet();
                 if (StorageAccessConfig.get().isStorageReadable(pos, feet)) {
@@ -1794,9 +1821,16 @@ public final class StationRegistry {
                     if (UnifiedStorageBridge.isDrawerControllerOrSlave(te)) continue;
 
                     BlockPos3 pos = new BlockPos3(te.xCoord, te.yCoord, te.zCoord);
-                    if (sac.isManuallyBlocked(pos)) continue;
                     double dSq = pos.distSq(feet);
                     if (dSq > scanRadiusSq && !sac.isInStorageWhitelist(pos)) continue;
+                    if (sac.isManuallyBlocked(pos)) {
+                        // 新放进禁区的容器也能在管理页找到。只登记方块名称，不读取或导入其中的库存。
+                        if (!allDiscoveredStations.containsKey(pos)) {
+                            allDiscoveredStations.put(pos, WorldStation.storage(pos, resolveStorageDisplayName(world, pos, null)));
+                            changed = true;
+                        }
+                        continue;
+                    }
 
                     Map<ItemKey, Integer> before = storageContents.get(pos);
                     tryImportClientSyncedStorageTile(pos, te);
@@ -2302,6 +2336,14 @@ public final class StationRegistry {
         }
     }
 
+    /** 零空槽也可能有半组可合并，但只读、产线专属和越界仓库不能参与。 */
+    public boolean acceptsTerminalDeposit(BlockPos3 pos, BlockPos3 feet) {
+        StorageAccessConfig access = StorageAccessConfig.get();
+        return pos != null && !readOnlyDepositStorages.contains(pos)
+                && !WorldStation.isZeroWalkVirtualStorage(pos)
+                && access.isStorageWritable(pos, feet) && access.canPutDirectly(pos);
+    }
+
     /** 返回上次扫描/打开该箱子时观测到的精确空槽位数量；若未知则返回 -1。 */
     public int getKnownFreeSlots(BlockPos3 pos) {
         if (pos == null || readOnlyDepositStorages.contains(pos)
@@ -2376,16 +2418,8 @@ public final class StationRegistry {
             refreshVirtualCarriedBackpacks(player);
         }
         Map<ItemKey, Integer> total = new LinkedHashMap<>(inventoryCounts);
+        addReadableStorage(total, feet);
         StorageAccessConfig sac = StorageAccessConfig.get();
-        for (Map.Entry<BlockPos3, Map<ItemKey, Integer>> storageEntry : storageContents.entrySet()) {
-            if (!sac.isStorageReadable(storageEntry.getKey(), feet)) continue;
-            boolean restrictedOutput = sac.hasRestrictedOutput(storageEntry.getKey());
-            for (Map.Entry<ItemKey, Integer> e : storageEntry.getValue().entrySet()) {
-                if (restrictedOutput && !sac.isStorageReadable(storageEntry.getKey(), feet, e.getKey())) continue;
-                total.merge(e.getKey(), e.getValue(), (a, b) -> (int) Math.min(1_000_000_000L, (long) a + b));
-            }
-        }
-        forEachReadableHolder(feet, (pos, items) -> items.forEach((item, count) -> total.merge(item, count, Integer::sum)));
         // 将已发现且未拉黑的匠魂冶炼炉内部同步到客户端的熔融金属流体计入可用库存，并同步刷新各座冶炼炉的独立炉缸余量快照（FIX-018b）
         if (effWorld != null && TinkersRecipeBridge.isSmelteryAvailable()) {
             for (Map.Entry<BlockPos3, WorldStation> entry : new ArrayList<>(stations.entrySet())) {
@@ -2412,6 +2446,36 @@ public final class StationRegistry {
         cachedStockAccessRev = accessRev;
         cachedStockFeetCellX = cellX;
         cachedStockFeetCellZ = cellZ;
+    }
+
+    /**
+     * 只用于判断走回开工地点能否补齐材料。读取现有缓存，按当前名单重新过滤，
+     * 不写入玩家当前位置的库存缓存，也不把仓库中的物品当作已经取到手。
+     */
+    public Map<ItemKey, Integer> estimateStockAt(EntityPlayerSP player, BlockPos3 origin) {
+        Map<ItemKey, Integer> stock = collectPlayerInventoryStock(player);
+        if (origin != null) addReadableStorage(stock, origin);
+        return stock;
+    }
+
+    /** 终端与下方背包分开计数，只列出当前工作区允许取出的仓储。 */
+    public Map<ItemKey, Integer> terminalStock() {
+        Map<ItemKey, Integer> result = new LinkedHashMap<>();
+        addReadableStorage(result, currentPlayerFeet());
+        return result;
+    }
+
+    private void addReadableStorage(Map<ItemKey, Integer> total, BlockPos3 feet) {
+        StorageAccessConfig sac = StorageAccessConfig.get();
+        for (Map.Entry<BlockPos3, Map<ItemKey, Integer>> storageEntry : storageContents.entrySet()) {
+            if (!sac.isStorageReadable(storageEntry.getKey(), feet)) continue;
+            boolean restrictedOutput = sac.hasRestrictedOutput(storageEntry.getKey());
+            for (Map.Entry<ItemKey, Integer> e : storageEntry.getValue().entrySet()) {
+                if (restrictedOutput && !sac.isStorageReadable(storageEntry.getKey(), feet, e.getKey())) continue;
+                total.merge(e.getKey(), e.getValue(), (a, b) -> (int) Math.min(1_000_000_000L, (long) a + b));
+            }
+        }
+        forEachReadableHolder(feet, (pos, items) -> items.forEach((item, count) -> total.merge(item, count, Integer::sum)));
     }
 
     /**
@@ -2466,22 +2530,36 @@ public final class StationRegistry {
             allDiscoveredStations.put(bag.virtualPos, st);
             stations.put(bag.virtualPos, st);
             if (bag.clientNbtReadable && bag.liveContents != null) {
-                storageContents.put(bag.virtualPos, new LinkedHashMap<>(bag.liveContents));
+                if (!bag.liveContents.equals(storageContents.get(bag.virtualPos))) {
+                    storageContents.put(bag.virtualPos, new LinkedHashMap<>(bag.liveContents));
+                    bumpStorageRevision();
+                }
                 storageLastUpdatedMs.put(bag.virtualPos, nowMs);
-                storageRevision++;
             }
         }
-        // 移除已被移走或丢弃的过期虚拟背包槽位条目
-        java.util.Iterator<BlockPos3> it = stations.keySet().iterator();
-        while (it.hasNext()) {
-            BlockPos3 p = it.next();
-            if (BackpackStorageBridge.isVirtualBackpackPos(p) && !activeVirtual.contains(p)) {
-                it.remove();
-                allDiscoveredStations.remove(p);
-                storageContents.remove(p);
-                storageLastUpdatedMs.remove(p);
-            }
+        // 站点在重扫前会被清空，旧槽位可能只留在库存或容量缓存里。
+        boolean removed = pruneBackpacks(activeVirtual, stations, allDiscoveredStations, storageContents,
+                storageFreeSlots, storageLastUpdatedMs);
+        if (removed) bumpStorageRevision();
+    }
+
+    @SafeVarargs
+    static boolean pruneBackpacks(Set<BlockPos3> active, Map<BlockPos3, ?>... indexes) {
+        boolean changed = false;
+        for (Map<BlockPos3, ?> index : indexes) {
+            changed |= index.keySet().removeIf(pos -> WorldStation.isVirtualBackpackPos(pos) && !active.contains(pos));
         }
+        return changed;
+    }
+
+    public synchronized void invalidateBackpack(BlockPos3 pos) {
+        if (!WorldStation.isVirtualBackpackPos(pos)) return;
+        stations.remove(pos);
+        allDiscoveredStations.remove(pos);
+        storageContents.remove(pos);
+        storageFreeSlots.remove(pos);
+        storageLastUpdatedMs.remove(pos);
+        bumpStorageRevision();
     }
 
     public Map<ItemKey, Integer> collectPlayerInventoryStock(EntityPlayerSP player) {

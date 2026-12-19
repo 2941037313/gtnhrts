@@ -15,12 +15,16 @@ import java.util.Map;
  * 与 GUI 渲染完全解耦，以便对队列增删改与重规划逻辑直接进行单元测试。
  */
 public final class ProductionQueue {
+    // 物品键都以 @数字 结尾。把模式放入订单快照，让缓存、后台校验和断点恢复都能区分手动树。
+    static final String MANUAL_TREE_KEY = "gtnhrts.manual-tree";
+
     public static final class QueueEntry {
         public final String entryId = java.util.UUID.randomUUID().toString();
         public final ItemKey target;
         private final ItemStack iconStack;
         private int count;
         private String pinnedRecipeOverride;
+        private boolean manualTree;
         private List<ToolReplacement> replacements = List.of();
         private final Map<String, String> routePins = new LinkedHashMap<>();
         private volatile ProductionPlan lastPlan;
@@ -50,6 +54,21 @@ public final class ProductionQueue {
 
         public boolean isToolUpgrade() {
             return !replacements.isEmpty();
+        }
+
+        public boolean isManualTree() {
+            return manualTree;
+        }
+
+        /** 自动补全只放开未选的工序。再次切回手动时仍保留玩家亲自选过的配方。 */
+        public void setManualTree(boolean enabled) {
+            if (manualTree == enabled) return;
+            manualTree = enabled;
+            lastPlan = null;
+        }
+
+        private boolean canMerge(ItemKey key) {
+            return !manualTree && !isToolUpgrade() && pinnedRecipeOverride == null && routePins.isEmpty() && target.equals(key);
         }
 
         public void setCount(int count) {
@@ -87,9 +106,10 @@ public final class ProductionQueue {
             return routePins.containsKey(item.canonicalKey());
         }
 
-        /** 当前订单指定的诊断路线；清除后重新使用原有钉选和自动选择。 */
+        /** 同一订单中，同种物品共用一条手选路线。清除后按当前模式决定是否自动补全。 */
         public void setRoutePin(ItemKey item, String pin) {
             String key = item.canonicalKey();
+            pin = normalizePin(pin);
             String previous = pin == null ? routePins.remove(key) : routePins.put(key, pin);
             if (!java.util.Objects.equals(previous, pin)) lastPlan = null;
         }
@@ -111,6 +131,61 @@ public final class ProductionQueue {
     /** 按产出物品规范化键记录的用户锁定 machineId 或 recipeId（从 NEI 界面点击指定）。 */
     private final Map<String, String> pinnedRecipes = new LinkedHashMap<>();
     private File manualPinsFile;
+    private File patternsFile;
+    private Map<String, String> patterns = Map.of();
+
+    /** 样板按世界、产物保存。订单里的临时选择优先，不写回样板。 */
+    public Map<String, String> patterns() { return patterns; }
+
+    public String patternFor(ItemKey item) {
+        return item == null ? null : patterns.get(item.canonicalKey());
+    }
+
+    public boolean usesPattern(RecipeStep step) {
+        return step != null && patterns.values().stream()
+                .anyMatch(pin -> step.successfulRouteSignature().equals(PinnedRecipeSpec.recipeIdentityOf(pin)));
+    }
+
+    public boolean savePattern(ItemKey item, String pin) {
+        if (item == null || pin == null || PinnedRecipeSpec.recipeIdentityOf(pin).isEmpty()
+                || disabledRecipes.entries().containsKey(PinnedRecipeSpec.recipeIdentityOf(pin))) {
+            return false;
+        }
+        if (pin.equals(patternFor(item))) return true;
+        Map<String, String> next = new LinkedHashMap<>(patterns);
+        next.put(item.canonicalKey(), pin);
+        return writePatterns(next);
+    }
+
+    public boolean removePattern(String key, String expected) {
+        Map<String, String> next = new LinkedHashMap<>(patterns);
+        return expected != null && next.remove(key, expected) && writePatterns(next);
+    }
+
+    private boolean writePatterns(Map<String, String> next) {
+        if (!SuccessfulRecipeRoutes.writeJson(patternsFile, next, PIN_MAP)) return false;
+        patterns = Collections.unmodifiableMap(next);
+        manualPinsRevision++;
+        invalidateFrom(0);
+        if (lastDiagnosticEntry != null) lastDiagnosticEntry.setLastPlan(null);
+        return true;
+    }
+
+    private void loadPatterns(File dataFile) {
+        patterns = Map.of();
+        patternsFile = dataFile == null ? null : new File(dataFile.getParentFile(), dataFile.getName() + ".patterns.json");
+        if (patternsFile == null || !patternsFile.isFile()) return;
+        try (java.io.Reader in = java.nio.file.Files.newBufferedReader(patternsFile.toPath(), java.nio.charset.StandardCharsets.UTF_8)) {
+            Map<String, String> saved = new com.google.gson.Gson().fromJson(in, PIN_MAP);
+            if (saved == null) return;
+            saved.entrySet().removeIf(e -> e.getKey() == null || e.getValue() == null
+                    || PinnedRecipeSpec.recipeIdentityOf(e.getValue()).isEmpty());
+            patterns = Collections.unmodifiableMap(saved);
+        } catch (java.io.IOException | com.google.gson.JsonParseException e) {
+            com.gtnhrts.GtnhRtsMod.LOG.warn("Could not read recipe patterns from {}", patternsFile, e);
+            patternsFile = null;
+        }
+    }
     private File disabledFile;
     private volatile DisabledRecipes disabledRecipes = DisabledRecipes.EMPTY;
     private volatile long disabledRevision;
@@ -119,7 +194,7 @@ public final class ProductionQueue {
     long disabledRevision() { return disabledRevision; }
 
     public void disableRecipe(RecipeStep step) {
-        if (step != null) updateDisabledRecipes(disabledRecipes.disable(step));
+        if (step != null && !usesPattern(step)) updateDisabledRecipes(disabledRecipes.disable(step));
     }
 
     public void restoreRecipe(String signature) {
@@ -212,6 +287,7 @@ public final class ProductionQueue {
     /** 当用户在 RTS 配方树中点击某个节点以跳转到 NEI 挑选替代配方时设置。 */
     private ItemKey pendingResolutionKey;
     private ItemStack pendingResolutionStack;
+    private QueueEntry pendingResolutionEntry;
 
     /**
      * 最近一次规划失败/缺料的生产计划快照，即使无法规划的条目已从活动队列中移除，
@@ -264,7 +340,7 @@ public final class ProductionQueue {
         if (key == null || count <= 0) return -1;
         for (int i = 0; i < entries.size(); i++) {
             QueueEntry e = entries.get(i);
-            if (!e.isToolUpgrade() && e.target.equals(key)) {
+            if (e.canMerge(key)) {
                 updateCount(i, count);
                 selectedIndex = i;
                 return i;
@@ -294,7 +370,7 @@ public final class ProductionQueue {
         if (key == null || delta <= 0) return -1;
         for (int i = 0; i < entries.size(); i++) {
             QueueEntry e = entries.get(i);
-            if (!e.isToolUpgrade() && e.target.equals(key)) {
+            if (e.canMerge(key)) {
                 adjustCount(i, delta);
                 selectedIndex = i;
                 return i;
@@ -305,25 +381,32 @@ public final class ProductionQueue {
         return selectedIndex;
     }
 
+    /** 每棵手动树独占一单，入口带来的配方也能通过节点菜单撤销。 */
+    public int addManualTreeEntry(ItemKey key, ItemStack iconStack, int count, String pin) {
+        if (key == null || count <= 0) return -1;
+        QueueEntry entry = new QueueEntry(key, iconStack, count);
+        entry.setManualTree(true);
+        entry.setRoutePin(key, pin);
+        // 第一层不需要查询库存或工作站。即使前一单仍在规划，玩家也能立即选根配方。
+        if (!entry.hasRoutePin(key) && lookupPinnedValue(patterns, key) == null) {
+            entry.setLastPlan(ProductionPlanner.waitingForSelection(key, entry.count, entry.count, Map.of()));
+        }
+        entries.add(entry);
+        selectedIndex = entries.size() - 1;
+        return selectedIndex;
+    }
+
     public int addWithPinnedRecipe(ItemKey key, ItemStack iconStack, int delta, String machineOrRecipeId) {
         String norm = normalizePin(machineOrRecipeId);
-        if (key != null && norm != null) {
-            if (!norm.equals(pinnedRecipes.put(key.canonicalKey(), norm))) saveManualPins();
-        }
-        int idx = addOrIncrement(key, iconStack, delta);
-        if (idx >= 0 && norm != null) {
-            entries.get(idx).setPinnedRecipeOverride(norm);
-        }
-        return idx;
+        if (norm == null) return addOrIncrement(key, iconStack, delta);
+        // 带配方的下单不能改写同名旧订单或全局偏好。
+        return addNewEntryWithPinnedRecipe(key, iconStack, delta, norm);
     }
 
     /** 追加一条带独立配方锁定的全新队列任务（绝不篡改正在运行中的任务条目）。 */
     public int addNewEntryWithPinnedRecipe(ItemKey key, ItemStack iconStack, int count, String machineOrRecipeId) {
         if (key == null || count <= 0) return -1;
         String norm = normalizePin(machineOrRecipeId);
-        if (norm != null) {
-            if (pinnedRecipes.putIfAbsent(key.canonicalKey(), norm) == null) saveManualPins();
-        }
         entries.add(new QueueEntry(key, iconStack, count, norm));
         selectedIndex = entries.size() - 1;
         return selectedIndex;
@@ -342,6 +425,7 @@ public final class ProductionQueue {
         File file = dataFile == null ? null : new File(dataFile.getParentFile(), dataFile.getName() + ".pins.json");
         if (java.util.Objects.equals(file, manualPinsFile)) return;
         manualPinsFile = file;
+        loadPatterns(dataFile);
         disabledFile = dataFile == null ? null : new File(dataFile.getParentFile(), dataFile.getName() + ".disabled.json");
         disabledRecipes = DisabledRecipes.load(disabledFile);
         disabledRevision++;
@@ -381,8 +465,9 @@ public final class ProductionQueue {
     }
 
     private Map<String, String> manualPinsFor(QueueEntry entry) {
-        if (!entry.isToolUpgrade() && entry.pinnedRecipeOverride == null && entry.routePins.isEmpty()) return getPinnedRecipes();
-        Map<String, String> manual = new LinkedHashMap<>(getPinnedRecipes());
+        if (!entry.manualTree && !entry.isToolUpgrade() && entry.pinnedRecipeOverride == null && entry.routePins.isEmpty()) return getPinnedRecipes();
+        Map<String, String> manual = new LinkedHashMap<>(entry.manualTree ? patterns : getPinnedRecipes());
+        if (entry.manualTree) manual.put(MANUAL_TREE_KEY, "1");
         if (entry.target != null && entry.pinnedRecipeOverride != null) {
             manual.put(entry.target.canonicalKey(), entry.pinnedRecipeOverride);
         }
@@ -428,6 +513,12 @@ public final class ProductionQueue {
         for (int i = start; i < entries.size(); i++) entries.get(i).setLastPlan(null);
     }
 
+    /** 前一单换了配方，后续订单能用的库存也可能不同。 */
+    public void invalidateAfter(QueueEntry entry) {
+        int index = entries.indexOf(entry);
+        if (index >= 0) invalidateFrom(index + 1);
+    }
+
     public void remove(int index) {
         if (index < 0 || index >= entries.size()) return;
         entries.remove(index);
@@ -449,7 +540,8 @@ public final class ProductionQueue {
                 && lastDiagnosticEntry.target.equals(entry.target) && !hasQueuedTarget(entry.target))) {
             clearLastDiagnosticPlan();
         }
-        if (entry.target.equals(pendingResolutionKey)) clearPendingResolution();
+        // 从本单跳到 NEI 后订单可能已被删除。保留本单上下文直到 S 回调或关闭页面，防止晚到的点击改写全局。
+        if (pendingResolutionEntry == null && entry.target.equals(pendingResolutionKey)) clearPendingResolution();
     }
 
     public boolean hasQueuedTarget(ItemKey target) {
@@ -528,15 +620,7 @@ public final class ProductionQueue {
             pinnedRecipes.put(item.canonicalKey(), norm);
         }
         if (!java.util.Objects.equals(prior, norm)) saveManualPins();
-        for (QueueEntry e : entries) {
-            if (e.target != null && ItemKeyAdapter.MatchLogic.matchesKey(e.target, item)) {
-                e.setPinnedRecipeOverride(norm);
-            }
-        }
-        if (lastDiagnosticEntry != null && lastDiagnosticEntry.target != null
-                && ItemKeyAdapter.MatchLogic.matchesKey(lastDiagnosticEntry.target, item)) {
-            lastDiagnosticEntry.setPinnedRecipeOverride(norm);
-        }
+        // 全局偏好只影响未指定配方的订单。独立订单的覆盖值由 setEntryPinnedRecipe 管理。
     }
 
     /**
@@ -548,6 +632,22 @@ public final class ProductionQueue {
                                     String pinForPending,
                                     String pinForActual) {
         if (pending == null || normalizePin(pinForPending) == null) return;
+        if (pendingResolutionEntry != null) {
+            QueueEntry entry = pendingResolutionEntry;
+            int index = entries.indexOf(entry);
+            if (!pending.equals(pendingResolutionKey) || (index < 0 && entry != lastDiagnosticEntry)) return;
+            // 只记录树里点击的目标。通配元数据和同名流体由 lookupPinnedValue 映射，避免撤销时残留第二条锁。
+            entry.setRoutePin(pending, pinForPending);
+            invalidateAfter(entry);
+            return;
+        }
+        // 旧诊断入口直接提交目标配方，没有 beginRecipeResolution 上下文。
+        // 只有唯一的缺料单可接收它，不能改写全局设置或同名的其他订单。
+        if (pendingResolutionKey == null && entries.isEmpty() && lastDiagnosticEntry != null
+                && pending.equals(lastDiagnosticEntry.target)) {
+            lastDiagnosticEntry.setRoutePin(pending, pinForPending);
+            return;
+        }
         pinRecipe(pending, pinForPending);
         if (actualOutput != null && !actualOutput.equals(pending) && normalizePin(pinForActual) != null) {
             pinRecipe(actualOutput, pinForActual);
@@ -555,43 +655,24 @@ public final class ProductionQueue {
     }
 
     public void clearPinnedRecipes() {
+        if (pinnedRecipes.isEmpty()) return;
         pinnedRecipes.clear();
         saveManualPins();
-        for (QueueEntry e : entries) {
-            e.setPinnedRecipeOverride(null);
-        }
-        if (lastDiagnosticEntry != null) {
-            lastDiagnosticEntry.setPinnedRecipeOverride(null);
-        }
     }
 
     public boolean unpinRecipe(String canonicalItemKey) {
-        if (canonicalItemKey == null || canonicalItemKey.isEmpty()) return false;
-        String old = pinnedRecipes.remove(canonicalItemKey);
-        boolean removed = old != null;
-        if (removed) saveManualPins();
-        for (QueueEntry e : entries) {
-            if (e.target != null && canonicalItemKey.equals(e.target.canonicalKey()) && e.pinnedRecipeOverride != null
-                    && (old == null || old.equals(e.pinnedRecipeOverride))) {
-                e.setPinnedRecipeOverride(null);
-                removed = true;
-            }
-        }
-        if (lastDiagnosticEntry != null && lastDiagnosticEntry.target != null
-                && canonicalItemKey.equals(lastDiagnosticEntry.target.canonicalKey())
-                && lastDiagnosticEntry.pinnedRecipeOverride != null
-                && (old == null || old.equals(lastDiagnosticEntry.pinnedRecipeOverride))) {
-            lastDiagnosticEntry.setPinnedRecipeOverride(null);
-            removed = true;
-        }
-        return removed;
+        if (canonicalItemKey == null || canonicalItemKey.isEmpty()
+                || pinnedRecipes.remove(canonicalItemKey) == null) return false;
+        saveManualPins();
+        return true;
     }
 
     public Map<String, String> getPinnedRecipes() {
-        if (neiFavorites.isEmpty()) return Collections.unmodifiableMap(pinnedRecipes);
-        if (pinnedRecipes.isEmpty()) return neiFavorites;
+        if (neiFavorites.isEmpty() && patterns.isEmpty()) return Collections.unmodifiableMap(pinnedRecipes);
+        if (pinnedRecipes.isEmpty() && patterns.isEmpty()) return neiFavorites;
         Map<String, String> merged = new LinkedHashMap<>(neiFavorites);
         merged.putAll(pinnedRecipes);
+        merged.putAll(patterns);
         return Collections.unmodifiableMap(merged);
     }
 
@@ -604,6 +685,11 @@ public final class ProductionQueue {
     }
 
     public void beginRecipeResolution(ItemKey item, ItemStack stack) {
+        beginRecipeResolution(null, item, stack);
+    }
+
+    public void beginRecipeResolution(QueueEntry entry, ItemKey item, ItemStack stack) {
+        this.pendingResolutionEntry = entry;
         this.pendingResolutionKey = item;
         this.pendingResolutionStack = stack != null ? stack.copy() : null;
         this.pendingResolutionStartedAtMs = System.currentTimeMillis();
@@ -673,6 +759,7 @@ public final class ProductionQueue {
     }
 
     public void clearPendingResolution() {
+        this.pendingResolutionEntry = null;
         this.pendingResolutionKey = null;
         this.pendingResolutionStack = null;
         this.pendingResolutionStartedAtMs = 0L;

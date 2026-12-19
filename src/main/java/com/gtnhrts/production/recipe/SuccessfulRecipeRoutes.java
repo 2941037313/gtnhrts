@@ -77,8 +77,8 @@ final class SuccessfulRecipeRoutes {
         writeJson(dataFile, routes, FILE_TYPE);
     }
 
-    static void writeJson(File dataFile, Object values, Type type) {
-        if (dataFile == null) return;
+    static boolean writeJson(File dataFile, Object values, Type type) {
+        if (dataFile == null) return false;
         Path path = dataFile.toPath().toAbsolutePath();
         Path tmp = null;
         try {
@@ -92,8 +92,10 @@ final class SuccessfulRecipeRoutes {
             } catch (AtomicMoveNotSupportedException e) {
                 Files.move(tmp, path, StandardCopyOption.REPLACE_EXISTING);
             }
+            return true;
         } catch (IOException | JsonParseException e) {
-            GtnhRtsMod.LOG.warn("Could not save successful recipe routes to {}", dataFile, e);
+            GtnhRtsMod.LOG.warn("Could not save recipe data to {}", dataFile, e);
+            return false;
         } finally {
             if (tmp != null) {
                 try {

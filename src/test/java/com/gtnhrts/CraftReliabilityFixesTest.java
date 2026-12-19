@@ -5448,8 +5448,13 @@ class CraftReliabilityFixesTest {
         ItemKey smallCoil = ItemKey.of("gregtech:gt.metaitem.01", 32450, "小型线圈");
         ItemKey pinnedCircuit = ItemKey.of("gregtech:gt.metaitem.01", 32701, "集成逻辑电路");
 
+        // 临时选配方只影响这一单。全局钉选必须显式保存，再验证 STOP 不会删掉它。
         queue.addWithPinnedRecipe(pinnedCircuit, null, 4, "gt.recipe.cassembler");
-        queue.remove(0); // 仅保留全局配方锁定，验证 STOP 绝不破坏已锁定的 NEI 配方
+        assertEquals("gt.recipe.cassembler", queue.getEffectivePinnedRecipes(queue.getSelectedEntry())
+                .get(pinnedCircuit.canonicalKey()));
+        queue.remove(0);
+        assertFalse(queue.getEffectivePinnedRecipes(null).containsKey(pinnedCircuit.canonicalKey()));
+        queue.pinRecipe(pinnedCircuit, "gt.recipe.cassembler");
 
         int graphiteIdx = queue.setOrAdd(graphiteDust, null, 128);
         assertEquals(0, graphiteIdx);

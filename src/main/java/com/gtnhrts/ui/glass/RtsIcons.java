@@ -33,7 +33,9 @@ public final class RtsIcons {
         SPECIAL_LEAF, ORESIM, TINKERS, WORLD,
         PLAY, PAUSE, STOP, RESUME, BOLT, SEARCH,
         MENU, CHEVRON_LEFT, CHEVRON_RIGHT, CHEVRON_DOWN, SETTINGS, PALETTE, CUBE_3D,
-        ISLAND_DOT, CLOSE, CHECK, PLUS, MINUS, MUSIC, SUN, MOON
+        ISLAND_DOT, CLOSE, CHECK, PLUS, MINUS, MUSIC, SUN, MOON,
+        TARGET, TRASH, EDIT, REFRESH, SAVE, FOLDER, FILTER, FIT, MORE, LOCK, UNLOCK,
+        TREE, LIST, SEND, COPY, DOCK, ROTATE, BAN, COLLAPSE, EXPAND, PIN, DOWNLOAD
     }
 
     private static final int SPRITE_PX = 64;
@@ -166,6 +168,12 @@ public final class RtsIcons {
         g.setStroke(new BasicStroke(sw, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
 
         switch (icon) {
+            case TARGET, TRASH, EDIT, REFRESH, SAVE, FOLDER, FILTER, FIT, MORE, LOCK, UNLOCK,
+                    TREE, LIST, SEND, COPY, DOCK, ROTATE, BAN, COLLAPSE, EXPAND, PIN, DOWNLOAD -> {
+                g.scale(SPRITE_PX / 24.0, SPRITE_PX / 24.0);
+                g.setStroke(new BasicStroke(2f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
+                drawActionIcon(g, icon);
+            }
             case HOME -> {
                 Path2D.Double p = new Path2D.Double();
                 p.moveTo(cx - s * 0.85, cy - s * 0.05);
@@ -190,7 +198,15 @@ public final class RtsIcons {
                 p.closePath();
                 g.fill(p);
             }
-            case CRAFTING, MENU -> {
+            case CRAFTING -> {
+                for (int row = -1; row <= 1; row++) {
+                    for (int col = -1; col <= 1; col++) {
+                        g.fill(new Rectangle2D.Double(cx + (col * 0.62 - 0.22) * s,
+                                cy + (row * 0.62 - 0.22) * s, 0.44 * s, 0.44 * s));
+                    }
+                }
+            }
+            case MENU -> {
                 for (int i = -1; i <= 1; i++) {
                     double ly = cy + i * s * 0.52;
                     g.draw(new Line2D.Double(cx - s * 0.75, ly, cx + s * 0.75, ly));
@@ -376,6 +392,116 @@ public final class RtsIcons {
         }
         g.dispose();
         return img;
+    }
+
+    // 统一以 24 × 24 为画布，折线与圆弧只在首次生成图标时绘制。
+    private static void line(Graphics2D g, int... points) {
+        Path2D.Double p = new Path2D.Double();
+        p.moveTo(points[0], points[1]);
+        for (int i = 2; i < points.length; i += 2) p.lineTo(points[i], points[i + 1]);
+        g.draw(p);
+    }
+
+    private static void drawActionIcon(Graphics2D g, Icon icon) {
+        switch (icon) {
+            case TARGET -> {
+                g.drawOval(5, 5, 14, 14);
+                g.fillOval(10, 10, 4, 4);
+                line(g, 2,12, 6,12);
+                line(g, 18,12, 22,12);
+                line(g, 12,2, 12,6);
+                line(g, 12,18, 12,22);
+            }
+            case TRASH -> {
+                line(g, 3,6, 21,6);
+                line(g, 9,5, 9,3, 15,3, 15,5);
+                line(g, 5,6, 7,21, 17,21, 19,6);
+                line(g, 10,10, 10,17);
+                line(g, 14,10, 14,17);
+            }
+            case EDIT -> {
+                line(g, 3,21, 4,16, 17,3, 21,7, 8,20, 3,21);
+                line(g, 14,6, 18,10);
+            }
+            case REFRESH -> {
+                g.drawArc(4,4,16,16, 35,125);
+                g.drawArc(4,4,16,16, 215,125);
+                line(g, 15,8, 20,8, 20,3);
+                line(g, 4,21, 4,16, 9,16);
+            }
+            case SAVE -> {
+                line(g, 4,3, 16,3, 21,8, 21,21, 3,21, 3,3, 4,3);
+                line(g, 8,4, 8,9, 15,9, 15,4);
+                line(g, 7,21, 7,14, 17,14, 17,21);
+            }
+            case FOLDER -> line(g, 3,5, 10,5, 13,8, 21,8, 21,19, 3,19, 3,5);
+            case FILTER -> line(g, 3,4, 21,4, 14,12, 14,19, 10,21, 10,12, 3,4);
+            case FIT -> {
+                for (int i = 0; i < 4; i++) {
+                    line(g, 9,4, 4,4, 4,9);
+                    g.rotate(Math.PI / 2, 12, 12);
+                }
+            }
+            case MORE -> {
+                for (int i = 3; i <= 17; i += 7) g.fillOval(i,10,4,4);
+            }
+            case LOCK, UNLOCK -> {
+                g.drawRoundRect(5,10,14,11,3,3);
+                g.drawArc(8,3,8,8,0,180);
+                line(g, 8,7, 8,10);
+                if (icon == Icon.LOCK) line(g, 16,7, 16,10);
+                line(g, 12,15, 12,17);
+            }
+            case TREE -> {
+                g.drawRect(9,3,6,5);
+                line(g, 12,8, 12,12);
+                line(g, 6,16, 6,12, 18,12, 18,16);
+                g.drawRect(3,16,6,5);
+                g.drawRect(15,16,6,5);
+            }
+            case LIST -> {
+                for (int i = 5; i <= 19; i += 7) {
+                    line(g, 4,i, 5,i);
+                    line(g, 10,i, 20,i);
+                }
+            }
+            case SEND -> {
+                line(g, 3,10, 21,3, 14,21, 11,13, 3,10);
+                line(g, 11,13, 20,4);
+            }
+            case COPY -> {
+                g.drawRoundRect(8,8,13,13,2,2);
+                line(g, 4,16, 3,16, 3,3, 16,3, 16,4);
+            }
+            case DOCK -> {
+                g.drawRoundRect(2,4,20,16,3,3);
+                line(g, 7,4, 7,20);
+                line(g, 17,4, 17,20);
+            }
+            case ROTATE -> {
+                g.drawArc(4,4,16,16, 0,310);
+                line(g, 16,9, 20,13, 23,9);
+            }
+            case BAN -> {
+                g.drawOval(3,3,18,18);
+                line(g, 6,6, 18,18);
+            }
+            case COLLAPSE, EXPAND -> {
+                int dy = icon == Icon.COLLAPSE ? 5 : -5;
+                line(g, 6,6-dy/2, 12,6+dy/2, 18,6-dy/2);
+                line(g, 6,18+dy/2, 12,18-dy/2, 18,18+dy/2);
+            }
+            case PIN -> {
+                line(g, 14,3, 21,10, 17,11, 14,15, 14,19, 5,10, 9,10, 13,7, 14,3);
+                line(g, 9,15, 3,21);
+            }
+            case DOWNLOAD -> {
+                line(g, 12,3, 12,15);
+                line(g, 7,10, 12,15, 17,10);
+                line(g, 3,16, 3,20, 21,20, 21,16);
+            }
+            default -> throw new IllegalArgumentException(icon.name());
+        }
     }
 
     private static void drawCircle(Graphics2D g, double cx, double cy, double r, boolean fill) {

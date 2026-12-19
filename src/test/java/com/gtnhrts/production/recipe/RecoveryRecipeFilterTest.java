@@ -100,4 +100,19 @@ class RecoveryRecipeFilterTest {
                         consumed(ItemKey.of("gregtech:gt.sensorcard"), 1), IngredientSpec.circuit(1)),
                 step("assembler", tagged("circuitGood"), false, consumed(tagged("circuitBasic"), 1), consumed(PLATE, 2)));
     }
+
+    @Test
+    void ordinaryIronWinsWhenBothMetalsAreAvailableButWroughtStillWorksAlone() {
+        ItemKey wrought = tagged("ingotWroughtIron");
+        RecipeStep craft = new RecipeStep("craft:plate", RecipeStep.Kind.CRAFTING_2X2, "vanilla:crafting_table",
+                0, -1, 1, List.of(IngredientSpec.consumedAny(List.of(wrought, IRON), 1, "iron")),
+                List.of(), false, PLATE, 1, List.of());
+        IRecipeSource source = key -> key.equals(PLATE) ? List.of(craft) : List.of();
+        ProductionPlan both = ProductionPlanner.plan(PLATE, 1, Map.of(wrought, 2, IRON, 2), List.of(), source);
+        assertTrue(both.success, both.summary);
+        assertEquals(Map.of(IRON, 1), both.stages.get(0).consumedInputs);
+        ProductionPlan only = ProductionPlanner.plan(PLATE, 1, Map.of(wrought, 1), List.of(), source);
+        assertTrue(only.success, only.summary);
+        assertEquals(Map.of(wrought, 1), only.stages.get(0).consumedInputs);
+    }
 }

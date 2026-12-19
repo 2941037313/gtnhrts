@@ -63,6 +63,7 @@ class SeedResolutionTest {
         GtnhVeinObs a = new GtnhVeinObs(0, "Overworld", 1, 1, "ore.mix.a", 26, 33, 37);
         GtnhVeinObs b = new GtnhVeinObs(0, "Overworld", 1, 1, "ore.mix.b", 31, 37, 10);
         GtnhVeinObs other = new GtnhVeinObs(-1, "Nether", 4, 7, "ore.mix.a", 26, 33, 40);
-        assertEquals(6.5, GtnhSeedCrackerMath.estimateConstraintBits(List.of(), List.of(a, b, other)));
+        assertEquals(1, List.of(a, a, b, other).stream()
+                .filter(sample -> VeinEvidence.usable(sample, 0, true)).distinct().count());
     }
 }

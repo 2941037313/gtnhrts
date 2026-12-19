@@ -179,6 +179,13 @@ public final class ProductionLineAction implements IExecutionStep {
             failureReason = "产线或端口已禁用 " + line.name + " @" + activePortPos;
             return Status.FAILED;
         }
+        // 别的产物仍有可用出口，不代表本单能收料。投料与中途补投都要核对目标出口。
+        if (!run.isComplete() && phase != Phase.FEED_CLOSE && phase != Phase.HARVEST_CLOSE
+                && phase != Phase.DONE_OR_FAIL && !ProductionLineRecipeBridge.canDeliver(line, stage.recipe.primaryOutput)) {
+            failureReason = RtsI18n.zhEn("没有可用的目标输出口", "No permitted output port")
+                    + " · " + line.name + " · " + stage.recipe.primaryOutput.displayName;
+            return Status.FAILED;
+        }
         if (mc == null || mc.thePlayer == null || mc.theWorld == null) {
             failureReason = "Not in world";
             return Status.FAILED;
@@ -943,7 +950,7 @@ public final class ProductionLineAction implements IExecutionStep {
         harvestPorts.clear();
         harvestPortIdx = 0;
         harvestPorts.addAll(orderOutputPortsNearestNeighbor(
-                line.findOutputPortsFor(stage.recipe.primaryOutput), InputOverrideHandler.getPlayerFeet(mc.thePlayer)));
+                permittedOutputPorts(), InputOverrideHandler.getPlayerFeet(mc.thePlayer)));
         if (!harvestPorts.isEmpty()) return true;
         failureReason = line.name + RtsI18n.zhEn(" 没有匹配的输出口 · ", " has no output for ")
                 + stage.recipe.primaryOutput.displayName;
@@ -1038,11 +1045,17 @@ public final class ProductionLineAction implements IExecutionStep {
                 stage.recipe.extraOutputs, duration, additional);
     }
 
+    private List<ProductionLine.PortBinding> permittedOutputPorts() {
+        List<ProductionLine.PortBinding> outputs = line.findOutputPortsFor(stage.recipe.primaryOutput);
+        outputs.removeIf(port -> !StorageAccessConfig.get().isLinePortPermitted(line, port.pos));
+        return outputs;
+    }
+
     private void initHarvestTracker(Minecraft mc) {
         if (line.mode != ProductionLine.Mode.BLACK_BOX && line.mode != ProductionLine.Mode.PASSIVE) {
             return;
         }
-        List<ProductionLine.PortBinding> outs = line.findOutputPortsFor(stage.recipe.primaryOutput);
+        List<ProductionLine.PortBinding> outs = permittedOutputPorts();
         if (outs.isEmpty()) return;
 
         Map<BlockPos3, Map<ItemKey, Integer>> snap = StationRegistry.get().getStorageContentsSnapshot();

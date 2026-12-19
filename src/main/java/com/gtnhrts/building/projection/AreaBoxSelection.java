@@ -1,10 +1,11 @@
 package com.gtnhrts.building.projection;
 
+import com.gtnhrts.building.topdown.platform.math.EnumFacing;
 import com.gtnhrts.world.BlockPos3;
 
 /**
  * 纯 Java（零 Minecraft / LWJGL 运行时依赖）的三维长方体框选
- * 与鼠标滚轮高度调节状态机，由所有 3D 区域工具共同复用
+ * 与六面拖动、滚轮调高状态机，由所有 3D 区域工具共同复用
  * （包括 {@code DEMOLISH} 拆除、{@code BLUEPRINT} 蓝图采样、{@code CULLING} 剖切以及 {@code REGION} / 产线框选）。
  *
  * <p>生命周期：{@link State#IDLE} -&gt; {@link State#CORNER_A_SET}（点击第一个角点）
@@ -93,20 +94,33 @@ public final class AreaBoxSelection {
         if (deltaY == 0) {
             return true;
         }
-        if (adjustBottom) {
-            int nextMin = clampY(this.minY + deltaY);
-            if (nextMin > this.maxY) {
-                nextMin = this.maxY;
-            }
-            this.minY = nextMin;
-        } else {
-            int nextMax = clampY(this.maxY + deltaY);
-            if (nextMax < this.minY) {
-                nextMax = this.minY;
-            }
-            this.maxY = nextMax;
-        }
+        EnumFacing face = adjustBottom ? EnumFacing.DOWN : EnumFacing.UP;
+        moveFaceTo(face, facePosition(face) + deltaY);
         return true;
+    }
+
+    /** 面坐标按所选方块计，包含两端。拖动时固定对面，最少保留一格。 */
+    public int facePosition(EnumFacing face) {
+        return switch (face) {
+            case WEST -> minX;
+            case EAST -> maxX;
+            case DOWN -> minY;
+            case UP -> maxY;
+            case NORTH -> minZ;
+            case SOUTH -> maxZ;
+        };
+    }
+
+    public void moveFaceTo(EnumFacing face, int position) {
+        if (!isReady()) return;
+        switch (face) {
+            case WEST -> minX = Math.min(position, maxX);
+            case EAST -> maxX = Math.max(position, minX);
+            case DOWN -> minY = Math.min(clampY(position), maxY);
+            case UP -> maxY = Math.max(clampY(position), minY);
+            case NORTH -> minZ = Math.min(position, maxZ);
+            case SOUTH -> maxZ = Math.max(position, minZ);
+        }
     }
 
     public static final int ALT_WHEEL_STEP = 4;

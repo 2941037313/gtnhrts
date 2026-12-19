@@ -290,7 +290,11 @@ public class PlayerUxErgonomicsTest {
         assertEquals(1, ProductionQueue.get().size());
         assertEquals(0, ProductionQueue.get().getSelectedIndex());
         assertEquals(16, ProductionQueue.get().getSelectedEntry().getCount());
-        assertEquals("gt.recipe.extruder", ProductionQueue.get().getSelectedEntry().getPinnedRecipeOverride());
+        ProductionQueue.QueueEntry manual = ProductionQueue.get().getSelectedEntry();
+        assertTrue(manual.isManualTree());
+        assertTrue(manual.hasRoutePin(rodKey));
+        assertEquals("gt.recipe.extruder", ProductionQueue.get().getEffectivePinnedRecipes(manual).get(rodKey.canonicalKey()));
+        assertFalse(ProductionQueue.get().manualPins().containsKey(rodKey.canonicalKey()));
         assertTrue(toastCapture[0].contains("配方树") || toastCapture[0].contains("Recipe Tree"),
                 "Plain Enter toast must indicate opening Recipe Tree, got: " + toastCapture[0]);
         ProductionQueue.get().clear();

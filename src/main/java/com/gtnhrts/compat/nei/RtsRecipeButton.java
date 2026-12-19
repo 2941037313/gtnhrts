@@ -35,25 +35,27 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * 直接注入到每个 GTNH 2.9.0 NEI 配方页面上的可点击按钮（受 NEI-RecipeTree 启发）：
- * <ul>
- *   <li>普通模式（"R"）：将该配方的产出加入 RTS 生产队列并锁定当前机器，同时打开 RTS 配方树界面。</li>
- *   <li>解析模式（"S"）：为 RTS 配方树中待解析的节点锁定该配方，并立即返回 RTS 配方树界面。</li>
- * </ul>
+ * R 按当前产物下单，S 为配方树中待选择的节点指定当前配方。
  */
 public final class RtsRecipeButton extends GuiRecipeButton {
     private static final int BUTTON_ID_OFFSET = 320;
     private final boolean resolveMode;
+    private final boolean importPattern;
 
     public RtsRecipeButton(RecipeHandlerRef handlerRef, int x, int y, boolean resolveMode) {
-        super(handlerRef, x, y, BUTTON_ID_OFFSET + handlerRef.recipeIndex, resolveMode ? "S" : "R");
+        this(handlerRef, x, y, resolveMode, false);
+    }
+
+    RtsRecipeButton(RecipeHandlerRef handlerRef, int x, int y, boolean resolveMode, boolean importPattern) {
+        super(handlerRef, x, y, BUTTON_ID_OFFSET + handlerRef.recipeIndex, importPattern ? "+" : resolveMode ? "S" : "R");
+        this.importPattern = importPattern;
         this.resolveMode = resolveMode;
     }
 
     @Override
-    protected void drawContent(Minecraft mc, int y, int x, boolean mouseOver) {
+    protected void drawContent(Minecraft mc, int mouseX, int mouseY, boolean mouseOver) {
         GL11.glColor4f(1.0F, 1.0F, 1.0F, this.enabled ? 1.0F : 0.45F);
-        String glyph = resolveMode ? "S" : "R";
+        String glyph = importPattern ? "+" : resolveMode ? "S" : "R";
         int color;
         if (!this.enabled) {
             color = 0xFF777777;
@@ -62,7 +64,9 @@ public final class RtsRecipeButton extends GuiRecipeButton {
         } else {
             color = mouseOver ? 0xFF66EEFF : 0xFF33C8F0;
         }
-        mc.fontRenderer.drawStringWithShadow(glyph, this.xPosition + 3, this.yPosition + 2, color);
+        int x = xPosition + (width - mc.fontRenderer.getStringWidth(glyph)) / 2;
+        int y = yPosition + (height - 8) / 2;
+        mc.fontRenderer.drawStringWithShadow(glyph, x, y, color);
         GL11.glColor4f(1.0F, 1.0F, 1.0F, 1.0F);
     }
 
@@ -87,6 +91,19 @@ public final class RtsRecipeButton extends GuiRecipeButton {
         }
         if ("tconstruct:smeltery".equals(machineId) && cardOutKey != null && cardOutKey.isFluid()) {
             cardOutKey = ItemKey.smelteryFluid(cardOutKey.getFluidName(), cardOutKey.displayName);
+        }
+
+        if (importPattern) {
+            String pin = resolvePinSpec(handlerRef, machineId, cardOutKey, null);
+            if (pin == null) {
+                MuoniumIslandBridge.publishNotice(RtsI18n.zhEn("无法导入样板", "Cannot import pattern"),
+                        RtsI18n.zhEn("没有匹配的可执行配方", "No matching executable recipe"), "warn");
+                return;
+            }
+            LiquidCommanderScreen editor = new LiquidCommanderScreen(LiquidCommanderScreen.Route.CRAFTING);
+            mc.displayGuiScreen(editor);
+            editor.editPattern(cardOutKey, pin);
+            return;
         }
 
         // 仅当玩家通过合成配方树节点 [S] 进入配方选择模式且队列存在待解析目标时，才将所点击的 NEI 配方钉选到目标物品
@@ -157,6 +174,10 @@ public final class RtsRecipeButton extends GuiRecipeButton {
 
     @Override
     public List<String> handleTooltip(List<String> currenttip) {
+        if (importPattern) {
+            currenttip.add(RtsI18n.zhEn("导入 RTS 样板草稿", "Import into RTS pattern editor"));
+            return currenttip;
+        }
         if (resolveMode) {
             currenttip.add("\u00a7a" + tr("gui.gtnhrts.nei_btn.select_title", "Select Recipe for RTS Tree"));
             if (!this.enabled) {
@@ -440,7 +461,11 @@ public final class RtsRecipeButton extends GuiRecipeButton {
                 if (yields.isEmpty()) return null;
             } else {
                 PositionedStack result = ref.handler.getResultStack(ref.recipeIndex);
-                if (result != null) addMatchingYield(yields, result.item, primaryTarget);
+                FluidStack tank = extractFluidFromPositionedStack(result);
+                if (tank != null && (primaryTarget.isSmelteryFluid() || primaryTarget.isFluid())
+                        && ItemKeyAdapter.MatchLogic.matchesKey(ItemKeyAdapter.fromFluid(tank), primaryTarget)) {
+                    yields.add(tank.amount);
+                } else if (result != null) addMatchingYield(yields, result.item, primaryTarget);
             }
             if (!yields.isEmpty()) candidates.removeIf(step -> !yields.contains(step.primaryOutputCount));
             if (!candidates.isEmpty()) {
@@ -575,6 +600,11 @@ public final class RtsRecipeButton extends GuiRecipeButton {
                         && ItemKeyAdapter.getDisplayFluid(ps.item) == null) {
                     ItemKey focusedKey = ItemKeyAdapter.fromStack(ps.item);
                     if (focusedKey != null) {
+                        // 匠魂会把多种等产量的矿石合成一张轮播卡。按当前显示的那一种选，避免多条路线同分。
+                        if ("tconstruct:smeltery".equals(machineId) && ps.items.length > 1) {
+                            slots.add(PinnedRecipeSpec.SlotInput.single(focusedKey, Math.max(1, ps.item.stackSize)));
+                            continue;
+                        }
                         alts.add(focusedKey);
                         if (ps.item.stackSize > 0) {
                             slotCount = ps.item.stackSize;

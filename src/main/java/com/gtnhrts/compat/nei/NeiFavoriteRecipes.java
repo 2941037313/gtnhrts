@@ -40,8 +40,10 @@ public final class NeiFavoriteRecipes {
         public final String key;
         private final Entry favorite;
         private final String manualPin;
+        private final boolean pattern;
 
-        private SavedRecipe(String key, Entry favorite, String manualPin) {
+        private SavedRecipe(String key, Entry favorite, String manualPin, boolean pattern) {
+            this.pattern = pattern;
             this.key = key;
             this.favorite = favorite;
             this.manualPin = manualPin;
@@ -49,12 +51,18 @@ public final class NeiFavoriteRecipes {
             this.icon = favorite != null ? favorite.icon : item == null ? null : ItemKeyAdapter.toStack(item);
         }
 
+        public boolean isPattern() { return pattern; }
+
+        public String recipePin() { return favorite == null ? manualPin : favorite.pin; }
+
         public String description() {
+            if (pattern) return RtsI18n.zhEn("样板 · ", "Pattern · ") + RtsI18n.pinSummary(manualPin);
             String source = favorite == null ? "RTS" : manualPin == null ? "NEI" : "NEI + RTS";
             return source + " · " + (favorite != null ? favorite.description() : RtsI18n.pinSummary(manualPin));
         }
 
         public boolean remove() {
+            if (pattern) return ProductionQueue.get().removePattern(key, manualPin);
             if (favorite != null) {
                 if (!favorite.card.equals(FavoriteRecipes.getManualFavorite(icon))) return false;
                 FavoriteRecipes.setFavorite(icon, null);
@@ -70,14 +78,15 @@ public final class NeiFavoriteRecipes {
         ProductionQueue queue = ProductionQueue.get();
         if (combined != null && combinedRevision == queue.manualPinsRevision()) return combined;
         List<SavedRecipe> rows = new ArrayList<>();
+        queue.patterns().forEach((key, pin) -> rows.add(new SavedRecipe(key, null, pin, true)));
         Map<String, String> remaining = new LinkedHashMap<>(queue.manualPins());
         for (Entry entry : entries) {
             String key = entry.target == null ? "" : entry.target.canonicalKey();
             String manual = remaining.get(key);
             boolean same = PinnedRecipeSpec.sameSavedChoice(entry.pin, manual);
-            rows.add(new SavedRecipe(key, entry, same ? remaining.remove(key) : null));
+            rows.add(new SavedRecipe(key, entry, same ? remaining.remove(key) : null, false));
         }
-        remaining.forEach((key, pin) -> rows.add(new SavedRecipe(key, null, pin)));
+        remaining.forEach((key, pin) -> rows.add(new SavedRecipe(key, null, pin, false)));
         combinedRevision = queue.manualPinsRevision();
         return combined = Collections.unmodifiableList(rows);
     }

@@ -164,8 +164,9 @@ public final class RtsHudOverlay {
         NavigationEngine navigation = NavigationEngine.get();
         boolean pathing = navigation.isBusy();
 
-        String notice = TaskManager.get().getLastNotice();
-        boolean showRecentNotice = !notice.isEmpty()
+        var puzzle = com.gtnhrts.features.lootgames.PuzzleController.get();
+        String notice = puzzle.running() ? puzzle.status() : TaskManager.get().getLastNotice();
+        boolean showRecentNotice = puzzle.running() || !notice.isEmpty()
                 && (now - TaskManager.get().getLastNoticeTimeMs()) < NOTICE_TTL_MS;
 
         if (job == null && activeProj == null && projPending == 0 && !mining && !pathing && !showRecentNotice) {
@@ -299,6 +300,14 @@ public final class RtsHudOverlay {
                                             NavigationEngine navigation, boolean pathing,
                                             boolean mouseLocked, boolean showRecentNotice, String notice) {
         List<Line> lines = new ArrayList<>();
+        if (com.gtnhrts.features.lootgames.PuzzleController.get().running()) {
+            lines.add(new Line(notice, 0xFF55E0FF));
+            lines.add(new Line("[" + RtsKeyHandler.keyLabel(RtsKeyHandler.KEY_PRODUCE_HOVER, "K")
+                    + RtsI18n.zhEn("] 停止   [", "] Stop   [")
+                    + RtsKeyHandler.keyLabel(RtsKeyHandler.KEY_PUZZLE_HINTS, "L")
+                    + RtsI18n.zhEn("] 棋盘提示", "] Board hints"), 0xFF8899AA));
+            return lines;
+        }
         lines.add(new Line(RtsI18n.tr("hud.gtnhrts.title", "GTNH RTS Commander"), 0xFF55E0FF));
 
         if (projPending > 0 || projFailed > 0) {

@@ -2,6 +2,7 @@ package com.gtnhrts.api.ui;
 
 import com.gtnhrts.production.recipe.DisabledRecipes;
 import com.gtnhrts.production.recipe.ItemKey;
+import com.gtnhrts.production.recipe.PlanStock;
 import com.gtnhrts.production.recipe.ProductionPlan;
 import com.gtnhrts.production.recipe.ProductionQueue;
 import com.gtnhrts.production.recipe.ProductionQueue.QueueEntry;
@@ -10,6 +11,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Function;
 
 /** 每笔订单都依赖排在前面的库存预留，不能只用目标物品或行号判断树是否仍属当前订单。 */
 final class QueuePreviewBatch {
@@ -22,6 +24,11 @@ final class QueuePreviewBatch {
     private final List<QueueEntry> queued;
     private final DisabledRecipes disabled;
     private List<ProductionPlan> snapshot;
+    private List<ProductionPlan> published;
+    private List<?> context;
+    private PlanStock demand;
+    private Map<ItemKey, Integer> plannedStock;
+    private Map<ItemKey, Integer> lastChange;
 
     enum Result { CURRENT, SNAPSHOT, ORDER_CHANGED, SUPERSEDED }
 
@@ -49,6 +56,15 @@ final class QueuePreviewBatch {
         return true;
     }
 
+    static void reserveEarlier(ProductionQueue queue, QueueEntry row, Map<ItemKey, Integer> stock,
+                               Function<QueueEntry, ProductionPlan> planFor) {
+        for (QueueEntry earlier : queue.getEntries()) {
+            if (earlier == row) break;
+            ProductionPlan plan = planFor.apply(earlier);
+            if (plan != null && plan.success) ProductionQueue.deductBaseResources(stock, plan.baseResourcesUsed);
+        }
+    }
+
     boolean hasNewerPlan() {
         for (int i = 0; i < rows.size(); i++) {
             ProductionPlan current = rows.get(i).getLastPlan();
@@ -64,6 +80,41 @@ final class QueuePreviewBatch {
         if (inputsMatch) return Result.CURRENT;
         snapshot = List.copyOf(plans);
         return Result.SNAPSHOT;
+    }
+
+    Result finish(ProductionQueue queue, List<ProductionPlan> plans, List<?> context, List<?> liveContext,
+                  Map<ItemKey, Integer> plannedStock, Map<ItemKey, Integer> liveStock, PlanStock demand) {
+        boolean sameContext = context.equals(liveContext);
+        boolean sameInputs = sameContext && demand.same(plannedStock, liveStock);
+        Result result = finish(queue, plans, sameInputs);
+        if (result == Result.CURRENT || result == Result.SNAPSHOT) {
+            this.context = context;
+            this.demand = demand;
+            this.plannedStock = plannedStock;
+            this.published = result == Result.CURRENT ? plans : original;
+            this.lastChange = sameInputs ? null : liveStock;
+        }
+        return result;
+    }
+
+    /**
+     * 每次定时检查只核对上次算出的用料。连续补料时等两个采样点一致再重算；
+     * 已经补齐或由够用变为不足时立即处理。手动重扫不走这里。
+     */
+    boolean skipAutomatic(ProductionQueue queue, List<?> liveContext, Map<ItemKey, Integer> liveStock) {
+        if (published == null || !context.equals(liveContext) || !sameOrders(queue)) return false;
+        for (int i = 0; i < rows.size(); i++) {
+            if (rows.get(i).getLastPlan() != published.get(i)) return false;
+        }
+        if (demand.hasNewSource(plannedStock, liveStock)) return false;
+        if (demand.same(plannedStock, liveStock)) {
+            lastChange = null;
+            return snapshot == null; // 只读结果恢复有效时，仍需通过正常的发布流程。
+        }
+        if (demand.crossedThreshold(plannedStock, liveStock)
+                || (lastChange != null && demand.same(lastChange, liveStock))) return false;
+        lastChange = liveStock;
+        return true;
     }
 
     ProductionPlan snapshotFor(QueueEntry row) {

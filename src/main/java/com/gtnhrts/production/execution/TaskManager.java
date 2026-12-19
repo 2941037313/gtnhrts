@@ -18,6 +18,7 @@ import com.gtnhrts.compat.nei.RtsRecipeButton;
 import com.gtnhrts.features.bees.BeeBreedingAutoController;
 import com.gtnhrts.features.crops.CropsNhAutoController;
 import com.gtnhrts.features.mining.MiningManager;
+import com.gtnhrts.features.lootgames.PuzzleController;
 import com.gtnhrts.navigation.NavigationEngine;
 import com.gtnhrts.navigation.api.Goals;
 import com.gtnhrts.navigation.control.InputOverrideHandler;
@@ -432,6 +433,12 @@ public final class TaskManager {
         return runningQueue;
     }
 
+    /** 已经在投料的订单仍按开工时的计划执行，不能让界面显示成刚选的新路线。 */
+    public boolean isExecutingEntry(ProductionQueue.QueueEntry row) {
+        return row != null && (row.entryId.equals(activeQueueEntryId) && activeJob != null
+                || pendingPlan != null && pendingPlan.entry == row);
+    }
+
     public static boolean isReservedProductionHotbarSlot(int slot) {
         return ProductionHotbar.isReserved(slot);
     }
@@ -444,6 +451,7 @@ public final class TaskManager {
     /** 当自动生产任务、投影建造、精准拆除、箱子索引扫描、恢复/清理、打草刷种或自动寻路任一处于运行态时返回 true。 */
     public boolean isAutoControlActive() {
         return isProductionControlActive()
+                || PuzzleController.get().running()
                 || activeProjectionStep != null
                 || activeDemolitionStep != null
                 || pendingStructureCheckPos != null
@@ -693,6 +701,41 @@ public final class TaskManager {
     }
 
     /** 直接从附近的抽屉 / 箱子 / AE2 / 木桶中提取已存储的 {@code count} 个 {@code target}。 */
+    public boolean terminalBusy() {
+        return isAutoControlActive() || hasPausedOrSuspendedJob() || hasPendingReadyProjectionOrDemolition();
+    }
+
+    /** 终端只投递玩家点中的那一格，留给执行动作再次核对物品与仓储权限。 */
+    public boolean depositTerminalSlot(int slot, ItemStack expected) {
+        Minecraft mc = Minecraft.getMinecraft();
+        if (terminalBusy() || mc.thePlayer == null || mc.theWorld == null || slot < 0 || slot >= 36
+                || expected == null || !ItemStack.areItemStacksEqual(expected, mc.thePlayer.inventory.mainInventory[slot])) {
+            return false;
+        }
+        ItemKey item = ItemKeyAdapter.fromStack(expected);
+        if (item == null) return false;
+        StationRegistry registry = StationRegistry.get();
+        BlockPos3 feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
+        var snapshot = registry.getStorageContentsSnapshot();
+        var choices = new java.util.ArrayList<StationRegistry.StorageSelector.DepositCandidate>();
+        for (WorldStation storage : registry.getStationsOfType(StationType.STORAGE)) {
+            BlockPos3 pos = storage.pos;
+            if (!registry.acceptsTerminalDeposit(pos, feet) || BackpackStorageBridge.isVirtualBackpackPos(pos)
+                    || registry.isAutomationBufferStorage(mc.theWorld, pos)) continue;
+            var tile = mc.theWorld.getTileEntity(pos.x, pos.y, pos.z);
+            if (tile == null || UnifiedStorageBridge.isRestrictedNonDepositTile(tile)) continue;
+            int matching = snapshot.containsKey(pos) ? snapshot.get(pos).getOrDefault(item, 0) : 0;
+            int free = ProductionJob.StorageFullGuardPolicy.terminalDepositSlots(registry.getKnownFreeSlots(pos),
+                    matching, expected.getMaxStackSize(), expected.stackSize);
+            if (free > 0) choices.add(new StationRegistry.StorageSelector.DepositCandidate(pos, free, matching > 0 ? 1 : 0));
+        }
+        BlockPos3 dest = StationRegistry.StorageSelector.selectBestDeposit(choices, feet, 1);
+        if (dest == null) return false;
+        activeDirectPut = new PutItemAction(dest, item, expected, slot);
+        setNotice(RtsI18n.zhEn("正在存入 ", "Storing ") + expected.getDisplayName() + " ×" + expected.stackSize);
+        return true;
+    }
+
     public boolean startFetchFromStorage(ItemKey target, int count) {
         Minecraft mc = Minecraft.getMinecraft();
         if (target == null || count <= 0 || mc == null || mc.thePlayer == null || mc.theWorld == null) return false;
@@ -1153,8 +1196,17 @@ public final class TaskManager {
         if (request.origin == null) request.origin = feet;
         List<?> context = QueuePlanCache.context(request.generation, InGameRecipeSource.get().getIndexRevision(),
                 StorageAccessConfig.get().getRevision(), RtsI18n.activeLanguageCode(), request.origin, cell, stations);
+        ProductionPlan plan = null;
+        try {
+            if (request.result != null) plan = request.result.join();
+        } catch (CompletionException | java.util.concurrent.CancellationException error) {
+            pendingPlan = null;
+            GtnhRtsMod.LOG.error("Could not plan production for " + request.target, error);
+            planningFailed(request, RtsI18n.zhEn("规划中断 ", "Planning interrupted for ") + request.target.displayName);
+            return;
+        }
         if (request.result != null && (!context.equals(request.context)
-                || CraftPlanning.stale(request.count, needed, request.stock, stock, request.pins, pins))) {
+                || CraftPlanning.stale(request.count, needed, request.stock, stock, request.pins, pins, plan, cell))) {
             if (++request.retries > 3) {
                 pendingPlan = null;
                 planningFailed(request, RtsI18n.zhEn("库存或工作站持续变化，稳定后再试。", "Stock or stations keep changing. Retry when stable."));
@@ -1177,14 +1229,6 @@ public final class TaskManager {
             return;
         }
         pendingPlan = null;
-        ProductionPlan plan;
-        try {
-            plan = request.result.join();
-        } catch (CompletionException | java.util.concurrent.CancellationException error) {
-            GtnhRtsMod.LOG.error("Could not plan production for " + request.target, error);
-            planningFailed(request, RtsI18n.zhEn("规划中断 ", "Planning interrupted for ") + request.target.displayName);
-            return;
-        }
         if (ghost != null) {
             applyProjectionPlan(mc, request, plan);
         } else if (request.recovery != null) {
@@ -1200,7 +1244,8 @@ public final class TaskManager {
         entry.setLastPlan(plan);
 
         if (!plan.success) {
-            if (request.allowIndexFallback) {
+            // 手选订单缺少上游配方时应留在树上等玩家选择，不能擅自派角色去巡箱。
+            if (request.allowIndexFallback && !entry.isManualTree()) {
                 ChestIndexAction fallback = buildAutoIndexFallback(mc, feet, plan);
                 if (fallback != null) {
                     entryIdAfterStorageIndex = entry.entryId;
@@ -1221,7 +1266,8 @@ public final class TaskManager {
             activeQueueEntryId = null;
             String notice = plan.availabilitySummary();
             setNotice(notice);
-            String problem = plan.hasUnavailableOutputRecipe() ? RtsI18n.zhEn("未找到配方", "Recipe unavailable")
+            String problem = entry.isManualTree() ? RtsI18n.zhEn("请检查手选配方和库存", "Review chosen recipes and stock")
+                    : plan.hasUnavailableOutputRecipe() ? RtsI18n.zhEn("未找到配方", "Recipe unavailable")
                     : RtsI18n.zhEn("当前无法生产", "Cannot craft");
             MuoniumIslandBridge.publishNotice(
                     problem, notice, "warn");
@@ -1276,6 +1322,7 @@ public final class TaskManager {
     public void stopAll(boolean notify) {
         Minecraft mc = Minecraft.getMinecraft();
         boolean wasAutoActive = isAutoControlActive();
+        PuzzleController.get().stop();
         boolean wasRunningQueue = this.runningQueue;
         boolean wasJobForProjection = this.activeJobIsForProjection;
         boolean hadActiveProjection = (this.activeProjection != null
@@ -1464,6 +1511,12 @@ public final class TaskManager {
             return;
         }
         wasInWorld = true;
+
+        PuzzleController.get().tick(mc);
+        if (PuzzleController.get().running()) {
+            NavigationEngine.get().onClientTick();
+            return;
+        }
 
         // 0. 干净地关闭停止/取消后刚被拦截的迟到自动化服务端容器窗口
         HeadlessContainerHelper.tickDeferredCleanup(mc);

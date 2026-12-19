@@ -43,7 +43,7 @@ public final class MiningManager {
         SAVED("Saved Config", "gui.gtnhrts.oresim.source.saved"),
         MANUAL("Manual", "gui.gtnhrts.oresim.source.manual"),
         CRACKED("SeedCracker", "gui.gtnhrts.oresim.source.cracked"),
-        ORE_ONLY("Ore only (S48)", "gui.gtnhrts.oresim.source.ore_only");
+        ORE_ONLY("Ores and structure candidates (S48)", "gui.gtnhrts.oresim.source.ore_only");
 
         public final String label;
         private final String langKey;
@@ -67,8 +67,18 @@ public final class MiningManager {
     private static final int CHUNKS_COMPUTED_PER_TICK = 4;
 
     private final MinedOreTracker tracker = new MinedOreTracker();
-    private final GtnhSeedCracker seedCracker = new GtnhSeedCracker();
+    // 每个维度各自保留观测，断开连接时一起释放。
+    private final GtnhSeedCracker overworld = new GtnhSeedCracker();
+    private volatile GtnhSeedCracker seedCracker = overworld;
+    private final Map<Integer, GtnhSeedCracker> otherWorlds = new java.util.HashMap<>();
+    private record SessionSeed(long value, SeedSource source, boolean recovered) {}
+    private final Map<Integer, SessionSeed> sessionSeeds = new java.util.HashMap<>();
+    private String dimensionName = "";
+    private String seedKey = "";
     private final OreMiningController miner = new OreMiningController(this);
+    private final ExplorationRadar radar = new ExplorationRadar(this);
+
+    public ExplorationRadar radar() { return radar; }
 
     private final ConcurrentHashMap<Long, List<PredictedOre>> chunkOreCache = new ConcurrentHashMap<>(256);
     private final ConcurrentHashMap<Long, CachedVeinRoll> veinRollCache = new ConcurrentHashMap<>(256);
@@ -107,6 +117,9 @@ public final class MiningManager {
         return miner;
     }
 
+    public int dimensionId() { return currentDimId; }
+    public String dimensionName() { return dimensionName; }
+
     public boolean hasSeed() {
         return hasSeed && !predictionBlocked;
     }
@@ -144,22 +157,28 @@ public final class MiningManager {
         lastVeinRevision = -1;
         invalidateSimulationCaches();
         refreshSurvey();
-        if (persist && hasWorldSeed() && !currentWorldKey.isEmpty()) {
-            MiningConfig.saveSeed(currentWorldKey, seed);
+        if (persist && hasSeed() && !seedKey.isEmpty()) {
+            if (seedSource == SeedSource.ORE_ONLY) MiningConfig.savePartialSeed(seedKey, seed);
+            else MiningConfig.saveSeed(seedKey, seed);
         }
     }
 
     private VeinEvidence checkVeins(long seed) {
-        return Loader.isModLoaded("gregtech")
-                ? seedCracker.checkVeins(seed, GtnhOreSimulator.getDimensionPool(null, "Overworld"))
-                : VeinEvidence.NONE;
+        if (!Loader.isModLoaded("gregtech") || dimensionName.isEmpty()) return VeinEvidence.NONE;
+        World world = Minecraft.getMinecraft().theWorld;
+        if (world == null || world.provider == null || world.provider.dimensionId != currentDimId) return VeinEvidence.NONE;
+        return seedCracker.checkVeins(seed, GtnhOreSimulator.getDimensionPool(world, dimensionName));
     }
 
     /** 先核验再切换。输错种子时继续使用原来的有效记录。 */
     public synchronized boolean tryManualSeed(long seed, boolean oreOnly, boolean persist) {
         refreshSurvey();
-        if (seedCracker.getScanner().getTerrain().conflict() || checkVeins(seed).contradictsSeed()) return false;
-        setWorldSeed(seed, oreOnly ? SeedSource.ORE_ONLY : SeedSource.MANUAL, persist && !oreOnly);
+        VeinEvidence match = checkVeins(seed);
+        if (seedCracker.getScanner().getTerrain().conflict() || match.contradictsSeed()) return false;
+        if (oreOnly && Objects.equals(seedCracker.pendingOreSeed(), seed)
+                && (match.checked() < GtnhSeedCracker.REVIEW_VEINS || !match.supportsSeed())) return false;
+        seedCracker.clearResult();
+        setWorldSeed(seed, oreOnly ? SeedSource.ORE_ONLY : SeedSource.MANUAL, persist);
         return hasSeed();
     }
 
@@ -176,7 +195,7 @@ public final class MiningManager {
         if (latest.contradictsSeed() || (!full && !latest.supportsSeed())) return false;
 
         // 老文件未区分手填和自动保存。即使中途使用过临时低位，也保留已有文件中的数值。
-        boolean persist = full && MiningConfig.getSavedSeed(currentWorldKey) == null;
+        boolean persist = full && MiningConfig.getSavedSeed(seedKey) == null;
         setWorldSeed(result.seed(), full ? SeedSource.CRACKED : SeedSource.ORE_ONLY, persist);
         recoveredLowBits = !full;
         refreshSurvey();
@@ -184,6 +203,13 @@ public final class MiningManager {
     }
 
     public synchronized void clearSeed() {
+        seedCracker.clearResult();
+        sessionSeeds.remove(currentDimId);
+        MiningConfig.forgetSeed(seedKey);
+        deactivateSeed();
+    }
+
+    private void deactivateSeed() {
         seedRevision++;
         this.hasSeed = false;
         this.activeSeed = 0L;
@@ -212,7 +238,7 @@ public final class MiningManager {
                 }
             }
             beaconRefreshCooldown = 0;
-            if (change == null || change.dimId == 0) evidence = hasSeed ? checkVeins(activeSeed) : VeinEvidence.NONE;
+            if (change == null || change.dimId == currentDimId) evidence = hasSeed ? checkVeins(activeSeed) : VeinEvidence.NONE;
         }
         boolean blocked = hasSeed && seedSource != SeedSource.SINGLEPLAYER
                 && (scanner.getTerrain().conflict() || evidence.contradictsSeed()
@@ -257,7 +283,15 @@ public final class MiningManager {
             if (folderName == null || folderName.isEmpty()) {
                 return false;
             }
-            File levelDat = new File(new File(new File(mc.mcDataDir, "saves"), folderName), "level.dat");
+            if (mc.theWorld == null || mc.theWorld.provider == null
+                    || mc.theWorld.provider.dimensionId != currentDimId) return false;
+            File dir = new File(new File(mc.mcDataDir, "saves"), folderName);
+            if (currentDimId != 0) {
+                String sub = mc.theWorld.provider.getSaveFolder();
+                if (sub == null || sub.isEmpty()) return false;
+                dir = new File(dir, sub);
+            }
+            File levelDat = new File(dir, "level.dat");
             if (!levelDat.isFile()) {
                 return false;
             }
@@ -318,47 +352,59 @@ public final class MiningManager {
         return roll;
     }
 
+    private synchronized void leaveServer() {
+        radar.reset();
+        miner.stop(false);
+        seedCracker.cancel();
+        overworld.reset();
+        seedCracker = overworld;
+        otherWorlds.clear();
+        sessionSeeds.clear();
+        tracker.clearAll();
+        seedKey = currentWorldKey = dimensionName = "";
+        currentDimId = Integer.MIN_VALUE;
+        deactivateSeed();
+    }
+
+    private synchronized void enterDimension(World world, String worldKey, int dimId) {
+        if (!worldKey.equals(currentWorldKey)) {
+            leaveServer();
+            currentWorldKey = worldKey;
+        } else {
+            seedCracker.cancel();
+            if (hasSeed) sessionSeeds.put(currentDimId, new SessionSeed(activeSeed, seedSource, recoveredLowBits));
+            miner.stop(false);
+            tracker.clearAll();
+            deactivateSeed();
+        }
+        currentDimId = dimId;
+        seedKey = MiningSeed.dimensionKey(worldKey, dimId);
+        dimensionName = GtnhOreSimulator.getDimensionName(world);
+        seedCracker = dimId == 0 ? overworld : otherWorlds.computeIfAbsent(dimId, ignored -> new GtnhSeedCracker());
+        seedCracker.getScanner().identifyWorld(world);
+        SessionSeed previous = sessionSeeds.remove(dimId);
+        if (previous != null) {
+            setWorldSeed(previous.value(), previous.source(), false);
+            recoveredLowBits = previous.recovered();
+        } else if (!tryAutoDetectSingleplayerSeed()) {
+            MiningSeed saved = MiningConfig.readSeed(seedKey);
+            if (saved != null) setWorldSeed(saved.value(), saved.oreOnly() ? SeedSource.ORE_ONLY : SeedSource.SAVED, false);
+        }
+    }
+
     @SubscribeEvent
     public void onClientTick(TickEvent.ClientTickEvent event) {
         if (event.phase != TickEvent.Phase.END) return;
         Minecraft mc = Minecraft.getMinecraft();
         if (mc == null || mc.theWorld == null || mc.thePlayer == null) {
-            if (!currentWorldKey.isEmpty()) {
-                miner.stop(false);
-                seedCracker.reset();
-                currentWorldKey = "";
-                currentDimId = Integer.MIN_VALUE;
-                clearSeed();
-            }
+            if (!currentWorldKey.isEmpty()) leaveServer();
             return;
         }
-
         World world = mc.theWorld;
-        int dimId = world.provider != null ? world.provider.dimensionId : 0;
+        if (world.provider == null) return;
+        int dimId = world.provider.dimensionId;
         String worldKey = resolveWorldKey(mc);
-
-        // 检测世界或服务器切换
-        if (!worldKey.equals(currentWorldKey)) {
-            currentWorldKey = worldKey;
-            currentDimId = dimId;
-            tracker.clearAll();
-            seedCracker.reset();
-            invalidateSimulationCaches();
-
-            if (!tryAutoDetectSingleplayerSeed()) {
-                MiningSeed saved = MiningConfig.readSeed(worldKey);
-                if (saved != null) {
-                    setWorldSeed(saved.value(), saved.oreOnly() ? SeedSource.ORE_ONLY : SeedSource.SAVED, false);
-                } else {
-                    clearSeed();
-                }
-            }
-        } else if (dimId != currentDimId) {
-            currentDimId = dimId;
-            invalidateSimulationCaches();
-        } else if (!hasSeed && mc.isSingleplayer()) {
-            tryAutoDetectSingleplayerSeed();
-        }
+        if (!worldKey.equals(currentWorldKey) || dimId != currentDimId) enterDimension(world, worldKey, dimId);
 
         seedCracker.getScanner().identifyWorld(world);
         // 1. 被动式 SeedCracker 世界特征扫描（限流为每 tick 最多 2 个区块）
@@ -367,6 +413,7 @@ public final class MiningManager {
         }
 
         refreshSurvey();
+        radar.tick(mc);
 
         // 2. 当 ESP 透视或自动挖矿机需要时，在玩家周围增量填充 OreSim 区块预测缓存
         if (hasSeed() && (MiningConfig.espEnabled || miner.isActive()) && Loader.isModLoaded("gregtech")) {

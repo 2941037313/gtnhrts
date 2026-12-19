@@ -110,6 +110,7 @@ public final class WaterFillAction implements IExecutionStep {
     private int initialOutputCount = -1;
     private int attempts;
     private GtReservoirFillAction reservoirFill;
+    private boolean needsStorageSpace;
     private int vantageRewalks;
     private BlockPos3 activeLiquidPos;
     private static final int SERVER_CONFIRM_SETTLE_TICKS = 5;
@@ -131,9 +132,37 @@ public final class WaterFillAction implements IExecutionStep {
 
     // 炼药锅补水也通过同一条取水路径，避免两边识别不同的容器。
     WaterFillAction(ItemKey emptyBucket, ItemKey filledBucket) {
-        this.inputKey = emptyBucket;
-        this.outputKey = filledBucket;
-        this.expectedOutputCount = 1;
+        this(emptyBucket, filledBucket, 1, null);
+    }
+
+    private WaterFillAction(ItemKey input, ItemKey output, int expected, WorldStation preferred) {
+        inputKey = input;
+        outputKey = output;
+        expectedOutputCount = expected;
+        station = preferred;
+    }
+
+    public boolean needsStorageSpace() { return needsStorageSpace; }
+
+    // 存仓会改变背包里的水量，必须在离开水源前记下缺口。下趟重新计数，保留原配方的件数或 mB 单位。
+    public WaterFillAction resumeAfterDeposit(Minecraft mc) {
+        int remaining = remainingOutput(expectedOutputCount, getProducedCount(mc));
+        if (remaining == 0) return null;
+        WaterFillAction next = new WaterFillAction(inputKey, outputKey, remaining, station);
+        next.triedSources.addAll(triedSources);
+        next.dryTanks.addAll(dryTanks);
+        return next;
+    }
+
+    static int remainingOutput(int requested, int produced) {
+        return Math.max(0, requested - Math.max(0, produced));
+    }
+
+    private Status requestStorageSpace() {
+        needsStorageSpace = true;
+        failureReason = com.gtnhrts.client.RtsI18n.zhEn("取水需要主背包空格，准备存仓",
+                "Making room in the main inventory to collect water");
+        return Status.FAILED;
     }
 
     private Status tryNextSource(Minecraft mc) {
@@ -227,6 +256,13 @@ public final class WaterFillAction implements IExecutionStep {
         if (HeadlessContainerHelper.isPlayerOwnedWindow(mc)) return Status.RUNNING;
         if (phase != Phase.SETTLE) HeadlessContainerHelper.closeServerContainerSafely(mc);
 
+        // 临时改舀附近的水时，原水源仍可能合法。名单有变就放弃原来的临时坐标，重新找落点。
+        if (activeLiquidPos != null && !StorageAccessConfig.get().isStationPermitted(activeLiquidPos, null)) {
+            NavigationEngine.get().cancel();
+            activeLiquidPos = null;
+            pathStarted = false;
+            phase = Phase.WALK_TO_WATER;
+        }
         BlockPos3 pos = activeLiquidPos != null ? activeLiquidPos : station.pos;
         Block targetBlock = mc.theWorld.getBlock(pos.x, pos.y, pos.z);
         boolean targetIsLiquid = isLiquidPoolStation(targetBlock) || isLiquidPoolStation(mc.theWorld.getBlock(station.pos.x, station.pos.y, station.pos.z));
@@ -396,10 +432,7 @@ public final class WaterFillAction implements IExecutionStep {
             swapWaitTicks = 1;
             return Status.RUNNING;
         }
-        if (held.stackSize > 1 && !hasRoomForFilledResult(mc)) {
-            failureReason = "Inventory full: need 1 free slot to fill stacked " + inputKey.displayName;
-            return Status.FAILED;
-        }
+        if (held.stackSize > 1 && !hasRoomForFilledResult(mc, held)) return requestStorageSpace();
 
         if (targetIsLiquid) {
             if (targetBlock != Blocks.water || mc.theWorld.getBlockMetadata(pos.x, pos.y, pos.z) != 0) {
@@ -556,7 +589,8 @@ public final class WaterFillAction implements IExecutionStep {
         for (int ti = 0; ti < tCount; ti++) {
             BlockPos3 tp = targets[ti];
             if (mc.theWorld.getBlock(tp.x, tp.y, tp.z) != Blocks.water
-                    || mc.theWorld.getBlockMetadata(tp.x, tp.y, tp.z) != 0) {
+                    || mc.theWorld.getBlockMetadata(tp.x, tp.y, tp.z) != 0
+                    || !StorageAccessConfig.get().isStationPermitted(tp, null)) {
                 continue;
             }
             for (double[] off : offsets) {
@@ -580,24 +614,34 @@ public final class WaterFillAction implements IExecutionStep {
 
     private static boolean isStillWaterBlockHit(net.minecraft.world.World world,
                                                 net.minecraft.util.MovingObjectPosition hit) {
+        // 即便瞄准的是允许取水的位置，两种眼高的射线也可能先碰到另一格受保护的水。
         return hit != null
                 && hit.typeOfHit == net.minecraft.util.MovingObjectPosition.MovingObjectType.BLOCK
                 && world.getBlock(hit.blockX, hit.blockY, hit.blockZ) == Blocks.water
-                && world.getBlockMetadata(hit.blockX, hit.blockY, hit.blockZ) == 0;
+                && world.getBlockMetadata(hit.blockX, hit.blockY, hit.blockZ) == 0
+                && StorageAccessConfig.get().isStationPermitted(new BlockPos3(hit.blockX, hit.blockY, hit.blockZ), null);
     }
 
-    private boolean hasRoomForFilledResult(Minecraft mc) {
-        int scanLen = GtnhToolMatchLogic.sanitizeMainInventoryScanLength(
-                mc.thePlayer.inventory.mainInventory.length);
-        for (int i = 0; i < scanLen; i++) {
-            ItemStack st = mc.thePlayer.inventory.mainInventory[i];
-            if (st == null || st.stackSize <= 0) {
-                return true;
-            }
-            if (!outputKey.isFluid() && ItemKeyAdapter.stackMatches(st, outputKey)
-                    && st.stackSize < st.getMaxStackSize()) {
-                return true;
-            }
+    static boolean canMergeFilled(ItemStack existing, ItemStack filled, int slotLimit) {
+        return existing != null && filled != null && filled.isStackable()
+                && existing.isItemEqual(filled) && ItemStack.areItemStackTagsEqual(existing, filled)
+                && existing.stackSize + filled.stackSize <= Math.min(existing.getMaxStackSize(), slotLimit);
+    }
+
+    private boolean hasRoomForFilledResult(Minecraft mc, ItemStack empty) {
+        ItemStack[] inv = mc.thePlayer.inventory.mainInventory;
+        int end = GtnhToolMatchLogic.sanitizeMainInventoryScanLength(inv.length);
+        for (int i = 9; i < end; i++) {
+            if (inv[i] == null || inv[i].stackSize <= 0) return true;
+        }
+        // 虚拟水配方的目标只有流体名。要用实际装满的单元核对 NBT，不能把水桶或半桶算作可合并。
+        ItemStack single = empty.copy();
+        single.stackSize = 1;
+        ItemStack full = com.cleanroommc.modularui.utils.fluid.FluidInteractions.getFullFluidContainer(
+                single, new net.minecraftforge.fluids.FluidStack(net.minecraftforge.fluids.FluidRegistry.WATER, 1000));
+        if (!ItemKeyAdapter.stackMatches(full, outputKey)) return false;
+        for (int i = 9; i < end; i++) {
+            if (canMergeFilled(inv[i], full, mc.thePlayer.inventory.getInventoryStackLimit())) return true;
         }
         return false;
     }
@@ -654,6 +698,7 @@ public final class WaterFillAction implements IExecutionStep {
                     Block above = mc.theWorld.getBlock(x, y + 1, z);
                     if (above != null && above != Blocks.air && above.getMaterial().blocksMovement()) continue;
                     BlockPos3 cand = new BlockPos3(x, y, z);
+                    if (!StorageAccessConfig.get().isStationPermitted(cand, null)) continue;
                     if (findVerifiedLiquidSourceAim(mc, cand, false) != null) {
                         return cand;
                     }
@@ -678,9 +723,11 @@ public final class WaterFillAction implements IExecutionStep {
     private Status tickReservoir(Minecraft mc) {
         Status result = reservoirFill.tick(mc);
         if (result == Status.RUNNING) return result;
+        boolean full = reservoirFill.needsStorageSpace();
         failureReason = reservoirFill.getFailureReason();
         reservoirFill = null;
         if (getProducedCount(mc) >= expectedOutputCount) return Status.DONE;
+        if (full) return requestStorageSpace();
         if (result == Status.DONE) {
             failureReason = com.gtnhrts.client.RtsI18n.zhEn("蓄水仓收料后仍缺 " + remainingBuckets(mc) + " 桶水",
                     "Reservoir collection left " + remainingBuckets(mc) + " buckets outstanding");

@@ -99,6 +99,8 @@ public final class ProductionPlanner {
         }
 
         recipeSource = ToolReplacement.forOrder(target, count, pinnedRecipes, recipeSource, initialCopy);
+        boolean manualTree = pinnedRecipes != null && pinnedRecipes.containsKey(ProductionQueue.MANUAL_TREE_KEY);
+        if (manualTree) recipeSource = manualTreeSource(recipeSource, pinnedRecipes);
         ReachabilityMap reachability = recipeSource.computeReachability(initialCopy, availableStations);
         RecipeSearch state = new RecipeSearch(initialCopy, availableStations, recipeSource,
                 pinnedRecipes, reachability, origin, cancelled);
@@ -110,6 +112,13 @@ public final class ProductionPlanner {
                         initialCopy, RecipeTreeNode.fromStock(target, count, false));
             }
             needed = count - have;
+        }
+
+        if (manualTree && ProductionQueue.lookupPinnedValue(pinnedRecipes, target) == null) {
+            if (cancelled.getAsBoolean()) throw new java.util.concurrent.CancellationException();
+            ProductionPlan waiting = waitingForSelection(target, count, needed, initialCopy);
+            if (onDiagnostic != null) onDiagnostic.accept(waiting);
+            return waiting;
         }
 
         // 刚按清单补过料时，先用现在的机器、真实库存和最新配方复核原路线。失效就继续正常求解。
@@ -187,7 +196,35 @@ public final class ProductionPlanner {
         return PlanDiagnostics.failure(target, count, needed, produceAdditional, initialCopy, precomputedDiagTree);
     }
 
-    /** 右键菜单先排除不能使用的机器，匠魂冶炼炉路线放在其他可选工序之后。 */
+    /** 空白树只提供选配方的入口。未选成品时没有实际用料，不把成品本身列为缺料。 */
+    static ProductionPlan waitingForSelection(ItemKey target, int count, int needed, Map<ItemKey, Integer> stock) {
+        String prompt = RtsI18n.zhEnf("点「＋」选择 %s 的配方，或自动补全。",
+                "Use + to choose a recipe for %s, or auto-complete.", target.displayName);
+        return ProductionPlan.fail(target, count, stock, List.of(),
+                RecipeTreeNode.missingLeaf(target, needed, 0, false, prompt), prompt);
+    }
+
+    /**
+     * 只向求解和缺料诊断开放本单选中的工序。沿用原有的扣库存、工具预留、机器检查与回收保护。
+     * 未选的物品连配方索引都不查，也不借用自动模式的全图可达性或补料路线缓存。
+     */
+    private static IRecipeSource manualTreeSource(IRecipeSource source, Map<String, String> pins) {
+        return key -> {
+            String pin = ProductionQueue.lookupPinnedValue(pins, key);
+            if (pin == null) return List.of();
+            List<RecipeStep> matches = new ArrayList<>();
+            for (RecipeStep step : source.enabledProductionRecipes(key)) {
+                if (matchesTargetOrToolFamily(step.primaryOutput, key) && PinnedRecipeSpec.matchesPinned(step, pin)) {
+                    matches.add(step);
+                }
+            }
+            // 旧入口有时只带机器名，同一台机器有多张配方时不能替玩家挑一张。
+            if (matches.size() > 1 && !PinnedRecipeSpec.hasExplicitRecipeConstraint(pin)) return List.of();
+            return matches;
+        };
+    }
+
+    /** 右键菜单先排除不能使用的机器，按整单耗材、工时和库存逐项试算，匠魂冶炼炉路线排在最后。 */
     public static List<RecipeStep> recipeChoiceCandidates(ItemKey item, int quantity,
             Map<ItemKey, Integer> stock, List<WorldStation> stations, IRecipeSource source, BlockPos3 origin) {
         ReachabilityMap reach = source.computeReachability(stock, stations);

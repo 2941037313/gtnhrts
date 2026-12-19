@@ -233,7 +233,7 @@ public final class StorageFetchAction implements IExecutionStep {
         TANK_WORLD_FETCHING
     }
 
-    private final BlockPos3 chestPos;
+    private BlockPos3 chestPos;
     private final Map<ItemKey, Integer> remainingToTake;
     private BlockPos3 nextTargetHint;
     private WalkAndOpenAction walkAction;
@@ -281,7 +281,7 @@ public final class StorageFetchAction implements IExecutionStep {
     private Map<ItemKey, Integer> digitalTankInitialInvCounts;
     /** [FIX-044]：标记本次取物是否因玩家背包容量/预留空槽触顶而作为部分波次提前收尾（提前收尾时容器内仍有余货，不可标记耗尽）。 */
     private boolean stoppedByInventorySpace;
-    private boolean tankContainerUnavailable;
+    private boolean storageUnavailable;
     /** [FIX-044]：标记本次取物是否因达到单次访问最大发包预算而提前收尾。 */
     private boolean hitWithdrawPacketCap;
     /** [FIX-040 / FIX-044]：当前目标存储容器内仍需作为「实体物品」保留的净定额（已扣除基地其他存储箱中的匹配实体库存）。 */
@@ -342,14 +342,14 @@ public final class StorageFetchAction implements IExecutionStep {
     public boolean stoppedByInventorySpace() { return stoppedByInventorySpace; }
 
     public boolean canTryOtherStorage() {
-        return tankContainerUnavailable;
+        return storageUnavailable;
     }
 
     /** 返回本次在背包空间充足条件下扫描完毕后，当前存储容器已无法继续提供的剩余请求物料键集合（FIX-044）。 */
     public java.util.Set<ItemKey> getStorageExhaustedKeys() {
         return ZeroProgressExhaustionPolicy.collectStorageExhaustedKeys(
                 remainingToTake, stoppedByInventorySpace, hitWithdrawPacketCap,
-                !failureReason.isEmpty() && !tankContainerUnavailable);
+                !failureReason.isEmpty() && !storageUnavailable);
     }
 
     @Override
@@ -460,13 +460,25 @@ public final class StorageFetchAction implements IExecutionStep {
                     return Status.RUNNING;
                 }
                 if (wirelessRetries >= 6) {
+                    StationRegistry.get().invalidateBackpack(chestPos);
+                    storageUnavailable = true;
                     failureReason = "Failed to open carried/worn backpack @" + chestPos;
                     HeadlessContainerHelper.suppressLateAutoContainerOpens(1500L);
                     HeadlessContainerHelper.closeServerContainerSafely(mc);
                     return Status.FAILED;
                 }
+                BlockPos3 actual = BackpackStorageBridge.prepareForOpen(mc, chestPos);
+                if (!actual.equals(chestPos)) {
+                    StationRegistry.get().invalidateBackpack(chestPos);
+                    chestPos = actual;
+                    wirelessWaitTicks = 3;
+                    return Status.RUNNING;
+                }
                 int res = BackpackStorageBridge.tryOpenVirtualBackpack(mc, chestPos);
                 if (res < 0) {
+                    StationRegistry.get().invalidateBackpack(chestPos);
+                    StationRegistry.get().refreshVirtualCarriedBackpacks(mc.thePlayer);
+                    storageUnavailable = true;
                     failureReason = "Carried/worn backpack no longer present @" + chestPos;
                     return Status.FAILED;
                 }
@@ -730,7 +742,7 @@ public final class StorageFetchAction implements IExecutionStep {
                         // 保留未取得的数量。ProductionJob 会把这个来源标为本轮不可取，并检查其它库存。
                         StationRegistry.get().refreshClientSyncedStorageAt(mc.theWorld, chestPos);
                         if (fetchedAnything) return Status.DONE;
-                        tankContainerUnavailable = true;
+                        storageUnavailable = true;
                         failureReason = "找不到能从储罐 " + chestPos + " 取出" + key.displayName + "的可用容器";
                         return Status.FAILED;
                     }
@@ -1002,7 +1014,7 @@ public final class StorageFetchAction implements IExecutionStep {
                     Slot emptyContainerSlot = findEmptyFluidContainerGuiSlot(slots, available);
                     if (emptyContainerSlot == null) {
                         if (!fetchedAnything) {
-                            tankContainerUnavailable = true;
+                            storageUnavailable = true;
                             failureReason = "找不到能从储罐 " + chestPos + " 取出" + nextFluidKey.displayName + "的可用容器";
                         }
                         phase = Phase.CLOSING;

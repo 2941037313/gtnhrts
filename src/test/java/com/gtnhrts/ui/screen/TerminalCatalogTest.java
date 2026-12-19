@@ -1,0 +1,55 @@
+package com.gtnhrts.ui.screen;
+
+import com.gtnhrts.production.recipe.ItemKey;
+import org.junit.jupiter.api.Test;
+
+import java.util.List;
+import java.util.Map;
+
+import static com.gtnhrts.ui.screen.TerminalCatalog.*;
+import static org.junit.jupiter.api.Assertions.*;
+
+class TerminalCatalogTest {
+    private final ItemKey iron = ItemKey.of("minecraft:iron_ingot", 0, "铁锭");
+    private final ItemKey circuit = ItemKey.of("gt:circuit", 0, "电路");
+    private final ItemKey water = ItemKey.fluid("water", "水");
+    private final Map<ItemKey,Integer> stock = Map.of(iron, 52, water, 4000);
+    private final Map<String,ItemKey> patterns = Map.of(iron.canonicalKey(), iron, circuit.canonicalKey(), circuit);
+
+    @Test void mergesSlotsWithoutDoubleCounting() {
+        var rows = rows(stock, patterns, List.of(iron, circuit), "", Filter.ALL, Sort.COUNT);
+        assertEquals(List.of(new Row(water, 4000, false), new Row(iron, 52, true), new Row(circuit, 0, true)), rows);
+        assertEquals(2, rows(stock, patterns, List.of(), "", Filter.PATTERNS, Sort.MOD).size());
+        assertEquals(2, rows(stock, patterns, List.of(), "", Filter.STOCK, Sort.NAME).size());
+        assertEquals(1, rows(stock, patterns, List.of(), "", Filter.FLUIDS, Sort.COUNT).size());
+    }
+
+    @Test void filterSearchAndLargeInventory() {
+        assertEquals(iron, rows(stock, patterns, List.of(), "铁", Filter.STOCK, Sort.COUNT).get(0).key());
+        assertEquals(circuit, rows(stock, patterns, List.of(), "CIRCUIT", Filter.ALL, Sort.MOD).get(0).key());
+        assertTrue(rows(stock, patterns, List.of(), "电路", Filter.STOCK, Sort.COUNT).isEmpty());
+        var grid = Grid.fit(482, 202);
+        assertTrue(grid.rows(500) > grid.visible());
+        assertEquals(1, grid.rows(grid.columns()));
+        assertEquals(2, grid.rows(grid.columns() + 1));
+        assertTrue(grid.pitch() * grid.columns() <= 482);
+        assertTrue(grid.pitch() * grid.visible() <= 202);
+    }
+
+    @Test void resizingDoesNotDivideByZeroOrExposeInvisibleSlots() {
+        for (int width = 0; width < 96; width++) {
+            var grid = Grid.fit(width, 0);
+            assertTrue(grid.pitch() > 0);
+            assertTrue(grid.columns() > 0);
+            assertEquals(0, grid.visible());
+        }
+        assertEquals(0, Grid.fit(342, 25).visible());
+    }
+
+    @Test void neverRoundsStockUp() {
+        assertEquals("999", compact(999));
+        assertEquals("1.2K", compact(1299));
+        assertEquals("999K", compact(999999));
+        assertEquals("2B", compact(2000000000));
+    }
+}

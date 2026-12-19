@@ -370,6 +370,8 @@ public class RecipePinningRegressionTest {
         // Step 2: Player clicks Electronic Circuit in Diagnostic Tree -> clicks [S] on Crafting Table in NEI (still missing Wire)
         String tablePin = PinnedRecipeSpec.encode(tableStep);
         q.pinRecipeResolution(circuit, circuit, tablePin, tablePin);
+        assertEquals(tablePin, q.getEffectivePinnedRecipes(entry).get(circuit.canonicalKey()));
+        assertFalse(q.getPinnedRecipes().containsKey(circuit.canonicalKey()));
         q.replanAll(stockMissingWireAndSolder, stations, src);
 
         assertNotNull(q.getLastDiagnosticEntry(), "Still missing wire so stays in diagnostic view");

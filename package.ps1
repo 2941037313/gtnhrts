@@ -12,7 +12,7 @@ try {
         $versionPath = Join-Path $PSScriptRoot 'VERSION'
         $current = [version]([IO.File]::ReadAllText($versionPath).Trim())
         # 新系列首包使用三段版本号，之后按第四段递增。VERSION 只记录成功交付的包。
-        $series = [version]'0.1.7'
+        $series = [version]'0.1.8'
         if ($current -lt $series) {
             $next = $series.ToString()
         } else {

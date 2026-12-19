@@ -3,6 +3,7 @@ package com.gtnhrts.production.execution;
 import com.gtnhrts.client.lifecycle.ClientWarmupManager;
 import com.gtnhrts.production.recipe.InGameRecipeSource;
 import com.gtnhrts.production.recipe.ItemKey;
+import com.gtnhrts.production.recipe.PlanStock;
 import com.gtnhrts.production.recipe.ProductionPlan;
 import com.gtnhrts.production.recipe.ProductionPlanner;
 import com.gtnhrts.production.recipe.QueuePlanCache;
@@ -22,8 +23,16 @@ final class CraftPlanning {
 
     static boolean stale(int requested, int live, Map<ItemKey, Integer> before, Map<ItemKey, Integer> now,
                          Map<String, String> pins, Map<String, String> currentPins) {
-        // 新出现的中间件也会缩短工序，不能只核对原配方的必需原料。
-        return requested != live || !pins.equals(currentPins) || !before.equals(now);
+        return stale(requested, live, before, now, pins, currentPins, null, null);
+    }
+
+    // 只核实这次正式求解的结果。预览树和缓存的完整键仍不能代替开工检查。
+    static boolean stale(int requested, int live, Map<ItemKey, Integer> before, Map<ItemKey, Integer> now,
+                         Map<String, String> pins, Map<String, String> currentPins, ProductionPlan plan, ItemKey cell) {
+        if (requested != live || !pins.equals(currentPins)) return true;
+        if (before.equals(now)) return false;
+        if (plan == null || (plan.success && plan.stages.isEmpty())) return true;
+        return !new PlanStock(List.of(plan), cell).same(before, now);
     }
 
     static CompletableFuture<ProductionPlan> submit(long serial, ItemKey target, int quantity, boolean projection,

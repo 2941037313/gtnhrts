@@ -1,12 +1,14 @@
 package com.gtnhrts.api.ui;
 
 import com.gtnhrts.production.recipe.ItemKey;
+import com.gtnhrts.production.recipe.PlanStock;
 import com.gtnhrts.production.recipe.ProductionPlan;
 import com.gtnhrts.production.recipe.ProductionQueue;
 import com.gtnhrts.production.recipe.ProductionQueue.QueueEntry;
 import com.gtnhrts.production.recipe.RecipeTreeNode;
 import org.junit.jupiter.api.Test;
 
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -105,5 +107,111 @@ class QueuePreviewBatchTest {
         QueuePreviewBatch batch = new QueuePreviewBatch(queue);
         queue.replaceNeiFavorites(Map.of(PIPE.canonicalKey(), "gt.recipe.extruder"));
         assertEquals(ORDER_CHANGED, batch.finish(queue, List.of(plan(1)), false));
+    }
+
+    @Test
+    void continuouslyProducedByproductDoesNotRestartPreviewOrInvalidateAFinishedBatch() {
+        QueueEntry row = add(1);
+        ItemKey steam = ItemKey.fluid("steam");
+        List<?> context = List.of("machines", 1);
+        Map<ItemKey, Integer> start = Map.of(PIPE, 40, steam, 1);
+        ProductionPlan plan = ProductionPlan.ok(DISTILLERY, 1, List.of(), Map.of(PIPE, 4),
+                start, RecipeTreeNode.fromStock(DISTILLERY, 1, false));
+        List<ProductionPlan> plans = List.of(plan);
+        QueuePreviewBatch batch = new QueuePreviewBatch(queue);
+        assertEquals(CURRENT, batch.finish(queue, plans, context, context, start,
+                Map.of(PIPE, 41, steam, 2), new PlanStock(plans, null)));
+        row.setLastPlan(plan);
+        for (int tick = 3; tick < 200; tick++) {
+            assertTrue(batch.skipAutomatic(queue, context, Map.of(PIPE, 4 + tick % 5, steam, tick)));
+        }
+        assertFalse(batch.skipAutomatic(queue, context, Map.of(PIPE, 3)));
+        assertFalse(batch.skipAutomatic(queue, List.of("machines", 2), start));
+        row.setRoutePin(PIPE, "gt.recipe.extruder");
+        assertFalse(batch.skipAutomatic(queue, context, start));
+    }
+
+    @Test
+    void runningShortageKeepsSnapshotUntilStockSettlesOrCrossesDemand() {
+        QueueEntry row = add(1);
+        Map<ItemKey, Integer> start = Map.of(PIPE, 1);
+        ProductionPlan missing = ProductionPlan.fail(DISTILLERY, 1, start,
+                List.of(new ProductionPlan.MissingRequirement(PIPE, 7, "missing")),
+                RecipeTreeNode.missingLeaf(PIPE, 8, 1, false, "missing"), "missing");
+        List<ProductionPlan> plans = List.of(missing);
+        QueuePreviewBatch batch = new QueuePreviewBatch(queue);
+        assertEquals(SNAPSHOT, batch.finish(queue, plans, List.of(), List.of(), start, Map.of(PIPE, 2),
+                new PlanStock(plans, null)));
+        for (int i = 3; i < 8; i++) {
+            assertTrue(batch.skipAutomatic(queue, List.of(), Map.of(PIPE, i)));
+            assertSame(missing, batch.snapshotFor(row));
+            assertNull(row.getLastPlan());
+        }
+        assertFalse(batch.skipAutomatic(queue, List.of(), Map.of(PIPE, 8)));
+        assertFalse(batch.skipAutomatic(queue, List.of(), Map.of(PIPE, 7)));
+        assertFalse(batch.skipAutomatic(queue, List.of(), start));
+    }
+
+    @Test
+    void rightClickOnReadOnlyTreeReservesEarlierRowsOnly() {
+        QueueEntry first = add(1);
+        QueueEntry second = add(1);
+        Map<ItemKey, Integer> start = Map.of(PIPE, 8);
+        ProductionPlan each = ProductionPlan.ok(DISTILLERY, 1, List.of(), Map.of(PIPE, 4), start,
+                RecipeTreeNode.fromStock(DISTILLERY, 1, false));
+        QueuePreviewBatch batch = new QueuePreviewBatch(queue);
+        List<ProductionPlan> plans = List.of(each, each);
+        assertEquals(SNAPSHOT, batch.finish(queue, plans, List.of(), List.of(), start, Map.of(PIPE, 7),
+                new PlanStock(plans, null)));
+        assertNull(first.getLastPlan());
+        Map<ItemKey, Integer> available = new LinkedHashMap<>(Map.of(PIPE, 7));
+        QueuePreviewBatch.reserveEarlier(queue, second, available, batch::snapshotFor);
+        assertEquals(3, available.get(PIPE));
+        assertNull(second.getLastPlan());
+    }
+
+    private static ProductionPlan needsFourPipes(int available) {
+        Map<ItemKey, Integer> stock = Map.of(PIPE, available);
+        if (available >= 4) return ProductionPlan.ok(DISTILLERY, 1, List.of(), Map.of(PIPE, 4), stock,
+                RecipeTreeNode.fromStock(PIPE, 4, false));
+        return ProductionPlan.fail(DISTILLERY, 1, stock,
+                List.of(new ProductionPlan.MissingRequirement(PIPE, 4 - available, "missing")),
+                RecipeTreeNode.missingLeaf(PIPE, 4, available, false, "missing"), "missing");
+    }
+
+    @Test
+    void firstOrderWakesUpWithoutWaitingForEnoughPipesForBoth() {
+        QueueEntry first = add(1);
+        QueueEntry second = add(1);
+        List<ProductionPlan> plans = List.of(needsFourPipes(2), needsFourPipes(2));
+        QueuePreviewBatch batch = new QueuePreviewBatch(queue);
+        Map<ItemKey, Integer> stock = Map.of(PIPE, 2);
+        assertEquals(CURRENT, batch.finish(queue, plans, List.of(), List.of(), stock, stock, new PlanStock(plans, null)));
+        first.setLastPlan(plans.get(0));
+        second.setLastPlan(plans.get(1));
+        assertTrue(batch.skipAutomatic(queue, List.of(), Map.of(PIPE, 3)));
+        assertFalse(batch.skipAutomatic(queue, List.of(), Map.of(PIPE, 4)), "第一单已够料，失败订单不应占用下一单库存");
+    }
+
+    @Test
+    void eachOrderHasItsOwnThresholdAfterEarlierReservations() {
+        PlanStock demand = new PlanStock(List.of(needsFourPipes(5), needsFourPipes(1)), null);
+        Map<ItemKey, Integer> five = Map.of(PIPE, 5);
+        assertTrue(demand.crossedThreshold(five, Map.of(PIPE, 3)), "第一单不再够料");
+        assertFalse(demand.crossedThreshold(five, Map.of(PIPE, 7)), "第二单还差一个");
+        assertTrue(demand.crossedThreshold(five, Map.of(PIPE, 8)), "第二单刚好够料");
+        assertTrue(demand.same(Map.of(PIPE, 8), Map.of(PIPE, 9)));
+    }
+
+    @Test
+    void newSourceCanUnblockADifferentRouteEvenWhileTheOriginalIngredientKeepsChanging() {
+        QueueEntry row = add(1);
+        Map<ItemKey, Integer> start = Map.of(PIPE, 1);
+        List<ProductionPlan> plans = List.of(needsFourPipes(1));
+        QueuePreviewBatch batch = new QueuePreviewBatch(queue);
+        assertEquals(CURRENT, batch.finish(queue, plans, List.of(), List.of(), start, start, new PlanStock(plans, null)));
+        row.setLastPlan(plans.get(0));
+        assertTrue(batch.skipAutomatic(queue, List.of(), Map.of(PIPE, 2)));
+        assertFalse(batch.skipAutomatic(queue, List.of(), Map.of(PIPE, 3, ItemKey.of("test:other_pipe"), 4)));
     }
 }

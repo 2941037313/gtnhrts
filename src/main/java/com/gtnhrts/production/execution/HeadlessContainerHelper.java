@@ -135,7 +135,8 @@ public final class HeadlessContainerHelper {
     }
 
     static boolean isPersonalInventoryScreen(net.minecraft.client.gui.GuiScreen screen) {
-        return screen instanceof net.minecraft.client.gui.inventory.GuiInventory
+        return (screen instanceof LiquidCommanderScreen commander && commander.holdingTerminalStack())
+                || screen instanceof net.minecraft.client.gui.inventory.GuiInventory
                 || screen instanceof net.minecraft.client.gui.inventory.GuiContainerCreative;
     }
 

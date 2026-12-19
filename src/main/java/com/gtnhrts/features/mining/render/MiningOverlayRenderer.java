@@ -33,8 +33,10 @@ public final class MiningOverlayRenderer {
     public void onRenderWorldLast(RenderWorldLastEvent event) {
         MiningManager mgr = MiningManager.get();
         OreMiningController miner = mgr.getMiner();
-        if (!MiningConfig.espEnabled && !miner.isActive()) return;
-        if (!mgr.hasSeed()) return;
+        var radar = mgr.radar();
+        boolean markers = radar.destination() != null || !radar.pins().isEmpty();
+        boolean showOres = mgr.hasSeed() && (MiningConfig.espEnabled || miner.isActive());
+        if (!showOres && !markers) return;
 
         Minecraft mc = Minecraft.getMinecraft();
         EntityLivingBase view = mc.renderViewEntity;
@@ -79,11 +81,19 @@ public final class MiningOverlayRenderer {
         MinedOreTracker tracker = mgr.getTracker();
         EspStyle style = MiningConfig.espStyle;
 
-        // 1. 预测矿石方块（OUTLINES 或 BOXES 模式，以及 VEINS 模式下的近距离矿石）
+        // 1. 预测矿石方块（仅 OUTLINES 和 BOXES 模式）
         // 从玩家所在区块 (pcx, pcz) 由近及远按同心环 r = 0 .. chunkRadius 遍历区块并配合视锥剔除（Frustrum culling），
         // 确保镜头正前方的可见矿石绝不会被镜头背后的 -X 区块挤占配额！
-        if (MiningConfig.espEnabled) {
-            double blockLimitSq = (style == EspStyle.VEINS) ? Math.min(rangeSq, 36.0 * 36.0) : rangeSq;
+        if (markers) {
+            t.startDrawing(GL11.GL_LINES);
+            for (var pin : radar.pins()) {
+                drawPin(t, pin, radar.markerY(pin), pin.sampled() ? 0x44DAAB : 0xFFB948);
+            }
+            if (radar.destination() != null) drawPin(t, radar.destination(), radar.markerY(radar.destination()), 0x45AAFF);
+            t.draw();
+        }
+
+        if (showOres && MiningConfig.espEnabled) {
 
             // BOXES 模式下可选的半透明方块面填充
             if (style == EspStyle.BOXES) {
@@ -110,7 +120,7 @@ public final class MiningOverlayRenderer {
                                 double dx = po.x + 0.5 - camX;
                                 double dy = po.y + 0.5 - camY;
                                 double dz = po.z + 0.5 - camZ;
-                                if (dx * dx + dy * dy + dz * dz > blockLimitSq) continue;
+                                if (dx * dx + dy * dy + dz * dz > rangeSq) continue;
                                 if (!frustum.isBoxInFrustum(po.x, po.y, po.z, po.x + 1.0D, po.y + 1.0D, po.z + 1.0D)) {
                                     continue;
                                 }
@@ -127,7 +137,7 @@ public final class MiningOverlayRenderer {
             // 预测矿石方块的清晰线框轮廓
             int drawn = 0;
             t.startDrawing(GL11.GL_LINES);
-            for (int r = 0; r <= chunkRadius && drawn < MAX_BLOCK_BOXES_PER_FRAME; r++) {
+            for (int r = 0; style != EspStyle.VEINS && r <= chunkRadius && drawn < MAX_BLOCK_BOXES_PER_FRAME; r++) {
                 for (int dxRing = -r; dxRing <= r && drawn < MAX_BLOCK_BOXES_PER_FRAME; dxRing++) {
                     for (int dzRing = -r; dzRing <= r && drawn < MAX_BLOCK_BOXES_PER_FRAME; dzRing++) {
                         if (Math.max(Math.abs(dxRing), Math.abs(dzRing)) != r) continue;
@@ -147,12 +157,12 @@ public final class MiningOverlayRenderer {
                             double dx = po.x + 0.5 - camX;
                             double dy = po.y + 0.5 - camY;
                             double dz = po.z + 0.5 - camZ;
-                            if (dx * dx + dy * dy + dz * dz > blockLimitSq) continue;
+                            if (dx * dx + dy * dy + dz * dz > rangeSq) continue;
                             if (!frustum.isBoxInFrustum(po.x, po.y, po.z, po.x + 1.0D, po.y + 1.0D, po.z + 1.0D)) {
                                 continue;
                             }
                             addWireBox(t, po.x + 0.01, po.y + 0.01, po.z + 0.01,
-                                    po.x + 0.99, po.y + 0.99, po.z + 0.99, po.colorRgb, 0.85F);
+                                    po.x + 0.99, po.y + 0.99, po.z + 0.99, po.colorRgb, 0.52F);
                             drawn++;
                         }
                     }
@@ -160,18 +170,20 @@ public final class MiningOverlayRenderer {
             }
 
             // 2. 矿脉整体包围盒与中心信标光柱（VEINS 模式或开启 showVeinCenters 时）
-            if (!miner.isActive() && (style == EspStyle.VEINS || MiningConfig.showVeinCenters)) {
+            if (style == EspStyle.VEINS || (!miner.isActive() && MiningConfig.showVeinCenters)) {
                 List<VeinRoll> veins = mgr.getNearbyVeinsSnapshot();
                 for (int i = 0, n = veins.size(); i < n; i++) {
                     VeinRoll roll = veins.get(i);
-                    if (!MiningConfig.isVeinEspEnabled(roll.vein.internalName)) continue;
+                    if (miner.isActive() ? !roll.vein.internalName.equals(activeMinerVein)
+                            : !MiningConfig.isVeinEspEnabled(roll.vein.internalName)) continue;
                     int col = roll.vein.primaryColor;
                     if (style == EspStyle.VEINS
                             && frustum.isBoxInFrustum(roll.veinWestX, roll.veinMinY - 1, roll.veinNorthZ,
                                     roll.veinEastX, roll.veinMinY + 8, roll.veinSouthZ)) {
                         addWireBox(t, roll.veinWestX, roll.veinMinY - 1, roll.veinNorthZ,
-                                roll.veinEastX, roll.veinMinY + 8, roll.veinSouthZ, col, 0.72F);
+                                roll.veinEastX, roll.veinMinY + 8, roll.veinSouthZ, col, 0.58F);
                     }
+                    if (!MiningConfig.showVeinCenters) continue;
                     // 位于矿脉区块精确中心 (x+8, z+8) 的垂直信标光柱
                     double bx = roll.centerBlockX() + 0.5;
                     double bz = roll.centerBlockZ() + 0.5;
@@ -221,6 +233,16 @@ public final class MiningOverlayRenderer {
         GL11.glDepthMask(true);
         GL11.glPopMatrix();
         GL11.glPopAttrib();
+    }
+
+    private static void drawPin(Tessellator t, com.gtnhrts.features.mining.ExplorationIndex.Point point, int y, int color) {
+        double x = point.x() + 0.5, z = point.z() + 0.5;
+        if (y >= 0) {
+            addWireBox(t, x - 0.55, y - 0.05, z - 0.55, x + 0.55, y + 1.05, z + 0.55, color, 1f);
+            return;
+        }
+        // 未知高度只标水平位置。
+        addWireBox(t, x - 0.5, 2, z - 0.5, x + 0.5, 254, z + 0.5, color, 0.8f);
     }
 
     private static boolean shouldDrawOre(PredictedOre ore, BlockPos3 focus, String activeMinerVein) {

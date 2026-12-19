@@ -25,7 +25,7 @@ import net.minecraftforge.fluids.FluidStack;
 
 /** 在蓄水仓自己的流体槽内逐桶灌水。满桶先回到背包，再开始下一桶。 */
 public final class GtReservoirFillAction implements IExecutionStep {
-    private enum Phase { OPEN, PREPARE, PICKED_UP, WAIT_FOR_WATER, STORE, CLEANUP }
+    private enum Phase { OPEN, PREPARE, COMPACT, PICKED_UP, WAIT_FOR_WATER, STORE, CLEANUP }
 
     private final WorldStation station;
     private final ItemKey emptyBucket, filledBucket;
@@ -36,6 +36,10 @@ public final class GtReservoirFillAction implements IExecutionStep {
     private Container window;
     private Slot source, destination;
     private int collected, waited;
+    private int expectedStored;
+    private boolean needsStorageSpace;
+
+    public boolean needsStorageSpace() { return needsStorageSpace; }
     private String failure = "";
 
     public GtReservoirFillAction(WorldStation station, ItemKey emptyBucket, ItemKey filledBucket, int amount) {
@@ -125,13 +129,29 @@ public final class GtReservoirFillAction implements IExecutionStep {
                     destination = source;
                 } else {
                     // 拆出一只到主背包空格。这样灌完的桶会回到光标，避免 MUI 把它塞进快捷栏或丢到地上。
-                    if (destination == null) return abort("主背包没有空格放置灌好的水桶");
+                    if (destination == null) {
+                        // 旧订单可能已留下许多散放的水单元。合并一整格就能借出拆分位。
+                        if (beginCompaction(slots)) return Status.RUNNING;
+                        needsStorageSpace = true;
+                        return abort("主背包没有空格拆分取水容器");
+                    }
                     clicks.enqueueMoveExact(open, source, destination, 1);
                 }
                 clicks.enqueueLeftClick(open, destination.slotNumber);
                 phase = Phase.PICKED_UP;
                 waited = 0;
                 return Status.RUNNING;
+            case COMPACT:
+                if (held == null && !source.getHasStack() && isFilled(destination.getStack())
+                        && destination.getStack().stackSize >= expectedStored) {
+                    source = destination = null;
+                    phase = Phase.PREPARE;
+                    waited = 0;
+                    return Status.RUNNING;
+                }
+                if (++waited < 30) return Status.RUNNING;
+                needsStorageSpace = true;
+                return abort("整理水单元后没有腾出空格");
             case PICKED_UP:
                 if (held == null || held.stackSize != 1 || !ItemKeyAdapter.stackMatches(held, emptyBucket)
                         || !ItemKeyAdapter.isEmptyFluidContainer(held)) {
@@ -148,13 +168,17 @@ public final class GtReservoirFillAction implements IExecutionStep {
                     if (++waited < 60) return Status.RUNNING;
                     return abort("已向蓄水仓取水，未收到服务端返回的满桶");
                 }
-                if (destination.getHasStack()) return abort("预留的满桶背包格已被占用");
+                // 装水后用服务端返回的真实物品匹配。优先叠进已有水单元，留出拆分用的临时空格。
+                Slot merge = findWaterStack(ContainerSlotAdapter.inspect(window, station, null), held, null);
+                if (merge != null) destination = merge;
+                else if (destination.getHasStack()) return abort("预留的满桶背包格已被占用");
+                expectedStored = (destination.getHasStack() ? destination.getStack().stackSize : 0) + held.stackSize;
                 clicks.enqueueLeftClick(open, destination.slotNumber);
                 phase = Phase.STORE;
                 waited = 0;
                 return Status.RUNNING;
             case STORE:
-                if (held != null || !isFilled(destination.getStack())) {
+                if (held != null || !isFilled(destination.getStack()) || destination.getStack().stackSize < expectedStored) {
                     if (++waited < 40) return Status.RUNNING;
                     return abort("未确认水桶已收入背包");
                 }
@@ -173,6 +197,34 @@ public final class GtReservoirFillAction implements IExecutionStep {
             default:
                 return Status.RUNNING;
         }
+    }
+
+    private boolean beginCompaction(ContainerSlotAdapter slots) {
+        for (Slot from : slots.playerSlots) {
+            int index = from.getSlotIndex();
+            ItemStack stack = from.getStack();
+            if (index < 9 || index >= 36 || !isFilled(stack) || !stack.isStackable()) continue;
+            Slot to = findWaterStack(slots, stack, from);
+            if (to == null) continue;
+            source = from;
+            destination = to;
+            expectedStored = to.getStack().stackSize + stack.stackSize;
+            clicks.enqueueMoveExact(window, from, to, stack.stackSize);
+            phase = Phase.COMPACT;
+            waited = 0;
+            return true;
+        }
+        return false;
+    }
+
+    private static Slot findWaterStack(ContainerSlotAdapter slots, ItemStack full, Slot exclude) {
+        if (!full.isStackable()) return null;
+        for (Slot slot : slots.playerSlots) {
+            int index = slot.getSlotIndex();
+            if (slot == exclude || index < 9 || index >= 36 || !slot.isItemValid(full)) continue;
+            if (WaterFillAction.canMergeFilled(slot.getStack(), full, slot.getSlotStackLimit())) return slot;
+        }
+        return null;
     }
 
     private boolean canProduceRequestedBucket(ItemStack stack, FluidStack water) {

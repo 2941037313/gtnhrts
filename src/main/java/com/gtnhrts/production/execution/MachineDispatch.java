@@ -7,6 +7,7 @@ import com.gtnhrts.production.recipe.ProductionPlan;
 import com.gtnhrts.production.recipe.ProductionPlanner;
 import com.gtnhrts.world.BlockPos3;
 import com.gtnhrts.world.GtMachineInspector;
+import com.gtnhrts.RtsConfig;
 import com.gtnhrts.world.StationRegistry;
 import com.gtnhrts.world.StationType;
 import com.gtnhrts.world.StorageAccessConfig;
@@ -66,6 +67,32 @@ final class MachineDispatch {
         return StorageAccessConfig.get().isPublicStationPermitted(ws, feet);
     }
 
+    private final Map<BlockPos3, Long> retryAfter = new HashMap<>();
+    private long tick;
+    boolean waitingForPeer;
+
+    void beginDispatch(long now) {
+        tick = now;
+        waitingForPeer = false;
+        retryAfter.values().removeIf(until -> until <= now);
+    }
+
+    void defer(BlockPos3 pos) {
+        retryAfter.put(pos, tick + 60);
+    }
+
+    private boolean externallyBusy(WorldStation station, World world) {
+        if (!RtsConfig.avoidBusyMachines) return false;
+        if (retryAfter.containsKey(station.pos)) return true;
+        if (world == null || (station.type != StationType.GT_SINGLEBLOCK
+                && station.type != StationType.GT_MULTIBLOCK && station.type != StationType.VANILLA_FURNACE)) return false;
+        BlockPos3 p = station.getTelemetryPos();
+        if (!world.blockExists(p.x, p.y, p.z)) return false;
+        var tile = world.getTileEntity(p.x, p.y, p.z);
+        return tile instanceof net.minecraft.tileentity.TileEntityFurnace furnace
+                ? furnace.furnaceCookTime > 0 : GtMachineInspector.isMachineActive(tile);
+    }
+
     /**
      * 相对于玩家实时脚下坐标 {@code feet}，在 {@link StationRegistry} 中动态查找任何空闲的兼容站点，
      * 优先复用已打开的工作台，其余站点按配方兼容性、占用情况
@@ -88,12 +115,18 @@ final class MachineDispatch {
         String wantTankFluid = MachineProcessAction.getActualOutputTankFluid(s.recipe);
         String wantInFluid = firstStageConsumedFluidName(s);
         World liveWorld = Minecraft.getMinecraft() != null ? Minecraft.getMinecraft().theWorld : null;
-        int maxCompatibleRank = isStationRuntimePermitted(s.station, feet) ? s.station.getMachineSpeedRank() : 0;
+        int maxCompatibleRank = 0;
+        boolean peerBusy = false;
         int topRankTotalCount = 0;
         List<WorldStation> allStations = StationRegistry.get().getStations();
         for (WorldStation stAll : allStations) {
             if (!isStationRuntimePermitted(stAll, feet)) continue;
             if (!StationSelectionPolicy.canPeerStationExecuteStage(stAll, s)) continue;
+            if (isOccupied(stAll.pos)) continue;
+            if (externallyBusy(stAll, liveWorld)) {
+                peerBusy = true;
+                continue;
+            }
             int r = stAll.getMachineSpeedRank();
             if (r > maxCompatibleRank) {
                 maxCompatibleRank = r;
@@ -104,7 +137,7 @@ final class MachineDispatch {
         }
         boolean retireLowerTiers = (topRankTotalCount >= ProductionPlanner.ENOUGH_TOP_TIER_PEERS)
                 || (maxCompatibleRank >= 100);
-        int minAllowedRank = retireLowerTiers ? maxCompatibleRank : Math.min(s.station.getMachineSpeedRank(), 10);
+        int minAllowedRank = retireLowerTiers ? maxCompatibleRank : Math.min(maxCompatibleRank, 10);
         BlockPos3 downstreamPos = downstreamStation(s);
 
         WorldStation best = null;
@@ -117,7 +150,7 @@ final class MachineDispatch {
                 continue;
             }
             // 一旦基地内已有通电/蒸汽动力机器则淘汰原版熔炉；一旦同型最高等级机器达到 >=4 台则淘汰低等级旧机器。
-            if (cand.getMachineSpeedRank() < minAllowedRank) continue;
+            if (cand.getMachineSpeedRank() < minAllowedRank || externallyBusy(cand, liveWorld)) continue;
             boolean sameType = cand.type == s.station.type;
             boolean circuitMatch = s.recipe.requiredCircuit >= 0 && cand.configuredCircuit == s.recipe.requiredCircuit;
             double tankAffinity = 0.0;
@@ -157,6 +190,7 @@ final class MachineDispatch {
                 best = cand;
             }
         }
+        if (best == null && peerBusy) waitingForPeer = true;
         return best;
     }
 

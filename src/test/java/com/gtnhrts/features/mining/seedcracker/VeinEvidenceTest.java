@@ -23,6 +23,14 @@ class VeinEvidenceTest {
     }
 
     @Test
+    void partialLayerOverlapDoesNotVerifyACandidate() {
+        assertTrue(GtnhSeedCrackerMath.coversLayer(21, 20, 28));
+        assertFalse(GtnhSeedCrackerMath.coversLayer(21, 19, 27));
+        assertFalse(GtnhSeedCrackerMath.coversLayer(21, 25, 31));
+        assertTrue(GtnhSeedCrackerMath.coversLayer(21, 0, 255));
+    }
+
+    @Test
     void aSingleCoincidentalMatchNeverApprovesASeed() {
         assertFalse(new VeinEvidence(1, 1).supportsSeed());
         assertFalse(new VeinEvidence(2, 3).supportsSeed());

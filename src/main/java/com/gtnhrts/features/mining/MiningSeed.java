@@ -2,7 +2,7 @@ package com.gtnhrts.features.mining;
 
 import java.util.Properties;
 
-/** 低 48 位即可推算矿脉，油田和地形则需要完整种子。 */
+/** 低 48 位可推算矿脉和结构候选，油田和远处群系则需要完整种子。 */
 public record MiningSeed(long value, boolean oreOnly) {
     private static final long MASK_48 = (1L << 48) - 1L;
     private static final String CONFIRMED_PREFIX = "confirmed.";
@@ -28,11 +28,22 @@ public record MiningSeed(long value, boolean oreOnly) {
         return new MiningSeed(value, partial);
     }
 
+    /** 保留旧版主世界键。维度编号只在同一存档或服务器内唯一。 */
+    static String dimensionKey(String world, int dimension) {
+        return dimension == 0 || world.isEmpty() ? world : "dim:" + dimension + ":" + world;
+    }
+
+    static void remove(Properties saved, String key) {
+        saved.remove(key);
+        saved.remove(CONFIRMED_PREFIX + key);
+    }
+
     static MiningSeed read(Properties saved, String key) {
         if (key == null) return null;
         String raw = saved.getProperty(key);
         if (raw == null) return null;
         try {
+            if (raw.startsWith("S48=")) return parse(raw);
             long value = Long.parseLong(raw.trim());
             // 旧版会把未核验的 S48 存到普通种子字段，无法从数值区分合法的小种子。
             // 保留原记录供矿脉使用。用户重新应用完整值后，即使是小种子也能恢复油田预测。

@@ -78,6 +78,28 @@ class StorageListEditingTest {
     }
 
     @Test
+    void removingOneMarkDoesNotEraseOverlappingMachineStorageOrProtectionRules() {
+        StorageAccessConfig cfg = StorageAccessConfig.get();
+        storage.addPassiveBlock(target);
+        storage.addWhitelistBlock(target);
+        cfg.setMachineRule(target, StorageAccessConfig.MachineRule.BLACKLIST);
+        var all = StorageListRow.all(storage, cfg);
+        assertEquals(3, all.size());
+        var machine = all.stream().filter(row -> row.kind() == StorageListRow.Kind.MACHINE_DENY).findFirst().orElseThrow();
+        var protection = all.stream().filter(row -> row.kind() == StorageListRow.Kind.PASSIVE).findFirst().orElseThrow();
+        cfg.setMachineRule(target, StorageAccessConfig.MachineRule.WHITELIST);
+        assertFalse(machine.remove(storage).ok);
+        assertTrue(cfg.hasMachineWhitelist());
+        assertTrue(protection.remove(storage).ok);
+        assertFalse(storage.getPassiveBlockedBlocks().contains(target));
+        assertTrue(storage.isInWhitelist(target));
+        assertTrue(StorageListRow.all(storage, cfg).stream().filter(row -> row.kind() == StorageListRow.Kind.MACHINE_ALLOW)
+                .findFirst().orElseThrow().remove(storage).ok);
+        assertFalse(cfg.hasMachineWhitelist());
+        assertTrue(storage.isInWhitelist(target));
+    }
+
+    @Test
     void removingAStaleRegionRowCannotDeleteThePieceThatTookItsIndex() {
         storage.addBlacklistRegion("仓储", target, next);
         StorageListRow original = rows().get(0);

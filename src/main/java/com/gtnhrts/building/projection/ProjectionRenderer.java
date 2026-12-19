@@ -73,10 +73,15 @@ public final class ProjectionRenderer {
     private static final float[] RGB_PREV_REG_BL    = { 0.96F, 0.20F, 0.22F };
     private static final float[] RGB_PREV_REG_PAS   = { 0.98F, 0.42F, 0.14F };
     private static final float[] RGB_PREV_REG_LINE  = { 0.56F, 0.38F, 1.00F };
+    private static final float[] RGB_WORK_MACHINES = { 0.98F, 0.79F, 0.23F };
+    private static final float[] RGB_WORK_STORAGE  = { 0.12F, 0.89F, 0.82F };
+    private static final float[] RGB_WORK_BOTH     = { 0.27F, 0.61F, 1.00F };
     private static final float[] RGB_PREV_WRENCH    = { 1.00F, 0.82F, 0.24F };
     private static final float[] RGB_PREV_NAV       = { 0.38F, 0.78F, 1.00F };
 
     private int lastLoadedLinesWorldId = 0;
+    private int workAreaRevision = Integer.MIN_VALUE;
+    private List<StorageAccessConfig.WorkArea> activeWorkAreas = List.of();
 
     // 单渲染线程复用的临时缓冲与 WeakHashMap，彻底消除每帧堆内存分配抖动
     private final List<GhostProjection> frameProjections = new ArrayList<>();
@@ -102,6 +107,8 @@ public final class ProjectionRenderer {
         if (worldId != lastLoadedLinesWorldId) {
             lastLoadedLinesWorldId = worldId;
             ProductionLineStore.get().ensureLoadedCurrent();
+            StorageAccessConfig.get().ensureLoadedCurrent();
+            workAreaRevision = Integer.MIN_VALUE;
         }
 
         int activeDim = ProjectionManager.dimensionOf(mc.theWorld);
@@ -252,24 +259,35 @@ public final class ProjectionRenderer {
                 && toolPreviewKind != ProjectionMath.ToolPreviewKind.PLACEMENT_CYAN
                 && hasToolHoverSolid);
 
-        java.util.Set<BlockPos3> blacklistedBlocks = PassiveBlacklistStore.get().getBlockedPositions();
+        boolean showAccess = com.gtnhrts.RtsConfig.showAccessOverlay;
+        java.util.Set<BlockPos3> blacklistedBlocks = showAccess ? PassiveBlacklistStore.get().getBlockedPositions() : java.util.Set.of();
         java.util.List<PassiveBlacklistStore.Region> blacklistedRegions =
-                PassiveBlacklistStore.get().getBlockedRegions();
+                showAccess ? PassiveBlacklistStore.get().getBlockedRegions() : List.of();
         List<DemolitionManager.DemolitionTarget> demolitions = this.frameDemolitions;
         DemolitionManager.get().copyTargetsTo(activeDim, demolitions);
         StorageAccessConfig sac = StorageAccessConfig.get();
-        java.util.Set<BlockPos3> wlBlocks = sac.getWhitelistPositions();
-        java.util.List<PassiveBlacklistStore.Region> wlRegions = sac.getWhitelistRegions();
-        java.util.Set<BlockPos3> storageBlBlocks = sac.getBlacklistPositions();
-        java.util.List<PassiveBlacklistStore.Region> storageBlRegions = sac.getBlacklistRegions();
+        java.util.Set<BlockPos3> wlBlocks = showAccess ? sac.getWhitelistPositions() : java.util.Set.of();
+        java.util.List<PassiveBlacklistStore.Region> wlRegions = showAccess ? sac.getWhitelistRegions() : List.of();
+        java.util.Set<BlockPos3> storageBlBlocks = showAccess ? sac.getBlacklistPositions() : java.util.Set.of();
+        java.util.List<PassiveBlacklistStore.Region> storageBlRegions = showAccess ? sac.getBlacklistRegions() : List.of();
         List<ProductionLine> productionLines = ProductionLineStore.get().getAllLines();
+        // 大范围框线只在 3D 编辑界面显示，平时不遮挡玩家视野。权限未变时复用快照。
+        List<StorageAccessConfig.WorkArea> workAreas = List.of();
+        if (showAccess && mc.currentScreen instanceof BuilderScreen) {
+            int revision = sac.getRevision();
+            if (workAreaRevision != revision) {
+                activeWorkAreas = sac.getWorkAreas().stream().filter(StorageAccessConfig.WorkArea::enabled).toList();
+                workAreaRevision = revision;
+            }
+            workAreas = activeWorkAreas;
+        }
 
         if (projections.isEmpty() && hoverPreviewPos == null && activeMbPreview == null && !hasToolOverlay
                 && demolitions.isEmpty()
                 && blacklistedBlocks.isEmpty() && blacklistedRegions.isEmpty()
                 && wlBlocks.isEmpty() && wlRegions.isEmpty()
                 && storageBlBlocks.isEmpty() && storageBlRegions.isEmpty()
-                && productionLines.isEmpty() && machineIo == null) {
+                && workAreas.isEmpty() && productionLines.isEmpty() && machineIo == null) {
             return;
         }
 
@@ -406,28 +424,35 @@ public final class ProjectionRenderer {
         // 第 1b 遍：被动产线屏蔽（橙红色）与仓储黑名单（深红色）方块/区域
         for (BlockPos3 bp : blacklistedBlocks) {
             addFilledBox(tess, bp.x - 0.01, bp.y - 0.01, bp.z - 0.01,
-                    bp.x + 1.01, bp.y + 1.01, bp.z + 1.01, 0.98F, 0.42F, 0.14F, 0.18F);
+                    bp.x + 1.01, bp.y + 1.01, bp.z + 1.01, 0.98F, 0.42F, 0.14F, 0.045F);
         }
         for (PassiveBlacklistStore.Region r : blacklistedRegions) {
             addFilledBox(tess, r.minX - 0.02, r.minY - 0.02, r.minZ - 0.02,
-                    r.maxX + 1.02, r.maxY + 1.02, r.maxZ + 1.02, 0.98F, 0.42F, 0.14F, 0.10F);
+                    r.maxX + 1.02, r.maxY + 1.02, r.maxZ + 1.02, 0.98F, 0.42F, 0.14F, 0.045F);
         }
         for (BlockPos3 bp : storageBlBlocks) {
             addFilledBox(tess, bp.x - 0.01, bp.y - 0.01, bp.z - 0.01,
-                    bp.x + 1.01, bp.y + 1.01, bp.z + 1.01, 0.96F, 0.18F, 0.20F, 0.18F);
+                    bp.x + 1.01, bp.y + 1.01, bp.z + 1.01, 0.96F, 0.18F, 0.20F, 0.045F);
         }
         for (PassiveBlacklistStore.Region r : storageBlRegions) {
             addFilledBox(tess, r.minX - 0.02, r.minY - 0.02, r.minZ - 0.02,
-                    r.maxX + 1.02, r.maxY + 1.02, r.maxZ + 1.02, 0.96F, 0.18F, 0.20F, 0.10F);
+                    r.maxX + 1.02, r.maxY + 1.02, r.maxZ + 1.02, 0.96F, 0.18F, 0.20F, 0.045F);
         }
         // 第 1c 遍：仓储白名单方块/区域的翠绿色半透明着色
         for (BlockPos3 bp : wlBlocks) {
             addFilledBox(tess, bp.x - 0.01, bp.y - 0.01, bp.z - 0.01,
-                    bp.x + 1.01, bp.y + 1.01, bp.z + 1.01, 0.15F, 0.92F, 0.45F, 0.16F);
+                    bp.x + 1.01, bp.y + 1.01, bp.z + 1.01, 0.15F, 0.92F, 0.45F, 0.045F);
         }
         for (PassiveBlacklistStore.Region r : wlRegions) {
             addFilledBox(tess, r.minX - 0.02, r.minY - 0.02, r.minZ - 0.02,
-                    r.maxX + 1.02, r.maxY + 1.02, r.maxZ + 1.02, 0.15F, 0.92F, 0.45F, 0.09F);
+                    r.maxX + 1.02, r.maxY + 1.02, r.maxZ + 1.02, 0.15F, 0.92F, 0.45F, 0.045F);
+        }
+        for (int i = 0; i < workAreas.size(); i++) {
+            StorageAccessConfig.WorkArea area = workAreas.get(i);
+            PassiveBlacklistStore.Region r = area.region();
+            float[] rgb = workAreaColor(area.scope());
+            addFilledBox(tess, r.minX - 0.03, r.minY - 0.03, r.minZ - 0.03,
+                    r.maxX + 1.03, r.maxY + 1.03, r.maxZ + 1.03, rgb[0], rgb[1], rgb[2], 0.045F);
         }
         // 第 1d 遍：产线 3D 锁定区域（与 2D 路由 6 的 ProductionLineStore 实时同步！）
         for (int i = 0, n = productionLines.size(); i < n; i++) {
@@ -463,29 +488,36 @@ public final class ProjectionRenderer {
         // 第 2 遍（Pass 2）：清晰线框轮廓 + 朝向面唯一方向指示箭头（严格仅限放置模式！）
         GL11.glLineWidth(2.4F);
         tess.startDrawing(GL11.GL_LINES);
+        for (int i = 0; i < workAreas.size(); i++) {
+            StorageAccessConfig.WorkArea area = workAreas.get(i);
+            PassiveBlacklistStore.Region r = area.region();
+            float[] rgb = workAreaColor(area.scope());
+            addWireBox(tess, r.minX - 0.03, r.minY - 0.03, r.minZ - 0.03,
+                    r.maxX + 1.03, r.maxY + 1.03, r.maxZ + 1.03, rgb[0], rgb[1], rgb[2], 0.90F);
+        }
         for (BlockPos3 bp : blacklistedBlocks) {
             addWireBox(tess, bp.x - 0.01, bp.y - 0.01, bp.z - 0.01,
-                    bp.x + 1.01, bp.y + 1.01, bp.z + 1.01, 1.00F, 0.48F, 0.18F, 0.92F);
+                    bp.x + 1.01, bp.y + 1.01, bp.z + 1.01, 1.00F, 0.48F, 0.18F, 0.42F);
         }
         for (PassiveBlacklistStore.Region r : blacklistedRegions) {
             addWireBox(tess, r.minX - 0.02, r.minY - 0.02, r.minZ - 0.02,
-                    r.maxX + 1.02, r.maxY + 1.02, r.maxZ + 1.02, 1.00F, 0.48F, 0.18F, 0.88F);
+                    r.maxX + 1.02, r.maxY + 1.02, r.maxZ + 1.02, 1.00F, 0.48F, 0.18F, 0.42F);
         }
         for (BlockPos3 bp : storageBlBlocks) {
             addWireBox(tess, bp.x - 0.01, bp.y - 0.01, bp.z - 0.01,
-                    bp.x + 1.01, bp.y + 1.01, bp.z + 1.01, 1.00F, 0.22F, 0.24F, 0.92F);
+                    bp.x + 1.01, bp.y + 1.01, bp.z + 1.01, 1.00F, 0.22F, 0.24F, 0.42F);
         }
         for (PassiveBlacklistStore.Region r : storageBlRegions) {
             addWireBox(tess, r.minX - 0.02, r.minY - 0.02, r.minZ - 0.02,
-                    r.maxX + 1.02, r.maxY + 1.02, r.maxZ + 1.02, 1.00F, 0.22F, 0.24F, 0.88F);
+                    r.maxX + 1.02, r.maxY + 1.02, r.maxZ + 1.02, 1.00F, 0.22F, 0.24F, 0.42F);
         }
         for (BlockPos3 bp : wlBlocks) {
             addWireBox(tess, bp.x - 0.01, bp.y - 0.01, bp.z - 0.01,
-                    bp.x + 1.01, bp.y + 1.01, bp.z + 1.01, 0.22F, 1.00F, 0.55F, 0.90F);
+                    bp.x + 1.01, bp.y + 1.01, bp.z + 1.01, 0.22F, 1.00F, 0.55F, 0.42F);
         }
         for (PassiveBlacklistStore.Region r : wlRegions) {
             addWireBox(tess, r.minX - 0.02, r.minY - 0.02, r.minZ - 0.02,
-                    r.maxX + 1.02, r.maxY + 1.02, r.maxZ + 1.02, 0.22F, 1.00F, 0.55F, 0.88F);
+                    r.maxX + 1.02, r.maxY + 1.02, r.maxZ + 1.02, 0.22F, 1.00F, 0.55F, 0.42F);
         }
         for (int i = 0, n = productionLines.size(); i < n; i++) {
             ProductionLine line = productionLines.get(i);
@@ -665,7 +697,14 @@ public final class ProjectionRenderer {
                 || kind == ProjectionMath.ToolPreviewKind.REGION_WHITELIST_GREEN
                 || kind == ProjectionMath.ToolPreviewKind.REGION_BLACKLIST_RED
                 || kind == ProjectionMath.ToolPreviewKind.REGION_PASSIVE_ORANGE
-                || kind == ProjectionMath.ToolPreviewKind.REGION_LINE_PURPLE;
+                || kind == ProjectionMath.ToolPreviewKind.REGION_LINE_PURPLE
+                || kind == ProjectionMath.ToolPreviewKind.REGION_WORK_AREA;
+    }
+
+    private static float[] workAreaColor(StorageAccessConfig.AreaScope scope) {
+        if (scope == StorageAccessConfig.AreaScope.MACHINES) return RGB_WORK_MACHINES;
+        if (scope == StorageAccessConfig.AreaScope.STORAGE) return RGB_WORK_STORAGE;
+        return RGB_WORK_BOTH;
     }
 
     private static void drawIoPoint(Tessellator tess, BlockPos3 pos, MachineIoDraft.Point point) {
@@ -701,6 +740,9 @@ public final class ProjectionRenderer {
             case REGION_BLACKLIST_RED:   return RGB_PREV_REG_BL;
             case REGION_PASSIVE_ORANGE:  return RGB_PREV_REG_PAS;
             case REGION_LINE_PURPLE:     return RGB_PREV_REG_LINE;
+            case REGION_WORK_AREA:
+                RegionDrawDraft draft = RegionDrawDraft.getActive();
+                return draft == null ? RGB_WORK_BOTH : workAreaColor(draft.areaScope);
             case WRENCH_GOLD:            return RGB_PREV_WRENCH;
             case NAV_BLUE:               return RGB_PREV_NAV;
             case NONE:

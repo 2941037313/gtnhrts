@@ -198,7 +198,7 @@ public class GtnhNativeStructuresSeedCrackerTest {
                     roll.veinMinY, roll.veinMinY + 5, 24));
         }
 
-        assertTrue(GtnhSeedCrackerMath.isReadyToCrack(pureGtnhStructs, veins));
+        assertTrue(GtnhSeedCrackerMath.isReadyToCrack(pureGtnhStructs));
 
         long t0 = System.currentTimeMillis();
         List<Long> cracked = GtnhSeedCrackerMath.crackStructureSeeds48(
@@ -221,30 +221,19 @@ public class GtnhNativeStructuresSeedCrackerTest {
         assertTrue(elapsedMs < 5000L, "CRT linear stepper should crack full 48-bit space in well under 5s, took " + elapsedMs + "ms");
     }
 
-    /** 验证仅凭 1 座 GTNH 村庄低位锚点配合周边 4 条 GTNH 矿脉（总信息熵 >= 34 bits）即可直接解锁反推，且无低位锚点时安全拦截。 */
     @Test
-    public void testSingleGtnhVillageWithNearbyGtnhVeinsIsReadyWithoutSecondStructure() {
-        StructureObs oneGtnhVillage = new StructureObs(StructureType.GTNH_VILLAGE, 7, 12);
-        List<StructureObs> singleStruct = Collections.singletonList(oneGtnhVillage);
-
-        // 仅 1 个村庄、0 条矿脉时信息熵约 8.6 bits < 34 bits，尚不足以排除假阳性
-        assertFalse(GtnhSeedCrackerMath.isReadyToCrack(singleStruct, Collections.emptyList()));
-
-        // 搭配村庄周围 4 条 GTNH 矿脉（8.64 + 4*6.5 = 34.64 bits >= 34.0 bits），无需第 2 个结构即可直接启动反推！
-        List<GtnhVeinObs> fourVeins = Arrays.asList(
-                new GtnhVeinObs(0, "Overworld", 1, 1, "ore.mix.magnetite", 60, 66, 20),
-                new GtnhVeinObs(0, "Overworld", 4, 1, "ore.mix.chalcopyrite", 18, 24, 22),
-                new GtnhVeinObs(0, "Overworld", 7, 1, "ore.mix.bauxite", 62, 68, 18),
-                new GtnhVeinObs(0, "Overworld", 1, 4, "ore.mix.redstone", 16, 22, 19)
-        );
-        assertTrue(GtnhSeedCrackerMath.isReadyToCrack(singleStruct, fourVeins));
-
-        // 若没有任何低位锚点结构（例如仅 2 个 LootGames 地牢），则提示还需至少 1 个 GTNH 村庄/雪屋/柳条人锚点
-        List<StructureObs> noAnchor = Arrays.asList(
+    void singleVillageAndVeinsDoNotUnlockRecovery() {
+        var village = new StructureObs(StructureType.GTNH_VILLAGE, 7, 12);
+        var other = new StructureObs(StructureType.GTNH_VILLAGE, 57, 12);
+        var third = new StructureObs(StructureType.GTNH_VILLAGE, 107, 12);
+        var invalid = new StructureObs(StructureType.GTNH_VILLAGE, 49, 49);
+        assertFalse(GtnhSeedCrackerMath.isReadyToCrack(List.of(village)));
+        assertFalse(GtnhSeedCrackerMath.isReadyToCrack(List.of(village, other, other, invalid)));
+        assertTrue(GtnhSeedCrackerMath.isReadyToCrack(List.of(village, other, third)));
+        assertFalse(GtnhSeedCrackerMath.isReadyToCrack(List.of(
                 new StructureObs(StructureType.LOOTGAMES_DUNGEON, 5, 5),
-                new StructureObs(StructureType.LOOTGAMES_DUNGEON, 25, 25)
-        );
-        assertFalse(GtnhSeedCrackerMath.isReadyToCrack(noAnchor, fourVeins));
+                new StructureObs(StructureType.LOOTGAMES_DUNGEON, 25, 25),
+                new StructureObs(StructureType.LOOTGAMES_DUNGEON, 45, 45))));
     }
 
     /** 验证矿脉多数派共识校验器兼容海洋/峡谷空气重掷（{@code attempt > 0}）以及邻格巨型矿脉跨格渗入（25% 离群噪点）而不误杀真种子。 */
@@ -288,7 +277,7 @@ public class GtnhNativeStructuresSeedCrackerTest {
                 0, 1 << 28, 8, new AtomicBoolean(false), new AtomicLong(), new AtomicLong());
 
         assertFalse(cracked.isEmpty(), "Consensus vein verifier must not reject true seed due to attempt>1 or outlier bleed");
-        assertEquals(s48True, cracked.get(0).longValue(), "True S48 must be ranked #1 by vein consensus");
+        assertTrue(cracked.contains(s48True), "The true structural match passes noisy vein verification");
     }
 
     /** 验证仅 3 个 GTNH 结构（2 座村庄 + 1 座 LootGames 地牢，{@code lcm=296} 高步长 CRT 加速）下的全量 2^48 极速反推性能。 */
@@ -321,7 +310,7 @@ public class GtnhNativeStructuresSeedCrackerTest {
         long elapsed = System.currentTimeMillis() - t0;
 
         assertFalse(cracked.isEmpty(), "3 GTNH structures must recover true S48");
-        assertEquals(trueS48, cracked.get(0).longValue(), "True S48 must be #1");
+        assertTrue(cracked.contains(trueS48), "Keep all verified structural matches without ranking");
         assertTrue(elapsed < 15000L, "3-structure full 2^48 crack should finish in <15s (vs ~48s legacy), took " + elapsed + "ms");
     }
 }

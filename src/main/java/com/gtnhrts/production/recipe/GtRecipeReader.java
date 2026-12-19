@@ -160,7 +160,7 @@ final class GtRecipeReader {
         }
         // 原料粉碎和玻璃熔化等正向配方也可能有 RECYCLE 标记。
         boolean recycling = Boolean.TRUE.equals(recipe.getMetadataOrDefault(GTRecipeConstants.RECYCLE, Boolean.FALSE));
-        return !recycling || isLegitForwardCrushingRecipe(mapName, recipe);
+        return !recycling || isLegitForwardCrushingRecipe(mapName, recipe) || isIngotShaping(mapName, recipe);
     }
 
     /** 检查 GT 配方固体输入槽中是否包含任何已盛装流体的满流体容器物品。 */
@@ -173,6 +173,22 @@ final class GtRecipeReader {
             }
         }
         return false;
+    }
+
+    // 部分锭 + 模具的正向成型配方也标为 RECYCLE，仅放行基础锭和不消耗的模具。
+    private static boolean isIngotShaping(String mapName, GTRecipe recipe) {
+        if (!"gt.recipe.alloysmelter".equals(mapName) || recipe.mInputs == null) return false;
+        boolean mold = false, ingot = false;
+        for (ItemStack stack : recipe.mInputs) {
+            if (stack == null || stack.getItem() == null) continue;
+            ItemKey key = ItemKeyAdapter.fromStack(stack);
+            if (key == null) return false;
+            if (stack.stackSize == 0 && RecipeSelection.isProtectedReusableMoldShapeOrTool(key)) mold = true;
+            else if (stack.stackSize > 0 && RecipeSelection.isStandardMetalIngotKey(key)
+                    && !RecipeDirection.isFinishedPart(key)) ingot = true;
+            else return false;
+        }
+        return mold && ingot;
     }
 
     private static boolean isLegitForwardCrushingRecipe(String mapName, GTRecipe r) {
@@ -686,7 +702,8 @@ final class GtRecipeReader {
             boolean isRecycle = false;
             try {
                 reqCleanroom = Boolean.TRUE.equals(r.getMetadataOrDefault(GTRecipeConstants.CLEANROOM, Boolean.FALSE));
-                isRecycle = Boolean.TRUE.equals(r.getMetadataOrDefault(GTRecipeConstants.RECYCLE, Boolean.FALSE));
+                isRecycle = Boolean.TRUE.equals(r.getMetadataOrDefault(GTRecipeConstants.RECYCLE, Boolean.FALSE))
+                        && !isIngotShaping(entry.recipeMapName, r);
             } catch (Throwable ignored) {}
 
             int outChance = 10000;

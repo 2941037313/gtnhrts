@@ -3,17 +3,19 @@ package com.gtnhrts.ui.planner;
 import com.gtnhrts.production.recipe.RecipeTreeNode;
 
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 
 /**
  * 改编自 NEI-RecipeTree TreeVolume 算法的同层无重叠水平树状布局。
  * 纯几何计算类（无 OpenGL 调用），支持在无头（headless）环境下进行单元测试。
  */
 public final class RtsTreeLayout {
-    public static final int NODE_W = 96;
-    public static final int NODE_H = 30;
-    public static final int H_GAP = 10;
-    public static final int V_SPACING = 46;
+    public static final int NODE_W = 40;
+    public static final int NODE_H = 40;
+    public static final int H_GAP = 14;
+    public static final int V_SPACING = 74;
 
     public static final class PositionedNode {
         public final RecipeTreeNode data;
@@ -23,8 +25,16 @@ public final class RtsTreeLayout {
         public final int width;
         public final int height;
         public final int depth;
+        public final String path;
+        public final boolean expandable;
+        public final boolean collapsed;
 
         public PositionedNode(RecipeTreeNode data, PositionedNode parent, int x, int y, int width, int height, int depth) {
+            this(data, parent, x, y, width, height, depth, "0", data != null && !data.children.isEmpty(), false);
+        }
+
+        private PositionedNode(RecipeTreeNode data, PositionedNode parent, int x, int y, int width, int height, int depth,
+                               String path, boolean expandable, boolean collapsed) {
             this.data = data;
             this.parent = parent;
             this.x = x;
@@ -32,6 +42,9 @@ public final class RtsTreeLayout {
             this.width = width;
             this.height = height;
             this.depth = depth;
+            this.path = path;
+            this.expandable = expandable;
+            this.collapsed = collapsed;
         }
 
         public int centerX() {
@@ -43,7 +56,7 @@ public final class RtsTreeLayout {
         }
 
         public boolean contains(double wx, double wy) {
-            return wx >= x && wx <= x + width && wy >= y && wy <= y + height;
+            return wx >= x && wx < x + width && wy >= y && wy < y + height;
         }
     }
 
@@ -121,53 +134,119 @@ public final class RtsTreeLayout {
             nodes.add(0, head);
             updateBounds(depth, head.x, head.x + head.width);
         }
+
+        private void centerRoot() {
+            int offset = nodes.get(0).centerX();
+            for (PositionedNode n : nodes) n.x -= offset;
+            // 缩放和命中使用同一套坐标，平移时也要同步调整每一层的边界。
+            for (int[] bounds : depthBounds) {
+                bounds[0] -= offset;
+                bounds[1] -= offset;
+            }
+        }
     }
 
     private RtsTreeLayout() {}
 
     public static TreeVolume layout(RecipeTreeNode root) {
+        return layout(root, Set.of(), false);
+    }
+
+    public static TreeVolume layout(RecipeTreeNode root, Set<String> collapsed, boolean missingOnly) {
         if (root == null) return new TreeVolume();
-        TreeVolume vol = layoutRecursive(root, null, 0);
-        int centerOffset = (vol.getMinLeft() + vol.getMaxRight()) / 2;
-        for (PositionedNode n : vol.nodes) {
-            n.x -= centerOffset;
-        }
+        Set<RecipeTreeNode> missing = missingOnly ? new HashSet<>() : null;
+        if (missingOnly) markMissing(root, missing);
+        TreeVolume vol = layoutRecursive(root, 0, "0", collapsed, missing);
+        vol.centerRoot();
         return vol;
     }
 
-    private static TreeVolume layoutRecursive(RecipeTreeNode node, PositionedNode parentPlaceholder, int depth) {
-        int y = depth * V_SPACING;
-        if (!node.children.isEmpty()) {
-            // 先对子节点进行布局，随后在其正上方居中创建父节点并关联父级引用
-            List<TreeVolume> childVols = new ArrayList<>(node.children.size());
-            TreeVolume combined = null;
-            for (RecipeTreeNode child : node.children) {
-                TreeVolume cv = layoutRecursive(child, null, depth + 1);
-                childVols.add(cv);
-                if (combined == null) {
-                    combined = cv;
-                } else {
-                    combined.addToRight(cv, H_GAP);
-                }
-            }
-            if (combined != null) {
-                int headX = (combined.getMinLeft() + combined.getMaxRight()) / 2 - NODE_W / 2;
-                PositionedNode head = new PositionedNode(node, parentPlaceholder, headX, y, NODE_W, NODE_H, depth);
-                // 就地绑定直接子节点的父引用，确保孙节点的引用保持有效
-                for (TreeVolume cv : childVols) {
-                    if (!cv.nodes.isEmpty()) {
-                        cv.nodes.get(0).parent = head;
-                    }
-                }
-                combined.addHead(head, depth);
-                return combined;
-            }
+    /** 只遍历一遍诊断树，保留缺料节点到根之间的整条路径。 */
+    private static boolean markMissing(RecipeTreeNode node, Set<RecipeTreeNode> missing) {
+        boolean keep = node.missing;
+        for (RecipeTreeNode child : node.children) {
+            if (child != null && markMissing(child, missing)) keep = true;
+        }
+        if (keep) missing.add(node);
+        return keep;
+    }
+
+    private static TreeVolume layoutRecursive(RecipeTreeNode node, int depth, String path, Set<String> collapsed,
+                                              Set<RecipeTreeNode> missing) {
+        boolean folded = collapsed != null && collapsed.contains(path);
+        List<PositionedNode> children = new ArrayList<>();
+        TreeVolume combined = null;
+        boolean expandable = false;
+        for (int i = 0; i < node.children.size(); i++) {
+            RecipeTreeNode child = node.children.get(i);
+            if (child == null || (missing != null && !missing.contains(child))) continue;
+            expandable = true;
+            if (folded) break;
+            // 保留原始下标。切换“仅看缺料”后，折叠状态仍然对应原来的分支。
+            TreeVolume branch = layoutRecursive(child, depth + 1, path + "/" + i, collapsed, missing);
+            children.add(branch.nodes.get(0));
+            if (combined == null) combined = branch;
+            else combined.addToRight(branch, H_GAP);
+        }
+        int x = 0;
+        if (combined == null) {
+            combined = new TreeVolume();
+        } else {
+            // 子树宽度可能差别很大。父节点放在两个最外侧的直接子节点中间，单子节点正好垂直相连。
+            x = (children.get(0).x + children.get(children.size() - 1).x) / 2;
+        }
+        PositionedNode head = new PositionedNode(node, null, x, depth * V_SPACING, NODE_W, NODE_H, depth,
+                path, expandable, expandable && folded);
+        for (PositionedNode child : children) child.parent = head;
+        combined.addHead(head, depth);
+        return combined;
+    }
+
+    /** 屏幕坐标相对于画布左上角。拖动和缩放只改视口，复用已排好的树。 */
+    public static final class Viewport {
+        private double offsetX;
+        private double offsetY;
+        private double scale = 1;
+        private double minScale = 0.25;
+
+        public void fit(TreeVolume tree, int width, int height) {
+            int left = tree.getMinLeft();
+            int right = tree.getMaxRight();
+            int bottom = tree.getMaxBottom() + 20; // 折叠按钮在图标下方
+            double scaleX = Math.max(1, width - 24) / (double) Math.max(1, right - left);
+            double scaleY = Math.max(1, height - 24) / (double) bottom;
+            scale = Math.min(1.25, Math.min(scaleX, scaleY));
+            minScale = Math.min(0.25, scale);
+            offsetX = (width - (left + right) * scale) / 2;
+            offsetY = (height - bottom * scale) / 2;
         }
 
-        TreeVolume leafVol = new TreeVolume();
-        PositionedNode leaf = new PositionedNode(node, parentPlaceholder, 0, y, NODE_W, NODE_H, depth);
-        leafVol.nodes.add(leaf);
-        leafVol.updateBounds(depth, 0, NODE_W);
-        return leafVol;
+        public void pan(double dx, double dy) {
+            offsetX += dx;
+            offsetY += dy;
+        }
+
+        public void zoomAt(double anchorX, double anchorY, double factor) {
+            double wx = worldX(anchorX);
+            double wy = worldY(anchorY);
+            scale = Math.max(minScale, Math.min(2.5, scale * factor));
+            offsetX = anchorX - wx * scale;
+            offsetY = anchorY - wy * scale;
+        }
+
+        public double scale() { return scale; }
+        public int screenX(double worldX) { return (int) Math.round(offsetX + worldX * scale); }
+        public int screenY(double worldY) { return (int) Math.round(offsetY + worldY * scale); }
+        public double worldX(double sx) { return (sx - offsetX) / scale; }
+        public double worldY(double sy) { return (sy - offsetY) / scale; }
+
+        public PositionedNode hit(TreeVolume tree, double sx, double sy) {
+            double wx = worldX(sx);
+            double wy = worldY(sy);
+            for (PositionedNode node : tree.nodes) {
+                if (node.contains(wx, wy)) return node;
+            }
+            return null;
+        }
     }
 }

@@ -19,12 +19,15 @@ public final class RtsConfig {
     public static boolean autoTakeoff = false;
     /** 允许自动化任务转动玩家镜头。关闭时仍可按目标方向行走和交互。 */
     public static boolean automationCamera = false;
+    public static boolean showAccessOverlay = true;
+    public static boolean avoidBusyMachines = true;
     public static boolean allowPathBreakBlocks = false;
     public static boolean allowPathPlaceBlocks = false;
     public static boolean allowSprint = true;
     public static boolean continueMiningWhenFull = false;
     public static boolean freeLook = false;
     public static boolean showHud = true;
+    public static boolean puzzleHints = true;
     public static boolean renderPath = true;
     public static int toolMinDurability = 5;
     public static boolean useAe2DirectPickBlock = true;
@@ -113,6 +116,8 @@ public final class RtsConfig {
                     "Primary A* search timeout in milliseconds.");
             pathFailureTimeoutMs = cfg.getInt("pathFailureTimeoutMs", NAVIGATION, 4000, 500, 20000,
                     "Failure A* search timeout in milliseconds.");
+            showAccessOverlay = cfg.getBoolean("showAccessOverlay", "ui", true, "Show saved access and protection outlines.");
+            avoidBusyMachines = cfg.getBoolean("avoidBusyMachines", "automation", true, "Leave occupied machines alone.");
             automationCamera = cfg.getBoolean("automationCamera", "ui", false,
                     "Allow automation to turn the player camera. Disabled keeps manual mouse look.");
             autoTakeoff = cfg.getBoolean("autoTakeoff", NAVIGATION, false, "Take off automatically when navigating with usable flight equipment or flight permission.");
@@ -126,6 +131,7 @@ public final class RtsConfig {
                     "Whether navigation may sprint while walking between stations.");
             freeLook = cfg.getBoolean("freeLook", NAVIGATION, false,
                     "Whether navigation rotates silently (server-side) while walking.");
+            puzzleHints = cfg.getBoolean("puzzleHints", "ui", true, "Show LootGames board hints.");
             showHud = cfg.getBoolean("showHud", "ui", true,
                     "Show the live production & task HUD overlay.");
             renderPath = cfg.getBoolean("renderPath", "ui", true,
@@ -208,6 +214,8 @@ public final class RtsConfig {
             cfg.get("execution", "avoidAoEToolsForDemolition", true).set(avoidAoEToolsForDemolition);
             cfg.get("execution", "demolitionPostBreakCooldownTicks", 2).set(
                     Math.max(0, Math.min(10, demolitionPostBreakCooldownTicks)));
+            cfg.get("ui", "showAccessOverlay", true).set(showAccessOverlay);
+            cfg.get("automation", "avoidBusyMachines", true).set(avoidBusyMachines);
             cfg.get("ui", "automationCamera", false).set(automationCamera);
             cfg.get(NAVIGATION, "autoTakeoff", false).set(autoTakeoff);
             cfg.get(NAVIGATION, "allowPathBreakBlocks", false).set(allowPathBreakBlocks);
@@ -216,6 +224,7 @@ public final class RtsConfig {
             cfg.get("mining", "continueMiningWhenFull", false).set(continueMiningWhenFull);
             cfg.get(NAVIGATION, "freeLook", false).set(freeLook);
             cfg.get("ui", "showHud", true).set(showHud);
+            cfg.get("ui", "puzzleHints", true).set(puzzleHints);
             cfg.get("ui", "renderPath", true).set(renderPath);
             cfg.get("crafting", "toolMinDurability", 5).set(Math.max(0, Math.min(100, toolMinDurability)));
             cfg.get("ai", "aiApiEnabled", true).set(aiApiEnabled);

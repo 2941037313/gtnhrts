@@ -119,6 +119,14 @@ public final class PutItemAction implements IExecutionStep {
     }
 
     private final BlockPos3 targetPos;
+    private int terminalSlot = -1;
+    private ItemStack terminalStack;
+
+    public PutItemAction(BlockPos3 pos, ItemKey item, ItemStack stack, int slot) {
+        this(pos, item, stack.stackSize);
+        terminalSlot = slot;
+        terminalStack = stack.copy();
+    }
     private final ItemKey itemKey;
     private int remainingCount;
     private final WalkAndOpenAction walkAction;
@@ -157,7 +165,9 @@ public final class PutItemAction implements IExecutionStep {
             failureReason = "Not in world";
             return Status.FAILED;
         }
-        if (!StorageAccessConfig.get().canPutDirectly(targetPos)) {
+        if (!StorageAccessConfig.get().canPutDirectly(targetPos)
+                || (terminalSlot >= 0 && !StationRegistry.get().acceptsTerminalDeposit(targetPos,
+                        com.gtnhrts.navigation.control.InputOverrideHandler.getPlayerFeet(mc.thePlayer)))) {
             failureReason = RtsI18n.zhEn("目标禁止存入物品 ", "Deposit disabled at ") + targetPos;
             cancel(mc);
             return Status.FAILED;
@@ -178,6 +188,7 @@ public final class PutItemAction implements IExecutionStep {
             case INSERTING: {
                 Container open = HeadlessContainerHelper.getOpenServerContainer(mc);
                 if (open == null) {
+                    if (terminalSlot >= 0) return terminalResult();
                     return movedTotal > 0 ? Status.DONE : Status.FAILED;
                 }
                 // Bug #111：按 tick 节拍推进的 ModularUI 流体槽倾倒状态机（拿起单元 -> 等待光标同步 -> 点击流体槽 -> 放回空容器 -> 实测核验）
@@ -289,6 +300,9 @@ public final class PutItemAction implements IExecutionStep {
                 }
                 Slot src = null;
                 for (Slot ps : playerSlots) {
+                    if (terminalSlot >= 0 && (ps.getSlotIndex() != terminalSlot || !ps.getHasStack()
+                            || !terminalStack.isItemEqual(ps.getStack())
+                            || !ItemStack.areItemStackTagsEqual(terminalStack, ps.getStack()))) continue;
                     if (ps.getHasStack() && ItemKeyAdapter.stackMatches(ps.getStack(), itemKey)) {
                         src = ps;
                         break;
@@ -323,7 +337,7 @@ public final class PutItemAction implements IExecutionStep {
                     // Bug #111：GT5u ModularUI 的发电机 / 储罐 / 流体仓暴露的是 FluidSlotSyncHandler 而非普通物品 Slot！
                     // 若玩家手持流体容器（GT 单元 / 通用流体单元 UFC / 桶），直接倾倒进流体同步槽！
                     net.minecraftforge.fluids.FluidStack contained = ItemKeyAdapter.getContainedFluid(sample);
-                    if (contained != null && contained.getFluid() != null) {
+                    if (terminalSlot < 0 && contained != null && contained.getFluid() != null) {
                         com.cleanroommc.modularui.value.sync.FluidSlotSyncHandler tank =
                                 FluidGuiHelper.findInputTankFor(open, contained.getFluid().getName());
                         if (tank == null) {
@@ -387,10 +401,18 @@ public final class PutItemAction implements IExecutionStep {
                     }
                     HeadlessContainerHelper.closeServerContainerSafely(mc);
                 }
+                if (terminalSlot >= 0) return terminalResult();
                 return failureReason.isEmpty() ? Status.DONE : Status.FAILED;
             }
         }
         return Status.RUNNING;
+    }
+
+    private Status terminalResult() {
+        if (remainingCount == 0) return Status.DONE;
+        failureReason = RtsI18n.zhEn("仅确认存入 " + movedTotal + "/" + terminalStack.stackSize + " 个，请检查背包和箱子",
+                "Confirmed " + movedTotal + "/" + terminalStack.stackSize + " stored. Check inventory and chest.");
+        return Status.FAILED;
     }
 
     private static boolean isDryGtBoiler(Container open, TileEntity clientTe) {

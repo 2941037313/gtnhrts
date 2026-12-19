@@ -6,7 +6,6 @@ import com.gtnhrts.features.mining.GtnhOreSimulator;
 import com.gtnhrts.production.execution.HeadlessContainerHelper;
 import com.gtnhrts.production.execution.TaskManager;
 import com.gtnhrts.production.recipe.ItemKeyAdapter;
-import com.gtnhrts.production.recipe.QuestRecipeHints;
 import com.gtnhrts.world.WorldStation;
 
 import com.google.gson.JsonObject;
@@ -18,7 +17,6 @@ import com.gtnhrts.api.ui.AiUiApi;
 import com.gtnhrts.api.ui.CraftingUiApi;
 import com.gtnhrts.api.ui.CropsUiApi;
 import com.gtnhrts.api.ui.OreSimUiApi;
-import com.gtnhrts.api.ui.RegionDrawDraft;
 import com.gtnhrts.api.ui.RtsUiApi;
 import com.gtnhrts.api.ui.StorageUiApi;
 import com.gtnhrts.api.ui.UiActionResult;
@@ -30,8 +28,8 @@ import com.gtnhrts.client.AutoInputGuard;
 import com.gtnhrts.client.RtsI18n;
 import com.gtnhrts.compat.GtnhPlannerCompat;
 import com.gtnhrts.compat.nei.NeiBridge;
-import com.gtnhrts.features.crops.CropsFarmZone;
 import com.gtnhrts.production.lines.ProductionLine;
+import com.gtnhrts.production.recipe.DisabledRecipes;
 import com.gtnhrts.production.recipe.InGameRecipeSource;
 import com.gtnhrts.production.recipe.ItemKey;
 import com.gtnhrts.production.recipe.PinnedRecipeSpec;
@@ -48,13 +46,11 @@ import com.gtnhrts.ui.glass.UiPerfTracker;
 import com.gtnhrts.ui.glass.UiPrewarmer;
 import com.gtnhrts.ui.glass.UiScaleFrame;
 import com.gtnhrts.ui.island.MuoniumIslandBridge;
-import com.gtnhrts.ui.island.RtsDynamicIsland;
 import com.gtnhrts.ui.island.motion.PlayerIslandMotion;
 import com.gtnhrts.ui.planner.RtsDummyContainer;
 import com.gtnhrts.ui.planner.UnifiedCommandDock;
 import com.gtnhrts.ui.theme.RtsTheme;
 import com.gtnhrts.world.BlockPos3;
-import com.gtnhrts.world.PassiveBlacklistStore;
 import com.gtnhrts.world.StationType;
 import com.gtnhrts.world.StorageAccessConfig;
 import net.minecraft.block.Block;
@@ -66,7 +62,6 @@ import org.lwjgl.input.Keyboard;
 import org.lwjgl.input.Mouse;
 import org.lwjgl.opengl.GL11;
 
-import com.gtnhrts.compat.nei.NeiFavoriteRecipes;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -85,16 +80,16 @@ import java.util.function.IntConsumer;
 public final class LiquidCommanderScreen extends GuiContainer {
 
     public enum Route {
-        HOME(RtsIcons.Icon.HOME, "基地总览与工作流", "Base Overview", false),
+        HOME(RtsIcons.Icon.HOME, "基地总览", "Base Overview", false),
         AI(RtsIcons.Icon.AI_SPARK, "AI 指挥官", "AI Commander", false),
-        CRAFTING(RtsIcons.Icon.CRAFTING, "合成、库存与队列", "Crafting & Queue", false),
-        BLUEPRINTS(RtsIcons.Icon.BLUEPRINTS, "蓝图库与 Planner", "Blueprints & Planner", false),
-        STORAGE(RtsIcons.Icon.STORAGE, "站点与箱子名单", "Stations & Storage", false),
+        CRAFTING(RtsIcons.Icon.CRAFTING, "自动合成", "Crafting", false),
+        BLUEPRINTS(RtsIcons.Icon.BLUEPRINTS, "蓝图库", "Blueprints", false),
+        STORAGE(RtsIcons.Icon.STORAGE, "工作区域", "Work areas", false),
         LINES(RtsIcons.Icon.LINES, "产线管理", "Production Lines", false),
-        SPECIAL(RtsIcons.Icon.SPECIAL_LEAF, "农业 · 养蜂 · TC4", "Crops · Bees · TC4", true),
-        ORESIM(RtsIcons.Icon.ORESIM, "矿脉与油田雷达", "Ore & Oil Radar", true),
-        TINKERS(RtsIcons.Icon.TINKERS, "匠魂定制工坊", "Tinkers' Workshop", true),
-        WORLD(RtsIcons.Icon.WORLD, "世界导航与交互", "World & Navigation", true);
+        SPECIAL(RtsIcons.Icon.SPECIAL_LEAF, "农业与研究", "Farms & Research", true),
+        ORESIM(RtsIcons.Icon.ORESIM, "世界探索", "Exploration", true),
+        TINKERS(RtsIcons.Icon.TINKERS, "匠魂工坊", "Tinkers' Workshop", true),
+        WORLD(RtsIcons.Icon.WORLD, "建造与导航", "Build & Navigate", true);
 
         public final RtsIcons.Icon icon;
         public final String label;
@@ -120,24 +115,23 @@ public final class LiquidCommanderScreen extends GuiContainer {
     private Route route = Route.HOME;
     private final List<Route> history = new ArrayList<>();
     private int histIdx = 0;
-    private boolean sidebarCollapsed = false;
+    private boolean sidebarCollapsed = true;
     private double sidebarWidthAnim = -1.0;
     private double sidebarPillYAnim = -1.0;
     private float stageRevealAnim = 1.0f;
     private int stageRevealDir = 1;
     private int stageScroll = 0;
 
-    private String aiSubTab = "config";
+    private String aiSubTab = "chat";
     private int aiSelectedToolIdx = 0;
     private String aiToolResult = "";
     private int lastAiMsgCount = 0;
-    private String craftSubTab = "queue";
+    private String craftSubTab = "search";
+    private final CraftTerminal terminal = new CraftTerminal(this, ui, this::showToast);
     private String bpSubTab = "library";
     private String bpSelectedFile = "";
     private int selectedPlannerIdx = 0;
-    private String storageSubTab = "filter";
-    private String stationTypeFilter = "ALL";
-    private String regKind = "whitelist";
+    private final WorkAreaPage workAreaPage = new WorkAreaPage(ui, this::showToast, this::openBuilderScreenForRegionDraft);
 
     private String toastText = "";
     private long toastUntilMs = 0L;
@@ -153,9 +147,6 @@ public final class LiquidCommanderScreen extends GuiContainer {
     private LiquidWidgets.TextInput inHttpPort;
     private LiquidWidgets.TextInput inHttpToken;
     private LiquidWidgets.TextInput inBpSearch;
-    private LiquidWidgets.TextInput inRegLabel;
-    private LiquidWidgets.TextInput inRegC1;
-    private LiquidWidgets.TextInput inRegC2;
 
     // 虚拟 CSS 像素外壳边界（约 1280x720 设计视口）+ 平滑 NEI 侧栏显隐过渡动画
     private int shellX, shellY, shellW, shellH;
@@ -177,7 +168,6 @@ public final class LiquidCommanderScreen extends GuiContainer {
 
     // 跨界面重开保留的静态慢速目录快照，使重新打开控制台时第 0 帧即命中热数据
     private static List<CraftingUiApi.StationSnapshot> sCachedStationsSorted = Collections.emptyList();
-    private static int sCachedStationsVersion = 0;
     private static int sCachedGtSingleCount = 0;
     private static int sCachedGtMultiCount = 0;
     private static int sCachedEnabledLineCount = 0;
@@ -187,8 +177,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
     private static int sCachedVeinCount = 0;
 
     private static String sidebarVersionBadge() {
-        return RtsI18n.zhEn("GTNH-RTS " + RtsUiApi.get().getModVersion() + " · 纯客户端",
-                "GTNH-RTS " + RtsUiApi.get().getModVersion() + " · Pure Client");
+        return "GTNH-RTS  " + RtsUiApi.get().getModVersion();
     }
 
     private static String formatThemeShort(RtsTheme.ThemeDef td) {
@@ -206,9 +195,6 @@ public final class LiquidCommanderScreen extends GuiContainer {
     private CraftingUiApi.ActiveJobSnapshot cachedActiveJob;
     private boolean cachedAutoBuild;
     private StorageUiApi.StorageConfigSnapshot cachedStorageCfg;
-    private List<PassiveBlacklistStore.Region> cachedPassiveRegions = Collections.emptyList();
-    private int cachedPassiveBlockCount = 0;
-    private List<StorageListRow> cachedStorageRows = Collections.emptyList();
     private OreSimUiApi.OreSimStatusSnapshot cachedOreStatus;
     private CropsUiApi.CropsStatusSnapshot cachedCropsStatus;
     private AiUiApi.AiStateSnapshot cachedAiState;
@@ -226,19 +212,12 @@ public final class LiquidCommanderScreen extends GuiContainer {
     private String cachedLookedBlockName = "";
     private String lastSyncedLangCode = "";
     private List<CraftingUiApi.StationSnapshot> cachedStationsSorted = sCachedStationsSorted;
-    private int cachedStationsVersion = sCachedStationsVersion;
     private List<BlueprintPanel.BlueprintSummary> cachedBlueprints = sCachedBlueprints;
     private List<String> cachedPlannerNames = sCachedPlannerNames;
     private GtnhPlannerCompat.PlannerLineSnapshot cachedPlannerSnap = sCachedPlannerSnap;
 
     // 路由级局部渲染缓存（消除 60 FPS 下重复的搜索、过滤与文本折行计算）
-    private String lastCraftSearchQuery = "\u0000";
-    private long lastCraftSearchMs = 0L;
-    private List<CraftingUiApi.ItemSearchResult> cachedCraftSearchHits = Collections.emptyList();
 
-    private int cachedStationFilterVersion = -1;
-    private String cachedStationFilterKey = "";
-    private List<CraftingUiApi.StationSnapshot> cachedFilteredStations = Collections.emptyList();
 
     private List<BlueprintPanel.BlueprintSummary> cachedBpFilterSrc;
     private String cachedBpFilterQuery = "\u0000";
@@ -252,6 +231,8 @@ public final class LiquidCommanderScreen extends GuiContainer {
     private int cachedAiTotalChatPx = 0;
 
     // 配方树交互式分支折叠 + 仅看缺料筛选 + 缓存的 ItemStack 图标
+    private final RecipeTreeCanvas recipeCanvas = new RecipeTreeCanvas(ui, this::resolveTreeIcon);
+    private boolean showTreeGraph = true;
     private boolean treeMissingOnly = false;
     private ProductionQueue.QueueEntry inspectedFailedEntry;
     private final java.util.Set<String> collapsedTreePaths = new java.util.HashSet<>();
@@ -261,11 +242,8 @@ public final class LiquidCommanderScreen extends GuiContainer {
     private CraftingUiApi.RecipeChoices recipeChoices;
     private boolean waitingForChoiceScan;
     private int displayedChoices;
-    private int choiceMenuHeaderCount;
     private List<LiquidWidgets.MenuOption> recipeChoiceOptions;
-    private ProductionQueue.QueueEntry recipeChoiceEntry;
-    private RecipeTreeNode recipeChoiceNode;
-    private ItemKey recipeChoiceItem;
+    private RecipeChoiceContext recipeChoice;
     private String cachedFlatTreeFilterSig = "";
     private List<TreeFilterPolicy.FlatNode> cachedFlatTree = Collections.emptyList();
 
@@ -291,8 +269,25 @@ public final class LiquidCommanderScreen extends GuiContainer {
         }
     }
 
+    // 只记本次客户端会话中的导航位置，不保留屏幕、容器、输入焦点或未确认的操作。
+    private record Location(Route route, String ai, String craft, boolean graph, String blueprints,
+                            WorkAreaPage.Tab workArea, String special, String ore, String observations, String world) {}
+    private static Location lastLocation;
+
+    /** 普通打开操作返回上次的页面。指定 Route 的定向入口仍使用各自的默认标签。 */
     public LiquidCommanderScreen() {
-        this(Route.HOME);
+        this(lastLocation == null ? Route.HOME : lastLocation.route());
+        Location saved = lastLocation;
+        if (saved == null) return;
+        aiSubTab = saved.ai();
+        craftSubTab = saved.craft();
+        showTreeGraph = saved.graph();
+        bpSubTab = saved.blueprints();
+        workAreaPage.switchTo(saved.workArea());
+        extraPages.specialTab = saved.special();
+        extraPages.oreTab = saved.ore();
+        extraPages.crackerObsTab = saved.observations();
+        extraPages.worldSubTab = saved.world();
     }
 
     public LiquidCommanderScreen(Route initialRoute) {
@@ -310,9 +305,12 @@ public final class LiquidCommanderScreen extends GuiContainer {
             if (this.route != Route.CRAFTING) {
                 navigate(Route.CRAFTING);
             }
+            if (!"search".equals(subTab)) terminal.cancelReview();
             this.craftSubTab = subTab;
             this.stageScroll = 0;
             if ("tree".equals(subTab)) {
+                this.showTreeGraph = true;
+                this.treeMissingOnly = false;
                 this.collapsedTreePaths.clear();
                 this.cachedFlatTreeRoot = null;
                 this.ui.setScrollOffset("craft_tree_nodes", 0);
@@ -323,7 +321,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
 
     public void openStorageSubTab(String subTab) {
         if (subTab != null && !subTab.isEmpty()) {
-            this.storageSubTab = subTab;
+            workAreaPage.open(subTab);
             this.stageScroll = 0;
         }
     }
@@ -349,19 +347,17 @@ public final class LiquidCommanderScreen extends GuiContainer {
         }
         lastSnapshotMs = now;
         cachedGlobalStatus = RtsUiApi.get().getGlobalStatus();
-        RtsUiApi.crafting().observeQueuePreview();
         cachedQueueEntries = RtsUiApi.crafting().getQueueEntries();
+        if ((route == Route.CRAFTING && ("queue".equals(craftSubTab) || "tree".equals(craftSubTab) || "search".equals(craftSubTab)))
+                || (route == Route.HOME && !cachedQueueEntries.isEmpty()) || ui.isPopupOpen("bar_queue")) {
+            RtsUiApi.crafting().observeQueuePreview();
+        }
         cachedActiveJob = RtsUiApi.crafting().getActiveJob();
         cachedAutoBuild = RtsUiApi.projection().getStatus().autoBuildEnabled;
 
         // 120ms 路由共享 UI 快照（消除每帧重复调用 getConfig/getStatus/getPinnedRecipes/AI 克隆！）
-        if (force || cachedStorageCfg == null || route == Route.HOME || route == Route.STORAGE) {
+        if (force || cachedStorageCfg == null || route == Route.HOME) {
             cachedStorageCfg = RtsUiApi.storage().getConfig();
-            if (route == Route.STORAGE) {
-                cachedPassiveRegions = RtsUiApi.storage().getPassiveBlockedRegions();
-                cachedPassiveBlockCount = RtsUiApi.storage().getPassiveBlockedBlocks().size();
-                cachedStorageRows = StorageListRow.from(cachedStorageCfg, cachedPassiveRegions);
-            }
         }
         if (force || cachedOreStatus == null || route == Route.HOME || route == Route.ORESIM) {
             cachedOreStatus = RtsUiApi.oresim().getStatus();
@@ -440,7 +436,6 @@ public final class LiquidCommanderScreen extends GuiContainer {
             else if (s.type == StationType.GT_MULTIBLOCK) gtMulti++;
         }
         cachedStationsSorted = stations;
-        cachedStationsVersion = ++sCachedStationsVersion;
         cachedGtSingleCount = gtSingle;
         cachedGtMultiCount = gtMulti;
         sCachedStationsSorted = stations;
@@ -522,11 +517,11 @@ public final class LiquidCommanderScreen extends GuiContainer {
             ac = RtsUiApi.ai().getConfig();
         }
         inGlobalSearch = ui.registerInput("global_search", "",
-                RtsI18n.zhEn("模糊搜索 GTNH 页面、物品、站点或矿脉...", "Search GTNH pages, items, stations, or veins..."), 48);
+                RtsI18n.zhEn("搜索页面、物品、站点…", "Search pages, items, stations…"), 48);
         inCraftSearch = ui.registerInput("craft_search", "",
-                RtsI18n.zhEn("模糊搜索可合成物品或已索引仓储库存...", "Search craftable items or indexed storage stock..."), 48);
+                RtsI18n.zhEn("搜索物品或库存…", "Find items or stock…"), 48);
         inAiPrompt = ui.registerInput("ai_prompt", "",
-                RtsI18n.zhEn("输入自然语言指令 (Enter 发送)...", "Type a command in natural language (Enter to send)..."), 160);
+                RtsI18n.zhEn("输入指令…", "Enter a command…"), 160);
         inAiBaseUrl = ui.registerInput("ai_url", ac.baseUrl,
                 RtsI18n.zhEn("OpenAI 兼容 Base URL", "OpenAI-compatible Base URL"), 120);
         inAiBaseUrl.imeEnabled = false;
@@ -549,108 +544,230 @@ public final class LiquidCommanderScreen extends GuiContainer {
         inHttpToken.password = true;
         inHttpToken.imeEnabled = false;
         inBpSearch = ui.registerInput("bp_search", "",
-                RtsI18n.zhEn("按名称或格式过滤蓝图...", "Filter blueprints by name or format..."), 40);
-        inRegLabel = ui.registerInput("reg_label", "",
-                RtsI18n.zhEn("3D 区域备注名 (如 主仓储区 / 乙烯产线)", "3D region label (e.g. Main Storage / Ethylene Line)"), 32);
-        inRegC1 = ui.registerInput("reg_c1", "",
-                RtsI18n.zhEn("可选手填角点 A x,y,z (留空请点 3D 划定)", "Optional Corner A x,y,z (or draw in 3D)"), 24);
-        inRegC1.imeEnabled = false;
-        inRegC2 = ui.registerInput("reg_c2", "",
-                RtsI18n.zhEn("可选手填角点 B x,y,z (留空请点 3D 划定)", "Optional Corner B x,y,z (or draw in 3D)"), 24);
-        inRegC2.imeEnabled = false;
+                RtsI18n.zhEn("搜索蓝图…", "Search blueprints…"), 40);
+        workAreaPage.registerInputs();
         extraPages.registerInputs(ui);
         lastSyncedLangCode = RtsI18n.activeLanguageCode();
+    }
+
+    /** 菜单绑定右键时看到的树。库存刷新可以替换树，但不能把旧菜单的操作套到新订单上。 */
+    private static final class RecipeChoiceContext {
+        final ProductionQueue.QueueEntry entry;
+        final ProductionPlan displayed;
+        final RecipeTreeNode node;
+        final ItemKey item;
+        final int orderCount;
+        final int generation = ClientWarmupManager.currentSessionGeneration();
+        final DisabledRecipes disabled = ProductionQueue.get().disabledRecipes();
+        final Map<String, String> pins;
+
+        RecipeChoiceContext(ProductionQueue.QueueEntry entry, ProductionPlan displayed, RecipeTreeNode node) {
+            this.entry = entry;
+            this.displayed = displayed;
+            this.node = node;
+            item = displayed.rootTree == node ? entry.target : node.item;
+            // 断点恢复时，正式计划的目标数可能只有原订单尚未完成的部分。
+            orderCount = entry.getLastPlan() == displayed ? entry.getCount() : displayed.targetCount;
+            pins = new java.util.LinkedHashMap<>(ProductionQueue.get().getEffectivePinnedRecipes(entry));
+        }
+
+        boolean current() {
+            ProductionQueue queue = ProductionQueue.get();
+            return generation == ClientWarmupManager.currentSessionGeneration()
+                    && (queue.getEntries().contains(entry) || queue.getLastDiagnosticEntry() == entry)
+                    && entry.target.equals(displayed.target) && entry.getCount() == orderCount
+                    && disabled == queue.disabledRecipes() && pins.equals(queue.getEffectivePinnedRecipes(entry));
+        }
+    }
+
+    private boolean checkRecipeChoice(RecipeChoiceContext choice) {
+        if (choice != null && choice.current() && canEditRoute(choice.entry)) return true;
+        ui.closePopup();
+        cancelRecipeChoices();
+        if (choice == null || !choice.current()) {
+            showToast(RtsI18n.zhEn("订单已变化，请重新打开配方树", "Order changed; reopen the recipe tree"));
+        }
+        return false;
+    }
+
+    private boolean canEditRoute(ProductionQueue.QueueEntry entry) {
+        if (!TaskManager.get().isExecutingEntry(entry)) return true;
+        showToast(RtsI18n.zhEn("此订单已开始执行，不能更改配方", "This order is already running"));
+        return false;
     }
 
     private void cancelRecipeChoices() {
         waitingForChoiceScan = false;
         displayedChoices = 0;
         recipeChoices = null;
+        recipeChoice = null;
+        recipeChoiceOptions = null;
     }
 
-    private void openRecipeChoices(ProductionQueue.QueueEntry entry, RecipeTreeNode node, int x, int y) {
-        if (entry == null || entry.getLastPlan() == null || node.item == null) return;
-        cancelRecipeChoices();
-        ItemKey item = entry.getLastPlan().rootTree == node ? entry.target : node.item;
+    private void openRecipeChoices(ProductionQueue.QueueEntry entry, ProductionPlan displayed, RecipeTreeNode node,
+                                   int x, int y, boolean diagnostic) {
+        if (entry == null || displayed == null || node == null || node.item == null) return;
+        RecipeChoiceContext choice = new RecipeChoiceContext(entry, displayed, node);
         // 缺乙烯或化反时，整单可执行性筛选会隐藏全部聚合路线。先展示可按本单选用的实际配方。
-        if (ProductionPlanner.isMoltenPolyethylene(item)) {
-            openDiagnosticChoices(entry, node, x, y);
+        if (diagnostic || entry.isManualTree() || ProductionPlanner.isMoltenPolyethylene(choice.item)) {
+            openDiagnosticChoices(choice, x, y);
             return;
         }
-        openFeasibleChoices(entry, node, item, x, y);
+        openFeasibleChoices(choice, x, y);
     }
 
-    private void openFeasibleChoices(ProductionQueue.QueueEntry entry, RecipeTreeNode node, ItemKey item, int x, int y) {
-        recipeChoiceEntry = entry;
-        recipeChoiceNode = node;
-        recipeChoiceItem = item;
+    private void openFeasibleChoices(RecipeChoiceContext choice, int x, int y) {
+        if (!checkRecipeChoice(choice)) return;
+        cancelRecipeChoices();
+        recipeChoice = choice;
         recipeChoiceOptions = new ArrayList<>();
-        addDisableAction(recipeChoiceOptions, entry, node);
-        if (!entry.getLastPlan().success || entry.hasRoutePin(recipeChoiceItem)
-                || ProductionPlanner.isMoltenPolyethylene(item)) {
-            recipeChoiceOptions.add(LiquidWidgets.MenuOption.item(
-                    RtsI18n.zhEn("按指定配方查缺料…", "Inspect a specific recipe…"), false,
-                    () -> openDiagnosticChoices(entry, node, x, y)));
-        }
-        choiceMenuHeaderCount = recipeChoiceOptions.size();
+        List<LiquidWidgets.MenuOption> actions = new ArrayList<>();
+        addPatternActions(actions, choice, x, y);
+        actions.add(LiquidWidgets.MenuOption.action(RtsI18n.zhEn("全部配方", "All recipes"),
+                RtsIcons.Icon.LIST, false, () -> openDiagnosticChoices(choice, x, y)));
+        addDisableAction(actions, choice);
         recipeChoiceOptions.add(LiquidWidgets.MenuOption.item(RtsI18n.zhEn("正在核对库存和工作站…", "Checking stock and stations…"), false, null));
-        ui.openContextMenu(RECIPE_CHOICE_MENU, x, y, RtsI18n.zhEn("可制作配方 · ", "Available recipes · ")
-                + node.item.displayName, recipeChoiceOptions);
+        ui.openRecipeMenu(RECIPE_CHOICE_MENU, x, y, RtsI18n.zhEn("可制作 · ", "Available · ")
+                + choice.item.displayName, actions, recipeChoiceOptions);
         CraftingUiApi.get().refreshChoiceStations();
         if (ClientWarmupManager.get().isStationScanPending()) {
-            recipeChoices = CraftingUiApi.get().previewRecipeChoices(entry, node, true);
+            recipeChoices = CraftingUiApi.get().previewRecipeChoices(choice.entry, choice.displayed, choice.node, true);
         }
         waitingForChoiceScan = true;
         updateRecipeChoices();
     }
 
-    private static String questMaterialLabel(RecipeStep step) {
-        return QuestRecipeHints.current().score(step) > 0
-                ? RtsI18n.zhEn("任务材料吻合 · ", "Quest materials match · ") : "";
-    }
-
-    private void openDiagnosticChoices(ProductionQueue.QueueEntry entry, RecipeTreeNode node, int x, int y) {
-        if (entry == null || entry.getLastPlan() == null || node == null) return;
+    private void openDiagnosticChoices(RecipeChoiceContext choice, int x, int y) {
+        if (!checkRecipeChoice(choice)) return;
         cancelRecipeChoices();
-        ItemKey item = entry.getLastPlan().rootTree == node ? entry.target : node.item;
+        ItemKey item = choice.item;
         List<LiquidWidgets.MenuOption> options = new ArrayList<>();
-        addDisableAction(options, entry, node);
-        if (entry.hasRoutePin(item)) {
-            options.add(LiquidWidgets.MenuOption.item(RtsI18n.zhEn("恢复默认选择", "Restore default"), false,
-                    () -> applyDiagnosticChoice(entry, item, null)));
+        List<LiquidWidgets.MenuOption> actions = new ArrayList<>();
+        addPatternActions(actions, choice, x, y);
+        if (choice.entry.hasRoutePin(item)) {
+            actions.add(LiquidWidgets.MenuOption.action(RtsI18n.zhEn("撤销本单选择", "Clear this choice"),
+                    RtsIcons.Icon.ROTATE, false, () -> applyDiagnosticChoice(choice, null)));
         }
-        boolean pe = ProductionPlanner.isMoltenPolyethylene(item);
-        if (pe) {
-            options.add(LiquidWidgets.MenuOption.item(RtsI18n.zhEn("只看当前可制作的配方…", "Show feasible recipes…"),
-                    false, () -> openFeasibleChoices(entry, node, item, x, y)));
+        if (!choice.entry.isManualTree()) {
+            actions.add(LiquidWidgets.MenuOption.action(RtsI18n.zhEn("只看可制作配方", "Show feasible recipes"),
+                    RtsIcons.Icon.FILTER, false, () -> openFeasibleChoices(choice, x, y)));
         }
-        String selected = ProductionQueue.lookupPinnedValue(ProductionQueue.get().getEffectivePinnedRecipes(entry), item);
-        List<RecipeStep> indexed = ProductionPlanner.diagnosticRecipeChoices(item, InGameRecipeSource.get());
+        if (cpw.mods.fml.common.Loader.isModLoaded("NotEnoughItems")) {
+            actions.add(LiquidWidgets.MenuOption.action(
+                    RtsI18n.zhEn("在 NEI 看完整用料，用 S 选回本单", "See inputs in NEI and select with S"),
+                    RtsIcons.Icon.SEARCH, false,
+                    () -> {
+                        if (!checkRecipeChoice(choice)) return;
+                        ui.closePopup();
+                        openOrderInNei(choice.entry, item);
+                    }));
+        }
+        String selected = ProductionQueue.lookupPinnedValue(choice.pins, item);
+        InGameRecipeSource source = InGameRecipeSource.get();
+        if (!source.isIndexed()) {
+            source.triggerAsyncWarmup();
+            showToast(RtsI18n.zhEn("配方索引准备中，请稍后再点", "Recipe index is loading, please try again shortly"));
+            return;
+        }
+        List<RecipeStep> indexed = ProductionPlanner.diagnosticRecipeChoices(item, source);
         for (RecipeStep step : indexed) {
             String pin = PinnedRecipeSpec.encodeIndexedChoice(step);
-            String station = RtsI18n.machineName(step.machineId);
-            options.add(new LiquidWidgets.MenuOption(PinnedRecipeSpec.buildSummaryHint(step),
-                    questMaterialLabel(step) + station + (step.minTier > 0 ? " (T" + step.minTier + ")" : "")
-                            + " · " + (pe ? step.primaryOutputCount + " mB" : step.primaryOutput.displayName + " ×" + step.primaryOutputCount),
-                    null, PinnedRecipeSpec.matchesExactRecipe(step, selected), false, false,
-                    () -> applyDiagnosticChoice(entry, item, pin)));
+            options.add(LiquidWidgets.MenuOption.recipe(RecipeMenuRow.of(step, null),
+                    PinnedRecipeSpec.matchesExactRecipe(step, selected),
+                    () -> applyDiagnosticChoice(choice, pin)));
         }
         if (indexed.isEmpty()) options.add(LiquidWidgets.MenuOption.item(
                 RtsI18n.zhEn("没有已启用的配方", "No enabled recipes for this item"), false, null));
-        ui.openContextMenu("craft_diagnostic_choices", x, y,
-                (pe ? RtsI18n.zhEn("本单选用 · ", "Use for this order · ")
-                        : RtsI18n.zhEn("本单诊断配方 · ", "Recipe for this order · ")) + item.displayName, options);
+        addDisableAction(actions, choice);
+        ui.openRecipeMenu("craft_diagnostic_choices", x, y,
+                RtsI18n.zhEn("本单 · ", "Order · ") + item.displayName, actions, options);
     }
 
-    private void addDisableAction(List<LiquidWidgets.MenuOption> options, ProductionQueue.QueueEntry entry,
-                                  RecipeTreeNode node) {
-        RecipeStep step = node.recipe;
-        if (step == null || ProductionQueue.get().disabledRecipes().contains(step)) return;
+    private void openOrderInNei(ProductionQueue.QueueEntry order, ItemKey item) {
+        if (order == null || item == null || !canEditRoute(order)) return;
+        ItemStack icon = resolveTreeIcon(item);
+        ProductionQueue.get().beginRecipeResolution(order, item, icon);
+        NeiBridge.openRecipesFor(item, icon);
+    }
+
+    private void addPatternActions(List<LiquidWidgets.MenuOption> options, RecipeChoiceContext choice, int x, int y) {
+        ProductionQueue queue = ProductionQueue.get();
+        String saved = queue.patternFor(choice.item);
+        RecipeStep step = choice.node.recipe;
+        String selected = ProductionQueue.lookupPinnedValue(choice.pins, choice.item);
+        // 从 NEI 选回的配方可能还指定了矿辞材料，保留原始选材。
+        String current = step == null ? null : PinnedRecipeSpec.matchesExactRecipe(step, selected)
+                ? selected : PinnedRecipeSpec.encodeIndexedChoice(step);
+        if (current != null && !current.equals(saved)) {
+            options.add(new LiquidWidgets.MenuOption(saved == null ? RtsI18n.zhEn("保存样板", "Save pattern")
+                    : RtsI18n.zhEn("用当前配方替换样板", "Replace pattern with current recipe"),
+                    RtsI18n.pinSummary(current), RtsIcons.Icon.PIN, false, false, false,
+                    () -> savePattern(choice, current)));
+        }
+        options.add(new LiquidWidgets.MenuOption(current == null && saved == null
+                ? RtsI18n.zhEn("保存样板…", "Save pattern…") : RtsI18n.zhEn("选配方写入样板…", "Choose recipe for pattern…"),
+                saved == null ? RtsI18n.zhEn("今后按此配方制作", "Use in future orders") : RtsI18n.pinSummary(saved),
+                RtsIcons.Icon.EDIT, false, false, false, () -> openPatternChoices(choice, x, y)));
+        if (saved != null) {
+            options.add(LiquidWidgets.MenuOption.action(RtsI18n.zhEn("删除样板", "Delete pattern"),
+                    RtsIcons.Icon.TRASH, false, () -> {
+                        if (!checkRecipeChoice(choice)) return;
+                        if (queue.removePattern(choice.item.canonicalKey(), saved)) {
+                            ui.closePopup();
+                            cancelRecipeChoices();
+                            refreshRoute(choice.entry);
+                            showToast(RtsI18n.zhEn("已删除样板，本单手选仍保留", "Pattern deleted. Order choices kept."));
+                        } else showToast(RtsI18n.zhEn("未能删除样板，请重新打开", "Could not delete pattern, reopen the menu"));
+                    }));
+        }
+    }
+
+    private void openPatternChoices(RecipeChoiceContext choice, int x, int y) {
+        if (!checkRecipeChoice(choice)) return;
+        cancelRecipeChoices();
+        InGameRecipeSource source = InGameRecipeSource.get();
+        if (!source.isIndexed()) {
+            source.triggerAsyncWarmup();
+            showToast(RtsI18n.zhEn("正在读取配方，稍后再试", "Recipes are loading. Try again shortly."));
+            return;
+        }
+        List<LiquidWidgets.MenuOption> options = new ArrayList<>();
+        String saved = ProductionQueue.get().patternFor(choice.item);
+        for (RecipeStep step : ProductionPlanner.diagnosticRecipeChoices(choice.item, source)) {
+            String pin = PinnedRecipeSpec.encodeIndexedChoice(step);
+            options.add(LiquidWidgets.MenuOption.recipe(RecipeMenuRow.of(step, null),
+                    PinnedRecipeSpec.matchesExactRecipe(step, saved), () -> savePattern(choice, pin)));
+        }
+        if (options.isEmpty()) options.add(LiquidWidgets.MenuOption.item(
+                RtsI18n.zhEn("没有已启用的配方", "No enabled recipes"), false, null));
+        ui.openRecipeMenu("craft_pattern_choice", x, y,
+                RtsI18n.zhEn("保存样板 · ", "Save pattern · ") + choice.item.displayName, List.of(), options);
+    }
+
+    private void savePattern(RecipeChoiceContext choice, String pin) {
+        if (!checkRecipeChoice(choice)) return;
+        if (!ProductionQueue.get().savePattern(choice.item, pin)) {
+            showToast(RtsI18n.zhEn("样板未保存，请检查配方和世界存储", "Pattern not saved. Check recipe and world storage."));
+            return;
+        }
+        // 让本单也使用样板。清掉此节点的临时覆盖，否则以后删改样板时这单仍会走旧路线。
+        choice.entry.setRoutePin(choice.item, null);
+        if (choice.item.equals(choice.entry.target)) choice.entry.setPinnedRecipeOverride(null);
+        ui.closePopup();
+        cancelRecipeChoices();
+        refreshRoute(choice.entry);
+        showToast(RtsI18n.zhEn("已保存样板 · ", "Pattern saved · ") + choice.item.displayName);
+    }
+
+    private void addDisableAction(List<LiquidWidgets.MenuOption> options, RecipeChoiceContext choice) {
+        RecipeStep step = choice.node.recipe;
+        if (step == null || ProductionQueue.get().disabledRecipes().contains(step) || ProductionQueue.get().usesPattern(step)) return;
         options.add(new LiquidWidgets.MenuOption(
                 RtsI18n.zhEn("禁用当前配方 · ", "Disable recipe · ") + RtsI18n.machineName(step.machineId),
-                PinnedRecipeSpec.buildSummaryHint(step), RtsIcons.Icon.CLOSE, false, false, true, () -> {
+                PinnedRecipeSpec.buildSummaryHint(step), RtsIcons.Icon.BAN, false, false, true, () -> {
+                    if (!checkRecipeChoice(choice)) return;
                     ProductionQueue.get().disableRecipe(step);
-                    refreshDisabledRecipes(entry);
+                    refreshDisabledRecipes(choice.entry);
                     showToast(RtsI18n.zhEn("已在当前世界禁用此配方，可在「已禁用」中恢复",
                             "Recipe disabled in this world. Restore it under Disabled."));
                 }));
@@ -683,16 +800,27 @@ public final class LiquidCommanderScreen extends GuiContainer {
 
     private ProductionQueue.QueueEntry pendingDiagnosticPreview;
 
-    private void applyDiagnosticChoice(ProductionQueue.QueueEntry entry, ItemKey item, String pin) {
+    private void applyDiagnosticChoice(RecipeChoiceContext choice, String pin) {
+        if (!checkRecipeChoice(choice)) return;
         ui.closePopup();
-        ProductionQueue queue = ProductionQueue.get();
-        if (!queue.getEntries().contains(entry) && queue.getLastDiagnosticEntry() != entry) {
-            showToast(RtsI18n.zhEn("订单已变化，请重新打开配方树", "Order changed; reopen the recipe tree"));
-            return;
-        }
-        entry.setRoutePin(item, pin);
+        cancelRecipeChoices();
+        choice.entry.setRoutePin(choice.item, pin);
+        refreshRoute(choice.entry);
+    }
+
+    private void toggleManualTree(ProductionQueue.QueueEntry row) {
+        if (!canEditRoute(row)) return;
+        row.setManualTree(!row.isManualTree());
+        refreshRoute(row);
+        showToast(row.isManualTree()
+                ? RtsI18n.zhEn("逐层手选 · 未选的材料先用库存", "Manual tree · Use stock for unselected inputs")
+                : RtsI18n.zhEn("正在补全未选分支，保留本单手选配方", "Filling in unselected branches, keeping your choices"));
+    }
+
+    private void refreshRoute(ProductionQueue.QueueEntry row) {
+        ProductionQueue.get().invalidateAfter(row);
         CraftingUiApi.get().requestQueuePreview();
-        pendingDiagnosticPreview = entry;
+        pendingDiagnosticPreview = row;
         collapsedTreePaths.clear();
         cachedFlatTreeRoot = null;
         ui.setScrollOffset("craft_tree_nodes", 0);
@@ -711,11 +839,14 @@ public final class LiquidCommanderScreen extends GuiContainer {
             cancelRecipeChoices();
             return;
         }
+        RecipeChoiceContext choice = recipeChoice;
+        if (!checkRecipeChoice(choice)) return;
         if (waitingForChoiceScan && !ClientWarmupManager.get().isStationScanPending()) {
             waitingForChoiceScan = false;
-            CraftingUiApi.RecipeChoices checked = CraftingUiApi.get().previewRecipeChoices(recipeChoiceEntry, recipeChoiceNode, false);
+            CraftingUiApi.RecipeChoices checked = CraftingUiApi.get().previewRecipeChoices(
+                    choice.entry, choice.displayed, choice.node, false);
             if (checked != recipeChoices) {
-                recipeChoiceOptions.subList(choiceMenuHeaderCount, recipeChoiceOptions.size() - 1).clear();
+                recipeChoiceOptions.subList(0, recipeChoiceOptions.size() - 1).clear();
                 displayedChoices = 0;
                 recipeChoices = checked;
             }
@@ -726,17 +857,9 @@ public final class LiquidCommanderScreen extends GuiContainer {
         while (displayedChoices < recipeChoices.ready.size()) {
             ProductionPlan.PlannedStage stage = recipeChoices.ready.get(displayedChoices++);
             final String pin = PinnedRecipeSpec.encodeIndexedChoice(stage.recipe);
-            StringBuilder materials = new StringBuilder();
-            for (Map.Entry<ItemKey, Integer> input : stage.consumedInputs.entrySet()) {
-                if (materials.length() > 0) materials.append(" + ");
-                materials.append(input.getKey().displayName).append(" ×").append(input.getValue());
-            }
-            String station = stage.station == null ? RtsI18n.machineName(stage.recipe.machineId) : stage.station.displayName;
-            boolean current = recipeChoiceNode.recipe != null && PinnedRecipeSpec.matchesExactRecipe(recipeChoiceNode.recipe, pin);
-            recipeChoiceOptions.add(recipeChoiceOptions.size() - 1, new LiquidWidgets.MenuOption(
-                    materials.length() > 0 ? materials.toString() : PinnedRecipeSpec.buildSummaryHint(stage.recipe),
-                    questMaterialLabel(stage.recipe) + station + " · " + stage.recipe.primaryOutput.displayName + " ×" + stage.expectedOutputCount,
-                    null, current, false, false, () -> applyRecipeChoice(pin)));
+            boolean current = choice.node.recipe != null && PinnedRecipeSpec.matchesExactRecipe(choice.node.recipe, pin);
+            recipeChoiceOptions.add(recipeChoiceOptions.size() - 1, LiquidWidgets.MenuOption.recipe(
+                    RecipeMenuRow.of(stage.recipe, stage), current, () -> applyDiagnosticChoice(choice, pin)));
         }
         if (finished) {
             recipeChoiceOptions.remove(recipeChoiceOptions.size() - 1);
@@ -744,10 +867,9 @@ public final class LiquidCommanderScreen extends GuiContainer {
                 String message = recipeChoices.failed ? RtsI18n.zhEn("查询中断，请重新右键", "Search interrupted; reopen to retry")
                         : RtsI18n.zhEn("当前库存和工作站下没有可制作的配方", "No feasible recipes with current stock and stations");
                 recipeChoiceOptions.add(LiquidWidgets.MenuOption.item(message, false, null));
-                if (!recipeChoices.failed && recipeChoiceNode != null) {
-                    ProductionPlan current = recipeChoiceEntry.getLastPlan();
-                    List<ProductionPlan.MissingRequirement> gaps = current != null && recipeChoiceNode == current.rootTree
-                            ? current.missing : ProductionPlanner.collectLeafMissingRequirements(recipeChoiceNode);
+                if (!recipeChoices.failed) {
+                    List<ProductionPlan.MissingRequirement> gaps = choice.node == choice.displayed.rootTree
+                            ? choice.displayed.missing : ProductionPlanner.collectLeafMissingRequirements(choice.node);
                     for (ProductionPlan.MissingRequirement gap : gaps) {
                         if (gap.item == null) continue;
                         String label = gap.stationMissing ? gap.reason : RtsI18n.zhEn("缺少 ", "Missing ")
@@ -760,28 +882,15 @@ public final class LiquidCommanderScreen extends GuiContainer {
         }
     }
 
-    private void applyRecipeChoice(String pin) {
-        ui.closePopup();
-        cancelRecipeChoices();
-        ProductionQueue queue = ProductionQueue.get();
-        if (!queue.getEntries().contains(recipeChoiceEntry) && queue.getLastDiagnosticEntry() != recipeChoiceEntry) {
-            showToast(RtsI18n.zhEn("订单已变化，请重新打开配方树", "Order changed; reopen the recipe tree"));
-            return;
-        }
-        CraftingUiApi crafting = CraftingUiApi.get();
-        if (recipeChoiceEntry.hasRoutePin(recipeChoiceItem)) {
-            applyDiagnosticChoice(recipeChoiceEntry, recipeChoiceItem, pin);
-            return;
-        }
-        crafting.pinRecipe(recipeChoiceItem, pin);
-        crafting.requestQueuePreview();
-        cachedFlatTreeRoot = null;
-        lastSnapshotMs = 0L;
-    }
-
     @Override
     public void onGuiClosed() {
+        lastLocation = new Location(route, aiSubTab, craftSubTab, showTreeGraph, bpSubTab,
+                workAreaPage.selectedTab(), extraPages.specialTab, extraPages.oreTab,
+                extraPages.crackerObsTab, extraPages.worldSubTab);
+        terminal.returnHeld();
         extraPages.flushCropStats();
+        terminal.cancelReview();
+        recipeCanvas.release();
         ui.closePopup();
         cancelRecipeChoices();
         super.onGuiClosed();
@@ -796,7 +905,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
 
     /** 启动 MuoniumPlayer 风格的折叠动画，将窗口平滑收回至顶部居中的灵动岛胶囊。 */
     public void requestAnimatedClose() {
-        if (closing) return;
+        if (closing || !terminal.returnHeld()) return;
         ui.closePopup();
         ui.releaseImeFocus();
         if (overlays.isOpen()) {
@@ -840,14 +949,26 @@ public final class LiquidCommanderScreen extends GuiContainer {
                 lastSnapshotMs = 0L;
             }
         });
+        if (route == Route.CRAFTING && "search".equals(craftSubTab) && key != null && pinnedMachineId == null) {
+            overlays.setQuantityReview(qty -> terminal.review(key, qty));
+        }
+    }
+
+    public boolean holdingTerminalStack() {
+        return terminal.carrying();
     }
 
     public boolean isModalOpen() {
-        return overlays.isOpen();
+        return overlays.isOpen() || holdingTerminalStack();
     }
 
     /** 由 {@link NeiBridge} 在 NEI LayoutManager 抢占 R/U/A/O/Backspace 之前直接分发的模态窗按键路由。 */
     public boolean handleModalKeyTyped(char typedChar, int keyCode) {
+        if (holdingTerminalStack()) {
+            if (keyCode == Keyboard.KEY_ESCAPE || keyCode == mc.gameSettings.keyBindInventory.getKeyCode())
+                terminal.returnHeld();
+            return true;
+        }
         if (!overlays.isOpen()) return false;
         if (overlays.handleKeyTyped(ui, typedChar, keyCode, new Consumer<String>() {
             @Override public void accept(String s) { showToast(s); }
@@ -862,12 +983,13 @@ public final class LiquidCommanderScreen extends GuiContainer {
 
     /** 由 {@link NeiBridge} 直接分发的模态窗点击路由（绝不回调 {@code super.mouseClicked}，零递归隐患）。 */
     public boolean handleModalMouseClicked(int mouseX, int mouseY, int button) {
-        if (!overlays.isOpen()) return false;
+        if (!isModalOpen()) return false;
         if (closing || CommanderIslandTransition.isRunning()) return true;
         UiScaleFrame.update(this.mc);
         int vmx = UiScaleFrame.fromMcGuiX(mouseX, this.width);
         int vmy = UiScaleFrame.fromMcGuiY(mouseY, this.height);
-        ui.handleMouseClicked(vmx, vmy, button);
+        if (holdingTerminalStack()) terminal.placeHeld(vmx, vmy, button);
+        else ui.handleMouseClicked(vmx, vmy, button);
         NeiBridge.clearNeiTextFocus();
         lastSnapshotMs = 0L;
         return true;
@@ -897,6 +1019,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
         this.stageRevealDir = target.ordinal() >= this.route.ordinal() ? 1 : -1;
         this.stageRevealAnim = 0.0f;
         this.route = target;
+        this.lastSnapshotMs = 0;
         this.stageScroll = 0;
         if (target == Route.STORAGE) this.slowRefreshStep = 0;
         else if (target == Route.LINES) this.slowRefreshStep = 1;
@@ -1013,7 +1136,8 @@ public final class LiquidCommanderScreen extends GuiContainer {
             }
 
             // 1. 外层统一 TRM-UI 主窗口外壳（.page-shell，平滑自灵动岛展开或折回灵动岛）
-            float rootAlpha = theme.trueGlass ? RtsTheme.mpRootFactor(RtsConfig.uiGlassTintStrength) : 1.0f;
+            float rootAlpha = theme.trueGlass ? RtsTheme.mpRootFactor(RtsConfig.uiGlassTintStrength)
+                    : (pal.dark ? 0.88f : 0.92f);
             int outerBg = theme.trueGlass ? pal.bg : pal.trmShellBg();
             double shellRad = theme.trueGlass ? 20.0 : 16.0;
             if (!animating) {
@@ -1064,82 +1188,34 @@ public final class LiquidCommanderScreen extends GuiContainer {
 
     private void renderShellInterior(int vmx, int vmy, RtsTheme.Palette pal, RtsTheme.ThemeDef theme) {
         interiorRenderedThisFrame = true;
-        double targetSideW = sidebarCollapsed ? 58.0 : (shellW < 930 ? 178.0 : 208.0);
-        if (sidebarWidthAnim < 0.0) {
-            sidebarWidthAnim = targetSideW;
-        } else {
-            sidebarWidthAnim = ui.approach(sidebarWidthAnim, targetSideW, 16.0);
+        int target = CommanderLayout.railWidth(shellW, sidebarCollapsed);
+        sidebarWidthAnim = sidebarWidthAnim < 0 ? target : ui.approach(sidebarWidthAnim, target, 18);
+        CommanderLayout layout = new CommanderLayout(shellX, shellY, shellW, shellH, (int) Math.round(sidebarWidthAnim));
+        int rail = layout.rail();
+        int mainX = shellX + rail;
+        int mainW = shellW - rail;
+        int bottom = layout.footerY();
+
+        // 顶栏与播放条共用外层玻璃，工作区只绘制一层衬底。
+        int tint = RtsTheme.withAlpha(pal.trmWorkspaceBg(), theme.trueGlass
+                ? RtsTheme.mpInteriorFactor(RtsConfig.uiGlassTintStrength) : 0.64f);
+        LiquidGlassRenderer.drawRoundedRect(mainX, shellY + CommanderLayout.HEADER, mainW - 7,
+                layout.bodyHeight(), 14, tint);
+        renderSidebar(shellX, shellY, rail, bottom - shellY, vmx, vmy, pal);
+        renderHeader(mainX, shellY, mainW, CommanderLayout.HEADER, vmx, vmy, pal, theme);
+
+        stageRevealAnim = Math.min(1f, stageRevealAnim + ui.dt() / 0.15f);
+        float ease = LiquidWidgets.easeOutCubic(stageRevealAnim);
+        int dy = Math.round((1 - ease) * 6 * stageRevealDir);
+        LiquidGlassRenderer.pushClip(this.mc, mainX, shellY + CommanderLayout.HEADER, mainW - 7, layout.bodyHeight());
+        LiquidGlassRenderer.pushAlpha(Math.max(0.05f, ease));
+        try {
+            renderStage(layout.pageX(), layout.pageY() + dy, layout.pageWidth(), layout.pageHeight(), vmx, vmy);
+        } finally {
+            LiquidGlassRenderer.popAlpha();
+            LiquidGlassRenderer.popClip();
         }
-        int sideW = (int) Math.round(sidebarWidthAnim);
-        int barH = 62;
-        int upperH = shellH - barH;
-        int headH = 52;
-
-        // 2. 直接承载于外层 TRM-UI .page-shell 上的左侧导航栏（通过内嵌工作区的色调层次自然分隔）
-        if (theme.trueGlass) {
-            float navAlpha = Math.min(0.45f, RtsTheme.mpInteriorFactor(RtsConfig.uiGlassTintStrength) + 0.03f);
-            LiquidGlassRenderer.drawSdfPanel(shellX + 1, shellY + 1, sideW, upperH - 1, 16.0,
-                    RtsTheme.withAlpha(pal.nav, navAlpha), RtsTheme.withAlpha(pal.nav, navAlpha),
-                    0, 0f, 0f, 0f, 0f, 0.0f, -1f);
-        }
-        renderSidebar(shellX + 1, shellY + 1, sideW, upperH - 1, vmx, vmy, pal, theme);
-
-        // 3. 顶部标题栏（52px 高，承载于 .page-shell 上）
-        int mainX = shellX + sideW;
-        int mainW = shellW - sideW;
-        renderHeader(mainX, shellY + 1, mainW, headH, vmx, vmy, pal, theme);
-
-        // 4. TRM-UI 内嵌圆角工作区（.page-workspace：圆角 r=14px，右侧与底部留出 8px 外壳边距，采用 --workspace-bg）
-        int wsX = mainX;
-        int wsY = shellY + headH;
-        int wsW = Math.max(120, mainW - 8);
-        int wsH = Math.max(120, upperH - headH - 8);
-        if (!theme.trueGlass) {
-            LiquidGlassRenderer.drawSdfPanel(wsX, wsY, wsW, wsH, 14.0,
-                    pal.trmWorkspaceBg(), pal.trmWorkspaceBg(), pal.trmHairline(), 0.8f, 0f, 0f, 0f, 0f, -1f);
-        } else {
-            LiquidGlassRenderer.drawRoundedRect(mainX + 12, shellY + headH, mainW - 24, 1.0, 0.5, pal.trmHairline());
-        }
-
-        // 推进路由切换时的舞台内容平滑显现动画（约 210ms 内从 0 过渡至 1）
-        if (stageRevealAnim < 1.0f) {
-            stageRevealAnim = Math.min(1.0f, stageRevealAnim + ui.dt() / 0.21f);
-        }
-        float stageEase = LiquidWidgets.easeOutCubic(stageRevealAnim);
-        float stageDy = (1.0f - stageEase) * 9.0f * stageRevealDir;
-
-        int padX = shellW < 930 ? 16 : 20;
-        int stageX = wsX + padX;
-        int stageY = wsY + 14;
-        int stageW = wsW - padX * 2;
-        int stageH = wsH - 22;
-
-        if (stageRevealAnim < 0.995f) {
-            LiquidGlassRenderer.pushClip(this.mc, wsX, wsY, wsW, wsH);
-            LiquidGlassRenderer.pushAlpha(Math.max(0.05f, stageEase));
-            GL11.glPushMatrix();
-            try {
-                GL11.glTranslatef(0.0f, stageDy, 0.0f);
-                renderStage(stageX, stageY, stageW, stageH, vmx, vmy);
-            } finally {
-                GL11.glPopMatrix();
-                LiquidGlassRenderer.popAlpha();
-                LiquidGlassRenderer.popClip();
-            }
-        } else {
-            renderStage(stageX, stageY, stageW, stageH, vmx, vmy);
-        }
-
-        // 5. 底部运行控制栏 ControlsBar（62px 高，带 1px 顶部细分隔线的清爽扁平 TRM-UI 底栏）
-        if (theme.trueGlass) {
-            float barAlpha = Math.min(0.50f, RtsTheme.mpInteriorFactor(RtsConfig.uiGlassTintStrength) + 0.045f);
-            LiquidGlassRenderer.drawSdfPanel(shellX + 1, shellY + upperH, shellW - 2, barH - 1, 16.0,
-                    RtsTheme.withAlpha(pal.nav, barAlpha), RtsTheme.withAlpha(pal.bg, barAlpha),
-                    0, 0f, 0f, 0f, 0f, 0.0f, -1f);
-        } else {
-            LiquidGlassRenderer.drawRoundedRect(shellX + 10, shellY + upperH, shellW - 20, 1.0, 0.5, pal.trmHairline());
-        }
-        renderControlsBar(shellX + 1, shellY + upperH, shellW - 2, barH - 1, vmx, vmy, pal);
+        renderControlsBar(shellX, bottom, shellW, CommanderLayout.FOOTER, vmx, vmy, pal);
     }
 
     @Override
@@ -1159,7 +1235,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
         String curLang = RtsI18n.activeLanguageCode();
         if (!curLang.equals(lastSyncedLangCode)) {
             lastOmniQuery = "\u0000";
-            lastCraftSearchQuery = "\u0000";
+            terminal.invalidate();
             cachedAiMsgCount = -1;
             refreshSnapshotsIfNeeded(true);
             registerOrRefreshInputs(cachedAiConfig);
@@ -1171,6 +1247,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
             showToast(globalToast);
         }
         ui.beginFrame();
+        recipeCanvas.beginFrame();
         ui.setPopupHorizontalBounds(shellX + 8, shellX + shellW - 8);
 
         // 交由 GuiContainer + GTNH 2.9.0 NEI 绘制主外壳（背景层）+ NEI 物品面板 + 原生悬浮提示
@@ -1213,7 +1290,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
                 String trimmedToast = fToast.trim(toastText, maxTw - 38);
                 int tw = Math.min(maxTw, (int) Math.ceil(fToast.width(trimmedToast)) + 38);
                 int tx = shellX + (shellW - tw) / 2;
-                int toastBaseY = shellY + shellH - 62 - 42;
+                int toastBaseY = shellY + shellH - CommanderLayout.FOOTER - 42;
                 int ty = (int) Math.round(toastBaseY + (1.0f - toastAnim) * 10.0f);
                 if (toastAnim < 0.995f) {
                     LiquidGlassRenderer.pushAlpha(toastAnim);
@@ -1234,7 +1311,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
             ui.renderPopups(vw, vh, vmx, vmy);
 
             // 延迟绘制的图标按钮悬停提示框（绝不被面板或侧边栏裁切遮挡）
-            ui.renderDeferredTooltip(vw, vh);
+            if (!holdingTerminalStack()) ui.renderDeferredTooltip(vw, vh);
 
             // 三环扩散主题切换波纹
             LiquidGlassRenderer.renderThemeWave(vw, vh);
@@ -1280,13 +1357,14 @@ public final class LiquidCommanderScreen extends GuiContainer {
             count = Math.max(0, (popH - 10) / rowH);
         }
 
+        ui.beginSearchOverlay(px, py, popW, popH, mx, my);
         int surf = pal.trmSurface();
         LiquidGlassRenderer.drawSdfPanel(px, py, popW, popH, 12.0, surf, surf, pal.trmFocusLine(), 1.0f,
                 pal.dark ? 0.60f : 0.24f, 24.0f, 8.0f, 0f, -1f);
         RtsTrueTypeFont fBold = RtsTrueTypeFont.bold(12.0f);
         RtsTrueTypeFont fSub = RtsTrueTypeFont.regular(10.5f);
         if (hits.isEmpty() || count == 0) {
-            String noHitMsg = RtsI18n.zhEn("无匹配页面/站点/矿脉/配方（按 Enter 搜索全量物品）",
+            String noHitMsg = RtsI18n.zhEn("没有匹配项，按 Enter 搜索物品",
                     "No matching page/station/vein/recipe (Enter to search items)");
             fSub.drawCentered(fSub.trim(noHitMsg, Math.max(80, popW - 16)), px + popW * 0.5, py + 14, pal.muted);
             return;
@@ -1306,12 +1384,18 @@ public final class LiquidCommanderScreen extends GuiContainer {
             ui.addHit(px + 5, ry, popW - 10, rowH - 2, new Runnable() {
                 @Override
                 public void run() {
-                    ui.setFocusedInputId(null);
+                    clearGlobalSearch();
                     if (h.onSelect != null) h.onSelect.run();
                 }
             });
             ry += rowH;
         }
+    }
+
+    private void clearGlobalSearch() {
+        inGlobalSearch.value = "";
+        inGlobalSearch.syncCaret();
+        ui.setFocusedInputId(null);
     }
 
     private List<OmniHit> buildOmniSearchHits(final String rawQuery) {
@@ -1324,7 +1408,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
             final Route r = routes[i];
             if (GlobalSearchPolicy.matchesRoute(r.name(), r.label + " " + r.labelEn, ql)) {
                 out.add(new OmniHit(RtsI18n.zhEn("页面", "Page"), "accent", r.label(),
-                        RtsI18n.zhEn("点击直接跳转至该控制台页面", "Click to open this console page"), new Runnable() {
+                        RtsI18n.zhEn("打开页面", "Click to open this console page"), new Runnable() {
                     @Override public void run() { navigate(r); }
                 }));
             }
@@ -1336,11 +1420,10 @@ public final class LiquidCommanderScreen extends GuiContainer {
             String stType = formatStationType(s.type);
             if (s.displayName.toLowerCase(Locale.ROOT).contains(ql) || stType.toLowerCase(Locale.ROOT).contains(ql)) {
                 out.add(new OmniHit(RtsI18n.zhEn("站点", "Station"), "ok", s.displayName + " (" + Math.round(s.distanceBlocks) + "m)",
-                        stType + " · " + s.pos + RtsI18n.zhEn(" · 点击跳转站点列表", " · Click to view stations"), new Runnable() {
+                        stType + " · " + s.pos, new Runnable() {
                             @Override
                             public void run() {
-                                stationTypeFilter = "ALL";
-                                storageSubTab = "stations";
+                                workAreaPage.locate(s.station);
                                 navigate(Route.STORAGE);
                             }
                         }));
@@ -1354,10 +1437,13 @@ public final class LiquidCommanderScreen extends GuiContainer {
             for (int i = 0; i < veins.size() && out.size() < 6; i++) {
                 final GtnhOreSimulator.VeinSearchResult vp = veins.get(i);
                 out.add(new OmniHit(RtsI18n.zhEn("矿脉", "Vein"), "warn", vp.roll.vein.displayName + " (" + Math.round(vp.distanceBlocks) + "m)",
-                        vp.roll.vein.summaryOres() + RtsI18n.zhEn(" · 点击打开矿脉雷达", " · Click to open Ore Radar"), new Runnable() {
+                        vp.roll.vein.summaryOres(), new Runnable() {
                             @Override
                             public void run() {
-                                if (extraPages.inOreQuery != null) extraPages.inOreQuery.value = rawQuery;
+                                if (extraPages.inOreQuery != null) {
+                                    extraPages.inOreQuery.value = rawQuery;
+                                    extraPages.inOreQuery.syncCaret();
+                                }
                                 extraPages.oreTab = "veins";
                                 navigate(Route.ORESIM);
                             }
@@ -1382,7 +1468,8 @@ public final class LiquidCommanderScreen extends GuiContainer {
                                 if (it.craftable) {
                                     openQuantityPicker(it.key, it.iconStack, null);
                                 } else {
-                                    if (inCraftSearch != null) inCraftSearch.value = rawQuery;
+                                    inCraftSearch.value = rawQuery;
+                                    inCraftSearch.syncCaret();
                                     craftSubTab = "search";
                                     navigate(Route.CRAFTING);
                                 }
@@ -1393,581 +1480,255 @@ public final class LiquidCommanderScreen extends GuiContainer {
         return out;
     }
 
-    // ======================== 左侧导航侧边栏（TRM-UI 滑动激活胶囊） ========================
+    private static final Route[] NAVIGATION = {
+            Route.HOME, Route.CRAFTING, Route.STORAGE, Route.LINES, Route.BLUEPRINTS,
+            Route.SPECIAL, Route.ORESIM, Route.TINKERS, Route.WORLD, Route.AI
+    };
 
-    private void renderSidebar(int x, int y, int w, int h, int mx, int my, RtsTheme.Palette pal, RtsTheme.ThemeDef theme) {
-        // 品牌标识头部（52px 高）
-        LiquidGlassRenderer.drawRoundedRect(x + 14, y + 12, 30, 30, 8.0, pal.accent);
-        RtsTrueTypeFont fBadge = RtsTrueTypeFont.bold(13f);
-        fBadge.drawCentered("GT", x + 29, y + 27 - fBadge.height() * 0.5, pal.onAccent());
-        float labelAlpha = Math.max(0.0f, Math.min(1.0f, (float) ((w - 86.0) / 64.0)));
-        if (labelAlpha > 0.05f) {
-            int inkCol = RtsTheme.withAlpha(pal.ink, labelAlpha);
-            int subCol = RtsTheme.withAlpha(pal.muted, labelAlpha);
-            RtsTrueTypeFont.bold(14.5f).draw("GTNH-RTS", x + 52, y + 11, inkCol);
-            RtsTrueTypeFont fVer = RtsTrueTypeFont.mono(10.0f, false);
-            fVer.draw(fVer.trim(sidebarVersionBadge(), Math.max(24, w - 60)), x + 52, y + 29, subCol);
-        }
-
-        RtsTrueTypeFont fSec = RtsTrueTypeFont.bold(10.5f);
-        RtsTrueTypeFont fNav = RtsTrueTypeFont.regular(12.5f);
-        RtsTrueTypeFont fNavActive = RtsTrueTypeFont.bold(12.5f);
-        RtsTrueTypeFont fCnt = RtsTrueTypeFont.mono(10.5f, true);
-
-        // 将侧边栏清晰划分为三个区域：
-        //   1) 上半部功能路由导航（核心路由 + 专项路由，绝不挤压变形）
-        //   2) 独立可滚轮滚动的任务列表（完整展示全部排队任务！）
-        //   3) 固定在最底部的 HTTP 服务状态指示栏
-        int footStatusH = 30;
-        int footStatusY = y + h - footStatusH - 4;
-        int navTopY = y + 54;
-        int rowH = 27;
-        int totalNavContentH = 4 + (labelAlpha > 0.05f ? 18 : 0) + 6 * rowH + 6 + (labelAlpha > 0.05f ? 18 : 0) + 4 * rowH;
-        int availTotalH = Math.max(180, footStatusY - navTopY - 8);
-        int taskSectionH;
-        if (labelAlpha > 0.05f) {
-            int desiredTaskH = cachedQueueEntries.isEmpty() ? 76 : Math.min(220, 34 + cachedQueueEntries.size() * 38);
-            int maxTaskWithoutClippingNav = Math.max(92, availTotalH - totalNavContentH - 4);
-            taskSectionH = Math.max(76, Math.min(desiredTaskH, Math.min(220, maxTaskWithoutClippingNav)));
-        } else {
-            taskSectionH = Math.min(120, Math.max(64, availTotalH - totalNavContentH - 4));
-        }
-        int navBottomLimit = footStatusY - taskSectionH - 8;
-        int navAreaH = Math.max(96, navBottomLimit - navTopY);
-
-        // 在上半部导航滚动视口内预计算各路由项的 Y 坐标
-        Route[] routes = Route.values();
-        int navVisibleRows = Math.max(1, navAreaH / rowH);
-        int navTotalPseudoRows = totalNavContentH <= navAreaH ? navVisibleRows : ((totalNavContentH + rowH - 1) / rowH);
-        int navScroll = ui.registerScrollRegion("sidebar_nav", x, navTopY, w, navAreaH, navTotalPseudoRows, navVisibleRows);
-
-        int[] rowYs = new int[routes.length];
-        int ry = navTopY + 4 - navScroll * rowH;
-        int coreHeaderY = ry;
-        if (labelAlpha > 0.05f) {
-            ry += 18;
-        }
-        int specialHeaderY = -1;
-        boolean drewSpecialHeader = false;
-        int activeTargetY = -1;
-        for (int i = 0; i < routes.length; i++) {
-            Route r = routes[i];
-            if (r.specialGroup && !drewSpecialHeader) {
-                drewSpecialHeader = true;
-                ry += 6;
-                specialHeaderY = ry;
-                if (labelAlpha > 0.05f) {
-                    ry += 18;
-                }
-            }
-            rowYs[i] = ry;
-            if (r == this.route) activeTargetY = ry;
-            ry += rowH;
-        }
-
-        // 对上半部导航区启用裁剪，确保其绝不与下方任务列表重叠碰撞
-        LiquidGlassRenderer.pushClip(this.mc, x, navTopY, w, navAreaH);
-        try {
-            if (labelAlpha > 0.05f) {
-                if (coreHeaderY >= navTopY - 14 && coreHeaderY <= navBottomLimit) {
-                    fSec.draw(RtsI18n.zhEn("核心指挥", "Core Command"), x + 16, coreHeaderY, RtsTheme.withAlpha(pal.muted, labelAlpha));
-                }
-                if (specialHeaderY >= navTopY - 14 && specialHeaderY <= navBottomLimit) {
-                    fSec.draw(RtsI18n.zhEn("特色自动化", "Special Automation"), x + 16, specialHeaderY, RtsTheme.withAlpha(pal.muted, labelAlpha));
-                }
-            }
-
-            // 垂直平滑滑动的 TRM-UI 选中高亮胶囊 + 清晰的 3px 强调色竖条指示器
-            if (activeTargetY >= navTopY - rowH && activeTargetY <= navBottomLimit) {
-                if (sidebarPillYAnim < 0.0) sidebarPillYAnim = activeTargetY;
-                else sidebarPillYAnim = ui.approach(sidebarPillYAnim, activeTargetY, 18.0);
-                LiquidGlassRenderer.drawRoundedRect(x + 9, sidebarPillYAnim, w - 18, rowH - 3, 8.0, pal.trmAccentSoft());
-                LiquidGlassRenderer.drawRoundedRect(x + 9, sidebarPillYAnim + 5, 3.0, rowH - 13, 1.5, pal.accent);
-            }
-
-            for (int i = 0; i < routes.length; i++) {
-                final Route r = routes[i];
-                int itemY = rowYs[i];
-                if (itemY + rowH < navTopY || itemY > navBottomLimit) continue;
-
-                boolean active = r == this.route;
-                boolean hov = mx >= x + 9 && mx < x + w - 9 && my >= Math.max(navTopY, itemY) && my < Math.min(navBottomLimit, itemY + rowH - 2);
-                if (!active && hov) {
-                    LiquidGlassRenderer.drawRoundedRect(x + 9, itemY, w - 18, rowH - 3, 8.0, pal.trmInkHover());
-                }
-                if (hov && labelAlpha <= 0.35f) {
-                    ui.deferTooltip(r.label(), mx, my);
-                }
-
-                int icoCol = active ? pal.trmAccentText() : (hov ? pal.ink : pal.muted);
-                double iconCx = w < 80 ? (x + w * 0.5) : (x + 25.0);
-                RtsIcons.draw(r.icon, iconCx, itemY + (rowH - 3) * 0.5, 13.5, icoCol);
-
-                if (labelAlpha > 0.05f) {
-                    RtsTrueTypeFont nf = active ? fNavActive : fNav;
-                    int lblCol = RtsTheme.withAlpha(active ? pal.trmAccentText() : pal.ink,
-                            active ? labelAlpha : labelAlpha * (hov ? 1.0f : 0.86f));
-                    String lbl = nf.trim(r.label(), Math.max(20, w - 66));
-                    if (theme.trueGlass) {
-                        nf.drawShadow(lbl, x + 40, itemY + (rowH - 3 - nf.height()) * 0.5, lblCol);
-                    } else {
-                        nf.draw(lbl, x + 40, itemY + (rowH - 3 - nf.height()) * 0.5, lblCol);
-                    }
-
-                    String cnt = null;
-                    if (r == Route.AI) cnt = "26";
-                    else if (r == Route.CRAFTING && !cachedQueueEntries.isEmpty()) cnt = String.valueOf(cachedQueueEntries.size());
-                    else if (r == Route.BLUEPRINTS && cachedBpCount > 0) cnt = String.valueOf(cachedBpCount);
-                    else if (r == Route.STORAGE && cachedGlobalStatus != null && cachedGlobalStatus.stationCount > 0) cnt = String.valueOf(cachedGlobalStatus.stationCount);
-                    else if (r == Route.STORAGE && cachedGlobalStatus != null && cachedGlobalStatus.readableStorageCount > 0) cnt = String.valueOf(cachedGlobalStatus.readableStorageCount);
-                    if (cnt != null) {
-                        int cw = (int) Math.ceil(fCnt.width(cnt)) + 10;
-                        int cx = x + w - 13 - cw;
-                        fCnt.drawCentered(cnt, cx + cw * 0.5, itemY + (rowH - 3 - fCnt.height()) * 0.5,
-                                RtsTheme.withAlpha(active ? pal.trmAccentText() : pal.muted, labelAlpha));
-                    }
-                }
-
-                if (itemY >= navTopY - 2 && itemY + rowH - 3 <= navBottomLimit + 2) {
-                    ui.addHit(x + 9, itemY, w - 18, rowH - 3, new Runnable() {
-                        @Override public void run() { navigate(r); }
-                    });
-                }
-            }
-            ui.drawThinScrollBar(x + w - 5, navTopY + 2, navAreaH - 4, navScroll, navVisibleRows, navTotalPseudoRows);
-        } finally {
-            LiquidGlassRenderer.popClip();
-        }
-
-        // ---- 独立可滚动的侧边栏任务列表（对齐定稿 Web 预览设计！） ----
-        int taskTopY = navBottomLimit + 4;
-        LiquidGlassRenderer.drawRoundedRect(x + 12, taskTopY, w - 24, 1.0, 0.5, pal.trmHairline());
-        int taskListTop = taskTopY + 6;
-        if (labelAlpha > 0.05f) {
-            fSec.draw(RtsI18n.zhEn("任务列表 (" + cachedQueueEntries.size() + ")", "Tasks (" + cachedQueueEntries.size() + ")"),
-                    x + 14, taskTopY + 7, RtsTheme.withAlpha(pal.muted, labelAlpha));
-            if (!cachedQueueEntries.isEmpty()) {
-                RtsTrueTypeFont fLink = RtsTrueTypeFont.regular(10.5f);
-                String link = RtsI18n.zhEn("管理 ›", "Manage ›");
-                int lw = (int) Math.ceil(fLink.width(link)) + 6;
-                fLink.draw(link, x + w - 12 - lw, taskTopY + 7, RtsTheme.withAlpha(pal.trmAccentText(), labelAlpha));
-                ui.addHit(x + w - 14 - lw, taskTopY + 4, lw + 4, 18, new Runnable() {
-                    @Override public void run() { navigate(Route.CRAFTING); craftSubTab = "queue"; }
-                });
-            }
-            taskListTop = taskTopY + 24;
-        }
-
-        int taskListH = Math.max(40, footStatusY - taskListTop - 4);
-        int taskRowH = 38;
-        int visibleTasks = Math.max(1, taskListH / taskRowH);
-        int totalTasks = cachedQueueEntries.size();
-        int taskScroll = ui.registerScrollRegion("sidebar_tasks", x, taskListTop, w, taskListH, totalTasks, visibleTasks);
-
-        LiquidGlassRenderer.pushClip(this.mc, x, taskListTop, w, taskListH);
-        try {
-            if (totalTasks == 0) {
-                if (labelAlpha > 0.05f) {
-                    RtsTrueTypeFont.regular(11.0f).draw(RtsI18n.zhEn("暂无待产任务", "No queued tasks"),
-                            x + 14, taskListTop + 8, RtsTheme.withAlpha(pal.muted, labelAlpha));
-                }
+    private void renderSidebar(int x, int y, int w, int h, int mx, int my, RtsTheme.Palette pal) {
+        boolean labels = w >= 132;
+        if (ui.drawIconButton(x + 10, y + 6, 36, 34, RtsIcons.Icon.MENU, "text", mx, my, () -> {
+            if (shellW >= 736) {
+                sidebarCollapsed = !sidebarCollapsed;
             } else {
-                RtsTrueTypeFont fTaskName = RtsTrueTypeFont.regular(11.5f);
-                RtsTrueTypeFont fTaskSub = RtsTrueTypeFont.regular(10.0f);
-                boolean hasBar = totalTasks > visibleTasks;
-                int rowW = w - (hasBar ? 22 : 18);
-                int ty = taskListTop;
-                for (int i = taskScroll; i < totalTasks && ty < taskListTop + taskListH; i++) {
-                    final CraftingUiApi.QueueEntrySnapshot qe = cachedQueueEntries.get(i);
-                    boolean isSel = (this.route == Route.CRAFTING && qe.selected);
-                    boolean hov = mx >= x + 9 && mx < x + 9 + rowW && my >= ty && my < Math.min(taskListTop + taskListH, ty + taskRowH - 3);
-                    if (isSel) {
-                        LiquidGlassRenderer.drawRoundedRect(x + 9, ty, rowW, taskRowH - 3, 7.0, pal.trmAccentSoft());
-                    } else if (hov) {
-                        LiquidGlassRenderer.drawRoundedRect(x + 9, ty, rowW, taskRowH - 3, 7.0, pal.trmInkHover());
-                    }
-                    if (hov && labelAlpha <= 0.35f) {
-                        ui.deferTooltip(qe.displayName + " ×" + qe.count, mx, my);
-                    }
-
-                    boolean ready = qe.lastPlan != null && qe.lastPlan.success && !RtsUiApi.crafting().showingPreviousSnapshot();
-                    int stages = qe.lastPlan != null ? qe.lastPlan.stages.size() : 0;
-                    boolean activeJobMatch = cachedActiveJob != null && cachedActiveJob.active
-                            && qe.displayName.equals(cachedActiveJob.targetName);
-                    int dotCol = activeJobMatch ? pal.accent : (ready ? pal.trmOk() : pal.trmWarn());
-                    double dotCx = w < 80 ? (x + w * 0.5) : (x + 21.0);
-                    LiquidGlassRenderer.drawRoundedRect(dotCx - 4.0, ty + 13.0, 8.0, 8.0, 4.0, dotCol);
-
-                    if (labelAlpha > 0.05f) {
-                        String statTxt = activeJobMatch && cachedActiveJob.totalStages > 0
-                                ? (Math.round(100.0 * cachedActiveJob.completedStages / cachedActiveJob.totalStages) + "%")
-                                : queueStatus(qe.lastPlan);
-                        int statW = (int) Math.ceil(fCnt.width(statTxt)) + 4;
-                        int nameMaxW = Math.max(24, rowW - 32 - statW);
-                        fTaskName.draw(fTaskName.trim(qe.displayName + " ×" + qe.count, nameMaxW),
-                                x + 31, ty + 4, RtsTheme.withAlpha(isSel ? pal.trmAccentText() : pal.ink, labelAlpha));
-                        fTaskSub.draw(fTaskSub.trim(stages > 0
-                                ? RtsI18n.zhEn("阶段 " + stages, stages + (stages == 1 ? " stage" : " stages"))
-                                : RtsI18n.zhEn("点击查看队列", "Click to view queue"), nameMaxW),
-                                x + 31, ty + 19, RtsTheme.withAlpha(pal.muted, labelAlpha));
-                        fCnt.draw(statTxt, x + 9 + rowW - statW - 4, ty + 10,
-                                RtsTheme.withAlpha(activeJobMatch ? pal.trmAccentText() : pal.muted, labelAlpha));
-                        if (activeJobMatch && cachedActiveJob.totalStages > 0) {
-                            double frac = Math.min(1.0, (double) cachedActiveJob.completedStages / cachedActiveJob.totalStages);
-                            LiquidGlassRenderer.drawRoundedRect(x + 14, ty + taskRowH - 6, (rowW - 10) * frac, 2.0, 1.0, pal.accent);
-                        }
-                    }
-
-                    if (ty + taskRowH - 3 <= taskListTop + taskListH + 4) {
-                        ui.addHit(x + 9, ty, rowW, Math.min(taskRowH - 3, taskListTop + taskListH - ty), new Runnable() {
-                            @Override
-                            public void run() {
-                                RtsUiApi.crafting().setSelectedQueueIndex(qe.index);
-                                navigate(Route.CRAFTING);
-                                craftSubTab = "queue";
-                                lastSnapshotMs = 0L;
-                            }
-                        });
-                    }
-                    ty += taskRowH;
+                List<LiquidWidgets.MenuOption> pages = new ArrayList<>();
+                for (Route page : NAVIGATION) {
+                    pages.add(new LiquidWidgets.MenuOption(page.label(), "", page.icon, page == route,
+                            page == Route.SPECIAL, false, () -> navigate(page)));
                 }
-                ui.drawThinScrollBar(x + w - 5, taskListTop + 2, taskListH - 4, taskScroll, visibleTasks, totalTasks);
+                ui.openContextMenu("nav_pages", x + 8, y + 40, sidebarVersionBadge(), pages);
             }
-        } finally {
-            LiquidGlassRenderer.popClip();
+        })) {
+            ui.deferTooltip(shellW < 736 ? RtsI18n.zhEn("所有页面", "All pages") : labels
+                    ? RtsI18n.zhEn("收起导航", "Collapse navigation") : RtsI18n.zhEn("展开导航", "Expand navigation"),
+                    sidebarVersionBadge(), mx, my);
         }
+        if (labels) RtsTrueTypeFont.bold(13).draw("GTNH-RTS", x + 45, y + 14, pal.ink);
 
-        // ---- 底部状态行（HTTP API 在线/离线指示） ----
-        LiquidGlassRenderer.drawRoundedRect(x + 12, footStatusY - 2, w - 24, 1.0, 0.5, pal.trmHairline());
-        boolean httpOn = cachedGlobalStatus != null && cachedGlobalStatus.aiLocalServerRunning;
-        int httpPort = cachedGlobalStatus != null ? cachedGlobalStatus.aiLocalServerPort : 25575;
-        String stLbl = httpOn
-                ? RtsI18n.zhEn("HTTP :" + httpPort + " 在线", "HTTP :" + httpPort + " Online")
-                : RtsI18n.zhEn("HTTP 接口离线", "HTTP API Offline");
-        boolean httpHov = mx >= x + 9 && mx < x + w - 9 && my >= footStatusY && my < footStatusY + footStatusH;
-        if (httpHov) {
-            LiquidGlassRenderer.drawRoundedRect(x + 9, footStatusY, w - 18, footStatusH, 7.0, pal.trmInkHover());
-            if (labelAlpha <= 0.35f) {
-                ui.deferTooltip(stLbl, RtsI18n.zhEn("点击配置本地 HTTP 自动化接口", "Click to configure local HTTP automation API"), mx, my);
-            }
+        int step = CommanderLayout.navStep(h + CommanderLayout.FOOTER, NAVIGATION.length);
+        int top = y + CommanderLayout.HEADER + 5;
+        int size = step - 4;
+        int activeY = top;
+        for (int i = 0; i < NAVIGATION.length; i++) {
+            if (NAVIGATION[i] == route) activeY = top + i * step + (i >= 5 ? 12 : 0);
         }
-        double stDotCx = w < 80 ? (x + w * 0.5) : (x + 21.0);
-        LiquidGlassRenderer.drawRoundedRect(stDotCx - 3.5, footStatusY + footStatusH * 0.5 - 3.5, 7.0, 7.0, 3.5,
-                httpOn ? pal.trmOk() : pal.muted);
-        if (labelAlpha > 0.05f) {
-            RtsTrueTypeFont fHttp = RtsTrueTypeFont.regular(11.5f);
-            fHttp.draw(fHttp.trim(stLbl, Math.max(24, w - 42)), x + 31, footStatusY + (footStatusH - 13) * 0.5,
-                    RtsTheme.withAlpha(httpOn ? pal.ink : pal.muted, labelAlpha));
+        sidebarPillYAnim = sidebarPillYAnim < 0 ? activeY : ui.approach(sidebarPillYAnim, activeY, 24);
+        LiquidGlassRenderer.drawRoundedRect(x + 8, sidebarPillYAnim, w - 16, size, 10, pal.trmAccentSoft());
+        LiquidGlassRenderer.drawRoundedRect(x + 4, sidebarPillYAnim + (size - 16) / 2.0, 3, 16, 1.5, pal.accent);
+        LiquidGlassRenderer.drawRoundedRect(x + 16, top + 5 * step + 3, w - 32, 1, 0, pal.trmHairline());
+        RtsTrueTypeFont font = RtsTrueTypeFont.regular(12.5f);
+        for (int i = 0; i < NAVIGATION.length; i++) {
+            Route page = NAVIGATION[i];
+            int ry = top + i * step + (i >= 5 ? 12 : 0);
+            boolean hover = mx >= x + 8 && mx < x + w - 8 && my >= ry && my < ry + size;
+            boolean active = page == route;
+            if (hover && !active) LiquidGlassRenderer.drawRoundedRect(x + 8, ry, w - 16, size, 10, pal.trmInkHover());
+            int color = active ? pal.trmAccentText() : hover ? pal.ink : pal.muted;
+            RtsIcons.draw(page.icon, x + (labels ? 27 : w / 2), ry + size * 0.5, 20, color);
+            if (labels) font.draw(font.trim(page.label(), w - 56), x + 44, ry + (size - font.height()) * 0.5, color);
+            if (hover && (!labels || font.width(page.label()) > w - 56)) ui.deferTooltip(page.label(), mx, my);
+            ui.addHit(x + 8, ry, w - 16, size, () -> navigate(page));
         }
-        ui.addHit(x + 9, footStatusY, w - 18, footStatusH, new Runnable() {
-            @Override public void run() { navigate(Route.AI); aiSubTab = "http"; }
-        });
     }
 
-    // ======================== 顶部标题栏（52px，TRM-UI 快捷操作与主题切换） ========================
+    private void moveHistory(int delta) {
+        int next = histIdx + delta;
+        if (next < 0 || next >= history.size()) return;
+        route = history.get(next);
+        histIdx = next;
+        stageRevealDir = delta;
+        stageRevealAnim = 0;
+        stageScroll = 0;
+        lastSnapshotMs = 0;
+        ui.closePopup();
+    }
 
     private void renderHeader(int x, int y, int w, int h, int mx, int my, RtsTheme.Palette pal, RtsTheme.ThemeDef theme) {
-        int cy = y + 10;
-        boolean compact = w < 740;
-        if (ui.drawIconButton(x + 8, cy, 30, 32, RtsIcons.Icon.MENU, "text", mx, my, new Runnable() {
-            @Override public void run() { sidebarCollapsed = !sidebarCollapsed; }
-        })) {
-            ui.deferTooltip(sidebarCollapsed
-                    ? RtsI18n.zhEn("展开左侧导航栏", "Expand sidebar")
-                    : RtsI18n.zhEn("收起左侧导航栏", "Collapse sidebar"), mx, my);
+        int cy = y + (h - 32) / 2;
+        for (int i = 0; i < 2; i++) {
+            int delta = i == 0 ? -1 : 1;
+            RtsIcons.Icon arrow = i == 0 ? RtsIcons.Icon.CHEVRON_LEFT : RtsIcons.Icon.CHEVRON_RIGHT;
+            int bx = x + 2 + i * 32;
+            if (histIdx + delta < 0 || histIdx + delta >= history.size()) {
+                RtsIcons.draw(arrow, bx + 16, cy + 16, 18, RtsTheme.withAlpha(pal.muted, 0.32f));
+            } else {
+                ui.icon(bx, cy, 32, arrow, "text", history.get(histIdx + delta).label(), mx, my, () -> moveHistory(delta));
+            }
         }
-        if (ui.drawIconButton(x + 42, cy, 28, 32, RtsIcons.Icon.CHEVRON_LEFT, "text", mx, my, new Runnable() {
-            @Override
-            public void run() {
-                if (histIdx > 0) {
-                    histIdx--;
-                    stageRevealDir = -1;
-                    stageRevealAnim = 0.0f;
-                    route = history.get(histIdx);
-                    stageScroll = 0;
+        int rx = x + w - 44;
+        ui.icon(rx, cy, 32, RtsIcons.Icon.SETTINGS, "text", RtsI18n.zhEn("设置", "Settings"), mx, my, this::openSettingsModal);
+        boolean dark = theme.base.dark;
+        ui.icon(rx - 36, cy, 32, dark ? RtsIcons.Icon.SUN : RtsIcons.Icon.MOON, "text",
+                dark ? RtsI18n.zhEn("切换浅色", "Light mode") : RtsI18n.zhEn("切换深色", "Dark mode"), mx, my, () -> {
+                    RtsTheme.select(dark ? "trm-light" : "trm-dark");
+                    LiquidGlassRenderer.triggerThemeWave(rx - 20, cy + 16, RtsTheme.active().base.accent);
+                });
+        ui.icon(rx - 72, cy, 32, RtsIcons.Icon.ISLAND_DOT, "text", RtsI18n.zhEn("收起到灵动岛", "Minimize to island"), mx, my, () -> {
+            if (!RtsConfig.showHud) RtsUiApi.config().setShowHud(true);
+            requestAnimatedClose();
+        });
+        LiquidGlassRenderer.drawRoundedRect(rx - 82, cy + 7, 1, 18, 0, pal.trmHairline());
+        ui.icon(rx - 124, cy, 32, RtsIcons.Icon.CUBE_3D, "text", RtsI18n.zhEn("3D 建造", "3D builder"), mx, my,
+                () -> openBuilderScreen(UnifiedCommandDock.DockTab.WORLD));
+        boolean nei = NeiBridge.isCommanderNeiActive();
+        ui.icon(rx - 160, cy, 32, RtsIcons.Icon.DOCK, nei ? "on" : "text",
+                nei ? RtsI18n.zhEn("隐藏 NEI 侧栏", "Hide NEI") : RtsI18n.zhEn("显示 NEI 侧栏", "Show NEI"), mx, my, () -> {
+                    RtsConfig.uiShowNeiSidebars = !RtsConfig.uiShowNeiSidebars;
+                    RtsConfig.save();
+                    computeShellBounds();
+                    NeiBridge.refreshLayout(this);
+                });
+
+        int searchW = Math.min(408, w - 292);
+        int searchX = x + 78 + (w - 292 - searchW) / 2;
+        globalSearchBoxX = searchX;
+        globalSearchBoxY = cy;
+        globalSearchBoxW = searchW;
+        globalSearchBoxH = 32;
+        inGlobalSearch.onEnter = () -> {
+            String query = inGlobalSearch.value.trim();
+            if (query.isEmpty()) return;
+            clearGlobalSearch();
+            for (Route page : NAVIGATION) {
+                if (GlobalSearchPolicy.matchesRoute(page.name(), page.label + " " + page.labelEn, query.toLowerCase(Locale.ROOT))) {
+                    navigate(page);
+                    ui.setFocusedInputId(null);
+                    return;
                 }
             }
-        })) {
-            ui.deferTooltip(RtsI18n.zhEn("后退上一页面", "Back"), mx, my);
+            inCraftSearch.value = query;
+            inCraftSearch.syncCaret();
+            openCraftingSubTab("search");
+            ui.setFocusedInputId(inCraftSearch.id);
+        };
+        ui.drawTextInputWithIcon(inGlobalSearch, searchX, cy, searchW, 32, RtsIcons.Icon.SEARCH);
+    }
+
+    private void renderControlsBar(int x, int y, int w, int h, int mx, int my, RtsTheme.Palette pal) {
+        var job = cachedActiveJob;
+        var gs = cachedGlobalStatus;
+        boolean hasJob = job != null && job.active;
+        boolean paused = hasJob && job.isPausedOrSuspended();
+        boolean running = hasJob ? !paused : TaskManager.get().isAutoControlActive();
+        int cy = y + (h - 32) / 2;
+        String key = RtsKeyHandler.stopAllKeyLabel();
+        int color = paused ? pal.trmWarn() : running ? pal.trmOk() : pal.muted;
+        String state = running ? RtsI18n.zhEn("运行中", "Running") : RtsI18n.zhEn("空闲", "Idle");
+        if (paused) state = RtsI18n.zhEn("已暂停", "Paused");
+        if (hasJob && job.furnaceSuspended) state = RtsI18n.zhEn("烧制中", "Smelting");
+        if (hasJob && job.furnaceReadyForResume) state = RtsI18n.zhEn("等待收料", "Ready to collect");
+        if (!running && !paused && !cachedQueueEntries.isEmpty()) state = RtsI18n.zhEn("待启动", "Queued");
+        String title = hasJob ? job.targetName + " ×" + job.targetCount : state;
+        String detail = hasJob ? (paused ? state : job.currentStepText) : "";
+        if (!hasJob && running && gs != null) detail = gs.activeJobSummary;
+        if (!hasJob && !running && gs != null && gs.hasRecoverableJob) detail = gs.recoverableSummary;
+
+        int actionsX = x + w - 242;
+        int textW = actionsX - x - 56;
+        if (hasJob && job.totalStages > 0) {
+            String count = job.completedStages + " / " + job.totalStages;
+            var numbers = RtsTrueTypeFont.mono(11, true);
+            textW -= (int) Math.ceil(numbers.width(count)) + 16;
+            numbers.draw(count, x + 48 + textW, cy + 9, pal.muted);
+            double ratio = Math.max(0, Math.min(1, (double) job.completedStages / job.totalStages));
+            if (ratio > 0) LiquidGlassRenderer.drawRoundedRect(x + 12, y, (w - 24) * ratio, 2, 1,
+                    paused ? pal.trmWarn() : pal.accent);
         }
-        if (ui.drawIconButton(x + 72, cy, 28, 32, RtsIcons.Icon.CHEVRON_RIGHT, "text", mx, my, new Runnable() {
-            @Override
-            public void run() {
-                if (histIdx < history.size() - 1) {
-                    histIdx++;
-                    stageRevealDir = 1;
-                    stageRevealAnim = 0.0f;
-                    route = history.get(histIdx);
-                    stageScroll = 0;
-                }
-            }
-        })) {
-            ui.deferTooltip(RtsI18n.zhEn("前进下一页面", "Forward"), mx, my);
-        }
+        LiquidGlassRenderer.drawRoundedRect(x + 17, cy + 12, 8, 8, 4, color);
+        var font = RtsTrueTypeFont.bold(13);
+        var small = RtsTrueTypeFont.regular(11);
+        boolean twoLines = detail != null && !detail.isBlank();
+        font.draw(font.trim(title, textW), x + 36, twoLines ? cy : cy + 7, pal.ink);
+        if (twoLines) small.draw(small.trim(detail, textW), x + 36, cy + 17, paused ? pal.trmWarn() : pal.muted);
+        if (mx >= x + 10 && mx < actionsX && my >= cy && my < cy + 32) ui.deferTooltip(title, detail, mx, my);
+        ui.addHit(x + 10, cy, actionsX - x - 10, 32, () -> openCraftingSubTab("queue"));
 
-        // 右对齐的 TRM-UI 操作按钮组与动画主题下拉菜单
-        int rx = x + w - 10;
-        rx -= 30;
-        if (ui.drawIconButton(rx, cy, 30, 32, RtsIcons.Icon.SETTINGS, "text", mx, my, new Runnable() {
-            @Override public void run() { overlays.open(LiquidOverlays.Sheet.SETTINGS); }
-        })) {
-            ui.deferTooltip(RtsI18n.zhEn("打开外观与运行设置", "Appearance & runtime settings"), mx, my);
-        }
-
-        // 单击一键切换 TRM 浅色 / 深色主题按钮（TRM Light 与 TRM Dark）
-        final boolean isDark = theme.base.dark;
-        String themeLbl = compact
-                ? (isDark ? RtsI18n.zhEn("深色", "Dark") : RtsI18n.zhEn("浅色", "Light"))
-                : (isDark ? RtsI18n.zhEn("TRM 深色", "TRM Dark") : RtsI18n.zhEn("TRM 浅色", "TRM Light"));
-        int themeW = compact ? 68 : 96;
-        rx -= (themeW + 6);
-        final int waveX = rx + themeW / 2;
-        final int waveY = cy + 16;
-        ui.drawIconTextButton(rx, cy, themeW, 32, isDark ? RtsIcons.Icon.MOON : RtsIcons.Icon.SUN,
-                themeLbl, "ghost", mx, my, new Runnable() {
-                    @Override
-                    public void run() {
-                        String nextId = isDark ? "trm-light" : "trm-dark";
-                        RtsTheme.select(nextId);
-                        RtsTheme.ThemeDef td = RtsTheme.active();
-                        LiquidGlassRenderer.triggerThemeWave(waveX, waveY, td.base.accent);
-                        String tShort = formatThemeShort(td);
-                        MuoniumIslandBridge.publishNotice(RtsI18n.zhEn("当前主题", "Theme"), tShort, "info");
-                        showToast(RtsI18n.zhEn("已切换主题：" + tShort, "Theme switched: " + tShort));
+        ui.icon(actionsX, cy, 32, RtsIcons.Icon.RESUME, "text", RtsI18n.zhEn("恢复上次中断的任务", "Resume interrupted job"),
+                mx, my, this::resumeJob);
+        ui.icon(actionsX + 36, cy, 32, running ? RtsIcons.Icon.PAUSE : RtsIcons.Icon.PLAY, "primary",
+                running && !hasJob ? RtsI18n.zhEn("停止自动化", "Stop automation") :
+                        running ? RtsI18n.zhEn("暂停任务", "Pause") + " [" + key + "]" :
+                        paused ? RtsI18n.zhEn("继续任务", "Resume") + " [" + key + "]" : RtsI18n.zhEn("启动队列", "Start queue"),
+                mx, my, () -> {
+                    String msg = hasJob || running ? TaskManager.get().togglePauseOrStopFromHotkey() : null;
+                    if (msg == null || msg.isEmpty()) {
+                        UiActionResult result = RtsUiApi.crafting().startQueueAll();
+                        msg = result.message;
+                        MuoniumIslandBridge.publishNotice(RtsI18n.zhEn("生产队列", "Queue"), msg, result.ok ? "ok" : "warn");
                     }
-                }, null);
-
-        String b3dLbl = compact ? "3D" : RtsI18n.zhEn("3D 建造", "3D Build");
-        int b3dW = compact ? 58 : 88;
-        rx -= (b3dW + 6);
-        ui.drawIconTextButton(rx, cy, b3dW, 32, RtsIcons.Icon.CUBE_3D, b3dLbl, "ghost", mx, my, new Runnable() {
-            @Override public void run() { openBuilderScreen(UnifiedCommandDock.DockTab.WORLD); }
-        }, null);
-
-        boolean neiOn = NeiBridge.isCommanderNeiActive();
-        String neiLbl = compact ? "NEI" : RtsI18n.zhEn("NEI 侧栏", "NEI Dock");
-        int neiW = compact ? 62 : 94;
-        rx -= (neiW + 6);
-        ui.drawIconTextButton(rx, cy, neiW, 32, RtsIcons.Icon.BLUEPRINTS, neiLbl, neiOn ? "on" : "ghost", mx, my, new Runnable() {
-            @Override
-            public void run() {
-                RtsConfig.uiShowNeiSidebars = !RtsConfig.uiShowNeiSidebars;
-                RtsConfig.save();
-                computeShellBounds();
-                NeiBridge.refreshLayout(LiquidCommanderScreen.this);
-                showToast(RtsConfig.uiShowNeiSidebars
-                        ? RtsI18n.zhEn("已开启 GTNH 2.9.0 NEI 两侧书签/物品栏与底部搜索保护区", "Enabled GTNH NEI sidebars & search bar dock")
-                        : RtsI18n.zhEn("已隐藏 NEI 侧栏（控制台居中展开）", "Hidden NEI sidebars (Console centered)"));
-            }
-        }, null);
-
-        boolean mu = MuoniumIslandBridge.isMuoniumLoaded();
-        String muLbl = compact
-                ? RtsI18n.zhEn("灵动岛", "Island")
-                : (mu ? RtsI18n.zhEn("Muonium 灵动岛", "Muonium Island") : RtsI18n.zhEn("灵动岛", "Island"));
-        if (!RtsConfig.showHud) muLbl = RtsI18n.zhEn("显示灵动岛", "Show island");
-        int muW = compact ? 80 : (mu ? 124 : 86);
-        rx -= (muW + 6);
-        ui.drawIconTextButton(rx, cy, muW, 32, mu ? RtsIcons.Icon.MUSIC : RtsIcons.Icon.ISLAND_DOT,
-                muLbl, RtsConfig.showHud ? "on" : "ghost", mx, my, new Runnable() {
-                    @Override public void run() {
-                        if (!RtsConfig.showHud) RtsUiApi.config().setShowHud(true);
-                        requestAnimatedClose();
-                    }
-                }, null);
-
-        // 全局搜索输入框填满中央剩余水平空间
-        int searchX = x + 106;
-        int searchW = rx - searchX - 8;
-        if (searchW >= 88) {
-            globalSearchBoxX = searchX;
-            globalSearchBoxY = cy;
-            globalSearchBoxW = searchW;
-            globalSearchBoxH = 32;
-            inGlobalSearch.onEnter = new Runnable() {
-                @Override
-                public void run() {
-                    String gq = inGlobalSearch.value != null ? inGlobalSearch.value.trim() : "";
-                    if (!gq.isEmpty()) {
-                        for (Route r : Route.values()) {
-                            if (GlobalSearchPolicy.matchesRoute(r.name(), r.label + " " + r.labelEn, gq.toLowerCase(Locale.ROOT))) {
-                                navigate(r);
-                                ui.setFocusedInputId(null);
-                                return;
-                            }
-                        }
-                    }
-                    if (inCraftSearch != null) {
-                        inCraftSearch.value = gq;
-                    }
-                    navigate(Route.CRAFTING);
-                    craftSubTab = "search";
-                    ui.setFocusedInputId(inCraftSearch != null ? inCraftSearch.id : null);
-                }
-            };
-            ui.drawTextInputWithIcon(inGlobalSearch, searchX, cy, searchW, 32, RtsIcons.Icon.SEARCH);
-        } else {
-            globalSearchBoxW = 0;
+                    showToast(msg);
+                    lastSnapshotMs = 0L;
+                });
+        ui.icon(actionsX + 74, cy, 32, RtsIcons.Icon.STOP, "danger",
+                RtsI18n.zhEn("停止所有任务", "Stop all tasks") + " [Shift+" + key + "]", mx, my, () -> {
+                    RtsUiApi.get().stopAll(true);
+                    String msg = RtsI18n.zhEn("已停止所有任务", "All tasks stopped");
+                    MuoniumIslandBridge.publishNotice(RtsI18n.zhEn("急停", "Stop"), msg, "err");
+                    showToast(msg);
+                    lastSnapshotMs = 0L;
+                });
+        LiquidGlassRenderer.drawRoundedRect(actionsX + 116, cy + 8, 1, 16, 0, pal.trmHairline());
+        ui.icon(actionsX + 126, cy, 32, RtsIcons.Icon.BOLT, cachedAutoBuild ? "on" : "text",
+                cachedAutoBuild ? RtsI18n.zhEn("暂停自动建造", "Pause auto-build") : RtsI18n.zhEn("开启自动建造", "Enable auto-build"),
+                mx, my, this::toggleBuilding);
+        if (ui.drawIconTextButton(actionsX + 162, cy, 68, 32, RtsIcons.Icon.LIST, String.valueOf(cachedQueueEntries.size()),
+                "text", mx, my, () -> openQueueMenu(actionsX, cy), null)) {
+            ui.deferTooltip(RtsI18n.zhEn("生产队列", "Production queue"), mx, my);
         }
     }
 
-    // ======================== 底部运行控制栏（62px，含向上弹出的任务队列气泡窗） ========================
+    private void resumeJob() {
+        showToast(RtsUiApi.get().resumeInterruptedJob().message);
+        lastSnapshotMs = 0;
+    }
 
-    private void renderControlsBar(int x, int y, int w, int h, int mx, int my, RtsTheme.Palette pal) {
-        CraftingUiApi.ActiveJobSnapshot job = cachedActiveJob;
-        boolean hasJob = job != null && job.active;
-        boolean jobPaused = hasJob && job.isPausedOrSuspended();
-        boolean activelyRunning = (hasJob && !jobPaused)
-                || (!hasJob && TaskManager.get().isAutoControlActive());
-        boolean autoBuild = cachedAutoBuild;
+    private void toggleBuilding() {
+        cachedAutoBuild = RtsUiApi.projection().toggleAutoBuild();
+        showToast(cachedAutoBuild ? RtsI18n.zhEn("已开启自动建造", "Auto-build on") : RtsI18n.zhEn("已暂停自动建造", "Auto-build paused"));
+        lastSnapshotMs = 0;
+    }
 
-        // 顶部 2px TRM-UI 总进度条
-        double prog = (hasJob && job.totalStages > 0) ? Math.min(1.0, (double) job.completedStages / job.totalStages) : 0.0;
-        if (prog > 0.005) {
-            LiquidGlassRenderer.drawRoundedRect(x + 10, y, (w - 20) * prog, 2.0, 1.0,
-                    jobPaused ? pal.trmWarn() : pal.accent);
+    private void openQueueMenu(int x, int y) {
+        if (cachedQueueEntries.isEmpty()) {
+            openCraftingSubTab("queue");
+            return;
         }
+        List<LiquidWidgets.MenuOption> options = new ArrayList<>();
+        options.add(LiquidWidgets.MenuOption.action(RtsI18n.zhEn("管理队列", "Manage queue"), RtsIcons.Icon.LIST,
+                false, () -> openCraftingSubTab("queue")));
+        for (var item : cachedQueueEntries) {
+            options.add(new LiquidWidgets.MenuOption(item.displayName + " ×" + item.count,
+                    queueStatus(item.lastPlan), RtsIcons.Icon.PLAY, item.selected, false, false, () -> startEntry(item)));
+        }
+        ui.openContextMenu("bar_queue", x, y, RtsI18n.zhEn("选择要启动的任务", "Start a job"), options);
+    }
 
-        // 左侧当前作业状态徽章（36x36，圆角 r=9）
-        int badgeBg = activelyRunning ? pal.accent : (jobPaused ? pal.trmWarn() : pal.trmChipNeutralBg());
-        String badgeGlyph = activelyRunning
-                ? RtsI18n.zhEn("产", "GO")
-                : (jobPaused ? RtsI18n.zhEn("暂", "II") : RtsI18n.zhEn("闲", "GT"));
-        LiquidGlassRenderer.drawRoundedRect(x + 14, y + 13, 36, 36, 9.0, badgeBg);
-        RtsTrueTypeFont fTag = RtsTrueTypeFont.bold(14.0f);
-        fTag.drawCentered(badgeGlyph, x + 32, y + 31 - fTag.height() * 0.5,
-                (activelyRunning || jobPaused) ? pal.onAccent() : pal.muted);
+    // 队列在菜单打开期间也会变化，操作前按任务 ID 重新定位。
+    private int indexOfEntry(CraftingUiApi.QueueEntrySnapshot item) {
+        var queue = ProductionQueue.get();
+        var row = queue.findByEntryId(item.entryId);
+        int index = row == null ? -1 : queue.getEntries().indexOf(row);
+        if (index < 0) showToast(RtsI18n.zhEn("此任务已移出队列", "Job no longer queued"));
+        return index;
+    }
 
-        RtsTrueTypeFont fT1 = RtsTrueTypeFont.bold(13.0f);
-        RtsTrueTypeFont fT2 = RtsTrueTypeFont.regular(11.0f);
-        String stopKey = RtsKeyHandler.stopAllKeyLabel();
-        String t1 = hasJob ? (job.targetName + " ×" + job.targetCount) : RtsI18n.zhEn("生产队列空闲", "Production Queue Idle");
-        String t2;
-        if (hasJob) {
-            if (job.furnaceReadyForResume) {
-                t2 = RtsI18n.zhEn("烧制已完成 · 点击 ▶ 或按 [" + stopKey + "] 继续收集",
-                        "Smelting done · Click ▶ or press [" + stopKey + "] to collect");
-            } else if (job.furnaceSuspended) {
-                t2 = RtsI18n.zhEn("等待熔炉烧制中 · 点击 ▶ 或按 [" + stopKey + "] 继续",
-                        "Waiting on furnace · Click ▶ or press [" + stopKey + "] to resume");
-            } else if (job.userPaused) {
-                t2 = RtsI18n.zhEn("任务已暂停 · 点击 ▶ 或按 [" + stopKey + "] 继续（Shift+" + stopKey + " 彻底停止）",
-                        "Paused · Click ▶ or [" + stopKey + "] to resume (Shift+" + stopKey + " to stop)");
-            } else {
-                t2 = job.currentStepText;
-            }
-        } else {
-            t2 = RtsI18n.zhEn("左键点击或拖入两侧 NEI 物品即可加入生产队列",
-                    "Left-click or drag NEI items to add to production queue");
-        }
-        int maxTxtW = Math.max(100, w / 2 - 196);
-        fT1.draw(fT1.trim(t1, maxTxtW), x + 60, y + 13, pal.ink);
-        fT2.draw(fT2.trim(t2, maxTxtW), x + 60, y + 33, jobPaused ? pal.trmWarn() : pal.muted);
+    private void startEntry(CraftingUiApi.QueueEntrySnapshot item) {
+        int index = indexOfEntry(item);
+        if (index >= 0) showToast(RtsUiApi.crafting().startQueueEntry(index).message);
+        lastSnapshotMs = 0;
+    }
 
-        // 中央 5 个播控式运行按钮 —— 严格对齐 Web 预览版顺序：↺ | ▶/⏸ | ■ | ⚡ | ✦
-        int cx = x + w / 2;
-        int cy = y + 13;
-        if (ui.drawIconButton(cx - 102, cy + 2, 34, 34, RtsIcons.Icon.RESUME, "text", mx, my, new Runnable() {
-            @Override public void run() { showToast(RtsUiApi.get().resumeInterruptedJob().message); lastSnapshotMs = 0L; }
-        })) {
-            ui.deferTooltip(RtsI18n.zhEn("断点续做上次中断任务", "Resume last interrupted job"), mx, my);
-        }
-        if (ui.drawIconButton(cx - 60, cy, 38, 38, activelyRunning ? RtsIcons.Icon.PAUSE : RtsIcons.Icon.PLAY, "primary", mx, my, new Runnable() {
-            @Override
-            public void run() {
-                String msg = TaskManager.get().togglePauseOrStopFromHotkey();
-                if (msg != null && !msg.isEmpty()) {
-                    showToast(msg);
-                } else {
-                    UiActionResult r = RtsUiApi.crafting().startQueueAll();
-                    MuoniumIslandBridge.publishNotice(RtsI18n.zhEn("队列启动", "Queue Started"), r.message, r.ok ? "ok" : "warn");
-                    showToast(r.message);
-                }
-                lastSnapshotMs = 0L;
-            }
-        })) {
-            ui.deferTooltip(activelyRunning
-                    ? RtsI18n.zhEn("暂停当前任务 [" + stopKey + "]", "Pause active job [" + stopKey + "]")
-                    : (jobPaused
-                            ? RtsI18n.zhEn("继续已暂停任务 [" + stopKey + "]", "Resume paused job [" + stopKey + "]")
-                            : RtsI18n.zhEn("启动生产队列", "Start production queue")), mx, my);
-        }
-        if (ui.drawIconButton(cx - 14, cy + 2, 34, 34, RtsIcons.Icon.STOP, "danger", mx, my, new Runnable() {
-            @Override
-            public void run() {
-                RtsUiApi.get().stopAll(true);
-                MuoniumIslandBridge.publishNotice(RtsI18n.zhEn("一键急停", "Emergency Stop"),
-                        RtsI18n.zhEn("全部自动化与建造已停止", "All automation & auto-build stopped"), "err");
-                showToast(RtsI18n.zhEn("已触发一键急停 [" + com.gtnhrts.client.RtsKeyHandler.stopAllKeyLabel() + "]",
-                        "Emergency stop triggered [" + com.gtnhrts.client.RtsKeyHandler.stopAllKeyLabel() + "]"));
-                lastSnapshotMs = 0L;
-            }
-        })) {
-            ui.deferTooltip(RtsI18n.zhEn("一键急停全部任务 [Shift+" + stopKey + "]",
-                    "Emergency stop all tasks [Shift+" + stopKey + "]"), mx, my);
-        }
-        if (ui.drawIconButton(cx + 27, cy + 2, 34, 34, RtsIcons.Icon.BOLT, autoBuild ? "on" : "text", mx, my, new Runnable() {
-            @Override
-            public void run() {
-                boolean on = RtsUiApi.projection().toggleAutoBuild();
-                showToast(RtsI18n.zhEn("自动建造：" + (on ? "已开启" : "已暂停"), "Auto-Build: " + (on ? "Enabled" : "Paused")));
-                lastSnapshotMs = 0L;
-            }
-        })) {
-            ui.deferTooltip(RtsI18n.zhEn("切换幽灵投影自动建造 (" + (autoBuild ? "当前：开" : "当前：关") + ")",
-                    "Toggle Ghost Auto-Build (" + (autoBuild ? "ON" : "OFF") + ")"), mx, my);
-        }
-        if (ui.drawIconButton(cx + 69, cy + 2, 34, 34, RtsIcons.Icon.AI_SPARK, "text", mx, my, new Runnable() {
-            @Override public void run() { navigate(Route.AI); }
-        })) {
-            ui.deferTooltip(RtsI18n.zhEn("打开 AI 指挥官", "Open AI Commander"), mx, my);
-        }
-
-        // 右侧：AE2 状态胶囊 + 向上展开的动画队列气泡窗 + 3D 空间跳转按钮
-        int rightCursor = x + w - 12;
-        rightCursor -= 64;
-        ui.drawIconTextButton(rightCursor, y + 15, 64, 32, RtsIcons.Icon.CUBE_3D, "3D", "ghost", mx, my, new Runnable() {
-            @Override public void run() { openBuilderScreen(UnifiedCommandDock.DockTab.WORLD); }
-        }, null);
-
-        // 向上展开的动画队列气泡窗触发按钮（☰ N ▴）
-        List<LiquidWidgets.MenuOption> queueOpts = new ArrayList<>();
-        final CraftingUiApi cr = RtsUiApi.crafting();
-        for (final CraftingUiApi.QueueEntrySnapshot qe : cachedQueueEntries) {
-            boolean ready = qe.lastPlan != null && qe.lastPlan.success && !RtsUiApi.crafting().showingPreviousSnapshot();
-            int stages = qe.lastPlan != null ? qe.lastPlan.stages.size() : 0;
-            String sub = "×" + qe.count + " · " + (ready && !cr.showPreviewLoading(qe.lastPlan)
-                    ? RtsI18n.zhEn("就绪 " + stages + " 阶段", "Ready · " + stages + (stages == 1 ? " stage" : " stages"))
-                    : queueStatus(qe.lastPlan));
-            queueOpts.add(new LiquidWidgets.MenuOption(
-                    qe.displayName, sub, RtsIcons.Icon.CRAFTING, qe.selected, false, false,
-                    new Runnable() {
-                        @Override
-                        public void run() {
-                            ui.closePopup();
-                            showToast(cr.startQueueEntry(qe.index).message);
-                            lastSnapshotMs = 0L;
-                        }
-                    }));
-        }
-        int qBtnW = 68;
-        rightCursor -= (qBtnW + 6);
-        ui.drawMenuTrigger("bar_queue", rightCursor, y + 15, qBtnW, 32, RtsIcons.Icon.MENU,
-                String.valueOf(cachedQueueEntries.size()), false, true, false,
-                RtsI18n.zhEn("待产队列 (" + cachedQueueEntries.size() + ")", "Queue (" + cachedQueueEntries.size() + ")"),
-                RtsI18n.zhEn("完整管理 →", "Manage →"),
-                new Runnable() {
-                    @Override public void run() { navigate(Route.CRAFTING); craftSubTab = "queue"; }
-                },
-                queueOpts, mx, my, null);
-
-        boolean ae2 = cachedGlobalStatus != null && cachedGlobalStatus.hasAe2WirelessTerminal;
-        String ae2Txt = ae2 ? RtsI18n.zhEn("AE2 直连", "AE2 Linked") : RtsI18n.zhEn("本地仓储", "Local Stock");
-        int ae2W = (int) Math.ceil(RtsTrueTypeFont.bold(11.0f).width(ae2Txt)) + 16;
-        rightCursor -= (ae2W + 8);
-        if (rightCursor > cx + 108) {
-            ui.drawChip(this.fontRendererObj, rightCursor, y + 20, ae2Txt, ae2 ? "ok" : "warn");
-        }
+    private void showEntry(CraftingUiApi.QueueEntrySnapshot item) {
+        int index = indexOfEntry(item);
+        if (index < 0) return;
+        ProductionQueue.get().clearLastDiagnosticPlan();
+        RtsUiApi.crafting().setSelectedQueueIndex(index);
+        navigate(Route.CRAFTING);
+        craftSubTab = "tree";
+        collapsedTreePaths.clear();
+        cachedFlatTreeRoot = null;
+        ui.setScrollOffset("craft_tree_nodes", 0);
+        lastSnapshotMs = 0;
     }
 
     // ======================== 主舞台路由分发器 ========================
@@ -1985,7 +1746,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
             case AI:         renderAi(x, y, w, h, mx, my); break;
             case CRAFTING:   renderCrafting(x, y, w, h, mx, my); break;
             case BLUEPRINTS: renderBlueprints(x, y, w, h, mx, my); break;
-            case STORAGE:    renderStorage(x, y, w, h, mx, my); break;
+            case STORAGE:    workAreaPage.render(x, y, w, h, mx, my); break;
             case LINES:      extraPages.renderLines(this.fontRendererObj, ui, x, y, w, h, mx, my, stageScroll, toast, new Runnable() {
                 @Override public void run() { openBuilderScreenForRegionDraft(); }
             }); break;
@@ -1999,485 +1760,123 @@ public final class LiquidCommanderScreen extends GuiContainer {
         }
     }
 
-    // ======================== 路由 1：总览首页 HOME（1:1 定稿 TRM-UI Web 预览布局） ========================
-
     private void renderHome(int x, int y, int w, int h, int mx, int my) {
-        final RtsTheme.Palette pal = RtsTheme.resolvedPalette();
-        final RtsTheme.ThemeDef activeTheme = RtsTheme.active();
-        final RtsUiApi.GlobalStatusSnapshot gs = cachedGlobalStatus != null ? cachedGlobalStatus : RtsUiApi.get().getGlobalStatus();
-        final CraftingUiApi.ActiveJobSnapshot job = cachedActiveJob != null ? cachedActiveJob : CraftingUiApi.ActiveJobSnapshot.idle();
-        final OreSimUiApi.OreSimStatusSnapshot oreSt = cachedOreStatus != null ? cachedOreStatus : RtsUiApi.oresim().getStatus();
-        final CropsUiApi.CropsStatusSnapshot cropSt = cachedCropsStatus != null ? cachedCropsStatus : RtsUiApi.crops().getStatus();
-        final StorageUiApi.StorageConfigSnapshot storageCfg = cachedStorageCfg != null ? cachedStorageCfg : RtsUiApi.storage().getConfig();
-
-        RtsTrueTypeFont fHero = RtsTrueTypeFont.bold(19.0f);
-        RtsTrueTypeFont fSecTitle = RtsTrueTypeFont.bold(13.5f);
-        RtsTrueTypeFont fBold = RtsTrueTypeFont.bold(13.0f);
-        RtsTrueTypeFont fBig = RtsTrueTypeFont.bold(17.5f);
-        RtsTrueTypeFont fReg = RtsTrueTypeFont.regular(12.0f);
-        RtsTrueTypeFont fSub = RtsTrueTypeFont.regular(11.0f);
-        RtsTrueTypeFont fMono = RtsTrueTypeFont.mono(11.0f, true);
-
-        // 计算纵向内容总高度，并在矮视口下提供平滑滚轮滚动
-        int headerH = 42;
-        int resumeH = gs.hasRecoverableJob ? 54 : 0;
-        int resumeGap = gs.hasRecoverableJob ? 8 : 0;
-        int heroH = 140;
-        int statH = 68;
-        int bottomTitleH = 20;
-        int bottomCardsH = 156;
-        int totalH = headerH + 8 + resumeH + resumeGap + heroH + 8 + statH + 10 + bottomTitleH + 4 + bottomCardsH + 4;
-
-        int stepPx = 28;
-        int visSteps = Math.max(1, h / stepPx);
-        int totalSteps = totalH <= h ? visSteps : ((totalH + stepPx - 1) / stepPx);
-        int scrollSteps = ui.registerScrollRegion("home_scroll", x, y, w, h, totalSteps, visSteps);
-        int maxOffset = Math.max(0, totalH - h);
-        int scrollOffsetPx = Math.min(maxOffset, scrollSteps * stepPx);
-        int cwArea = totalH > h ? (w - 8) : w;
-
-        LiquidGlassRenderer.pushClip(this.mc, x - 2, y - 2, w + 4, h + 4);
-        try {
-            int curY = y - scrollOffsetPx;
-
-            // ---- 第 1 栏：页眉（主标题 + 实时坐标/维度 + 右侧 4 个快捷操作按钮） ----
-            boolean narrowHdr = cwArea < 760;
-            String hdrTitle = (narrowHdr && gs.hasRecoverableJob)
-                    ? RtsI18n.zhEn("基地总览 · RtsUiApi", "Overview · RtsUiApi")
-                    : RtsI18n.zhEn("基地总览与工作流 · RtsUiApi", "Base Overview & Workflow · RtsUiApi");
-
-            String posTxt = gs.playerPos != null
-                    ? RtsI18n.zhEn("坐标 (" + gs.playerPos.x + ", " + gs.playerPos.y + ", " + gs.playerPos.z + ")",
-                            "Pos (" + gs.playerPos.x + ", " + gs.playerPos.y + ", " + gs.playerPos.z + ")")
-                    : RtsI18n.zhEn("未进入世界", "Not in world");
-            String dimTxt = gs.dimensionId == 0 ? RtsI18n.zhEn("主世界", "Overworld")
-                    : (gs.dimensionId == -1 ? RtsI18n.zhEn("下界", "Nether")
-                    : (gs.dimensionId == 1 ? RtsI18n.zhEn("末地", "The End") : ("DIM " + gs.dimensionId)));
-            String subLine = RtsI18n.zhEn(
-                    "纯客户端 GTNH-RTS v" + RtsUiApi.get().getModVersion() + " · " + posTxt + " · " + dimTxt,
-                    "Pure-Client GTNH-RTS v" + RtsUiApi.get().getModVersion() + " · " + posTxt + " · " + dimTxt);
-
-            int btnStopW = narrowHdr ? 92 : 94;
-            int btn3dW = narrowHdr ? 100 : 126;
-            int btnScanW = narrowHdr ? 92 : 94;
-            int btnResW = gs.hasRecoverableJob ? (narrowHdr ? 92 : 118) : 0;
-            int rx = x + cwArea;
-            int hBtnY = curY + 4;
-
-            rx -= btnStopW;
-            ui.drawIconTextButton(rx, hBtnY, btnStopW, 30, RtsIcons.Icon.STOP,
-                    RtsI18n.zhEn("一键全停", "Stop All"), "danger", mx, my, new Runnable() {
-                @Override
-                public void run() {
-                    RtsUiApi.get().stopAll(true);
-                    MuoniumIslandBridge.publishNotice(RtsI18n.zhEn("一键急停", "Emergency Stop"),
-                            RtsI18n.zhEn("全部自动化与 3D 建造已停止", "All automation & 3D building stopped"), "err");
-                    showToast(RtsI18n.zhEn("已触发一键全停 [" + com.gtnhrts.client.RtsKeyHandler.stopAllKeyLabel() + "]",
-                            "Stopped all tasks [" + com.gtnhrts.client.RtsKeyHandler.stopAllKeyLabel() + "]"));
-                    refreshSnapshotsIfNeeded(true);
-                }
-            }, null);
-
-            rx -= (btn3dW + 6);
-            ui.drawIconTextButton(rx, hBtnY, btn3dW, 30, RtsIcons.Icon.CUBE_3D,
-                    narrowHdr ? RtsI18n.zhEn("3D 建造台", "3D Build") : RtsI18n.zhEn("3D 建造工作台", "3D Builder"),
-                    gs.hasRecoverableJob ? "ghost" : "primary", mx, my, new Runnable() {
-                        @Override public void run() { openBuilderScreen(UnifiedCommandDock.DockTab.WORLD); }
-                    }, null);
-
-            rx -= (btnScanW + 6);
-            ui.drawIconTextButton(rx, hBtnY, btnScanW, 30, RtsIcons.Icon.RESUME,
-                    RtsI18n.zhEn("扫描站点", "Scan Base"), "ghost", mx, my, new Runnable() {
-                @Override
-                public void run() {
-                    int n = RtsUiApi.crafting().scanStationsAroundPlayer();
-                    showToast(RtsI18n.zhEn("已扫描周边站点：发现 " + n + " 个", "Scanned nearby stations: " + n + " found"));
-                    refreshSnapshotsIfNeeded(true);
-                }
-            }, null);
-
-            if (gs.hasRecoverableJob) {
-                rx -= (btnResW + 6);
-                ui.drawIconTextButton(rx, hBtnY, btnResW, 30, RtsIcons.Icon.RESUME,
-                        narrowHdr ? RtsI18n.zhEn("恢复任务", "Resume") : RtsI18n.zhEn("恢复中断任务", "Resume Job"),
-                        "primary", mx, my, new Runnable() {
-                            @Override
-                            public void run() {
-                                showToast(RtsUiApi.get().resumeInterruptedJob().message);
-                                refreshSnapshotsIfNeeded(true);
-                            }
-                        }, null);
-            }
-            String trimmedHdrTitle = fHero.trim(hdrTitle, Math.max(120, rx - x - 12));
-            if (activeTheme.trueGlass) fHero.drawShadow(trimmedHdrTitle, x, curY, pal.ink);
-            else fHero.draw(trimmedHdrTitle, x, curY, pal.ink);
-            fSub.draw(fSub.trim(subLine, Math.max(120, rx - x - 12)), x, curY + 24, pal.muted);
-            curY += headerH + 8;
-
-            // ---- 第 2 栏：可恢复断点作业横幅（RtsWorkflowResume） ----
-            if (gs.hasRecoverableJob) {
-                LiquidGlassRenderer.drawSdfPanel(x, curY, cwArea, resumeH, 12.0,
-                        pal.trmAccentSoft(), pal.trmAccentSoft(), RtsTheme.withAlpha(pal.accent, 0.45f), 1.0f,
-                        0f, 0f, 0f, 0f, -1f);
-                ui.drawChip(this.fontRendererObj, x + 14, curY + 7,
-                        RtsI18n.zhEn("断点续做可用 · RtsWorkflowResume", "Resume Available · RtsWorkflowResume"), "accent");
-                String recText = RtsI18n.zhEn(
-                        "上次中断任务：" + (gs.recoverableSummary.isEmpty() ? "未完成生产流程" : gs.recoverableSummary),
-                        "Interrupted job: " + (gs.recoverableSummary.isEmpty() ? "Unfinished crafting workflow" : gs.recoverableSummary));
-                fReg.draw(fReg.trim(recText, cwArea - 134), x + 14, curY + 31, pal.ink);
-                ui.drawIconTextButton(x + cwArea - 104, curY + 12, 90, 30, RtsIcons.Icon.PLAY,
-                        RtsI18n.zhEn("立即续做", "Resume"), "primary", mx, my, new Runnable() {
-                    @Override
-                    public void run() {
-                        showToast(RtsUiApi.get().resumeInterruptedJob().message);
-                        refreshSnapshotsIfNeeded(true);
-                    }
-                }, null);
-                curY += resumeH + resumeGap;
-            }
-
-            // ---- 第 3 栏：双列核心概览行（当前合成卡片 + 四通道实时工作流卡片） ----
-            int colGap = 12;
-            int leftW = (cwArea - colGap) / 2;
-            int rightX = x + leftW + colGap;
-            int rightW = cwArea - leftW - colGap;
-
-            // 左侧核心卡片：当前生产状态与快捷跳转
-            ui.drawCard(x, curY, leftW, heroH, false);
-            final boolean jobPaused = job.active && job.isPausedOrSuspended();
-            final boolean isRunning = (job.active && !jobPaused) || (!job.active && RtsUiApi.crafting().isRunningQueue());
-            CraftingUiApi.QueueEntrySnapshot topQueue = !cachedQueueEntries.isEmpty() ? cachedQueueEntries.get(0) : null;
-            String prodChip = jobPaused
-                    ? (job.furnaceReadyForResume
-                            ? RtsI18n.zhEn("烧制完成 · 待继续", "Smelting Done · Ready")
-                            : RtsI18n.zhEn("任务已暂停 / 挂起", "Job Paused / Suspended"))
-                    : (isRunning
-                            ? RtsI18n.zhEn("并行生产中 · " + Math.max(1, job.runningMachineCount) + " 台运行",
-                                    "Crafting · " + Math.max(1, job.runningMachineCount) + " Active")
-                            : (topQueue != null
-                                    ? RtsI18n.zhEn("待产就绪 · " + cachedQueueEntries.size() + " 项排队",
-                                            "Queue Ready · " + cachedQueueEntries.size() + " Queued")
-                                    : RtsI18n.zhEn("生产队列空闲", "Production Queue Idle")));
-            ui.drawChip(this.fontRendererObj, x + 14, curY + 12, prodChip,
-                    jobPaused ? "warn" : (isRunning ? "accent" : "muted"));
-
-            String heroTitle = job.active
-                    ? (job.targetName + " ×" + job.targetCount)
-                    : (topQueue != null ? (topQueue.displayName + " ×" + topQueue.count) : RtsI18n.zhEn("当前无活跃任务", "No Active Job"));
-            String heroSub;
-            double heroProg = 0.0;
-            if (job.active) {
-                heroProg = job.totalStages > 0 ? Math.min(1.0, (double) job.completedStages / job.totalStages) : 0.15;
-                String stepDesc = jobPaused
-                        ? (job.furnaceReadyForResume
-                                ? RtsI18n.zhEn("烧制已完成，点击继续收集", "Smelting complete, click to collect")
-                                : RtsI18n.zhEn("已暂停（保留进度与运行中熔炉）", "Paused (progress & active furnaces kept)"))
-                        : (job.currentStepText.isEmpty() ? RtsI18n.zhEn("自动分配工位中", "Assigning stations...") : job.currentStepText);
-                heroSub = stepDesc + RtsI18n.zhEn(" · 阶段 ", " · Stage ") + job.completedStages + "/" + job.totalStages;
-            } else if (topQueue != null) {
-                int stg = topQueue.lastPlan != null ? topQueue.lastPlan.stages.size() : 0;
-                heroSub = (topQueue.lastPlan != null && topQueue.lastPlan.success
-                        ? RtsI18n.zhEn("原料规划就绪", "Plan ready")
-                        : RtsI18n.zhEn("待扫描或补料", "Needs scan or inputs"))
-                        + RtsI18n.zhEn(" · 阶段 0/" + stg + " · 点击启动全部", " · Stage 0/" + stg + " · Click Run Queue");
-            } else {
-                heroSub = RtsI18n.zhEn("点击两侧 NEI 物品，或前往队列与蓝图库下单", "Click NEI items or open Queue / Blueprints to start");
-            }
-
-            int badgeX = x + leftW - 56;
-            int badgeY = curY + 14;
-            LiquidGlassRenderer.drawRoundedRect(badgeX, badgeY, 42, 42, 10.0,
-                    isRunning ? pal.accent : ((jobPaused || topQueue != null) ? pal.trmWarn() : pal.trmChipNeutralBg()));
-            if (topQueue != null && topQueue.iconStack != null) {
-                LiquidWidgets.drawItemStack(this.mc, this.fontRendererObj, topQueue.iconStack, badgeX + 9, badgeY + 9);
-            } else {
-                RtsTrueTypeFont fBg = RtsTrueTypeFont.bold(15.0f);
-                fBg.drawCentered(isRunning ? RtsI18n.zhEn("产", "GO") : (jobPaused ? RtsI18n.zhEn("暂", "II") : "GT"),
-                        badgeX + 21, badgeY + 21 - fBg.height() * 0.5,
-                        (isRunning || jobPaused || topQueue != null) ? pal.onAccent() : pal.muted);
-            }
-
-            int heroTxtMax = Math.max(80, leftW - 76);
-            fBig.draw(fBig.trim(heroTitle, heroTxtMax), x + 14, curY + 36, pal.ink);
-            fSub.draw(fSub.trim(heroSub, heroTxtMax), x + 14, curY + 59, pal.muted);
-            ui.drawProgressBar(x + 14, curY + 79, leftW - 28, 6, heroProg, jobPaused ? pal.trmWarn() : pal.accent);
-
-            int lbY = curY + 98;
-            int lbGap = 6;
-            int lbAvail = leftW - 28 - lbGap * 3;
-            boolean compactHeroBtns = leftW < 365;
-            int lb1, lb2, lb3, lb4;
-            String runLbl, treeLbl, bpLbl;
-            if (compactHeroBtns) {
-                lb1 = Math.max(82, lbAvail * 33 / 100);
-                lb2 = Math.max(54, lbAvail * 22 / 100);
-                lb3 = Math.max(54, lbAvail * 22 / 100);
-                lb4 = Math.max(50, lbAvail - lb1 - lb2 - lb3);
-                runLbl = jobPaused ? RtsI18n.zhEn("继续", "Resume") : (isRunning ? RtsI18n.zhEn("暂停", "Pause") : RtsI18n.zhEn("执行队列", "Run"));
-                treeLbl = RtsI18n.zhEn("配方树", "Tree");
-                bpLbl = RtsI18n.zhEn("蓝图库", "Plans");
-            } else {
-                lb1 = Math.min(112, lbAvail * 30 / 100);
-                lb2 = Math.min(92, lbAvail * 24 / 100);
-                lb3 = Math.min(104, lbAvail * 26 / 100);
-                lb4 = Math.max(66, lbAvail - lb1 - lb2 - lb3);
-                runLbl = jobPaused ? RtsI18n.zhEn("继续任务", "Resume") : (isRunning ? RtsI18n.zhEn("暂停任务", "Pause") : RtsI18n.zhEn("执行队列", "Run Queue"));
-                treeLbl = RtsI18n.zhEn("合成配方树", "Recipe Tree");
-                bpLbl = RtsI18n.zhEn("蓝图与Planner", "Blueprints");
-            }
-            ui.drawIconTextButton(x + 14, lbY, lb1, 30, isRunning ? RtsIcons.Icon.PAUSE : RtsIcons.Icon.PLAY,
-                    runLbl, "primary", mx, my, new Runnable() {
-                        @Override
-                        public void run() {
-                            if (job.active || TaskManager.get().isAutoControlActive()) {
-                                String msg = TaskManager.get().togglePauseOrStopFromHotkey();
-                                if (msg != null && !msg.isEmpty()) showToast(msg);
-                            } else {
-                                showToast(RtsUiApi.crafting().startQueueAll().message);
-                            }
-                            refreshSnapshotsIfNeeded(true);
-                        }
-                    }, null);
-            ui.drawIconTextButton(x + 14 + lb1 + lbGap, lbY, lb2, 30, null, treeLbl, "ghost", mx, my, new Runnable() {
-                @Override public void run() { craftSubTab = "tree"; navigate(Route.CRAFTING); }
-            }, null);
-            ui.drawIconTextButton(x + 14 + lb1 + lb2 + lbGap * 2, lbY, lb3, 30, null, bpLbl, "ghost", mx, my, new Runnable() {
-                @Override public void run() { navigate(Route.BLUEPRINTS); }
-            }, null);
-            ui.drawIconTextButton(x + 14 + lb1 + lb2 + lb3 + lbGap * 3, lbY, lb4, 30, RtsIcons.Icon.AI_SPARK, "AI", "ghost", mx, my, new Runnable() {
-                @Override public void run() { navigate(Route.AI); }
-            }, null);
-
-            // 右侧核心卡片：四通道实时工作流监控
-            ui.drawCard(rightX, curY, rightW, heroH, false);
-            ui.drawChip(this.fontRendererObj, rightX + 14, curY + 12,
-                    RtsI18n.zhEn("四通道实时工作流 · Workflow", "4-Channel Live Workflow"), "ok");
-            String lookedDisp = (cachedLookedBlockName == null || cachedLookedBlockName.isEmpty())
-                    ? RtsI18n.zhEn("无", "None") : cachedLookedBlockName;
-            String lookStr = RtsI18n.zhEn("准星：", "Target: ") + lookedDisp;
-            int lookMaxW = Math.max(60, rightW - 210);
-            String lookTrim = fSub.trim(lookStr, lookMaxW);
-            fSub.draw(lookTrim, rightX + rightW - 14 - fSub.width(lookTrim), curY + 15, pal.muted);
-
-            int tileGap = 8;
-            int tileW = (rightW - 28 - tileGap) / 2;
-            int tileH = 26;
-            int tRow1Y = curY + 40;
-            int tRow2Y = curY + 70;
-            String specState = gs.cropsActive
-                    ? RtsI18n.zhEn("农田运行", "Crops")
-                    : (gs.beesActive ? RtsI18n.zhEn("养蜂中", "Bees")
-                    : (gs.tc4Busy ? RtsI18n.zhEn("TC4求解", "TC4") : RtsI18n.zhEn("就绪", "Ready")));
-            String minerVal = gs.oreMinerActive
-                    ? (oreSt.minerStatus.isEmpty() ? RtsI18n.zhEn("挖矿中", "Mining") : oreSt.minerStatus)
-                    : RtsI18n.zhEn("待机", "Idle");
-            drawWorkflowTile(rightX + 14, tRow1Y, tileW, tileH, RtsI18n.zhEn("幽灵投影", "Projections"),
-                    gs.queuedProjections + " (" + (cachedAutoBuild ? RtsI18n.zhEn("自建开", "Auto") : RtsI18n.zhEn("停", "Off")) + ")", pal, fSub, fMono);
-            drawWorkflowTile(rightX + 14 + tileW + tileGap, tRow1Y, tileW, tileH, RtsI18n.zhEn("安全拆除", "Demolish"),
-                    gs.queuedDemolitions + RtsI18n.zhEn(" (防3x3)", " (1x1 Safe)"), pal, fSub, fMono);
-            drawWorkflowTile(rightX + 14, tRow2Y, tileW, tileH, RtsI18n.zhEn("种子挖矿", "Ore Miner"), minerVal, pal, fSub, fMono);
-            drawWorkflowTile(rightX + 14 + tileW + tileGap, tRow2Y, tileW, tileH, RtsI18n.zhEn("农/蜂/TC4", "Crops/Bees"), specState, pal, fSub, fMono);
-
-            int rbY = curY + 98;
-            ui.drawIconTextButton(rightX + 14, rbY, 114, 30, RtsIcons.Icon.CUBE_3D,
-                    RtsI18n.zhEn("进入 3D 建造", "3D Builder"), "primary", mx, my, new Runnable() {
-                @Override public void run() { openBuilderScreen(UnifiedCommandDock.DockTab.WORLD); }
-            }, null);
-            ui.drawIconTextButton(rightX + 136, rbY, 96, 30, RtsIcons.Icon.WORLD,
-                    RtsI18n.zhEn("世界导航", "World Nav"), "ghost", mx, my, new Runnable() {
-                @Override public void run() { navigate(Route.WORLD); }
-            }, null);
-            curY += heroH + 8;
-
-            // ---- 第 4 栏：4 张可点击统计指标卡片（1:1 Web 预览版） ----
-            int sGap = 10;
-            int sW = (cwArea - sGap * 3) / 4;
-            drawWebStatCard(x, curY, sW, statH,
-                    RtsI18n.zhEn("AI 指挥官 & HTTP", "AI Commander & HTTP"),
-                    gs.aiLocalServerRunning ? (":" + gs.aiLocalServerPort) : RtsI18n.zhEn("已停", "Off"),
-                    RtsI18n.zhEn("26 项工具 · " + (gs.aiBusy ? "执行中" : "就绪"), "26 Tools · " + (gs.aiBusy ? "Busy" : "Ready")),
-                    Route.AI, pal, mx, my);
-            drawWebStatCard(x + (sW + sGap), curY, sW, statH,
-                    RtsI18n.zhEn("蓝图库 & Planner", "Blueprints & Planner"),
-                    RtsI18n.zhEn(cachedBpCount + " 蓝图 / " + cachedPlannerCount + " 链",
-                            cachedBpCount + " BP / " + cachedPlannerCount + " Plans"),
-                    RtsI18n.zhEn("采集 · 清点缺料 · 一键投射", "Capture · BOM · 3D Project"),
-                    Route.BLUEPRINTS, pal, mx, my);
-            drawWebStatCard(x + (sW + sGap) * 2, curY, sW, statH,
-                    RtsI18n.zhEn("站点 & 箱子名单", "Stations & Storage"),
-                    RtsI18n.zhEn(gs.stationCount + " 站 / " + gs.readableStorageCount + " 箱",
-                            gs.stationCount + " Stn / " + gs.readableStorageCount + " Box"),
-                    RtsI18n.zhEn("模式: " + formatStorageFilterMode(storageCfg.mode) + " · " + (gs.hasAe2WirelessTerminal ? "AE2直连" : "本地"),
-                            "Mode: " + formatStorageFilterMode(storageCfg.mode) + " · " + (gs.hasAe2WirelessTerminal ? "AE2" : "Local")),
-                    Route.STORAGE, pal, mx, my);
-            drawWebStatCard(x + (sW + sGap) * 3, curY, sW, statH,
-                    RtsI18n.zhEn("特色与产线", "Lines & Special"),
-                    RtsI18n.zhEn(cachedEnabledLineCount + " 产线 · " + cachedVeinCount + " 矿脉",
-                            cachedEnabledLineCount + " Lines · " + cachedVeinCount + " Veins"),
-                    RtsI18n.zhEn("ESP:" + (oreSt.espEnabled ? oreSt.espStyle.displayLabel() : "关") + " · 匠魂就绪",
-                            "ESP:" + (oreSt.espEnabled ? oreSt.espStyle.displayLabel() : "Off") + " · TiC Ready"),
-                    Route.SPECIAL, pal, mx, my);
-            curY += statH + 10;
-
-            // ---- 第 5 栏：设施分布环形图 + 3 项子系统实时快捷开关 ----
-            String goLink = RtsI18n.zhEn("进入站点与产线 →", "Stations & Lines →");
-            int goW = (int) Math.ceil(fSub.width(goLink)) + 8;
-            fSecTitle.draw(fSecTitle.trim(
-                    RtsI18n.zhEn("基地设施分布与子系统快捷控制", "Base Facility Breakdown & Quick Controls"),
-                    Math.max(100, cwArea - goW - 12)), x, curY, pal.ink);
-            fSub.draw(goLink, x + cwArea - goW, curY + 2, pal.trmAccentText());
-            ui.addHit(x + cwArea - goW - 4, curY - 2, goW + 8, 22, new Runnable() {
-                @Override public void run() { navigate(Route.STORAGE); }
-            });
-            curY += bottomTitleH + 4;
-
-            // 左侧卡片：2x Hi-DPI 抗锯齿多段环形图 + 4 行图例
-            ui.drawCard(x, curY, leftW, bottomCardsH, false);
-            int storageCnt = gs.readableStorageCount;
-            int gtSingle = cachedGtSingleCount;
-            int gtMulti = cachedGtMultiCount;
-            int lineCnt = cachedEnabledLineCount;
-            int totalFac = storageCnt + gtSingle + gtMulti + lineCnt;
-
-            int ringSz = Math.min(118, Math.max(92, leftW / 3));
-            int ringX = x + 18;
-            int ringY = curY + (bottomCardsH - ringSz) / 2;
-            int[] segVals = { storageCnt, gtSingle, gtMulti, lineCnt };
-            int[] segCols = { pal.accent, pal.trmOk(), pal.trmWarn(), pal.trmDanger() };
-            LiquidGlassRenderer.drawDonutRing(ringX, ringY, ringSz, 14.0,
-                    RtsTheme.withAlpha(pal.muted, 0.22f), segVals, segCols);
-
-            RtsTrueTypeFont fRingNum = RtsTrueTypeFont.bold(15.0f);
-            RtsTrueTypeFont fRingSub = RtsTrueTypeFont.regular(10.0f);
-            fRingNum.drawCentered(RtsI18n.zhEn(totalFac + " 设施", totalFac + " Total"),
-                    ringX + ringSz * 0.5, ringY + ringSz * 0.5 - 12, pal.ink);
-            fRingSub.drawCentered(RtsI18n.zhEn("可读仓储 " + storageCnt, "Storage " + storageCnt),
-                    ringX + ringSz * 0.5, ringY + ringSz * 0.5 + 4, pal.muted);
-
-            int legX = ringX + ringSz + 20;
-            int legW = Math.max(80, (x + leftW - 16) - legX);
-            String[][] legend = {
-                    { RtsI18n.zhEn("可读仓储 / AE2", "Readable Storage / AE2"), RtsI18n.zhEn(storageCnt + " 容器", String.valueOf(storageCnt)) },
-                    { RtsI18n.zhEn("格雷单机工作站", "GT Singleblocks"), RtsI18n.zhEn(gtSingle + " 台", String.valueOf(gtSingle)) },
-                    { RtsI18n.zhEn("多方块控制器", "GT Multiblocks"), RtsI18n.zhEn(gtMulti + " 座", String.valueOf(gtMulti)) },
-                    { RtsI18n.zhEn("已启用自定义产线", "Enabled Prod. Lines"), RtsI18n.zhEn(lineCnt + " 条", String.valueOf(lineCnt)) }
+        var pal = RtsTheme.resolvedPalette();
+        var gs = cachedGlobalStatus;
+        var title = RtsTrueTypeFont.bold(18);
+        var label = RtsTrueTypeFont.bold(13);
+        var sub = RtsTrueTypeFont.regular(11.5f);
+        title.draw(Route.HOME.label(), x, y, pal.ink);
+        if (gs == null) return;
+        if (gs.playerPos != null) {
+            String pos = gs.playerPos.x + ", " + gs.playerPos.y + ", " + gs.playerPos.z;
+            String dim = switch (gs.dimensionId) {
+                case 0 -> RtsI18n.zhEn("主世界", "Overworld");
+                case -1 -> RtsI18n.zhEn("下界", "Nether");
+                case 1 -> RtsI18n.zhEn("末地", "The End");
+                default -> "DIM " + gs.dimensionId;
             };
-            int legStartY = curY + (bottomCardsH - 4 * 28) / 2;
-            for (int i = 0; i < 4; i++) {
-                int ly = legStartY + i * 28;
-                LiquidGlassRenderer.drawRoundedRect(legX, ly + 8, 8, 8, 4.0, segCols[i]);
-                int cntW = (int) Math.ceil(fMono.width(legend[i][1])) + 6;
-                fReg.draw(fReg.trim(legend[i][0], Math.max(40, legW - cntW - 14)), legX + 14, ly + 4, pal.ink);
-                fMono.draw(legend[i][1], legX + legW - cntW + 4, ly + 5, pal.muted);
+            String text = dim + "   " + pos;
+            sub.draw(text, x + w - 42 - sub.width(text), y + 7, pal.muted);
+            if (mx >= x + w - 220 && mx < x + w - 42 && my >= y && my < y + 26) {
+                ui.deferTooltip(RtsI18n.zhEn("准星指向 ", "Looking at ") + cachedLookedBlockName, mx, my);
             }
-
-            // 右侧卡片：3 行真实可交互子系统快捷开关
-            ui.drawCard(rightX, curY, rightW, bottomCardsH, false);
-            int rowH = bottomCardsH / 3;
-            int txtMax = Math.max(80, rightW - 78);
-
-            // 开关 1：OreSim 3D 地质雷达透视 ESP
-            int r0Y = curY;
-            fBold.draw(fBold.trim(RtsI18n.zhEn("矿脉 / 油田 3D 雷达透视", "Ore Vein & Oilfield 3D Radar ESP"), txtMax), rightX + 16, r0Y + 9, pal.ink);
-            String espSub = RtsI18n.zhEn(
-                    oreSt.espRangeBlocks + " 格内已锁定 " + cachedVeinCount + " 处矿脉 · "
-                            + (oreSt.espEnabled ? oreSt.espStyle.displayLabel() : "已关闭"),
-                    cachedVeinCount + " veins within " + oreSt.espRangeBlocks + "m · "
-                            + (oreSt.espEnabled ? oreSt.espStyle.displayLabel() : "Disabled"));
-            fSub.draw(fSub.trim(espSub, txtMax), rightX + 16, r0Y + 26, pal.muted);
-            ui.drawSwitch("home_sw_esp", rightX + rightW - 56, r0Y + (rowH - 20) / 2, oreSt.espEnabled, new Runnable() {
-                @Override
-                public void run() {
-                    boolean next = !RtsUiApi.oresim().getStatus().espEnabled;
-                    RtsUiApi.oresim().setEspEnabled(next);
-                    lastSnapshotMs = 0L;
-                    String styleDisp = RtsUiApi.oresim().getStatus().espStyle.displayLabel();
-                    showToast(next
-                            ? RtsI18n.zhEn("已开启矿脉 3D 雷达透视 (" + styleDisp + ")", "Enabled Ore 3D Radar ESP (" + styleDisp + ")")
-                            : RtsI18n.zhEn("已关闭矿脉 3D 雷达透视", "Disabled Ore 3D Radar ESP"));
-                }
-            });
-            LiquidGlassRenderer.drawRoundedRect(rightX + 14, r0Y + rowH, rightW - 28, 1.0, 0.5, pal.trmHairline());
-
-            // 开关 2：CropsNH 自动育种与杂交
-            int r1Y = curY + rowH;
-            fBold.draw(fBold.trim(RtsI18n.zhEn("CropsNH 农田自动杂交托管", "CropsNH Auto-Breeding & Harvest"), txtMax), rightX + 16, r1Y + 9, pal.ink);
-            CropsFarmZone firstZone = cropSt.active ? cropSt.activeZone : RtsUiApi.crops().getZone(extraPages.cropSelection().main);
-            String zLabel = firstZone != null
-                    ? ((firstZone.name != null && !firstZone.name.trim().isEmpty()) ? firstZone.name.trim() : firstZone.id)
-                    : RtsI18n.zhEn("未划区", "No Zone");
-            String cropSub = RtsI18n.zhEn(
-                    "区域 [" + zLabel + "] · " + (cropSt.active ? ("运行中 · " + cropSt.statusText) : "待机（点开关启动）"),
-                    "Zone [" + zLabel + "] · " + (cropSt.active ? ("Running · " + cropSt.statusText) : "Idle (toggle to start)"));
-            fSub.draw(fSub.trim(cropSub, txtMax), rightX + 16, r1Y + 26, pal.muted);
-            ui.drawSwitch("home_sw_crops", rightX + rightW - 56, r1Y + (rowH - 20) / 2, cropSt.active, new Runnable() {
-                @Override
-                public void run() {
-                    CropsUiApi crApi = RtsUiApi.crops();
-                    if (crApi.getStatus().active) {
-                        crApi.stop();
-                        showToast(RtsI18n.zhEn("已停止 CropsNH 农田自动杂交", "Stopped CropsNH auto-breeding"));
-                    } else {
-                        if (extraPages.cropSelection().target.isEmpty() || firstZone == null) {
-                            extraPages.specialTab = "crops";
-                            navigate(Route.SPECIAL);
-                            showToast("请先选择目标作物和主田");
-                        } else {
-                            extraPages.startSelectedFarm(LiquidCommanderScreen.this::showToast);
-                        }
-                    }
-                    refreshSnapshotsIfNeeded(true);
-                }
-            });
-            LiquidGlassRenderer.drawRoundedRect(rightX + 14, r1Y + rowH, rightW - 28, 1.0, 0.5, pal.trmHairline());
-
-            // 开关 3：全息投影自动建造 + AE2 直连拉料
-            int r2Y = curY + rowH * 2;
-            fBold.draw(fBold.trim(RtsI18n.zhEn("幽灵投影自动建造与 AE2 直拉", "Ghost Projection Auto-Build & AE2 Pull"), txtMax), rightX + 16, r2Y + 9, pal.ink);
-            fSub.draw(fSub.trim(RtsI18n.zhEn("幽灵投影就绪时自动补齐单/多方块", "Auto-places singleblocks & multiblocks when projected"), txtMax), rightX + 16, r2Y + 26, pal.muted);
-            ui.drawSwitch("home_sw_autobuild", rightX + rightW - 56, r2Y + (rowH - 20) / 2, cachedAutoBuild, new Runnable() {
-                @Override
-                public void run() {
-                    boolean next = RtsUiApi.projection().toggleAutoBuild();
-                    showToast(next
-                            ? RtsI18n.zhEn("已开启幽灵投影自动建造", "Enabled Ghost Projection Auto-Build")
-                            : RtsI18n.zhEn("已暂停幽灵投影自动建造", "Paused Ghost Projection Auto-Build"));
-                    refreshSnapshotsIfNeeded(true);
-                }
-            });
-
-            if (totalH > h) {
-                ui.drawThinScrollBar(x + w - 5, y + 2, h - 4, scrollSteps, visSteps, totalSteps);
-            }
-        } finally {
-            LiquidGlassRenderer.popClip();
         }
+        ui.icon(x + w - 30, y, 30, RtsIcons.Icon.REFRESH, "text", RtsI18n.zhEn("重扫附近站点", "Scan nearby stations"),
+                mx, my, () -> {
+                    int count = RtsUiApi.crafting().scanStationsAroundPlayer();
+                    refreshStationsSnapshot();
+                    lastSnapshotMs = 0;
+                    showToast(RtsI18n.zhEn("发现 " + count + " 个站点", "Found " + count + " stations"));
+                });
+
+        int by = y + 40;
+        int bh = h - 40;
+        int rightW = Math.min(304, Math.max(210, w / 3));
+        int leftW = w - rightW - 12;
+        int rx = x + w - rightW;
+        ui.drawCard(x, by, leftW, bh, false);
+        label.draw(RtsI18n.zhEn("生产队列", "Queue") + "  " + cachedQueueEntries.size(), x + 16, by + 15, pal.ink);
+        ui.icon(x + leftW - 78, by + 7, 30, RtsIcons.Icon.PLUS, "text", RtsI18n.zhEn("添加物品", "Add item"),
+                mx, my, this::searchForItem);
+        ui.icon(x + leftW - 42, by + 7, 30, RtsIcons.Icon.CHEVRON_RIGHT, "text", RtsI18n.zhEn("管理队列", "Manage queue"),
+                mx, my, () -> openCraftingSubTab("queue"));
+        int rowsY = by + 48;
+        if (gs.hasRecoverableJob) {
+            int rw = leftW - 24;
+            ui.drawRow(x + 12, rowsY, rw, 38, true, false);
+            String msg = gs.recoverableSummary.isEmpty() ? RtsI18n.zhEn("有未完成的任务", "Interrupted job") : gs.recoverableSummary;
+            sub.draw(sub.trim(msg, rw - 110), x + 24, rowsY + 11, pal.ink);
+            ui.drawIconTextButton(x + leftW - 100, rowsY + 4, 82, 30, RtsIcons.Icon.RESUME,
+                    RtsI18n.zhEn("恢复", "Resume"), "on", mx, my, this::resumeJob, null);
+            rowsY += 44;
+        }
+        renderQueueRows(x + 10, rowsY, leftW - 20, y + h - rowsY - 10, mx, my, true);
+
+        int row = Math.min(52, (bh - 82) / 6);
+        int statsHeight = 34 + 3 * row;
+        ui.drawCard(rx, by, rightW, statsHeight, false);
+        String source = gs.hasAe2WirelessTerminal ? RtsI18n.zhEn("AE2 直连", "AE2 linked") : RtsI18n.zhEn("本地仓储", "Local storage");
+        sub.draw(source, rx + 16, by + 12, pal.muted);
+        String policy = cachedStorageCfg == null ? "" : formatStorageFilterMode(cachedStorageCfg.mode);
+        homeLink(rx, by + 30, rightW, row, mx, my, Route.STORAGE, RtsI18n.zhEn("可用仓储", "Storage"),
+                String.valueOf(gs.readableStorageCount), policy + " · " + gs.stationCount + RtsI18n.zhEn(" 个站点", " stations"));
+        homeLink(rx, by + 30 + row, rightW, row, mx, my, Route.LINES, RtsI18n.zhEn("启用产线", "Active lines"),
+                cachedEnabledLineCount + " / " + gs.productionLineCount,
+                RtsI18n.zhEn("单方块 " + cachedGtSingleCount + " · 多方块 " + cachedGtMultiCount,
+                        "Single blocks " + cachedGtSingleCount + " · Multiblocks " + cachedGtMultiCount));
+        homeLink(rx, by + 30 + 2 * row, rightW, row, mx, my, Route.BLUEPRINTS, Route.BLUEPRINTS.label(),
+                String.valueOf(cachedBpCount), "Planner  " + cachedPlannerCount);
+
+        int switchesY = by + statsHeight + 12;
+        ui.drawCard(rx, switchesY, rightW, 3 * row + 32, false);
+        sub.draw(RtsI18n.zhEn("快捷开关", "Quick controls"), rx + 16, switchesY + 10, pal.muted);
+        homeSwitch(rx, switchesY + 26, rightW, row, mx, my, Route.ORESIM, RtsI18n.zhEn("矿脉雷达", "Ore radar"),
+                cachedOreStatus != null && cachedOreStatus.espEnabled,
+                RtsI18n.zhEn("发现 " + cachedVeinCount + " 处矿脉", cachedVeinCount + " veins found"), () -> {
+                    var radar = RtsUiApi.oresim();
+                    radar.setEspEnabled(!radar.getStatus().espEnabled);
+                    lastSnapshotMs = 0;
+                });
+        homeSwitch(rx, switchesY + 26 + row, rightW, row, mx, my, Route.SPECIAL, RtsI18n.zhEn("自动杂交", "Breeding"),
+                cachedCropsStatus != null && cachedCropsStatus.active, gs.cropsStatus, () -> {
+                    var crops = RtsUiApi.crops();
+                    if (crops.getStatus().active) crops.stop();
+                    else if (extraPages.cropSelection().target.isEmpty() || crops.getZone(extraPages.cropSelection().main) == null) {
+                        extraPages.specialTab = "crops";
+                        navigate(Route.SPECIAL);
+                        showToast(RtsI18n.zhEn("请先选择目标作物和主田", "Choose a crop and a main field first"));
+                    } else extraPages.startSelectedFarm(this::showToast);
+                    lastSnapshotMs = 0;
+                });
+        homeSwitch(rx, switchesY + 26 + row * 2, rightW, row, mx, my, Route.WORLD,
+                RtsI18n.zhEn("自动建造", "Auto-build"), cachedAutoBuild,
+                RtsI18n.zhEn("待建 " + gs.queuedProjections + " · 待拆 " + gs.queuedDemolitions,
+                        "Build " + gs.queuedProjections + " · Remove " + gs.queuedDemolitions), this::toggleBuilding);
     }
 
-    private void drawWorkflowTile(int x, int y, int w, int h, String label, String val,
-                                  RtsTheme.Palette pal, RtsTrueTypeFont fSub, RtsTrueTypeFont fMono) {
-        ui.drawRow(x, y, w, h, false, false);
-        int vw = (int) Math.ceil(fMono.width(val)) + 8;
-        fSub.draw(fSub.trim(label, Math.max(36, w - vw - 14)), x + 8, y + (h - fSub.height()) * 0.5, pal.muted);
-        fMono.draw(fMono.trim(val, Math.max(32, w / 2)), x + w - Math.min(vw, w / 2) - 4, y + (h - fMono.height()) * 0.5, pal.ink);
+    private void homeLink(int x, int y, int w, int h, int mx, int my, Route page, String name, String value, String tip) {
+        var pal = RtsTheme.resolvedPalette();
+        var font = RtsTrueTypeFont.bold(13);
+        boolean hover = mx >= x + 6 && mx < x + w - 6 && my >= y && my < y + h;
+        if (hover) {
+            LiquidGlassRenderer.drawRoundedRect(x + 6, y, w - 12, h, 8, pal.trmInkHover());
+            ui.deferTooltip(page.label(), tip, mx, my);
+        }
+        RtsIcons.draw(page.icon, x + 24, y + h * 0.5, 17, pal.muted);
+        font.draw(name, x + 42, y + (h - font.height()) * 0.5, pal.ink);
+        font.draw(value, x + w - 18 - font.width(value), y + (h - font.height()) * 0.5, pal.trmAccentText());
+        ui.addHit(x + 6, y, w - 12, h, () -> navigate(page));
     }
 
-    private void drawWebStatCard(int x, int y, int w, int h, String label, String val, String sub,
-                                 final Route target, RtsTheme.Palette pal, int mx, int my) {
-        boolean hov = mx >= x && mx < x + w && my >= y && my < y + h;
-        ui.drawCard(x, y, w, h, hov);
-        RtsTrueTypeFont fLbl = RtsTrueTypeFont.regular(11.0f);
-        RtsTrueTypeFont fVal = RtsTrueTypeFont.bold(17.0f);
-        if (fVal.width(val) > (w - 22)) {
-            fVal = RtsTrueTypeFont.bold(14.5f);
-        }
-        RtsTrueTypeFont fSub = RtsTrueTypeFont.regular(10.5f);
-        fLbl.draw(fLbl.trim(label, w - 22), x + 11, y + 9, pal.muted);
-        fVal.draw(fVal.trim(val, w - 22), x + 11, y + 27, pal.ink);
-        fSub.draw(fSub.trim(sub, w - 22), x + 11, y + h - 20, pal.muted);
-        ui.addHit(x, y, w, h, new Runnable() {
-            @Override public void run() { navigate(target); }
-        });
+    private void homeSwitch(int x, int y, int w, int h, int mx, int my, Route page, String name, boolean on, String tip, Runnable toggle) {
+        var pal = RtsTheme.resolvedPalette();
+        var font = RtsTrueTypeFont.regular(12.5f);
+        RtsIcons.draw(page.icon, x + 24, y + h * 0.5, 17, on ? pal.trmAccentText() : pal.muted);
+        font.draw(font.trim(name, w - 104), x + 42, y + (h - font.height()) * 0.5, pal.ink);
+        if (mx >= x && mx < x + w && my >= y && my < y + h) ui.deferTooltip(name, tip, mx, my);
+        ui.addHit(x + 6, y, w - 68, h, () -> navigate(page));
+        ui.drawSwitch("home_" + page.name(), x + w - 54, y + (h - 20) / 2, on, toggle);
     }
 
     // ======================== 路由 2：AI 指挥官 ========================
@@ -2486,54 +1885,36 @@ public final class LiquidCommanderScreen extends GuiContainer {
         final AiUiApi ai = RtsUiApi.ai();
         AiUiApi.AiStateSnapshot st = cachedAiState != null ? cachedAiState : ai.getState();
         RtsTheme.Palette pal = RtsTheme.resolvedPalette();
-        RtsTrueTypeFont fTitle = RtsTrueTypeFont.bold(19f);
+        RtsTrueTypeFont fTitle = RtsTrueTypeFont.bold(18f);
         RtsTrueTypeFont fBold = RtsTrueTypeFont.bold(13f);
         RtsTrueTypeFont fReg = RtsTrueTypeFont.regular(12.5f);
         RtsTrueTypeFont fSub = RtsTrueTypeFont.regular(11.5f);
 
-        fTitle.draw(fTitle.trim(RtsI18n.zhEn("AI 指挥官 · AiUiApi", "AI Commander · AiUiApi"), Math.max(120, w - 198)), x, y, pal.ink);
-        AiUiApi.AiConfigSnapshot aiCfg = cachedAiConfig != null ? cachedAiConfig : ai.getConfig();
-        String aiSub = RtsI18n.zhEn(
-                "状态：" + (st.busy ? "执行中" : "就绪")
-                        + " · 模型：" + (aiCfg.model.isEmpty() ? "未配置" : aiCfg.model)
-                        + " · 本地 HTTP：" + (st.localServerRunning ? ("127.0.0.1:" + st.localServerPort) : "已停止"),
-                "Status: " + (st.busy ? "Busy" : "Ready")
-                        + " · Model: " + (aiCfg.model.isEmpty() ? "Unset" : aiCfg.model)
-                        + " · Local HTTP: " + (st.localServerRunning ? ("127.0.0.1:" + st.localServerPort) : "Stopped"));
-        ui.drawIconTextButton(x + w - 186, y + 2, 92, 28, RtsIcons.Icon.BOLT,
-                RtsI18n.zhEn("测试连接", "Test API"), "ghost", mx, my, new Runnable() {
-            @Override
-            public void run() {
-                ai.testConnectionAsync(new Consumer<UiActionResult>() {
-                    @Override public void accept(UiActionResult res) { showToast(res.message); }
-                });
-                showToast(RtsI18n.zhEn("正在测试 API 连通性...", "Testing API connection..."));
-            }
-        }, null);
-        ui.drawIconTextButton(x + w - 88, y + 2, 88, 28, RtsIcons.Icon.CLOSE,
-                RtsI18n.zhEn("清空对话", "Clear"), "danger", mx, my, new Runnable() {
-            @Override
-            public void run() {
-                ai.clearConversation();
-                lastAiMsgCount = 0;
-                lastSnapshotMs = 0L;
-                showToast(RtsI18n.zhEn("已清空 AI 对话记录", "Cleared AI chat history"));
-            }
-        }, null);
-        fSub.draw(fSub.trim(aiSub, Math.max(120, w - 198)), x, y + 25, pal.muted);
-
-        int by = y + 48;
-        int bh = h - 48;
-        int leftW = (int) (w * 0.55);
-        int rightX = x + leftW + 12;
-        int rightW = w - leftW - 12;
-
-        // 左侧：多行自动折行且自动滚底的对话记录 + 快捷指令胶囊 + 提示词输入框
+        fTitle.draw(Route.AI.label(), x, y, pal.ink);
+        String[] ids = { "chat", "config", "tools", "http" };
+        String[] labels = {RtsI18n.zhEn("对话", "Chat"), RtsI18n.zhEn("模型", "Model"),
+                RtsI18n.zhEn("工具", "Tools"), RtsI18n.zhEn("本地接口", "Local API")};
+        int tab = switch (aiSubTab) { case "config" -> 1; case "tools" -> 2; case "http" -> 3; default -> 0; };
+        ui.drawTabs("ai_tabs", x, y + 36, w, 32, labels, tab, mx, my, i -> aiSubTab = ids[i]);
+        int by = y + 78;
+        int bh = h - 78;
+        if (tab != 0) {
+            int formW = Math.min(w, "tools".equals(aiSubTab) ? 760 : 560);
+            renderAiOptions(x + (w - formW) / 2, by, formW, bh, mx, my, st);
+            return;
+        }
+        ui.icon(x + w - 30, y, 30, RtsIcons.Icon.TRASH, "text", RtsI18n.zhEn("清空对话", "Clear chat"), mx, my,
+                () -> confirmClear("clear_chat", RtsI18n.zhEn("清空对话记录？", "Clear chat history?"), mx, my, () -> {
+                    ai.clearConversation();
+                    lastAiMsgCount = 0;
+                    lastSnapshotMs = 0;
+                }));
+        int leftW = w;
         ui.drawCard(x, by, leftW, bh, false);
-        fBold.draw(RtsI18n.zhEn("自然语言指挥对话", "Natural Language Command Chat"), x + 16, by + 12, pal.ink);
-        ui.drawChip(this.fontRendererObj, x + leftW - 84, by + 10,
-                st.busy ? RtsI18n.zhEn("执行中", "Running") : RtsI18n.zhEn("26 工具", "26 Tools"),
-                st.busy ? "accent" : "ok");
+        String model = (cachedAiConfig != null ? cachedAiConfig : ai.getConfig()).model;
+        String state = st.busy ? RtsI18n.zhEn("执行中…", "Working…") : model.isEmpty() ? RtsI18n.zhEn("选择模型", "Select model") : model;
+        ui.drawIconTextButton(x + 12, by + 6, Math.min(w - 24, (int) fBold.width(state) + 46), 28,
+                RtsIcons.Icon.CHEVRON_RIGHT, state, "text", mx, my, () -> aiSubTab = "config", null);
 
         List<AiChatLog.Message> msgs = cachedAiMsgs;
         int chatTop = by + 38;
@@ -2558,7 +1939,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
             for (int i = 0; i < msgs.size(); i++) {
                 AiChatLog.Message m = msgs.get(i);
                 String body = m.content != null ? m.content.trim() : "";
-                List<String> lines = fReg.wrap(body.isEmpty() ? RtsI18n.zhEn("(空消息)", "(Empty message)") : body, wrapMaxW, 8);
+                List<String> lines = fReg.wrap(body.isEmpty() ? RtsI18n.zhEn("(空消息)", "(Empty message)") : body, wrapMaxW, Integer.MAX_VALUE);
                 if (lines.isEmpty()) lines = Collections.singletonList("");
                 newWrapped.add(lines);
                 int bhItem = 22 + lines.size() * lineH + 6;
@@ -2594,24 +1975,18 @@ public final class LiquidCommanderScreen extends GuiContainer {
                     ui.drawRow(x + 14, myY, actualRowW, bH, isUser, false);
                     fSub.draw(formatAiRoleLabel(m.role), x + 22, myY + 4, isUser ? pal.trmAccentText() : (m.role == AiChatLog.Role.ERROR ? pal.trmDanger() : pal.muted));
                     List<String> lines = wrappedMsgs.get(i);
-                    int ly = myY + 20;
-                    for (String ln : lines) {
-                        fReg.draw(ln, x + 22, ly, pal.ink);
-                        ly += lineH;
+                    int firstLine = Math.max(0, (chatTop - myY - 20) / lineH);
+                    int ly = myY + 20 + firstLine * lineH;
+                    for (int line = firstLine; line < lines.size() && ly < chatTop + chatH; line++, ly += lineH) {
+                        fReg.draw(lines.get(line), x + 22, ly, pal.ink);
                     }
                 }
                 myY += bH + 6;
             }
             if (msgs.isEmpty()) {
-                List<String> emptyLines = fSub.wrap(
-                        RtsI18n.zhEn("点击下方快捷指令或直接输入自然语言，支持多轮 Function Calling 自动调用 26 项纯客户端工具。",
-                                "Click a quick prompt below or type natural language. Supports multi-turn Function Calling across 26 pure-client tools."),
-                        leftW - 36, 3);
-                int ey = chatTop + 12;
-                for (String ln : emptyLines) {
-                    fSub.draw(ln, x + 16, ey, pal.muted);
-                    ey += 16;
-                }
+                RtsIcons.draw(RtsIcons.Icon.AI_SPARK, x + w / 2, chatTop + chatH / 2 - 9, 26, pal.trmAccentText());
+                fSub.drawCentered(RtsI18n.zhEn("输入指令，或选择下方的快捷操作", "Enter a command or choose a shortcut"),
+                        x + w / 2, chatTop + chatH / 2 + 14, pal.muted);
             }
         } finally {
             LiquidGlassRenderer.popClip();
@@ -2631,13 +2006,13 @@ public final class LiquidCommanderScreen extends GuiContainer {
                 RtsI18n.zhEn("清点队列缺料", "Check missing materials in the production queue"),
                 RtsI18n.zhEn("查询附近 GTNH 矿脉", "Find nearby GTNH ore veins")
         };
-        int qpGap = 6;
-        int qpW = (leftW - 28 - qpGap * 2) / 3;
+        RtsIcons.Icon[] shortcuts = { RtsIcons.Icon.TARGET, RtsIcons.Icon.LIST, RtsIcons.Icon.ORESIM };
         for (int i = 0; i < quickPrompts.length; i++) {
-            final String qp = quickPrompts[i];
-            ui.drawIconTextButton(x + 14 + i * (qpW + qpGap), quickY, qpW, 26, null, quickLabels[i], "ghost", mx, my, new Runnable() {
-                @Override public void run() { lastSnapshotMs = 0L; showToast(ai.sendMessage(qp).message); }
-            }, null);
+            String prompt = quickPrompts[i];
+            ui.icon(x + 14 + i * 36, quickY, 30, shortcuts[i], "text", quickLabels[i], mx, my, () -> {
+                lastSnapshotMs = 0;
+                showToast(ai.sendMessage(prompt).message);
+            });
         }
 
         inAiPrompt.onEnter = new Runnable() {
@@ -2650,40 +2025,34 @@ public final class LiquidCommanderScreen extends GuiContainer {
                 showToast(ai.sendMessage(p).message);
             }
         };
-        ui.drawTextInputWithIcon(inAiPrompt, x + 14, by + bh - 44, leftW - 110, 34, RtsIcons.Icon.AI_SPARK);
-        ui.drawIconTextButton(x + leftW - 88, by + bh - 44, 74, 34, st.busy ? RtsIcons.Icon.STOP : RtsIcons.Icon.PLAY,
-                st.busy ? RtsI18n.zhEn("取消", "Stop") : RtsI18n.zhEn("发送", "Send"),
-                st.busy ? "danger" : "primary", mx, my, new Runnable() {
-                    @Override
-                    public void run() {
-                        if (ai.getState().busy) {
-                            ai.cancelCurrentRequest();
-                            lastSnapshotMs = 0L;
-                            showToast(RtsI18n.zhEn("已取消 AI 任务", "Cancelled AI request"));
-                        } else {
-                            inAiPrompt.onEnter.run();
-                        }
-                    }
-                }, null);
+        ui.drawTextInputWithIcon(inAiPrompt, x + 14, by + bh - 44, leftW - 70, 34, RtsIcons.Icon.AI_SPARK);
+        ui.icon(x + leftW - 48, by + bh - 44, 34, st.busy ? RtsIcons.Icon.STOP : RtsIcons.Icon.SEND,
+                st.busy ? "danger" : "primary", st.busy ? RtsI18n.zhEn("取消请求", "Cancel") : RtsI18n.zhEn("发送", "Send") + "  Enter",
+                mx, my, () -> {
+                    if (ai.getState().busy) {
+                        ai.cancelCurrentRequest();
+                        lastSnapshotMs = 0;
+                        showToast(RtsI18n.zhEn("已取消请求", "Request cancelled"));
+                    } else inAiPrompt.onEnter.run();
+                });
+    }
 
-        // 右侧：模型配置 / 26 项工具集 / 本地 HTTP 服务 TRM-UI 水平滑动分段控制器
-        ui.drawCard(rightX, by, rightW, bh, false);
-        final String[] aiTabs = { "config", "tools", "http" };
-        String[] aiTabLabels = {
-                RtsI18n.zhEn("模型配置", "LLM Config"),
-                RtsI18n.zhEn("26 工具", "26 Tools"),
-                RtsI18n.zhEn("HTTP 接口", "HTTP API")
+    private void renderAiOptions(int rightX, int by, int rightW, int bh, int mx, int my, AiUiApi.AiStateSnapshot st) {
+        var pal = RtsTheme.resolvedPalette();
+        var fSub = RtsTrueTypeFont.regular(11.5f);
+        var fReg = RtsTrueTypeFont.regular(12.5f);
+        var ai = RtsUiApi.ai();
+        int ry = by + 14;
+        int panelH = switch (aiSubTab) {
+            case "config" -> 276;
+            case "http" -> 186;
+            default -> bh;
         };
-        int aiTabIdx = "tools".equals(aiSubTab) ? 1 : ("http".equals(aiSubTab) ? 2 : 0);
-        ui.drawSegmentControl("ai_subtab", rightX + 12, by + 12, rightW - 24, 32, aiTabLabels, null, aiTabIdx, mx, my, new IntConsumer() {
-            @Override public void accept(int idx) { aiSubTab = aiTabs[idx]; }
-        });
-
-        int ry = by + 54;
+        ui.drawCard(rightX, by, rightW, Math.min(bh, panelH), false);
         if ("config".equals(aiSubTab)) {
             final List<AiProviderPreset> presets = !cachedAiPresets.isEmpty() ? cachedAiPresets : ai.getProviderPresets();
             List<LiquidWidgets.MenuOption> presetOpts = new ArrayList<>();
-            String curPresetLbl = RtsI18n.zhEn("快速套用厂商预设", "Apply Provider Preset");
+            String curPresetLbl = RtsI18n.zhEn("选择服务商", "Apply Provider Preset");
             for (final AiProviderPreset preset : presets) {
                 boolean matched = preset.defaultBaseUrl != null && preset.defaultBaseUrl.equalsIgnoreCase(inAiBaseUrl.value.trim());
                 if (matched) curPresetLbl = RtsI18n.zhEn("预设：" + preset.displayName, "Preset: " + preset.displayName);
@@ -2714,7 +2083,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
             fSub.draw(RtsI18n.zhEn("API Key (留空保留当前密钥)", "API Key (leave blank to keep current)"), rightX + 14, ry, pal.muted);
             ui.drawTextInput(this.fontRendererObj, inAiKey, rightX + 14, ry + 18, rightW - 28, 30);
             ry += 56;
-            fSub.draw(RtsI18n.zhEn("模型名称 Model", "Model Name"), rightX + 14, ry, pal.muted);
+            fSub.draw(RtsI18n.zhEn("模型名称", "Model Name"), rightX + 14, ry, pal.muted);
             ui.drawTextInput(this.fontRendererObj, inAiModel, rightX + 14, ry + 18, rightW - 28, 30);
             ry += 62;
             ui.drawIconTextButton(rightX + 14, ry, (rightW - 38) / 2, 32, RtsIcons.Icon.CHECK,
@@ -2763,7 +2132,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
             ui.drawThinScrollBar(rightX + rightW - 12, listTop + 2, listH - 4, tScroll, vis, tools.size());
             ui.drawTextInput(this.fontRendererObj, inAiToolArgs, rightX + 12, by + bh - 124, rightW - 24, 30);
             ui.drawIconTextButton(rightX + 12, by + bh - 86, rightW - 24, 32, RtsIcons.Icon.PLAY,
-                    RtsI18n.zhEn("手动执行选中工具", "Run Selected Tool"), "primary", mx, my, new Runnable() {
+                    RtsI18n.zhEn("运行工具", "Run Selected Tool"), "primary", mx, my, new Runnable() {
                 @Override
                 public void run() {
                     if (tools.isEmpty()) return;
@@ -2793,7 +2162,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
                 });
             }
         } else {
-            fSub.draw(RtsI18n.zhEn("本地端口（如 25575，供外部 Agent 接入）", "Local Port (e.g. 25575, for external agents)"), rightX + 14, ry, pal.muted);
+            fSub.draw(RtsI18n.zhEn("本地端口", "Local Port (e.g. 25575, for external agents)"), rightX + 14, ry, pal.muted);
             ui.drawTextInput(this.fontRendererObj, inHttpPort, rightX + 14, ry + 18, rightW - 28, 30);
             ry += 58;
             fSub.draw(RtsI18n.zhEn("Bearer Token（留空=本地免密）", "Bearer Token (blank = no auth on localhost)"), rightX + 14, ry, pal.muted);
@@ -2802,7 +2171,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
             ui.drawIconTextButton(rightX + 14, ry, rightW - 28, 34, RtsIcons.Icon.BOLT,
                     st.localServerRunning
                             ? RtsI18n.zhEn("停止本地接口 (:" + st.localServerPort + ")", "Stop Local HTTP API (:" + st.localServerPort + ")")
-                            : RtsI18n.zhEn("启动本地 HTTP 自动化接口", "Start Local HTTP Automation API"),
+                            : RtsI18n.zhEn("启动本地接口", "Start local API"),
                     st.localServerRunning ? "danger" : "primary", mx, my, new Runnable() {
                         @Override
                         public void run() {
@@ -2835,131 +2204,145 @@ public final class LiquidCommanderScreen extends GuiContainer {
         return resolved;
     }
 
+    private void searchForItem() {
+        openCraftingSubTab("search");
+        ui.setFocusedInputId(inCraftSearch.id);
+    }
+
+    private void replanQueue() {
+        RtsUiApi.crafting().requestQueuePreview(true);
+        cachedFlatTreeRoot = null;
+        lastSnapshotMs = 0L;
+        showToast(RtsI18n.zhEn("正在重扫站点并更新队列", "Scanning stations and updating queue"));
+    }
+
+    private void confirmClear(String id, String title, int x, int y, Runnable clear) {
+        ui.openContextMenu(id, x, y, title, List.of(
+                LiquidWidgets.MenuOption.item(RtsI18n.zhEn("取消", "Cancel"), false, ui::closePopup),
+                new LiquidWidgets.MenuOption(RtsI18n.zhEn("确认清空", "Clear all"), "", RtsIcons.Icon.TRASH,
+                        false, false, true, clear)));
+    }
+
+    private void renderQueueRows(int x, int y, int w, int h, int mx, int my, boolean compact) {
+        var pal = RtsTheme.resolvedPalette();
+        var cr = RtsUiApi.crafting();
+        var name = RtsTrueTypeFont.bold(13);
+        var sub = RtsTrueTypeFont.regular(11.5f);
+        if (cachedQueueEntries.isEmpty()) {
+            int center = y + h / 2;
+            RtsIcons.draw(RtsIcons.Icon.CRAFTING, x + w / 2, center - 44, 30, pal.muted);
+            name.drawCentered(RtsI18n.zhEn("还没有生产任务", "No jobs queued"), x + w / 2, center - 16, pal.ink);
+            ui.drawIconTextButton(x + w / 2 - 62, center + 12, 124, 32, RtsIcons.Icon.PLUS,
+                    RtsI18n.zhEn("添加物品", "Add item"), "primary", mx, my, this::searchForItem, null);
+            if (NeiBridge.isCommanderNeiActive() && h >= 164) {
+                sub.drawCentered(RtsI18n.zhEn("也可以直接点击 NEI 中的物品", "Or click an item in NEI"),
+                        x + w / 2, center + 56, pal.muted);
+            }
+            return;
+        }
+        int step = 50;
+        int visible = Math.max(1, h / step);
+        int total = cachedQueueEntries.size();
+        int scroll = ui.registerScrollRegion(compact ? "home_queue" : "craft_queue_list", x, y, w, h, total, visible);
+        int rowW = total > visible ? w - 10 : w;
+        for (int i = scroll; i < Math.min(scroll + visible, total); i++) {
+            var item = cachedQueueEntries.get(i);
+            int ry = y + (i - scroll) * step;
+            int controls = compact ? 40 : 146;
+            int available = rowW - controls - 52;
+            boolean hover = mx >= x && mx < x + rowW - controls && my >= ry && my < ry + 46;
+            ui.drawRow(x, ry, rowW, 46, !compact && item.selected, hover);
+            if (item.iconStack != null) LiquidWidgets.drawItemStack(mc, fontRendererObj, item.iconStack, x + 12, ry + 15);
+            var plan = item.lastPlan;
+            boolean known = plan != null && !cr.showingPreviousSnapshot() && !cr.showPreviewLoading(plan);
+            String count = " ×" + item.count;
+            name.draw(name.trim(item.displayName, Math.max(20, available - name.width(count))) + count, x + 40, ry + 5, pal.ink);
+            String detail = queueStatus(plan);
+            int color = pal.muted;
+            if (known) {
+                int stages = plan.stages.size();
+                detail = plan.success ? RtsI18n.zhEn("就绪 · " + stages + " 步", "Ready · " + stages + " steps")
+                        : plan.availabilitySummary();
+                color = plan.success ? pal.trmOk() : pal.trmWarn();
+            }
+            sub.draw(sub.trim(detail, available), x + 40, ry + 24, color);
+            if (hover) ui.deferTooltip(RtsI18n.zhEn("查看配方树", "View recipe tree"), detail, mx, my);
+            ui.addHit(x, ry, rowW - controls, 46, () -> showEntry(item));
+            if (compact) {
+                ui.icon(x + rowW - 36, ry + 8, 30, RtsIcons.Icon.TREE, "text", RtsI18n.zhEn("查看配方树", "View recipe tree"),
+                        mx, my, () -> showEntry(item));
+                continue;
+            }
+            int amount = item.target != null && (item.target.isFluid() || item.target.isSmelteryFluid()) ? 1000 : 1;
+            int cx = x + rowW - controls;
+            ui.icon(cx, ry + 8, 30, RtsIcons.Icon.MINUS, "text", RtsI18n.zhEn("减少 ", "Reduce by ") + amount, mx, my,
+                    () -> changeCount(item, -amount));
+            ui.icon(cx + 34, ry + 8, 30, RtsIcons.Icon.PLUS, "text", RtsI18n.zhEn("增加 " + amount + " · Shift 点击另开订单",
+                    "Add " + amount + " · Shift-click for new job"), mx, my, () -> {
+                        if (isShiftKeyDown()) openQuantityPicker(item.target, item.iconStack, null);
+                        else changeCount(item, amount);
+                    });
+            ui.icon(cx + 74, ry + 8, 30, RtsIcons.Icon.PLAY, "on", RtsI18n.zhEn("启动此项", "Start job"),
+                    mx, my, () -> startEntry(item));
+            ui.icon(cx + 110, ry + 8, 30, RtsIcons.Icon.TRASH, "text", RtsI18n.zhEn("移出队列", "Remove job"),
+                    mx, my, () -> { cr.removeQueueEntry(item.entryId); lastSnapshotMs = 0; });
+        }
+        ui.drawThinScrollBar(x + w - 5, y, h, scroll, visible, total);
+    }
+
+    private void changeCount(CraftingUiApi.QueueEntrySnapshot item, int amount) {
+        int index = indexOfEntry(item);
+        if (index >= 0) RtsUiApi.crafting().adjustQueueCount(index, amount);
+        lastSnapshotMs = 0;
+    }
+
     private void renderCrafting(int x, int y, int w, int h, int mx, int my) {
         final CraftingUiApi cr = RtsUiApi.crafting();
         RtsTheme.Palette pal = RtsTheme.resolvedPalette();
-        RtsTrueTypeFont fTitle = RtsTrueTypeFont.bold(19f);
         RtsTrueTypeFont fBold = RtsTrueTypeFont.bold(13f);
         RtsTrueTypeFont fReg = RtsTrueTypeFont.regular(12.5f);
         RtsTrueTypeFont fSub = RtsTrueTypeFont.regular(11.5f);
-
-        int lockWidth = 112;
+        RtsTrueTypeFont.bold(18).draw(Route.CRAFTING.label(), x, y, pal.ink);
         boolean locked = AutoInputGuard.watchLocked;
-        String lockLabel = locked ? RtsI18n.zhEn("挂机锁定 · 开", "AFK lock · On")
-                : RtsI18n.zhEn("挂机锁定 · 关", "AFK lock · Off");
-        if (ui.drawIconTextButton(x + w - lockWidth, y, lockWidth, 28, null, lockLabel,
-                locked ? "on" : "ghost", mx, my, () -> AutoInputGuard.setWatchLocked(!AutoInputGuard.watchLocked), null)) {
-            ui.deferTooltip(RtsI18n.zhEn("锁住角色操作，切出游戏后继续生产。再次点击或按 Ctrl+Shift+U 解锁。",
-                    "Lock player controls to keep crafting in the background. Click again or press Ctrl+Shift+U to unlock."), mx, my);
+        if (ui.drawIconButton(x + w - 30, y, 30, 30, locked ? RtsIcons.Icon.LOCK : RtsIcons.Icon.UNLOCK,
+                locked ? "on" : "text", mx, my, () -> AutoInputGuard.setWatchLocked(!AutoInputGuard.watchLocked))) {
+            ui.deferTooltip(locked ? RtsI18n.zhEn("解除挂机锁定", "Unlock controls") : RtsI18n.zhEn("挂机锁定", "Lock controls"),
+                    RtsI18n.zhEn("锁定角色操作 · Ctrl+Shift+U 解锁", "Unlock with Ctrl+Shift+U"), mx, my);
         }
-        int headerWidth = Math.max(0, w - lockWidth - 8);
-        fTitle.draw(fTitle.trim(RtsI18n.zhEn("自动合成、库存检索与生产队列", "Auto-Crafting, Stock & Production Queue"), headerWidth), x, y, pal.ink);
-        fSub.draw(fSub.trim(RtsI18n.zhEn("左键点击或直接拖入右侧 GTNH 2.9.0 NEI 物品即可加入多阶段自动生产队列",
-                "Left-click or drag items from GTNH NEI to enqueue multi-stage auto-crafting"), headerWidth), x, y + 25, pal.muted);
-
-        int ty = y + 48;
-        final String[] craftTabs = { "queue", "tree", "search", "pinned" };
+        if (!"search".equals(craftSubTab)) {
+            ui.icon(x + w - 66, y, 30, RtsIcons.Icon.PLUS, "text", RtsI18n.zhEn("添加物品", "Add item"),
+                    mx, my, this::searchForItem);
+        }
+        int ty = y + 36;
+        final String[] craftTabs = { "search", "pinned", "tree", "queue" };
         String[] craftLabels = {
-                RtsI18n.zhEn("生产队列 (" + cachedQueueEntries.size() + ")", "Queue (" + cachedQueueEntries.size() + ")"),
-                RtsI18n.zhEn("合成配方树", "Recipe Tree"),
-                RtsI18n.zhEn("搜索与库存", "Search & Stock"),
-                RtsI18n.zhEn("收藏与钉选 (" + NeiFavoriteRecipes.savedRecipes().size() + ")", "Favorites & Pins (" + NeiFavoriteRecipes.savedRecipes().size() + ")")
+                RtsI18n.zhEn("终端", "Terminal"),
+                RtsI18n.zhEn("样板与收藏", "Patterns"),
+                RtsI18n.zhEn("配方树", "Recipe tree"),
+                RtsI18n.zhEn("队列", "Queue") + " " + cachedQueueEntries.size()
         };
-        int craftIdx = "tree".equals(craftSubTab) ? 1 : ("search".equals(craftSubTab) ? 2 : ("pinned".equals(craftSubTab) ? 3 : 0));
-        ui.drawTabs("craft_tabs", x, ty, w, 34, craftLabels, craftIdx, mx, my, new IntConsumer() {
-            @Override public void accept(int idx) { craftSubTab = craftTabs[idx]; stageScroll = 0; }
-        });
+        int craftIdx = Math.max(0, java.util.Arrays.asList(craftTabs).indexOf(craftSubTab));
+        ui.drawTabs("craft_tabs", x, ty, w, 32, craftLabels, craftIdx, mx, my,
+                idx -> openCraftingSubTab(craftTabs[idx]));
 
         int by = ty + 42;
         if ("queue".equals(craftSubTab)) {
-            ui.drawIconTextButton(x, by, 114, 32, RtsIcons.Icon.PLAY,
-                    RtsI18n.zhEn("启动全部", "Start All"), "primary", mx, my, new Runnable() {
-                @Override public void run() { showToast(cr.startQueueAll().message); lastSnapshotMs = 0L; }
-            }, null);
-            ui.drawIconTextButton(x + 122, by, 114, 32, RtsIcons.Icon.RESUME,
-                    RtsI18n.zhEn("重扫规划", "Replan All"), "ghost", mx, my, new Runnable() {
-                @Override
-                public void run() {
-                    cr.requestQueuePreview(true);
-                    int qCnt = cr.getQueueEntries().size();
-                    lastSnapshotMs = 0L;
-                    showToast(RtsI18n.zhEn("正在扫描工作站并规划 " + qCnt + " 项队列",
-                            "Scanning stations and planning " + qCnt + " queued items"));
-                }
-            }, null);
-            ui.drawIconTextButton(x + 244, by, 114, 32, RtsIcons.Icon.STORAGE,
-                    RtsI18n.zhEn("整理存仓", "Deposit All"), "ghost", mx, my, new Runnable() {
-                @Override public void run() { showToast(cr.depositSurplusToChest(6).message); lastSnapshotMs = 0L; }
-            }, null);
-            ui.drawIconTextButton(x + w - 92, by, 92, 32, RtsIcons.Icon.CLOSE,
-                    RtsI18n.zhEn("清空队列", "Clear All"), "danger", mx, my, new Runnable() {
-                @Override
-                public void run() {
-                    cr.clearQueue();
-                    lastSnapshotMs = 0L;
-                    showToast(RtsI18n.zhEn("已清空生产队列", "Cleared production queue"));
-                }
-            }, null);
-
-            List<CraftingUiApi.QueueEntrySnapshot> entries = cachedQueueEntries;
-            int ry = by + 44;
-            int listH = Math.max(60, (y + h) - ry);
-            int rowStep = 50;
-            int vis = Math.max(1, listH / rowStep);
-            int qScroll = ui.registerScrollRegion("craft_queue_list", x, ry, w, listH, entries.size(), vis);
-            int rowW = entries.size() > vis ? (w - 8) : w;
-            for (int i = qScroll; i < entries.size() && ry + 46 <= y + h; i++) {
-                final CraftingUiApi.QueueEntrySnapshot qe = entries.get(i);
-                ui.drawRow(x, ry, rowW, 44, qe.selected, false);
-                if (qe.iconStack != null) LiquidWidgets.drawItemStack(this.mc, this.fontRendererObj, qe.iconStack, x + 10, ry + 10);
-                fBold.draw(fBold.trim(qe.displayName + "  ×" + qe.count, rowW - 260), x + 44, ry + 8, pal.ink);
-                boolean planReady = qe.lastPlan != null && qe.lastPlan.success && !cr.showingPreviousSnapshot();
-                int stageCnt = qe.lastPlan != null ? qe.lastPlan.stages.size() : 0;
-                String detail = queueStatus(qe.lastPlan);
-                if (!cr.showingPreviousSnapshot() && !cr.showPreviewLoading(qe.lastPlan) && qe.lastPlan != null) {
-                    detail = planReady
-                            ? RtsI18n.zhEn("规划就绪 · 共 " + stageCnt + " 阶段",
-                                    "Plan ready · " + stageCnt + (stageCnt == 1 ? " stage" : " stages"))
-                            : qe.lastPlan.availabilitySummary();
-                }
-                fSub.draw(fSub.trim(detail, Math.max(40, rowW - 244)), x + 44, ry + 25,
-                        planReady && !cr.showPreviewLoading(qe.lastPlan) ? pal.trmOk() : pal.muted);
-                ui.addHit(x, ry, Math.max(80, rowW - 196), 44, new Runnable() {
-                    @Override public void run() { cr.setSelectedQueueIndex(qe.index); lastSnapshotMs = 0L; }
-                });
-
-                final boolean qeFluid = qe.target != null && (qe.target.isFluid() || qe.target.isSmelteryFluid());
-                final int qeStep = qeFluid ? 1000 : 1;
-                ui.drawIconButton(x + rowW - 186, ry + 8, 30, 28, RtsIcons.Icon.MINUS, "ghost", mx, my, new Runnable() {
-                    @Override public void run() { cr.adjustQueueCount(qe.index, -qeStep); lastSnapshotMs = 0L; }
-                });
-                ui.drawIconButton(x + rowW - 150, ry + 8, 30, 28, RtsIcons.Icon.PLUS, "ghost", mx, my, new Runnable() {
-                    @Override
-                    public void run() {
-                        if (isShiftKeyDown()) {
-                            openQuantityPicker(qe.target, qe.iconStack, null);
-                        } else {
-                            cr.adjustQueueCount(qe.index, qeStep);
-                            lastSnapshotMs = 0L;
-                        }
-                    }
-                });
-                ui.drawIconTextButton(x + rowW - 114, ry + 8, 66, 28, RtsIcons.Icon.PLAY,
-                        RtsI18n.zhEn("生产", "Run"), "primary", mx, my, new Runnable() {
-                    @Override public void run() { showToast(cr.startQueueEntry(qe.index).message); lastSnapshotMs = 0L; }
-                }, null);
-                ui.drawIconButton(x + rowW - 42, ry + 8, 30, 28, RtsIcons.Icon.CLOSE, "danger", mx, my, new Runnable() {
-                    @Override public void run() { cr.removeQueueEntry(qe.entryId); lastSnapshotMs = 0L; }
-                });
-                ry += rowStep;
+            if (cachedQueueEntries.isEmpty()) {
+                ui.icon(x + w - 102, y, 30, RtsIcons.Icon.STORAGE, "text", RtsI18n.zhEn("整理背包并存仓", "Deposit surplus"),
+                        mx, my, () -> { showToast(cr.depositSurplusToChest(6).message); lastSnapshotMs = 0; });
+                renderQueueRows(x, by, w, y + h - by, mx, my, false);
+                return;
             }
-            ui.drawThinScrollBar(x + w - 5, by + 44, listH, qScroll, vis, entries.size());
-            if (entries.isEmpty()) {
-                ui.drawCard(x, ry, w, 76, false);
-                fReg.draw(fReg.trim(RtsI18n.zhEn("生产队列为空。左键点击右侧 NEI 物品栏，或在「搜索与库存」页搜索任意物品加入生产队列。",
-                        "Production queue is empty. Left-click an item in NEI or add one from Search & Stock."), w - 36),
-                        x + 18, ry + 28, pal.muted);
-            }
+            ui.drawIconTextButton(x, by, 112, 30, RtsIcons.Icon.PLAY, RtsI18n.zhEn("启动全部", "Start all"), "primary",
+                    mx, my, () -> { showToast(cr.startQueueAll().message); lastSnapshotMs = 0; }, null);
+            ui.icon(x + 120, by, 30, RtsIcons.Icon.REFRESH, "text", RtsI18n.zhEn("重扫并规划", "Scan and replan"),
+                    mx, my, this::replanQueue);
+            ui.icon(x + 156, by, 30, RtsIcons.Icon.STORAGE, "text", RtsI18n.zhEn("整理背包并存仓", "Deposit surplus"),
+                    mx, my, () -> { showToast(cr.depositSurplusToChest(6).message); lastSnapshotMs = 0; });
+            ui.icon(x + w - 30, by, 30, RtsIcons.Icon.TRASH, "text", RtsI18n.zhEn("清空队列", "Clear queue"),
+                    mx, my, () -> confirmClear("clear_queue", RtsI18n.zhEn("清空生产队列？", "Clear the queue?"), mx, my,
+                            () -> { cr.clearQueue(); lastSnapshotMs = 0; }));
+            renderQueueRows(x, by + 40, w, y + h - by - 40, mx, my, false);
         } else if ("tree".equals(craftSubTab)) {
             CraftingUiApi.QueueEntrySnapshot sel = null;
             for (CraftingUiApi.QueueEntrySnapshot qe : cachedQueueEntries) {
@@ -2970,15 +2353,14 @@ public final class LiquidCommanderScreen extends GuiContainer {
                     ProductionQueue.get().getLastDiagnosticEntry();
             boolean useDiagnostic = (diagEntry != null && diagEntry.getLastPlan() != null
                     && diagEntry.getLastPlan().rootTree != null)
-                    && (!cr.showPreviewLoading(diagEntry.getLastPlan()) || sel == null || sel.entryId.equals(diagEntry.entryId))
-                    && (sel == null || sel.lastPlan == null || sel.lastPlan.rootTree == null
-                    || (sel.lastPlan.success && !diagEntry.getLastPlan().success));
+                    && (sel == null || sel.entryId.equals(diagEntry.entryId))
+                    && !diagEntry.isManualTree();
             final ProductionQueue.QueueEntry effEntryObj = useDiagnostic ? diagEntry
                     : (sel == null ? null : ProductionQueue.get().findByEntryId(sel.entryId));
             ProductionPlan preview = cr.previewTree(effEntryObj);
             final boolean previewOnly = preview != null && preview.rootTree != null;
             final ProductionPlan activeTreePlan = previewOnly ? preview
-                    : (useDiagnostic ? diagEntry.getLastPlan() : (sel == null ? null : sel.lastPlan));
+                    : (effEntryObj == null ? null : effEntryObj.getLastPlan());
             final String activeTreeName = useDiagnostic
                     ? (diagEntry.target != null ? diagEntry.target.displayName : "?")
                     : (sel != null ? sel.displayName : "");
@@ -2995,141 +2377,122 @@ public final class LiquidCommanderScreen extends GuiContainer {
             // 自动复算会生成新的树节点。只在换单或缺料已解决时退出已展开的诊断。
             if (previewOnly) inspectedFailedEntry = effEntryObj;
             else if (!failedRoute || inspectedFailedEntry != effEntryObj) inspectedFailedEntry = null;
-            boolean showTreeControls = !failedRoute || inspectedFailedEntry != null;
+            boolean manual = effEntryObj != null && effEntryObj.isManualTree();
+            boolean showTreeControls = showTreeGraph || manual || !failedRoute || inspectedFailedEntry != null;
 
-            int btnCursor = x;
-            ui.drawIconTextButton(btnCursor, by, 110, 30, RtsIcons.Icon.RESUME,
-                    RtsI18n.zhEn("重扫并规划", "Replan All"), "ghost", mx, my, new Runnable() {
-                @Override
-                public void run() {
-                    cr.requestQueuePreview(true);
-                    int qCnt = cr.getQueueEntries().size();
-                    cachedFlatTreeRoot = null;
-                    lastSnapshotMs = 0L;
-                    showToast(RtsI18n.zhEn("正在扫描工作站并规划 " + qCnt + " 项队列",
-                            "Scanning stations and planning " + qCnt + " queued items"));
-                }
-            }, null);
-            btnCursor += 116;
             final CraftingUiApi.QueueEntrySnapshot targetEntry = sel;
-            if (useDiagnostic) {
-                ui.drawIconTextButton(btnCursor, by, 126, 30, RtsIcons.Icon.PLAY,
-                        RtsI18n.zhEn("重试此缺料项", "Retry Missing"), "primary", mx, my, new Runnable() {
-                    @Override
-                    public void run() {
-                        int index = ProductionQueue.get().restoreDiagnosticEntry(diagEntry);
-                        if (index < 0) return;
-                        UiActionResult r = cr.startQueueEntry(index);
-                        showToast(r != null ? r.message : RtsI18n.zhEn("已重试规划", "Retried planning"));
-                        cachedFlatTreeRoot = null;
-                        lastSnapshotMs = 0L;
-                    }
-                }, null);
-                btnCursor += 132;
-                ui.drawIconTextButton(btnCursor, by, 88, 30, RtsIcons.Icon.CLOSE,
-                        RtsI18n.zhEn("关闭诊断", "Dismiss"), "ghost", mx, my, new Runnable() {
-                    @Override
-                    public void run() {
-                        ProductionQueue.get().clearLastDiagnosticPlan();
-                        cachedFlatTreeRoot = null;
-                        lastSnapshotMs = 0L;
-                    }
-                }, null);
-                btnCursor += 94;
-            } else if (targetEntry != null && (previewOnly || activeTreePlan == null || activeTreePlan.success)) {
-                ui.drawIconTextButton(btnCursor, by, 118, 30, RtsIcons.Icon.PLAY,
-                        RtsI18n.zhEn("立即启动此项", "Start Item"), "primary", mx, my, new Runnable() {
-                    @Override public void run() { showToast(cr.startQueueEntry(targetEntry.index).message); lastSnapshotMs = 0L; }
-                }, null);
-                btnCursor += 124;
+            if (effEntryObj == null && cachedQueueEntries.isEmpty()) {
+                renderQueueRows(x, by, w, y + h - by, mx, my, false);
+                return;
             }
-
+            int right = x + w;
+            if (useDiagnostic) {
+                right -= 92;
+                ui.drawIconTextButton(right, by, 92, 30, RtsIcons.Icon.PLAY, RtsI18n.zhEn("重试", "Retry"),
+                        "primary", mx, my, () -> {
+                            int idx = ProductionQueue.get().restoreDiagnosticEntry(diagEntry);
+                            if (idx < 0) return;
+                            UiActionResult result = cr.startQueueEntry(idx);
+                            if (result != null) showToast(result.message);
+                            cachedFlatTreeRoot = null;
+                            lastSnapshotMs = 0;
+                        }, null);
+                right -= 36;
+                ui.icon(right, by, 30, RtsIcons.Icon.CLOSE, "text", RtsI18n.zhEn("关闭诊断", "Dismiss diagnosis"),
+                        mx, my, () -> {
+                            ProductionQueue.get().clearLastDiagnosticPlan();
+                            cachedFlatTreeRoot = null;
+                            lastSnapshotMs = 0;
+                        });
+            } else if (targetEntry != null && (manual ? activeTreePlan != null && activeTreePlan.success
+                    : previewOnly || activeTreePlan == null || activeTreePlan.success)) {
+                right -= 92;
+                ui.drawIconTextButton(right, by, 92, 30, RtsIcons.Icon.PLAY, RtsI18n.zhEn("生产", "Start"),
+                        "primary", mx, my, () -> startEntry(targetEntry), null);
+            }
+            if (effEntryObj != null && !effEntryObj.isToolUpgrade()) {
+                right -= 38;
+                if (ui.drawIconButton(right, by, 30, 30, manual ? RtsIcons.Icon.AI_SPARK : RtsIcons.Icon.EDIT,
+                        manual ? "on" : "text", mx, my, () -> toggleManualTree(effEntryObj))) {
+                    ui.deferTooltip(manual ? RtsI18n.zhEn("自动补全", "Auto-fill") : RtsI18n.zhEn("逐层手选", "Choose manually"),
+                            manual ? RtsI18n.zhEn("保留已选配方，补全其余分支", "Keep chosen recipes and fill the rest")
+                                    : RtsI18n.zhEn("优先用库存，库存不足时点 ＋ 选配方", "Use stock first, then choose recipes at +"), mx, my);
+                }
+            }
             int disabledCount = ProductionQueue.get().disabledRecipes().entries().size();
             if (disabledCount > 0) {
-                ui.drawIconTextButton(btnCursor, by, 104, 30, null,
-                        RtsI18n.zhEn("已禁用", "Disabled") + " (" + disabledCount + ")", "ghost", mx, my,
-                        () -> openDisabledRecipes(effEntryObj, mx, my), null);
-                btnCursor += 110;
+                right -= 34;
+                ui.icon(right, by, 30, RtsIcons.Icon.BAN, "text", RtsI18n.zhEn("禁用的配方", "Disabled recipes") + "  " + disabledCount,
+                        mx, my, () -> openDisabledRecipes(effEntryObj, mx, my));
             }
-            // 右侧配方树筛选与分支折叠/展开按钮组
-            int filterW = 128;
-            int expandAllW = 78;
-            int filterX = Math.max(btnCursor + 6, x + w - filterW - expandAllW - 6);
-            if (showTreeControls && filterX + filterW <= x + w + 2) ui.drawIconTextButton(filterX, by, filterW, 30, null,
-                    RtsI18n.zhEn("仅展开缺料分支", "Missing Only"),
-                    treeMissingOnly ? "on" : "ghost", mx, my, new Runnable() {
-                        @Override
-                        public void run() {
+            if (showTreeControls) {
+                right -= 34;
+                boolean collapse = collapsedTreePaths.isEmpty();
+                ui.icon(right, by, 30, collapse ? RtsIcons.Icon.COLLAPSE : RtsIcons.Icon.EXPAND, "text",
+                        collapse ? RtsI18n.zhEn("收起次级", "Collapse branches") : RtsI18n.zhEn("全部展开", "Expand all"),
+                        mx, my, () -> {
+                            if (collapse && activeTreePlan != null && activeTreePlan.rootTree != null) {
+                                var children = activeTreePlan.rootTree.children;
+                                for (int i = 0; i < children.size(); i++) {
+                                    var child = children.get(i);
+                                    if (child != null && !child.children.isEmpty()) collapsedTreePaths.add("0/" + i);
+                                }
+                            } else collapsedTreePaths.clear();
+                            cachedFlatTreeRoot = null;
+                        });
+                right -= 34;
+                ui.icon(right, by, 30, RtsIcons.Icon.FILTER, treeMissingOnly ? "on" : "text",
+                        treeMissingOnly ? RtsI18n.zhEn("显示全部分支", "Show all") : RtsI18n.zhEn("只看缺料", "Missing only"),
+                        mx, my, () -> {
                             treeMissingOnly = !treeMissingOnly;
                             cachedFlatTreeRoot = null;
                             ui.setScrollOffset("craft_tree_nodes", 0);
-                        }
-                    }, null);
-            if (showTreeControls && filterX + filterW + 6 + expandAllW <= x + w + 2) {
-                ui.drawIconTextButton(filterX + filterW + 6, by, expandAllW, 30, null,
-                        collapsedTreePaths.isEmpty()
-                                ? RtsI18n.zhEn("收起次级", "Collapse")
-                                : RtsI18n.zhEn("全部展开", "Expand All"),
-                        "ghost", mx, my, new Runnable() {
-                            @Override
-                            public void run() {
-                                if (collapsedTreePaths.isEmpty() && activeTreePlan != null && activeTreePlan.rootTree != null) {
-                                    for (int ci = 0; ci < activeTreePlan.rootTree.children.size(); ci++) {
-                                        RecipeTreeNode ch = activeTreePlan.rootTree.children.get(ci);
-                                        if (ch != null && !ch.children.isEmpty()) {
-                                            collapsedTreePaths.add("0/" + ci);
-                                        }
-                                    }
-                                } else {
-                                    collapsedTreePaths.clear();
-                                }
-                                cachedFlatTreeRoot = null;
+                        });
+            }
+            right -= 34;
+            ui.icon(right, by, 30, showTreeGraph ? RtsIcons.Icon.LIST : RtsIcons.Icon.TREE, "text",
+                    showTreeGraph ? RtsI18n.zhEn("切到列表", "List view") : RtsI18n.zhEn("切到图形树", "Graph view"),
+                    mx, my, () -> {
+                        showTreeGraph = !showTreeGraph;
+                        cachedFlatTreeRoot = null;
+                        recipeCanvas.release();
+                    });
+            right -= 34;
+            ui.icon(right, by, 30, RtsIcons.Icon.REFRESH, "text", RtsI18n.zhEn("重扫并规划", "Scan and replan"),
+                    mx, my, this::replanQueue);
+
+            String selectedName = activeTreeName + " ×" + activeTreeCount;
+            int selectW = Math.min(256, right - x - 8);
+            if (cachedQueueEntries.size() > 1 || (useDiagnostic && !cachedQueueEntries.isEmpty())) {
+                if (ui.drawIconTextButton(x, by, selectW, 30, RtsIcons.Icon.CHEVRON_DOWN, selectedName,
+                        "ghost", mx, my, () -> {
+                            List<LiquidWidgets.MenuOption> orders = new ArrayList<>();
+                            for (var item : cachedQueueEntries) {
+                                orders.add(new LiquidWidgets.MenuOption(item.displayName + " ×" + item.count,
+                                        queueStatus(item.lastPlan), RtsIcons.Icon.TREE, item.selected, false, false,
+                                        () -> showEntry(item)));
                             }
-                        }, null);
-            }
-
-            // 队列条目快速选择胶囊行，支持一键切换当前查看的配方树目标！
-            int pillRowY = by + 36;
-            int treeY = pillRowY;
-            if (!cachedQueueEntries.isEmpty()) {
-                int pxCursor = x;
-                RtsTrueTypeFont fPill = RtsTrueTypeFont.bold(11.0f);
-                for (int qi = 0; qi < cachedQueueEntries.size(); qi++) {
-                    final CraftingUiApi.QueueEntrySnapshot qe = cachedQueueEntries.get(qi);
-                    String pText = fPill.trim(qe.displayName + " ×" + qe.count, 136);
-                    int pw = (int) Math.ceil(fPill.width(pText)) + 20;
-                    if (pxCursor + pw > x + w) break;
-                    boolean activePill = !useDiagnostic && sel != null && sel.index == qe.index;
-                    ui.drawIconTextButton(pxCursor, pillRowY, pw, 26, null, pText,
-                            activePill ? "on" : "ghost", mx, my, new Runnable() {
-                                @Override
-                                public void run() {
-                                    ProductionQueue.get().clearLastDiagnosticPlan();
-                                    cr.setSelectedQueueIndex(qe.index);
-                                    collapsedTreePaths.clear();
-                                    cachedFlatTreeRoot = null;
-                                    ui.setScrollOffset("craft_tree_nodes", 0);
-                                    lastSnapshotMs = 0L;
-                                }
-                            }, null);
-                    pxCursor += pw + 6;
-                }
-                treeY = pillRowY + 32;
+                            ui.openContextMenu("tree_target", x, by + 30, RtsI18n.zhEn("切换任务", "Select job"), orders);
+                        }, null)) ui.deferTooltip(selectedName, mx, my);
             } else {
-                treeY = by + 38;
+                fBold.draw(fBold.trim(selectedName, selectW), x + 2, by + 6, pal.ink);
+                if (mx >= x && mx < x + selectW && my >= by && my < by + 30) ui.deferTooltip(selectedName, mx, my);
             }
-
+            int treeY = by + 38;
             int treeH = Math.max(110, (y + h) - treeY);
             ui.drawCard(x, treeY, w, treeH, false);
-            if (!previewOnly && cr.showPreviewLoading(activeTreePlan)) {
+            if (showTreeGraph && effEntryObj != null && activeTreePlan != null && activeTreePlan.rootTree != null) {
+                recipeCanvas.draw(mc, effEntryObj, activeTreePlan, collapsedTreePaths, treeMissingOnly,
+                        x, treeY, w, treeH, mx, my, previewOnly || cr.isPreviewPending(),
+                        node -> openRecipeChoices(effEntryObj, activeTreePlan, node, mx, my, true));
+            } else if (!previewOnly && cr.showPreviewLoading(activeTreePlan)) {
                 fBold.draw(RtsI18n.zhEn("正在核对库存、工作站和配方…", "Checking inventory, stations and recipes..."),
                         x + 18, treeY + 18, pal.ink);
             } else if (activeTreePlan == null || activeTreePlan.rootTree == null) {
-                fBold.draw(RtsI18n.zhEn("尚未选中可展开的规划配方树", "No Planned Recipe Tree Selected"), x + 18, treeY + 18, pal.ink);
-                fSub.draw(fSub.trim(RtsI18n.zhEn("请先在「生产队列」或 NEI 栏添加目标物品，再点击上方「重扫并规划」展开多阶段依赖树。",
-                        "Add a target item in Queue or NEI first, then click Replan All above to view its multi-stage dependency tree."),
-                        w - 36), x + 18, treeY + 42, pal.muted);
-            } else if (failedRoute && inspectedFailedEntry == null) {
+                fBold.draw(RtsI18n.zhEn("暂无配方树", "No recipe tree yet"), x + 18, treeY + 18, pal.ink);
+                ui.drawIconTextButton(x + 18, treeY + 46, 122, 30, RtsIcons.Icon.REFRESH,
+                        RtsI18n.zhEn("重新规划", "Replan"), "on", mx, my, this::replanQueue, null);
+            } else if (!manual && failedRoute && inspectedFailedEntry == null) {
                 fBold.draw(fBold.trim(activeTreePlan.availabilitySummary(), w - 36), x + 18, treeY + 14, pal.trmDanger());
                 int detailY = treeY + 34;
                 String[] details = {
@@ -3152,7 +2515,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
                         () -> inspectedFailedEntry = effEntryObj, null);
                 ui.drawIconTextButton(x + 154, detailY + 4, 140, 28, null,
                         RtsI18n.zhEn("指定配方查缺料", "Choose diagnostic recipe"), "ghost", mx, my,
-                        () -> openDiagnosticChoices(effEntryObj, activeTreePlan.rootTree, mx, my), null);
+                        () -> openRecipeChoices(effEntryObj, activeTreePlan, activeTreePlan.rootTree, mx, my, true), null);
             } else {
                 String filterSig = treeMissingOnly + "|" + collapsedTreePaths.hashCode() + "|" + collapsedTreePaths.size();
                 if (cachedFlatTreeRoot != activeTreePlan.rootTree || !filterSig.equals(cachedFlatTreeFilterSig)) {
@@ -3170,7 +2533,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
                                     "Stock or stations changed. Showing the last scan. Rechecked before starting.")
                             : RtsI18n.zhEn("配方预览，正在核实完整路线", "Preview while checking the full route");
                 }
-                fBold.draw(fBold.trim(RtsI18n.zhEn("依赖树：", "Recipe Tree: ") + activeTreeName + " ×" + activeTreeCount + " · " + routeStatus, w - 36),
+                fBold.draw(fBold.trim(routeStatus, w - 36),
                         x + 16, treeY + 10, (previewOnly || unverified) ? pal.trmWarn() : activeTreePlan.success ? pal.trmOk() : pal.trmDanger());
                 int listTop = treeY + 34;
                 // 部分展开时的分支估算不能当作整单补料清单。各节点仍能单独查看。
@@ -3287,7 +2650,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
                     int chipX = x + 12 + rowW - 8 - estChipW;
                     int chipW = ui.drawChip(this.fontRendererObj, chipX, ny + 9, chipTxt, tone);
 
-                    Runnable pickRecipe = () -> openRecipeChoices(effEntryObj, node, mx, my);
+                    Runnable pickRecipe = () -> openRecipeChoices(effEntryObj, activeTreePlan, node, mx, my, false);
                     if (hov) ui.deferTooltip(node.recipe == null
                             ? RtsI18n.zhEn("右键选择配方", "Right-click to choose a recipe")
                             : RtsI18n.zhEn("右键选择或禁用当前配方", "Right-click to choose or disable this recipe"), mx, my);
@@ -3335,134 +2698,70 @@ public final class LiquidCommanderScreen extends GuiContainer {
                     ui.addHit(bodyHitX, ny, bodyHitW, cardH, new Runnable() {
                         @Override
                         public void run() {
-                            if (node.item != null) {
-                                ItemStack st = resolveTreeIcon(node.item);
-                                ProductionQueue.get().beginRecipeResolution(node.item, st);
-                                NeiBridge.openRecipesFor(node.item, st);
-                            }
+                            openOrderInNei(effEntryObj, node.item);
                         }
                     }, pickRecipe);
                     ny += rowH;
                 }
                 if (treeMissingOnly && flat.size() == 1 && !activeTreePlan.rootTree.missing && ny + 28 <= treeY + treeH - 6) {
-                    fSub.draw(fSub.trim(RtsI18n.zhEn("✓ 当前配方树无缺料分支（全部原料与前置工序均就绪，关闭「仅展开缺料分支」可查看完整树）",
-                            "✓ No missing branches in this recipe tree (disable 'Missing Only' to view the full tree)"), w - 36),
+                    fSub.draw(fSub.trim(RtsI18n.zhEn("当前没有缺料",
+                            "No missing materials"), w - 36),
                             x + 18, ny + 6, pal.trmOk());
                 }
                 ui.drawThinScrollBar(x + w - 12, listTop, listH, tScroll, vis, flat.size());
             }
         } else if ("search".equals(craftSubTab)) {
-            ui.drawTextInputWithIcon(inCraftSearch, x, by, w - 156, 32, RtsIcons.Icon.SEARCH);
-            ui.drawIconTextButton(x + w - 146, by, 146, 32, RtsIcons.Icon.STORAGE,
-                    RtsI18n.zhEn("自动巡箱建索引", "Index Chests"), "ghost", mx, my, new Runnable() {
-                @Override public void run() { showToast(cr.startStorageIndex(true).message); }
-            }, null);
-
-            String sq = inCraftSearch.value.trim();
-            if (sq.isEmpty() && inGlobalSearch != null && !inGlobalSearch.value.trim().isEmpty()) {
-                sq = inGlobalSearch.value.trim();
-            }
-            long searchNow = System.currentTimeMillis();
-            long searchTtl = cachedCraftSearchHits.isEmpty() ? 300L : 800L;
-            if (!sq.equals(lastCraftSearchQuery) || (searchNow - lastCraftSearchMs) >= searchTtl) {
-                lastCraftSearchQuery = sq;
-                lastCraftSearchMs = searchNow;
-                if (sq.isEmpty()) {
-                    List<CraftingUiApi.StockEntry> stocks = cr.queryStock("", 64);
-                    List<CraftingUiApi.ItemSearchResult> stockRows = new ArrayList<>(stocks.size());
-                    for (CraftingUiApi.StockEntry se : stocks) {
-                        stockRows.add(new CraftingUiApi.ItemSearchResult(se.key, false, se.count, se.count, se.iconStack));
-                    }
-                    cachedCraftSearchHits = stockRows;
-                } else {
-                    cachedCraftSearchHits = cr.searchItems(sq, 64);
-                }
-            }
-            List<CraftingUiApi.ItemSearchResult> hits = cachedCraftSearchHits;
-            int listTop = by + 44;
-            int listH = Math.max(80, (y + h) - listTop);
-            int rowStep = 46;
-            int vis = Math.max(1, listH / rowStep);
-            int sScroll = ui.registerScrollRegion("craft_search_list", x, listTop, w, listH, hits.size(), vis);
-            int rowW = hits.size() > vis ? (w - 8) : w;
-            int ry = listTop;
-            for (int i = sScroll; i < hits.size() && ry + 42 <= y + h; i++) {
-                final CraftingUiApi.ItemSearchResult it = hits.get(i);
-                ui.drawRow(x, ry, rowW, 42, false, false);
-                if (it.iconStack != null) LiquidWidgets.drawItemStack(this.mc, this.fontRendererObj, it.iconStack, x + 10, ry + 9);
-                fBold.draw(fBold.trim(it.displayName, Math.max(80, rowW - 240)), x + 44, ry + 7, pal.ink);
-                fSub.draw(RtsI18n.zhEn(
-                        "当前库存：" + it.stock + " · " + (it.craftable ? "可自动合成" : (sq.isEmpty() ? "已索引库存" : "仅存储")),
-                        "In Stock: " + it.stock + " · " + (it.craftable ? "Auto-Craftable" : (sq.isEmpty() ? "Indexed Stock" : "Stock Only"))),
-                        x + 44, ry + 24, pal.muted);
-                final boolean itFluid = it.key != null && (it.key.isFluid() || it.key.isSmelteryFluid());
-                ui.drawIconTextButton(x + rowW - 170, ry + 7, 78, 28, RtsIcons.Icon.PLUS,
-                        RtsI18n.zhEn("入队", "Queue"), "primary", mx, my, new Runnable() {
-                    @Override
-                    public void run() {
-                        if (isShiftKeyDown()) {
-                            int idx = cr.addToQueue(it.key, itFluid ? 1000 : 1);
-                            lastSnapshotMs = 0L;
-                            showToast(RtsI18n.zhEn("已加入队列 #" + (idx + 1) + "：" + it.displayName,
-                                    "Queued #" + (idx + 1) + ": " + it.displayName));
-                        } else {
-                            openQuantityPicker(it.key, it.iconStack, null);
-                        }
-                    }
-                }, null);
-                ui.drawIconTextButton(x + rowW - 84, ry + 7, 74, 28, RtsIcons.Icon.STORAGE,
-                        RtsI18n.zhEn("提取", "Fetch"), "ghost", mx, my, new Runnable() {
-                    @Override public void run() { showToast(cr.fetchFromStorage(it.key, itFluid ? 1000 : 16).message); }
-                }, null);
-                ry += rowStep;
-            }
-            ui.drawThinScrollBar(x + w - 5, listTop + 2, listH - 4, sScroll, vis, hits.size());
-            if (hits.isEmpty()) {
-                ui.drawCard(x, listTop, w, 68, false);
-                fReg.draw(fReg.trim(sq.isEmpty()
-                        ? RtsI18n.zhEn("当前无已索引仓储库存。请输入关键词搜索全量 GTNH 配方，或点击右上角「自动巡箱建索引」。",
-                                "No indexed storage items yet. Type a keyword to search all GTNH recipes, or click Index Chests.")
-                        : RtsI18n.zhEn("未找到匹配「" + sq + "」的物品或库存，请换个中英文关键词。",
-                                "No items or stock matching '" + sq + "'. Try another keyword."), w - 36), x + 18, listTop + 24, pal.muted);
-            }
+            terminal.draw(inCraftSearch, x, by, w, h + y - by, mx, my);
         } else {
-            List<NeiFavoriteRecipes.SavedRecipe> pinnedList = NeiFavoriteRecipes.savedRecipes();
-            int listTop = by;
-            int listH = Math.max(60, (y + h) - listTop);
-            int rowStep = 46;
-            int vis = Math.max(1, listH / rowStep);
-            int pScroll = ui.registerScrollRegion("craft_pinned_list", x, listTop, w, listH, pinnedList.size(), vis);
-            int rowW = pinnedList.size() > vis ? (w - 8) : w;
-            int ry = listTop;
-            for (int i = pScroll; i < pinnedList.size() && ry + 42 <= listTop + listH; i++) {
-                NeiFavoriteRecipes.SavedRecipe favorite = pinnedList.get(i);
-                ui.drawRow(x, ry, rowW, 42, false, false);
-                LiquidWidgets.drawItemStack(this.mc, this.fontRendererObj, favorite.icon, x + 10, ry + 9);
-                int maxTxtW = Math.max(80, rowW - 148);
-                fBold.draw(fBold.trim(favorite.icon == null ? favorite.key : favorite.icon.getDisplayName(), maxTxtW), x + 42, ry + 6, pal.ink);
-                fSub.draw(fSub.trim(favorite.description(), maxTxtW), x + 42, ry + 23, pal.trmAccentText());
-                ui.drawIconTextButton(x + rowW - 78, ry + 7, 70, 28, RtsIcons.Icon.CLOSE,
-                        RtsI18n.zhEn("移除", "Remove"), "danger", mx, my, () -> {
-                            boolean removed = favorite.remove();
-                            showToast(removed ? RtsI18n.zhEn("已移除配方", "Recipe removed")
-                                    : RtsI18n.zhEn("收藏已变更，请重新选择", "Favorite changed; select again"));
-                            lastSnapshotMs = 0L;
-                        }, null);
-                ry += rowStep;
-            }
-            ui.drawThinScrollBar(x + w - 5, listTop + 2, listH - 4, pScroll, vis, pinnedList.size());
-            if (pinnedList.isEmpty()) {
-                ui.drawCard(x, listTop, w, 68, false);
-                fReg.draw(fReg.trim(NeiFavoriteRecipes.unsupported()
-                        ? RtsI18n.zhEn("当前 NEI 版本无法读取配方收藏。", "Recipe favorites are unavailable in this NEI version.")
-                        : RtsI18n.zhEn("暂无配方。在 NEI 点爱心收藏，或在 RTS 配方树选择配方并钉选。",
-                                "Favorite a recipe in NEI or pin one in the RTS recipe tree."),
-                        w - 36), x + 18, listTop + 25, pal.muted);
-            }
+            terminal.renderPatterns(x, by, w, h + y - by, mx, my);
         }
     }
 
-    // ======================== 路由 4：蓝图库与 GTNH Planner（1:1 Web 预览版） ========================
+    void drawReviewTree(ProductionQueue.QueueEntry draft, ProductionPlan plan, java.util.Set<String> folded,
+                        int x, int y, int w, int h, int mx, int my) {
+        recipeCanvas.draw(mc, draft, plan, folded, false, x, y, w, h, mx, my, false,
+                node -> showToast(RtsI18n.zhEn("点右上角铅笔，新建手选订单", "Use the pencil to create a manual order")));
+    }
+
+    void renderTerminalQueue(int x, int y, int w, int h, int mx, int my) {
+        if (cachedActiveJob != null && cachedActiveJob.active && h > 112) {
+            var pal = RtsTheme.resolvedPalette();
+            var font = RtsTrueTypeFont.bold(11);
+            font.draw(font.trim(cachedActiveJob.targetName + " · " + cachedActiveJob.completedStages
+                    + "/" + cachedActiveJob.totalStages, w - 12), x + 6, y + 3, pal.ink);
+            LiquidGlassRenderer.drawRoundedRect(x + 6, y + 24, w - 12, 4, 2, pal.trmHairline());
+            if (cachedActiveJob.completedStages > 0 && cachedActiveJob.totalStages > 0) {
+                LiquidGlassRenderer.drawRoundedRect(x + 6, y + 24, (w - 12.0) * cachedActiveJob.completedStages
+                        / cachedActiveJob.totalStages, 4, 2, pal.accent);
+            }
+            y += 38;
+            h -= 38;
+        }
+        if (!cachedQueueEntries.isEmpty()) renderQueueRows(x, y, w, h, mx, my, true);
+        else RtsTrueTypeFont.regular(11).drawCentered(RtsI18n.zhEn("暂无排队任务", "Queue empty"),
+                x + w / 2, y + 18, RtsTheme.resolvedPalette().muted);
+    }
+
+    void clearTerminalSearch() {
+        inCraftSearch.value = "";
+        inCraftSearch.syncCaret();
+        terminal.invalidate();
+    }
+
+    public boolean isPatternEditor() {
+        return route == Route.CRAFTING && "pinned".equals(craftSubTab) && !overlays.isOpen();
+    }
+
+    public void editPattern(ItemKey key, String pin) {
+        terminal.importPattern(key, pin);
+    }
+
+    public boolean terminalKey(int code) {
+        return route == Route.CRAFTING && "search".equals(craftSubTab)
+                && !overlays.isOpen() && terminal.key(code);
+    }
+
+    // ======================== 路由 4：蓝图库与 GTNH Planner ========================
 
     private void askDeleteBlueprint(BlueprintPanel.BlueprintSummary bp, int x, int y) {
         Runnable confirm = BlueprintPanel.prepareDeleteForConsole(bp.fileName);
@@ -3486,29 +2785,27 @@ public final class LiquidCommanderScreen extends GuiContainer {
 
     private void renderBlueprints(int x, int y, int w, int h, int mx, int my) {
         RtsTheme.Palette pal = RtsTheme.resolvedPalette();
-        RtsTrueTypeFont fTitle = RtsTrueTypeFont.bold(19f);
+        RtsTrueTypeFont fTitle = RtsTrueTypeFont.bold(18f);
         RtsTrueTypeFont fBold = RtsTrueTypeFont.bold(13.5f);
         RtsTrueTypeFont fReg = RtsTrueTypeFont.regular(12.0f);
         RtsTrueTypeFont fSub = RtsTrueTypeFont.regular(11.0f);
 
-        fTitle.draw(fTitle.trim(RtsI18n.zhEn("蓝图库与 GTNH Planner", "Blueprints & GTNH Planner"), Math.max(120, w - 310)), x, y, pal.ink);
-        fSub.draw(fSub.trim(RtsI18n.zhEn("选区采集、材料清点、一键投射 3D 与产线导入",
-                "3D region capture, BOM check, 1-click 3D projection & Planner import"), Math.max(120, w - 310)), x, y + 25, pal.muted);
-
-        ui.drawIconTextButton(x + w - 296, y + 2, 146, 30, RtsIcons.Icon.CUBE_3D,
-                RtsI18n.zhEn("在 3D 中收集蓝图", "Capture in 3D"), "primary", mx, my, new Runnable() {
-            @Override
-            public void run() {
-                Builder3DHud.setPendingBlueprintCapture(true);
-                BuilderScreen.setPendingInitialTool(Builder3DHud.Tool.BLUEPRINT);
-                openBuilderScreen(UnifiedCommandDock.DockTab.BLUEPRINTS);
-            }
-        }, null);
-        ui.drawIconTextButton(x + w - 144, y + 2, 144, 30, RtsIcons.Icon.RESUME,
-                "library".equals(bpSubTab)
-                        ? (BlueprintPanel.isLibraryLoading() ? RtsI18n.zhEn("读取中…", "Loading…") : RtsI18n.zhEn("刷新蓝图库", "Reload library"))
-                        : RtsI18n.zhEn("刷新产线", "Reload lines"), "ghost", mx, my, () -> {
-                    if ("library".equals(bpSubTab)) {
+        fTitle.draw(Route.BLUEPRINTS.label(), x, y, pal.ink);
+        boolean library = "library".equals(bpSubTab);
+        if (library) {
+            ui.icon(x + w - 66, y, 30, RtsIcons.Icon.PLUS, "primary", RtsI18n.zhEn("在 3D 中框选新蓝图", "Capture blueprint in 3D"),
+                    mx, my, () -> {
+                        Builder3DHud.setPendingBlueprintCapture(true);
+                        BuilderScreen.setPendingInitialTool(Builder3DHud.Tool.BLUEPRINT);
+                        openBuilderScreen(UnifiedCommandDock.DockTab.BLUEPRINTS);
+                    });
+        }
+        boolean loading = library && BlueprintPanel.isLibraryLoading();
+        ui.icon(x + w - 30, y, 30, RtsIcons.Icon.REFRESH, loading ? "on" : "text",
+                loading ? RtsI18n.zhEn("正在读取蓝图", "Loading…") : library ? RtsI18n.zhEn("刷新蓝图", "Refresh blueprints")
+                        : RtsI18n.zhEn("刷新产线", "Refresh lines"), mx, my, () -> {
+                    if (loading) return;
+                    if (library) {
                         BlueprintPanel.reload(() -> {
                             refreshBlueprintsSnapshot();
                             showToast(BlueprintPanel.lastStatusMessage());
@@ -3518,16 +2815,16 @@ public final class LiquidCommanderScreen extends GuiContainer {
                         refreshPlannerSnapshot(true);
                         showToast(RtsI18n.zhEn("已刷新产线", "Planner refreshed"));
                     }
-                }, null);
+                });
 
-        int ty = y + 46;
+        int ty = y + 36;
         final String[] bpTabs = { "library", "planner" };
         String[] bpLabels = {
-                RtsI18n.zhEn("蓝图库与材料清点 (" + cachedBpCount + ")", "Blueprint Library & BOM (" + cachedBpCount + ")"),
-                RtsI18n.zhEn("GTNH Planner 产线链 (" + cachedPlannerCount + ")", "GTNH Planner Lines (" + cachedPlannerCount + ")")
+                RtsI18n.zhEn("本地蓝图", "Saved") + " " + cachedBpCount,
+                "Planner " + cachedPlannerCount
         };
         int bpIdx = "planner".equals(bpSubTab) ? 1 : 0;
-        ui.drawTabs("bp_main_tabs", x, ty, w, 34, bpLabels, bpIdx, mx, my, new IntConsumer() {
+        ui.drawTabs("bp_main_tabs", x, ty, w, 32, bpLabels, bpIdx, mx, my, new IntConsumer() {
             @Override public void accept(int idx) { bpSubTab = bpTabs[idx]; }
         });
 
@@ -3536,20 +2833,15 @@ public final class LiquidCommanderScreen extends GuiContainer {
 
         if ("library".equals(bpSubTab)) {
             int gap = 12;
-            int leftW = (int) (w * 0.44);
+            int leftW = Math.min(338, (int) (w * 0.39));
             int rightX = x + leftW + gap;
             int rightW = w - leftW - gap;
 
             // 左侧卡片：蓝图搜索框 + 可滚动蓝图库列表
             ui.drawCard(x, by, leftW, bh, false);
-            ui.drawTextInputWithIcon(inBpSearch, x + 12, by + 12, leftW - 92, 30, RtsIcons.Icon.SEARCH);
-            ui.drawIconTextButton(x + leftW - 74, by + 12, 62, 30, null,
-                    RtsI18n.zhEn("目录", "Folder"), "ghost", mx, my, new Runnable() {
-                @Override
-                public void run() {
-                    BlueprintPanel.openFolderForConsole(() -> showToast(BlueprintPanel.lastStatusMessage()));
-                }
-            }, null);
+            ui.drawTextInputWithIcon(inBpSearch, x + 12, by + 12, leftW - 60, 30, RtsIcons.Icon.SEARCH);
+            ui.icon(x + leftW - 42, by + 12, 30, RtsIcons.Icon.FOLDER, "text", RtsI18n.zhEn("打开蓝图目录", "Open folder"),
+                    mx, my, () -> BlueprintPanel.openFolderForConsole(() -> showToast(BlueprintPanel.lastStatusMessage())));
 
             String bq = inBpSearch.value.trim().toLowerCase(Locale.ROOT);
             if (cachedBpFilterSrc != cachedBlueprints || !bq.equals(cachedBpFilterQuery)) {
@@ -3589,11 +2881,11 @@ public final class LiquidCommanderScreen extends GuiContainer {
                 boolean isSel = selected != null && bp.fileName.equals(selected.fileName);
                 boolean hov = mx >= x + 12 && mx < x + 12 + rowW && my >= ry && my < ry + 40;
                 ui.drawRow(x + 12, ry, rowW, 40, isSel, hov);
-                LiquidGlassRenderer.drawRoundedRect(x + 18, ry + 7, 26, 26, 7.0, isSel ? pal.accent : pal.trmChipNeutralBg());
-                RtsTrueTypeFont.bold(11.0f).drawCentered(RtsI18n.zhEn("蓝", "BP"), x + 31, ry + 14, isSel ? pal.onAccent() : pal.ink);
+                RtsIcons.draw(RtsIcons.Icon.BLUEPRINTS, x + 30, ry + 20, 18, isSel ? pal.trmAccentText() : pal.muted);
+                if (hov) ui.deferTooltip(bp.name, bp.formatLabel + " · " + bp.fileName, mx, my);
                 int nameMax = Math.max(50, rowW - 84);
                 fBold.draw(fBold.trim(bp.name, nameMax), x + 50, ry + 5, isSel ? pal.trmAccentText() : pal.ink);
-                fSub.draw(fSub.trim(bp.formatLabel + " · " + bp.sizeText + " · " + bp.blockCount + RtsI18n.zhEn(" 格", " blks"), nameMax), x + 50, ry + 22, pal.muted);
+                fSub.draw(fSub.trim(bp.sizeText + " · " + bp.blockCount + RtsI18n.zhEn(" 格", " blks"), nameMax), x + 50, ry + 22, pal.muted);
                 ui.addHit(x + 12, ry, Math.max(40, rowW - 34), 40, new Runnable() {
                     @Override
                     public void run() {
@@ -3601,8 +2893,8 @@ public final class LiquidCommanderScreen extends GuiContainer {
                         ui.setScrollOffset("bp_mats_list", 0);
                     }
                 });
-                ui.drawIconButton(x + 12 + rowW - 30, ry + 8, 24, 24, RtsIcons.Icon.CLOSE,
-                        "danger", mx, my, () -> askDeleteBlueprint(bp, mx, my));
+                ui.icon(x + 12 + rowW - 32, ry + 5, 30, RtsIcons.Icon.TRASH, "text",
+                        RtsI18n.zhEn("删除蓝图", "Delete blueprint"), mx, my, () -> askDeleteBlueprint(bp, mx, my));
                 ry += rowStep;
             }
             ui.drawThinScrollBar(x + leftW - 12, listY + 2, listH - 4, bScroll, vis, filtered.size());
@@ -3610,8 +2902,8 @@ public final class LiquidCommanderScreen extends GuiContainer {
                 List<String> emptyLines = fSub.wrap(
                         BlueprintPanel.isLibraryLoading() ? RtsI18n.zhEn("正在读取蓝图…", "Loading blueprints…")
                         : !bq.isEmpty() ? RtsI18n.zhEn("没有匹配的蓝图，请换个关键词。", "No matches. Try another search.")
-                        : RtsI18n.zhEn("暂无本地蓝图。点击右上角「在 3D 中收集蓝图」框选现有建筑，或放入 .nbt / .schematic 文件。",
-                                "No local blueprints found. Click Capture in 3D above to copy a structure, or drop .nbt / .schematic files into the folder."),
+                        : RtsI18n.zhEn("点 ＋ 框选建筑，或将蓝图文件放进目录。",
+                                "Click + to capture a structure or add files to the folder."),
                         Math.max(80, leftW - 40), 3);
                 int boxH = Math.max(48, 16 + emptyLines.size() * 15);
                 ui.drawRow(x + 12, listY, leftW - 24, boxH, false, false);
@@ -3626,9 +2918,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
             ui.drawCard(rightX, by, rightW, bh, false);
             if (selected != null) {
                 final BlueprintPanel.BlueprintSummary selBp = selected;
-                int fmtW = (int) Math.ceil(RtsTrueTypeFont.bold(11.0f).width(selBp.formatLabel)) + 16;
-                fBold.draw(fBold.trim(selBp.name, Math.max(60, rightW - 36 - fmtW)), rightX + 16, by + 12, pal.ink);
-                ui.drawChip(this.fontRendererObj, rightX + rightW - 16 - fmtW, by + 10, selBp.formatLabel, "accent");
+                fBold.draw(fBold.trim(selBp.name, rightW - 32), rightX + 16, by + 12, pal.ink);
                 if (!selBp.error.isEmpty() || selBp.blockCount == 0) {
                     String reason = selBp.error.isEmpty() ? RtsI18n.zhEn("蓝图内没有方块。", "This blueprint is empty.")
                             : RtsI18n.zhEn("蓝图读取失败，无法投影。", "Cannot read this blueprint. ") + selBp.error;
@@ -3645,19 +2935,9 @@ public final class LiquidCommanderScreen extends GuiContainer {
                         "Size " + selBp.sizeText + " · " + selBp.blockCount + " blocks · Rotation " + rotDeg + "°"),
                         Math.max(80, rightW - 32)), rightX + 16, by + 31, pal.muted);
 
-                int abY = by + 50;
-                int btnAvail = Math.max(180, rightW - 32);
-                boolean wide = btnAvail >= 344;
-                int b1 = wide ? 84 : (btnAvail - 6) * 38 / 100;
-                int b2 = wide ? (btnAvail - b1 - 12) * 56 / 100 : btnAvail - 6 - b1;
-                int b3 = wide ? btnAvail - b1 - 12 - b2 : btnAvail;
-                ui.drawIconTextButton(rightX + 16, abY, b1, 28, RtsIcons.Icon.RESUME,
-                        RtsI18n.zhEn("旋转 90°", "Rot 90°"), "ghost", mx, my, () -> {
-                            BlueprintPanel.rotateForConsole(selBp.fileName);
-                            showToast(BlueprintPanel.lastStatusMessage());
-                        }, null);
-                ui.drawIconTextButton(rightX + 16 + b1 + 6, abY, b2, 28, RtsIcons.Icon.CUBE_3D,
-                        RtsI18n.zhEn("进入 3D 预览", "Preview in 3D"), "primary", mx, my, () -> {
+                int abY = by + 54;
+                ui.drawIconTextButton(rightX + 16, abY, 124, 30, RtsIcons.Icon.CUBE_3D,
+                        RtsI18n.zhEn("3D 预览", "Preview in 3D"), "primary", mx, my, () -> {
                             if (!BlueprintPanel.selectBlueprintForConsole(selBp.fileName)) {
                                 showToast(BlueprintPanel.lastStatusMessage());
                                 return;
@@ -3665,11 +2945,16 @@ public final class LiquidCommanderScreen extends GuiContainer {
                             Builder3DHud.setPendingBlueprintCapture(false);
                             openBuilderScreen(UnifiedCommandDock.DockTab.BLUEPRINTS);
                         }, null);
-                ui.drawIconTextButton(rightX + 16 + (wide ? b1 + b2 + 12 : 0), abY + (wide ? 0 : 34), b3, 28,
-                        RtsIcons.Icon.AI_SPARK, RtsI18n.zhEn("建造准星结构", "Build target"), "ghost", mx, my,
-                        () -> showToast(RtsUiApi.projection().startStructureLibAutoBuildLookedBlock(64).message), null);
+                ui.icon(rightX + 148, abY, 30, RtsIcons.Icon.ROTATE, "text", RtsI18n.zhEn("旋转 90°", "Rotate 90°"),
+                        mx, my, () -> {
+                            BlueprintPanel.rotateForConsole(selBp.fileName);
+                            showToast(BlueprintPanel.lastStatusMessage());
+                        });
+                ui.icon(rightX + rightW - 46, abY, 30, RtsIcons.Icon.TARGET, "text",
+                        RtsI18n.zhEn("自动建造准星指向的多方块", "Build targeted multiblock"), mx, my,
+                        () -> showToast(RtsUiApi.projection().startStructureLibAutoBuildLookedBlock(64).message));
 
-                int matHeaderY = abY + (wide ? 36 : 70);
+                int matHeaderY = abY + 46;
                 fSub.draw(fSub.trim(RtsI18n.zhEn("材料清单 · 已确认 / 需要", "Materials · Verified / Required"),
                         Math.max(80, rightW - 32)), rightX + 16, matHeaderY, pal.muted);
                 List<BlueprintMaterial> mats = selBp.materials;
@@ -3708,28 +2993,16 @@ public final class LiquidCommanderScreen extends GuiContainer {
                             rightX + 16, mListY + 10, pal.muted);
                 }
             } else {
-                fBold.draw(fBold.trim(RtsI18n.zhEn("3D 蓝图摆放与 StructureLib 全息多方块",
-                        "3D Blueprint Placement & StructureLib Multiblocks"), rightW - 32), rightX + 16, by + 18, pal.ink);
-                List<String> descLines = fSub.wrap(
-                        RtsI18n.zhEn("在左侧选择蓝图查看材料清点，或直接对准任意 GT 多方块控制器启动全息自动建造。",
-                                "Select a blueprint on the left to inspect its BOM, or look at any GT multiblock controller to auto-build via StructureLib."),
-                        Math.max(80, rightW - 32), 3);
-                int dy = by + 42;
-                for (String ln : descLines) {
-                    fSub.draw(ln, rightX + 16, dy, pal.muted);
-                    dy += 16;
-                }
-                int btnTop = Math.max(by + 78, dy + 10);
-                int b1w = Math.min(186, Math.max(110, (rightW - 40) / 2));
-                int b2w = Math.min(154, Math.max(100, rightW - 40 - b1w));
-                ui.drawIconTextButton(rightX + 16, btnTop, b1w, 32, RtsIcons.Icon.AI_SPARK,
-                        RtsI18n.zhEn("对准星多方块自动建造", "Auto-Build Multiblock"), "primary", mx, my, new Runnable() {
-                    @Override public void run() { showToast(RtsUiApi.projection().startStructureLibAutoBuildLookedBlock(64).message); }
-                }, null);
-                ui.drawIconTextButton(rightX + 24 + b1w, btnTop, b2w, 32, RtsIcons.Icon.BLUEPRINTS,
-                        RtsI18n.zhEn("打开 3D 蓝图面板", "3D Blueprints"), "ghost", mx, my, new Runnable() {
-                    @Override public void run() { openBuilderScreen(UnifiedCommandDock.DockTab.BLUEPRINTS); }
-                }, null);
+                int center = rightX + rightW / 2;
+                int mid = by + bh / 2;
+                RtsIcons.draw(RtsIcons.Icon.CUBE_3D, center, mid - 54, 28, pal.muted);
+                fBold.drawCentered(RtsI18n.zhEn("选择蓝图查看材料", "Select a blueprint to see materials"), center, mid - 26, pal.ink);
+                ui.drawIconTextButton(center - 92, mid + 4, 184, 32, RtsIcons.Icon.BLUEPRINTS,
+                        RtsI18n.zhEn("打开 3D 蓝图库", "3D blueprints"), "on", mx, my,
+                        () -> openBuilderScreen(UnifiedCommandDock.DockTab.BLUEPRINTS), null);
+                ui.drawIconTextButton(center - 92, mid + 42, 184, 32, RtsIcons.Icon.TARGET,
+                        RtsI18n.zhEn("建造准星处的多方块", "Build targeted machine"), "text", mx, my,
+                        () -> showToast(RtsUiApi.projection().startStructureLibAutoBuildLookedBlock(64).message), null);
             }
         } else {
             // GTNH Planner 产线导入标签页
@@ -3749,9 +3022,9 @@ public final class LiquidCommanderScreen extends GuiContainer {
                     dy += 16;
                 }
             } else if (cachedPlannerNames.isEmpty() || cachedPlannerSnap == null) {
-                fBold.draw(fBold.trim(RtsI18n.zhEn("尚未读取到打开的 GTNH Planner 产线方案", "No GTNH Planner Production Lines Loaded"), Math.max(100, w - 36)), x + 18, by + 20, pal.ink);
+                fBold.draw(fBold.trim(RtsI18n.zhEn("暂无产线方案", "No GTNH Planner Production Lines Loaded"), Math.max(100, w - 36)), x + 18, by + 20, pal.ink);
                 List<String> lines = fSub.wrap(
-                        RtsI18n.zhEn("请先在 GTNH Planner 内打开或保存任意产线图，然后点击右上角「刷新蓝图/Planner」。",
+                        RtsI18n.zhEn("在 GTNH Planner 打开产线图后，点右上角刷新。",
                                 "Open or save a production line in GTNH Planner first, then click Refresh All above."),
                         Math.max(120, w - 36), 3);
                 int dy = by + 46;
@@ -3779,7 +3052,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
                     }
                 });
                 ui.drawIconTextButton(addBtnX, by + 14, btnAddW, 30, RtsIcons.Icon.PLUS,
-                        RtsI18n.zhEn("全部机器加队列", "Queue Machines"), "ghost", mx, my, new Runnable() {
+                        RtsI18n.zhEn("全部入队", "Queue Machines"), "ghost", mx, my, new Runnable() {
                     @Override
                     public void run() {
                         int added = 0;
@@ -3797,7 +3070,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
                     }
                 }, null);
                 ui.drawIconTextButton(projBtnX, by + 14, btnProjW, 30, RtsIcons.Icon.CUBE_3D,
-                        RtsI18n.zhEn("一键投射产线机器", "Project Line 3D"), "primary", mx, my, new Runnable() {
+                        RtsI18n.zhEn("投影产线", "Project Line 3D"), "primary", mx, my, new Runnable() {
                     @Override public void run() { RtsPlannerLinePanel.get().refreshNow(); openBuilderScreen(UnifiedCommandDock.DockTab.PLANNER); }
                 }, null);
 
@@ -3857,380 +3130,6 @@ public final class LiquidCommanderScreen extends GuiContainer {
     }
 
     // ======================== 路由 5：仓储网络与基地工作站 ========================
-
-    private void renderStorage(int x, int y, int w, int h, int mx, int my) {
-        final StorageUiApi st = RtsUiApi.storage();
-        StorageUiApi.StorageConfigSnapshot cfg = cachedStorageCfg != null ? cachedStorageCfg : st.getConfig();
-        RtsTheme.Palette pal = RtsTheme.resolvedPalette();
-        RtsTrueTypeFont fTitle = RtsTrueTypeFont.bold(19f);
-        RtsTrueTypeFont fBold = RtsTrueTypeFont.bold(13.5f);
-        RtsTrueTypeFont fReg = RtsTrueTypeFont.regular(12.5f);
-        RtsTrueTypeFont fSub = RtsTrueTypeFont.regular(11.5f);
-
-        fTitle.draw(fTitle.trim(RtsI18n.zhEn("站点与箱子读取名单 · StorageUiApi", "Stations & Storage Access · StorageUiApi"),
-                Math.max(120, w - 332)), x, y, pal.ink);
-        int readableBoxCnt = cachedGlobalStatus != null ? cachedGlobalStatus.readableStorageCount : cfg.readableStorageCount;
-        String stSub = RtsI18n.zhEn(
-                "模式：" + formatStorageFilterMode(cfg.mode) + " · 半径 " + cfg.horizontalRadius + "m · 可读箱子 " + readableBoxCnt + " 个",
-                "Mode: " + formatStorageFilterMode(cfg.mode) + " · Radius " + cfg.horizontalRadius + "m · Readable Chests: " + readableBoxCnt);
-        ui.drawIconTextButton(x + w - 318, y + 2, 106, 28, RtsIcons.Icon.PLUS,
-                RtsI18n.zhEn("切换白名单", "Whitelist"), "primary", mx, my, new Runnable() {
-            @Override public void run() { showToast(st.toggleLookedBlockWhitelist().message); lastSnapshotMs = 0L; }
-        }, null);
-        ui.drawIconTextButton(x + w - 206, y + 2, 106, 28, RtsIcons.Icon.CLOSE,
-                RtsI18n.zhEn("切换黑名单", "Blacklist"), "danger", mx, my, new Runnable() {
-            @Override public void run() { showToast(st.toggleLookedBlockBlacklist().message); lastSnapshotMs = 0L; }
-        }, null);
-        ui.drawIconTextButton(x + w - 94, y + 2, 94, 28, RtsIcons.Icon.RESUME,
-                RtsI18n.zhEn("重扫站点", "Rescan"), "ghost", mx, my, new Runnable() {
-            @Override
-            public void run() {
-                int n = RtsUiApi.crafting().scanStationsAroundPlayer();
-                refreshStationsSnapshot();
-                showToast(RtsI18n.zhEn("已扫描周边站点：发现 " + n + " 个", "Scanned nearby stations: " + n + " found"));
-                lastSnapshotMs = 0L;
-            }
-        }, null);
-        fSub.draw(fSub.trim(stSub, Math.max(100, w - 328)), x, y + 25, pal.muted);
-
-        int ty = y + 48;
-        final String[] storageTabs = { "filter", "stations", "lists", "diag" };
-        int stCnt = cachedGlobalStatus != null ? cachedGlobalStatus.stationCount : 0;
-        String[] storageLabels = {
-                RtsI18n.zhEn("读取范围与策略", "Range & Policy"),
-                RtsI18n.zhEn("基地站点 (" + stCnt + ")", "Stations (" + stCnt + ")"),
-                RtsI18n.zhEn("白/黑/被动名单与 3D 区域", "Access Lists & 3D Regions"),
-                RtsI18n.zhEn("权限诊断", "Diagnostics")
-        };
-        int stIdx = "stations".equals(storageSubTab) ? 1 : ("lists".equals(storageSubTab) ? 2 : ("diag".equals(storageSubTab) ? 3 : 0));
-        ui.drawTabs("storage_tabs", x, ty, w, 34, storageLabels, stIdx, mx, my, new IntConsumer() {
-            @Override public void accept(int idx) { storageSubTab = storageTabs[idx]; stageScroll = 0; }
-        });
-
-        int by = ty + 44;
-        if ("filter".equals(storageSubTab)) {
-            ui.drawCard(x, by, w, 260, false);
-            boolean covered = cfg.mode == StorageAccessConfig.StorageFilterMode.HYBRID
-                    && !cfg.hybridIncludeInRange && st.isWhitelistCovered();
-            String policyTitle = covered
-                    ? RtsI18n.zhEn("白名单被全部覆盖。请重新加白，或清空白名单以恢复范围扫描",
-                            "Whitelist fully covered. Add a block or clear the whitelist to restore range scanning.")
-                    : RtsI18n.zhEn("扫描范围模式（白名单 / 黑名单长方体保护生效）",
-                            "Storage Scan Policy (Whitelist / Blacklist 3D regions active)");
-            fBold.draw(fBold.trim(policyTitle, w - 32), x + 16, by + 16, covered ? pal.trmWarn() : pal.ink);
-            final StorageAccessConfig.StorageFilterMode[] modes = StorageAccessConfig.StorageFilterMode.values();
-            String[] modeLabels = new String[modes.length];
-            int activeModeIdx = 0;
-            for (int i = 0; i < modes.length; i++) {
-                modeLabels[i] = formatStorageFilterMode(modes[i]);
-                if (cfg.mode == modes[i]) activeModeIdx = i;
-            }
-            ui.drawSegmentControl("storage_mode", x + 16, by + 44, Math.min(480, w - 32), 34, modeLabels, null, activeModeIdx, mx, my, new IntConsumer() {
-                @Override
-                public void accept(int idx) {
-                    st.setFilterMode(modes[idx]);
-                    lastSnapshotMs = 0L;
-                    showToast(RtsI18n.zhEn("已切换模式：" + formatStorageFilterMode(modes[idx]),
-                            "Mode switched: " + formatStorageFilterMode(modes[idx])));
-                }
-            });
-            fReg.draw(RtsI18n.zhEn("动态以玩家为中心限制读取半径：" + cfg.horizontalRadius + " 格",
-                    "Player-centered horizontal storage scan radius: " + cfg.horizontalRadius + " blocks"),
-                    x + 16, by + 94, pal.ink);
-            ui.drawSlider("st_dist", x + 16, by + 114, 320, 4, 256, cfg.horizontalRadius, new java.util.function.DoubleConsumer() {
-                @Override public void accept(double v) { st.setHorizontalRadius((int) Math.round(v)); lastSnapshotMs = 0L; }
-            });
-            String ae2WlText = RtsI18n.zhEn("白名单模式下仍允许 AE2 无线终端直连", "Allow AE2 Wireless in Whitelist mode");
-            fReg.draw(ae2WlText, x + 16, by + 150, pal.ink);
-            int swX = Math.max(x + 310, x + 28 + (int) Math.ceil(fReg.width(ae2WlText)));
-            ui.drawSwitch("st_ae2_wl", swX, by + 146, cfg.allowAe2InWhitelistMode, new Runnable() {
-                @Override public void run() { st.setAllowAe2InWhitelistMode(!cfg.allowAe2InWhitelistMode); lastSnapshotMs = 0L; }
-            });
-
-            int markW = Math.min(174, (w - 48) / 3);
-            int markX = x + 16;
-            ui.drawIconTextButton(markX, by + 196, markW, 34, null,
-                    RtsI18n.zhEn("准星切换白名单", "Toggle whitelist"), "primary", mx, my, () -> {
-                        showToast(st.toggleLookedBlockWhitelist().message);
-                        lastSnapshotMs = 0L;
-                    }, null);
-            ui.drawIconTextButton(markX + markW + 8, by + 196, markW, 34, null,
-                    RtsI18n.zhEn("准星切换黑名单", "Toggle blacklist"), "danger", mx, my, () -> {
-                        showToast(st.toggleLookedBlockBlacklist().message);
-                        lastSnapshotMs = 0L;
-                    }, null);
-            ui.drawIconTextButton(markX + 2 * (markW + 8), by + 196, markW, 34, null,
-                    RtsI18n.zhEn("清除准星这一格", "Clear target"), "ghost", mx, my, () -> {
-                        showToast(st.clearLookedBlockLists().message);
-                        lastSnapshotMs = 0L;
-                    }, null);
-        } else if ("stations".equals(storageSubTab)) {
-            final String[] stKeys = { "ALL", "GT_SINGLEBLOCK", "GT_MULTIBLOCK", "STORAGE" };
-            String[] stLbls = {
-                    RtsI18n.zhEn("全部站点", "All"),
-                    RtsI18n.zhEn("格雷单机", "GT Single"),
-                    RtsI18n.zhEn("多方块", "Multiblock"),
-                    RtsI18n.zhEn("存储/AE2", "Storage/AE2")
-            };
-            int stFIdx = "GT_SINGLEBLOCK".equals(stationTypeFilter) ? 1
-                    : ("GT_MULTIBLOCK".equals(stationTypeFilter) ? 2 : ("STORAGE".equals(stationTypeFilter) ? 3 : 0));
-            ui.drawSegmentControl("station_type_filter", x, by, Math.min(420, w), 30, stLbls, null, stFIdx, mx, my, new IntConsumer() {
-                @Override public void accept(int idx) { stationTypeFilter = stKeys[idx]; ui.setScrollOffset("storage_stations_list", 0); }
-            });
-
-            if (cachedStationsSorted.isEmpty() && cachedGlobalStatus != null && cachedGlobalStatus.stationCount > 0) {
-                refreshStationsSnapshot();
-            }
-            if (cachedStationFilterVersion != cachedStationsVersion || !stationTypeFilter.equals(cachedStationFilterKey)) {
-                cachedStationFilterVersion = cachedStationsVersion;
-                cachedStationFilterKey = stationTypeFilter;
-                List<CraftingUiApi.StationSnapshot> filteredSt = new ArrayList<>();
-                for (CraftingUiApi.StationSnapshot s : cachedStationsSorted) {
-                    if ("ALL".equals(stationTypeFilter) || s.type.name().equals(stationTypeFilter)) {
-                        filteredSt.add(s);
-                    }
-                }
-                cachedFilteredStations = filteredSt;
-            }
-            List<CraftingUiApi.StationSnapshot> stations = cachedFilteredStations;
-            int listTop = by + 40;
-            int listH = Math.max(80, (y + h) - listTop);
-            int rowStep = 42;
-            int vis = Math.max(1, listH / rowStep);
-            int sScroll = ui.registerScrollRegion("storage_stations_list", x, listTop, w, listH, stations.size(), vis);
-            int rowW = stations.size() > vis ? (w - 8) : w;
-            int ry = listTop;
-            String[] transferLabels = { RtsI18n.zhEn("默认存取", "Default"), RtsI18n.zhEn("只取不存", "Take only"),
-                    RtsI18n.zhEn("只存不取", "Store only"), RtsI18n.zhEn("停用存取", "Disabled") };
-            for (int i = sScroll; i < stations.size() && ry + 38 <= listTop + listH; i++) {
-                final CraftingUiApi.StationSnapshot s = stations.get(i);
-                boolean isVirtualAe2 = WorldStation.AE2_WIRELESS_POS.equals(s.pos) || s.pos.y < -500;
-                boolean physicalStorage = s.type == StationType.STORAGE && !WorldStation.isZeroWalkVirtualStorage(s.pos);
-                int transferWidth = physicalStorage ? 120 : 0;
-                ui.drawRow(x, ry, rowW, 38, false, false);
-                fBold.draw(fBold.trim(s.displayName + (isVirtualAe2 ? RtsI18n.zhEn(" (无线直连)", " (Wireless)") : (" (" + Math.round(s.distanceBlocks) + "m)")),
-                        Math.max(40, rowW - 210 - transferWidth)), x + 14, ry + 5, pal.ink);
-                String stTypeLbl = formatStationType(s.type);
-                fSub.draw(fSub.trim((isVirtualAe2
-                                ? RtsI18n.zhEn("虚拟无线网络 · 类型 ", "Virtual Wireless Network · Type: ")
-                                : RtsI18n.zhEn("坐标 " + s.pos + " · 类型 ", "Pos " + s.pos + " · Type: ")) + stTypeLbl,
-                        Math.max(40, rowW - 196 - transferWidth)), x + 14, ry + 21, pal.muted);
-                if (physicalStorage) {
-                    int selected = st.transferMode(s.pos).ordinal();
-                    ui.drawDropdown("storage_transfer_" + s.pos, x + rowW - 290, ry + 5, 112, 28,
-                            transferLabels[selected], transferLabels, selected, mx, my, idx -> {
-                                st.setTransferMode(s.pos, StorageAccessConfig.TransferMode.values()[idx]);
-                                showToast(s.displayName + " · " + transferLabels[idx]);
-                            });
-                }
-                if (isVirtualAe2) {
-                    ui.drawChip(this.fontRendererObj, x + rowW - 86, ry + 8, RtsI18n.zhEn("无线直连", "Wireless"), "ok");
-                } else {
-                    ui.drawIconTextButton(x + rowW - 170, ry + 5, 76, 28, RtsIcons.Icon.WORLD,
-                            RtsI18n.zhEn("寻路", "Walk"), "ghost", mx, my, new Runnable() {
-                        @Override public void run() { showToast(RtsUiApi.crafting().walkToStation(s.pos).message); }
-                    }, null);
-                    ui.drawIconTextButton(x + rowW - 86, ry + 5, 76, 28, RtsIcons.Icon.BOLT,
-                            RtsI18n.zhEn("清机", "Clean"), "ghost", mx, my, new Runnable() {
-                        @Override public void run() { showToast(RtsUiApi.crafting().cleanupMachine(s.pos).message); }
-                    }, null);
-                }
-                ry += rowStep;
-            }
-            ui.drawThinScrollBar(x + w - 5, listTop + 2, listH - 4, sScroll, vis, stations.size());
-            if (stations.isEmpty()) {
-                ui.drawCard(x, listTop, w, 68, false);
-                fReg.draw(fReg.trim(RtsI18n.zhEn("暂无匹配站点。请点击右上角「重扫站点」扫描周边机器与箱子。",
-                        "No matching stations. Click Rescan above to scan nearby machines and chests."), w - 32),
-                        x + 16, listTop + 24, pal.muted);
-            }
-        } else if ("lists".equals(storageSubTab)) {
-            ui.drawCard(x, by, w, 102, true);
-            final String[] regKeys = { "whitelist", "blacklist", "passive" };
-            String[] regLabels = {
-                    RtsI18n.zhEn("白名单大区", "Whitelist Zone"),
-                    RtsI18n.zhEn("黑名单屏蔽区", "Blacklist Zone"),
-                    RtsI18n.zhEn("被动产线保护区", "Passive Line Zone")
-            };
-            int regIdx = "blacklist".equals(regKind) ? 1 : ("passive".equals(regKind) ? 2 : 0);
-            int dropW = w < 580 ? 128 : 148;
-            int draw3dW = w < 580 ? 148 : 176;
-            int lblW = Math.max(96, w - 28 - dropW - 8 - draw3dW - 8);
-            ui.drawDropdown("storage_reg_kind", x + 14, by + 11, dropW, 32, regLabels[regIdx], regLabels, regIdx, mx, my, new IntConsumer() {
-                @Override public void accept(int idx) { regKind = regKeys[idx]; }
-            });
-            ui.drawTextInput(this.fontRendererObj, inRegLabel, x + 14 + dropW + 8, by + 11, lblW, 32);
-            ui.drawIconTextButton(x + w - 14 - draw3dW, by + 11, draw3dW, 32, RtsIcons.Icon.CUBE_3D,
-                    w < 580 ? RtsI18n.zhEn("3D 划定区域", "Draw in 3D") : RtsI18n.zhEn("+ 在 3D 中划定区域", "+ Draw Region in 3D"),
-                    "primary", mx, my, new Runnable() {
-                @Override
-                public void run() {
-                    RegionDrawDraft.TargetKind tk = "blacklist".equals(regKind)
-                            ? RegionDrawDraft.TargetKind.STORAGE_BLACKLIST
-                            : ("passive".equals(regKind)
-                            ? RegionDrawDraft.TargetKind.PASSIVE_PROTECTION
-                            : RegionDrawDraft.TargetKind.STORAGE_WHITELIST);
-                    String lbl = inRegLabel.value.trim();
-                    if (lbl.isEmpty()) {
-                        lbl = "blacklist".equals(regKind)
-                                ? RtsI18n.zhEn("黑名单屏蔽区", "Blacklist Zone")
-                                : ("passive".equals(regKind)
-                                        ? RtsI18n.zhEn("被动产线保护区", "Passive Line Zone")
-                                        : RtsI18n.zhEn("白名单大区", "Whitelist Zone"));
-                    }
-                    RegionDrawDraft.beginStorageRegion(tk, lbl);
-                    inRegLabel.value = "";
-                    openBuilderScreenForRegionDraft();
-                }
-            }, null);
-
-            int coordSaveW = 114;
-            int cw = Math.max(80, (w - 28 - coordSaveW - 16) / 2);
-            ui.drawTextInput(this.fontRendererObj, inRegC1, x + 14, by + 55, cw, 32);
-            ui.drawTextInput(this.fontRendererObj, inRegC2, x + 22 + cw, by + 55, cw, 32);
-            ui.drawIconTextButton(x + w - 14 - coordSaveW, by + 55, coordSaveW, 32, RtsIcons.Icon.CHECK,
-                    RtsI18n.zhEn("按坐标保存", "Save Coords"), "ghost", mx, my, new Runnable() {
-                @Override
-                public void run() {
-                    BlockPos3 c1 = LiquidCommanderPages.parsePos(inRegC1.value, null);
-                    BlockPos3 c2 = LiquidCommanderPages.parsePos(inRegC2.value, null);
-                    if (c1 == null || c2 == null) {
-                        showToast(RtsI18n.zhEn("请填满两个合法坐标 (x,y,z)，或点击上方「+ 在 3D 中划定区域」手动框选",
-                                "Enter two valid coordinates (x,y,z), or click + Draw Region in 3D above"));
-                        return;
-                    }
-                    String lbl = inRegLabel.value.trim().isEmpty()
-                            ? ("blacklist".equals(regKind)
-                                    ? RtsI18n.zhEn("黑名单坐标区", "Blacklist Coords")
-                                    : ("passive".equals(regKind)
-                                            ? RtsI18n.zhEn("被动保护坐标区", "Passive Coords")
-                                            : RtsI18n.zhEn("白名单坐标区", "Whitelist Coords")))
-                            : inRegLabel.value.trim();
-                    if ("whitelist".equals(regKind)) st.addWhitelistRegion(lbl, c1, c2);
-                    else if ("blacklist".equals(regKind)) st.addBlacklistRegion(lbl, c1, c2);
-                    else st.addPassiveRegion(lbl, c1, c2);
-                    inRegLabel.value = "";
-                    inRegC1.value = "";
-                    inRegC2.value = "";
-                    lastSnapshotMs = 0L;
-                    showToast(RtsI18n.zhEn("已按指定坐标保存区域：" + lbl, "Saved region by coordinates: " + lbl));
-                }
-            }, null);
-
-            // 紧凑型三列统计摘要 + 一键清空胶囊按钮（读取 120ms 缓存快照）
-            List<PassiveBlacklistStore.Region> pRegs = cachedPassiveRegions;
-            int sumY = by + 112;
-            int sGap = 8;
-            int sColW = Math.max(120, (w - sGap * 2) / 3);
-            drawCompactListSummaryCard(ui, x, sumY, sColW,
-                    RtsI18n.zhEn("白名单 " + cfg.whitelistBlocks.size() + "格 / " + cfg.whitelistRegions.size() + "区",
-                            "Whitelist " + cfg.whitelistBlocks.size() + " blk / " + cfg.whitelistRegions.size() + " reg"),
-                    pal.trmOk(), mx, my, new Runnable() {
-                        @Override
-                        public void run() {
-                            st.clearWhitelist();
-                            lastSnapshotMs = 0L;
-                            showToast(RtsI18n.zhEn("已清空白名单", "Cleared whitelist"));
-                        }
-                    });
-            drawCompactListSummaryCard(ui, x + sColW + sGap, sumY, sColW,
-                    RtsI18n.zhEn("黑名单 " + cfg.blacklistBlocks.size() + "格 / " + cfg.blacklistRegions.size() + "区",
-                            "Blacklist " + cfg.blacklistBlocks.size() + " blk / " + cfg.blacklistRegions.size() + " reg"),
-                    pal.trmDanger(), mx, my, new Runnable() {
-                        @Override
-                        public void run() {
-                            st.clearBlacklist();
-                            lastSnapshotMs = 0L;
-                            showToast(RtsI18n.zhEn("已清空黑名单", "Cleared blacklist"));
-                        }
-                    });
-            drawCompactListSummaryCard(ui, x + (sColW + sGap) * 2, sumY, w - (sColW + sGap) * 2,
-                    RtsI18n.zhEn("被动保护 " + cachedPassiveBlockCount + "格 / " + pRegs.size() + "区",
-                            "Passive " + cachedPassiveBlockCount + " blk / " + pRegs.size() + " reg"),
-                    pal.trmWarn(), mx, my, new Runnable() {
-                        @Override
-                        public void run() {
-                            st.clearPassiveRegions();
-                            lastSnapshotMs = 0L;
-                            showToast(RtsI18n.zhEn("已清空被动保护区", "Cleared passive protection regions"));
-                        }
-                    });
-
-            int listTop = sumY + 46;
-            int listH = Math.max(80, (y + h) - listTop);
-            int rowStep = 46;
-            int vis = Math.max(1, listH / rowStep);
-            int count = cachedStorageRows.size();
-            int rScroll = ui.registerScrollRegion("storage_regions_list", x, listTop, w, listH, count, vis);
-            int rowW = count > vis ? (w - 8) : w;
-            int ry = listTop;
-            for (int i = rScroll; i < count && ry + 42 <= listTop + listH; i++) {
-                StorageListRow row = cachedStorageRows.get(i);
-                boolean hov = mx >= x && mx < x + rowW && my >= ry && my < ry + 42;
-                ui.drawRow(x, ry, rowW, 42, false, hov);
-
-                boolean black = row.kind() == StorageListRow.Kind.BLACKLIST;
-                boolean passive = row.kind() == StorageListRow.Kind.PASSIVE;
-                String badge = black ? RtsI18n.zhEn("黑名单", "Blacklist")
-                        : passive ? RtsI18n.zhEn("被动保护", "Passive") : RtsI18n.zhEn("白名单", "Whitelist");
-                String tone = black ? "err" : passive ? "warn" : "ok";
-                int chipW = ui.drawChip(this.fontRendererObj, x + 12, ry + 10, badge, tone);
-                int tx = x + 20 + chipW;
-                int delBtnX = x + rowW - 38;
-                int textMaxW = Math.max(80, delBtnX - tx - 10);
-                fBold.draw(fBold.trim(row.label(), textMaxW), tx, ry + 5, pal.ink);
-                fSub.draw(fSub.trim(row.coordinates(), textMaxW), tx, ry + 22, pal.muted);
-
-                ui.drawIconButton(delBtnX, ry + 7, 28, 28, RtsIcons.Icon.CLOSE, "danger", mx, my, () -> {
-                    showToast(row.remove(st).message);
-                    lastSnapshotMs = 0L;
-                });
-                ry += rowStep;
-            }
-            ui.drawThinScrollBar(x + w - 5, listTop + 2, listH - 4, rScroll, vis, count);
-            if (count == 0) {
-                List<String> eLines = fReg.wrap(
-                        RtsI18n.zhEn("暂无仓储单格或区域。可用准星标记单格，也可在 3D 中框选区域。单格模式下右键只清除选中的一格。",
-                                "No storage marks or regions. Mark a block under the crosshair or draw a box in 3D. Right-click in single-block mode to clear one block."),
-                        Math.max(120, w - 36), 3);
-                ui.drawCard(x, listTop, w, Math.max(66, 22 + eLines.size() * 18), false);
-                int ey = listTop + 16;
-                for (String ln : eLines) {
-                    fReg.draw(ln, x + 18, ey, pal.muted);
-                    ey += 18;
-                }
-            }
-        } else {
-            BlockPos3 target = RtsUiApi.world().getLookedBlockPos();
-            if (target == null) target = RtsUiApi.world().getPlayerFeet();
-            ui.drawCard(x, by, w, 130, false);
-            if (target != null) {
-                boolean readable = st.isStorageReadable(target);
-                boolean wl = st.isInWhitelist(target);
-                boolean bl = st.isInBlacklist(target);
-                fBold.draw(RtsI18n.zhEn("诊断坐标：", "Target Pos: ") + target, x + 18, by + 18, pal.ink);
-                RtsTrueTypeFont.bold(15f).draw(
-                        readable ? RtsI18n.zhEn("✓ 允许自动化读取与提取", "✓ Automation Read & Extract Allowed")
-                                : RtsI18n.zhEn("✕ 禁止自动化读取", "✕ Automation Access Blocked"),
-                        x + 18, by + 48, readable ? pal.trmOk() : pal.trmDanger());
-                fSub.draw(RtsI18n.zhEn(
-                        "白名单命中：" + (wl ? "是" : "否") + "  ·  黑名单命中：" + (bl ? "是" : "否"),
-                        "In Whitelist: " + (wl ? "Yes" : "No") + "  ·  In Blacklist: " + (bl ? "Yes" : "No")),
-                        x + 18, by + 82, pal.muted);
-            } else {
-                fReg.draw(RtsI18n.zhEn("请进入世界后查看权限诊断。", "Enter a world to view storage access diagnostics."),
-                        x + 18, by + 50, pal.muted);
-            }
-        }
-    }
-
-    private void drawCompactListSummaryCard(LiquidWidgets ui, int x, int y, int w, String label, int col, int mx, int my, Runnable onClear) {
-        ui.drawRow(x, y, w, 36, false, false);
-        RtsTrueTypeFont f = RtsTrueTypeFont.bold(11.5f);
-        int btnW = 48;
-        f.draw(f.trim(label, Math.max(48, w - btnW - 22)), x + 10, y + (36 - f.height()) * 0.5, col);
-        ui.drawIconTextButton(x + w - btnW - 6, y + 5, btnW, 26, null, RtsI18n.zhEn("清空", "Clear"), "danger", mx, my, onClear, null);
-    }
 
     /** 纯 Java 无头安全的枚举显示文案格式化工具（绝不触发外部 GuiContainer 类加载）。 */
     public static final class Labels {
@@ -4378,7 +3277,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
                 case "BLUEPRINTS":
                     return "蓝图 流程图 planner blueprint blueprints schematic".contains(q);
                 case "STORAGE":
-                    return "仓储 站点 箱子 白名单 黑名单 ae2 storage station stations chest whitelist blacklist".contains(q);
+                    return "工作区域 机器 权限 仓储 站点 箱子 白名单 黑名单 ae2 storage station stations chest whitelist blacklist area machine".contains(q);
                 case "LINES":
                     return "产线 黑箱 被动 单机代理 外置 io 输入箱 输出箱 管道 漏斗 line lines production".contains(q);
                 case "SPECIAL":
@@ -4426,6 +3325,10 @@ public final class LiquidCommanderScreen extends GuiContainer {
 
     @Override
     protected void mouseClicked(int mouseX, int mouseY, int button) {
+        if (holdingTerminalStack()) {
+            handleModalMouseClicked(mouseX, mouseY, button);
+            return;
+        }
         if (closing || CommanderIslandTransition.isRunning()) {
             return;
         }
@@ -4433,6 +3336,8 @@ public final class LiquidCommanderScreen extends GuiContainer {
         int vmx = UiScaleFrame.fromMcGuiX(mouseX, this.width);
         int vmy = UiScaleFrame.fromMcGuiY(mouseY, this.height);
 
+        if (route == Route.CRAFTING && "search".equals(craftSubTab) && button == 0
+                && !overlays.isOpen() && !ui.isPopupOpen() && inCraftSearch.contains(vmx, vmy)) terminal.clickSearch();
         if (ui.handleMouseClicked(vmx, vmy, button)) {
             NeiBridge.clearNeiTextFocus();
             lastSnapshotMs = 0L;
@@ -4443,16 +3348,21 @@ public final class LiquidCommanderScreen extends GuiContainer {
 
     @Override
     protected void mouseClickMove(int mouseX, int mouseY, int clickedMouseButton, long timeSinceLastClick) {
+        if (holdingTerminalStack()) return;
         UiScaleFrame.update(this.mc);
-        ui.handleMouseDragged(
-                UiScaleFrame.fromMcGuiX(mouseX, this.width),
-                UiScaleFrame.fromMcGuiY(mouseY, this.height));
+        int mx = UiScaleFrame.fromMcGuiX(mouseX, this.width);
+        int my = UiScaleFrame.fromMcGuiY(mouseY, this.height);
+        if (clickedMouseButton == 0 && !overlays.isOpen() && !ui.isPopupOpen() && !ui.isOverSearchOverlay(mx, my) && recipeCanvas.drag(mx, my)) return;
+        ui.handleMouseDragged(mx, my);
         super.mouseClickMove(mouseX, mouseY, clickedMouseButton, timeSinceLastClick);
     }
 
     @Override
     protected void mouseMovedOrUp(int mouseX, int mouseY, int state) {
+        if (state == 0) recipeCanvas.release();
         if (state >= 0) ui.handleMouseReleased();
+        // 终端按下时已完成点击，松开到窗口外不能再让 GuiContainer 处理丢弃。
+        if (holdingTerminalStack()) return;
         super.mouseMovedOrUp(mouseX, mouseY, state);
     }
 
@@ -4469,6 +3379,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
                 UiScaleFrame.update(this.mc);
                 int vmx = UiScaleFrame.fromMcGuiX(mcMx, this.width);
                 int vmy = UiScaleFrame.fromMcGuiY(mcMy, this.height);
+                if (!ui.isPopupOpen() && !ui.isOverSearchOverlay(vmx, vmy) && recipeCanvas.wheel(vmx, vmy, wheel)) return;
                 if (!ui.handleMouseWheel(vmx, vmy, wheel) && isPointInRtsPanel(mcMx, mcMy)) {
                     stageScroll = Math.max(0, stageScroll + LiquidWidgets.computeWheelRowDelta(wheel, isShiftKeyDown()));
                 }
@@ -4493,12 +3404,21 @@ public final class LiquidCommanderScreen extends GuiContainer {
 
     @Override
     protected void keyTyped(char typedChar, int keyCode) {
+        if (holdingTerminalStack()) {
+            handleModalKeyTyped(typedChar, keyCode);
+            return;
+        }
         if (overlays.handleKeyTyped(ui, typedChar, keyCode, new Consumer<String>() {
             @Override public void accept(String s) { showToast(s); }
         })) {
             return;
         }
         if (ui.handleKeyTyped(typedChar, keyCode)) return;
+        if (!NeiBridge.isAnyTextFieldFocused() && !ui.isPopupOpen()) {
+            if (terminalKey(keyCode)) return;
+            if (keyCode == Keyboard.KEY_ESCAPE && route == Route.CRAFTING && "search".equals(craftSubTab)
+                    && terminal.cancelReview()) return;
+        }
 
         int invKeyCode = (this.mc != null && this.mc.gameSettings != null && this.mc.gameSettings.keyBindInventory != null)
                 ? this.mc.gameSettings.keyBindInventory.getKeyCode() : 0;

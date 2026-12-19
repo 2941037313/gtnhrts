@@ -2686,7 +2686,7 @@ public final class RtsCommanderBridge {
             }
 
             case "CRACKER_STATUS": {
-                // 查询后台 SeedCracker 实时进度、信息熵与候选种子快照
+                // 查询后台 SeedCracker 实时进度、核验矿点与候选种子快照
                 return formatCrackerSnapshot();
             }
 
@@ -3744,7 +3744,7 @@ public final class RtsCommanderBridge {
         }
     }
 
-    /** 格式化输出当前客户端 SeedCracker 求解状态、约束信息熵、已采集结构/矿脉明细与 OreSim 激活种子来源。 */
+    /** 格式化输出当前客户端 SeedCracker 求解状态、反推条件、已采集结构/矿脉明细与 OreSim 激活种子来源。 */
     private static String formatCrackerSnapshot() {
         OreSimUiApi.SeedCrackerSnapshot sc = OreSimUiApi.get().getSeedCrackerStatus();
         MiningManager mgr = MiningManager.get();
@@ -3753,7 +3753,8 @@ public final class RtsCommanderBridge {
                 .append(" running=").append(sc.running)
                 .append(" progress=").append(String.format(Locale.ROOT, "%.3f", sc.progressFraction))
                 .append(" canStart=").append(sc.canStartCrack)
-                .append(" bits=").append(String.format(Locale.ROOT, "%.1f", sc.entropyBits))
+                .append(" structures=").append(sc.structures.size())
+                .append(" verificationVeins=").append(sc.usableVeins)
                 .append(" scannedChunks=").append(sc.scannedChunks)
                 .append(" crackedSeed64=").append(sc.crackedSeed64)
                 .append(" s48Candidates=").append(sc.crackedStructureSeeds)

@@ -14,6 +14,7 @@ import java.util.Collections;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class JobReservationsTest {
@@ -76,5 +77,38 @@ class JobReservationsTest {
         run.remainingItemsToLoad.clear();
         run.collectedOutput = 5;
         assertEquals(Collections.singletonMap(ingot, 5), reservations.reservedSolidItems());
+    }
+
+    @Test
+    void distantCraftStationReturnsOnceOnlyIfAllInputsAreAvailableBackAtBase() {
+        ItemKey plate = ItemKey.of("gregtech:gt.metaitem.01", 22305);
+        ItemKey stick = ItemKey.of("gregtech:gt.metaitem.02", 22809);
+        ItemKey rubber = ItemKey.of("gregtech:gt.metaitem.01", 17471);
+        ItemKey shovel = ItemKey.of("cropsnh:reinforcedSpade");
+        Map<ItemKey, Integer> inputs = Map.of(plate, 6, stick, 2, rubber, 4);
+        RecipeStep recipe = new RecipeStep("reinforced", RecipeStep.Kind.CRAFTING_3X3,
+                "vanilla:crafting_table", 0, -1, 1,
+                Arrays.asList(IngredientSpec.consumed(plate, 3), IngredientSpec.consumed(stick, 1),
+                        IngredientSpec.consumed(rubber, 2)), Collections.emptyList(), false, shovel, 1, Collections.emptyList());
+        PlannedStage last = new PlannedStage(0, recipe, null, 2, 2, inputs, Collections.emptyList());
+        ProductionJob job = new ProductionJob(ProductionPlan.ok(shovel, 2, Collections.singletonList(last), inputs, inputs, null));
+        BlockPos3 base = new BlockPos3(0, 64, 0);
+        BlockPos3 bench = base.offset(60, 0, 0);
+        Map<ItemKey, Integer> local = Map.of(stick, 1);
+        assertFalse(job.startSupplyReturn(bench, base, inputs, inputs));
+        assertFalse(job.startSupplyReturn(bench, base, local, Map.of(plate, 5, stick, 2, rubber, 4)));
+        assertTrue(job.startSupplyReturn(bench, base, local, inputs));
+        assertFalse(job.startSupplyReturn(bench, base, local, inputs));
+        assertEquals(ProductionJob.State.RUNNING, job.getState());
+    }
+
+    @Test
+    void terminalNeedsEnoughSpaceForTheWholeSelectedStack() {
+        assertEquals(1, ProductionJob.StorageFullGuardPolicy.terminalDepositSlots(0, 100, 64, 28));
+        assertEquals(0, ProductionJob.StorageFullGuardPolicy.terminalDepositSlots(0, 100, 64, 29));
+        assertEquals(0, ProductionJob.StorageFullGuardPolicy.terminalDepositSlots(0, 128, 64, 1));
+        assertEquals(0, ProductionJob.StorageFullGuardPolicy.terminalDepositSlots(0, 7, 1, 1));
+        assertEquals(1, ProductionJob.StorageFullGuardPolicy.terminalDepositSlots(-1, 0, 1, 1));
+        assertEquals(3, ProductionJob.StorageFullGuardPolicy.terminalDepositSlots(3, 0, 64, 64));
     }
 }

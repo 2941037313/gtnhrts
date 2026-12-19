@@ -1,7 +1,8 @@
 key.categories.gtnhrts=GTNH RTS Commander
 key.gtnhrts.open_rts=Open GTNH Auto-Craft Panel
 key.gtnhrts.open_oresim=Open Resource Radar and Seed Recovery
-key.gtnhrts.nei_produce=Add Hovered NEI Item to RTS Queue
+key.gtnhrts.nei_produce=Toggle puzzle solver / queue hovered NEI item
+key.gtnhrts.puzzle_hints=Toggle puzzle hints
 key.gtnhrts.stop_all=Stop Active Task / Pathing
 key.gtnhrts.toggle_hud=Toggle Production HUD
 
@@ -129,7 +130,7 @@ gui.gtnhrts.oresim.source.singleplayer=Singleplayer Auto
 gui.gtnhrts.oresim.source.saved=Saved Config
 gui.gtnhrts.oresim.source.manual=Manual
 gui.gtnhrts.oresim.source.cracked=Seed Recovery
-gui.gtnhrts.oresim.source.ore_only=Ore only S48
+gui.gtnhrts.oresim.source.ore_only=S48 ores and structure candidates
 gui.gtnhrts.oresim.struct.gtnh_village=GTNH Village
 gui.gtnhrts.oresim.struct.lootgames_dungeon=LootGames Dungeon
 gui.gtnhrts.oresim.struct.ae2_meteorite=AE2 Meteorite
@@ -156,9 +157,9 @@ gui.gtnhrts.oresim.cracker.apply=Apply
 gui.gtnhrts.oresim.cracker.auto_sp=Auto SP
 gui.gtnhrts.oresim.cracker.sp_read=Read Singleplayer seed: %d
 gui.gtnhrts.oresim.cracker.sp_only=Auto-detect only works in Singleplayer
-gui.gtnhrts.oresim.cracker.section_title=GTNH Client Seed Recovery (GTNH Structures + GTNH Veins + Biomes)
+gui.gtnhrts.oresim.cracker.section_title=Structure recovery and seed verification
 gui.gtnhrts.oresim.cracker.stats1=Scanned Chunks: %d   |   GTNH Structures: %d   |   GTNH Ore Veins: %d
-gui.gtnhrts.oresim.cracker.stats2=Dungeons: %d   |   Biomes (64-bit Lift): %d   |   Entropy: %s / 48.0 bits
+gui.gtnhrts.oresim.cracker.stats2=Spawner dungeons %d · Biomes %d
 gui.gtnhrts.oresim.cracker.autoscan=Auto-Scan: %s
 gui.gtnhrts.oresim.cracker.scan_loaded=Scan Loaded Chunks
 gui.gtnhrts.oresim.cracker.scanned_banner=Scanned %d loaded chunks (%d GTNH veins, %d structures)
@@ -169,8 +170,8 @@ gui.gtnhrts.oresim.cracker.add_struct=Add Structure Chunk:
 gui.gtnhrts.oresim.cracker.cx=cX:
 gui.gtnhrts.oresim.cracker.cz=cZ:
 gui.gtnhrts.oresim.cracker.add_btn=+ Add
-gui.gtnhrts.oresim.cracker.ready_summary=Ready: %d struct(s) + %d GTNH vein(s) collected (%s bits)
-gui.gtnhrts.oresim.cracker.tip=Tip: 1+ GTNH Village/Igloo/WickerMan + nearby GTNH Ore Veins (or LootGames/AE2 Meteorite) cracks S48!
+gui.gtnhrts.oresim.cracker.ready_summary=Structures %d · Vein checks %d
+gui.gtnhrts.oresim.cracker.tip=Locate villages, igloos or wicker men. Veins only verify candidate seeds.
 gui.gtnhrts.oresim.cracker.applied=Applied seed: %d
 gui.gtnhrts.oresim.cracker.invalid_offset=Invalid 1.7.10 region offset for chunk (%d,%d) — offset must be 0..23!
 gui.gtnhrts.oresim.cracker.added_struct=Added %s @(%d,%d)
@@ -330,12 +331,10 @@ gtnhrts.miner.tunneling=Tunneling to %s (%dm, mined %d)
 gtnhrts.miner.collecting_drop=Collecting ore drop (mined %d)
 gtnhrts.miner.next_vein=Advancing to next %s (%dm)
 
-gtnhrts.cracker.ready=Ready — explore GTNH villages/dungeons/meteorites & ore veins or add coordinates
+gtnhrts.cracker.ready=Scan structures or enter start chunks.
 gtnhrts.cracker.cancelled=Cancelled
 gtnhrts.cracker.cleared=Cleared observations
-gtnhrts.cracker.need_structs=Need >= 1 GTNH anchor structure (GTNH Village / Igloo / Witchery Wicker Man); have %d
-gtnhrts.cracker.low_entropy=Low entropy (%s bits). Scan nearby GTNH ore veins or structures (need >=%s bits).
-gtnhrts.cracker.cracking_48=Cracking 48-bit seed (%d structs, %d GTNH veins, %s bits)...
+gtnhrts.cracker.cracking_48=Checking %d structures for candidate seeds…
 gtnhrts.cracker.lifting=Lifting %d S48 candidate(s) to 64-bit via %d biomes...
 gtnhrts.cracker.error=Error: %s
 

@@ -22,6 +22,15 @@ import java.util.Set;
 final class StorageCapacity {
     private StorageCapacity() {}
 
+    /** 蓄水仓拆分空单元时只能借用主背包，快捷栏空位不能算进去。 */
+    static int countFreeBackpackSlots(ItemStack[] inventory) {
+        int free = 0;
+        for (int i = 9; i < Math.min(inventory.length, 36); i++) {
+            if (inventory[i] == null || inventory[i].stackSize <= 0) free++;
+        }
+        return free;
+    }
+
     static int countFreeMainInvSlots(Minecraft mc) {
         int freeSlots = 0;
         for (ItemStack st : mc.thePlayer.inventory.mainInventory) {

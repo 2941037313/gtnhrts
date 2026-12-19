@@ -70,4 +70,22 @@ class StorageTransferModeTest {
         cfg.addBlacklistBlock(CHEST);
         assertFalse(cfg.canPutDirectly(CHEST));
     }
+
+    @Test
+    void dedicatedWasteTankSurvivesReloadAndRespectsTransferLocks(@TempDir Path dir) {
+        File file = dir.resolve("tank.properties").toFile();
+        StorageAccessConfig cfg = StorageAccessConfig.createIsolatedForTest(file);
+        cfg.setDisposalTank(CHEST);
+        cfg = StorageAccessConfig.createIsolatedForTest(file);
+        assertEquals(CHEST, cfg.disposalTank());
+        assertFalse(cfg.isStorageReadable(CHEST, CHEST));
+        assertFalse(cfg.isStorageWritable(CHEST, CHEST));
+        assertTrue(cfg.canDisposeInto(CHEST, CHEST));
+        assertFalse(cfg.canDisposeInto(OTHER, CHEST));
+        cfg.setTransferMode(CHEST, TransferMode.FETCH_ONLY);
+        assertFalse(cfg.canDisposeInto(CHEST, CHEST));
+        cfg.setDisposalTank(null);
+        assertNull(StorageAccessConfig.createIsolatedForTest(file).disposalTank());
+        assertTrue(cfg.isStorageReadable(CHEST, CHEST));
+    }
 }

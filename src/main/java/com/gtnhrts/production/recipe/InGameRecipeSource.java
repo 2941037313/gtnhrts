@@ -257,6 +257,11 @@ public final class InGameRecipeSource implements IRecipeSource {
         return entries.size();
     }
 
+    public boolean hasSearchCatalog() {
+        RecipeIndexSnapshot snap = indexSnapshot;
+        return snap != null && snap.searchEntries != null;
+    }
+
     /** 索引未就绪时从后台加载，当前帧先返回空列表。 */
     public List<SearchEntry> getSearchEntriesNonBlocking() {
         RecipeIndexSnapshot snap = indexSnapshot;

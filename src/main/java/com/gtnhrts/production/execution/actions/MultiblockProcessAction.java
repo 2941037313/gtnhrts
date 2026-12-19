@@ -379,6 +379,12 @@ public final class MultiblockProcessAction implements IExecutionStep {
         return station;
     }
 
+    private boolean occupiedBeforeLoad;
+
+    public boolean occupiedBeforeLoad() {
+        return occupiedBeforeLoad;
+    }
+
     public ActiveMachineRun getRun() {
         return run;
     }
@@ -421,6 +427,15 @@ public final class MultiblockProcessAction implements IExecutionStep {
         }
         if (mc == null || mc.thePlayer == null || mc.theWorld == null) {
             failureReason = "Not in world";
+            return Status.FAILED;
+        }
+
+        boolean firstLoad = mode == Mode.LOAD_ONLY && !loadedAnythingThisVisit && !run.loadedOnce
+                && com.gtnhrts.RtsConfig.avoidBusyMachines;
+        if (firstLoad && (phase == Phase.INIT || phase == Phase.IN_INPUT_BUS || phase == Phase.IN_INPUT_HATCH)
+                && clicker.isIdle() && run.isWorkingInWorld(mc)) {
+            occupiedBeforeLoad = true;
+            failureReason = "Multiblock occupied before loading";
             return Status.FAILED;
         }
 
@@ -707,6 +722,11 @@ public final class MultiblockProcessAction implements IExecutionStep {
                 }
                 TileEntity te = mc.theWorld.getTileEntity(activeHatchPos.x, activeHatchPos.y, activeHatchPos.z);
                 ContainerSlotAdapter slots = ContainerSlotAdapter.inspect(open, station, te);
+                if (firstLoad && slots.machineInputSlots.stream().anyMatch(s -> s != slots.circuitSlot && s.getHasStack())) {
+                    occupiedBeforeLoad = true;
+                    failureReason = "Input bus occupied before loading";
+                    return Status.FAILED;
+                }
                 if (!loggedInputBus) {
                     loggedInputBus = true;
                     GtnhRtsMod.LOG.info("[Multiblock] Opened Input Bus@{} container={} inputs={} playerSlots={} hasGhost={} curCircuit={} reqCircuit={}",
@@ -750,7 +770,7 @@ public final class MultiblockProcessAction implements IExecutionStep {
                 }
 
                 // 1b. 在装入本轮新配方物料前，先清理该输入总线中残留的任何冲突旧物品！
-                if (mode != Mode.COLLECT_OR_TOPUP && !loadedAnythingThisVisit) {
+                if (!com.gtnhrts.RtsConfig.avoidBusyMachines && mode != Mode.COLLECT_OR_TOPUP && !loadedAnythingThisVisit) {
                     Slot residualBus = MachineCleanupHelper.findConflictingInputSlot(
                             slots.machineInputSlots, stage.consumedInputs, stage.requiredTools, slots.circuitSlot);
                     if (residualBus != null && MachineCleanupHelper.canPlayerReceive(slots, residualBus.getStack())) {
@@ -896,15 +916,15 @@ public final class MultiblockProcessAction implements IExecutionStep {
                         FluidStack cur = fh.getValue();
                         if (cur != null && cur.getFluid() != null && cur.amount > 0
                                 && !cur.getFluid().getName().equalsIgnoreCase(fluidKey.getFluidName())) {
-                            if (isFluidNeededByQueue(cur.getFluid().getName())) {
+                            if (com.gtnhrts.RtsConfig.avoidBusyMachines || isFluidNeededByQueue(cur.getFluid().getName())) {
                                 blockedByQueuedFluid = true;
                                 continue;
                             }
-                            Slot emptyCell = FluidGuiHelper.findPlayerSlotWithEmptyContainer(
+                            FluidGuiHelper.DrainFit emptyCell = FluidGuiHelper.findDrainContainer(
                                     slots, cur, buildLiveReservedSolidItems());
                             if (emptyCell != null) {
                                 hatchCleanAttempts++;
-                                beginFluidDrainClick(mc, open, emptyCell, fh, cur, drainZeroAttempts == 0);
+                                beginFluidDrainClick(mc, open, emptyCell, fh, cur, cur.amount);
                                 return Status.RUNNING;
                             }
                         }
@@ -1275,11 +1295,9 @@ public final class MultiblockProcessAction implements IExecutionStep {
                         GtnhRtsMod.LOG.info("[Multiblock] Output Hatch@{} holds byproduct {}L {} (skipping on target-fluid pass for {})",
                                 activeHatchPos, curOut.amount, curOut.getFluid().getName(), targetFluidName);
                     } else {
-                        Slot emptyCell = FluidGuiHelper.findPlayerSlotWithEmptyContainer(
+                        FluidGuiHelper.DrainFit emptyCell = FluidGuiHelper.findDrainContainer(
                                 slots, curOut, buildLiveReservedSolidItems());
                         if (emptyCell != null) {
-                            int emptyStackSize = emptyCell.getStack().stackSize;
-                            int cellCap = Math.max(1, ItemKeyAdapter.getContainerCapacity(emptyCell.getStack()));
                             int remNeedMb;
                             if (byproductUnblockPass) {
                                 // [FIX-038 / BUG-038]：将占仓异种流体/满仓副产物完整排空至 0L，彻底解除单流体输出仓的异种流体死锁！
@@ -1290,21 +1308,17 @@ public final class MultiblockProcessAction implements IExecutionStep {
                                         ? Math.max(0, stage.expectedOutputCount - run.collectedOutput)
                                         : curOut.amount;
                             }
-                            // 排堵模式同样允许整叠空单元一次性完整抽空占仓异种流体（[FIX-038]）
-                            boolean batchAll = (drainZeroAttempts == 0)
-                                    && emptyStackSize > 1
-                                    && Math.min(curOut.amount, (long) emptyStackSize * cellCap) <= (long) remNeedMb + cellCap;
-                            int burstClicks = batchAll ? 1
-                                    : Math.min(16, Math.min(emptyStackSize, Math.max(1, (Math.min(curOut.amount, remNeedMb) + cellCap - 1) / cellCap)));
-                            GtnhRtsMod.LOG.info("[Multiblock] {} {}L {} from Output Hatch@{} (need={}L, batch={}, burst={})",
-                                    byproductUnblockPass ? "Unblocking byproduct" : "Draining",
-                                    curOut.amount, curOut.getFluid().getName(), activeHatchPos, remNeedMb, batchAll, burstClicks);
-                            beginFluidDrainClick(mc, open, emptyCell, tank, curOut, batchAll, burstClicks);
+                            beginFluidDrainClick(mc, open, emptyCell, tank, curOut, remNeedMb);
                             collectSettleTicks = 2;
                             ticksSinceProgress = 0;
                             return Status.RUNNING;
                         } else if (MultiblockTopUpCollectPolicy.shouldFlagWaitingForEmptyCellsOnOutputHatch(
                                 run.isComplete(), isTargetFluid, byproductUnblockPass)) {
+                            if (FluidGuiHelper.countFreePlayerSlots(slots) == 0) {
+                                run.outputBlockedByInventory = true;
+                                closeAndThen(Phase.WAIT_PROCESSING);
+                                return Status.RUNNING;
+                            }
                             // 仅当当前工序尚未收齐主产物时，才在缺少空单元时记录待排流体名以触发回收或补做空单元；已完工阶段顺手清理尾液无空单元时直接放行完结（FIX-047）
                             sawOutputFluidWaitingForCells = true;
                             run.waitingOutputFluidName = (curOut.getFluid() != null && curOut.getFluid().getName() != null)
@@ -1397,13 +1411,13 @@ public final class MultiblockProcessAction implements IExecutionStep {
                     for (FluidSlotSyncHandler fh : FluidGuiHelper.findFluidHandlers(open)) {
                         FluidStack cur = fh.getValue();
                         if (cur != null && cur.getFluid() != null && cur.amount > 0 && !isRawAbundantFluid(cur.getFluid().getName())) {
-                            Slot emptyCell = FluidGuiHelper.findPlayerSlotWithEmptyContainer(
+                            FluidGuiHelper.DrainFit emptyCell = FluidGuiHelper.findDrainContainer(
                                     slots, cur, buildLiveReservedSolidItems());
                             if (emptyCell != null) {
                                 hatchCleanAttempts++;
                                 GtnhRtsMod.LOG.info("[Multiblock] Reclaiming {}L residual {} from Input Hatch@{}",
                                         cur.amount, cur.getFluid().getName(), activeHatchPos);
-                                beginFluidDrainClick(mc, open, emptyCell, fh, cur, drainZeroAttempts == 0);
+                                beginFluidDrainClick(mc, open, emptyCell, fh, cur, cur.amount);
                                 return Status.RUNNING;
                             }
                         }
@@ -1696,19 +1710,18 @@ public final class MultiblockProcessAction implements IExecutionStep {
         fluidCursorWait = 0;
     }
 
-    private void beginFluidDrainClick(Minecraft mc, Container open, Slot cellSlot, FluidSlotSyncHandler targetTank,
-                                      FluidStack curFluid, boolean batchFullStack) {
-        beginFluidDrainClick(mc, open, cellSlot, targetTank, curFluid, batchFullStack, 1);
-    }
-
-    private void beginFluidDrainClick(Minecraft mc, Container open, Slot cellSlot, FluidSlotSyncHandler targetTank,
-                                      FluidStack curFluid, boolean batchFullStack, int burstClicks) {
+    private void beginFluidDrainClick(Minecraft mc, Container open, FluidGuiHelper.DrainFit fit,
+                                      FluidSlotSyncHandler targetTank, FluidStack fluid, int neededMb) {
+        MachineProcessAction.DrainBatch batch = MachineProcessAction.DrainBatch.plan(fluid.amount, fit.unitMb(),
+                neededMb, fit.source().getStack().stackSize, fit.room(), drainZeroAttempts == 0);
+        if (batch.clicks() == 0) return;
         pendingDrainTank = targetTank;
-        pendingDrainFluidName = (curFluid != null && curFluid.getFluid() != null) ? curFluid.getFluid().getName() : null;
-        pendingDrainBeforeMb = curFluid != null ? curFluid.amount : 0;
-        pendingDrainInvBefore = pendingDrainFluidName != null
-                ? countFluidInPlayerIncludingCursor(mc, pendingDrainFluidName) : 0;
-        beginFluidSlotClick(open, cellSlot, targetTank, batchFullStack, burstClicks);
+        pendingDrainFluidName = fluid.getFluid().getName();
+        pendingDrainBeforeMb = fluid.amount;
+        pendingDrainInvBefore = countFluidInPlayerIncludingCursor(mc, pendingDrainFluidName);
+        GtnhRtsMod.LOG.info("[Multiblock] Draining {}L {} at {} (need={}L, batch={}, burst={}, room={})",
+                fluid.amount, pendingDrainFluidName, activeHatchPos, neededMb, batch.wholeStack(), batch.clicks(), fit.room());
+        beginFluidSlotClick(open, fit.source(), targetTank, batch.wholeStack(), batch.clicks());
     }
 
     private boolean advancePendingFluidClick(Minecraft mc, Container open) {

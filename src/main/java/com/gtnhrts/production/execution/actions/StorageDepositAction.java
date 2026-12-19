@@ -190,6 +190,7 @@ public final class StorageDepositAction implements IExecutionStep {
     private final BlockPos3 chestPos;
     private final Set<ItemKey> keepForNextStage;
     private final int targetFreeSlots;
+    private boolean waterFill;
     private BlockPos3 nextTargetHint;
     private final WalkAndOpenAction walkAction;
     private final GuiClickDriver clicker = new GuiClickDriver();
@@ -246,6 +247,13 @@ public final class StorageDepositAction implements IExecutionStep {
         return this;
     }
 
+    /** 给取水动作腾出主背包格，后续工序还要能把水取回来。 */
+    public StorageDepositAction forWaterFill() {
+        waterFill = true;
+        deduplicateKeptTools = false;
+        return this;
+    }
+
     public StorageDepositAction onlySurplusSolidInputs(java.util.Map<ItemKey, Integer> inputs) {
         surplusSolidInputs = new java.util.LinkedHashMap<>(inputs);
         deduplicateKeptTools = false;
@@ -295,7 +303,8 @@ public final class StorageDepositAction implements IExecutionStep {
 
     @Override
     public Status tick(Minecraft mc) {
-        if (!StorageAccessConfig.get().isStorageWritable(chestPos, null)) {
+        if (!StorageAccessConfig.get().isStorageWritable(chestPos, null)
+                || (waterFill && !StorageAccessConfig.get().isStorageReadable(chestPos, null))) {
             failureReason = "禁止向受保护的容器归仓 @" + chestPos;
             return Status.FAILED;
         }
@@ -375,7 +384,7 @@ public final class StorageDepositAction implements IExecutionStep {
                 int freePlayer = 0;
                 for (Slot ps : slots.playerSlots) {
                     if (ps.getHasStack()) nonEmptyPlayer++;
-                    else freePlayer++;
+                    else if (!waterFill || (ps.getSlotIndex() >= 9 && ps.getSlotIndex() < 36)) freePlayer++;
                 }
                 // 等待 S30PacketWindowItems 填满容器槽位后，再检查背包空槽数 freePlayer 或覆写箱子缓存！
                 if (nonEmptyPlayer == 0 && depositedCount == 0 && syncWaitTicks < 20) {
@@ -457,6 +466,7 @@ public final class StorageDepositAction implements IExecutionStep {
                 boolean isBinnieTabbed = TabbedDepositPolicy.isBinnieTabbedContainer(open.getClass().getName());
                 for (Slot ps : slots.playerSlots) {
                     if (TaskManager.isReservedProductionHotbarSlot(ps.getSlotIndex())) continue;
+                    if (waterFill && (ps.getSlotIndex() < 9 || ps.getSlotIndex() >= 36)) continue;
                     boolean shiftRejected = rejectedPlayerSlots.contains(ps.slotNumber);
                     boolean directRejected = directMoveRejectedPlayerSlots.contains(ps.slotNumber);
                     ItemStack st = ps.getStack();
@@ -529,6 +539,13 @@ public final class StorageDepositAction implements IExecutionStep {
                             protectedItem, effectivelyRejected, hasSpace,
                             st.getMaxStackSize(), st.isItemStackDamageable(),
                             isFluidCont, isHotbar, duplicateOrWornTool);
+                    // 同样能腾出一格时，散放的水单元优先于整组材料。
+                    if (waterFill && score < Integer.MAX_VALUE && isFluidCont && !emptyFluidCont) {
+                        var fluid = ItemKeyAdapter.getContainedFluid(st);
+                        if (fluid != null && fluid.getFluid() != null && "water".equals(fluid.getFluid().getName())) {
+                            score = st.stackSize - st.getMaxStackSize() - 1;
+                        }
+                    }
                     if (score < bestScore) {
                         bestScore = score;
                         bestSlot = ps;

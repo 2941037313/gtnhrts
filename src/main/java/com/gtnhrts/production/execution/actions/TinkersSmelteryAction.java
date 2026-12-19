@@ -412,10 +412,21 @@ public final class TinkersSmelteryAction implements IExecutionStep {
         return castingPos != null ? castingPos : (station != null ? station.pos : smelteryPos);
     }
 
+    boolean canInteract(StorageAccessConfig access) {
+        // 抽残液时没有工序站点，先开控制器调整液层，再去排液口装罐。两处都必须在工作区内。
+        if (residualDrainOnly) {
+            return access.isStationPermitted(smelteryPos, null) && access.isMachinePartPermitted(drainPos);
+        }
+        return access.isPublicStationPermitted(station, null);
+    }
+
     @Override
     public Status tick(Minecraft mc) {
-        if (station != null && !StorageAccessConfig.get().isPublicStationPermitted(station, null)) {
-            failureReason = "工作站受保护，已停止交互 @" + station.pos;
+        if (!canInteract(StorageAccessConfig.get())) {
+            failureReason = residualDrainOnly
+                    ? RtsI18n.zhEn("冶炼炉或排液口受保护，停止抽取残液", "Smeltery or drain protected, stopped draining")
+                            + " @" + smelteryPos + " / " + drainPos
+                    : RtsI18n.zhEn("工作站受保护，已停止交互", "Station protected, stopped interaction") + " @" + station.pos;
             return Status.FAILED;
         }
         if (mc == null || mc.thePlayer == null || mc.theWorld == null) {
@@ -902,6 +913,23 @@ public final class TinkersSmelteryAction implements IExecutionStep {
 
     // ======================== 浇筑台 / 浇筑盆浇筑 ========================
 
+    /** 只允许向同种流体、同一模具、同一容量的未完成浇铸补液。 */
+    private int compatibleRemainder(TileEntity table) {
+        if (!(table instanceof IInventory inv) || inv.getStackInSlot(1) != null) return 0;
+        FluidStack liquid = TinkersRecipeBridge.getCastingLiquid(table);
+        if (liquid == null || liquid.getFluid() == null || !castFluidName.equalsIgnoreCase(liquid.getFluid().getName())
+                || liquid.amount <= 0 || liquid.amount >= castFluidPerBatch
+                || TinkersRecipeBridge.getCastingCapacity(table) != castFluidPerBatch
+                || TinkersRecipeBridge.getCastingDelay(table) > 0) return 0;
+        ItemStack mold = inv.getStackInSlot(0);
+        boolean matches = castSpec == null ? mold == null : mold != null && matchesSpec(mold, castSpec);
+        return matches ? liquid.amount : 0;
+    }
+
+    private int neededForPour(Minecraft mc) {
+        return castFluidPerBatch - compatibleRemainder(mc.theWorld.getTileEntity(castingPos.x, castingPos.y, castingPos.z));
+    }
+
     private Status tickCastCheckFluid(Minecraft mc) {
         if (smelteryPos == null || castingPos == null || faucetPos == null || castFluidName == null) {
             failureReason = "Invalid casting station linkage @" + station.pos;
@@ -926,10 +954,11 @@ public final class TinkersSmelteryAction implements IExecutionStep {
         }
 
         int availMb = TinkersRecipeBridge.getSmelteryFluidAmount(smelteryTe, castFluidName);
-        if (availMb < castFluidPerBatch) {
+        int required = neededForPour(mc);
+        if (availMb < required) {
             waitTicks++;
             if (waitTicks > 60) {
-                failureReason = "Smeltery @" + smelteryPos + " lacks " + castFluidPerBatch + " mB of "
+                failureReason = "Smeltery @" + smelteryPos + " lacks " + required + " mB of "
                         + castFluidName + " (has " + availMb + " mB)";
                 return Status.FAILED;
             }
@@ -940,7 +969,7 @@ public final class TinkersSmelteryAction implements IExecutionStep {
         // [FIX-021]：同时核对第 0 层底层流体名称与可用液量：名称不符则开炉切换，名称相符但底层碎液不足则等待或报错
         int bottomMb = TinkersRecipeBridge.getSmelteryBottomFluidAmount(smelteryTe);
         if (CastingSafetyPolicy.isBottomFluidReadyForFaucetPour(
-                castFluidName, castFluidPerBatch, bottomFluid, bottomMb, false)) {
+                castFluidName, required, bottomFluid, bottomMb, false)) {
             waitTicks = 0;
             resetWalk();
             phase = Phase.CAST_WALK_TO_TABLE;
@@ -954,7 +983,7 @@ public final class TinkersSmelteryAction implements IExecutionStep {
             waitTicks++;
             if (waitTicks > 60) {
                 failureReason = "Smeltery @" + smelteryPos + " bottom layer of " + castFluidName
-                        + " only has " + bottomMb + "/" + castFluidPerBatch + " mB";
+                        + " only has " + bottomMb + "/" + required + " mB";
                 return Status.FAILED;
             }
         }
@@ -998,7 +1027,7 @@ public final class TinkersSmelteryAction implements IExecutionStep {
         TileEntity faucetTe = mc.theWorld.getTileEntity(faucetPos.x, faucetPos.y, faucetPos.z);
         boolean faucetPouring = TinkersRecipeBridge.isFaucetActive(faucetTe);
         if (CastingSafetyPolicy.isBottomFluidReadyForFaucetPour(
-                castFluidName, castFluidPerBatch, bottom, bottomMb, faucetPouring)) {
+                castFluidName, neededForPour(mc), bottom, bottomMb, faucetPouring)) {
             HeadlessContainerHelper.closeServerContainerSafely(mc);
             GtnhRtsMod.LOG.info("[SmelteryCast] Selected {} ({} mB) as bottom active fluid in Smeltery@{}",
                     castFluidName, bottomMb, smelteryPos);
@@ -1073,6 +1102,13 @@ public final class TinkersSmelteryAction implements IExecutionStep {
             String stuckFluidName = curLiq.getFluid() != null ? curLiq.getFluid().getName() : "unknown";
             if (CastingSafetyPolicy.isCastingBlockDeadlockedWithPartialFluid(
                     curLiq.amount, capacity, castingDelay, faucetPouring, partialClogStagnantTicks)) {
+                if (compatibleRemainder(te) > 0) {
+                    resetWalk();
+                    waitTicks = 0;
+                    partialClogStagnantTicks = 0;
+                    phase = Phase.CAST_POUR_FAUCET;
+                    return Status.RUNNING;
+                }
                 IInventory cloggedInv = (IInventory) te;
                 if (cloggedInv.getStackInSlot(1) != null || cloggedInv.getStackInSlot(0) != null) {
                     if (clickTableForPreparation(mc, inv)) {
@@ -1283,7 +1319,7 @@ public final class TinkersSmelteryAction implements IExecutionStep {
         String bottom = TinkersRecipeBridge.getSmelteryBottomFluidName(smelteryTe);
         int bottomMb = TinkersRecipeBridge.getSmelteryBottomFluidAmount(smelteryTe);
         if (!CastingSafetyPolicy.isBottomFluidReadyForFaucetPour(
-                castFluidName, castFluidPerBatch, bottom, bottomMb, false)) {
+                castFluidName, neededForPour(mc), bottom, bottomMb, false)) {
             phase = Phase.CAST_CHECK_FLUID;
             waitTicks = 0;
             return Status.RUNNING;

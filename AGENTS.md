@@ -2,7 +2,7 @@
 
 仅在用户明确要求打包时才打包并安装。日常改代码、编译或跑单测时，不打正式包、不递增版本号、不安排安装。用户另有交付要求时按当次要求执行。
 
-打包成功后把 `reobfJar` 生成的正式模组 JAR 安装到 `D:\MC\GTNH290\.minecraft\versions\GT New Horizons 2.9.0\mods`。保持实例里只有一个启用的 gtnhrts 版本。
+打包成功后把 `reobfJar` 生成的正式模组 JAR 安装到 `D:\MC\mc\.minecraft\versions\GT New Horizons 2.9.3\mods`。保持实例里只有一个启用的 gtnhrts 版本。
 
 安装前根据游戏目录识别这个实例的 Java 进程。如果实例正在运行，等待它自然退出，随后再次检查并完成安装。HMCL 启动器和其他实例可以继续运行。替换完成后核对安装包与构建产物的 SHA-256。
 

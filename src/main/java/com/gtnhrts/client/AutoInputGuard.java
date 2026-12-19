@@ -139,7 +139,8 @@ public final class AutoInputGuard {
     }
 
     private static boolean locksWorldLook() {
-        return ScreenLockPolicy.locksWorldLook(RtsConfig.automationCamera, TaskManager.get().isAutoControlActive(),
+        return !com.gtnhrts.features.lootgames.PuzzleController.get().running()
+                && ScreenLockPolicy.locksWorldLook(RtsConfig.automationCamera, TaskManager.get().isAutoControlActive(),
                 MiningManager.get().getMiner().isActive(), TaskManager.get().isProductionControlActive());
     }
 
@@ -492,7 +493,7 @@ public final class AutoInputGuard {
         }
 
         boolean autoActive = TaskManager.get().isAutoControlActive();
-        if (!autoActive) {
+        if (!autoActive || com.gtnhrts.features.lootgames.PuzzleController.get().running()) {
             return;
         }
 

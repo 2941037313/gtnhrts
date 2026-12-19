@@ -19,7 +19,7 @@ public final class QueuePlanCache {
                                   BlockPos3 feet, ItemKey cell, List<WorldStation> stations) {
         List<List<?>> machines = new ArrayList<>(stations.size());
         for (WorldStation station : stations) machines.add(station.planningProperties());
-        return Arrays.asList(session, recipes, lines, language, feet, cell, machines, QuestRecipeHints.current());
+        return Arrays.asList(session, recipes, lines, language, feet, cell, machines, QuestRecipeHints.current(), ProductionQueue.get().disabledRecipes());
     }
 
     public static List<?> orderKey(List<?> context, ItemKey target, int count,

@@ -1569,6 +1569,15 @@ final class RecipeSearch {
                 if (avail <= 0) continue;
                 // 每批需要 4 个同种电阻时，某种电阻仅有 2 个不能算作半批。
                 int take = OreDictVariantQuantizationPolicy.quantizeTakeToWholeBatches(avail, remaining, quantumUnit);
+                // 手选树中只缺同一种实物时，现有 1 块板和新制 3 块能拼成完整的 4 块。
+                // 只要有其他材质、通配符或不同产出，仍按整批扣料。
+                if (quantumUnit > 1 && take < Math.min(avail, remaining)
+                        && stockOrder.size() == 1 && matchingKeys.size() == 1
+                        && concrete.equals(alt) && alt.meta != ItemKey.WILDCARD_META && !alt.isSmelteryFluid()
+                        && hasDirectPin(alt) && recipesFor(alt).stream().anyMatch(step ->
+                                concrete.equals(step.primaryOutput) && PinnedRecipeSpec.matchesExactRecipe(step, lookupPinned(alt)))) {
+                    take = Math.min(avail, remaining);
+                }
                 if (take <= 0) continue;
                 boolean alreadyInStageMap = consumedForStage.getOrDefault(concrete, 0) > 0;
                 if (!isFluidSpec && stockVariantsUsedForSpec >= 1 && !alreadyInStageMap
@@ -1853,7 +1862,7 @@ final class RecipeSearch {
             diagMirroredContainers = inventory.mirrored;
             diagNodes++;
             RecipeTreeNode tree = routes.chooseRecipe(options, selected -> expandDiagnostic(target, neededCount,
-                    new HashSet<>(), false, inventory, routes, selected, pinned != null));
+                    new HashSet<>(), false, inventory, routes, selected, pinned != null, 0));
             boolean preferred = routes.consider(tree, inventory.stockCost());
             diagTimeLimitMs = Math.min(diagTimeLimitMs, SHORT_SEARCH_TIME_MS);
             long remaining = remainingDiagnosticMillis();
@@ -1912,7 +1921,7 @@ final class RecipeSearch {
     }
 
     private RecipeTreeNode diagnose(ItemKey target, int needed, Set<ItemKey> visiting, boolean catalyst,
-                                    boolean forbidChisel, ShortageInventory inventory, ShortageRoutes routes) {
+                                    boolean forbidChisel, ShortageInventory inventory, ShortageRoutes routes, int reuseLimit) {
         checkCancelled();
         diagNodes++;
         if (visiting.size() >= ProductionPlanner.MAX_DIAGNOSTIC_DEPTH
@@ -1950,12 +1959,12 @@ final class RecipeSearch {
         }
 
         return routes.chooseRecipe(options, selected -> expandDiagnostic(target, needed, visiting, catalyst,
-                inventory, routes, selected, pinned != null));
+                inventory, routes, selected, pinned != null, reuseLimit));
     }
 
     private RecipeTreeNode expandDiagnostic(ItemKey target, int needed, Set<ItemKey> visiting, boolean catalyst,
                                             ShortageInventory inventory, ShortageRoutes routes,
-                                            CandidateOption selected, boolean pinned) {
+                                            CandidateOption selected, boolean pinned, int reuseLimit) {
         RecipeStep recipe = selected.recipe;
         int batches = orderBatches(recipe, needed);
         BlockPos3 previous = activeSmelteryLock;
@@ -1972,12 +1981,23 @@ final class RecipeSearch {
         Set<ItemKey> siblings = new HashSet<>();
         Map<ItemKey, Integer> used = new LinkedHashMap<>();
         List<RecipeTreeNode> children = new ArrayList<>();
+        // 保留真实接水次数，只向上游索要首批空桶。已有满桶足够开工时，空桶来自前一轮。
+        int inputBatches = isBucketRefill(recipe) ? batches - reuseLimit : batches;
+        int reusedReturns = 0;
         try {
             for (IngredientSpec spec : IngredientSpec.allocationOrder(recipe.inputs)) {
                 if (spec.isProgrammedCircuit || spec.count <= 0 && !spec.nonConsumed) continue;
-                RecipeTreeNode child = spec.nonConsumed
-                        ? diagnosticTool(spec, visiting, siblings, inventory, routes)
-                        : diagnosticIngredient(recipe, batches, spec, visiting, siblings, used, inventory, routes);
+                RecipeTreeNode child;
+                if (spec.nonConsumed) {
+                    child = diagnosticTool(spec, visiting, siblings, inventory, routes);
+                } else if (inputBatches == 0) {
+                    child = RecipeTreeNode.allocated(firstOrPlaceholder(spec), 1, 1, false);
+                } else {
+                    child = diagnosticIngredient(recipe, inputBatches, spec, visiting, siblings, used, inventory, routes);
+                    if (isBucketRefill(child.recipe)) {
+                        reusedReturns += reusableBucketCount(recipe, batches, spec, child.item, child.batches);
+                    }
+                }
                 children.add(child);
                 if (!spec.nonConsumed) siblings.add(child.item);
             }
@@ -2004,7 +2024,8 @@ final class RecipeSearch {
                 inventory.credit(recipe.primaryOutput, produced - needed, selected.station);
                 for (RecipeStep.ItemAmount extra : recipe.extraOutputs) {
                     ItemKey key = resolveActualReturnedContainer(extra.item, recipe.kind, used);
-                    int quantity = (int) Math.min(Integer.MAX_VALUE, (long) extra.count * batches);
+                    // 循环使用过的返还桶不能再作为额外库存分给后续分支。
+                    int quantity = (int) Math.min(Integer.MAX_VALUE, (long) extra.count * batches - reusedReturns);
                     inventory.credit(key, quantity, selected.station);
                 }
             }
@@ -2040,9 +2061,32 @@ final class RecipeSearch {
         }
         ItemKey tool = selectDiagnosticAlternative(spec, 1, visiting, inventory.available, siblings, true, routes);
         if (tool == null) return shortage(firstOrPlaceholder(spec), 1, 0, true);
-        RecipeTreeNode child = diagnose(tool, 1, visiting, true, false, inventory, routes);
+        RecipeTreeNode child = diagnose(tool, 1, visiting, true, false, inventory, routes, 0);
         if (!child.hasUnverifiedBranch) inventory.reserveTool(child.item, false);
         return child;
+    }
+
+    private static boolean isBucketRefill(RecipeStep step) {
+        if (step == null || step.kind != RecipeStep.Kind.WATER_FILL || !step.primaryOutput.isFilledWaterBucket()
+                || step.primaryOutputCount != 1 || step.inputs.size() != 1) return false;
+        IngredientSpec input = step.inputs.get(0);
+        return !input.nonConsumed && input.count == 1 && input.alternatives.size() == 1
+                && input.alternatives.get(0).matches(emptyBucketFor(step.primaryOutput));
+    }
+
+    private static ItemKey emptyBucketFor(ItemKey filled) {
+        return "minecraft:water_bucket".equals(filled.registryId)
+                ? InGameRecipeSource.WaterContainer.BUCKET.empty : InGameRecipeSource.WaterContainer.CLAY_BUCKET.empty;
+    }
+
+    private static int reusableBucketCount(RecipeStep parent, int batches, IngredientSpec spec, ItemKey filled, int fills) {
+        if (batches <= 1 || !filled.isFilledWaterBucket() || !parent.isCraftingRecipe()
+                || parent.outputChance != 10000 || parent.extraOutputs.size() != 1) return 0;
+        RecipeStep.ItemAmount returned = parent.extraOutputs.get(0);
+        if (returned.count != spec.count || !emptyBucketFor(filled).matches(returned.item)
+                && !spec.alternatives.stream().anyMatch(key -> key.isFilledWaterBucket()
+                        && emptyBucketFor(key).matches(returned.item))) return 0;
+        return Math.min(fills, (batches - 1) * spec.count);
     }
 
     private RecipeTreeNode diagnosticIngredient(RecipeStep parent, int batches, IngredientSpec spec,
@@ -2094,8 +2138,9 @@ final class RecipeSearch {
             remainder -= partial.taken;
             if (remainder == 0) return RecipeTreeNode.allocated(chosen, required, portion.fromEarlier, false);
         }
+        int reuseLimit = reusableBucketCount(parent, batches, spec, chosen, remainder);
         RecipeTreeNode child = diagnose(chosen, remainder, visiting, false, parent.kind == RecipeStep.Kind.CHISEL,
-                inventory, routes);
+                inventory, routes, reuseLimit);
         used.merge(child.item, remainder, Integer::sum);
         return portion.taken == 0 ? child : child.withAllocatedInputs(required, portion.taken, portion.fromEarlier);
     }
@@ -2299,6 +2344,15 @@ final class RecipeSearch {
     /**
      * 为配料替代项按实时库存充足度排序：用户显式钉选优先 -> 单一子类型库存足以覆盖全额需求优先 -> 有部分库存次之。
      */
+    /** 只在配方已允许替换时比较加工成本，不扩大可用矿辞。 */
+    static int refinementCost(ItemKey item) {
+        if (item == null) return 0;
+        for (String tag : item.oreTags) {
+            if (tag != null && tag.endsWith("WroughtIron")) return 1;
+        }
+        return 0;
+    }
+
     private List<ItemKey> orderStockAlternatives(List<ItemKey> alternatives, int totalRequired, Set<ItemKey> visiting) {
         if (alternatives == null || alternatives.size() <= 1) return alternatives;
         List<ItemKey> ordered = new ArrayList<>(alternatives);
@@ -2309,7 +2363,7 @@ final class RecipeSearch {
                     if (avail >= totalRequired) return 0;
                     if (avail > 0) return 1;
                     return 2;
-                }));
+                }).thenComparingInt(RecipeSearch::refinementCost));
         return ordered;
     }
 
@@ -2324,7 +2378,8 @@ final class RecipeSearch {
         }
         List<ItemKey> ordered = new ArrayList<>(amounts.keySet());
         ordered.sort(Comparator.comparingInt((ItemKey alt) -> hasDirectPin(alt) ? 0 : 1)
-                .thenComparingInt(alt -> amounts.get(alt) >= needed ? 0 : 1));
+                .thenComparingInt(alt -> amounts.get(alt) >= needed ? 0 : 1)
+                .thenComparingInt(RecipeSearch::refinementCost));
         if (ordered.size() > 1 && !hasDirectPin(ordered.get(0))) {
             Collections.swap(ordered, 0, routes.choose(ordered.size()));
         }
@@ -2376,8 +2431,9 @@ final class RecipeSearch {
         orderedAlts.sort(Comparator
                 .comparingInt((ItemKey alt) -> hasDirectPin(alt) ? 0 : 1)
                 .thenComparing(alt -> priorityByAlt.get(alt).fallback())
-                .thenComparingInt(alt -> -priorityByAlt.get(alt).score())
-                .thenComparingInt(alt -> reachability != null ? reachability.getDepth(alt) : 0));
+                .thenComparingInt(alt -> reachability != null ? reachability.getDepth(alt) : 0)
+                .thenComparingInt(RecipeSearch::refinementCost)
+                .thenComparingInt(alt -> -priorityByAlt.get(alt).score()));
         return orderedAlts;
     }
 
@@ -2699,6 +2755,7 @@ final class RecipeSearch {
         }
         List<ItemKey> ordered = new ArrayList<>(scores.keySet());
         ordered.sort(Comparator.comparingInt((ItemKey key) -> materialReachability == null ? 0 : materialDepth(key))
+                .thenComparingInt(RecipeSearch::refinementCost)
                 .thenComparing(Comparator.comparingInt((ItemKey key) -> scores.get(key)).reversed())
                 .thenComparing((ItemKey key) -> RawMaterials.requiresHostRock(key)));
         return ordered.get(routes.choose(ordered.size()));
@@ -2838,6 +2895,7 @@ final class RecipeSearch {
         q.add(rootTarget);
 
         while (!q.isEmpty() && expandedTargets.size() < 512 && collectedSteps.size() < 2048) {
+            checkCancelled();
             ItemKey cur = q.poll();
             if (cur == null || !expandedTargets.add(cur.canonicalKey())) continue;
             List<RecipeStep> recs = recipesFor(cur);
@@ -2888,6 +2946,7 @@ final class RecipeSearch {
         }
         for (int iter = 0; iter < 32; iter++) {
             boolean changed = false;
+            checkCancelled();
             for (RecipeStep st : collectedSteps) {
                 if (st.primaryOutput == null) continue;
                 int maxIn = 0;
