@@ -10,6 +10,7 @@ public final class RtsConfig {
     public static int stationScanRadius = 96;
     public static int storageScanRadius = 96;
     public static int storageScanVerticalRadius = 0; // 0 = 使用球形半径 storageScanRadius
+    public static boolean useLpRequestTable = false;
     public static String defaultStorageFilterMode = "BLACKLIST";
     public static int clickCooldownTicks = 1;
     public static int machineWaitTimeoutTicks = 2400; // 120 秒
@@ -96,6 +97,9 @@ public final class RtsConfig {
                     "Block radius around the player to read storage chests/containers.");
             storageScanVerticalRadius = cfg.getInt("storageScanVerticalRadius", "scanner", 0, 0, 128,
                     "Optional vertical Y radius for storage scanning (0 = spherical using storageScanRadius).");
+            useLpRequestTable = cfg.getBoolean("useLpRequestTable", "scanner", false,
+                    "Use a reachable LogisticsPipes request table on a fully loaded, trusted drawer network. "
+                    + "Unsupported connections fall back to normal fetch. LP chooses the supplier.");
             defaultStorageFilterMode = cfg.getString("defaultStorageFilterMode", "scanner", "BLACKLIST",
                     "Default storage filter mode: BLACKLIST, WHITELIST, or HYBRID.");
             clickCooldownTicks = cfg.getInt("clickCooldownTicks", "execution", 1, 0, 10,
@@ -204,6 +208,7 @@ public final class RtsConfig {
             cfg.get("scanner", "stationScanRadius", 96).set(Math.max(8, Math.min(256, stationScanRadius)));
             cfg.get("scanner", "storageScanRadius", 96).set(Math.max(4, Math.min(256, storageScanRadius)));
             cfg.get("scanner", "storageScanVerticalRadius", 0).set(Math.max(0, Math.min(128, storageScanVerticalRadius)));
+            cfg.get("scanner", "useLpRequestTable", false).set(useLpRequestTable);
             cfg.get("scanner", "defaultStorageFilterMode", "BLACKLIST").set(
                     defaultStorageFilterMode != null ? defaultStorageFilterMode : "BLACKLIST");
             cfg.get("execution", "clickCooldownTicks", 1).set(Math.max(0, Math.min(10, clickCooldownTicks)));

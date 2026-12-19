@@ -253,6 +253,8 @@ public final class StorageFetchAction implements IExecutionStep {
 
     private final GuiClickDriver clicker = new GuiClickDriver();
     private Phase phase = Phase.INIT;
+    private boolean checkedRequestTable;
+    private RequestTableFetch requestTable;
     private int syncWaitTicks;
     private int postFetchSettleTicks;
     private boolean fetchedAnything;
@@ -363,6 +365,30 @@ public final class StorageFetchAction implements IExecutionStep {
         if (mc == null || mc.thePlayer == null || mc.theWorld == null) {
             failureReason = "Not in world";
             return Status.FAILED;
+        }
+
+        if (!checkedRequestTable && phase == Phase.INIT) {
+            checkedRequestTable = true;
+            try {
+                requestTable = RequestTableFetch.find(mc, chestPos, remainingToTake, nextTargetHint);
+            } catch (java.io.IOException ex) {
+                failureReason = "LP " + ex.getMessage();
+                return Status.FAILED;
+            }
+        }
+        if (requestTable != null) {
+            Status status = requestTable.tick(mc);
+            int received = requestTable.received();
+            if (received > 0) {
+                totalFetchedCount += received;
+                fetchedAnything = true;
+                StationRegistry.get().refreshClientSyncedStorageAt(mc.theWorld, chestPos);
+            }
+            stoppedByInventorySpace = requestTable.full();
+            // 已经取到部分材料时先送去加工；零进度满包走 ProductionJob 的归仓重试。
+            if (stoppedByInventorySpace && RequestTableBatch.partialSuccess(totalFetchedCount, requestingStage)) return Status.DONE;
+            if (status == Status.FAILED) failureReason = requestTable.failure();
+            return status;
         }
 
         switch (phase) {
@@ -1503,6 +1529,7 @@ public final class StorageFetchAction implements IExecutionStep {
 
     @Override
     public String getStatusText() {
+        if (requestTable != null) return requestTable.status();
         if (StationRegistry.AE2_WIRELESS_POS.equals(chestPos) || (chestPos != null && chestPos.y < -500)) {
             return com.gtnhrts.client.RtsI18n.tr("gtnhrts.action.fetching_ae2", "Fetching materials from AE2 Wireless Terminal");
         }
@@ -1521,7 +1548,8 @@ public final class StorageFetchAction implements IExecutionStep {
 
     @Override
     public void cancel(Minecraft mc) {
-        walkAction.cancel(mc);
+        if (requestTable != null) requestTable.cancel(mc);
+        else walkAction.cancel(mc);
         NavigationEngine.get().cancel();
         clicker.clear();
         HeadlessContainerHelper.suppressLateAutoContainerOpens(1500L);
