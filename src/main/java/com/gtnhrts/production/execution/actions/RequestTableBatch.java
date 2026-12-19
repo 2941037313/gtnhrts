@@ -1,0 +1,41 @@
+package com.gtnhrts.production.execution.actions;
+
+/** One outstanding LogisticsPipes order per fetch. Amounts are item counts. */
+final class RequestTableBatch {
+    private int outstanding;
+    private int lastCount;
+    private int quietTicks;
+    private int waitTicks;
+
+    boolean pending() {
+        return outstanding > 0;
+    }
+
+    int start(int needed, int space, int stackLimit) {
+        if (pending()) throw new IllegalStateException("Previous LP order still in transit");
+        outstanding = Math.min(needed, Math.min(space, stackLimit));
+        waitTicks = 0;
+        return outstanding;
+    }
+
+    // Several packets can merge in the same slot while the cursor is moving.
+    boolean ready(int onTable) {
+        if (onTable != lastCount) {
+            lastCount = onTable;
+            quietTicks = 0;
+        }
+        waitTicks++;
+        return onTable > 0 && ++quietTicks >= (onTable < outstanding ? 20 : 4);
+    }
+
+    boolean timedOut() {
+        return waitTicks >= 600;
+    }
+
+    boolean credit(int gain, int slotGain, int needed) {
+        if (gain <= 0 || gain != slotGain || gain > needed || (pending() && gain > outstanding)) return false;
+        if (pending()) outstanding -= gain;
+        lastCount = quietTicks = waitTicks = 0;
+        return true;
+    }
+}
