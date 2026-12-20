@@ -1081,7 +1081,7 @@ public final class MachineProcessAction implements IExecutionStep {
                     pendingSolidHoldBack = holdBackForTankDrain;
                     pendingSolidSlot = dst.slotNumber;
                     pendingSolidSlotBefore = curInDst;
-                    pendingSolidInvBefore = countSolidInPlayerIncludingCursor(mc, key);
+                    pendingSolidInvBefore = ProductionInventory.countSolidIncludingCursor(mc, key);
                     pendingSolidSettleTicks = 3;
                     clicker.enqueueMoveExact(open, src, dst, toMove);
                     loadedAnythingThisVisit = true;
@@ -1169,7 +1169,7 @@ public final class MachineProcessAction implements IExecutionStep {
                         pendingFluidTankBefore = FluidGuiHelper.getFluidAmountInTank(tank, pendingFluidInputName);
                         pendingFluidInvBefore = countFluidInPlayerIncludingCursor(mc, pendingFluidInputName);
                         pendingFluidTargetSolidBefore = (stage.recipe.primaryOutput != null && !stage.recipe.primaryOutput.isFluid())
-                                ? countSolidInPlayerIncludingCursor(mc, stage.recipe.primaryOutput)
+                                ? ProductionInventory.countSolidIncludingCursor(mc, stage.recipe.primaryOutput)
                                 : -1;
                         beginFluidSlotClick(open, cellSlot, tank, batchAll, burstClicks);
                         loadedAnythingThisVisit = true;
@@ -2017,7 +2017,7 @@ public final class MachineProcessAction implements IExecutionStep {
             ItemStack stack = open.getSlot(pendingSolidSlot).getStack();
             if (stack != null && !ItemKeyAdapter.stackMatches(stack, pendingSolidInputKey)) return false;
             int gained = (stack == null ? 0 : stack.stackSize) - pendingSolidSlotBefore;
-            int spent = pendingSolidInvBefore - countSolidInPlayerIncludingCursor(mc, pendingSolidInputKey);
+            int spent = pendingSolidInvBefore - ProductionInventory.countSolidIncludingCursor(mc, pendingSolidInputKey);
             if (!InputTopUpLogic.matchesReopenedTransfer(spent, gained, pendingSolidRequested)) return false;
             settlePendingSolidInputMove(mc);
         }
@@ -2135,7 +2135,7 @@ public final class MachineProcessAction implements IExecutionStep {
                         } else if (pendingFluidTargetSolidBefore >= 0
                                 && stage.recipe.primaryOutput != null
                                 && !stage.recipe.primaryOutput.isFluid()) {
-                            int afterSolidTarget = countSolidInPlayerIncludingCursor(mc, stage.recipe.primaryOutput);
+                            int afterSolidTarget = ProductionInventory.countSolidIncludingCursor(mc, stage.recipe.primaryOutput);
                             targetUnitsLoadedAsInputThisVisit += TargetDeltaPolicy.computeConsumedSolidTargetOnFluidPour(
                                     true, pendingFluidTargetSolidBefore, afterSolidTarget);
                         }
@@ -2280,7 +2280,7 @@ public final class MachineProcessAction implements IExecutionStep {
         if (out.isFluid()) {
             return countFluidInPlayerIncludingCursor(mc, out.getFluidName());
         }
-        return countSolidInPlayerIncludingCursor(mc, out);
+        return ProductionInventory.countSolidIncludingCursor(mc, out);
     }
 
     private static boolean isLitFurnace(Minecraft mc, BlockPos3 pos) {
@@ -2568,7 +2568,7 @@ public final class MachineProcessAction implements IExecutionStep {
         if (pendingSolidInputEntry == null || pendingSolidInputKey == null) {
             return;
         }
-        int after = countSolidInPlayerIncludingCursor(mc, pendingSolidInputKey);
+        int after = ProductionInventory.countSolidIncludingCursor(mc, pendingSolidInputKey);
         int actualLoaded = InputTopUpLogic.computeVerifiedSolidLoadedDelta(
                 pendingSolidInvBefore, after, pendingSolidRequested);
         int prevNeed = pendingSolidInputEntry.getValue();
@@ -2594,22 +2594,6 @@ public final class MachineProcessAction implements IExecutionStep {
         pendingSolidSampleStack = null;
         pendingSolidRequested = 0;
         pendingSolidHoldBack = 0;
-    }
-
-    /** 统计玩家主背包与当前鼠标光标所持物品栈中匹配 {@code key} 的固体物品总件数。 */
-    private static int countSolidInPlayerIncludingCursor(Minecraft mc, ItemKey key) {
-        if (mc == null || mc.thePlayer == null || mc.thePlayer.inventory == null || key == null) return 0;
-        int sum = 0;
-        for (ItemStack st : ProductionInventory.slots(mc.thePlayer.inventory.mainInventory)) {
-            if (st != null && st.stackSize > 0 && ItemKeyAdapter.stackMatches(st, key)) {
-                sum += st.stackSize;
-            }
-        }
-        ItemStack cursor = mc.thePlayer.inventory.getItemStack();
-        if (cursor != null && cursor.stackSize > 0 && ItemKeyAdapter.stackMatches(cursor, key)) {
-            sum += cursor.stackSize;
-        }
-        return sum;
     }
 
     /**

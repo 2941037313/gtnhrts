@@ -300,6 +300,10 @@ public final class MultiblockProcessAction implements IExecutionStep {
     private int circuitSettle;
     private int circuitReopenRetries;
     private int busSyncWait;
+    private record PendingBusLoad(Container window, ItemKey key, ItemStack sample, int requested, int before) {}
+    private PendingBusLoad pendingBusLoad;
+    private int busSettleTicks;
+    private final BusLoadProgress busLoads = new BusLoadProgress();
     private int collectSettleTicks;
     private int initialTargetCount = -1;
     /** [FIX-035]：本次访问中作为多方块输入投入总线/输入仓的、与主产物等价的目标单位数（修正净产出基准）。 */
@@ -442,7 +446,7 @@ public final class MultiblockProcessAction implements IExecutionStep {
             if (status == Status.FAILED) failureReason = adjacentOutput.failure;
             if (status != Status.DONE) return status;
         }
-        boolean firstLoad = mode == Mode.LOAD_ONLY && !loadedAnythingThisVisit && !run.loadedOnce
+        boolean firstLoad = mode == Mode.LOAD_ONLY && pendingBusLoad == null && !loadedAnythingThisVisit && !run.loadedOnce
                 && com.gtnhrts.RtsConfig.avoidBusyMachines;
         if (firstLoad && (phase == Phase.INIT || phase == Phase.IN_INPUT_BUS || phase == Phase.IN_INPUT_HATCH)
                 && clicker.isIdle() && run.isWorkingInWorld(mc)) {
@@ -707,6 +711,10 @@ public final class MultiblockProcessAction implements IExecutionStep {
             }
 
             case IN_INPUT_BUS: {
+                if (pendingBusLoad != null && pendingBusLoad.window() != HeadlessContainerHelper.getOpenServerContainer(mc)) {
+                    failureReason = "Input Bus GUI closed during loading @" + activeHatchPos;
+                    return Status.FAILED;
+                }
                 if (!HeadlessContainerHelper.isServerContainerOpen(mc)) {
                     if (inputBusIdx < activeInputBuses.size()) {
                         startWalkTo(activeInputBuses.get(inputBusIdx),
@@ -731,6 +739,13 @@ public final class MultiblockProcessAction implements IExecutionStep {
                 if (!clicker.isIdle() || !clicker.ensureCursorEmpty(mc, open)) {
                     clicker.tick(mc);
                     return Status.RUNNING;
+                }
+                if (pendingBusLoad != null) {
+                    if (busSettleTicks-- > 0) return Status.RUNNING;
+                    if (!confirmBusLoad(mc)) {
+                        closeAndThen(Phase.DONE_OR_FAIL);
+                        return Status.RUNNING;
+                    }
                 }
                 TileEntity te = mc.theWorld.getTileEntity(activeHatchPos.x, activeHatchPos.y, activeHatchPos.z);
                 ContainerSlotAdapter slots = ContainerSlotAdapter.inspect(open, station, te);
@@ -853,11 +868,10 @@ public final class MultiblockProcessAction implements IExecutionStep {
                     GtnhRtsMod.LOG.info("[Multiblock] Loading {}x {} into Input Bus@{} (slot {} -> {})",
                             move, key.displayName, activeHatchPos, src.slotNumber, dst.slotNumber);
                     // FIX-035：累加投入输入总线的固体栈中所含的与主产物等价的目标单位数
-                    targetUnitsLoadedAsInputThisVisit += MachineProcessAction.computeTargetUnitsContainedInInputStack(
-                            src.getStack(), stage.recipe.primaryOutput, move);
+                    pendingBusLoad = new PendingBusLoad(open, key, src.getStack().copy(), move,
+                            ProductionInventory.countSolidIncludingCursor(mc, key));
+                    busSettleTicks = 3;
                     clicker.enqueueMoveExact(open, src, dst, move);
-                    entry.setValue(need - move);
-                    loadedAnythingThisVisit = true;
                     return Status.RUNNING;
                 }
 
@@ -1566,6 +1580,51 @@ public final class MultiblockProcessAction implements IExecutionStep {
         return alsoFluid ? Phase.IN_OUTPUT_HATCH : Phase.WAIT_PROCESSING;
     }
 
+    /** 总线会自动整理，机器也可能立刻吃料。不能用某一格的增量判断是否投料成功。 */
+    static final class BusLoadProgress {
+        private int rejected;
+
+        int record(Map<ItemKey, Integer> remaining, ItemKey key, int requested, int before, int after) {
+            int need = remaining.getOrDefault(key, 0);
+            int accepted = MachineProcessAction.InputTopUpLogic.computeVerifiedSolidLoadedDelta(
+                    before, after, Math.min(need, requested));
+            if (accepted > 0) {
+                remaining.put(key, need - accepted);
+                rejected = 0;
+            } else {
+                rejected++;
+            }
+            return accepted;
+        }
+
+        boolean stalled() {
+            return rejected >= 3;
+        }
+    }
+
+    private boolean confirmBusLoad(Minecraft mc) {
+        PendingBusLoad load = pendingBusLoad;
+        pendingBusLoad = null;
+        int after = ProductionInventory.countSolidIncludingCursor(mc, load.key());
+        int accepted = busLoads.record(run.remainingItemsToLoad, load.key(), load.requested(), load.before(), after);
+        if (accepted > 0) {
+            loadedAnythingThisVisit = true;
+            targetUnitsLoadedAsInputThisVisit += MachineProcessAction.computeTargetUnitsContainedInInputStack(
+                    load.sample(), stage.recipe.primaryOutput, accepted);
+        }
+        if (accepted < load.requested()) {
+            GtnhRtsMod.LOG.info("[Multiblock] Input Bus@{} accepted {}/{} {} (remaining {})",
+                    activeHatchPos, accepted, load.requested(), load.key().displayName,
+                    run.remainingItemsToLoad.get(load.key()));
+        }
+        if (busLoads.stalled()) {
+            failureReason = com.gtnhrts.client.RtsI18n.zhEn("输入总线连续三次未接收 ", "Input bus rejected 3 transfers of ")
+                    + load.key().displayName + " @" + activeHatchPos;
+            return false;
+        }
+        return true;
+    }
+
     private void updateCollectedDelta(Minecraft mc) {
         if (initialTargetCount < 0) return;
         int cur = countTargetInPlayerInv(mc);
@@ -2008,13 +2067,7 @@ public final class MultiblockProcessAction implements IExecutionStep {
             }
             return sum;
         }
-        int sum = countInPlayerMainInv(mc, out);
-        ItemStack cursor = (mc != null && mc.thePlayer != null && mc.thePlayer.inventory != null)
-                ? mc.thePlayer.inventory.getItemStack() : null;
-        if (cursor != null && cursor.stackSize > 0 && ItemKeyAdapter.stackMatches(cursor, out)) {
-            sum += cursor.stackSize;
-        }
-        return sum;
+        return ProductionInventory.countSolidIncludingCursor(mc, out);
     }
 
     private static int countInPlayerMainInv(Minecraft mc, ItemKey key) {
@@ -2135,6 +2188,7 @@ public final class MultiblockProcessAction implements IExecutionStep {
         adjacentOutput.cancel(mc);
         if (activeWalk != null) activeWalk.cancel(mc);
         clicker.clear();
+        pendingBusLoad = null;
         pendingFluidTank = null;
         pendingFluidInputEntry = null;
         pendingFluidInputName = null;

@@ -1,5 +1,7 @@
 package com.gtnhrts.production.execution;
 
+import com.gtnhrts.production.recipe.ItemKey;
+import com.gtnhrts.production.recipe.ItemKeyAdapter;
 import net.minecraft.client.Minecraft;
 import net.minecraft.item.ItemStack;
 
@@ -21,6 +23,22 @@ public final class ProductionInventory {
     public static List<ItemStack> slots(ItemStack[] inventory) {
         if (inventory == null) return List.of();
         return Arrays.asList(inventory).subList(0, limit(inventory));
+    }
+
+    /** 统计玩家主背包与当前鼠标光标所持物品栈中匹配 {@code key} 的固体物品总件数。 */
+    public static int countSolidIncludingCursor(Minecraft mc, ItemKey key) {
+        if (mc == null || mc.thePlayer == null || mc.thePlayer.inventory == null || key == null) return 0;
+        int sum = 0;
+        for (ItemStack st : slots(mc.thePlayer.inventory.mainInventory)) {
+            if (st != null && st.stackSize > 0 && ItemKeyAdapter.stackMatches(st, key)) {
+                sum += st.stackSize;
+            }
+        }
+        ItemStack cursor = mc.thePlayer.inventory.getItemStack();
+        if (cursor != null && cursor.stackSize > 0 && ItemKeyAdapter.stackMatches(cursor, key)) {
+            sum += cursor.stackSize;
+        }
+        return sum;
     }
 
     public static int freeSlots(Minecraft mc) {

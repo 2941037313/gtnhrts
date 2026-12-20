@@ -7,9 +7,13 @@ import com.gtnhrts.GtnhRtsMod;
 import com.gtnhrts.client.RtsI18n;
 import com.gtnhrts.production.execution.HeadlessContainerHelper;
 import com.gtnhrts.production.execution.MachineCleanupHelper;
+import com.gtnhrts.production.execution.ProductionInventory;
+import com.gtnhrts.production.execution.SurplusDeposit;
 import com.gtnhrts.production.execution.gui.ContainerSlotAdapter;
 import com.gtnhrts.production.execution.gui.FluidGuiHelper;
 import com.gtnhrts.production.execution.gui.GuiClickDriver;
+import com.gtnhrts.production.recipe.ItemKey;
+import com.gtnhrts.production.recipe.ItemKeyAdapter;
 import com.gtnhrts.world.BlockPos3;
 import com.gtnhrts.world.GtMachineInspector;
 import com.gtnhrts.world.StationRegistry;
@@ -23,9 +27,11 @@ import net.minecraft.tileentity.TileEntity;
 import net.minecraftforge.fluids.FluidStack;
 
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.HashMap;
+import java.util.Set;
 
 /**
  * 多用途机器产物回收与残留清理执行步骤，服务于以下两大场景：
@@ -41,6 +47,7 @@ public final class MachineRecoveryHarvestAction implements IExecutionStep {
         NEXT_TARGET,
         WALK_AND_OPEN,
         CLEAN_OPEN_GUI,
+        OFFLOAD,
         CLOSING,
         DONE
     }
@@ -48,6 +55,10 @@ public final class MachineRecoveryHarvestAction implements IExecutionStep {
     private final List<BlockPos3> targets = new ArrayList<>();
     private final Map<BlockPos3, WorldStation> owners = new HashMap<>();
     private final boolean harvestOutputsOnlyIfWorking;
+    private final ItemKey orderTarget;
+    private final Set<BlockPos3> triedStorages = new HashSet<>();
+    private StorageDepositAction deposit;
+    private int freeBeforeOffload;
     private final GuiClickDriver clicker = new GuiClickDriver();
     private WalkAndOpenAction walkAction;
     private Phase phase = Phase.NEXT_TARGET;
@@ -64,7 +75,16 @@ public final class MachineRecoveryHarvestAction implements IExecutionStep {
     private String failureReason = "";
 
     public MachineRecoveryHarvestAction(List<BlockPos3> machinePositions, boolean harvestOutputsOnlyIfWorking) {
-        this.harvestOutputsOnlyIfWorking = harvestOutputsOnlyIfWorking;
+        this(machinePositions, harvestOutputsOnlyIfWorking, null);
+    }
+
+    public MachineRecoveryHarvestAction(List<BlockPos3> machinePositions, ItemKey orderTarget) {
+        this(machinePositions, true, orderTarget);
+    }
+
+    private MachineRecoveryHarvestAction(List<BlockPos3> machinePositions, boolean recovery, ItemKey orderTarget) {
+        this.harvestOutputsOnlyIfWorking = recovery;
+        this.orderTarget = orderTarget;
         expandTargets(machinePositions);
     }
 
@@ -166,15 +186,11 @@ public final class MachineRecoveryHarvestAction implements IExecutionStep {
                     }
                     if (te != null) {
                         currentPos = cand;
-                        currentStation = StationRegistry.get().getStationAt(currentPos);
-                        BlockPos3 nextHint = peekNextValidTarget(mc, targetIdx);
-                        String label = currentStation != null ? currentStation.displayName : ("Machine@" + currentPos);
-                        walkAction = new WalkAndOpenAction(currentPos, label, nextHint);
+                        openCurrentMachine(mc);
                         drainAttempts = 0;
                         waitWorkingTicks = 0;
                         pendingDrainTank = null;
                         fluidDelay = 0;
-                        phase = Phase.WALK_AND_OPEN;
                         return Status.RUNNING;
                     }
                 }
@@ -218,15 +234,7 @@ public final class MachineRecoveryHarvestAction implements IExecutionStep {
 
                 // 1. 始终优先收取已加工完成的成品输出
                 for (Slot outSlot : slots.machineOutputSlots) {
-                    if (harvestOutputsOnlyIfWorking && outSlot.getHasStack()
-                            && !MachineCleanupHelper.canPlayerReceive(slots, outSlot.getStack())) {
-                        return blocked("背包无法接收产物", "No room for output", currentPos);
-                    }
-                    if (outSlot.getHasStack() && MachineCleanupHelper.canPlayerReceive(slots, outSlot.getStack())) {
-                        clicker.enqueueShiftClick(open, outSlot.slotNumber);
-                        itemsExtracted += outSlot.getStack().stackSize;
-                        return Status.RUNNING;
-                    }
+                    if (takeOrMakeRoom(mc, open, slots, outSlot)) return Status.RUNNING;
                 }
 
                 // 2. 若处于恢复模式且机器正在冲刺完成一个短周期配方，最多等待 5 秒顺手收走成品
@@ -238,17 +246,9 @@ public final class MachineRecoveryHarvestAction implements IExecutionStep {
                 // 3. 当机器处于空闲状态或全量清理模式时，取出所有非编程电路的残留输入物品（含工作台合成格残留）
                 if (!harvestOutputsOnlyIfWorking || !working) {
                     Slot residualIn = MachineCleanupHelper.findAnyNonCircuitItemSlot(slots.machineInputSlots, slots.circuitSlot);
-                    if (residualIn != null && MachineCleanupHelper.canPlayerReceive(slots, residualIn.getStack())) {
-                        clicker.enqueueShiftClick(open, residualIn.slotNumber);
-                        itemsExtracted += residualIn.getStack().stackSize;
-                        return Status.RUNNING;
-                    }
+                    if (takeOrMakeRoom(mc, open, slots, residualIn)) return Status.RUNNING;
                     Slot residualGrid = MachineCleanupHelper.findAnyNonCircuitItemSlot(slots.craftGridSlots, slots.circuitSlot);
-                    if (residualGrid != null && MachineCleanupHelper.canPlayerReceive(slots, residualGrid.getStack())) {
-                        clicker.enqueueShiftClick(open, residualGrid.slotNumber);
-                        itemsExtracted += residualGrid.getStack().stackSize;
-                        return Status.RUNNING;
-                    }
+                    if (takeOrMakeRoom(mc, open, slots, residualGrid)) return Status.RUNNING;
                 }
 
                 // 4. 将残留流体全部抽入玩家随身的空通用流体单元（UFC）中
@@ -257,6 +257,10 @@ public final class MachineRecoveryHarvestAction implements IExecutionStep {
                         FluidStack cur = fh.getValue();
                         if (cur != null && cur.getFluid() != null && cur.amount > 0 && fh.canDrainSlot()) {
                             FluidGuiHelper.DrainFit fit = FluidGuiHelper.findDrainContainer(slots, cur, java.util.Collections.emptyMap());
+                            if (fit == null && harvestOutputsOnlyIfWorking && ProductionInventory.freeSlots(mc) == 0
+                                    && needsRoomForFilledCell(slots, cur)) {
+                                return startOffload(mc);
+                            }
                             if (fit != null) {
                                 drainAttempts++;
                                 drainWholeStack = MachineProcessAction.DrainBatch.plan(cur.amount, fit.unitMb(), cur.amount,
@@ -274,6 +278,9 @@ public final class MachineRecoveryHarvestAction implements IExecutionStep {
                 return Status.RUNNING;
             }
 
+            case OFFLOAD:
+                return tickOffload(mc);
+
             case CLOSING: {
                 Container open = HeadlessContainerHelper.getOpenServerContainer(mc);
                 if (open != null) {
@@ -290,6 +297,88 @@ public final class MachineRecoveryHarvestAction implements IExecutionStep {
             case DONE:
                 return Status.DONE;
         }
+        return Status.RUNNING;
+    }
+
+    private void openCurrentMachine(Minecraft mc) {
+        currentStation = StationRegistry.get().getStationAt(currentPos);
+        String label = currentStation != null ? currentStation.displayName : ("Machine@" + currentPos);
+        walkAction = new WalkAndOpenAction(currentPos, label, peekNextValidTarget(mc, targetIdx));
+        phase = Phase.WALK_AND_OPEN;
+    }
+
+    private boolean takeOrMakeRoom(Minecraft mc, Container open, ContainerSlotAdapter slots, Slot source) {
+        if (source == null || !source.getHasStack()) return false;
+        if (MachineCleanupHelper.canPlayerReceive(slots, source.getStack())) {
+            clicker.enqueueShiftClick(open, source.slotNumber);
+            itemsExtracted += source.getStack().stackSize;
+            return true;
+        }
+        if (!harvestOutputsOnlyIfWorking) return false;
+        startOffload(mc);
+        return true;
+    }
+
+    // 只在有兼容空单元、装满后却无处放置时腾格。没有容器时跑仓库也无济于事。
+    private static boolean needsRoomForFilledCell(ContainerSlotAdapter slots, FluidStack fluid) {
+        for (Slot slot : slots.playerSlots) {
+            if (!slot.getHasStack() || ItemKeyAdapter.isDedicatedFluidComponentStack(slot.getStack())) continue;
+            if (FluidGuiHelper.drainFit(slots, slot, fluid).unitMb() > 0) return true;
+        }
+        return false;
+    }
+
+    private Status startOffload(Minecraft mc) {
+        // CLEAN_OPEN_GUI 已等点击队列和光标清空。保留 currentPos 和 targetIdx，不能跳过未收完的机器。
+        HeadlessContainerHelper.closeServerContainerSafely(mc);
+        freeBeforeOffload = ProductionInventory.freeSlots(mc);
+        phase = Phase.OFFLOAD;
+        return Status.RUNNING;
+    }
+
+    enum OffloadDecision { RESUME, TRY_STORAGE, STOP }
+
+    static OffloadDecision nextOffloadStep(int freeBefore, int freeNow, int attempts) {
+        // 部分并堆也可能记作存入成功。只认背包实际空格，最后一只箱子腾出一格也能返回。
+        if (freeNow > freeBefore) return OffloadDecision.RESUME;
+        // 背包原本就有空格时，机器界面没有可用的玩家槽。继续跑箱子解决不了。
+        if (freeBefore > 0 || attempts >= 4) return OffloadDecision.STOP;
+        return OffloadDecision.TRY_STORAGE;
+    }
+
+    private Status tickOffload(Minecraft mc) {
+        if (deposit != null) {
+            Status status = deposit.tick(mc);
+            if (status == Status.RUNNING) return status;
+            if (status == Status.FAILED) {
+                GtnhRtsMod.LOG.warn("[Recovery] Offload at {} failed: {}", deposit.getChestPos(), deposit.getFailureReason());
+                if (mc.thePlayer.inventory.getItemStack() != null) {
+                    return blocked("卸货中断，请先检查手中物品", "Check cursor after interrupted deposit", currentPos);
+                }
+                deposit.cancel(mc);
+            }
+            deposit = null;
+        }
+
+        int free = ProductionInventory.freeSlots(mc);
+        OffloadDecision next = nextOffloadStep(freeBeforeOffload, free, triedStorages.size());
+        if (next == OffloadDecision.RESUME) {
+            GtnhRtsMod.LOG.info("[Recovery] Free slots={}, resuming machine {}", free, currentPos);
+            triedStorages.clear();
+            openCurrentMachine(mc);
+            return Status.RUNNING;
+        }
+        if (next == OffloadDecision.TRY_STORAGE) {
+            deposit = SurplusDeposit.forRecovery(mc, orderTarget, currentPos, triedStorages);
+        }
+        if (deposit == null) {
+            if (free > 0) return blocked("机器界面无法接收物品，请重新打开后继续",
+                    "No usable player slots in machine window. Reopen and resume", currentPos);
+            return blocked("背包已满，没有可暂存的材料或可读写仓库，请腾出一格后继续",
+                    "Inventory full. Free a slot or provide accessible storage, then resume", currentPos);
+        }
+        triedStorages.add(deposit.getChestPos());
+        GtnhRtsMod.LOG.info("[Recovery] Inventory full at {}, offloading to {}", currentPos, deposit.getChestPos());
         return Status.RUNNING;
     }
 
@@ -355,6 +444,10 @@ public final class MachineRecoveryHarvestAction implements IExecutionStep {
 
     @Override
     public String getStatusText() {
+        if (phase == Phase.OFFLOAD) {
+            return RtsI18n.zhEn("回收时背包已满，正在暂存材料，随后继续收取 @",
+                    "Making room to resume collection @") + currentPos;
+        }
         return RtsI18n.trf("gtnhrts.action.recovery_cleanup", "Harvesting/cleaning station (%d/%d)...",
                 Math.min(targetIdx, targets.size()), Math.max(1, targets.size()));
     }
@@ -366,7 +459,8 @@ public final class MachineRecoveryHarvestAction implements IExecutionStep {
 
     @Override
     public void cancel(Minecraft mc) {
-        if (walkAction != null) walkAction.cancel(mc);
+        if (deposit != null) deposit.cancel(mc);
+        else if (walkAction != null) walkAction.cancel(mc);
         clicker.clear();
         pendingDrainTank = null;
         HeadlessContainerHelper.closeServerContainerSafely(mc);

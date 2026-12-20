@@ -647,7 +647,7 @@ public final class TaskManager {
         if (!snap.inFlightMachines.isEmpty()) {
             StationRegistry.get().scanAroundPlayer();
             pendingResumeSnapshot = snap;
-            activeCleanupOrRecovery = new MachineRecoveryHarvestAction(snap.inFlightMachines, true);
+            activeCleanupOrRecovery = new MachineRecoveryHarvestAction(snap.inFlightMachines, snap.target);
             String msg = RtsI18n.trf("gtnhrts.recovery.harvesting",
                     "Recovering interrupted %dx %s: harvesting %d in-flight machine(s)...",
                     snap.originalCount, snap.target.displayName, snap.inFlightMachines.size());
@@ -840,53 +840,14 @@ public final class TaskManager {
     public boolean startDepositSurplusToChest(int targetFreeSlots) {
         Minecraft mc = Minecraft.getMinecraft();
         if (mc == null || mc.thePlayer == null || mc.theWorld == null) return false;
-        BlockPos3 feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
-        java.util.List<StationRegistry.StorageSelector.DepositCandidate> depositCandidates = new java.util.ArrayList<>();
-        java.util.Map<BlockPos3, java.util.Map<ItemKey, Integer>> snap = StationRegistry.get().getStorageContentsSnapshot();
-        // 保留格雷科技合成工具、木制砖模以及组装好的匠魂工具（ToolCore），
-        // 同时干净地卸载未穿戴护甲、散装工具部件/模具与任务杂物！
-        java.util.Set<ItemKey> keep = new java.util.HashSet<>();
-        for (net.minecraft.item.ItemStack st : ProductionInventory.slots(mc.thePlayer.inventory.mainInventory)) {
-            if (st == null || st.getItem() == null) continue;
-            String reg = String.valueOf(net.minecraft.item.Item.itemRegistry.getNameForObject(st.getItem()));
-            String cls = st.getItem().getClass().getName();
-            if (reg.contains("gt.metatool") || reg.contains("WoodenBrickForm")
-                    || cls.contains("ToolCore") || com.gtnhrts.compat.ChiselRecipeBridge.isChiselItem(st)
-                    || UnifiedStorageBridge.isKeepUtilityItem(st)) {
-                ItemKey k = ItemKeyAdapter.fromStack(st);
-                if (k != null) keep.add(k);
-            }
-        }
-        for (WorldStation st : StationRegistry.get().getStationsOfType(StationType.STORAGE)) {
-            if (BackpackStorageBridge.isVirtualBackpackPos(st.pos)) continue;
-            if (!StorageAccessConfig.get().isStorageWritable(st.pos, null)) continue;
-            boolean isWireless = StationRegistry.AE2_WIRELESS_POS.equals(st.pos);
-            if (isWireless) {
-                if (!snap.containsKey(st.pos)) continue;
-            } else {
-                net.minecraft.tileentity.TileEntity te = mc.theWorld.getTileEntity(st.pos.x, st.pos.y, st.pos.z);
-                if (UnifiedStorageBridge.isRestrictedNonDepositTile(te)
-                        || StationRegistry.get().isAutomationBufferStorage(mc.theWorld, st.pos)) {
-                    continue;
-                }
-            }
-            int free = isWireless ? 9999 : StationRegistry.get().getKnownFreeSlots(st.pos);
-            if (free == 0) continue;
-            int effectiveFree = free > 0 ? free : 27;
-            int affinity = isWireless ? 0 : StationRegistry.countMatchingDepositableTypes(
-                    mc.thePlayer.inventory, snap.get(st.pos), keep);
-            depositCandidates.add(new StationRegistry.StorageSelector.DepositCandidate(st.pos, effectiveFree, affinity));
-        }
-        BlockPos3 bestChestPos = StationRegistry.StorageSelector.selectBestDeposit(
-                depositCandidates, feet, Math.min(12, Math.max(4, targetFreeSlots)));
-        if (bestChestPos == null) {
+        StorageDepositAction deposit = SurplusDeposit.forManualSort(mc, targetFreeSlots);
+        if (deposit == null) {
             setNotice(RtsI18n.zhEn("附近未找到有空位的普通箱子", "No nearby regular chest with free slots found"));
             return false;
         }
         stopAll(false);
-        activeDirectDeposit = new StorageDepositAction(
-                bestChestPos, keep, Math.max(4, Math.min(34, targetFreeSlots)));
-        setNotice(RtsI18n.zhEn("正在整理存入箱子 @", "Organizing surplus into chest @") + bestChestPos);
+        activeDirectDeposit = deposit;
+        setNotice(RtsI18n.zhEn("正在整理存入箱子 @", "Organizing surplus into chest @") + deposit.getChestPos());
         return true;
     }
 

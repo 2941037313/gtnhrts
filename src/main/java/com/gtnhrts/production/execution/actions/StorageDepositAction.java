@@ -195,6 +195,7 @@ public final class StorageDepositAction implements IExecutionStep {
     private final Set<ItemKey> keepForNextStage;
     private final int targetFreeSlots;
     private boolean waterFill;
+    private boolean recovery;
     private BlockPos3 nextTargetHint;
     private final WalkAndOpenAction walkAction;
     private final GuiClickDriver clicker = new GuiClickDriver();
@@ -214,7 +215,7 @@ public final class StorageDepositAction implements IExecutionStep {
     private final java.util.Set<Integer> directMoveRejectedPlayerSlots = new java.util.HashSet<>();
     /** 是否对 {@code keepForNextStage} 保护集中的同类单件工具去重（默认开启，仅保留耐久最高的 1 把；紧急防烫伤卸载时关闭）。 */
     private boolean deduplicateKeptTools = true;
-    private java.util.Map<Integer, ItemKey> surplusBucketSlots;
+    private java.util.Map<Integer, ItemKey> allowedPlayerSlots;
     private java.util.Map<ItemKey, Integer> surplusSolidInputs;
     private String failureReason = "";
 
@@ -246,7 +247,15 @@ public final class StorageDepositAction implements IExecutionStep {
 
     /** 此趟只收回已标记的水桶和混凝土桶，开箱后再核对槽位和物品。 */
     public StorageDepositAction onlySurplusBucketSlots(java.util.Map<Integer, ItemKey> slots) {
-        surplusBucketSlots = new java.util.HashMap<>(slots);
+        allowedPlayerSlots = new java.util.HashMap<>(slots);
+        deduplicateKeptTools = false;
+        return this;
+    }
+
+    /** 续单临时卸货时按出发前的物品和槽位逐一核对，不能拿走成品或把材料存进禁取箱。 */
+    public StorageDepositAction onlyRecoverySlots(java.util.Map<Integer, ItemKey> slots) {
+        recovery = true;
+        allowedPlayerSlots = java.util.Map.copyOf(slots);
         deduplicateKeptTools = false;
         return this;
     }
@@ -308,7 +317,7 @@ public final class StorageDepositAction implements IExecutionStep {
     @Override
     public Status tick(Minecraft mc) {
         if (!StorageAccessConfig.get().isStorageWritable(chestPos, null)
-                || (waterFill && !StorageAccessConfig.get().isStorageReadable(chestPos, null))) {
+                || ((waterFill || recovery) && !StorageAccessConfig.get().isStorageReadable(chestPos, null))) {
             failureReason = "禁止向受保护的容器归仓 @" + chestPos;
             return Status.FAILED;
         }
@@ -479,9 +488,10 @@ public final class StorageDepositAction implements IExecutionStep {
 
                     if (surplusSolidInputs != null && !isSurplusSolidSlot(mc.thePlayer.inventory.mainInventory,
                             ps.getSlotIndex(), surplusSolidInputs)) continue;
-                    if (surplusBucketSlots != null) {
-                        ItemKey expected = surplusBucketSlots.get(ps.getSlotIndex());
+                    if (allowedPlayerSlots != null) {
+                        ItemKey expected = allowedPlayerSlots.get(ps.getSlotIndex());
                         if (expected == null || !ItemKeyAdapter.stackMatches(st, expected)) continue;
+                        if (recovery && !StorageAccessConfig.get().isStorageReadable(chestPos, null, expected)) continue;
                     }
 
                     boolean emptyFluidCont = !(st.getItem() instanceof net.minecraft.item.ItemBlock)
@@ -490,6 +500,7 @@ public final class StorageDepositAction implements IExecutionStep {
                     boolean isFluidCont = emptyFluidCont || ItemKeyAdapter.getContainedFluid(st) != null;
                     boolean utilityItem = UnifiedStorageBridge.isKeepUtilityItem(st);
                     boolean matchesKeep = shouldKeep(st);
+                    if (recovery && matchesKeep) continue;
                     ItemKey itemKey = (deduplicateKeptTools && !utilityItem && matchesKeep)
                             ? ItemKeyAdapter.fromStack(st) : null;
                     boolean deduplicatedTool = itemKey != null
