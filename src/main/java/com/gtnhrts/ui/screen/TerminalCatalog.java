@@ -1,5 +1,6 @@
 package com.gtnhrts.ui.screen;
 
+import com.gtnhrts.ai.AiToolSchema;
 import com.gtnhrts.production.recipe.ItemKey;
 
 import java.util.*;
@@ -32,7 +33,8 @@ final class TerminalCatalog {
 
     static List<Row> rows(Map<ItemKey, Integer> stock, Map<String, ItemKey> patterns, List<ItemKey> found,
                           String query, Filter filter, Sort sort) {
-        String q = query.toLowerCase(Locale.ROOT).trim();
+        String q = AiToolSchema.normalizeSearchText(query);
+        String[] tokens = q.indexOf(' ') >= 0 ? q.split("\\s+") : null;
         Map<String, ItemKey> keys = new LinkedHashMap<>();
         stock.keySet().forEach(k -> keys.put(k.canonicalKey(), k));
         patterns.forEach(keys::putIfAbsent);
@@ -48,8 +50,11 @@ final class TerminalCatalog {
             boolean pattern = patterns.containsKey(id);
             if (filter == Filter.STOCK && n <= 0 || filter == Filter.PATTERNS && !pattern
                     || filter == Filter.FLUIDS && !fluid(key)) continue;
-            if (!q.isEmpty() && !matches.contains(id) && !key.displayName.toLowerCase(Locale.ROOT).contains(q)
-                    && !id.toLowerCase(Locale.ROOT).contains(q)) continue;
+            // 配方搜索只返回前 100 条，库存、流体和样板必须独立匹配。
+            if (!q.isEmpty() && !matches.contains(id)
+                    && AiToolSchema.scorePreNormalizedItemSearchMatch(q, tokens,
+                    AiToolSchema.normalizeSearchText(key.displayName), key.registryId.toLowerCase(Locale.ROOT),
+                    id.toLowerCase(Locale.ROOT), pattern, n) <= 0) continue;
             result.add(new Row(key, n, pattern));
         }
         Comparator<Row> name = Comparator.comparing(row -> row.key.displayName, String.CASE_INSENSITIVE_ORDER);

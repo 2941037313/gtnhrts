@@ -7,6 +7,7 @@ import com.gtnhrts.world.StorageAccessConfig.MachineMode;
 import com.gtnhrts.world.StorageAccessConfig.MachineRule;
 import com.gtnhrts.world.StorageAccessConfig.StorageFilterMode;
 import com.gtnhrts.world.StorageAccessConfig.TransferMode;
+import com.gtnhrts.world.StorageAccessConfig.MarkList;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -16,6 +17,9 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Set;
+
+import static com.gtnhrts.world.StorageMarks.Presence.*;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -91,6 +95,112 @@ class WorkAreaPermissionsTest {
     }
 
     @Test
+    void machineBoxesReplaceUnnamedPointsAndKeepSeparateNamesAcrossReload(@TempDir Path dir) {
+        var file = dir.resolve("lists.properties").toFile();
+        var rules = StorageAccessConfig.createIsolatedForTest(file);
+        rules.setMachineMode(MachineMode.WHITELIST);
+        rules.setMachineRule(a, MachineRule.WHITELIST);
+        rules.setMachineRule(b, MachineRule.WHITELIST);
+        rules.addBlacklistBlock(a);
+        assertTrue(rules.renameMark(MarkList.MACHINE_ALLOW, a, null, "一号搅拌机"));
+        assertTrue(rules.renameMark(MarkList.STORAGE_DENY, a, null, "禁取"));
+        rules.addMachineRegion(MachineRule.WHITELIST, "整排", c.up(), a);
+        assertEquals(java.util.Set.of(a), rules.machineMarks(MachineRule.WHITELIST));
+        assertTrue(rules.isStationPermitted(c.up(), a));
+        assertFalse(rules.isStationPermitted(c.up().up(), a));
+        rules.addMachineRegion(MachineRule.BLACKLIST, "维修", b, b.up());
+        assertFalse(rules.isMachinePartPermitted(b));
+        var box = rules.machineRegions(MachineRule.BLACKLIST).get(0);
+        assertTrue(rules.renameMark(MarkList.MACHINE_DENY, null, box, "检修区"));
+        assertFalse(rules.removeMark(MarkList.MACHINE_DENY, null, box));
+
+        var saved = StorageAccessConfig.createIsolatedForTest(file);
+        saved.loadFromFile(file);
+        assertEquals("检修区", saved.machineRegions(MachineRule.BLACKLIST).get(0).label);
+        assertEquals("禁取", saved.blockLabel(MarkList.STORAGE_DENY, a));
+        assertEquals("一号搅拌机", saved.blockLabel(MarkList.MACHINE_ALLOW, a));
+        assertEquals(2, saved.machineRegions(MachineRule.WHITELIST).size());
+        assertTrue(saved.removeMark(MarkList.MACHINE_ALLOW, a, null));
+        assertTrue(saved.isStationPermitted(a, a));
+        assertFalse(saved.isStorageReadable(a, a));
+        saved.setMachineRule(b, MachineRule.WHITELIST);
+        assertTrue(saved.isStationPermitted(b, a));
+        assertFalse(saved.isStationPermitted(b.up(), a));
+        assertEquals("检修区", saved.machineRegions(MachineRule.BLACKLIST).get(0).label);
+        saved.clearMachineMarks(MachineRule.WHITELIST);
+        assertFalse(saved.hasMachineWhitelist());
+        assertFalse(saved.isMachinePartPermitted(b.up()));
+    }
+
+    @Test
+    void demolitionRemovesOnlyExplicitAllowEntriesInOneSave(@TempDir Path dir) {
+        var path = dir.resolve("demolition.properties").toFile();
+        var rules = StorageAccessConfig.createIsolatedForTest(path);
+        rules.setMachineRule(a, MachineRule.WHITELIST);
+        rules.renameMark(MarkList.MACHINE_ALLOW, a, null, "旧机器");
+        rules.addMachineRegion(MachineRule.WHITELIST, "车间", a, b);
+        rules.addWhitelistBlock(a);
+        rules.renameMark(MarkList.STORAGE_ALLOW, a, null, "旧箱子");
+        rules.addWhitelistRegion(new PassiveBlacklistStore.Region("仓库", 0, 64, 0, 1, 64, 0));
+        rules.addWhitelistBlock(c);
+        rules.setMachineRule(c, MachineRule.BLACKLIST);
+        rules.setTransferMode(c, TransferMode.FETCH_ONLY);
+        int before = rules.getRevision();
+        rules.reconcileWhitelist(pos -> PRESENT);
+        assertTrue(rules.reconcileWhitelist(pos -> EMPTY).isEmpty());
+        assertTrue(rules.reconcileWhitelist(pos -> EMPTY).isEmpty());
+        assertEquals(Set.of(a, c), rules.reconcileWhitelist(pos -> EMPTY));
+        assertEquals(before + 1, rules.getRevision());
+        rules.loadFromFile(path);
+        assertTrue(rules.getWhitelistPositions().isEmpty());
+        assertTrue(rules.machineMarks(MachineRule.WHITELIST).isEmpty());
+        assertEquals("", rules.blockLabel(MarkList.MACHINE_ALLOW, a));
+        assertEquals("", rules.blockLabel(MarkList.STORAGE_ALLOW, a));
+        assertEquals("车间", rules.machineRegions(MachineRule.WHITELIST).get(0).label);
+        assertEquals("仓库", rules.getWhitelistRegions().get(0).label);
+        assertEquals(MachineRule.WHITELIST, rules.machineRule(a));
+        assertTrue(rules.isInStorageWhitelist(a));
+        assertEquals(MachineRule.BLACKLIST, rules.machineRule(c));
+        assertEquals(TransferMode.FETCH_ONLY, rules.transferMode(c));
+    }
+
+    @Test
+    void emptyReservationsUnloadAndClientRollbackDoNotCountAsDemolition() {
+        access.addWhitelistBlock(a);
+        access.setMachineRule(b, MachineRule.WHITELIST);
+        access.addBlacklistBlock(b);
+        access.addWhitelistBlock(WorldStation.AE2_WIRELESS_POS);
+        int before = access.getRevision();
+        access.reconcileWhitelist(pos -> pos.equals(a) ? EMPTY : PRESENT);
+        access.reconcileWhitelist(pos -> EMPTY);
+        access.reconcileWhitelist(pos -> PRESENT);
+        access.reconcileWhitelist(pos -> EMPTY);
+        access.reconcileWhitelist(pos -> UNLOADED);
+        for (int i = 0; i < 4; i++) assertTrue(access.reconcileWhitelist(pos -> EMPTY).isEmpty());
+        assertEquals(before, access.getRevision());
+        assertTrue(access.isInStorageWhitelist(a));
+        assertEquals(MachineRule.WHITELIST, access.machineRule(b));
+        access.reconcileWhitelist(pos -> PRESENT);
+        for (int i = 0; i < 3; i++) access.reconcileWhitelist(pos -> EMPTY);
+        assertTrue(access.isInStorageBlacklist(b));
+        assertEquals(Set.of(WorldStation.AE2_WIRELESS_POS), access.getWhitelistPositions());
+    }
+
+    @Test
+    void demolitionOfLastChestDoesNotOpenOtherStorageInHybridMode() {
+        access.setFilterMode(StorageFilterMode.HYBRID);
+        access.setHybridIncludeInRange(false);
+        access.addWhitelistBlock(a);
+        access.reconcileWhitelist(pos -> PRESENT);
+        for (int i = 0; i < 3; i++) access.reconcileWhitelist(pos -> EMPTY);
+        assertFalse(access.hasAnyWhitelistEntries());
+        assertTrue(access.isWhitelistCovered());
+        assertFalse(access.isStorageReadable(b, a));
+        access.clearWhitelist();
+        assertTrue(access.isStorageReadable(b, a));
+    }
+
+    @Test
     void machineModesDoNotChangeStorageAndCannotOverrideProtection() {
         WorldStation mixer = WorldStation.gtMachine(a, "gt.recipe.mixer", "搅拌机", 2, 10, -1);
         access.addBlacklistBlock(a);
@@ -138,6 +248,25 @@ class WorkAreaPermissionsTest {
         assertTrue(access.isStorageReadable(WorldStation.AE2_WIRELESS_POS, a));
         access.setAllowAe2WirelessInWhitelistMode(false);
         assertFalse(access.isStorageReadable(WorldStation.AE2_WIRELESS_POS, a));
+    }
+
+    @Test
+    void separatingLegacyListsKeepsBothSetsAndCanBeReversed(@TempDir Path dir) throws IOException {
+        Path file = dir.resolve("shared.properties");
+        Files.writeString(file, "mode=WHITELIST\nwhitelistBlocks=0,64,0\n");
+        var cfg = StorageAccessConfig.createIsolatedForTest(file.toFile());
+        cfg.addMachineRegion(MachineRule.WHITELIST, "高炉", b, c);
+        assertTrue(cfg.isStationPermitted(a, a));
+        cfg.useIndependentMachineWhitelist();
+        cfg = StorageAccessConfig.createIsolatedForTest(file.toFile());
+        assertEquals(MachineMode.WHITELIST, cfg.getMachineMode());
+        assertTrue(cfg.isStorageReadable(a, a));
+        assertFalse(cfg.isStationPermitted(a, a));
+        assertTrue(cfg.isStationPermitted(b, a));
+        assertFalse(cfg.isStorageReadable(b, a));
+        assertEquals("高炉", cfg.machineRegions(MachineRule.WHITELIST).get(0).label);
+        cfg.setMachineMode(MachineMode.LINKED);
+        assertTrue(cfg.isStationPermitted(a, a));
     }
 
     @Test

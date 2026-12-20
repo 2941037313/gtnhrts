@@ -728,10 +728,7 @@ public final class ItemKeyAdapter {
     // CropsNH 共用同一物品 ID。把品种与三维一起放进库存键，避免不同种子袋合并。
     private static String cropSuffix(ItemStack stack, String registry) {
         if (!stack.hasTagCompound() || !registry.regionMatches(true, 0, "cropsnh:", 0, 8)) return "";
-        net.minecraft.nbt.NBTTagCompound t = stack.getTagCompound();
-        String crop = t.getString("crop");
-        if (crop.isEmpty() || crop.indexOf('#') >= 0 || crop.indexOf('@') >= 0 || crop.indexOf(',') >= 0) return "";
-        return "#seed=" + crop + "," + t.getByte("gr") + "," + t.getByte("ga") + "," + t.getByte("re");
+        return CropSeedKey.suffix(stack.getTagCompound());
     }
 
     public static ItemKey fromStack(ItemStack stack) {
@@ -919,13 +916,8 @@ public final class ItemKeyAdapter {
             int meta = key.meta == ItemKey.WILDCARD_META ? 0 : key.meta;
             ItemStack out = new ItemStack(item, 1, meta);
             if (hashIdx > 0 && key.registryId.startsWith("#seed=", hashIdx) && reg.regionMatches(true, 0, "cropsnh:", 0, 8)) {
-                String[] fields = key.registryId.substring(hashIdx + 6).split(",");
-                if (fields.length != 4) return null;
-                net.minecraft.nbt.NBTTagCompound tag = new net.minecraft.nbt.NBTTagCompound();
-                tag.setString("crop", fields[0]);
-                tag.setByte("gr", Byte.parseByte(fields[1]));
-                tag.setByte("ga", Byte.parseByte(fields[2]));
-                tag.setByte("re", Byte.parseByte(fields[3]));
+                net.minecraft.nbt.NBTTagCompound tag = CropSeedKey.decode(key.registryId.substring(hashIdx));
+                if (tag == null) return null;
                 out.setTagCompound(tag);
             }
             if (fluidSuffix != null && !fluidSuffix.isEmpty() && item instanceof IFluidContainerItem) {

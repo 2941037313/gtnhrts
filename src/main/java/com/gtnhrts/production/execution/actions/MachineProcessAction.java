@@ -425,7 +425,6 @@ public final class MachineProcessAction implements IExecutionStep {
         CONFIGURE_CIRCUIT,
         INSERT_INPUTS,
         WAIT_AND_COLLECT,
-        AUTO_OUTPUT_CHEST_OPEN,
         AUTO_OUTPUT_CHEST_COLLECT,
         RETRIEVE_AND_CLEANUP,
         CLOSING
@@ -476,10 +475,8 @@ public final class MachineProcessAction implements IExecutionStep {
     private boolean lastObservedMachineActive;
     /** [FIX-070]：本次访问是否已衔接检查过机器自动输出紧贴的输出缓存箱。 */
     private boolean triedAdjacentAutoOutputThisVisit;
-    private BlockPos3 autoOutputChestPos;
-    private WalkAndOpenAction autoOutputWalkAction;
-    private Container autoOutputChestWindow;
-    private int autoOutputSyncTicks;
+    private int collectedBeforeChest;
+    private final AdjacentOutput adjacentOutput = new AdjacentOutput();
     private int cleanupDrainAttempts;
     private int missingInputSyncTicks;
     // [FIX-028]：固体原料装机后的 3-tick 服务端同步核验事务状态（按真实减少量扣减 remainingItemsToLoad，杜绝乐观预扣丢料）
@@ -661,10 +658,10 @@ public final class MachineProcessAction implements IExecutionStep {
             return Status.FAILED;
         }
 
-        if ((phase == Phase.AUTO_OUTPUT_CHEST_OPEN || phase == Phase.AUTO_OUTPUT_CHEST_COLLECT)
-                && !StorageAccessConfig.get().isStorageReadable(autoOutputChestPos, null, stage.recipe.primaryOutput)) {
-            failureReason = "机器自动输出箱已受保护 @" + autoOutputChestPos;
-            return Status.FAILED;
+        if (!run.outputBoxesChecked) {
+            Status status = adjacentOutput.prepare(mc, run);
+            if (status == Status.FAILED) failureReason = adjacentOutput.failure;
+            if (status != Status.DONE) return status;
         }
         // 仅在真正操作机器自身容器的阶段校验 machineWindow；前往/读取相邻自动输出箱期间严禁误判机器关窗重开（FIX-070）
         if (AutoOutputHarvestPolicy.requiresOpenMachineWindow(phase.name())) {
@@ -1439,19 +1436,7 @@ public final class MachineProcessAction implements IExecutionStep {
                 }
 
                 // 3. 更新精确的累计已收取总数量（[FIX-035 / BUG-036]：扣除本次装机消耗掉的同流体满单元/同键输入，确保退罐净产出精准计量！）
-                int currentInv = countTargetInPlayerInv(mc);
-                int visitDelta = TargetDeltaPolicy.computeVisitCollectedDelta(
-                        currentInv, initialTargetCount, targetUnitsLoadedAsInputThisVisit);
-                if (visitDelta > visitCollected) {
-                    windowRecovery.onProgress();
-                    run.collectedOutput += (visitDelta - visitCollected);
-                    run.everSawActivity = true;
-                    visitCollected = visitDelta;
-                    ticksSinceProgress = 0;
-                    run.emptyCollectVisits = 0;
-                    run.waitingForCellsVisits = 0;
-                    triedTopUpThisVisit = false;
-                }
+                updateCollectedDelta(mc);
                 if (run.isComplete()) {
                     GtnhRtsMod.LOG.info("[MachineProcess] Completed {} ({}/{} {})",
                             station.displayName, run.collectedOutput, stage.expectedOutputCount,
@@ -1487,12 +1472,15 @@ public final class MachineProcessAction implements IExecutionStep {
                 }
 
                 if (active) {
+                    triedAdjacentAutoOutputThisVisit = false;
                     run.sawActive = true;
                     run.everSawActivity = true;
                     run.emptyCollectVisits = 0;
                     ticksSinceProgress = 0;
                 } else {
                     ticksSinceProgress++;
+                    if (mode == Mode.FULL && ticksSinceProgress % 60 == 0)
+                        triedAdjacentAutoOutputThisVisit = false;
                     if (furnace != null && furnace.needsFuel() && slots.fuelSlot != null
                             && ticksSinceProgress >= 4 && !triedFuelThisVisit
                             && findSafeFuelInPlayerSlots(mc, slots, null) != null) {
@@ -1559,7 +1547,7 @@ public final class MachineProcessAction implements IExecutionStep {
                     // 机器当前未处于激活状态：留出 20 tick 宽限期，以防恰好卡在两批次切换间隙
                     idleGraceTicks++;
                     if (idleGraceTicks >= 10
-                            && tryBeginAdjacentAutoOutputHarvest(mc, tpos, active, slots)) {
+                            && tryBeginAdjacentAutoOutputHarvest(mc, active, slots)) {
                         return Status.RUNNING;
                     }
                     if (idleGraceTicks < 20) {
@@ -1594,6 +1582,11 @@ public final class MachineProcessAction implements IExecutionStep {
                         return Status.RUNNING;
                     }
                     run.emptyCollectVisits++;
+                    if (run.inaccessibleOutputBox != null && run.emptyCollectVisits >= 2) {
+                        failureReason = AdjacentOutput.denied(run.inaccessibleOutputBox);
+                        phase = Phase.RETRIEVE_AND_CLEANUP;
+                        return Status.RUNNING;
+                    }
                     // Bug #107 + [FIX-065]：若概率产出配方（<100%）已跑完全部装填批次（输入槽已空），
                     // 即使此前部分收料曾重置过短轮询 sawActive 或高速机器瞬间跑完，也必须干净上报 chancedShortfall 自动补跑/重规划！
                     if (ActiveMachineRun.ChancedRunPolicy.isChancedBatchWaveExhausted(
@@ -1667,11 +1660,12 @@ public final class MachineProcessAction implements IExecutionStep {
                     return Status.RUNNING;
                 }
                 if (!active && ticksSinceProgress >= 15
-                        && tryBeginAdjacentAutoOutputHarvest(mc, tpos, active, slots)) {
+                        && tryBeginAdjacentAutoOutputHarvest(mc, active, slots)) {
                     return Status.RUNNING;
                 }
                 if (ticksSinceProgress > RtsConfig.machineStallTimeoutTicks) {
-                    failureReason = furnace != null ? furnaceStallReason(furnace)
+                    failureReason = run.inaccessibleOutputBox != null ? AdjacentOutput.denied(run.inaccessibleOutputBox)
+                            : furnace != null ? furnaceStallReason(furnace)
                             : station.displayName + " stalled (check EU/steam, cleanroom, fluid, or circuit #"
                             + reqCirc + ")";
                     phase = Phase.RETRIEVE_AND_CLEANUP;
@@ -1680,97 +1674,14 @@ public final class MachineProcessAction implements IExecutionStep {
                 return Status.RUNNING;
             }
 
-            case AUTO_OUTPUT_CHEST_OPEN: {
-                if (autoOutputWalkAction == null) {
-                    phase = Phase.CLOSING;
-                    return Status.RUNNING;
-                }
-                Status wst = autoOutputWalkAction.tick(mc);
-                if (wst == Status.FAILED) {
-                    phase = Phase.CLOSING;
-                    return Status.RUNNING;
-                }
-                if (wst == Status.DONE) {
-                    autoOutputChestWindow = HeadlessContainerHelper.getOpenServerContainer(mc);
-                    autoOutputSyncTicks = 0;
-                    collectSettleTicks = 0;
-                    outputShiftAttempts = 0;
-                    phase = Phase.AUTO_OUTPUT_CHEST_COLLECT;
-                }
-                return Status.RUNNING;
-            }
-
             case AUTO_OUTPUT_CHEST_COLLECT: {
-                Container openChest = HeadlessContainerHelper.getOpenServerContainer(mc);
-                if (openChest == null || openChest != autoOutputChestWindow) {
-                    phase = Phase.CLOSING;
-                    return Status.RUNNING;
-                }
-                if (!clicker.isIdle() || !clicker.ensureCursorEmpty(mc, openChest)) {
-                    clicker.tick(mc);
-                    return Status.RUNNING;
-                }
-                if (HeadlessContainerHelper.isAsyncSlotSyncPending(openChest, autoOutputSyncTicks)) {
-                    autoOutputSyncTicks++;
-                    return Status.RUNNING;
-                }
-                if (collectSettleTicks > 0) {
-                    collectSettleTicks--;
-                    return Status.RUNNING;
-                }
-                TileEntity chestTe = mc.theWorld.getTileEntity(
-                        autoOutputChestPos.x, autoOutputChestPos.y, autoOutputChestPos.z);
-                ContainerSlotAdapter chestSlots = ContainerSlotAdapter.inspect(openChest, null, chestTe);
-                int nonEmpty = 0;
-                for (Slot cs : chestSlots.storageSlots) {
-                    if (cs.getHasStack()) nonEmpty++;
-                }
-                if (nonEmpty == 0 && autoOutputSyncTicks < 10) {
-                    autoOutputSyncTicks++;
-                    return Status.RUNNING;
-                }
-                int nowInv = countTargetInPlayerInv(mc);
-                int nowDelta = TargetDeltaPolicy.computeVisitCollectedDelta(
-                        nowInv, initialTargetCount, targetUnitsLoadedAsInputThisVisit);
-                if (nowDelta > visitCollected) {
-                    run.collectedOutput += (nowDelta - visitCollected);
-                    run.everSawActivity = true;
-                    visitCollected = nowDelta;
-                    ticksSinceProgress = 0;
-                    run.emptyCollectVisits = 0;
-                    outputShiftAttempts = 0;
-                }
-                int stillNeed = Math.max(0, stage.expectedOutputCount - run.collectedOutput);
-                if (stillNeed > 0) {
-                    for (Slot cs : chestSlots.storageSlots) {
-                        ItemStack cst = cs.getStack();
-                        if (cst == null || cst.stackSize <= 0
-                                || !ItemKeyAdapter.stackMatches(cst, stage.recipe.primaryOutput)) {
-                            continue;
-                        }
-                        Slot dst = findPlayerDestinationSlot(chestSlots, cst);
-                        if (dst == null) break;
-                        int dstCap = Math.min(dst.getSlotStackLimit(), cst.getMaxStackSize());
-                        int dstSpace = dst.getHasStack() ? Math.max(0, dstCap - dst.getStack().stackSize) : dstCap;
-                        int take = Math.min(stillNeed, Math.min(cst.stackSize, dstSpace));
-                        if (take <= 0) continue;
-                        GtnhRtsMod.LOG.info("[MachineProcess] Harvesting {}x {} auto-ejected by {} from chest@{}",
-                                take, cst.getDisplayName(), station.displayName, autoOutputChestPos);
-                        if (take >= cst.stackSize && outputShiftAttempts < 2) {
-                            outputShiftAttempts++;
-                            clicker.enqueueShiftClick(openChest, cs.slotNumber);
-                        } else {
-                            outputShiftAttempts = 0;
-                            clicker.enqueueMoveExact(openChest, cs, dst, take);
-                        }
-                        collectSettleTicks = 2;
-                        return Status.RUNNING;
-                    }
-                }
-                StationRegistry.get().recordOpenStorageContainer(autoOutputChestPos, openChest);
-                HeadlessContainerHelper.closeServerContainerSafely(mc);
-                autoOutputChestWindow = null;
-                if (AutoOutputHarvestPolicy.shouldReopenMachineAfterAutoOutputHarvest(
+                Status status = adjacentOutput.visit(mc, run, () -> updateCollectedDelta(mc));
+                if (status == Status.FAILED) failureReason = adjacentOutput.failure;
+                if (status != Status.DONE) return status;
+                if (run.outputBlockedByInventory) return closeForOffload();
+                // 空箱时回到原有的停机、概率配方和超时判断，不能每次开箱都重置等待时间。
+                boolean empty = run.collectedOutput == collectedBeforeChest;
+                if (empty || AutoOutputHarvestPolicy.shouldReopenMachineAfterAutoOutputHarvest(
                         run.isComplete(),
                         mode == Mode.FULL,
                         run.hasRemainingInputsToLoad(),
@@ -1779,10 +1690,10 @@ public final class MachineProcessAction implements IExecutionStep {
                     walkAction = new WalkAndOpenAction(station.pos, station.displayName, nextTargetHint);
                     resumePhase = Phase.valueOf(
                             AutoOutputHarvestPolicy.resolveResumePhaseAfterAutoOutputHarvest(run.isComplete()));
-                    if (!run.isComplete()) {
+                    if (!empty) {
                         triedAdjacentAutoOutputThisVisit = false;
+                        ticksSinceProgress = 0;
                     }
-                    ticksSinceProgress = 0;
                     phase = Phase.WALK_AND_OPEN;
                     return Status.RUNNING;
                 }
@@ -1898,7 +1809,7 @@ public final class MachineProcessAction implements IExecutionStep {
 
             case CLOSING: {
                 Container open = HeadlessContainerHelper.getOpenServerContainer(mc);
-                if (open != null && (open == machineWindow || open == autoOutputChestWindow)) {
+                if (open != null && open == machineWindow) {
                     if (open == machineWindow && advancePendingFluidClick(mc, open)) {
                         return Status.RUNNING;
                     }
@@ -1911,7 +1822,6 @@ public final class MachineProcessAction implements IExecutionStep {
                     }
                     HeadlessContainerHelper.closeServerContainerSafely(mc);
                     machineWindow = null;
-                    autoOutputChestWindow = null;
                 } else {
                     settlePendingSolidInputMove(mc);
                 }
@@ -1969,6 +1879,22 @@ public final class MachineProcessAction implements IExecutionStep {
             if (!isCatalyst) return true;
         }
         return false;
+    }
+
+    private void updateCollectedDelta(Minecraft mc) {
+        int currentInv = countTargetInPlayerInv(mc);
+        int visitDelta = TargetDeltaPolicy.computeVisitCollectedDelta(
+                currentInv, initialTargetCount, targetUnitsLoadedAsInputThisVisit);
+        if (visitDelta > visitCollected) {
+            windowRecovery.onProgress();
+            run.collectedOutput += (visitDelta - visitCollected);
+            run.everSawActivity = true;
+            visitCollected = visitDelta;
+            ticksSinceProgress = 0;
+            run.emptyCollectVisits = 0;
+            run.waitingForCellsVisits = 0;
+            triedTopUpThisVisit = false;
+        }
     }
 
     private Status closeForOffload() {
@@ -2468,7 +2394,7 @@ public final class MachineProcessAction implements IExecutionStep {
         return null;
     }
 
-    private static Slot findPlayerDestinationSlot(ContainerSlotAdapter slots, ItemStack sample) {
+    static Slot findPlayerDestinationSlot(ContainerSlotAdapter slots, ItemStack sample) {
         if (slots == null || sample == null) return null;
         Slot empty = null;
         Slot partialAny = null;
@@ -2777,7 +2703,6 @@ public final class MachineProcessAction implements IExecutionStep {
      * 在机器空闲且内部输出槽为空、工序尚未收齐目标产物的条件下，安全关闭当前机器容器并衔接打开该相邻缓存箱提取已弹出的成品。
      */
     private boolean tryBeginAdjacentAutoOutputHarvest(Minecraft mc,
-                                                      BlockPos3 tpos,
                                                       boolean active,
                                                       ContainerSlotAdapter slots) {
         if (mc == null || mc.theWorld == null || station.type != StationType.GT_SINGLEBLOCK) {
@@ -2793,10 +2718,8 @@ public final class MachineProcessAction implements IExecutionStep {
                 }
             }
         }
-        BlockPos3 adjChest =
-                GtMachineInspector.getAutoOutputAdjacentInventoryPos(mc.theWorld, tpos);
         if (!AutoOutputHarvestPolicy.shouldHarvestAdjacentAutoOutputChest(
-                adjChest != null && StorageAccessConfig.get().isStorageReadable(adjChest, null, stage.recipe.primaryOutput),
+                !run.outputBoxes.isEmpty(),
                 stage.recipe.primaryOutput.isFluid(),
                 active,
                 run.collectedOutput,
@@ -2808,23 +2731,18 @@ public final class MachineProcessAction implements IExecutionStep {
         }
         settlePendingSolidInputMove(mc);
         triedAdjacentAutoOutputThisVisit = true;
-        autoOutputChestPos = adjChest;
-        autoOutputWalkAction = new WalkAndOpenAction(
-                adjChest, station.displayName + " 自动输出缓存箱", nextTargetHint);
-        autoOutputChestWindow = null;
-        autoOutputSyncTicks = 0;
+        collectedBeforeChest = run.collectedOutput;
+        adjacentOutput.collect(run);
         HeadlessContainerHelper.closeServerContainerSafely(mc);
         machineWindow = null;
-        phase = Phase.AUTO_OUTPUT_CHEST_OPEN;
+        phase = Phase.AUTO_OUTPUT_CHEST_COLLECT;
         return true;
     }
 
     @Override
     public String getStatusText() {
+        if (adjacentOutput.status() != null) return adjacentOutput.status();
         if (phase == Phase.WALK_AND_OPEN) return walkAction.getStatusText();
-        if (phase == Phase.AUTO_OUTPUT_CHEST_OPEN && autoOutputWalkAction != null) {
-            return autoOutputWalkAction.getStatusText();
-        }
         String verb = mode == Mode.LOAD_ONLY
                 ? com.gtnhrts.client.RtsI18n.tr("gtnhrts.action.loading", "Loading ")
                 : (mode == Mode.COLLECT_OR_TOPUP
@@ -2843,9 +2761,7 @@ public final class MachineProcessAction implements IExecutionStep {
     @Override
     public void cancel(Minecraft mc) {
         walkAction.cancel(mc);
-        if (autoOutputWalkAction != null) {
-            autoOutputWalkAction.cancel(mc);
-        }
+        adjacentOutput.cancel(mc);
         clicker.clear();
         // 取消动作时同步清理挂起的固体输入同步核验状态
         pendingSolidInputEntry = null;

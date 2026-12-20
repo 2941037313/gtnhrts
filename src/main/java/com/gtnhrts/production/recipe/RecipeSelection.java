@@ -75,6 +75,7 @@ final class RecipeSelection {
         int chiselStock = -1;
         boolean stockedBaseReady;
         boolean unstockedRemelt;
+        boolean needsFluidPreparation;
         OrderCost cost;
         boolean readyFromStock;
         boolean untracedInput;

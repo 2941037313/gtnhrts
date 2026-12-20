@@ -229,6 +229,7 @@ public final class StorageFetchAction implements IExecutionStep {
         CLOSING,
         DRAWER_WALK,
         DRAWER_FETCHING,
+        BARREL_FETCHING,
         TANK_WORLD_WALK,
         TANK_WORLD_FETCHING
     }
@@ -417,6 +418,9 @@ public final class StorageFetchAction implements IExecutionStep {
                 } else if (holderWindow != null || StationRegistry.get().requiresItemHolderWindow(chestPos)) {
                     // 排队期间或窗口重开前，目标板可能已被拆除、清空或禁用。
                     return Status.DONE;
+                } else if (UnifiedStorageBridge.isJabbaBarrel(te)) {
+                    HeadlessContainerHelper.closeServerContainerSafely(mc);
+                    phase = Phase.BARREL_FETCHING;
                 } else if (StorageDrawerBridge.isDrawerTile(te)) {
                     HeadlessContainerHelper.closeServerContainerSafely(mc);
                     // 严格按抽屉正面掉落拾取半径判定是否已到位；未到位则直接导航至抽屉正前方落脚格
@@ -688,6 +692,9 @@ public final class StorageFetchAction implements IExecutionStep {
                 return Status.DONE;
             }
 
+            case BARREL_FETCHING:
+                return tickBarrel(mc);
+
             case TANK_WORLD_WALK: {
                 if (InputOverrideHandler.findReachableBlockHit(mc, chestPos) != null) {
                     NavigationEngine.get().cancel();
@@ -717,6 +724,12 @@ public final class StorageFetchAction implements IExecutionStep {
                     return Status.RUNNING;
                 }
                 TileEntity te = mc.theWorld.getTileEntity(chestPos.x, chestPos.y, chestPos.z);
+                if (HeadlessContainerHelper.isServerContainerOpen(mc)) {
+                    if (!HeadlessContainerHelper.isPlayerOwnedWindow(mc)) HeadlessContainerHelper.closeServerContainerSafely(mc);
+                    storageUnavailable = true;
+                    failureReason = "储罐打开了界面，无法用当前容器取液 @" + chestPos;
+                    return Status.FAILED;
+                }
                 if (!UnifiedStorageBridge.isStandaloneFluidTank(te)) {
                     StationRegistry.get().refreshClientSyncedStorageAt(mc.theWorld, chestPos);
                     return Status.DONE;
@@ -1299,7 +1312,106 @@ public final class StorageFetchAction implements IExecutionStep {
         return free;
     }
 
-    /** 在玩家主背包中查找可用于从独立储罐（铁桶鼓 / BC 储罐）右键取液的空流体容器槽位（0..35，FIX-069）。 */
+    /** JABBA 整组点击最多取一组，最后一组可能不足整组。 */
+    static boolean takeBarrelStack(int needed, int space, int available, int maxStack) {
+        int amount = Math.min(available, maxStack);
+        return amount > 0 && needed >= amount && space >= amount;
+    }
+
+    private int barrelWalkTicks;
+
+    private Status finishBarrel(Minecraft mc) {
+        NavigationEngine.get().cancel();
+        StationRegistry.get().refreshClientSyncedStorageAt(mc.theWorld, chestPos);
+        return Status.DONE;
+    }
+
+    private Status tickBarrel(Minecraft mc) {
+        // 左击后先等背包同步，最后一组取完时桶可能已经变空。
+        if (drawerLastKey != null) {
+            int gain = countInPlayerMainInv(mc, drawerLastKey) - drawerLastInvCount;
+            if (gain <= 0) {
+                if (++drawerPendingSyncTicks < 40) return Status.RUNNING;
+                return finishBarrel(mc);
+            }
+            remainingToTake.computeIfPresent(drawerLastKey, (key, need) -> Math.max(0, need - gain));
+            totalFetchedCount += drawerLastKey.isFluid() ? 1 : gain;
+            fetchedAnything = true;
+            drawerLastKey = null;
+            drawerPendingSyncTicks = 0;
+        }
+        var tile = mc.theWorld.getTileEntity(chestPos.x, chestPos.y, chestPos.z);
+        var stored = UnifiedStorageBridge.readJabbaBarrel(tile);
+        if (stored == null || mc.thePlayer.capabilities.isCreativeMode || mc.getNetHandler() == null
+                || HeadlessContainerHelper.isServerContainerOpen(mc)) return finishBarrel(mc);
+        ItemStack sample = stored.template;
+        for (var entry : remainingToTake.entrySet()) {
+            ItemKey key = entry.getKey();
+            int need = entry.getValue();
+            if (need <= 0 || !ItemKeyAdapter.stackMatches(sample, key)) continue;
+            if (key.isFluid()) {
+                FluidStack fluid = ItemKeyAdapter.getContainedFluid(sample);
+                if (fluid == null || fluid.amount <= 0) continue;
+                need = (need - 1) / fluid.amount + 1;
+                if (reservedSolidItems != null) {
+                    int hold = ProductionJob.FluidContainerReservationPolicy.countMatchingSolidReservation(
+                            reservedSolidItems, ItemKeyAdapter.fromStack(sample));
+                    need = Math.min(need, stored.count - hold);
+                }
+                if (need <= 0) continue;
+            }
+            int space = countPlayerMainInvSpaceFor(mc, sample);
+            if (space <= 0) {
+                stoppedByInventorySpace = true;
+                if (fetchedAnything) return finishBarrel(mc);
+                failureReason = "Player inventory full while fetching from JABBA @" + chestPos;
+                return Status.FAILED;
+            }
+            if (!WithdrawCapPolicy.canSendNextWithdraw(drawerClicksDone)) {
+                hitWithdrawPacketCap = true;
+                return finishBarrel(mc);
+            }
+            var aim = InputOverrideHandler.findReachableBlockHit(mc, chestPos);
+            if (aim == null) {
+                if (++barrelWalkTicks > 300 || (barrelWalkTicks > 1 && !NavigationEngine.get().isBusy()))
+                    return finishBarrel(mc);
+                if (barrelWalkTicks == 1) NavigationEngine.get().setGoalAndPath(Goals.getToBlock(chestPos));
+                return Status.RUNNING;
+            }
+            if (barrelWalkTicks > 0) NavigationEngine.get().cancel();
+            barrelWalkTicks = 0;
+            Boolean reversed = UnifiedStorageBridge.jabbaReverseClick();
+            if (reversed == null) return finishBarrel(mc);
+            // 避免使用可瞬间破坏桶的工具。只点一下并立即取消挖掘。
+            for (int i = 0; i < 9; i++) {
+                if (mc.thePlayer.inventory.mainInventory[i] == null
+                        && !com.gtnhrts.production.execution.TaskManager.isReservedProductionHotbarSlot(i)) {
+                    mc.thePlayer.inventory.currentItem = i;
+                    break;
+                }
+            }
+            mc.playerController.updateController();
+            if (mc.theWorld.getBlock(chestPos.x, chestPos.y, chestPos.z).getPlayerRelativeBlockHardness(
+                    mc.thePlayer, mc.theWorld, chestPos.x, chestPos.y, chestPos.z) >= 1) return finishBarrel(mc);
+            boolean sneak = reversed == takeBarrelStack(need, space, stored.count, sample.getMaxStackSize());
+            boolean previous = mc.thePlayer.isSneaking();
+            drawerLastKey = key;
+            drawerLastInvCount = countInPlayerMainInv(mc, key);
+            if (sneak != previous) mc.getNetHandler().addToSendQueue(
+                    new net.minecraft.network.play.client.C0BPacketEntityAction(mc.thePlayer, sneak ? 1 : 2));
+            try {
+                mc.playerController.clickBlock(chestPos.x, chestPos.y, chestPos.z, aim.hit.sideHit);
+                mc.playerController.resetBlockRemoving();
+                drawerClicksDone++;
+            } finally {
+                if (sneak != previous) mc.getNetHandler().addToSendQueue(
+                        new net.minecraft.network.play.client.C0BPacketEntityAction(mc.thePlayer, previous ? 1 : 2));
+            }
+            return Status.RUNNING;
+        }
+        return finishBarrel(mc);
+    }
+
     private int findEmptyFluidContainerPlayerInvSlot(Minecraft mc, FluidStack fluid) {
         ItemStack[] inv = mc.thePlayer.inventory.mainInventory;
         int fallback = -1;

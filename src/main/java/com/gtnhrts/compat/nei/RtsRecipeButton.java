@@ -110,6 +110,15 @@ public final class RtsRecipeButton extends GuiRecipeButton {
         if (RtsRecipeButtonHandler.ButtonPolicy.shouldPinClickedNeiRecipe(
                 resolveMode, ProductionQueue.get().isResolvingRecipe())) {
             ItemKey pending = ProductionQueue.get().getPendingResolutionKey();
+            // NEI 把同名流体放在同一页，但普通储罐和匠魂炉缸不能相互供料。
+            if (pending != null && (pending.isFluid() || pending.isSmelteryFluid())
+                    && pending.isSmelteryFluid() != "tconstruct:smeltery".equals(machineId)) {
+                MuoniumIslandBridge.publishNotice(RtsI18n.zhEn("流体来源不匹配", "Wrong fluid source"),
+                        pending.isSmelteryFluid()
+                                ? RtsI18n.zhEn("请选匠魂冶炼炉的熔化或合金配方", "Choose a smeltery melting or alloy recipe")
+                                : RtsI18n.zhEn("这一步需要能从储罐取用的流体", "This step requires fluid from storage"), "warn");
+                return;
+            }
             String pinForPending = resolvePinSpec(handlerRef, machineId, pending, cardOutKey);
             if (pinForPending == null) {
                 MuoniumIslandBridge.publishNotice(RtsI18n.zhEn("无法固定这张配方", "Cannot pin this recipe"),
@@ -500,19 +509,9 @@ public final class RtsRecipeButton extends GuiRecipeButton {
                                                             String machineId) {
         List<RecipeStep> combined = new ArrayList<>();
         java.util.Set<String> seenIds = new java.util.HashSet<>();
-        ItemKey[] probes = new ItemKey[4];
-        probes[0] = primaryTarget;
-        probes[1] = ItemKeyAdapter.MatchLogic.matchesRecipeOutput(fallbackTarget, primaryTarget) ? fallbackTarget : null;
-        if (primaryTarget != null && primaryTarget.isFluid()) {
-            probes[2] = ItemKey.smelteryFluid(primaryTarget.getFluidName(), primaryTarget.displayName);
-        } else if (primaryTarget != null && primaryTarget.isSmelteryFluid()) {
-            probes[2] = ItemKey.fluid(primaryTarget.getSmelteryFluidName(), primaryTarget.displayName);
-        }
-        if (probes[1] != null && fallbackTarget.isFluid()) {
-            probes[3] = ItemKey.smelteryFluid(fallbackTarget.getFluidName(), fallbackTarget.displayName);
-        } else if (probes[1] != null && fallbackTarget.isSmelteryFluid()) {
-            probes[3] = ItemKey.fluid(fallbackTarget.getSmelteryFluidName(), fallbackTarget.displayName);
-        }
+        ItemKey[] probes = {primaryTarget,
+                ItemKeyAdapter.MatchLogic.matchesRecipeOutput(fallbackTarget, primaryTarget)
+                        && fallbackTarget.isSmelteryFluid() == primaryTarget.isSmelteryFluid() ? fallbackTarget : null};
         for (ItemKey probe : probes) {
             if (probe == null) continue;
             List<RecipeStep> found = InGameRecipeSource.get().findRecipesProducing(probe);

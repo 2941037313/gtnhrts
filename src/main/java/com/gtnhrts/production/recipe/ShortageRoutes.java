@@ -95,6 +95,7 @@ final class ShortageRoutes {
         int position = cursor;
         CandidateOption selected = options.get(choose(options.size()));
         if (selected.primitiveFallback) primitiveFurnaces++;
+        if (selected.needsFluidPreparation) recordBackwardStep();
         unstockedRemelt |= selected.unstockedRemelt;
         RecipeTreeNode node = expand.apply(selected);
         // 每个分支都缺料时，避免因一件气体单元看似便宜，倒推液氧、硅烷或裂化副产物。

@@ -1,10 +1,13 @@
 package com.gtnhrts.production.recipe;
 
+import com.gtnhrts.client.RtsI18n;
 import com.gtnhrts.world.WorldStation;
 
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
 /**
  * 受 NEI-RecipeTree 的 MaterialNode 启发的分层生产配方树节点。
@@ -59,6 +62,84 @@ public final class RecipeTreeNode {
                 && !PlanDiagnostics.unavailablePinReason().equals(this.statusNote);
         this.gatherableShortage = materialGap && RawMaterials.canGather(item);
         this.untracedShortage = materialGap && !gatherableShortage && RawMaterials.isUntracedIntermediate(item);
+    }
+
+    static String productionNote(RecipeStep recipe, WorldStation station, int batches, boolean chunked) {
+        return (station != null ? station.displayName : RtsI18n.tr("gtnhrts.station.inv2x2", "Inventory 2x2"))
+                + " x" + batches + (chunked ? " (" + RtsI18n.tr("gtnhrts.plan.chunked", "chunked") + ")" : "")
+                + (recipe.requiredCircuit >= 0 ? " [C#" + recipe.requiredCircuit + "]" : "");
+    }
+
+    private record InputSlot(int index, ItemKey item) {}
+
+    /** 按实际分波的输入汇总整棵子树。配方槽位相同但选了不同材料时，分别保留。 */
+    static List<RecipeTreeNode> waveInputs(List<RecipeTreeNode> waves) {
+        if (waves.isEmpty()) return Collections.emptyList();
+        if (waves.size() == 1) return waves.get(0).children;
+        Map<InputSlot, List<RecipeTreeNode>> slots = new LinkedHashMap<>();
+        for (RecipeTreeNode wave : waves) {
+            for (int i = 0; i < wave.children.size(); i++) {
+                RecipeTreeNode input = wave.children.get(i);
+                slots.computeIfAbsent(new InputSlot(i, input.item), k -> new ArrayList<>()).add(input);
+            }
+        }
+        List<RecipeTreeNode> result = new ArrayList<>(slots.size());
+        RecipeStep parent = waves.get(0).recipe;
+        for (List<RecipeTreeNode> inputs : slots.values()) {
+            // 同一件工具可能第一轮才做出来，以后各轮只需复用。
+            if (inputs.stream().anyMatch(input -> input.catalyst)) {
+                result.add(inputs.stream().filter(input -> input.recipe != null).findFirst().orElse(inputs.get(0)));
+                continue;
+            }
+            // 有的波次直接用库存，有的需要补做。不同加工路线不能合成一条虚假的配方。
+            Map<String, List<RecipeTreeNode>> routes = new LinkedHashMap<>();
+            for (RecipeTreeNode input : inputs) {
+                if (input.recipe != null) {
+                    routes.computeIfAbsent(input.recipe.recipeId, k -> new ArrayList<>()).add(input);
+                }
+            }
+            if (routes.size() <= 1) {
+                result.add(combineInput(parent, inputs));
+            } else {
+                for (RecipeTreeNode input : inputs) {
+                    if (input.recipe == null) routes.computeIfAbsent(null, k -> new ArrayList<>()).add(input);
+                }
+                for (List<RecipeTreeNode> route : routes.values()) result.add(combineInput(parent, route));
+            }
+        }
+        return result;
+    }
+
+    private static RecipeTreeNode combineInput(RecipeStep parent, List<RecipeTreeNode> inputs) {
+        if (inputs.size() == 1) return inputs.get(0);
+        int required = 0, stock = 0, produced = 0, runs = 0, earlier = 0;
+        RecipeTreeNode sample = inputs.get(0);
+        List<RecipeTreeNode> made = new ArrayList<>();
+        for (RecipeTreeNode input : inputs) {
+            required = sum(required, input.requiredCount);
+            stock = sum(stock, input.fromStockCount);
+            produced = sum(produced, input.craftedCount);
+            runs = sum(runs, input.batches);
+            earlier = sum(earlier, input.fromEarlierStages);
+            if (input.recipe != null) {
+                made.add(input);
+                if (sample.recipe == null || input.batches > sample.batches) sample = input;
+            }
+        }
+        // 接水次数要累加，下一轮能拿回的空桶只需备齐单轮最大用量。
+        boolean refill = false;
+        if (sample.recipe != null && sample.recipe.kind == RecipeStep.Kind.WATER_FILL
+                && sample.item.isFilledWaterBucket() && sample.children.size() == 1) {
+            ItemKey empty = sample.children.get(0).item;
+            refill = parent.extraOutputs.stream().anyMatch(ret -> ret.count > 0 && ret.item.matches(empty));
+        }
+        String note = sample.recipe == null ? sample.statusNote : productionNote(sample.recipe, sample.station, runs, made.size() > 1);
+        return new RecipeTreeNode(sample.item, required, stock, produced, sample.recipe, sample.station, runs,
+                false, false, note, refill ? sample.children : waveInputs(made), false, earlier);
+    }
+
+    private static int sum(int a, int b) {
+        return (int) Math.min(Integer.MAX_VALUE, (long) a + b);
     }
 
     public static RecipeTreeNode fromStock(ItemKey item, int count, boolean catalyst) {

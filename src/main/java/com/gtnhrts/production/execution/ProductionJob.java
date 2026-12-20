@@ -37,6 +37,7 @@ import com.gtnhrts.production.recipe.PinnedRecipeSpec;
 import com.gtnhrts.production.recipe.ProductionPlan;
 import com.gtnhrts.production.recipe.ProductionPlanner;
 import com.gtnhrts.production.recipe.RecipeStep;
+import com.gtnhrts.production.recipe.StageMetrics;
 import com.gtnhrts.ui.island.MuoniumIslandBridge;
 import com.gtnhrts.ui.screen.Builder3DHud;
 import com.gtnhrts.world.BlockPos3;
@@ -55,6 +56,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
@@ -122,6 +124,7 @@ public final class ProductionJob {
     }
     /** 无法在流体垃圾桶销毁的多余副产物流体集合（防止陷入无限回收死循环）。 */
     private final Set<String> undisposableFluids = new HashSet<>();
+    private final Map<String, Integer> initialFilledCells = new HashMap<>();
     private long lastDepositZeroTick = -1000L;
 
     private IExecutionStep activeStep;
@@ -151,7 +154,12 @@ public final class ProductionJob {
     private int capacityBlockedStage = -1;
     private int offloadForFetchStage = -1;
     // 临时离开工作台或水源时保存动作进度，回来只做剩下的部分。
-    private record SuspendedStep(IExecutionStep action, int stageIndex, WorldStation station) {}
+    private record SuspendedStep(IExecutionStep action, int stageIndex, WorldStation station,
+                                 ProductionPlan.PlannedStage replacement) {
+        SuspendedStep(IExecutionStep action, int stageIndex, WorldStation station) {
+            this(action, stageIndex, station, null);
+        }
+    }
     private SuspendedStep stepToResume;
     private int stickyFetchStageIdx = -1;
     private final Set<BlockPos3> currentSweepVisitedChests = new HashSet<>();
@@ -454,6 +462,15 @@ public final class ProductionJob {
         if (state != State.RUNNING) return;
         if (mc == null || mc.thePlayer == null || mc.theWorld == null) return;
         if (supplyOrigin == null) supplyOrigin = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
+        if (jobTick == 0) {
+            // 普通回存只使用本单新增的通用单元，不清空玩家原先携带的液体。
+            for (ItemStack stack : mc.thePlayer.inventory.mainInventory) {
+                if (stack == null || !"IC2:itemFluidCell".equals(ItemKeyAdapter.getCachedRegistryId(stack.getItem()))) continue;
+                FluidStack held = ItemKeyAdapter.getContainedFluid(stack);
+                if (held != null && held.getFluid() != null && held.amount > 0)
+                    initialFilledCells.merge(held.getFluid().getName().toLowerCase(Locale.ROOT), stack.stackSize, Integer::sum);
+            }
+        }
         jobTick++;
 
         // 持续实时观测每一台异步运行中机器与匠魂冶炼炉熔化任务的 TileEntity 激活状态
@@ -499,6 +516,17 @@ public final class ProductionJob {
                 if (free == 0) {
                     offloadForFetchStage = pending.stageIndex();
                     continueOffloadForFetch(mc);
+                    return;
+                }
+                if (pending.replacement() != null) {
+                    ProductionPlan.PlannedStage tool = pending.replacement();
+                    // 先消费掉补做请求。临时动作不计入计划进度，也不能再次挂起覆盖原工序。
+                    stepToResume = new SuspendedStep(pending.action(), pending.stageIndex(), pending.station());
+                    if (hasAllRequiredInputsAndToolsInInventory(reservations.playerStock(mc), tool)
+                            && reservations.replacementTool(tool.recipe.primaryOutput, reservations.availableStock(mc)) == tool) {
+                        startStep(new CraftStationAction(tool), -1, false, false,
+                                tool.station == null ? null : tool.station.pos);
+                    }
                     return;
                 }
                 stepToResume = null;
@@ -650,7 +678,7 @@ public final class ProductionJob {
             return;
         }
         if (st == IExecutionStep.Status.FAILED && activeStep instanceof CraftStationAction blocked
-                && blocked.needsStorageSpace()) {
+                && blocked.needsStorageSpace() && stepToResume == null) {
             openCraftingStationPos = null;
             offloadAndResume(mc, blocked.resumeAfterDeposit(), blocked.getStation());
             return;
@@ -849,7 +877,8 @@ public final class ProductionJob {
             FluidDisposeAction disp = (FluidDisposeAction) finished;
             if (disp.getEmptiedCount() <= 0) {
                 undisposableFluids.add(disp.getFluidName().toLowerCase());
-                GtnhRtsMod.LOG.info("[ParallelJob] Marking {} as non-disposable at Fluid Trash Can to avoid retry loops", disp.getFluidName());
+                GtnhRtsMod.LOG.info("[ParallelJob] No progress {} {} at {}, skipping retries",
+                        disp.isStorageReturn() ? "returning" : "disposing", disp.getFluidName(), disp.getTargetPos());
             }
             return; // 已将多余副产物流体单元排空回收为空通用流体单元（UFC）。
         }
@@ -990,7 +1019,7 @@ public final class ProductionJob {
         }
     }
 
-    /** 已完成部分批次后工具耗尽，优先取同一配方可用的备用工具。取不到再走原有的订单复核。 */
+    /** 工具耗尽时优先取备用工具，再尝试按本单已执行的配方补做一把。 */
     private boolean tryResupplyCraftTool(Minecraft mc, CraftStationAction craft) {
         IngredientSpec missing = craft.missingToolForResupply();
         if (missing == null || activeStepStageIdx < 0 || StorageCapacity.countFreeMainInvSlots(mc) == 0) {
@@ -1008,6 +1037,32 @@ public final class ProductionJob {
             GtnhRtsMod.LOG.info("[CraftStation] Refilling {} for stage {} from {}",
                     tool.displayName, activeStepStageIdx + 1, fetch.getChestPos());
             startStep(fetch, -1, false, false, fetch.getChestPos());
+            return true;
+        }
+        for (ItemKey tool : plan.stages.get(activeStepStageIdx).requiredTools) {
+            if (!missing.accepts(tool) || isAnyToolLocked(Collections.singletonList(tool))) continue;
+            ProductionPlan.PlannedStage replacement = reservations.replacementTool(tool, reservations.availableStock(mc));
+            if (replacement == null || (replacement.station != null
+                    && !MachineDispatch.isStationRuntimePermitted(replacement.station,
+                            InputOverrideHandler.getPlayerFeet(mc.thePlayer)))) continue;
+            Map<ItemKey, Integer> needed = new LinkedHashMap<>();
+            replacement.consumedInputs.forEach((key, count) -> {
+                int deficit = count - StorageCapacity.countMatching(inventory, key);
+                if (deficit > 0) needed.put(key, deficit);
+            });
+            StorageFetchAction fetch = null;
+            if (!needed.isEmpty()) {
+                fetch = buildBatchFetchFromDeficits(mc, inventory, needed, activeStepStageIdx, true);
+                if (fetch == null) continue;
+            }
+            GtnhRtsMod.LOG.info("[CraftStation] Recrafting {} for stage {} using {}",
+                    tool.displayName, activeStepStageIdx + 1, replacement.recipe.recipeId);
+            stepToResume = new SuspendedStep(craft.resumeAfterToolFetch(), activeStepStageIdx,
+                    craft.getStation(), replacement);
+            openCraftingStationPos = null;
+            activeStep = null;
+            activeStepStageIdx = -1;
+            if (fetch != null) startStep(fetch, -1, false, false, fetch.getChestPos());
             return true;
         }
         return false;
@@ -1575,20 +1630,15 @@ public final class ProductionJob {
         List<ProductionPlan.PlannedStage> batchStages = new ArrayList<>();
         List<String> batchStageFluids = new ArrayList<>();
         List<String> batchAllowedAlloys = new ArrayList<>();
-        Set<String> allSmelteryFluids = new LinkedHashSet<>();
         Set<String> claimedFluids = new HashSet<>();
 
         TileEntity smTe = mc.theWorld != null ? mc.theWorld.getTileEntity(smelteryPos.x, smelteryPos.y, smelteryPos.z) : null;
-        for (FluidStack fs : TinkersRecipeBridge.getSmelteryFluids(smTe)) {
-            if (fs != null && fs.getFluid() != null && fs.amount > 0) {
-                allSmelteryFluids.add(fs.getFluid().getName().toLowerCase(Locale.ROOT));
-            }
-        }
+        Map<String, Integer> allSmelteryFluids = TinkersRecipeBridge.smelteryAmounts(smTe);
         for (ActiveSmelteryMelt m : activeSmelteryMelts.values()) {
             if (m.waveMelting && smelteryPos.equals(m.smelteryPos) && m.fluidName != null) {
                 String mf = m.fluidName.toLowerCase(Locale.ROOT);
                 claimedFluids.add(mf);
-                allSmelteryFluids.add(mf);
+                allSmelteryFluids.put(mf, Integer.MAX_VALUE); // 同炉在途原料不能当成微量残液
                 batchStageFluids.add(mf);
                 batchAllowedAlloys.add(SmelteryMeltGuardPolicy.resolveAllowedAlloyForMelt(plan, completedStages, m.stage));
             }
@@ -1610,19 +1660,29 @@ public final class ProductionJob {
             String pAllowed = SmelteryMeltGuardPolicy.resolveAllowedAlloyForMelt(plan, completedStages, primary);
             // 若炉内存在会与当前待熔金属发生意外合金反应的历史残留液体（如 48 mB molten.zinc），
             // 自动通过 Seared Drain + 空通用流体单元（UFC）定向抽空冲突残液，保留有用流体（如 tin.molten）。
-            String conflictResidual = TinkersRecipeBridge.findConflictingResidualFluidInSmeltery(
-                    allSmelteryFluids, pf, pAllowed);
-            if (conflictResidual != null) {
-                if (inFlightMb > 0) {
-                    return;
-                }
-                tryDispatchSmelteryResidualDrain(mc, primary, smelteryPos, smTe, conflictResidual);
-                return;
-            }
-
             int alreadyPrimary = existingPrimary != null ? existingPrimary.itemsLoadedTotal : 0;
             int remPrimary = Math.max(0, primary.batches - alreadyPrimary);
             int perItemPrimaryMb = Math.max(1, primary.recipe.primaryOutputCount);
+            List<TinkersRecipeBridge.AlloyReactionRule> possible = TinkersRecipeBridge.applicableAlloys(
+                    allSmelteryFluids, pf, (long) remPrimary * perItemPrimaryMb, pAllowed);
+            String conflictResidual = TinkersRecipeBridge.findConflictingResidualFluid(
+                    possible, allSmelteryFluids.keySet(), pf, pAllowed);
+            if (conflictResidual != null) {
+                if (inFlightMb > 0) return;
+                tryDispatchSmelteryResidualDrain(mc, primary, smelteryPos, smTe, conflictResidual);
+                return;
+            }
+            String blockedAlloy = TinkersRecipeBridge.findReactingAlloyOutput(
+                    possible, allSmelteryFluids.keySet(), pf, pAllowed);
+            if (blockedAlloy != null) {
+                if (inFlightMb > 0) return;
+                failureReason = RtsI18n.zhEn(
+                        "冶炼炉 @" + smelteryPos + " 会生成 " + blockedAlloy + "，冲突成分需要保留，请换炉或分开冶炼",
+                        "Smeltery @" + smelteryPos + " would form " + blockedAlloy + " from reserved fluids. Use a separate smeltery.");
+                state = State.FAILED;
+                return;
+            }
+
             int fitPrimary = SmelteryMeltGuardPolicy.computeMaxFitItemsForSmelteryTank(
                     curTotalLiquid, inFlightMb, perItemPrimaryMb, maxLiquid, remPrimary);
             if (fitPrimary <= 0 && remPrimary > 0) {
@@ -1656,7 +1716,7 @@ public final class ProductionJob {
             if (pf != null) {
                 String pfLower = pf.toLowerCase(Locale.ROOT);
                 claimedFluids.add(pfLower);
-                allSmelteryFluids.add(pfLower);
+                allSmelteryFluids.put(pfLower, Integer.MAX_VALUE);
                 batchStageFluids.add(pfLower);
                 batchAllowedAlloys.add(pAllowed);
             }
@@ -1678,13 +1738,14 @@ public final class ProductionJob {
             if (existing == null && !hasInputsPhysicallyAvailable(totalAvail, cand)) continue;
             String candAllowed = SmelteryMeltGuardPolicy.resolveAllowedAlloyForMelt(plan, completedStages, cand);
             if (!SmelteryMeltGuardPolicy.canCoBatchMeltStage(
-                    allSmelteryFluids, batchStageFluids, batchAllowedAlloys, cf, candAllowed)) {
+                    TinkersRecipeBridge.applicableAlloys(allSmelteryFluids, cf, cand.expectedOutputCount, candAllowed),
+                    allSmelteryFluids.keySet(), batchStageFluids, batchAllowedAlloys, cf, candAllowed)) {
                 continue;
             }
             batchStages.add(cand);
             String cfLower = cf.toLowerCase(Locale.ROOT);
             claimedFluids.add(cfLower);
-            allSmelteryFluids.add(cfLower);
+            allSmelteryFluids.put(cfLower, Integer.MAX_VALUE);
             batchStageFluids.add(cfLower);
             batchAllowedAlloys.add(candAllowed);
         }
@@ -1975,7 +2036,8 @@ public final class ProductionJob {
 
     private static boolean exceedsSingleblockLoadCapacity(ProductionPlan.PlannedStage stage, WorldStation assigned) {
         if (stage == null) return false;
-        int distinctSolids = stage.requiredTools.size();
+        int distinctSolids = StageMetrics.machineSolidInputs(stage.recipe, stage.consumedInputs) + stage.requiredTools.size();
+        var inventoryOnly = stage.recipe.inventoryOnlyContainer();
         for (Map.Entry<ItemKey, Integer> e : stage.consumedInputs.entrySet()) {
             ItemKey k = e.getKey();
             int qty = e.getValue() != null ? e.getValue() : 0;
@@ -1983,7 +2045,7 @@ public final class ProductionJob {
             if (k.isFluid()) {
                 if (qty > 16000) return true;
             } else {
-                distinctSolids++;
+                if (inventoryOnly != null && inventoryOnly.accepts(k)) continue;
                 int maxStack = Math.max(1, ProductionPlanner.estimateMaxStackSize(k));
                 if (qty > maxStack) return true;
             }
@@ -3032,24 +3094,21 @@ public final class ProductionJob {
                 if (countCurrentlyMeltingItemsOn(smPos) >= cap) continue;
                 String sFluid = s.recipe.primaryOutput.getSmelteryFluidName();
                 String sAllowed = SmelteryMeltGuardPolicy.resolveAllowedAlloyForMelt(plan, completedStages, s);
-                Set<String> curSmelteryFluids = new HashSet<>();
-                for (FluidStack fs : TinkersRecipeBridge.getSmelteryFluids(smTe)) {
-                    if (fs != null && fs.getFluid() != null && fs.amount > 0) {
-                        curSmelteryFluids.add(fs.getFluid().getName().toLowerCase(Locale.ROOT));
-                    }
-                }
+                Map<String, Integer> curSmelteryFluids = TinkersRecipeBridge.smelteryAmounts(smTe);
                 // 收集同一冶炼炉上仍在加热熔化中的波次流体，仅在存在独立（非当前工序自身下游）冲突工作时才暂缓派发
                 Set<String> activeWaveFluids = new HashSet<>();
                 for (ActiveSmelteryMelt am : activeSmelteryMelts.values()) {
                     if (am.waveMelting && smPos.equals(am.smelteryPos) && am.fluidName != null) {
                         String mf = am.fluidName.toLowerCase(Locale.ROOT);
-                        curSmelteryFluids.add(mf);
+                        curSmelteryFluids.put(mf, Integer.MAX_VALUE);
                         activeWaveFluids.add(mf);
                     }
                 }
-                if (TinkersRecipeBridge.wouldFluidsReactInSmeltery(curSmelteryFluids, sFluid, sAllowed)
-                        && SmelteryMeltGuardPolicy.hasIndependentBlockingSmelteryWork(
-                                plan, completedStages, activeWaveFluids, curSmelteryFluids, smPos, s.stageIndex, sFluid, sAllowed)) {
+                List<TinkersRecipeBridge.AlloyReactionRule> possible = TinkersRecipeBridge.applicableAlloys(
+                        curSmelteryFluids, sFluid, s.expectedOutputCount, sAllowed);
+                if (!possible.isEmpty() && SmelteryMeltGuardPolicy.hasIndependentBlockingSmelteryWork(
+                        plan, completedStages, activeWaveFluids, curSmelteryFluids.keySet(), smPos, s.stageIndex,
+                        sFluid, sAllowed, possible)) {
                     continue;
                 }
             }
@@ -3385,6 +3444,19 @@ public final class ProductionJob {
             immediateKeep.add(plan.target);
         }
 
+        Set<ItemKey> allUpcomingKeep = new HashSet<>(immediateKeep);
+        allUpcomingKeep.addAll(reservations.protectedDrainContainers(stage, true));
+        for (int i = 0; i < plan.stages.size(); i++) {
+            if (completedStages[i]) continue;
+            ProductionPlan.PlannedStage ps = plan.stages.get(i);
+            for (Map.Entry<ItemKey, Integer> e : ps.consumedInputs.entrySet()) {
+                if (e.getValue() > 0) allUpcomingKeep.add(e.getKey());
+            }
+            allUpcomingKeep.addAll(ps.requiredTools);
+        }
+
+        StorageDepositAction barrel = null;
+        double barrelDistance = Double.MAX_VALUE;
         List<StationRegistry.StorageSelector.DepositCandidate> depositCandidates = new ArrayList<>();
         List<StationRegistry.StorageSelector.DepositCandidate> partialMergeCandidates = new ArrayList<>();
         for (WorldStation s : storages) {
@@ -3400,6 +3472,19 @@ public final class ProductionJob {
             } else {
                 // 常规背包满溢卸货时，跳过受限容器 / 单物品抽屉 / 样板专用容器 / AE2 ME 驱动器以及漏斗/熔炉/机器自动化缓存箱。
                 TileEntity te = mc.theWorld.getTileEntity(s.pos.x, s.pos.y, s.pos.z);
+                if (UnifiedStorageBridge.isJabbaBarrel(te)) {
+                    if (!filling && freeSlots < minFreeSlots && access.isStorageReadable(s.pos, null)
+                            && s.pos.distSq(feet) < barrelDistance
+                            && !StationRegistry.get().isAutomationBufferStorage(mc.theWorld, s.pos)) {
+                        StorageDepositAction candidate = StorageDepositAction.forBarrel(
+                                s.pos, te, mc.thePlayer.inventory.mainInventory, allUpcomingKeep);
+                        if (candidate != null) {
+                            barrel = candidate;
+                            barrelDistance = s.pos.distSq(feet);
+                        }
+                    }
+                    continue;
+                }
                 if (UnifiedStorageBridge.isRestrictedNonDepositTile(te)
                         || StationRegistry.get().isAutomationBufferStorage(mc.theWorld, s.pos)) {
                     continue;
@@ -3427,21 +3512,11 @@ public final class ProductionJob {
                     .onlySurplusBucketSlots(surplusBuckets);
         }
         if (freeSlots >= minFreeSlots) return null;
+        if (barrel != null && (bestChest == null || barrelDistance <= bestChest.distSq(feet))) return barrel;
         if (bestChest == null && !partialMergeCandidates.isEmpty()) {
             bestChest = StationRegistry.StorageSelector.selectBestDeposit(partialMergeCandidates, feet, 1);
         }
         if (bestChest == null) return null;
-
-        Set<ItemKey> allUpcomingKeep = new HashSet<>(immediateKeep);
-        allUpcomingKeep.addAll(reservations.protectedDrainContainers(stage, true));
-        for (int i = 0; i < plan.stages.size(); i++) {
-            if (completedStages[i]) continue;
-            ProductionPlan.PlannedStage ps = plan.stages.get(i);
-            for (Map.Entry<ItemKey, Integer> e : ps.consumedInputs.entrySet()) {
-                if (e.getValue() > 0) allUpcomingKeep.add(e.getKey());
-            }
-            allUpcomingKeep.addAll(ps.requiredTools);
-        }
 
         int junkSlots = 0;
         // 同步追踪仅保留首组空通用流体单元及去重后单件工具时的可立即驱逐槽位数
@@ -3574,6 +3649,12 @@ public final class ProductionJob {
     private StorageFetchAction buildBatchFetchFromDeficits(Minecraft mc, Map<ItemKey, Integer> inv,
                                                            Map<ItemKey, Integer> mandatoryDeficits,
                                                            int primaryStageIdx) {
+        return buildBatchFetchFromDeficits(mc, inv, mandatoryDeficits, primaryStageIdx, false);
+    }
+
+    private StorageFetchAction buildBatchFetchFromDeficits(Minecraft mc, Map<ItemKey, Integer> inv,
+                                                           Map<ItemKey, Integer> mandatoryDeficits,
+                                                           int primaryStageIdx, boolean exactTrip) {
         capacityBlockedStage = -1;
         if (mandatoryDeficits.isEmpty()) return null;
 
@@ -3708,7 +3789,11 @@ public final class ProductionJob {
         //    （若当前是最后一步提取高温危险物品，则跳过顺带预取，确保携带高温物品直奔真空冷冻机/目标机器）
         Map<ItemKey, Integer> localChestSolidReserve = FluidContainerReservationPolicy
                 .computeLocalChestSolidReservations(rawChestSnap, chosenChest, globalSolidReserve);
-        if (fetchingHotFinalStep) {
+        // 补工具时不顺带取其他材料，给新工具留一个空位。跨箱缺料交回正常规划处理。
+        if (exactTrip && (estimatedUsedSlots >= freeSlots || !coversCurrentDeficits(batchList, mandatoryDeficits))) {
+            return null;
+        }
+        if (fetchingHotFinalStep || exactTrip) {
             return new StorageFetchAction(chosenChest, batchList, postFetchHint).forStage(primaryStageIdx)
                     .withReservedSolidItems(localChestSolidReserve);
         }
@@ -4233,7 +4318,9 @@ public final class ProductionJob {
      */
     private IExecutionStep createUnneededFluidRecycleStep(Minecraft mc, BlockPos3 feet) {
         WorldStation trash = findNearestFluidTrash(feet);
-        if (trash == null) return null;
+        var access = com.gtnhrts.world.StorageAccessConfig.get();
+        boolean allowReturn = access.disposalTank() == null;
+        if (!allowReturn && trash == null) return null;
 
         int totalEmptyUfc = FluidContainers.countTotalEmptyUniversalCells(mc);
         int minRecycleBatch = totalEmptyUfc < 8 ? 1 : 4;
@@ -4242,7 +4329,16 @@ public final class ProductionJob {
         boolean frostProtected = mc.thePlayer != null && HotItemSafetyHelper.isPlayerFrostProtected(mc.thePlayer);
         Map<ItemKey, Integer> protectedMap = reservations.protectedIngredients();
 
-        // 1. 优先检查玩家自身背包中是否已有装有无用副产物流体的满 UFC
+        // 保护按实物锁定的满单元，避免回存后后续配方拿不到原容器。
+        Set<String> protectedCells = new HashSet<>();
+        for (ItemKey key : protectedMap.keySet()) {
+            String name = ItemKeyAdapter.MatchLogic.extractFluidNameFromKey(key);
+            if (name != null && !key.isSmelteryFluid()) protectedCells.add(name);
+        }
+        String targetFluid = ItemKeyAdapter.MatchLogic.extractFluidNameFromKey(plan.target);
+        if (targetFluid != null) protectedCells.add(targetFluid);
+        Map<String, FluidStack> returnable = new LinkedHashMap<>();
+        Map<String, Integer> filledCounts = new HashMap<>();
         Map<String, Integer> invUnneededCounts = new LinkedHashMap<>();
         for (ItemStack st : mc.thePlayer.inventory.mainInventory) {
             if (st == null || st.stackSize <= 0
@@ -4253,10 +4349,37 @@ public final class ProductionJob {
             FluidStack fs = ItemKeyAdapter.getContainedFluid(st);
             if (fs == null || fs.getFluid() == null || fs.amount <= 0) continue;
             String fn = fs.getFluid().getName().toLowerCase(Locale.ROOT);
-            if (!undisposableFluids.contains(fn) && isUnneededDisposableByproduct(fn, protectedMap)) {
+            if (protectedCells.contains(fn) || undisposableFluids.contains(fn)) continue;
+            if (allowReturn && "IC2:itemFluidCell".equals(ItemKeyAdapter.getCachedRegistryId(st.getItem()))) {
+                if (filledCounts.merge(fn, st.stackSize, Integer::sum) > initialFilledCells.getOrDefault(fn, 0))
+                    returnable.putIfAbsent(fn, fs);
+            }
+            if (isUnneededDisposableByproduct(fn, protectedMap)) {
                 invUnneededCounts.merge(fn, st.stackSize, Integer::sum);
             }
         }
+        if (!returnable.isEmpty()) {
+            WorldStation best = null;
+            String fluid = null;
+            double distance = Double.MAX_VALUE;
+            for (WorldStation tank : StationRegistry.get().getStationsOfType(StationType.STORAGE)) {
+                BlockPos3 pos = tank.pos;
+                if (WorldStation.isZeroWalkVirtualStorage(pos) || pos.distSq(feet) >= distance
+                        || !access.isStorageWritable(pos, null) || !access.isStorageReadable(pos, null)
+                        || !UnifiedStorageBridge.isDisposalTank(mc.theWorld, pos)
+                        || StationRegistry.get().isAutomationBufferStorage(mc.theWorld, pos)) continue;
+                TileEntity tile = mc.theWorld.getTileEntity(pos.x, pos.y, pos.z);
+                for (var candidate : returnable.entrySet()) {
+                    if (!UnifiedStorageBridge.canReturnFluid(tile, candidate.getValue())) continue;
+                    best = tank;
+                    fluid = candidate.getKey();
+                    distance = pos.distSq(feet);
+                    break;
+                }
+            }
+            if (best != null) return FluidDisposeAction.returnToTank(best, fluid, initialFilledCells.getOrDefault(fluid, 0));
+        }
+        if (trash == null) return null;
         for (Map.Entry<String, Integer> e : invUnneededCounts.entrySet()) {
             if (e.getValue() >= minRecycleBatch) {
                 return new FluidDisposeAction(trash, e.getKey());
@@ -4285,7 +4408,8 @@ public final class ProductionJob {
                     boolean prot = HotItemSafetyHelper.isCryogenicKey(k) ? frostProtected : heatProtected;
                     if (!prot) continue;
                 }
-                if (!undisposableFluids.contains(fn) && isUnneededDisposableByproduct(fn, protectedMap)) {
+                if (!protectedCells.contains(fn) && !undisposableFluids.contains(fn)
+                        && isUnneededDisposableByproduct(fn, protectedMap)) {
                     bestRecycleScore = score;
                     bestRecyclePos = ce.getKey();
                     bestRecycleKey = k;
@@ -4415,17 +4539,14 @@ public final class ProductionJob {
                 }
                 String sFluid = s.recipe.primaryOutput != null ? s.recipe.primaryOutput.getSmelteryFluidName() : null;
                 String sAllowed = SmelteryMeltGuardPolicy.resolveAllowedAlloyForMelt(plan, completedStages, s);
-                Set<String> curSmFluids = new HashSet<>();
-                for (FluidStack fs : TinkersRecipeBridge.getSmelteryFluids(smTe)) {
-                    if (fs != null && fs.getFluid() != null && fs.amount > 0) {
-                        curSmFluids.add(fs.getFluid().getName().toLowerCase(Locale.ROOT));
-                    }
-                }
-                String badAlloy = TinkersRecipeBridge.findReactingAlloyInSmeltery(
-                        curSmFluids, sFluid, sAllowed);
+                Map<String, Integer> curSmFluids = TinkersRecipeBridge.smelteryAmounts(smTe);
+                List<TinkersRecipeBridge.AlloyReactionRule> possible = TinkersRecipeBridge.applicableAlloys(
+                        curSmFluids, sFluid, s.expectedOutputCount, sAllowed);
+                String badAlloy = TinkersRecipeBridge.findReactingAlloyOutput(
+                        possible, curSmFluids.keySet(), sFluid, sAllowed);
                 if (badAlloy != null) {
-                    String conflictFl = TinkersRecipeBridge.findConflictingResidualFluidInSmeltery(
-                            curSmFluids, sFluid, sAllowed);
+                    String conflictFl = TinkersRecipeBridge.findConflictingResidualFluid(
+                            possible, curSmFluids.keySet(), sFluid, sAllowed);
                     diag.append("SMELTERY_REACTIVE_FLUID[conflict=").append(conflictFl)
                             .append(", with=").append(sFluid).append(" -> ").append(badAlloy).append("] ");
                     smelteryConflictDetail = RtsI18n.zhEn(
@@ -5069,15 +5190,25 @@ public final class ProductionJob {
                                                   List<String> existingBatchAllowedAlloys,
                                                   String candidateFluid,
                                                   String candidateAllowedAlloy) {
+            return canCoBatchMeltStage(TinkersRecipeBridge.getActiveOrFallbackAlloyRules(),
+                    existingSmelteryAndBatchFluids, existingBatchStageFluids, existingBatchAllowedAlloys,
+                    candidateFluid, candidateAllowedAlloy);
+        }
+
+        private static boolean canCoBatchMeltStage(Collection<TinkersRecipeBridge.AlloyReactionRule> rules,
+                                                   Collection<String> existingSmelteryAndBatchFluids,
+                                                   List<String> existingBatchStageFluids,
+                                                   List<String> existingBatchAllowedAlloys,
+                                                   String candidateFluid, String candidateAllowedAlloy) {
             if (candidateFluid == null || candidateFluid.trim().isEmpty()) return false;
-            if (!TinkersRecipeBridge.wouldFluidsReactInSmeltery(
+            if (!TinkersRecipeBridge.wouldFluidsReactInSmeltery(rules,
                     existingSmelteryAndBatchFluids, candidateFluid, null)) {
                 return true;
             }
             if (candidateAllowedAlloy == null || candidateAllowedAlloy.trim().isEmpty()) {
                 return false;
             }
-            if (TinkersRecipeBridge.wouldFluidsReactInSmeltery(
+            if (TinkersRecipeBridge.wouldFluidsReactInSmeltery(rules,
                     existingSmelteryAndBatchFluids, candidateFluid, candidateAllowedAlloy)) {
                 return false;
             }
@@ -5094,7 +5225,7 @@ public final class ProductionJob {
                             }
                         }
                     }
-                    boolean participates = !TinkersRecipeBridge.wouldFluidsReactInSmeltery(
+                    boolean participates = !TinkersRecipeBridge.wouldFluidsReactInSmeltery(rules,
                             withoutBatchFluid, candidateFluid, null);
                     if (participates) {
                         String batchAllowed = existingBatchAllowedAlloys.get(i);
@@ -5144,16 +5275,25 @@ public final class ProductionJob {
                                                                  int candidateMeltStageIdx,
                                                                  String candidateFluid,
                                                                  String allowedAlloy) {
+            return hasIndependentBlockingSmelteryWork(plan, completedStages, activeWaveFluidsOnSmeltery,
+                    currentSmelteryFluids, smelteryPos, candidateMeltStageIdx, candidateFluid, allowedAlloy,
+                    TinkersRecipeBridge.getActiveOrFallbackAlloyRules());
+        }
+
+        private static boolean hasIndependentBlockingSmelteryWork(ProductionPlan plan, boolean[] completedStages,
+                Collection<String> activeWaveFluidsOnSmeltery, Collection<String> currentSmelteryFluids,
+                BlockPos3 smelteryPos, int candidateMeltStageIdx, String candidateFluid, String allowedAlloy,
+                Collection<TinkersRecipeBridge.AlloyReactionRule> rules) {
             if (plan == null || smelteryPos == null || candidateFluid == null || candidateFluid.isEmpty()) {
                 return false;
             }
             if (activeWaveFluidsOnSmeltery != null && !activeWaveFluidsOnSmeltery.isEmpty()) {
-                if (TinkersRecipeBridge.wouldFluidsReactInSmeltery(
+                if (TinkersRecipeBridge.wouldFluidsReactInSmeltery(rules,
                         activeWaveFluidsOnSmeltery, candidateFluid, allowedAlloy)) {
                     return true;
                 }
             }
-            String conflictFluid = TinkersRecipeBridge.findConflictingResidualFluidInSmeltery(
+            String conflictFluid = TinkersRecipeBridge.findConflictingResidualFluid(rules,
                     currentSmelteryFluids, candidateFluid, allowedAlloy);
             if (conflictFluid == null || conflictFluid.isEmpty()) {
                 return false;
@@ -5398,40 +5538,7 @@ public final class ProductionJob {
             if (!candidate.supportsCircuit(recipe.requiredCircuit)) {
                 return false;
             }
-            int fluidIn = 0;
-            int solidIn = 0;
-            for (Map.Entry<ItemKey, Integer> e : stage.consumedInputs.entrySet()) {
-                ItemKey k = e.getKey();
-                int qty = e.getValue() != null ? e.getValue() : 0;
-                if (k == null || qty <= 0 || k.isSmelteryFluid()) continue;
-                if (k.isFluid()) {
-                    fluidIn++;
-                } else {
-                    solidIn++;
-                }
-            }
-            if (solidIn > 0 && InGameRecipeSource.CokeOvenBucketPolicy
-                    .hasAppendedInventoryOnlyEmptyContainer(recipe.recipeId)) {
-                solidIn--;
-            }
-            int itemIn = solidIn + stage.requiredTools.size();
-            int fluidOut;
-            if (recipe.actualFluidOutputSlots >= 0) {
-                fluidOut = recipe.actualFluidOutputSlots;
-            } else {
-                fluidOut = (recipe.primaryOutput != null && recipe.primaryOutput.isFluid()) ? 1 : 0;
-                for (RecipeStep.ItemAmount ex : recipe.extraOutputs) {
-                    if (ex != null && ex.item != null && ex.item.isFluid()) fluidOut++;
-                }
-            }
-            boolean primaryIsFluid = recipe.primaryOutput != null && recipe.primaryOutput.isFluid();
-            int itemOut = primaryIsFluid ? 0 : 1;
-            for (RecipeStep.ItemAmount ex : recipe.extraOutputs) {
-                if (ex != null && ex.item != null && !ex.item.isFluid()) itemOut++;
-            }
-            return candidate.supportsPhysicalCapacity(
-                    fluidIn, fluidOut, itemIn, itemOut,
-                    recipe.requiredCircuit, primaryIsFluid, recipe.primaryOutputSlotIndex);
+            return StageMetrics.machineSlots(stage).fits(candidate, recipe);
         }
     }
 

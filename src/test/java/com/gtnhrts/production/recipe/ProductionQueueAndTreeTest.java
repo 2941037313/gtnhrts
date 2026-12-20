@@ -84,7 +84,97 @@ class ProductionQueueAndTreeTest {
         assertTrue(plan.success, plan.summary);
         assertTrue(plan.stages.size() >= 3);
         assertEquals(36, plan.stages.stream().mapToInt(stage -> stage.expectedOutputCount).sum());
+        assertEquals(144, plan.rootTree.children.get(0).requiredCount);
         assertTrue(plan.stages.stream().allMatch(stage -> stage.consumedInputs.get(brick) <= 64));
+    }
+
+    @Test
+    void circuitTreeShowsAllWavesIncludingNestedProcessorsAndExistingStock() {
+        String machine = "gt.recipe.circuitassembler";
+        ItemKey assembly = ItemKey.of("test:assembly");
+        ItemKey processor = ItemKey.of("test:processor");
+        ItemKey chip = ItemKey.of("test:chip");
+        ItemKey solder = ItemKey.fluid("molten.solderingalloy");
+        RecipeStep build = new RecipeStep("assembly", RecipeStep.Kind.GT_MACHINE, machine, 2, -1, 400,
+                List.of(IngredientSpec.consumed(ItemKey.of("test:board"), 1), IngredientSpec.consumed(processor, 2),
+                        IngredientSpec.consumed(ItemKey.of("test:coil"), 4), IngredientSpec.consumed(ItemKey.of("test:cap"), 8),
+                        IngredientSpec.consumed(ItemKey.of("test:ram"), 4), IngredientSpec.consumed(ItemKey.of("test:wire"), 8),
+                        IngredientSpec.consumed(solder, 144)), List.of(), false, assembly, 1, List.of());
+        RecipeStep processors = new RecipeStep("processor", RecipeStep.Kind.GT_MACHINE, machine, 2, -1, 20,
+                List.of(IngredientSpec.consumed(chip, 1)), List.of(), false, processor, 1, List.of());
+        Map<ItemKey, List<RecipeStep>> recipes = Map.of(assembly, List.of(build), processor, List.of(processors));
+        List<WorldStation> stations = List.of(WorldStation.gtMachine(new BlockPos3(1, 64, 0), machine, "MV", 2, 1, -1));
+        Map<ItemKey, Integer> stock = new LinkedHashMap<>();
+        for (IngredientSpec spec : build.inputs) stock.put(spec.alternatives.get(0), spec.count * 256);
+        stock.put(chip, 512);
+        for (int existing : List.of(0, 80)) {
+            stock.put(processor, existing);
+            ProductionPlan plan = ProductionPlanner.plan(assembly, 256, true, stock, stations,
+                    item -> recipes.getOrDefault(item, List.of()), Map.of(processor.canonicalKey(), PinnedRecipeSpec.encode(processors)));
+            assertTrue(plan.success, plan.summary);
+            int consumed = plan.stages.stream().mapToInt(stage -> stage.consumedInputs.getOrDefault(processor, 0)).sum();
+            assertEquals(512, consumed);
+            RecipeTreeNode cpu = plan.rootTree.children.stream().filter(n -> processor.equals(n.item)).findFirst().orElseThrow();
+            assertEquals(consumed, cpu.requiredCount);
+            assertEquals(existing, cpu.fromStockCount);
+            assertEquals(512 - existing, cpu.craftedCount);
+            assertEquals(512 - existing, cpu.batches);
+            assertTrue(cpu.statusNote.contains(" x" + cpu.batches), cpu.statusNote);
+            assertEquals(512 - existing, cpu.children.get(0).requiredCount);
+            assertEquals(144 * 256, plan.rootTree.children.stream().filter(n -> n.item.equals(solder))
+                    .findFirst().orElseThrow().requiredCount);
+        }
+    }
+
+    @Test
+    void mixedInputsKeepTheirActualAmountsAndProductionStagesAfterBacktracking() {
+        ItemKey oak = ItemKey.of("test:oak");
+        ItemKey birch = ItemKey.of("test:birch");
+        ItemKey a = ItemKey.of("test:oak_plank");
+        ItemKey b = ItemKey.of("test:birch_plank");
+        ItemKey box = ItemKey.of("test:box");
+        RecipeStep cutA = new RecipeStep("oak", RecipeStep.Kind.CRAFTING_2X2, "bench", 0, -1, 1,
+                List.of(IngredientSpec.consumed(oak, 1)), List.of(), false, a, 2, List.of());
+        RecipeStep cutB = new RecipeStep("birch", RecipeStep.Kind.CRAFTING_2X2, "bench", 0, -1, 1,
+                List.of(IngredientSpec.consumed(birch, 1)), List.of(), false, b, 2, List.of());
+        RecipeStep build = new RecipeStep("box", RecipeStep.Kind.CRAFTING_2X2, "bench", 0, -1, 1,
+                List.of(IngredientSpec.consumedAny(List.of(a, b), 3, "planks")), List.of(), false, box, 1, List.of());
+        Map<ItemKey, List<RecipeStep>> recipes = Map.of(a, List.of(cutA), b, List.of(cutB), box, List.of(build));
+        for (var stock : List.of(Map.of(oak, 1, birch, 1), Map.of(a, 1, b, 2), Map.of(a, 1, birch, 1))) {
+            ProductionPlan plan = ProductionPlanner.plan(box, 1, true, stock, List.of(),
+                    item -> recipes.getOrDefault(item, List.of()), Map.of());
+            assertTrue(plan.success, plan.summary);
+            var use = plan.stages.get(plan.stages.size() - 1);
+            int expectedSteps = (stock.containsKey(oak) ? 1 : 0) + (stock.containsKey(birch) ? 1 : 0);
+            assertEquals(expectedSteps + 1, plan.stages.size(), stock.toString());
+            assertEquals(expectedSteps, use.dependsOn.size());
+            assertEquals(2, plan.rootTree.children.size());
+            for (var input : plan.rootTree.children) {
+                assertEquals(use.consumedInputs.get(input.item), input.requiredCount);
+                assertEquals(stock.getOrDefault(input.item, 0), input.fromStockCount);
+            }
+        }
+    }
+
+    @Test
+    void overproductionFromEarlierWavesIsNotReservedAsStartingInventory() {
+        ItemKey clay = ItemKey.of("test:clay");
+        ItemKey brick = ItemKey.of("test:brick");
+        ItemKey block = ItemKey.of("test:brick_block");
+        RecipeStep bricks = new RecipeStep("bricks", RecipeStep.Kind.CRAFTING_2X2, "bench", 0, -1, 1,
+                List.of(IngredientSpec.consumed(clay, 1)), List.of(), false, brick, 3, List.of());
+        RecipeStep blocks = new RecipeStep("blocks", RecipeStep.Kind.CRAFTING_2X2, "bench", 0, -1, 1,
+                List.of(IngredientSpec.consumed(brick, 4)), List.of(), false, block, 1, List.of());
+        Map<ItemKey, List<RecipeStep>> recipes = Map.of(brick, List.of(bricks), block, List.of(blocks));
+        ProductionPlan plan = ProductionPlanner.plan(block, 36, Map.of(clay, 48), List.of(),
+                item -> recipes.getOrDefault(item, List.of()));
+        assertTrue(plan.success, plan.summary);
+        RecipeTreeNode supply = plan.rootTree.children.get(0);
+        assertEquals(144, supply.requiredCount);
+        assertEquals(144, supply.craftedCount);
+        assertEquals(0, supply.fromStockCount);
+        assertEquals(3, supply.fromEarlierStages);
+        assertEquals(Map.of(clay, 48), plan.baseResourcesUsed);
     }
 
     @Test

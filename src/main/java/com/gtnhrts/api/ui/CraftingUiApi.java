@@ -515,12 +515,13 @@ public final class CraftingUiApi {
         int qty = Math.max(1, Math.min(ProductionQueue.QueueEntry.maxAllowedCount(target), count));
         StationRegistry.get().scanAroundPlayer();
         BlockPos3 feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
+        List<WorldStation> stations = StationRegistry.get().getPlanningStations(mc.theWorld, feet);
         return ProductionPlanner.plan(
                 target,
                 qty,
                 true,
                 StationRegistry.get().collectAvailableStock(mc.thePlayer),
-                StationRegistry.get().getPlanningStations(mc.theWorld, feet),
+                stations,
                 InGameRecipeSource.get(),
                 ProductionQueue.get().getEffectivePinnedRecipes(target, qty),
                 ItemKeyAdapter.getUniversalFluidCellKey());
@@ -793,8 +794,9 @@ public final class CraftingUiApi {
         if (warmup.isStationScanPending()) return;
         waitingForScan = false;
         final int generation = ClientWarmupManager.currentSessionGeneration();
-        Map<ItemKey, Integer> stock = registry.getAvailableStockReadOnly(mc.thePlayer);
+        // 迟到的机型同步可能替换同坐标旧箱子，先核对站点再取得本次订单库存。
         List<WorldStation> stations = new ArrayList<>(registry.getPlanningStations(mc.theWorld, feet));
+        Map<ItemKey, Integer> stock = registry.getAvailableStockReadOnly(mc.thePlayer);
         ItemKey cell = ItemKeyAdapter.getUniversalFluidCellKey();
         List<?> context = previewContext(generation, feet, cell, stations);
         if (automatic && lastPreview != null && lastPreview.skipAutomatic(queue, context, stock)) return;

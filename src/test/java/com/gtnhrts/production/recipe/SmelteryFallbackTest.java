@@ -192,6 +192,40 @@ class SmelteryFallbackTest {
     }
 
     @Test
+    void sameNameTankAndSmelteryPinsStayIndependent() {
+        ItemKey tank = ItemKey.fluid(METAL.getSmelteryFluidName());
+        String gt = "gt.recipe.fluidextractor||gt:1:iron";
+        String tic = "tconstruct:smeltery||tic_melt:iron";
+        Map<String, String> gtOnly = Map.of(tank.canonicalKey(), gt);
+        Map<String, String> ticOnly = Map.of(METAL.canonicalKey(), tic);
+        assertNull(ProductionQueue.lookupPinnedValue(gtOnly, METAL));
+        assertFalse(ProductionQueue.hasDirectPinForAlternative(gtOnly, METAL));
+        assertNull(ProductionQueue.lookupPinnedValue(ticOnly, tank));
+        assertFalse(ProductionQueue.hasDirectPinForAlternative(ticOnly, tank));
+        assertEquals(tic, ProductionQueue.lookupPinnedValue(Map.of(tank.canonicalKey(), tic), METAL));
+        assertEquals(gt, ProductionQueue.lookupPinnedValue(gtOnly, tank));
+    }
+
+    @Test
+    void pinnedNuggetTopsUpOnlyMissingMetalInTheLinkedTank() {
+        ItemKey nugget = new ItemKey("minecraft:iron_nugget", 0, "铁粒", Set.of("nuggetIron"));
+        stations.set(0, WorldStation.ticSmeltery(CONTROLLER, Map.of(METAL, 128)));
+        add(RecipeStep.Kind.TIC_SMELTERY_MELT, "tconstruct:smeltery", METAL, 288, consumed(ORE, 1));
+        RecipeStep melt = add(RecipeStep.Kind.TIC_SMELTERY_MELT, "tconstruct:smeltery", METAL, 16, consumed(nugget, 1));
+        List<PinnedRecipeSpec.SlotInput> card = List.of(PinnedRecipeSpec.SlotInput.single(nugget, 1));
+        Map<String, String> pins = Map.of(IRON.canonicalKey(), PinnedRecipeSpec.encodeIndexedChoice(cast),
+                METAL.canonicalKey(), PinnedRecipeSpec.encodeWithFocusedInputs(melt, card));
+        ProductionPlan plan = ProductionPlanner.plan(IRON, 1, true,
+                Map.of(METAL, 128, MOLD, 1, nugget, 1, ORE, 1), stations, source, pins);
+        assertTrue(plan.success, plan.summary);
+        assertEquals(2, plan.stages.size());
+        assertEquals(1, plan.stages.get(0).batches);
+        assertEquals(Map.of(nugget, 1), plan.stages.get(0).consumedInputs);
+        assertEquals(144, plan.stages.get(1).consumedInputs.get(METAL).intValue());
+        assertFalse(plan.baseResourcesUsed.containsKey(ORE));
+    }
+
+    @Test
     void insufficientDustOrAbsentFurnaceStillAllowsMeltingAndCasting() {
         RecipeStep melt = add(RecipeStep.Kind.TIC_SMELTERY_MELT, "tconstruct:smeltery", METAL, 288, consumed(ORE, 1));
         ProductionPlan plan = ProductionPlanner.plan(IRON, 4, Map.of(DUST, 3, MOLD, 1, ORE, 2), stations, source);

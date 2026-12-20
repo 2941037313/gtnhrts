@@ -397,6 +397,17 @@ public final class RecipeStep {
         this.toolQualityScore = Math.max(0, toolQualityScore);
     }
 
+    /** 直灌配方末尾追加的空容器由玩家拿去接液，不送入机器。配方本身消耗的空单元仍占槽。 */
+    public IngredientSpec inventoryOnlyContainer() {
+        if (inputs.isEmpty() || !InGameRecipeSource.CokeOvenBucketPolicy
+                .hasAppendedInventoryOnlyEmptyContainer(recipeId)) return null;
+        return inputs.get(inputs.size() - 1);
+    }
+
+    public boolean drainsOutputTank() {
+        return InGameRecipeSource.CokeOvenBucketPolicy.isDirectTankContainerRecipeId(recipeId);
+    }
+
     public boolean isMachineRecipe() {
         return kind == Kind.GT_MACHINE || kind == Kind.SMELTING;
     }

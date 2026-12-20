@@ -8,6 +8,15 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class StorageShortfallRecoveryTest {
     @Test
+    void barrelDoesNotPullAFullStackIntoInsufficientSpaceOrPastTheRequest() {
+        assertTrue(StorageFetchAction.takeBarrelStack(64, 64, 200, 64));
+        assertTrue(StorageFetchAction.takeBarrelStack(9, 9, 9, 64));
+        assertFalse(StorageFetchAction.takeBarrelStack(63, 64, 200, 64));
+        assertFalse(StorageFetchAction.takeBarrelStack(64, 63, 200, 64));
+        assertFalse(StorageFetchAction.takeBarrelStack(64, 64, 0, 64));
+    }
+
+    @Test
     void contradictoryEmptyWindowIsRecheckedOnceBeforeChangingStock() {
         assertTrue(shouldRecheckEmptyChest(0, false, false, false, true));
         assertFalse(shouldRecheckEmptyChest(0, false, false, true, true));

@@ -22,6 +22,7 @@ import com.gtnhrts.api.ui.StorageUiApi;
 import com.gtnhrts.api.ui.UiActionResult;
 import com.gtnhrts.building.projection.RtsPlannerLinePanel;
 import com.gtnhrts.building.topdown.client.controller.ClientRtsController;
+import com.gtnhrts.building.topdown.util.RtsPinyinSearch;
 import com.gtnhrts.building.topdown.client.screen.blueprint.BlueprintPanel;
 import com.gtnhrts.building.topdown.client.screen.standalone.BuilderScreen;
 import com.gtnhrts.client.AutoInputGuard;
@@ -519,7 +520,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
         inGlobalSearch = ui.registerInput("global_search", "",
                 RtsI18n.zhEn("搜索页面、物品、站点…", "Search pages, items, stations…"), 48);
         inCraftSearch = ui.registerInput("craft_search", "",
-                RtsI18n.zhEn("搜索物品或库存…", "Find items or stock…"), 48);
+                RtsI18n.zhEn("搜索物品或库存，支持全拼、首字母…", "Find items or stock…"), 48);
         inAiPrompt = ui.registerInput("ai_prompt", "",
                 RtsI18n.zhEn("输入指令…", "Enter a command…"), 160);
         inAiBaseUrl = ui.registerInput("ai_url", ac.baseUrl,
@@ -1418,7 +1419,8 @@ public final class LiquidCommanderScreen extends GuiContainer {
         for (int i = 0; i < cachedStationsSorted.size() && out.size() < 4; i++) {
             final CraftingUiApi.StationSnapshot s = cachedStationsSorted.get(i);
             String stType = formatStationType(s.type);
-            if (s.displayName.toLowerCase(Locale.ROOT).contains(ql) || stType.toLowerCase(Locale.ROOT).contains(ql)) {
+            if (s.displayName.toLowerCase(Locale.ROOT).contains(ql) || stType.toLowerCase(Locale.ROOT).contains(ql)
+                    || RtsPinyinSearch.matchesPinyin(s.displayName, ql) || RtsPinyinSearch.matchesPinyin(stType, ql)) {
                 out.add(new OmniHit(RtsI18n.zhEn("站点", "Station"), "ok", s.displayName + " (" + Math.round(s.distanceBlocks) + "m)",
                         stType + " · " + s.pos, new Runnable() {
                             @Override
@@ -3265,7 +3267,8 @@ public final class LiquidCommanderScreen extends GuiContainer {
             String q = queryLower.trim().toLowerCase(Locale.ROOT);
             if (q.isEmpty()) return false;
             if (routeName != null && routeName.toLowerCase(Locale.ROOT).contains(q)) return true;
-            if (routeLabel != null && routeLabel.toLowerCase(Locale.ROOT).contains(q)) return true;
+            if (routeLabel != null && (routeLabel.toLowerCase(Locale.ROOT).contains(q)
+                    || RtsPinyinSearch.matchesPinyin(routeLabel, q))) return true;
             if (routeName == null) return false;
             switch (routeName) {
                 case "HOME":

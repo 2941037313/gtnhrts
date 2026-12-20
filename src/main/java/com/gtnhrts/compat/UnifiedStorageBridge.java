@@ -318,7 +318,7 @@ public final class UnifiedStorageBridge {
 
     /**
      * 纯 Java 无头可测的独立流体储罐类名白名单策略（零 Minecraft 类依赖，FIX-069）：
-     * 严格限定 ExtraUtilities 铁桶鼓/基岩鼓（{@code TileEntityDrum}）与 BuildCraft 流体储罐（{@code TileTank}），
+     * 只接入已知的独立罐体（Extra Utilities、BuildCraft、Iron Tanks、Ender IO），
      * 100% 排除一切加工机器、锅炉、发电机与流体管道！
      */
     public static final class StandaloneFluidTankPolicy {
@@ -326,11 +326,21 @@ public final class UnifiedStorageBridge {
 
         public static boolean isStandaloneFluidTankClass(String clsName) {
             return "com.rwtema.extrautils.tileentity.TileEntityDrum".equals(clsName)
-                    || "buildcraft.factory.TileTank".equals(clsName);
+                    || isBuildCraftColumnTankClass(clsName)
+                    || isEnderIoTankClass(clsName);
         }
 
         public static boolean isBuildCraftColumnTankClass(String clsName) {
-            return "buildcraft.factory.TileTank".equals(clsName);
+            return "buildcraft.factory.TileTank".equals(clsName)
+                    || "com.indemnity83.irontank.tile.TileIronTank".equals(clsName);
+        }
+
+        public static boolean fitsExistingFluid(int stored, int capacity, int incoming) {
+            return stored > 0 && incoming > 0 && (long) stored + incoming <= capacity;
+        }
+
+        public static boolean isEnderIoTankClass(String clsName) {
+            return "crazypants.enderio.machine.tank.TileTank".equals(clsName);
         }
     }
 
@@ -376,6 +386,36 @@ public final class UnifiedStorageBridge {
             } catch (Throwable ignored) {}
         }
         return null;
+    }
+
+    /** 普通回存只补同种液体，不占空罐，不把带虚空升级的罐当成仓库。 */
+    public static boolean canReturnFluid(TileEntity tile, FluidStack contents) {
+        if (contents == null || contents.getFluid() == null || contents.amount <= 0) return false;
+        try {
+            if (isGtDigitalTank(tile)) {
+                FluidStack current = readGtDigitalTank(tile);
+                if (current == null || !current.isFluidEqual(contents)) return false;
+                Object machine = mGetMetaTe.invoke(tile);
+                Class<?> type = machine.getClass();
+                if (GtStorageTank.isDigital(type)
+                        && ((boolean) type.getMethod("isVoidFluidFull").invoke(machine)
+                        || (boolean) type.getMethod("isVoidFluidPart").invoke(machine))) return false;
+                int capacity = (int) type.getMethod("getCapacity").invoke(machine);
+                return StandaloneFluidTankPolicy.fitsExistingFluid(current.amount, capacity, contents.amount);
+            }
+            if (!isStandaloneFluidTank(tile)) return false;
+            if (StandaloneFluidTankPolicy.isEnderIoTankClass(tile.getClass().getName())) {
+                Object mode = tile.getClass().getMethod("getVoidMode").invoke(tile);
+                if (!(mode instanceof Enum<?> value) || !"NEVER".equals(value.name())) return false;
+            }
+            Field field = findFieldInHierarchy(tile.getClass(), "tank");
+            if (field == null || !(field.get(tile) instanceof net.minecraftforge.fluids.IFluidTank tank)) return false;
+            FluidStack current = tank.getFluid();
+            return current != null && current.isFluidEqual(contents)
+                    && StandaloneFluidTankPolicy.fitsExistingFluid(current.amount, tank.getCapacity(), contents.amount);
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError ignored) {
+            return false;
+        }
     }
 
     private static Field findFieldInHierarchy(Class<?> cls, String name) {
@@ -430,6 +470,31 @@ public final class UnifiedStorageBridge {
             }
         } catch (Throwable ignored) {}
         return null;
+    }
+
+    /** 桶的虚空升级会吞掉溢出部分，自动归仓只使用能确认剩余空间的普通桶。 */
+    public static int jabbaSpace(TileEntity te) {
+        if (!isJabbaBarrel(te)) return 0;
+        try {
+            Object store = mBarrelGetStorage.invoke(te);
+            Class<?> api = mBarrelGetStorage.getReturnType();
+            if ((boolean) api.getMethod("isVoid").invoke(store)
+                    || (boolean) api.getMethod("isCreative").invoke(store)) return 0;
+            int max = (int) api.getMethod("getMaxStoredCount").invoke(store);
+            int count = (int) api.getMethod("getAmount").invoke(store);
+            return count > 0 && max > count ? max - count : 0;
+        } catch (ReflectiveOperationException | RuntimeException ignored) {
+            return 0;
+        }
+    }
+
+    public static Boolean jabbaReverseClick() {
+        try {
+            return Class.forName("mcp.mobius.betterbarrels.BetterBarrels")
+                    .getField("reverseBehaviourClickLeft").getBoolean(null);
+        } catch (ReflectiveOperationException | LinkageError ignored) {
+            return null;
+        }
     }
 
     // ========================== 应用能源 2 (AE2) ==========================

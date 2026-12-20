@@ -36,7 +36,7 @@ public final class PlanStock {
                     for (RecipeStep.ItemAmount extra : stage.recipe.extraOutputs) watchFluid(extra.item);
                 }
             }
-            // 前一工序做出的中间件也可能记在 baseResourcesUsed 里。取较大值，避免重复相加。
+            // 已预留的初始库存和各工序的用料有重叠，取较大值。
             plan.baseResourcesUsed.forEach((key, n) -> demand.merge(key, n, Math::max));
             for (ItemKey tool : tools) demand.merge(tool, 1, PlanStock::add);
             if (!plan.success) {

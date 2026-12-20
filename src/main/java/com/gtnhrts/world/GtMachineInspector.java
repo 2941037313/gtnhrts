@@ -224,6 +224,39 @@ public final class GtMachineInspector {
         }
     }
 
+    /** 只补查机器和多方块主机，不把管道、仓室或超净间作为加工机器。 */
+    static int processMachineId(TileEntity tile) {
+        if (!isGregTechTileEntity(tile)) return -1;
+        try {
+            IGregTechTileEntity gt = (IGregTechTileEntity) tile;
+            IMetaTileEntity machine = gt.getMetaTileEntity();
+            boolean controller = machine instanceof MTEMultiBlockBase && !(machine instanceof MTECleanroom);
+            return machine instanceof MTEBasicMachine || controller ? gt.getMetaTileID() : -1;
+        } catch (RuntimeException | LinkageError ignored) {
+            return -1;
+        }
+    }
+
+    static boolean isProcessController(TileEntity tile) {
+        if (!isGregTechTileEntity(tile)) return false;
+        try {
+            IMetaTileEntity machine = ((IGregTechTileEntity) tile).getMetaTileEntity();
+            return machine instanceof MTEMultiBlockBase && !(machine instanceof MTECleanroom);
+        } catch (RuntimeException | LinkageError ignored) {
+            return false;
+        }
+    }
+
+    /** 仅用于缺机器提示，不能据此给未确认仓室的主机派单。 */
+    static boolean isBlastController(TileEntity tile) {
+        if (!isGregTechTileEntity(tile)) return false;
+        try {
+            return ((IGregTechTileEntity) tile).getMetaTileEntity() instanceof MTEElectricBlastFurnace;
+        } catch (RuntimeException | LinkageError ignored) {
+            return false;
+        }
+    }
+
     /** 所有 GT 机器共用一个方块 ID，必须检查内部机器类型才能识别蓄水仓。 */
     public static boolean isWaterReservoir(TileEntity te) {
         if (!isGregTechTileEntity(te)) return false;
@@ -594,6 +627,105 @@ public final class GtMachineInspector {
         }
     }
 
+    public record Controller(String name, int id, java.util.Map<BlockPos3, MultiblockBinding.Port> ports) {}
+
+    public static java.util.Map<BlockPos3, String> controllers(World world) {
+        var result = new java.util.LinkedHashMap<BlockPos3, String>();
+        if (!GT_LOADED || world == null) return result;
+        for (Object obj : world.loadedTileEntityList) {
+            if (!(obj instanceof TileEntity te) || te.isInvalid() || !isProcessController(te)) continue;
+            try {
+                var multi = (MTEMultiBlockBase) ((IGregTechTileEntity) te).getMetaTileEntity();
+                var map = multi.getRecipeMap();
+                if (map != null) {
+                    String name = multi.getLocalName();
+                    result.put(new BlockPos3(te.xCoord, te.yCoord, te.zCoord),
+                            name == null || name.isEmpty() ? map.unlocalizedName : name);
+                }
+            } catch (RuntimeException | LinkageError ignored) {}
+        }
+        return result;
+    }
+
+    private static MultiblockBinding.Port portAt(World world, BlockPos3 p) {
+        if (!world.blockExists(p.x, p.y, p.z)) return null;
+        TileEntity tile = world.getTileEntity(p.x, p.y, p.z);
+        if (!(tile instanceof IGregTechTileEntity gt) || tile.isInvalid()) return null;
+        IMetaTileEntity m = gt.getMetaTileEntity();
+        if (m == null) return null;
+        String cls = m.getClass().getSimpleName();
+        if (cls.endsWith("ME") || cls.contains("BusME") || cls.contains("HatchInputME") || cls.contains("HatchOutputME"))
+            return null;
+        MultiblockBinding.Kind kind;
+        if (m instanceof MTEHatchInputBus || cls.contains("SteamBusInput")) kind = MultiblockBinding.Kind.ITEM_IN;
+        else if (m instanceof MTEHatchOutputBus || cls.contains("SteamBusOutput")) kind = MultiblockBinding.Kind.ITEM_OUT;
+        else if (m instanceof MTEHatchInput) kind = MultiblockBinding.Kind.FLUID_IN;
+        else if (m instanceof MTEHatchOutput) kind = MultiblockBinding.Kind.FLUID_OUT;
+        else return null;
+        return new MultiblockBinding.Port(kind, gt.getMetaTileID());
+    }
+
+    private static int[] controllerBounds(BlockPos3 p, IGregTechTileEntity gt, MTEMultiBlockBase multi, RecipeMap<?> map) {
+        var front = gt.getFrontFacing();
+        int bx = front != null && front.offsetY == 0 ? -front.offsetX : 0;
+        int bz = front != null && front.offsetY == 0 ? -front.offsetZ : 0;
+        return MultiblockEnvelopePolicy.computeEnvelopeBounds(p.x, p.y, p.z, bx, bz,
+                multi.getClass().getSimpleName(), map.unlocalizedName);
+    }
+
+    /** 手动选择可纠正共墙距离猜测，但不能抢占已确认属于别台机器的仓。 */
+    public static Controller portChoices(World world, BlockPos3 p) {
+        if (!GT_LOADED || world == null || !world.blockExists(p.x, p.y, p.z)) return null;
+        TileEntity tile = world.getTileEntity(p.x, p.y, p.z);
+        if (tile == null || tile.isInvalid() || !isProcessController(tile)) return null;
+        try {
+            var gt = (IGregTechTileEntity) tile;
+            var multi = (MTEMultiBlockBase) gt.getMetaTileEntity();
+            var map = multi.getRecipeMap();
+            if (map == null) return null;
+            var bounds = controllerBounds(p, gt, multi, map);
+            var others = findNearbyOtherMultiblockControllers(world, p, 7);
+            var choices = new java.util.LinkedHashMap<BlockPos3, MultiblockBinding.Port>();
+            var rules = StorageAccessConfig.get();
+            for (Object obj : world.loadedTileEntityList) {
+                if (!(obj instanceof TileEntity te) || !(te instanceof IGregTechTileEntity) || te.isInvalid()
+                        || !MultiblockEnvelopePolicy.isWithinEnvelope(bounds, te.xCoord, te.yCoord, te.zCoord)) continue;
+                BlockPos3 pos = new BlockPos3(te.xCoord, te.yCoord, te.zCoord);
+                var port = portAt(world, pos);
+                if (port == null || others.bound(pos) || rules.ownedByOther(p, pos) || !rules.isMachinePartPermitted(pos)) continue;
+                if (multi instanceof MTEElectricBlastFurnace && !MultiblockEnvelopePolicy.blastPortLayer(
+                        pos.y - p.y, port.kind() == MultiblockBinding.Kind.FLUID_OUT)) continue;
+                choices.put(pos, port);
+            }
+            return new Controller(multi.getLocalName(), gt.getMetaTileID(), choices);
+        } catch (RuntimeException | LinkageError ignored) {
+            return null;
+        }
+    }
+
+    public static boolean bindingLive(World world, BlockPos3 controller) {
+        var binding = StorageAccessConfig.get().binding(controller);
+        if (binding == null) return true;
+        if (world == null || !world.blockExists(controller.x, controller.y, controller.z)) return false;
+        var tile = world.getTileEntity(controller.x, controller.y, controller.z);
+        if (!(tile instanceof IGregTechTileEntity gt) || tile.isInvalid() || gt.getMetaTileID() != binding.controllerId()
+                || !isProcessController(tile)) return false;
+        try {
+            var multi = (MTEMultiBlockBase) gt.getMetaTileEntity();
+            var map = multi.getRecipeMap();
+            if (map == null) return false;
+            var bounds = controllerBounds(controller, gt, multi, map);
+            for (var entry : binding.ports().entrySet()) {
+                var p = entry.getKey();
+                if (!MultiblockEnvelopePolicy.isWithinEnvelope(bounds, p.x, p.y, p.z)
+                        || !entry.getValue().equals(portAt(world, p))) return false;
+            }
+            return true;
+        } catch (RuntimeException | LinkageError ignored) {
+            return false;
+        }
+    }
+
     private static WorldStation inspectMultiblock(World world, IGregTechTileEntity gte,
                                                   MTEMultiBlockBase multi, BlockPos3 controllerPos) {
         RecipeMap<?> primaryMap = multi.getRecipeMap();
@@ -674,10 +806,15 @@ public final class GtMachineInspector {
         }
         boolean hasDirectHatches = !inBuses.isEmpty() || !outBuses.isEmpty()
                 || !inHatches.isEmpty() || !outHatches.isEmpty();
-        boolean collectHatchesViaBfs = MultiblockEnvelopePolicy.shouldCollectHatchesViaBfs(hasDirectHatches)
-                || (steamHammer && (inBuses.isEmpty() || outBuses.isEmpty()));
-        boolean scanHammerInput = steamHammer && inBuses.isEmpty();
-        boolean scanHammerOutput = steamHammer && outBuses.isEmpty();
+        boolean blastFurnace = multi instanceof MTEElectricBlastFurnace;
+        // 高炉有精确的结构范围。服务器只同步部分仓室时，按类别补齐，不能替换已有的绑定。
+        boolean scanInputBus = MultiblockEnvelopePolicy.scanPort(hasDirectHatches, blastFurnace || steamHammer, inBuses.isEmpty());
+        boolean scanOutputBus = MultiblockEnvelopePolicy.scanPort(hasDirectHatches, blastFurnace || steamHammer, outBuses.isEmpty());
+        boolean scanInputHatch = MultiblockEnvelopePolicy.scanPort(hasDirectHatches, blastFurnace, inHatches.isEmpty());
+        boolean scanOutputHatch = MultiblockEnvelopePolicy.scanPort(hasDirectHatches, blastFurnace, outHatches.isEmpty());
+        var rules = StorageAccessConfig.get();
+        var manual = rules.binding(controllerPos);
+        boolean collectHatchesViaBfs = manual == null && (scanInputBus || scanOutputBus || scanInputHatch || scanOutputHatch);
         // 远程客户端可能只同步了输入输出仓。单独补扫能源仓，保持已绑定的物流仓不变。
         boolean scanPower = power.needsScan();
 
@@ -687,7 +824,6 @@ public final class GtMachineInspector {
             net.minecraftforge.common.util.ForgeDirection ctrlFront = gte.getFrontFacing();
             int backX = (ctrlFront != null && ctrlFront.offsetY == 0) ? -ctrlFront.offsetX : 0;
             int backZ = (ctrlFront != null && ctrlFront.offsetY == 0) ? -ctrlFront.offsetZ : 0;
-            boolean blastFurnace = multi instanceof MTEElectricBlastFurnace;
             if (blastFurnace && scanPower) {
                 MultiblockPower.visitBlastFurnaceBase(controllerPos, backX, backZ, pos -> {
                     if (!world.blockExists(pos.x, pos.y, pos.z)) return;
@@ -742,6 +878,9 @@ public final class GtMachineInspector {
                         boolean energyHatch = hmte instanceof MTEHatchEnergy;
                         if (energyHatch && blastFurnace) continue;
                         if (!collectHatchesViaBfs && !energyHatch) continue;
+                        if (blastFurnace && !MultiblockEnvelopePolicy.blastPortLayer(
+                                next.y - controllerPos.y, hmte instanceof MTEHatchOutput
+                                        && !(hmte instanceof MTEHatchOutputBus))) continue;
                         if (nearbyOtherControllers == null) {
                             nearbyOtherControllers = findNearbyOtherMultiblockControllers(world, controllerPos, 7);
                         }
@@ -757,12 +896,12 @@ public final class GtMachineInspector {
                         boolean isMeHatch = hCls.endsWith("ME") || hCls.contains("BusME")
                                 || hCls.contains("HatchInputME") || hCls.contains("HatchOutputME");
                         if (!isMeHatch && (hmte instanceof MTEHatchInputBus || hCls.contains("SteamBusInput"))) {
-                            if (!steamHammer || scanHammerInput) inBuses.add(next);
+                            if (scanInputBus) inBuses.add(next);
                         } else if (!isMeHatch && (hmte instanceof MTEHatchOutputBus || hCls.contains("SteamBusOutput"))) {
-                            if (!steamHammer || scanHammerOutput) outBuses.add(next);
-                        } else if (!isMeHatch && hmte instanceof MTEHatchInput) {
+                            if (scanOutputBus) outBuses.add(next);
+                        } else if (!isMeHatch && scanInputHatch && hmte instanceof MTEHatchInput) {
                             inHatches.add(next);
-                        } else if (!isMeHatch && hmte instanceof MTEHatchOutput) {
+                        } else if (!isMeHatch && scanOutputHatch && hmte instanceof MTEHatchOutput) {
                             outHatches.add(next);
                         } else if (hmte instanceof gregtech.api.metatileentity.implementations.MTEHatchMaintenance) {
                             if (maintHatchPos == null) {
@@ -772,6 +911,27 @@ public final class GtMachineInspector {
                     }
                 }
             }
+        }
+        if (manual != null) {
+            if (!bindingLive(world, controllerPos)) return null;
+            var neighbors = findNearbyOtherMultiblockControllers(world, controllerPos, 7);
+            for (var entry : manual.ports().entrySet()) {
+                var pos = entry.getKey();
+                if (neighbors.bound(pos) || (blastFurnace && !MultiblockEnvelopePolicy.blastPortLayer(
+                        pos.y - controllerPos.y, entry.getValue().kind() == MultiblockBinding.Kind.FLUID_OUT))) return null;
+            }
+            inBuses.clear();
+            outBuses.clear();
+            inHatches.clear();
+            outHatches.clear();
+            inBuses.addAll(manual.positions(MultiblockBinding.Kind.ITEM_IN));
+            outBuses.addAll(manual.positions(MultiblockBinding.Kind.ITEM_OUT));
+            inHatches.addAll(manual.positions(MultiblockBinding.Kind.FLUID_IN));
+            outHatches.addAll(manual.positions(MultiblockBinding.Kind.FLUID_OUT));
+            extraMaps.add(MultiblockBinding.TAG + manual.encode());
+        } else {
+            for (var ports : List.of(inBuses, outBuses, inHatches, outHatches))
+                ports.removeIf(p -> rules.ownedByOther(controllerPos, p));
         }
         if (maintHatchPos != null) {
             extraMaps.add("gt:maint=" + maintHatchPos.x + "," + maintHatchPos.y + "," + maintHatchPos.z);
@@ -829,7 +989,16 @@ public final class GtMachineInspector {
     public static final class MultiblockEnvelopePolicy {
         private MultiblockEnvelopePolicy() {}
 
-        /** 若已从控制器直接读到绑定的总线或仓室，则严禁在客户端 BFS 中额外吸纳相邻总线。 */
+        static boolean scanPort(boolean anyBound, boolean exactFallback, boolean missing) {
+            return missing && (exactFallback || shouldCollectHatchesViaBfs(anyBound));
+        }
+
+        // 高炉底座可接物流仓，顶层可排废气。两层线圈不应接入相邻设备的仓室。
+        static boolean blastPortLayer(int dy, boolean fluidOutput) {
+            return dy == 0 || (fluidOutput && dy == 3);
+        }
+
+        /** 无精确回退规则时，有绑定的机器不再吸纳周围仓室。 */
         public static boolean shouldCollectHatchesViaBfs(boolean hasDirectHatches) {
             return !hasDirectHatches;
         }
@@ -946,11 +1115,7 @@ public final class GtMachineInspector {
         return others;
     }
 
-    /**
-     * [FIX-070]：若 {@code machinePos} 处的 GT 单方块加工机器已开启物品自动输出（{@code mItemTransfer == true}），
-     * 且其输出朝向（{@code gte.getFrontFacing()}）紧贴一个独立存储容器（箱子/木桶/板条箱，非机器/非漏斗），
-     * 返回该紧贴输出缓存箱的坐标，供机器输出槽被瞬间自动弹出清空时无缝衔接取回目标产物。
-     */
+    /** 返回 GT 机器或物品输出总线正对的实体箱子。是否到货由实际开箱前后的数量判断。 */
     public static BlockPos3 getAutoOutputAdjacentInventoryPos(World world, BlockPos3 machinePos) {
         if (!GT_LOADED || world == null || machinePos == null) return null;
         try {
@@ -958,22 +1123,29 @@ public final class GtMachineInspector {
             if (!(te instanceof IGregTechTileEntity)) return null;
             IGregTechTileEntity gte = (IGregTechTileEntity) te;
             IMetaTileEntity mte = gte.getMetaTileEntity();
-            if (!(mte instanceof MTEBasicMachine)) return null;
-            MTEBasicMachine bm = (MTEBasicMachine) mte;
-            if (!bm.mItemTransfer) return null;
+            // 远程客户端不一定同步 mItemTransfer。只考察实际输出面，并以投料后的箱内增量确认出货。
             net.minecraftforge.common.util.ForgeDirection outSide = gte.getFrontFacing();
+            if (mte instanceof MTEBasicMachine bm) {
+                if (!bm.mItemTransfer && (!world.isRemote || outSide == bm.mMainFacing)) return null;
+            } else if (!(mte instanceof MTEHatchOutputBus)
+                    && (mte == null || !mte.getClass().getSimpleName().contains("SteamBusOutput"))) return null;
             if (outSide == null || outSide == net.minecraftforge.common.util.ForgeDirection.UNKNOWN) return null;
             BlockPos3 adj = new BlockPos3(
                     machinePos.x + outSide.offsetX,
                     machinePos.y + outSide.offsetY,
                     machinePos.z + outSide.offsetZ);
+            if (!world.blockExists(adj.x, adj.y, adj.z)) return null;
             TileEntity adjTe = world.getTileEntity(adj.x, adj.y, adj.z);
-            if (!(adjTe instanceof net.minecraft.inventory.IInventory)
+            if (!(adjTe instanceof net.minecraft.inventory.IInventory) || adjTe.isInvalid()
                     || adjTe instanceof IGregTechTileEntity
                     || adjTe instanceof net.minecraft.tileentity.TileEntityHopper
                     || adjTe instanceof net.minecraft.tileentity.TileEntityFurnace) {
                 return null;
             }
+            String type = adjTe.getClass().getName().toLowerCase(java.util.Locale.ROOT);
+            if (!(adjTe instanceof net.minecraft.tileentity.TileEntityChest)
+                    && (type.startsWith("appeng.") || type.contains("enderchest")
+                    || !(type.contains("chest") || type.contains("crate")))) return null;
             return adj;
         } catch (Throwable ignored) {
             return null;
@@ -1015,7 +1187,8 @@ public final class GtMachineInspector {
                 }
                 if (mte instanceof MTEBasicMachine) {
                     MTEBasicMachine bm = (MTEBasicMachine) mte;
-                    if (bm.mItemTransfer && gte.getFrontFacing() == sideToChest) {
+                    if (gte.getFrontFacing() == sideToChest && (bm.mItemTransfer
+                            || chestPos.equals(getAutoOutputAdjacentInventoryPos(world, neighborPos)))) {
                         return true;
                     }
                 }

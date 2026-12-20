@@ -4,6 +4,9 @@ import com.gtnhrts.world.StorageAccessConfig;
 
 import com.gtnhrts.GtnhRtsMod;
 import com.gtnhrts.compat.UnifiedStorageBridge;
+import com.gtnhrts.navigation.NavigationEngine;
+import com.gtnhrts.navigation.api.Goals;
+import com.gtnhrts.navigation.control.InputOverrideHandler;
 import com.gtnhrts.navigation.world.ToolSet1710;
 import com.gtnhrts.production.execution.HeadlessContainerHelper;
 import com.gtnhrts.production.execution.TaskManager;
@@ -312,6 +315,7 @@ public final class StorageDepositAction implements IExecutionStep {
             failureReason = "Not in world";
             return Status.FAILED;
         }
+        if (barrelItem != null) return tickBarrel(mc);
         switch (phase) {
             case WALK_AND_OPEN: {
                 if (StationRegistry.AE2_WIRELESS_POS.equals(chestPos)) {
@@ -609,6 +613,101 @@ public final class StorageDepositAction implements IExecutionStep {
                 return Status.DONE;
             }
         }
+        return Status.RUNNING;
+    }
+
+    private ItemStack barrelItem;
+    private int barrelTicks;
+    private int barrelBefore;
+    private int barrelHotbar = -1;
+
+    /** 只把主背包内普通、未预留的整组物品放回已有同物的桶。 */
+    public static StorageDepositAction forBarrel(BlockPos3 pos, TileEntity tile, ItemStack[] inv, Set<ItemKey> keep) {
+        var stored = UnifiedStorageBridge.readJabbaBarrel(tile);
+        if (stored == null || stored.template.getMaxStackSize() <= 1
+                || ItemKeyAdapter.getCachedRegistryId(stored.template.getItem()).regionMatches(true, 0, "JABBA:", 0, 6)
+                || UnifiedStorageBridge.isKeepUtilityItem(stored.template)
+                || ItemKeyAdapter.getContainedFluid(stored.template) != null
+                || ItemKeyAdapter.isEmptyFluidContainer(stored.template)) return null;
+        int space = UnifiedStorageBridge.jabbaSpace(tile);
+        if (space <= 0) return null;
+        for (ItemKey key : keep) if (ItemKeyAdapter.stackMatches(stored.template, key)) return null;
+        for (int i = 9; i < Math.min(36, inv.length); i++) {
+            ItemStack stack = inv[i];
+            if (sameStack(stack, stored.template) && stack.stackSize <= space) {
+                StorageDepositAction action = new StorageDepositAction(pos, keep, 36);
+                action.barrelItem = stack.copy();
+                return action;
+            }
+        }
+        return null;
+    }
+
+    private static boolean sameStack(ItemStack a, ItemStack b) {
+        return a != null && b != null && a.stackSize > 0 && a.isItemEqual(b) && ItemStack.areItemStackTagsEqual(a, b);
+    }
+
+    private Status finishBarrel(Minecraft mc) {
+        NavigationEngine.get().cancel();
+        hadItemWithNoStorageSpace = depositedCount == 0;
+        StationRegistry.get().refreshClientSyncedStorageAt(mc.theWorld, chestPos);
+        return Status.DONE;
+    }
+
+    private Status tickBarrel(Minecraft mc) {
+        ItemStack[] inv = mc.thePlayer.inventory.mainInventory;
+        if (depositAttempts > 0) {
+            int current = 0;
+            for (ItemStack stack : inv) if (sameStack(stack, barrelItem)) current += stack.stackSize;
+            if (current >= barrelBefore && ++barrelTicks < 40) return Status.RUNNING;
+            depositedCount = Math.max(0, barrelBefore - current);
+            return finishBarrel(mc);
+        }
+        if (++barrelTicks > 300 || mc.thePlayer.capabilities.isCreativeMode || mc.thePlayer.isSneaking()
+                || !StorageAccessConfig.get().isStorageReadable(chestPos, null)
+                || StationRegistry.get().isAutomationBufferStorage(mc.theWorld, chestPos)) return finishBarrel(mc);
+        if (HeadlessContainerHelper.isServerContainerOpen(mc)) {
+            HeadlessContainerHelper.closeServerContainerSafely(mc);
+            return Status.RUNNING;
+        }
+        var aim = InputOverrideHandler.findReachableBlockHit(mc, chestPos);
+        if (aim == null) {
+            if (!NavigationEngine.get().isBusy()) NavigationEngine.get().setGoalAndPath(Goals.getToBlock(chestPos));
+            return Status.RUNNING;
+        }
+        NavigationEngine.get().cancel();
+        // JABBA 在十 tick 内第二次右击会吸走背包中所有同类物品。
+        if (barrelTicks < 12) return Status.RUNNING;
+        if (syncWaitTicks > 0) {
+            syncWaitTicks--;
+            return Status.RUNNING;
+        }
+        TileEntity tile = mc.theWorld.getTileEntity(chestPos.x, chestPos.y, chestPos.z);
+        var stored = UnifiedStorageBridge.readJabbaBarrel(tile);
+        if (stored == null || !sameStack(stored.template, barrelItem) || shouldKeep(barrelItem)
+                || UnifiedStorageBridge.jabbaSpace(tile) < barrelItem.stackSize) return finishBarrel(mc);
+        // 只操作刚刚换入的那一格，避免误存玩家原有的同种快捷栏物品。
+        if (barrelHotbar < 0) {
+            for (int i = 9; i < Math.min(36, inv.length); i++) {
+                if (!sameStack(inv[i], barrelItem) || inv[i].stackSize != barrelItem.stackSize) continue;
+                if (!HeadlessContainerHelper.swapMainInventoryToHotbar(mc, i, 8)) return finishBarrel(mc);
+                barrelHotbar = mc.thePlayer.inventory.currentItem;
+                syncWaitTicks = 2;
+                return Status.RUNNING;
+            }
+            return finishBarrel(mc);
+        }
+        ItemStack held = inv[barrelHotbar];
+        if (!sameStack(held, barrelItem) || held.stackSize != barrelItem.stackSize
+                || TaskManager.isReservedProductionHotbarSlot(barrelHotbar)) return finishBarrel(mc);
+        mc.thePlayer.inventory.currentItem = barrelHotbar;
+        mc.playerController.updateController();
+        for (ItemStack stack : inv) if (sameStack(stack, barrelItem)) barrelBefore += stack.stackSize;
+        depositAttempts++;
+        barrelTicks = 0;
+        HeadlessContainerHelper.markAutoNonGuiInteraction(800L);
+        InputOverrideHandler.rightClickBlockWithSneak(mc, held, chestPos.x, chestPos.y,
+                chestPos.z, aim.hit.sideHit, aim.hit.hitVec, false);
         return Status.RUNNING;
     }
 

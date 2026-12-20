@@ -38,6 +38,53 @@ class StationProtectionTest {
     }
 
     @Test
+    void lateBlastFurnaceUsesControllerWhitelistButStillChecksItsPorts() {
+        var port = inside.offset(0, 0, 1);
+        String ebf = "gt.recipe.blastfurnace";
+        var incomplete = WorldStation.gtMultiblock(inside, ebf, "高炉", 3, 1000, 1801, false,
+                emptyList(), emptyList(), singletonList(outside), singletonList(port), emptyList());
+        var furnace = WorldStation.gtMultiblock(inside, ebf, "高炉", 3, 1000, 1801, false,
+                emptyList(), singletonList(port), singletonList(outside), singletonList(inside.offset(1, 0, 0)), emptyList());
+        assertTrue(StationRegistry.requiresMachineCheck(null, 1000));
+        assertTrue(StationRegistry.requiresMachineCheck(incomplete, 1000));
+        assertFalse(StationRegistry.requiresMachineCheck(furnace, 1000));
+        access.setMachineMode(StorageAccessConfig.MachineMode.WHITELIST);
+        access.addWhitelistRegion(region);
+        registry.registerScannedTile(furnace, null, outside);
+        assertTrue(registry.getPlanningStations(null, outside).isEmpty());
+        access.setMachineRule(inside, StorageAccessConfig.MachineRule.WHITELIST);
+        assertEquals(singletonList(furnace), registry.getPlanningStations(null, outside));
+        access.setMachineRule(port, StorageAccessConfig.MachineRule.BLACKLIST);
+        assertEquals(StorageAccessConfig.Access.ATTACHMENT, access.stationAccess(furnace, outside));
+        assertTrue(registry.getPlanningStations(null, outside).isEmpty());
+    }
+
+    @Test
+    void loadedWhitelistedMachineCanReplaceAnOldStorageWithoutBypassingProtection() {
+        double outsideScan = 10000;
+        assertFalse(access.scanMachineAt(inside, outsideScan, 256));
+        access.setMachineMode(StorageAccessConfig.MachineMode.WHITELIST);
+        access.setMachineRule(inside, StorageAccessConfig.MachineRule.WHITELIST);
+        assertTrue(access.scanMachineAt(inside, outsideScan, 256));
+        access.addMachineRegion(StorageAccessConfig.MachineRule.WHITELIST, "提取区", inside, inside.up());
+        assertTrue(access.scanMachineAt(inside.up(), outsideScan, 256));
+        assertFalse(access.scanMachineAt(outside, outsideScan, 256));
+
+        registry.registerScannedTile(WorldStation.storage(inside, "旧箱子"), null, outside);
+        registry.cacheStorageSnapshot(inside, null, java.util.Map.of(iron, 16), 1, 1);
+        assertTrue(registry.hasCachedStorage(inside));
+        WorldStation extractor = WorldStation.gtMachine(inside, "gt.recipe.fluidextractor", "进阶流体提取机", 2, 512, -1);
+        registry.registerScannedTile(extractor, null, outside);
+        assertFalse(registry.hasCachedStorage(inside));
+        assertEquals(singletonList(extractor), registry.getPlanningStations(null, outside));
+        manual.addBlock(inside);
+        assertTrue(registry.getPlanningStations(null, outside).isEmpty());
+        assertEquals(singletonList(extractor), registry.getDiscoveredStationsForManagement(outside));
+        manual.removeBlock(inside);
+        assertEquals(singletonList(extractor), registry.getPlanningStations(null, outside));
+    }
+
+    @Test
     void discoveryListCannotReintroduceProtectedMachinesAndTogglingIsImmediate() {
         ProductionLine line = ProductionLine.passive("test", "隔离区", region, emptyList(), emptyList());
         lines.putLine(line);

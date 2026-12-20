@@ -17,6 +17,8 @@ final class MultiblockNeighbors {
         boundPorts.addAll(ports);
     }
 
+    boolean bound(BlockPos3 port) { return boundPorts.contains(port); }
+
     boolean conflicts(BlockPos3 self, BlockPos3 port, boolean transfersItemsOrFluids) {
         // 已知绑定比控制器距离更可靠，也适用于超出估算轮廓的大型结构。
         if (boundPorts.contains(port)) return true;

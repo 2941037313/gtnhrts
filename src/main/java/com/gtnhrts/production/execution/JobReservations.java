@@ -6,6 +6,7 @@ import com.gtnhrts.production.execution.ProductionJob.FluidContainerReservationP
 import com.gtnhrts.production.recipe.ItemKey;
 import com.gtnhrts.production.recipe.ItemKeyAdapter;
 import com.gtnhrts.production.recipe.ProductionPlan;
+import com.gtnhrts.production.recipe.ProductionPlanner;
 import com.gtnhrts.production.recipe.RecipeStep;
 import com.gtnhrts.world.BlockPos3;
 import com.gtnhrts.world.StationRegistry;
@@ -26,6 +27,28 @@ final class JobReservations {
         this.plan = plan;
         this.completedStages = completedStages;
         this.runningStages = runningStages;
+    }
+
+    /** 只重用本单已完成的单把工具配方。不能消耗后续工序预留的原料或临时换用其他材质。 */
+    ProductionPlan.PlannedStage replacementTool(ItemKey tool, Map<ItemKey, Integer> available) {
+        if (!ProductionPlanner.isBestMaterialToolTarget(tool)
+                || StorageCapacity.countMatching(available, tool) > 0) return null;
+        for (int i = plan.stages.size() - 1; i >= 0; i--) {
+            if (!completedStages[i]) continue;
+            ProductionPlan.PlannedStage stage = plan.stages.get(i);
+            if (!tool.equals(stage.recipe.primaryOutput)) continue;
+            if (!stage.recipe.isCraftingRecipe() || stage.batches != 1 || stage.recipe.primaryOutputCount != 1
+                    || !stage.requiredTools.isEmpty() || stage.consumedInputs.isEmpty()) return null;
+            Map<ItemKey, Integer> reserved = protectedIngredients();
+            for (Map.Entry<ItemKey, Integer> input : stage.consumedInputs.entrySet()) {
+                ItemKey key = input.getKey();
+                if (key.isFluid() || key.isSmelteryFluid() || key.meta == ItemKey.WILDCARD_META
+                        || StorageCapacity.countMatching(available, key) - StorageCapacity.countMatching(reserved, key)
+                                < input.getValue()) return null;
+            }
+            return stage;
+        }
+        return null;
     }
 
     /**

@@ -179,18 +179,24 @@ public final class TinkersRecipeBridge {
         public final String outputFluid;
         public final java.util.Set<String> inputFluids;
 
+        private final Map<String, Integer> minimumMb;
+
         public AlloyReactionRule(String outputFluid, Collection<String> inputFluids) {
+            this(outputFluid, inputFluids, Collections.emptyMap());
+        }
+
+        public AlloyReactionRule(String outputFluid, Collection<String> inputFluids, Map<String, Integer> amounts) {
             this.outputFluid = normalizeSmelteryFluidName(outputFluid);
-            java.util.Set<String> norm = new java.util.LinkedHashSet<>();
+            Map<String, Integer> minimum = new java.util.LinkedHashMap<>();
             if (inputFluids != null) {
                 for (String f : inputFluids) {
                     String nf = normalizeSmelteryFluidName(f);
-                    if (!nf.isEmpty()) {
-                        norm.add(nf);
-                    }
+                    // 旧规则没有配比时仍按存在即可能反应处理。
+                    if (!nf.isEmpty()) minimum.put(nf, Math.max(1, amounts.getOrDefault(f, 1)));
                 }
             }
-            this.inputFluids = Collections.unmodifiableSet(norm);
+            this.minimumMb = Collections.unmodifiableMap(minimum);
+            this.inputFluids = minimumMb.keySet();
         }
     }
 
@@ -437,6 +443,53 @@ public final class TinkersRecipeBridge {
             new AlloyReactionRule("pigiron.molten", java.util.Arrays.asList("iron.molten", "emerald.liquid", "blood"))
     ));
 
+    /** 与 AlloyMix.mix 一致，所有原料都要达到一个配方批次。保留目标合金可能触发的二次反应。 */
+    public static List<AlloyReactionRule> applicableAlloys(Collection<AlloyReactionRule> rules,
+                                                           Map<String, Integer> tank, String candidate,
+                                                           long incomingMb, String allowedOutput) {
+        String incoming = normalizeSmelteryFluidName(candidate);
+        String allowed = normalizeSmelteryFluidName(allowedOutput);
+        if (tank.isEmpty() || incoming.isEmpty() || incomingMb <= 0) return Collections.emptyList();
+        List<AlloyReactionRule> possible = new ArrayList<>();
+        for (AlloyReactionRule rule : rules) {
+            if (!rule.inputFluids.contains(incoming) && !rule.inputFluids.contains(allowed)) continue;
+            boolean enough = true;
+            for (Map.Entry<String, Integer> input : rule.minimumMb.entrySet()) {
+                String fluid = input.getKey();
+                // 预期合金仍可能在本轮生成。链式检查由 findReactingAlloyOutput 确认其来源。
+                if (fluid.equals(allowed) && !fluid.equals(incoming)) continue;
+                long amount = tank.getOrDefault(fluid, 0);
+                if (fluid.equals(incoming)) amount += incomingMb;
+                if (amount < input.getValue()) {
+                    enough = false;
+                    break;
+                }
+            }
+            if (enough) possible.add(rule);
+        }
+        return possible;
+    }
+
+    public static List<AlloyReactionRule> applicableAlloys(Map<String, Integer> tank, String candidate,
+                                                           long incomingMb, String allowedOutput) {
+        return applicableAlloys(getActiveOrFallbackAlloyRules(), tank, candidate, incomingMb, allowedOutput);
+    }
+
+    public static String reactionWithTank(Map<String, Integer> tank, String candidate, long incomingMb, String allowed) {
+        return findReactingAlloyOutput(applicableAlloys(tank, candidate, incomingMb, allowed),
+                tank.keySet(), candidate, allowed);
+    }
+
+    public static Map<String, Integer> smelteryAmounts(TileEntity controller) {
+        Map<String, Integer> amounts = new java.util.LinkedHashMap<>();
+        for (FluidStack fs : getSmelteryFluids(controller)) {
+            if (fs != null && fs.getFluid() != null && fs.amount > 0) {
+                amounts.merge(normalizeSmelteryFluidName(fs.getFluid().getName()), fs.amount, Integer::sum);
+            }
+        }
+        return amounts;
+    }
+
     public static String normalizeSmelteryFluidName(String raw) {
         if (raw == null) return "";
         String s = raw.trim().toLowerCase(Locale.ROOT);
@@ -587,12 +640,8 @@ public final class TinkersRecipeBridge {
                 }
             }
         }
-        for (String ef : normalizedExisting) {
-            if (!preserved.contains(ef)) {
-                return ef;
-            }
-        }
-        return normalizedExisting.isEmpty() ? null : normalizedExisting.get(0);
+        // 触发反应的成分都被本单占用，不能随意抽走其他流体或目标合金。
+        return null;
     }
 
     /** 基于当前已加载的匠魂索引快照（无快照时回退静态内置规则表）定位冶炼炉中需优先抽空的冲突残留流体名称（FIX-032）。 */
@@ -1380,7 +1429,7 @@ public final class TinkersRecipeBridge {
                 ItemKey outKey = ItemKeyAdapter.fromSmelteryFluid(result);
                 if (outKey == null) continue;
                 List<IngredientSpec> inputs = new ArrayList<>(mixers.size());
-                List<String> mixerFluidNames = new ArrayList<>(mixers.size());
+                Map<String, Integer> mixerAmounts = new java.util.LinkedHashMap<>();
                 boolean ok = true;
                 for (FluidStack m : mixers) {
                     if (m == null || m.getFluid() == null || m.amount <= 0) {
@@ -1395,13 +1444,14 @@ public final class TinkersRecipeBridge {
                     inputs.add(IngredientSpec.consumed(mk, m.amount));
                     String mf = mk.getSmelteryFluidName();
                     if (mf != null && !mf.isEmpty()) {
-                        mixerFluidNames.add(mf);
+                        mixerAmounts.merge(mf, m.amount, Integer::sum);
                     }
                 }
                 if (!ok || inputs.isEmpty()) continue;
 
-                if (mixerFluidNames.size() >= 2) {
-                    snap.alloyReactions.add(new AlloyReactionRule(outKey.getSmelteryFluidName(), mixerFluidNames));
+                if (mixerAmounts.size() >= 2) {
+                    snap.alloyReactions.add(new AlloyReactionRule(outKey.getSmelteryFluidName(),
+                            mixerAmounts.keySet(), mixerAmounts));
                 }
 
                 RecipeStep step = new RecipeStep(

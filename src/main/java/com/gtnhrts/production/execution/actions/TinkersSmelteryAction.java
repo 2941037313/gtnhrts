@@ -497,7 +497,7 @@ public final class TinkersSmelteryAction implements IExecutionStep {
 
     // ======================== 冶炼炉金属熔化 ========================
 
-    private String checkResidualReactiveAlloyConflict(java.util.Collection<String> existingTankFluids) {
+    private String checkResidualReactiveAlloyConflict(java.util.Map<String, Integer> existingTankFluids) {
         if (existingTankFluids == null || existingTankFluids.isEmpty()) return null;
         if (loadWaveOnly && batchMeltSpecs != null && !batchMeltSpecs.isEmpty()) {
             for (MeltLoadSpec spec : batchMeltSpecs) {
@@ -505,8 +505,8 @@ public final class TinkersSmelteryAction implements IExecutionStep {
                 int need = Math.max(0, spec.stage.batches - (spec.alreadyLoaded + spec.loadedThisVisit));
                 if (need <= 0) continue;
                 String fn = spec.stage.recipe.primaryOutput.getSmelteryFluidName();
-                String badAlloy = TinkersRecipeBridge.findReactingAlloyInSmeltery(
-                        existingTankFluids, fn, spec.allowedAlloyOutput);
+                String badAlloy = TinkersRecipeBridge.reactionWithTank(existingTankFluids, fn,
+                        (long) need * spec.stage.recipe.primaryOutputCount, spec.allowedAlloyOutput);
                 if (badAlloy != null) {
                     return "Smeltery @" + smelteryPos + " holds residual fluid " + existingTankFluids
                             + " that would react with " + fn + " into unwanted alloy " + badAlloy
@@ -515,8 +515,8 @@ public final class TinkersSmelteryAction implements IExecutionStep {
             }
             return null;
         }
-        String badAlloy = TinkersRecipeBridge.findReactingAlloyInSmeltery(
-                existingTankFluids, castFluidName, allowedAlloyOutput);
+        String badAlloy = TinkersRecipeBridge.reactionWithTank(existingTankFluids, castFluidName,
+                (long) (stage.batches - itemsLoadedTotal) * stage.recipe.primaryOutputCount, allowedAlloyOutput);
         if (badAlloy != null) {
             return "Smeltery @" + smelteryPos + " holds residual fluid " + existingTankFluids
                     + " that would react with " + castFluidName + " into unwanted alloy " + badAlloy
@@ -533,13 +533,7 @@ public final class TinkersSmelteryAction implements IExecutionStep {
         if (walkOpen == null) {
             if (pendingMeltItem == null && mc.theWorld.blockExists(smelteryPos.x, smelteryPos.y, smelteryPos.z)) {
                 TileEntity preTe = mc.theWorld.getTileEntity(smelteryPos.x, smelteryPos.y, smelteryPos.z);
-                List<String> preFluids = new ArrayList<>();
-                for (FluidStack fs : TinkersRecipeBridge.getSmelteryFluids(preTe)) {
-                    if (fs != null && fs.getFluid() != null && fs.amount > 0) {
-                        preFluids.add(fs.getFluid().getName().toLowerCase(java.util.Locale.ROOT));
-                    }
-                }
-                String preConflict = checkResidualReactiveAlloyConflict(preFluids);
+                String preConflict = checkResidualReactiveAlloyConflict(TinkersRecipeBridge.smelteryAmounts(preTe));
                 if (preConflict != null) {
                     failureReason = preConflict;
                     return Status.FAILED;
@@ -568,12 +562,8 @@ public final class TinkersSmelteryAction implements IExecutionStep {
             totalLiquidBeforeWave = TinkersRecipeBridge.getSmelteryTotalLiquid(te);
             lastObservedTotalLiquid = totalLiquidBeforeWave;
             fluidsSnapshotBeforeLoad.clear();
-            for (FluidStack fs : TinkersRecipeBridge.getSmelteryFluids(te)) {
-                if (fs != null && fs.getFluid() != null && fs.amount > 0) {
-                    fluidsSnapshotBeforeLoad.merge(fs.getFluid().getName().toLowerCase(java.util.Locale.ROOT), fs.amount, Integer::sum);
-                }
-            }
-            String liveConflict = checkResidualReactiveAlloyConflict(fluidsSnapshotBeforeLoad.keySet());
+            fluidsSnapshotBeforeLoad.putAll(TinkersRecipeBridge.smelteryAmounts(te));
+            String liveConflict = checkResidualReactiveAlloyConflict(fluidsSnapshotBeforeLoad);
             if (liveConflict != null) {
                 HeadlessContainerHelper.closeServerContainerSafely(mc);
                 failureReason = liveConflict;

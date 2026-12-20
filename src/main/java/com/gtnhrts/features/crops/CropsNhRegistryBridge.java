@@ -141,6 +141,7 @@ public final class CropsNhRegistryBridge {
 
     private static Method mSeedGetCrop;
     private static Method mSeedGetStats;
+    private static Method mStatAnalyzed;
     private static Method mStatGrowth;
     private static Method mStatGain;
     private static Method mStatResistance;
@@ -177,6 +178,11 @@ public final class CropsNhRegistryBridge {
                 mSeedGetStats = clsSeedData.getMethod("getStats");
 
                 Class<?> clsSeedStats = Class.forName("com.gtnewhorizon.cropsnh.api.ISeedStats");
+                try {
+                    mStatAnalyzed = clsSeedStats.getMethod("isAnalyzed");
+                } catch (NoSuchMethodException ignored) {
+                    // 旧版没有鉴定标志，仍允许读取其他属性。
+                }
                 mStatGrowth = clsSeedStats.getMethod("getGrowth");
                 mStatGain = clsSeedStats.getMethod("getGain");
                 mStatResistance = clsSeedStats.getMethod("getResistance");
@@ -286,6 +292,32 @@ public final class CropsNhRegistryBridge {
     public static boolean isCropStickTile(TileEntity te) {
         init();
         return available && te != null && clsICropStickTile != null && clsICropStickTile.isInstance(te);
+    }
+
+    static boolean isSeedBag(ItemStack stack) {
+        return stack != null && stack.getItem() != null
+                && stack.getItem().getClass().getName().equals("com.gtnewhorizon.cropsnh.items.ItemGenericSeed");
+    }
+
+    static boolean isUnanalyzedBag(ItemStack stack) {
+        return isSeedBag(stack) && stack.hasTagCompound() && !stack.getTagCompound().getBoolean("scan");
+    }
+
+    public static boolean isPlantLens(ItemStack stack) {
+        return stack != null && stack.stackSize > 0 && stack.getItem() != null
+                && stack.getItem().getClass().getName().equals("com.gtnewhorizon.cropsnh.items.tools.ItemPlantLens");
+    }
+
+    /** 只有明确读到未鉴定的活株才使用透镜。 */
+    static boolean needsLens(TileEntity tile) {
+        if (!isCropStickTile(tile) || mStatAnalyzed == null) return false;
+        try {
+            Object seed = mTileGetSeed.invoke(tile);
+            Object stats = seed == null ? null : mSeedGetStats.invoke(seed);
+            return stats != null && Boolean.FALSE.equals(mStatAnalyzed.invoke(stats));
+        } catch (ReflectiveOperationException ignored) {
+            return false;
+        }
     }
 
     public static boolean isSpade(ItemStack stack) {
@@ -857,13 +889,14 @@ public final class CropsNhRegistryBridge {
      * CropsNH 种子袋（{@code cropsnh:genericSeed}）与所有原版/模组替代种子！
      */
     public static String identifySeedCropId(ItemStack stack) {
-        if (!isAvailable() || stack == null || stack.getItem() == null || stack.stackSize <= 0) return null;
+        if (stack == null || stack.getItem() == null || stack.stackSize <= 0) return null;
+        if (isSeedBag(stack)) {
+            if (!stack.hasTagCompound()) return null;
+            String id = stack.getTagCompound().getString("crop");
+            return id.isEmpty() ? null : id;
+        }
+        if (!isAvailable()) return null;
         try {
-            if (stack.hasTagCompound() && stack.getTagCompound().hasKey("crop", 8)
-                    && stack.getItem().getClass().getName().startsWith("com.gtnewhorizon.cropsnh.")) {
-                String id = stack.getTagCompound().getString("crop");
-                if (!id.isEmpty()) return id;
-            }
             Object card = mCropRegGetByStack.invoke(cropRegistryInst, stack);
             if (card != null) {
                 return String.valueOf(mCropGetId.invoke(card));
@@ -876,21 +909,24 @@ public final class CropsNhRegistryBridge {
      * 从 CropsNH 种子袋 NBT 中读取三维属性 {@code (growth, gain, resistance)}；普通/替代种子返回默认值 {@code {1, 1, 1}}。
      */
     public static int[] readSeedStatsFromStack(ItemStack stack) {
-        if (stack != null && stack.hasTagCompound()) {
-            net.minecraft.nbt.NBTTagCompound tag = stack.getTagCompound();
+        return readSeedStats(isSeedBag(stack) ? stack.getTagCompound() : null);
+    }
+
+    static int[] readSeedStats(net.minecraft.nbt.NBTTagCompound tag) {
+        if (tag != null) {
             // CropsNH 种子属性 NBT 键名："gr"、"ga"、"re"（顶层或嵌套在 "stats" 子标签下）
             net.minecraft.nbt.NBTTagCompound st = tag.hasKey("stats") ? tag.getCompoundTag("stats") : tag;
             if (st.hasKey("gr") || st.hasKey("ga") || st.hasKey("re")) {
                 int gr = st.hasKey("gr") ? st.getByte("gr") : 1;
                 int ga = st.hasKey("ga") ? st.getByte("ga") : 1;
                 int re = st.hasKey("re") ? st.getByte("re") : 1;
-                return new int[]{Math.max(1, gr), Math.max(1, ga), Math.max(0, re)};
+                return new int[]{CropBreeding.clampGrowth(gr), Math.max(1,Math.min(31,ga)), Math.max(1,Math.min(31,re))};
             }
             if (st.hasKey("growth") || st.hasKey("gain") || st.hasKey("resistance")) {
                 int gr = st.hasKey("growth") ? st.getInteger("growth") : 1;
                 int ga = st.hasKey("gain") ? st.getInteger("gain") : 1;
                 int re = st.hasKey("resistance") ? st.getInteger("resistance") : 1;
-                return new int[]{Math.max(1, gr), Math.max(1, ga), Math.max(0, re)};
+                return new int[]{CropBreeding.clampGrowth(gr), Math.max(1,Math.min(31,ga)), Math.max(1,Math.min(31,re))};
             }
         }
         return new int[]{1, 1, 1};
@@ -931,14 +967,17 @@ public final class CropsNhRegistryBridge {
 
     /** 同一件物品只归入一个品种。种子袋按 NBT 识别，普通替代种按注册表识别。 */
     public static Map<String, Integer> countAvailableSeeds(Map<ItemKey, Integer> stock) {
-        if (!isAvailable() || stock == null || stock.isEmpty()) return Collections.emptyMap();
+        if (stock == null || stock.isEmpty()) return Collections.emptyMap();
         Map<String, Integer> out = new LinkedHashMap<>();
-        Map<String, String> alternatives = getOrBuildCacheSnapshot().altSeedKeyToCropId;
+        Map<String, String> alternatives = isAvailable() ? getOrBuildCacheSnapshot().altSeedKeyToCropId : Map.of();
         for (Map.Entry<ItemKey, Integer> e : stock.entrySet()) {
             ItemKey key = e.getKey();
             if (key == null || e.getValue() == null || e.getValue() <= 0) continue;
             String id = alternatives.get(key.canonicalKey());
-            if (key.registryId.contains("#seed=") || (id == null && key.registryId.startsWith("cropsnh:"))) {
+            if (key.registryId.contains("#seed=")) {
+                var bag = com.gtnhrts.production.recipe.CropSeedKey.fromKey(key);
+                id = bag == null ? null : bag.getString("crop");
+            } else if (id == null && key.registryId.startsWith("cropsnh:")) {
                 id = identifySeedCropId(ItemKeyAdapter.toStack(key));
             }
             if (id != null && !id.isEmpty()) out.merge(id, e.getValue(), (a,b) -> (int) Math.min(Integer.MAX_VALUE, (long) a + b));
@@ -1409,6 +1448,8 @@ public final class CropsNhRegistryBridge {
                                                      Map<ItemKey, Integer> availableStock) {
         if (knownMembers == null || knownMembers.isEmpty()) return Collections.emptyList();
         Set<String> detPairs = CropsNhPlanner.fixedPairs(deterministicMutations);
+        Map<String,Integer> seedCounts = new LinkedHashMap<>();
+        countAvailableSeeds(availableStock).forEach((id,n) -> seedCounts.merge(CropsNhPlanner.normalizeId(id),n,Math::max));
         int lim = Math.min(knownMembers.size(), 12);
         List<String> bestPair = null;
         int bestPenalty = Integer.MAX_VALUE;
@@ -1429,8 +1470,8 @@ public final class CropsNhRegistryBridge {
                 if (cropRequiresSubSoil(p2)) penalty += 20;
                 // 优先选择可用种子数 >= 2 的亲本（可直接填满棋盘格双亲位！）
                 if (availableStock != null) {
-                    if (countSeedStock(availableStock, p1) < 2) penalty += 15;
-                    if (countSeedStock(availableStock, p2) < 2) penalty += 15;
+                    if (seedCounts.getOrDefault(CropsNhPlanner.normalizeId(p1),0) < 2) penalty += 15;
+                    if (seedCounts.getOrDefault(CropsNhPlanner.normalizeId(p2),0) < 2) penalty += 15;
                 }
                 List<String> pair = new ArrayList<>(2);
                 pair.add(p1);
@@ -1545,15 +1586,6 @@ public final class CropsNhRegistryBridge {
         } catch (Throwable ignored) {
             return false;
         }
-    }
-
-    private static int countSeedStock(Map<ItemKey, Integer> stock, String cropId) {
-        if (stock == null || cropId == null || cropId.isEmpty()) return 0;
-        int sum = 0;
-        for (ItemKey alt : getAlternateSeedKeys(cropId)) {
-            sum += countStockForKey(stock, alt);
-        }
-        return sum;
     }
 
     private static int countStockForKey(Map<ItemKey, Integer> stock, ItemKey target) {

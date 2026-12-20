@@ -88,10 +88,25 @@ public final class FluidDisposeAction implements IExecutionStep {
     private int verifyTicks;
     private String failureReason = "";
 
+    private final boolean returnToStorage;
+    private final int keepFilled;
+
     public FluidDisposeAction(WorldStation trashStation, String fluidName) {
-        this.trashStation = trashStation;
-        this.fluidName = fluidName;
+        this(trashStation, fluidName, false, 0);
     }
+
+    private FluidDisposeAction(WorldStation station, String fluidName, boolean returnToStorage, int keepFilled) {
+        this.keepFilled = Math.max(0, keepFilled);
+        this.trashStation = station;
+        this.fluidName = fluidName;
+        this.returnToStorage = returnToStorage;
+    }
+
+    public static FluidDisposeAction returnToTank(WorldStation tank, String fluidName, int keepFilled) {
+        return new FluidDisposeAction(tank, fluidName, true, keepFilled);
+    }
+
+    public boolean isStorageReturn() { return returnToStorage; }
 
     public BlockPos3 getTargetPos() {
         return trashStation.pos;
@@ -107,6 +122,7 @@ public final class FluidDisposeAction implements IExecutionStep {
 
     @Override
     public String getStatusText() {
+        if (returnToStorage) return com.gtnhrts.client.RtsI18n.zhEn("回存余液 ", "Returning fluid ") + fluidName;
         return com.gtnhrts.client.RtsI18n.trf("gtnhrts.action.recycling_fluid",
                 "Recycling %s cells at %s", fluidName, trashStation.displayName);
     }
@@ -136,7 +152,16 @@ public final class FluidDisposeAction implements IExecutionStep {
             failureReason = "Player not in world";
             return Status.FAILED;
         }
-        if (trashStation.type == StationType.STORAGE
+        if (returnToStorage) {
+            var access = StorageAccessConfig.get();
+            BlockPos3 p = trashStation.pos;
+            if (trashStation.type != StationType.STORAGE || !access.isStorageWritable(p, null)
+                    || !access.isStorageReadable(p, null)
+                    || com.gtnhrts.world.StationRegistry.get().isAutomationBufferStorage(mc.theWorld, p)
+                    || !UnifiedStorageBridge.isDisposalTank(mc.theWorld, p)) {
+                return tankFailed("储罐已更换或禁止回存");
+            }
+        } else if (trashStation.type == StationType.STORAGE
                 && (!StorageAccessConfig.get().canDisposeInto(trashStation.pos, InputOverrideHandler.getPlayerFeet(mc.thePlayer))
                     || !UnifiedStorageBridge.isDisposalTank(mc.theWorld, trashStation.pos))) {
             failureReason = "专用废液罐已解绑、不可用或禁止存入 @" + trashStation.pos;
@@ -158,6 +183,23 @@ public final class FluidDisposeAction implements IExecutionStep {
             disposeClickTicks++;
             verifyTicks++;
             int now = countMatchingCells(mc);
+            if (trashStation.type == StationType.STORAGE) {
+                int empty = 0;
+                for (ItemStack stack : mc.thePlayer.inventory.mainInventory) {
+                    if (isReturnedCell(stack)) empty += stack.stackSize;
+                }
+                if (now < pendingBefore && empty > emptyBefore) {
+                    emptiedCount++;
+                    verifyingClick = false;
+                    noProgressClicks = 0;
+                    insertedCell = null;
+                    com.gtnhrts.world.StationRegistry.get().refreshClientSyncedStorageAt(mc.theWorld, trashStation.pos);
+                } else if (verifyTicks >= 40) {
+                    NavigationEngine.get().cancel();
+                    return Status.DONE;
+                }
+                return Status.RUNNING;
+            }
             VerifyPolicy.Outcome outcome = VerifyPolicy.evaluatePoll(
                     pendingBefore, now, verifyTicks, VerifyPolicy.MAX_VERIFY_TICKS);
             if (outcome == VerifyPolicy.Outcome.PROGRESS) {
@@ -173,6 +215,10 @@ public final class FluidDisposeAction implements IExecutionStep {
             }
         }
 
+        if (returnToStorage && countMatchingCells(mc) <= keepFilled) {
+            NavigationEngine.get().cancel();
+            return Status.DONE;
+        }
         int slotIdx = findMatchingFluidCellSlot(mc);
         if (slotIdx < 0) {
             NavigationEngine.get().cancel();
@@ -226,6 +272,29 @@ public final class FluidDisposeAction implements IExecutionStep {
         mc.playerController.updateController();
 
         pendingBefore = countMatchingCells(mc);
+        if (trashStation.type == StationType.STORAGE) {
+            BlockPos3 pos = trashStation.pos;
+            var tile = mc.theWorld.getTileEntity(pos.x, pos.y, pos.z);
+            ItemStack held = mc.thePlayer.inventory.mainInventory[slotIdx];
+            FluidStack liquid = ItemKeyAdapter.getContainedFluid(held);
+            if (liquid == null || mc.thePlayer.isSneaking() || mc.thePlayer.capabilities.isCreativeMode
+                    || !UnifiedStorageBridge.isStandaloneFluidTank(tile)
+                    || (returnToStorage && !UnifiedStorageBridge.canReturnFluid(tile, liquid))) return Status.DONE;
+            insertedCell = held.copy();
+            emptyBefore = 0;
+            for (ItemStack stack : mc.thePlayer.inventory.mainInventory) {
+                if (isReturnedCell(stack)) emptyBefore += stack.stackSize;
+            }
+            if (held.stackSize > 1 && mc.thePlayer.inventory.getFirstEmptyStack() < 0
+                    && emptyBefore == 0) return Status.DONE;
+            // 半满 IC2 单元潜行右击会继续取液，回存必须普通右击。
+            HeadlessContainerHelper.markAutoNonGuiInteraction(800L);
+            InputOverrideHandler.rightClickBlockWithSneak(mc, held, pos.x, pos.y, pos.z,
+                    hit.hit.sideHit, hit.hit.hitVec, false);
+            verifyingClick = true;
+            verifyTicks = 0;
+            return Status.RUNNING;
+        }
         NavigationEngine.get().input().rightClickBlockNow(mc, hit);
         int immediateNow = countMatchingCells(mc);
         if (immediateNow < pendingBefore) {
@@ -266,6 +335,7 @@ public final class FluidDisposeAction implements IExecutionStep {
             if (collectingEmpty) {
                 if (out.getHasStack() || countReturnedCells(slots) <= emptyBefore) return Status.RUNNING;
                 emptiedCount++;
+                com.gtnhrts.world.StationRegistry.get().refreshClientSyncedStorageAt(mc.theWorld, trashStation.pos);
                 insertedCell = null;
                 collectingEmpty = false;
                 tankWait = 0;
@@ -278,12 +348,20 @@ public final class FluidDisposeAction implements IExecutionStep {
             }
         }
         if (tankWait < 5) return Status.RUNNING;
+        if (returnToStorage && countMatchingCells(mc) <= keepFilled) {
+            HeadlessContainerHelper.closeServerContainerSafely(mc);
+            return Status.DONE;
+        }
         if (in.getHasStack() || out.getHasStack()) return tankFailed("废液罐容器槽已被占用");
         FluidStack current = UnifiedStorageBridge.readGtDigitalTank(tile);
         if (current != null && current.amount > 0 && current.getFluid() != null
                 && !fluidName.equalsIgnoreCase(current.getFluid().getName())) return Status.RUNNING;
         for (Slot src : slots.playerSlots) {
             if (!isMatchingPartialCell(src.getStack())) continue;
+            if (returnToStorage && !UnifiedStorageBridge.canReturnFluid(tile, ItemKeyAdapter.getContainedFluid(src.getStack()))) {
+                HeadlessContainerHelper.closeServerContainerSafely(mc);
+                return Status.DONE;
+            }
             insertedCell = src.getStack().copy();
             emptyBefore = countReturnedCells(slots);
             tankClicks.enqueueMoveExact(tankWindow, src, in, 1);
@@ -336,6 +414,7 @@ public final class FluidDisposeAction implements IExecutionStep {
                 || !ItemKeyAdapter.isPartialFluidContainer(st)) {
             return false;
         }
+        if (returnToStorage && !"IC2:itemFluidCell".equals(ItemKeyAdapter.getCachedRegistryId(st.getItem()))) return false;
         FluidStack fs = ItemKeyAdapter.getContainedFluid(st);
         return fs != null && fs.getFluid() != null && fs.amount > 0
                 && fluidName.equalsIgnoreCase(fs.getFluid().getName());

@@ -543,6 +543,12 @@ public final class WorldStation {
         return true;
     }
 
+    public boolean matchesGtMap(String requiredMachineId) {
+        return (type == StationType.GT_SINGLEBLOCK || type == StationType.GT_MULTIBLOCK)
+                && (machineId.equals(requiredMachineId) || extraMachineIds.contains(requiredMachineId)
+                || ("vanilla:furnace".equals(requiredMachineId) && "gt.recipe.furnace".equals(machineId)));
+    }
+
     public boolean supportsMachine(String requiredMachineId, int requiredTier) {
         return supportsMachine(requiredMachineId, requiredTier, 0, false);
     }
@@ -552,10 +558,7 @@ public final class WorldStation {
             return false;
         }
         if (type == StationType.GT_SINGLEBLOCK || type == StationType.GT_MULTIBLOCK) {
-            boolean mapMatch = machineId.equals(requiredMachineId)
-                    || extraMachineIds.contains(requiredMachineId)
-                    || ("vanilla:furnace".equals(requiredMachineId) && "gt.recipe.furnace".equals(machineId));
-            if (!mapMatch) {
+            if (!matchesGtMap(requiredMachineId)) {
                 return false;
             }
             if (tier < requiredTier) {

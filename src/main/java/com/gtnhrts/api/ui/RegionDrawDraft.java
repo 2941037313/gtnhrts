@@ -8,6 +8,7 @@ import com.gtnhrts.production.lines.ProductionLineStore;
 import com.gtnhrts.world.BlockPos3;
 import com.gtnhrts.world.StorageAccessConfig;
 import com.gtnhrts.world.StorageAccessConfig.AreaScope;
+import com.gtnhrts.world.StorageAccessConfig.MachineRule;
 
 /**
  * 从控制台进入 3D 框选（{@code Tool.REGION}）时，保存工作区、名单、产线或农田的用途。
@@ -17,6 +18,8 @@ import com.gtnhrts.world.StorageAccessConfig.AreaScope;
 public final class RegionDrawDraft {
 
     public enum TargetKind {
+        MACHINE_WHITELIST,
+        MACHINE_BLACKLIST,
         STORAGE_WHITELIST,
         STORAGE_BLACKLIST,
         PASSIVE_PROTECTION,
@@ -32,7 +35,7 @@ public final class RegionDrawDraft {
     private static volatile RegionDrawDraft activeDraft;
     private final String farmId;
     private final String farmWorld;
-    private final String workAreaWorld;
+    private final String accessWorld;
     public final AreaScope areaScope;
 
     public final TargetKind kind;
@@ -54,7 +57,7 @@ public final class RegionDrawDraft {
     private RegionDrawDraft(TargetKind kind, String label, ProductionLine.Mode lineMode,
                             String existingLineId, String returnRouteName, AreaScope areaScope) {
         this.areaScope = areaScope;
-        this.workAreaWorld = kind == TargetKind.WORK_AREA ? StorageAccessConfig.get().worldId() : null;
+        this.accessWorld = ROUTE_STORAGE.equals(returnRouteName) ? StorageAccessConfig.get().worldId() : null;
         this.kind = kind != null ? kind : TargetKind.STORAGE_WHITELIST;
         this.farmId = this.kind == TargetKind.CROP_FARM ? existingLineId : null;
         this.farmWorld = this.kind == TargetKind.CROP_FARM
@@ -76,6 +79,10 @@ public final class RegionDrawDraft {
         switch (kind) {
             case WORK_AREA:
                 return RtsI18n.zhEn("工作区域", "Work area");
+            case MACHINE_WHITELIST:
+                return RtsI18n.zhEn("机器白名单", "Allowed machines");
+            case MACHINE_BLACKLIST:
+                return RtsI18n.zhEn("机器黑名单", "Blocked machines");
             case STORAGE_WHITELIST:
                 return RtsI18n.zhEn("白名单仓储区", "Whitelist Storage Zone");
             case STORAGE_BLACKLIST:
@@ -101,9 +108,10 @@ public final class RegionDrawDraft {
         return activeDraft;
     }
 
-    /** 开始一次由路由 5（仓储白名单 / 黑名单 / 被动产线保护）发起的 3D 手动区域框选。 */
+    /** 开始一次由路由 5（机器和仓储名单 / 被动产线保护）发起的 3D 手动区域框选。 */
     public static synchronized RegionDrawDraft beginStorageRegion(TargetKind kind, String label) {
         if (kind == TargetKind.WORK_AREA) return beginWorkArea(label, AreaScope.BOTH);
+        StorageAccessConfig.get().ensureLoadedCurrent();
         TargetKind resolved = (kind == null || kind == TargetKind.PRODUCTION_LINE || kind == TargetKind.CROP_FARM)
                 ? TargetKind.STORAGE_WHITELIST : kind;
         RegionDrawDraft draft = new RegionDrawDraft(resolved, label, null, null, ROUTE_STORAGE);
@@ -169,8 +177,10 @@ public final class RegionDrawDraft {
         switch (kind) {
             case WORK_AREA:
                 return "workArea";
+            case MACHINE_WHITELIST:
             case STORAGE_WHITELIST:
                 return "whitelist";
+            case MACHINE_BLACKLIST:
             case STORAGE_BLACKLIST:
                 return "blacklist";
             case PASSIVE_PROTECTION:
@@ -223,15 +233,24 @@ public final class RegionDrawDraft {
         BlockPos3 max = norm[1];
         String coords = "[" + min.x + "," + min.y + "," + min.z + " -> " + max.x + "," + max.y + "," + max.z + "]";
 
+        StorageAccessConfig config = StorageAccessConfig.get();
+        if (draft.accessWorld != null) {
+            config.ensureLoadedCurrent();
+            if (draft.accessWorld.isEmpty() || !draft.accessWorld.equals(config.worldId())) {
+                return UiActionResult.fail("WORLD_CHANGED", RtsI18n.zhEn(
+                        "当前世界或维度已改变，请取消后重选", "World or dimension changed. Cancel and start again."));
+            }
+        }
         UiActionResult res;
         switch (draft.kind) {
+            case MACHINE_WHITELIST:
+            case MACHINE_BLACKLIST:
+                config.addMachineRegion(draft.kind == TargetKind.MACHINE_WHITELIST
+                        ? MachineRule.WHITELIST : MachineRule.BLACKLIST, draft.label, min, max);
+                res = UiActionResult.ok(RtsI18n.zhEn("已保存机器区域「" + draft.label + "」 " + coords,
+                        "Saved machine area " + draft.label + " " + coords));
+                break;
             case WORK_AREA: {
-                StorageAccessConfig config = StorageAccessConfig.get();
-                config.ensureLoadedCurrent();
-                if (draft.workAreaWorld.isEmpty() || !draft.workAreaWorld.equals(config.worldId())) {
-                    return UiActionResult.fail("WORLD_CHANGED", RtsI18n.zhEn(
-                            "当前世界或维度已改变，请取消后重选", "World or dimension changed. Cancel and start again."));
-                }
                 if (!config.addWorkArea(draft.label, draft.areaScope, min, max)) {
                     return UiActionResult.fail("INVALID_WORK_AREA", RtsI18n.zhEn(
                             "工作区重复或坐标无效，请重新框选", "Duplicate or invalid work area. Select a different box."));

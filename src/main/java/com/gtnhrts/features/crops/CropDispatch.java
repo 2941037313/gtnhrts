@@ -14,16 +14,18 @@ import static com.gtnhrts.features.crops.CropsNhRegistryBridge.cropName;
 
 /** 在客户端核对本轮每个位置。预览和开工共用，不修改世界、不发包。 */
 record CropDispatch(List<Job> jobs, List<String> warnings) {
-    record Job(Step step, FarmLayout area) {}
+    record Job(Step step, FarmLayout area, boolean extra) {
+        Job(Step step, FarmLayout area) { this(step,area,false); }
+    }
 
     static CropDispatch check(Minecraft mc, CropSurvey survey, CropRoute route, String target,
                               CropPageState.Mode mode, int amount) {
         Map<Step, Job> possible = new HashMap<>();
         Set<String> issues = new LinkedHashSet<>();
-        CropSchedule.Wave wave = new CropSchedule(survey.fields(),survey.seeds())
+        CropSchedule.Wave wave = new CropSchedule(survey.fields(),survey.seeds(),survey::hasBag)
                 .next(route,target,mode,amount,step -> {
                     boolean fromStorage = step.work() == Work.COLLECT && step.field().count(step.target()) == 0;
-                    boolean have = step.work() != Work.LEVEL && step.work() != Work.CROSS && CropSeedBank.held(mc,step.target()) >= step.quantity();
+                    boolean have = step.work() != Work.LEVEL && step.work() != Work.CROSS && CropSeedBank.bags(mc,step.target(),null) >= step.quantity();
                     if (fromStorage || have) {
                         possible.put(step,new Job(step,null));
                         return true;
@@ -54,14 +56,17 @@ record CropDispatch(List<Job> jobs, List<String> warnings) {
             if (note.startsWith("缺亲本 ")) note = "缺亲本 " + cropName(note.substring(4));
             if (issues.isEmpty() || !note.startsWith("等待可用")) issues.add(note);
         }
-        return new CropDispatch(jobs,List.copyOf(issues));
+        return new CropDispatch(CropSites.expand(survey.fields(),jobs,
+                step -> new CropBed(mc.theWorld,step,survey.stock()).additionalSites()),List.copyOf(issues));
     }
 
     MutationPlanSummary describe(Minecraft mc, MutationPlanSummary plan) {
         Set<String> messages = new LinkedHashSet<>(plan.warnings);
         if (plan.reachable) messages.addAll(warnings);
         List<String> details = new ArrayList<>();
-        int sticks = 0, water = 0;
+        int sticks = 0;
+        Set<BlockPos3> water = new HashSet<>();
+        Map<String,Integer> counts = new LinkedHashMap<>();
         boolean collect = false;
         for (Job job : jobs) {
             if (job.area == null) continue;
@@ -70,8 +75,7 @@ record CropDispatch(List<Job> jobs, List<String> warnings) {
                     && job.step.field().count(job.step.target())>0) continue;
             var area = job.area;
             if (!area.crossCropPositions.isEmpty()) {
-                BlockPos3 center = area.crossCropPositions.get(0);
-                details.add(area.zone.name + " · 杂交位 " + center);
+                counts.merge(area.zone.name + " · " + cropName(job.step.target()),1,Integer::sum);
             }
             for (BlockPos3 soil : area.farmlandSoilPositions) {
                 BlockPos3 pos = soil.offset(0,1,0);
@@ -79,18 +83,22 @@ record CropDispatch(List<Job> jobs, List<String> warnings) {
                 if (plant == null) sticks++;
                 if (area.crossCropPositions.contains(pos) && (plant == null || !plant.crossCrop)) sticks++;
             }
-            water += area.waterPits.size();
+            water.addAll(area.waterPits);
         }
+        counts.forEach((name,n) -> details.add(name + " · 可用杂交位 " + n));
+        if (!counts.isEmpty()) details.add("种子不足时先扩繁，再分批启用空位");
         if (collect) {
             int held = 0;
-            boolean hasSpade = false;
+            boolean hasSpade = false, hasLens = false;
             for (var item : mc.thePlayer.inventory.mainInventory) {
                 if (CropsFarmBuilderAction.isCropStickStack(item)) held += item.stackSize;
                 if (CropsNhRegistryBridge.isSpade(item)) hasSpade = true;
+                if (CropsNhRegistryBridge.isPlantLens(item)) hasLens = true;
             }
-            if (sticks > 0) details.add("本轮至少用作物架 ×" + sticks + " · 背包 ×" + held);
-            if (water > 0) details.add("需补水 ×" + water + " 处");
+            if (sticks > 0) details.add("铺满需补作物架 ×" + sticks + " · 背包 ×" + held);
+            if (!water.isEmpty()) details.add("需补水 ×" + water.size() + " 处");
             if (!hasSpade) details.add("收种需要园艺铲，将尝试从仓储补充");
+            if (!hasLens) details.add("会尝试从仓储取植物透镜，缺少时仍收种但可能未鉴定");
         }
         details.addAll(plan.details);
         String title = messages.isEmpty() ? plan.summaryText : messages.iterator().next();

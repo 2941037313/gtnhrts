@@ -7,7 +7,6 @@ import com.gtnhrts.api.ui.ProjectionUiApi;
 import com.gtnhrts.api.ui.RegionDrawDraft;
 import com.gtnhrts.api.ui.MachineIoDraft;
 import com.gtnhrts.api.ui.RtsUiApi;
-import com.gtnhrts.api.ui.StorageUiApi;
 import com.gtnhrts.api.ui.UiActionResult;
 import com.gtnhrts.api.ui.WorldNavUiApi;
 import com.gtnhrts.building.projection.AreaBoxSelection;
@@ -174,7 +173,9 @@ public final class Builder3DHud {
             if (draftKindName != null) {
                 switch (draftKindName) {
                     case "WORK_AREA": return "workArea";
+                    case "MACHINE_WHITELIST":
                     case "STORAGE_WHITELIST": return "whitelist";
+                    case "MACHINE_BLACKLIST":
                     case "STORAGE_BLACKLIST": return "blacklist";
                     case "PASSIVE_PROTECTION": return "passive";
                     case "PRODUCTION_LINE": return "line";
@@ -453,6 +454,7 @@ public final class Builder3DHud {
     private boolean cullListOpen = false;
     private ForgeDirection wrenchSide = ForgeDirection.NORTH;
     private String regionMode = "BOX"; // 区域框选模式：BOX | SINGLE
+    private StorageListRow.Kind regionList = StorageListRow.Kind.MACHINE_ALLOW;
     private String regionKind = "whitelist"; // 区域规则类型：whitelist | blacklist | passive | line
     private ProductionLine.Mode regionLineMode = ProductionLine.Mode.PASSIVE;
     private String navAction = "walk"; // 导航动作类型：walk | use
@@ -624,6 +626,13 @@ public final class Builder3DHud {
     }
 
     /** 当 4 种空间框选模式之一处于激活态时暴露共享的 3D 框选状态机（否则返回 null）。 */
+    public boolean isDrawingMachineRules() {
+        RegionDrawDraft draft = RegionDrawDraft.getActive();
+        if (draft != null) return draft.kind == RegionDrawDraft.TargetKind.MACHINE_WHITELIST
+                || draft.kind == RegionDrawDraft.TargetKind.MACHINE_BLACKLIST;
+        return activeTool == Tool.REGION && !"line".equals(regionKind) && regionList.machines();
+    }
+
     public AreaBoxSelection getActiveAreaSelection() {
         return isAreaBoxModeActive() ? areaBox : null;
     }
@@ -1466,6 +1475,8 @@ public final class Builder3DHud {
                     case BOTH -> RtsI18n.zhEn("机器与仓储工作区", "Machines and storage");
                 };
             case CROP_FARM: return RtsI18n.zhEn("杂交农田", "Breeding plot");
+            case MACHINE_WHITELIST: return RtsI18n.zhEn("机器白名单", "Allowed machines");
+            case MACHINE_BLACKLIST: return RtsI18n.zhEn("机器黑名单", "Blocked machines");
             case STORAGE_WHITELIST: return RtsI18n.zhEn("仓储白名单", "Allowed storage");
             case STORAGE_BLACKLIST: return RtsI18n.zhEn("仓储黑名单", "Blocked storage");
             case PASSIVE_PROTECTION: return RtsI18n.zhEn("被动产线保护", "Passive Protection");
@@ -1614,6 +1625,9 @@ public final class Builder3DHud {
             RegionDrawDraft draft = RegionDrawDraft.getActive();
             if (draft != null) {
                 regionMode = "BOX";
+                for (StorageListRow.Kind kind : StorageListRow.Kind.values()) {
+                    if (kind.target == draft.kind) regionList = kind;
+                }
                 if (draft.kind != RegionDrawDraft.TargetKind.WORK_AREA) regionKind = getRegionPreviewColorKind();
                 if (draft.lineMode != null) regionLineMode = draft.lineMode;
             }
@@ -2440,7 +2454,7 @@ public final class Builder3DHud {
                     ui.icon(rx, y + 5, 26, RtsIcons.Icon.SAVE, "primary",
                             RtsI18n.zhEn("保存 · Enter", "Save · Enter"), mx, my, this::confirmActiveAreaBox);
                 }
-                String kind = draft == null ? formatRegionKindShort(regionKind, regionLineMode) : formatDraftKindLabel(draft);
+                String kind = draft == null ? ("line".equals(regionKind) ? LiquidCommanderPages.formatLineModeLabel(regionLineMode) : regionList.title()) : formatDraftKindLabel(draft);
                 String detail = selectionSummary();
                 if (RegionDrawDraft.drawingFarm() && areaBox.isReady()) {
                     detail = areaBox.getWidth() + "×" + areaBox.getDepth()
@@ -2456,44 +2470,28 @@ public final class Builder3DHud {
                     ui.deferTooltip(draft == null ? kind : draft.label, kind + " · " + detail, mx, my);
                 }
             } else {
-                int w = Math.min(maxW, 588);
+                int w = Math.min(maxW, 390);
                 int x = centerMidX - w / 2;
                 drawCapsuleBg(x, y, w, h, pal);
-                final boolean isLineKind = "line".equals(regionKind);
+                boolean isLineKind = "line".equals(regionKind);
                 int jumpW = 26;
-                int modeBtnW = w < 480 ? 70 : 92;
-                int rightReserve = jumpW + 4 + modeBtnW + 12;
-                int rkGap = 4;
-                int availRks = Math.max(180, w - 16 - rightReserve);
-                int rkW = Math.max(44, (availRks - rkGap * 3) / 4);
-                int cx = x + 8;
-                String[][] rks = {
-                        { "whitelist", RtsI18n.zhEn("白名单", "Whitelist") },
-                        { "blacklist", RtsI18n.zhEn("黑名单", "Blacklist") },
-                        { "passive", RtsI18n.zhEn("被动保护", "Passive") },
-                        { "line", RtsI18n.zhEn("产线区域", "Prod Line") }
-                };
-                for (final String[] rk : rks) {
-                    ui.drawIconTextButton(cx, y + 5, rkW, 26, null, rk[1], rk[0].equals(regionKind) ? "on" : "ghost", mx, my, new Runnable() {
-                        @Override
-                        public void run() {
-                            regionKind = rk[0];
+                int modeBtnW = w < 330 ? 70 : 100;
+                StorageListRow.Kind[] kinds = StorageListRow.Kind.values();
+                String[] labels = new String[kinds.length + 1];
+                for (StorageListRow.Kind kind : kinds) labels[kind.ordinal()] = kind.title();
+                labels[kinds.length] = RtsI18n.zhEn("产线区域", "Production line");
+                int selected = isLineKind ? kinds.length : regionList.ordinal();
+                ui.drawDropdown("b3d_region_target", x + 8, y + 5, w - 24 - jumpW - modeBtnW, 26,
+                        labels[selected], labels, selected, mx, my, index -> {
                             areaBox.reset();
-                            if ("line".equals(regionKind)) {
+                            if (index == kinds.length) {
+                                regionKind = "line";
                                 regionMode = "BOX";
-                                showToast(RtsI18n.zhEn(
-                                        "产线区域 (" + LiquidCommanderPages.formatLineModeLabel(regionLineMode) + ") · 选两个角后拖动手柄调整",
-                                        "Line Zone (" + LiquidCommanderPages.formatLineModeLabel(regionLineMode) + ") · Pick corners and drag handles"));
                             } else {
-                                showToast(RtsI18n.zhEn("3D 区域目标：", "3D Region Target: ") + rk[1]
-                                        + ("BOX".equals(regionMode)
-                                        ? RtsI18n.zhEn("（框选区域）", " (Box Zone)")
-                                        : " · " + singleRegionHint()));
+                                regionList = kinds[index];
+                                regionKind = HudLogic.regionColorKindForDraft(regionList.target.name(), "whitelist");
                             }
-                        }
-                    }, null);
-                    cx += rkW + rkGap;
-                }
+                        });
                 int modeX = x + w - 8 - jumpW - 4 - modeBtnW;
                 if (isLineKind) {
                     String lmLbl = regionLineMode == ProductionLine.Mode.BLACK_BOX
@@ -2576,13 +2574,6 @@ public final class Builder3DHud {
             }
         }
         return selectedBpFile;
-    }
-
-    private static String formatRegionKindShort(String kind, ProductionLine.Mode lineMode) {
-        if ("blacklist".equals(kind)) return RtsI18n.zhEn("黑名单区", "Blacklist");
-        if ("passive".equals(kind)) return RtsI18n.zhEn("被动保护区", "Passive");
-        if ("line".equals(kind)) return RtsI18n.zhEn("产线(", "Line(") + LiquidCommanderPages.formatLineModeLabel(lineMode) + ")";
-        return RtsI18n.zhEn("白名单区", "Whitelist");
     }
 
     private void drawMachineIoBar(MachineIoDraft io, int centerX, int maxW, int y, int h, int mx, int my,
@@ -2685,21 +2676,17 @@ public final class Builder3DHud {
                 areaBox.reset();
                 showToast((res != null && res.message != null && !res.message.isEmpty())
                         ? res.message : RtsI18n.zhEn("已创建 3D 产线区域：" + nm + " (" + sizeDesc + ")", "Created 3D line region: " + nm + " (" + sizeDesc + ")"));
-            } else if ("blacklist".equals(regionKind)) {
-                String nm = RtsI18n.zhEn("3D 黑名单区 #", "3D Blacklist #") + (RtsUiApi.storage().getConfig().blacklistRegions.size() + 1);
-                RtsUiApi.storage().addBlacklistRegion(nm, pMin, pMax);
-                areaBox.reset();
-                showToast(RtsI18n.zhEn("已保存黑名单区域：" + nm + " (" + sizeDesc + ")", "Saved blacklist region: " + nm + " (" + sizeDesc + ")"));
-            } else if ("passive".equals(regionKind)) {
-                String nm = RtsI18n.zhEn("3D 被动保护区 #", "3D Passive Zone #") + (RtsUiApi.storage().getPassiveBlockedRegions().size() + 1);
-                RtsUiApi.storage().addPassiveRegion(nm, pMin, pMax);
-                areaBox.reset();
-                showToast(RtsI18n.zhEn("已保存被动保护区域：" + nm + " (" + sizeDesc + ")", "Saved passive protection region: " + nm + " (" + sizeDesc + ")"));
             } else {
-                String nm = RtsI18n.zhEn("3D 白名单区 #", "3D Whitelist #") + (RtsUiApi.storage().getConfig().whitelistRegions.size() + 1);
-                RtsUiApi.storage().addWhitelistRegion(nm, pMin, pMax);
-                areaBox.reset();
-                showToast(RtsI18n.zhEn("已保存白名单区域：" + nm + " (" + sizeDesc + ")", "Saved whitelist region: " + nm + " (" + sizeDesc + ")"));
+                var rules = com.gtnhrts.world.StorageAccessConfig.get();
+                rules.ensureLoadedCurrent();
+                long count = StorageListRow.all(RtsUiApi.storage(), rules).stream()
+                        .filter(row -> row.kind() == regionList && row.region() != null).count();
+                String name = "3D " + regionList.title() + " #" + (count + 1);
+                RegionDrawDraft.beginStorageRegion(regionList.target, name);
+                UiActionResult result = RegionDrawDraft.commitActive(pMin, pMax);
+                if (result.ok) areaBox.reset();
+                showToast(result.message);
+                invalidateHudDataCaches();
             }
         }
     }
@@ -3049,25 +3036,8 @@ public final class Builder3DHud {
                     } else if (activeTool == Tool.WRENCH) {
                         showToast(RtsUiApi.world().wrenchConnect(pos, Collections.singletonList(wrenchSide)).message);
                     } else if (activeTool == Tool.REGION) {
-                        StorageUiApi st = RtsUiApi.storage();
-                        if (HudLogic.shouldClearStorageBlock(button, regionKind, isAreaBoxModeActive())) {
-                            showToast(st.clearStorageBlock(pos).message);
-                        } else if ("blacklist".equals(regionKind)) {
-                            boolean added = st.toggleBlacklistBlock(pos);
-                            showToast((added
-                                    ? RtsI18n.zhEn("已加入存储黑名单：", "Added to storage blacklist: ")
-                                    : RtsI18n.zhEn("已移出存储黑名单：", "Removed from storage blacklist: ")) + pos);
-                        } else if ("passive".equals(regionKind)) {
-                            boolean added = st.togglePassiveBlock(pos);
-                            showToast((added
-                                    ? RtsI18n.zhEn("已加入被动保护黑名单：", "Added to passive protection: ")
-                                    : RtsI18n.zhEn("已移出被动保护黑名单：", "Removed from passive protection: ")) + pos);
-                        } else {
-                            boolean added = st.toggleWhitelistBlock(pos);
-                            showToast((added
-                                    ? RtsI18n.zhEn("已加入存储白名单：", "Added to storage whitelist: ")
-                                    : RtsI18n.zhEn("已移出存储白名单：", "Removed from storage whitelist: ")) + pos);
-                        }
+                        boolean clear = HudLogic.shouldClearStorageBlock(button, regionKind, isAreaBoxModeActive());
+                        showToast(regionList.editBlock(pos, clear));
                         invalidateHudDataCaches();
                     } else if (activeTool == Tool.NAV) {
                         executeNavToolAction(RtsUiApi.world(), pos);

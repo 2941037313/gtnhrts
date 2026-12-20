@@ -167,15 +167,7 @@ final class ParallelScheduler {
         }
         long estDurationTicks = StageMetrics.durationTicks(st.recipe, st.station, st.batches);
         int targetRank = st.station.getMachineSpeedRank();
-        int fluidInCount = StageMetrics.countDistinctFluidInputs(st.recipe);
-        int fluidOutCount = StageMetrics.countDistinctFluidOutputs(st.recipe);
-        int stageSolidIn = StageMetrics.countDistinctSolidKeys(st.consumedInputs);
-        if (stageSolidIn > 0 && InGameRecipeSource.CokeOvenBucketPolicy.hasAppendedInventoryOnlyEmptyContainer(st.recipe.recipeId)) {
-            stageSolidIn--;
-        }
-        int itemInCount = Math.max(StageMetrics.countDistinctItemInputs(st.recipe), stageSolidIn + st.requiredTools.size());
-        int itemOutCount = StageMetrics.countDistinctItemOutputs(st.recipe);
-        boolean primaryIsFluid = st.recipe.primaryOutput != null && st.recipe.primaryOutput.isFluid();
+        StageMetrics.MachineSlots slots = StageMetrics.machineSlots(st);
 
         List<WorldStation> topPeers = new ArrayList<>();
         topPeers.add(st.station);
@@ -192,10 +184,7 @@ final class ParallelScheduler {
             if (!cand.supportsCircuit(st.recipe.requiredCircuit)) continue;
             // 强制并行协同机器通过统一的物理输入槽、副产物输出槽位（primaryOutputSlotIndex < getItemOutputSlots）与流体储罐容量校验，
             // 严禁将黄石榴石/荧石等副产物研磨阶段分片到单输出槽 LV/MV 研磨机或蒸汽研磨机多方块。
-            if (!cand.supportsPhysicalCapacity(fluidInCount, fluidOutCount, itemInCount, itemOutCount,
-                    st.recipe.requiredCircuit, primaryIsFluid, st.recipe.primaryOutputSlotIndex)) {
-                continue;
-            }
+            if (!slots.fits(cand, st.recipe)) continue;
             if (st.recipe.requiredHeat > 0 && cand.heatCapacity < st.station.heatCapacity) continue;
 
             int candRank = cand.getMachineSpeedRank();

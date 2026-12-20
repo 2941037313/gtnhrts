@@ -257,6 +257,7 @@ public final class MultiblockProcessAction implements IExecutionStep {
         BEGIN_OUTPUT_COLLECTION,
         WAIT_PROCESSING,
         IN_OUTPUT_BUS,
+        IN_OUTPUT_CHEST,
         IN_OUTPUT_HATCH,
         IN_RETRIEVE_CATALYSTS,
         IN_RECLAIM_INPUT_HATCHES,
@@ -265,6 +266,7 @@ public final class MultiblockProcessAction implements IExecutionStep {
     }
 
     private final ActiveMachineRun run;
+    private final AdjacentOutput adjacentOutput = new AdjacentOutput();
     private final ProductionPlan.PlannedStage stage;
     private final WorldStation station;
     private final Mode mode;
@@ -430,6 +432,15 @@ public final class MultiblockProcessAction implements IExecutionStep {
             return Status.FAILED;
         }
 
+        if (!GtMachineInspector.bindingLive(mc.theWorld, station.pos)) {
+            failureReason = "手动绑定的控制器或仓室未加载或已更换，请检查工作区 @" + station.pos;
+            return Status.FAILED;
+        }
+        if (!run.outputBoxesChecked) {
+            Status status = adjacentOutput.prepare(mc, run);
+            if (status == Status.FAILED) failureReason = adjacentOutput.failure;
+            if (status != Status.DONE) return status;
+        }
         boolean firstLoad = mode == Mode.LOAD_ONLY && !loadedAnythingThisVisit && !run.loadedOnce
                 && com.gtnhrts.RtsConfig.avoidBusyMachines;
         if (firstLoad && (phase == Phase.INIT || phase == Phase.IN_INPUT_BUS || phase == Phase.IN_INPUT_HATCH)
@@ -1108,6 +1119,10 @@ public final class MultiblockProcessAction implements IExecutionStep {
                         return Status.DONE;
                     }
                     run.emptyCollectVisits++;
+                    if (run.inaccessibleOutputBox != null && run.emptyCollectVisits >= 2) {
+                        failureReason = AdjacentOutput.denied(run.inaccessibleOutputBox);
+                        return Status.FAILED;
+                    }
                     // Bug #107 + [FIX-065]：概率产出的多方块工序跑完全部已装填批次仍未达标 -> 触发干净的本地补料或差额重规划
                     if (ActiveMachineRun.ChancedRunPolicy.isChancedBatchWaveExhausted(
                             stage.recipe.outputChance,
@@ -1160,7 +1175,8 @@ public final class MultiblockProcessAction implements IExecutionStep {
                     return Status.FAILED;
                 }
                 if (ticksSinceProgress > RtsConfig.machineStallTimeoutTicks * 2) {
-                    failureReason = station.displayName + " stalled (check energy/maintenance/coils/hatches)";
+                    failureReason = run.inaccessibleOutputBox != null ? AdjacentOutput.denied(run.inaccessibleOutputBox)
+                            : station.displayName + " stalled (check energy/maintenance/coils/hatches)";
                     return Status.FAILED;
                 }
                 return Status.RUNNING;
@@ -1241,13 +1257,21 @@ public final class MultiblockProcessAction implements IExecutionStep {
                     closeAndThen(Phase.IN_OUTPUT_BUS);
                     return Status.RUNNING;
                 }
-                TileEntity ctrlAfterBus = mc.theWorld.getTileEntity(station.pos.x, station.pos.y, station.pos.z);
-                boolean ctrlActiveAfterBus = GtMachineInspector.isMachineActive(ctrlAfterBus);
-                boolean alsoFluid = MultiblockTopUpCollectPolicy.shouldCheckOutputHatchesAfterOutputBus(
-                        stage.recipe.producesFluid(), run.emptyCollectVisits, visitCollected,
-                        ctrlActiveAfterBus, !activeOutputHatches.isEmpty());
-                pollCooldown = 50;
-                closeAndThen(alsoFluid ? Phase.IN_OUTPUT_HATCH : Phase.WAIT_PROCESSING);
+                if (!run.isComplete() && !run.outputBoxes.isEmpty() && run.loadedOnce && !byproductUnblockPass) {
+                    adjacentOutput.collect(run);
+                    closeAndThen(Phase.IN_OUTPUT_CHEST);
+                } else {
+                    closeAndThen(afterOutputBuses(mc));
+                }
+                return Status.RUNNING;
+            }
+
+            case IN_OUTPUT_CHEST: {
+                Status status = adjacentOutput.visit(mc, run, () -> updateCollectedDelta(mc));
+                if (status == Status.FAILED) failureReason = adjacentOutput.failure;
+                if (status != Status.DONE) return status;
+                if (run.outputBlockedByInventory) return Status.DONE;
+                phase = afterOutputBuses(mc);
                 return Status.RUNNING;
             }
 
@@ -1529,6 +1553,16 @@ public final class MultiblockProcessAction implements IExecutionStep {
             sum += cursor.stackSize;
         }
         return sum;
+    }
+
+    private Phase afterOutputBuses(Minecraft mc) {
+        TileEntity ctrlAfterBus = mc.theWorld.getTileEntity(station.pos.x, station.pos.y, station.pos.z);
+        boolean ctrlActiveAfterBus = GtMachineInspector.isMachineActive(ctrlAfterBus);
+        boolean alsoFluid = MultiblockTopUpCollectPolicy.shouldCheckOutputHatchesAfterOutputBus(
+                stage.recipe.producesFluid(), run.emptyCollectVisits, visitCollected,
+                ctrlActiveAfterBus, !activeOutputHatches.isEmpty());
+        pollCooldown = 50;
+        return alsoFluid ? Phase.IN_OUTPUT_HATCH : Phase.WAIT_PROCESSING;
     }
 
     private void updateCollectedDelta(Minecraft mc) {
@@ -2076,6 +2110,7 @@ public final class MultiblockProcessAction implements IExecutionStep {
 
     @Override
     public String getStatusText() {
+        if (adjacentOutput.status() != null) return adjacentOutput.status();
         if (phase == Phase.WALK_AND_OPEN_SUB && activeWalk != null) {
             return activeWalk.getStatusText();
         }
@@ -2096,6 +2131,7 @@ public final class MultiblockProcessAction implements IExecutionStep {
 
     @Override
     public void cancel(Minecraft mc) {
+        adjacentOutput.cancel(mc);
         if (activeWalk != null) activeWalk.cancel(mc);
         clicker.clear();
         pendingFluidTank = null;

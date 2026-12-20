@@ -240,12 +240,13 @@ final class StageMerger {
         allKeys.addAll(b.consumedInputs.keySet());
         int totalSolidSlots = a.requiredTools.size();
         int mergedDistinctSolidTypes = a.requiredTools.size();
+        var inventoryOnly = a.recipe.inventoryOnlyContainer();
         for (ItemKey k : allKeys) {
             int sum = a.consumedInputs.getOrDefault(k, 0) + b.consumedInputs.getOrDefault(k, 0);
             if (k.isFluid() || k.isSmelteryFluid()) {
                 if (sum > StageMetrics.MAX_FLUID_CHUNK_MB) return false;
             } else {
-                mergedDistinctSolidTypes++;
+                if (inventoryOnly == null || !inventoryOnly.accepts(k)) mergedDistinctSolidTypes++;
                 if (sum > StageMetrics.MAX_SOLID_CONSOLIDATED_ITEMS) return false;
                 int maxStack = Math.max(1, ProductionPlanner.estimateMaxStackSize(k));
                 totalSolidSlots += Math.max(1, (sum + maxStack - 1) / maxStack);
@@ -254,8 +255,8 @@ final class StageMerger {
         // 禁止将使用不同矿辞变体的两个同配方阶段合并成超出单方块机器物理输入槽数（如 6 槽电路组装机）的超载阶段
         if (a.station != null && a.station.type == StationType.GT_SINGLEBLOCK) {
             int slotCap = Math.max(1, a.station.getItemInputSlots());
-            int distinctA = a.requiredTools.size() + StageMetrics.countDistinctSolidKeys(a.consumedInputs);
-            int distinctB = b.requiredTools.size() + StageMetrics.countDistinctSolidKeys(b.consumedInputs);
+            int distinctA = a.requiredTools.size() + StageMetrics.machineSolidInputs(a.recipe, a.consumedInputs);
+            int distinctB = b.requiredTools.size() + StageMetrics.machineSolidInputs(b.recipe, b.consumedInputs);
             if (mergedDistinctSolidTypes > slotCap && distinctA <= slotCap && distinctB <= slotCap) {
                 return false;
             }

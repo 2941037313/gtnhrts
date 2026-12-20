@@ -7,6 +7,12 @@ import com.gtnhrts.production.recipe.ProductionQueue;
 import com.gtnhrts.production.recipe.ProductionQueue.QueueEntry;
 import com.gtnhrts.production.recipe.RecipeStep;
 import com.gtnhrts.production.recipe.RecipeTreeNode;
+import com.gtnhrts.production.recipe.StageMetrics;
+import com.gtnhrts.world.BlockPos3;
+import com.gtnhrts.world.StationRegistry;
+import com.gtnhrts.world.StorageAccessConfig;
+import com.gtnhrts.world.WorldStation;
+import com.gtnhrts.api.ui.RtsUiApi;
 import com.gtnhrts.ui.glass.LiquidGlassRenderer;
 import com.gtnhrts.ui.glass.RtsIcons;
 import com.gtnhrts.ui.glass.RtsTrueTypeFont;
@@ -297,7 +303,8 @@ final class RecipeTreeCanvas {
         };
         if (hover) {
             String detail = data.recipe == null ? data.statusNote : RtsI18n.machineName(data.recipe.machineId)
-                    + " ×" + data.batches + (data.isStationMissing() ? zhEn(" · 缺机器", " · No machine") : "");
+                    + " · " + data.batches + zhEn(" 批", " batches")
+                    + (data.isStationMissing() ? " · " + stationHint(data.recipe) : "");
             if (data.fromStockCount > 0 && data.recipe != null) {
                 detail += zhEn(" · 库存 ", " · Stock ") + data.fromStockCount;
             }
@@ -323,6 +330,81 @@ final class RecipeTreeCanvas {
             focusPath = n.path;
             focusItem = data.item;
         });
+    }
+
+    private RecipeStep lastMissingRecipe;
+    private String lastStationHint;
+    private long hintAt;
+
+    private String stationHint(RecipeStep recipe) {
+        if (recipe.kind != RecipeStep.Kind.GT_MACHINE) return zhEn("缺机器", "No machine");
+        long now = System.nanoTime();
+        if (recipe != lastMissingRecipe || now - hintAt > 500_000_000L) {
+            BlockPos3 feet = RtsUiApi.world().getPlayerFeet();
+            StationRegistry registry = StationRegistry.get();
+            var world = Minecraft.getMinecraft().theWorld;
+            registry.refreshSyncedMachines(world, feet);
+            List<WorldStation> found = registry.getDiscoveredStationsForManagement(feet);
+            StorageAccessConfig access = StorageAccessConfig.get();
+            lastStationHint = stationHint(recipe, found, access, feet);
+            if ("gt.recipe.blastfurnace".equals(recipe.machineId) && found.stream().noneMatch(st -> st.matchesGtMap(recipe.machineId))) {
+                BlockPos3 controller = registry.pendingBlastController(world, feet);
+                if (controller != null) {
+                    lastStationHint = zhEn("已找到高炉主机 ", "Controller found ") + controller
+                            + zhEn("，请检查朝向和进出仓", ", check facing and ports");
+                }
+            }
+            hintAt = now;
+            lastMissingRecipe = recipe;
+        }
+        return lastStationHint;
+    }
+
+    /** 仅在悬停缺机器节点时检查管理列表。受限机器只用于解释，不能加入规划快照。 */
+    static String stationHint(RecipeStep recipe, List<WorldStation> discovered, StorageAccessConfig access, BlockPos3 feet) {
+        var slots = StageMetrics.machineSlots(recipe);
+        String blocked = null, incompatible = null;
+        int bestTier = -1;
+        for (WorldStation st : discovered) {
+            if (!st.matchesGtMap(recipe.machineId)) continue;
+            var reason = access.stationAccess(st, feet);
+            if (reason != StorageAccessConfig.Access.ALLOWED) {
+                if (blocked == null) blocked = switch (reason) {
+                    case NOT_LISTED -> access.isInStorageWhitelist(st.pos)
+                            ? zhEn("只加了仓储，请把主机加入机器白名单", "Only storage listed. Allow the machine controller.")
+                            : zhEn("主机未加入白名单", "Controller not on allow list");
+                    case OUTSIDE_AREA -> zhEn("不在机器工作区", "Outside machine area");
+                    case OUT_OF_RANGE -> zhEn("超出范围", "Out of range");
+                    case MACHINE_DENIED, STORAGE_DENIED -> zhEn("黑名单禁用", "Blocked by deny list");
+                    case ATTACHMENT -> zhEn("附属仓受限", "Port restricted");
+                    case LINE, PROTECTED -> zhEn("产线保护", "Line protected");
+                    default -> zhEn("权限受限", "Access restricted");
+                };
+                continue;
+            }
+            if (st.isUnderpowered()) {
+                if (incompatible == null) incompatible = zhEn("蒸汽不足", "Low steam");
+                continue;
+            }
+            bestTier = Math.max(bestTier, st.tier);
+            if (st.tier < recipe.minTier) continue;
+            if (st.heatCapacity < recipe.requiredHeat) incompatible = zhEn("需炉温 ", "Heat required ") + recipe.requiredHeat + " K";
+            else if (recipe.requiresCleanroom && !st.insideCleanroom) incompatible = zhEn("需超净间", "Cleanroom required");
+            else if (!st.supportsCircuit(recipe.requiredCircuit)) incompatible = zhEn("不支持电路设置", "No circuit slot");
+            else if (!slots.fits(st, recipe)) {
+                if (st.matchesGtMap("gt.recipe.blastfurnace") && slots.itemIn() > 0 && st.inputBuses.isEmpty()) {
+                    incompatible = zhEn("未识别到物品输入总线", "Item input bus not found");
+                } else if (st.matchesGtMap("gt.recipe.blastfurnace") && slots.itemOut() > 0 && st.outputBuses.isEmpty()) {
+                    incompatible = zhEn("未识别到物品输出总线", "Item output bus not found");
+                } else if (st.matchesGtMap("gt.recipe.blastfurnace") && slots.fluidIn() > st.getInputFluidTankCapacity()) {
+                    incompatible = zhEn("流体输入仓不足", "Insufficient fluid input hatches");
+                } else incompatible = zhEn("输入输出槽或仓室不足", "Insufficient slots or hatches");
+            }
+            else return zhEn("已识别，请重新规划", "Found, replan");
+        }
+        if (incompatible != null) return incompatible;
+        if (bestTier >= 0) return zhEn("需 T", "Needs T") + recipe.minTier + zhEn("，现有 T", ", found T") + bestTier;
+        return blocked != null ? blocked : zhEn("未识别到机器，请重扫", "Not detected, rescan");
     }
 
     private void hit(int nx, int ny, int size, Runnable action) {

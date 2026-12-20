@@ -3,14 +3,21 @@ package com.gtnhrts.world;
 import com.gtnhrts.world.PassiveBlacklistStore.Region;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
+import java.util.function.Function;
 
-/** 一种颜色的仓储标记。仅由 StorageAccessConfig 在持锁时读写。 */
+/** 一种颜色的机器或仓储标记。仅由 StorageAccessConfig 在持锁时读写。 */
 final class StorageMarks {
     final Set<BlockPos3> blocks = new LinkedHashSet<>();
+    final Map<BlockPos3, String> labels = new HashMap<>();
     final List<Region> regions = new ArrayList<>();
+    enum Presence { UNLOADED, PRESENT, EMPTY }
+    // 只跟踪本次加载期间实际见过方块的单点。空地预留和未加载区块不能作为拆除依据。
+    private final Map<BlockPos3, Integer> emptyChecks = new HashMap<>();
 
     boolean contains(BlockPos3 pos) {
         if (pos == null) return false;
@@ -27,17 +34,66 @@ final class StorageMarks {
 
     void clear() {
         blocks.clear();
+        labels.clear();
+        emptyChecks.clear();
         regions.clear();
     }
 
+    void paint(Region box) {
+        // 框住已有单点时合并无名记录，保留玩家特意命名的单点。
+        blocks.removeIf(pos -> box.contains(pos) && !labels.containsKey(pos));
+        emptyChecks.keySet().retainAll(blocks);
+        regions.removeIf(r -> r.minX == box.minX && r.maxX == box.maxX
+                && r.minY == box.minY && r.maxY == box.maxY && r.minZ == box.minZ && r.maxZ == box.maxZ);
+        regions.add(box);
+    }
+
+    boolean rename(BlockPos3 pos, Region region, String name) {
+        if (name == null || name.isBlank()) return false;
+        if (pos != null) {
+            if (!blocks.contains(pos)) return false;
+            labels.put(pos, name.trim());
+        } else {
+            int i = regions.indexOf(region);
+            if (i < 0) return false;
+            regions.set(i, new Region(name, region.minX, region.minY, region.minZ, region.maxX, region.maxY, region.maxZ));
+        }
+        return true;
+    }
+
+    boolean removeSingle(BlockPos3 pos) {
+        labels.remove(pos);
+        emptyChecks.remove(pos);
+        return blocks.remove(pos);
+    }
+
+    void collectDemolished(Function<BlockPos3, Presence> probe, Set<BlockPos3> removed) {
+        for (BlockPos3 pos : blocks) {
+            if (WorldStation.isZeroWalkVirtualStorage(pos)) continue;
+            switch (probe.apply(pos)) {
+                case UNLOADED -> emptyChecks.remove(pos);
+                case PRESENT -> emptyChecks.put(pos, 0);
+                case EMPTY -> {
+                    // 每 5 tick 复查。给服务器留出回滚客户端挖掘预测的时间。
+                    Integer checks = emptyChecks.get(pos);
+                    if (checks == null) continue;
+                    if (checks >= 2) removed.add(pos);
+                    else emptyChecks.put(pos, checks + 1);
+                }
+            }
+        }
+    }
+
     boolean erase(BlockPos3 pos) {
-        boolean removed = blocks.remove(pos);
+        boolean removed = removeSingle(pos);
         // 旧配置允许单点与多个框同时覆盖一格，必须把每一层都清除。
         if (regions.isEmpty()) return removed;
         return cut(new Region("单格", pos.x, pos.y, pos.z, pos.x, pos.y, pos.z)) || removed;
     }
 
     void erase(Region mask) {
+        emptyChecks.keySet().removeIf(mask::contains);
+        labels.keySet().removeIf(mask::contains);
         blocks.removeIf(mask::contains);
         cut(mask);
     }

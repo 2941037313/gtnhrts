@@ -16,6 +16,17 @@ class MultiblockNeighborsTest {
     }
 
     @Test
+    void incompleteBlastFurnaceOnlyFillsMissingPortTypesOnValidLayers() {
+        assertTrue(GtMachineInspector.MultiblockEnvelopePolicy.scanPort(true, true, true));
+        assertFalse(GtMachineInspector.MultiblockEnvelopePolicy.scanPort(true, true, false));
+        assertFalse(GtMachineInspector.MultiblockEnvelopePolicy.scanPort(true, false, true));
+        assertTrue(GtMachineInspector.MultiblockEnvelopePolicy.blastPortLayer(0, false));
+        assertTrue(GtMachineInspector.MultiblockEnvelopePolicy.blastPortLayer(3, true));
+        assertFalse(GtMachineInspector.MultiblockEnvelopePolicy.blastPortLayer(3, false));
+        assertFalse(GtMachineInspector.MultiblockEnvelopePolicy.blastPortLayer(1, true));
+    }
+
+    @Test
     void confirmedNeighborsBusWinsEvenWhenCloserToUsThanToItsOwner() {
         BlockPos3 bus = new BlockPos3(0, 64, 1);
         neighbors.add(neighbor, bounds(neighbor), Set.of(bus));

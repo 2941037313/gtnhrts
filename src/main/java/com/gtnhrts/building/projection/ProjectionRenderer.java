@@ -18,6 +18,7 @@ import com.gtnhrts.ui.screen.Builder3DHud;
 import com.gtnhrts.world.BlockPos3;
 import com.gtnhrts.world.PassiveBlacklistStore;
 import com.gtnhrts.world.StorageAccessConfig;
+import com.gtnhrts.world.StorageAccessConfig.MachineRule;
 import cpw.mods.fml.common.eventhandler.SubscribeEvent;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.Tessellator;
@@ -81,6 +82,9 @@ public final class ProjectionRenderer {
 
     private int lastLoadedLinesWorldId = 0;
     private int workAreaRevision = Integer.MIN_VALUE;
+    private boolean machineOverlay;
+    private java.util.Set<BlockPos3> allowedBlocks = java.util.Set.of(), deniedBlocks = java.util.Set.of();
+    private List<PassiveBlacklistStore.Region> allowedRegions = List.of(), deniedRegions = List.of();
     private List<StorageAccessConfig.WorkArea> activeWorkAreas = List.of();
 
     // 单渲染线程复用的临时缓冲与 WeakHashMap，彻底消除每帧堆内存分配抖动
@@ -133,6 +137,7 @@ public final class ProjectionRenderer {
         BlockPos3 activeMbAnchor = null;
         int activeMbRotSteps = 0;
         MachineIoDraft machineIo = null;
+        boolean machines = false;
 
         if (mc.currentScreen instanceof BuilderScreen) {
             BuilderScreen bs = (BuilderScreen) mc.currentScreen;
@@ -140,7 +145,10 @@ public final class ProjectionRenderer {
             Builder3DHud hud = bs.getBuilder3dHud();
             if (controller != null && controller.isEnabled() && !controller.isRotateCaptured() && hud != null) {
                 Builder3DHud.Tool activeTool = hud.getActiveTool();
-                if (activeTool == Builder3DHud.Tool.REGION) machineIo = RegionDrawDraft.machineIo();
+                if (activeTool == Builder3DHud.Tool.REGION) {
+                    machineIo = RegionDrawDraft.machineIo();
+                    machines = hud.isDrawingMachineRules();
+                }
                 boolean placementAllowed = hud.isPlacementPreviewAllowed();
                 AreaBoxSelection areaBox = hud.getActiveAreaSelection();
                 boolean bpCapture = hud.isBlueprintCaptureBoxMode()
@@ -266,27 +274,29 @@ public final class ProjectionRenderer {
         List<DemolitionManager.DemolitionTarget> demolitions = this.frameDemolitions;
         DemolitionManager.get().copyTargetsTo(activeDim, demolitions);
         StorageAccessConfig sac = StorageAccessConfig.get();
-        java.util.Set<BlockPos3> wlBlocks = showAccess ? sac.getWhitelistPositions() : java.util.Set.of();
-        java.util.List<PassiveBlacklistStore.Region> wlRegions = showAccess ? sac.getWhitelistRegions() : List.of();
-        java.util.Set<BlockPos3> storageBlBlocks = showAccess ? sac.getBlacklistPositions() : java.util.Set.of();
-        java.util.List<PassiveBlacklistStore.Region> storageBlRegions = showAccess ? sac.getBlacklistRegions() : List.of();
-        List<ProductionLine> productionLines = ProductionLineStore.get().getAllLines();
-        // 大范围框线只在 3D 编辑界面显示，平时不遮挡玩家视野。权限未变时复用快照。
-        List<StorageAccessConfig.WorkArea> workAreas = List.of();
-        if (showAccess && mc.currentScreen instanceof BuilderScreen) {
-            int revision = sac.getRevision();
-            if (workAreaRevision != revision) {
-                activeWorkAreas = sac.getWorkAreas().stream().filter(StorageAccessConfig.WorkArea::enabled).toList();
-                workAreaRevision = revision;
-            }
-            workAreas = activeWorkAreas;
+        // 两套名单可以在同一坐标有相反规则。框选机器时只显示机器名单，避免误读仓储颜色。
+        if (showAccess && (workAreaRevision != sac.getRevision() || machineOverlay != machines)) {
+            workAreaRevision = sac.getRevision();
+            machineOverlay = machines;
+            allowedBlocks = machines ? sac.machineMarks(MachineRule.WHITELIST) : sac.getWhitelistPositions();
+            deniedBlocks = machines ? sac.machineMarks(MachineRule.BLACKLIST) : sac.getBlacklistPositions();
+            allowedRegions = machines ? sac.machineRegions(MachineRule.WHITELIST) : sac.getWhitelistRegions();
+            deniedRegions = machines ? sac.machineRegions(MachineRule.BLACKLIST) : sac.getBlacklistRegions();
+            activeWorkAreas = sac.getWorkAreas().stream().filter(StorageAccessConfig.WorkArea::enabled).toList();
         }
+        java.util.Set<BlockPos3> wlBlocks = showAccess ? allowedBlocks : java.util.Set.of();
+        List<PassiveBlacklistStore.Region> wlRegions = showAccess ? allowedRegions : List.of();
+        java.util.Set<BlockPos3> blBlocks = showAccess ? deniedBlocks : java.util.Set.of();
+        List<PassiveBlacklistStore.Region> blRegions = showAccess ? deniedRegions : List.of();
+        List<ProductionLine> productionLines = ProductionLineStore.get().getAllLines();
+        List<StorageAccessConfig.WorkArea> workAreas =
+                showAccess && mc.currentScreen instanceof BuilderScreen ? activeWorkAreas : List.of();
 
         if (projections.isEmpty() && hoverPreviewPos == null && activeMbPreview == null && !hasToolOverlay
                 && demolitions.isEmpty()
                 && blacklistedBlocks.isEmpty() && blacklistedRegions.isEmpty()
                 && wlBlocks.isEmpty() && wlRegions.isEmpty()
-                && storageBlBlocks.isEmpty() && storageBlRegions.isEmpty()
+                && blBlocks.isEmpty() && blRegions.isEmpty()
                 && workAreas.isEmpty() && productionLines.isEmpty() && machineIo == null) {
             return;
         }
@@ -421,7 +431,7 @@ public final class ProjectionRenderer {
             }
         }
 
-        // 第 1b 遍：被动产线屏蔽（橙红色）与仓储黑名单（深红色）方块/区域
+        // 第 1b 遍：被动产线屏蔽（橙红色）与黑名单（深红色）方块/区域
         for (BlockPos3 bp : blacklistedBlocks) {
             addFilledBox(tess, bp.x - 0.01, bp.y - 0.01, bp.z - 0.01,
                     bp.x + 1.01, bp.y + 1.01, bp.z + 1.01, 0.98F, 0.42F, 0.14F, 0.045F);
@@ -430,15 +440,15 @@ public final class ProjectionRenderer {
             addFilledBox(tess, r.minX - 0.02, r.minY - 0.02, r.minZ - 0.02,
                     r.maxX + 1.02, r.maxY + 1.02, r.maxZ + 1.02, 0.98F, 0.42F, 0.14F, 0.045F);
         }
-        for (BlockPos3 bp : storageBlBlocks) {
+        for (BlockPos3 bp : blBlocks) {
             addFilledBox(tess, bp.x - 0.01, bp.y - 0.01, bp.z - 0.01,
                     bp.x + 1.01, bp.y + 1.01, bp.z + 1.01, 0.96F, 0.18F, 0.20F, 0.045F);
         }
-        for (PassiveBlacklistStore.Region r : storageBlRegions) {
+        for (PassiveBlacklistStore.Region r : blRegions) {
             addFilledBox(tess, r.minX - 0.02, r.minY - 0.02, r.minZ - 0.02,
                     r.maxX + 1.02, r.maxY + 1.02, r.maxZ + 1.02, 0.96F, 0.18F, 0.20F, 0.045F);
         }
-        // 第 1c 遍：仓储白名单方块/区域的翠绿色半透明着色
+        // 第 1c 遍：白名单方块/区域的翠绿色半透明着色
         for (BlockPos3 bp : wlBlocks) {
             addFilledBox(tess, bp.x - 0.01, bp.y - 0.01, bp.z - 0.01,
                     bp.x + 1.01, bp.y + 1.01, bp.z + 1.01, 0.15F, 0.92F, 0.45F, 0.045F);
@@ -503,11 +513,11 @@ public final class ProjectionRenderer {
             addWireBox(tess, r.minX - 0.02, r.minY - 0.02, r.minZ - 0.02,
                     r.maxX + 1.02, r.maxY + 1.02, r.maxZ + 1.02, 1.00F, 0.48F, 0.18F, 0.42F);
         }
-        for (BlockPos3 bp : storageBlBlocks) {
+        for (BlockPos3 bp : blBlocks) {
             addWireBox(tess, bp.x - 0.01, bp.y - 0.01, bp.z - 0.01,
                     bp.x + 1.01, bp.y + 1.01, bp.z + 1.01, 1.00F, 0.22F, 0.24F, 0.42F);
         }
-        for (PassiveBlacklistStore.Region r : storageBlRegions) {
+        for (PassiveBlacklistStore.Region r : blRegions) {
             addWireBox(tess, r.minX - 0.02, r.minY - 0.02, r.minZ - 0.02,
                     r.maxX + 1.02, r.maxY + 1.02, r.maxZ + 1.02, 1.00F, 0.22F, 0.24F, 0.42F);
         }

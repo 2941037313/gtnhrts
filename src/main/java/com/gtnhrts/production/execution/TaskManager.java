@@ -1539,6 +1539,7 @@ public final class TaskManager {
         if (projectionTickCounter % 5 == 0) {
             ProjectionManager.get().reconcileWithWorld(mc.theWorld);
             DemolitionManager.get().reconcileWithWorld(mc.theWorld);
+            StationRegistry.get().reconcileWhitelist(mc.theWorld);
         }
 
         if ((isProductionControlActive() || isBlueprintConfigActive() || activeDirectFetch != null || activeDirectDeposit != null

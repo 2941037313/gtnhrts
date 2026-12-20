@@ -5,6 +5,10 @@ import com.gtnhrts.features.crops.CropPageState.Mode;
 import com.gtnhrts.features.crops.CropSchedule.Step;
 import com.gtnhrts.features.crops.CropSchedule.Work;
 import com.gtnhrts.navigation.NavigationEngine;
+import com.gtnhrts.world.BlockPos3;
+import com.gtnhrts.features.crops.CropsNhPlanner.CropPlotState;
+
+import static com.gtnhrts.features.crops.CropsNhPlanner.normalizeId;
 import net.minecraft.client.Minecraft;
 
 import java.util.*;
@@ -23,6 +27,9 @@ final class CropRotation {
     private final CropFooting footing = new CropFooting();
     private boolean leaving;
     private final CropCleanup cleanup = new CropCleanup();
+    private final CropLens lens = new CropLens();
+    private BlockPos3 lastFeet;
+    private int lastMoved;
     String error = "";
 
     static final class State {
@@ -35,7 +42,130 @@ final class CropRotation {
         int gr, ga, re, amount = 1;
     }
 
-    private record Job(Step step, CropsNhAutoController worker) {}
+    private static final class Job {
+        final CropDispatch.Job site;
+        final Step step;
+        final CropsNhAutoController worker;
+        int lastVisit, priority, retryAt;
+        boolean loaded, built, ready;
+
+        Job(CropDispatch.Job site, CropLens lens) {
+            worker = new CropsNhAutoController(lens);
+            this.site = site;
+            step = site.step();
+        }
+    }
+
+    private final List<CropDispatch.Job> pending = new ArrayList<>();
+    private final Map<BlockPos3,CropPlotState> live = new HashMap<>();
+    private int ticks, nextSupplyCheck, nextInspection;
+    private List<String> progress = List.of();
+
+    List<String> progress() { return progress; }
+
+    private void startJob(Minecraft mc, CropDispatch.Job site, CropSurvey survey) {
+        Job job = new Job(site,lens);
+        job.lastVisit = ticks;
+        job.worker.beginStep(mc,site.step(),site.area(),survey.stock(),survey.goal(),state.mode == Mode.IMPROVE);
+        jobs.add(job);
+    }
+
+    private void inspect(Minecraft mc) {
+        live.clear();
+        for (var job : jobs) {
+            var z = job.step.field().zone();
+            job.loaded = mc.theWorld.checkChunksExist(z.minX,z.y-2,z.minZ,z.maxX,z.y+1,z.maxZ);
+            job.built = job.ready = false;
+            job.priority = 0;
+            if (!job.loaded || job.site.area() == null) continue;
+            var area = job.site.area();
+            for (var p : area.farmlandSoilPositions) {
+                BlockPos3 pos = p.up();
+                var plant = CropsNhRegistryBridge.readPlotState(pos,mc.theWorld.getTileEntity(pos.x,pos.y,pos.z));
+                if (plant != null) live.put(pos,plant);
+            }
+            job.priority = CropSites.priority(job.site,live);
+            if (area.crossCropPositions.isEmpty()) continue;
+            var plant = live.get(area.crossCropPositions.get(0));
+            job.built = plant != null && (plant.crossCrop || !plant.isEmpty()) && !plant.weed;
+            job.ready = plant != null && plant.mature && !plant.weed
+                    && CropsNhPlanner.cropIdMatches(plant.cropId,job.step.target());
+        }
+        nextInspection = ticks + 10;
+    }
+
+    /** 预留按未种下的具体座位计算，不能借用同一块田另一组的活株。 */
+    private void assignSeeds(Minecraft mc, CropSurvey survey) {
+        Map<BlockPos3,CropPlotState> plots = new HashMap<>();
+        Set<String> loaded = new HashSet<>();
+        for (var field : survey.fields()) if (field.loaded()) {
+            loaded.add(field.zone().id);
+            for (var plot : field.plots()) plots.put(plot.pos,plot);
+        }
+        var allocation = CropSites.allocate(jobs.stream().map(job -> job.site).toList(),pending,
+                survey.seeds(),loaded,plots);
+        for (var site : allocation.start()) startJob(mc,site,survey);
+        if (!allocation.start().isEmpty()) {
+            Set<CropDispatch.Job> activated = Collections.newSetFromMap(new IdentityHashMap<>());
+            activated.addAll(allocation.start());
+            pending.removeIf(activated::contains);
+        }
+        for (Job job : jobs) {
+            var own = CropSites.missing(job.site,plots);
+            var worker = job.worker;
+            worker.reserved.clear();
+            worker.propagate.clear();
+            for (String id : job.step.parents()) {
+                String key = normalizeId(id);
+                int count = allocation.booked().getOrDefault(key,0) - own.getOrDefault(key,0);
+                if (count > 0) worker.reserved.put(key,count);
+                if (allocation.multiply().contains(key)) worker.propagate.add(key);
+            }
+        }
+        nextSupplyCheck = ticks + 40;
+        nextInspection = ticks;
+    }
+
+    // 先照顾杂草、成熟子代和需要补架的位置。等待时间也计入优先级，避免远田一直排不上。
+    private int chooseNext() {
+        int next = current, best = Integer.MIN_VALUE;
+        for (int offset = 1; offset <= jobs.size(); offset++) {
+            int i = (current + offset) % jobs.size();
+            Job job = jobs.get(i);
+            if (!job.loaded || ticks < job.retryAt || job.worker.waitingForSupply()) continue;
+            int score = job.priority * 20 + ticks - job.lastVisit;
+            if (score > best) {
+                best = score;
+                next = i;
+            }
+        }
+        return next;
+    }
+
+    private void report() {
+        List<String> rows = new ArrayList<>();
+        for (var z : zones) {
+            int active = 0, built = 0, mature = 0, waiting = 0;
+            boolean available = false;
+            Set<String> tasks = new LinkedHashSet<>();
+            for (var job : jobs) {
+                if (!job.step.field().zone().id.equals(z.id)) continue;
+                tasks.add(job.worker.getCurrentStageLabel());
+                available |= job.loaded;
+                if (job.site.area() == null || job.site.area().crossCropPositions.isEmpty()) continue;
+                active++;
+                if (job.built) built++;
+                if (job.ready) mature++;
+            }
+            for (var site : pending) if (site.step().field().zone().id.equals(z.id)) waiting++;
+            if (tasks.isEmpty() && waiting == 0) continue;
+            rows.add(z.name + " · " + (tasks.isEmpty() ? "等待扩种" : String.join(" / ",tasks)));
+            if (active + waiting > 0) rows.add("已启用 " + active + "/" + (active + waiting) + " · 已布架 " + built
+                    + " · 成熟 " + mature + (waiting > 0 ? " · 待扩种 " + waiting : "")
+                    + (!available && active > 0 ? " · 区块未加载" : ""));
+        }
+        progress = List.copyOf(rows);
+    }
 
     static boolean hasSave() { return CropsFarmZoneStore.get().getBreeding(KEY) != null; }
     static void discard() { CropsFarmZoneStore.get().putBreeding(KEY, null); }
@@ -106,7 +236,7 @@ final class CropRotation {
         var goal = new CropBreeding.StatGoal(state.gr,state.ga,state.re);
         CropSurvey survey = CropSurvey.capture(mc,zones,goal);
         if (CropsNhRegistryBridge.machineGrowthOnly(state.goal)
-                && (state.mode != Mode.SEED || !survey.seeds().containsKey(state.goal)))
+                && (state.mode != Mode.SEED || !survey.hasBag(state.goal)))
             return fail(CropsNhRegistryBridge.cropName(state.goal) + " 仅能在机器中生长");
         CropRoute route;
         if (state.parents != null && !state.parents.isEmpty()) {
@@ -123,11 +253,14 @@ final class CropRotation {
             var fallback = survey.normalRoute(state.goal,state.mode);
             if (!fallback.equals(route)) dispatch = CropDispatch.check(mc,survey,fallback,state.goal,state.mode,state.amount);
         }
-        for (var work : dispatch.jobs()) {
-            CropsNhAutoController worker = new CropsNhAutoController();
-            worker.beginStep(mc,work.step(),work.area(),survey.stock(),goal,state.mode == Mode.IMPROVE);
-            jobs.add(new Job(work.step(),worker));
+        pending.clear();
+        for (var site : dispatch.jobs()) {
+            if (site.extra()) pending.add(site);
+            else startJob(mc,site,survey);
         }
+        assignSeeds(mc,survey);
+        inspect(mc);
+        report();
         if (jobs.isEmpty()) {
             retry = RETRY_TICKS;
             error = "等待补齐 · " + String.join(" / ",dispatch.warnings());
@@ -152,6 +285,7 @@ final class CropRotation {
         NavigationEngine.get().setWalkArea(null);
         for (Job job : jobs) job.worker.stop();
         jobs.clear();
+        pending.clear();
     }
 
     boolean tick(Minecraft mc) {
@@ -187,26 +321,39 @@ final class CropRotation {
             }
         }
         if (jobs.isEmpty()) return --retry > 0 || planWave(mc);
+        ticks++;
+        for (var other : jobs) if (other != jobs.get(current)) other.worker.advanceSupplyWait();
+        // 原本满员的田也可能丢失一株亲本；重新分配后，邻田才会代为扩种。
+        if (ticks >= nextSupplyCheck && worker().canYield() && (jobs.size() > 1 || !pending.isEmpty()
+                || jobs.stream().anyMatch(job -> !job.worker.propagate.isEmpty() || !job.worker.reserved.isEmpty()))) {
+            assignSeeds(mc,CropSurvey.capture(mc,zones,new CropBreeding.StatGoal(state.gr,state.ga,state.re)));
+        }
+        if (ticks >= nextInspection) {
+            inspect(mc);
+            report();
+        }
         Job job = jobs.get(current);
         CropsNhAutoController w = job.worker;
-        if (slice == 0) {
-            w.reserved.clear();
-            for (Job other : jobs) {
-                if (other == job) continue;
-                var plots = CropsNhAutoController.scanFarmPlotsInZone(mc.theWorld,other.worker.getActiveZone());
-                for (String id : new LinkedHashSet<>(other.step.parents())) {
-                    if (!CropSeedBank.hasPlant(plots,id))
-                        w.reserved.merge(CropsNhPlanner.normalizeId(id),1,Integer::sum);
-                }
-            }
-        }
         w.tick(mc);
         if (!w.isActive()) {
             error = w.getStatusText();
             NavigationEngine.get().cancel();
             jobs.remove(current);
             current = slice = 0;
-            if (!w.completed) return !jobs.isEmpty();
+            nextInspection = nextSupplyCheck = ticks;
+            if (!w.completed) {
+                if (jobs.isEmpty()) return false;
+                if (jobs.stream().noneMatch(other -> sameTask(job.step,other.step)))
+                    pending.removeIf(site -> sameTask(job.step,site.step()));
+                return true;
+            }
+            // 同配方的多个位置共用收种目标，达标后不再派人去建尚未使用的副本。
+            pending.removeIf(site -> sameTask(job.step,site.step()));
+            jobs.removeIf(other -> {
+                if (!sameTask(job.step,other.step)) return false;
+                other.worker.stop();
+                return true;
+            });
             if (state.mode == Mode.IMPROVE && job.step.work() == Work.CROSS
                     && CropsNhPlanner.cropIdMatches(job.step.target(),state.goal)) {
                 state.inherited = true;
@@ -218,11 +365,31 @@ final class CropRotation {
                 return false;
             }
             if (jobs.isEmpty()) return planWave(mc);
-        } else if (jobs.size() > 1 && (++slice >= 160 || w.yieldField) && w.canYield()) {
-            NavigationEngine.get().cancel();
-            current = (current + 1) % jobs.size();
-            slice = 0;
+        } else if (jobs.size() > 1 && w.canYield()) {
+            // 远田还在接近时不要到时就折返。卡住、抵达或超时后仍可交给下一块田。
+            slice++;
+            if (!w.yieldField && NavigationEngine.get().isBusy()) {
+                BlockPos3 feet = com.gtnhrts.navigation.control.InputOverrideHandler.getPlayerFeet(mc.thePlayer);
+                if (slice == 1 || !feet.equals(lastFeet)) {
+                    lastMoved = ticks;
+                    lastFeet = feet;
+                }
+                if (ticks - lastMoved < 60 && slice < 600) return true;
+            } else lastFeet = null;
+            if (w.yieldField || slice >= 100 || (slice >= 8 && ticks % 10 == 0 && job.priority < 3
+                    && jobs.stream().anyMatch(o -> o.priority >= 3 && o.retryAt <= ticks))) {
+                job.lastVisit = ticks;
+                if (w.yieldField) job.retryAt = ticks + 20;
+                int next = chooseNext();
+                if (next != current) NavigationEngine.get().cancel();
+                current = next;
+                slice = 0;
+            }
         }
         return true;
+    }
+
+    private static boolean sameTask(Step a, Step b) {
+        return a.work() == b.work() && CropsNhPlanner.cropIdMatches(a.target(),b.target());
     }
 }

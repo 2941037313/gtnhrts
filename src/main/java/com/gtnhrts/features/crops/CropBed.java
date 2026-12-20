@@ -24,12 +24,15 @@ final class CropBed {
     private final Map<BlockPos3,CropPlotState> plots = new HashMap<>();
     private final Map<String, Map<BlockPos3,Integer>> costs = new HashMap<>();
     private final Map<String, Integer> supplies = new HashMap<>();
+    private final Map<String,CropsFarmBuilderPlanner.SoilSpec> soils = new HashMap<>();
+    private final List<BlockPos3> pits;
     private final World world;
     private final Step step;
     private final CropsFarmZone zone;
     private final List<String> parents;
     private final Map<ItemKey,Integer> stock;
     private final Set<BlockPos3> water = new LinkedHashSet<>();
+    private boolean expanding;
     private int bestCost = Integer.MAX_VALUE;
     private FarmLayout best;
     private String problem = "没有安全的种植位置，请检查占用和黑名单";
@@ -40,6 +43,7 @@ final class CropBed {
         this.zone = step.field().zone();
         this.parents = step.parents();
         this.stock = stock;
+        this.pits = CropsFarmBuilderPlanner.computeWaterPits(zone);
         for (CropPlotState plot : step.field().plots()) plots.put(plot.pos,plot);
         for (int x = zone.minX; x <= zone.maxX; x++) for (int z = zone.minZ; z <= zone.maxZ; z++) {
             Block soil = world.getBlock(x,zone.soilY(),z);
@@ -71,6 +75,25 @@ final class CropBed {
             else arrange(pos,new ArrayList<>(),cost);
         }
         return best;
+    }
+
+    private record Choice(FarmLayout layout, int cost) {}
+
+    /** 每个中心只保留最合适的亲本排列，扫描一次即可选出多组互不干扰的位置。 */
+    List<FarmLayout> additionalSites() {
+        expanding = true;
+        List<Choice> choices = new ArrayList<>();
+        for (int x = zone.minX; x <= zone.maxX; x++) for (int z = zone.minZ; z <= zone.maxZ; z++) {
+            BlockPos3 pos = new BlockPos3(x,zone.y,z);
+            int cost = cost(pos,step.target(),true);
+            if (cost < 0) continue;
+            best = null;
+            bestCost = Integer.MAX_VALUE;
+            arrange(pos,new ArrayList<>(),cost);
+            if (best != null) choices.add(new Choice(best,bestCost));
+        }
+        choices.sort(Comparator.comparingInt(Choice::cost));
+        return choices.stream().map(Choice::layout).toList();
     }
 
     private void arrange(BlockPos3 cross, List<BlockPos3> assigned, int cost) {
@@ -116,10 +139,10 @@ final class CropBed {
             BlockPos3 s = soil.get(i);
             String id = i < assigned.size() ? parents.get(i) : step.target();
             if (cross == null && step.field().count(id)>0) continue;
-            if (!getBestAvailableSoilSpecForCrop(id,stock).needsHoe
+            if (!soilFor(id).needsHoe
                     || world.getBlock(s.x,s.y,s.z) == Blocks.farmland || hydrated(s,water) || hydrated(s,pits)) continue;
             BlockPos3 pit = null;
-            for (BlockPos3 candidate : CropsFarmBuilderPlanner.computeWaterPits(zone)) {
+            for (BlockPos3 candidate : this.pits) {
                 if (soil.contains(candidate) || !near(s,candidate)
                         || !world.isAirBlock(candidate.x,candidate.y+1,candidate.z)
                         || PassiveBlacklistStore.get().isBlacklisted(candidate.offset(0,1,0))
@@ -178,14 +201,21 @@ final class CropBed {
             problem = light;
             return -1;
         }
+        if (expanding && !cross && plant != null && plant.crossCrop) return -1;
+        if (step.work() == Work.MULTIPLY && plant != null && !plant.weed && !plant.isEmpty()
+                && !CropsNhPlanner.cropIdMatches(id,plant.cropId)) {
+            problem = "扩种需要一个空位，不覆盖已有作物";
+            return -1;
+        }
         int score = plant == null ? 3 : 1;
         if (plant != null && !plant.isEmpty() && !plant.weed) {
             if (CropsNhPlanner.cropIdMatches(plant.cropId,id)) score = 0;
+            else if (expanding) return -1; // 为增加并行度不能铲掉已有的别种作物。
             else score = 25;
         }
         if (!isSoilBlockValidForCrop(id,soil,world.getBlockMetadata(p.x,p.y-1,p.z))) {
             if (world.getTileEntity(p.x,p.y-1,p.z) != null) return -1;
-            var spec = getBestAvailableSoilSpecForCrop(id,stock);
+            var spec = soilFor(id);
             if (!spec.isDirtBased() && !inStock(spec.soilBlock)) {
                 problem = cropName(id) + " 缺土壤 Y-1 · " + spec.soilBlock.displayName;
                 return -1;
@@ -204,6 +234,10 @@ final class CropBed {
             score += 12;
         }
         return score;
+    }
+
+    private CropsFarmBuilderPlanner.SoilSpec soilFor(String id) {
+        return soils.computeIfAbsent(id,k -> getBestAvailableSoilSpecForCrop(k,stock));
     }
 
     private boolean inStock(ItemKey key) {

@@ -1,5 +1,6 @@
 package com.gtnhrts.ui.screen;
 
+import com.gtnhrts.api.ui.RegionDrawDraft;
 import com.gtnhrts.api.ui.StorageUiApi;
 import com.gtnhrts.ui.screen.Builder3DHud.HudLogic;
 import com.gtnhrts.world.BlockPos3;
@@ -21,6 +22,7 @@ class StorageListEditingTest {
     @BeforeEach
     @AfterEach
     void reset() {
+        RegionDrawDraft.clear();
         StorageAccessConfig.get().clearMemory();
         PassiveBlacklistStore.get().clearAllInMemory();
     }
@@ -78,6 +80,30 @@ class StorageListEditingTest {
     }
 
     @Test
+    void builderEditsOnlyTheSelectedListForSingleBlocksAndBoxes() {
+        var cfg = StorageAccessConfig.get();
+        cfg.ensureLoadedFor("builder_rules_test", 0);
+        cfg.setMachineMode(StorageAccessConfig.MachineMode.WHITELIST);
+        var machine = StorageListRow.Kind.MACHINE_ALLOW;
+        var storageRule = StorageListRow.Kind.WHITELIST;
+        machine.editBlock(target, false);
+        assertEquals(StorageAccessConfig.MachineRule.WHITELIST, cfg.machineRule(target));
+        assertFalse(cfg.isInStorageWhitelist(target));
+        storageRule.editBlock(target, false);
+        machine.editBlock(target, true);
+        assertTrue(cfg.isInStorageWhitelist(target));
+        assertEquals(StorageAccessConfig.MachineRule.DEFAULT, cfg.machineRule(target));
+        var deny = StorageListRow.Kind.MACHINE_DENY;
+        RegionDrawDraft.beginStorageRegion(deny.target, "排除区");
+        assertTrue(RegionDrawDraft.commitActive(target, next).ok);
+        assertEquals(StorageAccessConfig.MachineRule.BLACKLIST, cfg.machineRule(next));
+        assertFalse(cfg.isInStorageBlacklist(next));
+        storageRule.editBlock(target, true);
+        assertEquals(StorageAccessConfig.MachineRule.BLACKLIST, cfg.machineRule(target));
+        assertFalse(cfg.isInStorageWhitelist(target));
+    }
+
+    @Test
     void removingOneMarkDoesNotEraseOverlappingMachineStorageOrProtectionRules() {
         StorageAccessConfig cfg = StorageAccessConfig.get();
         storage.addPassiveBlock(target);
@@ -97,6 +123,31 @@ class StorageListEditingTest {
                 .findFirst().orElseThrow().remove(storage).ok);
         assertFalse(cfg.hasMachineWhitelist());
         assertTrue(storage.isInWhitelist(target));
+    }
+
+    @Test
+    void renameAndDeleteTargetOnlyTheChosenRule() {
+        var cfg = StorageAccessConfig.get();
+        var allow = StorageAccessConfig.MachineRule.WHITELIST;
+        cfg.setMachineRule(target, allow);
+        var old = StorageListRow.all(storage, cfg).get(0);
+        cfg.addMachineRegion(allow, "车间", target, next);
+        assertFalse(old.rename(cfg, "旧单点"));
+        assertFalse(old.remove(storage).ok);
+        storage.addBlacklistRegion("原料", target, next);
+        var rows = StorageListRow.all(storage, cfg);
+        assertEquals(2, rows.size());
+        for (var row : rows) {
+            assertFalse(row.rename(cfg, "  "));
+            assertTrue(row.rename(cfg, "新" + row.label()));
+            assertFalse(row.remove(storage).ok);
+        }
+        rows = StorageListRow.all(storage, cfg);
+        assertEquals("新原料", rows.get(0).label());
+        assertEquals("新车间", rows.get(1).label());
+        assertTrue(rows.get(1).remove(storage).ok);
+        assertFalse(cfg.hasMachineWhitelist());
+        assertTrue(storage.isInBlacklist(target));
     }
 
     @Test

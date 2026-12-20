@@ -4,6 +4,7 @@ import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
+import com.gtnhrts.building.topdown.util.RtsPinyinSearch;
 import com.gtnhrts.client.RtsI18n;
 import com.gtnhrts.features.crops.CropBreeding;
 
@@ -457,7 +458,7 @@ public final class AiToolSchema {
     }
 
     /**
-     * 纯 Java 模糊搜索相关度评分器，同时支持中英文显示名称与注册表 ID。
+     * 物品搜索评分器，支持显示名、拼音、首字母和注册表 ID。
      * 若物品与 {@code query} 不匹配则返回 {@code <= 0}。
      */
     public static int scoreItemSearchMatch(String query,
@@ -477,8 +478,7 @@ public final class AiToolSchema {
     }
 
     /**
-     * 面向预归一化目录条目的零分配评分器（供 {@code CraftingUiApi.searchItems} 使用，
-     * 可在约 2ms 内扫描 50,000+ 个 GTNH 可合成产物且无逐条目 {@code StringBuilder} GC 开销）。
+     * 对预归一化目录评分，查询拆词只需在扫描目录前执行一次。
      */
     public static int scorePreNormalizedItemSearchMatch(String q,
                                                         String[] tokens,
@@ -499,13 +499,15 @@ public final class AiToolSchema {
             score = 5000 - Math.min(400, (disp.length() - q.length()) * 15);
         } else if (disp.contains(q)) {
             score = 3000 - Math.min(400, (disp.length() - q.length()) * 10);
+        } else if (tokens == null && RtsPinyinSearch.matchesPinyin(disp, q)) {
+            score = 2550 - Math.min(300, disp.length() * 8);
         } else if (reg.contains(q) || regMeta.contains(q)) {
             score = 2200;
         } else if (tokens != null && tokens.length > 1) {
             boolean allMatch = true;
             for (String tok : tokens) {
                 if (tok == null || tok.isEmpty()) continue;
-                if (!disp.contains(tok) && !reg.contains(tok)) {
+                if (!disp.contains(tok) && !reg.contains(tok) && !RtsPinyinSearch.matchesPinyin(disp, tok)) {
                     allMatch = false;
                     break;
                 }

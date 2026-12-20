@@ -35,7 +35,7 @@ public final class RecipeTreeSummary {
         Map<ItemKey, Integer> gaps = new LinkedHashMap<>();
         Map<String, Integer> runs = new LinkedHashMap<>();
         if (plan.success) {
-            // 分波制作时树上可能只展示最后一波的子节点，必须按全部实际工序计数。
+            // 按实际工序的执行顺序抵扣前序产物和返还容器。
             Map<ItemKey, Integer> produced = new HashMap<>();
             Set<ItemKey> tools = new HashSet<>();
             ItemKey output = plan.rootTree == null ? plan.target : plan.rootTree.item;

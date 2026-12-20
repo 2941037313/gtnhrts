@@ -60,8 +60,12 @@ class WaterBucketOrderTest {
     void onePhysicalBucketCanBeRefilledSixteenTimes() {
         ProductionPlan plan = plan(Map.of(pulp, 128, empty, 1), true);
         assertTrue(plan.success, plan.summary);
+        assertEquals(1, plan.baseResourcesUsed.get(empty));
         assertEquals(16, plan.stages.stream().filter(s -> s.recipe.kind == RecipeStep.Kind.WATER_FILL)
                 .mapToInt(s -> s.batches).sum());
+        RecipeTreeNode water = plan.rootTree.children.stream().filter(n -> n.item.equals(full)).findFirst().orElseThrow();
+        assertEquals(16, water.batches);
+        assertEquals(1, water.children.get(0).requiredCount);
         ProductionPlan shortPulp = plan(Map.of(full, 1), true);
         assertFalse(shortPulp.success);
         assertTrue(shortPulp.missing.stream().noneMatch(m -> m.item.equals(empty)), shortPulp.summary);

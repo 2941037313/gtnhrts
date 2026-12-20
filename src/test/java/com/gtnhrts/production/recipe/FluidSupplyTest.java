@@ -153,6 +153,93 @@ class FluidSupplyTest {
         assertEquals(EXTRACTOR, fromSnow.rootTree.recipe.machineId);
     }
 
+    private static final ItemKey DISTILLED = ItemKey.fluid("ic2distilledwater");
+    private static final ItemKey BLANK = ItemKey.of("test:blank");
+    private static final ItemKey SLICE = ItemKey.of("test:slice");
+    private static final ItemKey ASSEMBLY = ItemKey.of("test:assembly");
+    private static final ItemKey INGOT = ItemKey.of("test:ingot");
+
+    private RecipeStep cuttingRoutes() {
+        String cutter = "gt.recipe.cuttingsaw";
+        String freezer = "gt.recipe.fluidsolidifier";
+        String canner = "gt.recipe.canner";
+        String press = "gt.recipe.bender";
+        for (String id : Arrays.asList(cutter, freezer, canner, press, REACTOR)) machine(id);
+        ItemKey mold = ItemKey.of("test:block_mold");
+        ItemKey snow = ItemKey.of("minecraft:snow");
+        ItemKey cell = ItemKey.of("IC2:itemCellEmpty#fluid=water");
+        ItemKey empty = new ItemKey("IC2:itemCellEmpty", 0, "空单元", Set.of("cellEmpty"));
+        add(freezer, snow, 1, IngredientSpec.nonConsumedCatalyst(mold), consumed(DISTILLED, 1000));
+        add(canner, cell, 1, consumed(snow, 1), consumed(empty, 1));
+        addWithExtra(canner, WATER, 1000, empty, 1, consumed(cell, 1));
+        add(press, BLANK, 1, consumed(INGOT, 1));
+        RecipeStep plain = add(cutter, SLICE, 1, consumed(BLANK, 1), consumed(WATER, 100));
+        add(cutter, SLICE, 1, consumed(BLANK, 1), consumed(DISTILLED, 75));
+        add(REACTOR, ASSEMBLY, 1, consumed(SLICE, 1));
+        stock.put(mold, 1);
+        stock.put(empty, 1);
+        stock.put(DISTILLED, 1000);
+        stock.put(INGOT, 2);
+        return plain;
+    }
+
+    @Test
+    void nestedCutterUsesDistilledStockWithoutFreezingItIntoSnow() {
+        cuttingRoutes();
+        ProductionPlan result = plan(ASSEMBLY, 2);
+        assertTrue(result.success, result.summary);
+        assertEquals(150, result.baseResourcesUsed.get(DISTILLED), result.summary);
+        assertEquals(3, result.stages.size());
+    }
+
+    @Test
+    void cutterPreviewAndChoicesPreferStockedFluidWhileBlankIsMissing() {
+        RecipeStep plain = cuttingRoutes();
+        stock.remove(INGOT);
+        ProductionPlan result = plan(SLICE, 2);
+        gap(result, INGOT, 2);
+        assertSame(recipes.get(SLICE).get(1), result.rootTree.recipe);
+        List<RecipeStep> choices = ProductionPlanner.recipeChoiceCandidates(SLICE, 2, stock, stations, source, null);
+        assertEquals(2, choices.size());
+        assertSame(plain, choices.get(1));
+    }
+
+    @Test
+    void partialDistilledStockDoesNotCoverTheWholeCuttingOrder() {
+        RecipeStep plain = cuttingRoutes();
+        stock.put(DISTILLED, 149);
+        stock.put(ItemKey.of("minecraft:snow"), 1);
+        ProductionPlan result = plan(SLICE, 2);
+        assertTrue(result.success, result.summary);
+        assertSame(plain, result.rootTree.recipe);
+        assertFalse(result.baseResourcesUsed.containsKey(DISTILLED));
+    }
+
+    @Test
+    void waterOnlyCutterStillNeedsAnActualWaterSource() {
+        RecipeStep plain = cuttingRoutes();
+        recipes.put(SLICE, Collections.singletonList(plain));
+        ProductionPlan result = plan(SLICE, 2);
+        assertTrue(result.success, result.summary);
+        assertEquals(1000, result.baseResourcesUsed.get(DISTILLED));
+        recipes.remove(WATER);
+        gap(plan(SLICE, 2), WATER, 200);
+    }
+
+    @Test
+    void cutterHonorsExplicitWaterAndUsesCheapWaterWhenAlreadyStocked() {
+        RecipeStep plain = cuttingRoutes();
+        pins.put(SLICE.canonicalKey(), PinnedRecipeSpec.encodeIndexedChoice(plain));
+        ProductionPlan pinned = plan(SLICE, 2);
+        assertTrue(pinned.success, pinned.summary);
+        assertEquals(1000, pinned.baseResourcesUsed.get(DISTILLED));
+        pins.clear();
+        stock.put(WATER, 200);
+        ProductionPlan stocked = plan(ASSEMBLY, 2);
+        assertTrue(stocked.success, stocked.summary);
+        assertEquals(200, stocked.baseResourcesUsed.get(WATER));
+    }
+
     @Test
     void gasRoutesUseWaterOrAirInsteadOfDemandingRareCells() {
         String electro = "gt.recipe.electrolyzer";

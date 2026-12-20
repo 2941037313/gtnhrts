@@ -2,7 +2,7 @@ package com.gtnhrts.features.crops;
 
 import com.gtnhrts.features.crops.CropsNhPlanner.CropMutationEdge;
 import com.gtnhrts.features.crops.CropsNhPlanner.MutationPoolDef;
-import com.gtnhrts.production.recipe.ItemKeyAdapter;
+import com.gtnhrts.production.recipe.CropSeedKey;
 import java.util.*;
 import java.util.function.Predicate;
 
@@ -20,8 +20,8 @@ final class CropInheritance {
         var stock = new CropInheritance(goal);
         for (var e : survey.stock().entrySet()) {
             if (e.getValue() <= 0 || !e.getKey().registryId.contains("#seed=")) continue;
-            var bag = ItemKeyAdapter.toStack(e.getKey());
-            stock.add(CropsNhRegistryBridge.identifySeedCropId(bag),CropsNhRegistryBridge.readSeedStatsFromStack(bag),e.getValue());
+            var bag = CropSeedKey.fromKey(e.getKey());
+            if (bag != null) stock.add(bag.getString("crop"),CropsNhRegistryBridge.readSeedStats(bag),e.getValue());
         }
         survey.seeds().forEach((id,n) -> {
             int other = n - stock.counts.getOrDefault(normalizeId(id),0);

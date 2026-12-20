@@ -5,14 +5,11 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
-import java.util.HashMap;
-import java.util.Collections;
 import java.util.Locale;
-import java.util.Map;
 
 public final class RtsPinyinSearch {
     private static final String DICT_PATH = "/assets/rtsbuilding/pinyin/data.txt";
-    private static final Map<Character, String[]> PINYIN_BY_CHAR = loadDictionary();
+    private static final String[][] PINYIN_BY_CHAR = loadDictionary();
 
     private RtsPinyinSearch() {
     }
@@ -31,88 +28,59 @@ public final class RtsPinyinSearch {
         if (text.toLowerCase(Locale.ROOT).contains(normalizedQuery)) {
             return true;
         }
-        if (matchesInitials(text, normalizedQuery)) {
-            return true;
-        }
-        for (int i = 0; i < text.length(); i++) {
-            if (matchesFrom(text, i, normalizedQuery, 0)) {
-                return true;
-            }
-        }
-        return false;
+        return matchesPinyin(text, normalizedQuery);
     }
 
     private static boolean containsCjk(String text) {
         for (int i = 0; i < text.length(); i++) {
-            Character.UnicodeScript script = Character.UnicodeScript.of(text.charAt(i));
-            if (script == Character.UnicodeScript.HAN) {
-                return true;
-            }
+            if (PINYIN_BY_CHAR[text.charAt(i)] != null) return true;
         }
         return false;
     }
 
-    private static boolean matchesFrom(String text, int textIndex, String query, int queryIndex) {
-        if (queryIndex >= query.length()) {
-            return true;
-        }
-        if (textIndex >= text.length()) {
-            return false;
-        }
-        char ch = text.charAt(textIndex);
-        String[] pinyins = PINYIN_BY_CHAR.get(ch);
-        if (pinyins != null) {
-            for (String pinyin : pinyins) {
-                if (matchesTokenOption(text, textIndex, query, queryIndex, pinyin)) {
-                    return true;
-                }
-            }
-        }
-        String literal = normalizeLiteral(ch);
-        return !literal.isEmpty() && matchesTokenOption(text, textIndex, query, queryIndex, literal);
-    }
-
-    private static boolean matchesTokenOption(String text, int textIndex, String query, int queryIndex, String option) {
-        if (option == null || option.isEmpty()) {
-            return false;
-        }
-        String remaining = query.substring(queryIndex);
-        if (option.startsWith(remaining)) {
-            return true;
-        }
-        return query.startsWith(option, queryIndex)
-                && matchesFrom(text, textIndex + 1, query, queryIndex + option.length());
-    }
-
-    private static boolean matchesInitials(String text, String query) {
-        if (query.length() > text.length()) {
-            return false;
-        }
-        StringBuilder initials = new StringBuilder(text.length());
+    /** 查询已转为小写。直接查字音表，扫描合成目录时不为每个物品构造拼音串。 */
+    public static boolean matchesPinyin(String text, String query) {
+        if (text == null || query == null || query.isEmpty()) return false;
+        char first = query.charAt(0);
         for (int i = 0; i < text.length(); i++) {
             char ch = text.charAt(i);
-            String[] pinyins = PINYIN_BY_CHAR.get(ch);
-            if (pinyins != null && pinyins.length > 0 && !pinyins[0].isEmpty()) {
-                initials.append(pinyins[0].charAt(0));
+            String[] readings = PINYIN_BY_CHAR[ch];
+            if (readings == null && Character.toLowerCase(ch) != first) continue;
+            if (matchesFrom(text, i, query, 0, false, false)
+                    || matchesFrom(text, i, query, 0, true, false)) return true;
+        }
+        return false;
+    }
+
+    // 全拼和首字母分开匹配。两种都尝试多音字的所有读音，例如铅锭 qian ding / qd。
+    private static boolean matchesFrom(String text, int start, String query, int offset,
+                                       boolean initials, boolean usedPinyin) {
+        for (int i = start; i < text.length(); i++) {
+            char ch = text.charAt(i);
+            char next = query.charAt(offset);
+            if (Character.toLowerCase(ch) == next) {
+                if (++offset == query.length()) return usedPinyin;
                 continue;
             }
-            String literal = normalizeLiteral(ch);
-            if (!literal.isEmpty()) {
-                initials.append(literal.charAt(0));
+            String[] readings = PINYIN_BY_CHAR[ch];
+            if (readings == null) {
+                if (!Character.isLetterOrDigit(ch)) continue;
+                return false;
             }
+            for (String reading : readings) {
+                if (reading.charAt(0) != next) continue;
+                int len = initials ? 1 : Math.min(reading.length(), query.length() - offset);
+                if (!query.regionMatches(offset, reading, 0, len)) continue;
+                if (offset + len == query.length()
+                        || matchesFrom(text, i + 1, query, offset + len, initials, true)) return true;
+            }
+            return false;
         }
-        return initials.indexOf(query) >= 0;
+        return false;
     }
 
-    private static String normalizeLiteral(char ch) {
-        if (Character.isLetterOrDigit(ch)) {
-            return String.valueOf(Character.toLowerCase(ch));
-        }
-        return "";
-    }
-
-    private static Map<Character, String[]> loadDictionary() {
-        Map<Character, String[]> result = new HashMap<>();
+    private static String[][] loadDictionary() {
+        String[][] result = new String[Character.MAX_VALUE + 1][];
         try (InputStream in = RtsPinyinSearch.class.getResourceAsStream(DICT_PATH)) {
             if (in == null) {
                 return result;
@@ -124,12 +92,12 @@ public final class RtsPinyinSearch {
                 }
             }
         } catch (IOException ignored) {
-            return Collections.emptyMap();
+            return new String[Character.MAX_VALUE + 1][];
         }
         return result;
     }
 
-    private static void parseDictionaryLine(String line, Map<Character, String[]> into) {
+    private static void parseDictionaryLine(String line, String[][] into) {
         if (line == null || line.length() < 4) {
             return;
         }
@@ -160,7 +128,7 @@ public final class RtsPinyinSearch {
         if (count > 0) {
             String[] pinyins = new String[count];
             System.arraycopy(normalized, 0, pinyins, 0, count);
-            into.put(ch, pinyins);
+            into[ch] = pinyins;
         }
     }
 

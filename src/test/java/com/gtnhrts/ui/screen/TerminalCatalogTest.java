@@ -36,6 +36,18 @@ class TerminalCatalogTest {
         assertTrue(grid.pitch() * grid.visible() <= 202);
     }
 
+    @Test void pinyinWorksWithoutRecipeHitsAndKeepsFilters() {
+        for (String q : List.of("tieding", "TD", "tie d", "tied", "铁ding", "铁锭", "iron_ingot")) {
+            assertEquals(List.of(new Row(iron, 52, true)),
+                    rows(stock, patterns, List.of(), q, Filter.STOCK, Sort.COUNT), q);
+        }
+        assertEquals(List.of(new Row(circuit, 0, true)),
+                rows(stock, patterns, List.of(), "dl", Filter.PATTERNS, Sort.NAME));
+        assertTrue(rows(stock, patterns, List.of(), "dianlu", Filter.STOCK, Sort.COUNT).isEmpty());
+        assertEquals(List.of(new Row(water, 4000, false)),
+                rows(stock, patterns, List.of(), "shui", Filter.FLUIDS, Sort.MOD));
+    }
+
     @Test void resizingDoesNotDivideByZeroOrExposeInvisibleSlots() {
         for (int width = 0; width < 96; width++) {
             var grid = Grid.fit(width, 0);

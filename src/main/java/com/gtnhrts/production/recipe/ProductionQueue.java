@@ -558,22 +558,26 @@ public final class ProductionQueue {
         selectedIndex = -1;
     }
 
-    /**
-     * Resolves a user-pinned recipe spec for {@code target} from {@code pins}, supporting exact canonical keys,
-     * Tinkers' Smeltery fluid ({@code ticfluid:*}) &harr; standard fluid ({@code fluid:*}) equivalence, and
-     * wildcard metadata ({@code reg@32767}) &harr; concrete metadata ({@code reg@meta}) lookups.
-     */
+    /** 兼容旧版用另一种流体键保存的钉选。只有配方的实际产出位置相同才能借用。 */
+    private static String compatibleFluidPin(Map<String, String> pins, ItemKey target) {
+        String otherKey = target.isSmelteryFluid()
+                ? ItemKey.FLUID_PREFIX + target.getSmelteryFluidName() + "@0"
+                : ItemKey.SMELTERY_FLUID_PREFIX + target.getFluidName() + "@0";
+        String pin = pins.get(otherKey);
+        if (pin == null || pin.isEmpty()) return null;
+        String machine = PinnedRecipeSpec.machineIdOf(pin);
+        boolean furnace = "tconstruct:smeltery".equals(machine)
+                || machine.startsWith("tic_melt:") || machine.startsWith("tic_alloy:");
+        return target.isSmelteryFluid() == furnace ? pin : null;
+    }
+
     public static String lookupPinnedValue(Map<String, String> pins, ItemKey target) {
         if (pins == null || pins.isEmpty() || target == null) return null;
         String exact = pins.get(target.canonicalKey());
         if (exact != null && !exact.isEmpty()) return exact;
 
-        if (target.isSmelteryFluid()) {
-            String alt = pins.get(ItemKey.FLUID_PREFIX + target.getSmelteryFluidName() + "@0");
-            if (alt != null && !alt.isEmpty()) return alt;
-        } else if (target.isFluid()) {
-            String alt = pins.get(ItemKey.SMELTERY_FLUID_PREFIX + target.getFluidName() + "@0");
-            if (alt != null && !alt.isEmpty()) return alt;
+        if (target.isSmelteryFluid() || target.isFluid()) {
+            return compatibleFluidPin(pins, target);
         } else {
             if (target.meta != ItemKey.WILDCARD_META) {
                 String wild = pins.get(target.registryId + "@" + ItemKey.WILDCARD_META);
@@ -599,15 +603,7 @@ public final class ProductionQueue {
         if (pins == null || pins.isEmpty() || alt == null) return false;
         String exact = pins.get(alt.canonicalKey());
         if (exact != null && !exact.isEmpty()) return true;
-        if (alt.isSmelteryFluid()) {
-            String fl = pins.get(ItemKey.FLUID_PREFIX + alt.getSmelteryFluidName() + "@0");
-            return fl != null && !fl.isEmpty();
-        }
-        if (alt.isFluid()) {
-            String fl = pins.get(ItemKey.SMELTERY_FLUID_PREFIX + alt.getFluidName() + "@0");
-            return fl != null && !fl.isEmpty();
-        }
-        return false;
+        return (alt.isSmelteryFluid() || alt.isFluid()) && compatibleFluidPin(pins, alt) != null;
     }
 
     public void pinRecipe(ItemKey item, String machineOrRecipeId) {

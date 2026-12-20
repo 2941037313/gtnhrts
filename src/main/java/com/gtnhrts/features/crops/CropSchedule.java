@@ -41,7 +41,14 @@ final class CropSchedule {
     private final Map<String,Integer> portable;
     private final List<String> notes = new ArrayList<>();
 
+    private final java.util.function.Predicate<String> hasBag;
+
     CropSchedule(List<Field> fields, Map<String,Integer> portable) {
+        this(fields, portable, id -> true);
+    }
+
+    CropSchedule(List<Field> fields, Map<String,Integer> portable, java.util.function.Predicate<String> hasBag) {
+        this.hasBag = hasBag;
         this.fields = fields.stream().filter(Field::loaded).toList();
         this.portable = new LinkedHashMap<>();
         portable.forEach((k,v) -> this.portable.merge(normalizeId(k), v, Math::max));
@@ -75,7 +82,8 @@ final class CropSchedule {
         boolean inherit = mode == CropPageState.Mode.IMPROVE && route.inherit();
         if (known(goal) && !inherit) {
             Work kind = switch (mode) {
-                case SEED -> Work.COLLECT;
+                // 只有原版替代种时，先种出一株再用铲子收取真正的种子袋。
+                case SEED -> growing(goal) != null || hasBag.test(goal) ? Work.COLLECT : Work.MULTIPLY;
                 case LEVEL, IMPROVE -> Work.LEVEL;
                 case BULK -> Work.MULTIPLY;
             };

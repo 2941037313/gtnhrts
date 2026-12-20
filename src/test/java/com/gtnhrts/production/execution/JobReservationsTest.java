@@ -16,6 +16,8 @@ import java.util.Map;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 
 class JobReservationsTest {
     private static PlannedStage stage(int index, ItemKey input, int amount, ItemKey output) {
@@ -24,6 +26,30 @@ class JobReservationsTest {
                 Collections.emptyList(), false, output, 1, Collections.emptyList());
         return new PlannedStage(index, recipe, null, 1, 1, Collections.singletonMap(input, amount),
                 Collections.emptyList(), index == 0 ? Collections.emptySet() : Collections.singleton(0));
+    }
+
+    @Test
+    void replaceWornMortarOnlyWithTheCompletedRecipeAndSpareMaterials() {
+        ItemKey mortar = ItemKey.of("gregtech:gt.metatool.01", 24);
+        ItemKey stone = ItemKey.of("minecraft:stone");
+        ItemKey iron = ItemKey.of("minecraft:iron_ingot");
+        ItemKey target = ItemKey.of("test:target");
+        RecipeStep recipe = new RecipeStep("mortar", RecipeStep.Kind.CRAFTING_3X3, "craft", 0, -1, 1,
+                Arrays.asList(IngredientSpec.consumed(stone, 5), IngredientSpec.consumed(iron, 2)),
+                Collections.emptyList(), false, mortar, 1, Collections.emptyList());
+        PlannedStage make = new PlannedStage(0, recipe, null, 1, 1, Map.of(stone, 5, iron, 2), Collections.emptyList());
+        ProductionPlan plan = ProductionPlan.ok(target, 1, Arrays.asList(make, stage(1, iron, 3, target)),
+                Map.of(), Map.of(), null);
+        boolean[] done = {false, false};
+        JobReservations reservations = new JobReservations(plan, done, Map.of());
+        Map<ItemKey, Integer> enough = Map.of(stone, 5, iron, 5);
+        assertNull(reservations.replacementTool(mortar, enough));
+        done[0] = true;
+        assertSame(make, reservations.replacementTool(mortar, enough));
+        assertNull(reservations.replacementTool(mortar, Map.of(stone, 5, iron, 4)));
+        assertNull(reservations.replacementTool(mortar, Map.of(stone, 4, iron, 5)));
+        assertNull(reservations.replacementTool(mortar, Map.of(stone, 5, iron, 5, mortar, 1)));
+        assertNull(reservations.replacementTool(ItemKey.of("gregtech:gt.metatool.01", 12), enough));
     }
 
     @Test

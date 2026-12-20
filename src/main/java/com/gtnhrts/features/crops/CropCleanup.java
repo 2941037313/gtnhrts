@@ -4,6 +4,7 @@ import com.gtnhrts.GtnhRtsMod;
 import com.gtnhrts.features.crops.CropsNhPlanner.CropPlotState;
 import com.gtnhrts.mixin.early.MixinPlayerControllerMP;
 import com.gtnhrts.navigation.NavigationEngine;
+import com.gtnhrts.production.execution.HeadlessContainerHelper;
 import com.gtnhrts.navigation.control.NavigationInputBridge;
 import com.gtnhrts.navigation.control.InputOverrideHandler;
 import com.gtnhrts.world.BlockPos3;
@@ -13,13 +14,13 @@ import net.minecraft.tileentity.TileEntity;
 
 import java.util.List;
 
-/** 一次只拆一根已确认的病架。重新扫田，直到没有新传染的病株才重新排田。 */
+/** 优先治疗。无药时只清理有备用种或健康同种植株的病架。 */
 final class CropCleanup {
     enum Result { CLEAR, WORKING, REPLAN, PAUSE }
 
     private BlockPos3 target;
     private TileEntity original;
-    private int ticks, settle, nextScan;
+    private int ticks, settle, nextScan, cureWait;
     private boolean started, dirty;
     String status = "";
 
@@ -37,7 +38,7 @@ final class CropCleanup {
         started = false;
         original = null;
         target = null;
-        ticks = 0;
+        ticks = cureWait = 0;
     }
 
     void cancel(Minecraft mc) {
@@ -91,6 +92,11 @@ final class CropCleanup {
             dirty = true;
             return Result.WORKING;
         }
+        if (cureWait > 0) {
+            if (--cureWait > 0) return Result.WORKING;
+            status = "治疗后仍未恢复，已保留病株 @" + pos + "，请检查权限或治疗剂";
+            return Result.PAUSE;
+        }
         if (++ticks > 240) {
             status = "无法清理病架，已暂停。请检查干燥通道和权限 @" + pos;
             return Result.PAUSE;
@@ -102,9 +108,47 @@ final class CropCleanup {
         }
         if (!started) {
             NavigationEngine.get().cancel();
+            if (mc.thePlayer.isSneaking()) {
+                status = "等待松开潜行，再处理病株 @" + pos;
+                return Result.WORKING;
+            }
+            var inventory = mc.thePlayer.inventory.mainInventory;
+            for (int i = 0; i < inventory.length; i++) {
+                if (!CropsNhRegistryBridge.isPlantCure(inventory[i])) continue;
+                status = "治疗病株 @" + pos;
+                if (i >= 9) {
+                    if (!HeadlessContainerHelper.swapMainInventoryToHotbar(mc,i,4)) {
+                        status = "请把植物治疗剂移到快捷栏，再恢复育种";
+                        return Result.PAUSE;
+                    }
+                    settle = 4;
+                    return Result.WORKING;
+                }
+                mc.thePlayer.inventory.currentItem = i;
+                mc.playerController.updateController();
+                if (!CropsNhRegistryBridge.isPlantCure(mc.thePlayer.getHeldItem())
+                        || !NavigationEngine.get().input().rightClickBlockNow(mc,aim)) {
+                    status = "无法使用植物治疗剂，已保留病株 @" + pos;
+                    return Result.PAUSE;
+                }
+                cureWait = 40;
+                return Result.WORKING;
+            }
+            for (var field : fields) {
+                if (field.containsCropPos(pos) && CropSeedBank.lastPlant(mc,
+                        CropsNhAutoController.scanFarmPlotsInZone(mc.theWorld,field), live)) {
+                    status = "保留生病的独苗 " + CropsNhRegistryBridge.cropName(live.cropId)
+                            + " @" + pos + "，请带上植物治疗剂或同种种子袋再继续";
+                    return Result.PAUSE;
+                }
+            }
             // 只使用单格园艺铲或非破坏类物品，避开范围工具。
             int spade = CropsNhAutoController.findSpadeHotbarSlot(mc,true);
             if (spade == -2) return Result.WORKING;
+            if (spade == -3) {
+                status = "请把园艺铲移到快捷栏，再恢复育种";
+                return Result.PAUSE;
+            }
             if (spade >= 0) {
                 mc.thePlayer.inventory.currentItem = spade;
                 mc.playerController.updateController();
@@ -128,7 +172,7 @@ final class CropCleanup {
         var controller = (MixinPlayerControllerMP) mc.playerController;
         controller.gtnhrts$syncCurrentPlayItem();
         if (!controller.gtnhrts$isHittingBlock()) {
-            CropsNhAutoController.syncLookAndClickBlock(mc,NavigationEngine.get().input(),aim,false);
+            CropsNhAutoController.syncLookAndClickBlock(mc,NavigationEngine.get().input(),aim);
         } else {
             mc.playerController.onPlayerDamageBlock(pos.x,pos.y,pos.z,aim.hit.sideHit);
             mc.thePlayer.swingItem();

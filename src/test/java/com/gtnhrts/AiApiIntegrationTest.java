@@ -89,6 +89,15 @@ class AiApiIntegrationTest {
     }
 
     @Test
+    void itemSearchRecognizesPinyinAndInitials() {
+        for (String q : List.of("qianDing", "qd", "qian ding", "铅ding", "qian锭")) {
+            assertTrue(AiToolSchema.scoreItemSearchMatch(q, "§7铅§f锭", "gt:material", 2, true, 0) > 0, q);
+        }
+        assertTrue(AiToolSchema.scoreItemSearchMatch("lv zzj", "基础组装机 (LV)", "gt:machine", 1, true, 0) > 0);
+        assertEquals(0, AiToolSchema.scoreItemSearchMatch("tieding", "铜锭", "gt:material", 1, true, 0));
+    }
+
+    @Test
     void openAiCompatClientExecutesMultiRoundToolCallingAgainstMockLlmServer() throws Exception {
         AtomicInteger callCount = new AtomicInteger(0);
         HttpServer mockLlm = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 8);

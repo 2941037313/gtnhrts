@@ -49,6 +49,30 @@ class WorkAreaDraftTest {
     }
 
     @Test
+    void machineDraftsUseTheRightColorAndOnlyWriteToTheirStartingDimension() {
+        access.ensureLoadedFor("workarea_test", 0);
+        for (var kind : new RegionDrawDraft.TargetKind[]{RegionDrawDraft.TargetKind.MACHINE_WHITELIST,
+                RegionDrawDraft.TargetKind.MACHINE_BLACKLIST}) {
+            boolean allow = kind == RegionDrawDraft.TargetKind.MACHINE_WHITELIST;
+            var rule = allow ? StorageAccessConfig.MachineRule.WHITELIST : StorageAccessConfig.MachineRule.BLACKLIST;
+            var draft = RegionDrawDraft.beginStorageRegion(kind, "  化工线  ");
+            assertEquals(allow ? "whitelist" : "blacklist", draft.previewColorKind());
+            assertEquals(draft.previewColorKind(), Builder3DHud.HudLogic.regionColorKindForDraft(kind.name(), "line"));
+            assertTrue(RegionDrawDraft.commitActive(a, b).ok);
+            assertEquals("化工线", access.machineRegions(rule).get(0).label);
+            assertEquals(rule, access.machineRule(a));
+            assertEquals(rule, access.machineRule(b));
+            assertTrue(access.machineMarks(rule).isEmpty());
+            assertFalse(access.hasAnyWhitelistEntries());
+            assertTrue(access.getBlacklistRegions().isEmpty());
+        }
+        RegionDrawDraft.beginStorageRegion(RegionDrawDraft.TargetKind.MACHINE_WHITELIST, "跨维度");
+        access.ensureLoadedFor("workarea_test", 1);
+        assertEquals("WORLD_CHANGED", RegionDrawDraft.commitActive(a, b).code);
+        assertFalse(access.hasMachineWhitelist());
+    }
+
+    @Test
     void preventsSavingToAnotherWorldOrDimension() {
         access.ensureLoadedFor("workarea_test", 0);
         RegionDrawDraft draft = RegionDrawDraft.beginWorkArea("机器", AreaScope.MACHINES);

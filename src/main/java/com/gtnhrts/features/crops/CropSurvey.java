@@ -34,6 +34,10 @@ record CropSurvey(List<Field> fields, Map<String,Integer> seeds, Set<String> pla
         return new CropSurvey(List.copyOf(fields),Map.copyOf(portable),Set.copyOf(live),Collections.unmodifiableMap(items),goal);
     }
 
+    boolean hasBag(String crop) {
+        return CropSeedBank.hasBag(stock, crop);
+    }
+
     Set<String> owned() {
         Set<String> owned = new LinkedHashSet<>(seeds.keySet());
         owned.addAll(planted);

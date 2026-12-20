@@ -15,6 +15,17 @@ class CraftResupplyTest {
     }
 
     @Test
+    void waitForFinalInventoryGridResultToSettleBeforeDispatchingItsConsumer() {
+        assertTrue(waitForInventorySync(true, 5, 1, 1, 1));
+        assertTrue(waitForInventorySync(true, 1, 8, 4, 2));
+        assertFalse(waitForInventorySync(true, 0, 1, 1, 1));
+        assertFalse(waitForInventorySync(true, 0, 0, 1, 1));
+        assertTrue(waitForInventorySync(true, 1, 0, 1, 1));
+        assertFalse(waitForInventorySync(true, 5, 4, 4, 2));
+        assertFalse(waitForInventorySync(false, 5, 1, 1, 1));
+    }
+
+    @Test
     void lostWindowOnlyReopensLocallyBeforeAnOutputAttempt() {
         assertTrue(canReopenBeforeResultClick(-1, 0, true));
         assertFalse(canReopenBeforeResultClick(0, 6, true));

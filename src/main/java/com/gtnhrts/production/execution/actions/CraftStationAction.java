@@ -77,6 +77,14 @@ public final class CraftStationAction implements IExecutionStep {
             return Math.max(1, Math.min(rem, Math.min(toolCap, fitCap)));
         }
 
+        static boolean waitForInventorySync(boolean inventoryGrid, int ticksLeft, int gainedItems,
+                                            int perBatch, int remainingBatches) {
+            if (ticksLeft <= 0) return false;
+            if (gainedItems <= 0) return true;
+            // 背包最后一次点击可能先出现客户端预测的产物，等同步窗口结束再交给下道工序。
+            return inventoryGrid && gainedItems >= (long) Math.max(1, perBatch) * remainingBatches;
+        }
+
         public static int resolveCompletedBatches(int gainedItems,
                                                   int primaryOutputCount,
                                                   boolean resultSlotStillHasStack) {
@@ -527,12 +535,19 @@ public final class CraftStationAction implements IExecutionStep {
                     pendingCraftSettleTicks--;
                     int afterCount = countOutputInPlayerInv(mc, stage.recipe.primaryOutput);
                     int gainedItems = pendingCraftBeforeCount >= 0 ? Math.max(0, afterCount - pendingCraftBeforeCount) : 0;
-                    // 一旦检测到背包新增产物 gainedItems > 0 立即提前结束等待；回退前则跑满完整同步等待预算！
-                    if (gainedItems > 0 || pendingCraftSettleTicks == 0) {
+                    if (!BatchSafetyPolicy.waitForInventorySync(station == null, pendingCraftSettleTicks,
+                            gainedItems, stage.recipe.primaryOutputCount, stage.batches - batchesCompleted)) {
                         ContainerSlotAdapter curSlots = inspectActive(mc, open);
                         boolean outStillPresent = curSlots.craftResultSlot != null
                                 && curSlots.craftResultSlot.getHasStack()
                                 && matchesCraftOutput(curSlots.craftResultSlot.getStack(), stage.recipe.primaryOutput);
+                        if (station == null && gainedItems == 0 && !outStillPresent) {
+                            // 背包合成没有外部收料槽。空输出格不能证明产物已到手，交回库存复核，避免重复点击。
+                            failureReason = "Crafting recipe output did not appear in inventory for "
+                                    + stage.recipe.primaryOutput.displayName;
+                            phase = Phase.CLEANUP_GRID;
+                            return Status.RUNNING;
+                        }
                         int craftedBatches = BatchSafetyPolicy.resolveCompletedBatches(
                                 gainedItems, stage.recipe.primaryOutputCount, outStillPresent);
                         pendingCraftBeforeCount = -1;
@@ -561,7 +576,7 @@ public final class CraftStationAction implements IExecutionStep {
                         takeResultRetries = 0;
                         int perBatch = Math.max(1, stage.recipe.primaryOutputCount);
                         batchesCompleted += craftedBatches;
-                    missingToolTicks = 0;
+                        missingToolTicks = 0;
                         GtnhRtsMod.LOG.info("[CraftStation] Crafted {}x {} (+{} batches, total {}/{})",
                                 Math.max(perBatch, gainedItems), stage.recipe.primaryOutput.displayName,
                                 craftedBatches, batchesCompleted, stage.batches);

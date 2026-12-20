@@ -23,6 +23,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Properties;
 import java.util.Set;
+import java.util.function.Function;
 
 /**
  * 运行时可动态调整的存储读取范围与黑名单 / 白名单 / 混合访问过滤器。
@@ -74,9 +75,11 @@ public final class StorageAccessConfig {
     }
 
     private final List<WorkArea> workAreas = new ArrayList<>();
+    private final Map<BlockPos3, MultiblockBinding> bindings = new HashMap<>();
+    private final Map<BlockPos3, BlockPos3> portOwners = new HashMap<>();
     private MachineMode machineMode = MachineMode.LINKED;
-    private final Set<BlockPos3> machineWhitelist = new LinkedHashSet<>();
-    private final Set<BlockPos3> machineBlacklist = new LinkedHashSet<>();
+    private final StorageMarks machineWhitelist = new StorageMarks();
+    private final StorageMarks machineBlacklist = new StorageMarks();
 
     private static final StorageAccessConfig INSTANCE = new StorageAccessConfig();
 
@@ -136,6 +139,9 @@ public final class StorageAccessConfig {
         File f = resolveFile(worldKey, dim);
         if (f != null && f.isFile()) {
             loadFromFile(f);
+        } else {
+            // 仅新世界默认分开；已有文件（含没有 machineMode 的旧版）保留原来的联动行为。
+            machineMode = MachineMode.BLACKLIST;
         }
     }
 
@@ -149,6 +155,8 @@ public final class StorageAccessConfig {
     private void resetInMemoryToDefaults() {
         workAreas.clear();
         machineMode = MachineMode.LINKED;
+        bindings.clear();
+        portOwners.clear();
         machineWhitelist.clear();
         machineBlacklist.clear();
         chestPartners.clear();
@@ -252,7 +260,7 @@ public final class StorageAccessConfig {
         }
         int added = machines.size() + containers.size();
         if (apply && added > 0) {
-            machineWhitelist.addAll(machines);
+            machineWhitelist.blocks.addAll(machines);
             whitelist.blocks.addAll(containers);
             if (!containers.isEmpty()) whitelistCovered = false;
             saveCurrent();
@@ -278,6 +286,34 @@ public final class StorageAccessConfig {
         return partner == null || withinArea(partner, AreaScope.STORAGE);
     }
 
+    public synchronized Map<BlockPos3, MultiblockBinding> bindings() { return Map.copyOf(bindings); }
+    public synchronized MultiblockBinding binding(BlockPos3 controller) { return bindings.get(controller); }
+
+    synchronized boolean ownedByOther(BlockPos3 controller, BlockPos3 port) {
+        BlockPos3 owner = portOwners.get(port);
+        return owner != null && !owner.equals(controller);
+    }
+
+    private boolean replaceBinding(BlockPos3 controller, MultiblockBinding binding) {
+        if (binding != null && (binding.ports().containsKey(controller)
+                || binding.ports().keySet().stream().anyMatch(p -> ownedByOther(controller, p)))) return false;
+        MultiblockBinding old = bindings.remove(controller);
+        if (old != null) old.ports().keySet().forEach(portOwners::remove);
+        if (binding != null) {
+            bindings.put(controller, binding);
+            binding.ports().keySet().forEach(p -> portOwners.put(p, controller));
+        }
+        return true;
+    }
+
+    public synchronized boolean setBinding(BlockPos3 controller, MultiblockBinding binding) {
+        ensureLoadedCurrent();
+        if (binding != null && !binding.ports().keySet().stream().allMatch(this::isMachinePartPermitted)) return false;
+        if (!replaceBinding(controller, binding)) return false;
+        saveCurrent();
+        return true;
+    }
+
     public synchronized MachineMode getMachineMode() { return machineMode; }
 
     public synchronized void setMachineMode(MachineMode mode) {
@@ -287,9 +323,21 @@ public final class StorageAccessConfig {
         saveCurrent();
     }
 
+    /** 只改变取用策略，不复制、删除或覆盖任一名单。 */
+    public synchronized void useIndependentMachineWhitelist() {
+        ensureLoadedCurrent();
+        if (machineMode == MachineMode.LINKED) setMachineMode(MachineMode.WHITELIST);
+    }
+
     public synchronized MachineRule machineRule(BlockPos3 pos) {
         if (machineBlacklist.contains(pos)) return MachineRule.BLACKLIST;
         return machineWhitelist.contains(pos) ? MachineRule.WHITELIST : MachineRule.DEFAULT;
+    }
+
+    /** 显式机器白名单可扩展发现范围，实际使用仍须通过 stationAccess。 */
+    synchronized boolean scanMachineAt(BlockPos3 pos, double distanceSq, int radiusSq) {
+        return distanceSq <= radiusSq || machineWhitelist.contains(pos)
+                || (machineMode == MachineMode.LINKED && !whitelistRespectsRange && whitelist.contains(pos));
     }
 
     public synchronized boolean hasMachineWhitelist() {
@@ -298,17 +346,99 @@ public final class StorageAccessConfig {
 
     public synchronized Set<BlockPos3> machineMarks(MachineRule rule) {
         if (rule == MachineRule.DEFAULT) return Set.of();
-        return new LinkedHashSet<>(rule == MachineRule.WHITELIST ? machineWhitelist : machineBlacklist);
+        return new LinkedHashSet<>(machineList(rule).blocks);
+    }
+
+    private StorageMarks machineList(MachineRule rule) {
+        return switch (rule) {
+            case WHITELIST -> machineWhitelist;
+            case BLACKLIST -> machineBlacklist;
+            case DEFAULT -> throw new IllegalArgumentException("A machine list is required");
+        };
+    }
+
+    public synchronized List<PassiveBlacklistStore.Region> machineRegions(MachineRule rule) {
+        return List.copyOf(machineList(rule).regions);
+    }
+
+    public synchronized void addMachineRegion(MachineRule rule, String label, BlockPos3 a, BlockPos3 b) {
+        if (rule == null || rule == MachineRule.DEFAULT || a == null || b == null) return;
+        ensureLoadedCurrent();
+        var box = new PassiveBlacklistStore.Region(label, a.x, a.y, a.z, b.x, b.y, b.z);
+        StorageMarks marks = machineList(rule);
+        (marks == machineWhitelist ? machineBlacklist : machineWhitelist).erase(box);
+        marks.paint(box);
+        saveCurrent();
+    }
+
+    /** 列表删除只移除那条记录，避免把同位置的另一个框挖掉一格。 */
+    public synchronized boolean removeMark(MarkList list, BlockPos3 pos, PassiveBlacklistStore.Region region) {
+        ensureLoadedCurrent();
+        StorageMarks marks = marks(list);
+        if (pos != null) {
+            if (!marks.removeSingle(pos)) return false;
+        } else if (!marks.regions.remove(region)) {
+            return false;
+        }
+        saveCurrent();
+        return true;
+    }
+
+    /** 仅清理已拆除的显式白名单，保留原框、黑名单和存取限制。同批只保存一次。 */
+    synchronized Set<BlockPos3> reconcileWhitelist(Function<BlockPos3, StorageMarks.Presence> probe) {
+        if (machineWhitelist.blocks.isEmpty() && whitelist.blocks.isEmpty()) return Set.of();
+        Set<BlockPos3> removed = new LinkedHashSet<>();
+        machineWhitelist.collectDemolished(probe, removed);
+        whitelist.collectDemolished(probe, removed);
+        if (!removed.isEmpty()) {
+            boolean hadWhitelist = !whitelist.isEmpty();
+            for (BlockPos3 pos : removed) {
+                machineWhitelist.removeSingle(pos);
+                whitelist.removeSingle(pos);
+                rememberChestPartner(pos, null);
+            }
+            // 混合模式下拆掉最后一个白名单箱子时，不能自动放开附近全部容器。
+            finishPainting(hadWhitelist);
+        }
+        return removed;
+    }
+
+    public synchronized void clearMachineMarks(MachineRule rule) {
+        ensureLoadedCurrent();
+        machineList(rule).clear();
+        saveCurrent();
+    }
+
+    public enum MarkList { MACHINE_ALLOW, MACHINE_DENY, STORAGE_ALLOW, STORAGE_DENY }
+
+    private StorageMarks marks(MarkList list) {
+        return switch (list) {
+            case MACHINE_ALLOW -> machineWhitelist;
+            case MACHINE_DENY -> machineBlacklist;
+            case STORAGE_ALLOW -> whitelist;
+            case STORAGE_DENY -> blacklist;
+        };
+    }
+
+    public synchronized String blockLabel(MarkList list, BlockPos3 pos) {
+        return marks(list).labels.getOrDefault(pos, "");
+    }
+
+    public synchronized boolean renameMark(MarkList list, BlockPos3 pos, PassiveBlacklistStore.Region region, String name) {
+        ensureLoadedCurrent();
+        if (!marks(list).rename(pos, region, name)) return false;
+        saveCurrent();
+        return true;
     }
 
     public synchronized void setMachineRule(BlockPos3 pos, MachineRule rule) {
         if (pos == null || WorldStation.isZeroWalkVirtualStorage(pos) || rule == null) return;
         ensureLoadedCurrent();
         if (machineRule(pos) == rule) return;
-        machineBlacklist.remove(pos);
-        machineWhitelist.remove(pos);
-        if (rule == MachineRule.WHITELIST) machineWhitelist.add(pos);
-        if (rule == MachineRule.BLACKLIST) machineBlacklist.add(pos);
+        machineBlacklist.erase(pos);
+        machineWhitelist.erase(pos);
+        if (rule == MachineRule.WHITELIST) machineWhitelist.blocks.add(pos);
+        if (rule == MachineRule.BLACKLIST) machineBlacklist.blocks.add(pos);
         saveCurrent();
     }
 
@@ -415,7 +545,7 @@ public final class StorageAccessConfig {
         ensureLoadedCurrent();
         boolean hadWhitelist = !whitelist.isEmpty();
         opposite(marks).erase(region);
-        marks.regions.add(region);
+        marks.paint(region);
         finishPainting(hadWhitelist);
     }
 
@@ -825,6 +955,16 @@ public final class StorageAccessConfig {
             }
             return Access.LINE;
         }
+        if (st.type == StationType.GT_MULTIBLOCK) {
+            MultiblockBinding binding = bindings.get(st.pos);
+            if (binding == null ? st.extraMachineIds.stream().anyMatch(id -> id.startsWith(MultiblockBinding.TAG))
+                    : st.metaTileId != binding.controllerId() || !st.extraMachineIds.contains(MultiblockBinding.TAG + binding.encode()))
+                return Access.ATTACHMENT;
+            if (!portOwners.isEmpty()) {
+                for (List<BlockPos3> ports : List.of(st.inputBuses, st.outputBuses, st.inputHatches, st.outputHatches))
+                    for (BlockPos3 p : ports) if (ownedByOther(st.pos, p)) return Access.ATTACHMENT;
+            }
+        }
         Access result = machineAccess(st.pos, feet);
         if (result != Access.ALLOWED) return result;
         if (isolatedTestFile == null) {
@@ -943,8 +1083,9 @@ public final class StorageAccessConfig {
         Properties p = new Properties();
         p.setProperty("mode", filterMode.name());
         p.setProperty("machineMode", machineMode.name());
-        p.setProperty("machineWhitelist", serializePositions(machineWhitelist));
-        p.setProperty("machineBlacklist", serializePositions(machineBlacklist));
+        bindings.forEach((pos, binding) -> p.setProperty("gtPorts." + MultiblockBinding.key(pos), binding.encode()));
+        saveMarks(p, "machineWhitelist", "machineWhitelist", machineWhitelist);
+        saveMarks(p, "machineBlacklist", "machineBlacklist", machineBlacklist);
         serializeRegions(p, "workArea", workAreas.stream().map(WorkArea::region).toList());
         for (int i = 0; i < workAreas.size(); i++) {
             WorkArea area = workAreas.get(i);
@@ -957,13 +1098,11 @@ public final class StorageAccessConfig {
         p.setProperty("hybridIncludeInRange", Boolean.toString(hybridIncludeInRange));
         p.setProperty("allowAe2WirelessInWhitelistMode", Boolean.toString(allowAe2WirelessInWhitelistMode));
         if (whitelistCovered) p.setProperty("whitelistCovered", "true");
-        p.setProperty("whitelistBlocks", serializePositions(whitelist.blocks));
-        p.setProperty("blacklistBlocks", serializePositions(blacklist.blocks));
+        saveMarks(p, "whitelist", "whitelistBlocks", whitelist);
+        saveMarks(p, "blacklist", "blacklistBlocks", blacklist);
         p.setProperty("noFetch", serializePositions(noFetch));
         if (disposalTank != null) p.setProperty("disposalTank", serializePositions(Set.of(disposalTank)));
         p.setProperty("noDeposit", serializePositions(noDeposit));
-        serializeRegions(p, "whitelistRegion", whitelist.regions);
-        serializeRegions(p, "blacklistRegion", blacklist.regions);
 
         try (OutputStreamWriter w = new OutputStreamWriter(new FileOutputStream(file), StandardCharsets.UTF_8)) {
             p.store(w, "GTNH-RTS Adjustable Storage Range & Whitelist/Blacklist/Hybrid Config");
@@ -983,11 +1122,18 @@ public final class StorageAccessConfig {
             } catch (IllegalArgumentException invalid) {
                 machineMode = MachineMode.LINKED;
             }
-            machineWhitelist.clear();
-            machineBlacklist.clear();
-            parsePositions(p.getProperty("machineWhitelist", ""), machineWhitelist);
-            parsePositions(p.getProperty("machineBlacklist", ""), machineBlacklist);
-            machineWhitelist.removeAll(machineBlacklist);
+            for (String key : p.stringPropertyNames()) {
+                if (!key.startsWith("gtPorts.")) continue;
+                try {
+                    replaceBinding(MultiblockBinding.position(key.substring(8)), MultiblockBinding.decode(p.getProperty(key)));
+                } catch (IllegalArgumentException ignored) {
+                    // 单条损坏的配置不能影响其它工作区规则。
+                }
+            }
+            loadMarks(p, "machineWhitelist", "machineWhitelist", machineWhitelist, RtsI18n.zhEn("机器白名单", "Allowed machines"));
+            loadMarks(p, "machineBlacklist", "machineBlacklist", machineBlacklist, RtsI18n.zhEn("机器黑名单", "Blocked machines"));
+            for (var region : machineBlacklist.regions) machineWhitelist.erase(region);
+            for (BlockPos3 pos : machineBlacklist.blocks) machineWhitelist.erase(pos);
             workAreas.clear();
             int count = Math.min(p.size(), parseInt(p.getProperty("workAreaCount"), 0));
             for (int i = 0; i < count; i++) {
@@ -1011,10 +1157,8 @@ public final class StorageAccessConfig {
             allowAe2WirelessInWhitelistMode = Boolean.parseBoolean(
                     p.getProperty("allowAe2WirelessInWhitelistMode", "true"));
 
-            whitelist.blocks.clear();
-            parsePositions(p.getProperty("whitelistBlocks", ""), whitelist.blocks);
-            blacklist.blocks.clear();
-            parsePositions(p.getProperty("blacklistBlocks", ""), blacklist.blocks);
+            loadMarks(p, "whitelist", "whitelistBlocks", whitelist, RtsI18n.zhEn("白名单仓储区", "Whitelist Storage Zone"));
+            loadMarks(p, "blacklist", "blacklistBlocks", blacklist, RtsI18n.zhEn("黑名单仓储区", "Blacklist Storage Zone"));
             noFetch.clear();
             noDeposit.clear();
             parsePositions(p.getProperty("noFetch", ""), noFetch);
@@ -1022,12 +1166,6 @@ public final class StorageAccessConfig {
             Set<BlockPos3> bound = new LinkedHashSet<>();
             parsePositions(p.getProperty("disposalTank", ""), bound);
             disposalTank = bound.stream().findFirst().orElse(null);
-            whitelist.regions.clear();
-            parseRegions(p, "whitelistRegion", whitelist.regions,
-                    RtsI18n.zhEn("白名单仓储区", "Whitelist Storage Zone"));
-            blacklist.regions.clear();
-            parseRegions(p, "blacklistRegion", blacklist.regions,
-                    RtsI18n.zhEn("黑名单仓储区", "Blacklist Storage Zone"));
 
             // 旧文件没有操作顺序，按原来的黑名单优先规则消除交集，只在下次编辑时写回。
             boolean hadWhitelist = !whitelist.isEmpty() || Boolean.parseBoolean(p.getProperty("whitelistCovered"));
@@ -1038,6 +1176,27 @@ public final class StorageAccessConfig {
         } catch (Throwable t) {
             GtnhRtsMod.LOG.warn("[StorageAccessConfig] Load failed: {}", t.toString());
         }
+    }
+
+    private static String labelKey(String prefix, BlockPos3 pos) {
+        return prefix + "Label." + pos.x + "," + pos.y + "," + pos.z;
+    }
+
+    // 机器与仓储沿用各自旧版单点键，名称按坐标保存，不依赖列表顺序。
+    private static void saveMarks(Properties p, String prefix, String blockKey, StorageMarks marks) {
+        p.setProperty(blockKey, serializePositions(marks.blocks));
+        marks.labels.forEach((pos, name) -> p.setProperty(labelKey(prefix, pos), name));
+        serializeRegions(p, prefix + "Region", marks.regions);
+    }
+
+    private static void loadMarks(Properties p, String prefix, String blockKey, StorageMarks marks, String defaultName) {
+        marks.clear();
+        parsePositions(p.getProperty(blockKey, ""), marks.blocks);
+        for (BlockPos3 pos : marks.blocks) {
+            String name = p.getProperty(labelKey(prefix, pos));
+            if (name != null && !name.isBlank()) marks.labels.put(pos, name);
+        }
+        parseRegions(p, prefix + "Region", marks.regions, defaultName);
     }
 
     private static String serializePositions(Set<BlockPos3> set) {

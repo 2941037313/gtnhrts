@@ -30,9 +30,9 @@ final class CropPreview {
 
     MutationPlanSummary describe() {
         CropRoute route = survey.route(goal,mode);
-        var first = new CropSchedule(survey.fields(),survey.seeds()).next(route,goal,mode,amount);
+        var first = new CropSchedule(survey.fields(),survey.seeds(),survey::hasBag).next(route,goal,mode,amount);
         boolean have = survey.owned().stream().anyMatch(id -> CropsNhPlanner.cropIdMatches(id,goal));
-        if (machineGrowthOnly(goal) && !(have && mode == Mode.SEED)) {
+        if (machineGrowthOnly(goal) && !(survey.hasBag(goal) && mode == Mode.SEED)) {
             String reason = name(goal) + " 仅能在机器中生长，无法使用农田培育";
             return new MutationPlanSummary(goal,false,have,List.of(),survey.owned(),List.of(),
                     null,reason,List.of(),List.of(reason));
@@ -90,7 +90,9 @@ final class CropPreview {
         }
         if (route.steps().isEmpty()) ingredients.add(goal);
         for (String id : ingredients) conditions(id,List.of());
-        if (!have || mode != Mode.SEED) {
+        if (mode == Mode.SEED && have && !survey.hasBag(goal) && survey.planted().stream().noneMatch(id -> CropsNhPlanner.cropIdMatches(id,goal)))
+            lines.add("只有替代种，先种植再收取种子袋");
+        if (!survey.hasBag(goal) || mode != Mode.SEED) {
             lines.add("准备作物架和园艺铲。");
             lines.add("低抗性植株可能要多次收种，强化园艺铲的掉种数量与抗性相关。");
         }
@@ -125,7 +127,8 @@ final class CropPreview {
     private void rounds(CropRoute route) {
         Map<String,Integer> simulated = new LinkedHashMap<>(survey.seeds());
         for (int round = 1; round <= route.steps().size() * 4 + 2; round++) {
-            var wave = new CropSchedule(survey.fields(),simulated).next(route,goal,mode,amount);
+            boolean roundHasBag = round > 1;
+            var wave = new CropSchedule(survey.fields(),simulated,id -> roundHasBag || survey.hasBag(id)).next(route,goal,mode,amount);
             if (wave.jobs().isEmpty()) break;
             boolean advanced = false;
             for (var step : wave.jobs()) {

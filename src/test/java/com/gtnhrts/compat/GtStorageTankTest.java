@@ -6,6 +6,29 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class GtStorageTankTest {
     @Test
+    void onlyTopUpExistingTanksWhenTheWholeCellFits() {
+        assertTrue(UnifiedStorageBridge.StandaloneFluidTankPolicy.fitsExistingFluid(15_750, 16_000, 250));
+        assertFalse(UnifiedStorageBridge.StandaloneFluidTankPolicy.fitsExistingFluid(15_750, 16_000, 251));
+        assertFalse(UnifiedStorageBridge.StandaloneFluidTankPolicy.fitsExistingFluid(0, 16_000, 1000));
+        assertFalse(UnifiedStorageBridge.StandaloneFluidTankPolicy.fitsExistingFluid(
+                Integer.MAX_VALUE - 1, Integer.MAX_VALUE, 1000));
+    }
+
+    @Test
+    void standaloneTanksExcludeProcessingMachinesAndPipes() {
+        String iron = "com.indemnity83.irontank.tile.TileIronTank";
+        String eio = "crazypants.enderio.machine.tank.TileTank";
+        assertTrue(UnifiedStorageBridge.StandaloneFluidTankPolicy.isStandaloneFluidTankClass(iron));
+        assertTrue(UnifiedStorageBridge.StandaloneFluidTankPolicy.isBuildCraftColumnTankClass(iron));
+        assertTrue(UnifiedStorageBridge.StandaloneFluidTankPolicy.isStandaloneFluidTankClass(eio));
+        assertFalse(UnifiedStorageBridge.StandaloneFluidTankPolicy.isBuildCraftColumnTankClass(eio));
+        assertFalse(UnifiedStorageBridge.StandaloneFluidTankPolicy.isStandaloneFluidTankClass(
+                "crazypants.enderio.machine.vat.TileVat"));
+        assertFalse(UnifiedStorageBridge.StandaloneFluidTankPolicy.isStandaloneFluidTankClass(
+                "buildcraft.transport.TileGenericPipe"));
+    }
+
+    @Test
     void recognizesTieredAndDigitalStorageButNotMachinesOrHatches() {
         assertTrue(GtStorageTank.isStorageBase("gtPlusPlus.xmod.gregtech.common.tileentities.storage.MTETieredTank"));
         assertTrue(GtStorageTank.isStorageBase("gregtech.common.tileentities.storage.MTEDigitalTankBase"));

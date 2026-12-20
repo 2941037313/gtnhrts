@@ -5,7 +5,7 @@ import com.gtnhrts.world.WorldStation;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
-final class StageMetrics {
+public final class StageMetrics {
     private StageMetrics() {}
 
     /** 将消耗单一流体超过 16,000L 的多批次阶段拆分为子块，使约 24 个通用流体单元即可胜任任意规模的生产。 */
@@ -40,6 +40,44 @@ final class StageMetrics {
             }
         }
         return cnt;
+    }
+
+    public static int machineSolidInputs(RecipeStep step, Map<ItemKey, Integer> consumed) {
+        int solids = countDistinctSolidKeys(consumed);
+        IngredientSpec container = step.inventoryOnlyContainer();
+        if (container != null && solids > 0) {
+            for (ItemKey key : consumed.keySet()) {
+                if (!key.isFluid() && !key.isSmelteryFluid() && container.accepts(key)
+                        && consumed.getOrDefault(key, 0) > 0) return solids - 1;
+            }
+        }
+        return solids;
+    }
+
+    /** 初选、并行拆分和执行改派共用物理槽位约束。满单元直灌只有液体输出，副产物另计。 */
+    public record MachineSlots(int fluidIn, int fluidOut, int itemIn, int itemOut, boolean fluidPrimary) {
+        public boolean fits(WorldStation station, RecipeStep step) {
+            return station.supportsPhysicalCapacity(fluidIn, fluidOut, itemIn, itemOut,
+                    step.requiredCircuit, fluidPrimary, step.primaryOutputSlotIndex);
+        }
+    }
+
+    public static MachineSlots machineSlots(RecipeStep step) {
+        return new MachineSlots(countDistinctFluidInputs(step), countDistinctFluidOutputs(step),
+                countDistinctItemInputs(step), countDistinctItemOutputs(step),
+                step.primaryOutput.isFluid() || step.drainsOutputTank());
+    }
+
+    public static MachineSlots machineSlots(ProductionPlan.PlannedStage stage) {
+        RecipeStep step = stage.recipe;
+        MachineSlots base = machineSlots(step);
+        int fluidIn = 0;
+        for (var entry : stage.consumedInputs.entrySet()) {
+            if (entry.getKey().isFluid() && entry.getValue() > 0) fluidIn++;
+        }
+        int itemIn = machineSolidInputs(step, stage.consumedInputs) + stage.requiredTools.size();
+        return new MachineSlots(Math.max(fluidIn, base.fluidIn), base.fluidOut,
+                Math.max(itemIn, base.itemIn), base.itemOut, base.fluidPrimary);
     }
 
     static int countCellItemInputs(RecipeStep step) {
@@ -86,7 +124,7 @@ final class StageMetrics {
         if (step.actualFluidOutputSlots >= 0) {
             return step.actualFluidOutputSlots;
         }
-        int c = step.primaryOutput.isFluid() ? 1 : 0;
+        int c = step.primaryOutput.isFluid() || step.drainsOutputTank() ? 1 : 0;
         for (RecipeStep.ItemAmount ex : step.extraOutputs) {
             if (ex.item.isFluid()) c++;
         }
@@ -101,14 +139,14 @@ final class StageMetrics {
             }
         }
         // 焦炉满桶与单流体槽机器直灌配方在末尾额外追加的空桶/空单元仅留存于玩家背包用于点击输出流体槽取液，不占用机器物理固体输入槽位
-        if (c > 0 && InGameRecipeSource.CokeOvenBucketPolicy.hasAppendedInventoryOnlyEmptyContainer(step.recipeId)) {
+        if (c > 0 && step.inventoryOnlyContainer() != null) {
             c--;
         }
         return c;
     }
 
     static int countDistinctItemOutputs(RecipeStep step) {
-        int c = step.primaryOutput.isFluid() ? 0 : 1;
+        int c = step.primaryOutput.isFluid() || step.drainsOutputTank() ? 0 : 1;
         for (RecipeStep.ItemAmount ex : step.extraOutputs) {
             if (!ex.item.isFluid()) c++;
         }

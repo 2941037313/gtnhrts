@@ -851,7 +851,8 @@ final class LiquidCommanderPages {
             },null);
         } else {
             String hint = cropPanel == 0 ? "打开开关允许使用，点名称设为优先田"
-                    : cropPanel == 1 ? "预计安排 · 每轮按实际收种重新排田" : "历史属性不计入可用库存";
+                    : cropPanel == 1 ? (cs.active ? "本轮进度 · 成熟后收种，按需补位" : "预计安排 · 按实际收种重新排田")
+                    : "历史属性不计入可用库存";
             fSub.draw(fSub.trim(hint,rightW-30),rightX+14,y+46,pal.muted);
         }
         int zListY = y + 74;
@@ -866,8 +867,10 @@ final class LiquidCommanderPages {
                 for (String row : seedRows) wrapCropLine(lines,row,fSub,rightW-45);
                 if (lines.isEmpty()) lines.add(RtsI18n.zhEn("尚未发现种子", "No seeds found"));
                 else wrapCropLine(lines, RtsI18n.zhEn("历史记录不计入库存", "Past records are excluded from stock"), fSub, rightW - 45);
+            } else if (cs.active) {
+                wrapCropLine(lines,cs.statusText,fSub,rightW-45);
+                for (String row : breeder.fieldProgress()) wrapCropLine(lines,row,fSub,rightW-45);
             } else if (plan != null) {
-                if (cs.active) wrapCropLine(lines,cs.statusText,fSub,rightW-45);
                 for (String warning : plan.warnings) wrapCropLine(lines,warning,fSub,rightW-45);
                 if (!plan.warnings.isEmpty()) warn = lines.size();
                 for (String row : plan.details) wrapCropLine(lines,row,fSub,rightW-45);

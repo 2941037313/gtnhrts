@@ -12,7 +12,7 @@ import java.util.List;
 final class CropFooting {
     private BlockPos3 exit;
     private boolean contact;
-    private boolean nearby;
+    private boolean nearby, moving;
     private int steps;
     private int settling;
 
@@ -29,6 +29,7 @@ final class CropFooting {
     void inspect(Minecraft mc, List<CropsFarmZone> fields) {
         nearby = contact = false;
         var player = mc.thePlayer;
+        moving = Math.abs(player.motionX) + Math.abs(player.motionZ) > 0.02D;
         // 仅离开碰撞箱边缘就松开潜行，服务器可能还在处理上一个位置。
         var bounds = player.boundingBox.expand(0.15,0,0.15);
         for (CropsFarmZone field : fields) {
@@ -47,8 +48,14 @@ final class CropFooting {
         }
     }
 
+    static boolean needsSneak(boolean contact, boolean nearby, boolean walking, boolean leaving) {
+        return contact || leaving || (nearby && walking);
+    }
+
     void protect() {
-        NavigationEngine.get().input().setCarefulWalk(nearby || exit != null || settling > 0);
+        // 到达安全站位后释放自动潜行，否则隔壁的带刺作物会让透镜和双层架永远等待松键。
+        var nav = NavigationEngine.get();
+        nav.input().setCarefulWalk(needsSneak(contact,nearby,moving || nav.isBusy(),exit != null || settling > 0));
     }
 
     /** 只走到同高度的空地，不拆方块，不改田。路径终点所在格已到达时仍要核对玩家碰撞箱。 */

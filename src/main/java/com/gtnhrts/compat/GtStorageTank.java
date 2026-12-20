@@ -20,6 +20,13 @@ public final class GtStorageTank {
         return false;
     }
 
+    static boolean isDigital(Class<?> type) {
+        for (Class<?> t = type; t != null; t = t.getSuperclass()) {
+            if ("gregtech.common.tileentities.storage.MTEDigitalTankBase".equals(t.getName())) return true;
+        }
+        return false;
+    }
+
     static boolean isStorageBase(String name) {
         return "gregtech.common.tileentities.storage.MTEDigitalTankBase".equals(name)
                 || "gtPlusPlus.xmod.gregtech.common.tileentities.storage.MTETieredTank".equals(name);

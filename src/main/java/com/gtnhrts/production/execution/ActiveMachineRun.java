@@ -85,6 +85,12 @@ public final class ActiveMachineRun {
     private MachineIoProgress machineIo;
     /** 按输出端口保存本轮投料前的目标物品存量，补料时不能覆盖。 */
     public final Map<BlockPos3, Integer> baselineOutputSnapshot = new LinkedHashMap<>();
+
+    // 机器装料与收货可能是多次访问，基线只在首次装料前记录。
+    public record OutputBox(BlockPos3 source, BlockPos3 partner, int initialCount) {}
+    public final Map<BlockPos3, OutputBox> outputBoxes = new LinkedHashMap<>();
+    public boolean outputBoxesChecked;
+    public BlockPos3 inaccessibleOutputBox;
     /** [FIX-059]：是否已在首次装料前采样记录过机器输入流体槽的常备初始存量。 */
     public boolean recordedInitialInputTanks;
     /** [FIX-059]：本轮工序装料前机器输入流体槽原本已有的常备/管道输入流体毫桶基线（按小写流体注册名索引）。 */
