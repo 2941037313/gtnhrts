@@ -63,9 +63,9 @@
 
 ## 运行环境与安装 / Requirements & Installation
 
-- [下载正式版](https://github.com/2941037313/gtnhrts/releases/latest) · [v0.1.8 更新说明](docs/releases/v0.1.8.md) · [历史版本](https://github.com/2941037313/gtnhrts/releases)
+- [下载正式版](https://github.com/2941037313/gtnhrts/releases/latest) · [v0.1.9 更新说明](docs/releases/v0.1.9.md) · [历史版本](https://github.com/2941037313/gtnhrts/releases)
 - **游戏版本**：Minecraft 1.7.10 — **GTNH 2.9.0 – 2.9.2+**（LWJGL3ify / Java 17–26）
-- **安装方式**：下载构建产物 `gtnhrts-<version>.jar`，放入 `.minecraft/mods/` 目录即可（纯客户端，无需服务端安装）。
+- **安装方式**　退出游戏，把旧版移出客户端的 `.minecraft/mods/`，再放入 [`gtnhrts-0.1.9.jar`](https://github.com/2941037313/gtnhrts/releases/download/v0.1.9/gtnhrts-0.1.9.jar)。只保留一个版本，服务端无需安装。
 
 ---
 
