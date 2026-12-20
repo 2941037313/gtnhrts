@@ -44,7 +44,6 @@ import java.io.File;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
-import java.util.Collection;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -649,6 +648,13 @@ public final class StationRegistry {
         return copy;
     }
 
+    /** 查询仓室时世界可能顺带清除失效的方块实体。先复制本区块的引用，避免扫描中修改正在遍历的表。 */
+    @SuppressWarnings("unchecked")
+    private static List<TileEntity> tileSnapshot(Chunk chunk) {
+        if (chunk.chunkTileEntityMap == null || chunk.chunkTileEntityMap.isEmpty()) return List.of();
+        return new ArrayList<>(chunk.chunkTileEntityMap.values());
+    }
+
     /**
      * 扫描玩家周围已加载区块中的机器、工作台与存储容器。
      * 在受支持时自动请求零开箱服务端存储同步，并导入所有客户端已同步容器的数据。
@@ -744,9 +750,7 @@ public final class StationRegistry {
                 Chunk chunk = world.getChunkFromChunkCoords(cx, cz);
                 if (chunk == null || !chunk.isChunkLoaded) continue;
 
-                @SuppressWarnings("unchecked")
-                Collection<TileEntity> tes = chunk.chunkTileEntityMap.values();
-                for (TileEntity te : tes) {
+                for (TileEntity te : tileSnapshot(chunk)) {
                     if (te == null || te.isInvalid()) continue;
                     BlockPos3 pos = new BlockPos3(te.xCoord, te.yCoord, te.zCoord);
                     double dSq = pos.distSq(feet);
@@ -1027,9 +1031,7 @@ public final class StationRegistry {
                         if (world.getChunkProvider().chunkExists(cx, cz)) {
                             Chunk chunk = world.getChunkFromChunkCoords(cx, cz);
                             if (chunk != null && chunk.isChunkLoaded && chunk.chunkTileEntityMap != null) {
-                                @SuppressWarnings("unchecked")
-                                Collection<TileEntity> tes = chunk.chunkTileEntityMap.values();
-                                for (TileEntity te : tes) {
+                                for (TileEntity te : tileSnapshot(chunk)) {
                                     if (te == null || te.isInvalid()) continue;
                                     BlockPos3 pos = new BlockPos3(te.xCoord, te.yCoord, te.zCoord);
                                     double dSq = pos.distSq(feet);
@@ -1948,9 +1950,7 @@ public final class StationRegistry {
                 Chunk chunk = world.getChunkFromChunkCoords(cx, cz);
                 if (chunk == null || !chunk.isChunkLoaded) continue;
 
-                @SuppressWarnings("unchecked")
-                Collection<TileEntity> tes = chunk.chunkTileEntityMap.values();
-                for (TileEntity te : tes) {
+                for (TileEntity te : tileSnapshot(chunk)) {
                     if (te == null || te.isInvalid()) continue;
                     if (!StorageDrawerBridge.isClientSyncedStorage(te)) continue;
                     if (UnifiedStorageBridge.isDrawerControllerOrSlave(te)) continue;

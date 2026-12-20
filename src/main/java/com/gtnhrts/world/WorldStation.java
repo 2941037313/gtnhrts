@@ -543,6 +543,15 @@ public final class WorldStation {
         return true;
     }
 
+    public boolean isBlastFurnace() {
+        return type == StationType.GT_MULTIBLOCK && matchesGtMap("gt.recipe.blastfurnace");
+    }
+
+    public boolean sharesBlastInputWith(WorldStation peer) {
+        return peer != null && !pos.equals(peer.pos) && isBlastFurnace() && peer.isBlastFurnace()
+                && !Collections.disjoint(inputBuses, peer.inputBuses);
+    }
+
     public boolean matchesGtMap(String requiredMachineId) {
         return (type == StationType.GT_SINGLEBLOCK || type == StationType.GT_MULTIBLOCK)
                 && (machineId.equals(requiredMachineId) || extraMachineIds.contains(requiredMachineId)

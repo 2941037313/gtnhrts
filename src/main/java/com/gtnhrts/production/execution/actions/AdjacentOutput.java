@@ -11,18 +11,22 @@ import com.gtnhrts.world.GtMachineInspector;
 import com.gtnhrts.world.StationRegistry;
 import com.gtnhrts.world.StationType;
 import com.gtnhrts.world.StorageAccessConfig;
+import com.gtnhrts.world.WorldStation;
 import net.minecraft.client.Minecraft;
 import net.minecraft.inventory.Container;
 import net.minecraft.inventory.Slot;
 import net.minecraft.tileentity.TileEntityChest;
 
 import java.util.ArrayDeque;
+import java.util.Collection;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 
 import static com.gtnhrts.production.execution.actions.IExecutionStep.Status;
 
-/** 单方块和多方块总线共用的输出箱访问。只从亲自开箱确认过的库存增量中收货。 */
+/** 自动输出箱和并联高炉的分散输出总线。投料前先开界面采样，收货时只取新增的目标产物。 */
 final class AdjacentOutput {
     private final GuiClickDriver clicks = new GuiClickDriver();
     private final ArrayDeque<BlockPos3> queue = new ArrayDeque<>();
@@ -30,6 +34,7 @@ final class AdjacentOutput {
     private Container window;
     private int wait, beforeMove = -1;
     private boolean started;
+    private boolean retriedSample;
     String failure = "";
 
     static int available(int current, int initial, int expected, int collected) {
@@ -52,17 +57,46 @@ final class AdjacentOutput {
         return rules.isStorageReadable(pos, feet, target) && (other == null || rules.isStorageReadable(other, feet, target));
     }
 
+    /** 只认直接共用输入总线的高炉，不沿共墙关系继续向外找。输出也共用时走普通收料流程。 */
+    static Map<BlockPos3, BlockPos3> splitOutputs(WorldStation station, Collection<WorldStation> peers) {
+        Map<BlockPos3, BlockPos3> buses = new LinkedHashMap<>();
+        for (BlockPos3 bus : station.outputBuses) buses.put(bus, station.pos);
+        for (WorldStation peer : peers) {
+            if (!station.sharesBlastInputWith(peer)) continue;
+            for (BlockPos3 bus : peer.outputBuses) buses.putIfAbsent(bus, peer.pos);
+        }
+        return buses.size() > station.outputBuses.size() ? buses : Map.of();
+    }
+
+    private static boolean stillLinked(Minecraft mc, ActiveMachineRun run, BlockPos3 bus, BlockPos3 controller) {
+        WorldStation peer = StationRegistry.get().getRecoveryStation(controller);
+        return peer != null && peer.isBlastFurnace() && peer.outputBuses.contains(bus)
+                && (controller.equals(run.assignedStation.pos) || run.assignedStation.sharesBlastInputWith(peer))
+                && GtMachineInspector.isBlastOutputBus(mc.theWorld, peer, bus)
+                && GtMachineInspector.bindingLive(mc.theWorld, controller);
+    }
+
     Status prepare(Minecraft mc, ActiveMachineRun run) {
         if (run.outputBoxesChecked) return Status.DONE;
         if (!started) {
             started = true;
             run.outputBoxes.clear();
+            run.sharedFurnaceBuses.clear();
             run.inaccessibleOutputBox = null;
             var station = run.assignedStation;
             if (!run.loadedOnce && run.boundLine == null && !run.stage.recipe.primaryOutput.isFluid()) {
-                List<BlockPos3> sources = station.type == StationType.GT_MULTIBLOCK ? station.outputBuses
+                Collection<BlockPos3> sources = station.type == StationType.GT_MULTIBLOCK ? station.outputBuses
                         : station.type == StationType.GT_SINGLEBLOCK ? List.of(station.getTelemetryPos()) : List.of();
+                if (station.isBlastFurnace() && !station.inputBuses.isEmpty()) {
+                    var peers = StationRegistry.get().getStationsOfType(StationType.GT_MULTIBLOCK);
+                    run.sharedFurnaceBuses.putAll(splitOutputs(station, peers));
+                    if (!run.sharedFurnaceBuses.isEmpty()) sources = run.sharedFurnaceBuses.keySet();
+                }
                 for (var source : sources) {
+                    if (run.sharedFurnaceBuses.containsKey(source)) {
+                        run.outputBoxes.put(source, new ActiveMachineRun.OutputBox(source, null, -1));
+                        queue.add(source);
+                    }
                     var box = GtMachineInspector.getAutoOutputAdjacentInventoryPos(mc.theWorld, source);
                     if (box == null || run.outputBoxes.containsKey(box)) continue;
                     var partner = StationRegistry.findPairedDoubleChestPos(mc.theWorld, box);
@@ -91,13 +125,19 @@ final class AdjacentOutput {
         if (queue.isEmpty()) return Status.DONE;
         BlockPos3 box = queue.element();
         var info = run.outputBoxes.get(box);
-        if (!box.equals(GtMachineInspector.getAutoOutputAdjacentInventoryPos(mc.theWorld, info.source()))
+        BlockPos3 controller = run.sharedFurnaceBuses.get(info.source());
+        boolean bus = controller != null && box.equals(info.source());
+        if (controller != null && !stillLinked(mc, run, info.source(), controller)) {
+            return fail(mc, "并联高炉或总线权限已变化 @" + info.source());
+        }
+        if (!bus && (!box.equals(GtMachineInspector.getAutoOutputAdjacentInventoryPos(mc.theWorld, info.source()))
                 || !Objects.equals(info.partner(), StationRegistry.findPairedDoubleChestPos(mc.theWorld, box))
-                || !readable(mc, run, box, info.partner())) {
+                || !readable(mc, run, box, info.partner()))) {
             return fail(mc, "输出面、箱子或仓储权限已变化 @" + box);
         }
         if (window == null) {
-            if (walk == null) walk = new WalkAndOpenAction(box, sampling ? "核对输出箱库存" : "收取自动输出", info.source());
+            if (walk == null) walk = new WalkAndOpenAction(box,
+                    bus ? "核对并联高炉输出总线" : sampling ? "核对输出箱库存" : "收取自动输出", bus ? controller : info.source());
             Status status = walk.tick(mc);
             if (status == Status.FAILED) return fail(mc, walk.getFailureReason());
             if (status != Status.DONE) return Status.RUNNING;
@@ -105,8 +145,16 @@ final class AdjacentOutput {
             walk = null;
             wait = 0;
         }
-        if (window == null || window != HeadlessContainerHelper.getOpenServerContainer(mc))
-            return fail(mc, "输出箱已关闭 @" + box);
+        Container current = HeadlessContainerHelper.getOpenServerContainer(mc);
+        if (window == null || window != current) {
+            // 连续开两个总线时上一个界面的关闭确认可能晚到。只读采样可以重开一次，取物中途不能重放点击。
+            if (bus && sampling && !retriedSample && current == null && mc.thePlayer.inventory.getItemStack() == null) {
+                retriedSample = true;
+                window = null;
+                return Status.RUNNING;
+            }
+            return fail(mc, (bus ? "并联高炉输出总线已关闭 @" : "输出箱已关闭 @") + box);
+        }
         if (!clicks.isIdle() || !clicks.ensureCursorEmpty(mc, window)) {
             clicks.tick(mc);
             return Status.RUNNING;
@@ -114,12 +162,13 @@ final class AdjacentOutput {
         if (++wait < 4 || HeadlessContainerHelper.isAsyncSlotSyncPending(window, wait)) return Status.RUNNING;
         var tile = mc.theWorld.getTileEntity(box.x, box.y, box.z);
         var slots = ContainerSlotAdapter.inspect(window, null, tile);
-        if (slots.storageSlots.isEmpty() || slots.craftResultSlot != null
-                || (tile instanceof TileEntityChest && slots.storageSlots.size() != (info.partner() == null ? 27 : 54)))
-            return fail(mc, "无法核对输出箱槽位 @" + box);
+        List<Slot> outputs = bus ? slots.machineOutputSlots : slots.storageSlots;
+        if (outputs.isEmpty() || slots.craftResultSlot != null
+                || (tile instanceof TileEntityChest && outputs.size() != (info.partner() == null ? 27 : 54)))
+            return fail(mc, "无法核对输出槽位 @" + box);
         int count = 0;
         Slot source = null;
-        for (var slot : slots.storageSlots) {
+        for (var slot : outputs) {
             if (slot.getHasStack() && ItemKeyAdapter.stackMatches(slot.getStack(), run.stage.recipe.primaryOutput)) {
                 count += slot.getStack().stackSize;
                 if (source == null) source = slot;
@@ -132,7 +181,7 @@ final class AdjacentOutput {
             account.run();
             if (beforeMove >= 0 && run.collectedOutput <= beforeMove) {
                 if (wait < 20) return Status.RUNNING;
-                return fail(mc, "输出箱取货未确认 @" + box);
+                return fail(mc, "输出槽取货未确认 @" + box);
             }
             beforeMove = -1;
             int need = available(count, info.initialCount(), run.stage.expectedOutputCount, run.collectedOutput);
@@ -146,25 +195,31 @@ final class AdjacentOutput {
                     int space = Math.min(dest.getSlotStackLimit(), stack.getMaxStackSize())
                             - (dest.getHasStack() ? dest.getStack().stackSize : 0);
                     int take = Math.min(Math.min(need, space), stack.stackSize);
-                    if (take <= 0 || !source.canTakeStack(mc.thePlayer)) return fail(mc, "输出箱无法取货 @" + box);
+                    if (take <= 0 || !source.canTakeStack(mc.thePlayer)) return fail(mc, "输出槽无法取货 @" + box);
+                    // 只出不进的总线不能把多取的半组放回原槽。遇到混在一起的历史库存时禁止整组搬走。
+                    if (bus && need < stack.stackSize && !source.isItemValid(stack)) {
+                        return fail(mc, "并联高炉输出中混有原库存，请单独收取 @" + box);
+                    }
                     beforeMove = run.collectedOutput;
-                    clicks.enqueueMoveExact(window, source, dest, take);
+                    if (bus && need >= stack.stackSize) clicks.enqueueShiftClick(window, source.slotNumber);
+                    else clicks.enqueueMoveExact(window, source, dest, take);
                     wait = 0;
                     return Status.RUNNING;
                 }
             }
         }
-        StationRegistry.get().recordOpenStorageContainer(box, window);
+        if (!bus) StationRegistry.get().recordOpenStorageContainer(box, window);
         HeadlessContainerHelper.closeServerContainerSafely(mc);
         window = null;
         queue.remove();
+        retriedSample = false;
         if (!sampling && (run.isComplete() || run.outputBlockedByInventory)) queue.clear();
         return Status.RUNNING;
     }
 
     String status() {
         if (walk != null) return walk.getStatusText();
-        return window == null ? null : "核对自动输出箱 " + queue.peek();
+        return window == null ? null : "核对输出库存 " + queue.peek();
     }
 
     private Status fail(Minecraft mc, String reason) {

@@ -1540,7 +1540,11 @@ public final class MultiblockProcessAction implements IExecutionStep {
                 ? activeOutputBuses.get(activeOutputBuses.size() - 1) : feet;
         activeOutputHatches = HatchOrderPolicy.orderNearestNeighbor(station.outputHatches, hatchOrigin);
 
-        if (!stage.recipe.primaryOutput.isFluid() && !activeOutputBuses.isEmpty()) {
+        if (!run.sharedFurnaceBuses.isEmpty()) {
+            // 任何一台共用输入的炉子都可能先吃料。所有相关总线都按投料前的基线收取，不能直接整格搬走。
+            adjacentOutput.collect(run);
+            phase = Phase.IN_OUTPUT_CHEST;
+        } else if (!stage.recipe.primaryOutput.isFluid() && !activeOutputBuses.isEmpty()) {
             BlockPos3 hint = HatchOrderPolicy.resolveNextHint(
                     activeOutputBuses, 0,
                     stage.recipe.producesFluid() ? activeOutputHatches : java.util.Collections.emptyList());

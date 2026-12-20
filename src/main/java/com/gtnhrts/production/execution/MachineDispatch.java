@@ -119,11 +119,13 @@ final class MachineDispatch {
         boolean peerBusy = false;
         int topRankTotalCount = 0;
         List<WorldStation> allStations = StationRegistry.get().getStations();
+        Set<BlockPos3> busyPorts = s.station.isBlastFurnace()
+                ? occupiedFurnacePorts(allStations, liveWorld) : Set.of();
         for (WorldStation stAll : allStations) {
             if (!isStationRuntimePermitted(stAll, feet)) continue;
             if (!StationSelectionPolicy.canPeerStationExecuteStage(stAll, s)) continue;
             if (isOccupied(stAll.pos)) continue;
-            if (externallyBusy(stAll, liveWorld)) {
+            if (usesOccupiedPort(stAll, busyPorts) || externallyBusy(stAll, liveWorld)) {
                 peerBusy = true;
                 continue;
             }
@@ -150,7 +152,8 @@ final class MachineDispatch {
                 continue;
             }
             // 一旦基地内已有通电/蒸汽动力机器则淘汰原版熔炉；一旦同型最高等级机器达到 >=4 台则淘汰低等级旧机器。
-            if (cand.getMachineSpeedRank() < minAllowedRank || externallyBusy(cand, liveWorld)) continue;
+            if (cand.getMachineSpeedRank() < minAllowedRank || usesOccupiedPort(cand, busyPorts)
+                    || externallyBusy(cand, liveWorld)) continue;
             boolean sameType = cand.type == s.station.type;
             boolean circuitMatch = s.recipe.requiredCircuit >= 0 && cand.configuredCircuit == s.recipe.requiredCircuit;
             double tankAffinity = 0.0;
@@ -192,6 +195,37 @@ final class MachineDispatch {
         }
         if (best == null && peerBusy) waitingForPeer = true;
         return best;
+    }
+
+    /** 共用线圈或能源仓不影响并行。共用物料口的炉子必须等上一道工序收完才能再次投料。 */
+    private Set<BlockPos3> occupiedFurnacePorts(List<WorldStation> stations, World world) {
+        Set<BlockPos3> ports = new HashSet<>();
+        for (ActiveMachineRun run : runningStages.values()) {
+            if (run.assignedStation != null && run.assignedStation.isBlastFurnace()) {
+                reservePorts(run.assignedStation, ports);
+                ports.addAll(run.sharedFurnaceBuses.keySet());
+            }
+        }
+        if (RtsConfig.avoidBusyMachines) {
+            for (WorldStation furnace : stations) {
+                if (furnace.isBlastFurnace() && externallyBusy(furnace, world)) reservePorts(furnace, ports);
+            }
+        }
+        return ports;
+    }
+
+    static void reservePorts(WorldStation station, Set<BlockPos3> ports) {
+        ports.addAll(station.inputBuses);
+        ports.addAll(station.outputBuses);
+        ports.addAll(station.inputHatches);
+        ports.addAll(station.outputHatches);
+    }
+
+    static boolean usesOccupiedPort(WorldStation station, Set<BlockPos3> ports) {
+        return !ports.isEmpty() && (!Collections.disjoint(ports, station.inputBuses)
+                || !Collections.disjoint(ports, station.outputBuses)
+                || !Collections.disjoint(ports, station.inputHatches)
+                || !Collections.disjoint(ports, station.outputHatches));
     }
 
     boolean isOccupied(BlockPos3 pos) {

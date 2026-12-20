@@ -91,6 +91,8 @@ public final class ActiveMachineRun {
     // 机器装料与收货可能是多次访问，基线只在首次装料前记录。
     public record OutputBox(BlockPos3 source, BlockPos3 partner, int initialCount) {}
     public final Map<BlockPos3, OutputBox> outputBoxes = new LinkedHashMap<>();
+    /** 共用输入、分开输出时，记录每条输出总线和对应控制器。取物时还要复查权限和原有数量。 */
+    public final Map<BlockPos3, BlockPos3> sharedFurnaceBuses = new LinkedHashMap<>();
     public boolean outputBoxesChecked;
     public BlockPos3 inaccessibleOutputBox;
     /** [FIX-059]：是否已在首次装料前采样记录过机器输入流体槽的常备初始存量。 */

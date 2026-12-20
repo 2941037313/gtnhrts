@@ -4,6 +4,7 @@ import com.gtnhrts.GtnhRtsMod;
 import com.gtnhrts.production.recipe.ItemKey;
 import com.gtnhrts.production.recipe.ItemKeyAdapter;
 import cpw.mods.fml.common.Loader;
+import gregtech.api.GregTechAPI;
 import gregtech.api.interfaces.ICleanroomReceiver;
 import gregtech.api.interfaces.IHeatingCoil;
 import gregtech.api.interfaces.metatileentity.IMetaTileEntity;
@@ -13,6 +14,8 @@ import gregtech.api.metatileentity.implementations.MTEBasicMachineBronze;
 import gregtech.api.metatileentity.implementations.MTEHatchEnergy;
 import gregtech.api.metatileentity.implementations.MTEHatchInput;
 import gregtech.api.metatileentity.implementations.MTEHatchInputBus;
+import gregtech.api.metatileentity.implementations.MTEHatchMaintenance;
+import gregtech.api.metatileentity.implementations.MTEHatchMuffler;
 import gregtech.api.metatileentity.implementations.MTEHatchOutput;
 import gregtech.api.metatileentity.implementations.MTEHatchOutputBus;
 import gregtech.api.metatileentity.implementations.MTEMultiBlockBase;
@@ -665,6 +668,19 @@ public final class GtMachineInspector {
         return new MultiblockBinding.Port(kind, gt.getMetaTileID());
     }
 
+    /** 打开邻炉总线前重新核实方块类型、控制器和朝向，避免根据旧扫描记录取错容器。 */
+    public static boolean isBlastOutputBus(World world, WorldStation station, BlockPos3 bus) {
+        BlockPos3 p = station.pos;
+        if (world == null || bus.y != p.y || !world.blockExists(p.x, p.y, p.z)) return false;
+        TileEntity tile = world.getTileEntity(p.x, p.y, p.z);
+        if (!(tile instanceof IGregTechTileEntity gt) || tile.isInvalid() || gt.getMetaTileID() != station.metaTileId
+                || !(gt.getMetaTileEntity() instanceof MTEElectricBlastFurnace furnace)) return false;
+        var port = portAt(world, bus);
+        return port != null && port.kind() == MultiblockBinding.Kind.ITEM_OUT
+                && MultiblockEnvelopePolicy.isWithinEnvelope(controllerBounds(p, gt, furnace, furnace.getRecipeMap()),
+                bus.x, bus.y, bus.z);
+    }
+
     private static int[] controllerBounds(BlockPos3 p, IGregTechTileEntity gt, MTEMultiBlockBase multi, RecipeMap<?> map) {
         var front = gt.getFrontFacing();
         int bx = front != null && front.offsetY == 0 ? -front.offsetX : 0;
@@ -840,6 +856,7 @@ public final class GtMachineInspector {
                     backX, backZ, multi.getClass().getSimpleName(), mapId);
             // 只在找到候选仓时查找相邻控制器。蒸汽机器没有能源仓，不必为此扫描周围区块。
             MultiblockNeighbors nearbyOtherControllers = null;
+            var frame = MultiblockNeighbors.BlastFrame.NOT_BLAST_FURNACE;
 
             Set<BlockPos3> visited = new HashSet<>();
             Queue<BlockPos3> q = new ArrayDeque<>();
@@ -883,10 +900,15 @@ public final class GtMachineInspector {
                                         && !(hmte instanceof MTEHatchOutputBus))) continue;
                         if (nearbyOtherControllers == null) {
                             nearbyOtherControllers = findNearbyOtherMultiblockControllers(world, controllerPos, 7);
+                            if (blastFurnace && nearbyOtherControllers.hasBlastFurnace()) {
+                                frame = hasBlastFrame(world, controllerPos, backX, backZ)
+                                        ? MultiblockNeighbors.BlastFrame.VERIFIED
+                                        : MultiblockNeighbors.BlastFrame.INCOMPLETE;
+                            }
                         }
                         boolean transfersMaterials = !energyHatch
-                                && !(hmte instanceof gregtech.api.metatileentity.implementations.MTEHatchMaintenance);
-                        if (nearbyOtherControllers.conflicts(controllerPos, next, transfersMaterials)) continue;
+                                && !(hmte instanceof MTEHatchMaintenance);
+                        if (nearbyOtherControllers.conflicts(controllerPos, next, transfersMaterials, frame)) continue;
                         if (energyHatch) {
                             MTEHatchEnergy hatch = (MTEHatchEnergy) hmte;
                             power.add(next, hatch.maxEUInput(), hatch.maxWorkingAmperesIn());
@@ -1106,7 +1128,7 @@ public final class GtMachineInspector {
                             int bz = front != null && front.offsetY == 0 ? -front.offsetZ : 0;
                             int[] bounds = MultiblockEnvelopePolicy.computeEnvelopeBounds(
                                     tx, ty, tz, bx, bz, owner.getClass().getSimpleName(), "");
-                            others.add(new BlockPos3(tx, ty, tz), bounds, ports);
+                            others.add(new BlockPos3(tx, ty, tz), bounds, ports, owner instanceof MTEElectricBlastFurnace);
                         }
                     }
                 }
@@ -1216,6 +1238,54 @@ public final class GtMachineInspector {
                 dest.add(new BlockPos3(base.getXCoord(), base.getYCoord(), base.getZCoord()));
             }
         }
+    }
+
+    /**
+     * 仅为判断能否共用仓室而核实工业高炉的 3×3×4 轮廓。普通单炉、直接同步和手动绑定不依赖此判断。
+     * 控制器在底层一边的中间，向后一步才是炉心。两圈线圈必须完整，炉顶中心是消声仓。
+     */
+    private static boolean hasBlastFrame(World world, BlockPos3 controller, int backX, int backZ) {
+        if (Math.abs(backX) + Math.abs(backZ) != 1) return false;
+        BlockPos3 center = controller.offset(backX, 0, backZ);
+        Block coil = null;
+        int coilMeta = -1;
+        for (int x = center.x - 1; x <= center.x + 1; x++) {
+            for (int z = center.z - 1; z <= center.z + 1; z++) {
+                if (!world.blockExists(x, center.y, z) || !world.blockExists(x, center.y + 3, z)) return false;
+                BlockPos3 base = new BlockPos3(x, center.y, z);
+                if (!controller.equals(base) && !isBlastCasingOrHatch(world, base, false))
+                    return false;
+                BlockPos3 top = base.offset(0, 3, 0);
+                if (base.equals(center)) {
+                    if (!(world.getTileEntity(x, top.y, z) instanceof IGregTechTileEntity gt)
+                            || !(gt.getMetaTileEntity() instanceof MTEHatchMuffler)) return false;
+                    if (!world.isAirBlock(x, base.y + 1, z) || !world.isAirBlock(x, base.y + 2, z)) return false;
+                    continue;
+                }
+                if (!isBlastCasingOrHatch(world, top, true)) return false;
+                for (int y = base.y + 1; y <= base.y + 2; y++) {
+                    Block block = world.getBlock(x, y, z);
+                    if (!(block instanceof IHeatingCoil)) return false;
+                    int meta = world.getBlockMetadata(x, y, z);
+                    if (coil != null && (block != coil || meta != coilMeta)) return false;
+                    coil = block;
+                    coilMeta = meta;
+                }
+            }
+        }
+        return true;
+    }
+
+    private static boolean isBlastCasingOrHatch(World world, BlockPos3 pos, boolean top) {
+        // GT 工业高炉使用耐热机械方块。炉顶外围只能用它或流体输出仓，不能借用相邻机器的普通外壳。
+        if (world.getBlock(pos.x, pos.y, pos.z) == GregTechAPI.sBlockCasings1
+                && world.getBlockMetadata(pos.x, pos.y, pos.z) == 11) return true;
+        TileEntity tile = world.getTileEntity(pos.x, pos.y, pos.z);
+        if (!(tile instanceof IGregTechTileEntity gt) || tile.isInvalid()) return false;
+        IMetaTileEntity hatch = gt.getMetaTileEntity();
+        if (hatch instanceof MTEHatchOutput && !(hatch instanceof MTEHatchOutputBus)) return true;
+        return !top && (hatch instanceof MTEHatchInputBus || hatch instanceof MTEHatchOutputBus
+                || hatch instanceof MTEHatchInput || hatch instanceof MTEHatchEnergy || hatch instanceof MTEHatchMaintenance);
     }
 
     private static boolean isMultiblockStructureBlock(World world, Block b, BlockPos3 pos) {
