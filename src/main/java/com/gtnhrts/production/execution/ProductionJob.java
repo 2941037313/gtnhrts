@@ -84,12 +84,14 @@ public final class ProductionJob {
     /** 从箱子 / AE2 批量预取物料时，玩家背包始终至少保留的空闲槽位数。 */
     private static final int MIN_FREE_SLOTS_AFTER_PREFETCH = 6;
 
-    private final ProductionPlan plan;
+    private ProductionPlan plan;
+    private final SolidifierSurplus solidifierSurplus = new SolidifierSurplus();
+    private int lastSurplusCheck;
     private final boolean[] completedStages;
     private int completedCount;
-    private final JobReservations reservations;
+    private JobReservations reservations;
     private final MachineDispatch dispatch;
-    private final StageSupplies supplies;
+    private StageSupplies supplies;
     /** 同一订单跨重试累计已执行的配方。同一产物用过两条路线时，以空串标记歧义。 */
     private final Map<String, String> confirmedRecipes = new LinkedHashMap<>();
     private final Map<Integer, ActiveMachineRun> runningStages = new LinkedHashMap<>();
@@ -179,11 +181,9 @@ public final class ProductionJob {
     }
 
     ProductionJob(ProductionPlan plan, Map<String, String> previouslyConfirmed) {
-        this.plan = plan;
         this.confirmedRecipes.putAll(previouslyConfirmed);
         this.completedStages = new boolean[plan.stages.size()];
-        this.reservations = new JobReservations(plan, completedStages, runningStages);
-        this.supplies = new StageSupplies(reservations);
+        useExecutionPlan(plan);
         this.dispatch = new MachineDispatch(plan, completedStages, runningStages);
         if (!plan.success) {
             this.state = State.FAILED;
@@ -191,6 +191,24 @@ public final class ProductionJob {
         } else if (plan.stages.isEmpty()) {
             this.state = State.COMPLETED;
         }
+    }
+
+    /** 工序数量变化时，取料和预留也要使用新的用量。机器占用、冷却和站点依赖保持不变。 */
+    private void useExecutionPlan(ProductionPlan current) {
+        this.plan = current;
+        this.reservations = new JobReservations(current, completedStages, runningStages);
+        this.supplies = new StageSupplies(reservations);
+        cachedStandingCreditsTick = -1;
+    }
+
+    private void applySolidifierSurplus() {
+        if (completedCount == lastSurplusCheck) return;
+        ProductionPlan adjusted = solidifierSurplus.apply(plan,
+                s -> !completedStages[s.stageIndex] && !runningStages.containsKey(s.stageIndex)
+                        && areDependenciesComplete(s),
+                this::markStageCompleted);
+        if (adjusted != plan) useExecutionPlan(adjusted);
+        lastSurplusCheck = completedCount;
     }
 
     public void setPauseNewDispatches(boolean pause) {
@@ -464,7 +482,7 @@ public final class ProductionJob {
         if (supplyOrigin == null) supplyOrigin = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
         if (jobTick == 0) {
             // 普通回存只使用本单新增的通用单元，不清空玩家原先携带的液体。
-            for (ItemStack stack : mc.thePlayer.inventory.mainInventory) {
+            for (ItemStack stack : ProductionInventory.slots(mc.thePlayer.inventory.mainInventory)) {
                 if (stack == null || !"IC2:itemFluidCell".equals(ItemKeyAdapter.getCachedRegistryId(stack.getItem()))) continue;
                 FluidStack held = ItemKeyAdapter.getContainedFluid(stack);
                 if (held != null && held.getFluid() != null && held.amount > 0)
@@ -482,6 +500,7 @@ public final class ProductionJob {
         }
 
         if (activeStep == null) {
+            applySolidifierSurplus();
             if (completedCount >= plan.stages.size()) {
                 closeOpenCraftingStationIfAny(mc);
                 highlightedTarget = null;
@@ -511,8 +530,8 @@ public final class ProductionJob {
             }
             if (stepToResume != null) {
                 SuspendedStep pending = stepToResume;
-                int free = pending.action() instanceof CraftStationAction ? StorageCapacity.countFreeMainInvSlots(mc)
-                        : StorageCapacity.countFreeBackpackSlots(mc.thePlayer.inventory.mainInventory);
+                int free = pending.action() instanceof CraftStationAction ? ProductionInventory.freeSlots(mc)
+                        : ProductionInventory.freeBackpackSlots(mc.thePlayer.inventory.mainInventory);
                 if (free == 0) {
                     offloadForFetchStage = pending.stageIndex();
                     continueOffloadForFetch(mc);
@@ -978,7 +997,7 @@ public final class ProductionJob {
             ActiveMachineRun run = runningStages.get(idx);
             if (run != null) {
                 run.lastVisitTick = jobTick;
-                if (run.isComplete()) {
+                if (run.canReleaseStation()) {
                     markStageCompleted(idx);
                 }
             }
@@ -986,7 +1005,7 @@ public final class ProductionJob {
             ActiveMachineRun run = runningStages.get(idx);
             if (run != null) {
                 run.lastVisitTick = jobTick;
-                if (run.isComplete()) {
+                if (run.canReleaseStation()) {
                     markStageCompleted(idx);
                 } else if (run.chancedShortfall) {
                     handleChancedShortfall(mc, run);
@@ -1012,6 +1031,9 @@ public final class ProductionJob {
             markStageCompleted(idx);
         }
 
+        if (finished instanceof MachineProcessAction machine && idx >= 0 && completedStages[idx]) {
+            solidifierSurplus.record(machine.getRun());
+        }
         if (completedCount >= plan.stages.size()) {
             closeOpenCraftingStationIfAny(mc);
             highlightedTarget = null;
@@ -1022,7 +1044,7 @@ public final class ProductionJob {
     /** 工具耗尽时优先取备用工具，再尝试按本单已执行的配方补做一把。 */
     private boolean tryResupplyCraftTool(Minecraft mc, CraftStationAction craft) {
         IngredientSpec missing = craft.missingToolForResupply();
-        if (missing == null || activeStepStageIdx < 0 || StorageCapacity.countFreeMainInvSlots(mc) == 0) {
+        if (missing == null || activeStepStageIdx < 0 || ProductionInventory.freeSlots(mc) == 0) {
             return false;
         }
         Map<ItemKey, Integer> inventory = reservations.playerStock(mc);
@@ -1279,12 +1301,20 @@ public final class ProductionJob {
     private void executeReadyCollect(Minecraft mc, ActiveMachineRun readyToCollect) {
         ProductionPlan.PlannedStage s = readyToCollect.stage;
         if (readyToCollect.outputBlockedByInventory) {
-            if (StorageCapacity.countFreeMainInvSlots(mc) == 0) {
+            if (ProductionInventory.freeSlots(mc) == 0) {
                 offloadForFetchStage = s.stageIndex;
                 continueOffloadForFetch(mc);
                 return;
             }
             readyToCollect.outputBlockedByInventory = false;
+        }
+        // 满包时可能已拿够订单数量，但模具或最后一炉仍留在这台机器。只回访收尾，不再取料。
+        if (readyToCollect.isComplete() && !readyToCollect.canReleaseStation()) {
+            MachineProcessAction finish = new MachineProcessAction(readyToCollect,
+                    MachineProcessAction.Mode.COLLECT_OR_TOPUP, false,
+                    reservations.playerReservationsExcluding(s.stageIndex));
+            startStep(finish, s.stageIndex, false, true, finish.getStation().pos);
+            return;
         }
         // 没有隔热装备时，先备齐下游的普通材料和工具，尽量让高温产物留在机器中。
         if (!readyToCollect.hasRemainingInputsToLoad()
@@ -1321,7 +1351,7 @@ public final class ProductionJob {
         }
         // 若玩家随身已携带可立即装填的流式补料波次且无需再取物，跳过前置卸货直接前往机器倾倒补料
         Map<ItemKey, Integer> collectLiveInv = reservations.playerStock(mc);
-        int collectFreeSlots = StorageCapacity.countFreeMainInvSlots(mc);
+        int collectFreeSlots = ProductionInventory.freeSlots(mc);
         boolean carryingReadyTopUpWave = collectFreeSlots >= FetchCapacityPolicy.MIN_SPARE_INV_SLOTS_AFTER_FETCH
                 && readyToCollect.waitingForCellsVisits <= 0
                 && hasCarriedTopUpPayloadForRun(collectLiveInv, readyToCollect);
@@ -1368,7 +1398,7 @@ public final class ProductionJob {
 
     private void dispatchNextAction(Minecraft mc) {
         BlockPos3 feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
-        int freeSlots = StorageCapacity.countFreeMainInvSlots(mc);
+        int freeSlots = ProductionInventory.freeSlots(mc);
 
         if (stickyFetchStageIdx >= 0) {
             if (stickyFetchStageIdx >= plan.stages.size()
@@ -2095,7 +2125,7 @@ public final class ProductionJob {
         ItemStack sample = ItemKeyAdapter.toStack(output);
         if (sample == null) return false;
         long space = (long) emptySlots * sample.getMaxStackSize();
-        for (ItemStack stack : mc.thePlayer.inventory.mainInventory) {
+        for (ItemStack stack : ProductionInventory.slots(mc.thePlayer.inventory.mainInventory)) {
             if (space >= stage.expectedOutputCount) return true;
             if (stack != null && stack.isItemEqual(sample) && ItemStack.areItemStackTagsEqual(sample, stack)) {
                 space += Math.max(0, stack.getMaxStackSize() - stack.stackSize);
@@ -2118,8 +2148,8 @@ public final class ProductionJob {
             ProductionPlan.PlannedStage stage = plan.stages.get(offloadForFetchStage);
             ActiveMachineRun run = runningStages.get(offloadForFetchStage);
             Map<ItemKey, Integer> keep = run == null ? stage.consumedInputs : run.getRemainingTopUpDeficits();
-            int available = isWaterFill(stage) ? StorageCapacity.countFreeBackpackSlots(mc.thePlayer.inventory.mainInventory)
-                    : StorageCapacity.countFreeMainInvSlots(mc);
+            int available = isWaterFill(stage) ? ProductionInventory.freeBackpackSlots(mc.thePlayer.inventory.mainInventory)
+                    : ProductionInventory.freeSlots(mc);
             StorageDepositAction deposit = createStorageDepositIfNeeded(mc, stage, keep, Math.max(4, available + 1));
             if (deposit != null) {
                 startStep(deposit, -1, false, false, deposit.getChestPos());
@@ -2159,7 +2189,7 @@ public final class ProductionJob {
         int minFree = computeMinFreeSlotsForPendingStage(readyToStart, neededFetchSlots);
         // 若玩家随身已集齐首波可流式启动的机器输入且本轮无需再取物，跳过多余卸货直接前往机器装填
         Map<ItemKey, Integer> pendingLiveInv = reservations.playerStock(mc);
-        int pendingFreeSlots = StorageCapacity.countFreeMainInvSlots(mc);
+        int pendingFreeSlots = ProductionInventory.freeSlots(mc);
         boolean carryingReadyInitialWave = pendingFreeSlots >= FetchCapacityPolicy.MIN_SPARE_INV_SLOTS_AFTER_FETCH
                 && canStreamCarriedWaveNow(mc, pendingLiveInv, readyToStart, null);
         StorageFetchAction fetch = createStorageFetchIfNeeded(mc, readyToStart);
@@ -2187,7 +2217,7 @@ public final class ProductionJob {
         // 没有生成存取动作，也可能是背包和箱子都满了。
         // 出发前再确认机器能启动至少一批，工作台合成则要备齐全部材料。
         Map<ItemKey, Integer> postFetchLiveInv = reservations.playerStock(mc);
-        int postFetchFreeSlots = StorageCapacity.countFreeMainInvSlots(mc);
+        int postFetchFreeSlots = ProductionInventory.freeSlots(mc);
         boolean readyWithCarriedInputs = readyToStart.recipe.isMachineRecipe()
                 ? canStreamCarriedWaveNow(mc, postFetchLiveInv, readyToStart, null)
                 : hasAllRequiredInputsAndToolsInInventory(postFetchLiveInv, readyToStart);
@@ -2676,7 +2706,7 @@ public final class ProductionJob {
     private StorageDepositAction createHotItemOffloadStepAtChest(Minecraft mc, BlockPos3 bestChest, Set<ItemKey> heldForActiveStage) {
         // 保护背包中每一件非高温物品、已受玩家护甲/药水保护的物品、以及当前就绪工序正在分批凑齐的刚需物品。
         Set<ItemKey> keepProtected = new HashSet<>();
-        for (ItemStack st : mc.thePlayer.inventory.mainInventory) {
+        for (ItemStack st : ProductionInventory.slots(mc.thePlayer.inventory.mainInventory)) {
             if (st == null || st.stackSize <= 0) continue;
             ItemKey k = ItemKeyAdapter.fromStack(st);
             if (k == null) continue;
@@ -3363,7 +3393,7 @@ public final class ProductionJob {
         int keepLimit = Math.max(0, ProductionPlanner.BUCKETS_PER_WAVE - Math.max(0, bucketSlotGrowth(stage)));
         Map<Integer, ItemKey> bucketSlots = new LinkedHashMap<>();
         ItemStack[] items = mc.thePlayer.inventory.mainInventory;
-        for (int slot = 0; slot < items.length; slot++) {
+        for (int slot = 0; slot < ProductionInventory.limit(items); slot++) {
             ItemStack st = items[slot];
             if (st == null || st.stackSize <= 0 || st.getMaxStackSize() != 1) continue;
             ItemKey key = ItemKeyAdapter.fromStack(st);
@@ -3413,8 +3443,8 @@ public final class ProductionJob {
     private StorageDepositAction selectStorageDeposit(Minecraft mc, ProductionPlan.PlannedStage stage,
                                                       Map<ItemKey, Integer> keepInputs, int minFreeSlots,
                                                       boolean filling) {
-        int freeSlots = filling ? StorageCapacity.countFreeBackpackSlots(mc.thePlayer.inventory.mainInventory)
-                : StorageCapacity.countFreeMainInvSlots(mc);
+        int freeSlots = filling ? ProductionInventory.freeBackpackSlots(mc.thePlayer.inventory.mainInventory)
+                : ProductionInventory.freeSlots(mc);
         if (offloadForFetchStage < 0 && jobTick - lastDepositZeroTick < 100L) return null;
         Map<Integer, ItemKey> surplusBuckets = surplusBucketSlots(mc, stage, keepInputs);
         if (freeSlots >= minFreeSlots && surplusBuckets.isEmpty()) return null;
@@ -3524,7 +3554,7 @@ public final class ProductionJob {
         boolean keptOneEmptyPartialCell = false;
         Set<String> seenSingleTools = new HashSet<>();
         ItemStack[] inventory = mc.thePlayer.inventory.mainInventory;
-        for (int slot = filling ? 9 : 0; slot < inventory.length; slot++) {
+        for (int slot = filling ? 9 : 0; slot < ProductionInventory.limit(inventory); slot++) {
             if (TaskManager.isReservedProductionHotbarSlot(slot)) continue;
             ItemStack st = inventory[slot];
             if (st == null || st.stackSize <= 0) continue;
@@ -3579,7 +3609,7 @@ public final class ProductionJob {
                 Set<ItemKey> protectedItems = new HashSet<>(stage.requiredTools);
                 protectedItems.addAll(reservations.protectedDrainContainers(stage, false));
                 if (!storingFinishedOutput && plan.target != null) protectedItems.add(plan.target);
-                for (int slot = 9; slot < inventory.length; slot++) {
+                for (int slot = 9; slot < ProductionInventory.limit(inventory); slot++) {
                     ItemStack inventorySlotForCheck = inventory[slot];
                     if (StorageDepositAction.isSurplusSolidSlot(inventory, slot, keepInputs)
                             && protectedItems.stream().noneMatch(key -> ItemKeyAdapter.stackMatches(inventorySlotForCheck, key))) {
@@ -3723,7 +3753,7 @@ public final class ProductionJob {
         // 2. 以 chosenChest 中现存的当前工序刚需缺口为起点，按真实容器 maxStackSize（如 clayBucketWater@0 为 1）
         //    与当前空闲背包槽位构建单趟取物清单，杜绝一次性请求 16 个不可堆叠陶桶塞爆 12 格空闲槽位。
         Map<ItemKey, Integer> batchList = new LinkedHashMap<>();
-        int freeSlots = StorageCapacity.countFreeMainInvSlots(mc);
+        int freeSlots = ProductionInventory.freeSlots(mc);
         int estimatedUsedSlots = 0;
         // 预先统计当前背包尚未凑齐首波最低 1 批用量的刚需项数量，为其预留保底槽位（otherUnmetReserve），防止单一大量原料独占全部空槽
         int unmetFirstBatchCount = 0;
@@ -4024,7 +4054,7 @@ public final class ProductionJob {
     private StorageFetchAction tryCreateChainedSweepFetch(Minecraft mc) {
         if (mc == null || mc.thePlayer == null || mc.theWorld == null) return null;
         if (userPaused || furnaceSuspended || pauseNewDispatches) return null;
-        int freeSlots = StorageCapacity.countFreeMainInvSlots(mc);
+        int freeSlots = ProductionInventory.freeSlots(mc);
         boolean heatProtected = HotItemSafetyHelper.isPlayerHeatProtected(mc.thePlayer);
         boolean carryingUnprotectedHot = !heatProtected && !HotItemSafetyHelper.findAllHotItemsInInventory(mc).isEmpty();
         if (!ShoppingSweepPolicy.canContinueSweep(currentSweepStops, freeSlots, carryingUnprotectedHot)) {
@@ -4296,7 +4326,7 @@ public final class ProductionJob {
     /** 检查玩家主背包中是否持有装有指定流体（{@code fluidNameLower}）的可部分装填流体单元（如 UFC）。 */
     private static boolean hasPartialFluidCellInInvFor(Minecraft mc, String fluidNameLower) {
         if (mc == null || mc.thePlayer == null || fluidNameLower == null) return false;
-        for (ItemStack st : mc.thePlayer.inventory.mainInventory) {
+        for (ItemStack st : ProductionInventory.slots(mc.thePlayer.inventory.mainInventory)) {
             if (st == null || st.stackSize <= 0
                     || ItemKeyAdapter.isDedicatedFluidComponentStack(st)
                     || !ItemKeyAdapter.isPartialFluidContainer(st)) {
@@ -4340,7 +4370,7 @@ public final class ProductionJob {
         Map<String, FluidStack> returnable = new LinkedHashMap<>();
         Map<String, Integer> filledCounts = new HashMap<>();
         Map<String, Integer> invUnneededCounts = new LinkedHashMap<>();
-        for (ItemStack st : mc.thePlayer.inventory.mainInventory) {
+        for (ItemStack st : ProductionInventory.slots(mc.thePlayer.inventory.mainInventory)) {
             if (st == null || st.stackSize <= 0
                     || ItemKeyAdapter.isDedicatedFluidComponentStack(st)
                     || !ItemKeyAdapter.isPartialFluidContainer(st)) {
@@ -4387,7 +4417,7 @@ public final class ProductionJob {
         }
 
         // 其次查找箱子中装有多余副产物的单元。低血量时跳过会造成伤害的流体。
-        if (StorageCapacity.countFreeMainInvSlots(mc) < 2) return null;
+        if (ProductionInventory.freeSlots(mc) < 2) return null;
         BlockPos3 bestRecyclePos = null;
         ItemKey bestRecycleKey = null;
         String bestRecycleFluid = null;
@@ -5325,7 +5355,7 @@ public final class ProductionJob {
     }
 
     public static boolean shouldPromoteIncompleteInlineMachineRun(ActiveMachineRun run) {
-        return run != null && !run.isComplete();
+        return run != null && !run.canReleaseStation();
     }
 
     /**

@@ -14,9 +14,9 @@ class WaterStorageTest {
     void emptyHotbarCannotServeAsReservoirScratchSpace() {
         ItemStack[] inventory = new ItemStack[40];
         Arrays.fill(inventory, 9, 36, new ItemStack(new Item() {}, 1, 0));
-        assertEquals(0, StorageCapacity.countFreeBackpackSlots(inventory));
+        assertEquals(0, ProductionInventory.freeBackpackSlots(inventory));
         inventory[35] = null;
-        assertEquals(1, StorageCapacity.countFreeBackpackSlots(inventory));
+        assertEquals(1, ProductionInventory.freeBackpackSlots(inventory));
     }
 
     @Test

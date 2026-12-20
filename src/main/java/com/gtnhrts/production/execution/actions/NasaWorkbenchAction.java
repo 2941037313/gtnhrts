@@ -1,5 +1,6 @@
 package com.gtnhrts.production.execution.actions;
 
+import com.gtnhrts.production.execution.ProductionInventory;
 import com.gtnhrts.world.StorageAccessConfig;
 
 import com.gtnhrts.navigation.NavigationEngine;
@@ -271,11 +272,11 @@ public final class NasaWorkbenchAction implements IExecutionStep {
     }
     private static int count(Minecraft mc, ItemKey key) {
         int n = 0;
-        for (ItemStack st : mc.thePlayer.inventory.mainInventory) if (exact(st,key)) n += st.stackSize;
+        for (ItemStack st : ProductionInventory.slots(mc.thePlayer.inventory.mainInventory)) if (exact(st,key)) n += st.stackSize;
         return n;
     }
     private static boolean canStore(Minecraft mc, ItemStack out) {
-        for (ItemStack st : mc.thePlayer.inventory.mainInventory) {
+        for (ItemStack st : ProductionInventory.slots(mc.thePlayer.inventory.mainInventory)) {
             if (st == null || (st.isItemEqual(out) && ItemStack.areItemStackTagsEqual(st,out)
                     && st.stackSize + out.stackSize <= st.getMaxStackSize())) return true;
         }

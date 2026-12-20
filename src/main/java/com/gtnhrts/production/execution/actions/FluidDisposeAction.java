@@ -1,5 +1,6 @@
 package com.gtnhrts.production.execution.actions;
 
+import com.gtnhrts.production.execution.ProductionInventory;
 import com.gtnhrts.world.StorageAccessConfig;
 
 import com.gtnhrts.GtnhRtsMod;
@@ -185,7 +186,7 @@ public final class FluidDisposeAction implements IExecutionStep {
             int now = countMatchingCells(mc);
             if (trashStation.type == StationType.STORAGE) {
                 int empty = 0;
-                for (ItemStack stack : mc.thePlayer.inventory.mainInventory) {
+                for (ItemStack stack : ProductionInventory.slots(mc.thePlayer.inventory.mainInventory)) {
                     if (isReturnedCell(stack)) empty += stack.stackSize;
                 }
                 if (now < pendingBefore && empty > emptyBefore) {
@@ -282,7 +283,7 @@ public final class FluidDisposeAction implements IExecutionStep {
                     || (returnToStorage && !UnifiedStorageBridge.canReturnFluid(tile, liquid))) return Status.DONE;
             insertedCell = held.copy();
             emptyBefore = 0;
-            for (ItemStack stack : mc.thePlayer.inventory.mainInventory) {
+            for (ItemStack stack : ProductionInventory.slots(mc.thePlayer.inventory.mainInventory)) {
                 if (isReturnedCell(stack)) emptyBefore += stack.stackSize;
             }
             if (held.stackSize > 1 && mc.thePlayer.inventory.getFirstEmptyStack() < 0

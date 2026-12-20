@@ -211,7 +211,7 @@ final class StageSupplies {
         pendingInputs.forEach((key, count) -> carryReserve.merge(key, count, Integer::sum));
         Map<ItemKey, Integer> remainingCarried = StationRegistry.get().collectPlayerInventoryStock(mc.thePlayer);
         int remBurn = deficitBurn;
-        for (ItemStack st : mc.thePlayer.inventory.mainInventory) {
+        for (ItemStack st : ProductionInventory.slots(mc.thePlayer.inventory.mainInventory)) {
             if (st == null || st.stackSize <= 0 || !MachineProcessAction.isSafeFurnaceFuelStack(st)) continue;
             ItemKey key = ItemKeyAdapter.fromStack(st);
             int heldBack = FluidContainerReservationPolicy.consumeMatchingReservation(carryReserve, key, st.stackSize);

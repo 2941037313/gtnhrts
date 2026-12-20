@@ -131,6 +131,7 @@ gui.gtnhrts.oresim.source.saved=Saved Config
 gui.gtnhrts.oresim.source.manual=Manual
 gui.gtnhrts.oresim.source.cracked=Seed Recovery
 gui.gtnhrts.oresim.source.ore_only=S48 ores and structure candidates
+gui.gtnhrts.oresim.source.overworld_ores=Overworld S48 for this dimension's ores
 gui.gtnhrts.oresim.struct.gtnh_village=GTNH Village
 gui.gtnhrts.oresim.struct.lootgames_dungeon=LootGames Dungeon
 gui.gtnhrts.oresim.struct.ae2_meteorite=AE2 Meteorite

@@ -22,23 +22,6 @@ import java.util.Set;
 final class StorageCapacity {
     private StorageCapacity() {}
 
-    /** 蓄水仓拆分空单元时只能借用主背包，快捷栏空位不能算进去。 */
-    static int countFreeBackpackSlots(ItemStack[] inventory) {
-        int free = 0;
-        for (int i = 9; i < Math.min(inventory.length, 36); i++) {
-            if (inventory[i] == null || inventory[i].stackSize <= 0) free++;
-        }
-        return free;
-    }
-
-    static int countFreeMainInvSlots(Minecraft mc) {
-        int freeSlots = 0;
-        for (ItemStack st : mc.thePlayer.inventory.mainInventory) {
-            if (st == null || st.stackSize <= 0) freeSlots++;
-        }
-        return freeSlots;
-    }
-
     /**
      * 解析目标存储位置中实际存放的 {@code key} 对应物品或流体容器的 {@code [maxStackSize, perContainerAmount]} 规格：
      * 优先读取储物抽屉原型或箱子快照中库存总量最大的真实流体容器（如堆叠上限为 1 的水陶桶 vs 64 的流体单元）。
@@ -172,7 +155,7 @@ final class StorageCapacity {
             return 0;
         }
         int mergeSpace = 0;
-        for (ItemStack st : mc.thePlayer.inventory.mainInventory) {
+        for (ItemStack st : ProductionInventory.slots(mc.thePlayer.inventory.mainInventory)) {
             if (st == null || st.stackSize <= 0 || st.getMaxStackSize() <= st.stackSize) continue;
             if (exactPrototype != null) {
                 if (st.isItemEqual(exactPrototype) && ItemStack.areItemStackTagsEqual(st, exactPrototype)) {
@@ -217,7 +200,7 @@ final class StorageCapacity {
         }
         Map<ItemKey, Integer> remainingPartialRoom = new LinkedHashMap<>();
         int mergeableSlots = 0;
-        for (ItemStack st : mc.thePlayer.inventory.mainInventory) {
+        for (ItemStack st : ProductionInventory.slots(mc.thePlayer.inventory.mainInventory)) {
             if (st == null || st.stackSize <= 0) continue;
             int maxStack = st.getMaxStackSize();
             if (maxStack <= 1 || st.isItemStackDamageable() || st.hasTagCompound()) continue;

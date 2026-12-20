@@ -21,6 +21,7 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ServerData;
 import net.minecraft.nbt.CompressedStreamTools;
 import net.minecraft.nbt.NBTTagCompound;
+import net.minecraft.network.NetworkManager;
 import net.minecraft.world.World;
 
 import java.io.File;
@@ -43,7 +44,12 @@ public final class MiningManager {
         SAVED("Saved Config", "gui.gtnhrts.oresim.source.saved"),
         MANUAL("Manual", "gui.gtnhrts.oresim.source.manual"),
         CRACKED("SeedCracker", "gui.gtnhrts.oresim.source.cracked"),
-        ORE_ONLY("Ores and structure candidates (S48)", "gui.gtnhrts.oresim.source.ore_only");
+        ORE_ONLY("Ores and structure candidates (S48)", "gui.gtnhrts.oresim.source.ore_only"),
+        OVERWORLD_ORES("Overworld S48", "gui.gtnhrts.oresim.source.overworld_ores");
+
+        public boolean oreOnly() {
+            return this == ORE_ONLY || this == OVERWORLD_ORES;
+        }
 
         public final String label;
         private final String langKey;
@@ -71,7 +77,7 @@ public final class MiningManager {
     private final GtnhSeedCracker overworld = new GtnhSeedCracker();
     private volatile GtnhSeedCracker seedCracker = overworld;
     private final Map<Integer, GtnhSeedCracker> otherWorlds = new java.util.HashMap<>();
-    private record SessionSeed(long value, SeedSource source, boolean recovered) {}
+    private record SessionSeed(long value, SeedSource source, boolean recovered, boolean blocked) {}
     private final Map<Integer, SessionSeed> sessionSeeds = new java.util.HashMap<>();
     private String dimensionName = "";
     private String seedKey = "";
@@ -90,6 +96,7 @@ public final class MiningManager {
     private volatile long seedRevision;
     private volatile SeedSource seedSource = SeedSource.NONE;
     private String currentWorldKey = "";
+    private NetworkManager connection;
     private int currentDimId = Integer.MIN_VALUE;
     private int lastCenterCx = Integer.MIN_VALUE;
     private int lastCenterCz = Integer.MIN_VALUE;
@@ -133,7 +140,7 @@ public final class MiningManager {
     }
 
     public boolean hasWorldSeed() {
-        return hasSeed() && seedSource != SeedSource.ORE_ONLY;
+        return hasSeed() && !seedSource.oreOnly();
     }
 
     public long getSeedRevision() {
@@ -157,7 +164,7 @@ public final class MiningManager {
         lastVeinRevision = -1;
         invalidateSimulationCaches();
         refreshSurvey();
-        if (persist && hasSeed() && !seedKey.isEmpty()) {
+        if (persist && hasSeed() && !seedKey.isEmpty() && seedSource != SeedSource.OVERWORLD_ORES) {
             if (seedSource == SeedSource.ORE_ONLY) MiningConfig.savePartialSeed(seedKey, seed);
             else MiningConfig.saveSeed(seedKey, seed);
         }
@@ -286,15 +293,24 @@ public final class MiningManager {
             if (mc.theWorld == null || mc.theWorld.provider == null
                     || mc.theWorld.provider.dimensionId != currentDimId) return false;
             File dir = new File(new File(mc.mcDataDir, "saves"), folderName);
-            if (currentDimId != 0) {
-                String sub = mc.theWorld.provider.getSaveFolder();
-                if (sub == null || sub.isEmpty()) return false;
-                dir = new File(dir, sub);
-            }
             File levelDat = new File(dir, "level.dat");
-            if (!levelDat.isFile()) {
-                return false;
+            if (currentDimId != 0) {
+                String provider = mc.theWorld.provider.getClass().getName();
+                // 暮色可以配置独立种子，此时直接使用其 WorldProvider 的规则。
+                if (MiningSeed.TWILIGHT_PROVIDER.equals(provider)) {
+                    Object override = Class.forName("twilightforest.TwilightForestMod")
+                            .getField("twilightForestSeed").get(null);
+                    if (override instanceof String text && !text.isEmpty()) {
+                        setWorldSeed(mc.theWorld.provider.getSeed(), SeedSource.SINGLEPLAYER, false);
+                        return true;
+                    }
+                }
+                String sub = mc.theWorld.provider.getSaveFolder();
+                File separate = sub == null || sub.isEmpty() ? null : new File(new File(dir, sub), "level.dat");
+                if (separate != null && separate.isFile()) levelDat = separate;
+                else if (!MiningSeed.sharesOverworldSeed(currentDimId, provider)) return false;
             }
+            if (!levelDat.isFile()) return false;
             try (FileInputStream fis = new FileInputStream(levelDat)) {
                 NBTTagCompound root = CompressedStreamTools.readCompressed(fis);
                 if (root == null || !root.hasKey("Data", 10)) {
@@ -361,6 +377,7 @@ public final class MiningManager {
         otherWorlds.clear();
         sessionSeeds.clear();
         tracker.clearAll();
+        connection = null;
         seedKey = currentWorldKey = dimensionName = "";
         currentDimId = Integer.MIN_VALUE;
         deactivateSeed();
@@ -372,7 +389,10 @@ public final class MiningManager {
             currentWorldKey = worldKey;
         } else {
             seedCracker.cancel();
-            if (hasSeed) sessionSeeds.put(currentDimId, new SessionSeed(activeSeed, seedSource, recoveredLowBits));
+            // 不能把借来的值缓存为独立种子，否则更正主世界后再次进门仍会用旧值。
+            if (hasSeed && seedSource != SeedSource.OVERWORLD_ORES) {
+                sessionSeeds.put(currentDimId, new SessionSeed(activeSeed, seedSource, recoveredLowBits, predictionBlocked));
+            }
             miner.stop(false);
             tracker.clearAll();
             deactivateSeed();
@@ -386,10 +406,23 @@ public final class MiningManager {
         if (previous != null) {
             setWorldSeed(previous.value(), previous.source(), false);
             recoveredLowBits = previous.recovered();
-        } else if (!tryAutoDetectSingleplayerSeed()) {
+        } else {
             MiningSeed saved = MiningConfig.readSeed(seedKey);
+            if (worldKey.startsWith("sp:") && (dimId == 0 || saved == null) && tryAutoDetectSingleplayerSeed()) return;
             if (saved != null) setWorldSeed(saved.value(), saved.oreOnly() ? SeedSource.ORE_ONLY : SeedSource.SAVED, false);
+            else useOverworldOres(world);
         }
+    }
+
+    private void useOverworldOres(World world) {
+        String provider = world.provider.getClass().getName();
+        if (!MiningSeed.sharesOverworldSeed(currentDimId, provider)) return;
+        SessionSeed main = sessionSeeds.get(0);
+        if (main != null && main.blocked()) return;
+        MiningSeed source = main == null ? MiningConfig.readSeed(currentWorldKey)
+                : new MiningSeed(main.value(), main.source().oreOnly());
+        MiningSeed shared = MiningSeed.sharedOres(currentWorldKey, currentDimId, provider, source);
+        if (shared != null) setWorldSeed(shared.value(), SeedSource.OVERWORLD_ORES, false);
     }
 
     @SubscribeEvent
@@ -397,14 +430,20 @@ public final class MiningManager {
         if (event.phase != TickEvent.Phase.END) return;
         Minecraft mc = Minecraft.getMinecraft();
         if (mc == null || mc.theWorld == null || mc.thePlayer == null) {
-            if (!currentWorldKey.isEmpty()) leaveServer();
+            // 传送期间客户端可能临时没有世界或玩家。网络连接仍在时保留尚未保存的矿脉种子。
+            if (!currentWorldKey.isEmpty() && (connection == null || !connection.isChannelOpen())) leaveServer();
             return;
         }
         World world = mc.theWorld;
         if (world.provider == null) return;
         int dimId = world.provider.dimensionId;
+        NetworkManager network = mc.getNetHandler() == null ? null : mc.getNetHandler().getNetworkManager();
+        if (connection != null && network != null && connection != network) leaveServer();
         String worldKey = resolveWorldKey(mc);
+        if ("mp:unknown".equals(worldKey) && connection != null && connection == network
+                && currentWorldKey.startsWith("mp:")) worldKey = currentWorldKey;
         if (!worldKey.equals(currentWorldKey) || dimId != currentDimId) enterDimension(world, worldKey, dimId);
+        if (network != null) connection = network;
 
         seedCracker.getScanner().identifyWorld(world);
         // 1. 被动式 SeedCracker 世界特征扫描（限流为每 tick 最多 2 个区块）

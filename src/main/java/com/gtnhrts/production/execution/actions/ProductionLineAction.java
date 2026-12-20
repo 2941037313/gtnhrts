@@ -10,6 +10,7 @@ import com.gtnhrts.navigation.api.Goals;
 import com.gtnhrts.navigation.control.InputOverrideHandler;
 import com.gtnhrts.production.execution.ActiveMachineRun;
 import com.gtnhrts.production.execution.HeadlessContainerHelper;
+import com.gtnhrts.production.execution.ProductionInventory;
 import com.gtnhrts.production.execution.gui.ContainerSlotAdapter;
 import com.gtnhrts.production.execution.gui.FluidGuiHelper;
 import com.gtnhrts.production.execution.gui.GuiClickDriver;
@@ -1132,7 +1133,7 @@ public final class ProductionLineAction implements IExecutionStep {
                         return true;
                     }
                 } else {
-                    for (ItemStack st : mc.thePlayer.inventory.mainInventory) {
+                    for (ItemStack st : ProductionInventory.slots(mc.thePlayer.inventory.mainInventory)) {
                         if (st != null && st.stackSize > 0 && ItemKeyAdapter.stackMatches(st, key)) {
                             return true;
                         }

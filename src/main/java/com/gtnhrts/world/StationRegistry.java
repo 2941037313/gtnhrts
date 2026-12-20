@@ -13,6 +13,7 @@ import com.gtnhrts.features.crops.CropsFarmZoneStore;
 import com.gtnhrts.navigation.control.InputOverrideHandler;
 import com.gtnhrts.navigation.world.ToolSet1710;
 import com.gtnhrts.production.execution.JobRecoveryManager;
+import com.gtnhrts.production.execution.ProductionInventory;
 import com.gtnhrts.production.execution.TankContainerFill;
 import com.gtnhrts.production.execution.actions.ChestIndexAction;
 import com.gtnhrts.production.execution.gui.ContainerSlotAdapter;
@@ -2632,7 +2633,7 @@ public final class StationRegistry {
 
     private boolean updateInventorySnapshot(InventoryPlayer inventory) {
         ItemStack[] slots = inventory == null ? null : inventory.mainInventory;
-        int size = slots == null ? 0 : slots.length;
+        int size = ProductionInventory.limit(slots);
         boolean changed = inventorySlotsSnapshot.length != size;
         if (changed) inventorySlotsSnapshot = new ItemStack[size];
         for (int i = 0; i < size; i++) {
@@ -2699,8 +2700,7 @@ public final class StationRegistry {
     public Map<ItemKey, Integer> collectPlayerInventoryStock(EntityPlayerSP player) {
         Map<ItemKey, Integer> inv = new LinkedHashMap<>();
         if (player == null) return inv;
-        for (int i = 0; i < player.inventory.mainInventory.length; i++) {
-            ItemStack st = player.inventory.mainInventory[i];
+        for (ItemStack st : ProductionInventory.slots(player.inventory.mainInventory)) {
             if (st != null && st.stackSize > 0) {
                 addStackAndContainedFluid(inv, st, st.stackSize);
             }
@@ -3024,7 +3024,7 @@ public final class StationRegistry {
                                                     Set<ItemKey> keepKeys) {
         if (inv == null || inv.mainInventory == null || chestStock == null || chestStock.isEmpty()) return 0;
         Set<ItemKey> matchedTypes = new HashSet<>();
-        for (ItemStack st : inv.mainInventory) {
+        for (ItemStack st : ProductionInventory.slots(inv.mainInventory)) {
             if (st == null || st.getItem() == null || st.stackSize <= 0) continue;
             if (UnifiedStorageBridge.isKeepUtilityItem(st)) continue;
             ItemKey ik = ItemKeyAdapter.fromStack(st);

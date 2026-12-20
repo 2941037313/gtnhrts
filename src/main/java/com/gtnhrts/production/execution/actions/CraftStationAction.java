@@ -1,5 +1,6 @@
 package com.gtnhrts.production.execution.actions;
 
+import com.gtnhrts.production.execution.ProductionInventory;
 import com.gtnhrts.world.StorageAccessConfig;
 
 import com.gtnhrts.GtnhRtsMod;
@@ -78,11 +79,14 @@ public final class CraftStationAction implements IExecutionStep {
         }
 
         static boolean waitForInventorySync(boolean inventoryGrid, int ticksLeft, int gainedItems,
-                                            int perBatch, int remainingBatches) {
+                                            int perBatch, int remainingBatches, int expectedBatches) {
             if (ticksLeft <= 0) return false;
-            if (gainedItems <= 0) return true;
-            // 背包最后一次点击可能先出现客户端预测的产物，等同步窗口结束再交给下道工序。
-            return inventoryGrid && gainedItems >= (long) Math.max(1, perBatch) * remainingBatches;
+            long batchSize = Math.max(1, perBatch);
+            // 一次 Shift 取出的多批产物可能分几次同步到背包，不能把第一批当作整次结果。
+            int expected = Math.max(1, Math.min(remainingBatches, expectedBatches));
+            if (gainedItems < batchSize * expected) return true;
+            // 末批还要防止客户端预测的数量先于服务端确认到达。
+            return (inventoryGrid || expected > 1) && gainedItems >= batchSize * remainingBatches;
         }
 
         public static int resolveCompletedBatches(int gainedItems,
@@ -352,9 +356,7 @@ public final class CraftStationAction implements IExecutionStep {
                         phase = Phase.CLEANUP_GRID;
                         return Status.RUNNING;
                     }
-                    resultWaitTicks = 0;
-                    takeResultRetries = 0;
-                    phase = Phase.TAKE_RESULT;
+                    prepareTakeResult(slots, targetPattern, safeBatchCap);
                     return Status.RUNNING;
                 }
 
@@ -390,7 +392,6 @@ public final class CraftStationAction implements IExecutionStep {
                     if (!hasNearBreakingToolInGrid) {
                         int transferred = NeiCraftingOverlayHelper.tryFillViaNei(mc, stage.recipe, safeBatchCap);
                         if (transferred > 0) {
-                            pendingCraftExpectedBatches = Math.min(safeBatchCap, transferred);
                             neiFillSettleTicks = 1;
                             return Status.RUNNING;
                         }
@@ -513,11 +514,7 @@ public final class CraftStationAction implements IExecutionStep {
                     return Status.RUNNING;
                 }
 
-                // 基于对齐后的 targetPattern 核算当前网格内一次 Shift 最多可产出的安全批次数
-                pendingCraftExpectedBatches = Math.max(1, Math.min(safeBatchCap, countMaxCraftableInGrid(slots, targetPattern)));
-                resultWaitTicks = 0;
-                takeResultRetries = 0;
-                phase = Phase.TAKE_RESULT;
+                prepareTakeResult(slots, targetPattern, safeBatchCap);
                 return Status.RUNNING;
             }
 
@@ -536,13 +533,14 @@ public final class CraftStationAction implements IExecutionStep {
                     int afterCount = countOutputInPlayerInv(mc, stage.recipe.primaryOutput);
                     int gainedItems = pendingCraftBeforeCount >= 0 ? Math.max(0, afterCount - pendingCraftBeforeCount) : 0;
                     if (!BatchSafetyPolicy.waitForInventorySync(station == null, pendingCraftSettleTicks,
-                            gainedItems, stage.recipe.primaryOutputCount, stage.batches - batchesCompleted)) {
+                            gainedItems, stage.recipe.primaryOutputCount, stage.batches - batchesCompleted,
+                            pendingCraftExpectedBatches)) {
                         ContainerSlotAdapter curSlots = inspectActive(mc, open);
                         boolean outStillPresent = curSlots.craftResultSlot != null
                                 && curSlots.craftResultSlot.getHasStack()
                                 && matchesCraftOutput(curSlots.craftResultSlot.getStack(), stage.recipe.primaryOutput);
-                        if (station == null && gainedItems == 0 && !outStillPresent) {
-                            // 背包合成没有外部收料槽。空输出格不能证明产物已到手，交回库存复核，避免重复点击。
+                        if ((station == null || pendingCraftExpectedBatches > 1) && gainedItems == 0 && !outStillPresent) {
+                            // 输出格空了还不能证明整批到手，交回库存复核，避免重复点击。
                             failureReason = "Crafting recipe output did not appear in inventory for "
                                     + stage.recipe.primaryOutput.displayName;
                             phase = Phase.CLEANUP_GRID;
@@ -624,6 +622,7 @@ public final class CraftStationAction implements IExecutionStep {
                 pendingCraftBeforeCount = countOutputInPlayerInv(mc, stage.recipe.primaryOutput);
                 Slot directDst = (takeResultRetries >= 2) ? findPlayerDestinationSlotForOutput(slots, out) : null;
                 if (directDst != null) {
+                    pendingCraftExpectedBatches = 1;
                     clicker.enqueueLeftClick(open, slots.craftResultSlot.slotNumber);
                     clicker.enqueueLeftClick(open, directDst.slotNumber);
                 } else {
@@ -681,7 +680,7 @@ public final class CraftStationAction implements IExecutionStep {
 
     private static int countOutputInPlayerInv(Minecraft mc, ItemKey outputKey) {
         int sum = 0;
-        for (ItemStack st : mc.thePlayer.inventory.mainInventory) {
+        for (ItemStack st : ProductionInventory.slots(mc.thePlayer.inventory.mainInventory)) {
             if (st != null && matchesCraftOutput(st, outputKey)) {
                 sum += st.stackSize;
             }
@@ -704,7 +703,15 @@ public final class CraftStationAction implements IExecutionStep {
         return false;
     }
 
-    /** 根据当前合成格内各消耗槽位的最小堆叠数，计算单次 Shift 点击最多可连续合成的批次数。 */
+    private void prepareTakeResult(ContainerSlotAdapter slots, IngredientSpec[] pattern, int safeBatchCap) {
+        // NEI 填格和手动填格都以眼前网格为准。估算批数只用于等待，结算仍看实收量。
+        pendingCraftExpectedBatches = Math.max(1, Math.min(safeBatchCap, countMaxCraftableInGrid(slots, pattern)));
+        resultWaitTicks = 0;
+        takeResultRetries = 0;
+        phase = Phase.TAKE_RESULT;
+    }
+
+    /** 按消耗品格子中的最小堆叠数计算一次 Shift 能合成的批数。 */
     private static int countMaxCraftableInGrid(ContainerSlotAdapter slots, IngredientSpec[] targetPattern) {
         if (targetPattern == null) return 1;
         int minStack = Integer.MAX_VALUE;

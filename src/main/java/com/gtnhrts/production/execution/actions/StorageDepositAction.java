@@ -1,5 +1,6 @@
 package com.gtnhrts.production.execution.actions;
 
+import com.gtnhrts.production.execution.ProductionInventory;
 import com.gtnhrts.world.StorageAccessConfig;
 
 import com.gtnhrts.GtnhRtsMod;
@@ -277,7 +278,7 @@ public final class StorageDepositAction implements IExecutionStep {
             if (ItemKeyAdapter.stackMatches(stack, e.getKey())) needed += Math.max(0, e.getValue());
         }
         long elsewhere = 0;
-        for (int i = 9; i < inventory.length; i++) {
+        for (int i = 9; i < ProductionInventory.limit(inventory); i++) {
             ItemStack other = inventory[i];
             if (i != slot && other != null && other.isItemEqual(stack) && ItemStack.areItemStackTagsEqual(other, stack))
                 elsewhere += other.stackSize;
@@ -658,7 +659,7 @@ public final class StorageDepositAction implements IExecutionStep {
         ItemStack[] inv = mc.thePlayer.inventory.mainInventory;
         if (depositAttempts > 0) {
             int current = 0;
-            for (ItemStack stack : inv) if (sameStack(stack, barrelItem)) current += stack.stackSize;
+            for (ItemStack stack : ProductionInventory.slots(inv)) if (sameStack(stack, barrelItem)) current += stack.stackSize;
             if (current >= barrelBefore && ++barrelTicks < 40) return Status.RUNNING;
             depositedCount = Math.max(0, barrelBefore - current);
             return finishBarrel(mc);
@@ -702,7 +703,7 @@ public final class StorageDepositAction implements IExecutionStep {
                 || TaskManager.isReservedProductionHotbarSlot(barrelHotbar)) return finishBarrel(mc);
         mc.thePlayer.inventory.currentItem = barrelHotbar;
         mc.playerController.updateController();
-        for (ItemStack stack : inv) if (sameStack(stack, barrelItem)) barrelBefore += stack.stackSize;
+        for (ItemStack stack : ProductionInventory.slots(inv)) if (sameStack(stack, barrelItem)) barrelBefore += stack.stackSize;
         depositAttempts++;
         barrelTicks = 0;
         HeadlessContainerHelper.markAutoNonGuiInteraction(800L);

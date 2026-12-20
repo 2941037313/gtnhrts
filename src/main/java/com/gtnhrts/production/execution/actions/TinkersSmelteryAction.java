@@ -1,5 +1,6 @@
 package com.gtnhrts.production.execution.actions;
 
+import com.gtnhrts.production.execution.ProductionInventory;
 import com.gtnhrts.world.StorageAccessConfig;
 
 import com.gtnhrts.GtnhRtsMod;
@@ -776,7 +777,7 @@ public final class TinkersSmelteryAction implements IExecutionStep {
 
     private static int countMeltItem(Minecraft mc, ItemStack sample) {
         int total = 0;
-        for (ItemStack stack : mc.thePlayer.inventory.mainInventory) {
+        for (ItemStack stack : ProductionInventory.slots(mc.thePlayer.inventory.mainInventory)) {
             if (sameMeltItem(stack, sample)) {
                 total += stack.stackSize;
             }
@@ -1837,7 +1838,7 @@ public final class TinkersSmelteryAction implements IExecutionStep {
 
     private int countOutputInInventory(Minecraft mc) {
         int sum = 0;
-        for (ItemStack st : mc.thePlayer.inventory.mainInventory) {
+        for (ItemStack st : ProductionInventory.slots(mc.thePlayer.inventory.mainInventory)) {
             if (st != null && matchesExpectedOutput(st)) {
                 sum += st.stackSize;
             }
@@ -1848,7 +1849,7 @@ public final class TinkersSmelteryAction implements IExecutionStep {
     /** 检查玩家主背包中是否已持有匹配 {@code key} 的物品栈。 */
     private static boolean hasItemKeyInInventory(Minecraft mc, ItemKey key) {
         if (mc == null || mc.thePlayer == null || mc.thePlayer.inventory == null || key == null) return false;
-        for (ItemStack st : mc.thePlayer.inventory.mainInventory) {
+        for (ItemStack st : ProductionInventory.slots(mc.thePlayer.inventory.mainInventory)) {
             if (st != null && st.stackSize > 0 && ItemKeyAdapter.stackMatches(st, key)) {
                 return true;
             }
@@ -1858,7 +1859,7 @@ public final class TinkersSmelteryAction implements IExecutionStep {
 
     private static int countSpecInInventory(Minecraft mc, IngredientSpec spec) {
         int sum = 0;
-        for (ItemStack st : mc.thePlayer.inventory.mainInventory) {
+        for (ItemStack st : ProductionInventory.slots(mc.thePlayer.inventory.mainInventory)) {
             if (st != null && matchesSpec(st, spec)) {
                 sum += st.stackSize;
             }

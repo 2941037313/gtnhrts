@@ -208,7 +208,7 @@ final class JobReservations {
         Map<ItemKey, Integer> inv = StationRegistry.get().collectPlayerInventoryStock(mc.thePlayer);
         Map<ItemKey, Integer> remSolidReserve = playerReservationsExcluding(-1);
         if (!remSolidReserve.isEmpty() && mc.thePlayer.inventory != null) {
-            for (ItemStack st : mc.thePlayer.inventory.mainInventory) {
+            for (ItemStack st : ProductionInventory.slots(mc.thePlayer.inventory.mainInventory)) {
                 if (st == null || st.stackSize <= 0) continue;
                 if (ToolSet1710.isUnusableForCrafting(st)) continue;
                 FluidStack fs = ItemKeyAdapter.getContainedFluid(st);

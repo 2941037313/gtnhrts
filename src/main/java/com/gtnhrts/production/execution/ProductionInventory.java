@@ -1,0 +1,43 @@
+package com.gtnhrts.production.execution;
+
+import net.minecraft.client.Minecraft;
+import net.minecraft.item.ItemStack;
+
+import java.util.Arrays;
+import java.util.List;
+
+/**
+ * 生产流程只能操作容器中映射的快捷栏和主背包。Backhand 在数组尾部追加的副手格
+ * 既不能作为空位接收产物，也不能算作可供机器使用的材料。
+ */
+public final class ProductionInventory {
+    private ProductionInventory() {}
+
+    public static int limit(ItemStack[] inventory) {
+        return inventory == null ? 0 : GtnhToolMatchLogic.sanitizeMainInventoryScanLength(inventory.length);
+    }
+
+    /** 只读遍历用的视图，保留原始槽位顺序和空格，不复制物品。 */
+    public static List<ItemStack> slots(ItemStack[] inventory) {
+        if (inventory == null) return List.of();
+        return Arrays.asList(inventory).subList(0, limit(inventory));
+    }
+
+    public static int freeSlots(Minecraft mc) {
+        if (mc == null || mc.thePlayer == null || mc.thePlayer.inventory == null) return 0;
+        return countFree(mc.thePlayer.inventory.mainInventory, 0);
+    }
+
+    /** 蓄水仓拆分空单元时不能借用快捷栏。 */
+    static int freeBackpackSlots(ItemStack[] inventory) {
+        return countFree(inventory, 9);
+    }
+
+    static int countFree(ItemStack[] inventory, int first) {
+        int free = 0;
+        for (int i = first, end = limit(inventory); i < end; i++) {
+            if (inventory[i] == null || inventory[i].stackSize <= 0) free++;
+        }
+        return free;
+    }
+}

@@ -3,6 +3,7 @@ package com.gtnhrts.production.execution.actions;
 import com.gtnhrts.RtsConfig;
 import com.gtnhrts.compat.StorageDrawerBridge;
 import com.gtnhrts.production.execution.HeadlessContainerHelper;
+import com.gtnhrts.production.execution.ProductionInventory;
 import com.gtnhrts.production.execution.actions.IExecutionStep.Status;
 import com.gtnhrts.production.execution.actions.RequestTableNetwork.Kind;
 import com.gtnhrts.production.execution.actions.RequestTableNetwork.Node;
@@ -186,7 +187,7 @@ final class RequestTableFetch {
 
     private int count(Minecraft mc) {
         int total = 0;
-        for (ItemStack stack : mc.thePlayer.inventory.mainInventory) {
+        for (ItemStack stack : ProductionInventory.slots(mc.thePlayer.inventory.mainInventory)) {
             if (matches(stack)) total += stack.stackSize;
         }
         return total;

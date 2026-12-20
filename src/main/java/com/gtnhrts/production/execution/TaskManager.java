@@ -831,7 +831,7 @@ public final class TaskManager {
         // 保留格雷科技合成工具、木制砖模以及组装好的匠魂工具（ToolCore），
         // 同时干净地卸载未穿戴护甲、散装工具部件/模具与任务杂物！
         java.util.Set<ItemKey> keep = new java.util.HashSet<>();
-        for (net.minecraft.item.ItemStack st : mc.thePlayer.inventory.mainInventory) {
+        for (net.minecraft.item.ItemStack st : ProductionInventory.slots(mc.thePlayer.inventory.mainInventory)) {
             if (st == null || st.getItem() == null) continue;
             String reg = String.valueOf(net.minecraft.item.Item.itemRegistry.getNameForObject(st.getItem()));
             String cls = st.getItem().getClass().getName();
@@ -2236,7 +2236,7 @@ public final class TaskManager {
         }
         if (bestChest != null) {
             Map<ItemKey, Integer> chestMap = storageSnap.get(bestChest.pos);
-            int freeSlots = countFreeMainInventorySlots(mc);
+            int freeSlots = ProductionInventory.freeSlots(mc);
             int primaryAlreadyInInv = countMatchingStock(invStock, required);
             Map<ItemKey, Integer> batchFetch = ProjectionFetchPlanner.planBatchForContainer(
                     required, totalQueuedSame, primaryAlreadyInInv,
@@ -2270,7 +2270,7 @@ public final class TaskManager {
         }
 
         // 情形 3：背包与箱子均无现成方块 -> 启动完整的合法生存 GTNH 多级自动合成！
-        int freeSlotsCraft = countFreeMainInventorySlots(mc);
+        int freeSlotsCraft = ProductionInventory.freeSlots(mc);
         boolean isMultiblockProj = next.groupLabel != null
                 && (next.groupLabel.startsWith("多方块:") || next.groupLabel.startsWith("Multiblock:"));
         int batchCap = isMultiblockProj
@@ -2310,15 +2310,6 @@ public final class TaskManager {
         sendChat(EnumChatFormatting.GREEN + RtsI18n.trf("chat.gtnhrts.projection.crafting",
                 "[GTNH-RTS] Auto-crafting %dx %s (%d stage(s)) for projection @(%d,%d,%d)",
                 plan.targetCount, request.target.displayName, plan.stages.size(), next.pos.x, next.pos.y, next.pos.z));
-    }
-
-    private static int countFreeMainInventorySlots(Minecraft mc) {
-        if (mc == null || mc.thePlayer == null || mc.thePlayer.inventory == null) return 0;
-        int free = 0;
-        for (ItemStack st : mc.thePlayer.inventory.mainInventory) {
-            if (st == null || st.stackSize <= 0) free++;
-        }
-        return free;
     }
 
     private static Map<ItemKey, Integer> collectAllPendingProjectionNeeds(ProjectionManager pm, int dimensionId, ItemKey excludePrimary) {
@@ -2384,7 +2375,7 @@ public final class TaskManager {
     private StorageFetchAction tryChainNearbyProjectionFetch(Minecraft mc, GhostProjection primaryProj) {
         if (mc == null || mc.thePlayer == null || primaryProj == null) return null;
         if (projectionChainFetchCount >= ProjectionFetchPlanner.MAX_CHAINED_STOPS) return null;
-        int freeSlots = countFreeMainInventorySlots(mc);
+        int freeSlots = ProductionInventory.freeSlots(mc);
         if (freeSlots < 3) return null;
 
         ProjectionManager pm = ProjectionManager.get();

@@ -58,6 +58,8 @@ public final class ActiveMachineRun {
 
     public int collectedOutput;
     public boolean outputBlockedByInventory;
+    /** 拔模后输出槽已稳定清空，可以把本台固化器交还调度器。 */
+    public boolean solidifierSettled;
     public final long loadedAtTick;
     public long lastVisitTick;
     public boolean sawActive;
@@ -190,8 +192,20 @@ public final class ActiveMachineRun {
         this.catalystsToLoad.addAll(stage.requiredTools);
     }
 
+    /** 产量达标只表示可以停止投料。收回本轮模具和尾料后，调度器才能释放机器。 */
     public boolean isComplete() {
         return collectedOutput >= stage.expectedOutputCount;
+    }
+
+    public boolean isDirectSolidifier() {
+        return boundLine == null && assignedStation != null && assignedStation.type == StationType.GT_SINGLEBLOCK
+                && "gt.recipe.fluidsolidifier".equals(stage.recipe.machineId);
+    }
+
+    public boolean canReleaseStation() {
+        if (!isComplete()) return false;
+        if (boundLine != null || assignedStation == null || assignedStation.type != StationType.GT_SINGLEBLOCK) return true;
+        return !outputBlockedByInventory && catalystsLoaded.isEmpty() && (!isDirectSolidifier() || solidifierSettled);
     }
 
     public boolean hasRemainingInputsToLoad() {

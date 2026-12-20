@@ -107,7 +107,7 @@ final class FluidContainers {
         ItemKey std = ItemKey.of("IC2:itemCellEmpty", 0, "Empty Cell");
         int inInv = 0;
         if (mc != null && mc.thePlayer != null) {
-            for (ItemStack st : mc.thePlayer.inventory.mainInventory) {
+            for (ItemStack st : ProductionInventory.slots(mc.thePlayer.inventory.mainInventory)) {
                 if (st != null && st.stackSize > 0 && ItemKeyAdapter.stackMatches(st, std)) {
                     inInv += st.stackSize;
                 }
@@ -135,7 +135,7 @@ final class FluidContainers {
     static boolean hasCompatibleEmptyFluidContainerInPlayerInv(Minecraft mc,
             FluidStack fluid, boolean standaloneTank) {
         if (mc == null || mc.thePlayer == null || mc.thePlayer.inventory == null) return false;
-        for (ItemStack st : mc.thePlayer.inventory.mainInventory) {
+        for (ItemStack st : ProductionInventory.slots(mc.thePlayer.inventory.mainInventory)) {
             if (TankContainerFill.check(st, fluid, standaloneTank) != TankContainerFill.UNAVAILABLE) return true;
         }
         return false;
@@ -264,7 +264,7 @@ final class FluidContainers {
             ItemKey stdEmptyCell = ItemKey.of("IC2:itemCellEmpty", 0, "Empty Cell");
             int haveStdInInv = 0;
             if (mc != null && mc.thePlayer != null) {
-                for (ItemStack st : mc.thePlayer.inventory.mainInventory) {
+                for (ItemStack st : ProductionInventory.slots(mc.thePlayer.inventory.mainInventory)) {
                     if (st != null && st.stackSize > 0 && ItemKeyAdapter.stackMatches(st, stdEmptyCell)) {
                         haveStdInInv += st.stackSize;
                     }
@@ -287,7 +287,7 @@ final class FluidContainers {
         if (!allowStandardBuckets) {
             return;
         }
-        int freeSlots = StorageCapacity.countFreeMainInvSlots(mc);
+        int freeSlots = ProductionInventory.freeSlots(mc);
         int emptyAny = FluidGuiHelper.countEmptyBucketOrFluidContainersInInventory(mc);
         if (emptyAny >= wantCells) {
             return;

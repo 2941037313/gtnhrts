@@ -1,5 +1,6 @@
 package com.gtnhrts.features.mining;
 
+import com.gtnhrts.features.mining.math.GtnhOreSimMath;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.util.Properties;
@@ -77,6 +78,33 @@ class MiningSeedTest {
         assertNull(MiningSeed.read(p, resource));
         assertEquals(new MiningSeed(7, false), MiningSeed.read(p, main));
         assertEquals(new MiningSeed(9, true), MiningSeed.read(p, planet));
+    }
+
+    @Test
+    void portalSharesOnlyOreBitsAndUsesTheDestinationDimension() {
+        var main = new MiningSeed(-76543210987654321L, false);
+        var nether = MiningSeed.sharedOres(SERVER, -1, "WorldProviderHell", main);
+        var twilight = MiningSeed.sharedOres(SERVER, 7, MiningSeed.TWILIGHT_PROVIDER, main);
+        assertEquals(new MiningSeed(main.value() & LOW_MASK, true), nether);
+        assertEquals(nether, twilight);
+        assertEquals(twilight, MiningSeed.sharedOres(SERVER, 123, MiningSeed.TWILIGHT_PROVIDER, nether));
+        for (int dim : new int[]{-1, 7}) {
+            long roll = GtnhOreSimMath.computeOreVeinSeed(nether.value(), dim, -7, 4);
+            assertEquals(GtnhOreSimMath.computeOreVeinSeed(main.value(), dim, -7, 4), roll);
+            assertNotEquals(GtnhOreSimMath.computeOreVeinSeed(main.value(), 0, -7, 4), roll);
+        }
+    }
+
+    @Test
+    void unrelatedDimensionsAndUnknownServersDoNotBorrowSeeds() {
+        var main = new MiningSeed(0, true);
+        for (int dim : new int[]{0, 1, 7, 42, -42}) {
+            assertNull(MiningSeed.sharedOres(SERVER, dim, "SomePlanet", main));
+        }
+        assertNull(MiningSeed.sharedOres("mp:unknown", -1, "Hell", main));
+        assertNull(MiningSeed.sharedOres("sp:world", -1, "Hell", main));
+        assertNull(MiningSeed.sharedOres(SERVER, -1, "Hell", null));
+        assertEquals(main, MiningSeed.sharedOres(SERVER, -1, "Hell", main));
     }
 
     @Test

@@ -1,5 +1,6 @@
 package com.gtnhrts.production.execution.actions;
 
+import com.gtnhrts.production.execution.ProductionInventory;
 import com.gtnhrts.world.StorageAccessConfig;
 
 import com.gtnhrts.GtnhRtsMod;
@@ -638,7 +639,7 @@ public final class StorageFetchAction implements IExecutionStep {
 
                     int freeSpace = countPlayerMainInvSpaceFor(mc, match.prototype);
                     int maxStack = Math.max(1, match.prototype.getMaxStackSize());
-                    int emptySlots = countEmptyPlayerMainInvSlots(mc);
+                    int emptySlots = ProductionInventory.freeSlots(mc);
                     // [FIX-034]：不可堆叠陶桶/流体桶或大容量分波次提取触及背包预留空槽底线时，干净收尾先行装机倾倒
                     if (PartialFetchPolicy.shouldFinishAsPartialSuccess(freeSpace, emptySlots, maxStack, fetchedAnything)) {
                         stoppedByInventorySpace = true;
@@ -786,7 +787,7 @@ public final class StorageFetchAction implements IExecutionStep {
                         return Status.FAILED;
                     }
                     ItemStack emptySample = mc.thePlayer.inventory.mainInventory[emptySlot];
-                    if (emptySample != null && emptySample.stackSize > 1 && countFreeMainInvSlots(mc) <= 0) {
+                    if (emptySample != null && emptySample.stackSize > 1 && ProductionInventory.freeSlots(mc) <= 0) {
                         stoppedByInventorySpace = true;
                         if (!fetchedAnything) {
                             failureReason = "Player inventory full while fetching " + key.displayName + " from tank @" + chestPos;
@@ -1304,14 +1305,6 @@ public final class StorageFetchAction implements IExecutionStep {
         return empty;
     }
 
-    private static int countFreeMainInvSlots(Minecraft mc) {
-        int free = 0;
-        for (ItemStack st : mc.thePlayer.inventory.mainInventory) {
-            if (st == null || st.stackSize <= 0) free++;
-        }
-        return free;
-    }
-
     /** JABBA 整组点击最多取一组，最后一组可能不足整组。 */
     static boolean takeBarrelStack(int needed, int space, int available, int maxStack) {
         int amount = Math.min(available, maxStack);
@@ -1416,7 +1409,7 @@ public final class StorageFetchAction implements IExecutionStep {
         ItemStack[] inv = mc.thePlayer.inventory.mainInventory;
         int fallback = -1;
         int noRoom = -1;
-        boolean hasRoom = countFreeMainInvSlots(mc) > 0;
+        boolean hasRoom = ProductionInventory.freeSlots(mc) > 0;
         int limit = GtnhToolMatchLogic.sanitizeMainInventoryScanLength(inv.length);
         for (int i = 0; i < limit; i++) {
             ItemStack st = inv[i];
@@ -1472,18 +1465,6 @@ public final class StorageFetchAction implements IExecutionStep {
         int empty = 0;
         for (Slot s : slots.playerSlots) {
             if (s != null && !s.getHasStack()) empty++;
-        }
-        return empty;
-    }
-
-    /** 统计玩家主背包（36 格标准范围）中的空白槽位数量。 */
-    private static int countEmptyPlayerMainInvSlots(Minecraft mc) {
-        if (mc == null || mc.thePlayer == null || mc.thePlayer.inventory == null) return 0;
-        ItemStack[] main = mc.thePlayer.inventory.mainInventory;
-        int scanLen = GtnhToolMatchLogic.sanitizeMainInventoryScanLength(main.length);
-        int empty = 0;
-        for (int i = 0; i < scanLen; i++) {
-            if (main[i] == null) empty++;
         }
         return empty;
     }
@@ -1583,7 +1564,7 @@ public final class StorageFetchAction implements IExecutionStep {
     private static int countInPlayerMainInv(Minecraft mc, ItemKey key) {
         if (mc == null || mc.thePlayer == null || key == null) return 0;
         int total = 0;
-        for (ItemStack st : mc.thePlayer.inventory.mainInventory) {
+        for (ItemStack st : ProductionInventory.slots(mc.thePlayer.inventory.mainInventory)) {
             if (st == null || st.stackSize <= 0) continue;
             // FIX-010：统计背包已获取数量时忽略已无法用于合成的残损工具，确保真正取出健康的可用工具
             if (ToolSet1710.isUnusableForCrafting(st)) continue;
@@ -1614,7 +1595,7 @@ public final class StorageFetchAction implements IExecutionStep {
 
     private static boolean hasPlayerMainInvSpaceForKey(Minecraft mc, ItemKey key) {
         if (mc == null || mc.thePlayer == null || mc.thePlayer.inventory == null) return false;
-        for (ItemStack cur : mc.thePlayer.inventory.mainInventory) {
+        for (ItemStack cur : ProductionInventory.slots(mc.thePlayer.inventory.mainInventory)) {
             if (cur == null || cur.stackSize <= 0) return true;
             if (key != null && !key.isFluid() && ItemKeyAdapter.stackMatches(cur, key)
                     && cur.stackSize < cur.getMaxStackSize()) {
@@ -1628,7 +1609,7 @@ public final class StorageFetchAction implements IExecutionStep {
         if (mc == null || mc.thePlayer == null || sample == null) return 0;
         int maxStack = Math.max(1, sample.getMaxStackSize());
         int space = 0;
-        for (ItemStack cur : mc.thePlayer.inventory.mainInventory) {
+        for (ItemStack cur : ProductionInventory.slots(mc.thePlayer.inventory.mainInventory)) {
             if (cur == null) {
                 space += maxStack;
             } else if (cur.isItemEqual(sample) && ItemStack.areItemStackTagsEqual(cur, sample)

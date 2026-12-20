@@ -1,5 +1,6 @@
 package com.gtnhrts.production.execution.actions;
 
+import com.gtnhrts.production.execution.ProductionInventory;
 import com.gtnhrts.world.StorageAccessConfig;
 
 import com.gtnhrts.navigation.NavigationEngine;
@@ -1884,7 +1885,7 @@ public final class MultiblockProcessAction implements IExecutionStep {
 
     public static int findSoftMalletSlot(Minecraft mc) {
         if (mc == null || mc.thePlayer == null || mc.thePlayer.inventory == null) return -1;
-        for (int i = 0; i < mc.thePlayer.inventory.mainInventory.length; i++) {
+        for (int i = 0; i < ProductionInventory.limit(mc.thePlayer.inventory.mainInventory); i++) {
             ItemStack st = mc.thePlayer.inventory.mainInventory[i];
             if (st == null || st.getItem() == null || st.stackSize <= 0) continue;
             String reg = cpw.mods.fml.common.registry.GameData.getItemRegistry().getNameForObject(st.getItem());
@@ -1947,7 +1948,7 @@ public final class MultiblockProcessAction implements IExecutionStep {
     public static int findDuctTapeOrToolboxSlot(Minecraft mc) {
         if (mc == null || mc.thePlayer == null || mc.thePlayer.inventory == null) return -1;
         // 第一轮：严格优先选用可重复使用的 GT 维护工具箱 / IC2 工具箱（内部必须已装有 NBT 工具！）
-        for (int i = 0; i < mc.thePlayer.inventory.mainInventory.length; i++) {
+        for (int i = 0; i < ProductionInventory.limit(mc.thePlayer.inventory.mainInventory); i++) {
             ItemStack st = mc.thePlayer.inventory.mainInventory[i];
             if (st == null || st.getItem() == null || st.stackSize <= 0) continue;
             String cls = st.getItem().getClass().getSimpleName();
@@ -1958,7 +1959,7 @@ public final class MultiblockProcessAction implements IExecutionStep {
             }
         }
         // 第二轮：仅当身上没有装好工具的工具箱时，才回退使用胶带（Duct Tape）
-        for (int i = 0; i < mc.thePlayer.inventory.mainInventory.length; i++) {
+        for (int i = 0; i < ProductionInventory.limit(mc.thePlayer.inventory.mainInventory); i++) {
             ItemStack st = mc.thePlayer.inventory.mainInventory[i];
             if (st == null || st.getItem() == null || st.stackSize <= 0) continue;
             String reg = cpw.mods.fml.common.registry.GameData.getItemRegistry().getNameForObject(st.getItem());
@@ -2018,7 +2019,7 @@ public final class MultiblockProcessAction implements IExecutionStep {
 
     private static int countInPlayerMainInv(Minecraft mc, ItemKey key) {
         int sum = 0;
-        for (ItemStack st : mc.thePlayer.inventory.mainInventory) {
+        for (ItemStack st : ProductionInventory.slots(mc.thePlayer.inventory.mainInventory)) {
             if (st != null && ItemKeyAdapter.stackMatches(st, key)) {
                 sum += st.stackSize;
             }

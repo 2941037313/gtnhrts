@@ -7,6 +7,20 @@ public record MiningSeed(long value, boolean oreOnly) {
     private static final long MASK_48 = (1L << 48) - 1L;
     private static final String CONFIRMED_PREFIX = "confirmed.";
 
+    static final String TWILIGHT_PROVIDER = "twilightforest.world.WorldProviderTwilightForest";
+
+    /** 暮色维度 ID 可配置。普通资源世界和星球仍须使用各自的记录。 */
+    static boolean sharesOverworldSeed(int dimension, String provider) {
+        return dimension == -1 || (dimension != 0 && TWILIGHT_PROVIDER.equals(provider));
+    }
+
+    /** 联机时只借用同一服务器的矿脉低位，不能据此开放油田预测或写入维度存档。 */
+    static MiningSeed sharedOres(String world, int dimension, String provider, MiningSeed overworld) {
+        if (overworld == null || world == null || !world.startsWith("mp:") || world.length() <= 3
+                || "mp:unknown".equals(world) || !sharesOverworldSeed(dimension, provider)) return null;
+        return new MiningSeed(overworld.value & MASK_48, true);
+    }
+
     /** 普通数字始终按完整种子处理，包括负数和 0。只有显式的 S48 输入才限制用途。 */
     public static MiningSeed parse(String text) {
         String input = text.trim();

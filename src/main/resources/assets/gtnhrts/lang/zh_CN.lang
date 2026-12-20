@@ -131,6 +131,7 @@ gui.gtnhrts.oresim.source.saved=已保存配置
 gui.gtnhrts.oresim.source.manual=手动输入
 gui.gtnhrts.oresim.source.cracked=种子反推
 gui.gtnhrts.oresim.source.ore_only=S48 矿脉与结构候选
+gui.gtnhrts.oresim.source.overworld_ores=沿用主世界 S48，按当前维度预测矿脉
 gui.gtnhrts.oresim.struct.gtnh_village=GTNH 村庄
 gui.gtnhrts.oresim.struct.lootgames_dungeon=LootGames 地下地牢
 gui.gtnhrts.oresim.struct.ae2_meteorite=AE2 陨石

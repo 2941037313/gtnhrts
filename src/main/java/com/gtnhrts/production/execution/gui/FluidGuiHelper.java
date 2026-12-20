@@ -1,5 +1,6 @@
 package com.gtnhrts.production.execution.gui;
 
+import com.gtnhrts.production.execution.ProductionInventory;
 import com.gtnhrts.production.execution.ProductionJob;
 import com.gtnhrts.production.recipe.ItemKey;
 
@@ -336,7 +337,7 @@ public final class FluidGuiHelper {
     public static int countFluidInPlayerInventory(Minecraft mc, String fluidName) {
         if (mc == null || mc.thePlayer == null || fluidName == null) return 0;
         int sum = 0;
-        for (ItemStack st : mc.thePlayer.inventory.mainInventory) {
+        for (ItemStack st : ProductionInventory.slots(mc.thePlayer.inventory.mainInventory)) {
             if (st == null || st.stackSize <= 0) continue;
             if (ItemKeyAdapter.isDedicatedFluidComponentStack(st)) continue;
             FluidStack fs = ItemKeyAdapter.getContainedFluid(st);
@@ -354,7 +355,7 @@ public final class FluidGuiHelper {
     public static int countEmptyFluidContainersInInventory(Minecraft mc) {
         if (mc == null || mc.thePlayer == null) return 0;
         int sum = 0;
-        for (ItemStack st : mc.thePlayer.inventory.mainInventory) {
+        for (ItemStack st : ProductionInventory.slots(mc.thePlayer.inventory.mainInventory)) {
             if (st != null && st.stackSize > 0
                     && !ItemKeyAdapter.isDedicatedFluidComponentStack(st)
                     && ItemKeyAdapter.isEmptyFluidContainer(st)
@@ -371,7 +372,7 @@ public final class FluidGuiHelper {
     public static int countEmptyBucketOrFluidContainersInInventory(Minecraft mc) {
         if (mc == null || mc.thePlayer == null) return 0;
         int sum = 0;
-        for (ItemStack st : mc.thePlayer.inventory.mainInventory) {
+        for (ItemStack st : ProductionInventory.slots(mc.thePlayer.inventory.mainInventory)) {
             if (st != null && st.stackSize > 0
                     && !ItemKeyAdapter.isDedicatedFluidComponentStack(st)
                     && ItemKeyAdapter.isEmptyFluidContainer(st)) {

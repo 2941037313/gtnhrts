@@ -1281,9 +1281,12 @@ final class LiquidCommanderPages {
 
         String state = st.predictionBlocked ? RtsI18n.zhEn("核对失败，预测已暂停", "Check failed. Prediction paused")
                 : !st.hasSeed ? RtsI18n.zhEn("未设置种子", "No seed")
-                : st.seedSource == MiningManager.SeedSource.ORE_ONLY ? RtsI18n.zhEn("S48 · 矿脉预测", "S48 · Ores")
+                : st.seedSource == MiningManager.SeedSource.OVERWORLD_ORES
+                ? (st.evidence.supportsSeed() ? RtsI18n.zhEn("主世界 S48 · 已核对", "Overworld S48 · Checked")
+                : RtsI18n.zhEn("主世界 S48 · 待核对", "Overworld S48 · Unverified"))
+                : st.seedSource.oreOnly() ? RtsI18n.zhEn("S48 · 矿脉预测", "S48 · Ores")
                 : RtsI18n.zhEn("种子已设置", "Seed set");
-        String badgeTone = !st.hasSeed || st.predictionBlocked || st.seedSource == MiningManager.SeedSource.ORE_ONLY ? "warn" : "ok";
+        String badgeTone = !st.hasSeed || st.predictionBlocked || st.seedSource.oreOnly() ? "warn" : "ok";
         int badgeW = (int) Math.ceil(RtsTrueTypeFont.bold(11f).width(state)) + 16;
         int badgeX = x + w - badgeW;
         drawHeading(RtsI18n.zhEn("世界探索", "Exploration"), x, y, w - badgeW - 12);
@@ -1346,7 +1349,7 @@ final class LiquidCommanderPages {
             BlockPos3 oreFeet = RtsUiApi.world().getPlayerFeet();
             int pcx = oreFeet != null ? (oreFeet.x >> 4) : 0;
             int pcz = oreFeet != null ? (oreFeet.z >> 4) : 0;
-            String vKey = activeLang + "|" + st.hasSeed + "|" + st.activeSeed + "|" + oreRadiusChunks + "|" + pcx + "," + pcz + "|" + queryFinal;
+            String vKey = activeLang + "|" + st.dimensionId + "|" + st.hasSeed + "|" + st.activeSeed + "|" + oreRadiusChunks + "|" + pcx + "," + pcz + "|" + queryFinal;
             long oreNow = System.currentTimeMillis();
             long vTtl = cachedOreVeins.isEmpty() ? 300L : 1500L;
             if (!vKey.equals(cachedVeinsKey) || (oreNow - lastVeinsQueryMs) >= vTtl) {
@@ -1415,7 +1418,7 @@ final class LiquidCommanderPages {
             BlockPos3 oilFeet = RtsUiApi.world().getPlayerFeet();
             int ocx = oilFeet != null ? (oilFeet.x >> 4) : 0;
             int ocz = oilFeet != null ? (oilFeet.z >> 4) : 0;
-            String oKey = activeLang + "|" + st.hasSeed + "|" + st.seedSource + "|" + st.activeSeed + "|" + ocx + "," + ocz + "|" + queryFinal;
+            String oKey = activeLang + "|" + st.dimensionId + "|" + st.hasSeed + "|" + st.seedSource + "|" + st.activeSeed + "|" + ocx + "," + ocz + "|" + queryFinal;
             long oilNow = System.currentTimeMillis();
             long oTtl = cachedOreOils.isEmpty() ? 300L : 1500L;
             if (!oKey.equals(cachedOilsKey) || (oilNow - lastOilsQueryMs) >= oTtl) {
@@ -1452,7 +1455,7 @@ final class LiquidCommanderPages {
             if (oils.isEmpty()) {
                 String emptyOilMessage = st.predictionBlocked
                         ? RtsI18n.zhEn("种子核对未通过，油田预测已暂停。", "Seed check failed. Oil predictions paused.")
-                        : st.seedSource == MiningManager.SeedSource.ORE_ONLY
+                        : st.seedSource.oreOnly()
                         ? RtsI18n.zhEn("油田预测需要完整种子。请在「种子反推」里应用完整种子。若旧记录就是完整种子，重新应用一次即可。",
                                 "Oil needs a full seed. Apply the full seed in Seed Recovery. If the old value is complete, reapply it once.")
                         : RtsI18n.zhEn("暂无匹配油田。请检查搜索条件及世界种子。",
@@ -1507,7 +1510,7 @@ final class LiquidCommanderPages {
             info += RtsI18n.zhEn(" · 矿脉吻合 ", " · Vein matches ") + st.evidence.matched() + "/" + st.evidence.checked();
         }
         info += st.predictionBlocked ? RtsI18n.zhEn(" · 请核对种子并重扫", " · Verify seed and rescan")
-                : st.seedSource == MiningManager.SeedSource.ORE_ONLY
+                : st.seedSource.oreOnly()
                 ? RtsI18n.zhEn(" · S48 矿脉预测", " · S48 for ores") : "";
         fBold.draw(fBold.trim(info, w - 28), x + 14, y + 8, st.predictionBlocked ? pal.trmWarn() : pal.ink);
         int inputW = w - 28 - 3 * 34;
@@ -1807,6 +1810,7 @@ final class LiquidCommanderPages {
             case MANUAL: return RtsI18n.zhEn("手动指定", "Manual");
             case CRACKED: return RtsI18n.zhEn("种子反推", "Cracked");
             case ORE_ONLY: return RtsI18n.zhEn("低 48 位", "Low 48 bits");
+            case OVERWORLD_ORES: return src.displayLabel();
             default: return src.name();
         }
     }

@@ -1,5 +1,6 @@
 package com.gtnhrts.production.execution.actions;
 
+import com.gtnhrts.production.execution.ProductionInventory;
 import com.gtnhrts.world.StorageAccessConfig;
 
 import com.gtnhrts.GtnhRtsMod;
@@ -298,7 +299,7 @@ public final class TinkersCraftAction implements IExecutionStep {
                     clicker.tick(mc);
                     return Status.RUNNING;
                 }
-                for (ItemStack stack : mc.thePlayer.inventory.mainInventory) {
+                for (ItemStack stack : ProductionInventory.slots(mc.thePlayer.inventory.mainInventory)) {
                     if (matchesExpectedOutput(stack)) {
                         batchesDone = 1;
                         phase = Phase.CLEANUP_AND_CLOSE;
