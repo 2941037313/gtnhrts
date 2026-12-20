@@ -1557,6 +1557,13 @@ final class RecipeSearch {
         return nodes == null ? null : nodes.get(0);
     }
 
+    /** 已扣除整批后，只让本次准备生产的确切品种补足自己的零头。 */
+    private int batchRemainder(ItemKey material, int batchSize, Set<ItemKey> visiting) {
+        if (batchSize <= 1 || material.meta == ItemKey.WILDCARD_META || material.isFluid()
+                || material.isSmelteryFluid() || RecipeSelection.matchesAnyVisiting(material, visiting)) return 0;
+        int available = getAvailableStockForCurrentLock(material, visiting) - (isReservedTool(material) ? 1 : 0);
+        return available > 0 && available < batchSize ? available : 0;
+    }
     /** 一个配料槽可以跨批次使用不同材料，每种材料独立列出实际用量。 */
     private List<RecipeTreeNode> allocateIngredient(IngredientSpec spec, int totalRequired, int depth,
                                                      Set<ItemKey> visiting,
@@ -1630,15 +1637,6 @@ final class RecipeSearch {
                 if (avail <= 0) continue;
                 // 每批需要 4 个同种电阻时，某种电阻仅有 2 个不能算作半批。
                 int take = OreDictVariantQuantizationPolicy.quantizeTakeToWholeBatches(avail, remaining, quantumUnit);
-                // 手选树中只缺同一种实物时，现有 1 块板和新制 3 块能拼成完整的 4 块。
-                // 只要有其他材质、通配符或不同产出，仍按整批扣料。
-                if (quantumUnit > 1 && take < Math.min(avail, remaining)
-                        && stockOrder.size() == 1 && matchingKeys.size() == 1
-                        && concrete.equals(alt) && alt.meta != ItemKey.WILDCARD_META && !alt.isSmelteryFluid()
-                        && hasDirectPin(alt) && recipesFor(alt).stream().anyMatch(step ->
-                                concrete.equals(step.primaryOutput) && PinnedRecipeSpec.matchesExactRecipe(step, lookupPinned(alt)))) {
-                    take = Math.min(avail, remaining);
-                }
                 if (take <= 0) continue;
                 boolean alreadyInStageMap = consumedForStage.getOrDefault(concrete, 0) > 0;
                 if (!isFluidSpec && !taken.isEmpty() && !alreadyInStageMap
@@ -1707,7 +1705,17 @@ final class RecipeSearch {
                 continue;
             }
 
-            RecipeTreeNode sub = produce(alt, remaining, depth, visiting, forbidChiselChild);
+            // 同一配方可接受 IC2 和 GT 锭。选定具体锭后才能把 8 个库存和同种的 88 个新锭拼成 32 批。
+            int remainder = takenFromStock == 0 || alt.equals(singleStockKey)
+                    ? batchRemainder(alt, quantumUnit, visiting) : 0;
+            if (remainder > 0) takeAvailable(alt, remainder);
+            RecipeTreeNode sub = produce(alt, remaining - remainder, depth, visiting, forbidChiselChild);
+            if (remainder > 0 && sub != null && !alt.equals(sub.item)) {
+                // 同类工具或通配配方可能给出另一种实物，退还零头后按完整批次重试。
+                snap.restore(this);
+                remainder = 0;
+                sub = produce(alt, remaining, depth, visiting, forbidChiselChild);
+            }
             if (sub != null) {
                 ItemKey producedKey = sub.item;
                 int have = getAvailableStockForCurrentLock(producedKey);
@@ -1736,8 +1744,9 @@ final class RecipeSearch {
                         || OreDictVariantQuantizationPolicy.canFitAdditionalSolidVariantInStage(
                                 StageMetrics.countDistinctSolidKeys(consumedForStage), remainingOtherSolidSpecs,
                                 requiredToolsCount, stationSolidSlotCap);
-                if (have >= remaining && fitsMachineSlots) {
-                    consumeStockForCurrentLock(producedKey, remaining);
+                if (have >= remaining - remainder && fitsMachineSlots) {
+                    if (remainder > 0) taken.merge(producedKey, remainder, Integer::sum);
+                    consumeStockForCurrentLock(producedKey, remaining - remainder);
                     consumedForStage.merge(producedKey, remaining, Integer::sum);
                     reservedForStage.merge(producedKey, remaining, Integer::sum);
                     return ingredientParts(preStockSnap, taken, List.of(sub));

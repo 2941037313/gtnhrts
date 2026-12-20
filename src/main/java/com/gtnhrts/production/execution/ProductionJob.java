@@ -174,7 +174,7 @@ public final class ProductionJob {
     private Map<Integer, Map<String, Integer>> cachedStandingFluidCredits = Collections.emptyMap();
     private State state = State.RUNNING;
     private String failureReason = "";
-    private boolean stalledOnMissingInputs;
+    private final InputStall inputStall = new InputStall();
 
     public ProductionJob(ProductionPlan plan) {
         this(plan, Collections.emptyMap());
@@ -382,13 +382,9 @@ public final class ProductionJob {
         return state;
     }
 
-    /** 来自调度器的缺料诊断。错误提示会本地化，不能用它判断是否需要重新核对库存。 */
-    boolean storageShortfallObserved() {
-        return !exhaustedStoragesForKey.isEmpty();
-    }
-
-    boolean stalledOnMissingInputs() {
-        return state == State.FAILED && stalledOnMissingInputs;
+    /** 依据结构化诊断决定是否恢复，不依赖本地化的错误文案。 */
+    boolean shouldReplanInputStall(int retries, Set<InputStall.Source> reviewed) {
+        return state == State.FAILED && inputStall.shouldReplan(hasCompletedProductionStage(), retries, reviewed);
     }
 
     public String getFailureReason() {
@@ -4547,7 +4543,7 @@ public final class ProductionJob {
             StringBuilder diag = new StringBuilder();
             diag.append(s).append(" -> ");
 
-            List<String> missingIn = new ArrayList<>();
+            Map<ItemKey, String> missingIn = new LinkedHashMap<>();
             List<String> missingTools = new ArrayList<>();
             List<String> lockedTools = new ArrayList<>();
             String smelteryConflictDetail = null;
@@ -4608,7 +4604,7 @@ public final class ProductionJob {
                 int have = StorageCapacity.countMatching(totalAvail, req.getKey());
                 if (have < netReq) {
                     String unit = req.getKey().isFluid() ? "L" : "";
-                    missingIn.add(req.getKey().displayName + " (" + have + unit + "/" + netReq + unit + ")");
+                    missingIn.put(req.getKey(), req.getKey().displayName + " (" + have + unit + "/" + netReq + unit + ")");
                     diag.append("MISS_IN[").append(req.getKey().displayName)
                             .append(" (").append(req.getKey().canonicalKey()).append("): have=")
                             .append(have).append("/need=").append(netReq).append("] ");
@@ -4625,10 +4621,9 @@ public final class ProductionJob {
                     diag.append("LOCKED_TOOL[").append(tool.displayName).append("] ");
                 }
             }
-            // 只有补齐消耗品就能启动的工序才触发库存复核。缺电、设备占用等仍按原逻辑暂停。
-            if (!missingIn.isEmpty() && missingTools.isEmpty() && lockedTools.isEmpty()
-                    && !noFree && !underpowered && smelteryConflictDetail == null) {
-                stalledOnMissingInputs = true;
+            // 补料无法解除机器或工具占用、供电不足、冶炼炉冲突，保留这些工序的暂停保护。
+            if (lockedTools.isEmpty() && !noFree && !underpowered && smelteryConflictDetail == null) {
+                inputStall.recordStage(missingIn.keySet(), !missingTools.isEmpty(), exhaustedStoragesForKey);
             }
             GtnhRtsMod.LOG.error("[ParallelJob] IDLE STALL blocked stage: {}", diag);
             if (friendlyFirst == null) {
@@ -4642,7 +4637,7 @@ public final class ProductionJob {
                 } else {
                     friendlyFirst = formatFriendlyStallMessage(
                             s.recipe.primaryOutput.displayName, stName,
-                            missingIn, missingTools, lockedTools, noFree, underpowered);
+                            new ArrayList<>(missingIn.values()), missingTools, lockedTools, noFree, underpowered);
                 }
             }
             if (++logged >= 8) break;

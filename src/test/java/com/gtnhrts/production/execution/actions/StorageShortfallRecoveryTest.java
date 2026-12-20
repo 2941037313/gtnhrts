@@ -27,9 +27,10 @@ class StorageShortfallRecoveryTest {
     }
 
     @Test
-    void missingSecondIngotGetsOneFreshPlanEvenOnTheFirstStage() {
+    void firstStageNeedsFreshEvidenceOnEveryRetry() {
         assertTrue(shouldReplanInputStall(true, false, 0, true));
-        assertFalse(shouldReplanInputStall(true, false, 1, true));
+        assertFalse(shouldReplanInputStall(true, false, 1, false));
+        assertTrue(shouldReplanInputStall(true, false, 1, true));
         assertFalse(shouldReplanInputStall(true, false, 0, false));
         assertFalse(shouldReplanInputStall(false, false, 0, true));
         assertTrue(shouldReplanInputStall(true, true, 1, true));

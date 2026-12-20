@@ -62,9 +62,11 @@ import net.minecraft.util.EnumChatFormatting;
 import net.minecraft.util.MovingObjectPosition;
 
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 
@@ -107,6 +109,7 @@ public final class TaskManager {
     private int activeJobAutoReplanCount;
     private int activeJobChancedReplanCount;
     private int activeJobGuiClosedReplanCount;
+    private final Set<InputStall.Source> reviewedShortfalls = new HashSet<>();
     private String entryIdAfterStorageIndex;
     private PendingQueuePlan pendingPlan;
     private long planSerial;
@@ -125,6 +128,7 @@ public final class TaskManager {
         final boolean allowIndexFallback;
         CompletableFuture<ProductionPlan> result;
         int count, retries, stationCount;
+        String previousInputStall;
         Map<String, String> pins;
         Map<ItemKey, Integer> stock;
         List<?> context;
@@ -259,16 +263,14 @@ public final class TaskManager {
             return alreadyBusy;
         }
 
-        /** 只对已有实际进展的缺料停滞重算。重算后在原地再次受阻，就保留订单等玩家处理。 */
+        /** 首道工序也允许用新核实的库存差异恢复，整单仍受材料重算次数限制。 */
         public static boolean shouldReplanInputStall(boolean missingInputs, boolean madeProgress, int materialRetries) {
             return shouldReplanInputStall(missingInputs, madeProgress, materialRetries, false);
         }
 
         public static boolean shouldReplanInputStall(boolean missingInputs, boolean madeProgress, int materialRetries,
-                                                     boolean stockDisagreedWithPlan) {
-            // 即使第一步还没做完，只要实取结果推翻了缓存，也按当前库存重新选一次配方。
-            return missingInputs && materialRetries < MAX_MATERIAL_REPLANS
-                    && (madeProgress || (stockDisagreedWithPlan && materialRetries == 0));
+                                                     boolean newStockEvidence) {
+            return missingInputs && materialRetries < MAX_MATERIAL_REPLANS && (madeProgress || newStockEvidence);
         }
 
         public static boolean shouldAutoReplanGuiClosed(String failureText, int alreadyReplannedCount) {
@@ -606,9 +608,17 @@ public final class TaskManager {
         return beginRecovery(mc, snap);
     }
 
+    /** 新单、人工恢复或结束时重置。自动重算要保留整单的尝试次数和已核实的缺口。 */
+    private void resetOrderRetries() {
+        activeJobAutoReplanCount = 0;
+        activeJobChancedReplanCount = 0;
+        activeJobGuiClosedReplanCount = 0;
+        reviewedShortfalls.clear();
+    }
+
     private boolean refreshPausedOrder(Minecraft mc) {
         if (!activeJob.canRefreshPausedPlan()) return false;
-        activeJobAutoReplanCount = activeJobGuiClosedReplanCount = activeJobChancedReplanCount = 0;
+        resetOrderRetries();
         return retryFromInventory(mc);
     }
 
@@ -670,7 +680,12 @@ public final class TaskManager {
                 ProductionQueue.get().setSelectedIndex(index);
                 ProductionQueue.get().setLastDiagnosticPlan(request.entry, plan);
             }
-            planningFailed(request, plan.availabilitySummary());
+            // 复算的候选路线可能不同，只把实际停下时的物料和模具缺口标为历史原因。
+            String reason = plan.availabilitySummary();
+            if (request.previousInputStall != null) {
+                reason += RtsI18n.zhEn(" 上次中断时，", " At the last interruption, ") + request.previousInputStall;
+            }
+            planningFailed(request, reason);
             return;
         }
         activeQueueEntryIndex = index;
@@ -1097,7 +1112,7 @@ public final class TaskManager {
         JobRecoveryManager.RecoverySnapshot saved = heldOrders.get(entry.entryId);
         if (saved == null) saved = JobRecoveryManager.get().load(mc);
         if (saved != null && entry.entryId.equals(saved.entryId) && entry.target.equals(saved.target)) {
-            activeJobAutoReplanCount = activeJobChancedReplanCount = activeJobGuiClosedReplanCount = 0;
+            resetOrderRetries();
             return beginRecovery(mc, saved);
         }
         pendingPlan = new PendingQueuePlan(mc, entry, null, null, 0, allowAutoIndexFallback);
@@ -1283,9 +1298,7 @@ public final class TaskManager {
         activeQueueEntryId = entry.entryId;
         if (ProductionQueue.get().getLastDiagnosticEntry() == entry) ProductionQueue.get().clearLastDiagnosticPlan();
         activeJobIsForProjection = false;
-        activeJobAutoReplanCount = 0;
-        activeJobChancedReplanCount = 0;
-        activeJobGuiClosedReplanCount = 0;
+        resetOrderRetries();
         activeOrder = JobRecoveryManager.RecoverySnapshot.beginOrder(mc, entry.target, entry.getCount(), runningQueue,
                 request.pins).bind(entry.entryId);
         activeJob = new ProductionJob(plan);
@@ -1356,9 +1369,7 @@ public final class TaskManager {
         activeQueueEntryId = null;
         entryIdAfterStorageIndex = null;
         activeJobIsForProjection = false;
-        activeJobAutoReplanCount = 0;
-        activeJobChancedReplanCount = 0;
-        activeJobGuiClosedReplanCount = 0;
+        resetOrderRetries();
         if (activeProjectionStep != null) {
             activeProjectionStep.cancel(mc);
             activeProjectionStep = null;
@@ -1441,7 +1452,6 @@ public final class TaskManager {
                 JobRecoveryManager.get().clearIfTargetMatches(mc, cancellingTarget);
             }
         }
-        activeJobAutoReplanCount = 0;
         if (notify) CropsNhAutoController.get().stop();
         else CropsNhAutoController.get().pauseBreeding();
         BeeBreedingAutoController.get().stop();
@@ -1737,9 +1747,7 @@ public final class TaskManager {
                 String finishedEntryId = activeQueueEntryId;
                 boolean wasProj = activeJobIsForProjection;
                 activeJob = null;
-                activeJobAutoReplanCount = 0;
-                activeJobChancedReplanCount = 0;
-                activeJobGuiClosedReplanCount = 0;
+                resetOrderRetries();
                 activeQueueEntryIndex = -1;
                 activeQueueEntryId = null;
                 activeJobIsForProjection = false;
@@ -1787,9 +1795,7 @@ public final class TaskManager {
                         || StopAndRecoveryPolicy.shouldAutoReplanEmptyFluidCells(failMsg, activeJobAutoReplanCount)
                         || StopAndRecoveryPolicy.shouldAutoReplanEmptyFluidCells(rawFailReason, activeJobAutoReplanCount);
                 // 长单取料期间库存可能改变。沿用 F6 的剩余量计算，保留已完成的产物和手动钉选。
-                boolean retryInputs = StopAndRecoveryPolicy.shouldReplanInputStall(
-                        activeJob.stalledOnMissingInputs(), activeJob.hasCompletedProductionStage(), activeJobAutoReplanCount,
-                        activeJob.storageShortfallObserved());
+                boolean retryInputs = activeJob.shouldReplanInputStall(activeJobAutoReplanCount, reviewedShortfalls);
                 if ((isChancedShortfall && activeJobChancedReplanCount < 10)
                         || retryGui
                         || retryInputs
@@ -1799,6 +1805,7 @@ public final class TaskManager {
                     else activeJobAutoReplanCount++;
                     GtnhRtsMod.LOG.info("[CraftPlan] Rechecking {} after failure: {}", activeOrder.target, rawFailReason);
                     retryFromInventory(mc);
+                    if (retryInputs && pendingPlan != null) pendingPlan.previousInputStall = rawFailReason;
                     return;
                 }
                 GtnhRtsMod.LOG.warn("[CraftPlan] Holding order {} (completed={}/{}, running={}, GUI retries={}, "
@@ -1821,7 +1828,7 @@ public final class TaskManager {
                 setNotice(failMsg);
                 sendChat(EnumChatFormatting.RED + "[GTNH-RTS] " + failMsg);
                 activeJob = null;
-                activeJobAutoReplanCount = activeJobChancedReplanCount = activeJobGuiClosedReplanCount = 0;
+                resetOrderRetries();
                 activeQueueEntryIndex = -1;
                 activeQueueEntryId = null;
                 runningQueue = false;
@@ -2279,7 +2286,7 @@ public final class TaskManager {
         activeProjection = next;
         pm.setActiveTargetPos(next.pos);
         activeJobIsForProjection = true;
-        activeJobAutoReplanCount = activeJobChancedReplanCount = activeJobGuiClosedReplanCount = 0;
+        resetOrderRetries();
         next.setStatus(GhostProjection.Status.CRAFTING, RtsI18n.zhEn("正在核对投影缺口", "Checking projection demand"));
         pendingPlan = new PendingQueuePlan(mc, null, next, null, batchCap, true);
         setNotice(next.getStatusDetail());
