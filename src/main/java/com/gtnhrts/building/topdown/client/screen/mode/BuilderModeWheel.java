@@ -240,7 +240,7 @@ public final class BuilderModeWheel {
         double pillW = Math.max(168.0, Math.min(vw - 32.0, Math.max(titW, hintW) + 34.0));
         double pillH = 40.0;
 
-        boolean neiOn = RtsConfig.uiShowNeiSidebars && NeiBridge.isNeiVisible();
+        boolean neiOn = RtsConfig.uiShowBuilderNeiSidebars && NeiBridge.isNeiVisible();
         double bottomHudTop = vh - (neiOn ? 52.0 : 24.0) - 122.0;
         double belowY = vcy + vDist + maxNodeR + 12.0;
         double py = (belowY + pillH <= bottomHudTop)

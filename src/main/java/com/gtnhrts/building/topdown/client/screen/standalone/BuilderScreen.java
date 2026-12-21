@@ -237,14 +237,14 @@ public boolean openProjectionFacingWheel(double mouseX, double mouseY,
 private int lastNeiLayoutHash = Integer.MIN_VALUE;
 
 private static int computeNeiSideMargin(int screenWidth) {
-        if (!com.gtnhrts.RtsConfig.uiShowNeiSidebars || !com.gtnhrts.compat.nei.NeiBridge.isNeiVisible()) {
+        if (!com.gtnhrts.RtsConfig.uiShowBuilderNeiSidebars || !com.gtnhrts.compat.nei.NeiBridge.isNeiVisible()) {
             return 6;
         }
         return Math.max(114, Math.min(184, screenWidth / 5));
     }
 
 private void syncCenterViewportBounds() {
-        boolean neiActive = com.gtnhrts.RtsConfig.uiShowNeiSidebars && com.gtnhrts.compat.nei.NeiBridge.isNeiVisible();
+        boolean neiActive = com.gtnhrts.RtsConfig.uiShowBuilderNeiSidebars && com.gtnhrts.compat.nei.NeiBridge.isNeiVisible();
         if (this.mc != null && this.width > 0 && this.height > 0) {
             com.gtnhrts.ui.glass.UiScaleFrame.update(this.mc);
             int vw = com.gtnhrts.ui.glass.UiScaleFrame.widthInt();

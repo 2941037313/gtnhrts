@@ -1287,7 +1287,7 @@ public final class Builder3DHud {
             ui.setPopupHorizontalBounds(leftEdge + 8, rightEdge - 8);
             int centerW = Math.max(460, rightEdge - leftEdge);
             int centerMidX = leftEdge + centerW / 2;
-            boolean neiOn = RtsConfig.uiShowNeiSidebars && NeiBridge.isNeiVisible();
+            boolean neiOn = RtsConfig.uiShowBuilderNeiSidebars && NeiBridge.isNeiVisible();
             int topReserve = neiOn ? Math.max(10, UiScaleFrame.fromMcGuiY(CommanderLayout.NEI_TOP_CLEARANCE_MC, screen.height) + 4) : 10;
             int bottomReserve = neiOn ? Math.max(52, UiScaleFrame.fromMcGuiY(CommanderLayout.NEI_BOTTOM_CLEARANCE_MC, screen.height) + 4) : 24;
 
@@ -1499,7 +1499,7 @@ public final class Builder3DHud {
 
     private void renderTopCapsule(int leftEdge, int rightEdge, int centerMidX, int topY, int mx, int my, RtsTheme.Palette pal) {
         boolean dark = RtsTheme.active().base.dark;
-        boolean neiOn = RtsConfig.uiShowNeiSidebars;
+        boolean neiOn = RtsConfig.uiShowBuilderNeiSidebars;
         RtsTrueTypeFont font = RtsTrueTypeFont.bold(12);
         String tool = activeTool.title();
         int width = 126 + (int) Math.ceil(font.width(tool));
@@ -1518,7 +1518,7 @@ public final class Builder3DHud {
         font.draw(tool, x + 38, topY + 18 - font.height() * 0.5, activeTool == Tool.DEMOLISH ? pal.trmDanger() : pal.ink);
         int end = x + width;
         if (ui.drawIconTextButton(end - 78, topY + 4, 42, 28, null, "NEI", neiOn ? "on" : "text", mx, my, () -> {
-            RtsConfig.uiShowNeiSidebars = !RtsConfig.uiShowNeiSidebars;
+            RtsConfig.uiShowBuilderNeiSidebars = !RtsConfig.uiShowBuilderNeiSidebars;
             RtsConfig.save();
             NeiBridge.refreshLayout(screen);
         }, null)) {

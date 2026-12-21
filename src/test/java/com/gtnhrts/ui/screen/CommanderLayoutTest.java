@@ -132,8 +132,14 @@ class CommanderLayoutTest {
                 Paths.get("src/main/java/com/gtnhrts/compat/nei/RtsNeiGuiHandler.java")), StandardCharsets.UTF_8);
         assertTrue(neiHandler.contains("public boolean hideItemPanelSlot("),
                 "RtsNeiGuiHandler must implement hideItemPanelSlot to avoid overlapping center window/modals");
-        assertTrue(neiHandler.contains("if (!RtsConfig.uiShowNeiSidebars)"),
-                "RtsNeiGuiHandler must preserve native NEI visibility settings when sidebars are enabled");
+        assertTrue(neiHandler.contains("RtsConfig.uiShowBuilderNeiSidebars")
+                        && neiHandler.contains("RtsConfig.uiShowNeiSidebars")
+                        && neiHandler.contains("if (!show)"),
+                "RtsNeiGuiHandler must independently check Commander/Builder NEI switches and preserve native NEI visibility when enabled");
+        assertTrue(com.gtnhrts.RtsConfig.uiShowNeiSidebars,
+                "Commander NEI sidebars should be enabled by default");
+        assertFalse(com.gtnhrts.RtsConfig.uiShowBuilderNeiSidebars,
+                "3D Builder NEI sidebars should be disabled by default");
     }
 
     @Test

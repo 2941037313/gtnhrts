@@ -328,6 +328,11 @@ public final class NeiBridge {
         return RtsConfig.uiShowNeiSidebars && isNeiVisible();
     }
 
+    /** 当 3D 俯视建造 {@link BuilderScreen} 内的 NEI 侧边栏处于启用状态时返回 true（默认关闭）。 */
+    public static boolean isBuilderNeiActive() {
+        return RtsConfig.uiShowBuilderNeiSidebars && isNeiVisible();
+    }
+
     /** 在切换侧边栏显隐或调整窗口尺寸后立即重新执行 NEI 布局计算。 */
     public static void refreshLayout(GuiContainer gui) {
         if (gui == null || !Loader.isModLoaded("NotEnoughItems")) return;

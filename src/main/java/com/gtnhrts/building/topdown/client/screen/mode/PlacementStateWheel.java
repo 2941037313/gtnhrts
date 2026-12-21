@@ -465,7 +465,7 @@ public final class PlacementStateWheel {
         double pillW = Math.max(176.0, Math.min(vw - 32.0, Math.max(fTit.width(safeTit), fHint.width(hint)) + 34.0));
         double pillH = 40.0;
 
-        boolean neiOn = com.gtnhrts.RtsConfig.uiShowNeiSidebars && com.gtnhrts.compat.nei.NeiBridge.isNeiVisible();
+        boolean neiOn = com.gtnhrts.RtsConfig.uiShowBuilderNeiSidebars && com.gtnhrts.compat.nei.NeiBridge.isNeiVisible();
         double bottomHudTop = vh - (neiOn ? 52.0 : 24.0) - 122.0;
         double belowY = vcy + vDist + maxNodeR + 12.0;
         double py = (belowY + pillH <= bottomHudTop)

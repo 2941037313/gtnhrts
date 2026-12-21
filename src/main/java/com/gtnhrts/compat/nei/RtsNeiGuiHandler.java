@@ -30,7 +30,10 @@ public final class RtsNeiGuiHandler extends INEIGuiAdapter {
     @Override
     public VisiblityData modifyVisiblity(GuiContainer gui, VisiblityData currentVisibility) {
         if (gui instanceof BuilderScreen || gui instanceof LiquidCommanderScreen) {
-            if (!RtsConfig.uiShowNeiSidebars) {
+            boolean show = (gui instanceof BuilderScreen)
+                    ? RtsConfig.uiShowBuilderNeiSidebars
+                    : RtsConfig.uiShowNeiSidebars;
+            if (!show) {
                 currentVisibility.showNEI = false;
                 currentVisibility.showSearchSection = false;
                 currentVisibility.showWidgets = false;
@@ -41,7 +44,7 @@ public final class RtsNeiGuiHandler extends INEIGuiAdapter {
                 currentVisibility.showUtilityButtons = false;
                 currentVisibility.showStateButtons = false;
             }
-            // 当 uiShowNeiSidebars=true 时，完整保留 NEI 原生的可见性设置
+            // 启用侧栏时，完整保留 NEI 原生的可见性设置
             // （包括玩家自带的书签开关、顶部物品分类、左上角工具/存档按钮、左下角选项与底部搜索框）。
         }
         return currentVisibility;

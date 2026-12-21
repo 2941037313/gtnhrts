@@ -62,6 +62,7 @@ public final class RtsConfig {
     public static boolean uiIslandShowPing = true;
     public static boolean uiIslandShowClock = true;
     public static boolean uiShowNeiSidebars = true;
+    public static boolean uiShowBuilderNeiSidebars = false;
     public static int uiCommanderWidthPercent = 66;
     public static String uiCustomPaletteJson = "";
 
@@ -190,6 +191,8 @@ public final class RtsConfig {
                     "Show real-time clock chip on Dynamic Island status page.");
             uiShowNeiSidebars = cfg.getBoolean("uiShowNeiSidebars", "ui", true,
                     "Show GTNH 2.9.0 NEI left bookmarks, right item grid, and bottom search bar alongside LiquidCommanderScreen.");
+            uiShowBuilderNeiSidebars = cfg.getBoolean("uiShowBuilderNeiSidebars", "ui", false,
+                    "Show GTNH 2.9.0 NEI sidebars in 3D top-down BuilderScreen (default off; toggleable via the NEI button).");
             uiCommanderWidthPercent = cfg.getInt("uiCommanderWidthPercent", "ui", 66, 44, 86,
                     "Preferred width percentage (44..86) of LiquidCommanderScreen when docked between native NEI sidebars.");
             uiCustomPaletteJson = cfg.getString("uiCustomPaletteJson", "ui", "",
@@ -259,6 +262,7 @@ public final class RtsConfig {
             cfg.get("ui", "uiIslandShowPing", true).set(uiIslandShowPing);
             cfg.get("ui", "uiIslandShowClock", true).set(uiIslandShowClock);
             cfg.get("ui", "uiShowNeiSidebars", true).set(uiShowNeiSidebars);
+            cfg.get("ui", "uiShowBuilderNeiSidebars", false).set(uiShowBuilderNeiSidebars);
             cfg.get("ui", "uiCommanderWidthPercent", 66).set(Math.max(44, Math.min(86, uiCommanderWidthPercent)));
             cfg.get("ui", "uiCustomPaletteJson", "").set(uiCustomPaletteJson != null ? uiCustomPaletteJson : "");
             cfg.save();

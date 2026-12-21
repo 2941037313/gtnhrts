@@ -95,7 +95,7 @@ final class BuilderScreenWorldQueryOwner {
         }
 
     boolean isWorldArea(double mouseX, double mouseY) {
-            int bottomLimit = (com.gtnhrts.RtsConfig.uiShowNeiSidebars && com.gtnhrts.compat.nei.NeiBridge.isNeiVisible())
+            int bottomLimit = (com.gtnhrts.RtsConfig.uiShowBuilderNeiSidebars && com.gtnhrts.compat.nei.NeiBridge.isNeiVisible())
                     ? (screen.height - com.gtnhrts.ui.planner.UnifiedCommandDock.NEI_SEARCH_BAR_CLEARANCE)
                     : screen.height;
             return mouseX >= screen.centerLeftX()
