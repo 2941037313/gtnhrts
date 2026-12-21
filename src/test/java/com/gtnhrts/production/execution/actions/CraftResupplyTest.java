@@ -1,5 +1,6 @@
 package com.gtnhrts.production.execution.actions;
 
+import com.gtnhrts.production.execution.TaskManager;
 import org.junit.jupiter.api.Test;
 
 import static com.gtnhrts.production.execution.actions.CraftStationAction.BatchSafetyPolicy.*;
@@ -34,6 +35,25 @@ class CraftResupplyTest {
         assertFalse(waitForInventorySync(false, 0, 12, 3, 21, 21));
         assertEquals(4, resolveCompletedBatches(12, 3, false));
         assertFalse(waitForInventorySync(false, 5, 12, 3, 21, 4));
+    }
+
+    @Test
+    void emptyResultAndPartialReceiptsNeverCountAsACompletedBatch() {
+        assertEquals(UNCONFIRMED, resolveCompletedBatches(0, 1, false));
+        assertEquals(UNCONFIRMED, resolveCompletedBatches(3, 4, false));
+        assertEquals(UNCONFIRMED, resolveCompletedBatches(5, 4, true));
+        assertEquals(0, resolveCompletedBatches(0, 1, true));
+        assertEquals(1, resolveCompletedBatches(4, 4, true));
+        assertEquals(2, resolveCompletedBatches(8, 4, false));
+    }
+
+    @Test
+    void replanOnlyWhenThePreviewWasMissingBeforeClickingTheResult() {
+        assertTrue(TaskManager.StopAndRecoveryPolicy.shouldReplanMissingCraftPreview(
+                "Crafting recipe output did not appear for 虚空升级"));
+        assertFalse(TaskManager.StopAndRecoveryPolicy.shouldReplanMissingCraftPreview(
+                "Crafting recipe output did not appear in inventory for 虚空升级"));
+        assertFalse(TaskManager.StopAndRecoveryPolicy.shouldReplanMissingCraftPreview(null));
     }
 
     @Test

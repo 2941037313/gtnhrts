@@ -1,12 +1,11 @@
 package com.gtnhrts.production.execution.actions;
 
-import com.gtnhrts.production.execution.ProductionInventory;
-import com.gtnhrts.world.StorageAccessConfig;
-
 import com.gtnhrts.GtnhRtsMod;
+import com.gtnhrts.client.RtsI18n;
 import com.gtnhrts.compat.nei.NeiCraftingOverlayHelper;
 import com.gtnhrts.navigation.world.ToolSet1710;
 import com.gtnhrts.production.execution.HeadlessContainerHelper;
+import com.gtnhrts.production.execution.ProductionInventory;
 import com.gtnhrts.production.execution.gui.ContainerSlotAdapter;
 import com.gtnhrts.production.execution.gui.GuiClickDriver;
 import com.gtnhrts.production.recipe.IngredientSpec;
@@ -16,6 +15,7 @@ import com.gtnhrts.production.recipe.ProductionPlan;
 import com.gtnhrts.production.recipe.ProductionPlanner;
 import com.gtnhrts.production.recipe.RecipeStep;
 import com.gtnhrts.world.BlockPos3;
+import com.gtnhrts.world.StorageAccessConfig;
 import com.gtnhrts.world.WorldStation;
 import net.minecraft.client.Minecraft;
 import net.minecraft.inventory.Container;
@@ -89,17 +89,14 @@ public final class CraftStationAction implements IExecutionStep {
             return (inventoryGrid || expected > 1) && gainedItems >= batchSize * remainingBatches;
         }
 
-        public static int resolveCompletedBatches(int gainedItems,
-                                                  int primaryOutputCount,
-                                                  boolean resultSlotStillHasStack) {
-            if (gainedItems > 0) {
-                int perBatch = Math.max(1, primaryOutputCount);
-                return Math.max(1, gainedItems / perBatch);
-            }
-            if (resultSlotStillHasStack) {
-                return 0;
-            }
-            return 1;
+        public static final int UNCONFIRMED = -1;
+
+        /** 返回实收批数。只有结果仍在且原料未减少时，零入账才允许原地重试。 */
+        public static int resolveCompletedBatches(int gainedItems, int primaryOutputCount,
+                                                   boolean canRetrySameResult) {
+            if (gainedItems <= 0) return canRetrySameResult ? 0 : UNCONFIRMED;
+            int perBatch = Math.max(1, primaryOutputCount);
+            return gainedItems % perBatch == 0 ? gainedItems / perBatch : UNCONFIRMED;
         }
 
         /**
@@ -143,7 +140,11 @@ public final class CraftStationAction implements IExecutionStep {
     private int neiFillSettleTicks;
     private int pendingCraftBeforeCount = -1;
     private int pendingCraftExpectedBatches = 1;
-    private int pendingCraftSettleTicks;
+    private static final int SETTLE_TICKS = 6;
+    private static final int RECEIPT_TIMEOUT_TICKS = 20;
+    private int pickupTicks;
+    private int gridItemsBeforePickup;
+    private boolean directPickup;
     private int cleanupGridRetries;
     private boolean needsStorageSpace;
     private String failureReason = "";
@@ -224,7 +225,7 @@ public final class CraftStationAction implements IExecutionStep {
         // 尚未点击产物，旧窗口的剩余点击可以丢弃；重开同一工作台后先清点合成格。
         boolean beforeResultClick = phase == Phase.TAKE_RESULT
                 && BatchSafetyPolicy.canReopenBeforeResultClick(
-                        pendingCraftBeforeCount, pendingCraftSettleTicks, clicker.isIdle());
+                        pendingCraftBeforeCount, pickupTicks, clicker.isIdle());
         if (station != null && (phase == Phase.FILL_GRID || phase == Phase.CLEAR_GRID || beforeResultClick)
                 && activeContainer(mc) == null && gridReopens < 2
                 && mc.thePlayer.inventory.getItemStack() == null) {
@@ -521,6 +522,11 @@ public final class CraftStationAction implements IExecutionStep {
             case TAKE_RESULT: {
                 Container open = activeContainer(mc);
                 if (open == null) {
+                    if (pendingCraftBeforeCount >= 0) {
+                        // 关闭窗口不能撤销已经发出的点击。只等背包同步，不重放取货动作。
+                        clicker.clear();
+                        return confirmPickup(mc, null);
+                    }
                     failureReason = "Crafting GUI closed before taking output";
                     return Status.FAILED;
                 }
@@ -528,67 +534,7 @@ public final class CraftStationAction implements IExecutionStep {
                     clicker.tick(mc);
                     return Status.RUNNING;
                 }
-                if (pendingCraftSettleTicks > 0) {
-                    pendingCraftSettleTicks--;
-                    int afterCount = countOutputInPlayerInv(mc, stage.recipe.primaryOutput);
-                    int gainedItems = pendingCraftBeforeCount >= 0 ? Math.max(0, afterCount - pendingCraftBeforeCount) : 0;
-                    if (!BatchSafetyPolicy.waitForInventorySync(station == null, pendingCraftSettleTicks,
-                            gainedItems, stage.recipe.primaryOutputCount, stage.batches - batchesCompleted,
-                            pendingCraftExpectedBatches)) {
-                        ContainerSlotAdapter curSlots = inspectActive(mc, open);
-                        boolean outStillPresent = curSlots.craftResultSlot != null
-                                && curSlots.craftResultSlot.getHasStack()
-                                && matchesCraftOutput(curSlots.craftResultSlot.getStack(), stage.recipe.primaryOutput);
-                        if ((station == null || pendingCraftExpectedBatches > 1) && gainedItems == 0 && !outStillPresent) {
-                            // 输出格空了还不能证明整批到手，交回库存复核，避免重复点击。
-                            failureReason = "Crafting recipe output did not appear in inventory for "
-                                    + stage.recipe.primaryOutput.displayName;
-                            phase = Phase.CLEANUP_GRID;
-                            return Status.RUNNING;
-                        }
-                        int craftedBatches = BatchSafetyPolicy.resolveCompletedBatches(
-                                gainedItems, stage.recipe.primaryOutputCount, outStillPresent);
-                        pendingCraftBeforeCount = -1;
-                        pendingCraftSettleTicks = 0;
-                        if (craftedBatches <= 0) {
-                            // 只要合成结果仍滞留在输出槽 craftResultSlot 未被取走，绝不误累加 batchesCompleted！
-                            int fitNow = computeMaxOutputBatchesFit(
-                                    curSlots, stage.recipe.primaryOutput, stage.recipe.primaryOutputCount);
-                            if (fitNow <= 0) {
-                                needsStorageSpace = true;
-                                failureReason = "Player inventory full while collecting crafted "
-                                        + stage.recipe.primaryOutput.displayName;
-                                phase = Phase.CLEANUP_GRID;
-                                return Status.RUNNING;
-                            }
-                            takeResultRetries++;
-                            if (takeResultRetries >= 3) {
-                                failureReason = "Failed to collect crafted output "
-                                        + stage.recipe.primaryOutput.displayName + " from crafting grid";
-                                phase = Phase.CLEANUP_GRID;
-                                return Status.RUNNING;
-                            }
-                            resultWaitTicks = 0;
-                            return Status.RUNNING;
-                        }
-                        takeResultRetries = 0;
-                        int perBatch = Math.max(1, stage.recipe.primaryOutputCount);
-                        batchesCompleted += craftedBatches;
-                        missingToolTicks = 0;
-                        GtnhRtsMod.LOG.info("[CraftStation] Crafted {}x {} (+{} batches, total {}/{})",
-                                Math.max(perBatch, gainedItems), stage.recipe.primaryOutput.displayName,
-                                craftedBatches, batchesCompleted, stage.batches);
-                        if (batchesCompleted >= stage.batches) {
-                            phase = Phase.CLEANUP_GRID;
-                        } else {
-                            fillAttempts = 0;
-                            triedNeiFillThisBatch = false;
-                            neiFillSettleTicks = 0;
-                            phase = Phase.FILL_GRID;
-                        }
-                    }
-                    return Status.RUNNING;
-                }
+                if (pendingCraftBeforeCount >= 0) return confirmPickup(mc, open);
                 ContainerSlotAdapter slots = inspectActive(mc, open);
                 if (slots.craftResultSlot == null) {
                     failureReason = "Missing crafting result slot";
@@ -617,18 +563,25 @@ public final class CraftStationAction implements IExecutionStep {
                     return Status.RUNNING;
                 }
 
-                // Shift 左键点击可通过单次原子点击一次性取走合成格中所有可合成批次；
-                // 第 2 次重试时则回退为普通左键拿起至光标 + 手动放入玩家背包空槽！
-                pendingCraftBeforeCount = countOutputInPlayerInv(mc, stage.recipe.primaryOutput);
-                Slot directDst = (takeResultRetries >= 2) ? findPlayerDestinationSlotForOutput(slots, out) : null;
-                if (directDst != null) {
+                directPickup = takeResultRetries >= 2 || CraftResultPickup.mayRefillStorage(slots.storageSlots, out);
+                if (directPickup) {
+                    List<Slot> targets = CraftResultPickup.destinations(slots.playerSlots, out);
+                    if (targets.isEmpty()) {
+                        // 此处不能退回 Shift 取货，否则背包放不下的成品会进入旁边的箱子。
+                        needsStorageSpace = true;
+                        failureReason = "Player inventory full while collecting crafted " + stage.recipe.primaryOutput.displayName;
+                        phase = Phase.CLEANUP_GRID;
+                        return Status.RUNNING;
+                    }
                     pendingCraftExpectedBatches = 1;
                     clicker.enqueueLeftClick(open, slots.craftResultSlot.slotNumber);
-                    clicker.enqueueLeftClick(open, directDst.slotNumber);
+                    for (Slot target : targets) clicker.enqueueLeftClick(open, target.slotNumber);
                 } else {
                     clicker.enqueueShiftClick(open, slots.craftResultSlot.slotNumber);
                 }
-                pendingCraftSettleTicks = 6;
+                pendingCraftBeforeCount = countOutputInPlayerInv(mc, stage.recipe.primaryOutput);
+                gridItemsBeforePickup = CraftResultPickup.gridItems(slots.craftGridSlots);
+                pickupTicks = 0;
                 return Status.RUNNING;
             }
 
@@ -674,6 +627,65 @@ public final class CraftStationAction implements IExecutionStep {
                 }
                 return failureReason.isEmpty() ? Status.DONE : Status.FAILED;
             }
+        }
+        return Status.RUNNING;
+    }
+
+    /** 一次取货只结算一次。正常情况保留原等待时间，仅在实收不足时额外留出同步时间。 */
+    private Status confirmPickup(Minecraft mc, Container open) {
+        ItemKey output = stage.recipe.primaryOutput;
+        int perBatch = Math.max(1, stage.recipe.primaryOutputCount);
+        int gained = Math.max(0, countOutputInPlayerInv(mc, output) - pendingCraftBeforeCount);
+        int ticksLeft = SETTLE_TICKS - ++pickupTicks;
+        // 普通点击只取一批。下一批预览会马上出现，先等服务端确认这一批已入包。
+        if (directPickup && ticksLeft > 0) return Status.RUNNING;
+        if (BatchSafetyPolicy.waitForInventorySync(station == null, ticksLeft, gained, perBatch,
+                stage.batches - batchesCompleted, pendingCraftExpectedBatches)) return Status.RUNNING;
+
+        ContainerSlotAdapter slots = open == null ? null : inspectActive(mc, open);
+        boolean resultPresent = slots != null && slots.craftResultSlot != null
+                && matchesCraftOutput(slots.craftResultSlot.getStack(), output);
+        boolean samePreview = resultPresent && CraftResultPickup.gridItems(slots.craftGridSlots) == gridItemsBeforePickup;
+        int received = BatchSafetyPolicy.resolveCompletedBatches(gained, perBatch, samePreview);
+        if (received == BatchSafetyPolicy.UNCONFIRMED || (!resultPresent && received < pendingCraftExpectedBatches)) {
+            if (pickupTicks < RECEIPT_TIMEOUT_TICKS) return Status.RUNNING;
+            GtnhRtsMod.LOG.warn("[CraftStation] Unconfirmed output {} at {} (before={}, gained={}, expected={}x{}, direct={})",
+                    output, station == null ? "2x2" : station.pos, pendingCraftBeforeCount, gained,
+                    pendingCraftExpectedBatches, perBatch, directPickup);
+            failureReason = output.displayName + RtsI18n.zhEn(" 未确认入包，已停止补做。请检查背包和合成站旁的容器。",
+                    " pickup unconfirmed. Check your inventory and nearby storage before retrying.");
+            phase = Phase.CLEANUP_GRID;
+            return Status.RUNNING;
+        }
+
+        pendingCraftBeforeCount = -1;
+        pickupTicks = 0;
+        if (received == 0) {
+            // 结果仍在，背包没有变化。仅在原界面限次重试。
+            if (computeMaxOutputBatchesFit(slots, output, perBatch) <= 0) {
+                needsStorageSpace = true;
+                failureReason = "Player inventory full while collecting crafted " + output.displayName;
+                phase = Phase.CLEANUP_GRID;
+            } else if (++takeResultRetries >= 3) {
+                failureReason = "Failed to collect crafted output " + output.displayName + " from crafting grid";
+                phase = Phase.CLEANUP_GRID;
+            }
+            resultWaitTicks = 0;
+            return Status.RUNNING;
+        }
+
+        takeResultRetries = 0;
+        batchesCompleted += received;
+        missingToolTicks = 0;
+        GtnhRtsMod.LOG.info("[CraftStation] Crafted {}x {} (+{} batches, total {}/{})",
+                gained, output.displayName, received, batchesCompleted, stage.batches);
+        if (batchesCompleted >= stage.batches) {
+            phase = Phase.CLEANUP_GRID;
+        } else {
+            fillAttempts = 0;
+            triedNeiFillThisBatch = false;
+            neiFillSettleTicks = 0;
+            phase = Phase.FILL_GRID;
         }
         return Status.RUNNING;
     }
@@ -952,8 +964,8 @@ public final class CraftStationAction implements IExecutionStep {
             return walkAction.getStatusText();
         }
         String where = station != null ? station.displayName
-                : com.gtnhrts.client.RtsI18n.tr("gtnhrts.station.inv2x2", "Inventory 2x2");
-        return com.gtnhrts.client.RtsI18n.trf("gtnhrts.action.crafting",
+                : RtsI18n.tr("gtnhrts.station.inv2x2", "Inventory 2x2");
+        return RtsI18n.trf("gtnhrts.action.crafting",
                 "Crafting on %s (%d/%dx %s)", where, batchesCompleted, stage.batches, stage.recipe.primaryOutput.displayName);
     }
 

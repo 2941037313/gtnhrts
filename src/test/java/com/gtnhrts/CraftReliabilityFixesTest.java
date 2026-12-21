@@ -156,7 +156,9 @@ class CraftReliabilityFixesTest {
         assertEquals(0, CraftStationAction.BatchSafetyPolicy.resolveCompletedBatches(0, 1, true),
                 "Must NOT count batch as completed when gainedItems == 0 while result stack remains in craftResultSlot!");
         assertEquals(4, CraftStationAction.BatchSafetyPolicy.resolveCompletedBatches(16, 4, false));
-        assertEquals(1, CraftStationAction.BatchSafetyPolicy.resolveCompletedBatches(0, 1, false));
+        assertEquals(CraftStationAction.BatchSafetyPolicy.UNCONFIRMED,
+                CraftStationAction.BatchSafetyPolicy.resolveCompletedBatches(0, 1, false),
+                "An empty result slot alone does not prove that the item reached the player");
     }
 
     @Test

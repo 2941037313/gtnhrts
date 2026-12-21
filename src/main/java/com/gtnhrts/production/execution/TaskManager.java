@@ -273,6 +273,11 @@ public final class TaskManager {
             return missingInputs && materialRetries < MAX_MATERIAL_REPLANS && (madeProgress || newStockEvidence);
         }
 
+        /** 仅摆料后未出现配方预览时可以重新选路。取货后的入包异常必须保留订单，不能重做原料。 */
+        public static boolean shouldReplanMissingCraftPreview(String reason) {
+            return reason != null && reason.startsWith("Crafting recipe output did not appear for ");
+        }
+
         public static boolean shouldAutoReplanGuiClosed(String failureText, int alreadyReplannedCount) {
             return shouldAutoReplanGuiClosed(failureText, alreadyReplannedCount, false);
         }
@@ -1747,7 +1752,7 @@ public final class TaskManager {
                 boolean isToolOrMissShortfall = (failMsg != null
                         && (failMsg.contains("Missing crafting ingredient")
                                 || failMsg.contains("Missing Part Builder material")
-                                || failMsg.contains("Crafting recipe output did not appear")
+                                || StopAndRecoveryPolicy.shouldReplanMissingCraftPreview(rawFailReason)
                                 || failMsg.contains("Missing Chisel tool")
                                 || failMsg.contains("Missing fluid in inventory")
                                 || failMsg.contains("MISS_TOOL[")
