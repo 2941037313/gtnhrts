@@ -249,27 +249,27 @@ private void syncCenterViewportBounds() {
             com.gtnhrts.ui.glass.UiScaleFrame.update(this.mc);
             int vw = com.gtnhrts.ui.glass.UiScaleFrame.widthInt();
             int vh = com.gtnhrts.ui.glass.UiScaleFrame.heightInt();
-            int leftCss = neiActive ? Math.max(182, Math.min(230, (int) Math.round(vw * 0.154))) : 6;
-            int rightCss = neiActive ? Math.max(198, Math.min(252, (int) Math.round(vw * 0.168))) : 6;
-            int centerCssW = Math.max(460, vw - leftCss - rightCss);
-            int botCss = neiActive ? 56 : 6;
-            int targetH = Math.max(240, vh - botCss);
-            this.guiLeft = com.gtnhrts.ui.glass.UiScaleFrame.toMcGuiX(leftCss, this.width);
-            this.xSize = Math.max(120, com.gtnhrts.ui.glass.UiScaleFrame.toMcGuiX(centerCssW, this.width));
-            this.guiTop = 0;
-            this.ySize = Math.max(120, com.gtnhrts.ui.glass.UiScaleFrame.toMcGuiY(targetH, this.height));
+            com.gtnhrts.ui.screen.CommanderLayout.ShellBounds bounds =
+                    com.gtnhrts.ui.screen.CommanderLayout.computeBuilderViewport(
+                            vw, vh, this.width, this.height, neiActive, com.gtnhrts.RtsConfig.uiCommanderWidthPercent);
+            this.guiLeft = bounds.guiLeft();
+            this.guiTop = bounds.guiTop();
+            this.xSize = bounds.xSize();
+            this.ySize = bounds.ySize();
         } else {
             int side = computeNeiSideMargin(this.width);
             int centerW = Math.max(220, this.width - side * 2);
             if (side * 2 + centerW > this.width) {
                 side = Math.max(4, (this.width - centerW) / 2);
             }
+            int topReserve = neiActive ? com.gtnhrts.ui.screen.CommanderLayout.NEI_TOP_CLEARANCE_MC : 4;
             int bottomReserve = neiActive
-                    ? com.gtnhrts.ui.planner.UnifiedCommandDock.NEI_SEARCH_BAR_CLEARANCE : 4;
-            this.guiLeft = side;
+                    ? Math.max(com.gtnhrts.ui.planner.UnifiedCommandDock.NEI_SEARCH_BAR_CLEARANCE,
+                            com.gtnhrts.ui.screen.CommanderLayout.NEI_BOTTOM_CLEARANCE_MC) : 4;
+            this.guiLeft = (this.width - centerW) / 2;
             this.xSize = centerW;
-            this.guiTop = 0;
-            this.ySize = Math.max(120, this.height - bottomReserve);
+            this.guiTop = topReserve;
+            this.ySize = Math.max(120, this.height - topReserve - bottomReserve);
         }
         int layoutHash = ((this.guiLeft * 31 + this.guiTop) * 31 + this.xSize) * 31 + this.ySize * 7 + (neiActive ? 1 : 0);
         if (layoutHash != lastNeiLayoutHash) {
@@ -277,6 +277,10 @@ private void syncCenterViewportBounds() {
             com.gtnhrts.compat.nei.NeiBridge.refreshLayout(this);
         }
         this.unifiedDock.updateGeometry();
+    }
+
+public int[] getCenterViewportBoundsMc() {
+        return new int[] { this.guiLeft, this.guiTop, this.xSize, this.ySize };
     }
 
 public FontRenderer font() {

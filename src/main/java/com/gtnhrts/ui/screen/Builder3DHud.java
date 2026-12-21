@@ -1288,13 +1288,13 @@ public final class Builder3DHud {
             int centerW = Math.max(460, rightEdge - leftEdge);
             int centerMidX = leftEdge + centerW / 2;
             boolean neiOn = RtsConfig.uiShowNeiSidebars && NeiBridge.isNeiVisible();
-            int bottomReserve = neiOn ? 52 : 24;
+            int topReserve = neiOn ? Math.max(10, UiScaleFrame.fromMcGuiY(CommanderLayout.NEI_TOP_CLEARANCE_MC, screen.height) + 4) : 10;
+            int bottomReserve = neiOn ? Math.max(52, UiScaleFrame.fromMcGuiY(CommanderLayout.NEI_BOTTOM_CLEARANCE_MC, screen.height) + 4) : 24;
 
             final RtsTheme.ThemeDef theme = RtsTheme.active();
             final RtsTheme.Palette pal = RtsTheme.resolvedPalette(theme);
 
-            // 0. Theme-matched TRM-UI skin for GTNH 2.9.0 NEI (left Bookmarks dock, right Item Grid, bottom Search, < > 组 - +)
-            TrNeiSkinRenderer.render(screen, leftEdge, rightEdge, pal, theme, neiOverlay);
+            // 完整保留玩家原生 NEI 样式与控件，不再覆盖自定义液态玻璃皮肤
             renderAreaHandles(mc, vw, vh, leftEdge, rightEdge, vh - bottomReserve, vmx, vmy);
 
             final long now = System.currentTimeMillis();
@@ -1303,7 +1303,7 @@ public final class Builder3DHud {
             final ProjectionUiApi.ProjectionStatusSnapshot projSt = getProjStatusThrottled(projApi, now);
             final DemolitionUiApi.DemolitionStatusSnapshot demoSt = getDemoStatusThrottled(demoApi, now);
 
-            renderTopCapsule(leftEdge, rightEdge, centerMidX, vmx, vmy, pal);
+            renderTopCapsule(leftEdge, rightEdge, centerMidX, topReserve, vmx, vmy, pal);
 
             // 2. 底部居中 6 槽位快捷栏 + 控制坞栏及动态快捷键提示行
             int bottomDockH = 54;
@@ -1329,9 +1329,9 @@ public final class Builder3DHud {
             renderContextCapsule(fr, leftEdge, rightEdge, centerMidX, ctxY, vmx, vmy, pal, projApi, projSt, demoApi, demoSt);
 
             // 左侧工具和右侧抽屉
-            renderLeftToolRail(leftEdge, vh, bottomReserve, vmx, vmy, pal, projSt, demoSt);
+            renderLeftToolRail(leftEdge, vh, topReserve, bottomReserve, vmx, vmy, pal, projSt, demoSt);
 
-            renderRightTriggersAndDrawer(mc, fr, rightEdge, centerW, ctxY, vmx, vmy, pal, projApi, projSt, demoApi, demoSt);
+            renderRightTriggersAndDrawer(mc, fr, rightEdge, centerW, topReserve, ctxY, vmx, vmy, pal, projApi, projSt, demoApi, demoSt);
 
             // 6. 先绘制模态面板（设置 / 数量选择器，以注册模态层级遮挡边界），再绘制 Toast 提示，最后绘制下拉菜单
             overlays.render(fr, ui, vw, vh, vmx, vmy, new Consumer<String>() {
@@ -1347,7 +1347,7 @@ public final class Builder3DHud {
                 int toastLeft = leftEdge + 70;
                 int tw = Math.min(Math.max(88, toastRight - toastLeft), (int) Math.ceil(fT.width(toastText)) + 32);
                 int tx = Math.max(toastLeft, Math.min(centerMidX - tw / 2, toastRight - tw));
-                int ty = (int) Math.round(52 + (1.0f - te) * -8.0f);
+                int ty = (int) Math.round((topReserve + 42) + (1.0f - te) * -8.0f);
                 LiquidGlassRenderer.pushAlpha(te);
                 try {
                     LiquidGlassRenderer.drawSdfPanel(tx, ty, tw, 30, 10.0, pal.trmSurface(), pal.trmSurface(), pal.trmHairline(), 1.0f,
@@ -1497,7 +1497,7 @@ public final class Builder3DHud {
 
     // ======================== 1. 顶部居中返回与模式胶囊 ========================
 
-    private void renderTopCapsule(int leftEdge, int rightEdge, int centerMidX, int mx, int my, RtsTheme.Palette pal) {
+    private void renderTopCapsule(int leftEdge, int rightEdge, int centerMidX, int topY, int mx, int my, RtsTheme.Palette pal) {
         boolean dark = RtsTheme.active().base.dark;
         boolean neiOn = RtsConfig.uiShowNeiSidebars;
         RtsTrueTypeFont font = RtsTrueTypeFont.bold(12);
@@ -1505,8 +1505,8 @@ public final class Builder3DHud {
         int width = 126 + (int) Math.ceil(font.width(tool));
         // 右上角的四个抽屉按钮固定占 148px。
         int x = Math.max(leftEdge + 8, Math.min(centerMidX - width / 2, rightEdge - 168 - width));
-        drawCapsuleBg(x, 10, width, 36, pal);
-        ui.icon(x + 4, 14, 28, RtsIcons.Icon.CHEVRON_LEFT, "text", RtsI18n.zhEn("返回", "Back"), mx, my, () -> {
+        drawCapsuleBg(x, topY, width, 36, pal);
+        ui.icon(x + 4, topY + 4, 28, RtsIcons.Icon.CHEVRON_LEFT, "text", RtsI18n.zhEn("返回", "Back"), mx, my, () -> {
             RegionDrawDraft draft = RegionDrawDraft.getActive();
             if (draft != null) {
                 RegionDrawDraft.clear();
@@ -1515,34 +1515,35 @@ public final class Builder3DHud {
                 returnToCommander(LiquidCommanderScreen.Route.HOME);
             }
         });
-        font.draw(tool, x + 38, 28 - font.height() * 0.5, activeTool == Tool.DEMOLISH ? pal.trmDanger() : pal.ink);
+        font.draw(tool, x + 38, topY + 18 - font.height() * 0.5, activeTool == Tool.DEMOLISH ? pal.trmDanger() : pal.ink);
         int end = x + width;
-        if (ui.drawIconTextButton(end - 78, 14, 42, 28, null, "NEI", neiOn ? "on" : "text", mx, my, () -> {
+        if (ui.drawIconTextButton(end - 78, topY + 4, 42, 28, null, "NEI", neiOn ? "on" : "text", mx, my, () -> {
             RtsConfig.uiShowNeiSidebars = !RtsConfig.uiShowNeiSidebars;
             RtsConfig.save();
             NeiBridge.refreshLayout(screen);
         }, null)) {
             ui.deferTooltip(neiOn ? RtsI18n.zhEn("隐藏 NEI 侧栏", "Hide NEI") : RtsI18n.zhEn("显示 NEI 侧栏", "Show NEI"), mx, my);
         }
-        ui.icon(end - 32, 14, 28, dark ? RtsIcons.Icon.MOON : RtsIcons.Icon.SUN, "text",
+        ui.icon(end - 32, topY + 4, 28, dark ? RtsIcons.Icon.MOON : RtsIcons.Icon.SUN, "text",
                 dark ? RtsI18n.zhEn("切换浅色", "Use light theme") : RtsI18n.zhEn("切换深色", "Use dark theme"),
                 mx, my, () -> {
                     RtsTheme.select(dark ? "trm-light" : "trm-dark");
-                    LiquidGlassRenderer.triggerThemeWave(end - 18, 28, RtsTheme.active().base.accent);
+                    LiquidGlassRenderer.triggerThemeWave(end - 18, topY + 18, RtsTheme.active().base.accent);
                 });
     }
 
-    private void renderLeftToolRail(int leftEdge, int vh, int bottomReserve, int mx, int my,
+    private void renderLeftToolRail(int leftEdge, int vh, int topReserve, int bottomReserve, int mx, int my,
                                     RtsTheme.Palette pal, ProjectionUiApi.ProjectionStatusSnapshot projSt,
                                     DemolitionUiApi.DemolitionStatusSnapshot demoSt) {
         Tool[] tools = Tool.values();
         int count = tools.length + 2;
-        int available = vh - bottomReserve - 122 - 54;
+        int railTop = topReserve + 44;
+        int available = Math.max(120, vh - bottomReserve - 122 - railTop);
         int step = Math.min(40, Math.max(18, (available - 18) / count));
         int size = step - 3;
         int height = count * step + 18;
         int x = leftEdge + 12;
-        int y = 54 + Math.max(0, (available - height) / 2);
+        int y = railTop + Math.max(0, (available - height) / 2);
         drawCapsuleBg(x, y, size + 12, height, pal);
 
         int cy = y + 6;
@@ -1638,7 +1639,7 @@ public final class Builder3DHud {
     // ======================== 3. 右上角可折叠触发胶囊 + 滑出抽屉 ========================
 
     private void renderRightTriggersAndDrawer(Minecraft mc, FontRenderer fr, int rightEdge, int centerW,
-                                              int ctxY, int mx, int my, RtsTheme.Palette pal,
+                                              int topY, int ctxY, int mx, int my, RtsTheme.Palette pal,
                                               final ProjectionUiApi projApi, ProjectionUiApi.ProjectionStatusSnapshot projSt,
                                               final DemolitionUiApi demoApi, DemolitionUiApi.DemolitionStatusSnapshot demoSt) {
         final String[] dKeys = { "browse", "planner", "proj", "demo" };
@@ -1651,10 +1652,10 @@ public final class Builder3DHud {
         RtsIcons.Icon[] dIcons = { RtsIcons.Icon.SEARCH, RtsIcons.Icon.LINES, RtsIcons.Icon.CUBE_3D, RtsIcons.Icon.TRASH };
 
         int panelX = rightEdge - 12 - 148;
-        drawCapsuleBg(panelX, 10, 148, 36, pal);
+        drawCapsuleBg(panelX, topY, 148, 36, pal);
         for (int i = 0; i < dKeys.length; i++) {
             String key = dKeys[i];
-            ui.icon(panelX + 6 + i * 36, 14, 28, dIcons[i], key.equals(activeDrawer) ? "on" : "text",
+            ui.icon(panelX + 6 + i * 36, topY + 4, 28, dIcons[i], key.equals(activeDrawer) ? "on" : "text",
                     dLabels[i], mx, my, () -> {
                         activeDrawer = key.equals(activeDrawer) ? null : key;
                         projClearGuard.disarm();
@@ -1681,7 +1682,7 @@ public final class Builder3DHud {
 
         float eased = LiquidWidgets.easeOutCubic(drawerAnim);
         int dw = Math.min(286, Math.max(220, centerW - 140));
-        int dy = 54;
+        int dy = topY + 44;
         int dh = Math.max(160, ctxY - dy - 10);
         int targetX = rightEdge - 12 - dw;
         int dx = (int) Math.round(targetX + (1.0f - eased) * 28.0f);

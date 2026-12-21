@@ -201,6 +201,7 @@ public final class LiquidOverlays {
     private int scrollPx = 0;
     private int maxScrollPx = 0;
     private long lastOpenInitNanos = 0L;
+    private int lastSheetX, lastSheetY, lastSheetW, lastSheetH;
 
     // 数量选择器模态状态（字段类型零 net.minecraft.* 引用，以便无头单元测试直接实例化）
     private ItemKey qtyKey;
@@ -225,6 +226,12 @@ public final class LiquidOverlays {
 
     public boolean isQuantityPickerOpen() {
         return activeSheet == Sheet.QUANTITY_PICKER;
+    }
+
+    /** 返回当前打开模态窗在 CSS 虚拟坐标系下的边界 {@code [x, y, w, h]}，关闭时返回 {@code null}。 */
+    public int[] getActiveSheetBoundsCss() {
+        if (activeSheet == Sheet.NONE || lastSheetW <= 0 || lastSheetH <= 0) return null;
+        return new int[] { lastSheetX, lastSheetY, lastSheetW, lastSheetH };
     }
 
     public void open(Sheet sheet) {
@@ -645,6 +652,10 @@ public final class LiquidOverlays {
             sx = (vw - sw) / 2;
             sy = (vh - sh) / 2;
         }
+        lastSheetX = sx;
+        lastSheetY = sy;
+        lastSheetW = sw;
+        lastSheetH = sh;
 
         if (interactive) {
             ui.beginModalLayer();
@@ -852,7 +863,7 @@ public final class LiquidOverlays {
     }
 
     private void renderSettingsSheet(LiquidWidgets ui, int x, int y, int w, int h, int mx, int my, Consumer<String> toast) {
-        int contentH = automationSettings ? 344 : 298;
+        int contentH = automationSettings ? 344 : 348;
         maxScrollPx = Math.max(0, contentH - h);
         scrollPx = Math.min(maxScrollPx, Math.max(0, scrollPx));
         int top = y - scrollPx;
@@ -898,17 +909,29 @@ public final class LiquidOverlays {
                 });
         drawSwitchRow(ui, right, top + 48, col, RtsI18n.zhEn("显示寻路路线", "Show path"),
                 cs.renderPath, mx, my, clipTop, clipBot, () -> cfg.setRenderPath(!cs.renderPath));
-        LiquidGlassRenderer.drawRoundedRect(x + 10, top + 96, w - 20, 1, 0, pal.trmHairline());
+        drawSettingSlider(ui, "ui_cmd_width", x + 10, top + 92, w - 20,
+                RtsI18n.zhEn("指挥台宽度（左右 NEI 自动缩放）", "Commander width (NEI auto-scales)"),
+                RtsConfig.uiCommanderWidthPercent + "%",
+                CommanderLayout.MIN_WIDTH_PERCENT, CommanderLayout.MAX_WIDTH_PERCENT,
+                CommanderLayout.clampWidthPercent(RtsConfig.uiCommanderWidthPercent),
+                clipTop, clipBot, v -> {
+                    int next = CommanderLayout.clampWidthPercent((int) Math.round(v));
+                    if (next != RtsConfig.uiCommanderWidthPercent) {
+                        RtsConfig.uiCommanderWidthPercent = next;
+                        RtsConfig.save();
+                    }
+                });
+        LiquidGlassRenderer.drawRoundedRect(x + 10, top + 144, w - 20, 1, 0, pal.trmHairline());
 
         String hud = RtsI18n.zhEn("显示灵动岛", "Show HUD");
-        if (drawSwitchRow(ui, x, top + 108, col, hud, cs.showHud, mx, my, clipTop, clipBot,
+        if (drawSwitchRow(ui, x, top + 156, col, hud, cs.showHud, mx, my, clipTop, clipBot,
                 () -> cfg.setShowHud(!cs.showHud))) {
             String key = com.gtnhrts.client.RtsKeyHandler.toggleHudKeyLabel();
             String link = MuoniumIslandBridge.isMuoniumIslandActive() ? RtsI18n.zhEn("已连接 MuoniumPlayer", "Linked to MuoniumPlayer")
                     : MuoniumIslandBridge.isMuoniumLoaded() ? RtsI18n.zhEn("已检测到 MuoniumPlayer", "MuoniumPlayer detected") : "";
             ui.deferTooltip(hud + "  [" + key + "]", link, mx, my);
         }
-        int noticeY = top + 112;
+        int noticeY = top + 160;
         if (noticeY >= clipTop && noticeY + 28 <= clipBot && ui.drawIconButton(x + w - 40, noticeY, 28, 28,
                 RtsIcons.Icon.SEND, "text", mx, my, () -> {
                     String msg = RtsI18n.zhEn("灵动岛测试通知", "HUD test notification");
@@ -918,7 +941,7 @@ public final class LiquidOverlays {
             ui.deferTooltip(RtsI18n.zhEn("发送灵动岛测试通知", "Send a test notification"), mx, my);
         }
 
-        int styleY = top + 154;
+        int styleY = top + 202;
         int[] styles = { RtsDynamicIsland.STYLE_LIQUID_GLASS, RtsDynamicIsland.STYLE_PILL,
                 RtsDynamicIsland.STYLE_COMPACT, RtsDynamicIsland.STYLE_BOUNCE, RtsDynamicIsland.STYLE_MUSIC_CAPSULE };
         String[] labels = { RtsI18n.zhEn("玻璃", "Glass"), RtsI18n.zhEn("经典", "Classic"),
@@ -931,22 +954,22 @@ public final class LiquidOverlays {
                     MuoniumIslandBridge.publishNotice(RtsI18n.zhEn("灵动岛样式", "HUD style"),
                             RtsDynamicIsland.styleName(styles[idx]), "info");
                 } : null);
-        drawSwitchRow(ui, x, top + 202, col, RtsI18n.zhEn("轮播状态和队列", "Rotate status and queue"),
+        drawSwitchRow(ui, x, top + 250, col, RtsI18n.zhEn("轮播状态和队列", "Rotate status and queue"),
                 RtsConfig.uiIslandRotate, mx, my, clipTop, clipBot, () -> {
                     RtsConfig.uiIslandRotate = !RtsConfig.uiIslandRotate;
                     RtsConfig.save();
                 });
-        drawSwitchRow(ui, right, top + 202, col, RtsI18n.zhEn("显示帧率", "Show FPS"),
+        drawSwitchRow(ui, right, top + 250, col, RtsI18n.zhEn("显示帧率", "Show FPS"),
                 RtsConfig.uiIslandShowFps, mx, my, clipTop, clipBot, () -> {
                     RtsConfig.uiIslandShowFps = !RtsConfig.uiIslandShowFps;
                     RtsConfig.save();
                 });
-        drawSwitchRow(ui, x, top + 246, col, RtsI18n.zhEn("显示延迟", "Show ping"),
+        drawSwitchRow(ui, x, top + 294, col, RtsI18n.zhEn("显示延迟", "Show ping"),
                 RtsConfig.uiIslandShowPing, mx, my, clipTop, clipBot, () -> {
                     RtsConfig.uiIslandShowPing = !RtsConfig.uiIslandShowPing;
                     RtsConfig.save();
                 });
-        drawSwitchRow(ui, right, top + 246, col, RtsI18n.zhEn("显示时钟", "Show clock"),
+        drawSwitchRow(ui, right, top + 294, col, RtsI18n.zhEn("显示时钟", "Show clock"),
                 RtsConfig.uiIslandShowClock, mx, my, clipTop, clipBot, () -> {
                     RtsConfig.uiIslandShowClock = !RtsConfig.uiIslandShowClock;
                     RtsConfig.save();

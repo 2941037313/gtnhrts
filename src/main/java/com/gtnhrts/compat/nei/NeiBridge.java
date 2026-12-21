@@ -390,13 +390,6 @@ public final class NeiBridge {
     private static final class NeiImpl implements IContainerInputHandler {
         private static final NeiImpl INSTANCE = new NeiImpl();
 
-        private static Field fDrawWidgets;
-        private static Field fControlWidgets;
-        private static Field fToggleGroups;
-        private static Field fTextFieldInternal;
-        private static java.lang.reflect.Method mTextFieldSetDimensions;
-        private static java.lang.reflect.Method mTextFieldInitInternal;
-        private static boolean reflectionInitialized;
         private static boolean drawProxyInstalled;
 
         static void register() {
@@ -404,66 +397,6 @@ public final class NeiBridge {
             GuiContainerManager.inputHandlers.addFirst(INSTANCE);
             MinecraftForge.EVENT_BUS.register(new RtsRecipeButtonHandler());
             ensureDrawProxyInstalled();
-        }
-
-        private static void ensureReflection() {
-            if (reflectionInitialized) return;
-            reflectionInitialized = true;
-            try {
-                fDrawWidgets = LayoutManager.class.getDeclaredField("drawWidgets");
-                fDrawWidgets.setAccessible(true);
-            } catch (Throwable ignored) {}
-            try {
-                fControlWidgets = LayoutManager.class.getDeclaredField("controlWidgets");
-                fControlWidgets.setAccessible(true);
-            } catch (Throwable ignored) {}
-            try {
-                fToggleGroups = ItemPanel.class.getDeclaredField("toggleGroups");
-                fToggleGroups.setAccessible(true);
-            } catch (Throwable ignored) {}
-            try {
-                fTextFieldInternal = TextField.class.getDeclaredField("field");
-                fTextFieldInternal.setAccessible(true);
-            } catch (Throwable ignored) {}
-            try {
-                mTextFieldSetDimensions = TextField.class.getDeclaredMethod("setDimensionsAndColor");
-                mTextFieldSetDimensions.setAccessible(true);
-            } catch (Throwable ignored) {}
-            try {
-                mTextFieldInitInternal = TextField.class.getDeclaredMethod("initInternalTextField");
-                mTextFieldInitInternal.setAccessible(true);
-            } catch (Throwable ignored) {}
-        }
-
-        /**
-         * 冷启动修复：由于 TRM-UI 从 NEI 的 {@code drawWidgets} 中移除了 {@code LayoutManager.searchField} 与 {@code quantity}，
-         * 首次点击前 NEI 的 {@code TextField.draw()} 从未运行，导致其内部原版 {@link GuiTextField} 尺寸停留在 {@code (0,0,0,0)}，
-         * 左键点击时 {@code GuiTextField.mouseClicked()} 会立即丢掉焦点。因此每次 {@code LayoutManager.layout()} 后必须同步内部 {@link GuiTextField} 尺寸。
-         */
-        private static void syncSkinnedTextFieldBounds(TextField tf) {
-            if (tf == null || tf.w <= 4 || tf.h <= 4) return;
-            ensureReflection();
-            try {
-                if (fTextFieldInternal != null && fTextFieldInternal.get(tf) == null && mTextFieldInitInternal != null) {
-                    mTextFieldInitInternal.invoke(tf);
-                }
-                if (mTextFieldSetDimensions != null) {
-                    mTextFieldSetDimensions.invoke(tf);
-                    return;
-                }
-            } catch (Throwable ignored) {}
-            try {
-                if (fTextFieldInternal != null) {
-                    Object raw = fTextFieldInternal.get(tf);
-                    if (raw instanceof GuiTextField) {
-                        GuiTextField gtf = (GuiTextField) raw;
-                        gtf.xPosition = tf.x + 2;
-                        gtf.yPosition = tf.y + 2;
-                        gtf.width = Math.max(4, tf.w - 4);
-                        gtf.height = Math.max(4, tf.h - 4);
-                    }
-                }
-            } catch (Throwable ignored) {}
         }
 
         static void ensureDrawProxyInstalled() {
@@ -488,256 +421,9 @@ public final class NeiBridge {
             }
         }
 
-        @SuppressWarnings("unchecked")
-        private static Set<Widget> getWidgetSet(Field field) {
-            ensureReflection();
-            if (field == null) return null;
-            try {
-                return (Set<Widget>) field.get(null);
-            } catch (Throwable ignored) {
-                return null;
-            }
-        }
-
-        private static Button getItemPanelToggleGroups() {
-            ensureReflection();
-            if (fToggleGroups == null || ItemPanels.itemPanel == null) return null;
-            try {
-                return (Button) fToggleGroups.get(ItemPanels.itemPanel);
-            } catch (Throwable ignored) {
-                return null;
-            }
-        }
-
-        private static int getCursorPosition(TextField tf) {
-            ensureReflection();
-            String txt = tf != null ? tf.text() : "";
-            int fallback = txt != null ? txt.length() : 0;
-            if (fTextFieldInternal == null || tf == null) return fallback;
-            try {
-                Object raw = fTextFieldInternal.get(tf);
-                if (raw instanceof GuiTextField) {
-                    return Math.max(0, Math.min(fallback, ((GuiTextField) raw).getCursorPosition()));
-                }
-            } catch (Throwable ignored) {}
-            return fallback;
-        }
-
-        private static boolean isSkinnedRtsScreen(GuiContainer gui) {
-            return gui instanceof LiquidCommanderScreen || gui instanceof BuilderScreen;
-        }
-
-        /**
-         * 在 RTS TRM-UI 界面（{@link LiquidCommanderScreen} 与 {@link BuilderScreen}）上彻底移除的按钮：
-         * 左下角 NEI 选项与书签石头按钮，以及 GTNH Planner 注入的 OpenFlowchartButton（'P' 按钮）。
-         */
-        private static boolean isDeletedCommanderWidget(Widget w) {
-            if (w == null) return false;
-            if (w == LayoutManager.options || w == LayoutManager.bookmarksButton) {
-                return true;
-            }
-            String cls = w.getClass().getName();
-            if (cls.startsWith("com.gtnhplanner.")) {
-                return true;
-            }
-            return false;
-        }
-
-        /** 由 MuoniumPlayer Skija 液态玻璃原生渲染接管的控件，替代 NEI 原有的旧式石头按钮与黑框。 */
-        private static boolean isSkinnedCommanderWidget(Widget w) {
-            if (w == null) return false;
-            if (w == LayoutManager.searchField
-                    || w == LayoutManager.quantity
-                    || w == LayoutManager.less
-                    || w == LayoutManager.more) {
-                return true;
-            }
-            ItemPanel ip = ItemPanels.itemPanel;
-            if (ip != null) {
-                if (w == ip.pagePrev || w == ip.pageNext || w == ip.pageLabel || w == getItemPanelToggleGroups()) {
-                    return true;
-                }
-            }
-            BookmarkPanel bp = ItemPanels.bookmarkPanel;
-            if (bp != null) {
-                if (w == bp.pagePrev || w == bp.pageNext || w == bp.pageLabel
-                        || w == bp.namespacePrev || w == bp.namespaceNext
-                        || w == bp.namespaceLabel || w == bp.pullBookmarkedItems) {
-                    return true;
-                }
-            }
-            return false;
-        }
-
-        /**
-         * 重要提示：NEI 的 {@code WidgetZOrder.compare(a, b)} 在 Z 值相等时恒返回 {@code 1}（绝不返回 {@code 0}），
-         * 导致 {@code TreeSet.remove(w)} / {@code TreeSet.contains(w)} 无法匹配到元素！
-         * 必须通过迭代器遍历并按引用相等（{@code ==}）配合 {@link Iterator#remove()} 进行移除。
-         */
-        private static void stripCommanderWidgets() {
-            Set<Widget> drawSet = getWidgetSet(fDrawWidgets);
-            if (drawSet != null) {
-                for (Iterator<Widget> it = drawSet.iterator(); it.hasNext(); ) {
-                    Widget w = it.next();
-                    if (isDeletedCommanderWidget(w) || isSkinnedCommanderWidget(w)) {
-                        it.remove();
-                    }
-                }
-            }
-            Set<Widget> ctrlSet = getWidgetSet(fControlWidgets);
-            if (ctrlSet != null) {
-                for (Iterator<Widget> it = ctrlSet.iterator(); it.hasNext(); ) {
-                    Widget w = it.next();
-                    if (isDeletedCommanderWidget(w)) {
-                        it.remove();
-                    }
-                }
-            }
-        }
-
-        private static boolean containsByIdentity(Set<Widget> set, Widget target) {
-            if (set == null || target == null) return false;
-            for (Widget w : set) {
-                if (w == target) return true;
-            }
-            return false;
-        }
-
         static NeiCommanderOverlayData prepareCommanderRender(GuiContainer gui, int mcMouseX, int mcMouseY) {
             ensureDrawProxyInstalled();
-            if (!isVisible() || !RtsConfig.uiShowNeiSidebars) {
-                stripCommanderWidgets();
-                return null;
-            }
-            LayoutManager.layout(gui);
-            stripCommanderWidgets();
-            syncSkinnedTextFieldBounds(LayoutManager.searchField);
-            syncSkinnedTextFieldBounds(LayoutManager.quantity);
-
-            Set<Widget> ctrlSet = getWidgetSet(fControlWidgets);
-            List<NeiButtonSnapshot> buttons = new ArrayList<>();
-            List<NeiLabelSnapshot> labels = new ArrayList<>();
-
-            // 绿色区域：底部搜索框 SearchField
-            NeiFieldSnapshot searchSnap = null;
-            if (LayoutManager.searchField != null
-                    && LayoutManager.searchField.w > 4 && LayoutManager.searchField.h > 4
-                    && containsByIdentity(ctrlSet, LayoutManager.searchField)) {
-                SearchField sf = LayoutManager.searchField;
-                String raw = sf.text() != null ? sf.text() : "";
-                boolean noRes = !raw.isEmpty()
-                        && ItemPanels.itemPanel != null
-                        && ItemPanels.itemPanel.getItems() != null
-                        && ItemPanels.itemPanel.getItems().isEmpty();
-                String placeholder = "搜索 NEI 物品...";
-                try {
-                    String tr = NEIClientUtils.translate("inventory.search.placeholder");
-                    if (tr != null && !tr.trim().isEmpty() && !"inventory.search.placeholder".equals(tr)) {
-                        placeholder = tr;
-                    }
-                } catch (Throwable ignored) {}
-                searchSnap = new NeiFieldSnapshot(
-                        sf.x, sf.y, sf.w, sf.h,
-                        raw, placeholder,
-                        sf.focused(), sf.contains(mcMouseX, mcMouseY),
-                        getCursorPosition(sf),
-                        SearchField.searchInventories(),
-                        noRes, false);
-            }
-
-            // 右下角黄色区域：数量输入框 + 减少 (-) + 增加 (+)
-            int rightFooterBottomMc = -1;
-            NeiFieldSnapshot qtySnap = null;
-            if (LayoutManager.quantity != null
-                    && LayoutManager.quantity.w > 4 && LayoutManager.quantity.h > 4
-                    && containsByIdentity(ctrlSet, LayoutManager.quantity)) {
-                TextField qf = LayoutManager.quantity;
-                String raw = qf.text() != null ? qf.text() : "";
-                boolean focused = qf.focused();
-                String shown = (!focused && (raw.isEmpty() || "0".equals(raw))) ? "" : raw;
-                String qtyDefault = "一组";
-                try {
-                    String tr = NEIClientUtils.translate("itempanel.quantity.default");
-                    if (tr != null && !tr.trim().isEmpty() && !"itempanel.quantity.default".equals(tr)) {
-                        qtyDefault = tr;
-                    }
-                } catch (Throwable ignored) {}
-                qtySnap = new NeiFieldSnapshot(
-                        qf.x, qf.y, qf.w, qf.h,
-                        shown, qtyDefault,
-                        focused, qf.contains(mcMouseX, mcMouseY),
-                        getCursorPosition(qf),
-                        false, false, true);
-                rightFooterBottomMc = Math.max(rightFooterBottomMc, qf.y + qf.h);
-            }
-            if (addButtonIfPresent(buttons, ctrlSet, LayoutManager.less, NeiButtonKind.MINUS, mcMouseX, mcMouseY)) {
-                rightFooterBottomMc = Math.max(rightFooterBottomMc, LayoutManager.less.y + LayoutManager.less.h);
-            }
-            if (addButtonIfPresent(buttons, ctrlSet, LayoutManager.more, NeiButtonKind.PLUS, mcMouseX, mcMouseY)) {
-                rightFooterBottomMc = Math.max(rightFooterBottomMc, LayoutManager.more.y + LayoutManager.more.h);
-            }
-
-            // 右上角黄色区域：物品面板翻页栏 < 1/6 G >
-            ItemPanel ip = ItemPanels.itemPanel;
-            if (ip != null) {
-                Button tg = getItemPanelToggleGroups();
-                boolean hasPrev = addButtonIfPresent(buttons, ctrlSet, ip.pagePrev, NeiButtonKind.PREV, mcMouseX, mcMouseY);
-                boolean hasNext = addButtonIfPresent(buttons, ctrlSet, ip.pageNext, NeiButtonKind.NEXT, mcMouseX, mcMouseY);
-                boolean hasGroups = addButtonIfPresent(buttons, ctrlSet, tg, NeiButtonKind.GROUPS, mcMouseX, mcMouseY);
-                Button rightAnchor = hasGroups ? tg : (hasNext ? ip.pageNext : null);
-                addLabelCenteredBetween(labels, ctrlSet, ip.pageLabel, hasPrev ? ip.pagePrev : null, rightAnchor);
-            }
-
-            // 左侧书签面板顶部翻页控件（仅当存在书签项时出现）
-            BookmarkPanel bp = ItemPanels.bookmarkPanel;
-            if (bp != null) {
-                boolean hasBpPrev = addButtonIfPresent(buttons, ctrlSet, bp.pagePrev, NeiButtonKind.PREV, mcMouseX, mcMouseY);
-                boolean hasBpNext = addButtonIfPresent(buttons, ctrlSet, bp.pageNext, NeiButtonKind.NEXT, mcMouseX, mcMouseY);
-                addLabelCenteredBetween(labels, ctrlSet, bp.pageLabel, hasBpPrev ? bp.pagePrev : null, hasBpNext ? bp.pageNext : null);
-                boolean hasNsPrev = addButtonIfPresent(buttons, ctrlSet, bp.namespacePrev, NeiButtonKind.PREV, mcMouseX, mcMouseY);
-                boolean hasNsNext = addButtonIfPresent(buttons, ctrlSet, bp.namespaceNext, NeiButtonKind.NEXT, mcMouseX, mcMouseY);
-                addLabelCenteredBetween(labels, ctrlSet, bp.namespaceLabel, hasNsPrev ? bp.namespacePrev : null, hasNsNext ? bp.namespaceNext : null);
-                addButtonIfPresent(buttons, ctrlSet, bp.pullBookmarkedItems, NeiButtonKind.PULL, mcMouseX, mcMouseY);
-            }
-
-            return new NeiCommanderOverlayData(searchSnap, qtySnap, buttons, labels, rightFooterBottomMc);
-        }
-
-        private static boolean addButtonIfPresent(List<NeiButtonSnapshot> out, Set<Widget> ctrlSet, Button btn,
-                                                  NeiButtonKind kind, int mcMouseX, int mcMouseY) {
-            if (btn == null || btn.w <= 2 || btn.h <= 2 || !containsByIdentity(ctrlSet, btn)) return false;
-            boolean disabled = (btn.state & 3) == 2;
-            boolean active = (btn.state & 3) == 1;
-            boolean hovered = !disabled && (btn.state & 4) == 0 && btn.contains(mcMouseX, mcMouseY);
-            String lbl = "";
-            try {
-                String rl = btn.getRenderLabel();
-                if (rl != null) lbl = rl;
-            } catch (Throwable ignored) {
-                if (btn.label != null) lbl = btn.label;
-            }
-            out.add(new NeiButtonSnapshot(btn.x, btn.y, btn.w, btn.h, lbl, kind, hovered, active, disabled));
-            return true;
-        }
-
-        private static void addLabelCenteredBetween(List<NeiLabelSnapshot> out, Set<Widget> ctrlSet, Label lbl,
-                                                    Button leftBtn, Button rightBtn) {
-            if (lbl == null || lbl.text == null || lbl.text.isEmpty() || !containsByIdentity(ctrlSet, lbl)) return;
-            int cx = lbl.x;
-            int cy = lbl.y + 4;
-            if (leftBtn != null && rightBtn != null) {
-                int gapLeft = leftBtn.x + leftBtn.w;
-                int gapRight = rightBtn.x;
-                if (gapRight > gapLeft + 8) {
-                    cx = (gapLeft + gapRight) / 2;
-                }
-                cy = leftBtn.y + leftBtn.h / 2;
-            } else if (leftBtn != null) {
-                cy = leftBtn.y + leftBtn.h / 2;
-            } else if (rightBtn != null) {
-                cy = rightBtn.y + rightBtn.h / 2;
-            }
-            out.add(new NeiLabelSnapshot(cx, cy, lbl.text));
+            return null;
         }
 
         private static final class CommanderNeiDrawProxy implements IContainerDrawHandler {
@@ -750,37 +436,15 @@ public final class NeiBridge {
             @Override
             public void onPreDraw(GuiContainer gui) {
                 delegate.onPreDraw(gui);
-                if (isSkinnedRtsScreen(gui)) {
-                    stripCommanderWidgets();
-                }
             }
 
             @Override
             public void renderObjects(GuiContainer gui, int mousex, int mousey) {
-                if (!isSkinnedRtsScreen(gui)) {
-                    delegate.renderObjects(gui, mousex, mousey);
+                if (gui instanceof LiquidCommanderScreen
+                        && ((LiquidCommanderScreen) gui).shouldHideNeiForTransition()) {
                     return;
                 }
-                if (NEIClientConfig.isHidden()) {
-                    return;
-                }
-                boolean hideForTransition = (gui instanceof LiquidCommanderScreen)
-                        && ((LiquidCommanderScreen) gui).shouldHideNeiForTransition();
-                LayoutManager.layout(gui);
-                stripCommanderWidgets();
-                if (NEIClientConfig.isEnabled() && !hideForTransition) {
-                    try {
-                        LayoutManager.getLayoutStyle().drawBackground(GuiContainerManager.getManager(gui));
-                    } catch (Throwable ignored) {}
-                    Set<Widget> drawSet = getWidgetSet(fDrawWidgets);
-                    if (drawSet != null) {
-                        for (Widget w : drawSet) {
-                            w.draw(mousex, mousey);
-                        }
-                    }
-                }
-                GL11.glEnable(GL11.GL_LIGHTING);
-                GL11.glEnable(GL11.GL_DEPTH_TEST);
+                delegate.renderObjects(gui, mousex, mousey);
             }
 
             @Override
@@ -1048,21 +712,6 @@ public final class NeiBridge {
                 }
                 if (bs.isRadialWheelOpen()) {
                     return false; // 让 BuilderScreen 的径向轮盘独占消费鼠标点击
-                }
-            }
-            // 即便 NEI 当前处于隐藏状态，也吞掉左下角已移除的 NEI 选项/书签/规划器按钮区域的点击
-            if (isSkinnedRtsScreen(gui) && !NEIClientConfig.isEnabled()) {
-                if ((LayoutManager.options != null && LayoutManager.options.contains(mousex, mousey))
-                        || (LayoutManager.bookmarksButton != null && LayoutManager.bookmarksButton.contains(mousex, mousey))) {
-                    return true;
-                }
-                Set<Widget> ctrlSet = getWidgetSet(fControlWidgets);
-                if (ctrlSet != null) {
-                    for (Widget w : ctrlSet) {
-                        if (isDeletedCommanderWidget(w) && w.contains(mousex, mousey)) {
-                            return true;
-                        }
-                    }
                 }
             }
             boolean isRtsScreen = (gui instanceof BuilderScreen)

@@ -42,6 +42,7 @@ import com.gtnhrts.production.recipe.RecipeTreeNode;
 import com.gtnhrts.ui.glass.AngelicaHudHook;
 import com.gtnhrts.ui.glass.LiquidGlassRenderer;
 import com.gtnhrts.ui.glass.RtsIcons;
+import com.gtnhrts.ui.glass.RtsPixelIcons;
 import com.gtnhrts.ui.glass.RtsTrueTypeFont;
 import com.gtnhrts.ui.glass.UiPerfTracker;
 import com.gtnhrts.ui.glass.UiPrewarmer;
@@ -116,9 +117,6 @@ public final class LiquidCommanderScreen extends GuiContainer {
     private Route route = Route.HOME;
     private final List<Route> history = new ArrayList<>();
     private int histIdx = 0;
-    private boolean sidebarCollapsed = true;
-    private double sidebarWidthAnim = -1.0;
-    private double sidebarPillYAnim = -1.0;
     private float stageRevealAnim = 1.0f;
     private int stageRevealDir = 1;
     private int stageScroll = 0;
@@ -149,10 +147,17 @@ public final class LiquidCommanderScreen extends GuiContainer {
     private LiquidWidgets.TextInput inHttpToken;
     private LiquidWidgets.TextInput inBpSearch;
 
-    // 虚拟 CSS 像素外壳边界（约 1280x720 设计视口）+ 平滑 NEI 侧栏显隐过渡动画
+    // 虚拟 CSS 像素外壳边界（约 1280x720 设计视口）+ 平滑 NEI 侧栏显隐过渡动画 + 左右边缘拖拽调宽
     private int shellX, shellY, shellW, shellH;
     private double neiLayoutBlend = -1.0; // 1.0 表示 NEI 侧边坞栏可见，0.0 表示 NEI 侧边坞栏隐藏
     private int lastNeiLayoutHash = 0;
+    private boolean resizingShellWidth = false;
+    private long lastEdgeClickMs = 0L;
+    private static final int SHELL_EDGE_GRIP_PX = 10;
+    private static final int LEFT_DOCK_W = 46;
+    private static final int LEFT_DOCK_GAP = 6;
+    private static final int TOP_TABS_H = 38;
+    private static final int BOTTOM_DOCK_H = 48;
 
     // 完整复刻自 MuoniumPlayer 的灵动岛至主窗口形态过渡生命周期状态
     private boolean transitionOpened = false;
@@ -901,6 +906,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
         Keyboard.enableRepeatEvents(false);
         transitionOpened = false;
         closing = false;
+        resizingShellWidth = false;
         CommanderIslandTransition.abort();
     }
 
@@ -928,10 +934,26 @@ public final class LiquidCommanderScreen extends GuiContainer {
         return false;
     }
 
+    /** 返回指挥台外壳在 MC GUI 坐标系下的边界 {@code [guiLeft, guiTop, xSize, ySize]}，供 NEI 槽位避让使用。 */
+    public int[] getPanelBoundsMc() {
+        return new int[] { this.guiLeft, this.guiTop, this.xSize, this.ySize };
+    }
+
     /** 供 {@link com.gtnhrts.compat.nei.RtsNeiGuiHandler} 在 Minecraft GUI 缩放坐标系下调用的遮挡判定。 */
     public boolean isPointInRtsPanel(int mcMouseX, int mcMouseY) {
         return mcMouseX >= this.guiLeft && mcMouseX < this.guiLeft + this.xSize
                 && mcMouseY >= this.guiTop && mcMouseY < this.guiTop + this.ySize;
+    }
+
+    /** 若模态窗展开，返回其在 MC GUI 坐标系下的边界 {@code [x, y, w, h]}，供 NEI {@code hideItemPanelSlot} 精确避让。 */
+    public int[] getOverlayAvoidRectMc() {
+        int[] css = overlays.getActiveSheetBoundsCss();
+        if (css == null || this.width <= 0 || this.height <= 0) return null;
+        int x1 = UiScaleFrame.toMcGuiX(css[0], this.width);
+        int y1 = UiScaleFrame.toMcGuiY(css[1], this.height);
+        int x2 = UiScaleFrame.toMcGuiX(css[0] + css[2], this.width);
+        int y2 = UiScaleFrame.toMcGuiY(css[1] + css[3], this.height);
+        return new int[] { x1, y1, Math.max(0, x2 - x1), Math.max(0, y2 - y1) };
     }
 
     public void onQueueMutatedFromNei() {
@@ -1051,36 +1073,16 @@ public final class LiquidCommanderScreen extends GuiContainer {
             neiLayoutBlend = ui.approach(neiLayoutBlend, targetBlend, 15.0);
         }
 
-        // 同时计算 NEI 停靠几何布局（blend=1）与居中工作室几何布局（blend=0），并在二者间平滑插值！
-        int marginLeft = Math.max(182, Math.min(230, (int) Math.round(vw * 0.154)));
-        int marginRight = Math.max(198, Math.min(252, (int) Math.round(vw * 0.168)));
-        int availW = Math.max(640, vw - marginLeft - marginRight);
-        int dockedW = Math.min(1140, availW);
-        int dockedH = Math.max(480, vh - 10 - 56);
-        int dockedX = marginLeft + Math.max(0, (availW - dockedW) / 2);
-        int dockedY = 10;
-
-        int spacing = 16;
-        int fullW = Math.min(1180, Math.max(680, vw - spacing * 2));
-        int fullH = Math.max(480, vh - spacing * 2);
-        int fullX = Math.max(spacing, (vw - fullW) / 2);
-        int fullY = Math.max(spacing, (vh - fullH) / 2);
-
-        double b = Math.max(0.0, Math.min(1.0, neiLayoutBlend));
-        this.shellX = (int) Math.round(fullX + (dockedX - fullX) * b);
-        this.shellY = (int) Math.round(fullY + (dockedY - fullY) * b);
-        this.shellW = (int) Math.round(fullW + (dockedW - fullW) * b);
-        this.shellH = (int) Math.round(fullH + (dockedH - fullH) * b);
-
-        // 将目标窗口边界（换算为 MC GUI 单位）同步回写至 GuiContainer，使 NEI 无重叠精准贴靠！
-        int targetX = neiActive ? dockedX : fullX;
-        int targetY = neiActive ? dockedY : fullY;
-        int targetW = neiActive ? dockedW : fullW;
-        int targetH = neiActive ? dockedH : fullH;
-        this.guiLeft = UiScaleFrame.toMcGuiX(targetX, this.width);
-        this.guiTop = UiScaleFrame.toMcGuiY(targetY, this.height);
-        this.xSize = Math.max(120, UiScaleFrame.toMcGuiX(targetW, this.width));
-        this.ySize = Math.max(120, UiScaleFrame.toMcGuiY(targetH, this.height));
+        CommanderLayout.ShellBounds bounds = CommanderLayout.computeShellBounds(
+                vw, vh, this.width, this.height, neiActive, RtsConfig.uiCommanderWidthPercent, neiLayoutBlend);
+        this.shellX = bounds.shellX();
+        this.shellY = bounds.shellY();
+        this.shellW = bounds.shellW();
+        this.shellH = bounds.shellH();
+        this.guiLeft = bounds.guiLeft();
+        this.guiTop = bounds.guiTop();
+        this.xSize = bounds.xSize();
+        this.ySize = bounds.ySize();
 
         int layoutHash = ((this.guiLeft * 31 + this.guiTop) * 31 + this.xSize) * 31 + this.ySize * 7 + (neiActive ? 1 : 0);
         if (layoutHash != lastNeiLayoutHash) {
@@ -1089,25 +1091,88 @@ public final class LiquidCommanderScreen extends GuiContainer {
         }
     }
 
-    /** 将 GTNH 2.9.0 NEI 的 TRM-UI 皮肤绘制委托给共享的 {@link TrNeiSkinRenderer}。 */
-    private void renderNeiGlassBackdropsAndWidgets(RtsTheme.Palette pal, RtsTheme.ThemeDef theme,
-                                                   NeiBridge.NeiCommanderOverlayData neiOverlay) {
-        TrNeiSkinRenderer.render(this, shellX, shellX + shellW, pal, theme, neiOverlay);
+    private int hitShellResizeEdge(int vmx, int vmy) {
+        if (!NeiBridge.isCommanderNeiActive() || overlays.isOpen() || ui.isPopupOpen() || holdingTerminalStack()) {
+            return 0;
+        }
+        if (vmy < shellY + TOP_TABS_H + 12 || vmy > shellY + shellH - 20) {
+            return 0;
+        }
+        if (Math.abs(vmx - shellX) <= SHELL_EDGE_GRIP_PX) return -1;
+        if (Math.abs(vmx - (shellX + shellW)) <= SHELL_EDGE_GRIP_PX) return 1;
+        return 0;
+    }
+
+    private void renderEdgeResizeGrips(int vmx, int vmy, RtsTheme.Palette pal) {
+        if (!NeiBridge.isCommanderNeiActive() || overlays.isOpen() || ui.isPopupOpen() || holdingTerminalStack()) {
+            return;
+        }
+        int hoverEdge = hitShellResizeEdge(vmx, vmy);
+        int bodyTop = shellY + TOP_TABS_H;
+        int bodyH = Math.max(80, shellH - TOP_TABS_H);
+        int idleH = Math.min(44, Math.max(28, bodyH / 11));
+        int activeH = Math.min(76, Math.max(44, bodyH / 6));
+
+        boolean leftHot = resizingShellWidth || hoverEdge == -1;
+        boolean rightHot = resizingShellWidth || hoverEdge == 1;
+
+        int lh = leftHot ? activeH : idleH;
+        int ly = bodyTop + (bodyH - lh) / 2;
+        int lCol = resizingShellWidth ? pal.accent
+                : (leftHot ? RtsTheme.withAlpha(pal.accent, 0.88f) : RtsTheme.withAlpha(pal.muted, 0.42f));
+        LiquidGlassRenderer.drawRoundedRect(shellX - (leftHot ? 5.0 : 4.0), ly, leftHot ? 4.0 : 3.0, lh, 2.0, lCol);
+
+        int rh = rightHot ? activeH : idleH;
+        int ry = bodyTop + (bodyH - rh) / 2;
+        int rCol = resizingShellWidth ? pal.accent
+                : (rightHot ? RtsTheme.withAlpha(pal.accent, 0.88f) : RtsTheme.withAlpha(pal.muted, 0.42f));
+        LiquidGlassRenderer.drawRoundedRect(shellX + shellW + 1.0, ry, rightHot ? 4.0 : 3.0, rh, 2.0, rCol);
+
+        if (!resizingShellWidth && hoverEdge != 0) {
+            ui.deferTooltip(
+                    RtsI18n.zhEn("拖动调整窗口宽度 (" + RtsConfig.uiCommanderWidthPercent + "%)",
+                            "Drag to resize window (" + RtsConfig.uiCommanderWidthPercent + "%)"),
+                    RtsI18n.zhEn("左右原生 NEI 会自动缩放 · 双击还原默认宽度",
+                            "Native left/right NEI scales automatically · Double-click to reset"),
+                    vmx, vmy);
+        }
     }
 
     @Override
     public void drawDefaultBackground() {
-        // 保持光学液态玻璃外壳背后的实时 3D Minecraft 世界画面明亮通透！
+        // 还原原版玩家容器界面的背景暗化层，让左右原生 NEI 与液态玻璃外壳清晰醒目
+        float dim = 1.0f;
+        if (CommanderIslandTransition.isRunning()) {
+            dim = (float) Math.max(0.0, Math.min(1.0, CommanderIslandTransition.currentSample().contentAlpha));
+        }
+        if (dim <= 0.01f) return;
+        int topAlpha = Math.round(0xB4 * dim);
+        int botAlpha = Math.round(0xCC * dim);
+        this.drawGradientRect(0, 0, this.width, this.height,
+                (topAlpha << 24) | 0x0C1018, (botAlpha << 24) | 0x080B12);
     }
 
     @Override
     protected void drawGuiContainerBackgroundLayer(float partialTicks, int mouseX, int mouseY) {
+        if (resizingShellWidth) {
+            if (Mouse.isButtonDown(0)) {
+                UiScaleFrame.update(this.mc);
+                int dragX = UiScaleFrame.fromMcGuiX(mouseX, this.width);
+                int nextPct = CommanderLayout.widthPercentFromEdgeDrag(UiScaleFrame.widthInt(), dragX);
+                if (nextPct != RtsConfig.uiCommanderWidthPercent) {
+                    RtsConfig.uiCommanderWidthPercent = nextPct;
+                }
+            } else {
+                resizingShellWidth = false;
+                RtsConfig.save();
+            }
+        }
         computeShellBounds();
 
-        // 同步实时 NEI 布局，隐藏左下角原版石头按钮，并从原版绘制通道中剥离已换肤的 NEI 控件
-        NeiBridge.NeiCommanderOverlayData neiOverlay = NeiBridge.prepareCommanderRender(this, mouseX, mouseY);
+        // 确保过渡动画期间的 NEI 绘制代理就位（不再剥离或重绘任何原生 NEI 控件）
+        NeiBridge.prepareCommanderRender(this, mouseX, mouseY);
 
-        // 在绘制液态玻璃主外壳与 NEI 玻璃侧栏之前，先行捕获纯净的实时 3D 世界背景
+        // 在绘制液态玻璃主外壳之前，先行捕获实时背景
         LiquidGlassRenderer.captureBackdropIfNeeded(this.mc, false);
 
         int vmx = UiScaleFrame.fromMcGuiX(mouseX, this.width);
@@ -1120,30 +1185,13 @@ public final class LiquidCommanderScreen extends GuiContainer {
             boolean animating = CommanderIslandTransition.isRunning();
             PlayerIslandMotion.Sample motion = CommanderIslandTransition.currentSample();
 
-            // 0. 与当前主题匹配的 NEI 搜索栏及顶部控件 TRM-UI 皮肤坞栏
-            //    在灵动岛展开/收起过渡期间，让两侧 NEI 坞栏随主窗口形态同步平滑淡入淡出。
-            if (!animating) {
-                renderNeiGlassBackdropsAndWidgets(pal, theme, neiOverlay);
-            } else {
-                float neiAlpha = (float) Math.max(0.0, Math.min(1.0, (motion.contentAlpha - 0.25) / 0.75));
-                if (neiAlpha > 0.01f) {
-                    LiquidGlassRenderer.pushAlpha(neiAlpha);
-                    try {
-                        renderNeiGlassBackdropsAndWidgets(pal, theme, neiOverlay);
-                    } finally {
-                        LiquidGlassRenderer.popAlpha();
-                    }
-                }
-            }
-
-            // 1. 外层统一 TRM-UI 主窗口外壳（.page-shell，平滑自灵动岛展开或折回灵动岛）
+            // 1. 玩家窗口式液态玻璃主外壳（附着顶部页签 + 左侧分离像素耳栏 + 底部执行坞栏）
             float rootAlpha = theme.trueGlass ? RtsTheme.mpRootFactor(RtsConfig.uiGlassTintStrength)
-                    : (pal.dark ? 0.88f : 0.92f);
+                    : (pal.dark ? 0.90f : 0.93f);
             int outerBg = theme.trueGlass ? pal.bg : pal.trmShellBg();
-            double shellRad = theme.trueGlass ? 20.0 : 16.0;
             if (!animating) {
-                LiquidGlassRenderer.drawGlassSurface(shellX, shellY, shellW, shellH, shellRad, outerBg, rootAlpha, true, false);
-                renderShellInterior(vmx, vmy, pal, theme);
+                renderShellChromeAndInterior(vmx, vmy, pal, theme, outerBg, rootAlpha);
+                renderEdgeResizeGrips(vmx, vmy, pal);
             } else {
                 double sx = motion.x;
                 double sy = motion.y;
@@ -1174,7 +1222,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
                         GL11.glTranslatef((float) motion.surfaceCenterX, (float) motion.surfaceCenterY, 0.0f);
                         GL11.glScalef((float) motion.contentScale, (float) motion.contentScale, 1.0f);
                         GL11.glTranslatef((float) -motion.targetCenterX, (float) -motion.targetCenterY, 0.0f);
-                        renderShellInterior(vmx, vmy, pal, theme);
+                        renderShellChromeAndInterior(vmx, vmy, pal, theme, outerBg, rootAlpha);
                     } finally {
                         GL11.glPopMatrix();
                         LiquidGlassRenderer.popAlpha();
@@ -1187,36 +1235,68 @@ public final class LiquidCommanderScreen extends GuiContainer {
         }
     }
 
-    private void renderShellInterior(int vmx, int vmy, RtsTheme.Palette pal, RtsTheme.ThemeDef theme) {
+    private void renderShellChromeAndInterior(int vmx, int vmy, RtsTheme.Palette pal, RtsTheme.ThemeDef theme,
+                                              int outerBg, float rootAlpha) {
         interiorRenderedThisFrame = true;
-        int target = CommanderLayout.railWidth(shellW, sidebarCollapsed);
-        sidebarWidthAnim = sidebarWidthAnim < 0 ? target : ui.approach(sidebarWidthAnim, target, 18);
-        CommanderLayout layout = new CommanderLayout(shellX, shellY, shellW, shellH, (int) Math.round(sidebarWidthAnim));
-        int rail = layout.rail();
-        int mainX = shellX + rail;
-        int mainW = shellW - rail;
-        int bottom = layout.footerY();
+        int dockX = shellX;
+        int mainX = shellX + LEFT_DOCK_W + LEFT_DOCK_GAP;
+        int mainW = Math.max(260, shellW - LEFT_DOCK_W - LEFT_DOCK_GAP);
+        int bodyY = shellY + TOP_TABS_H;
+        int bodyH = Math.max(180, shellH - TOP_TABS_H);
+        int footerY = shellY + shellH - BOTTOM_DOCK_H;
+        int stageBoxH = Math.max(120, footerY - bodyY - 8);
+        double shellRad = theme.trueGlass ? 16.0 : 14.0;
 
-        // 顶栏与播放条共用外层玻璃，工作区只绘制一层衬底。
-        int tint = RtsTheme.withAlpha(pal.trmWorkspaceBg(), theme.trueGlass
-                ? RtsTheme.mpInteriorFactor(RtsConfig.uiGlassTintStrength) : 0.64f);
-        LiquidGlassRenderer.drawRoundedRect(mainX, shellY + CommanderLayout.HEADER, mainW - 7,
-                layout.bodyHeight(), 14, tint);
-        renderSidebar(shellX, shellY, rail, bottom - shellY, vmx, vmy, pal);
-        renderHeader(mainX, shellY, mainW, CommanderLayout.HEADER, vmx, vmy, pal, theme);
+        // 1. 先绘制顶部未选中的文件夹标签页（轻微沉入主窗顶边之后，营造真实 Minecraft 书签页签层次）
+        renderTopFolderTabs(mainX, shellY, mainW, TOP_TABS_H, vmx, vmy, pal, theme, outerBg, rootAlpha, false);
+
+        // 2. 主液态玻璃容器外壳（居中主体，不再被内部左侧栏挤占空间）
+        LiquidGlassRenderer.drawGlassSurface(mainX, bodyY, mainW, bodyH, shellRad, outerBg, rootAlpha, true, false);
+
+        // 3. 将当前激活的顶部文件夹页签覆盖绘制在主窗顶缝上，实现无缝融合的液态玻璃页签
+        int[] activeTabRect = renderTopFolderTabs(mainX, shellY, mainW, TOP_TABS_H, vmx, vmy, pal, theme, outerBg, rootAlpha, true);
+        if (activeTabRect != null) {
+            // 抹平激活标签页与主玻璃体接缝处的边框线
+            int seamCol = theme.trueGlass ? RtsTheme.withAlpha(pal.bg, Math.min(0.95f, rootAlpha + 0.14f)) : pal.trmShellBg();
+            LiquidGlassRenderer.drawRoundedRect(activeTabRect[0] + 2, bodyY - 2, activeTabRect[2] - 4, 5, 0, seamCol);
+        }
+
+        // 4. 顶部右侧：后退/前进像素按钮 + 全局搜索玻璃胶囊（与顶部文件夹页签同行对齐）
+        renderTopCrownSearch(mainX, shellY, mainW, TOP_TABS_H, vmx, vmy, pal, theme, outerBg, rootAlpha);
+
+        // 5. 左侧分离式液态玻璃像素耳栏（上舱：5 项专项工具；下舱：5 项窗口快捷控制，仿玩家窗口与 AE2 侧耳）
+        renderLeftPixelEarDock(dockX, bodyY, LEFT_DOCK_W, bodyH, vmx, vmy, pal, theme, outerBg, rootAlpha);
+
+        // 6. 主工作区玻璃内凹槽 + 当前功能页面
+        int wellX = mainX + 10;
+        int wellY = bodyY + 8;
+        int wellW = mainW - 20;
+        int wellH = stageBoxH - 6;
+        int wellBg = RtsTheme.withAlpha(pal.trmWorkspaceBg(), theme.trueGlass
+                ? RtsTheme.mpInteriorFactor(RtsConfig.uiGlassTintStrength) : 0.66f);
+        LiquidGlassRenderer.drawSdfPanel(wellX, wellY, wellW, wellH, 12.0,
+                wellBg, wellBg, pal.trmHairline(), 0.9f, 0f, 0f, 0f, 0f, -1f);
+
+        int inset = wellW < 640 ? 10 : 14;
+        int pageX = wellX + inset;
+        int pageY = wellY + 10;
+        int pageW = Math.max(220, wellW - inset * 2);
+        int pageH = Math.max(120, wellH - 18);
 
         stageRevealAnim = Math.min(1f, stageRevealAnim + ui.dt() / 0.15f);
         float ease = LiquidWidgets.easeOutCubic(stageRevealAnim);
         int dy = Math.round((1 - ease) * 6 * stageRevealDir);
-        LiquidGlassRenderer.pushClip(this.mc, mainX, shellY + CommanderLayout.HEADER, mainW - 7, layout.bodyHeight());
+        LiquidGlassRenderer.pushClip(this.mc, wellX, wellY, wellW, wellH);
         LiquidGlassRenderer.pushAlpha(Math.max(0.05f, ease));
         try {
-            renderStage(layout.pageX(), layout.pageY() + dy, layout.pageWidth(), layout.pageHeight(), vmx, vmy);
+            renderStage(pageX, pageY + dy, pageW, pageH, vmx, vmy);
         } finally {
             LiquidGlassRenderer.popAlpha();
             LiquidGlassRenderer.popClip();
         }
-        renderControlsBar(shellX, bottom, shellW, CommanderLayout.FOOTER, vmx, vmy, pal);
+
+        // 7. 底部机器状态与像素执行坞栏
+        renderControlsBar(mainX + 10, footerY, mainW - 20, BOTTOM_DOCK_H, vmx, vmy, pal);
     }
 
     @Override
@@ -1348,7 +1428,8 @@ public final class LiquidCommanderScreen extends GuiContainer {
         }
         List<OmniHit> hits = cachedOmniHits;
         int popW = Math.max(280, Math.min(440, globalSearchBoxW + 80));
-        int px = Math.max(shellX + 12, Math.min(shellX + shellW - popW - 12, globalSearchBoxX));
+        int minSearchX = shellX + LEFT_DOCK_W + LEFT_DOCK_GAP + 10;
+        int px = Math.max(minSearchX, Math.min(shellX + shellW - popW - 12, globalSearchBoxX));
         int py = globalSearchBoxY + globalSearchBoxH + 6;
         int rowH = 34;
         int count = Math.min(8, hits.size());
@@ -1482,111 +1563,195 @@ public final class LiquidCommanderScreen extends GuiContainer {
         return out;
     }
 
+    private static final Route[] CORE_TOP_TABS = {
+            Route.HOME, Route.CRAFTING, Route.STORAGE, Route.LINES, Route.BLUEPRINTS
+    };
+    private static final Route[] SPECIAL_LEFT_TABS = {
+            Route.SPECIAL, Route.ORESIM, Route.TINKERS, Route.WORLD, Route.AI
+    };
     private static final Route[] NAVIGATION = {
             Route.HOME, Route.CRAFTING, Route.STORAGE, Route.LINES, Route.BLUEPRINTS,
             Route.SPECIAL, Route.ORESIM, Route.TINKERS, Route.WORLD, Route.AI
     };
 
-    private void renderSidebar(int x, int y, int w, int h, int mx, int my, RtsTheme.Palette pal) {
-        boolean labels = w >= 132;
-        if (ui.drawIconButton(x + 10, y + 6, 36, 34, RtsIcons.Icon.MENU, "text", mx, my, () -> {
-            if (shellW >= 736) {
-                sidebarCollapsed = !sidebarCollapsed;
-            } else {
-                List<LiquidWidgets.MenuOption> pages = new ArrayList<>();
-                for (Route page : NAVIGATION) {
-                    pages.add(new LiquidWidgets.MenuOption(page.label(), "", page.icon, page == route,
-                            page == Route.SPECIAL, false, () -> navigate(page)));
-                }
-                ui.openContextMenu("nav_pages", x + 8, y + 40, sidebarVersionBadge(), pages);
-            }
-        })) {
-            ui.deferTooltip(shellW < 736 ? RtsI18n.zhEn("所有页面", "All pages") : labels
-                    ? RtsI18n.zhEn("收起导航", "Collapse navigation") : RtsI18n.zhEn("展开导航", "Expand navigation"),
-                    sidebarVersionBadge(), mx, my);
+    private static RtsPixelIcons.PixelIcon routePixelIcon(Route r) {
+        if (r == null) return RtsPixelIcons.PixelIcon.NAV_HOME;
+        switch (r) {
+            case HOME: return RtsPixelIcons.PixelIcon.NAV_HOME;
+            case CRAFTING: return RtsPixelIcons.PixelIcon.NAV_CRAFTING;
+            case STORAGE: return RtsPixelIcons.PixelIcon.NAV_STORAGE;
+            case LINES: return RtsPixelIcons.PixelIcon.NAV_LINES;
+            case BLUEPRINTS: return RtsPixelIcons.PixelIcon.NAV_BLUEPRINTS;
+            case SPECIAL: return RtsPixelIcons.PixelIcon.NAV_SPECIAL;
+            case ORESIM: return RtsPixelIcons.PixelIcon.NAV_ORESIM;
+            case TINKERS: return RtsPixelIcons.PixelIcon.NAV_TINKERS;
+            case WORLD: return RtsPixelIcons.PixelIcon.NAV_WORLD;
+            case AI: return RtsPixelIcons.PixelIcon.NAV_AI;
+            default: return RtsPixelIcons.PixelIcon.NAV_HOME;
         }
-        if (labels) RtsTrueTypeFont.bold(13).draw("GTNH-RTS", x + 45, y + 14, pal.ink);
+    }
 
-        int step = CommanderLayout.navStep(h + CommanderLayout.FOOTER, NAVIGATION.length);
-        int top = y + CommanderLayout.HEADER + 5;
-        int size = step - 4;
-        int activeY = top;
-        for (int i = 0; i < NAVIGATION.length; i++) {
-            if (NAVIGATION[i] == route) activeY = top + i * step + (i >= 5 ? 12 : 0);
+    private static String shortTabLabel(Route r) {
+        switch (r) {
+            case HOME: return RtsI18n.zhEn("总览", "Home");
+            case CRAFTING: return RtsI18n.zhEn("合成", "Craft");
+            case STORAGE: return RtsI18n.zhEn("仓储", "Area");
+            case LINES: return RtsI18n.zhEn("产线", "Lines");
+            case BLUEPRINTS: return RtsI18n.zhEn("蓝图", "Plan");
+            default: return r.label();
         }
-        sidebarPillYAnim = sidebarPillYAnim < 0 ? activeY : ui.approach(sidebarPillYAnim, activeY, 24);
-        LiquidGlassRenderer.drawRoundedRect(x + 8, sidebarPillYAnim, w - 16, size, 10, pal.trmAccentSoft());
-        LiquidGlassRenderer.drawRoundedRect(x + 4, sidebarPillYAnim + (size - 16) / 2.0, 3, 16, 1.5, pal.accent);
-        LiquidGlassRenderer.drawRoundedRect(x + 16, top + 5 * step + 3, w - 32, 1, 0, pal.trmHairline());
-        RtsTrueTypeFont font = RtsTrueTypeFont.regular(12.5f);
-        for (int i = 0; i < NAVIGATION.length; i++) {
-            Route page = NAVIGATION[i];
-            int ry = top + i * step + (i >= 5 ? 12 : 0);
-            boolean hover = mx >= x + 8 && mx < x + w - 8 && my >= ry && my < ry + size;
+    }
+
+    /** 绘制带玻璃凹槽与锐利像素图标的统一玩家容器风格槽位按钮。 */
+    private boolean drawPixelSlotButton(int x, int y, int size, RtsPixelIcons.PixelIcon icon,
+                                        String tone, boolean active, boolean disabled,
+                                        String tooltip, String subTooltip, int mx, int my,
+                                        RtsTheme.Palette pal, Runnable onClick) {
+        boolean hover = !disabled && mx >= x && mx < x + size && my >= y && my < y + size;
+        int bg;
+        int border;
+        float bw = 1.0f;
+        if (disabled) {
+            bg = RtsTheme.withAlpha(pal.trmWorkspaceBg(), 0.35f);
+            border = pal.trmHairline();
+        } else if ("danger".equals(tone)) {
+            bg = hover ? RtsTheme.withAlpha(pal.trmDanger(), 0.34f) : RtsTheme.withAlpha(pal.trmDanger(), 0.20f);
+            border = hover ? pal.trmDanger() : RtsTheme.withAlpha(pal.trmDanger(), 0.65f);
+            bw = hover ? 1.3f : 1.0f;
+        } else if ("primary".equals(tone)) {
+            bg = hover ? RtsTheme.withAlpha(pal.accent, 0.36f) : RtsTheme.withAlpha(pal.accent, 0.24f);
+            border = hover ? pal.accentHover : pal.accent;
+            bw = 1.3f;
+        } else if (active) {
+            bg = pal.trmAccentSoft();
+            border = pal.accent;
+            bw = 1.35f;
+        } else if (hover) {
+            bg = pal.trmInkHover();
+            border = pal.trmFocusLine();
+            bw = 1.15f;
+        } else {
+            bg = RtsTheme.withAlpha(pal.trmWorkspaceBg(), 0.56f);
+            border = pal.trmHairline();
+        }
+
+        LiquidGlassRenderer.drawSdfPanel(x, y, size, size, 8.0, bg, bg, border, bw, 0f, 0f, 0f, 0f, -1f);
+        if (!disabled && (active || "primary".equals(tone))) {
+            // 顶部微光边线，保留液态玻璃的光学质感
+            LiquidGlassRenderer.drawRoundedRect(x + 6, y + 1.2, size - 12, 1.2, 0.6,
+                    RtsTheme.withAlpha(0xFFFFFFFF, 0.35f));
+        }
+
+        double iconSize = size >= 34 ? 20.0 : 16.0;
+        int tint = disabled ? 0x60A0B0C4 : (active || hover || "primary".equals(tone) || "danger".equals(tone)) ? 0xFFFFFFFF : 0xE2E8F0FA;
+        RtsPixelIcons.draw(icon, x + size * 0.5, y + size * 0.5, iconSize, tint);
+
+        if (hover && tooltip != null && !tooltip.isEmpty()) {
+            if (subTooltip != null && !subTooltip.isEmpty()) ui.deferTooltip(tooltip, subTooltip, mx, my);
+            else ui.deferTooltip(tooltip, mx, my);
+        }
+        if (!disabled && onClick != null) {
+            ui.addHit(x, y, size, size, onClick);
+        }
+        return hover;
+    }
+
+    /** 绘制附着在液态玻璃主窗口顶边的 5 个核心文件夹书签页签（仿玩家背包顶页签）。 */
+    private int[] renderTopFolderTabs(int mainX, int topY, int mainW, int crownH, int mx, int my,
+                                      RtsTheme.Palette pal, RtsTheme.ThemeDef theme,
+                                      int outerBg, float rootAlpha, boolean activePass) {
+        boolean showText = mainW >= 610;
+        int tabGap = 4;
+        int tabW = showText ? Math.min(82, Math.max(66, (mainW - 290) / CORE_TOP_TABS.length)) : 40;
+        int x = mainX + 10;
+        int[] activeRect = null;
+        RtsTrueTypeFont font = RtsTrueTypeFont.bold(11.5f);
+
+        for (int i = 0; i < CORE_TOP_TABS.length; i++) {
+            Route page = CORE_TOP_TABS[i];
             boolean active = page == route;
-            if (hover && !active) LiquidGlassRenderer.drawRoundedRect(x + 8, ry, w - 16, size, 10, pal.trmInkHover());
-            int color = active ? pal.trmAccentText() : hover ? pal.ink : pal.muted;
-            RtsIcons.draw(page.icon, x + (labels ? 27 : w / 2), ry + size * 0.5, 20, color);
-            if (labels) font.draw(font.trim(page.label(), w - 56), x + 44, ry + (size - font.height()) * 0.5, color);
-            if (hover && (!labels || font.width(page.label()) > w - 56)) ui.deferTooltip(page.label(), mx, my);
-            ui.addHit(x + 8, ry, w - 16, size, () -> navigate(page));
-        }
-    }
+            int tx = x + i * (tabW + tabGap);
+            int ty = active ? topY + 1 : topY + 5;
+            int th = active ? crownH + 4 : crownH - 3;
+            boolean hover = mx >= tx && mx < tx + tabW && my >= ty && my < topY + crownH;
 
-    private void moveHistory(int delta) {
-        int next = histIdx + delta;
-        if (next < 0 || next >= history.size()) return;
-        route = history.get(next);
-        histIdx = next;
-        stageRevealDir = delta;
-        stageRevealAnim = 0;
-        stageScroll = 0;
-        lastSnapshotMs = 0;
-        ui.closePopup();
-    }
+            if (active == activePass) {
+                if (active) {
+                    LiquidGlassRenderer.drawGlassSurface(tx, ty, tabW, th, 10.0, outerBg,
+                            Math.min(0.96f, rootAlpha + 0.04f), true, false);
+                    // 顶部发光强调条，区分当前激活页签
+                    LiquidGlassRenderer.drawRoundedRect(tx + 10, ty + 1.5, tabW - 20, 2.2, 1.1, pal.accent);
+                    activeRect = new int[] { tx, ty, tabW, th };
+                } else {
+                    int tabBg = hover ? pal.trmInkHover() : RtsTheme.withAlpha(outerBg, Math.max(0.58f, rootAlpha - 0.16f));
+                    int tabBorder = hover ? pal.trmFocusLine() : pal.trmHairline();
+                    LiquidGlassRenderer.drawSdfPanel(tx, ty, tabW, th, 9.0, tabBg, tabBg, tabBorder, 0.95f,
+                            0f, 0f, 0f, 0f, -1f);
+                }
 
-    private void renderHeader(int x, int y, int w, int h, int mx, int my, RtsTheme.Palette pal, RtsTheme.ThemeDef theme) {
-        int cy = y + (h - 32) / 2;
-        for (int i = 0; i < 2; i++) {
-            int delta = i == 0 ? -1 : 1;
-            RtsIcons.Icon arrow = i == 0 ? RtsIcons.Icon.CHEVRON_LEFT : RtsIcons.Icon.CHEVRON_RIGHT;
-            int bx = x + 2 + i * 32;
-            if (histIdx + delta < 0 || histIdx + delta >= history.size()) {
-                RtsIcons.draw(arrow, bx + 16, cy + 16, 18, RtsTheme.withAlpha(pal.muted, 0.32f));
-            } else {
-                ui.icon(bx, cy, 32, arrow, "text", history.get(histIdx + delta).label(), mx, my, () -> moveHistory(delta));
+                double iconY = ty + (crownH - (active ? 2 : 5)) * 0.5;
+                int tint = active || hover ? 0xFFFFFFFF : 0xD8E2ECF8;
+                if (showText) {
+                    String lbl = shortTabLabel(page);
+                    double iconX = tx + 16.0;
+                    RtsPixelIcons.draw(routePixelIcon(page), iconX, iconY, 16.0, tint);
+                    int textCol = active ? pal.ink : (hover ? pal.ink : pal.muted);
+                    font.draw(font.trim(lbl, tabW - 32), tx + 29, iconY - font.height() * 0.5, textCol);
+                } else {
+                    RtsPixelIcons.draw(routePixelIcon(page), tx + tabW * 0.5, iconY, 18.0, tint);
+                }
+                if (hover) {
+                    ui.deferTooltip(page.label(), mx, my);
+                }
+                ui.addHit(tx, ty, tabW, crownH - (active ? 1 : 5), () -> navigate(page));
             }
         }
-        int rx = x + w - 44;
-        ui.icon(rx, cy, 32, RtsIcons.Icon.SETTINGS, "text", RtsI18n.zhEn("设置", "Settings"), mx, my, this::openSettingsModal);
-        boolean dark = theme.base.dark;
-        ui.icon(rx - 36, cy, 32, dark ? RtsIcons.Icon.SUN : RtsIcons.Icon.MOON, "text",
-                dark ? RtsI18n.zhEn("切换浅色", "Light mode") : RtsI18n.zhEn("切换深色", "Dark mode"), mx, my, () -> {
-                    RtsTheme.select(dark ? "trm-light" : "trm-dark");
-                    LiquidGlassRenderer.triggerThemeWave(rx - 20, cy + 16, RtsTheme.active().base.accent);
-                });
-        ui.icon(rx - 72, cy, 32, RtsIcons.Icon.ISLAND_DOT, "text", RtsI18n.zhEn("收起到灵动岛", "Minimize to island"), mx, my, () -> {
-            if (!RtsConfig.showHud) RtsUiApi.config().setShowHud(true);
-            requestAnimatedClose();
-        });
-        LiquidGlassRenderer.drawRoundedRect(rx - 82, cy + 7, 1, 18, 0, pal.trmHairline());
-        ui.icon(rx - 124, cy, 32, RtsIcons.Icon.CUBE_3D, "text", RtsI18n.zhEn("3D 建造", "3D builder"), mx, my,
-                () -> openBuilderScreen(UnifiedCommandDock.DockTab.WORLD));
-        boolean nei = NeiBridge.isCommanderNeiActive();
-        ui.icon(rx - 160, cy, 32, RtsIcons.Icon.DOCK, nei ? "on" : "text",
-                nei ? RtsI18n.zhEn("隐藏 NEI 侧栏", "Hide NEI") : RtsI18n.zhEn("显示 NEI 侧栏", "Show NEI"), mx, my, () -> {
-                    RtsConfig.uiShowNeiSidebars = !RtsConfig.uiShowNeiSidebars;
-                    RtsConfig.save();
-                    computeShellBounds();
-                    NeiBridge.refreshLayout(this);
-                });
+        return activeRect;
+    }
 
-        int searchW = Math.min(408, w - 292);
-        int searchX = x + 78 + (w - 292 - searchW) / 2;
+    /** 绘制顶栏右侧的导航箭头（后退/前进）与全局搜索胶囊，与顶部文件夹页签齐平。 */
+    private void renderTopCrownSearch(int mainX, int topY, int mainW, int crownH, int mx, int my,
+                                      RtsTheme.Palette pal, RtsTheme.ThemeDef theme, int outerBg, float rootAlpha) {
+        boolean showText = mainW >= 610;
+        int tabW = showText ? Math.min(82, Math.max(66, (mainW - 290) / CORE_TOP_TABS.length)) : 40;
+        int tabsRight = mainX + 10 + CORE_TOP_TABS.length * (tabW + 4) + 6;
+        int rightEdge = mainX + mainW - 2;
+        int availW = rightEdge - tabsRight;
+        if (availW < 96) return;
+
+        int cy = topY + 3;
+        int btnSize = 30;
+        boolean showNavArrows = availW >= 204;
+        int searchX = tabsRight;
+        if (showNavArrows) {
+            int capW = Math.min(availW, 336);
+            int capX = rightEdge - capW;
+            // 轻量玻璃托条包裹导航与搜索，呼应顶部页签高度
+            int stripBg = RtsTheme.withAlpha(outerBg, Math.max(0.62f, rootAlpha - 0.12f));
+            LiquidGlassRenderer.drawSdfPanel(capX, cy - 1, capW, btnSize + 2, 10.0,
+                    stripBg, stripBg, pal.trmHairline(), 0.9f, 0f, 0f, 0f, 0f, -1f);
+
+            for (int i = 0; i < 2; i++) {
+                int delta = i == 0 ? -1 : 1;
+                RtsPixelIcons.PixelIcon pIcon = i == 0 ? RtsPixelIcons.PixelIcon.HDR_BACK : RtsPixelIcons.PixelIcon.HDR_FORWARD;
+                boolean enabled = histIdx + delta >= 0 && histIdx + delta < history.size();
+                String tip = enabled ? history.get(histIdx + delta).label() : null;
+                drawPixelSlotButton(capX + 3 + i * 31, cy, btnSize, pIcon, "text", false, !enabled,
+                        tip, null, mx, my, pal, enabled ? () -> moveHistory(delta) : null);
+            }
+            searchX = capX + 68;
+            int searchW = Math.max(80, capX + capW - searchX - 3);
+            drawGlobalSearchBox(searchX, cy, searchW, btnSize);
+        } else {
+            drawGlobalSearchBox(searchX, cy, availW, btnSize);
+        }
+    }
+
+    private void drawGlobalSearchBox(int searchX, int cy, int searchW, int h) {
         globalSearchBoxX = searchX;
         globalSearchBoxY = cy;
         globalSearchBoxW = searchW;
-        globalSearchBoxH = 32;
+        globalSearchBoxH = h;
         inGlobalSearch.onEnter = () -> {
             String query = inGlobalSearch.value.trim();
             if (query.isEmpty()) return;
@@ -1603,7 +1768,103 @@ public final class LiquidCommanderScreen extends GuiContainer {
             openCraftingSubTab("search");
             ui.setFocusedInputId(inCraftSearch.id);
         };
-        ui.drawTextInputWithIcon(inGlobalSearch, searchX, cy, searchW, 32, RtsIcons.Icon.SEARCH);
+        ui.drawTextInputWithPixelIcon(inGlobalSearch, searchX, cy, searchW, h, RtsPixelIcons.PixelIcon.HDR_SEARCH);
+    }
+
+    /**
+     * 绘制分离附着在主窗左侧外部的两段式液态玻璃像素耳栏（仿玩家背包左列与 AE2 终端侧边按钮列）：
+     * 上舱放置 5 个专项玩法入口，下舱放置 5 个窗口控制快捷按钮。
+     */
+    private void renderLeftPixelEarDock(int x, int bodyY, int w, int bodyH, int mx, int my,
+                                        RtsTheme.Palette pal, RtsTheme.ThemeDef theme, int outerBg, float rootAlpha) {
+        int upperCount = SPECIAL_LEFT_TABS.length;
+        int lowerCount = 5;
+        int gap = bodyH >= 440 ? 4 : (bodyH >= 340 ? 3 : 2);
+        int pad = bodyH >= 340 ? 6 : 4;
+        int podGap = bodyH >= 360 ? 8 : 4;
+        int maxSlot = Math.max(18, (bodyH - 8 - podGap - pad * 4 - (upperCount + lowerCount - 2) * gap) / (upperCount + lowerCount));
+        int slotSize = Math.min(34, maxSlot);
+        int podW = w;
+        int upperH = pad * 2 + upperCount * slotSize + (upperCount - 1) * gap;
+        int lowerH = pad * 2 + lowerCount * slotSize + (lowerCount - 1) * gap;
+
+        int upperY = bodyY + 4;
+        int lowerY = Math.max(upperY + upperH + podGap, bodyY + bodyH - lowerH - 4);
+        int slotX = x + (podW - slotSize) / 2;
+
+        // 上舱：5 个专项玩法像素槽位（农业·养蜂·TC4 / 矿脉雷达 / 匠魂 / 建造导航 / AI）
+        LiquidGlassRenderer.drawGlassSurface(x, upperY, podW, upperH, 12.0, outerBg, rootAlpha, true, false);
+        for (int i = 0; i < upperCount; i++) {
+            Route page = SPECIAL_LEFT_TABS[i];
+            int sy = upperY + pad + i * (slotSize + gap);
+            boolean active = page == route;
+            drawPixelSlotButton(slotX, sy, slotSize, routePixelIcon(page), "text", active, false,
+                    page.label(), null, mx, my, pal, () -> navigate(page));
+            if (active) {
+                // 激活态右侧发光连接桥，指向主窗口工作区
+                LiquidGlassRenderer.drawRoundedRect(x + podW - 1, sy + (slotSize - 14) * 0.5,
+                        LEFT_DOCK_GAP + 2, 14, 2.0, pal.accent);
+            }
+        }
+
+        // 下舱：5 个窗口与环境控制像素槽位（NEI 侧栏 / 3D 建造 / 灵动岛 / 深浅主题 / 设置）
+        LiquidGlassRenderer.drawGlassSurface(x, lowerY, podW, lowerH, 12.0, outerBg, rootAlpha, true, false);
+        boolean nei = NeiBridge.isCommanderNeiActive();
+        boolean dark = theme.base.dark;
+
+        int y0 = lowerY + pad;
+        drawPixelSlotButton(slotX, y0, slotSize, RtsPixelIcons.PixelIcon.CTRL_NEI_DOCK, "text", nei, false,
+                nei ? RtsI18n.zhEn("隐藏 NEI 侧栏", "Hide NEI sidebars")
+                        : RtsI18n.zhEn("显示 NEI 侧栏", "Show NEI sidebars"),
+                RtsI18n.zhEn("左右 NEI 按窗口宽度自动缩放", "Native left/right NEI auto-scales"),
+                mx, my, pal, () -> {
+                    RtsConfig.uiShowNeiSidebars = !RtsConfig.uiShowNeiSidebars;
+                    RtsConfig.save();
+                    computeShellBounds();
+                    NeiBridge.refreshLayout(this);
+                });
+
+        int y1 = y0 + slotSize + gap;
+        drawPixelSlotButton(slotX, y1, slotSize, RtsPixelIcons.PixelIcon.CTRL_BUILDER_3D, "text", false, false,
+                RtsI18n.zhEn("3D 俯视建造", "3D Builder"),
+                RtsI18n.zhEn("快捷键 [" + RtsKeyHandler.builderKeyLabel() + "]", "Hotkey [" + RtsKeyHandler.builderKeyLabel() + "]"),
+                mx, my, pal, () -> openBuilderScreen(UnifiedCommandDock.DockTab.WORLD));
+
+        int y2 = y1 + slotSize + gap;
+        drawPixelSlotButton(slotX, y2, slotSize, RtsPixelIcons.PixelIcon.CTRL_ISLAND, "text", false, false,
+                RtsI18n.zhEn("收起到灵动岛", "Minimize to Island"),
+                sidebarVersionBadge(), mx, my, pal, () -> {
+                    if (!RtsConfig.showHud) RtsUiApi.config().setShowHud(true);
+                    requestAnimatedClose();
+                });
+
+        int y3 = y2 + slotSize + gap;
+        drawPixelSlotButton(slotX, y3, slotSize,
+                dark ? RtsPixelIcons.PixelIcon.CTRL_THEME_LIGHT : RtsPixelIcons.PixelIcon.CTRL_THEME_DARK,
+                "text", false, false,
+                dark ? RtsI18n.zhEn("切换浅色主题", "Switch to Light") : RtsI18n.zhEn("切换深色主题", "Switch to Dark"),
+                null, mx, my, pal, () -> {
+                    RtsTheme.select(dark ? "trm-light" : "trm-dark");
+                    LiquidGlassRenderer.triggerThemeWave(slotX + slotSize * 0.5f, y3 + slotSize * 0.5f,
+                            RtsTheme.active().base.accent);
+                });
+
+        int y4 = y3 + slotSize + gap;
+        drawPixelSlotButton(slotX, y4, slotSize, RtsPixelIcons.PixelIcon.CTRL_SETTINGS, "text", false, false,
+                RtsI18n.zhEn("模组设置", "Settings"),
+                sidebarVersionBadge(), mx, my, pal, this::openSettingsModal);
+    }
+
+    private void moveHistory(int delta) {
+        int next = histIdx + delta;
+        if (next < 0 || next >= history.size()) return;
+        route = history.get(next);
+        histIdx = next;
+        stageRevealDir = delta;
+        stageRevealAnim = 0;
+        stageScroll = 0;
+        lastSnapshotMs = 0;
+        ui.closePopup();
     }
 
     private void renderControlsBar(int x, int y, int w, int h, int mx, int my, RtsTheme.Palette pal) {
@@ -1612,46 +1873,84 @@ public final class LiquidCommanderScreen extends GuiContainer {
         boolean hasJob = job != null && job.active;
         boolean paused = hasJob && job.isPausedOrSuspended();
         boolean running = hasJob ? !paused : TaskManager.get().isAutoControlActive();
-        int cy = y + (h - 32) / 2;
+        int barY = y + 4;
+        int barH = h - 10;
+        int cy = barY + (barH - 32) / 2;
         String key = RtsKeyHandler.stopAllKeyLabel();
-        int color = paused ? pal.trmWarn() : running ? pal.trmOk() : pal.muted;
+
+        // 底部容器式机械状态槽底板
+        int dockBg = RtsTheme.withAlpha(pal.trmWorkspaceBg(), 0.72f);
+        LiquidGlassRenderer.drawSdfPanel(x, barY, w, barH, 10.0, dockBg, dockBg, pal.trmHairline(), 0.9f,
+                0f, 0f, 0f, 0f, -1f);
+
+        int statusCol = paused ? pal.trmWarn() : running ? pal.trmOk() : pal.muted;
         String state = running ? RtsI18n.zhEn("运行中", "Running") : RtsI18n.zhEn("空闲", "Idle");
         if (paused) state = RtsI18n.zhEn("已暂停", "Paused");
-        if (hasJob && job.furnaceSuspended) state = RtsI18n.zhEn("烧制中", "Smelting");
-        if (hasJob && job.furnaceReadyForResume) state = RtsI18n.zhEn("等待收料", "Ready to collect");
-        if (!running && !paused && !cachedQueueEntries.isEmpty()) state = RtsI18n.zhEn("待启动", "Queued");
+        if (hasJob && job.furnaceSuspended) {
+            state = RtsI18n.zhEn("烧制中", "Smelting");
+            statusCol = 0xFFFF9A3D;
+        }
+        if (hasJob && job.furnaceReadyForResume) {
+            state = RtsI18n.zhEn("等待收料", "Ready to collect");
+            statusCol = pal.trmOk();
+        }
+        if (!running && !paused && !cachedQueueEntries.isEmpty()) {
+            state = RtsI18n.zhEn("待启动", "Queued");
+            statusCol = pal.accent;
+        }
         String title = hasJob ? job.targetName + " ×" + job.targetCount : state;
         String detail = hasJob ? (paused ? state : job.currentStepText) : "";
         if (!hasJob && running && gs != null) detail = gs.activeJobSummary;
         if (!hasJob && !running && gs != null && gs.hasRecoverableJob) detail = gs.recoverableSummary;
 
-        int actionsX = x + w - 242;
-        int textW = actionsX - x - 56;
+        int actionsW = 228;
+        int actionsX = x + w - actionsW - 6;
+
+        // 左侧状态晶体槽位（使用 status_core 像素图标 + 动态状态光环）
+        int coreX = x + 6;
+        int coreY = barY + (barH - 28) / 2;
+        int coreBg = RtsTheme.withAlpha(statusCol, running || paused ? 0.22f : 0.12f);
+        LiquidGlassRenderer.drawSdfPanel(coreX, coreY, 28, 28, 7.0, coreBg, coreBg,
+                RtsTheme.withAlpha(statusCol, running || paused ? 0.78f : 0.35f), 1.0f, 0f, 0f, 0f, 0f, -1f);
+        RtsPixelIcons.draw(RtsPixelIcons.PixelIcon.STATUS_CORE, coreX + 14.0, coreY + 14.0, 16.0,
+                (0xFF << 24) | (statusCol & 0x00FFFFFF));
+
+        int textX = coreX + 36;
+        int textW = Math.max(60, actionsX - textX - 10);
         if (hasJob && job.totalStages > 0) {
             String count = job.completedStages + " / " + job.totalStages;
             var numbers = RtsTrueTypeFont.mono(11, true);
-            textW -= (int) Math.ceil(numbers.width(count)) + 16;
-            numbers.draw(count, x + 48 + textW, cy + 9, pal.muted);
+            int countW = (int) Math.ceil(numbers.width(count)) + 12;
+            textW = Math.max(48, textW - countW);
+            numbers.draw(count, actionsX - countW + 2, cy + 9, pal.muted);
             double ratio = Math.max(0, Math.min(1, (double) job.completedStages / job.totalStages));
-            if (ratio > 0) LiquidGlassRenderer.drawRoundedRect(x + 12, y, (w - 24) * ratio, 2, 1,
-                    paused ? pal.trmWarn() : pal.accent);
+            // 能量管样式进度条（嵌入状态槽底部）
+            LiquidGlassRenderer.drawRoundedRect(textX, barY + barH - 4.5, Math.max(24, actionsX - textX - 10), 2.5, 1.2,
+                    RtsTheme.withAlpha(pal.muted, 0.22f));
+            if (ratio > 0) {
+                LiquidGlassRenderer.drawRoundedRect(textX, barY + barH - 4.5,
+                        Math.max(4, (actionsX - textX - 10) * ratio), 2.5, 1.2, statusCol);
+            }
         }
-        LiquidGlassRenderer.drawRoundedRect(x + 17, cy + 12, 8, 8, 4, color);
-        var font = RtsTrueTypeFont.bold(13);
-        var small = RtsTrueTypeFont.regular(11);
+        var font = RtsTrueTypeFont.bold(12.5f);
+        var small = RtsTrueTypeFont.regular(10.5f);
         boolean twoLines = detail != null && !detail.isBlank();
-        font.draw(font.trim(title, textW), x + 36, twoLines ? cy : cy + 7, pal.ink);
-        if (twoLines) small.draw(small.trim(detail, textW), x + 36, cy + 17, paused ? pal.trmWarn() : pal.muted);
-        if (mx >= x + 10 && mx < actionsX && my >= cy && my < cy + 32) ui.deferTooltip(title, detail, mx, my);
-        ui.addHit(x + 10, cy, actionsX - x - 10, 32, () -> openCraftingSubTab("queue"));
+        font.draw(font.trim(title, textW), textX, twoLines ? cy + 1 : cy + 8, pal.ink);
+        if (twoLines) small.draw(small.trim(detail, textW), textX, cy + 16, paused ? pal.trmWarn() : pal.muted);
+        if (mx >= x + 4 && mx < actionsX && my >= barY && my < barY + barH) ui.deferTooltip(title, detail, mx, my);
+        ui.addHit(x + 4, barY, actionsX - x - 4, barH, () -> openCraftingSubTab("queue"));
 
-        ui.icon(actionsX, cy, 32, RtsIcons.Icon.RESUME, "text", RtsI18n.zhEn("恢复上次中断的任务", "Resume interrupted job"),
-                mx, my, this::resumeJob);
-        ui.icon(actionsX + 36, cy, 32, running ? RtsIcons.Icon.PAUSE : RtsIcons.Icon.PLAY, "primary",
+        // 右侧像素指令槽位群（恢复 / 启停 / 急停 | 自动建造 / 生产队列）
+        drawPixelSlotButton(actionsX, cy, 32, RtsPixelIcons.PixelIcon.ACT_RESUME, "text", false, false,
+                RtsI18n.zhEn("恢复上次中断的任务", "Resume interrupted job"), null, mx, my, pal, this::resumeJob);
+
+        drawPixelSlotButton(actionsX + 36, cy, 32,
+                running ? RtsPixelIcons.PixelIcon.ACT_PAUSE : RtsPixelIcons.PixelIcon.ACT_PLAY,
+                "primary", running, false,
                 running && !hasJob ? RtsI18n.zhEn("停止自动化", "Stop automation") :
                         running ? RtsI18n.zhEn("暂停任务", "Pause") + " [" + key + "]" :
                         paused ? RtsI18n.zhEn("继续任务", "Resume") + " [" + key + "]" : RtsI18n.zhEn("启动队列", "Start queue"),
-                mx, my, () -> {
+                null, mx, my, pal, () -> {
                     String msg = hasJob || running ? TaskManager.get().togglePauseOrStopFromHotkey() : null;
                     if (msg == null || msg.isEmpty()) {
                         UiActionResult result = RtsUiApi.crafting().startQueueAll();
@@ -1661,22 +1960,38 @@ public final class LiquidCommanderScreen extends GuiContainer {
                     showToast(msg);
                     lastSnapshotMs = 0L;
                 });
-        ui.icon(actionsX + 74, cy, 32, RtsIcons.Icon.STOP, "danger",
-                RtsI18n.zhEn("停止所有任务", "Stop all tasks") + " [Shift+" + key + "]", mx, my, () -> {
+
+        drawPixelSlotButton(actionsX + 72, cy, 32, RtsPixelIcons.PixelIcon.ACT_STOP, "danger", false, false,
+                RtsI18n.zhEn("停止所有任务", "Stop all tasks") + " [Shift+" + key + "]", null, mx, my, pal, () -> {
                     RtsUiApi.get().stopAll(true);
                     String msg = RtsI18n.zhEn("已停止所有任务", "All tasks stopped");
                     MuoniumIslandBridge.publishNotice(RtsI18n.zhEn("急停", "Stop"), msg, "err");
                     showToast(msg);
                     lastSnapshotMs = 0L;
                 });
-        LiquidGlassRenderer.drawRoundedRect(actionsX + 116, cy + 8, 1, 16, 0, pal.trmHairline());
-        ui.icon(actionsX + 126, cy, 32, RtsIcons.Icon.BOLT, cachedAutoBuild ? "on" : "text",
+
+        LiquidGlassRenderer.drawRoundedRect(actionsX + 111, cy + 7, 1, 18, 0, pal.trmHairline());
+
+        drawPixelSlotButton(actionsX + 119, cy, 32, RtsPixelIcons.PixelIcon.ACT_AUTOBUILD, "text", cachedAutoBuild, false,
                 cachedAutoBuild ? RtsI18n.zhEn("暂停自动建造", "Pause auto-build") : RtsI18n.zhEn("开启自动建造", "Enable auto-build"),
-                mx, my, this::toggleBuilding);
-        if (ui.drawIconTextButton(actionsX + 162, cy, 68, 32, RtsIcons.Icon.LIST, String.valueOf(cachedQueueEntries.size()),
-                "text", mx, my, () -> openQueueMenu(actionsX, cy), null)) {
-            ui.deferTooltip(RtsI18n.zhEn("生产队列", "Production queue"), mx, my);
-        }
+                null, mx, my, pal, this::toggleBuilding);
+
+        // 队列像素按钮 + 数量角标
+        int qx = actionsX + 155;
+        int qw = 70;
+        boolean qHover = mx >= qx && mx < qx + qw && my >= cy && my < cy + 32;
+        int qBg = qHover ? pal.trmInkHover() : RtsTheme.withAlpha(pal.trmWorkspaceBg(), 0.56f);
+        int qBorder = !cachedQueueEntries.isEmpty() ? RtsTheme.withAlpha(pal.accent, 0.72f)
+                : (qHover ? pal.trmFocusLine() : pal.trmHairline());
+        LiquidGlassRenderer.drawSdfPanel(qx, cy, qw, 32, 8.0, qBg, qBg, qBorder, 1.0f, 0f, 0f, 0f, 0f, -1f);
+        RtsPixelIcons.draw(RtsPixelIcons.PixelIcon.ACT_QUEUE, qx + 17.0, cy + 16.0, 16.0,
+                qHover || !cachedQueueEntries.isEmpty() ? 0xFFFFFFFF : 0xDCE4ECF6);
+        var qNum = RtsTrueTypeFont.mono(12.0f, true);
+        String qCount = String.valueOf(cachedQueueEntries.size());
+        qNum.drawCentered(qCount, qx + 48.0, cy + (32 - qNum.height()) * 0.5,
+                !cachedQueueEntries.isEmpty() ? pal.trmAccentText() : pal.ink);
+        if (qHover) ui.deferTooltip(RtsI18n.zhEn("生产队列", "Production queue"), mx, my);
+        ui.addHit(qx, cy, qw, 32, () -> openQueueMenu(actionsX, cy));
     }
 
     private void resumeJob() {
@@ -3339,6 +3654,23 @@ public final class LiquidCommanderScreen extends GuiContainer {
         int vmx = UiScaleFrame.fromMcGuiX(mouseX, this.width);
         int vmy = UiScaleFrame.fromMcGuiY(mouseY, this.height);
 
+        if (button == 0 && hitShellResizeEdge(vmx, vmy) != 0) {
+            long now = System.currentTimeMillis();
+            if (now - lastEdgeClickMs <= 320L) {
+                lastEdgeClickMs = 0L;
+                resizingShellWidth = false;
+                RtsConfig.uiCommanderWidthPercent = CommanderLayout.DEFAULT_WIDTH_PERCENT;
+                RtsConfig.save();
+                computeShellBounds();
+                showToast(RtsI18n.zhEn("已还原默认窗口宽度", "Reset window width"));
+            } else {
+                lastEdgeClickMs = now;
+                resizingShellWidth = true;
+            }
+            NeiBridge.clearNeiTextFocus();
+            return;
+        }
+
         if (route == Route.CRAFTING && "search".equals(craftSubTab) && button == 0
                 && !overlays.isOpen() && !ui.isPopupOpen() && inCraftSearch.contains(vmx, vmy)) terminal.clickSearch();
         if (ui.handleMouseClicked(vmx, vmy, button)) {
@@ -3355,6 +3687,14 @@ public final class LiquidCommanderScreen extends GuiContainer {
         UiScaleFrame.update(this.mc);
         int mx = UiScaleFrame.fromMcGuiX(mouseX, this.width);
         int my = UiScaleFrame.fromMcGuiY(mouseY, this.height);
+        if (resizingShellWidth && clickedMouseButton == 0) {
+            int nextPct = CommanderLayout.widthPercentFromEdgeDrag(UiScaleFrame.widthInt(), mx);
+            if (nextPct != RtsConfig.uiCommanderWidthPercent) {
+                RtsConfig.uiCommanderWidthPercent = nextPct;
+                computeShellBounds();
+            }
+            return;
+        }
         if (clickedMouseButton == 0 && !overlays.isOpen() && !ui.isPopupOpen() && !ui.isOverSearchOverlay(mx, my) && recipeCanvas.drag(mx, my)) return;
         ui.handleMouseDragged(mx, my);
         super.mouseClickMove(mouseX, mouseY, clickedMouseButton, timeSinceLastClick);
@@ -3362,6 +3702,10 @@ public final class LiquidCommanderScreen extends GuiContainer {
 
     @Override
     protected void mouseMovedOrUp(int mouseX, int mouseY, int state) {
+        if (state == 0 && resizingShellWidth) {
+            resizingShellWidth = false;
+            RtsConfig.save();
+        }
         if (state == 0) recipeCanvas.release();
         if (state >= 0) ui.handleMouseReleased();
         // 终端按下时已完成点击，松开到窗口外不能再让 GuiContainer 处理丢弃。

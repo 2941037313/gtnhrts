@@ -11,6 +11,7 @@ import com.gtnhrts.production.recipe.ItemKeyAdapter;
 import com.gtnhrts.production.recipe.ProductionQueue;
 import com.gtnhrts.ui.island.MuoniumIslandBridge;
 import com.gtnhrts.ui.screen.Builder3DHud;
+import com.gtnhrts.ui.screen.CommanderLayout;
 import com.gtnhrts.ui.screen.LiquidCommanderScreen;
 import codechicken.nei.VisiblityData;
 import codechicken.nei.api.INEIGuiAdapter;
@@ -28,31 +29,43 @@ import net.minecraft.util.ResourceLocation;
 public final class RtsNeiGuiHandler extends INEIGuiAdapter {
     @Override
     public VisiblityData modifyVisiblity(GuiContainer gui, VisiblityData currentVisibility) {
-        if (gui instanceof BuilderScreen) {
-            boolean show = RtsConfig.uiShowNeiSidebars;
-            currentVisibility.showNEI = show;
-            currentVisibility.showSearchSection = show;
-            currentVisibility.showWidgets = show;
-            currentVisibility.showItemSection = show;
-            currentVisibility.showItemPanel = show;
-            currentVisibility.showBookmarkPanel = show;
-            currentVisibility.showSubsetDropdown = false;
-            currentVisibility.showUtilityButtons = false;
-            currentVisibility.showStateButtons = false;
-        } else if (gui instanceof LiquidCommanderScreen) {
-            boolean show = RtsConfig.uiShowNeiSidebars;
-            currentVisibility.showNEI = show;
-            currentVisibility.showSearchSection = show;
-            currentVisibility.showWidgets = show;
-            currentVisibility.showItemSection = show;
-            currentVisibility.showItemPanel = show;
-            // 按预设方案启用 NEI 左侧书签面板 + 右侧物品网格 + 底部搜索框！
-            currentVisibility.showBookmarkPanel = show;
-            currentVisibility.showSubsetDropdown = false;
-            currentVisibility.showUtilityButtons = false;
-            currentVisibility.showStateButtons = false;
+        if (gui instanceof BuilderScreen || gui instanceof LiquidCommanderScreen) {
+            if (!RtsConfig.uiShowNeiSidebars) {
+                currentVisibility.showNEI = false;
+                currentVisibility.showSearchSection = false;
+                currentVisibility.showWidgets = false;
+                currentVisibility.showItemSection = false;
+                currentVisibility.showItemPanel = false;
+                currentVisibility.showBookmarkPanel = false;
+                currentVisibility.showSubsetDropdown = false;
+                currentVisibility.showUtilityButtons = false;
+                currentVisibility.showStateButtons = false;
+            }
+            // 当 uiShowNeiSidebars=true 时，完整保留 NEI 原生的可见性设置
+            // （包括玩家自带的书签开关、顶部物品分类、左上角工具/存档按钮、左下角选项与底部搜索框）。
         }
         return currentVisibility;
+    }
+
+    @Override
+    public boolean hideItemPanelSlot(GuiContainer gui, int x, int y, int w, int h) {
+        if (gui instanceof LiquidCommanderScreen) {
+            LiquidCommanderScreen screen = (LiquidCommanderScreen) gui;
+            int[] panel = screen.getPanelBoundsMc();
+            if (CommanderLayout.rectIntersects(x, y, w, h, panel[0], panel[1], panel[2], panel[3])) {
+                return true;
+            }
+            int[] modal = screen.getOverlayAvoidRectMc();
+            if (modal != null && CommanderLayout.rectIntersects(x, y, w, h, modal[0], modal[1], modal[2], modal[3])) {
+                return true;
+            }
+        } else if (gui instanceof BuilderScreen) {
+            int[] vp = ((BuilderScreen) gui).getCenterViewportBoundsMc();
+            if (CommanderLayout.rectIntersects(x, y, w, h, vp[0], vp[1], vp[2], vp[3])) {
+                return true;
+            }
+        }
+        return false;
     }
 
     @Override

@@ -5,6 +5,7 @@ import com.gtnhrts.production.recipe.ItemKey;
 import com.gtnhrts.production.recipe.ItemKeyAdapter;
 import com.gtnhrts.ui.glass.LiquidGlassRenderer;
 import com.gtnhrts.ui.glass.RtsIcons;
+import com.gtnhrts.ui.glass.RtsPixelIcons;
 import com.gtnhrts.ui.glass.RtsTrueTypeFont;
 import com.gtnhrts.ui.glass.UiScaleFrame;
 import com.gtnhrts.ui.theme.RtsTheme;
@@ -1804,6 +1805,15 @@ public final class LiquidWidgets {
 
     /** 清晰的 TRM-UI 单行文本输入框（圆角 r=8px --rs，O(N) 光标视窗裁剪，支持右键清空与点击 × 图标清空）。 */
     public void drawTextInputWithIcon(TextInput input, int x, int y, int w, int h, RtsIcons.Icon leadingIcon) {
+        drawTextInputInternal(input, x, y, w, h, leadingIcon, null);
+    }
+
+    public void drawTextInputWithPixelIcon(TextInput input, int x, int y, int w, int h, RtsPixelIcons.PixelIcon pixelIcon) {
+        drawTextInputInternal(input, x, y, w, h, null, pixelIcon);
+    }
+
+    private void drawTextInputInternal(TextInput input, int x, int y, int w, int h,
+                                       RtsIcons.Icon leadingIcon, RtsPixelIcons.PixelIcon pixelIcon) {
         RtsTheme.ThemeDef theme = RtsTheme.active();
         RtsTheme.Palette pal = RtsTheme.resolvedPalette(theme);
         input.syncCaret();
@@ -1822,7 +1832,10 @@ public final class LiquidWidgets {
         LiquidGlassRenderer.drawSdfPanel(x, y, w, h, 8.0, bg, bg, border, focused ? 1.35f : 1.0f, 0f, 0f, 0f, 0f, -1f);
 
         double textX = x + 11.0;
-        if (leadingIcon != null) {
+        if (pixelIcon != null) {
+            RtsPixelIcons.draw(pixelIcon, x + 16.0, y + h * 0.5, 16.0, focused ? 0xFFFFFFFF : 0xDCE4ECF6);
+            textX = x + 30.0;
+        } else if (leadingIcon != null) {
             RtsIcons.draw(leadingIcon, x + 16.0, y + h * 0.5, 13.0, focused ? pal.trmAccentText() : pal.muted);
             textX = x + 28.0;
         }
