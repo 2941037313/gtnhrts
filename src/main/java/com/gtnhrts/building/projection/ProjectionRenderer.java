@@ -81,10 +81,11 @@ public final class ProjectionRenderer {
     private static final float[] RGB_PREV_NAV       = { 0.38F, 0.78F, 1.00F };
 
     private int lastLoadedLinesWorldId = 0;
-    private int workAreaRevision = Integer.MIN_VALUE;
+    private int accessRevision = Integer.MIN_VALUE;
     private boolean machineOverlay;
-    private java.util.Set<BlockPos3> allowedBlocks = java.util.Set.of(), deniedBlocks = java.util.Set.of();
-    private List<PassiveBlacklistStore.Region> allowedRegions = List.of(), deniedRegions = List.of();
+    private AccessOverlayMesh allowedOverlay = AccessOverlayMesh.EMPTY;
+    private AccessOverlayMesh deniedOverlay = AccessOverlayMesh.EMPTY;
+    private AccessOverlayMesh passiveOverlay = AccessOverlayMesh.EMPTY;
     private List<StorageAccessConfig.WorkArea> activeWorkAreas = List.of();
 
     // 单渲染线程复用的临时缓冲与 WeakHashMap，彻底消除每帧堆内存分配抖动
@@ -112,7 +113,7 @@ public final class ProjectionRenderer {
             lastLoadedLinesWorldId = worldId;
             ProductionLineStore.get().ensureLoadedCurrent();
             StorageAccessConfig.get().ensureLoadedCurrent();
-            workAreaRevision = Integer.MIN_VALUE;
+            accessRevision = Integer.MIN_VALUE;
         }
 
         int activeDim = ProjectionManager.dimensionOf(mc.theWorld);
@@ -268,35 +269,16 @@ public final class ProjectionRenderer {
                 && hasToolHoverSolid);
 
         boolean showAccess = com.gtnhrts.RtsConfig.showAccessOverlay;
-        java.util.Set<BlockPos3> blacklistedBlocks = showAccess ? PassiveBlacklistStore.get().getBlockedPositions() : java.util.Set.of();
-        java.util.List<PassiveBlacklistStore.Region> blacklistedRegions =
-                showAccess ? PassiveBlacklistStore.get().getBlockedRegions() : List.of();
         List<DemolitionManager.DemolitionTarget> demolitions = this.frameDemolitions;
         DemolitionManager.get().copyTargetsTo(activeDim, demolitions);
-        StorageAccessConfig sac = StorageAccessConfig.get();
-        // 两套名单可以在同一坐标有相反规则。框选机器时只显示机器名单，避免误读仓储颜色。
-        if (showAccess && (workAreaRevision != sac.getRevision() || machineOverlay != machines)) {
-            workAreaRevision = sac.getRevision();
-            machineOverlay = machines;
-            allowedBlocks = machines ? sac.machineMarks(MachineRule.WHITELIST) : sac.getWhitelistPositions();
-            deniedBlocks = machines ? sac.machineMarks(MachineRule.BLACKLIST) : sac.getBlacklistPositions();
-            allowedRegions = machines ? sac.machineRegions(MachineRule.WHITELIST) : sac.getWhitelistRegions();
-            deniedRegions = machines ? sac.machineRegions(MachineRule.BLACKLIST) : sac.getBlacklistRegions();
-            activeWorkAreas = sac.getWorkAreas().stream().filter(StorageAccessConfig.WorkArea::enabled).toList();
-        }
-        java.util.Set<BlockPos3> wlBlocks = showAccess ? allowedBlocks : java.util.Set.of();
-        List<PassiveBlacklistStore.Region> wlRegions = showAccess ? allowedRegions : List.of();
-        java.util.Set<BlockPos3> blBlocks = showAccess ? deniedBlocks : java.util.Set.of();
-        List<PassiveBlacklistStore.Region> blRegions = showAccess ? deniedRegions : List.of();
+        if (showAccess) refreshAccessOverlay(machines);
         List<ProductionLine> productionLines = ProductionLineStore.get().getAllLines();
         List<StorageAccessConfig.WorkArea> workAreas =
                 showAccess && mc.currentScreen instanceof BuilderScreen ? activeWorkAreas : List.of();
 
         if (projections.isEmpty() && hoverPreviewPos == null && activeMbPreview == null && !hasToolOverlay
                 && demolitions.isEmpty()
-                && blacklistedBlocks.isEmpty() && blacklistedRegions.isEmpty()
-                && wlBlocks.isEmpty() && wlRegions.isEmpty()
-                && blBlocks.isEmpty() && blRegions.isEmpty()
+                && (!showAccess || (passiveOverlay.isEmpty() && deniedOverlay.isEmpty() && allowedOverlay.isEmpty()))
                 && workAreas.isEmpty() && productionLines.isEmpty() && machineIo == null) {
             return;
         }
@@ -431,31 +413,10 @@ public final class ProjectionRenderer {
             }
         }
 
-        // 第 1b 遍：被动产线屏蔽（橙红色）与黑名单（深红色）方块/区域
-        for (BlockPos3 bp : blacklistedBlocks) {
-            addFilledBox(tess, bp.x - 0.01, bp.y - 0.01, bp.z - 0.01,
-                    bp.x + 1.01, bp.y + 1.01, bp.z + 1.01, 0.98F, 0.42F, 0.14F, 0.045F);
-        }
-        for (PassiveBlacklistStore.Region r : blacklistedRegions) {
-            addFilledBox(tess, r.minX - 0.02, r.minY - 0.02, r.minZ - 0.02,
-                    r.maxX + 1.02, r.maxY + 1.02, r.maxZ + 1.02, 0.98F, 0.42F, 0.14F, 0.045F);
-        }
-        for (BlockPos3 bp : blBlocks) {
-            addFilledBox(tess, bp.x - 0.01, bp.y - 0.01, bp.z - 0.01,
-                    bp.x + 1.01, bp.y + 1.01, bp.z + 1.01, 0.96F, 0.18F, 0.20F, 0.045F);
-        }
-        for (PassiveBlacklistStore.Region r : blRegions) {
-            addFilledBox(tess, r.minX - 0.02, r.minY - 0.02, r.minZ - 0.02,
-                    r.maxX + 1.02, r.maxY + 1.02, r.maxZ + 1.02, 0.96F, 0.18F, 0.20F, 0.045F);
-        }
-        // 第 1c 遍：白名单方块/区域的翠绿色半透明着色
-        for (BlockPos3 bp : wlBlocks) {
-            addFilledBox(tess, bp.x - 0.01, bp.y - 0.01, bp.z - 0.01,
-                    bp.x + 1.01, bp.y + 1.01, bp.z + 1.01, 0.15F, 0.92F, 0.45F, 0.045F);
-        }
-        for (PassiveBlacklistStore.Region r : wlRegions) {
-            addFilledBox(tess, r.minX - 0.02, r.minY - 0.02, r.minZ - 0.02,
-                    r.maxX + 1.02, r.maxY + 1.02, r.maxZ + 1.02, 0.15F, 0.92F, 0.45F, 0.045F);
+        if (showAccess) {
+            addAccessFill(tess, passiveOverlay, 0.98F, 0.42F, 0.14F);
+            addAccessFill(tess, deniedOverlay, 0.96F, 0.18F, 0.20F);
+            addAccessFill(tess, allowedOverlay, 0.15F, 0.92F, 0.45F);
         }
         for (int i = 0; i < workAreas.size(); i++) {
             StorageAccessConfig.WorkArea area = workAreas.get(i);
@@ -505,29 +466,10 @@ public final class ProjectionRenderer {
             addWireBox(tess, r.minX - 0.03, r.minY - 0.03, r.minZ - 0.03,
                     r.maxX + 1.03, r.maxY + 1.03, r.maxZ + 1.03, rgb[0], rgb[1], rgb[2], 0.90F);
         }
-        for (BlockPos3 bp : blacklistedBlocks) {
-            addWireBox(tess, bp.x - 0.01, bp.y - 0.01, bp.z - 0.01,
-                    bp.x + 1.01, bp.y + 1.01, bp.z + 1.01, 1.00F, 0.48F, 0.18F, 0.42F);
-        }
-        for (PassiveBlacklistStore.Region r : blacklistedRegions) {
-            addWireBox(tess, r.minX - 0.02, r.minY - 0.02, r.minZ - 0.02,
-                    r.maxX + 1.02, r.maxY + 1.02, r.maxZ + 1.02, 1.00F, 0.48F, 0.18F, 0.42F);
-        }
-        for (BlockPos3 bp : blBlocks) {
-            addWireBox(tess, bp.x - 0.01, bp.y - 0.01, bp.z - 0.01,
-                    bp.x + 1.01, bp.y + 1.01, bp.z + 1.01, 1.00F, 0.22F, 0.24F, 0.42F);
-        }
-        for (PassiveBlacklistStore.Region r : blRegions) {
-            addWireBox(tess, r.minX - 0.02, r.minY - 0.02, r.minZ - 0.02,
-                    r.maxX + 1.02, r.maxY + 1.02, r.maxZ + 1.02, 1.00F, 0.22F, 0.24F, 0.42F);
-        }
-        for (BlockPos3 bp : wlBlocks) {
-            addWireBox(tess, bp.x - 0.01, bp.y - 0.01, bp.z - 0.01,
-                    bp.x + 1.01, bp.y + 1.01, bp.z + 1.01, 0.22F, 1.00F, 0.55F, 0.42F);
-        }
-        for (PassiveBlacklistStore.Region r : wlRegions) {
-            addWireBox(tess, r.minX - 0.02, r.minY - 0.02, r.minZ - 0.02,
-                    r.maxX + 1.02, r.maxY + 1.02, r.maxZ + 1.02, 0.22F, 1.00F, 0.55F, 0.42F);
+        if (showAccess) {
+            addAccessOutline(tess, passiveOverlay, 1.00F, 0.48F, 0.18F);
+            addAccessOutline(tess, deniedOverlay, 1.00F, 0.22F, 0.24F);
+            addAccessOutline(tess, allowedOverlay, 0.22F, 1.00F, 0.55F);
         }
         for (int i = 0, n = productionLines.size(); i < n; i++) {
             ProductionLine line = productionLines.get(i);
@@ -847,6 +789,74 @@ public final class ProjectionRenderer {
         for (int i = 0; i < count; i += 6) {
             tess.addVertex(arrowSegsBuf[i], arrowSegsBuf[i + 1], arrowSegsBuf[i + 2]);
             tess.addVertex(arrowSegsBuf[i + 3], arrowSegsBuf[i + 4], arrowSegsBuf[i + 5]);
+        }
+    }
+
+    /** 仓储与机器各用一套名单。切换工具、世界或修改标记时才重算，版本号也包含被动产线。 */
+    private void refreshAccessOverlay(boolean machines) {
+        StorageAccessConfig config = StorageAccessConfig.get();
+        int revision = config.getRevision();
+        if (accessRevision == revision && machineOverlay == machines) return;
+
+        PassiveBlacklistStore passive = PassiveBlacklistStore.get();
+        passiveOverlay = AccessOverlayMesh.build(passive.getBlockedPositions(), passive.getBlockedRegions());
+        if (machines) {
+            allowedOverlay = AccessOverlayMesh.build(
+                    config.machineMarks(MachineRule.WHITELIST), config.machineRegions(MachineRule.WHITELIST));
+            deniedOverlay = AccessOverlayMesh.build(
+                    config.machineMarks(MachineRule.BLACKLIST), config.machineRegions(MachineRule.BLACKLIST));
+        } else {
+            allowedOverlay = AccessOverlayMesh.build(config.getWhitelistPositions(), config.getWhitelistRegions());
+            deniedOverlay = AccessOverlayMesh.build(config.getBlacklistPositions(), config.getBlacklistRegions());
+        }
+        activeWorkAreas = config.getWorkAreas().stream().filter(StorageAccessConfig.WorkArea::enabled).toList();
+        accessRevision = revision;
+        machineOverlay = machines;
+    }
+
+    private static void addAccessFill(Tessellator tess, AccessOverlayMesh mesh, float red, float green, float blue) {
+        if (mesh.isEmpty()) return;
+        tess.setColorRGBA_F(red, green, blue, 0.045F);
+        for (int i = 0; i < mesh.faces().size(); i++) {
+            AccessOverlayMesh.Face face = mesh.faces().get(i);
+            addAccessVertex(tess, face, face.u0(), face.v0());
+            addAccessVertex(tess, face, face.u1(), face.v0());
+            addAccessVertex(tess, face, face.u1(), face.v1());
+            addAccessVertex(tess, face, face.u0(), face.v1());
+        }
+        for (int i = 0; i < mesh.boxes().size(); i++) {
+            PassiveBlacklistStore.Region r = mesh.boxes().get(i);
+            addFilledBox(tess, r.minX - 0.02, r.minY - 0.02, r.minZ - 0.02,
+                    r.maxX + 1.02, r.maxY + 1.02, r.maxZ + 1.02, red, green, blue, 0.045F);
+        }
+    }
+
+    private static void addAccessOutline(Tessellator tess, AccessOverlayMesh mesh, float red, float green, float blue) {
+        if (mesh.isEmpty()) return;
+        tess.setColorRGBA_F(red, green, blue, 0.42F);
+        for (int i = 0; i < mesh.faces().size(); i++) {
+            AccessOverlayMesh.Face face = mesh.faces().get(i);
+            if (face.bottomEdge()) {
+                addAccessVertex(tess, face, face.u0(), face.v0());
+                addAccessVertex(tess, face, face.u1(), face.v0());
+            }
+            if (face.topEdge()) {
+                addAccessVertex(tess, face, face.u0(), face.v1());
+                addAccessVertex(tess, face, face.u1(), face.v1());
+            }
+        }
+        for (int i = 0; i < mesh.boxes().size(); i++) {
+            PassiveBlacklistStore.Region r = mesh.boxes().get(i);
+            addWireBox(tess, r.minX - 0.02, r.minY - 0.02, r.minZ - 0.02,
+                    r.maxX + 1.02, r.maxY + 1.02, r.maxZ + 1.02, red, green, blue, 0.42F);
+        }
+    }
+
+    private static void addAccessVertex(Tessellator tess, AccessOverlayMesh.Face face, double u, double v) {
+        switch (face.normal()) {
+            case X -> tess.addVertex(face.plane(), u, v);
+            case Y -> tess.addVertex(v, face.plane(), u);
+            case Z -> tess.addVertex(u, v, face.plane());
         }
     }
 
