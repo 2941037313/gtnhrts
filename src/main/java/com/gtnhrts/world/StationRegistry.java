@@ -2055,6 +2055,7 @@ public final class StationRegistry {
      * 在零开 GUI 的前提下，直接读取客户端 TileEntity 已原生同步物品数据的容器（如 StorageDrawers、JABBA 木桶、同步箱子）。
      */
     private void tryImportClientSyncedStorageTile(BlockPos3 pos, TileEntity te) {
+        if (StorageAccessConfig.get().isManuallyBlocked(pos)) return;
         // 0. GT 超级箱 / 量子箱 & 超级缸 / 量子缸
         if (UnifiedStorageBridge.isGtDigitalChest(te)) {
             List<UnifiedStorageBridge.StoredEntry> entries =

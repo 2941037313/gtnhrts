@@ -46,6 +46,7 @@ public final class GhostProjection {
     /** 机器本体、安装覆盖板、设置过滤条件分开记进度。重试时以世界中已经装好的板为准。 */
     void reconcileSetup(boolean placed, TileEntity te) {
         placedForSetup = placed;
+        if (setup == null) return;
         occupiedSides = 0;
         if (!placed) {
             finishedSides = 0;

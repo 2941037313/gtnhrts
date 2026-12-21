@@ -156,6 +156,11 @@ final class BuilderScreenPrimaryActionRouter {
             if (hud == null || !hud.isPlacementPreviewAllowed()) {
                 return true;
             }
+            if (!com.gtnhrts.building.projection.ProjectionManager.get().isProjectionModeEnabled()) {
+                hud.showToast(RtsI18n.zhEn("投影已隐藏，显示后再放置。已有任务仍按建造开关执行",
+                        "Show projections before placing. Existing auto-build tasks are unchanged."));
+                return true;
+            }
             if (hud.isMultiblockExpandEnabled()) {
                 net.minecraft.client.Minecraft mc = net.minecraft.client.Minecraft.getMinecraft();
                 if (hud.hasPinnedMultiblock()) {

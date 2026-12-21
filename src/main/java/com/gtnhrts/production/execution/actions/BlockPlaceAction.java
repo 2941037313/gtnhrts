@@ -61,6 +61,8 @@ public final class BlockPlaceAction implements IExecutionStep {
     private int verifyTicks;
     private int swapWaitTicks;
     private int orientAttempts;
+    private int equipAttempts;
+    private boolean orientWalking;
     private int orientWaitTicks;
     private String failureReason = "";
 
@@ -84,14 +86,16 @@ public final class BlockPlaceAction implements IExecutionStep {
         }
 
         BlockPos3 pos = projection.pos;
-        // 目标位置已经建好了？直接完成！
-        if (projection.prototype != null && ProjectionManager.matchesWorldBlock(mc.theWorld, pos, projection.prototype)) {
-            return Status.DONE;
+        boolean verifying = phase == Phase.VERIFYING || phase == Phase.ORIENTING;
+        boolean sameType = ProjectionManager.matchesWorldBlock(mc.theWorld, pos, projection.prototype);
+        if (!verifying && sameType) {
+            if (phase == Phase.WALKING) NavigationEngine.get().cancel();
+            phase = Phase.VERIFYING;
+            verifyTicks = 0;
+            verifying = true;
         }
-
-        // 被其他不可替换方块挡住了？
         Block existing = mc.theWorld.getBlock(pos.x, pos.y, pos.z);
-        if (existing != null && !existing.isAir(mc.theWorld, pos.x, pos.y, pos.z)
+        if (!verifying && existing != null && !existing.isAir(mc.theWorld, pos.x, pos.y, pos.z)
                 && !existing.isReplaceable(mc.theWorld, pos.x, pos.y, pos.z)) {
             failureReason = RtsI18n.trf("gtnhrts.place.obstructed",
                     "Target position @(%d,%d,%d) is occupied", pos.x, pos.y, pos.z);
@@ -238,28 +242,25 @@ public final class BlockPlaceAction implements IExecutionStep {
 
             case VERIFYING: {
                 HeadlessContainerHelper.closeServerContainerSafely(mc);
-                boolean matched = projection.prototype != null
-                        && ProjectionManager.matchesWorldBlock(mc.theWorld, pos, projection.prototype);
-                Block nowBlock = mc.theWorld.getBlock(pos.x, pos.y, pos.z);
-                boolean appeared = matched || (nowBlock != null && !nowBlock.isAir(mc.theWorld, pos.x, pos.y, pos.z)
-                        && !nowBlock.isReplaceable(mc.theWorld, pos.x, pos.y, pos.z));
-                if (appeared) {
-                    if (matched) {
-                        GtnhRtsMod.LOG.info("[BlockPlace] Verified legit placement of {} @{}", projection.itemKey.displayName, pos);
-                    }
-                    ProjectionManager.triggerConfirmAnim(pos, projection.prototype);
-                    // Bug #92b + #98：等待 4 tick 让 GT5u 服务端->客户端的 mFacing 同步包到达后再读取
-                    // getFrontFacing()（否则刚生成的客户端 TileEntity 默认朝向 DOWN(0)，会误导 desired=DOWN 的校验！）。
-                    if (projection.getDesiredFacing() != ForgeDirection.UNKNOWN
-                            && isGtOrientableHatchOrController(mc, pos)) {
-                        orientAttempts = 0;
+                verifyTicks++;
+                if (sameType) {
+                    // 等待机型、朝向分别同步。普通蓝图另由 BlueprintAssemblyAction 处理配置。
+                    if (projection.setup == null && projection.getDesiredFacing() != ForgeDirection.UNKNOWN
+                            && mc.theWorld.getTileEntity(pos.x, pos.y, pos.z)
+                            instanceof gregtech.api.interfaces.tileentity.IGregTechTileEntity) {
                         orientWaitTicks = 4;
                         phase = Phase.ORIENTING;
                         return Status.RUNNING;
                     }
+                    ProjectionManager.triggerConfirmAnim(pos, projection.prototype);
                     return Status.DONE;
                 }
-                verifyTicks++;
+                if (existing != null && !existing.isAir(mc.theWorld, pos.x, pos.y, pos.z)
+                        && !existing.isReplaceable(mc.theWorld, pos.x, pos.y, pos.z)) {
+                    if (verifyTicks < 30) return Status.RUNNING;
+                    failureReason = "已出现方块，但未确认目标机型 @" + pos;
+                    return Status.FAILED;
+                }
                 if (verifyTicks >= 8) {
                     placeRetries++;
                     if (placeRetries >= MAX_PLACE_RETRIES) {
@@ -280,22 +281,46 @@ public final class BlockPlaceAction implements IExecutionStep {
                     orientWaitTicks--;
                     return Status.RUNNING;
                 }
-                if (!needsGtHatchWrenchOrient(mc, pos, desired)) {
+                if (!sameType) {
+                    failureReason = "调整朝向时目标方块已变化 @" + pos;
+                    return Status.FAILED;
+                }
+                var state = ProjectionManager.facingState(mc.theWorld, pos, desired);
+                if (state == ProjectionManager.FacingState.READY) {
+                    if (orientWalking) NavigationEngine.get().cancel();
+                    ProjectionManager.triggerConfirmAnim(pos, projection.prototype);
                     return Status.DONE;
                 }
-                if (orientAttempts >= 3) {
-                    GtnhRtsMod.LOG.warn("[BlockPlace] Could not wrench-orient {} @{} to {} after 3 attempts; continuing",
-                            projection.itemKey.displayName, pos, desired);
-                    return Status.DONE;
+                if (state == ProjectionManager.FacingState.WAIT && ++verifyTicks < 30) return Status.RUNNING;
+                if (state != ProjectionManager.FacingState.TURN || orientAttempts >= 3
+                        || !com.gtnhrts.world.StorageAccessConfig.get().isMachinePartPermitted(pos)) {
+                    failureReason = "无法确认或调整机器朝向 " + desired + " @" + pos;
+                    return Status.FAILED;
                 }
-                if (!WrenchConnectAction.equipTool(mc, false)) {
-                    GtnhRtsMod.LOG.info("[BlockPlace] No GT Wrench in inventory to orient {} @{} to {}; continuing",
-                            projection.itemKey.displayName, pos, desired);
-                    return Status.DONE;
+                if (!WrenchConnectAction.matchesTool(mc.thePlayer.getCurrentEquippedItem(), false)) {
+                    if (++equipAttempts > 3 || !WrenchConnectAction.equipTool(mc, false)) {
+                        failureReason = "调整机器朝向需要可用的 GT 扳手 @" + pos;
+                        return Status.FAILED;
+                    }
+                    orientWaitTicks = 2;
+                    return Status.RUNNING;
                 }
                 WrenchConnectAction.ClickTarget click = WrenchConnectAction.findWrenchClickTarget(mc, pos, desired);
                 if (click == null) {
-                    return Status.DONE;
+                    if (!orientWalking) {
+                        NavigationEngine.get().setGoalAndPath(Goals.getToBlock(pos));
+                        orientWalking = true;
+                        return Status.RUNNING;
+                    }
+                    var nav = NavigationEngine.get().getState();
+                    if (nav != NavigationEngine.State.ARRIVED && nav != NavigationEngine.State.FAILED
+                            && nav != NavigationEngine.State.IDLE) return Status.RUNNING;
+                    failureReason = "无法触及机器调向面 @" + pos;
+                    return Status.FAILED;
+                }
+                if (orientWalking) {
+                    NavigationEngine.get().cancel();
+                    orientWalking = false;
                 }
                 EntityPlayerSP player = mc.thePlayer;
                 Vec3 eye = InputOverrideHandler.getEyePosition(player);
@@ -855,40 +880,6 @@ public final class BlockPlaceAction implements IExecutionStep {
                         support.sideHit, hitVec, needSneak));
         if (placed) {
             player.swingItem();
-        }
-    }
-
-    private static boolean isGtOrientableHatchOrController(Minecraft mc, BlockPos3 pos) {
-        if (mc == null || mc.theWorld == null) return false;
-        try {
-            TileEntity te = mc.theWorld.getTileEntity(pos.x, pos.y, pos.z);
-            if (!(te instanceof gregtech.api.interfaces.tileentity.IGregTechTileEntity)) return false;
-            gregtech.api.interfaces.metatileentity.IMetaTileEntity mte =
-                    ((gregtech.api.interfaces.tileentity.IGregTechTileEntity) te).getMetaTileEntity();
-            if (mte == null) return false;
-            if (mte instanceof gregtech.api.metatileentity.implementations.MTEBasicMachine) return false;
-            if (mte instanceof gregtech.api.interfaces.metatileentity.IConnectable) return false;
-            return true;
-        } catch (Throwable ignored) {
-            return false;
-        }
-    }
-
-    private static boolean needsGtHatchWrenchOrient(Minecraft mc, BlockPos3 pos, ForgeDirection desired) {
-        if (mc == null || mc.theWorld == null || desired == null || desired == ForgeDirection.UNKNOWN) return false;
-        try {
-            TileEntity te = mc.theWorld.getTileEntity(pos.x, pos.y, pos.z);
-            if (!(te instanceof gregtech.api.interfaces.tileentity.IGregTechTileEntity)) return false;
-            gregtech.api.interfaces.tileentity.IGregTechTileEntity gte =
-                    (gregtech.api.interfaces.tileentity.IGregTechTileEntity) te;
-            gregtech.api.interfaces.metatileentity.IMetaTileEntity mte = gte.getMetaTileEntity();
-            if (mte == null) return false;
-            // 仅对多方块仓室与控制器执行扳手调向（绝不对单方块机器调向以免误改输出面，也绝不对管道/线缆调向！）
-            if (mte instanceof gregtech.api.metatileentity.implementations.MTEBasicMachine) return false;
-            if (mte instanceof gregtech.api.interfaces.metatileentity.IConnectable) return false;
-            return gte.getFrontFacing() != desired && gte.isValidFacing(desired);
-        } catch (Throwable ignored) {
-            return false;
         }
     }
 

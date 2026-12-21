@@ -819,7 +819,9 @@ public final class TaskManager {
             return false;
         }
         stopAll(false);
-        activeDirectMine = new MineBlockAction(pos);
+        var original = DemolitionManager.directTarget(mc.theWorld, pos);
+        if (original == null) return false;
+        activeDirectMine = new MineBlockAction(original, false, RtsConfig.avoidAoEToolsForDemolition);
         setNotice(RtsI18n.zhEn("正在合法拆除 @", "Safely demolishing @") + pos);
         return true;
     }
@@ -1953,18 +1955,12 @@ public final class TaskManager {
         // 5b. 推进当前活动的 RTS 精准拆除步骤（必要时先自动提取安全的 1x1 工具，随后执行 MineBlockAction）
         if (activeDemolitionStep != null) {
             int curDim = DemolitionManager.dimensionOf(mc.theWorld);
-            if (activeDemolition != null
-                    && (activeDemolition.dimensionId != curDim
-                            || DemolitionManager.get()
-                                    .getTarget(activeDemolition.dimensionId, activeDemolition.pos) == null)) {
-                activeDemolitionStep.cancel(mc);
-                activeDemolitionStep = null;
-                if (activeDemolition.dimensionId != curDim
-                        && activeDemolition.getStatus() != DemolitionManager.Status.DONE) {
-                    activeDemolition.setStatus(com.gtnhrts.building.projection.DemolitionManager.Status.PENDING, "");
-                }
-                activeDemolition = null;
-                DemolitionManager.get().setActiveTargetPos(null);
+            var demolition = DemolitionManager.get();
+            if (!demolition.isAutoDemolishEnabled() || activeDemolition == null
+                    || activeDemolition.dimensionId != curDim
+                    || demolition.getTarget(curDim, activeDemolition.pos) != activeDemolition
+                    || (!(activeDemolitionStep instanceof MineBlockAction) && !activeDemolition.validIn(mc.theWorld))) {
+                pauseDemolition();
                 NavigationEngine.get().onClientTick();
                 return;
             }
@@ -1986,7 +1982,7 @@ public final class TaskManager {
                     activeDemolition.setStatus(DemolitionManager.Status.DEMOLISHING,
                             RtsI18n.zhEn("精准安全拆除: ", "Surgical safe demolition: ") + activeDemolition.label);
                     activeDemolitionStep = new MineBlockAction(
-                            activeDemolition.pos, true, RtsConfig.avoidAoEToolsForDemolition);
+                            activeDemolition, true, RtsConfig.avoidAoEToolsForDemolition);
                 } else if (activeDemolition != null) {
                     DemolitionManager.DemolitionTarget doneDem = activeDemolition;
                     DemolitionManager.get().removeTarget(doneDem.dimensionId, doneDem.pos);
@@ -2109,7 +2105,7 @@ public final class TaskManager {
         }
         DemolitionManager dm = DemolitionManager.get();
         return dm.isAutoDemolishEnabled() && !dm.isEmpty(activeDim)
-                && dm.pickNextTarget(activeDim, InputOverrideHandler.getPlayerFeet(mc.thePlayer)) != null;
+                && dm.pickNextTarget(mc.theWorld, InputOverrideHandler.getPlayerFeet(mc.thePlayer)) != null;
     }
 
     private void resumeProjectionAfterSupply(Minecraft mc, GhostProjection target) {
@@ -2134,6 +2130,13 @@ public final class TaskManager {
         if (next == null) return;
 
         boolean assembly = next.setup != null && ProjectionManager.matchesWorldBlock(mc.theWorld, next.pos, next.prototype);
+        if (next.setup == null && ProjectionManager.matchesWorldBlock(mc.theWorld, next.pos, next.prototype)) {
+            activeProjection = next;
+            pm.setActiveTargetPos(next.pos);
+            next.setStatus(GhostProjection.Status.PLACING, "核对机器朝向");
+            activeProjectionStep = new BlockPlaceAction(next);
+            return;
+        }
         ItemKey required = next.nextMaterial();
         if (assembly && (required == null || countMatchingStock(invStock, required) > 0)) {
             activeProjection = next;
@@ -2431,13 +2434,27 @@ public final class TaskManager {
         return new StorageFetchAction(bestPos, batch, nextHint);
     }
 
+    public void pauseDemolition() {
+        Minecraft mc = Minecraft.getMinecraft();
+        if (activeDemolitionStep != null) activeDemolitionStep.cancel(mc);
+        if (activeDemolition != null && activeDemolition.getStatus() != DemolitionManager.Status.DONE)
+            activeDemolition.setStatus(DemolitionManager.Status.PENDING, "");
+        activeDemolitionStep = null;
+        activeDemolition = null;
+        DemolitionManager.get().setActiveTargetPos(null);
+        if (activeDirectMine != null) {
+            activeDirectMine.cancel(mc);
+            activeDirectMine = null;
+        }
+    }
+
     private void tryDispatchNextDemolition(Minecraft mc, int activeDim) {
         DemolitionManager dm = DemolitionManager.get();
         dm.reconcileWithWorld(mc.theWorld);
         if (dm.isEmpty(activeDim)) return;
 
         BlockPos3 feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
-        DemolitionManager.DemolitionTarget next = dm.pickNextTarget(activeDim, feet);
+        DemolitionManager.DemolitionTarget next = dm.pickNextTarget(mc.theWorld, feet);
         if (next == null) return;
 
         boolean avoidAoE = RtsConfig.avoidAoEToolsForDemolition;
@@ -2451,7 +2468,7 @@ public final class TaskManager {
             activeDemolition = next;
             dm.setActiveTargetPos(next.pos);
             next.setStatus(DemolitionManager.Status.DEMOLISHING, match.diagnostic);
-            activeDemolitionStep = new MineBlockAction(next.pos, true, avoidAoE);
+            activeDemolitionStep = new MineBlockAction(next, true, avoidAoE);
             GtnhRtsMod.LOG.info("[Demolition] Dispatching surgical mine @{} ({})", next.pos, match.diagnostic);
             return;
         }
@@ -2520,7 +2537,7 @@ public final class TaskManager {
             dm.setActiveTargetPos(next.pos);
             next.setStatus(DemolitionManager.Status.DEMOLISHING,
                     RtsI18n.zhEn("徒手安全拆除", "Safe bare-hand demolition"));
-            activeDemolitionStep = new MineBlockAction(next.pos, true, avoidAoE);
+            activeDemolitionStep = new MineBlockAction(next, true, avoidAoE);
             return;
         }
 

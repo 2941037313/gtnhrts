@@ -119,7 +119,9 @@ public final class ProjectionRenderer {
 
         int activeDim = ProjectionManager.dimensionOf(mc.theWorld);
         List<GhostProjection> projections = this.frameProjections;
-        ProjectionManager.get().copyProjectionsTo(activeDim, projections);
+        boolean showProjections = ProjectionManager.get().isProjectionModeEnabled();
+        if (showProjections) ProjectionManager.get().copyProjectionsTo(activeDim, projections);
+        else projections.clear();
 
         GhostProjection hoveredExisting = null;
         BlockPos3 hoverPreviewPos = null;
@@ -193,7 +195,7 @@ public final class ProjectionRenderer {
                     }
                 }
 
-                if (toolPreviewKind == ProjectionMath.ToolPreviewKind.PLACEMENT_CYAN) {
+                if (showProjections && toolPreviewKind == ProjectionMath.ToolPreviewKind.PLACEMENT_CYAN) {
                     if (hud.isMultiblockExpandEnabled()) {
                         if (hud.hasPinnedMultiblock()) {
                             activeMbPreview = hud.getPinnedMultiblockBlueprint();

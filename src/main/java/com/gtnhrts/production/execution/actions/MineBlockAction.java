@@ -2,6 +2,7 @@ package com.gtnhrts.production.execution.actions;
 
 import com.gtnhrts.GtnhRtsMod;
 import com.gtnhrts.RtsConfig;
+import com.gtnhrts.building.projection.DemolitionManager;
 import com.gtnhrts.client.RtsI18n;
 import com.gtnhrts.mixin.early.MixinPlayerControllerMP;
 import com.gtnhrts.navigation.NavigationEngine;
@@ -85,6 +86,39 @@ public final class MineBlockAction implements IExecutionStep {
     }
 
     private boolean requireMatchedTool;
+    private DemolitionManager.DemolitionTarget original;
+    private boolean queued;
+    private net.minecraft.item.ItemStack selectedTool;
+
+    public MineBlockAction(DemolitionManager.DemolitionTarget original, boolean queued, boolean avoidAoE) {
+        this(original.pos, true, avoidAoE);
+        this.original = original;
+        this.queued = queued;
+    }
+
+    private boolean targetStillValid(Minecraft mc) {
+        if (original == null) return true;
+        DemolitionManager manager = DemolitionManager.get();
+        return (!queued || (manager.isAutoDemolishEnabled()
+                && manager.getTarget(original.dimensionId, pos) == original)) && original.validIn(mc.theWorld);
+    }
+
+    private boolean handStillSafe(Minecraft mc) {
+        var held = mc.thePlayer.getCurrentEquippedItem();
+        if ((enforceExactToolAndNoAoE || (original != null && RtsConfig.avoidAoEToolsForDemolition))
+                && GtnhToolMatcher.isAreaOfEffectTool(held)) return false;
+        if (selectedTool == null) return held == null;
+        return held != null && held.getItem() == selectedTool.getItem()
+                && (!held.getHasSubtypes() || held.getItemDamage() == selectedTool.getItemDamage())
+                && net.minecraft.item.ItemStack.areItemStackTagsEqual(selectedTool, held)
+                && (lastToolMatch == null || lastToolMatch.slot < 0 || GtnhToolMatcher.isToolStackUsable(held));
+    }
+
+    private Status unsafe(Minecraft mc) {
+        cancel(mc);
+        failureReason = RtsI18n.zhEn("拆除目标、保护或手持工具已变化，已停止 @", "Block, protection or tool changed. Stopped @") + pos;
+        return Status.FAILED;
+    }
 
     /** 临时拆回带液体的储罐时，工具失效或切换失败都不能退回徒手挖掘。 */
     MineBlockAction requireMatchedTool() {
@@ -125,8 +159,12 @@ public final class MineBlockAction implements IExecutionStep {
             failureReason = "Not in world";
             return Status.FAILED;
         }
+        if (original != null && (original.dimensionId != DemolitionManager.dimensionOf(mc.theWorld)
+                || !mc.theWorld.blockExists(pos.x, pos.y, pos.z))) return unsafe(mc);
         Block blk = mc.theWorld.getBlock(pos.x, pos.y, pos.z);
         boolean isAir = blk == null || blk.isAir(mc.theWorld, pos.x, pos.y, pos.z);
+        if (!isAir && phase != Phase.COLLECT_WAIT && phase != Phase.POST_BREAK_COOLDOWN
+                && !targetStillValid(mc)) return unsafe(mc);
 
         switch (phase) {
             case WALKING: {
@@ -232,6 +270,8 @@ public final class MineBlockAction implements IExecutionStep {
                                 mc.getNetHandler().addToSendQueue(new C03PacketPlayer.C05PacketPlayerLook(
                                         aim.rotation.yaw, aim.rotation.pitch, mc.thePlayer.onGround));
                             }
+                            if (!targetStillValid(mc) || !handStillSafe(mc)) return unsafe(mc);
+                            ((MixinPlayerControllerMP) mc.playerController).gtnhrts$syncCurrentPlayItem();
                             mc.playerController.clickBlock(pos.x, pos.y, pos.z, aim.hit.sideHit);
                             mc.thePlayer.swingItem();
                             instantSettleTicks = 0;
@@ -344,6 +384,7 @@ public final class MineBlockAction implements IExecutionStep {
             return Status.RUNNING;
         }
 
+        if (!targetStillValid(mc) || !handStillSafe(mc)) return unsafe(mc);
         // 实时超速 / 秒破风险分级处理：
         // 1) 真正的 1-tick 瞬间秒破（liveRel >= 1.0F，例如金刚杵、效率 V + 急迫 II 挖软方块）：
         //    严禁按下 CLICK_LEFT！仅发送唯一一个锁定目标坐标的 clickBlock(pos) 并转入 WAIT_INSTANT_SETTLE，
@@ -384,7 +425,7 @@ public final class MineBlockAction implements IExecutionStep {
                 mc.renderViewEntity != player,
                 mc.inGameHasFocus,
                 in.keepsPlayerView());
-        if (directControllerMode) {
+        if (directControllerMode || original != null) {
             in.setInput(InputOverrideHandler.Input.CLICK_LEFT, false);
             // 置位持续挖掘守卫标志以阻止失焦/GUI 状态下原版 resetBlockRemoving() 每 tick 清零破损进度，并在挖掘状态丢失时重发 clickBlock
             NavigationInputBridge.setBreakingBlock(
@@ -467,7 +508,8 @@ public final class MineBlockAction implements IExecutionStep {
                 return Status.FAILED;
             }
             // 软方块无对口工具回退（如无铲/斧挖泥土、木头、作物架）：主动切走任何 AoE 范围工具！
-            selectNonAoEHandSlot(mc);
+            if (!selectNonAoEHandSlot(mc)) return unsafe(mc);
+            rememberHand(player);
             equippedHotbarSlot = player.inventory.currentItem;
             startedDamagePacket = false;
             phase = Phase.MINING;
@@ -475,13 +517,15 @@ public final class MineBlockAction implements IExecutionStep {
         }
         if (match.slot == GtnhToolMatcher.SLOT_NONE) {
             // 徒手即可安全挖掘的方块：确保手中没有误握任何 AoE 范围工具！
-            selectNonAoEHandSlot(mc);
+            if (!selectNonAoEHandSlot(mc)) return unsafe(mc);
+            rememberHand(player);
             equippedHotbarSlot = player.inventory.currentItem;
             startedDamagePacket = false;
             phase = Phase.MINING;
             return Status.RUNNING;
         }
 
+        selectedTool = player.inventory.mainInventory[match.slot].copy();
         if (match.slot < 9) {
             player.inventory.currentItem = match.slot;
             // 锁定已切入的快捷栏目标工具槽位，供挖掘循环逐 tick 守护
@@ -500,13 +544,14 @@ public final class MineBlockAction implements IExecutionStep {
         }
         boolean swapped = HeadlessContainerHelper.swapMainInventoryToHotbar(mc, match.slot, hotbarSlot);
         if (!swapped) {
-            if (requireMatchedTool) {
-                failureReason = "无法切换临时储罐拆卸工具";
+            if (requireMatchedTool || enforceExactToolAndNoAoE) {
+                failureReason = "无法切换已选拆卸工具";
                 return Status.FAILED;
             }
             GtnhRtsMod.LOG.warn("[MineBlock] Failed to swap tool from inv slot {} to hotbar {} for @{}; falling back to safe non-AoE slot",
                     match.slot, hotbarSlot, pos);
-            selectNonAoEHandSlot(mc);
+            if (!selectNonAoEHandSlot(mc)) return unsafe(mc);
+            rememberHand(player);
             equippedHotbarSlot = player.inventory.currentItem;
             startedDamagePacket = false;
             phase = Phase.MINING;
@@ -520,26 +565,32 @@ public final class MineBlockAction implements IExecutionStep {
         return Status.RUNNING;
     }
 
-    private static void selectNonAoEHandSlot(Minecraft mc) {
-        if (mc == null || mc.thePlayer == null) return;
+    private void rememberHand(EntityPlayerSP player) {
+        var held = player.getCurrentEquippedItem();
+        selectedTool = held == null ? null : held.copy();
+    }
+
+    private static boolean selectNonAoEHandSlot(Minecraft mc) {
+        if (mc == null || mc.thePlayer == null) return false;
         int cur = mc.thePlayer.inventory.currentItem;
         if (cur >= 0 && cur < 9 && !GtnhToolMatcher.isAreaOfEffectTool(mc.thePlayer.inventory.mainInventory[cur])) {
-            return;
+            return true;
         }
         for (int i = 0; i < 9; i++) {
             if (mc.thePlayer.inventory.mainInventory[i] == null) {
                 mc.thePlayer.inventory.currentItem = i;
                 mc.playerController.updateController();
-                return;
+                return true;
             }
         }
         for (int i = 0; i < 9; i++) {
             if (!GtnhToolMatcher.isAreaOfEffectTool(mc.thePlayer.inventory.mainInventory[i])) {
                 mc.thePlayer.inventory.currentItem = i;
                 mc.playerController.updateController();
-                return;
+                return true;
             }
         }
+        return false;
     }
 
     private void stopBreaking(Minecraft mc) {

@@ -196,7 +196,7 @@ public final class BuildPlacementService {
                               BooleanSupplier shouldAutoClearSelectedItemWhenUnavailable,
                               Runnable requestStoragePage,
                               boolean isLocalPlayerCreative, long storageTotalCount, boolean hasStoragePageSnapshot) {
-        if (hit == null) return;
+        if (hit == null || !com.gtnhrts.building.projection.ProjectionManager.get().isProjectionModeEnabled()) return;
         // 纯客户端合规投影模式：始终创建持久化的客户端 GhostProjection，
         // 由自动合成 + 导航引擎按原版合规流程建造（零服务端作弊数据包！）。
         ItemStack proto = resolveProjectionPrototype();
@@ -221,7 +221,7 @@ public final class BuildPlacementService {
                                    Runnable requestStoragePage,
                                    boolean isLocalPlayerCreative, long storageTotalCount,
                                    boolean hasStoragePageSnapshot) {
-        if (hits == null || hits.isEmpty()) return;
+        if (hits == null || hits.isEmpty() || !com.gtnhrts.building.projection.ProjectionManager.get().isProjectionModeEnabled()) return;
         // 纯客户端合规投影模式：批量创建带弹入动画与撤销记录的 GhostProjection！
         ItemStack proto = resolveProjectionPrototype();
         if (proto == null || !(proto.getItem() instanceof ItemBlock)) {
@@ -350,7 +350,7 @@ public final class BuildPlacementService {
 
     public void interactBlockWithToolSlot(RayTraceResult hit, int toolSlot, Vec3d rayOrigin, Vec3d rayDir,
                                           Runnable beginRemoteMenuOpenGrace) {
-        if (hit == null || this.emptyHandSelected) return;
+        if (hit == null || this.emptyHandSelected || !com.gtnhrts.building.projection.ProjectionManager.get().isProjectionModeEnabled()) return;
         // 纯客户端合规投影模式：快捷栏选中方块时右键点击将创建 GhostProjection；
         // 当 BuilderScreen 处于空的 RTS 快捷栏槽位或非放置类工具时绝不触发！
         Minecraft mc = Minecraft.getMinecraft();
@@ -383,7 +383,7 @@ public final class BuildPlacementService {
 
     public void interactBlockWithPinnedItem(RayTraceResult hit, String itemId, Vec3d rayOrigin, Vec3d rayDir,
                                             Runnable beginRemoteMenuOpenGrace) {
-        if (hit == null) return;
+        if (hit == null || !com.gtnhrts.building.projection.ProjectionManager.get().isProjectionModeEnabled()) return;
         ItemStack proto = resolveProjectionPrototype();
         if (proto == null || !(proto.getItem() instanceof ItemBlock)) return;
         Minecraft mc = Minecraft.getMinecraft();

@@ -85,6 +85,46 @@ public final class ProductionLineUiApi {
                 StationRegistry.findPairedDoubleChestPos(world, pos)), store.getAllLines(), editingId);
     }
 
+    /** 玩家显式指定被动产线的输出箱和产物，不能按区域内所有箱子的内容推断。 */
+    public UiActionResult bindPassiveOutput(ProductionLine line) {
+        var store = ProductionLineStore.get();
+        store.ensureLoadedCurrent();
+        var mc = Minecraft.getMinecraft();
+        if (line == null || line.mode != ProductionLine.Mode.PASSIVE || line.region == null
+                || store.getLine(line.id) != line || mc == null || mc.thePlayer == null || mc.theWorld == null) {
+            return UiActionResult.fail(RtsI18n.zhEn("产线已变化，请重新选择", "Line changed. Select it again."));
+        }
+        var held = mc.thePlayer.getCurrentEquippedItem();
+        var sample = held == null ? null : com.gtnhrts.production.recipe.ItemKeyAdapter.fromStack(held);
+        var hit = mc.thePlayer.rayTrace(mc.playerController.getBlockReachDistance(), 1.0F);
+        if (sample == null || hit == null || hit.typeOfHit != net.minecraft.util.MovingObjectPosition.MovingObjectType.BLOCK) {
+            return UiActionResult.fail(RtsI18n.zhEn("请手持产物样品，对准区内输出箱再打开产线页",
+                    "Hold a product and aim at the output chest before opening Lines."));
+        }
+        var pos = new BlockPos3(hit.blockX, hit.blockY, hit.blockZ);
+        var station = StationRegistry.get().inspectMachineIo(mc.theWorld, pos);
+        var rules = StorageAccessConfig.get();
+        rules.ensureLoadedCurrent();
+        if (station == null || station.type != com.gtnhrts.world.StationType.STORAGE || !line.region.contains(pos)
+                || rules.isManuallyBlocked(pos) || StationRegistry.findPairedDoubleChestPos(mc.theWorld, pos) != null) {
+            return UiActionResult.fail(RtsI18n.zhEn("请对准产线内未受保护的独立输出箱", "Aim at an unprotected single chest inside the line."));
+        }
+        for (var other : store.getAllLines()) {
+            if (!other.id.equals(line.id) && (other.isInsideProtectedRegion(pos)
+                    || other.isInputPort(pos) || other.isOutputPort(pos))) {
+                return UiActionResult.fail(RtsI18n.zhEn("输出箱属于另一条产线", "Chest belongs to another line."));
+            }
+        }
+        if (!line.outputPorts.isEmpty() || !line.passiveOutputs.isEmpty()) {
+            return UiActionResult.fail(RtsI18n.zhEn("已有输出配置，已保留", "Existing output configuration preserved."));
+        }
+        var port = ProductionLine.PortBinding.filtered(pos, ProductionLine.PortRole.OUTPUT_PORT,
+                java.util.Set.of(sample.canonicalKey()), sample.displayName);
+        store.putLine(new ProductionLine(line.id, line.name, line.mode, line.region, line.machinePos,
+                line.inputPorts, List.of(port), line.blackBoxRecipes, List.of(sample), line.enabled));
+        return UiActionResult.ok(RtsI18n.zhEn("已绑定被动产物 ", "Bound passive output ") + sample.displayName + " @" + pos);
+    }
+
     UiActionResult saveMachineIo(RegionDrawDraft draft) {
         MachineIoDraft io = draft.machineIo;
         if (!io.ready()) return UiActionResult.fail(io.prompt());
@@ -143,6 +183,10 @@ public final class ProductionLineUiApi {
                     Collections.emptyList(), Collections.emptyList());
         }
         ProductionLineStore.get().putLine(line);
+        if (line.mode == ProductionLine.Mode.PASSIVE) {
+            return UiActionResult.ok(RtsI18n.zhEn("已隔离产线区域。手持产物对准输出箱，在产线页点 + 绑定",
+                    "Region protected. Hold a product, aim at the chest and use + on Lines to bind it."));
+        }
         return UiActionResult.ok(RtsI18n.zhEn("已保存产线: ", "Saved production line: ") + line.name + " (" + formatModeLabel(line.mode)
                 + ") [" + min.x + "," + min.y + "," + min.z + " -> " + max.x + "," + max.y + "," + max.z + "]");
     }

@@ -30,6 +30,8 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.Deque;
+import java.util.HashSet;
+import java.util.Set;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -605,13 +607,15 @@ public final class ProjectionManager {
     public GhostProjection addProjection(World world, BlockPos3 pos, ItemStack prototype,
                                          ForgeDirection facing, String groupLabel, boolean notifyChat) {
         if (pos == null || prototype == null || prototype.getItem() == null) return null;
-        if (world != null && matchesWorldBlock(world, pos, prototype)) {
+        boolean alreadyPlaced = world != null && matchesWorldBlock(world, pos, prototype);
+        if (alreadyPlaced && facingState(world, pos, facing) == FacingState.READY) {
             return null;
         }
         ItemKey key = ItemKeyAdapter.fromStack(prototype);
         if (key == null) return null;
         int dimId = dimensionOf(world);
         GhostProjection proj = new GhostProjection(pos, key, prototype, facing, groupLabel, dimId);
+        if (alreadyPlaced) proj.reconcileSetup(true, null);
         DimPosKey mapKey = new DimPosKey(dimId, pos);
         synchronized (this) {
             // Bug #17：绝不覆盖同一坐标处正在合成或正在放置中的活动虚影投影！
@@ -659,6 +663,30 @@ public final class ProjectionManager {
      * 批量添加一组虚影投影（来自快速建造几何体、蓝图或 GTNH Planner 整条产线），
      * 自动跳过 {@code world} 中已存在匹配目标方块的坐标。
      */
+    public record StructureResult(int matched, int conflicts, int added) {}
+
+    /** 整机先完整检查，任一位置不可用时保留原队列和撤销历史。 */
+    public synchronized StructureResult addStructure(World world, List<GhostProjection> batch, String label) {
+        int matched = 0, conflicts = 0;
+        Set<BlockPos3> seen = new HashSet<>();
+        for (var p : batch) {
+            var pos = p.pos;
+            if (pos.y < 0 || pos.y > 255 || p.dimensionId != dimensionOf(world) || !seen.add(pos)
+                    || !world.blockExists(pos.x, pos.y, pos.z) || getProjection(p.dimensionId, pos) != null
+                    || DemolitionManager.get().getTarget(p.dimensionId, pos) != null
+                    || com.gtnhrts.world.PassiveBlacklistStore.get().isBlacklisted(pos)) {
+                conflicts++;
+            } else if (matchesWorldBlock(world, pos, p.prototype)) {
+                if (facingState(world, pos, p.getDesiredFacing()) == FacingState.READY) matched++;
+            } else {
+                Block block = world.getBlock(pos.x, pos.y, pos.z);
+                if (!block.isAir(world, pos.x, pos.y, pos.z) && !block.isReplaceable(world, pos.x, pos.y, pos.z))
+                    conflicts++;
+            }
+        }
+        return new StructureResult(matched, conflicts, conflicts == 0 ? addProjectionsBatch(world, batch, label) : 0);
+    }
+
     public int addProjectionsBatch(World world, Collection<GhostProjection> batch, String groupLabel) {
         if (batch == null || batch.isEmpty()) return 0;
         int added = 0;
@@ -670,10 +698,13 @@ public final class ProjectionManager {
                 GhostProjection proj = (world != null && rawProj.dimensionId != worldDim)
                         ? rawProj.withDimension(worldDim)
                         : rawProj;
-                if (proj.setup == null && world != null && proj.prototype != null && matchesWorldBlock(world, proj.pos, proj.prototype)) {
-                    continue;
-                }
-                if (proj.setup != null && world != null && matchesWorldBlock(world, proj.pos, proj.prototype)) {
+                var existing = projections.get(new DimPosKey(proj.dimensionId, proj.pos));
+                if (existing != null && (existing.getStatus() == GhostProjection.Status.PLACING
+                        || existing.getStatus() == GhostProjection.Status.CRAFTING
+                        || existing.getStatus() == GhostProjection.Status.FETCHING)) continue;
+                if (world != null && matchesWorldBlock(world, proj.pos, proj.prototype)) {
+                    if (proj.setup == null && facingState(world, proj.pos, proj.getDesiredFacing()) == FacingState.READY)
+                        continue;
                     proj.reconcileSetup(true, world.getTileEntity(proj.pos.x, proj.pos.y, proj.pos.z));
                 }
                 projections.put(new DimPosKey(proj.dimensionId, proj.pos), proj);
@@ -829,9 +860,10 @@ public final class ProjectionManager {
                 continue;
             }
             boolean matched = p.prototype != null && matchesWorldBlock(world, p.pos, p.prototype);
-            if (p.setup != null) p.reconcileSetup(matched, matched
+            p.reconcileSetup(matched, matched && p.setup != null
                     ? world.getTileEntity(p.pos.x, p.pos.y, p.pos.z) : null);
-            if (p.setup == null && matched) {
+            if (p.setup == null && matched && p.getStatus() != GhostProjection.Status.PLACING
+                    && facingState(world, p.pos, p.getDesiredFacing()) == FacingState.READY) {
                 p.setStatus(GhostProjection.Status.DONE, "");
                 if (p.pos.equals(activeTargetPos)) {
                     activeTargetPos = null;
@@ -1006,8 +1038,8 @@ public final class ProjectionManager {
                 continue;
             }
             // A built machine still needs GUI setup. Never fetch another copy while waiting for pipe neighbors.
-            if (p.setup != null && matchesWorldBlock(world, p.pos, p.prototype)) {
-                if (p.setup.ready(world)) return p;
+            if (matchesWorldBlock(world, p.pos, p.prototype)) {
+                if (p.setup == null || p.setup.ready(world)) return p;
                 continue;
             }
             list.add(p);
@@ -1362,7 +1394,25 @@ public final class ProjectionManager {
         return false;
     }
 
-    private static int readGtMetaTileId(TileEntity te) {
+    public enum FacingState { READY, WAIT, TURN, INVALID }
+
+    /** 只对 GT 仓室和控制器使用扳手。普通单机可能被改变输出面，管道可能断开连接。 */
+    public static FacingState facingState(World world, BlockPos3 pos, ForgeDirection desired) {
+        if (desired == null || desired == ForgeDirection.UNKNOWN) return FacingState.READY;
+        var tile = world.getTileEntity(pos.x, pos.y, pos.z);
+        if (!(tile instanceof gregtech.api.interfaces.tileentity.IGregTechTileEntity gt)) return FacingState.READY;
+        var machine = gt.getMetaTileEntity();
+        if (machine == null) return FacingState.WAIT;
+        if (!(machine instanceof gregtech.api.metatileentity.implementations.MTEHatch)
+                && !(machine instanceof gregtech.api.metatileentity.implementations.MTEMultiBlockBase))
+            return FacingState.READY;
+        ForgeDirection actual = gt.getFrontFacing();
+        if (actual == null || actual == ForgeDirection.UNKNOWN) return FacingState.WAIT;
+        if (actual == desired) return FacingState.READY;
+        return gt.isValidFacing(desired) ? FacingState.TURN : FacingState.INVALID;
+    }
+
+    static int readGtMetaTileId(TileEntity te) {
         if (te == null) return -1;
         try {
             if (te instanceof gregtech.api.interfaces.tileentity.IGregTechTileEntity) {

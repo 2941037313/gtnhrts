@@ -551,6 +551,7 @@ public final class Builder3DHud {
 
     /** 当 {@link BuilderScreen} 关闭时释放当前激活的文本输入焦点与操作系统输入法（IME）会话。 */
     public void onClosed() {
+        cancelPinnedMultiblock();
         ui.releaseImeFocus();
     }
 
@@ -831,6 +832,7 @@ public final class Builder3DHud {
         if (RegionDrawDraft.getActive() != null) {
             RegionDrawDraft.clear();
         }
+        cancelPinnedMultiblock();
         activeTool = Tool.BLUEPRINT;
         bpCaptureBoxMode = true;
         activeDrawer = null;
@@ -850,7 +852,8 @@ public final class Builder3DHud {
     }
 
     public boolean hasPinnedMultiblock() {
-        return pinnedMultiblockAnchor != null && pinnedMultiblockBp != null;
+        return isMultiblockExpandEnabled() && pinnedMultiblockAnchor != null && pinnedMultiblockBp != null
+                && ProjectionManager.get().isProjectionModeEnabled();
     }
 
     public BlockPos3 getPinnedMultiblockAnchor() {
@@ -870,6 +873,11 @@ public final class Builder3DHud {
         if (anchor == null || bp == null) return;
         this.pinnedMultiblockAnchor = anchor;
         this.pinnedMultiblockBp = bp;
+        if (bp.blocks.stream().anyMatch(part -> part.facesUp)) {
+            showToast(RtsI18n.zhEn("已钉选 · 白铜线圈、LV 消声仓，橙色为外壳占位 · R 旋转 · Enter 确认",
+                    "Pinned · Cupronickel coils, LV muffler, orange casing placeholders · R rotate · Enter confirm"));
+            return;
+        }
         showToast(RtsI18n.zhEn(
                 "已钉选多方块「" + bp.displayName + "」(" + bp.sizeX + "×" + bp.sizeY + "×" + bp.sizeZ
                         + ", " + bp.blocks.size() + "块)：按 Enter 或再次右键确认投放 · R 旋转 · Esc 取消",
@@ -890,7 +898,7 @@ public final class Builder3DHud {
     }
 
     public boolean confirmPinnedMultiblock(Minecraft mc) {
-        if (pinnedMultiblockAnchor == null || pinnedMultiblockBp == null || mc == null || mc.theWorld == null) {
+        if (!hasPinnedMultiblock() || mc == null || mc.theWorld == null) {
             return false;
         }
         MultiblockStructureExtractor.MultiblockBlueprint bp = pinnedMultiblockBp;
@@ -926,14 +934,21 @@ public final class Builder3DHud {
             ItemKey resolvedKey = ItemKeyAdapter.fromStack(proto);
             if (resolvedKey == null) resolvedKey = ik;
             batch.add(new GhostProjection(
-                    wp, resolvedKey, proto, spec.isController ? ctrlFacing : ForgeDirection.UNKNOWN, groupLabel, dimId));
+                    wp, resolvedKey, proto, spec.isController ? ctrlFacing : spec.facesUp ? ForgeDirection.UP : ForgeDirection.UNKNOWN,
+                    groupLabel, dimId));
         }
-        int added = ProjectionManager.get()
-                .addProjectionsBatch(mc.theWorld, batch, groupLabel);
+        var result = ProjectionManager.get().addStructure(mc.theWorld, batch, groupLabel);
+        if (result.conflicts() > 0) {
+            showToast(RtsI18n.zhEn("结构未入队，冲突或不可用 " + result.conflicts() + " 格，已匹配 " + result.matched() + " 格",
+                    "Not queued. Blocked or unavailable " + result.conflicts() + ", matched " + result.matched()));
+            return false;
+        }
+        int added = result.added();
         cancelPinnedMultiblock();
         invalidateHudDataCaches();
         if (added > 0) {
-            String note = hatchPlaceholders == 0 ? "" : RtsI18n.zhEn(
+            String note = RtsI18n.zhEn(" · 已匹配 " + result.matched(), " · Matched " + result.matched());
+            if (hatchPlaceholders > 0) note += RtsI18n.zhEn(
                     " · " + hatchPlaceholders + " 处为外壳占位，请核对仓室和线圈",
                     " · " + hatchPlaceholders + " casing placeholders. Check hatches and coils.");
             showToast(RtsI18n.zhEn("已加入结构投影「" + bp.displayName + "」" + added + " 块",
@@ -1007,7 +1022,7 @@ public final class Builder3DHud {
         slot.itemId = id;
         slot.displayName = copy.getDisplayName();
         slot.stack = copy;
-        slot.multiblock = isLikelyMultiblock(slot.displayName);
+        slot.multiblock = MultiblockStructureExtractor.isConstructable(copy) || isLikelyMultiblock(slot.displayName);
     }
 
     private void syncHotbarWithSelectedItem() {
@@ -1466,10 +1481,10 @@ public final class Builder3DHud {
                     : RtsI18n.zhEn("左键标记 · 右键取消标记 · Ctrl + Z 撤销", "Click to mark · Right-click to unmark · Ctrl + Z undo");
             case BLUEPRINT -> selectedBpFile.isEmpty()
                     ? RtsI18n.zhEn("在蓝图库中选择蓝图，或点 + 框选建筑", "Choose a blueprint or use + to capture a build")
-                    : RtsI18n.zhEn("点击放置 · R 旋转 · Esc 取消", "Click to place · R rotate · Esc cancel");
+                    : RtsI18n.zhEn("右键钉选 · R 旋转 · 右键或 Enter 确认", "Right-click to pin · R rotate · Right-click or Enter to confirm");
             default -> hasPinnedMultiblock()
                     ? RtsI18n.zhEn("Enter 确认 · R 旋转 · Esc 取消", "Enter confirm · R rotate · Esc cancel")
-                    : RtsI18n.zhEn("右键放置 · 左键移除投影 · R 旋转", "Right-click to place · Click to remove · R rotate");
+                    : RtsI18n.zhEn("右键放置或钉选整机 · R 旋转 · P 控制任务", "Right-click to place or pin structure · R rotate · P task control");
         };
     }
 
@@ -1580,6 +1595,7 @@ public final class Builder3DHud {
 
     public void selectTool(Tool t) {
         if (t == null) return;
+        if (t != activeTool) cancelPinnedMultiblock();
         activeTool = t;
         areaBox.reset();
         projClearGuard.disarm();
@@ -2093,7 +2109,8 @@ public final class Builder3DHud {
                 }, null);
             } else {
                 String label = emptySlot ? RtsI18n.zhEn("从 NEI 或选材面板选择方块", "Choose a block in NEI or Materials")
-                        : mbBp == null ? cur.displayName : mbBp.displayName + " · " + mbBp.sizeX + "×" + mbBp.sizeY + "×" + mbBp.sizeZ;
+                        : mbBp == null ? cur.displayName + (cur.multiblock ? RtsI18n.zhEn(" · 仅控制器", " · Controller only") : "")
+                        : mbBp.displayName + " · " + mbBp.sizeX + "×" + mbBp.sizeY + "×" + mbBp.sizeZ;
                 boolean action = mbBp != null || (!emptySlot && cur.multiblock);
                 int inset = action ? 58 : 24;
                 int w = Math.min(maxW, (int) Math.ceil(fReg.width(label)) + inset);
@@ -2882,9 +2899,10 @@ public final class Builder3DHud {
         cx += facW + ctlGap;
 
         ui.icon(cx, by, size, RtsIcons.Icon.CUBE_3D, projSt.projectionModeEnabled ? "on" : "text",
-                projSt.projectionModeEnabled ? RtsI18n.zhEn("隐藏投影", "Hide projections")
+                projSt.projectionModeEnabled ? RtsI18n.zhEn("隐藏投影，已有建造任务继续执行", "Hide projections, keep existing build tasks running")
                         : RtsI18n.zhEn("显示投影", "Show projections"), mx, my, () -> {
                     projApi.toggleProjectionMode();
+                    cancelPinnedMultiblock();
                     invalidateHudDataCaches();
                 });
         cx += size + ctlGap;
@@ -3134,12 +3152,12 @@ public final class Builder3DHud {
                 saveMachineIo();
                 return true;
             }
-            if (hasPinnedMultiblock()) {
-                confirmPinnedMultiblock(Minecraft.getMinecraft());
-                return true;
-            }
             if (isAreaBoxModeActive()) {
                 confirmActiveAreaBox();
+                return true;
+            }
+            if (hasPinnedMultiblock()) {
+                confirmPinnedMultiblock(Minecraft.getMinecraft());
                 return true;
             }
             if (activeTool == Tool.BLUEPRINT && !BlueprintPanel.isCaptureModeActive() && BlueprintPanel.hasPinnedPreview()) {

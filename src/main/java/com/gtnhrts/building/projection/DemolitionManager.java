@@ -101,7 +101,20 @@ public final class DemolitionManager {
         }
     }
 
+    /** 方块注册 ID、世界 meta 和 GT 机型都要相同。不能把同一机器方块的不同机型当成一类。 */
+    record BlockIdentity(int id, int meta, int machine) {
+        static BlockIdentity read(World world, BlockPos3 pos) {
+            if (world == null || pos == null || !world.blockExists(pos.x, pos.y, pos.z)) return null;
+            Block block = world.getBlock(pos.x, pos.y, pos.z);
+            if (block == null || block.isAir(world, pos.x, pos.y, pos.z)) return null;
+            int gt = ProjectionManager.readGtMetaTileId(world.getTileEntity(pos.x, pos.y, pos.z));
+            if (gt <= 0 && "gregtech:gt.blockmachines".equals(Block.blockRegistry.getNameForObject(block))) return null;
+            return new BlockIdentity(Block.getIdFromBlock(block), world.getBlockMetadata(pos.x, pos.y, pos.z), gt);
+        }
+    }
+
     public static final class DemolitionTarget {
+        private final BlockIdentity original;
         public final BlockPos3 pos;
         public final String label;
         public final int dimensionId;
@@ -115,9 +128,19 @@ public final class DemolitionManager {
         }
 
         public DemolitionTarget(BlockPos3 pos, String label, int dimensionId) {
+            this(pos, label, dimensionId, null);
+        }
+
+        private DemolitionTarget(BlockPos3 pos, String label, int dimensionId, BlockIdentity original) {
+            this.original = original;
             this.pos = pos;
             this.label = label != null ? label : "";
             this.dimensionId = dimensionId;
+        }
+
+        public boolean validIn(World world) {
+            return original != null && dimensionId == dimensionOf(world)
+                    && original.equals(BlockIdentity.read(world, pos)) && isDemolishableWorldBlock(world, pos);
         }
 
         public Status getStatus() {
@@ -220,20 +243,20 @@ public final class DemolitionManager {
         return null;
     }
 
-    private DemolitionTarget putOrReuseInDimensionLocked(int dimensionId,
+    private DemolitionTarget putOrReuseInDimensionLocked(int dimensionId, BlockIdentity identity,
                                                          BlockPos3 pos,
                                                          String label,
                                                          boolean[] newlyAddedOut) {
         DimPosKey key = new DimPosKey(dimensionId, pos);
         DemolitionTarget existing = targets.get(key);
-        if (existing != null) {
+        if (existing != null && java.util.Objects.equals(identity, existing.original)) {
             if (existing.getStatus() == Status.FAILED) {
                 existing.resetForRetry();
             }
             if (newlyAddedOut != null && newlyAddedOut.length > 0) newlyAddedOut[0] = false;
             return existing;
         }
-        DemolitionTarget created = new DemolitionTarget(pos, label, dimensionId);
+        DemolitionTarget created = new DemolitionTarget(pos, label, dimensionId, identity);
         targets.put(key, created);
         if (newlyAddedOut != null && newlyAddedOut.length > 0) newlyAddedOut[0] = true;
         return created;
@@ -245,10 +268,11 @@ public final class DemolitionManager {
 
     public void setAutoDemolishEnabled(boolean enabled) {
         this.autoDemolishEnabled = enabled;
+        if (!enabled && activeClientWorldDimensionOrNull() != null) TaskManager.get().pauseDemolition();
     }
 
     public boolean toggleAutoDemolish() {
-        this.autoDemolishEnabled = !this.autoDemolishEnabled;
+        setAutoDemolishEnabled(!autoDemolishEnabled);
         return this.autoDemolishEnabled;
     }
 
@@ -341,17 +365,29 @@ public final class DemolitionManager {
         }
         int dimId = dimensionOf(world);
         String lbl = (world != null) ? describeWorldBlock(world, pos) : ("@" + pos);
-        return addTargetInDimension(dimId, pos, lbl, notifyChat);
+        BlockIdentity identity = BlockIdentity.read(world, pos);
+        if (world != null && identity == null) return null;
+        return enqueue(dimId, pos, lbl, notifyChat, identity);
+    }
+
+    public static DemolitionTarget directTarget(World world, BlockPos3 pos) {
+        BlockIdentity identity = BlockIdentity.read(world, pos);
+        return identity == null || !isDemolishableWorldBlock(world, pos) ? null
+                : new DemolitionTarget(pos, describeWorldBlock(world, pos), dimensionOf(world), identity);
     }
 
     /** 面向无头测试的显式维度单目标添加方法，完整记录 UndoKind.ADD 与单调递增序号。 */
     public DemolitionTarget addTargetInDimension(int dimensionId, BlockPos3 pos, String label, boolean notifyChat) {
+        return enqueue(dimensionId, pos, label, notifyChat, null);
+    }
+
+    private DemolitionTarget enqueue(int dimensionId, BlockPos3 pos, String label, boolean notifyChat, BlockIdentity identity) {
         if (pos == null) return null;
         String lbl = label != null ? label : ("@" + pos);
         DemolitionTarget dt;
         boolean[] newlyAddedOut = new boolean[1];
         synchronized (this) {
-            dt = putOrReuseInDimensionLocked(dimensionId, pos, lbl, newlyAddedOut);
+            dt = putOrReuseInDimensionLocked(dimensionId, identity, pos, lbl, newlyAddedOut);
             if (newlyAddedOut[0]) {
                 pushUndo(UndoKind.ADD, Collections.singletonList(dt));
             }
@@ -382,16 +418,12 @@ public final class DemolitionManager {
         synchronized (this) {
             for (BlockPos3 p : positions) {
                 if (p == null) continue;
-                DimPosKey key = new DimPosKey(dimId, p);
-                DemolitionTarget existing = targets.get(key);
-                if (existing != null) {
-                    putOrReuseInDimensionLocked(dimId, p, existing.label, null);
-                    continue;
-                }
                 if (world != null && !isDemolishableWorldBlock(world, p)) continue;
+                BlockIdentity identity = BlockIdentity.read(world, p);
+                if (world != null && identity == null) continue;
                 String lbl = (world != null) ? describeWorldBlock(world, p) : ("@" + p);
                 boolean[] addedFlag = new boolean[1];
-                DemolitionTarget dt = putOrReuseInDimensionLocked(dimId, p, lbl, addedFlag);
+                DemolitionTarget dt = putOrReuseInDimensionLocked(dimId, identity, p, lbl, addedFlag);
                 if (addedFlag[0]) {
                     added.add(dt);
                 }
@@ -429,8 +461,8 @@ public final class DemolitionManager {
     /** 纯客户端连锁挖掘 / 连通同种方块泛洪入队（受 {@code maxBlocks} 数量上限约束）。 */
     public int addConnectedSameBlock(World world, BlockPos3 seed, int maxBlocks, boolean notifyChat) {
         if (world == null || seed == null || !isDemolishableWorldBlock(world, seed)) return 0;
-        Block seedBlk = world.getBlock(seed.x, seed.y, seed.z);
-        int seedMeta = world.getBlockMetadata(seed.x, seed.y, seed.z);
+        BlockIdentity seedType = BlockIdentity.read(world, seed);
+        if (seedType == null) return 0;
         int cap = Math.max(1, Math.min(512, maxBlocks));
 
         List<BlockPos3> found = new ArrayList<>();
@@ -447,8 +479,7 @@ public final class DemolitionManager {
                 BlockPos3 nb = new BlockPos3(cur.x + d[0], cur.y + d[1], cur.z + d[2]);
                 if (!visited.add(nb)) continue;
                 if (nb.y < 1 || nb.y > 255) continue;
-                if (world.getBlock(nb.x, nb.y, nb.z) == seedBlk
-                        && world.getBlockMetadata(nb.x, nb.y, nb.z) == seedMeta
+                if (seedType.equals(BlockIdentity.read(world, nb))
                         && isDemolishableWorldBlock(world, nb)) {
                     q.add(nb);
                 }
@@ -531,7 +562,7 @@ public final class DemolitionManager {
                 synchronized (this) {
                     for (DemolitionTarget dt : action.snapshots) {
                         if (dt == null || dt.pos == null) continue;
-                        if (targets.remove(new DimPosKey(dt.dimensionId, dt.pos)) != null) {
+                        if (targets.remove(new DimPosKey(dt.dimensionId, dt.pos), dt)) {
                             if (dt.pos.equals(activeTargetPos)) activeTargetPos = null;
                             removed++;
                         }
@@ -549,13 +580,18 @@ public final class DemolitionManager {
                 synchronized (this) {
                     for (DemolitionTarget dt : action.snapshots) {
                         if (dt == null || dt.pos == null) continue;
+                        if (dt.original != null) {
+                            var mc = net.minecraft.client.Minecraft.getMinecraft();
+                            if (mc == null || !dt.validIn(mc.theWorld)) continue;
+                        }
+                        if (targets.putIfAbsent(new DimPosKey(dt.dimensionId, dt.pos), dt) != null) continue;
                         dt.resetForRetry();
-                        targets.put(new DimPosKey(dt.dimensionId, dt.pos), dt);
                         restored++;
                     }
                 }
                 if (restored <= 0) {
-                    continue;
+                    ProjectionManager.postHudToast(RtsI18n.zhEn("目标已变化或受保护，请重新标记", "Target changed or protected. Select again."));
+                    return false;
                 }
                 ProjectionManager.postHudToast(RtsI18n.zhEn(
                         "已恢复 " + restored + " 个拆除标记",
@@ -582,6 +618,7 @@ public final class DemolitionManager {
             if (dt.dimensionId != worldDim) {
                 continue;
             }
+            if (!world.blockExists(dt.pos.x, dt.pos.y, dt.pos.z)) continue;
             Block b = world.getBlock(dt.pos.x, dt.pos.y, dt.pos.z);
             boolean gone = b == null || b.isAir(world, dt.pos.x, dt.pos.y, dt.pos.z)
                     || b.getMaterial().isLiquid();
@@ -590,6 +627,10 @@ public final class DemolitionManager {
                 if (dt.pos.equals(activeTargetPos)) activeTargetPos = null;
                 it.remove();
                 done++;
+            } else if (!dt.validIn(world)) {
+                dt.setStatus(Status.FAILED, "目标已变化或受保护，请重新标记");
+                it.remove();
+                if (dt.pos.equals(activeTargetPos)) activeTargetPos = null;
             } else if (dt.isAutoRetryDue(now, MAX_AUTO_RETRIES)) {
                 dt.setStatus(Status.PENDING, "");
             }
@@ -738,7 +779,13 @@ public final class DemolitionManager {
     }
 
     public synchronized DemolitionTarget pickNextTarget(World world, BlockPos3 playerFeet) {
-        return pickNextTarget(dimensionOf(world), playerFeet);
+        if (world == null || !autoDemolishEnabled) return null;
+        int dim = dimensionOf(world);
+        var available = new ArrayList<DemolitionTarget>();
+        for (var dt : targets.values()) {
+            if (dt.dimensionId == dim && dt.validIn(world)) available.add(dt);
+        }
+        return ReachPriorityPolicy.pickNextTargetFromCollection(available, dim, playerFeet);
     }
 
     public synchronized DemolitionTarget pickNextTarget(BlockPos3 playerFeet) {
@@ -758,7 +805,7 @@ public final class DemolitionManager {
 
     public static boolean isDemolishableWorldBlock(World world, BlockPos3 pos) {
         if (world == null || pos == null || pos.y < 1 || pos.y > 255) return false;
-        if (PassiveBlacklistStore.get().isBlacklisted(pos)) return false;
+        if (!world.blockExists(pos.x, pos.y, pos.z) || PassiveBlacklistStore.get().isBlacklisted(pos)) return false;
         Block b = world.getBlock(pos.x, pos.y, pos.z);
         if (b == null || b.isAir(world, pos.x, pos.y, pos.z) || b.getMaterial().isLiquid()) return false;
         GtnhToolMatcher.BlockRequirement req = GtnhToolMatcher.inspectBlockRequirement(world, pos);

@@ -261,8 +261,11 @@ public final class RegionDrawDraft {
             }
             case STORAGE_WHITELIST:
                 StorageUiApi.get().addWhitelistRegion(draft.label, min, max);
-                res = UiActionResult.ok(RtsI18n.zhEn("已保存白名单仓储区「" + draft.label + "」 " + coords,
-                        "Saved whitelist storage zone \"" + draft.label + "\" " + coords));
+                String tip = config.getFilterMode() == StorageAccessConfig.StorageFilterMode.WHITELIST
+                        ? RtsI18n.zhEn(" · 可在终端巡查仓库", " · Scan storage in Terminal")
+                        : RtsI18n.zhEn(" · 仅限白名单需在工作区切换仓储模式", " · Choose whitelist mode to exclude unlisted storage");
+                res = UiActionResult.ok(RtsI18n.zhEn("已保存白名单仓储区「" + draft.label + "」",
+                        "Saved whitelist storage zone \"" + draft.label + "\"") + tip);
                 break;
             case STORAGE_BLACKLIST:
                 StorageUiApi.get().addBlacklistRegion(draft.label, min, max);

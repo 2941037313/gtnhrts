@@ -47,9 +47,16 @@ public final class MultiblockStructureExtractor {
         public final String displayName;
         public final boolean isController;
         public final boolean isOptionalHatch;
+        public final boolean facesUp;
 
         public BlockSpec(int dx, int dy, int dz, String registryId, int meta, String displayName,
                          boolean isController, boolean isOptionalHatch) {
+            this(dx, dy, dz, registryId, meta, displayName, isController, isOptionalHatch, false);
+        }
+
+        private BlockSpec(int dx, int dy, int dz, String registryId, int meta, String displayName,
+                          boolean isController, boolean isOptionalHatch, boolean facesUp) {
+            this.facesUp = facesUp;
             this.dx = dx;
             this.dy = dy;
             this.dz = dz;
@@ -139,6 +146,29 @@ public final class MultiblockStructureExtractor {
     public static final class BuiltInTemplates {
         private BuiltInTemplates() {}
 
+        /** 对齐 GT 的 main 结构与控制器偏移。整层仓室提示可能没有任何实体外壳可供推断。 */
+        static MultiblockBlueprint gtShell(ItemKey controller, ItemKey casing, ItemKey coil, ItemKey muffler) {
+            if (controller == null || casing == null || (coil == null) != (muffler == null)) return null;
+            boolean blast = coil != null;
+            List<BlockSpec> specs = new ArrayList<>();
+            int bottom = blast ? 0 : -1;
+            int top = blast ? 3 : 1;
+            for (int y = bottom; y <= top; y++) {
+                for (int x = -1; x <= 1; x++) for (int z = 0; z <= 2; z++) {
+                    boolean center = x == 0 && z == 1;
+                    boolean middle = y > bottom && y < top;
+                    if (middle && center) continue;
+                    boolean main = x == 0 && y == 0 && z == 0;
+                    boolean exhaust = blast && center && y == top;
+                    boolean heating = blast && middle;
+                    ItemKey part = main ? controller : exhaust ? muffler : heating ? coil : casing;
+                    specs.add(new BlockSpec(x, y, z, part.registryId, part.meta, part.displayName,
+                            main, !main && !exhaust && !heating, exhaust));
+                }
+            }
+            return new MultiblockBlueprint("gt5u:" + controller.canonicalKey(), controller.displayName, specs);
+        }
+
         public static MultiblockBlueprint forRegistryAndMeta(String registryId, int meta) {
             if ("Railcraft:machine.alpha".equals(registryId)) {
                 if (meta == 7) {
@@ -194,6 +224,16 @@ public final class MultiblockStructureExtractor {
         cachedLanguageCode = "";
     }
 
+    public static boolean isConstructable(ItemStack stack) {
+        try {
+            return stack != null && stack.getItem() instanceof gregtech.common.blocks.ItemMachines
+                    && gregtech.common.blocks.ItemMachines.getMetaTileEntity(stack)
+                    instanceof com.gtnewhorizon.structurelib.alignment.constructable.IConstructable;
+        } catch (LinkageError | RuntimeException ignored) {
+            return false;
+        }
+    }
+
     public static MultiblockBlueprint extract(ItemStack stack, World world) {
         if (stack == null || stack.getItem() == null) return null;
         String lang = RtsI18n.activeLanguageCode();
@@ -224,6 +264,7 @@ public final class MultiblockStructureExtractor {
             captured = StructureLibCapture.tryCapture(stack, key, world);
         } catch (Throwable t) {
             GtnhRtsMod.LOG.debug("[MultiblockExtract] Failed for {}: {}", ck, t.toString());
+            return null;
         }
         CACHE.put(ck, Optional.ofNullable(captured));
         return captured;
@@ -248,12 +289,26 @@ public final class MultiblockStructureExtractor {
         }
 
         static MultiblockBlueprint tryCapture(ItemStack stack, ItemKey controllerKey, World world) throws Exception {
+            if (!(stack.getItem() instanceof gregtech.common.blocks.ItemMachines)) return null;
             gregtech.api.interfaces.metatileentity.IMetaTileEntity template = null;
             try {
                 template = gregtech.common.blocks.ItemMachines.getMetaTileEntity(stack);
             } catch (LinkageError | RuntimeException ignored) {}
             if (!(template instanceof com.gtnewhorizon.structurelib.alignment.constructable.IConstructable)) {
                 return null;
+            }
+            // 仅为 GT 原版这两个精确类型使用固定布局，分支或自定义子类仍按其自己的 construct 提取。
+            String type = template.getClass().getName();
+            if ("gregtech.common.tileentities.machines.multi.MTEElectricBlastFurnace".equals(type)) {
+                var coil = ItemKeyAdapter.fromStack(gregtech.api.enums.ItemList.Casing_Coil_Cupronickel.get(1L));
+                var muffler = ItemKeyAdapter.fromStack(gregtech.api.enums.ItemList.Hatch_Muffler_LV.get(1L));
+                if (coil == null || muffler == null) return null;
+                return BuiltInTemplates.gtShell(controllerKey,
+                        ItemKeyAdapter.fromStack(gregtech.api.enums.ItemList.Casing_HeatProof.get(1L)), coil, muffler);
+            }
+            if ("gregtech.common.tileentities.machines.multi.MTEVacuumFreezer".equals(type)) {
+                return BuiltInTemplates.gtShell(controllerKey,
+                        ItemKeyAdapter.fromStack(gregtech.api.enums.ItemList.Casing_FrostProof.get(1L)), null, null);
             }
             gregtech.api.metatileentity.BaseMetaTileEntity dummy = new gregtech.api.metatileentity.BaseMetaTileEntity();
             dummy.setWorldObj(world);
@@ -264,7 +319,10 @@ public final class MultiblockStructureExtractor {
             if (!(fresh instanceof com.gtnewhorizon.structurelib.alignment.constructable.IConstructable)) {
                 return null;
             }
-            dummy.setMetaTileEntity(fresh);
+            // GT 的 newMetaEntity 通常只创建机型实例。buildPiece 通过反向引用取得基座和世界。
+            if (fresh == template) return null;
+            fresh.setBaseMetaTileEntity(dummy);
+            if (fresh.getBaseMetaTileEntity() != dummy || dummy.getMetaTileEntity() != fresh) return null;
             dummy.setFrontFacing(ForgeDirection.NORTH);
 
             List<CapturedCell> raw = new ArrayList<>();
@@ -274,7 +332,7 @@ public final class MultiblockStructureExtractor {
             com.gtnewhorizon.structurelib.CommonProxy capProxy = new com.gtnewhorizon.structurelib.CommonProxy() {
                 @Override
                 public void hintParticleTinted(World w, int x, int y, int z, IIcon[] icons, short[] rgb) {
-                    // 仅含贴图提示的占位符缺少实际方块/Meta 信息，直接忽略
+                    recordCell(raw, x, y - ORIGIN_Y, z, null, -1);
                 }
 
                 @Override
@@ -284,6 +342,7 @@ public final class MultiblockStructureExtractor {
 
                 @Override
                 public void hintParticle(World w, int x, int y, int z, IIcon[] icons) {
+                    recordCell(raw, x, y - ORIGIN_Y, z, null, -1);
                 }
 
                 @Override
@@ -309,11 +368,12 @@ public final class MultiblockStructureExtractor {
             Map<String, Integer> casingFreq = new HashMap<>();
             Map<String, ItemKey> casingKeyMap = new HashMap<>();
             for (CapturedCell c : raw) {
-                if (c.block == null || c.block == Blocks.air) continue;
-                if (c.block == hintBlock && c.meta >= 13) continue; // AIR(13) 空气、NOT_AIR(14) 非空气、ERROR(15) 错误标记
+                if (c.block == Blocks.air || (c.block == hintBlock && c.meta == 13)) continue;
+                if (c.block == hintBlock && c.meta > 13) return null;
                 long pk = (((long) (c.dx + 1024)) << 40) | (((long) (c.dy + 1024)) << 20) | (long) (c.dz + 1024);
+                if (c.block == null && byCoord.containsKey(pk)) continue;
                 byCoord.put(pk, c);
-                if (c.block != hintBlock) {
+                if (c.block != null && c.block != hintBlock) {
                     ItemKey ik = ItemKeyAdapter.fromStack(new ItemStack(c.block, 1, c.meta));
                     if (ik != null) {
                         String ck = ik.canonicalKey();
@@ -338,8 +398,9 @@ public final class MultiblockStructureExtractor {
                     controllerKey.registryId, controllerKey.meta, controllerKey.displayName, true, false));
             for (CapturedCell c : byCoord.values()) {
                 if (c.dx == 0 && c.dy == 0 && c.dz == 0) continue;
+                if (c.block == null) return null;
                 if (c.block == hintBlock) {
-                    if (fallbackCasing == null) continue;
+                    if (fallbackCasing == null) return null;
                     specs.add(new BlockSpec(c.dx, c.dy, c.dz,
                             fallbackCasing.registryId, fallbackCasing.meta,
                             fallbackCasing.displayName, false, true));
@@ -363,8 +424,9 @@ public final class MultiblockStructureExtractor {
         }
 
         private static void recordCell(List<CapturedCell> out, int dx, int dy, int dz, Block b, int meta) {
-            if (b == null || b == Blocks.air) return;
-            if (Math.abs(dx) > 32 || Math.abs(dy) > 32 || Math.abs(dz) > 32) return;
+            if (b == Blocks.air) return;
+            if (Math.abs(dx) > 32 || Math.abs(dy) > 32 || Math.abs(dz) > 32)
+                throw new IllegalArgumentException("Structure exceeds preview bounds");
             out.add(new CapturedCell(dx, dy, dz, b, meta));
         }
     }

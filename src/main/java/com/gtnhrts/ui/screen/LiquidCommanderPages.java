@@ -385,7 +385,9 @@ final class LiquidCommanderPages {
             int togX = delX - 34;
             int redrawX = togX - 34;
             int rebindX = redrawX - 34;
-            int textMaxW = Math.max(40, rebindX - x - 26);
+            boolean passive = pl.mode == ProductionLine.Mode.PASSIVE;
+            boolean needsOutput = passive && pl.outputPorts.isEmpty() && pl.passiveOutputs.isEmpty();
+            int textMaxW = Math.max(40, rebindX - x - 26 - (needsOutput ? 34 : 0));
 
             fBold.draw(fBold.trim(pl.name, textMaxW), x + 16, ly + 8, pal.ink);
             String mode = formatLineModeLabel(pl.mode);
@@ -408,9 +410,17 @@ final class LiquidCommanderPages {
                 area = RtsI18n.zhEn("未划区", "No region");
                 details = area;
             }
+            if (needsOutput) {
+                area = RtsI18n.zhEn("待绑定输出箱和产物", "Bind chest and product");
+                ui.icon(rebindX - 34, ly + 11, 28, RtsIcons.Icon.PLUS, "on",
+                        RtsI18n.zhEn("手持产物对准区内独立输出箱，打开此页后点击绑定", "Hold a product, aim at a single chest in the line, open this page and click to bind"),
+                        mx, my, () -> { lastLinesCacheMs = 0L; toast.accept(api.bindPassiveOutput(pl).message); });
+            } else if (passive && !pl.passiveOutputs.isEmpty() && !pl.outputPorts.isEmpty()) {
+                area = pl.passiveOutputs.get(0).displayName + " @" + pl.outputPorts.get(0).pos;
+            }
             String summary = (pl.enabled ? "" : RtsI18n.zhEn("已暂停 · ", "Paused · ")) + mode + " · " + area;
             fSub.draw(fSub.trim(summary, textMaxW), x + 16, ly + 29, pl.enabled ? pal.muted : pal.trmWarn());
-            if (hov && mx < rebindX) ui.deferTooltip(pl.name, details, mx, my);
+            if (hov && mx < rebindX - (needsOutput ? 34 : 0)) ui.deferTooltip(pl.name, details, mx, my);
 
             ui.icon(rebindX, ly + 11, 28, RtsIcons.Icon.TARGET, "text",
                     machineIo ? RtsI18n.zhEn("点选重绑外置 IO", "Rebind IO by clicking blocks")
