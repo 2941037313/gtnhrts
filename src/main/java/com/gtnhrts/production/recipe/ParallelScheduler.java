@@ -49,12 +49,13 @@ final class ParallelScheduler {
                 }
                 k = maxFluidShards;
             }
+            boolean multi = st.station != null && st.station.type == StationType.GT_MULTIBLOCK;
             boolean canSplit = k >= 2
                     && st.station != null
                     && st.batches >= 2
                     && (!fluidPrimary || st.expectedOutputCount >= 2000)
-                    && !hasAnyFluidConsumed(st.consumedInputs)
-                    && StageMetrics.durationTicks(st.recipe, st.station, st.batches) >= 400L
+                    && (multi || !hasAnyFluidConsumed(st.consumedInputs))
+                    && (multi || StageMetrics.durationTicks(st.recipe, st.station, st.batches) >= 400L)
                     && isEvenlyDivisibleByBatches(st.consumedInputs, st.batches)
                     && evenlyOut;
 
@@ -185,8 +186,6 @@ final class ParallelScheduler {
             // 强制并行协同机器通过统一的物理输入槽、副产物输出槽位（primaryOutputSlotIndex < getItemOutputSlots）与流体储罐容量校验，
             // 严禁将黄石榴石/荧石等副产物研磨阶段分片到单输出槽 LV/MV 研磨机或蒸汽研磨机多方块。
             if (!slots.fits(cand, st.recipe)) continue;
-            if (st.recipe.requiredHeat > 0 && cand.heatCapacity < st.station.heatCapacity) continue;
-
             int candRank = cand.getMachineSpeedRank();
             if (cand.type == st.station.type && cand.tier == st.station.tier && candRank == targetRank) {
                 topPeers.add(cand);
@@ -197,6 +196,31 @@ final class ParallelScheduler {
             }
         }
 
+        // A 与 B 共用输入，B 与 C 共用输出时，三台只有一个可独立派发的任务。
+        // 从实际候选中连通分组，避免因扫描顺序把 A 和 C 拆成互相等待的两单。
+        if (st.station.type == StationType.GT_MULTIBLOCK) {
+            List<WorldStation> candidates = new ArrayList<>(topPeers);
+            candidates.addAll(lowerAssistPeers);
+            Set<WorldStation> grouped = new LinkedHashSet<>();
+            for (var root : candidates) {
+                if (!grouped.add(root)) {
+                    topPeers.remove(root);
+                    lowerAssistPeers.remove(root);
+                    continue;
+                }
+                var queue = new java.util.ArrayDeque<WorldStation>();
+                queue.add(root);
+                while (!queue.isEmpty()) {
+                    WorldStation current = queue.remove();
+                    for (var next : candidates) {
+                        if (!grouped.contains(next) && current.sharesMaterialPortWith(next)) {
+                            grouped.add(next);
+                            queue.add(next);
+                        }
+                    }
+                }
+            }
+        }
         if (topPeers.size() > 2) {
             topPeers.subList(1, topPeers.size())
                     .sort(Comparator.comparingDouble(s -> s.pos.distSq(st.station.pos)));

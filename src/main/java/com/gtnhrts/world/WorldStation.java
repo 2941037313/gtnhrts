@@ -543,6 +543,27 @@ public final class WorldStation {
         return true;
     }
 
+    /** 实际每槽毫桶容量，和可同时容纳的流体种类数分开。 */
+    public int inputFluidVolume(int fallback) {
+        for (String tag : extraMachineIds) {
+            if (!tag.startsWith("gt:fl_in_mb=")) continue;
+            try {
+                int amount = Integer.parseInt(tag.substring("gt:fl_in_mb=".length()));
+                if (amount > 0) return amount;
+            } catch (NumberFormatException ignored) {}
+        }
+        return fallback;
+    }
+
+    public boolean sharesMaterialPortWith(WorldStation other) {
+        return other != null && type == StationType.GT_MULTIBLOCK && other.type == type
+                && !pos.equals(other.pos) && machineId.equals(other.machineId)
+                && (!Collections.disjoint(inputBuses, other.inputBuses)
+                    || !Collections.disjoint(inputHatches, other.inputHatches)
+                || !Collections.disjoint(outputBuses, other.outputBuses)
+                || !Collections.disjoint(outputHatches, other.outputHatches));
+    }
+
     public boolean isBlastFurnace() {
         return type == StationType.GT_MULTIBLOCK && matchesGtMap("gt.recipe.blastfurnace");
     }

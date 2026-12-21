@@ -849,14 +849,14 @@ public final class InGameRecipeSource implements IRecipeSource {
             if (!isRequestedFilledContainer(refilled, target, contained)) return;
 
             List<RecipeStep> fluidProducers = findRecipesProducing(fluidKey);
-            // Tier-0 / 蒸汽时代尚无 LV 流体装罐机时，支持直接在 GT5u 焦炉（gt.recipe.cokeoven）
+            // Tier-0 / 蒸汽时代尚无 LV 流体装罐机时，支持直接在 GT5u 和 Railcraft 焦炉
             // 内烧制原木/煤炭并用空粘土桶/铁桶/单元从焦炉输出流体槽直取满杂酚油桶。
             if ("creosote".equalsIgnoreCase(contained.getFluid().getName())
                     && contained.amount == FluidContainerRegistry.BUCKET_VOLUME) {
                 int cokeIdx = 0;
                 for (RecipeStep base : fluidProducers) {
                     if (base == null || base.kind != RecipeStep.Kind.GT_MACHINE
-                            || !"gt.recipe.cokeoven".equals(base.machineId)) {
+                            || !("gt.recipe.cokeoven".equals(base.machineId) || "railcraft:coke_oven".equals(base.machineId))) {
                         continue;
                     }
                     int[] scale = CokeOvenBucketPolicy.computeBatchAndBucketScale(base.primaryOutputCount, contained.amount);
@@ -892,9 +892,10 @@ public final class InGameRecipeSource implements IRecipeSource {
                         }
                     }
                     out.add(new RecipeStep(
-                            "coke_bucket:" + target.canonicalKey() + ":" + (cokeIdx++),
+                            "coke_bucket:" + target.canonicalKey() + ":" + ("railcraft:coke_oven".equals(base.machineId)
+                                    ? base.recipeId : Integer.toString(cokeIdx++)),
                             RecipeStep.Kind.GT_MACHINE,
-                            "gt.recipe.cokeoven",
+                            base.machineId,
                             0,
                             base.requiredCircuit,
                             Math.max(20, base.durationTicks * batches),

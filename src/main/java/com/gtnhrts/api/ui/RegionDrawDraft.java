@@ -11,7 +11,7 @@ import com.gtnhrts.world.StorageAccessConfig.AreaScope;
 import com.gtnhrts.world.StorageAccessConfig.MachineRule;
 
 /**
- * 从控制台进入 3D 框选（{@code Tool.REGION}）时，保存工作区、名单、产线或农田的用途。
+ * 保存普通视角点选和 3D 框选共用的工作区、名单、产线或农田草稿。
  *
  * <p>零 Minecraft 渲染或 LWJGL 依赖，便于单元测试在无头模式下完整验证整个生命周期。</p>
  */
@@ -217,7 +217,7 @@ public final class RegionDrawDraft {
     public static synchronized UiActionResult commitActive(BlockPos3 corner1, BlockPos3 corner2) {
         RegionDrawDraft draft = activeDraft;
         if (draft == null) {
-            return UiActionResult.fail("NO_DRAFT", RtsI18n.zhEn("当前没有待提交的 3D 区域划定草稿。", "No active 3D region selection draft to commit."));
+            return UiActionResult.fail("NO_DRAFT", RtsI18n.zhEn("当前没有待保存的选区。", "No active region selection."));
         }
         if (draft.machineIo != null) {
             UiActionResult result = ProductionLineUiApi.get().saveMachineIo(draft);
@@ -225,7 +225,7 @@ public final class RegionDrawDraft {
             return result;
         }
         if (corner1 == null || corner2 == null) {
-            return UiActionResult.fail("INVALID_REGION", RtsI18n.zhEn("请先在 3D 世界中确定两个角点后再确认保存。", "Please select both corners in the 3D world before confirming."));
+            return UiActionResult.fail("INVALID_REGION", RtsI18n.zhEn("请先选择两个角点。", "Select both corners before saving."));
         }
 
         BlockPos3[] norm = normalizeBox(corner1, corner2);
@@ -290,8 +290,7 @@ public final class RegionDrawDraft {
                 break;
             }
             case PRODUCTION_LINE:
-                if (draft.existingLineId != null && !draft.existingLineId.isEmpty()
-                        && ProductionLineUiApi.get().getLine(draft.existingLineId) != null) {
+                if (draft.isRedraw()) {
                     res = ProductionLineUiApi.get().updateLineRegion(draft.existingLineId, min, max);
                 } else {
                     res = ProductionLineUiApi.get().createLineInRegion(draft.label, draft.lineMode, min, max);
@@ -301,7 +300,7 @@ public final class RegionDrawDraft {
                 res = UiActionResult.fail("UNKNOWN_KIND", RtsI18n.zhEn("未知的区域划定类型。", "Unknown region selection kind."));
                 break;
         }
-        activeDraft = null;
+        if (res.ok) clear();
         return res;
     }
 }

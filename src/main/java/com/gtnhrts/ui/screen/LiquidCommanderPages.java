@@ -281,8 +281,13 @@ final class LiquidCommanderPages {
     //  路由 6：自动化产线
     // =========================================================================
 
+    void lineSaved() {
+        inLineName.value = "";
+        lastLinesCacheMs = 0L;
+    }
+
     void renderLines(FontRenderer fr, LiquidWidgets ui, int x, int y, int w, int h, int mx, int my,
-                     int scroll, final Consumer<String> toast, final Runnable onOpen3DRegionDraft) {
+                     int scroll, final Consumer<String> toast, Runnable onOpen3DRegionDraft, Runnable startBinding) {
         syncLanguageState();
         final ProductionLineUiApi api = RtsUiApi.lines();
         long now = System.currentTimeMillis();
@@ -314,9 +319,10 @@ final class LiquidCommanderPages {
 
         int cy = fy + 42;
         int createBtnW = 32;
-        int modeDropW = Math.min(150, Math.max(104, (w - createBtnW - 16) / 3));
-        int modeDropX = x + w - createBtnW - modeDropW - 8;
         int createBtnX = x + w - createBtnW;
+        int pickX = createBtnX - createBtnW - 6;
+        int modeDropW = Math.min(150, Math.max(104, (pickX - x - 16) / 3));
+        int modeDropX = pickX - modeDropW - 8;
         ui.drawTextInputWithIcon(inLineName, x, cy, modeDropX - x - 8, 32, RtsIcons.Icon.LINES);
         final String[] modeKeys = { "PASSIVE", "BLACK_BOX", "SINGLE_MACHINE_PROXY" };
         String[] modeLabels = { labels[1], labels[2], labels[3] };
@@ -324,28 +330,26 @@ final class LiquidCommanderPages {
         ui.drawDropdown("lines_new_mode", modeDropX, cy, modeDropW, 32, modeLabels[modeIdx], modeLabels, modeIdx, mx, my, new IntConsumer() {
             @Override public void accept(int idx) { newLineMode = modeKeys[idx]; }
         });
+        Runnable prepareLine = () -> {
+            String nm = inLineName.value.trim();
+            if (nm.isEmpty()) nm = RtsI18n.zhEn("新建产线 #", "New Line #") + (cachedAllLines.size() + 1);
+            ProductionLine.Mode mode = "BLACK_BOX".equals(newLineMode)
+                    ? ProductionLine.Mode.BLACK_BOX
+                    : ("SINGLE_MACHINE_PROXY".equals(newLineMode)
+                    ? ProductionLine.Mode.SINGLE_MACHINE_PROXY : ProductionLine.Mode.PASSIVE);
+            RegionDrawDraft.beginProductionLine(nm, mode);
+        };
+        ui.icon(pickX, cy, createBtnW, RtsIcons.Icon.TARGET, "ghost",
+                modeIdx == 2 ? RtsI18n.zhEn("点选绑定 · 机器、输入箱、输出箱", "Pick machine, input chest and output chest")
+                        : RtsI18n.zhEn("点选绑定 · 选择产线的两个对角", "Bind a line by picking two corners"),
+                mx, my, () -> { prepareLine.run(); startBinding.run(); });
         ui.icon(createBtnX, cy, createBtnW, RtsIcons.Icon.CUBE_3D, "primary",
-                modeIdx == 2 ? RtsI18n.zhEn("绑定机器、输入箱和输出箱", "Bind machine and chests")
-                        : RtsI18n.zhEn("在 3D 中划定产线", "Draw a new line in 3D"), mx, my, new Runnable() {
-            @Override
-            public void run() {
-                String nm = inLineName.value.trim();
-                if (nm.isEmpty()) nm = RtsI18n.zhEn("新建产线 #", "New Line #") + (cachedAllLines.size() + 1);
-                ProductionLine.Mode mode = "BLACK_BOX".equals(newLineMode)
-                        ? ProductionLine.Mode.BLACK_BOX
-                        : ("SINGLE_MACHINE_PROXY".equals(newLineMode)
-                        ? ProductionLine.Mode.SINGLE_MACHINE_PROXY
-                        : ProductionLine.Mode.PASSIVE);
-                RegionDrawDraft.beginProductionLine(nm, mode);
-                inLineName.value = "";
-                lastLinesCacheMs = 0L;
-                if (onOpen3DRegionDraft != null) {
+                modeIdx == 2 ? RtsI18n.zhEn("在 3D 中绑定机器、输入箱和输出箱", "Bind machine and chests in 3D")
+                        : RtsI18n.zhEn("在 3D 中划定产线", "Draw a new line in 3D"), mx, my, () -> {
+                    prepareLine.run();
+                    lineSaved();
                     onOpen3DRegionDraft.run();
-                } else {
-                    toast.accept(RtsI18n.zhEn("已准备好 3D 产线划区草稿：", "Prepared 3D line draft: ") + nm);
-                }
-            }
-        });
+                });
 
         String gq = activeGlobalFilter != null ? activeGlobalFilter.trim().toLowerCase(Locale.ROOT) : "";
         String fKey = RtsI18n.activeLanguageCode() + "|" + lineFilter + "|" + gq;
@@ -380,7 +384,8 @@ final class LiquidCommanderPages {
             int delX = x + rowW - 38;
             int togX = delX - 34;
             int redrawX = togX - 34;
-            int textMaxW = Math.max(40, redrawX - x - 26);
+            int rebindX = redrawX - 34;
+            int textMaxW = Math.max(40, rebindX - x - 26);
 
             fBold.draw(fBold.trim(pl.name, textMaxW), x + 16, ly + 8, pal.ink);
             String mode = formatLineModeLabel(pl.mode);
@@ -405,19 +410,21 @@ final class LiquidCommanderPages {
             }
             String summary = (pl.enabled ? "" : RtsI18n.zhEn("已暂停 · ", "Paused · ")) + mode + " · " + area;
             fSub.draw(fSub.trim(summary, textMaxW), x + 16, ly + 29, pl.enabled ? pal.muted : pal.trmWarn());
-            if (hov && mx < redrawX) ui.deferTooltip(pl.name, details, mx, my);
+            if (hov && mx < rebindX) ui.deferTooltip(pl.name, details, mx, my);
 
-            ui.icon(redrawX, ly + 11, 28, RtsIcons.Icon.EDIT, "text",
-                    machineIo ? RtsI18n.zhEn("重新绑定外置 IO", "Rebind IO") : RtsI18n.zhEn("重新划区", "Redraw region"), mx, my, new Runnable() {
-                @Override
-                public void run() {
-                    RegionDrawDraft.beginProductionLine(pl.id, pl.name, pl.mode);
-                    lastLinesCacheMs = 0L;
-                    if (onOpen3DRegionDraft != null) {
+            ui.icon(rebindX, ly + 11, 28, RtsIcons.Icon.TARGET, "text",
+                    machineIo ? RtsI18n.zhEn("点选重绑外置 IO", "Rebind IO by clicking blocks")
+                            : RtsI18n.zhEn("点选重划产线", "Pick new line corners"), mx, my, () -> {
+                        RegionDrawDraft.beginProductionLine(pl.id, pl.name, pl.mode);
+                        startBinding.run();
+                    });
+            ui.icon(redrawX, ly + 11, 28, RtsIcons.Icon.CUBE_3D, "text",
+                    machineIo ? RtsI18n.zhEn("在 3D 中重新绑定外置 IO", "Rebind IO in 3D")
+                            : RtsI18n.zhEn("在 3D 中重新划区", "Redraw in 3D"), mx, my, () -> {
+                        RegionDrawDraft.beginProductionLine(pl.id, pl.name, pl.mode);
+                        lastLinesCacheMs = 0L;
                         onOpen3DRegionDraft.run();
-                    }
-                }
-            });
+                    });
             ui.icon(togX, ly + 11, 28, pl.enabled ? RtsIcons.Icon.PAUSE : RtsIcons.Icon.PLAY, "text",
                     pl.enabled ? RtsI18n.zhEn("暂停产线", "Pause line") : RtsI18n.zhEn("启用产线", "Enable line"), mx, my, new Runnable() {
                 @Override public void run() { lastLinesCacheMs = 0L; toast.accept(api.setLineEnabled(pl.id, !pl.enabled).message); }
@@ -435,8 +442,8 @@ final class LiquidCommanderPages {
         ui.drawThinScrollBar(x + w - 5, listTop, listH, lScroll, vis, filtered.size());
         if (filtered.isEmpty()) {
             String hint = cachedAllLines.isEmpty()
-                    ? RtsI18n.zhEn("外置 IO 依次选机器、输入箱和输出箱。其他模式选两个角点后拖动手柄。",
-                            "For external IO, pick a machine and two chests. Otherwise pick corners and drag handles.")
+                    ? RtsI18n.zhEn("点选绑定或 3D 框选两个对角。外置 IO 依次选机器、输入箱和输出箱。",
+                            "Pick corners or draw in 3D. For external IO, pick a machine, input chest and output chest.")
                     : RtsI18n.zhEn("没有符合条件的产线", "No matching lines");
             int ey = listTop + 16;
             for (String ln : fReg.wrap(hint, w - 24, 3)) {
@@ -526,7 +533,7 @@ final class LiquidCommanderPages {
     }
 
     void renderSpecial(FontRenderer fr, LiquidWidgets ui, int x, int y, int w, int h, int mx, int my,
-                       int scroll, final Consumer<String> toast, final Runnable openFarmDraft) {
+                       int scroll, final Consumer<String> toast, Runnable openFarmDraft, Runnable startBinding) {
         syncLanguageState();
         boolean compact = h < 414;
         if (!compact) drawHeading(RtsI18n.zhEn("农业与研究", "Farming & Research"), x, y, w);
@@ -545,7 +552,7 @@ final class LiquidCommanderPages {
         int by = ty + 42;
         int bh = Math.max(200, h - (by - y));
         if ("crops".equals(specialTab)) {
-            renderCropsTab(fr, ui, x, by, w, bh, mx, my, toast, openFarmDraft);
+            renderCropsTab(fr, ui, x, by, w, bh, mx, my, toast, openFarmDraft, startBinding);
         } else if ("bees".equals(specialTab)) {
             renderBeesTab(fr, ui, x, by, w, bh, mx, my, toast);
         } else {
@@ -554,7 +561,7 @@ final class LiquidCommanderPages {
     }
 
     private void renderCropsTab(FontRenderer fr, LiquidWidgets ui, int x, int y, int w, int h, int mx, int my,
-                                final Consumer<String> toast, final Runnable openFarmDraft) {
+                                final Consumer<String> toast, Runnable openFarmDraft, Runnable startBinding) {
         final CropsUiApi crops = RtsUiApi.crops();
         final CropsNhAutoController breeder = CropsNhAutoController.get();
         cropSelection();
@@ -940,36 +947,52 @@ final class LiquidCommanderPages {
 
         CropsFarmZone main = crops.getZone(cropSelection.main);
         ui.drawTextInputWithIcon(inZoneName, rightX + 12, y + h - 82, rightW - 24, 30, RtsIcons.Icon.SPECIAL_LEAF);
+        int button = Math.min(32, main == null ? (rightW - 32) / 3 : (rightW - 40) / 5);
+        int step = button + 4;
+        int buttonsY = y + h - 42 + (32 - button) / 2;
         if (main != null) {
-            ui.icon(rightX + rightW - 44, y + h - 42, 32, RtsIcons.Icon.EDIT, "text",
-                    RtsI18n.zhEn("重划主田", "Redraw main farm"), mx, my, () -> {
-                if (breeder.isActive()) { toast.accept(RtsI18n.zhEn("请先停止育种再重划", "Stop breeding before redrawing")); return; }
+            Consumer<Runnable> redraw = open -> {
+                if (breeder.isActive()) {
+                    toast.accept(RtsI18n.zhEn("请先停止育种再重划", "Stop breeding before redrawing"));
+                    return;
+                }
                 saveCropSelection();
-                RegionDrawDraft.beginFarm(main.name,main.id);
-                openFarmDraft.run();
-            });
+                RegionDrawDraft.beginFarm(main.name, main.id);
+                open.run();
+            };
+            int lastX = rightX + rightW - 12 - button;
+            ui.icon(lastX - step, buttonsY, button, RtsIcons.Icon.TARGET, "text",
+                    RtsI18n.zhEn("点选重划主田", "Pick new main farm corners"), mx, my, () -> redraw.accept(startBinding));
+            ui.icon(lastX, buttonsY, button, RtsIcons.Icon.CUBE_3D, "text",
+                    RtsI18n.zhEn("在 3D 中重划主田", "Redraw main farm in 3D"), mx, my, () -> redraw.accept(openFarmDraft));
         }
         String name = inZoneName.value.trim().isEmpty() ? RtsI18n.zhEn("杂交农田 #", "Farm #") + (zones.size() + 1) : inZoneName.value.trim();
-        ui.icon(rightX + 12, y + h - 42, 32, RtsIcons.Icon.CUBE_3D, "primary",
-                RtsI18n.zhEn("在 3D 中框选农田", "Draw a farm in 3D"), mx, my, () -> {
-                    saveCropSelection();
-                    RegionDrawDraft.beginFarm(name,null);
-                    openFarmDraft.run();
-                });
-        ui.icon(rightX + 52, y + h - 42, 32, RtsIcons.Icon.PLUS, "ghost",
+        Runnable prepareFarm = () -> {
+            saveCropSelection();
+            RegionDrawDraft.beginFarm(name, null);
+        };
+        ui.icon(rightX + 12, buttonsY, button, RtsIcons.Icon.TARGET, "ghost",
+                RtsI18n.zhEn("点选绑定 · 农田的两个地面对角", "Pick opposite ground corners for a farm"),
+                mx, my, () -> { prepareFarm.run(); startBinding.run(); });
+        ui.icon(rightX + 12 + step, buttonsY, button, RtsIcons.Icon.CUBE_3D, "primary",
+                RtsI18n.zhEn("在 3D 中框选农田", "Draw a farm in 3D"),
+                mx, my, () -> { prepareFarm.run(); openFarmDraft.run(); });
+        ui.icon(rightX + 12 + 2 * step, buttonsY, button, RtsIcons.Icon.PLUS, "ghost",
                 RtsI18n.zhEn("在脚下新建 7×7 农田", "Create a 7×7 farm here"), mx, my, () -> {
                     BlockPos3 feet = RtsUiApi.world().getPlayerFeet();
                     if (feet == null) { toast.accept(RtsI18n.zhEn("需先进入世界", "Enter a world first")); return; }
                     saveCropSelection();
                     UiActionResult result = crops.createAndSaveZone(null,name,feet.x-3,feet.z-3,feet.x+3,feet.z+3,feet.y,null);
-                    if (result.ok) {
-                        cropSelection = CropPageState.load(CropsFarmZoneStore.get());
-                        inZoneName.value = "";
-                        lastCropsCacheMs = 0L;
-                        revealZone = true;
-                    }
+                    if (result.ok) farmSaved();
                     toast.accept(result.message);
                 });
+    }
+
+    void farmSaved() {
+        cropSelection = CropPageState.load(CropsFarmZoneStore.get());
+        inZoneName.value = "";
+        lastCropsCacheMs = 0L;
+        revealZone = true;
     }
 
     private String cropName(String id) {

@@ -291,6 +291,62 @@ public final class StorageFetchAction implements IExecutionStep {
     /** [FIX-040 / FIX-044]：当前目标存储容器内仍需作为「实体物品」保留的净定额（已扣除基地其他存储箱中的匹配实体库存）。 */
     private Map<ItemKey, Integer> reservedSolidItems = java.util.Collections.emptyMap();
     private String failureReason = "";
+    private java.util.function.Predicate<ItemStack> cellFilter;
+    private final Map<ItemKey, Integer> portions = new LinkedHashMap<>();
+    private int hatchCapacity;
+    private boolean allowWholeSmallCell;
+    private boolean rejectedPortion;
+
+    public boolean hasFluidRequest() {
+        return remainingToTake.keySet().stream().anyMatch(ItemKey::isFluid);
+    }
+
+    /** 分装发生在取料时。独立液仓不能指望一整罐在点击时自动按控制器数均分。 */
+    public void planFluidPortions(com.gtnhrts.production.recipe.ProductionPlan.PlannedStage stage,
+                                  com.gtnhrts.production.execution.MultiblockBatch group) {
+        if (stage.station == null || !stage.recipe.isMachineRecipe()) return;
+        hatchCapacity = stage.station.inputFluidVolume(0);
+        boolean bounded = com.gtnhrts.production.execution.ActiveMachineRun.hasSolidBatchLimit(stage);
+        // 和机器窗口的选料条件一致。单一流体的普通浇铸仍可用一只整单元供给不足一桶的需求。
+        allowWholeSmallCell = group == null
+            && stage.consumedInputs.keySet().stream().filter(ItemKey::isFluid).limit(2).count() == 1;
+        for (var entry : stage.consumedInputs.entrySet()) {
+            ItemKey key = entry.getKey();
+            if (!key.isFluid() || entry.getValue() <= 0) continue;
+            int portion = group == null ? entry.getValue() : group.portion(key);
+            if (!bounded || portion < entry.getValue()) portions.put(key, Math.min(portion, entry.getValue()));
+        }
+    }
+
+    private boolean fitsPortion(ItemKey key, ItemStack stack, int need) {
+        if (!key.isFluid() || !portions.containsKey(key)) return true;
+        FluidStack liquid = ItemKeyAdapter.getContainedFluid(stack);
+        if (liquid == null || liquid.amount <= 0) return false;
+        if (allowWholeSmallCell && liquid.amount <= 1000 && !ItemKeyAdapter.isBulkFluidCarrier(stack)) return true;
+        int limit = Math.min(need, portions.get(key));
+        int click = hatchCapacity > 0 ? Math.min(liquid.amount, hatchCapacity) : liquid.amount;
+        if (click <= limit && (click <= 1000 || portions.get(key) % click == 0)) return true;
+        rejectedPortion = true;
+        return false;
+    }
+
+    private boolean canDecant(ItemKey key, ItemStack stack, int need) {
+        return key.isFluid() && portions.getOrDefault(key, 0) >= 1000 && need >= 1000
+                && TankDecantAction.canPlace(stack);
+    }
+
+    private java.util.function.Predicate<ItemStack> withdrawalFilter(ItemKey key, int need) {
+        if (cellFilter != null || !key.isFluid()) return cellFilter;
+        return stack -> fitsPortion(key, stack, need) && ProductionJob.FluidContainerReservationPolicy
+                .countMatchingSolidReservation(reservedSolidItems, ItemKeyAdapter.fromStack(stack)) == 0;
+    }
+
+    /** 余液整理只允许逐件取出已核对装量的真实物品，不能走请求合成或抽屉整组提取。 */
+    public StorageFetchAction forCellReturn(java.util.function.Predicate<ItemStack> filter) {
+        this.cellFilter = filter;
+        this.checkedRequestTable = true;
+        return this;
+    }
 
     public StorageFetchAction(BlockPos3 chestPos, Map<ItemKey, Integer> neededItems) {
         this(chestPos, neededItems, null);
@@ -410,6 +466,9 @@ public final class StorageFetchAction implements IExecutionStep {
                     return Status.RUNNING;
                 }
                 TileEntity te = mc.theWorld.getTileEntity(chestPos.x, chestPos.y, chestPos.z);
+                if (cellFilter != null && (UnifiedStorageBridge.isJabbaBarrel(te)
+                        || StorageDrawerBridge.isDrawerTile(te) || UnifiedStorageBridge.isStandaloneFluidTank(te)
+                        || UnifiedStorageBridge.isGtDigitalTank(te))) return Status.DONE;
                 int side = StationRegistry.get().findHolderSide(chestPos, remainingToTake, visitedHolders);
                 if (side >= 0) {
                     holderSide = ForgeDirection.getOrientation(side);
@@ -461,6 +520,7 @@ public final class StorageFetchAction implements IExecutionStep {
                 }
                 if (wirelessRetries >= 6) {
                     failureReason = "Failed to open AE2 Wireless Terminal (check power/range/link)";
+                    storageUnavailable = true;
                     HeadlessContainerHelper.suppressLateAutoContainerOpens(1500L);
                     HeadlessContainerHelper.closeServerContainerSafely(mc);
                     return Status.FAILED;
@@ -468,6 +528,7 @@ public final class StorageFetchAction implements IExecutionStep {
                 int res = UnifiedStorageBridge.tryOpenPlayerWirelessTerminal(mc);
                 if (res < 0) {
                     failureReason = "Missing linked AE2 Wireless Terminal in inventory";
+                    storageUnavailable = true;
                     return Status.FAILED;
                 }
                 if (res > 0) {
@@ -627,6 +688,7 @@ public final class StorageFetchAction implements IExecutionStep {
                     ItemKey key = req.getKey();
                     StorageDrawerBridge.SlotMatch match = StorageDrawerBridge.findMatchingSlot(te, key);
                     if (match == null || match.storedCount <= 0) continue;
+                    if (!fitsPortion(key, match.prototype, need) && !canDecant(key, match.prototype, need)) continue;
                     int unreservedDrawerCount = match.storedCount;
                     if (key.isFluid() && reservedSolidItems != null && !reservedSolidItems.isEmpty()
                             && match.prototype != null) {
@@ -822,6 +884,11 @@ public final class StorageFetchAction implements IExecutionStep {
             case WALK_AND_OPEN: {
                 Status st = walkAction.tick(mc);
                 if (st == Status.FAILED) {
+                    if (UnifiedStorageBridge.isAe2TerminalOrChest(
+                            mc.theWorld.getTileEntity(chestPos.x, chestPos.y, chestPos.z))) {
+                        storageUnavailable = true;
+                        walkAction.cancel(mc);
+                    }
                     failureReason = walkAction.getFailureReason();
                     return Status.FAILED;
                 }
@@ -835,6 +902,10 @@ public final class StorageFetchAction implements IExecutionStep {
             case FETCHING: {
                 Container open = HeadlessContainerHelper.getOpenServerContainer(mc);
                 if (open == null || open != fetchWindow) {
+                    if (ae2LastKey != null) {
+                        failureReason = "AE2 取料后窗口已变化，尚未确认到账：" + ae2LastKey.displayName;
+                        return Status.FAILED;
+                    }
                     if (open == null && reopenAttempts < 2
                             && (lastSolidKey != null || !clicker.hasQueuedOps())
                             && mc.thePlayer.inventory.getItemStack() == null
@@ -870,6 +941,14 @@ public final class StorageFetchAction implements IExecutionStep {
 
                 // 应用能源 2（AE2）ME 终端与无线终端（ContainerMEMonitorable）专用提取路径（#74/#75）
                 if (UnifiedStorageBridge.isAe2MonitorableContainer(open)) {
+                    BlockPos3 lookedAt = StationRegistry.AE2_WIRELESS_POS.equals(chestPos) ? null : chestPos;
+                    BlockPos3 actual = UnifiedStorageBridge.openedTerminal(mc, open, lookedAt);
+                    if (actual != null && !actual.equals(chestPos)) {
+                        storageUnavailable = ae2LastKey == null;
+                        failureReason = "AE2 打开的终端与目标不符 @" + chestPos;
+                        HeadlessContainerHelper.closeServerContainerSafely(mc);
+                        return Status.FAILED;
+                    }
                     if (ae2CooldownTicks > 0) {
                         ae2CooldownTicks--;
                         return Status.RUNNING;
@@ -916,7 +995,15 @@ public final class StorageFetchAction implements IExecutionStep {
                         int before = countInPlayerMainInv(mc, key);
                         // SHIFT_CLICK 直接拉取最多 1 组进背包；PICKUP_SINGLE 拿取 1 个到鼠标光标（随后由 ensureCursorEmpty 落袋！）
                         boolean fullStack = itemsNeeded >= 16;
-                        if (UnifiedStorageBridge.tryWithdrawFromOpenAe2Terminal(mc, open, key, fullStack, need)) {
+                        boolean sent = UnifiedStorageBridge.tryWithdrawFromOpenAe2Terminal(mc, open, key,
+                                fullStack, need, withdrawalFilter(key, need));
+                        // 先选适合直接投料的单元。没有合适的小容器时，才取一只可安全落地分装的储罐。
+                        if (!sent && rejectedPortion && key.isFluid() && cellFilter == null) {
+                            sent = UnifiedStorageBridge.tryWithdrawFromOpenAe2Terminal(mc, open, key, false, need,
+                                    stack -> canDecant(key, stack, need) && ProductionJob.FluidContainerReservationPolicy
+                                            .countMatchingSolidReservation(reservedSolidItems, ItemKeyAdapter.fromStack(stack)) == 0);
+                        }
+                        if (sent) {
                             if (!loggedOpen) {
                                 loggedOpen = true;
                                 GtnhRtsMod.LOG.info("[StorageFetch] AE2 Terminal@{} withdrawing {}x {} (allowFullStack={})",
@@ -931,10 +1018,20 @@ public final class StorageFetchAction implements IExecutionStep {
                             return Status.RUNNING;
                         }
                     }
+                    if (cellFilter != null && !fetchedAnything) {
+                        if (++syncWaitTicks >= 10) phase = Phase.CLOSING;
+                        return Status.RUNNING;
+                    }
                     for (Map.Entry<ItemKey, Integer> req : remainingToTake.entrySet()) {
                         if (req.getValue() <= 0) continue;
                         // ME 列表可能分多包到达；等到同步窗口结束再报告缺少的实物。
                         if (++syncWaitTicks < AE2_SYNC_TIMEOUT_TICKS) return Status.RUNNING;
+                        if (rejectedPortion && req.getKey().isFluid()) {
+                            storageUnavailable = true;
+                            failureReason = "AE2 中没有适合分仓投料的容器：" + req.getKey().displayName;
+                            break;
+                        }
+                        storageUnavailable = true;
                         failureReason = (req.getKey().isFluid() ? "AE2 中没有可提取的已装液容器：" : "AE2 无法提取：")
                                 + req.getKey().displayName;
                         break;
@@ -1051,7 +1148,8 @@ public final class StorageFetchAction implements IExecutionStep {
                         return Status.RUNNING;
                     }
                     FluidStack available = tankFs != null ? tankFs : ItemKeyAdapter.toFluidStack(nextFluidKey, 1000);
-                    Slot emptyContainerSlot = findEmptyFluidContainerGuiSlot(slots, available);
+                    Slot emptyContainerSlot = findEmptyFluidContainerGuiSlot(slots, available,
+                            Math.min(nextFluidNeed, portions.getOrDefault(nextFluidKey, nextFluidNeed)));
                     if (emptyContainerSlot == null) {
                         if (!fetchedAnything) {
                             storageUnavailable = true;
@@ -1060,7 +1158,8 @@ public final class StorageFetchAction implements IExecutionStep {
                         phase = Phase.CLOSING;
                         return Status.RUNNING;
                     }
-                    int cellsNeeded = Math.max(1, 1 + (nextFluidNeed - 1) / 1000);
+                    int cellsNeeded = ItemKeyAdapter.isBulkFluidCarrier(emptyContainerSlot.getStack())
+                            ? 1 : Math.max(1, 1 + (nextFluidNeed - 1) / 1000);
                     int moveCnt = Math.min(emptyContainerSlot.getStack().stackSize, cellsNeeded);
                     GtnhRtsMod.LOG.info("[StorageFetch] GT tank@{} inserting {}x empty container to fill {} mB {}",
                             chestPos, moveCnt, nextFluidNeed, nextFluidKey.displayName);
@@ -1132,8 +1231,7 @@ public final class StorageFetchAction implements IExecutionStep {
                     // 2) FIX-010：严格跳过彻底无法合成的残损工具，并在箱内存在多把同类工具时一次性挑出剩余耐久最高的那把！
                     Slot chosenSlot = null;
                     int chosenMaxFluidContainers = Integer.MAX_VALUE;
-                    boolean chosenIsPartialUfc = false;
-                    int bestSmallFluidMb = Integer.MAX_VALUE;
+                    long bestFluidScore = -1L;
                     long bestToolRetentionScore = -1L;
                     Map<ItemKey, Integer> storageSolidTotals = null;
                     if (key.isFluid() && reservedSolidItems != null && !reservedSolidItems.isEmpty()) {
@@ -1153,6 +1251,9 @@ public final class StorageFetchAction implements IExecutionStep {
                         if (holderSide != null && !s.canTakeStack(mc.thePlayer)) continue;
                         if (ToolSet1710.isUnusableForCrafting(st)) continue;
                         if (!ItemKeyAdapter.stackMatches(st, key)) continue;
+                        if (cellFilter != null && !cellFilter.test(st)) continue;
+                        boolean direct = fitsPortion(key, st, need);
+                        if (!direct && !canDecant(key, st, need)) continue;
                         if (key.isFluid()) {
                             int maxAllowFromSlot = st.stackSize;
                             if (storageSolidTotals != null && !storageSolidTotals.isEmpty()) {
@@ -1166,25 +1267,11 @@ public final class StorageFetchAction implements IExecutionStep {
                             if (maxAllowFromSlot <= 0) {
                                 continue; // FIX-040：该满流体单元已作为实体固体原料被其他工序锁定，禁止作为通用流体搬走
                             }
-                            boolean isPartialUfc = ItemKeyAdapter.isPartialFluidContainer(st);
-                            net.minecraftforge.fluids.FluidStack fs = ItemKeyAdapter.getContainedFluid(st);
-                            int perCellMb = (fs != null && fs.amount > 0) ? fs.amount : 1000;
-                            if (isPartialUfc && perCellMb == need) {
+                            long score = direct ? ItemKeyAdapter.fluidSupplyScore(st, need) : 0;
+                            if (score > bestFluidScore) {
+                                bestFluidScore = score;
                                 chosenSlot = s;
                                 chosenMaxFluidContainers = maxAllowFromSlot;
-                                chosenIsPartialUfc = true;
-                                break;
-                            }
-                            if (need < 1000 && perCellMb >= need && perCellMb < bestSmallFluidMb
-                                    && (isPartialUfc || !chosenIsPartialUfc)) {
-                                bestSmallFluidMb = perCellMb;
-                                chosenSlot = s;
-                                chosenMaxFluidContainers = maxAllowFromSlot;
-                                chosenIsPartialUfc = isPartialUfc;
-                            } else if (chosenSlot == null || (isPartialUfc && !chosenIsPartialUfc)) {
-                                chosenSlot = s;
-                                chosenMaxFluidContainers = maxAllowFromSlot;
-                                chosenIsPartialUfc = isPartialUfc;
                             }
                         } else if (st.getMaxStackSize() <= 1 || st.isItemStackDamageable() || st.hasTagCompound()) {
                             // 对单件/带耐久/带 NBT 的工具或特殊组件按保留分择优挑选最佳状态的一件
@@ -1223,9 +1310,9 @@ public final class StorageFetchAction implements IExecutionStep {
                         if (key.isFluid()) {
                             net.minecraftforge.fluids.FluidStack fs = ItemKeyAdapter.getContainedFluid(st);
                             int perCellMb = (fs != null && fs.amount > 0) ? fs.amount : 1000;
-                            int cellsNeeded = Math.max(1, (need + perCellMb - 1) / perCellMb);
+                            int cellsNeeded = 1 + (need - 1) / perCellMb;
                             takeItems = Math.min(Math.min(maxFit, chosenMaxFluidContainers), cellsNeeded);
-                            satisfiedAmount = takeItems * perCellMb;
+                            satisfiedAmount = (int) Math.min(Integer.MAX_VALUE, (long) takeItems * perCellMb);
                         } else {
                             takeItems = Math.min(need, maxFit);
                             satisfiedAmount = takeItems;
@@ -1344,7 +1431,8 @@ public final class StorageFetchAction implements IExecutionStep {
             if (need <= 0 || !ItemKeyAdapter.stackMatches(sample, key)) continue;
             if (key.isFluid()) {
                 FluidStack fluid = ItemKeyAdapter.getContainedFluid(sample);
-                if (fluid == null || fluid.amount <= 0) continue;
+                if (fluid == null || fluid.amount <= 0 || (!fitsPortion(key, sample, need)
+                        && !canDecant(key, sample, need))) continue;
                 need = (need - 1) / fluid.amount + 1;
                 if (reservedSolidItems != null) {
                     int hold = ProductionJob.FluidContainerReservationPolicy.countMatchingSolidReservation(
@@ -1428,20 +1516,27 @@ public final class StorageFetchAction implements IExecutionStep {
     }
 
     /** 在已打开容器的玩家槽位中查找可放入 GT 超级缸 0 号输入槽灌装的空流体容器（优先通用流体单元 UFC，FIX-069）。 */
-    private static Slot findEmptyFluidContainerGuiSlot(ContainerSlotAdapter slots, FluidStack fluid) {
+    private Slot findEmptyFluidContainerGuiSlot(ContainerSlotAdapter slots, FluidStack fluid, int need) {
         Slot fallback = null;
+        Slot large = null;
+        int bestFill = 0;
         for (Slot ps : slots.playerSlots) {
             ItemStack st = ps.getStack();
             if (st == null || st.getItem() == null || st.stackSize <= 0) continue;
+            if (ProductionJob.FluidContainerReservationPolicy.countMatchingSolidReservation(
+                    reservedSolidItems, ItemKeyAdapter.fromStack(st)) > 0) continue;
+            if (ItemKeyAdapter.isBulkFluidCarrier(st)) {
+                int fill = TankContainerFill.bulkFillAmount(st, fluid, need, false);
+                if (fill > bestFill) {
+                    large = ps;
+                    bestFill = fill;
+                }
+                continue;
+            }
             if (TankContainerFill.check(st, fluid, false) == TankContainerFill.UNAVAILABLE) continue;
-            if (ItemKeyAdapter.isPartialFluidContainer(st)) {
-                return ps;
-            }
-            if (fallback == null) {
-                fallback = ps;
-            }
+            if (fallback == null || ItemKeyAdapter.isPartialFluidContainer(st)) fallback = ps;
         }
-        return fallback;
+        return large != null ? large : fallback;
     }
 
     private static int countPlayerSpaceFor(ContainerSlotAdapter slots, ItemStack sample) {
@@ -1571,7 +1666,7 @@ public final class StorageFetchAction implements IExecutionStep {
             if (!ItemKeyAdapter.stackMatches(st, key)) continue;
             if (key.isFluid()) {
                 net.minecraftforge.fluids.FluidStack fs = ItemKeyAdapter.getContainedFluid(st);
-                if (fs != null) total += fs.amount * st.stackSize;
+                if (fs != null) total = (int) Math.min(Integer.MAX_VALUE, total + (long) fs.amount * st.stackSize);
             } else {
                 total += st.stackSize;
             }

@@ -12,6 +12,12 @@ public interface IExecutionStep {
         FAILED
     }
 
+    /** 直接从机器排液的步骤。取用仓库或生产线端口库存不能作为回收依据。 */
+    interface FluidCollector extends IExecutionStep {
+        com.gtnhrts.production.execution.ActiveMachineRun getRun();
+        int drainedFluidMb(String fluidName);
+    }
+
     Status tick(Minecraft mc);
 
     String getStatusText();

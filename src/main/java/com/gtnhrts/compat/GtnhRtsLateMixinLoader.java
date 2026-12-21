@@ -30,6 +30,9 @@ public final class GtnhRtsLateMixinLoader implements ILateMixinLoader {
         }
         // 启动环境尚未确定时，不加载依赖客户端类的库存与配方钩子。
         if (FMLLaunchHandler.side() != Side.CLIENT) return mixins;
+        if (loadedMods.contains("gregtech")) {
+            mixins.add("gt.MixinControllerStatus");
+        }
         if (loadedMods.contains("appliedenergistics2")) {
             mixins.add("ae2.MixinPacketMEInventoryUpdate");
         }

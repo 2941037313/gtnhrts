@@ -28,6 +28,7 @@ import net.minecraft.client.gui.GuiScreen;
 import net.minecraft.item.ItemStack;
 import net.minecraft.util.StatCollector;
 import net.minecraftforge.fluids.FluidStack;
+import org.lwjgl.input.Keyboard;
 import org.lwjgl.opengl.GL11;
 
 import java.util.ArrayList;
@@ -35,12 +36,14 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * R 按当前产物下单，S 为配方树中待选择的节点指定当前配方。
+ * R 按当前产物下单，S 为配方树中待选择的节点指定当前配方。按住 Alt 可从当前配方导入样板草稿。
  */
 public final class RtsRecipeButton extends GuiRecipeButton {
     private static final int BUTTON_ID_OFFSET = 320;
     private final boolean resolveMode;
     private final boolean importPattern;
+    private boolean resolveMismatch;
+    private boolean importOnPress;
 
     public RtsRecipeButton(RecipeHandlerRef handlerRef, int x, int y, boolean resolveMode) {
         this(handlerRef, x, y, resolveMode, false);
@@ -52,14 +55,32 @@ public final class RtsRecipeButton extends GuiRecipeButton {
         this.resolveMode = resolveMode;
     }
 
+    void markResolveMismatch() {
+        resolveMismatch = true;
+        enabled = false;
+    }
+
+    private boolean showImport() {
+        return importPattern || (Keyboard.isCreated()
+                && (Keyboard.isKeyDown(Keyboard.KEY_LMENU) || Keyboard.isKeyDown(Keyboard.KEY_RMENU)));
+    }
+
+    @Override
+    public void drawButton(Minecraft mc, int mouseX, int mouseY) {
+        boolean importing = showImport();
+        if (resolveMismatch) enabled = importing;
+        displayString = importing ? "+" : resolveMode ? "S" : "R";
+        super.drawButton(mc, mouseX, mouseY);
+    }
+
     @Override
     protected void drawContent(Minecraft mc, int mouseX, int mouseY, boolean mouseOver) {
         GL11.glColor4f(1.0F, 1.0F, 1.0F, this.enabled ? 1.0F : 0.45F);
-        String glyph = importPattern ? "+" : resolveMode ? "S" : "R";
+        String glyph = displayString;
         int color;
         if (!this.enabled) {
             color = 0xFF777777;
-        } else if (resolveMode) {
+        } else if (resolveMode && !"+".equals(glyph)) {
             color = mouseOver ? 0xFF66FF88 : 0xFF44CC66;
         } else {
             color = mouseOver ? 0xFF66EEFF : 0xFF33C8F0;
@@ -71,7 +92,20 @@ public final class RtsRecipeButton extends GuiRecipeButton {
     }
 
     @Override
+    public boolean mousePressed(Minecraft mc, int mouseX, int mouseY) {
+        boolean importing = showImport();
+        if (resolveMismatch) enabled = importing;
+        boolean pressed = super.mousePressed(mc, mouseX, mouseY);
+        importOnPress = pressed && importing;
+        return pressed;
+    }
+
+    @Override
     public void mouseReleased(int mouseX, int mouseY) {
+        // 点击 + 后即使先松开 Alt 也不能误下单或改动正在手选的配方。
+        boolean importing = importOnPress || showImport();
+        importOnPress = false;
+        if (resolveMismatch) enabled = importing;
         if (!this.enabled || !this.visible || handlerRef == null || handlerRef.handler == null) return;
         if (!RtsRecipeButtonHandler.ButtonPolicy.isInsideBounds(
                 mouseX, mouseY, this.xPosition, this.yPosition, this.width, this.height)) {
@@ -93,7 +127,7 @@ public final class RtsRecipeButton extends GuiRecipeButton {
             cardOutKey = ItemKey.smelteryFluid(cardOutKey.getFluidName(), cardOutKey.displayName);
         }
 
-        if (importPattern) {
+        if (importing) {
             String pin = resolvePinSpec(handlerRef, machineId, cardOutKey, null);
             if (pin == null) {
                 MuoniumIslandBridge.publishNotice(RtsI18n.zhEn("无法导入样板", "Cannot import pattern"),
@@ -183,8 +217,8 @@ public final class RtsRecipeButton extends GuiRecipeButton {
 
     @Override
     public List<String> handleTooltip(List<String> currenttip) {
-        if (importPattern) {
-            currenttip.add(RtsI18n.zhEn("导入 RTS 样板草稿", "Import into RTS pattern editor"));
+        if (showImport()) {
+            currenttip.add("\u00a7b" + RtsI18n.zhEn("导入 RTS 样板草稿", "Import RTS pattern draft"));
             return currenttip;
         }
         if (resolveMode) {
@@ -201,6 +235,8 @@ public final class RtsRecipeButton extends GuiRecipeButton {
                             RtsRecipeButtonHandler.ButtonPolicy.TOOLTIP_HINT_ZH,
                             RtsRecipeButtonHandler.ButtonPolicy.TOOLTIP_HINT_EN)));
         }
+        currenttip.add("\u00a77" + RtsI18n.zhEn("按住 Alt 显示 +，导入 RTS 样板草稿",
+                "Hold Alt to show + and import an RTS pattern draft"));
         return currenttip;
     }
 

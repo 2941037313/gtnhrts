@@ -911,13 +911,18 @@ public final class Builder3DHud {
             return Boolean.compare(a.isController, b.isController);
         });
         List<GhostProjection> batch = new ArrayList<>(sorted.size());
+        int hatchPlaceholders = 0;
         for (MultiblockStructureExtractor.BlockSpec spec : sorted) {
+            if (spec.isOptionalHatch) hatchPlaceholders++;
             int[] off = MultiblockStructureExtractor.PureMath.rotateOffset(
                     spec.dx, spec.dy, spec.dz, rot);
             BlockPos3 wp = new BlockPos3(base.x + off[0], base.y + liftY + off[1], base.z + off[2]);
             ItemKey ik = ItemKey.of(spec.registryId, spec.meta, spec.displayName);
             ItemStack proto = ItemKeyAdapter.toStack(ik, 1);
-            if (proto == null) continue;
+            if (proto == null) {
+                showToast(RtsI18n.zhEn("未加入建造队列，无法识别材料 ", "Build not queued. Unknown material ") + spec.displayName);
+                return false;
+            }
             ItemKey resolvedKey = ItemKeyAdapter.fromStack(proto);
             if (resolvedKey == null) resolvedKey = ik;
             batch.add(new GhostProjection(
@@ -928,12 +933,15 @@ public final class Builder3DHud {
         cancelPinnedMultiblock();
         invalidateHudDataCaches();
         if (added > 0) {
-            showToast(RtsI18n.zhEn(
-                    "已打包投放整机任务「" + bp.displayName + "」(" + added + " 个方块，自动合成+建造)",
-                    "Queued multiblock '" + bp.displayName + "' (" + added + " blocks, auto-craft + build)"));
+            String note = hatchPlaceholders == 0 ? "" : RtsI18n.zhEn(
+                    " · " + hatchPlaceholders + " 处为外壳占位，请核对仓室和线圈",
+                    " · " + hatchPlaceholders + " casing placeholders. Check hatches and coils.");
+            showToast(RtsI18n.zhEn("已加入结构投影「" + bp.displayName + "」" + added + " 块",
+                    "Queued structure '" + bp.displayName + "' (" + added + " blocks)") + note);
             MuoniumIslandBridge.publishNotice(
-                    RtsI18n.zhEn("整机建造任务", "Multiblock Build"),
-                    bp.displayName + RtsI18n.zhEn(" (" + added + "块)", " (" + added + " blocks)"), "ok");
+                    RtsI18n.zhEn("结构投影任务", "Structure projection"),
+                    bp.displayName + RtsI18n.zhEn(" (" + added + "块)", " (" + added + " blocks)") + note,
+                    hatchPlaceholders > 0 ? "warn" : "ok");
             return true;
         }
         showToast(RtsI18n.zhEn(

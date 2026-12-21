@@ -1,0 +1,364 @@
+package com.gtnhrts.production.execution.actions;
+
+import com.gtnhrts.compat.GtStorageTank;
+import com.gtnhrts.compat.UnifiedStorageBridge;
+import com.gtnhrts.navigation.NavigationEngine;
+import com.gtnhrts.navigation.control.InputOverrideHandler;
+import com.gtnhrts.production.execution.GtnhToolMatcher;
+import com.gtnhrts.production.execution.HeadlessContainerHelper;
+import com.gtnhrts.production.execution.ProductionInventory;
+import com.gtnhrts.production.execution.ProductionJob.FluidContainerReservationPolicy;
+import com.gtnhrts.production.execution.TaskManager;
+import com.gtnhrts.production.execution.gui.ContainerSlotAdapter;
+import com.gtnhrts.production.execution.gui.GuiClickDriver;
+import com.gtnhrts.production.recipe.ItemKey;
+import com.gtnhrts.production.recipe.ItemKeyAdapter;
+import com.gtnhrts.world.BlockPos3;
+import com.gtnhrts.world.StationRegistry;
+import com.gtnhrts.world.StorageAccessConfig;
+import com.gtnhrts.world.WorldStation;
+import gregtech.api.interfaces.tileentity.IGregTechTileEntity;
+import net.minecraft.client.Minecraft;
+import net.minecraft.inventory.Container;
+import net.minecraft.item.ItemStack;
+import net.minecraft.tileentity.TileEntity;
+import net.minecraft.util.AxisAlignedBB;
+import net.minecraft.util.ChatComponentText;
+import net.minecraftforge.common.util.ForgeDirection;
+import net.minecraftforge.fluids.FluidStack;
+
+import java.util.Map;
+
+/** 在独立仓无法直接接受一整罐时，用真实储罐容器槽装一轮单元，然后带着罐回到原仓。 */
+final class TankDecantAction implements IExecutionStep {
+    private enum Phase { PREPARE, FETCH, EQUIP, PLACE, CONFIRM, OPEN, FILL, REMOVE, PICKUP }
+    private final ItemStack tank;
+    private final FluidStack fluid;
+    private final ItemKey empty = ItemKeyAdapter.getUniversalFluidCellKey();
+    private final int reservedCells;
+    private final int requestedCells;
+    private final BlockPos3 destination;
+    private final GuiClickDriver clicks = new GuiClickDriver();
+    private Phase phase = Phase.PREPARE;
+    private IExecutionStep child;
+    private BlockPos3 pos;
+    private TileEntity placed;
+    private net.minecraft.world.World placementWorld;
+    private Container window;
+    private int tick, hotbar, previousSlot, quantity, beforeFilled, beforeTanks;
+    private boolean inserted;
+    private String failure = "";
+
+    private TankDecantAction(ItemStack source, FluidStack contents, int need, int reserved, BlockPos3 destination) {
+        tank = source.copy();
+        tank.stackSize = 1;
+        fluid = contents.copy();
+        requestedCells = Math.min(64, Math.min(need, contents.amount) / 1000);
+        reservedCells = reserved;
+        this.destination = destination;
+    }
+
+    static boolean canPlace(ItemStack stack) {
+        if (stack == null || !(stack.getItem() instanceof gregtech.common.blocks.ItemMachines)
+                || !ItemKeyAdapter.isBulkFluidCarrier(stack)) return false;
+        // 只放置拆回时会把流体写入物品 NBT 的 GT 数字罐及 GT++ 分级罐。
+        var tag = stack.getTagCompound();
+        return tag == null || (!tag.getBoolean("mVoidFluidFull") && !tag.getBoolean("mVoidOverflow"));
+    }
+
+    static TankDecantAction select(Minecraft mc, String name, int need, Map<ItemKey, Integer> reserved,
+                                   BlockPos3 destination) {
+        if (need < 1000 || mc.thePlayer.capabilities.isCreativeMode) return null;
+        for (var stack : ProductionInventory.slots(mc.thePlayer.inventory.mainInventory)) {
+            if (!canPlace(stack)) continue;
+            var fs = ItemKeyAdapter.getContainedFluid(stack);
+            if (fs == null || fs.amount <= need || !fs.getFluid().getName().equalsIgnoreCase(name)) continue;
+            if (FluidContainerReservationPolicy.countMatchingSolidReservation(reserved, ItemKeyAdapter.fromStack(stack)) > 0) continue;
+            int keep = FluidContainerReservationPolicy.countMatchingSolidReservation(reserved,
+                    ItemKeyAdapter.getUniversalFluidCellKey());
+            return new TankDecantAction(stack, fs, need, keep, destination);
+        }
+        return null;
+    }
+
+    private int countFilled(Minecraft mc) {
+        int result = 0;
+        for (var stack : ProductionInventory.slots(mc.thePlayer.inventory.mainInventory)) {
+            var fs = FluidDisposeAction.filledUniversalCell(stack);
+            if (fs != null && fs.amount == 1000 && fs.isFluidEqual(fluid)) result += stack.stackSize;
+        }
+        return result;
+    }
+
+    private int countTanks(Minecraft mc, int mb) {
+        int count = 0;
+        for (var stack : ProductionInventory.slots(mc.thePlayer.inventory.mainInventory)) {
+            if (stack == null || !tank.isItemEqual(stack)) continue;
+            FluidStack contents = ItemKeyAdapter.getContainedFluid(stack);
+            if (mb == 0 ? contents == null : contents != null && contents.amount == mb && contents.isFluidEqual(fluid)) {
+                count += stack.stackSize;
+            }
+        }
+        return count;
+    }
+
+    private int usableCells(Minecraft mc) {
+        return Math.max(0, ProductionInventory.countSolidIncludingCursor(mc, empty) - reservedCells);
+    }
+
+    private static boolean permitted(BlockPos3 p) {
+        var rules = StorageAccessConfig.get();
+        return rules.isMachinePartPermitted(p) && !rules.isManuallyBlocked(p);
+    }
+
+    private static InputOverrideHandler.AimHit support(Minecraft mc, BlockPos3 p) {
+        var world = mc.theWorld;
+        if (!world.blockExists(p.x, p.y, p.z) || !world.isAirBlock(p.x, p.y, p.z)
+                || !permitted(p) || !permitted(p.offset(0, -1, 0)) || !world.checkNoEntityCollision(AxisAlignedBB.getBoundingBox(
+                p.x, p.y, p.z, p.x + 1, p.y + 1, p.z + 1))) return null;
+        BlockPos3 floor = p.offset(0, -1, 0);
+        if (!world.isSideSolid(floor.x, floor.y, floor.z, ForgeDirection.UP)
+                || !world.getBlock(floor.x, floor.y, floor.z).isOpaqueCube()) return null;
+        // 不连上相邻的管道、漏斗、仓室或自动输出面。
+        for (var side : ForgeDirection.VALID_DIRECTIONS) {
+            if (world.getTileEntity(p.x + side.offsetX, p.y + side.offsetY, p.z + side.offsetZ) != null) return null;
+        }
+        return InputOverrideHandler.findReachableBlockSideHit(mc, floor, ForgeDirection.UP, false);
+    }
+
+    private static BlockPos3 findSite(Minecraft mc) {
+        var feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
+        for (int d = 1; d <= 3; d++) {
+            for (int dx = -d; dx <= d; dx++) for (int dz = -d; dz <= d; dz++) {
+                if (Math.max(Math.abs(dx), Math.abs(dz)) != d) continue;
+                var p = feet.offset(dx, 0, dz);
+                if (support(mc, p) != null) return p;
+            }
+        }
+        return null;
+    }
+
+    private boolean sameTank(Minecraft mc) {
+        var current = mc.theWorld.getTileEntity(pos.x, pos.y, pos.z);
+        return current == placed && current instanceof IGregTechTileEntity gt && !current.isInvalid()
+                && gt.getMetaTileID() == tank.getItemDamage() && UnifiedStorageBridge.isGtDigitalTank(current);
+    }
+
+    private Status fail(Minecraft mc, String reason) {
+        failure = reason + (pos == null ? "" : "，分装位置 " + pos);
+        if (child != null) child.cancel(mc);
+        clicks.clear();
+        if (window != null && window == HeadlessContainerHelper.getOpenServerContainer(mc)) {
+            HeadlessContainerHelper.closeServerContainerSafely(mc);
+        }
+        return Status.FAILED;
+    }
+
+    private void next(Phase phase) {
+        this.phase = phase;
+        tick = 0;
+    }
+
+    @Override
+    public Status tick(Minecraft mc) {
+        if (mc == null || mc.theWorld == null || mc.thePlayer == null) return Status.FAILED;
+        tick++;
+        var player = mc.thePlayer;
+        var inventory = player.inventory.mainInventory;
+        if (placementWorld != null && mc.theWorld != placementWorld) return fail(mc, "分装期间世界发生了变化");
+        if (player.capabilities.isCreativeMode || (pos != null && !permitted(pos))) {
+            return fail(mc, "当前无法安全操作临时储罐");
+        }
+        switch (phase) {
+            case PREPARE -> {
+                if (HeadlessContainerHelper.isServerContainerOpen(mc)) {
+                    if (tick > 30) return fail(mc, "无法关闭原机器窗口");
+                    HeadlessContainerHelper.closeServerContainerSafely(mc);
+                    return Status.RUNNING;
+                }
+                previousSlot = player.inventory.currentItem;
+                boolean wrench = false;
+                for (var st : ProductionInventory.slots(inventory)) {
+                    if (GtnhToolMatcher.isToolStackUsable(st) && GtnhToolMatcher.collectToolClasses(st).contains("wrench")
+                            && !GtnhToolMatcher.isAreaOfEffectTool(st)) wrench = true;
+                }
+                if (!wrench) return fail(mc, "临时分装需要一把可用的单方块扳手");
+                if (usableCells(mc) == 0) {
+                    var registry = StationRegistry.get();
+                    for (var source : registry.findStoragesContaining(empty)) {
+                        if (registry.isAutomationBufferStorage(mc.theWorld, source)) continue;
+                        int available = registry.getStoredCountIn(source, empty);
+                        if (available > 0) {
+                            child = new StorageFetchAction(source, Map.of(empty, Math.min(requestedCells, available)), destination);
+                            next(Phase.FETCH);
+                            return Status.RUNNING;
+                        }
+                    }
+                    return fail(mc, "分装需要空通用流体单元 (no empty Fluid Cells available)");
+                }
+                next(Phase.EQUIP);
+            }
+            case FETCH -> {
+                Status result = child.tick(mc);
+                if (result == Status.RUNNING) return result;
+                if (result == Status.FAILED || usableCells(mc) == 0) return fail(mc, "分装未取到空通用流体单元");
+                child = null;
+                next(Phase.EQUIP);
+            }
+            case EQUIP -> {
+                if (tick > 30) return fail(mc, "分装容器或背包没有同步");
+                if (HeadlessContainerHelper.isServerContainerOpen(mc) || player.inventory.getItemStack() != null) return Status.RUNNING;
+                if (ProductionInventory.freeSlots(mc) < 1) return fail(mc, "请给分装和收回储罐留一个空格");
+                int index = -1;
+                for (int i = 0; i < ProductionInventory.limit(inventory); i++) {
+                    if (inventory[i] != null && tank.isItemEqual(inventory[i])
+                            && ItemStack.areItemStackTagsEqual(tank, inventory[i])) { index = i; break; }
+                }
+                if (index < 0) return fail(mc, "待分装的储罐已变化");
+                hotbar = index;
+                if (index >= 9) {
+                    hotbar = 8;
+                    while (hotbar >= 0 && TaskManager.isReservedProductionHotbarSlot(hotbar)) hotbar--;
+                    if (hotbar < 0 || !HeadlessContainerHelper.swapMainInventoryToHotbar(mc, index, hotbar)) {
+                        return fail(mc, "无法安全切换储罐");
+                    }
+                    hotbar = player.inventory.currentItem;
+                }
+                player.inventory.currentItem = hotbar;
+                mc.playerController.updateController();
+                next(Phase.PLACE);
+            }
+            case PLACE -> {
+                if (tick < 4) return Status.RUNNING;
+                var held = player.getCurrentEquippedItem();
+                if (held == null || !tank.isItemEqual(held) || !ItemStack.areItemStackTagsEqual(tank, held)
+                        || player.inventory.getItemStack() != null) return fail(mc, "待放置的储罐发生了变化");
+                quantity = Math.min(usableCells(mc), requestedCells);
+                placementWorld = mc.theWorld;
+                if (quantity <= 0) return fail(mc, "用于分装的单元已变化");
+                pos = findSite(mc);
+                if (pos == null) return fail(mc, "附近没有可触及且与其他机器隔开的临时分装空位");
+                var hit = support(mc, pos);
+                if (hit == null) return fail(mc, "临时分装位置已变化");
+                beforeFilled = countFilled(mc);
+                beforeTanks = countTanks(mc, fluid.amount);
+                NavigationEngine.get().input().faceInteraction(player, hit.rotation);
+                HeadlessContainerHelper.markAutoNonGuiInteraction(250L);
+                boolean ok = InputOverrideHandler.withInteractionLook(player, hit.rotation,
+                        () -> InputOverrideHandler.rightClickBlockWithSneak(mc, held, pos.x, pos.y - 1,
+                                pos.z, 1, hit.hit.hitVec, true));
+                if (!ok) return fail(mc, "无法放置临时储罐");
+                next(Phase.CONFIRM);
+            }
+            case CONFIRM -> {
+                if (tick > 60) return fail(mc, "无法核实刚放置的储罐，已停止操作");
+                if (tick < 8 || countTanks(mc, fluid.amount) != beforeTanks - 1) return Status.RUNNING;
+                placed = mc.theWorld.getTileEntity(pos.x, pos.y, pos.z);
+                if (!sameTank(mc)) return Status.RUNNING;
+                var current = UnifiedStorageBridge.readGtDigitalTank(placed);
+                if (current != null && (!current.isFluidEqual(fluid) || current.amount != fluid.amount)) {
+                    return fail(mc, "临时储罐的液体与原容器不符");
+                }
+                var tool = GtnhToolMatcher.selectBestToolFromInventory(player, mc.theWorld, pos, true);
+                if (tool.slot < 0 || !tool.matchedExactToolAndLevel) return fail(mc, "没有匹配该储罐的安全拆卸工具");
+                child = new WalkAndOpenAction(pos, "临时储罐分装", destination);
+                next(Phase.OPEN);
+            }
+            case OPEN -> {
+                if (!sameTank(mc)) return fail(mc, "临时储罐已变化");
+                Status result = child.tick(mc);
+                if (result == Status.FAILED) return fail(mc, child.getFailureReason());
+                if (result == Status.DONE) {
+                    child = null;
+                    window = HeadlessContainerHelper.getOpenServerContainer(mc);
+                    next(Phase.FILL);
+                }
+            }
+            case FILL -> {
+                if (!sameTank(mc) || window == null || window != HeadlessContainerHelper.getOpenServerContainer(mc)
+                        || !GtStorageTank.matchesWindow(window, placed)) return fail(mc, "临时储罐窗口已变化");
+                if (tick > 100 + 12 * quantity) return fail(mc, "分装未确认，请检查罐内单元");
+                if (!clicks.isIdle() || !clicks.ensureCursorEmpty(mc, window)) {
+                    clicks.tick(mc);
+                    return Status.RUNNING;
+                }
+                if (tick < 6 || HeadlessContainerHelper.isAsyncSlotSyncPending(window, tick)) return Status.RUNNING;
+                var slots = ContainerSlotAdapter.inspect(window, WorldStation.storage(pos, "临时储罐"), placed);
+                if (slots.storageSlots.size() != 2) return Status.RUNNING;
+                var in = slots.storageSlots.get(0);
+                var out = slots.storageSlots.get(1);
+                if (in.getSlotIndex() != GtStorageTank.INPUT || out.getSlotIndex() != GtStorageTank.OUTPUT)
+                    return fail(mc, "临时储罐槽位不符");
+                if (!inserted) {
+                    if (in.getHasStack() || out.getHasStack()) return fail(mc, "临时储罐内已有其他物品");
+                    for (var source : slots.playerSlots) {
+                        if (!source.getHasStack() || !ItemKeyAdapter.stackMatches(source.getStack(), empty)
+                                || !ItemKeyAdapter.isEmptyFluidContainer(source.getStack())) continue;
+                        quantity = Math.min(quantity, Math.min(usableCells(mc), source.getStack().stackSize));
+                        if (quantity <= 0) return fail(mc, "没有可用于分装的空单元");
+                        clicks.enqueueMoveExact(window, source, in, quantity);
+                        inserted = true;
+                        return Status.RUNNING;
+                    }
+                    return fail(mc, "没有可用于分装的空单元");
+                }
+                if (out.getHasStack()) {
+                    var actual = FluidDisposeAction.filledUniversalCell(out.getStack());
+                    if (actual == null || actual.amount != 1000 || !fluid.isFluidEqual(actual))
+                        return fail(mc, "分装单元内的液体或装量不符");
+                    clicks.enqueueShiftClick(window, out.slotNumber);
+                    return Status.RUNNING;
+                }
+                if (in.getHasStack() || countFilled(mc) - beforeFilled != quantity) return Status.RUNNING;
+                HeadlessContainerHelper.closeServerContainerSafely(mc);
+                beforeTanks = countTanks(mc, fluid.amount - quantity * 1000);
+                next(Phase.REMOVE);
+            }
+            case REMOVE -> {
+                if (HeadlessContainerHelper.isServerContainerOpen(mc)) {
+                    if (tick > 25) return fail(mc, "无法安全关闭临时储罐");
+                    return Status.RUNNING;
+                }
+                if (child == null) {
+                    if (!sameTank(mc) || ProductionInventory.freeSlots(mc) < 1)
+                        return fail(mc, "储罐已变化或没有空间收回储罐");
+                    child = new MineBlockAction(pos, true, true).requireMatchedTool();
+                }
+                if (!mc.theWorld.isAirBlock(pos.x, pos.y, pos.z) && !sameTank(mc))
+                    return fail(mc, "临时储罐被替换，已停止拆卸");
+                Status result = child.tick(mc);
+                if (result == Status.FAILED) return fail(mc, child.getFailureReason());
+                if (result == Status.DONE) {
+                    child = null;
+                    next(Phase.PICKUP);
+                }
+            }
+            case PICKUP -> {
+                if (mc.theWorld.isAirBlock(pos.x, pos.y, pos.z)
+                        && countTanks(mc, fluid.amount - quantity * 1000) == beforeTanks + 1) {
+                    StationRegistry.get().forgetTemporaryTank(mc.theWorld, pos);
+                    player.inventory.currentItem = previousSlot;
+                    mc.playerController.updateController();
+                    return Status.DONE;
+                }
+                if (tick > 60) return fail(mc, "未确认已收回原储罐和剩余液体，请检查掉落物");
+            }
+        }
+        return Status.RUNNING;
+    }
+
+    @Override public String getStatusText() {
+        return "分装 " + fluid.getFluid().getName() + " × " + (quantity > 0 ? quantity : requestedCells)
+                + (pos == null ? " 单元" : " 单元 @" + pos);
+    }
+
+    @Override public String getFailureReason() { return failure; }
+
+    @Override public void cancel(Minecraft mc) {
+        if (child != null) child.cancel(mc);
+        clicks.clear();
+        if (pos != null && mc != null && mc.thePlayer != null) {
+            mc.thePlayer.addChatMessage(new ChatComponentText("[RTS] 分装中断，请检查临时储罐或掉落物 @" + pos));
+        }
+    }
+}

@@ -166,7 +166,7 @@ public final class RtsRecipeButtonHandler {
             }
             case KEEP_RESOLVE_DISABLED: {
                 RtsRecipeButton btn = new RtsRecipeButton(ref, x, y, true);
-                btn.enabled = false;
+                btn.markResolveMismatch();
                 event.buttonList.add(btn);
                 break;
             }

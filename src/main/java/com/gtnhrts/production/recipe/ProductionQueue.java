@@ -72,7 +72,7 @@ public final class ProductionQueue {
         }
 
         public void setCount(int count) {
-            if (isToolUpgrade()) return;
+            if (isToolUpgrade() || INSTANCE.executing.test(this)) return;
             int next = Math.max(1, Math.min(maxAllowedCount(target), count));
             if (next == this.count) return;
             this.count = next;
@@ -128,6 +128,12 @@ public final class ProductionQueue {
     private static final ProductionQueue INSTANCE = new ProductionQueue();
 
     private final List<QueueEntry> entries = new ArrayList<>();
+    private java.util.function.Predicate<QueueEntry> executing = row -> false;
+
+    /** 只在客户端队列绑定执行器。临时预览队列仍可独立使用。 */
+    public void protectExecutingEntries(java.util.function.Predicate<QueueEntry> predicate) {
+        executing = java.util.Objects.requireNonNull(predicate);
+    }
     /** 按产出物品规范化键记录的用户锁定 machineId 或 recipeId（从 NEI 界面点击指定）。 */
     private final Map<String, String> pinnedRecipes = new LinkedHashMap<>();
     private File manualPinsFile;
@@ -340,7 +346,7 @@ public final class ProductionQueue {
         if (key == null || count <= 0) return -1;
         for (int i = 0; i < entries.size(); i++) {
             QueueEntry e = entries.get(i);
-            if (e.canMerge(key)) {
+            if (e.canMerge(key) && !executing.test(e)) {
                 updateCount(i, count);
                 selectedIndex = i;
                 return i;
@@ -370,7 +376,8 @@ public final class ProductionQueue {
         if (key == null || delta <= 0) return -1;
         for (int i = 0; i < entries.size(); i++) {
             QueueEntry e = entries.get(i);
-            if (e.canMerge(key)) {
+            if (e.canMerge(key) && !executing.test(e)
+                    && delta <= QueueEntry.maxAllowedCount(key) - e.getCount()) {
                 adjustCount(i, delta);
                 selectedIndex = i;
                 return i;
@@ -503,6 +510,7 @@ public final class ProductionQueue {
 
     private void updateCount(int index, int count) {
         QueueEntry entry = entries.get(index);
+        if (executing.test(entry)) return;
         int previous = entry.getCount();
         entry.setCount(count);
         if (previous != entry.getCount()) invalidateFrom(index + 1);

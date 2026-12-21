@@ -35,9 +35,11 @@ record RecipeMenuRow(String station, String details, List<Cell> inputs, Cell out
                     circuit = in.circuitNumber;
                     continue;
                 }
-                ItemKey key = in.alternatives.isEmpty() ? null : in.alternatives.get(0);
+                ItemKey iron = in.plainIronAlternative();
+                ItemKey key = iron != null ? iron : in.alternatives.isEmpty() ? null : in.alternatives.get(0);
                 String name = key == null ? in.label : key.displayName;
-                if (in.alternatives.size() > 1) name += zhEn(" 等可替代材料", " or equivalent");
+                if (iron != null) name += zhEn(" · 选用时锁定", " · Fixed when selected");
+                else if (in.alternatives.size() > 1) name += zhEn(" 等可替代材料", " or equivalent");
                 inputs.add(Cell.item(key, in.count, in.nonConsumed, name));
             }
         } else {

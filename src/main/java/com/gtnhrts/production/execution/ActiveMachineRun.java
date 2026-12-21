@@ -38,6 +38,8 @@ public final class ActiveMachineRun {
     public final Map<ItemKey, Integer> remainingFluidsToLoad = new LinkedHashMap<>();
     public final List<ItemKey> catalystsToLoad = new ArrayList<>();
     public final List<ItemKey> catalystsLoaded = new ArrayList<>();
+    // 投料和收料是不同的动作，模具位置必须跟着工序保存。
+    public final Map<ItemKey, BlockPos3> catalystBuses = new LinkedHashMap<>();
 
     /** 投料前用实际手里的物品查询熔炉。GT 熔炉会把烧炼产物做一次矿辞统一。 */
     public String smeltingMismatch(ItemStack input) {
@@ -93,7 +95,29 @@ public final class ActiveMachineRun {
     public final Map<BlockPos3, OutputBox> outputBoxes = new LinkedHashMap<>();
     /** 共用输入、分开输出时，记录每条输出总线和对应控制器。取物时还要复查权限和原有数量。 */
     public final Map<BlockPos3, BlockPos3> sharedFurnaceBuses = new LinkedHashMap<>();
+    public MultiblockBatch parallel;
+    /** 其他独立派发的工序仍需相同液体时，本次不能提前把它们的份额倒入当前机器。 */
+    public final java.util.Set<String> sharedFluidDemand = new java.util.HashSet<>();
+    public final Map<BlockPos3, Map<String, Integer>> initialHatchFluids = new LinkedHashMap<>();
+    public final Map<BlockPos3, Map<String, Integer>> pouredHatchFluids = new LinkedHashMap<>();
     public boolean outputBoxesChecked;
+    // 本工序目标可能只是中间件。恢复快照按整单目标计数，清理时收到的同名旧货也要扣掉。
+    ItemKey orderTarget;
+    int previousTargetGained;
+    public boolean checkingOldOutputs;
+    private int previousTargetBefore = -1;
+
+    public void beforePreviousOutput(Minecraft mc) {
+        if (orderTarget != null) previousTargetBefore = JobRecoveryManager.countTargetInInventory(mc, orderTarget);
+    }
+
+    public void confirmPreviousOutput(Minecraft mc) {
+        if (previousTargetBefore < 0) return;
+        int now = JobRecoveryManager.countTargetInInventory(mc, orderTarget);
+        previousTargetGained += Math.max(0, now - previousTargetBefore);
+        previousTargetBefore = -1;
+    }
+
     public BlockPos3 inaccessibleOutputBox;
     /** [FIX-059]：是否已在首次装料前采样记录过机器输入流体槽的常备初始存量。 */
     public boolean recordedInitialInputTanks;
@@ -194,6 +218,23 @@ public final class ActiveMachineRun {
         this.catalystsToLoad.addAll(stage.requiredTools);
     }
 
+    /** 仅按批次实际消耗的固体才能限产。编程电路和模具属于 requiredTools。 */
+    public boolean hasSolidBatchLimit() {
+        return hasSolidBatchLimit(stage);
+    }
+
+    public static boolean hasSolidBatchLimit(ProductionPlan.PlannedStage stage) {
+        var inventoryOnly = stage.recipe.inventoryOnlyContainer();
+        for (var entry : stage.consumedInputs.entrySet()) {
+            ItemKey key = entry.getKey();
+            if (key.isFluid() || key.isSmelteryFluid() || entry.getValue() < Math.max(1, stage.batches)) continue;
+            if (inventoryOnly != null && inventoryOnly.accepts(key)) continue;
+            if (stage.requiredTools.stream().noneMatch(tool -> tool.matches(key) || key.matches(tool))) return true;
+        }
+        return false;
+    }
+
+
     /** 产量达标只表示可以停止投料。收回本轮模具和尾料后，调度器才能释放机器。 */
     public boolean isComplete() {
         return collectedOutput >= stage.expectedOutputCount;
@@ -206,6 +247,7 @@ public final class ActiveMachineRun {
 
     public boolean canReleaseStation() {
         if (!isComplete()) return false;
+        if (boundLine == null && isMultiblock()) return catalystsLoaded.isEmpty();
         if (boundLine != null || assignedStation == null || assignedStation.type != StationType.GT_SINGLEBLOCK) return true;
         return !outputBlockedByInventory && catalystsLoaded.isEmpty() && (!isDirectSolidifier() || solidifierSettled);
     }
@@ -251,6 +293,10 @@ public final class ActiveMachineRun {
             if (furnace.isBurning()) return true;
             return mc.theWorld.getBlock(tpos.x, tpos.y, tpos.z)
                     == net.minecraft.init.Blocks.lit_furnace;
+        }
+        if (parallel != null) for (WorldStation member : parallel.members) {
+            BlockPos3 p = member.pos;
+            if (GtMachineInspector.isMachineActive(mc.theWorld.getTileEntity(p.x, p.y, p.z))) return true;
         }
         return GtMachineInspector.isMachineActive(te);
     }

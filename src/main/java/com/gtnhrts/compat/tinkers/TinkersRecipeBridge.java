@@ -2766,6 +2766,18 @@ public final class TinkersRecipeBridge {
         }
     }
 
+    /** 无容量读数表示还未收到燃料槽同步，不将反射失败或未知容量解释为缺燃料。 */
+    public static boolean confirmedEmptyFuel(TileEntity controller) {
+        if (controller == null || !isSmelteryAvailable() || !clsSmelteryLogic.isInstance(controller)) return false;
+        try {
+            return clsSmelteryLogic.getField("fuelCapacity").getInt(controller) > 0
+                    && fFuelAmount.getInt(controller) <= 0 && fUseTime.getInt(controller) <= 0
+                    && !isSmelteryActive(controller);
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError ignored) {
+            return false;
+        }
+    }
+
     public static int getSmelteryFuelAmount(TileEntity smelteryTe) {
         if (smelteryTe == null || !isSmelteryAvailable() || !clsSmelteryLogic.isInstance(smelteryTe)) return 0;
         try {

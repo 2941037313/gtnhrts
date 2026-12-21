@@ -26,10 +26,12 @@ import java.util.Objects;
 
 import static com.gtnhrts.production.execution.actions.IExecutionStep.Status;
 
-/** 自动输出箱和并联高炉的分散输出总线。投料前先开界面采样，收货时只取新增的目标产物。 */
+/** 投料前收取本组空闲机器的旧成品。外接箱只读采样，收货时只取新增的目标产物。 */
 final class AdjacentOutput {
     private final GuiClickDriver clicks = new GuiClickDriver();
     private final ArrayDeque<BlockPos3> queue = new ArrayDeque<>();
+    private final Map<BlockPos3, WorldStation> preflightBuses = new LinkedHashMap<>();
+    final IdleOutputCleanup oldOutputs = new IdleOutputCleanup();
     private WalkAndOpenAction walk;
     private Container window;
     private int wait, beforeMove = -1;
@@ -70,9 +72,13 @@ final class AdjacentOutput {
 
     private static boolean stillLinked(Minecraft mc, ActiveMachineRun run, BlockPos3 bus, BlockPos3 controller) {
         WorldStation peer = StationRegistry.get().getRecoveryStation(controller);
-        return peer != null && peer.isBlastFurnace() && peer.outputBuses.contains(bus)
-                && (controller.equals(run.assignedStation.pos) || run.assignedStation.sharesBlastInputWith(peer))
-                && GtMachineInspector.isBlastOutputBus(mc.theWorld, peer, bus)
+        return peer != null && peer.outputBuses.contains(bus)
+                && (controller.equals(run.assignedStation.pos)
+                    || (run.parallel != null && run.parallel.members.stream().anyMatch(m -> m.pos.equals(controller)))
+                    || run.assignedStation.sharesBlastInputWith(peer))
+                && StorageAccessConfig.get().isPublicStationPermitted(peer, null)
+                && GtMachineInspector.liveItemBus(mc.theWorld, peer, bus, false)
+                && (!peer.isBlastFurnace() || GtMachineInspector.isBlastOutputBus(mc.theWorld, peer, bus))
                 && GtMachineInspector.bindingLive(mc.theWorld, controller);
     }
 
@@ -84,10 +90,22 @@ final class AdjacentOutput {
             run.sharedFurnaceBuses.clear();
             run.inaccessibleOutputBox = null;
             var station = run.assignedStation;
+            if (!run.loadedOnce && run.boundLine == null && station.type == StationType.GT_MULTIBLOCK) {
+                var members = run.parallel == null ? List.of(station) : run.parallel.members;
+                for (var member : members) {
+                    for (var bus : member.outputBuses) preflightBuses.putIfAbsent(bus, member);
+                }
+                queue.addAll(preflightBuses.keySet());
+            }
             if (!run.loadedOnce && run.boundLine == null && !run.stage.recipe.primaryOutput.isFluid()) {
                 Collection<BlockPos3> sources = station.type == StationType.GT_MULTIBLOCK ? station.outputBuses
                         : station.type == StationType.GT_SINGLEBLOCK ? List.of(station.getTelemetryPos()) : List.of();
-                if (station.isBlastFurnace() && !station.inputBuses.isEmpty()) {
+                if (run.parallel != null) {
+                    for (var member : run.parallel.members) for (var bus : member.outputBuses) {
+                        run.sharedFurnaceBuses.putIfAbsent(bus, member.pos);
+                    }
+                    sources = run.sharedFurnaceBuses.keySet();
+                } else if (station.isBlastFurnace() && !station.inputBuses.isEmpty()) {
                     var peers = StationRegistry.get().getStationsOfType(StationType.GT_MULTIBLOCK);
                     run.sharedFurnaceBuses.putAll(splitOutputs(station, peers));
                     if (!run.sharedFurnaceBuses.isEmpty()) sources = run.sharedFurnaceBuses.keySet();
@@ -95,10 +113,10 @@ final class AdjacentOutput {
                 for (var source : sources) {
                     if (run.sharedFurnaceBuses.containsKey(source)) {
                         run.outputBoxes.put(source, new ActiveMachineRun.OutputBox(source, null, -1));
-                        queue.add(source);
+                        if (!preflightBuses.containsKey(source)) queue.add(source);
                     }
                     var box = GtMachineInspector.getAutoOutputAdjacentInventoryPos(mc.theWorld, source);
-                    if (box == null || run.outputBoxes.containsKey(box)) continue;
+                    if (box == null || run.outputBoxes.containsKey(box) || preflightBuses.containsKey(box)) continue;
                     var partner = StationRegistry.findPairedDoubleChestPos(mc.theWorld, box);
                     if (partner != null && run.outputBoxes.containsKey(partner)) continue;
                     if (!readable(mc, run, box, partner)) {
@@ -125,10 +143,17 @@ final class AdjacentOutput {
         if (queue.isEmpty()) return Status.DONE;
         BlockPos3 box = queue.element();
         var info = run.outputBoxes.get(box);
-        BlockPos3 controller = run.sharedFurnaceBuses.get(info.source());
-        boolean bus = controller != null && box.equals(info.source());
-        if (controller != null && !stillLinked(mc, run, info.source(), controller)) {
-            return fail(mc, "并联高炉或总线权限已变化 @" + info.source());
+        WorldStation owner = sampling ? preflightBuses.get(box) : null;
+        if (owner == null && info == null) return fail(mc, "输出位置已变化 @" + box);
+        BlockPos3 controller = owner == null ? run.sharedFurnaceBuses.get(info.source()) : owner.pos;
+        boolean bus = owner != null || (controller != null && box.equals(info.source()));
+        if (owner != null && (!GtMachineInspector.liveItemBus(mc.theWorld, owner, box, false)
+                || !StorageAccessConfig.get().isPublicStationPermitted(owner, null)
+                || !GtMachineInspector.bindingLive(mc.theWorld, owner.pos))) {
+            return fail(mc, "机器输出总线或权限已变化 @" + box);
+        }
+        if (owner == null && controller != null && !stillLinked(mc, run, info.source(), controller)) {
+            return fail(mc, "并联控制器或总线权限已变化 @" + info.source());
         }
         if (!bus && (!box.equals(GtMachineInspector.getAutoOutputAdjacentInventoryPos(mc.theWorld, info.source()))
                 || !Objects.equals(info.partner(), StationRegistry.findPairedDoubleChestPos(mc.theWorld, box))
@@ -137,7 +162,7 @@ final class AdjacentOutput {
         }
         if (window == null) {
             if (walk == null) walk = new WalkAndOpenAction(box,
-                    bus ? "核对并联高炉输出总线" : sampling ? "核对输出箱库存" : "收取自动输出", bus ? controller : info.source());
+                bus ? "核对机器输出总线" : sampling ? "核对输出箱库存" : "收取自动输出", bus ? controller : info.source());
             Status status = walk.tick(mc);
             if (status == Status.FAILED) return fail(mc, walk.getFailureReason());
             if (status != Status.DONE) return Status.RUNNING;
@@ -153,7 +178,7 @@ final class AdjacentOutput {
                 window = null;
                 return Status.RUNNING;
             }
-            return fail(mc, (bus ? "并联高炉输出总线已关闭 @" : "输出箱已关闭 @") + box);
+            return fail(mc, (bus ? "并联机器输出总线已关闭 @" : "输出箱已关闭 @") + box);
         }
         if (!clicks.isIdle() || !clicks.ensureCursorEmpty(mc, window)) {
             clicks.tick(mc);
@@ -164,8 +189,14 @@ final class AdjacentOutput {
         var slots = ContainerSlotAdapter.inspect(window, null, tile);
         List<Slot> outputs = bus ? slots.machineOutputSlots : slots.storageSlots;
         if (outputs.isEmpty() || slots.craftResultSlot != null
-                || (tile instanceof TileEntityChest && outputs.size() != (info.partner() == null ? 27 : 54)))
+                || (!bus && tile instanceof TileEntityChest && outputs.size() != (info.partner() == null ? 27 : 54)))
             return fail(mc, "无法核对输出槽位 @" + box);
+        if (owner != null) {
+            if (wait < 8) return Status.RUNNING;
+            Status cleanup = oldOutputs.tick(mc, window, slots, clicks, box, run);
+            if (cleanup == Status.FAILED) return fail(mc, oldOutputs.failure);
+            if (cleanup != Status.DONE) return cleanup;
+        }
         int count = 0;
         Slot source = null;
         for (var slot : outputs) {
@@ -176,7 +207,7 @@ final class AdjacentOutput {
         }
         if (sampling) {
             if (count == 0 && wait < 10) return Status.RUNNING;
-            run.outputBoxes.put(box, new ActiveMachineRun.OutputBox(info.source(), info.partner(), count));
+            if (info != null) run.outputBoxes.put(box, new ActiveMachineRun.OutputBox(info.source(), info.partner(), count));
         } else {
             account.run();
             if (beforeMove >= 0 && run.collectedOutput <= beforeMove) {
@@ -198,7 +229,7 @@ final class AdjacentOutput {
                     if (take <= 0 || !source.canTakeStack(mc.thePlayer)) return fail(mc, "输出槽无法取货 @" + box);
                     // 只出不进的总线不能把多取的半组放回原槽。遇到混在一起的历史库存时禁止整组搬走。
                     if (bus && need < stack.stackSize && !source.isItemValid(stack)) {
-                        return fail(mc, "并联高炉输出中混有原库存，请单独收取 @" + box);
+                        return fail(mc, "并联机器输出中混有原库存，请单独收取 @" + box);
                     }
                     beforeMove = run.collectedOutput;
                     if (bus && need >= stack.stackSize) clicks.enqueueShiftClick(window, source.slotNumber);

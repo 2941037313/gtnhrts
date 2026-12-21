@@ -15,6 +15,7 @@ import com.gtnhrts.building.topdown.platform.math.Vec3d;
 import com.gtnhrts.production.lines.ProductionLine;
 import com.gtnhrts.production.lines.ProductionLineStore;
 import com.gtnhrts.ui.screen.Builder3DHud;
+import com.gtnhrts.ui.screen.WorldBinding;
 import com.gtnhrts.world.BlockPos3;
 import com.gtnhrts.world.PassiveBlacklistStore;
 import com.gtnhrts.world.StorageAccessConfig;
@@ -139,6 +140,8 @@ public final class ProjectionRenderer {
         int activeMbRotSteps = 0;
         MachineIoDraft machineIo = null;
         boolean machines = false;
+        AreaBoxSelection areaBox = null;
+        WorldBinding.Preview binding = WorldBinding.get().preview(mc);
 
         if (mc.currentScreen instanceof BuilderScreen) {
             BuilderScreen bs = (BuilderScreen) mc.currentScreen;
@@ -151,7 +154,7 @@ public final class ProjectionRenderer {
                     machines = hud.isDrawingMachineRules();
                 }
                 boolean placementAllowed = hud.isPlacementPreviewAllowed();
-                AreaBoxSelection areaBox = hud.getActiveAreaSelection();
+                areaBox = hud.getActiveAreaSelection();
                 boolean bpCapture = hud.isBlueprintCaptureBoxMode()
                         || BlueprintPanel.isCaptureModeActive()
                         || (activeTool == Builder3DHud.Tool.BLUEPRINT
@@ -236,30 +239,46 @@ public final class ProjectionRenderer {
                             }
                         }
                     }
-                } else if (isAreaPreviewTool(toolPreviewKind) && areaBox != null && !areaBox.isIdle()) {
-                    // 即便鼠标移到 HUD 确认/取消按钮上方，也继续保持当前活动的 3D AreaBoxSelection 选区可见！
-                    hasAreaBox = true;
-                    areaCornerA = areaBox.getCornerA();
-                    if (areaBox.isReady()) {
-                        areaIsReady = true;
-                        areaMinX = areaBox.getMinX();
-                        areaMinY = areaBox.getMinY();
-                        areaMinZ = areaBox.getMinZ();
-                        areaMaxX = areaBox.getMaxX();
-                        areaMaxY = areaBox.getMaxY();
-                        areaMaxZ = areaBox.getMaxZ();
-                    } else if (areaCornerA != null) {
-                        int liveBx = hasToolHoverSolid ? toolHoverX : areaCornerA.x;
-                        int liveBy = hasToolHoverSolid ? toolHoverY : areaCornerA.y;
-                        int liveBz = hasToolHoverSolid ? toolHoverZ : areaCornerA.z;
-                        areaMinX = Math.min(areaCornerA.x, liveBx);
-                        areaMinY = Math.min(areaCornerA.y, liveBy);
-                        areaMinZ = Math.min(areaCornerA.z, liveBz);
-                        areaMaxX = Math.max(areaCornerA.x, liveBx);
-                        areaMaxY = Math.max(areaCornerA.y, liveBy);
-                        areaMaxZ = Math.max(areaCornerA.z, liveBz);
-                    }
                 }
+            }
+        } else if (binding != null) {
+            RegionDrawDraft draft = binding.draft();
+            machineIo = draft.machineIo;
+            machines = draft.kind == RegionDrawDraft.TargetKind.MACHINE_WHITELIST
+                    || draft.kind == RegionDrawDraft.TargetKind.MACHINE_BLACKLIST;
+            areaBox = binding.area();
+            toolPreviewKind = ProjectionMath.resolveToolPreviewKind("REGION", false, false, draft.previewColorKind());
+            BlockPos3 hover = binding.hover();
+            if (hover != null) {
+                hasToolHoverSolid = true;
+                toolHoverX = hover.x;
+                toolHoverY = hover.y;
+                toolHoverZ = hover.z;
+            }
+        }
+
+        // 两种视角共用半透明填充、角点描边和确认前的高亮顶框。
+        if (isAreaPreviewTool(toolPreviewKind) && areaBox != null && !areaBox.isIdle()) {
+            hasAreaBox = true;
+            areaCornerA = areaBox.getCornerA();
+            if (areaBox.isReady()) {
+                areaIsReady = true;
+                areaMinX = areaBox.getMinX();
+                areaMinY = areaBox.getMinY();
+                areaMinZ = areaBox.getMinZ();
+                areaMaxX = areaBox.getMaxX();
+                areaMaxY = areaBox.getMaxY();
+                areaMaxZ = areaBox.getMaxZ();
+            } else if (areaCornerA != null) {
+                int liveBx = hasToolHoverSolid ? toolHoverX : areaCornerA.x;
+                int liveBy = hasToolHoverSolid ? toolHoverY : areaCornerA.y;
+                int liveBz = hasToolHoverSolid ? toolHoverZ : areaCornerA.z;
+                areaMinX = Math.min(areaCornerA.x, liveBx);
+                areaMinY = Math.min(areaCornerA.y, liveBy);
+                areaMinZ = Math.min(areaCornerA.z, liveBz);
+                areaMaxX = Math.max(areaCornerA.x, liveBx);
+                areaMaxY = Math.max(areaCornerA.y, liveBy);
+                areaMaxZ = Math.max(areaCornerA.z, liveBz);
             }
         }
 
@@ -274,7 +293,7 @@ public final class ProjectionRenderer {
         if (showAccess) refreshAccessOverlay(machines);
         List<ProductionLine> productionLines = ProductionLineStore.get().getAllLines();
         List<StorageAccessConfig.WorkArea> workAreas =
-                showAccess && mc.currentScreen instanceof BuilderScreen ? activeWorkAreas : List.of();
+                showAccess && (mc.currentScreen instanceof BuilderScreen || binding != null) ? activeWorkAreas : List.of();
 
         if (projections.isEmpty() && hoverPreviewPos == null && activeMbPreview == null && !hasToolOverlay
                 && demolitions.isEmpty()

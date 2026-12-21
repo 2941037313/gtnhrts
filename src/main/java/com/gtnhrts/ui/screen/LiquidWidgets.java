@@ -13,6 +13,7 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.FontRenderer;
 import net.minecraft.client.gui.GuiScreen;
 import net.minecraft.client.renderer.RenderHelper;
+import net.minecraft.client.renderer.Tessellator;
 import net.minecraft.client.renderer.entity.RenderItem;
 import net.minecraft.item.ItemStack;
 import org.lwjgl.input.Keyboard;
@@ -1953,21 +1954,54 @@ public final class LiquidWidgets {
         if (UiScaleFrame.deferItemStack(mc, fr, stack, x, y)) {
             return;
         }
+        if (itemRenderer == null) itemRenderer = new RenderItem();
+        float oldZ = itemRenderer.zLevel;
+        GL11.glPushAttrib(GL11.GL_ENABLE_BIT | GL11.GL_DEPTH_BUFFER_BIT | GL11.GL_COLOR_BUFFER_BIT
+                | GL11.GL_CURRENT_BIT | GL11.GL_LIGHTING_BIT | GL11.GL_TEXTURE_BIT
+                | GL11.GL_POLYGON_BIT | GL11.GL_TRANSFORM_BIT);
+        GL11.glMatrixMode(GL11.GL_MODELVIEW);
         GL11.glPushMatrix();
-        GL11.glTranslatef(x, y, 0.0f);
-        GL11.glScalef(1.5f, 1.5f, 1.0f);
-        GL11.glEnable(GL12.GL_RESCALE_NORMAL);
-        RenderHelper.enableGUIStandardItemLighting();
-        GL11.glEnable(GL11.GL_DEPTH_TEST);
         try {
-            if (itemRenderer == null) itemRenderer = new RenderItem();
+            GL11.glTranslatef(x, y, 0.0f);
+            GL11.glScalef(1.5f, 1.5f, 1.0f);
+            // UiScaleFrame 的平面控件关闭了深度写入，三维物品需要完整的面遮挡和透明像素裁剪。
+            GL11.glEnable(GL11.GL_DEPTH_TEST);
+            GL11.glDepthMask(true);
+            if (UiScaleFrame.isActive()) resetIconDepth();
+            GL11.glDepthFunc(GL11.GL_LEQUAL);
+            GL11.glEnable(GL11.GL_TEXTURE_2D);
+            GL11.glEnable(GL11.GL_ALPHA_TEST);
+            GL11.glAlphaFunc(GL11.GL_GREATER, 0.1F);
+            GL11.glEnable(GL11.GL_CULL_FACE);
+            GL11.glCullFace(GL11.GL_BACK);
+            GL11.glColor4f(1.0f, 1.0f, 1.0f, 1.0f);
+            GL11.glEnable(GL12.GL_RESCALE_NORMAL);
+            RenderHelper.enableGUIStandardItemLighting();
             itemRenderer.renderItemAndEffectIntoGUI(fr, mc.getTextureManager(), stack, 0, 0);
-        } catch (Throwable ignored) {}
-        RenderHelper.disableStandardItemLighting();
-        GL11.glDisable(GL12.GL_RESCALE_NORMAL);
-        GL11.glDisable(GL11.GL_DEPTH_TEST);
-        GL11.glPopMatrix();
-        GL11.glDisable(GL11.GL_LIGHTING);
-        GL11.glColor4f(1.0f, 1.0f, 1.0f, 1.0f);
+        } catch (Throwable ignored) {
+        } finally {
+            itemRenderer.zLevel = oldZ;
+            GL11.glMatrixMode(GL11.GL_MODELVIEW);
+            GL11.glPopMatrix();
+            GL11.glPopAttrib();
+        }
+    }
+
+    /** 弹层可盖住底层物品。只重置当前图标内的深度，沿用界面缩放和裁剪。 */
+    private static void resetIconDepth() {
+        GL11.glColorMask(false, false, false, false);
+        GL11.glDepthFunc(GL11.GL_ALWAYS);
+        GL11.glDisable(GL11.GL_TEXTURE_2D);
+        GL11.glDisable(GL11.GL_ALPHA_TEST);
+        GL11.glDisable(GL11.GL_CULL_FACE);
+        Tessellator t = Tessellator.instance;
+        t.startDrawingQuads();
+        // UiScaleFrame 的正交投影在局部 z = -1000 处到达远裁剪面。
+        t.addVertex(0, 16, -999);
+        t.addVertex(16, 16, -999);
+        t.addVertex(16, 0, -999);
+        t.addVertex(0, 0, -999);
+        t.draw();
+        GL11.glColorMask(true, true, true, true);
     }
 }

@@ -455,8 +455,7 @@ public final class ItemKeyAdapter {
      * （如 GT5u 大型钢/铝/不锈钢/钛/钨钢/铬/铱/锇/中子素流体单元 {@code gregtech:gt.metaitem.01@32405..32420}、
      * GT 容量烧瓶 {@code gregtech:gt.Volumetric_Flask*}、星系液体罐，以及一切单件容量 {@code > 1000 mB} 的便携鼓/储罐）：
      * <ul>
-     *   <li>此类组件本身是高价值合成原料（如燃料注入器、超级储罐、量子储罐、火箭引擎），严禁被单/多方块机器或匠魂冶炼炉当作普通空通用流体单元（UFC）抽液污染；</li>
-     *   <li>同样严禁将其内部流体折算为虚拟 {@code fluid:<name>} 库存去向普通机器倾倒（会瞬间灌满 {@code 16,000L} 输入仓导致过量溢出），亦严禁派往流体垃圾桶右键排空（{@code MetaBaseItem} 无右键世界方块排液行为，会导致 {@code emptied=0} 并污染不可销毁流体黑名单）。</li>
+     *   <li>专用零件始终保留。GT 大型单元和便携储罐另走受限的机器供液路径，不计为空通用单元。</li>
      * </ul>
      */
     public static boolean isDedicatedFluidComponentKey(String registryId, int meta, int capacityMb) {
@@ -474,6 +473,52 @@ public final class ItemKeyAdapter {
             return true;
         }
         return capacityMb > 1000;
+    }
+
+    /** 只放行可双向装卸的储罐和大型单元。其他模组用单件副本验证装卸，不碰真实背包。 */
+    public static boolean isBulkFluidCarrier(ItemStack stack) {
+        if (!com.gtnhrts.RtsConfig.useBulkFluidCarriers || stack == null
+                || !(stack.getItem() instanceof IFluidContainerItem) || getContainerCapacity(stack) <= 1000) return false;
+        String id = getCachedRegistryId(stack.getItem());
+        int meta = stack.getItemDamage();
+        if ("gregtech:gt.metaitem.01".equalsIgnoreCase(id) && meta >= 32405 && meta <= 32420) return true;
+        if (id == null || isDedicatedModCanisterRegistryId(id)
+                || id.toLowerCase(Locale.ROOT).startsWith("gregtech:gt.volumetric_flask")) return false;
+        try {
+            if (stack.getItem() instanceof gregtech.common.blocks.ItemMachines) {
+                var machine = gregtech.common.blocks.ItemMachines.getMetaTileEntity(stack);
+                return machine != null && com.gtnhrts.compat.GtStorageTank.supports(machine.getClass());
+            }
+            IFluidContainerItem container = (IFluidContainerItem) stack.getItem();
+            ItemStack sample = stack.copy();
+            sample.stackSize = 1;
+            FluidStack held = container.getFluid(sample);
+            FluidStack probe = held == null || held.amount <= 0
+                    ? net.minecraftforge.fluids.FluidRegistry.getFluidStack("water", getContainerCapacity(sample))
+                    : container.drain(sample, held.amount, true);
+            if (probe == null || probe.amount <= 0 || (held != null && held.amount > 0 && !held.isFluidEqual(probe))) return false;
+            int filled = container.fill(sample, probe.copy(), true);
+            if (filled <= 0) return false;
+            FluidStack drained = container.drain(sample, filled, true);
+            return drained != null && drained.isFluidEqual(probe) && drained.amount == filled;
+        } catch (LinkageError | RuntimeException ignored) {}
+        return false;
+    }
+
+    public static boolean canSupplyMachineFluid(ItemStack stack) {
+        return !isDedicatedFluidComponentStack(stack) || isBulkFluidCarrier(stack);
+    }
+
+    /** 比较实际装量，精确匹配优先。大批量先用一件够量的储罐，避免逐组取单元。 */
+    public static long fluidSupplyScore(ItemStack stack, int needMb) {
+        FluidStack fs = getContainedFluid(stack);
+        if (fs == null || fs.amount <= 0 || !canSupplyMachineFluid(stack)) return -1;
+        int amount = fs.amount;
+        if (amount == needMb) return 20_000_000_000L;
+        if (com.gtnhrts.RtsConfig.preferFluidRemainders && amount < 1000 && amount <= needMb
+                && needMb <= 1000) return 17_000_000_000L + amount;
+        if (amount < needMb) return 9_000_000_000L + amount;
+        return 4_000_000_000L - amount;
     }
 
     /** 判断真实 {@link ItemStack} 是否属于严禁充当通用 1000mB 流体单元（UFC）/铁桶使用的专用合成流体容器或大容量储罐（FIX-052）。 */
@@ -788,8 +833,7 @@ public final class ItemKeyAdapter {
         Item item = stack.getItem();
         if (item == null) return false;
         if (key.isFluid() || key.isSmelteryFluid()) {
-            // FIX-052：严禁将装有流体的 GT 大型金属流体单元（32405..32420）、容量烧瓶或星系专用罐当作通用虚拟 fluid:<name> 容器提取倾倒
-            if (isDedicatedFluidComponentStack(stack)) return false;
+            if (key.isSmelteryFluid() ? isDedicatedFluidComponentStack(stack) : !canSupplyMachineFluid(stack)) return false;
             String wantFluid = MatchLogic.extractFluidNameFromKey(key);
             if (wantFluid == null) return false;
             FluidStack fs = getFluidOrDisplayFluid(stack);

@@ -863,7 +863,7 @@ public final class LiquidOverlays {
     }
 
     private void renderSettingsSheet(LiquidWidgets ui, int x, int y, int w, int h, int mx, int my, Consumer<String> toast) {
-        int contentH = automationSettings ? 344 : 348;
+        int contentH = automationSettings ? 675 : 348;
         maxScrollPx = Math.max(0, contentH - h);
         scrollPx = Math.min(maxScrollPx, Math.max(0, scrollPx));
         int top = y - scrollPx;
@@ -1027,6 +1027,73 @@ public final class LiquidOverlays {
         drawSettingSlider(ui, "c_time", right + 10, row, col - 20, RtsI18n.zhEn("机器等待上限", "Machine timeout"),
                 cs.machineWaitTimeoutTicks / 20 + RtsI18n.zhEn(" 秒", " s"), 200, 24000, cs.machineWaitTimeoutTicks,
                 clipTop, clipBot, v -> cfg.setMachineWaitTimeoutTicks((int) Math.round(v)));
+        row += 64;
+        LiquidGlassRenderer.drawRoundedRect(x + 10, row, w - 20, 1, 0, RtsTheme.resolvedPalette().trmHairline());
+        row += 8;
+        drawSwitchRow(ui, x, row, col, RtsI18n.zhEn("回收通用流体单元", "Recycle universal cells"),
+                RtsConfig.recycleFluidCells, mx, my, clipTop, clipBot, () -> {
+                    RtsConfig.recycleFluidCells = !RtsConfig.recycleFluidCells;
+                    RtsConfig.save();
+                });
+        drawSwitchRow(ui, right, row, col, RtsI18n.zhEn("优先使用零散液体", "Use partial cells first"),
+                RtsConfig.preferFluidRemainders, mx, my, clipTop, clipBot, () -> {
+                    RtsConfig.preferFluidRemainders = !RtsConfig.preferFluidRemainders;
+                    RtsConfig.save();
+                });
+        row += 42;
+        drawSwitchRow(ui, x, row, col, RtsI18n.zhEn("优先补满同种半满容器", "Top up matching containers"),
+                RtsConfig.refillPartialCells, mx, my, clipTop, clipBot, () -> {
+                    RtsConfig.refillPartialCells = !RtsConfig.refillPartialCells;
+                    RtsConfig.save();
+                });
+        drawSwitchRow(ui, right, row, col, RtsI18n.zhEn("余液回存到同种储罐", "Return fluids to matching tanks"),
+                RtsConfig.returnFluidToTanks, mx, my, clipTop, clipBot, () -> {
+                    RtsConfig.returnFluidToTanks = !RtsConfig.returnFluidToTanks;
+                    RtsConfig.save();
+                });
+        row += 42;
+        drawSwitchRow(ui, x, row, col, RtsI18n.zhEn("缺单元时无损整理仓储", "Reclaim stored cells without loss"),
+                RtsConfig.recoverStoredCells, mx, my, clipTop, clipBot, () -> {
+                    RtsConfig.recoverStoredCells = !RtsConfig.recoverStoredCells;
+                    RtsConfig.save();
+                });
+        drawSwitchRow(ui, right, row, col, RtsI18n.zhEn("完工后回存本单余液", "Return leftover fluids after orders"),
+                RtsConfig.returnFluidAfterOrder, mx, my, clipTop, clipBot, () -> {
+                    RtsConfig.returnFluidAfterOrder = !RtsConfig.returnFluidAfterOrder;
+                    RtsConfig.save();
+                });
+        row += 42;
+        drawSwitchRow(ui, x, row, col, RtsI18n.zhEn("允许占用未分配空罐", "Allow unassigned empty tanks"),
+                RtsConfig.useEmptyFluidTanks, mx, my, clipTop, clipBot, () -> {
+                    RtsConfig.useEmptyFluidTanks = !RtsConfig.useEmptyFluidTanks;
+                    RtsConfig.save();
+                });
+        drawSwitchRow(ui, right, row, col, RtsI18n.zhEn("销毁白名单中的本单副产物", "Void listed byproducts only"),
+                RtsConfig.disposeFluidByproducts, mx, my, clipTop, clipBot, () -> {
+                    RtsConfig.disposeFluidByproducts = !RtsConfig.disposeFluidByproducts;
+                    RtsConfig.save();
+                });
+        row += 42;
+        drawSwitchRow(ui, x, row, col, RtsI18n.zhEn("自动补做空单元", "Craft missing cells"),
+                RtsConfig.craftFluidCells, mx, my, clipTop, clipBot, () -> {
+                    RtsConfig.craftFluidCells = !RtsConfig.craftFluidCells;
+                    RtsConfig.save();
+                });
+        drawSwitchRow(ui, right, row, col, RtsI18n.zhEn("用量子缸和大型单元运液", "Use portable tanks and large cells"),
+                RtsConfig.useBulkFluidCarriers, mx, my, clipTop, clipBot, () -> {
+                    RtsConfig.useBulkFluidCarriers = !RtsConfig.useBulkFluidCarriers;
+                    RtsConfig.save();
+                });
+        row += 42;
+        drawSettingSlider(ui, "fluid_cells", x + 10, row, col - 20, RtsI18n.zhEn("空单元储备", "Empty cell reserve"),
+                String.valueOf(RtsConfig.fluidCellReserve), 1, 64, RtsConfig.fluidCellReserve, clipTop, clipBot, v -> {
+                    RtsConfig.fluidCellReserve = (int) Math.round(v);
+                    RtsConfig.save();
+                });
+        var note = RtsTrueTypeFont.regular(11.5f);
+        note.draw(note.trim(RtsI18n.zhEn("销毁白名单在 gtnhrts.cfg 中设置", "Edit the void list in gtnhrts.cfg"),
+                col - 18), right + 8, row + 4, RtsTheme.resolvedPalette().ink);
+        note.draw(note.trim("fluids.disposableFluidNames", col - 18), right + 8, row + 22, RtsTheme.resolvedPalette().ink);
     }
 
     private void drawSettingSlider(LiquidWidgets ui, String id, int x, int y, int w, String title, String value,

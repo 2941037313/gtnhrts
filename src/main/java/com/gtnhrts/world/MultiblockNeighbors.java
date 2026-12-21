@@ -12,11 +12,33 @@ final class MultiblockNeighbors {
 
     enum BlastFrame { NOT_BLAST_FURNACE, INCOMPLETE, VERIFIED }
 
-    private record Neighbor(BlockPos3 pos, int[] bounds, boolean blastFurnace) {}
+    private record Neighbor(BlockPos3 pos, int[] bounds, boolean blastFurnace, String type, Set<BlockPos3> ports) {}
 
     void add(BlockPos3 pos, int[] bounds, Set<BlockPos3> ports, boolean blastFurnace) {
-        controllers.add(new Neighbor(pos, bounds, blastFurnace));
+        add(pos, bounds, ports, blastFurnace, "");
+    }
+
+    void add(BlockPos3 pos, int[] bounds, Set<BlockPos3> ports, boolean blastFurnace, String type) {
+        controllers.add(new Neighbor(pos, bounds, blastFurnace, type, ports));
         boundPorts.addAll(ports);
+    }
+
+    /** 只接受同型、同层、相邻两面重合的仓。默认的大范围搜索框不代表机壳。 */
+    boolean sharedWall(BlockPos3 self, int[] own, String type, BlockPos3 port) {
+        boolean shared = false;
+        for (var neighbor : controllers) {
+            int[] other = neighbor.bounds;
+            boolean inside = other != null && other.length == 6
+                    && GtMachineInspector.MultiblockEnvelopePolicy.isWithinEnvelope(other, port.x, port.y, port.z);
+            if (inside && type.equals(neighbor.type) && self.y == neighbor.pos.y
+                    && ((own[0] == other[1] && port.x == own[0]) || (own[1] == other[0] && port.x == own[1])
+                    || (own[4] == other[5] && port.z == own[4]) || (own[5] == other[4] && port.z == own[5]))) {
+                shared = true;
+            } else if (neighbor.ports.contains(port)) {
+                return false;
+            }
+        }
+        return shared;
     }
 
     boolean bound(BlockPos3 port) { return boundPorts.contains(port); }

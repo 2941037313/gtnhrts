@@ -41,7 +41,8 @@ final class StageSupplies {
         if (raw.isEmpty() || (!run.isMultiblock() && !run.usesMachineIo())) {
             return raw;
         }
-        int inputBusCount = (run.assignedStation != null && run.assignedStation.inputBuses != null)
+        int inputBusCount = run.parallel != null ? Math.max(1, run.parallel.buses.size())
+                : (run.assignedStation != null && run.assignedStation.inputBuses != null)
                 ? Math.max(1, run.assignedStation.inputBuses.size()) : 1;
         int batches = (run.stage != null) ? Math.max(1, run.stage.batches) : 1;
         Map<ItemKey, Integer> out = new LinkedHashMap<>();
@@ -112,7 +113,8 @@ final class StageSupplies {
             boolean allowBuckets = allowStandardCells
                     && !FluidContainers.stageConsumesFluid(run.stage)
                     && FluidContainers.canAnyBucketAcceptStageOutputFluids(run.stage.recipe);
-            FluidContainers.addEmptyFluidContainerDeficits(mc, deficits, wantCells, allowStandardCells, allowBuckets);
+            FluidContainers.addEmptyFluidContainerDeficits(mc, deficits, wantCells,
+                    allowStandardCells && FluidContainers.acceptsStandardCell(run.stage.recipe), allowBuckets);
         }
         // 不以熄火推断缺燃料，正常烧完也会熄火。开窗确认后只给本炉尚未烧完的原料备燃料。
         if (run.assignedStation != null && run.assignedStation.type == StationType.VANILLA_FURNACE

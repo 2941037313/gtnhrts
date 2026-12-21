@@ -244,7 +244,8 @@ final class StageMerger {
         for (ItemKey k : allKeys) {
             int sum = a.consumedInputs.getOrDefault(k, 0) + b.consumedInputs.getOrDefault(k, 0);
             if (k.isFluid() || k.isSmelteryFluid()) {
-                if (sum > StageMetrics.MAX_FLUID_CHUNK_MB) return false;
+                if (sum > (a.station == null ? StageMetrics.MAX_FLUID_CHUNK_MB
+                        : a.station.inputFluidVolume(StageMetrics.MAX_FLUID_CHUNK_MB))) return false;
             } else {
                 if (inventoryOnly == null || !inventoryOnly.accepts(k)) mergedDistinctSolidTypes++;
                 if (sum > StageMetrics.MAX_SOLID_CONSOLIDATED_ITEMS) return false;

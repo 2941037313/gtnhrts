@@ -20,6 +20,7 @@ import net.minecraftforge.fluids.FluidRegistry;
 import net.minecraftforge.fluids.FluidStack;
 
 import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.Map;
 
 final class FluidContainers {
@@ -42,16 +43,17 @@ final class FluidContainers {
         return Math.max(2, Math.min(32, cells + (collecting ? 1 : 0)));
     }
 
-    /** 若工序产出流体，或存在尚未被机器常备输入槽全额覆盖的流体输入，才预备空流体容器。 */
+    /** 只有排液才预先准备空容器。供液若来自世界储罐，选定储罐后再按实际灌装量取用空容器。 */
     static void addStartContainers(Minecraft mc, ProductionPlan.PlannedStage stage, boolean consumesUncoveredFluid,
                                    Map<ItemKey, Integer> deficits) {
-        if (!stage.recipe.producesFluid() && !consumesUncoveredFluid) return;
+        if (!stage.recipe.producesFluid() && (!consumesUncoveredFluid || stage.recipe.isMachineRecipe())) return;
         int wantCells = drainCellTarget(stage, 0, false);
         boolean allowStandardCells = !consumesUncoveredFluid
                 && stage.recipe.producesFluid()
                 && isStageOutputFluidThousandMultiple(stage.recipe);
         boolean allowBuckets = allowStandardCells && canAnyBucketAcceptStageOutputFluids(stage.recipe);
-        addEmptyFluidContainerDeficits(mc, deficits, wantCells, allowStandardCells, allowBuckets);
+        addEmptyFluidContainerDeficits(mc, deficits, wantCells,
+                allowStandardCells && acceptsStandardCell(stage.recipe), allowBuckets);
     }
 
     /**
@@ -103,21 +105,41 @@ final class FluidContainers {
     }
 
     /** 统计玩家主背包与所有可读仓储快照中的标准空单元（{@code IC2:itemCellEmpty}）总数，供整千毫桶流体产物排液评估使用。 */
-    static int countTotalEmptyStandardCells(Minecraft mc) {
-        ItemKey std = ItemKey.of("IC2:itemCellEmpty", 0, "Empty Cell");
-        int inInv = 0;
+    private static final ItemKey EMPTY_CELL = ItemKey.of("IC2:itemCellEmpty", 0, "Empty Cell");
+
+    static boolean acceptsStandardCell(RecipeStep recipe) {
+        if (!recipe.primaryOutput.isFluid()) return true;
+        FluidStack fluid = FluidRegistry.getFluidStack(recipe.primaryOutput.getFluidName(), 1000);
+        return FluidGuiHelper.canContainerAcceptFluid(ItemKeyAdapter.toStack(EMPTY_CELL), fluid);
+    }
+
+    /** Count only containers the GUI can fill, excluding cells still needed as solid ingredients. */
+    static int usableDrainContainers(Minecraft mc, ItemKey output, int remainingMb,
+                                     Map<ItemKey, Integer> reserved) {
+        FluidStack fluid = FluidRegistry.getFluidStack(output.getFluidName(), Math.min(1000, remainingMb));
+        if (fluid == null) return 0;
+        Map<ItemKey, Integer> counts = new LinkedHashMap<>();
         if (mc != null && mc.thePlayer != null) {
             for (ItemStack st : ProductionInventory.slots(mc.thePlayer.inventory.mainInventory)) {
-                if (st != null && st.stackSize > 0 && ItemKeyAdapter.stackMatches(st, std)) {
-                    inInv += st.stackSize;
-                }
+                if (st == null || st.stackSize <= 0 || ItemKeyAdapter.isDedicatedFluidComponentStack(st)
+                        || !FluidGuiHelper.canContainerAcceptFluid(st, fluid)) continue;
+                ItemKey key = ItemKeyAdapter.fromStack(st);
+                if (key != null) counts.merge(key, st.stackSize, Integer::sum);
             }
         }
-        int inChests = 0;
-        for (Map<ItemKey, Integer> chest : StationRegistry.get().getStorageContentsSnapshot().values()) {
-            inChests += StorageCapacity.countMatching(chest, std);
+        for (ItemKey key : new ItemKey[]{ItemKeyAdapter.getUniversalFluidCellKey(), EMPTY_CELL,
+                ItemKey.of("minecraft:bucket", 0, "Bucket"),
+                ItemKey.of("IguanaTweaksTConstruct:clayBucketFired", 0, "Clay Bucket")}) {
+            if (key == null || !FluidGuiHelper.canContainerAcceptFluid(ItemKeyAdapter.toStack(key), fluid)) continue;
+            int stored = countTotalStoredInReadableStorages(key);
+            if (stored > 0) counts.merge(key, stored, Integer::sum);
         }
-        return inInv + inChests;
+        int usable = 0;
+        for (Map.Entry<ItemKey, Integer> entry : counts.entrySet()) {
+            int held = FluidContainerReservationPolicy.countMatchingSolidReservation(reserved, entry.getKey());
+            usable += Math.max(0, entry.getValue() - held);
+        }
+        return usable;
     }
 
     static int waterCarryRequirement(ProductionPlan.PlannedStage stage, ItemKey key,
@@ -134,8 +156,16 @@ final class FluidContainers {
      */
     static boolean hasCompatibleEmptyFluidContainerInPlayerInv(Minecraft mc,
             FluidStack fluid, boolean standaloneTank) {
+        return hasCompatibleEmptyFluidContainerInPlayerInv(mc, fluid, standaloneTank, 0, null);
+    }
+
+    static boolean hasCompatibleEmptyFluidContainerInPlayerInv(Minecraft mc, FluidStack fluid,
+            boolean standaloneTank, int need, Map<ItemKey, Integer> reserved) {
         if (mc == null || mc.thePlayer == null || mc.thePlayer.inventory == null) return false;
         for (ItemStack st : ProductionInventory.slots(mc.thePlayer.inventory.mainInventory)) {
+            if (st == null || (reserved != null && FluidContainerReservationPolicy.countMatchingSolidReservation(
+                    reserved, ItemKeyAdapter.fromStack(st)) > 0)) continue;
+            if (TankContainerFill.bulkFillAmount(st, fluid, need, standaloneTank) > 0) return true;
             if (TankContainerFill.check(st, fluid, standaloneTank) != TankContainerFill.UNAVAILABLE) return true;
         }
         return false;
@@ -158,6 +188,7 @@ final class FluidContainers {
         ItemKey bestEmptyKey = null;
         int bestTake = 0;
         boolean bestStackable = false;
+        int bestFill = 0;
         double bestDistSq = Double.MAX_VALUE;
 
         for (Map.Entry<BlockPos3, Map<ItemKey, Integer>> ce : chestSnap.entrySet()) {
@@ -169,22 +200,25 @@ final class FluidContainers {
                 ItemKey ck = se.getKey();
                 int avail = se.getValue() != null ? se.getValue() : 0;
                 if (ck == null || avail <= 0 || ck.isFluid() || ck.isSmelteryFluid()) continue;
+                if (ck.registryId.contains("#fluid=")
+                        || FluidContainerReservationPolicy.countMatchingSolidReservation(globalSolidReserve, ck) > 0) continue;
                 ItemStack probe = ItemKeyAdapter.toStack(ck);
                 if (probe == null || probe.getItem() == null) continue;
-                if (TankContainerFill.check(probe, fluid, standaloneTank) == TankContainerFill.UNAVAILABLE) continue;
+                int fill = TankContainerFill.bulkFillAmount(probe, fluid, tankFluidNeedMb, standaloneTank);
+                if (fill == 0 && TankContainerFill.check(probe, fluid, standaloneTank) == TankContainerFill.UNAVAILABLE) continue;
                 boolean stackable = probe.getMaxStackSize() > 1;
-                int want = stackable
-                        ? Math.min(avail, Math.min(16, 1 + (tankFluidNeedMb - 1) / 1000))
+                int want = fill == 0 && stackable
+                        ? Math.min(avail, Math.min(64, 1 + (tankFluidNeedMb - 1) / 1000))
                         : 1;
-                boolean better = (bestChest == null)
-                        || (stackable && !bestStackable)
-                        || (stackable == bestStackable && distSq < bestDistSq - 1.0E-6D);
+                boolean better = bestChest == null || fill > bestFill || (fill == bestFill && ((stackable && !bestStackable)
+                        || (stackable == bestStackable && distSq < bestDistSq - 1.0E-6D)));
                 if (better) {
                     bestChest = cPos;
                     bestEmptyKey = ck;
                     bestTake = want;
                     bestStackable = stackable;
                     bestDistSq = distSq;
+                    bestFill = fill;
                 }
             }
         }
@@ -261,7 +295,7 @@ final class FluidContainers {
             }
         }
         if (allowStandardCells) {
-            ItemKey stdEmptyCell = ItemKey.of("IC2:itemCellEmpty", 0, "Empty Cell");
+            ItemKey stdEmptyCell = EMPTY_CELL;
             int haveStdInInv = 0;
             if (mc != null && mc.thePlayer != null) {
                 for (ItemStack st : ProductionInventory.slots(mc.thePlayer.inventory.mainInventory)) {

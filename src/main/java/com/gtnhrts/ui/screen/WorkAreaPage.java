@@ -40,6 +40,7 @@ final class WorkAreaPage {
     private final LiquidWidgets ui;
     private final Consumer<String> toast;
     private final Runnable enterBuilder;
+    private final Runnable startBinding;
     private final StorageAccessConfig rules = StorageAccessConfig.get();
     private final StorageUiApi storage = StorageUiApi.get();
     private Tab tab = Tab.AREAS;
@@ -65,10 +66,11 @@ final class WorkAreaPage {
     private RtsTrueTypeFont bold, sub;
     private int x, y, w, bottom, mx, my;
 
-    WorkAreaPage(LiquidWidgets ui, Consumer<String> toast, Runnable enterBuilder) {
+    WorkAreaPage(LiquidWidgets ui, Consumer<String> toast, Runnable enterBuilder, Runnable startBinding) {
         this.ui = ui;
         this.toast = toast;
         this.enterBuilder = enterBuilder;
+        this.startBinding = startBinding;
     }
 
     void registerInputs() {
@@ -307,7 +309,7 @@ final class WorkAreaPage {
 
     private void drawAreas() {
         int top = editor(true);
-        String empty = editing ? zhEn("选择用途后框选区域，也可以输入坐标。", "Choose a scope and draw an area or enter coordinates.")
+        String empty = editing ? zhEn("选择用途后点选绑定、3D 框选或输入坐标。", "Choose a scope, then pick blocks, draw in 3D or enter coordinates.")
                 : zhEn("还没有工作区。点右上角的 + 划定范围。", "Use + to define your first work area.");
         list(top, areas.size(), empty, (i, ry) -> {
             WorkArea area = areas.get(i);
@@ -384,7 +386,7 @@ final class WorkAreaPage {
         if (area && !editing) return y;
         String[] choices = area ? scopes() : kinds();
         int selected = area ? scope.ordinal() : markKind.ordinal();
-        int kindWidth = area ? 104 : 132;
+        int kindWidth = Math.min(area ? 104 : 132, w - 124);
         int end = x + w;
         ui.drawDropdown("wa_kind_" + area, x, y, kindWidth, 32, choices[selected], choices,
                 selected, mx, my, index -> {
@@ -396,28 +398,39 @@ final class WorkAreaPage {
                 });
         if (hover(x, y, kindWidth, 32)) scopeHelp(area);
         int left = x + kindWidth + 8;
-        int drawWidth = area || w < 390 ? 32 : 112;
-        int editX = end - drawWidth - 38;
-        ui.drawTextInputWithIcon(name, left, y, editX - left - 8, 32, null);
+        int drawWidth = w >= 390 ? Math.min(112, (w - kindWidth - 52) / 2) : 32;
+        int drawX = end - drawWidth;
+        int bindX = drawX - drawWidth - 6;
+        int editX = bindX - 38;
+        boolean stacked = editX - left < 90;
+        if (stacked) ui.drawTextInputWithIcon(name, x, y + 40, w, 32, null);
+        else ui.drawTextInputWithIcon(name, left, y, editX - left - 8, 32, null);
         ui.icon(editX, y, 32, Icon.EDIT, coordinates ? "on" : "ghost",
                 coordinates ? zhEn("收起坐标", "Hide coordinates") : zhEn("输入坐标", "Enter coordinates"),
                 mx, my, () -> coordinates = !coordinates);
-        Runnable draw = inThisWorld(() -> {
+        Runnable prepare = () -> {
             if (area) RegionDrawDraft.beginWorkArea(name.value, scope);
             else RegionDrawDraft.beginStorageRegion(markKind.target, name.value);
-            enterBuilder.run();
-        });
+        };
+        Runnable draw = inThisWorld(() -> { prepare.run(); enterBuilder.run(); });
+        Runnable bind = inThisWorld(() -> { prepare.run(); startBinding.run(); });
+        String pointHint = area ? zhEn("点选绑定 · 左键选择两个对角", "Bind blocks · Click two opposite corners")
+                : zhEn("点选绑定 · 左键选单格或两个对角", "Bind blocks · Click one block or two opposite corners");
         if (drawWidth == 32) {
-            ui.icon(end - 32, y, 32, Icon.CUBE_3D, "primary", zhEn("在 3D 视图框选", "Draw in 3D"), mx, my, draw);
+            ui.icon(bindX, y, 32, Icon.TARGET, "ghost", pointHint, mx, my, bind);
+            ui.icon(drawX, y, 32, Icon.CUBE_3D, "primary", zhEn("在 3D 视图框选", "Draw in 3D"), mx, my, draw);
         } else {
-            ui.drawIconTextButton(end - drawWidth, y, drawWidth, 32, Icon.CUBE_3D, zhEn("3D 框选", "Draw in 3D"),
+            if (ui.drawIconTextButton(bindX, y, drawWidth, 32, Icon.TARGET, zhEn("点选绑定", "Bind blocks"),
+                    "ghost", mx, my, bind, null)) ui.deferTooltip(pointHint, mx, my);
+            ui.drawIconTextButton(drawX, y, drawWidth, 32, Icon.CUBE_3D, zhEn("3D 框选", "Draw in 3D"),
                     "primary", mx, my, draw, null);
         }
-        if (!coordinates) return y + 40;
+        int coordinateY = y + (stacked ? 80 : 40);
+        if (!coordinates) return coordinateY;
         int cw = (w - 48) / 2;
-        ui.drawTextInputWithIcon(cornerA, x, y + 40, cw, 32, null);
-        ui.drawTextInputWithIcon(cornerB, x + 8 + cw, y + 40, cw, 32, null);
-        ui.icon(end - 32, y + 40, 32, Icon.SAVE, "primary", zhEn("保存区域", "Save area"), mx, my, inThisWorld(() -> {
+        ui.drawTextInputWithIcon(cornerA, x, coordinateY, cw, 32, null);
+        ui.drawTextInputWithIcon(cornerB, x + 8 + cw, coordinateY, cw, 32, null);
+        ui.icon(end - 32, coordinateY, 32, Icon.SAVE, "primary", zhEn("保存区域", "Save area"), mx, my, inThisWorld(() -> {
             BlockPos3 a = LiquidCommanderPages.parsePos(cornerA.value, null);
             BlockPos3 b = LiquidCommanderPages.parsePos(cornerB.value, null);
             if (a == null || b == null) {
@@ -438,14 +451,18 @@ final class WorkAreaPage {
                     case BLACKLIST -> storage.addBlacklistRegion(label, a, b);
                     case PASSIVE -> storage.addPassiveRegion(label, a, b);
                 }
-                search.value = "";
             }
-            name.value = cornerA.value = cornerB.value = "";
-            editing = coordinates = false;
-            ui.setScrollOffset("wa_rows", 0);
+            areaSaved();
             changed(zhEn("已保存 · ", "Saved · ") + label);
         }));
-        return y + 80;
+        return coordinateY + 40;
+    }
+
+    void areaSaved() {
+        name.value = cornerA.value = cornerB.value = search.value = "";
+        editing = coordinates = false;
+        ui.setScrollOffset("wa_rows", 0);
+        refreshAt = 0;
     }
 
     private void textRow(String title, String detail, int ry, int width, int color) {
@@ -461,7 +478,7 @@ final class WorkAreaPage {
         ui.drawTextInputWithIcon(search, x + 122, top, w - 162, 32, Icon.SEARCH);
         ui.icon(x + w - 32, top, 32, Icon.TRASH, "text", zhEn("批量清除名单", "Clear rules"), mx, my, this::clearMenu);
         filterMarks();
-        String empty = marks.isEmpty() ? zhEn("选择名单后点「3D 框选」，或用准星标记单格。", "Draw an area in 3D or mark a block with the crosshair.")
+        String empty = marks.isEmpty() ? zhEn("选择名单后点「点选绑定」或「3D 框选」。", "Choose a rule, then bind blocks or draw in 3D.")
                 : zhEn("没有匹配的规则", "No matching rules");
         list(top + 40, filteredMarks.size(), empty, (i, ry) -> {
             StorageListRow row = filteredMarks.get(i);
@@ -724,6 +741,10 @@ final class WorkAreaPage {
                 };
                 boolean missing = choices == null || !choices.ports().containsKey(pos);
                 if (missing || (checked && !port.equals(selectedPorts.get(pos)))) label += zhEn(" · 已失效", " · Invalid");
+                int others = rules.otherBindingCount(controller, pos);
+                if (!missing && others > 0) label += checked
+                        ? zhEn(" · 共用 ×", " · Shared ×") + (others + 1)
+                        : zhEn(" · 可共用，已绑定 ", " · Shareable, bound ×") + others;
                 click = () -> {
                     if (checked) selectedPorts.remove(pos);
                     else selectedPorts.put(pos, port);

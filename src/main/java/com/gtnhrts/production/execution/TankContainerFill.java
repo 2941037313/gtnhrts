@@ -12,6 +12,20 @@ import net.minecraftforge.fluids.IFluidContainerItem;
 public enum TankContainerFill {
     UNAVAILABLE, NORMAL, SNEAK;
 
+    /** GT 灌装槽按实际可注入量工作。不能靠需求值截断一次自动灌装。 */
+    public static int bulkFillAmount(ItemStack empty, FluidStack fluid, int need, boolean standaloneTank) {
+        if (standaloneTank || need <= 1000 || fluid == null || fluid.amount <= 1000
+                || !ItemKeyAdapter.isBulkFluidCarrier(empty) || !ItemKeyAdapter.isEmptyFluidContainer(empty)) return 0;
+        ItemStack sample = empty.copy();
+        sample.stackSize = 1;
+        try {
+            int filled = ((IFluidContainerItem) sample.getItem()).fill(sample, fluid.copy(), true);
+            return filled > 1000 && filled <= need && matchesResult(sample, fluid, null) ? filled : 0;
+        } catch (RuntimeException ignored) {
+            return 0;
+        }
+    }
+
     public static TankContainerFill check(ItemStack empty, FluidStack fluid, boolean standaloneTank) {
         return check(empty, fluid, standaloneTank, null);
     }

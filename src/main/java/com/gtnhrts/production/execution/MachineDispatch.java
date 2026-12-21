@@ -43,6 +43,7 @@ final class MachineDispatch {
         if (runningStages.isEmpty()) return Collections.emptySet();
         Set<BlockPos3> occupied = new HashSet<>(runningStages.size());
         for (ActiveMachineRun r : runningStages.values()) {
+            if (r.parallel != null) for (var member : r.parallel.members) occupied.add(member.pos);
             if (r.assignedStation != null && r.assignedStation.pos != null) {
                 occupied.add(r.assignedStation.pos);
             }
@@ -90,7 +91,8 @@ final class MachineDispatch {
         if (!world.blockExists(p.x, p.y, p.z)) return false;
         var tile = world.getTileEntity(p.x, p.y, p.z);
         return tile instanceof net.minecraft.tileentity.TileEntityFurnace furnace
-                ? furnace.furnaceCookTime > 0 : GtMachineInspector.isMachineActive(tile);
+                ? furnace.furnaceCookTime > 0 && furnace.getStackInSlot(0) != null
+                : GtMachineInspector.isMachineActive(tile);
     }
 
     /**
@@ -119,8 +121,8 @@ final class MachineDispatch {
         boolean peerBusy = false;
         int topRankTotalCount = 0;
         List<WorldStation> allStations = StationRegistry.get().getStations();
-        Set<BlockPos3> busyPorts = s.station.isBlastFurnace()
-                ? occupiedFurnacePorts(allStations, liveWorld) : Set.of();
+        Set<BlockPos3> busyPorts = s.station.type == StationType.GT_MULTIBLOCK
+                ? occupiedMultiblockPorts(allStations, liveWorld) : Set.of();
         for (WorldStation stAll : allStations) {
             if (!isStationRuntimePermitted(stAll, feet)) continue;
             if (!StationSelectionPolicy.canPeerStationExecuteStage(stAll, s)) continue;
@@ -184,6 +186,7 @@ final class MachineDispatch {
             double score = -cand.getMachineSpeedRank() * 25.0
                     + (sameType ? 0.0 : 50.0)
                     + (circuitMatch ? -20.0 : 0.0)
+                    + (cand.type == StationType.GT_MULTIBLOCK && cand.pos.equals(s.station.pos) ? -32.0 : 0.0)
                     + tankAffinity
                     - cand.tier * 5.0
                     + dist
@@ -197,18 +200,50 @@ final class MachineDispatch {
         return best;
     }
 
-    /** 共用线圈或能源仓不影响并行。共用物料口的炉子必须等上一道工序收完才能再次投料。 */
-    private Set<BlockPos3> occupiedFurnacePorts(List<WorldStation> stations, World world) {
+    /** 相互共用物料口的机器合并派发。共用外壳、线圈、能源仓的机器仍可独立调度。 */
+    void assignParallelGroup(ActiveMachineRun run, BlockPos3 feet) {
+        run.parallel = planGroup(run.stage, run.assignedStation, feet);
+        if (run.parallel != null) {
+            com.gtnhrts.GtnhRtsMod.LOG.info("[Multiblock] {} batches across {} controllers, input buses={}, hatches={}",
+                    run.stage.batches, run.parallel.members.stream().map(s -> s.pos).collect(java.util.stream.Collectors.toList()),
+                    run.parallel.buses, run.parallel.hatches);
+        }
+    }
+
+    MultiblockBatch planGroup(ProductionPlan.PlannedStage stage, WorldStation assigned, BlockPos3 feet) {
+        if (assigned == null || assigned.type != StationType.GT_MULTIBLOCK || stage.recipe.primaryOutput.isFluid()
+                || stage.batches < 1 || !stage.requiredTools.isEmpty()
+                || stage.consumedInputs.values().stream().anyMatch(n -> n % stage.batches != 0)) return null;
+        World world = Minecraft.getMinecraft().theWorld;
+        var stations = StationRegistry.get().getStationsOfType(StationType.GT_MULTIBLOCK);
+        var busy = occupiedMultiblockPorts(stations, world);
+        var group = new java.util.ArrayList<WorldStation>();
+        group.add(assigned);
+        for (int next = 0; next < group.size(); next++) {
+            WorldStation member = group.get(next);
+            for (WorldStation other : stations) {
+                if (!member.sharesMaterialPortWith(other) || group.stream().anyMatch(s -> s.pos.equals(other.pos))) continue;
+                if (!isStationRuntimePermitted(other, feet) || !StationSelectionPolicy.canPeerStationExecuteStage(other, stage)
+                        || externallyBusy(other, world) || isOccupied(other.pos) || usesOccupiedPort(other, busy)
+                        || !GtMachineInspector.bindingLive(world, other.pos)) continue;
+                group.add(other);
+            }
+        }
+        return group.size() > 1 ? new MultiblockBatch(stage, group) : null;
+    }
+
+    private Set<BlockPos3> occupiedMultiblockPorts(List<WorldStation> stations, World world) {
         Set<BlockPos3> ports = new HashSet<>();
         for (ActiveMachineRun run : runningStages.values()) {
-            if (run.assignedStation != null && run.assignedStation.isBlastFurnace()) {
+            if (run.assignedStation != null && run.assignedStation.type == StationType.GT_MULTIBLOCK) {
                 reservePorts(run.assignedStation, ports);
+                if (run.parallel != null) for (var member : run.parallel.members) reservePorts(member, ports);
                 ports.addAll(run.sharedFurnaceBuses.keySet());
             }
         }
         if (RtsConfig.avoidBusyMachines) {
             for (WorldStation furnace : stations) {
-                if (furnace.isBlastFurnace() && externallyBusy(furnace, world)) reservePorts(furnace, ports);
+                if (furnace.type == StationType.GT_MULTIBLOCK && externallyBusy(furnace, world)) reservePorts(furnace, ports);
             }
         }
         return ports;
@@ -231,6 +266,7 @@ final class MachineDispatch {
     boolean isOccupied(BlockPos3 pos) {
         if (pos == null) return false;
         for (ActiveMachineRun r : runningStages.values()) {
+            if (r.parallel != null && r.parallel.members.stream().anyMatch(m -> m.pos.equals(pos))) return true;
             if (r.assignedStation != null && pos.equals(r.assignedStation.pos)) {
                 return true;
             }

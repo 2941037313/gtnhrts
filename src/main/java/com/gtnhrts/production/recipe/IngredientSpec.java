@@ -62,6 +62,26 @@ public final class IngredientSpec {
         }
     }
 
+    /** Only prefer iron when the same ore-dictionary form also accepts another iron grade. */
+    public ItemKey plainIronAlternative() {
+        if (nonConsumed || isProgrammedCircuit || alternatives.size() < 2) return null;
+        for (ItemKey other : alternatives) {
+            if (other == null) continue;
+            for (String tag : other.oreTags) {
+                if (tag == null) continue;
+                String grade = tag.endsWith("CastIron") ? "CastIron" : tag.endsWith("WroughtIron")
+                        ? "WroughtIron" : tag.endsWith("PigIron") ? "PigIron" : null;
+                if (grade == null) continue;
+                String plain = tag.substring(0, tag.length() - grade.length()) + "Iron";
+                for (ItemKey candidate : alternatives) {
+                    if (candidate != null && !candidate.equals(other) && candidate.meta != ItemKey.WILDCARD_META
+                            && candidate.oreTags.contains(plain)) return candidate;
+                }
+            }
+        }
+        return null;
+    }
+
     public static IngredientSpec consumed(ItemKey key, int count) {
         return new IngredientSpec(Collections.singletonList(key), count, false, false, -1, key.displayName);
     }

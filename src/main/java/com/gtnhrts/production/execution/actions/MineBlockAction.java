@@ -84,6 +84,14 @@ public final class MineBlockAction implements IExecutionStep {
         this.enforceExactToolAndNoAoE = enforceExactToolAndNoAoE;
     }
 
+    private boolean requireMatchedTool;
+
+    /** 临时拆回带液体的储罐时，工具失效或切换失败都不能退回徒手挖掘。 */
+    MineBlockAction requireMatchedTool() {
+        requireMatchedTool = true;
+        return this;
+    }
+
     public BlockPos3 getPos() {
         return pos;
     }
@@ -285,6 +293,14 @@ public final class MineBlockAction implements IExecutionStep {
             mc.playerController.updateController();
         }
         // Bug #10：挖掘中途一旦检测到工具损坏或濒临碎裂立即中断重配，绝不傻傻空手硬撸 400 tick！
+        if (requireMatchedTool && (mc.thePlayer.getCurrentEquippedItem() == null
+                || !GtnhToolMatcher.isToolStackUsable(mc.thePlayer.getCurrentEquippedItem())
+                || GtnhToolMatcher.isAreaOfEffectTool(mc.thePlayer.getCurrentEquippedItem())
+                || !GtnhToolMatcher.collectToolClasses(mc.thePlayer.getCurrentEquippedItem()).contains("wrench"))) {
+            stopBreaking(mc);
+            failureReason = "临时储罐拆卸工具已变化";
+            return Status.FAILED;
+        }
         if (lastToolMatch != null && lastToolMatch.slot >= 0) {
             net.minecraft.item.ItemStack curHeld = mc.thePlayer.inventory.getCurrentItem();
             if (curHeld == null || ToolSet1710.isBrokenOrNearBreaking(curHeld)) {
@@ -428,6 +444,10 @@ public final class MineBlockAction implements IExecutionStep {
         GtnhToolMatcher.MatchResult match = GtnhToolMatcher.selectBestToolFromInventory(
                 player, mc.theWorld, pos, enforceExactToolAndNoAoE);
         this.lastToolMatch = match;
+        if (requireMatchedTool && (match.slot < 0 || !match.matchedExactToolAndLevel)) {
+            failureReason = "没有可安全拆回临时储罐的工具";
+            return Status.FAILED;
+        }
         // 记录本次精准挖掘选出的工具槽位与匹配诊断摘要以便排查挖掘超时
         GtnhRtsMod.LOG.info("[MineBlock] Preparing mine @{} (matchedSlot={}, diag={})",
                 pos, match.slot, match.diagnostic);
@@ -480,6 +500,10 @@ public final class MineBlockAction implements IExecutionStep {
         }
         boolean swapped = HeadlessContainerHelper.swapMainInventoryToHotbar(mc, match.slot, hotbarSlot);
         if (!swapped) {
+            if (requireMatchedTool) {
+                failureReason = "无法切换临时储罐拆卸工具";
+                return Status.FAILED;
+            }
             GtnhRtsMod.LOG.warn("[MineBlock] Failed to swap tool from inv slot {} to hotbar {} for @{}; falling back to safe non-AoE slot",
                     match.slot, hotbarSlot, pos);
             selectNonAoEHandSlot(mc);

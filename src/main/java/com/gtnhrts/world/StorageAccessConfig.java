@@ -76,7 +76,7 @@ public final class StorageAccessConfig {
 
     private final List<WorkArea> workAreas = new ArrayList<>();
     private final Map<BlockPos3, MultiblockBinding> bindings = new HashMap<>();
-    private final Map<BlockPos3, BlockPos3> portOwners = new HashMap<>();
+    private final Map<BlockPos3, Set<BlockPos3>> portOwners = new HashMap<>();
     private MachineMode machineMode = MachineMode.LINKED;
     private final StorageMarks machineWhitelist = new StorageMarks();
     private final StorageMarks machineBlacklist = new StorageMarks();
@@ -289,19 +289,37 @@ public final class StorageAccessConfig {
     public synchronized Map<BlockPos3, MultiblockBinding> bindings() { return Map.copyOf(bindings); }
     public synchronized MultiblockBinding binding(BlockPos3 controller) { return bindings.get(controller); }
 
+    public synchronized int otherBindingCount(BlockPos3 controller, BlockPos3 port) {
+        var owners = portOwners.get(port);
+        return owners == null ? 0 : owners.size() - (owners.contains(controller) ? 1 : 0);
+    }
+
     synchronized boolean ownedByOther(BlockPos3 controller, BlockPos3 port) {
-        BlockPos3 owner = portOwners.get(port);
-        return owner != null && !owner.equals(controller);
+        Set<BlockPos3> owners = portOwners.get(port);
+        return owners != null && !owners.contains(controller);
     }
 
     private boolean replaceBinding(BlockPos3 controller, MultiblockBinding binding) {
-        if (binding != null && (binding.ports().containsKey(controller)
-                || binding.ports().keySet().stream().anyMatch(p -> ownedByOther(controller, p)))) return false;
+        if (binding != null) {
+            if (binding.ports().containsKey(controller)) return false;
+            for (var entry : binding.ports().entrySet()) {
+                for (BlockPos3 other : portOwners.getOrDefault(entry.getKey(), java.util.Collections.emptySet())) {
+                    if (!other.equals(controller)
+                            && !entry.getValue().equals(bindings.get(other).ports().get(entry.getKey()))) return false;
+                }
+            }
+        }
         MultiblockBinding old = bindings.remove(controller);
-        if (old != null) old.ports().keySet().forEach(portOwners::remove);
+        if (old != null) for (BlockPos3 p : old.ports().keySet()) {
+            var owners = portOwners.get(p);
+            owners.remove(controller);
+            if (owners.isEmpty()) portOwners.remove(p);
+        }
         if (binding != null) {
             bindings.put(controller, binding);
-            binding.ports().keySet().forEach(p -> portOwners.put(p, controller));
+            for (BlockPos3 p : binding.ports().keySet()) {
+                portOwners.computeIfAbsent(p, ignored -> new java.util.HashSet<>()).add(controller);
+            }
         }
         return true;
     }

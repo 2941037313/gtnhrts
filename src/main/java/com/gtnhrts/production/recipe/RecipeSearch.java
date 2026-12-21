@@ -962,7 +962,7 @@ final class RecipeSearch {
         RecipeStep recipe = opt.recipe;
         int minBatches = (neededCount + recipe.primaryOutputCount - 1) / recipe.primaryOutputCount;
         // 多批次阶段的分块拆分检查：
-        // 1. 流体体积分块（单一流体消耗量 > StageMetrics.MAX_FLUID_CHUNK_MB）
+        // 1. 按实测输入仓单槽容量分波，未知容量沿用默认值。
         // 2. 背包槽位占用分块（例如合成 128 个水泥需要 32 个不可堆叠的粘土水桶，超过 18 格上限）
         // 3. 可复用返还容器分波次执行（例如仅靠手头 1-4 个可复用空桶 + 水源循环合成 128 个水泥）
         if (minBatches > 1 && recipe.outputChance >= 10000) {
@@ -982,8 +982,10 @@ final class RecipeSearch {
                     }
                 }
             }
-            if (maxFluidInPerBatch > 0 && (long) maxFluidInPerBatch * minBatches > StageMetrics.MAX_FLUID_CHUNK_MB) {
-                maxChunkBatches = Math.min(maxChunkBatches, Math.max(1, StageMetrics.MAX_FLUID_CHUNK_MB / maxFluidInPerBatch));
+        int inputLimit = opt.station == null ? StageMetrics.MAX_FLUID_CHUNK_MB
+                : opt.station.inputFluidVolume(StageMetrics.MAX_FLUID_CHUNK_MB);
+        if (maxFluidInPerBatch > 0 && (long) maxFluidInPerBatch * minBatches > inputLimit) {
+            maxChunkBatches = Math.min(maxChunkBatches, Math.max(1, inputLimit / maxFluidInPerBatch));
             }
 
             // 2) 背包槽位容量上限
@@ -2433,7 +2435,8 @@ final class RecipeSearch {
     static int refinementCost(ItemKey item) {
         if (item == null) return 0;
         for (String tag : item.oreTags) {
-            if (tag != null && tag.endsWith("WroughtIron")) return 1;
+            // GTNH registers WroughtIron under its internal name CastIron.
+            if (tag != null && (tag.endsWith("WroughtIron") || tag.endsWith("CastIron"))) return 1;
         }
         return 0;
     }
@@ -2516,8 +2519,8 @@ final class RecipeSearch {
         orderedAlts.sort(Comparator
                 .comparingInt((ItemKey alt) -> hasDirectPin(alt) ? 0 : 1)
                 .thenComparing(alt -> priorityByAlt.get(alt).fallback())
-                .thenComparingInt(alt -> reachability != null ? reachability.getDepth(alt) : 0)
                 .thenComparingInt(RecipeSearch::refinementCost)
+                .thenComparingInt(alt -> reachability != null ? reachability.getDepth(alt) : 0)
                 .thenComparingInt(alt -> -priorityByAlt.get(alt).score()));
         return orderedAlts;
     }
@@ -2839,8 +2842,8 @@ final class RecipeSearch {
                     && countAvailableInMap(diagStock, key, visiting) == 0);
         }
         List<ItemKey> ordered = new ArrayList<>(scores.keySet());
-        ordered.sort(Comparator.comparingInt((ItemKey key) -> materialReachability == null ? 0 : materialDepth(key))
-                .thenComparingInt(RecipeSearch::refinementCost)
+        ordered.sort(Comparator.comparingInt(RecipeSearch::refinementCost)
+                .thenComparingInt(key -> materialReachability == null ? 0 : materialDepth(key))
                 .thenComparing(Comparator.comparingInt((ItemKey key) -> scores.get(key)).reversed())
                 .thenComparing((ItemKey key) -> RawMaterials.requiresHostRock(key)));
         return ordered.get(routes.choose(ordered.size()));

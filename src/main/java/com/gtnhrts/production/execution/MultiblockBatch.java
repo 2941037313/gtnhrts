@@ -1,0 +1,100 @@
+package com.gtnhrts.production.execution;
+
+import com.gtnhrts.production.recipe.ItemKey;
+import com.gtnhrts.production.recipe.ProductionPlan;
+import com.gtnhrts.world.BlockPos3;
+import com.gtnhrts.world.WorldStation;
+
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+
+/** 共用进料口的控制器按一个订单计产。每台按完整配方批次分料，共用口合计、独立口分投。 */
+public final class MultiblockBatch {
+    public final List<WorldStation> members;
+    public final List<BlockPos3> buses;
+    public final List<BlockPos3> hatches;
+    public final List<BlockPos3> outputs;
+    private final Map<BlockPos3, Map<ItemKey, Integer>> remaining = new LinkedHashMap<>();
+
+    MultiblockBatch(ProductionPlan.PlannedStage stage, List<WorldStation> machines) {
+        members = List.copyOf(machines);
+        var inputs = new LinkedHashSet<BlockPos3>();
+        var fluids = new LinkedHashSet<BlockPos3>();
+        var drains = new LinkedHashSet<BlockPos3>();
+        for (int index = 0; index < machines.size(); index++) {
+            WorldStation machine = machines.get(index);
+            int batches = stage.batches / machines.size() + (index < stage.batches % machines.size() ? 1 : 0);
+            var amounts = new LinkedHashMap<ItemKey, Integer>();
+            for (var entry : stage.consumedInputs.entrySet()) {
+                amounts.put(entry.getKey(), entry.getValue() / stage.batches * batches);
+            }
+            remaining.put(machine.pos, amounts);
+            if (batches > 0) {
+                inputs.addAll(machine.inputBuses);
+                fluids.addAll(machine.inputHatches);
+            }
+            drains.addAll(machine.outputHatches);
+        }
+        buses = List.copyOf(inputs);
+        hatches = List.copyOf(fluids);
+        outputs = List.copyOf(drains);
+    }
+
+    public WorldStation owner(BlockPos3 port) {
+        for (WorldStation member : members) {
+            if (member.inputBuses.contains(port) || member.inputHatches.contains(port)
+                    || member.outputBuses.contains(port) || member.outputHatches.contains(port)) return member;
+        }
+        return null;
+    }
+
+    /** 取料前按物理输入仓的可用份额选容器。同一个公共仓可以一次装入整组需求。 */
+    public int portion(ItemKey fluid) {
+        int total = 0;
+        for (var budget : remaining.values()) total += budget.getOrDefault(fluid, 0);
+        if (total <= 0) return Integer.MAX_VALUE;
+        int divisor = 0;
+        for (var hatch : hatches) {
+            int amount = limit(hatch, fluid, total);
+            if (amount == total) return total;
+            while (amount > 0) {
+                int rest = divisor % amount;
+                divisor = amount;
+                amount = rest;
+            }
+        }
+        return divisor > 0 ? divisor : total;
+    }
+
+    /** 概率产物的本地补单沿用原总线和基线，从主控继续投料。 */
+    void retry(Map<ItemKey, Integer> extra) {
+        var budget = remaining.get(members.get(0).pos);
+        extra.forEach((key, amount) -> budget.merge(key, amount, Integer::sum));
+    }
+
+    private boolean feeds(WorldStation member, BlockPos3 port, ItemKey key) {
+        return (key.isFluid() ? member.inputHatches : member.inputBuses).contains(port);
+    }
+
+    public int limit(BlockPos3 port, ItemKey key, int totalRemaining) {
+        int amount = 0;
+        for (WorldStation member : members) {
+            if (feeds(member, port, key)) amount += remaining.get(member.pos).getOrDefault(key, 0);
+        }
+        return Math.min(amount, totalRemaining);
+    }
+
+    public void accepted(BlockPos3 port, ItemKey key, int amount) {
+        for (WorldStation member : members) {
+            if (amount <= 0) return;
+            if (!feeds(member, port, key)) continue;
+            var budget = remaining.get(member.pos);
+            int old = budget.getOrDefault(key, 0);
+            int used = Math.min(old, amount);
+            budget.put(key, old - used);
+            amount -= used;
+        }
+    }
+}

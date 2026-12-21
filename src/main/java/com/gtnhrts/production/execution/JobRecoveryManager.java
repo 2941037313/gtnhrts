@@ -82,6 +82,13 @@ public final class JobRecoveryManager {
                     savedAtMs, recipePins, confirmedRecipes, id);
         }
 
+        RecoverySnapshot withPreviousOutput(int received) {
+            if (received <= 0) return this;
+            int baseline = (int) Math.min(Integer.MAX_VALUE, (long) baselineInvCount + received);
+            return new RecoverySnapshot(target, originalCount, baseline, queueMode, inFlightMachines, savedAtMs,
+                    recipePins, confirmedRecipes, entryId);
+        }
+
         /** 重规划只更新机器清单。初始库存和原订单数量必须始终成对保存。 */
         public RecoverySnapshot checkpoint(boolean queueMode, List<BlockPos3> machines, long savedAtMs) {
             return checkpoint(queueMode, machines, savedAtMs, confirmedRecipes);
@@ -136,7 +143,7 @@ public final class JobRecoveryManager {
         Set<BlockPos3> machines = new LinkedHashSet<>();
         if (runningRuns != null) {
             for (ActiveMachineRun r : runningRuns) {
-                if (r == null) continue;
+                if (r == null || r.checkingOldOutputs) continue;
                 if (r.boundLine != null) {
                     // 被动线没有投料，恢复时由规划器按产物和输出口过滤重新取货，不能整箱清仓。
                     if (r.boundLine.mode == ProductionLine.Mode.PASSIVE) continue;
@@ -156,6 +163,9 @@ public final class JobRecoveryManager {
                 } else if (r.assignedStation != null && r.assignedStation.pos != null
                         && !WorldStation.AE2_WIRELESS_POS.equals(r.assignedStation.pos)) {
                     machines.add(r.assignedStation.pos);
+                    if (r.parallel != null) {
+                        for (var member : r.parallel.members) machines.add(member.pos);
+                    }
                 }
             }
         }

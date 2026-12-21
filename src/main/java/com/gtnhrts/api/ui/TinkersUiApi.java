@@ -144,6 +144,10 @@ public final class TinkersUiApi {
             int qty = Math.max(1, Math.min(64, count));
             if (now) return crafting.startCraft(key, qty);
             ItemStack icon = buildCustomToolStack(tool, materials[0], materials[1], materials[2], materials[3]);
+            var tasks = com.gtnhrts.production.execution.TaskManager.get();
+            if (tasks.isProductionControlActive() || tasks.hasPausedOrSuspendedJob()) {
+                return crafting.enqueueOrStart(key, icon, qty, null);
+            }
             index = queue.addOrIncrement(key, icon, qty);
             notice = RtsI18n.zhEn("已加入新造队列 · ", "Queued new tool · ") + key.displayName + " ×" + qty;
         }

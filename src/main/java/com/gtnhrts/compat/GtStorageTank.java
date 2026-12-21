@@ -13,7 +13,7 @@ public final class GtStorageTank {
     public static final int INPUT = 0;
     public static final int OUTPUT = 1;
 
-    static boolean supports(Class<?> type) {
+    public static boolean supports(Class<?> type) {
         for (Class<?> t = type; t != null; t = t.getSuperclass()) {
             if (isStorageBase(t.getName())) return true;
         }

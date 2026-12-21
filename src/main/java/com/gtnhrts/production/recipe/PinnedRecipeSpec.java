@@ -19,6 +19,7 @@ import java.util.Map;
 public final class PinnedRecipeSpec {
     public static final String SEP = "||";
     private static final String SUCCESSFUL_SIGNATURE = "route-v1:";
+    private static final String SELECTED_INPUTS = "slots-v1:";
 
     /** 从 NEI 配方卡片单个输入槽提取出的无头槽位表示（第 0 项为玩家当前聚焦展示的具体物品变体）。 */
     public static final class SlotInput {
@@ -119,6 +120,35 @@ public final class PinnedRecipeSpec {
     /** 在已索引的配方中明确选择一条，矿辞槽仍交给规划器按库存选材。 */
     public static String encodeIndexedChoice(RecipeStep step) {
         return encodeSuccessfulChoice(step);
+    }
+
+    /** Keep the grade shown in the menu without fixing unrelated ore-dictionary inputs or tools. */
+    public static String encodeMenuChoice(RecipeStep step, ProductionPlan.PlannedStage stage) {
+        List<String> locks = new ArrayList<>();
+        for (IngredientSpec in : step.inputs) {
+            if (in == null) continue;
+            ItemKey shown = in.plainIronAlternative();
+            if (shown == null) continue;
+            if (stage != null) {
+                shown = null;
+                for (ItemKey actual : stage.consumedInputs.keySet()) {
+                    if (!in.accepts(actual)) continue;
+                    if (shown != null) {
+                        shown = null; // The displayed batch uses a mixture.
+                        break;
+                    }
+                    shown = actual;
+                }
+            }
+            if (shown != null && shown.meta != ItemKey.WILDCARD_META) {
+                locks.add(shown.canonicalKey() + "x" + in.count);
+            }
+        }
+        if (locks.isEmpty()) return encodeIndexedChoice(step);
+        Collections.sort(locks);
+        String sig = SELECTED_INPUTS + "C" + step.requiredCircuit + ";" + String.join(";", locks);
+        return encode(step.machineId, step.recipeId, buildSummaryHint(step), sig)
+                + SEP + step.successfulRouteSignature() + "/" + step.primaryOutputCount;
     }
 
     /** 编号随配方表的加载顺序而变。记录编号方便显示，重新匹配时只认可配方内容。 */
@@ -412,6 +442,7 @@ public final class PinnedRecipeSpec {
 
     private static List<ParsedSigToken> parseSignatureTokens(String sig, int[] circuitOut) {
         if (sig == null || sig.isEmpty()) return Collections.emptyList();
+        if (sig.startsWith(SELECTED_INPUTS)) sig = sig.substring(SELECTED_INPUTS.length());
         String[] parts = sig.split(";");
         List<ParsedSigToken> out = new ArrayList<>(parts.length);
         for (int i = 0; i < parts.length; i++) {
@@ -475,7 +506,7 @@ public final class PinnedRecipeSpec {
         for (IngredientSpec in : step.inputs) {
             if (in != null && !in.isProgrammedCircuit) nonCircuit.add(in);
         }
-        if (tokens.isEmpty() || tokens.size() != nonCircuit.size()) return false;
+        if (tokens.isEmpty() || (!sig.startsWith(SELECTED_INPUTS) && tokens.size() != nonCircuit.size())) return false;
         boolean[] used = new boolean[nonCircuit.size()];
         for (ParsedSigToken tok : tokens) {
             int matchIdx = -1;
@@ -518,6 +549,8 @@ public final class PinnedRecipeSpec {
         }
         String rid = recipeIdOf(trimmed);
         String sig = inputSignatureOf(trimmed);
+        if (sig.startsWith(SELECTED_INPUTS) && (!mid.equals(step.machineId)
+                || !step.successfulRouteSignature().equals(recipeIdentityOf(trimmed)))) return false;
         if (sig.startsWith(SUCCESSFUL_SIGNATURE)) {
             return mid.equals(step.machineId) && sig.equals(step.successfulRouteSignature());
         }
@@ -580,7 +613,8 @@ public final class PinnedRecipeSpec {
         List<IngredientSpec> narrowedInputs = new ArrayList<>(step.inputs.size());
         boolean changed = false;
         for (IngredientSpec sp : step.inputs) {
-            if (sp == null || sp.isProgrammedCircuit) {
+            if (sp == null || sp.isProgrammedCircuit
+                    || (sig.startsWith(SELECTED_INPUTS) && sp.plainIronAlternative() == null)) {
                 narrowedInputs.add(sp);
                 continue;
             }
@@ -616,7 +650,8 @@ public final class PinnedRecipeSpec {
         if (step.isCraftingRecipe() && !step.craftingGrid.isEmpty()) {
             narrowedGrid = new ArrayList<>(step.craftingGrid.size());
             for (IngredientSpec cell : step.craftingGrid) {
-                if (cell == null || cell.alternatives.size() <= 1) {
+                if (cell == null || cell.alternatives.size() <= 1
+                        || (sig.startsWith(SELECTED_INPUTS) && cell.plainIronAlternative() == null)) {
                     narrowedGrid.add(cell);
                     continue;
                 }

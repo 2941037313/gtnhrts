@@ -150,7 +150,6 @@ public final class TaskManager {
             if (result != null) result.cancel(false);
         }
     }
-    private boolean pendingLaunchQueueMode;
     private boolean runningQueue;
     private int activeQueueEntryIndex = -1;
     private String activeQueueEntryId;
@@ -418,7 +417,9 @@ public final class TaskManager {
     /** AE2 PacketPickBlock 因缺货未命中后的短暂冷却表，确保立即回退到箱子提取或合成流程。 */
     private final Map<String, Long> recentAe2PickBlockMissMs = new java.util.HashMap<>();
 
-    private TaskManager() {}
+    private TaskManager() {
+        ProductionQueue.get().protectExecutingEntries(this::isQuantityLocked);
+    }
 
     public static TaskManager get() {
         return INSTANCE;
@@ -443,7 +444,14 @@ public final class TaskManager {
     /** 已经在投料的订单仍按开工时的计划执行，不能让界面显示成刚选的新路线。 */
     public boolean isExecutingEntry(ProductionQueue.QueueEntry row) {
         return row != null && (row.entryId.equals(activeQueueEntryId) && activeJob != null
-                || pendingPlan != null && pendingPlan.entry == row);
+                || pendingPlan != null && pendingPlan.entry == row
+                || row.entryId.equals(entryIdAfterStorageIndex)
+                || pendingResumeSnapshot != null && row.entryId.equals(pendingResumeSnapshot.entryId));
+    }
+
+    /** 中断订单的数量仍与恢复快照绑定，但允许玩家在重试前修正配方。 */
+    public boolean isQuantityLocked(ProductionQueue.QueueEntry row) {
+        return row != null && (isExecutingEntry(row) || heldOrders.containsKey(row.entryId));
     }
 
     public static boolean isReservedProductionHotbarSlot(int slot) {
@@ -1230,7 +1238,6 @@ public final class TaskManager {
                 ChestIndexAction fallback = buildAutoIndexFallback(mc, feet, plan);
                 if (fallback != null) {
                     entryIdAfterStorageIndex = entry.entryId;
-                    pendingLaunchQueueMode = runningQueue;
                     activeChestIndex = fallback;
                     setNotice(fallback.getStatusText());
                     sendChat(EnumChatFormatting.YELLOW + "[GTNH-RTS] " + fallback.getStatusText());
@@ -1279,6 +1286,9 @@ public final class TaskManager {
     }
 
     public boolean startProduction(ItemKey target, int count) {
+        if (isAutoControlActive() || hasPausedOrSuspendedJob() || hasPendingReadyProjectionOrDemolition()) {
+            return enqueueOrStart(target, null, count, null);
+        }
         int idx = ProductionQueue.get().setOrAdd(target, null, count);
         if (idx < 0) return false;
         return startQueueEntry(idx);
@@ -1547,13 +1557,12 @@ public final class TaskManager {
                 activeChestIndex = null;
                 boolean resumeOrder = entryIdAfterStorageIndex != null;
                 int launchIdx = ProductionQueue.get().indexOfEntryId(entryIdAfterStorageIndex);
-                boolean qMode = pendingLaunchQueueMode;
                 entryIdAfterStorageIndex = null;
                 if (launchIdx >= 0) {
-                    runningQueue = qMode;
+                    // 刷新期间可能追加了订单，保留此刻的自动衔接设置。
                     launchQueueEntry(launchIdx, false);
                 } else if (resumeOrder) {
-                    runningQueue = qMode && !ProductionQueue.get().isEmpty();
+                    runningQueue = runningQueue && !ProductionQueue.get().isEmpty();
                     if (runningQueue) launchQueueEntry(0, true);
                 }
             }
@@ -1681,6 +1690,11 @@ public final class TaskManager {
             ProductionHotbar.beginStep(mc);
             try {
                 activeJob.tick(mc);
+                int previous = activeJob.takePreviousTargetGain();
+                if (previous > 0 && !activeJobIsForProjection && activeOrder != null) {
+                    activeOrder = activeOrder.withPreviousOutput(previous);
+                    rememberOrder(mc, checkpointJob());
+                }
             } catch (ProductionHotbar.SlotNeeded wait) {
                 NavigationEngine.get().input().stopAll(mc);
                 setNotice(RtsI18n.zhEn("请腾出一个快捷栏格子以临时使用工具，随后自动继续",
@@ -1758,8 +1772,9 @@ public final class TaskManager {
                                 || failMsg.contains("MISS_TOOL[")
                                 || failMsg.contains("MISS[")))
                         // FIX-029：将空流体单元耗尽导致的排液死锁纳入自动重规划恢复通道
-                        || StopAndRecoveryPolicy.shouldAutoReplanEmptyFluidCells(failMsg, activeJobAutoReplanCount)
-                        || StopAndRecoveryPolicy.shouldAutoReplanEmptyFluidCells(rawFailReason, activeJobAutoReplanCount);
+                        || (com.gtnhrts.RtsConfig.craftFluidCells
+                            && (StopAndRecoveryPolicy.shouldAutoReplanEmptyFluidCells(failMsg, activeJobAutoReplanCount)
+                            || StopAndRecoveryPolicy.shouldAutoReplanEmptyFluidCells(rawFailReason, activeJobAutoReplanCount)));
                 // 长单取料期间库存可能改变。沿用 F6 的剩余量计算，保留已完成的产物和手动钉选。
                 boolean retryInputs = activeJob.shouldReplanInputStall(activeJobAutoReplanCount, reviewedShortfalls);
                 if ((isChancedShortfall && activeJobChancedReplanCount < 10)

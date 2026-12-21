@@ -388,20 +388,21 @@ public final class UnifiedStorageBridge {
         return null;
     }
 
-    /** 普通回存只补同种液体，不占空罐，不把带虚空升级的罐当成仓库。 */
+    /** 普通回存优先同种液体。空罐仅允许显式授权，始终排除虚空模式。 */
     public static boolean canReturnFluid(TileEntity tile, FluidStack contents) {
         if (contents == null || contents.getFluid() == null || contents.amount <= 0) return false;
         try {
             if (isGtDigitalTank(tile)) {
                 FluidStack current = readGtDigitalTank(tile);
-                if (current == null || !current.isFluidEqual(contents)) return false;
+                if (current == null ? !com.gtnhrts.RtsConfig.useEmptyFluidTanks : !current.isFluidEqual(contents)) return false;
                 Object machine = mGetMetaTe.invoke(tile);
                 Class<?> type = machine.getClass();
                 if (GtStorageTank.isDigital(type)
                         && ((boolean) type.getMethod("isVoidFluidFull").invoke(machine)
                         || (boolean) type.getMethod("isVoidFluidPart").invoke(machine))) return false;
                 int capacity = (int) type.getMethod("getCapacity").invoke(machine);
-                return StandaloneFluidTankPolicy.fitsExistingFluid(current.amount, capacity, contents.amount);
+                return current == null ? capacity >= contents.amount
+                        : StandaloneFluidTankPolicy.fitsExistingFluid(current.amount, capacity, contents.amount);
             }
             if (!isStandaloneFluidTank(tile)) return false;
             if (StandaloneFluidTankPolicy.isEnderIoTankClass(tile.getClass().getName())) {
@@ -411,7 +412,8 @@ public final class UnifiedStorageBridge {
             Field field = findFieldInHierarchy(tile.getClass(), "tank");
             if (field == null || !(field.get(tile) instanceof net.minecraftforge.fluids.IFluidTank tank)) return false;
             FluidStack current = tank.getFluid();
-            return current != null && current.isFluidEqual(contents)
+            if (current == null) return com.gtnhrts.RtsConfig.useEmptyFluidTanks && tank.getCapacity() >= contents.amount;
+            return current.isFluidEqual(contents)
                     && StandaloneFluidTankPolicy.fitsExistingFluid(current.amount, tank.getCapacity(), contents.amount);
         } catch (ReflectiveOperationException | RuntimeException | LinkageError ignored) {
             return false;
@@ -982,6 +984,11 @@ public final class UnifiedStorageBridge {
 
     public static boolean tryWithdrawFromOpenAe2Terminal(Minecraft mc, Container open, ItemKey wanted,
                                                          boolean fullStack, int remainingUnits) {
+        return tryWithdrawFromOpenAe2Terminal(mc, open, wanted, fullStack, remainingUnits, null);
+    }
+
+    public static boolean tryWithdrawFromOpenAe2Terminal(Minecraft mc, Container open, ItemKey wanted,
+            boolean fullStack, int remainingUnits, java.util.function.Predicate<ItemStack> permitted) {
         if (mc == null || open == null || wanted == null) return false;
         initAe2();
         if (!ae2Available || !isAe2MonitorableContainer(open)
@@ -989,7 +996,7 @@ public final class UnifiedStorageBridge {
             return false;
         }
         try {
-            Object targetAeStack = findAeStackInOpenMonitorable(mc, open, wanted);
+            Object targetAeStack = findAeStackInOpenMonitorable(mc, open, wanted, remainingUnits, permitted);
             if (targetAeStack == null) return false;
             if (fullStack && remainingUnits > 0 && Ae2Withdrawal.requiresRealStack(wanted)) {
                 Method getItem = GtMachineInspector.ReflectionCache.findMethod(targetAeStack.getClass(), "getItemStack");
@@ -1032,7 +1039,8 @@ public final class UnifiedStorageBridge {
         }
     }
 
-    private static Object findAeStackInOpenMonitorable(Minecraft mc, Container open, ItemKey wanted) {
+    private static Object findAeStackInOpenMonitorable(Minecraft mc, Container open, ItemKey wanted,
+            int need, java.util.function.Predicate<ItemStack> permitted) {
         // 1. 检查活动的 GuiMEMonitorable 缓存库（可见界面或无头 RTS BuilderScreen 界面）
         GuiScreen[] candidates = new GuiScreen[]{
                 HeadlessContainerHelper.getActiveHeadlessGui(),
@@ -1050,7 +1058,7 @@ public final class UnifiedStorageBridge {
                         Object bestAe = null;
                         long bestScore = -1L;
                         for (Object aeStack : list) {
-                            long score = scoreMatchingAeStack(aeStack, wanted);
+                            long score = scoreMatchingAeStack(aeStack, wanted, need, permitted);
                             if (score > bestScore) {
                                 bestScore = score;
                                 bestAe = aeStack;
@@ -1064,7 +1072,7 @@ public final class UnifiedStorageBridge {
             }
         }
         // 单元的 NBT 和实际装液量必须来自终端。按图标构造的满单元无法匹配半满单元。
-        if (Ae2Withdrawal.requiresRealStack(wanted)) return null;
+        if (permitted != null || Ae2Withdrawal.requiresRealStack(wanted)) return null;
         // 2. 回退路径：通过 AEApi.instance().storage().createItemStack(...) 直接构造 AEItemStack
         initAeStorage();
         if (aeStorageRegistry != null && mCreateAeItemStack != null) {
@@ -1086,7 +1094,8 @@ public final class UnifiedStorageBridge {
      *   <li>工具或带 NBT 物品返回 {@link ToolSet1710#getToolRetentionScore(ItemStack)}，确保优先提取健康高耐久工具。</li>
      * </ul>
      */
-    private static long scoreMatchingAeStack(Object aeStack, ItemKey wanted) {
+    private static long scoreMatchingAeStack(Object aeStack, ItemKey wanted, int need,
+            java.util.function.Predicate<ItemStack> permitted) {
         if (aeStack == null) return -1L;
         try {
             Class<?> aeCls = aeStack.getClass();
@@ -1104,6 +1113,8 @@ public final class UnifiedStorageBridge {
                     || (wanted.isFluid() && ItemKeyAdapter.getContainedFluid(mcStack) == null)) {
                 return -1L;
             }
+            if (permitted != null && !permitted.test(mcStack)) return -1L;
+            if (wanted.isFluid()) return ItemKeyAdapter.fluidSupplyScore(mcStack, need);
             // 可堆叠、不可损耗且无 NBT 的普通物资之间完全等价，直接赋予满分以短路后续遍历
             if (mcStack.getMaxStackSize() > 1 && !mcStack.isItemStackDamageable() && !mcStack.hasTagCompound()) {
                 return 2_000_000_000L;

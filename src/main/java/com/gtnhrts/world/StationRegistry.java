@@ -76,6 +76,23 @@ public final class StationRegistry {
     /** 按存储容器 BlockPos3 索引的已知箱子/存储内容映射表。 */
     private final ItemHolderStock itemHolders = new ItemHolderStock();
     private final Map<BlockPos3, Map<ItemKey, Integer>> storageContents = new LinkedHashMap<>();
+    // 仅本次会话中亲自读到过相同快照的有线入口，不能将落盘的空快照当作同网证据。
+    private final Set<BlockPos3> wiredAe2Alternatives = new java.util.LinkedHashSet<>();
+    // 库存键只记录流体名称。保留界面实际见过的半满单元，防止仅凭名称取到满单元。
+    private final Map<BlockPos3, Map<ItemKey, ItemStack>> partialCells = new LinkedHashMap<>();
+
+    public Map<ItemKey, ItemStack> partialCellsAt(BlockPos3 pos) {
+        return partialCells.getOrDefault(pos, java.util.Collections.emptyMap());
+    }
+
+    private static void rememberPartial(Map<ItemKey, ItemStack> samples, ItemStack stack) {
+        if (stack == null || stack.getItem() == null
+                || !"IC2:itemFluidCell".equals(ItemKeyAdapter.getCachedRegistryId(stack.getItem()))) return;
+        var liquid = ItemKeyAdapter.getContainedFluid(stack);
+        if (liquid == null || liquid.amount <= 0 || liquid.amount >= ItemKeyAdapter.getContainerCapacity(stack)) return;
+        ItemKey key = ItemKeyAdapter.fromStack(stack);
+        if (key != null && !samples.containsKey(key)) samples.put(key, stack.copy());
+    }
     /** 各存储容器最近一次观测到的精确空闲槽位数量。 */
     private final Map<BlockPos3, Integer> storageFreeSlots = new HashMap<>();
     /** 各存储容器内容最近一次刷新观测到的本地客户端时间戳（毫秒）。 */
@@ -158,6 +175,8 @@ public final class StationRegistry {
         allDiscoveredStations.clear();
         itemHolders.clear();
         storageContents.clear();
+        wiredAe2Alternatives.clear();
+        partialCells.clear();
         storageFreeSlots.clear();
         storageLastUpdatedMs.clear();
         readOnlyDepositStorages.clear();
@@ -169,6 +188,8 @@ public final class StationRegistry {
     public void clearStorageCache(boolean deleteDiskFile) {
         itemHolders.clear();
         storageContents.clear();
+        wiredAe2Alternatives.clear();
+        partialCells.clear();
         storageFreeSlots.clear();
         storageLastUpdatedMs.clear();
         readOnlyDepositStorages.clear();
@@ -271,8 +292,18 @@ public final class StationRegistry {
         bumpStorageRevision();
     }
 
+    /** 移除临时分装储罐可能留下的扫描缓存，只在原坐标已确认恢复为空气时清理。 */
+    public void forgetTemporaryTank(World world, BlockPos3 pos) {
+        if (world == null || pos == null || !world.blockExists(pos.x, pos.y, pos.z)
+                || !world.isAirBlock(pos.x, pos.y, pos.z)) return;
+        forgetRemovedStation(pos);
+        bumpStorageRevision();
+    }
+
     private void forgetRemovedStation(BlockPos3 pos) {
+        wiredAe2Alternatives.remove(pos);
         if (storageContents.remove(pos) != null) cacheDirty = true;
+        partialCells.remove(pos);
         storageFreeSlots.remove(pos);
         storageLastUpdatedMs.remove(pos);
         stations.remove(pos);
@@ -448,7 +479,7 @@ public final class StationRegistry {
             if (id < 0) continue;
             BlockPos3 pos = new BlockPos3(te.xCoord, te.yCoord, te.zCoord);
             WorldStation current = allDiscoveredStations.get(pos);
-            if (!requiresMachineCheck(current, id) || !access.scanMachineAt(pos, pos.distSq(feet), radiusSq)
+            if ((!requiresMachineCheck(current, id) && (afterScan || current.type != StationType.GT_MULTIBLOCK)) || !access.scanMachineAt(pos, pos.distSq(feet), radiusSq)
                     || !world.blockExists(pos.x, pos.y, pos.z) || world.getTileEntity(pos.x, pos.y, pos.z) != te) continue;
             if (GtMachineInspector.isProcessController(te)) {
                 controllers.add(te);
@@ -648,6 +679,28 @@ public final class StationRegistry {
         return copy;
     }
 
+    /** 无线入口本轮无法提供材料时，只在取料视图中换一个已读过的入口。整份库存只计一次，保留容器预留。 */
+    public Map<BlockPos3, Map<ItemKey, Integer>> getFetchSnapshot(Map<ItemKey, Set<BlockPos3>> exhausted) {
+        var snapshot = getStorageContentsSnapshot();
+        var wireless = snapshot.get(AE2_WIRELESS_POS);
+        if (wireless == null || wireless.isEmpty() || wiredAe2Alternatives.isEmpty()
+                || exhausted.values().stream().noneMatch(s -> s.contains(AE2_WIRELESS_POS))) return snapshot;
+        Minecraft mc = Minecraft.getMinecraft();
+        if (mc == null || mc.theWorld == null) return snapshot;
+        for (BlockPos3 pos : wiredAe2Alternatives) {
+            var wired = snapshot.get(pos);
+            if (wired == null || !wired.isEmpty() || !stations.containsKey(pos)
+                    || StorageAccessConfig.get().hasRestrictedOutput(pos)
+                    || exhausted.values().stream().anyMatch(s -> s.contains(pos))
+                    || !mc.theWorld.blockExists(pos.x, pos.y, pos.z)
+                    || !UnifiedStorageBridge.isAe2TerminalOrChest(mc.theWorld.getTileEntity(pos.x, pos.y, pos.z))) continue;
+            snapshot.remove(AE2_WIRELESS_POS);
+            snapshot.put(pos, wireless);
+            break;
+        }
+        return snapshot;
+    }
+
     /** 查询仓室时世界可能顺带清除失效的方块实体。先复制本区块的引用，避免扫描中修改正在遍历的表。 */
     @SuppressWarnings("unchecked")
     private static List<TileEntity> tileSnapshot(Chunk chunk) {
@@ -735,6 +788,7 @@ public final class StationRegistry {
             stations.remove(AE2_WIRELESS_POS);
             allDiscoveredStations.remove(AE2_WIRELESS_POS);
             storageContents.remove(AE2_WIRELESS_POS);
+            wiredAe2Alternatives.clear();
         }
 
         // 虚拟随身携带与穿戴背包（冒险背包、林业背包、金袋子、匠魂背包、Eydamos、末影袋、潜影盒等）（Bug #14）
@@ -978,6 +1032,7 @@ public final class StationRegistry {
                         stations.remove(AE2_WIRELESS_POS);
                         allDiscoveredStations.remove(AE2_WIRELESS_POS);
                         storageContents.remove(AE2_WIRELESS_POS);
+                        wiredAe2Alternatives.clear();
                     }
                     refreshVirtualCarriedBackpacks(player);
 
@@ -2334,17 +2389,20 @@ public final class StationRegistry {
                     UnifiedStorageBridge.readOpenAe2GuiRepo(mc);
             if (!aeEntries.isEmpty() || allowEmptyAe2) {
                 Map<ItemKey, Integer> counts = new LinkedHashMap<>();
+                Map<ItemKey, ItemStack> partial = new LinkedHashMap<>();
                 for (UnifiedStorageBridge.StoredEntry se : aeEntries) {
                     addStackAndContainedFluid(counts, se.template, se.count);
+                    if (se.count > 0) rememberPartial(partial, se.template);
                 }
                 long nowMs = System.currentTimeMillis();
-                // 纯客户端 AE2 同网络去重：
-                // 当玩家随身携带已绑定的 AE2 无线终端时，保留 AE2_WIRELESS_POS 作为唯一的权威 ME 网络库存入口，
-                // 并在同一网络的有线终端坐标下存入空占位缓存，
-                // 确保 ME 网络中的物品绝不会被翻倍统计而触发幽灵取物！
+                // 只按完整且非空的相同库存去重。有线窗口不能覆盖无线网络的数据或刷新其时效。
                 boolean hasWireless = mc != null && mc.thePlayer != null
                         && UnifiedStorageBridge.hasLinkedWirelessTerminal(mc.thePlayer);
+                partialCells.put(pos, partial);
                 if (AE2_WIRELESS_POS.equals(pos)) {
+                    if (!isSameAe2NetworkSnapshot(storageContents.get(AE2_WIRELESS_POS), counts)) {
+                        wiredAe2Alternatives.clear();
+                    }
                     storageContents.put(AE2_WIRELESS_POS, counts);
                     storageFreeSlots.put(AE2_WIRELESS_POS, 9999);
                     storageLastUpdatedMs.put(AE2_WIRELESS_POS, nowMs);
@@ -2354,10 +2412,8 @@ public final class StationRegistry {
                     allDiscoveredStations.putIfAbsent(AE2_WIRELESS_POS, ws);
                     deduplicateWiredAe2TerminalsAgainstWireless(mc, counts, nowMs);
                 } else if (hasWireless && isSameAe2NetworkSnapshot(storageContents.get(AE2_WIRELESS_POS), counts)) {
-                    // 与无线终端属于同一 ME 网络 -> 刷新无线终端库存，并将此有线终端去重为空占位
-                    storageContents.put(AE2_WIRELESS_POS, counts);
-                    storageFreeSlots.put(AE2_WIRELESS_POS, 9999);
-                    storageLastUpdatedMs.put(AE2_WIRELESS_POS, nowMs);
+                    wiredAe2Alternatives.add(pos);
+                    partialCells.remove(pos);
                     storageContents.put(pos, new LinkedHashMap<>());
                     storageFreeSlots.put(pos, 0);
                     storageLastUpdatedMs.put(pos, nowMs);
@@ -2365,6 +2421,7 @@ public final class StationRegistry {
                     stations.putIfAbsent(pos, ws);
                     allDiscoveredStations.putIfAbsent(pos, ws);
                 } else {
+                    wiredAe2Alternatives.remove(pos);
                     // 始终同步校准绑定到该 OUTPUT_PORT 的所有 VirtualMachineShadow（包括玩家手动开箱查看时！）
         VirtualMachineShadowManager.get().onRealOutputContainerObserved(pos, counts, null, 0);
         if (ProductionLineStore.get().isBlockedFromPublicStorageFetch(pos)) {
@@ -2400,6 +2457,7 @@ public final class StationRegistry {
         Map<ItemKey, Integer> counts = new LinkedHashMap<>();
         int freeSlots = 0;
         int totalStorageSlots = 0;
+        Map<ItemKey, ItemStack> partial = new LinkedHashMap<>();
         for (Object obj : container.inventorySlots) {
             if (!(obj instanceof Slot)) continue;
             Slot slot = (Slot) obj;
@@ -2412,8 +2470,10 @@ public final class StationRegistry {
                 freeSlots++;
             } else {
                 addStackAndContainedFluid(counts, st, st.stackSize);
+                rememberPartial(partial, st);
             }
         }
+        partialCells.put(pos, partial);
         // 始终同步校准绑定到该 OUTPUT_PORT 的所有 VirtualMachineShadow（包括玩家手动开箱查看时！）
         VirtualMachineShadowManager.get().onRealOutputContainerObserved(pos, counts, null, 0);
         if (ProductionLineStore.get().isBlockedFromPublicStorageFetch(pos)) {
@@ -2440,7 +2500,9 @@ public final class StationRegistry {
             TileEntity te = mc.theWorld.getTileEntity(p.x, p.y, p.z);
             if (UnifiedStorageBridge.isAe2TerminalOrChest(te)) {
                 Map<ItemKey, Integer> existing = storageContents.get(p);
-                if (existing == null || existing.isEmpty() || isSameAe2NetworkSnapshot(wirelessCounts, existing)) {
+                if (isSameAe2NetworkSnapshot(wirelessCounts, existing)) {
+                    wiredAe2Alternatives.add(p);
+                    partialCells.remove(p);
                     storageContents.put(p, new LinkedHashMap<>());
                     storageFreeSlots.put(p, 0);
                     storageLastUpdatedMs.put(p, nowMs);
@@ -2449,19 +2511,9 @@ public final class StationRegistry {
         }
     }
 
-    /** 当两份 ME 快照共享 >= 50% 的物品键时返回 true（在纯客户端模式下判定属于同一 ME 网络）。 */
+    /** 无稳定网络 ID 时只抑制完全相同的库存快照，空列表可能只是尚未同步。 */
     public static boolean isSameAe2NetworkSnapshot(Map<ItemKey, Integer> a, Map<ItemKey, Integer> b) {
-        if (a == null || a.isEmpty() || b == null || b.isEmpty()) return true;
-        Map<ItemKey, Integer> smaller = a.size() <= b.size() ? a : b;
-        Map<ItemKey, Integer> larger = a.size() <= b.size() ? b : a;
-        int checked = 0;
-        int matched = 0;
-        for (ItemKey k : smaller.keySet()) {
-            checked++;
-            if (larger.containsKey(k)) matched++;
-            if (checked >= 64) break;
-        }
-        return checked > 0 && (matched * 2 >= checked);
+        return a != null && !a.isEmpty() && b != null && a.equals(b);
     }
 
     /** Bug #115：将某个存储容器（例如插有只读创造元件的 AE2 终端）标记为拒绝存入，直至重置。 */
@@ -2719,9 +2771,8 @@ public final class StationRegistry {
         if (key != null) {
             counts.merge(key, totalCount, (a, b) -> (int) Math.min(1_000_000_000L, (long) a + b));
         }
-        // FIX-052：仅将通用 1000mB 流体单元（UFC）、标准离散化学单元及桶类折算进虚拟 fluid:<name> 库存池，
-        // 严禁将已装液的 GT 大型流体单元（32405..32420）、容量烧瓶或星系专用燃料/原油罐折算为通用机器流体库存！
-        if (!ItemKeyAdapter.isDedicatedFluidComponentStack(stack)) {
+        // 便携 GT 储罐计入可用流体，不抵扣空通用单元。专用设备组件仍只按物品计数。
+        if (ItemKeyAdapter.canSupplyMachineFluid(stack)) {
             net.minecraftforge.fluids.FluidStack contained = ItemKeyAdapter.getContainedFluid(stack);
             if (contained != null && contained.getFluid() != null && contained.amount > 0) {
                 ItemKey fluidKey = ItemKeyAdapter.fromFluid(contained);

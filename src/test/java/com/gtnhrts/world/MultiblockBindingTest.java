@@ -25,7 +25,7 @@ class MultiblockBindingTest {
                 List.of(in), List.of(out), List.of(fill), List.of(drain));
     }
 
-    @Test void savedPortsAreExclusiveAndOldPlansExpire(@TempDir Path dir) {
+    @Test void sharedPortsRequireExplicitCompatibleBindingAndOldPlansExpire(@TempDir Path dir) {
         var file = dir.resolve("work.properties").toFile();
         var rules = StorageAccessConfig.createIsolatedForTest(file);
         rules.setMachineMode(StorageAccessConfig.MachineMode.BLACKLIST);
@@ -36,7 +36,19 @@ class MultiblockBindingTest {
         assertEquals(ALLOWED, rules.stationAccess(station(controller, true), null));
         assertEquals(ATTACHMENT, rules.stationAccess(station(controller, false), null));
         var second = controller.offset(3, 0, 0);
-        assertFalse(rules.setBinding(second, binding));
+        assertEquals(ATTACHMENT, rules.stationAccess(station(second, false), null));
+        assertTrue(rules.setBinding(second, binding));
+        assertEquals(1, rules.otherBindingCount(controller, in));
+        assertEquals(ALLOWED, rules.stationAccess(station(second, true), null));
+        var mismatch = new MultiblockBinding(42, Map.of(
+                in, new MultiblockBinding.Port(ITEM_IN, 99), out, binding.ports().get(out)));
+        assertFalse(rules.setBinding(second, mismatch));
+        var reversed = new MultiblockBinding(42, Map.of(
+                in, new MultiblockBinding.Port(ITEM_OUT, 1), fill, binding.ports().get(fill)));
+        assertFalse(rules.setBinding(second, reversed));
+        assertEquals(binding, rules.binding(second));
+        assertTrue(rules.setBinding(second, null));
+        assertEquals(0, rules.otherBindingCount(controller, in));
         assertEquals(ATTACHMENT, rules.stationAccess(station(second, false), null));
         rules.setMachineRule(out, StorageAccessConfig.MachineRule.BLACKLIST);
         assertEquals(ATTACHMENT, rules.stationAccess(station(controller, true), null));

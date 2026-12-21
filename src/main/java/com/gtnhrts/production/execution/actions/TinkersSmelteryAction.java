@@ -152,6 +152,7 @@ public final class TinkersSmelteryAction implements IExecutionStep {
     private int stockBeforeMelt;
     private int pendingMeltTicks;
     private int noFuelTicks = 0;
+    private int emptyFuelSyncTicks;
 
     // 浇筑进度追踪
     private final String castFluidName;
@@ -670,6 +671,13 @@ public final class TinkersSmelteryAction implements IExecutionStep {
             }
         }
 
+        if (batchLoadedAny <= 0 && waveItems <= 0 && TinkersRecipeBridge.confirmedEmptyFuel(controller)) {
+            if (++emptyFuelSyncTicks < 12) return Status.RUNNING;
+            failureReason = "匠魂冶炼炉 @" + smelteryPos + " 燃料槽为空，请补充岩浆，尚未投入本批原料";
+            HeadlessContainerHelper.closeServerContainerSafely(mc);
+            return Status.FAILED;
+        }
+        emptyFuelSyncTicks = 0;
         // 并行异步多物品批量装炉模式：按 tick 节拍限流（每 tick 移动 1 格），严防 C0E 点击包刷爆服务端！
         if (loadWaveOnly && batchMeltSpecs != null && !batchMeltSpecs.isEmpty()) {
             if (!emptySmelterySlots.isEmpty()) {

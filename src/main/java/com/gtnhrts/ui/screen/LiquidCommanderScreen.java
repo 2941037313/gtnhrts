@@ -130,7 +130,8 @@ public final class LiquidCommanderScreen extends GuiContainer {
     private String bpSubTab = "library";
     private String bpSelectedFile = "";
     private int selectedPlannerIdx = 0;
-    private final WorkAreaPage workAreaPage = new WorkAreaPage(ui, this::showToast, this::openBuilderScreenForRegionDraft);
+    private final WorkAreaPage workAreaPage = new WorkAreaPage(ui, this::showToast,
+            this::openBuilderScreenForRegionDraft, this::startBinding);
 
     private String toastText = "";
     private long toastUntilMs = 0L;
@@ -677,7 +678,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
         }
         List<RecipeStep> indexed = ProductionPlanner.diagnosticRecipeChoices(item, source);
         for (RecipeStep step : indexed) {
-            String pin = PinnedRecipeSpec.encodeIndexedChoice(step);
+            String pin = PinnedRecipeSpec.encodeMenuChoice(step, null);
             options.add(LiquidWidgets.MenuOption.recipe(RecipeMenuRow.of(step, null),
                     PinnedRecipeSpec.matchesExactRecipe(step, selected),
                     () -> applyDiagnosticChoice(choice, pin)));
@@ -740,7 +741,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
         List<LiquidWidgets.MenuOption> options = new ArrayList<>();
         String saved = ProductionQueue.get().patternFor(choice.item);
         for (RecipeStep step : ProductionPlanner.diagnosticRecipeChoices(choice.item, source)) {
-            String pin = PinnedRecipeSpec.encodeIndexedChoice(step);
+            String pin = PinnedRecipeSpec.encodeMenuChoice(step, null);
             options.add(LiquidWidgets.MenuOption.recipe(RecipeMenuRow.of(step, null),
                     PinnedRecipeSpec.matchesExactRecipe(step, saved), () -> savePattern(choice, pin)));
         }
@@ -862,7 +863,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
         boolean finished = recipeChoices.finished && !waitingForChoiceScan;
         while (displayedChoices < recipeChoices.ready.size()) {
             ProductionPlan.PlannedStage stage = recipeChoices.ready.get(displayedChoices++);
-            final String pin = PinnedRecipeSpec.encodeIndexedChoice(stage.recipe);
+            final String pin = PinnedRecipeSpec.encodeMenuChoice(stage.recipe, stage);
             boolean current = choice.node.recipe != null && PinnedRecipeSpec.matchesExactRecipe(choice.node.recipe, pin);
             recipeChoiceOptions.add(recipeChoiceOptions.size() - 1, LiquidWidgets.MenuOption.recipe(
                     RecipeMenuRow.of(stage.recipe, stage), current, () -> applyDiagnosticChoice(choice, pin)));
@@ -2064,10 +2065,10 @@ public final class LiquidCommanderScreen extends GuiContainer {
             case CRAFTING:   renderCrafting(x, y, w, h, mx, my); break;
             case BLUEPRINTS: renderBlueprints(x, y, w, h, mx, my); break;
             case STORAGE:    workAreaPage.render(x, y, w, h, mx, my); break;
-            case LINES:      extraPages.renderLines(this.fontRendererObj, ui, x, y, w, h, mx, my, stageScroll, toast, new Runnable() {
-                @Override public void run() { openBuilderScreenForRegionDraft(); }
-            }); break;
-            case SPECIAL:    extraPages.renderSpecial(this.fontRendererObj, ui, x, y, w, h, mx, my, stageScroll, toast, this::openBuilderScreenForRegionDraft); break;
+            case LINES:      extraPages.renderLines(this.fontRendererObj, ui, x, y, w, h, mx, my, stageScroll, toast,
+                    this::openBuilderScreenForRegionDraft, this::startBinding); break;
+            case SPECIAL:    extraPages.renderSpecial(this.fontRendererObj, ui, x, y, w, h, mx, my, stageScroll, toast,
+                    this::openBuilderScreenForRegionDraft, this::startBinding); break;
             case ORESIM:     extraPages.renderOreSim(this.fontRendererObj, ui, x, y, w, h, mx, my, stageScroll, toast); break;
             case TINKERS:    extraPages.renderTinkers(this.mc, this.fontRendererObj, ui, x, y, w, h, mx, my, stageScroll, toast); break;
             case WORLD:      extraPages.renderWorld(this.fontRendererObj, ui, x, y, w, h, mx, my, stageScroll, toast); break;
@@ -2575,12 +2576,23 @@ public final class LiquidCommanderScreen extends GuiContainer {
             String count = " ×" + item.count;
             name.draw(name.trim(item.displayName, Math.max(20, available - name.width(count))) + count, x + 40, ry + 5, pal.ink);
             String detail = queueStatus(plan);
+            var row = ProductionQueue.get().findByEntryId(item.entryId);
+            boolean locked = TaskManager.get().isQuantityLocked(row);
             int color = pal.muted;
             if (known) {
                 int stages = plan.stages.size();
                 detail = plan.success ? RtsI18n.zhEn("就绪 · " + stages + " 步", "Ready · " + stages + " steps")
                         : plan.availabilitySummary();
                 color = plan.success ? pal.trmOk() : pal.trmWarn();
+            }
+            if (TaskManager.get().isExecutingEntry(row)) {
+                detail = RtsI18n.zhEn("当前订单 · 数量已锁定", "Current order · quantity locked");
+            } else if (locked && (!known || plan.success)) {
+                detail = RtsI18n.zhEn("待恢复 · 数量已锁定", "Suspended · quantity locked");
+            } else if ((!known || plan.success)
+                    && (TaskManager.get().isProductionControlActive() || TaskManager.get().hasPausedOrSuspendedJob())) {
+                detail = RtsI18n.zhEn("排队中 · 开工前复核材料", "Queued · materials checked before start");
+                color = pal.muted;
             }
             sub.draw(sub.trim(detail, available), x + 40, ry + 24, color);
             if (hover) ui.deferTooltip(RtsI18n.zhEn("查看配方树", "View recipe tree"), detail, mx, my);
@@ -2592,11 +2604,12 @@ public final class LiquidCommanderScreen extends GuiContainer {
             }
             int amount = item.target != null && (item.target.isFluid() || item.target.isSmelteryFluid()) ? 1000 : 1;
             int cx = x + rowW - controls;
-            ui.icon(cx, ry + 8, 30, RtsIcons.Icon.MINUS, "text", RtsI18n.zhEn("减少 ", "Reduce by ") + amount, mx, my,
+            if (!locked) ui.icon(cx, ry + 8, 30, RtsIcons.Icon.MINUS, "text", RtsI18n.zhEn("减少 ", "Reduce by ") + amount, mx, my,
                     () -> changeCount(item, -amount));
-            ui.icon(cx + 34, ry + 8, 30, RtsIcons.Icon.PLUS, "text", RtsI18n.zhEn("增加 " + amount + " · Shift 点击另开订单",
+            ui.icon(cx + 34, ry + 8, 30, RtsIcons.Icon.PLUS, "text", locked ? RtsI18n.zhEn("另开订单", "New order")
+                    : RtsI18n.zhEn("增加 " + amount + " · Shift 点击另开订单",
                     "Add " + amount + " · Shift-click for new job"), mx, my, () -> {
-                        if (isShiftKeyDown()) openQuantityPicker(item.target, item.iconStack, null);
+                        if (locked || isShiftKeyDown()) openQuantityPicker(item.target, item.iconStack, null);
                         else changeCount(item, amount);
                     });
             ui.icon(cx + 74, ry + 8, 30, RtsIcons.Icon.PLAY, "on", RtsI18n.zhEn("启动此项", "Start job"),
@@ -3622,6 +3635,21 @@ public final class LiquidCommanderScreen extends GuiContainer {
 
     private static String formatAiRoleLabel(AiChatLog.Role role) {
         return Labels.formatAiRoleLabel(role);
+    }
+
+    private void startBinding() {
+        ui.setFocusedInputId(null);
+        WorldBinding.get().begin(this);
+    }
+
+    void bindingFinished(boolean saved, String message) {
+        if (saved) {
+            if (route == Route.STORAGE) workAreaPage.areaSaved();
+            else if (route == Route.LINES) extraPages.lineSaved();
+            else if (route == Route.SPECIAL) extraPages.farmSaved();
+            lastSnapshotMs = lastSlowSnapshotMs = 0L;
+        }
+        showToast(message);
     }
 
     private void openBuilderScreenForRegionDraft() {

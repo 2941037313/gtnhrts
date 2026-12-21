@@ -10,6 +10,7 @@ import com.gtnhrts.navigation.api.Goals;
 import com.gtnhrts.navigation.control.InputOverrideHandler;
 import com.gtnhrts.production.execution.HeadlessContainerHelper;
 import com.gtnhrts.world.BlockPos3;
+import com.gtnhrts.world.GtMachineInspector;
 import net.minecraft.block.Block;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.entity.EntityPlayerSP;
@@ -40,7 +41,8 @@ public final class StructureLibAutoBuildAction implements IExecutionStep {
         FETCH_PROJECTOR,
         WALKING,
         EQUIP_SYNC,
-        CLICKING
+        CLICKING,
+        VERIFY
     }
 
     private final BlockPos3 controllerPos;
@@ -56,6 +58,11 @@ public final class StructureLibAutoBuildAction implements IExecutionStep {
     private long lastClickMs;
     private int waitSettleTicks;
     private boolean waitingAfterClick;
+    private TileEntity controller;
+    private WalkAndOpenAction verifyOpen;
+    private long verifySince;
+    private int verifyTicks;
+    private boolean verifyingWindow;
     private String statusText;
     private String failureReason = "";
 
@@ -88,7 +95,9 @@ public final class StructureLibAutoBuildAction implements IExecutionStep {
             return Status.FAILED;
         }
         TileEntity te = mc.theWorld.getTileEntity(controllerPos.x, controllerPos.y, controllerPos.z);
-        if (!StructureLibBridge.isSurvivalConstructableController(te)) {
+        if (controller == null) controller = te;
+        if (te != controller || !StructureLibBridge.isSurvivalConstructableController(te)) {
+            closeVerification(mc);
             failureReason = "Target @" + controllerPos + " is not a StructureLib survival-constructable controller";
             return Status.FAILED;
         }
@@ -173,6 +182,37 @@ public final class StructureLibAutoBuildAction implements IExecutionStep {
                 return Status.RUNNING;
             }
 
+            case VERIFY: {
+                // 结构变化后 GT 可能延迟复检。等一轮再开控制器，旧 GUI 的 0 不能作为成型依据。
+                if (++verifyTicks < 30) return Status.RUNNING;
+                if (verifyOpen == null) {
+                    verifySince = System.nanoTime();
+                    verifyOpen = new WalkAndOpenAction(controllerPos, "核对多方块成型状态");
+                }
+                if (!verifyingWindow) {
+                    Status result = verifyOpen.tick(mc);
+                    if (result == Status.RUNNING) return result;
+                    if (result == Status.FAILED) {
+                        failureReason = "无法确认结构 @" + controllerPos + "，" + verifyOpen.getFailureReason();
+                        closeVerification(mc);
+                        return Status.FAILED;
+                    }
+                    verifyingWindow = true;
+                    verifyTicks = 30;
+                }
+                Boolean formed = GtMachineInspector.confirmedStructure(mc.theWorld, controllerPos, verifySince);
+                if (!Boolean.TRUE.equals(formed) && verifyTicks < 110
+                        && HeadlessContainerHelper.isServerContainerOpen(mc)) return Status.RUNNING;
+                closeVerification(mc);
+                if (Boolean.TRUE.equals(formed)) {
+                    statusText = "控制器已确认结构成型 @" + controllerPos;
+                    return Status.DONE;
+                }
+                failureReason = (formed == null ? "未收到控制器成型状态，建造结果待确认"
+                        : "控制器报告结构未成型，请检查缺料、仓室和线圈") + " @" + controllerPos;
+                return Status.FAILED;
+            }
+
             case CLICKING: {
                 long now = System.currentTimeMillis();
                 long intervalMs = StructureLibBridge.getSafeAutoPlaceIntervalMs();
@@ -188,22 +228,15 @@ public final class StructureLibAutoBuildAction implements IExecutionStep {
                     lastWorldBlockCount = nowBlocks;
                     if (delta <= 0 && clearedGhosts <= 0) {
                         consecutiveNoChangeClicks++;
-                        if (consecutiveNoChangeClicks >= 2) {
-                            GtnhRtsMod.LOG.info("[StructureLibAutoBuild] Completed @{} after {} Shift+Right-Clicks",
-                                     controllerPos, clicksSent);
-                            statusText = RtsI18n.zhEn(
-                                    "多方块全息自动建造完成 (" + clicksSent + " 次拉料)",
-                                    "Multiblock hologram auto-build complete (" + clicksSent + " pull(s))");
-                            return Status.DONE;
-                        }
                     } else {
                         consecutiveNoChangeClicks = 0;
                         GtnhRtsMod.LOG.info("[StructureLibAutoBuild] Click #{} @{} placed +{} block(s) (cleared {} ghosts)",
                                 clicksSent, controllerPos, Math.max(0, delta), clearedGhosts);
                     }
-                    if (clicksSent >= maxClicks) {
-                        GtnhRtsMod.LOG.info("[StructureLibAutoBuild] Reached max clicks ({}) @{}", maxClicks, controllerPos);
-                        return Status.DONE;
+                    if (clicksSent >= maxClicks || consecutiveNoChangeClicks >= 2) {
+                        phase = Phase.VERIFY;
+                        statusText = "核对多方块成型状态 @" + controllerPos;
+                        return Status.RUNNING;
                     }
                 }
 
@@ -377,8 +410,16 @@ public final class StructureLibAutoBuildAction implements IExecutionStep {
         return failureReason;
     }
 
+    private void closeVerification(Minecraft mc) {
+        if (verifyingWindow) HeadlessContainerHelper.closeServerContainerSafely(mc);
+        else if (verifyOpen != null) verifyOpen.cancel(mc);
+        verifyOpen = null;
+        verifyingWindow = false;
+    }
+
     @Override
     public void cancel(Minecraft mc) {
+        closeVerification(mc);
         if (fetchProjector != null) {
             fetchProjector.cancel(mc);
             fetchProjector = null;
