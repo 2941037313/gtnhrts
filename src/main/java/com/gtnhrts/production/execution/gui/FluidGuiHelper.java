@@ -455,6 +455,14 @@ public final class FluidGuiHelper {
         return selectPlayerSlotWithFluid(slots, fluidName, needMb, reservedSolidItems, null, null);
     }
 
+    /** 只允许有消耗性固体限产、空槽可抽回的单机暂借后续工序的同种液体。 */
+    static boolean canReturnSurplus(boolean solidLimited, boolean canDrain, int initialMb,
+                                     boolean sharedDemand, boolean singleMachine, boolean multipleFluids,
+                                     boolean splitHatches, boolean reversibleCarrier) {
+        if (!solidLimited || !canDrain || initialMb > 0 || splitHatches) return false;
+        return !sharedDemand || (singleMachine && !multipleFluids && reversibleCarrier);
+    }
+
     public static SelectedFluidSlot selectPlayerSlotWithFluid(ContainerSlotAdapter slots, String fluidName,
             int needMb, Map<ItemKey, Integer> reservedSolidItems, ActiveMachineRun run, FluidSlotSyncHandler tank) {
         if (slots == null || fluidName == null || fluidName.isEmpty()) return null;
@@ -500,9 +508,11 @@ public final class FluidGuiHelper {
                 if (bulk || (run != null && run.parallel != null) || (multipleFluids && !bounded)) {
                     int transfer = Math.min(fs.amount, room);
                     if (transfer > needMb) {
-                        if (!bounded || run.sharedFluidDemand.contains(fluidName.toLowerCase(java.util.Locale.ROOT))
-                                || (run.parallel != null && run.parallel.hatches.size() > 1)
-                                || !tank.canDrainSlot() || run.getInitialStandingInputFluidMb(fluidName) > 0) continue;
+                        boolean single = run.boundLine == null && run.assignedStation != null
+                                && run.assignedStation.type == com.gtnhrts.world.StationType.GT_SINGLEBLOCK;
+                        if (!canReturnSurplus(bounded, tank.canDrainSlot(), run.getInitialStandingInputFluidMb(fluidName),
+                                run.sharedFluidDemand.contains(fluidName.toLowerCase(java.util.Locale.ROOT)),
+                                single, multipleFluids, run.parallel != null && run.parallel.hatches.size() > 1, bulk)) continue;
                         // 若原罐仍有液体，必须有另一只空容器能装下多投的量。
                         if (fs.amount > room) {
                             FluidStack excess = fs.copy();

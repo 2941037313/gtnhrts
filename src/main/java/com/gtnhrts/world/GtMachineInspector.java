@@ -398,7 +398,15 @@ public final class GtMachineInspector {
         try {
             if (!(te instanceof IGregTechTileEntity)) return false;
             IGregTechTileEntity gte = (IGregTechTileEntity) te;
-            return gte.isActive() || gte.getProgress() > 0;
+            if (gte.isActive()) return true;
+            // GT 多方块在服务端按 mMaxProgresstime > 0 同步 active。客户端关闭 GUI 后的进度值可能已过期。
+            if (te.getWorldObj() != null && te.getWorldObj().isRemote) {
+                var machine = gte.getMetaTileEntity();
+                // GT 焦炉继承多方块基类。砖高炉虽单独实现进度，也按相同方式同步运行标志。
+                if (machine instanceof MTEMultiBlockBase
+                        || (machine != null && machine.getClass().getName().endsWith(".MTEBrickedBlastFurnace"))) return false;
+            }
+            return gte.getProgress() > 0;
         } catch (LinkageError | RuntimeException e) {
             return false;
         }

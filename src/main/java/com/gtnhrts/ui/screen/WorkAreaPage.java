@@ -211,14 +211,27 @@ final class WorkAreaPage {
             ui.icon(right + 6, top, 32, editing ? Icon.CLOSE : Icon.PLUS, editing ? "on" : "primary",
                     editing ? zhEn("收起编辑栏", "Close editor") : add, mx, my, () -> editing = !editing);
         }
+        int bindWidth = right - x >= 280 ? 112 : 32;
+        int bindX = right - 38 - bindWidth;
         if (tab == Tab.MACHINES || tab == Tab.STORAGE) {
             String count = tab == Tab.MACHINES ? usable + "/" + machines + zhEn(" 可用", " usable")
                     : readable + "/" + containers + zhEn(" 可取", " readable");
             int cx = x + 12 + (int) Math.ceil(heading.width(title));
-            if (cx + sub.width(count) < right - 78) sub.draw(count, cx, top + 9, palette.muted);
+            if (cx + sub.width(count) < bindX - 8) sub.draw(count, cx, top + 9, palette.muted);
         }
-        ui.icon(right - 70, top, 32, Icon.TARGET, "text", zhEn("设置准星指向的方块", "Edit targeted block"),
-                mx, my, this::targetMenu);
+        Runnable bind = inThisWorld(() -> {
+            if (tab == Tab.MARKS) RegionDrawDraft.beginStorageRegion(markKind.target, name.value);
+            else RegionDrawDraft.beginWorkArea(name.value, switch (tab) {
+                case MACHINES -> AreaScope.MACHINES;
+                case STORAGE -> AreaScope.STORAGE;
+                default -> scope;
+            });
+            startBinding.run();
+        });
+        if (ui.drawIconTextButton(bindX, top, bindWidth, 32, Icon.TARGET,
+                bindWidth == 32 ? "" : zhEn("点选绑定", "Bind blocks"), "ghost", mx, my, bind, this::targetMenu)) {
+            ui.deferTooltip(pointHint(tab != Tab.MARKS), zhEn("右键设置准星方块", "Right-click to edit the targeted block"), mx, my);
+        }
         ui.icon(right - 32, top, 32, Icon.REFRESH, scanning ? "on" : "text",
                 scanning ? zhEn("正在扫描", "Scanning") : zhEn("重新扫描机器和容器", "Rescan machines and storage"),
                 mx, my, () -> {
@@ -381,6 +394,11 @@ final class WorkAreaPage {
                 : zhEn("区域重复或已变化，请重新选择", "Area already exists or has changed"));
     }
 
+    private static String pointHint(boolean area) {
+        return area ? zhEn("点选绑定 · 左键选择两个对角", "Bind blocks · Click two opposite corners")
+                : zhEn("点选绑定 · 左键选单格或两个对角", "Bind blocks · Click one block or two opposite corners");
+    }
+
     /** 名单页常驻框选栏。框选与输入坐标共用同一份名称和用途。 */
     private int editor(boolean area) {
         if (area && !editing) return y;
@@ -414,8 +432,7 @@ final class WorkAreaPage {
         };
         Runnable draw = inThisWorld(() -> { prepare.run(); enterBuilder.run(); });
         Runnable bind = inThisWorld(() -> { prepare.run(); startBinding.run(); });
-        String pointHint = area ? zhEn("点选绑定 · 左键选择两个对角", "Bind blocks · Click two opposite corners")
-                : zhEn("点选绑定 · 左键选单格或两个对角", "Bind blocks · Click one block or two opposite corners");
+        String pointHint = pointHint(area);
         if (drawWidth == 32) {
             ui.icon(bindX, y, 32, Icon.TARGET, "ghost", pointHint, mx, my, bind);
             ui.icon(drawX, y, 32, Icon.CUBE_3D, "primary", zhEn("在 3D 视图框选", "Draw in 3D"), mx, my, draw);

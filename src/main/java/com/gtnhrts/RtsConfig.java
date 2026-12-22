@@ -69,6 +69,8 @@ public final class RtsConfig {
 
     // TRM-UI / 液态玻璃 UI 与无缝灵动岛配置
     public static String uiThemeId = "trm-dark";
+    public static String terminalFilter = "ALL";
+    public static String terminalSort = "COUNT";
     public static float uiGlassBlurSigma = 0.75f;
     public static float uiGlassTintStrength = 0.12f;
     public static float uiGlassEdgeGlow = 0.90f;
@@ -196,6 +198,8 @@ public final class RtsConfig {
             aiLocalServerToken = cfg.getString("aiLocalServerToken", "ai", "",
                     "Optional Bearer token for the localhost AI HTTP API server (blank = no auth required on localhost).");
 
+            terminalFilter = cfg.getString("terminalFilter", "ui", "ALL", "Last terminal filter");
+            terminalSort = cfg.getString("terminalSort", "ui", "COUNT", "Last terminal sort order");
             uiThemeId = cfg.getString("uiThemeId", "ui", "trm-dark",
                     "Active TRM-UI / MuoniumPlayer theme ID.");
             uiGlassBlurSigma = cfg.getFloat("uiGlassBlurSigma", "ui", 0.75f, 0.0f, 12.0f,
@@ -293,6 +297,8 @@ public final class RtsConfig {
             cfg.get("ai", "aiLocalServerPort", 25575).set(Math.max(1024, Math.min(65535, aiLocalServerPort)));
             cfg.get("ai", "aiLocalServerToken", "").set(aiLocalServerToken != null ? aiLocalServerToken : "");
             cfg.get("ui", "uiThemeId", "trm-dark").set(uiThemeId != null ? uiThemeId : "trm-dark");
+            cfg.get("ui", "terminalFilter", "ALL").set(terminalFilter);
+            cfg.get("ui", "terminalSort", "COUNT").set(terminalSort);
             cfg.get("ui", "uiGlassBlurSigma", 0.75f).set(Math.max(0.0f, Math.min(12.0f, uiGlassBlurSigma)));
             cfg.get("ui", "uiGlassTintStrength", 0.12f).set(Math.max(0.0f, Math.min(1.0f, uiGlassTintStrength)));
             cfg.get("ui", "uiGlassEdgeGlow", 0.90f).set(Math.max(0.0f, Math.min(1.5f, uiGlassEdgeGlow)));

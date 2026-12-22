@@ -280,8 +280,12 @@ final class JobReservations {
                 if (!completedStages[index]) required.include(plan.stages.get(index));
             }
         }
-        return EmptyDrainContainerPolicy.computeProtectedDrainContainerKeys(required.hasFluidWork,
-                ItemKeyAdapter.getUniversalFluidCellKey(), required.allowStandardCells, required.allowBuckets);
+        var keep = new java.util.HashSet<>(EmptyDrainContainerPolicy.computeProtectedDrainContainerKeys(required.hasFluidWork,
+                ItemKeyAdapter.getUniversalFluidCellKey(), required.allowStandardCells, required.allowBuckets));
+        for (ActiveMachineRun run : runningStages.values()) {
+            if (run.returnCarrier != null) keep.add(run.returnCarrier);
+        }
+        return keep;
     }
 
     private static final class DrainRequirements {

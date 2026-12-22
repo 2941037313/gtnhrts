@@ -246,6 +246,16 @@ public final class CropsNhAutoController {
         return rotation != null && rotation.improve();
     }
 
+    public String diagnosticContext() {
+        return "目标=" + targetName + " [" + targetCropId + "] farm=" + farmAnchor + " mode=" + mode
+                + " stage=" + currentStageLabel + " tick=" + tickCounter + " " + statusText;
+    }
+
+    private void logFailure(Minecraft mc, String reason, IExecutionStep step) {
+        com.gtnhrts.FailureLog.record(mc, "作物杂交", "target=" + targetCropId + " farm=" + farmAnchor,
+                reason, null, () -> diagnosticContext() + (step == null ? "" : " " + step.diagnosticDetail()));
+    }
+
     public String getStatusText() {
         if (rotation != null) return rotation.status();
         if ("__IDLE__".equals(statusText)) return RtsI18n.zhEn("未启动", "Not started");
@@ -535,6 +545,7 @@ public final class CropsNhAutoController {
                 actionCooldown = 4;
             } else if (bst == IExecutionStep.Status.FAILED) {
                 String err = activeBuilder.getFailureReason();
+                logFailure(mc, err, activeBuilder);
                 activeBuilder.cancel(mc);
                 activeBuilder = null;
                 mode = CropsNhPlanner.Mode.IDLE;
@@ -551,6 +562,7 @@ public final class CropsNhAutoController {
             IExecutionStep.Status dst = activeDeposit.tick(mc);
             if (dst == IExecutionStep.Status.DONE || dst == IExecutionStep.Status.FAILED) {
                 if (dst == IExecutionStep.Status.FAILED) {
+                    logFailure(mc, activeDeposit.getFailureReason(), activeDeposit);
                     GtnhRtsMod.LOG.warn("[CropsNH] Auto-deposit failed: {}", activeDeposit.getFailureReason());
                 }
                 activeDeposit = null;
@@ -572,6 +584,7 @@ public final class CropsNhAutoController {
             IExecutionStep.Status fst = activeRestockFetch.tick(mc);
             if (fst == IExecutionStep.Status.DONE || fst == IExecutionStep.Status.FAILED) {
                 if (fst == IExecutionStep.Status.FAILED) {
+                    logFailure(mc, activeRestockFetch.getFailureReason(), activeRestockFetch);
                     GtnhRtsMod.LOG.warn("[CropsNH] Restock fetch failed: {}", activeRestockFetch.getFailureReason());
                 }
                 activeRestockFetch = null;
@@ -593,6 +606,7 @@ public final class CropsNhAutoController {
             switch (planting.check(live,tickCounter)) {
                 case WAIT -> { return; }
                 case FAILED -> {
+                    logFailure(mc, "连续 3 次未确认播种 @" + pos, null);
                     stop();
                     statusText = "连续 3 次未确认播种 @" + pos + "，请检查种子、土壤和权限";
                     TaskManager.sendChat(EnumChatFormatting.RED + "[GTNH-RTS] " + statusText);
@@ -613,6 +627,7 @@ public final class CropsNhAutoController {
                     || result == CrossStickPlacement.Result.OCCUPIED)) confirmedCross = pos;
             if (result == CrossStickPlacement.Result.WAIT) return;
             if (result == CrossStickPlacement.Result.FAILED) {
+                logFailure(mc, "连续 3 次未确认" + layer + " @" + pos, null);
                 stop();
                 statusText = "连续 3 次未确认" + layer + " @" + pos + "，已暂停。请检查放置权限和地块";
                 TaskManager.sendChat(EnumChatFormatting.RED + "[GTNH-RTS] " + statusText);

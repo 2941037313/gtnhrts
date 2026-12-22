@@ -86,7 +86,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
         AI(RtsIcons.Icon.AI_SPARK, "AI 指挥官", "AI Commander", false),
         CRAFTING(RtsIcons.Icon.CRAFTING, "自动合成", "Crafting", false),
         BLUEPRINTS(RtsIcons.Icon.BLUEPRINTS, "蓝图库", "Blueprints", false),
-        STORAGE(RtsIcons.Icon.STORAGE, "工作区域", "Work areas", false),
+        STORAGE(RtsIcons.Icon.STORAGE, "工作区", "Work areas", false),
         LINES(RtsIcons.Icon.LINES, "产线管理", "Production Lines", false),
         SPECIAL(RtsIcons.Icon.SPECIAL_LEAF, "农业与研究", "Farms & Research", true),
         ORESIM(RtsIcons.Icon.ORESIM, "世界探索", "Exploration", true),
@@ -1596,7 +1596,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
         switch (r) {
             case HOME: return RtsI18n.zhEn("总览", "Home");
             case CRAFTING: return RtsI18n.zhEn("合成", "Craft");
-            case STORAGE: return RtsI18n.zhEn("仓储", "Area");
+            case STORAGE: return RtsI18n.zhEn("工作区", "Area");
             case LINES: return RtsI18n.zhEn("产线", "Lines");
             case BLUEPRINTS: return RtsI18n.zhEn("蓝图", "Plan");
             default: return r.label();
@@ -1697,7 +1697,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
                     double iconX = tx + 16.0;
                     RtsPixelIcons.draw(routePixelIcon(page), iconX, iconY, 16.0, tint);
                     int textCol = active ? pal.ink : (hover ? pal.ink : pal.muted);
-                    font.draw(font.trim(lbl, tabW - 32), tx + 29, iconY - font.height() * 0.5, textCol);
+                    font.draw(font.trim(lbl, tabW - 30), tx + 29, iconY - font.height() * 0.5, textCol);
                 } else {
                     RtsPixelIcons.draw(routePixelIcon(page), tx + tabW * 0.5, iconY, 18.0, tint);
                 }

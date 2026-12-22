@@ -35,7 +35,7 @@ final class RecipeSelection {
             int runs = ChancedRecipePriorityPolicy.computeInitialChancedBatches(option.batches, step.outputChance);
             return new OrderCost(step.isTinkersSmelteryRecipe(), step.materialCostPerBatch() * runs,
                     step.kind == RecipeStep.Kind.CAULDRON_WASH ? 1 : 0,
-                    WorldStation.estimateDurationTicksOn(option.station, step.durationTicks, step.minTier, runs));
+                    WorldStation.estimateDurationTicksOn(option.station, step, runs));
         }
 
         static OrderCost forChain(double material, List<RawStage> stages) {
@@ -45,8 +45,7 @@ final class RecipeSelection {
             for (RawStage stage : stages) {
                 usesSmeltery |= stage.recipe.isTinkersSmelteryRecipe();
                 if (stage.recipe.kind == RecipeStep.Kind.CAULDRON_WASH) washes++;
-                ticks += WorldStation.estimateDurationTicksOn(
-                        stage.station, stage.recipe.durationTicks, stage.recipe.minTier, stage.batches);
+                ticks += WorldStation.estimateDurationTicksOn(stage.station, stage.recipe, stage.batches);
             }
             return new OrderCost(usesSmeltery, material, washes, ticks);
         }

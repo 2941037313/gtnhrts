@@ -71,15 +71,48 @@ final class MachineDispatch {
     private final Map<BlockPos3, Long> retryAfter = new HashMap<>();
     private long tick;
     boolean waitingForPeer;
+    private ProductionPlan.PlannedStage blockedStage;
+    private WorldStation blockedCandidate;
 
     void beginDispatch(long now) {
         tick = now;
         waitingForPeer = false;
+        blockedStage = null;
+        blockedCandidate = null;
         retryAfter.values().removeIf(until -> until <= now);
     }
 
     void defer(BlockPos3 pos) {
         retryAfter.put(pos, tick + 60);
+    }
+
+    /** 只在写故障报告时展开，标明是哪台控制器占用了共用端口。 */
+    String waitDetails() {
+        if (blockedStage == null || blockedCandidate == null) return "";
+        var text = new StringBuilder("等待工序 #").append(blockedStage.stageIndex + 1)
+                .append(" recipe=").append(blockedStage.recipe.recipeId)
+                .append(" 候选机器=").append(blockedCandidate.displayName).append('@').append(blockedCandidate.pos);
+        var ports = new HashSet<BlockPos3>();
+        if (blockedCandidate.type == StationType.GT_MULTIBLOCK) reservePorts(blockedCandidate, ports);
+        World world = Minecraft.getMinecraft().theWorld;
+        for (var station : StationRegistry.get().getStations()) {
+            if (!station.pos.equals(blockedCandidate.pos) && !usesOccupiedPort(station, ports)) continue;
+            BlockPos3 p = station.getTelemetryPos();
+            text.append("\n  控制器=").append(station.pos).append(" 任务占用=").append(isOccupied(station.pos))
+                    .append(" 退避剩余tick=").append(Math.max(0L, retryAfter.getOrDefault(station.pos, tick) - tick));
+            if (world != null && world.blockExists(p.x, p.y, p.z)) {
+                var tile = world.getTileEntity(p.x, p.y, p.z);
+                if (tile instanceof gregtech.api.interfaces.tileentity.IGregTechTileEntity gt) {
+                    text.append(" active=").append(gt.isActive()).append(" GUI进度=").append(gt.getProgress())
+                            .append('/').append(gt.getMaxProgress()).append(" 判为运行=").append(GtMachineInspector.isMachineActive(tile));
+                }
+            }
+            if (station.type == StationType.GT_MULTIBLOCK) {
+                text.append(" 输入总线=").append(station.inputBuses).append(" 输出总线=").append(station.outputBuses)
+                        .append(" 输入仓=").append(station.inputHatches).append(" 输出仓=").append(station.outputHatches);
+            }
+        }
+        return text.toString();
     }
 
     private boolean externallyBusy(WorldStation station, World world) {
@@ -118,7 +151,7 @@ final class MachineDispatch {
         String wantInFluid = firstStageConsumedFluidName(s);
         World liveWorld = Minecraft.getMinecraft() != null ? Minecraft.getMinecraft().theWorld : null;
         int maxCompatibleRank = 0;
-        boolean peerBusy = false;
+        WorldStation busyCandidate = null;
         int topRankTotalCount = 0;
         List<WorldStation> allStations = StationRegistry.get().getStations();
         Set<BlockPos3> busyPorts = s.station.type == StationType.GT_MULTIBLOCK
@@ -128,7 +161,7 @@ final class MachineDispatch {
             if (!StationSelectionPolicy.canPeerStationExecuteStage(stAll, s)) continue;
             if (isOccupied(stAll.pos)) continue;
             if (usesOccupiedPort(stAll, busyPorts) || externallyBusy(stAll, liveWorld)) {
-                peerBusy = true;
+                if (busyCandidate == null || stAll.pos.equals(s.station.pos)) busyCandidate = stAll;
                 continue;
             }
             int r = stAll.getMachineSpeedRank();
@@ -196,7 +229,11 @@ final class MachineDispatch {
                 best = cand;
             }
         }
-        if (best == null && peerBusy) waitingForPeer = true;
+        if (best == null && busyCandidate != null) {
+            waitingForPeer = true;
+            blockedStage = s;
+            blockedCandidate = busyCandidate;
+        }
         return best;
     }
 
@@ -212,8 +249,8 @@ final class MachineDispatch {
 
     MultiblockBatch planGroup(ProductionPlan.PlannedStage stage, WorldStation assigned, BlockPos3 feet) {
         if (assigned == null || assigned.type != StationType.GT_MULTIBLOCK || stage.recipe.primaryOutput.isFluid()
-                || stage.batches < 1 || !stage.requiredTools.isEmpty()
-                || stage.consumedInputs.values().stream().anyMatch(n -> n % stage.batches != 0)) return null;
+                || stage.batches < 1) return null;
+        boolean canSplit = MultiblockBatch.canSplitInputs(stage);
         World world = Minecraft.getMinecraft().theWorld;
         var stations = StationRegistry.get().getStationsOfType(StationType.GT_MULTIBLOCK);
         var busy = occupiedMultiblockPorts(stations, world);
@@ -223,6 +260,7 @@ final class MachineDispatch {
             WorldStation member = group.get(next);
             for (WorldStation other : stations) {
                 if (!member.sharesMaterialPortWith(other) || group.stream().anyMatch(s -> s.pos.equals(other.pos))) continue;
+                if (!canSplit && !MultiblockBatch.sameFeeds(assigned, other)) continue;
                 if (!isStationRuntimePermitted(other, feet) || !StationSelectionPolicy.canPeerStationExecuteStage(other, stage)
                         || externallyBusy(other, world) || isOccupied(other.pos) || usesOccupiedPort(other, busy)
                         || !GtMachineInspector.bindingLive(world, other.pos)) continue;
@@ -233,17 +271,22 @@ final class MachineDispatch {
     }
 
     private Set<BlockPos3> occupiedMultiblockPorts(List<WorldStation> stations, World world) {
+        Set<BlockPos3> ports = reservedRunPorts();
+        if (RtsConfig.avoidBusyMachines) {
+            for (WorldStation furnace : stations) {
+                if (furnace.type == StationType.GT_MULTIBLOCK && externallyBusy(furnace, world)) reservePorts(furnace, ports);
+            }
+        }
+        return ports;
+    }
+
+    Set<BlockPos3> reservedRunPorts() {
         Set<BlockPos3> ports = new HashSet<>();
         for (ActiveMachineRun run : runningStages.values()) {
             if (run.assignedStation != null && run.assignedStation.type == StationType.GT_MULTIBLOCK) {
                 reservePorts(run.assignedStation, ports);
                 if (run.parallel != null) for (var member : run.parallel.members) reservePorts(member, ports);
                 ports.addAll(run.sharedFurnaceBuses.keySet());
-            }
-        }
-        if (RtsConfig.avoidBusyMachines) {
-            for (WorldStation furnace : stations) {
-                if (furnace.type == StationType.GT_MULTIBLOCK && externallyBusy(furnace, world)) reservePorts(furnace, ports);
             }
         }
         return ports;

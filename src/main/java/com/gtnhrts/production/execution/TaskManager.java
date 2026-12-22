@@ -1,6 +1,7 @@
 package com.gtnhrts.production.execution;
 
 import com.gtnhrts.GtnhRtsMod;
+import com.gtnhrts.FailureLog;
 import com.gtnhrts.RtsConfig;
 import com.gtnhrts.ai.AiAgentController;
 import com.gtnhrts.api.ui.OreSimUiApi;
@@ -698,7 +699,7 @@ public final class TaskManager {
             if (request.previousInputStall != null) {
                 reason += RtsI18n.zhEn(" 上次中断时，", " At the last interruption, ") + request.previousInputStall;
             }
-            planningFailed(request, reason);
+            planningFailed(request, reason, null, plan);
             return;
         }
         activeQueueEntryIndex = index;
@@ -709,6 +710,7 @@ public final class TaskManager {
         if (request.entry != null && ProductionQueue.get().getLastDiagnosticEntry() == request.entry)
             ProductionQueue.get().clearLastDiagnosticPlan();
         activeJob = new ProductionJob(plan, activeOrder.confirmedRecipes);
+        activeJob.setPlanSource(planSource(request));
         rememberOrder(mc, checkpointJob());
         String msg = RtsI18n.trf("gtnhrts.recovery.resumed",
                 "Resumed %s: %d/%d remaining (%d stages replanned)",
@@ -883,6 +885,33 @@ public final class TaskManager {
         if (activeProjection != null) return activeProjection.pos;
         if (activeDemolition != null) return activeDemolition.pos;
         return activeJob != null ? activeJob.getHighlightedTarget() : null;
+    }
+
+    /** 在终止动作、撤销导航或替换重规划的订单前读取。 */
+    public String failureContext() {
+        if (activeJob != null && !activeJob.isPausedOrSuspended()) {
+            return (activeJobIsForProjection ? "投影补料" : "自动合成") + " queue=" + activeQueueEntryId
+                    + " 重规划=" + activeJobAutoReplanCount + " 概率重试=" + activeJobChancedReplanCount
+                    + " 界面重试=" + activeJobGuiClosedReplanCount + " "
+                    + FailureLog.describe(activeJob::diagnosticContext) + "\n" + activeJob.diagnosticDetail();
+        }
+        var miner = MiningManager.get().getMiner();
+        if (miner.isActive()) return "挖矿 " + miner.diagnosticContext();
+        if (activeChestIndex != null) return "仓储扫描 " + activeChestIndex.getStatusText();
+        if (activeCleanupOrRecovery != null) return "回收 " + activeCleanupOrRecovery.diagnosticDetail();
+        if (activeProjectionStep != null) return "投影建造 " + activeProjectionStep.diagnosticDetail();
+        if (activeDemolitionStep != null) return "拆除 " + activeDemolitionStep.diagnosticDetail();
+        if (activeDirectFetch != null) return "取物 " + activeDirectFetch.diagnosticDetail();
+        if (activeDirectDeposit != null) return "存仓 " + activeDirectDeposit.diagnosticDetail();
+        if (activeDirectPut != null) return "装填 " + activeDirectPut.diagnosticDetail();
+        if (activeDirectMine != null) return "拆除 " + activeDirectMine.diagnosticDetail();
+        if (activeDirectConnect != null) return "管道连接 " + activeDirectConnect.diagnosticDetail();
+        if (activeDirectUse != null) return "使用物品 " + activeDirectUse.diagnosticDetail();
+        if (activeDirectStructureBuild != null) return "多方块建造 " + activeDirectStructureBuild.diagnosticDetail();
+        if (activeBlueprintRead != null) return "蓝图读取 " + activeBlueprintRead.diagnosticDetail();
+        if (CropsNhAutoController.get().isActive()) return "作物杂交 " + CropsNhAutoController.get().diagnosticContext();
+        if (BeeBreedingAutoController.get().isActive()) return "蜜蜂杂交 " + BeeBreedingAutoController.get().diagnosticContext();
+        return "独立操作";
     }
 
     /**
@@ -1108,6 +1137,11 @@ public final class TaskManager {
     }
 
     private void planningFailed(PendingQueuePlan request, String reason) {
+        planningFailed(request, reason, null, null);
+    }
+
+    private void planningFailed(PendingQueuePlan request, String reason, Throwable error, ProductionPlan plan) {
+        logPlanningFailure(request, reason, error, plan);
         if (request.projection != null) releaseCraftProjection(reason);
         else {
             runningQueue = false;
@@ -1117,6 +1151,21 @@ public final class TaskManager {
         activeQueueEntryIndex = -1;
         setNotice(reason);
         sendChat(EnumChatFormatting.RED + "[GTNH-RTS] " + reason);
+    }
+
+    private String planSource(PendingQueuePlan request) {
+        return (request.recovery == null ? "新订单" : "恢复订单") + " 手选配方="
+                + (request.entry != null && request.entry.isManualTree()) + " 扫描工作站=" + request.stationCount
+                + " 规划起点=" + request.origin + " 规划重试=" + request.retries
+                + (request.projection == null ? "" : " 投影位置=" + request.projection.pos);
+    }
+
+    private void logPlanningFailure(PendingQueuePlan request, String reason, Throwable error, ProductionPlan plan) {
+        FailureLog.record(Minecraft.getMinecraft(), "合成规划", "order=" + request.target.displayName
+                + " x" + request.count + " stations=" + request.stationCount + " retries=" + request.retries
+                + (request.projection == null ? "" : " projection=" + request.projection.pos), reason, error,
+                () -> "合成规划 " + planSource(request) + "\n"
+                        + (plan == null ? "中断时尚未生成配方树" : PlanDiagnostics.describe(plan, null, java.util.Set.of())));
     }
 
     private void tickQueuePlanning(Minecraft mc) {
@@ -1193,14 +1242,14 @@ public final class TaskManager {
         } catch (CompletionException | java.util.concurrent.CancellationException error) {
             pendingPlan = null;
             GtnhRtsMod.LOG.error("Could not plan production for " + request.target, error);
-            planningFailed(request, RtsI18n.zhEn("规划中断 ", "Planning interrupted for ") + request.target.displayName);
+            planningFailed(request, RtsI18n.zhEn("规划中断 ", "Planning interrupted for ") + request.target.displayName, error, null);
             return;
         }
         if (request.result != null && (!context.equals(request.context)
                 || CraftPlanning.stale(request.count, needed, request.stock, stock, request.pins, pins, plan, cell))) {
             if (++request.retries > 3) {
                 pendingPlan = null;
-                planningFailed(request, RtsI18n.zhEn("库存或工作站持续变化，稳定后再试。", "Stock or stations keep changing. Retry when stable."));
+                planningFailed(request, RtsI18n.zhEn("库存或工作站持续变化，稳定后再试。", "Stock or stations keep changing. Retry when stable."), null, plan);
                 return;
             }
             request.result = null;
@@ -1255,6 +1304,7 @@ public final class TaskManager {
             activeQueueEntryIndex = -1;
             activeQueueEntryId = null;
             String notice = plan.availabilitySummary();
+            logPlanningFailure(request, notice, null, plan);
             setNotice(notice);
             String problem = entry.isManualTree() ? RtsI18n.zhEn("请检查手选配方和库存", "Review chosen recipes and stock")
                     : plan.hasUnavailableOutputRecipe() ? RtsI18n.zhEn("未找到配方", "Recipe unavailable")
@@ -1277,6 +1327,7 @@ public final class TaskManager {
         activeOrder = JobRecoveryManager.RecoverySnapshot.beginOrder(mc, entry.target, entry.getCount(), runningQueue,
                 request.pins).bind(entry.entryId);
         activeJob = new ProductionJob(plan);
+        activeJob.setPlanSource(planSource(request));
         JobRecoveryManager.get().saveActiveProgress(mc, activeOrder, runningQueue, activeJob);
         setNotice(plan.summary);
         sendChat(EnumChatFormatting.GREEN + RtsI18n.trf("chat.gtnhrts.starting_job",
@@ -1477,6 +1528,25 @@ public final class TaskManager {
         }
     }
 
+    private IExecutionStep.Status tickAction(Minecraft mc, IExecutionStep step, String type) {
+        IExecutionStep.Status result;
+        try {
+            result = step.tick(mc);
+        } catch (RuntimeException | LinkageError error) {
+            FailureLog.record(mc, type, step.getClass().getSimpleName(), error.getMessage(), error);
+            throw error;
+        }
+        if (result == IExecutionStep.Status.FAILED) {
+            BlockPos3 pos = step instanceof StorageFetchAction fetch ? fetch.getChestPos()
+                    : step instanceof StorageDepositAction deposit ? deposit.getChestPos()
+                    : step instanceof StructureLibAutoBuildAction build ? build.getControllerPos()
+                    : step instanceof MineBlockAction mine ? mine.getPos() : getHighlightedTarget();
+            FailureLog.record(mc, type, step.getClass().getSimpleName() + (pos == null ? "" : " target=" + pos)
+                    + " " + FailureLog.describe(step::getStatusText), step.getFailureReason());
+        }
+        return result;
+    }
+
     @SubscribeEvent
     public void onClientTick(TickEvent.ClientTickEvent event) {
         if (event.phase != TickEvent.Phase.START) return;
@@ -1485,6 +1555,7 @@ public final class TaskManager {
             ProductionHotbar.forget();
             if (wasInWorld) {
                 wasInWorld = false;
+                FailureLog.resetSession();
                 wasManualStorageOpen = false;
                 lastLookedStoragePos = null;
                 stopAll(false);
@@ -1508,6 +1579,7 @@ public final class TaskManager {
 
         // 0. 干净地关闭停止/取消后刚被拦截的迟到自动化服务端容器窗口
         HeadlessContainerHelper.tickDeferredCleanup(mc);
+        if (activeJob != null) activeJob.observeManualOutput(mc);
         ProductionHotbar.observeInventory(mc, HeadlessContainerHelper.isPersonalInventoryScreen(mc.currentScreen)
                 || HeadlessContainerHelper.isPlayerOwnedWindow(mc));
         if (!isAutoControlActive() && !hasPausedOrSuspendedJob()) ProductionHotbar.finish(mc);
@@ -1538,7 +1610,7 @@ public final class TaskManager {
             return;
         }
         if (activeBlueprintRead != null) {
-            IExecutionStep.Status state = activeBlueprintRead.tick(mc);
+            IExecutionStep.Status state = tickAction(mc, activeBlueprintRead, "蓝图读取");
             setNotice(state == IExecutionStep.Status.FAILED
                     ? activeBlueprintRead.getFailureReason() : activeBlueprintRead.getStatusText());
             if (state == IExecutionStep.Status.FAILED) activeBlueprintRead.cancel(mc);
@@ -1574,7 +1646,7 @@ public final class TaskManager {
 
         // 3b. 推进中断任务机器产物回收 / 按需容器残留清理动作
         if (activeCleanupOrRecovery != null) {
-            IExecutionStep.Status cst = activeCleanupOrRecovery.tick(mc);
+            IExecutionStep.Status cst = tickAction(mc, activeCleanupOrRecovery, "回收");
             setNotice(activeCleanupOrRecovery.getStatusText());
             if (cst == IExecutionStep.Status.DONE || cst == IExecutionStep.Status.FAILED) {
                 JobRecoveryManager.RecoverySnapshot resumeSnap = pendingResumeSnapshot;
@@ -1602,7 +1674,7 @@ public final class TaskManager {
 
         // 3c. 若直接取物（FETCH）或多余杂物卸货（DEPOSIT）动作处于活动状态，推进其执行
         if (activeDirectFetch != null) {
-            IExecutionStep.Status fst = activeDirectFetch.tick(mc);
+            IExecutionStep.Status fst = tickAction(mc, activeDirectFetch, "取物");
             setNotice(activeDirectFetch.getStatusText());
             if (fst == IExecutionStep.Status.DONE || fst == IExecutionStep.Status.FAILED) {
                 setNotice(fst == IExecutionStep.Status.DONE
@@ -1615,7 +1687,7 @@ public final class TaskManager {
             return;
         }
         if (activeDirectDeposit != null) {
-            IExecutionStep.Status dst = activeDirectDeposit.tick(mc);
+            IExecutionStep.Status dst = tickAction(mc, activeDirectDeposit, "存仓");
             setNotice(activeDirectDeposit.getStatusText());
             if (dst == IExecutionStep.Status.DONE || dst == IExecutionStep.Status.FAILED) {
                 setNotice(dst == IExecutionStep.Status.DONE
@@ -1628,7 +1700,7 @@ public final class TaskManager {
             return;
         }
         if (activeDirectPut != null) {
-            IExecutionStep.Status pst = activeDirectPut.tick(mc);
+            IExecutionStep.Status pst = tickAction(mc, activeDirectPut, "装填");
             setNotice(activeDirectPut.getStatusText());
             if (pst == IExecutionStep.Status.DONE || pst == IExecutionStep.Status.FAILED) {
                 setNotice(pst == IExecutionStep.Status.DONE
@@ -1640,7 +1712,7 @@ public final class TaskManager {
             return;
         }
         if (activeDirectConnect != null) {
-            IExecutionStep.Status wst = activeDirectConnect.tick(mc);
+            IExecutionStep.Status wst = tickAction(mc, activeDirectConnect, "管道连接");
             setNotice(activeDirectConnect.getStatusText());
             if (wst == IExecutionStep.Status.DONE || wst == IExecutionStep.Status.FAILED) {
                 setNotice(wst == IExecutionStep.Status.DONE
@@ -1652,7 +1724,7 @@ public final class TaskManager {
             return;
         }
         if (activeDirectMine != null) {
-            IExecutionStep.Status mst = activeDirectMine.tick(mc);
+            IExecutionStep.Status mst = tickAction(mc, activeDirectMine, "拆除");
             setNotice(activeDirectMine.getStatusText());
             if (mst == IExecutionStep.Status.DONE || mst == IExecutionStep.Status.FAILED) {
                 setNotice(mst == IExecutionStep.Status.DONE
@@ -1664,7 +1736,7 @@ public final class TaskManager {
             return;
         }
         if (activeDirectUse != null) {
-            IExecutionStep.Status ust = activeDirectUse.tick(mc);
+            IExecutionStep.Status ust = tickAction(mc, activeDirectUse, "使用物品");
             setNotice(activeDirectUse.getStatusText());
             if (ust == IExecutionStep.Status.DONE || ust == IExecutionStep.Status.FAILED) {
                 setNotice(ust == IExecutionStep.Status.DONE
@@ -1702,6 +1774,9 @@ public final class TaskManager {
                 setNotice(RtsI18n.zhEn("请腾出一个快捷栏格子以临时使用工具，随后自动继续",
                         "Free a hotbar slot to use a tool; production will resume"));
                 return;
+            } catch (RuntimeException | LinkageError error) {
+                FailureLog.record(mc, "合成异常", FailureLog.describe(activeJob::diagnosticContext), error.getMessage(), error);
+                throw error;
             } finally {
                 ProductionHotbar.endStep();
             }
@@ -1759,6 +1834,8 @@ public final class TaskManager {
             } else if (st == ProductionJob.State.FAILED) {
                 String failMsg = activeJob.getCurrentStepText();
                 String rawFailReason = activeJob.getFailureReason();
+                FailureLog.record(mc, "合成执行", FailureLog.describe(activeJob::diagnosticContext),
+                        rawFailReason == null || rawFailReason.isBlank() ? failMsg : rawFailReason);
                 // Bug #107：针对概率产出因随机数（RNG）欠产的自动差额重规划（最多重试 10 轮）
                 // 以及 Bug #83/#9：当 GT 工具损坏或部件加工台/合成材料变化时自动重规划恢复！
                 // 容器超时仍走原有的在途机器回收和库存复核流程，不能直接重放投料动作。
@@ -1821,7 +1898,7 @@ public final class TaskManager {
         }
 
         if (activeDirectStructureBuild != null) {
-            IExecutionStep.Status sbs = activeDirectStructureBuild.tick(mc);
+            IExecutionStep.Status sbs = tickAction(mc, activeDirectStructureBuild, "多方块建造");
             setNotice(activeDirectStructureBuild.getStatusText());
             if (sbs == IExecutionStep.Status.DONE || sbs == IExecutionStep.Status.FAILED) {
                 String msg = (sbs == IExecutionStep.Status.DONE)
@@ -1858,7 +1935,7 @@ public final class TaskManager {
                 NavigationEngine.get().onClientTick();
                 return;
             }
-            IExecutionStep.Status st = activeProjectionStep.tick(mc);
+            IExecutionStep.Status st = tickAction(mc, activeProjectionStep, "投影建造");
             setNotice(activeProjectionStep.getStatusText());
             if (activeProjection != null) {
                 activeProjection.setStatus(
@@ -1964,7 +2041,7 @@ public final class TaskManager {
                 NavigationEngine.get().onClientTick();
                 return;
             }
-            IExecutionStep.Status dst = activeDemolitionStep.tick(mc);
+            IExecutionStep.Status dst = tickAction(mc, activeDemolitionStep, "区域拆除");
             setNotice(activeDemolitionStep.getStatusText());
             if (activeDemolition != null) {
                 activeDemolition.setStatus(
@@ -2289,13 +2366,14 @@ public final class TaskManager {
             }
             String notice = plan.availabilitySummary();
             planningFailed(request, RtsI18n.trf("chat.gtnhrts.projection.craft_failed",
-                    "[GTNH-RTS] Cannot craft %s for projection: %s", request.target.displayName, notice));
+                    "[GTNH-RTS] Cannot craft %s for projection: %s", request.target.displayName, notice), null, plan);
             MuoniumIslandBridge.publishNotice(RtsI18n.zhEn("当前无法生产", "Cannot craft"), notice, "warn");
             Builder3DHud.postGlobalToast(notice);
             return;
         }
         activeOrder = JobRecoveryManager.RecoverySnapshot.beginOrder(mc, plan.target, plan.targetCount, false, request.pins);
         activeJob = new ProductionJob(plan, request.recovery == null ? Collections.emptyMap() : request.recovery.confirmedRecipes);
+        activeJob.setPlanSource(planSource(request));
         next.setStatus(GhostProjection.Status.CRAFTING, RtsI18n.tr("gtnhrts.projection.status.crafting", "Auto-crafting"));
         setNotice(plan.summary);
         sendChat(EnumChatFormatting.GREEN + RtsI18n.trf("chat.gtnhrts.projection.crafting",

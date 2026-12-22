@@ -458,6 +458,7 @@ public final class ChestIndexAction {
                 advanceNext();
             }
         } else if (st == IExecutionStep.Status.FAILED) {
+            com.gtnhrts.FailureLog.record(mc, "仓储扫描", "target=" + target.pos, currentOpen.getFailureReason());
             // 跳过无法到达的箱子，并从玩家实时脚下位置动态改选下一个最近的箱子
             forceRefreshPositions.remove(target.pos);
             findItPriorityPositions.remove(target.pos);

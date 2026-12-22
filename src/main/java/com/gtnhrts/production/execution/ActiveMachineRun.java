@@ -65,6 +65,8 @@ public final class ActiveMachineRun {
     public final long loadedAtTick;
     public long lastVisitTick;
     public boolean sawActive;
+    private int activeControllers;
+    private long controllerStoppedAt = -1;
     /** [FIX-065]：本波次投料加工期间是否曾观测到机器运转或已实收部分产出（不受单次部分收料重置 {@link #sawActive} 影响，仅在概率重试新波次补投时复位）。 */
     public boolean everSawActivity;
     public boolean loadedOnce;
@@ -98,6 +100,18 @@ public final class ActiveMachineRun {
     public MultiblockBatch parallel;
     /** 其他独立派发的工序仍需相同液体时，本次不能提前把它们的份额倒入当前机器。 */
     public final java.util.Set<String> sharedFluidDemand = new java.util.HashSet<>();
+    /** 单机本次多倒的余量，后续工序还要使用。回访时按实际槽位核对。 */
+    public String borrowedFluid;
+    public int borrowedMb;
+    public ItemKey returnCarrier;
+
+    public void confirmReturn(int amount) {
+        borrowedMb = Math.max(0, borrowedMb - Math.max(0, amount));
+        if (borrowedMb == 0) {
+            borrowedFluid = null;
+            returnCarrier = null;
+        }
+    }
     public final Map<BlockPos3, Map<String, Integer>> initialHatchFluids = new LinkedHashMap<>();
     public final Map<BlockPos3, Map<String, Integer>> pouredHatchFluids = new LinkedHashMap<>();
     public boolean outputBoxesChecked;
@@ -249,7 +263,8 @@ public final class ActiveMachineRun {
         if (!isComplete()) return false;
         if (boundLine == null && isMultiblock()) return catalystsLoaded.isEmpty();
         if (boundLine != null || assignedStation == null || assignedStation.type != StationType.GT_SINGLEBLOCK) return true;
-        return !outputBlockedByInventory && catalystsLoaded.isEmpty() && (!isDirectSolidifier() || solidifierSettled);
+        return borrowedMb == 0 && !outputBlockedByInventory && catalystsLoaded.isEmpty()
+                && (!isDirectSolidifier() || solidifierSettled);
     }
 
     public boolean hasRemainingInputsToLoad() {
@@ -294,11 +309,21 @@ public final class ActiveMachineRun {
             return mc.theWorld.getBlock(tpos.x, tpos.y, tpos.z)
                     == net.minecraft.init.Blocks.lit_furnace;
         }
-        if (parallel != null) for (WorldStation member : parallel.members) {
-            BlockPos3 p = member.pos;
-            if (GtMachineInspector.isMachineActive(mc.theWorld.getTileEntity(p.x, p.y, p.z))) return true;
-        }
+        if (parallel != null) return countActiveControllers(mc) > 0;
         return GtMachineInspector.isMachineActive(te);
+    }
+
+    private int countActiveControllers(Minecraft mc) {
+        int count = 0;
+        for (WorldStation member : parallel.members) {
+            BlockPos3 p = member.pos;
+            if (GtMachineInspector.isMachineActive(mc.theWorld.getTileEntity(p.x, p.y, p.z))) count++;
+        }
+        return count;
+    }
+
+    int controllerCount() {
+        return parallel == null ? 1 : parallel.members.size();
     }
 
     public boolean usesMachineIo() {
@@ -315,7 +340,15 @@ public final class ActiveMachineRun {
     }
 
     public void updateActivity(Minecraft mc, long nowTick) {
-        boolean active = isWorkingInWorld(mc);
+        int count = parallel != null && mc != null && mc.theWorld != null
+                ? countActiveControllers(mc) : (isWorkingInWorld(mc) ? 1 : 0);
+        observeActivity(count, nowTick);
+    }
+
+    void observeActivity(int count, long nowTick) {
+        if (count < activeControllers) controllerStoppedAt = nowTick;
+        activeControllers = count;
+        boolean active = count > 0;
         if (usesMachineIo()) machineIo().observe(nowTick, active);
         if (active) {
             sawActive = true;
@@ -327,8 +360,7 @@ public final class ActiveMachineRun {
     public int estimatedAssignedDurationTicks() {
         if (stage == null) return 20;
         if (assignedStation != null && assignedStation.tier > 0) {
-            return WorldStation.estimateDurationTicksOn(
-                    assignedStation, stage.recipe.durationTicks, stage.recipe.minTier, stage.batches);
+            return WorldStation.estimateDurationTicksOn(assignedStation, stage.recipe, stage.batches);
         }
         return stage.estimatedDurationTicks();
     }
@@ -341,11 +373,62 @@ public final class ActiveMachineRun {
         return Math.max(0L, totalEst - elapsed);
     }
 
+    /** 加工信号可能滞后。控制器部分停机后提前核对，持续运行时也要定期检查实际输出。 */
+    static long nextOutputCheck(long lastVisit, long stoppedAt, int estimatedTicks, int controllers) {
+        long estimate = (long) estimatedTicks / Math.max(1, controllers);
+        long periodic = lastVisit + Math.max(100L, Math.min(300L, estimate + 20L));
+        return stoppedAt > lastVisit ? Math.min(periodic, Math.max(lastVisit + 20, stoppedAt + 5)) : periodic;
+    }
+
+    private boolean checksMachineOutput() {
+        return loadedOnce && boundLine == null && assignedStation != null
+                && (assignedStation.type == StationType.GT_SINGLEBLOCK || isMultiblock()
+                    || assignedStation.type == StationType.RAILCRAFT_COKE_OVEN);
+    }
+
+    /** 这是下次调度检查的时间，不承诺机器一定已经完工。 */
+    long ticksToOutputCheck(long now) {
+        if (!checksMachineOutput()) return -1;
+        if (isComplete()) return 0;
+        int estimate = estimatedAssignedDurationTicks();
+        long due = nextOutputCheck(lastVisitTick, controllerStoppedAt, estimate, controllerCount());
+        if (activeControllers == 0) {
+            long idleWait = sawActive ? 5L : Math.max(25L, Math.min(80L, (long) estimate + 10));
+            due = Math.min(due, lastVisitTick + idleWait);
+        }
+        return Math.max(0L, due - now);
+    }
+
+    String outputWaitText(long now) {
+        long ticks = ticksToOutputCheck(now);
+        if (ticks < 0) return "";
+        String counts = RtsI18n.zhEn("已收 ", "Collected ") + collectedOutput + "/" + stage.expectedOutputCount;
+        if (isComplete()) return counts + RtsI18n.zhEn(" · 正在收尾", " · Finishing");
+        if (outputBlockedByInventory) return counts + RtsI18n.zhEn(" · 等待背包空间", " · Need inventory space");
+        if (waitingForCellsVisits > 0) return counts + RtsI18n.zhEn(" · 等待空容器", " · Need empty containers");
+        if (hasRemainingInputsToLoad()) return counts + RtsI18n.zhEn(" · 等待补料", " · Waiting for inputs");
+        if (ticks == 0) return counts + RtsI18n.zhEn(" · 待核对产物", " · Output check due");
+        long seconds = (ticks + 19L) / 20L;
+        return counts + RtsI18n.zhEn(" · " + seconds + "秒后核对产物", " · Check output in " + seconds + "s");
+    }
+
+    /** 仅用于已通过收货资格和防烫检查的候选。补投和等待空单元的工序仍按原规则调度。 */
+    boolean prioritizeOutputVisit(long now) {
+        if (!checksMachineOutput()) return false;
+        if (isComplete()) return true;
+        if (hasRemainingInputsToLoad() || waitingForCellsVisits > 0 || outputBlockedByInventory) return false;
+        return ticksToOutputCheck(now) == 0;
+    }
+
+    String controllerSummary() {
+        return "运行控制器=" + activeControllers + "/" + controllerCount()
+                + " 最近停机tick=" + controllerStoppedAt + " 上次访问tick=" + lastVisitTick;
+    }
+
     /**
      * 判断当前异步运行的工作站是否应当前往访问，以收取已完成产物或补充剩余输入。
      *
-     * <p>默认等待机器彻底完成当前批次加工，避免中途打断进行零碎收取；
-     * 仅当确实需要补充剩余输入，或超大批量（&gt;1 组 / &gt;16kL）否则会导致机器输出槽/输出仓溢出时例外。
+     * <p>共用总线的机器可以先收取已完成的部分，其余机器按停机、补料或输出容量决定访问时间。
      */
     public boolean isReadyForVisit(Minecraft mc, long nowTick) {
         if (isComplete()) return true;
@@ -358,6 +441,10 @@ public final class ActiveMachineRun {
             everSawActivity = true;
         }
         long sinceVisit = nowTick - lastVisitTick;
+        if (checksMachineOutput()
+                && nowTick >= nextOutputCheck(lastVisitTick, controllerStoppedAt, estimatedAssignedDurationTicks(), controllerCount())) {
+            return true;
+        }
 
         // 关闭容器后槽位可能未同步，到预计时间后重新开窗核对产物。
         if (loadedOnce && assignedStation != null && assignedStation.type == StationType.VANILLA_FURNACE

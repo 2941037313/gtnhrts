@@ -1,0 +1,248 @@
+package com.gtnhrts.production.execution;
+
+import com.gtnhrts.production.execution.actions.StorageDepositAction.TabbedDepositPolicy;
+import com.gtnhrts.production.recipe.IngredientSpec;
+import com.gtnhrts.production.recipe.ItemKey;
+import com.gtnhrts.production.recipe.ProductionPlan.PlannedStage;
+import com.gtnhrts.production.recipe.RecipeStep;
+import com.gtnhrts.world.BlockPos3;
+import com.gtnhrts.world.WorldStation;
+import org.junit.jupiter.api.Test;
+
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+class SharedOutputCollectionTest {
+    private static final String EBF = "gt.recipe.blastfurnace";
+    private static final BlockPos3 FEED = new BlockPos3(1, 64, 1);
+    private static final BlockPos3 SHARED = new BlockPos3(1, 64, 2);
+    private static final BlockPos3 OTHER = new BlockPos3(3, 64, 2);
+    private static final ItemKey DUST = ItemKey.of("test:stainless_dust");
+    private static final ItemKey INGOT = ItemKey.of("test:stainless_ingot");
+
+    private static WorldStation furnace(int x, BlockPos3... outputs) {
+        return WorldStation.gtMultiblock(new BlockPos3(x, 64, 0), EBF, "EBF", 3, 1000, 2801, false,
+                List.of(), List.of(FEED), List.of(outputs), List.of(), List.of());
+    }
+
+    private static ActiveMachineRun pair(int count, WorldStation second) {
+        var first = furnace(0, SHARED);
+        var recipe = new RecipeStep("stainless", RecipeStep.Kind.GT_MACHINE, EBF, 1, -1, 1200,
+                List.of(IngredientSpec.consumed(DUST, 1)), null, false, INGOT, 1, List.of());
+        var stage = new PlannedStage(0, recipe, first, count, count, Map.of(DUST, count), List.of(), Set.of());
+        var run = new ActiveMachineRun(stage, 0);
+        run.parallel = new MultiblockBatch(stage, List.of(first, second));
+        return run;
+    }
+
+    @Test void fullySharedPairFeedsSixteenOnceAndCollectsAtOnePhysicalBus() {
+        var run = pair(16, furnace(2, SHARED));
+        assertEquals(2, run.controllerCount());
+        assertEquals(List.of(FEED), run.parallel.buses);
+        assertEquals(16, run.parallel.limit(FEED, DUST, 16));
+        run.parallel.accepted(FEED, DUST, 16);
+        assertEquals(0, run.parallel.limit(FEED, DUST, 16));
+        assertEquals(List.of(SHARED), run.parallel.outputBuses);
+        assertSame(run.assignedStation, run.parallel.owner(SHARED));
+    }
+
+    @Test void sharedAndPrivateOutputsBothCountEvenWithOnlyOneBatch() {
+        var second = furnace(2, SHARED, OTHER);
+        var run = pair(1, second);
+        assertEquals(List.of(SHARED, OTHER), run.parallel.outputBuses);
+        assertNull(ManualBusPickup.owner(run, SHARED));
+        run.loadedOnce = true;
+        assertSame(second, ManualBusPickup.owner(run, OTHER));
+        assertNull(ManualBusPickup.owner(run, FEED));
+        assertNull(ManualBusPickup.owner(run, OTHER.offset(1, 0, 0)));
+    }
+
+    @Test void indivisibleInputsStayTogetherButAllCommonFeedControllersAreTracked() {
+        var first = furnace(0, SHARED);
+        var second = furnace(2, OTHER);
+        var recipe = pair(11, second).stage.recipe;
+        var stage = new PlannedStage(0, recipe, first, 11, 11, Map.of(DUST, 13), List.of(), Set.of());
+        assertFalse(MultiblockBatch.canSplitInputs(stage));
+        assertTrue(MultiblockBatch.sameFeeds(first, second));
+        var independent = WorldStation.gtMultiblock(new BlockPos3(4, 64, 0), EBF, "EBF", 3, 1000, 2801,
+                false, List.of(), List.of(FEED.offset(2, 0, 0)), List.of(OTHER), List.of(), List.of());
+        assertFalse(MultiblockBatch.sameFeeds(first, independent));
+        var group = new MultiblockBatch(stage, List.of(first, second));
+        assertEquals(13, group.limit(FEED, DUST, 64));
+        group.accepted(FEED, DUST, 11);
+        assertEquals(2, group.limit(FEED, DUST, 64));
+        assertEquals(List.of(SHARED, OTHER), group.outputBuses);
+    }
+
+    @Test void handoffAfterManualCollectionStillWaitsForCatalysts() {
+        var run = pair(16, furnace(2, SHARED));
+        run.loadedOnce = true;
+        run.remainingItemsToLoad.clear();
+        run.catalystsLoaded.add(ItemKey.of("test:mold"));
+        run.collectedOutput = ManualBusPickup.confirmed(16, 16, 16);
+        assertTrue(run.isReadyForVisit(null, 1));
+        assertFalse(run.canReleaseStation());
+        run.catalystsLoaded.clear();
+        assertTrue(run.canReleaseStation());
+    }
+
+    @Test void partialShutdownAndStaleActiveFlagsCannotHideASmallOrder() {
+        assertEquals(105, ActiveMachineRun.nextOutputCheck(20, 100, 12000, 2));
+        assertEquals(406, ActiveMachineRun.nextOutputCheck(106, 100, 12000, 2));
+        assertEquals(120, ActiveMachineRun.nextOutputCheck(20, -1, 20, 1));
+    }
+
+    @Test void aSingleMachineStillChecksItsOutputIfTheRunningSignalNeverTurnsOff() {
+        var lathe = WorldStation.gtMachine(new BlockPos3(18, 65, 73), "gt.recipe.lathe", "车床", 2, 101, 3);
+        var recipe = new RecipeStep("turn", RecipeStep.Kind.GT_MACHINE, "gt.recipe.lathe", 1, -1, 2000,
+                List.of(IngredientSpec.consumed(DUST, 1)), null, false, INGOT, 1, List.of());
+        var stage = new PlannedStage(0, recipe, lathe, 16, 16, Map.of(DUST, 16), List.of());
+        var run = new ActiveMachineRun(stage, 0);
+        assertEquals(-1, run.ticksToOutputCheck(1));
+        run.loadedOnce = true;
+        run.remainingItemsToLoad.clear();
+        run.observeActivity(1, 1);
+        assertEquals(260, run.ticksToOutputCheck(40));
+        assertTrue(run.outputWaitText(40).contains("0/16"));
+        assertTrue(run.outputWaitText(40).contains("13"));
+        assertFalse(run.prioritizeOutputVisit(299));
+        assertTrue(run.prioritizeOutputVisit(300));
+        assertFalse(run.canReleaseStation());
+        run.collectedOutput = 12;
+        run.lastVisitTick = 320;
+        run.observeActivity(0, 322);
+        assertEquals(3, run.ticksToOutputCheck(322));
+        assertTrue(run.outputWaitText(322).contains("12/16"));
+        assertTrue(run.prioritizeOutputVisit(325));
+        assertFalse(run.isComplete());
+    }
+
+    @Test void twoSharedControllersCollectPartialOutputThenHandTheBusToTheNextRecipe() {
+        var second = furnace(2, SHARED);
+        var run = pair(16, second);
+        var silicon = ItemKey.of("test:solar_silicon");
+        var nextRecipe = new RecipeStep("solar", RecipeStep.Kind.GT_MACHINE, EBF, 1, -1, 1200,
+                List.of(IngredientSpec.consumed(DUST, 1)), null, false, silicon, 1, List.of());
+        var next = new PlannedStage(1, nextRecipe, second, 16, 16, Map.of(DUST, 16), List.of(), Set.of(0));
+        var plan = com.gtnhrts.production.recipe.ProductionPlan.ok(silicon, 16, List.of(run.stage, next),
+                Map.of(), Map.of(), null);
+        var running = new java.util.LinkedHashMap<Integer, ActiveMachineRun>();
+        var dispatch = new MachineDispatch(plan, new boolean[2], running);
+        running.put(0, run);
+        run.loadedOnce = true;
+        run.remainingItemsToLoad.clear();
+        run.observeActivity(2, 10);
+        run.observeActivity(1, 100);
+        assertFalse(run.prioritizeOutputVisit(104));
+        assertTrue(run.prioritizeOutputVisit(105));
+        run.collectedOutput = 8;
+        run.lastVisitTick = 106;
+        assertFalse(run.prioritizeOutputVisit(107));
+        assertFalse(run.canReleaseStation());
+        assertTrue(dispatch.isOccupied(second.pos));
+        assertTrue(MachineDispatch.usesOccupiedPort(next.station, dispatch.reservedRunPorts()));
+        run.observeActivity(0, 140);
+        assertTrue(run.prioritizeOutputVisit(141));
+        run.collectedOutput += 8;
+        assertTrue(run.canReleaseStation());
+        running.remove(0);
+        assertFalse(dispatch.isOccupied(second.pos));
+        assertFalse(MachineDispatch.usesOccupiedPort(next.station, dispatch.reservedRunPorts()));
+        var nextRun = new ActiveMachineRun(next, 150);
+        assertEquals(0, nextRun.collectedOutput);
+        assertFalse(nextRun.prioritizeOutputVisit(151));
+    }
+
+    @Test void periodicOutputCheckIsNotProofThatTheMachineFinished() {
+        var run = pair(16, furnace(2, SHARED));
+        run.loadedOnce = true;
+        run.remainingItemsToLoad.clear();
+        run.observeActivity(2, 1);
+        assertFalse(run.prioritizeOutputVisit(299));
+        assertTrue(run.prioritizeOutputVisit(300));
+        assertFalse(run.isComplete());
+        assertFalse(run.canReleaseStation());
+        run.lastVisitTick = 300;
+        assertFalse(run.prioritizeOutputVisit(301));
+        assertTrue(run.prioritizeOutputVisit(600));
+        run.waitingForCellsVisits = 1;
+        assertFalse(run.prioritizeOutputVisit(610));
+    }
+
+    @Test void cokeOvenReopensForOneStackWithoutAStopSignalAndCollectsOnlyTheConfirmedQuantity() {
+        var wood = ItemKey.of("minecraft:log");
+        var charcoal = ItemKey.of("minecraft:coal", 1, "木炭");
+        for (var oven : List.of(WorldStation.gtMachine(new BlockPos3(10, 66, 38),
+                "gt.recipe.cokeoven", "焦炉", 0, 236, -1), WorldStation.railcraftCokeOven(FEED, OTHER))) {
+            var recipe = new RecipeStep("charcoal", RecipeStep.Kind.GT_MACHINE, oven.machineId, 0, -1, 300,
+                    List.of(IngredientSpec.consumed(wood, 1)), null, false, charcoal, 1, List.of());
+            var stage = new PlannedStage(0, recipe, oven, 64, 64, Map.of(wood, 64), List.of());
+            var run = new ActiveMachineRun(stage, 0);
+            run.loadedOnce = true;
+            run.remainingItemsToLoad.clear();
+            run.observeActivity(1, 5);
+            assertTrue(run.outputWaitText(5).contains("0/64"));
+            assertFalse(run.prioritizeOutputVisit(299));
+            assertTrue(run.prioritizeOutputVisit(300));
+            assertFalse(run.canReleaseStation());
+            run.lastVisitTick = 315;
+            run.collectedOutput = 32;
+            assertFalse(run.prioritizeOutputVisit(316));
+            assertTrue(run.prioritizeOutputVisit(615));
+            assertFalse(run.canReleaseStation());
+            run.collectedOutput = 64;
+            assertTrue(run.canReleaseStation());
+        }
+    }
+
+    @Test void manualPickupRequiresBothSidesAndCapsCreditAtRemainder() {
+        assertEquals(0, ManualBusPickup.confirmed(0, 11, 11));
+        assertEquals(0, ManualBusPickup.confirmed(11, 0, 11));
+        assertEquals(0, ManualBusPickup.confirmed(8, 11, 11));
+        assertEquals(3, ManualBusPickup.confirmed(11, 11, 3));
+        var run = pair(11, furnace(2, SHARED));
+        run.loadedOnce = true;
+        run.remainingItemsToLoad.clear();
+        run.collectedOutput = ManualBusPickup.confirmed(5, 5, 11);
+        assertFalse(run.canReleaseStation());
+        run.collectedOutput += ManualBusPickup.confirmed(6, 6, 6);
+        assertTrue(run.canReleaseStation());
+        assertNull(ManualBusPickup.owner(run, SHARED));
+        assertEquals(0, ManualBusPickup.confirmed(11, 11, 0));
+    }
+
+    @Test void eightPageCompartmentWaitsForAllSlotsAndInventorySync() {
+        assertEquals(0, TabbedDepositPolicy.registeredTicks(36, 50, 400, 8));
+        assertEquals(1, TabbedDepositPolicy.registeredTicks(36, 400, 400, 0));
+        assertEquals(0, TabbedDepositPolicy.registeredTicks(0, 400, 400, 10));
+        assertEquals(5, TabbedDepositPolicy.registeredTicks(36, 400, 400, 4));
+    }
+
+    @Test void asynchronousBusAndInventoryUpdatesAreCreditedOnceInEitherOrder() {
+        var transfer = new ManualBusPickup.Transfer(11, 32);
+        assertEquals(0, transfer.sample(11, 37, 11));
+        assertEquals(5, transfer.sample(6, 37, 11));
+        assertEquals(0, transfer.sample(6, 37, 6));
+        assertEquals(0, transfer.sample(0, 37, 6));
+        assertEquals(6, transfer.sample(0, 43, 6));
+        assertEquals(0, transfer.sample(0, 43, 0));
+    }
+
+    @Test void unrelatedLaterInventoryChangesDoNotReconcileAnOldBusDecrease() {
+        var transfer = new ManualBusPickup.Transfer(16, 0);
+        for (int tick = 0; tick < 10; tick++) assertEquals(0, transfer.sample(5, 0, 16));
+        assertEquals(0, transfer.sample(5, 11, 16));
+    }
+
+    @Test void returningToAnotherPlayerSlotOrServerRollbackIsNotADeposit() {
+        assertFalse(TabbedDepositPolicy.confirmed(0, 0, 16));
+        assertFalse(TabbedDepositPolicy.confirmed(16, 0, 16));
+        assertFalse(TabbedDepositPolicy.confirmed(0, 16, 16));
+        assertFalse(TabbedDepositPolicy.confirmed(16, 16, 8));
+        assertTrue(TabbedDepositPolicy.confirmed(8, 8, 16));
+        assertTrue(TabbedDepositPolicy.confirmed(16, 16, 16));
+    }
+}

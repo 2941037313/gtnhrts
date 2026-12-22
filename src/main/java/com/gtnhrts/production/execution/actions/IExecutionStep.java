@@ -22,6 +22,10 @@ public interface IExecutionStep {
 
     String getStatusText();
 
+    default String diagnosticDetail() {
+        return getClass().getSimpleName() + " " + getStatusText();
+    }
+
     default String getFailureReason() {
         return "";
     }

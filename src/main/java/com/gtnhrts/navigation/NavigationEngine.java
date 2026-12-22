@@ -1,5 +1,7 @@
 package com.gtnhrts.navigation;
 
+import com.gtnhrts.FailureLog;
+
 import com.gtnhrts.GtnhRtsMod;
 import com.gtnhrts.RtsConfig;
 import com.gtnhrts.client.AutoInputGuard;
@@ -59,6 +61,9 @@ public final class NavigationEngine {
     }
 
     private volatile Goal activeGoal;
+    private BlockPos3 routeStart, searchStart;
+    private long routeStarted;
+    private int searches;
     private volatile AStarPathFinder inProgress;
     private volatile PathExecutor currentExecutor;
     private volatile State state = State.IDLE;
@@ -139,6 +144,7 @@ public final class NavigationEngine {
         if (mc == null || mc.thePlayer == null || mc.theWorld == null) {
             cancel();
             lastFailureReason = "Not in world";
+            FailureLog.record(mc, "寻路", "goal=" + goal, lastFailureReason);
             state = State.FAILED;
             return;
         }
@@ -157,6 +163,10 @@ public final class NavigationEngine {
 
         cancel();
         this.activeGoal = goal;
+        routeStart = feet;
+        routeStarted = clientTick;
+        searches = 0;
+        FailureLog.event("开始寻路 from=" + feet + " to=" + goal);
         this.allowBreakForGoal = allowBreak;
         this.allowPlaceForGoal = allowPlace;
         this.allowTakeoffForGoal = allowTakeoff;
@@ -300,6 +310,7 @@ public final class NavigationEngine {
             }
             activeGoal = null;
             state = State.ARRIVED;
+            FailureLog.event("抵达 " + feet);
             takeoffTicks = 0;
             input.finishPath(mc);
             return;
@@ -319,10 +330,13 @@ public final class NavigationEngine {
                 } else {
                     activeGoal = null;
                     state = State.ARRIVED;
+                    FailureLog.event("抵达 " + feet);
                     input.finishPath(mc);
                     return;
                 }
             } else if (exec.isFailed()) {
+                FailureLog.event("路径执行受阻 feet=" + feet + " waypoint=" + exec.getIndex()
+                        + "/" + exec.getPath().length() + " next=" + getNextWaypoint());
                 currentExecutor = null;
                 input.stopAll(mc);
                 if (exec.hasBlockedWalkingStep()) {
@@ -331,9 +345,7 @@ public final class NavigationEngine {
                             exec.getPath().positions.get(index + 1), clientTick);
                 }
                 if (recovery.exhaustedRetries(feet)) {
-                    activeGoal = null;
-                    lastFailureReason = "Path execution stalled or deviated 3 times near " + feet;
-                    state = State.FAILED;
+                    failSearch("Path execution stalled or deviated 3 times near " + feet);
                     return;
                 }
                 startPathCalculation(mc, InputOverrideHandler.getPlayerFeet(mc.thePlayer), activeGoal);
@@ -348,6 +360,8 @@ public final class NavigationEngine {
     }
 
     private void startPathCalculation(Minecraft mc, BlockPos3 start, Goal goal) {
+        searchStart = start;
+        if (++searches > 1) FailureLog.event("重算路径 #" + searches + " from=" + start + " to=" + goal);
         AStarPathFinder prev = inProgress;
         if (prev != null) {
             prev.cancel();
@@ -373,7 +387,7 @@ public final class NavigationEngine {
             } catch (Throwable t) {
                 GtnhRtsMod.LOG.error("automatic pathfinding threw exception", t);
                 mc.func_152344_a(() -> {
-                    if (inProgress == finder && activeGoal == goal) failSearch("Pathfinder error: " + t.getMessage());
+                    if (inProgress == finder && activeGoal == goal) failSearch("Pathfinder error: " + t.getMessage(), t);
                 });
                 return;
             }
@@ -393,6 +407,14 @@ public final class NavigationEngine {
     }
 
     private void failSearch(String reason) {
+        failSearch(reason, null);
+    }
+
+    private void failSearch(String reason, Throwable cause) {
+        FailureLog.record(Minecraft.getMinecraft(), "寻路", "from=" + routeStart + " to=" + activeGoal
+                + " lastSearchFrom=" + searchStart + " attempts=" + searches + " elapsedTicks=" + (clientTick - routeStarted)
+                + " state=" + state + " break=" + allowBreakForGoal + " place=" + allowPlaceForGoal
+                + " flight=" + flightRoute, reason, cause);
         inProgress = null;
         activeGoal = null;
         currentExecutor = null;

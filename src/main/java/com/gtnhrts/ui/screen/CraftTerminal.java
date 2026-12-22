@@ -1,5 +1,6 @@
 package com.gtnhrts.ui.screen;
 
+import com.gtnhrts.RtsConfig;
 import com.gtnhrts.api.ui.CraftingUiApi;
 import com.gtnhrts.compat.nei.NeiBridge;
 import com.gtnhrts.compat.nei.NeiFavoriteRecipes;
@@ -35,8 +36,8 @@ final class CraftTerminal {
     private String query;
     private long refreshAt, indexRevision, pinRevision = -1;
     private boolean catalogReady;
-    private Filter filter = Filter.ALL;
-    private Sort sort = Sort.COUNT;
+    private Filter filter = preference(RtsConfig.terminalFilter, Filter.ALL);
+    private Sort sort = preference(RtsConfig.terminalSort, Sort.COUNT);
     private ItemKey hovered;
     private TerminalInventoryGrid inventoryGrid;
     private int pickupIndex = -1;
@@ -222,6 +223,11 @@ final class CraftTerminal {
             int index = i;
             items.add(LiquidWidgets.MenuOption.item(labels[i], i == selected, () -> {
                 set.accept(index);
+                if (index != selected) {
+                    RtsConfig.terminalFilter = filter.name();
+                    RtsConfig.terminalSort = sort.name();
+                    RtsConfig.save();
+                }
                 ui.setScrollOffset("terminal_grid", 0);
                 refreshAt = 0;
             }));

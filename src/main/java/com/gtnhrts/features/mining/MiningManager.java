@@ -461,7 +461,12 @@ public final class MiningManager {
 
         // 3. 若 种子导引挖矿机处于激活状态，则推进其状态机
         if (miner.isActive()) {
-            miner.tick(mc);
+            try {
+                miner.tick(mc);
+            } catch (RuntimeException | LinkageError error) {
+                com.gtnhrts.FailureLog.record(mc, "挖矿异常", "miner", error.getMessage(), error, miner::diagnosticContext);
+                throw error;
+            }
         }
     }
 

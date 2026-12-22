@@ -125,6 +125,7 @@ public final class WalkAndOpenAction implements IExecutionStep {
 
         switch (phase) {
             case INIT: {
+                com.gtnhrts.FailureLog.event("准备打开 " + label + "@" + targetPos);
                 // 出发寻路前先关闭任何无关的服务端容器（绝不关闭 RTS 自身的 BuilderScreen！）
                 HeadlessContainerHelper.closeServerContainerSafely(mc);
                 InputOverrideHandler.AimHit directHit = findAim(mc);
@@ -362,6 +363,12 @@ public final class WalkAndOpenAction implements IExecutionStep {
             return cand;
         }
         return null;
+    }
+
+    @Override
+    public String diagnosticDetail() {
+        return "打开 " + label + "@" + targetPos + " phase=" + phase + " wait=" + waitTicks
+                + " retries=" + openRetries + " driftRetries=" + driftRetries + " vantageIndex=" + vantageIndex;
     }
 
     @Override

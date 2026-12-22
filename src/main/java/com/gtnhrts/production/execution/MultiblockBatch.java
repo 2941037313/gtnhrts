@@ -14,30 +14,50 @@ import java.util.Map;
 public final class MultiblockBatch {
     public final List<WorldStation> members;
     public final List<BlockPos3> buses;
+    public final List<BlockPos3> outputBuses;
     public final List<BlockPos3> hatches;
     public final List<BlockPos3> outputs;
     private final Map<BlockPos3, Map<ItemKey, Integer>> remaining = new LinkedHashMap<>();
 
+    static boolean canSplitInputs(ProductionPlan.PlannedStage stage) {
+        return stage.batches > 0 && stage.requiredTools.isEmpty()
+                && stage.consumedInputs.values().stream().allMatch(n -> n % stage.batches == 0);
+    }
+
+    static boolean sameFeeds(WorldStation first, WorldStation other) {
+        return !first.inputBuses.isEmpty()
+                && new LinkedHashSet<>(first.inputBuses).equals(new LinkedHashSet<>(other.inputBuses))
+                && new LinkedHashSet<>(first.inputHatches).equals(new LinkedHashSet<>(other.inputHatches));
+    }
+
     MultiblockBatch(ProductionPlan.PlannedStage stage, List<WorldStation> machines) {
         members = List.copyOf(machines);
         var inputs = new LinkedHashSet<BlockPos3>();
+        var itemOutputs = new LinkedHashSet<BlockPos3>();
         var fluids = new LinkedHashSet<BlockPos3>();
         var drains = new LinkedHashSet<BlockPos3>();
+        boolean split = canSplitInputs(stage);
         for (int index = 0; index < machines.size(); index++) {
             WorldStation machine = machines.get(index);
-            int batches = stage.batches / machines.size() + (index < stage.batches % machines.size() ? 1 : 0);
+            // 共用全部进料口时，带模具或不能整分的配方只投一次，仍须监控其余控制器和出口。
+            int batches = split ? stage.batches / machines.size() + (index < stage.batches % machines.size() ? 1 : 0)
+                    : (index == 0 ? stage.batches : 0);
             var amounts = new LinkedHashMap<ItemKey, Integer>();
             for (var entry : stage.consumedInputs.entrySet()) {
-                amounts.put(entry.getKey(), entry.getValue() / stage.batches * batches);
+                amounts.put(entry.getKey(), split ? entry.getValue() / stage.batches * batches
+                        : (index == 0 ? entry.getValue() : 0));
             }
             remaining.put(machine.pos, amounts);
             if (batches > 0) {
                 inputs.addAll(machine.inputBuses);
                 fluids.addAll(machine.inputHatches);
             }
+            // 只要共用进料，实际开工的控制器就可能与分配份额不同。收货需覆盖所有物理出口。
+            itemOutputs.addAll(machine.outputBuses);
             drains.addAll(machine.outputHatches);
         }
         buses = List.copyOf(inputs);
+        outputBuses = List.copyOf(itemOutputs);
         hatches = List.copyOf(fluids);
         outputs = List.copyOf(drains);
     }

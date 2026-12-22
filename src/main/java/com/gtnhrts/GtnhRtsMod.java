@@ -37,6 +37,7 @@ public final class GtnhRtsMod {
     @Mod.EventHandler
     public void preInit(FMLPreInitializationEvent event) {
         if (event.getSide().isServer()) return;
+        FailureLog.configure(event.getModConfigurationDirectory().toPath().toAbsolutePath().getParent());
         proxy.preInit(event);
     }
 

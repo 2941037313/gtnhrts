@@ -54,13 +54,7 @@ public final class ProductionPlan {
          * 计入超频后的粗略运行耗时预估（单位：tick，供并行调度器决定是投料后异步离开，还是原地等待 1-2 秒）。
          */
         public int estimatedDurationTicks() {
-            int base = Math.max(1, recipe.durationTicks);
-            int stationTier = station != null ? station.tier : recipe.minTier;
-            int overclocks = Math.max(0, stationTier - Math.max(1, recipe.minTier));
-            int divisor = 1 << Math.min(4, overclocks);
-            int perBatch = Math.max(1, base / divisor);
-            long total = (long) perBatch * Math.max(1, batches);
-            return (int) Math.min(Integer.MAX_VALUE, total);
+            return WorldStation.estimateDurationTicksOn(station, recipe, batches);
         }
 
         @Override

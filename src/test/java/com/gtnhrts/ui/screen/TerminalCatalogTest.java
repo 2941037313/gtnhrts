@@ -10,6 +10,14 @@ import static com.gtnhrts.ui.screen.TerminalCatalog.*;
 import static org.junit.jupiter.api.Assertions.*;
 
 class TerminalCatalogTest {
+    @Test void restoresFilterAndSortByStableNameAndHandlesOlderConfigs() {
+        for (Filter filter : Filter.values()) assertSame(filter, preference(filter.name(), Filter.ALL));
+        for (Sort sort : Sort.values()) assertSame(sort, preference(sort.name(), Sort.COUNT));
+        assertSame(Filter.FLUIDS, preference("fluids", Filter.ALL));
+        assertSame(Filter.ALL, preference("removed", Filter.ALL));
+        assertSame(Sort.COUNT, preference(null, Sort.COUNT));
+    }
+
     private final ItemKey iron = ItemKey.of("minecraft:iron_ingot", 0, "铁锭");
     private final ItemKey circuit = ItemKey.of("gt:circuit", 0, "电路");
     private final ItemKey water = ItemKey.fluid("water", "水");

@@ -104,14 +104,15 @@ final class AdjacentOutput {
                     for (var member : run.parallel.members) for (var bus : member.outputBuses) {
                         run.sharedFurnaceBuses.putIfAbsent(bus, member.pos);
                     }
-                    sources = run.sharedFurnaceBuses.keySet();
+                sources = run.parallel.outputBuses;
                 } else if (station.isBlastFurnace() && !station.inputBuses.isEmpty()) {
                     var peers = StationRegistry.get().getStationsOfType(StationType.GT_MULTIBLOCK);
                     run.sharedFurnaceBuses.putAll(splitOutputs(station, peers));
                     if (!run.sharedFurnaceBuses.isEmpty()) sources = run.sharedFurnaceBuses.keySet();
                 }
                 for (var source : sources) {
-                    if (run.sharedFurnaceBuses.containsKey(source)) {
+                // 分组内已在投料前清过的真实总线统一走机器收货。只对未参与分组的邻炉保留库存基线。
+                if (run.parallel == null && run.sharedFurnaceBuses.containsKey(source)) {
                         run.outputBoxes.put(source, new ActiveMachineRun.OutputBox(source, null, -1));
                         if (!preflightBuses.containsKey(source)) queue.add(source);
                     }

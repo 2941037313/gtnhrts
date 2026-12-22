@@ -118,6 +118,11 @@ public final class BeeBreedingAutoController {
         return phase != Phase.IDLE;
     }
 
+    public String diagnosticContext() {
+        return "目标=" + targetSpecies + " home=" + homeAnchor + " apiary=" + activeApiaryPos
+                + " generation=" + generationsCompleted + " phase=" + phase + " " + getStatusText();
+    }
+
     public String getStatusText() {
         if ("__IDLE__".equals(statusText)) return RtsI18n.zhEn("未启动", "Not started");
         if ("__STOPPED__".equals(statusText)) return RtsI18n.zhEn("已停止", "Stopped");
@@ -271,6 +276,8 @@ public final class BeeBreedingAutoController {
             case WALK_AND_OPEN: {
                 IExecutionStep.Status st = walkAction.tick(mc);
                 if (st == IExecutionStep.Status.FAILED) {
+                    com.gtnhrts.FailureLog.record(mc, "养蜂", "蜂箱=" + activeApiaryPos,
+                            walkAction.getFailureReason(), null, () -> diagnosticContext() + " " + walkAction.diagnosticDetail());
                     if (activeApiaryPos != null) {
                         apiaryCooldownUntilMs.put(activeApiaryPos, System.currentTimeMillis() + PER_APIARY_COOLDOWN_MS);
                     }

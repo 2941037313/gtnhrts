@@ -959,6 +959,13 @@ public final class CraftStationAction implements IExecutionStep {
     }
 
     @Override
+    public String diagnosticDetail() {
+        return "工作台 " + (station == null ? "背包" : station.pos) + " recipe=" + stage.recipe.recipeId
+                + " phase=" + phase + " batches=" + batchesCompleted + "/" + stage.batches
+                + " fillAttempts=" + fillAttempts + " resultWait=" + resultWaitTicks + " retries=" + takeResultRetries;
+    }
+
+    @Override
     public String getStatusText() {
         if (phase == Phase.WALK_AND_OPEN && walkAction != null) {
             return walkAction.getStatusText();

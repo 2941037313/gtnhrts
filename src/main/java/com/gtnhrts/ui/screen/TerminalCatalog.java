@@ -10,6 +10,13 @@ final class TerminalCatalog {
     enum Filter { ALL, STOCK, PATTERNS, FLUIDS }
     enum Sort { COUNT, NAME, MOD }
 
+    static <E extends Enum<E>> E preference(String saved, E fallback) {
+        for (E option : fallback.getDeclaringClass().getEnumConstants()) {
+            if (option.name().equalsIgnoreCase(saved)) return option;
+        }
+        return fallback;
+    }
+
     record Row(ItemKey key, int count, boolean pattern) {}
     record Grid(int columns, int visible, int pitch) {
         static Grid fit(int width, int height) {

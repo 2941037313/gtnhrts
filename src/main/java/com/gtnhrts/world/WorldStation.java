@@ -3,6 +3,7 @@ package com.gtnhrts.world;
 import com.gtnhrts.client.RtsI18n;
 import com.gtnhrts.production.lines.ProductionLine;
 import com.gtnhrts.production.recipe.ItemKey;
+import com.gtnhrts.production.recipe.RecipeStep;
 import com.gtnhrts.production.recipe.NasaTier1Layout;
 
 import java.util.ArrayList;
@@ -54,10 +55,25 @@ public final class WorldStation {
 
     /** 计算在指定工作站 {@code station} 上运行配方时经超频折算后的加工耗时（单位：tick）。 */
     public static int estimateDurationTicksOn(WorldStation station, int recipeDurationTicks, int recipeMinTier, int batches) {
+        return estimateDurationTicksOn(station, recipeDurationTicks, recipeMinTier, batches, 0);
+    }
+
+    public static int estimateDurationTicksOn(WorldStation station, RecipeStep recipe, int batches) {
+        // GT5U 工业高炉每多 1800 K 可将一次已有的普通超频转为完美超频。温度本身不能增加电压档位。
+        int heatOverclocks = 0;
+        if (station != null && station.isBlastFurnace() && "gt.recipe.blastfurnace".equals(recipe.machineId)
+                && recipe.requiredHeat > 0) {
+            heatOverclocks = Math.max(0, station.heatCapacity - recipe.requiredHeat) / 1800;
+        }
+        return estimateDurationTicksOn(station, recipe.durationTicks, recipe.minTier, batches, heatOverclocks);
+    }
+
+    private static int estimateDurationTicksOn(WorldStation station, int recipeDurationTicks, int recipeMinTier,
+                                                int batches, int heatOverclocks) {
         int base = Math.max(1, recipeDurationTicks);
         int stationTier = (station != null && station.tier > 0) ? station.tier : recipeMinTier;
-        int overclocks = Math.max(0, stationTier - Math.max(1, recipeMinTier));
-        int divisor = 1 << Math.min(4, overclocks);
+        int overclocks = Math.min(4, Math.max(0, stationTier - Math.max(1, recipeMinTier)));
+        int divisor = 1 << (overclocks + Math.min(heatOverclocks, overclocks));
         int perBatch = Math.max(1, base / divisor);
         long total = (long) perBatch * Math.max(1, batches);
         return (int) Math.min(Integer.MAX_VALUE, total);

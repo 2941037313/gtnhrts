@@ -1716,6 +1716,13 @@ public final class StorageFetchAction implements IExecutionStep {
     }
 
     @Override
+    public String diagnosticDetail() {
+        return "取物 chest=" + chestPos + " phase=" + phase + " 待取=" + remainingToTake
+                + " last=" + lastSolidKey + " move=" + lastSolidMoveSize + " stockBefore=" + stockBeforeSolidMove
+                + " reopen=" + reopenAttempts + " syncWait=" + windowSyncTicks;
+    }
+
+    @Override
     public String getStatusText() {
         if (requestTable != null) return requestTable.status();
         if (StationRegistry.AE2_WIRELESS_POS.equals(chestPos) || (chestPos != null && chestPos.y < -500)) {

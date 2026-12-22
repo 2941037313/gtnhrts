@@ -21,6 +21,24 @@ class BlastFurnacePowerTest {
     private static final ItemKey DUST = ItemKey.of("test:gallium_arsenide_dust");
     private static final ItemKey INGOT = ItemKey.of("test:gallium_arsenide_ingot");
 
+    private static int durationAt(int tier, int heat) {
+        var furnace = WorldStation.gtMultiblock(LEFT, EBF, "EBF", tier, 1000, heat, false,
+                List.of(), List.of(COMMON), List.of(RIGHT), List.of(), List.of());
+        var recipe = new RecipeStep("alloy", RecipeStep.Kind.GT_MACHINE, EBF, 2, -1, 1800, false, false,
+                800, List.of(IngredientSpec.consumed(DUST, 1)), null, false, INGOT, 1, List.of());
+        return WorldStation.estimateDurationTicksOn(furnace, recipe, 1);
+    }
+
+    @Test void surplusHeatUpgradesExistingOverclocksOnly() {
+        assertEquals(800, durationAt(2, 5400));
+        assertEquals(400, durationAt(3, 1801));
+        assertEquals(400, durationAt(3, 3599));
+        assertEquals(200, durationAt(3, 3600));
+        assertEquals(200, durationAt(3, 5400));
+        assertEquals(100, durationAt(4, 3600));
+        assertEquals(50, durationAt(4, 5400));
+    }
+
     private static MultiblockPower inspect(BlockPos3 controller, int backZ, Set<BlockPos3> hatches) {
         MultiblockPower power = new MultiblockPower();
         MultiblockPower.visitBlastFurnaceBase(controller, 0, backZ, pos -> {

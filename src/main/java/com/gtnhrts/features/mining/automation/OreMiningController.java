@@ -1,6 +1,7 @@
 package com.gtnhrts.features.mining.automation;
 
 import com.gtnhrts.GtnhRtsMod;
+import com.gtnhrts.FailureLog;
 import com.gtnhrts.RtsConfig;
 import com.gtnhrts.navigation.NavigationEngine;
 import com.gtnhrts.navigation.api.Goal;
@@ -503,6 +504,20 @@ public final class OreMiningController {
         return state != State.IDLE;
     }
 
+    public String diagnosticContext() {
+        String vein = activeVein == null ? "-" : activeVein.vein.displayName + " [" + activeVein.vein.internalName
+                + "] center=(" + activeVein.centerBlockX() + "," + activeVein.centerBlockY() + "," + activeVein.centerBlockZ() + ")";
+        return "state=" + state + " dim=" + miningDimension + " vein=" + vein + " focus=" + getOverlayFocus()
+                + " target=" + miningTarget + " ore=" + activePrimaryTarget + " drops=" + dropTarget
+                + " mined=" + minedCount + " miningTicks=" + miningTicks + " pathFailures=" + consecutivePathFailsOnTarget
+                + " " + statusText;
+    }
+
+    private void logFailure(String reason) {
+        FailureLog.record(Minecraft.getMinecraft(), "挖矿", "target=" + getOverlayFocus(), reason, null,
+                () -> "挖矿 " + diagnosticContext());
+    }
+
     public boolean isActivelyBreakingBlock() {
         return state == State.MINING_BLOCK && miningTarget != null;
     }
@@ -671,6 +686,7 @@ public final class OreMiningController {
                     rejectApproach();
                     return;
                 }
+                logFailure("附近没有可游到的出口");
                 stop(false);
                 statusText = RtsI18n.zhEn("附近没有可游到的出口，采矿已停止。", "No reachable exit from the water. Mining stopped.");
                 TaskManager.sendChat(statusText);
@@ -695,6 +711,7 @@ public final class OreMiningController {
             return;
         }
         if (stopForInventory && state != State.COLLECTING_DROPS) {
+            logFailure("背包已满，停止采矿");
             TaskManager.sendChat(EnumChatFormatting.GOLD + RtsI18n.trf("chat.gtnhrts.miner.inv_full",
                     "[RTS Mining] Inventory full! Stopping after %d ore(s).", minedCount));
             stop(false);
@@ -847,6 +864,7 @@ public final class OreMiningController {
     }
 
     private void stopSurvey(String reason) {
+        logFailure(reason);
         stop(false);
         statusText = reason;
         TaskManager.sendChat(reason);
@@ -979,6 +997,7 @@ public final class OreMiningController {
         if (approach.entry != null) {
             rejectApproach();
         } else {
+            logFailure("已加载地形中没有可达的矿脉入口");
             stop(false);
             statusText = RtsI18n.zhEn("已加载地形中没有可达的矿脉入口，已停止采矿。", "No reachable vein entrance in loaded terrain; mining stopped.");
             TaskManager.sendChat(statusText);
@@ -1092,6 +1111,7 @@ public final class OreMiningController {
     private void deferLayerBlock(String reason) {
         NavigationEngine.get().cancel();
         BlockPos3 blocked = layers.current();
+        FailureLog.event("暂缓开采 " + blocked + " " + reason);
         deferredReasons.put(blocked, reason);
         layers.defer();
         miningTarget = activePrimaryTarget = null;
@@ -1102,6 +1122,7 @@ public final class OreMiningController {
 
     private void stopAtLayerBlock(BlockPos3 pos) {
         String reason = deferredReasons.get(pos);
+        logFailure("本层补挖后仍受阻 " + pos + " " + reason);
         stop(false);
         statusText = RtsI18n.zhEnf("本层补挖后仍受阻 %s（%s），已停止。", "Layer retry blocked at %s (%s); stopped.", pos, reason);
         TaskManager.sendChat(statusText);
@@ -1110,6 +1131,7 @@ public final class OreMiningController {
     private void beginMining(World world, BlockPos3 pos) {
         NavigationEngine.get().cancel();
         miningTarget = pos;
+        FailureLog.event("开始挖掘 " + pos);
         originalBlock = world.getBlock(pos.x, pos.y, pos.z);
         fallingBlocks.reset();
         settlingTicks = 0;
@@ -1191,6 +1213,7 @@ public final class OreMiningController {
 
         int bestSlot = ToolSet1710.getBestHotbarSlot(mc.thePlayer, world, pos.x, pos.y, pos.z, true);
         if (bestSlot < 0) {
+            logFailure("缺少可采收的单格工具 " + pos);
             stop(false);
             TaskManager.sendChat(RtsI18n.zhEn("采区需要能采收该方块的单格工具 ", "A single-block harvesting tool is needed at ") + pos);
             return;
