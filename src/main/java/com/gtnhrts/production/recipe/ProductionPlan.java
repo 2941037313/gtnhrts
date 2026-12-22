@@ -106,6 +106,10 @@ public final class ProductionPlan {
             this.stationMissing = stationMissing;
         }
 
+        public boolean unavailablePin() {
+            return PlanDiagnostics.unavailablePinReason().equals(reason);
+        }
+
         String materialLabel() {
             boolean fluid = item.isFluid() || item.isSmelteryFluid();
             return item.displayName + (fluid ? " " : " ×") + missingCount + (fluid ? " mB" : "");

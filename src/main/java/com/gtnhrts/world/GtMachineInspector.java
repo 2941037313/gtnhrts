@@ -393,11 +393,21 @@ public final class GtMachineInspector {
         return null;
     }
 
+    /** The overview distinguishes a missing or replaced tile from a known inactive machine. */
+    public static Boolean observedActivity(TileEntity te, int expectedId) {
+        return readActivity(te, expectedId, true);
+    }
+
     public static boolean isMachineActive(TileEntity te) {
-        if (!GT_LOADED || te == null) return false;
+        return Boolean.TRUE.equals(readActivity(te, 0, false));
+    }
+
+    private static Boolean readActivity(TileEntity te, int expectedId, boolean verifyTile) {
+        if (!GT_LOADED || te == null) return null;
         try {
-            if (!(te instanceof IGregTechTileEntity)) return false;
-            IGregTechTileEntity gte = (IGregTechTileEntity) te;
+            if (!(te instanceof IGregTechTileEntity gte)) return null;
+            if (verifyTile && (te.isInvalid() || gte.getMetaTileEntity() == null
+                    || (expectedId > 0 && gte.getMetaTileID() != expectedId))) return null;
             if (gte.isActive()) return true;
             // GT 多方块在服务端按 mMaxProgresstime > 0 同步 active。客户端关闭 GUI 后的进度值可能已过期。
             if (te.getWorldObj() != null && te.getWorldObj().isRemote) {
@@ -408,7 +418,7 @@ public final class GtMachineInspector {
             }
             return gte.getProgress() > 0;
         } catch (LinkageError | RuntimeException e) {
-            return false;
+            return null;
         }
     }
 

@@ -917,10 +917,21 @@ public final class UnifiedStorageBridge {
         return resolved;
     }
 
+    /** Some client containers expose their grid. Do not open a network connection to identify one. */
+    public static Object clientGrid(Container open) {
+        try {
+            Object node = open.getClass().getMethod("getNetworkNode").invoke(open);
+            return node == null ? null : node.getClass().getMethod("getGrid").invoke(node);
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError unavailable) {
+            return null;
+        }
+    }
+
     /**
      * 从当前激活的 AE2 {@code GuiMEMonitorable} 实时 {@code ItemRepo} 中读取 ME 网络库存的纯客户端方法
      * （同时支持可见 GUI 模式与无头 RTS {@code BuilderScreen} 模式）。
      */
+
     public static List<StoredEntry> readOpenAe2GuiRepo(Minecraft mc) {
         if (mc == null) return Collections.emptyList();
         GuiScreen active = HeadlessContainerHelper.getActiveHeadlessGui();

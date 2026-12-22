@@ -514,6 +514,9 @@ public final class OreMiningController {
     }
 
     private void logFailure(String reason) {
+        var focus = getOverlayFocus();
+        TaskManager.get().reportProblem(RtsI18n.zhEn("自动挖矿", "Mining"),
+                statusText + (focus == null ? "" : " " + focus), reason);
         FailureLog.record(Minecraft.getMinecraft(), "挖矿", "target=" + getOverlayFocus(), reason, null,
                 () -> "挖矿 " + diagnosticContext());
     }

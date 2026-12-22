@@ -252,6 +252,9 @@ public final class CropsNhAutoController {
     }
 
     private void logFailure(Minecraft mc, String reason, IExecutionStep step) {
+        com.gtnhrts.production.execution.TaskManager.get().reportProblem(
+                com.gtnhrts.client.RtsI18n.zhEn("作物杂交 ", "Breeding ") + targetName,
+                currentStageLabel + (farmAnchor == null ? "" : " " + farmAnchor), reason);
         com.gtnhrts.FailureLog.record(mc, "作物杂交", "target=" + targetCropId + " farm=" + farmAnchor,
                 reason, null, () -> diagnosticContext() + (step == null ? "" : " " + step.diagnosticDetail()));
     }

@@ -62,12 +62,25 @@ public final class NavigationEngine {
 
     private volatile Goal activeGoal;
     private BlockPos3 routeStart, searchStart;
+    private String routeDestination = "";
+
+    /** Remains available after a failed path releases its goal, until the next route. */
+    public String routeDescription() {
+        if (routeStart == null || routeDestination.isEmpty()) return "";
+        return routeStart + " → " + routeDestination + (searches > 1
+                ? com.gtnhrts.client.RtsI18n.zhEn(" · 已寻路 " + searches + " 次", " · " + searches + " searches") : "");
+    }
     private long routeStarted;
     private int searches;
     private volatile AStarPathFinder inProgress;
     private volatile PathExecutor currentExecutor;
     private volatile State state = State.IDLE;
     private volatile String lastFailureReason = "";
+    private volatile long lastFailureMs;
+
+    public boolean hasRecentFailure() {
+        return System.currentTimeMillis() - lastFailureMs < 20_000L;
+    }
     private final PathRecovery recovery = new PathRecovery();
     private long clientTick;
     private boolean allowBreakForGoal;
@@ -164,6 +177,7 @@ public final class NavigationEngine {
         cancel();
         this.activeGoal = goal;
         routeStart = feet;
+        routeDestination = String.valueOf(goal).replaceAll("Goal(?:PlaceBlock|GetToBlock|AdjacentBlock|Block|Near|XZ|Composite)", "");
         routeStarted = clientTick;
         searches = 0;
         FailureLog.event("开始寻路 from=" + feet + " to=" + goal);
@@ -420,6 +434,7 @@ public final class NavigationEngine {
         currentExecutor = null;
         input.stopAll(Minecraft.getMinecraft());
         lastFailureReason = reason;
+        lastFailureMs = System.currentTimeMillis();
         state = State.FAILED;
     }
 

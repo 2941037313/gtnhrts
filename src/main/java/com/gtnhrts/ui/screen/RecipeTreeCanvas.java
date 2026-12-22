@@ -7,7 +7,7 @@ import com.gtnhrts.production.recipe.ProductionQueue;
 import com.gtnhrts.production.recipe.ProductionQueue.QueueEntry;
 import com.gtnhrts.production.recipe.RecipeStep;
 import com.gtnhrts.production.recipe.RecipeTreeNode;
-import com.gtnhrts.production.recipe.StageMetrics;
+import com.gtnhrts.production.recipe.StationDiagnostics;
 import com.gtnhrts.world.BlockPos3;
 import com.gtnhrts.world.StationRegistry;
 import com.gtnhrts.world.StorageAccessConfig;
@@ -17,6 +17,8 @@ import com.gtnhrts.ui.glass.LiquidGlassRenderer;
 import com.gtnhrts.ui.glass.RtsIcons;
 import com.gtnhrts.ui.glass.RtsTrueTypeFont;
 import com.gtnhrts.ui.planner.RecipeTreeSummary;
+import com.gtnhrts.ui.planner.TreeMaterialKind;
+import com.gtnhrts.ui.planner.TreeProcess;
 import com.gtnhrts.ui.planner.RtsTreeLayout;
 import com.gtnhrts.ui.planner.RtsTreeLayout.PositionedNode;
 import com.gtnhrts.ui.theme.RtsTheme;
@@ -24,7 +26,9 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.item.ItemStack;
 import org.lwjgl.opengl.GL11;
 
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -51,6 +55,10 @@ final class RecipeTreeCanvas {
     private ItemKey focusItem;
     private LiquidWidgets.TextInput search;
     private int matchIndex = -1;
+    private final ArrayDeque<PositionedNode> jumpHistory = new ArrayDeque<>();
+    private final Map<ItemKey, TreeMaterialKind> materials = new HashMap<>();
+    private final Map<ItemKey, Integer> occurrences = new HashMap<>();
+    private PositionedNode jumped;
 
     RecipeTreeCanvas(LiquidWidgets ui, Function<ItemKey, ItemStack> icons) {
         this.ui = ui;
@@ -105,9 +113,10 @@ final class RecipeTreeCanvas {
                 PositionedNode n = tree.nodes.get(index);
                 ItemKey key = n.data.item;
                 if (key != null && (key.displayName.toLowerCase(Locale.ROOT).contains(query)
-                        || key.registryId.toLowerCase(Locale.ROOT).contains(query))) {
+                        || key.registryId.toLowerCase(Locale.ROOT).contains(query)
+                        || n.data.recipe != null && machineName(n.data).toLowerCase(Locale.ROOT).contains(query))) {
                     matchIndex = index;
-                    if (moveView) center(n);
+                    if (moveView) { jumped = null; center(n); }
                     return;
                 }
             }
@@ -135,6 +144,15 @@ final class RecipeTreeCanvas {
         if (changed) summary = RecipeTreeSummary.from(displayed);
         plan = displayed;
         tree = RtsTreeLayout.layout(plan.rootTree, folded, filtered);
+        jumped = null;
+        jumpHistory.clear();
+        materials.clear();
+        occurrences.clear();
+        for (PositionedNode n : tree.nodes) {
+            if (n.data.item == null) continue;
+            occurrences.merge(n.data.item, 1, Integer::sum);
+            materials.computeIfAbsent(n.data.item, RecipeTreeCanvas::materialKind);
+        }
         if (search != null && !search.value.trim().isEmpty()) {
             // 刷新库存或折叠分支时重新核对匹配标记，保留玩家当前的视角。
             findNext(false);
@@ -156,14 +174,16 @@ final class RecipeTreeCanvas {
 
     void draw(Minecraft mc, QueueEntry row, ProductionPlan displayed, Set<String> collapsed, boolean missingOnly,
               int left, int top, int width, int height, int mx, int my, boolean checking,
-              Consumer<RecipeTreeNode> choose) {
+              Consumer<RecipeTreeNode> choose, Consumer<RecipeTreeNode> chooseProcess) {
         visible = true;
         x = left + 6;
-        y = top + 36;
-        int footer = height >= 190 ? 58 : 0;
-        update(row, displayed, collapsed, missingOnly, width - 12, height - 42 - footer);
+        int legend = height >= 148 ? 24 : 0;
+        y = top + 36 + legend;
+        int footer = height >= 238 ? 58 : 0;
+        update(row, displayed, collapsed, missingOnly, width - 12, height - 42 - legend - footer);
         RtsTheme.Palette pal = RtsTheme.resolvedPalette();
         drawToolbar(top, mx, my, checking, pal);
+        if (legend > 0) drawLegend(collapsed, mx, my, pal);
         drawRoundedRect(x, y, w, h, 7, pal.trmWorkspaceBg());
         ui.addHit(x, y, w, h, () -> {
             dragging = true;
@@ -172,15 +192,20 @@ final class RecipeTreeCanvas {
         });
         LiquidGlassRenderer.pushClip(mc, x, y, w, h);
         try {
+            PositionedNode hovered = inside(mx, my) ? view.hit(tree, mx - x, my - y) : null;
+            PositionedNode selected = jumped != null ? jumped : matchIndex < 0 ? null : tree.nodes.get(matchIndex);
+            PositionedNode active = hovered != null ? hovered : selected;
             for (PositionedNode n : tree.nodes) {
-                if (n.parent != null) drawLink(n, pal);
+                if (n.parent != null && !onPath(n, active)) drawLink(n, pal, false);
             }
+            // Paint the highlighted route over shared horizontal sections.
+            for (PositionedNode n = active; n != null && n.parent != null; n = n.parent) drawLink(n, pal, true);
             for (PositionedNode n : tree.nodes) {
-                int nx = x + view.screenX(n.x);
-                int ny = y + view.screenY(n.y);
-                int size = Math.max(2, (int) Math.round(n.width * view.scale()));
-                if (nx + size <= x || nx >= x + w || ny + size * 1.5 <= y || ny >= y + h) continue;
-                drawNode(mc, n, nx, ny, size, pal, mx, my, collapsed, choose);
+                int nx = x + view.screenX(n.x), ny = y + view.screenY(n.y);
+                if (x + view.screenX(n.x + n.width) <= x || nx >= x + w
+                        || view.screenY(n.visualBottom() + 20) <= 0 || ny >= y + h || n.data.item == null) continue;
+                drawNode(mc, n, nx, ny, pal, mx, my, collapsed, choose, chooseProcess,
+                        n == hovered, n == selected, onPath(n, active));
             }
         } finally {
             LiquidGlassRenderer.popClip();
@@ -200,7 +225,7 @@ final class RecipeTreeCanvas {
         int statusRight = controls - 6;
         if (w >= 390) {
             if (search == null) {
-                search = ui.registerInput("tree_find", "", zhEn("查找物品", "Find item"), 64);
+                search = ui.registerInput("tree_find", "", zhEn("查找物品或机器", "Item or machine"), 64);
                 search.onChange = () -> { matchIndex = -1; findNext(); };
                 search.onEnter = this::findNext;
             }
@@ -213,7 +238,7 @@ final class RecipeTreeCanvas {
             if (mx >= statusRight && mx < statusRight + searchW && my >= top + 5 && my < top + 31) {
                 boolean noMatch = matchIndex < 0 && !search.value.trim().isEmpty();
                 ui.deferTooltip(noMatch ? zhEn("已展开的分支中未找到", "No match in expanded branches")
-                                : zhEn("查找已展开的物品", "Search expanded branches"),
+                                : zhEn("查找已展开的物品或机器", "Find items or machines in expanded branches"),
                         zhEn("Enter 定位下一个", "Enter for next match"), mx, my);
             }
         }
@@ -246,90 +271,280 @@ final class RecipeTreeCanvas {
         }
         RtsTrueTypeFont title = RtsTrueTypeFont.bold(11.5f);
         title.draw(title.trim(status, statusRight - x - 16), x + 8, top + 10, color);
-        if (mx >= x && mx < statusRight && my >= top && my < y) {
+        if (mx >= x && mx < statusRight && my >= top && my < top + 35) {
             ui.deferTooltip(status, plan.routeDiagnosticNote.isEmpty()
                     ? zhEn("点物品选配方，拖动画布平移，滚轮缩放", "Click an item to pick a recipe. Drag to pan, scroll to zoom.")
                     : plan.routeDiagnosticNote, mx, my);
         }
     }
 
-    private void drawLink(PositionedNode n, RtsTheme.Palette pal) {
-        int px = x + view.screenX(n.parent.centerX());
-        int nx = x + view.screenX(n.centerX());
-        int py = y + view.screenY(n.parent.bottomY());
-        int ny = y + view.screenY(n.y);
-        if (ny < y || py > y + h || Math.max(px, nx) < x || Math.min(px, nx) > x + w) return;
-        int elbow = py + (ny - py) * 2 / 3;
-        int color = RtsTheme.withAlpha(n.data.missing ? pal.trmWarn() : pal.muted, 0.55f);
-        drawRoundedRect(px, py, 1.5, elbow - py + 1, 0, color);
-        drawRoundedRect(Math.min(px, nx), elbow, Math.abs(nx - px) + 1, 1.5, 0, color);
-        drawRoundedRect(nx, elbow, 1.5, ny - elbow, 0, color);
+    private static boolean onPath(PositionedNode n, PositionedNode active) {
+        return active != null && (n == active || active.path.length() > n.path.length()
+                && active.path.charAt(n.path.length()) == '/' && active.path.startsWith(n.path));
     }
 
-    private void drawNode(Minecraft mc, PositionedNode n, int nx, int ny, int size, RtsTheme.Palette pal,
-                          int mx, int my, Set<String> collapsed, Consumer<RecipeTreeNode> choose) {
-        RecipeTreeNode data = n.data;
-        if (data.item == null) return;
-        boolean select = data.recipe == null && data.missing;
-        boolean hover = inside(mx, my) && mx >= nx && mx < nx + size && my >= ny && my < ny + size;
-        boolean locked = entry.hasRoutePin(data.item);
-        boolean pattern = !locked && ProductionQueue.get().patternFor(data.item) != null;
-        int color = data.isStationMissing() ? pal.trmDanger() : select ? pal.trmWarn()
-                : data.recipe == null ? pal.trmOk() : locked ? pal.trmAccentText() : pal.muted;
-        if (size < 10) {
-            drawRoundedRect(nx, ny, size, size, 1, color);
-            return;
+    private static String machineName(RecipeTreeNode data) {
+        return TreeProcess.of(data.recipe).name();
+    }
+
+    static RtsIcons.Icon processIcon(RecipeStep.Kind kind) {
+        return switch (kind) {
+            case BLACKBOX_LINE, PASSIVE_LINE -> RtsIcons.Icon.LINES;
+            case TIC_SMELTERY_MELT, TIC_SMELTERY_ALLOY, TIC_CASTING_BASIN, TIC_CASTING_TABLE,
+                    TIC_PART_BUILDER, TIC_TOOL_ASSEMBLY, TIC_STENCIL -> RtsIcons.Icon.TINKERS;
+            case GT_MACHINE -> RtsIcons.Icon.SETTINGS;
+            case SMELTING -> RtsIcons.Icon.BOLT;
+            case WATER_FILL, CAULDRON_WASH -> RtsIcons.Icon.DOWNLOAD;
+            default -> RtsIcons.Icon.CRAFTING;
+        };
+    }
+
+    static TreeMaterialKind materialKind(ItemKey key) {
+        var fluid = key.isFluid() ? net.minecraftforge.fluids.FluidRegistry.getFluid(key.getFluidName()) : null;
+        return TreeMaterialKind.of(key, fluid == null ? null : fluid.isGaseous());
+    }
+
+    static int tint(TreeMaterialKind kind, RtsTheme.Palette p) {
+        return switch (kind) {
+            case ITEM -> p.dark ? 0xFF8AD9C4 : 0xFF12695A;
+            case LIQUID -> p.dark ? 0xFF58BEFF : 0xFF07639D;
+            case GAS -> p.dark ? 0xFFC39DFF : 0xFF7234AD;
+        };
+    }
+
+    static int processTint(RtsTheme.Palette p) {
+        return p.dark ? 0xFFFFBF66 : 0xFF984B08;
+    }
+
+    static void shape(TreeMaterialKind kind, double x, double y, double w, double h, int color) {
+        switch (kind) {
+            case ITEM -> drawRoundedRect(x, y, w, h, h * .12, color);
+            case LIQUID -> drawRoundedRect(x, y, w, h, h * .5, color);
+            case GAS -> LiquidGlassRenderer.drawHexagon(x, y, w, h, h * .32, color);
         }
-        if (matchIndex >= 0 && tree.nodes.get(matchIndex) == n) {
-            LiquidGlassRenderer.drawRoundedOutline(nx - 4, ny - 4, size + 8, size + 8, 9, 2, pal.accent);
-        }
-        drawRoundedRect(nx, ny, size, size, 6, hover ? pal.accent : color);
-        drawRoundedRect(nx + 1.5, ny + 1.5, size - 3, size - 3, 5, hover ? pal.trmSegThumb() : pal.trmSurface());
-        drawItem(mc, data.item, data.requiredCount, nx, ny, size, pal);
-        if (size >= 30 && data.recipe != null) {
-            ItemKey machine = machineIcon(data);
-            if (machine != null) {
-                drawRoundedRect(nx - 3, ny - 3, 15, 15, 3, pal.trmGroupBg());
-                icon(mc, machine, nx - 2, ny - 2, 13, pal);
-            } else if (data.recipe.minTier > 0) {
-                RtsTrueTypeFont.bold(10).drawShadow("T" + data.recipe.minTier, nx, ny, color);
+    }
+
+    private void drawLegend(Set<String> collapsed, int mx, int my, RtsTheme.Palette pal) {
+        int cy = y - 14, tx = x + 6;
+        var font = RtsTrueTypeFont.regular(10.5f);
+        String[] labels = {zhEn("物品", "Item"), zhEn("液体", "Liquid"), zhEn("气体", "Gas"), zhEn("工序", "Step")};
+        for (int i = 0; i < 4; i++) {
+            if (tx + 18 + font.width(labels[i]) > x + w - 78) break;
+            if (i == 3) LiquidGlassRenderer.drawHexagon(tx, cy - 6, 14, 12, 7, processTint(pal));
+            else {
+                TreeMaterialKind kind = TreeMaterialKind.values()[i];
+                shape(kind, tx, cy - 5, 14, 10, tint(kind, pal));
             }
-            if (locked || pattern) LiquidGlassRenderer.drawCircle(nx + size - 3, ny + 3, 3.5, locked ? pal.accent : pal.trmOk());
+            font.draw(labels[i], tx + 18, cy - font.height() / 2, pal.muted);
+            tx += 30 + (int) font.width(labels[i]);
+        }
+        String hint = zhEn("右键收放 · Shift 点击跳转同物品", "Right-click to fold · Shift-click to jump");
+        if (tx + font.width(hint) < x + w - 80) font.draw(hint, tx, cy - font.height() / 2, pal.muted);
+        if (!jumpHistory.isEmpty()) ui.icon(x + w - 74, cy - 11, 22, RtsIcons.Icon.CHEVRON_LEFT, "text",
+                zhEn("返回跳转前的分支", "Back to previous branch"), mx, my, () -> {
+                    jumped = jumpHistory.pop();
+                    center(jumped);
+                });
+        ui.icon(x + w - 48, cy - 11, 22, RtsIcons.Icon.COLLAPSE, "text", zhEn("收起一层", "Fold one level"),
+                mx, my, () -> step(collapsed, false));
+        ui.icon(x + w - 24, cy - 11, 22, RtsIcons.Icon.EXPAND, "text", zhEn("展开一层", "Unfold one level"),
+                mx, my, () -> step(collapsed, true));
+    }
+
+    private void step(Set<String> collapsed, boolean expand) {
+        if (tree.stepLayer(collapsed, expand)) moved = false;
+    }
+
+    private void drawLink(PositionedNode n, RtsTheme.Palette pal, boolean active) {
+        int px = x + view.screenX(n.parent.centerX()), nx = x + view.screenX(n.centerX());
+        int py = y + view.screenY(n.parent.hasProcess()
+                ? n.parent.processY() + RtsTreeLayout.PROCESS_RY : n.parent.bottomY());
+        int ny = y + view.screenY(n.y);
+        if (ny < y || py > y + h || Math.max(px, nx) < x || Math.min(px, nx) > x + w) return;
+        int elbow = y + view.screenY(n.y - 22);
+        double s = view.scale();
+        double stroke = Math.max(1, (active ? 2.6 : 1.45) * s);
+        int trunk = active ? pal.accent : RtsTheme.blendColor(pal.trmWorkspaceBg(), pal.muted, .68f);
+        drawRoundedRect(px - stroke / 2, py, stroke, elbow - py + 1, 0, trunk);
+        drawRoundedRect(Math.min(px, nx) - stroke / 2, elbow, Math.abs(nx - px) + stroke, stroke, 0, trunk);
+        TreeMaterialKind kind = materials.getOrDefault(n.data.item, TreeMaterialKind.ITEM);
+        int color = active ? pal.accent : tint(kind, pal);
+        if (kind == TreeMaterialKind.GAS) {
+            for (int i = 1; i < 5; i++) LiquidGlassRenderer.drawCircle(nx, elbow + (ny - elbow) * i / 5.0, stroke, color);
+        } else if (kind == TreeMaterialKind.LIQUID) {
+            for (int side = -1; side <= 1; side += 2) drawRoundedRect(nx + side * s * 2 - stroke / 2, elbow,
+                    stroke, ny - elbow, 0, color);
+        } else drawRoundedRect(nx - stroke / 2, elbow, stroke, ny - elbow, 0, color);
+        LiquidGlassRenderer.drawUpArrow(nx, elbow, Math.max(1, s * 4), color);
+    }
+
+    private void drawNode(Minecraft mc, PositionedNode n, int nx, int ny, RtsTheme.Palette pal, int mx, int my,
+                          Set<String> collapsed, Consumer<RecipeTreeNode> choose, Consumer<RecipeTreeNode> chooseProcess,
+                          boolean hover, boolean selected, boolean route) {
+        RecipeTreeNode data = n.data;
+        TreeMaterialKind kind = materials.get(data.item);
+        int tint = tint(kind, pal);
+        boolean select = data.recipe == null && data.missing;
+        boolean processHover = hover && n.containsProcess(view.worldX(mx - x), view.worldY(my - y));
+        double s = view.scale();
+        int nw = x + view.screenX(n.x + n.width) - nx, nh = y + view.screenY(n.bottomY()) - ny;
+        int cx = x + view.screenX(n.centerX());
+        boolean repeated = occurrences.get(data.item) > 1;
+        boolean pinned = entry.hasRoutePin(data.item);
+        boolean pattern = !pinned && ProductionQueue.get().patternFor(data.item) != null;
+        int status = data.isStationMissing() ? pal.trmDanger() : select ? pal.trmWarn() : tint;
+        boolean focus = selected || hover;
+        if (focus) shape(kind, nx - 3, ny - 3, nw + 6, nh + 6, RtsTheme.withAlpha(pal.accent, .45f));
+        shape(kind, nx, ny, nw, nh, focus ? pal.accent : status);
+        if (nh >= 7) {
+            double inset = Math.max(1, 1.45 * s);
+            shape(kind, nx + inset, ny + inset, nw - inset * 2, nh - inset * 2,
+                    RtsTheme.blendColor(pal.trmSurface(), tint, focus ? .22f : .09f));
+        }
+        if (nh >= 13) {
+            int side = (int) (24 * s);
+            boolean text = nh >= 29;
+            int ix = text ? nx + (int) ((kind == TreeMaterialKind.ITEM ? 6 : 10) * s) : cx - side / 2;
+            icon(mc, data.item, ix, ny + (nh - side) / 2, side, pal);
+            if (text) {
+                int tx = ix + side + 3, available = nx + nw - tx - (int) (10 * s);
+                var name = RtsTrueTypeFont.bold(nh < 38 ? 10 : 11.5f);
+                var amount = RtsTrueTypeFont.regular(nh < 38 ? 9 : 10.5f);
+                name.draw(name.trim(data.item.displayName, available), tx, ny + nh * .25 - name.height() / 2, pal.ink);
+                String value = kind.quantity(data.requiredCount);
+                if (select) value = zhEn("缺 ", "Need ") + kind.quantity(Math.max(0, data.requiredCount
+                        - data.fromStockCount - data.fromEarlierStages));
+                amount.draw(amount.trim(value, available), tx, ny + nh * .70 - amount.height() / 2, status);
+            }
+            if (pinned || pattern) RtsIcons.draw(pinned ? RtsIcons.Icon.PIN : RtsIcons.Icon.COPY,
+                    nx + 4, ny + 3, 12, pinned ? pal.accent : pal.trmOk());
+            if (repeated) RtsIcons.draw(RtsIcons.Icon.LINES, nx + nw - 4, ny + 2, 12, tint);
         }
         Runnable pick = () -> {
+            if (repeated && net.minecraft.client.gui.GuiScreen.isShiftKeyDown()) {
+                PositionedNode next = tree.nextOccurrence(n);
+                if (next != null) {
+                    if (jumpHistory.size() >= 32) jumpHistory.removeLast();
+                    jumpHistory.push(n);
+                    jumped = next;
+                    center(next);
+                    return;
+                }
+            }
             focusPath = n.path;
             focusItem = data.item;
             choose.accept(data);
         };
+        Runnable toggle = () -> {
+            if (!collapsed.remove(n.path)) collapsed.add(n.path);
+            focusPath = n.path;
+            focusItem = data.item;
+        };
+        if (n.hasProcess()) drawProcess(mc, n, cx, route, processHover, pal);
         if (hover) {
-            String detail = data.recipe == null ? data.statusNote : RtsI18n.machineName(data.recipe.machineId)
-                    + " · " + data.batches + zhEn(" 批", " batches")
-                    + (data.isStationMissing() ? " · " + stationHint(data.recipe) : "");
-            if (data.fromStockCount > 0 && data.recipe != null) {
-                detail += zhEn(" · 库存 ", " · Stock ") + data.fromStockCount;
-            }
-            ui.deferTooltip(label(data.item, data.requiredCount)
-                    + (locked ? zhEn(" · 本单手选", " · Chosen") : pattern ? zhEn(" · 样板", " · Pattern") : ""), detail, mx, my);
+            inspect(data, pinned, pattern, repeated, processHover, chooseProcess != null, mx, my);
         }
-        hit(nx, ny, size, pick);
+        ui.addShapedHit(nx, ny, nw, nh, pick, n.expandable ? toggle : pick, this::inside);
+        if (n.hasProcess()) {
+            Runnable processPick = chooseProcess == null ? pick : () -> {
+                focusPath = n.path;
+                focusItem = data.item;
+                chooseProcess.accept(data);
+            };
+            int rx = (int) Math.ceil(s * RtsTreeLayout.PROCESS_RX), ry = (int) Math.ceil(s * RtsTreeLayout.PROCESS_RY);
+            int cy = y + view.screenY(n.processY());
+            ui.addShapedHit(cx - rx, cy - ry, 2 * rx + 1, 2 * ry + 1, processPick, n.expandable ? toggle : processPick,
+                    (hx, hy) -> inside(hx, hy) && n.containsProcess(view.worldX(hx - x), view.worldY(hy - y)));
+        }
         if (!select && !n.expandable) return;
-        int radius = Math.min(10, Math.max(4, (int) Math.round(view.scale() * 8)));
-        int cx = x + view.screenX(n.centerX()), cy = y + view.screenY(n.bottomY() + 10);
-        boolean overButton = inside(mx, my) && Math.abs(mx - cx) <= radius && Math.abs(my - cy) <= radius;
-        LiquidGlassRenderer.drawCircle(cx, cy, radius, overButton ? pal.accentHover : select ? pal.accent : pal.muted);
-        int half = Math.max(2, radius / 2);
-        drawRoundedRect(cx - half, cy - 0.75, half * 2, 1.5, 0, pal.trmSurface());
-        if (select || n.collapsed) drawRoundedRect(cx - 0.75, cy - half, 1.5, half * 2, 0, pal.trmSurface());
-        if (overButton) {
+        int radius = Math.min(11, Math.max(3, (int) Math.round(s * 8)));
+        int bx = cx + (n.hasProcess() ? (int) (s * 39) : 0);
+        int by = y + view.screenY(n.bottomY() + 10);
+        boolean over = inside(mx, my) && Math.abs(mx - bx) <= radius && Math.abs(my - by) <= radius;
+        LiquidGlassRenderer.drawCircle(bx, by, radius, over ? pal.accentHover : select ? pal.accent : pal.muted);
+        RtsIcons.draw(select || n.collapsed ? RtsIcons.Icon.PLUS : RtsIcons.Icon.MINUS, bx, by, radius * 1.6, pal.trmSurface());
+        if (over) {
             String hint = select ? zhEn("选择配方", "Choose recipe") : n.collapsed
                     ? zhEn("展开材料", "Expand ingredients") : zhEn("收起材料", "Collapse ingredients");
             ui.deferTooltip(hint + " · " + data.item.displayName, mx, my);
         }
-        hit(cx - radius, cy - radius, radius * 2, select ? pick : () -> {
-            if (!collapsed.remove(n.path)) collapsed.add(n.path);
-            focusPath = n.path;
-            focusItem = data.item;
-        });
+        ui.addShapedHit(bx - radius, by - radius, radius * 2 + 1, radius * 2 + 1,
+                select ? pick : toggle, null, this::inside);
+    }
+
+    private void drawProcess(Minecraft mc, PositionedNode n, int cx, boolean route, boolean hover, RtsTheme.Palette pal) {
+        double s = view.scale();
+        int top = y + view.screenY(n.bottomY()), cy = y + view.screenY(n.processY());
+        double rx = RtsTreeLayout.PROCESS_RX * s, ry = RtsTreeLayout.PROCESS_RY * s;
+        int ink = n.data.isStationMissing() ? pal.trmDanger() : processTint(pal);
+        int border = route ? pal.accent : ink;
+        // The dedicated output arrow runs from this station to its product.
+        drawRoundedRect(cx - 1.5 * s, top, 3 * s, cy - top, 0, border);
+        LiquidGlassRenderer.drawUpArrow(cx, top, 5 * s, border);
+        LiquidGlassRenderer.drawHexagon(cx - rx, cy - ry, rx * 2, ry * 2, rx, border);
+        if (ry < 5) return;
+        LiquidGlassRenderer.drawHexagon(cx - rx + 3 * s, cy - ry + 2 * s, rx * 2 - 6 * s, ry * 2 - 4 * s,
+                rx, RtsTheme.blendColor(pal.trmSurface(), ink, hover ? .36f : .13f));
+        ItemKey machine = machineIcon(n.data);
+        int side = (int) Math.round(19 * s);
+        if (machine != null && icons.apply(machine) != null) {
+            icon(mc, machine, cx - side / 2, cy - side / 2, side, pal);
+        } else {
+            RtsIcons.draw(processIcon(n.data.recipe.kind), cx, cy, side, ink);
+        }
+        if (s >= .65) {
+            var f = RtsTrueTypeFont.bold(s < .95 ? 9.5f : 10.5f);
+            String batches = " ×" + n.data.batches;
+            String name = f.trim(machineName(n.data), (float) (n.width * s) - f.width(batches)) + batches;
+            double ty = cy + ry + 8 * s;
+            drawRoundedRect(cx - f.width(name) / 2 - 4, ty - f.height() / 2, f.width(name) + 8,
+                    f.height(), 3, pal.trmWorkspaceBg());
+            f.drawCentered(name, cx, ty - f.height() / 2, ink);
+        }
+    }
+
+    private void inspect(RecipeTreeNode data, boolean pinned, boolean pattern, boolean repeated,
+                         boolean process, boolean editable, int mx, int my) {
+        var kind = materials.get(data.item);
+        String role = switch (kind) {
+            case ITEM -> data.catalyst ? zhEn("工具", "Tool") : zhEn("物品", "Item");
+            case LIQUID -> zhEn("液体", "Liquid");
+            case GAS -> zhEn("气体", "Gas");
+        };
+        String item = role + " · " + label(data.item, data.requiredCount);
+        String machine = data.recipe == null ? "" : machineName(data) + " ×" + data.batches;
+        List<String> lines = new ArrayList<>();
+        if (data.recipe != null) {
+            lines.add(process ? item : machine);
+            if (data.isStationMissing()) lines.add(stationHint(data.recipe));
+            else if (process && data.station != null) lines.add(data.station.displayName + " · " + data.station.pos);
+            if (process) {
+                var r = data.recipe;
+                List<String> req = new ArrayList<>();
+                if (r.minTier > 0) req.add(r.minTier < RtsTheme.GT_TIER_NAMES.length
+                        ? RtsTheme.GT_TIER_NAMES[r.minTier] : "T" + r.minTier);
+                if (r.requiredHeat > 0) req.add(r.requiredHeat + " K");
+                if (r.requiredCircuit >= 0) req.add(zhEn("电路 ", "Circuit ") + r.requiredCircuit);
+                if (r.requiresCleanroom) req.add(zhEn("无尘室", "Cleanroom"));
+                if (!req.isEmpty()) lines.add(String.join(" · ", req));
+                if (!r.extraOutputs.isEmpty()) {
+                    var first = r.extraOutputs.get(0);
+                    lines.add(zhEn("每批副产 ", "Byproduct/batch ") + label(first.item, first.count)
+                            + (r.extraOutputs.size() > 1 ? " +" + (r.extraOutputs.size() - 1) : ""));
+                }
+            }
+        }
+        if (!data.statusNote.isEmpty()) lines.add(data.statusNote);
+        if (data.fromStockCount > 0 || data.fromEarlierStages > 0)
+            lines.add(zhEn("库存 ", "Stock ") + kind.quantity(data.fromStockCount)
+                    + zhEn(" · 前序 ", " · Prior steps ") + kind.quantity(data.fromEarlierStages));
+        lines.add((!editable ? zhEn("点铅笔新建手选订单", "Use the pencil to create a manual order")
+                : process ? zhEn("左键切换工序", "Click to change process") : zhEn("左键选配方", "Click to change recipe"))
+                + (data.children.isEmpty() ? "" : zhEn(" · 右键收放分支", " · Right-click to fold/unfold")));
+        if (repeated && !process) lines.add(zhEn("Shift + 左键定位下一个同物品", "Shift-click to find next occurrence"));
+        ui.deferTooltip((process ? machine : item)
+                + (pinned ? zhEn(" · 本单手选", " · Chosen") : pattern ? zhEn(" · 样板", " · Pattern") : ""),
+                String.join("\n", lines), mx, my);
     }
 
     private RecipeStep lastMissingRecipe;
@@ -362,62 +577,15 @@ final class RecipeTreeCanvas {
 
     /** 仅在悬停缺机器节点时检查管理列表。受限机器只用于解释，不能加入规划快照。 */
     static String stationHint(RecipeStep recipe, List<WorldStation> discovered, StorageAccessConfig access, BlockPos3 feet) {
-        var slots = StageMetrics.machineSlots(recipe);
-        String blocked = null, incompatible = null;
-        int bestTier = -1;
-        for (WorldStation st : discovered) {
-            if (!st.matchesGtMap(recipe.machineId)) continue;
-            var reason = access.stationAccess(st, feet);
-            if (reason != StorageAccessConfig.Access.ALLOWED) {
-                if (blocked == null) blocked = switch (reason) {
-                    case NOT_LISTED -> access.isInStorageWhitelist(st.pos)
-                            ? zhEn("只加了仓储，请把主机加入机器白名单", "Only storage listed. Allow the machine controller.")
-                            : zhEn("主机未加入白名单", "Controller not on allow list");
-                    case OUTSIDE_AREA -> zhEn("不在机器工作区", "Outside machine area");
-                    case OUT_OF_RANGE -> zhEn("超出范围", "Out of range");
-                    case MACHINE_DENIED, STORAGE_DENIED -> zhEn("黑名单禁用", "Blocked by deny list");
-                    case ATTACHMENT -> zhEn("附属仓受限", "Port restricted");
-                    case LINE, PROTECTED -> zhEn("产线保护", "Line protected");
-                    default -> zhEn("权限受限", "Access restricted");
-                };
-                continue;
-            }
-            if (st.isUnderpowered()) {
-                if (incompatible == null) incompatible = zhEn("蒸汽不足", "Low steam");
-                continue;
-            }
-            bestTier = Math.max(bestTier, st.tier);
-            if (st.tier < recipe.minTier) continue;
-            if (st.heatCapacity < recipe.requiredHeat) incompatible = zhEn("需炉温 ", "Heat required ") + recipe.requiredHeat + " K";
-            else if (recipe.requiresCleanroom && !st.insideCleanroom) incompatible = zhEn("需超净间", "Cleanroom required");
-            else if (!st.supportsCircuit(recipe.requiredCircuit)) incompatible = zhEn("不支持电路设置", "No circuit slot");
-            else if (!slots.fits(st, recipe)) {
-                if (st.matchesGtMap("gt.recipe.blastfurnace") && slots.itemIn() > 0 && st.inputBuses.isEmpty()) {
-                    incompatible = zhEn("未识别到物品输入总线", "Item input bus not found");
-                } else if (st.matchesGtMap("gt.recipe.blastfurnace") && slots.itemOut() > 0 && st.outputBuses.isEmpty()) {
-                    incompatible = zhEn("未识别到物品输出总线", "Item output bus not found");
-                } else if (st.matchesGtMap("gt.recipe.blastfurnace") && slots.fluidIn() > st.getInputFluidTankCapacity()) {
-                    incompatible = zhEn("流体输入仓不足", "Insufficient fluid input hatches");
-                } else incompatible = zhEn("输入输出槽或仓室不足", "Insufficient slots or hatches");
-            }
-            else return zhEn("已识别，请重新规划", "Found, replan");
-        }
-        if (incompatible != null) return incompatible;
-        if (bestTier >= 0) return zhEn("需 T", "Needs T") + recipe.minTier + zhEn("，现有 T", ", found T") + bestTier;
-        return blocked != null ? blocked : zhEn("未识别到机器，请重扫", "Not detected, rescan");
+        return StationDiagnostics.explain(recipe, discovered, access, feet);
     }
 
-    private void hit(int nx, int ny, int size, Runnable action) {
-        int left = Math.max(nx, x), top = Math.max(ny, y);
-        int right = Math.min(nx + size, x + w), bottom = Math.min(ny + size, y + h);
-        if (right > left && bottom > top) ui.addHit(left, top, right - left, bottom - top, action, action);
-    }
 
     private static ItemKey machineIcon(RecipeTreeNode node) {
         if (node.recipe.kind == RecipeStep.Kind.GT_MACHINE && node.station != null && node.station.metaTileId > 0)
             return ItemKey.of("gregtech:gt.blockmachines", node.station.metaTileId);
         return switch (node.recipe.kind) {
-            case CRAFTING_3X3 -> ItemKey.of("minecraft:crafting_table");
+            case CRAFTING_2X2, CRAFTING_3X3 -> ItemKey.of("minecraft:crafting_table");
             case SMELTING -> ItemKey.of("minecraft:furnace");
             default -> null;
         };

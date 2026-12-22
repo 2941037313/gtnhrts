@@ -776,10 +776,25 @@ public final class ItemKeyAdapter {
         return CropSeedKey.suffix(stack.getTagCompound());
     }
 
+    public static void prepareRecipeIdentities() {
+        try {
+            if (GtMachineInspector.isGregTechLoaded()) ExactRecipeTags.initialize();
+        } catch (RuntimeException | LinkageError unavailable) {
+            // A mod may still be registering recipes. The recipe reader registers individual variants too.
+        }
+    }
+
     public static ItemKey fromStack(ItemStack stack) {
         if (stack == null || stack.getItem() == null) return null;
         Item item = stack.getItem();
         String regName = getCachedRegistryId(item);
+        String exact = ExactRecipeTags.suffix(stack);
+        if (!exact.isEmpty()) {
+            String display;
+            try { display = stack.getDisplayName(); }
+            catch (RuntimeException | LinkageError ex) { display = regName; }
+            return ItemKey.of(regName + exact, stack.getItemDamage(), display);
+        }
         regName += cropSuffix(stack, regName);
         int meta = stack.getItemDamage();
         // Bug #114：Forge OreDictionary.WILDCARD_VALUE (32767)、负数通配 meta 以及可损耗工具统一按通配 meta 匹配
@@ -845,6 +860,10 @@ public final class ItemKeyAdapter {
         if (!MatchLogic.hasMatchingBaseRegistry(baseReg, key.registryId)) {
             return false;
         }
+        String exact = ExactRecipeTags.suffix(stack);
+        if (!exact.isEmpty() || key.registryId.contains(ExactRecipeTags.PREFIX)) {
+            return !exact.isEmpty() && key.registryId.equals(baseReg + exact) && stack.getItemDamage() == key.meta;
+        }
         if (key.registryId.contains("#seed=")) {
             return key.registryId.equals(baseReg + cropSuffix(stack, baseReg))
                     && MatchLogic.metasMatch(stack.getItemDamage(), key.meta);
@@ -894,6 +913,7 @@ public final class ItemKeyAdapter {
     public static boolean stackMatchesRecipeOutput(ItemStack stack, ItemKey target) {
         if (stack == null || stack.getItem() == null || target == null) return false;
         if (stackMatches(stack, target)) return true;
+        if (target.registryId.contains(ExactRecipeTags.PREFIX) || !ExactRecipeTags.suffix(stack).isEmpty()) return false;
         ItemKey outKey = fromRecipeOrNeiStack(stack);
         if (MatchLogic.matchesRecipeOutput(outKey, target)) return true;
         if (GtMachineInspector.isGregTechLoaded() && !target.isFluid() && !target.isSmelteryFluid()) {
@@ -959,6 +979,9 @@ public final class ItemKeyAdapter {
             if (item == null) return null;
             int meta = key.meta == ItemKey.WILDCARD_META ? 0 : key.meta;
             ItemStack out = new ItemStack(item, 1, meta);
+            if (hashIdx > 0 && key.registryId.startsWith(ExactRecipeTags.PREFIX, hashIdx)) {
+                return ExactRecipeTags.restore(out, key.registryId.substring(hashIdx)) ? out : null;
+            }
             if (hashIdx > 0 && key.registryId.startsWith("#seed=", hashIdx) && reg.regionMatches(true, 0, "cropsnh:", 0, 8)) {
                 net.minecraft.nbt.NBTTagCompound tag = CropSeedKey.decode(key.registryId.substring(hashIdx));
                 if (tag == null) return null;

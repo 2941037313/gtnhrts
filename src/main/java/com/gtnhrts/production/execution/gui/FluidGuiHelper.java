@@ -596,6 +596,16 @@ public final class FluidGuiHelper {
 
     public static DrainFit findDrainContainer(ContainerSlotAdapter slots, FluidStack targetFluid,
             Map<ItemKey, Integer> reservedSolidItems, FluidSlotSyncHandler source, boolean preferBulk) {
+        return findDrainContainer(slots, targetFluid, reservedSolidItems, source, preferBulk, false);
+    }
+
+    /** Railcraft can only fill one real container at a time. Save fractional containers for the last draw. */
+    public static DrainFit findOvenContainer(ContainerSlotAdapter slots, FluidStack fluid, Map<ItemKey, Integer> reserved) {
+        return findDrainContainer(slots, fluid, reserved, null, false, true);
+    }
+
+    private static DrainFit findDrainContainer(ContainerSlotAdapter slots, FluidStack targetFluid,
+            Map<ItemKey, Integer> reservedSolidItems, FluidSlotSyncHandler source, boolean preferBulk, boolean oven) {
         if (slots == null || targetFluid == null || targetFluid.getFluid() == null || targetFluid.amount <= 0) return null;
         java.util.Map<ItemKey, Integer> invTotals = new java.util.LinkedHashMap<>();
         if (reservedSolidItems != null && !reservedSolidItems.isEmpty()) {
@@ -619,6 +629,7 @@ public final class FluidGuiHelper {
         for (Slot s : slots.playerSlots) {
             ItemStack st = s.getStack();
             if (st == null || st.stackSize <= 0) continue;
+            if (oven && (slots.fluidContainerInSlot == null || !slots.fluidContainerInSlot.isItemValid(st))) continue;
             boolean bulk = source != null && ItemKeyAdapter.isBulkFluidCarrier(st);
             if (!bulk && ItemKeyAdapter.isDedicatedFluidComponentStack(st)) continue;
             int maxUsable = st.stackSize;
@@ -647,6 +658,10 @@ public final class FluidGuiHelper {
                 // 灌满后不可堆叠的铁桶/烧制粘土桶，仅作最后兜底选项
                 if (bucketExact1000 == null) bucketExact1000 = fit;
             }
+        }
+        if (oven && targetFluid.amount >= 1000) {
+            if (stackableExact1000 != null && stackableExact1000.unitMb() == 1000) return stackableExact1000;
+            if (bucketExact1000 != null && bucketExact1000.unitMb() == 1000) return bucketExact1000;
         }
         if (refill != null) return refill;
         if (bulkFit != null && (preferBulk || targetFluid.amount > 1000)) return bulkFit;

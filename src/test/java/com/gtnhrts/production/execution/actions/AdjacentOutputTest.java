@@ -13,6 +13,17 @@ import java.util.Map;
 import static org.junit.jupiter.api.Assertions.*;
 
 class AdjacentOutputTest {
+    @Test
+    void cleanupRequiresMatchingChangesInBothInventories() {
+        assertTrue(IdleOutputCleanup.transferConfirmed(36, 36, 36));
+        assertTrue(IdleOutputCleanup.transferConfirmed(7, 7, 36));
+        assertFalse(IdleOutputCleanup.transferConfirmed(0, 36, 36));
+        assertFalse(IdleOutputCleanup.transferConfirmed(36, 0, 36));
+        assertFalse(IdleOutputCleanup.transferConfirmed(35, 36, 36));
+        assertFalse(IdleOutputCleanup.transferConfirmed(37, 37, 36));
+        assertFalse(IdleOutputCleanup.transferConfirmed(0, 0, 36));
+    }
+
     @Test void doubleChestRequiresPermissionOnBothSides(@TempDir Path dir) {
         var rules = StorageAccessConfig.createIsolatedForTest(dir.resolve("inventory.properties").toFile());
         var box = new BlockPos3(5, 65, 5);

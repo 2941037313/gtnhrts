@@ -532,8 +532,14 @@ public final class ToolSet1710 {
 
     /** 估算 {@code stack} 在触及濒临损坏阈值之前，还能在合成格中安全使用的剩余次数。 */
     public static int estimateSafeCraftUses(ItemStack stack) {
-        if (stack == null || stack.getItem() == null) return 64;
-        if (isNonShatteringGaugeItem(stack)) return 64;
+        int uses = remainingCraftUses(stack);
+        return uses < 0 ? 64 : Math.min(64, uses);
+    }
+
+    /** Whole inventory estimate. A non-wearing item has no durability budget. */
+    public static int remainingCraftUses(ItemStack stack) {
+        if (stack == null || stack.getItem() == null) return -1;
+        if (isNonShatteringGaugeItem(stack)) return -1;
         if (isBrokenOrNearBreaking(stack)) return 0;
         if (stack.hasTagCompound() && stack.getTagCompound().hasKey("GT.ToolStats")) {
             net.minecraft.nbt.NBTTagCompound stats = stack.getTagCompound().getCompoundTag("GT.ToolStats");
@@ -545,14 +551,14 @@ public final class ToolSet1710 {
                 int perCraft = Math.max(100, readGtDamagePerCraft(stack));
                 long threshold = Math.max(perCraft, Math.min(maxDmg / 5L, (long) Math.max(1, RtsConfig.toolMinDurability) * perCraft));
                 long usable = Math.max(0L, (maxDmg - dmg) - threshold);
-                return (int) Math.min(64L, Math.max(1L, usable / perCraft));
+                return (int) Math.min(Integer.MAX_VALUE, Math.max(1L, usable / perCraft));
             }
         }
         if (stack.isItemStackDamageable() && stack.getMaxDamage() > 1) {
             int rem = (stack.getMaxDamage() - stack.getItemDamage()) - RtsConfig.toolMinDurability;
-            return Math.max(1, Math.min(64, rem));
+            return Math.max(1, rem);
         }
-        return 64;
+        return -1;
     }
 
     private static int readGtDamagePerCraft(ItemStack stack) {

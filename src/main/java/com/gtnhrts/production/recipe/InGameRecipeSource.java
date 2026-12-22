@@ -132,6 +132,14 @@ public final class InGameRecipeSource implements IRecipeSource {
         final Map<Item, List<IndexedFurnace>> furnaceByItem;
         final Map<Item, List<IRecipe>> craftByItem;
         final List<RecipeStep> cokeOvenRecipes;
+        final List<RecipeStep> environmental = environmentRecipes();
+
+        private static List<RecipeStep> environmentRecipes() {
+            if (!GtMachineInspector.isGregTechLoaded()) return List.of();
+            List<RecipeStep> steps = new ArrayList<>(RockBreakerRecipes.index());
+            steps.addAll(TreeFarmRecipes.index());
+            return List.copyOf(steps);
+        }
         // 后台任务只写自己读到的那版缓存，换服或重载后不会覆盖新结果。
         final Set<String> recoveryOnly = ConcurrentHashMap.newKeySet();
         final ConcurrentHashMap<String, List<RecipeStep>> resolvedCache = new ConcurrentHashMap<>();
@@ -398,6 +406,7 @@ public final class InGameRecipeSource implements IRecipeSource {
                 ItemKey wk = ItemKeyAdapter.fromFluid(new FluidStack(FluidRegistry.WATER, 1000));
                 if (wk != null) unique.putIfAbsent(wk.canonicalKey(), wk);
             }
+            for (RecipeStep step : snap.environmental) unique.putIfAbsent(step.primaryOutput.canonicalKey(), step.primaryOutput);
             List<ItemKey> keys = new ArrayList<>(unique.size());
             List<SearchEntry> entries = new ArrayList<>(unique.size());
             for (ItemKey k : unique.values()) {
@@ -582,10 +591,13 @@ public final class InGameRecipeSource implements IRecipeSource {
         ItemMetaKey exact = exactKey(targetItem, target.meta);
 
         NasaTier1RecipeBridge.collect(target, found);
+        for (RecipeStep step : snap.environmental) {
+            if (step.primaryOutput.matches(target)) found.add(step);
+        }
         GtRecipeReader.collect(wildcard ? snap.gtByItem.get(targetItem) : snap.gtByExact.get(exact), found);
         FurnaceRecipeReader.collect(wildcard ? snap.furnaceByItem.get(targetItem) : snap.furnaceByExact.get(exact), found);
         CraftingRecipeReader.collect(wildcard ? snap.craftByItem.get(targetItem) : snap.craftByExact.get(exact), found);
-        if (hasFluidDiscriminator && !found.isEmpty()) {
+        if ((hasFluidDiscriminator || target.registryId.contains(ExactRecipeTags.PREFIX)) && !found.isEmpty()) {
             // 剔除那些只产出空容器而非所请求的 #fluid=<name> 满流体单元的配方。
             found.removeIf(step -> step == null || !ItemKeyAdapter.MatchLogic.matchesKey(step.primaryOutput, target));
         }
@@ -2091,6 +2103,13 @@ public final class InGameRecipeSource implements IRecipeSource {
 
         // 1. 加入至少匹配一台已放置工作站的 GT5U 机器配方规则
         // 同时记录是否存在可用流体装罐机，以及所有单流体输出槽在线 GT5u 机器可直接产出的流体集合（供下方 3d-储罐直灌规则使用）
+        for (RecipeStep step : snap.environmental) {
+            if (anyStationCanRun(availableStations, step.machineId, step.minTier, 0, false,
+                    step.requiredCircuit, 0, 0, 1, 1)) {
+                int[] inputs = step.inputs.get(0).alternatives.stream().mapToInt(k -> builder.intern(k.canonicalKey())).toArray();
+                builder.addRule(List.of(inputs), List.of(builder.intern(step.primaryOutput.canonicalKey())));
+            }
+        }
         boolean hasFluidCanner = anyStationCanRun(availableStations, CANNER_MAP, 1, 0, false, -1, 1, 0, 1, 1);
         Set<String> tankProducedFluids = new HashSet<>();
         if (GtMachineInspector.isGregTechLoaded() && availableStations != null && !availableStations.isEmpty()) {
@@ -2139,7 +2158,7 @@ public final class InGameRecipeSource implements IRecipeSource {
                                 for (int inIdx = 0; inIdx < r.mInputs.length; inIdx++) {
                                     ItemStack in = r.mInputs[inIdx];
                                     if (in == null || in.getItem() == null || GtRecipeReader.isGtProgrammedCircuit(in)) continue;
-                                    List<String> oreKeys = GtIngredientAlternatives.expandGtRecipeInputCanonicalKeys(r, inIdx, in);
+                                    List<String> oreKeys = r.isNBTSensitive ? null : GtIngredientAlternatives.expandGtRecipeInputCanonicalKeys(r, inIdx, in);
                                     if (oreKeys != null && !oreKeys.isEmpty()) {
                                         int[] toks = new int[oreKeys.size()];
                                         for (int oi = 0; oi < oreKeys.size(); oi++) {
@@ -2174,6 +2193,8 @@ public final class InGameRecipeSource implements IRecipeSource {
                                     }
                                     if (hasNonCircuitSpecial) {
                                         if (spToks.isEmpty()) continue;
+                                if (spToks.size() >= MAX_ORE_ALTERNATIVES)
+                                    reportLimit("GT special slots", MAX_ORE_ALTERNATIVES, mapName);
                                         int[] arr = new int[spToks.size()];
                                         int si = 0;
                                         for (int tok : spToks) arr[si++] = tok;
@@ -2552,6 +2573,7 @@ public final class InGameRecipeSource implements IRecipeSource {
     static String fastCanonicalKey(ItemStack stack, Map<Item, String> itemRegCache) {
         if (stack == null || stack.getItem() == null) return null;
         Item item = stack.getItem();
+        if (!ExactRecipeTags.suffix(stack).isEmpty()) return ItemKeyAdapter.fromStack(stack).canonicalKey();
         String reg = itemRegCache != null ? itemRegCache.get(item) : null;
         if (reg == null) {
             reg = GameData.getItemRegistry().getNameForObject(item);

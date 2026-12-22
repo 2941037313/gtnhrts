@@ -66,6 +66,8 @@ final class RecipeSearch {
     private final BlockPos3 origin;
     private final List<RawStage> stages;
     private final Set<ItemKey> reservedTools = new HashSet<>();
+    private final Map<ItemKey, Integer> remainingToolUses = new HashMap<>();
+    private String wornToolReason = "";
     private final Set<String> uncraftableMemo = new HashSet<>();
     /** 按物理冶炼炉控制器坐标隔离的初始与实时炉缸熔融流体库存。 */
     private final Map<BlockPos3, Map<ItemKey, Integer>> initialSmelteryFluidStocks = new LinkedHashMap<>();
@@ -114,6 +116,9 @@ final class RecipeSearch {
                 ? Collections.emptyMap()
                 : Collections.unmodifiableMap(new LinkedHashMap<>(initialStock));
         this.stock = new LinkedHashMap<>(this.initialStock);
+        this.initialStock.keySet().forEach(key -> {
+            if (key.remainingCraftUses >= 0) remainingToolUses.put(key, key.remainingCraftUses);
+        });
         this.mirroredContainers = FluidContainerStockMirrorPolicy.initMirroredContainerCounts(this.stock);
         this.baseUsed = new LinkedHashMap<>();
         this.stations = stations == null ? Collections.emptyList() : stations;
@@ -193,7 +198,7 @@ final class RecipeSearch {
         if (stageLimitReached) return RtsI18n.zhEnf("订单分块超过 %d 个工序，请拆单。", "Order exceeds %d stages. Split the order.", ProductionPlanner.MAX_RAW_STAGES);
         if (timedOut) return RtsI18n.zhEn("配方搜索超时，请指定中间配方。", "Recipe search timed out. Pin intermediate recipes.");
         if (sawBudgetAbort || candidateLimitReached) return RtsI18n.zhEn("配方搜索达到上限，部分路线尚未检查。", "Recipe search limit reached. Some routes remain unchecked.");
-        return "";
+        return wornToolReason;
     }
 
     RecipeTreeNode solveShortRoute(ItemKey target, int needed, int depthFromStock) {
@@ -245,15 +250,18 @@ final class RecipeSearch {
                 initialSmelteryFluidStocks, strictPerSmelteryFluidStock);
         boolean[] keepUnmerged = new boolean[stages.size()];
         for (int i = 0; i < stages.size(); i++) {
-            keepUnmerged[i] = stages.get(i).keepUnmerged;
+            keepUnmerged[i] = stages.get(i).keepUnmerged || stages.get(i).recipe.hasChancedInputs();
         }
         int[] bootstrapIndex = new int[]{prependedCellStages > 0 ? (prependedCellStages - 1) : -1};
         List<ProductionPlan.PlannedStage> scheduled = StageMerger.merge(
                 withDependencies, prependedCellStages, keepUnmerged, bootstrapIndex);
         scheduled = ParallelScheduler.split(scheduled, availableStations, bootstrapIndex);
         return ProductionPlan.ok(target, count, scheduled, baseUsed, initialCopy, solvedTree, bootstrapIndex[0],
-                bootstrap < 0 ? RtsI18n.zhEn(" · 未能自动补做周转单元，请备好空容器。",
-                        " · Could not make transport cells. Have empty containers ready.") : "");
+                (bootstrap < 0 ? RtsI18n.zhEn(" · 未能自动补做周转单元，请备好空容器。",
+                        " · Could not make transport cells. Have empty containers ready.") : "")
+                        + (scheduled.stream().anyMatch(s -> s.recipe.hasChancedInputs())
+                        ? RtsI18n.zhEn(" · 含概率消耗原料，按实际产出验收，可能需要补料。",
+                                " · Random input consumption may require replenishment. Actual output is checked.") : ""));
     }
 
     private int prependFluidCellStages(ItemKey target, ItemKey autoFluidCellKey, Map<ItemKey, Integer> initialCopy,
@@ -362,6 +370,7 @@ final class RecipeSearch {
         final Map<ItemKey, Integer> mirroredContainers;
         final Map<ItemKey, Integer> baseUsed;
         final Set<ItemKey> reservedTools;
+        final Map<ItemKey, Integer> remainingToolUses;
         final Map<BlockPos3, Map<ItemKey, Integer>> smelteryFluidStocks;
         final BlockPos3 activeSmelteryLock;
         final String activeAllowedSmelteryAlloy;
@@ -372,6 +381,7 @@ final class RecipeSearch {
             this.mirroredContainers = new LinkedHashMap<>(s.mirroredContainers);
             this.baseUsed = new LinkedHashMap<>(s.baseUsed);
             this.reservedTools = new HashSet<>(s.reservedTools);
+            this.remainingToolUses = new HashMap<>(s.remainingToolUses);
             this.smelteryFluidStocks = deepCopySmelteryFluidStocks(s.smelteryFluidStocks);
             this.activeSmelteryLock = s.activeSmelteryLock;
             this.activeAllowedSmelteryAlloy = s.activeAllowedSmelteryAlloy;
@@ -387,6 +397,8 @@ final class RecipeSearch {
             s.baseUsed.putAll(baseUsed);
             s.reservedTools.clear();
             s.reservedTools.addAll(reservedTools);
+            s.remainingToolUses.clear();
+            s.remainingToolUses.putAll(remainingToolUses);
             s.smelteryFluidStocks.clear();
             s.smelteryFluidStocks.putAll(deepCopySmelteryFluidStocks(smelteryFluidStocks));
             s.activeSmelteryLock = activeSmelteryLock;
@@ -1211,8 +1223,10 @@ final class RecipeSearch {
                 continue;
             }
             if (spec.nonConsumed) {
-                ItemKey matchedTool = findExistingAlternative(spec);
+                int uses = recipe.isCraftingRecipe() || recipe.isTreeFarm() ? batches : 0;
+                ItemKey matchedTool = findExistingAlternative(spec, uses);
                 if (matchedTool != null) {
+                    if (uses > 0) remainingToolUses.computeIfPresent(matchedTool, (k, left) -> left - uses);
                     if (!toolsForStage.contains(matchedTool)) {
                         toolsForStage.add(matchedTool);
                     }
@@ -1221,7 +1235,18 @@ final class RecipeSearch {
                 } else {
                     // 用基础材料自动合成缺失的 GT 工具 / 模具 / 透镜。
                     ProducedAlt craftedTool = tryProduceToolOrCatalyst(spec, depth + 1, visiting);
-                    if (craftedTool == null) return null;
+                    if (craftedTool == null) {
+                        ItemKey worn = findExistingAlternative(spec);
+                        if (worn != null && uses > 0) {
+                            wornToolReason = RtsI18n.zhEnf("工具 %s 剩余可用 %d 次，本工序需 %d 次，无法补做。",
+                                    "Tool %s has %d uses left, this step needs %d and no replacement can be made.",
+                                    worn.displayName, remainingToolUses.getOrDefault(worn, 0), uses);
+                        }
+                        return null;
+                    }
+                    // Fresh tool material and durability are only known once crafted. The crafting
+                    // action checks the actual tool again before every batch.
+                    remainingToolUses.remove(craftedTool.item);
                     if (!toolsForStage.contains(craftedTool.item)) {
                         toolsForStage.add(craftedTool.item);
                     }
@@ -1233,6 +1258,12 @@ final class RecipeSearch {
 
             if ((long) spec.count * batches > Integer.MAX_VALUE) return null;
             int totalRequired = spec.count * batches;
+            if (spec.consumptionChance < 10000 && recipe.hasFixedConsumption() && batches > 1) {
+                paddedChance = true;
+                if (minimumBatchesOnly || spec.consumptionChance == 0) {
+                    totalRequired = spec.plannedAmount(batches, countMatchingAny(spec, totalRequired, visiting), true);
+                }
+            }
             if (totalRequired <= 0) continue;
 
             // 炉内熔液按 mB 补差额，不要求库存凑够整个浇铸量，也不走 GT 单元装卸。
@@ -1326,6 +1357,10 @@ final class RecipeSearch {
         stages.add(new RawStage(recipe, opt.station, batches, producedTotal,
                 consumedForStage, reservedForStage, toolsForStage, explicitDepsForStage));
         String note = RecipeTreeNode.productionNote(recipe, opt.station, batches, false);
+        for (var input : recipe.inputs) {
+            if (input.consumptionChance < 10000) note += RtsI18n.zhEn(" · 概率消耗 ", " · Chance to consume ")
+                    + input.label + " " + input.consumptionChance / 100.0 + "%";
+        }
         return new RecipeTreeNode(
                 recipe.primaryOutput,
                 neededCount,
@@ -2216,7 +2251,7 @@ final class RecipeSearch {
         if ((long) spec.count * batches > Integer.MAX_VALUE) {
             return RecipeTreeNode.unverifiedLeaf(first, Integer.MAX_VALUE, 0, false);
         }
-        int required = spec.count * batches;
+        int required = spec.plannedAmount(batches, 0, spec.consumptionChance < 10000 && parent.hasFixedConsumption());
         int quantum = OreDictVariantQuantizationPolicy.computeBatchQuantumUnit(
                 parent.isMachineRecipe() || parent.isTinkersRecipe() || parent.isTinkersSmelteryRecipe(),
                 first.isFluid() || first.isSmelteryFluid(), spec.count);
@@ -2963,9 +2998,14 @@ final class RecipeSearch {
     }
 
     private ItemKey findExistingAlternative(IngredientSpec spec) {
+        return findExistingAlternative(spec, 0);
+    }
+
+    private ItemKey findExistingAlternative(IngredientSpec spec, int uses) {
         for (ItemKey alt : spec.alternatives) {
             for (Map.Entry<ItemKey, Integer> e : stock.entrySet()) {
-                if (e.getValue() > 0 && e.getKey().matches(alt)) {
+                if (e.getValue() > 0 && e.getKey().matches(alt)
+                        && (uses == 0 || remainingToolUses.getOrDefault(e.getKey(), Integer.MAX_VALUE) >= uses)) {
                     return e.getKey();
                 }
             }
@@ -3631,6 +3671,7 @@ final class RecipeSearch {
             if (!s.supportsMachine(step.machineId, step.minTier, step.requiredHeat, step.requiresCleanroom)) {
                 continue;
             }
+            if (step.isTreeFarm() && (s.inputBuses.size() != 1 || s.outputBuses.isEmpty())) continue;
             if (step.kind == RecipeStep.Kind.WATER_FILL && s.type == StationType.STORAGE
                     && !InGameRecipeSource.WaterContainer.canFillAtTank(step, s)) continue;
             if (!s.supportsCircuit(step.requiredCircuit)) {

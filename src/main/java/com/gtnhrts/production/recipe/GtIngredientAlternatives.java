@@ -125,6 +125,8 @@ final class GtIngredientAlternatives {
         } else if (alts.isEmpty() || (alts.size() == 1 && alts.get(0).equals(primaryKey))) {
             return null;
         }
+        if (alts.size() >= InGameRecipeSource.MAX_ORE_ALTERNATIVES)
+            InGameRecipeSource.reportLimit("GT item alternatives", InGameRecipeSource.MAX_ORE_ALTERNATIVES, primaryKey);
         return alts.size() > 1 ? alts : (alts.size() == 1 && !alts.get(0).equals(primaryKey) ? alts : null);
     }
 
@@ -274,6 +276,8 @@ final class GtIngredientAlternatives {
             }
         }
         if (keys.isEmpty() && primary != null) keys.add(primary);
+        if (keys.size() >= InGameRecipeSource.MAX_ORE_ALTERNATIVES)
+            InGameRecipeSource.reportLimit("GT graph alternatives", InGameRecipeSource.MAX_ORE_ALTERNATIVES, primary);
         return keys.size() > 1 ? keys : (keys.size() == 1 && !keys.get(0).equals(primary) ? keys : null);
     }
 

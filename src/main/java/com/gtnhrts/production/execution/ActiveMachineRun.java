@@ -66,6 +66,8 @@ public final class ActiveMachineRun {
     public long lastVisitTick;
     public boolean sawActive;
     private int activeControllers;
+
+    int observedActiveControllers() { return activeControllers; }
     private long controllerStoppedAt = -1;
     /** [FIX-065]：本波次投料加工期间是否曾观测到机器运转或已实收部分产出（不受单次部分收料重置 {@link #sawActive} 影响，仅在概率重试新波次补投时复位）。 */
     public boolean everSawActivity;
@@ -77,6 +79,22 @@ public final class ActiveMachineRun {
     public int unlitFurnaceInputs;
     /** [FIX-029 / BUG-029]：输出流体槽已满但玩家与仓储无可用空单元时的连续零进展访问次数（防无限开关窗死循环）。 */
     public int waitingForCellsVisits;
+    private int treeCycleStart = -1;
+
+    public void treeToolInserted() {
+        treeCycleStart = collectedOutput;
+        loadedOnce = true;
+    }
+
+    /** A tree farm runs continuously with a tool present. Reinsert only after a verified harvest. */
+    public boolean requestNextTreeCycle() {
+        if (!stage.recipe.isTreeFarm() || treeCycleStart < 0 || collectedOutput <= treeCycleStart
+                || isComplete() || outputBlockedByInventory || !catalystsLoaded.isEmpty()
+                || !catalystsToLoad.isEmpty() || stage.requiredTools.size() != 1) return false;
+        treeCycleStart = -1;
+        catalystsToLoad.addAll(stage.requiredTools);
+        return true;
+    }
     /** [FIX-029]：当前卡在机器输出流体槽内等待空流体容器抽取的流体注册名（用于日志诊断与定向回收空单元）。 */
     public String waitingOutputFluidName = "";
     /** Bug #107：当概率产出工序已完成全部已装填批次，但总产出仍未达到 expectedOutputCount 时置位。 */
@@ -108,6 +126,33 @@ public final class ActiveMachineRun {
     }
     /** 共用输入、分开输出时，记录每条输出总线和对应控制器。取物时还要复查权限和原有数量。 */
     public final Map<BlockPos3, BlockPos3> sharedFurnaceBuses = new LinkedHashMap<>();
+    private final java.util.Set<BlockPos3> clearedOutputs = new java.util.LinkedHashSet<>();
+    private final java.util.Set<BlockPos3> initiallyEmptyBuses = new java.util.HashSet<>();
+
+    public void recordEmptyBeforeLoad(BlockPos3 pos) {
+        if (!loadedOnce && !isComplete()) initiallyEmptyBuses.add(pos);
+    }
+
+    public boolean canCollectWholeStack(BlockPos3 bus, int amount) {
+        return amount <= stage.expectedOutputCount - collectedOutput || initiallyEmptyBuses.contains(bus);
+    }
+
+    /** Direct machine ports only. A neighbouring chest may contain unrelated inventory. */
+    public Map<BlockPos3, BlockPos3> pendingOutputBuses() {
+        Map<BlockPos3, BlockPos3> pending = new LinkedHashMap<>();
+        if (boundLine != null || !isMultiblock() || !isComplete()) return pending;
+        var members = parallel == null ? List.of(assignedStation) : parallel.members;
+        for (var member : members) {
+            for (var bus : member.outputBuses) pending.putIfAbsent(bus, member.pos);
+        }
+        sharedFurnaceBuses.forEach(pending::putIfAbsent);
+        pending.keySet().removeAll(clearedOutputs);
+        return pending;
+    }
+
+    public void confirmOutputBusEmpty(BlockPos3 bus) {
+        if (pendingOutputBuses().containsKey(bus)) clearedOutputs.add(bus);
+    }
     public MultiblockBatch parallel;
     /** 其他独立派发的工序仍需相同液体时，本次不能提前把它们的份额倒入当前机器。 */
     public final java.util.Set<String> sharedFluidDemand = new java.util.HashSet<>();
@@ -272,7 +317,9 @@ public final class ActiveMachineRun {
 
     public boolean canReleaseStation() {
         if (!isComplete()) return false;
-        if (boundLine == null && isMultiblock()) return catalystsLoaded.isEmpty();
+        if (boundLine == null && isMultiblock()) {
+            return !outputBlockedByInventory && catalystsLoaded.isEmpty() && pendingOutputBuses().isEmpty();
+        }
         if (boundLine != null || assignedStation == null || assignedStation.type != StationType.GT_SINGLEBLOCK) return true;
         return borrowedMb == 0 && !outputBlockedByInventory && catalystsLoaded.isEmpty()
                 && (!isDirectSolidifier() || solidifierSettled);

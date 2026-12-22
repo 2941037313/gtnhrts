@@ -13,13 +13,21 @@ import net.minecraft.item.ItemStack;
 
 import static com.gtnhrts.production.execution.actions.IExecutionStep.Status;
 
-/** 仅在首次投料前取出空闲机器的实物输出。两端数量都对上以后，调用者才能建立本单的收货基线。 */
+/** 首次投料前与完工后均验证输出槽减少量和背包增量。只有开工前的旧产物影响订单基线。 */
 final class IdleOutputCleanup {
+    private final boolean finishing;
+
+    IdleOutputCleanup() { this(false); }
+    IdleOutputCleanup(boolean finishing) { this.finishing = finishing; }
     private ItemStack pending;
     private int beforePlayer, beforeOutput, wait;
     private Container window;
     boolean needsSpace;
     String failure = "";
+
+    static boolean transferConfirmed(int inventoryGain, int outputLoss, int clicked) {
+        return inventoryGain > 0 && inventoryGain == outputLoss && inventoryGain <= clicked;
+    }
 
     private static boolean same(ItemStack a, ItemStack b) {
         return a != null && a.isItemEqual(b) && ItemStack.areItemStackTagsEqual(a, b);
@@ -58,11 +66,14 @@ final class IdleOutputCleanup {
             if (++wait < 4) return Status.RUNNING;
             int received = count(slots.playerSlots, pending) - beforePlayer;
             int removed = beforeOutput - outputCount(slots, pending);
-            if (received <= 0 || removed != received) {
+            if (!transferConfirmed(received, removed, pending.stackSize)) {
                 if (wait < 30) return Status.RUNNING;
-                return fail("未确认收取旧产物 " + pending.getDisplayName(), pos);
+                return fail("未确认收取旧产物 " + pending.getDisplayName() + "，点击 " + pending.stackSize
+                        + "，输出减少 " + removed + "，背包增加 " + received, pos);
             }
-            run.confirmPreviousOutput(mc);
+            if (!finishing) run.confirmPreviousOutput(mc);
+            else com.gtnhrts.FailureLog.event("完工收取 @" + pos + " " + pending.getDisplayName() + " × " + received
+                    + " recipe=" + run.stage.recipe.recipeId);
             pending = null;
             window = null;
         }
@@ -80,7 +91,7 @@ final class IdleOutputCleanup {
             needsSpace = true;
             return fail("背包空间不足，无法收取旧产物", pos);
         }
-        run.beforePreviousOutput(mc);
+        if (!finishing) run.beforePreviousOutput(mc);
         pending = stack.copy();
         beforePlayer = count(slots.playerSlots, pending);
         beforeOutput = outputCount(slots, pending);
@@ -91,7 +102,7 @@ final class IdleOutputCleanup {
     }
 
     private Status fail(String why, BlockPos3 pos) {
-        failure = why + " @" + pos;
+        failure = (finishing ? why.replace("旧产物", "完工余料") : why) + " @" + pos;
         return Status.FAILED;
     }
 }

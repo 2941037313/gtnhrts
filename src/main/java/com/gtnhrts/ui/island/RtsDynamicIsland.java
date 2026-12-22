@@ -69,6 +69,8 @@ public final class RtsDynamicIsland {
     private double lastH;
     private double lastR = 19.0;
     private boolean hasLiveBounds;
+    private final TaskIslandPanel taskPanel = new TaskIslandPanel();
+    private int sampledSession = -1;
     private boolean expanded;
 
     // 完整复刻自 DownloadDynamicIsland 的面板表面交接与吸收回弹冲击状态
@@ -230,9 +232,13 @@ public final class RtsDynamicIsland {
             lastDrawNs = 0L;
             return;
         }
-        if (MuoniumIslandBridge.isMuoniumIslandActive()) {
-            lastDrawNs = 0L;
-            return;
+        boolean shared = MuoniumIslandBridge.isMuoniumIslandActive();
+        int session = com.gtnhrts.client.lifecycle.ClientWarmupManager.currentSessionGeneration();
+        if (sampledSession != session) {
+            sampledSession = session;
+            lastSampleMs = 0;
+            expanded = false;
+            taskPanel.reset();
         }
 
         long t0 = System.nanoTime();
@@ -253,7 +259,23 @@ public final class RtsDynamicIsland {
                 sampleTelemetry(mc, now);
                 lastSampleMs = now;
             }
-            boolean hasNotice = noticeExpiresAt > now && !noticeTitle.isEmpty();
+            var report = cachedSummary.report;
+            taskPanel.hide();
+            if (report == null) taskPanel.reset();
+            if (shared) {
+                if (report != null && report.alert()) {
+                    double[] bounds = MuoniumIslandBridge.getLiveIslandBounds();
+                    double below = bounds == null ? 60 : bounds[1] + bounds[3] + 4;
+                    double available = UiScaleFrame.height() - below - 8;
+                    if (available >= 56) {
+                        double w = clampIslandWidth(426, sw);
+                        double h = taskPanel.prepare(report, w, available, true);
+                        taskPanel.draw((sw - w) / 2, below, w, h, cachedSummary);
+                    }
+                }
+                return;
+            }
+            boolean hasNotice = noticeExpiresAt > now && !noticeTitle.isEmpty() && (report == null || !report.alert());
             float noticeAlpha = hasNotice ? Layout.computeNoticeAlpha(now, noticeStartedAt, noticeExpiresAt) : 0.0f;
             if (!hasNotice && noticeExpiresAt > 0L) {
                 noticeExpiresAt = 0L;
@@ -271,6 +293,8 @@ public final class RtsDynamicIsland {
             boolean taskPinned = cachedSummary.taskActive || MuoniumIslandBridge.isTaskRunningOrPaused();
             MuoniumIslandBridge.RotationPage page = MuoniumIslandBridge.currentActivePage(now, false, taskPinned);
 
+            boolean taskCard = !expanded && report != null && (report.alert()
+                    || (!hasNotice && page == MuoniumIslandBridge.RotationPage.RTS_QUEUE));
             double targetW;
             double targetH;
             double targetR;
@@ -278,6 +302,10 @@ public final class RtsDynamicIsland {
                 targetW = clampIslandWidth(CARD_W, sw);
                 targetH = CARD_H;
                 targetR = CARD_R;
+            } else if (taskCard) {
+                targetW = clampIslandWidth(report.alert() ? 426 : 374, sw);
+                targetH = taskPanel.prepare(report, targetW, UiScaleFrame.height() - TOP_MARGIN - 8, false);
+                targetR = 14;
             } else {
                 targetH = collapsedHeightForStyle(style);
                 targetR = targetH * 0.5;
@@ -297,7 +325,7 @@ public final class RtsDynamicIsland {
 
             double drawW = clampIslandWidth(curW, sw);
             double drawH = curH;
-            double drawR = expanded ? Math.min(targetR, Math.min(drawW, drawH) * 0.5) : (drawH * 0.5);
+            double drawR = expanded || taskCard ? Math.min(targetR, Math.min(drawW, drawH) * 0.5) : (drawH * 0.5);
             double absorbGlow = 0.0;
             if (playerAbsorbImpact && playerAbsorbStartedAt > 0L) {
                 long elapsed = now - playerAbsorbStartedAt;
@@ -325,6 +353,13 @@ public final class RtsDynamicIsland {
 
             if (expanded) {
                 renderExpandedCard(mc, x, y, drawW, drawH, drawR, hasNotice, noticeAlpha);
+            } else if (taskCard) {
+                LiquidGlassRenderer.pushClip(mc, x, y, drawW, drawH);
+                try {
+                    taskPanel.draw(x, y, drawW, drawH, cachedSummary);
+                } finally {
+                    LiquidGlassRenderer.popClip();
+                }
             } else {
                 renderCollapsedPill(style, page, hasNotice, noticeAlpha, x, y, drawW, drawH, drawR);
                 if (absorbGlow > 0.01) {
@@ -1190,7 +1225,9 @@ public final class RtsDynamicIsland {
 
     /** 直接在 Hi-DPI 虚拟 CSS 像素坐标系下处理鼠标点击。 */
     public boolean handleVirtualMouseClick(int mouseX, int mouseY, int button) {
-        if (!RtsConfig.showHud || MuoniumIslandBridge.isMuoniumIslandActive()) return false;
+        if (!RtsConfig.showHud) return false;
+        if (taskPanel.click(mouseX, mouseY, button)) return true;
+        if (MuoniumIslandBridge.isMuoniumIslandActive()) return false;
         if (mouseX < lastX || mouseX > lastX + lastW || mouseY < lastY || mouseY > lastY + lastH) {
             if (expanded) {
                 expanded = false;

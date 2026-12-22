@@ -67,6 +67,64 @@ class SharedOutputCollectionTest {
         return run;
     }
 
+    @Test void oversizedPrimaryStackOnlyTakenFromAPreviouslyEmptyDirectBus() {
+        var run = pair(16, furnace(2, OTHER));
+        assertFalse(run.canCollectWholeStack(SHARED, 36));
+        run.recordEmptyBeforeLoad(SHARED);
+        run.loadedOnce = true;
+        run.recordEmptyBeforeLoad(OTHER);
+        assertTrue(run.canCollectWholeStack(SHARED, 36));
+        assertFalse(run.canCollectWholeStack(OTHER, 36));
+        assertTrue(run.canCollectWholeStack(OTHER, 16));
+    }
+
+    @Test void fourControllersDoNotReleaseUntilTheLastPhysicalBusIsEmpty() {
+        var run = pair(16, furnace(2, OTHER));
+        var side = SHARED.offset(4, 0, 0);
+        var last = SHARED.offset(6, 0, 0);
+        run.parallel = new MultiblockBatch(run.stage, List.of(run.assignedStation, furnace(2, OTHER),
+                furnace(4, SHARED, side), furnace(6, side, last)));
+        run.loadedOnce = true;
+        run.collectedOutput = 16;
+        assertEquals(Set.of(SHARED, OTHER, side, last), run.pendingOutputBuses().keySet());
+        run.confirmOutputBusEmpty(SHARED);
+        run.confirmOutputBusEmpty(OTHER);
+        run.confirmOutputBusEmpty(side);
+        run.outputBlockedByInventory = true;
+        assertFalse(run.canReleaseStation());
+        run.outputBlockedByInventory = false;
+        assertEquals(Set.of(last), run.pendingOutputBuses().keySet());
+        assertFalse(run.canReleaseStation());
+        run.confirmOutputBusEmpty(last);
+        assertTrue(run.canReleaseStation());
+    }
+
+    @Test void treeFarmRequiresReturnedToolAndActualHarvestBeforeNextCycle() {
+        var saw = ItemKey.of("test:saw");
+        var wood = ItemKey.of("test:wood");
+        var recipe = new RecipeStep("tree_growth:LOG", RecipeStep.Kind.GT_MACHINE, "gt.recipe.treefarm",
+                1, -1, 100, List.of(IngredientSpec.tool(List.of(saw), "Saw")), List.of(), false, wood, 5, List.of());
+        var stage = new PlannedStage(0, recipe, furnace(0, SHARED), 2, 10, Map.of(), List.of(saw), Set.of());
+        var run = new ActiveMachineRun(stage, 0);
+        run.catalystsToLoad.clear();
+        run.catalystsLoaded.add(saw);
+        run.treeToolInserted();
+        assertFalse(run.requestNextTreeCycle());
+        run.catalystsLoaded.clear();
+        assertFalse(run.requestNextTreeCycle());
+        run.collectedOutput = 5;
+        assertTrue(run.requestNextTreeCycle());
+        assertFalse(run.requestNextTreeCycle());
+        assertEquals(List.of(saw), run.catalystsToLoad);
+        run.catalystsToLoad.clear();
+        run.treeToolInserted();
+        run.collectedOutput = 17;
+        assertFalse(run.requestNextTreeCycle());
+        assertFalse(run.canReleaseStation());
+        run.confirmOutputBusEmpty(SHARED);
+        assertTrue(run.canReleaseStation());
+    }
+
     @Test void fullySharedPairFeedsSixteenOnceAndCollectsAtOnePhysicalBus() {
         var run = pair(16, furnace(2, SHARED));
         assertEquals(2, run.controllerCount());
@@ -106,6 +164,35 @@ class SharedOutputCollectionTest {
         assertEquals(List.of(SHARED, OTHER), group.outputBuses);
     }
 
+    @Test void completedOutputIsNotReleasedUntilEveryPhysicalBusIsCleared() {
+        var run = pair(16, furnace(2, SHARED, OTHER));
+        run.loadedOnce = true;
+        run.confirmOutputBusEmpty(SHARED); // preflight cannot satisfy postflight
+        run.collectedOutput = 16;
+        assertEquals(Set.of(SHARED, OTHER), run.pendingOutputBuses().keySet());
+        run.confirmOutputBusEmpty(SHARED);
+        run.confirmOutputBusEmpty(FEED);
+        assertEquals(Set.of(OTHER), run.pendingOutputBuses().keySet());
+        assertFalse(run.canReleaseStation());
+        run.outputBlockedByInventory = true;
+        run.confirmOutputBusEmpty(OTHER);
+        assertFalse(run.canReleaseStation());
+        run.outputBlockedByInventory = false;
+        assertTrue(run.canReleaseStation());
+    }
+
+    @Test void cleanupIncludesLinkedFurnacePortsButNeverAdjacentStorage() {
+        var run = pair(1, furnace(2, OTHER));
+        run.parallel = null;
+        run.sharedFurnaceBuses.put(OTHER, new BlockPos3(2, 64, 0));
+        run.outputBoxes.put(FEED, new ActiveMachineRun.OutputBox(SHARED, null, 12));
+        run.collectedOutput = 1;
+        assertEquals(Set.of(SHARED, OTHER), run.pendingOutputBuses().keySet());
+        run.confirmOutputBusEmpty(OTHER);
+        run.confirmOutputBusEmpty(SHARED);
+        assertTrue(run.canReleaseStation());
+    }
+
     @Test void handoffAfterManualCollectionStillWaitsForCatalysts() {
         var run = pair(16, furnace(2, SHARED));
         run.loadedOnce = true;
@@ -115,6 +202,8 @@ class SharedOutputCollectionTest {
         assertTrue(run.isReadyForVisit(null, 1));
         assertFalse(run.canReleaseStation());
         run.catalystsLoaded.clear();
+        assertFalse(run.canReleaseStation());
+        run.confirmOutputBusEmpty(SHARED);
         assertTrue(run.canReleaseStation());
     }
 
@@ -176,6 +265,9 @@ class SharedOutputCollectionTest {
         run.observeActivity(0, 140);
         assertTrue(run.prioritizeOutputVisit(141));
         run.collectedOutput += 8;
+        assertFalse(run.canReleaseStation());
+        assertTrue(dispatch.isOccupied(second.pos));
+        run.confirmOutputBusEmpty(SHARED);
         assertTrue(run.canReleaseStation());
         running.remove(0);
         assertFalse(dispatch.isOccupied(second.pos));
@@ -238,6 +330,8 @@ class SharedOutputCollectionTest {
         run.collectedOutput = ManualBusPickup.confirmed(5, 5, 11);
         assertFalse(run.canReleaseStation());
         run.collectedOutput += ManualBusPickup.confirmed(6, 6, 6);
+        assertFalse(run.canReleaseStation());
+        run.confirmOutputBusEmpty(SHARED);
         assertTrue(run.canReleaseStation());
         assertNull(ManualBusPickup.owner(run, SHARED));
         assertEquals(0, ManualBusPickup.confirmed(11, 11, 0));

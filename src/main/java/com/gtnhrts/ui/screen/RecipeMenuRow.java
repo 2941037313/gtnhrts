@@ -1,6 +1,7 @@
 package com.gtnhrts.ui.screen;
 
-import com.gtnhrts.client.RtsI18n;
+import com.gtnhrts.ui.glass.LiquidGlassRenderer;
+import com.gtnhrts.ui.planner.TreeProcess;
 import com.gtnhrts.production.recipe.*;
 import com.gtnhrts.ui.glass.RtsIcons;
 import com.gtnhrts.ui.glass.RtsTrueTypeFont;
@@ -14,7 +15,7 @@ import java.util.function.Function;
 import static com.gtnhrts.client.RtsI18n.zhEn;
 
 /** 配方索引展示一次的用料，可制作列表展示本单已分配的实际材料与总产量。 */
-record RecipeMenuRow(String station, String details, List<Cell> inputs, Cell output, boolean chance) {
+record RecipeMenuRow(RecipeStep.Kind kind, String station, String details, List<Cell> inputs, Cell output, boolean chance) {
     record Cell(ItemKey key, String badge, String tooltip) {
         static Cell item(ItemKey key, int count, boolean tool, String name) {
             boolean fluid = key != null && TerminalCatalog.fluid(key);
@@ -49,7 +50,7 @@ record RecipeMenuRow(String station, String details, List<Cell> inputs, Cell out
         if (circuit >= 0) inputs.add(0, new Cell(null, "#" + circuit,
                 zhEn("编程电路 #", "Circuit #") + circuit));
 
-        String machine = stage != null && stage.station != null ? stage.station.displayName : RtsI18n.machineName(step.machineId);
+        String machine = stage != null && stage.station != null ? stage.station.displayName : TreeProcess.of(step).name();
         if (step.minTier > 0) machine += " T" + step.minTier;
         int count = stage == null ? step.primaryOutputCount : stage.expectedOutputCount;
         Cell output = Cell.item(step.primaryOutput, count, false, step.primaryOutput.displayName);
@@ -57,11 +58,11 @@ record RecipeMenuRow(String station, String details, List<Cell> inputs, Cell out
         String details = machine + " · " + (stage != null && stage.batches > 1 ? stage.batches + " × " : "")
                 + step.durationTicks + " tick" + (chance ? " · " + step.outputChance / 100.0 + "%" : "");
         if (QuestRecipeHints.current().score(step) > 0) details += zhEn(" · 任务材料吻合", " · Quest materials match");
-        return new RecipeMenuRow(machine, details, List.copyOf(inputs), output, chance);
+        return new RecipeMenuRow(step.kind, machine, details, List.copyOf(inputs), output, chance);
     }
 
     private static final int PITCH = 34;
-    private static int stationWidth(int width) { return Math.min(82, width / 3); }
+    private static int stationWidth(int width) { return Math.min(102, width / 3); }
     private static int columns(int width) { return Math.max(1, (width - stationWidth(width) - 70) / PITCH); }
 
     int height(int width) {
@@ -75,7 +76,11 @@ record RecipeMenuRow(String station, String details, List<Cell> inputs, Cell out
         var font = RtsTrueTypeFont.regular(11.5f);
         int center = y + height(width) / 2;
         int left = stationWidth(width);
-        font.draw(font.trim(station, left - 10), x + 6, center - font.height() / 2, pal.ink);
+        int accent = RecipeTreeCanvas.processTint(pal);
+        LiquidGlassRenderer.drawHexagon(x + 3, center - 12, 29, 24, 14.5, accent);
+        LiquidGlassRenderer.drawHexagon(x + 5, center - 10, 25, 20, 12.5, pal.trmSurface());
+        RtsIcons.draw(RecipeTreeCanvas.processIcon(kind), x + 17.5, center, 12, accent);
+        font.draw(font.trim(station, Math.max(1, left - 40)), x + 36, center - font.height() / 2, pal.ink);
         int cols = columns(width);
         String label = output.tooltip;
         for (int i = 0; i < inputs.size(); i++) {
@@ -93,7 +98,19 @@ record RecipeMenuRow(String station, String details, List<Cell> inputs, Cell out
 
     private static boolean drawCell(Cell cell, int x, int y, int mx, int my, Function<ItemKey, ItemStack> icons) {
         ItemStack icon = cell.key == null ? null : icons.apply(cell.key);
-        boolean hover = CraftTerminal.slot(x, y, PITCH, mx, my, icon, cell.badge, false);
+        int n = PITCH - 2;
+        boolean hover = mx >= x && mx < x + n && my >= y && my < y + n;
+        var pal = RtsTheme.resolvedPalette();
+        if (cell.key == null) {
+            CraftTerminal.slot(x, y, PITCH, mx, my, icon, cell.badge, false);
+        } else {
+            var kind = RecipeTreeCanvas.materialKind(cell.key);
+            int edge = RecipeTreeCanvas.tint(kind, pal);
+            RecipeTreeCanvas.shape(kind, x, y, n, n, hover ? pal.accent : RtsTheme.withAlpha(edge, .65f));
+            RecipeTreeCanvas.shape(kind, x + 1, y + 1, n - 2, n - 2,
+                    RtsTheme.blendColor(pal.trmSurface(), edge, hover ? .28f : .09f));
+            CraftTerminal.slotContents(x, y, n, icon, cell.badge, false);
+        }
         if (icon == null) {
             var font = RtsTrueTypeFont.bold(10);
             String fallback = cell.badge.startsWith("#") ? "IC" : font.trim(cell.tooltip, PITCH - 4);

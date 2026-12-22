@@ -614,7 +614,26 @@ public final class LiquidGlassRenderer {
         GL11.glBindTexture(GL11.GL_TEXTURE_2D, texId);
     }
 
+    /** Hexagon for material tanks, or a diamond when the taper reaches the centre. */
+    public static void drawHexagon(double x, double y, double w, double h, double taper, int argb) {
+        int color = modulateAlpha(argb);
+        if (w <= 0 || h <= 0 || (color >>> 24) <= 1) return;
+        double inset = Math.min(w / 2, Math.max(0, taper));
+        drawQuad(x, y, w, h / 2, color, color, inset, 0);
+        drawQuad(x, y + h / 2, w, h / 2, color, color, 0, inset);
+    }
+
+    public static void drawUpArrow(double cx, double y, double size, int argb) {
+        int color = modulateAlpha(argb);
+        drawQuad(cx - size, y, size * 2, size, color, color, size, 0);
+    }
+
     private static void drawSolidOrGradientQuad(double x, double y, double w, double h, int topArgb, int botArgb) {
+        drawQuad(x, y, w, h, topArgb, botArgb, 0, 0);
+    }
+
+    private static void drawQuad(double x, double y, double w, double h, int topArgb, int botArgb,
+                                 double topInset, double bottomInset) {
         float a1 = ((topArgb >>> 24) & 0xFF) / 255.0f;
         float r1 = ((topArgb >> 16) & 0xFF) / 255.0f;
         float g1 = ((topArgb >> 8) & 0xFF) / 255.0f;
@@ -638,11 +657,11 @@ public final class LiquidGlassRenderer {
         Tessellator t = Tessellator.instance;
         t.startDrawingQuads();
         t.setColorRGBA_F(r2, g2, b2, a2);
-        t.addVertex(x, y + h, 0.0);
-        t.addVertex(x + w, y + h, 0.0);
+        t.addVertex(x + bottomInset, y + h, 0.0);
+        t.addVertex(x + w - bottomInset, y + h, 0.0);
         t.setColorRGBA_F(r1, g1, b1, a1);
-        t.addVertex(x + w, y, 0.0);
-        t.addVertex(x, y, 0.0);
+        t.addVertex(x + w - topInset, y, 0.0);
+        t.addVertex(x + topInset, y, 0.0);
         t.draw();
 
         if (grad) GL11.glShadeModel(GL11.GL_FLAT);

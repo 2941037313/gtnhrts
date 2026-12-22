@@ -50,7 +50,7 @@ final class ParallelScheduler {
                 k = maxFluidShards;
             }
             boolean multi = st.station != null && st.station.type == StationType.GT_MULTIBLOCK;
-            boolean canSplit = k >= 2
+            boolean canSplit = k >= 2 && !st.recipe.hasChancedInputs() && !st.recipe.isTreeFarm()
                     && st.station != null
                     && st.batches >= 2
                     && (!fluidPrimary || st.expectedOutputCount >= 2000)

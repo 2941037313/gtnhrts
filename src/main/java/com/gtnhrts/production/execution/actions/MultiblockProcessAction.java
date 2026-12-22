@@ -291,6 +291,7 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
     private record CatalystMove(Container window, ItemKey key, int inventoryBefore, int busBefore, boolean loading) {}
     private CatalystMove catalystMove;
     private int catalystSyncTicks;
+    private int treeToolWait;
 
     private List<BlockPos3> activeInputBuses;
     private List<BlockPos3> activeInputHatches;
@@ -448,6 +449,7 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
     }
 
     public BlockPos3 getCurrentHighlightPos() {
+        if (adjacentOutput.currentBus() != null) return adjacentOutput.currentBus();
         return activeHatchPos != null ? activeHatchPos : station.pos;
     }
 
@@ -542,7 +544,17 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
                         return Status.RUNNING;
                     }
                 }
-                if (!run.loadedOnce && mode != Mode.COLLECT_OR_TOPUP) {
+                if (stage.recipe.isTreeFarm() && (station.inputBuses.size() != 1 || station.outputBuses.isEmpty()
+                        || run.parallel != null || stage.requiredTools.size() != 1)) {
+                    failureReason = "树场需要一个独立输入总线、输出总线和一件工具 @" + station.pos;
+                    return Status.FAILED;
+                }
+                if (stage.recipe.isTreeFarm() && !run.catalystsLoaded.isEmpty()) {
+                    startWalkTo(station.inputBuses.get(0), "收回树场工具", Phase.IN_RETRIEVE_CATALYSTS);
+                    return Status.RUNNING;
+                }
+                if ((!run.loadedOnce && mode != Mode.COLLECT_OR_TOPUP)
+                        || (stage.recipe.isTreeFarm() && !run.catalystsToLoad.isEmpty())) {
                     var members = run.parallel == null ? List.of(station) : run.parallel.members;
                     if (verifiedControllers < members.size()) {
                         controllerWait = 0;
@@ -611,7 +623,9 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
                 }
                 if (!GtMachineInspector.controllerRecipeReady(mc.theWorld, member.pos, stage.recipe)) {
                     if (controllerWait < 40) return Status.RUNNING;
-                    failureReason = "无法确认配方所需的控制器烙印或培养皿，请预先配置 @" + member.pos;
+                    failureReason = stage.recipe.isTreeFarm()
+                            ? "树场控制器需要预先放入能产出 " + stage.recipe.primaryOutput.displayName + " 的树苗 @" + member.pos
+                            : "无法确认配方所需的控制器烙印或培养皿，请预先配置 @" + member.pos;
                     return Status.FAILED;
                 }
                 if ((errors & com.gtnhrts.world.ControllerStatus.MAINTENANCE_ERRORS) != 0) {
@@ -895,6 +909,21 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
                 if (!IdleOutputCleanup.matchesWindow(mc, open, activeHatchPos)
                         || !GtMachineInspector.liveItemBus(mc.theWorld, portOwner(activeHatchPos), activeHatchPos, true)) return changedBus();
                 if (catalystMove != null) return confirmCatalyst(mc, slots);
+                if (stage.recipe.isTreeFarm()) {
+                    if (!run.catalystsLoaded.isEmpty()) {
+                        // Keep the bus open. Remove the tool as soon as processing starts, or after
+                        // 40 ticks even if the active bit was never synced (normal cycle = 100 ticks).
+                        if (!run.isWorkingInWorld(mc) && ++treeToolWait < 40) return Status.RUNNING;
+                        phase = Phase.IN_RETRIEVE_CATALYSTS;
+                        return Status.RUNNING;
+                    }
+                    if (++busSyncWait < 8) return Status.RUNNING;
+                    if (slots.machineInputSlots.stream().anyMatch(s -> s != slots.circuitSlot && s.getHasStack())
+                            || run.isWorkingInWorld(mc) || run.catalystsToLoad.size() != 1) {
+                        failureReason = "树场输入总线非空或正在运行，已停止放入工具 @" + activeHatchPos;
+                        return Status.FAILED;
+                    }
+                }
                 if (firstLoad && slots.machineInputSlots.stream().anyMatch(s -> s != slots.circuitSlot && s.getHasStack())) {
                     // 刚打开的总线有时先显示上次缓存。同步期间只等，不投料也不移动现有物品。
                     if (!loggedInputBus && ++busSyncWait < 12) return Status.RUNNING;
@@ -913,7 +942,7 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
                 }
 
                 // 1. 在输入总线上配置虚拟编程电路，并等待服务端回包确认同步生效！
-                if (GtCircuitHelper.hasGhostCircuit(open, slots.circuitSlot)) {
+                if (!stage.recipe.isTreeFarm() && GtCircuitHelper.hasGhostCircuit(open, slots.circuitSlot)) {
                     int req = stage.recipe.requiredCircuit <= 0 ? -1 : stage.recipe.requiredCircuit;
                     int cur = GtCircuitHelper.readCurrentCircuit(open, te, slots.circuitSlot);
                     if (cur != req) {
@@ -961,6 +990,12 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
                 for (ItemKey cat : new ArrayList<>(run.catalystsToLoad)) {
                     Slot src = findMatchingPlayerSlot(slots, cat);
                     Slot dst = findFreeSlot(slots.machineInputSlots, cat);
+                    if (stage.recipe.isTreeFarm() && (src == null || dst == null
+                            || com.gtnhrts.navigation.world.ToolSet1710.isUnusableForCrafting(src.getStack())
+                            || !dst.isItemValid(src.getStack()))) {
+                        failureReason = "树场工具不可用或输入总线拒收 " + cat.displayName + " @" + activeHatchPos;
+                        return Status.FAILED;
+                    }
                     if (src != null && dst != null) {
                         beginCatalystMove(mc, open, slots, cat, true);
                         clicker.enqueueMoveExact(open, src, dst, 1);
@@ -1245,14 +1280,20 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
             }
 
             case WAIT_PROCESSING: {
-                updateCollectedDelta(mc);
+                if (!run.isComplete()) updateCollectedDelta(mc);
                 if (run.isComplete()) {
+                    if (run.outputBlockedByInventory) return Status.DONE;
                     if (!finalByproductCheck && stage.recipe.primaryOutput.isFluid() && !outputBuses().isEmpty()
                             && run.expectedSolidByproducts().entrySet().stream().anyMatch(
                             e -> run.receivedByproducts.getOrDefault(e.getKey(), 0) < e.getValue())) {
                         finalByproductCheck = true;
                         beginOutputCollection(mc);
                         return Status.RUNNING;
+                    }
+                    if (!run.pendingOutputBuses().isEmpty()) {
+                        Status result = adjacentOutput.finishBuses(mc, run);
+                        if (result == Status.FAILED) failureReason = adjacentOutput.failure;
+                        if (result != Status.DONE || run.outputBlockedByInventory) return result;
                     }
                     GtnhRtsMod.LOG.info("[Multiblock] Completed {} ({}/{} {})",
                             station.displayName, run.collectedOutput, stage.expectedOutputCount,
@@ -1285,6 +1326,7 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
                 if (mode == Mode.COLLECT_OR_TOPUP) {
                     if (run.outputBlockedByInventory) return Status.DONE;
                     // [FIX-029]：多方块已停机且输出仓有流体待排但连续缺乏空单元时，受限重试超限后快速报错触发自动重规划补做空单元
+                    if (run.requestNextTreeCycle()) return Status.DONE;
                     if (sawOutputFluidWaitingForCells && !active && visitCollected == 0
                             && !loadedAnythingThisVisit && !drainedAnyFluidThisVisit) {
                         run.waitingForCellsVisits++;
@@ -1330,6 +1372,11 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
                         return Status.DONE;
                     }
                     if (run.emptyCollectVisits >= 5) {
+                    if (stage.recipe.hasChancedInputs()) {
+                        failureReason = station.displayName + " 未收齐产物，请核对概率消耗的原料 " + stage.recipe.inputs
+                                + " (" + run.collectedOutput + "/" + stage.expectedOutputCount + ")";
+                        return Status.FAILED;
+                    }
                         failureReason = station.displayName + " stalled (" + run.collectedOutput + "/"
                                 + stage.expectedOutputCount + ", check energy/maintenance/coils/hatches)";
                         return Status.FAILED;
@@ -1436,7 +1483,12 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
                     if (outSlot.getHasStack()) {
                         ItemStack outSt = outSlot.getStack();
                         if (run.parallel != null && !ItemKeyAdapter.stackMatches(outSt, stage.recipe.primaryOutput)) continue;
-                        if (run.parallel != null && outSt.stackSize > stage.expectedOutputCount - run.collectedOutput) {
+                        if (!outSlot.canTakeStack(mc.thePlayer)
+                                || !com.gtnhrts.production.execution.HotItemSafetyHelper.isPlayerProtectedAgainst(mc.thePlayer, outSt)) {
+                            failureReason = "输出物品不可取或需要防热、防寒装备 " + outSt.getDisplayName() + " @" + activeHatchPos;
+                            return Status.FAILED;
+                        }
+                        if (run.parallel != null && !run.canCollectWholeStack(activeHatchPos, outSt.stackSize)) {
                             failureReason = "共用输出总线中的成品超过本批剩余数量，请核对 @" + activeHatchPos;
                             return Status.FAILED;
                         }
@@ -1622,7 +1674,7 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
                 Container open = HeadlessContainerHelper.getOpenServerContainer(mc);
                 if (run.catalystsLoaded.isEmpty()
                         || !activeHatchPos.equals(run.catalystBuses.get(run.catalystsLoaded.get(0)))) {
-                    closeAndThen(Phase.WAIT_PROCESSING);
+                    closeAndThen(stage.recipe.isTreeFarm() ? Phase.DONE_OR_FAIL : Phase.WAIT_PROCESSING);
                     return Status.RUNNING;
                 }
                 ItemKey cat = run.catalystsLoaded.get(0);
@@ -1948,7 +2000,8 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
         int delta = MachineProcessAction.TargetDeltaPolicy.computeVisitCollectedDelta(
                 cur, initialTargetCount, targetUnitsLoadedAsInputThisVisit);
         if (delta > visitCollected) {
-            run.collectedOutput += (delta - visitCollected);
+            run.collectedOutput = (int) Math.min(stage.expectedOutputCount,
+                    (long) run.collectedOutput + (delta - visitCollected));
             run.everSawActivity = true;
             visitCollected = delta;
             run.emptyCollectVisits = 0;
@@ -2120,6 +2173,7 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
         if (move.loading()) {
             run.catalystsToLoad.remove(key);
             run.catalystsLoaded.add(key);
+            if (stage.recipe.isTreeFarm()) run.treeToolInserted();
             run.catalystBuses.put(key, activeHatchPos);
             loadedAnythingThisVisit = true;
         } else {
@@ -2601,7 +2655,7 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
         return "多方块 " + station.displayName + "@" + station.pos + " recipe=" + stage.recipe.recipeId
                 + " mode=" + mode + " phase=" + phase + " " + run.shortLabel() + " 当前端口=" + activeHatchPos
                 + " 输入总线=" + activeInputBuses + " 输入仓=" + activeInputHatches
-                + " 输出总线=" + activeOutputBuses + " 输出仓=" + activeOutputHatches
+                + " 输出总线=" + activeOutputBuses + " 输出仓=" + activeOutputHatches + " 完工待清=" + run.pendingOutputBuses()
                 + " wait=" + totalWaitTicks + " noProgress=" + ticksSinceProgress
                 + " fluid=" + pendingFluidInputName + " heldBefore=" + pendingFluidInvBefore
                 + " sent=" + pendingPourSentMb + " pourSync=" + pourSyncTicks + " drain=" + pendingDrainFluidName

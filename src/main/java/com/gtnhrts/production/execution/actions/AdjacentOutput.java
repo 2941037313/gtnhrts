@@ -32,6 +32,13 @@ final class AdjacentOutput {
     private final ArrayDeque<BlockPos3> queue = new ArrayDeque<>();
     private final Map<BlockPos3, WorldStation> preflightBuses = new LinkedHashMap<>();
     final IdleOutputCleanup oldOutputs = new IdleOutputCleanup();
+    private final IdleOutputCleanup finalOutputs = new IdleOutputCleanup(true);
+    private boolean finishing;
+    private int emptyTicks;
+
+    BlockPos3 currentBus() {
+        return finishing ? queue.peek() : null;
+    }
     private WalkAndOpenAction walk;
     private Container window;
     private int wait, beforeMove = -1;
@@ -81,10 +88,9 @@ final class AdjacentOutput {
         return peer != null && peer.outputBuses.contains(bus)
                 && (controller.equals(run.assignedStation.pos)
                     || (run.parallel != null && run.parallel.members.stream().anyMatch(m -> m.pos.equals(controller)))
-                    || run.assignedStation.sharesBlastInputWith(peer))
+                    || (run.assignedStation.sharesBlastInputWith(peer) && GtMachineInspector.isBlastOutputBus(mc.theWorld, peer, bus)))
                 && StorageAccessConfig.get().isPublicStationPermitted(peer, null)
                 && GtMachineInspector.liveItemBus(mc.theWorld, peer, bus, false)
-                && (!peer.isBlastFurnace() || GtMachineInspector.isBlastOutputBus(mc.theWorld, peer, bus))
                 && GtMachineInspector.bindingLive(mc.theWorld, controller);
     }
 
@@ -146,12 +152,30 @@ final class AdjacentOutput {
         queue.addAll(run.outputBoxes.keySet());
     }
 
+    Status finishBuses(Minecraft mc, ActiveMachineRun run) {
+        if (!finishing) {
+            queue.clear();
+            queue.addAll(run.pendingOutputBuses().keySet());
+            finishing = true;
+        }
+        return visit(mc, run, null);
+    }
+
     Status visit(Minecraft mc, ActiveMachineRun run, Runnable account) {
         boolean sampling = account == null;
         if (queue.isEmpty()) return Status.DONE;
         BlockPos3 box = queue.element();
         var info = run.outputBoxes.get(box);
         WorldStation owner = sampling ? preflightBuses.get(box) : null;
+        if (finishing) {
+            BlockPos3 controller = run.pendingOutputBuses().get(box);
+            if (controller == null || !stillLinked(mc, run, box, controller)
+                    || !StorageAccessConfig.get().isMachinePartPermitted(box)) {
+                return fail(mc, "完工时输出总线归属或权限已变化 @" + box);
+            }
+            owner = StationRegistry.get().getRecoveryStation(controller);
+            if (owner == null) return fail(mc, "完工时控制器已变化 @" + controller);
+        }
         if (owner == null && info == null) return fail(mc, "输出位置已变化 @" + box);
         BlockPos3 controller = owner == null ? run.sharedFurnaceBuses.get(info.source()) : owner.pos;
         boolean bus = owner != null || (controller != null && box.equals(info.source()));
@@ -183,12 +207,14 @@ final class AdjacentOutput {
             // 连续开两个总线时上一个界面的关闭确认可能晚到。只读采样可以重开一次，取物中途不能重放点击。
             if (bus && sampling && !retriedSample && current == null && mc.thePlayer.inventory.getItemStack() == null) {
                 retriedSample = true;
+                emptyTicks = 0;
                 window = null;
                 return Status.RUNNING;
             }
             return fail(mc, (bus ? "并联机器输出总线已关闭 @" : "输出箱已关闭 @") + box);
         }
         if (!clicks.isIdle() || !clicks.ensureCursorEmpty(mc, window)) {
+            emptyTicks = 0;
             clicks.tick(mc);
             return Status.RUNNING;
         }
@@ -199,11 +225,35 @@ final class AdjacentOutput {
         if (outputs.isEmpty() || slots.craftResultSlot != null
                 || (!bus && tile instanceof TileEntityChest && outputs.size() != (info.partner() == null ? 27 : 54)))
             return fail(mc, "无法核对输出槽位 @" + box);
+        if (finishing) {
+            if (wait < 10) return Status.RUNNING;
+            Status result = finalOutputs.tick(mc, window, slots, clicks, box, run);
+            if (result == Status.FAILED) {
+                if (!finalOutputs.needsSpace) return fail(mc, finalOutputs.failure);
+                run.outputBlockedByInventory = true;
+                cancel(mc);
+                return Status.DONE;
+            }
+            if (result != Status.DONE) {
+                emptyTicks = 0;
+                return result;
+            }
+            if (++emptyTicks < 4) return Status.RUNNING;
+            HeadlessContainerHelper.closeServerContainerSafely(mc);
+            window = null;
+            emptyTicks = 0;
+            retriedSample = false;
+            queue.remove();
+            run.confirmOutputBusEmpty(box);
+            com.gtnhrts.FailureLog.event("完工已确认输出总线为空 @" + box + " recipe=" + run.stage.recipe.recipeId);
+            return Status.RUNNING;
+        }
         if (owner != null) {
             if (wait < 8) return Status.RUNNING;
             Status cleanup = oldOutputs.tick(mc, window, slots, clicks, box, run);
             if (cleanup == Status.FAILED) return fail(mc, oldOutputs.failure);
             if (cleanup != Status.DONE) return cleanup;
+            run.recordEmptyBeforeLoad(box);
         }
         int count = 0;
         Slot source = null;
@@ -240,11 +290,13 @@ final class AdjacentOutput {
                     int take = Math.min(Math.min(need, space), stack.stackSize);
                     if (take <= 0 || !source.canTakeStack(mc.thePlayer)) return fail(mc, "输出槽无法取货 @" + box);
                     // 只出不进的总线不能把多取的半组放回原槽。遇到混在一起的历史库存时禁止整组搬走。
-                    if (bus && need < stack.stackSize && !source.isItemValid(stack)) {
+                    boolean whole = bus && (need >= stack.stackSize
+                            || (info.initialCount() == 0 && run.canCollectWholeStack(box, stack.stackSize)));
+                    if (bus && !whole && !source.isItemValid(stack)) {
                         return fail(mc, "并联机器输出中混有原库存，请单独收取 @" + box);
                     }
                     beforeMove = run.collectedOutput;
-                    if (bus && need >= stack.stackSize) clicks.enqueueShiftClick(window, source.slotNumber);
+                    if (whole) clicks.enqueueShiftClick(window, source.slotNumber);
                     else clicks.enqueueMoveExact(window, source, dest, take);
                     wait = 0;
                     return Status.RUNNING;
@@ -315,6 +367,7 @@ final class AdjacentOutput {
     }
 
     String status() {
+        if (finishing && !queue.isEmpty()) return "完工清理输出总线 " + queue.peek() + " · 剩余 " + queue.size();
         if (walk != null) return walk.getStatusText();
         return window == null ? null : "核对输出库存 " + queue.peek();
     }

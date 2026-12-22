@@ -190,6 +190,82 @@ public final class ProductionJob {
     private Map<Integer, Map<String, Integer>> cachedStandingFluidCredits = Collections.emptyMap();
     private State state = State.RUNNING;
     private String failureReason = "";
+    private TaskReport stopReport;
+    private TaskReport powerWait;
+    private TaskReport retryReport;
+    private long retryUntil, stepStartedAt;
+
+    private String currentOperation() {
+        return JobReports.action(plan, activeStepStageIdx, activeStep, highlightedTarget, activeStepIsLoad, activeStepIsCollect);
+    }
+
+    private TaskReport stepProblem(String reason) {
+        String status = activeStep == null ? "" : com.gtnhrts.FailureLog.describe(activeStep::getStatusText);
+        var nav = NavigationEngine.get();
+        String detail = nav.getState() == NavigationEngine.State.FAILED
+                || nav.hasRecentFailure() && reason != null && !nav.getLastFailureReason().isBlank()
+                && reason.contains(nav.getLastFailureReason()) ? TaskReport.join(status, nav.routeDescription()) : status;
+        return TaskReport.problem(TaskReport.State.HELD, JobReports.target(plan), currentOperation(), reason, detail);
+    }
+
+    /** Sampled on the client thread. Keep the actual stage index even when parallel stages finish out of order. */
+    public TaskReport taskReport() {
+        if (stopReport != null) return stopReport;
+        String target = JobReports.target(plan);
+        if (state == State.FAILED) {
+            var run = runningStages.size() == 1 ? runningStages.values().iterator().next() : null;
+            String stage = run == null ? TaskReport.position(highlightedTarget)
+                    : TaskReport.stage(run.stage, plan.stages.size(), run.assignedStation);
+            return TaskReport.problem(TaskReport.State.HELD, target, stage, failureReason, "");
+        }
+        if (state != State.RUNNING) return null;
+        if (userPaused) return new TaskReport(TaskReport.State.PAUSED, target, "", getCurrentStepText(), "", "");
+        if (furnaceSuspended) return new TaskReport(TaskReport.State.WORKING, target, "", getCurrentStepText(), "", "");
+        if (retryReport != null && jobTick < retryUntil) return retryReport;
+        if (activeStep != null) {
+            String operation = currentOperation();
+            String text = activeStep.getStatusText();
+            long elapsed = (jobTick - stepStartedAt) / 20;
+            if (activeStep instanceof MachineProcessAction machine && machine.waitingWithoutProgress()) {
+                var run = machine.getRun();
+                if (run.unlitFurnaceInputs > 0)
+                    return new TaskReport(TaskReport.State.WAITING, target, operation,
+                            RtsI18n.zhEn("熔炉有原料但未点燃", "Furnace has inputs but is not burning"),
+                            RtsI18n.zhEn("检查燃料槽和可用燃料", "Check the fuel slot and supply"), text);
+                return JobReports.noOutput(plan, run, TaskReport.join(text, machine.hasObservedInputs()
+                        ? RtsI18n.zhEn("输入槽仍有原料", "Inputs remain in the machine") : ""));
+            }
+            var nav = NavigationEngine.get();
+            if (nav.isBusy()) {
+                String action = nav.getState() == NavigationEngine.State.CALCULATING
+                        ? RtsI18n.zhEn("正在计算路线", "Finding a route") : RtsI18n.zhEn("正在前往目标", "Walking to target");
+                return new TaskReport(TaskReport.State.WORKING, target, operation, TaskReport.join(action, text), "", nav.routeDescription());
+            }
+            if (elapsed >= 8 && text != null && (text.contains("界面") || text.toLowerCase(java.util.Locale.ROOT).contains("gui"))) {
+                return TaskReport.problem(TaskReport.State.WAITING, target, operation, text,
+                        RtsI18n.zhEn("本步骤耗时 ", "Step elapsed ") + elapsed + "s");
+            }
+            return new TaskReport(TaskReport.State.WORKING, target, operation, text, "", "");
+        }
+        if (dispatch.waitingForPeer && runningStages.isEmpty() && !pauseNewDispatches) {
+            long left = Math.max(0L, RtsConfig.machineWaitTimeoutTicks - waitingForPeerTicks + 19L) / 20;
+            var report = dispatch.waitReport(target, plan.stages.size(), left, false);
+            if (report != null) return report;
+        }
+        TaskReport first = null;
+        for (var run : runningStages.values()) {
+            var report = JobReports.machine(plan, run, jobTick);
+            if (report.alert()) return report;
+            if (first == null) first = report;
+        }
+        if (pauseNewDispatches) return new TaskReport(TaskReport.State.WAITING, target,
+                first == null ? "" : first.step(), RtsI18n.zhEn("已暂停派发新工序", "New dispatches paused"),
+                RtsI18n.zhEn("恢复派发后才会启动下一道工序", "Enable dispatch to start the next stage"), getCurrentStepText());
+        if (powerWait != null) return powerWait;
+        if (first != null) return first;
+        return new TaskReport(TaskReport.State.WORKING, target, "", getCurrentStepText(), "", "");
+    }
+
     private String failedStepContext;
     private int failedAttempts;
     private String planSource = "";
@@ -334,6 +410,9 @@ public final class ProductionJob {
     /** 暂停当前的走位与 GUI 交互动作，但不丢弃任务进度或正在燃烧的熔炉状态。 */
     public void pauseByUser(Minecraft mc) {
         if (state != State.RUNNING) return;
+        if (stopReport == null) stopReport = new TaskReport(TaskReport.State.PAUSED, JobReports.target(plan),
+                activeStep == null ? "" : currentOperation(), RtsI18n.zhEn("玩家暂停了合成", "Paused by player"),
+                RtsI18n.zhEn("按键继续或在控制台恢复", "Resume using the key or the console"), "");
         userPaused = true;
         offloadForFetchStage = -1;
         if (activeStep != null) {
@@ -357,6 +436,8 @@ public final class ProductionJob {
 
     /** 从 F6 用户手动暂停或熔炉烧制后台自动挂起状态恢复运行。 */
     public void resumeFromPause() {
+        stopReport = retryReport = powerWait = null;
+        retryUntil = 0;
         interruptedLoad = null;
         userPaused = false;
         furnaceSuspended = false;
@@ -648,12 +729,14 @@ public final class ProductionJob {
                         pending.station() == null ? null : pending.station().pos);
                 return;
             }
+            powerWait = null;
             dispatch.beginDispatch(jobTick);
             dispatchNextAction(mc);
             if (activeStep == null && runningStages.isEmpty() && activeSmelteryMelts.isEmpty()
                     && !pauseNewDispatches && dispatch.waitingForPeer) {
                 if (++waitingForPeerTicks >= RtsConfig.machineWaitTimeoutTicks) {
                     failureReason = RtsI18n.zhEn("机器仍被占用，请在空闲后继续", "Machines occupied. Resume when free.");
+                    stopReport = dispatch.waitReport(JobReports.target(plan), plan.stages.size(), 0, true);
                     state = State.FAILED;
                 }
                 idleZeroRunningTicks = 0;
@@ -763,11 +846,19 @@ public final class ProductionJob {
             String cause = com.gtnhrts.FailureLog.describe(activeStep::getFailureReason);
             com.gtnhrts.FailureLog.event("步骤未成功 " + stepContext() + " " + cause);
             // 部分失败会被调度器自行恢复。连续多次失败时先留现场，避免反复换站却始终没有最终错误。
-            if (++failedAttempts == 3) {
+            if (++failedAttempts >= 2) {
+                TaskReport problem = stepProblem(cause);
+                retryReport = new TaskReport(TaskReport.State.RETRYING, problem.task(), problem.step(), problem.reason(),
+                        RtsI18n.zhEn("步骤连续失败 " + failedAttempts + " 次，正在尝试恢复",
+                                failedAttempts + " failed attempts, trying to recover"), problem.detail());
+                retryUntil = jobTick + 60;
+            }
+            if (failedAttempts == 3) {
                 com.gtnhrts.FailureLog.record(mc, "合成连续重试", stepContext(), cause);
             }
         } else if (st == IExecutionStep.Status.DONE) {
             failedAttempts = 0;
+            retryReport = null;
         }
         if (activeStep instanceof IExecutionStep.FluidCollector collector) {
             ActiveMachineRun run = collector.getRun();
@@ -886,6 +977,7 @@ public final class ProductionJob {
         } else if (st == IExecutionStep.Status.FAILED) {
             // 先暂存失败原因与工序索引并在清理现场后交由 BootstrapCompletionPolicy 判定是否可忽略辅助启动阶段错误
             String stepErr = activeStep.getFailureReason();
+            stopReport = stepProblem(stepErr);
             failedStepContext = stepContext();
             failedStepDetail = com.gtnhrts.FailureLog.describe(activeStep::diagnosticDetail);
             String failedAction = activeStep.getClass().getSimpleName();
@@ -2337,6 +2429,10 @@ public final class ProductionJob {
     }
 
     private void pauseForFetchSpace(Minecraft mc) {
+        stopReport = TaskReport.problem(TaskReport.State.HELD, JobReports.target(plan),
+                TaskReport.join(RtsI18n.zhEn("取料", "Fetching"), JobReports.stage(plan, offloadForFetchStage, null)),
+                RtsI18n.zhEn("背包空间不足，无法继续取料", "Not enough inventory space to fetch inputs"),
+                RtsI18n.zhEn("背包空位 ", "Free slots ") + ProductionInventory.freeSlots(mc));
         com.gtnhrts.FailureLog.record(mc, "合成暂停", diagnosticContext(), "背包空间不足，无法继续取料");
         pauseByUser(mc);
         TaskManager.sendChat(EnumChatFormatting.YELLOW + RtsI18n.zhEn(
@@ -2405,6 +2501,11 @@ public final class ProductionJob {
             if (jobTick - lastDepositZeroTick < 100L) return;
             com.gtnhrts.FailureLog.record(mc, "合成暂停", diagnosticContext(),
                     "桶没有足够的摆放空间 need=" + bucketGrowth + " freeAfterFetch=" + postFetchFreeSlots);
+            stopReport = TaskReport.problem(TaskReport.State.HELD, JobReports.target(plan),
+                    TaskReport.stage(readyToStart, plan.stages.size(), readyToStart.station),
+                    RtsI18n.zhEn("背包空间不足或有多余的桶", "Insufficient inventory space or extra buckets"),
+                    RtsI18n.zhEn("桶增加占位 ", "Additional bucket slots ") + bucketGrowth
+                            + RtsI18n.zhEn(" · 当前空位 ", " · Free ") + postFetchFreeSlots);
             pauseByUser(mc);
             TaskManager.sendChat(EnumChatFormatting.YELLOW + RtsI18n.zhEn(
                     "桶没有足够的摆放空间，已保留合成进度。请腾出背包或仓库空间后继续。",
@@ -2422,6 +2523,9 @@ public final class ProductionJob {
                 failureReason = RtsI18n.zhEn(
                         "无法从附近存储容器提取工序所需原料（请检查箱子库存与背包空间）：" + readyToStart,
                         "Could not fetch required inputs from nearby storage for stage: " + readyToStart);
+                stopReport = TaskReport.problem(TaskReport.State.HELD, JobReports.target(plan),
+                        TaskReport.stage(readyToStart, plan.stages.size(), readyToStart.station),
+                        RtsI18n.zhEn("未能从可读仓储取齐原料", "Could not fetch all inputs from readable storage"), "");
             }
             GtnhRtsMod.LOG.error("[ParallelJob] {}", failureReason);
             state = State.FAILED;
@@ -2592,6 +2696,17 @@ public final class ProductionJob {
                             .withNextTargetHint(postMachineHint);
             startStep(pla, readyToStart.stageIndex, true, false, pla.getCurrentHighlightPos());
             return;
+        }
+        if (assigned != null && assigned.type == StationType.RAILCRAFT_COKE_OVEN
+                && readyToStart.recipe.primaryOutput.isFluid() && readyToStart.expectedOutputCount % 1000 != 0) {
+            int remainder = readyToStart.expectedOutputCount % 1000;
+            if (FluidContainers.usableDrainContainers(mc, readyToStart.recipe.primaryOutput, remainder,
+                    reservations.reservedSolidItems()) == 0) {
+                failureReason = "焦炉投料前检查 @" + assigned.pos + "，收取剩余 " + remainder
+                        + " mB 需要可部分装液的空容器（如通用流体单元），请准备后继续";
+                state = State.FAILED;
+                return;
+            }
         }
         boolean isMultiblock = assigned != null && assigned.type == StationType.GT_MULTIBLOCK;
         boolean producesHotUnprotected = HotItemSafetyHelper.stageProducesHotItem(readyToStart)
@@ -3030,6 +3145,7 @@ public final class ProductionJob {
                 && (plan.stages.get(stageIdx).recipe.producesFluid()
                         || FluidContainers.stageConsumesFluid(plan.stages.get(stageIdx)))
                 ? filledCellCounts(Minecraft.getMinecraft()) : null;
+        stepStartedAt = jobTick;
         this.activeStep = step;
         if (step instanceof IExecutionStep.FluidCollector collector) {
             ActiveMachineRun run = collector.getRun();
@@ -3341,11 +3457,25 @@ public final class ProductionJob {
                 if (!GtMachineInspector.canDispatchWithinPowerBudget(
                         runningSteamLt, candSteamLt, powerBudget.activeSteamGenLt, powerBudget.ratedSteamGenLt,
                         runningEuT, candEuT, powerBudget.ratedEuGenPerTick, powerBudget.totalStoredEu)) {
+                    if (powerWait == null) {
+                        long steam = powerBudget.activeSteamGenLt > 0 ? powerBudget.activeSteamGenLt : powerBudget.ratedSteamGenLt;
+                        long eu = powerBudget.ratedEuGenPerTick;
+                        boolean steamLimited = candSteamLt > 0 && runningSteamLt > 0 && runningSteamLt + candSteamLt > steam;
+                        powerWait = JobReports.budget(plan, s, freeStation,
+                                steamLimited ? runningSteamLt + candSteamLt : runningEuT + candEuT,
+                                steamLimited ? steam : eu + (powerBudget.totalStoredEu >= 32768L ? eu / 2 : 0),
+                                steamLimited ? "L/t" : "EU/t");
+                    }
                     continue;
                 }
                 if (candSteamLt > 0 && runningSteamLt > 0 && freeStation.type == StationType.GT_SINGLEBLOCK) {
                     int liveBuf = GtMachineInspector.readLiveSteamBufferLt(mc.theWorld, freeStation.pos);
                     if (liveBuf >= 0 && liveBuf < 12000) {
+                        if (powerWait == null) powerWait = new TaskReport(TaskReport.State.WAITING, JobReports.target(plan),
+                                TaskReport.stage(s, plan.stages.size(), freeStation),
+                                RtsI18n.zhEn("蒸汽缓存 ", "Steam buffer ") + liveBuf + " / 12000 L",
+                                RtsI18n.zhEn("等待蒸汽补充，检查锅炉、管道和阀门", "Check boiler, pipes and valves"),
+                                RtsI18n.zhEn("并行投料暂缓", "Parallel load deferred"));
                         continue;
                     }
                 }
@@ -4927,6 +5057,11 @@ public final class ProductionJob {
                             s.recipe.primaryOutput.displayName, stName,
                             new ArrayList<>(missingIn.values()), missingTools, lockedTools, noFree, underpowered);
                 }
+                String symptom = underpowered && missingIn.isEmpty() && missingTools.isEmpty() && !noFree
+                        ? RtsI18n.zhEn("供能检查未通过，请核对蒸汽或电力供应", "Power check failed. Verify steam or electricity")
+                        : friendlyFirst;
+                stopReport = TaskReport.problem(TaskReport.State.HELD, JobReports.target(plan),
+                        TaskReport.stage(s, plan.stages.size(), free == null ? s.station : free), symptom, "");
             }
             if (++logged >= 8) break;
         }

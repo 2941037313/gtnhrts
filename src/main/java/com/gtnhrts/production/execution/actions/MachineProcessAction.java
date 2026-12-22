@@ -11,6 +11,7 @@ import com.gtnhrts.production.execution.ProductionJob;
 import com.gtnhrts.production.recipe.InGameRecipeSource;
 import com.gtnhrts.production.recipe.IngredientSpec;
 import com.gtnhrts.production.recipe.RecipeStep;
+import com.gtnhrts.production.recipe.RockBreakerRecipes;
 import com.gtnhrts.world.BlockPos3;
 import com.gtnhrts.world.StationRegistry;
 
@@ -611,6 +612,13 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
         return nextTargetHint;
     }
 
+    /** Client-side observations only. Do not infer power loss from a missing active bit. */
+    public boolean waitingWithoutProgress() {
+        return phase == Phase.WAIT_AND_COLLECT && !lastObservedMachineActive && ticksSinceProgress >= 100;
+    }
+
+    public boolean hasObservedInputs() { return lastObservedInputSlotsNonEmpty; }
+
     public WorldStation getStation() {
         return station;
     }
@@ -855,6 +863,11 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
                 BlockPos3 tpos = station.getTelemetryPos();
                 TileEntity te = mc.theWorld.getTileEntity(tpos.x, tpos.y, tpos.z);
                 ContainerSlotAdapter slots = ContainerSlotAdapter.inspect(open, station, te);
+                if (RockBreakerRecipes.MACHINE.equals(stage.recipe.machineId)
+                        && !RockBreakerRecipes.matchesWorld(mc.theWorld, tpos, stage.recipe)) {
+                    failureReason = "岩破机周围方块不符合配方 @" + tpos + " " + stage.recipe.recipeId;
+                    return Status.FAILED;
+                }
                 if (deferOccupiedMachine(mc, open, slots, te)) return Status.FAILED;
                 Status cleanup = clearOldOutputs(mc, open, slots);
                 if (cleanup != Status.DONE) return cleanup;
@@ -956,6 +969,12 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
                 if (deferOccupiedMachine(mc, open, slots, te)) return Status.FAILED;
                 Status cleanup = clearOldOutputs(mc, open, slots);
                 if (cleanup != Status.DONE) return cleanup;
+                if (RockBreakerRecipes.MACHINE.equals(stage.recipe.machineId)
+                        && (!RockBreakerRecipes.matchesWorld(mc.theWorld, tpos, stage.recipe)
+                            || GtCircuitHelper.readCurrentCircuit(open, te, slots.circuitSlot) != stage.recipe.requiredCircuit)) {
+                    failureReason = "投料前岩破机环境或电路不匹配 @" + tpos + " " + stage.recipe.recipeId;
+                    return Status.FAILED;
+                }
                 Status fuelCheck = checkStartingFuel(mc, slots, te);
                 if (fuelCheck != Status.DONE) return fuelCheck;
 
@@ -1518,13 +1537,16 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
                         return Status.RUNNING;
                     }
                     FluidStack creosote = railcraftCreosote(te);
+                    boolean moreCreosote = stage.recipe.primaryOutput.isFluid()
+                            && stage.expectedOutputCount - run.collectedOutput >= 1000
+                            && (isRailcraftCokeOvenCooking(te) || run.hasRemainingInputsToLoad());
                     if (slots.fluidContainerInSlot != null && !slots.fluidContainerInSlot.getHasStack()
                             && collectSettleTicks <= 0 && creosote != null
                             && creosote.amount >= (isCokeOvenBucketRecipe()
-                                    ? resolveTargetFilledContainerFluidMb() : stage.recipe.primaryOutput.isFluid() ? 1 : 1000)) {
+                                    ? resolveTargetFilledContainerFluidMb() : stage.recipe.primaryOutput.isFluid() && !moreCreosote ? 1 : 1000)) {
                         FluidGuiHelper.DrainFit emptyCell = isCokeOvenBucketRecipe()
                                 ? findEmptyContainerForFilledOutput(slots, creosote, stage.recipe.primaryOutput)
-                                : findSafeEmptyContainer(slots, creosote);
+                                : FluidGuiHelper.findOvenContainer(slots, creosote, buildLiveReservedSolidItems());
                         if (emptyCell != null && slots.fluidContainerInSlot.isItemValid(emptyCell.source().getStack())) {
                             clicker.enqueueMoveExact(open, emptyCell.source(), slots.fluidContainerInSlot, 1);
                             collectSettleTicks = 4;
@@ -1533,7 +1555,8 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
                             return Status.RUNNING;
                         } else {
                             if (stage.recipe.primaryOutput.isFluid() && creosote.amount < 1000
-                                    && !isRailcraftCokeOvenCooking(te) && !run.hasRemainingInputsToLoad()) {
+                                    && !isRailcraftCokeOvenCooking(te) && !run.hasRemainingInputsToLoad()
+                                    && run.waitingForCellsVisits >= 2) {
                                 failureReason = "焦炉剩余 " + creosote.amount + " mB，需可部分装液的空容器（如通用流体单元）";
                                 return Status.FAILED;
                             }
@@ -1773,7 +1796,10 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
                         return Status.RUNNING;
                     }
                     if (run.emptyCollectVisits >= maxEmptyVisits) {
-                        failureReason = furnace != null ? furnaceStallReason(furnace)
+                        failureReason = stage.recipe.hasChancedInputs()
+                                ? station.displayName + " 未收齐产物，请核对概率消耗的原料 " + stage.recipe.inputs
+                                        + " (" + run.collectedOutput + "/" + stage.expectedOutputCount + ")"
+                                : furnace != null ? furnaceStallReason(furnace)
                                 : station.displayName + " stalled (" + run.collectedOutput + "/"
                                 + stage.expectedOutputCount + ", check EU/steam/cleanroom/fluid/circuit #"
                                 + reqCirc + ")";

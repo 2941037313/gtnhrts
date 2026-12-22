@@ -365,7 +365,19 @@ final class CraftingRecipeReader {
                     return null;
                 }
             } else {
-                return null;
+                CustomGrid custom = readCustomGrid(recipe);
+                if (custom == null) return null;
+                width = custom.width;
+                height = custom.height;
+                shaped = custom.shaped;
+                for (int i = 0; i < custom.slots.size(); i++) {
+                    Object slot = custom.slots.get(i);
+                    if (slot == null) continue;
+                    IngredientSpec spec = toOreCraftingIngredient(slot);
+                    if (spec == null) return null;
+                    if (custom.orbs.contains(i)) spec = IngredientSpec.tool(spec.alternatives, spec.label);
+                    grid.set(shaped ? i / width * 3 + i % width : i, spec);
+                }
             }
         }
 
@@ -569,7 +581,10 @@ final class CraftingRecipeReader {
                 Object mcSt = mGetStack.invoke(null, it);
                 if (mcSt instanceof ItemStack && ((ItemStack) mcSt).getItem() != null) {
                     out.add(((ItemStack) mcSt).copy());
-                    if (out.size() >= InGameRecipeSource.MAX_ORE_ALTERNATIVES) break;
+                    if (out.size() >= InGameRecipeSource.MAX_ORE_ALTERNATIVES) {
+                        InGameRecipeSource.reportLimit("MineTweaker inputs", InGameRecipeSource.MAX_ORE_ALTERNATIVES, mcSt);
+                        break;
+                    }
                 }
             }
             return out;
@@ -602,7 +617,10 @@ final class CraftingRecipeReader {
                 for (ItemStack st : (ItemStack[]) setObj) {
                     if (st != null && st.getItem() != null) {
                         out.add(st.copy());
-                        if (out.size() >= InGameRecipeSource.MAX_ORE_ALTERNATIVES) break;
+                        if (out.size() >= InGameRecipeSource.MAX_ORE_ALTERNATIVES) {
+                            InGameRecipeSource.reportLimit("AE2 recipe inputs", InGameRecipeSource.MAX_ORE_ALTERNATIVES, st);
+                            break;
+                        }
                     }
                 }
                 return out;
@@ -640,11 +658,63 @@ final class CraftingRecipeReader {
                         ItemKey sk = ItemKeyAdapter.fromStack(sub);
                         if (sk != null && !alts.contains(sk)) {
                             alts.add(sk);
-                            if (alts.size() >= InGameRecipeSource.MAX_ORE_ALTERNATIVES) break;
+                            if (alts.size() >= InGameRecipeSource.MAX_ORE_ALTERNATIVES) {
+                                InGameRecipeSource.reportLimit("crafting subtypes", InGameRecipeSource.MAX_ORE_ALTERNATIVES, sk);
+                                break;
+                            }
                         }
                     }
                 } catch (Throwable ignored) {}
             }
+        }
+    }
+
+    record CustomGrid(int width, int height, boolean shaped, List<Object> slots, Set<Integer> orbs) {}
+
+    /** Accept only an explicit static layout. Never discard an unknown ingredient or infer a dynamic output. */
+    static CustomGrid readCustomGrid(Object recipe) {
+        try {
+            Class<?> type = recipe.getClass();
+            boolean shaped = !type.getSimpleName().toLowerCase(Locale.ROOT).contains("shapeless");
+            int w = readIntField(recipe, "width", readIntField(recipe, "recipeWidth", -1));
+            int h = readIntField(recipe, "height", readIntField(recipe, "recipeHeight", -1));
+            if (shaped && (w < 1 || h < 1 || w > 3 || h > 3)) return null;
+            Object input = type.getMethod("getInput").invoke(recipe);
+            List<?> entries = input instanceof Object[] a ? Arrays.asList(a) : input instanceof List<?> l ? l : null;
+            if (entries == null || entries.isEmpty() || entries.size() > 9 || (shaped && entries.size() != w * h)) return null;
+            if (!shaped) w = h = entries.size() <= 4 ? 2 : 3;
+            Set<Integer> orbs = new HashSet<>();
+            List<Object> slots = new ArrayList<>(entries.size());
+            for (Object entry : entries) {
+                if (entry == null && shaped) {
+                    slots.add(null);
+                    continue;
+                }
+                if (entry instanceof Integer level && type.getName().startsWith("WayofTime.alchemicalWizardry.")
+                        && type.getSimpleName().endsWith("BloodOrbRecipe")) {
+                    Class<?> orb = Class.forName("WayofTime.alchemicalWizardry.api.items.interfaces.IBloodOrb",
+                            false, type.getClassLoader());
+                    Method tier = orb.getMethod("getOrbLevel");
+                    List<ItemStack> eligible = new ArrayList<>();
+                    for (Object item : Item.itemRegistry) {
+                        if (orb.isInstance(item) && ((Number) tier.invoke(item)).intValue() >= level) {
+                            eligible.add(new ItemStack((Item) item));
+                        }
+                    }
+                    entry = eligible;
+                    orbs.add(slots.size());
+                }
+                if (entry instanceof String ore && !ore.isEmpty()) entry = OreDictionary.getOres(ore, false);
+                if (entry instanceof Object[] array) entry = Arrays.asList(array);
+                if (entry instanceof List<?> list) {
+                    if (list.isEmpty()) return null;
+                    for (Object alt : list) if (!(alt instanceof ItemStack st) || st.getItem() == null) return null;
+                } else if (!(entry instanceof ItemStack st) || st.getItem() == null) return null;
+                slots.add(entry);
+            }
+            return slots.stream().allMatch(java.util.Objects::isNull) ? null : new CustomGrid(w, h, shaped, slots, orbs);
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError unsupported) {
+            return null;
         }
     }
 
@@ -686,6 +756,7 @@ final class CraftingRecipeReader {
                         label = alts.get(before).displayName;
                     }
                     if (!anyTool && alts.size() >= InGameRecipeSource.MAX_ORE_ALTERNATIVES) {
+                        InGameRecipeSource.reportLimit("crafting ore inputs", InGameRecipeSource.MAX_ORE_ALTERNATIVES, label);
                         break;
                     }
                 }
@@ -925,7 +996,9 @@ final class CraftingRecipeReader {
                     return null;
                 }
             } else {
-                return null;
+                CustomGrid custom = readCustomGrid(rec);
+                if (custom == null || (!has3x3 && (custom.width > 2 || custom.height > 2))) return null;
+                rawSlots.addAll(custom.slots);
             }
         }
 
@@ -966,7 +1039,10 @@ final class CraftingRecipeReader {
                                 } catch (Throwable ignored) {}
                             }
                         }
-                        if (cap >= InGameRecipeSource.MAX_ORE_ALTERNATIVES) break;
+                        if (cap >= InGameRecipeSource.MAX_ORE_ALTERNATIVES) {
+                            InGameRecipeSource.reportLimit("crafting graph", InGameRecipeSource.MAX_ORE_ALTERNATIVES, st);
+                            break;
+                        }
                     }
                 }
                 if (altToks.isEmpty()) return null;

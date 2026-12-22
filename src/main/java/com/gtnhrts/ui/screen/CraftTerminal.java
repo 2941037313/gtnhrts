@@ -365,6 +365,12 @@ final class CraftTerminal {
                 : RtsTheme.withAlpha(pal.ink, 0.065f));
         if (hover) LiquidGlassRenderer.drawRoundedOutline(x, y, n, n, 4, 1f, pal.accent);
         if (marked) LiquidGlassRenderer.drawCircle(x + 5, y + 5, 2, pal.accent);
+        slotContents(x, y, n, icon, count, marked);
+        return hover;
+    }
+
+    static void slotContents(int x, int y, int n, ItemStack icon, String count, boolean marked) {
+        var pal = RtsTheme.resolvedPalette();
         var mc = Minecraft.getMinecraft();
         if (icon != null) LiquidWidgets.drawItemStack(mc, mc.fontRenderer, icon, x + (n - 24) / 2,
                 y + Math.max(0, (n - 24 - (count.isEmpty() ? 0 : 9)) / 2));
@@ -375,6 +381,5 @@ final class CraftTerminal {
             LiquidGlassRenderer.drawRoundedRect(tx - 2, y + n - 12, textW + 4, 12, 3, pal.trmSurface());
             font.draw(count, tx, y + n - 12, marked ? pal.trmAccentText() : pal.ink);
         }
-        return hover;
     }
 }

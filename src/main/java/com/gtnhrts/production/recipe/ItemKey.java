@@ -27,6 +27,43 @@ public final class ItemKey {
     public final int meta;
     public final String displayName;
     public final Set<String> oreTags;
+    /** Total usable crafts observed in this stock entry, never part of recipe identity. */
+    public final int remainingCraftUses;
+
+    public ItemKey withCraftUses(int uses) {
+        return new ItemKey(registryId, meta, displayName, oreTags, Math.max(-1, uses));
+    }
+
+    /** Count equality alone misses a tool replaced or damaged in place. */
+    public static boolean sameObservedStock(java.util.Map<ItemKey, Integer> current, java.util.Map<ItemKey, Integer> previous) {
+        if (current == previous) return true;
+        if (current == null || !current.equals(previous)) return false;
+        java.util.Map<ItemKey, Integer> uses = null;
+        for (ItemKey key : current.keySet()) {
+            if (key.remainingCraftUses < 0) continue;
+            if (uses == null) uses = new java.util.HashMap<>();
+            uses.put(key, key.remainingCraftUses);
+        }
+        for (ItemKey key : previous.keySet()) {
+            if (key.remainingCraftUses >= 0 && (uses == null || !uses.remove(key, key.remainingCraftUses))) return false;
+        }
+        return uses == null || uses.isEmpty();
+    }
+
+    public static void mergeStock(java.util.Map<ItemKey, Integer> counts, ItemKey key, int count) {
+        if (count <= 0) return;
+        int previous = counts.getOrDefault(key, 0);
+        if (previous > 0 && key.remainingCraftUses >= 0) {
+            for (ItemKey existing : counts.keySet()) {
+                if (!existing.equals(key)) continue;
+                key = key.withCraftUses(existing.remainingCraftUses < 0 ? -1 :
+                        (int) Math.min(Integer.MAX_VALUE, (long) existing.remainingCraftUses + key.remainingCraftUses));
+                break;
+            }
+            counts.remove(key);
+        }
+        counts.put(key, (int) Math.min(1_000_000_000L, (long) previous + count));
+    }
 
     private final int cachedHash;
     private final byte kind;
@@ -49,6 +86,11 @@ public final class ItemKey {
 
     /** 包级私有构造器：直接接收来自 {@link ItemKeyAdapter} 的不可变 {@code oreTags} 集合。 */
     ItemKey(String registryId, int meta, String displayName, Set<String> trustedImmutableOreTags, boolean trusted) {
+        this(registryId, meta, displayName, trustedImmutableOreTags, -1);
+    }
+
+    private ItemKey(String registryId, int meta, String displayName, Set<String> trustedImmutableOreTags, int uses) {
+        this.remainingCraftUses = uses;
         this.registryId = Objects.requireNonNull(registryId, "registryId");
         this.meta = meta;
         this.displayName = displayName == null || displayName.isEmpty() ? registryId : displayName;

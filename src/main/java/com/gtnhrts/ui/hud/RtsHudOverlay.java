@@ -622,7 +622,6 @@ public final class RtsHudOverlay {
     public void onGuiDrawPost(GuiScreenEvent.DrawScreenEvent.Post event) {
         if (!RtsConfig.showHud || event == null || event.gui == null) return;
         if (shouldSuppressIslandOnGui(event.gui)) return;
-        if (MuoniumIslandBridge.isMuoniumIslandActive()) return;
         Minecraft mc = Minecraft.getMinecraft();
         if (mc == null || mc.theWorld == null) return;
         RtsDynamicIsland.get().renderHud(mc, true);
@@ -632,7 +631,6 @@ public final class RtsHudOverlay {
     public static boolean handleGuiScreenMouseClick(GuiScreen gui) {
         if (!RtsConfig.showHud || gui == null) return false;
         if (shouldSuppressIslandOnGui(gui)) return false;
-        if (MuoniumIslandBridge.isMuoniumIslandActive()) return false;
         if (!Mouse.getEventButtonState()) return false; // 仅在鼠标按键按下时触发
         int button = Mouse.getEventButton();
         if (button != 0 && button != 1) return false;

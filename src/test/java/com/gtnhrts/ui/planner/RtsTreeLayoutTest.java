@@ -2,11 +2,13 @@ package com.gtnhrts.ui.planner;
 
 import com.gtnhrts.production.recipe.ItemKey;
 import com.gtnhrts.production.recipe.RecipeTreeNode;
+import com.gtnhrts.production.recipe.RecipeStep;
 import com.gtnhrts.ui.planner.RtsTreeLayout.PositionedNode;
 import com.gtnhrts.ui.planner.RtsTreeLayout.TreeVolume;
 import com.gtnhrts.ui.planner.RtsTreeLayout.Viewport;
 import org.junit.jupiter.api.Test;
 
+import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 
@@ -54,6 +56,76 @@ class RtsTreeLayoutTest {
         assertSame(gap, tree.nodes.get(3).data);
         assertEquals(6, RtsTreeLayout.layout(root).nodes.size());
         assertEquals(1, RtsTreeLayout.layout(root, Set.of("0"), false).nodes.size());
+    }
+
+    @Test
+    void layersPreserveHiddenFoldsAndDuplicateMaterialPaths() {
+        RecipeTreeNode shared = node("wire");
+        RecipeTreeNode root = node("machine", node("part", shared), node("motor", shared));
+        var folded = new HashSet<String>();
+        TreeVolume tree = RtsTreeLayout.layout(root);
+        var first = tree.nodes.get(2);
+        var second = tree.nodes.get(4);
+        assertSame(second, tree.nextOccurrence(first));
+        assertSame(first, tree.nextOccurrence(second));
+        assertNull(tree.nextOccurrence(tree.nodes.get(0)));
+        assertTrue(tree.stepLayer(folded, false));
+        assertEquals(Set.of("0/0", "0/1"), folded);
+        assertTrue(RtsTreeLayout.layout(root, folded, false).stepLayer(folded, false));
+        assertEquals(Set.of("0", "0/0", "0/1"), folded);
+        assertTrue(RtsTreeLayout.layout(root, folded, false).stepLayer(folded, true));
+        assertEquals(Set.of("0/0", "0/1"), folded);
+        assertTrue(RtsTreeLayout.layout(root, folded, false).stepLayer(folded, true));
+        assertTrue(folded.isEmpty());
+        assertFalse(tree.stepLayer(folded, true));
+    }
+
+    @Test
+    void processHasItsOwnDiamondHitAndFitBoundsEvenWhenIngredientsAreFiltered() {
+        var plate = ItemKey.of("test:plate");
+        var press = new RecipeStep("plates", RecipeStep.Kind.GT_MACHINE, "press", 1, -1, 20,
+                List.of(), List.of(), false, plate, 1, List.of());
+        var root = new RecipeTreeNode(plate, 1, 0, 1, press, null, 1, false, false, "", List.of(node("ingot")));
+        TreeVolume tree = RtsTreeLayout.layout(root);
+        var head = tree.nodes.get(0);
+        assertTrue(head.processY() - RtsTreeLayout.PROCESS_RY > head.bottomY());
+        assertTrue(head.visualBottom() < tree.nodes.get(1).y);
+        assertTrue(head.containsProcess(head.centerX(), head.processY()));
+        assertFalse(head.containsProcess(head.centerX() + RtsTreeLayout.PROCESS_RX, head.processY() + 1));
+        var view = new Viewport();
+        view.fit(tree, 210, 145);
+        assertSame(head, view.hit(tree, view.screenX(head.centerX()), view.screenY(head.processY())));
+        assertFalse(RtsTreeLayout.layout(root, Set.of("0"), false).nodes.get(0).hasProcess());
+        TreeVolume filtered = RtsTreeLayout.layout(root, Set.of(), true);
+        assertEquals(1, filtered.nodes.size());
+        assertEquals(head.visualBottom(), filtered.getMaxBottom());
+    }
+
+    @Test
+    void processPickerSeparatesMachinesAndKeepsEveryCircuitVariant() {
+        var target = ItemKey.of("test:rod");
+        var steps = java.util.stream.IntStream.range(0, 4)
+                .mapToObj(i -> new RecipeStep("rods" + i, i == 3 ? RecipeStep.Kind.CRAFTING_3X3 : RecipeStep.Kind.GT_MACHINE,
+                        i == 2 ? "extruder" : "lathe", 1, i, 20, List.of(), List.of(), false, target, 1, List.of()))
+                .toList();
+        var groups = TreeProcess.counts(steps);
+        assertEquals(3, groups.size());
+        assertEquals(2, groups.get(TreeProcess.of(steps.get(0))));
+        assertEquals(List.of(TreeProcess.of(steps.get(0)), TreeProcess.of(steps.get(2)), TreeProcess.of(steps.get(3))),
+                List.copyOf(groups.keySet()));
+    }
+
+    @Test
+    void phasesRespectActualTransportAndRegistryBeforeNameFallbacks() {
+        assertEquals(TreeMaterialKind.ITEM, TreeMaterialKind.of(ItemKey.of("test:oxygen_cell"), true));
+        assertEquals(TreeMaterialKind.LIQUID, TreeMaterialKind.of(ItemKey.smelteryFluid("iron"), true));
+        assertEquals(TreeMaterialKind.LIQUID, TreeMaterialKind.of(ItemKey.fluid("liquidoxygen"), null));
+        assertEquals(TreeMaterialKind.GAS, TreeMaterialKind.of(ItemKey.fluid("oxygen"), null));
+        assertEquals(TreeMaterialKind.LIQUID, TreeMaterialKind.of(ItemKey.fluid("oxygen"), false));
+        assertEquals(TreeMaterialKind.GAS, TreeMaterialKind.of(ItemKey.fluid("custom"), true));
+        assertEquals("×32", TreeMaterialKind.ITEM.quantity(32));
+        assertEquals("32 B", TreeMaterialKind.GAS.quantity(32000));
+        assertEquals("1250 mB", TreeMaterialKind.LIQUID.quantity(1250));
     }
 
     @Test

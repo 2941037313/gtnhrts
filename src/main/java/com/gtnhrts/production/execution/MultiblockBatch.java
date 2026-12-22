@@ -20,7 +20,7 @@ public final class MultiblockBatch {
     private final Map<BlockPos3, Map<ItemKey, Integer>> remaining = new LinkedHashMap<>();
 
     static boolean canSplitInputs(ProductionPlan.PlannedStage stage) {
-        return stage.batches > 0 && stage.requiredTools.isEmpty() && stage.recipe.controllerItems().isEmpty()
+        return stage.batches > 0 && !stage.recipe.hasChancedInputs() && stage.requiredTools.isEmpty() && stage.recipe.controllerItems().isEmpty()
                 && stage.consumedInputs.values().stream().allMatch(n -> n % stage.batches == 0);
     }
 

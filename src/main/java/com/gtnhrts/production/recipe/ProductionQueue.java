@@ -19,7 +19,7 @@ public final class ProductionQueue {
     static final String MANUAL_TREE_KEY = "gtnhrts.manual-tree";
 
     public static final class QueueEntry {
-        public final String entryId = java.util.UUID.randomUUID().toString();
+        public final String entryId;
         public final ItemKey target;
         private final ItemStack iconStack;
         private int count;
@@ -42,6 +42,11 @@ public final class ProductionQueue {
         }
 
         public QueueEntry(ItemKey target, ItemStack iconStack, int count, String pinnedRecipeOverride) {
+            this(java.util.UUID.randomUUID().toString(), target, iconStack, count, pinnedRecipeOverride);
+        }
+
+        private QueueEntry(String id, ItemKey target, ItemStack iconStack, int count, String pinnedRecipeOverride) {
+            this.entryId = id;
             this.target = target;
             this.iconStack = iconStack != null ? iconStack.copy() : null;
             this.count = Math.max(1, Math.min(maxAllowedCount(target), count));
@@ -84,7 +89,7 @@ public final class ProductionQueue {
         }
 
         public ItemStack getIconStack() {
-            return iconStack;
+            return iconStack != null ? iconStack : ItemKeyAdapter.toStack(target);
         }
 
         public String getPinnedRecipeOverride() {
@@ -128,6 +133,110 @@ public final class ProductionQueue {
     private static final ProductionQueue INSTANCE = new ProductionQueue();
 
     private final List<QueueEntry> entries = new ArrayList<>();
+    private File queueFile;
+    private com.google.gson.JsonElement lastSavedQueue;
+    private static final com.google.gson.Gson QUEUE_JSON = new com.google.gson.Gson();
+
+    /** Only intent is durable. Live GUI references, workstations, plans and run state must never be replayed. */
+    private static final class SavedQueue {
+        int version = 1;
+        int selected;
+        List<SavedEntry> rows = new ArrayList<>();
+    }
+
+    private static final class SavedEntry {
+        String id, target, display, override;
+        java.util.Set<String> tags;
+        int count;
+        boolean manual;
+        Map<String, String> pins = new LinkedHashMap<>();
+        List<String> results = new ArrayList<>(), upgrades = new ArrayList<>();
+
+        SavedEntry() {}
+
+        SavedEntry(QueueEntry entry) {
+            id = entry.entryId;
+            target = entry.target.canonicalKey();
+            display = entry.target.displayName;
+            tags = entry.target.oreTags;
+            count = entry.count;
+            manual = entry.manualTree;
+            override = entry.pinnedRecipeOverride;
+            pins.putAll(entry.routePins);
+            for (var replacement : entry.replacements) {
+                results.add(replacement.result().canonicalKey());
+                upgrades.add(replacement.recipeId());
+            }
+        }
+
+        QueueEntry restore() {
+            var key = ItemKey.fromCanonicalKey(target);
+            if (id == null || !java.util.UUID.fromString(id).toString().equals(id) || key == null
+                    || !target.equals(key.canonicalKey()) || count <= 0 || count > QueueEntry.maxAllowedCount(key)
+                    || upgrades.size() > 4 || upgrades.size() != results.size()) return null;
+            var entry = new QueueEntry(id, new ItemKey(key.registryId, key.meta, display, tags), null, count, override);
+            entry.manualTree = manual;
+            pins.forEach((k, v) -> { if (k != null && normalizePin(v) != null) entry.routePins.put(k, v); });
+            List<ToolReplacement> steps = new ArrayList<>();
+            for (int i = 0; i < upgrades.size(); i++) {
+                var result = ItemKey.fromCanonicalKey(results.get(i));
+                if (result == null) return null;
+                var step = ToolReplacement.read(result, upgrades.get(i));
+                if (step == null || (!steps.isEmpty() && !steps.get(i - 1).result().equals(step.original()))) return null;
+                steps.add(step);
+            }
+            if (!steps.isEmpty() && (count != 1 || !steps.get(steps.size() - 1).result().equals(key))) return null;
+            entry.replacements = List.copyOf(steps);
+            return entry;
+        }
+    }
+
+    public void useQueueWorld(File file) {
+        if (java.util.Objects.equals(queueFile, file)) return;
+        flushQueue();
+        queueFile = null;
+        clear();
+        queueFile = file;
+        lastSavedQueue = null;
+        if (file == null || !file.isFile()) return;
+        try (var reader = java.nio.file.Files.newBufferedReader(file.toPath(), java.nio.charset.StandardCharsets.UTF_8)) {
+            SavedQueue saved = QUEUE_JSON.fromJson(reader, SavedQueue.class);
+            if (saved == null || saved.version != 1 || saved.rows == null) {
+                throw new IllegalArgumentException("Invalid production queue");
+            }
+            var ids = new java.util.HashSet<String>();
+            for (var row : saved.rows) {
+                try {
+                    var restored = row.restore();
+                    if (restored != null && ids.add(restored.entryId)) entries.add(restored);
+                } catch (RuntimeException invalidRow) {
+                    com.gtnhrts.GtnhRtsMod.LOG.warn("Skipped invalid production queue row in {}", file, invalidRow);
+                }
+            }
+            setSelectedIndex(saved.selected);
+            lastSavedQueue = snapshotQueue();
+        } catch (java.io.IOException | RuntimeException invalid) {
+            // Do not turn a parse error or an unknown format into an empty saved queue.
+            queueFile = null;
+            com.gtnhrts.GtnhRtsMod.LOG.warn("Could not read production queue {}", file, invalid);
+        }
+    }
+
+    private com.google.gson.JsonElement snapshotQueue() {
+        var snapshot = new SavedQueue();
+        snapshot.selected = selectedIndex;
+        for (var row : entries) snapshot.rows.add(new SavedEntry(row));
+        return QUEUE_JSON.toJsonTree(snapshot);
+    }
+
+    public void flushQueue() {
+        if (queueFile == null || (lastSavedQueue == null && entries.isEmpty())) return;
+        var current = snapshotQueue();
+        if (!current.equals(lastSavedQueue)
+                && SuccessfulRecipeRoutes.writeJson(queueFile, current, com.google.gson.JsonElement.class)) {
+            lastSavedQueue = current;
+        }
+    }
     private java.util.function.Predicate<QueueEntry> executing = row -> false;
 
     /** 只在客户端队列绑定执行器。临时预览队列仍可独立使用。 */
@@ -537,6 +646,7 @@ public final class ProductionQueue {
         } else if (selectedIndex >= entries.size()) {
             selectedIndex = entries.size() - 1;
         }
+        flushQueue();
     }
 
     /** 显式删除订单时一并丢弃对应诊断。执行器正常移走缺料单时仍可保留诊断。 */
@@ -564,6 +674,7 @@ public final class ProductionQueue {
         clearPendingResolution();
         entries.clear();
         selectedIndex = -1;
+        flushQueue();
     }
 
     /** 兼容旧版用另一种流体键保存的钉选。只有配方的实际产出位置相同才能借用。 */

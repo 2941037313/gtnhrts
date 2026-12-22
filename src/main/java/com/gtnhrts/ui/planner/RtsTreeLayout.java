@@ -12,10 +12,12 @@ import java.util.Set;
  * 纯几何计算类（无 OpenGL 调用），支持在无头（headless）环境下进行单元测试。
  */
 public final class RtsTreeLayout {
-    public static final int NODE_W = 40;
+    public static final int NODE_W = 112;
     public static final int NODE_H = 40;
     public static final int H_GAP = 14;
-    public static final int V_SPACING = 74;
+    public static final int V_SPACING = 140;
+    public static final int PROCESS_RX = 27;
+    public static final int PROCESS_RY = 20;
 
     public static final class PositionedNode {
         public final RecipeTreeNode data;
@@ -55,6 +57,21 @@ public final class RtsTreeLayout {
             return y + height;
         }
 
+        public boolean hasProcess() {
+            return !collapsed && data != null && data.recipe != null;
+        }
+
+        public int processY() { return bottomY() + 35; }
+
+        public int visualBottom() {
+            return hasProcess() ? processY() + PROCESS_RY + 16 : bottomY();
+        }
+
+        public boolean containsProcess(double wx, double wy) {
+            return hasProcess() && Math.abs(wx - centerX()) / PROCESS_RX
+                    + Math.abs(wy - processY()) / PROCESS_RY <= 1;
+        }
+
         public boolean contains(double wx, double wy) {
             return wx >= x && wx < x + width && wy >= y && wy < y + height;
         }
@@ -63,6 +80,32 @@ public final class RtsTreeLayout {
     public static final class TreeVolume {
         public final List<PositionedNode> nodes = new ArrayList<>();
         private final List<int[]> depthBounds = new ArrayList<>();
+
+        /** Only touch visible branches. Keep folds hidden by the shortage filter or another fold. */
+        public boolean stepLayer(Set<String> collapsed, boolean expand) {
+            int layer = expand ? Integer.MAX_VALUE : -1;
+            for (PositionedNode n : nodes) {
+                if (n.expandable && n.collapsed == expand)
+                    layer = expand ? Math.min(layer, n.depth) : Math.max(layer, n.depth);
+            }
+            boolean changed = false;
+            for (PositionedNode n : nodes) {
+                if (n.depth == layer && n.expandable && n.collapsed == expand)
+                    changed |= expand ? collapsed.remove(n.path) : collapsed.add(n.path);
+            }
+            return changed;
+        }
+
+        /** Cycle through repeated ingredients without merging their quantities or branch choices. */
+        public PositionedNode nextOccurrence(PositionedNode start) {
+            int index = nodes.indexOf(start);
+            if (index < 0 || start.data.item == null) return null;
+            for (int i = 1; i < nodes.size(); i++) {
+                PositionedNode other = nodes.get((index + i) % nodes.size());
+                if (start.data.item.equals(other.data.item)) return other;
+            }
+            return null;
+        }
 
         public int getDepth() {
             return depthBounds.size();
@@ -87,7 +130,7 @@ public final class RtsTreeLayout {
         public int getMaxBottom() {
             int max = 0;
             for (PositionedNode n : nodes) {
-                if (n.bottomY() > max) max = n.bottomY();
+                max = Math.max(max, n.visualBottom());
             }
             return max;
         }
@@ -244,7 +287,7 @@ public final class RtsTreeLayout {
             double wx = worldX(sx);
             double wy = worldY(sy);
             for (PositionedNode node : tree.nodes) {
-                if (node.contains(wx, wy)) return node;
+                if (node.contains(wx, wy) || node.containsProcess(wx, wy)) return node;
             }
             return null;
         }

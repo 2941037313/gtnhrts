@@ -298,6 +298,19 @@ public final class RecipeStep {
     public final int primaryOutputSlotIndex;
     public final int durationTicks;
     public final List<IngredientSpec> inputs;
+
+    public boolean hasChancedInputs() {
+        for (IngredientSpec input : inputs) if (input.consumptionChance < 10000) return true;
+        return false;
+    }
+
+    boolean hasFixedConsumption() {
+        for (IngredientSpec input : inputs) {
+            if (!input.isProgrammedCircuit && !input.nonConsumed && input.count > 0
+                    && input.consumptionChance == 10000) return true;
+        }
+        return false;
+    }
     /** 可选的 9 格工作台合成矩阵布局（固定长度 9，空槽位为 null），用于有序/无序网格合成。 */
     public final List<IngredientSpec> craftingGrid;
     public final boolean shaped;
@@ -309,8 +322,13 @@ public final class RecipeStep {
     private volatile String successfulRouteSignature;
     private List<net.minecraft.item.ItemStack> controllerItems = Collections.emptyList();
 
+    public boolean isTreeFarm() {
+        return "gt.recipe.treefarm".equals(machineId) && recipeId != null && recipeId.startsWith("tree_growth:");
+    }
+
     public static boolean requiresControllerItem(String map) {
-        return "bw.recipe.cal".equalsIgnoreCase(map) || "bw.recipe.BacteriaVat".equalsIgnoreCase(map);
+        return "bw.recipe.cal".equalsIgnoreCase(map) || "bw.recipe.BacteriaVat".equalsIgnoreCase(map)
+                || "gt.recipe.treefarm".equalsIgnoreCase(map);
     }
 
     RecipeStep withControllerItems(List<net.minecraft.item.ItemStack> choices) {

@@ -43,12 +43,14 @@ final class StageDependencies {
             boolean strictPerSmelteryFluidStock) {
         Map<ItemKey, List<LotEntry>> lots = new LinkedHashMap<>();
         Map<ItemKey, Integer> toolProducer = new LinkedHashMap<>();
+        Set<ItemKey> wearLimited = new LinkedHashSet<>();
         // 在 FIFO 生产者-消费者台账中同步追踪 t=0 初始库存离散容器与虚拟 fluid:<name> 的耦合镜像份额，
         // 确保前序固体工序占走初始单元后，后序流体工序能精确挂载到新建产液阶段（producerStageIdx >= 0）的 dependsOn 上。
         Map<ItemKey, Integer> initMirroredLots = FluidContainerStockMirrorPolicy.initMirroredContainerCounts(initialStock);
         for (Map.Entry<ItemKey, Integer> e : initialStock.entrySet()) {
             if (e.getValue() <= 0) continue;
             ItemKey k = e.getKey();
+            if (k.remainingCraftUses >= 0) wearLimited.add(k);
             if (k.isSmelteryFluid() && strictPerSmelteryFluidStock && initialSmelteryFluidStocks != null) {
                 // 严格单炉隔离模式下，按各座物理冶炼炉控制器的真实初始炉缸存量分别登记带 smelteryOwner 归属的初始批次
                 List<LotEntry> list = new ArrayList<>();
@@ -170,7 +172,9 @@ final class StageDependencies {
             BlockPos3 outSmeltery = r.recipe.primaryOutput.isSmelteryFluid() ? resolveRawStageSmelteryPos(r) : null;
             lots.computeIfAbsent(r.recipe.primaryOutput, k -> new ArrayList<>())
                     .add(new LotEntry(i, Math.max(1, r.expectedOutputCount), outSmeltery));
-            toolProducer.putIfAbsent(r.recipe.primaryOutput, i);
+            // A matching worn tool already in stock must not hide its planned replacement.
+            if (wearLimited.contains(r.recipe.primaryOutput)) toolProducer.put(r.recipe.primaryOutput, i);
+            else toolProducer.putIfAbsent(r.recipe.primaryOutput, i);
             for (RecipeStep.ItemAmount extra : r.recipe.extraOutputs) {
                 if (extra.count > 0) {
                     int extraTotal = extra.count * Math.max(1, r.batches);

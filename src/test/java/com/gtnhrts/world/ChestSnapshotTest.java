@@ -33,6 +33,22 @@ class ChestSnapshotTest {
     }
 
     @Test
+    void activeMeMirrorsDoNotDoubleAvailableStockOrLoseTheFallbackTerminal() {
+        var stock = new java.util.LinkedHashMap<ItemKey, Integer>();
+        for (int i = 0; i < 9; i++) stock.put(ItemKey.of("test:ore", i, "Ore"), i + 1);
+        stock.put(iron, 18);
+        registry.cacheStorageSnapshot(a, null, new java.util.LinkedHashMap<>(stock), 9999, 1000);
+        stock.put(iron, 17);
+        registry.cacheStorageSnapshot(b, null, stock, 9999, 1200);
+        registry.cacheStorageSnapshot(c, null, Map.of(iron, 5), 26, 1500);
+        assertEquals(22, registry.collectAvailableStock(null).get(iron));
+        assertEquals(java.util.Set.of(b, c), registry.getStorageContentsSnapshot().keySet());
+        assertEquals(java.util.Set.of(a, c), registry.getFetchSnapshot(Map.of(iron, java.util.Set.of(b))).keySet());
+        assertEquals(18, registry.getStoredCountIn(a, iron));
+        assertEquals(java.util.Set.of(b, c), java.util.Set.copyOf(registry.findStoragesContaining(iron)));
+    }
+
+    @Test
     void openingEitherHalfNeverBlanksTheOtherAdjacentDoubleChest() {
         Map<BlockPos3, Object> blocks = Map.of(a, normal, b, normal, c, trapped, d, trapped);
         open(blocks, a, iron, 12);

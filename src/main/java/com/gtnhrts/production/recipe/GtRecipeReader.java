@@ -156,13 +156,8 @@ final class GtRecipeReader {
         if (Boolean.TRUE.equals(recipe.getMetadataOrDefault(GTRecipeConstants.LOW_GRAVITY, Boolean.FALSE))) {
             return false;
         }
-        // Generic ItemKey matching cannot prove arbitrary exact NBT equality. Keep
-        // such inputs out of both the live recipe index and reachability graph.
-        if (recipe.isNBTSensitive && recipe.mInputs != null) {
-            for (ItemStack input : recipe.mInputs) {
-                if (input != null && input.hasTagCompound()) return false;
-            }
-        }
+        if (recipe.isNBTSensitive && (!ExactRecipeTags.register(recipe.mInputs)
+                || !ExactRecipeTags.register(recipe.mOutputs))) return false;
         // 原料粉碎和玻璃熔化等正向配方也可能有 RECYCLE 标记。
         boolean recycling = Boolean.TRUE.equals(recipe.getMetadataOrDefault(GTRecipeConstants.RECYCLE, Boolean.FALSE));
         return !recycling || isLegitForwardCrushingRecipe(mapName, recipe) || isIngotShaping(mapName, recipe);
@@ -548,19 +543,20 @@ final class GtRecipeReader {
                     if (isGtProgrammedCircuit(inStack)) {
                         requiredCircuit = inStack.getItemDamage();
                         inputs.add(IngredientSpec.circuit(requiredCircuit));
-                    } else if (inStack.stackSize == 0) {
-                        List<ItemKey> oreAlts = GtIngredientAlternatives.expandGtRecipeInputKeys(r, inIdx, inStack, inKey);
+                    } else if (inStack.stackSize == 0 || (inStack.stackSize == 1 && r.getInputChance(inIdx) == 0)) {
+                        List<ItemKey> oreAlts = r.isNBTSensitive ? null : GtIngredientAlternatives.expandGtRecipeInputKeys(r, inIdx, inStack, inKey);
                         if (oreAlts != null && !oreAlts.isEmpty()) {
                             inputs.add(IngredientSpec.tool(oreAlts, inKey.displayName));
                         } else {
                             inputs.add(IngredientSpec.nonConsumedCatalyst(inKey));
                         }
                     } else {
-                        List<ItemKey> oreAlts = GtIngredientAlternatives.expandGtRecipeInputKeys(r, inIdx, inStack, inKey);
+                        List<ItemKey> oreAlts = r.isNBTSensitive ? null : GtIngredientAlternatives.expandGtRecipeInputKeys(r, inIdx, inStack, inKey);
                         if (oreAlts != null && !oreAlts.isEmpty()) {
-                            inputs.add(IngredientSpec.consumedAny(oreAlts, inStack.stackSize, inKey.displayName));
+                            inputs.add(IngredientSpec.consumedAny(oreAlts, inStack.stackSize, inKey.displayName)
+                                    .withConsumptionChance(r.getInputChance(inIdx)));
                         } else {
-                            inputs.add(IngredientSpec.consumed(inKey, inStack.stackSize));
+                            inputs.add(IngredientSpec.consumed(inKey, inStack.stackSize).withConsumptionChance(r.getInputChance(inIdx)));
                         }
                     }
                 }
@@ -635,16 +631,18 @@ final class GtRecipeReader {
                             } else {
                                 if (diffAmtSpecs == null) diffAmtSpecs = new ArrayList<>(3);
                                 if (diffAmtSpecs.size() < 3) {
-                                    diffAmtSpecs.add(IngredientSpec.consumed(altKey, altFl.amount));
-                                }
+                                    diffAmtSpecs.add(IngredientSpec.consumed(altKey, altFl.amount)
+                                        .withConsumptionChance(r.getFluidInputChance(flIdx)));
+                                } else InGameRecipeSource.reportLimit("GT fluid quantities", 3, entry.recipeMapName);
                             }
                         }
                     }
                     int specIndex = inputs.size();
                     if (sameAmtAlts.size() > 1) {
-                        inputs.add(IngredientSpec.consumedAny(sameAmtAlts, flIn.amount, flKey.displayName));
+                        inputs.add(IngredientSpec.consumedAny(sameAmtAlts, flIn.amount, flKey.displayName)
+                                .withConsumptionChance(r.getFluidInputChance(flIdx)));
                     } else {
-                        inputs.add(IngredientSpec.consumed(flKey, flIn.amount));
+                        inputs.add(IngredientSpec.consumed(flKey, flIn.amount).withConsumptionChance(r.getFluidInputChance(flIdx)));
                     }
                     if (diffAmtSpecs != null && !diffAmtSpecs.isEmpty()) {
                         if (diffAltSpecIndices == null) {

@@ -50,7 +50,9 @@ final class FluidContainers {
         int wantCells = drainCellTarget(stage, 0, false);
         boolean allowStandardCells = !consumesUncoveredFluid
                 && stage.recipe.producesFluid()
-                && isStageOutputFluidThousandMultiple(stage.recipe);
+                && (isStageOutputFluidThousandMultiple(stage.recipe)
+                || ("railcraft:coke_oven".equals(stage.recipe.machineId)
+                    && stage.recipe.primaryOutput.isFluid() && stage.expectedOutputCount >= 1000));
         boolean allowBuckets = allowStandardCells && canAnyBucketAcceptStageOutputFluids(stage.recipe);
         addEmptyFluidContainerDeficits(mc, deficits, wantCells,
                 allowStandardCells && acceptsStandardCell(stage.recipe), allowBuckets);

@@ -47,6 +47,7 @@ import com.gtnhrts.production.recipe.ProductionPlan;
 import com.gtnhrts.production.recipe.ProductionPlanner;
 import com.gtnhrts.production.recipe.ProductionQueue;
 import com.gtnhrts.production.recipe.QueuePlanCache;
+import com.gtnhrts.production.recipe.StationDiagnostics;
 import com.gtnhrts.production.recipe.ToolReplacement;
 import com.gtnhrts.ui.island.MuoniumIslandBridge;
 import com.gtnhrts.ui.screen.Builder3DHud;
@@ -151,6 +152,70 @@ public final class TaskManager {
             if (result != null) result.cancel(false);
         }
     }
+    private final TaskReportMemory stoppedReport = new TaskReportMemory();
+    private TaskReport replanningReport;
+    private IExecutionStep liveAction;
+    private String liveActionName;
+    private enum PlayerWait { CONTAINER, HOTBAR }
+    private PlayerWait waitingForPlayer;
+
+    public void reportProblem(String name, String step, String reason) {
+        var nav = NavigationEngine.get();
+        String route = nav.getState() == NavigationEngine.State.FAILED ? nav.routeDescription() : "";
+        stoppedReport.remember(TaskReport.problem(TaskReport.State.FAILED, name, step, reason, route),
+                null, System.currentTimeMillis());
+    }
+
+    /** Called on the client thread by the island and the commander's status bar. */
+    public TaskReport taskReport() {
+        TaskReport current = currentTaskReport();
+        if (waitingForPlayer == null || current != null && (current.stopped() || current.state() == TaskReport.State.PAUSED))
+            return current;
+        boolean hotbar = waitingForPlayer == PlayerWait.HOTBAR;
+        return new TaskReport(TaskReport.State.WAITING,
+                current == null ? RtsI18n.zhEn("自动操作", "Automation") : current.task(),
+                current == null ? "" : current.step(),
+                hotbar ? RtsI18n.zhEn("没有空的快捷栏格子可临时使用工具", "No hotbar slot available for the tool")
+                        : RtsI18n.zhEn("正在等待玩家结束容器交互", "Waiting for player inventory interaction"),
+                hotbar ? RtsI18n.zhEn("腾出一个快捷栏格子后自动继续", "Free one hotbar slot to continue")
+                        : RtsI18n.zhEn("关闭背包或容器界面，稍后自动继续", "Close the inventory or container to resume automatically"), "");
+    }
+
+    private TaskReport currentTaskReport() {
+        if (activeJob != null) return activeJob.taskReport();
+        if (pendingPlan != null) {
+            if (replanningReport != null) return replanningReport;
+            var request = pendingPlan;
+            String task = request.target == null ? RtsI18n.zhEn("合成规划", "Craft plan") : request.target.displayName;
+            String step = request.result == null ? RtsI18n.zhEn("正在扫描可用工作站", "Scanning stations")
+                    : RtsI18n.zhEn("正在核对配方树与库存", "Checking recipe tree and stock");
+            return new TaskReport(TaskReport.State.WORKING, task, step, "", "", "");
+        }
+        if (activeChestIndex != null && !activeChestIndex.isDone())
+            return new TaskReport(TaskReport.State.WORKING, RtsI18n.zhEn("扫描仓储", "Scan storage"),
+                    activeChestIndex.getStatusText(), "", "", "");
+        if (liveAction != null) return new TaskReport(TaskReport.State.WORKING, liveActionName,
+                liveAction.getStatusText(), "", "", "");
+        var nav = NavigationEngine.get();
+        if (nav.isBusy()) {
+            var miner = MiningManager.get().getMiner();
+            String what = miner.isActive() ? RtsI18n.zhEn("挖矿", "Mining") : RtsI18n.zhEn("导航", "Navigation");
+            String step = nav.getState() == NavigationEngine.State.CALCULATING
+                    ? RtsI18n.zhEn("计算路线", "Finding route") : RtsI18n.zhEn("前往目标", "Walking to target");
+            return new TaskReport(TaskReport.State.WORKING, what, step, nav.routeDescription(), "", "");
+        }
+        if (MiningManager.get().getMiner().isActive() || CropsNhAutoController.get().isActive()
+                || BeeBreedingAutoController.get().isActive()) return null; // The live activity has its own island summary.
+        TaskReport stopped = stoppedReport.read(System.currentTimeMillis(),
+                id -> ProductionQueue.get().findByEntryId(id) != null);
+        if (stopped != null) return stopped;
+        if (nav.getState() == NavigationEngine.State.FAILED && nav.hasRecentFailure()) {
+            return TaskReport.problem(TaskReport.State.FAILED, RtsI18n.zhEn("寻路", "Navigation"),
+                    nav.routeDescription(), nav.getLastFailureReason(), "");
+        }
+        return null;
+    }
+
     private boolean runningQueue;
     private int activeQueueEntryIndex = -1;
     private String activeQueueEntryId;
@@ -625,6 +690,7 @@ public final class TaskManager {
 
     /** 新单、人工恢复或结束时重置。自动重算要保留整单的尝试次数和已核实的缺口。 */
     private void resetOrderRetries() {
+        replanningReport = null;
         activeJobAutoReplanCount = 0;
         activeJobChancedReplanCount = 0;
         activeJobGuiClosedReplanCount = 0;
@@ -659,6 +725,7 @@ public final class TaskManager {
     }
 
     private boolean beginRecovery(Minecraft mc, JobRecoveryManager.RecoverySnapshot snap) {
+        stoppedReport.clear();
         if (!snap.inFlightMachines.isEmpty()) {
             StationRegistry.get().scanAroundPlayer();
             pendingResumeSnapshot = snap;
@@ -710,6 +777,7 @@ public final class TaskManager {
                 : request.entry.getCount(), request.pins);
         if (request.entry != null && ProductionQueue.get().getLastDiagnosticEntry() == request.entry)
             ProductionQueue.get().clearLastDiagnosticPlan();
+        replanningReport = null;
         activeJob = new ProductionJob(plan, activeOrder.confirmedRecipes);
         activeJob.setPlanSource(planSource(request));
         rememberOrder(mc, checkpointJob());
@@ -1124,6 +1192,8 @@ public final class TaskManager {
         }
 
         ProductionQueue.QueueEntry entry = ProductionQueue.get().getEntries().get(index);
+        stoppedReport.clear();
+        replanningReport = null;
         JobRecoveryManager.RecoverySnapshot saved = heldOrders.get(entry.entryId);
         if (saved == null) saved = JobRecoveryManager.get().load(mc);
         if (saved != null && entry.entryId.equals(saved.entryId) && entry.target.equals(saved.target)) {
@@ -1171,6 +1241,13 @@ public final class TaskManager {
     }
 
     private void logPlanningFailure(PendingQueuePlan request, String reason, Throwable error, ProductionPlan plan) {
+        String entry = request.entry == null ? null : request.entry.entryId;
+        int count = request.count > 0 ? request.count : request.entry != null ? request.entry.getCount() : Math.max(1, request.cap);
+        stoppedReport.remember(TaskReport.planning(request.target, count, plan, reason, entry != null,
+                        recipe -> request.origin == null ? "" : StationDiagnostics.explain(recipe,
+                                StationRegistry.get().getDiscoveredStationsForManagement(request.origin),
+                                StorageAccessConfig.get(), request.origin)),
+                entry, System.currentTimeMillis());
         FailureLog.record(Minecraft.getMinecraft(), "合成规划", "order=" + request.target.displayName
                 + " x" + request.count + " stations=" + request.stationCount + " retries=" + request.retries
                 + (request.projection == null ? "" : " projection=" + request.projection.pos), reason, error,
@@ -1334,6 +1411,7 @@ public final class TaskManager {
         if (ProductionQueue.get().getLastDiagnosticEntry() == entry) ProductionQueue.get().clearLastDiagnosticPlan();
         activeJobIsForProjection = false;
         resetOrderRetries();
+        ProductionQueue.get().flushQueue();
         activeOrder = JobRecoveryManager.RecoverySnapshot.beginOrder(mc, entry.target, entry.getCount(), runningQueue,
                 request.pins).bind(entry.entryId);
         activeJob = new ProductionJob(plan);
@@ -1372,6 +1450,10 @@ public final class TaskManager {
     }
 
     public void stopAll(boolean notify) {
+        stoppedReport.clear();
+        replanningReport = null;
+        waitingForPlayer = null;
+        liveAction = null;
         nextRequestedEntryId = null;
         Minecraft mc = Minecraft.getMinecraft();
         boolean wasAutoActive = isAutoControlActive();
@@ -1540,10 +1622,14 @@ public final class TaskManager {
     }
 
     private IExecutionStep.Status tickAction(Minecraft mc, IExecutionStep step, String type) {
+        liveAction = step;
+        liveActionName = type;
         IExecutionStep.Status result;
         try {
             result = step.tick(mc);
         } catch (RuntimeException | LinkageError error) {
+            liveAction = null;
+            reportProblem(type, FailureLog.describe(step::getStatusText), error.getMessage());
             FailureLog.record(mc, type, step.getClass().getSimpleName(), error.getMessage(), error);
             throw error;
         }
@@ -1552,8 +1638,14 @@ public final class TaskManager {
                     : step instanceof StorageDepositAction deposit ? deposit.getChestPos()
                     : step instanceof StructureLibAutoBuildAction build ? build.getControllerPos()
                     : step instanceof MineBlockAction mine ? mine.getPos() : getHighlightedTarget();
+            reportProblem(type, TaskReport.join(FailureLog.describe(step::getStatusText), TaskReport.position(pos)),
+                    step.getFailureReason());
             FailureLog.record(mc, type, step.getClass().getSimpleName() + (pos == null ? "" : " target=" + pos)
                     + " " + FailureLog.describe(step::getStatusText), step.getFailureReason());
+        }
+        if (result == IExecutionStep.Status.FAILED || result == IExecutionStep.Status.DONE) {
+            liveAction = null;
+            if (result == IExecutionStep.Status.DONE) stoppedReport.clearTemporary();
         }
         return result;
     }
@@ -1581,6 +1673,7 @@ public final class TaskManager {
             return;
         }
         wasInWorld = true;
+        waitingForPlayer = null;
 
         PuzzleController.get().tick(mc);
         if (PuzzleController.get().running()) {
@@ -1607,6 +1700,7 @@ public final class TaskManager {
 
         // 2b. 每 5 tick 将客户端虚影投影及精准拆除队列与实时世界方块状态对账同步
         projectionTickCounter++;
+        if (projectionTickCounter % 20 == 0) ProductionQueue.get().flushQueue();
         if (projectionTickCounter % 5 == 0) {
             ProjectionManager.get().reconcileWithWorld(mc.theWorld);
             DemolitionManager.get().reconcileWithWorld(mc.theWorld);
@@ -1617,9 +1711,12 @@ public final class TaskManager {
                 || activeCleanupOrRecovery != null || activeDirectPut != null)
                 && HeadlessContainerHelper.shouldYieldContainerActions(mc)) {
             NavigationEngine.get().input().stopAll(mc);
+            waitingForPlayer = PlayerWait.CONTAINER;
             setNotice(RtsI18n.zhEn("等待玩家完成容器交互", "Waiting for player container interaction"));
             return;
         }
+        // A cancelled action will no longer be ticked. Only expose actions that are still running.
+        liveAction = null;
         if (activeBlueprintRead != null) {
             IExecutionStep.Status state = tickAction(mc, activeBlueprintRead, "蓝图读取");
             setNotice(state == IExecutionStep.Status.FAILED
@@ -1781,6 +1878,7 @@ public final class TaskManager {
                     rememberOrder(mc, checkpointJob());
                 }
             } catch (ProductionHotbar.SlotNeeded wait) {
+                waitingForPlayer = PlayerWait.HOTBAR;
                 NavigationEngine.get().input().stopAll(mc);
                 setNotice(RtsI18n.zhEn("请腾出一个快捷栏格子以临时使用工具，随后自动继续",
                         "Free a hotbar slot to use a tool; production will resume"));
@@ -1875,10 +1973,14 @@ public final class TaskManager {
                     else if (retryGui) activeJobGuiClosedReplanCount++;
                     else activeJobAutoReplanCount++;
                     GtnhRtsMod.LOG.info("[CraftPlan] Rechecking {} after failure: {}", activeOrder.target, rawFailReason);
+                    replanningReport = activeJob.taskReport().retry(activeJobAutoReplanCount
+                            + activeJobChancedReplanCount + activeJobGuiClosedReplanCount);
                     retryFromInventory(mc);
                     if (retryInputs && pendingPlan != null) pendingPlan.previousInputStall = rawFailReason;
                     return;
                 }
+                stoppedReport.remember(activeJob.taskReport(), activeJobIsForProjection ? null : activeQueueEntryId,
+                        System.currentTimeMillis());
                 GtnhRtsMod.LOG.warn("[CraftPlan] Holding order {} (completed={}/{}, running={}, GUI retries={}, "
                                 + "material retries={}, chance retries={}): {}", activeOrder.target,
                         activeJob.getCompletedStageCount(), activeJob.getPlan().stages.size(),
@@ -2383,6 +2485,8 @@ public final class TaskManager {
             return;
         }
         activeOrder = JobRecoveryManager.RecoverySnapshot.beginOrder(mc, plan.target, plan.targetCount, false, request.pins);
+        replanningReport = null;
+        stoppedReport.clear();
         activeJob = new ProductionJob(plan, request.recovery == null ? Collections.emptyMap() : request.recovery.confirmedRecipes);
         activeJob.setPlanSource(planSource(request));
         next.setStatus(GhostProjection.Status.CRAFTING, RtsI18n.tr("gtnhrts.projection.status.crafting", "Auto-crafting"));

@@ -156,6 +156,7 @@ public final class StorageCacheStore {
                     iTag.setInteger("m", ie.getKey().meta);
                     iTag.setString("d", ie.getKey().displayName != null ? ie.getKey().displayName : "");
                     iTag.setInteger("c", ie.getValue());
+                    if (ie.getKey().remainingCraftUses >= 0) iTag.setInteger("uses", ie.getKey().remainingCraftUses);
                     if (!ie.getKey().oreTags.isEmpty()) {
                         NBTTagList oreList = new NBTTagList();
                         for (String ore : ie.getKey().oreTags) {
@@ -272,7 +273,8 @@ public final class StorageCacheStore {
                             }
                         }
                         ItemKey k = hydrateItemKeyWithFallback(id, meta, disp, persistedOres);
-                        map.merge(k, count, (a, b) -> (int) Math.min(1_000_000_000L, (long) a + b));
+                        if (iTag.hasKey("uses", Constants.NBT.TAG_INT)) k = k.withCraftUses(iTag.getInteger("uses"));
+                        ItemKey.mergeStock(map, k, count);
                     }
                 }
                 contentsOut.put(pos, new LinkedHashMap<>(map));

@@ -6,6 +6,7 @@ import com.gtnhrts.production.recipe.ItemKey;
 import com.gtnhrts.production.recipe.ProductionPlan;
 import com.gtnhrts.production.recipe.ProductionPlanner;
 import com.gtnhrts.world.BlockPos3;
+import com.gtnhrts.client.RtsI18n;
 import com.gtnhrts.world.GtMachineInspector;
 import com.gtnhrts.RtsConfig;
 import com.gtnhrts.world.StationRegistry;
@@ -73,6 +74,23 @@ final class MachineDispatch {
     boolean waitingForPeer;
     private ProductionPlan.PlannedStage blockedStage;
     private WorldStation blockedCandidate;
+    private boolean blockedByPort;
+
+    TaskReport waitReport(String target, int stages, long remaining, boolean timedOut) {
+        if (blockedStage == null || blockedCandidate == null) return null;
+        boolean cooldown = retryAfter.containsKey(blockedCandidate.pos);
+        String reason = blockedByPort ? RtsI18n.zhEn("共用的输入或输出端口仍被占用", "A shared input or output port is occupied")
+                : cooldown ? RtsI18n.zhEn("机器刚刚交互失败，正在等待重试", "Waiting to retry a machine interaction")
+                : RtsI18n.zhEn("可用机器仍有运行信号", "Compatible machine still signals activity");
+        String hint = blockedByPort ? RtsI18n.zhEn("核对共墙控制器和总线绑定，检查并联机器是否还在工作",
+                "Check shared controller and bus bindings and other active machines")
+                : RtsI18n.zhEn("检查这台机器是否在加工其他订单，确认输入和输出没有堵塞",
+                "Check other jobs on this machine and whether its inputs or outputs are blocked");
+        String clock = timedOut ? RtsI18n.zhEn("等待空闲机器超时", "Machine wait timed out")
+                : RtsI18n.zhEn("还有 " + remaining + " 秒超时", "Timeout in " + remaining + "s");
+        return new TaskReport(timedOut ? TaskReport.State.HELD : TaskReport.State.WAITING, target,
+                TaskReport.stage(blockedStage, stages, blockedCandidate), reason, hint, clock);
+    }
 
     void beginDispatch(long now) {
         tick = now;
@@ -233,6 +251,8 @@ final class MachineDispatch {
             waitingForPeer = true;
             blockedStage = s;
             blockedCandidate = busyCandidate;
+            // Occupied ports also include the candidate's own ports while it is running or cooling down.
+            blockedByPort = usesOccupiedPort(busyCandidate, busyPorts) && !externallyBusy(busyCandidate, liveWorld);
         }
         return best;
     }
@@ -249,7 +269,7 @@ final class MachineDispatch {
 
     MultiblockBatch planGroup(ProductionPlan.PlannedStage stage, WorldStation assigned, BlockPos3 feet) {
         if (assigned == null || assigned.type != StationType.GT_MULTIBLOCK || stage.recipe.primaryOutput.isFluid()
-                || stage.batches < 1) return null;
+                || stage.recipe.isTreeFarm() || stage.batches < 1) return null;
         boolean canSplit = MultiblockBatch.canSplitInputs(stage);
         World world = Minecraft.getMinecraft().theWorld;
         var stations = StationRegistry.get().getStationsOfType(StationType.GT_MULTIBLOCK);

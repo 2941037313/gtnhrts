@@ -402,6 +402,13 @@ public final class StorageFetchAction implements IExecutionStep {
     }
 
     public int getRequestingStage() { return requestingStage; }
+
+    public String requestedMaterial() {
+        for (var entry : remainingToTake.entrySet()) {
+            if (entry.getValue() > 0) return com.gtnhrts.production.execution.TaskReport.amount(entry.getKey(), entry.getValue());
+        }
+        return "";
+    }
     public boolean stoppedByInventorySpace() { return stoppedByInventorySpace; }
 
     public boolean canTryOtherStorage() {

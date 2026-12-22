@@ -14,6 +14,24 @@ public final class IngredientSpec {
 
     public final List<ItemKey> alternatives;
     public final int count;
+    /** GT basis points per batch. A chance of zero still requires the ingredient to start. */
+    public final int consumptionChance;
+
+    public IngredientSpec withConsumptionChance(int chance) {
+        if (chance < 0 || chance > 10000) chance = 10000;
+        return chance == consumptionChance ? this : new IngredientSpec(alternatives, count, nonConsumed,
+                isProgrammedCircuit, circuitNumber, label, chance);
+    }
+
+    int plannedAmount(int batches, int available, boolean bounded) {
+        int full = Math.multiplyExact(count, batches);
+        if (!bounded || nonConsumed || consumptionChance >= 10000 || batches <= 1 || count == 0) return full;
+        if (consumptionChance == 0) return count;
+        // One complete batch must be present. Use existing reserves up to worst case, then
+        // provision expected consumption if the normal completely backed route failed.
+        int provision = 1 + (int) (((long) (batches - 1) * consumptionChance + 9999) / 10000);
+        return count * Math.min(batches, Math.max(provision, Math.max(0, available) / count));
+    }
     public final boolean nonConsumed;
     public final boolean isProgrammedCircuit;
     public final int circuitNumber;
@@ -25,6 +43,12 @@ public final class IngredientSpec {
 
     public IngredientSpec(List<ItemKey> alternatives, int count, boolean nonConsumed,
                           boolean isProgrammedCircuit, int circuitNumber, String label) {
+        this(alternatives, count, nonConsumed, isProgrammedCircuit, circuitNumber, label, 10000);
+    }
+
+    private IngredientSpec(List<ItemKey> alternatives, int count, boolean nonConsumed,
+                           boolean isProgrammedCircuit, int circuitNumber, String label, int chance) {
+        this.consumptionChance = chance;
         this.alternatives = alternatives == null
                 ? Collections.emptyList()
                 : Collections.unmodifiableList(new ArrayList<>(alternatives));
@@ -154,6 +178,6 @@ public final class IngredientSpec {
     @Override
     public String toString() {
         if (isProgrammedCircuit) return "Circuit #" + circuitNumber;
-        return (nonConsumed ? "[Tool/Catalyst] " : count + "x ") + label;
+        return (nonConsumed ? "[Tool/Catalyst] " : count + "x ") + label + (consumptionChance < 10000 ? " (" + consumptionChance / 100.0 + "%)" : "");
     }
 }

@@ -243,7 +243,8 @@ public final class PinnedRecipeSpec {
         }
         Collections.sort(choices);
         return ingredient.count + "/" + ingredient.nonConsumed + "/" + ingredient.isProgrammedCircuit + "/"
-                + ingredient.circuitNumber + "/" + joinSignatureParts(choices);
+                + ingredient.circuitNumber + "/" + joinSignatureParts(choices)
+                + (ingredient.consumptionChance < 10000 ? "/chance=" + ingredient.consumptionChance : "");
     }
 
     private static String joinSignatureParts(List<String> parts) {
@@ -305,7 +306,7 @@ public final class PinnedRecipeSpec {
                 newInputs.add(new IngredientSpec(
                         Collections.singletonList(locked), sp.count, sp.nonConsumed,
                         sp.isProgrammedCircuit, sp.circuitNumber,
-                        locked.displayName != null && !locked.displayName.isEmpty() ? locked.displayName : sp.label));
+                        locked.displayName != null && !locked.displayName.isEmpty() ? locked.displayName : sp.label).withConsumptionChance(sp.consumptionChance));
                 changed = true;
             } else {
                 newInputs.add(sp);
@@ -646,7 +647,7 @@ public final class PinnedRecipeSpec {
                         ? lockedKey.displayName : sp.label;
                 narrowedInputs.add(new IngredientSpec(
                         Collections.singletonList(lockedKey), sp.count, sp.nonConsumed,
-                        sp.isProgrammedCircuit, sp.circuitNumber, lbl));
+                        sp.isProgrammedCircuit, sp.circuitNumber, lbl).withConsumptionChance(sp.consumptionChance));
                 changed = true;
             } else {
                 narrowedInputs.add(sp);

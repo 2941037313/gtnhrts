@@ -68,6 +68,11 @@ final class FluidCellBootstrap {
                 attempts.add(want);
             }
         }
+        // A single partial cell is sufficient for the final fractional draw when fixed buckets
+        // are available. Try it after a failed full reserve, even with less than 12 cells' materials.
+        if (existingUfcOnly == 0 && !attempts.contains(1) && stages.stream().anyMatch(s ->
+                "railcraft:coke_oven".equals(s.recipe.machineId) && s.recipe.primaryOutput.isFluid()
+                        && s.expectedOutputCount % 1000 != 0)) attempts.add(1);
         return attempts;
     }
 

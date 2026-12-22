@@ -13,6 +13,7 @@ import com.gtnhrts.api.ui.RtsUiApi;
 import com.gtnhrts.client.RtsI18n;
 import com.gtnhrts.client.RtsKeyHandler;
 import com.gtnhrts.production.execution.TaskManager;
+import com.gtnhrts.production.execution.TaskReport;
 import com.gtnhrts.ui.glass.UiScaleFrame;
 import cpw.mods.fml.common.Loader;
 import net.minecraft.client.Minecraft;
@@ -205,7 +206,8 @@ public final class MuoniumIslandBridge {
 
         RtsSummarySnapshot liveSummary = captureLiveRtsSummary();
         boolean hasMusic = hasCurrentMusicTrack();
-        RotationPage page = currentActivePage(now, hasMusic, liveSummary.taskActive || isTaskRunningOrPaused());
+        RotationPage page = liveSummary.report != null && liveSummary.report.alert()
+                ? RotationPage.RTS_QUEUE : currentActivePage(now, hasMusic, liveSummary.taskActive || isTaskRunningOrPaused());
         try {
             boolean moving = false;
             if (mSampleMoving != null) {
@@ -447,6 +449,8 @@ public final class MuoniumIslandBridge {
         public final int modeId;
         public final boolean taskActive;
         public final boolean taskPaused;
+        public final TaskReport report;
+        public final String stages;
         public final double progress;
 
         public RtsSummarySnapshot(String title, String sub, String idleTitle, String idleSub,
@@ -456,6 +460,14 @@ public final class MuoniumIslandBridge {
 
         public RtsSummarySnapshot(String title, String sub, String idleTitle, String idleSub,
                                   int modeId, boolean taskActive, boolean taskPaused, double progress) {
+            this(title, sub, idleTitle, idleSub, modeId, taskActive, taskPaused, progress, null, "");
+        }
+
+        private RtsSummarySnapshot(String title, String sub, String idleTitle, String idleSub,
+                                   int modeId, boolean taskActive, boolean taskPaused, double progress,
+                                   TaskReport report, String stages) {
+            this.report = report;
+            this.stages = stages;
             this.title = title != null ? title : "GTNH-RTS";
             this.sub = sub != null ? sub : "";
             this.idleTitle = idleTitle != null ? idleTitle : RtsI18n.zhEn("GTNH-RTS 就绪", "GTNH-RTS Ready");
@@ -491,27 +503,16 @@ public final class MuoniumIslandBridge {
         String[] idle = buildIdleRtsSummary();
         try {
             CraftingUiApi.ActiveJobSnapshot job = RtsUiApi.crafting().getActiveJob();
-            if (job != null && job.active) {
-                int pct = job.totalStages > 0 ? Math.min(100, (job.completedStages * 100) / job.totalStages) : 0;
-                double progress = job.totalStages > 0 ? Math.min(1.0, (double) job.completedStages / job.totalStages) : 0.0;
-                boolean paused = job.isPausedOrSuspended();
-                String title = "[RTS] " + trim(job.targetName, 16) + " x" + job.targetCount;
-                String sub;
-                if (job.furnaceReadyForResume) {
-                    String stopKey = RtsKeyHandler.stopAllKeyLabel();
-                    sub = RtsI18n.zhEn("烧制完成 · 按[" + stopKey + "]继续", "Smelting Done · Press [" + stopKey + "]");
-                } else if (job.furnaceSuspended) {
-                    sub = RtsI18n.zhEn("等待烧制 ", "Smelting ") + pct + "% " + job.completedStages + "/" + job.totalStages;
-                } else if (job.userPaused) {
-                    sub = RtsI18n.zhEn("已暂停 ", "Paused ") + pct + "% " + job.completedStages + "/" + job.totalStages;
-                } else {
-                    sub = pct + "% " + job.completedStages + "/" + job.totalStages
-                            + (job.runningMachineCount > 0
-                            ? RtsI18n.zhEn(" · 并行" + job.runningMachineCount + "台", " · " + job.runningMachineCount + " parallel")
-                            : "");
-                }
-                return new RtsSummarySnapshot(title, sub, idle[0], idle[1],
-                        RtsSummarySnapshot.MODE_CRAFTING, true, paused, progress);
+            TaskReport report = TaskManager.get().taskReport();
+            if (report != null) {
+                boolean crafting = job != null && job.active;
+                boolean paused = report.stopped() || report.state() == TaskReport.State.PAUSED
+                        || (crafting && job.isPausedOrSuspended());
+                double progress = crafting && job.totalStages > 0 ? (double) job.completedStages / job.totalStages : 0;
+                String stages = crafting ? job.completedStages + "/" + job.totalStages : "";
+                return new RtsSummarySnapshot(report.heading(), report.subtitle(), idle[0], idle[1],
+                        crafting ? RtsSummarySnapshot.MODE_CRAFTING : RtsSummarySnapshot.MODE_RECENT_NOTICE,
+                        !report.stopped(), paused, progress, report, stages);
             }
 
             AiUiApi.AiStateSnapshot ai = RtsUiApi.ai().getState();

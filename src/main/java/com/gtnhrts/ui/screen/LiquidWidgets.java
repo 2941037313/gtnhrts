@@ -47,6 +47,7 @@ public final class LiquidWidgets {
         public final Runnable onLeftClick;
         public final Runnable onRightClick;
         public final Runnable onMiddleClick;
+        private java.util.function.BiPredicate<Integer, Integer> shape;
 
         public HitZone(int x, int y, int w, int h, Runnable onLeftClick, Runnable onRightClick) {
             this(x, y, w, h, onLeftClick, onRightClick, null);
@@ -60,7 +61,8 @@ public final class LiquidWidgets {
         }
 
         public boolean contains(int mx, int my) {
-            return mx >= x && mx < x + w && my >= y && my < y + h;
+            return mx >= x && mx < x + w && my >= y && my < y + h
+                    && (shape == null || shape.test(mx, my));
         }
     }
 
@@ -622,10 +624,14 @@ public final class LiquidWidgets {
 
         float maxTextW = Math.max(80.0f, Math.min(280.0f, vw - 36.0f));
         String t1 = fMain.trim(deferredTooltipText, maxTextW);
-        String t2 = hasSub ? fSub.trim(deferredTooltipSub, maxTextW) : "";
-        double contentW = hasSub ? Math.max(fMain.width(t1), fSub.width(t2)) : fMain.width(t1);
+        String[] details = hasSub ? deferredTooltipSub.split("\\R", 8) : new String[0];
+        double contentW = fMain.width(t1);
+        for (int i = 0; i < details.length; i++) {
+            details[i] = fSub.trim(details[i], maxTextW);
+            contentW = Math.max(contentW, fSub.width(details[i]));
+        }
         int tw = (int) Math.ceil(contentW) + 18;
-        int th = hasSub ? 38 : 24;
+        int th = 24 + 14 * details.length;
 
         int tx = deferredTooltipX + 10;
         int ty = deferredTooltipY + 14;
@@ -638,7 +644,7 @@ public final class LiquidWidgets {
                 pal.dark ? 0.50f : 0.22f, 14.0f, 4.0f, 0f, -1f);
         if (hasSub) {
             fMain.draw(t1, tx + 9, ty + 5, pal.ink);
-            fSub.draw(t2, tx + 9, ty + 20, pal.muted);
+            for (int i = 0; i < details.length; i++) fSub.draw(details[i], tx + 9, ty + 20 + 14 * i, pal.muted);
         } else {
             fMain.draw(t1, tx + 9, ty + (th - fMain.height()) * 0.5, pal.ink);
         }
@@ -748,6 +754,13 @@ public final class LiquidWidgets {
             return true;
         }
         return false;
+    }
+
+    void addShapedHit(int x, int y, int w, int h, Runnable left, Runnable right,
+                      java.util.function.BiPredicate<Integer, Integer> shape) {
+        HitZone zone = new HitZone(x, y, w, h, left, right);
+        zone.shape = shape;
+        hits.add(zone);
     }
 
     public void addHit(int x, int y, int w, int h, Runnable left, Runnable right, Runnable middle) {
