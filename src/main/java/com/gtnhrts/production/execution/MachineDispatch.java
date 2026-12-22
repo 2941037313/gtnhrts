@@ -267,7 +267,17 @@ final class MachineDispatch {
                 group.add(other);
             }
         }
-        return group.size() > 1 ? new MultiblockBatch(stage, group) : null;
+        // Do not request fractional pours. Reduce the number of independently fed
+        // machines before fetching, retaining all peers that share the same feeds.
+        while (group.size() > 1) {
+            MultiblockBatch batch = new MultiblockBatch(stage, group);
+            if (!batch.needsSingleFeed(stage)) return batch;
+            int index = group.size() - 1;
+            while (index > 0 && MultiblockBatch.sameFeeds(assigned, group.get(index))) index--;
+            if (index <= 0) break;
+            group.remove(index);
+        }
+        return null;
     }
 
     private Set<BlockPos3> occupiedMultiblockPorts(List<WorldStation> stations, World world) {

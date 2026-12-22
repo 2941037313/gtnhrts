@@ -67,6 +67,7 @@ final class FurnaceRecipeReader {
     static void collect(List<IndexedFurnace> list, List<RecipeStep> out) {
         if (list == null || list.isEmpty()) return;
         int limit = Math.min(256, list.size());
+        if (list.size() > limit) InGameRecipeSource.reportLimit("furnace recipes", limit, list.size());
         int cookTicks = CutCornersFurnaceTiming.currentTicks();
         for (IndexedFurnace entry : list.subList(0, limit)) {
             ItemKey inKey = ItemKeyAdapter.fromStack(entry.input);

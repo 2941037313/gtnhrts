@@ -193,6 +193,11 @@ public final class ProductionPlanner {
             return state.finishPlan(target, count, solvedTree, autoFluidCellKey, initialCopy, availableStations, recipeSource);
         }
 
+        String limit = state.limitReason();
+        if (!limit.isEmpty() && (precomputedDiagTree == null || !precomputedDiagTree.missing || precomputedDiagTree.hasUnverifiedBranch)) {
+            return ProductionPlan.fail(target, count, initialCopy, List.of(),
+                    precomputedDiagTree == null ? null : precomputedDiagTree.unverifiedRoute(), limit);
+        }
         return PlanDiagnostics.failure(target, count, needed, produceAdditional, initialCopy, precomputedDiagTree);
     }
 

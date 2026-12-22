@@ -84,7 +84,13 @@ final class CraftingRecipeReader {
         Map<ItemMetaKey, Integer> preferredEndIdx = new HashMap<>();
         for (IRecipe recipe : recipes) {
             if (recipe == null) continue;
-            ItemStack out = recipe.getRecipeOutput();
+            ItemStack out;
+            try {
+                out = recipe.getRecipeOutput();
+            } catch (RuntimeException | LinkageError unsupported) {
+                com.gtnhrts.GtnhRtsMod.LOG.warn("[RecipeIndex] Cannot read output of {}", recipe.getClass().getName(), unsupported);
+                continue;
+            }
             if (out == null || out.getItem() == null || out.stackSize <= 0) continue;
             Item item = out.getItem();
             ItemMetaKey key = new ItemMetaKey(item, out.getItemDamage());
@@ -106,7 +112,7 @@ final class CraftingRecipeReader {
             List<IRecipe> byItem = craftByItem.computeIfAbsent(item, k -> new ArrayList<>(4));
             if (byItem.size() < MAX_CRAFT_RECIPES_PER_ITEM) {
                 byItem.add(recipe);
-            }
+            } else InGameRecipeSource.reportLimit("crafting wildcard", MAX_CRAFT_RECIPES_PER_ITEM, item);
             total++;
         }
         return total;
@@ -126,7 +132,10 @@ final class CraftingRecipeReader {
         }
         int added = 0;
         for (IRecipe recipe : list) {
-            if (added >= MAX_CRAFT_RECIPES_PER_ITEM) break;
+            if (added >= MAX_CRAFT_RECIPES_PER_ITEM) {
+                InGameRecipeSource.reportLimit("crafting outputs", MAX_CRAFT_RECIPES_PER_ITEM, list.size());
+                break;
+            }
             if (recipe == null) continue;
             ItemStack output = recipe.getRecipeOutput();
             if (output == null || output.stackSize <= 0) continue;

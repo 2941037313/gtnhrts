@@ -585,6 +585,10 @@ public final class ProductionJob {
             run.updateActivity(mc, jobTick);
         }
         if (!updateActiveSmelteryMelts(mc)) {
+            if (activeStep != null) {
+                activeStep.cancel(mc);
+                activeStep = null;
+            }
             return;
         }
 
@@ -844,6 +848,11 @@ public final class ProductionJob {
                 && wash.needsStorageSpace()) {
             wash.cancel(mc);
             offloadAndResume(mc, wash, wash.getStation());
+            return;
+        }
+        if (st == IExecutionStep.Status.FAILED && activeStep instanceof TinkersCraftAction tinkers
+                && tinkers.needsStorageSpace() && stepToResume == null) {
+            offloadAndResume(mc, tinkers.resumeAfterDeposit(), tinkers.getStation());
             return;
         }
         if (st == IExecutionStep.Status.FAILED && activeStep instanceof CraftStationAction blocked

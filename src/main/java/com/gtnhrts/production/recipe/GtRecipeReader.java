@@ -49,8 +49,6 @@ final class GtRecipeReader {
             "gt.recipe.massfab",
             "gt.recipe.uuamplifier",
             "gt.recipe.disassembler",
-            "gt.recipe.researchstation",
-            "gt.recipe.fakeassemblyline",
             "gt.recipe.fakecuttingsaw",
             "gt.recipe.recycler"
     ));
@@ -106,7 +104,7 @@ final class GtRecipeReader {
                             List<IndexedGtRecipe> byItem = gtByItem.computeIfAbsent(item, k -> new ArrayList<>(4));
                             if (byItem.size() < 256) {
                                 byItem.add(entry);
-                            }
+                            } else InGameRecipeSource.reportLimit("GT wildcard", 256, item);
                             // 若机器产出装满流体的单元（例如单方块电解机 -> 氧气单元/氢气单元），
                             // 同时将其索引到对应流体名称名下，以便下游流体工序可直接倾倒使用。
                             if (!isCanner) {
@@ -148,7 +146,7 @@ final class GtRecipeReader {
     }
 
     static boolean skipsMap(String mapName) {
-        return SKIPPED_RECIPE_MAPS.contains(mapName);
+        return SKIPPED_RECIPE_MAPS.contains(mapName) || PinnedRecipeSpec.unsupportedDisplayMap(mapName);
     }
 
     static boolean isAvailable(String mapName, GTRecipe recipe, boolean isCauldronMap) {
@@ -157,6 +155,13 @@ final class GtRecipeReader {
         }
         if (Boolean.TRUE.equals(recipe.getMetadataOrDefault(GTRecipeConstants.LOW_GRAVITY, Boolean.FALSE))) {
             return false;
+        }
+        // Generic ItemKey matching cannot prove arbitrary exact NBT equality. Keep
+        // such inputs out of both the live recipe index and reachability graph.
+        if (recipe.isNBTSensitive && recipe.mInputs != null) {
+            for (ItemStack input : recipe.mInputs) {
+                if (input != null && input.hasTagCompound()) return false;
+            }
         }
         // 原料粉碎和玻璃熔化等正向配方也可能有 RECYCLE 标记。
         boolean recycling = Boolean.TRUE.equals(recipe.getMetadataOrDefault(GTRecipeConstants.RECYCLE, Boolean.FALSE));
@@ -498,7 +503,10 @@ final class GtRecipeReader {
         for (IndexedGtRecipe entry : sorted) {
             int cap = entry.outputIdx < 0 ? MAX_GT_FLUID_RECIPES_PER_MAP : MAX_GT_RECIPES_PER_MAP;
             int mapSoFar = perMapCount.getOrDefault(entry.recipeMapName, 0);
-            if (mapSoFar >= cap) continue;
+            if (mapSoFar >= cap) {
+                InGameRecipeSource.reportLimit("GT map " + entry.recipeMapName, cap, entry.outputIdx);
+                continue;
+            }
             GTRecipe r = entry.recipe;
 
             ItemKey matchedOutKey;
@@ -559,7 +567,11 @@ final class GtRecipeReader {
             }
 
             // 特殊槽位催化剂/工具输入（r.mSpecialItems：支持单个 ItemStack 或 ItemStack[]）
-            if (validInputs && r.mSpecialItems != null) {
+            List<ItemStack> controllerItems = Collections.emptyList();
+            if (validInputs && RecipeStep.requiresControllerItem(entry.recipeMapName)) {
+                controllerItems = extractSpecialItemStacks(r.mSpecialItems);
+                if (controllerItems.isEmpty()) continue;
+            } else if (validInputs && r.mSpecialItems != null) {
                 List<ItemStack> specialStacks = extractSpecialItemStacks(r.mSpecialItems);
                 if (!specialStacks.isEmpty()) {
                     if (specialStacks.size() == 1 && isGtProgrammedCircuit(specialStacks.get(0))) {
@@ -741,7 +753,7 @@ final class GtRecipeReader {
                     matchedOutKey,
                     primaryOutCount,
                     extras
-            ));
+            ).withControllerItems(controllerItems));
             if (!extraAltFluidInputVariants.isEmpty()) {
                 int vIdx = 0;
                 for (List<IngredientSpec> altInputs : extraAltFluidInputVariants) {
@@ -764,7 +776,7 @@ final class GtRecipeReader {
                             matchedOutKey,
                             primaryOutCount,
                             extras
-                    ));
+                    ).withControllerItems(controllerItems));
                 }
             }
             perMapCount.put(entry.recipeMapName, mapSoFar + 1);

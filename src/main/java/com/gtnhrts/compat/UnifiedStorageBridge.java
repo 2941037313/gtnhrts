@@ -998,7 +998,7 @@ public final class UnifiedStorageBridge {
         try {
             Object targetAeStack = findAeStackInOpenMonitorable(mc, open, wanted, remainingUnits, permitted);
             if (targetAeStack == null) return false;
-            if (fullStack && remainingUnits > 0 && Ae2Withdrawal.requiresRealStack(wanted)) {
+            if (fullStack && remainingUnits > 0) {
                 Method getItem = GtMachineInspector.ReflectionCache.findMethod(targetAeStack.getClass(), "getItemStack");
                 ItemStack actual = getItem == null ? null : (ItemStack) getItem.invoke(targetAeStack);
                 if (actual == null) return false;

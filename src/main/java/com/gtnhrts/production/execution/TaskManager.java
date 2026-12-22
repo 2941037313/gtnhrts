@@ -154,6 +154,7 @@ public final class TaskManager {
     private boolean runningQueue;
     private int activeQueueEntryIndex = -1;
     private String activeQueueEntryId;
+    private String nextRequestedEntryId;
 
     /** 可无头测试的纯 Java 并发队列派发策略（零 Minecraft 运行时依赖）。 */
     public static final class QueueDispatchLogic {
@@ -959,6 +960,7 @@ public final class TaskManager {
                 == QueueDispatchLogic.EnqueueDecision.APPEND_TO_RUNNING_QUEUE) {
             runningQueue = true;
             ProductionQueue.QueueEntry queued = ProductionQueue.get().getEntries().get(index);
+            if (!queued.entryId.equals(activeQueueEntryId)) nextRequestedEntryId = queued.entryId;
             String qmsg = RtsI18n.zhEn(
                     "当前任务运行中，已开启队列自动衔接（排队共 " + ProductionQueue.get().size() + " 项，包含 "
                             + queued.target.displayName + " ×" + queued.getCount() + "）",
@@ -1010,8 +1012,15 @@ public final class TaskManager {
             sendChat(EnumChatFormatting.AQUA + "[GTNH-RTS] " + qmsg);
             return true;
         }
-        runningQueue = true;
+        runningQueue = StopAndRecoveryPolicy.shouldAutoAdvanceAfterSingleEntryStart(false);
         return launchQueueEntry(idx, true);
+    }
+
+    private int nextQueuedIndex(int removedIndex) {
+        var queue = ProductionQueue.get();
+        int requested = nextRequestedEntryId == null ? -1 : queue.indexOfEntryId(nextRequestedEntryId);
+        nextRequestedEntryId = null;
+        return requested >= 0 ? requested : QueueDispatchLogic.nextIndexAfterRemoving(removedIndex, queue.size());
     }
 
     public void discardProductionEntry(String entryId) {
@@ -1025,11 +1034,12 @@ public final class TaskManager {
         if (queue.isEmpty()) runningQueue = false;
         else if (cancelled && advance) {
             runningQueue = true;
-            launchQueueEntry(QueueDispatchLogic.nextIndexAfterRemoving(index, queue.size()), true);
+            launchQueueEntry(nextQueuedIndex(index), true);
         }
     }
 
     public void clearProductionQueue() {
+        nextRequestedEntryId = null;
         ProductionQueue.get().clear();
         runningQueue = false;
         cancelDiscardedProduction(null);
@@ -1342,7 +1352,7 @@ public final class TaskManager {
         if (isAutoControlActive() || hasPausedOrSuspendedJob() || hasPendingReadyProjectionOrDemolition()) {
             return enqueueOrStart(target, null, count, null);
         }
-        int idx = ProductionQueue.get().setOrAdd(target, null, count);
+        int idx = ProductionQueue.get().addNewEntryWithPinnedRecipe(target, null, count, null);
         if (idx < 0) return false;
         return startQueueEntry(idx);
     }
@@ -1362,6 +1372,7 @@ public final class TaskManager {
     }
 
     public void stopAll(boolean notify) {
+        nextRequestedEntryId = null;
         Minecraft mc = Minecraft.getMinecraft();
         boolean wasAutoActive = isAutoControlActive();
         PuzzleController.get().stop();
@@ -1637,7 +1648,7 @@ public final class TaskManager {
                     launchQueueEntry(launchIdx, false);
                 } else if (resumeOrder) {
                     runningQueue = runningQueue && !ProductionQueue.get().isEmpty();
-                    if (runningQueue) launchQueueEntry(0, true);
+                    if (runningQueue) launchQueueEntry(nextQueuedIndex(-1), true);
                 }
             }
             NavigationEngine.get().onClientTick();
@@ -1826,7 +1837,7 @@ public final class TaskManager {
                     heldOrders.remove(finishedEntryId);
                     removeQueueEntry(finishedEntryId, finishedIdx);
                     if (QueueDispatchLogic.shouldAutoAdvanceAfterCompletion(runningQueue, ProductionQueue.get().size())) {
-                        launchQueueEntry(QueueDispatchLogic.nextIndexAfterRemoving(finishedIdx, ProductionQueue.get().size()), true);
+                        launchQueueEntry(nextQueuedIndex(finishedIdx), true);
                     } else {
                         runningQueue = false;
                     }
@@ -2157,7 +2168,7 @@ public final class TaskManager {
                 isAutoControlActive(),
                 hasPendingReadyProjectionOrDemolition(),
                 ProductionQueue.get().size())) {
-            launchQueueEntry(0, true);
+            launchQueueEntry(nextQueuedIndex(-1), true);
         }
 
         // 7. 每 tick 推进自动寻路与移动控制

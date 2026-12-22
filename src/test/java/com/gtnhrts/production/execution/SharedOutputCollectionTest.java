@@ -16,6 +16,35 @@ import java.util.Set;
 import static org.junit.jupiter.api.Assertions.*;
 
 class SharedOutputCollectionTest {
+    @Test void identicalOutputsDoNotRequireFractionalPoursIntoPrivateHatches() {
+        var oxygen = ItemKey.fluid("oxygen");
+        var first = withHatch(0, FEED);
+        var other = withHatch(2, OTHER);
+        var common = withHatch(2, FEED);
+        for (int amount : new int[]{144, 500, 1000, 1500, 2000}) {
+            var stage = new PlannedStage(0, pair(2, other).stage.recipe, first, 2, 2,
+                    Map.of(DUST, 2, oxygen, amount * 2), List.of(), Set.of());
+            var split = new MultiblockBatch(stage, List.of(first, other));
+            assertEquals(amount, split.portion(oxygen));
+            assertEquals(amount % 1000 != 0, split.needsSingleFeed(stage));
+            assertFalse(new MultiblockBatch(stage, List.of(first, common)).needsSingleFeed(stage));
+        }
+    }
+
+    private static WorldStation withHatch(int x, BlockPos3 hatch) {
+        return WorldStation.gtMultiblock(new BlockPos3(x, 64, 0), EBF, "EBF", 3, 1000, 2801, false,
+                List.of(), List.of(FEED.offset(x, 0, 1)), List.of(SHARED), List.of(hatch), List.of());
+    }
+
+    @Test void fluidOrderCollectsOnlySolidExtrasAndLimitsThemToTheOrder() {
+        var output = ItemKey.fluid("creosote");
+        var recipe = new RecipeStep("pyro", RecipeStep.Kind.GT_MACHINE, "gt.recipe.pyro", 1, -1, 100,
+                List.of(IngredientSpec.consumed(DUST, 1)), null, false, output, 500,
+                List.of(new RecipeStep.ItemAmount(INGOT, 2), new RecipeStep.ItemAmount(ItemKey.fluid("gas"), 50)));
+        var stage = new PlannedStage(0, recipe, furnace(0, SHARED), 3, 1500, Map.of(DUST, 3), List.of(), Set.of());
+        assertEquals(Map.of(INGOT, 6), new ActiveMachineRun(stage, 0).expectedSolidByproducts());
+    }
+
     private static final String EBF = "gt.recipe.blastfurnace";
     private static final BlockPos3 FEED = new BlockPos3(1, 64, 1);
     private static final BlockPos3 SHARED = new BlockPos3(1, 64, 2);

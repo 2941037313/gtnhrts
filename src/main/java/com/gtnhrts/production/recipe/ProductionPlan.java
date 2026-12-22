@@ -83,7 +83,7 @@ public final class ProductionPlan {
     }
 
     public String availabilitySummary() {
-        return hasFailedRoute()
+        return hasFailedRoute() && (!missing.isEmpty() || !rootTree.hasUnverifiedBranch || summary == null || summary.isEmpty())
                 ? com.gtnhrts.client.RtsI18n.zhEnf("当前库存和工作站下，未找到制作 %s ×%d 的可行配方。",
                         "No feasible recipe for %s ×%d with current stock and stations.", target.displayName, targetCount)
                 : summary;
@@ -250,10 +250,16 @@ public final class ProductionPlan {
                                     Map<ItemKey, Integer> initialStockSnapshot,
                                     RecipeTreeNode rootTree,
                                     int fluidCellBootstrapStageIndex) {
+        return ok(target, targetCount, stages, baseResourcesUsed, initialStockSnapshot, rootTree, fluidCellBootstrapStageIndex, "");
+    }
+
+    static ProductionPlan ok(ItemKey target, int targetCount, List<PlannedStage> stages,
+            Map<ItemKey, Integer> baseResourcesUsed, Map<ItemKey, Integer> initialStockSnapshot,
+            RecipeTreeNode rootTree, int fluidCellBootstrapStageIndex, String warning) {
         return new ProductionPlan(target, targetCount, true, stages, baseResourcesUsed,
                 initialStockSnapshot, Collections.emptyList(), rootTree,
                 com.gtnhrts.client.RtsI18n.trf("gtnhrts.plan.ready",
-                        "Plan ready: %d stage(s) to make %dx %s", stages.size(), targetCount, target.displayName),
+                        "Plan ready: %d stage(s) to make %dx %s", stages.size(), targetCount, target.displayName) + warning,
                 fluidCellBootstrapStageIndex);
     }
 

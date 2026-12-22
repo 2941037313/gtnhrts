@@ -45,7 +45,11 @@ final class RecipeSearch {
     private static final long REPLAY_TIME_MS = 40L;
     private static final int MAX_CRAFT_ALTS_PER_INGREDIENT = 64;
     private static final int MAX_CANDIDATES_PER_NODE = 300;
-    private static final int MAX_REUSABLE_CONTAINER_CHUNKS = 64;
+    private boolean paddedChance;
+    private boolean minimumBatchesOnly;
+    private boolean stageLimitReached;
+    private boolean timedOut;
+    private boolean candidateLimitReached;
 
     private final QuestRecipeHints questHints = QuestRecipeHints.current();
     /** 规划启动时刻（t=0）的只读初始库存快照，用于前置 UFC 隔离在途盈余与固化器绕路判定。 */
@@ -174,7 +178,22 @@ final class RecipeSearch {
     }
 
     RecipeTreeNode solve(ItemKey target, int needed) {
+        Snapshot start = new Snapshot(this);
+        RecipeTreeNode result = produce(target, needed, 0, new HashSet<>());
+        if (result != null || !paddedChance || minimumBatchesOnly) return result;
+        // A sibling may need the stock spent on optional retries. Replay the whole order
+        // once under the same deadline, leaving retries to actual collection shortfalls.
+        start.restore(this);
+        minimumBatchesOnly = true;
+        uncraftableMemo.clear();
         return produce(target, needed, 0, new HashSet<>());
+    }
+
+    String limitReason() {
+        if (stageLimitReached) return RtsI18n.zhEnf("订单分块超过 %d 个工序，请拆单。", "Order exceeds %d stages. Split the order.", ProductionPlanner.MAX_RAW_STAGES);
+        if (timedOut) return RtsI18n.zhEn("配方搜索超时，请指定中间配方。", "Recipe search timed out. Pin intermediate recipes.");
+        if (sawBudgetAbort || candidateLimitReached) return RtsI18n.zhEn("配方搜索达到上限，部分路线尚未检查。", "Recipe search limit reached. Some routes remain unchecked.");
+        return "";
     }
 
     RecipeTreeNode solveShortRoute(ItemKey target, int needed, int depthFromStock) {
@@ -218,7 +237,8 @@ final class RecipeSearch {
             recipesByTarget.clear();
             uncraftableMemo.clear();
         }
-        int prependedCellStages = prependFluidCellStages(target, autoFluidCellKey, initialCopy, availableStations);
+        int bootstrap = prependFluidCellStages(target, autoFluidCellKey, initialCopy, availableStations);
+        int prependedCellStages = Math.max(0, bootstrap);
 
         List<ProductionPlan.PlannedStage> withDependencies = StageDependencies.resolve(
                 stages, initialCopy, prependedCellStages,
@@ -231,12 +251,24 @@ final class RecipeSearch {
         List<ProductionPlan.PlannedStage> scheduled = StageMerger.merge(
                 withDependencies, prependedCellStages, keepUnmerged, bootstrapIndex);
         scheduled = ParallelScheduler.split(scheduled, availableStations, bootstrapIndex);
-        return ProductionPlan.ok(target, count, scheduled, baseUsed, initialCopy, solvedTree, bootstrapIndex[0]);
+        return ProductionPlan.ok(target, count, scheduled, baseUsed, initialCopy, solvedTree, bootstrapIndex[0],
+                bootstrap < 0 ? RtsI18n.zhEn(" · 未能自动补做周转单元，请备好空容器。",
+                        " · Could not make transport cells. Have empty containers ready.") : "");
     }
 
     private int prependFluidCellStages(ItemKey target, ItemKey autoFluidCellKey, Map<ItemKey, Integer> initialCopy,
                                List<WorldStation> availableStations) {
-        for (int wantCells : FluidCellBootstrap.quantities(stages, availableStations, initialCopy, autoFluidCellKey)) {
+        Map<ItemKey, Integer> available = new LinkedHashMap<>(stock);
+        FluidCellBootstrapPolicy.isolateRemainingInitialStock(available, initialCopy, baseUsed);
+        List<Integer> attempts = FluidCellBootstrap.quantities(stages, availableStations, initialCopy, available, autoFluidCellKey);
+        if (attempts.isEmpty()) return 0;
+        searchNodes = 0;
+        activeBranchNodeLimit = MAX_SEARCH_NODES;
+        maxDepth = MAX_DEPTH;
+        deadlineMs = System.currentTimeMillis() + SHORT_SEARCH_TIME_MS;
+        sawBudgetAbort = false;
+        uncraftableMemo.clear();
+        for (int wantCells : attempts) {
             Snapshot snap = new Snapshot(this);
             // 前置插入到 t=0 的 UFC 合成工序仅允许动用尚未被主计划消耗的真实初始库存，暂时剥离主计划后续在途盈余并屏蔽主目标防自环
             Map<ItemKey, Integer> inFlightSurplus = FluidCellBootstrapPolicy.isolateRemainingInitialStock(
@@ -259,7 +291,7 @@ final class RecipeSearch {
             }
             snap.restore(this);
         }
-        return 0;
+        return -1;
     }
 
     List<RecipeStep> recipeChoiceCandidates(ItemKey item, int quantity) {
@@ -293,8 +325,9 @@ final class RecipeSearch {
         return 1 + (Math.max(1, quantity) - 1) / Math.max(1, step.primaryOutputCount);
     }
 
-    private static int orderBatches(RecipeStep step, int quantity) {
+    private int orderBatches(RecipeStep step, int quantity) {
         int batches = batchesFor(step, quantity);
+        if (minimumBatchesOnly) return batches;
         return ChancedRecipePriorityPolicy.computeInitialChancedBatches(batches, step.outputChance);
     }
 
@@ -306,6 +339,8 @@ final class RecipeSearch {
                 || DeepTreeBudgetPolicy.isRawStageLimitExceeded(stages.size())
                 || (System.currentTimeMillis() > deadlineMs);
         if (exceeded) {
+            timedOut |= System.currentTimeMillis() > deadlineMs;
+            stageLimitReached |= DeepTreeBudgetPolicy.isRawStageLimitExceeded(stages.size());
             // 标记本轮曾因预算或阶段上限中止，禁止外层将当前未穷尽的物品误缓存进 uncraftableMemo
             sawBudgetAbort = true;
         }
@@ -562,6 +597,7 @@ final class RecipeSearch {
 
         // 构建多样化尝试列表（每个 machineId 最多保留 10 个候选），防止同一机器上的 400 种金属变体
         // 挤占掉其他机器类型的尝试机会（例如 LCR 对比单方块，或工作台对比组装机）。
+        candidateLimitReached |= options.size() > MAX_CANDIDATES_PER_NODE;
         List<CandidateOption> diverse = RecipeSelection.selectDiverseCandidates(options, MAX_CANDIDATES_PER_NODE);
 
         visiting.add(target);
@@ -1036,12 +1072,10 @@ final class RecipeSearch {
             }
 
             if (maxChunkBatches < minBatches) {
-                int numChunks = (minBatches + maxChunkBatches - 1) / maxChunkBatches;
-                // 放宽大宗流体/背包分块数与原始阶段上限至 ProductionPlanner.MAX_RAW_STAGES，交由后续 consolidateStages 归并
-                int maxAllowedChunks = bucketSlots > 0 || recipe.isCraftingRecipe() ? ProductionPlanner.MAX_RAW_STAGES
-                        : isReusableContainerWave ? MAX_REUSABLE_CONTAINER_CHUNKS : 64;
+                int numChunks = 1 + (minBatches - 1) / maxChunkBatches;
                 int maxStageCap = ProductionPlanner.MAX_RAW_STAGES;
-                if (numChunks > maxAllowedChunks || stages.size() + numChunks > maxStageCap) {
+                if (numChunks > maxStageCap - stages.size()) {
+                    stageLimitReached = sawBudgetAbort = true;
                     return null;
                 }
                 int remainingBatches = minBatches;
@@ -1049,7 +1083,7 @@ final class RecipeSearch {
                 int totalProduced = 0;
                 int prevWaveStageIdx = -1;
                 while (remainingBatches > 0) {
-                    if (searchNodes > MAX_SEARCH_NODES || stages.size() >= maxStageCap) {
+                    if (budgetExceeded() || stages.size() >= maxStageCap) {
                         return null;
                     }
                     int chunkBatches = Math.min(remainingBatches, maxChunkBatches);
@@ -1060,13 +1094,12 @@ final class RecipeSearch {
                     if (chunkNode == null) {
                         return null;
                     }
-                    // 将分波次阶段标记为 keepUnmerged 并按序串联到上一波次之后，防止 consolidateStages
-                    // 将它们重新合并到超出背包容量，同时确保上一波返还的空桶完成后才开始下一波接水。
+                    // 保留容量分块。只有工作台与周转容器波次需要额外的顺序约束。
                     int waveMainStageIdx = stages.size() - 1;
                     if (waveMainStageIdx >= stageBefore) {
                         RawStage waveMain = stages.get(waveMainStageIdx);
                         waveMain.keepUnmerged = true;
-                        if (prevWaveStageIdx >= 0) {
+                        if (prevWaveStageIdx >= 0 && (isReusableContainerWave || bucketSlots > 0 || recipe.isCraftingRecipe())) {
                             // 将当前波次最早的子阶段（例如 WATER_FILL 接水阶段）挂载到 prevWaveStageIdx 之后
                             RawStage firstInWave = stages.get(stageBefore);
                             firstInWave.keepUnmerged = true;
@@ -1097,7 +1130,8 @@ final class RecipeSearch {
         // 对于概率产出配方（如高压釜 80%、化学浸洗机 70%、洗矿机 33%、筛选机 15-50%），
         // 适度超额投料以保证高可靠性，同时保持 expectedOutputCount = neededCount，
         // 使实际执行一旦凑够 neededCount 即可提前完成。
-        int batches = ChancedRecipePriorityPolicy.computeInitialChancedBatches(minBatches, recipe.outputChance);
+        int batches = minimumBatchesOnly ? minBatches
+                : ChancedRecipePriorityPolicy.computeInitialChancedBatches(minBatches, recipe.outputChance);
         if (recipe.outputChance < 10000) {
             // 期望用量只是备料建议。已有原料够开工时，可以先跑手上这批，再按实收补缺口。
             int stockedBatches = batches;
@@ -1107,6 +1141,7 @@ final class RecipeSearch {
                 stockedBatches = Math.min(stockedBatches, available / input.count);
             }
             if (stockedBatches >= minBatches) batches = stockedBatches;
+            paddedChance |= batches > minBatches;
         }
         return executeSingleBatchGroup(opt, neededCount, minBatches, batches, depth, visiting);
     }
@@ -1283,7 +1318,7 @@ final class RecipeSearch {
             if (extra.count > 0) {
                 ItemKey creditedKey = resolveActualReturnedContainer(extra.item, recipe.kind, consumedForStage);
                 if (creditedKey != null) {
-                    creditProducedStock(creditedKey, extra.count * minBatches, opt.station);
+                    creditProducedStock(creditedKey, extra.count * batches, opt.station);
                 }
             }
         }
@@ -1426,7 +1461,7 @@ final class RecipeSearch {
                 spec.alternatives, totalRequired, consumedForStage, visiting);
         int triedAlts = 0;
         for (ItemKey alt : orderedAlts) {
-            if (triedAlts++ >= MAX_CRAFT_ALTS_PER_INGREDIENT) break;
+            if (triedAlts++ >= MAX_CRAFT_ALTS_PER_INGREDIENT) { candidateLimitReached = true; break; }
             Snapshot snap = new Snapshot(this);
             int stageStart = stages.size();
             RecipeTreeNode sub = produce(alt, totalRequired, depth, visiting);
@@ -1665,7 +1700,7 @@ final class RecipeSearch {
                 spec.alternatives, remaining, consumedForStage, visiting);
         int triedAlts = 0;
         for (ItemKey alt : orderedAlts) {
-            if (triedAlts++ >= MAX_CRAFT_ALTS_PER_INGREDIENT) break;
+            if (triedAlts++ >= MAX_CRAFT_ALTS_PER_INGREDIENT) { candidateLimitReached = true; break; }
             Snapshot snap = new Snapshot(this);
             // 若已从库存暂扣了部分旧变体（如 4x 电阻），但当前机器已无多余物理输入槽容纳第 2 种变体（如 6 槽电路组装机），
             // 则在尝试合成异种变体（如贴片电阻）前先回退库存暂扣，改为直接完整合成 totalRequired 的单一变体。
@@ -2051,7 +2086,7 @@ final class RecipeSearch {
                                             ShortageInventory inventory, ShortageRoutes routes,
                                             CandidateOption selected, boolean pinned, int reuseLimit) {
         RecipeStep recipe = selected.recipe;
-        int batches = orderBatches(recipe, needed);
+        int batches = batchesFor(recipe, needed);
         BlockPos3 previous = activeSmelteryLock;
         if (selected.station != null) {
             if ((recipe.kind == RecipeStep.Kind.TIC_CASTING_TABLE || recipe.kind == RecipeStep.Kind.TIC_CASTING_BASIN)

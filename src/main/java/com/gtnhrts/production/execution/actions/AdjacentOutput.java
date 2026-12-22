@@ -37,6 +37,8 @@ final class AdjacentOutput {
     private int wait, beforeMove = -1;
     private boolean started;
     private boolean retriedSample;
+    private ItemKey pendingExtra;
+    private int beforeExtra, extraWait, requestedExtra;
     String failure = "";
 
     static int available(int current, int initial, int expected, int collected) {
@@ -52,6 +54,10 @@ final class AdjacentOutput {
         var player = mc.thePlayer;
         var feet = new BlockPos3((int) Math.floor(player.posX), (int) Math.floor(player.posY + 0.52),
                 (int) Math.floor(player.posZ));
+        if (run.stage.recipe.primaryOutput.isFluid()) {
+            return run.expectedSolidByproducts().keySet().stream().allMatch(
+                    key -> readable(StorageAccessConfig.get(), feet, key, pos, other));
+        }
         return readable(StorageAccessConfig.get(), feet, run.stage.recipe.primaryOutput, pos, other);
     }
 
@@ -97,7 +103,8 @@ final class AdjacentOutput {
                 }
                 queue.addAll(preflightBuses.keySet());
             }
-            if (!run.loadedOnce && run.boundLine == null && !run.stage.recipe.primaryOutput.isFluid()) {
+            if (!run.loadedOnce && run.boundLine == null && (!run.stage.recipe.primaryOutput.isFluid()
+                    || (station.type == StationType.GT_MULTIBLOCK && !run.expectedSolidByproducts().isEmpty()))) {
                 Collection<BlockPos3> sources = station.type == StationType.GT_MULTIBLOCK ? station.outputBuses
                         : station.type == StationType.GT_SINGLEBLOCK ? List.of(station.getTelemetryPos()) : List.of();
                 if (run.parallel != null) {
@@ -105,7 +112,7 @@ final class AdjacentOutput {
                         run.sharedFurnaceBuses.putIfAbsent(bus, member.pos);
                     }
                 sources = run.parallel.outputBuses;
-                } else if (station.isBlastFurnace() && !station.inputBuses.isEmpty()) {
+                } else if (!run.stage.recipe.primaryOutput.isFluid() && station.isBlastFurnace() && !station.inputBuses.isEmpty()) {
                     var peers = StationRegistry.get().getStationsOfType(StationType.GT_MULTIBLOCK);
                     run.sharedFurnaceBuses.putAll(splitOutputs(station, peers));
                     if (!run.sharedFurnaceBuses.isEmpty()) sources = run.sharedFurnaceBuses.keySet();
@@ -206,7 +213,11 @@ final class AdjacentOutput {
                 if (source == null) source = slot;
             }
         }
-        if (sampling) {
+        if (run.stage.recipe.primaryOutput.isFluid() && info != null) {
+            if (wait < 10) return Status.RUNNING;
+            Status extra = handleByproducts(mc, run, box, window, slots, outputs, clicks, sampling, bus);
+            if (extra != Status.DONE) return extra;
+        } else if (sampling) {
             if (count == 0 && wait < 10) return Status.RUNNING;
             if (info != null) run.outputBoxes.put(box, new ActiveMachineRun.OutputBox(info.source(), info.partner(), count));
         } else {
@@ -245,8 +256,62 @@ final class AdjacentOutput {
         window = null;
         queue.remove();
         retriedSample = false;
-        if (!sampling && (run.isComplete() || run.outputBlockedByInventory)) queue.clear();
+        if (!sampling && ((!run.stage.recipe.primaryOutput.isFluid() && run.isComplete()) || run.outputBlockedByInventory)) queue.clear();
         return Status.RUNNING;
+    }
+
+    Status handleByproducts(Minecraft mc, ActiveMachineRun run, BlockPos3 box, Container open,
+            ContainerSlotAdapter slots, List<Slot> outputs, GuiClickDriver driver, boolean sample, boolean bus) {
+        if (pendingExtra != null) {
+            if (++extraWait < 4) return Status.RUNNING;
+            int delta = com.gtnhrts.production.execution.ProductionInventory.countSolidIncludingCursor(mc, pendingExtra) - beforeExtra;
+            if (delta <= 0 || delta > requestedExtra) {
+                if (extraWait < 40) return Status.RUNNING;
+                failure = "无法确认固体副产物入包 @" + box + " " + pendingExtra.displayName;
+                return Status.FAILED;
+            }
+            run.receivedByproducts.merge(pendingExtra, delta, Integer::sum);
+            pendingExtra = null;
+        }
+        var baseline = run.priorByproducts.computeIfAbsent(box, ignored -> new LinkedHashMap<>());
+        for (var expected : run.expectedSolidByproducts().entrySet()) {
+            ItemKey key = expected.getKey();
+            int count = 0;
+            Slot source = null;
+            for (Slot slot : outputs) {
+                if (!slot.getHasStack() || !ItemKeyAdapter.stackMatches(slot.getStack(), key)) continue;
+                count += slot.getStack().stackSize;
+                if (source == null) source = slot;
+            }
+            if (sample) {
+                baseline.put(key, count);
+                continue;
+            }
+            int need = available(count, baseline.getOrDefault(key, bus ? 0 : -1), expected.getValue(),
+                    run.receivedByproducts.getOrDefault(key, 0));
+            if (need == 0 || source == null) continue;
+            var stack = source.getStack();
+            Slot dest = MachineProcessAction.findPlayerDestinationSlot(slots, stack);
+            if (dest == null) {
+                run.outputBlockedByInventory = true;
+                return Status.DONE;
+            }
+            int space = Math.min(dest.getSlotStackLimit(), stack.getMaxStackSize())
+                    - (dest.getHasStack() ? dest.getStack().stackSize : 0);
+            requestedExtra = Math.min(Math.min(need, stack.stackSize), space);
+            if (requestedExtra <= 0 || !source.canTakeStack(mc.thePlayer)
+                    || (bus && stack.stackSize > need && !source.isItemValid(stack))) {
+                failure = "无法安全分离副产物 @" + box + " " + key.displayName;
+                return Status.FAILED;
+            }
+            pendingExtra = key;
+            beforeExtra = com.gtnhrts.production.execution.ProductionInventory.countSolidIncludingCursor(mc, key);
+            extraWait = 0;
+            if (bus && requestedExtra == stack.stackSize) driver.enqueueShiftClick(open, source.slotNumber);
+            else driver.enqueueMoveExact(open, source, dest, requestedExtra);
+            return Status.RUNNING;
+        }
+        return Status.DONE;
     }
 
     String status() {

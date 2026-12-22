@@ -250,6 +250,7 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
 
     private enum Phase {
         INIT,
+        VERIFY_CONTROLLER,
         CHECK_OLD_FLUID,
         REPAIR_MAINTENANCE_WALK,
         REPAIR_MAINTENANCE_CLICK,
@@ -277,6 +278,11 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
     private final GuiClickDriver clicker = new GuiClickDriver();
 
     private Phase phase = Phase.INIT;
+    private int verifiedControllers, controllerWait;
+    private long controllerSince;
+    private boolean maintenanceAttempted;
+    private boolean finalByproductCheck;
+    private BlockPos3 repairController;
     private Phase afterWalkPhase;
     private Phase afterClosePhase;
     private WalkAndOpenAction activeWalk;
@@ -536,6 +542,15 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
                         return Status.RUNNING;
                     }
                 }
+                if (!run.loadedOnce && mode != Mode.COLLECT_OR_TOPUP) {
+                    var members = run.parallel == null ? List.of(station) : run.parallel.members;
+                    if (verifiedControllers < members.size()) {
+                        controllerWait = 0;
+                        controllerSince = System.nanoTime();
+                        startWalkTo(members.get(verifiedControllers).pos, "核对结构、维护与开机状态", Phase.VERIFY_CONTROLLER);
+                        return Status.RUNNING;
+                    }
+                }
                 run.checkingOldOutputs = false;
                 initialTargetCount = countTargetInPlayerInv(mc);
                 // 初始化多方块本次访问的同目标输入消耗偏移基准（FIX-035）
@@ -568,24 +583,56 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
                     return Status.RUNNING;
                 }
 
-                // Bug #96a：在向多方块装料前，只要检测到存在维护故障，先自动使用工具箱或胶带修复维护仓！
-                // （MTEHatchMaintenance.onRightclick 支持手持胶带单击一次瞬间修好全部故障！）
-                BlockPos3 maintPos = station.getMaintenanceHatchPos();
-                if (maintPos != null
-                        && GtMachineInspector.doesMultiblockNeedMaintenance(mc.theWorld, station.pos, maintPos)
-                        && findDuctTapeOrToolboxSlot(mc) >= 0) {
-                    GtnhRtsMod.LOG.info("[Multiblock] {} needs maintenance -> walking to Maintenance Hatch @{} to apply Duct Tape/Toolbox!",
-                            station.displayName, maintPos);
-                    activeHatchPos = maintPos;
-                    maintAttempts = 0;
-                    maintWaitTicks = 0;
+                return startEnableOrLoading(mc);
+            }
+
+            case VERIFY_CONTROLLER: {
+                Container window = HeadlessContainerHelper.getOpenServerContainer(mc);
+                var member = run.parallel == null ? station : run.parallel.members.get(verifiedControllers);
+                if (window == null || !IdleOutputCleanup.matchesWindow(mc, window, member.pos)) {
+                    failureReason = "控制器窗口不匹配，未投料 @" + member.pos;
+                    return Status.FAILED;
+                }
+                Integer errors = GtMachineInspector.controllerErrors(mc.theWorld, member.pos, controllerSince);
+                if (++controllerWait < 8 || (errors == null && controllerWait < 80)) return Status.RUNNING;
+                if (errors == null || (errors & com.gtnhrts.world.ControllerStatus.STRUCTURE_ERROR) != 0) {
+                    failureReason = (errors == null ? "控制器状态未同步" : "多方块结构未成型") + "，未投料 @" + member.pos;
+                    return Status.FAILED;
+                }
+                if (window instanceof com.cleanroommc.modularui.screen.ModularContainer gui) {
+                    var panel = gui.getSyncManager().getMainPSM();
+                    var power = panel == null ? null : panel.findSyncHandlerNullable("powerSwitch",
+                            com.cleanroommc.modularui.value.sync.BooleanSyncValue.class);
+                    if (power != null && !power.getBoolValue()) {
+                        if (controllerWait < 25) return Status.RUNNING;
+                        failureReason = "控制器已关机，请先开启机器 @" + member.pos;
+                        return Status.FAILED;
+                    }
+                }
+                if (!GtMachineInspector.controllerRecipeReady(mc.theWorld, member.pos, stage.recipe)) {
+                    if (controllerWait < 40) return Status.RUNNING;
+                    failureReason = "无法确认配方所需的控制器烙印或培养皿，请预先配置 @" + member.pos;
+                    return Status.FAILED;
+                }
+                if ((errors & com.gtnhrts.world.ControllerStatus.MAINTENANCE_ERRORS) != 0) {
+                    BlockPos3 hatch = member.getMaintenanceHatchPos();
+                    if (maintenanceAttempted || hatch == null || findDuctTapeOrToolboxSlot(mc) < 0
+                            || !GtMachineInspector.doesMultiblockNeedMaintenance(mc.theWorld, member.pos, hatch)) {
+                        failureReason = "控制器报告维护故障，未投料 @" + member.pos + " (errorID=" + errors + ")";
+                        return Status.FAILED;
+                    }
+                    repairController = member.pos;
+                    activeHatchPos = hatch;
+                    maintenanceAttempted = true;
+                    maintAttempts = maintWaitTicks = 0;
                     maintPathStarted = false;
-                    phase = Phase.REPAIR_MAINTENANCE_WALK;
+                    closeAndThen(Phase.REPAIR_MAINTENANCE_WALK);
                     return Status.RUNNING;
                 }
-
-                // LOAD_ONLY（仅装填）或 FULL（全程等待）模式
-                return startEnableOrLoading(mc);
+                verifiedControllers++;
+                maintenanceAttempted = false;
+                closeAndThen(Phase.INIT);
+                return Status.RUNNING;
             }
 
             case CHECK_OLD_FLUID: {
@@ -594,9 +641,10 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
 
             case REPAIR_MAINTENANCE_WALK: {
                 BlockPos3 maintPos = activeHatchPos;
-                if (maintPos == null || !GtMachineInspector.doesMultiblockNeedMaintenance(mc.theWorld, station.pos, maintPos)) {
+                if (maintPos == null || !GtMachineInspector.doesMultiblockNeedMaintenance(mc.theWorld, repairController, maintPos)) {
                     NavigationEngine.get().cancel();
-                    return startEnableOrLoading(mc);
+                    phase = Phase.INIT;
+                    return Status.RUNNING;
                 }
                 if (isWithinMaintenanceReach(mc, maintPos)) {
                     NavigationEngine.get().cancel();
@@ -620,17 +668,19 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
                         maintWaitTicks = 0;
                         return Status.RUNNING;
                     }
-                    GtnhRtsMod.LOG.warn("[Multiblock] Could not reach Maintenance Hatch @{}; continuing to load", maintPos);
-                    return startEnableOrLoading(mc);
+                    GtnhRtsMod.LOG.warn("[Multiblock] Could not reach Maintenance Hatch @{}; rechecking controller", maintPos);
+                    phase = Phase.INIT;
+                    return Status.RUNNING;
                 }
                 return Status.RUNNING;
             }
 
             case REPAIR_MAINTENANCE_CLICK: {
                 BlockPos3 maintPos = activeHatchPos;
-                if (maintPos == null || !GtMachineInspector.doesMultiblockNeedMaintenance(mc.theWorld, station.pos, maintPos)) {
-                    GtnhRtsMod.LOG.info("[Multiblock] Maintenance Hatch @{} verified repaired!", maintPos);
-                    return startEnableOrLoading(mc);
+                if (maintPos == null || !GtMachineInspector.doesMultiblockNeedMaintenance(mc.theWorld, repairController, maintPos)) {
+                    GtnhRtsMod.LOG.info("[Multiblock] Maintenance Hatch @{} requires recheck", maintPos);
+                    phase = Phase.INIT;
+                    return Status.RUNNING;
                 }
                 if (maintWaitTicks > 0) {
                     maintWaitTicks--;
@@ -638,11 +688,13 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
                 }
                 if (maintAttempts >= 1) {
                     // 离开控制器窗口后错误位可能仍是旧值，不能在未收到新回执时反复消耗胶带。
-                    return startEnableOrLoading(mc);
+                    phase = Phase.INIT;
+                    return Status.RUNNING;
                 }
                 int slot = findDuctTapeOrToolboxSlot(mc);
                 if (slot < 0) {
-                    return startEnableOrLoading(mc);
+                    phase = Phase.INIT;
+                    return Status.RUNNING;
                 }
                 if (slot >= 9) {
                     int hb = 8;
@@ -1195,6 +1247,13 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
             case WAIT_PROCESSING: {
                 updateCollectedDelta(mc);
                 if (run.isComplete()) {
+                    if (!finalByproductCheck && stage.recipe.primaryOutput.isFluid() && !outputBuses().isEmpty()
+                            && run.expectedSolidByproducts().entrySet().stream().anyMatch(
+                            e -> run.receivedByproducts.getOrDefault(e.getKey(), 0) < e.getValue())) {
+                        finalByproductCheck = true;
+                        beginOutputCollection(mc);
+                        return Status.RUNNING;
+                    }
                     GtnhRtsMod.LOG.info("[Multiblock] Completed {} ({}/{} {})",
                             station.displayName, run.collectedOutput, stage.expectedOutputCount,
                             stage.recipe.primaryOutput.displayName);
@@ -1363,7 +1422,16 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
                     }
                     groupPickupBefore = -1;
                 }
-                for (Slot outSlot : slots.machineOutputSlots) {
+                if (stage.recipe.primaryOutput.isFluid()) {
+                    Status extra = adjacentOutput.handleByproducts(mc, run, activeHatchPos, open, slots,
+                            slots.machineOutputSlots, clicker, false, true);
+                    if (extra == Status.FAILED) failureReason = adjacentOutput.failure;
+                    if (extra != Status.DONE) return extra;
+                    if (run.outputBlockedByInventory) {
+                        closeAndThen(Phase.WAIT_PROCESSING);
+                        return Status.RUNNING;
+                    }
+                } else for (Slot outSlot : slots.machineOutputSlots) {
                     if (run.parallel != null && run.isComplete()) break;
                     if (outSlot.getHasStack()) {
                         ItemStack outSt = outSlot.getStack();
@@ -1415,12 +1483,12 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
                     return Status.RUNNING;
                 }
                 updateCollectedDelta(mc);
-                if (!run.isComplete() && outputBusIdx + 1 < activeOutputBuses.size()) {
+                if ((!run.isComplete() || finalByproductCheck) && outputBusIdx + 1 < activeOutputBuses.size()) {
                     outputBusIdx++;
                     closeAndThen(Phase.IN_OUTPUT_BUS);
                     return Status.RUNNING;
                 }
-                if (!run.isComplete() && !run.outputBoxes.isEmpty() && run.loadedOnce && !byproductUnblockPass) {
+                if ((!run.isComplete() || finalByproductCheck) && !run.outputBoxes.isEmpty() && run.loadedOnce && !byproductUnblockPass) {
                     adjacentOutput.collect(run);
                     closeAndThen(Phase.IN_OUTPUT_CHEST);
                 } else {
@@ -1748,7 +1816,7 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
         }
         if (mode == Mode.COLLECT_OR_TOPUP) {
             BlockPos3 cur = (currentIdx >= 0 && currentIdx < activeInputBuses.size()) ? activeInputBuses.get(currentIdx) : null;
-            if (!stage.recipe.primaryOutput.isFluid() && !outputBuses().isEmpty()) {
+            if (hasItemOutputs() && !outputBuses().isEmpty()) {
                 BlockPos3 ob = outputBuses().get(0);
                 if (!ob.equals(cur)) return ob;
             } else if (!station.outputHatches.isEmpty()) {
@@ -1757,6 +1825,11 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
             }
         }
         return null;
+    }
+
+    private boolean hasItemOutputs() {
+        return !stage.recipe.primaryOutput.isFluid() || stage.recipe.extraOutputs.stream()
+                .anyMatch(extra -> extra.count > 0 && !extra.item.isFluid());
     }
 
     private void beginOutputCollection(Minecraft mc) {
@@ -1768,7 +1841,7 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
         fullByproductHatchMb = 0;
         BlockPos3 feet = playerFeet(mc);
         activeOutputBuses = HatchOrderPolicy.orderNearestNeighbor(outputBuses(), feet);
-        BlockPos3 hatchOrigin = (!stage.recipe.primaryOutput.isFluid() && !activeOutputBuses.isEmpty())
+        BlockPos3 hatchOrigin = (hasItemOutputs() && !activeOutputBuses.isEmpty())
                 ? activeOutputBuses.get(activeOutputBuses.size() - 1) : feet;
         activeOutputHatches = HatchOrderPolicy.orderNearestNeighbor(run.parallel == null ? station.outputHatches : run.parallel.outputs, hatchOrigin);
 
@@ -1776,7 +1849,7 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
             // 任何一台共用输入的炉子都可能先吃料。所有相关总线都按投料前的基线收取，不能直接整格搬走。
             adjacentOutput.collect(run);
             phase = Phase.IN_OUTPUT_CHEST;
-        } else if (!stage.recipe.primaryOutput.isFluid() && !activeOutputBuses.isEmpty()) {
+        } else if (hasItemOutputs() && !activeOutputBuses.isEmpty()) {
             BlockPos3 hint = HatchOrderPolicy.resolveNextHint(
                     activeOutputBuses, 0,
                     stage.recipe.producesFluid() ? activeOutputHatches : java.util.Collections.emptyList());
@@ -1807,7 +1880,9 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
     }
 
     private Phase afterOutputBuses(Minecraft mc) {
+        if (finalByproductCheck) return Phase.WAIT_PROCESSING;
         boolean ctrlActiveAfterBus = run.isWorkingInWorld(mc);
+        if (stage.recipe.primaryOutput.isFluid() && !activeOutputHatches.isEmpty()) return Phase.IN_OUTPUT_HATCH;
         boolean alsoFluid = MultiblockTopUpCollectPolicy.shouldCheckOutputHatchesAfterOutputBus(
                 stage.recipe.producesFluid(), run.emptyCollectVisits, visitCollected,
                 ctrlActiveAfterBus, !activeOutputHatches.isEmpty());

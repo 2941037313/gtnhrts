@@ -1532,6 +1532,11 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
                             idleGraceTicks = 0;
                             return Status.RUNNING;
                         } else {
+                            if (stage.recipe.primaryOutput.isFluid() && creosote.amount < 1000
+                                    && !isRailcraftCokeOvenCooking(te) && !run.hasRemainingInputsToLoad()) {
+                                failureReason = "焦炉剩余 " + creosote.amount + " mB，需可部分装液的空容器（如通用流体单元）";
+                                return Status.FAILED;
+                            }
                             sawOutputFluidWaitingForCells = true;
                             run.waitingOutputFluidName = "creosote";
                         }

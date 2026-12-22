@@ -2388,7 +2388,7 @@ public final class StationRegistry {
         if (UnifiedStorageBridge.isAe2MonitorableContainer(container)) {
             List<UnifiedStorageBridge.StoredEntry> aeEntries =
                     UnifiedStorageBridge.readOpenAe2GuiRepo(mc);
-            if (!aeEntries.isEmpty() || allowEmptyAe2) {
+            if (!aeEntries.isEmpty() || (allowEmptyAe2 && storageContents.getOrDefault(pos, Collections.emptyMap()).isEmpty())) {
                 Map<ItemKey, Integer> counts = new LinkedHashMap<>();
                 Map<ItemKey, ItemStack> partial = new LinkedHashMap<>();
                 for (UnifiedStorageBridge.StoredEntry se : aeEntries) {
@@ -2670,6 +2670,21 @@ public final class StationRegistry {
      * 读取指定匠魂冶炼炉控制器当前同步到客户端的炉缸熔融金属列表，
      * 映射为统一的冶炼炉流体 {@link ItemKey} -> 毫桶（mB）余量表（带 10 亿上界防溢出保护）。
      */
+    /** Molten targets are delivered to the smeltery. Recovery uses the same location as planning. */
+    public int countAccessibleMelt(Minecraft mc, ItemKey target) {
+        if (mc.theWorld == null || !TinkersRecipeBridge.isSmelteryAvailable()) return 0;
+        BlockPos3 feet = new BlockPos3((int) Math.floor(mc.thePlayer.posX), (int) Math.floor(mc.thePlayer.posY),
+                (int) Math.floor(mc.thePlayer.posZ));
+        long amount = 0;
+        for (var st : stations.values()) {
+            if (st.type != StationType.TIC_SMELTERY || !StorageAccessConfig.get().isPublicStationPermitted(st, feet)
+                    || !mc.theWorld.blockExists(st.pos.x, st.pos.y, st.pos.z)) continue;
+            amount += readLiveSmelteryFluidStock(mc.theWorld.getTileEntity(st.pos.x, st.pos.y, st.pos.z))
+                    .getOrDefault(target, 0);
+        }
+        return (int) Math.min(Integer.MAX_VALUE, amount);
+    }
+
     private static Map<ItemKey, Integer> readLiveSmelteryFluidStock(TileEntity te) {
         if (te == null) return Collections.emptyMap();
         Map<ItemKey, Integer> tankFluids = new LinkedHashMap<>();

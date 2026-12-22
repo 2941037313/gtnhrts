@@ -57,14 +57,21 @@ public final class PinnedRecipeSpec {
         if (cls.contains("neiinfusedseed")) return true;
         if (cls.contains("orevein") || cls.contains("gtneioreplugin")) return true;
 
-        return "gt.recipe.fakeassemblyline".equals(mid)
-                || "gt.recipe.scanner".equals(mid)
+        if (unsupportedDisplayMap(mid) || unsupportedDisplayMap(ov)) return true;
+        return "gt.recipe.scanner".equals(mid)
                 || "gt.recipe.replicator".equals(mid)
                 || "gt.recipe.massfab".equals(mid)
                 || "gt.recipe.uuamplifier".equals(mid)
                 || "gt.recipe.disassembler".equals(mid)
-                || "gt.recipe.researchstation".equals(mid)
                 || "gt.recipe.recycler".equals(mid);
+    }
+
+    static boolean unsupportedDisplayMap(String id) {
+        return "gt.recipe.fakeassemblylineprocess".equalsIgnoreCase(id)
+                || "gt.recipe.fakeassemblyline".equalsIgnoreCase(id)
+                || "gt.recipe.researchstation".equalsIgnoreCase(id)
+                || "gt.recipe.treefarm".equalsIgnoreCase(id)
+                || "gt.recipe.rockbreaker".equalsIgnoreCase(id);
     }
 
     /** NEI 将切割机的多种切削液合成一张展示卡，执行和钉选仍用真实配方表。 */

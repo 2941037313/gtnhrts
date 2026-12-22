@@ -254,7 +254,7 @@ public final class JobRecoveryManager {
             return FluidGuiHelper.countFluidInPlayerInventory(mc, target.getFluidName());
         }
         if (target.isSmelteryFluid()) {
-            return FluidGuiHelper.countFluidInPlayerInventory(mc, target.getSmelteryFluidName());
+            return com.gtnhrts.world.StationRegistry.get().countAccessibleMelt(mc, target);
         }
         int sum = 0;
         int scanLen = GtnhToolMatchLogic.sanitizeMainInventoryScanLength(

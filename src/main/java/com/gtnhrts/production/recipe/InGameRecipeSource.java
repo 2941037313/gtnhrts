@@ -61,6 +61,13 @@ import java.util.concurrent.atomic.AtomicLong;
 public final class InGameRecipeSource implements IRecipeSource {
     private static final InGameRecipeSource INSTANCE = new InGameRecipeSource();
     static final int MAX_ORE_ALTERNATIVES = 512;
+    private static final Set<String> reportedLimits = java.util.concurrent.ConcurrentHashMap.newKeySet();
+
+    static void reportLimit(String source, int limit, Object target) {
+        if (reportedLimits.add(source)) {
+            GtnhRtsMod.LOG.warn("[RecipeIndex] {} capped at {}. First affected target: {}", source, limit, target);
+        }
+    }
 
     private static final String[] CROWBAR_FAMILY_REG_IDS = {
             "Railcraft:tool.crowbar",
@@ -567,7 +574,6 @@ public final class InGameRecipeSource implements IRecipeSource {
             } catch (NumberFormatException ignored) {}
         }
         if (targetItem == null) {
-            snap.resolvedCache.put(cacheKey, Collections.emptyList());
             return lineRecipes.isEmpty() ? Collections.emptyList() : Collections.unmodifiableList(lineRecipes);
         }
 
@@ -605,7 +611,7 @@ public final class InGameRecipeSource implements IRecipeSource {
                                                             List<RecipeStep> found, List<RecipeStep> lines) {
         List<RecipeStep> filtered = Collections.unmodifiableList(RecipeDirection.productionRecipes(found));
         if (!found.isEmpty() && filtered.isEmpty()) snap.recoveryOnly.add(key);
-        snap.resolvedCache.put(key, filtered);
+        if (!filtered.isEmpty()) snap.resolvedCache.put(key, filtered);
         return mergeLineRecipes(lines, filtered);
     }
 
@@ -1179,6 +1185,8 @@ public final class InGameRecipeSource implements IRecipeSource {
             List<IngredientSpec> alts = perSlotAltSpecs.get(s);
             if (specIndex < 0 || specIndex >= completeInputs.size() || alts == null || alts.isEmpty()) continue;
             int baseCount = current.size();
+            if ((long) baseCount * (1L + alts.size()) > maxTotalVariants)
+                reportLimit("fluid input variants", maxTotalVariants, specIndex);
             for (int b = 0; b < baseCount && current.size() < maxTotalVariants; b++) {
                 List<IngredientSpec> base = current.get(b);
                 for (IngredientSpec altSpec : alts) {
@@ -2144,7 +2152,7 @@ public final class InGameRecipeSource implements IRecipeSource {
                                     }
                                 }
                             }
-                            if (r.mSpecialItems != null) {
+                            if (r.mSpecialItems != null && !RecipeStep.requiresControllerItem(mapName)) {
                                 List<ItemStack> spList = GtRecipeReader.extractSpecialItemStacks(r.mSpecialItems);
                                 if (!spList.isEmpty()) {
                                     Set<Integer> spToks = new LinkedHashSet<>();

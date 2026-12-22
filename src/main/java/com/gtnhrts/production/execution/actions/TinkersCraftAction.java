@@ -41,7 +41,7 @@ public final class TinkersCraftAction implements IExecutionStep {
         LOAD_INPUTS,
         WAIT_OUTPUT,
         TAKE_OUTPUT,
-        VERIFY_UPGRADE,
+        VERIFY_OUTPUT,
         CLEANUP_AND_CLOSE
     }
 
@@ -55,6 +55,28 @@ public final class TinkersCraftAction implements IExecutionStep {
 
     private Phase phase = Phase.WALK_AND_OPEN;
     private int batchesDone = 0;
+    private int beforePickup, pendingAmount, cleanupTicks;
+    private boolean storageBlocked, triedOffload;
+    private Container pickupWindow;
+
+    public boolean needsStorageSpace() {
+        return storageBlocked && !triedOffload;
+    }
+
+    public TinkersCraftAction resumeAfterDeposit() {
+        TinkersCraftAction next = new TinkersCraftAction(stage).withNextTargetHint(nextTargetHint);
+        next.batchesDone = batchesDone;
+        next.triedOffload = true;
+        return next;
+    }
+
+    private int countOutput(Minecraft mc) {
+        int count = 0;
+        for (ItemStack stack : ProductionInventory.slots(mc.thePlayer.inventory.mainInventory)) {
+            if (stack != null && matchesExpectedOutput(stack)) count += stack.stackSize;
+        }
+        return count;
+    }
     private int waitTicks = 0;
     private int partBuilderShardSettleTicks = 0;
     private int missingInputSyncTicks = 0;
@@ -103,8 +125,21 @@ public final class TinkersCraftAction implements IExecutionStep {
             return Status.FAILED;
         }
 
+        if (phase == Phase.CLEAR_STATION || phase == Phase.CLEANUP_AND_CLOSE) {
+            if (++cleanupTicks > 160) {
+                storageBlocked = false;
+                failureReason = RtsI18n.zhEn("匠魂工作站清理超时，请检查背包与输入槽。", "Tinkers cleanup timed out. Check inventory and inputs.");
+                return Status.FAILED;
+            }
+        } else cleanupTicks = 0;
+
         switch (phase) {
             case WALK_AND_OPEN: {
+                if (upgrade == null && ProductionInventory.freeSlots(mc) == 0 && !triedOffload) {
+                    storageBlocked = true;
+                    failureReason = RtsI18n.zhEn("匠魂工作站需要空位收取产物。", "Free space for Tinkers output.");
+                    return Status.FAILED;
+                }
                 Status st = walkAction.tick(mc);
                 if (st == Status.FAILED) {
                     failureReason = walkAction.getFailureReason();
@@ -240,76 +275,47 @@ public final class TinkersCraftAction implements IExecutionStep {
 
                 int outIdx = getOutputSlotIndex();
                 Slot outSlot = getSlotSafe(open, outIdx);
-                if (outSlot != null && outSlot.getHasStack() && matchesExpectedOutput(outSlot.getStack())) {
-                    // 对于模具桌与部件加工台，严禁对输出槽使用 Shift 左键：
-                    // - PatternShaperContainer 会把 Shift 点击取出的模具直接转移进相邻的模具箱（Pattern Chest）！
-                    // - PartCrafterContainer 的 Shift 点击会一口气把 2 号槽里的木板全部做成部件，破坏按单批计数的控制！
-                    Slot directDst = null;
-                    if (upgrade != null) directDst = returnSlot(open, outSlot.getStack());
-                    else if (stage.recipe.kind == RecipeStep.Kind.TIC_STENCIL
-                            || stage.recipe.kind == RecipeStep.Kind.TIC_PART_BUILDER) {
-                        directDst = findPlayerSlotForOutput(open, outSlot.getStack());
-                    }
-                    if (directDst != null) {
-                        clicker.enqueueLeftClick(open, outSlot.slotNumber);
-                        clicker.enqueueLeftClick(open, directDst.slotNumber);
-                    } else {
-                        clicker.enqueueShiftClick(open, outSlot.slotNumber);
-                    }
-                    if (upgrade != null) {
-                        waitTicks = 0;
-                        phase = Phase.VERIFY_UPGRADE;
-                        return Status.RUNNING;
-                    }
-                    batchesDone++;
-                    GtnhRtsMod.LOG.info("[TinkersCraft] Crafted batch {}/{} of {} at {}",
-                            batchesDone, stage.batches, stage.recipe.primaryOutput.displayName, station.displayName);
-
-                    // 取走输出产物后等待 2 tick 稳定期，确保服务端同步出 5 号槽可能附带生成的材料碎片！
-                    if (stage.recipe.kind == RecipeStep.Kind.TIC_PART_BUILDER) {
-                        partBuilderShardSettleTicks = 2;
-                    }
-
-                    if (batchesDone >= stage.batches) {
-                        phase = Phase.CLEANUP_AND_CLOSE;
-                    } else {
-                        // 仍需继续制作后续批次
-                        waitTicks = 0;
-                        missingInputSyncTicks = 0;
-                        phase = (stage.recipe.kind == RecipeStep.Kind.TIC_STENCIL) ? Phase.WAIT_OUTPUT : Phase.LOAD_INPUTS;
-                    }
+                if (outSlot == null || !outSlot.getHasStack() || !matchesExpectedOutput(outSlot.getStack())) {
+                    if (++waitTicks <= 40) return Status.RUNNING;
+                    failureReason = RtsI18n.zhEn("匠魂工作站产物已变化。", "Tinkers output changed before pickup.");
+                    phase = Phase.CLEANUP_AND_CLOSE;
                     return Status.RUNNING;
                 }
-
-                waitTicks++;
-                if (waitTicks > 25) {
-                    if (batchesDone >= stage.batches) {
-                        phase = Phase.CLEANUP_AND_CLOSE;
-                    } else {
-                        phase = Phase.LOAD_INPUTS;
-                        waitTicks = 0;
-                    }
+                ItemStack output = outSlot.getStack();
+                Slot dst = upgrade == null ? findPlayerSlotForOutput(open, output) : returnSlot(open, output);
+                if (dst == null) {
+                    storageBlocked = upgrade == null;
+                    failureReason = RtsI18n.zhEn("背包放不下匠魂产物。", "No room for Tinkers output.");
+                    phase = Phase.CLEANUP_AND_CLOSE;
+                    return Status.RUNNING;
                 }
+                beforePickup = countOutput(mc);
+                pendingAmount = Math.max(1, output.stackSize);
+                pickupWindow = open;
+                clicker.enqueueLeftClick(open, outSlot.slotNumber);
+                clicker.enqueueLeftClick(open, dst.slotNumber);
+                waitTicks = 0;
+                phase = Phase.VERIFY_OUTPUT;
                 return Status.RUNNING;
             }
-
-            case VERIFY_UPGRADE: {
+            case VERIFY_OUTPUT: {
                 Container open = HeadlessContainerHelper.getOpenServerContainer(mc);
-                if (open != null && (!clicker.isIdle() || !clicker.ensureCursorEmpty(mc, open))) {
+                if (open != pickupWindow || ++waitTicks > 100) {
+                    clicker.clear();
+                    failureReason = RtsI18n.zhEn("未确认匠魂产物入包，请检查工作站。", "Tinkers pickup unconfirmed. Check the station.");
+                    return Status.FAILED;
+                }
+                if (!clicker.isIdle() || !clicker.ensureCursorEmpty(mc, open)) {
                     clicker.tick(mc);
                     return Status.RUNNING;
                 }
-                for (ItemStack stack : ProductionInventory.slots(mc.thePlayer.inventory.mainInventory)) {
-                    if (matchesExpectedOutput(stack)) {
-                        batchesDone = 1;
-                        phase = Phase.CLEANUP_AND_CLOSE;
-                        return Status.RUNNING;
-                    }
-                }
-                if (++waitTicks > 50) {
-                    failureReason = RtsI18n.zhEn("未收到换件后的工具，请检查工作站。", "Upgraded tool not received. Check the station.");
-                    phase = Phase.CLEANUP_AND_CLOSE;
-                }
+                if (waitTicks < 5 || countOutput(mc) - beforePickup < pendingAmount) return Status.RUNNING;
+                batchesDone++;
+                triedOffload = false;
+                waitTicks = missingInputSyncTicks = 0;
+                if (stage.recipe.kind == RecipeStep.Kind.TIC_PART_BUILDER) partBuilderShardSettleTicks = 2;
+                phase = batchesDone >= stage.batches ? Phase.CLEANUP_AND_CLOSE
+                        : stage.recipe.kind == RecipeStep.Kind.TIC_STENCIL ? Phase.WAIT_OUTPUT : Phase.LOAD_INPUTS;
                 return Status.RUNNING;
             }
             case CLEANUP_AND_CLOSE: {
@@ -637,13 +643,13 @@ public final class TinkersCraftAction implements IExecutionStep {
             if (!(obj instanceof Slot)) continue;
             Slot s = (Slot) obj;
             if (!ContainerSlotAdapter.isPlayerInventorySlot(s)) continue;
-            if (!s.isItemValid(outStack)) continue;
+            if (!s.isItemValid(outStack) || outStack.stackSize > s.getSlotStackLimit()) continue;
             if (!s.getHasStack()) {
                 if (empty == null) empty = s;
             } else {
                 ItemStack cur = s.getStack();
                 if (cur.isItemEqual(outStack) && ItemStack.areItemStackTagsEqual(cur, outStack)
-                        && cur.stackSize + outStack.stackSize <= cur.getMaxStackSize()) {
+                        && cur.stackSize + outStack.stackSize <= Math.min(cur.getMaxStackSize(), s.getSlotStackLimit())) {
                     return s;
                 }
             }
@@ -711,6 +717,7 @@ public final class TinkersCraftAction implements IExecutionStep {
 
     @Override
     public void cancel(Minecraft mc) {
+        clicker.clear();
         walkAction.cancel(mc);
         HeadlessContainerHelper.closeServerContainerSafely(mc);
     }

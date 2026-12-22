@@ -214,8 +214,11 @@ public final class ChestIndexAction {
     private int wirelessRetries;
     private int wirelessCooldownTicks;
     private int holdTicks;
-    private int ae2RepoStableTicks;
-    private int ae2LastRepoSize = -1;
+    private final Ae2SyncWindow ae2Sync = new Ae2SyncWindow();
+
+    private boolean synced(java.util.List<UnifiedStorageBridge.StoredEntry> entries) {
+        return ae2Sync.ready(holdTicks, entries.size(), Ae2SyncWindow.signature(entries));
+    }
     private int totalTicks;
     private boolean done;
 
@@ -412,8 +415,7 @@ public final class ChestIndexAction {
             BlockPos3 nextHint = peekNextPhysicalTargetPos(target.pos);
             currentOpen = new WalkAndOpenAction(target.pos, target.displayName, nextHint);
             holdTicks = 0;
-            ae2RepoStableTicks = 0;
-            ae2LastRepoSize = -1;
+            ae2Sync.reset();
         }
         IExecutionStep.Status st = currentOpen.tick(mc);
         if (st == IExecutionStep.Status.DONE) {
@@ -421,17 +423,12 @@ public final class ChestIndexAction {
             Container open = HeadlessContainerHelper.getOpenServerContainer(mc);
             boolean isAe2 = UnifiedStorageBridge.isAe2MonitorableContainer(open);
             if (isAe2) {
-                int repoSize = UnifiedStorageBridge.readOpenAe2GuiRepo(mc).size();
-                if (repoSize > 0 && repoSize == ae2LastRepoSize) {
-                    ae2RepoStableTicks++;
-                } else {
-                    ae2LastRepoSize = repoSize;
-                    ae2RepoStableTicks = 0;
-                }
-                // 等待 AE2 的 PacketMEInventoryUpdate 物品列表传输稳定（若为空网络则最多等待 25 tick）
-                if ((repoSize > 0 && ae2RepoStableTicks >= 3) || holdTicks >= 25) {
+                var entries = UnifiedStorageBridge.readOpenAe2GuiRepo(mc);
+                boolean ready = synced(entries);
+                if (ready || holdTicks >= Ae2SyncWindow.MAX_TICKS) {
                     if (open != null) {
-                        StationRegistry.get().recordOpenStorageContainer(target.pos, open, holdTicks >= 25);
+                        if (ready) StationRegistry.get().recordOpenStorageContainer(target.pos, open);
+                        else GtnhRtsMod.LOG.warn("[ChestIndex] AE2 sync timeout @{}, keeping previous snapshot", target.pos);
                         HeadlessContainerHelper.closeServerContainerSafely(mc);
                     }
                     StationRegistry.get().flushStorageCacheIfNeeded(true);
@@ -628,20 +625,14 @@ public final class ChestIndexAction {
         Container open = HeadlessContainerHelper.getOpenServerContainer(mc);
         if (UnifiedStorageBridge.isAe2MonitorableContainer(open)) {
             holdTicks++;
-            int repoSize = UnifiedStorageBridge.readOpenAe2GuiRepo(mc).size();
-            if (repoSize > 0 && repoSize == ae2LastRepoSize) {
-                ae2RepoStableTicks++;
-            } else {
-                ae2LastRepoSize = repoSize;
-                ae2RepoStableTicks = 0;
-            }
-            if ((repoSize > 0 && ae2RepoStableTicks >= 3) || holdTicks >= 25) {
-                StationRegistry.get().recordOpenStorageContainer(StationRegistry.AE2_WIRELESS_POS, open, holdTicks >= 25);
+            var entries = UnifiedStorageBridge.readOpenAe2GuiRepo(mc);
+            boolean ready = synced(entries);
+            if (ready || holdTicks >= Ae2SyncWindow.MAX_TICKS) {
+                if (ready) StationRegistry.get().recordOpenStorageContainer(StationRegistry.AE2_WIRELESS_POS, open);
+                else GtnhRtsMod.LOG.warn("[ChestIndex] Wireless AE2 sync timeout, keeping previous snapshot");
                 StationRegistry.get().flushStorageCacheIfNeeded(true);
                 HeadlessContainerHelper.closeServerContainerSafely(mc);
                 forceRefreshPositions.remove(StationRegistry.AE2_WIRELESS_POS);
-                GtnhRtsMod.LOG.info("[ChestIndex] Pure-client AE2 Wireless Terminal cached ({} stack types, ticks={})",
-                        repoSize, holdTicks);
                 if (shouldExitEarlyAfterCacheUpdate(mc)) {
                     done = true;
                     return;
@@ -657,8 +648,7 @@ public final class ChestIndexAction {
             wirelessRetries = 0;
             wirelessCooldownTicks = 0;
             holdTicks = 0;
-            ae2RepoStableTicks = 0;
-            ae2LastRepoSize = -1;
+            ae2Sync.reset();
         }
         if (wirelessCooldownTicks > 0) {
             wirelessCooldownTicks--;
@@ -772,8 +762,7 @@ public final class ChestIndexAction {
         wirelessRetries = 0;
         wirelessCooldownTicks = 0;
         holdTicks = 0;
-        ae2RepoStableTicks = 0;
-        ae2LastRepoSize = -1;
+        ae2Sync.reset();
         activeTarget = null;
         visitedCount++;
     }

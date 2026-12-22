@@ -278,7 +278,10 @@ public final class StorageFetchAction implements IExecutionStep {
     private int ae2LastInvCount = -1;
     private ItemKey ae2LastKey;
     private int ae2ConfirmTicks;
-    private static final int AE2_SYNC_TIMEOUT_TICKS = 40;
+    private static final int AE2_SYNC_TIMEOUT_TICKS = Ae2SyncWindow.MAX_TICKS;
+    private final Ae2SyncWindow repository = new Ae2SyncWindow();
+    private int repoTicks;
+    private int lastMoveAmount;
     private int ae2PacketsSent;
     private int totalFetchedCount;
     private int digitalTankWaitTicks;
@@ -903,7 +906,9 @@ public final class StorageFetchAction implements IExecutionStep {
                 Container open = HeadlessContainerHelper.getOpenServerContainer(mc);
                 if (open == null || open != fetchWindow) {
                     if (ae2LastKey != null) {
-                        failureReason = "AE2 取料后窗口已变化，尚未确认到账：" + ae2LastKey.displayName;
+                        if (!confirmWithdrawal(mc)) return Status.RUNNING;
+                        storageUnavailable = true;
+                        if (failureReason.isEmpty()) failureReason = "AE2 取料后窗口已变化，已按背包增量重新核对";
                         return Status.FAILED;
                     }
                     if (open == null && reopenAttempts < 2
@@ -954,31 +959,18 @@ public final class StorageFetchAction implements IExecutionStep {
                         return Status.RUNNING;
                     }
                     // 在服务端处理完上一个 AE2 PacketInventoryAction 后，测量玩家背包的真实物品增量！
-                    if (ae2LastKey != null && ae2LastInvCount >= 0) {
-                        int nowCount = countInPlayerMainInv(mc, ae2LastKey);
-                        int gained = Math.max(0, nowCount - ae2LastInvCount);
-                        if (gained > 0) {
-                            int prevNeed = remainingToTake.getOrDefault(ae2LastKey, 0);
-                            remainingToTake.put(ae2LastKey, Math.max(0, prevNeed - gained));
-                            totalFetchedCount += ae2LastKey.isFluid() ? Math.max(1, (gained + 999) / 1000) : gained;
-                            ae2ConfirmTicks = 0;
-                            fetchedAnything = true;
-                        } else {
-                            // 等待同一笔请求的背包同步，避免高延迟时重复取料。
-                            if (++ae2ConfirmTicks < AE2_SYNC_TIMEOUT_TICKS) return Status.RUNNING;
-                            failureReason = "AE2 取料后背包数量未增加：" + ae2LastKey.displayName;
+                    if (ae2LastKey != null) {
+                        if (!confirmWithdrawal(mc)) return Status.RUNNING;
+                        if (storageUnavailable) {
                             phase = Phase.CLOSING;
                             return Status.RUNNING;
                         }
-                        ae2LastKey = null;
-                        ae2LastInvCount = -1;
                     }
                     if (!WithdrawCapPolicy.canSendNextWithdraw(ae2PacketsSent)) {
                         hitWithdrawPacketCap = true;
                         phase = Phase.CLOSING;
                         return Status.RUNNING;
                     }
-                    StationRegistry.get().recordOpenStorageContainer(chestPos, open);
                     for (Map.Entry<ItemKey, Integer> req : remainingToTake.entrySet()) {
                         int need = req.getValue();
                         if (need <= 0) continue;
@@ -1019,7 +1011,7 @@ public final class StorageFetchAction implements IExecutionStep {
                         }
                     }
                     if (cellFilter != null && !fetchedAnything) {
-                        if (++syncWaitTicks >= 10) phase = Phase.CLOSING;
+                        if (++syncWaitTicks >= AE2_SYNC_TIMEOUT_TICKS) phase = Phase.CLOSING;
                         return Status.RUNNING;
                     }
                     for (Map.Entry<ItemKey, Integer> req : remainingToTake.entrySet()) {
@@ -1199,14 +1191,23 @@ public final class StorageFetchAction implements IExecutionStep {
                     }
                 }
 
-                if (reconcileSolidMove) {
-                    // 空容器视图可能尚未收到服务端的第一批槽位，不能用它推断上次实际拿了多少。
-                    if (++windowSyncTicks < 5 || (nonEmptyStorage == 0 && windowSyncTicks < 20)) return Status.RUNNING;
-                    int gained = Math.min(lastSolidMoveSize,
+                if (lastSolidKey != null) {
+                    int gained = Math.min(lastMoveAmount,
                             Math.max(0, countInPlayerMainInv(mc, lastSolidKey) - stockBeforeSolidMove));
-                    remainingToTake.put(lastSolidKey, demandBeforeSolidMove - gained);
-                    totalFetchedCount -= lastSolidMoveSize - gained;
-                    fetchedAnything = totalFetchedCount > 0;
+                    int settle = ++windowSyncTicks;
+                    if (settle < (reconcileSolidMove ? 5 : 3) || (gained < lastMoveAmount && settle < 40)) {
+                        return Status.RUNNING;
+                    }
+                    if (gained == 0) {
+                        storageUnavailable = true;
+                        failureReason = "仓储取料未确认到账 @" + chestPos + " " + lastSolidKey.displayName;
+                        phase = Phase.CLOSING;
+                        return Status.RUNNING;
+                    }
+                    remainingToTake.put(lastSolidKey, Math.max(0, demandBeforeSolidMove - gained));
+                    totalFetchedCount += (int) Math.min(lastSolidMoveSize,
+                            ((long) gained * lastSolidMoveSize + lastMoveAmount - 1) / lastMoveAmount);
+                    fetchedAnything = true;
                     reconcileSolidMove = false;
                     lastSolidKey = null;
                 }
@@ -1317,12 +1318,12 @@ public final class StorageFetchAction implements IExecutionStep {
                             takeItems = Math.min(need, maxFit);
                             satisfiedAmount = takeItems;
                         }
-                        lastSolidKey = key.isFluid() ? null : key;
-                        if (lastSolidKey != null) {
-                            stockBeforeSolidMove = countInPlayerMainInv(mc, key);
-                            demandBeforeSolidMove = need;
-                            lastSolidMoveSize = takeItems;
-                        }
+                        lastSolidKey = key;
+                        stockBeforeSolidMove = countInPlayerMainInv(mc, key);
+                        demandBeforeSolidMove = need;
+                        lastSolidMoveSize = takeItems;
+                        lastMoveAmount = satisfiedAmount;
+                        windowSyncTicks = 0;
                         int totalSpaceForStack = countPlayerSpaceFor(slots, st);
                         // 提取不可堆叠物品且空闲槽位紧俏时禁用整格 Shift，改走精确移动以确保严格留足预留周转空槽
                         boolean allowFullSlotShift = stMaxStack > 1
@@ -1336,9 +1337,7 @@ public final class StorageFetchAction implements IExecutionStep {
                                     takeItems, key.displayName, s.slotNumber, dest.slotNumber, dstSpace, satisfiedAmount);
                             clicker.enqueueMoveExact(open, s, dest, takeItems);
                         }
-                        req.setValue(Math.max(0, need - satisfiedAmount));
-                        fetchedAnything = true;
-                        totalFetchedCount += takeItems;
+                        // Only a confirmed inventory increase consumes this request.
                         postFetchSettleTicks = 0;
                         queuedAny = true;
                     }
@@ -1361,7 +1360,14 @@ public final class StorageFetchAction implements IExecutionStep {
                         clicker.tick(mc);
                         return Status.RUNNING;
                     }
-                    StationRegistry.get().recordOpenStorageContainer(chestPos, open);
+                    if (UnifiedStorageBridge.isAe2MonitorableContainer(open)) {
+                        if (!storageUnavailable && failureReason.isEmpty() && ae2LastKey == null) {
+                            var entries = UnifiedStorageBridge.readOpenAe2GuiRepo(mc);
+                            boolean ready = repository.ready(++repoTicks, entries.size(), Ae2SyncWindow.signature(entries));
+                            if (!ready && repoTicks < Ae2SyncWindow.MAX_TICKS) return Status.RUNNING;
+                            if (ready) StationRegistry.get().recordOpenStorageContainer(chestPos, open);
+                        }
+                    } else StationRegistry.get().recordOpenStorageContainer(chestPos, open);
                     HeadlessContainerHelper.closeServerContainerSafely(mc);
                 }
                 if (holderSide != null && failureReason.isEmpty() && !stoppedByInventorySpace) {
@@ -1376,6 +1382,24 @@ public final class StorageFetchAction implements IExecutionStep {
             }
         }
         return Status.RUNNING;
+    }
+
+    /** A closed window does not cancel an already sent packet. Never retransmit while pending. */
+    private boolean confirmWithdrawal(Minecraft mc) {
+        int gained = countInPlayerMainInv(mc, ae2LastKey) - ae2LastInvCount;
+        if (gained > 0) {
+            int need = remainingToTake.getOrDefault(ae2LastKey, 0);
+            remainingToTake.put(ae2LastKey, Math.max(0, need - gained));
+            totalFetchedCount += ae2LastKey.isFluid() ? 1 + (gained - 1) / 1000 : gained;
+            fetchedAnything = true;
+        } else {
+            if (++ae2ConfirmTicks < AE2_SYNC_TIMEOUT_TICKS) return false;
+            storageUnavailable = true;
+            failureReason = "AE2 取料后 " + ae2ConfirmTicks + " tick 未确认到账 @" + chestPos + " " + ae2LastKey.displayName;
+        }
+        ae2LastKey = null;
+        ae2LastInvCount = -1;
+        return true;
     }
 
     private static Slot findPlayerDestinationSlot(ContainerSlotAdapter slots, ItemStack sample) {

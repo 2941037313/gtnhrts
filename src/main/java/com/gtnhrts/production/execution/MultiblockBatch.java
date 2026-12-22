@@ -20,8 +20,19 @@ public final class MultiblockBatch {
     private final Map<BlockPos3, Map<ItemKey, Integer>> remaining = new LinkedHashMap<>();
 
     static boolean canSplitInputs(ProductionPlan.PlannedStage stage) {
-        return stage.batches > 0 && stage.requiredTools.isEmpty()
+        return stage.batches > 0 && stage.requiredTools.isEmpty() && stage.recipe.controllerItems().isEmpty()
                 && stage.consumedInputs.values().stream().allMatch(n -> n % stage.batches == 0);
+    }
+
+    /** Independent hatches can only share an order at whole-cell boundaries.
+     * Keep the full batch together if even one fluid needs a fractional cell. */
+    boolean needsSingleFeed(ProductionPlan.PlannedStage stage) {
+        for (var entry : stage.consumedInputs.entrySet()) {
+            if (!entry.getKey().isFluid() || entry.getValue() <= 0) continue;
+            int amount = portion(entry.getKey());
+            if (amount < entry.getValue() && amount % 1000 != 0) return true;
+        }
+        return false;
     }
 
     static boolean sameFeeds(WorldStation first, WorldStation other) {

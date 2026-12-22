@@ -307,6 +307,20 @@ public final class RecipeStep {
     /** 可选的可合成工具耐久/等级品质评分（例如 GT 元工具 / 铁路撬棍，Bug #9）。 */
     public final int toolQualityScore;
     private volatile String successfulRouteSignature;
+    private List<net.minecraft.item.ItemStack> controllerItems = Collections.emptyList();
+
+    public static boolean requiresControllerItem(String map) {
+        return "bw.recipe.cal".equalsIgnoreCase(map) || "bw.recipe.BacteriaVat".equalsIgnoreCase(map);
+    }
+
+    RecipeStep withControllerItems(List<net.minecraft.item.ItemStack> choices) {
+        controllerItems = List.copyOf(choices);
+        return this;
+    }
+
+    public List<net.minecraft.item.ItemStack> controllerItems() {
+        return controllerItems;
+    }
 
     String successfulRouteSignature() {
         String signature = successfulRouteSignature;
@@ -324,6 +338,7 @@ public final class RecipeStep {
                 primaryOutputSlotIndex, durationTicks, narrowedInputs, narrowedGrid, shaped,
                 primaryOutput, primaryOutputCount, extraOutputs, toolQualityScore);
         copy.successfulRouteSignature = successfulRouteSignature();
+        copy.controllerItems = controllerItems;
         return copy;
     }
 

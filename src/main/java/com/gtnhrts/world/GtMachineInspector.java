@@ -1454,6 +1454,30 @@ public final class GtMachineInspector {
         return null;
     }
 
+    /** Read the preconfigured controller, never send a consumable imprint to an input bus. */
+    public static boolean controllerRecipeReady(World world, BlockPos3 pos,
+            com.gtnhrts.production.recipe.RecipeStep recipe) {
+        if (!com.gtnhrts.production.recipe.RecipeStep.requiresControllerItem(recipe.machineId)) return true;
+        if (recipe.controllerItems().isEmpty()) return false;
+        try {
+            if (!(world.getTileEntity(pos.x, pos.y, pos.z) instanceof IGregTechTileEntity gt)
+                    || !(gt.getMetaTileEntity() instanceof MTEMultiBlockBase multi)) return false;
+            if ("bw.recipe.cal".equalsIgnoreCase(recipe.machineId)) {
+                Object imprint = multi.getClass().getMethod("getCircuitImprint").invoke(multi);
+                if (imprint != null) {
+                    var lookup = imprint.getClass().getMethod("findCircuitImprintByImprintStack", net.minecraft.item.ItemStack.class);
+                    for (var choice : recipe.controllerItems()) if (imprint.equals(lookup.invoke(null, choice))) return true;
+                    return false;
+                }
+            }
+            var actual = multi.getControllerSlot();
+            if (actual != null) for (var choice : recipe.controllerItems()) {
+                if (actual.isItemEqual(choice) && net.minecraft.item.ItemStack.areItemStackTagsEqual(actual, choice)) return true;
+            }
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError ignored) {}
+        return false;
+    }
+
     public static Boolean confirmedStructure(World world, BlockPos3 pos, long since) {
         Integer errors = controllerErrors(world, pos, since);
         if (errors == null) return null;

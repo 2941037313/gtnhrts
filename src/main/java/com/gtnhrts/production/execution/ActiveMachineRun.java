@@ -95,6 +95,17 @@ public final class ActiveMachineRun {
     // 机器装料与收货可能是多次访问，基线只在首次装料前记录。
     public record OutputBox(BlockPos3 source, BlockPos3 partner, int initialCount) {}
     public final Map<BlockPos3, OutputBox> outputBoxes = new LinkedHashMap<>();
+    public final Map<BlockPos3, Map<ItemKey, Integer>> priorByproducts = new LinkedHashMap<>();
+    public final Map<ItemKey, Integer> receivedByproducts = new LinkedHashMap<>();
+
+    public Map<ItemKey, Integer> expectedSolidByproducts() {
+        Map<ItemKey, Integer> result = new LinkedHashMap<>();
+        if (stage.recipe.primaryOutput.isFluid()) for (var extra : stage.recipe.extraOutputs) {
+            if (!extra.item.isFluid() && extra.count > 0) result.merge(extra.item,
+                    (int) Math.min(Integer.MAX_VALUE, (long) extra.count * stage.batches), Integer::sum);
+        }
+        return result;
+    }
     /** 共用输入、分开输出时，记录每条输出总线和对应控制器。取物时还要复查权限和原有数量。 */
     public final Map<BlockPos3, BlockPos3> sharedFurnaceBuses = new LinkedHashMap<>();
     public MultiblockBatch parallel;

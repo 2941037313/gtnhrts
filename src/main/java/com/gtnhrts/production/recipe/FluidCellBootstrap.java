@@ -14,7 +14,7 @@ final class FluidCellBootstrap {
     private FluidCellBootstrap() {}
 
     static List<Integer> quantities(List<RawStage> stages, List<WorldStation> availableStations,
-                                    Map<ItemKey, Integer> initialStock, ItemKey cellKey) {
+                                    Map<ItemKey, Integer> initialStock, Map<ItemKey, Integer> available, ItemKey cellKey) {
         if (!com.gtnhrts.RtsConfig.craftFluidCells || cellKey == null || !planRequiresFluidCells(stages)) return Collections.emptyList();
         boolean portable = suppliedByCarriers(stages, initialStock);
         int portionCells = portable ? portionCells(stages, availableStations) : 0;
@@ -51,9 +51,9 @@ final class FluidCellBootstrap {
         mandatoryUfcBaseline = Math.min(mandatoryUfcBaseline, targetCells);
         boolean allowStdCellsCount = areOverflowOutputFluidsThousandMultiple(stages)
                 || (targetCells > mandatoryUfcBaseline && mandatoryUfcBaseline > 0);
-        int existingUfcOnly = countEmptyCellsInStock(initialStock, cellKey, false);
+        int existingUfcOnly = countEmptyCellsInStock(available, cellKey, false);
         int existingStdOnly = allowStdCellsCount
-                ? Math.max(0, countEmptyCellsInStock(initialStock, cellKey, true) - existingUfcOnly)
+                ? Math.max(0, countEmptyCellsInStock(available, cellKey, true) - existingUfcOnly)
                 : 0;
         int existingEmptyCells = FluidCellBootstrapPolicy.computeEffectiveExistingCells(
                 existingUfcOnly, existingStdOnly, targetCells, mandatoryUfcBaseline);

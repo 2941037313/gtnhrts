@@ -516,6 +516,12 @@ public class RecipePinningRegressionTest {
                 "enhancedlootbags.nei.LootBagHandler", "enhancedlootbags", "enhancedlootbags"));
         assertTrue(PinnedRecipeSpec.isUnsupportedNonCraftingHandler(
                 "gregtech.nei.GTNEIDefaultHandler", "gt.recipe.fakeassemblyline", "gt.recipe.fakeassemblyline"));
+        for (var id : List.of("gt.recipe.fakeAssemblylineProcess", "gt.recipe.researchStation",
+                "gt.recipe.rockbreaker", "gt.recipe.treefarm")) {
+            assertTrue(PinnedRecipeSpec.isUnsupportedNonCraftingHandler("GTNEIDefaultHandler", id, ""));
+            assertTrue(PinnedRecipeSpec.isUnsupportedNonCraftingHandler("GTNEIDefaultHandler", "", id));
+        }
+        assertFalse(PinnedRecipeSpec.isUnsupportedNonCraftingHandler("", "", "gt.recipe.multiblockrockbreaker"));
         assertFalse(PinnedRecipeSpec.isUnsupportedNonCraftingHandler(
                 "gregtech.nei.GTNEIDefaultHandler", "gt.recipe.fakecuttingsaw", "gt.recipe.fakecuttingsaw"));
         assertFalse(PinnedRecipeSpec.isUnsupportedNonCraftingHandler(
