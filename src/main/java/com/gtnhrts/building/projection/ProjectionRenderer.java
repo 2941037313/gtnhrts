@@ -2,6 +2,8 @@ package com.gtnhrts.building.projection;
 
 import com.gtnhrts.api.ui.MachineIoDraft;
 import com.gtnhrts.api.ui.RegionDrawDraft;
+import com.gtnhrts.api.ui.UnifiedBindDraft;
+import com.gtnhrts.world.MultiblockBinding;
 import com.gtnhrts.building.topdown.client.controller.ClientRtsController;
 import com.gtnhrts.building.topdown.client.rendering.util.LegacyGhostBlockRenderer;
 import com.gtnhrts.building.topdown.client.screen.blueprint.BlueprintPanel;
@@ -144,6 +146,7 @@ public final class ProjectionRenderer {
         boolean machines = false;
         AreaBoxSelection areaBox = null;
         WorldBinding.Preview binding = WorldBinding.get().preview(mc);
+        WorldBinding.UnifiedPreview unified = WorldBinding.get().unifiedPreview(mc);
 
         if (mc.currentScreen instanceof BuilderScreen) {
             BuilderScreen bs = (BuilderScreen) mc.currentScreen;
@@ -257,6 +260,9 @@ public final class ProjectionRenderer {
                 toolHoverY = hover.y;
                 toolHoverZ = hover.z;
             }
+        } else if (unified != null) {
+            UnifiedBindDraft.Context ctx = unified.draft().context();
+            machines = ctx == UnifiedBindDraft.Context.MACHINES || ctx == UnifiedBindDraft.Context.MULTIBLOCK;
         }
 
         // 两种视角共用半透明填充、角点描边和确认前的高亮顶框。
@@ -295,12 +301,13 @@ public final class ProjectionRenderer {
         if (showAccess) refreshAccessOverlay(machines);
         List<ProductionLine> productionLines = ProductionLineStore.get().getAllLines();
         List<StorageAccessConfig.WorkArea> workAreas =
-                showAccess && (mc.currentScreen instanceof BuilderScreen || binding != null) ? activeWorkAreas : List.of();
+                showAccess && (mc.currentScreen instanceof BuilderScreen || binding != null || unified != null)
+                        ? activeWorkAreas : List.of();
 
         if (projections.isEmpty() && hoverPreviewPos == null && activeMbPreview == null && !hasToolOverlay
                 && demolitions.isEmpty()
                 && (!showAccess || (passiveOverlay.isEmpty() && deniedOverlay.isEmpty() && allowedOverlay.isEmpty()))
-                && workAreas.isEmpty() && productionLines.isEmpty() && machineIo == null) {
+                && workAreas.isEmpty() && productionLines.isEmpty() && machineIo == null && unified == null) {
             return;
         }
 
@@ -475,9 +482,11 @@ public final class ProjectionRenderer {
             addFilledBox(tess, dt.pos.x - 0.008, dt.pos.y - 0.008, dt.pos.z - 0.008,
                     dt.pos.x + 1.008, dt.pos.y + 1.008, dt.pos.z + 1.008, r, g, b, a);
         }
+        // 第 1f 遍：统一世界点选（机器 / 外置 IO / 仓储 / 区域与保护 / 多方块）半透明填充
+        if (unified != null) {
+            renderUnifiedFill(tess, unified, pulse);
+        }
         tess.draw();
-
-        // 第 2 遍（Pass 2）：清晰线框轮廓 + 朝向面唯一方向指示箭头（严格仅限放置模式！）
         GL11.glLineWidth(2.4F);
         tess.startDrawing(GL11.GL_LINES);
         for (int i = 0; i < workAreas.size(); i++) {
@@ -521,6 +530,9 @@ public final class ProjectionRenderer {
             for (MachineIoDraft.Point point : MachineIoDraft.Point.values()) {
                 drawIoPoint(tess, machineIo.pos(point), point);
             }
+        }
+        if (unified != null) {
+            renderUnifiedWire(tess, unified);
         }
         for (int i = 0, n = demolitions.size(); i < n; i++) {
             DemolitionManager.DemolitionTarget dt = demolitions.get(i);
@@ -690,6 +702,123 @@ public final class ProjectionRenderer {
         addWireBox(tess, pos.x - 0.035, pos.y - 0.035, pos.z - 0.035,
                 pos.x + 1.035, pos.y + 1.035, pos.z + 1.035,
                 (rgb >> 16) / 255F, ((rgb >> 8) & 255) / 255F, (rgb & 255) / 255F, 1F);
+    }
+
+    private static void renderUnifiedFill(Tessellator tess, WorldBinding.UnifiedPreview preview, double pulse) {
+        UnifiedBindDraft draft = preview.draft();
+        BlockPos3 hover = preview.hover();
+        int modeRgb = draft.mode().rgb;
+        float mr = ((modeRgb >> 16) & 255) / 255F;
+        float mg = ((modeRgb >> 8) & 255) / 255F;
+        float mb = (modeRgb & 255) / 255F;
+        switch (draft.context()) {
+            case MACHINES -> {
+                int machineColor = draft.hasExternalIo() ? 0xBC93FF
+                        : (draft.mode() == UnifiedBindDraft.Mode.MACHINE_BLACKLIST ? 0xFF6B6B : 0x37E39F);
+                for (BlockPos3 p : draft.selectedMachines()) addBlockFill(tess, p, machineColor, 0.24F);
+                for (UnifiedBindDraft.BlockEndpoint e : draft.ioInputs()) addBlockFill(tess, e.pos(), 0x4BB5FF, 0.26F);
+                for (UnifiedBindDraft.BlockEndpoint e : draft.ioOutputs()) addBlockFill(tess, e.pos(), 0x37E39F, 0.26F);
+                if (hover != null) addBlockFill(tess, hover, modeRgb, (float) (0.16 + 0.08 * pulse));
+            }
+            case STORAGE -> {
+                for (BlockPos3 p : draft.storages()) addBlockFill(tess, p, modeRgb, 0.24F);
+                if (hover != null) addBlockFill(tess, hover, modeRgb, (float) (0.14 + 0.08 * pulse));
+            }
+            case AREAS -> {
+                AreaBoxSelection area = draft.area;
+                if (area.isReady()) {
+                    addFilledBox(tess, area.getMinX() - 0.015, area.getMinY() - 0.015, area.getMinZ() - 0.015,
+                            area.getMaxX() + 1.015, area.getMaxY() + 1.015, area.getMaxZ() + 1.015,
+                            mr, mg, mb, (float) (0.16 + 0.08 * pulse));
+                } else if (area.getCornerA() != null) {
+                    BlockPos3 a = area.getCornerA();
+                    BlockPos3 b = hover != null ? hover : a;
+                    addFilledBox(tess, Math.min(a.x, b.x) - 0.015, Math.min(a.y, b.y) - 0.015, Math.min(a.z, b.z) - 0.015,
+                            Math.max(a.x, b.x) + 1.015, Math.max(a.y, b.y) + 1.015, Math.max(a.z, b.z) + 1.015,
+                            mr, mg, mb, 0.14F);
+                    addBlockFill(tess, a, modeRgb, 0.30F);
+                } else if (hover != null) {
+                    addBlockFill(tess, hover, modeRgb, (float) (0.16 + 0.08 * pulse));
+                }
+            }
+            case MULTIBLOCK -> {
+                for (BlockPos3 c : draft.mbControllers().keySet()) {
+                    addBlockFill(tess, c, draft.mbControllerReady(c) ? 0x37E39F : 0xFFC84A, 0.28F);
+                }
+                for (Map.Entry<BlockPos3, MultiblockBinding.Port> e : draft.mbPorts().entrySet()) {
+                    addBlockFill(tess, e.getKey(), portColor(e.getValue().kind()), 0.26F);
+                }
+                if (hover != null) addBlockFill(tess, hover, modeRgb, (float) (0.16 + 0.08 * pulse));
+            }
+        }
+    }
+
+    private static void renderUnifiedWire(Tessellator tess, WorldBinding.UnifiedPreview preview) {
+        UnifiedBindDraft draft = preview.draft();
+        BlockPos3 hover = preview.hover();
+        int modeRgb = draft.mode().rgb;
+        switch (draft.context()) {
+            case MACHINES -> {
+                int machineColor = draft.hasExternalIo() ? 0xBC93FF
+                        : (draft.mode() == UnifiedBindDraft.Mode.MACHINE_BLACKLIST ? 0xFF6B6B : 0x37E39F);
+                for (BlockPos3 p : draft.selectedMachines()) addBlockWire(tess, p, machineColor, 0.032, 0.98F);
+                for (UnifiedBindDraft.BlockEndpoint e : draft.ioInputs()) addBlockWire(tess, e.pos(), 0x4BB5FF, 0.036, 1.0F);
+                for (UnifiedBindDraft.BlockEndpoint e : draft.ioOutputs()) addBlockWire(tess, e.pos(), 0x37E39F, 0.036, 1.0F);
+                if (hover != null) addBlockWire(tess, hover, modeRgb, 0.02, 0.95F);
+            }
+            case STORAGE -> {
+                for (BlockPos3 p : draft.storages()) addBlockWire(tess, p, modeRgb, 0.032, 0.98F);
+                if (hover != null) addBlockWire(tess, hover, modeRgb, 0.02, 0.95F);
+            }
+            case AREAS -> {
+                AreaBoxSelection area = draft.area;
+                float mr = ((modeRgb >> 16) & 255) / 255F;
+                float mg = ((modeRgb >> 8) & 255) / 255F;
+                float mb = (modeRgb & 255) / 255F;
+                if (area.isReady()) {
+                    addWireBox(tess, area.getMinX() - 0.015, area.getMinY() - 0.015, area.getMinZ() - 0.015,
+                            area.getMaxX() + 1.015, area.getMaxY() + 1.015, area.getMaxZ() + 1.015, mr, mg, mb, 0.98F);
+                } else if (area.getCornerA() != null) {
+                    BlockPos3 a = area.getCornerA();
+                    BlockPos3 b = hover != null ? hover : a;
+                    addWireBox(tess, Math.min(a.x, b.x) - 0.015, Math.min(a.y, b.y) - 0.015, Math.min(a.z, b.z) - 0.015,
+                            Math.max(a.x, b.x) + 1.015, Math.max(a.y, b.y) + 1.015, Math.max(a.z, b.z) + 1.015, mr, mg, mb, 0.96F);
+                    addBlockWire(tess, a, 0xFFFFFF, 0.024, 0.95F);
+                } else if (hover != null) {
+                    addBlockWire(tess, hover, modeRgb, 0.02, 0.95F);
+                }
+            }
+            case MULTIBLOCK -> {
+                for (BlockPos3 c : draft.mbControllers().keySet()) {
+                    addBlockWire(tess, c, draft.mbControllerReady(c) ? 0x37E39F : 0xFFC84A, 0.036, 1.0F);
+                }
+                for (Map.Entry<BlockPos3, MultiblockBinding.Port> e : draft.mbPorts().entrySet()) {
+                    addBlockWire(tess, e.getKey(), portColor(e.getValue().kind()), 0.032, 0.98F);
+                }
+                if (hover != null) addBlockWire(tess, hover, modeRgb, 0.02, 0.95F);
+            }
+        }
+    }
+
+    private static int portColor(MultiblockBinding.Kind kind) {
+        return switch (kind) {
+            case ITEM_IN -> 0x4BB5FF;
+            case ITEM_OUT -> 0x37E39F;
+            case FLUID_IN -> 0x5CE1E6;
+            case FLUID_OUT -> 0xFFA94D;
+        };
+    }
+
+    private static void addBlockFill(Tessellator tess, BlockPos3 pos, int rgb, float alpha) {
+        addFilledBox(tess, pos.x - 0.016, pos.y - 0.016, pos.z - 0.016,
+                pos.x + 1.016, pos.y + 1.016, pos.z + 1.016,
+                ((rgb >> 16) & 255) / 255F, ((rgb >> 8) & 255) / 255F, (rgb & 255) / 255F, alpha);
+    }
+
+    private static void addBlockWire(Tessellator tess, BlockPos3 pos, int rgb, double pad, float alpha) {
+        addWireBox(tess, pos.x - pad, pos.y - pad, pos.z - pad,
+                pos.x + 1.0 + pad, pos.y + 1.0 + pad, pos.z + 1.0 + pad,
+                ((rgb >> 16) & 255) / 255F, ((rgb >> 8) & 255) / 255F, (rgb & 255) / 255F, alpha);
     }
 
     private static float[] productionLineColor(ProductionLine.Mode mode) {

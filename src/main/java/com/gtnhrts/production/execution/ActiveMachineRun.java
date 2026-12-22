@@ -156,6 +156,8 @@ public final class ActiveMachineRun {
     public MultiblockBatch parallel;
     /** 其他独立派发的工序仍需相同液体时，本次不能提前把它们的份额倒入当前机器。 */
     public final java.util.Set<String> sharedFluidDemand = new java.util.HashSet<>();
+    /** 其他尚未投料完成的同订单工序对各流体的剩余需求总量（小写流体名 -> mB）。 */
+    public final Map<String, Integer> sharedFluidDemandMb = new LinkedHashMap<>();
     /** 单机本次多倒的余量，后续工序还要使用。回访时按实际槽位核对。 */
     public String borrowedFluid;
     public int borrowedMb;
@@ -386,6 +388,14 @@ public final class ActiveMachineRun {
 
     public boolean usesMachineIo() {
         return boundLine != null && boundLine.mode == ProductionLine.Mode.SINGLE_MACHINE_PROXY;
+    }
+
+    public boolean usesExternalInput() {
+        return usesMachineIo() && !boundLine.inputPorts.isEmpty();
+    }
+
+    public boolean usesExternalOutput() {
+        return usesMachineIo() && !boundLine.outputPorts.isEmpty();
     }
 
     public MachineIoProgress machineIo() {

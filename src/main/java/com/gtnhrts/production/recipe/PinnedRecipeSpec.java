@@ -178,7 +178,7 @@ public final class PinnedRecipeSpec {
         return a.startsWith(SUCCESSFUL_SIGNATURE) || b.startsWith(SUCCESSFUL_SIGNATURE) || a.equals(b);
     }
 
-    static String recipeIdentityOf(String pin) {
+    public static String recipeIdentityOf(String pin) {
         int last = pin.lastIndexOf(SEP);
         if (last < 0) return "";
         String tail = pin.substring(last + SEP.length());

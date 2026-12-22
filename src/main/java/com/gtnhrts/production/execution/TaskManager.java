@@ -566,6 +566,10 @@ public final class TaskManager {
             return false;
         }
         if (!activeJob.isUserPaused()) {
+            if (activeJob.getState() == ProductionJob.State.RUNNING) {
+                FailureLog.record(mc, "手动暂停", FailureLog.describe(activeJob::diagnosticContext),
+                        "用户暂停运行中任务（附当前状态快照）");
+            }
             activeJob.pauseByUser(mc);
         }
         if (!activeJobIsForProjection && mc != null) {
@@ -602,6 +606,10 @@ public final class TaskManager {
                 GtnhRtsMod.LOG.info("[GTNH-RTS] {}", msg);
                 return msg;
             } else {
+                if (activeJob.getState() == ProductionJob.State.RUNNING) {
+                    FailureLog.record(mc, "手动暂停", FailureLog.describe(activeJob::diagnosticContext),
+                            "用户快捷键暂停运行中任务（附当前状态快照）");
+                }
                 activeJob.pauseByUser(mc);
                 String msg = RtsI18n.zhEn(
                         "任务已暂停 · 按 [" + keyLbl + "] 继续（Shift+" + keyLbl + " 彻底停止）",
@@ -1555,6 +1563,10 @@ public final class TaskManager {
             activeChestIndex = null;
         }
         if (activeJob != null) {
+            if (notify && activeJob.getState() == ProductionJob.State.RUNNING) {
+                FailureLog.record(mc, "手动停止", FailureLog.describe(activeJob::diagnosticContext),
+                        "用户主动停止运行中任务（附当前状态快照）");
+            }
             if (StopAndRecoveryPolicy.shouldPersistRecoverySnapshotOnStop(
                     notify, activeJob.getState() == ProductionJob.State.RUNNING, wasJobForProjection)) {
                 JobRecoveryManager.RecoverySnapshot saved = activeOrder.checkpoint(wasRunningQueue,

@@ -27,6 +27,19 @@ class BulkTankSupplyTest {
         assertFalse(FluidGuiHelper.canReturnSurplus(true, true, 0, true, true, false, false, false));
     }
 
+    @Test void surplusPourIntoSolidLimitedHatchIsAllowedWhenRemainingFluidCoversOtherHatchesAndStages() {
+        // 32,000 L 水槽灌入第 1 个 16,000 L 高炉输入仓（本仓需 6,000 L，第 2 仓需 6,000 L）：余量 16,000 >= 6,000，放行！
+        assertTrue(FluidGuiHelper.canAbsorbSurplusInTank(true, false, 16000, 6000, 32000, 6000));
+        // 32,000 L 水槽灌入 16,000 L 仓后，剩余 16,000 L 仍满足另一仓 6,000 L + 后续工序 10,000 L
+        assertTrue(FluidGuiHelper.canAbsorbSurplusInTank(true, false, 16000, 6000, 32000, 16000));
+        // 18,000 L 水槽灌入 16,000 L 仓后只剩 2,000 L < 另一仓 6,000 L，必须拒绝以免饿死第二仓！
+        assertFalse(FluidGuiHelper.canAbsorbSurplusInTank(true, false, 16000, 6000, 18000, 6000));
+        // 纯流体配方（无固体限产）禁止超量倾倒
+        assertFalse(FluidGuiHelper.canAbsorbSurplusInTank(false, false, 16000, 6000, 32000, 0));
+        // 多流体反应禁止超量倾倒
+        assertFalse(FluidGuiHelper.canAbsorbSurplusInTank(true, true, 16000, 6000, 32000, 0));
+    }
+
     @Test void assemblerReturnsTheVerifiedSurplusBeforeReleasingTheStation() {
         var assembler = WorldStation.gtMachine(new BlockPos3(3492, 63, 675), "gt.recipe.assembler", "Assembler II", 2, 101, 3);
         var wire = ItemKey.of("test:fine_wire");

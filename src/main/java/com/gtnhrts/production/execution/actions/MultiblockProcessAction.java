@@ -2340,15 +2340,20 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
                         return true;
                     }
                     if (actualPoured > 0) {
-                        int rem = Math.max(0, pendingFluidInputEntry.getValue() - actualPoured);
+                        ItemKey input = pendingFluidInputEntry.getKey();
+                        int currentRem = pendingFluidInputEntry.getValue();
+                        // 并联多输入仓灌液时，本仓超额灌入的余量不能抵扣其他独立输入仓的额度。
+                        int credited = run.parallel != null
+                                ? Math.min(actualPoured, run.parallel.limit(activeHatchPos, input, currentRem))
+                                : actualPoured;
+                        int rem = Math.max(0, currentRem - credited);
                         pendingFluidInputEntry.setValue(rem);
                         run.lastFluidLoadStoppedByTankFull = false;
                         run.recordPouredInputFluid(pendingFluidInputName, actualPoured);
                         run.pouredHatchFluids.computeIfAbsent(activeHatchPos, p -> new java.util.LinkedHashMap<>())
                                 .merge(pendingFluidInputName.toLowerCase(java.util.Locale.ROOT), actualPoured, Integer::sum);
                         if (run.parallel != null) {
-                            ItemKey input = pendingFluidInputEntry.getKey();
-                            run.parallel.accepted(activeHatchPos, input, actualPoured);
+                            run.parallel.accepted(activeHatchPos, input, credited);
                             if (rem > 0 && run.parallel.limit(activeHatchPos, input, rem) == 0) hatchFullThisPass = true;
                         }
                         if (stage.recipe.primaryOutput != null && stage.recipe.primaryOutput.isFluid()

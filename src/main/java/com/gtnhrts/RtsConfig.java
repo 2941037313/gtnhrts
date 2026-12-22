@@ -51,6 +51,7 @@ public final class RtsConfig {
     public static boolean puzzleHints = true;
     public static boolean renderPath = true;
     public static int toolMinDurability = 5;
+    public static boolean autoSaveManualTreePatternOnStart = false;
     public static boolean useAe2DirectPickBlock = true;
     public static boolean useStructureLibAutoBuild = true;
     public static boolean avoidAoEToolsForDemolition = true;
@@ -179,6 +180,8 @@ public final class RtsConfig {
                     "Render the active navigation path and target station outline in world.");
             toolMinDurability = cfg.getInt("toolMinDurability", "crafting", 5, 0, 100,
                     "Minimum remaining durability required for GT crafting tools.");
+            autoSaveManualTreePatternOnStart = cfg.getBoolean("autoSaveManualTreePatternOnStart", "crafting", false,
+                    "Automatically save the root product as a pattern when starting a manually configured recipe tree.");
             aiApiEnabled = cfg.getBoolean("aiApiEnabled", "ai", true,
                     "Enable the built-in OpenAI-compatible AI agent client (driven via UI API / local HTTP API).");
             aiApiBaseUrl = cfg.getString("aiApiBaseUrl", "ai", "https://api.openai.com/v1",
@@ -286,6 +289,7 @@ public final class RtsConfig {
             cfg.get("ui", "puzzleHints", true).set(puzzleHints);
             cfg.get("ui", "renderPath", true).set(renderPath);
             cfg.get("crafting", "toolMinDurability", 5).set(Math.max(0, Math.min(100, toolMinDurability)));
+            cfg.get("crafting", "autoSaveManualTreePatternOnStart", false).set(autoSaveManualTreePatternOnStart);
             cfg.get("ai", "aiApiEnabled", true).set(aiApiEnabled);
             cfg.get("ai", "aiApiBaseUrl", "https://api.openai.com/v1").set(
                     aiApiBaseUrl != null ? aiApiBaseUrl : "https://api.openai.com/v1");

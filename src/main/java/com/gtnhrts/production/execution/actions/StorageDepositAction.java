@@ -232,6 +232,21 @@ public final class StorageDepositAction implements IExecutionStep {
     private boolean deduplicateKeptTools = true;
     private java.util.Map<Integer, ItemKey> allowedPlayerSlots;
     private java.util.Map<ItemKey, Integer> surplusSolidInputs;
+    private String depositContext = "";
+    private String lastContainerDesc = "-";
+    private String lastTileDesc = "-";
+    private int lastStorageSlots = -1;
+    private int lastFreePlayerSlots = -1;
+    private int lastNonEmptyPlayerSlots = -1;
+    private String currentItemLabel = "";
+    private String lastClickedItemDesc = "";
+    private String exitReason = "";
+    private String lastSkipSummary = "";
+    private boolean loggedOpenedSnapshot;
+    private final java.util.List<String> attemptedItems = new java.util.ArrayList<>();
+    private final java.util.List<String> depositedItems = new java.util.ArrayList<>();
+    private final java.util.List<String> rejectedItems = new java.util.ArrayList<>();
+    private final java.util.List<String> noSpaceItems = new java.util.ArrayList<>();
     private String failureReason = "";
 
     public StorageDepositAction(BlockPos3 chestPos, Set<ItemKey> keepForNextStage, int targetFreeSlots) {
@@ -286,6 +301,43 @@ public final class StorageDepositAction implements IExecutionStep {
         surplusSolidInputs = new java.util.LinkedHashMap<>(inputs);
         deduplicateKeptTools = false;
         return this;
+    }
+
+    /** 附加本次存仓的调度触发上下文与候选物品预览，写入操作日志与故障快照。 */
+    public StorageDepositAction withDiagnosticContext(String context) {
+        this.depositContext = context == null ? "" : context;
+        return this;
+    }
+
+    public String depositModeLabel() {
+        if (barrelItem != null) return "JABBA桶(" + formatStack(barrelItem) + ")";
+        if (recovery) return "续单暂存";
+        if (waterFill) return "取水腾槽";
+        if (surplusSolidInputs != null) return "多余固体原料";
+        if (allowedPlayerSlots != null) return "多余水桶/指定槽";
+        return "背包溢出腾槽";
+    }
+
+    public String getDepositContext() {
+        return depositContext;
+    }
+
+    private static String formatStack(ItemStack st) {
+        if (st == null || st.stackSize <= 0) return "-";
+        try {
+            return st.getDisplayName() + "×" + st.stackSize;
+        } catch (Throwable ignored) {
+            return String.valueOf(st.getItem()) + "×" + st.stackSize;
+        }
+    }
+
+    private static void addBounded(java.util.List<String> list, String entry, int limit) {
+        if (entry == null || entry.isEmpty()) return;
+        if (list.size() < limit) {
+            list.add(entry);
+        } else if (list.size() == limit) {
+            list.add("...");
+        }
     }
 
     /** 每次点击前重数背包，只存整格移走后仍能凑齐本批用量的同种原料。 */
@@ -399,6 +451,9 @@ public final class StorageDepositAction implements IExecutionStep {
                     return Status.FAILED;
                 }
                 if (open == null) {
+                    exitReason = "窗口在DEPOSITING前已关闭(open==null)";
+                    com.gtnhrts.FailureLog.event("存仓提前结束 @" + chestPos + " 模式=" + depositModeLabel()
+                            + " 原因=" + exitReason + " deposited=" + depositedCount);
                     return Status.DONE;
                 }
                 if (pendingMove != null && TabbedDepositPolicy.isBinnieTabbedContainer(open.getClass().getName())) {
@@ -433,6 +488,9 @@ public final class StorageDepositAction implements IExecutionStep {
                 TileEntity te = mc.theWorld.getTileEntity(chestPos.x, chestPos.y, chestPos.z);
                 WorldStation station = StationRegistry.get().getStationAt(chestPos);
                 ContainerSlotAdapter slots = ContainerSlotAdapter.inspect(open, station, te);
+                lastContainerDesc = open.getClass().getSimpleName() + "#" + open.windowId;
+                lastTileDesc = te == null ? "null" : te.getClass().getSimpleName();
+                lastStorageSlots = slots.storageSlots.size();
                 boolean isBinnieTabbed = TabbedDepositPolicy.isBinnieTabbedContainer(open.getClass().getName());
                 if (isBinnieTabbed && !syncedContainer) {
                     // 分页槽先在客户端注册，服务端随后才发库存。不能把尚未同步的前几页当作空箱。
@@ -442,6 +500,7 @@ public final class StorageDepositAction implements IExecutionStep {
                     if (registeredTicks < 5) {
                         if (++syncWaitTicks >= 40) {
                             hadItemWithNoStorageSpace = true;
+                            exitReason = "分页容器异步槽注册超时(storage=" + slots.storageSlots.size() + "/" + expected + ")";
                             phase = Phase.CLOSING;
                         }
                         return Status.RUNNING;
@@ -455,12 +514,22 @@ public final class StorageDepositAction implements IExecutionStep {
                     if (ps.getHasStack()) nonEmptyPlayer++;
                     else if (!waterFill || (ps.getSlotIndex() >= 9 && ps.getSlotIndex() < 36)) freePlayer++;
                 }
+                lastFreePlayerSlots = freePlayer;
+                lastNonEmptyPlayerSlots = nonEmptyPlayer;
                 // 等待 S30PacketWindowItems 填满容器槽位后，再检查背包空槽数 freePlayer 或覆写箱子缓存！
                 if (nonEmptyPlayer == 0 && depositedCount == 0 && syncWaitTicks < 20) {
                     syncWaitTicks++;
                     return Status.RUNNING;
                 }
                 syncedContainer = true;
+                if (!loggedOpenedSnapshot) {
+                    loggedOpenedSnapshot = true;
+                    com.gtnhrts.FailureLog.event("存仓就绪 @" + chestPos + " 模式=" + depositModeLabel()
+                            + " 容器=" + lastContainerDesc + "(" + lastTileDesc + ")"
+                            + " 仓格=" + lastStorageSlots + " 玩家格=" + slots.playerSlots.size()
+                            + " 空槽=" + freePlayer + "/" + targetFreeSlots
+                            + (depositContext.isEmpty() ? "" : " " + depositContext));
+                }
                 // 核验上一次 Shift 点击是否确实减少了源玩家槽位数量；若被拒绝（如模具箱 PatternChest 或受限槽位），
                 // 将该玩家槽位加入当前容器的黑名单，彻底杜绝无限死循环点击！
                 if (lastClickedPlayerSlot >= 0) {
@@ -477,14 +546,22 @@ public final class StorageDepositAction implements IExecutionStep {
                     }
                     if (nowSize >= lastClickedSlotStackBefore) {
                         rejectedPlayerSlots.add(lastClickedPlayerSlot);
+                        addBounded(rejectedItems, lastClickedItemDesc + "(Shift被拒)", 10);
+                        com.gtnhrts.FailureLog.event("存仓Shift被拒 @" + chestPos + " " + lastClickedItemDesc
+                                + " now=" + nowSize + "/" + lastClickedSlotStackBefore);
                     } else {
                         depositedCount++;
+                        int moved = lastClickedSlotStackBefore - nowSize;
+                        addBounded(depositedItems, lastClickedItemDesc + "(-" + moved + ")", 10);
                     }
                     lastClickedPlayerSlot = -1;
                     lastClickedSlotStackBefore = -1;
                 }
                 if (depositAttempts >= 40
                         || (depositedCount == 0 && rejectedPlayerSlots.size() >= 3)) {
+                    exitReason = depositAttempts >= 40
+                            ? "尝试次数达上限(40)"
+                            : "连续拒收" + rejectedPlayerSlots.size() + "格(0存入)";
                     phase = Phase.CLOSING;
                     return Status.RUNNING;
                 }
@@ -527,20 +604,21 @@ public final class StorageDepositAction implements IExecutionStep {
                 boolean hasDepositableDuplicateOrWornTool = false;
                 Slot bestSlot = null;
                 int bestScore = Integer.MAX_VALUE;
+                int skipFiltered = 0, skipUtility = 0, skipProtected = 0, skipNoSpace = 0, skipRejected = 0;
                 for (Slot ps : slots.playerSlots) {
-                    if (TaskManager.isReservedProductionHotbarSlot(ps.getSlotIndex())) continue;
-                    if (waterFill && (ps.getSlotIndex() < 9 || ps.getSlotIndex() >= 36)) continue;
+                    if (TaskManager.isReservedProductionHotbarSlot(ps.getSlotIndex())) { skipFiltered++; continue; }
+                    if (waterFill && (ps.getSlotIndex() < 9 || ps.getSlotIndex() >= 36)) { skipFiltered++; continue; }
                     boolean shiftRejected = rejectedPlayerSlots.contains(ps.slotNumber);
                     boolean directRejected = directMoveRejectedPlayerSlots.contains(ps.slotNumber);
                     ItemStack st = ps.getStack();
                     if (st == null || st.stackSize <= 0) continue;
 
                     if (surplusSolidInputs != null && !isSurplusSolidSlot(mc.thePlayer.inventory.mainInventory,
-                            ps.getSlotIndex(), surplusSolidInputs)) continue;
+                            ps.getSlotIndex(), surplusSolidInputs)) { skipFiltered++; continue; }
                     if (allowedPlayerSlots != null) {
                         ItemKey expected = allowedPlayerSlots.get(ps.getSlotIndex());
-                        if (expected == null || !ItemKeyAdapter.stackMatches(st, expected)) continue;
-                        if (recovery && !StorageAccessConfig.get().isStorageReadable(chestPos, null, expected)) continue;
+                        if (expected == null || !ItemKeyAdapter.stackMatches(st, expected)) { skipFiltered++; continue; }
+                        if (recovery && !StorageAccessConfig.get().isStorageReadable(chestPos, null, expected)) { skipFiltered++; continue; }
                     }
 
                     boolean emptyFluidCont = !(st.getItem() instanceof net.minecraft.item.ItemBlock)
@@ -549,7 +627,7 @@ public final class StorageDepositAction implements IExecutionStep {
                     boolean isFluidCont = emptyFluidCont || ItemKeyAdapter.getContainedFluid(st) != null;
                     boolean utilityItem = UnifiedStorageBridge.isKeepUtilityItem(st);
                     boolean matchesKeep = shouldKeep(st);
-                    if (recovery && matchesKeep) continue;
+                    if (recovery && matchesKeep) { skipProtected++; continue; }
                     ItemKey itemKey = (deduplicateKeptTools && !utilityItem && matchesKeep)
                             ? ItemKeyAdapter.fromStack(st) : null;
                     boolean deduplicatedTool = itemKey != null
@@ -563,9 +641,11 @@ public final class StorageDepositAction implements IExecutionStep {
                     boolean protectedItem;
                     if (utilityItem) {
                         protectedItem = true;
+                        skipUtility++;
                     } else if (deduplicatedTool) {
                         if (bestSingleKeptToolSlots.contains(ps.slotNumber)) {
                             protectedItem = true;
+                            skipProtected++;
                         } else {
                             protectedItem = false;
                             duplicateOrWornTool = true;
@@ -575,12 +655,14 @@ public final class StorageDepositAction implements IExecutionStep {
                         duplicateOrWornTool = true;
                     } else {
                         protectedItem = matchesKeep;
+                        if (protectedItem) skipProtected++;
                     }
 
                     if (!protectedItem && emptyFluidCont && ItemKeyAdapter.isPartialFluidContainer(st)) {
                         if (!keptOneEmptyFluidStack) {
                             keptOneEmptyFluidStack = true;
                             protectedItem = true;
+                            skipProtected++;
                         }
                     }
                     boolean hasSpace = true;
@@ -590,11 +672,15 @@ public final class StorageDepositAction implements IExecutionStep {
                         hasSpace = candidateDest != null;
                         if (!hasSpace) {
                             hadItemWithNoStorageSpace = true;
+                            skipNoSpace++;
+                            String label = formatStack(st);
+                            if (!noSpaceItems.contains(label)) addBounded(noSpaceItems, label, 8);
                         }
                     }
                     boolean effectivelyRejected = directRejected
                             || (shiftRejected && !TabbedDepositPolicy.shouldUseDirectSlotMoveForDeposit(
                                     open.getClass().getName(), true, candidateDest != null));
+                    if (!protectedItem && hasSpace && effectivelyRejected) skipRejected++;
                     if (duplicateOrWornTool && !protectedItem && !effectivelyRejected && hasSpace) {
                         hasDepositableDuplicateOrWornTool = true;
                     }
@@ -616,8 +702,11 @@ public final class StorageDepositAction implements IExecutionStep {
                         bestSlot = ps;
                     }
                 }
+                lastSkipSummary = "保留=" + skipProtected + " 实用=" + skipUtility
+                        + " 槽过滤=" + skipFiltered + " 无空间=" + skipNoSpace + " 已拒=" + skipRejected;
                 // 即便空闲槽位已达 targetFreeSlots，只要箱子仍可收纳多余的重复/残损工具，就顺手在同一趟开箱内一并清理干净
                 if (freePlayer >= targetFreeSlots && !hasDepositableDuplicateOrWornTool) {
+                    exitReason = "已达目标空槽(" + freePlayer + "/" + targetFreeSlots + ")";
                     phase = Phase.CLOSING;
                     return Status.RUNNING;
                 }
@@ -633,6 +722,8 @@ public final class StorageDepositAction implements IExecutionStep {
                     lastClickedSlotStackBefore = st.stackSize;
                     postClickSyncWaitTicks = isAe2Term ? 2 : 0;
                     depositAttempts++;
+                    currentItemLabel = formatStack(st);
+                    lastClickedItemDesc = currentItemLabel + "[槽" + bestSlot.getSlotIndex() + "]";
                     if (useDirectMove) {
                         int dstCap = Math.min(directDest.getSlotStackLimit(), st.getMaxStackSize());
                         int curDst = directDest.getHasStack() ? directDest.getStack().stackSize : 0;
@@ -642,16 +733,23 @@ public final class StorageDepositAction implements IExecutionStep {
                         moveWait = 0;
                         cursorReturns = 0;
                         lastClickedPlayerSlot = -1;
+                        addBounded(attemptedItems, lastClickedItemDesc + "(直搬" + moveCount + "->仓" + directDest.slotNumber + ")", 10);
+                        com.gtnhrts.FailureLog.event("存仓尝试 @" + chestPos + " [" + depositModeLabel() + "] 直搬 "
+                                + lastClickedItemDesc + " qty=" + moveCount + " -> 仓槽" + directDest.slotNumber);
                         GtnhRtsMod.LOG.info("[StorageDeposit] Direct-moving {}x {} -> slot {} in storage@{}",
                                 moveCount, st.getDisplayName(), directDest.slotNumber, chestPos);
                         clicker.enqueueMoveExact(open, bestSlot, directDest, moveCount);
                     } else {
+                        addBounded(attemptedItems, lastClickedItemDesc + "(Shift,s=" + bestScore + ")", 10);
+                        com.gtnhrts.FailureLog.event("存仓尝试 @" + chestPos + " [" + depositModeLabel() + "] Shift "
+                                + lastClickedItemDesc + " score=" + bestScore);
                         GtnhRtsMod.LOG.info("[StorageDeposit] Shift-offloading {}x {} (priority={}) to chest@{}",
                                 st.stackSize, st.getDisplayName(), bestScore, chestPos);
                         clicker.enqueueShiftClick(open, bestSlot.slotNumber);
                     }
                     return Status.RUNNING;
                 }
+                exitReason = "无匹配可存槽位(空槽=" + freePlayer + "/" + targetFreeSlots + ", " + lastSkipSummary + ")";
                 phase = Phase.CLOSING;
                 return Status.RUNNING;
             }
@@ -725,6 +823,12 @@ public final class StorageDepositAction implements IExecutionStep {
             for (ItemStack stack : ProductionInventory.slots(inv)) if (sameStack(stack, barrelItem)) current += stack.stackSize;
             if (current >= barrelBefore && ++barrelTicks < 40) return Status.RUNNING;
             depositedCount = Math.max(0, barrelBefore - current);
+            if (depositedCount > 0) {
+                addBounded(depositedItems, formatStack(barrelItem) + "(桶-" + depositedCount + ")", 10);
+                exitReason = "JABBA桶已存入";
+            } else {
+                exitReason = "JABBA桶右击后背包数量未减(" + current + "/" + barrelBefore + ")";
+            }
             return finishBarrel(mc);
         }
         if (++barrelTicks > 300 || mc.thePlayer.capabilities.isCreativeMode || mc.thePlayer.isSneaking()
@@ -768,6 +872,9 @@ public final class StorageDepositAction implements IExecutionStep {
         mc.playerController.updateController();
         for (ItemStack stack : ProductionInventory.slots(inv)) if (sameStack(stack, barrelItem)) barrelBefore += stack.stackSize;
         depositAttempts++;
+        currentItemLabel = formatStack(barrelItem);
+        addBounded(attemptedItems, currentItemLabel + "(JABBA桶)", 10);
+        com.gtnhrts.FailureLog.event("存仓尝试JABBA桶 @" + chestPos + " " + currentItemLabel + " before=" + barrelBefore);
         barrelTicks = 0;
         HeadlessContainerHelper.markAutoNonGuiInteraction(800L);
         InputOverrideHandler.rightClickBlockWithSneak(mc, held, chestPos.x, chestPos.y,
@@ -817,6 +924,7 @@ public final class StorageDepositAction implements IExecutionStep {
         int increase = (sameStack(dest, move.sample()) ? dest.stackSize : 0) - move.destinationBefore();
         if (TabbedDepositPolicy.confirmed(decrease, increase, move.requested())) {
             depositedCount++;
+            addBounded(depositedItems, formatStack(move.sample()) + "(直搬-" + decrease + ")", 10);
         } else {
             if (moveWait < 12) return Status.RUNNING;
             if (decrease != 0 || increase > 0) {
@@ -824,10 +932,16 @@ public final class StorageDepositAction implements IExecutionStep {
                 return Status.FAILED;
             }
             refusedDestinations.add(move.destination().slotNumber);
+            addBounded(rejectedItems, formatStack(move.sample()) + "(直搬仓" + move.destination().slotNumber + "被拒)", 10);
+            com.gtnhrts.FailureLog.event("存仓直搬被拒 @" + chestPos + " " + formatStack(move.sample())
+                    + " destSlot=" + move.destination().slotNumber + " refused=" + refusedDestinations.size());
             if (!TabbedDepositPolicy.isBinnieTabbedContainer(move.window().getClass().getName())) {
                 directMoveRejectedPlayerSlots.add(move.source().slotNumber);
             }
-            if (refusedDestinations.size() >= 8) phase = Phase.CLOSING;
+            if (refusedDestinations.size() >= 8) {
+                exitReason = "直搬连续拒收8个目标格";
+                phase = Phase.CLOSING;
+            }
         }
         pendingMove = null;
         return Status.RUNNING;
@@ -857,16 +971,37 @@ public final class StorageDepositAction implements IExecutionStep {
 
     @Override
     public String diagnosticDetail() {
-        return "存仓 chest=" + chestPos + " phase=" + phase + " targetFree=" + targetFreeSlots
-                + " attempts=" + depositAttempts + " deposited=" + depositedCount
-                + " refusedSlots=" + refusedDestinations + " syncWait=" + syncWaitTicks;
+        StringBuilder sb = new StringBuilder("存仓 chest=").append(chestPos)
+                .append(" 模式=").append(depositModeLabel())
+                .append(" phase=").append(phase)
+                .append(" 容器=").append(lastContainerDesc).append('(').append(lastTileDesc).append(')')
+                .append(" 仓格=").append(lastStorageSlots)
+                .append(" 空槽=").append(lastFreePlayerSlots).append('/').append(targetFreeSlots)
+                .append(" 非空=").append(lastNonEmptyPlayerSlots)
+                .append(" attempts=").append(depositAttempts)
+                .append(" deposited=").append(depositedCount)
+                .append(" 已存=").append(depositedItems)
+                .append(" 尝试=").append(attemptedItems)
+                .append(" 被拒=").append(rejectedItems)
+                .append(" 无空间=").append(noSpaceItems);
+        if (!lastSkipSummary.isEmpty()) sb.append(" 跳过=[").append(lastSkipSummary).append(']');
+        if (!exitReason.isEmpty()) sb.append(" 原因=").append(exitReason);
+        if (!depositContext.isEmpty()) sb.append(" 上下文=").append(depositContext);
+        sb.append(" refusedSlots=").append(refusedDestinations)
+                .append(" syncWait=").append(syncWaitTicks);
+        if (phase == Phase.WALK_AND_OPEN && barrelItem == null) {
+            sb.append(' ').append(walkAction.diagnosticDetail());
+        }
+        return sb.toString();
     }
 
     @Override
     public String getStatusText() {
-        if (phase == Phase.WALK_AND_OPEN) return walkAction.getStatusText();
-        return com.gtnhrts.client.RtsI18n.trf("gtnhrts.action.offloading",
+        if (phase == Phase.WALK_AND_OPEN && barrelItem == null) return walkAction.getStatusText();
+        String base = com.gtnhrts.client.RtsI18n.trf("gtnhrts.action.offloading",
                 "Offloading overflow items (%d) to Storage @%s", depositedCount, chestPos);
+        if (!currentItemLabel.isEmpty()) return base + " · " + currentItemLabel;
+        return base + " · " + depositModeLabel();
     }
 
     @Override

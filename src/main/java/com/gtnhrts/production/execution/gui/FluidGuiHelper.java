@@ -463,6 +463,37 @@ public final class FluidGuiHelper {
         return !sharedDemand || (singleMachine && !multipleFluids && reversibleCarrier);
     }
 
+    /**
+     * 当配方有消耗性固体原料限产（多倒流体绝不会超产）、且非多流体配方时，
+     * 只要本次灌满/灌入 {@code transferMb} 后，背包里剩余的同种流体依然足够喂饱
+     * 本单其余独立输入仓和后续工序（{@code otherPendingNeedMb}），就允许直接用大水槽/储罐灌仓。
+     */
+    static boolean canAbsorbSurplusInTank(boolean solidLimited,
+                                          boolean multipleFluids,
+                                          int transferMb,
+                                          int needMb,
+                                          long totalAvailableFluidMb,
+                                          long otherPendingNeedMb) {
+        if (!solidLimited || multipleFluids || transferMb <= needMb) return false;
+        return (totalAvailableFluidMb - transferMb) >= Math.max(0L, otherPendingNeedMb);
+    }
+
+    private static long remainingOtherFluidDemandMb(ActiveMachineRun run, String fluidName, int currentHatchNeedMb) {
+        if (run == null || fluidName == null) return 0L;
+        String lower = fluidName.toLowerCase(java.util.Locale.ROOT);
+        long stageTotal = 0L;
+        for (Map.Entry<ItemKey, Integer> entry : run.remainingFluidsToLoad.entrySet()) {
+            ItemKey key = entry.getKey();
+            int val = entry.getValue() == null ? 0 : entry.getValue();
+            if (key != null && key.isFluid() && val > 0 && lower.equalsIgnoreCase(key.getFluidName())) {
+                stageTotal += val;
+            }
+        }
+        long otherHatches = Math.max(0L, stageTotal - Math.max(0, currentHatchNeedMb));
+        long otherStages = Math.max(0, run.sharedFluidDemandMb.getOrDefault(lower, 0));
+        return otherHatches + otherStages;
+    }
+
     public static SelectedFluidSlot selectPlayerSlotWithFluid(ContainerSlotAdapter slots, String fluidName,
             int needMb, Map<ItemKey, Integer> reservedSolidItems, ActiveMachineRun run, FluidSlotSyncHandler tank) {
         if (slots == null || fluidName == null || fluidName.isEmpty()) return null;
@@ -484,6 +515,25 @@ public final class FluidGuiHelper {
         boolean multipleFluids = run != null && run.stage.consumedInputs.keySet().stream().filter(ItemKey::isFluid).limit(2).count() > 1;
         int room = tank == null || tank.getFluidTank() == null ? 0
                 : Math.max(0, tank.getFluidTank().getCapacity() - tank.getFluidTank().getFluidAmount());
+        long totalPourableFluidMb = 0L;
+        if (run != null && bounded && !multipleFluids && room > 0) {
+            for (Slot ps : slots.playerSlots) {
+                ItemStack pst = ps.getStack();
+                if (pst == null || pst.stackSize <= 0 || !ItemKeyAdapter.canSupplyMachineFluid(pst)) continue;
+                FluidStack pfs = ItemKeyAdapter.getContainedFluid(pst);
+                if (pfs == null || pfs.getFluid() == null || pfs.amount <= 0
+                        || !pfs.getFluid().getName().equalsIgnoreCase(fluidName)) continue;
+                int usable = pst.stackSize;
+                if (!invTotals.isEmpty()) {
+                    ItemKey pk = ItemKeyAdapter.fromStack(pst);
+                    usable = ProductionJob.FluidContainerReservationPolicy.computeMaxPourableFromSlot(
+                            pst.stackSize, countMatchingItemsInMap(invTotals, pk),
+                            ProductionJob.FluidContainerReservationPolicy.countMatchingSolidReservation(reservedSolidItems, pk));
+                }
+                if (usable > 0) totalPourableFluidMb += (long) pfs.amount * usable;
+            }
+        }
+        long otherPendingNeedMb = remainingOtherFluidDemandMb(run, fluidName, needMb);
         for (Slot s : slots.playerSlots) {
             ItemStack st = s.getStack();
             if (st == null || st.stackSize <= 0) continue;
@@ -508,18 +558,22 @@ public final class FluidGuiHelper {
                 if (bulk || (run != null && run.parallel != null) || (multipleFluids && !bounded)) {
                     int transfer = Math.min(fs.amount, room);
                     if (transfer > needMb) {
-                        boolean single = run.boundLine == null && run.assignedStation != null
-                                && run.assignedStation.type == com.gtnhrts.world.StationType.GT_SINGLEBLOCK;
-                        if (!canReturnSurplus(bounded, tank.canDrainSlot(), run.getInitialStandingInputFluidMb(fluidName),
-                                run.sharedFluidDemand.contains(fluidName.toLowerCase(java.util.Locale.ROOT)),
-                                single, multipleFluids, run.parallel != null && run.parallel.hatches.size() > 1, bulk)) continue;
-                        // 若原罐仍有液体，必须有另一只空容器能装下多投的量。
-                        if (fs.amount > room) {
-                            FluidStack excess = fs.copy();
-                            excess.amount = transfer - needMb;
-                            DrainFit spare = findDrainContainer(slots, excess, reservedSolidItems, tank, true);
-                            if (spare == null || !ItemKeyAdapter.isEmptyFluidContainer(spare.source().getStack())
-                                    || (long) spare.unitMb() * spare.room() < excess.amount) continue;
+                        boolean absorbable = canAbsorbSurplusInTank(bounded, multipleFluids, transfer, needMb,
+                                totalPourableFluidMb, otherPendingNeedMb);
+                        if (!absorbable) {
+                            boolean single = run.boundLine == null && run.assignedStation != null
+                                    && run.assignedStation.type == com.gtnhrts.world.StationType.GT_SINGLEBLOCK;
+                            if (!canReturnSurplus(bounded, tank.canDrainSlot(), run.getInitialStandingInputFluidMb(fluidName),
+                                    run.sharedFluidDemand.contains(fluidName.toLowerCase(java.util.Locale.ROOT)),
+                                    single, multipleFluids, run.parallel != null && run.parallel.hatches.size() > 1, bulk)) continue;
+                            // 若原罐仍有液体，必须有另一只空容器能装下多投的量。
+                            if (fs.amount > room) {
+                                FluidStack excess = fs.copy();
+                                excess.amount = transfer - needMb;
+                                DrainFit spare = findDrainContainer(slots, excess, reservedSolidItems, tank, true);
+                                if (spare == null || !ItemKeyAdapter.isEmptyFluidContainer(spare.source().getStack())
+                                        || (long) spare.unitMb() * spare.room() < excess.amount) continue;
+                            }
                         }
                     }
                     maxPourable = Math.min(maxPourable, Math.max(1, needMb / fs.amount));

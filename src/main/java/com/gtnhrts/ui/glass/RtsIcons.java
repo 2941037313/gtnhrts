@@ -35,7 +35,7 @@ public final class RtsIcons {
         MENU, CHEVRON_LEFT, CHEVRON_RIGHT, CHEVRON_DOWN, SETTINGS, PALETTE, CUBE_3D,
         ISLAND_DOT, CLOSE, CHECK, PLUS, MINUS, MUSIC, SUN, MOON,
         TARGET, TRASH, EDIT, REFRESH, SAVE, FOLDER, FILTER, FIT, MORE, LOCK, UNLOCK,
-        TREE, LIST, SEND, COPY, DOCK, ROTATE, BAN, COLLAPSE, EXPAND, PIN, DOWNLOAD
+        TREE, LIST, SEND, COPY, DOCK, ROTATE, BAN, COLLAPSE, EXPAND, PIN, DOWNLOAD, HEART
     }
 
     private static final int SPRITE_PX = 64;
@@ -169,7 +169,7 @@ public final class RtsIcons {
 
         switch (icon) {
             case TARGET, TRASH, EDIT, REFRESH, SAVE, FOLDER, FILTER, FIT, MORE, LOCK, UNLOCK,
-                    TREE, LIST, SEND, COPY, DOCK, ROTATE, BAN, COLLAPSE, EXPAND, PIN, DOWNLOAD -> {
+                    TREE, LIST, SEND, COPY, DOCK, ROTATE, BAN, COLLAPSE, EXPAND, PIN, DOWNLOAD, HEART -> {
                 g.scale(SPRITE_PX / 24.0, SPRITE_PX / 24.0);
                 g.setStroke(new BasicStroke(2f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
                 drawActionIcon(g, icon);
@@ -499,6 +499,18 @@ public final class RtsIcons {
                 line(g, 12,3, 12,15);
                 line(g, 7,10, 12,15, 17,10);
                 line(g, 3,16, 3,20, 21,20, 21,16);
+            }
+            case HEART -> {
+                Path2D.Double p = new Path2D.Double();
+                p.moveTo(12, 20);
+                p.curveTo(5, 15.2, 3, 11.4, 3, 8.2);
+                p.curveTo(3, 5.2, 5.4, 3.2, 8.2, 3.2);
+                p.curveTo(10, 3.2, 11.3, 4.2, 12, 5.6);
+                p.curveTo(12.7, 4.2, 14, 3.2, 15.8, 3.2);
+                p.curveTo(18.6, 3.2, 21, 5.2, 21, 8.2);
+                p.curveTo(21, 11.4, 19, 15.2, 12, 20);
+                p.closePath();
+                g.draw(p);
             }
             default -> throw new IllegalArgumentException(icon.name());
         }

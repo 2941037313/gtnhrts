@@ -137,6 +137,9 @@ public final class ProductionJob {
     private WorldStation recoveryDestination;
     private final Set<String> failedCellReturns = new HashSet<>();
     private long lastDepositZeroTick = -1000L;
+    private BlockPos3 lastZeroDepositChest;
+    private int consecutiveZeroDepositsOnSameChest;
+    private boolean loggedStuckDepositForCurrentStep;
 
     private IExecutionStep activeStep;
     private int previousTargetGained;
@@ -284,6 +287,10 @@ public final class ProductionJob {
         if (dispatch.waitingForPeer) text.append(com.gtnhrts.FailureLog.describe(dispatch::waitDetails)).append('\n');
         if (failedStepDetail != null) text.append(failedStepDetail).append('\n');
         else if (activeStep != null) text.append(com.gtnhrts.FailureLog.describe(activeStep::diagnosticDetail)).append('\n');
+        if (activeStep instanceof StorageDepositAction
+                || (failedStepDetail != null && failedStepDetail.startsWith("存仓"))) {
+            text.append(com.gtnhrts.FailureLog.describe(ProductionJob::summarizePlayerInventoryForLog)).append('\n');
+        }
         for (var run : runningStages.values()) {
             text.append("在途 ").append(run.shortLabel()).append(" 待投物品=").append(PlanDiagnostics.quantities(run.remainingItemsToLoad))
                     .append(" 待投流体=").append(PlanDiagnostics.quantities(run.remainingFluidsToLoad))
@@ -842,6 +849,13 @@ public final class ProductionJob {
         }
 
         IExecutionStep.Status st = activeStep.tick(mc);
+        if (st == IExecutionStep.Status.RUNNING && activeStep instanceof StorageDepositAction dep
+                && !loggedStuckDepositForCurrentStep && dep.getDepositedCount() == 0
+                && (jobTick - stepStartedAt) >= 200L) {
+            loggedStuckDepositForCurrentStep = true;
+            com.gtnhrts.FailureLog.record(mc, "存仓卡顿", diagnosticContext(),
+                    "存仓超过10秒无存入(" + (jobTick - stepStartedAt) + "t): " + dep.diagnosticDetail());
+        }
         if (st == IExecutionStep.Status.FAILED) {
             String cause = com.gtnhrts.FailureLog.describe(activeStep::getFailureReason);
             com.gtnhrts.FailureLog.event("步骤未成功 " + stepContext() + " " + cause);
@@ -1186,7 +1200,24 @@ public final class ProductionJob {
                 }
                 exhaustedStoragesForKey.entrySet().removeIf(e -> e.getValue() == null || e.getValue().isEmpty());
             }
+            if (dep.getDepositedCount() > 0) {
+                lastZeroDepositChest = null;
+                consecutiveZeroDepositsOnSameChest = 0;
+            }
             if (dep.getDepositedCount() == 0) {
+                GtnhRtsMod.LOG.warn("[ParallelJob] Deposit finished with 0 items: {}", dep.diagnosticDetail());
+                if (dep.getChestPos() != null && dep.getChestPos().equals(lastZeroDepositChest)) {
+                    consecutiveZeroDepositsOnSameChest++;
+                } else {
+                    lastZeroDepositChest = dep.getChestPos();
+                    consecutiveZeroDepositsOnSameChest = 1;
+                }
+                if (consecutiveZeroDepositsOnSameChest >= 2) {
+                    com.gtnhrts.FailureLog.record(mc, "存仓重复空转", diagnosticContext(),
+                            "连续 " + consecutiveZeroDepositsOnSameChest + " 次对 @" + dep.getChestPos()
+                                    + " 存仓存入 0 件: " + dep.diagnosticDetail());
+                    if (dep.getChestPos() != null) fullDepositChests.add(dep.getChestPos());
+                }
                 if (offloadForFetchStage >= 0 || StorageFullGuardPolicy.tryNextDepositChest(dep.hadNoFittingSlot(), dep.getDepositAttempts())) {
                     fullDepositChests.add(dep.getChestPos());
                     GtnhRtsMod.LOG.info("[ParallelJob] No items accepted at {}, trying other storage", dep.getChestPos());
@@ -1642,12 +1673,41 @@ public final class ProductionJob {
         boolean hasOtherWork = hasOtherWorkAvailable(mc, readyToCollect.stage.stageIndex);
         BlockPos3 postCollectHint = resolvePostCollectTargetHint(mc, readyToCollect);
         if (readyToCollect.isProductionLineRun()) {
-            ProductionLineAction pla =
-                    new ProductionLineAction(
-                            readyToCollect, readyToCollect.boundLine,
-                            ProductionLineAction.Mode.COLLECT_OR_TOPUP)
+            boolean needsTopUp = !readyToCollect.remainingItemsToLoad.values().stream().allMatch(v -> v <= 0)
+                    || !readyToCollect.remainingFluidsToLoad.values().stream().allMatch(v -> v <= 0);
+            if (readyToCollect.usesMachineIo() && !readyToCollect.usesExternalInput() && needsTopUp) {
+                Map<ItemKey, Integer> prot = reservations.playerReservationsExcluding(s.stageIndex);
+                if (readyToCollect.isMultiblock()) {
+                    MultiblockProcessAction mb = new MultiblockProcessAction(readyToCollect, MultiblockProcessAction.Mode.LOAD_ONLY, prot);
+                    startStep(mb, s.stageIndex, true, false, mb.getCurrentHighlightPos());
+                } else {
+                    MachineProcessAction mp = new MachineProcessAction(readyToCollect, MachineProcessAction.Mode.LOAD_ONLY, hasOtherWork, prot)
                             .withNextTargetHint(postCollectHint);
-            startStep(pla, s.stageIndex, false, true, pla.getCurrentHighlightPos());
+                    startStep(mp, s.stageIndex, true, false, mp.getStation().pos);
+                }
+            } else if (readyToCollect.usesMachineIo() && !readyToCollect.usesExternalOutput()) {
+                if (needsTopUp) {
+                    ProductionLineAction pla = new ProductionLineAction(readyToCollect, readyToCollect.boundLine,
+                            ProductionLineAction.Mode.LOAD_ONLY).withNextTargetHint(postCollectHint);
+                    startStep(pla, s.stageIndex, true, false, pla.getCurrentHighlightPos());
+                } else if (readyToCollect.isMultiblock()) {
+                    Map<ItemKey, Integer> prot = reservations.playerReservationsExcluding(s.stageIndex);
+                    MultiblockProcessAction mb = new MultiblockProcessAction(readyToCollect, MultiblockProcessAction.Mode.COLLECT_OR_TOPUP, prot);
+                    startStep(mb, s.stageIndex, false, true, mb.getCurrentHighlightPos());
+                } else {
+                    Map<ItemKey, Integer> prot = reservations.playerReservationsExcluding(s.stageIndex);
+                    MachineProcessAction mp = new MachineProcessAction(readyToCollect, MachineProcessAction.Mode.COLLECT_OR_TOPUP, hasOtherWork, prot)
+                            .withNextTargetHint(postCollectHint);
+                    startStep(mp, s.stageIndex, false, true, mp.getStation().pos);
+                }
+            } else {
+                ProductionLineAction pla =
+                        new ProductionLineAction(
+                                readyToCollect, readyToCollect.boundLine,
+                                ProductionLineAction.Mode.COLLECT_OR_TOPUP)
+                                .withNextTargetHint(postCollectHint);
+                startStep(pla, s.stageIndex, false, true, pla.getCurrentHighlightPos());
+            }
         } else if (readyToCollect.isMultiblock()) {
             Map<ItemKey, Integer> prot = reservations.playerReservationsExcluding(s.stageIndex);
             MultiblockProcessAction mb = new MultiblockProcessAction(readyToCollect, MultiblockProcessAction.Mode.COLLECT_OR_TOPUP, prot);
@@ -1719,7 +1779,7 @@ public final class ProductionJob {
                 if (action == HotItemSafetyHelper.AntiScaldDispatchPolicy.Action.TOP_UP_RUNNING_STAGE && hotTopUp != null) {
                     GtnhRtsMod.LOG.info("[AntiScald] Immediately topping up hot {} into running {}",
                             carriedHot.displayName, hotTopUp.stage);
-                    if (hotTopUp.usesMachineIo()) {
+                    if (hotTopUp.usesExternalInput()) {
                         ProductionLineAction io = new ProductionLineAction(hotTopUp, hotTopUp.boundLine,
                                 ProductionLineAction.Mode.LOAD_ONLY);
                         startStep(io, hotTopUp.stage.stageIndex, false, true, io.getCurrentHighlightPos());
@@ -2690,11 +2750,25 @@ public final class ProductionJob {
             runningStages.put(readyToStart.stageIndex, run);
             GtnhRtsMod.LOG.info("[ParallelJob] Dispatching SINGLE_MACHINE_PROXY '{}' on {}@{}: {}",
                     singleProxy.name, assigned.displayName, assigned.pos, readyToStart);
-            ProductionLineAction pla =
-                    new ProductionLineAction(
-                            run, singleProxy, ProductionLineAction.Mode.LOAD_ONLY)
+            if (!singleProxy.inputPorts.isEmpty()) {
+                ProductionLineAction pla =
+                        new ProductionLineAction(
+                                run, singleProxy, ProductionLineAction.Mode.LOAD_ONLY)
+                                .withNextTargetHint(postMachineHint);
+                startStep(pla, readyToStart.stageIndex, true, false, pla.getCurrentHighlightPos());
+            } else {
+                // 单边外置出料口：进料直连机器，收货走绑定出料箱。
+                reserveSiblingFluids(run);
+                Map<ItemKey, Integer> prot = reservations.playerReservationsExcluding(readyToStart.stageIndex);
+                if (assigned.type == StationType.GT_MULTIBLOCK) {
+                    MultiblockProcessAction mb = new MultiblockProcessAction(run, MultiblockProcessAction.Mode.LOAD_ONLY, prot);
+                    startStep(mb, readyToStart.stageIndex, true, false, mb.getCurrentHighlightPos());
+                } else {
+                    MachineProcessAction mp = new MachineProcessAction(run, MachineProcessAction.Mode.LOAD_ONLY, true, prot)
                             .withNextTargetHint(postMachineHint);
-            startStep(pla, readyToStart.stageIndex, true, false, pla.getCurrentHighlightPos());
+                    startStep(mp, readyToStart.stageIndex, true, false, mp.getStation().pos);
+                }
+            }
             return;
         }
         if (assigned != null && assigned.type == StationType.RAILCRAFT_COKE_OVEN
@@ -2767,8 +2841,11 @@ public final class ProductionJob {
             var active = runningStages.get(stage.stageIndex);
             var remaining = active == null ? stage.consumedInputs : active.remainingFluidsToLoad;
             for (var key : run.remainingFluidsToLoad.keySet()) {
-                if (remaining.getOrDefault(key, 0) > 0) {
-                    run.sharedFluidDemand.add(key.getFluidName().toLowerCase(Locale.ROOT));
+                int otherNeed = remaining.getOrDefault(key, 0);
+                if (otherNeed > 0) {
+                    String fn = key.getFluidName().toLowerCase(Locale.ROOT);
+                    run.sharedFluidDemand.add(fn);
+                    run.sharedFluidDemandMb.merge(fn, otherNeed, Integer::sum);
                 }
             }
         }
@@ -3146,6 +3223,7 @@ public final class ProductionJob {
                         || FluidContainers.stageConsumesFluid(plan.stages.get(stageIdx)))
                 ? filledCellCounts(Minecraft.getMinecraft()) : null;
         stepStartedAt = jobTick;
+        loggedStuckDepositForCurrentStep = false;
         this.activeStep = step;
         if (step instanceof IExecutionStep.FluidCollector collector) {
             ActiveMachineRun run = collector.getRun();
@@ -3156,7 +3234,11 @@ public final class ProductionJob {
         this.activeStepIsLoad = isLoad;
         this.activeStepIsCollect = isCollect;
         this.highlightedTarget = highlight;
-        com.gtnhrts.FailureLog.event("开始 " + stepContext() + " tick=" + jobTick);
+        String extra = step instanceof StorageDepositAction dep
+                ? " 模式=" + dep.depositModeLabel()
+                        + (dep.getDepositContext().isEmpty() ? "" : " " + dep.getDepositContext())
+                : "";
+        com.gtnhrts.FailureLog.event("开始 " + stepContext() + extra + " tick=" + jobTick);
     }
 
     private void closeOpenCraftingStationIfAny(Minecraft mc) {
@@ -3905,10 +3987,13 @@ public final class ProductionJob {
         // 当所有箱子均无完整空槽时，回退选用可通过未满组同类堆叠吞并玩家杂物槽的满箱候选
         if (bestChest != null && !surplusBuckets.isEmpty()) {
             return new StorageDepositAction(bestChest, Collections.emptySet(), 36)
-                    .onlySurplusBucketSlots(surplusBuckets);
+                    .onlySurplusBucketSlots(surplusBuckets)
+                    .withDiagnosticContext("触发=多余水桶(" + surplusBuckets.size() + "格) 空槽=" + freeSlots + "/" + minFreeSlots);
         }
         if (freeSlots >= minFreeSlots) return null;
-        if (barrel != null && (bestChest == null || barrelDistance <= bestChest.distSq(feet))) return barrel;
+        if (barrel != null && (bestChest == null || barrelDistance <= bestChest.distSq(feet))) {
+            return barrel.withDiagnosticContext("触发=JABBA桶腾槽 空槽=" + freeSlots + "/" + minFreeSlots);
+        }
         if (bestChest == null && !partialMergeCandidates.isEmpty()) {
             bestChest = StationRegistry.StorageSelector.selectBestDeposit(partialMergeCandidates, feet, 1);
         }
@@ -3917,6 +4002,8 @@ public final class ProductionJob {
         int junkSlots = 0;
         // 同步追踪仅保留首组空通用流体单元及去重后单件工具时的可立即驱逐槽位数
         int immediateEvictableSlots = 0;
+        List<String> junkPreview = new ArrayList<>();
+        List<String> immediatePreview = new ArrayList<>();
         boolean keptOneEmptyPartialCell = false;
         Set<String> seenSingleTools = new HashSet<>();
         ItemStack[] inventory = mc.thePlayer.inventory.mainInventory;
@@ -3937,7 +4024,10 @@ public final class ProductionJob {
                     break;
                 }
             }
-            if (!needed && !emptyPartialCell) junkSlots++;
+            if (!needed && !emptyPartialCell) {
+                junkSlots++;
+                if (junkPreview.size() < 6) junkPreview.add(st.getDisplayName() + "×" + st.stackSize + "[槽" + slot + "]");
+            }
 
             // 统计即便在仅保护当前工序刚需（immediateKeep）时仍可被卸载腾槽的格数（含报废工具与多余同类单件工具）
             boolean neededImmediate = false;
@@ -3968,6 +4058,7 @@ public final class ProductionJob {
             }
             if (!neededImmediate || brokenOrDupTool) {
                 immediateEvictableSlots++;
+                if (immediatePreview.size() < 6) immediatePreview.add(st.getDisplayName() + "×" + st.stackSize + "[槽" + slot + "]");
             }
         }
         if (immediateEvictableSlots <= 0) {
@@ -3980,7 +4071,9 @@ public final class ProductionJob {
                     if (StorageDepositAction.isSurplusSolidSlot(inventory, slot, keepInputs)
                             && protectedItems.stream().noneMatch(key -> ItemKeyAdapter.stackMatches(inventorySlotForCheck, key))) {
                         return new StorageDepositAction(bestChest, protectedItems, minFreeSlots)
-                                .onlySurplusSolidInputs(keepInputs);
+                                .onlySurplusSolidInputs(keepInputs)
+                                .withDiagnosticContext("触发=多余固体原料 空槽=" + freeSlots + "/" + minFreeSlots
+                                        + " 首个=" + inventorySlotForCheck.getDisplayName() + "×" + inventorySlotForCheck.stackSize);
                     }
                 }
             }
@@ -3990,9 +4083,32 @@ public final class ProductionJob {
         BlockPos3 postDepositHint = stage != null ? resolvePostFetchTargetHint(stage.stageIndex, bestChest) : null;
         if (freeSlots + junkSlots >= minFreeSlots) {
             int targetFree = StorageFullGuardPolicy.depositTarget(freeSlots, junkSlots, minFreeSlots);
-            return new StorageDepositAction(bestChest, allUpcomingKeep, targetFree, postDepositHint);
+            return new StorageDepositAction(bestChest, allUpcomingKeep, targetFree, postDepositHint)
+                    .withDiagnosticContext("触发=杂物腾槽 空槽=" + freeSlots + "/" + minFreeSlots + " 杂物=" + junkSlots
+                            + " 候选=" + junkPreview);
         }
-        return new StorageDepositAction(bestChest, immediateKeep, StorageFullGuardPolicy.depositTarget(freeSlots, immediateEvictableSlots, minFreeSlots), postDepositHint);
+        return new StorageDepositAction(bestChest, immediateKeep, StorageFullGuardPolicy.depositTarget(freeSlots, immediateEvictableSlots, minFreeSlots), postDepositHint)
+                .withDiagnosticContext("触发=当步腾槽 空槽=" + freeSlots + "/" + minFreeSlots + " 可驱逐=" + immediateEvictableSlots
+                        + " 候选=" + immediatePreview);
+    }
+
+    private static String summarizePlayerInventoryForLog() {
+        Minecraft mc = Minecraft.getMinecraft();
+        if (mc == null || mc.thePlayer == null || mc.thePlayer.inventory == null) return "背包 无玩家";
+        ItemStack[] inv = mc.thePlayer.inventory.mainInventory;
+        int limit = ProductionInventory.limit(inv);
+        int free = 0;
+        List<String> items = new ArrayList<>();
+        for (int i = 0; i < limit; i++) {
+            ItemStack st = inv[i];
+            if (st == null || st.stackSize <= 0) {
+                free++;
+            } else if (items.size() < 24) {
+                items.add("[" + i + "]" + st.getDisplayName() + "×" + st.stackSize);
+            }
+        }
+        if (limit - free > items.size()) items.add("...");
+        return "背包 空槽=" + free + "/" + limit + " 物品=" + items;
     }
 
     private StorageFetchAction createStorageFetchForCollect(Minecraft mc, ActiveMachineRun run) {

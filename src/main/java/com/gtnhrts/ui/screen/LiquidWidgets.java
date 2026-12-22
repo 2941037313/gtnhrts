@@ -432,6 +432,12 @@ public final class LiquidWidgets {
         Runnable onHeaderAction;
         List<MenuOption> options = new ArrayList<>();
         List<MenuOption> recipeActions;
+        String[] recipeModeLabels;
+        RtsIcons.Icon[] recipeModeIcons;
+        int[] recipeModeColors;
+        int recipeModeSelected;
+        java.util.function.IntConsumer onRecipeModeSelect;
+        String recipeFooterHint;
         String hoverLabel;
         String hoverDetails;
         long hoverSince;
@@ -740,6 +746,22 @@ public final class LiquidWidgets {
     void openRecipeMenu(String id, int x, int y, String title, List<MenuOption> actions, List<MenuOption> rows) {
         openContextMenu(id, x, y, title, rows);
         activePopup.recipeActions = actions;
+    }
+
+    /** 为当前打开的配方弹窗附加顶部三态保存模式条（收藏 / 样板 / 仅本单）与底部快捷键提示。 */
+    void setRecipeMenuModeBar(String[] labels, RtsIcons.Icon[] icons, int[] colors, int selected,
+                              java.util.function.IntConsumer onSelect, String footerHint) {
+        if (activePopup == null) return;
+        activePopup.recipeModeLabels = labels;
+        activePopup.recipeModeIcons = icons;
+        activePopup.recipeModeColors = colors;
+        activePopup.recipeModeSelected = selected;
+        activePopup.onRecipeModeSelect = onSelect;
+        activePopup.recipeFooterHint = footerHint;
+    }
+
+    void setRecipeMenuModeSelected(int selected) {
+        if (activePopup != null) activePopup.recipeModeSelected = selected;
     }
 
     public void closePopup() {
@@ -1441,13 +1463,16 @@ public final class LiquidWidgets {
         int maxPopW = Math.min(360, Math.max(168, clampMaxX - clampMinX));
         int popW = Math.max(168, Math.min(maxPopW, contentW));
         if (ps.recipeActions != null && popW < 116 + ps.recipeActions.size() * 26) headerH += 28;
+        int modeBarH = (ps.recipeModeLabels != null && ps.recipeModeLabels.length > 0) ? 30 : 0;
+        int footerHintH = (ps.recipeFooterHint != null && !ps.recipeFooterHint.isEmpty()) ? 20 : 0;
+        headerH += modeBarH;
         int listH = ps.options.isEmpty() ? 38 : 0;
         for (MenuOption opt : ps.options) {
             if (opt.dividerBefore) listH += 9;
             listH += opt.height(popW - pad * 2 - 7);
         }
-        int maxPopH = Math.min(320, vh - 24);
-        int popH = Math.min(maxPopH, headerH + listH + pad * 2);
+        int maxPopH = Math.min(340, vh - 24);
+        int popH = Math.min(maxPopH, headerH + listH + footerHintH + pad * 2);
 
         int gap = 6;
         boolean openUp = ps.preferAbove || (ps.anchorY + ps.anchorH + gap + popH > vh - 8 && ps.anchorY - gap - popH >= 8);
@@ -1457,7 +1482,7 @@ public final class LiquidWidgets {
         int py = openUp ? (ps.anchorY - gap - popH) : (ps.anchorY + ps.anchorH + gap);
         py = Math.max(8, Math.min(vh - popH - 8, py));
 
-        int listViewportH = Math.max(24, popH - pad * 2 - headerH);
+        int listViewportH = Math.max(24, popH - pad * 2 - headerH - footerHintH);
         ps.maxScrollPx = Math.max(0, listH - listViewportH);
         ps.scrollPx = Math.max(0, Math.min(ps.maxScrollPx, ps.scrollPx));
         ps.popX = px;
@@ -1500,13 +1525,15 @@ public final class LiquidWidgets {
 
         int cy = py + pad;
         if (hasHeader) {
+            int modeBarH = (ps.recipeModeLabels != null && ps.recipeModeLabels.length > 0) ? 30 : 0;
+            int topHeaderH = headerH - modeBarH;
             if (ps.recipeActions != null) {
                 int buttons = ps.recipeActions.size() * 26;
-                int titleW = popW - 24 - (headerH > 34 ? 0 : buttons);
+                int titleW = popW - 24 - (topHeaderH > 34 ? 0 : buttons);
                 fItemBold.draw(fItemBold.trim(ps.title, titleW), px + 12, cy + 7, pal.ink);
                 if (ps.open && mx >= px + 8 && mx < px + 12 + titleW && my >= cy && my < cy + 28
                         && fItemBold.width(ps.title) > titleW) setTooltip(ps.title, "", mx, my);
-                int ax = px + popW - 8 - buttons, ay = cy + headerH - 32;
+                int ax = px + popW - 8 - buttons, ay = cy + topHeaderH - 32;
                 for (MenuOption action : ps.recipeActions) {
                     boolean hover = ps.open && mx >= ax && mx < ax + 26 && my >= ay && my < ay + 26;
                     if (hover) {
@@ -1520,6 +1547,45 @@ public final class LiquidWidgets {
                     ax += 26;
                 }
             } else fItemBold.draw(fItemBold.trim(ps.title, popW - 96), px + 12, cy + 7, pal.ink);
+            if (modeBarH > 0) {
+                int barY = cy + topHeaderH - 2;
+                int n = ps.recipeModeLabels.length;
+                int barW = popW - 16;
+                int segW = barW / n;
+                LiquidGlassRenderer.drawRoundedRect(px + 8, barY, barW, 24, 6.0, pal.trmWorkspaceBg());
+                for (int i = 0; i < n; i++) {
+                    int sx = px + 8 + i * segW;
+                    int sw = (i == n - 1) ? (px + 8 + barW - sx) : segW;
+                    boolean sel = i == ps.recipeModeSelected;
+                    boolean hov = ps.open && mx >= sx && mx < sx + sw && my >= barY && my < barY + 24;
+                    int col = (ps.recipeModeColors != null && i < ps.recipeModeColors.length && ps.recipeModeColors[i] != 0)
+                            ? ps.recipeModeColors[i] : pal.accent;
+                    if (sel) {
+                        LiquidGlassRenderer.drawRoundedRect(sx + 1, barY + 1, sw - 2, 22, 5.0, RtsTheme.withAlpha(col, 0.24f));
+                        LiquidGlassRenderer.drawRoundedOutline(sx + 1, barY + 1, sw - 2, 22, 5.0, 1.0f, col);
+                    } else if (hov) {
+                        LiquidGlassRenderer.drawRoundedRect(sx + 1, barY + 1, sw - 2, 22, 5.0, pal.trmInkHover());
+                    }
+                    RtsIcons.Icon ic = (ps.recipeModeIcons != null && i < ps.recipeModeIcons.length) ? ps.recipeModeIcons[i] : null;
+                    String lbl = ps.recipeModeLabels[i];
+                    RtsTrueTypeFont mf = sel ? RtsTrueTypeFont.bold(11.0f) : RtsTrueTypeFont.regular(11.0f);
+                    double tw = mf.width(lbl) + (ic != null ? 15 : 0);
+                    double tx = sx + (sw - tw) * 0.5;
+                    int fg = sel ? col : (hov ? pal.ink : pal.muted);
+                    if (ic != null) {
+                        RtsIcons.draw(ic, tx + 5.5, barY + 12.0, 11.0, fg);
+                        tx += 15;
+                    }
+                    mf.draw(lbl, tx, barY + (24 - mf.height()) * 0.5, fg);
+                    if (ps.open && ps.onRecipeModeSelect != null) {
+                        final int idx = i;
+                        popupHits.add(new HitZone(sx, barY, sw, 24, () -> {
+                            ps.recipeModeSelected = idx;
+                            ps.onRecipeModeSelect.accept(idx);
+                        }, null));
+                    }
+                }
+            }
             if (ps.headerActionLabel != null && !ps.headerActionLabel.isEmpty() && ps.onHeaderAction != null) {
                 RtsTrueTypeFont fAct = RtsTrueTypeFont.regular(11.5f);
                 int aw = (int) Math.ceil(fAct.width(ps.headerActionLabel)) + 14;
@@ -1549,8 +1615,9 @@ public final class LiquidWidgets {
             return;
         }
 
+        int footerHintH = (ps.recipeFooterHint != null && !ps.recipeFooterHint.isEmpty()) ? 20 : 0;
         int listTop = cy;
-        int maxY = py + popH - pad;
+        int maxY = py + popH - pad - footerHintH;
         int listViewportH = Math.max(16, maxY - listTop);
         boolean scrollable = ps.maxScrollPx > 0;
         int rx = px + pad;
@@ -1622,6 +1689,11 @@ public final class LiquidWidgets {
         if (scrollable) {
             drawPopupThinScrollBar(px + popW - 7, listTop + 2, listViewportH - 4,
                     ps.scrollPx, listViewportH, listViewportH + ps.maxScrollPx);
+        }
+        if (footerHintH > 0) {
+            int fy = py + popH - pad - footerHintH + 2;
+            LiquidGlassRenderer.drawRoundedRect(px + 8, fy - 2, popW - 16, 1.0, 0.5, pal.trmHairline());
+            fSub.drawCentered(fSub.trim(ps.recipeFooterHint, popW - 16), px + popW * 0.5, fy + 2, pal.muted);
         }
     }
 

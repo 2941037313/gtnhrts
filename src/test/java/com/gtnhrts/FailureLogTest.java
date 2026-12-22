@@ -79,4 +79,19 @@ class FailureLogTest {
         assertTrue(Files.readString(root.resolve("failures.log")).contains("stack 6"));
         assertTrue(Files.readString(root.resolve("failures.3.log")).contains("stack 3"));
     }
+
+    @Test void storageDepositDiagnosticDetailIncludesModeContextItemsAndOpenState() {
+        var deposit = new com.gtnhrts.production.execution.actions.StorageDepositAction(
+                new com.gtnhrts.world.BlockPos3(46, 128, 14), java.util.Collections.emptySet(), 6)
+                .withDiagnosticContext("触发=杂物腾槽 空槽=2/6 候选=[铁锭×64[槽10]]");
+        String detail = deposit.diagnosticDetail();
+        assertTrue(detail.contains("chest=(46, 128, 14)"));
+        assertTrue(detail.contains("模式=背包溢出腾槽"));
+        assertTrue(detail.contains("已存=[]"));
+        assertTrue(detail.contains("尝试=[]"));
+        assertTrue(detail.contains("被拒=[]"));
+        assertTrue(detail.contains("无空间=[]"));
+        assertTrue(detail.contains("触发=杂物腾槽 空槽=2/6 候选=[铁锭×64[槽10]]"));
+        assertTrue(detail.contains("打开 "));
+    }
 }

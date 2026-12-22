@@ -118,6 +118,76 @@ public final class NeiFavoriteRecipes {
     public static List<Entry> entries() { return entries; }
     public static boolean unsupported() { return unsupported; }
 
+    /**
+     * 尽力将 RTS 中新收藏的配方反向同步到 NEI 爱心收藏（找不到 1:1 NEI 配方卡时静默跳过，仍保留 RTS 收藏生效）。
+     */
+    public static void syncFavoriteToNei(ItemKey item, String pin) {
+        if (unsupported || item == null || pin == null || pin.isEmpty()) return;
+        try {
+            if (!NEIClientConfig.favoritesEnabled()) return;
+            ItemStack targetStack = ItemKeyAdapter.toStack(item);
+            if (targetStack == null) return;
+            for (codechicken.nei.recipe.ICraftingHandler raw : codechicken.nei.recipe.GuiCraftingRecipe.craftinghandlers) {
+                if (raw == null) continue;
+                codechicken.nei.recipe.ICraftingHandler handler = raw.getRecipeHandler("item", targetStack);
+                if (handler == null || handler.numRecipes() <= 0) continue;
+                String machine = RtsRecipeButton.resolveMachineId(handler);
+                if (!PinnedRecipeSpec.areCompatiblePinMachines(PinnedRecipeSpec.machineIdOf(pin), machine)) continue;
+                int limit = Math.min(handler.numRecipes(), 64);
+                for (int idx = 0; idx < limit; idx++) {
+                    RecipeId id = resolveNeiRecipeId(handler, idx);
+                    if (id == null) continue;
+                    RecipeHandlerRef ref = RecipeHandlerRef.of(id);
+                    if (ref == null) continue;
+                    String candidatePin = RtsRecipeButton.resolvePinSpec(ref, machine, item, null);
+                    if (candidatePin != null && PinnedRecipeSpec.sameSavedChoice(candidatePin, pin)) {
+                        FavoriteRecipes.setFavorite(targetStack, id);
+                        revision = null;
+                        tick();
+                        return;
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+            // 非 NEI 可表示的合成/流体单元/产线配方静默回退到 RTS 本地收藏。
+        }
+    }
+
+    /** 若该物品在 NEI 中存在手动收藏，则一并移除其 NEI 爱心。 */
+    public static void removeFavoriteFromNei(ItemKey item) {
+        if (unsupported || item == null) return;
+        try {
+            if (!NEIClientConfig.favoritesEnabled()) return;
+            ItemStack stack = ItemKeyAdapter.toStack(item);
+            if (stack == null) return;
+            if (FavoriteRecipes.getManualFavorite(stack) != null) {
+                FavoriteRecipes.setFavorite(stack, null);
+                revision = null;
+                tick();
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    private static RecipeId resolveNeiRecipeId(codechicken.nei.recipe.IRecipeHandler handler, int recipeIndex) {
+        try {
+            var m = codechicken.nei.recipe.Recipe.RecipeId.class.getMethod("of",
+                    codechicken.nei.recipe.IRecipeHandler.class, int.class);
+            Object res = m.invoke(null, handler, recipeIndex);
+            if (res instanceof RecipeId rid) return rid;
+        } catch (Throwable ignored) {}
+        try {
+            var m = codechicken.nei.recipe.Recipe.class.getMethod("of",
+                    codechicken.nei.recipe.IRecipeHandler.class, int.class);
+            Object rec = m.invoke(null, handler, recipeIndex);
+            if (rec != null) {
+                var getId = rec.getClass().getMethod("getRecipeId");
+                Object rid = getId.invoke(rec);
+                if (rid instanceof RecipeId id) return id;
+            }
+        } catch (Throwable ignored) {}
+        return null;
+    }
+
     public static void reset() {
         revision = null;
         next = 0;

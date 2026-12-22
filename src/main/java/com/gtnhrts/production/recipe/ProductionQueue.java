@@ -256,6 +256,47 @@ public final class ProductionQueue {
         return item == null ? null : patterns.get(item.canonicalKey());
     }
 
+    /** 返回物品已保存的收藏配方（优先 RTS 全局收藏，其次 NEI 爱心收藏；忽略不可自动化的占位标记）。 */
+    public String favoriteFor(ItemKey item) {
+        if (item == null) return null;
+        String key = item.canonicalKey();
+        String rts = pinnedRecipes.get(key);
+        if (rts != null && !rts.isEmpty()) return rts;
+        String nei = neiFavorites.get(key);
+        if (nei != null && !nei.isEmpty() && !"nei:unavailable_favorite".equals(nei)) return nei;
+        return null;
+    }
+
+    public boolean savePatterns(Map<ItemKey, String> batch) {
+        if (batch == null || batch.isEmpty()) return true;
+        Map<String, String> next = new LinkedHashMap<>(patterns);
+        boolean changed = false;
+        for (Map.Entry<ItemKey, String> e : batch.entrySet()) {
+            ItemKey item = e.getKey();
+            String pin = e.getValue();
+            if (item == null || pin == null || PinnedRecipeSpec.recipeIdentityOf(pin).isEmpty()
+                    || disabledRecipes.entries().containsKey(PinnedRecipeSpec.recipeIdentityOf(pin))) {
+                continue;
+            }
+            String prev = next.put(item.canonicalKey(), pin);
+            if (!pin.equals(prev)) changed = true;
+        }
+        return !changed || writePatterns(next);
+    }
+
+    public void saveFavorites(Map<ItemKey, String> batch) {
+        if (batch == null || batch.isEmpty()) return;
+        boolean changed = false;
+        for (Map.Entry<ItemKey, String> e : batch.entrySet()) {
+            ItemKey item = e.getKey();
+            String norm = normalizePin(e.getValue());
+            if (item == null || norm == null) continue;
+            String prev = pinnedRecipes.put(item.canonicalKey(), norm);
+            if (!norm.equals(prev)) changed = true;
+        }
+        if (changed) saveManualPins();
+    }
+
     public boolean usesPattern(RecipeStep step) {
         return step != null && patterns.values().stream()
                 .anyMatch(pin -> step.successfulRouteSignature().equals(PinnedRecipeSpec.recipeIdentityOf(pin)));
@@ -582,6 +623,7 @@ public final class ProductionQueue {
 
     private Map<String, String> manualPinsFor(QueueEntry entry) {
         if (!entry.manualTree && !entry.isToolUpgrade() && entry.pinnedRecipeOverride == null && entry.routePins.isEmpty()) return getPinnedRecipes();
+        // 手动树只继承已保存样板与本单手选，避免空白树被全局收藏自动展开；普通订单继承全部收藏与样板。
         Map<String, String> manual = new LinkedHashMap<>(entry.manualTree ? patterns : getPinnedRecipes());
         if (entry.manualTree) manual.put(MANUAL_TREE_KEY, "1");
         if (entry.target != null && entry.pinnedRecipeOverride != null) {

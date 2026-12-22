@@ -752,8 +752,20 @@ public final class StorageAccessConfig {
     /** 产线锚点可在禁区内，实际交互只通过声明的端口。 */
     public synchronized boolean isLinePermitted(ProductionLine line) {
         if (line == null || !line.enabled) return false;
-        if (line.mode == ProductionLine.Mode.SINGLE_MACHINE_PROXY
-                && (line.machinePos == null || !isStationPermitted(line.machinePos, null))) return false;
+        if (line.mode == ProductionLine.Mode.SINGLE_MACHINE_PROXY) {
+            if (line.machinePos == null || !isStationPermitted(line.machinePos, null)) return false;
+            if (line.inputPorts.isEmpty() && line.outputPorts.isEmpty()) return false;
+            for (ProductionLine.PortBinding input : line.inputPorts) {
+                if (!isLinePortPermitted(line, input.pos)) return false;
+            }
+            if (!line.outputPorts.isEmpty()) {
+                for (ProductionLine.PortBinding output : line.outputPorts) {
+                    if (isLinePortPermitted(line, output.pos)) return true;
+                }
+                return false;
+            }
+            return true;
+        }
         if (line.mode == ProductionLine.Mode.BLACK_BOX) {
             BlockPos3 anchor = line.getAnchorPos();
             if (!withinArea(anchor, AreaScope.MACHINES) || machineBlacklist.contains(anchor)
@@ -950,10 +962,12 @@ public final class StorageAccessConfig {
         return Access.ALLOWED;
     }
 
-    /** 代理机器仍可参与规划，但不能让旧计划绕过指定端口直接开机。 */
+    /** 双边代理机器禁止绕过指定端口直接开机；单边外置 IO（仅进料或仅出料）允许未代理一侧直接操作机器。 */
     public boolean canOperateDirectly(WorldStation station) {
-        return isPublicStationPermitted(station, null)
-                && (isolatedTestFile != null || ProductionLineStore.get().findSingleMachineProxy(station.pos) == null);
+        if (!isPublicStationPermitted(station, null)) return false;
+        if (isolatedTestFile != null) return true;
+        ProductionLine proxy = ProductionLineStore.get().findSingleMachineProxy(station.pos);
+        return proxy == null || proxy.inputPorts.isEmpty() || proxy.outputPorts.isEmpty();
     }
 
     public synchronized boolean isPublicStationPermitted(WorldStation st, BlockPos3 playerFeet) {

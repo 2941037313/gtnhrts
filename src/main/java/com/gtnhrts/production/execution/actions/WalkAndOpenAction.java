@@ -53,6 +53,8 @@ public final class WalkAndOpenAction implements IExecutionStep {
     private boolean triedAdjacentFallback;
     private java.util.List<BlockPos3> vantageCandidates = null;
     private int vantageIndex = 0;
+    private String lastTileName = "";
+    private String lastOpenContainer = "";
     private String failureReason = "";
 
     public WalkAndOpenAction(BlockPos3 targetPos, String label) {
@@ -219,6 +221,7 @@ public final class WalkAndOpenAction implements IExecutionStep {
                 if (aim == null) {
                     // 因惯性滑出触及范围；限制最大重试次数，严防动量来回震荡导致死循环
                     driftRetries++;
+                    com.gtnhrts.FailureLog.event("滑出触及范围重走 #" + driftRetries + " " + label + "@" + targetPos);
                     if (driftRetries > MAX_DRIFT_RETRIES) {
                         failureReason = "Repeatedly drifted out of reach of " + label + " @" + targetPos;
                         return Status.FAILED;
@@ -236,6 +239,8 @@ public final class WalkAndOpenAction implements IExecutionStep {
                     }
                     // 主背包换位需要服务端确认。隔几 tick 重新核对空手和视线后再点，避免误用原物品。
                     if (handSettle > 0) return Status.RUNNING;
+                    TileEntity openingTe = mc.theWorld.getTileEntity(targetPos.x, targetPos.y, targetPos.z);
+                    lastTileName = openingTe != null ? openingTe.getClass().getSimpleName() : "none";
                     HeadlessContainerHelper.runAutoContainerOpen(exactOpen, () -> {
                         if (coverSide == null) {
                             NavigationEngine.get().input().rightClickBlockNow(mc, aim);
@@ -281,6 +286,11 @@ public final class WalkAndOpenAction implements IExecutionStep {
                     // 在收到 S2DPacketOpenWindow / SLOT_REG 后短暂等待，让 S30PacketWindowItems / MUI 同步包填满容器槽位
                     openSettleTicks++;
                     if (openSettleTicks >= 3) {
+                        lastOpenContainer = open.getClass().getSimpleName() + "#" + open.windowId
+                                + "(" + open.inventorySlots.size() + "格)";
+                        com.gtnhrts.FailureLog.event("已打开 " + label + "@" + targetPos
+                                + " container=" + lastOpenContainer
+                                + (lastTileName.isEmpty() ? "" : " tile=" + lastTileName));
                         return Status.DONE;
                     }
                     return Status.RUNNING;
@@ -289,6 +299,10 @@ public final class WalkAndOpenAction implements IExecutionStep {
                 waitTicks++;
                 if (waitTicks > 30) {
                     openRetries++;
+                    String curContainer = mc.thePlayer.openContainer == null ? "null"
+                            : mc.thePlayer.openContainer.getClass().getSimpleName() + "#" + mc.thePlayer.openContainer.windowId;
+                    com.gtnhrts.FailureLog.event("打开超时重试 #" + openRetries + " " + label + "@" + targetPos
+                            + " wait=" + waitTicks + " tile=" + lastTileName + " curContainer=" + curContainer);
                     if (openRetries >= 3) {
                         failureReason = "Timed out opening GUI of " + label + " @" + targetPos;
                         return Status.FAILED;
@@ -368,7 +382,9 @@ public final class WalkAndOpenAction implements IExecutionStep {
     @Override
     public String diagnosticDetail() {
         return "打开 " + label + "@" + targetPos + " phase=" + phase + " wait=" + waitTicks
-                + " retries=" + openRetries + " driftRetries=" + driftRetries + " vantageIndex=" + vantageIndex;
+                + " retries=" + openRetries + " driftRetries=" + driftRetries + " vantageIndex=" + vantageIndex
+                + (lastTileName.isEmpty() ? "" : " tile=" + lastTileName)
+                + (lastOpenContainer.isEmpty() ? "" : " open=" + lastOpenContainer);
     }
 
     @Override

@@ -1,9 +1,14 @@
 package com.gtnhrts.ui.screen;
 
+import com.gtnhrts.api.ui.ProductionLineUiApi;
 import com.gtnhrts.api.ui.RegionDrawDraft;
 import com.gtnhrts.api.ui.RtsUiApi;
 import com.gtnhrts.api.ui.StorageUiApi;
+import com.gtnhrts.api.ui.UiActionResult;
+import com.gtnhrts.api.ui.UnifiedBindDraft;
 import com.gtnhrts.client.lifecycle.ClientWarmupManager;
+import com.gtnhrts.production.lines.ProductionLine;
+import com.gtnhrts.production.lines.ProductionLineStore;
 import com.gtnhrts.ui.glass.LiquidGlassRenderer;
 import com.gtnhrts.ui.glass.RtsIcons.Icon;
 import com.gtnhrts.ui.glass.RtsTrueTypeFont;
@@ -28,33 +33,72 @@ import net.minecraft.client.Minecraft;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
-import java.util.Map;
 import java.util.Locale;
+import java.util.Map;
 import java.util.function.Consumer;
 
 import static com.gtnhrts.client.RtsI18n.zhEn;
 
-/** 工作区限定在哪儿操作，名单限定用哪些方块，箱子的取放方向单独设置。 */
+/**
+ * 合并后的「工作区」页：整合原「工作区」与「产线」为 3 个清晰分组：
+ * <ul>
+ *   <li>{@link Tab#MACHINES}：机器白/黑名单、单机外置 IO（支持单边与多进/多出）、多方块世界点选/列表绑定；</li>
+ *   <li>{@link Tab#STORAGE}：仓储范围、名单与取/存方向，并标注被外置 IO 绑定的进/出料箱；</li>
+ *   <li>{@link Tab#AREAS}：工作区、被动保护、黑箱产线与区域/单点名单保护统一管理。</li>
+ * </ul>
+ */
 final class WorkAreaPage {
-    enum Tab { AREAS, MACHINES, STORAGE, MARKS }
+    enum Tab { MACHINES, STORAGE, AREAS }
+
+    private static final UnifiedBindDraft.Mode[] AREA_CREATE_MODES = {
+            UnifiedBindDraft.Mode.AREA_BOTH,
+            UnifiedBindDraft.Mode.AREA_MACHINES,
+            UnifiedBindDraft.Mode.AREA_STORAGE,
+            UnifiedBindDraft.Mode.LINE_PASSIVE,
+            UnifiedBindDraft.Mode.LINE_BLACK_BOX,
+            UnifiedBindDraft.Mode.REGION_MACHINE_ALLOW,
+            UnifiedBindDraft.Mode.REGION_MACHINE_DENY,
+            UnifiedBindDraft.Mode.REGION_STORAGE_ALLOW,
+            UnifiedBindDraft.Mode.REGION_STORAGE_DENY
+    };
+
+    private record AreaEntry(WorkArea workArea, int areaIndex, ProductionLine line, StorageListRow mark) {
+        int category() {
+            if (workArea != null) return 1; // 工作区
+            if (line != null) {
+                return line.mode == ProductionLine.Mode.PASSIVE ? 2
+                        : (line.mode == ProductionLine.Mode.BLACK_BOX ? 3 : 4);
+            }
+            if (mark != null && mark.kind() == Kind.PASSIVE) return 2; // 旧被动保护归入同一分类
+            return 4; // 名单规则
+        }
+    }
+
     private final LiquidWidgets ui;
     private final Consumer<String> toast;
     private final Runnable enterBuilder;
     private final Runnable startBinding;
+    private final Consumer<UnifiedBindDraft> startUnifiedBinding;
     private final StorageAccessConfig rules = StorageAccessConfig.get();
     private final StorageUiApi storage = StorageUiApi.get();
-    private Tab tab = Tab.AREAS;
-    private AreaScope scope = AreaScope.MACHINES;
+    private final ProductionLineUiApi lineApi = RtsUiApi.lines();
+
+    private Tab tab = Tab.MACHINES;
+    private int createModeIdx = 0; // 默认综合工作区
     private boolean editing, coordinates;
-    private Kind markKind = Kind.MACHINE_ALLOW;
     private int filter;
     private StorageListRow renaming;
     private LiquidWidgets.TextInput rename;
     private final Map<BlockPos3, String> stationNames = new HashMap<>();
+    private final Map<BlockPos3, ProductionLine> proxyByMachine = new HashMap<>();
+    private final Map<BlockPos3, String> ioPortOwner = new HashMap<>();
     private LiquidWidgets.TextInput name, cornerA, cornerB, search;
     private List<WorkArea> areas = List.of();
+    private List<ProductionLine> allLines = List.of();
     private List<StorageListRow> marks = List.of();
     private List<String> areaCounts = List.of();
+    private List<AreaEntry> areaEntries = List.of();
+    private List<AreaEntry> visibleAreaEntries = List.of();
     private List<StationRow> stations = List.of();
     private List<StationRow> visible = List.of();
     private int machines, usable, containers, readable;
@@ -66,29 +110,30 @@ final class WorkAreaPage {
     private RtsTrueTypeFont bold, sub;
     private int x, y, w, bottom, mx, my;
 
-    WorkAreaPage(LiquidWidgets ui, Consumer<String> toast, Runnable enterBuilder, Runnable startBinding) {
+    WorkAreaPage(LiquidWidgets ui, Consumer<String> toast, Runnable enterBuilder,
+                 Runnable startBinding, Consumer<UnifiedBindDraft> startUnifiedBinding) {
         this.ui = ui;
         this.toast = toast;
         this.enterBuilder = enterBuilder;
         this.startBinding = startBinding;
+        this.startUnifiedBinding = startUnifiedBinding;
     }
 
     void registerInputs() {
-        name = ui.registerInput("wa_name", "", zhEn("区域名称（可选）", "Area name (optional)"), 36);
+        name = ui.registerInput("wa_name", "", zhEn("区域或产线名称（可选）", "Area or line name (optional)"), 36);
         cornerA = ui.registerInput("wa_a", "", zhEn("角点 A  x,y,z", "Corner A  x,y,z"), 38);
         cornerB = ui.registerInput("wa_b", "", zhEn("角点 B  x,y,z", "Corner B  x,y,z"), 38);
         cornerA.imeEnabled = cornerB.imeEnabled = false;
-        rename = ui.registerInput("wa_rename", "", zhEn("名单名称", "Rule name"), 36);
+        rename = ui.registerInput("wa_rename", "", zhEn("规则名称", "Rule name"), 36);
         rename.onEnter = this::saveRename;
         search = ui.registerInput("wa_search", "", zhEn("名称、类型或坐标", "Name, type or position"), 60);
     }
 
     void open(String target) {
         switchTo(switch (target) {
-            case "stations", "machines" -> Tab.MACHINES;
             case "storage", "filter" -> Tab.STORAGE;
-            case "lists", "diag" -> Tab.MARKS;
-            default -> Tab.AREAS;
+            case "areas", "lists", "diag", "lines", "passive" -> Tab.AREAS;
+            default -> Tab.MACHINES;
         });
     }
 
@@ -100,6 +145,7 @@ final class WorkAreaPage {
     Tab selectedTab() { return tab; }
 
     void switchTo(Tab target) {
+        if (target == null) target = Tab.MACHINES;
         if (tab != target && name != null) name.value = cornerA.value = cornerB.value = "";
         tab = target;
         portEditor = false;
@@ -123,19 +169,21 @@ final class WorkAreaPage {
         long now = System.currentTimeMillis();
         if (now < refreshAt && scanning == busy && revision == rules.getRevision()) return;
         rules.ensureLoadedCurrent();
+        ProductionLineStore.get().ensureLoadedCurrent();
         if (worldId != null && !worldId.equals(rules.worldId())) {
             ui.closePopup();
             name.value = cornerA.value = cornerB.value = search.value = "";
-            switchTo(Tab.AREAS);
+            switchTo(Tab.MACHINES);
         }
         worldId = rules.worldId();
         scanning = busy;
         refreshAt = now + 850;
         areas = rules.getWorkAreas();
+        allLines = ProductionLineStore.get().getAllLines();
         marks = StorageListRow.all(storage, rules);
-        // 让新框的区域排在大量历史单点之前，避免返回时看不到刚保存的范围。
         marks.sort(java.util.Comparator.comparing(row -> row.region() == null));
         revision = rules.getRevision();
+
         BlockPos3 feet = RtsUiApi.world().getPlayerFeet();
         if (!busy && tab == Tab.MACHINES) {
             StationRegistry.get().refreshSyncedMachines(Minecraft.getMinecraft().theWorld, feet);
@@ -165,7 +213,34 @@ final class WorkAreaPage {
             rows.add(new StationRow(station, access, fetch, deposit, text.toLowerCase(Locale.ROOT)));
         }
         stations = rows;
-        // 编辑区域时显示框内发现的实际方块数，包含已禁用设备，不把可用率和框选结果混为一谈。
+
+        // 映射单机外置 IO 到对应机器与仓储箱子
+        proxyByMachine.clear();
+        ioPortOwner.clear();
+        List<ProductionLine> orphanProxies = new ArrayList<>();
+        for (ProductionLine pl : allLines) {
+            if (pl == null || pl.mode != ProductionLine.Mode.SINGLE_MACHINE_PROXY) continue;
+            if (pl.machinePos != null) {
+                proxyByMachine.put(pl.machinePos, pl);
+                String ownerName = stationNames.getOrDefault(pl.machinePos, pl.name);
+                for (ProductionLine.PortBinding in : pl.inputPorts) {
+                    if (!in.isAe2() && in.pos != null) {
+                        ioPortOwner.put(in.pos, zhEn("外置进料 · ", "Ext In · ") + ownerName);
+                    }
+                }
+                for (ProductionLine.PortBinding out : pl.outputPorts) {
+                    if (!out.isAe2() && out.pos != null) {
+                        ioPortOwner.put(out.pos, zhEn("外置出料 · ", "Ext Out · ") + ownerName);
+                    }
+                }
+                if (!stationNames.containsKey(pl.machinePos)) {
+                    orphanProxies.add(pl);
+                }
+            } else {
+                orphanProxies.add(pl);
+            }
+        }
+
         areaCounts = areas.stream().map(area -> {
             int devices = 0, boxes = 0;
             for (StationRow row : rows) {
@@ -179,6 +254,23 @@ final class WorkAreaPage {
                 case BOTH -> devices + zhEn(" 台机器  ·  ", " stations  ·  ") + boxes + zhEn(" 个容器", " containers");
             };
         }).toList();
+
+        // 汇总「区域与保护」条目：工作区 -> 被动保护/黑箱产线 -> 旧区域/单点名单保护（外加未加载主机的外置 IO）
+        List<AreaEntry> combined = new ArrayList<>();
+        for (int i = 0; i < areas.size(); i++) {
+            combined.add(new AreaEntry(areas.get(i), i, null, null));
+        }
+        for (ProductionLine pl : allLines) {
+            if (pl == null || pl.mode == ProductionLine.Mode.SINGLE_MACHINE_PROXY) continue;
+            combined.add(new AreaEntry(null, -1, pl, null));
+        }
+        for (ProductionLine pl : orphanProxies) {
+            combined.add(new AreaEntry(null, -1, pl, null));
+        }
+        for (StorageListRow mark : marks) {
+            combined.add(new AreaEntry(null, -1, null, mark));
+        }
+        areaEntries = combined;
         lastFilter = null;
     }
 
@@ -200,16 +292,26 @@ final class WorkAreaPage {
         if (tab == Tab.MACHINES) {
             int widthPorts = w >= 360 ? 114 : 32;
             right -= widthPorts + 6;
-            Runnable open = inThisWorld(() -> openPorts(null));
-            String label = zhEn("绑定多方块", "Bind ports");
-            if (widthPorts == 32) ui.icon(right + 6, top, 32, Icon.PIN, "primary", label, mx, my, open);
-            else ui.drawIconTextButton(right + 6, top, widthPorts, 32, Icon.PIN, label, "primary", mx, my, open, null);
+            Runnable worldMb = inThisWorld(() -> startUnifiedBinding.accept(UnifiedBindDraft.multiblock()));
+            Runnable listMb = inThisWorld(() -> openPorts(null));
+            String label = zhEn("绑定多方块", "Bind multi");
+            if (widthPorts == 32) {
+                if (ui.drawIconTextButton(right + 6, top, 32, 32, Icon.PIN, "", "primary", mx, my, worldMb, listMb)) {
+                    ui.deferTooltip(zhEn("左键世界点选多联多方块（滚轮切控制器/仓室）", "LMB: pick controllers & ports in world"),
+                            zhEn("右键打开多方块列表查看或解绑", "RMB: open list editor"), mx, my);
+                }
+            } else {
+                if (ui.drawIconTextButton(right + 6, top, widthPorts, 32, Icon.PIN, label, "primary", mx, my, worldMb, listMb)) {
+                    ui.deferTooltip(zhEn("左键世界点选多联多方块（滚轮切控制器/仓室）", "LMB: pick controllers & ports in world"),
+                            zhEn("右键打开多方块列表查看或解绑", "RMB: open list editor"), mx, my);
+                }
+            }
         }
         if (tab == Tab.AREAS) {
             right -= 38;
-            String add = zhEn("新建工作区", "Add work area");
+            String add = zhEn("新建区域/保护", "Add area or rule");
             ui.icon(right + 6, top, 32, editing ? Icon.CLOSE : Icon.PLUS, editing ? "on" : "primary",
-                    editing ? zhEn("收起编辑栏", "Close editor") : add, mx, my, () -> editing = !editing);
+                    editing ? zhEn("收起新建栏", "Close editor") : add, mx, my, () -> editing = !editing);
         }
         int bindWidth = right - x >= 280 ? 112 : 32;
         int bindX = right - 38 - bindWidth;
@@ -220,17 +322,16 @@ final class WorkAreaPage {
             if (cx + sub.width(count) < bindX - 8) sub.draw(count, cx, top + 9, palette.muted);
         }
         Runnable bind = inThisWorld(() -> {
-            if (tab == Tab.MARKS) RegionDrawDraft.beginStorageRegion(markKind.target, name.value);
-            else RegionDrawDraft.beginWorkArea(name.value, switch (tab) {
-                case MACHINES -> AreaScope.MACHINES;
-                case STORAGE -> AreaScope.STORAGE;
-                default -> scope;
-            });
-            startBinding.run();
+            UnifiedBindDraft draft = switch (tab) {
+                case MACHINES -> UnifiedBindDraft.machines();
+                case STORAGE -> UnifiedBindDraft.storage();
+                case AREAS -> UnifiedBindDraft.areas(AREA_CREATE_MODES[createModeIdx], name.value);
+            };
+            startUnifiedBinding.accept(draft);
         });
         if (ui.drawIconTextButton(bindX, top, bindWidth, 32, Icon.TARGET,
                 bindWidth == 32 ? "" : zhEn("点选绑定", "Bind blocks"), "ghost", mx, my, bind, this::targetMenu)) {
-            ui.deferTooltip(pointHint(tab != Tab.MARKS), zhEn("右键设置准星方块", "Right-click to edit the targeted block"), mx, my);
+            ui.deferTooltip(bindButtonHint(), zhEn("右键快捷设置准星方块", "Right-click to edit targeted block"), mx, my);
         }
         ui.icon(right - 32, top, 32, Icon.REFRESH, scanning ? "on" : "text",
                 scanning ? zhEn("正在扫描", "Scanning") : zhEn("重新扫描机器和容器", "Rescan machines and storage"),
@@ -238,18 +339,27 @@ final class WorkAreaPage {
                     if (!scanning) ClientWarmupManager.get().requestStationScan(Minecraft.getMinecraft());
                     refreshAt = 0;
                 });
-        String[] tabs = {zhEn("区域", "Areas"), zhEn("机器", "Machines"), zhEn("仓储", "Storage"),
-                zhEn("名单与保护", "Rules")};
+        String[] tabs = {zhEn("机器", "Machines"), zhEn("仓储", "Storage"), zhEn("区域与保护", "Areas & Rules")};
         ui.drawTabs("work_tabs", x, top + 36, w, 32, tabs, tab.ordinal(), mx, my, i -> switchTo(Tab.values()[i]));
         switch (tab) {
-            case AREAS -> drawAreas();
             case MACHINES -> {
                 if (portEditor) drawPorts();
                 else drawStations(false);
             }
             case STORAGE -> drawStations(true);
-            case MARKS -> drawMarks();
+            case AREAS -> drawUnifiedAreas();
         }
+    }
+
+    private String bindButtonHint() {
+        return switch (tab) {
+            case MACHINES -> zhEn("左键连选机器（滚轮切白/黑名单，单机时滚轮可绑进/出料口）",
+                    "Pick machines (wheel: allow/deny, or IO ports for 1 machine)");
+            case STORAGE -> zhEn("左键连选容器（滚轮切白/黑名单与只取/只存/禁存取）",
+                    "Pick containers (wheel: allow/deny/take/store/disable)");
+            case AREAS -> zhEn("左键选对角点（滚轮切工作区 / 被动保护 / 黑箱产线 / 名单区）",
+                    "Pick 2 corners (wheel switches work area / passive / black-box / rules)");
+        };
     }
 
     private boolean hover(int left, int top, int width, int height) {
@@ -276,7 +386,7 @@ final class WorkAreaPage {
         return () -> {
             ui.closePopup();
             rules.ensureLoadedCurrent();
-            if (openedIn.equals(rules.worldId())) task.run();
+            if (openedIn != null && openedIn.equals(rules.worldId())) task.run();
         };
     }
 
@@ -298,7 +408,6 @@ final class WorkAreaPage {
             hint(empty, top + (Math.min(60, height) - 16) / 2, false);
             return;
         }
-        // 同一张玻璃面板承载列表，只有悬停的行需要额外底色。
         int count = Math.min(total, height / 44);
         int rowsHeight = count * 44;
         int offset = ui.registerScrollRegion("wa_rows", x, top, w, rowsHeight, total, count);
@@ -316,47 +425,295 @@ final class WorkAreaPage {
         return new String[]{zhEn("仅机器", "Machines"), zhEn("仅仓储", "Storage"), zhEn("两者", "Both")};
     }
 
-    private String[] kinds() {
-        return java.util.Arrays.stream(Kind.values()).map(Kind::title).toArray(String[]::new);
+    private static String[] areaCreateLabels() {
+        String[] out = new String[AREA_CREATE_MODES.length];
+        for (int i = 0; i < AREA_CREATE_MODES.length; i++) out[i] = AREA_CREATE_MODES[i].label();
+        return out;
     }
 
-    private void drawAreas() {
-        int top = editor(true);
-        String empty = editing ? zhEn("选择用途后点选绑定、3D 框选或输入坐标。", "Choose a scope, then pick blocks, draw in 3D or enter coordinates.")
-                : zhEn("还没有工作区。点右上角的 + 划定范围。", "Use + to define your first work area.");
-        list(top, areas.size(), empty, (i, ry) -> {
-            WorkArea area = areas.get(i);
-            int end = x + w - 14;
-            int scopeWidth = w < 330 ? 86 : 104;
-            int scopeX = end - 120 - scopeWidth;
-            String title = area.region().label;
-            String detail = areaCounts.get(i);
-            String bounds = StorageListRow.bounds(area.region());
-            int width = scopeX - x - 18;
-            if (sub.width(detail + "    " + bounds) <= width) detail += "    " + bounds;
-            textRow(title, detail, ry, width, area.enabled() ? palette.ink : palette.muted);
-            if (hover(x, ry, scopeX - x, 44)) ui.deferTooltip(title, bounds, mx, my);
+    // =========================================================================
+    //  区域与保护（合并工作区 + 被动保护 + 黑箱产线 + 区域/单点名单）
+    // =========================================================================
 
-            String[] labels = scopes();
-            ui.drawDropdown("wa_scope_" + i, scopeX, ry + 7, scopeWidth, 30,
-                    labels[area.scope().ordinal()], labels, area.scope().ordinal(), mx, my,
-                    index -> editArea(area, AreaScope.values()[index], area.enabled()));
-            if (hover(scopeX, ry + 7, scopeWidth, 30)) scopeHelp(true);
-            if (area.enabled()) {
-                ui.icon(end - 112, ry + 7, 30, Icon.CHECK, "ghost",
-                        zhEn("区内设备加入白名单", "Allow devices in this area"), mx, my,
-                        inThisWorld(() -> offerAreaWhitelist(area)));
-            }
-            ui.drawSwitch("wa_enabled_" + i, end - 76, ry + 12, area.enabled(),
-                    () -> editArea(area, area.scope(), !area.enabled()));
-            if (hover(end - 80, ry + 8, 44, 28)) ui.deferTooltip(area.enabled()
-                    ? zhEn("停用工作区", "Disable area") : zhEn("启用工作区", "Enable area"), mx, my);
-            ui.icon(end - 30, ry + 7, 30, Icon.TRASH, "text", zhEn("删除工作区", "Delete area"), mx, my,
-                    () -> confirm(zhEn("删除工作区 · ", "Delete area · ") + title, () -> {
-                        if (rules.removeWorkArea(area)) changed(zhEn("工作区已删除", "Area removed"));
-                        else changed(zhEn("工作区已变化，请重新选择", "Area changed. Select it again."));
-                    }));
+    private void drawUnifiedAreas() {
+        int top = drawAreaCreator();
+        String[] labels = {
+                zhEn("全部", "All"),
+                zhEn("工作区", "Work areas"),
+                zhEn("被动保护", "Passive"),
+                zhEn("黑箱产线", "Black-Box"),
+                zhEn("名单规则", "Rules")
+        };
+        ui.drawDropdown("wa_area_filter", x, top, 114, 32, labels[filter], labels, filter, mx, my, this::setFilter);
+        ui.drawTextInputWithIcon(search, x + 122, top, w - 162, 32, Icon.SEARCH);
+        ui.icon(x + w - 32, top, 32, Icon.TRASH, "text", zhEn("批量清除规则", "Clear rules"), mx, my, this::clearMenu);
+
+        filterAreaEntries();
+        String empty = areaEntries.isEmpty()
+                ? zhEn("点击「点选绑定」（滚轮切换类型）或右上角 + 新建工作区、被动保护与名单。",
+                "Use Bind blocks (wheel switches type) or + to add areas, protection, or rules.")
+                : zhEn("没有匹配的区域或规则", "No matching entries");
+
+        list(top + 40, visibleAreaEntries.size(), empty, (i, ry) -> {
+            AreaEntry entry = visibleAreaEntries.get(i);
+            if (entry.workArea() != null) drawWorkAreaRow(entry.workArea(), entry.areaIndex(), ry);
+            else if (entry.line() != null) drawProductionLineRow(entry.line(), ry);
+            else if (entry.mark() != null) drawMarkRow(entry.mark(), ry);
         });
+    }
+
+    private int drawAreaCreator() {
+        if (!editing) return y;
+        String[] choices = areaCreateLabels();
+        int kindWidth = Math.min(138, w - 124);
+        int end = x + w;
+        ui.drawDropdown("wa_create_kind", x, y, kindWidth, 32, choices[createModeIdx], choices,
+                createModeIdx, mx, my, index -> createModeIdx = index);
+        int left = x + kindWidth + 8;
+        int drawWidth = w >= 390 ? Math.min(112, (w - kindWidth - 52) / 2) : 32;
+        int drawX = end - drawWidth;
+        int bindX = drawX - drawWidth - 6;
+        int editX = bindX - 38;
+        boolean stacked = editX - left < 90;
+        if (stacked) ui.drawTextInputWithIcon(name, x, y + 40, w, 32, null);
+        else ui.drawTextInputWithIcon(name, left, y, editX - left - 8, 32, null);
+        ui.icon(editX, y, 32, Icon.EDIT, coordinates ? "on" : "ghost",
+                coordinates ? zhEn("收起坐标", "Hide coordinates") : zhEn("输入坐标", "Enter coordinates"),
+                mx, my, () -> coordinates = !coordinates);
+        UnifiedBindDraft.Mode chosen = AREA_CREATE_MODES[createModeIdx];
+        Runnable bind = inThisWorld(() -> startUnifiedBinding.accept(UnifiedBindDraft.areas(chosen, name.value)));
+        Runnable draw3d = inThisWorld(() -> {
+            prepareLegacyRegionDraft(chosen, name.value);
+            enterBuilder.run();
+        });
+        if (drawWidth == 32) {
+            ui.icon(bindX, y, 32, Icon.TARGET, "ghost", zhEn("点选绑定", "Bind blocks"), mx, my, bind);
+            ui.icon(drawX, y, 32, Icon.CUBE_3D, "primary", zhEn("在 3D 视图框选", "Draw in 3D"), mx, my, draw3d);
+        } else {
+            ui.drawIconTextButton(bindX, y, drawWidth, 32, Icon.TARGET, zhEn("点选绑定", "Bind blocks"), "ghost", mx, my, bind, null);
+            ui.drawIconTextButton(drawX, y, drawWidth, 32, Icon.CUBE_3D, zhEn("3D 框选", "Draw in 3D"), "primary", mx, my, draw3d, null);
+        }
+        int coordinateY = y + (stacked ? 80 : 40);
+        if (!coordinates) return coordinateY;
+        int cw = (w - 48) / 2;
+        ui.drawTextInputWithIcon(cornerA, x, coordinateY, cw, 32, null);
+        ui.drawTextInputWithIcon(cornerB, x + 8 + cw, coordinateY, cw, 32, null);
+        ui.icon(end - 32, coordinateY, 32, Icon.SAVE, "primary", zhEn("保存区域", "Save area"), mx, my,
+                inThisWorld(() -> saveAreaFromCoordinates(chosen)));
+        return coordinateY + 40;
+    }
+
+    private static void prepareLegacyRegionDraft(UnifiedBindDraft.Mode mode, String rawName) {
+        String nm = rawName == null ? "" : rawName.trim();
+        switch (mode) {
+            case AREA_MACHINES -> RegionDrawDraft.beginWorkArea(nm, AreaScope.MACHINES);
+            case AREA_STORAGE -> RegionDrawDraft.beginWorkArea(nm, AreaScope.STORAGE);
+            case AREA_BOTH -> RegionDrawDraft.beginWorkArea(nm, AreaScope.BOTH);
+            case LINE_PASSIVE -> RegionDrawDraft.beginProductionLine(nm.isEmpty() ? mode.label() : nm, ProductionLine.Mode.PASSIVE);
+            case LINE_BLACK_BOX -> RegionDrawDraft.beginProductionLine(nm.isEmpty() ? mode.label() : nm, ProductionLine.Mode.BLACK_BOX);
+            case REGION_MACHINE_ALLOW -> RegionDrawDraft.beginStorageRegion(RegionDrawDraft.TargetKind.MACHINE_WHITELIST, nm);
+            case REGION_MACHINE_DENY -> RegionDrawDraft.beginStorageRegion(RegionDrawDraft.TargetKind.MACHINE_BLACKLIST, nm);
+            case REGION_STORAGE_ALLOW -> RegionDrawDraft.beginStorageRegion(RegionDrawDraft.TargetKind.STORAGE_WHITELIST, nm);
+            case REGION_STORAGE_DENY -> RegionDrawDraft.beginStorageRegion(RegionDrawDraft.TargetKind.STORAGE_BLACKLIST, nm);
+            default -> RegionDrawDraft.beginWorkArea(nm, AreaScope.BOTH);
+        }
+    }
+
+    private void saveAreaFromCoordinates(UnifiedBindDraft.Mode mode) {
+        BlockPos3 a = LiquidCommanderPages.parsePos(cornerA.value, null);
+        BlockPos3 b = LiquidCommanderPages.parsePos(cornerB.value, null);
+        if (a == null || b == null) {
+            toast.accept(zhEn("两个角点都需要填写 x,y,z", "Enter x,y,z for both corners"));
+            return;
+        }
+        String label = name.value.isBlank() ? mode.label() : name.value.trim();
+        UiActionResult res;
+        switch (mode) {
+            case AREA_MACHINES -> res = rules.addWorkArea(label, AreaScope.MACHINES, a, b)
+                    ? UiActionResult.ok(zhEn("已保存工作区 · ", "Saved area · ") + label)
+                    : UiActionResult.fail(zhEn("该工作区已存在", "Area already exists"));
+            case AREA_STORAGE -> res = rules.addWorkArea(label, AreaScope.STORAGE, a, b)
+                    ? UiActionResult.ok(zhEn("已保存工作区 · ", "Saved area · ") + label)
+                    : UiActionResult.fail(zhEn("该工作区已存在", "Area already exists"));
+            case AREA_BOTH -> res = rules.addWorkArea(label, AreaScope.BOTH, a, b)
+                    ? UiActionResult.ok(zhEn("已保存工作区 · ", "Saved area · ") + label)
+                    : UiActionResult.fail(zhEn("该工作区已存在", "Area already exists"));
+            case LINE_PASSIVE -> res = lineApi.createLineInRegion(label, ProductionLine.Mode.PASSIVE, a, b);
+            case LINE_BLACK_BOX -> res = lineApi.createLineInRegion(label, ProductionLine.Mode.BLACK_BOX, a, b);
+            case REGION_MACHINE_ALLOW -> {
+                rules.addMachineRegion(MachineRule.WHITELIST, label, a, b);
+                res = UiActionResult.ok(zhEn("已保存 · ", "Saved · ") + label);
+            }
+            case REGION_MACHINE_DENY -> {
+                rules.addMachineRegion(MachineRule.BLACKLIST, label, a, b);
+                res = UiActionResult.ok(zhEn("已保存 · ", "Saved · ") + label);
+            }
+            case REGION_STORAGE_ALLOW -> {
+                storage.addWhitelistRegion(label, a, b);
+                res = UiActionResult.ok(zhEn("已保存 · ", "Saved · ") + label);
+            }
+            case REGION_STORAGE_DENY -> {
+                storage.addBlacklistRegion(label, a, b);
+                res = UiActionResult.ok(zhEn("已保存 · ", "Saved · ") + label);
+            }
+            default -> res = UiActionResult.fail(zhEn("不支持的类型", "Unsupported mode"));
+        }
+        if (res.ok) areaSaved();
+        changed(res.message);
+    }
+
+    private void filterAreaEntries() {
+        String q = search.value.trim().toLowerCase(Locale.ROOT);
+        String key = "areas/" + filter + "/" + q;
+        if (key.equals(lastFilter)) return;
+        lastFilter = key;
+        visibleAreaEntries = areaEntries.stream()
+                .filter(e -> filter == 0 || e.category() == filter)
+                .filter(e -> q.isEmpty() || areaEntryMatches(e, q))
+                .toList();
+        if (renaming != null && visibleAreaEntries.stream().noneMatch(e -> renaming.equals(e.mark()))) {
+            renaming = null;
+        }
+    }
+
+    private boolean areaEntryMatches(AreaEntry e, String q) {
+        if (e.workArea() != null) {
+            return e.workArea().region().label.toLowerCase(Locale.ROOT).contains(q)
+                    || StorageListRow.bounds(e.workArea().region()).toLowerCase(Locale.ROOT).contains(q)
+                    || zhEn("工作区", "work area").toLowerCase(Locale.ROOT).contains(q);
+        }
+        if (e.line() != null) {
+            ProductionLine pl = e.line();
+            return pl.name.toLowerCase(Locale.ROOT).contains(q)
+                    || LiquidCommanderPages.formatLineModeLabel(pl.mode).toLowerCase(Locale.ROOT).contains(q)
+                    || (pl.region != null && StorageListRow.bounds(pl.region).toLowerCase(Locale.ROOT).contains(q))
+                    || (pl.machinePos != null && pl.machinePos.toString().contains(q));
+        }
+        if (e.mark() != null) {
+            return markLabel(e.mark()).toLowerCase(Locale.ROOT).contains(q)
+                    || e.mark().coordinates().toLowerCase(Locale.ROOT).contains(q);
+        }
+        return false;
+    }
+
+    private void drawWorkAreaRow(WorkArea area, int idx, int ry) {
+        int end = x + w - 14;
+        int scopeWidth = w < 330 ? 86 : 104;
+        int scopeX = end - 120 - scopeWidth;
+        String title = area.region().label + zhEn("  ·  工作区", "  ·  Work area");
+        String detail = idx >= 0 && idx < areaCounts.size() ? areaCounts.get(idx) : "";
+        String bounds = StorageListRow.bounds(area.region());
+        int width = scopeX - x - 18;
+        if (sub.width(detail + "    " + bounds) <= width) detail += "    " + bounds;
+        textRow(title, detail, ry, width, area.enabled() ? palette.ink : palette.muted);
+        if (hover(x, ry, scopeX - x, 44)) ui.deferTooltip(area.region().label, bounds, mx, my);
+
+        String[] labels = scopes();
+        ui.drawDropdown("wa_scope_" + idx, scopeX, ry + 7, scopeWidth, 30,
+                labels[area.scope().ordinal()], labels, area.scope().ordinal(), mx, my,
+                index -> editArea(area, AreaScope.values()[index], area.enabled()));
+        if (hover(scopeX, ry + 7, scopeWidth, 30)) scopeHelp();
+        if (area.enabled()) {
+            ui.icon(end - 112, ry + 7, 30, Icon.CHECK, "ghost",
+                    zhEn("区内设备加入白名单", "Allow devices in this area"), mx, my,
+                    inThisWorld(() -> offerAreaWhitelist(area)));
+        }
+        ui.drawSwitch("wa_enabled_" + idx, end - 76, ry + 12, area.enabled(),
+                () -> editArea(area, area.scope(), !area.enabled()));
+        if (hover(end - 80, ry + 8, 44, 28)) ui.deferTooltip(area.enabled()
+                ? zhEn("停用工作区", "Disable area") : zhEn("启用工作区", "Enable area"), mx, my);
+        ui.icon(end - 30, ry + 7, 30, Icon.TRASH, "text", zhEn("删除工作区", "Delete area"), mx, my,
+                () -> confirm(zhEn("删除工作区 · ", "Delete area · ") + area.region().label, () -> {
+                    if (rules.removeWorkArea(area)) changed(zhEn("工作区已删除", "Area removed"));
+                    else changed(zhEn("工作区已变化，请重新选择", "Area changed. Select it again."));
+                }));
+    }
+
+    private void drawProductionLineRow(ProductionLine pl, int ry) {
+        int delX = x + w - 42;
+        int togX = delX - 34;
+        int redrawX = togX - 34;
+        int rebindX = redrawX - 34;
+        boolean passive = pl.mode == ProductionLine.Mode.PASSIVE;
+        boolean machineIo = pl.mode == ProductionLine.Mode.SINGLE_MACHINE_PROXY;
+        boolean needsOutput = passive && pl.outputPorts.isEmpty() && pl.passiveOutputs.isEmpty();
+        int textMaxW = Math.max(40, rebindX - x - 20 - (needsOutput ? 34 : 0));
+
+        String modeLabel = LiquidCommanderPages.formatLineModeLabel(pl.mode);
+        String detail;
+        if (machineIo) {
+            detail = formatExternalIoBrief(pl);
+        } else if (needsOutput) {
+            detail = zhEn("待绑定输出箱和产物", "Bind chest and product");
+        } else if (passive && !pl.passiveOutputs.isEmpty() && !pl.outputPorts.isEmpty()) {
+            detail = pl.passiveOutputs.get(0).displayName + " @" + pl.outputPorts.get(0).pos;
+        } else if (pl.region != null) {
+            detail = StorageListRow.bounds(pl.region);
+        } else {
+            detail = zhEn("未划区", "No region");
+        }
+        String title = pl.name + "  ·  " + modeLabel + (pl.enabled ? "" : zhEn("（已暂停）", " (Paused)"));
+        textRow(title, detail, ry, textMaxW, pl.enabled ? palette.ink : palette.muted);
+        if (hover(x, ry, textMaxW + 14, 44)) {
+            ui.deferTooltip(pl.name + " · " + modeLabel, pl.region != null ? StorageListRow.bounds(pl.region) : detail, mx, my);
+        }
+
+        if (needsOutput) {
+            ui.icon(rebindX - 34, ry + 7, 30, Icon.PLUS, "on",
+                    zhEn("手持产物对准区内独立输出箱，打开此页后点击绑定",
+                            "Hold a product, aim at a chest in the line, open this page and click"),
+                    mx, my, inThisWorld(() -> changed(lineApi.bindPassiveOutput(pl).message)));
+        }
+        ui.icon(rebindX, ry + 7, 30, Icon.TARGET, "text",
+                machineIo ? zhEn("点选重绑外置 IO", "Rebind External IO")
+                        : zhEn("点选重划区域", "Pick new corners"), mx, my, inThisWorld(() -> {
+                    if (machineIo) {
+                        startUnifiedBinding.accept(UnifiedBindDraft.rebindExternalIo(pl));
+                    } else {
+                        RegionDrawDraft.beginProductionLine(pl.id, pl.name, pl.mode);
+                        startBinding.run();
+                    }
+                }));
+        ui.icon(redrawX, ry + 7, 30, Icon.CUBE_3D, "text",
+                machineIo ? zhEn("3D 中重绑外置 IO", "Rebind IO in 3D")
+                        : zhEn("3D 中重划区域", "Redraw in 3D"), mx, my, inThisWorld(() -> {
+                    RegionDrawDraft.beginProductionLine(pl.id, pl.name, pl.mode);
+                    enterBuilder.run();
+                }));
+        ui.icon(togX, ry + 7, 30, pl.enabled ? Icon.PAUSE : Icon.PLAY, "text",
+                pl.enabled ? zhEn("暂停", "Pause") : zhEn("启用", "Enable"), mx, my,
+                inThisWorld(() -> changed(lineApi.setLineEnabled(pl.id, !pl.enabled).message)));
+        ui.icon(delX, ry + 7, 30, Icon.TRASH, "text", zhEn("删除", "Delete"), mx, my,
+                () -> confirm(zhEn("删除 · ", "Delete · ") + pl.name, () -> {
+                    lineApi.removeLine(pl.id);
+                    changed(zhEn("已删除 · ", "Deleted · ") + pl.name);
+                }));
+    }
+
+    private void drawMarkRow(StorageListRow row, int ry) {
+        if (row.equals(renaming)) {
+            ui.drawTextInputWithIcon(rename, x + 10, ry + 6, w - 94, 32, Icon.EDIT);
+            ui.icon(x + w - 78, ry + 7, 30, Icon.CHECK, "primary", zhEn("保存名称", "Save name"),
+                    mx, my, this::saveRename);
+            ui.icon(x + w - 44, ry + 7, 30, Icon.CLOSE, "ghost", zhEn("取消", "Cancel"),
+                    mx, my, () -> renaming = null);
+            return;
+        }
+        String label = markLabel(row);
+        textRow(label, row.coordinates(), ry, w - 96, palette.ink);
+        if (hover(x, ry, w - 82, 44)) ui.deferTooltip(label, row.coordinates(), mx, my);
+        if (row.kind() != Kind.PASSIVE) {
+            ui.icon(x + w - 78, ry + 7, 30, Icon.EDIT, "text", zhEn("重命名", "Rename"), mx, my,
+                    inThisWorld(() -> {
+                        renaming = row;
+                        rename.value = row.customName(rules);
+                        ui.setFocusedInputId(rename.id);
+                        rename.caretPos = rename.value.length();
+                        rename.allSelected = true;
+                    }));
+        }
+        ui.icon(x + w - 44, ry + 7, 30, Icon.TRASH, "text", zhEn("移除规则", "Remove rule"), mx, my,
+                () -> confirm(label + " " + row.coordinates(), () -> changed(row.remove(storage).message)));
     }
 
     private void offerAreaWhitelist(WorkArea area) {
@@ -375,104 +732,15 @@ final class WorkAreaPage {
                 action(zhEn("取消", "Cancel"), () -> {})));
     }
 
-    private void scopeHelp(boolean area) {
-        if (area) {
-            ui.deferTooltip(zhEn("同类区域合并生效，停用全部后恢复原范围。", "Areas combine. Disable all to restore range."),
-                    zhEn("黑名单和产线保护始终有效。", "Blocked and protected blocks stay excluded."), mx, my);
-        } else if (markKind != Kind.PASSIVE) {
-            ui.deferTooltip(zhEn("框内新增的设备也适用", "Includes devices placed later"),
-                    zhEn("覆盖同类设备的相反名单，保留被动保护。", "Replaces opposite rules for this type. Protection stays active."), mx, my);
-        } else {
-            ui.deferTooltip(zhEn("被动保护会禁止使用区内机器和容器。", "Protection blocks machines and containers."),
-                    zhEn("白名单不能解除保护。", "Allow lists cannot override protection."), mx, my);
-        }
+    private void scopeHelp() {
+        ui.deferTooltip(zhEn("同类区域合并生效，停用全部后恢复原范围。", "Areas combine. Disable all to restore range."),
+                zhEn("黑名单和产线保护始终有效。", "Blocked and protected blocks stay excluded."), mx, my);
     }
 
     private void editArea(WorkArea area, AreaScope next, boolean enabled) {
         boolean updated = rules.updateWorkArea(area, next, enabled);
         changed(updated ? zhEn("工作区已更新", "Area updated")
                 : zhEn("区域重复或已变化，请重新选择", "Area already exists or has changed"));
-    }
-
-    private static String pointHint(boolean area) {
-        return area ? zhEn("点选绑定 · 左键选择两个对角", "Bind blocks · Click two opposite corners")
-                : zhEn("点选绑定 · 左键选单格或两个对角", "Bind blocks · Click one block or two opposite corners");
-    }
-
-    /** 名单页常驻框选栏。框选与输入坐标共用同一份名称和用途。 */
-    private int editor(boolean area) {
-        if (area && !editing) return y;
-        String[] choices = area ? scopes() : kinds();
-        int selected = area ? scope.ordinal() : markKind.ordinal();
-        int kindWidth = Math.min(area ? 104 : 132, w - 124);
-        int end = x + w;
-        ui.drawDropdown("wa_kind_" + area, x, y, kindWidth, 32, choices[selected], choices,
-                selected, mx, my, index -> {
-                    if (area) scope = AreaScope.values()[index];
-                    else {
-                        markKind = Kind.values()[index];
-                        if (filter != 0) setFilter(markKind.category());
-                    }
-                });
-        if (hover(x, y, kindWidth, 32)) scopeHelp(area);
-        int left = x + kindWidth + 8;
-        int drawWidth = w >= 390 ? Math.min(112, (w - kindWidth - 52) / 2) : 32;
-        int drawX = end - drawWidth;
-        int bindX = drawX - drawWidth - 6;
-        int editX = bindX - 38;
-        boolean stacked = editX - left < 90;
-        if (stacked) ui.drawTextInputWithIcon(name, x, y + 40, w, 32, null);
-        else ui.drawTextInputWithIcon(name, left, y, editX - left - 8, 32, null);
-        ui.icon(editX, y, 32, Icon.EDIT, coordinates ? "on" : "ghost",
-                coordinates ? zhEn("收起坐标", "Hide coordinates") : zhEn("输入坐标", "Enter coordinates"),
-                mx, my, () -> coordinates = !coordinates);
-        Runnable prepare = () -> {
-            if (area) RegionDrawDraft.beginWorkArea(name.value, scope);
-            else RegionDrawDraft.beginStorageRegion(markKind.target, name.value);
-        };
-        Runnable draw = inThisWorld(() -> { prepare.run(); enterBuilder.run(); });
-        Runnable bind = inThisWorld(() -> { prepare.run(); startBinding.run(); });
-        String pointHint = pointHint(area);
-        if (drawWidth == 32) {
-            ui.icon(bindX, y, 32, Icon.TARGET, "ghost", pointHint, mx, my, bind);
-            ui.icon(drawX, y, 32, Icon.CUBE_3D, "primary", zhEn("在 3D 视图框选", "Draw in 3D"), mx, my, draw);
-        } else {
-            if (ui.drawIconTextButton(bindX, y, drawWidth, 32, Icon.TARGET, zhEn("点选绑定", "Bind blocks"),
-                    "ghost", mx, my, bind, null)) ui.deferTooltip(pointHint, mx, my);
-            ui.drawIconTextButton(drawX, y, drawWidth, 32, Icon.CUBE_3D, zhEn("3D 框选", "Draw in 3D"),
-                    "primary", mx, my, draw, null);
-        }
-        int coordinateY = y + (stacked ? 80 : 40);
-        if (!coordinates) return coordinateY;
-        int cw = (w - 48) / 2;
-        ui.drawTextInputWithIcon(cornerA, x, coordinateY, cw, 32, null);
-        ui.drawTextInputWithIcon(cornerB, x + 8 + cw, coordinateY, cw, 32, null);
-        ui.icon(end - 32, coordinateY, 32, Icon.SAVE, "primary", zhEn("保存区域", "Save area"), mx, my, inThisWorld(() -> {
-            BlockPos3 a = LiquidCommanderPages.parsePos(cornerA.value, null);
-            BlockPos3 b = LiquidCommanderPages.parsePos(cornerB.value, null);
-            if (a == null || b == null) {
-                toast.accept(zhEn("两个角点都需要填写 x,y,z", "Enter x,y,z for both corners"));
-                return;
-            }
-            String label = name.value.isBlank() ? choices[selected] : name.value.trim();
-            if (area) {
-                if (!rules.addWorkArea(label, scope, a, b)) {
-                    toast.accept(zhEn("这个工作区已经存在，请在列表里启用或修改", "This area exists. Edit it in the list."));
-                    return;
-                }
-            } else {
-                switch (markKind) {
-                    case MACHINE_ALLOW -> rules.addMachineRegion(MachineRule.WHITELIST, label, a, b);
-                    case MACHINE_DENY -> rules.addMachineRegion(MachineRule.BLACKLIST, label, a, b);
-                    case WHITELIST -> storage.addWhitelistRegion(label, a, b);
-                    case BLACKLIST -> storage.addBlacklistRegion(label, a, b);
-                    case PASSIVE -> storage.addPassiveRegion(label, a, b);
-                }
-            }
-            areaSaved();
-            changed(zhEn("已保存 · ", "Saved · ") + label);
-        }));
-        return coordinateY + 40;
     }
 
     void areaSaved() {
@@ -485,44 +753,6 @@ final class WorkAreaPage {
     private void textRow(String title, String detail, int ry, int width, int color) {
         bold.draw(bold.trim(title, width), x + 11, ry + 5, color);
         sub.draw(sub.trim(detail, width), x + 11, ry + 23, palette.muted);
-    }
-
-    private void drawMarks() {
-        int top = editor(false);
-        String[] labels = {zhEn("全部", "All"), zhEn("机器", "Machines"), zhEn("仓储", "Storage"),
-                zhEn("被动保护", "Protected")};
-        ui.drawDropdown("wa_mark_filter", x, top, 114, 32, labels[filter], labels, filter, mx, my, this::setFilter);
-        ui.drawTextInputWithIcon(search, x + 122, top, w - 162, 32, Icon.SEARCH);
-        ui.icon(x + w - 32, top, 32, Icon.TRASH, "text", zhEn("批量清除名单", "Clear rules"), mx, my, this::clearMenu);
-        filterMarks();
-        String empty = marks.isEmpty() ? zhEn("选择名单后点「点选绑定」或「3D 框选」。", "Choose a rule, then bind blocks or draw in 3D.")
-                : zhEn("没有匹配的规则", "No matching rules");
-        list(top + 40, filteredMarks.size(), empty, (i, ry) -> {
-            StorageListRow row = filteredMarks.get(i);
-            if (row.equals(renaming)) {
-                ui.drawTextInputWithIcon(rename, x + 10, ry + 6, w - 94, 32, Icon.EDIT);
-                ui.icon(x + w - 78, ry + 7, 30, Icon.CHECK, "primary", zhEn("保存名称", "Save name"),
-                        mx, my, this::saveRename);
-                ui.icon(x + w - 44, ry + 7, 30, Icon.CLOSE, "ghost", zhEn("取消", "Cancel"),
-                        mx, my, () -> renaming = null);
-                return;
-            }
-            String label = markLabel(row);
-            textRow(label, row.coordinates(), ry, w - 96, palette.ink);
-            if (hover(x, ry, w - 82, 44)) ui.deferTooltip(label, row.coordinates(), mx, my);
-            if (row.kind() != Kind.PASSIVE) {
-                ui.icon(x + w - 78, ry + 7, 30, Icon.EDIT, "text", zhEn("重命名", "Rename"), mx, my,
-                        inThisWorld(() -> {
-                            renaming = row;
-                            rename.value = row.customName(rules);
-                            ui.setFocusedInputId(rename.id);
-                            rename.caretPos = rename.value.length();
-                            rename.allSelected = true;
-                        }));
-            }
-            ui.icon(x + w - 44, ry + 7, 30, Icon.TRASH, "text", zhEn("移除规则", "Remove rule"), mx, my,
-                    () -> confirm(label + " " + row.coordinates(), () -> changed(row.remove(storage).message)));
-        });
     }
 
     private String markLabel(StorageListRow row) {
@@ -539,23 +769,10 @@ final class WorkAreaPage {
             return;
         }
         rules.ensureLoadedCurrent();
-        boolean ok = worldId.equals(rules.worldId()) && renaming.rename(rules, rename.value);
+        boolean ok = worldId != null && worldId.equals(rules.worldId()) && renaming.rename(rules, rename.value);
         renaming = null;
         ui.setFocusedInputId(null);
         changed(ok ? zhEn("名称已保存", "Name saved") : zhEn("名单已变化，请重新选择", "List changed. Select the entry again."));
-    }
-
-    private List<StorageListRow> filteredMarks = List.of();
-
-    private void filterMarks() {
-        String q = search.value.trim().toLowerCase(Locale.ROOT);
-        String key = "marks" + filter + q;
-        if (key.equals(lastFilter)) return;
-        lastFilter = key;
-        filteredMarks = marks.stream().filter(row -> filter == 0 || row.kind().category() == filter)
-                .filter(row -> q.isEmpty() || markLabel(row).toLowerCase(Locale.ROOT).contains(q)
-                        || row.coordinates().contains(q)).toList();
-        if (renaming != null && !filteredMarks.contains(renaming)) renaming = null;
     }
 
     private void clearMenu() {
@@ -584,15 +801,12 @@ final class WorkAreaPage {
 
     private void setFilter(int next) {
         filter = next;
-        if (tab == Tab.MARKS && next != 0 && markKind.category() != next) {
-            markKind = switch (next) {
-                case 1 -> Kind.MACHINE_ALLOW;
-                case 2 -> Kind.WHITELIST;
-                default -> Kind.PASSIVE;
-            };
-        }
         ui.setScrollOffset("wa_rows", 0);
     }
+
+    // =========================================================================
+    //  机器 & 仓储站点列表
+    // =========================================================================
 
     private int stationPolicy(boolean boxes, int width) {
         int top = y + 40;
@@ -651,7 +865,7 @@ final class WorkAreaPage {
                 top += 32;
             }
             if (mode == MachineMode.WHITELIST && !rules.hasMachineWhitelist()) {
-                hint(zhEn("机器白名单为空，请先添加机器。", "Allow list empty. Add a machine to use it."), top, true);
+                hint(zhEn("机器白名单为空，请先点选绑定或添加机器。", "Allow list empty. Bind or add a machine."), top, true);
                 top += 22;
             }
         }
@@ -725,7 +939,7 @@ final class WorkAreaPage {
             else openPorts(null);
         });
         boolean picking = controller == null;
-        String title = picking ? zhEn("选择控制器", "Choose controller")
+        String title = picking ? zhEn("多方块列表（右键查看/解绑）", "Multiblock list")
                 : (choices == null ? zhEn("未加载", "Unavailable") : choices.name()) + " " + controller
                         + zhEn(" · 已选 ", " · Selected ") + selectedPorts.size();
         bold.draw(bold.trim(title, Math.max(0, w - (picking ? 40 : 120))), x + 38, y + 7, palette.ink);
@@ -828,15 +1042,24 @@ final class WorkAreaPage {
         int quickX = menuX - 34;
         int statusX = quickX - 8 - (int) Math.ceil(sub.width(exception));
         String detail = station.pos.toString();
-        if (station.type == StationType.GT_MULTIBLOCK && rules.binding(station.pos) != null)
-            detail += zhEn(" · 手动绑定", " · Manual ports");
+        if (!box) {
+            if (station.type == StationType.GT_MULTIBLOCK && rules.binding(station.pos) != null) {
+                detail += zhEn(" · 手动多方块", " · Manual ports");
+            }
+            ProductionLine proxy = proxyByMachine.get(station.pos);
+            if (proxy != null) {
+                detail += " · " + formatExternalIoBrief(proxy);
+            }
+        } else {
+            String owner = ioPortOwner.get(station.pos);
+            if (owner != null) detail += " · " + owner;
+        }
         textRow(station.displayName, detail, ry, statusX - x - 22, palette.ink);
         if (!exception.isEmpty()) sub.draw(exception, statusX, ry + 14, row.available() ? palette.muted : palette.trmWarn());
         Runnable open = () -> stationMenu(row);
         ui.addHit(x, ry, quickX - x, 44, open, open);
         MachineRule current = mark(station.pos, box);
         boolean allowed = current == MachineRule.WHITELIST;
-        // 黑名单必须从菜单明确解除，避免误点一次就把禁用的机器放行。
         if (current == MachineRule.BLACKLIST) {
             ui.icon(quickX, ry + 7, 30, Icon.BAN, "text", zhEn("查看黑名单规则", "Review blocked device"), mx, my, open);
         } else {
@@ -850,10 +1073,18 @@ final class WorkAreaPage {
         }
         if (hover(x, ry, quickX - x, 44)) {
             ui.deferTooltip(station.displayName + " · " + status,
-                    LiquidCommanderScreen.formatStationType(station.type) + "  " + station.pos, mx, my);
+                    LiquidCommanderScreen.formatStationType(station.type) + "  " + detail, mx, my);
         }
         ui.icon(menuX, ry + 7, 30, Icon.MORE, "text",
                 box ? zhEn("名单与存取", "Rules and transfers") : zhEn("机器操作", "Machine actions"), mx, my, open);
+    }
+
+    private static String formatExternalIoBrief(ProductionLine pl) {
+        int inN = pl.inputPorts.size();
+        int outN = pl.outputPorts.size();
+        String inText = inN > 0 ? zhEn("进×", "In×") + inN : zhEn("直进", "Direct-in");
+        String outText = outN > 0 ? zhEn("出×", "Out×") + outN : zhEn("直出", "Direct-out");
+        return (pl.enabled ? zhEn("外置IO ", "ExtIO ") : zhEn("外置IO(停) ", "ExtIO(off) ")) + inText + "/" + outText;
     }
 
     private String accessLabel(StationRow row) {
@@ -912,8 +1143,28 @@ final class WorkAreaPage {
         List<LiquidWidgets.MenuOption> options = new ArrayList<>();
         options.add(LiquidWidgets.MenuOption.item(accessLabel(row) + " · " + st.pos, false, null));
         boolean box = st.type == StationType.STORAGE;
-        if (st.type == StationType.GT_MULTIBLOCK)
-            options.add(action(zhEn("绑定仓室", "Bind ports"), () -> openPorts(st.pos)));
+        if (st.type == StationType.GT_MULTIBLOCK) {
+            options.add(action(zhEn("世界点选绑定仓室", "Pick ports in world"), () ->
+                    startUnifiedBinding.accept(UnifiedBindDraft.multiblockForController(Minecraft.getMinecraft().theWorld, st.pos))));
+            options.add(action(zhEn("列表编辑仓室", "Edit ports in list"), () -> openPorts(st.pos)));
+        }
+        if (!box && st.type != StationType.WATER_SOURCE) {
+            ProductionLine proxy = proxyByMachine.get(st.pos);
+            if (proxy == null) {
+                options.add(action(zhEn("点选绑定外置 IO（进/出料口）", "Bind External IO ports"), () ->
+                        startUnifiedBinding.accept(UnifiedBindDraft.externalIoForMachine(st.pos, st.displayName))));
+            } else {
+                options.add(action(zhEn("重绑外置 IO", "Rebind External IO"), () ->
+                        startUnifiedBinding.accept(UnifiedBindDraft.rebindExternalIo(proxy))));
+                options.add(action(proxy.enabled ? zhEn("暂停外置 IO", "Pause External IO") : zhEn("启用外置 IO", "Enable External IO"),
+                        () -> changed(lineApi.setLineEnabled(proxy.id, !proxy.enabled).message)));
+                options.add(new LiquidWidgets.MenuOption(zhEn("解除外置 IO", "Remove External IO"), "", Icon.TRASH,
+                        false, false, true, inThisWorld(() -> {
+                    lineApi.removeLine(proxy.id);
+                    changed(zhEn("已解除外置 IO", "External IO removed"));
+                })));
+            }
+        }
         markActions(options, st.pos, box, "");
         if (box) {
             boolean bound = st.pos.equals(rules.disposalTank());
@@ -967,8 +1218,11 @@ final class WorkAreaPage {
                 break;
             }
         }
-        if (rules.binding(pos) != null || GtMachineInspector.portChoices(Minecraft.getMinecraft().theWorld, pos) != null)
-            options.add(action(zhEn("绑定仓室", "Bind ports"), () -> openPorts(pos)));
+        if (rules.binding(pos) != null || GtMachineInspector.portChoices(Minecraft.getMinecraft().theWorld, pos) != null) {
+            options.add(action(zhEn("世界点选绑定仓室", "Pick ports in world"), () ->
+                    startUnifiedBinding.accept(UnifiedBindDraft.multiblockForController(Minecraft.getMinecraft().theWorld, pos))));
+            options.add(action(zhEn("列表编辑仓室", "Edit ports in list"), () -> openPorts(pos)));
+        }
         markActions(options, pos, false, zhEn("机器 · ", "Machine · "));
         markActions(options, pos, true, zhEn("仓储 · ", "Storage · "));
         protectionAction(options, pos);

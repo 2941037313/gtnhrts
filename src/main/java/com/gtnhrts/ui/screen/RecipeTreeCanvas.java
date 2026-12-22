@@ -316,6 +316,10 @@ final class RecipeTreeCanvas {
         return p.dark ? 0xFFFFBF66 : 0xFF984B08;
     }
 
+    static int favoriteTint(RtsTheme.Palette p) {
+        return p.dark ? 0xFFE884D8 : 0xFFA42A8E;
+    }
+
     static void shape(TreeMaterialKind kind, double x, double y, double w, double h, int color) {
         switch (kind) {
             case ITEM -> drawRoundedRect(x, y, w, h, h * .12, color);
@@ -327,16 +331,23 @@ final class RecipeTreeCanvas {
     private void drawLegend(Set<String> collapsed, int mx, int my, RtsTheme.Palette pal) {
         int cy = y - 14, tx = x + 6;
         var font = RtsTrueTypeFont.regular(10.5f);
-        String[] labels = {zhEn("物品", "Item"), zhEn("液体", "Liquid"), zhEn("气体", "Gas"), zhEn("工序", "Step")};
-        for (int i = 0; i < 4; i++) {
+        String[] labels = {
+                zhEn("物品", "Item"), zhEn("液体", "Liquid"), zhEn("气体", "Gas"), zhEn("工序", "Step"),
+                zhEn("本单", "Order"), zhEn("收藏", "Fav"), zhEn("样板", "Pattern")
+        };
+        for (int i = 0; i < labels.length; i++) {
             if (tx + 18 + font.width(labels[i]) > x + w - 78) break;
             if (i == 3) LiquidGlassRenderer.drawHexagon(tx, cy - 6, 14, 12, 7, processTint(pal));
-            else {
+            else if (i < 3) {
                 TreeMaterialKind kind = TreeMaterialKind.values()[i];
                 shape(kind, tx, cy - 5, 14, 10, tint(kind, pal));
+            } else {
+                int c = i == 4 ? pal.accent : i == 5 ? favoriteTint(pal) : pal.trmOk();
+                drawRoundedRect(tx, cy - 5, 14, 10, 3, c);
+                drawRoundedRect(tx + 2, cy - 3, 10, 6, 2, RtsTheme.blendColor(pal.trmSurface(), c, .24f));
             }
             font.draw(labels[i], tx + 18, cy - font.height() / 2, pal.muted);
-            tx += 30 + (int) font.width(labels[i]);
+            tx += 26 + (int) font.width(labels[i]);
         }
         String hint = zhEn("右键收放 · Shift 点击跳转同物品", "Right-click to fold · Shift-click to jump");
         if (tx + font.width(hint) < x + w - 80) font.draw(hint, tx, cy - font.height() / 2, pal.muted);
@@ -392,14 +403,28 @@ final class RecipeTreeCanvas {
         boolean repeated = occurrences.get(data.item) > 1;
         boolean pinned = entry.hasRoutePin(data.item);
         boolean pattern = !pinned && ProductionQueue.get().patternFor(data.item) != null;
-        int status = data.isStationMissing() ? pal.trmDanger() : select ? pal.trmWarn() : tint;
+        boolean favorite = !pinned && !pattern && ProductionQueue.get().favoriteFor(data.item) != null;
+        int markColor = pinned ? pal.accent : pattern ? pal.trmOk() : favorite ? favoriteTint(pal) : 0;
+        boolean alert = data.isStationMissing() || select;
+        int status = data.isStationMissing() ? pal.trmDanger() : select ? pal.trmWarn() : (markColor != 0 ? markColor : tint);
         boolean focus = selected || hover;
         if (focus) shape(kind, nx - 3, ny - 3, nw + 6, nh + 6, RtsTheme.withAlpha(pal.accent, .45f));
+        // 给本单手选/收藏/样板节点加粗独立框色，即使缩到极小（nh < 13）也能一眼区分默认与已钉选配方。
         shape(kind, nx, ny, nw, nh, focus ? pal.accent : status);
         if (nh >= 7) {
-            double inset = Math.max(1, 1.45 * s);
+            double inset = Math.max(markColor != 0 ? 1.8 : 1.0, (markColor != 0 ? 2.0 : 1.45) * s);
+            int fillTint = markColor != 0 ? markColor : tint;
+            float fillAlpha = markColor != 0 ? (focus ? .28f : .16f) : (focus ? .22f : .09f);
             shape(kind, nx + inset, ny + inset, nw - inset * 2, nh - inset * 2,
-                    RtsTheme.blendColor(pal.trmSurface(), tint, focus ? .22f : .09f));
+                    RtsTheme.blendColor(pal.trmSurface(), fillTint, fillAlpha));
+        }
+        // 当已钉选/收藏/样板节点同时处于缺机器/缺料告警态时，在节点顶部画固定像素色条，避免红/橙边框盖掉锁定标记。
+        if (markColor != 0 && alert && nw >= 6) {
+            double barH = Math.max(2.2, Math.min(4.0, 2.8 * s));
+            double padX = kind == TreeMaterialKind.ITEM ? Math.max(2, 3 * s) : Math.max(3, nh * .25);
+            if (nw - padX * 2 > 2) {
+                drawRoundedRect(nx + padX, ny + 1, nw - padX * 2, barH, 1.0, markColor);
+            }
         }
         if (nh >= 13) {
             int side = (int) (24 * s);
@@ -416,9 +441,13 @@ final class RecipeTreeCanvas {
                         - data.fromStockCount - data.fromEarlierStages));
                 amount.draw(amount.trim(value, available), tx, ny + nh * .70 - amount.height() / 2, status);
             }
-            if (pinned || pattern) RtsIcons.draw(pinned ? RtsIcons.Icon.PIN : RtsIcons.Icon.COPY,
-                    nx + 4, ny + 3, 12, pinned ? pal.accent : pal.trmOk());
+            if (markColor != 0) {
+                RtsIcons.Icon badge = pinned ? RtsIcons.Icon.PIN : pattern ? RtsIcons.Icon.COPY : RtsIcons.Icon.HEART;
+                RtsIcons.draw(badge, nx + 4, ny + 3, 12, markColor);
+            }
             if (repeated) RtsIcons.draw(RtsIcons.Icon.LINES, nx + nw - 4, ny + 2, 12, tint);
+        } else if (markColor != 0) {
+            LiquidGlassRenderer.drawCircle(nx + 2.5, ny + 2.5, 2.3, markColor);
         }
         Runnable pick = () -> {
             if (repeated && net.minecraft.client.gui.GuiScreen.isShiftKeyDown()) {
@@ -442,7 +471,7 @@ final class RecipeTreeCanvas {
         };
         if (n.hasProcess()) drawProcess(mc, n, cx, route, processHover, pal);
         if (hover) {
-            inspect(data, pinned, pattern, repeated, processHover, chooseProcess != null, mx, my);
+            inspect(data, pinned, pattern, favorite, repeated, processHover, chooseProcess != null, mx, my);
         }
         ui.addShapedHit(nx, ny, nw, nh, pick, n.expandable ? toggle : pick, this::inside);
         if (n.hasProcess()) {
@@ -503,7 +532,7 @@ final class RecipeTreeCanvas {
         }
     }
 
-    private void inspect(RecipeTreeNode data, boolean pinned, boolean pattern, boolean repeated,
+    private void inspect(RecipeTreeNode data, boolean pinned, boolean pattern, boolean favorite, boolean repeated,
                          boolean process, boolean editable, int mx, int my) {
         var kind = materials.get(data.item);
         String role = switch (kind) {
@@ -543,7 +572,9 @@ final class RecipeTreeCanvas {
                 + (data.children.isEmpty() ? "" : zhEn(" · 右键收放分支", " · Right-click to fold/unfold")));
         if (repeated && !process) lines.add(zhEn("Shift + 左键定位下一个同物品", "Shift-click to find next occurrence"));
         ui.deferTooltip((process ? machine : item)
-                + (pinned ? zhEn(" · 本单手选", " · Chosen") : pattern ? zhEn(" · 样板", " · Pattern") : ""),
+                + (pinned ? zhEn(" · 本单手选", " · Chosen")
+                : pattern ? zhEn(" · 样板", " · Pattern")
+                : favorite ? zhEn(" · 收藏", " · Favorite") : ""),
                 String.join("\n", lines), mx, my);
     }
 
