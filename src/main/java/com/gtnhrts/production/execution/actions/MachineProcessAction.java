@@ -764,6 +764,14 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
         return Status.FAILED;
     }
 
+    /** 只有首次接近就失败才可换机。重开窗口和返程取料都必须认原来的机器。 */
+    public boolean unreachableBeforeLoad() {
+        return phase == Phase.WALK_AND_OPEN && walkAction.failedBeforeOpen()
+                && mode != Mode.COLLECT_OR_TOPUP && initialTargetCount < 0 && resumePhase == null
+                && !mayHaveInputsInMachine()
+                && run.hasUntouchedInputs();
+    }
+
     public boolean occupiedBeforeLoad() {
         return occupiedBeforeLoad;
     }
@@ -809,6 +817,10 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
             return Status.FAILED;
         }
 
+        // 恢复时先按原排液前的背包量核账，再允许建立下一次访问的基准。
+        if (initialTargetCount < 0 && run.outputDrainReceipt != null) {
+            return pollOutputDrain(mc);
+        }
         if (!run.outputBoxesChecked) {
             Status status = adjacentOutput.prepare(mc, run);
             if (status == Status.FAILED) failureReason = adjacentOutput.failure;
@@ -838,6 +850,7 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
                 outputShiftAttempts = 0;
                 lastOutputShiftSlotNumber = -1;
                 windowChangeTicks = 0;
+                preservePendingOutputDrain();
                 pendingFluidTank = null;
                 pendingDrainTank = null;
                 pendingDrainFluidName = null;
@@ -1471,6 +1484,9 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
                 if (awaitOrSettlePendingSolidInputMove(mc)) {
                     return Status.RUNNING;
                 }
+
+                // 槽位和背包分开同步。等光标归位后核账，不能带着未确认的产出离开或再抽一次。
+                if (run.outputDrainReceipt != null) return pollOutputDrain(mc);
 
                 BlockPos3 tpos = station.getTelemetryPos();
                 TileEntity te = mc.theWorld.getTileEntity(tpos.x, tpos.y, tpos.z);
@@ -2243,6 +2259,85 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
         fluidCursorWait = 0;
     }
 
+    // 只追踪本次排出的主产物。旧库存、前一批收料和槽位下降本身均不能确认本次到账。
+    public static final class OutputDrainReceipt {
+        enum State { WAITING, RECEIVED, TIMEOUT }
+
+        private final int collectedBefore;
+        private final int inventoryBefore;
+        private final int drainedMb;
+        private final int expectedMb;
+        // 原本要关窗的那一 tick 再查一次，确认到账和判定失败在同一 tick 完成。
+        private int ticksLeft = FLUID_SYNC_TICKS + 1;
+
+        OutputDrainReceipt(int collectedBefore, int drainedMb, int targetMb, int inventoryBefore) {
+            this.collectedBefore = collectedBefore;
+            this.inventoryBefore = inventoryBefore;
+            this.drainedMb = drainedMb;
+            this.expectedMb = Math.min(drainedMb, Math.max(0, targetMb - collectedBefore));
+        }
+
+        // 暂停期间可能取放物品。增量超过该槽实际减少量时来源不明，不能擅自归给原工序。
+        void reconcileInterrupted(ActiveMachineRun run, int inventoryNow) {
+            int gain = inventoryNow - inventoryBefore;
+            if (run.outputDrainReceipt != this || gain <= 0 || gain > drainedMb) return;
+            int newlyReceived = Math.min(expectedMb, gain) - received(run.collectedOutput);
+            if (newlyReceived <= 0) return;
+            run.collectedOutput += newlyReceived;
+            run.everSawActivity = true;
+            run.emptyCollectVisits = 0;
+            run.waitingForCellsVisits = 0;
+        }
+
+        int received(int collectedNow) {
+            return Math.max(0, collectedNow - collectedBefore);
+        }
+
+        State check(int collectedNow) {
+            if (received(collectedNow) >= expectedMb) return State.RECEIVED;
+            return ticksLeft-- > 0 ? State.WAITING : State.TIMEOUT;
+        }
+    }
+
+    private void rememberOutputDrain(int drainedMb) {
+        ItemKey output = stage.recipe.primaryOutput;
+        if (drainedMb > 0 && phase == Phase.WAIT_AND_COLLECT && output.isFluid()
+                && output.getFluidName().equalsIgnoreCase(pendingDrainFluidName)) {
+            run.outputDrainReceipt = new OutputDrainReceipt(
+                    run.collectedOutput, drainedMb, stage.expectedOutputCount, pendingDrainInvBefore);
+        }
+    }
+
+    private void preservePendingOutputDrain() {
+        if (pendingDrainTank != null && run.outputDrainReceipt == null) {
+            int after = FluidGuiHelper.getFluidAmountInTank(pendingDrainTank, pendingDrainFluidName);
+            rememberOutputDrain(pendingDrainBeforeMb - after);
+        }
+    }
+
+    private Status pollOutputDrain(Minecraft mc) {
+        OutputDrainReceipt receipt = run.outputDrainReceipt;
+        if (initialTargetCount < 0) {
+            receipt.reconcileInterrupted(run, FluidGuiHelper.countFluidInPlayerInventory(
+                    mc, stage.recipe.primaryOutput.getFluidName()));
+        } else {
+            updateCollectedDelta(mc);
+        }
+        switch (receipt.check(run.collectedOutput)) {
+            case WAITING: return Status.RUNNING;
+            case RECEIVED:
+                run.outputDrainReceipt = null;
+                return Status.RUNNING;
+            default:
+                String fluid = stage.recipe.primaryOutput.displayName;
+                String amounts = receipt.received(run.collectedOutput) + "/" + receipt.expectedMb + " mB";
+                failureReason = station.displayName + " " + RtsI18n.zhEn(
+                        fluid + " 已排出，背包仅确认 " + amounts,
+                        fluid + " drained, inventory confirmed only " + amounts);
+                return Status.FAILED;
+        }
+    }
+
     record DrainBatch(boolean wholeStack, int clicks) {
         // 左键会处理光标上的整组，还可能再灌一个零头。不同装量不能叠放，零头留到下一轮核对。
         static DrainBatch plan(int tankMb, int unitMb, long neededMb, int stack, int room, boolean allowBatch) {
@@ -2486,6 +2581,7 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
                             drainedMb.merge(pendingDrainFluidName, actualDrained, Integer::sum);
                         }
                         run.waitingForCellsVisits = 0;
+                        rememberOutputDrain(actualDrained);
                         GtnhRtsMod.LOG.info("[MachineProcess] Verified drained {}L {} from {} ({} -> {})",
                                 actualDrained, pendingDrainFluidName, station.displayName, pendingDrainBeforeMb, afterMb);
                     } else {
@@ -3170,6 +3266,14 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
     @Override
     public void cancel(Minecraft mc) {
         if (decant != null) decant.cancel(mc);
+        if (mc != null && mc.thePlayer != null) {
+            preservePendingOutputDrain();
+            if (run.outputDrainReceipt != null) {
+                run.outputDrainReceipt.reconcileInterrupted(run, FluidGuiHelper.countFluidInPlayerInventory(
+                        mc, stage.recipe.primaryOutput.getFluidName()));
+                if (failureReason.isEmpty()) run.outputDrainReceipt.ticksLeft = FLUID_SYNC_TICKS + 1;
+            }
+        }
         walkAction.cancel(mc);
         adjacentOutput.cancel(mc);
         clicker.clear();

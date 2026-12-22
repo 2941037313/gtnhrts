@@ -143,4 +143,58 @@ class CropSitesTest {
         live.put(center,new CropPlotState(center,null,1,1,1,false,false,true));
         assertTrue(CropSites.priority(job,live) > harvest);
     }
+
+    private static List<Job> smallField(Work work) {
+        var zone = new CropsFarmZone("small","杂交农田 #1",3099,1019,3102,1022,63,null);
+        var field = new Field(zone,List.of(),true);
+        var step = work == Work.LEVEL ? new Step(field,work,"bonsaiOak",null,1)
+                : new Step(field,work,"sticky",new CropMutationEdge("sticky",List.of("cane","cane")),1);
+        List<FarmLayout> corners = new ArrayList<>();
+        for (int x : List.of(zone.minX,zone.maxX)) for (int z : List.of(zone.minZ,zone.maxZ)) {
+            var center = new BlockPos3(x,zone.y,z);
+            var a = center.offset(x == zone.minX ? 1 : -1,0,0);
+            var b = center.offset(0,0,z == zone.minZ ? 1 : -1);
+            corners.add(new FarmLayout(zone,List.of(),List.of(a.down(),b.down(),center.down()),
+                    List.of(a,b),List.of(center),(a.x+a.z)&1));
+        }
+        // 中间候选如果先抢到位置，会同时挡住两个边角位。
+        var center = new BlockPos3(3100,63,1021);
+        var a = center.offset(-1,0,0);
+        var b = center.offset(0,0,-1);
+        var middle = new FarmLayout(zone,List.of(),List.of(a.down(),b.down(),center.down()),
+                List.of(a,b),List.of(center),1);
+        var options = new ArrayList<CropBed.Choice>();
+        options.add(new CropBed.Choice(middle,9));
+        for (var corner : corners) options.add(new CropBed.Choice(corner,9));
+        options.sort(CropBed.Choice.ORDER);
+        return CropSites.expand(List.of(field),List.of(new Job(step,corners.get(0))),
+                s -> options.stream().map(CropBed.Choice::layout).toList());
+    }
+
+    @Test void fourByFourCanLevelFourPairsOrCrossFourPairs() {
+        for (var work : List.of(Work.LEVEL,Work.CROSS)) {
+            var jobs = smallField(work);
+            assertEquals(4,jobs.size());
+            Set<BlockPos3> occupied = new HashSet<>();
+            for (Job job : jobs) {
+                assertEquals(work,job.step().work());
+                for (var p : job.area().farmlandSoilPositions) assertTrue(occupied.add(p));
+            }
+            assertEquals(12,occupied.size());
+        }
+    }
+
+    @Test void existingOakPairExpandsOnlyWhenSeedsArrive() {
+        var jobs = smallField(Work.LEVEL);
+        var first = jobs.get(0);
+        var planted = new HashMap<BlockPos3,CropPlotState>();
+        for (var p : first.area().parentCropPositions)
+            planted.put(p,new CropPlotState(p,"bonsaiOak",1,1,1,false,false,false));
+        for (int n : List.of(0,1,2,3,4,5,6,25)) {
+            var allocation = CropSites.allocate(List.of(first),jobs.subList(1,jobs.size()),
+                    Map.of("bonsaiOak",n),Set.of("small"),planted);
+            assertEquals(Math.min(3,n/2),allocation.start().size());
+            assertEquals(n < 6,!allocation.multiply().isEmpty());
+        }
+    }
 }

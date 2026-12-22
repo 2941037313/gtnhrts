@@ -1,20 +1,26 @@
 package com.gtnhrts.production.execution.actions;
 
-import com.gtnhrts.production.execution.actions.MachineProcessAction.DrainBatch;
-import com.gtnhrts.production.execution.actions.MachineProcessAction.OutputFluidWaitPolicy;
-import com.gtnhrts.production.execution.actions.MachineProcessAction.WindowRecovery;
-import com.gtnhrts.production.execution.actions.MachineProcessAction.SolidifierFinish;
 import com.gtnhrts.production.execution.ActiveMachineRun;
 import com.gtnhrts.production.execution.ProductionJob;
+import com.gtnhrts.production.execution.actions.MachineProcessAction.DrainBatch;
+import com.gtnhrts.production.execution.actions.MachineProcessAction.OutputDrainReceipt.State;
+import com.gtnhrts.production.execution.actions.MachineProcessAction.OutputDrainReceipt;
+import com.gtnhrts.production.execution.actions.MachineProcessAction.OutputFluidWaitPolicy;
+import com.gtnhrts.production.execution.actions.MachineProcessAction.SolidifierFinish;
+import com.gtnhrts.production.execution.actions.MachineProcessAction.TargetDeltaPolicy;
+import com.gtnhrts.production.execution.actions.MachineProcessAction.WindowRecovery;
 import com.gtnhrts.production.recipe.IngredientSpec;
 import com.gtnhrts.production.recipe.ItemKey;
+import com.gtnhrts.production.recipe.ProductionPlan.PlannedStage;
 import com.gtnhrts.production.recipe.ProductionPlan;
 import com.gtnhrts.production.recipe.RecipeStep;
 import com.gtnhrts.world.BlockPos3;
 import com.gtnhrts.world.WorldStation;
+
+import org.junit.jupiter.api.Test;
+
 import java.util.List;
 import java.util.Map;
-import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -94,6 +100,87 @@ class MachineCollectionTest {
         var finish = new SolidifierFinish();
         for (int i = 0; i < 199; i++) assertEquals(SolidifierFinish.Result.WAIT, finish.check(false, true));
         assertEquals(SolidifierFinish.Result.TIMEOUT, finish.check(false, true));
+    }
+
+    @Test
+    void delayedExtractorCellDoesNotGetLostInRubberFromAnotherStage() {
+        // #11 已收 2592 mB，#12 提取机从 144 降到 0，背包晚于旧的 2 tick 等待期。
+        OutputDrainReceipt receipt = new OutputDrainReceipt(0, 144, 144, 2592);
+        for (int tick = 0; tick < 6; tick++) {
+            assertEquals(State.WAITING, receipt.check(TargetDeltaPolicy.computeVisitCollectedDelta(2592, 2592, 0)));
+        }
+        assertEquals(State.RECEIVED, receipt.check(TargetDeltaPolicy.computeVisitCollectedDelta(2736, 2592, 0)));
+    }
+
+    @Test
+    void missingOrPartialDeliveryTimesOutWithoutCreditingTankLoss() {
+        for (int delivered : new int[] {0, 72}) {
+            OutputDrainReceipt receipt = new OutputDrainReceipt(2000, 592, 2592, 2000);
+            int total = 2000 + delivered;
+            assertEquals(State.WAITING, receipt.check(total));
+            for (int tick = 0; tick < 30; tick++) assertNotEquals(State.RECEIVED, receipt.check(total));
+            assertEquals(State.TIMEOUT, receipt.check(total));
+            assertEquals(delivered, receipt.received(total));
+        }
+    }
+
+    @Test
+    void multipleTankDrainsRequireSeparateReceiptsAndRespectRemainingDemand() {
+        OutputDrainReceipt first = new OutputDrainReceipt(0, 2000, 2592, 0);
+        assertEquals(State.WAITING, first.check(1000));
+        assertEquals(State.RECEIVED, first.check(2000));
+        OutputDrainReceipt second = new OutputDrainReceipt(2000, 1000, 2592, 2000);
+        assertEquals(State.WAITING, second.check(2000));
+        assertEquals(State.WAITING, second.check(2591));
+        assertEquals(State.RECEIVED, second.check(2592));
+    }
+
+    private static ActiveMachineRun extractorRun() {
+        RecipeStep recipe = new RecipeStep("test", RecipeStep.Kind.GT_MACHINE, "gt.recipe.fluidextractor", 2, -1,
+                40, List.of(), List.of(), false, ItemKey.fluid("molten.rubber"), 144, List.of());
+        return new ActiveMachineRun(new PlannedStage(0, recipe, null, 1, 144, Map.of(), List.of()), 0);
+    }
+
+    @Test
+    void pauseAndResumeReconcileOnlyTheUncreditedPartOfTheSameDrain() {
+        ActiveMachineRun run = extractorRun();
+        run.outputDrainReceipt = new OutputDrainReceipt(0, 144, 144, 2592);
+        assertTrue(run.isReadyForVisit(null, 0));
+        run.collectedOutput = 48;
+        run.outputDrainReceipt.reconcileInterrupted(run, 2592 + 48);
+        assertEquals(48, run.collectedOutput);
+        run.outputDrainReceipt.reconcileInterrupted(run, 2592 + 96);
+        run.outputDrainReceipt.reconcileInterrupted(run, 2592 + 96);
+        assertEquals(96, run.collectedOutput);
+        run.outputDrainReceipt.reconcileInterrupted(run, 2592 + 144);
+        assertTrue(run.isComplete());
+        assertEquals(144, run.collectedOutput);
+        assertEquals(State.RECEIVED, run.outputDrainReceipt.check(run.collectedOutput));
+    }
+
+    @Test
+    void unrelatedStockAndAnExpiredReceiptCannotBeCreditedOnResume() {
+        ActiveMachineRun run = extractorRun();
+        OutputDrainReceipt expired = new OutputDrainReceipt(0, 144, 144, 2592);
+        run.outputDrainReceipt = new OutputDrainReceipt(0, 144, 144, 2592);
+        expired.reconcileInterrupted(run, 2736);
+        run.outputDrainReceipt.reconcileInterrupted(run, 2592);
+        run.outputDrainReceipt.reconcileInterrupted(run, 3592);
+        run.outputDrainReceipt.reconcileInterrupted(run, 2304);
+        assertEquals(0, run.collectedOutput);
+        assertFalse(run.isComplete());
+    }
+
+    @Test
+    void lastSyncTickCanStillConfirmTheOutputBeforeReportingFailure() {
+        OutputDrainReceipt late = new OutputDrainReceipt(0, 144, 144, 2592);
+        OutputDrainReceipt missing = new OutputDrainReceipt(0, 144, 144, 2592);
+        for (int tick = 0; tick < 13; tick++) {
+            assertEquals(State.WAITING, late.check(0));
+            assertEquals(State.WAITING, missing.check(0));
+        }
+        assertEquals(State.RECEIVED, late.check(144));
+        assertEquals(State.TIMEOUT, missing.check(0));
     }
 
     @Test

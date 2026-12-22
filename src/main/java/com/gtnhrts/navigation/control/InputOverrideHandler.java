@@ -519,7 +519,8 @@ public final class InputOverrideHandler {
             }
         }
         scored.sort(java.util.Comparator.comparingDouble(a -> (Double) a[0]));
-        int limit = Math.min(10, scored.size());
+        // 排序前已经对每一格做过射线检查。不要让前十个同层站位挤掉另一层唯一可达的站位。
+        int limit = scored.size();
         java.util.List<BlockPos3> sortedPositions = new java.util.ArrayList<>(limit);
         java.util.List<Double> sortedScores = new java.util.ArrayList<>(limit);
         for (int i = 0; i < limit; i++) {

@@ -616,9 +616,9 @@ final class RecipeSearch {
         boolean hitBranchQuota = false;
         // 直接用现货的候选已经按整单耗材、耗时排好。需要补做中间件时，
         // 在根节点比较实际成功的生产链，防止一个昂贵的中间件被算成“一件原料”。
-        boolean compareRootCosts = depth == 0 && pinned == null && diverse.size() > 1
+        boolean compareRootCosts = depth == 0 && !PinnedRecipeSpec.hasExplicitRecipeConstraint(pinned) && diverse.size() > 1
                 && diverse.stream().anyMatch(option -> !option.readyFromStock);
-        boolean checkUpstream = depth > 0 && pinned == null && diverse.size() > 1
+        boolean checkUpstream = depth > 0 && !PinnedRecipeSpec.hasExplicitRecipeConstraint(pinned) && diverse.size() > 1
                 && !(recipeSource instanceof PlanDiagnostics.Replay);
         Snapshot winningState = null;
         List<RawStage> winningStages = null;
@@ -852,11 +852,13 @@ final class RecipeSearch {
         } else {
             boolean rodTarget = RodPriorityPolicy.isRodTypeTarget(target);
             prepareRanks(options, target, pinned, visiting, stock);
-            if (pinned == null) preferStockedProcessFluid(options, neededCount, stock, ancestors);
+            // 限定机器后仍需要在该机器的不同用料方案中选路。具体配方已经由严格过滤锁定。
+            boolean flexible = !PinnedRecipeSpec.hasExplicitRecipeConstraint(pinned);
+            if (flexible) preferStockedProcessFluid(options, neededCount, stock, ancestors);
             options.sort(BASE_RANK
                     .thenComparingInt(o -> o.recipe.outputChance >= 10000 ? 0 : (10001 - o.recipe.outputChance))
                     // 每一层先比较整批现货，再比较还需补做的加工深度。显式钉选仍按原规则。
-                    .thenComparingInt(o -> pinned == null ? stockRouteRank(o) : 0)
+                    .thenComparingInt(o -> flexible ? stockRouteRank(o) : 0)
                     .thenComparing(o -> o.cost)
                     .thenComparingInt(o -> o.readyFromStock ? 0 : 1)
                     .thenComparingInt(o -> -o.questScore)
@@ -2388,7 +2390,8 @@ final class RecipeSearch {
                         && !option.readyFromStock;
             }
         }
-        if (pinned == null) preferStockedProcessFluid(options, needed, pool, ancestors);
+        if (!PinnedRecipeSpec.hasExplicitRecipeConstraint(pinned))
+            preferStockedProcessFluid(options, needed, pool, ancestors);
         Comparator<CandidateOption> availability = Comparator
                 .comparingInt((CandidateOption option) -> PinnedRecipeSpec.matchRank(option.recipe, pinned))
                 .thenComparing(option -> option.unstockedRemelt)

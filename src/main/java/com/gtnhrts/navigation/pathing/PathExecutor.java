@@ -148,17 +148,11 @@ public final class PathExecutor {
     }
 
     public boolean hasReachedGoal(BlockPos3 feet) {
-        return exactDestination ? path.dest().equals(feet) : path.goal.isInGoal(feet);
+        return hasReachedGoal(worldView, feet);
     }
 
-    private boolean hasReachedSafeRestingGoal(net.minecraft.world.World world, BlockPos3 feet) {
-        if (!hasReachedGoal(feet)) {
-            return false;
-        }
-        if (exactDestination || path.goal.allowsStoppingInDoorwayAt(feet.x, feet.y, feet.z)) {
-            return true;
-        }
-        return !isDoorOrGateTile(world, feet.x, feet.y, feet.z);
+    public boolean hasReachedGoal(com.gtnhrts.navigation.api.Goal.StopView view, BlockPos3 feet) {
+        return (!exactDestination || path.dest().equals(feet)) && path.goal.canStopAt(view, feet);
     }
 
     public boolean isFinished() {
@@ -198,7 +192,7 @@ public final class PathExecutor {
 
         BlockPos3 feet = InputOverrideHandler.getPlayerFeet(player);
         boolean stableHeight = allowFlight || player.onGround || player.isInWater() || player.isOnLadder();
-        if (stableHeight && !isOnStairStep() && hasReachedSafeRestingGoal(mc.theWorld, feet)) {
+        if (stableHeight && !isOnStairStep() && hasReachedGoal(MinecraftWorldView.liveStops(mc.theWorld), feet)) {
             finished = true;
             input.clearLookTarget();
             return;
@@ -228,7 +222,7 @@ public final class PathExecutor {
                     : (isPressurePlateOrDoorTile(mc.theWorld, node.x, node.y, node.z)
                             ? MobilityMath.RedstoneDoorPolicy.PRESSURE_PLATE_CENTER_RADIUS
                             : MobilityMath.computeLookAheadRadiusForNode(path, index, lookAhead, horizSpeed, highSpeedMode));
-            if (stableHeight && (!exactDestination || lookAhead < path.length() - 1 || node.equals(feet))
+            if (stableHeight && (lookAhead < path.length() - 1 || node.equals(feet))
                     && MobilityMath.isYMatchedForStep(feetY, feet.y, node.y)
                     && horizontalDistSq(player, node) <= rad * rad) {
                 index = lookAhead;
@@ -328,7 +322,7 @@ public final class PathExecutor {
             if (reachedY) {
                 index++;
                 ticksOnStep = 0;
-                if (index >= path.length() - 1 || hasReachedSafeRestingGoal(mc.theWorld, dst)) {
+                if (index >= path.length() - 1) {
                     finished = true;
                     input.clearLookTarget();
                 }
@@ -477,10 +471,10 @@ public final class PathExecutor {
                         ? MobilityMath.RedstoneDoorPolicy.PRESSURE_PLATE_CENTER_RADIUS
                         : MobilityMath.computeSegmentArrivalRadius(path, index, horizSpeed, highSpeedMode));
         boolean yMatched = stableHeight && MobilityMath.isYMatchedForStep(feetY, feet.y, dst.y);
-        if (horizDistSq <= arrivalRad * arrivalRad && yMatched && (!exactDestination || !isFinalNode || dst.equals(feet))) {
+        if (horizDistSq <= arrivalRad * arrivalRad && yMatched && (!isFinalNode || dst.equals(feet))) {
             index++;
             ticksOnStep = 0;
-            if (index >= path.length() - 1 || hasReachedSafeRestingGoal(mc.theWorld, dst)) {
+            if (index >= path.length() - 1) {
                 finished = true;
                 input.clearLookTarget();
             }

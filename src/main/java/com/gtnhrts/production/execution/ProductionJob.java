@@ -447,6 +447,7 @@ public final class ProductionJob {
     public void resumeFromPause() {
         stopReport = retryReport = powerWait = null;
         retryUntil = 0;
+        if (userPaused) dispatch.resetRoutes();
         interruptedLoad = null;
         userPaused = false;
         furnaceSuspended = false;
@@ -918,6 +919,7 @@ public final class ProductionJob {
             continueOffloadForFetch(mc);
             return;
         }
+        if (st == IExecutionStep.Status.FAILED && tryReassignUnreachable(mc)) return;
         ActiveMachineRun occupied = activeStep instanceof MachineProcessAction machine && machine.occupiedBeforeLoad()
                 ? machine.getRun() : activeStep instanceof MultiblockProcessAction multi && multi.occupiedBeforeLoad()
                     ? multi.getRun() : null;
@@ -1116,6 +1118,34 @@ public final class ProductionJob {
         return true;
     }
 
+    private boolean tryReassignUnreachable(Minecraft mc) {
+        if (activeStepIsCollect) return false;
+        ActiveMachineRun run;
+        if (activeStep instanceof MultiblockProcessAction multi && multi.unreachableBeforeLoad()) {
+            run = multi.getRun();
+        } else if (activeStep instanceof MachineProcessAction machine && machine.unreachableBeforeLoad()) {
+            run = machine.getRun();
+        } else {
+            return false;
+        }
+
+        // 只有首次接近失败才能撤销空预留。短工序的 FULL 模式还未登记到 runningStages。
+        if (runningStages.containsKey(activeStepStageIdx) && !runningStages.remove(activeStepStageIdx, run)) return false;
+        if (!dispatch.excludeUnreachable(run, InputOverrideHandler.getPlayerFeet(mc.thePlayer),
+                StationRegistry.get().getStations(), com.gtnhrts.world.StorageAccessConfig.get())) {
+            return false; // 没有备选机，保留原本的具体故障位置。
+        }
+        GtnhRtsMod.LOG.warn("[ParallelJob] Reassigning stage #{} before loading: {}",
+                activeStepStageIdx + 1, activeStep.getFailureReason());
+        activeStep.cancel(mc);
+        activeStep = null;
+        activeStepStageIdx = -1;
+        activeStepIsLoad = activeStepIsCollect = false;
+        highlightedTarget = null;
+        cachedStandingCreditsTick = -1;
+        return true;
+    }
+
     private void onActiveStepDone(Minecraft mc) {
         com.gtnhrts.FailureLog.event("结束 " + stepContext() + " tick=" + jobTick);
         IExecutionStep finished = activeStep;
@@ -1150,6 +1180,10 @@ public final class ProductionJob {
             com.gtnhrts.FailureLog.event("取物 " + fetchDone.getChestPos() + " 实取=" + fetchDone.getTotalFetchedCount()
                     + " " + com.gtnhrts.FailureLog.describe(fetchDone::diagnosticDetail));
             BlockPos3 fetchedPos = fetchDone.getChestPos();
+            if (fetchDone.canTryOtherStorage()) {
+                GtnhRtsMod.LOG.warn("[ParallelJob] Skipping storage {} for remaining items {}: {}",
+                        fetchedPos, fetchDone.getStorageExhaustedKeys(), fetchDone.getFailureReason());
+            }
             if (fetchedPos != null) {
                 currentSweepVisitedChests.add(fetchedPos);
                 // 若本次在背包仍有空间的正常扫描收尾后，该容器对某些请求键仍未能提供完所需数量，
@@ -1893,8 +1927,7 @@ public final class ProductionJob {
             return;
         }
         // 只有后续工序需要流体时才考虑回笼空单元，不能为凑库存从仓库取出满容器。
-        if (!pauseNewDispatches && RtsConfig.recycleFluidCells && anyUpcomingFluidStages()
-                && FluidContainers.countTotalEmptyUniversalCells(mc) < RtsConfig.fluidCellReserve
+        if (!pauseNewDispatches && RtsConfig.recycleFluidCells && needsCellRecycling(FluidContainers.countTotalEmptyUniversalCells(mc))
                 && tryRecycleCells(mc, feet)) return;
 
         // 优先级 -0.5（邻近零等待机器串联收取）：
@@ -2761,6 +2794,11 @@ public final class ProductionJob {
                         "目标工作站已被黑名单/白名单禁用且无可用替代机器: ",
                         "Assigned station is blocked by blacklist/whitelist and no compatible alternative is available: ")
                         + readyToStart.station.displayName + " @" + readyToStart.station.pos;
+                state = State.FAILED;
+                return;
+            }
+            if (readyToStart.station != null && dispatch.routeFailed(readyToStart, readyToStart.station.pos)) {
+                failureReason = "工作站无法到达，且没有可用替代机器 @" + readyToStart.station.pos;
                 state = State.FAILED;
                 return;
             }
@@ -4965,6 +5003,10 @@ public final class ProductionJob {
             }
         }
         return false;
+    }
+
+    boolean needsCellRecycling(int empty) {
+        return empty < RtsConfig.fluidCellReserve && anyUpcomingFluidStages();
     }
 
     private static boolean canReturnTo(Minecraft mc, BlockPos3 pos, FluidStack fs) {

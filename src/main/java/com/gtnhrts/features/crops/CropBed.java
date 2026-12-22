@@ -77,7 +77,17 @@ final class CropBed {
         return best;
     }
 
-    private record Choice(FarmLayout layout, int cost) {}
+    record Choice(FarmLayout layout, int cost) {
+        // 优先复用已建位置。代价相同时先排角落，避免先占中间而挡住多个可用的边角。
+        private int edges() {
+            var p = layout.crossCropPositions.get(0);
+            var z = layout.zone;
+            return (p.x == z.minX || p.x == z.maxX ? 1 : 0) + (p.z == z.minZ || p.z == z.maxZ ? 1 : 0);
+        }
+
+        static final Comparator<Choice> ORDER = Comparator.comparingInt(Choice::cost)
+                .thenComparingInt(choice -> -choice.edges());
+    }
 
     /** 每个中心只保留最合适的亲本排列，扫描一次即可选出多组互不干扰的位置。 */
     List<FarmLayout> additionalSites() {
@@ -92,7 +102,7 @@ final class CropBed {
             arrange(pos,new ArrayList<>(),cost);
             if (best != null) choices.add(new Choice(best,bestCost));
         }
-        choices.sort(Comparator.comparingInt(Choice::cost));
+        choices.sort(Choice.ORDER);
         return choices.stream().map(Choice::layout).toList();
     }
 

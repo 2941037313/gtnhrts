@@ -8,6 +8,21 @@ import com.gtnhrts.world.BlockPos3;
 public interface Goal {
     boolean isInGoal(int x, int y, int z);
 
+    /** A* 用区块快照，客户端到站时用眼前的世界，二者采用相同的停靠规则。 */
+    interface StopView {
+        boolean isDoorway(int x, int y, int z);
+        boolean blocksSight(int x, int y, int z);
+    }
+
+    default boolean canStopAt(StopView world, int x, int y, int z) {
+        return isInGoal(x, y, z) && (world == null || allowsStoppingInDoorwayAt(x, y, z)
+                || !world.isDoorway(x, y, z));
+    }
+
+    default boolean canStopAt(StopView world, BlockPos3 feet) {
+        return canStopAt(world, feet.x, feet.y, feet.z);
+    }
+
     default boolean allowsStep(int fromY, int toY) { return true; }
 
     double heuristic(int x, int y, int z);

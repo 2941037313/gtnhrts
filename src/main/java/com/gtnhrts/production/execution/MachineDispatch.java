@@ -71,6 +71,30 @@ final class MachineDispatch {
 
     private record Deferred(long until, String reason) {}
     private final Map<BlockPos3, Deferred> retryAfter = new HashMap<>();
+    // 一道工序内走不通的控制器不再轮流重试。手动恢复后允许重新检查已疏通的路线。
+    private final Map<Integer, Set<BlockPos3>> unreachable = new HashMap<>();
+
+    void resetRoutes() {
+        unreachable.clear();
+    }
+
+    boolean routeFailed(ProductionPlan.PlannedStage stage, BlockPos3 pos) {
+        Set<BlockPos3> failed = unreachable.get(stage.stageIndex);
+        return failed != null && failed.contains(pos);
+    }
+
+    boolean excludeUnreachable(ActiveMachineRun run, BlockPos3 feet, List<WorldStation> stations,
+                               StorageAccessConfig access) {
+        var stage = run.stage;
+        unreachable.computeIfAbsent(stage.stageIndex, ignored -> new HashSet<>()).add(run.assignedStation.pos);
+        // 备选机暂时忙碌也可以等待，但不允许靠失效的旧计划绕过工作区和插槽限制。
+        for (WorldStation station : stations) {
+            if (!routeFailed(stage,station.pos) && access.isPublicStationPermitted(station,feet)
+                    && StationSelectionPolicy.canPeerStationExecuteStage(station,stage)) return true;
+        }
+        return false;
+    }
+
     private long tick;
     boolean waitingForPeer;
     private ProductionPlan.PlannedStage blockedStage;
@@ -170,19 +194,22 @@ final class MachineDispatch {
             // 旧计划可能仍引用刚被保护的工作台。
             return selected != null && isStationRuntimePermitted(selected, feet) ? selected : null;
         }
-        if (s.station == null) return null;
+        World liveWorld = Minecraft.getMinecraft() != null ? Minecraft.getMinecraft().theWorld : null;
+        return findMachine(s, feet, liveWorld, StationRegistry.get().getStations(), StorageAccessConfig.get());
+    }
 
+    WorldStation findMachine(ProductionPlan.PlannedStage s, BlockPos3 feet, World liveWorld,
+                             List<WorldStation> allStations, StorageAccessConfig access) {
+        if (s.station == null) return null;
         String wantTankFluid = MachineProcessAction.getActualOutputTankFluid(s.recipe);
         String wantInFluid = firstStageConsumedFluidName(s);
-        World liveWorld = Minecraft.getMinecraft() != null ? Minecraft.getMinecraft().theWorld : null;
         int maxCompatibleRank = 0;
         WorldStation busyCandidate = null;
         int topRankTotalCount = 0;
-        List<WorldStation> allStations = StationRegistry.get().getStations();
         Set<BlockPos3> busyPorts = s.station.type == StationType.GT_MULTIBLOCK
                 ? occupiedMultiblockPorts(allStations, liveWorld) : Set.of();
         for (WorldStation stAll : allStations) {
-            if (!isStationRuntimePermitted(stAll, feet)) continue;
+            if (routeFailed(s, stAll.pos) || !access.isPublicStationPermitted(stAll, feet)) continue;
             if (!StationSelectionPolicy.canPeerStationExecuteStage(stAll, s)) continue;
             if (isOccupied(stAll.pos)) continue;
             if (usesOccupiedPort(stAll, busyPorts) || externallyBusy(stAll, liveWorld)) {
@@ -205,7 +232,7 @@ final class MachineDispatch {
         WorldStation best = null;
         double bestScore = Double.MAX_VALUE;
         for (WorldStation cand : allStations) {
-            if (isOccupied(cand.pos) || !isStationRuntimePermitted(cand, feet)) continue;
+            if (routeFailed(s, cand.pos) || isOccupied(cand.pos) || !access.isPublicStationPermitted(cand, feet)) continue;
             // 运行期动态挑选空闲并行机器时，严格执行包含 primaryOutputSlotIndex < getItemOutputSlots() 在内的全量物理容量校验，
             // 严禁在 HV 通用研磨机忙碌时将黄石榴石/荧石等副产物研磨阶段转派给单输出槽 LV/MV 研磨机或蒸汽研磨机多方块。
             if (!StationSelectionPolicy.canPeerStationExecuteStage(cand, s)) {

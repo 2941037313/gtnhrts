@@ -1,0 +1,98 @@
+package com.gtnhrts.production.execution.actions;
+
+import com.gtnhrts.production.execution.ProductionJob;
+import com.gtnhrts.production.recipe.ItemKey;
+import com.gtnhrts.world.BlockPos3;
+import org.junit.jupiter.api.Test;
+
+import java.util.*;
+import java.util.stream.IntStream;
+
+import static com.gtnhrts.production.execution.actions.StorageFetchAction.DrawerReceipt.*;
+import static org.junit.jupiter.api.Assertions.*;
+
+class StorageRouteScenarioTest {
+    @Test void onlyRejectExhaustedDrawerAndKeepAlternateChest() {
+        var drawer = new BlockPos3(0,87,0);
+        var second = drawer.offset(4,-1,0);
+        var log = ItemKey.of("minecraft:log",0);
+        var other = ItemKey.of("minecraft:planks",0);
+        var fetch = new StorageFetchAction(drawer,Map.of(log,2));
+        assertEquals(IExecutionStep.Status.FAILED,fetch.unavailable("未取到原木"));
+        assertTrue(fetch.canTryOtherStorage());
+        assertEquals(Set.of(log),fetch.getStorageExhaustedKeys());
+        var raw = Map.of(drawer,Map.of(log,64,other,8),second,Map.of(log,2));
+        var after = ProductionJob.FluidContainerReservationPolicy.buildUnreservedPerStorageSnapshots(
+                raw,Map.of(),Map.of(log,Set.of(drawer)));
+        assertEquals(Map.of(other,8),after.get(drawer));
+        assertEquals(2,after.get(second).get(log));
+        assertEquals(64,raw.get(drawer).get(log));
+    }
+
+    @Test void secondAttemptMustReachFrontInsteadOfCancellingTheWalk() {
+        var front = new BlockPos3(0,86,0);
+        var near = front.offset(1,0,0);
+        assertTrue(StorageFetchAction.reachedDrawerFront(false,false,near,front));
+        assertFalse(StorageFetchAction.reachedDrawerFront(true,false,near,front));
+        assertTrue(StorageFetchAction.reachedDrawerFront(true,false,front,front));
+        assertTrue(StorageFetchAction.reachedDrawerFront(true,true,near,front));
+    }
+
+    @Test void delayedInventoryAfterDrawerDecrementMustNotRepeatClick() {
+        var log = ItemKey.of("minecraft:log", 0);
+        var delayed = new StorageFetchAction.DrawerWithdrawal(log, 3, 0, 64);
+        assertEquals(WAIT, delayed.check(3, 0, 63));
+        // 第 2 tick 管道已补回原木，第 20 tick 玩家才收到。
+        for (int tick = 2; tick < 20; tick++) assertEquals(WAIT, delayed.check(3, 0, 64));
+        assertEquals(RECEIVED, delayed.check(4, 0, 64));
+    }
+
+    @Test void retryOnlyWhenNeitherDrawerNorInventoryChanged() {
+        var log = ItemKey.of("minecraft:log", 0);
+        var unchanged = new StorageFetchAction.DrawerWithdrawal(log, 0, 1, 64);
+        for (int tick = 1; tick < 16; tick++) assertEquals(WAIT, unchanged.check(0, 1, 64));
+        assertEquals(RETRY, unchanged.check(0, 1, 64));
+        var disappeared = new StorageFetchAction.DrawerWithdrawal(log, 0, 1, 1);
+        for (int tick = 1; tick < 40; tick++) assertEquals(WAIT, disappeared.check(0, -1, 0));
+        assertEquals(UNCERTAIN, disappeared.check(0, -1, 0));
+    }
+
+    @Test void blockedFirstChoiceKeepsOtherPrimaryAndLaterFloorCandidates() {
+        var all = IntStream.range(0,50).mapToObj(i -> new BlockPos3(i % 10,86+i/10,0)).toList();
+        var candidates = new ApproachCandidates(all,all.subList(0,8));
+        assertEquals(8,candidates.current().size());
+        var next = candidates.advance(all.get(0),false);
+        assertFalse(next.contains(all.get(0)));
+        assertTrue(next.contains(all.get(1)));
+        assertTrue(next.contains(all.get(12)));
+        Set<BlockPos3> seen = new HashSet<>();
+        seen.add(all.get(0));
+        for (int i=0;i<5 && !next.isEmpty();i++) {
+            for (var p : next) assertTrue(seen.add(p));
+            next = candidates.advance(all.get(0),true);
+        }
+        assertEquals(new HashSet<>(all),seen);
+        assertTrue(next.isEmpty());
+    }
+
+    @Test void earlyClickOutsidePrimaryGroupKeepsAllPreferredStops() {
+        var click = new BlockPos3(10,86,12);
+        var preferred = List.of(click.offset(0,1,0), click.offset(1,1,0));
+        var backup = click.offset(0,-1,0);
+        var candidates = new ApproachCandidates(List.of(click,preferred.get(0),preferred.get(1),backup),preferred);
+        // 提前右键失败，原先的首选站位尚未试过。后续整组无路也不能误删脚下的备用站位。
+        assertEquals(preferred,candidates.advance(click,false));
+        assertEquals(List.of(backup),candidates.advance(backup,true));
+    }
+
+    @Test void stalledRouteDropsOnlyItsEndpointEvenAfterPlayerSlidesAway() {
+        var endpoint = new BlockPos3(4,103,8);
+        var alternate = endpoint.offset(-1,0,0);
+        var player = endpoint.offset(0,-2,0);
+        var primary = List.of(endpoint,alternate);
+        var candidates = new ApproachCandidates(primary,primary);
+        assertEquals(primary,candidates.advance(player,false));
+        assertEquals(List.of(alternate),candidates.advance(endpoint,false));
+        assertTrue(candidates.advance(null,true).isEmpty());
+    }
+}

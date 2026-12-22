@@ -264,8 +264,47 @@ public final class StorageFetchAction implements IExecutionStep {
     private int drawerCooldownTicks;
     private int drawerClicksDone;
     private int drawerStallTicks;
+    private int drawerWalkRestarts;
     /** 是否已执行过向储物抽屉正前方紧邻格的精准贴近重寻路。 */
     private boolean drawerRepositionedToExactFront;
+    private DrawerWithdrawal pendingWithdrawal;
+
+    static boolean reachedDrawerFront(boolean exact, boolean blocked, BlockPos3 feet, BlockPos3 front) {
+        return !exact || blocked || front.equals(feet);
+    }
+
+    /** 库存先扣减时继续等背包回包，禁止补点或跨箱重复提取。 */
+    enum DrawerReceipt { WAIT, RECEIVED, RETRY, UNCERTAIN }
+
+    static final class DrawerWithdrawal {
+        final ItemKey key;
+        final int inventoryBefore;
+        private final int slot, storedBefore;
+        private int ticks;
+        private boolean debited;
+
+        DrawerWithdrawal(ItemKey key, int inventoryBefore, int slot, int storedBefore) {
+            this.key = key;
+            this.inventoryBefore = inventoryBefore;
+            this.slot = slot;
+            this.storedBefore = storedBefore;
+        }
+
+        DrawerReceipt check(int inventory, int currentSlot, int currentCount) {
+            if (inventory > inventoryBefore) return DrawerReceipt.RECEIVED;
+            // 管道可能在下一 tick 补回抽屉，已看到的扣减必须保留。
+            debited |= currentSlot != slot || currentCount < storedBefore;
+            if (++ticks < 16) return DrawerReceipt.WAIT;
+            if (!debited) return DrawerReceipt.RETRY;
+            return ticks < 40 ? DrawerReceipt.WAIT : DrawerReceipt.UNCERTAIN;
+        }
+    }
+
+    Status unavailable(String reason) {
+        storageUnavailable = true;
+        failureReason = reason;
+        return Status.FAILED;
+    }
     private int drawerPendingSyncTicks;
     private int drawerLastInvCount = -1;
     private ItemKey drawerLastKey;
@@ -602,89 +641,77 @@ public final class StorageFetchAction implements IExecutionStep {
                     return Status.RUNNING;
                 }
                 NavigationEngine.State bst = NavigationEngine.get().getState();
+                if (bst == NavigationEngine.State.IDLE) {
+                    if (++drawerWalkRestarts > 2) return unavailable("前往抽屉的寻路反复中断 @" + chestPos);
+                    dispatchWalkToDrawerFront(mc, te);
+                    return Status.RUNNING;
+                }
                 if (bst == NavigationEngine.State.ARRIVED) {
-                    if (isWithinDrawerReach(mc, te)) {
-                        phase = Phase.DRAWER_FETCHING;
-                        return Status.RUNNING;
-                    }
                     // 首次寻路到达后若仍超出抽屉正面拾取半径，执行一次向抽屉正前方落脚格的精准微调；仍不可达则报错终止
                     if (!drawerRepositionedToExactFront) {
                         drawerRepositionedToExactFront = true;
-                        BlockPos3 exactFront = computeExactDrawerFrontStandPos(mc, te);
-                        NavigationEngine.get().setGoalAndPath(
-                                isStandTileBlocked(mc, exactFront) ? new Goals.GoalNear(exactFront, 1) : Goals.block(exactFront));
+                        dispatchWalkToDrawerFront(mc, te);
                         return Status.RUNNING;
                     }
-                    failureReason = "Arrived near Storage Drawer @" + chestPos + " but out of front pickup reach";
-                    return Status.FAILED;
+                    return unavailable("抽屉正面没有可拾取物品的站位 @" + chestPos);
                 }
                 if (bst == NavigationEngine.State.FAILED) {
-                    failureReason = "Cannot path to Storage Drawer @" + chestPos + ": "
-                            + NavigationEngine.get().getLastFailureReason();
-                    return Status.FAILED;
+                    return unavailable("无法到达抽屉 @" + chestPos + " · " + NavigationEngine.get().getLastFailureReason());
                 }
                 return Status.RUNNING;
             }
 
             case DRAWER_FETCHING: {
-                if (drawerCooldownTicks > 0) {
-                    drawerCooldownTicks--;
-                    return Status.RUNNING;
-                }
                 TileEntity te = mc.theWorld.getTileEntity(chestPos.x, chestPos.y, chestPos.z);
-                if (!StorageDrawerBridge.isDrawerTile(te)) {
-                    StationRegistry.get().refreshClientSyncedStorageAt(mc.theWorld, chestPos);
-                    return Status.DONE;
-                }
-                // 取物中途若玩家发生位移偏离了抽屉正面拾取范围，立即切回寻路贴近抽屉正前方
-                if (!isWithinDrawerReach(mc, te)) {
-                    dispatchWalkToDrawerFront(mc, te);
-                    phase = Phase.DRAWER_WALK;
-                    return Status.RUNNING;
-                }
-
-                // 测量上一次点击带来的真实背包增量，确保剩余待取数量始终精确无误！
-                if (drawerLastKey != null && drawerLastInvCount >= 0) {
-                    int nowCount = countInPlayerMainInv(mc, drawerLastKey);
-                    int gained = Math.max(0, nowCount - drawerLastInvCount);
-                    if (gained > 0) {
-                        int prevNeed = remainingToTake.getOrDefault(drawerLastKey, 0);
-                        remainingToTake.put(drawerLastKey, Math.max(0, prevNeed - gained));
-                        totalFetchedCount += drawerLastKey.isFluid() ? Math.max(1, (gained + 999) / 1000) : gained;
+                // 先核对上次点击。位移、区块卸载或抽屉被拆除时，也不能跳过确认直接换箱。
+                if (pendingWithdrawal != null) {
+                    ItemKey key = pendingWithdrawal.key;
+                    int inventory = countInPlayerMainInv(mc, key);
+                    var current = StorageDrawerBridge.findMatchingSlot(te, key);
+                    DrawerReceipt receipt = pendingWithdrawal.check(inventory,
+                            current == null ? -1 : current.slotIndex, current == null ? 0 : current.storedCount);
+                    if (receipt == DrawerReceipt.WAIT) return Status.RUNNING;
+                    if (receipt == DrawerReceipt.UNCERTAIN) {
+                        failureReason = "抽屉库存已变化，背包未确认收到 " + key.displayName + " @" + chestPos;
+                        return Status.FAILED;
+                    }
+                    int gained = inventory - pendingWithdrawal.inventoryBefore;
+                    pendingWithdrawal = null;
+                    if (receipt == DrawerReceipt.RECEIVED) {
+                        remainingToTake.computeIfPresent(key, (k, need) -> Math.max(0, need - gained));
+                        totalFetchedCount += key.isFluid() ? Math.max(1, (gained + 999) / 1000) : gained;
                         drawerStallTicks = 0;
-                        drawerPendingSyncTicks = 0;
                         fetchedAnything = true;
-                        drawerLastKey = null;
-                        drawerLastInvCount = -1;
                     } else {
-                        drawerPendingSyncTicks++;
-                        if (drawerPendingSyncTicks < 8) {
-                            // 再次点击前最多等待 8 tick，以接收内置/远程服务端的 S2FPacketSetSlot 槽位同步包
-                            return Status.RUNNING;
-                        }
-                        drawerPendingSyncTicks = 0;
                         drawerStallTicks++;
-                        ItemKey stalledKey = drawerLastKey;
-                        drawerLastKey = null;
-                        drawerLastInvCount = -1;
-                        // 连续点击抽屉无增量时：满 2 次先贴近抽屉正前方重试，满 4 次直接报错而非清零缺口伪造完成
+                        // 连续两次无变化先调整站位，四次后再尝试其他库存。
                         DrawerReachPolicy.StallDecision decision = DrawerReachPolicy.resolveStallDecision(
                                 drawerStallTicks, drawerRepositionedToExactFront);
                         if (decision == DrawerReachPolicy.StallDecision.STEP_TO_EXACT_FRONT) {
                             drawerRepositionedToExactFront = true;
-                            BlockPos3 exactFront = computeExactDrawerFrontStandPos(mc, te);
-                            NavigationEngine.get().setGoalAndPath(
-                                    isStandTileBlocked(mc, exactFront) ? new Goals.GoalNear(exactFront, 1) : Goals.block(exactFront));
+                            dispatchWalkToDrawerFront(mc, te);
                             phase = Phase.DRAWER_WALK;
                             return Status.RUNNING;
                         }
                         if (decision == DrawerReachPolicy.StallDecision.FAIL_WITHDRAWAL) {
                             StationRegistry.get().refreshClientSyncedStorageAt(mc.theWorld, chestPos);
-                            failureReason = "Storage Drawer @" + chestPos + " withdrawal yielded 0 items for "
-                                    + (stalledKey != null ? stalledKey.displayName : "item");
-                            return Status.FAILED;
+                            return unavailable("抽屉多次未取到 " + key.displayName + " @" + chestPos);
                         }
                     }
+                }
+
+                if (drawerCooldownTicks > 0) {
+                    drawerCooldownTicks--;
+                    return Status.RUNNING;
+                }
+                if (!StorageDrawerBridge.isDrawerTile(te)) {
+                    StationRegistry.get().refreshClientSyncedStorageAt(mc.theWorld, chestPos);
+                    return Status.DONE;
+                }
+                if (!isWithinDrawerReach(mc, te) && remainingToTake.values().stream().anyMatch(n -> n > 0)) {
+                    dispatchWalkToDrawerFront(mc, te);
+                    phase = Phase.DRAWER_WALK;
+                    return Status.RUNNING;
                 }
 
                 if (!WithdrawCapPolicy.canSendNextWithdraw(drawerClicksDone)) {
@@ -742,16 +769,14 @@ public final class StorageFetchAction implements IExecutionStep {
 
                     int side = StorageDrawerBridge.getFrontSide(te);
                     float[] hit = StorageDrawerBridge.computeHitCoordsForSlot(mc.theWorld, chestPos, te, match.slotIndex);
-                    drawerLastKey = key;
-                    drawerLastInvCount = countInPlayerMainInv(mc, key);
-
+                    int inventory = countInPlayerMainInv(mc, key);
                     boolean sent = StorageDrawerBridge.sendTakeClick(mc, chestPos, side, hit[0], hit[1], hit[2], takeFullStack);
                     if (!sent) {
                         failureReason = "Failed to click Storage Drawer @" + chestPos;
                         return Status.FAILED;
                     }
+                    pendingWithdrawal = new DrawerWithdrawal(key, inventory, match.slotIndex, match.storedCount);
                     drawerClicksDone++;
-                    drawerPendingSyncTicks = 0;
                     drawerCooldownTicks = 2; // 至少等待 2 tick 以接收服务端背包同步包
                     if (!loggedOpen || match.slotIndex != lastLoggedDrawerSlot) {
                         loggedOpen = true;
@@ -896,6 +921,8 @@ public final class StorageFetchAction implements IExecutionStep {
             case WALK_AND_OPEN: {
                 Status st = walkAction.tick(mc);
                 if (st == Status.FAILED) {
+                    if (walkAction.failedBeforeOpen() && !fetchedAnything && !reconcileSolidMove && lastSolidKey == null)
+                        return unavailable(walkAction.getFailureReason());
                     if (UnifiedStorageBridge.isAe2TerminalOrChest(
                             mc.theWorld.getTileEntity(chestPos.x, chestPos.y, chestPos.z))) {
                         storageUnavailable = true;
@@ -1637,6 +1664,10 @@ public final class StorageFetchAction implements IExecutionStep {
         int offZ = fd.offsetY == 0 ? fd.offsetZ : 0;
         BlockPos3 exactFront = computeExactDrawerFrontStandPos(mc, te);
         boolean blocked = isStandTileBlocked(mc, exactFront);
+        // 第二次失手要求真正走到正前方，避免 1.35 格的宽松判定立即取消这段路径。
+        if (!reachedDrawerFront(drawerRepositionedToExactFront, blocked,
+                InputOverrideHandler.getPlayerFeet(mc.thePlayer), exactFront))
+            return false;
         double feetY = mc.thePlayer.boundingBox != null
                 ? mc.thePlayer.boundingBox.minY
                 : (mc.thePlayer.posY - mc.thePlayer.yOffset);

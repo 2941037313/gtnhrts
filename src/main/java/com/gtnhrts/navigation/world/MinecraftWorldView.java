@@ -2,6 +2,7 @@ package com.gtnhrts.navigation.world;
 
 import com.gtnhrts.RtsConfig;
 import com.gtnhrts.building.projection.ProjectionManager;
+import com.gtnhrts.navigation.api.Goal;
 import com.gtnhrts.navigation.pathing.ActionCosts;
 import com.gtnhrts.navigation.pathing.IWorldView;
 import com.gtnhrts.navigation.pathing.MobilityMath;
@@ -95,6 +96,38 @@ public final class MinecraftWorldView implements IWorldView {
         return new MinecraftWorldView(world, player, snapshot, allowBreak, allowPlace,
                 canSprint, allowFlight ? mob.maxSafeFallHeight : Math.min(3, mob.maxSafeFallHeight),
                 20.0, allowFlight, mob, hazards);
+    }
+
+    private static boolean door(Block block) {
+        return block instanceof BlockDoor || block instanceof BlockFenceGate;
+    }
+
+    private static boolean solidCube(Block block) {
+        // 管线、半砖等非完整碰撞箱交给交互时的真实射线判断。
+        return block != null && block.getMaterial().blocksMovement() && block.renderAsNormalBlock();
+    }
+
+    @Override
+    public boolean isDoorway(int x, int y, int z) {
+        return door(getBlock(x,y,z)) || door(getBlock(x,y+1,z));
+    }
+
+    @Override
+    public boolean blocksSight(int x, int y, int z) {
+        return solidCube(getBlock(x,y,z));
+    }
+
+    /** 不为每次到站判定重建区块快照。只在客户端线程使用。 */
+    public static Goal.StopView liveStops(World world) {
+        return new Goal.StopView() {
+            public boolean isDoorway(int x, int y, int z) {
+                return door(world.getBlock(x,y,z)) || door(world.getBlock(x,y+1,z));
+            }
+
+            public boolean blocksSight(int x, int y, int z) {
+                return solidCube(world.getBlock(x,y,z));
+            }
+        };
     }
 
     private Chunk getChunk(int blockX, int blockZ) {

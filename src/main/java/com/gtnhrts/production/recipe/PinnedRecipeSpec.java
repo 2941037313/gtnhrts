@@ -10,6 +10,7 @@ import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.BiPredicate;
 
 /**
  * 面向用户钉选 NEI 配方的纯 Java 编码、解析、精确配方卡片匹配与具体输入变体收窄工具（零 Minecraft/LWJGL 依赖）。
@@ -264,6 +265,7 @@ public final class PinnedRecipeSpec {
     public static String encodeWithFocusedInputs(RecipeStep step, List<SlotInput> cardSlots) {
         if (step == null) return "";
         RecipeStep focused = narrowStepToCardSlots(step, recipeInputsForCard(step.machineId, cardSlots));
+        if (focused == null) return null; // 一条聚合输入无法表达混合用料，交给界面明确提示。
         // 保留具体选材，另存原配方身份。同机有多张同原料、不同摆法或产量的卡片时也能区分。
         return encode(step.machineId, step.recipeId, buildSummaryHint(focused), computeInputSignature(focused))
                 + SEP + step.successfulRouteSignature() + "/" + step.primaryOutputCount;
@@ -273,47 +275,113 @@ public final class PinnedRecipeSpec {
         if (step == null || cardSlots == null || cardSlots.isEmpty() || step.inputs.isEmpty()) {
             return step;
         }
-        List<SlotInput> agg = aggregateSlots(cardSlots);
-        boolean[] usedCard = new boolean[agg.size()];
-        List<IngredientSpec> newInputs = new ArrayList<>(step.inputs.size());
-        boolean changed = false;
-        for (IngredientSpec sp : step.inputs) {
-            if (sp == null || sp.isProgrammedCircuit || sp.alternatives.size() <= 1) {
-                newInputs.add(sp);
-                continue;
-            }
-            ItemKey locked = null;
-            for (int ci = 0; ci < agg.size(); ci++) {
-                if (usedCard[ci]) continue;
-                SlotInput cs = agg.get(ci);
-                if (cs == null || cs.alternatives.isEmpty()) continue;
-                if (!sp.nonConsumed && sp.count > 0 && cs.count > 0 && sp.count != cs.count) continue;
-                ItemKey focused = cs.alternatives.get(0);
-                if (focused != null && !focused.isFluid() && !focused.isSmelteryFluid()
-                        && focused.meta != ItemKey.WILDCARD_META && sp.accepts(focused)) {
-                    for (ItemKey existingAlt : sp.alternatives) {
-                        if (existingAlt != null && existingAlt.matches(focused)) {
-                            locked = existingAlt.meta == ItemKey.WILDCARD_META ? focused : existingAlt;
-                            break;
-                        }
-                    }
-                    if (locked == null) locked = focused;
-                    usedCard[ci] = true;
-                    break;
-                }
-            }
-            if (locked != null) {
-                newInputs.add(new IngredientSpec(
-                        Collections.singletonList(locked), sp.count, sp.nonConsumed,
-                        sp.isProgrammedCircuit, sp.circuitNumber,
-                        locked.displayName != null && !locked.displayName.isEmpty() ? locked.displayName : sp.label).withConsumptionChance(sp.consumptionChance));
-                changed = true;
-            } else {
-                newInputs.add(sp);
+        List<SlotInput> slots = cardSlots;
+        int[] assignment = alignInputs(step, slots, PinnedRecipeSpec::acceptsFocus, false);
+        if (assignment == null) {
+            // NEI 的工作台逐格列出原料，索引里相同配料可能合成一项。
+            slots = aggregateSlots(cardSlots);
+            assignment = alignInputs(step, slots, PinnedRecipeSpec::acceptsFocus, false);
+        }
+        if (assignment == null && step.isCraftingRecipe() && !step.craftingGrid.isEmpty()
+                && cardSlots.size() > step.inputs.size() && cardSlots.size() <= 9) {
+            // 固定槽和矿辞槽展示了同种材料时，按展示物聚合的数量还需拆回各个原始输入。
+            int[] left = slots.stream().mapToInt(slot -> slot.count).toArray();
+            assignment = new int[step.inputs.size()];
+            if (!assignGridGroups(step.inputs, 0, slots, left, assignment)) return null;
+        }
+        if (assignment == null) {
+            // 诊断树回放只传入有替代项的槽，不能让固定槽抢走它的选材。
+            slots = cardSlots;
+            assignment = alignInputs(step, slots, PinnedRecipeSpec::acceptsFocus, true);
+        }
+        if (assignment == null) return step;
+        List<IngredientSpec> inputs = new ArrayList<>(step.inputs);
+        for (int i = 0; i < assignment.length; i++) {
+            if (assignment[i] < 0) continue;
+            ItemKey key = slots.get(assignment[i]).alternatives.get(0);
+            inputs.set(i, lockMaterial(inputs.get(i), key));
+        }
+        return inputs.equals(step.inputs) ? step : step.withPinnedInputs(inputs, step.craftingGrid);
+    }
+
+    // 仅处理最多九格的工作台。每个聚合输入必须能完全使用一种展示材料。
+    private static boolean assignGridGroups(List<IngredientSpec> inputs, int i, List<SlotInput> slots,
+                                            int[] left, int[] assignment) {
+        if (i == inputs.size()) {
+            for (int count : left) if (count != 0) return false;
+            return true;
+        }
+        IngredientSpec input = inputs.get(i);
+        int needed = Math.max(1, input.count);
+        for (int j = 0; j < slots.size(); j++) {
+            if (left[j] < needed || !input.accepts(slots.get(j).alternatives.get(0))) continue;
+            assignment[i] = j;
+            left[j] -= needed;
+            if (assignGridGroups(inputs, i + 1, slots, left, assignment)) return true;
+            left[j] += needed;
+        }
+        return false;
+    }
+
+    private static boolean acceptsFocus(IngredientSpec input, SlotInput slot) {
+        if (slot == null || slot.alternatives.isEmpty() || (!input.nonConsumed && input.count != slot.count)) return false;
+        ItemKey key = slot.alternatives.get(0);
+        return input.accepts(key) || fluidChoice(input, ItemKeyAdapter.MatchLogic.extractFluidNameFromKey(key)) != null;
+    }
+
+    /** 同量可替换流体共用一个槽。用配方原键保留流体与匠魂熔液的区别，不能把展示容器当作原料。 */
+    private static ItemKey fluidChoice(IngredientSpec input, String fluid) {
+        if (fluid == null) return null;
+        for (ItemKey alt : input.alternatives) {
+            if (alt != null && (alt.isFluid() || alt.isSmelteryFluid())
+                    && fluid.equalsIgnoreCase(ItemKeyAdapter.MatchLogic.extractFluidNameFromKey(alt))) return alt;
+        }
+        return null;
+    }
+
+    private static boolean selectable(IngredientSpec input) {
+        return input.alternatives.size() > 1 || input.alternatives.size() == 1
+                && input.alternatives.get(0) != null && input.alternatives.get(0).meta == ItemKey.WILDCARD_META;
+    }
+
+    private static IngredientSpec lockMaterial(IngredientSpec input, ItemKey key) {
+        if (!selectable(input) || key == null || key.meta == ItemKey.WILDCARD_META) return input;
+        if (!input.accepts(key)) {
+            key = fluidChoice(input, ItemKeyAdapter.MatchLogic.extractFluidNameFromKey(key));
+            if (key == null) return input;
+        }
+        for (ItemKey alt : input.alternatives) {
+            if (key.equals(alt)) {
+                key = alt; // 保留索引中的显示名和矿辞标签。
+                break;
             }
         }
-        if (!changed) return step;
-        return step.withPinnedInputs(newInputs, step.craftingGrid);
+        return new IngredientSpec(List.of(key), input.count, input.nonConsumed,
+                input.isProgrammedCircuit, input.circuitNumber, key.displayName).withConsumptionChance(input.consumptionChance);
+    }
+
+    /** 输入槽到卡片槽（或已排序签名）的对应关系。先占的槽可以让位给只能用这一项的槽。 */
+    private static <T> int[] alignInputs(RecipeStep step, List<T> slots, BiPredicate<IngredientSpec,T> accepts,
+                                         boolean partial) {
+        int size = step.inputs.size();
+        if (slots.isEmpty() || slots.size() > size) return null;
+        int[][] scores = new int[slots.size()][size];
+        int count = 0;
+        for (int i = 0; i < size; i++) {
+            IngredientSpec spec = step.inputs.get(i);
+            if (spec == null || spec.isProgrammedCircuit || (partial && !selectable(spec))) continue;
+            count++;
+            for (int j = 0; j < slots.size(); j++) {
+                if (accepts.test(spec, slots.get(j))) scores[j][i] = 1;
+            }
+        }
+        if (!partial && slots.size() != count) return null;
+        int[] owner = new int[size];
+        Arrays.fill(owner, -1);
+        for (int j = slots.size() - 1; j >= 0; j--) {
+            if (!assignCardSlot(j, scores, owner, new boolean[size])) return null;
+        }
+        return owner;
     }
 
     public static String encode(String machineId, String recipeId, String summaryHint, String inputSignature) {
@@ -490,13 +558,7 @@ public final class PinnedRecipeSpec {
         if (sp == null || tok == null || sp.isProgrammedCircuit) return false;
         if (sp.nonConsumed != tok.nonConsumed) return false;
         if (!sp.nonConsumed && sp.count != tok.count) return false;
-        if (tok.fluidName != null) {
-            for (ItemKey alt : sp.alternatives) {
-                String fl = ItemKeyAdapter.MatchLogic.extractFluidNameFromKey(alt);
-                if (tok.fluidName.equalsIgnoreCase(fl)) return true;
-            }
-            return false;
-        }
+        if (tok.fluidName != null) return fluidChoice(sp, tok.fluidName) != null;
         return tok.key != null && sp.accepts(tok.key);
     }
 
@@ -510,24 +572,7 @@ public final class PinnedRecipeSpec {
         if (reqCircuit[0] == -1 && step.requiredCircuit >= 0) {
             return false;
         }
-        List<IngredientSpec> nonCircuit = new ArrayList<>(step.inputs.size());
-        for (IngredientSpec in : step.inputs) {
-            if (in != null && !in.isProgrammedCircuit) nonCircuit.add(in);
-        }
-        if (tokens.isEmpty() || (!sig.startsWith(SELECTED_INPUTS) && tokens.size() != nonCircuit.size())) return false;
-        boolean[] used = new boolean[nonCircuit.size()];
-        for (ParsedSigToken tok : tokens) {
-            int matchIdx = -1;
-            for (int i = 0; i < nonCircuit.size(); i++) {
-                if (!used[i] && specAcceptsSigToken(nonCircuit.get(i), tok)) {
-                    matchIdx = i;
-                    break;
-                }
-            }
-            if (matchIdx < 0) return false;
-            used[matchIdx] = true;
-        }
-        return true;
+        return alignInputs(step, tokens, PinnedRecipeSpec::specAcceptsSigToken, sig.startsWith(SELECTED_INPUTS)) != null;
     }
 
     private static ItemKey extractFurnaceInputFromRecipeId(String rid) {
@@ -617,66 +662,45 @@ public final class PinnedRecipeSpec {
         }
         if (tokens.isEmpty()) return step;
 
-        boolean[] usedTok = new boolean[tokens.size()];
-        List<IngredientSpec> narrowedInputs = new ArrayList<>(step.inputs.size());
+        int[] assignment = alignInputs(step, tokens, PinnedRecipeSpec::specAcceptsSigToken, sig.startsWith(SELECTED_INPUTS));
+        if (assignment == null) return step;
+        List<IngredientSpec> narrowedInputs = new ArrayList<>(step.inputs);
         boolean changed = false;
-        for (IngredientSpec sp : step.inputs) {
-            if (sp == null || sp.isProgrammedCircuit
-                    || (sig.startsWith(SELECTED_INPUTS) && sp.plainIronAlternative() == null)) {
-                narrowedInputs.add(sp);
-                continue;
+        for (int i = 0; i < assignment.length; i++) {
+            if (assignment[i] < 0) continue;
+            IngredientSpec original = step.inputs.get(i);
+            ParsedSigToken token = tokens.get(assignment[i]);
+            ItemKey key = token.fluidName == null ? token.key : fluidChoice(original, token.fluidName);
+            IngredientSpec selected = lockMaterial(original, key);
+            if (selected == original) continue;
+            narrowedInputs.set(i, selected);
+            changed = true;
+        }
+        if (!changed) return step;
+        List<IngredientSpec> grid = new ArrayList<>(step.craftingGrid);
+        if (step.isCraftingRecipe() && !grid.isEmpty()) {
+            // 按索引聚合时的原始替代项和数量回填格子。只看能否接受物品会让两个重叠的矿辞槽串料。
+            int[] remaining = new int[step.inputs.size()];
+            for (int i = 0; i < remaining.length; i++) {
+                IngredientSpec original = step.inputs.get(i);
+                if (original != null) remaining[i] = Math.max(1, original.count);
             }
-            ItemKey lockedKey = null;
-            for (int ti = 0; ti < tokens.size(); ti++) {
-                if (usedTok[ti]) continue;
-                ParsedSigToken tok = tokens.get(ti);
-                if (tok.key != null && tok.key.meta != ItemKey.WILDCARD_META && specAcceptsSigToken(sp, tok)) {
-                    for (ItemKey alt : sp.alternatives) {
-                        if (alt != null && alt.matches(tok.key) && alt.meta != ItemKey.WILDCARD_META) {
-                            lockedKey = alt;
-                            break;
-                        }
+            for (int slot = 0; slot < grid.size(); slot++) {
+                IngredientSpec cell = grid.get(slot);
+                if (cell == null || !selectable(cell)) continue;
+                for (int i = 0; i < remaining.length; i++) {
+                    IngredientSpec original = step.inputs.get(i);
+                    if (remaining[i] <= 0 || cell.nonConsumed != original.nonConsumed
+                            || !cell.alternatives.equals(original.alternatives)) continue;
+                    remaining[i] -= Math.max(1, cell.count);
+                    if (original != narrowedInputs.get(i)) {
+                        grid.set(slot, lockMaterial(cell, narrowedInputs.get(i).alternatives.get(0)));
                     }
-                    if (lockedKey == null) lockedKey = tok.key;
-                    usedTok[ti] = true;
                     break;
                 }
             }
-            if (lockedKey != null && (sp.alternatives.size() > 1 || !sp.alternatives.get(0).equals(lockedKey))) {
-                String lbl = (lockedKey.displayName != null && !lockedKey.displayName.isEmpty())
-                        ? lockedKey.displayName : sp.label;
-                narrowedInputs.add(new IngredientSpec(
-                        Collections.singletonList(lockedKey), sp.count, sp.nonConsumed,
-                        sp.isProgrammedCircuit, sp.circuitNumber, lbl).withConsumptionChance(sp.consumptionChance));
-                changed = true;
-            } else {
-                narrowedInputs.add(sp);
-            }
         }
-        if (!changed) return step;
-        List<IngredientSpec> narrowedGrid = step.craftingGrid;
-        if (step.isCraftingRecipe() && !step.craftingGrid.isEmpty()) {
-            narrowedGrid = new ArrayList<>(step.craftingGrid.size());
-            for (IngredientSpec cell : step.craftingGrid) {
-                if (cell == null || cell.alternatives.size() <= 1
-                        || (sig.startsWith(SELECTED_INPUTS) && cell.plainIronAlternative() == null)) {
-                    narrowedGrid.add(cell);
-                    continue;
-                }
-                IngredientSpec repl = cell;
-                for (IngredientSpec ni : narrowedInputs) {
-                    if (ni != null && ni.alternatives.size() == 1 && cell.accepts(ni.alternatives.get(0))) {
-                        ItemKey lk = ni.alternatives.get(0);
-                        repl = new IngredientSpec(Collections.singletonList(lk), 1, cell.nonConsumed,
-                                cell.isProgrammedCircuit, cell.circuitNumber,
-                                lk.displayName != null && !lk.displayName.isEmpty() ? lk.displayName : cell.label);
-                        break;
-                    }
-                }
-                narrowedGrid.add(repl);
-            }
-        }
-        return step.withPinnedInputs(narrowedInputs, narrowedGrid);
+        return step.withPinnedInputs(narrowedInputs, grid);
     }
 
     /** 判断 {@code pin} 的机器部分是否与 {@code step.machineId} 匹配或兼容。 */

@@ -81,6 +81,8 @@ public final class NavigationEngine {
     public boolean hasRecentFailure() {
         return System.currentTimeMillis() - lastFailureMs < 20_000L;
     }
+    private volatile BlockPos3 lastEndpoint;
+    private volatile boolean noPath;
     private final PathRecovery recovery = new PathRecovery();
     private long clientTick;
     private boolean allowBreakForGoal;
@@ -112,6 +114,15 @@ public final class NavigationEngine {
 
     public String getLastFailureReason() {
         return lastFailureReason;
+    }
+
+    /** 实际到达的脚下格，或执行卡住的完整路径终点。分段路径不能代表最终站位。 */
+    public BlockPos3 getLastEndpoint() {
+        return lastEndpoint;
+    }
+
+    public boolean failedToFindPath() {
+        return noPath;
     }
 
     public PathResult getCurrentPath() {
@@ -162,8 +173,10 @@ public final class NavigationEngine {
             return;
         }
         BlockPos3 feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
-        if (goal.isInGoal(feet)) {
+        if (goal.canStopAt(MinecraftWorldView.liveStops(mc.theWorld), feet)
+                && (mc.thePlayer.onGround || mc.thePlayer.isInWater() || mc.thePlayer.isOnLadder() || observeFlight(mc))) {
             cancel();
+            lastEndpoint = feet;
             state = State.ARRIVED;
             return;
         }
@@ -219,6 +232,8 @@ public final class NavigationEngine {
     }
 
     public void cancel() {
+        lastEndpoint = null;
+        noPath = false;
         takeoffTicks = 0;
         takeoffAttempted = false;
         recovery.clear();
@@ -315,7 +330,9 @@ public final class NavigationEngine {
         PathExecutor exec = currentExecutor;
         boolean stableHeight = flightRoute || mc.thePlayer.onGround
                 || mc.thePlayer.isInWater() || mc.thePlayer.isOnLadder();
-        if (stableHeight && (exec == null || !exec.isOnStairStep()) && (exec == null ? activeGoal.isInGoal(feet) : exec.hasReachedGoal(feet))) {
+        Goal.StopView stops = MinecraftWorldView.liveStops(mc.theWorld);
+        if (stableHeight && (exec == null || !exec.isOnStairStep())
+                && (exec == null ? activeGoal.canStopAt(stops, feet) : exec.hasReachedGoal(stops, feet))) {
             currentExecutor = null;
             AStarPathFinder pf = inProgress;
             if (pf != null) {
@@ -323,6 +340,7 @@ public final class NavigationEngine {
                 inProgress = null;
             }
             activeGoal = null;
+            lastEndpoint = feet;
             state = State.ARRIVED;
             FailureLog.event("抵达 " + feet);
             takeoffTicks = 0;
@@ -338,11 +356,12 @@ public final class NavigationEngine {
             if (exec.getIndex() > previousIndex) recovery.reachedWaypoint(feet);
             if (exec.isFinished()) {
                 currentExecutor = null;
-                if (activeGoal != null && !exec.hasReachedGoal(InputOverrideHandler.getPlayerFeet(mc.thePlayer))) {
-                    // 已到达当前路径段末尾；计算下一段路径
-                    startPathCalculation(mc, InputOverrideHandler.getPlayerFeet(mc.thePlayer), activeGoal);
+                if (activeGoal != null && (!stableHeight || !exec.hasReachedGoal(stops, feet))) {
+                    // 到达路径段末尾仍要核对真实脚下位置，避免在楼板另一边或门洞内宣告到达。
+                    startPathCalculation(mc, feet, activeGoal);
                 } else {
                     activeGoal = null;
+                    lastEndpoint = feet;
                     state = State.ARRIVED;
                     FailureLog.event("抵达 " + feet);
                     input.finishPath(mc);
@@ -359,6 +378,7 @@ public final class NavigationEngine {
                             exec.getPath().positions.get(index + 1), clientTick);
                 }
                 if (recovery.exhaustedRetries(feet)) {
+                    if (exec.getPath().reachedGoal) lastEndpoint = exec.getPath().dest();
                     failSearch("Path execution stalled or deviated 3 times near " + feet);
                     return;
                 }
@@ -409,6 +429,7 @@ public final class NavigationEngine {
                 // 与取消、换目标和逐 tick 执行在同一线程交接，迟到的结果不能重启旧路线。
                 if (inProgress != finder || activeGoal != goal) return;
                 if (!result.isPresent()) {
+                    noPath = true;
                     failSearch("No valid path found to " + goal);
                     return;
                 }

@@ -58,8 +58,7 @@ final class CropSites {
             var zone = field.zone();
             Job primary = owner.get(zone.id);
             if (primary != null && !recipes.contains(primary)) continue;
-            int free = (zone.widthX() / 3) * (zone.lengthZ() / 3) - (primary == null ? 0 : 1);
-            if (free <= 0) continue;
+            // 两个亲本可以拐角排列。直接按实际占地和中心间距判断，不能把每组当成独占 3×3。
             Deque<Job> group = new ArrayDeque<>();
             for (int attempt = 0; attempt < recipes.size() && group.isEmpty(); attempt++) {
                 var base = (primary != null ? primary : recipes.get((turn + attempt) % recipes.size())).step();
@@ -67,7 +66,6 @@ final class CropSites {
                 for (var layout : layouts.apply(copy)) {
                     if (!sites.claim(layout)) continue;
                     group.add(new Job(copy,layout,true));
-                    if (group.size() == free) break;
                 }
                 if (primary != null) break;
             }

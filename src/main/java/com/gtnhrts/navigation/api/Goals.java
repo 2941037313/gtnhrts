@@ -174,20 +174,20 @@ public final class Goals {
 
     public static final class GoalNear implements Goal {
         public final int x, y, z;
-        public final int rangeSq;
+        public final long rangeSq;
 
         public GoalNear(BlockPos3 pos, int range) {
             this.x = pos.x;
             this.y = pos.y;
             this.z = pos.z;
-            this.rangeSq = range * range;
+            this.rangeSq = (long) range * range;
         }
 
         @Override
         public boolean isInGoal(int x, int y, int z) {
-            int dx = x - this.x;
-            int dy = y - this.y;
-            int dz = z - this.z;
+            long dx = (long)x - this.x;
+            long dy = (long)y - this.y;
+            long dz = (long)z - this.z;
             return dx * dx + dy * dy + dz * dz <= rangeSq;
         }
 
@@ -206,7 +206,7 @@ public final class Goals {
 
         @Override
         public int hashCode() {
-            return 31 * (31 * (31 * x + y) + z) + rangeSq;
+            return 31 * (31 * (31 * x + y) + z) + Long.hashCode(rangeSq);
         }
 
         @Override
@@ -216,10 +216,42 @@ public final class Goals {
     }
 
     /**
+     * 只排除眼睛与机器之间被完整方块封死的截面。如有缺口，交由站位射线进一步判断。
+     * 调用前已限制到交互范围，最多检查几格宽的区域。
+     */
+    private static boolean separated(Goal.StopView world, int px, int py, int pz, int x, int y, int z) {
+        if (world == null) return false;
+        int x0 = Math.min(px,x), x1 = Math.max(px,x);
+        int y0 = Math.min(py+1,y), y1 = Math.max(py+1,y);
+        int z0 = Math.min(pz,z), z1 = Math.max(pz,z);
+        floor: for (int h = y0+1; h < y1; h++) {
+            for (int a = x0; a <= x1; a++) for (int b = z0; b <= z1; b++)
+                if (!world.blocksSight(a,h,b)) continue floor;
+            return true;
+        }
+        wallX: for (int a = x0+1; a < x1; a++) {
+            for (int h = y0; h <= y1; h++) for (int b = z0; b <= z1; b++)
+                if (!world.blocksSight(a,h,b)) continue wallX;
+            return true;
+        }
+        wallZ: for (int b = z0+1; b < z1; b++) {
+            for (int h = y0; h <= y1; h++) for (int a = x0; a <= x1; a++)
+                if (!world.blocksSight(a,h,b)) continue wallZ;
+            return true;
+        }
+        return false;
+    }
+
+    /**
      * 站在目标方块的合法交互距离内（正交相邻、对角相邻或略微偏上/偏下，绝不站在目标方块内部）。
      */
     public static final class GoalGetToBlock implements Goal {
         public final int x, y, z;
+
+        @Override
+        public boolean canStopAt(StopView world, int px, int py, int pz) {
+            return Goal.super.canStopAt(world,px,py,pz) && !separated(world,px,py,pz,x,y,z);
+        }
 
         public GoalGetToBlock(BlockPos3 pos) {
             this.x = pos.x;
@@ -235,7 +267,7 @@ public final class Goals {
             if (dx == 0 && dz == 0 && (dy == 0 || dy == -1)) {
                 return false; // 不能站在目标方块内部
             }
-            int horizSq = dx * dx + dz * dz;
+            long horizSq = (long)dx * dx + (long)dz * dz;
             // 站在原版 1.7.10 视线触及距离内（距方块中心 <= 约 4.2 格）：
             // 支持站在地面触及头顶上方最高 5 格处（例如站在 y=4 触及 y=9 的 6 层蒸馏塔 5 号输出仓！）
             if (horizSq > 9 || dy < -5 || dy > 2) {
@@ -276,6 +308,11 @@ public final class Goals {
      */
     public static final class GoalAdjacentBlock implements Goal {
         public final int x, y, z;
+
+        @Override
+        public boolean canStopAt(StopView world, int px, int py, int pz) {
+            return Goal.super.canStopAt(world,px,py,pz) && !separated(world,px,py,pz,x,y,z);
+        }
 
         public GoalAdjacentBlock(BlockPos3 pos) {
             this.x = pos.x;
@@ -370,6 +407,14 @@ public final class Goals {
 
         public int size() {
             return goals.length;
+        }
+
+        @Override
+        public boolean canStopAt(StopView world, int x, int y, int z) {
+            for (Goal g : goals) {
+                if (g != null && g.canStopAt(world,x,y,z)) return true;
+            }
+            return false;
         }
 
         @Override

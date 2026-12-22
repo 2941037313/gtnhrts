@@ -4,7 +4,17 @@ package com.gtnhrts.navigation.pathing;
  * 供 A* 寻路器使用的纯线程安全世界视图抽象接口。
  * 与 Minecraft 运行时解耦，以便在无头 JUnit 测试中对寻路逻辑进行严格验证。
  */
-public interface IWorldView {
+public interface IWorldView extends com.gtnhrts.navigation.api.Goal.StopView {
+    @Override
+    default boolean isDoorway(int x, int y, int z) {
+        return isDoorOrGate(x,y,z) || isDoorOrGate(x,y+1,z);
+    }
+
+    @Override
+    default boolean blocksSight(int x, int y, int z) {
+        return !canWalkThrough(x,y,z) && !isDoorOrGate(x,y,z);
+    }
+
     boolean isLoaded(int x, int z);
 
     default boolean isStair(int x, int y, int z) { return false; }

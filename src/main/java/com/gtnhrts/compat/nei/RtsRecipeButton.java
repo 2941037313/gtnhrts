@@ -606,7 +606,9 @@ public final class RtsRecipeButton extends GuiRecipeButton {
         List<PinnedRecipeSpec.SlotInput> slots = new ArrayList<>();
         GTRecipe gtRecipe = tryExtractGtRecipe(ref);
         boolean isTinkers = machineId != null && machineId.startsWith("tconstruct:");
+        boolean cutter = "gt.recipe.cuttingsaw".equals(machineId);
         FluidStack cuttingFluid = null;
+        List<FluidPortion> shownFluids = new ArrayList<>();
 
         if (gtRecipe != null) {
             if (gtRecipe.mInputs != null) {
@@ -628,12 +630,17 @@ public final class RtsRecipeButton extends GuiRecipeButton {
             for (PositionedStack ps : ingStacks) {
                 if (ps == null) continue;
                 FluidStack tankFs = extractFluidFromPositionedStack(ps);
-                // 合并卡的 mFluidInputs 只记录第一种切削液，各变体用量也可能不同。
-                if ("gt.recipe.cuttingsaw".equals(machineId) && gtRecipe != null) {
-                    FluidStack shown = ps.item == null ? null : ItemKeyAdapter.getDisplayFluid(ps.item);
+                if (gtRecipe != null && (cutter || gtRecipe.mAltFluidInputs != null)) {
+                    // 只读当前的流体图标或槽，装了水的单元仍是物品输入。
+                    FluidStack shown = ItemKeyAdapter.getDisplayFluid(ps.item);
                     if (shown == null) shown = tankFs;
                     if (shown != null && shown.getFluid() != null && shown.amount > 0) {
-                        cuttingFluid = shown;
+                        if (cutter) {
+                            // 切割机单独合并切削液，变体的用量可能不同，也不一定在 mAltFluidInputs 中。
+                            cuttingFluid = shown;
+                        } else {
+                            addFluidPortion(shownFluids, shown);
+                        }
                         continue;
                     }
                 }
@@ -737,12 +744,19 @@ public final class RtsRecipeButton extends GuiRecipeButton {
             if (cuttingFluid != null) {
                 slots.add(PinnedRecipeSpec.SlotInput.single(ItemKeyAdapter.fromFluid(cuttingFluid), cuttingFluid.amount));
             } else if (gtRecipe.mFluidInputs != null) {
-                for (FluidStack fs : gtRecipe.mFluidInputs) {
-                    if (fs == null || fs.getFluid() == null || fs.amount <= 0) continue;
-                    ItemKey fk = ItemKeyAdapter.fromFluid(fs);
-                    if (fk != null) {
-                        slots.add(PinnedRecipeSpec.SlotInput.single(fk, fs.amount));
+                List<List<FluidPortion>> inputs = new ArrayList<>();
+                for (int i = 0; i < gtRecipe.mFluidInputs.length; i++) {
+                    List<FluidPortion> choices = new ArrayList<>();
+                    addFluidPortion(choices, gtRecipe.mFluidInputs[i]);
+                    if (choices.isEmpty()) continue;
+                    FluidStack[][] alts = gtRecipe.mAltFluidInputs;
+                    if (!shownFluids.isEmpty() && alts != null && i < alts.length && alts[i] != null) {
+                        for (FluidStack alt : alts[i]) addFluidPortion(choices, alt);
                     }
+                    inputs.add(choices);
+                }
+                for (FluidPortion fluid : FluidPortion.resolve(inputs, shownFluids)) {
+                    slots.add(PinnedRecipeSpec.SlotInput.single(fluid.key(), fluid.amount()));
                 }
             }
         } else if (circuitOut[0] < 0) {
@@ -760,6 +774,34 @@ public final class RtsRecipeButton extends GuiRecipeButton {
             }
         }
         return slots;
+    }
+
+    private static void addFluidPortion(List<FluidPortion> out, FluidStack fs) {
+        if (fs == null || fs.amount <= 0) return;
+        ItemKey key = ItemKeyAdapter.fromFluid(fs);
+        if (key != null) out.add(new FluidPortion(key, fs.amount));
+    }
+
+    record FluidPortion(ItemKey key, int amount) {
+        // NEI 的显示顺序可能不同。只接受流体、毫桶数都匹配且能唯一定位的槽。
+        static List<FluidPortion> resolve(List<List<FluidPortion>> inputs, List<FluidPortion> shown) {
+            List<FluidPortion> defaults = new ArrayList<>();
+            for (List<FluidPortion> choices : inputs) defaults.add(choices.get(0));
+            if (shown.size() != inputs.size()) return defaults;
+            FluidPortion[] selected = new FluidPortion[inputs.size()];
+            for (FluidPortion fluid : shown) {
+                if (!fluid.key.isFluid() || fluid.amount <= 0) return defaults;
+                int slot = -1;
+                for (int i = 0; i < inputs.size(); i++) {
+                    if (!inputs.get(i).contains(fluid)) continue;
+                    if (slot >= 0) return defaults;
+                    slot = i;
+                }
+                if (slot < 0 || selected[slot] != null) return defaults;
+                selected[slot] = fluid;
+            }
+            return List.of(selected);
+        }
     }
 
     private static List<ItemStack> extractGtSpecialStacks(Object special) {

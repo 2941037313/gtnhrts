@@ -9,6 +9,8 @@ import com.gtnhrts.navigation.api.Goal;
 import com.gtnhrts.navigation.api.Goals;
 import com.gtnhrts.navigation.control.InputOverrideHandler;
 import com.gtnhrts.navigation.pathing.MobilityMath;
+import com.gtnhrts.navigation.world.MinecraftWorldView;
+import java.util.List;
 import com.gtnhrts.production.execution.HeadlessContainerHelper;
 import com.gtnhrts.production.execution.NativeGuiOpenAttempt;
 import com.gtnhrts.production.recipe.ItemKeyAdapter;
@@ -55,14 +57,22 @@ public final class WalkAndOpenAction implements IExecutionStep {
         reservedSlot = slot;
     }
     private int driftRetries;
+    private int interruptedRetries;
+    private Goal walkingGoal;
+    private BlockPos3 lastOpenFeet;
     private boolean startedWithUnloadedTarget;
-    private boolean triedSecondaryCompositeFallback;
     private boolean triedAdjacentFallback;
-    private java.util.List<BlockPos3> vantageCandidates = null;
     private int vantageIndex = 0;
     private String lastTileName = "";
     private String lastOpenContainer = "";
+    private ApproachCandidates approaches;
     private String failureReason = "";
+    private boolean approachFailed;
+
+    /** 在首次发出开窗请求之前已穷尽可达站位。等待回包超时不属于这种失败。 */
+    public boolean failedBeforeOpen() {
+        return approachFailed && openRetries == 0;
+    }
 
     public WalkAndOpenAction(BlockPos3 targetPos, String label) {
         this(targetPos, label, null);
@@ -86,6 +96,8 @@ public final class WalkAndOpenAction implements IExecutionStep {
     }
 
     private InputOverrideHandler.AimHit findAim(Minecraft mc) {
+        BlockPos3 feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
+        if (MinecraftWorldView.liveStops(mc.theWorld).isDoorway(feet.x,feet.y,feet.z)) return null;
         if (coverSide != null) return UseItemOnBlockAction.resolveGtCoverAim(mc, targetPos, coverSide);
         InputOverrideHandler.AimHit hit = InputOverrideHandler.findReachableBlockHit(mc, targetPos);
         if (machineSync == null || hit == null) return hit;
@@ -145,8 +157,7 @@ public final class WalkAndOpenAction implements IExecutionStep {
                     phase = Phase.OPENING;
                     return Status.RUNNING;
                 }
-                NavigationEngine.get().setGoalAndPath(buildPrimaryApproachGoal(mc, false));
-                phase = Phase.WALKING;
+                walkTo(buildPrimaryApproachGoal(mc, false));
                 return Status.RUNNING;
             }
 
@@ -156,68 +167,48 @@ public final class WalkAndOpenAction implements IExecutionStep {
                         && mc.theWorld.blockExists(targetPos.x, targetPos.y, targetPos.z)
                         && InputOverrideHandler.getPlayerFeet(mc.thePlayer).distSq(targetPos) <= 28.0D * 28.0D) {
                     startedWithUnloadedTarget = false;
-                    vantageCandidates = null;
-                    vantageIndex = 0;
-                    NavigationEngine.get().setGoalAndPath(buildPrimaryApproachGoal(mc, false));
+                    walkTo(buildPrimaryApproachGoal(mc, false));
                 }
 
-                InputOverrideHandler.AimHit hit = findAim(mc);
-                if (hit != null && isWithinSafeEarlyCancelMargin(mc, hit)) {
-                    NavigationEngine.get().cancel();
-                    phase = Phase.OPENING;
-                    return Status.RUNNING;
-                }
-                NavigationEngine.State st = NavigationEngine.get().getState();
-                if (st == NavigationEngine.State.ARRIVED) {
-                    // 到达目标点且移动速度归零站稳后，校验交互触及距离与视线
-                    if (findAim(mc) != null) {
+                NavigationEngine nav = NavigationEngine.get();
+                NavigationEngine.State st = nav.getState();
+                boolean arrived = st == NavigationEngine.State.ARRIVED;
+                // 右键超时后必须先走到新站位，否则原地仍有视线会立即取消新路线。
+                if (openRetries == 0 || arrived) {
+                    InputOverrideHandler.AimHit hit = findAim(mc);
+                    if (hit != null && (arrived || isWithinSafeEarlyCancelMargin(mc, hit))) {
+                        if (!arrived) nav.cancel();
                         phase = Phase.OPENING;
                         return Status.RUNNING;
                     }
-                    // 宣告失败前，依次尝试其余按优劣排序的无遮挡视线（LOS）候选站位格
-                    BlockPos3 nextVantage = popNextVantage(mc, true);
-                    if (nextVantage != null) {
-                        NavigationEngine.get().setGoalAndPath(Goals.block(nextVantage));
-                        return Status.RUNNING;
+                }
+                if (nav.isBusy()) return Status.RUNNING;
+
+                BlockPos3 endpoint = nav.getLastEndpoint();
+                boolean noPath = nav.failedToFindPath();
+                if (!noPath && (endpoint == null || !walkingGoal.isInGoal(endpoint))) {
+                    // 导航被取消或分段执行中断，尚不能判定这批站位不可达。
+                    if (++interruptedRetries > 2) {
+                        failureReason = "导航多次中断 " + label + " @" + targetPos + " " + nav.getLastFailureReason();
+                        return Status.FAILED;
                     }
-                    if (!triedAdjacentFallback) {
-                        triedAdjacentFallback = true;
-                        NavigationEngine.get().setGoalAndPath(new Goals.GoalAdjacentBlock(targetPos));
-                        return Status.RUNNING;
-                    }
+                    walkTo(walkingGoal);
+                    return Status.RUNNING;
+                }
+                if (tryAnotherApproach(mc, endpoint, noPath)) return Status.RUNNING;
+                if (!triedAdjacentFallback) {
+                    triedAdjacentFallback = true;
+                    walkTo(new Goals.GoalAdjacentBlock(targetPos));
+                    return Status.RUNNING;
+                }
+                approachFailed = true;
+                if (arrived) {
                     failureReason = machineSync != null ? "无法点击机器，请留出一个未贴覆盖板的可见面 " + targetPos
                             : "Arrived near " + label + " @" + targetPos + " but block face is obstructed";
-                    return Status.FAILED;
+                } else {
+                    failureReason = "Cannot path to " + label + " @" + targetPos + ": " + nav.getLastFailureReason();
                 }
-                if (st == NavigationEngine.State.FAILED) {
-                    // 若首轮复合目标仅包含隔墙共享的视线盲区点，接下来尝试全部剩余的精确 LOS 站位格
-                    if (!triedSecondaryCompositeFallback && vantageCandidates != null && vantageIndex < vantageCandidates.size()) {
-                        triedSecondaryCompositeFallback = true;
-                        java.util.List<Goal> remGoals = new java.util.ArrayList<>();
-                        while (vantageIndex < vantageCandidates.size() && remGoals.size() < 6) {
-                            remGoals.add(Goals.block(vantageCandidates.get(vantageIndex++)));
-                        }
-                        if (!remGoals.isEmpty()) {
-                            NavigationEngine.get().setGoalAndPath(
-                                    remGoals.size() == 1 ? remGoals.get(0) : Goals.composite(remGoals));
-                            return Status.RUNNING;
-                        }
-                    }
-                    BlockPos3 nextVantage = popNextVantage(mc, false);
-                    if (nextVantage != null) {
-                        NavigationEngine.get().setGoalAndPath(Goals.block(nextVantage));
-                        return Status.RUNNING;
-                    }
-                    if (!triedAdjacentFallback) {
-                        triedAdjacentFallback = true;
-                        NavigationEngine.get().setGoalAndPath(new Goals.GoalAdjacentBlock(targetPos));
-                        return Status.RUNNING;
-                    }
-                    failureReason = "Cannot path to " + label + " @" + targetPos + ": "
-                            + NavigationEngine.get().getLastFailureReason();
-                    return Status.FAILED;
-                }
-                return Status.RUNNING;
+                return Status.FAILED;
             }
 
             case OPENING: {
@@ -234,8 +225,8 @@ public final class WalkAndOpenAction implements IExecutionStep {
                         failureReason = "Repeatedly drifted out of reach of " + label + " @" + targetPos;
                         return Status.FAILED;
                     }
-                    NavigationEngine.get().setGoalAndPath(buildPrimaryApproachGoal(mc, false));
-                    phase = Phase.WALKING;
+                    if (openRetries > 0 && walkingGoal != null) walkTo(walkingGoal);
+                    else walkTo(buildPrimaryApproachGoal(mc, false));
                     return Status.RUNNING;
                 }
                 int playerSelection = mc.thePlayer.inventory.currentItem;
@@ -249,6 +240,7 @@ public final class WalkAndOpenAction implements IExecutionStep {
                     if (handSettle > 0) return Status.RUNNING;
                     TileEntity openingTe = mc.theWorld.getTileEntity(targetPos.x, targetPos.y, targetPos.z);
                     lastTileName = openingTe != null ? openingTe.getClass().getSimpleName() : "none";
+                    lastOpenFeet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
                     HeadlessContainerHelper.runAutoContainerOpen(exactOpen, () -> {
                         if (coverSide == null) {
                             NavigationEngine.get().input().rightClickBlockNow(mc, aim);
@@ -316,13 +308,7 @@ public final class WalkAndOpenAction implements IExecutionStep {
                         return Status.FAILED;
                     }
                     // 若在当前格子右键未能打开 GUI，进一步贴近到更近的无遮挡视线站位格重试
-                    BlockPos3 nextVantage = popNextVantage(mc, true);
-                    if (nextVantage != null) {
-                        NavigationEngine.get().setGoalAndPath(Goals.block(nextVantage));
-                        phase = Phase.WALKING;
-                        return Status.RUNNING;
-                    }
-                    phase = Phase.OPENING;
+                    if (!tryAnotherApproach(mc, lastOpenFeet, false)) phase = Phase.OPENING;
                 }
                 return Status.RUNNING;
             }
@@ -348,43 +334,41 @@ public final class WalkAndOpenAction implements IExecutionStep {
             return new Goals.GoalGetToBlock(targetPos);
         }
         startedWithUnloadedTarget = false;
-        InputOverrideHandler.VantagePlan plan = InputOverrideHandler.computeLineOfSightVantagePlan(
-                mc, targetPos, excludeCurrentFeet, nextTargetHint);
-        this.vantageCandidates = plan.allRankedVantages;
-        if (!plan.primaryCompositeVantages.isEmpty()) {
-            java.util.Set<BlockPos3> primarySet = new java.util.HashSet<>(plan.primaryCompositeVantages);
-            java.util.List<BlockPos3> fallbackRemaining = new java.util.ArrayList<>();
-            for (BlockPos3 p : plan.allRankedVantages) {
-                if (!primarySet.contains(p)) {
-                    fallbackRemaining.add(p);
-                }
-            }
-            this.vantageCandidates = fallbackRemaining;
-            this.vantageIndex = 0;
-            java.util.List<Goal> losGoals = new java.util.ArrayList<>(plan.primaryCompositeVantages.size());
-            for (BlockPos3 p : plan.primaryCompositeVantages) {
-                losGoals.add(Goals.block(p));
-            }
-            return losGoals.size() == 1 ? losGoals.get(0) : Goals.composite(losGoals);
-        }
-        this.vantageIndex = 0;
-        return new Goals.GoalGetToBlock(targetPos);
+        approaches = standPositions(mc,excludeCurrentFeet);
+        return approaches.current().isEmpty() ? new Goals.GoalGetToBlock(targetPos) : approachGoal(approaches.current());
     }
 
-    private BlockPos3 popNextVantage(Minecraft mc, boolean excludeCurrentFeet) {
-        if (vantageCandidates == null) {
-            vantageCandidates = InputOverrideHandler.findLineOfSightStandCandidates(
-                    mc, targetPos, excludeCurrentFeet, nextTargetHint);
-            vantageIndex = 0;
+    private ApproachCandidates standPositions(Minecraft mc, boolean excludeFeet) {
+        var plan = InputOverrideHandler.computeLineOfSightVantagePlan(mc,targetPos,excludeFeet,nextTargetHint);
+        var stops = MinecraftWorldView.liveStops(mc.theWorld);
+        var ranked = plan.allRankedVantages.stream().filter(p -> !stops.isDoorway(p.x,p.y,p.z)).toList();
+        return new ApproachCandidates(ranked,plan.primaryCompositeVantages);
+    }
+
+    private static Goal approachGoal(List<BlockPos3> positions) {
+        if (positions.size() == 1) return Goals.block(positions.get(0));
+        return Goals.composite(positions.stream().<Goal>map(Goals::block).toList());
+    }
+
+    private void walkTo(Goal goal) {
+        walkingGoal = goal;
+        phase = Phase.WALKING;
+        NavigationEngine.get().setGoalAndPath(goal);
+    }
+
+    private boolean tryAnotherApproach(Minecraft mc, BlockPos3 attempted, boolean noPath) {
+        List<BlockPos3> next;
+        if (approaches == null) {
+            // 直接开箱失败时还没有候选表，只排除发出右键的那一格。
+            approaches = standPositions(mc, false);
+            next = attempted == null ? approaches.current() : approaches.advance(attempted, false);
+        } else {
+            next = approaches.advance(attempted, noPath);
         }
-        while (vantageIndex < vantageCandidates.size() && vantageIndex < 8) {
-            BlockPos3 cand = vantageCandidates.get(vantageIndex++);
-            if (excludeCurrentFeet && cand.equals(InputOverrideHandler.getPlayerFeet(mc.thePlayer))) {
-                continue;
-            }
-            return cand;
-        }
-        return null;
+        if (next.isEmpty()) return false;
+        vantageIndex++;
+        walkTo(approachGoal(next));
+        return true;
     }
 
     @Override

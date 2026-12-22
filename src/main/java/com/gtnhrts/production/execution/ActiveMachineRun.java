@@ -75,6 +75,8 @@ public final class ActiveMachineRun {
     }
 
     public int collectedOutput;
+    /** 暂停会销毁当前动作，已经排出但未到包的主产物继续由原工序核账。 */
+    public MachineProcessAction.OutputDrainReceipt outputDrainReceipt;
     public boolean outputBlockedByInventory;
     /** 拔模后输出槽已稳定清空，可以把本台固化器交还调度器。 */
     public boolean solidifierSettled;
@@ -323,6 +325,19 @@ public final class ActiveMachineRun {
     }
 
 
+    /** 任一输入已扣减、催化剂已放入或机器已有进度时，不能把这一批重新派给其他机器。 */
+    public boolean hasUntouchedInputs() {
+        if (loadedOnce || sawActive || outputDrainReceipt != null
+                || everSawActivity || collectedOutput != 0 || !catalystsLoaded.isEmpty()
+                || !catalystsToLoad.equals(stage.requiredTools) || !pouredByRunInputFluidMb.isEmpty()) return false;
+        for (var input : stage.consumedInputs.entrySet()) {
+            if (input.getValue() <= 0) continue;
+            var remaining = input.getKey().isFluid() ? remainingFluidsToLoad : remainingItemsToLoad;
+            if (!input.getValue().equals(remaining.get(input.getKey()))) return false;
+        }
+        return true;
+    }
+
     /** 产量达标只表示可以停止投料。收回本轮模具和尾料后，调度器才能释放机器。 */
     public boolean isComplete() {
         return collectedOutput >= stage.expectedOutputCount;
@@ -528,7 +543,7 @@ public final class ActiveMachineRun {
      * <p>共用总线的机器可以先收取已完成的部分，其余机器按停机、补料或输出容量决定访问时间。
      */
     public boolean isReadyForVisit(Minecraft mc, long nowTick) {
-        if (isComplete()) return true;
+        if (isComplete() || outputDrainReceipt != null) return true;
         if (boundLine != null) {
             return isProductionLineReadyForVisit(mc, nowTick);
         }

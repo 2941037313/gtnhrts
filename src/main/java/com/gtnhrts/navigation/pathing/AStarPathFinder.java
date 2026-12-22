@@ -93,7 +93,7 @@ public final class AStarPathFinder {
     public Optional<PathResult> calculate(long primaryTimeoutMs, long failureTimeoutMs,
                                           Map<Long, Map<Long, Double>> blockedStepCosts, boolean requireComplete) {
         long startTime = System.currentTimeMillis();
-        if (goal.isInGoal(startX, startY, startZ)) {
+        if (goal.canStopAt(world, startX, startY, startZ)) {
             return Optional.of(new PathResult(
                     Collections.singletonList(new BlockPos3(startX, startY, startZ)),
                     Collections.emptyList(),
@@ -139,11 +139,7 @@ public final class AStarPathFinder {
             PathNode current = openSet.removeLowest();
             numNodes++;
 
-            // [FIX-066]：范围交互目标（如 GoalGetToBlock / GoalNear）严禁将门或栅栏门格当作驻留终点，必须一气呵成穿出到门另一侧完整格！
-            boolean currentInDoorway = world.isDoorOrGate(current.x, current.y, current.z)
-                    || world.isDoorOrGate(current.x, current.y + 1, current.z);
-            if (goal.isInGoal(current.x, current.y, current.z)
-                    && (!currentInDoorway || goal.allowsStoppingInDoorwayAt(current.x, current.y, current.z))) {
+            if (goal.canStopAt(world, current.x, current.y, current.z)) {
                 return Optional.of(buildPath(current, true, numNodes, System.currentTimeMillis() - startTime));
             }
 

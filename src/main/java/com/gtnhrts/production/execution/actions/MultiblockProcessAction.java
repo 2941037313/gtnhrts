@@ -77,6 +77,19 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
             return ordered;
         }
 
+        /** 只有新派发且没有任何投料、产出或活动记录的工序可以改道。 */
+        public static boolean canReroute(Mode mode, ActiveMachineRun run, boolean openedInput, boolean loadedThisVisit) {
+            return mode == Mode.LOAD_ONLY && !openedInput && !loadedThisVisit && run.hasUntouchedInputs();
+        }
+
+        /** 同一总线坐标只试一次，包括手动绑定列表中重复出现的位置。 */
+        public static int nextUntriedBus(List<BlockPos3> buses, int current) {
+            for (int i = current + 1; i < buses.size(); i++) {
+                if (buses.indexOf(buses.get(i)) == i) return i;
+            }
+            return -1;
+        }
+
         public static double travelCost(BlockPos3 from, BlockPos3 to) {
             if (from == null || to == null) return Double.MAX_VALUE;
             double dx = to.x - from.x;
@@ -426,6 +439,12 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
     }
 
     private boolean occupiedBeforeLoad;
+    private boolean openedInput;
+    private boolean noInputRoute;
+
+    public boolean unreachableBeforeLoad() {
+        return noInputRoute && HatchOrderPolicy.canReroute(mode, run, openedInput, loadedAnythingThisVisit);
+    }
 
     public boolean needsOldOutputSpace() {
         return adjacentOutput.oldOutputs.needsSpace;
@@ -846,10 +865,25 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
             case WALK_AND_OPEN_SUB: {
                 Status st = activeWalk.tick(mc);
                 if (st == Status.FAILED) {
+                    if (afterWalkPhase == Phase.IN_INPUT_BUS && activeWalk.failedBeforeOpen()
+                            && HatchOrderPolicy.canReroute(mode,run,openedInput,loadedAnythingThisVisit)) {
+                        int next = HatchOrderPolicy.nextUntriedBus(activeInputBuses,inputBusIdx);
+                        if (next >= 0) {
+                            GtnhRtsMod.LOG.warn("[Multiblock] Input bus @{} unreachable, trying @{} before loading",
+                                    activeHatchPos,activeInputBuses.get(next));
+                            activeWalk.cancel(mc);
+                            inputBusIdx = next;
+                            startWalkTo(activeInputBuses.get(next),station.displayName + " Input Bus #" + (next + 1),
+                                    Phase.IN_INPUT_BUS,nextInputBusHint(next));
+                            return Status.RUNNING;
+                        }
+                        noInputRoute = true;
+                    }
                     failureReason = activeWalk.getFailureReason();
                     return Status.FAILED;
                 }
                 if (st == Status.DONE) {
+                    if (afterWalkPhase == Phase.IN_INPUT_BUS || afterWalkPhase == Phase.IN_INPUT_HATCH) openedInput = true;
                     loggedInputBus = false;
                     loggedOutputBus = false;
                     circuitAttempts = 0;
@@ -1857,10 +1891,7 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
 
     private static BlockPos3 playerFeet(Minecraft mc) {
         if (mc == null || mc.thePlayer == null) return null;
-        return new BlockPos3(
-                (int) Math.floor(mc.thePlayer.posX),
-                (int) Math.floor(mc.thePlayer.posY + 0.52D),
-                (int) Math.floor(mc.thePlayer.posZ));
+        return InputOverrideHandler.getPlayerFeet(mc.thePlayer);
     }
 
     private void refreshOrderedInputPaths(Minecraft mc) {
