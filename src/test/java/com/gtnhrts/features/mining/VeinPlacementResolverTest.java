@@ -117,4 +117,22 @@ class VeinPlacementResolverTest {
         assertNull(VeinPlacementResolver.choose(3, i -> rolls[i],
                 new Observation("diamond", true), scan, r -> true, r -> true));
     }
+
+    @Test
+    void lunarBauxiteMustCoverTheWholeScannedBand() {
+        var scan = new GtnhVeinObs(28, "moon", 1, -2, "bauxite", 47, 55, 176);
+        // 同一矿点连续抽到铝土矿，第三次的 54..62 只擦到矿带顶端，第四次才是 47..55。
+        VeinRoll[] rolls = {attempt(0, "bauxite", 36), attempt(1, "bauxite", 65),
+                attempt(2, "bauxite", 58), attempt(3, "bauxite", 51)};
+        var observed = new Observation("bauxite", false);
+        assertSame(rolls[3], VeinPlacementResolver.choose(4, i -> rolls[i], observed, scan, r -> true, r -> false));
+        assertNull(VeinPlacementResolver.choose(3, i -> rolls[i], null, scan, r -> true, r -> false));
+    }
+
+    @Test
+    void aPartiallyMinedBandCanStillFitAFullVein() {
+        var scan = new GtnhVeinObs(29, "mars", 0, 0, "iron", 31, 34, 40);
+        var roll = attempt(0, "iron", 32);
+        assertSame(roll, VeinPlacementResolver.choose(1, i -> roll, null, scan, r -> true, r -> false));
+    }
 }

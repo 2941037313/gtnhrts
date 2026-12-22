@@ -9,15 +9,15 @@ public record MiningSeed(long value, boolean oreOnly) {
 
     static final String TWILIGHT_PROVIDER = "twilightforest.world.WorldProviderTwilightForest";
 
-    /** 暮色维度 ID 可配置。普通资源世界和星球仍须使用各自的记录。 */
-    static boolean sharesOverworldSeed(int dimension, String provider) {
-        return dimension == -1 || (dimension != 0 && TWILIGHT_PROVIDER.equals(provider));
+    /** 暮色和星球的编号都能改。星球还需由运行中的 GT 确认生成器和种子来源。 */
+    static boolean sharesOverworldSeed(int dimension, String provider, boolean orePlanet) {
+        return dimension != 0 && (dimension == -1 || TWILIGHT_PROVIDER.equals(provider) || orePlanet);
     }
 
     /** 联机时只借用同一服务器的矿脉低位，不能据此开放油田预测或写入维度存档。 */
-    static MiningSeed sharedOres(String world, int dimension, String provider, MiningSeed overworld) {
+    static MiningSeed sharedOres(String world, MiningSeed overworld) {
         if (overworld == null || world == null || !world.startsWith("mp:") || world.length() <= 3
-                || "mp:unknown".equals(world) || !sharesOverworldSeed(dimension, provider)) return null;
+                || "mp:unknown".equals(world)) return null;
         return new MiningSeed(overworld.value & MASK_48, true);
     }
 

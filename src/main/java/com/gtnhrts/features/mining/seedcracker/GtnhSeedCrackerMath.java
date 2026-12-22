@@ -361,7 +361,7 @@ public final class GtnhSeedCrackerMath {
     }
 
     // GT 矿层共九格。forPool 对不限制高度的矿池用整个世界高度表示只核验矿种。
-    static boolean coversLayer(int veinMinY, int low, int high) {
+    public static boolean coversLayer(int veinMinY, int low, int high) {
         return (low == 0 && high == 255) || (low >= veinMinY - 1 && high <= veinMinY + 7);
     }
 

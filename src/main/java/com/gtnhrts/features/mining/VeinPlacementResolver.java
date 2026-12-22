@@ -5,6 +5,7 @@ import java.util.function.Predicate;
 
 import com.gtnhrts.compat.VisualProspectingBridge.Observation;
 import com.gtnhrts.features.mining.math.GtnhOreSimMath.VeinRoll;
+import com.gtnhrts.features.mining.seedcracker.GtnhSeedCrackerMath;
 import com.gtnhrts.features.mining.seedcracker.SeedObservations.GtnhVeinObs;
 
 /** GT 会在首个高度不适合放矿时重新抽取。探矿记录只确认矿种，同种矿的高度仍需用地形复核。 */
@@ -28,8 +29,9 @@ final class VeinPlacementResolver {
             if (roll == null) break;
             if (observed != null && !observed.veinName().equals(roll.vein.internalName)) continue;
 
+            // 同种矿可在不同高度连续抽中。与种子核验一样，九层矿带必须容纳全部实测高度。
             if (scan != null && (!scan.veinInternalName.equals(roll.vein.internalName)
-                    || scan.observedMaxY < roll.veinMinY - 1 || scan.observedMinY > roll.veinMinY + 7)) continue;
+                    || !GtnhSeedCrackerMath.coversLayer(roll.veinMinY, scan.observedMinY, scan.observedMaxY))) continue;
 
             if (firstCandidate == null) firstCandidate = roll;
             if (fitsTerrain == null || fitsTerrain.test(roll)) return roll;

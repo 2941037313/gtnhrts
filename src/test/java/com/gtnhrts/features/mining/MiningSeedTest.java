@@ -81,15 +81,18 @@ class MiningSeedTest {
     }
 
     @Test
-    void portalSharesOnlyOreBitsAndUsesTheDestinationDimension() {
+    void planetsAndPortalsUseDestinationIdAndOnlyTheLowBits() {
+        assertTrue(MiningSeed.sharesOverworldSeed(-1, "WorldProviderHell", false));
+        assertTrue(MiningSeed.sharesOverworldSeed(7, MiningSeed.TWILIGHT_PROVIDER, false));
+        assertTrue(MiningSeed.sharesOverworldSeed(123, MiningSeed.TWILIGHT_PROVIDER, false));
+        assertTrue(MiningSeed.sharesOverworldSeed(28, "WorldProviderMoon", true));
+        assertTrue(MiningSeed.sharesOverworldSeed(-42, "WorldProviderMoon", true));
         var main = new MiningSeed(-76543210987654321L, false);
-        var nether = MiningSeed.sharedOres(SERVER, -1, "WorldProviderHell", main);
-        var twilight = MiningSeed.sharedOres(SERVER, 7, MiningSeed.TWILIGHT_PROVIDER, main);
-        assertEquals(new MiningSeed(main.value() & LOW_MASK, true), nether);
-        assertEquals(nether, twilight);
-        assertEquals(twilight, MiningSeed.sharedOres(SERVER, 123, MiningSeed.TWILIGHT_PROVIDER, nether));
-        for (int dim : new int[]{-1, 7}) {
-            long roll = GtnhOreSimMath.computeOreVeinSeed(nether.value(), dim, -7, 4);
+        var shared = MiningSeed.sharedOres(SERVER, main);
+        assertEquals(new MiningSeed(main.value() & LOW_MASK, true), shared);
+        assertEquals(shared, MiningSeed.sharedOres(SERVER, shared));
+        for (int dim : new int[]{-1, 7, 28, 29, 35, -42}) {
+            long roll = GtnhOreSimMath.computeOreVeinSeed(shared.value(), dim, -7, 4);
             assertEquals(GtnhOreSimMath.computeOreVeinSeed(main.value(), dim, -7, 4), roll);
             assertNotEquals(GtnhOreSimMath.computeOreVeinSeed(main.value(), 0, -7, 4), roll);
         }
@@ -98,13 +101,16 @@ class MiningSeedTest {
     @Test
     void unrelatedDimensionsAndUnknownServersDoNotBorrowSeeds() {
         var main = new MiningSeed(0, true);
-        for (int dim : new int[]{0, 1, 7, 42, -42}) {
-            assertNull(MiningSeed.sharedOres(SERVER, dim, "SomePlanet", main));
+        for (int dim : new int[]{0, 1, 7, 28, 29, 42, -42}) {
+            assertFalse(MiningSeed.sharesOverworldSeed(dim, "SomePlanet", false));
         }
-        assertNull(MiningSeed.sharedOres("mp:unknown", -1, "Hell", main));
-        assertNull(MiningSeed.sharedOres("sp:world", -1, "Hell", main));
-        assertNull(MiningSeed.sharedOres(SERVER, -1, "Hell", null));
-        assertEquals(main, MiningSeed.sharedOres(SERVER, -1, "Hell", main));
+        assertFalse(MiningSeed.sharesOverworldSeed(0, "WorldProviderMoon", true));
+        assertFalse(MiningSeed.sharesOverworldSeed(28, "WorldProviderMoon", false));
+        assertNull(MiningSeed.sharedOres("mp:unknown", main));
+        assertNull(MiningSeed.sharedOres("mp:", main));
+        assertNull(MiningSeed.sharedOres("sp:world", main));
+        assertNull(MiningSeed.sharedOres(SERVER, null));
+        assertEquals(main, MiningSeed.sharedOres(SERVER, main));
     }
 
     @Test

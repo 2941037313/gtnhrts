@@ -80,6 +80,7 @@ public final class MiningManager {
     private record SessionSeed(long value, SeedSource source, boolean recovered, boolean blocked) {}
     private final Map<Integer, SessionSeed> sessionSeeds = new java.util.HashMap<>();
     private String dimensionName = "";
+    private boolean standardOrePlanet;
     private String seedKey = "";
     private final OreMiningController miner = new OreMiningController(this);
     private final ExplorationRadar radar = new ExplorationRadar(this);
@@ -308,7 +309,7 @@ public final class MiningManager {
                 String sub = mc.theWorld.provider.getSaveFolder();
                 File separate = sub == null || sub.isEmpty() ? null : new File(new File(dir, sub), "level.dat");
                 if (separate != null && separate.isFile()) levelDat = separate;
-                else if (!MiningSeed.sharesOverworldSeed(currentDimId, provider)) return false;
+                else if (!MiningSeed.sharesOverworldSeed(currentDimId, provider, standardOrePlanet)) return false;
             }
             if (!levelDat.isFile()) return false;
             try (FileInputStream fis = new FileInputStream(levelDat)) {
@@ -379,6 +380,7 @@ public final class MiningManager {
         tracker.clearAll();
         connection = null;
         seedKey = currentWorldKey = dimensionName = "";
+        standardOrePlanet = false;
         currentDimId = Integer.MIN_VALUE;
         deactivateSeed();
     }
@@ -400,6 +402,7 @@ public final class MiningManager {
         currentDimId = dimId;
         seedKey = MiningSeed.dimensionKey(worldKey, dimId);
         dimensionName = GtnhOreSimulator.getDimensionName(world);
+        standardOrePlanet = GtnhOreSimulator.isStandardOrePlanet(world);
         seedCracker = dimId == 0 ? overworld : otherWorlds.computeIfAbsent(dimId, ignored -> new GtnhSeedCracker());
         seedCracker.getScanner().identifyWorld(world);
         SessionSeed previous = sessionSeeds.remove(dimId);
@@ -416,12 +419,12 @@ public final class MiningManager {
 
     private void useOverworldOres(World world) {
         String provider = world.provider.getClass().getName();
-        if (!MiningSeed.sharesOverworldSeed(currentDimId, provider)) return;
+        if (!MiningSeed.sharesOverworldSeed(currentDimId, provider, standardOrePlanet)) return;
         SessionSeed main = sessionSeeds.get(0);
         if (main != null && main.blocked()) return;
         MiningSeed source = main == null ? MiningConfig.readSeed(currentWorldKey)
                 : new MiningSeed(main.value(), main.source().oreOnly());
-        MiningSeed shared = MiningSeed.sharedOres(currentWorldKey, currentDimId, provider, source);
+        MiningSeed shared = MiningSeed.sharedOres(currentWorldKey, source);
         if (shared != null) setWorldSeed(shared.value(), SeedSource.OVERWORLD_ORES, false);
     }
 
@@ -487,7 +490,7 @@ public final class MiningManager {
                     long key = GtnhOreSimMath.packChunkPos(cx, cz);
                     if (!chunkOreCache.containsKey(key)) {
                         List<PredictedOre> ores = GtnhOreSimulator.simulateChunk(
-                                activeSeed, dimId, dimName, cx, cz, world, tracker);
+                                activeSeed, dimId, dimName, cx, cz, world, tracker, standardOrePlanet);
                         List<PredictedOre> imm = ores.isEmpty()
                                 ? Collections.emptyList()
                                 : Collections.unmodifiableList(ores);

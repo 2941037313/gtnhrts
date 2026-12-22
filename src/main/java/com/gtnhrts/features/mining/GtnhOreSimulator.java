@@ -12,6 +12,7 @@ import com.gtnhrts.features.mining.math.PureXstr;
 import com.gtnhrts.features.mining.seedcracker.SeedObservations.GtnhVeinObs;
 import net.minecraft.client.Minecraft;
 import cpw.mods.fml.common.Loader;
+import galacticgreg.api.Enums.DimensionType;
 import galacticgreg.api.ModDimensionDef;
 import galacticgreg.api.enums.DimensionDef;
 import gregtech.GTMod;
@@ -29,6 +30,7 @@ import net.minecraft.block.Block;
 import net.minecraft.init.Blocks;
 import net.minecraft.util.StatCollector;
 import net.minecraft.world.World;
+import net.minecraft.world.WorldProvider;
 import net.minecraft.world.chunk.Chunk;
 import net.minecraft.world.chunk.storage.ExtendedBlockStorage;
 import net.minecraftforge.fluids.Fluid;
@@ -149,6 +151,32 @@ public final class GtnhOreSimulator {
             if (name != null && !name.isEmpty()) return name;
         } catch (Throwable ignored) {}
         return world.provider != null ? world.provider.getDimensionName() : "Overworld";
+    }
+
+    /**
+     * 星球的中文名和编号不可靠，按 GT 的注册信息核对实际区块生成器。常规扫描在切换维度时缓存结果。
+     * Galacticraft 是可选依赖。独立种子、空间站和小行星带不能套用普通星球的放矿规则。
+     */
+    static boolean isStandardOrePlanet(World world) {
+        if (world == null || world.provider == null || world.provider.dimensionId == 0) return false;
+        if (!Loader.isModLoaded("gregtech") || !Loader.isModLoaded("GalacticraftCore")) return false;
+        try {
+            ModDimensionDef def = DimensionDef.getDefForWorld(world);
+            if (def == null || def.getDimensionType() != DimensionType.Planet || !def.generatesOre()) return false;
+            Class<?> space = Class.forName("micdoodle8.mods.galacticraft.api.prefab.world.gen.WorldProviderSpace");
+            return matchesPlanetProvider(world.provider, space, def.getChunkProviderName());
+        } catch (ReflectiveOperationException | LinkageError | RuntimeException unavailable) {
+            return false;
+        }
+    }
+
+    /** 只接受沿用 Forge 默认世界种子、且区块生成器与 GT 声明相同的星球。 */
+    static boolean matchesPlanetProvider(WorldProvider provider, Class<?> space, String expectedGenerator)
+            throws ReflectiveOperationException {
+        if (!space.isInstance(provider)
+                || provider.getClass().getMethod("getSeed").getDeclaringClass() != WorldProvider.class) return false;
+        Object generator = space.getMethod("getChunkProviderClass").invoke(provider);
+        return generator instanceof Class<?> type && type.getName().equals(expectedGenerator);
     }
 
     /** 构建或返回经过 GT5U 精确过滤的 {@code dimName} 维度矿脉池。 */
@@ -379,10 +407,15 @@ public final class GtnhOreSimulator {
     public static boolean isStoneOrOre(World world, int x, int y, int z) {
         if (world == null || y < 1 || y > 254) return false;
         Block b = world.getBlock(x, y, z);
-        if (b == null || b == Blocks.air || b == Blocks.water || b == Blocks.flowing_water
-                || b == Blocks.lava || b == Blocks.flowing_lava || b == Blocks.bedrock) {
-            return false;
-        }
+        return !excludedBlock(b) && isHostRockOrOre(world, x, y, z, b);
+    }
+
+    private static boolean excludedBlock(Block b) {
+        return b == null || b == Blocks.air || b == Blocks.water || b == Blocks.flowing_water
+                || b == Blocks.lava || b == Blocks.flowing_lava || b == Blocks.bedrock;
+    }
+
+    private static boolean isHostRockOrOre(World world, int x, int y, int z, Block b) {
         try {
             if (StoneType.findStoneType(world, x, y, z) != null) return true;
         } catch (Throwable ignored) {}
@@ -401,6 +434,11 @@ public final class GtnhOreSimulator {
     public static List<PredictedOre> simulateChunk(long worldSeed, int dimId, String dimName,
                                                    int chunkX, int chunkZ, World world,
                                                    MinedOreTracker tracker) {
+        return simulateChunk(worldSeed, dimId, dimName, chunkX, chunkZ, world, tracker, isStandardOrePlanet(world));
+    }
+
+    static List<PredictedOre> simulateChunk(long worldSeed, int dimId, String dimName, int chunkX, int chunkZ,
+                                            World world, MinedOreTracker tracker, boolean checkHostRock) {
         List<PredictedOre> raw = new ArrayList<>();
         OregenMode mode = getActiveOregenMode();
 
@@ -426,10 +464,9 @@ public final class GtnhOreSimulator {
             }
             if (world.blockExists(po.x, po.y, po.z)) {
                 Block b = world.getBlock(po.x, po.y, po.z);
-                if (b == null || b == Blocks.air || b == Blocks.water || b == Blocks.flowing_water
-                        || b == Blocks.lava || b == Blocks.flowing_lava || b == Blocks.bedrock) {
-                    continue;
-                }
+                if (excludedBlock(b)) continue;
+                // 月球泥土和月岩共用方块 ID。按 GT 注册的石种复核，未加载的点留待后续扫描。
+                if (checkHostRock && !isHostRockOrOre(world, po.x, po.y, po.z, b)) continue;
                 // 若该位置已暴露在空气/洞穴旁，则实体验证其是否确实生成为了矿石！
                 if (isExposedToAir(world, po.x, po.y, po.z) && !isActualGtOre(world, po.x, po.y, po.z)) {
                     if (tracker != null) {
