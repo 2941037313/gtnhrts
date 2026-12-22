@@ -32,6 +32,70 @@ class ManualRecipeTreeTest {
     }
 
     @Test
+    void choosingFavoriteExpandsCurrentRootAndChildWithoutChangingOtherManualOrders() {
+        queue.addManualTreeEntry(MACHINE, null, 1, null);
+        var first = queue.getSelectedEntry();
+        queue.addManualTreeEntry(MACHINE, null, 1, null);
+        var second = queue.getSelectedEntry();
+        String assemble = encodeIndexedChoice(ASSEMBLE);
+        queue.favoriteForOrder(first, MACHINE, assemble);
+        queue.replanAll(Map.of(INGOT, 4), List.of(), RECIPES);
+        assertEquals(assemble, queue.manualPins().get(MACHINE.canonicalKey()));
+        assertEquals(ASSEMBLE.recipeId, first.getLastPlan().rootTree.recipe.recipeId);
+        assertNull(queue.patternFor(MACHINE));
+        assertNull(ProductionQueue.lookupPinnedValue(queue.getEffectivePinnedRecipes(second), MACHINE));
+        queue.favoriteForOrder(first, PLATE, encodeIndexedChoice(PRESS));
+        queue.replanAll(Map.of(INGOT, 4), List.of(), RECIPES);
+        assertTrue(first.getLastPlan().success, first.getLastPlan().summary);
+        assertTrue(first.getLastPlan().missing.isEmpty());
+    }
+
+    @Test
+    void newFavoriteOverridesThePatternForOnlyThisOrder(@org.junit.jupiter.api.io.TempDir java.nio.file.Path dir) {
+        queue.useSuccessfulRecipeWorld(dir.resolve("server.json").toFile());
+        assertTrue(queue.savePattern(MACHINE, encodeIndexedChoice(ASSEMBLE)));
+        queue.addManualTreeEntry(MACHINE, null, 1, null);
+        var order = queue.getSelectedEntry();
+        queue.favoriteForOrder(order, MACHINE, encodeIndexedChoice(DIRECT));
+        queue.replanAll(Map.of(INGOT, 1), List.of(), RECIPES);
+        assertTrue(order.getLastPlan().success);
+        assertEquals(DIRECT.recipeId, order.getLastPlan().rootTree.recipe.recipeId);
+        assertEquals(encodeIndexedChoice(ASSEMBLE), queue.patternFor(MACHINE));
+    }
+
+    @Test
+    void bookshelfCardsKeepTheTableOrCircuitOneAssemblerAndUseTheWirelessGrid() {
+        var shelf = ItemKey.of("minecraft:bookshelf");
+        var wood = ItemKey.of("minecraft:planks");
+        var book = ItemKey.of("minecraft:book");
+        var inputs = List.of(consumed(wood, 6), consumed(book, 3));
+        var grid = new ArrayList<IngredientSpec>();
+        for (int i = 0; i < 9; i++) grid.add(consumed(i / 3 == 1 ? book : wood, 1));
+        var shaped = new RecipeStep("craft:bookshelf", RecipeStep.Kind.CRAFTING_3X3, "vanilla:crafting_table",
+                0, -1, 10, inputs, grid, true, shelf, 1, List.of());
+        var assembler = new RecipeStep("gt:bookshelf", RecipeStep.Kind.GT_MACHINE, "gt.recipe.assembler",
+                1, 1, 10, inputs, List.of(), false, shelf, 1, List.of());
+        var all = List.of(assembler, shaped);
+        var wireless = WorldStation.aeTerminal(WorldStation.AE2_WIRELESS_POS, "WCT", true).craftingView();
+        var stations = List.of(WorldStation.craftingStation(new BlockPos3(0, 64, 1), "Table"), wireless,
+                WorldStation.gtMachine(new BlockPos3(1, 64, 0), assembler.machineId, "Assembler", 1, 200, 1));
+        for (var card : all) {
+            var slots = (card.shaped ? grid : inputs).stream().map(spec ->
+                    PinnedRecipeSpec.SlotInput.single(spec.alternatives.get(0), spec.count)).toList();
+            var resolved = PinnedRecipeSpec.findBestMatchingStep(all, card.machineId, card.requiredCircuit, slots);
+            assertSame(card, resolved);
+            queue.addManualTreeEntry(shelf, null, 1, PinnedRecipeSpec.encodeWithFocusedInputs(resolved, slots));
+            var order = queue.getSelectedEntry();
+            queue.replanAll(Map.of(wood, 12, book, 6), stations, recipes(shaped, assembler));
+            var plan = order.getLastPlan();
+            assertTrue(plan.success, plan.summary);
+            assertEquals(card.recipeId, plan.rootTree.recipe.recipeId);
+            if (card == shaped) assertEquals(wireless.pos, plan.stages.get(0).station.pos);
+        }
+        assertTrue(queue.getPinnedRecipes().isEmpty());
+    }
+
+    @Test
     void patternsSurviveReloadAndLocalChoicesStayLocal(@org.junit.jupiter.api.io.TempDir java.nio.file.Path dir) {
         var file = dir.resolve("server.json").toFile();
         queue.useSuccessfulRecipeWorld(file);

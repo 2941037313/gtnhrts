@@ -55,6 +55,7 @@ import static com.gtnhrts.production.execution.actions.LinePortInventory.*;
  */
 public final class ProductionLineAction implements IExecutionStep {
     public enum Mode {
+        CHECK_OUTPUTS,
         LOAD_ONLY,
         COLLECT_OR_TOPUP
     }
@@ -129,8 +130,11 @@ public final class ProductionLineAction implements IExecutionStep {
         this.stage = run.stage;
         this.line = line;
         // 首次开箱时暂停会留下已登记、但尚未完成输出核对的运行实例。
-        this.mode = run.usesMachineIo() && !run.loadedOnce ? Mode.LOAD_ONLY : mode;
+        this.mode = run.needsOutputCheckBeforeDirectLoad() ? Mode.CHECK_OUTPUTS
+                : run.usesExternalInput() && !run.loadedOnce ? Mode.LOAD_ONLY : mode;
     }
+
+    public boolean checksBeforeDirectLoad() { return mode == Mode.CHECK_OUTPUTS; }
 
     public ProductionLineAction withNextTargetHint(BlockPos3 hint) {
         this.nextTargetHint = hint;
@@ -181,7 +185,8 @@ public final class ProductionLineAction implements IExecutionStep {
             return Status.FAILED;
         }
         // 别的产物仍有可用出口，不代表本单能收料。投料与中途补投都要核对目标出口。
-        if (!run.isComplete() && phase != Phase.FEED_CLOSE && phase != Phase.HARVEST_CLOSE
+        if ((!run.usesMachineIo() || run.usesExternalOutput()) && !run.isComplete()
+                && phase != Phase.FEED_CLOSE && phase != Phase.HARVEST_CLOSE
                 && phase != Phase.DONE_OR_FAIL && !ProductionLineRecipeBridge.canDeliver(line, stage.recipe.primaryOutput)) {
             failureReason = RtsI18n.zhEn("没有可用的目标输出口", "No permitted output port")
                     + " · " + line.name + " · " + stage.recipe.primaryOutput.displayName;
@@ -201,6 +206,12 @@ public final class ProductionLineAction implements IExecutionStep {
                 lastFullInputPortPos = null;
                 didTopUpThisVisit = false;
 
+                if (checksBeforeDirectLoad()) {
+                    checkingOutputs = true;
+                    if (!prepareOutputPorts(mc)) return Status.FAILED;
+                    phase = Phase.HARVEST_NEXT_PORT;
+                    return Status.RUNNING;
+                }
                 if (mode == Mode.LOAD_ONLY) {
                     if (line.mode == ProductionLine.Mode.PASSIVE) {
                         // 被动产线（PASSIVE）无需任何输入投料 -> 立即启动自适应收获追踪器！
@@ -211,7 +222,7 @@ public final class ProductionLineAction implements IExecutionStep {
                         return Status.DONE;
                     }
                     if (!buildFeedQueue(mc)) return Status.FAILED;
-                    if (run.usesMachineIo() && !run.loadedOnce) {
+                    if (run.usesExternalOutput() && !run.loadedOnce) {
                         checkingOutputs = true;
                         if (!prepareOutputPorts(mc)) return Status.FAILED;
                         phase = Phase.HARVEST_NEXT_PORT;
@@ -227,6 +238,11 @@ public final class ProductionLineAction implements IExecutionStep {
                     return Status.RUNNING;
                 }
 
+                if (run.usesExternalOutput() && run.baselineOutputSnapshot.isEmpty()) {
+                    failureReason = RtsI18n.zhEn("缺少投料前的输出箱记录，请核对成品 · ",
+                            "Missing pre-load output count. Check the output port · ") + line.name;
+                    return Status.FAILED;
+                }
                 // Mode.COLLECT_OR_TOPUP：优先排列 AE2 端口（0 走位），再按最近邻排列实体输出端口！
                 if (!prepareOutputPorts(mc)) return Status.FAILED;
 
@@ -415,6 +431,7 @@ public final class ProductionLineAction implements IExecutionStep {
                         return Status.FAILED;
                     }
                     checkingOutputs = false;
+                    if (checksBeforeDirectLoad()) return Status.DONE;
                     run.loadedOnce = true;
                     activePortPos = null;
                     phase = Phase.FEED_NEXT_PORT;
@@ -478,8 +495,8 @@ public final class ProductionLineAction implements IExecutionStep {
                         harvestPortIdx++;
                         return Status.RUNNING;
                     }
-                    reconcileShadowIfProxy(liveContents);
                     int liveCount = countMatching(liveContents, stage.recipe.primaryOutput);
+                    reconcileShadowIfProxy(liveCount);
                     int baseline = run.baselineOutputSnapshot.getOrDefault(activePortPos, 0);
                     int remNeed = remainingToHarvest();
                     int clampable = ProductionLineRecipeBridge.LineExecutionPolicy.computeClampableHarvest(
@@ -735,7 +752,7 @@ public final class ProductionLineAction implements IExecutionStep {
                             phase = Phase.HARVEST_CLOSE;
                             return Status.RUNNING;
                         }
-                        reconcileShadowIfProxy(aeMap);
+                        reconcileShadowIfProxy(countMatching(aeMap, stage.recipe.primaryOutput));
                     }
                     int remNeed = remainingToHarvest();
                     ItemKey target = stage.recipe.primaryOutput;
@@ -786,21 +803,20 @@ public final class ProductionLineAction implements IExecutionStep {
                         return Status.FAILED;
                     }
                     if (++harvestSettleTicks < 3) return Status.RUNNING;
-                    saveBaseline(countMatching(snapshotSlots(srcSlots), stage.recipe.primaryOutput));
+                    saveBaseline(countInOutputSlots(srcSlots, stage.recipe.primaryOutput));
                     phase = Phase.HARVEST_CLOSE;
                     return Status.RUNNING;
                 }
-                Map<ItemKey, Integer> realMap = snapshotSlots(srcSlots);
+                int liveInPort = countInOutputSlots(srcSlots, stage.recipe.primaryOutput);
                 // 取走箱内成品前，先用真实库存覆写影子状态并自动校准 speedFactor 速率因子！
                 if (!shadowReconciledThisOpen) {
                     shadowReconciledThisOpen = true;
-                    reconcileShadowIfProxy(realMap);
+                    reconcileShadowIfProxy(liveInPort);
                 }
 
                 updateCollectedDelta(mc);
                 ItemKey target = stage.recipe.primaryOutput;
                 int remNeed = remainingToHarvest();
-                int liveInPort = countMatching(realMap, target);
                 int baseline = run.baselineOutputSnapshot.getOrDefault(activePortPos, 0);
                 int clampedNeed = ProductionLineRecipeBridge.LineExecutionPolicy.computeClampableHarvest(
                         line.mode, remNeed, liveInPort, baseline);
@@ -943,6 +959,7 @@ public final class ProductionLineAction implements IExecutionStep {
 
     private BlockPos3 resolveNextHarvestHint(int currentIdx) {
         BlockPos3 nextPort = peekNextPhysicalHarvestPortPos(currentIdx + 1);
+        if (nextPort == null && checksBeforeDirectLoad()) return run.assignedStation.pos;
         if (nextPort == null && checkingOutputs && !feedQueue.isEmpty()) return feedQueue.get(0).getKey();
         return nextPort != null ? nextPort : nextTargetHint;
     }
@@ -960,6 +977,8 @@ public final class ProductionLineAction implements IExecutionStep {
 
     private void saveBaseline(int count) {
         run.baselineOutputSnapshot.put(activePortPos, count);
+        com.gtnhrts.FailureLog.event("投料前核对输出口 @" + activePortPos + " 原有=" + count
+                + " " + stage.recipe.primaryOutput.displayName);
         GtnhRtsMod.LOG.info("[ProdLine] '{}' output @{} before feeding: {}x {}",
                 line.name, activePortPos, count, stage.recipe.primaryOutput.displayName);
     }
@@ -1107,7 +1126,8 @@ public final class ProductionLineAction implements IExecutionStep {
     private Status finishHarvestVisit(Minecraft mc) {
         updateCollectedDelta(mc);
         // 若产线尚未收齐目标产量，且玩家背包里还带着该产线剩余的补料输入，立即顺手补投进去！
-        if (!run.isComplete() && !didTopUpThisVisit && run.hasRemainingInputsToLoad()
+        if ((!run.usesMachineIo() || run.usesExternalInput())
+                && !run.isComplete() && !didTopUpThisVisit && run.hasRemainingInputsToLoad()
                 && line.mode != ProductionLine.Mode.PASSIVE) {
             if (!buildFeedQueue(mc)) return Status.FAILED;
             if (!feedQueue.isEmpty() && hasAnyFeedableInputInPlayerInv(mc)) {
@@ -1196,26 +1216,26 @@ public final class ProductionLineAction implements IExecutionStep {
         return Status.DONE;
     }
 
-    private void reconcileShadowIfProxy(Map<ItemKey, Integer> realContents) {
-        if (line.mode != ProductionLine.Mode.SINGLE_MACHINE_PROXY || realContents == null) return;
+    private void reconcileShadowIfProxy(int liveCount) {
+        if (line.mode != ProductionLine.Mode.SINGLE_MACHINE_PROXY) return;
         VirtualMachineShadow sh = VirtualMachineShadowManager.get().getOrCreate(line);
         if (sh != null) {
             ItemKey target = stage.recipe.primaryOutput;
-            int added = Math.max(0, countMatching(realContents, target) - run.baselineOutputSnapshot.getOrDefault(activePortPos, 0));
+            int added = Math.max(0, liveCount - run.baselineOutputSnapshot.getOrDefault(activePortPos, 0));
             sh.reconcileWithRealOutput(Map.of(target, added), target, stage.recipe.primaryOutputCount);
         }
     }
 
     /** 另一条管道提前送来的货也不能代替尚未投料的批次。 */
-    private int remainingToHarvest() {
+    int remainingToHarvest() {
         long expected = stage.expectedOutputCount;
         if (run.usesMachineIo()) {
-            expected = Math.min(expected, (long) run.fedShadowBatches * stage.recipe.primaryOutputCount);
+            expected = Math.min(expected, (long) run.batchesAvailableForHarvest() * stage.recipe.primaryOutputCount);
         }
         return (int) Math.max(0, expected - run.collectedOutput);
     }
 
-    private void recordCollected(int taken) {
+    void recordCollected(int taken) {
         if (!run.usesMachineIo()) return;
         taken = Math.min(taken, remainingToHarvest());
         if (taken <= 0) return;
@@ -1349,7 +1369,7 @@ public final class ProductionLineAction implements IExecutionStep {
     @Override
     public String getStatusText() {
         if (line.mode == ProductionLine.Mode.SINGLE_MACHINE_PROXY) {
-            String action = checkingOutputs ? RtsI18n.zhEn("核对输出箱", "Checking output")
+            String action = checkingOutputs || checksBeforeDirectLoad() ? RtsI18n.zhEn("核对输出箱", "Checking output")
                     : (mode == Mode.LOAD_ONLY || didTopUpThisVisit)
                     ? RtsI18n.zhEn("投料", "Feeding") : RtsI18n.zhEn("收取成品", "Collecting");
             return line.name + " · " + action + " · " + stage.recipe.primaryOutput.displayName

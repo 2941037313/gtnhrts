@@ -223,8 +223,7 @@ public final class StationRegistry {
                 }
                 if (AE2_WIRELESS_POS.equals(cachedPos)) {
                     if (mc.thePlayer != null && UnifiedStorageBridge.hasLinkedWirelessTerminal(mc.thePlayer)) {
-                        WorldStation ws = WorldStation.storage(AE2_WIRELESS_POS,
-                                RtsI18n.zhEn("AE2 无线终端", "AE2 Wireless Terminal"));
+                        WorldStation ws = wirelessStorage(mc.thePlayer);
                         allDiscoveredStations.putIfAbsent(AE2_WIRELESS_POS, ws);
                         if (StorageAccessConfig.get().isStorageReadable(AE2_WIRELESS_POS, feet)) {
                             stations.putIfAbsent(AE2_WIRELESS_POS, ws);
@@ -422,6 +421,8 @@ public final class StationRegistry {
     /** 主线程创建合成快照时剔除已卸载、失效或放不出一桶水的旧记录，不改动实际的仓库登记。 */
     public List<WorldStation> getPlanningStations(World world, BlockPos3 feet) {
         refreshSyncedMachines(world, feet);
+        Minecraft mc = world == null ? null : Minecraft.getMinecraft();
+        if (mc != null && mc.theWorld == world) refreshWireless(mc.thePlayer, feet);
         List<WorldStation> snapshot = getStationsSortedByDistance(feet);
         if (world == null || feet == null) return snapshot;
         for (java.util.ListIterator<WorldStation> it = snapshot.listIterator(); it.hasNext();) {
@@ -442,6 +443,32 @@ public final class StationRegistry {
         return snapshot;
     }
 
+    private static WorldStation wirelessStorage(net.minecraft.entity.player.EntityPlayer player) {
+        return wirelessStorage(UnifiedStorageBridge.findLinkedWirelessTerminalStack(player));
+    }
+
+    private static WorldStation wirelessStorage(ItemStack terminal) {
+        boolean crafting = UnifiedStorageBridge.isWirelessCraftingTerminal(terminal);
+        return WorldStation.aeTerminal(AE2_WIRELESS_POS, crafting
+                ? RtsI18n.zhEn("AE2 无线合成终端", "AE2 Wireless Crafting Terminal")
+                : RtsI18n.zhEn("AE2 无线终端", "AE2 Wireless Terminal"), crafting);
+    }
+
+    /** A terminal can be equipped after the last scan, including on a network with no cached items. */
+    public void refreshWireless(net.minecraft.entity.player.EntityPlayer player, BlockPos3 feet) {
+        if (player == null) return;
+        ItemStack terminal = UnifiedStorageBridge.findLinkedWirelessTerminalStack(player);
+        if (terminal != null) {
+            registerScannedTile(wirelessStorage(terminal), null, feet);
+            return;
+        }
+        stations.remove(AE2_WIRELESS_POS);
+        allDiscoveredStations.remove(AE2_WIRELESS_POS);
+        observedAe2Grids.remove(AE2_WIRELESS_POS);
+        readOnlyDepositStorages.remove(AE2_WIRELESS_POS);
+        if (storageContents.remove(AE2_WIRELESS_POS) != null) bumpStorageRevision();
+    }
+
     private List<WorldStation> collectEffectiveStations(BlockPos3 feet) {
         List<WorldStation> result = new ArrayList<>(stations.size());
         visitEffectiveStations(feet, result);
@@ -453,20 +480,26 @@ public final class StationRegistry {
         StorageAccessConfig access = StorageAccessConfig.get();
         int count = 0;
         for (WorldStation station : stations.values()) {
-            if (!access.isPublicStationPermitted(station, feet)) continue;
-            if (result != null) result.add(station);
-            count++;
+            count += addPermittedViews(access, station, feet, result);
         }
         for (Map.Entry<BlockPos3, WorldStation> entry : allDiscoveredStations.entrySet()) {
-            if (stations.containsKey(entry.getKey()) || !access.isPublicStationPermitted(entry.getValue(), feet)) continue;
-            if (result != null) result.add(entry.getValue());
-            count++;
+            if (!stations.containsKey(entry.getKey())) count += addPermittedViews(access, entry.getValue(), feet, result);
         }
         // 产线和实体输出箱可以是同一坐标。虚拟站点只供规划，不覆盖真实箱子，也不跨重划保留。
         List<WorldStation> lines = ProductionLineRecipeBridge.buildVirtualLineStations(
                 ProductionLineRecipeBridge.activeLines());
         if (result != null) result.addAll(lines);
         return count + lines.size();
+    }
+
+    private static int addPermittedViews(StorageAccessConfig access, WorldStation station,
+                                         BlockPos3 feet, List<WorldStation> result) {
+        if (!access.isPublicStationPermitted(station, feet)) return 0;
+        if (result != null) result.add(station);
+        WorldStation grid = station.craftingView();
+        if (grid == null || !access.isPublicStationPermitted(grid, feet)) return 1;
+        if (result != null) result.add(grid);
+        return 2;
     }
 
     /** 只读客户端已经加载的实体，不遍历白名单框中的空气，也不向服务器请求区块。 */
@@ -797,21 +830,7 @@ public final class StationRegistry {
         }
 
         // 虚拟 AE2 无线终端站点（寻路距离为 0，在多人服务器任意位置均可原地访问！）（#75）
-        if (UnifiedStorageBridge.hasLinkedWirelessTerminal(player)) {
-            WorldStation wirelessSt = WorldStation.storage(AE2_WIRELESS_POS,
-                    RtsI18n.zhEn("AE2 无线终端", "AE2 Wireless Terminal"));
-            allDiscoveredStations.put(AE2_WIRELESS_POS, wirelessSt);
-            if (StorageAccessConfig.get().isStorageReadable(AE2_WIRELESS_POS, feet)) {
-                stations.put(AE2_WIRELESS_POS, wirelessSt);
-            } else {
-                stations.remove(AE2_WIRELESS_POS);
-            }
-        } else {
-            stations.remove(AE2_WIRELESS_POS);
-            allDiscoveredStations.remove(AE2_WIRELESS_POS);
-            storageContents.remove(AE2_WIRELESS_POS);
-            observedAe2Grids.remove(AE2_WIRELESS_POS);
-        }
+        refreshWireless(player, feet);
 
         // 虚拟随身携带与穿戴背包（冒险背包、林业背包、金袋子、匠魂背包、Eydamos、末影袋、潜影盒等）（Bug #14）
         refreshVirtualCarriedBackpacks(player);
@@ -1036,21 +1055,7 @@ public final class StationRegistry {
                         }
                     }
 
-                    if (UnifiedStorageBridge.hasLinkedWirelessTerminal(player)) {
-                        WorldStation wirelessSt = WorldStation.storage(AE2_WIRELESS_POS,
-                                RtsI18n.zhEn("AE2 无线终端", "AE2 Wireless Terminal"));
-                        allDiscoveredStations.put(AE2_WIRELESS_POS, wirelessSt);
-                        if (StorageAccessConfig.get().isStorageReadable(AE2_WIRELESS_POS, feet)) {
-                            stations.put(AE2_WIRELESS_POS, wirelessSt);
-                        } else {
-                            stations.remove(AE2_WIRELESS_POS);
-                        }
-                    } else {
-                        stations.remove(AE2_WIRELESS_POS);
-                        allDiscoveredStations.remove(AE2_WIRELESS_POS);
-                        storageContents.remove(AE2_WIRELESS_POS);
-                        observedAe2Grids.remove(AE2_WIRELESS_POS);
-                    }
+                    refreshWireless(player, feet);
                     refreshVirtualCarriedBackpacks(player);
 
                     int side = chunkRad * 2 + 1;
@@ -1414,7 +1419,9 @@ public final class StationRegistry {
 
         // 4c. 应用能源 2 AE2（ME 终端 / 合成终端 / ME 箱子）
         if (UnifiedStorageBridge.isAe2TerminalOrChest(te)) {
-            return WorldStation.storage(pos, RtsI18n.tr("gtnhrts.station.ae2_terminal", "AE2 ME Storage"));
+            boolean crafting = UnifiedStorageBridge.isAe2CraftingTerminal(te);
+            return WorldStation.aeTerminal(pos, crafting ? RtsI18n.zhEn("AE2 合成终端", "AE2 Crafting Terminal")
+                    : RtsI18n.tr("gtnhrts.station.ae2_terminal", "AE2 ME Storage"), crafting);
         }
 
         // 4d. Binnie Core Compartments (组合箱 / Copper / Bronze / Iron / Gold / Diamond Compartment, 200-400 tabbed slots)
@@ -2422,9 +2429,9 @@ public final class StationRegistry {
                 storageContents.put(pos, counts);
                 storageFreeSlots.put(pos, 9999);
                 storageLastUpdatedMs.put(pos, nowMs);
-                WorldStation ws = WorldStation.storage(pos, wireless
-                        ? RtsI18n.zhEn("AE2 无线终端", "AE2 Wireless Terminal")
-                        : RtsI18n.tr("gtnhrts.station.ae2_terminal", "AE2 ME Storage"));
+                WorldStation ws = wireless ? wirelessStorage(mc.thePlayer) : WorldStation.aeTerminal(pos,
+                        RtsI18n.tr("gtnhrts.station.ae2_terminal", "AE2 ME Storage"),
+                        UnifiedStorageBridge.isAe2CraftingTerminal(mc.theWorld.getTileEntity(pos.x, pos.y, pos.z)));
                 stations.putIfAbsent(pos, ws);
                 allDiscoveredStations.putIfAbsent(pos, ws);
                 cacheDirty = true;
@@ -2497,9 +2504,16 @@ public final class StationRegistry {
 
     /** 零空槽也可能有半组可合并，但只读、产线专属和越界仓库不能参与。 */
     public boolean acceptsTerminalDeposit(BlockPos3 pos, BlockPos3 feet) {
+        boolean openable = !AE2_WIRELESS_POS.equals(pos) || (Minecraft.getMinecraft() != null
+                && UnifiedStorageBridge.canOpenWirelessStorage(Minecraft.getMinecraft().thePlayer));
+        return acceptsTerminalDeposit(pos, feet, openable);
+    }
+
+    boolean acceptsTerminalDeposit(BlockPos3 pos, BlockPos3 feet, boolean openable) {
         StorageAccessConfig access = StorageAccessConfig.get();
         return pos != null && !readOnlyDepositStorages.contains(pos)
-                && !WorldStation.isZeroWalkVirtualStorage(pos)
+                && !WorldStation.isVirtualBackpackPos(pos)
+                && (!AE2_WIRELESS_POS.equals(pos) || openable)
                 && access.isStorageWritable(pos, feet) && access.canPutDirectly(pos);
     }
 

@@ -18,6 +18,11 @@ import static com.gtnhrts.client.RtsI18n.zhEn;
 final class PatternEditor {
     private final LiquidWidgets ui;
     private final Consumer<String> toast;
+    private final LiquidCommanderScreen host;
+    private final LiquidWidgets.TextInput search;
+    private String lastSearch = "";
+    private List<NeiFavoriteRecipes.SavedRecipe> lastLibrary;
+    private List<NeiFavoriteRecipes.SavedRecipe> filtered = List.of();
     private ItemKey target;
     private List<RecipeStep> recipes = List.of();
     private RecipeStep recipe;
@@ -26,9 +31,11 @@ final class PatternEditor {
     private long revision;
     private final Map<Integer, ItemKey> choices = new HashMap<>();
 
-    PatternEditor(LiquidWidgets ui, Consumer<String> toast) {
+    PatternEditor(LiquidWidgets ui, Consumer<String> toast, LiquidCommanderScreen host) {
         this.ui = ui;
         this.toast = toast;
+        this.host = host;
+        search = ui.registerInput("pattern_search", "", zhEn("搜索物品、机器或来源", "Item, machine or source"), 96);
     }
 
     void load(ItemKey item, String requested) {
@@ -76,7 +83,7 @@ final class PatternEditor {
         return PinnedRecipeSpec.encodeWithFocusedInputs(recipe, inputs);
     }
 
-    private void save() {
+    private void submit(boolean order) {
         if (recipe == null || revision != InGameRecipeSource.get().getIndexRevision()) {
             toast.accept(zhEn("请重新选择配方", "Select the recipe again"));
             return;
@@ -91,6 +98,10 @@ final class PatternEditor {
                     return;
                 }
             }
+        }
+        if (order) {
+            host.openQuantityPicker(target, ItemKeyAdapter.toStack(target), selected);
+            return;
         }
         if (!ProductionQueue.get().savePattern(target, selected)) {
             toast.accept(zhEn("样板未保存，请检查配方", "Pattern could not be saved"));
@@ -127,28 +138,63 @@ final class PatternEditor {
         if (!options.isEmpty()) ui.openContextMenu("editor_material", x, y, zhEn("指定材料", "Material"), options);
     }
 
+    private void orderSaved(NeiFavoriteRecipes.SavedRecipe saved) {
+        ItemKey key = ItemKey.fromCanonicalKey(saved.key);
+        String chosen = saved.recipePin();
+        if (key == null || chosen == null || chosen.isBlank() || NeiFavoriteRecipes.savedRecipes().stream()
+                .noneMatch(current -> current.isPattern() == saved.isPattern() && current.key.equals(saved.key)
+                        && chosen.equals(current.recipePin()))) {
+            toast.accept(zhEn("配方未匹配或已变更，请重新选择", "Recipe unavailable or changed. Select again."));
+            return;
+        }
+        host.openQuantityPicker(key, saved.icon, chosen);
+    }
+
+    static boolean matches(String query, String name, String key, String detail) {
+        String text = (name + " " + key + " " + detail).toLowerCase(Locale.ROOT);
+        for (String word : query.trim().toLowerCase(Locale.ROOT).split("\\s+")) {
+            if (!text.contains(word)) return false;
+        }
+        return true;
+    }
+
     void draw(int x, int y, int w, int h, int mx, int my) {
         var mc = Minecraft.getMinecraft();
         var pal = RtsTheme.resolvedPalette();
         var font = RtsTrueTypeFont.regular(11.5f);
         var title = RtsTrueTypeFont.bold(13);
-        var library = NeiFavoriteRecipes.savedRecipes();
         int left = Math.max(126, w * 43 / 100);
         int right = x + left + 14, width = w - left - 14;
-        int visible = Math.max(1, h / 44);
-        int start = ui.registerScrollRegion("pattern_library", x, y, left, h, library.size(), visible);
+        ui.drawTextInputWithIcon(search, x, y, left - 6, 30, RtsIcons.Icon.SEARCH);
+        String query = search.value.trim();
+        var all = NeiFavoriteRecipes.savedRecipes();
+        if (all != lastLibrary || !query.equals(lastSearch)) {
+            if (!query.equals(lastSearch)) ui.setScrollOffset("pattern_library", 0);
+            lastSearch = query;
+            lastLibrary = all;
+            filtered = query.isEmpty() ? all : all.stream().filter(s -> matches(query,
+                    s.icon == null ? s.key : s.icon.getDisplayName(), s.key,
+                    (s.isPattern() ? zhEn("样板", "Pattern") : zhEn("收藏", "Favorite")) + " " + s.description())).toList();
+        }
+        var library = filtered;
+        int listY = y + 36, listH = Math.max(1, h - 36);
+        int visible = Math.max(1, listH / 44);
+        int start = ui.registerScrollRegion("pattern_library", x, listY, left, listH, library.size(), visible);
         for (int i = start; i < Math.min(start + visible, library.size()); i++) {
-            int top = y + (i - start) * 44;
+            int top = listY + (i - start) * 44;
             var saved = library.get(i);
             String name = saved.icon == null ? saved.key : saved.icon.getDisplayName();
-            boolean hover = mx >= x && mx < x + left - 40 && my >= top && my < top + 40;
-            ui.drawRow(x, top, left - 8, 40, target != null && target.canonicalKey().equals(saved.key), hover);
+            boolean hover = mx >= x && mx < x + left - 72 && my >= top && my < top + 40;
+            ui.drawRow(x, top, left - 8, 40, target != null && target.canonicalKey().equals(saved.key)
+                    && Objects.equals(pin, saved.recipePin()), hover);
             LiquidWidgets.drawItemStack(mc, mc.fontRenderer, saved.icon, x + 6, top + 8);
-            font.draw(font.trim(name, left - 78), x + 35, top + 4, pal.ink);
-            font.draw(font.trim(saved.description(), left - 78), x + 35, top + 21, pal.muted);
+            font.draw(font.trim(name, left - 108), x + 35, top + 4, pal.ink);
+            font.draw(font.trim(saved.description(), left - 108), x + 35, top + 21, pal.muted);
             if (hover) ui.deferTooltip(name, saved.description(), mx, my);
-            ui.addHit(x, top, left - 42, 40, () -> load(ItemKey.fromCanonicalKey(saved.key), saved.recipePin()),
+            ui.addHit(x, top, left - 72, 40, () -> load(ItemKey.fromCanonicalKey(saved.key), saved.recipePin()),
                     () -> NeiBridge.openRecipesFor(saved.icon));
+            ui.icon(x + left - 72, top + 6, 28, RtsIcons.Icon.PLUS, "ghost",
+                    zhEn("用这张配方下单", "Order with this recipe"), mx, my, () -> orderSaved(saved));
             ui.icon(x + left - 40, top + 6, 28, RtsIcons.Icon.TRASH, "text",
                     saved.isPattern() ? zhEn("删除样板", "Delete pattern") : zhEn("移除收藏", "Remove favorite"), mx, my, () -> {
                 if (saved.remove()) {
@@ -158,8 +204,9 @@ final class PatternEditor {
                 } else toast.accept(zhEn("配方已变化，请重新选择", "Recipe changed. Select again."));
             });
         }
-        ui.drawThinScrollBar(x + left - 5, y, h, start, visible, library.size());
-        if (library.isEmpty()) font.draw(zhEn("还没有样板或收藏", "No patterns or favorites"), x + 6, y + 8, pal.muted);
+        ui.drawThinScrollBar(x + left - 5, listY, listH, start, visible, library.size());
+        if (library.isEmpty()) font.draw(query.isEmpty() ? zhEn("还没有样板或收藏", "No patterns or favorites")
+                : zhEn("没有匹配的配方", "No matching recipes"), x + 6, listY + 8, pal.muted);
         ui.drawCard(right, y, width, h, false);
         int inner = right + 12, available = width - 24;
         if (target == null) {
@@ -218,8 +265,11 @@ final class PatternEditor {
             substitutes = !substitutes;
             pin = null;
         });
-        ui.drawIconTextButton(inner, bottom, available, 30, RtsIcons.Icon.SAVE, zhEn("保存样板", "Save pattern"),
-                "primary", mx, my, this::save, null);
+        int saveWidth = (available - 6) / 2;
+        ui.drawIconTextButton(inner, bottom, saveWidth, 30, RtsIcons.Icon.SAVE, zhEn("保存", "Save"),
+                "ghost", mx, my, () -> submit(false), null);
+        ui.drawIconTextButton(inner + saveWidth + 6, bottom, available - saveWidth - 6, 30,
+                RtsIcons.Icon.PLUS, zhEn("下单", "Order"), "primary", mx, my, () -> submit(true), null);
     }
 
     private int inputFor(IngredientSpec cell) {

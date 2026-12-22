@@ -278,6 +278,8 @@ public final class StorageFetchAction implements IExecutionStep {
     private int ae2LastInvCount = -1;
     private ItemKey ae2LastKey;
     private int ae2ConfirmTicks;
+    private int ae2ReopensWithoutProgress;
+    private int ae2WindowWait;
     private static final int AE2_SYNC_TIMEOUT_TICKS = Ae2SyncWindow.MAX_TICKS;
     private final Ae2SyncWindow repository = new Ae2SyncWindow();
     private int repoTicks;
@@ -912,11 +914,9 @@ public final class StorageFetchAction implements IExecutionStep {
             case FETCHING: {
                 Container open = HeadlessContainerHelper.getOpenServerContainer(mc);
                 if (open == null || open != fetchWindow) {
-                    if (ae2LastKey != null) {
-                        if (!confirmWithdrawal(mc)) return Status.RUNNING;
-                        storageUnavailable = true;
-                        if (failureReason.isEmpty()) failureReason = "AE2 取料后窗口已变化，已按背包增量重新核对";
-                        return Status.FAILED;
+                    if (ae2LastKey != null || UnifiedStorageBridge.isAe2MonitorableContainer(fetchWindow)) {
+                        return resumeInterruptedTerminal(ae2LastKey == null ? 0 : countInPlayerMainInv(mc, ae2LastKey),
+                                open == null && mc.thePlayer.inventory.getItemStack() == null);
                     }
                     if (open == null && reopenAttempts < 2
                             && (lastSolidKey != null || !clicker.hasQueuedOps())
@@ -967,7 +967,7 @@ public final class StorageFetchAction implements IExecutionStep {
                     }
                     // 在服务端处理完上一个 AE2 PacketInventoryAction 后，测量玩家背包的真实物品增量！
                     if (ae2LastKey != null) {
-                        if (!confirmWithdrawal(mc)) return Status.RUNNING;
+                        if (!confirmWithdrawal(countInPlayerMainInv(mc, ae2LastKey), false)) return Status.RUNNING;
                         if (storageUnavailable) {
                             phase = Phase.CLOSING;
                             return Status.RUNNING;
@@ -1008,12 +1008,7 @@ public final class StorageFetchAction implements IExecutionStep {
                                 GtnhRtsMod.LOG.info("[StorageFetch] AE2 Terminal@{} withdrawing {}x {} (allowFullStack={})",
                                         chestPos, itemsNeeded, key.displayName, fullStack);
                             }
-                            ae2LastKey = key;
-                            syncWaitTicks = 0;
-                            ae2ConfirmTicks = 0;
-                            ae2LastInvCount = before;
-                            ae2PacketsSent++;
-                            ae2CooldownTicks = 2;
+                            beginWithdrawal(key, before);
                             return Status.RUNNING;
                         }
                     }
@@ -1391,18 +1386,56 @@ public final class StorageFetchAction implements IExecutionStep {
         return Status.RUNNING;
     }
 
+    void beginWithdrawal(ItemKey key, int before) {
+        ae2LastKey = key;
+        syncWaitTicks = 0;
+        ae2ConfirmTicks = 0;
+        ae2LastInvCount = before;
+        ae2PacketsSent++;
+        ae2CooldownTicks = 2;
+    }
+
+    /** 背包界面会关闭后台终端。旧点击不能重放，也不能把本次没取完的所有物料记成缺货。 */
+    Status resumeInterruptedTerminal(int currentCount, boolean safeToOpen) {
+        clicker.clear();
+        if (ae2LastKey != null && !confirmWithdrawal(currentCount, true)) return Status.RUNNING;
+        if (!safeToOpen) {
+            if (++ae2WindowWait < AE2_SYNC_TIMEOUT_TICKS) return Status.RUNNING;
+            failureReason = "AE2 取料中断，请放下光标物品并关闭其他窗口后继续 @" + chestPos;
+            return Status.FAILED;
+        }
+        if (remainingToTake.values().stream().noneMatch(n -> n > 0)) return Status.DONE;
+        if (ae2ReopensWithoutProgress >= 2) {
+            failureReason = "AE2 取料窗口连续中断，请检查终端后继续 @" + chestPos + " " + requestedMaterial();
+            return Status.FAILED;
+        }
+        ae2ReopensWithoutProgress++;
+        reopenAttempts++;
+        fetchWindow = null;
+        ae2WindowWait = ae2CooldownTicks = syncWaitTicks = repoTicks = postFetchSettleTicks = 0;
+        repository.reset();
+        walkAction = new WalkAndOpenAction(chestPos,
+                com.gtnhrts.client.RtsI18n.tr("gtnhrts.station.storage", "Storage"), nextTargetHint);
+        phase = Phase.INIT;
+        com.gtnhrts.FailureLog.event("AE2 窗口中断，回到原终端续取 @" + chestPos + " 剩余=" + remainingToTake);
+        return Status.RUNNING;
+    }
+
     /** A closed window does not cancel an already sent packet. Never retransmit while pending. */
-    private boolean confirmWithdrawal(Minecraft mc) {
-        int gained = countInPlayerMainInv(mc, ae2LastKey) - ae2LastInvCount;
+    private boolean confirmWithdrawal(int currentCount, boolean interrupted) {
+        int gained = currentCount - ae2LastInvCount;
         if (gained > 0) {
+            ae2ReopensWithoutProgress = 0;
             int need = remainingToTake.getOrDefault(ae2LastKey, 0);
             remainingToTake.put(ae2LastKey, Math.max(0, need - gained));
             totalFetchedCount += ae2LastKey.isFluid() ? 1 + (gained - 1) / 1000 : gained;
             fetchedAnything = true;
         } else {
             if (++ae2ConfirmTicks < AE2_SYNC_TIMEOUT_TICKS) return false;
-            storageUnavailable = true;
-            failureReason = "AE2 取料后 " + ae2ConfirmTicks + " tick 未确认到账 @" + chestPos + " " + ae2LastKey.displayName;
+            if (!interrupted) {
+                storageUnavailable = true;
+                failureReason = "AE2 取料后 " + ae2ConfirmTicks + " tick 未确认到账 @" + chestPos + " " + ae2LastKey.displayName;
+            }
         }
         ae2LastKey = null;
         ae2LastInvCount = -1;
@@ -1756,6 +1789,10 @@ public final class StorageFetchAction implements IExecutionStep {
     @Override
     public String getStatusText() {
         if (requestTable != null) return requestTable.status();
+        if (ae2ReopensWithoutProgress > 0 && phase != Phase.CLOSING) {
+            return com.gtnhrts.client.RtsI18n.zhEn("正在从原 AE2 终端续取 · ", "Resuming AE2 withdrawal · ")
+                    + requestedMaterial();
+        }
         if (StationRegistry.AE2_WIRELESS_POS.equals(chestPos) || (chestPos != null && chestPos.y < -500)) {
             return com.gtnhrts.client.RtsI18n.tr("gtnhrts.action.fetching_ae2", "Fetching materials from AE2 Wireless Terminal");
         }

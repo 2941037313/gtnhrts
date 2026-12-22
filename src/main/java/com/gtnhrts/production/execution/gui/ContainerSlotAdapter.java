@@ -96,7 +96,30 @@ public final class ContainerSlotAdapter {
         }
     }
 
-    private ContainerSlotAdapter() {}
+    ContainerSlotAdapter() {}
+
+    // AE terminals also expose unrelated slots (magnet, trash, view cells, upgrades).
+    // Only publish a complete, unambiguous matrix. Its inventory indices define recipe order.
+    void inspectAeSlots(List<Slot> nonPlayer) {
+        playerSlots.removeIf(s -> "appeng.container.slot.SlotDisabled".equals(s.getClass().getName()));
+        Slot[] matrix = new Slot[9];
+        Slot result = null;
+        for (Slot s : nonPlayer) {
+            String type = s.getClass().getName();
+            if ("appeng.container.slot.SlotCraftingMatrix".equals(type)) {
+                int index = s.getSlotIndex();
+                if (index < 0 || index >= matrix.length || matrix[index] != null) return;
+                matrix[index] = s;
+            } else if ("appeng.container.slot.SlotCraftingTerm".equals(type)) {
+                if (result != null) return;
+                result = s;
+            }
+        }
+        if (result == null) return;
+        for (Slot s : matrix) if (s == null) return;
+        java.util.Collections.addAll(craftGridSlots, matrix);
+        craftResultSlot = result;
+    }
 
     public static ContainerSlotAdapter inspect(Container container, WorldStation station, TileEntity te) {
         ContainerSlotAdapter adapter = new ContainerSlotAdapter();
@@ -118,6 +141,12 @@ public final class ContainerSlotAdapter {
 
         // 同种原料或空位都先用主背包，避免自动合成来回搬动快捷栏工具。
         adapter.playerSlots.sort(Comparator.comparingInt(s -> s.getSlotIndex() < 9 ? 1 : 0));
+
+        if (UnifiedStorageBridge.isAe2MonitorableContainer(container)) {
+            adapter.inspectAeSlots(nonPlayer);
+            return adapter;
+        }
+        if (station != null && station.isAeCraftingStation()) return adapter;
 
         // 1. 玩家自身背包 2x2 容器
         if (container instanceof ContainerPlayer) {

@@ -40,6 +40,65 @@ class WorkAreaPermissionsTest {
     }
 
     @Test
+    void linkedWirelessDepositDoesNotRequireAnInventoryMirrorAndHonorsRestrictions() {
+        var wct = WorldStation.AE2_WIRELESS_POS;
+        access.setFilterMode(StorageFilterMode.WHITELIST);
+        access.setAllowAe2WirelessInWhitelistMode(true);
+        assertTrue(registry.getStorageContentsSnapshot().isEmpty());
+        assertTrue(registry.acceptsTerminalDeposit(wct, a, true));
+        assertFalse(registry.acceptsTerminalDeposit(wct, a, false));
+        assertFalse(registry.acceptsTerminalDeposit(new BlockPos3(1, WorldStation.VIRTUAL_BACKPACK_Y, 0), a, true));
+        access.setAllowAe2WirelessInWhitelistMode(false);
+        assertFalse(registry.acceptsTerminalDeposit(wct, a, true));
+        access.setAllowAe2WirelessInWhitelistMode(true);
+        registry.markStorageReadOnlyForDeposit(wct);
+        assertFalse(registry.acceptsTerminalDeposit(wct, a, true));
+    }
+
+    @Test
+    void scanningCraftingTerminalKeepsOneStockEndpointAndOneGrid() {
+        access.setMachineMode(MachineMode.BLACKLIST);
+        access.setFilterMode(StorageFilterMode.BLACKLIST);
+        var terminal = WorldStation.aeTerminal(b, "AE2", true);
+        registry.registerScannedTile(terminal, null, a);
+        registry.registerScannedTile(terminal, null, a);
+        assertSame(terminal, registry.getStationAt(b));
+        assertEquals(List.of(terminal), registry.getStationsOfType(StationType.STORAGE));
+        var grids = registry.getStationsOfType(StationType.CRAFTING_STATION);
+        assertEquals(1, grids.size());
+        assertTrue(grids.get(0).isAeCraftingStation());
+        access.setMachineRule(b, MachineRule.BLACKLIST);
+        assertTrue(registry.getStationsOfType(StationType.CRAFTING_STATION).isEmpty());
+        assertSame(terminal, registry.getStationAt(b));
+    }
+
+    @Test
+    void terminalCraftingViewRespectsStorageAndMachineAccess(@TempDir Path dir) {
+        var rules = StorageAccessConfig.createIsolatedForTest(dir.resolve("ae.properties").toFile());
+        rules.setMachineMode(MachineMode.BLACKLIST);
+        rules.setFilterMode(StorageFilterMode.BLACKLIST);
+        var wired = WorldStation.aeTerminal(b, "AE2", true);
+        assertEquals(StationType.STORAGE, wired.type);
+        assertNull(WorldStation.aeTerminal(a, "ME", false).craftingView());
+        assertNull(WorldStation.storage(a, "Chest").craftingView());
+        var grid = wired.craftingView();
+        assertEquals(StationType.CRAFTING_STATION, grid.type);
+        assertTrue(rules.isPublicStationPermitted(grid, a));
+        rules.setMachineRule(b, MachineRule.BLACKLIST);
+        assertFalse(rules.isPublicStationPermitted(grid, a));
+        assertTrue(rules.isPublicStationPermitted(wired, a));
+        rules.setMachineRule(b, MachineRule.DEFAULT);
+        rules.setTransferMode(b, TransferMode.FETCH_ONLY);
+        assertFalse(rules.isPublicStationPermitted(grid, a));
+        var portable = WorldStation.aeTerminal(WorldStation.AE2_WIRELESS_POS, "WCT", true).craftingView();
+        rules.setFilterMode(StorageFilterMode.WHITELIST);
+        rules.setAllowAe2WirelessInWhitelistMode(false);
+        assertFalse(rules.isPublicStationPermitted(portable, a));
+        rules.setAllowAe2WirelessInWhitelistMode(true);
+        assertTrue(rules.isPublicStationPermitted(portable, a));
+    }
+
+    @Test
     void areaWhitelistAddsDiscoveredDevicesOnceAndKeepsProtection(@TempDir Path dir) {
         var path = dir.resolve("areas.properties").toFile();
         var rules = StorageAccessConfig.createIsolatedForTest(path);

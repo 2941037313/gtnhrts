@@ -40,6 +40,19 @@ class BulkTankSupplyTest {
         assertFalse(FluidGuiHelper.canAbsorbSurplusInTank(true, true, 16000, 6000, 32000, 0));
     }
 
+    @Test void preHatchDecantSkipsWhenSolidLimitedTankCoversHatchAndRemainingStages() {
+        // 4连工业高炉 2 号仓：本仓需 16,000 L，HV 仓容 24,000 L / EV 仓容 32,000 L，量子缸余 64,000 L，第二批还需 32,000 L
+        assertTrue(FluidGuiHelper.shouldSkipPreHatchDecant(false, true, false, 16000, 24000, 64000, 64000, 32000));
+        assertTrue(FluidGuiHelper.shouldSkipPreHatchDecant(false, true, false, 16000, 32000, 64000, 64000, 32000));
+        // 若输入仓容量极大（如 64,000 L），一次倒光会饿死第二批 32,000 L -> 必须分装
+        assertFalse(FluidGuiHelper.shouldSkipPreHatchDecant(false, true, false, 16000, 64000, 64000, 64000, 32000));
+        // 纯流体或多流体配方 -> 不可跳过分装
+        assertFalse(FluidGuiHelper.shouldSkipPreHatchDecant(false, false, false, 16000, 24000, 64000, 64000, 32000));
+        assertFalse(FluidGuiHelper.shouldSkipPreHatchDecant(false, true, true, 16000, 24000, 64000, 64000, 32000));
+        // 已有 <= 分配量的小容器 -> 直接跳过分装
+        assertTrue(FluidGuiHelper.shouldSkipPreHatchDecant(true, false, true, 16000, 64000, 64000, 64000, 32000));
+    }
+
     @Test void assemblerReturnsTheVerifiedSurplusBeforeReleasingTheStation() {
         var assembler = WorldStation.gtMachine(new BlockPos3(3492, 63, 675), "gt.recipe.assembler", "Assembler II", 2, 101, 3);
         var wire = ItemKey.of("test:fine_wire");

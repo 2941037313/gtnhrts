@@ -1,8 +1,10 @@
 package com.gtnhrts.production.recipe;
 
+import com.gtnhrts.world.BlockPos3;
 import com.gtnhrts.world.WorldStation;
 
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 
 public final class StageMetrics {
@@ -12,6 +14,56 @@ public final class StageMetrics {
     static final int MAX_FLUID_CHUNK_MB = 16000;
     /** 将重复的固体加工阶段合并为单次批量运行，单阶段最多合并 4 整组（256 个物品）。 */
     static final int MAX_SOLID_CONSOLIDATED_ITEMS = 256;
+
+    /** 固体共用、单一流体按整桶消耗时，各炉可以从同一条总线领取完整批次。 */
+    public static boolean canShareBlastFeed(RecipeStep recipe) {
+        if (!"gt.recipe.blastfurnace".equals(recipe.machineId) || recipe.hasChancedInputs()
+                || recipe.outputChance < 10000 || recipe.producesFluid() || !recipe.controllerItems().isEmpty()
+                || recipe.inventoryOnlyContainer() != null) return false;
+        boolean solid = false, fluid = false;
+        for (var input : recipe.inputs) {
+            if (input.isProgrammedCircuit) continue;
+            if (input.nonConsumed || input.alternatives.isEmpty() || input.count <= 0) return false;
+            if (input.alternatives.get(0).isFluid()) {
+                if (fluid || input.count % 1000 != 0) return false;
+                fluid = true;
+            } else {
+                solid = true;
+            }
+        }
+        return solid && fluid;
+    }
+
+    /** 控制器均分批次，同一物理仓的所有控制器合用一次仓容。按最先装满的仓限制整组波次。 */
+    static int inputFluidLimit(RecipeStep recipe, WorldStation station, List<WorldStation> stations, int perBatch) {
+        if (station == null) return MAX_FLUID_CHUNK_MB;
+        int single = station.inputFluidVolume(MAX_FLUID_CHUNK_MB);
+        if (perBatch <= 0 || !station.isBlastFurnace() || station.inputBuses.size() != 1
+                || station.inputHatches.size() != 1 || !canShareBlastFeed(recipe)) return single;
+        var slots = machineSlots(recipe);
+        Map<BlockPos3, Integer> controllers = new LinkedHashMap<>();
+        Map<BlockPos3, Integer> capacities = new LinkedHashMap<>();
+        int members = 0;
+        for (var peer : stations) {
+            if (!peer.isBlastFurnace() || !peer.inputBuses.equals(station.inputBuses)
+                    || !peer.machineId.equals(station.machineId)
+                    || !peer.supportsMachine(recipe.machineId, recipe.minTier, recipe.requiredHeat, recipe.requiresCleanroom)
+                    || !peer.supportsCircuit(recipe.requiredCircuit) || !slots.fits(peer, recipe)) continue;
+            int capacity = peer.inputFluidVolume(0);
+            if (peer.inputHatches.size() != 1 || capacity <= 0) return single;
+            var hatch = peer.inputHatches.get(0);
+            controllers.merge(hatch, 1, Integer::sum);
+            capacities.merge(hatch, capacity, Math::min);
+            members++;
+        }
+        if (controllers.size() < 2) return single;
+        int rounds = Integer.MAX_VALUE;
+        for (var entry : controllers.entrySet()) {
+            rounds = Math.min(rounds, capacities.get(entry.getKey()) / perBatch / entry.getValue());
+        }
+        return Math.max(single, (int) Math.min(Integer.MAX_VALUE, (long) rounds * members * perBatch));
+    }
+
     /** 手工合成每趟最多带每种普通材料一组。不可堆叠的桶由专用分波规则处理。 */
     static int handCraftWaveBatches(RecipeStep recipe) {
         if (!recipe.isCraftingRecipe()) return Integer.MAX_VALUE;

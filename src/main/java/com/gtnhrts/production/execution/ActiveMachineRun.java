@@ -6,6 +6,7 @@ import com.gtnhrts.production.execution.actions.MachineProcessAction;
 import com.gtnhrts.production.lines.AdaptiveHarvestTracker;
 import com.gtnhrts.production.lines.MachineIoProgress;
 import com.gtnhrts.production.lines.ProductionLine;
+import com.gtnhrts.production.lines.ProductionLineRecipeBridge;
 import com.gtnhrts.production.lines.VirtualMachineShadow;
 import com.gtnhrts.production.lines.VirtualMachineShadowManager;
 import com.gtnhrts.production.recipe.ItemKey;
@@ -40,6 +41,21 @@ public final class ActiveMachineRun {
     public final List<ItemKey> catalystsLoaded = new ArrayList<>();
     // 投料和收料是不同的动作，模具位置必须跟着工序保存。
     public final Map<ItemKey, BlockPos3> catalystBuses = new LinkedHashMap<>();
+    private boolean initialSolidsChecked;
+
+    /** 首次装机才扣减已有原料。补投、暂停恢复和重新开窗都沿用同一本账。 */
+    public boolean creditInitialSolids(Map<ItemKey, Integer> present) {
+        if (initialSolidsChecked || loadedOnce || usesExternalInput()) return false;
+        initialSolidsChecked = true;
+        boolean credited = false;
+        for (var entry : remainingItemsToLoad.entrySet()) {
+            int count = Math.min(entry.getValue(), present.getOrDefault(entry.getKey(), 0));
+            if (count <= 0) continue;
+            entry.setValue(entry.getValue() - count);
+            credited = true;
+        }
+        return credited;
+    }
 
     /** 投料前用实际手里的物品查询熔炉。GT 熔炉会把烧炼产物做一次矿辞统一。 */
     public String smeltingMismatch(ItemStack input) {
@@ -396,6 +412,19 @@ public final class ActiveMachineRun {
 
     public boolean usesExternalOutput() {
         return usesMachineIo() && !boundLine.outputPorts.isEmpty();
+    }
+
+    /** 只绑定出料口时，必须先看过旧货，才允许直接向机器投第一批料。 */
+    public boolean needsOutputCheckBeforeDirectLoad() {
+        return usesExternalOutput() && !usesExternalInput() && !loadedOnce && baselineOutputSnapshot.isEmpty();
+    }
+
+    /** 直投机器没有输入箱的搬运回执，按机器已确认的每种原料数量核算完整批次。 */
+    public int batchesAvailableForHarvest() {
+        if (!usesMachineIo()) return stage.batches;
+        if (usesExternalInput()) return fedShadowBatches;
+        return ProductionLineRecipeBridge.LineExecutionPolicy.computeFullyFedBatches(
+                stage.batches, stage.consumedInputs, remainingItemsToLoad, remainingFluidsToLoad);
     }
 
     public MachineIoProgress machineIo() {

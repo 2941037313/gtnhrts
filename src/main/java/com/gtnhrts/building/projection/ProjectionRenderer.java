@@ -106,6 +106,32 @@ public final class ProjectionRenderer {
     private int cachedHoverDamage = Integer.MIN_VALUE;
     private BlockState cachedHoverBlockState;
 
+    private record LocatedMark(int worldId, int dimension, String key, PassiveBlacklistStore.Region bounds,
+                               boolean allowed, long until) {}
+    private static LocatedMark located;
+
+    public static boolean isLocated(Minecraft mc, String key) {
+        return located != null && mc.theWorld != null && located.worldId == System.identityHashCode(mc.theWorld)
+                && located.dimension == ProjectionManager.dimensionOf(mc.theWorld)
+                && Minecraft.getSystemTime() < located.until && located.key.equals(key);
+    }
+
+    public static void clearLocatedMark() {
+        located = null;
+    }
+
+    public static void locate(Minecraft mc, String key, PassiveBlacklistStore.Region bounds, boolean allowed) {
+        if (mc.theWorld == null || mc.thePlayer == null) return;
+        located = new LocatedMark(System.identityHashCode(mc.theWorld), ProjectionManager.dimensionOf(mc.theWorld),
+                key, bounds, allowed, Minecraft.getSystemTime() + 20000L);
+        var player = mc.thePlayer;
+        var aim = com.gtnhrts.navigation.api.Rotation.lookAt(player.posX, player.posY + player.getEyeHeight(),
+                player.posZ, (bounds.minX + bounds.maxX + 1) * .5, (bounds.minY + bounds.maxY + 1) * .5,
+                (bounds.minZ + bounds.maxZ + 1) * .5);
+        player.rotationYaw = player.prevRotationYaw = aim.yaw;
+        player.rotationPitch = player.prevRotationPitch = aim.pitch;
+    }
+
     @SubscribeEvent
     public void onRenderWorldLast(RenderWorldLastEvent event) {
         Minecraft mc = Minecraft.getMinecraft();
@@ -295,7 +321,9 @@ public final class ProjectionRenderer {
                 && toolPreviewKind != ProjectionMath.ToolPreviewKind.PLACEMENT_CYAN
                 && hasToolHoverSolid);
 
-        boolean showAccess = com.gtnhrts.RtsConfig.showAccessOverlay;
+        if (located != null && (located.worldId != worldId || located.dimension != activeDim
+                || Minecraft.getSystemTime() >= located.until)) located = null;
+        boolean showAccess = located == null && com.gtnhrts.RtsConfig.showAccessOverlay;
         List<DemolitionManager.DemolitionTarget> demolitions = this.frameDemolitions;
         DemolitionManager.get().copyTargetsTo(activeDim, demolitions);
         if (showAccess) refreshAccessOverlay(machines);
@@ -305,7 +333,7 @@ public final class ProjectionRenderer {
                         ? activeWorkAreas : List.of();
 
         if (projections.isEmpty() && hoverPreviewPos == null && activeMbPreview == null && !hasToolOverlay
-                && demolitions.isEmpty()
+                && demolitions.isEmpty() && located == null
                 && (!showAccess || (passiveOverlay.isEmpty() && deniedOverlay.isEmpty() && allowedOverlay.isEmpty()))
                 && workAreas.isEmpty() && productionLines.isEmpty() && machineIo == null && unified == null) {
             return;
@@ -631,6 +659,20 @@ public final class ProjectionRenderer {
         }
         tess.draw();
 
+        if (located != null) {
+            PassiveBlacklistStore.Region r = located.bounds;
+            float red = located.allowed ? 0.15F : 1F, green = located.allowed ? 1F : 0.18F;
+            GL11.glDisable(GL11.GL_DEPTH_TEST);
+            tess.startDrawingQuads();
+            addFilledBox(tess, r.minX - .04, r.minY - .04, r.minZ - .04,
+                    r.maxX + 1.04, r.maxY + 1.04, r.maxZ + 1.04, red, green, .32F, (float) (.08 + .08 * pulse));
+            tess.draw();
+            GL11.glLineWidth(3F);
+            tess.startDrawing(GL11.GL_LINES);
+            addWireBox(tess, r.minX - .04, r.minY - .04, r.minZ - .04,
+                    r.maxX + 1.04, r.maxY + 1.04, r.maxZ + 1.04, red, green, .32F, 1F);
+            tess.draw();
+        }
         GL11.glDepthMask(true);
         GL11.glPopAttrib();
         GL11.glPopMatrix();

@@ -9,7 +9,6 @@ import com.gtnhrts.production.execution.HeadlessContainerHelper;
 import com.gtnhrts.production.execution.ProductionInventory;
 import com.gtnhrts.production.execution.ProductionJob.FluidContainerReservationPolicy;
 import com.gtnhrts.production.execution.TankContainerFill;
-import com.gtnhrts.production.execution.TaskManager;
 import com.gtnhrts.production.execution.gui.ContainerSlotAdapter;
 import com.gtnhrts.production.execution.gui.GuiClickDriver;
 import com.gtnhrts.production.recipe.ItemKey;
@@ -113,8 +112,21 @@ final class TankDecantAction implements IExecutionStep {
         return count;
     }
 
+    private boolean isEmptyDecantCell(ItemStack stack) {
+        if (stack == null || stack.stackSize <= 0) return false;
+        return ItemKeyAdapter.isEmptyUniversalFluidCell(stack)
+                || (ItemKeyAdapter.stackMatches(stack, empty) && ItemKeyAdapter.isEmptyFluidContainer(stack));
+    }
+
     private int usableCells(Minecraft mc) {
-        return Math.max(0, ProductionInventory.countSolidIncludingCursor(mc, empty) - reservedCells);
+        if (mc == null || mc.thePlayer == null || mc.thePlayer.inventory == null) return 0;
+        int sum = 0;
+        for (ItemStack st : ProductionInventory.slots(mc.thePlayer.inventory.mainInventory)) {
+            if (isEmptyDecantCell(st)) sum += st.stackSize;
+        }
+        ItemStack cursor = mc.thePlayer.inventory.getItemStack();
+        if (isEmptyDecantCell(cursor)) sum += cursor.stackSize;
+        return Math.max(0, sum - reservedCells);
     }
 
     private static boolean permitted(BlockPos3 p) {
@@ -232,9 +244,8 @@ final class TankDecantAction implements IExecutionStep {
                 if (index < 0) return fail(mc, "待分装的储罐已变化");
                 hotbar = index;
                 if (index >= 9) {
-                    hotbar = 8;
-                    while (hotbar >= 0 && TaskManager.isReservedProductionHotbarSlot(hotbar)) hotbar--;
-                    if (hotbar < 0 || !HeadlessContainerHelper.swapMainInventoryToHotbar(mc, index, hotbar)) {
+                    // 由公共换槽入口保护玩家原有物品，快捷栏全满时由 TaskManager 暂停并等待空位。
+                    if (!HeadlessContainerHelper.swapMainInventoryToHotbar(mc, index, 8)) {
                         return fail(mc, "无法安全切换储罐");
                     }
                     hotbar = player.inventory.currentItem;
@@ -314,8 +325,7 @@ final class TankDecantAction implements IExecutionStep {
                 if (!inserted) {
                     if (in.getHasStack() || out.getHasStack()) return fail(mc, "临时储罐内已有其他物品");
                     for (var source : slots.playerSlots) {
-                        if (!source.getHasStack() || !ItemKeyAdapter.stackMatches(source.getStack(), empty)
-                                || !ItemKeyAdapter.isEmptyFluidContainer(source.getStack())) continue;
+                        if (!source.getHasStack() || !isEmptyDecantCell(source.getStack())) continue;
                         quantity = Math.min(quantity, Math.min(usableCells(mc), source.getStack().stackSize));
                         if (quantity <= 0) return fail(mc, "没有可用于分装的空单元");
                         clicks.enqueueMoveExact(window, source, in, quantity);
@@ -363,8 +373,7 @@ final class TankDecantAction implements IExecutionStep {
                 int cellSlot = -1;
                 for (int i = 0; i < ProductionInventory.limit(inventory); i++) {
                     ItemStack st = inventory[i];
-                    if (st != null && st.stackSize > 0 && ItemKeyAdapter.stackMatches(st, empty)
-                            && ItemKeyAdapter.isEmptyFluidContainer(st)) {
+                    if (isEmptyDecantCell(st)) {
                         cellSlot = i;
                         break;
                     }
@@ -379,9 +388,7 @@ final class TankDecantAction implements IExecutionStep {
                     return fail(mc, "没有可用于分装的空单元");
                 }
                 if (cellSlot >= 9) {
-                    int targetBar = 8;
-                    while (targetBar >= 0 && TaskManager.isReservedProductionHotbarSlot(targetBar)) targetBar--;
-                    if (targetBar < 0 || !HeadlessContainerHelper.swapMainInventoryToHotbar(mc, cellSlot, targetBar)) {
+                    if (!HeadlessContainerHelper.swapMainInventoryToHotbar(mc, cellSlot, 8)) {
                         return fail(mc, "无法将空单元切到快捷栏");
                     }
                     standaloneCooldown = 2;

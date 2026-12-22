@@ -979,6 +979,12 @@ public final class StorageAccessConfig {
         if (st == null || st.pos == null) return Access.UNKNOWN;
         // 禁止存、取的箱子仍可被发现并重新设置。取放另由 isStorageReadable/Writable 处理。
         if (st.type == StationType.STORAGE) return storageAccess(st.pos, feet, null);
+        if (st.isAeCraftingStation()) {
+            Access storage = storageAccess(st.pos, feet, null);
+            if (storage != Access.ALLOWED) return storage;
+            if (!isStorageReadable(st.pos, feet) || !isStorageWritable(st.pos, feet)) return Access.TRANSFER_DISABLED;
+            if (st.isWirelessCraftingStation()) return Access.ALLOWED;
+        }
         if (st.type == StationType.PRODUCTION_LINE) {
             for (ProductionLine line : ProductionLineStore.get().getAllLines()) {
                 if (line.virtualStationMachineId().equals(st.machineId) && line.getAnchorPos().equals(st.pos)) {

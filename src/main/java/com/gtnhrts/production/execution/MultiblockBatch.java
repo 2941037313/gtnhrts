@@ -2,6 +2,7 @@ package com.gtnhrts.production.execution;
 
 import com.gtnhrts.production.recipe.ItemKey;
 import com.gtnhrts.production.recipe.ProductionPlan;
+import com.gtnhrts.production.recipe.StageMetrics;
 import com.gtnhrts.world.BlockPos3;
 import com.gtnhrts.world.WorldStation;
 
@@ -18,6 +19,9 @@ public final class MultiblockBatch {
     public final List<BlockPos3> hatches;
     public final List<BlockPos3> outputs;
     private final Map<BlockPos3, Map<ItemKey, Integer>> remaining = new LinkedHashMap<>();
+    private final ItemKey sharedFeedFluid;
+    private final int fluidPerBatch;
+    private int spareFeedMb;
 
     static boolean canSplitInputs(ProductionPlan.PlannedStage stage) {
         return stage.batches > 0 && !stage.recipe.hasChancedInputs() && stage.requiredTools.isEmpty() && stage.recipe.controllerItems().isEmpty()
@@ -71,6 +75,45 @@ public final class MultiblockBatch {
         outputBuses = List.copyOf(itemOutputs);
         hatches = List.copyOf(fluids);
         outputs = List.copyOf(drains);
+        // 只有每台炉都能拿到同一份固体时，才可以让已注液的炉代做另一仓的整批任务。
+        boolean shared = split && buses.size() == 1 && hatches.size() > 1
+                && StageMetrics.canShareBlastFeed(stage.recipe) && ActiveMachineRun.hasSolidBatchLimit(stage)
+                && stage.consumedInputs.keySet().stream().filter(ItemKey::isFluid).count() == 1
+                && members.stream().allMatch(m -> m.isBlastFurnace() && m.inputBuses.equals(buses)
+                        && m.inputHatches.size() == 1);
+        sharedFeedFluid = shared ? stage.consumedInputs.keySet().stream().filter(ItemKey::isFluid)
+                .findFirst().orElse(null) : null;
+        fluidPerBatch = sharedFeedFluid == null ? 0 : stage.consumedInputs.get(sharedFeedFluid) / stage.batches;
+    }
+
+    public boolean canShareFeed(ItemKey key) {
+        return fluidPerBatch > 0 && sharedFeedFluid.equals(key);
+    }
+
+    public int shareableExtra(ItemKey key, int quota, int transfer) {
+        return canShareFeed(key) && transfer > quota ? (transfer - quota) / fluidPerBatch * fluidPerBatch : 0;
+    }
+
+    /** 按背包实扣记账。先保留各仓配额，只有确实多注入的整批量可以在分装失败前改派。 */
+    public int confirmPour(BlockPos3 hatch, ItemKey key, int outstanding, int poured) {
+        int quota = limit(hatch, key, outstanding);
+        if (quota <= 0 || poured <= 0) return 0;
+        int credited = Math.min(poured, quota);
+        accepted(hatch, key, credited);
+        int extra = shareableExtra(key, credited, poured);
+        if (extra > 0) {
+            spareFeedMb = (int) Math.min(outstanding - credited, (long) spareFeedMb + extra);
+        }
+        return credited;
+    }
+
+    /** 仅在当前仓无法直灌时改派。物理注入记录仍留在原仓，不能再次抵扣或挪给下一工序。 */
+    public int reassignToFedFurnaces(BlockPos3 hatch, ItemKey key, int outstanding) {
+        if (!canShareFeed(key) || spareFeedMb <= 0) return 0;
+        int amount = Math.min(spareFeedMb, limit(hatch, key, outstanding)) / fluidPerBatch * fluidPerBatch;
+        accepted(hatch, key, amount);
+        spareFeedMb -= amount;
+        return amount;
     }
 
     public WorldStation owner(BlockPos3 port) {

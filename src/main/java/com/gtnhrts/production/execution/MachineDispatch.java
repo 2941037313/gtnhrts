@@ -69,7 +69,8 @@ final class MachineDispatch {
         return StorageAccessConfig.get().isPublicStationPermitted(ws, feet);
     }
 
-    private final Map<BlockPos3, Long> retryAfter = new HashMap<>();
+    private record Deferred(long until, String reason) {}
+    private final Map<BlockPos3, Deferred> retryAfter = new HashMap<>();
     private long tick;
     boolean waitingForPeer;
     private ProductionPlan.PlannedStage blockedStage;
@@ -78,9 +79,9 @@ final class MachineDispatch {
 
     TaskReport waitReport(String target, int stages, long remaining, boolean timedOut) {
         if (blockedStage == null || blockedCandidate == null) return null;
-        boolean cooldown = retryAfter.containsKey(blockedCandidate.pos);
-        String reason = blockedByPort ? RtsI18n.zhEn("共用的输入或输出端口仍被占用", "A shared input or output port is occupied")
-                : cooldown ? RtsI18n.zhEn("机器刚刚交互失败，正在等待重试", "Waiting to retry a machine interaction")
+        var deferred = retryAfter.get(blockedCandidate.pos);
+        String reason = deferred != null ? deferred.reason()
+                : blockedByPort ? RtsI18n.zhEn("共用的输入或输出端口仍被占用", "A shared input or output port is occupied")
                 : RtsI18n.zhEn("可用机器仍有运行信号", "Compatible machine still signals activity");
         String hint = blockedByPort ? RtsI18n.zhEn("核对共墙控制器和总线绑定，检查并联机器是否还在工作",
                 "Check shared controller and bus bindings and other active machines")
@@ -97,11 +98,17 @@ final class MachineDispatch {
         waitingForPeer = false;
         blockedStage = null;
         blockedCandidate = null;
-        retryAfter.values().removeIf(until -> until <= now);
+        retryAfter.values().removeIf(wait -> wait.until() <= now);
     }
 
-    void defer(BlockPos3 pos) {
-        retryAfter.put(pos, tick + 60);
+    void defer(BlockPos3 pos, long failureTick, String reason) {
+        // 多联机器逐个开窗核对可能已超过 60 tick。退避从发现占用开始。
+        retryAfter.put(pos, new Deferred(failureTick + 60, reason));
+    }
+
+    long retryDelay(BlockPos3 pos) {
+        var deferred = retryAfter.get(pos);
+        return deferred == null ? 0L : Math.max(0L, deferred.until() - tick);
     }
 
     /** 只在写故障报告时展开，标明是哪台控制器占用了共用端口。 */
@@ -117,7 +124,7 @@ final class MachineDispatch {
             if (!station.pos.equals(blockedCandidate.pos) && !usesOccupiedPort(station, ports)) continue;
             BlockPos3 p = station.getTelemetryPos();
             text.append("\n  控制器=").append(station.pos).append(" 任务占用=").append(isOccupied(station.pos))
-                    .append(" 退避剩余tick=").append(Math.max(0L, retryAfter.getOrDefault(station.pos, tick) - tick));
+                    .append(" 退避剩余tick=").append(retryDelay(station.pos));
             if (world != null && world.blockExists(p.x, p.y, p.z)) {
                 var tile = world.getTileEntity(p.x, p.y, p.z);
                 if (tile instanceof gregtech.api.interfaces.tileentity.IGregTechTileEntity gt) {

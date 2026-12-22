@@ -478,18 +478,100 @@ public final class FluidGuiHelper {
         return (totalAvailableFluidMb - transferMb) >= Math.max(0L, otherPendingNeedMb);
     }
 
-    private static long remainingOtherFluidDemandMb(ActiveMachineRun run, String fluidName, int currentHatchNeedMb) {
+    /**
+     * 开仓前的分装预检策略：
+     * 若背包已有不超本仓配额的容器，或在固体限产单流体配方下按仓容量直接灌满后剩余流体仍够后续仓位/工序，
+     * 则跳过落地分装，直接走去开仓灌液。
+     */
+    public static boolean shouldSkipPreHatchDecant(boolean hasExactOrSmallerContainer,
+                                                   boolean solidLimited,
+                                                   boolean multipleFluids,
+                                                   int assignedMb,
+                                                   int hatchCapacityMb,
+                                                   int carrierFluidMb,
+                                                   long totalAvailableFluidMb,
+                                                   long otherPendingNeedMb) {
+        if (hasExactOrSmallerContainer) return true;
+        if (carrierFluidMb <= 0 || hatchCapacityMb <= 0) return false;
+        int transferMb = Math.min(carrierFluidMb, hatchCapacityMb);
+        if (transferMb <= assignedMb) return true;
+        return canAbsorbSurplusInTank(solidLimited, multipleFluids, transferMb, assignedMb,
+                totalAvailableFluidMb, otherPendingNeedMb);
+    }
+
+    /**
+     * 在走去独立输入仓之前，结合背包现有流体容器与 {@link #canAbsorbSurplusInTank} 判断能否直接供液而无需落地分装。
+     */
+    public static boolean canSupplyHatchDirectlyWithoutDecant(Minecraft mc,
+                                                              String fluidName,
+                                                              int assignedMb,
+                                                              int hatchCapacityMb,
+                                                              Map<ItemKey, Integer> reservedSolidItems,
+                                                              ActiveMachineRun run) {
+        if (mc == null || mc.thePlayer == null || mc.thePlayer.inventory == null
+                || fluidName == null || fluidName.isEmpty() || assignedMb <= 0) {
+            return false;
+        }
+        java.util.List<ItemStack> mainSlots = ProductionInventory.slots(mc.thePlayer.inventory.mainInventory);
+        java.util.Map<ItemKey, Integer> invTotals = new java.util.LinkedHashMap<>();
+        if (reservedSolidItems != null && !reservedSolidItems.isEmpty()) {
+            for (ItemStack pst : mainSlots) {
+                if (pst == null || pst.stackSize <= 0) continue;
+                ItemKey pk = ItemKeyAdapter.fromStack(pst);
+                if (pk != null) invTotals.merge(pk, pst.stackSize, Integer::sum);
+            }
+        }
+        long totalPourableFluidMb = 0L;
+        List<Integer> oversizedAmounts = new ArrayList<>(2);
+        for (ItemStack stack : mainSlots) {
+            if (stack == null || stack.stackSize <= 0 || !ItemKeyAdapter.canSupplyMachineFluid(stack)) continue;
+            FluidStack held = ItemKeyAdapter.getContainedFluid(stack);
+            if (held == null || held.getFluid() == null || held.amount <= 0
+                    || !held.getFluid().getName().equalsIgnoreCase(fluidName)) continue;
+            int usable = stack.stackSize;
+            if (!invTotals.isEmpty()) {
+                ItemKey pk = ItemKeyAdapter.fromStack(stack);
+                usable = ProductionJob.FluidContainerReservationPolicy.computeMaxPourableFromSlot(
+                        stack.stackSize, countMatchingItemsInMap(invTotals, pk),
+                        ProductionJob.FluidContainerReservationPolicy.countMatchingSolidReservation(reservedSolidItems, pk));
+            }
+            if (usable <= 0) continue;
+            if (held.amount <= assignedMb) return true;
+            totalPourableFluidMb += (long) held.amount * usable;
+            oversizedAmounts.add(held.amount);
+        }
+        for (int carrierMb : oversizedAmounts) {
+            if (fitsHatchDemand(run, fluidName, assignedMb, hatchCapacityMb, carrierMb, totalPourableFluidMb)) return true;
+        }
+        return false;
+    }
+
+    /** 开仓前用容量上限，开仓后用同步的实际空余量。两处使用相同的整批和后续工序预留规则。 */
+    public static boolean fitsHatchDemand(ActiveMachineRun run, String fluidName, int needMb,
+                                          int roomMb, int carrierMb, long availableMb) {
+        if (run == null || fluidName == null || needMb <= 0 || roomMb <= 0 || carrierMb <= 0) return false;
+        int transfer = Math.min(roomMb, carrierMb);
+        boolean multiple = run.stage.consumedInputs.keySet().stream().filter(ItemKey::isFluid).limit(2).count() > 1;
+        return shouldSkipPreHatchDecant(carrierMb <= needMb, run.hasSolidBatchLimit(), multiple, needMb,
+                roomMb, carrierMb, availableMb, remainingOtherFluidDemandMb(run, fluidName, needMb, transfer));
+    }
+
+    /** 只扣除本仓能代做的整批需求。其他工序的预留必须始终留在背包中。 */
+    private static long remainingOtherFluidDemandMb(ActiveMachineRun run, String fluidName,
+                                                     int currentHatchNeedMb, int transferMb) {
         if (run == null || fluidName == null) return 0L;
         String lower = fluidName.toLowerCase(java.util.Locale.ROOT);
         long stageTotal = 0L;
+        int shareable = 0;
         for (Map.Entry<ItemKey, Integer> entry : run.remainingFluidsToLoad.entrySet()) {
             ItemKey key = entry.getKey();
             int val = entry.getValue() == null ? 0 : entry.getValue();
             if (key != null && key.isFluid() && val > 0 && lower.equalsIgnoreCase(key.getFluidName())) {
                 stageTotal += val;
+                if (run.parallel != null) shareable = run.parallel.shareableExtra(key, currentHatchNeedMb, transferMb);
             }
         }
-        long otherHatches = Math.max(0L, stageTotal - Math.max(0, currentHatchNeedMb));
+        long otherHatches = Math.max(0L, stageTotal - Math.max(0, currentHatchNeedMb) - shareable);
         long otherStages = Math.max(0, run.sharedFluidDemandMb.getOrDefault(lower, 0));
         return otherHatches + otherStages;
     }
@@ -533,7 +615,6 @@ public final class FluidGuiHelper {
                 if (usable > 0) totalPourableFluidMb += (long) pfs.amount * usable;
             }
         }
-        long otherPendingNeedMb = remainingOtherFluidDemandMb(run, fluidName, needMb);
         for (Slot s : slots.playerSlots) {
             ItemStack st = s.getStack();
             if (st == null || st.stackSize <= 0) continue;
@@ -558,8 +639,7 @@ public final class FluidGuiHelper {
                 if (bulk || (run != null && run.parallel != null) || (multipleFluids && !bounded)) {
                     int transfer = Math.min(fs.amount, room);
                     if (transfer > needMb) {
-                        boolean absorbable = canAbsorbSurplusInTank(bounded, multipleFluids, transfer, needMb,
-                                totalPourableFluidMb, otherPendingNeedMb);
+                        boolean absorbable = fitsHatchDemand(run, fluidName, needMb, room, fs.amount, totalPourableFluidMb);
                         if (!absorbable) {
                             boolean single = run.boundLine == null && run.assignedStation != null
                                     && run.assignedStation.type == com.gtnhrts.world.StationType.GT_SINGLEBLOCK;

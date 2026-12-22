@@ -823,12 +823,18 @@ public final class TaskManager {
         if (item == null) return false;
         StationRegistry registry = StationRegistry.get();
         BlockPos3 feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
+        registry.refreshWireless(mc.thePlayer, feet);
         var snapshot = registry.getStorageContentsSnapshot();
         var choices = new java.util.ArrayList<StationRegistry.StorageSelector.DepositCandidate>();
         for (WorldStation storage : registry.getStationsOfType(StationType.STORAGE)) {
             BlockPos3 pos = storage.pos;
             if (!registry.acceptsTerminalDeposit(pos, feet) || BackpackStorageBridge.isVirtualBackpackPos(pos)
                     || registry.isAutomationBufferStorage(mc.theWorld, pos)) continue;
+            if (StationRegistry.AE2_WIRELESS_POS.equals(pos)) {
+                if (!UnifiedStorageBridge.isLinkedWirelessTerminal(expected))
+                    choices.add(new StationRegistry.StorageSelector.DepositCandidate(pos, 9999, 0));
+                continue;
+            }
             var tile = mc.theWorld.getTileEntity(pos.x, pos.y, pos.z);
             if (tile == null || UnifiedStorageBridge.isRestrictedNonDepositTile(tile)) continue;
             int matching = snapshot.containsKey(pos) ? snapshot.get(pos).getOrDefault(item, 0) : 0;
@@ -936,12 +942,12 @@ public final class TaskManager {
         if (mc == null || mc.thePlayer == null || mc.theWorld == null) return false;
         StorageDepositAction deposit = SurplusDeposit.forManualSort(mc, targetFreeSlots);
         if (deposit == null) {
-            setNotice(RtsI18n.zhEn("附近未找到有空位的普通箱子", "No nearby regular chest with free slots found"));
+            setNotice(RtsI18n.zhEn("未找到可写的仓储或已绑定的 AE2 终端", "No writable storage or linked AE2 terminal found"));
             return false;
         }
         stopAll(false);
         activeDirectDeposit = deposit;
-        setNotice(RtsI18n.zhEn("正在整理存入箱子 @", "Organizing surplus into chest @") + deposit.getChestPos());
+        setNotice(deposit.getStatusText());
         return true;
     }
 
@@ -1810,9 +1816,15 @@ public final class TaskManager {
             IExecutionStep.Status dst = tickAction(mc, activeDirectDeposit, "存仓");
             setNotice(activeDirectDeposit.getStatusText());
             if (dst == IExecutionStep.Status.DONE || dst == IExecutionStep.Status.FAILED) {
-                setNotice(dst == IExecutionStep.Status.DONE
-                        ? RtsI18n.zhEn("存仓整理完成", "Storage deposit complete")
-                        : (RtsI18n.zhEn("存仓失败: ", "Deposit failed: ") + activeDirectDeposit.getFailureReason()));
+                if (dst == IExecutionStep.Status.FAILED) {
+                    setNotice(RtsI18n.zhEn("存仓失败 · ", "Deposit failed · ") + activeDirectDeposit.getFailureReason());
+                } else if (activeDirectDeposit.getDepositedCount() == 0) {
+                    setNotice(activeDirectDeposit.getDepositAttempts() > 0
+                            ? RtsI18n.zhEn("未确认存入，请检查容量与权限", "Deposit unconfirmed. Check capacity and permissions.")
+                            : RtsI18n.zhEn("空位已足够或没有可整理物品", "Enough space or no eligible items"));
+                } else {
+                    setNotice(RtsI18n.zhEn("存仓整理完成", "Storage deposit complete"));
+                }
                 if (dst == IExecutionStep.Status.FAILED) activeDirectDeposit.cancel(mc);
                 activeDirectDeposit = null;
             }

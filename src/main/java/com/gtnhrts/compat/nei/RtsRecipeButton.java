@@ -177,14 +177,12 @@ public final class RtsRecipeButton extends GuiRecipeButton {
         }
         ItemKey key = cardOutKey;
 
-        // 普通 NEI [R] 合成一律以产物优先，绝不自动钉选当前浏览的 NEI 页面配方（仅在配方树内点节点改配方 [S] 时钉选）
         boolean isFluid = key.isFluid() || key.isSmelteryFluid();
         int maxStack = outStack != null ? outStack.getMaxStackSize() : 64;
         String dispName = outStack != null ? outStack.getDisplayName() : key.displayName;
         int quickCount = RtsRecipeButtonHandler.ButtonPolicy.quickCraftCount(
                 GuiScreen.isShiftKeyDown(), GuiScreen.isCtrlKeyDown(), maxStack, isFluid);
         if (quickCount > 0) {
-            // 快捷键直接下单：pinSpec 传 null，交由规划器按基地现有工作站与库存全局自动择优
             TaskManager.get().enqueueOrStart(key, outStack, quickCount, null);
             String qtyLbl = isFluid ? (" " + quickCount + " mB") : (" x" + quickCount);
             MuoniumIslandBridge.publishNotice(
@@ -195,8 +193,26 @@ public final class RtsRecipeButton extends GuiRecipeButton {
             return;
         }
 
-        // 打开独立数量选择浮层：同样保持无配方钉选（pinSpec = null），避免锁死当前浏览的 NEI 页面机器
-        StandaloneQuantityPickerOverlay.get().open(key, outStack, null);
+        // 手选时沿用这张卡，直接合成仍按库存自动选料。
+        String cardPin = resolvePinSpec(handlerRef, machineId, key, null, false);
+        if (cardPin != null) StandaloneQuantityPickerOverlay.get().openFromRecipe(key, outStack, cardPin);
+        else StandaloneQuantityPickerOverlay.get().open(key, outStack, null);
+    }
+
+    /** 快捷键只认鼠标下的产物，不能把侧栏、原料或同页另一张配方误锁到本单。 */
+    static String hoveredOutputPin(GuiScreen screen, ItemKey key) {
+        if (!(screen instanceof codechicken.nei.recipe.GuiRecipe<?> gui)) return null;
+        try {
+            // NEI 2.8.176 的 isMouseOver(stack, index) 只比较卡片内的相对坐标，不能区分同页两行。
+            var focused = gui.getFocusedRecipe();
+            if (focused == null) return null;
+            var ref = RecipeHandlerRef.of(focused.getRecipeId());
+            if (ref == null) return null;
+            String machine = resolveMachineId(gui.getHandler());
+            if (!machine.equals(resolveMachineId(ref.handler))) return null;
+            return resolvePinSpec(ref, machine, key, null, false);
+        } catch (RuntimeException | LinkageError ignored) {}
+        return null;
     }
 
     public static LiquidCommanderScreen openRtsRecipeTreeScreen(Minecraft mc) {
@@ -482,6 +498,11 @@ public final class RtsRecipeButton extends GuiRecipeButton {
                                         String machineId,
                                         ItemKey primaryTarget,
                                         ItemKey fallbackTarget) {
+        return resolvePinSpec(ref, machineId, primaryTarget, fallbackTarget, true);
+    }
+
+    private static String resolvePinSpec(RecipeHandlerRef ref, String machineId, ItemKey primaryTarget,
+                                         ItemKey fallbackTarget, boolean lockMaterials) {
         if (ref == null || ref.handler == null || primaryTarget == null || machineId == null || machineId.isEmpty()) return null;
         try {
             if (!RtsRecipeButtonHandler.recipeProduces(ref, primaryTarget)) return null;
@@ -517,7 +538,9 @@ public final class RtsRecipeButton extends GuiRecipeButton {
                 RecipeStep best = PinnedRecipeSpec.findBestMatchingStep(
                         candidates, machineId, circuitHolder[0], slotInputs);
                 if (best != null) {
-                    return PinnedRecipeSpec.encodeWithFocusedInputs(best, slotInputs);
+                    // 手选订单沿用配方，但不把 NEI 自动轮播的矿辞木板当作玩家指定的材料。
+                    return lockMaterials ? PinnedRecipeSpec.encodeWithFocusedInputs(best, slotInputs)
+                            : PinnedRecipeSpec.encodeIndexedChoice(best);
                 }
             }
         } catch (RuntimeException | LinkageError e) {

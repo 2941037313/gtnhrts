@@ -770,6 +770,16 @@ public final class ItemKeyAdapter {
                 com.gtnhrts.client.RtsI18n.tr("gtnhrts.item.ufc", "Universal Fluid Cell"));
     }
 
+    /**
+     * 判断 {@code stack} 是否为空的 IC2 通用流体单元（{@code IC2:itemFluidCell}），
+     * 兼容 IC2 读取流体后自动附着空 NBT（{@code {}}）的场景。
+     */
+    public static boolean isEmptyUniversalFluidCell(ItemStack stack) {
+        if (stack == null || stack.stackSize <= 0 || stack.getItem() == null) return false;
+        if (!"IC2:itemFluidCell".equalsIgnoreCase(getCachedRegistryId(stack.getItem()))) return false;
+        return isEmptyFluidContainer(stack);
+    }
+
     // CropsNH 共用同一物品 ID。把品种与三维一起放进库存键，避免不同种子袋合并。
     private static String cropSuffix(ItemStack stack, String registry) {
         if (!stack.hasTagCompound() || !registry.regionMatches(true, 0, "cropsnh:", 0, 8)) return "";

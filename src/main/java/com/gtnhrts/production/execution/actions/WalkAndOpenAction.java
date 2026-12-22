@@ -2,6 +2,8 @@ package com.gtnhrts.production.execution.actions;
 
 import com.gtnhrts.building.projection.BlueprintMachineConfig;
 import com.gtnhrts.compat.BackpackStorageBridge;
+import com.gtnhrts.compat.UnifiedStorageBridge;
+import com.gtnhrts.world.WorldStation;
 import com.gtnhrts.navigation.NavigationEngine;
 import com.gtnhrts.navigation.api.Goal;
 import com.gtnhrts.navigation.api.Goals;
@@ -47,6 +49,11 @@ public final class WalkAndOpenAction implements IExecutionStep {
     private int waitTicks;
     private int openSettleTicks;
     private int openRetries;
+    private int reservedSlot = -1;
+
+    void reservePlayerSlot(int slot) {
+        reservedSlot = slot;
+    }
     private int driftRetries;
     private boolean startedWithUnloadedTarget;
     private boolean triedSecondaryCompositeFallback;
@@ -125,6 +132,7 @@ public final class WalkAndOpenAction implements IExecutionStep {
             return Status.FAILED;
         }
 
+        if (WorldStation.AE2_WIRELESS_POS.equals(targetPos)) return openWireless(mc);
         switch (phase) {
             case INIT: {
                 com.gtnhrts.FailureLog.event("准备打开 " + label + "@" + targetPos);
@@ -410,6 +418,35 @@ public final class WalkAndOpenAction implements IExecutionStep {
         }
         HeadlessContainerHelper.closeServerContainerSafely(mc);
         restoreCoverHand(mc);
+    }
+
+    private Status openWireless(Minecraft mc) {
+        if (phase == Phase.INIT) {
+            HeadlessContainerHelper.closeServerContainerSafely(mc);
+            phase = Phase.OPENING;
+            return Status.RUNNING;
+        }
+        var open = HeadlessContainerHelper.getOpenServerContainer(mc);
+        if (phase == Phase.WAITING_GUI && UnifiedStorageBridge.isAe2MonitorableContainer(open)) return Status.DONE;
+        if (open != null || openRetries >= 6 && waitTicks <= 0) {
+            failureReason = com.gtnhrts.client.RtsI18n.zhEn("无线终端未打开，请检查电量、连接和覆盖范围",
+                    "Wireless terminal unavailable. Check power, link and range.");
+            HeadlessContainerHelper.suppressLateAutoContainerOpens(1500L);
+            return Status.FAILED;
+        }
+        if (waitTicks-- > 0) return Status.RUNNING;
+        int result = UnifiedStorageBridge.tryOpenPlayerWirelessTerminal(mc, reservedSlot);
+        if (result < 0) {
+            failureReason = "Missing linked AE2 wireless terminal";
+            return Status.FAILED;
+        }
+        if (result > 0) {
+            HeadlessContainerHelper.markAutoContainerOpenRequested();
+            phase = Phase.WAITING_GUI;
+        }
+        openRetries++;
+        waitTicks = result == 0 ? 3 : 12;
+        return Status.RUNNING;
     }
 
     private boolean selectEmptyHand(Minecraft mc) {

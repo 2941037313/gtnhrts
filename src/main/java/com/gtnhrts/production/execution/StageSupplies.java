@@ -130,8 +130,9 @@ final class StageSupplies {
     }
 
     void addStationSupplies(Minecraft mc, ProductionPlan.PlannedStage stage, Map<ItemKey, Integer> deficits) {
-        // 外置 IO 不会打开机器，燃料和维护工具不能和配方原料一起塞进输入箱。
-        if (stage.station != null && ProductionLineStore.get().findSingleMachineProxy(stage.station.pos) != null) return;
+        // 只绑出料口时仍然直投机器，要带上它需要的燃料和维护工具。
+        var proxy = stage.station == null ? null : ProductionLineStore.get().findSingleMachineProxy(stage.station.pos);
+        if (proxy != null && !proxy.inputPorts.isEmpty()) return;
         // 派发需要维护检修的 GT 多方块机器时，严格优先提取可重复使用的
         // GT 维护工具箱 / IC2 工具箱；仅当仓储中没有工具箱时才回退提取胶带（Duct Tape）。
         if (stage.station != null && stage.station.type == StationType.GT_MULTIBLOCK && mc.theWorld != null) {

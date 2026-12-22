@@ -6,6 +6,7 @@ import com.gtnhrts.api.ui.RtsUiApi;
 import com.gtnhrts.api.ui.StorageUiApi;
 import com.gtnhrts.api.ui.UiActionResult;
 import com.gtnhrts.api.ui.UnifiedBindDraft;
+import com.gtnhrts.building.projection.ProjectionRenderer;
 import com.gtnhrts.client.lifecycle.ClientWarmupManager;
 import com.gtnhrts.production.lines.ProductionLine;
 import com.gtnhrts.production.lines.ProductionLineStore;
@@ -700,8 +701,23 @@ final class WorkAreaPage {
             return;
         }
         String label = markLabel(row);
-        textRow(label, row.coordinates(), ry, w - 96, palette.ink);
-        if (hover(x, ry, w - 82, 44)) ui.deferTooltip(label, row.coordinates(), mx, my);
+        String key = row.kind().name() + row.coordinates();
+        boolean located = ProjectionRenderer.isLocated(Minecraft.getMinecraft(), key);
+        textRow(label, row.coordinates(), ry, w - 130, located ? palette.accent : palette.ink);
+        if (hover(x, ry, w - 116, 44)) ui.deferTooltip(label, row.coordinates(), mx, my);
+        ui.icon(x + w - 112, ry + 7, 30, Icon.TARGET, located ? "primary" : "text",
+                located ? zhEn("取消高亮", "Stop highlighting") : zhEn("转向并高亮此处 20 秒", "Face and highlight for 20 seconds"),
+                mx, my, inThisWorld(() -> {
+                    Minecraft mc = Minecraft.getMinecraft();
+                    if (ProjectionRenderer.isLocated(mc, key)) {
+                        ProjectionRenderer.clearLocatedMark();
+                        return;
+                    }
+                    ProjectionRenderer.locate(mc, key, row.highlightBounds(),
+                            row.kind() == Kind.WHITELIST || row.kind() == Kind.MACHINE_ALLOW);
+                    Builder3DHud.GlobalToastBus.post(label + "  " + row.coordinates());
+                    if (mc.currentScreen instanceof LiquidCommanderScreen screen) screen.requestAnimatedClose();
+                }));
         if (row.kind() != Kind.PASSIVE) {
             ui.icon(x + w - 78, ry + 7, 30, Icon.EDIT, "text", zhEn("重命名", "Rename"), mx, my,
                     inThisWorld(() -> {
@@ -713,7 +729,10 @@ final class WorkAreaPage {
                     }));
         }
         ui.icon(x + w - 44, ry + 7, 30, Icon.TRASH, "text", zhEn("移除规则", "Remove rule"), mx, my,
-                () -> confirm(label + " " + row.coordinates(), () -> changed(row.remove(storage).message)));
+                () -> confirm(label + " " + row.coordinates(), () -> {
+                    if (ProjectionRenderer.isLocated(Minecraft.getMinecraft(), key)) ProjectionRenderer.clearLocatedMark();
+                    changed(row.remove(storage).message);
+                }));
     }
 
     private void offerAreaWhitelist(WorkArea area) {

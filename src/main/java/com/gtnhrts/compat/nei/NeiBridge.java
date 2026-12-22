@@ -690,7 +690,7 @@ public final class NeiBridge {
             } else if (gui instanceof LiquidCommanderScreen) {
                 ((LiquidCommanderScreen) gui).openQuantityPicker(key, hovered, null);
             } else {
-                StandaloneQuantityPickerOverlay.get().open(key, hovered, null);
+                StandaloneQuantityPickerOverlay.get().openFromRecipe(key, hovered, RtsRecipeButton.hoveredOutputPin(gui, key));
             }
             return true;
         }

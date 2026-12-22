@@ -767,6 +767,15 @@ public final class ProductionQueue {
         return (alt.isSmelteryFluid() || alt.isFluid()) && compatibleFluidPin(pins, alt) != null;
     }
 
+    /** 手选树不继承全局收藏，显式点击收藏也要把当前节点固定到本单。保留已有的独立样板。 */
+    public void favoriteForOrder(QueueEntry entry, ItemKey item, String pin) {
+        if (entry == null || item == null || normalizePin(pin) == null) return;
+        pinRecipe(item, pin);
+        if (item.equals(entry.target)) entry.setPinnedRecipeOverride(null);
+        entry.setRoutePin(item, pin);
+        invalidateAfter(entry);
+    }
+
     public void pinRecipe(ItemKey item, String machineOrRecipeId) {
         if (item == null) return;
         String norm = normalizePin(machineOrRecipeId);

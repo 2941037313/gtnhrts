@@ -2,6 +2,7 @@ package com.gtnhrts.production.execution.actions;
 
 import com.gtnhrts.GtnhRtsMod;
 import com.gtnhrts.client.RtsI18n;
+import com.gtnhrts.compat.UnifiedStorageBridge;
 import com.gtnhrts.compat.nei.NeiCraftingOverlayHelper;
 import com.gtnhrts.navigation.world.ToolSet1710;
 import com.gtnhrts.production.execution.HeadlessContainerHelper;
@@ -145,11 +146,23 @@ public final class CraftStationAction implements IExecutionStep {
     private int pickupTicks;
     private int gridItemsBeforePickup;
     private boolean directPickup;
+    private Container aeWindow;
+    private int aeSyncTicks;
+    private boolean terminalUnavailable;
     private int cleanupGridRetries;
     private boolean needsStorageSpace;
     private String failureReason = "";
 
     public boolean needsStorageSpace() { return needsStorageSpace; }
+
+    private boolean aeGrid() {
+        return station != null && station.isAeCraftingStation();
+    }
+
+    /** Never restart a stage after placing any materials or claiming a crafting result. */
+    public boolean canTryAnotherGrid() {
+        return terminalUnavailable && batchesCompleted == 0 && fillAttempts == 0 && pendingCraftBeforeCount < 0;
+    }
 
     public CraftStationAction resumeAfterDeposit() {
         CraftStationAction next = new CraftStationAction(stage, false, keepOpenOnDone).withNextTargetHint(nextTargetHint);
@@ -222,6 +235,16 @@ public final class CraftStationAction implements IExecutionStep {
             return Status.FAILED;
         }
 
+        if (station != null && phase != Phase.WALK_AND_OPEN
+                && (aeWindow != null ? activeContainer(mc) != aeWindow
+                                     : UnifiedStorageBridge.isAe2MonitorableContainer(activeContainer(mc)))) {
+            clicker.clear();
+            if (phase == Phase.TAKE_RESULT && pendingCraftBeforeCount >= 0) return confirmPickup(mc, null);
+            if (failureReason.isEmpty() && batchesCompleted >= stage.batches) return Status.DONE;
+            if (failureReason.isEmpty())
+                failureReason = RtsI18n.zhEn("AE2 合成窗口已变更，请检查合成格", "AE2 window changed. Check the crafting grid.");
+            return Status.FAILED;
+        }
         // 尚未点击产物，旧窗口的剩余点击可以丢弃；重开同一工作台后先清点合成格。
         boolean beforeResultClick = phase == Phase.TAKE_RESULT
                 && BatchSafetyPolicy.canReopenBeforeResultClick(
@@ -240,9 +263,10 @@ public final class CraftStationAction implements IExecutionStep {
             case WALK_AND_OPEN: {
                 if (reuseAlreadyOpen) {
                     Container already = HeadlessContainerHelper.getOpenServerContainer(mc);
-                    if (already != null) {
+                    if (already != null && aeGrid() == UnifiedStorageBridge.isAe2MonitorableContainer(already)) {
                         ContainerSlotAdapter existingSlots = ContainerSlotAdapter.inspect(already, station, null);
                         if (existingSlots.craftGridSlots.size() >= 9 && existingSlots.craftResultSlot != null) {
+                            if (aeGrid()) aeWindow = already;
                             phase = Phase.CLEAR_GRID;
                             return Status.RUNNING;
                         }
@@ -250,10 +274,20 @@ public final class CraftStationAction implements IExecutionStep {
                 }
                 Status st = walkAction.tick(mc);
                 if (st == Status.FAILED) {
+                    terminalUnavailable = aeGrid();
                     failureReason = walkAction.getFailureReason();
                     return Status.FAILED;
                 }
                 if (st == Status.DONE) {
+                    if (aeGrid()) {
+                        Container open = activeContainer(mc);
+                        if (!UnifiedStorageBridge.isAe2MonitorableContainer(open)) {
+                            terminalUnavailable = true;
+                            failureReason = RtsI18n.zhEn("未打开 AE2 合成终端", "Could not open the AE2 crafting terminal.");
+                            return Status.FAILED;
+                        }
+                        aeWindow = open;
+                    }
                     phase = Phase.CLEAR_GRID;
                 }
                 return Status.RUNNING;
@@ -281,7 +315,22 @@ public final class CraftStationAction implements IExecutionStep {
                     clicker.tick(mc);
                     return Status.RUNNING;
                 }
+                if (aeGrid() && aeSyncTicks++ < 5) return Status.RUNNING;
                 ContainerSlotAdapter slots = inspectActive(mc, open);
+                if (aeGrid()) {
+                    if (slots.craftGridSlots.size() != 9 || slots.craftResultSlot == null) {
+                        terminalUnavailable = true;
+                        failureReason = RtsI18n.zhEn("需要带九宫格的 AE2 合成终端", "An AE2 terminal with a crafting grid is required.");
+                        phase = Phase.CLOSING;
+                        return Status.RUNNING;
+                    }
+                    if (slots.craftGridSlots.stream().anyMatch(Slot::getHasStack)) {
+                        terminalUnavailable = true;
+                        failureReason = RtsI18n.zhEn("AE2 合成格已有物品，请先清空", "Clear the occupied AE2 crafting grid first.");
+                        phase = Phase.CLOSING;
+                        return Status.RUNNING;
+                    }
+                }
                 for (Slot g : slots.craftGridSlots) {
                     if (g.getHasStack()) {
                         if (findPlayerDestinationSlotForOutput(slots, g.getStack()) == null) {
@@ -381,7 +430,7 @@ public final class CraftStationAction implements IExecutionStep {
                     fillOrder.sort(java.util.Comparator.comparingInt(index ->
                             targetPattern[index] == null ? -1 : targetPattern[index].allocationPriority()));
                 }
-                if (!triedNeiFillThisBatch && station != null && !hasMaterialChoice) {
+                if (!triedNeiFillThisBatch && station != null && !aeGrid() && !hasMaterialChoice) {
                     triedNeiFillThisBatch = true;
                     boolean hasNearBreakingToolInGrid = false;
                     for (Slot gs : slots.craftGridSlots) {
@@ -412,7 +461,8 @@ public final class CraftStationAction implements IExecutionStep {
                     Slot gridSlot = slots.craftGridSlots.get(targetGridIndex);
                     if (spec == null) {
                         if (gridSlot.getHasStack()) {
-                            clicker.enqueueShiftClick(open, gridSlot.slotNumber);
+                            if (aeGrid()) clicker.enqueueLeftClick(open, gridSlot.slotNumber);
+                            else clicker.enqueueShiftClick(open, gridSlot.slotNumber);
                             return Status.RUNNING;
                         }
                         continue;
@@ -430,7 +480,8 @@ public final class CraftStationAction implements IExecutionStep {
                     if (gridSlot.getHasStack()) {
                         GtnhRtsMod.LOG.info("[CraftStation] Clearing mismatched item {} from grid[{}] (expected {})",
                                 gridSlot.getStack().getDisplayName(), targetGridIndex, spec.label);
-                        clicker.enqueueShiftClick(open, gridSlot.slotNumber);
+                        if (aeGrid()) clicker.enqueueLeftClick(open, gridSlot.slotNumber);
+                        else clicker.enqueueShiftClick(open, gridSlot.slotNumber);
                         return Status.RUNNING;
                     }
                     if (fillAttempts >= 40) {
@@ -563,7 +614,7 @@ public final class CraftStationAction implements IExecutionStep {
                     return Status.RUNNING;
                 }
 
-                directPickup = takeResultRetries >= 2 || CraftResultPickup.mayRefillStorage(slots.storageSlots, out);
+                directPickup = aeGrid() || takeResultRetries >= 2 || CraftResultPickup.mayRefillStorage(slots.storageSlots, out);
                 if (directPickup) {
                     List<Slot> targets = CraftResultPickup.destinations(slots.playerSlots, out);
                     if (targets.isEmpty()) {
@@ -574,8 +625,18 @@ public final class CraftStationAction implements IExecutionStep {
                         return Status.RUNNING;
                     }
                     pendingCraftExpectedBatches = 1;
-                    clicker.enqueueLeftClick(open, slots.craftResultSlot.slotNumber);
-                    for (Slot target : targets) clicker.enqueueLeftClick(open, target.slotNumber);
+                    if (aeGrid()) {
+                        // CRAFT_SHIFT can consume an entire stack including ME auto-refills.
+                        // Wait for the server cursor before ensureCursorEmpty moves the single result.
+                        if (!UnifiedStorageBridge.craftOne(open, slots.craftResultSlot)) {
+                            failureReason = RtsI18n.zhEn("AE2 终端无法取出合成结果", "AE2 crafting result unavailable.");
+                            phase = Phase.CLEANUP_GRID;
+                            return Status.RUNNING;
+                        }
+                    } else {
+                        clicker.enqueueLeftClick(open, slots.craftResultSlot.slotNumber);
+                        for (Slot target : targets) clicker.enqueueLeftClick(open, target.slotNumber);
+                    }
                 } else {
                     clicker.enqueueShiftClick(open, slots.craftResultSlot.slotNumber);
                 }
@@ -605,7 +666,8 @@ public final class CraftStationAction implements IExecutionStep {
                             phase = Phase.CLOSING;
                             return Status.RUNNING;
                         }
-                        clicker.enqueueShiftClick(open, g.slotNumber);
+                        if (aeGrid()) clicker.enqueueLeftClick(open, g.slotNumber);
+                        else clicker.enqueueShiftClick(open, g.slotNumber);
                         return Status.RUNNING;
                     }
                 }
@@ -645,7 +707,8 @@ public final class CraftStationAction implements IExecutionStep {
         ContainerSlotAdapter slots = open == null ? null : inspectActive(mc, open);
         boolean resultPresent = slots != null && slots.craftResultSlot != null
                 && matchesCraftOutput(slots.craftResultSlot.getStack(), output);
-        boolean samePreview = resultPresent && CraftResultPickup.gridItems(slots.craftGridSlots) == gridItemsBeforePickup;
+        // ME can refill the matrix with identical inputs. An unchanged preview cannot authorize a retry.
+        boolean samePreview = !aeGrid() && resultPresent && CraftResultPickup.gridItems(slots.craftGridSlots) == gridItemsBeforePickup;
         int received = BatchSafetyPolicy.resolveCompletedBatches(gained, perBatch, samePreview);
         if (received == BatchSafetyPolicy.UNCONFIRMED || (!resultPresent && received < pendingCraftExpectedBatches)) {
             if (pickupTicks < RECEIPT_TIMEOUT_TICKS) return Status.RUNNING;
@@ -746,7 +809,7 @@ public final class CraftStationAction implements IExecutionStep {
     }
 
     private ContainerSlotAdapter inspectActive(Minecraft mc, Container open) {
-        TileEntity te = station != null
+        TileEntity te = station != null && !station.isWirelessCraftingStation()
                 ? mc.theWorld.getTileEntity(station.pos.x, station.pos.y, station.pos.z)
                 : null;
         return ContainerSlotAdapter.inspect(open, station, te);

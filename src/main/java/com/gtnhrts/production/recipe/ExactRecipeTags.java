@@ -32,10 +32,15 @@ final class ExactRecipeTags {
         initialized = true;
     }
 
+    static boolean isSignificantTag(NBTTagCompound tag) {
+        return tag != null && !tag.hasNoTags();
+    }
+
     static boolean register(ItemStack... stacks) {
         if (stacks == null) return true;
         for (ItemStack stack : stacks) {
-            if (stack == null || stack.getItem() == null || !stack.hasTagCompound()) continue;
+            if (stack == null || stack.getItem() == null || !stack.hasTagCompound()
+                    || !isSignificantTag(stack.getTagCompound())) continue;
             if (stack.getItemDamage() == ItemKey.WILDCARD_META) return false;
             Map<NBTTagCompound, String> tags = variants.computeIfAbsent(stack.getItem(), k -> new ConcurrentHashMap<>())
                     .computeIfAbsent(stack.getItemDamage(), k -> new ConcurrentHashMap<>());
@@ -55,7 +60,8 @@ final class ExactRecipeTags {
     }
 
     static String suffix(ItemStack stack) {
-        if (!stack.hasTagCompound() || stack.getItem() == null) return "";
+        if (stack == null || !stack.hasTagCompound() || stack.getItem() == null
+                || !isSignificantTag(stack.getTagCompound())) return "";
         Map<Integer, Map<NBTTagCompound, String>> byMeta = variants.get(stack.getItem());
         if (byMeta == null) return "";
         Map<NBTTagCompound, String> tags = byMeta.get(stack.getItemDamage());

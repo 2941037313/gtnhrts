@@ -297,7 +297,9 @@ public final class ProductionJob {
                     .append(" 已注入(L)=").append(run.pouredByRunInputFluidMb)
                     .append(" 初始流体=").append(run.initialStandingInputFluidMb)
                     .append(" 初始输入仓=").append(run.initialHatchFluids).append(" 已注入输入仓=").append(run.pouredHatchFluids)
-                    .append(" 初始输出=").append(run.baselineOutputSnapshot).append(" 等待空单元=").append(run.waitingForCellsVisits)
+                    .append(" 初始输出=").append(run.baselineOutputSnapshot)
+                    .append(run.usesExternalOutput() ? " 已投完整批次=" + run.batchesAvailableForHarvest() : "")
+                    .append(" 等待空单元=").append(run.waitingForCellsVisits)
                     .append(" ").append(run.controllerSummary()).append(" 曾运行=").append(run.everSawActivity)
                     .append(" 估时tick=").append(run.estimatedAssignedDurationTicks())
                     .append(" 距下次核对tick=").append(run.ticksToOutputCheck(jobTick))
@@ -633,11 +635,14 @@ public final class ProductionJob {
                 if (shown > 0) sb.append(", ");
                 WorldStation ws = r.assignedStation != null ? r.assignedStation : r.stage.station;
                 if (r.usesMachineIo()) {
+                    boolean feeding = r.hasRemainingInputsToLoad();
                     sb.append(r.boundLine.name)
-                            .append(r.hasRemainingInputsToLoad()
-                                    ? RtsI18n.zhEn(" 等待补料 ", " Waiting to feed ")
-                                    : RtsI18n.zhEn(" 等待出箱 ", " Waiting for output "))
-                            .append(r.collectedOutput).append('/').append(r.stage.expectedOutputCount);
+                            .append(feeding ? RtsI18n.zhEn(" 等待补料 ", " Waiting to feed ")
+                                    : RtsI18n.zhEn(" 等待收取 ", " Waiting to collect "));
+                    if (!feeding && r.baselineOutputSnapshot.size() == 1) {
+                        sb.append(r.baselineOutputSnapshot.keySet().iterator().next()).append(' ');
+                    }
+                    sb.append(r.collectedOutput).append('/').append(r.stage.expectedOutputCount);
                 } else {
                     sb.append(ws != null ? ws.displayName : "#" + (r.stage.stageIndex + 1));
                     if (r.controllerCount() > 1) sb.append(" ×").append(r.controllerCount());
@@ -918,7 +923,7 @@ public final class ProductionJob {
                     ? multi.getRun() : null;
         if (st == IExecutionStep.Status.FAILED && occupied != null) {
             runningStages.remove(activeStepStageIdx, occupied);
-            dispatch.defer(occupied.assignedStation.pos);
+            dispatch.defer(occupied.assignedStation.pos, jobTick, activeStep.getFailureReason());
             activeStep.cancel(mc);
             HeadlessContainerHelper.closeServerContainerSafely(mc);
             activeStep = null;
@@ -932,7 +937,7 @@ public final class ProductionJob {
                     || machine.getRun().waitingForCellsVisits == 0) idleFinishedRunningTicks = 0;
         }
         if (st == IExecutionStep.Status.FAILED && activeStep instanceof CraftStationAction craft
-                && tryResupplyCraftTool(mc, craft)) {
+                && (tryAnotherCraftingGrid(mc, craft) || tryResupplyCraftTool(mc, craft))) {
             return;
         }
         if (st == IExecutionStep.Status.FAILED && activeStep instanceof WaterFillAction water
@@ -1296,6 +1301,10 @@ public final class ProductionJob {
         if (wasLoad) {
             ActiveMachineRun run = runningStages.get(idx);
             if (run != null) {
+                if (finished instanceof ProductionLineAction check && check.checksBeforeDirectLoad()) {
+                    startDirectMachineLoad(run, true, check.getNextTargetHint());
+                    return;
+                }
                 run.lastVisitTick = jobTick;
                 if (run.canReleaseStation()) {
                     markStageCompleted(idx);
@@ -1335,6 +1344,35 @@ public final class ProductionJob {
             solidifierSurplus.record(machine.getRun());
         }
         // 完工统一在下一次 tick 收尾，允许对本单余液做无损回存。
+    }
+
+    /** 只在未投料时更换不可用的终端，沿用原配方和批数。 */
+    private boolean tryAnotherCraftingGrid(Minecraft mc, CraftStationAction craft) {
+        if (!craft.canTryAnotherGrid() || activeStepStageIdx < 0) return false;
+        var stage = plan.stages.get(activeStepStageIdx);
+        var feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
+        WorldStation fallback = null;
+        if (stage.recipe.kind != RecipeStep.Kind.CRAFTING_2X2) {
+            for (var candidate : StationRegistry.get().getStationsSortedByDistance(feet)) {
+                if (candidate.type != StationType.CRAFTING_STATION || dispatch.isOccupied(candidate.pos)
+                        || candidate.isWirelessCraftingStation()
+                        || (candidate.isAeCraftingStation() && !craft.getStation().isWirelessCraftingStation())
+                        || !candidate.supportsMachine(stage.recipe.machineId, stage.recipe.minTier,
+                                stage.recipe.requiredHeat, stage.recipe.requiresCleanroom)) continue;
+                fallback = candidate;
+                break;
+            }
+            if (fallback == null) return false;
+        }
+        var next = new ProductionPlan.PlannedStage(stage.stageIndex, stage.recipe, fallback, stage.batches,
+                stage.expectedOutputCount, stage.consumedInputs, stage.requiredTools, stage.dependsOn);
+        GtnhRtsMod.LOG.info("[CraftStation] {}. Using {}", craft.getFailureReason(),
+                fallback == null ? "2x2" : fallback.displayName);
+        openCraftingStationPos = null;
+        HeadlessContainerHelper.closeServerContainerSafely(mc);
+        startStep(new CraftStationAction(next).withNextTargetHint(craft.getNextTargetHint()),
+                activeStepStageIdx, false, false, fallback == null ? null : fallback.pos);
+        return true;
     }
 
     /** 工具耗尽时优先取备用工具，再尝试按本单已执行的配方补做一把。 */
@@ -1500,6 +1538,7 @@ public final class ProductionJob {
             return null;
         }
         WorldStation openStation = StationRegistry.get().getStationAt(openCraftingStationPos);
+        if (openStation != null && openStation.type == StationType.STORAGE) openStation = openStation.craftingView();
         Map<ItemKey, Integer> playerInv = reservations.playerStock(mc);
         boolean useBucketsFirst = hasBucketWaveInHand(playerInv);
         ProductionPlan.PlannedStage firstReady = null;
@@ -1675,16 +1714,9 @@ public final class ProductionJob {
         if (readyToCollect.isProductionLineRun()) {
             boolean needsTopUp = !readyToCollect.remainingItemsToLoad.values().stream().allMatch(v -> v <= 0)
                     || !readyToCollect.remainingFluidsToLoad.values().stream().allMatch(v -> v <= 0);
-            if (readyToCollect.usesMachineIo() && !readyToCollect.usesExternalInput() && needsTopUp) {
-                Map<ItemKey, Integer> prot = reservations.playerReservationsExcluding(s.stageIndex);
-                if (readyToCollect.isMultiblock()) {
-                    MultiblockProcessAction mb = new MultiblockProcessAction(readyToCollect, MultiblockProcessAction.Mode.LOAD_ONLY, prot);
-                    startStep(mb, s.stageIndex, true, false, mb.getCurrentHighlightPos());
-                } else {
-                    MachineProcessAction mp = new MachineProcessAction(readyToCollect, MachineProcessAction.Mode.LOAD_ONLY, hasOtherWork, prot)
-                            .withNextTargetHint(postCollectHint);
-                    startStep(mp, s.stageIndex, true, false, mp.getStation().pos);
-                }
+            if (readyToCollect.usesExternalOutput() && !readyToCollect.usesExternalInput()
+                    && (needsTopUp || !readyToCollect.loadedOnce)) {
+                startDirectMachineLoad(readyToCollect, hasOtherWork, postCollectHint);
             } else if (readyToCollect.usesMachineIo() && !readyToCollect.usesExternalOutput()) {
                 if (needsTopUp) {
                     ProductionLineAction pla = new ProductionLineAction(readyToCollect, readyToCollect.boundLine,
@@ -2759,15 +2791,7 @@ public final class ProductionJob {
             } else {
                 // 单边外置出料口：进料直连机器，收货走绑定出料箱。
                 reserveSiblingFluids(run);
-                Map<ItemKey, Integer> prot = reservations.playerReservationsExcluding(readyToStart.stageIndex);
-                if (assigned.type == StationType.GT_MULTIBLOCK) {
-                    MultiblockProcessAction mb = new MultiblockProcessAction(run, MultiblockProcessAction.Mode.LOAD_ONLY, prot);
-                    startStep(mb, readyToStart.stageIndex, true, false, mb.getCurrentHighlightPos());
-                } else {
-                    MachineProcessAction mp = new MachineProcessAction(run, MachineProcessAction.Mode.LOAD_ONLY, true, prot)
-                            .withNextTargetHint(postMachineHint);
-                    startStep(mp, readyToStart.stageIndex, true, false, mp.getStation().pos);
-                }
+                startDirectMachineLoad(run, true, postMachineHint);
             }
             return;
         }
@@ -3055,14 +3079,13 @@ public final class ProductionJob {
         BlockPos3 bestChest = null;
         double bestDist = Double.MAX_VALUE;
         BlockPos3 feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
-        Map<BlockPos3, Map<ItemKey, Integer>> snap = StationRegistry.get().getStorageContentsSnapshot();
         for (WorldStation s : storages) {
             if (WorldStation.isVirtualBackpackPos(s.pos)) continue;
             if (fullDepositChests.contains(s.pos)) continue;
             if (!com.gtnhrts.world.StorageAccessConfig.get().isStorageWritable(s.pos, null)) continue;
             boolean isWireless = StationRegistry.AE2_WIRELESS_POS.equals(s.pos);
             if (isWireless) {
-                if (!snap.containsKey(s.pos)) continue;
+                if (!StationRegistry.get().acceptsTerminalDeposit(s.pos, feet)) continue;
             } else {
                 TileEntity te = mc.theWorld.getTileEntity(s.pos.x, s.pos.y, s.pos.z);
                 if (UnifiedStorageBridge.isRestrictedNonDepositTile(te)) continue;
@@ -3193,6 +3216,25 @@ public final class ProductionJob {
         if (stage.station == null || stage.station.type != StationType.GT_MULTIBLOCK
                 || !FluidContainers.stageConsumesFluid(stage)) return null;
         return dispatch.planGroup(stage, findFreeCompatibleStation(stage, feet), feet);
+    }
+
+    private void startDirectMachineLoad(ActiveMachineRun run, boolean hasOtherWork, BlockPos3 hint) {
+        int index = run.stage.stageIndex;
+        if (run.needsOutputCheckBeforeDirectLoad()) {
+            ProductionLineAction check = new ProductionLineAction(run, run.boundLine, ProductionLineAction.Mode.CHECK_OUTPUTS)
+                    .withNextTargetHint(hint);
+            startStep(check, index, true, false, check.getCurrentHighlightPos());
+            return;
+        }
+        Map<ItemKey, Integer> protectedItems = reservations.playerReservationsExcluding(index);
+        if (run.isMultiblock()) {
+            MultiblockProcessAction mb = new MultiblockProcessAction(run, MultiblockProcessAction.Mode.LOAD_ONLY, protectedItems);
+            startStep(mb, index, true, false, mb.getCurrentHighlightPos());
+        } else {
+            MachineProcessAction machine = new MachineProcessAction(run, MachineProcessAction.Mode.LOAD_ONLY,
+                    hasOtherWork, protectedItems).withNextTargetHint(hint);
+            startStep(machine, index, true, false, machine.getStation().pos);
+        }
     }
 
     private void startStep(IExecutionStep step, int stageIdx, boolean isLoad, boolean isCollect, BlockPos3 highlight) {
@@ -3946,7 +3988,7 @@ public final class ProductionJob {
             if (filling && !access.isStorageReadable(s.pos, null)) continue;
             boolean isWireless = StationRegistry.AE2_WIRELESS_POS.equals(s.pos);
             if (isWireless) {
-                if (!snap.containsKey(s.pos)) continue;
+                if (!StationRegistry.get().acceptsTerminalDeposit(s.pos, feet)) continue;
             } else {
                 // 常规背包满溢卸货时，跳过受限容器 / 单物品抽屉 / 样板专用容器 / AE2 ME 驱动器以及漏斗/熔炉/机器自动化缓存箱。
                 TileEntity te = mc.theWorld.getTileEntity(s.pos.x, s.pos.y, s.pos.z);
@@ -6028,6 +6070,7 @@ public final class ProductionJob {
                                 stage.recipe.requiredHeat, stage.recipe.requiresCleanroom)) {
                             continue;
                         }
+                        if (cand.isWirelessCraftingStation()) return cand;
                         double d = feet != null ? Math.sqrt(cand.pos.distSq(feet)) : 0.0D;
                         if (d < bestAnyDist - 1.0E-6D
                                 || (Math.abs(d - bestAnyDist) <= 1.0E-6D

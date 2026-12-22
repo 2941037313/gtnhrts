@@ -997,6 +997,7 @@ public final class ProductionPlanner {
             double bestDistSq = Double.MAX_VALUE;
             for (WorldStation s : stations) {
                 if (s == null || s.type != StationType.CRAFTING_STATION) continue;
+                if (s.isWirelessCraftingStation()) return s;
                 double dSq = s.pos.distSq(origin);
                 if (dSq > maxDistSq) continue;
                 if (best == null) {
@@ -1020,6 +1021,8 @@ public final class ProductionPlanner {
         }
 
         public static boolean isBetterCrafting3x3Station(WorldStation cand, WorldStation best, BlockPos3 origin) {
+            if (cand.isWirelessCraftingStation() != best.isWirelessCraftingStation())
+                return cand.isWirelessCraftingStation();
             boolean candTc = cand.isTinkersCraftingStation();
             boolean bestTc = best.isTinkersCraftingStation();
             if (origin != null) {

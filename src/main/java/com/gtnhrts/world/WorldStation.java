@@ -176,6 +176,27 @@ public final class WorldStation {
         return new WorldStation(pos, StationType.CRAFTING_STATION, "vanilla:crafting_table", name, 0, -1, -1);
     }
 
+    private static final String AE_GRID = "ae2:crafting_terminal";
+
+    public static WorldStation aeTerminal(BlockPos3 pos, String name, boolean crafting) {
+        WorldStation storage = storage(pos, name);
+        return crafting ? storage.withExtraTag(AE_GRID) : storage;
+    }
+
+    /** Only the storage view owns a stock snapshot. */
+    public WorldStation craftingView() {
+        return type == StationType.STORAGE && extraMachineIds.contains(AE_GRID)
+                ? craftingStation(pos, displayName).withExtraTag(AE_GRID) : null;
+    }
+
+    public boolean isAeCraftingStation() {
+        return type == StationType.CRAFTING_STATION && extraMachineIds.contains(AE_GRID);
+    }
+
+    public boolean isWirelessCraftingStation() {
+        return AE2_WIRELESS_POS.equals(pos) && isAeCraftingStation();
+    }
+
     public static WorldStation productionLine(ProductionLine line) {
         return new WorldStation(line.getAnchorPos(), StationType.PRODUCTION_LINE,
                 line.virtualStationMachineId(), line.name, 0, -1, -1);

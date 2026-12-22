@@ -9,7 +9,6 @@ import net.minecraft.inventory.Container;
 import net.minecraft.inventory.Slot;
 import net.minecraft.item.ItemStack;
 
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -43,24 +42,23 @@ final class LinePortInventory {
         return sum;
     }
 
-    static Map<ItemKey, Integer> snapshotSlots(List<Slot> slots) {
-        Map<ItemKey, Integer> map = new LinkedHashMap<>();
+    /** 旧货和收货使用同一个匹配条件。统计固体时无需把箱子里的每个物品都当作流体容器解析。 */
+    static int countInOutputSlots(List<Slot> slots, ItemKey target) {
+        long count = 0;
         for (Slot s : slots) {
             if (!s.getHasStack()) continue;
             ItemStack st = s.getStack();
-            ItemKey k = ItemKeyAdapter.fromStack(st);
-            if (k != null) {
-                map.merge(k, st.stackSize, Integer::sum);
+            if (!target.isFluid()) {
+                if (ItemKeyAdapter.stackMatches(st, target)) count += st.stackSize;
+                continue;
             }
             net.minecraftforge.fluids.FluidStack fs = ItemKeyAdapter.getContainedFluid(st);
             if (fs != null && fs.getFluid() != null && fs.amount > 0) {
                 ItemKey fk = ItemKeyAdapter.fromFluid(fs);
-                if (fk != null) {
-                    map.merge(fk, fs.amount * st.stackSize, Integer::sum);
-                }
+                if (fk != null && fk.matches(target)) count += (long) fs.amount * st.stackSize;
             }
         }
-        return map;
+        return (int) Math.min(Integer.MAX_VALUE, count);
     }
 
     static int countMatching(Map<ItemKey, Integer> map, ItemKey target) {

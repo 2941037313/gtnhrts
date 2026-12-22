@@ -664,12 +664,8 @@ public final class LiquidCommanderScreen extends GuiContainer {
         }
         if (mode == RecipeSaveMode.FAVORITE) {
             ProductionQueue queue = ProductionQueue.get();
-            String oldPattern = queue.patternFor(choice.item);
-            if (oldPattern != null) queue.removePattern(choice.item.canonicalKey(), oldPattern);
-            queue.pinRecipe(choice.item, pin);
+            queue.favoriteForOrder(choice.entry, choice.item, pin);
             com.gtnhrts.compat.nei.NeiFavoriteRecipes.syncFavoriteToNei(choice.item, pin);
-            choice.entry.setRoutePin(choice.item, null);
-            if (choice.item.equals(choice.entry.target)) choice.entry.setPinnedRecipeOverride(null);
             ui.closePopup();
             cancelRecipeChoices();
             refreshRoute(choice.entry);

@@ -643,6 +643,7 @@ public final class UnifiedStorageBridge {
         String cls = item.getClass().getName().toLowerCase(java.util.Locale.ROOT);
         String reg = ItemKeyAdapter.getCachedRegistryId(item).toLowerCase(java.util.Locale.ROOT);
         boolean match = cls.contains("wirelessterminal") || cls.contains("wirelesscraftingterminal")
+                || cls.contains("wirelessultraterminal")
                 || cls.contains("itemhealingaxe") || cls.contains("itemgttoolbox") || cls.contains("itemtoolbox")
                 || reg.contains("wirelessterminal") || reg.contains("defoliageaxe")
                 || reg.contains("gt.toolbox") || reg.contains("gt.item_toolbox") || reg.contains("itemtoolbox");
@@ -658,11 +659,47 @@ public final class UnifiedStorageBridge {
         if (player == null || player.inventory == null || player.inventory.mainInventory == null) return -1;
         initAe2();
         if (!ae2Available) return -1;
+        int first = -1;
         for (int i = 0; i < player.inventory.mainInventory.length; i++) {
             ItemStack st = player.inventory.mainInventory[i];
-            if (isLinkedWirelessTerminal(st)) return i;
+            if (!isLinkedWirelessTerminal(st)) continue;
+            if (isWirelessCraftingTerminal(st)) return i;
+            if (first < 0) first = i;
         }
-        return -1;
+        return first;
+    }
+
+    private static boolean isWct(ItemStack stack) {
+        return stack != null && stack.getItem() != null && stack.getItem().getClass().getName().equals(
+                "net.p455w0rd.wirelesscraftingterminal.items.ItemWirelessCraftingTerminal");
+    }
+
+    public static boolean isWirelessCraftingTerminal(ItemStack stack) {
+        if (isWct(stack)) return true;
+        if (stack == null || stack.getItem() == null || !stack.getItem().getClass().getName().equals(
+                "com.glodblock.github.common.item.ItemWirelessUltraTerminal")) return false;
+        try {
+            Object mode = stack.getItem().getClass().getMethod("getMode", ItemStack.class).invoke(null, stack);
+            return mode instanceof Enum<?> value && "CRAFTING".equals(value.name());
+        } catch (ReflectiveOperationException | RuntimeException ignored) {
+            return false;
+        }
+    }
+
+    /** AE2FC's normal terminal hotkey, keeping the player's current mode. */
+    private static boolean openWornUltraTerminal() {
+        try {
+            Class<?> mode = Class.forName("com.glodblock.github.util.UltraTerminalModes");
+            Object packet = Class.forName("com.glodblock.github.network.CPacketSwitchGuis")
+                    .getConstructor(mode, boolean.class).newInstance(null, true);
+            Object proxy = Class.forName("com.glodblock.github.FluidCraft").getField("proxy").get(null);
+            Object network = proxy.getClass().getField("netHandler").get(proxy);
+            network.getClass().getMethod("sendToServer", cpw.mods.fml.common.network.simpleimpl.IMessage.class)
+                    .invoke(network, packet);
+            return true;
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError ignored) {
+            return false;
+        }
     }
 
     /** 查找穿戴在 Baubles 饰品槽位中的已绑定 AE2 / WCT / AE2FC 无线终端（对齐 AE2 PlayerInventoryUtil 逻辑！）。 */
@@ -677,10 +714,14 @@ public final class UnifiedStorageBridge {
             if (invObj instanceof net.minecraft.inventory.IInventory) {
                 net.minecraft.inventory.IInventory baubles = (net.minecraft.inventory.IInventory) invObj;
                 int sz = baubles.getSizeInventory();
+                ItemStack first = null;
                 for (int i = 0; i < sz; i++) {
                     ItemStack st = baubles.getStackInSlot(i);
-                    if (isLinkedWirelessTerminal(st)) return st;
+                    if (!isLinkedWirelessTerminal(st)) continue;
+                    if (isWirelessCraftingTerminal(st)) return st;
+                    if (first == null) first = st;
                 }
+                return first;
             }
         } catch (Throwable ignored) {}
         return null;
@@ -692,14 +733,20 @@ public final class UnifiedStorageBridge {
                 || findLinkedWirelessTerminalInBaubles(player) != null;
     }
 
-    /** 返回第一个已绑定的 AE2 无线终端物品堆叠（优先检查 Baubles 槽位，与 AE2 原生优先级一致）。 */
+    /** 取方块可以直接读取饰品，归仓需要能打开物品界面。普通无线终端须能从背包右键使用。 */
+    public static boolean canOpenWirelessStorage(net.minecraft.entity.player.EntityPlayer player) {
+        return findLinkedWirelessTerminalSlot(player) >= 0
+                || isWirelessCraftingTerminal(findLinkedWirelessTerminalInBaubles(player));
+    }
+
+    /** 优先使用已佩戴的无线合成终端，然后在主背包中寻找可打开的终端。 */
     public static ItemStack findLinkedWirelessTerminalStack(net.minecraft.entity.player.EntityPlayer player) {
         ItemStack bauble = findLinkedWirelessTerminalInBaubles(player);
-        if (bauble != null) return bauble;
+        if (isWirelessCraftingTerminal(bauble)) return bauble;
         int slot = findLinkedWirelessTerminalSlot(player);
         return (slot >= 0 && player != null && player.inventory != null)
                 ? player.inventory.mainInventory[slot]
-                : null;
+                : bauble;
     }
 
     public static boolean isLinkedWirelessTerminal(ItemStack stack) {
@@ -773,20 +820,20 @@ public final class UnifiedStorageBridge {
      * 若已发送打开请求则返回 {@code 1}；若刚交换到快捷栏（需等待 2 tick 后再使用）则返回 {@code 0}；若未找到终端则返回 {@code -1}。
      */
     public static int tryOpenPlayerWirelessTerminal(Minecraft mc) {
+        return tryOpenPlayerWirelessTerminal(mc, -1);
+    }
+
+    public static int tryOpenPlayerWirelessTerminal(Minecraft mc, int reservedSlot) {
         if (mc == null || mc.thePlayer == null || mc.theWorld == null) return -1;
+        ItemStack worn = findLinkedWirelessTerminalInBaubles(mc.thePlayer);
+        if (isWirelessCraftingTerminal(worn)
+                && (isWct(worn) ? trySendWctOpenGuiPacket() : openWornUltraTerminal())) return 1;
         int slot = findLinkedWirelessTerminalSlot(mc.thePlayer);
-        if (slot < 0) {
-            // 优先检查装备在 Baubles 中的无线合成终端（使用 WCT 官方 PacketOpenGui(0)）
-            ItemStack baubleTerm = findLinkedWirelessTerminalInBaubles(mc.thePlayer);
-            if (baubleTerm != null && trySendWctOpenGuiPacket()) {
-                return 1;
-            }
-            return -1;
-        }
+        if (slot < 0 || slot == reservedSlot) return -1;
         if (slot >= 9) {
-            int targetHotbar = 8;
+            int targetHotbar = reservedSlot == 8 ? 7 : 8;
             for (int i = 8; i >= 0; i--) {
-                if (mc.thePlayer.inventory.mainInventory[i] == null) {
+                if (i != reservedSlot && mc.thePlayer.inventory.mainInventory[i] == null) {
                     targetHotbar = i;
                     break;
                 }
@@ -830,21 +877,69 @@ public final class UnifiedStorageBridge {
 
     /** 返回挂载在 AE2 线缆总线（CableBus）上的终端 / 合成终端所在的 ForgeDirection 朝向；若无则返回 null。 */
     public static ForgeDirection findTerminalPartDirection(TileEntity te) {
+        return terminalDirection(te, false);
+    }
+
+    public static boolean isAe2CraftingTerminal(TileEntity te) {
+        return terminalDirection(te, true) != null;
+    }
+
+    private static ForgeDirection terminalDirection(TileEntity te, boolean craftingOnly) {
         if (te == null) return null;
         initAe2();
         if (!ae2Available || clsTileCableBus == null || !clsTileCableBus.isInstance(te)) return null;
         try {
+            ForgeDirection fallback = null;
             for (ForgeDirection dir : ForgeDirection.VALID_DIRECTIONS) {
                 Object part = mGetPart.invoke(te, dir);
                 if (part == null) continue;
                 String cn = part.getClass().getName();
-                if (cn.contains("PartTerminal") || cn.contains("PartCraftingTerminal")
-                        || cn.contains("PartPatternTerminal") || cn.contains("PartFluidTerminal")) {
-                    return dir;
+                if (cn.equals("appeng.parts.reporting.PartCraftingTerminal")) return dir;
+                if (!craftingOnly && fallback == null && (cn.contains("PartTerminal")
+                        || cn.contains("PartPatternTerminal") || cn.contains("PartFluidTerminal"))) {
+                    fallback = dir;
                 }
             }
+            return fallback;
         } catch (Throwable ignored) {}
         return null;
+    }
+
+    /** AE2 tries valid equipment, booster and view-cell slots before it shifts an item into ME storage. */
+    public static boolean canShiftToMeNetwork(Container open, ItemStack stack) {
+        if (!isAe2MonitorableContainer(open) || stack == null || isLinkedWirelessTerminal(stack)) return false;
+        try {
+            Method destinations = clsContainerMonitorable.getMethod("getValidDestinationSlots", boolean.class, ItemStack.class);
+            Object slots = destinations.invoke(open, true, stack);
+            return slots instanceof List<?> list && list.isEmpty();
+        } catch (NoSuchMethodException legacy) {
+            // Older terminals lack this query. Do not risk shifting into a physical slot.
+            return false;
+        } catch (ReflectiveOperationException | RuntimeException ignored) {
+            return false;
+        }
+    }
+
+    /** Same single-craft operation as AEBaseGui. The server returns the result on the cursor. */
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    public static boolean craftOne(Container open, net.minecraft.inventory.Slot result) {
+        if (!isAe2MonitorableContainer(open) || result == null
+                || !"appeng.container.slot.SlotCraftingTerm".equals(result.getClass().getName())
+                || result.slotNumber < 0 || result.slotNumber >= open.inventorySlots.size()
+                || open.inventorySlots.get(result.slotNumber) != result
+                || ctorPacketInventoryAction == null || clsInventoryAction == null
+                || aeNetworkInstance == null || mAeSendToServer == null) return false;
+        try {
+            Object action = Enum.valueOf((Class<Enum>) clsInventoryAction, "CRAFT_ITEM");
+            Object packet = packetInvActionThirdLong
+                    ? ctorPacketInventoryAction.newInstance(action, result.slotNumber, 0L)
+                    : ctorPacketInventoryAction.newInstance(action, result.slotNumber, 0);
+            mAeSendToServer.invoke(aeNetworkInstance, packet);
+            return true;
+        } catch (ReflectiveOperationException | RuntimeException ex) {
+            GtnhRtsMod.LOG.warn("[UnifiedStorage] AE2 craft failed: {}", ex.toString());
+            return false;
+        }
     }
 
     public static boolean isAe2MonitorableContainer(Container open) {

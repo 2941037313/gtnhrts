@@ -2,6 +2,7 @@ package com.gtnhrts.production.execution.actions;
 
 import com.gtnhrts.GtnhRtsMod;
 import com.gtnhrts.client.RtsI18n;
+import com.gtnhrts.compat.UnifiedStorageBridge;
 import com.gtnhrts.production.execution.HeadlessContainerHelper;
 import com.gtnhrts.production.execution.gui.ContainerSlotAdapter;
 import com.gtnhrts.production.execution.gui.FluidGuiHelper;
@@ -121,11 +122,13 @@ public final class PutItemAction implements IExecutionStep {
     private final BlockPos3 targetPos;
     private int terminalSlot = -1;
     private ItemStack terminalStack;
+    private Container aeWindow;
 
     public PutItemAction(BlockPos3 pos, ItemKey item, ItemStack stack, int slot) {
         this(pos, item, stack.stackSize);
         terminalSlot = slot;
         terminalStack = stack.copy();
+        walkAction.reservePlayerSlot(slot);
     }
     private final ItemKey itemKey;
     private int remainingCount;
@@ -180,6 +183,8 @@ public final class PutItemAction implements IExecutionStep {
                     return Status.FAILED;
                 }
                 if (st == Status.DONE) {
+                    Container opened = HeadlessContainerHelper.getOpenServerContainer(mc);
+                    if (UnifiedStorageBridge.isAe2MonitorableContainer(opened)) aeWindow = opened;
                     phase = Phase.INSERTING;
                 }
                 return Status.RUNNING;
@@ -187,6 +192,11 @@ public final class PutItemAction implements IExecutionStep {
 
             case INSERTING: {
                 Container open = HeadlessContainerHelper.getOpenServerContainer(mc);
+                boolean ae = UnifiedStorageBridge.isAe2MonitorableContainer(open);
+                if ((aeWindow != null && aeWindow != open) || (WorldStation.AE2_WIRELESS_POS.equals(targetPos) && !ae)) {
+                    failureReason = RtsI18n.zhEn("存入时 AE2 窗口已变化", "AE2 window changed during deposit");
+                    return Status.FAILED;
+                }
                 if (open == null) {
                     if (terminalSlot >= 0) return terminalResult();
                     return movedTotal > 0 ? Status.DONE : Status.FAILED;
@@ -258,7 +268,7 @@ public final class PutItemAction implements IExecutionStep {
                         pendingMoveSettleTicks--;
                         return Status.RUNNING;
                     }
-                    if (pendingMoveSettleTicks > 1) {
+                    if (!ae && pendingMoveSettleTicks > 1) {
                         pendingMoveSettleTicks--;
                         return Status.RUNNING;
                     }
@@ -268,6 +278,13 @@ public final class PutItemAction implements IExecutionStep {
                     if (actualMoved > 0) {
                         movedTotal += actualMoved;
                         remainingCount = Math.max(0, remainingCount - actualMoved);
+                    }
+                    if (ae) {
+                        if (remainingCount > 0) failureReason = RtsI18n.zhEn(
+                                "ME 网络只确认存入 " + movedTotal + " 个，请检查容量与存入权限",
+                                "ME confirmed " + movedTotal + " stored. Check capacity and permissions.");
+                        phase = Phase.CLOSING;
+                        return Status.RUNNING;
                     }
                     if (actualMoved < pendingMoveRequested && pendingMoveDstSlotNumber >= 0) {
                         rejectedDestSlotNumbers.add(pendingMoveDstSlotNumber);
@@ -318,6 +335,20 @@ public final class PutItemAction implements IExecutionStep {
                     return Status.RUNNING;
                 }
                 ItemStack sample = src.getStack();
+                // ME storage is not a physical slot. Never put items into the matrix or upgrade slots.
+                if (ae) {
+                    if (sample.stackSize > remainingCount || !UnifiedStorageBridge.canShiftToMeNetwork(open, sample)) {
+                        failureReason = RtsI18n.zhEn("无法安全整组存入 ME 网络", "Cannot safely store this stack in the ME network");
+                        phase = Phase.CLOSING;
+                        return Status.RUNNING;
+                    }
+                    pendingMovePlayerBefore = countMatchingInPlayerAndCursor(mc, open);
+                    pendingMoveRequested = sample.stackSize;
+                    pendingMoveSettleTicks = 20;
+                    awaitingMoveVerify = true;
+                    clicker.enqueueShiftClick(open, src.slotNumber);
+                    return Status.RUNNING;
+                }
                 TileEntity targetTe = mc.theWorld.getTileEntity(targetPos.x, targetPos.y, targetPos.z);
                 // 干烧防爆硬性守卫（#62）：严禁向水量 < 500L 的格雷科技锅炉投入固体燃料！
                 if (ItemKeyAdapter.getContainedFluid(sample) == null && isDryGtBoiler(open, targetTe)) {
@@ -410,6 +441,7 @@ public final class PutItemAction implements IExecutionStep {
 
     private Status terminalResult() {
         if (remainingCount == 0) return Status.DONE;
+        if (aeWindow != null && !failureReason.isEmpty()) return Status.FAILED;
         failureReason = RtsI18n.zhEn("仅确认存入 " + movedTotal + "/" + terminalStack.stackSize + " 个，请检查背包和箱子",
                 "Confirmed " + movedTotal + "/" + terminalStack.stackSize + " stored. Check inventory and chest.");
         return Status.FAILED;
@@ -547,6 +579,8 @@ public final class PutItemAction implements IExecutionStep {
 
     @Override
     public String getStatusText() {
+        if (WorldStation.AE2_WIRELESS_POS.equals(targetPos))
+            return RtsI18n.zhEn("正在通过无线终端存入 ", "Storing via wireless terminal · ") + itemKey.displayName;
         return RtsI18n.zhEn(
                 "装填 " + itemKey.displayName + " -> @" + targetPos + " (已放入 " + movedTotal + ")",
                 "Loading " + itemKey.displayName + " -> @" + targetPos + " (inserted " + movedTotal + ")");

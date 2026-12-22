@@ -11,7 +11,9 @@ dependencies {
     devOnlyNonPublishable("com.github.GTNewHorizons:ModularUI2:2.3.94-1.7.10:dev") { transitive = false }
     devOnlyNonPublishable("com.github.GTNewHorizons:GTNHLib:0.11.54:dev") { transitive = false }
     devOnlyNonPublishable("com.github.GTNewHorizons:StructureLib:1.4.47:dev") { transitive = false }
-    devOnlyNonPublishable("com.github.GTNewHorizons:Applied-Energistics-2-Unofficial:rv3-beta-1095-GTNH:dev") { transitive = false }
+    def ae2 = "com.github.GTNewHorizons:Applied-Energistics-2-Unofficial:rv3-beta-1095-GTNH:dev"
+    devOnlyNonPublishable(ae2) { transitive = false }
+    testImplementation(ae2) { transitive = false }
 
     devOnlyNonPublishable("net.industrial-craft:industrialcraft-2:2.2.828-experimental:dev") { transitive = false }
     // GT++ 仅在 CoFHCore 存在时绑定 GoodGenerator 和工业冷冻机所需的 cryotheum。

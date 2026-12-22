@@ -16,6 +16,10 @@ import java.util.List;
 
 /** 名单页的单格或区域。只列出显式单格，不把大框展开为逐格列表。 */
 record StorageListRow(Kind kind, BlockPos3 block, Region region) {
+    Region highlightBounds() {
+        return region != null ? region : new Region("", block.x, block.y, block.z, block.x, block.y, block.z);
+    }
+
     enum Kind {
         MACHINE_ALLOW(MarkList.MACHINE_ALLOW, TargetKind.MACHINE_WHITELIST),
         MACHINE_DENY(MarkList.MACHINE_DENY, TargetKind.MACHINE_BLACKLIST),

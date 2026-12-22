@@ -76,6 +76,7 @@ public final class SurplusDeposit {
         StationRegistry registry = StationRegistry.get();
         StorageAccessConfig access = StorageAccessConfig.get();
         BlockPos3 feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
+        registry.refreshWireless(mc.thePlayer, feet);
         Map<BlockPos3, Map<ItemKey, Integer>> snap = registry.getStorageContentsSnapshot();
         List<StorageSelector.DepositCandidate> candidates = new ArrayList<>();
         List<StorageSelector.DepositCandidate> mergeOnly = new ArrayList<>();
@@ -86,7 +87,7 @@ public final class SurplusDeposit {
             if (recovery && !access.isStorageReadable(pos, feet)) continue;
             boolean wireless = StationRegistry.AE2_WIRELESS_POS.equals(pos);
             if (wireless) {
-                if (!snap.containsKey(pos)) continue;
+                if (!registry.acceptsTerminalDeposit(pos, feet)) continue;
             } else {
                 TileEntity te = mc.theWorld.getTileEntity(pos.x, pos.y, pos.z);
                 if (recovery && (te == null || !registry.acceptsTerminalDeposit(pos, feet))) continue;

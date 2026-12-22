@@ -194,7 +194,6 @@ public final class StorageDepositAction implements IExecutionStep {
 
     private enum Phase {
         WALK_AND_OPEN,
-        WIRELESS_OPEN,
         DEPOSITING,
         CLOSING
     }
@@ -208,8 +207,6 @@ public final class StorageDepositAction implements IExecutionStep {
     private final WalkAndOpenAction walkAction;
     private final GuiClickDriver clicker = new GuiClickDriver();
     private Phase phase = Phase.WALK_AND_OPEN;
-    private int wirelessWaitTicks;
-    private int wirelessRetries;
     private int depositedCount;
     private int depositAttempts;
     private int syncWaitTicks;
@@ -226,6 +223,7 @@ public final class StorageDepositAction implements IExecutionStep {
     private PortClickReceipt receipt;
     private int receiptWait;
     private int postClickSyncWaitTicks;
+    private Container aeWindow;
     private final java.util.Set<Integer> rejectedPlayerSlots = new java.util.HashSet<>();
     private final java.util.Set<Integer> directMoveRejectedPlayerSlots = new java.util.HashSet<>();
     /** 是否对 {@code keepForNextStage} 保护集中的同类单件工具去重（默认开启，仅保留耐久最高的 1 把；紧急防烫伤卸载时关闭）。 */
@@ -395,56 +393,26 @@ public final class StorageDepositAction implements IExecutionStep {
         if (barrelItem != null) return tickBarrel(mc);
         switch (phase) {
             case WALK_AND_OPEN: {
-                if (StationRegistry.AE2_WIRELESS_POS.equals(chestPos)) {
-                    HeadlessContainerHelper.closeServerContainerSafely(mc);
-                    wirelessWaitTicks = 0;
-                    wirelessRetries = 0;
-                    phase = Phase.WIRELESS_OPEN;
-                    return Status.RUNNING;
-                }
                 Status st = walkAction.tick(mc);
                 if (st == Status.FAILED) {
                     failureReason = walkAction.getFailureReason();
                     return Status.FAILED;
                 }
                 if (st == Status.DONE) {
+                    Container opened = HeadlessContainerHelper.getOpenServerContainer(mc);
+                    if (UnifiedStorageBridge.isAe2MonitorableContainer(opened)) aeWindow = opened;
                     phase = Phase.DEPOSITING;
                 }
-                return Status.RUNNING;
-            }
-
-            case WIRELESS_OPEN: {
-                Container open = HeadlessContainerHelper.getOpenServerContainer(mc);
-                if (UnifiedStorageBridge.isAe2MonitorableContainer(open)) {
-                    phase = Phase.DEPOSITING;
-                    syncWaitTicks = 0;
-                    return Status.RUNNING;
-                }
-                if (wirelessWaitTicks > 0) {
-                    wirelessWaitTicks--;
-                    return Status.RUNNING;
-                }
-                if (wirelessRetries >= 6) {
-                    failureReason = "Failed to open AE2 Wireless Terminal for deposit";
-                    HeadlessContainerHelper.suppressLateAutoContainerOpens(1500L);
-                    HeadlessContainerHelper.closeServerContainerSafely(mc);
-                    return Status.FAILED;
-                }
-                int res = UnifiedStorageBridge.tryOpenPlayerWirelessTerminal(mc);
-                if (res < 0) {
-                    failureReason = "Missing linked AE2 Wireless Terminal";
-                    return Status.FAILED;
-                }
-                if (res > 0) {
-                    HeadlessContainerHelper.markAutoContainerOpenRequested();
-                }
-                wirelessRetries++;
-                wirelessWaitTicks = (res == 0) ? 3 : 12;
                 return Status.RUNNING;
             }
 
             case DEPOSITING: {
                 Container open = HeadlessContainerHelper.getOpenServerContainer(mc);
+                if ((aeWindow != null && aeWindow != open) || (StationRegistry.AE2_WIRELESS_POS.equals(chestPos)
+                        && !UnifiedStorageBridge.isAe2MonitorableContainer(open))) {
+                    failureReason = com.gtnhrts.client.RtsI18n.zhEn("存入时 AE2 窗口已变化", "AE2 window changed during deposit");
+                    return Status.FAILED;
+                }
                 if (pendingMove != null && open != pendingMove.window()) {
                     clearReceipt();
                     failureReason = "存入物品时窗口已变化，无法确认入库 @" + chestPos;
@@ -485,7 +453,8 @@ public final class StorageDepositAction implements IExecutionStep {
                     syncWaitTicks++;
                     return Status.RUNNING;
                 }
-                TileEntity te = mc.theWorld.getTileEntity(chestPos.x, chestPos.y, chestPos.z);
+                TileEntity te = StationRegistry.AE2_WIRELESS_POS.equals(chestPos) ? null
+                        : mc.theWorld.getTileEntity(chestPos.x, chestPos.y, chestPos.z);
                 WorldStation station = StationRegistry.get().getStationAt(chestPos);
                 ContainerSlotAdapter slots = ContainerSlotAdapter.inspect(open, station, te);
                 lastContainerDesc = open.getClass().getSimpleName() + "#" + open.windowId;
@@ -533,16 +502,16 @@ public final class StorageDepositAction implements IExecutionStep {
                 // 核验上一次 Shift 点击是否确实减少了源玩家槽位数量；若被拒绝（如模具箱 PatternChest 或受限槽位），
                 // 将该玩家槽位加入当前容器的黑名单，彻底杜绝无限死循环点击！
                 if (lastClickedPlayerSlot >= 0) {
-                    if (postClickSyncWaitTicks > 0) {
-                        postClickSyncWaitTicks--;
-                        return Status.RUNNING;
-                    }
                     int nowSize = 0;
                     for (Slot ps : slots.playerSlots) {
                         if (ps.slotNumber == lastClickedPlayerSlot && ps.getHasStack()) {
                             nowSize = ps.getStack().stackSize;
                             break;
                         }
+                    }
+                    if (nowSize >= lastClickedSlotStackBefore && postClickSyncWaitTicks > 0) {
+                        postClickSyncWaitTicks--;
+                        return Status.RUNNING;
                     }
                     if (nowSize >= lastClickedSlotStackBefore) {
                         rejectedPlayerSlots.add(lastClickedPlayerSlot);
@@ -712,6 +681,11 @@ public final class StorageDepositAction implements IExecutionStep {
                 }
                 if (bestSlot != null && bestScore < Integer.MAX_VALUE) {
                     ItemStack st = bestSlot.getStack();
+                    if (isAe2Term && !UnifiedStorageBridge.canShiftToMeNetwork(open, st)) {
+                        hadItemWithNoStorageSpace = true;
+                        directMoveRejectedPlayerSlots.add(bestSlot.slotNumber);
+                        return Status.RUNNING;
+                    }
                     Slot directDest = isAe2Term ? null : findStorageDest(slots, st);
                     boolean useDirectMove = !isAe2Term && directDest != null
                             && TabbedDepositPolicy.shouldUseDirectSlotMoveForDeposit(
@@ -720,7 +694,7 @@ public final class StorageDepositAction implements IExecutionStep {
                                     true);
                     lastClickedPlayerSlot = bestSlot.slotNumber;
                     lastClickedSlotStackBefore = st.stackSize;
-                    postClickSyncWaitTicks = isAe2Term ? 2 : 0;
+                    postClickSyncWaitTicks = isAe2Term ? 20 : 0;
                     depositAttempts++;
                     currentItemLabel = formatStack(st);
                     lastClickedItemDesc = currentItemLabel + "[槽" + bestSlot.getSlotIndex() + "]";
@@ -765,7 +739,7 @@ public final class StorageDepositAction implements IExecutionStep {
                         StationRegistry.get().recordOpenStorageContainer(chestPos, open);
                     }
                     if (depositedCount == 0 && !TabbedDepositPolicy.isBinnieTabbedContainer(open.getClass().getName())
-                            && (directMoveRejectedPlayerSlots.size() >= 3 || rejectedPlayerSlots.size() >= 3)) {
+                            && ((aeWindow == null && directMoveRejectedPlayerSlots.size() >= 3) || rejectedPlayerSlots.size() >= 3)) {
                         StationRegistry.get().markStorageReadOnlyForDeposit(chestPos);
                         GtnhRtsMod.LOG.info("[StorageDeposit] Marked storage@{} read-only/full for deposits (rejections={}, noSpace={})",
                                 chestPos, rejectedPlayerSlots.size(), hadItemWithNoStorageSpace);
@@ -997,6 +971,9 @@ public final class StorageDepositAction implements IExecutionStep {
 
     @Override
     public String getStatusText() {
+        if (StationRegistry.AE2_WIRELESS_POS.equals(chestPos)) {
+            return com.gtnhrts.client.RtsI18n.zhEn("AE2 无线归仓 · 已存 ", "AE2 wireless deposit · Stored ") + depositedCount;
+        }
         if (phase == Phase.WALK_AND_OPEN && barrelItem == null) return walkAction.getStatusText();
         String base = com.gtnhrts.client.RtsI18n.trf("gtnhrts.action.offloading",
                 "Offloading overflow items (%d) to Storage @%s", depositedCount, chestPos);

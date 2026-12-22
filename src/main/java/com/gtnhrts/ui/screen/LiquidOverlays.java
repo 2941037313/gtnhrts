@@ -208,6 +208,16 @@ public final class LiquidOverlays {
     private Object qtyStackRaw;
     private String qtyDisplayName = "";
     private String qtyPinnedMachineId = "";
+    private String manualRecipeHint;
+
+    void setManualRecipeHint(String pin) {
+        manualRecipeHint = pin == null || pin.isBlank() ? null : pin;
+        if (manualRecipeHint != null) qtyLastRecipe = null;
+    }
+
+    String manualRecipePin() {
+        return qtyPinnedMachineId.isEmpty() && manualRecipeHint != null ? manualRecipeHint : qtyPinnedMachineId;
+    }
     private String qtyLastRecipe;
     private int qtyAvailableStock = 0;
     private LiquidWidgets.TextInput qtyInput;
@@ -275,10 +285,12 @@ public final class LiquidOverlays {
         }
         this.qtyDisplayName = disp;
         this.qtyPinnedMachineId = pinnedMachineId != null ? pinnedMachineId.trim() : "";
+        this.manualRecipeHint = null;
         this.qtyOnMutated = onQueueMutated;
         reviewQuantity = null;
         this.qtyAvailableStock = queryStockOnce(key);
-        this.qtyLastRecipe = ProductionQueue.get().getSuccessfulRoute(key).get(key.canonicalKey());
+        this.qtyLastRecipe = qtyPinnedMachineId.isEmpty()
+                ? ProductionQueue.get().getSuccessfulRoute(key).get(key.canonicalKey()) : null;
 
         initQuantityInput(ui, key);
         try { NeiBridge.clearNeiTextFocus(); } catch (Throwable ignored) {}
@@ -325,6 +337,7 @@ public final class LiquidOverlays {
         this.qtyStackRaw = null;
         this.qtyDisplayName = key.displayName != null ? key.displayName : key.registryId;
         this.qtyPinnedMachineId = pinnedMachineId != null ? pinnedMachineId.trim() : "";
+        this.manualRecipeHint = null;
         this.qtyOnMutated = null;
         reviewQuantity = null;
         this.qtyAvailableStock = 0;
@@ -538,7 +551,7 @@ public final class LiquidOverlays {
             int idx;
             if (openTree) {
                 // 手选树是独立订单。即使队列里已有同名物品，也不改动它的数量和配方。
-                idx = ProductionQueue.get().addManualTreeEntry(qtyKey, stack, qty, qtyPinnedMachineId);
+                idx = ProductionQueue.get().addManualTreeEntry(qtyKey, stack, qty, manualRecipePin());
             } else if (busy) {
                 idx = ProductionQueue.get().addNewEntryWithPinnedRecipe(qtyKey, stack, qty, qtyPinnedMachineId);
             } else {
@@ -748,6 +761,8 @@ public final class LiquidOverlays {
         String stock = RtsI18n.zhEn("库存 ", "In stock  ") + qtyAvailableStock + (fluid ? " mB" : "");
         if (!qtyPinnedMachineId.isEmpty()) {
             stock += RtsI18n.zhEn("   ·   已锁定 ", "   ·   Pinned  ") + RtsI18n.pinSummary(qtyPinnedMachineId);
+        } else if (manualRecipeHint != null) {
+            stock += RtsI18n.zhEn("   ·   手选沿用 ", "   ·   Manual recipe  ") + RtsI18n.pinSummary(manualRecipeHint);
         }
         title.draw(title.trim(name, maxW), textX, sy + 15, pal.ink);
         small.draw(small.trim(stock, maxW), textX, sy + 38, pal.muted);

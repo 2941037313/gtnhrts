@@ -924,11 +924,15 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
                         return Status.FAILED;
                     }
                 }
-                if (firstLoad && slots.machineInputSlots.stream().anyMatch(s -> s != slots.circuitSlot && s.getHasStack())) {
+                Slot occupiedSlot = firstLoad ? slots.machineInputSlots.stream()
+                        .filter(s -> s != slots.circuitSlot && s.getHasStack()).findFirst().orElse(null) : null;
+                if (occupiedSlot != null) {
                     // 刚打开的总线有时先显示上次缓存。同步期间只等，不投料也不移动现有物品。
                     if (!loggedInputBus && ++busSyncWait < 12) return Status.RUNNING;
                     occupiedBeforeLoad = true;
-                    failureReason = "Input bus occupied before loading @" + activeHatchPos;
+                    ItemStack stack = occupiedSlot.getStack();
+                    failureReason = RtsI18n.zhEn("输入总线已有物品，请核对余料", "Input bus occupied before loading")
+                            + " @" + activeHatchPos + " " + stack.getDisplayName() + " ×" + stack.stackSize;
                     return Status.FAILED;
                 }
                 if (!loggedInputBus) {
@@ -1181,13 +1185,23 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
                 }
                 if (needMb > 0 && !hatchFullThisPass) {
                     FluidSlotSyncHandler tank = FluidGuiHelper.findInputTankFor(open, fluidKey.getFluidName());
+                    var reserved = buildLiveReservedSolidItems();
                     FluidGuiHelper.SelectedFluidSlot selectedCell = FluidGuiHelper.selectPlayerSlotWithFluid(
-                            slots, fluidKey.getFluidName(), needMb, buildLiveReservedSolidItems(), run, tank);
+                            slots, fluidKey.getFluidName(), needMb, reserved, run, tank);
+                    if (selectedCell == null && run.parallel != null) {
+                        int reassigned = run.parallel.reassignToFedFurnaces(activeHatchPos, fluidKey, req.getValue());
+                        if (reassigned > 0) {
+                            req.setValue(req.getValue() - reassigned);
+                            com.gtnhrts.FailureLog.event("高炉共用总线，已注液的炉代做 " + activeHatchPos
+                                    + " 的 " + reassigned + " L " + fluidKey.getFluidName() + "，待注入=" + req.getValue());
+                            return Status.RUNNING;
+                        }
+                    }
                     Slot cellSlot = selectedCell != null ? selectedCell.slot : null;
                     if (cellSlot == null || cellSlot.getStack() == null) {
                         if (FluidGuiHelper.onlyOversized(slots, fluidKey.getFluidName(), needMb, tank)) {
                             decant = TankDecantAction.select(mc, fluidKey.getFluidName(), needMb,
-                                    buildLiveReservedSolidItems(), activeHatchPos);
+                                    reserved, activeHatchPos);
                             if (decant != null) return Status.RUNNING;
                             failureReason = "输入仓 @" + activeHatchPos + " 无法定量注入 " + fluidKey.displayName
                                     + "，请提供不超过 " + needMb + " L 的分装容器";
@@ -2090,19 +2104,16 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
         int assigned = run.parallel == null ? request.getValue()
                 : run.parallel.limit(hatch, request.getKey(), request.getValue());
         var owner = portOwner(hatch);
-        if (assigned >= 1000 && owner != null && owner.inputFluidVolume(0) > assigned
+        int hatchCapacity = owner == null ? 0 : owner.inputFluidVolume(0);
+        // 共用固体总线的高炉先读实际仓存与空余容量，避免在开仓前就误触发落地分装。
+        if ((run.parallel == null || !run.parallel.canShareFeed(request.getKey()))
+                && assigned >= 1000 && hatchCapacity > assigned
                 && (assigned < request.getValue() || run.sharedFluidDemand.contains(name.toLowerCase(java.util.Locale.ROOT)))) {
-            boolean ready = false;
-            for (var stack : ProductionInventory.slots(mc.thePlayer.inventory.mainInventory)) {
-                if (stack == null || !ItemKeyAdapter.canSupplyMachineFluid(stack)) continue;
-                var held = ItemKeyAdapter.getContainedFluid(stack);
-                if (held != null && held.amount <= assigned && held.getFluid().getName().equalsIgnoreCase(name)) {
-                    ready = true;
-                    break;
-                }
-            }
+            Map<ItemKey, Integer> reserved = buildLiveReservedSolidItems();
+            boolean ready = FluidGuiHelper.canSupplyHatchDirectlyWithoutDecant(
+                    mc, name, assigned, hatchCapacity, reserved, run);
             if (!ready) {
-                decant = TankDecantAction.select(mc, name, assigned, buildLiveReservedSolidItems(), hatch);
+                decant = TankDecantAction.select(mc, name, assigned, reserved, hatch);
                 if (decant != null) {
                     activeHatchPos = hatch;
                     return;
@@ -2342,9 +2353,8 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
                     if (actualPoured > 0) {
                         ItemKey input = pendingFluidInputEntry.getKey();
                         int currentRem = pendingFluidInputEntry.getValue();
-                        // 并联多输入仓灌液时，本仓超额灌入的余量不能抵扣其他独立输入仓的额度。
                         int credited = run.parallel != null
-                                ? Math.min(actualPoured, run.parallel.limit(activeHatchPos, input, currentRem))
+                                ? run.parallel.confirmPour(activeHatchPos, input, currentRem, actualPoured)
                                 : actualPoured;
                         int rem = Math.max(0, currentRem - credited);
                         pendingFluidInputEntry.setValue(rem);
@@ -2353,8 +2363,10 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
                         run.pouredHatchFluids.computeIfAbsent(activeHatchPos, p -> new java.util.LinkedHashMap<>())
                                 .merge(pendingFluidInputName.toLowerCase(java.util.Locale.ROOT), actualPoured, Integer::sum);
                         if (run.parallel != null) {
-                            run.parallel.accepted(activeHatchPos, input, credited);
                             if (rem > 0 && run.parallel.limit(activeHatchPos, input, rem) == 0) hatchFullThisPass = true;
+                            com.gtnhrts.FailureLog.event("并联输入仓@" + activeHatchPos + " " + pendingFluidInputName
+                                    + " 实注=" + actualPoured + " 本仓抵扣=" + credited + " 待注入=" + rem
+                                    + " 背包剩余=" + after + " 后续预留=" + run.sharedFluidDemandMb);
                         }
                         if (stage.recipe.primaryOutput != null && stage.recipe.primaryOutput.isFluid()
                                 && stage.recipe.primaryOutput.getFluidName().equalsIgnoreCase(pendingFluidInputName)) {

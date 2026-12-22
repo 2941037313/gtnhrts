@@ -39,6 +39,7 @@ import net.minecraftforge.fluids.FluidStack;
 
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
@@ -674,6 +675,32 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
         return false;
     }
 
+    // 只承认当前工序已选定的消耗品。模具、容器和同矿辞的其他变体不能抵扣配方用量。
+    ItemKey matchingInput(ItemStack stack) {
+        if (station.type != StationType.GT_SINGLEBLOCK || stack == null) return null;
+        var heldContainer = stage.recipe.inventoryOnlyContainer();
+        for (ItemKey key : run.remainingItemsToLoad.keySet()) {
+            if (key.isSmelteryFluid() || (heldContainer != null && heldContainer.accepts(key))) continue;
+            if (ItemKeyAdapter.stackMatches(stack, key)) return key;
+        }
+        return null;
+    }
+
+    private void creditExistingInputs(ContainerSlotAdapter slots) {
+        if (station.type != StationType.GT_SINGLEBLOCK || mode == Mode.COLLECT_OR_TOPUP
+                || run.loadedOnce || loadedAnythingThisVisit) return;
+        Map<ItemKey, Integer> present = new LinkedHashMap<>();
+        for (Slot slot : slots.machineInputSlots) {
+            if (slot == slots.circuitSlot || slot == slots.fuelSlot || !slot.getHasStack()) continue;
+            ItemKey material = matchingInput(slot.getStack());
+            if (material != null) present.merge(material, slot.getStack().stackSize, Integer::sum);
+        }
+        if (run.creditInitialSolids(present)) {
+            com.gtnhrts.FailureLog.event("复用机器已有原料 @" + station.pos + " 现有=" + present
+                    + " 还需投料=" + run.remainingItemsToLoad);
+        }
+    }
+
     private boolean deferOccupiedMachine(Minecraft mc, Container open, ContainerSlotAdapter slots, TileEntity te) {
         if (!com.gtnhrts.RtsConfig.avoidBusyMachines || mayHaveInputsInMachine() || mode == Mode.COLLECT_OR_TOPUP
                 || (station.type != StationType.GT_SINGLEBLOCK && station.type != StationType.VANILLA_FURNACE
@@ -684,10 +711,17 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
         ItemKey wanted = firstRemainingFluid();
         boolean fluidConflict = station.type == StationType.GT_SINGLEBLOCK
                 && MachineCleanupHelper.findConflictingInputFluidTank(open, wanted == null ? null : wanted.getFluidName()) != null;
-        occupiedBeforeLoad = working || fluidConflict
-                || slots.machineInputSlots.stream().anyMatch(s -> s != slots.circuitSlot && s != slots.fuelSlot
-                        && s.getHasStack() && !isMatchingDie(s.getStack()));
-        if (occupiedBeforeLoad) failureReason = "Machine occupied before loading";
+        Slot conflict = slots.machineInputSlots.stream().filter(s -> s != slots.circuitSlot && s != slots.fuelSlot
+                && s.getHasStack() && !isMatchingDie(s.getStack()) && matchingInput(s.getStack()) == null)
+                .findFirst().orElse(null);
+        occupiedBeforeLoad = working || fluidConflict || conflict != null;
+        if (occupiedBeforeLoad) {
+            String reason = working ? RtsI18n.zhEn("机器仍在加工，等待空闲", "Machine still running")
+                    : fluidConflict ? RtsI18n.zhEn("输入槽内有其他流体", "Conflicting fluid in input tank")
+                    : RtsI18n.zhEn("输入槽内有其他物品 · ", "Conflicting input · ")
+                            + conflict.getStack().getDisplayName() + " ×" + conflict.getStack().stackSize;
+            failureReason = reason + " @" + station.pos;
+        }
         return occupiedBeforeLoad;
     }
 
@@ -1099,6 +1133,7 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
                 }
 
                 run.checkingOldOutputs = false;
+                creditExistingInputs(slots);
                 // [FIX-059]：在清理完任何冲突异种流体后、首次倒入本工序流体前，采样记录输入流体槽原本已有的常备/管道流体基线
                 if (!run.recordedInitialInputTanks) {
                     run.recordedInitialInputTanks = true;

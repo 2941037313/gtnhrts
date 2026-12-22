@@ -1030,10 +1030,9 @@ final class RecipeSearch {
                     }
                 }
             }
-        int inputLimit = opt.station == null ? StageMetrics.MAX_FLUID_CHUNK_MB
-                : opt.station.inputFluidVolume(StageMetrics.MAX_FLUID_CHUNK_MB);
-        if (maxFluidInPerBatch > 0 && (long) maxFluidInPerBatch * minBatches > inputLimit) {
-            maxChunkBatches = Math.min(maxChunkBatches, Math.max(1, inputLimit / maxFluidInPerBatch));
+            int inputLimit = StageMetrics.inputFluidLimit(recipe, opt.station, stations, maxFluidInPerBatch);
+            if (maxFluidInPerBatch > 0 && (long) maxFluidInPerBatch * minBatches > inputLimit) {
+                maxChunkBatches = Math.min(maxChunkBatches, Math.max(1, inputLimit / maxFluidInPerBatch));
             }
 
             // 2) 背包槽位容量上限

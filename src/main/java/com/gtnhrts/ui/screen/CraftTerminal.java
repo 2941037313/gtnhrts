@@ -2,6 +2,7 @@ package com.gtnhrts.ui.screen;
 
 import com.gtnhrts.RtsConfig;
 import com.gtnhrts.api.ui.CraftingUiApi;
+import com.gtnhrts.compat.UnifiedStorageBridge;
 import com.gtnhrts.compat.nei.NeiBridge;
 import com.gtnhrts.compat.nei.NeiFavoriteRecipes;
 import com.gtnhrts.production.execution.HeadlessContainerHelper;
@@ -48,7 +49,7 @@ final class CraftTerminal {
         this.host = host;
         this.ui = ui;
         this.toast = toast;
-        editor = new PatternEditor(ui, toast);
+        editor = new PatternEditor(ui, toast, host);
     }
 
     void invalidate() {
@@ -278,14 +279,21 @@ final class CraftTerminal {
             if (held) continue;
             if (hover && stack != null) {
                 hovered = ItemKeyAdapter.fromStack(stack);
-                ui.deferTooltip(stack.getDisplayName(), zhEn("中键合成 · R 配方 · U 用途", "Middle craft · R recipes · U uses"), mx, my);
+                ui.deferTooltip(stack.getDisplayName(), zhEn("Shift + 左键存入仓储 · 中键合成 · R 配方 · U 用途",
+                        "Shift + left to store · Middle craft · R recipes · U uses"), mx, my);
             }
             ui.addHit(sx, sy, size - 2, size - 2, () -> {
                 if (!GuiScreen.isShiftKeyDown()) { clickInventory(idx, 0); return; }
                 if (stack == null || carrying() || busy()) return;
                 boolean ok = TaskManager.get().depositTerminalSlot(idx, stack.copy());
+                if (!ok && UnifiedStorageBridge.hasLinkedWirelessTerminal(Minecraft.getMinecraft().thePlayer)
+                        && !UnifiedStorageBridge.canOpenWirelessStorage(Minecraft.getMinecraft().thePlayer)) {
+                    toast.accept(zhEn("请将普通无线终端放进背包，或佩戴处于合成模式的无线合成终端",
+                            "Carry the wireless terminal in your inventory or wear a terminal in crafting mode"));
+                    return;
+                }
                 toast.accept(ok ? zhEn("正在存入 ", "Storing ") + stack.getDisplayName()
-                        : zhEn("没有合适的可写箱子，或物品已移动", "No writable chest or stack moved"));
+                        : zhEn("没有可写仓储，或物品已移动", "No writable storage or stack moved"));
             }, () -> clickInventory(idx, 1), stack == null ? null :
                     () -> host.openQuantityPicker(ItemKeyAdapter.fromStack(stack), stack));
         }
