@@ -1,5 +1,6 @@
 package com.gtnhrts.production.execution.actions;
 
+import com.gtnhrts.production.execution.HotItemSafetyHelper;
 import com.gtnhrts.production.execution.ProductionInventory;
 import com.gtnhrts.world.StorageAccessConfig;
 
@@ -25,6 +26,7 @@ import net.minecraft.item.ItemStack;
 import net.minecraft.tileentity.TileEntity;
 
 import java.util.Set;
+import java.util.function.Function;
 
 /**
  * 在多级长合成链执行期间，每当玩家背包空闲槽位吃紧时，走向基地储物箱并卸下紧邻下一道工序暂不需要的物品。
@@ -229,6 +231,7 @@ public final class StorageDepositAction implements IExecutionStep {
     /** 是否对 {@code keepForNextStage} 保护集中的同类单件工具去重（默认开启，仅保留耐久最高的 1 把；紧急防烫伤卸载时关闭）。 */
     private boolean deduplicateKeptTools = true;
     private java.util.Map<Integer, ItemKey> allowedPlayerSlots;
+    private boolean hotOffload;
     private java.util.Map<ItemKey, Integer> surplusSolidInputs;
     private String depositContext = "";
     private String lastContainerDesc = "-";
@@ -280,6 +283,26 @@ public final class StorageDepositAction implements IExecutionStep {
         return this;
     }
 
+    /** 途中换槽、穿上防护服或物品已冷却时，不能顺带把其他物品存进箱子。 */
+    public StorageDepositAction onlyHotSlots(java.util.Map<Integer, ItemKey> slots) {
+        hotOffload = true;
+        allowedPlayerSlots = java.util.Map.copyOf(slots);
+        deduplicateKeptTools = false;
+        return this;
+    }
+
+    public java.util.Map<Integer, ItemKey> hotOffloadSlots() {
+        return hotOffload ? allowedPlayerSlots : java.util.Map.of();
+    }
+
+    boolean matchesSelectedSlot(Slot slot, Function<ItemStack, ItemKey> unprotectedHotKey) {
+        ItemKey expected = allowedPlayerSlots.get(slot.getSlotIndex());
+        if (expected == null) return false;
+        if (hotOffload) return expected.equals(unprotectedHotKey.apply(slot.getStack()));
+        return ItemKeyAdapter.stackMatches(slot.getStack(), expected)
+                && (!recovery || StorageAccessConfig.get().isStorageReadable(chestPos, null, expected));
+    }
+
     /** 续单临时卸货时按出发前的物品和槽位逐一核对，不能拿走成品或把材料存进禁取箱。 */
     public StorageDepositAction onlyRecoverySlots(java.util.Map<Integer, ItemKey> slots) {
         recovery = true;
@@ -309,6 +332,7 @@ public final class StorageDepositAction implements IExecutionStep {
 
     public String depositModeLabel() {
         if (barrelItem != null) return "JABBA桶(" + formatStack(barrelItem) + ")";
+        if (hotOffload) return "防烫暂存";
         if (recovery) return "续单暂存";
         if (waterFill) return "取水腾槽";
         if (surplusSolidInputs != null) return "多余固体原料";
@@ -584,10 +608,10 @@ public final class StorageDepositAction implements IExecutionStep {
 
                     if (surplusSolidInputs != null && !isSurplusSolidSlot(mc.thePlayer.inventory.mainInventory,
                             ps.getSlotIndex(), surplusSolidInputs)) { skipFiltered++; continue; }
-                    if (allowedPlayerSlots != null) {
-                        ItemKey expected = allowedPlayerSlots.get(ps.getSlotIndex());
-                        if (expected == null || !ItemKeyAdapter.stackMatches(st, expected)) { skipFiltered++; continue; }
-                        if (recovery && !StorageAccessConfig.get().isStorageReadable(chestPos, null, expected)) { skipFiltered++; continue; }
+                    if (allowedPlayerSlots != null && !matchesSelectedSlot(ps,
+                            stack -> HotItemSafetyHelper.unprotectedHotKey(mc.thePlayer, stack))) {
+                        skipFiltered++;
+                        continue;
                     }
 
                     boolean emptyFluidCont = !(st.getItem() instanceof net.minecraft.item.ItemBlock)

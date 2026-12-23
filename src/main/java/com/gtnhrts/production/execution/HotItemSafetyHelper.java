@@ -12,6 +12,8 @@ import net.minecraftforge.oredict.OreDictionary;
 
 import java.lang.reflect.Method;
 import java.util.Locale;
+import java.util.Map;
+import java.util.function.Function;
 
 /**
  * GTNH 2.9.0 防烫伤 / 高温热锭与深冷防冻伤保护工具类。
@@ -664,20 +666,31 @@ public final class HotItemSafetyHelper {
         return all.isEmpty() ? null : all.get(0);
     }
 
-    /** 返回当前滞留在玩家主背包中的所有【玩家当前未具备对应防护】的高温/深冷危险 ItemKey 集合。 */
-    public static java.util.List<ItemKey> findAllUnprotectedHotItemsInInventory(Minecraft mc) {
-        java.util.List<ItemKey> out = new java.util.ArrayList<>();
-        if (mc == null || mc.thePlayer == null || mc.thePlayer.inventory == null) return out;
-        java.util.Set<ItemKey> seen = new java.util.LinkedHashSet<>();
-        for (ItemStack st : mc.thePlayer.inventory.mainInventory) {
-            if (st != null && st.stackSize > 0 && isHotItem(st) && !isPlayerProtectedAgainst(mc.thePlayer, st)) {
-                ItemKey k = ItemKeyAdapter.fromStack(st);
-                if (k != null && seen.add(k)) {
-                    out.add(k);
-                }
-            }
+    /** 扫描时保留槽号。同一种热锭可能同时出现在受保护的快捷栏和可移动的主背包格。 */
+    static Map<Integer, ItemKey> unprotectedHotSlots(Minecraft mc) {
+        if (mc == null || mc.thePlayer == null || mc.thePlayer.inventory == null) return Map.of();
+        return unprotectedHotSlots(mc.thePlayer.inventory.mainInventory, stack -> unprotectedHotKey(mc.thePlayer, stack));
+    }
+
+    static Map<Integer, ItemKey> unprotectedHotSlots(ItemStack[] inventory,
+                                                      Function<ItemStack, ItemKey> classify) {
+        Map<Integer, ItemKey> slots = new java.util.LinkedHashMap<>();
+        for (int i = 0, end = ProductionInventory.limit(inventory); i < end; i++) {
+            if (inventory[i] == null || inventory[i].stackSize <= 0) continue;
+            ItemKey key = classify.apply(inventory[i]);
+            if (key != null) slots.put(i, key);
         }
-        return out;
+        return slots;
+    }
+
+    /** 扫描和开箱时使用相同的防护判断。isPlayerProtectedAgainst 对无温度伤害的物品也返回 true。 */
+    public static ItemKey unprotectedHotKey(EntityPlayer player, ItemStack stack) {
+        if (player == null || stack == null || stack.stackSize <= 0 || isPlayerProtectedAgainst(player, stack)) return null;
+        return ItemKeyAdapter.fromStack(stack);
+    }
+
+    public static java.util.List<ItemKey> findAllUnprotectedHotItemsInInventory(Minecraft mc) {
+        return new java.util.ArrayList<>(new java.util.LinkedHashSet<>(unprotectedHotSlots(mc).values()));
     }
 
     /** 返回当前滞留在玩家主背包中的所有不同高温危险 ItemKey 集合。 */

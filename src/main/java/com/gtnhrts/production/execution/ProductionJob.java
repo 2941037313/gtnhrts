@@ -136,6 +136,7 @@ public final class ProductionJob {
     private String recoveryFluid;
     private WorldStation recoveryDestination;
     private final Set<String> failedCellReturns = new HashSet<>();
+    private final HotItemOffload hotOffload = new HotItemOffload();
     private long lastDepositZeroTick = -1000L;
     private BlockPos3 lastZeroDepositChest;
     private int consecutiveZeroDepositsOnSameChest;
@@ -456,6 +457,7 @@ public final class ProductionJob {
         furnaceOvertimeSuspendedTicks = 0;
         postResumeGraceTicks = FurnaceSuspendPolicy.POST_RESUME_GRACE_TICKS;
         fullDepositChests.clear();
+        hotOffload.reset();
         lastDepositZeroTick = -1000L;
         consecutiveZeroFetchTicks = 0;
         currentSweepVisitedChests.clear();
@@ -1245,6 +1247,12 @@ public final class ProductionJob {
             }
             if (dep.getDepositedCount() == 0) {
                 GtnhRtsMod.LOG.warn("[ParallelJob] Deposit finished with 0 items: {}", dep.diagnosticDetail());
+                boolean tryAnotherChest = StorageFullGuardPolicy.tryNextDepositChest(dep.hadNoFittingSlot(), dep.getDepositAttempts());
+                if (!tryAnotherChest && !dep.hotOffloadSlots().isEmpty()) {
+                    // 物品在途中变动或容器没映射到该格。只记这批物品，不能把正常箱子记成已满。
+                    hotOffload.noMatch(dep.hotOffloadSlots());
+                    return;
+                }
                 if (dep.getChestPos() != null && dep.getChestPos().equals(lastZeroDepositChest)) {
                     consecutiveZeroDepositsOnSameChest++;
                 } else {
@@ -1257,7 +1265,7 @@ public final class ProductionJob {
                                     + " 存仓存入 0 件: " + dep.diagnosticDetail());
                     if (dep.getChestPos() != null) fullDepositChests.add(dep.getChestPos());
                 }
-                if (offloadForFetchStage >= 0 || StorageFullGuardPolicy.tryNextDepositChest(dep.hadNoFittingSlot(), dep.getDepositAttempts())) {
+                if (offloadForFetchStage >= 0 || tryAnotherChest) {
                     fullDepositChests.add(dep.getChestPos());
                     GtnhRtsMod.LOG.info("[ParallelJob] No items accepted at {}, trying other storage", dep.getChestPos());
                 } else {
@@ -1801,8 +1809,10 @@ public final class ProductionJob {
         }
 
         // 先处理随身携带的高温或低温物品。已为取料任务预留的物品不能反复卸回箱子。
-        List<ItemKey> carriedHots = HotItemSafetyHelper.findAllUnprotectedHotItemsInInventory(mc);
-        if (!carriedHots.isEmpty()) {
+        Map<Integer, ItemKey> hotSlots = HotItemSafetyHelper.unprotectedHotSlots(mc);
+        if (hotSlots.isEmpty()) {
+            hotOffload.reset();
+        } else {
             Map<ItemKey, Integer> hotCheckInv = reservations.playerStock(mc);
             boolean criticalHealth = mc.thePlayer.getHealth() <= 6.0F;
             WorldStation nearestFluidTrash = recyclableCells.isEmpty() ? null : findNearestFluidTrash(feet);
@@ -1810,8 +1820,8 @@ public final class ProductionJob {
             Set<String> disposableCells = nearestFluidTrash == null ? Collections.emptySet()
                     : recyclableFluidNames(mc, protectedForTrash);
             Set<ItemKey> heldForActiveStage = new HashSet<>();
-            List<ItemKey> toOffload = new ArrayList<>();
-            for (ItemKey carriedHot : carriedHots) {
+            ItemKey firstHot = null;
+            for (ItemKey carriedHot : new LinkedHashSet<>(hotSlots.values())) {
                 ActiveMachineRun hotTopUp = findRunningHotTopUpStage(carriedHot);
                 ProductionPlan.PlannedStage hotConsumer = hotTopUp == null
                         ? findReadyHotConsumerStage(mc, feet, carriedHot) : null;
@@ -1878,25 +1888,27 @@ public final class ProductionJob {
                 }
                 if (action == HotItemSafetyHelper.AntiScaldDispatchPolicy.Action.HOLD_FOR_ACTIVE_STAGE_FETCH) {
                     heldForActiveStage.add(carriedHot);
-                } else {
-                    toOffload.add(carriedHot);
+                } else if (firstHot == null) {
+                    firstHot = carriedHot;
                 }
             }
-            if (!toOffload.isEmpty()) {
-                ItemKey firstHot = toOffload.get(0);
-                StorageDepositAction emergencyStash = createHotItemOffloadStep(mc, heldForActiveStage);
-                if (emergencyStash != null) {
-                    GtnhRtsMod.LOG.info("[AntiScald] Offloading hot {} to safe chest@{}",
-                            firstHot.displayName, emergencyStash.getChestPos());
-                    startStep(emergencyStash, -1, false, false, emergencyStash.getChestPos());
+            StorageDepositAction stash = hotOffload.plan(hotSlots, heldForActiveStage,
+                    slot -> ProductionHotbar.isReserved(slot)
+                            || UnifiedStorageBridge.isKeepUtilityItem(mc.thePlayer.inventory.mainInventory[slot]),
+                    () -> findHotItemOffloadChest(mc));
+            if (firstHot != null) {
+                if (stash != null) {
+                    GtnhRtsMod.LOG.info("[AntiScald] Offloading hot slots {} to safe chest@{}",
+                            stash.hotOffloadSlots(), stash.getChestPos());
+                    startStep(stash, -1, false, false, stash.getChestPos());
                     return;
                 }
                 if (mc.thePlayer.getHealth() < mc.thePlayer.getMaxHealth() * 0.5F) {
                     failureReason = RtsI18n.zhEn(
-                            "防烫手保护触发：未穿隔热服携带高温物品 " + firstHot.displayName
-                                    + " 且无空闲真空冷冻机/安全箱，已紧急停止防止烧死！",
-                            "Anti-scald protection triggered: carrying hot item " + firstHot.displayName
-                                    + " without hazmat suit and no free Vacuum Freezer / safe chest — emergency stopped!");
+                            "防烫保护已暂停生产，无法自动转移 " + firstHot.displayName
+                                    + "。请手动移入安全箱或穿上对应防护装备后继续。",
+                            "Production stopped for thermal safety. Move " + firstHot.displayName
+                                    + " to safe storage or equip suitable protection before resuming.");
                     GtnhRtsMod.LOG.warn("[AntiScald] {}", failureReason);
                     state = State.FAILED;
                     return;
@@ -3111,7 +3123,8 @@ public final class ProductionJob {
         return null;
     }
 
-    private StorageDepositAction createHotItemOffloadStep(Minecraft mc) {
+    /** 取出高温产物前也要检查去向，此时物品还不在背包里。 */
+    private BlockPos3 findHotItemOffloadChest(Minecraft mc) {
         List<WorldStation> storages = StationRegistry.get().getStationsOfType(StationType.STORAGE);
         if (storages.isEmpty()) return null;
         BlockPos3 bestChest = null;
@@ -3135,41 +3148,7 @@ public final class ProductionJob {
                 bestChest = s.pos;
             }
         }
-        if (bestChest == null) return null;
-        return createHotItemOffloadStepAtChest(mc, bestChest, Collections.emptySet());
-    }
-
-    /** 创建紧急防烫伤卸货步骤，同时显式豁免当前分批取物工序正在凑齐的保留危险物品集 {@code heldForActiveStage}。 */
-    private StorageDepositAction createHotItemOffloadStep(Minecraft mc, Set<ItemKey> heldForActiveStage) {
-        StorageDepositAction base = createHotItemOffloadStep(mc);
-        if (base == null) return null;
-        return createHotItemOffloadStepAtChest(mc, base.getChestPos(), heldForActiveStage);
-    }
-
-    /** 在指定安全箱处构建仅卸载无防护且未被活动工序占用的危险源的卸货动作（关闭工具去重以免顺带卸掉在用工具）。 */
-    private StorageDepositAction createHotItemOffloadStepAtChest(Minecraft mc, BlockPos3 bestChest, Set<ItemKey> heldForActiveStage) {
-        // 保护背包中每一件非高温物品、已受玩家护甲/药水保护的物品、以及当前就绪工序正在分批凑齐的刚需物品。
-        Set<ItemKey> keepProtected = new HashSet<>();
-        for (ItemStack st : ProductionInventory.slots(mc.thePlayer.inventory.mainInventory)) {
-            if (st == null || st.stackSize <= 0) continue;
-            ItemKey k = ItemKeyAdapter.fromStack(st);
-            if (k == null) continue;
-            boolean unprotectedHazard = HotItemSafetyHelper.isHotItem(st)
-                    && !HotItemSafetyHelper.isPlayerProtectedAgainst(mc.thePlayer, st);
-            boolean heldByActive = false;
-            if (heldForActiveStage != null) {
-                for (ItemKey held : heldForActiveStage) {
-                    if (held != null && (held.matches(k) || k.matches(held))) {
-                        heldByActive = true;
-                        break;
-                    }
-                }
-            }
-            if (!unprotectedHazard || heldByActive) {
-                keepProtected.add(k);
-            }
-        }
-        return new StorageDepositAction(bestChest, keepProtected, 36).withDeduplicateKeptTools(false);
+        return bestChest;
     }
 
     private void monitorSuspendedFurnaces(Minecraft mc) {
@@ -3537,7 +3516,7 @@ public final class ProductionJob {
                 }
             }
         }
-        return createHotItemOffloadStep(mc) != null;
+        return findHotItemOffloadChest(mc) != null;
     }
 
     /**
