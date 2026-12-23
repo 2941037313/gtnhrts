@@ -18,7 +18,7 @@
 | 测试 | 纯 4 类（阶段/材料/生产 need/确定性）+ `r2Test` 2 类（服务/生产衔接，假 runtime/假任务/假账本） | 真世界/真生产/真库存冒充实机；墙钟/随机/静态缓存 |
 
 ## 2. 上下文
-- 契约：C06 §4.4–§4.6（计划唯一权威、缺料 `033`、保护/占用、部分完成重算 `035`、拆除不撤回）；P087 `ProjectionModel`（状态/材料口径/`materialKnown`/`modelHash`）；P081 `BuildPlan`（`steps` DAG、`materialCost`、`CellAction`）；P086 安全（投影 `BLOCKED`/占用/延后）；C04 `Goal`/`Plan`/`PlanService`；C02 `SupplyClaim`/`ReservationLedger`；C01 `TaskService`；C05 生产队列/驱动（经 `MaterialProductionBinding` 衔接）；**接缝**：P081 供 `BuildPlan`/`BuildPlanner`；P086/P087/P029 供投影与安全输入（`WorkOrderRuntime`）；P064 `PlanService`、P057 求解在**生产子任务内**由 P073 调用，P089 不装配 `PlanRequest`、不消费 `Plan`；P073/P065 经 `MaterialProductionBinding` 提供子任务 kind/参数/claim 交付；P090 驱动并调用本服务；P091/P092/P096–P098 按 orderId/stage/step 取格；P103 消费工单诊断。
+- 契约：C06 §4.4–§4.6（计划唯一权威、缺料 `033`、保护/占用、部分完成重算 `035`、拆除不撤回）；P087 `ProjectionModel`（状态/材料口径/`materialKnown`/`modelHash`）；P081 `BuildPlan`（`steps` DAG、`materialCost`、`CellAction`）；P086 安全（投影 `BLOCKED`/占用/延后）；C04 `Goal`/`Plan`/`PlanService`；C02 `SupplyClaim`/`ReservationLedger`；C01 `TaskService`；C05 生产队列/驱动（经 `MaterialProductionBinding` 衔接）；**接缝**：P081 供 `BuildPlan`/`BuildPlanner`；P086/P087/P029 供投影与安全输入（`WorkOrderRuntime`）；P064 `PlanService`、P057 求解在**生产子任务内**由 P073 调用，P089 不装配 `PlanRequest`、不消费 `Plan`；P073/P065 经 `MaterialProductionBinding` 提供子任务 kind/参数/claim 交付；P088 渲染只读：`BuildWorkOrderService` 实现 `ProjectionRenderSource.currentModel()`（最近一次 create/reevaluate/replan 的 `ProjectionModel`；无单空）；P090 驱动并调用本服务；P091/P092/P096–P098 按 orderId/stage/step 取格；P103 消费工单诊断。
 
 ## 3. 精确写集
 ```text
@@ -28,7 +28,7 @@ src/rtsPureTest/java/com/gtnhrts/rts/test/archcore/build/plan/{StageSplitTest,Ma
 src/test/java/com/gtnhrts/rts/architect/build/plan/{BuildWorkOrderServiceTest,MaterialProductionLinkTest}.java
 src/main/resources/assets/gtnhrts/rtslang/{en_US,zh_CN}/architect.build.plan.lang
 ```
-- 共 31 个新文件（15 纯 + 8 适配 + 4 纯测 + 2 r2 测 + 2 语言）；**禁止**：改 C06/P006/P057/P064/P073/P081/P086/P087/P090–P092、`api.*`、build/CI、旧代码/旧测试、其它 docs；不写世界/库存/BE/NBT/执行器/生产驱动/任务调度器；不建静态缓存/线程/团队/服务端。
+- 共 31 个新文件（15 纯 + 8 适配 + 4 纯测 + 2 r2 测 + 2 语言）；**禁止**：改 C06/P006/P057/P064/P073/P081/P086/P087/P088/P090–P092、`api.*`、build/CI、旧代码/旧测试、其它 docs；不写世界/库存/BE/NBT/执行器/生产驱动/任务调度器；不建静态缓存/线程/团队/服务端。
 
 ## 4. 契约与类型
 ```java
@@ -87,6 +87,6 @@ final class BuildTaskKinds { static final TaskKind BUILD = TaskKind.of("architec
 分支 `pkg/P089-build-plan`（从最新 `rewrite-v2` 拉出，只含 §3 写集）；提交 `feat(r2-build): plan work orders, stages and production links`；PR 标题 `[P089] 施工工单、阶段与材料生产衔接`；标签 `r2` `wave-4` `priority-p1` `module-architect`；里程碑 `R2 W4`；正文按 `04 §5.2` 写 31 文件、阶段/材料/生产 need/claim 口径、与 P057/P064/P073/P081/P086/P087/P090 接缝、零库存扣减/零执行器证据；不合并、不 force push。
 
 ## 11. 红线与回执
-- 红线：只写 §3 的 31 文件；不写世界/库存/NBT/开窗/点击/放置/拆除/生产执行/驱动/执行器；不改 `api.*`、C06、P057/P064/P073/P081/P086/P087/P090–P092、build/CI/旧代码/旧测试/其它 docs；不新增 `RTS-BLD-*` 码；不装配 `PlanRequest`/调求解器/`PlanService.submit`；不建无槽位 STOCK 预留、不 `deliverClaim/markLoaded/confirm`；不建静态缓存/线程/团队/服务端；不把 PENDING claim 当现货。
+- 红线：只写 §3 的 31 文件；不写世界/库存/NBT/开窗/点击/放置/拆除/生产执行/驱动/执行器；不改 `api.*`、C06、P057/P064/P073/P081/P086/P087/P088/P090–P092、build/CI/旧代码/旧测试/其它 docs；不新增 `RTS-BLD-*` 码；不装配 `PlanRequest`/调求解器/`PlanService.submit`；不建无槽位 STOCK 预留、不 `deliverClaim/markLoaded/confirm`；不建静态缓存/线程/团队/服务端；不把 PENDING claim 当现货。
 - 回执（`04 §5.4`）：结论 `DONE`/`DONE_WITH_CAVEAT`/`BLOCKED`；实际新增 31 文件；§9 命令与通过数；未实机（纯+无头）；偏离/未解决：① **CONTRACT-GAP**：生产子任务 kind/参数与“子任务凭收据交付 claim”未在 C05/P073 冻结；本包冻结 `MaterialProductionBinding` 与参数键（`orderId/materialKey/materialAmount/goalKey/goalAmount`），要求 P073/P065 装配绑定：子任务驱动以 `claimsOfParent(parent)`+`childTaskId` 定位 claim 并 `deliverClaim`；未绑定时不开子任务、记 `033`+BLOCKED，不自造生产驱动；② P089 不直接调用 P064 `PlanService`/P057 求解（无“按 Goal 从最新快照组 `PlanRequest`”的冻结 API，且 `rtsArchitect` 不依赖 `rtsAutomation`）；P057/P064 在生产子任务内由 P073 使用，`ShortageProof` 经 P074/P103 回传；若总控要求 P089 预览缺料证明，需补该 API；③ 现有现货的 `STOCK` 预留归 P091/P042（C02 要求具体 `SlotRef`），P089 只建 `SupplyClaim`；④ `architect.build` 任务 kind 与参数键由本包冻结，P090 必须引用 `BuildTaskKinds.BUILD`。
 - 给后继：P090 调 `create/ensureProduction/consumeClaims/releaseClaims/reevaluate/replan/restore` 并对 `claimsOf` 判状态；P091/P092/P096–P098 handler 以 `orderId+stageIndex+stepIndex` 从本服务取格并校验 `planHash`；P103 读 `WorkOrderIssue`；旧计划 `stale` 一律不得执行，缺料未知不得开生产。

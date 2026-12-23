@@ -27,7 +27,7 @@ src/rtsArchitect/java/com/gtnhrts/rts/architect/projection/{package-info,Project
 src/main/java/com/gtnhrts/forge/render/ForgeProjectionRenderBridge.java
 src/test/java/com/gtnhrts/rts/architect/projection/{ProjectionFramePlannerTest,ProjectionRenderCacheTest,ProjectionVisibilityTest,ProjectionPaletteTest}.java
 ```
-- 共 21 个新文件（16 生产 + 1 main 桥 + 4 测试）；**禁止**：改 C06/P006/P014/P087–P090、`api.*`、`build.gradle.kts`、CI、旧代码/旧测试、其它 docs；不写模型/工单/驱动/执行器/全息/MM；不建静态缓存/单例/线程。
+- 共 21 个新文件（16 生产 + 1 main 桥 + 4 测试）；**禁止**：改 C06/P006/P014/P087/P089/P090、`api.*`、`build.gradle.kts`、CI、旧代码/旧测试、其它 docs；不写模型/工单/驱动/执行器/全息/MM；不建静态缓存/单例/线程。
 
 ## 4. 契约与类型（`com.gtnhrts.rts.architect.projection`）
 ```java
@@ -87,6 +87,6 @@ final class McProjectionRenderSink implements ProjectionRenderSink { /* Tessella
 分支 `pkg/P088-projection-render`（从最新 `rewrite-v2` 拉出，只含 §3 写集）；提交 `feat(r2-projection): render projection overlays in budgeted cached frames`；PR 标题 `[P088] 投影渲染`；标签 `r2` `wave-4` `priority-p1` `module-architect`；里程碑 `R2 W4`；正文按 `04 §5.2` 写 21 文件、分帧/缓存/可见面/状态色/stale、main 桥与装配接缝、零状态重算/零世界写证据、P147 实机项；不合并、不 force push。
 
 ## 11. 红线与回执
-- 红线：只写 §3 的 21 文件；不写模型/状态重算/材料/保护/工单/驱动/执行器/全息/MM；不改 `api.*`、C06、P014/P087–P090、build/CI/旧代码/旧测试/其它 docs；不在非 main 写 `@SubscribeEvent`/`@Mod`/`@Mixin`；不建模块/网络/服务端/线程/静态缓存；不向世界/库存/NBT 写入；不因隐藏投影影响执行；不伪造实机。
+- 红线：只写 §3 的 21 文件；不写模型/状态重算/材料/保护/工单/驱动/执行器/全息/MM；不改 `api.*`、C06、P014/P087/P089/P090、build/CI/旧代码/旧测试/其它 docs；不在非 main 写 `@SubscribeEvent`/`@Mod`/`@Mixin`；不建模块/网络/服务端/线程/静态缓存；不向世界/库存/NBT 写入；不因隐藏投影影响执行；不伪造实机。
 - 回执（`04 §5.4`）：结论 `DONE`/`DONE_WITH_CAVEAT`/`BLOCKED`；实际新增 21 文件；§9 命令与通过数；未实机（仅无头逻辑+编译；客户端画面由 P147）；偏离/未解决：① **CONTRACT-GAP**：渲染帧转发口（`RenderSink`）未在 P014/C07 冻结；本包依 `04 §49` 在 `main` 自持唯一 `ForgeProjectionRenderBridge` 并暴露 `install(RtsContext)/uninstall()`，须由 `architect` 模块 `onEnable/onDisable` 调用（P014 未列该装配），需总控在架构装配（P103/模块入口）补调用，否则渲染不启动；不自造模块/不静态注册；② `ProjectionRenderSource` 由 P089 `BuildWorkOrderService` 实现并注册，P090 经 P089 刷新；未绑定时安全空绘（不自行派生模型）；③ 真实 GL/分帧观测未实机，P147 记录客户端版本/世界/帧率证据；④ 状态色为 P088 固定 ARGB，不复用 P105 UI 主题（3D overlay 与 UI 主题分离），如总控要求主题联动需另修订。
 - 给后继：P089 实现 `ProjectionRenderSource`（当前 order 模型，含 `stale`）；P112 只调 `setHidden`；P103 读 `stats()` 与 §9 无头结果；P147 记录实机画面；任何隐藏/相机操作不得暂停/取消 P090 任务。

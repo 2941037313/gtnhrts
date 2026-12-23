@@ -26,7 +26,7 @@ src/rtsArchitect/java/com/gtnhrts/rts/architect/build/driver/{package-info,Build
 src/test/java/com/gtnhrts/rts/architect/build/driver/{BuildDriverStageTest,BuildDriverPauseResumeTest,BuildDriverPartialTest,BuildAcceptanceTest,BuildDriverRecoveryTest}.java
 src/main/resources/assets/gtnhrts/rtslang/{en_US,zh_CN}/architect.build.driver.lang
 ```
-- 共 23 个新文件（16 生产 + 5 测试 + 2 语言）；**禁止**：改 C06/C01/P006/P018/P020/P021/P022/P085/P087/P089/P091、`api.*`、build/CI、旧代码/旧测试、其它 docs；不写放置/拆除/点击/开窗/容器/库存/BE/NBT；不写规划/阶段拆分/claim 创建（归 P089）；不建静态缓存/线程/模块/团队/服务端。
+- 共 23 个新文件（16 生产 + 5 测试 + 2 语言）；**禁止**：改 C06/C01/P006/P018/P020/P021/P022/P085/P087/P088/P089/P091、`api.*`、build/CI、旧代码/旧测试/其它 docs；不写放置/拆除/点击/开窗/容器/库存/BE/NBT；不写规划/阶段拆分/claim 创建（归 P089）；不建静态缓存/线程/模块/团队/服务端。
 
 ## 4. 契约与类型
 ```java
@@ -87,6 +87,6 @@ final class BuildDriverRegistrar { void install(RtsContext ctx); void uninstall(
 分支 `pkg/P090-build-driver`（从最新 `rewrite-v2` 拉出，只含 §3 写集）；提交 `feat(r2-build): drive build stages with instruction gates and readback acceptance`；PR 标题 `[P090] 施工任务驱动与完成验收`；标签 `r2` `wave-4` `priority-p1` `module-architect`；里程碑 `R2 W4`；正文按 `04 §5.2` 写 23 文件、阶段/指令/暂停恢复/部分/验收口径、与 P018/P020/P021/P085/P087/P089/P091 接缝、零执行器/零世界写证据；不合并、不 force push。
 
 ## 11. 红线与回执
-- 红线：只写 §3 的 23 文件；不写放置/拆除/替换/配置/线缆执行器/handler/点击/开窗/容器/库存/BE/NBT；不改 `api.*`、C06、P018/P020/P021/P022/P085/P087/P089/P091、build/CI/旧代码/旧测试/其它 docs；不新增 `RTS-BLD-*` 码；不重放 `UNCERTAIN`、不把 `COMPLETED`/`PARTIAL`/投影 DONE/放完当验收；不绕过 `TaskService`/`Instruction` 直接改任务/世界；不建静态缓存/线程/模块/团队/服务端；不自动回滚已发生拆除/改动。
+- 红线：只写 §3 的 23 文件；不写放置/拆除/替换/配置/线缆执行器/handler/点击/开窗/容器/库存/BE/NBT；不改 `api.*`、C06、P018/P020/P021/P022/P085/P087/P088/P089/P091、build/CI/旧代码/旧测试/其它 docs；不新增 `RTS-BLD-*` 码；不重放 `UNCERTAIN`、不把 `COMPLETED`/`PARTIAL`/投影 DONE/放完当验收；不绕过 `TaskService`/`Instruction` 直接改任务/世界；不建静态缓存/线程/模块/团队/服务端；不自动回滚已发生拆除/改动。
 - 回执（`04 §5.4`）：结论 `DONE`/`DONE_WITH_CAVEAT`/`BLOCKED`；实际新增 23 文件；§9 命令与通过数；未实机（无头 5 类 + 编译）；偏离/未解决：① **CONTRACT-GAP**：`build.place/build.replace/build.configure/build.remove/build.wire` handler 与结果证据协议由本包冻结，须由 P091/P092/P096–P098 以 `BuildInstructionKinds/Args` 注册并回带证据；handler 缺位时任务等待/`NEEDS_ATTENTION`（`RTS-CORE-017` 由 P020 报），P090 不绕过指令直接改世界；② `architect` 模块装配（P103/模块入口）须调 `BuildDriverRegistrar.install(ctx)`；未装配则 `architect.build` kind 未注册、任务创建被 P018 拒（`RTS-CORE-001`），本包不定义模块/不改 P014；③ 依赖 P089 服务方法与本包 `BuildInstructionArgs` 的 `cellsDigest` 由 P091 解析校验（orderId/stageIndex/stepIndex）；④ `FormationVerifier` 由 P085 提供；`UNKNOWN` 不缓存成功；`WIRE` 负载 `UNVERIFIED` 仅记证据；⑤ 真实客户端/实机验收由 P147 记录。
 - 给后继：P091/P092/P096–P098 用 `BuildInstructionKinds`/`BuildInstructionArgs` 注册 handler、从 P089 按 orderId/stage/step 取格并校验 digest/planHash；P103 消费 `BuildAcceptanceResult`/`BuildRecoveryReport`/诊断；P110/P112 只经 `BuildDriver`/`TaskService` 暂停/取消/查询；`UNCERTAIN`/`UNKNOWN` 一律不判成功、不自动重放。
