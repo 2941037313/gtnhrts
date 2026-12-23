@@ -1,0 +1,8 @@
+"id","slug","title","module","importance","wave","parallel","deps","write_scope","result"
+"P134","team-model","团队模型、邀请、身份与加密原语","addons","P2","W6","W6-H","P004;P007","src/rtsAddons/.../addons/team/model/**","房间/成员/角色/邀请/身份密钥/签名"
+"P135","team-transport","P2P 安全传输与房间协议","addons","P2","W6","W6-H","P134","src/rtsAddons/.../addons/team/transport/**","TCP/握手/加密/重放/帧/超时/无公网"
+"P136","team-coordinator","协调器、占用、失效、失联与复核","addons","P2","W6","W6-I","P017;P021;P022;P025;P134;P135","src/rtsAddons/.../addons/team/coord/**","申请/批准/预留/到期/房主失联/库存复核/不双重记账"
+"P137","team-ui","团队共享工程、页面与状态","addons","P2","W6","W6-I","P108;P114;P136","src/rtsAddons/.../addons/team/ui/**","房间/成员/占用/共享工程/失联/邀请与页面"
+"P138","server-protocol","服务端握手、权限、协议与审计","addons","P2","W6","W6-J","P007;P010;P025","src/rtsAddons/.../addons/server/protocol/**；src/main/java/com/gtnhrts/forge/net/**","协议版本/握手/权限/拒绝/审计/不强制客户端"
+"P139","server-read","服务端仓储、机器、流体与多方块只读","addons","P2","W6","W6-J","P004;P029;P031;P138","src/rtsAddons/.../addons/server/read/**","权限/范围/加载/容器/机器/流体/设备/未知拒绝"
+"P140","server-ae2-team","服务端 AE2 代工与团队协调","addons","P2","W6","W6-K","P136;P138;P139","src/rtsAddons/.../addons/server/ae2/**、team/**","AE2 可代工/提交/跟踪；团队权威协调；双重模式互斥"
