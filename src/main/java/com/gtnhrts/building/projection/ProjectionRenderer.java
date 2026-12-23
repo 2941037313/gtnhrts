@@ -992,15 +992,14 @@ public final class ProjectionRenderer {
 
         PassiveBlacklistStore passive = PassiveBlacklistStore.get();
         passiveOverlay = AccessOverlayMesh.build(passive.getBlockedPositions(), passive.getBlockedRegions());
-        if (machines) {
-            allowedOverlay = AccessOverlayMesh.build(
-                    config.machineMarks(MachineRule.WHITELIST), config.machineRegions(MachineRule.WHITELIST));
-            deniedOverlay = AccessOverlayMesh.build(
-                    config.machineMarks(MachineRule.BLACKLIST), config.machineRegions(MachineRule.BLACKLIST));
-        } else {
-            allowedOverlay = AccessOverlayMesh.build(config.getWhitelistPositions(), config.getWhitelistRegions());
-            deniedOverlay = AccessOverlayMesh.build(config.getBlacklistPositions(), config.getBlacklistRegions());
-        }
+        AccessOverlayMesh.Pair overlay = machines
+                ? AccessOverlayMesh.buildPair(
+                        config.machineMarks(MachineRule.WHITELIST), config.machineRegions(MachineRule.WHITELIST),
+                        config.machineMarks(MachineRule.BLACKLIST), config.machineRegions(MachineRule.BLACKLIST))
+                : AccessOverlayMesh.buildPair(config.getWhitelistPositions(), config.getWhitelistRegions(),
+                        config.getBlacklistPositions(), config.getBlacklistRegions());
+        allowedOverlay = overlay.allowed();
+        deniedOverlay = overlay.denied();
         activeWorkAreas = config.getWorkAreas().stream().filter(StorageAccessConfig.WorkArea::enabled).toList();
         accessRevision = revision;
         machineOverlay = machines;
@@ -1015,11 +1014,6 @@ public final class ProjectionRenderer {
             addAccessVertex(tess, face, face.u1(), face.v0());
             addAccessVertex(tess, face, face.u1(), face.v1());
             addAccessVertex(tess, face, face.u0(), face.v1());
-        }
-        for (int i = 0; i < mesh.boxes().size(); i++) {
-            PassiveBlacklistStore.Region r = mesh.boxes().get(i);
-            addFilledBox(tess, r.minX - 0.02, r.minY - 0.02, r.minZ - 0.02,
-                    r.maxX + 1.02, r.maxY + 1.02, r.maxZ + 1.02, red, green, blue, 0.045F);
         }
     }
 
@@ -1036,11 +1030,6 @@ public final class ProjectionRenderer {
                 addAccessVertex(tess, face, face.u0(), face.v1());
                 addAccessVertex(tess, face, face.u1(), face.v1());
             }
-        }
-        for (int i = 0; i < mesh.boxes().size(); i++) {
-            PassiveBlacklistStore.Region r = mesh.boxes().get(i);
-            addWireBox(tess, r.minX - 0.02, r.minY - 0.02, r.minZ - 0.02,
-                    r.maxX + 1.02, r.maxY + 1.02, r.maxZ + 1.02, red, green, blue, 0.42F);
         }
     }
 
