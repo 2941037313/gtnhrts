@@ -1,8 +1,11 @@
 package com.gtnhrts.features.mining.seedcracker;
 
+import com.gtnhrts.features.mining.math.GtnhOreSimMath;
 import com.gtnhrts.features.mining.math.GtnhOreSimMath.VeinDef;
+import com.gtnhrts.features.mining.seedcracker.GtnhSeedCrackerMath.VeinCheck;
 import com.gtnhrts.features.mining.seedcracker.SeedObservations.GtnhVeinObs;
 import org.junit.jupiter.api.Test;
+import java.util.ArrayList;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -38,5 +41,59 @@ class VeinEvidenceTest {
         assertTrue(new VeinEvidence(7, 10).supportsSeed());
         assertFalse(new VeinEvidence(1, 2).contradictsSeed());
         assertTrue(new VeinEvidence(1, 3).contradictsSeed());
+    }
+
+    private static final VeinDef IRON = new VeinDef("iron", "", 10, 81, 1, 1, 12,
+            1, "", 1, 2, "", 2, 3, "", 3, 4, "", 4);
+
+    @Test
+    void filtersPhysicallyImpossibleLayersBeforeTheyCanVoteAgainstAnySeed() {
+        assertTrue(VeinEvidence.possibleLayer(IRON, 9, 17));
+        assertTrue(VeinEvidence.possibleLayer(IRON, 74, 82));
+        assertFalse(VeinEvidence.possibleLayer(IRON, 8, 16));
+        assertFalse(VeinEvidence.possibleLayer(IRON, 75, 83));
+        assertFalse(VeinEvidence.possibleLayer(IRON, 12, 21));
+        var shifted = new GtnhVeinObs(0, "Overworld", 1, 1, "iron", 90, 98, 50);
+        assertFalse(VeinEvidence.usable(shifted, 0, true, IRON));
+        assertTrue(VeinEvidence.usable(shifted, 0, false, IRON));
+        assertFalse(VeinEvidence.usable(shifted, 0, false, null));
+    }
+
+    @Test
+    void failedVerificationDistinguishesEmptyOreTypeAndHeight() {
+        var pool = List.of(IRON);
+        var broad = new GtnhVeinObs(0, "Overworld", 1, 1, "iron", 0, 255, 48);
+        var wrong = new GtnhVeinObs(0, "Overworld", 1, 1, "copper", 12, 19, 48);
+        assertEquals(VeinCheck.NO_VEIN, GtnhSeedCrackerMath.veinCheck(99, broad, pool, 1, 0, 8));
+        assertEquals(VeinCheck.WRONG_ORE, GtnhSeedCrackerMath.veinCheck(99, wrong, pool, 1, 100, 8));
+        assertEquals(VeinCheck.WRONG_HEIGHT, GtnhSeedCrackerMath.veinCheck(99, ore(0, 1, 99, 48), pool, 1, 100, 8));
+        assertEquals(VeinCheck.MATCH, GtnhSeedCrackerMath.veinCheck(99, broad, pool, 1, 100, 8));
+    }
+
+    @Test
+    void latePlacementsWithOneOutlierCanBeReviewedButNeverOccupyStrictCandidateSlots() {
+        long seed = 42L;
+        var pool = List.of(IRON);
+        var samples = new ArrayList<GtnhVeinObs>();
+        for (int x = -29; x <= 100 && samples.size() < 11; x += 3) {
+            long cell = GtnhOreSimMath.computeOreVeinSeed(seed, 0, x, 1);
+            var roll = GtnhOreSimMath.rollVeinAttempt(cell, 6, pool, 1, x, 1);
+            var obs = new GtnhVeinObs(0, "Overworld", x, 1, "iron", roll.veinMinY - 1, roll.veinMinY + 7, 60);
+            if (!GtnhSeedCrackerMath.matchesGtnhVein(seed, obs, pool, 1, 100, 2)) samples.add(obs);
+        }
+        assertEquals(11, samples.size());
+        samples.add(ore(0, 241, 20, 48));
+        var late = new GtnhSeedCracker.LateMatches();
+        var strict = GtnhSeedCrackerMath.verifier(samples, pool, 1, 100, 8, late::add);
+        assertFalse(strict.test(seed));
+        assertEquals(seed, late.unique());
+        assertTrue(VeinEvidence.check(seed, samples, pool, 1, 100, 8).supportsSeed());
+        late.add(seed);
+        assertEquals(seed, late.unique());
+        late.add(seed + 1);
+        assertTrue(late.any());
+        assertNull(late.unique());
+        assertFalse(GtnhSeedCrackerMath.verifier(samples, pool, 1, 100, 2,
+                ignored -> fail("Insufficient evidence cannot be reviewed")).test(seed));
     }
 }

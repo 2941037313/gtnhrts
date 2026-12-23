@@ -15,6 +15,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.LongConsumer;
 import java.util.function.LongPredicate;
 import java.util.stream.IntStream;
 
@@ -342,10 +343,18 @@ public final class GtnhSeedCrackerMath {
     public static boolean matchesGtnhVein(long s48, GtnhVeinObs obs, List<VeinDef> dimVeins,
                                           int totalWeight, int oreVeinChance, int maxAttempts) {
         if (dimVeins == null || dimVeins.isEmpty() || totalWeight <= 0) return true;
+        return veinCheck(s48, obs, dimVeins, totalWeight, oreVeinChance, maxAttempts) == VeinCheck.MATCH;
+    }
+
+    public enum VeinCheck { MATCH, NO_VEIN, WRONG_ORE, WRONG_HEIGHT }
+
+    static VeinCheck veinCheck(long s48, GtnhVeinObs obs, List<VeinDef> dimVeins,
+                               int totalWeight, int oreVeinChance, int maxAttempts) {
         long oreveinSeed = GtnhOreSimMath.computeOreVeinSeed(s48, obs.dimId, obs.oreseedX, obs.oreseedZ);
         if (!GtnhOreSimMath.rollChancePasses(oreveinSeed, oreVeinChance)) {
-            return false;
+            return VeinCheck.NO_VEIN;
         }
+        VeinCheck reason = VeinCheck.WRONG_ORE;
         for (int attempt = 0; attempt < maxAttempts; attempt++) {
             VeinRoll roll = GtnhOreSimMath.rollVeinAttempt(
                     oreveinSeed, attempt, dimVeins, totalWeight, obs.oreseedX, obs.oreseedZ);
@@ -354,10 +363,11 @@ public final class GtnhSeedCrackerMath {
                 continue;
             }
             if (coversLayer(roll.veinMinY, obs.observedMinY, obs.observedMaxY)) {
-                return true;
+                return VeinCheck.MATCH;
             }
+            reason = VeinCheck.WRONG_HEIGHT;
         }
-        return false;
+        return reason;
     }
 
     // GT 矿层共九格。forPool 对不限制高度的矿池用整个世界高度表示只核验矿种。
@@ -850,9 +860,14 @@ public final class GtnhSeedCrackerMath {
 
     /** 只返回通过或不通过。矿点不足时保留结构候选，交给群系或最终现场核验。 */
     static LongPredicate verifier(List<GtnhVeinObs> samples, List<VeinDef> pool, int weight, int chance, int attempts) {
+        return verifier(samples, pool, weight, chance, attempts, null);
+    }
+
+    static LongPredicate verifier(List<GtnhVeinObs> samples, List<VeinDef> pool, int weight, int chance, int attempts,
+                                  LongConsumer lateMatch) {
         CompiledVeinObs[] checks = compileVeins(samples, pool);
         if (checks.length < 2 || weight <= 0 || attempts <= 0) return seed -> true;
-        int allowedMisses = checks.length * 3 / 10;
+        int allowedMisses = checks.length - VeinEvidence.requiredMatches(checks.length);
         return seed -> {
             int misses = 0, early = 0;
             for (var check : checks) {
@@ -863,8 +878,10 @@ public final class GtnhSeedCrackerMath {
                     early++;
                 }
             }
-            // 有离群点时沿用前两次放矿至少吻合四成的条件，全部吻合则允许地形导致的多次重试。
-            return misses == 0 || early * 10 >= checks.length * 4;
+            // 弱匹配不能占用正式候选名额，否则小样本下真解可能被提前截断。
+            if (misses == 0 || early * 10 >= checks.length * 4) return true;
+            if (lateMatch != null) lateMatch.accept(seed);
+            return false;
         };
     }
 

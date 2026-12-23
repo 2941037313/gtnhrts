@@ -16,8 +16,18 @@ public record VeinEvidence(int matched, int checked) {
 
     static boolean usable(GtnhVeinObs sample, int dimension, boolean heights) {
         return sample != null && sample.dimId == dimension && sample.matchedOreBlocks >= 24
-                && sample.observedMinY <= sample.observedMaxY
+                && sample.observedMinY >= 0 && sample.observedMaxY <= 255 && sample.observedMinY <= sample.observedMaxY
                 && (!heights || sample.observedMaxY - sample.observedMinY <= 8);
+    }
+
+    static boolean possibleLayer(VeinDef vein, int low, int high) {
+        // 放矿基准 Y 的最大值为 maxY - 6。九层覆盖 Y - 1 至 Y + 7。
+        return low <= high && high - low <= 8 && low >= vein.minY - 1 && high <= vein.maxY + 1;
+    }
+
+    static boolean usable(GtnhVeinObs sample, int dimension, boolean heights, VeinDef definition) {
+        return definition != null && usable(sample, dimension, heights)
+                && (!heights || possibleLayer(definition, sample.observedMinY, sample.observedMaxY));
     }
 
     /** 不限制矿层高度的维度只能核对矿种，保留原始观测供界面查看。 */
@@ -43,9 +53,13 @@ public record VeinEvidence(int matched, int checked) {
         return new VeinEvidence(matched, samples.size());
     }
 
-    // 一格可能混入邻矿。至少两格匹配，且沿用求解器的 70% 共识阈值。
+    // 搜索和最终复核使用同一条规则，包括地形引起的后续重试。
+    static int requiredMatches(int checked) {
+        return Math.max(2, checked - checked * 3 / 10);
+    }
+
     public boolean supportsSeed() {
-        return matched >= 2 && matched * 10 >= checked * 7;
+        return matched >= requiredMatches(checked);
     }
 
     public boolean contradictsSeed() {
