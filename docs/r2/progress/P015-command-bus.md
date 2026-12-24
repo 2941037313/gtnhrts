@@ -2,7 +2,7 @@
 
 > **总控裁决与兼容修复（2026-12-24 20:06）**：保留 P015 §5.6 parser 对连字符子命令的冻结口径（`my-cmd2` → `rts2.my-cmd2` 合法）。P002 `RtsCommand` 名称校验及本包 `CommandBusImpl.COMMAND_NAME`、`CommandRecords.NAME`、`CommandRegistryImpl.NAME` 统一放宽为 `[a-z][a-z0-9_-]*(\.[a-z][a-z0-9_-]*)+`（每段仍小写字母开头、点分隔、保留下划线，允许段内连字符）；新增总控回归 `RtsCommandNameCompatibilityTest`（api.core）与 `CommandNameHyphenCompatibilityTest`（core.command）验证 `rts2.my-cmd2`、`addons.machine-health.status-check` 可构造/注册，同时 `Rts2.demo`/`rts2..demo`/`rts2.-demo`/`single` 仍拒。既有 `CommandBusRegistrationTest` 的旧非法向量 `a.b-c` 依新裁决更新为 `a.-b`（连字符后须仍有字母，段首不能为连字符）；其余旧非法向量保持拒绝。`CommandFeedback` 作为 `Rts2CommandBridge.CommandFeedback` 嵌套接口供 P014 实现接线；真实 `/rts2` 注册/P019 联调待 P014，未实机。
 
-- 状态：**DONE_PENDING_MERGE**（包分支已提交并自验，等待总控复核合入本地 `rewrite-v2`）
+- 状态：**DONE_WITH_CAVEAT · 已合入本地 `rewrite-v2` @ `d3c0f46`**（杏仁包分支 `47f8425`/`00d4317`/`b9bad40` + 总控兼容提交 `3cba0de`；后续回归向量对齐 `0b0562a`；2026-12-24 20:08 总控复核合入；独立 ASCII 镜像 `r2Check --no-daemon` BUILD SUCCESSFUL 28s，**275 PASSED / 0 FAILED** = 纯测试272（既有P013后241 + P015新增28 + 兼容回归3）+ r2Test3；compileJava Forge桥/compileRtsCore/compileTest均成功，70纯测试套件bad=0。连字符子命令裁决A及既有 `a.b-c` 向量更新见顶部说明；CommandFeedback嵌套接口/真实 `/rts2` 注册与P019联调待P014等披露保留，非阻断但未实机）
 - 分支 / worktree：`pkg/P015-command-bus` @ `.agents/worktrees/P015-command-bus`（从 `rewrite-v2@0d69ce1` 独立拉出）
 - 最后更新：2026-12-24 20:00（Asia/Hong_Kong）
 - 执行者：杏仁（dsh-l2nba）
