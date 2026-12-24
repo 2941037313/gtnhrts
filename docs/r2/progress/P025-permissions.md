@@ -1,6 +1,8 @@
 # P025 · 权限与能力鉴权 — 交接
 
-- 状态：**DONE_WITH_CAVEAT · DONE_PENDING_MERGE**（包分支已提交并自验；不自行合并）
+- 状态：**DONE_WITH_CAVEAT · 已合入本地 `rewrite-v2` @ `c2adc39`**（包分支 `28cedd8`/`d6749a5`/`e0dc5e2`；2026-12-24 19:45 总控复核合入；独立 ASCII 镜像 `r2Check --no-daemon` BUILD SUCCESSFUL 1m39s，**237 PASSED / 0 FAILED** = 纯测试236（含 P025新增32 + 既有P010后204）+ r2Test1；58个纯测试XML套件 failures/errors/skipped 全0，与桃酥分支自验231/0（其基线未含P010的5测试）一致无回归）
+
+> **总控对“装配扩展口径”的裁决（2026-12-24 19:45）**：采纳桃酥实现口径——PLAYER 与 core 基线绝对不可覆盖；其他**已注册/内置模块**允许一条与自身基线做集合扩展（并集）的 `CapabilityGrant` 贡献，用于让 P130 以显式命令白名单（command.submit/control）增强 ai，并在同主体第二条不同内容贡献时记 `008 duplicate` 保留先到；同内容重复幂等。这同时满足“P130 显式白名单贡献”和“同主体不同内容→008”两条要求，不授权扩展他人基线。非法 grant 直接在 `CapabilityGrant` 构造器拒绝属 §4 规定，防御层再校验；`PermissionOutcomes.commandDenied` 仅 4 白名单 data 键，不泄露原始 actor/token/args。其余 caveat 为内部 helper 签名与未覆盖范围披露，非阻断。已随 `rewrite-v2` 推送远端。
 - 分支 / worktree：`pkg/P025-permissions` @ `.agents/worktrees/P025-permissions`（独立 worktree）
 - 基线：`rewrite-v2` @ `2cdc6d4`（含 P001–P009、P011、P012、P019、P026、P027、P105）
 - 执行者：桃酥（dsh-4）

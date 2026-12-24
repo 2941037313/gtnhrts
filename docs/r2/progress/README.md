@@ -5,7 +5,7 @@
 ## 当前状态
 
 - 集成分支：`rewrite-v2`（不合并 `main`）。
-- 已完成并合入（17 包）：**P001**、**P002**、**P003**（桃酥）、**P004**、**P005**（年糕）、**P006**（杏仁）、**P007**（豆沙；兼容修复 `99563a4`/`34a361f`）、**P008**（豆沙，`8c412ab`）、**P009**（豆沙，`9b5aa58`）、**P010**（豆沙，`31d6521`）、**P011**（山楂，`49044a2`）、**P012**（山楂，`59697d2`）、**P019**（豆沙，`8fb44e9`）、**P025**（permissions，桃酥，包提交 `e0dc5e2` 系列，本批合入）、**P026**（山楂，`3a4d12c`；兼容修复 `b3e68f0`/`608fdd5`）、**P027**（年糕，`c820171`）、**P105**（山楂，`f71d7cd`）。
+- 已完成并合入（17 包）：**P001**、**P002**、**P003**（桃酥）、**P004**、**P005**（年糕）、**P006**（杏仁）、**P007**（豆沙；兼容修复 `99563a4`/`34a361f`）、**P008**（豆沙，`8c412ab`）、**P009**（豆沙，`9b5aa58`）、**P010**（豆沙，`31d6521`）、**P011**（山楂，`49044a2`）、**P012**（山楂，`59697d2`）、**P019**（豆沙，`8fb44e9`）、**P025**（permissions，桃酥，包提交 `28cedd8`/`d6749a5`/`e0dc5e2`，合入 `c2adc39`）、**P026**（山楂，`3a4d12c`；兼容修复 `b3e68f0`/`608fdd5`）、**P027**（年糕，`c820171`）、**P105**（山楂，`f71d7cd`）。
 - 进行中（2026-12-24 19:43 更新）：**P025 已复核合入**。**P017 reservation-ledger（P0）** 年糕已建独立 worktree 并开工（有未提交文件）；**P015 command-bus（P0）** 杏仁已接令并建立 worktree/分支 `pkg/P015-command-bus`，尚未提交交付；**P020 instruction-tx（P0）** 已派豆沙，截至记录待在最新基线上建 worktree/开工；均不虚记完成。
 - 剩余有效包：127（144 − 已合入 17）；延期候选 7（`index/deferred.csv`，未获明确许可不做）。
 - 依赖重算（截至19:43，已合入17包后未合入且依赖全满足）：P013 testkit、P014 boot-forge、P015 command-bus（杏仁进行中）、P017 reservation-ledger（年糕进行中）、P020 instruction-tx（拟豆沙）、P028 module-health、P029 world-snapshot、P143 legacy-import-core（以及按P025合入后实际前置满足者）；每次先群内报备确认唯一归属再从最新 rewrite-v2 建独立 worktree。
@@ -24,6 +24,7 @@
 - P027 集成复核（2026-12-24 19:05，已合入 @ `c820171`）：总控独立 ASCII 镜像合入后跑整树 `r2Check --no-daemon` → BUILD SUCCESSFUL 1m3s，**187 PASSED / 0 FAILED**（36个纯测试XML共186用例：既有162+P02724；r2Test1）；异步四测试类均0失败/0错误/0跳过，与年糕自验一致。年糕交接记录的独立复审 APPROVE，P026 camelCase 修复随基线生效，终态事件字段 camelCase 原样发布；未直接单测的 RUNNING 直接 close/订阅者同步重入组合作为非阻断补强建议保留在交接。
 - P009 集成复核（2026-12-24 19:22，已合入 @ `9b5aa58`）：豆沙自验编译成功、`test.store.*` 13/13、分支全量纯测175/0（基线162+13）。与 P027 合流后总控在独立 ASCII 镜像跑整树 `r2Check --no-daemon` → BUILD SUCCESSFUL 1m，**200 PASSED / 0 FAILED**（纯测试199=既有186+P00913；r2Test1）；49个纯测试XML failures=0 errors=0 skipped=0。P009 caveat（WAL 以 temp+force+ATOMIC_MOVE 追加、recoverJournal 应用前不重新备份旧目标、RESTORE_BACKUP 仅校验备份存在+全量sha256、内部端口签名自定）均保留在交接，非阻断；真实文件故障注入用临时目录包装，未实机/未跨进程。
 - P010 集成复核（2026-12-24 19:37，已合入 @ `31d6521`）：豆沙自验编译成功、diag/log定向5/5、分支全量纯测204/0（基线199+5）。总控在独立 ASCII 镜像合入后跑整树 `r2Check --no-daemon` → BUILD SUCCESSFUL 2m4s，**205 PASSED / 0 FAILED**（纯测试204 + r2Test1；54套件 failures/errors/skipped全0），无回归。P010 caveat（内部端口签名自定、Redactor规则启发式、IO失败仅writeFailures计数、dropped/rejected不追加manifest counts、同步无后台线程）保留交接，非阻断；真实log4j2/UI展示接线归P014/P109等，未实机。
+- P025 集成复核与裁决（2026-12-24 19:45，已合入 @ `c2adc39`）：桃酥自验 `core.perm.*` 32/32、其基线整树231/0（未含 P010 的5测试）。总控合入到含 P010/P027 的最新主线后独立 ASCII 镜像 `r2Check --no-daemon` → BUILD SUCCESSFUL 1m39s，**237 PASSED / 0 FAILED**（纯测试236=既有204+P02532；r2Test1；58套件 bad=0），无回归。总控裁决采纳其装配扩展口径：PLAYER/core 基线不可覆盖；其他已注册模块允许一条与自身基线并集扩展的 grant（用于 P130 为 ai 增加 command.submit/control 白名单），同主体第二条不同内容→008 保留先到，同内容幂等；不授权扩展他人基线。非法 grant 构造器拒绝属契约；输出拒绝结果仅4白名单data键。未实机。
 - 跨包裁决（2026-12-24 17:57）：P105 冻结键 `rts.ui.theme.contrastLow` 的 camelCase 与 P011 旧键正则冲突，维持 P105 键名，已通知桃酥在 P011 解析器允许后续段 camelCase 并补测试；不改 P105 键名、不改 P105/C07。
 - P006 跨包口径裁决（总控 2026-12-24 17:41）：**维持 C06/P006 的 `readOnly=true ⇒ canExecute=false`**。P099 文档 §5 写全息 `readOnly=true` 且 `canExecute=true` 为下游陈旧草案；P099 实现时须改用 `canExecute=false` + `deniedReasons.isEmpty()`/独立验证表达“只读工具允许原生引导”，不得要求 P006 放宽构造校验，除非先正式修订 C06/P006。P006 自身按 C06/P006 实现正确，此冲突不阻断合入。
 - 总控集成复核（2026-12-24 16:31）：对含 P004、P019 的 `rewrite-v2` 运行 `r2Check` → `BUILD SUCCESSFUL`；**54 PASSED / 0 FAILED**（纯测试 53：P019 control 21 + P012 runtime 31 + P001 scaffold 1；`r2Test` 1）。P019 交接原写 control“22/22”与 JUnit XML 实测 `6+8+7=21` 不符，以 XML 为准。
@@ -50,7 +51,7 @@
 | P009 | 持久化、作用域、原子写与 WAL | DONE_WITH_CAVEAT · 已合入 rewrite-v2 @ `9b5aa58`（豆沙） | `pkg/P009-data-store` | [P009-data-store.md](P009-data-store.md) |
 | P010 | 诊断、日志、脱敏与失败记录 | DONE_WITH_CAVEAT · 已合入 rewrite-v2 @ `31d6521`（豆沙） | `pkg/P010-diagnostics` | [P010-diagnostics.md](P010-diagnostics.md) |
 | P027 | 后台计算、代次失效与结果应用 | DONE · 已合入 rewrite-v2 @ `c820171`（年糕） | `pkg/P027-background-planner` | [P027-background-planner.md](P027-background-planner.md) |
-| P025 | 权限与能力鉴权 | DONE_WITH_CAVEAT · DONE_PENDING_MERGE（桃酥） | `pkg/P025-permissions` | [P025-permissions.md](P025-permissions.md) |
+| P025 | 权限与能力鉴权 | DONE_WITH_CAVEAT · 已合入 rewrite-v2 @ `c2adc39`（桃酥） | `pkg/P025-permissions` | [P025-permissions.md](P025-permissions.md) |
 
 > 其余包尚未开工，不预填进度；开工时先建本包交接文件，随后在每次有意义的状态变化（开始、测试、阻塞、提交、合入）时更新。
 
