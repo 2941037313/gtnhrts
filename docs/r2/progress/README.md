@@ -5,14 +5,14 @@
 ## 当前状态
 
 - 集成分支：`rewrite-v2`（不合并 `main`）。
-- 已完成并合入：**P001**、**P002**、**P003**（桃酥）、**P004**、**P005**（年糕）、**P006**（杏仁）、**P007**（豆沙，合入 `58596be`）、**P012**（山楂）、**P019**（豆沙）；提交/合入哈希见各交接与索引。
-- 进行中：**P105**（主题 token 与视觉系统，执行者山楂，分支 `pkg/P105-ui-theme`，19 文件，`DONE_PENDING_MERGE`）；队友已认领并从最新 `57c0743` 独立施工：**P008**（豆沙）、**P011**（桃酥）、**P026**（年糕），进度以各自交接为准，互不重叠。
-- 剩余有效包：135（144 − 已合入 9；P105/P008/P011/P026 进行中不计）；延期候选 7（`index/deferred.csv`，未获明确许可不做）。
+- 已完成并合入：**P001**、**P002**、**P003**（桃酥）、**P004**、**P005**（年糕）、**P006**（杏仁）、**P007**（豆沙，合入 `58596be`）、**P012**（山楂）、**P019**（豆沙）、**P105**（主题 token 与视觉系统，山楂，包提交 `d90a599`/`d494a25`/`348ae53`，合入 `f71d7cd`）；提交/合入哈希见各交接与索引。
+- 进行中：队友已认领并从最新基线独立施工：**P008**（豆沙）、**P011**（桃酥）、**P026**（年糕），进度以各自交接为准，写集互不重叠；P105 已合入。
+- 剩余有效包：134（144 − 已合入 10；P008/P011/P026 进行中不另扣）；延期候选 7（`index/deferred.csv`，未获明确许可不做）。
 - 远端：`rewrite-v2` 已推送到 `origin`（非 force；首次成功推送 `8a99c0e..b7305a8`，随后快进推送进度文档、P004/P019、P005；P006 合入后再次快进推送）。`main` 未触碰（不合并主链）。环境备注：`gh` 未登录、HTTPS 的 schannel 无凭据；Git 推送通过 `GIT_SSH=C:\Windows\System32\OpenSSH\ssh.exe` 使用本机 SSH key 可用（Windows OpenSSH 不自带 `sh`，勿设置成 Git 自带 sh 路径）。
 - 总控集成复核（2026-12-24 17:39）：对含 P005 的 `rewrite-v2` 在独立 ASCII 镜像 + ASCII `GRADLE_USER_HOME` 运行 `r2Check --no-daemon` → `BUILD SUCCESSFUL in 2m 22s`；**92 PASSED / 0 FAILED**（纯测试 91 = P005 recipe 15 + machine 10 + plan 13 + P019 control 21 + P012 runtime 31 + P001 scaffold 1；`r2Test` 1）。P005 交接自报纯测试 91 / r2Check 92 与总控实测一致。总控在独立 ASCII 镜像+独立 Gradle home 再次复核，与桃酥独立复核结论一致。
 - 总控集成复核（2026-12-24 17:43，含 P006）：`r2Check --no-daemon` → `BUILD SUCCESSFUL in 1m 25s`；**92 PASSED / 0 FAILED**（纯测试 91 与上项相同；`r2Test` 1）。新增 `api.blueprint` 18、`api.build` 34、`api.wire` 9 个 `.class`，共 61；年糕独立复核 APPROVE，结论一致。
 - 总控集成复核（2026-12-24 17:50，含 P007）：`r2Check --no-daemon` → `BUILD SUCCESSFUL in 1m 36s`；**92 PASSED / 0 FAILED**（纯测试 91 + `r2Test` 1）；新增 `api.ui` 18、`api.diag` 7、`api.module` 9、`api.config` 8、`api.ext` 4 个 `.class`，共 46，与豆沙交接一致。裁决：P007 按 C07 取 `ConfigScope={GLOBAL,PLAYER,WORLD}`、`ConfigOption.type=ConfigType`，包说明 §4 草图为陈旧笔误；P007 自身自验/总控复核通过。
-- P105 自验（2026-12-24 17:59，分支工作快照）：`rtsPureTest --tests ui.core.theme.* --tests ui.kit.theme.*` 15/15 PASSED；`r2Check --no-daemon` BUILD SUCCESSFUL 32s，107 PASSED / 0 FAILED（纯测试106=既有91+P105 15；r2Test1）；核心9类+kit4类编译产出符合；待总控合入后写入合并哈希与整树复核。
+- P105 集成复核（2026-12-24 18:01，已合入 @ `f71d7cd`）：`rtsPureTest --tests ui.core.theme.* --tests ui.kit.theme.*` 15/15 PASSED；`r2Check --no-daemon` BUILD SUCCESSFUL 32s，**107 PASSED / 0 FAILED**（纯测试106=既有91+P105 15；r2Test1）；核心9类+kit4类编译产出符合；`r2Check` 日志与 JUnit XML 见 P105 交接。
 - 跨包裁决（2026-12-24 17:57）：P105 冻结键 `rts.ui.theme.contrastLow` 的 camelCase 与 P011 旧键正则冲突，维持 P105 键名，已通知桃酥在 P011 解析器允许后续段 camelCase 并补测试；不改 P105 键名、不改 P105/C07。
 - P006 跨包口径裁决（总控 2026-12-24 17:41）：**维持 C06/P006 的 `readOnly=true ⇒ canExecute=false`**。P099 文档 §5 写全息 `readOnly=true` 且 `canExecute=true` 为下游陈旧草案；P099 实现时须改用 `canExecute=false` + `deniedReasons.isEmpty()`/独立验证表达“只读工具允许原生引导”，不得要求 P006 放宽构造校验，除非先正式修订 C06/P006。P006 自身按 C06/P006 实现正确，此冲突不阻断合入。
 - 总控集成复核（2026-12-24 16:31）：对含 P004、P019 的 `rewrite-v2` 运行 `r2Check` → `BUILD SUCCESSFUL`；**54 PASSED / 0 FAILED**（纯测试 53：P019 control 21 + P012 runtime 31 + P001 scaffold 1；`r2Test` 1）。P019 交接原写 control“22/22”与 JUnit XML 实测 `6+8+7=21` 不符，以 XML 为准。
@@ -32,7 +32,7 @@
 | P005 | API 配方、机器与规划 | DONE · 已合入 rewrite-v2 @ `838a4f4`（年糕） | `pkg/P005-api-recipe-plan` | [P005-api-recipe-plan.md](P005-api-recipe-plan.md) |
 | P006 | API 建筑、蓝图与布线 | DONE · 已合入 rewrite-v2 @ `c02c104`（杏仁） | `pkg/P006-api-build` | [P006-api-build.md](P006-api-build.md) |
 | P007 | API 界面、诊断、模块与扩展点 | DONE · 已合入 rewrite-v2 @ `58596be`（豆沙） | `pkg/P007-api-ui-diag-module` | [P007-api-ui-diag-module.md](P007-api-ui-diag-module.md) |
-| P105 | 主题 token 与视觉系统 | DONE_PENDING_MERGE（山楂） | `pkg/P105-ui-theme` | [P105-ui-theme.md](P105-ui-theme.md) |
+| P105 | 主题 token 与视觉系统 | DONE · 已合入 rewrite-v2 @ `f71d7cd`（山楂） | `pkg/P105-ui-theme` | [P105-ui-theme.md](P105-ui-theme.md) |
 
 > 其余包尚未开工，不预填进度；开工时先建本包交接文件，随后在每次有意义的状态变化（开始、测试、阻塞、提交、合入）时更新。
 

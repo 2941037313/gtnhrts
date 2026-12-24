@@ -1,6 +1,6 @@
 # P105 · 主题 token 与视觉系统 — 交接
 
-- 状态：**DONE_PENDING_MERGE**（包分支已提交并自验，待总控复核合入 `rewrite-v2`）
+- 状态：**DONE · 已合入本地 `rewrite-v2` @ `f71d7cd`**（包分支 `d90a599`/`d494a25`/`348ae53`；2026-12-24 18:01 山楂自验后合入，整树 `r2Check --no-daemon` BUILD SUCCESSFUL 32s：**107 PASSED / 0 FAILED** = 纯测试 106（既有 91 + P105 15）+ `r2Test` 1）
 - 分支 / worktree：`pkg/P105-ui-theme` @ `.agents/worktrees/P105-ui-theme`（从 `rewrite-v2` @ `57c0743` 独立拉出，不占共享 worktree）
 - 最后更新：2026-12-24 18:00（Asia/Hong_Kong）
 - 执行者：山楂（dsh）
