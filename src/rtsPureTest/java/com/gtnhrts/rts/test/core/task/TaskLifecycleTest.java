@@ -170,11 +170,11 @@ final class TaskLifecycleTest {
         TaskSpec rootSpec = h.service.find(root).orElseThrow().spec();
         TaskId child = h.service.create(TaskFixtures.childSpec(TaskFixtures.KIND_A, root)).taskId();
         TaskId grand = h.service.create(TaskFixtures.childSpec(TaskFixtures.KIND_B, child)).taskId();
-        assertThrows(NullPointerException.class, () -> h.service.runtime().enterRunning(null));
+        assertRule("RTS-CORE-001", () -> h.service.runtime().enterRunning(null));
         TaskRuleException notReady = assertThrows(TaskRuleException.class,
                 () -> h.service.runtime().enterRunning(child));
         assertEquals("RTS-CORE-003", notReady.code());
-        assertThrows(NullPointerException.class, () -> h.service.runtime().enterWaiting(child, null, 0));
+        assertRule("RTS-CORE-001", () -> h.service.runtime().enterWaiting(child, null, 0));
         TaskRuleException blankReason = assertThrows(TaskRuleException.class,
                 () -> h.service.runtime().enterWaiting(child, " ", 0));
         assertEquals("RTS-CORE-001", blankReason.code());
@@ -233,5 +233,10 @@ final class TaskLifecycleTest {
         assertNotNull(outcome.failure());
         assertEquals(code, outcome.failure().code());
         assertFalse(outcome.failure().messageKey().isEmpty());
+    }
+
+    private static void assertRule(String code, org.junit.jupiter.api.function.Executable call) {
+        TaskRuleException failure = assertThrows(TaskRuleException.class, call);
+        assertEquals(code, failure.code());
     }
 }

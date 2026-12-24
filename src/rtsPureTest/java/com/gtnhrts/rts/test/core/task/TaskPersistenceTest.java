@@ -93,6 +93,54 @@ final class TaskPersistenceTest {
         noRoot.put("groups", new Json.Arr(missingRoot));
         assertEquals("$", assertThrows(DataCodecException.class,
                 () -> codec.decode(dec, new Json.Obj(noRoot))).fieldPath());
+
+        // Two-node parent cycle encoded as structurally complete groups must be rejected by DFS reachability.
+        List<Json> cyclicTasks = new ArrayList<>(((Json.Arr) rootObj.fields().get("tasks")).items());
+        Json.Obj task0 = (Json.Obj) cyclicTasks.get(0);
+        Json.Obj task1 = (Json.Obj) cyclicTasks.get(1);
+        String id0 = ((Json.Str) task0.fields().get("id")).value();
+        String id1 = ((Json.Str) task1.fields().get("id")).value();
+        Map<String, Json> spec0 = new LinkedHashMap<>(((Json.Obj) task0.fields().get("spec")).fields());
+        spec0.put("parent", new Json.Str(id1));
+        Map<String, Json> changed0 = new LinkedHashMap<>(task0.fields());
+        changed0.put("spec", new Json.Obj(spec0));
+        cyclicTasks.set(0, new Json.Obj(changed0));
+        List<Json> cyclicGroups = new ArrayList<>();
+        for (Json groupJson : ((Json.Arr) rootObj.fields().get("groups")).items()) {
+            Json.Obj group = (Json.Obj) groupJson;
+            Map<String, Json> changedGroup = new LinkedHashMap<>(group.fields());
+            Json parent = group.fields().get("parent");
+            List<Json> order = new ArrayList<>();
+            if (parent instanceof Json.Str p) {
+                if (p.value().equals(id0)) order.add(new Json.Str(id1));
+                if (p.value().equals(id1)) order.add(new Json.Str(id0));
+            }
+            changedGroup.put("orderedChildren", new Json.Arr(order));
+            cyclicGroups.add(new Json.Obj(changedGroup));
+        }
+        Map<String, Json> cycleRoot = new LinkedHashMap<>(rootObj.fields());
+        cycleRoot.put("tasks", new Json.Arr(cyclicTasks));
+        cycleRoot.put("groups", new Json.Arr(cyclicGroups));
+        assertEquals("$", assertThrows(DataCodecException.class,
+                () -> codec.decode(dec, new Json.Obj(cycleRoot))).fieldPath());
+
+        // Direct model construction rejects both detached two-node and self-parent cycles.
+        TaskId a = new SequenceTaskIds(401).next();
+        TaskId b = new SequenceTaskIds(402).next();
+        TaskProgress p = new TaskProgress(0, -1, "");
+        TaskRecord recA = new TaskRecord(a, new TaskSpec(TaskFixtures.KIND_A, "rts.core.task.test", b, Map.of()),
+                TaskState.DRAFT, p, 1L, null, null, null, 0L, false, 0L, 0L, 0L, 0L);
+        TaskRecord recB = new TaskRecord(b, new TaskSpec(TaskFixtures.KIND_A, "rts.core.task.test", a, Map.of()),
+                TaskState.DRAFT, p, 1L, null, null, null, 0L, false, 0L, 0L, 0L, 0L);
+        assertThrows(IllegalArgumentException.class, () -> new TaskDocument(1, List.of(recA, recB),
+                List.of(new TaskGroupRecord(null, List.of(), 0L),
+                        new TaskGroupRecord(a, List.of(b), 0L),
+                        new TaskGroupRecord(b, List.of(a), 0L))));
+        TaskRecord self = new TaskRecord(a, new TaskSpec(TaskFixtures.KIND_A, "rts.core.task.test", a, Map.of()),
+                TaskState.DRAFT, p, 1L, null, null, null, 0L, false, 0L, 0L, 0L, 0L);
+        assertThrows(IllegalArgumentException.class, () -> new TaskDocument(1, List.of(self),
+                List.of(new TaskGroupRecord(null, List.of(), 0L),
+                        new TaskGroupRecord(a, List.of(a), 0L))));
         assertThrows(DataCodecException.class, () -> codec.encode(enc, null));
         assertThrows(DataCodecException.class, () -> codec.decode(dec, new Json.Str("x")));
         assertEquals(rootView.spec().kind(), TaskFixtures.KIND_A);

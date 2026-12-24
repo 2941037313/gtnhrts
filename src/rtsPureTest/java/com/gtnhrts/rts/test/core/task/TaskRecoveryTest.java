@@ -218,10 +218,13 @@ final class TaskRecoveryTest {
         assertEquals(TaskFixtures.instruction(9), r.find(other).orElseThrow().activeInstruction());
         assertRule("RTS-CORE-007", () -> r.clearActiveInstruction(other, TaskFixtures.instruction(9)));
         assertRule("RTS-CORE-003", () -> r.reportProgress(other, TaskFixtures.progress(0, 0)));
-        assertThrows(NullPointerException.class, () -> r.reportProgress(id, null));
-        assertThrows(NullPointerException.class, () -> r.setActiveInstruction(id, null));
-        assertThrows(NullPointerException.class, () -> r.failTask(id, null));
-        assertThrows(NullPointerException.class, () -> r.facts(null));
+        assertRule("RTS-CORE-001", () -> r.reportProgress(id, null));
+        assertRule("RTS-CORE-006", () -> r.setActiveInstruction(id, null));
+        assertRule("RTS-CORE-007", () -> r.clearActiveInstruction(other, null));
+        assertRule("RTS-CORE-001", () -> r.failTask(id, null));
+        assertRule("RTS-CORE-001", () -> r.needsAttention(id, null));
+        assertRule("RTS-CORE-001", () -> r.failRecovery(id, null));
+        assertRule("RTS-CORE-001", () -> r.facts(null));
     }
 
     @Test
@@ -434,6 +437,16 @@ final class TaskRecoveryTest {
         TaskFixtures.Harness h = TaskFixtures.harness();
         assertThrows(IllegalArgumentException.class,
                 () -> h.service.registerDriver(TaskFixtures.noopDriver(TaskFixtures.KIND_A)));
+        RecordingSink sink = new RecordingSink();
+        TaskKindRegistry shared = new TaskKindRegistry();
+        TaskRuntime wired = new TaskRuntime(TaskFixtures.PLAYER, new FakeTaskStore(),
+                new ManualTicker(), new FakeMainThread(true, sink), new FakeClock(1L), sink,
+                new SequenceTaskIds(), shared);
+        wired.registerDriver(a);
+        assertEquals(Optional.of(a), shared.find(TaskFixtures.KIND_A));
+        TaskServiceImpl assembled = new TaskServiceImpl(wired);
+        assertThrows(IllegalArgumentException.class,
+                () -> assembled.registerDriver(TaskFixtures.noopDriver(TaskFixtures.KIND_A)));
     }
 
     @Test
