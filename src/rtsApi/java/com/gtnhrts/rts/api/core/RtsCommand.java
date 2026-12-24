@@ -15,7 +15,8 @@ public record RtsCommand(
     public RtsCommand {
         Objects.requireNonNull(id, "id");
         Objects.requireNonNull(name, "name");
-        if (!name.matches("[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)+")) {
+        // P015 /rts2 subcommands freeze hyphen support (e.g. rts2.my-cmd2); each segment still starts lower-case.
+        if (!name.matches("[a-z][a-z0-9_-]*(\\.[a-z][a-z0-9_-]*)+")) {
             throw new IllegalArgumentException("name must be a lowercase <area>.<action> identifier");
         }
         args = copyArgs(args);
