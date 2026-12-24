@@ -10,7 +10,6 @@ import com.gtnhrts.rts.api.core.TaskGroup;
 import com.gtnhrts.rts.api.core.TaskId;
 import com.gtnhrts.rts.api.core.TaskKind;
 import com.gtnhrts.rts.api.core.TaskView;
-import com.gtnhrts.rts.core.task.model.TaskRuleException;
 import com.gtnhrts.rts.core.task.store.TaskRuntime;
 import com.gtnhrts.rts.core.task.store.TaskServiceImpl;
 import java.util.List;
@@ -68,8 +67,9 @@ public final class TaskRuntimeScheduleAdapter implements TaskSchedulePort {
     public void onInstructionTerminal(TaskId taskId, InstructionId instructionId) {
         try {
             runtime.clearActiveInstruction(taskId, instructionId);
-        } catch (TaskRuleException ignored) {
+        } catch (RuntimeException ignored) {
             // Terminal/cancelled records may retain an old active id; no further requests are possible.
+            // The scheduler also isolates any port hook failure as code 012.
         }
     }
 }

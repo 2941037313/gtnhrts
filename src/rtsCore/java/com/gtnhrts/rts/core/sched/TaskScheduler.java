@@ -46,6 +46,11 @@ public final class TaskScheduler {
     private TaskId deferredCursor;
     private TaskId lastActiveTaskId;
     private final Set<TaskId> pausedByScheduler = new LinkedHashSet<>();
+    private final Set<TaskId> startNotified = new LinkedHashSet<>();
+    private final Set<TaskId> startFailed = new LinkedHashSet<>();
+    private final Set<TaskId> cancelNotified = new LinkedHashSet<>();
+    private final Set<TaskId> resumedPending = new LinkedHashSet<>();
+    private final Map<TaskId, TaskState> observedStates = new LinkedHashMap<>();
     private SchedulerSnapshot snapshot = new SchedulerSnapshot(0L, 0L, ControlOwner.PLAYER, null,
             null, false, null, List.of(), List.of());
 
@@ -63,6 +68,7 @@ public final class TaskScheduler {
         this.snapshot = new SchedulerSnapshot(0L, control.worldRevision(), control.owner(),
                 leaseId(), null, executor.isBusy(), executor.inFlight().map(InFlightView::id).orElse(null),
                 List.of(), List.of());
+        initializeLifecycle();
     }
 
     public SingleInstructionGate gate() { return gate; }
@@ -100,6 +106,7 @@ public final class TaskScheduler {
             code(codes, SchedCodes.RECOVERY_OR_DRIVER, null, tick);
         }
         List<TaskView> views = port.snapshots();
+        observeLifecycle(views, tick, codes);
         ControlOwner owner = control.owner();
         boolean anyRecovering = false;
         for (TaskView v : views) if (v.state() == TaskState.RECOVERING) anyRecovering = true;
@@ -117,7 +124,10 @@ public final class TaskScheduler {
                 if (cv != null && pausableLive(cv.state())
                         && port.markPaused(current, cv.revision())) {
                     pausedByScheduler.add(current);
-                    notifyDriver(cv, tick, "pause", null, codes, null);
+                    TaskView pausedView = port.find(current).orElse(cv);
+                    if (ensureStarted(current, pausedView, tick, codes)) {
+                        notifyDriver(pausedView, tick, "pause", null, codes, null);
+                    }
                 }
             }
             releaseLease(tick);
@@ -127,7 +137,10 @@ public final class TaskScheduler {
             for (TaskView v : views) {
                 if (pausableLive(v.state()) && port.markPaused(v.id(), v.revision())) {
                     pausedByScheduler.add(v.id());
-                    notifyDriver(v, tick, "pause", null, codes, null);
+                    TaskView pausedView = port.find(v.id()).orElse(v);
+                    if (ensureStarted(v.id(), pausedView, tick, codes)) {
+                        notifyDriver(pausedView, tick, "pause", null, codes, null);
+                    }
                 }
             }
             if (executor.isBusy()) executor.requestCancel(AbortCause.EMERGENCY_STOP);
@@ -220,7 +233,8 @@ public final class TaskScheduler {
 
         List<String> allCodes = new ArrayList<>(gate.codesThisTick());
         allCodes.addAll(codes);
-        List<TaskId> order = TurnOrder.flatten(port, port.snapshots());
+        List<TaskView> finalViews = updateObservedStates();
+        List<TaskId> order = TurnOrder.flatten(port, finalViews);
         SchedulerTickResult result = new SchedulerTickResult(tick, serviced, deferred,
                 gate.admittedIdsThisTick(), delivered, budgetExhausted, allCodes);
         snapshot = new SchedulerSnapshot(tick, worldRevision, control.owner(), leaseId(), active,
@@ -266,7 +280,28 @@ public final class TaskScheduler {
                     continue;
                 }
             }
-            if (pausedByScheduler.remove(id)) notifyDriver(v, tick, "resume", null, codes, null);
+            TaskView afterStart = port.find(id).orElse(null);
+            if (afterStart == null || !ensureStarted(id, afterStart, tick, codes)) {
+                releaseLease(tick);
+                continue;
+            }
+            afterStart = port.find(id).orElse(null);
+            if (afterStart == null || afterStart.state() != TaskState.RUNNING) {
+                releaseLease(tick);
+                continue;
+            }
+            if (resumedPending.remove(id) || pausedByScheduler.remove(id)) {
+                boolean resumed = notifyDriver(afterStart, tick, "resume", null, codes, null);
+                if (!resumed) {
+                    releaseLease(tick);
+                    continue;
+                }
+                TaskView afterResume = port.find(id).orElse(null);
+                if (afterResume == null || afterResume.state() != TaskState.RUNNING) {
+                    releaseLease(tick);
+                    continue;
+                }
+            }
             lastActiveTaskId = id;
             return id;
         }
@@ -315,7 +350,7 @@ public final class TaskScheduler {
         TaskView view = port.find(owner).orElse(null);
         if (view == null || view.state().isTerminal()) {
             code(codes, SchedCodes.RESULT_MISMATCH, owner, tick);
-            try { port.onInstructionTerminal(owner, instructionId); } catch (RuntimeException ignored) { }
+            clearActiveSafely(owner, instructionId, tick, codes);
             return;
         }
         if (result.status() == InstructionStatus.UNCERTAIN) {
@@ -337,7 +372,7 @@ public final class TaskScheduler {
             }
             delivered.add(result);
         }
-        try { port.onInstructionTerminal(owner, instructionId); } catch (RuntimeException ignored) { }
+        clearActiveSafely(owner, instructionId, tick, codes);
         if (result.status().isConfirmed()) resultReadyOwners.add(owner);
     }
 
@@ -349,25 +384,101 @@ public final class TaskScheduler {
         }
     }
 
-    private void notifyDriver(TaskView view, long tick, String callback, RecoveryReport report,
+    private void initializeLifecycle() {
+        try {
+            for (TaskView view : port.snapshots()) {
+                observedStates.put(view.id(), view.state());
+                if (view.state() == TaskState.PAUSED) pausedByScheduler.add(view.id());
+                if (view.state().isTerminal() || view.state() == TaskState.RECOVERING
+                        || view.state() == TaskState.NEEDS_ATTENTION) startNotified.add(view.id());
+                if (view.state() == TaskState.CANCELLED) cancelNotified.add(view.id());
+            }
+        } catch (RuntimeException ignored) {
+            // Snapshot failure at construction is surfaced by the first tick's normal snapshot read.
+        }
+    }
+
+    private void observeLifecycle(List<TaskView> views, long tick, List<String> codes) {
+        Map<TaskId, TaskView> byId = new LinkedHashMap<>();
+        for (TaskView view : views) byId.put(view.id(), view);
+        for (TaskId id : TurnOrder.flatten(port, views)) {
+            TaskView view = byId.get(id);
+            if (view == null) continue;
+            TaskState previous = observedStates.put(id, view.state());
+            if (view.state() == TaskState.CANCELLED && !cancelNotified.contains(id)) {
+                cancelNotified.add(id);
+                startNotified.add(id);
+                pausedByScheduler.remove(id);
+                resumedPending.remove(id);
+                notifyDriver(view, tick, "cancel", null, codes, null);
+            }
+            if (previous == TaskState.PAUSED && (view.state() == TaskState.READY
+                    || view.state() == TaskState.RUNNING || view.state() == TaskState.WAITING)) {
+                resumedPending.add(id);
+            }
+            if (view.state() == TaskState.PAUSED) pausedByScheduler.add(id);
+            if (view.state().isTerminal() || view.state() == TaskState.RECOVERING
+                    || view.state() == TaskState.NEEDS_ATTENTION) startNotified.add(id);
+        }
+    }
+
+    private List<TaskView> updateObservedStates() {
+        List<TaskView> views = port.snapshots();
+        for (TaskView view : views) {
+            observedStates.put(view.id(), view.state());
+            if (view.state() == TaskState.PAUSED) pausedByScheduler.add(view.id());
+            if (view.state().isTerminal() || view.state() == TaskState.RECOVERING
+                    || view.state() == TaskState.NEEDS_ATTENTION) startNotified.add(view.id());
+        }
+        return views;
+    }
+
+    private boolean ensureStarted(TaskId id, TaskView view, long tick, List<String> codes) {
+        if (startFailed.contains(id)) return false;
+        if (startNotified.contains(id)) return true;
+        startNotified.add(id);
+        boolean started = notifyDriver(view, tick, "start", null, codes, null);
+        if (!started) {
+            startFailed.add(id);
+            resumedPending.remove(id);
+        }
+        return started;
+    }
+
+    private void clearActiveSafely(TaskId owner, InstructionId instructionId, long tick,
+            List<String> codes) {
+        try {
+            port.onInstructionTerminal(owner, instructionId);
+        } catch (Throwable failure) {
+            if (failure instanceof ThreadDeath td) throw td;
+            code(codes, SchedCodes.RECOVERY_OR_DRIVER, owner, tick);
+            markAttention(owner, newFailure(SchedCodes.RECOVERY_OR_DRIVER), tick);
+        }
+    }
+
+    private boolean notifyDriver(TaskView view, long tick, String callback, RecoveryReport report,
             List<String> codes, Object ignored) {
         TaskDriver driver = port.driverFor(view.spec().kind());
         if (driver == null) {
             code(codes, SchedCodes.HANDLER_REGISTRATION, view.id(), tick);
-            return;
+            return false;
         }
         try {
             TaskContext context = port.bindContext(view.id(), tick, gate);
             switch (callback) {
+                case "start" -> driver.onStart(context);
+                case "cancel" -> driver.onCancel(context);
                 case "pause" -> driver.onPause(context);
                 case "resume" -> driver.onResume(context);
                 case "recover" -> driver.onRecover(context, report);
                 default -> { }
             }
+            return true;
         } catch (Throwable failure) {
             if (failure instanceof ThreadDeath td) throw td;
             code(codes, SchedCodes.RECOVERY_OR_DRIVER, view.id(), tick);
             markAttention(view.id(), newFailure(SchedCodes.RECOVERY_OR_DRIVER), tick);
+            return false;
         }
     }
 
