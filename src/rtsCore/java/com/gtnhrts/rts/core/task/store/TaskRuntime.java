@@ -1,7 +1,11 @@
 package com.gtnhrts.rts.core.task.store;
 
+import com.gtnhrts.rts.api.core.Instruction;
 import com.gtnhrts.rts.api.core.InstructionId;
+import com.gtnhrts.rts.api.core.RecoveryReport;
+import com.gtnhrts.rts.api.core.RtsServices;
 import com.gtnhrts.rts.api.core.TaskAction;
+import com.gtnhrts.rts.api.core.TaskContext;
 import com.gtnhrts.rts.api.core.TaskDriver;
 import com.gtnhrts.rts.api.core.TaskFailure;
 import com.gtnhrts.rts.api.core.TaskFilter;
@@ -38,6 +42,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.UUID;
 
 /**
  * Main-thread-only task state/persistence engine. Every mutation prepares a complete
@@ -53,6 +58,27 @@ public class TaskRuntime implements LedgerTaskLookup {
     private final DiagnosticSink sink;
     private final TaskIdSource ids;
     private final TaskKindRegistry drivers;
+    private final RtsServices services;
+
+    private static final RtsServices NO_SERVICES = new RtsServices() {
+        @Override
+        public <T> Optional<T> find(Class<T> type) {
+            Objects.requireNonNull(type, "type");
+            return Optional.empty();
+        }
+
+        @Override
+        public <T> T require(Class<T> type) {
+            Objects.requireNonNull(type, "type");
+            throw new IllegalStateException("no RtsServices bound to TaskRuntime");
+        }
+
+        @Override
+        public boolean has(Class<?> type) {
+            Objects.requireNonNull(type, "type");
+            return false;
+        }
+    };
 
     private TaskDocument document;
     private String checksum;
@@ -61,17 +87,32 @@ public class TaskRuntime implements LedgerTaskLookup {
     public TaskRuntime(ScopeId scope, TaskStorePort store, Ticker ticker, MainThread mainThread,
             Clock clock, DiagnosticSink sink) {
         this(scope, store, ticker, mainThread, clock, sink, TaskIdSource.random(),
-                new TaskKindRegistry());
+                new TaskKindRegistry(), NO_SERVICES);
     }
 
     public TaskRuntime(ScopeId scope, TaskStorePort store, Ticker ticker, MainThread mainThread,
             Clock clock, DiagnosticSink sink, TaskIdSource ids) {
-        this(scope, store, ticker, mainThread, clock, sink, ids, new TaskKindRegistry());
+        this(scope, store, ticker, mainThread, clock, sink, ids, new TaskKindRegistry(),
+                NO_SERVICES);
     }
 
     /** Assembly overload allowing P014 to own/share the registry registered as TaskKindRegistry. */
     public TaskRuntime(ScopeId scope, TaskStorePort store, Ticker ticker, MainThread mainThread,
             Clock clock, DiagnosticSink sink, TaskIdSource ids, TaskKindRegistry drivers) {
+        this(scope, store, ticker, mainThread, clock, sink, ids, drivers, NO_SERVICES);
+    }
+
+    /** Scheduler-seam overload; services are exposed only through bound TaskContext instances. */
+    public TaskRuntime(ScopeId scope, TaskStorePort store, Ticker ticker, MainThread mainThread,
+            Clock clock, DiagnosticSink sink, TaskIdSource ids, RtsServices services) {
+        this(scope, store, ticker, mainThread, clock, sink, ids, new TaskKindRegistry(),
+                services);
+    }
+
+    /** Assembly overload with shared registry and services for TaskContext callbacks. */
+    public TaskRuntime(ScopeId scope, TaskStorePort store, Ticker ticker, MainThread mainThread,
+            Clock clock, DiagnosticSink sink, TaskIdSource ids, TaskKindRegistry drivers,
+            RtsServices services) {
         this.scope = Objects.requireNonNull(scope, "scope");
         if (scope.kind() != ScopeKind.PLAYER) {
             throw new IllegalArgumentException("tasks require a PLAYER scope");
@@ -83,6 +124,7 @@ public class TaskRuntime implements LedgerTaskLookup {
         this.sink = Objects.requireNonNull(sink, "sink");
         this.ids = Objects.requireNonNull(ids, "ids");
         this.drivers = Objects.requireNonNull(drivers, "drivers");
+        this.services = Objects.requireNonNull(services, "services");
         this.mainThread.assertMainThread("task");
         this.document = TaskDocument.empty();
         this.status = TaskStoreStatus.ok();
@@ -692,6 +734,215 @@ public class TaskRuntime implements LedgerTaskLookup {
     }
 
     // ---------------------------------------------------------------------
+    // Scheduler seam primitives (P021 adapter). These are additive to the P018 API;
+    // they do not import scheduler-package types and preserve every existing rule.
+
+    /**
+     * Binds a TaskContext to one task and one tick. requestInstruction delegates only
+     * while that tick is the current Ticker tick, the task is RUNNING with no active
+     * instruction and the Instruction belongs to the same task. Other context methods
+     * delegate to the existing TaskRuntime operations and persistence rules.
+     */
+    public TaskContext bindContext(TaskId id, long tick, TaskInstructionAdmission admission) {
+        requireMain();
+        Objects.requireNonNull(id, "id");
+        Objects.requireNonNull(admission, "admission");
+        if (tick < 0L) {
+            throw new IllegalArgumentException("tick must be >= 0");
+        }
+        if (!document.byId().containsKey(id)) {
+            throw new IllegalArgumentException("unknown task");
+        }
+        return new RuntimeTaskContext(id, tick, admission);
+    }
+
+    /**
+     * Read-only WAITING projection. Empty for missing tasks or any non-WAITING state.
+     * wakeAtTick=0 means no timer; woken mirrors wakeRequested and is cleared when the
+     * task leaves WAITING (including a successful markWaitingWoken/wake/cancel/pause).
+     */
+    public Optional<TaskWaitInfo> waitInfo(TaskId id) {
+        requireMain();
+        if (id == null) {
+            return Optional.empty();
+        }
+        TaskRecord record = document.byId().get(id);
+        if (record == null || record.state() != TaskState.WAITING) {
+            return Optional.empty();
+        }
+        TaskFacts facts = record.facts();
+        return Optional.of(new TaskWaitInfo(facts.waitUntilTick(), facts.waitReasonKey(),
+                facts.wakeRequested()));
+    }
+
+    /** READY→RUNNING with exact revision CAS; false means no state/event/storage change. */
+    public boolean markRunning(TaskId id, long expectedRevision) {
+        requireMain();
+        if (id == null) {
+            return false;
+        }
+        TaskRecord current = document.byId().get(id);
+        if (current == null || current.revision() != expectedRevision
+                || current.state() != TaskState.READY) {
+            return false;
+        }
+        if (status.blocked()) {
+            return false;
+        }
+        long tick = ticker.tick();
+        TaskRecord updated = copy(current, TaskState.RUNNING, current.progress(),
+                current.revision() + 1L, current.failure(), current.activeInstruction(),
+                null, 0L, false, tick, current.lastProgressTick(), tick);
+        return persistCas(current, updated);
+    }
+
+    /** WAITING→RUNNING with exact revision CAS; clears wait reason/timer/woken flag. */
+    public boolean markWaitingWoken(TaskId id, long expectedRevision) {
+        requireMain();
+        if (id == null) {
+            return false;
+        }
+        TaskRecord current = document.byId().get(id);
+        if (current == null || current.revision() != expectedRevision
+                || current.state() != TaskState.WAITING) {
+            return false;
+        }
+        if (status.blocked()) {
+            return false;
+        }
+        long tick = ticker.tick();
+        TaskRecord updated = copy(current, TaskState.RUNNING, current.progress(),
+                current.revision() + 1L, current.failure(), current.activeInstruction(),
+                null, 0L, false, tick, current.lastProgressTick(), tick);
+        return persistCas(current, updated);
+    }
+
+    /**
+     * READY/RUNNING/WAITING/RECOVERING→PAUSED with exact revision CAS. Already PAUSED
+     * returns false with no write/revision change. The target PAUSED state clears any
+     * stored failure, preserves progress and clears wait fields. A live
+     * activeInstruction is retained for READY/RUNNING/WAITING→PAUSED; when landing from
+     * RECOVERING it is cleared because recovery already reconciled P020 and the old
+     * record is stale (matching finishRecovery's clean activeInstruction end state).
+     * RECOVERING is accepted because P022 R7 lands recovered tasks via this primitive.
+     * Does not call driver callbacks and does not wake parents; P021/P022 own callback policy.
+     */
+    public boolean markPaused(TaskId id, long expectedRevision) {
+        requireMain();
+        if (id == null) {
+            return false;
+        }
+        TaskRecord current = document.byId().get(id);
+        if (current == null || current.revision() != expectedRevision) {
+            return false;
+        }
+        if (current.state() != TaskState.READY && current.state() != TaskState.RUNNING
+                && current.state() != TaskState.WAITING
+                && current.state() != TaskState.RECOVERING) {
+            return false;
+        }
+        if (status.blocked()) {
+            return false;
+        }
+        long tick = ticker.tick();
+        InstructionId landedActive = current.state() == TaskState.RECOVERING
+                ? null : current.activeInstruction();
+        TaskRecord updated = copy(current, TaskState.PAUSED, current.progress(),
+                current.revision() + 1L, null, landedActive,
+                null, 0L, false, tick, current.lastProgressTick(), tick);
+        return persistCas(current, updated);
+    }
+
+    /**
+     * RUNNING/WAITING/PAUSED/RECOVERING→NEEDS_ATTENTION with exact revision CAS and
+     * non-null failure. Retains a live activeInstruction (P020 clears it later) for
+     * RUNNING/WAITING/PAUSED, clears a stale activeInstruction when landing from
+     * RECOVERING, clears wait fields and persists once. RECOVERING is accepted because
+     * P022 R7 uses this primitive.
+     */
+    public boolean markNeedsAttention(TaskId id, long expectedRevision, TaskFailure failure) {
+        requireMain();
+        if (id == null || failure == null) {
+            return false;
+        }
+        TaskRecord current = document.byId().get(id);
+        if (current == null || current.revision() != expectedRevision
+                || (current.state() != TaskState.RUNNING && current.state() != TaskState.WAITING
+                        && current.state() != TaskState.PAUSED
+                        && current.state() != TaskState.RECOVERING)) {
+            return false;
+        }
+        if (status.blocked()) {
+            return false;
+        }
+        long tick = ticker.tick();
+        InstructionId landedActive = current.state() == TaskState.RECOVERING
+                ? null : current.activeInstruction();
+        TaskRecord updated = copy(current, TaskState.NEEDS_ATTENTION, current.progress(),
+                current.revision() + 1L, failure, landedActive, null, 0L, false,
+                tick, current.lastProgressTick(), tick);
+        return persistCas(current, updated);
+    }
+
+    /**
+     * Any non-terminal, non-RECOVERING state→RECOVERING with exact revision CAS.
+     * Already RECOVERING returns false with no write. Preserves progress,
+     * activeInstruction and stored failure, clears wait fields; no driver callback occurs
+     * here (deliverRecover is separate).
+     */
+    public boolean markRecovering(TaskId id, long expectedRevision) {
+        requireMain();
+        if (id == null) {
+            return false;
+        }
+        TaskRecord current = document.byId().get(id);
+        if (current == null || current.revision() != expectedRevision) {
+            return false;
+        }
+        if (current.state() == TaskState.RECOVERING || current.state().isTerminal()) {
+            return false;
+        }
+        if (status.blocked()) {
+            return false;
+        }
+        long tick = ticker.tick();
+        TaskRecord updated = copy(current, TaskState.RECOVERING, current.progress(),
+                current.revision() + 1L, current.failure(), current.activeInstruction(),
+                null, 0L, false, tick, current.lastProgressTick(), tick);
+        return persistCas(current, updated);
+    }
+
+    /**
+     * Delivers RecoveryReport once to the registered driver of an existing task in
+     * RECOVERING, PAUSED or NEEDS_ATTENTION. The bound context is read-only for
+     * instruction admission (requestInstruction always false). Missing task/other state
+     * is a no-op. Missing driver throws IllegalStateException; driver RuntimeException is
+     * propagated unchanged so P022 can isolate it and call markNeedsAttention. This method
+     * itself never changes task state, revision, checksum or storage.
+     */
+    public void deliverRecover(TaskId id, RecoveryReport report) {
+        requireMain();
+        Objects.requireNonNull(report, "report");
+        if (id == null) {
+            return;
+        }
+        TaskRecord current = document.byId().get(id);
+        if (current == null) {
+            return;
+        }
+        TaskState state = current.state();
+        if (state != TaskState.RECOVERING && state != TaskState.PAUSED
+                && state != TaskState.NEEDS_ATTENTION) {
+            return;
+        }
+        TaskDriver driver = drivers.find(current.spec().kind())
+                .orElseThrow(() -> new IllegalStateException("no driver registered for task kind"));
+        TaskContext context = new RuntimeTaskContext(id, ticker.tick(),
+                (taskId, taskRevision, instruction, tick) -> false);
+        driver.onRecover(context, report);
+    }
+
+    // ---------------------------------------------------------------------
     // LedgerTaskLookup (P017). Missing task state is represented by null for claim cleanup rejection.
 
     @Override
@@ -861,6 +1112,101 @@ public class TaskRuntime implements LedgerTaskLookup {
         TaskDocument next = nextDocument(tasks, groups);
         persist(next, before.id(), before.state(), before.revision());
         return after.toView(groups.get(after.id()).orderedChildren());
+    }
+
+    private boolean persistCas(TaskRecord before, TaskRecord after) {
+        persistOne(before, after);
+        return true;
+    }
+
+    private final class RuntimeTaskContext implements TaskContext {
+        private final TaskId taskId;
+        private final long boundTick;
+        private final TaskInstructionAdmission admission;
+
+        private RuntimeTaskContext(TaskId taskId, long boundTick,
+                TaskInstructionAdmission admission) {
+            this.taskId = taskId;
+            this.boundTick = boundTick;
+            this.admission = admission;
+        }
+
+        @Override
+        public TaskId taskId() {
+            return taskId;
+        }
+
+        @Override
+        public TaskSpec spec() {
+            TaskRecord record = document.byId().get(taskId);
+            if (record == null) {
+                throw new IllegalStateException("bound task no longer exists");
+            }
+            return record.spec();
+        }
+
+        @Override
+        public TaskView view() {
+            TaskRecord record = document.byId().get(taskId);
+            if (record == null) {
+                throw new IllegalStateException("bound task no longer exists");
+            }
+            return TaskRuntime.this.view(record);
+        }
+
+        @Override
+        public long tick() {
+            return boundTick;
+        }
+
+        @Override
+        public RtsServices services() {
+            return services;
+        }
+
+        @Override
+        public InstructionId newInstructionId() {
+            return InstructionId.of(UUID.randomUUID());
+        }
+
+        @Override
+        public boolean requestInstruction(Instruction instruction) {
+            if (instruction == null || status.blocked() || boundTick != ticker.tick()) {
+                return false;
+            }
+            TaskRecord current = document.byId().get(taskId);
+            if (current == null || current.state() != TaskState.RUNNING
+                    || current.activeInstruction() != null
+                    || !instruction.taskId().equals(taskId)) {
+                return false;
+            }
+            return admission.request(taskId, current.revision(), instruction, boundTick);
+        }
+
+        @Override
+        public void reportProgress(TaskProgress progress) {
+            TaskRuntime.this.reportProgress(taskId, progress);
+        }
+
+        @Override
+        public void await(String reasonKey, long wakeAtTick) {
+            TaskRuntime.this.enterWaiting(taskId, reasonKey, wakeAtTick);
+        }
+
+        @Override
+        public void wake() {
+            TaskRuntime.this.wake(taskId);
+        }
+
+        @Override
+        public void complete() {
+            TaskRuntime.this.completeTask(taskId);
+        }
+
+        @Override
+        public void fail(TaskFailure failure) {
+            TaskRuntime.this.failTask(taskId, failure);
+        }
     }
 
     private TaskView view(TaskRecord record) {
