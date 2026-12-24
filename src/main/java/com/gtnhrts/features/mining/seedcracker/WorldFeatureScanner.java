@@ -24,6 +24,7 @@ import net.minecraft.world.World;
 import net.minecraft.world.biome.BiomeGenBase;
 import net.minecraft.world.chunk.Chunk;
 
+import java.nio.file.Path;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -50,7 +51,7 @@ import java.util.Set;
  */
 public final class WorldFeatureScanner {
     private static final int MAX_CHUNKS_PER_TICK = 2;
-    private static final int MAX_BIOME_SAMPLES = 32;
+    static final int MAX_BIOME_SAMPLES = 32;
 
     /** 懒加载缓存的客户端模组结构网格参数（VillageNames / Witchery），避免重复反射。 */
     private static volatile int[] cachedVnVillageGrid;
@@ -59,6 +60,9 @@ public final class WorldFeatureScanner {
     private final Set<StructureObs> fieldOnly = new LinkedHashSet<>();
     private static final int[] CENTER = { 8 * 16 + 8 };
 
+    private SeedScanStore store;
+    // 历史总数可恢复。本次连接仍需重读区块，刷新地表高度和上次尚未同步的方块。
+    private final Set<Long> surveyHistory = new HashSet<>();
     private final Set<Long> scannedChunks = new HashSet<>();
     private final Set<StructureObs> structures = new LinkedHashSet<>();
     private final Set<StructureObs> manualStructures = new HashSet<>();
@@ -124,7 +128,65 @@ public final class WorldFeatureScanner {
     private final ArrayDeque<VillageRecheck> villageRechecks = new ArrayDeque<>();
     private int scanTick;
 
+    public synchronized void openObservations(Path directory, String worldKey, int dimension) {
+        if (store != null || (lastDimId != Integer.MIN_VALUE && dimension != lastDimId)) return;
+        Path path = SeedScanStore.file(directory, worldKey, dimension);
+        if (path == null) return;
+        lastDimId = dimension;
+        store = new SeedScanStore(path, dimension);
+        store.load(this);
+    }
+
+    public synchronized void saveObservations(boolean flush) {
+        if (store != null) store.save(this, flush);
+    }
+
+    long observationRevision() { return surveyRevision + veinRevision; }
+
+    SeedScanStore.Data snapshot(int dimension) {
+        var data = new SeedScanStore.Data();
+        data.version = 1;
+        data.dimension = dimension;
+        data.chunks = List.copyOf(surveyHistory);
+        data.structures = new ArrayList<>();
+        for (StructureObs s : radarStructures()) {
+            var entry = new SeedScanStore.Structure();
+            entry.observation = s;
+            entry.manual = manualStructures.contains(s);
+            entry.highConfidence = highConfidenceVillages.contains(GtnhOreSimMath.packChunkPos(s.chunkX, s.chunkZ));
+            entry.fieldOnly = fieldOnly.contains(s);
+            entry.anchor = anchors.get(s);
+            entry.game = lootGames.get(s);
+            data.structures.add(entry);
+        }
+        data.veins = getGtnhVeins();
+        data.biomes = getBiomes();
+        data.dungeons = getDungeons();
+        terrain.copyTo(data);
+        return data;
+    }
+
+    void restore(SeedScanStore.Data data) {
+        surveyHistory.addAll(data.chunks);
+        for (var entry : data.structures) {
+            StructureObs s = entry.observation;
+            (entry.fieldOnly ? fieldOnly : structures).add(s);
+            if (entry.manual) manualStructures.add(s);
+            if (entry.highConfidence) highConfidenceVillages.add(GtnhOreSimMath.packChunkPos(s.chunkX, s.chunkZ));
+            if (entry.anchor != null) anchors.put(s, entry.anchor);
+            if (entry.game != null) lootGames.put(s, entry.game);
+        }
+        for (var v : data.veins) gtnhVeins.put(new VeinCell(v.dimId, v.oreseedX, v.oreseedZ), v);
+        biomes.addAll(data.biomes);
+        dungeons.addAll(data.dungeons);
+        terrain.restore(data);
+        surveyRevision++;
+        lastChange = null;
+        veinRevision++;
+    }
+
     public synchronized void clear() {
+        surveyHistory.clear();
         scannedChunks.clear();
         villageRechecks.clear();
         scanTick = 0;
@@ -224,7 +286,9 @@ public final class WorldFeatureScanner {
     }
 
     public synchronized boolean removeBiome(BiomeObs obs) {
-        return obs != null && biomes.remove(obs);
+        if (obs == null || !biomes.remove(obs)) return false;
+        surveyRevision++;
+        return true;
     }
 
     /** 雷达也显示生成规则未知的现场记录。它们不参与种子反推。 */
@@ -263,8 +327,12 @@ public final class WorldFeatureScanner {
     public synchronized void identifyWorld(World world) {
         if (world == null || world.provider == null) return;
         int dim = world.provider.dimensionId;
-        if (dim != lastDimId) {
-            if (lastDimId != Integer.MIN_VALUE) clear();
+        if (dim != lastDimId || rules == null) {
+            if (lastDimId != Integer.MIN_VALUE && dim != lastDimId) {
+                saveObservations(true);
+                store = null;
+                clear();
+            }
             lastDimId = dim;
             rules = DimensionStructures.load(dim, GtnhOreSimulator.getDimensionName(world));
             scanCursor = 0;
@@ -281,7 +349,7 @@ public final class WorldFeatureScanner {
     }
 
     public synchronized int getScannedChunkCount() {
-        return scannedChunks.size();
+        return surveyHistory.size();
     }
 
     /** 当 SeedCracker 扫描激活时，每客户端 tick 调用一次。 */
@@ -393,10 +461,12 @@ public final class WorldFeatureScanner {
                 }
                 if (changed) surveyRevision++;
                 if (biomes.size() < MAX_BIOME_SAMPLES && (cx & 1) == 0 && (cz & 1) == 0) {
-                    biomes.add(new BiomeObs(cx * 16 + 8, cz * 16 + 8, center.biomeID));
+                    if (biomes.add(new BiomeObs(cx * 16 + 8, cz * 16 + 8, center.biomeID))) surveyRevision++;
                 }
             }
-            scannedChunks.add(GtnhOreSimMath.packChunkPos(cx, cz));
+            long chunkKey = GtnhOreSimMath.packChunkPos(cx, cz);
+            scannedChunks.add(chunkKey);
+            if (surveyHistory.add(chunkKey)) surveyRevision++;
         }
 
         // 激活器是普通方块，只遍历 TileEntity 会漏掉已抽取玩法的地牢。
@@ -783,6 +853,7 @@ public final class WorldFeatureScanner {
 
         VeinDef bestVein = null;
         int bestScore = 0;
+        boolean tied = false;
         int bestMatchedBlocks = 0;
         int bestMinY = 256;
         int bestMaxY = -1;
@@ -795,6 +866,7 @@ public final class WorldFeatureScanner {
             int vMax = -1;
             for (int i = 0; i < 4; i++) {
                 int mId = mats[i];
+                if (mId < 0) continue;
                 boolean dup = false;
                 for (int j = 0; j < i; j++) {
                     if (mats[j] == mId) {
@@ -819,27 +891,32 @@ public final class WorldFeatureScanner {
             int minRequiredBlocks = uniqueDefMats >= 2 ? 24 : 40;
             if (matched < minRequiredBlocks) continue;
             if (uniqueDefMats >= 2 && distinctPresent < 2) continue;
-            if (pool.respectsHeights && (vMax < v.minY - 4 || vMin > v.maxY + 8)) continue;
+            if (pool.respectsHeights && !VeinEvidence.possibleLayer(v, vMin, vMax)) continue;
 
             int pri = matCounts.getOrDefault(v.primaryId, 0);
             int sec = matCounts.getOrDefault(v.secondaryId, 0);
             int score = matched + distinctPresent * 16 + (pri > 0 && sec > 0 ? 24 : 0);
             if (score > bestScore) {
                 bestScore = score;
+                tied = false;
                 bestVein = v;
                 bestMatchedBlocks = matched;
                 bestMinY = vMin;
                 bestMaxY = vMax;
+            } else if (score == bestScore && bestVein != null && !v.internalName.equals(bestVein.internalName)) {
+                tied = true;
             }
         }
 
-        if (bestVein != null && bestMatchedBlocks >= 24 && bestMinY <= bestMaxY) {
+        // 材料无法区分同分的两种矿脉时，不能按注册顺序猜一个交给求解器。
+        if (!tied && bestVein != null && bestMatchedBlocks >= 24 && bestMinY <= bestMaxY) {
             GtnhVeinObs obs = new GtnhVeinObs(dimId, dimName, oreseedX, oreseedZ,
                     bestVein.internalName, bestMinY, bestMaxY, bestMatchedBlocks);
             synchronized (this) {
                 VeinCell cell = new VeinCell(dimId, oreseedX, oreseedZ);
                 GtnhVeinObs previous = gtnhVeins.get(cell);
-                if (previous == null || obs.matchedOreBlocks > previous.matchedOreBlocks) {
+                if (previous == null || obs.matchedOreBlocks > previous.matchedOreBlocks
+                        || !VeinEvidence.usable(previous, dimId, pool.respectsHeights, pool.byName.get(previous.veinInternalName))) {
                     gtnhVeins.put(cell, obs);
                     lastChange = obs;
                     veinRevision++;

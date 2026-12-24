@@ -59,6 +59,10 @@ public final class MiningConfig {
 
     private MiningConfig() {}
 
+    static java.nio.file.Path scanDirectory() {
+        return configDir == null ? null : configDir.toPath().resolve("seed-scans");
+    }
+
     private static void publishEnabledVeinsSnapshot() {
         enabledVeinsSnapshot = enabledVeins.isEmpty()
                 ? Collections.emptySet()

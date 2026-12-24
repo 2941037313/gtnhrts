@@ -18,6 +18,7 @@ import com.gtnhrts.features.mining.seedcracker.VeinEvidence;
 import cpw.mods.fml.common.Loader;
 import cpw.mods.fml.common.eventhandler.SubscribeEvent;
 import cpw.mods.fml.common.gameevent.TickEvent;
+import cpw.mods.fml.common.network.FMLNetworkEvent;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ServerData;
 import net.minecraft.nbt.CompressedStreamTools;
@@ -75,9 +76,9 @@ public final class MiningManager {
 
     private final MinedOreTracker tracker = new MinedOreTracker();
     // 每个维度各自保留观测，断开连接时一起释放。
-    private final GtnhSeedCracker overworld = new GtnhSeedCracker();
-    private volatile GtnhSeedCracker seedCracker = overworld;
-    private final Map<Integer, GtnhSeedCracker> otherWorlds = new java.util.HashMap<>();
+    private volatile GtnhSeedCracker seedCracker = new GtnhSeedCracker();
+    private final Map<Integer, GtnhSeedCracker> dimensions = new java.util.HashMap<>();
+    private int ticksUntilSave = 200;
     private record SessionSeed(long value, SeedSource source, boolean recovered, boolean blocked) {}
     private final Map<Integer, SessionSeed> sessionSeeds = new java.util.HashMap<>();
     private String dimensionName = "";
@@ -98,7 +99,7 @@ public final class MiningManager {
     private volatile long seedRevision;
     private volatile SeedSource seedSource = SeedSource.NONE;
     private String currentWorldKey = "";
-    private NetworkManager connection;
+    private volatile NetworkManager connection;
     private int currentDimId = Integer.MIN_VALUE;
     private int lastCenterCx = Integer.MIN_VALUE;
     private int lastCenterCz = Integer.MIN_VALUE;
@@ -388,9 +389,11 @@ public final class MiningManager {
         radar.reset();
         miner.stop(false);
         seedCracker.cancel();
-        overworld.reset();
-        seedCracker = overworld;
-        otherWorlds.clear();
+        // 退出和界面上的“清除样本”是两种操作，不能用 reset 处理断线。
+        for (var dimension : dimensions.values()) dimension.getScanner().saveObservations(true);
+        dimensions.clear();
+        seedCracker = new GtnhSeedCracker();
+        GtnhOreSimulator.clearPoolCache();
         sessionSeeds.clear();
         tracker.clearAll();
         connection = null;
@@ -406,6 +409,7 @@ public final class MiningManager {
             currentWorldKey = worldKey;
         } else {
             seedCracker.cancel();
+            seedCracker.getScanner().saveObservations(true);
             // 不能把借来的值缓存为独立种子，否则更正主世界后再次进门仍会用旧值。
             if (hasSeed && seedSource != SeedSource.OVERWORLD_ORES) {
                 sessionSeeds.put(currentDimId, new SessionSeed(activeSeed, seedSource, recoveredLowBits, predictionBlocked));
@@ -418,8 +422,10 @@ public final class MiningManager {
         seedKey = MiningSeed.dimensionKey(worldKey, dimId);
         dimensionName = GtnhOreSimulator.getDimensionName(world);
         standardOrePlanet = GtnhOreSimulator.isStandardOrePlanet(world);
-        seedCracker = dimId == 0 ? overworld : otherWorlds.computeIfAbsent(dimId, ignored -> new GtnhSeedCracker());
+        seedCracker = dimensions.computeIfAbsent(dimId, ignored -> new GtnhSeedCracker());
         seedCracker.getScanner().identifyWorld(world);
+        seedCracker.getScanner().openObservations(MiningConfig.scanDirectory(), worldKey, dimId);
+        ticksUntilSave = 200;
         SessionSeed previous = sessionSeeds.remove(dimId);
         if (previous != null) {
             setWorldSeed(previous.value(), previous.source(), false);
@@ -441,6 +447,12 @@ public final class MiningManager {
                 : new MiningSeed(main.value(), main.source().oreOnly());
         MiningSeed shared = MiningSeed.sharedOres(currentWorldKey, source);
         if (shared != null) setWorldSeed(shared.value(), SeedSource.OVERWORLD_ORES, false);
+    }
+
+    @SubscribeEvent
+    public synchronized void onDisconnect(FMLNetworkEvent.ClientDisconnectionFromServerEvent event) {
+        // 直接关闭游戏可能没有下一帧。这里只写已采集的快照，世界与界面的清理由客户端线程负责。
+        if (connection != null && event.manager == connection) seedCracker.getScanner().saveObservations(true);
     }
 
     @SubscribeEvent
@@ -467,6 +479,10 @@ public final class MiningManager {
         // 1. 被动式 SeedCracker 世界特征扫描（限流为每 tick 最多 2 个区块）
         if (MiningConfig.autoScanSeedFeatures) {
             seedCracker.getScanner().tickScan(mc);
+        }
+        if (--ticksUntilSave <= 0) {
+            seedCracker.getScanner().saveObservations(false);
+            ticksUntilSave = 200;
         }
 
         refreshSurvey();
@@ -580,7 +596,7 @@ public final class MiningManager {
         }
         ServerData sd = mc.func_147104_D();
         if (sd != null && sd.serverIP != null && !sd.serverIP.isEmpty()) {
-            return "mp:" + sd.serverIP.toLowerCase();
+            return "mp:" + sd.serverIP.toLowerCase(java.util.Locale.ROOT);
         }
         return "mp:unknown";
     }

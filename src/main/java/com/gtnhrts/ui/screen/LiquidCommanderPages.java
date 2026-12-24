@@ -27,7 +27,9 @@ import com.gtnhrts.features.crops.CropsNhPlanner;
 import com.gtnhrts.features.mining.GtnhOreSimulator;
 import com.gtnhrts.features.mining.MiningConfig;
 import com.gtnhrts.features.mining.MiningManager;
+import com.gtnhrts.features.mining.math.GtnhOreSimMath.PlacementRule;
 import com.gtnhrts.features.mining.seedcracker.GtnhSeedCracker;
+import com.gtnhrts.features.mining.seedcracker.GtnhSeedCrackerMath;
 import com.gtnhrts.features.mining.seedcracker.SeedObservations;
 import com.gtnhrts.features.mining.seedcracker.TerrainProfile;
 import com.gtnhrts.production.lines.ProductionLine;
@@ -1541,6 +1543,11 @@ final class LiquidCommanderPages {
         String info = terrainLabel(st);
         if (st.evidence.checked() > 0) {
             info += RtsI18n.zhEn(" · 矿脉吻合 ", " · Vein matches ") + st.evidence.matched() + "/" + st.evidence.checked();
+            if (st.evidence.predictionRule() == PlacementRule.GT_284) {
+                info += RtsI18n.zhEn(" · 2.8.4 全局矿池", " · 2.8.4 global pool");
+            } else if (st.evidence.predictionRule() == PlacementRule.LEGACY_XOR) {
+                info += RtsI18n.zhEn(" · 过渡版放矿", " · Transitional placement");
+            }
         }
         info += st.predictionBlocked ? RtsI18n.zhEn(" · 请核对种子并重扫", " · Verify seed and rescan")
                 : st.seedSource.oreOnly()
@@ -1625,9 +1632,10 @@ final class LiquidCommanderPages {
         int hintY = statY + (compact ? 38 : 44);
         int hintH = compact ? 23 : 34;
         if (!compact) ui.drawRow(x + 14, hintY, leftW - 28, hintH, false, false);
-        String recoveryHint = sc.running ? sc.statusDetail : sc.guidance;
+        boolean failed = sc.status == GtnhSeedCracker.Status.FAILED;
+        String recoveryHint = sc.running || failed ? sc.statusDetail : sc.guidance;
         fReg.draw(fReg.trim(recoveryHint, leftW - 44), x + 22, hintY + (compact ? 3 : 9),
-                sc.canStartCrack || sc.running ? pal.ink : pal.trmWarn());
+                !failed && (sc.canStartCrack || sc.running) ? pal.ink : pal.trmWarn());
         if (mx >= x + 14 && mx < x + leftW - 14 && my >= statY && my < hintY + hintH) {
             ui.deferTooltip(recoveryHint, RtsI18n.zhEn("矿脉仅用于核验候选种子。刷怪笼地牢不参与反推。",
                     "Veins verify candidates only. Spawner dungeons do not contribute."), mx, my);
@@ -1678,7 +1686,7 @@ final class LiquidCommanderPages {
             boolean idle = sc.status == GtnhSeedCracker.Status.IDLE;
             String detail = idle
                     ? RtsI18n.zhEn("已扫区块 ", "Chunks ") + sc.scannedChunks + RtsI18n.zhEn(" · 刷怪笼地牢 ", " · Spawners ") + sc.dungeonCount
-                    : sc.statusDetail;
+                    : failed ? RtsI18n.zhEn("样本已保留，可核对后重新反推。", "Samples kept. Check them and retry.") : sc.statusDetail;
             fSub.draw(fSub.trim(detail, leftW - 44), x + 22, progY + 3, idle ? pal.muted : pal.ink);
             if (sc.pendingOreSeed != null && progH >= 36)
                 fMono.draw(fMono.trim("S48=" + sc.pendingOreSeed, leftW - 44), x + 22, progY + 20, pal.trmAccentText());
@@ -1800,7 +1808,20 @@ final class LiquidCommanderPages {
             for (int i = oScroll; i < total && oy + rowStep - 3 <= listY + listH; i++) {
                 final SeedObservations.GtnhVeinObs v = sc.gtnhVeins.get(i);
                 ui.drawRow(rightX + 14, oy, rowW, rowStep - 3, false, false);
-                fReg.draw(fReg.trim(v.veinInternalName + RtsI18n.zhEn(" (" + v.matchedOreBlocks + "块)", " (" + v.matchedOreBlocks + " ores)"), Math.max(40, rowW - 44)), rightX + 22, oy + 3, pal.ink);
+                var check = oreScope == null ? null : oreScope.lastVeinCheck(v);
+                String reason = check == null ? "" : switch (check) {
+                    case MATCH -> RtsI18n.zhEn("吻合", "Match");
+                    case NO_VEIN -> RtsI18n.zhEn("预测无矿", "Empty");
+                    case WRONG_ORE -> RtsI18n.zhEn("矿种不符", "Type mismatch");
+                    case WRONG_HEIGHT -> RtsI18n.zhEn("高度不符", "Height mismatch");
+                };
+                String oreInfo = v.veinInternalName + RtsI18n.zhEn(" (" + v.matchedOreBlocks + "块)", " (" + v.matchedOreBlocks + " ores)");
+                int shade = check == null ? pal.ink : check == GtnhSeedCrackerMath.VeinCheck.MATCH ? pal.trmOk() : pal.trmWarn();
+                fReg.draw(fReg.trim(reason.isEmpty() ? oreInfo : reason + " · " + oreInfo, Math.max(40, rowW - 44)), rightX + 22, oy + 3, shade);
+                if (check != null && mx >= rightX + 14 && mx < rightX + rowW - 14 && my >= oy && my < oy + rowStep - 3) {
+                    ui.deferTooltip(oreInfo, RtsI18n.zhEn("仅与一个未通过的候选对比，不能据此认定样本有误。",
+                            "Compared with one rejected candidate. A mismatch does not prove a bad sample."), mx, my);
+                }
                 fSub.draw(fSub.trim(RtsI18n.zhEn("区块 (", "Chunk (") + v.oreseedX + "," + v.oreseedZ + ") · Y:" + v.observedMinY + ".." + v.observedMaxY, Math.max(40, rowW - 44)), rightX + 22, oy + 17, pal.muted);
                 ui.icon(rightX + 14 + rowW - 28, oy + 3, 24, RtsIcons.Icon.CLOSE, "text",
                         RtsI18n.zhEn("移除样本", "Remove sample"), mx, my, new Runnable() {

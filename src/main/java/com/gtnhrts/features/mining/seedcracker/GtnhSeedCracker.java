@@ -4,6 +4,7 @@ import com.gtnhrts.GtnhRtsMod;
 import com.gtnhrts.client.RtsI18n;
 import com.gtnhrts.features.mining.GtnhOreSimulator.DimensionVeinPool;
 import com.gtnhrts.features.mining.GtnhOreSimulator;
+import com.gtnhrts.features.mining.seedcracker.GtnhSeedCrackerMath.VeinCheck;
 import com.gtnhrts.features.mining.seedcracker.SeedObservations.BiomeObs;
 import com.gtnhrts.features.mining.seedcracker.SeedObservations.GtnhVeinObs;
 import com.gtnhrts.features.mining.seedcracker.SeedObservations.StructureObs;
@@ -14,8 +15,10 @@ import net.minecraft.world.gen.layer.IntCache;
 
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.function.LongConsumer;
 import java.util.function.LongPredicate;
@@ -48,7 +51,9 @@ public final class GtnhSeedCracker {
         TerrainProfile terrain;
         int dimension;
         int attempts;
-        final AtomicBoolean rejected = new AtomicBoolean();
+        final AtomicReference<Long> rejectedExample = new AtomicReference<>();
+        volatile Map<GtnhVeinObs, GtnhSeedCrackerMath.Finding> checks = Map.of();
+        final LateMatches late = new LateMatches();
         boolean retried;
         volatile Long pending;
         List<StructureObs> automatic;
@@ -64,6 +69,20 @@ public final class GtnhSeedCracker {
     // 忽略一条结构或未通过群系核验时，只有足够多的矿点吻合才能交给用户复核。
     public static final int REVIEW_VEINS = 12;
 
+    // 只记住“无、唯一、多个”三种情况，不能从多个弱匹配里按分数选一个。
+    static final class LateMatches {
+        private Long first;
+        private boolean multiple;
+
+        synchronized void add(long seed) {
+            if (first == null) first = seed;
+            else if (first != seed) multiple = true;
+        }
+
+        synchronized Long unique() { return multiple ? null : first; }
+        synchronized boolean any() { return first != null; }
+    }
+
     public Long pendingOreSeed() {
         Search run = current;
         return status == Status.ORE_ONLY ? run.pending : null;
@@ -73,8 +92,14 @@ public final class GtnhSeedCracker {
         if (pool == null || pool.totalWeight <= 0) return List.of();
         int dimension = scanner.dimensionId();
         return scanner.getGtnhVeins().stream()
-                .filter(v -> VeinEvidence.usable(v, dimension, pool.respectsHeights) && pool.byName.containsKey(v.veinInternalName))
+                .filter(v -> VeinEvidence.usable(v, dimension, pool.respectsHeights, pool.byName.get(v.veinInternalName)))
                 .map(v -> VeinEvidence.forPool(v, pool.respectsHeights)).toList();
+    }
+
+    public VeinCheck lastVeinCheck(GtnhVeinObs sample) {
+        if (status != Status.FAILED || sample == null) return null;
+        var finding = current.checks.get(sample);
+        return finding != null && finding.describes(sample) ? finding.reason() : null;
     }
 
     public WorldFeatureScanner getScanner() {
@@ -150,6 +175,7 @@ public final class GtnhSeedCracker {
     public synchronized void reset() {
         clearResult();
         scanner.clear();
+        scanner.saveObservations(true);
         statusDetail = RtsI18n.tr("gtnhrts.cracker.cleared", "Cleared observations");
     }
 
@@ -175,6 +201,7 @@ public final class GtnhSeedCracker {
         current.cancelled.set(true);
         current = new Search();
         scanner.identifyWorld(world);
+        scanner.saveObservations(true);
         TerrainProfile terrain = scanner.getTerrain();
         if (world == null || world.provider == null) {
             status = Status.FAILED;
@@ -198,7 +225,7 @@ public final class GtnhSeedCracker {
         run.terrain = terrain;
         run.dimension = world.provider.dimensionId;
         run.automatic = structs.stream().filter(obs -> !scanner.manual(obs)).limit(16).toList();
-        run.attempts = veins.isEmpty() ? 0 : GtnhOreSimulator.placementAttempts();
+        run.attempts = pool.veins.isEmpty() ? 0 : GtnhOreSimulator.placementAttempts();
         status = Status.CRACKING_48;
         statusDetail = RtsI18n.trf("gtnhrts.cracker.cracking_48",
                 "Checking %d structures for candidate seeds…", structs.size());
@@ -213,15 +240,21 @@ public final class GtnhSeedCracker {
 
     private List<Long> searchStructures(Search run, List<StructureObs> structs, List<GtnhVeinObs> veins,
                                          DimensionVeinPool pool) {
+        // 放矿较晚的弱匹配只在满足全部结构、矿种和高度证据充足时允许人工复核。
+        boolean canReview = pool.respectsHeights && veins.size() >= REVIEW_VEINS;
         LongPredicate verifier = GtnhSeedCrackerMath.verifier(veins, pool.veins, pool.totalWeight,
-                pool.oreVeinChance, run.attempts);
+                pool.oreVeinChance, run.attempts, canReview ? seed -> {
+                    // 排除结构的重试不能同时放宽放矿次序要求。
+                    if (!run.retried) run.late.add(seed);
+                } : null);
         LongPredicate checkCandidate = seed -> {
             if (verifier.test(seed)) return true;
-            if (!run.rejected.get()) run.rejected.set(true);
+            if (run.rejectedExample.get() == null) run.rejectedExample.compareAndSet(null, seed);
             return false;
         };
         List<Long> candidates = GtnhSeedCrackerMath.crackStructureSeeds48(structs, checkCandidate,
                 0, 1 << 28, SeedResolution.MAX_CANDIDATES + 1, run.cancelled, run.checked, run.total);
+        // 诊断记录不能抢占主分支的正常结构复核流程。
         if (candidates.isEmpty() && structs.size() >= 4 && !run.automatic.isEmpty()) {
             synchronized (this) {
                 if (current != run || run.cancelled.get()) return List.of();
@@ -269,10 +302,23 @@ public final class GtnhSeedCracker {
                     statusDetail = terrainConflictMessage();
                     return;
                 }
-                if (candidates.isEmpty() && run.rejected.get()) {
-                    status = Status.FAILED;
-                    statusDetail = RtsI18n.zhEn("结构候选均未通过矿脉核验，请检查本维度的样本。",
-                            "No structure candidate passed vein verification. Check the local observations.");
+                if (candidates.isEmpty() && run.late.any()) {
+                    Long low = run.late.unique();
+                    if (low == null) {
+                        statusDetail = RtsI18n.zhEn("多个候选仅在后续放矿时吻合，请补充结构。",
+                                "Multiple candidates rely on late placement. Add a structure.");
+                        status = Status.AMBIGUOUS;
+                    } else {
+                        var evidence = checkVeins(low, pool);
+                        if (evidence.supportsSeed() && evidence.checked() >= REVIEW_VEINS) {
+                            offerPartial(run, low, evidence, RtsI18n.zhEn("多次重试后吻合，需人工复核",
+                                    "Late placement matches. Review before use"));
+                        } else reportMismatch(run, low, usableVeins(pool), pool);
+                    }
+                    return;
+                }
+                if (candidates.isEmpty() && run.rejectedExample.get() != null) {
+                    reportMismatch(run, run.rejectedExample.get(), veins, pool);
                     return;
                 }
                 if (verify && result.kind() == SeedResolution.Kind.NO_MATCH) {
@@ -291,9 +337,7 @@ public final class GtnhSeedCracker {
                 if (result.seed() != null) {
                     VeinEvidence evidence = checkVeins(result.seed(), pool);
                     if (evidence.contradictsSeed()) {
-                        status = Status.FAILED;
-                        statusDetail = RtsI18n.zhEn("候选与矿脉不符，吻合 ", "Vein mismatch ")
-                                + evidence.matched() + "/" + evidence.checked();
+                        reportMismatch(run, result.seed(), usableVeins(pool), pool);
                         return;
                     }
                     if (result.kind() == SeedResolution.Kind.ORE_ONLY && (!evidence.supportsSeed()
@@ -328,6 +372,43 @@ public final class GtnhSeedCracker {
                 statusDetail = RtsI18n.trf("gtnhrts.cracker.error", "Error: %s", String.valueOf(e.getMessage()));
             }
         }
+    }
+
+    // 只在最终失败时对一个被拒绝的例子逐点复查。不能把它当成已解出的种子，也不按吻合数挑选结果。
+    private void reportMismatch(Search run, long seed, List<GtnhVeinObs> samples, DimensionVeinPool pool) {
+        int matched = 0, early = 0, empty = 0, wrongOre = 0, wrongY = 0;
+        var requiredRule = VeinEvidence.allowMixed(samples.size()) ? null
+                : VeinEvidence.checkPrepared(seed, samples, pool.veins, pool.totalWeight,
+                        pool.oreVeinChance, run.attempts).preferredRule();
+        var checks = GtnhSeedCrackerMath.diagnose(seed, samples, pool.veins, pool.totalWeight,
+                pool.oreVeinChance, run.attempts, requiredRule);
+        for (var finding : checks.values()) {
+            switch (finding.reason()) {
+                case MATCH -> {
+                    matched++;
+                    if (finding.early()) early++;
+                }
+                case NO_VEIN -> empty++;
+                case WRONG_ORE -> wrongOre++;
+                case WRONG_HEIGHT -> wrongY++;
+            }
+        }
+        run.checks = Map.copyOf(checks);
+        statusDetail = RtsI18n.zhEn("矿脉未通过，示例吻合 ", "Vein check failed. Example matches ")
+                + matched + "/" + checks.size() + RtsI18n.zhEn("，预测无矿 ", ", empty ") + empty
+                + RtsI18n.zhEn("，矿种不符 ", ", wrong type ") + wrongOre
+                + RtsI18n.zhEn("，高度不符 ", ", wrong height ") + wrongY
+                + RtsI18n.zhEn("。见「已扫矿点」。", ". See Scanned veins.");
+        if (matched >= VeinEvidence.requiredMatches(checks.size()) && early * 10 < checks.size() * 4) {
+            statusDetail += RtsI18n.zhEn(" 前两次放矿仅吻合 ", " Matches in the first two attempts ")
+                    + early + "/" + samples.size() + RtsI18n.zhEn("，请补充矿点。", ". Survey more veins.");
+        }
+        status = Status.FAILED;
+        GtnhRtsMod.LOG.warn("SeedCracker vein check failed: dim={}, chance={}, attempts={}, pool={}, weight={}, "
+                + "heights={}, example matches={}/{}, early={}, empty={}, wrongOre={}, wrongY={}, sample={}",
+                run.dimension, pool.oreVeinChance, run.attempts, pool.veins.size(), pool.totalWeight,
+                pool.respectsHeights, matched, checks.size(), early, empty, wrongOre, wrongY,
+                checks.values().stream().filter(e -> e.reason() != VeinCheck.MATCH).limit(12).toList());
     }
 
     /** 有冲突或搜索范围受限时仅展示候选，不走自动应用回调。 */

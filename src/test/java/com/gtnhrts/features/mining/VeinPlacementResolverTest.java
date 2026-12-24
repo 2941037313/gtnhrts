@@ -9,6 +9,7 @@ import com.gtnhrts.features.mining.math.GtnhOreSimMath.PredictedOre;
 import com.gtnhrts.features.mining.math.GtnhOreSimMath.PlacementRule;
 import com.gtnhrts.features.mining.math.LegacyVeinPool;
 import com.gtnhrts.features.mining.math.GtnhOreSimMath;
+import com.gtnhrts.features.mining.math.PureXstr;
 import com.gtnhrts.features.mining.math.GtnhOreSimMath.VeinDef;
 import com.gtnhrts.features.mining.math.GtnhOreSimMath.VeinRoll;
 import com.gtnhrts.features.mining.seedcracker.SeedObservations.GtnhVeinObs;
@@ -17,6 +18,50 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 class VeinPlacementResolverTest {
+    @Test
+    void compatiblePlacementReplaysBoundsAndBlockRngWithoutChangingOreSelection() {
+        int x = -20, z = -5;
+        long cell = GtnhOreSimMath.computeOreVeinSeed(29164L, 0, x, z);
+        var pool = List.of(attempt(0, "iron", 80).vein, attempt(1, "gold", 44).vein);
+        for (int i = 0; i < 8; i++) {
+            var current = GtnhOreSimMath.rollVeinAttempt(cell, i, pool, 2, x, z);
+            var compat = GtnhOreSimMath.xorPlacement(cell, i, x, z, current.vein);
+            assertSame(current.vein, compat.vein);
+            assertEquals(cell ^ current.vein.primaryId, compat.placementSeed);
+            var rng = new PureXstr(compat.placementSeed);
+            assertEquals(rng.nextInt(250), compat.veinMinY);
+            assertEquals(x * 16 - rng.nextInt(16), compat.veinWestX);
+            assertEquals(x * 16 + 16 + rng.nextInt(16), compat.veinEastX);
+            assertEquals(z * 16 - rng.nextInt(16), compat.veinNorthZ);
+            assertEquals(z * 16 + 16 + rng.nextInt(16), compat.veinSouthZ);
+            assertEquals(rng.getSeed(), compat.generationSeed);
+            assertEquals(current.generationSeed, GtnhOreSimMath.rollVeinAttempt(cell, i, pool, 2, x, z).generationSeed);
+        }
+    }
+
+    @Test
+    void onlyAnObservedHeightCanOverrideTheDimensionDefault() {
+        int x = -20, z = -5;
+        long cell = GtnhOreSimMath.computeOreVeinSeed(29164L, 0, x, z);
+        var pool = List.of(attempt(0, "iron", 80).vein);
+        var current = GtnhOreSimMath.rollVeinAttempt(cell, 0, pool, 1, x, z);
+        var compat = GtnhOreSimMath.xorPlacement(cell, 0, x, z, current.vein);
+        assertNotEquals(current.veinMinY, compat.veinMinY);
+        for (var rule : List.of(PlacementRule.CURRENT, PlacementRule.LEGACY_XOR)) {
+            var first = rule == PlacementRule.CURRENT ? current : compat;
+            var other = rule == PlacementRule.CURRENT ? compat : current;
+            var scan = new GtnhVeinObs(0, "Overworld", x, z, "iron", other.veinMinY - 1, other.veinMinY + 7, 50);
+            var predicted = VeinPlacementResolver.choose(1, current, pool, 1, null, rule, null, null, null, r -> false);
+            assertEquals(first.generationSeed, predicted.generationSeed);
+            var known = VeinPlacementResolver.choose(1, current, pool, 1, null, rule, null, scan, null, r -> true);
+            assertEquals(other.generationSeed, known.generationSeed);
+            assertNull(VeinPlacementResolver.choose(1, current, pool, 1, null, rule,
+                    new Observation("iron", true), scan, null, r -> false));
+            assertNull(VeinPlacementResolver.choose(1, current, pool, 1, null, rule, null, null,
+                    r -> r.generationSeed == other.generationSeed, r -> true));
+        }
+    }
+
     private static VeinRoll attempt(int n, String name, int y) {
         var type = new VeinDef(name, name, 0, 255, 1, 2, 16,
                 1, "", 0, 2, "", 0, 3, "", 0, 4, "", 0);

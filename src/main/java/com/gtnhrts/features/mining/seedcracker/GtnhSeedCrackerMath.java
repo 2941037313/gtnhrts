@@ -11,10 +11,14 @@ import com.gtnhrts.features.mining.seedcracker.SeedObservations.StructureObs;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.EnumSet;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.LongConsumer;
 import java.util.function.LongPredicate;
 import java.util.stream.IntStream;
 
@@ -745,12 +749,32 @@ public final class GtnhSeedCrackerMath {
         }
     }
 
+    public enum VeinCheck { MATCH, NO_VEIN, WRONG_ORE, WRONG_HEIGHT }
+
+    record Finding(GtnhVeinObs sample, VeinCheck reason, boolean early) {
+        // 矿点 equals 只按区块比较。重扫后不能把旧矿种或高度的结论贴到新观测上。
+        boolean describes(GtnhVeinObs current) {
+            return sample.equals(current) && sample.veinInternalName.equals(current.veinInternalName)
+                    && (sample.observedMinY == 0 && sample.observedMaxY == 255
+                        || sample.observedMinY == current.observedMinY && sample.observedMaxY == current.observedMaxY);
+        }
+    }
+
     private record Attempts(int current, int xor, int global) {
         static final Attempts MISS = new Attempts(-1, -1, -1);
+
+        int forRule(PlacementRule rule) {
+            return switch (rule) {
+                case CURRENT -> current;
+                case LEGACY_XOR -> xor;
+                case GT_284 -> global;
+            };
+        }
     }
 
     /** 将矿种对应的累计权重区间和矿点坐标预先算好，供多个结构候选复用。 */
     private static final class CompiledVeinObs {
+        final GtnhVeinObs sample;
         final long coordXor;
         final int weightStart;
         final int weightEnd;
@@ -761,8 +785,9 @@ public final class GtnhSeedCrackerMath {
         final int obsMinY;
         final int obsMaxY;
 
-        CompiledVeinObs(long coordXor, int weightStart, int weightEnd, VeinDef vein, LegacyVeinPool legacy,
-                        int layerMinY, int yRange, int obsMinY, int obsMaxY) {
+        CompiledVeinObs(GtnhVeinObs sample, long coordXor, int weightStart, int weightEnd, VeinDef vein,
+                        LegacyVeinPool legacy, int layerMinY, int yRange) {
+            this.sample = sample;
             this.coordXor = coordXor;
             this.weightStart = weightStart;
             this.weightEnd = weightEnd;
@@ -770,11 +795,13 @@ public final class GtnhSeedCrackerMath {
             this.legacy = legacy;
             this.layerMinY = layerMinY;
             this.yRange = yRange;
-            this.obsMinY = obsMinY;
-            this.obsMaxY = obsMaxY;
+            this.obsMinY = sample.observedMinY;
+            this.obsMaxY = sample.observedMaxY;
         }
 
-        Attempts matchingAttempts(long s48, int totalWeight, int oreVeinChance, int maxAttempts) {
+        // drawn 仅用于失败后的逐点解释。正常校验不创建诊断对象。
+        Attempts matchingAttempts(long s48, int totalWeight, int oreVeinChance, int maxAttempts,
+                                  EnumSet<PlacementRule> drawn) {
             long oreveinSeed = (s48 << 16) ^ coordXor;
             if (xstrFirstInt(oreveinSeed, 100) >= oreVeinChance) {
                 return Attempts.MISS;
@@ -791,6 +818,10 @@ public final class GtnhSeedCrackerMath {
                 if (r < weightStart || r >= weightEnd) {
                     continue;
                 }
+                if (drawn != null) {
+                    drawn.add(PlacementRule.CURRENT);
+                    if (obsMinY != 0 || obsMaxY != 255) drawn.add(PlacementRule.LEGACY_XOR);
+                }
                 if (xorHeight && xor < 0) xor = attempt;
                 long placementSeed = PureFnv1a64.hashStep(h, vein.primaryId);
                 int veinMinY = layerMinY + xstrFirstInt(placementSeed, yRange);
@@ -799,13 +830,14 @@ public final class GtnhSeedCrackerMath {
                     break;
                 }
             }
-            if (xorHeight && legacy != null) {
+            if (legacy != null && (xorHeight || (drawn != null && (obsMinY != 0 || obsMaxY != 255)))) {
                 var draws = legacy.new Draws(oreveinSeed);
                 for (int i = 0; i < maxAttempts; i++) {
                     VeinDef selected = draws.next();
                     if (selected == null) break;
                     if (selected == vein) {
-                        global = i;
+                        if (drawn != null) drawn.add(PlacementRule.GT_284);
+                        if (xorHeight) global = i;
                         break;
                     }
                 }
@@ -850,11 +882,38 @@ public final class GtnhSeedCrackerMath {
                     | (((long) vo.oreseedX & 268435455L) << 28)
                     | ((long) vo.oreseedZ & 268435455L);
             int yRange = Math.max(1, matchedDef.maxY - matchedDef.minY - 5);
-            out.add(new CompiledVeinObs(coordXor, wStart, wStart + matchedDef.weight,
+            out.add(new CompiledVeinObs(vo, coordXor, wStart, wStart + matchedDef.weight,
                     matchedDef, LegacyVeinPool.supports(vo.dimId) ? legacy : null,
-                    matchedDef.minY, yRange, vo.observedMinY, vo.observedMaxY));
+                    matchedDef.minY, yRange));
         }
         return out.toArray(new CompiledVeinObs[0]);
+    }
+
+    /** 用同一组抽取结果解释未通过的样本，避免重新走另一套放矿逻辑。 */
+    static Map<GtnhVeinObs, Finding> diagnose(long seed, List<GtnhVeinObs> samples, List<VeinDef> pool,
+                                             int weight, int chance, int attempts, PlacementRule required) {
+        var results = new LinkedHashMap<GtnhVeinObs, Finding>();
+        var rules = required == null ? EnumSet.allOf(PlacementRule.class) : EnumSet.of(required);
+        for (var check : compileVeins(samples, pool)) {
+            var drawn = EnumSet.noneOf(PlacementRule.class);
+            Attempts hits = check.matchingAttempts(seed, weight, chance, attempts, drawn);
+            drawn.retainAll(rules);
+            VeinCheck reason = xstrFirstInt((seed << 16) ^ check.coordXor, 100) >= chance
+                    ? VeinCheck.NO_VEIN : drawn.isEmpty() ? VeinCheck.WRONG_ORE : VeinCheck.WRONG_HEIGHT;
+            boolean early = false;
+            for (PlacementRule rule : drawn) {
+                int hit = hits.forRule(rule);
+                if (hit < 0) continue;
+                reason = VeinCheck.MATCH;
+                early |= hit <= 1;
+            }
+            results.put(check.sample, new Finding(check.sample, reason, early));
+        }
+        for (var sample : samples) {
+            if (sample != null && !results.containsKey(sample))
+                results.put(sample, new Finding(sample, VeinCheck.WRONG_ORE, false));
+        }
+        return results;
     }
 
     private static final class Votes {
@@ -867,7 +926,7 @@ public final class GtnhSeedCrackerMath {
         }
 
         boolean passes(int checked) {
-            return matched >= 2 && matched * 10 >= checked * 7 && (matched == checked || early * 10 >= checked * 4);
+            return matched >= VeinEvidence.requiredMatches(checked) && (matched == checked || early * 10 >= checked * 4);
         }
 
         boolean betterThan(Votes other, int checked) {
@@ -878,11 +937,11 @@ public final class GtnhSeedCrackerMath {
 
     /** 沿用 XuRainbow (#42) 的单点单票原则。小样本须由同一规则解释，不能逐点挑选巧合。 */
     private static VeinEvidence score(long seed, CompiledVeinObs[] checks, int weight, int chance,
-                                      int attempts, boolean strict) {
+                                      int attempts, boolean strict, LongConsumer lateMatch) {
         Votes current = new Votes(), xor = new Votes(), global = new Votes(), union = new Votes();
         int misses = 0;
         for (var check : checks) {
-            Attempts hits = check.matchingAttempts(seed, weight, chance, attempts);
+            Attempts hits = check.matchingAttempts(seed, weight, chance, attempts, null);
             if (hits == Attempts.MISS) {
                 if (strict && ++misses > checks.length * 3 / 10) return VeinEvidence.NONE;
                 continue;
@@ -904,21 +963,30 @@ public final class GtnhSeedCrackerMath {
             best = global;
             rule = PlacementRule.GT_284;
         }
-        Votes accepted = checks.length >= GtnhSeedCracker.REVIEW_VEINS ? union : best;
-        if (strict && !accepted.passes(checks.length)) return VeinEvidence.NONE;
+        Votes accepted = VeinEvidence.allowMixed(checks.length) ? union : best;
+        if (strict && !accepted.passes(checks.length)) {
+            if (lateMatch != null && VeinEvidence.allowMixed(checks.length)
+                    && accepted.matched >= VeinEvidence.requiredMatches(checks.length)) lateMatch.accept(seed);
+            return VeinEvidence.NONE;
+        }
         return new VeinEvidence(accepted.matched, checks.length, rule);
     }
 
     static VeinEvidence evidence(long seed, List<GtnhVeinObs> samples, List<VeinDef> pool, int weight,
                                  int chance, int attempts) {
-        return score(seed, compileVeins(samples, pool), weight, chance, attempts, false);
+        return score(seed, compileVeins(samples, pool), weight, chance, attempts, false, null);
     }
 
     /** 只返回通过或不通过。矿点不足时保留结构候选，交给群系或最终现场核验。 */
     static LongPredicate verifier(List<GtnhVeinObs> samples, List<VeinDef> pool, int weight, int chance, int attempts) {
+        return verifier(samples, pool, weight, chance, attempts, null);
+    }
+
+    static LongPredicate verifier(List<GtnhVeinObs> samples, List<VeinDef> pool, int weight, int chance, int attempts,
+                                  LongConsumer lateMatch) {
         CompiledVeinObs[] checks = compileVeins(samples, pool);
         if (checks.length < 2 || weight <= 0 || attempts <= 0) return seed -> true;
-        return seed -> score(seed, checks, weight, chance, attempts, true).supportsSeed();
+        return seed -> score(seed, checks, weight, chance, attempts, true, lateMatch).supportsSeed();
     }
 
     /** 有多个解时保留歧义。达到调用者设置的截断标记后停止。 */

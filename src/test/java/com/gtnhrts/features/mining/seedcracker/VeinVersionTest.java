@@ -59,6 +59,26 @@ class VeinVersionTest {
     }
 
     @Test
+    void diagnosticsAgreeWithTheThreeRulesAndCountEachMixedSiteOnce() {
+        for (var samples : List.of(OLD, TRANSITION, NEW)) {
+            var rule = check(samples).preferredRule();
+            var diagnostics = GtnhSeedCrackerMath.diagnose(WORLD, samples, POOL, 280, 100, 1, rule);
+            assertEquals(samples.size(), diagnostics.size());
+            for (var site : samples) {
+                assertEquals(GtnhSeedCrackerMath.VeinCheck.MATCH, diagnostics.get(site).reason());
+                assertTrue(diagnostics.get(site).early());
+            }
+        }
+        var mixed = new ArrayList<>(NEW);
+        mixed.addAll(OLD.subList(8, 12));
+        mixed.add(OLD.get(9));
+        var diagnostics = GtnhSeedCrackerMath.diagnose(WORLD, mixed, POOL, 280, 100, 1, null);
+        assertEquals(12, diagnostics.size());
+        assertEquals(check(mixed).matched(), diagnostics.values().stream()
+                .filter(f -> f.reason() == GtnhSeedCrackerMath.VeinCheck.MATCH).count());
+    }
+
+    @Test
     void oneSiteOneVoteAndSmallSurveysCannotCombineIncompatibleRules() {
         var mixed = new ArrayList<>(NEW.subList(0, 4));
         mixed.addAll(OLD.subList(4, 8));

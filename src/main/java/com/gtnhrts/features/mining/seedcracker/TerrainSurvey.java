@@ -1,6 +1,7 @@
 package com.gtnhrts.features.mining.seedcracker;
 
 import java.util.HashSet;
+import java.util.List;
 import java.util.Set;
 
 import com.gtnhrts.compat.ChunkBiomeReader;
@@ -18,6 +19,17 @@ final class TerrainSurvey {
     private final Set<Long> rwg2 = new HashSet<>();
     private TerrainProfile.Mode type = TerrainProfile.Mode.UNKNOWN;
     private TerrainProfile.Family manager = TerrainProfile.Family.UNKNOWN;
+
+    // 世界类型和群系管理器必须取自本次连接，只恢复实际观察过的区块。
+    void copyTo(SeedScanStore.Data data) {
+        data.rwg = List.copyOf(rwg);
+        data.rwg2 = List.copyOf(rwg2);
+    }
+
+    void restore(SeedScanStore.Data data) {
+        rwg.addAll(data.rwg);
+        rwg2.addAll(data.rwg2);
+    }
 
     void clear() {
         rwg.clear();
