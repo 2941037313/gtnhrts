@@ -6,7 +6,7 @@
 
 - 集成分支：`rewrite-v2`（不合并 `main`）。
 - 已完成并合入：**P001**（构建与源集骨架；包提交 `0ba18f0`/`e506352`，合入提交 `7cb04f0`）、**P002**（API 核心；包提交 `98bceaf`/`d5b5b98`，合入提交 `e74fd6a`）。
-- 进行中：无（下一批从 P003 起）。
+- 进行中：无（P003 已提交，待合入；下一批从 P004/P012/P019 等可开工包起）。
 - 剩余有效包：142；延期候选 7（`index/deferred.csv`，未获明确许可不做）。
 - 远端：当前环境 `gh` 未登录、HTTPS/SSH 远端访问不可用，先在本仓库 `rewrite-v2` 完成本地分支提交与合入；未推送到 GitHub。
 
@@ -16,6 +16,7 @@
 |---|---|---|---|---|
 | P001 | 构建与源集骨架 | DONE · 已合入 rewrite-v2 @ `7cb04f0` | `pkg/P001-build-scaffold` | [P001-build-scaffold.md](P001-build-scaffold.md) |
 | P002 | API 核心：任务、指令、控制与命令 | DONE · 已合入 rewrite-v2 @ `e74fd6a` | `pkg/P002-api-core` | [P002-api-core.md](P002-api-core.md) |
+| P003 | API 世界、交互与寻路 | DONE_PENDING_MERGE · 分支已提交 | `pkg/P003-api-world-interaction` | [P003-api-world-interaction.md](P003-api-world-interaction.md) |
 
 > 其余包尚未开工，不预填进度；开工时先建本包交接文件，随后在每次有意义的状态变化（开始、测试、阻塞、提交、合入）时更新。
 
