@@ -1,0 +1,6 @@
+package com.gtnhrts.rts.core.recovery;
+
+public enum RecoveryPhase {
+    INIT, MARK_RECOVERING, REPLAY_INTENTS, RECONCILE, REBUILD_LEDGER, PERSIST_PLAN,
+    APPLY_TASKS, DELIVER_RECOVER, PERSIST_DONE, DONE, FAILED
+}
