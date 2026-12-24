@@ -120,7 +120,7 @@ final class TaskSchedulerSeamTest {
         assertEquals(2L, h.service.runtime().facts(a).updatedAtTick());
         assertEquals(saves + 2, h.store.saveCalls);
         h.ticker.set(3);
-        assertTrue(h.service.markPaused(a, 3)); // PAUSED at same revision is idempotent true no-op
+        assertFalse(h.service.markPaused(a, 3)); // already PAUSED is false, never a write/no-op true
         assertEquals(3L, h.service.find(a).orElseThrow().revision());
         assertEquals(2L, h.service.runtime().facts(a).updatedAtTick());
         assertEquals(saves + 2, h.store.saveCalls);
@@ -243,7 +243,7 @@ final class TaskSchedulerSeamTest {
         assertEquals(2L, h.service.runtime().facts(id).stateSinceTick());
         assertEquals(2L, h.service.runtime().facts(id).updatedAtTick());
         assertTrue(driver.calls.isEmpty()); // markRecovering never invokes driver
-        assertTrue(h.service.markRecovering(id, 2)); // idempotent no-op
+        assertFalse(h.service.markRecovering(id, 2)); // already RECOVERING is false, never a write
         assertEquals(2L, h.service.find(id).orElseThrow().revision());
         assertEquals(saves + 1, h.store.saveCalls);
         assertFalse(h.service.markRecovering(id, 1)); // stale
@@ -339,13 +339,16 @@ final class TaskSchedulerSeamTest {
     }
 
     @Test
-    void casPrimitiveReturnsFalseOnSaveFailureWithRollbackBlockAndDiagnostic() {
+    void casPrimitivePropagatesSaveFailureWithRollbackBlockAndDiagnostic() {
         TaskFixtures.Harness h = TaskFixtures.harness();
         TaskId id = h.service.create(TaskFixtures.rootSpec(TaskFixtures.KIND_A)).taskId();
         assertTrue(h.service.apply(id, TaskAction.START, 1L).accepted()); // READY rev2
         int saves = h.store.saveCalls;
         h.store.failNextSave = true;
-        assertFalse(h.service.markRunning(id, 2));
+        TaskRuleException failed = assertThrows(TaskRuleException.class,
+                () -> h.service.markRunning(id, 2));
+        assertEquals("RTS-CORE-016", failed.code());
+        assertEquals("rts.core.task.persist-failed", failed.messageKey());
         assertEquals(saves + 1, h.store.saveCalls);
         assertEquals(TaskState.READY, h.service.find(id).orElseThrow().state());
         assertEquals(2L, h.service.find(id).orElseThrow().revision());
