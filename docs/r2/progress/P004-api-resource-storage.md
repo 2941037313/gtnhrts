@@ -1,6 +1,6 @@
 # P004 · API 资源、仓储与预留 — 交接
 
-- 状态：**DONE_PENDING_MERGE**（分支提交完成，等待总控合入本地 `rewrite-v2`）
+- 状态：**DONE · 已合入本地 `rewrite-v2` @ `4cbb21a`**（分支提交 `509dcb7`/`502e1dc`；总控 2026-12-24 16:31 复核 `r2Check` 通过并随远端快进推送）
 - 分支 / worktree：`pkg/P004-api-resource-storage` @ `.agents/worktrees/rewrite-v2`
 - 最后更新：2026-12-24 16:30（Asia/Hong_Kong）
 - 前置与当前依赖是否已合入：P002、P003 已合入 `rewrite-v2`（基线 `bf16505`，含 P012）

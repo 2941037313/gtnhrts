@@ -1,6 +1,8 @@
 # P019 · 玩家控制所有权状态机 — 交接
 
-- 状态：**DONE_PENDING_MERGE**（独立分支；不自行合并 `rewrite-v2`）
+- 状态：**DONE · 已合入本地 `rewrite-v2` @ `8fb44e9`**（分支提交 `10cd4e8`/`2e14b54`/`a683b5c`；2026-12-24 16:31 总控合入并推送）
+
+> 总控合入复核：对集成树运行 `r2Check` → `BUILD SUCCESSFUL`，实际 **54 PASSED / 0 FAILED**；其中纯测试 53 = control 21（JUnit XML：`ControlLeaseLifetimeTest` 6、`InputOwnershipOrderTest` 8、`PlayerControlStateMachineTest` 7）+ runtime 31 + scaffold 1，`r2Test` 1。原回执所写 control “22/22”为计数笔误，以 JUnit XML 实测 21 为准；代码/测试全部通过无失败。
 - 分支 / worktree：`pkg/P019-player-control` @ `.agents/worktrees/P019-player-control`（从 `rewrite-v2` @ `bf16505` 拉出）
 - 提交：`10cd4e8 feat(r2-control): add player control ownership state machine`、`2e14b54 test(r2-control): cover ownership, lease and input gate`
 - 最后更新：2026-12-24 16:28（Asia/Hong_Kong）

@@ -5,11 +5,11 @@
 ## 当前状态
 
 - 集成分支：`rewrite-v2`（不合并 `main`）。
-- 已完成并合入：**P001**（构建与源集骨架）、**P002**（API 核心）、**P003**（API 世界、交互与寻路，执行者桃酥）、**P004**（API 资源、仓储与预留；包提交 `509dcb7`/`502e1dc`，本批合入）、**P012**（时钟、执行器、预算与取消，执行者山楂，合入提交 `59697d2`）。各包提交/合入哈希详见本文件交接索引与各包交接文件。
-- 进行中：**P019**（玩家控制）队友已提交包分支 `pkg/P019-player-control`（`10cd4e8`/`2e14b54`），待补交接文档并复核后合入；下一批可从 P005 等依赖已满足的包起，每次少量领取。
-- 剩余有效包：139（144 − 已合入 5，含进行中的 P019）；延期候选 7（`index/deferred.csv`，未获明确许可不做）。
-- 剩余有效包：140（144 − 已合入 4）；延期候选 7（`index/deferred.csv`，未获明确许可不做）。
-- 远端：**已推送** `rewrite-v2` 到 `origin`（2026-12-24 16:28，非 force 快进；首次成功推送 `8a99c0e..b7305a8`，含 P001/P002/P003/P012 及进度文档；之后仅追加进度文档提交）。`main` 未触碰（不合并主链）。环境备注：`gh` 未登录、HTTPS 的 schannel 无凭据；Git 推送通过 `GIT_SSH=C:\Windows\System32\OpenSSH\ssh.exe` 使用本机 SSH key 可用（Windows OpenSSH 不自带 `sh`，勿设置成 Git 自带 sh 路径）。
+- 已完成并合入：**P001**（构建与源集骨架）、**P002**（API 核心）、**P003**（API 世界、交互与寻路，执行者桃酥）、**P004**（API 资源、仓储与预留；包提交 `509dcb7`/`502e1dc`，合入 `4cbb21a`）、**P012**（时钟、执行器、预算与取消，执行者山楂，合入 `59697d2`）、**P019**（玩家控制状态机；包提交 `10cd4e8`/`2e14b54`/`a683b5c`，合入 `8fb44e9`）。
+- 进行中：无。下一批可从 P005/P006/P007/P010/P011/P013/P014/P015/P017/P018 等依赖已满足的包起，每次少量领取；P005 依赖 P004 现已满足。
+- 剩余有效包：138（144 − 已合入 6）；延期候选 7（`index/deferred.csv`，未获明确许可不做）。
+- 远端：`rewrite-v2` 已推送到 `origin`（非 force；首次成功推送 `8a99c0e..b7305a8`，随后快进推送进度文档；P004/P019 合入后再次快进推送）。`main` 未触碰（不合并主链）。环境备注：`gh` 未登录、HTTPS 的 schannel 无凭据；Git 推送通过 `GIT_SSH=C:\Windows\System32\OpenSSH\ssh.exe` 使用本机 SSH key 可用（Windows OpenSSH 不自带 `sh`，勿设置成 Git 自带 sh 路径）。
+- 总控集成复核（2026-12-24 16:31）：对含 P004、P019 的 `rewrite-v2` 运行 `r2Check` → `BUILD SUCCESSFUL`；**54 PASSED / 0 FAILED**（纯测试 53：P019 control 21 + P012 runtime 31 + P001 scaffold 1；`r2Test` 1）。P019 交接原写 control“22/22”与 JUnit XML 实测 `6+8+7=21` 不符，以 XML 为准。
 
 ## 工程包交接索引
 
@@ -19,7 +19,8 @@
 | P002 | API 核心：任务、指令、控制与命令 | DONE · 已合入 rewrite-v2 @ `e74fd6a` | `pkg/P002-api-core` | [P002-api-core.md](P002-api-core.md) |
 | P003 | API 世界、交互与寻路 | DONE · 已合入 rewrite-v2 @ `bf16505`（桃酥） | `pkg/P003-api-world-interaction` | [P003-api-world-interaction.md](P003-api-world-interaction.md) |
 | P012 | 时钟、执行器、预算与取消 | DONE · 已合入 rewrite-v2 @ `59697d2` | `pkg/P012-runtime-clock` | [P012-runtime-clock.md](P012-runtime-clock.md) |
-| P004 | API 资源、仓储与预留 | DONE_PENDING_MERGE · 分支已提交 | `pkg/P004-api-resource-storage` | [P004-api-resource-storage.md](P004-api-resource-storage.md) |
+| P004 | API 资源、仓储与预留 | DONE · 已合入 rewrite-v2 @ `4cbb21a` | `pkg/P004-api-resource-storage` | [P004-api-resource-storage.md](P004-api-resource-storage.md) |
+| P019 | 玩家控制状态机 | DONE · 已合入 rewrite-v2 @ `8fb44e9` | `pkg/P019-player-control` | [P019-player-control.md](P019-player-control.md) |
 
 > 其余包尚未开工，不预填进度；开工时先建本包交接文件，随后在每次有意义的状态变化（开始、测试、阻塞、提交、合入）时更新。
 
