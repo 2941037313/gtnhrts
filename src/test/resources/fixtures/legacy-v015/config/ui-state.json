@@ -1,0 +1,13 @@
+{
+  "theme": "trm-dark",
+  "ui.lastPage": "planner",
+  "ui.page.planner": "layout",
+  "ui.columnWidth.planner": 240,
+  "keybind.openTerminal": "G",
+  "keybind.priority": "P",
+  "keybindings.otherMod": "B",
+  "tasks": [{"id": "old-task-must-not-migrate"}],
+  "storageCache": {"items": 123},
+  "ui.palette.custom": "#ff00ff",
+  "uiUnknown": "report-only"
+}
