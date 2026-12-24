@@ -1,0 +1,5 @@
+# P030 仅显示回退文案，永不作为身份。
+rts.automation.item.display.unknown-item=未知物品
+rts.automation.item.display.unknown-fluid=未知流体
+rts.automation.item.display.fallback=显示名称不可用，正在显示注册身份。
+rts.automation.item.display.icon-fallback=图标不可用，正在显示文本回退。
