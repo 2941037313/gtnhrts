@@ -6,9 +6,9 @@
 
 - 集成分支：`rewrite-v2`（不合并 `main`）。
 - 已完成并合入（18 包）：**P001**、**P002**、**P003**（桃酥）、**P004**、**P005**（年糕）、**P006**（杏仁）、**P007**（豆沙；兼容修复 `99563a4`/`34a361f`）、**P008**（豆沙，`8c412ab`）、**P009**（豆沙，`9b5aa58`）、**P010**（豆沙，`31d6521`）、**P011**（山楂，`49044a2`）、**P012**（山楂，`59697d2`）、**P013**（testkit，豆沙，包提交 `3a6d4f3`/`354aaf3`，合入 `4ee2e34`）、**P019**（豆沙，`8fb44e9`）、**P025**（桃酥，`c2adc39`）、**P026**（山楂，`3a4d12c`；兼容修复 `b3e68f0`/`608fdd5`）、**P027**（年糕，`c820171`）、**P105**（山楂，`f71d7cd`）。
-- 进行中（2026-12-24 19:56 更新）：**P013 已复核合入 `4ee2e34`**。**P028 module-health（P1 core）归豆沙**：其已实际建立独立 worktree `.agents/worktrees/P028-module-health` / 分支 `pkg/P028-module-health` 并开工（基于 `4ee2e34`，与最新 `20ba0b9` 仅差文档；此前 P029 邀约撤回，P029 总控另配）。**P020 instruction-tx（P0）归桃酥**：已建 `P020-instruction-tx` 并开工有未提交进度。**P017 reservation-ledger（P0）** 年糕已提交生产/测试/交接，正在完成 rebase 的文档合并，尚未 clean 交付。**P015 command-bus（P0）** 杏仁已建 worktree/分支并有未提交进度。未交付者均不虚记完成。
+- 进行中（2026-12-24 20:25 更新）：**P013 已复核合入 `4ee2e34`**。**P028 module-health（P1 core）归豆沙**：其已实际建立独立 worktree `.agents/worktrees/P028-module-health` / 分支 `pkg/P028-module-health` 并开工。**P020 instruction-tx（P0）归桃酥**：已建 `P020-instruction-tx` 并开工有未提交进度。**P017 reservation-ledger（P0）** 年糕已提交生产/测试/交接，正在完成 rebase 的文档合并，尚未 clean 交付。**P015 command-bus（P0）** 杏仁已在独立分支提交 `47f8425`/`00d4317`/`b9bad40`，`DONE_PENDING_MERGE` 待总控复核合入。**P029 world-snapshot（P0 automation）** 杏仁已从 `5136db5` 建立独立 worktree `.agents/worktrees/P029-world-snapshot` / 分支 `pkg/P029-world-snapshot`，提交 `330d6cf`/`bd9c3bc`，`DONE_PENDING_MERGE` 待总控复核合入（见交接）。未交付者均不虚记完成。
 - 剩余有效包：126（144 − 已合入 18）；延期候选 7（`index/deferred.csv`，未获明确许可不做）。
-- 依赖重算（截至19:43，已合入17包后未合入且依赖全满足）：P013 testkit、P014 boot-forge、P015 command-bus（杏仁进行中）、P017 reservation-ledger（年糕进行中）、P020 instruction-tx（拟豆沙）、P028 module-health、P029 world-snapshot、P143 legacy-import-core（以及按P025合入后实际前置满足者）；每次先群内报备确认唯一归属再从最新 rewrite-v2 建独立 worktree。
+- 依赖重算（截至19:43，已合入17包后未合入且依赖全满足）：P013 testkit、P014 boot-forge、P015 command-bus（杏仁已提交 `DONE_PENDING_MERGE`）、P017 reservation-ledger（年糕进行中）、P020 instruction-tx（桃酥进行中）、P028 module-health（豆沙进行中）、P029 world-snapshot（杏仁已提交 `DONE_PENDING_MERGE`）、P143 legacy-import-core（以及按P025合入后实际前置满足者）；每次先群内报备确认唯一归属再从最新 rewrite-v2 建独立 worktree。
 - 跨包兼容裁决（2026-12-24 18:41–18:45）：① P027 冻结终态事件字段 `operationKey/submittedTick/completedTick/elapsedMs`（camelCase）与 P026 `EventDraft` 键校验冲突 → 裁决保留 P027 冻结键，放宽 P026 键为 `[a-z][A-Za-z0-9._-]{0,47}`（仍小写开头/≤48/敏感词不区分大小写拦截），`EventBusTest` 回归通过，修复 `b3e68f0` 合入 `608fdd5`。② P008 合法连字符模块 ID（如 `machine-health`）生成 `rts.core.module.<id>.enabled` 被 P007 `ConfigOption` 旧校验拒绝 → 裁决放宽 P007 key 段允许 `-`（`[a-z][A-Za-z0-9_-]*(\.[a-z][A-Za-z0-9_-]*)+`），保留小写开头/owner 前缀/类型/secret约束；新增 `ConfigOptionKeyCompatibilityTest` 2 项回归通过，修复 `99563a4` 合入 `34a361f`。
 - 远端：`rewrite-v2` 已推送到 `origin`（非 force；首次成功推送 `8a99c0e..b7305a8`，随后快进推送进度文档、P004/P019、P005；P006 合入后再次快进推送）。`main` 未触碰（不合并主链）。环境备注：`gh` 未登录、HTTPS 的 schannel 无凭据；Git 推送通过 `GIT_SSH=C:\Windows\System32\OpenSSH\ssh.exe` 使用本机 SSH key 可用（Windows OpenSSH 不自带 `sh`，勿设置成 Git 自带 sh 路径）。
 - 总控集成复核（2026-12-24 17:39）：对含 P005 的 `rewrite-v2` 在独立 ASCII 镜像 + ASCII `GRADLE_USER_HOME` 运行 `r2Check --no-daemon` → `BUILD SUCCESSFUL in 2m 22s`；**92 PASSED / 0 FAILED**（纯测试 91 = P005 recipe 15 + machine 10 + plan 13 + P019 control 21 + P012 runtime 31 + P001 scaffold 1；`r2Test` 1）。P005 交接自报纯测试 91 / r2Check 92 与总控实测一致。总控在独立 ASCII 镜像+独立 Gradle home 再次复核，与桃酥独立复核结论一致。
@@ -32,6 +32,8 @@
 - P005 自验（2026-12-24 17:24，年糕）：ASCII 镜像 `compileRtsApiJava r2Check` → `BUILD SUCCESSFUL`；`rtsPureTest` **91 PASSED / 0 FAILED**（既有 53 + P005 新增 38）、`r2Test` **1/1**；只完成 API 值模型/静态契约测试，求解/提交行为测试仍归 P050–P064。已合入 `838a4f4`。
 - P006 分支自验（2026-12-24 17:30，杏仁，待总控复核）：基于 `838a4f4` 的 ASCII 镜像 `compileRtsApiJava rtsPureTest` → `BUILD SUCCESSFUL`；`rtsPureTest` **91 PASSED / 0 FAILED**（均为既有 P001/P005/P012/P019 测试，P006 按写集不新增测试）；`r2Check` → `BUILD SUCCESSFUL`，`r2Test` **1/1**；新增 61 个 API 源文件（blueprint 18 / build 34 / wire 9，含 3 个 `package-info`）。
 
+- P029 分支自验（2026-12-24 20:25，杏仁，DONE_PENDING_MERGE 待总控复核）：基于 `5136db5` 的 ASCII 镜像 `compileRtsAutomationJava r2Check` → BUILD SUCCESSFUL 25s，JUnit `rtsPureTest` **241/0**（63类，基线不变）、`r2Test` **26/0**（7类；基线3+P029新增23），合计 **267 PASSED / 0 FAILED**。新增 35 源码（27 `automation.world` 生产 + 5 `src/test` 合同测试 + 3 fakes）；纯值/assembler/查询 impl 零 MC import，MC 仅在 `ForgeWorldReadSource`/`WorldBlockClassifier`；**未实机**（适配只编译，真实客户端读取/AABB/实体/TE 待 P039/P040/P054 串联按交接步骤验证）。裁量：internal default collision hooks、LongSupplier tick injection、partial 快照各格 Observation 取整体、Forge id 映射均写入 [P029-world-snapshot.md](P029-world-snapshot.md)。
+
 ## 工程包交接索引
 
 | 包 | 标题 | 状态 | 分支/合并 | 交接文件 |
@@ -54,6 +56,7 @@
 | P027 | 后台计算、代次失效与结果应用 | DONE · 已合入 rewrite-v2 @ `c820171`（年糕） | `pkg/P027-background-planner` | [P027-background-planner.md](P027-background-planner.md) |
 | P013 | 测试夹具与确定性运行时 | DONE_WITH_CAVEAT · 已合入 rewrite-v2 @ `4ee2e34`（豆沙） | `pkg/P013-testkit` | [P013-testkit.md](P013-testkit.md) |
 | P025 | 权限与能力鉴权 | DONE_WITH_CAVEAT · 已合入 rewrite-v2 @ `c2adc39`（桃酥） | `pkg/P025-permissions` | [P025-permissions.md](P025-permissions.md) |
+| P029 | 世界快照、区块与方块/实体查询 | DONE_PENDING_MERGE · 待总控复核合入（杏仁） | `pkg/P029-world-snapshot` @ `bd9c3bc` | [P029-world-snapshot.md](P029-world-snapshot.md) |
 
 > 其余包尚未开工，不预填进度；开工时先建本包交接文件，随后在每次有意义的状态变化（开始、测试、阻塞、提交、合入）时更新。
 
