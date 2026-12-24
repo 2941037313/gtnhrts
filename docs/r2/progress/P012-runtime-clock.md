@@ -1,6 +1,6 @@
 # P012 · 时钟、执行器、预算与取消 — 交接
 
-- 状态：**DONE · 待合入 `rewrite-v2`**
+- 状态：**DONE · 已合入本地 `rewrite-v2`**（分支提交 `7516f79`、`0e190fa`、`72474b8`；合并提交 `59697d2`，2026-12-24 16:25）
 - 分支 / worktree：`pkg/P012-runtime-clock` @ `.agents/worktrees/P012-runtime-clock`（独立工作树；从 `rewrite-v2` @ `c2f446c` 拉出，避免与并行施工的 P003 共享工作目录）
 - 最后更新：2026-12-24 16:23（Asia/Hong_Kong）
 - 执行者：山楂

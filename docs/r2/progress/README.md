@@ -5,9 +5,9 @@
 ## 当前状态
 
 - 集成分支：`rewrite-v2`（不合并 `main`）。
-- 已完成并合入：**P001**（构建与源集骨架；包提交 `0ba18f0`/`e506352`，合入提交 `7cb04f0`）、**P002**（API 核心；包提交 `98bceaf`/`d5b5b98`，合入提交 `e74fd6a`）。
-- 进行中：**P012**（时钟、执行器、预算与取消；执行者：山楂，独立 worktree `P012-runtime-clock`）；**P003** 由桃酥在 `pkg/P003-api-world-interaction` 并行推进。两包写集不相交。
-- 剩余有效包：142（含进行中的 P003、P012）；延期候选 7（`index/deferred.csv`，未获明确许可不做）。
+- 已完成并合入：**P001**（构建与源集骨架；包提交 `0ba18f0`/`e506352`，合入提交 `7cb04f0`）、**P002**（API 核心；包提交 `98bceaf`/`d5b5b98`，合入提交 `e74fd6a`）、**P012**（时钟、执行器、预算与取消；包提交 `7516f79`/`0e190fa`/`72474b8`，合入提交 `59697d2`）。
+- 进行中：**P003**（API 世界、交互与寻路；执行者：桃酥，分支 `pkg/P003-api-world-interaction` 已提交、待总控复核合入）。
+- 剩余有效包：141（144 − 已合入 3）；延期候选 7（`index/deferred.csv`，未获明确许可不做）。
 - 远端：当前环境 `gh` 未登录、HTTPS/SSH 远端访问不可用，先在本仓库 `rewrite-v2` 完成本地分支提交与合入；未推送到 GitHub。
 
 ## 工程包交接索引
@@ -16,8 +16,8 @@
 |---|---|---|---|---|
 | P001 | 构建与源集骨架 | DONE · 已合入 rewrite-v2 @ `7cb04f0` | `pkg/P001-build-scaffold` | [P001-build-scaffold.md](P001-build-scaffold.md) |
 | P002 | API 核心：任务、指令、控制与命令 | DONE · 已合入 rewrite-v2 @ `e74fd6a` | `pkg/P002-api-core` | [P002-api-core.md](P002-api-core.md) |
-| P003 | API 世界、交互与寻路 | IN_PROGRESS（桃酥） | `pkg/P003-api-world-interaction` | [P003-api-world-interaction.md](P003-api-world-interaction.md) |
-| P012 | 时钟、执行器、预算与取消 | DONE · 待合入 rewrite-v2 | `pkg/P012-runtime-clock` | [P012-runtime-clock.md](P012-runtime-clock.md) |
+| P003 | API 世界、交互与寻路 | DONE_PENDING_MERGE（桃酥） | `pkg/P003-api-world-interaction` | [P003-api-world-interaction.md](P003-api-world-interaction.md) |
+| P012 | 时钟、执行器、预算与取消 | DONE · 已合入 rewrite-v2 @ `59697d2` | `pkg/P012-runtime-clock` | [P012-runtime-clock.md](P012-runtime-clock.md) |
 
 > 其余包尚未开工，不预填进度；开工时先建本包交接文件，随后在每次有意义的状态变化（开始、测试、阻塞、提交、合入）时更新。
 
