@@ -40,6 +40,13 @@ public final class TaskServiceImpl implements TaskService {
         this(new TaskRuntime(scope, store, ticker, mainThread, clock, sink, ids));
     }
 
+    /** Assembly overload with an externally owned TaskKindRegistry shared via ServiceRegistry. */
+    public TaskServiceImpl(ScopeId scope, TaskStorePort store, Ticker ticker,
+            MainThread mainThread, Clock clock, DiagnosticSink sink, TaskIdSource ids,
+            TaskKindRegistry drivers) {
+        this(new TaskRuntime(scope, store, ticker, mainThread, clock, sink, ids, drivers));
+    }
+
     public TaskRuntime runtime() {
         return runtime;
     }

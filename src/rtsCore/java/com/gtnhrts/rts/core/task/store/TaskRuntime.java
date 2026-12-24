@@ -52,7 +52,7 @@ public class TaskRuntime implements LedgerTaskLookup {
     private final Clock clock;
     private final DiagnosticSink sink;
     private final TaskIdSource ids;
-    private final TaskKindRegistry drivers = new TaskKindRegistry();
+    private final TaskKindRegistry drivers;
 
     private TaskDocument document;
     private String checksum;
@@ -60,11 +60,18 @@ public class TaskRuntime implements LedgerTaskLookup {
 
     public TaskRuntime(ScopeId scope, TaskStorePort store, Ticker ticker, MainThread mainThread,
             Clock clock, DiagnosticSink sink) {
-        this(scope, store, ticker, mainThread, clock, sink, TaskIdSource.random());
+        this(scope, store, ticker, mainThread, clock, sink, TaskIdSource.random(),
+                new TaskKindRegistry());
     }
 
     public TaskRuntime(ScopeId scope, TaskStorePort store, Ticker ticker, MainThread mainThread,
             Clock clock, DiagnosticSink sink, TaskIdSource ids) {
+        this(scope, store, ticker, mainThread, clock, sink, ids, new TaskKindRegistry());
+    }
+
+    /** Assembly overload allowing P014 to own/share the registry registered as TaskKindRegistry. */
+    public TaskRuntime(ScopeId scope, TaskStorePort store, Ticker ticker, MainThread mainThread,
+            Clock clock, DiagnosticSink sink, TaskIdSource ids, TaskKindRegistry drivers) {
         this.scope = Objects.requireNonNull(scope, "scope");
         if (scope.kind() != ScopeKind.PLAYER) {
             throw new IllegalArgumentException("tasks require a PLAYER scope");
@@ -75,6 +82,7 @@ public class TaskRuntime implements LedgerTaskLookup {
         this.clock = Objects.requireNonNull(clock, "clock");
         this.sink = Objects.requireNonNull(sink, "sink");
         this.ids = Objects.requireNonNull(ids, "ids");
+        this.drivers = Objects.requireNonNull(drivers, "drivers");
         this.mainThread.assertMainThread("task");
         this.document = TaskDocument.empty();
         this.status = TaskStoreStatus.ok();
@@ -450,7 +458,7 @@ public class TaskRuntime implements LedgerTaskLookup {
 
     public TaskView enterRunning(TaskId id) {
         requireMain();
-        Objects.requireNonNull(id, "id");
+        requireInternalId(id);
         TaskRecord current = writableTask(id);
         if (current.state() != TaskState.READY) {
             throw illegal(id, current, "enter-running");
@@ -464,10 +472,9 @@ public class TaskRuntime implements LedgerTaskLookup {
 
     public TaskView enterWaiting(TaskId id, String reasonKey, long wakeAtTick) {
         requireMain();
-        Objects.requireNonNull(id, "id");
-        Objects.requireNonNull(reasonKey, "reasonKey");
+        requireInternalId(id);
         TaskRecord current = writableTask(id);
-        if (reasonKey.trim().isEmpty() || wakeAtTick < 0L) {
+        if (reasonKey == null || reasonKey.trim().isEmpty() || wakeAtTick < 0L) {
             throw new TaskRuleException("RTS-CORE-001", "rts.core.task.invalid-spec",
                     Map.of("reason", "wait"), id, current.revision());
         }
@@ -483,7 +490,7 @@ public class TaskRuntime implements LedgerTaskLookup {
 
     public TaskView wake(TaskId id) {
         requireMain();
-        Objects.requireNonNull(id, "id");
+        requireInternalId(id);
         TaskRecord current = writableTask(id);
         if (current.state() != TaskState.WAITING) {
             throw illegal(id, current, "wake");
@@ -497,9 +504,11 @@ public class TaskRuntime implements LedgerTaskLookup {
 
     public TaskView reportProgress(TaskId id, TaskProgress progress) {
         requireMain();
-        Objects.requireNonNull(id, "id");
-        Objects.requireNonNull(progress, "progress");
+        requireInternalId(id);
         TaskRecord current = writableTask(id);
+        if (progress == null) {
+            throw internalArgument(id, "progress");
+        }
         if (current.state().isTerminal()) {
             throw illegal(id, current, "progress-terminal");
         }
@@ -516,10 +525,10 @@ public class TaskRuntime implements LedgerTaskLookup {
 
     public TaskView setActiveInstruction(TaskId id, InstructionId instructionId) {
         requireMain();
-        Objects.requireNonNull(id, "id");
-        Objects.requireNonNull(instructionId, "instructionId");
+        requireInternalId(id);
         TaskRecord current = writableTask(id);
-        if (current.state() != TaskState.RUNNING || current.activeInstruction() != null) {
+        if (instructionId == null || current.state() != TaskState.RUNNING
+                || current.activeInstruction() != null) {
             throw new TaskRuleException("RTS-CORE-006", "rts.core.task.instruction-pending",
                     Map.of("taskId", id.canonical()), id, current.revision());
         }
@@ -533,10 +542,9 @@ public class TaskRuntime implements LedgerTaskLookup {
 
     public TaskView clearActiveInstruction(TaskId id, InstructionId instructionId) {
         requireMain();
-        Objects.requireNonNull(id, "id");
-        Objects.requireNonNull(instructionId, "instructionId");
+        requireInternalId(id);
         TaskRecord current = writableTask(id);
-        if (current.state().isTerminal()
+        if (instructionId == null || current.state().isTerminal()
                 || current.activeInstruction() == null
                 || !current.activeInstruction().equals(instructionId)) {
             throw new TaskRuleException("RTS-CORE-007", "rts.core.task.stale-instruction",
@@ -552,7 +560,7 @@ public class TaskRuntime implements LedgerTaskLookup {
 
     public TaskView completeTask(TaskId id) {
         requireMain();
-        Objects.requireNonNull(id, "id");
+        requireInternalId(id);
         TaskRecord current = writableTask(id);
         if (current.state() != TaskState.RUNNING && current.state() != TaskState.WAITING) {
             throw illegal(id, current, "complete");
@@ -577,9 +585,11 @@ public class TaskRuntime implements LedgerTaskLookup {
 
     public TaskView failTask(TaskId id, TaskFailure failure) {
         requireMain();
-        Objects.requireNonNull(id, "id");
-        Objects.requireNonNull(failure, "failure");
+        requireInternalId(id);
         TaskRecord current = writableTask(id);
+        if (failure == null) {
+            throw internalArgument(id, "failure");
+        }
         if (current.state() != TaskState.RUNNING && current.state() != TaskState.WAITING) {
             throw illegal(id, current, "fail");
         }
@@ -600,9 +610,11 @@ public class TaskRuntime implements LedgerTaskLookup {
 
     public TaskView needsAttention(TaskId id, TaskFailure failure) {
         requireMain();
-        Objects.requireNonNull(id, "id");
-        Objects.requireNonNull(failure, "failure");
+        requireInternalId(id);
         TaskRecord current = writableTask(id);
+        if (failure == null) {
+            throw internalArgument(id, "failure");
+        }
         if (current.state() != TaskState.RUNNING && current.state() != TaskState.WAITING
                 && current.state() != TaskState.PAUSED) {
             throw illegal(id, current, "needs-attention");
@@ -616,7 +628,7 @@ public class TaskRuntime implements LedgerTaskLookup {
 
     public TaskView finishRecovery(TaskId id, boolean needsAttention, TaskFailure failure) {
         requireMain();
-        Objects.requireNonNull(id, "id");
+        requireInternalId(id);
         TaskRecord current = writableTask(id);
         if (current.state() != TaskState.RECOVERING) {
             throw illegal(id, current, "finish-recovery");
@@ -640,9 +652,11 @@ public class TaskRuntime implements LedgerTaskLookup {
 
     public TaskView failRecovery(TaskId id, TaskFailure failure) {
         requireMain();
-        Objects.requireNonNull(id, "id");
-        Objects.requireNonNull(failure, "failure");
+        requireInternalId(id);
         TaskRecord current = writableTask(id);
+        if (failure == null) {
+            throw internalArgument(id, "failure");
+        }
         if (current.state() != TaskState.RECOVERING) {
             throw illegal(id, current, "fail-recovery");
         }
@@ -663,7 +677,7 @@ public class TaskRuntime implements LedgerTaskLookup {
 
     public TaskFacts facts(TaskId id) {
         requireMain();
-        Objects.requireNonNull(id, "id");
+        requireInternalId(id);
         TaskRecord record = document.byId().get(id);
         if (record == null) {
             throw new TaskRuleException("RTS-CORE-002", "rts.core.task.not-found",
@@ -734,6 +748,24 @@ public class TaskRuntime implements LedgerTaskLookup {
                     Map.of("taskId", id.canonical()), id, 0L);
         }
         return current;
+    }
+
+    private void requireInternalId(TaskId id) {
+        if (id == null) {
+            throw internalArgument(null, "id");
+        }
+    }
+
+    private TaskRuleException internalArgument(TaskId id, String reason) {
+        long revision = 0L;
+        if (id != null) {
+            TaskRecord record = document.byId().get(id);
+            if (record != null) {
+                revision = record.revision();
+            }
+        }
+        return new TaskRuleException("RTS-CORE-001", "rts.core.task.invalid-spec",
+                Map.of("reason", reason), id, revision);
     }
 
     private static TaskRuleException illegal(TaskId id, TaskRecord current, String action) {

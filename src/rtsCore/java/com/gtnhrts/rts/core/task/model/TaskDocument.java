@@ -90,6 +90,12 @@ public record TaskDocument(int dataVersion, List<TaskRecord> tasks, List<TaskGro
         if (placed.size() != tasks.size()) {
             throw new IllegalArgumentException("detached task cycle or missing placement");
         }
+        // Reachability walk with a visited set rejects self-parent and detached/mixed cycles.
+        Set<TaskId> visited = new LinkedHashSet<>();
+        visit(root, groupsByParent, visited);
+        if (visited.size() != tasks.size()) {
+            throw new IllegalArgumentException("task parent cycle or unreachable task");
+        }
         for (TaskRecord task : tasks) {
             if (task.state().isTerminal()) {
                 TaskGroupRecord children = groupsByParent.get(task.id());
@@ -100,6 +106,19 @@ public record TaskDocument(int dataVersion, List<TaskRecord> tasks, List<TaskGro
                         }
                     }
                 }
+            }
+        }
+    }
+
+    private static void visit(TaskGroupRecord group,
+            Map<TaskId, TaskGroupRecord> groupsByParent, Set<TaskId> visited) {
+        for (TaskId child : group.orderedChildren()) {
+            if (!visited.add(child)) {
+                throw new IllegalArgumentException("task parent cycle or duplicate child");
+            }
+            TaskGroupRecord children = groupsByParent.get(child);
+            if (children != null) {
+                visit(children, groupsByParent, visited);
             }
         }
     }
