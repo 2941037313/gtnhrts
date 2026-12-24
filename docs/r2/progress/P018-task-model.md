@@ -110,3 +110,8 @@ P018 完成回执（年糕）
 - **P014**：装配 TaskServiceImpl/TaskRuntime/TaskKindRegistry（见上）；构造时 owner core；每 tick 由调度入口调用 runtime/service 方法；不绕过 TaskRuntime 写 TaskRecord；读取 `storeStatus()` 决定 fail-closed。
 - **P020/P021/P022/P023/P024**：P021 负责 AUTO+ControlLease 后才 `enterRunning`、driver 回调/TaskContext 实现与指令归属；P020 管 activeInstruction（set 前确保 RUNNING/无在途且 instruction.taskId==taskId，每 tick 申请 ≤1；clear 用精确 id，COMMIT/UNCERTAIN 先持久化），P022 清理后 finishRecovery/failRecovery 并提供已保留或新的 failure；P023 只读 facts；P024 只读 rootGroup/group 队列顺序，经 service reorder 写；均不直接改 model/store 状态。
 - **总控复核**：请检查 `DataStoreTaskStore` checksum workaround 是否接受；若接受可直接合入并让 P014 后续接线；若不接受需 P009 增加 load-with-checksum 或授权跨包小修（当前未改 P009）。
+
+## 调度器接缝补丁授权（2026-12-24 21:24，总控裁决 P021 BLOCKED）
+
+- 年糕在 P021 只读核验确认：P021 §2/§4 冻结的 `TaskSchedulePort` 所需 `bindContext`/`WaitInfo`/`markRunning`/`markWaitingWoken`/`markPaused`/`markNeedsAttention`/`markRecovering`/`deliverRecover` 等公开入口，当前已合入 P018（3e0500c）不存在，属真实 NEED_SHARED_CHANGE；P021 未写产品/测试代码。
+- 总控批准 **无环方案A**：年糕另建独立 worktree/分支 `pkg/P018-scheduler-seam` 从最新主线追加 P018 addendum——在 `core.task.store` 增补调度器所需原语/上下文绑定与P018自测，**不得 import `core.sched.*`**，不改旧行为/API/P009/P012/P019/P020/P021；P021 自己定义 TaskSchedulePort/InstructionAdmission/WaitInfo 并在自身写集内新增 `TaskRuntimeScheduleAdapter` 通过P018原语/受理lambda映射，依赖方向只允许 P021→P018。先交P018 addendum给总控复核合入，P021再同步继续，禁止复制任务状态机/存储。
