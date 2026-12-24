@@ -5,8 +5,9 @@
 ## 当前状态
 
 - 集成分支：`rewrite-v2`（不合并 `main`）。
-- 已完成并合入：**P001**（构建与源集骨架；包提交 `0ba18f0`/`e506352`，合入提交 `7cb04f0`）、**P002**（API 核心；包提交 `98bceaf`/`d5b5b98`，合入提交 `e74fd6a`）、**P003**（API 世界、交互与寻路；执行者桃酥，包提交 `dbc1bc6`/`1e61785`，合入提交 `bf16505`）、**P012**（时钟、执行器、预算与取消；执行者山楂，包提交 `7516f79`/`0e190fa`/`72474b8`，合入提交 `59697d2`）。
-- 进行中：队友已从最新 `rewrite-v2`（`bf16505`）认领 **P004**（API 资源、仓储与预留）与 **P019**（玩家控制），各自在独立分支/worktree 施工，进度以各自交接文件为准。
+- 已完成并合入：**P001**（构建与源集骨架）、**P002**（API 核心）、**P003**（API 世界、交互与寻路，执行者桃酥）、**P004**（API 资源、仓储与预留；包提交 `509dcb7`/`502e1dc`，本批合入）、**P012**（时钟、执行器、预算与取消，执行者山楂，合入提交 `59697d2`）。各包提交/合入哈希详见本文件交接索引与各包交接文件。
+- 进行中：**P019**（玩家控制）队友已提交包分支 `pkg/P019-player-control`（`10cd4e8`/`2e14b54`），待补交接文档并复核后合入；下一批可从 P005 等依赖已满足的包起，每次少量领取。
+- 剩余有效包：139（144 − 已合入 5，含进行中的 P019）；延期候选 7（`index/deferred.csv`，未获明确许可不做）。
 - 剩余有效包：140（144 − 已合入 4）；延期候选 7（`index/deferred.csv`，未获明确许可不做）。
 - 远端：**已推送** `rewrite-v2` 到 `origin`（2026-12-24 16:28，非 force 快进；首次成功推送 `8a99c0e..b7305a8`，含 P001/P002/P003/P012 及进度文档；之后仅追加进度文档提交）。`main` 未触碰（不合并主链）。环境备注：`gh` 未登录、HTTPS 的 schannel 无凭据；Git 推送通过 `GIT_SSH=C:\Windows\System32\OpenSSH\ssh.exe` 使用本机 SSH key 可用（Windows OpenSSH 不自带 `sh`，勿设置成 Git 自带 sh 路径）。
 
@@ -18,6 +19,7 @@
 | P002 | API 核心：任务、指令、控制与命令 | DONE · 已合入 rewrite-v2 @ `e74fd6a` | `pkg/P002-api-core` | [P002-api-core.md](P002-api-core.md) |
 | P003 | API 世界、交互与寻路 | DONE · 已合入 rewrite-v2 @ `bf16505`（桃酥） | `pkg/P003-api-world-interaction` | [P003-api-world-interaction.md](P003-api-world-interaction.md) |
 | P012 | 时钟、执行器、预算与取消 | DONE · 已合入 rewrite-v2 @ `59697d2` | `pkg/P012-runtime-clock` | [P012-runtime-clock.md](P012-runtime-clock.md) |
+| P004 | API 资源、仓储与预留 | DONE_PENDING_MERGE · 分支已提交 | `pkg/P004-api-resource-storage` | [P004-api-resource-storage.md](P004-api-resource-storage.md) |
 
 > 其余包尚未开工，不预填进度；开工时先建本包交接文件，随后在每次有意义的状态变化（开始、测试、阻塞、提交、合入）时更新。
 
