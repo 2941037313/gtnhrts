@@ -1,6 +1,6 @@
 # P010 · 诊断、日志、脱敏与失败记录 — 交接
 
-- 状态：**DONE_WITH_CAVEAT · DONE_PENDING_MERGE**（分支已提交自验，待总控复核合入；不自行合并）
+- 状态：**DONE_WITH_CAVEAT · 已合入本地 `rewrite-v2` @ `31d6521`**（包分支 `1420e6e`/`834f130`/`f37b05c`；2026-12-24 19:37 总控复核合入；独立 ASCII 镜像 `r2Check --no-daemon` BUILD SUCCESSFUL 2m4s，**205 PASSED / 0 FAILED** = 纯测试 204（含 P010 新增5 + 既有199）+ r2Test1；54 个纯测试 XML 套件 failures/errors/skipped 全0，与豆沙分支全量204/0一致且无回归；下方 caveat 已披露保留，非阻断）
 - 分支 / worktree：`pkg/P010-diagnostics` @ `.agents/worktrees/P010-diagnostics`
 - 基线：`rewrite-v2` @ `2cdc6d4`（本地=远端；含 P001–P009、P011、P012、P019、P025–P027、P105 等已合入）
 - 执行者：豆沙（dsh-2）
