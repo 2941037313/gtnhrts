@@ -1,6 +1,6 @@
 # P007 · API 界面、诊断、模块与扩展点 — 交接
 
-- 状态：**DONE_PENDING_MERGE**（包分支已提交并自验，待总控复核合入本地 `rewrite-v2`）
+- 状态：**DONE · 已合入本地 `rewrite-v2` @ `58596be`**（包分支 `38c59be`/`bab11d1`；2026-12-24 17:49 总控合入，17:50 在含 P007 的整树独立 ASCII 镜像复核 `r2Check --no-daemon` → `BUILD SUCCESSFUL in 1m 36s`：**92 PASSED / 0 FAILED**，纯测试91 + r2Test1；编译输出 P007 五包 `ui=18, diag=7, module=9, config=8, ext=4` 共 46 个 `.class`，与豆沙自验一致）
 - 分支 / worktree：`pkg/P007-api-ui-diag-module` @ `.agents/worktrees/P007-api-ui`（从 `rewrite-v2` @ `1f90776` 拉出，P006 已合入）
 - 执行者：豆沙（dsh-2）
 - 源码提交：`38c59be feat(r2-api): freeze UI, diagnostics, module, config and extension contracts`（原私有提交 `4073d16` rebase 到 `1f90776`；内容树不变）
@@ -59,3 +59,5 @@ P007 完成回执
 - 未解决：等待总控复核/合入及远端推送；无契约阻塞
 - 给后继接口：UiState/UiSnapshot/UiBackend/UiHost/UiCommand/UiResult/UiInputEvent/UiInputReply/Overlay/ThemeTokens/SearchItem/MapProjection；DiagnosticView/Field/Action/Event/Sink/Severity；RtsModule/RtsModuleType/ModuleDescriptor/ModuleId/ModuleState/ModuleSide/RtsContext/ServiceRegistry；ConfigOption/ConfigSchema/ConfigService/ConfigSnapshot/ConfigUpdate/ConfigScope/ConfigType；ExtensionPoint/Contribution/ExtensionRegistry
 ```
+
+> 总控收尾（2026-12-24 17:50）：P007 按 C07 终稿覆盖 §4 陈旧草图的裁决成立——`ConfigScope={GLOBAL,PLAYER,WORLD}`、`ConfigOption.type=ConfigType`，以 C07 §3 为准（已核对 C07 L44–45）。P007 自验与总控集成复核 92/92 通过、0 失败，新增 46 类输出与手交清单一致；已随 `rewrite-v2` 快进推送 `origin`。
