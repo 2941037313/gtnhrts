@@ -12,10 +12,12 @@ import com.gtnhrts.rts.api.diag.Severity;
 import com.gtnhrts.rts.api.ledger.ClaimState;
 import com.gtnhrts.rts.api.ledger.Reservation;
 import com.gtnhrts.rts.api.ledger.ReservationDeniedException;
+import com.gtnhrts.rts.api.ledger.ReservationId;
 import com.gtnhrts.rts.api.ledger.ReservationKind;
 import com.gtnhrts.rts.api.ledger.ReservationState;
 import com.gtnhrts.rts.api.ledger.ReservationRequest;
 import com.gtnhrts.rts.api.ledger.SupplyClaim;
+import com.gtnhrts.rts.api.resource.FluidKey;
 import com.gtnhrts.rts.api.resource.ItemKey;
 import com.gtnhrts.rts.api.resource.MatchMode;
 import com.gtnhrts.rts.api.resource.ResourceAmount;
@@ -23,6 +25,7 @@ import com.gtnhrts.rts.api.storage.Confidence;
 import com.gtnhrts.rts.api.storage.SlotRef;
 import com.gtnhrts.rts.api.storage.StorageId;
 import com.gtnhrts.rts.core.ledger.LedgerCodes;
+import com.gtnhrts.rts.core.ledger.LedgerRecords;
 import com.gtnhrts.rts.core.ledger.ReservationLedgerImpl;
 import com.gtnhrts.rts.test.core.ledger.testkit.FakeTaskLookup;
 import com.gtnhrts.rts.test.core.ledger.testkit.FixedClock;
@@ -30,6 +33,7 @@ import com.gtnhrts.rts.test.core.ledger.testkit.InMemoryLedgerLog;
 import com.gtnhrts.rts.test.core.ledger.testkit.LedgerFixtures;
 import com.gtnhrts.rts.test.core.ledger.testkit.RecordingSink;
 import java.util.UUID;
+import java.util.List;
 import org.junit.jupiter.api.Test;
 
 final class LedgerRecoveryTest {
@@ -276,6 +280,258 @@ final class LedgerRecoveryTest {
         ledger.rebuild(5L);
         assertEquals(0L, ledger.available(IRON, MatchMode.EXACT, 5L));
         assertEquals(1, log.lineCount(scope));
+    }
+
+    @Test
+    void multiChangeTransactionIsOneAtomicBatchAppend() {
+        ScopeId scope = LedgerFixtures.scope();
+        TaskId task1 = LedgerFixtures.task(1);
+        TaskId task2 = LedgerFixtures.task(2);
+        FakeTaskLookup tasks = LedgerFixtures.tasks(scope, task1, task2);
+        InMemoryLedgerLog log = new InMemoryLedgerLog();
+        RecordingSink sink = new RecordingSink();
+        ReservationLedgerImpl ledger = new ReservationLedgerImpl(scope, log, tasks, null, sink,
+                new FixedClock(1L));
+        ledger.observe(LedgerFixtures.snapshot(CHEST, 1L, Confidence.CONFIRMED,
+                LedgerFixtures.entry(SLOT0, IRON, 10L, Confidence.CONFIRMED),
+                LedgerFixtures.entry(SLOT1, IRON, 10L, Confidence.CONFIRMED)));
+        Reservation expiring = ledger.reserve(new ReservationRequest(task1,
+                ReservationKind.STOCK, MatchMode.EXACT,
+                new ResourceAmount(IRON, 5L, IRON.unit()), SLOT0, false, 3L), 1L);
+        assertEquals(1, log.lineCount(scope));
+
+        log.failNextAppend = true;
+        ReservationDeniedException failure = assertThrows(ReservationDeniedException.class,
+                () -> ledger.reserve(LedgerFixtures.stock(task2, SLOT1, IRON, 5L), 4L));
+        assertEquals(LedgerCodes.INCONSISTENT, failure.errorCode());
+        assertEquals(LedgerCodes.KEY_PERSIST_FAILED, failure.messageKey());
+        assertEquals(1, log.lineCount(scope));
+        assertEquals(2, log.appendAttempts);
+        assertEquals(ReservationState.RESERVED,
+                ledger.findReservation(expiring.id()).orElseThrow().state());
+        assertEquals(5L, ledger.findReservation(expiring.id()).orElseThrow().remaining());
+        assertTrue(ledger.reservations(task2).isEmpty());
+        assertEquals(1L, sink.count(LedgerCodes.INCONSISTENT, LedgerCodes.KEY_PERSIST_FAILED));
+
+        Reservation replacement = ledger.reserve(
+                LedgerFixtures.stock(task2, SLOT1, IRON, 5L), 4L);
+        assertEquals(2, log.lineCount(scope));
+        assertEquals(3, log.appendAttempts);
+        Reservation expired = ledger.findReservation(expiring.id()).orElseThrow();
+        assertEquals(ReservationState.RELEASED, expired.state());
+        assertEquals(5L, expired.releasedAmount());
+        assertEquals(0L, expired.remaining());
+        assertEquals(4L, expired.updatedAtTick());
+        String batchLine = log.lines().get(1);
+        assertTrue(batchLine.contains("\"op\":\"BATCH\""));
+        assertTrue(batchLine.contains("\"op\":\"EXPIRE\""));
+        assertTrue(batchLine.contains("\"op\":\"RESERVE\""));
+
+        RecordingSink replaySink = new RecordingSink();
+        ReservationLedgerImpl replayed = new ReservationLedgerImpl(scope, log, tasks, null,
+                replaySink, new FixedClock(2L));
+        assertEquals(ReservationState.RELEASED,
+                replayed.findReservation(expiring.id()).orElseThrow().state());
+        assertEquals(ReservationState.RESERVED,
+                replayed.findReservation(replacement.id()).orElseThrow().state());
+        assertEquals(2, log.lineCount(scope));
+        assertTrue(replaySink.events.isEmpty());
+    }
+
+    @Test
+    void rebuildExpiresAndSweepsWithoutAppendingLogs() {
+        ScopeId scope = LedgerFixtures.scope();
+        TaskId owner = LedgerFixtures.task(1);
+        TaskId parent = LedgerFixtures.task(2);
+        TaskId child = LedgerFixtures.task(3);
+        FakeTaskLookup tasks = LedgerFixtures.tasks(scope, owner, parent, child)
+                .link(parent, child);
+        InMemoryLedgerLog log = new InMemoryLedgerLog();
+        RecordingSink sink = new RecordingSink();
+        ReservationLedgerImpl ledger = new ReservationLedgerImpl(scope, log, tasks, null, sink,
+                new FixedClock(1L));
+        ledger.observe(LedgerFixtures.snapshot(CHEST, 1L, Confidence.CONFIRMED,
+                LedgerFixtures.entry(SLOT0, IRON, 10L, Confidence.CONFIRMED)));
+        Reservation expiring = ledger.reserve(new ReservationRequest(owner,
+                ReservationKind.STOCK, MatchMode.EXACT,
+                new ResourceAmount(IRON, 5L, IRON.unit()), SLOT0, false, 3L), 1L);
+        SupplyClaim pending = ledger.createClaim(parent, child, IRON, 4L, 1L);
+        assertEquals(2, log.lineCount(scope));
+        tasks.setState(child, TaskState.FAILED);
+
+        ledger.rebuild(4L);
+        Reservation expired = ledger.findReservation(expiring.id()).orElseThrow();
+        assertEquals(ReservationState.RELEASED, expired.state());
+        assertEquals(5L, expired.releasedAmount());
+        assertEquals(4L, expired.updatedAtTick());
+        assertEquals(ClaimState.RELEASED,
+                ledger.findClaim(pending.claimId()).orElseThrow().state());
+        assertEquals(2, log.lineCount(scope));
+        assertEquals(2, log.appendAttempts);
+        assertEquals(1L, sink.count(LedgerCodes.EXPIRED, LedgerCodes.KEY_EXPIRED));
+        assertEquals(1L, sink.count(LedgerCodes.CLAIM_INVALID, LedgerCodes.KEY_CLAIM_RELEASED));
+        assertEquals(10L, ledger.available(IRON, MatchMode.EXACT, 4L));
+        assertEquals(2, log.lineCount(scope));
+    }
+
+    @Test
+    void rebuildBeforeAnyObservationKeepsStockUnknownAndDoesNotSetInconsistent() {
+        ScopeId scope = LedgerFixtures.scope();
+        TaskId task = LedgerFixtures.task(1);
+        InMemoryLedgerLog log = new InMemoryLedgerLog();
+        ReservationLedgerImpl origin = new ReservationLedgerImpl(scope, log,
+                LedgerFixtures.tasks(scope, task), null, new RecordingSink(),
+                new FixedClock(1L));
+        origin.observe(LedgerFixtures.snapshot(CHEST, 1L, Confidence.CONFIRMED,
+                LedgerFixtures.entry(SLOT0, IRON, 10L, Confidence.CONFIRMED)));
+        origin.reserve(LedgerFixtures.stock(task, SLOT0, IRON, 5L), 1L);
+        assertEquals(1, log.lineCount(scope));
+
+        RecordingSink sink = new RecordingSink();
+        ReservationLedgerImpl recovered = new ReservationLedgerImpl(scope, log,
+                LedgerFixtures.tasks(scope, task), null, sink, new FixedClock(2L));
+        recovered.rebuild(2L);
+        assertEquals(1, log.lineCount(scope));
+        assertEquals(1, log.appendAttempts);
+        assertTrue(sink.events.isEmpty());
+        assertCode(LedgerCodes.NO_OBSERVATION,
+                () -> recovered.available(IRON, MatchMode.EXACT, 2L));
+        recovered.observe(LedgerFixtures.snapshot(CHEST, 1L, Confidence.CONFIRMED,
+                LedgerFixtures.entry(SLOT0, IRON, 10L, Confidence.CONFIRMED)));
+        assertEquals(5L, recovered.available(IRON, MatchMode.EXACT, 2L));
+        recovered.rebuild(3L);
+        assertEquals(1, log.lineCount(scope));
+        assertTrue(sink.events.isEmpty());
+    }
+
+    @Test
+    void replayRejectsIllegalReservationTransitionsAndInitialShapes() {
+        ScopeId scope = LedgerFixtures.scope();
+        TaskId task = LedgerFixtures.task(1);
+        ReservationId id = new ReservationId(UUID.fromString(
+                "00000000-0000-0000-0000-000000000777"));
+        Reservation initial = new Reservation(id, task, ReservationKind.STOCK, IRON, 10L, 0L, 0L,
+                0L, 0L, ReservationState.RESERVED, SLOT0, 1L, 0L);
+        String reserve = LedgerRecords.encodeReservation(LedgerRecords.RESERVE, initial, false);
+        String loaded = LedgerRecords.encodeReservation(LedgerRecords.MARK_LOADED,
+                new Reservation(id, task, ReservationKind.STOCK, IRON, 10L, 6L, 0L, 0L, 0L,
+                        ReservationState.LOADED, SLOT0, 2L, 0L), false);
+        String forgedLoaded = LedgerRecords.encodeReservation(LedgerRecords.MARK_LOADED,
+                new Reservation(id, task, ReservationKind.STOCK, IRON, 10L, 0L, 5L, 0L, 0L,
+                        ReservationState.RESERVED, SLOT0, 2L, 0L), false);
+        String forgedConfirm = LedgerRecords.encodeReservation(LedgerRecords.CONFIRM,
+                new Reservation(id, task, ReservationKind.STOCK, IRON, 10L, 6L, 4L, 0L, 0L,
+                        ReservationState.LOADED, SLOT0, 3L, 0L), false);
+        Reservation ttlInitial = new Reservation(id, task, ReservationKind.STOCK, IRON, 10L,
+                0L, 0L, 0L, 0L, ReservationState.RESERVED, SLOT0, 1L, 3L);
+        String ttlReserve = LedgerRecords.encodeReservation(
+                LedgerRecords.RESERVE, ttlInitial, false);
+        String forgedExpire = LedgerRecords.encodeReservation(LedgerRecords.EXPIRE,
+                new Reservation(id, task, ReservationKind.STOCK, IRON, 10L, 0L, 0L, 5L, 0L,
+                        ReservationState.RESERVED, SLOT0, 3L, 3L), false);
+        Reservation supplyWithSlot = new Reservation(id, task, ReservationKind.SUPPLY, IRON, 10L,
+                0L, 0L, 0L, 0L, ReservationState.RESERVED, SLOT0, 1L, 0L);
+        String illegalSupply = LedgerRecords.encodeReservation(
+                LedgerRecords.RESERVE, supplyWithSlot, false);
+        FluidKey water = LedgerFixtures.fluid("water");
+        Reservation fractionalWhole = new Reservation(id, task, ReservationKind.STOCK, water,
+                1_500L, 0L, 0L, 0L, 0L, ReservationState.RESERVED, SLOT0, 1L, 0L);
+        String illegalWhole = LedgerRecords.encodeReservation(
+                LedgerRecords.RESERVE, fractionalWhole, true);
+
+        List<List<String>> badLogs = List.of(
+                List.of(reserve, forgedLoaded),
+                List.of(reserve, loaded, forgedConfirm),
+                List.of(ttlReserve, forgedExpire),
+                List.of(illegalSupply),
+                List.of(illegalWhole));
+        for (List<String> lines : badLogs) {
+            InMemoryLedgerLog log = new InMemoryLedgerLog();
+            for (String line : lines) {
+                log.append(scope, line);
+            }
+            RecordingSink sink = new RecordingSink();
+            ReservationDeniedException failure = assertThrows(ReservationDeniedException.class,
+                    () -> new ReservationLedgerImpl(scope, log,
+                            LedgerFixtures.tasks(scope, task), null, sink, new FixedClock(1L)));
+            assertEquals(LedgerCodes.INCONSISTENT, failure.errorCode());
+            assertEquals(LedgerCodes.KEY_RECORD_UNREADABLE, failure.messageKey());
+            assertEquals(lines.size(), log.lineCount(scope));
+            assertEquals(1L, sink.count(LedgerCodes.INCONSISTENT,
+                    LedgerCodes.KEY_RECORD_UNREADABLE));
+        }
+    }
+
+    @Test
+    void replayRestoresEveryClaimTransition() {
+        ScopeId scope = LedgerFixtures.scope();
+        TaskId parent = LedgerFixtures.task(1);
+        TaskId child = LedgerFixtures.task(2);
+        FakeTaskLookup tasks = LedgerFixtures.tasks(scope, parent, child).link(parent, child);
+        InMemoryLedgerLog log = new InMemoryLedgerLog();
+        ReservationLedgerImpl ledger = new ReservationLedgerImpl(scope, log, tasks, null,
+                new RecordingSink(), new FixedClock(1L));
+        ledger.observe(LedgerFixtures.snapshot(CHEST, 1L, Confidence.CONFIRMED,
+                LedgerFixtures.entry(SLOT0, IRON, 10L, Confidence.CONFIRMED)));
+        SupplyClaim partial = ledger.createClaim(parent, child, IRON, 4L, 1L);
+        ledger.deliverClaim(partial.claimId(), 4L, OUT, 2L);
+        ledger.consumeClaim(partial.claimId(), 2L, 3L);
+        SupplyClaim released = ledger.createClaim(parent, child, IRON, 3L, 4L);
+        ledger.deliverClaim(released.claimId(), 1L, OUT, 5L);
+        ledger.releaseClaim(released.claimId(), 3L, "rts.x.y", 6L);
+        SupplyClaim lost = ledger.createClaim(parent, child, IRON, 3L, 7L);
+        ledger.deliverClaim(lost.claimId(), 2L, OUT, 8L);
+        ledger.loseClaim(lost.claimId(), 3L, "rts.x.y", 9L);
+        SupplyClaim consumed = ledger.createClaim(parent, child, IRON, 2L, 10L);
+        ledger.deliverClaim(consumed.claimId(), 2L, OUT, 11L);
+        ledger.consumeClaim(consumed.claimId(), 2L, 12L);
+        assertEquals(12, log.lineCount(scope));
+
+        RecordingSink sink = new RecordingSink();
+        ReservationLedgerImpl replayed = new ReservationLedgerImpl(scope, log, tasks, null, sink,
+                new FixedClock(2L));
+        SupplyClaim a = replayed.findClaim(partial.claimId()).orElseThrow();
+        assertEquals(ClaimState.AVAILABLE, a.state());
+        assertEquals(2L, a.deliveredAmount());
+        assertEquals(2L, a.consumedAmount());
+        SupplyClaim b = replayed.findClaim(released.claimId()).orElseThrow();
+        assertEquals(ClaimState.RELEASED, b.state());
+        assertEquals(1L, b.deliveredAmount());
+        assertEquals(0L, b.consumedAmount());
+        SupplyClaim c = replayed.findClaim(lost.claimId()).orElseThrow();
+        assertEquals(ClaimState.LOST, c.state());
+        assertEquals(2L, c.deliveredAmount());
+        SupplyClaim d = replayed.findClaim(consumed.claimId()).orElseThrow();
+        assertEquals(ClaimState.CONSUMED, d.state());
+        assertEquals(0L, d.deliveredAmount());
+        assertEquals(2L, d.consumedAmount());
+        replayed.observe(LedgerFixtures.snapshot(CHEST, 1L, Confidence.CONFIRMED,
+                LedgerFixtures.entry(SLOT0, IRON, 10L, Confidence.CONFIRMED)));
+        assertEquals(8L, replayed.available(IRON, MatchMode.EXACT, 12L));
+        assertEquals(12, log.lineCount(scope));
+        assertTrue(sink.events.isEmpty());
+    }
+
+    @Test
+    void diagnosticSinkFailureNeverBlocksPersistedMutation() {
+        ScopeId scope = LedgerFixtures.scope();
+        TaskId task = LedgerFixtures.task(1);
+        InMemoryLedgerLog log = new InMemoryLedgerLog();
+        RecordingSink sink = new RecordingSink();
+        sink.throwOnEmit = true;
+        ReservationLedgerImpl ledger = new ReservationLedgerImpl(scope, log,
+                LedgerFixtures.tasks(scope, task), null, sink, new FixedClock(1L));
+        ledger.observe(LedgerFixtures.snapshot(CHEST, 1L, Confidence.CONFIRMED,
+                LedgerFixtures.entry(SLOT0, IRON, 10L, Confidence.CONFIRMED)));
+        Reservation reservation = ledger.reserve(LedgerFixtures.stock(task, SLOT0, IRON, 5L), 1L);
+        Reservation lostPart = ledger.markLost(reservation.id(), 1L, "rts.x.y", 2L);
+        assertEquals(ReservationState.RESERVED, lostPart.state());
+        assertEquals(4L, lostPart.remaining());
+        assertEquals(1L, lostPart.lostAmount());
+        assertEquals(2, log.lineCount(scope));
+        assertCode(LedgerCodes.NOT_FOUND, () -> ledger.reserve(
+                LedgerFixtures.stock(LedgerFixtures.task(99), SLOT0, IRON, 1L), 3L));
+        assertEquals(2, log.lineCount(scope));
     }
 
     private static void assertCode(String code, org.junit.jupiter.api.function.Executable call) {

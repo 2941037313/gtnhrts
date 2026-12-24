@@ -267,6 +267,41 @@ final class AvailabilityFormulaTest {
         assertEquals("1", sink.events.get(0).fields().get("duplicates"));
     }
 
+    @Test
+    void observedEmptyOrFilteredEmptyNeverClearsConfirmedStockOrCreatesObservation() {
+        ScopeId scope = LedgerFixtures.scope();
+        TaskId task = LedgerFixtures.task(1);
+        ItemKey iron = LedgerFixtures.item("minecraft:iron_ingot", 0);
+        StorageId chest = LedgerFixtures.storage("chest");
+        SlotRef slot0 = LedgerFixtures.slot("chest", 0);
+        ReservationLedgerImpl ledger = new ReservationLedgerImpl(scope, new InMemoryLedgerLog(),
+                LedgerFixtures.tasks(scope, task), null, new RecordingSink(), new FixedClock(1L));
+        ledger.observe(LedgerFixtures.snapshot(chest, 1L, Confidence.CONFIRMED,
+                LedgerFixtures.entry(slot0, iron, 20L, Confidence.CONFIRMED)));
+        assertEquals(20L, ledger.available(iron, MatchMode.EXACT, 1L));
+        ledger.observe(LedgerFixtures.snapshot(chest, 2L, Confidence.OBSERVED));
+        assertEquals(20L, ledger.available(iron, MatchMode.EXACT, 2L));
+        ledger.observe(LedgerFixtures.snapshot(chest, 3L, Confidence.OBSERVED,
+                LedgerFixtures.entry(slot0, iron, 99L, Confidence.ESTIMATED)));
+        assertEquals(20L, ledger.available(iron, MatchMode.EXACT, 3L));
+        ledger.observe(LedgerFixtures.snapshot(chest, 4L, Confidence.CONFIRMED,
+                LedgerFixtures.entry(slot0, iron, 99L, Confidence.ESTIMATED)));
+        assertEquals(20L, ledger.available(iron, MatchMode.EXACT, 4L));
+
+        ReservationLedgerImpl observedOnly = new ReservationLedgerImpl(scope,
+                new InMemoryLedgerLog(), LedgerFixtures.tasks(scope, task), null,
+                new RecordingSink(), new FixedClock(1L));
+        observedOnly.observe(LedgerFixtures.snapshot(chest, 1L, Confidence.OBSERVED));
+        assertCode(LedgerCodes.NO_OBSERVATION,
+                () -> observedOnly.available(iron, MatchMode.EXACT, 1L));
+        observedOnly.observe(LedgerFixtures.snapshot(chest, 2L, Confidence.OBSERVED,
+                LedgerFixtures.entry(slot0, iron, 5L, Confidence.ESTIMATED)));
+        assertCode(LedgerCodes.NO_OBSERVATION,
+                () -> observedOnly.available(iron, MatchMode.EXACT, 2L));
+        observedOnly.observe(LedgerFixtures.snapshot(chest, 3L, Confidence.CONFIRMED));
+        assertEquals(0L, observedOnly.available(iron, MatchMode.EXACT, 3L));
+    }
+
     private static void assertCode(String code, org.junit.jupiter.api.function.Executable call) {
         ReservationDeniedException failure = assertThrows(ReservationDeniedException.class, call);
         assertEquals(code, failure.errorCode());

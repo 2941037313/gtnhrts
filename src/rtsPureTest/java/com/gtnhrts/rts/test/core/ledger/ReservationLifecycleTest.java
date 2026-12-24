@@ -190,6 +190,10 @@ final class ReservationLifecycleTest {
                 LedgerFixtures.stock(LedgerFixtures.task(99), slot, iron, 1L), 0L));
         assertCode(LedgerCodes.NOT_FOUND, () -> ledger.reserve(
                 LedgerFixtures.stock(foreign, slot, iron, 1L), 0L));
+        tasks.throwOnScope = true;
+        assertCode(LedgerCodes.NOT_FOUND, () -> ledger.reserve(
+                LedgerFixtures.stock(task, slot, iron, 1L), 0L));
+        tasks.throwOnScope = false;
 
         ledger.observe(LedgerFixtures.snapshot(chest, 1L, Confidence.CONFIRMED,
                 LedgerFixtures.entry(slot, iron, 20L, Confidence.CONFIRMED)));
@@ -199,7 +203,7 @@ final class ReservationLifecycleTest {
                 LedgerFixtures.request(task, ReservationKind.STOCK, MatchMode.ORE_EQUIVALENT,
                         iron, 1L, slot, false, 0L), 0L));
         assertEquals(0, log.lineCount(scope));
-        assertTrue(sink.events.isEmpty());
+        assertEquals(3L, sink.count(LedgerCodes.NOT_FOUND, LedgerCodes.KEY_INCONSISTENT));
         assertCode(LedgerCodes.INVALID, () -> ledger.reserve(
                 LedgerFixtures.request(task, ReservationKind.OUTPUT, MatchMode.EXACT,
                         iron, 1L, new SlotRef(chest, -1), false, 0L), 0L));

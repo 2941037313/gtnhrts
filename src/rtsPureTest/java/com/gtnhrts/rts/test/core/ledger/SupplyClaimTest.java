@@ -148,8 +148,9 @@ final class SupplyClaimTest {
                 .link(parent, failedChild)
                 .link(parent, cancelledChild);
         InMemoryLedgerLog log = new InMemoryLedgerLog();
+        RecordingSink taskSink = new RecordingSink();
         ReservationLedgerImpl ledger = new ReservationLedgerImpl(scope, log, tasks, null,
-                new RecordingSink(), new FixedClock(1L));
+                taskSink, new FixedClock(1L));
 
         assertCode(LedgerCodes.NOT_FOUND,
                 () -> ledger.createClaim(parent, LedgerFixtures.task(99), IRON, 1L, 1L));
@@ -166,10 +167,28 @@ final class SupplyClaimTest {
                 .add(child, scope, TaskState.RUNNING)
                 .link(parent, child);
         failing.throwOnExists = true;
+        RecordingSink failingSink = new RecordingSink();
         ReservationLedgerImpl failingLedger = new ReservationLedgerImpl(scope,
-                new InMemoryLedgerLog(), failing, null, new RecordingSink(), new FixedClock(1L));
+                new InMemoryLedgerLog(), failing, null, failingSink, new FixedClock(1L));
         assertCode(LedgerCodes.CLAIM_INVALID,
                 () -> failingLedger.createClaim(parent, child, IRON, 1L, 1L));
+        assertTrue(failingSink.count(LedgerCodes.CLAIM_INVALID,
+                LedgerCodes.KEY_INCONSISTENT) >= 1L);
+        assertTrue(taskSink.count(LedgerCodes.NOT_FOUND, LedgerCodes.KEY_INCONSISTENT) >= 2L);
+        failing.throwOnExists = false;
+        failing.throwOnScope = true;
+        assertCode(LedgerCodes.CLAIM_INVALID,
+                () -> failingLedger.createClaim(parent, child, IRON, 1L, 1L));
+        failing.throwOnScope = false;
+        failing.throwOnDirect = true;
+        assertCode(LedgerCodes.CLAIM_INVALID,
+                () -> failingLedger.createClaim(parent, child, IRON, 1L, 1L));
+        failing.throwOnDirect = false;
+        failing.throwOnState = true;
+        assertCode(LedgerCodes.CLAIM_INVALID,
+                () -> failingLedger.createClaim(parent, child, IRON, 1L, 1L));
+        assertEquals(4L, failingSink.count(LedgerCodes.CLAIM_INVALID,
+                LedgerCodes.KEY_INCONSISTENT));
         assertCode(LedgerCodes.CLAIM_INVALID,
                 () -> ledger.createClaim(parent, failedChild, IRON, 1L, 1L));
         assertCode(LedgerCodes.CLAIM_INVALID,
@@ -239,7 +258,11 @@ final class SupplyClaimTest {
                 .state());
         assertEquals(ClaimState.CONSUMED,
                 ledger.findClaim(consumedBeforeFailure.claimId()).orElseThrow().state());
-        assertTrue(log.lineCount(scope) >= logBeforeSweep + 2);
+        assertEquals(logBeforeSweep + 1, log.lineCount(scope));
+        String batchLine = log.lines().get(log.lines().size() - 1);
+        assertTrue(batchLine.contains("\"op\":\"BATCH\""));
+        assertTrue(batchLine.contains(failedChildClaim.claimId().canonical()));
+        assertTrue(batchLine.contains(pendingTerminalParent.claimId().canonical()));
         assertEquals(2L, sink.count(LedgerCodes.CLAIM_INVALID, LedgerCodes.KEY_CLAIM_RELEASED));
         int afterSweep = log.lineCount(scope);
         int notices = sink.events.size();
