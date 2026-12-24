@@ -1,6 +1,6 @@
 # P023 · 任务诊断、阻塞原因与进度视图 — 交接
 
-- 状态：**DONE_WITH_CAVEAT · DONE_PENDING_MERGE**（分支已提交自验，待总控复核；不自行合并）
+- 状态：**DONE_WITH_CAVEAT · 已合入本地 `rewrite-v2` @ `ed3bc35`**（包分支 `7731804`/`f299fa1`/`a3cf69b`；2026-12-24 21:58 总控复核合入；独立 ASCII 镜像在含 P016 ArchUnit 门禁/P018 addendum 的主线运行 `r2Check --no-daemon` BUILD SUCCESSFUL 1m42s，**476 PASSED / 0 FAILED** = 纯测试447（既有417 + P023新增30：Mapping11/Assembly6/Progress7/Boundary6；107纯测试套件bad=0，含ArchUnit语言/六模块边界实测通过）+ r2Test29；与桃酥自验30/30、441/0一致无回归。**总控采纳并记录 caveat**：P023 §6边界5 WAITING_CHILD 判定依赖 TaskView.children 非空，但P018 TaskView.children包含全部直接子ID、终态子记录仍保留、TaskFacts14字段无子状态聚合，故仅有终态子ID时可能误报 WAITING_CHILD 而非 WAITING_TIMED/EXTERNAL；P023不改API/P018，接受为非阻断已知限制，下游UI/命令不得把WAITING_CHILD单独当“仍有活跃子任务”的证据；精确区分需后续授权的P018/P023只读seam（非终态子数/标记）或在adapter补充，不在本包私改。次要选择（action boolean严格=requiresConfirm；awaitReasonKey优先级仅TIMED/EXTERNAL/CHILD；view active非空而facts status null判IAE）接受。纯核心未实机/未打包）
 - 分支 / worktree：`pkg/P023-task-diagnostics` @ `.agents/worktrees/P023-task-diagnostics`
 - 基线：`rewrite-v2` @ `ba83a14`（含 P010/P018/P020、P016 ArchUnit 门禁、P021未合入等已落盘历史）
 - 执行者：桃酥（dsh-4）
