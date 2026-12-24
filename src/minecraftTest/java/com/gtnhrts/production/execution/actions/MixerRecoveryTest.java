@@ -144,15 +144,24 @@ class MixerRecoveryTest {
     }
 
     @Test
-    void repeatedInterruptedWindowsWithoutReceiptsStopWithoutDeclaringTheNetworkEmpty() {
+    void foreignInventoryGainCannotSatisfyASmallerPendingWithdrawal() {
+        var fetch = new StorageFetchAction(WorldStation.AE2_WIRELESS_POS, Map.of(iron, 3));
+        fetch.beginWithdrawal(iron, 0);
+        assertEquals(IExecutionStep.Status.FAILED, fetch.resumeInterruptedTerminal(19, true));
+        assertEquals(0, fetch.getTotalFetchedCount());
+        assertFalse(fetch.canTryOtherStorage());
+        assertTrue(fetch.getStorageExhaustedKeys().isEmpty());
+    }
+
+    @Test
+    void firstUnconfirmedWithdrawalStopsAndLatePacketsCannotReopenTheWindow() {
         var fetch = new StorageFetchAction(WorldStation.AE2_WIRELESS_POS, Map.of(iron, 20));
-        for (int i = 0; i < 3; i++) {
-            fetch.beginWithdrawal(iron, 7);
-            for (int t = 1; t < Ae2SyncWindow.MAX_TICKS; t++)
-                assertEquals(IExecutionStep.Status.RUNNING, fetch.resumeInterruptedTerminal(7, true));
-            assertEquals(i < 2 ? IExecutionStep.Status.RUNNING : IExecutionStep.Status.FAILED,
-                    fetch.resumeInterruptedTerminal(7, true));
-        }
+        fetch.beginWithdrawal(iron, 7);
+        for (int t = 1; t < Ae2SyncWindow.MAX_TICKS; t++)
+            assertEquals(IExecutionStep.Status.RUNNING, fetch.resumeInterruptedTerminal(7, true));
+        assertEquals(IExecutionStep.Status.FAILED, fetch.resumeInterruptedTerminal(7, true));
+        assertEquals(IExecutionStep.Status.FAILED, fetch.resumeInterruptedTerminal(27, true));
+        assertTrue(fetch.diagnosticDetail().contains("reopen=0"));
         assertFalse(fetch.canTryOtherStorage());
         assertTrue(fetch.getStorageExhaustedKeys().isEmpty());
         assertEquals(0, fetch.getTotalFetchedCount());

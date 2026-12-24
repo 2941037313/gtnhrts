@@ -35,6 +35,11 @@ public final class PortClickReceipt {
         }
     }
 
+    public static boolean capturing() {
+        PortClickReceipt r = current;
+        return r != null && r.capturing;
+    }
+
     public static boolean active() { return current != null; }
 
     public static void sent(Object connection, int window, short action) {

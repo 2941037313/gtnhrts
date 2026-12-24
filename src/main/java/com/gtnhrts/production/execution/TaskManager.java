@@ -2,6 +2,7 @@ package com.gtnhrts.production.execution;
 
 import com.gtnhrts.GtnhRtsMod;
 import com.gtnhrts.FailureLog;
+import com.gtnhrts.production.execution.gui.ClickReceipts;
 import com.gtnhrts.RtsConfig;
 import com.gtnhrts.ai.AiAgentController;
 import com.gtnhrts.api.ui.OreSimUiApi;
@@ -158,6 +159,31 @@ public final class TaskManager {
     private String liveActionName;
     private enum PlayerWait { CONTAINER, HOTBAR }
     private PlayerWait waitingForPlayer;
+    private String safetyHold;
+    private Object tracedWorld, tracedPlayer;
+    private int tracedDimension;
+    private Object tracedAction;
+
+    private void traceSession(Minecraft mc) {
+        if (tracedWorld != mc.theWorld || tracedPlayer != mc.thePlayer || tracedDimension != mc.thePlayer.dimension) {
+            tracedWorld = mc.theWorld;
+            tracedPlayer = mc.thePlayer;
+            tracedDimension = mc.thePlayer.dimension;
+            tracedAction = null;
+            FailureLog.startSession(tracedDimension);
+        }
+        Object action = activeJob != null ? activeJob : pendingPlan != null ? pendingPlan
+                : activeDirectFetch != null ? activeDirectFetch : activeDirectDeposit != null ? activeDirectDeposit
+                : activeDirectPut != null ? activeDirectPut : activeCleanupOrRecovery != null ? activeCleanupOrRecovery
+                : activeChestIndex != null ? activeChestIndex : activeProjectionStep;
+        if (action == tracedAction) return;
+        tracedAction = action;
+        FailureLog.task(action == null ? null : activeJob != null
+                ? "合成 " + activeJob.getPlan().target.displayName + " ×" + activeJob.getPlan().targetCount
+                        + " order=" + activeQueueEntryId
+                : action.getClass().getSimpleName()
+                        + (action instanceof IExecutionStep step ? " " + FailureLog.describe(step::getStatusText) : ""));
+    }
 
     public void reportProblem(String name, String step, String reason) {
         var nav = NavigationEngine.get();
@@ -169,6 +195,10 @@ public final class TaskManager {
     /** Called on the client thread by the island and the commander's status bar. */
     public TaskReport taskReport() {
         TaskReport current = currentTaskReport();
+        if (safetyHold != null && activeJob != null && activeJob.isUserPaused()) {
+            return new TaskReport(TaskReport.State.HELD, current.task(), current.step(), safetyHold,
+                    RtsI18n.zhEn("核对窗口、背包和机器后手动继续", "Check the window, inventory and machine before resuming"), "");
+        }
         if (waitingForPlayer == null || current != null && (current.stopped() || current.state() == TaskReport.State.PAUSED))
             return current;
         boolean hotbar = waitingForPlayer == PlayerWait.HOTBAR;
@@ -1471,6 +1501,10 @@ public final class TaskManager {
         nextRequestedEntryId = null;
         Minecraft mc = Minecraft.getMinecraft();
         boolean wasAutoActive = isAutoControlActive();
+        if (mc != null && mc.thePlayer != null && ClickReceipts.live().owns(mc.thePlayer.openContainer))
+            HeadlessContainerHelper.requestPlayerHandoff(mc);
+        ClickReceipts.live().reset();
+        safetyHold = null;
         PuzzleController.get().stop();
         boolean wasRunningQueue = this.runningQueue;
         boolean wasJobForProjection = this.activeJobIsForProjection;
@@ -1647,10 +1681,16 @@ public final class TaskManager {
             result = step.tick(mc);
         } catch (RuntimeException | LinkageError error) {
             liveAction = null;
+            if (error instanceof ClickReceipts.Hold) throw error;
             reportProblem(type, FailureLog.describe(step::getStatusText), error.getMessage());
             FailureLog.record(mc, type, step.getClass().getSimpleName(), error.getMessage(), error);
             throw error;
         }
+        if (result == IExecutionStep.Status.DONE && step == activeDirectFetch && !activeDirectFetch.requestedMaterial().isEmpty()) {
+            result = activeDirectFetch.incompleteDirectFetch();
+        }
+        if (result != IExecutionStep.Status.RUNNING)
+            FailureLog.event(type + " " + result + " " + FailureLog.describe(step::diagnosticDetail));
         if (result == IExecutionStep.Status.FAILED) {
             BlockPos3 pos = step instanceof StorageFetchAction fetch ? fetch.getChestPos()
                     : step instanceof StorageDepositAction deposit ? deposit.getChestPos()
@@ -1672,11 +1712,14 @@ public final class TaskManager {
     public void onClientTick(TickEvent.ClientTickEvent event) {
         if (event.phase != TickEvent.Phase.START) return;
         Minecraft mc = Minecraft.getMinecraft();
+        HeadlessContainerHelper.tickPlayerHandoff(mc);
         if (mc.thePlayer == null || mc.theWorld == null) {
+            ClickReceipts.live().reset();
             ProductionHotbar.forget();
             if (wasInWorld) {
                 wasInWorld = false;
-                FailureLog.resetSession();
+                tracedWorld = tracedPlayer = tracedAction = null;
+
                 wasManualStorageOpen = false;
                 lastLookedStoragePos = null;
                 stopAll(false);
@@ -1687,11 +1730,59 @@ public final class TaskManager {
                 com.gtnhrts.building.topdown.client.controller.ClientRtsController.get().clearState();
                 com.gtnhrts.building.topdown.client.rendering.animation.PlacementAnimationRenderer.clearAll();
                 StationRegistry.get().onWorldUnloadOrDisconnect();
+                FailureLog.resetSession();
             }
             return;
         }
         wasInWorld = true;
+        traceSession(mc);
         waitingForPlayer = null;
+        if (activeJob == null || !activeJob.isUserPaused()) safetyHold = null;
+        var receipts = ClickReceipts.live();
+        try {
+            var open = mc.thePlayer.openContainer;
+            if (receipts.owns(mc.thePlayer.inventoryContainer) && (open == null || open.windowId == 0))
+                open = mc.thePlayer.inventoryContainer;
+            var status = receipts.poll(mc.getNetHandler(), open, open == null ? -1 : open.windowId);
+            if (status == ClickReceipts.Outcome.PENDING) {
+                NavigationEngine.get().input().stopAll(mc);
+                return;
+            }
+            if (status == ClickReceipts.Outcome.REJECTED || status == ClickReceipts.Outcome.UNKNOWN) {
+                throw new ClickReceipts.Hold(status == ClickReceipts.Outcome.REJECTED
+                        ? "服务器拒绝了窗口点击，请核对物品" : "窗口已变化或回执不明，已停止后续点击");
+            }
+            receipts.reset();
+            ClickReceipts.enterDispatch();
+            tickAutomation(mc);
+        } catch (ClickReceipts.Hold hold) {
+            ClickReceipts.leaveDispatch();
+            holdForReview(mc, hold.getMessage());
+        } finally {
+            ClickReceipts.leaveDispatch();
+        }
+    }
+
+    private void holdForReview(Minecraft mc, String reason) {
+        NavigationEngine.get().input().stopAll(mc);
+        HeadlessContainerHelper.requestPlayerHandoff(mc);
+        FailureLog.record(mc, "物品操作待核对", ClickReceipts.live().detail(), reason);
+        ClickReceipts.live().reset();
+        if (activeJob != null && activeJob.getState() == ProductionJob.State.RUNNING) {
+            if (!activeJob.isUserPaused()) activeJob.pauseByUser(mc);
+            if (!activeJobIsForProjection) rememberOrder(mc, checkpointJob());
+            safetyHold = reason;
+        } else {
+            if (activeProjectionStep != null) ProjectionManager.get().setAutoBuildEnabled(false);
+            if (activeDemolitionStep != null) DemolitionManager.get().setAutoDemolishEnabled(false);
+            stopAll(false);
+            reportProblem("物品操作", "已停止", reason);
+        }
+        setNotice(reason);
+        MuoniumIslandBridge.publishNotice("请核对物品", reason, "warn");
+    }
+
+    private void tickAutomation(Minecraft mc) {
 
         PuzzleController.get().tick(mc);
         if (PuzzleController.get().running()) {
@@ -1908,6 +1999,7 @@ public final class TaskManager {
                         "Free a hotbar slot to use a tool; production will resume"));
                 return;
             } catch (RuntimeException | LinkageError error) {
+                if (error instanceof ClickReceipts.Hold) throw error;
                 FailureLog.record(mc, "合成异常", FailureLog.describe(activeJob::diagnosticContext), error.getMessage(), error);
                 throw error;
             } finally {
@@ -1922,6 +2014,7 @@ public final class TaskManager {
             }
             ProductionJob.State st = activeJob.getState();
             if (st == ProductionJob.State.COMPLETED) {
+                FailureLog.event("合成完成 " + activeJob.getCurrentStepText());
                 if (!activeJobIsForProjection) {
                     Map<String, String> route = activeJob.getSuccessfulRoute();
                     if (!route.isEmpty() && activeJob.getPlan().stages.stream()

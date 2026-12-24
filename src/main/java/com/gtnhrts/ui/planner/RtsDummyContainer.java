@@ -101,6 +101,13 @@ public final class RtsDummyContainer extends Container {
         }
     }
 
+    /** This client-only mirror never owns the carried stack. Container.onContainerClosed
+     * would drop it even when it belongs to a real window currently being handed back. */
+    @Override
+    public void onContainerClosed(EntityPlayer player) {
+        // No server inventory or resources to release.
+    }
+
     @Override
     public boolean canInteractWith(EntityPlayer player) {
         return true;

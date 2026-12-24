@@ -6,6 +6,7 @@ import com.cleanroommc.modularui.value.sync.FluidSlotSyncHandler;
 import com.gtnhrts.GtnhRtsMod;
 import com.gtnhrts.client.RtsI18n;
 import com.gtnhrts.production.execution.HeadlessContainerHelper;
+import com.gtnhrts.production.execution.HotItemSafetyHelper;
 import com.gtnhrts.production.execution.MachineCleanupHelper;
 import com.gtnhrts.production.execution.ProductionInventory;
 import com.gtnhrts.production.execution.SurplusDeposit;
@@ -72,6 +73,27 @@ public final class MachineRecoveryHarvestAction implements IExecutionStep {
     private boolean drainWholeStack;
     private int waitWorkingTicks;
     private int itemsExtracted;
+    private Container recoveryWindow;
+    private Slot pickupSource;
+    private ItemStack pickupStack;
+    private int pickupBefore, pickupWait;
+
+    static int received(int sourceBefore, int sourceNow, int inventoryBefore, int inventoryNow) {
+        int gained = inventoryNow - inventoryBefore;
+        return gained > 0 && gained == sourceBefore - sourceNow ? gained : 0;
+    }
+
+    private int countExact(Minecraft mc) {
+        int count = 0;
+        for (ItemStack item : ProductionInventory.slots(mc.thePlayer.inventory.mainInventory)) {
+            if (sameItem(item)) count += item.stackSize;
+        }
+        return count;
+    }
+
+    private boolean sameItem(ItemStack stack) {
+        return stack != null && pickupStack.isItemEqual(stack) && ItemStack.areItemStackTagsEqual(pickupStack, stack);
+    }
     private String failureReason = "";
 
     public MachineRecoveryHarvestAction(List<BlockPos3> machinePositions, boolean harvestOutputsOnlyIfWorking) {
@@ -208,6 +230,7 @@ public final class MachineRecoveryHarvestAction implements IExecutionStep {
                     return Status.RUNNING;
                 }
                 if (st == Status.DONE) {
+                    recoveryWindow = HeadlessContainerHelper.getOpenServerContainer(mc);
                     phase = Phase.CLEAN_OPEN_GUI;
                 }
                 return Status.RUNNING;
@@ -216,10 +239,11 @@ public final class MachineRecoveryHarvestAction implements IExecutionStep {
             case CLEAN_OPEN_GUI: {
                 Container open = HeadlessContainerHelper.getOpenServerContainer(mc);
                 if (open == null) {
-                    if (harvestOutputsOnlyIfWorking) return blocked("回收时界面关闭", "Window closed", currentPos);
+                    if (harvestOutputsOnlyIfWorking || pickupSource != null) return blocked("回收时界面关闭", "Window closed", currentPos);
                     phase = Phase.NEXT_TARGET;
                     return Status.RUNNING;
                 }
+                if (open != recoveryWindow) return blocked("回收窗口已更换", "Recovery window changed", currentPos);
                 if (advancePendingDrain(mc, open)) {
                     return Status.RUNNING;
                 }
@@ -228,6 +252,22 @@ public final class MachineRecoveryHarvestAction implements IExecutionStep {
                     return Status.RUNNING;
                 }
 
+                if (!failureReason.isEmpty()) return Status.FAILED;
+                if (pickupSource != null) {
+                    ItemStack remaining = pickupSource.getStack();
+                    int moved = remaining == null || sameItem(remaining)
+                            ? received(pickupStack.stackSize, remaining == null ? 0 : remaining.stackSize,
+                                    pickupBefore, countExact(mc)) : 0;
+                    if (moved == 0) {
+                        if (++pickupWait < 40) return Status.RUNNING;
+                        return blocked("收货槽与背包增量不符，请核对", "Unconfirmed recovery transfer", currentPos);
+                    }
+                    itemsExtracted += moved;
+                    com.gtnhrts.FailureLog.event("RECOVERY_CONFIRMED " + currentPos + " slot="
+                            + pickupSource.slotNumber + " gained=" + moved);
+                    pickupSource = null;
+                    pickupStack = null;
+                }
                 TileEntity te = mc.theWorld.getTileEntity(currentPos.x, currentPos.y, currentPos.z);
                 boolean working = isStationWorking(mc, currentPos, currentStation, te);
                 ContainerSlotAdapter slots = ContainerSlotAdapter.inspect(open, currentStation, te);
@@ -309,9 +349,16 @@ public final class MachineRecoveryHarvestAction implements IExecutionStep {
 
     private boolean takeOrMakeRoom(Minecraft mc, Container open, ContainerSlotAdapter slots, Slot source) {
         if (source == null || !source.getHasStack()) return false;
+        if (!source.canTakeStack(mc.thePlayer) || !HotItemSafetyHelper.isPlayerProtectedAgainst(mc.thePlayer, source.getStack())) {
+            failureReason = RtsI18n.zhEn("回收槽位不可取，或缺少防热、防寒装备", "Blocked slot or missing thermal protection") + " @" + currentPos;
+            return true;
+        }
         if (MachineCleanupHelper.canPlayerReceive(slots, source.getStack())) {
+            pickupSource = source;
+            pickupStack = source.getStack().copy();
+            pickupBefore = countExact(mc);
+            pickupWait = 0;
             clicker.enqueueShiftClick(open, source.slotNumber);
-            itemsExtracted += source.getStack().stackSize;
             return true;
         }
         if (!harvestOutputsOnlyIfWorking) return false;
