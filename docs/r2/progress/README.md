@@ -6,7 +6,7 @@
 
 - 集成分支：`rewrite-v2`（不合并 `main`）。
 - 已完成并合入：**P001**（构建与源集骨架；包提交 `0ba18f0`/`e506352`，合入提交 `7cb04f0`）、**P002**（API 核心；包提交 `98bceaf`/`d5b5b98`，合入提交 `e74fd6a`）、**P003**（API 世界、交互与寻路；执行者桃酥，包提交 `dbc1bc6`/`1e61785`，本批合入）、**P012**（时钟、执行器、预算与取消；执行者山楂，包提交 `7516f79`/`0e190fa`/`72474b8`，合入提交 `59697d2`）。
-- 进行中：无（P003、P012 已由总控合入；下一批从 W0-C 的 P004 等依赖已满足的包起，每次少量领取）。
+- 进行中：无（P004 已提交，待合入；下一批可从 P005 等依赖已满足的包起）。
 - 剩余有效包：140（144 − 已合入 4）；延期候选 7（`index/deferred.csv`，未获明确许可不做）。
 - 远端：当前环境 `gh` 未登录、HTTPS/SSH 远端访问不可用，先在本仓库 `rewrite-v2` 完成本地分支提交与合入；未推送到 GitHub。
 
@@ -18,6 +18,7 @@
 | P002 | API 核心：任务、指令、控制与命令 | DONE · 已合入 rewrite-v2 @ `e74fd6a` | `pkg/P002-api-core` | [P002-api-core.md](P002-api-core.md) |
 | P003 | API 世界、交互与寻路 | DONE · 已合入 rewrite-v2（本批合并，见 `git log` 的 Merge P003） | `pkg/P003-api-world-interaction` | [P003-api-world-interaction.md](P003-api-world-interaction.md) |
 | P012 | 时钟、执行器、预算与取消 | DONE · 已合入 rewrite-v2 @ `59697d2` | `pkg/P012-runtime-clock` | [P012-runtime-clock.md](P012-runtime-clock.md) |
+| P004 | API 资源、仓储与预留 | DONE_PENDING_MERGE · 分支已提交 | `pkg/P004-api-resource-storage` | [P004-api-resource-storage.md](P004-api-resource-storage.md) |
 
 > 其余包尚未开工，不预填进度；开工时先建本包交接文件，随后在每次有意义的状态变化（开始、测试、阻塞、提交、合入）时更新。
 
