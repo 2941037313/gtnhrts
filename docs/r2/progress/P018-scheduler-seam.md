@@ -1,6 +1,6 @@
 # P018 · task-model 调度器接缝增补 — 交接
 
-- 状态：**DONE_WITH_CAVEAT · DONE_PENDING_MERGE**（P018 已合入后的授权 addendum；实现/测试/整树门禁通过，待总控复核合入；不自行合并）
+- 状态：**DONE_WITH_CAVEAT · 已合入本地 `rewrite-v2` @ `bc744d6`**（授权 addendum；最终 clean 分支 `pkg/P018-scheduler-seam @ 3b91cc0`，提交 `816823a`/`877d8a6`/`282baa0`/`52df62b`/`c80774c`/`3b91cc0`；2026-12-24 21:45 总控复核合入；独立 ASCII 镜像在含 P016 ArchUnit 门禁的主线运行 `r2Check --no-daemon` BUILD SUCCESSFUL 53s，**446 PASSED / 0 FAILED** = 纯测试417（P016后411 + addendum新增 Seam6；`TaskSchedulerSeamTest`6与旧P01822=28全绿；103纯套件bad=0）+ r2Test29；与年糕自验28/28、417+29一致无回归。新原语均按总控21:32/21:35裁决：raw mark仅真实迁移true，已PAUSED/已RECOVERING false无写；RECOVERING落位清旧active/wait/wake与相应failure/progress规则；deliverRecover三态/缺失driver ISE/driver unchecked原样抛且自身不改状态；存储失败原样抛TaskRuleException016并回滚。**未实机/未打包/未改版本**）
 - 分支 / worktree：`pkg/P018-scheduler-seam` @ `.agents/worktrees/P018-scheduler-seam`
 - 基线：`rewrite-v2@95f0f3b`（代码=已合入 P018 `3e0500c` + 仅进度文档）；最终已 rebase 到 `rewrite-v2@ba83a14`（含 P016 architecture guards/CI baseline 及总控21:32/21:35裁决文档），按新 ArchUnit/CI 门禁整树复跑通过
 - 执行者：年糕（dsh-3）
