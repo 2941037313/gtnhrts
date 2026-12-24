@@ -2,11 +2,12 @@ package com.gtnhrts.compat;
 
 import com.gtnhrts.GtnhRtsMod;
 import com.gtnhrts.client.RtsI18n;
-import com.gtnhrts.navigation.world.ToolSet1710;
+import com.gtnhrts.production.execution.ProductionInventory;
 import com.gtnhrts.production.execution.HeadlessContainerHelper;
 import com.gtnhrts.production.recipe.ItemKey;
 import com.gtnhrts.production.recipe.ItemKeyAdapter;
 import com.gtnhrts.world.BlockPos3;
+import com.gtnhrts.world.StationRegistry;
 import com.gtnhrts.world.WorldStation;
 import net.minecraft.client.Minecraft;
 import net.minecraft.entity.player.EntityPlayer;
@@ -236,7 +237,7 @@ public final class BackpackStorageBridge {
 
     /** 从主背包调到快捷栏后，重试和库存记录必须使用实际的新槽位。 */
     public static BlockPos3 prepareForOpen(Minecraft mc, BlockPos3 pos) {
-        if (pos.z != KIND_MAIN_INV || pos.x < 9 || pos.x >= mc.thePlayer.inventory.mainInventory.length) return pos;
+        if (pos.z != KIND_MAIN_INV || pos.x < 9 || pos.x >= ProductionInventory.limit(mc.thePlayer.inventory.mainInventory)) return pos;
         ItemStack bag = mc.thePlayer.inventory.mainInventory[pos.x];
         if (bag == null || !isAnyBackpackItem(bag)) return pos;
         int slot = pickSafeHotbarSlot(mc.thePlayer);
@@ -305,7 +306,7 @@ public final class BackpackStorageBridge {
 
         // 1. 主物品栏中的背包（冒险背包、林业背包、金袋子、Eydamos、末影袋、潜影盒、GT 工具箱、挎包等）
         if (player.inventory != null && player.inventory.mainInventory != null) {
-            for (int i = 0; i < player.inventory.mainInventory.length; i++) {
+            for (int i = 0; i < ProductionInventory.limit(player.inventory.mainInventory); i++) {
                 ItemStack st = player.inventory.mainInventory[i];
                 if (st == null || st.stackSize <= 0 || !isAnyBackpackItem(st)) continue;
                 boolean serverOnly = isServerSyncedCarriedBackpack(st);
@@ -549,7 +550,7 @@ public final class BackpackStorageBridge {
         }
 
         if (kind == KIND_MAIN_INV) {
-            if (slotIdx < 0 || slotIdx >= mc.thePlayer.inventory.mainInventory.length) return -1;
+            if (slotIdx < 0 || slotIdx >= ProductionInventory.limit(mc.thePlayer.inventory.mainInventory)) return -1;
             ItemStack bag = mc.thePlayer.inventory.mainInventory[slotIdx];
             if (bag == null || !isAnyBackpackItem(bag)) return -1;
             if (slotIdx >= 9) return 0; // 仅由 prepareForOpen 执行交换并跟踪新位置
@@ -644,22 +645,7 @@ public final class BackpackStorageBridge {
     }
 
     private static void addStackToCounts(Map<ItemKey, Integer> counts, ItemStack st) {
-        if (st == null || st.stackSize <= 0) return;
-        // 仅忽略彻底无法用于合成的工具（已碎裂或濒临损坏的匠魂工具、不足 1 次合成耐久的 GT 工具）；
-        // 仍可完成最后 1..4 次单次合成的残血 GT5u 工具正常计入可用库存，防止规划器误判缺工具而重复合成多把
-        if (ToolSet1710.isUnusableForCrafting(st)) return;
-        ItemKey key = ItemKeyAdapter.fromStack(st);
-        if (key != null) {
-            counts.merge(key, st.stackSize, (a, b) -> (int) Math.min(1_000_000_000L, (long) a + b));
-        }
-        FluidStack contained = ItemKeyAdapter.getContainedFluid(st);
-        if (contained != null && contained.getFluid() != null && contained.amount > 0) {
-            ItemKey fk = ItemKeyAdapter.fromFluid(contained);
-            if (fk != null) {
-                int flAmt = (int) Math.min(1_000_000_000L, (long) contained.amount * (long) st.stackSize);
-                counts.merge(fk, flAmt, (a, b) -> (int) Math.min(1_000_000_000L, (long) a + b));
-            }
-        }
+        if (st != null) StationRegistry.addStackAndContainedFluid(counts, st, st.stackSize);
     }
 
     private static String safeDisplayName(ItemStack st, String fallback) {

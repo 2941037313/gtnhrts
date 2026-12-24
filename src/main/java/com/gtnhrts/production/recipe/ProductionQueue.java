@@ -951,9 +951,7 @@ public final class ProductionQueue {
             ProductionPlan plan = ProductionPlanner.plan(
                     e.target, e.getCount(), true, workingStock, stations, enabledSource, effectivePins, fluidCellKey);
             e.setLastPlan(plan);
-            if (plan != null && plan.success && !plan.baseResourcesUsed.isEmpty()) {
-                deductBaseResources(workingStock, plan.baseResourcesUsed);
-            }
+            reservePlan(workingStock, plan);
         }
         if (lastDiagnosticEntry != null && lastDiagnosticEntry.target != null) {
             if (entries.contains(lastDiagnosticEntry)) {
@@ -972,7 +970,35 @@ public final class ProductionQueue {
         }
     }
 
-    /** 纯 Java 库存扣减辅助方法：从虚拟库存中减去前序成功计划已占用的 {@code baseResourcesUsed}，供后续队列条目规划使用。 */
+    /** 队列预览和逐单规划共用一份余量。工具仍可复用，但不能把同几次耐久分给两个订单。 */
+    public static void reservePlan(Map<ItemKey, Integer> workingStock, ProductionPlan plan) {
+        if (plan == null || !plan.success || workingStock == null || workingStock.isEmpty()) return;
+        deductBaseResources(workingStock, plan.baseResourcesUsed);
+        reserveToolUses(workingStock, plan.stages);
+    }
+
+    /** 同一工作台连续制作与队列预留都要扣减可确认的工具耐久。 */
+    public static void reserveToolUses(Map<ItemKey, Integer> workingStock, List<ProductionPlan.PlannedStage> stages) {
+        Map<ItemKey, Long> used = new LinkedHashMap<>();
+        for (var stage : stages) {
+            if (stage.requiredTools.isEmpty() || stage.recipe == null
+                    || !(stage.recipe.isCraftingRecipe() || stage.recipe.isTreeFarm())) continue;
+            for (ItemKey tool : stage.requiredTools) used.merge(tool, (long) stage.batches, Long::sum);
+        }
+        if (used.isEmpty()) return;
+        // ItemKey 的相等性不含耐久，直接 put 会保留原来的键对象。
+        List<ItemKey> tools = new ArrayList<>();
+        for (ItemKey item : workingStock.keySet()) {
+            if (item != null && item.remainingCraftUses >= 0 && used.containsKey(item)) tools.add(item);
+        }
+        for (ItemKey tool : tools) {
+            int left = (int) Math.max(0L, tool.remainingCraftUses - used.get(tool));
+            int count = workingStock.remove(tool);
+            workingStock.put(tool.withCraftUses(left), count);
+        }
+    }
+
+    /** 从虚拟库存中减去前序成功计划已占用的原料，供后续队列条目规划使用。 */
     public static void deductBaseResources(Map<ItemKey, Integer> workingStock, Map<ItemKey, Integer> baseUsed) {
         if (workingStock == null || workingStock.isEmpty() || baseUsed == null || baseUsed.isEmpty()) {
             return;
@@ -980,7 +1006,14 @@ public final class ProductionQueue {
         // 同一只氧单元同时出现在物品和流体库存中。跨订单预留也要像单笔规划一样同步扣减。
         Map<ItemKey, Integer> mirrored = ProductionPlanner.FluidContainerStockMirrorPolicy
                 .initMirroredContainerCounts(workingStock);
-        for (Map.Entry<ItemKey, Integer> used : baseUsed.entrySet()) {
+        // 先保留配方点名的实物，再扣通配材料和散装流体，避免供液提前占用唯一一只指定满桶。
+        var reservations = new ArrayList<>(baseUsed.entrySet());
+        reservations.sort(java.util.Comparator.comparingInt(entry -> {
+            ItemKey key = entry.getKey();
+            if (key == null || key.isFluid()) return 2;
+            return key.meta == ItemKey.WILDCARD_META ? 1 : 0;
+        }));
+        for (Map.Entry<ItemKey, Integer> used : reservations) {
             ItemKey usedKey = used.getKey();
             int rem = used.getValue() != null ? used.getValue() : 0;
             if (usedKey == null || rem <= 0) continue;

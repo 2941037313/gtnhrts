@@ -7,7 +7,9 @@ import com.gtnhrts.navigation.NavigationEngine;
 import com.gtnhrts.navigation.api.Goals;
 import com.gtnhrts.navigation.control.InputOverrideHandler;
 import com.gtnhrts.production.execution.HeadlessContainerHelper;
-import com.gtnhrts.production.execution.MachineCleanupHelper;
+import com.gtnhrts.production.execution.HotItemSafetyHelper;
+import com.gtnhrts.production.execution.actions.MultiblockTransfers.Port;
+import com.gtnhrts.production.execution.gui.ClickReceipts;
 import com.gtnhrts.production.execution.ProductionJob;
 
 import com.cleanroommc.modularui.value.sync.FluidSlotSyncHandler;
@@ -187,7 +189,7 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
      *   <li>当主产物为固体且存在流体副产物（如铝锭 + 3000L 二氧化碳）时，即便刚从 {@code Output Bus} 收齐最后一批固体主产物使 {@code stageComplete == true}，
      *       只要手头仍有空流体单元，也必须在紧随其后的 {@code Output Hatch} 访问中顺手抽空残余副产物流体，防止留下 15,000L 二氧化碳堵死下一轮高炉任务；</li>
      *   <li>对发生无进展停滞（{@code emptyCollectVisits >= 1}）且控制器未激活的多方块，即使当前配方本身不产流体，也强制顺带巡检 {@code Output Hatch} 排空历史残留流体；</li>
-     *   <li>输出仓抽液验证同时取「流体仓液位下降量」与「玩家背包同种流体净增加量」的上界，防止高炉边抽液边新排入 3,000L 二氧化碳时误判抽液量为 0L。</li>
+     *   <li>输出仓抽液只按确实装入玩家容器的毫桶数入账，并发产液另做整批核验。</li>
      * </ul>
      */
     public static final class MultiblockTopUpCollectPolicy {
@@ -240,14 +242,13 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
             return !stageComplete && (isTargetFluid || byproductUnblockPass);
         }
 
-        /** 综合流体仓液位下降量与玩家随身同种流体增加量计算真实抽液毫桶数，免疫机器并发排液导致的负差值假象。 */
+        /** 液位下降只用于交叉核验，未收到的流体不能计作产物。 */
         public static int computeVerifiedOutputDrainMb(int tankBeforeMb,
                                                        int tankAfterMb,
                                                        int playerInvBeforeMb,
                                                        int playerInvAfterMb) {
-            int tankDecrease = Math.max(0, tankBeforeMb - tankAfterMb);
-            int invGain = Math.max(0, playerInvAfterMb - playerInvBeforeMb);
-            return Math.max(tankDecrease, invGain);
+            int gain = playerInvAfterMb - playerInvBeforeMb;
+            return gain > 0 && (long) tankBeforeMb - tankAfterMb <= gain ? gain : 0;
         }
 
         /** 计算多方块 {@code COLLECT_OR_TOPUP} 单趟前往仓储补取每种固体原料的目标携带上限，留足背包空槽用于收锭与排液。 */
@@ -302,7 +303,9 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
     private TankDecantAction decant;
     private MeteredPortion measured;
     private BlockPos3 activeHatchPos;
-    private record CatalystMove(Container window, ItemKey key, int inventoryBefore, int busBefore, boolean loading) {}
+    private MultiblockWindow window;
+    private record CatalystMove(ItemKey key, int inventoryBefore, int busBefore, boolean loading, Slot destination,
+                                ItemStack sample) {}
     private CatalystMove catalystMove;
     private int catalystSyncTicks;
     private int treeToolWait;
@@ -323,24 +326,19 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
     private int previousFluidHatch;
     private Container previousFluidWindow;
     private int previousFluidWait;
-    private int previousDrainSync;
 
     private boolean loggedInputBus;
-    private int circuitAttempts;
-    private int circuitSettle;
-    private int circuitReopenRetries;
+    private boolean circuitSent;
+    private int circuitWait;
+    private boolean checkingInputBuses;
     private int busSyncWait;
-    private record PendingBusLoad(Container window, ItemKey key, ItemStack sample, int requested, int before) {}
-    private PendingBusLoad pendingBusLoad;
+    private record BusTransfer(ItemKey key, ItemStack sample, int requested, int playerBefore,
+                               int busBefore, Slot destination, boolean loading, MachineTransfer.Solid receipt) {}
+    private BusTransfer pendingBus;
+    private boolean ownerWasActive;
     private int busSettleTicks;
     private final BusLoadProgress busLoads = new BusLoadProgress();
     private int collectSettleTicks;
-    private int groupPickupBefore = -1;
-    private int groupPickupWait;
-    private int groupPickupMisses;
-    private int initialTargetCount = -1;
-    /** [FIX-035]：本次访问中作为多方块输入投入总线/输入仓的、与主产物等价的目标单位数（修正净产出基准）。 */
-    private int targetUnitsLoadedAsInputThisVisit;
     private int visitCollected;
     private boolean loadedAnythingThisVisit;
     /** [FIX-047]：本次访问期间是否已启动过输出总线/输出仓的产物收取流程（确保补料结束后必走一次收货与排副产）。 */
@@ -349,32 +347,13 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
     private int pollCooldown;
     private int ticksSinceProgress;
 
-    private FluidSlotSyncHandler pendingFluidTank;
-    private boolean pendingFluidBatch;
-    private int pendingFluidBurstClicks = 1;
-    private int fluidStepDelay;
-    private int fluidCursorWait;
+    private MultiblockFluidClick pendingFluid;
     private Map.Entry<ItemKey, Integer> pendingFluidInputEntry;
-    private String pendingFluidInputName;
-    private int pendingFluidInvBefore;
-    private int pendingPourSentMb;
-    private int pourSyncTicks;
-    private long lastPourCursorMb;
-    /** [FIX-060]：多方块流体输入仓倾倒前玩家背包（含光标）持有的固体主产物总件数，用于核算倾倒消耗的同目标满单元。 */
-    private int pendingFluidTargetSolidBefore = -1;
-    private FluidSlotSyncHandler pendingDrainTank;
-    private String pendingDrainFluidName;
-    private int pendingDrainBeforeMb;
-    /** [FIX-047]：点击输出仓抽液前玩家背包（含光标）持有的该流体总毫桶数，用于抵御机器并发产出造成的仓内液位不降反升假象。 */
-    private int pendingDrainInvBefore;
     private int drainZeroAttempts;
     private boolean sawOutputFluidWaitingForCells;
     /** [FIX-029]：本次多方块访问期间是否成功从任意输出仓抽出过流体。 */
     private boolean drainedAnyFluidThisVisit;
     private final Map<String, Integer> drainedMb = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
-    private int outputShiftAttempts;
-    /** [FIX-065]：多方块输出总线按具体输出槽编号独立追踪 Shift 点击次数，防止跨槽误触发整叠精确搬移。 */
-    private int lastOutputShiftSlotNumber = -1;
     private boolean loggedOutputBus;
     private boolean byproductUnblockPass;
     private int fullByproductHatchIdx = -1;
@@ -431,8 +410,27 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
         return run.parallel == null ? station.inputHatches : run.parallel.hatches;
     }
 
+    private List<WorldStation> members() {
+        return run.parallel == null ? List.of(station) : run.parallel.members;
+    }
+
     private WorldStation portOwner(BlockPos3 p) {
         return run.parallel == null ? station : run.parallel.owner(p);
+    }
+
+    public boolean hasPendingTransfer() {
+        return pendingBus != null || catalystMove != null || pendingFluid != null || circuitSent
+                || adjacentOutput.hasPendingTransfer() || clicker.hasQueuedOps();
+    }
+
+    private ClickReceipts.Hold hold(String reason) {
+        return new ClickReceipts.Hold(reason + " @" + activeHatchPos);
+    }
+
+    private Status invalidPort(String reason) {
+        if (hasPendingTransfer()) throw hold(reason);
+        failureReason = reason + " @" + activeHatchPos;
+        return Status.FAILED;
     }
 
     public WorldStation getStation() {
@@ -492,6 +490,7 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
                 live.merge(k, v, Integer::sum);
             }
         }
+        for (ItemKey key : run.catalystsToLoad) live.merge(key, 1, Integer::sum);
         return live;
     }
 
@@ -507,43 +506,56 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
             return Status.RUNNING;
         }
         if (station != null && !StorageAccessConfig.get().canOperateDirectly(station)) {
-            failureReason = "工作站受保护，已停止交互 @" + station.pos;
-            return Status.FAILED;
+            return invalidPort("工作站受保护，已停止交互");
         }
         if (mc == null || mc.thePlayer == null || mc.theWorld == null) {
-            failureReason = "Not in world";
-            return Status.FAILED;
+            return invalidPort("多方块交互时世界已变化");
         }
 
+        BlockPos3 competing = run.activeExternalController(mc.theWorld);
+        if (competing != null) {
+            if (run.hasUntouchedInputs() && !hasPendingTransfer()) {
+                occupiedBeforeLoad = true;
+                return invalidPort("共用端口的另一台控制器已启动，暂缓投料 @" + competing);
+            }
+            throw hold("共用端口的其他控制器已启动，请核对物料 @" + competing);
+        }
         if (!GtMachineInspector.bindingLive(mc.theWorld, station.pos)
                 || (run.parallel != null && run.parallel.members.stream().anyMatch(member ->
                 !GtMachineInspector.bindingLive(mc.theWorld, member.pos)
-                || !com.gtnhrts.world.StorageAccessConfig.get().isPublicStationPermitted(member, playerFeet(mc))))) {
-            failureReason = "手动绑定的控制器或仓室未加载或已更换，请检查工作区 @" + station.pos;
-            return Status.FAILED;
+                || !StorageAccessConfig.get().canOperateDirectly(member)
+                || !StorageAccessConfig.get().isPublicStationPermitted(member, playerFeet(mc))))) {
+            return invalidPort("手动绑定的控制器或仓室未加载或已更换，请检查工作区");
         }
+        if (window != null && !window.valid(mc)) {
+            return invalidPort("多方块窗口、控制器或仓室已变化，请核对");
+        }
+        if (window == null && HeadlessContainerHelper.isServerContainerOpen(mc)
+                && switch (phase) {
+                    case IN_INPUT_BUS, IN_INPUT_HATCH, IN_OUTPUT_BUS, IN_OUTPUT_HATCH,
+                            IN_RECLAIM_INPUT_HATCHES, IN_RETRIEVE_CATALYSTS, CHECK_OLD_FLUID -> true;
+                    default -> false;
+                }) return invalidPort("出现未绑定的多方块窗口");
         if (!run.outputBoxesChecked) {
             if (!run.loadedOnce) {
                 var members = run.parallel == null ? java.util.List.of(station) : run.parallel.members;
                 long since = System.nanoTime() - 5_000_000_000L;
                 for (var member : members) {
                     if (Boolean.FALSE.equals(GtMachineInspector.confirmedStructure(mc.theWorld, member.pos, since))) {
-                        failureReason = "控制器报告结构未成型，未投料 @" + member.pos;
-                        return Status.FAILED;
+                        return invalidPort("控制器报告结构未成型，未投料 @" + member.pos);
                     }
                 }
             }
             if (!run.loadedOnce && run.isWorkingInWorld(mc)) {
-                occupiedBeforeLoad = true;
-                failureReason = "机器仍在加工，暂缓清理输出总线 @" + station.pos;
-                return Status.FAILED;
+                occupiedBeforeLoad = !hasPendingTransfer();
+                return invalidPort("机器仍在加工，暂缓清理输出总线 @" + station.pos);
             }
             Status status = adjacentOutput.prepare(mc, run);
             if (status == Status.FAILED) failureReason = adjacentOutput.failure;
             if (status != Status.DONE) return status;
         }
-        boolean firstLoad = mode == Mode.LOAD_ONLY && pendingBusLoad == null && catalystMove == null
-                && !loadedAnythingThisVisit && !run.loadedOnce
+        boolean firstLoad = mode == Mode.LOAD_ONLY && !hasPendingTransfer()
+                && !loadedAnythingThisVisit && !run.loadedOnce && run.hasUntouchedInputs()
                 && com.gtnhrts.RtsConfig.avoidBusyMachines;
         if (firstLoad && (phase == Phase.INIT || phase == Phase.IN_INPUT_BUS || phase == Phase.IN_INPUT_HATCH)
                 && clicker.isIdle() && run.isWorkingInWorld(mc)) {
@@ -585,9 +597,6 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
                     }
                 }
                 run.checkingOldOutputs = false;
-                initialTargetCount = countTargetInPlayerInv(mc);
-                // 初始化多方块本次访问的同目标输入消耗偏移基准（FIX-035）
-                targetUnitsLoadedAsInputThisVisit = 0;
                 visitCollected = 0;
                 outputCollectionStartedThisVisit = false;
                 GtnhRtsMod.LOG.info("[Multiblock] {} {} for {} (remItems={}, remFluids={})",
@@ -885,29 +894,31 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
                     return Status.FAILED;
                 }
                 if (st == Status.DONE) {
+                    Port port = switch (afterWalkPhase) {
+                        case IN_INPUT_BUS, IN_RETRIEVE_CATALYSTS -> Port.INPUT_BUS;
+                        case IN_OUTPUT_BUS -> Port.OUTPUT_BUS;
+                        case IN_INPUT_HATCH, IN_RECLAIM_INPUT_HATCHES -> Port.INPUT_HATCH;
+                        case IN_OUTPUT_HATCH, CHECK_OLD_FLUID -> Port.OUTPUT_HATCH;
+                        case VERIFY_CONTROLLER -> null;
+                        default -> throw hold("无法确认多方块交互类型");
+                    };
+                    window = MultiblockWindow.capture(mc, activeHatchPos, port, members());
+                    if (window == null) return invalidPort("无法核对多方块窗口的实际方块");
+                    activeWalk = null;
                     if (afterWalkPhase == Phase.IN_INPUT_BUS || afterWalkPhase == Phase.IN_INPUT_HATCH) openedInput = true;
                     loggedInputBus = false;
                     loggedOutputBus = false;
-                    circuitAttempts = 0;
-                    circuitSettle = 0;
+                    circuitWait = 0;
                     busSyncWait = 0;
                     collectSettleTicks = 0;
                     hatchCleanAttempts = 0;
                     drainZeroAttempts = 0;
-                    outputShiftAttempts = 0;
                     phase = afterWalkPhase;
                 }
                 return Status.RUNNING;
             }
 
             case IN_INPUT_BUS: {
-                if (catalystMove != null && catalystMove.window() != HeadlessContainerHelper.getOpenServerContainer(mc)) {
-                    return catalystFailure(catalystMove.key());
-                }
-                if (pendingBusLoad != null && pendingBusLoad.window() != HeadlessContainerHelper.getOpenServerContainer(mc)) {
-                    failureReason = "Input Bus GUI closed during loading @" + activeHatchPos;
-                    return Status.FAILED;
-                }
                 if (!HeadlessContainerHelper.isServerContainerOpen(mc)) {
                     if (inputBusIdx < activeInputBuses.size()) {
                         startWalkTo(activeInputBuses.get(inputBusIdx),
@@ -928,22 +939,19 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
                     }
                     return Status.RUNNING;
                 }
-                Container open = mc.thePlayer.openContainer;
-                if (!clicker.isIdle() || !clicker.ensureCursorEmpty(mc, open)) {
-                    clicker.tick(mc);
-                    return Status.RUNNING;
+                Container open = window.container();
+                TileEntity te = window.tile();
+                ContainerSlotAdapter slots = ContainerSlotAdapter.inspect(open, portOwner(activeHatchPos), te);
+                if (++busSyncWait < 8) return Status.RUNNING;
+                if (slots.machineInputSlots.isEmpty()) return invalidPort("输入总线槽位已变化");
+                if (pendingBus != null || catalystMove != null) {
+                    if (!stage.recipe.isTreeFarm() && circuitState(open, te, slots) != MultiblockTransfers.Circuit.READY)
+                        throw hold("投料过程中编程电路已改变");
+                    verifyDestination();
+                    ownerWasActive |= window.ownerActive(mc);
                 }
-                if (pendingBusLoad != null) {
-                    if (busSettleTicks-- > 0) return Status.RUNNING;
-                    if (!confirmBusLoad(mc)) {
-                        closeAndThen(Phase.DONE_OR_FAIL);
-                        return Status.RUNNING;
-                    }
-                }
-                TileEntity te = mc.theWorld.getTileEntity(activeHatchPos.x, activeHatchPos.y, activeHatchPos.z);
-                ContainerSlotAdapter slots = ContainerSlotAdapter.inspect(open, station, te);
-                if (!IdleOutputCleanup.matchesWindow(mc, open, activeHatchPos)
-                        || !GtMachineInspector.liveItemBus(mc.theWorld, portOwner(activeHatchPos), activeHatchPos, true)) return changedBus();
+                if (advanceBusClicks(mc, open, slots)) return Status.RUNNING;
+                if (pendingBus != null) return confirmBusTransfer(mc, slots);
                 if (catalystMove != null) return confirmCatalyst(mc, slots);
                 if (stage.recipe.isTreeFarm()) {
                     if (!run.catalystsLoaded.isEmpty()) {
@@ -953,83 +961,57 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
                         phase = Phase.IN_RETRIEVE_CATALYSTS;
                         return Status.RUNNING;
                     }
-                    if (++busSyncWait < 8) return Status.RUNNING;
                     if (slots.machineInputSlots.stream().anyMatch(s -> s != slots.circuitSlot && s.getHasStack())
                             || run.isWorkingInWorld(mc) || run.catalystsToLoad.size() != 1) {
                         failureReason = "树场输入总线非空或正在运行，已停止放入工具 @" + activeHatchPos;
                         return Status.FAILED;
                     }
                 }
-                Slot occupiedSlot = firstLoad ? slots.machineInputSlots.stream()
-                        .filter(s -> s != slots.circuitSlot && s.getHasStack()).findFirst().orElse(null) : null;
-                if (occupiedSlot != null) {
-                    // 刚打开的总线有时先显示上次缓存。同步期间只等，不投料也不移动现有物品。
-                    if (!loggedInputBus && ++busSyncWait < 12) return Status.RUNNING;
-                    occupiedBeforeLoad = true;
-                    ItemStack stack = occupiedSlot.getStack();
-                    failureReason = RtsI18n.zhEn("输入总线已有物品，请核对余料", "Input bus occupied before loading")
-                            + " @" + activeHatchPos + " " + stack.getDisplayName() + " ×" + stack.stackSize;
-                    return Status.FAILED;
+                // 每一条物理总线独立核对，后续总线不能借用第一条的许可。
+                Map<ItemKey, Integer> current = inputContents(slots);
+                if (!MultiblockTransfers.accountedFor(run.loadedBusItems.getOrDefault(activeHatchPos, Map.of()), current)) {
+                    if (busSyncWait < 12) return Status.RUNNING;
+                    if (!run.hasUntouchedInputs() || loadedAnythingThisVisit || circuitSent)
+                        throw hold("输入总线中发现非本工序物品或数量异常，请核对余料 " + current);
+                    occupiedBeforeLoad = RtsConfig.avoidBusyMachines;
+                    return invalidPort("输入总线已有物品，请核对余料 " + current);
                 }
+                if (run.loadedBusItems.containsKey(activeHatchPos))
+                    run.loadedBusItems.put(activeHatchPos, current);
                 if (!loggedInputBus) {
-                    busSyncWait = 0;
                     loggedInputBus = true;
-                    GtnhRtsMod.LOG.info("[Multiblock] Opened Input Bus@{} container={} inputs={} playerSlots={} hasGhost={} curCircuit={} reqCircuit={}",
-                            activeHatchPos, open.getClass().getSimpleName(),
-                            slots.machineInputSlots.size(), slots.playerSlots.size(),
-                            GtCircuitHelper.hasGhostCircuit(open, slots.circuitSlot),
-                            GtCircuitHelper.readCurrentCircuit(open, te, slots.circuitSlot), stage.recipe.requiredCircuit);
+                    GtnhRtsMod.LOG.info("[Multiblock] Input Bus@{} inputs={} reqCircuit={}",
+                            activeHatchPos, slots.machineInputSlots.size(), stage.recipe.requiredCircuit);
                 }
-
-                // 1. 在输入总线上配置虚拟编程电路，并等待服务端回包确认同步生效！
-                if (!stage.recipe.isTreeFarm() && GtCircuitHelper.hasGhostCircuit(open, slots.circuitSlot)) {
-                    int req = stage.recipe.requiredCircuit <= 0 ? -1 : stage.recipe.requiredCircuit;
-                    int cur = GtCircuitHelper.readCurrentCircuit(open, te, slots.circuitSlot);
-                    if (cur != req) {
-                        if (circuitSettle > 0) {
-                            circuitSettle--;
+                if (!stage.recipe.isTreeFarm()) {
+                    switch (circuitState(open, te, slots)) {
+                        case SEND -> {
+                            if (!current.isEmpty() || window.ownerActive(mc))
+                                throw hold("输入总线已有原料或正在加工，无法安全更改电路");
+                            circuitSent = true;
+                            if (!GtCircuitHelper.trySetCircuit(open, slots.circuitSlot, stage.recipe.requiredCircuit))
+                                throw hold("无法确认编程电路设置请求");
                             return Status.RUNNING;
                         }
-                        if (circuitAttempts < 5) {
-                            circuitAttempts++;
-                            if (GtCircuitHelper.trySetCircuit(open, slots.circuitSlot, req)) {
-                                circuitSettle = 8;
-                                return Status.RUNNING;
-                            }
-                        }
-                        if (circuitReopenRetries < 2) {
-                            circuitReopenRetries++;
-                            circuitAttempts = 0;
-                            circuitSettle = 0;
-                            GtnhRtsMod.LOG.warn("[Multiblock] Circuit #{} not confirmed on Input Bus@{} (reopen retry {}/2) — closing & reopening",
-                                    req, activeHatchPos, circuitReopenRetries);
-                            HeadlessContainerHelper.closeServerContainerSafely(mc);
-                            startWalkTo(activeHatchPos, station.displayName + " Input Bus",
-                                    Phase.IN_INPUT_BUS, nextInputBusHint(inputBusIdx));
-                            return Status.RUNNING;
-                        }
-                    } else if (circuitAttempts > 0) {
-                        GtnhRtsMod.LOG.info("[Multiblock] Server confirmed ghost circuit #{} on Input Bus@{}",
-                                cur, activeHatchPos);
+                        case WAIT -> { circuitWait++; return Status.RUNNING; }
+                        case HOLD -> throw hold("未确认编程电路 #" + stage.recipe.requiredCircuit);
+                        case READY -> circuitSent = false;
                     }
                 }
-
-                // 1b. 在装入本轮新配方物料前，先清理该输入总线中残留的任何冲突旧物品！
-                if (!com.gtnhrts.RtsConfig.avoidBusyMachines && mode != Mode.COLLECT_OR_TOPUP && !loadedAnythingThisVisit) {
-                    Slot residualBus = MachineCleanupHelper.findConflictingInputSlot(
-                            slots.machineInputSlots, stage.consumedInputs, stage.requiredTools, slots.circuitSlot);
-                    if (residualBus != null && MachineCleanupHelper.canPlayerReceive(slots, residualBus.getStack())) {
-                        GtnhRtsMod.LOG.info("[Multiblock] Clearing leftover item {}x {} from Input Bus@{} before next craft",
-                                residualBus.getStack().stackSize, residualBus.getStack().getDisplayName(), activeHatchPos);
-                        clicker.enqueueShiftClick(open, residualBus.slotNumber);
+                if (checkingInputBuses) {
+                    if (++inputBusIdx < activeInputBuses.size()) {
+                        closeAndThen(Phase.IN_INPUT_BUS);
                         return Status.RUNNING;
                     }
+                    checkingInputBuses = false;
+                    inputBusIdx = 0;
+                    java.util.Collections.reverse(activeInputBuses);
                 }
 
                 // 2. 放入非消耗催化剂 / 模具
                 for (ItemKey cat : new ArrayList<>(run.catalystsToLoad)) {
                     Slot src = findMatchingPlayerSlot(slots, cat);
-                    Slot dst = findFreeSlot(slots.machineInputSlots, cat);
+                    Slot dst = src == null ? null : findFreeInputBusSlot(slots.machineInputSlots, src.getStack(), 0);
                     if (stage.recipe.isTreeFarm() && (src == null || dst == null
                             || com.gtnhrts.navigation.world.ToolSet1710.isUnusableForCrafting(src.getStack())
                             || !dst.isItemValid(src.getStack()))) {
@@ -1037,7 +1019,8 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
                         return Status.FAILED;
                     }
                     if (src != null && dst != null) {
-                        beginCatalystMove(mc, open, slots, cat, true);
+                        if (!src.canTakeStack(mc.thePlayer)) throw hold("催化剂来源槽不可取");
+                        beginCatalystMove(mc, slots, cat, true, src, dst);
                         clicker.enqueueMoveExact(open, src, dst, 1);
                         return Status.RUNNING;
                     }
@@ -1055,7 +1038,6 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
                     if (src == null || src.getStack() == null) {
                         int mainInvCount = countInPlayerMainInv(mc, key);
                         if (mainInvCount > 0 && busSyncWait < 20) {
-                            busSyncWait++;
                             return Status.RUNNING;
                         }
                         // [FIX-034]：流式多波次投料下，若该固体已至少装入 1 批或本次已有装填进展，先跳过该项继续装填其余固体并在下波补投
@@ -1064,7 +1046,6 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
                         boolean loadedAtLeastOneBatch = (initialSolidNeed - entry.getValue()) >= singleBatchSolid;
                         if (mode == Mode.COLLECT_OR_TOPUP
                                 || (mode == Mode.LOAD_ONLY && (loadedAnythingThisVisit || loadedAtLeastOneBatch))) {
-                            busSyncWait = 0;
                             exhaustedSolidInputsThisVisit.add(key);
                             continue;
                         }
@@ -1073,14 +1054,16 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
                         closeAndThen(Phase.DONE_OR_FAIL);
                         return Status.RUNNING;
                     }
-                    Slot dst = findFreeInputBusSlot(slots.machineInputSlots, key, countOtherUnloadedBusTypes(slots.machineInputSlots, key));
+                    if (!src.canTakeStack(mc.thePlayer)) throw hold("原料来源槽不可取");
+                    Slot dst = findFreeInputBusSlot(slots.machineInputSlots, src.getStack(),
+                            countOtherUnloadedBusTypes(slots.machineInputSlots, key));
                     if (dst == null) {
                         continue; // 当前输入总线对该物品已装满；继续尝试装入配方所需的其他不同输入原料！
                     }
-                    int space = dst.getHasStack()
-                            ? (dst.getStack().getMaxStackSize() - dst.getStack().stackSize)
-                            : src.getStack().getMaxStackSize();
-                    int move = Math.min(need, Math.min(src.getStack().stackSize, Math.max(1, space)));
+                    int space = Math.min(dst.getSlotStackLimit(), src.getStack().getMaxStackSize())
+                            - (dst.getHasStack() ? dst.getStack().stackSize : 0);
+                    int move = Math.min(need, Math.min(src.getStack().stackSize, space));
+                    if (move <= 0) continue;
                     String mismatch = run.smeltingMismatch(src.getStack());
                     if (mismatch != null) {
                         failureReason = mismatch;
@@ -1089,10 +1072,7 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
                     }
                     GtnhRtsMod.LOG.info("[Multiblock] Loading {}x {} into Input Bus@{} (slot {} -> {})",
                             move, key.displayName, activeHatchPos, src.slotNumber, dst.slotNumber);
-                    // FIX-035：累加投入输入总线的固体栈中所含的与主产物等价的目标单位数
-                    pendingBusLoad = new PendingBusLoad(open, key, src.getStack().copy(), move,
-                            ProductionInventory.countSolidIncludingCursor(mc, key));
-                    busSettleTicks = 3;
+                    beginBusTransfer(mc, slots, key, src, dst, move, true);
                     clicker.enqueueMoveExact(open, src, dst, move);
                     return Status.RUNNING;
                 }
@@ -1140,11 +1120,8 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
                     }
                     return Status.RUNNING;
                 }
-                if (!GtMachineInspector.liveFluidHatch(mc.theWorld, portOwner(activeHatchPos), activeHatchPos, true)) {
-                    failureReason = "流体仓或控制器已变化，请重新扫描 @" + activeHatchPos;
-                    return Status.FAILED;
-                }
-                Container open = mc.thePlayer.openContainer;
+                if (++busSyncWait < 6) return Status.RUNNING;
+                Container open = window.container();
                 if (advancePendingFluidClick(mc, open)) {
                     return Status.RUNNING;
                 }
@@ -1152,8 +1129,7 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
                     clicker.tick(mc);
                     return Status.RUNNING;
                 }
-                TileEntity te = mc.theWorld.getTileEntity(activeHatchPos.x, activeHatchPos.y, activeHatchPos.z);
-                ContainerSlotAdapter slots = ContainerSlotAdapter.inspect(open, station, te);
+                ContainerSlotAdapter slots = ContainerSlotAdapter.inspect(open, portOwner(activeHatchPos), window.tile());
                 Map.Entry<ItemKey, Integer> req = fluidLoadQueue.get(fluidLoadIdx);
                 ItemKey fluidKey = req.getKey();
                 int needMb = req.getValue();
@@ -1172,7 +1148,8 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
                         FluidStack cur = fh.getValue();
                         if (cur != null && cur.getFluid() != null && cur.amount > 0
                                 && !cur.getFluid().getName().equalsIgnoreCase(fluidKey.getFluidName())) {
-                            if (com.gtnhrts.RtsConfig.avoidBusyMachines || isFluidNeededByQueue(cur.getFluid().getName())) {
+                            if (RtsConfig.avoidBusyMachines || sharedPort(Port.INPUT_HATCH)
+                                    || window.ownerActive(mc) || isFluidNeededByQueue(cur.getFluid().getName())) {
                                 blockedByQueuedFluid = true;
                                 continue;
                             }
@@ -1245,7 +1222,10 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
                         if (FluidGuiHelper.onlyOversized(slots, fluidKey.getFluidName(), needMb, tank)) {
                             decant = TankDecantAction.select(mc, fluidKey.getFluidName(), needMb,
                                     reserved, activeHatchPos);
-                            if (decant != null) return Status.RUNNING;
+                            if (decant != null) {
+                                window = null;
+                                return Status.RUNNING;
+                            }
                             failureReason = "输入仓 @" + activeHatchPos + " 无法定量注入 " + fluidKey.displayName
                                     + "，请提供不超过 " + needMb + " L 的分装容器" + TankDecantAction.requirements(needMb);
                             closeAndThen(Phase.DONE_OR_FAIL);
@@ -1267,25 +1247,22 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
                         }
                     } else {
                         FluidStack fs = ItemKeyAdapter.getContainedFluid(cellSlot.getStack());
-                        int cellMb = (fs != null && fs.amount > 0) ? fs.amount : 1000;
-                        int stackCount = cellSlot.getStack().stackSize;
-                        // FIX-040：若该槽位内混有受实体预留保护的满单元份额，严格禁用整叠 batchAll 并截断连续点击上限
-                        int[] clickPlan = ProductionJob.FluidContainerReservationPolicy.computePourClickPlan(
-                                stackCount, selectedCell.maxPourableCount, cellMb, needMb);
-                        boolean batchAll = clickPlan[0] != 0;
-                        int burstClicks = Math.max(1, clickPlan[1]);
-                        int estMb = batchAll ? cellMb * stackCount : cellMb * burstClicks;
-                        GtnhRtsMod.LOG.info("[Multiblock] Pouring up to {}L {} into Input Hatch@{} (need {}L, batch={}, burst={})",
-                                estMb, fluidKey.displayName, activeHatchPos, needMb, batchAll, burstClicks);
+                        if (fs == null || fs.amount <= 0 || tank == null || tank.getFluidTank() == null)
+                            throw hold("流体容器或输入仓已变化");
+                        int room = tank.getFluidTank().getCapacity() - tank.getFluidTank().getFluidAmount();
+                        int[] plan = ProductionJob.FluidContainerReservationPolicy.computePourClickPlan(
+                                cellSlot.getStack().stackSize, selectedCell.maxPourableCount, fs.amount, needMb);
+                        if (plan[1] <= 0) throw hold("输入流体容器已预留");
+                        if (room < fs.amount && !ItemKeyAdapter.isPartialFluidContainer(cellSlot.getStack())) {
+                            hatchFullThisPass = true;
+                            return Status.RUNNING;
+                        }
+                        boolean whole = plan[0] != 0 && (long) fs.amount * cellSlot.getStack().stackSize <= room;
                         pendingFluidInputEntry = req;
-                        pendingFluidInputName = fluidKey.getFluidName();
-                        pendingFluidInvBefore = measured == null ? countFluidInPlayerIncludingCursor(mc, pendingFluidInputName)
-                                : measured.carried(mc.thePlayer.inventory.mainInventory, mc.thePlayer.inventory.getItemStack());
-                        pendingFluidTargetSolidBefore = (stage.recipe.primaryOutput != null && !stage.recipe.primaryOutput.isFluid())
-                                ? countSolidTargetIncludingCursor(mc)
-                                : -1;
-                        beginFluidSlotClick(open, cellSlot, tank, batchAll, burstClicks);
-                        loadedAnythingThisVisit = true;
+                        pendingFluid = new MultiblockFluidClick(mc, clicker, window, tank, cellSlot,
+                                fs, null, fs.amount, whole, inputBatchSize(fluidKey));
+                        pendingFluid.bindDose(measured);
+                        measured = null;
                         return Status.RUNNING;
                     }
                 }
@@ -1338,10 +1315,9 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
             }
 
             case WAIT_PROCESSING: {
-                if (!run.isComplete()) updateCollectedDelta(mc);
                 if (run.isComplete()) {
                     if (run.outputBlockedByInventory) return Status.DONE;
-                    if (!finalByproductCheck && stage.recipe.primaryOutput.isFluid() && !outputBuses().isEmpty()
+                    if (!finalByproductCheck && !outputBuses().isEmpty()
                             && run.expectedSolidByproducts().entrySet().stream().anyMatch(
                             e -> run.receivedByproducts.getOrDefault(e.getKey(), 0) < e.getValue())) {
                         finalByproductCheck = true;
@@ -1359,7 +1335,7 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
                     if (!run.catalystsLoaded.isEmpty()) {
                         ItemKey cat = run.catalystsLoaded.get(0);
                         BlockPos3 catBus = run.catalystBuses.get(cat);
-                        if (catBus == null || !station.inputBuses.contains(catBus)) return catalystFailure(cat);
+                        if (catBus == null || !inputBuses().contains(catBus)) return catalystFailure(cat);
                         BlockPos3 reclaimHint = populateReclaimHatchQueue(mc) ? reclaimHatchQueue.get(0) : null;
                         startWalkTo(catBus, station.displayName + " Input Bus", Phase.IN_RETRIEVE_CATALYSTS, reclaimHint);
                         return Status.RUNNING;
@@ -1493,41 +1469,22 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
                     pollCooldown = 40;
                     return Status.RUNNING;
                 }
-                Container open = mc.thePlayer.openContainer;
-                if (!clicker.isIdle() || !clicker.ensureCursorEmpty(mc, open)) {
-                    clicker.tick(mc);
-                    return Status.RUNNING;
-                }
-                TileEntity te = mc.theWorld.getTileEntity(activeHatchPos.x, activeHatchPos.y, activeHatchPos.z);
-                WorldStation owner = portOwner(activeHatchPos);
-                if (owner == null || !IdleOutputCleanup.matchesWindow(mc, open, activeHatchPos)
-                        || !GtMachineInspector.liveItemBus(mc.theWorld, owner, activeHatchPos, false)) return changedBus();
-                ContainerSlotAdapter slots = ContainerSlotAdapter.inspect(open, owner, te);
+                Container open = window.container();
+                if (pendingBus != null) ownerWasActive |= window.ownerActive(mc);
+                ContainerSlotAdapter slots = ContainerSlotAdapter.inspect(open, portOwner(activeHatchPos), window.tile());
+                if (advanceBusClicks(mc, open, slots)) return Status.RUNNING;
                 if (!loggedOutputBus) {
                     if (++busSyncWait < 5 || (busSyncWait < 12 && slots.machineOutputSlots.stream().noneMatch(Slot::getHasStack)))
                         return Status.RUNNING;
-                    if (slots.machineOutputSlots.isEmpty()) return changedBus();
+                    if (slots.machineOutputSlots.isEmpty()) return invalidPort("输出总线槽位已变化");
                     loggedOutputBus = true;
                     int nonEmptyOut = 0;
                     for (Slot os : slots.machineOutputSlots) if (os.getHasStack()) nonEmptyOut++;
                     GtnhRtsMod.LOG.info("[Multiblock] Opened Output Bus@{} outputs={} (nonEmpty={}) playerSlots={}",
                             activeHatchPos, slots.machineOutputSlots.size(), nonEmptyOut, slots.playerSlots.size());
                 }
-                if (groupPickupBefore >= 0) {
-                    if (++groupPickupWait < 4) return Status.RUNNING;
-                    updateCollectedDelta(mc);
-                    if (run.collectedOutput <= groupPickupBefore) {
-                        if (groupPickupWait < 15) return Status.RUNNING;
-                        if (++groupPickupMisses >= 3) {
-                            failureReason = "未确认从共用输出总线取出成品 @" + activeHatchPos;
-                            return Status.FAILED;
-                        }
-                    } else {
-                        groupPickupMisses = 0;
-                    }
-                    groupPickupBefore = -1;
-                }
-                if (stage.recipe.primaryOutput.isFluid()) {
+                if (pendingBus != null) return confirmBusTransfer(mc, slots);
+                if (!run.expectedSolidByproducts().isEmpty()) {
                     Status extra = adjacentOutput.handleByproducts(mc, run, activeHatchPos, open, slots,
                             slots.machineOutputSlots, clicker, false, true);
                     if (extra == Status.FAILED) failureReason = adjacentOutput.failure;
@@ -1536,19 +1493,22 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
                         closeAndThen(Phase.WAIT_PROCESSING);
                         return Status.RUNNING;
                     }
-                } else for (Slot outSlot : slots.machineOutputSlots) {
-                    if (run.parallel != null && run.isComplete()) break;
+                }
+                if (!stage.recipe.primaryOutput.isFluid()) for (Slot outSlot : slots.machineOutputSlots) {
+                    if (run.isComplete()) break;
                     if (outSlot.getHasStack()) {
                         ItemStack outSt = outSlot.getStack();
-                        if (run.parallel != null && !ItemKeyAdapter.stackMatches(outSt, stage.recipe.primaryOutput)) continue;
+                        if (!ItemKeyAdapter.stackMatches(outSt, stage.recipe.primaryOutput)) continue;
                         if (!outSlot.canTakeStack(mc.thePlayer)
                                 || !com.gtnhrts.production.execution.HotItemSafetyHelper.isPlayerProtectedAgainst(mc.thePlayer, outSt)) {
                             failureReason = "输出物品不可取或需要防热、防寒装备 " + outSt.getDisplayName() + " @" + activeHatchPos;
                             return Status.FAILED;
                         }
-                        if (run.parallel != null && !run.canCollectWholeStack(activeHatchPos, outSt.stackSize)) {
-                            failureReason = "共用输出总线中的成品超过本批剩余数量，请核对 @" + activeHatchPos;
-                            return Status.FAILED;
+                        int present = slots.machineOutputSlots.stream().filter(Slot::getHasStack).map(Slot::getStack)
+                                .filter(stack -> ItemKeyAdapter.stackMatches(stack, stage.recipe.primaryOutput))
+                                .mapToInt(stack -> stack.stackSize).sum();
+                        if (!run.canCollectWholeStack(activeHatchPos, present)) {
+                            throw hold("输出总线的成品数量超过本批可收数量，请核对");
                         }
                         Slot dst = findFreeSlotForStack(slots.playerSlots, outSt);
                         if (dst == null) {
@@ -1558,41 +1518,11 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
                             closeAndThen(Phase.WAIT_PROCESSING);
                             return Status.RUNNING;
                         }
-                        if (run.parallel != null) {
-                            groupPickupBefore = run.collectedOutput;
-                            groupPickupWait = 0;
-                        }
-                        int nextAttempts = MachineProcessAction.OutputCollectionPolicy.updatePerSlotShiftAttempts(
-                                lastOutputShiftSlotNumber, outSlot.slotNumber, outputShiftAttempts);
-                        lastOutputShiftSlotNumber = outSlot.slotNumber;
-                        if (nextAttempts <= 2) {
-                            outputShiftAttempts = nextAttempts;
-                            clicker.enqueueShiftClick(open, outSlot.slotNumber);
-                        } else {
-                            ItemStack dstSt = dst.getStack();
-                            int dstCap = Math.min(dst.getSlotStackLimit(), outSt.getMaxStackSize());
-                            int safeMove = MachineProcessAction.OutputCollectionPolicy.computeSafeExactMoveAmount(
-                                    outSt.stackSize, dstSt != null, dstSt != null ? dstSt.stackSize : 0, dstCap);
-                            if (safeMove > 0) {
-                                clicker.enqueueMoveExact(open, outSlot, dst, safeMove);
-                            } else {
-                                clicker.enqueueShiftClick(open, outSlot.slotNumber);
-                            }
-                            outputShiftAttempts = 0;
-                            lastOutputShiftSlotNumber = -1;
-                        }
-                        collectSettleTicks = 2;
-                        ticksSinceProgress = 0;
+                        beginBusTransfer(mc, slots, stage.recipe.primaryOutput, outSlot, null, outSt.stackSize, false);
+                        clicker.enqueueShiftClick(open, outSlot.slotNumber);
                         return Status.RUNNING;
                     }
                 }
-                outputShiftAttempts = 0;
-                lastOutputShiftSlotNumber = -1;
-                if (collectSettleTicks > 0) {
-                    collectSettleTicks--;
-                    return Status.RUNNING;
-                }
-                updateCollectedDelta(mc);
                 if ((!run.isComplete() || finalByproductCheck) && outputBusIdx + 1 < activeOutputBuses.size()) {
                     outputBusIdx++;
                     closeAndThen(Phase.IN_OUTPUT_BUS);
@@ -1608,7 +1538,7 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
             }
 
             case IN_OUTPUT_CHEST: {
-                Status status = adjacentOutput.visit(mc, run, () -> updateCollectedDelta(mc));
+                Status status = adjacentOutput.visit(mc, run, this::recordOutput);
                 if (status == Status.FAILED) failureReason = adjacentOutput.failure;
                 if (status != Status.DONE) return status;
                 if (run.outputBlockedByInventory) return Status.DONE;
@@ -1630,11 +1560,8 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
                     }
                     return Status.RUNNING;
                 }
-                if (!GtMachineInspector.liveFluidHatch(mc.theWorld, portOwner(activeHatchPos), activeHatchPos, false)) {
-                    failureReason = "流体仓或控制器已变化，请重新扫描 @" + activeHatchPos;
-                    return Status.FAILED;
-                }
-                Container open = mc.thePlayer.openContainer;
+                if (++busSyncWait < 6) return Status.RUNNING;
+                Container open = window.container();
                 if (advancePendingFluidClick(mc, open)) {
                     return Status.RUNNING;
                 }
@@ -1642,17 +1569,18 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
                     clicker.tick(mc);
                     return Status.RUNNING;
                 }
-                updateCollectedDelta(mc);
-                TileEntity te = mc.theWorld.getTileEntity(activeHatchPos.x, activeHatchPos.y, activeHatchPos.z);
-                ContainerSlotAdapter slots = ContainerSlotAdapter.inspect(open, station, te);
-                FluidSlotSyncHandler tank = FluidGuiHelper.findOutputTankWith(open, null);
+                ContainerSlotAdapter slots = ContainerSlotAdapter.inspect(open, portOwner(activeHatchPos), window.tile());
                 String targetFluidName = stage.recipe.primaryOutput.isFluid() ? stage.recipe.primaryOutput.getFluidName() : null;
+                FluidSlotSyncHandler tank = FluidGuiHelper.findOutputTankWith(open, targetFluidName);
+                if (tank == null) tank = FluidGuiHelper.findOutputTankWith(open, null);
                 int curTankMb = (tank != null && tank.getValue() != null) ? tank.getValue().amount : 0;
                 if (MultiblockTopUpCollectPolicy.shouldDrainOutputHatchTank(
                         stage.recipe.primaryOutput.isFluid(), run.isComplete(), byproductUnblockPass, drainZeroAttempts, curTankMb)) {
                     FluidStack curOut = tank.getValue();
-                    boolean isTargetFluid = targetFluidName == null
-                            || (curOut.getFluid() != null && curOut.getFluid().getName().equalsIgnoreCase(targetFluidName));
+                    String actual = curOut.getFluid().getName();
+                    boolean isTargetFluid = targetFluidName == null || actual.equalsIgnoreCase(targetFluidName);
+                    int quota = outputFluidLimit(actual);
+                    if (curOut.amount > quota) throw hold("输出仓含超出本批配额的流体 " + actual);
                     if (!isTargetFluid && !byproductUnblockPass) {
                         // 在尚未检查完所有输出仓是否存有 targetFluid 之前，绝不浪费空流体单元去抽非目标副产物流体！
                         // [FIX-038 / BUG-038]：记录任何含有 >0L 异种流体的输出仓（包括 <8000L 的残余 CO2/副产物），以便控制器因异种流体占仓停机时彻底排空解锁！
@@ -1668,10 +1596,9 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
                                 slots, curOut, buildLiveReservedSolidItems(), tank, false);
                         if (emptyCell != null) {
                             int remNeedMb;
-                            if (byproductUnblockPass) {
+                            if (byproductUnblockPass && !isTargetFluid) {
                                 // [FIX-038 / BUG-038]：将占仓异种流体/满仓副产物完整排空至 0L，彻底解除单流体输出仓的异种流体死锁！
                                 remNeedMb = OutputHatchUnblockPolicy.computeUnblockDrainTargetMb(curOut.amount);
-                                loadedAnythingThisVisit = true;
                             } else {
                                 remNeedMb = stage.recipe.primaryOutput.isFluid()
                                         ? Math.max(0, stage.expectedOutputCount - run.collectedOutput)
@@ -1701,7 +1628,6 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
                     collectSettleTicks--;
                     return Status.RUNNING;
                 }
-                updateCollectedDelta(mc);
                 if (byproductUnblockPass) {
                     // 排堵流程将该背压/异种流体输出仓彻底排空（或手头空单元用尽）后返回 WAIT_PROCESSING 继续监控
                     pollCooldown = 50;
@@ -1736,14 +1662,13 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
                     return Status.RUNNING;
                 }
                 ItemKey cat = run.catalystsLoaded.get(0);
-                if (open == null || (catalystMove != null && catalystMove.window() != open)) return catalystFailure(cat);
+                if (open == null) return catalystFailure(cat);
+                if (catalystMove != null) verifyDestination();
                 if (!clicker.isIdle() || !clicker.ensureCursorEmpty(mc, open)) {
                     clicker.tick(mc);
                     return Status.RUNNING;
                 }
-                if (!GtMachineInspector.liveItemBus(mc.theWorld, station, activeHatchPos, true)) return changedBus();
-                TileEntity te = mc.theWorld.getTileEntity(activeHatchPos.x, activeHatchPos.y, activeHatchPos.z);
-                ContainerSlotAdapter slots = ContainerSlotAdapter.inspect(open, station, te);
+                ContainerSlotAdapter slots = ContainerSlotAdapter.inspect(open, portOwner(activeHatchPos), window.tile());
                 if (catalystMove != null) return confirmCatalyst(mc, slots);
                 for (Slot inSlot : slots.machineInputSlots) {
                     if (inSlot.getHasStack() && ItemKeyAdapter.stackMatches(inSlot.getStack(), cat)) {
@@ -1753,7 +1678,9 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
                             closeAndThen(Phase.DONE_OR_FAIL);
                             return Status.RUNNING;
                         }
-                        beginCatalystMove(mc, open, slots, cat, false);
+                        if (!inSlot.canTakeStack(mc.thePlayer) || !HotItemSafetyHelper.isPlayerProtectedAgainst(mc.thePlayer, inSlot.getStack()))
+                            throw hold("无法安全收回催化剂 " + cat.displayName);
+                        beginCatalystMove(mc, slots, cat, false, inSlot, dest);
                         clicker.enqueueMoveExact(open, inSlot, dest, 1);
                         return Status.RUNNING;
                     }
@@ -1773,11 +1700,8 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
                             station.displayName + " Input Hatch (reclaim)", Phase.IN_RECLAIM_INPUT_HATCHES, hint);
                     return Status.RUNNING;
                 }
-                if (!GtMachineInspector.liveFluidHatch(mc.theWorld, portOwner(activeHatchPos), activeHatchPos, true)) {
-                    failureReason = "流体仓或控制器已变化，请重新扫描 @" + activeHatchPos;
-                    return Status.FAILED;
-                }
-                Container open = mc.thePlayer.openContainer;
+                if (++busSyncWait < 6) return Status.RUNNING;
+                Container open = window.container();
                 if (advancePendingFluidClick(mc, open)) {
                     return Status.RUNNING;
                 }
@@ -1785,8 +1709,7 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
                     clicker.tick(mc);
                     return Status.RUNNING;
                 }
-                TileEntity te = mc.theWorld.getTileEntity(activeHatchPos.x, activeHatchPos.y, activeHatchPos.z);
-                ContainerSlotAdapter slots = ContainerSlotAdapter.inspect(open, station, te);
+                ContainerSlotAdapter slots = ContainerSlotAdapter.inspect(open, portOwner(activeHatchPos), window.tile());
                 if (hatchCleanAttempts < 3 && drainZeroAttempts < 3) {
                     for (FluidSlotSyncHandler fh : FluidGuiHelper.findFluidHandlers(open)) {
                         FluidStack cur = fh.getValue();
@@ -1796,7 +1719,7 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
                                 .getOrDefault(name, 0);
                         int poured = run.pouredHatchFluids.getOrDefault(activeHatchPos, java.util.Collections.emptyMap())
                                 .getOrDefault(name, 0);
-                        if (initial == 0 && !ProductionJob.PipedInputFluidPolicy
+                        if (initial == 0 && !window.ownerActive(mc) && !ProductionJob.PipedInputFluidPolicy
                                 .shouldRetainInputTankFluidOnCleanup(cur.amount, initial, poured)) {
                             FluidGuiHelper.DrainFit emptyCell = FluidGuiHelper.findDrainContainer(
                                     slots, cur, buildLiveReservedSolidItems(), fh, true);
@@ -1827,6 +1750,7 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
                     }
                     HeadlessContainerHelper.closeServerContainerSafely(mc);
                 }
+                window = null;
                 phase = afterClosePhase;
                 return Status.RUNNING;
             }
@@ -1843,8 +1767,7 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
         if (run.isWorkingInWorld(mc) || !GtMachineInspector.liveFluidHatch(mc.theWorld, owner, activeHatchPos, false)
                 || !IdleOutputCleanup.matchesWindow(mc, open, activeHatchPos)
                 || (previousFluidWindow != null && previousFluidWindow != open)) {
-            failureReason = "输出仓、窗口或机器运行状态已变化 @" + activeHatchPos;
-            return Status.FAILED;
+            return invalidPort("输出仓、窗口或机器运行状态已变化");
         }
         previousFluidWindow = open;
         if (advancePendingFluidClick(mc, open)) return Status.RUNNING;
@@ -1860,10 +1783,16 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
         // 点击后满容器可能还在鼠标上，等归入物品栏再记恢复基线。
         run.confirmPreviousOutput(mc);
         var handlers = FluidGuiHelper.findFluidHandlers(open);
+        if (handlers.stream().noneMatch(FluidSlotSyncHandler::canDrainSlot)) {
+            return invalidPort("未能核对输出仓的流体槽");
+        }
         for (var tank : handlers) {
             var fluid = tank.getValue();
             if (!tank.canDrainSlot() || fluid == null || fluid.amount <= 0 || fluid.getFluid() == null) continue;
             String name = fluid.getFluid().getName();
+            if (run.externalOutputPorts.contains(activeHatchPos)) {
+                return invalidPort("组外共用输出仓保留了旧液，请先核对归属 " + name);
+            }
             boolean target = stage.recipe.primaryOutput.isFluid()
                     && name.equalsIgnoreCase(stage.recipe.primaryOutput.getFluidName());
             long extraMb = 0;
@@ -1873,8 +1802,9 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
                 }
             }
             // 多仓有可能分装不同流体。非目标液体没有堵住唯一出口时留给原有排堵流程处理。
-            if (!target && extraMb == 0 && (owner.outputHatches.size() > 1 || handlers.size() > 1)) continue;
-            if (!target && extraMb > 0 && tank.getFluidTank() != null
+            if (!target && extraMb == 0 && (sharedPort(Port.OUTPUT_HATCH)
+                    || owner.outputHatches.size() > 1 || handlers.size() > 1)) continue;
+            if (!target && extraMb > 0 && !sharedPort(Port.OUTPUT_HATCH) && tank.getFluidTank() != null
                     && fluid.amount + extraMb <= tank.getFluidTank().getCapacity()) continue;
             TileEntity tile = mc.theWorld.getTileEntity(activeHatchPos.x, activeHatchPos.y, activeHatchPos.z);
             var slots = ContainerSlotAdapter.inspect(open, owner, tile);
@@ -1888,7 +1818,6 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
                 failureReason = "收取原有产液需要防热或防寒装备 @" + activeHatchPos;
                 return Status.FAILED;
             }
-            previousDrainSync = 15;
             run.beforePreviousOutput(mc);
             beginFluidDrainClick(mc, open, fit, tank, fluid, fluid.amount);
             return Status.RUNNING;
@@ -1972,20 +1901,6 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
         }
     }
 
-    /** 统计玩家主背包及鼠标光标中与当前固体主产物匹配的物品总件数（FIX-060）。 */
-    private int countSolidTargetIncludingCursor(Minecraft mc) {
-        if (mc == null || mc.thePlayer == null || stage.recipe.primaryOutput == null
-                || stage.recipe.primaryOutput.isFluid()) {
-            return 0;
-        }
-        int sum = countTargetInPlayerInv(mc);
-        ItemStack cursor = mc.thePlayer.inventory != null ? mc.thePlayer.inventory.getItemStack() : null;
-        if (cursor != null && cursor.stackSize > 0 && ItemKeyAdapter.stackMatches(cursor, stage.recipe.primaryOutput)) {
-            sum += cursor.stackSize;
-        }
-        return sum;
-    }
-
     private Phase afterOutputBuses(Minecraft mc) {
         if (finalByproductCheck) return Phase.WAIT_PROCESSING;
         boolean ctrlActiveAfterBus = run.isWorkingInWorld(mc);
@@ -2019,50 +1934,160 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
         }
     }
 
-    private boolean confirmBusLoad(Minecraft mc) {
-        PendingBusLoad load = pendingBusLoad;
-        pendingBusLoad = null;
-        int after = ProductionInventory.countSolidIncludingCursor(mc, load.key());
-        int accepted = busLoads.record(run.remainingItemsToLoad, load.key(), load.requested(), load.before(), after);
-        if (accepted > 0) {
-            if (run.parallel != null) run.parallel.accepted(activeHatchPos, load.key(), accepted);
-            loadedAnythingThisVisit = true;
-            targetUnitsLoadedAsInputThisVisit += MachineProcessAction.computeTargetUnitsContainedInInputStack(
-                    load.sample(), stage.recipe.primaryOutput, accepted);
+    private MultiblockTransfers.Circuit circuitState(Container open, TileEntity te, ContainerSlotAdapter slots) {
+        return MultiblockTransfers.circuit(stage.recipe.requiredCircuit,
+                GtCircuitHelper.readCurrentCircuit(open, te, slots.circuitSlot),
+                GtCircuitHelper.hasGhostCircuit(open, slots.circuitSlot), circuitSent, circuitWait);
+    }
+
+    private boolean sharedPort(Port kind) {
+        if (kind == Port.OUTPUT_HATCH && run.sharedOutputPorts.contains(activeHatchPos)) return true;
+        WorldStation owner = portOwner(activeHatchPos);
+        if (owner == null || StorageAccessConfig.get().otherBindingCount(owner.pos, activeHatchPos) > 0) return true;
+        if (run.parallel == null) return false;
+        return members().stream().filter(m -> MultiblockTransfers.attached(m, activeHatchPos, kind)).limit(2).count() > 1;
+    }
+
+    private int inputBatchSize(ItemKey key) {
+        int total = stage.consumedInputs.getOrDefault(key, 0);
+        return stage.batches > 0 && total % stage.batches == 0 ? total / stage.batches : 0;
+    }
+
+    private int outputBatchSize(String name) {
+        if (stage.recipe.primaryOutput.isFluid() && name.equalsIgnoreCase(stage.recipe.primaryOutput.getFluidName()))
+            return run.primaryPerBatch();
+        long count = 0;
+        for (var extra : stage.recipe.extraOutputs)
+            if (extra.item.isFluid() && name.equalsIgnoreCase(extra.item.getFluidName())) count += Math.max(0, extra.count);
+        return (int) Math.min(Integer.MAX_VALUE, count);
+    }
+
+    private int outputFluidLimit(String name) {
+        boolean target = stage.recipe.primaryOutput.isFluid() && name.equalsIgnoreCase(stage.recipe.primaryOutput.getFluidName());
+        if (!target && !sharedPort(Port.OUTPUT_HATCH)) return Integer.MAX_VALUE;
+        int maximum = run.maximumOutput(outputBatchSize(name));
+        int received = target ? run.collectedOutput
+                : run.receivedFluidExtras.getOrDefault(name.toLowerCase(java.util.Locale.ROOT), 0);
+        return Math.max(0, maximum - received);
+    }
+
+    private static Map<ItemKey, Integer> inputContents(ContainerSlotAdapter slots) {
+        Map<ItemKey, Integer> current = new java.util.LinkedHashMap<>();
+        for (Slot slot : slots.machineInputSlots) {
+            if (slot != slots.circuitSlot && slot.getHasStack()) {
+                current.merge(ItemKeyAdapter.fromStack(slot.getStack()), slot.getStack().stackSize, Integer::sum);
+            }
         }
-        if (accepted < load.requested()) {
-            GtnhRtsMod.LOG.info("[Multiblock] Input Bus@{} accepted {}/{} {} (remaining {})",
-                    activeHatchPos, accepted, load.requested(), load.key().displayName,
-                    run.remainingItemsToLoad.get(load.key()));
+        return current;
+    }
+
+    private static boolean sameStack(ItemStack item, ItemStack sample) {
+        return item != null && item.isItemEqual(sample) && ItemStack.areItemStackTagsEqual(item, sample);
+    }
+
+    private static int countStack(List<Slot> slots, ItemStack sample) {
+        int total = 0;
+        for (Slot slot : slots) if (sameStack(slot.getStack(), sample)) total += slot.getStack().stackSize;
+        return total;
+    }
+
+    private static int inventoryStack(Minecraft mc, ItemStack sample) {
+        int count = 0;
+        for (var stack : ProductionInventory.slots(mc.thePlayer.inventory.mainInventory))
+            if (sameStack(stack, sample)) count += stack.stackSize;
+        var cursor = mc.thePlayer.inventory.getItemStack();
+        return sameStack(cursor, sample) ? count + cursor.stackSize : count;
+    }
+
+    private void verifyDestination() {
+        if (!clicker.hasQueuedOps()) return;
+        Slot dst = pendingBus != null ? pendingBus.destination() : catalystMove.destination();
+        ItemStack sample = pendingBus != null ? pendingBus.sample() : catalystMove.sample();
+        if (dst != null && (dst.slotNumber < 0 || dst.slotNumber >= window.container().inventorySlots.size()
+                || window.container().inventorySlots.get(dst.slotNumber) != dst
+                || !dst.isItemValid(sample) || (dst.getHasStack() && !sameStack(dst.getStack(), sample)))) {
+            throw hold("搬运目标槽位已改变");
         }
-        if (busLoads.stalled()) {
-            failureReason = com.gtnhrts.client.RtsI18n.zhEn("输入总线连续三次未接收 ", "Input bus rejected 3 transfers of ")
-                    + load.key().displayName + " @" + activeHatchPos;
-            return false;
+    }
+
+    private void beginBusTransfer(Minecraft mc, ContainerSlotAdapter slots, ItemKey key, Slot src,
+                                  Slot dst, int requested, boolean loading) {
+        ItemStack sample = src.getStack().copy();
+        int before = inventoryStack(mc, sample);
+        if (before != countStack(slots.playerSlots, sample)) throw hold("总线窗口中的背包槽位与实际库存不符");
+        var receipt = new MachineTransfer.Solid(mc.thePlayer.inventory,
+                loading ? MachineTransfer.Kind.INPUT : MachineTransfer.Kind.OUTPUT, loading ? dst : src,
+                sample, key, requested, 0);
+        pendingBus = new BusTransfer(key, sample, requested, before,
+                countStack(loading ? slots.machineInputSlots : slots.machineOutputSlots, sample), dst, loading, receipt);
+        ownerWasActive = window.ownerActive(mc);
+        busSettleTicks = 0;
+    }
+
+    private boolean advanceBusClicks(Minecraft mc, Container open, ContainerSlotAdapter slots) {
+        if (pendingBus != null) {
+            var receipt = pendingBus.receipt();
+            if (receipt.machineSlot < 0 || receipt.machineSlot >= open.inventorySlots.size()
+                    || !receipt.matches(slots, open.getSlot(receipt.machineSlot))) throw hold("总线收发槽位已变化");
+            // TaskManager 在两次动作 tick 之间核对了上一批原版事务。
+            receipt.accepted();
+            if (!clicker.isIdle()) {
+                receipt.dispatch(mc, open, clicker);
+                return true;
+            }
         }
+        if (clicker.isIdle() && clicker.ensureCursorEmpty(mc, open)) return false;
+        clicker.tick(mc);
         return true;
     }
 
-    /** 同一次自动访问途中，玩家窗口已核对入账的部分不能再按背包增量计一次。 */
-    public void excludeManualPickup(int count) {
-        if (initialTargetCount >= 0) initialTargetCount += count;
+    private Status confirmBusTransfer(Minecraft mc, ContainerSlotAdapter slots) {
+        if (++busSettleTicks < 4) return Status.RUNNING;
+        var move = pendingBus;
+        int playerNow = inventoryStack(mc, move.sample());
+        int busNow = countStack(move.loading() ? slots.machineInputSlots : slots.machineOutputSlots, move.sample());
+        int direction = move.loading() ? 1 : -1;
+        int transferred = direction * (move.playerBefore() - playerNow);
+        int atBus = direction * (busNow - move.busBefore());
+        int perBatch = move.loading() ? inputBatchSize(move.key()) : stage.recipe.primaryOutputCount;
+        // 自动整理可移动整组，按总线合计核实。若机器在同步前吃料或补货，另需本次原版点击的两端等量证据。
+        var receipt = move.receipt();
+        boolean witnessed = ownerWasActive && receipt.received(mc.thePlayer.inventory,
+                window.container().getSlot(receipt.machineSlot)) == transferred;
+        if (playerNow != countStack(slots.playerSlots, move.sample())
+                || !MultiblockTransfers.matched(move.requested(), transferred, atBus, witnessed, perBatch)) {
+            if (busSettleTicks < MultiblockTransfers.WAIT_TICKS) return Status.RUNNING;
+            throw hold("总线收发未确认 " + move.key().displayName + "，请求 " + move.requested()
+                    + "，背包变化 " + transferred + "，总线变化 " + atBus);
+        }
+        if (move.loading()) {
+            int need = run.remainingItemsToLoad.getOrDefault(move.key(), 0);
+            if (run.parallel != null) need = run.parallel.limit(activeHatchPos, move.key(), need);
+            if (transferred > need) throw hold("投料数量超过本总线配额");
+            var allowed = new java.util.LinkedHashMap<>(run.loadedBusItems.getOrDefault(activeHatchPos, Map.of()));
+            allowed.merge(ItemKeyAdapter.fromStack(move.sample()), transferred, Integer::sum);
+            var current = inputContents(slots);
+            if (!MultiblockTransfers.accountedFor(allowed, current)) throw hold("投料时总线出现其他物品");
+            run.loadedBusItems.put(activeHatchPos, current);
+            busLoads.record(run.remainingItemsToLoad, move.key(), move.requested(), move.playerBefore(), playerNow);
+            if (run.parallel != null) run.parallel.accepted(activeHatchPos, move.key(), transferred);
+            loadedAnythingThisVisit = true;
+        } else {
+            if (!run.canCollectWholeStack(activeHatchPos, transferred)) throw hold("实收超过本批剩余产量");
+            recordOutput(transferred);
+        }
+        pendingBus = null;
+        return Status.RUNNING;
     }
 
-    private void updateCollectedDelta(Minecraft mc) {
-        if (initialTargetCount < 0) return;
-        int cur = countTargetInPlayerInv(mc);
-        // [FIX-035]：扣除本次访问作为输入装入多方块的同目标单位，确保输入与输出同种流体/物品时净收集增量准确
-        int delta = MachineProcessAction.TargetDeltaPolicy.computeVisitCollectedDelta(
-                cur, initialTargetCount, targetUnitsLoadedAsInputThisVisit);
-        if (delta > visitCollected) {
-            run.collectedOutput = (int) Math.min(stage.expectedOutputCount,
-                    (long) run.collectedOutput + (delta - visitCollected));
-            run.everSawActivity = true;
-            visitCollected = delta;
-            run.emptyCollectVisits = 0;
-            run.waitingForCellsVisits = 0;
-            ticksSinceProgress = 0;
-        }
+    private void recordOutput(int received) {
+        if (received <= 0) return;
+        run.collectedOutput = (int) Math.min(Integer.MAX_VALUE, (long) run.collectedOutput + received);
+        visitCollected = (int) Math.min(Integer.MAX_VALUE, (long) visitCollected + received);
+        run.everSawActivity = true;
+        run.emptyCollectVisits = 0;
+        run.waitingForCellsVisits = 0;
+        ticksSinceProgress = 0;
     }
 
     private boolean hasCarryableRemainingItems() {
@@ -2187,12 +2212,6 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
         return true;
     }
 
-    private Status changedBus() {
-        failureReason = RtsI18n.zhEn("总线或控制器已变化，请重新扫描 ", "Bus or controller changed, rescan ")
-                + station.pos + " / " + activeHatchPos;
-        return Status.FAILED;
-    }
-
     private Status catalystFailure(ItemKey key) {
         failureReason = RtsI18n.zhEn("无法确认模具转移，请核对背包和输入总线 ", "Check catalyst in inventory and input bus ")
                 + key.displayName + " @" + activeHatchPos;
@@ -2207,9 +2226,10 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
         return count;
     }
 
-    private void beginCatalystMove(Minecraft mc, Container open, ContainerSlotAdapter slots, ItemKey key, boolean loading) {
-        catalystMove = new CatalystMove(open, key, ProductionInventory.countSolidIncludingCursor(mc, key),
-                busCount(slots, key), loading);
+    private void beginCatalystMove(Minecraft mc, ContainerSlotAdapter slots, ItemKey key, boolean loading,
+                                   Slot source, Slot destination) {
+        catalystMove = new CatalystMove(key, ProductionInventory.countSolidIncludingCursor(mc, key),
+                busCount(slots, key), loading, destination, source.getStack().copy());
         catalystSyncTicks = 0;
     }
 
@@ -2220,8 +2240,14 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
         int delta = move.loading() ? 1 : -1;
         if (busCount(slots, key) - move.busBefore() != delta
                 || move.inventoryBefore() - ProductionInventory.countSolidIncludingCursor(mc, key) != delta) {
-            return catalystSyncTicks < 20 ? Status.RUNNING : catalystFailure(key);
+            if (catalystSyncTicks < MultiblockTransfers.WAIT_TICKS) return Status.RUNNING;
+            throw hold("未能确认催化剂收发 " + key.displayName);
         }
+        var allowed = new java.util.LinkedHashMap<>(run.loadedBusItems.getOrDefault(activeHatchPos, Map.of()));
+        allowed.merge(ItemKeyAdapter.fromStack(move.sample()), delta, Integer::sum);
+        var current = inputContents(slots);
+        if (!MultiblockTransfers.accountedFor(allowed, current)) throw hold("催化剂转移时总线混入其他物品");
+        run.loadedBusItems.put(activeHatchPos, current);
         if (move.loading()) {
             run.catalystsToLoad.remove(key);
             run.catalystsLoaded.add(key);
@@ -2277,213 +2303,63 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
         phase = Phase.CLOSE_SUB;
     }
 
-    private void beginFluidSlotClick(Container open, Slot cellSlot, FluidSlotSyncHandler targetTank, boolean batchFullStack) {
-        beginFluidSlotClick(open, cellSlot, targetTank, batchFullStack, 1);
-    }
-
-    private void beginFluidSlotClick(Container open, Slot cellSlot, FluidSlotSyncHandler targetTank, boolean batchFullStack, int burstClicks) {
-        clicker.enqueueLeftClick(open, cellSlot.slotNumber);
-        pendingFluidTank = targetTank;
-        pendingFluidBatch = batchFullStack;
-        pendingFluidBurstClicks = Math.max(1, burstClicks);
-        fluidStepDelay = 1;
-        fluidCursorWait = 0;
-        pendingPourSentMb = 0;
-        lastPourCursorMb = 0;
-        pourSyncTicks = 12;
-    }
-
     private void beginFluidDrainClick(Minecraft mc, Container open, FluidGuiHelper.DrainFit fit,
-                                      FluidSlotSyncHandler targetTank, FluidStack fluid, int neededMb) {
+                                      FluidSlotSyncHandler tank, FluidStack fluid, int neededMb) {
+        if (!HotItemSafetyHelper.isPlayerProtectedAgainst(mc.thePlayer, fit.filled()))
+            throw hold("收取流体需要防热或防寒装备");
+        int stack = fit.source().getStack().stackSize;
         MachineProcessAction.DrainBatch batch = MachineProcessAction.DrainBatch.plan(fluid.amount, fit.unitMb(),
-                neededMb, fit.source().getStack().stackSize, fit.room(), drainZeroAttempts == 0);
-        if (batch.clicks() == 0) return;
-        pendingDrainTank = targetTank;
-        pendingDrainFluidName = fluid.getFluid().getName();
-        pendingDrainBeforeMb = fluid.amount;
-        pendingDrainInvBefore = countFluidInPlayerIncludingCursor(mc, pendingDrainFluidName);
-        GtnhRtsMod.LOG.info("[Multiblock] Draining {}L {} at {} (need={}L, batch={}, burst={}, room={})",
-                fluid.amount, pendingDrainFluidName, activeHatchPos, neededMb, batch.wholeStack(), batch.clicks(), fit.room());
-        beginFluidSlotClick(open, fit.source(), targetTank, batch.wholeStack(), batch.clicks());
+                neededMb, stack, fit.room(), true);
+        if (batch.clicks() <= 0 || open != window.container()) throw hold("抽液量或窗口已变化");
+        boolean whole = MultiblockTransfers.mayBatchDrain(batch.wholeStack(), stack, fit.room(),
+                fit.unitMb(), fluid.amount, neededMb);
+        int perBatch = phase == Phase.IN_OUTPUT_HATCH ? outputBatchSize(fluid.getFluid().getName()) : 0;
+        pendingFluid = new MultiblockFluidClick(mc, clicker, window, tank, fit.source(),
+                fluid, fit.filled(), fit.unitMb(), whole, perBatch);
     }
 
     private boolean advancePendingFluidClick(Minecraft mc, Container open) {
-        if (pendingFluidTank != null) {
-            if (!clicker.isIdle()) {
-                clicker.tick(mc);
-                return true;
-            }
-            if (fluidStepDelay > 0) {
-                fluidStepDelay--;
-                return true;
-            }
-            ItemStack cursor = mc.thePlayer.inventory.getItemStack();
-            if (cursor == null && fluidCursorWait < 4) {
-                fluidCursorWait++;
-                return true;
-            }
-            if (cursor != null && ((pendingDrainTank != null && !FluidGuiHelper.canDrainInto(pendingDrainTank, cursor))
-                    || (pendingFluidInputEntry != null && (!FluidGuiHelper.canPourFrom(pendingFluidTank, cursor, pendingFluidInputName)
-                    || (measured != null && (!measured.matches(cursor)
-                    || pendingFluidTank.getFluidTank().getCapacity() - pendingFluidTank.getFluidTank().getFluidAmount() < measured.amount)))))) {
-                pendingFluidTank = null;
-                pendingFluidBurstClicks = 0;
-                fluidStepDelay = 3;
-                return true;
-            }
-            if (cursor != null && pendingFluidInputEntry != null) {
-                FluidStack held = ItemKeyAdapter.getContainedFluid(cursor);
-                long cursorMb = (long) held.amount * cursor.stackSize;
-                // 上次点击还没有改变光标时不重复发包。达到仓容或本仓额度后立刻停止。
-                if (lastPourCursorMb > 0 && cursorMb >= lastPourCursorMb && pourSyncTicks-- > 0) return true;
-                if ((lastPourCursorMb == 0 || cursorMb < lastPourCursorMb)
-                        && FluidGuiHelper.clickFluidSlot(pendingFluidTank, pendingFluidBatch)) {
-                    long sent = pendingFluidBatch ? cursorMb : held.amount;
-                    pendingPourSentMb = (int) Math.min(Integer.MAX_VALUE, pendingPourSentMb + sent);
-                    lastPourCursorMb = cursorMb;
-                    pourSyncTicks = 12;
-                    if (!pendingFluidBatch && --pendingFluidBurstClicks > 0 && cursor.stackSize > 1) {
-                        fluidStepDelay = 1;
-                        return true;
-                    }
-                }
-                pendingFluidTank = null;
-                fluidStepDelay = 3;
-                return true;
-            }
-            if (cursor != null) {
-                if (pendingFluidBatch) {
-                    FluidGuiHelper.clickFluidSlot(pendingFluidTank, true);
-                    pendingFluidTank = null;
-                    pendingFluidBurstClicks = 0;
-                    fluidStepDelay = 3;
+        if (pendingFluid == null) return false;
+        if (open != window.container()) throw hold("流体窗口已更换");
+        int amount = pendingFluid.advance(mc, clicker);
+        if (amount == 0) return true;
+        String name = pendingFluid.name();
+        if (pendingFluid.pouring()) {
+            ItemKey input = pendingFluidInputEntry.getKey();
+            int remaining = pendingFluidInputEntry.getValue();
+            int credited = run.parallel != null
+                    ? run.parallel.confirmPour(activeHatchPos, input, remaining, amount)
+                    : Math.min(remaining, amount);
+            if (credited <= 0) throw hold("输入仓配额已变化");
+            remaining -= credited;
+            pendingFluidInputEntry.setValue(remaining);
+            run.lastFluidLoadStoppedByTankFull = false;
+            loadedAnythingThisVisit = true;
+            run.recordPouredInputFluid(name, amount);
+            run.pouredHatchFluids.computeIfAbsent(activeHatchPos, p -> new java.util.LinkedHashMap<>())
+                    .merge(name.toLowerCase(java.util.Locale.ROOT), amount, Integer::sum);
+            if (run.parallel != null && remaining > 0 && run.parallel.limit(activeHatchPos, input, remaining) == 0)
+                hatchFullThisPass = true;
+            pendingFluidInputEntry = null;
+            GtnhRtsMod.LOG.info("[Multiblock] Verified {}L {} poured at {} (credited {}, remaining {})",
+                    amount, name, activeHatchPos, credited, remaining);
+        } else {
+            drainedAnyFluidThisVisit = true;
+            if (phase == Phase.IN_OUTPUT_HATCH) {
+                if (amount > outputFluidLimit(name)) throw hold("实收流体超过本批配额 " + name);
+                drainedMb.merge(name, amount, Math::addExact);
+                if (stage.recipe.primaryOutput.isFluid() && name.equalsIgnoreCase(stage.recipe.primaryOutput.getFluidName())) {
+                    recordOutput(amount);
                 } else {
-                    // 按 tick 节拍限流：每 tick 最多发送 1 个 SYNC_CLICK，确保服务端干净地同步鼠标光标与流体仓状态
-                    FluidGuiHelper.clickFluidSlot(pendingFluidTank, false);
-                    pendingFluidBurstClicks--;
-                    if (pendingFluidBurstClicks <= 0 || cursor.stackSize <= 1) {
-                        pendingFluidTank = null;
-                        pendingFluidBurstClicks = 0;
-                        fluidStepDelay = 3;
-                    } else {
-                        fluidStepDelay = 1;
-                    }
+                    run.receivedFluidExtras.merge(name.toLowerCase(java.util.Locale.ROOT), amount, Math::addExact);
                 }
-            } else {
-                GtnhRtsMod.LOG.warn("[Multiblock] Cursor stayed empty before clicking fluid slot @{}", activeHatchPos);
-                if (pendingDrainTank != null) {
-                    drainZeroAttempts++;
-                    pendingDrainTank = null;
-                    pendingDrainFluidName = null;
-                }
-                pendingFluidTank = null;
-                pendingFluidBurstClicks = 0;
-                fluidStepDelay = 3;
+                run.waitingForCellsVisits = 0;
             }
-            return true;
+            if (phase == Phase.CHECK_OLD_FLUID) run.confirmPreviousOutput(mc);
+            GtnhRtsMod.LOG.info("[Multiblock] Verified {}L {} drained at {}", amount, name, activeHatchPos);
         }
-        if (fluidStepDelay > 0) {
-            fluidStepDelay--;
-            if (fluidStepDelay == 0) {
-                if (pendingFluidInputEntry != null) {
-                    int after = measured == null ? countFluidInPlayerIncludingCursor(mc, pendingFluidInputName)
-                            : measured.carried(mc.thePlayer.inventory.mainInventory, mc.thePlayer.inventory.getItemStack());
-                    int actualPoured = MachineProcessAction.InputTopUpLogic.confirmedPour(
-                            pendingPourSentMb, pendingFluidInvBefore, after, pourSyncTicks--);
-                    boolean flaskReturned = measured == null || measured.receivedEmpty(
-                            mc.thePlayer.inventory.mainInventory, mc.thePlayer.inventory.getItemStack());
-                    if (actualPoured < 0 || (!flaskReturned && pourSyncTicks > 0)) {
-                        fluidStepDelay = 1;
-                        return true;
-                    }
-                    if (measured != null && (!flaskReturned || actualPoured != measured.amount)) {
-                        failureReason = "未确认定量烧瓶投料，已停止，请核对输入仓 @" + activeHatchPos;
-                        pendingFluidInputEntry = null;
-                        closeAndThen(Phase.DONE_OR_FAIL);
-                        return true;
-                    }
-                    measured = null;
-                    if (actualPoured > 0) {
-                        ItemKey input = pendingFluidInputEntry.getKey();
-                        int currentRem = pendingFluidInputEntry.getValue();
-                        int credited = run.parallel != null
-                                ? run.parallel.confirmPour(activeHatchPos, input, currentRem, actualPoured)
-                                : actualPoured;
-                        int rem = Math.max(0, currentRem - credited);
-                        pendingFluidInputEntry.setValue(rem);
-                        run.lastFluidLoadStoppedByTankFull = false;
-                        run.recordPouredInputFluid(pendingFluidInputName, actualPoured);
-                        run.pouredHatchFluids.computeIfAbsent(activeHatchPos, p -> new java.util.LinkedHashMap<>())
-                                .merge(pendingFluidInputName.toLowerCase(java.util.Locale.ROOT), actualPoured, Integer::sum);
-                        if (run.parallel != null) {
-                            if (rem > 0 && run.parallel.limit(activeHatchPos, input, rem) == 0) hatchFullThisPass = true;
-                            com.gtnhrts.FailureLog.event("并联输入仓@" + activeHatchPos + " " + pendingFluidInputName
-                                    + " 实注=" + actualPoured + " 本仓抵扣=" + credited + " 待注入=" + rem
-                                    + " 背包剩余=" + after + " 后续预留=" + run.sharedFluidDemandMb);
-                        }
-                        if (stage.recipe.primaryOutput != null && stage.recipe.primaryOutput.isFluid()
-                                && stage.recipe.primaryOutput.getFluidName().equalsIgnoreCase(pendingFluidInputName)) {
-                            targetUnitsLoadedAsInputThisVisit += actualPoured;
-                        } else if (pendingFluidTargetSolidBefore >= 0
-                                && stage.recipe.primaryOutput != null
-                                && !stage.recipe.primaryOutput.isFluid()) {
-                            int afterSolidTarget = countSolidTargetIncludingCursor(mc);
-                            targetUnitsLoadedAsInputThisVisit += MachineProcessAction.TargetDeltaPolicy
-                                    .computeConsumedSolidTargetOnFluidPour(true, pendingFluidTargetSolidBefore, afterSolidTarget);
-                        }
-                        GtnhRtsMod.LOG.info("[Multiblock] Verified {}L {} poured (remaining {}L)",
-                                actualPoured, pendingFluidInputName, rem);
-                    } else {
-                        hatchFullThisPass = true;
-                        // [FIX-034]：仅当所有活动输入仓均已尝试且满仓无法再倒时，才标记因仓满停倒（等待 300 tick 消耗后再访）
-                        if (fluidHatchOverflowOffset + 1 >= activeInputHatches.size()) {
-                            run.lastFluidLoadStoppedByTankFull = true;
-                        }
-                        GtnhRtsMod.LOG.info("[Multiblock] Input Hatch@{} full for {} (0L poured)",
-                                activeHatchPos, pendingFluidInputName);
-                    }
-                    pendingFluidTargetSolidBefore = -1;
-                    pendingFluidInputEntry = null;
-                    pendingFluidInputName = null;
-                }
-                if (pendingDrainTank != null) {
-                    int afterMb = FluidGuiHelper.getFluidAmountInTank(pendingDrainTank, pendingDrainFluidName);
-                    int afterInvMb = pendingDrainFluidName != null
-                            ? countFluidInPlayerIncludingCursor(mc, pendingDrainFluidName) : pendingDrainInvBefore;
-                    int actualDrained = MultiblockTopUpCollectPolicy.computeVerifiedOutputDrainMb(
-                            pendingDrainBeforeMb, afterMb, pendingDrainInvBefore, afterInvMb);
-                    if (phase == Phase.CHECK_OLD_FLUID && (afterInvMb <= pendingDrainInvBefore
-                            || afterInvMb - pendingDrainInvBefore != pendingDrainBeforeMb - afterMb)) {
-                        if (previousDrainSync-- > 0) {
-                            fluidStepDelay = 1;
-                            return true;
-                        }
-                        drainZeroAttempts = 3;
-                        actualDrained = 0;
-                    }
-                    if (actualDrained > 0) {
-                        drainZeroAttempts = 0;
-                        // 实测多方块输出仓流体减少或玩家背包收到抽出流体，标记本次排液有效并重置空单元等待计数（FIX-029 / FIX-047）
-                        drainedAnyFluidThisVisit = true;
-                        if (phase == Phase.IN_OUTPUT_HATCH && pendingDrainFluidName != null) {
-                            drainedMb.merge(pendingDrainFluidName, actualDrained, Integer::sum);
-                        }
-                        run.waitingForCellsVisits = 0;
-                        GtnhRtsMod.LOG.info("[Multiblock] Verified drained {}L {} from Hatch@{} (tank {} -> {}, invGain={}L)",
-                                actualDrained, pendingDrainFluidName, activeHatchPos,
-                                pendingDrainBeforeMb, afterMb, Math.max(0, afterInvMb - pendingDrainInvBefore));
-                    } else {
-                        drainZeroAttempts++;
-                        GtnhRtsMod.LOG.warn("[Multiblock] Fluid drain yielded 0L for {} at Hatch@{} (attempt {}/3, batch={})",
-                                pendingDrainFluidName, activeHatchPos, drainZeroAttempts, pendingFluidBatch);
-                    }
-                    pendingDrainTank = null;
-                    pendingDrainFluidName = null;
-                }
-            }
-            return true;
-        }
-        return false;
+        pendingFluid = null;
+        return true;
     }
 
     private Status startEnableOrLoading(Minecraft mc) {
@@ -2524,14 +2400,19 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
     }
 
     private Status startLoadingAfterMaintenance(Minecraft mc) {
-        if (stage.recipe.requiredCircuit >= 0 && station.inputBuses.isEmpty()) {
+        if (hasCarryableRemainingItems() && inputBuses().isEmpty()) {
+            return invalidPort("配方需要物品输入总线，未找到可用的实际端口");
+        }
+        if (stage.recipe.requiredCircuit > 0 && inputBuses().isEmpty()) {
             failureReason = station.displayName + " requires an Input Bus to configure Programmed Circuit #" + stage.recipe.requiredCircuit;
             phase = Phase.DONE_OR_FAIL;
             return Status.FAILED;
         }
         refreshOrderedInputPaths(mc);
-        if ((!run.remainingItemsToLoad.isEmpty() || !run.catalystsToLoad.isEmpty() || stage.recipe.requiredCircuit >= 0)
-                && !activeInputBuses.isEmpty()) {
+        if (!activeInputBuses.isEmpty() && (hasCarryableRemainingItems() || !fluidLoadQueue.isEmpty()
+                || stage.recipe.requiredCircuit > 0)) {
+            // 先逐个核对可能参与配方的总线，再从最后打开的总线开始投料。
+            checkingInputBuses = activeInputBuses.size() > 1 && !run.loadedOnce;
             inputBusIdx = 0;
             startWalkTo(activeInputBuses.get(0), station.displayName + " Input Bus #1",
                     Phase.IN_INPUT_BUS, nextInputBusHint(0));
@@ -2597,37 +2478,6 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
         return -1;
     }
 
-    private static int countFluidInPlayerIncludingCursor(Minecraft mc, String fluidName) {
-        int sum = FluidGuiHelper.countFluidInPlayerInventory(mc, fluidName);
-        ItemStack cursor = mc.thePlayer != null ? mc.thePlayer.inventory.getItemStack() : null;
-        if (cursor != null && cursor.stackSize > 0) {
-            FluidStack fs = ItemKeyAdapter.getContainedFluid(cursor);
-            if (fs != null && fs.getFluid() != null && fs.amount > 0
-                    && fs.getFluid().getName().equalsIgnoreCase(fluidName)) {
-                sum = (int) Math.min(Integer.MAX_VALUE, sum + (long) fs.amount * cursor.stackSize);
-            }
-        }
-        return sum;
-    }
-
-    private int countTargetInPlayerInv(Minecraft mc) {
-        ItemKey out = stage.recipe.primaryOutput;
-        if (out.isFluid()) {
-            int sum = FluidGuiHelper.countFluidInPlayerInventory(mc, out.getFluidName());
-            ItemStack cursor = (mc != null && mc.thePlayer != null && mc.thePlayer.inventory != null)
-                    ? mc.thePlayer.inventory.getItemStack() : null;
-            if (cursor != null && cursor.stackSize > 0) {
-                FluidStack fs = ItemKeyAdapter.getContainedFluid(cursor);
-                if (fs != null && fs.getFluid() != null && fs.amount > 0
-                        && fs.getFluid().getName().equalsIgnoreCase(out.getFluidName())) {
-                    sum += fs.amount * cursor.stackSize;
-                }
-            }
-            return sum;
-        }
-        return ProductionInventory.countSolidIncludingCursor(mc, out);
-    }
-
     private static int countInPlayerMainInv(Minecraft mc, ItemKey key) {
         int sum = 0;
         for (ItemStack st : ProductionInventory.slots(mc.thePlayer.inventory.mainInventory)) {
@@ -2663,21 +2513,20 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
         return other + run.catalystsToLoad.size();
     }
 
-    private static Slot findFreeInputBusSlot(List<Slot> targetSlots, ItemKey key, int reserveEmptyForOtherTypes) {
+    private static Slot findFreeInputBusSlot(List<Slot> targetSlots, ItemStack sample, int reserveEmptyForOtherTypes) {
         for (Slot s : targetSlots) {
             ItemStack st = s.getStack();
-            if (st != null && ItemKeyAdapter.stackMatches(st, key) && st.stackSize < st.getMaxStackSize()) {
-                return s;
-            }
+            if (s.isItemValid(sample) && sameStack(st, sample)
+                    && st.stackSize < Math.min(s.getSlotStackLimit(), st.getMaxStackSize())) return s;
         }
         boolean alreadyPresent = false;
         int emptyCount = 0;
         Slot firstEmpty = null;
         for (Slot s : targetSlots) {
-            if (!s.getHasStack()) {
+            if (!s.getHasStack() && s.isItemValid(sample) && s.getSlotStackLimit() > 0) {
                 emptyCount++;
                 if (firstEmpty == null) firstEmpty = s;
-            } else if (ItemKeyAdapter.stackMatches(s.getStack(), key)) {
+            } else if (sameStack(s.getStack(), sample)) {
                 alreadyPresent = true;
             }
         }
@@ -2691,6 +2540,7 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
         Slot empty = null;
         Slot partialAny = null;
         for (Slot s : targetSlots) {
+            if (!s.isItemValid(sample) || s.getSlotStackLimit() <= 0) continue;
             ItemStack cur = s.getStack();
             if (cur == null) {
                 if (empty == null) empty = s;
@@ -2707,19 +2557,6 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
         return empty != null ? empty : partialAny;
     }
 
-    private static Slot findFreeSlot(List<Slot> targetSlots, ItemKey key) {
-        for (Slot s : targetSlots) {
-            ItemStack st = s.getStack();
-            if (st != null && ItemKeyAdapter.stackMatches(st, key) && st.stackSize < st.getMaxStackSize()) {
-                return s;
-            }
-        }
-        for (Slot s : targetSlots) {
-            if (!s.getHasStack()) return s;
-        }
-        return null;
-    }
-
     @Override
     public String diagnosticDetail() {
         return "多方块 " + station.displayName + "@" + station.pos + " recipe=" + stage.recipe.recipeId
@@ -2727,8 +2564,8 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
                 + " 输入总线=" + activeInputBuses + " 输入仓=" + activeInputHatches
                 + " 输出总线=" + activeOutputBuses + " 输出仓=" + activeOutputHatches + " 完工待清=" + run.pendingOutputBuses()
                 + " wait=" + totalWaitTicks + " noProgress=" + ticksSinceProgress
-                + " fluid=" + pendingFluidInputName + " heldBefore=" + pendingFluidInvBefore
-                + " sent=" + pendingPourSentMb + " pourSync=" + pourSyncTicks + " drain=" + pendingDrainFluidName
+                + " fluid=" + pendingFluid + " bus=" + pendingBus + " catalyst=" + catalystMove
+                + " circuitSent=" + circuitSent
                 + " drained=" + drainedMb + " startedCollection=" + outputCollectionStartedThisVisit
                 + (activeWalk != null ? " " + activeWalk.diagnosticDetail() : "");
     }
@@ -2761,10 +2598,8 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
         adjacentOutput.cancel(mc);
         if (activeWalk != null) activeWalk.cancel(mc);
         clicker.clear();
-        pendingBusLoad = null;
-        pendingFluidTank = null;
-        pendingFluidInputEntry = null;
-        pendingFluidInputName = null;
-        HeadlessContainerHelper.closeServerContainerSafely(mc);
+        if (!hasPendingTransfer() && window != null
+                && window.container() == HeadlessContainerHelper.getOpenServerContainer(mc))
+            HeadlessContainerHelper.closeServerContainerSafely(mc);
     }
 }

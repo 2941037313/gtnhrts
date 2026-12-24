@@ -3,6 +3,8 @@ package com.gtnhrts.production.execution;
 import com.gtnhrts.GtnhRtsMod;
 import com.gtnhrts.production.execution.gui.FluidGuiHelper;
 import com.gtnhrts.production.lines.ProductionLine;
+import com.gtnhrts.production.lines.ProductionLineRecipeBridge;
+import com.gtnhrts.production.recipe.ProductionPlan;
 import com.gtnhrts.production.recipe.ItemKey;
 import com.gtnhrts.production.recipe.ItemKeyAdapter;
 import com.gtnhrts.world.BlockPos3;
@@ -13,10 +15,11 @@ import net.minecraft.item.ItemStack;
 
 import java.io.File;
 import java.io.FileInputStream;
-import java.io.FileOutputStream;
 import java.io.InputStreamReader;
-import java.io.OutputStreamWriter;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.StandardCopyOption;
+import java.nio.file.AtomicMoveNotSupportedException;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
@@ -32,7 +35,12 @@ import java.util.Set;
  * 玩家能够干净地恢复任务：自动回收运行中机器内的产物、根据实时背包余量重算剩余目标数量，并仅为未完成部分重新规划。
  */
 public final class JobRecoveryManager {
+    /** 专用产线端口和普通仓库可能位于同一只箱子，恢复模式绝不整箱搬空。 */
+    record Delivery(ItemKey item, int requiredInBag, int quantity, String line) {}
+
     public static final class RecoverySnapshot {
+        final int confirmedOutput;
+        final List<Delivery> pendingDeliveries;
         public final ItemKey target;
         public final int originalCount;
         public final String entryId;
@@ -58,6 +66,16 @@ public final class JobRecoveryManager {
         private RecoverySnapshot(ItemKey target, int originalCount, int baselineInvCount, boolean queueMode,
                                  List<BlockPos3> inFlightMachines, long savedAtMs, Map<String, String> recipePins,
                                  Map<String, String> confirmedRecipes, String entryId) {
+            this(target, originalCount, baselineInvCount, queueMode, inFlightMachines, savedAtMs, recipePins,
+                    confirmedRecipes, entryId, 0, List.of());
+        }
+
+        private RecoverySnapshot(ItemKey target, int originalCount, int baselineInvCount, boolean queueMode,
+                                 List<BlockPos3> inFlightMachines, long savedAtMs, Map<String, String> recipePins,
+                                 Map<String, String> confirmedRecipes, String entryId, int confirmedOutput,
+                                 List<Delivery> pendingDeliveries) {
+            this.confirmedOutput = Math.min(Math.max(0, originalCount), Math.max(0, confirmedOutput));
+            this.pendingDeliveries = List.copyOf(pendingDeliveries);
             this.entryId = entryId;
             this.recipePins = recipePins == null ? null : Collections.unmodifiableMap(new LinkedHashMap<>(recipePins));
             this.confirmedRecipes = Collections.unmodifiableMap(new LinkedHashMap<>(confirmedRecipes));
@@ -79,14 +97,14 @@ public final class JobRecoveryManager {
 
         public RecoverySnapshot bind(String id) {
             return new RecoverySnapshot(target, originalCount, baselineInvCount, queueMode, inFlightMachines,
-                    savedAtMs, recipePins, confirmedRecipes, id);
+                    savedAtMs, recipePins, confirmedRecipes, id, confirmedOutput, pendingDeliveries);
         }
 
         RecoverySnapshot withPreviousOutput(int received) {
             if (received <= 0) return this;
             int baseline = (int) Math.min(Integer.MAX_VALUE, (long) baselineInvCount + received);
             return new RecoverySnapshot(target, originalCount, baseline, queueMode, inFlightMachines, savedAtMs,
-                    recipePins, confirmedRecipes, entryId);
+                    recipePins, confirmedRecipes, entryId, confirmedOutput, pendingDeliveries);
         }
 
         /** 重规划只更新机器清单。初始库存和原订单数量必须始终成对保存。 */
@@ -97,23 +115,90 @@ public final class JobRecoveryManager {
         RecoverySnapshot checkpoint(boolean queueMode, List<BlockPos3> machines, long savedAtMs,
                                             Map<String, String> confirmed) {
             return new RecoverySnapshot(target, originalCount, baselineInvCount, queueMode, machines, savedAtMs,
-                    recipePins, confirmed, entryId);
+                    recipePins, confirmed, entryId, confirmedOutput, pendingDeliveries);
         }
 
         RecoverySnapshot forEntry(int requested, Map<String, String> pins) {
             return new RecoverySnapshot(target, requested, baselineInvCount, queueMode, inFlightMachines, savedAtMs,
-                    pins, confirmedRecipes, entryId);
+                    pins, confirmedRecipes, entryId, confirmedOutput, pendingDeliveries);
         }
 
-        /** 根据玩家当前实时背包持有量计算仍需生产的剩余目标物品数量。 */
+        RecoverySnapshot checkpointJob(Minecraft mc, boolean runningQueue, ProductionJob job) {
+            var runs = job.recoveryRuns();
+            return checkpoint(runningQueue, collectInFlightPositions(runs), System.currentTimeMillis(),
+                    job.getConfirmedRecipes()).withProgress(job.getPlan(), job::isStageCompleted, runs,
+                    item -> countTargetInInventory(mc, item), job.partialCraftItems());
+        }
+
+        RecoverySnapshot withProgress(ProductionPlan plan, java.util.function.IntPredicate completed,
+                                      List<ActiveMachineRun> runs, java.util.function.ToIntFunction<ItemKey> inBag) {
+            return withProgress(plan, completed, runs, inBag, 0);
+        }
+
+        private RecoverySnapshot withProgress(ProductionPlan plan, java.util.function.IntPredicate completed,
+                                              List<ActiveMachineRun> runs, java.util.function.ToIntFunction<ItemKey> inBag,
+                                              int partialCraft) {
+            // 暂存期间工作台工序还未完成，但已确认的批次不能因卸货而丢失。
+            long received = Math.max(0L, (long) originalCount - plan.targetCount) + partialCraft;
+            Map<ItemKey, Integer> outstanding = new LinkedHashMap<>();
+            Map<ItemKey, String> lines = new LinkedHashMap<>();
+            for (var stage : plan.stages) {
+                if (completed.test(stage.stageIndex) && stage.recipe.primaryOutput.matches(target))
+                    received += Math.max(0, stage.expectedOutputCount);
+            }
+            for (var run : runs) {
+                if (run == null || run.checkingOldOutputs || completed.test(run.stage.stageIndex)) continue;
+                var item = run.stage.recipe.primaryOutput;
+                if (item.matches(target)) received += Math.max(0, Math.min(run.collectedOutput, run.stage.expectedOutputCount));
+                if (run.boundLine == null || run.boundLine.mode == ProductionLine.Mode.PASSIVE) continue;
+                int pending = outstandingOutput(run);
+                if (pending <= 0) continue;
+                outstanding.merge(item, pending, JobRecoveryManager::add);
+                lines.merge(item, run.boundLine.name, (a, b) -> a.equals(b) ? a : a + " / " + b);
+            }
+            List<Delivery> deliveries = new ArrayList<>();
+            outstanding.forEach((item, count) -> deliveries.add(new Delivery(item,
+                    add(inBag.applyAsInt(item), count), count, lines.get(item))));
+            return new RecoverySnapshot(target, originalCount, baselineInvCount, queueMode, inFlightMachines, savedAtMs,
+                    recipePins, confirmedRecipes, entryId, (int) Math.max(confirmedOutput, Math.min(originalCount, received)),
+                    deliveries);
+        }
+
+        RecoverySnapshot receivedTarget(int quantity) {
+            if (quantity <= 0) return this;
+            return new RecoverySnapshot(target, originalCount, baselineInvCount, queueMode, inFlightMachines, savedAtMs,
+                    recipePins, confirmedRecipes, entryId, add(confirmedOutput, quantity), pendingDeliveries);
+        }
+
+        RecoverySnapshot afterHarvest(int inventory) {
+            int delivered = confirmedOutput;
+            for (var delivery : pendingDeliveries) {
+                if (delivery.item.matches(target) && inventory >= delivery.requiredInBag)
+                    delivered = add(delivered, delivery.quantity);
+            }
+            return new RecoverySnapshot(target, originalCount, baselineInvCount, queueMode, List.of(), savedAtMs,
+                    recipePins, confirmedRecipes, entryId, Math.max(delivered, originalCount - computeRemaining(inventory)),
+                    List.of());
+        }
+
+        /** 现场实收与已确认进度可能是同一批产物，不能相加。 */
         public int computeRemaining(int currentInvCount) {
-            int produced = Math.max(0, currentInvCount - baselineInvCount);
+            int produced = Math.max(confirmedOutput, Math.max(0, currentInvCount) - baselineInvCount);
             return Math.max(0, originalCount - produced);
+        }
+
+        boolean needsHarvest() {
+            return !inFlightMachines.isEmpty() || !pendingDeliveries.isEmpty();
+        }
+
+        boolean matchesOrder(String id, ItemKey item) {
+            return item != null && target.equals(item) && (entryId == null || entryId.equals(id));
         }
 
         private boolean hasSameProgress(RecoverySnapshot previous) {
             return previous != null && Objects.equals(entryId, previous.entryId) && Objects.equals(target, previous.target)
                     && originalCount == previous.originalCount && baselineInvCount == previous.baselineInvCount
+                    && confirmedOutput == previous.confirmedOutput && pendingDeliveries.equals(previous.pendingDeliveries)
                     && queueMode == previous.queueMode && inFlightMachines.equals(previous.inFlightMachines)
                     && Objects.equals(recipePins, previous.recipePins) && confirmedRecipes.equals(previous.confirmedRecipes);
         }
@@ -124,6 +209,7 @@ public final class JobRecoveryManager {
     private String checkedWorldDimKey = "";
     private boolean diskCheckedForKey;
     private boolean snapshotSavedToDisk;
+    private File lastSnapshotFile;
 
     private JobRecoveryManager() {}
 
@@ -137,6 +223,21 @@ public final class JobRecoveryManager {
         this.checkedWorldDimKey = "";
         this.diskCheckedForKey = false;
         this.snapshotSavedToDisk = false;
+        this.lastSnapshotFile = null;
+    }
+
+    private static int add(int a, int b) {
+        return (int) Math.min(Integer.MAX_VALUE, (long) a + b);
+    }
+
+    static int outstandingOutput(ActiveMachineRun run) {
+        if (run.boundLine == null || run.boundLine.mode == ProductionLine.Mode.PASSIVE
+                || run.hasUntouchedInputs() || run.stage.consumedInputs.isEmpty()) return 0;
+        // 只有整批已投物料可以有待收产物，尚未投出的批次仍由规划器处理。
+        int fed = ProductionLineRecipeBridge.LineExecutionPolicy.computeFullyFedBatches(
+                run.stage.batches, run.stage.consumedInputs, run.remainingItemsToLoad, run.remainingFluidsToLoad);
+        long expected = Math.min(run.stage.expectedOutputCount, (long) fed * run.stage.recipe.primaryOutputCount);
+        return (int) Math.max(0, expected - run.collectedOutput);
     }
 
     public static List<BlockPos3> collectInFlightPositions(List<ActiveMachineRun> runningRuns) {
@@ -144,23 +245,9 @@ public final class JobRecoveryManager {
         if (runningRuns != null) {
             for (ActiveMachineRun r : runningRuns) {
                 if (r == null || r.checkingOldOutputs) continue;
-                if (r.boundLine != null) {
-                    // 被动线没有投料，恢复时由规划器按产物和输出口过滤重新取货，不能整箱清仓。
-                    if (r.boundLine.mode == ProductionLine.Mode.PASSIVE) continue;
-                    boolean addedPort = false;
-                    for (ProductionLine.PortBinding pb : r.boundLine.outputPorts) {
-                        if (pb != null && pb.pos != null && !pb.isAe2()) {
-                            machines.add(pb.pos);
-                            addedPort = true;
-                        }
-                    }
-                    if (!addedPort
-                            && r.boundLine.mode == ProductionLine.Mode.SINGLE_MACHINE_PROXY
-                            && r.assignedStation != null && r.assignedStation.pos != null
-                            && !WorldStation.AE2_WIRELESS_POS.equals(r.assignedStation.pos)) {
-                        machines.add(r.assignedStation.pos);
-                    }
-                } else if (r.assignedStation != null && r.assignedStation.pos != null
+                // 专用产线端口使用订单级的待收清单，不能作为普通机器位置去清仓。
+                if (r.boundLine != null) continue;
+                if (r.assignedStation != null && r.assignedStation.pos != null
                         && !WorldStation.AE2_WIRELESS_POS.equals(r.assignedStation.pos)) {
                     machines.add(r.assignedStation.pos);
                     if (r.parallel != null) {
@@ -181,8 +268,7 @@ public final class JobRecoveryManager {
     }
 
     void saveActiveProgress(Minecraft mc, RecoverySnapshot order, boolean queueMode, ProductionJob job) {
-        saveSnapshotDirect(mc, order.checkpoint(queueMode, collectInFlightPositions(job.recoveryRuns()),
-                System.currentTimeMillis(), job.getConfirmedRecipes()));
+        saveSnapshotDirect(mc, order.checkpointJob(mc, queueMode, job));
     }
 
     public void saveSnapshotDirect(Minecraft mc, RecoverySnapshot snap) {
@@ -195,6 +281,7 @@ public final class JobRecoveryManager {
         this.checkedWorldDimKey = key != null ? key : "";
         this.diskCheckedForKey = true;
         File f = resolveFile(mc, true);
+        lastSnapshotFile = f;
         snapshotSavedToDisk = f != null && tryWriteSnapshot(f, snap);
     }
 
@@ -206,12 +293,35 @@ public final class JobRecoveryManager {
             if (diskCheckedForKey) return null;
         }
         File f = resolveFile(mc, false);
+        lastSnapshotFile = f;
         RecoverySnapshot loaded = (f != null && f.isFile()) ? readSnapshot(f) : null;
         this.checkedWorldDimKey = key;
         this.diskCheckedForKey = true;
         this.memorySnapshot = loaded;
         this.snapshotSavedToDisk = loaded != null;
         return loaded;
+    }
+
+    /** 卸载时 theWorld 可能已经为空或指向下一维度，只能更新同一订单原先的文件。 */
+    void saveBeforeWorldChange(RecoverySnapshot snapshot) {
+        if (snapshot == null || lastSnapshotFile == null || memorySnapshot == null
+                || !Objects.equals(snapshot.entryId, memorySnapshot.entryId)
+                || !snapshot.target.equals(memorySnapshot.target)) return;
+        if (!snapshot.pendingDeliveries.isEmpty()) {
+            // 世界已卸载时背包不可读。不能把待收条件重置成从零开始。
+            List<Delivery> pending = new ArrayList<>();
+            for (Delivery current : snapshot.pendingDeliveries) {
+                int baseline = current.item.matches(snapshot.target) ? snapshot.baselineInvCount : 0;
+                for (Delivery old : memorySnapshot.pendingDeliveries) {
+                    if (old.item.equals(current.item)) baseline = old.requiredInBag - old.quantity;
+                }
+                pending.add(new Delivery(current.item, add(baseline, current.quantity), current.quantity, current.line));
+            }
+            snapshot = new RecoverySnapshot(snapshot.target, snapshot.originalCount, snapshot.baselineInvCount,
+                    snapshot.queueMode, snapshot.inFlightMachines, snapshot.savedAtMs, snapshot.recipePins,
+                    snapshot.confirmedRecipes, snapshot.entryId, snapshot.confirmedOutput, pending);
+        }
+        if (!snapshotSavedToDisk || !snapshot.hasSameProgress(memorySnapshot)) tryWriteSnapshot(lastSnapshotFile, snapshot);
     }
 
     public boolean hasRecoverable(Minecraft mc) {
@@ -245,6 +355,13 @@ public final class JobRecoveryManager {
             return true;
         }
         return false;
+    }
+
+    boolean clearForOrder(Minecraft mc, String entryId, ItemKey target) {
+        RecoverySnapshot saved = load(mc);
+        if (saved == null || !saved.matchesOrder(entryId, target)) return false;
+        clear(mc);
+        return true;
     }
 
     /** 统计玩家当前主背包中匹配的物品数量（流体目标则统计毫桶 mB 数）。 */
@@ -298,6 +415,17 @@ public final class JobRecoveryManager {
         p.setProperty("originalCount", Integer.toString(snap.originalCount));
         p.setProperty("baselineInvCount", Integer.toString(snap.baselineInvCount));
         p.setProperty("queueMode", Boolean.toString(snap.queueMode));
+        p.setProperty("confirmedOutput", Integer.toString(snap.confirmedOutput));
+        p.setProperty("deliveries", Integer.toString(snap.pendingDeliveries.size()));
+        for (int i = 0; i < snap.pendingDeliveries.size(); i++) {
+            Delivery delivery = snap.pendingDeliveries.get(i);
+            String prefix = "delivery." + i + ".";
+            p.setProperty(prefix + "item", delivery.item.canonicalKey());
+            p.setProperty(prefix + "name", delivery.item.displayName);
+            p.setProperty(prefix + "required", Integer.toString(delivery.requiredInBag));
+            p.setProperty(prefix + "quantity", Integer.toString(delivery.quantity));
+            p.setProperty(prefix + "line", delivery.line);
+        }
         p.setProperty("savedAtMs", Long.toString(snap.savedAtMs));
         if (snap.recipePins != null) {
             p.setProperty("hasRecipePins", "true");
@@ -310,12 +438,24 @@ public final class JobRecoveryManager {
             mb.append(pos.x).append(',').append(pos.y).append(',').append(pos.z);
         }
         p.setProperty("inFlightMachines", mb.toString());
-        try (OutputStreamWriter w = new OutputStreamWriter(new FileOutputStream(file), StandardCharsets.UTF_8)) {
-            p.store(w, "GTNH-RTS Interruption Recovery Snapshot");
+        java.nio.file.Path tmp = null;
+        try {
+            var target = file.toPath().toAbsolutePath();
+            tmp = Files.createTempFile(target.getParent(), "job-", ".tmp");
+            try (var w = Files.newBufferedWriter(tmp, StandardCharsets.UTF_8)) {
+                p.store(w, "GTNH-RTS Interruption Recovery Snapshot");
+            }
+            try {
+                Files.move(tmp, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+            } catch (AtomicMoveNotSupportedException unavailable) {
+                Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING);
+            }
             return true;
-        } catch (Throwable t) {
+        } catch (Exception t) {
             GtnhRtsMod.LOG.warn("[JobRecovery] Failed to write recovery snapshot: {}", t.toString());
             return false;
+        } finally {
+            if (tmp != null) try { Files.deleteIfExists(tmp); } catch (Exception ignored) {}
         }
     }
 
@@ -351,8 +491,22 @@ public final class JobRecoveryManager {
                 if (key.startsWith("pin.")) pins.put(key.substring("pin.".length()), p.getProperty(key));
                 if (key.startsWith("confirmed.")) confirmed.put(key.substring("confirmed.".length()), p.getProperty(key));
             }
+            int done = Integer.parseInt(p.getProperty("confirmedOutput", "0"));
+            int count = Integer.parseInt(p.getProperty("deliveries", "0"));
+            if (count < 0 || count > p.size()) return null;
+            List<Delivery> deliveries = new ArrayList<>(count);
+            for (int i = 0; i < count; i++) {
+                String prefix = "delivery." + i + ".";
+                var item = ItemKey.fromCanonicalKey(p.getProperty(prefix + "item"));
+                int required = Integer.parseInt(p.getProperty(prefix + "required"));
+                int quantity = Integer.parseInt(p.getProperty(prefix + "quantity"));
+                if (item == null || required <= 0 || quantity <= 0 || quantity > required) return null;
+                deliveries.add(new Delivery(ItemKey.fromSavedTarget(item.registryId, item.meta,
+                        p.getProperty(prefix + "name", item.displayName)), required, quantity, p.getProperty(prefix + "line", "")));
+            }
             return new RecoverySnapshot(ItemKey.fromSavedTarget(reg, meta, name), orig, base, qMode, machines, savedAt,
-                    Boolean.parseBoolean(p.getProperty("hasRecipePins")) ? pins : null, confirmed, p.getProperty("entryId"));
+                    Boolean.parseBoolean(p.getProperty("hasRecipePins")) ? pins : null, confirmed, p.getProperty("entryId"),
+                    done, deliveries);
         } catch (Throwable t) {
             GtnhRtsMod.LOG.warn("[JobRecovery] Failed to read recovery snapshot: {}", t.toString());
             return null;

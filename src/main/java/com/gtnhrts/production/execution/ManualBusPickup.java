@@ -19,6 +19,8 @@ final class ManualBusPickup {
     private Container window;
     private ActiveMachineRun run;
     private List<Slot> outputs;
+    private BlockPos3 busPos;
+    private net.minecraft.tileentity.TileEntity busTile;
     private Transfer transfer;
 
     record Pickup(ActiveMachineRun run, int count) {}
@@ -30,6 +32,18 @@ final class ManualBusPickup {
         Transfer(int bus, int player) {
             busBefore = bus;
             playerBefore = player;
+        }
+
+        // 先核对整条总线的实际可见数量，再把确认收货量限制在订单余量内。
+        int sampleForRun(ActiveMachineRun run, BlockPos3 pos, int bus, int player) {
+            int visible = Math.max(busBefore, bus);
+            if (visible > 0 && !run.canCollectWholeStack(pos, visible)) {
+                busBefore = bus;
+                playerBefore = player;
+                unmatchedTicks = 0;
+                return 0;
+            }
+            return sample(bus, player, run.stage.expectedOutputCount - run.collectedOutput);
         }
 
         int sample(int bus, int player, int remaining) {
@@ -69,6 +83,8 @@ final class ManualBusPickup {
             window = open;
             run = null;
             outputs = null;
+            busPos = null;
+            busTile = null;
             transfer = null;
             if (open == null) return finished;
         }
@@ -88,9 +104,11 @@ final class ManualBusPickup {
             if (candidate != null) return null;
             candidate = current;
         }
-        if (candidate == null) return null;
+        if (candidate == null || candidate.activeExternalController(mc.theWorld) != null) return null;
         outputs = ContainerSlotAdapter.inspect(open, null, tile).machineOutputSlots;
         if (outputs.isEmpty()) return null;
+        busPos = pos;
+        busTile = tile;
         run = candidate;
         transfer = new Transfer(inBus(), JobRecoveryManager.countTargetInInventory(mc, run.stage.recipe.primaryOutput));
         return null;
@@ -106,10 +124,19 @@ final class ManualBusPickup {
     }
 
     private Pickup sample(Minecraft mc) {
-        if (run == null || mc.thePlayer.inventory.getItemStack() != null) return null;
+        if (run == null || transfer == null) return null;
+        WorldStation station = owner(run, busPos);
+        if (station == null || mc.theWorld == null || busTile.isInvalid()
+                || busTile != mc.theWorld.getTileEntity(busPos.x, busPos.y, busPos.z)
+                || run.activeExternalController(mc.theWorld) != null
+                || !GtMachineInspector.liveItemBus(mc.theWorld, station, busPos, false)) {
+            transfer = null;
+            return null;
+        }
+        if (mc.thePlayer.inventory.getItemStack() != null) return null;
         int bus = inBus();
         int player = JobRecoveryManager.countTargetInInventory(mc, run.stage.recipe.primaryOutput);
-        int credited = transfer.sample(bus, player, run.stage.expectedOutputCount - run.collectedOutput);
+        int credited = transfer.sampleForRun(run, busPos, bus, player);
         return credited > 0 ? new Pickup(run, credited) : null;
     }
 }

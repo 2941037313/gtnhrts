@@ -47,14 +47,35 @@ class StorageRouteScenarioTest {
         assertEquals(RECEIVED, delayed.check(4, 0, 64));
     }
 
-    @Test void retryOnlyWhenNeitherDrawerNorInventoryChanged() {
+    @Test void approachWithoutRepeatingAnUnconfirmedDrawerClick() {
         var log = ItemKey.of("minecraft:log", 0);
         var unchanged = new StorageFetchAction.DrawerWithdrawal(log, 0, 1, 64);
         for (int tick = 1; tick < 16; tick++) assertEquals(WAIT, unchanged.check(0, 1, 64));
-        assertEquals(RETRY, unchanged.check(0, 1, 64));
+        assertEquals(APPROACH, unchanged.check(0, 1, 64));
+        for (int tick = 17; tick < 40; tick++) assertEquals(WAIT, unchanged.check(0, 1, 64));
+        assertEquals(UNCERTAIN, unchanged.check(0, 1, 64));
         var disappeared = new StorageFetchAction.DrawerWithdrawal(log, 0, 1, 1);
         for (int tick = 1; tick < 40; tick++) assertEquals(WAIT, disappeared.check(0, -1, 0));
         assertEquals(UNCERTAIN, disappeared.check(0, -1, 0));
+    }
+
+    @Test void recoveryCreditsOnlyAnEqualSourceDecreaseAndBackpackIncrease() {
+        assertEquals(0, MachineRecoveryHarvestAction.received(16, 0, 4, 4));
+        assertEquals(0, MachineRecoveryHarvestAction.received(16, 16, 4, 20));
+        assertEquals(0, MachineRecoveryHarvestAction.received(16, 8, 4, 20));
+        assertEquals(8, MachineRecoveryHarvestAction.received(16, 8, 4, 12));
+        assertEquals(16, MachineRecoveryHarvestAction.received(16, 0, 4, 20));
+    }
+
+    @Test void tankPickupNeedsExactDeliveryAndMustNotPullExtraCells() {
+        assertFalse(StorageFetchAction.fitsTankRequest(16, 1000, 1000));
+        assertTrue(StorageFetchAction.fitsTankRequest(1, 1000, 1000));
+        assertTrue(StorageFetchAction.fitsTankRequest(2, 1000, 1500));
+        var transfer = new StorageFetchAction.TankPickup(ItemKey.fluid("water"), 5000, 2000, 2);
+        assertFalse(transfer.matches(5000));
+        assertFalse(transfer.matches(6000));
+        assertFalse(transfer.matches(8000));
+        assertTrue(transfer.matches(7000));
     }
 
     @Test void blockedFirstChoiceKeepsOtherPrimaryAndLaterFloorCandidates() {

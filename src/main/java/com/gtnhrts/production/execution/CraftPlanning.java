@@ -30,9 +30,10 @@ final class CraftPlanning {
     static boolean stale(int requested, int live, Map<ItemKey, Integer> before, Map<ItemKey, Integer> now,
                          Map<String, String> pins, Map<String, String> currentPins, ProductionPlan plan, ItemKey cell) {
         if (requested != live || !pins.equals(currentPins)) return true;
-        if (before.equals(now)) return false;
+        if (ItemKey.sameObservedStock(before, now)) return false;
         if (plan == null || (plan.success && plan.stages.isEmpty())) return true;
-        return !new PlanStock(List.of(plan), cell).same(before, now);
+        var demand = new PlanStock(List.of(plan), cell);
+        return demand.hasNewSource(before, now) || !demand.same(before, now);
     }
 
     static CompletableFuture<ProductionPlan> submit(long serial, ItemKey target, int quantity, boolean projection,

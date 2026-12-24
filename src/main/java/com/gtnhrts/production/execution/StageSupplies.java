@@ -20,12 +20,84 @@ import net.minecraft.item.ItemStack;
 import net.minecraft.tileentity.TileEntity;
 import net.minecraft.tileentity.TileEntityFurnace;
 
+import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
 final class StageSupplies {
     private final JobReservations reservations;
+
+    /**
+     * inventory 来自 JobReservations，已扣除用作实物的满容器液量。不要再从容器反推液量。
+     * 同一件库存只能填一个需求。先满足具体变体和指定部件，再满足通配材料。
+     */
+    static Map<ItemKey, Integer> deficits(Map<ItemKey, Integer> inventory, Map<ItemKey, Integer> requirements,
+                                           ProductionPlan.PlannedStage stage) {
+        int uses = stage.recipe.isCraftingRecipe() || stage.recipe.isTreeFarm() ? stage.batches : 0;
+        return deficits(inventory, requirements, stage.requiredTools, uses);
+    }
+
+    private record Need(ItemKey key, int amount, boolean tool) {}
+
+    static int rank(ItemKey key) {
+        if (key.meta == ItemKey.WILDCARD_META) return 2;
+        return key.meta == 0 && !key.registryId.contains("#") ? 1 : 0;
+    }
+
+    static Map<ItemKey, Integer> deficits(Map<ItemKey, Integer> inventory, Map<ItemKey, Integer> requirements,
+                                           Collection<ItemKey> tools, int uses) {
+        var needs = new ArrayList<Need>(requirements.size() + tools.size());
+        for (ItemKey tool : tools) if (tool != null) needs.add(new Need(tool, 1, true));
+        requirements.forEach((key, amount) -> {
+            if (key != null && amount != null && amount > 0) needs.add(new Need(key, amount, false));
+        });
+        needs.sort(Comparator.comparingInt(need -> rank(need.key)));
+        var missing = new LinkedHashMap<ItemKey, Integer>();
+        // 只记录已分走的键，避免为每道工序复制所有 ME 库存。
+        var spent = new LinkedHashMap<ItemKey, Integer>();
+        for (Need need : needs) {
+            int left = need.amount;
+            for (var entry : inventory.entrySet()) {
+                ItemKey actual = entry.getKey();
+                if (actual == null || entry.getValue() == null || !actual.matches(need.key)) continue;
+                if (need.tool && uses > 0 && actual.remainingCraftUses >= 0 && actual.remainingCraftUses < uses)
+                    continue;
+                int taken = spent.getOrDefault(actual, 0);
+                int amount = Math.min(left, entry.getValue() - taken);
+                if (amount <= 0) continue;
+                spent.put(actual, taken + amount);
+                left -= amount;
+                if (left == 0) break;
+            }
+            if (left > 0) missing.merge(need.key, left, StageSupplies::add);
+        }
+        return missing;
+    }
+
+    /** 只收窄本次取料的候选副本。单仓耐久都不够时允许按原路线跨仓补齐。 */
+    static void preferUsableTools(Map<BlockPos3, Map<ItemKey, Integer>> sources, Map<ItemKey, Integer> missing,
+                                  ProductionPlan.PlannedStage stage) {
+        if (stage == null || stage.requiredTools.isEmpty()
+                || !(stage.recipe.isCraftingRecipe() || stage.recipe.isTreeFarm())) return;
+        for (ItemKey tool : stage.requiredTools) {
+            if (!missing.containsKey(tool) || stage.consumedInputs.containsKey(tool)) continue;
+            boolean knownFit = sources.values().stream().anyMatch(items -> items.entrySet().stream()
+                    .anyMatch(entry -> entry.getValue() > 0 && entry.getKey().matches(tool)
+                            && entry.getKey().remainingCraftUses >= stage.batches));
+            if (!knownFit) continue;
+            for (var items : sources.values()) {
+                items.keySet().removeIf(key -> key.matches(tool) && key.remainingCraftUses >= 0
+                        && key.remainingCraftUses < stage.batches && !stage.consumedInputs.containsKey(key));
+            }
+        }
+    }
+
+    static int add(int first, int second) {
+        return (int) Math.min(Integer.MAX_VALUE, (long) first + second);
+    }
 
     StageSupplies(JobReservations reservations) {
         this.reservations = reservations;
@@ -55,7 +127,7 @@ final class StageSupplies {
             } else {
                 int totalForStage = (run.stage != null && run.stage.consumedInputs != null)
                         ? run.stage.consumedInputs.getOrDefault(k, rem) : rem;
-                int singleBatchMin = Math.max(1, (totalForStage + batches - 1) / batches);
+                int singleBatchMin = 1 + (Math.max(1, totalForStage) - 1) / batches;
                 int capped = MultiblockProcessAction.MultiblockTopUpCollectPolicy
                         .computeMultiblockTopUpTargetCarryPerSolidKey(rem, inputBusCount, singleBatchMin);
                 if (capped > 0) {
@@ -67,14 +139,12 @@ final class StageSupplies {
     }
 
     Map<ItemKey, Integer> forCollection(Minecraft mc, ActiveMachineRun run, Map<ItemKey, Integer> inventory) {
-        Map<ItemKey, Integer> deficits = new LinkedHashMap<>();
-        for (Map.Entry<ItemKey, Integer> req : topUpRequirements(run).entrySet()) {
-            int have = StorageCapacity.countMatching(inventory, req.getKey());
-            int needed = FluidContainers.waterCarryRequirement(run.stage, req.getKey(), req.getValue(), run);
-            if (have < needed) {
-                deficits.put(req.getKey(), needed - have);
-            }
+        Map<ItemKey, Integer> pending = new LinkedHashMap<>();
+        for (var req : topUpRequirements(run).entrySet()) {
+            pending.put(req.getKey(), FluidContainers.waterCarryRequirement(run.stage, req.getKey(), req.getValue(), run));
         }
+        Map<ItemKey, Integer> deficits = deficits(inventory, pending,
+                run.usesMachineIo() ? Collections.emptyList() : run.catalystsToLoad, run.stage.recipe.isTreeFarm() ? 1 : 0);
         boolean needsResidualReclaimCell = false;
         for (Map.Entry<ItemKey, Integer> e : run.stage.consumedInputs.entrySet()) {
             if (e.getKey().isFluid() && e.getValue() > 0 && (e.getValue() % 1000 != 0)) {

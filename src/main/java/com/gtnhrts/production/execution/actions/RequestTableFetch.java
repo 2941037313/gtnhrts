@@ -162,6 +162,10 @@ final class RequestTableFetch {
         return true;
     }
 
+    boolean hasPendingTransfer() {
+        return destination != null || clicks.hasQueuedOps() || batch != null && batch.pending();
+    }
+
     int received() { return received; }
     boolean full() { return full; }
     String failure() { return failure; }

@@ -1,10 +1,13 @@
 package com.gtnhrts.production.recipe;
 
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.Predicate;
 
 /**
  * 与 Minecraft 原生 ItemStack/FluidStack 解耦的纯不可变物品或流体标识，
@@ -35,22 +38,23 @@ public final class ItemKey {
     }
 
     /** Count equality alone misses a tool replaced or damaged in place. */
-    public static boolean sameObservedStock(java.util.Map<ItemKey, Integer> current, java.util.Map<ItemKey, Integer> previous) {
-        if (current == previous) return true;
-        if (current == null || !current.equals(previous)) return false;
-        java.util.Map<ItemKey, Integer> uses = null;
-        for (ItemKey key : current.keySet()) {
-            if (key.remainingCraftUses < 0) continue;
-            if (uses == null) uses = new java.util.HashMap<>();
-            uses.put(key, key.remainingCraftUses);
-        }
-        for (ItemKey key : previous.keySet()) {
-            if (key.remainingCraftUses >= 0 && (uses == null || !uses.remove(key, key.remainingCraftUses))) return false;
-        }
-        return uses == null || uses.isEmpty();
+    public static boolean sameObservedStock(Map<ItemKey, Integer> current, Map<ItemKey, Integer> previous) {
+        return current == previous || current != null && current.equals(previous)
+                && observedUses(current, key -> true).equals(observedUses(previous, key -> true));
     }
 
-    public static void mergeStock(java.util.Map<ItemKey, Integer> counts, ItemKey key, int count) {
+    // 耐久不参与配方匹配，但缓存或开工检查需要知道同一件工具还能使用多少次。
+    static Map<ItemKey, Integer> observedUses(Map<ItemKey, Integer> stock, Predicate<ItemKey> relevant) {
+        Map<ItemKey, Integer> uses = null;
+        for (ItemKey key : stock.keySet()) {
+            if (key == null || key.remainingCraftUses < 0 || !relevant.test(key)) continue;
+            if (uses == null) uses = new HashMap<>();
+            uses.put(key, key.remainingCraftUses);
+        }
+        return uses == null ? Collections.emptyMap() : uses;
+    }
+
+    public static void mergeStock(Map<ItemKey, Integer> counts, ItemKey key, int count) {
         if (count <= 0) return;
         int previous = counts.getOrDefault(key, 0);
         if (previous > 0 && key.remainingCraftUses >= 0) {
@@ -60,8 +64,9 @@ public final class ItemKey {
                         (int) Math.min(Integer.MAX_VALUE, (long) existing.remainingCraftUses + key.remainingCraftUses));
                 break;
             }
-            counts.remove(key);
         }
+        // 任意来源未提供总耐久时保持未知。普通 put 会保留第一个相等键上的旧耐久。
+        if (previous > 0) counts.remove(key);
         counts.put(key, (int) Math.min(1_000_000_000L, (long) previous + count));
     }
 

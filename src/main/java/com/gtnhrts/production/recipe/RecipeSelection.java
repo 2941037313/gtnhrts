@@ -94,6 +94,21 @@ final class RecipeSelection {
         }
     }
 
+    /** 只用于打破所有业务优先级相同的平局。GT 和工作台按枚举顺序生成的编号不代表配方身份。 */
+    static int compareStable(CandidateOption left, CandidateOption right) {
+        RecipeStep a = left.recipe;
+        RecipeStep b = right.recipe;
+        if (a == b) return 0;
+        int cmp = a.machineId.compareTo(b.machineId);
+        if (cmp == 0) cmp = a.kind.compareTo(b.kind);
+        if (cmp == 0) cmp = a.primaryOutput.canonicalKey().compareTo(b.primaryOutput.canonicalKey());
+        if (cmp == 0) cmp = Integer.compare(a.requiredCircuit, b.requiredCircuit);
+        if (cmp == 0) cmp = PinnedRecipeSpec.stableRecipeId(a.recipeId).compareTo(PinnedRecipeSpec.stableRecipeId(b.recipeId));
+        if (cmp != 0) return cmp;
+        // 只在同一来源仍无法区分时读取配方自身缓存的内容签名。
+        return a.successfulRouteSignature().compareTo(b.successfulRouteSignature());
+    }
+
     /** 两种炉都能接单才调整顺序。单炉、缺炉温或缺仓室的候选仍按原规则处理。 */
     static void preferIndustrialFurnace(List<CandidateOption> options) {
         boolean industrialAvailable = options.stream().anyMatch(o -> o.station != null

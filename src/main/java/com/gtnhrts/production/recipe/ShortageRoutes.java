@@ -128,10 +128,13 @@ final class ShortageRoutes {
     RecipeTreeNode best(Predicate<RecipeTreeNode> canReproduce) {
         routes.sort(Cost.ORDER);
         Cost first = routes.get(0);
-        if (first.tree.recipe == null || !first.tree.missing || first.unverified > 0 || !first.missingStations.isEmpty()) return first.tree;
+        if (first.tree.recipe == null || !first.tree.missing || first.unverified > 0
+                || first.unavailablePin || !first.missingStations.isEmpty()) return first.tree;
         int checked = 0;
         for (Cost candidate : routes) {
-            if (candidate.unverified > 0 || !candidate.missingStations.isEmpty() || checked++ >= 4) break;
+            if (candidate.unverified > 0 || candidate.unavailablePin || checked >= 4) break;
+            if (!candidate.missingStations.isEmpty()) continue;
+            checked++;
             if (canReproduce.test(candidate.tree)) return candidate.tree;
         }
         return first.tree.unverifiedRoute();
@@ -142,6 +145,7 @@ final class ShortageRoutes {
         static final Comparator<Cost> ORDER = Comparator
                 .comparingInt((Cost cost) -> cost.tree.missing ? 1 : 0)
                 .thenComparingInt(cost -> cost.unverified)
+                .thenComparing(cost -> cost.unavailablePin)
                 // 比较整条路线时也保留缺料诊断的回熔降级。现货和手选路线不受影响。
                 .thenComparing(cost -> cost.unstockedRemelt)
                 .thenComparing(cost -> cost.unknownOrigin)
@@ -166,6 +170,7 @@ final class ShortageRoutes {
         final int backwardSteps;
         final int primitiveFurnaces;
         int unverified;
+        boolean unavailablePin;
         final boolean unstockedRemelt;
         boolean unknownOrigin;
         int missingTier;
@@ -190,6 +195,11 @@ final class ShortageRoutes {
             materials = stockCost;
             for (ProductionPlan.MissingRequirement gap : PlanDiagnostics.collectLeafMissingRequirements(tree)) {
                 if (gap.stationMissing) continue;
+                if (gap.unavailablePin()) {
+                    // 已失效的钉选无法通过补一件中间件解决，也不能占用其他路线的复算名额。
+                    unavailablePin = true;
+                    continue;
+                }
                 // 无矿辞的跨模组零件也可能没有来源。补一件成品不能算作比多采两块矿更便宜。
                 boolean unknown = sources != null && !sources.isReachable(gap.item);
                 if (RawMaterials.canGather(gap.item)) {

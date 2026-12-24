@@ -2,9 +2,8 @@ package com.gtnhrts.compat;
 
 import com.cleanroommc.modularui.screen.ModularContainer;
 import com.cleanroommc.modularui.utils.item.IItemHandler;
-import com.gtnhrts.navigation.world.ToolSet1710;
+import com.gtnhrts.world.StationRegistry;
 import com.gtnhrts.production.recipe.ItemKey;
-import com.gtnhrts.production.recipe.ItemKeyAdapter;
 import gregtech.api.interfaces.tileentity.ICoverable;
 import gregtech.api.modularui2.CoverGuiData;
 import gregtech.common.covers.CoverChest;
@@ -31,9 +30,7 @@ public final class GtItemHolder {
             Map<ItemKey, Integer> items = new LinkedHashMap<>();
             for (int index = 0; index < slots.getSlots(); index++) {
                 ItemStack stack = slots.getStackInSlot(index);
-                if (stack == null || stack.stackSize <= 0 || ToolSet1710.isUnusableForCrafting(stack)) continue;
-                ItemKey key = ItemKeyAdapter.fromStack(stack);
-                if (key != null) items.merge(key, stack.stackSize, Integer::sum);
+                if (stack != null) StationRegistry.addStackAndContainedFluid(items, stack, stack.stackSize);
             }
             if (items.isEmpty()) continue;
             if (result == null) result = new LinkedHashMap<>();

@@ -61,7 +61,7 @@ final class QueuePreviewBatch {
         for (QueueEntry earlier : queue.getEntries()) {
             if (earlier == row) break;
             ProductionPlan plan = planFor.apply(earlier);
-            if (plan != null && plan.success) ProductionQueue.deductBaseResources(stock, plan.baseResourcesUsed);
+            ProductionQueue.reservePlan(stock, plan);
         }
     }
 
@@ -85,7 +85,8 @@ final class QueuePreviewBatch {
     Result finish(ProductionQueue queue, List<ProductionPlan> plans, List<?> context, List<?> liveContext,
                   Map<ItemKey, Integer> plannedStock, Map<ItemKey, Integer> liveStock, PlanStock demand) {
         boolean sameContext = context.equals(liveContext);
-        boolean sameInputs = sameContext && demand.same(plannedStock, liveStock);
+        boolean sameInputs = sameContext && !demand.hasNewSource(plannedStock, liveStock)
+                && demand.same(plannedStock, liveStock);
         Result result = finish(queue, plans, sameInputs);
         if (result == Result.CURRENT || result == Result.SNAPSHOT) {
             this.context = context;

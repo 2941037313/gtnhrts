@@ -1,6 +1,8 @@
 package com.gtnhrts.production.execution.gui;
 
 import com.gtnhrts.RtsConfig;
+import com.gtnhrts.FailureLog;
+import com.gtnhrts.production.execution.actions.PortClickReceipt;
 import com.gtnhrts.production.execution.HeadlessContainerHelper;
 import net.minecraft.client.Minecraft;
 import net.minecraft.inventory.Container;
@@ -47,13 +49,18 @@ public final class GuiClickDriver {
     }
 
     private static final class ClickOp {
+        final Container owner;
         final int windowId;
         final int slotNumber;
         final int mouseButton;
         final int mode;
+        ItemStack slotBefore;
+        boolean checkSlot;
 
-        ClickOp(int windowId, int slotNumber, int mouseButton, int mode) {
-            this.windowId = windowId;
+        ClickOp(Container container, int slotNumber, int mouseButton, int mode) {
+            if (slotNumber < 0) throw new IllegalArgumentException("禁止自动点击窗口外部");
+            this.owner = container;
+            this.windowId = container.windowId;
             this.slotNumber = slotNumber;
             this.mouseButton = mouseButton;
             this.mode = mode;
@@ -62,7 +69,9 @@ public final class GuiClickDriver {
 
     private final Deque<ClickOp> queue = new ArrayDeque<>();
     private int cooldown;
-    private int stuckCursorTicks;
+    private ItemStack expectedCursor;
+    private boolean verifyCursor;
+    private int cursorAttempts;
     private boolean fastBurstEnabled;
 
     public void setFastBurstEnabled(boolean fastBurstEnabled) {
@@ -80,7 +89,9 @@ public final class GuiClickDriver {
     public void clear() {
         queue.clear();
         cooldown = 0;
-        stuckCursorTicks = 0;
+        expectedCursor = null;
+        verifyCursor = false;
+        cursorAttempts = 0;
     }
 
     public void setCooldown(int ticks) {
@@ -143,16 +154,26 @@ public final class GuiClickDriver {
         }
     }
 
+    private void enqueue(ClickOp op) {
+        // Only the first slot has a known pre-state. The rest of a split relies on the
+        // preceding cursor and transaction replies, never on a stale pre-split stack.
+        if (queue.isEmpty()) {
+            op.checkSlot = true;
+            op.slotBefore = ItemStack.copyItemStack(getSlotStack(op.owner, op.slotNumber));
+        }
+        queue.addLast(op);
+    }
+
     public void enqueueLeftClick(Container container, int slotNumber) {
-        queue.addLast(new ClickOp(container.windowId, slotNumber, 0, MODE_PICKUP));
+        enqueue(new ClickOp(container, slotNumber, 0, MODE_PICKUP));
     }
 
     public void enqueueRightClick(Container container, int slotNumber) {
-        queue.addLast(new ClickOp(container.windowId, slotNumber, 1, MODE_PICKUP));
+        enqueue(new ClickOp(container, slotNumber, 1, MODE_PICKUP));
     }
 
     public void enqueueShiftClick(Container container, int slotNumber) {
-        queue.addLast(new ClickOp(container.windowId, slotNumber, 0, MODE_SHIFT_CLICK));
+        enqueue(new ClickOp(container, slotNumber, 0, MODE_SHIFT_CLICK));
     }
 
     /**
@@ -167,6 +188,10 @@ public final class GuiClickDriver {
         int available = srcStack.stackSize;
         int toMove = Math.min(amount, available);
 
+        if (queue.isEmpty()) {
+            verifyCursor = true;
+            expectedCursor = null;
+        }
         if (toMove >= available) {
             // 左键整组拿起并左键放入目标槽位（共 2 次点击）
             enqueueLeftClick(container, srcSlot.slotNumber);
@@ -206,6 +231,10 @@ public final class GuiClickDriver {
         int slotsFillable = Math.min(dstSlots.size(), available / amountPerSlot);
         if (slotsFillable <= 0) return 0;
 
+        if (queue.isEmpty()) {
+            verifyCursor = true;
+            expectedCursor = null;
+        }
         int totalToPlace = slotsFillable * amountPerSlot;
         enqueueLeftClick(container, srcSlot.slotNumber);
         int cursorRem = available;
@@ -242,7 +271,7 @@ public final class GuiClickDriver {
 
         if (mc == null || mc.thePlayer == null || mc.playerController == null
                 || HeadlessContainerHelper.isPlayerOwnedWindow(mc)) {
-            queue.clear();
+            clear();
             return false;
         }
         Container open = mc.thePlayer.openContainer;
@@ -250,11 +279,18 @@ public final class GuiClickDriver {
                 && open != mc.thePlayer.inventoryContainer
                 && (open == null || open.windowId == 0));
         if (!swapToPlayerInv && (open == null || open.windowId != op.windowId)) {
-            // 容器已切换或已关闭；丢弃队列中残留的过期点击指令
-            queue.clear();
+            clear();
+            if (ClickReceipts.dispatching()) throw new ClickReceipts.Hold("窗口编号变化，已取消后续点击");
             return false;
         }
         Container activeContainer = swapToPlayerInv ? mc.thePlayer.inventoryContainer : open;
+        if (op.owner != activeContainer || (op.checkSlot &&
+                !ItemStack.areItemStacksEqual(op.slotBefore, getSlotStack(activeContainer, op.slotNumber))) || (verifyCursor &&
+                !ItemStack.areItemStacksEqual(expectedCursor, mc.thePlayer.inventory.getItemStack()))) {
+            clear();
+            if (ClickReceipts.dispatching()) throw new ClickReceipts.Hold("窗口、来源槽或光标物品已变化，停止剩余点击");
+            return false;
+        }
         ItemStack cursorBefore = mc.thePlayer.inventory.getItemStack();
         boolean cursorBeforeSensitive = isSensitiveStack(cursorBefore);
         ItemStack beforeTarget = (op.mode == MODE_PICKUP) ? getSlotStack(activeContainer, op.slotNumber) : null;
@@ -275,7 +311,7 @@ public final class GuiClickDriver {
             mc.thePlayer.openContainer = mc.thePlayer.inventoryContainer;
         }
         try {
-            mc.playerController.windowClick(op.windowId, op.slotNumber, op.mouseButton, op.mode, mc.thePlayer);
+            dispatch(mc, op);
             if (fastBurstEnabled && !firstOpTouchedSensitive) {
                 // 对安全的无 NBT / 无耐久可堆叠普通物品启用类似 NEI 的快速摆格连点；
                 // 严禁将带 NBT / 带耐久 / 不可堆叠物品的拾取操作卷入同 tick 突发连点！
@@ -293,12 +329,12 @@ public final class GuiClickDriver {
                     if (!CooldownPolicy.canContinueFastBurst(
                             fastBurstEnabled, firstOpTouchedSensitive, curSensitive,
                             burst, MAX_FAST_CRAFT_BURST,
-                            next.windowId == op.windowId, next.mode, next.slotNumber,
+                            next.owner == op.owner && next.windowId == op.windowId, next.mode, next.slotNumber,
                             nextHasStack, nextSensitive)) {
                         break;
                     }
                     queue.pollFirst();
-                    mc.playerController.windowClick(next.windowId, next.slotNumber, next.mouseButton, next.mode, mc.thePlayer);
+                    dispatch(mc, next);
                     burst++;
                 }
             } else if (!firstOpTouchedSensitive && op.mode == MODE_PICKUP && op.mouseButton == 1) {
@@ -306,13 +342,13 @@ public final class GuiClickDriver {
                 int burst = 1;
                 while (burst < MAX_RIGHT_CLICK_BURST) {
                     ClickOp next = queue.peekFirst();
-                    if (next == null || next.windowId != op.windowId
+                    if (next == null || next.owner != op.owner || next.windowId != op.windowId
                             || next.mode != MODE_PICKUP || next.mouseButton != 1
                             || next.slotNumber != op.slotNumber) {
                         break;
                     }
                     queue.pollFirst();
-                    mc.playerController.windowClick(next.windowId, next.slotNumber, next.mouseButton, next.mode, mc.thePlayer);
+                    dispatch(mc, next);
                     burst++;
                 }
             }
@@ -324,6 +360,8 @@ public final class GuiClickDriver {
                 setBogoCanTakeStack(false);
             }
         }
+        verifyCursor = !queue.isEmpty();
+        expectedCursor = verifyCursor ? ItemStack.copyItemStack(mc.thePlayer.inventory.getItemStack()) : null;
         // clickCooldownTicks=1 -> 普通可堆叠物品冷却为 0（满速 20Hz），拿起 IC2 / NBT / 不可堆叠物品后强制等待 4 tick！
         cooldown = CooldownPolicy.computePostClickCooldown(
                 RtsConfig.clickCooldownTicks,
@@ -331,6 +369,47 @@ public final class GuiClickDriver {
                 isPickupFromNonEmptySlot,
                 isNbtOrDamageableOrUnstackable);
         return true;
+    }
+
+    /** Called by the shared inventory helper after it has bound the real player container. */
+    public static void playerClick(Minecraft mc, int slot, int button, int mode) {
+        dispatch(mc, new ClickOp(mc.thePlayer.inventoryContainer, slot, button, mode));
+    }
+
+    private static void dispatch(Minecraft mc, ClickOp op) {
+        // Dedicated port transactions already wait for all replies and reconcile a rejected transfer.
+        if (!ClickReceipts.dispatching() || PortClickReceipt.capturing()) {
+            mc.playerController.windowClick(op.windowId, op.slotNumber, op.mouseButton, op.mode, mc.thePlayer);
+            return;
+        }
+        ClickReceipts receipt = ClickReceipts.live();
+        if (mc.thePlayer.openContainer != op.owner || op.owner.windowId != op.windowId
+                || !receipt.arm(mc.getNetHandler(), op.owner, op.windowId, op.slotNumber, op.mouseButton, op.mode)) {
+            throw new ClickReceipts.Hold("窗口已变化，停止剩余点击");
+        }
+        String before = FailureLog.describe(() -> facts(mc, op));
+        boolean returned = false;
+        try {
+            mc.playerController.windowClick(op.windowId, op.slotNumber, op.mouseButton, op.mode, mc.thePlayer);
+            returned = true;
+        } catch (RuntimeException | LinkageError failure) {
+            FailureLog.record(mc, "点击异常", receipt.detail(), "无法排除点击已生效", failure);
+            throw new ClickReceipts.Hold("窗口点击异常，已停止后续操作");
+        } finally {
+            receipt.finishSend(returned);
+        }
+        FailureLog.event("CLICK_PENDING " + receipt.detail() + " slot=" + op.slotNumber + " mode=" + op.mode
+                + " button=" + op.mouseButton + " before=" + before + " predicted=" + FailureLog.describe(() -> facts(mc, op)));
+        if (!receipt.canContinue()) throw new ClickReceipts.Hold("未能核实本次点击，请检查窗口和物品");
+    }
+
+    private static String facts(Minecraft mc, ClickOp op) {
+        return stack(getSlotStack(op.owner, op.slotNumber)) + "/cursor=" + stack(mc.thePlayer.inventory.getItemStack());
+    }
+
+    private static String stack(ItemStack item) {
+        return item == null ? "-" : net.minecraft.item.Item.getIdFromItem(item.getItem()) + "@"
+                + item.getItemDamage() + "x" + item.stackSize;
     }
 
     private static ItemStack getSlotStack(Container container, int slotNumber) {
@@ -350,48 +429,43 @@ public final class GuiClickDriver {
                 stack.getMaxStackSize());
     }
 
-    /**
-     * 若玩家在 GUI 鼠标光标上仍拿着物品，排入点击指令将其放回玩家背包空槽或可合并槽位。
-     * Bug #117：若玩家背包已 100% 塞满（既无可合并槽位也无空槽），在等待 4 tick 后安全点击窗口外（-999）将其丢出，
-     * 确保任何机器交互动作都绝不会永久死锁卡死！
-     * 若当前鼠标光标本来就为空则返回 true。
-     */
+    /** Never click outside, swap with an unrelated stack or use a protected hotbar slot. */
     public boolean ensureCursorEmpty(Minecraft mc, Container container) {
         if (mc == null || mc.thePlayer == null) return true;
         ItemStack held = mc.thePlayer.inventory.getItemStack();
         if (held == null) {
-            stuckCursorTicks = 0;
+            cursorAttempts = 0;
             return true;
         }
         if (hasQueuedOps()) return false;
-
-        // 优先查找未满的可合并同种物品玩家槽位，其次再选任意空闲玩家槽位
-        Slot emptySlot = null;
-        for (Object obj : container.inventorySlots) {
-            if (!(obj instanceof Slot)) continue;
-            Slot s = (Slot) obj;
-            if (!ContainerSlotAdapter.isPlayerInventorySlot(s)) continue;
-            if (!s.isItemValid(held)) continue;
-            ItemStack st = s.getStack();
-            if (st == null) {
-                if (emptySlot == null) emptySlot = s;
-            } else if (st.isItemEqual(held) && ItemStack.areItemStackTagsEqual(st, held)
-                    && st.stackSize < st.getMaxStackSize()) {
-                stuckCursorTicks = 0;
-                enqueueLeftClick(container, s.slotNumber);
-                return false;
+        Slot destination = cursorDestination(container, held);
+        if (destination == null || ++cursorAttempts > 36) {
+            if (ClickReceipts.dispatching()) {
+                throw new ClickReceipts.Hold("光标物品没有安全落点，请腾出主背包并核对持物");
             }
+            HeadlessContainerHelper.requestPlayerHandoff(mc);
+            return false;
         }
-        if (emptySlot != null) {
-            stuckCursorTicks = 0;
-            enqueueLeftClick(container, emptySlot.slotNumber);
-        } else {
-            stuckCursorTicks++;
-            if (stuckCursorTicks >= 4) {
-                stuckCursorTicks = 0;
-                enqueueLeftClick(container, -999);
-            }
-        }
+        expectedCursor = held.copy();
+        verifyCursor = true;
+        enqueueLeftClick(container, destination.slotNumber);
         return false;
+    }
+
+    public static Slot cursorDestination(Container container, ItemStack held) {
+        Slot empty = null;
+        for (Object obj : container.inventorySlots) {
+            if (!(obj instanceof Slot s) || s.getSlotIndex() < 9 || s.getSlotIndex() >= 36
+                    || !ContainerSlotAdapter.isPlayerInventorySlot(s)
+                    || ContainerSlotAdapter.isExcludedEquipmentSlot(s) || !s.isItemValid(held)) continue;
+            ItemStack st = s.getStack();
+            int limit = Math.min(held.getMaxStackSize(), s.getSlotStackLimit());
+            if (limit <= 0) continue;
+            if (st == null) {
+                if (empty == null) empty = s;
+            } else if (st.isItemEqual(held) && ItemStack.areItemStackTagsEqual(st, held)
+                    && st.stackSize < limit) return s;
+        }
+        return empty;
     }
 }

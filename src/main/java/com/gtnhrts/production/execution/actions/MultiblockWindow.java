@@ -1,0 +1,97 @@
+package com.gtnhrts.production.execution.actions;
+
+import com.cleanroommc.modularui.factory.PosGuiData;
+import com.cleanroommc.modularui.screen.ModularContainer;
+import com.gtnhrts.production.execution.HeadlessContainerHelper;
+import com.gtnhrts.production.execution.actions.MultiblockTransfers.Port;
+import com.gtnhrts.world.BlockPos3;
+import com.gtnhrts.world.GtMachineInspector;
+import com.gtnhrts.world.WorldStation;
+import gregtech.api.interfaces.tileentity.IGregTechTileEntity;
+import gregtech.api.modularui2.CoverGuiData;
+import net.minecraft.client.Minecraft;
+import net.minecraft.inventory.Container;
+import net.minecraft.inventory.Slot;
+import net.minecraft.tileentity.TileEntity;
+
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+/** 开窗时固定物理方块和连接。队列内的每次点击和回执都重新核实，不沿用上次准星。 */
+record MultiblockWindow(Object link, Container container, int number, TileEntity tile,
+                        BlockPos3 pos, Port port, List<WorldStation> members, Map<BlockPos3, Part> parts) {
+    private record Part(TileEntity tile, Object machine, Object facing) {
+        static Part read(TileEntity tile) {
+            if (!(tile instanceof IGregTechTileEntity gt) || tile.isInvalid() || gt.getMetaTileEntity() == null) return null;
+            return new Part(tile, gt.getMetaTileEntity(), gt.getFrontFacing());
+        }
+
+        boolean unchanged(TileEntity current) {
+            return current == tile && !tile.isInvalid() && current instanceof IGregTechTileEntity gt
+                    && gt.getMetaTileEntity() == machine && gt.getFrontFacing() == facing;
+        }
+    }
+
+    static MultiblockWindow capture(Minecraft mc, BlockPos3 pos, Port port, List<WorldStation> members) {
+        Container open = HeadlessContainerHelper.getOpenServerContainer(mc);
+        if (open == null || mc.getNetHandler() == null) return null;
+        var tile = mc.theWorld.getTileEntity(pos.x, pos.y, pos.z);
+        var part = Part.read(tile);
+        if (part == null) return null;
+        Map<BlockPos3, Part> parts = new LinkedHashMap<>();
+        parts.put(pos, part);
+        // 快照中有这个坐标还不够。开窗时按现有扫描规则重新核对控制器的真实端口。
+        for (var member : members) {
+            var p = member.pos;
+            if (port == null ? !p.equals(pos) : !MultiblockTransfers.attached(member, pos, port)) continue;
+            var owner = mc.theWorld.getTileEntity(p.x, p.y, p.z);
+            var current = Part.read(owner);
+            if (current == null) return null;
+            var fresh = GtMachineInspector.inspectTileEntity(mc.theWorld, owner, p);
+            if (fresh == null || fresh.metaTileId != member.metaTileId || !member.machineId.equals(fresh.machineId)
+                    || (port != null && !MultiblockTransfers.attached(fresh, pos, port))) return null;
+            parts.put(p, current);
+        }
+        var result = new MultiblockWindow(mc.getNetHandler(), open, open.windowId, tile, pos, port, members, parts);
+        return result.valid(mc) ? result : null;
+    }
+
+    boolean valid(Minecraft mc) {
+        if (!MultiblockTransfers.sameWindow(link, mc.getNetHandler(), container,
+                HeadlessContainerHelper.getOpenServerContainer(mc), number, container.windowId,
+                HeadlessContainerHelper.isPlayerOwnedWindow(mc)) || !matchesTile()) return false;
+        for (var entry : parts.entrySet()) {
+            var p = entry.getKey();
+            if (!entry.getValue().unchanged(mc.theWorld.getTileEntity(p.x, p.y, p.z))) return false;
+        }
+        if (port == null) return members.stream().anyMatch(member -> member.pos.equals(pos));
+        return MultiblockTransfers.verifiedOwners(members, pos, port, member -> switch (port) {
+            case INPUT_BUS, OUTPUT_BUS -> GtMachineInspector.liveItemBus(mc.theWorld, member, pos, port == Port.INPUT_BUS);
+            case INPUT_HATCH, OUTPUT_HATCH -> GtMachineInspector.liveFluidHatch(mc.theWorld, member, pos, port == Port.INPUT_HATCH);
+        });
+    }
+
+    private boolean matchesTile() {
+        if (container instanceof ModularContainer mui) {
+            return mui.getGuiData() instanceof PosGuiData data && !(data instanceof CoverGuiData)
+                    && tile == data.getTileEntity();
+        }
+        // 旧版库存窗口需能从真实机器槽反查到目标实体。
+        for (Object entry : container.inventorySlots) {
+            if (entry instanceof Slot slot && slot.inventory == tile) return true;
+        }
+        return false;
+    }
+
+    boolean ownerActive(Minecraft mc) {
+        if (port == null) return false;
+        for (WorldStation member : members) {
+            if (!MultiblockTransfers.attached(member, pos, port)) continue;
+            BlockPos3 p = member.pos;
+            if (Boolean.TRUE.equals(GtMachineInspector.observedActivity(
+                    mc.theWorld.getTileEntity(p.x, p.y, p.z), member.metaTileId))) return true;
+        }
+        return false;
+    }
+}

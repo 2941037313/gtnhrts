@@ -117,7 +117,7 @@ public final class RtsKeyHandler {
             }
         }
         if (KEY_STOP_ALL.isPressed()) {
-            // 修复 Bug #15：F6 / KEY_STOP_ALL 切换「暂停 <-> 继续」（按 Shift+F6 执行紧急硬停止/取消！）
+            // 暂停键默认是 P，玩家可改键。按住 Shift 再按该键会取消任务。
             if (net.minecraft.client.gui.GuiScreen.isShiftKeyDown()) {
                 boolean hasQueuedBuildOrDemo = (ProjectionManager.get().isAutoBuildEnabled()
                         && !ProjectionManager.get().isEmpty())

@@ -1,6 +1,8 @@
 package com.gtnhrts.production.execution;
 
 import com.gtnhrts.GtnhRtsMod;
+import com.gtnhrts.production.execution.gui.ClickReceipts;
+import com.gtnhrts.production.execution.gui.GuiClickDriver;
 import com.gtnhrts.building.topdown.client.screen.standalone.BuilderScreen;
 import com.gtnhrts.client.AutoInputGuard;
 import com.gtnhrts.compat.UnifiedStorageBridge;
@@ -82,6 +84,49 @@ public final class HeadlessContainerHelper {
 
     /** 在 RTS 界面内以无头模式运行时当前挂载的隐藏 GuiContainer（若有）。 */
     private static GuiContainer activeHeadlessGui;
+    private static GuiContainer handoff;
+    private static Object handoffPlayer;
+
+    /** Do not close a server window with an unsettled cursor. Show the same GUI instance,
+     * without sending another right-click. Never replace a foreground GUI chosen by the player. */
+    public static void requestPlayerHandoff(Minecraft mc) {
+        if (mc == null || mc.thePlayer == null) return;
+        Container open = mc.thePlayer.openContainer;
+        if (open == null || open == mc.thePlayer.inventoryContainer || open instanceof RtsDummyContainer) return;
+        playerWindows.add(open);
+        if (pendingDeferredCloseContainer == open) {
+            pendingDeferredCloseContainer = null;
+            pendingDeferredCloseTicks = 0;
+        }
+        if (activeHeadlessGui != null && activeHeadlessGui.inventorySlots == open) {
+            handoff = activeHeadlessGui;
+            handoffPlayer = mc.thePlayer;
+            activeHeadlessGui = null;
+        }
+    }
+
+    static void tickPlayerHandoff(Minecraft mc) {
+        if (handoff == null) return;
+        if (mc.thePlayer != handoffPlayer || mc.theWorld == null || mc.thePlayer.openContainer != handoff.inventorySlots
+                || mc.currentScreen == handoff) {
+            handoff = null;
+            handoffPlayer = null;
+        } else if (mc.currentScreen == null && handoff.inventorySlots.windowId != 0) {
+            markManualContainerOpenRequested();
+            mc.displayGuiScreen(handoff);
+            if (mc.currentScreen == handoff) {
+                handoff = null;
+                handoffPlayer = null;
+            }
+        }
+    }
+
+    private static boolean preserveWindow(Minecraft mc) {
+        if (mc.thePlayer.inventory.getItemStack() == null
+                && !ClickReceipts.live().owns(mc.thePlayer.openContainer)) return false;
+        requestPlayerHandoff(mc);
+        return true;
+    }
     /** 自动化停止后被拦截的迟到服务端 Container；待 FML 写入其 windowId 后立即发包关闭。 */
     private static Container pendingDeferredCloseContainer;
     private static int pendingDeferredCloseTicks;
@@ -240,7 +285,7 @@ public final class HeadlessContainerHelper {
             if (activeHeadlessGui != null && activeHeadlessGui.inventorySlots == pending) activeHeadlessGui = null;
             return;
         }
-        if (retainCursorWindow(pending, mc.thePlayer.inventory)) return;
+        if (preserveWindow(mc) || retainCursorWindow(pending, mc.thePlayer.inventory)) return;
         boolean stamped = pending.windowId != 0;
         if (!stamped && --pendingDeferredCloseTicks > 0) {
             return;
@@ -434,18 +479,10 @@ public final class HeadlessContainerHelper {
         closeServerContainerSafely(mc);
         if (isPlayerOwnedWindow(mc)) return false;
 
-        // 安全保护：若此前被打断的点击在玩家鼠标光标上残留了物品，先将其停放到
-        // 空闲背包槽位（仅发 1 个包），待下一 tick 再执行快捷栏交换。
-        if (mc.thePlayer.inventory.getItemStack() != null) {
-            for (int i = 0; i < 36; i++) {
-                if (mc.thePlayer.inventory.mainInventory[i] == null) {
-                    int emptySlot = findPlayerInventoryContainerSlot(mc, i);
-                    if (emptySlot >= 0) {
-                        playerInventoryWindowClick(mc, emptySlot, 0, 0);
-                        return false;
-                    }
-                }
-            }
+        // A hotbar swap cannot establish who owns an interrupted cursor.
+        if (isServerContainerOpen(mc) || mc.thePlayer.inventory.getItemStack() != null) {
+            if (ClickReceipts.dispatching()) throw new ClickReceipts.Hold("快捷栏交换前请先核对窗口与光标物品");
+            return false;
         }
 
         int srcSlot = findPlayerInventoryContainerSlot(mc, mainInvIdx);
@@ -486,13 +523,18 @@ public final class HeadlessContainerHelper {
         if (mc == null || mc.thePlayer == null || mc.playerController == null) return;
         if (isPlayerOwnedWindow(mc)) return;
         Container prev = mc.thePlayer.openContainer;
+        if (slotId < 0 || slotId >= mc.thePlayer.inventoryContainer.inventorySlots.size()
+                || (prev != null && prev != mc.thePlayer.inventoryContainer && prev.windowId != 0)) {
+            if (ClickReceipts.dispatching()) throw new ClickReceipts.Hold("背包窗口或目标格已变化");
+            return;
+        }
         boolean swapped = (prev != mc.thePlayer.inventoryContainer && (prev == null || prev.windowId == 0));
         Boolean prevBogo = setBogoCanTakeStack(true);
         if (swapped) {
             mc.thePlayer.openContainer = mc.thePlayer.inventoryContainer;
         }
         try {
-            mc.playerController.windowClick(mc.thePlayer.inventoryContainer.windowId, slotId, mouseButton, mode, mc.thePlayer);
+            GuiClickDriver.playerClick(mc, slotId, mouseButton, mode);
         } finally {
             if (swapped) {
                 mc.thePlayer.openContainer = prev;
@@ -516,7 +558,7 @@ public final class HeadlessContainerHelper {
             return;
         }
         tickDeferredCleanup(mc);
-        if (isPlayerOwnedWindow(mc)) return;
+        if (isPlayerOwnedWindow(mc) || preserveWindow(mc)) return;
         Container open = mc.thePlayer.openContainer;
         boolean hasServerWindow = open != null
                 && open != mc.thePlayer.inventoryContainer
@@ -578,7 +620,7 @@ public final class HeadlessContainerHelper {
             return;
         }
         tickDeferredCleanup(mc);
-        if (isPlayerOwnedWindow(mc)) return;
+        if (isPlayerOwnedWindow(mc) || preserveWindow(mc)) return;
         Container open = mc.thePlayer.openContainer;
         if (activeHeadlessGui != null && open == activeHeadlessGui.inventorySlots
                 && open != null && open != mc.thePlayer.inventoryContainer && open.windowId != 0) {
@@ -621,7 +663,7 @@ public final class HeadlessContainerHelper {
 
     @SubscribeEvent(priority = EventPriority.HIGHEST)
     public void onGuiOpen(GuiOpenEvent event) {
-        if (event == null) return;
+        if (event == null || (handoff != null && event.gui == handoff)) return;
         Minecraft mc = Minecraft.getMinecraft();
         if (mc == null || mc.thePlayer == null) return;
 

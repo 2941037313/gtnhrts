@@ -74,6 +74,16 @@ class HoloInventoryCacheTest {
     }
 
     @Test
+    void conflictingDoublePositionReportsAreNotCountedAsTwoInventories() throws ReflectiveOperationException {
+        discoverChest();
+        var entries = new LinkedHashMap<Object, Object>();
+        entries.put(new Coord(0, -495, 63, -1020), new NamedData(new ItemStack[27]));
+        entries.put(new Coord(0, -495, 63, -1020), new NamedData(new ItemStack[54]));
+        registry.importHoloInventoryCache(0, null, new HoloInventoryCache(entries, Coord.class, NamedData.class));
+        assertFalse(registry.hasCachedStorage(chest));
+    }
+
+    @Test
     void legacyIntegerPositionStillWorks() throws ReflectiveOperationException {
         discoverChest();
         var cache = new HoloInventoryCache(Map.of(new OldCoord(), new NamedData(new ItemStack[27])),

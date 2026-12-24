@@ -22,7 +22,9 @@ final class ItemHolderStock {
 
     boolean update(BlockPos3 pos, Map<Integer, Map<ItemKey, Integer>> bySide) {
         if (bySide.isEmpty()) return machines.remove(pos) != null;
-        return !bySide.equals(machines.put(pos, bySide));
+        var previous = machines.put(pos, bySide);
+        if (previous == null || !bySide.keySet().equals(previous.keySet())) return true;
+        return bySide.entrySet().stream().anyMatch(e -> !ItemKey.sameObservedStock(e.getValue(), previous.get(e.getKey())));
     }
 
     int findSide(BlockPos3 pos, Map<ItemKey, Integer> wanted, Set<Integer> visited) {
@@ -45,7 +47,7 @@ final class ItemHolderStock {
         if (sides == null) return Map.of();
         Map<ItemKey, Integer> totals = new LinkedHashMap<>();
         for (Map<ItemKey, Integer> items : sides.values()) {
-            items.forEach((item, count) -> totals.merge(item, count, Integer::sum));
+            items.forEach((item, count) -> ItemKey.mergeStock(totals, item, count));
         }
         return totals;
     }

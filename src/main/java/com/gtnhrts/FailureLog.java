@@ -17,23 +17,56 @@ import java.util.ArrayDeque;
 import java.util.LinkedHashMap;
 import java.util.function.Supplier;
 
-/** 只在游戏操作失败时写本地诊断，不依赖整合包的 Log4j 级别或 HUD 的文字长度。 */
+/** 主线程只复制事实，世界与任务时间线、故障快照和旧 failures.log 在同一后台线程写入。 */
 public final class FailureLog {
-    private static Sink sink;
+    private static volatile BlackBox sink;
     private static boolean warned;
 
     private FailureLog() {}
 
     static void configure(Path gameDirectory) {
-        sink = new Sink(gameDirectory.resolve("logs").resolve("gtnhrts"), 8 * 1024 * 1024);
+        if (sink != null) return;
+        var box = new BlackBox(gameDirectory.resolve("logs").resolve("gtnhrts"), 4096,
+                message -> GtnhRtsMod.LOG.warn(message));
+        Runtime.getRuntime().addShutdownHook(new Thread(box::close, "GTNH-RTS diagnostics shutdown"));
+        sink = box;
     }
 
     public static void event(String message) {
-        if (sink != null) sink.event(ZonedDateTime.now(), message);
+        if (sink != null) sink.event(message);
     }
 
     public static void resetSession() {
-        if (sink != null) sink.reset();
+        if (sink != null) sink.endWorld();
+    }
+
+    public static void startSession(int dimension) {
+        if (sink != null) sink.startWorld(dimension);
+    }
+
+    public static void task(String label) {
+        if (sink != null) sink.task(label);
+    }
+
+    private static String snapshot(Minecraft mc) {
+        if (mc == null || mc.thePlayer == null) return "";
+        var player = mc.thePlayer;
+        StringBuilder out = new StringBuilder();
+        for (int i = 0; i < Math.min(36, player.inventory.mainInventory.length); i++)
+            item(out, "bag", i, player.inventory.mainInventory[i]);
+        item(out, "cursor", 0, player.inventory.getItemStack());
+        if (player.openContainer != null) for (Object obj : player.openContainer.inventorySlots) {
+            if (obj instanceof net.minecraft.inventory.Slot slot)
+                item(out, "window", slot.slotNumber, slot.getStack());
+        }
+        return out.toString();
+    }
+
+    private static void item(StringBuilder out, String group, int index, net.minecraft.item.ItemStack stack) {
+        if (stack == null || stack.getItem() == null) return;
+        out.append(group).append('[').append(index).append("]=")
+            .append(net.minecraft.item.Item.itemRegistry.getNameForObject(stack.getItem())).append('@')
+            .append(stack.getItemDamage()).append('x').append(stack.stackSize).append(' ');
     }
 
     public static String describe(Supplier<String> details) {
@@ -70,8 +103,9 @@ public final class FailureLog {
                 error.printStackTrace(new PrintWriter(buffer));
                 trace = buffer.toString();
             }
-            sink.append(ZonedDateTime.now(), type, location, context, reason, trace, details);
-        } catch (IOException | RuntimeException | LinkageError failure) {
+            sink.fault(new BlackBox.Fault(type, location, context, reason, trace,
+                    describe(details), describe(() -> snapshot(mc))));
+        } catch (RuntimeException | LinkageError failure) {
             if (!warned) {
                 warned = true;
                 GtnhRtsMod.LOG.warn("Cannot write GTNH RTS failure log", failure);

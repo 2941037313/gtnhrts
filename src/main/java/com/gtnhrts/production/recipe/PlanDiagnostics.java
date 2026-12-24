@@ -158,6 +158,10 @@ final class PlanDiagnostics {
     }
 
     private static String guidedChoice(RecipeTreeNode node) {
+        // 一个矿辞输入拆为多种材料时，子节点数多于槽位数，不能按下标把它锁成第一种。
+        long slots = node.recipe.inputs.stream()
+                .filter(spec -> !spec.isProgrammedCircuit && (spec.nonConsumed || spec.count > 0)).count();
+        if (slots != node.children.size()) return PinnedRecipeSpec.encodeIndexedChoice(node.recipe);
         List<PinnedRecipeSpec.SlotInput> selected = new ArrayList<>();
         int childIndex = 0;
         for (IngredientSpec spec : IngredientSpec.allocationOrder(node.recipe.inputs)) {

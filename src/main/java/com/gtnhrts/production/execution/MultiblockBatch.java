@@ -40,12 +40,14 @@ public final class MultiblockBatch {
     }
 
     static boolean sameFeeds(WorldStation first, WorldStation other) {
-        return !first.inputBuses.isEmpty()
+        return (!first.inputBuses.isEmpty() || !first.inputHatches.isEmpty())
                 && new LinkedHashSet<>(first.inputBuses).equals(new LinkedHashSet<>(other.inputBuses))
                 && new LinkedHashSet<>(first.inputHatches).equals(new LinkedHashSet<>(other.inputHatches));
     }
 
     MultiblockBatch(ProductionPlan.PlannedStage stage, List<WorldStation> machines) {
+        if (machines.isEmpty() || machines.stream().map(m -> m.pos).distinct().count() != machines.size())
+            throw new IllegalArgumentException("批次中控制器重复或缺失");
         members = List.copyOf(machines);
         var inputs = new LinkedHashSet<BlockPos3>();
         var itemOutputs = new LinkedHashSet<BlockPos3>();
@@ -144,8 +146,9 @@ public final class MultiblockBatch {
 
     /** 概率产物的本地补单沿用原总线和基线，从主控继续投料。 */
     void retry(Map<ItemKey, Integer> extra) {
+        spareFeedMb = 0;
         var budget = remaining.get(members.get(0).pos);
-        extra.forEach((key, amount) -> budget.merge(key, amount, Integer::sum));
+        extra.forEach((key, amount) -> budget.merge(key, amount, Math::addExact));
     }
 
     private boolean feeds(WorldStation member, BlockPos3 port, ItemKey key) {
@@ -157,10 +160,12 @@ public final class MultiblockBatch {
         for (WorldStation member : members) {
             if (feeds(member, port, key)) amount += remaining.get(member.pos).getOrDefault(key, 0);
         }
-        return Math.min(amount, totalRemaining);
+        return Math.max(0, Math.min(amount, totalRemaining));
     }
 
     public void accepted(BlockPos3 port, ItemKey key, int amount) {
+        if (amount < 0 || amount > limit(port, key, Integer.MAX_VALUE))
+            throw new com.gtnhrts.production.execution.gui.ClickReceipts.Hold("总线或仓室实收超过本批配额 @" + port);
         for (WorldStation member : members) {
             if (amount <= 0) return;
             if (!feeds(member, port, key)) continue;

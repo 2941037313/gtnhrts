@@ -19,7 +19,7 @@
   - 对 GT 要求精确 NBT 的已登记带标签物品核对标签。自定义工作台配方需有静态产物、可识别的材料和明确布局。工作台工具按库存中可读的剩余耐久估算，执行时仍需核对实际工具。
   - 匠魂熔液订单按可用冶炼炉内的存量计数。焦炉剩余不足一桶的杂酚油需要能部分装液的容器。共墙机器独立进液时，如果无法按整单元分配，会减少同时进料的控制器数量。
   - 排队列表按存档或服务器保存到游戏实例的 `config/gtnhrts/queues/<世界标识>.json`，包含数量、顺序、手选配方和工具升级选择。重进后保留队列，启动时重新核对库存和剩余任务。
-  - AE2 多个终端优先按可读取的网络身份去重。读不到时用相同库存或短时间内仅有少量差异的大库存估算。两个独立网络的库存十分接近时可能被合并，同一网络变化很大时仍可能重复计数。网络繁忙或权限受限时可刷新终端。
+  - [仓储取物与库存同步](docs/storage.md)按背包实收量在多个来源之间续取。AE2 按已核实的网络身份计数。客户端无法确认网络身份时，同种物品保守计一次，其他入口仍可用作备选。切换无线网络后请重新巡查。
   - 运行中可追加独立订单，开启队列后自动衔接。预览和轮到该单时核对材料，执行中按实际库存复核。熔炉按 GTNH 燃烧时间计算，开窗后核对起炉燃料。匠魂冶炼炉需准备燃料，配方树不包含自动制造燃料的步骤。
   - AE2 通过后台打开已绑定的无线终端并等待库存同步来读写物品，需要可用电量、网络覆盖及权限。
   - 结构预览和批量投影支持可解析的 GT5u 控制器及内置的 Railcraft 模板，暂不支持匠魂冶炼炉结构。外壳占位需要核对仓室、线圈及朝向。StructureLib 生存自动建造另需全息投影仪、无线 AE2 和材料，投影入队后仍需确认结构成型。
@@ -88,11 +88,13 @@
 - 暂停或取消 RTS 任务不会撤销 LP 订单。重新取料会优先等待原桌到货，背包满时自动合成会先腾空间。不要让其他玩家或管道同时取走桌上的货。
 - 若已手动取走货物或确定 LP 拒绝了请求，先核实没有在途物品，再退出游戏，备份并移走 `config/gtnhrts/lp_orders/` 下对应的 `.order` 文件。首行是请求桌 X、Y、Z 和未收数量，第二行是物品标识。误清记录可能造成重复下单。
 
+自动合成卡住时，可以先看[如何核对取料和恢复进度](docs/production-handoff.md)。选择配方和判断缺料见[合成规划](docs/crafting-planning.md)，机器投料、收货与共墙规则见[合成执行](docs/crafting-execution.md)。
+
 ## 运行环境与安装 / Requirements & Installation
 
-- [下载正式版](https://github.com/2941037313/gtnhrts/releases/latest) · [v0.1.16 更新说明](docs/releases/v0.1.16.md) · [历史版本](https://github.com/2941037313/gtnhrts/releases)
+- [下载正式版](https://github.com/2941037313/gtnhrts/releases/latest) · [v0.1.17 更新说明](docs/releases/v0.1.17.md) · [历史版本](https://github.com/2941037313/gtnhrts/releases)
 - **游戏版本**：Minecraft 1.7.10 — **GTNH 2.9.0 – 2.9.2+**（LWJGL3ify / Java 17–26）
-- **安装方式**　退出游戏，把旧版移出客户端的 `.minecraft/mods/`，再放入 [`gtnhrts-0.1.16.jar`](https://github.com/2941037313/gtnhrts/releases/download/v0.1.16/gtnhrts-0.1.16.jar)。只保留一个版本，服务端无需安装。
+- **安装方式**　退出游戏，把旧版移出客户端的 `.minecraft/mods/`，再放入 [`gtnhrts-0.1.17.jar`](https://github.com/2941037313/gtnhrts/releases/download/v0.1.17/gtnhrts-0.1.17.jar)。只保留一个版本，服务端无需安装。
 
 ---
 
@@ -147,7 +149,7 @@ gtnhrts/
 | 点击坐标后发生了什么 | [WorldNavUiApi](src/main/java/com/gtnhrts/api/ui/WorldNavUiApi.java) 和 [AiToolExecutor](src/main/java/com/gtnhrts/ai/AiToolExecutor.java) 都调用 `TaskManager.walkTo`。半径为零时走到目标格，有半径时到附近即可。 |
 | 玩家如何找路、沿路移动 | [NavigationEngine](src/main/java/com/gtnhrts/navigation/NavigationEngine.java) 是入口，[AStarPathFinder](src/main/java/com/gtnhrts/navigation/pathing/AStarPathFinder.java) 算路，[PathExecutor](src/main/java/com/gtnhrts/navigation/pathing/PathExecutor.java) 执行每一步。 |
 | 地上的蓝色引路线 | [PathRenderer](src/main/java/com/gtnhrts/navigation/render/PathRenderer.java) 读取当前路线和执行进度，[GuideRibbon](src/main/java/com/gtnhrts/navigation/render/GuideRibbon.java) 负责圆角、线宽、颜色和流光。 |
-| 仓储取料 | [ChestIndexAction](src/main/java/com/gtnhrts/production/execution/actions/ChestIndexAction.java) 建立箱子索引，[StorageFetchAction](src/main/java/com/gtnhrts/production/execution/actions/StorageFetchAction.java) 执行取料。 |
+| 仓储取料 | [ChestIndexAction](src/main/java/com/gtnhrts/production/execution/actions/ChestIndexAction.java) 负责巡查，[DirectFetchAction](src/main/java/com/gtnhrts/production/execution/actions/DirectFetchAction.java) 负责跨仓续取，[StorageFetchAction](src/main/java/com/gtnhrts/production/execution/actions/StorageFetchAction.java) 核对单个来源的转移。 |
 | 生产计划和任务调度 | [用一笔合成订单读懂代码](DEVELOPMENT.md) 介绍各模块和测试入口。[ProductionPlanner](src/main/java/com/gtnhrts/production/recipe/ProductionPlanner.java) 规划生产，[TaskManager](src/main/java/com/gtnhrts/production/execution/TaskManager.java) 管理执行。 |
 | 矿脉预测 | [features/mining](src/main/java/com/gtnhrts/features/mining) 包含预测逻辑，从 `MiningManager` 开始读。 |
 | 蜜蜂、作物、神秘时代和匠魂 | [features](src/main/java/com/gtnhrts/features) 按玩法拆为 `bees`、`crops`、`thaumcraft`；[compat/tinkers](src/main/java/com/gtnhrts/compat/tinkers) 对接匠魂。 |
@@ -159,7 +161,7 @@ gtnhrts/
 
 欢迎通过 GitHub **Issues** 提交 Bug 复现、优化建议或直接提交 **Pull Request**！
 
-在启动器里打开出问题的游戏实例目录，进入 `logs/gtnhrts/`。首次记录任务失败或合成连续重试时，客户端会创建 `failures.log`。正常操作只在内存中保留最近 48 条，退出世界后清空。日志按约 8 MiB 轮换，旧记录依次保存在 `failures.1.log` 到 `failures.3.log`。
+在启动器里打开出问题的游戏实例目录，进入 `logs/gtnhrts/`。首次记录任务失败或合成连续重试时，客户端会创建 `failures.log`。还可以在 `sessions/` 下按任务查找操作记录，在 `world-sessions/` 下核对切换窗口前后发生了什么。详见[物品保护与本地诊断](docs/item-safety.md)。日志按约 8 MiB 轮换，旧记录依次保存在 `failures.1.log` 到 `failures.3.log`。
 
 按出错时间找到对应记录，从带有时间和 `GTNH-RTS` 的首行复制到下一条记录前。寻路记录包含起点、目标和重算位置。合成记录包含当时的配方树和工序依赖，可以按 `parent` 找到上级节点，按工序号核对实际投料和收货。规划提前中断时可能还没有树。日志会包含世界坐标和物品名称，公开提交前请检查要分享的内容。
 

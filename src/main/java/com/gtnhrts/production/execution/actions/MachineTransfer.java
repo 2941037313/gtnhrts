@@ -1,0 +1,313 @@
+package com.gtnhrts.production.execution.actions;
+
+import com.cleanroommc.modularui.value.sync.FluidSlotSyncHandler;
+import com.gtnhrts.production.execution.ProductionInventory;
+import com.gtnhrts.production.execution.gui.ClickReceipts;
+import com.gtnhrts.production.execution.gui.ContainerSlotAdapter;
+import com.gtnhrts.production.execution.gui.FluidGuiHelper;
+import com.gtnhrts.production.execution.gui.GuiClickDriver;
+import com.gtnhrts.production.recipe.ItemKey;
+import com.gtnhrts.production.recipe.ItemKeyAdapter;
+import net.minecraft.client.Minecraft;
+import net.minecraft.entity.player.InventoryPlayer;
+import net.minecraft.inventory.Container;
+import net.minecraft.inventory.Slot;
+import net.minecraft.item.ItemStack;
+import net.minecraftforge.fluids.FluidContainerRegistry;
+import net.minecraftforge.fluids.FluidStack;
+import net.minecraftforge.fluids.IFluidContainerItem;
+
+/** 一次实际移动的证据。只保存栈的副本和槽位标识，暂停时不保留旧窗口或点击队列。 */
+final class MachineTransfer {
+    private MachineTransfer() {}
+
+    enum Kind {
+        INPUT(true), FUEL(true), TOOL_IN(true), OVEN_EMPTY(true),
+        OUTPUT(false), OVEN_FILLED(false), TOOL_OUT(false), RESIDUE(false);
+
+        final boolean loading;
+        Kind(boolean loading) { this.loading = loading; }
+    }
+
+    static int count(ItemStack stack, ItemStack sample) {
+        return stack != null && stack.stackSize > 0 && sample.isItemEqual(stack)
+                && ItemStack.areItemStackTagsEqual(sample, stack) ? stack.stackSize : 0;
+    }
+
+    private static int carried(InventoryPlayer inventory, ItemStack sample) {
+        int total = count(inventory.getItemStack(), sample);
+        for (ItemStack stack : ProductionInventory.slots(inventory.mainInventory)) total += count(stack, sample);
+        return total;
+    }
+
+    // 普通路径必须两端相符。高速机可在下次同步前吞掉原料或补上产物，
+    // 仅在同一批点击已收到 S32 且派发时观测到两端等量转移时采信该笔移动。
+    static int solidAmount(int requested, int player, int machine, int witnessed, boolean accepted,
+                           boolean dynamic) {
+        if (player <= 0 || player > requested || witnessed > requested) return 0;
+        if (accepted && witnessed > 0 && player != witnessed) return 0;
+        if (machine == player) return player;
+        return dynamic && accepted && witnessed == player && machine < player ? player : 0;
+    }
+
+    static final class Solid {
+        final Kind kind;
+        final ItemKey key;
+        final ItemStack sample;
+        final int machineSlot, index, requested, reserved, machineBefore, playerBefore;
+        private int witnessed;
+        private boolean consistent = true;
+        private boolean awaitingAck;
+        boolean attempted;
+        int wait;
+
+        Solid(InventoryPlayer player, Kind kind, Slot machine, ItemStack stack, ItemKey key, int requested, int reserved) {
+            this.kind = kind;
+            this.key = key;
+            this.sample = stack.copy();
+            this.requested = requested;
+            this.reserved = reserved;
+            machineSlot = machine.slotNumber;
+            index = machine.getSlotIndex();
+            machineBefore = count(machine.getStack(), sample);
+            playerBefore = carried(player, sample);
+        }
+
+        boolean matches(ContainerSlotAdapter slots, Slot slot) {
+            if (slot == null || slot.getSlotIndex() != index) return false;
+            return switch (kind) {
+                case FUEL -> slot == slots.fuelSlot;
+                case OVEN_EMPTY -> slot == slots.fluidContainerInSlot;
+                case OVEN_FILLED -> slot == slots.fluidContainerOutSlot;
+                case OUTPUT -> slots.machineOutputSlots.contains(slot);
+                case TOOL_IN, TOOL_OUT -> slots.machineInputSlots.contains(slot) || slot == slots.specialSlot;
+                default -> slots.machineInputSlots.contains(slot);
+            };
+        }
+
+        // TaskManager 在下一次进入动作前已核实整个原版事务批次；拒绝或超时直接走 cancel。
+        void accepted() { awaitingAck = false; }
+
+        void dispatch(Minecraft mc, Container open, GuiClickDriver clicks) {
+            Slot slot = open.getSlot(machineSlot);
+            int before = count(slot.getStack(), sample);
+            if (kind.loading && slot.getHasStack() && before == 0 && clicks.hasQueuedOps()) {
+                throw new ClickReceipts.Hold("机器目标格物品已变化，请核对投料");
+            }
+            int player = carried(mc.thePlayer.inventory, sample);
+            // 尚未从玩家格拿起就中断时，机器格不可能已经收到材料。
+            int onCursor = count(mc.thePlayer.inventory.getItemStack(), sample);
+            // enqueueMoveExact 在超过半组时先把多余物品放回来源格。
+            boolean splittingAtSource = requested > sample.stackSize - requested && onCursor > requested;
+            boolean mayTransfer = !kind.loading || (onCursor > 0 && !splittingAtSource);
+            boolean previous = attempted;
+            attempted |= mayTransfer;
+            awaitingAck = true;
+            if (!clicks.tick(mc)) {
+                attempted = previous;
+                awaitingAck = false;
+                return;
+            }
+            int sign = kind.loading ? 1 : -1;
+            int moved = sign * (count(slot.getStack(), sample) - before);
+            if (moved != sign * (player - carried(mc.thePlayer.inventory, sample))) consistent = false;
+            witnessed += moved;
+            if (moved != 0) attempted = true;
+        }
+
+        int received(InventoryPlayer inventory, Slot slot) {
+            int sign = kind.loading ? 1 : -1;
+            int player = sign * (playerBefore - carried(inventory, sample));
+            int machine = sign * (count(slot.getStack(), sample) - machineBefore);
+            boolean dynamic = kind != Kind.TOOL_IN && kind != Kind.TOOL_OUT && kind != Kind.RESIDUE;
+            return solidAmount(requested, player, machine, witnessed, consistent && !awaitingAck, dynamic);
+        }
+
+        boolean confirmedNoOp(Minecraft mc, Slot slot) {
+            return consistent && !awaitingAck && witnessed == 0 && machineBefore == count(slot.getStack(), sample)
+                    && playerBefore == carried(mc.thePlayer.inventory, sample);
+        }
+
+        @Override public String toString() {
+            return kind + " slot=" + machineSlot + " index=" + index + " before=" + machineBefore
+                    + " playerBefore=" + playerBefore + " requested=" + requested + " witnessed=" + witnessed;
+        }
+    }
+
+    record Containers(int original, int converted, long convertedMb, long fluidMb) {
+        // 临时只同步了光标、尚未同步背包中的返还容器时，不允许发送下一次点击。
+        int transferred(Containers now, boolean pouring, int sourceMb, int sent, int maxPerCell, boolean batch) {
+            int spent = original - now.original;
+            int gained = now.converted - converted;
+            if (spent <= 0 || spent > sent || spent != gained || !batch && spent != sent) return 0;
+            long delta = now.convertedMb - convertedMb - (long) sourceMb * spent;
+            if (delta != now.fluidMb - fluidMb) return 0;
+            long amount = pouring ? -delta : delta;
+            return amount > 0 && amount <= (long) spent * maxPerCell && amount <= Integer.MAX_VALUE
+                    ? (int) amount : 0;
+        }
+    }
+
+    // 旧液和借出的余液需要精确槽差。正常生产期间液槽可能持续进出液，
+    // 同窗口点击导致的光标换罐与玩家持有的空满容器守恒可以独立证明这次转移。
+    static boolean confirmedFluid(int amount, int tankDelta, boolean cursorChanged, boolean strict,
+                                  boolean suppliedInput) {
+        // 原有常备液的输入槽可能同时收到管道补给；只扣已换罐的实际量。
+        return amount > 0 && (amount == tankDelta || !strict && cursorChanged
+                && (tankDelta < amount || suppliedInput));
+    }
+
+    static final class Fluid {
+        final ItemKey input;
+        final ItemStack source, result;
+        final FluidStack fluid;
+        final String name;
+        final int tankIndex, tankCapacity, tankBefore, sourceMb, maxPerCell, limit;
+        final boolean fillable, drainable, batch, strict, sharedBulk;
+        final Containers before;
+        int sent, witnessed, wait, cooldown;
+        boolean returningCursor;
+        boolean standingSupply;
+        MeteredPortion measured;
+
+        boolean acceptsDose(FluidSlotSyncHandler tank, ItemStack cursor) {
+            if (measured == null) return true;
+            return input != null && limit == 1 && measured.matches(cursor) && sourceMb == measured.amount
+                    && tank != null && tank.getFluidTank() != null
+                    && tank.getFluidTank().getCapacity() - tank.getFluidTank().getFluidAmount() >= measured.amount;
+        }
+
+        Fluid(Minecraft mc, Container open, FluidSlotSyncHandler tank, ItemStack stack, FluidStack fluid,
+              ItemKey input, ItemStack filled, int unitMb, int limit, boolean batch, boolean strict, boolean sharedBulk) {
+            this.input = input;
+            this.fluid = fluid.copy();
+            name = fluid.getFluid().getName();
+            source = stack.copy();
+            result = filled != null ? filled.copy() : emptied(source, fluid.amount);
+            this.limit = Math.min(limit, stack.stackSize);
+            this.batch = batch;
+            this.strict = strict;
+            this.sharedBulk = sharedBulk;
+            tankIndex = FluidGuiHelper.findFluidHandlers(open).indexOf(tank);
+            tankCapacity = capacity(tank);
+            fillable = tank.canFillSlot();
+            drainable = tank.canDrainSlot();
+            tankBefore = FluidGuiHelper.getFluidAmountInTank(tank, name);
+            FluidStack content = ItemKeyAdapter.getContainedFluid(source);
+            sourceMb = content == null ? 0 : content.amount;
+            maxPerCell = input != null ? sourceMb : ItemKeyAdapter.isPartialFluidContainer(source)
+                    ? Math.max(unitMb, ItemKeyAdapter.getContainerCapacity(source) - sourceMb) : unitMb;
+            if (result == null || tankIndex < 0 || this.limit <= 0 || maxPerCell <= 0
+                    || input != null && tankCapacity <= 0) {
+                throw new ClickReceipts.Hold("无法核对流体槽或空满容器配对 " + name);
+            }
+            before = read(mc);
+        }
+
+        private static ItemStack emptied(ItemStack source, int mb) {
+            ItemStack one = source.copy();
+            one.stackSize = 1;
+            try {
+                ItemStack empty = FluidContainerRegistry.drainFluidContainer(one);
+                if (empty != null) return empty;
+                if (one.getItem() instanceof IFluidContainerItem container) {
+                    container.drain(one, mb, true);
+                    if (ItemKeyAdapter.isEmptyFluidContainer(one)) return one;
+                }
+                return one.getItem().hasContainerItem(one) ? one.getItem().getContainerItem(one) : null;
+            } catch (RuntimeException | LinkageError ignored) {
+                return null;
+            }
+        }
+
+        private static int capacity(FluidSlotSyncHandler tank) {
+            return tank.getFluidTank() == null ? 0 : tank.getFluidTank().getCapacity();
+        }
+
+        FluidSlotSyncHandler reopen(Container open) {
+            var tanks = FluidGuiHelper.findFluidHandlers(open);
+            if (tankIndex >= tanks.size()) return null;
+            var tank = tanks.get(tankIndex);
+            return tank.canFillSlot() == fillable && tank.canDrainSlot() == drainable
+                    && capacity(tank) == tankCapacity ? tank : null;
+        }
+
+        boolean sameFluid(FluidSlotSyncHandler tank) {
+            FluidStack current = tank.getValue();
+            return current == null || current.amount <= 0 || fluid.isFluidEqual(current);
+        }
+
+        // 只允许同一容器实际发生的装量变化。可变容量罐会保留部分液体和原来的附加 NBT。
+        boolean converted(ItemStack stack, int mb) {
+            if (count(stack, result) > 0) return true;
+            if (source.getItem() != stack.getItem() || !ItemKeyAdapter.isPartialFluidContainer(source)) return false;
+            if (input != null && mb == 0 && result.isItemEqual(stack) && ItemKeyAdapter.isEmptyUniversalFluidCell(stack)
+                    && (stack.getTagCompound() == null || stack.getTagCompound().hasNoTags())
+                    && (result.getTagCompound() == null || result.getTagCompound().hasNoTags())) return true;
+            int change = input != null ? sourceMb - mb : mb - sourceMb;
+            if (change <= 0 || change > maxPerCell) return false;
+            ItemStack one = source.copy();
+            one.stackSize = 1;
+            IFluidContainerItem item = (IFluidContainerItem) one.getItem();
+            try {
+                if (input != null) item.drain(one, change, true);
+                else {
+                    FluidStack added = fluid.copy();
+                    added.amount = change;
+                    item.fill(one, added, true);
+                }
+                return count(stack, one) > 0;
+            } catch (RuntimeException | LinkageError ignored) {
+                return false;
+            }
+        }
+
+        Containers read(Minecraft mc) {
+            var inv = mc.thePlayer.inventory;
+            int original = 0, converted = 0;
+            long convertedMb = 0, all = 0;
+            for (int i = -1, n = ProductionInventory.limit(inv.mainInventory); i < n; i++) {
+                ItemStack st = i == -1 ? inv.getItemStack() : inv.mainInventory[i];
+                if (st == null || st.stackSize <= 0) continue;
+                FluidStack held = ItemKeyAdapter.getContainedFluid(st);
+                if (held != null && held.amount > 0 && !held.isFluidEqual(fluid)) continue;
+                int mb = held == null ? 0 : Math.max(0, held.amount);
+                all += (long) mb * st.stackSize;
+                if (count(st, source) > 0) original += st.stackSize;
+                else if (converted(st, mb)) {
+                    converted += st.stackSize;
+                    convertedMb += (long) mb * st.stackSize;
+                }
+            }
+            return new Containers(original, converted, convertedMb, all);
+        }
+
+        int received(Minecraft mc, FluidSlotSyncHandler tank, boolean observeCursor) {
+            if (sent <= 0 || tank == null || !sameFluid(tank)) return 0;
+            Containers now = read(mc);
+            int mb = before.transferred(now, input != null, sourceMb, sent, maxPerCell, batch);
+            if (mb <= 0) return 0;
+            if (measured != null && !measured.confirmed(mc.thePlayer.inventory.mainInventory,
+                    mc.thePlayer.inventory.getItemStack(), mb)) return 0;
+            int changed = before.original - now.original;
+            if (observeCursor) {
+                ItemStack cursor = mc.thePlayer.inventory.getItemStack();
+                FluidStack held = ItemKeyAdapter.getContainedFluid(cursor);
+                // 有些容器把成品放回光标，将未使用的原容器送入背包。两种次序都要求完整转换。
+                boolean originalsLeft = changed < source.stackSize && count(cursor, source) == source.stackSize - changed;
+                boolean returned = cursor != null && cursor.stackSize <= changed
+                        && converted(cursor, held == null ? 0 : held.amount);
+                if (!originalsLeft && !returned && (cursor != null || changed != source.stackSize)) return 0;
+                witnessed = mb;
+            }
+            int delta = FluidGuiHelper.getFluidAmountInTank(tank, name) - tankBefore;
+            return confirmedFluid(mb, input != null ? delta : -delta, witnessed == mb, strict,
+                    standingSupply && input != null) ? mb : 0;
+        }
+
+        @Override public String toString() {
+            return name + " tank=" + tankIndex + " before=" + tankBefore + " cells=" + sent + "/" + limit
+                    + " witnessed=" + witnessed + " held=" + before;
+        }
+    }
+}

@@ -22,6 +22,10 @@ final class IdleOutputCleanup {
     private ItemStack pending;
     private int beforePlayer, beforeOutput, wait;
     private Container window;
+    private int windowId;
+    private com.gtnhrts.production.recipe.ItemKey finishingKey;
+
+    boolean hasPendingTransfer() { return pending != null; }
     boolean needsSpace;
     String failure = "";
 
@@ -57,7 +61,7 @@ final class IdleOutputCleanup {
         if (!matchesWindow(mc, open, pos)) {
             return fail("窗口与目标机器不符，已停止收取旧产物", pos);
         }
-        if (pending != null && window != open) return fail("收取旧产物时窗口已变化", pos);
+        if (pending != null && (window != open || windowId != open.windowId)) return fail("收取旧产物时窗口已变化", pos);
         if (!clicks.isIdle() || !clicks.ensureCursorEmpty(mc, open)) {
             clicks.tick(mc);
             return Status.RUNNING;
@@ -72,7 +76,8 @@ final class IdleOutputCleanup {
                         + "，输出减少 " + removed + "，背包增加 " + received, pos);
             }
             if (!finishing) run.confirmPreviousOutput(mc);
-            else com.gtnhrts.FailureLog.event("完工收取 @" + pos + " " + pending.getDisplayName() + " × " + received
+            else if (finishingKey != null) run.creditCleanup(finishingKey, received);
+            if (finishing) com.gtnhrts.FailureLog.event("完工收取 @" + pos + " " + pending.getDisplayName() + " × " + received
                     + " recipe=" + run.stage.recipe.recipeId);
             pending = null;
             window = null;
@@ -83,6 +88,13 @@ final class IdleOutputCleanup {
         }
         if (source == null || !source.getHasStack()) return Status.DONE;
         ItemStack stack = source.getStack();
+        if (finishing) {
+            finishingKey = com.gtnhrts.production.recipe.ItemKeyAdapter.fromStack(stack);
+            if (!run.mayClearRemainder(pos, finishingKey, stack.stackSize))
+                return fail("总线有超出本批配额或来源不明的物品，已保留现场", pos);
+        } else if (run.sharedOutputPorts.contains(pos)) {
+            return fail("共用输出总线有旧物品，请先核对归属", pos);
+        }
         if (!source.canTakeStack(mc.thePlayer)) return fail("旧产物输出槽不可取", pos);
         if (!HotItemSafetyHelper.isPlayerProtectedAgainst(mc.thePlayer, stack)) {
             return fail("收取旧产物 " + stack.getDisplayName() + " 需要防热或防寒装备", pos);
@@ -97,6 +109,7 @@ final class IdleOutputCleanup {
         beforeOutput = outputCount(slots, pending);
         wait = 0;
         window = open;
+        windowId = open.windowId;
         clicks.enqueueShiftClick(open, source.slotNumber);
         return Status.RUNNING;
     }

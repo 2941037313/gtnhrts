@@ -77,6 +77,20 @@ public final class ActiveMachineRun {
     public int collectedOutput;
     /** 暂停会销毁当前动作，已经排出但未到包的主产物继续由原工序核账。 */
     public MachineProcessAction.OutputDrainReceipt outputDrainReceipt;
+    public MachineProcessAction.InterruptedTransfer interruptedTransfer;
+    /** Only confirmed deposits to the physical input bus, shared by all visits to this stage. */
+    public final Map<BlockPos3, Map<ItemKey, Integer>> loadedBusItems = new LinkedHashMap<>();
+    private long retryBatches;
+
+    void recordRetryBatches(int additional) {
+        if (additional <= 0) throw new IllegalArgumentException("Invalid retry batch count");
+        retryBatches = Math.min(Integer.MAX_VALUE, retryBatches + additional);
+    }
+
+    public int maximumOutput(int perBatch) {
+        return (int) Math.min(Integer.MAX_VALUE, Math.max(0L, (long) stage.batches + retryBatches)
+                * Math.max(0, perBatch));
+    }
     public boolean outputBlockedByInventory;
     /** 拔模后输出槽已稳定清空，可以把本台固化器交还调度器。 */
     public boolean solidifierSettled;
@@ -136,11 +150,29 @@ public final class ActiveMachineRun {
     public final Map<BlockPos3, Map<ItemKey, Integer>> priorByproducts = new LinkedHashMap<>();
     public final Map<ItemKey, Integer> receivedByproducts = new LinkedHashMap<>();
 
+    /** GT can list the same primary output again in later output slots. Count those
+     * guaranteed slots once in the primary budget, never again as a side product. */
+    public int primaryPerBatch() {
+        long units = stage.recipe.primaryOutputCount;
+        for (var extra : stage.recipe.extraOutputs) {
+            if (extra.item != null && extra.count > 0 && extra.item.equals(stage.recipe.primaryOutput))
+                units += extra.count;
+        }
+        return (int) Math.min(Integer.MAX_VALUE, units);
+    }
+
+    public boolean exceedsPhysicalYield(int nextStack) {
+        return hasSolidBatchLimit() && !isDirectSolidifier()
+                && (long) collectedOutput + nextStack > maximumOutput(primaryPerBatch());
+    }
+
     public Map<ItemKey, Integer> expectedSolidByproducts() {
         Map<ItemKey, Integer> result = new LinkedHashMap<>();
-        if (stage.recipe.primaryOutput.isFluid()) for (var extra : stage.recipe.extraOutputs) {
-            if (!extra.item.isFluid() && extra.count > 0) result.merge(extra.item,
-                    (int) Math.min(Integer.MAX_VALUE, (long) extra.count * stage.batches), Integer::sum);
+        for (var extra : stage.recipe.extraOutputs) {
+            if (extra.item == null || extra.item.isFluid() || extra.count <= 0
+                    || extra.item.equals(stage.recipe.primaryOutput)) continue;
+            result.merge(extra.item, maximumOutput(extra.count),
+                    (a, b) -> (int) Math.min(Integer.MAX_VALUE, (long) a + b));
         }
         return result;
     }
@@ -154,7 +186,61 @@ public final class ActiveMachineRun {
     }
 
     public boolean canCollectWholeStack(BlockPos3 bus, int amount) {
-        return amount <= stage.expectedOutputCount - collectedOutput || initiallyEmptyBuses.contains(bus);
+        if (amount <= 0 || assignedStation == null || bus == null || stage.recipe.primaryOutput.isFluid()) return false;
+        boolean direct = assignedStation.outputBuses.contains(bus)
+                || parallel != null && parallel.outputBuses.contains(bus);
+        if (!direct && !sharedFurnaceBuses.containsKey(bus)) return false;
+        long after = (long) collectedOutput + amount;
+        // An empty preflight permits rounding to a whole recipe batch, never unrelated stock.
+        return after <= stage.expectedOutputCount || (direct && initiallyEmptyBuses.contains(bus)
+                && after <= maximumOutput(primaryPerBatch()));
+    }
+
+    /** Other controllers can also write to these buses. Preflight must leave their old stock alone. */
+    public final java.util.Set<BlockPos3> sharedOutputPorts = new java.util.HashSet<>();
+    public final java.util.Set<BlockPos3> externalOutputPorts = new java.util.HashSet<>();
+    public final Map<String, Integer> receivedFluidExtras = new LinkedHashMap<>();
+    public final java.util.Set<BlockPos3> otherRunPorts = new java.util.HashSet<>();
+    final Map<BlockPos3, Integer> externalControllers = new LinkedHashMap<>();
+
+    /** A different controller can start working after dispatch. Its materials cannot be attributed to this group. */
+    public BlockPos3 activeExternalController(net.minecraft.world.World world) {
+        if (world == null) return null;
+        for (var owner : externalControllers.entrySet()) {
+            BlockPos3 pos = owner.getKey();
+            if (!world.blockExists(pos.x, pos.y, pos.z)) continue;
+            TileEntity tile = world.getTileEntity(pos.x, pos.y, pos.z);
+            if (tile != null && Boolean.TRUE.equals(GtMachineInspector.observedActivity(tile, owner.getValue()))) return pos;
+        }
+        return null;
+    }
+    public final java.util.Set<BlockPos3> reservedDestinations = new java.util.HashSet<>();
+
+    public boolean mayClearRemainder(BlockPos3 bus, ItemKey key, int amount) {
+        if (key == null || amount <= 0 || !pendingOutputBuses().containsKey(bus)) return false;
+        // A linked but unassigned neighbour was sampled, not cleaned. Its baseline never belongs to us.
+        if (!initiallyEmptyBuses.contains(bus)) return false;
+        if (key.matches(stage.recipe.primaryOutput)) return canCollectWholeStack(bus, amount);
+        for (var extra : expectedSolidByproducts().entrySet()) {
+            if (key.matches(extra.getKey()))
+                return amount <= extra.getValue() - receivedByproducts.getOrDefault(extra.getKey(), 0);
+        }
+        // Some GT recipes do not describe incidental returns. Keep existing cleanup for a
+        // private, verified empty output only. Shared buses require an explicit entitlement.
+        return !sharedOutputPorts.contains(bus) && !sharedFurnaceBuses.containsKey(bus);
+    }
+
+    public void creditCleanup(ItemKey item, int received) {
+        if (item.matches(stage.recipe.primaryOutput)) {
+            collectedOutput = Math.addExact(collectedOutput, received);
+            return;
+        }
+        for (var key : expectedSolidByproducts().keySet()) {
+            if (item.matches(key)) {
+                receivedByproducts.merge(key, received, Math::addExact);
+                return;
+            }
+        }
     }
 
     /** Direct machine ports only. A neighbouring chest may contain unrelated inventory. */
@@ -165,7 +251,11 @@ public final class ActiveMachineRun {
         for (var member : members) {
             for (var bus : member.outputBuses) pending.putIfAbsent(bus, member.pos);
         }
-        sharedFurnaceBuses.forEach(pending::putIfAbsent);
+        sharedFurnaceBuses.forEach((bus, controller) -> {
+            // A linked neighbour with pre-existing stock is a sampled output, never a cleanup target.
+            OutputBox box = outputBoxes.get(bus);
+            if (box == null || box.initialCount() == 0) pending.putIfAbsent(bus, controller);
+        });
         pending.keySet().removeAll(clearedOutputs);
         return pending;
     }
@@ -329,7 +419,7 @@ public final class ActiveMachineRun {
 
     /** 任一输入已扣减、催化剂已放入或机器已有进度时，不能把这一批重新派给其他机器。 */
     public boolean hasUntouchedInputs() {
-        if (loadedOnce || sawActive || outputDrainReceipt != null
+        if (loadedOnce || sawActive || outputDrainReceipt != null || interruptedTransfer != null || !loadedBusItems.isEmpty()
                 || everSawActivity || collectedOutput != 0 || !catalystsLoaded.isEmpty()
                 || !catalystsToLoad.equals(stage.requiredTools) || !pouredByRunInputFluidMb.isEmpty()) return false;
         for (var input : stage.consumedInputs.entrySet()) {
@@ -351,7 +441,7 @@ public final class ActiveMachineRun {
     }
 
     public boolean canReleaseStation() {
-        if (!isComplete()) return false;
+        if (!isComplete() || interruptedTransfer != null || outputDrainReceipt != null) return false;
         if (boundLine == null && isMultiblock()) {
             return !outputBlockedByInventory && catalystsLoaded.isEmpty() && pendingOutputBuses().isEmpty();
         }
@@ -438,7 +528,7 @@ public final class ActiveMachineRun {
 
     /** 直投机器没有输入箱的搬运回执，按机器已确认的每种原料数量核算完整批次。 */
     public int batchesAvailableForHarvest() {
-        if (!usesMachineIo()) return stage.batches;
+        if (!usesMachineIo() && (boundLine == null || boundLine.mode != ProductionLine.Mode.BLACK_BOX)) return stage.batches;
         if (usesExternalInput()) return fedShadowBatches;
         return ProductionLineRecipeBridge.LineExecutionPolicy.computeFullyFedBatches(
                 stage.batches, stage.consumedInputs, remainingItemsToLoad, remainingFluidsToLoad);
@@ -545,7 +635,7 @@ public final class ActiveMachineRun {
      * <p>共用总线的机器可以先收取已完成的部分，其余机器按停机、补料或输出容量决定访问时间。
      */
     public boolean isReadyForVisit(Minecraft mc, long nowTick) {
-        if (isComplete() || outputDrainReceipt != null) return true;
+        if (isComplete() || outputDrainReceipt != null || interruptedTransfer != null) return true;
         if (boundLine != null) {
             return isProductionLineReadyForVisit(mc, nowTick);
         }

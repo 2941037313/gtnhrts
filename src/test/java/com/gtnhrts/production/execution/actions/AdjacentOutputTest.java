@@ -13,6 +13,13 @@ import java.util.Map;
 import static org.junit.jupiter.api.Assertions.*;
 
 class AdjacentOutputTest {
+    @Test void stockAlreadyPresentIsExcludedBeforeCheckingTheRemainingYield() {
+        assertFalse(AdjacentOutput.exceedsYield(43, 40, 16, 13));
+        assertTrue(AdjacentOutput.exceedsYield(44, 40, 16, 13));
+        assertFalse(AdjacentOutput.exceedsYield(40, 40, 16, 16));
+        assertTrue(AdjacentOutput.exceedsYield(Integer.MAX_VALUE, 0, Integer.MAX_VALUE, 1));
+    }
+
     @Test
     void cleanupRequiresMatchingChangesInBothInventories() {
         assertTrue(IdleOutputCleanup.transferConfirmed(36, 36, 36));

@@ -24,6 +24,28 @@ class MachineIoContainerTest {
     private static final ItemKey KEY = ItemKey.of("test:dust", 0, "粉");
 
     @Test
+    void unrelatedPlayerGainsDoNotSettleAPortThenMatchingReceiptCountsOnce() {
+        var player = new InventoryPlayer(null);
+        var chest = new InventoryBasic("output", false, 27);
+        var window = new ContainerChest(player, chest);
+        var dust = new Item();
+        chest.setInventorySlotContents(0, new ItemStack(dust, 23));
+        var slots = ContainerSlotAdapter.inspect(window, null, null);
+        var transfer = new StorageTransferBalance(window, chest, chest.getStackInSlot(0), 7,
+                slots.storageSlots, slots.playerSlots);
+        var receipt = new PendingMove(window, KEY, 0, 7);
+        player.mainInventory[9] = new ItemStack(dust, 7);
+        assertEquals(0, receipt.confirmed(7, transfer.moved(window, chest,
+                slots.storageSlots, slots.playerSlots, false), 1, false));
+        chest.getStackInSlot(0).stackSize = 16;
+        assertEquals(7, receipt.confirmed(7, transfer.moved(window, chest,
+                slots.storageSlots, slots.playerSlots, false), 1, false));
+        window.windowId++;
+        assertEquals(0, receipt.confirmed(7, transfer.moved(window, chest,
+                slots.storageSlots, slots.playerSlots, false), 1, false));
+    }
+
+    @Test
     void doubleChestKeepsAllFiftyFourSlotsSeparateFromPlayerInventory() {
         InventoryPlayer player = new InventoryPlayer(null);
         InventoryBasic left = new InventoryBasic("left", false, 27);

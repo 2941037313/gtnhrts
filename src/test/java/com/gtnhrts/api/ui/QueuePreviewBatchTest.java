@@ -153,6 +153,18 @@ class QueuePreviewBatchTest {
     }
 
     @Test
+    void aNewSourceDuringPlanningDoesNotPublishAnObsoleteShortage() {
+        QueueEntry row = add(1);
+        QueuePreviewBatch batch = new QueuePreviewBatch(queue);
+        var plans = List.of(needsFourPipes(1));
+        Map<ItemKey, Integer> live = Map.of(PIPE, 1, ItemKey.of("test:other_recipe_input"), 4);
+        assertEquals(SNAPSHOT, batch.finish(queue, plans, List.of(), List.of(), Map.of(PIPE, 1), live,
+                new PlanStock(plans, null)));
+        assertFalse(batch.skipAutomatic(queue, List.of(), live));
+        assertNull(row.getLastPlan());
+    }
+
+    @Test
     void rightClickOnReadOnlyTreeReservesEarlierRowsOnly() {
         QueueEntry first = add(1);
         QueueEntry second = add(1);

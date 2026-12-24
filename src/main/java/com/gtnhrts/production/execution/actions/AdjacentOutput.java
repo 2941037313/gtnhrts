@@ -2,6 +2,9 @@ package com.gtnhrts.production.execution.actions;
 
 import com.gtnhrts.production.execution.ActiveMachineRun;
 import com.gtnhrts.production.execution.HeadlessContainerHelper;
+import com.gtnhrts.production.execution.HotItemSafetyHelper;
+import com.gtnhrts.production.execution.gui.ChestWindowSync;
+import com.gtnhrts.production.execution.gui.ClickReceipts;
 import com.gtnhrts.production.execution.gui.ContainerSlotAdapter;
 import com.gtnhrts.production.execution.gui.GuiClickDriver;
 import com.gtnhrts.production.recipe.ItemKey;
@@ -41,16 +44,68 @@ final class AdjacentOutput {
     }
     private WalkAndOpenAction walk;
     private Container window;
-    private int wait, beforeMove = -1;
+    private int wait, windowId;
+    private MultiblockWindow busWindow;
+    private Pickup pending;
     private boolean started;
     private boolean retriedSample;
-    private ItemKey pendingExtra;
-    private int beforeExtra, extraWait, requestedExtra;
+    private Pickup pendingExtra;
+    private int extraWait;
+
+    boolean hasPendingTransfer() {
+        return pending != null || pendingExtra != null || oldOutputs.hasPendingTransfer()
+                || finalOutputs.hasPendingTransfer() || clicks.hasQueuedOps();
+    }
+
+    /** A transfer is credited once, only from its actual source and the same exact player stack. */
+    static final class Pickup {
+        final Container window;
+        final int id;
+        final BlockPos3 box;
+        final ItemKey key;
+        final net.minecraft.item.ItemStack stack;
+        final int beforePlayer, beforeOutput, requested;
+
+        Pickup(Container window, BlockPos3 box, ItemKey key, Slot source, List<Slot> outputs,
+               List<Slot> players, int requested) {
+            this.window = window;
+            id = window.windowId;
+            this.box = box;
+            this.key = key;
+            this.requested = requested;
+            stack = source.getStack().copy();
+            beforePlayer = count(players);
+            beforeOutput = count(outputs);
+        }
+
+        private int count(List<Slot> slots) {
+            int n = 0;
+            for (Slot s : slots) {
+                var current = s.getStack();
+                if (current != null && stack.isItemEqual(current)
+                        && net.minecraft.item.ItemStack.areItemStackTagsEqual(stack, current)) n += current.stackSize;
+            }
+            return n;
+        }
+
+        int received(Container current, BlockPos3 pos, List<Slot> outputs, List<Slot> players) {
+            if (current != window || current.windowId != id || !box.equals(pos)) return -1;
+            int gain = count(players) - beforePlayer;
+            int loss = beforeOutput - count(outputs);
+            if (gain > requested || loss > requested || gain < 0 || loss < 0) return -1;
+            return IdleOutputCleanup.transferConfirmed(gain, loss, requested) ? gain : 0;
+        }
+    }
+
     String failure = "";
 
     static int available(int current, int initial, int expected, int collected) {
         if (initial < 0) return 0;
         return Math.min(Math.max(0, current - initial), Math.max(0, expected - collected));
+    }
+
+    static boolean exceedsYield(int current, int initial, int maximum, int received) {
+        return initial >= 0 && current > initial && (long) current - initial + received > maximum;
     }
 
     static String denied(BlockPos3 box) {
@@ -117,15 +172,16 @@ final class AdjacentOutput {
                     for (var member : run.parallel.members) for (var bus : member.outputBuses) {
                         run.sharedFurnaceBuses.putIfAbsent(bus, member.pos);
                     }
-                sources = run.parallel.outputBuses;
+                    sources = run.parallel.outputBuses;
                 } else if (!run.stage.recipe.primaryOutput.isFluid() && station.isBlastFurnace() && !station.inputBuses.isEmpty()) {
                     var peers = StationRegistry.get().getStationsOfType(StationType.GT_MULTIBLOCK);
                     run.sharedFurnaceBuses.putAll(splitOutputs(station, peers));
                     if (!run.sharedFurnaceBuses.isEmpty()) sources = run.sharedFurnaceBuses.keySet();
                 }
                 for (var source : sources) {
-                // 分组内已在投料前清过的真实总线统一走机器收货。只对未参与分组的邻炉保留库存基线。
-                if (run.parallel == null && run.sharedFurnaceBuses.containsKey(source)) {
+                    // 其他工序仍在操作的总线，即使毗邻同一台高炉也不能采样或取货。
+                    if (run.otherRunPorts.contains(source)) return fail(mc, "输出端口已分配给其他工序 @" + source);
+                    if (run.parallel == null && run.sharedFurnaceBuses.containsKey(source)) {
                         run.outputBoxes.put(source, new ActiveMachineRun.OutputBox(source, null, -1));
                         if (!preflightBuses.containsKey(source)) queue.add(source);
                     }
@@ -133,6 +189,8 @@ final class AdjacentOutput {
                     if (box == null || run.outputBoxes.containsKey(box) || preflightBuses.containsKey(box)) continue;
                     var partner = StationRegistry.findPairedDoubleChestPos(mc.theWorld, box);
                     if (partner != null && run.outputBoxes.containsKey(partner)) continue;
+                    if (run.otherRunPorts.contains(box) || (partner != null && run.otherRunPorts.contains(partner)))
+                        return fail(mc, "输出箱仍由其他工序使用 @" + box);
                     if (!readable(mc, run, box, partner)) {
                         run.inaccessibleOutputBox = box;
                         continue;
@@ -161,7 +219,7 @@ final class AdjacentOutput {
         return visit(mc, run, null);
     }
 
-    Status visit(Minecraft mc, ActiveMachineRun run, Runnable account) {
+    Status visit(Minecraft mc, ActiveMachineRun run, java.util.function.IntConsumer account) {
         boolean sampling = account == null;
         if (queue.isEmpty()) return Status.DONE;
         BlockPos3 box = queue.element();
@@ -199,11 +257,20 @@ final class AdjacentOutput {
             if (status == Status.FAILED) return fail(mc, walk.getFailureReason());
             if (status != Status.DONE) return Status.RUNNING;
             window = HeadlessContainerHelper.getOpenServerContainer(mc);
+            windowId = window == null ? -1 : window.windowId;
             walk = null;
+            if (bus && window != null) {
+                var actualOwner = owner != null ? owner : StationRegistry.get().getRecoveryStation(controller);
+                if (actualOwner == null) return fail(mc, "无法核实输出总线控制器 @" + controller);
+                var members = run.parallel == null ? List.of(actualOwner) : run.parallel.members;
+                busWindow = MultiblockWindow.capture(mc, box, MultiblockTransfers.Port.OUTPUT_BUS, members);
+                if (busWindow == null) return fail(mc, "输出窗口无法对应当前总线 @" + box);
+            }
             wait = 0;
         }
         Container current = HeadlessContainerHelper.getOpenServerContainer(mc);
-        if (window == null || window != current) {
+        if (window == null || window != current || current.windowId != windowId) {
+            if (hasPendingTransfer()) throw new ClickReceipts.Hold("收货回执未决时换窗，请核对 @" + box);
             // 连续开两个总线时上一个界面的关闭确认可能晚到。只读采样可以重开一次，取物中途不能重放点击。
             if (bus && sampling && !retriedSample && current == null && mc.thePlayer.inventory.getItemStack() == null) {
                 retriedSample = true;
@@ -213,12 +280,17 @@ final class AdjacentOutput {
             }
             return fail(mc, (bus ? "并联机器输出总线已关闭 @" : "输出箱已关闭 @") + box);
         }
+        if (bus && (busWindow == null || !busWindow.valid(mc))) return fail(mc, "输出总线实例已发生变化 @" + box);
         if (!clicks.isIdle() || !clicks.ensureCursorEmpty(mc, window)) {
             emptyTicks = 0;
             clicks.tick(mc);
             return Status.RUNNING;
         }
         if (++wait < 4 || HeadlessContainerHelper.isAsyncSlotSyncPending(window, wait)) return Status.RUNNING;
+        if (ChestWindowSync.waiting(window)) {
+            if (wait < 80) return Status.RUNNING;
+            return fail(mc, "输出箱尚未同步 @" + box);
+        }
         var tile = mc.theWorld.getTileEntity(box.x, box.y, box.z);
         var slots = ContainerSlotAdapter.inspect(window, null, tile);
         List<Slot> outputs = bus ? slots.machineOutputSlots : slots.storageSlots;
@@ -263,20 +335,30 @@ final class AdjacentOutput {
                 if (source == null) source = slot;
             }
         }
-        if (run.stage.recipe.primaryOutput.isFluid() && info != null) {
+        if (pending != null) {
+            int received = pending.received(window, box, outputs, slots.playerSlots);
+            if (received == 0 && wait < 40) return Status.RUNNING;
+            if (received <= 0 || sampling) throw new ClickReceipts.Hold("无法确认外接输出入包 @" + box);
+            pending = null;
+            account.accept(received);
+        }
+        if (info != null && !run.expectedSolidByproducts().isEmpty()) {
             if (wait < 10) return Status.RUNNING;
             Status extra = handleByproducts(mc, run, box, window, slots, outputs, clicks, sampling, bus);
             if (extra != Status.DONE) return extra;
-        } else if (sampling) {
+        }
+        if (sampling) {
             if (count == 0 && wait < 10) return Status.RUNNING;
             if (info != null) run.outputBoxes.put(box, new ActiveMachineRun.OutputBox(info.source(), info.partner(), count));
-        } else {
-            account.run();
-            if (beforeMove >= 0 && run.collectedOutput <= beforeMove) {
-                if (wait < 20) return Status.RUNNING;
-                return fail(mc, "输出槽取货未确认 @" + box);
+        } else if (!run.stage.recipe.primaryOutput.isFluid()) {
+            boolean surplus = bus
+                    ? info.initialCount() >= 0 && count > info.initialCount()
+                        && !run.canCollectWholeStack(box, count - info.initialCount())
+                    : run.hasSolidBatchLimit() && !run.isDirectSolidifier()
+                        && exceedsYield(count, info.initialCount(), run.maximumOutput(run.primaryPerBatch()), run.collectedOutput);
+            if (surplus) {
+                throw new ClickReceipts.Hold("输出增量超过本批可收数量，请核对 @" + box);
             }
-            beforeMove = -1;
             int need = available(count, info.initialCount(), run.stage.expectedOutputCount, run.collectedOutput);
             if (need == 0 && !run.isComplete() && wait < 10) return Status.RUNNING;
             if (source != null && need > 0) {
@@ -295,7 +377,12 @@ final class AdjacentOutput {
                     if (bus && !whole && !source.isItemValid(stack)) {
                         return fail(mc, "并联机器输出中混有原库存，请单独收取 @" + box);
                     }
-                    beforeMove = run.collectedOutput;
+                    if (!HotItemSafetyHelper.isPlayerProtectedAgainst(mc.thePlayer, stack))
+                        return fail(mc, "取出外接成品需要防热或防寒装备 @" + box);
+                    if (take < stack.stackSize && !whole && !source.isItemValid(stack))
+                        return fail(mc, "无法将余量安全退回原格 @" + box);
+                    pending = new Pickup(window, box, run.stage.recipe.primaryOutput, source,
+                            outputs, slots.playerSlots, whole ? stack.stackSize : take);
                     if (whole) clicks.enqueueShiftClick(window, source.slotNumber);
                     else clicks.enqueueMoveExact(window, source, dest, take);
                     wait = 0;
@@ -308,7 +395,9 @@ final class AdjacentOutput {
         window = null;
         queue.remove();
         retriedSample = false;
-        if (!sampling && ((!run.stage.recipe.primaryOutput.isFluid() && run.isComplete()) || run.outputBlockedByInventory)) queue.clear();
+        boolean moreExtras = run.expectedSolidByproducts().entrySet().stream().anyMatch(
+                e -> run.receivedByproducts.getOrDefault(e.getKey(), 0) < e.getValue());
+        if (!sampling && (run.isComplete() && !moreExtras || run.outputBlockedByInventory)) queue.clear();
         return Status.RUNNING;
     }
 
@@ -316,18 +405,20 @@ final class AdjacentOutput {
             ContainerSlotAdapter slots, List<Slot> outputs, GuiClickDriver driver, boolean sample, boolean bus) {
         if (pendingExtra != null) {
             if (++extraWait < 4) return Status.RUNNING;
-            int delta = com.gtnhrts.production.execution.ProductionInventory.countSolidIncludingCursor(mc, pendingExtra) - beforeExtra;
-            if (delta <= 0 || delta > requestedExtra) {
-                if (extraWait < 40) return Status.RUNNING;
-                failure = "无法确认固体副产物入包 @" + box + " " + pendingExtra.displayName;
-                return Status.FAILED;
-            }
-            run.receivedByproducts.merge(pendingExtra, delta, Integer::sum);
+            int delta = pendingExtra.received(open, box, outputs, slots.playerSlots);
+            if (delta == 0 && extraWait < 40) return Status.RUNNING;
+            if (delta <= 0) throw new ClickReceipts.Hold("无法核实固体副产物收货 @" + box);
+            run.receivedByproducts.merge(pendingExtra.key, delta, Math::addExact);
             pendingExtra = null;
         }
         var baseline = run.priorByproducts.computeIfAbsent(box, ignored -> new LinkedHashMap<>());
         for (var expected : run.expectedSolidByproducts().entrySet()) {
             ItemKey key = expected.getKey();
+            if (!bus) {
+                var info = run.outputBoxes.get(box);
+                var feet = com.gtnhrts.navigation.control.InputOverrideHandler.getPlayerFeet(mc.thePlayer);
+                if (info == null || !readable(StorageAccessConfig.get(), feet, key, box, info.partner())) continue;
+            }
             int count = 0;
             Slot source = null;
             for (Slot slot : outputs) {
@@ -339,8 +430,12 @@ final class AdjacentOutput {
                 baseline.put(key, count);
                 continue;
             }
-            int need = available(count, baseline.getOrDefault(key, bus ? 0 : -1), expected.getValue(),
-                    run.receivedByproducts.getOrDefault(key, 0));
+            int prior = baseline.getOrDefault(key, bus ? 0 : -1);
+            int received = run.receivedByproducts.getOrDefault(key, 0);
+            if (exceedsYield(count, prior, expected.getValue(), received)) {
+                throw new ClickReceipts.Hold("副产物增量超过本批可收数量，请核对 @" + box + " " + key.displayName);
+            }
+            int need = available(count, prior, expected.getValue(), received);
             if (need == 0 || source == null) continue;
             var stack = source.getStack();
             Slot dest = MachineProcessAction.findPlayerDestinationSlot(slots, stack);
@@ -350,14 +445,14 @@ final class AdjacentOutput {
             }
             int space = Math.min(dest.getSlotStackLimit(), stack.getMaxStackSize())
                     - (dest.getHasStack() ? dest.getStack().stackSize : 0);
-            requestedExtra = Math.min(Math.min(need, stack.stackSize), space);
+            int requestedExtra = Math.min(Math.min(need, stack.stackSize), space);
             if (requestedExtra <= 0 || !source.canTakeStack(mc.thePlayer)
-                    || (bus && stack.stackSize > need && !source.isItemValid(stack))) {
+                    || !HotItemSafetyHelper.isPlayerProtectedAgainst(mc.thePlayer, stack)
+                    || (stack.stackSize > requestedExtra && !source.isItemValid(stack))) {
                 failure = "无法安全分离副产物 @" + box + " " + key.displayName;
                 return Status.FAILED;
             }
-            pendingExtra = key;
-            beforeExtra = com.gtnhrts.production.execution.ProductionInventory.countSolidIncludingCursor(mc, key);
+            pendingExtra = new Pickup(open, box, key, source, outputs, slots.playerSlots, requestedExtra);
             extraWait = 0;
             if (bus && requestedExtra == stack.stackSize) driver.enqueueShiftClick(open, source.slotNumber);
             else driver.enqueueMoveExact(open, source, dest, requestedExtra);
@@ -374,6 +469,7 @@ final class AdjacentOutput {
 
     private Status fail(Minecraft mc, String reason) {
         failure = reason;
+        if (hasPendingTransfer()) throw new ClickReceipts.Hold(reason);
         cancel(mc);
         return Status.FAILED;
     }

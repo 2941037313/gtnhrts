@@ -1,0 +1,103 @@
+package com.gtnhrts.production.execution.actions;
+
+import com.cleanroommc.modularui.value.sync.FluidSlotSyncHandler;
+import com.gtnhrts.production.execution.gui.ClickReceipts;
+import com.gtnhrts.production.execution.gui.FluidGuiHelper;
+import com.gtnhrts.production.execution.gui.GuiClickDriver;
+import com.gtnhrts.production.recipe.ItemKey;
+import com.gtnhrts.production.recipe.ItemKeyAdapter;
+import net.minecraft.client.Minecraft;
+import net.minecraft.inventory.Slot;
+import net.minecraft.item.ItemStack;
+import net.minecraftforge.fluids.FluidStack;
+
+/** 绑定到物理仓的一次 MUI 点击。收发和单机共用容器守恒核验，整叠也只发一次。 */
+final class MultiblockFluidClick {
+    private final MultiblockWindow window;
+    private final FluidSlotSyncHandler tank;
+    private final MachineTransfer.Fluid receipt;
+    private final int requested, batchSize;
+    private boolean active;
+    private int waited;
+
+    MultiblockFluidClick(Minecraft mc, GuiClickDriver clicks, MultiblockWindow window,
+                         FluidSlotSyncHandler tank, Slot slot, FluidStack fluid, ItemStack filled,
+                         int unit, boolean wholeStack, int batchSize) {
+        this.window = window;
+        this.tank = tank;
+        this.batchSize = batchSize;
+        var stack = slot.getStack();
+        int units = wholeStack ? stack.stackSize : 1;
+        if (!slot.canTakeStack(mc.thePlayer) || unit <= 0 || units <= 0 || (long) unit * units > Integer.MAX_VALUE
+                || tank == null || tank.getFluidTank() == null || mc.thePlayer.inventory.getItemStack() != null) {
+            throw new ClickReceipts.Hold("容器或仓位不可用 @" + window.pos());
+        }
+        requested = unit * units;
+        ItemKey input = filled == null ? ItemKey.fluid(fluid.getFluid().getName()) : null;
+        receipt = new MachineTransfer.Fluid(mc, window.container(), tank, stack, fluid, input, filled,
+                unit, units, wholeStack, batchSize <= 0, false);
+        clicks.enqueueLeftClick(window.container(), slot.slotNumber);
+    }
+
+    void bindDose(MeteredPortion measured) { receipt.measured = measured; }
+
+    String name() { return receipt.name; }
+    boolean pouring() { return receipt.input != null; }
+
+    private ClickReceipts.Hold hold(String why) {
+        return new ClickReceipts.Hold(why + " @" + window.pos() + " " + receipt);
+    }
+
+    /** 返回 0 仅表示继续等待。超时后不能把已发出的点击当作未执行。 */
+    int advance(Minecraft mc, GuiClickDriver clicks) {
+        if (receipt.reopen(window.container()) != tank || !receipt.sameFluid(tank)) throw hold("流体槽位已变化");
+        if (!clicks.isIdle()) {
+            if (receipt.sent == 0 && clicks.hasQueuedOps() && mc.thePlayer.inventory.getItemStack() != null)
+                throw hold("取容器前光标已变化");
+            clicks.tick(mc);
+            return 0;
+        }
+        int now = FluidGuiHelper.getFluidAmountInTank(tank, name());
+        if (receipt.sent == 0) {
+            var cursor = mc.thePlayer.inventory.getItemStack();
+            if (cursor == null && ++waited < MultiblockTransfers.WAIT_TICKS) return 0;
+            if (!receipt.acceptsDose(tank, cursor) || !ItemStack.areItemStacksEqual(cursor, receipt.source)
+                    || !receipt.before.equals(receipt.read(mc))
+                    || (pouring() ? !FluidGuiHelper.canPourFrom(tank, cursor, name())
+                                  : !FluidGuiHelper.canDrainInto(tank, cursor))) {
+                throw hold("流体容器、背包或收发方向已变化");
+            }
+            // 液位改变后仍须确认整次请求都装得下，尤其是可部分灌装的大罐。
+            if (now != receipt.tankBefore && (pouring() ? receipt.tankCapacity - now < requested
+                    || receipt.tankCapacity - receipt.tankBefore < requested : now < requested
+                    || (ItemKeyAdapter.isPartialFluidContainer(cursor) && receipt.maxPerCell > requested))) {
+                throw hold("发包前液位已变化，请核对容器装量");
+            }
+            active = window.ownerActive(mc);
+            waited = 0;
+            receipt.sent = receipt.limit;
+            if (!FluidGuiHelper.clickFluidSlot(tank, receipt.batch)) throw hold("未能发出流体点击");
+            return 0;
+        }
+
+        active |= window.ownerActive(mc);
+        if (++waited < 3) return 0;
+        int amount = receipt.received(mc, tank, !receipt.returningCursor);
+        int movement = pouring() ? now - receipt.tankBefore : receipt.tankBefore - now;
+        if (amount == receipt.witnessed && MultiblockTransfers.matched(requested, amount, movement, active, batchSize)) {
+            // 原窗口内确认光标与容器转换，归位后重核两侧，才允许更新订单。
+            receipt.returningCursor = true;
+            if (!clicks.ensureCursorEmpty(mc, window.container())) {
+                clicks.tick(mc);
+                return 0;
+            }
+            return amount;
+        }
+        if (waited >= MultiblockTransfers.WAIT_TICKS) {
+            throw hold("流体收发未确认，背包变化 " + amount + "，仓内变化 " + movement);
+        }
+        return 0;
+    }
+
+    @Override public String toString() { return receipt + " waited=" + waited; }
+}

@@ -2,6 +2,7 @@ package com.gtnhrts.compat.nei;
 
 import com.gtnhrts.GtnhRtsMod;
 import com.gtnhrts.production.execution.HeadlessContainerHelper;
+import com.gtnhrts.production.execution.gui.ClickReceipts;
 import com.gtnhrts.production.recipe.IngredientSpec;
 import com.gtnhrts.production.recipe.ItemKey;
 import com.gtnhrts.production.recipe.ItemKeyAdapter;
@@ -20,7 +21,7 @@ import java.util.List;
 /**
  * 在已打开的合成站/工作台 GUI 上直接调用 GTNH 2.9.0 NEI 原生配方填充处理器
  * （特别是匠魂的 {@code CraftingStationOverlayHandler} 或 NEI 默认的 {@code DefaultOverlayHandler}），
- * 通过单次原子化 NEI 调用同时从玩家背包与相邻箱子中提取合成原料。
+ * 一次调用可能发出多次点击，必须等整组回执并在调用处复查实际网格。
  */
 public final class NeiCraftingOverlayHelper {
     private NeiCraftingOverlayHelper() {}
@@ -197,14 +198,18 @@ public final class NeiCraftingOverlayHelper {
      *         （调用方随后应回退到带校验的逐槽位手动填充）。
      */
     public static int tryFillViaNei(Minecraft mc, RecipeStep recipe, int desiredBatches) {
-        if (mc == null || recipe == null || desiredBatches <= 0) return 0;
+        if (mc == null || mc.thePlayer == null || recipe == null || desiredBatches <= 0) return 0;
         if (recipe.isMachineRecipe() || recipe.craftingGrid.isEmpty()) return 0;
 
         GuiContainer gui = HeadlessContainerHelper.getActiveHeadlessGui();
         if (gui == null && mc.currentScreen instanceof GuiContainer) {
             gui = (GuiContainer) mc.currentScreen;
         }
-        if (gui == null || gui.inventorySlots == null) return 0;
+        if (gui == null || gui.inventorySlots == null || mc.thePlayer.openContainer != gui.inventorySlots
+                || gui.inventorySlots.windowId <= 0 || mc.thePlayer.inventory.getItemStack() != null
+                || HeadlessContainerHelper.isPlayerOwnedWindow(mc)) return 0;
+        var window = gui.inventorySlots;
+        int number = window.windowId;
         // 绝不将 0 槽位的虚拟占位容器 RtsGuiDummyContainer 传给 NEI！
         if (gui.inventorySlots.inventorySlots == null || gui.inventorySlots.inventorySlots.size() < 10) {
             return 0;
@@ -269,7 +274,8 @@ public final class NeiCraftingOverlayHelper {
                         Object resPs = getResultM.invoke(h, r);
                         if (resPs == null) continue;
                         ItemStack resStack = (ItemStack) itemField.get(resPs);
-                        if (resStack == null || !ItemKeyAdapter.stackMatches(resStack, recipe.primaryOutput)) continue;
+                        if (resStack == null || resStack.stackSize != recipe.primaryOutputCount
+                                || !ItemKeyAdapter.stackMatches(resStack, recipe.primaryOutput)) continue;
 
                         // 确认 NEI 自身能在玩家背包或相邻匠魂箱子中集齐该配方下标所需的全部原料！
                         if (canCraftM != null) {
@@ -298,14 +304,42 @@ public final class NeiCraftingOverlayHelper {
                 int mult = Math.max(1, Math.min(64, desiredBatches));
                 Method transferM = overlayHandler.getClass().getMethod(
                         "transferRecipe", GuiContainer.class, iRecipeHandlerCls, int.class, int.class);
-                int transferred = ((Number) transferM.invoke(overlayHandler, gui, bestHandler, bestIndex, mult)).intValue();
-                if (transferred > 0 && hasAnyCraftingGridItem(gui)) {
-                    GtnhRtsMod.LOG.info("[NeiCraftingOverlay] NEI {} transferred {}x {} into {}",
-                            overlayHandler.getClass().getSimpleName(), transferred,
-                            recipe.primaryOutput.displayName, gui.getClass().getSimpleName());
-                    return transferred;
+                if (mc.thePlayer.openContainer != window || gui.inventorySlots != window || window.windowId != number
+                        || mc.thePlayer.inventory.getItemStack() != null || !ClickReceipts.dispatching()) return 0;
+                List<ItemStack> before = new ArrayList<>(window.inventorySlots.size());
+                for (Object obj : window.inventorySlots) {
+                    if (!(obj instanceof net.minecraft.inventory.Slot slot)) return 0;
+                    before.add(ItemStack.copyItemStack(slot.getStack()));
                 }
-                return 0;
+                var receipts = ClickReceipts.live();
+                receipts.beginOverlay(mc.getNetHandler(), window, number);
+                int transferred;
+                boolean sent;
+                try {
+                    transferred = ((Number) transferM.invoke(overlayHandler, gui, bestHandler, bestIndex, mult)).intValue();
+                } catch (Throwable failure) {
+                    // The handler can throw *after* filling a slot, including via a custom packet.
+                    GtnhRtsMod.LOG.warn("[NeiCraftingOverlay] Transfer failed for {}", recipe.recipeId, failure);
+                    throw new ClickReceipts.Hold("NEI 填格发送状态不明，请核对背包和合成格");
+                } finally {
+                    sent = receipts.endOverlay();
+                }
+                if (mc.thePlayer.openContainer != window || gui.inventorySlots != window || window.windowId != number
+                        || mc.thePlayer.inventory.getItemStack() != null || transferred < 0
+                        || (sent && transferred == 0)) {
+                    throw new ClickReceipts.Hold("NEI 填格后窗口、光标或移动数量异常，请核对合成格");
+                }
+                if (transferred == 0) {
+                    // Even without a vanilla packet, a custom handler could have changed a slot.
+                    if (window.inventorySlots.size() != before.size())
+                        throw new ClickReceipts.Hold("NEI 填格后槽位发生变化，请核对合成格");
+                    for (int i = 0; i < before.size(); i++) {
+                        if (!ItemStack.areItemStacksEqual(before.get(i), window.getSlot(i).getStack()))
+                            throw new ClickReceipts.Hold("NEI 未报告数量但物品已移动，请核对合成格");
+                    }
+                }
+                // Native packets may not update the local grid immediately. Do not also enqueue manual filling.
+                return transferred;
             } finally {
                 if (savedOffsets != null) {
                     savedOffsets.restore();
@@ -317,6 +351,8 @@ public final class NeiCraftingOverlayHelper {
                     HeadlessContainerHelper.setBogoCanTakeStack(false);
                 }
             }
+        } catch (ClickReceipts.Hold hold) {
+            throw hold;
         } catch (Throwable t) {
             GtnhRtsMod.LOG.debug("[NeiCraftingOverlay] Native NEI overlay fallback for {}: {}",
                     recipe.primaryOutput.displayName, t.getMessage());
@@ -343,18 +379,6 @@ public final class NeiCraftingOverlayHelper {
             }
         } catch (Throwable ignored) {}
         return null;
-    }
-
-    private static boolean hasAnyCraftingGridItem(GuiContainer gui) {
-        if (gui == null || gui.inventorySlots == null) return false;
-        for (Object obj : gui.inventorySlots.inventorySlots) {
-            if (!(obj instanceof net.minecraft.inventory.Slot)) continue;
-            net.minecraft.inventory.Slot s = (net.minecraft.inventory.Slot) obj;
-            if (s.inventory instanceof net.minecraft.inventory.InventoryCrafting && s.getHasStack()) {
-                return true;
-            }
-        }
-        return false;
     }
 
     private static Object resolveOverlayHandler(GuiContainer gui) {

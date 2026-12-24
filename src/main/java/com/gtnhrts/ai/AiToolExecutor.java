@@ -389,7 +389,7 @@ public final class AiToolExecutor {
     private static String toolFetchItem(Minecraft mc, JsonObject args) {
         ResolvedItem res = resolveTargetItem(mc, args);
         if (res.errorJson != null) return res.errorJson;
-        int count = clamp(getInt(args, "count", 1), 1, 2304);
+        int count = getInt(args, "count", 1);
         boolean ok = TaskManager.get().startFetchFromStorage(res.key, count);
         JsonObject out = new JsonObject();
         out.addProperty("ok", ok);

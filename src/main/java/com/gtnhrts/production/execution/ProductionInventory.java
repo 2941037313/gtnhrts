@@ -7,6 +7,7 @@ import net.minecraft.item.ItemStack;
 
 import java.util.Arrays;
 import java.util.List;
+import java.util.Map;
 
 /**
  * 生产流程只能操作容器中映射的快捷栏和主背包。Backhand 在数组尾部追加的副手格
@@ -39,6 +40,14 @@ public final class ProductionInventory {
             sum += cursor.stackSize;
         }
         return sum;
+    }
+
+    /** 逐栈分摊同一份预留量。每次扫描传入新的、可写的预留副本。 */
+    public static int availableInStack(ItemStack stack, Map<ItemKey, Integer> pendingReservations) {
+        if (stack == null || stack.stackSize <= 0) return 0;
+        if (pendingReservations == null || pendingReservations.isEmpty()) return stack.stackSize;
+        return stack.stackSize - ProductionJob.FluidContainerReservationPolicy.consumeMatchingReservation(
+                pendingReservations, ItemKeyAdapter.fromStack(stack), stack.stackSize);
     }
 
     public static int freeSlots(Minecraft mc) {

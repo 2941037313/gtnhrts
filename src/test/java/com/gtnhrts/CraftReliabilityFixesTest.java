@@ -532,17 +532,12 @@ class CraftReliabilityFixesTest {
                 313.5D, 4.0D, -288.5D, 313, 6, -290, 0, 1, 4, false),
                 "3-block-high upper drawer on wall (y=6, standY=4) must remain reachable from front floor tile");
 
-        // 2. 零增量停滞恢复策略：先精确贴近正前方格，连续 4 次仍 0 增量时必须返回 FAIL_WITHDRAWAL 而非伪造 DONE
-        assertEquals(StorageFetchAction.DrawerReachPolicy.StallDecision.RETRY_CLICK,
-                StorageFetchAction.DrawerReachPolicy.resolveStallDecision(1, false));
-        assertEquals(StorageFetchAction.DrawerReachPolicy.StallDecision.STEP_TO_EXACT_FRONT,
-                StorageFetchAction.DrawerReachPolicy.resolveStallDecision(2, false));
-        assertEquals(StorageFetchAction.DrawerReachPolicy.StallDecision.RETRY_CLICK,
-                StorageFetchAction.DrawerReachPolicy.resolveStallDecision(2, true));
-        assertEquals(StorageFetchAction.DrawerReachPolicy.StallDecision.FAIL_WITHDRAWAL,
-                StorageFetchAction.DrawerReachPolicy.resolveStallDecision(4, true));
-
-        assertTrue(StorageFetchAction.DrawerReachPolicy.shouldTakeFullStack(false, 42, 64, 64));
+        // 2. 需求不足一组时禁止整组取出。超时和调整站位见 StorageRouteScenarioTest。
+        assertFalse(StorageFetchAction.DrawerReachPolicy.shouldTakeFullStack(false, 16, 64, 64));
+        assertFalse(StorageFetchAction.DrawerReachPolicy.shouldTakeFullStack(true, 63, 64, 64));
+        assertTrue(StorageFetchAction.DrawerReachPolicy.shouldTakeFullStack(true, 64, 64, 64));
+        assertTrue(StorageFetchAction.DrawerReachPolicy.shouldTakeFullStack(false, 64, 64, 64));
+        assertFalse(StorageFetchAction.DrawerReachPolicy.shouldTakeFullStack(false, 42, 64, 64));
         assertFalse(StorageFetchAction.DrawerReachPolicy.shouldTakeFullStack(false, 42, 64, 32),
                 "Partial free space (<64) must withdraw 1-by-1 instead of spilling overflow stacks via dropFromFace");
 

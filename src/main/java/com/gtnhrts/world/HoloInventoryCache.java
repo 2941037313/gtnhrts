@@ -5,7 +5,7 @@ import net.minecraft.item.ItemStack;
 
 import java.lang.reflect.Field;
 import java.util.Map;
-import java.util.function.BiConsumer;
+import java.util.Set;
 
 /** 只读取 HoloInventory 已收到的方块缓存，绝不请求实体或其他维度的库存。 */
 final class HoloInventoryCache {
@@ -50,7 +50,20 @@ final class HoloInventoryCache {
         return block;
     }
 
-    void read(int dim, BiConsumer<BlockPos3, ItemStack[]> receive) {
+    @FunctionalInterface
+    interface Snapshot {
+        void accept(BlockPos3 pos, Object packet, ItemStack[] stacks);
+    }
+
+    void ignoreCurrent(Set<Object> ignored) {
+        try {
+            ignored.addAll(entries.values());
+        } catch (RuntimeException | LinkageError ex) {
+            warnOnce("Cannot invalidate HoloInventory cache", ex);
+        }
+    }
+
+    void read(int dim, Snapshot receive) {
         try {
             for (var entry : entries.entrySet()) {
                 try {
@@ -60,7 +73,7 @@ final class HoloInventoryCache {
                     if (!(data.get(named) instanceof ItemStack[] stacks)) continue;
                     BlockPos3 pos = new BlockPos3(blockCoordinate(x, coord), blockCoordinate(y, coord),
                             blockCoordinate(z, coord));
-                    receive.accept(pos, stacks);
+                    receive.accept(pos, named, stacks);
                 } catch (IllegalAccessException | RuntimeException | LinkageError ex) {
                     // 只跳过这一条。错误的旧条目不能打断随后箱子的导入。
                     warnOnce("Skipping invalid HoloInventory entry", ex);

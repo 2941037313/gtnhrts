@@ -3,15 +3,20 @@ package com.gtnhrts.compat;
 import com.gtnhrts.world.BlockPos3;
 import com.gtnhrts.world.WorldStation;
 
-/** 手动打开终端时优先相信窗口实际绑定的位置。玩家转身或快捷键开窗会改变准星指向。 */
+/** 准星和持有物品都无法证明窗口来源。无线窗口还须能从同一网络再次打开。 */
 final class Ae2TerminalLocation {
     private Ae2TerminalLocation() {}
 
-    static BlockPos3 resolve(BlockPos3 attached, boolean handheld, BlockPos3 lookedAt, boolean linkedWireless) {
-        if (handheld) return WorldStation.AE2_WIRELESS_POS;
+    static BlockPos3 resolve(BlockPos3 attached, Object openedLink, Object selectedLink) {
         if (attached != null) return attached;
-        if (lookedAt != null) return lookedAt;
-        // 尚未同步终端位置时不能凭空创建无线库存，否则下次取料会找不到无线终端。
-        return linkedWireless ? WorldStation.AE2_WIRELESS_POS : null;
+        return openedLink != null && openedLink.equals(selectedLink) ? WorldStation.AE2_WIRELESS_POS : null;
+    }
+
+    static Object link(String key) {
+        return key == null || key.isEmpty() ? null : new Link(key);
+    }
+
+    private record Link(String key) {
+        @Override public String toString() { return "AE2 wireless link"; }
     }
 }

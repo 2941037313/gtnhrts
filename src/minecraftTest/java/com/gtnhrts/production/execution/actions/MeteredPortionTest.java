@@ -97,5 +97,9 @@ class MeteredPortionTest {
         assertFalse(dose.receivedEmpty(player.mainInventory, null));
         assertTrue(dose.receivedEmpty(player.mainInventory, fill(flask, 72, 0)));
         assertEquals(0, dose.carried(player.mainInventory, fill(flask, 72, 0)));
+        assertFalse(dose.confirmed(player.mainInventory, null, 72));
+        assertFalse(dose.confirmed(player.mainInventory, fill(flask, 72, 0), 71));
+        assertFalse(dose.confirmed(player.mainInventory, fill(flask, 1000, 0), 72));
+        assertTrue(dose.confirmed(player.mainInventory, fill(flask, 72, 0), 72));
     }
 }

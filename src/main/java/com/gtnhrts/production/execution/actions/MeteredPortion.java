@@ -153,6 +153,11 @@ final class MeteredPortion {
         return amount * (count(inventory, filledFlask) + (same(filledFlask, cursor) ? cursor.stackSize : 0));
     }
 
+    /** 普通流体转移回执还须对应原来选中的这一只定量烧瓶。 */
+    boolean confirmed(ItemStack[] inventory, ItemStack cursor, int transferred) {
+        return transferred == amount && carried(inventory, cursor) == 0 && receivedEmpty(inventory, cursor);
+    }
+
     boolean receivedEmpty(ItemStack[] inventory, ItemStack cursor) {
         return count(inventory, emptyFlask) + (same(emptyFlask, cursor) ? cursor.stackSize : 0) == emptyBefore + 1;
     }
