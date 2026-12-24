@@ -1,6 +1,6 @@
 # P024 · 父子任务、任务组与队列顺序 — 交接
 
-- 状态：**DONE_WITH_CAVEAT / NEED_SHARED_CHANGE(P024,P018/P021/P017)**（纯实现/专项/整树门禁通过，待总控复核；集成接线需后续共享修改，未自行改 P018/P021/P017；不自行合并）
+- 状态：**DONE_WITH_CAVEAT / NEED_SHARED_CHANGE(P024→P018/P021/P017) · 已合入本地 `rewrite-v2` @ `1ca9b7d`**（最终 clean 分支 `pkg/P024-task-groups @ 3f351d1`，提交 `78f0be7`/`ae54a1c`/`3f351d1` 基于 `209274a`；2026-12-24 22:49 总控复核合入；独立 ASCII 镜像在最新主线运行 `r2Check --no-daemon` BUILD SUCCESSFUL 1m30s，**547 PASSED / 0 FAILED** = 纯测试518（既有507 + P024新增11：TaskGroupRestoreTest5/TaskGroupAggregationTest2/ChildHandoffTest2/QueueOrderTest2；123纯XML套件bad0，含ArchUnit/语言守卫；旧P018 `TaskGroupOrderTest`4保留未改）+ r2Test29；与年糕新增11、整树547/0一致无回归。**重要：仅纯引擎/只读投影入库，尚未接线生效**——P018 create/reorder/cancel/restore 实际未调用TaskGroupEngine、未持久化TaskGroupSnapshot；P021用自己的TurnOrder不读QueueOrder；P017/收据方未调用ChildHandoff。此为真实 NEED_SHARED_CHANGE，后续须另立授权P018/P021/P017小补丁或集成包接线并端到端测试；此前不宣称“父子组引擎已驱动运行时/调度/claim交接”。无独立reviewer、未实机、延期无半成品（未提交半成品），未打包/未改版本）
 - 分支 / worktree：`pkg/P024-task-groups` @ `.agents/worktrees/P024-task-groups`
 - 基线：`rewrite-v2@209274a`（含 P022 合入 `d46d9d9`、P030/P021/P018 addendum/P016）
 - 执行者：年糕（dsh-3）
