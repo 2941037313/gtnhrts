@@ -147,9 +147,16 @@ final class SchedulerTickTest {
         final List<TaskContext> recoverContexts = new ArrayList<>();
         Consumer<TaskContext> onTickAction;
         Consumer<TaskContext> onResultAction;
+        Consumer<TaskContext> onStartAction;
+        Consumer<TaskContext> onResumeAction;
+        Consumer<TaskContext> onCancelAction;
+        Consumer<TaskContext> onPauseAction;
         Driver(TaskKind kind, Harness harness) { this.kind = kind; this.harness = harness; }
         @Override public TaskKind kind() { return kind; }
-        @Override public void onStart(TaskContext c) { events.add("start"); }
+        @Override public void onStart(TaskContext c) {
+            events.add("start");
+            if (onStartAction != null) onStartAction.accept(c);
+        }
         @Override public void onTick(TaskContext c) {
             events.add("tick");
             if (onTickAction != null) onTickAction.accept(c);
@@ -159,9 +166,18 @@ final class SchedulerTickTest {
             results.add(r);
             if (onResultAction != null) onResultAction.accept(c);
         }
-        @Override public void onPause(TaskContext c) { events.add("pause"); }
-        @Override public void onResume(TaskContext c) { events.add("resume"); }
-        @Override public void onCancel(TaskContext c) { events.add("cancel"); }
+        @Override public void onPause(TaskContext c) {
+            events.add("pause");
+            if (onPauseAction != null) onPauseAction.accept(c);
+        }
+        @Override public void onResume(TaskContext c) {
+            events.add("resume");
+            if (onResumeAction != null) onResumeAction.accept(c);
+        }
+        @Override public void onCancel(TaskContext c) {
+            events.add("cancel");
+            if (onCancelAction != null) onCancelAction.accept(c);
+        }
         @Override public void onRecover(TaskContext c, RecoveryReport r) {
             events.add("recover");
             recoverContexts.add(c);
@@ -185,7 +201,7 @@ final class SchedulerTickTest {
         };
         SchedulerTickResult first = h.tick(1L, 0L);
         assertEquals(List.of(id), first.serviced());
-        assertEquals(List.of("tick"), h.driver.events);
+        assertEquals(List.of("start", "tick"), h.driver.events);
         assertEquals(TaskState.WAITING, h.service.find(id).orElseThrow().state());
         assertEquals(Optional.of(new TaskSchedulePort.WaitInfo(10L, "rts.core.sched.wait", false)),
                 h.adapter.waitInfo(id));
@@ -200,7 +216,7 @@ final class SchedulerTickTest {
         SchedulerTickResult due = h.tick(10L, 0L);
         assertEquals(List.of(id), due.serviced());
         assertEquals(TaskState.RUNNING, h.service.find(id).orElseThrow().state());
-        assertEquals(List.of("tick", "tick"), h.driver.events);
+        assertEquals(List.of("start", "tick", "tick"), h.driver.events);
         assertNull(h.scheduler.snapshot().leaseTaskId());
         assertNull(h.control.currentLease());
     }
@@ -214,7 +230,7 @@ final class SchedulerTickTest {
         SchedulerTickResult duplicate = h.tick(1L, 0L);
         assertTrue(duplicate.serviced().isEmpty());
         assertTrue(duplicate.codes().isEmpty());
-        assertEquals(1, h.driver.events.size());
+        assertEquals(List.of("start", "tick"), h.driver.events);
         assertThrows(IllegalArgumentException.class, () -> h.tick(0L, 0L));
 
         Harness failing = new Harness();
@@ -250,7 +266,7 @@ final class SchedulerTickTest {
         assertNull(view.activeInstruction());
         assertFalse(h.executor.isBusy());
         assertNull(h.control.currentLease());
-        assertEquals(List.of("tick", "result:UNCERTAIN"), h.driver.events);
+        assertEquals(List.of("start", "tick", "result:UNCERTAIN"), h.driver.events);
     }
 
     @Test
@@ -268,7 +284,7 @@ final class SchedulerTickTest {
         assertNull(view.activeInstruction());
         assertFalse(h.executor.isBusy());
         assertNull(h.control.currentLease());
-        assertEquals(List.of("tick", "result:COMPLETED"), h.driver.events);
+        assertEquals(List.of("start", "tick", "result:COMPLETED"), h.driver.events);
     }
 
     @Test

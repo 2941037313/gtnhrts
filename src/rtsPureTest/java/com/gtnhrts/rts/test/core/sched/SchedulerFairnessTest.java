@@ -20,7 +20,7 @@ final class SchedulerFairnessTest {
         assertEquals(List.of(a), one.serviced());
         assertEquals(List.of(b), one.deferred());
         assertTrue(one.budgetExhausted());
-        assertEquals(List.of("tick"), h.driver.events);
+        assertEquals(List.of("start", "tick"), h.driver.events);
         assertNull(h.control.currentLease());
         SchedulerTickResult two = h.tick(2L, 0L);
         assertEquals(List.of(b), two.serviced());
@@ -29,7 +29,7 @@ final class SchedulerFairnessTest {
         SchedulerTickResult three = h.tick(3L, 0L);
         assertEquals(List.of(a), three.serviced());
         assertEquals(List.of(b), three.deferred());
-        assertEquals(3, h.driver.events.size());
+        assertEquals(5, h.driver.events.size());
         assertEquals(TaskState.RUNNING, h.service.find(a).orElseThrow().state());
         assertEquals(TaskState.RUNNING, h.service.find(b).orElseThrow().state());
     }
@@ -47,7 +47,7 @@ final class SchedulerFairnessTest {
         assertEquals(List.of(b, a), two.serviced());
         assertTrue(two.deferred().isEmpty());
         assertTrue(two.budgetExhausted());
-        assertEquals(3, h.driver.events.size());
+        assertEquals(5, h.driver.events.size());
     }
 
     @Test
