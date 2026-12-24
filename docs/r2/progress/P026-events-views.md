@@ -1,6 +1,6 @@
 # P026 · 事件总线、只读状态视图与订阅 — 交接
 
-> **后续兼容修复（2026-12-24 18:41，总控裁决 P027 CONTRACT-GAP）**：P027 §2/§5 冻结的终态事件 fields 含 camelCase 键 `operationKey/submittedTick/completedTick/elapsedMs`，与本包初版 `EventDraft` 键正则仅小写冲突。总控裁决：保留 P027 冻结键名，放宽 P026 `EventDraft` 键正则为 `[a-z][A-Za-z0-9._-]{0,47}`（仍仅小写开头、≤48 chars、敏感词不区分大小写护栏不变）；新增 `EventBusTest` 回归覆盖 `operationKey,state,code,label,submittedTick,completedTick,elapsedMs` 整组接受、首字母大写仍拒、混合大小写敏感词仍拒。除该兼容放宽外本交接其余实现与验证结论不变；修复提交与合入哈希见进度总览。
+> **后续兼容修复（2026-12-24 18:41，总控裁决 P027 CONTRACT-GAP；修复提交 `b3e68f0`，合入 `608fdd5`，已推送）**：P027 §2/§5 冻结的终态事件 fields 含 camelCase 键 `operationKey/submittedTick/completedTick/elapsedMs`，与本包初版 `EventDraft` 键正则仅小写冲突。总控裁决：保留 P027 冻结键名，放宽 P026 `EventDraft` 键正则为 `[a-z][A-Za-z0-9._-]{0,47}`（仍仅小写开头、≤48 chars、敏感词不区分大小写护栏不变）；新增 `EventBusTest` 回归覆盖 `operationKey,state,code,label,submittedTick,completedTick,elapsedMs` 整组接受、首字母大写仍拒、混合大小写敏感词仍拒；`core.event.*` 13/13 PASSED。除该兼容放宽外本交接其余实现与验证结论不变。
 
 - 状态：**DONE · 已合入本地 `rewrite-v2` @ `3a4d12c`**（包分支 `0ff88a5`/`6d227b4`/`13e652f`；2026-12-24 18:24 山楂自验后合入；整树 `r2Check --no-daemon` BUILD SUCCESSFUL 53s：**144 PASSED / 0 FAILED** = 纯测试 143（既有 121 + P026 22）+ `r2Test` 1）
 - 分支 / worktree：`pkg/P026-events-views` @ `.agents/worktrees/P026-events-views`（从 `rewrite-v2` @ `06e8ace` 独立拉出，不占共享 worktree）

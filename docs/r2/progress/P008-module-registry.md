@@ -2,7 +2,7 @@
 
 - 状态：**DONE · 已合入本地 `rewrite-v2` @ `8c412ab`**（包分支 `311332d`/`fac6377`/`fe319a1`；2026-12-24 18:43 总控合入，整树 `r2Check --no-daemon` BUILD SUCCESSFUL 34s：**161 PASSED / 0 FAILED** = 纯测试 160（既有 143 + P008 17）+ r2Test 1；P026 camelCase 兼容修复 `608fdd5` 已在其前合入）
 
-> 总控收尾（2026-12-24 18:44）：P008 连字符模块 ID caveat 已裁决修复——P007 `ConfigOption` key 校验放宽为 `[a-z][A-Za-z0-9_-]*(\.[a-z][A-Za-z0-9_-]*)+`，保留小写开头/owner 前缀/类型/secret 校验；新增回归测试 `com.gtnhrts.rts.test.api.config.ConfigOptionKeyCompatibilityTest` 证明 `rts.core.module.machine-health.enabled` 带连字符可构造、普通 camelCase/PLAYER scope 仍可、非法大写开头/错 owner/连字符开头仍拒。修复由总控在后续提交合入，不改本包源码；P008 自验/总控集成 161/0 通过。
+> 总控收尾（2026-12-24 18:45）：P008 连字符模块 ID caveat 已裁决修复并落地——P007 `ConfigOption` key 校验放宽为 `[a-z][A-Za-z0-9_-]*(\.[a-z][A-Za-z0-9_-]*)+`，保留小写开头/owner 前缀/类型/secret 校验；新增回归测试 `com.gtnhrts.rts.test.api.config.ConfigOptionKeyCompatibilityTest` 证明 `rts.core.module.machine-health.enabled` 带连字符可构造、普通 camelCase/PLAYER scope 仍可、非法大写开头/错 owner/连字符开头仍拒。修复提交 `99563a4` 合入 `34a361f`，不改本包源码；修复后 P008 `core.module.*` 17/17 + 新回归2/2 通过；最终整树 `r2Check --no-daemon` **BUILD SUCCESSFUL 22s，163 PASSED / 0 FAILED**（纯测试162 + r2Test1）。P008 无剩余未解决项，仅保留内部接缝/值域语义留后级消费方校验的披露。
 - 分支 / worktree：`pkg/P008-module-registry` @ `.agents/worktrees/P008-module-registry`
 - 基线：`rewrite-v2` @ `20e25ab`（本地=远端；已含 P001–P007、P011、P012、P019、P026、P105）
 - 执行者：豆沙（dsh-2）
