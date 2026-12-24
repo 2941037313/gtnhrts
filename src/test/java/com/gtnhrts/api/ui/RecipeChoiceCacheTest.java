@@ -17,6 +17,15 @@ class RecipeChoiceCacheTest {
     private final BlockPos3 pos = new BlockPos3(0, 64, 0);
     private final ItemKey motor = ItemKey.of("test:motor");
 
+    @Test void manualChoiceDependsOnRemainingToolUses() {
+        var file = ItemKey.of("test:file");
+        var fresh = CraftingUiApi.choiceCacheKey(1, 1, 1, pos, motor, 2, motor, 2, null,
+                Map.of(file.withCraftUses(2), 1), Map.of(), List.of());
+        var worn = CraftingUiApi.choiceCacheKey(1, 1, 1, pos, motor, 2, motor, 2, null,
+                Map.of(file.withCraftUses(1), 1), Map.of(), List.of());
+        assertNotEquals(fresh, worn);
+    }
+
     private List<?> key(int world, int recipes, int count, int tier, int stock, String pin) {
         WorldStation machine = WorldStation.gtMachine(pos, "assembler", "Assembler", tier, 0, -1);
         return CraftingUiApi.choiceCacheKey(world, recipes, 0, pos, motor, count, motor, count, null,

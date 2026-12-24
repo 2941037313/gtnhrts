@@ -17,6 +17,7 @@ public final class PlanStock {
     private final Set<String> wildcardIds = new HashSet<>();
     private final Set<String> registryIds = new HashSet<>();
     private final Set<String> fluids = new HashSet<>();
+    private boolean watchesTools;
     private boolean unknownDemand;
     private boolean hasShortage;
 
@@ -30,7 +31,7 @@ public final class PlanStock {
             for (ProductionPlan.PlannedStage stage : plan.stages) {
                 stage.consumedInputs.forEach((key, n) -> demand.merge(key, n, PlanStock::add));
                 tools.addAll(stage.requiredTools);
-                watchAlternatives(stage.recipe, stage.batches, alternatives);
+                watchAlternatives(stage.recipe, stage.batches, alternatives, tools);
                 if (stage.recipe != null) {
                     watchFluid(stage.recipe.primaryOutput);
                     for (RecipeStep.ItemAmount extra : stage.recipe.extraOutputs) watchFluid(extra.item);
@@ -38,10 +39,17 @@ public final class PlanStock {
             }
             // 已预留的初始库存和各工序的用料有重叠，取较大值。
             plan.baseResourcesUsed.forEach((key, n) -> demand.merge(key, n, Math::max));
-            for (ItemKey tool : tools) demand.merge(tool, 1, PlanStock::add);
+
             if (!plan.success) {
                 hasShortage = true;
-                watchTree(plan.rootTree, demand, alternatives);
+                watchTree(plan.rootTree, demand, alternatives, tools);
+            }
+            watchesTools |= !tools.isEmpty();
+            for (ItemKey tool : tools) {
+                demand.merge(tool, 1, PlanStock::add);
+                alternatives.merge(tool, 1, PlanStock::add);
+            }
+            if (!plan.success) {
                 for (ProductionPlan.MissingRequirement gap : plan.missing) {
                     if (gap.item != null && !gap.stationMissing) {
                         int before = plan.initialStockSnapshot.getOrDefault(gap.item, 0);
@@ -104,20 +112,28 @@ public final class PlanStock {
     }
 
     private static void watchTree(RecipeTreeNode node, Map<ItemKey, Integer> demand,
-                                  Map<ItemKey, Integer> alternatives) {
+                                  Map<ItemKey, Integer> alternatives, Set<ItemKey> tools) {
         if (node == null) return;
-        if (node.item != null) demand.merge(node.item, Math.max(1, node.requiredCount), PlanStock::add);
-        watchAlternatives(node.recipe, node.batches, alternatives);
-        for (RecipeTreeNode child : node.children) watchTree(child, demand, alternatives);
+        if (node.item != null) {
+            if (node.catalyst) tools.add(node.item);
+            else demand.merge(node.item, Math.max(1, node.requiredCount), PlanStock::add);
+        }
+        watchAlternatives(node.recipe, node.batches, alternatives, tools);
+        for (RecipeTreeNode child : node.children) watchTree(child, demand, alternatives, tools);
     }
 
-    private static void watchAlternatives(RecipeStep step, int batches, Map<ItemKey, Integer> alternatives) {
+    private static void watchAlternatives(RecipeStep step, int batches, Map<ItemKey, Integer> alternatives,
+                                          Set<ItemKey> tools) {
         if (step == null) return;
         for (IngredientSpec spec : step.inputs) {
             if (spec == null || spec.isProgrammedCircuit) continue;
-            int qty = spec.nonConsumed ? 1 : (int) Math.min(Integer.MAX_VALUE, (long) Math.max(1, batches) * spec.count);
-            for (ItemKey alt : spec.alternatives) {
-                if (alt != null) alternatives.merge(alt, Math.max(1, qty), Math::max);
+            int qty = (int) Math.min(Integer.MAX_VALUE, (long) Math.max(1, batches) * spec.count);
+            // 同一个矿辞可能重复注册。同一槽只记一份，相邻槽以及后续工序需要累加。
+            var unique = spec.alternatives.size() < 2 ? spec.alternatives : new HashSet<>(spec.alternatives);
+            for (ItemKey alt : unique) {
+                if (alt == null) continue;
+                if (spec.nonConsumed) tools.add(alt);
+                else alternatives.merge(alt, Math.max(1, qty), PlanStock::add);
             }
         }
     }
@@ -134,8 +150,14 @@ public final class PlanStock {
         return limits.getOrDefault(key, 0);
     }
 
+    private boolean toolUsesChanged(Map<ItemKey, Integer> before, Map<ItemKey, Integer> now) {
+        return watchesTools && !ItemKey.observedUses(before, key -> limit(key) > 0)
+                .equals(ItemKey.observedUses(now, key -> limit(key) > 0));
+    }
+
     /** 只看需求是否跨过够用的界线，避免每增加一个原料就重新求整棵树。 */
     public boolean crossedThreshold(Map<ItemKey, Integer> before, Map<ItemKey, Integer> now) {
+        if (toolUsesChanged(before, now)) return true;
         for (Map.Entry<ItemKey, Integer> e : limits.entrySet()) {
             ItemKey key = e.getKey();
             int old = before.getOrDefault(key, 0), current = now.getOrDefault(key, 0);
@@ -161,7 +183,8 @@ public final class PlanStock {
     /** 也检查从无到有的中间件和矿辞替代项，不依赖物品在 Map 中的排列顺序。 */
     public boolean same(Map<ItemKey, Integer> before, Map<ItemKey, Integer> now) {
         if (before == now) return true;
-        if (unknownDemand) return before.equals(now);
+        if (unknownDemand) return ItemKey.sameObservedStock(before, now);
+        if (toolUsesChanged(before, now)) return false;
         for (Map.Entry<ItemKey, Integer> e : before.entrySet()) {
             int old = e.getValue(), current = now.getOrDefault(e.getKey(), 0);
             if (old != current && Math.min(old, current) < limit(e.getKey())) return false;

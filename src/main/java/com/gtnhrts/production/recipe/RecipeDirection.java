@@ -79,7 +79,8 @@ final class RecipeDirection {
             allowed.removeIf(rejected);
             if (allowed.isEmpty()) return null;
             if (result == null) result = new ArrayList<>(specs);
-            result.set(i, IngredientSpec.consumedAny(allowed, input.count, input.label));
+            result.set(i, IngredientSpec.consumedAny(allowed, input.count, input.label)
+                    .withConsumptionChance(input.consumptionChance));
         }
         return result == null ? specs : result;
     }

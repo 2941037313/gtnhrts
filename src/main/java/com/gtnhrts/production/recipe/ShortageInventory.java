@@ -4,7 +4,6 @@ import com.gtnhrts.world.BlockPos3;
 import com.gtnhrts.production.recipe.ProductionPlanner.FluidContainerStockMirrorPolicy;
 import com.gtnhrts.world.WorldStation;
 
-import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -18,7 +17,10 @@ import java.util.Set;
 final class ShortageInventory {
     final Map<ItemKey, Integer> available;
     final Map<ItemKey, Integer> mirrored;
-    private final Map<BlockPos3, Map<ItemKey, Integer>> tanks;
+    private final boolean strictTanks;
+    private final Map<BlockPos3, Map<ItemKey, Integer>> tanks = new LinkedHashMap<>();
+    private final Map<BlockPos3, Map<ItemKey, Integer>> producedMelt = new LinkedHashMap<>();
+    private final Map<ItemKey, Integer> remainingUses = new LinkedHashMap<>();
     private final Set<ItemKey> tools = new LinkedHashSet<>();
     private final Map<ItemKey, Integer> planned = new LinkedHashMap<>();
     private double stockCost;
@@ -31,26 +33,57 @@ final class ShortageInventory {
                       Map<BlockPos3, Map<ItemKey, Integer>> tanks) {
         this.available = new LinkedHashMap<>(stock);
         this.mirrored = new LinkedHashMap<>(mirrored);
-        this.tanks = tanks;
+        strictTanks = tanks != null;
+        if (strictTanks) tanks.forEach((pos, contents) -> this.tanks.put(pos, new LinkedHashMap<>(contents)));
     }
 
-    ItemKey heldTool(IngredientSpec spec) {
+    /** 工具实物只预留一次。合成台和树场还要扣除每个工序实际占用的耐久。 */
+    RecipeTreeNode takeTool(IngredientSpec spec, int uses) {
         for (ItemKey tool : tools) {
-            if (spec.accepts(tool)) return tool;
+            if (spec.accepts(tool) && spendUses(tool, uses)) return RecipeTreeNode.allocated(tool, 1, 1, true);
+        }
+        for (ItemKey pattern : spec.alternatives) {
+            for (var entry : available.entrySet()) {
+                ItemKey key = entry.getKey();
+                if (entry.getValue() <= 0 || !key.matches(pattern)) continue;
+                boolean produced = planned.getOrDefault(key, 0) > 0;
+                // 同一键下多件工具的耐久已在扫描时合计，不能按剩余件数重复领取。
+                if (!produced && (tools.contains(key) || !spendUses(key, uses))) continue;
+                int earlier = withdraw(key, 1, null, true, null);
+                if (produced) reserveProducedTool(key);
+                else tools.add(key);
+                return RecipeTreeNode.allocated(key, 1, earlier, true);
+            }
         }
         return null;
     }
 
-    int reserveTool(ItemKey tool, boolean fromStock) {
-        return tools.add(tool) && fromStock ? withdraw(tool, 1, null, true) : 0;
+    private boolean spendUses(ItemKey tool, int uses) {
+        int left = remainingUses.getOrDefault(tool, tool.remainingCraftUses);
+        if (left < 0 || uses <= 0) return true;
+        if (left < uses) return false;
+        remainingUses.put(tool, left - uses);
+        return true;
+    }
+
+    void reserveProducedTool(ItemKey tool) {
+        tools.add(tool);
+        // 补做的工具沿用正式规划器的规则，实际耐久留给合成时核对。
+        remainingUses.put(tool, -1);
     }
 
     private int usable(ItemKey key, Set<ItemKey> ancestors, BlockPos3 smeltery) {
         int amount = available.getOrDefault(key, 0);
         if (amount <= 0 || RecipeSelection.matchesAnyVisiting(key, ancestors)) return 0;
-        if (key.isSmelteryFluid() && smeltery != null && tanks != null) {
-            Map<ItemKey, Integer> tank = tanks.getOrDefault(smeltery, Collections.emptyMap());
-            amount = Math.min(amount, tank.getOrDefault(key, 0));
+        if (key.isSmelteryFluid() && smeltery != null) {
+            if (strictTanks) {
+                amount = Math.min(amount, tanks.getOrDefault(smeltery, Map.of()).getOrDefault(key, 0));
+            } else {
+                // 初始熔液只有汇总值时仍可共享，试算期间新熔出的金属只能留在产出炉。
+                for (var tank : tanks.entrySet()) {
+                    if (!smeltery.equals(tank.getKey())) amount -= tank.getValue().getOrDefault(key, 0);
+                }
+            }
         }
         if (key.isFluid() && !mirrored.isEmpty()) {
             amount -= FluidContainerStockMirrorPolicy.computeAncestorLockedFluidMb(
@@ -60,18 +93,33 @@ final class ShortageInventory {
         return Math.max(0, amount);
     }
 
-    private int withdraw(ItemKey key, int count, BlockPos3 smeltery, boolean tool) {
-        // 中间件已按原料计价，整批余量供后续工序使用时不再收取一次材料成本。
-        int carried = Math.min(count, planned.getOrDefault(key, 0));
-        if (carried > 0) planned.put(key, planned.get(key) - carried);
+    private static int debit(Map<ItemKey, Integer> pool, ItemKey key, int count) {
+        if (pool == null) return 0;
+        int previous = pool.getOrDefault(key, 0);
+        int amount = Math.min(count, previous);
+        if (amount > 0) pool.put(key, previous - amount);
+        return amount;
+    }
+
+    private int withdrawMelt(ItemKey key, int count, BlockPos3 smeltery) {
+        int carried = 0;
+        // 按正式规划的炉缸顺序取料，只有从同一座炉取到的本单余量才免计材料成本。
+        for (var tank : tanks.entrySet()) {
+            if (smeltery != null && !smeltery.equals(tank.getKey())) continue;
+            int taken = debit(tank.getValue(), key, count);
+            carried += debit(producedMelt.get(tank.getKey()), key, taken);
+            count -= taken;
+            if (count == 0) break;
+        }
+        return carried;
+    }
+
+    private int withdraw(ItemKey key, int count, BlockPos3 smeltery, boolean tool, Set<ItemKey> ancestors) {
+        int carried = key.isSmelteryFluid() ? withdrawMelt(key, count, smeltery) : debit(planned, key, count);
         if (!tool) stockCost += RecipeStep.materialUnits(key, count - carried);
         int previous = available.getOrDefault(key, 0);
         available.put(key, previous - count);
-        FluidContainerStockMirrorPolicy.applyMirroredConsumption(available, mirrored, key, previous, count);
-        if (key.isSmelteryFluid() && tanks != null && smeltery != null) {
-            Map<ItemKey, Integer> tank = tanks.get(smeltery);
-            if (tank != null) tank.put(key, Math.max(0, tank.getOrDefault(key, 0) - count));
-        }
+        FluidContainerStockMirrorPolicy.applyMirroredConsumption(available, mirrored, key, previous, count, ancestors);
         return carried;
     }
 
@@ -84,6 +132,7 @@ final class ShortageInventory {
     Portion take(List<ItemKey> alternatives, int needed, int quantum, Set<ItemKey> ancestors,
                  BlockPos3 smeltery, Map<ItemKey, Integer> used) {
         Portion result = new Portion();
+        if (needed <= 0) return result;
         for (ItemKey pattern : alternatives) {
             if (pattern == null) continue;
             for (ItemKey key : available.keySet()) {
@@ -91,7 +140,7 @@ final class ShortageInventory {
                 int amount = Math.min(needed - result.taken, usable(key, ancestors, smeltery));
                 if (amount < needed - result.taken && quantum > 1) amount -= amount % quantum;
                 if (amount == 0) continue;
-                result.fromEarlier += withdraw(key, amount, smeltery, false);
+                result.fromEarlier += withdraw(key, amount, smeltery, false, ancestors);
                 used.merge(key, amount, ShortageInventory::add);
                 result.lastKey = key;
                 result.taken += amount;
@@ -101,12 +150,24 @@ final class ShortageInventory {
         return result;
     }
 
+    /** 只能补扣本轮生成且尚未分配的余量。炉缸分配和流体容器需要各自的专用路径。 */
+    int takeSurplus(ItemKey key, int missing, Set<ItemKey> ancestors) {
+        if (key.isFluid() || key.isSmelteryFluid() || missing <= 0) return 0;
+        int count = Math.min(missing, planned.getOrDefault(key, 0));
+        if (count <= 0) return 0;
+        count = Math.min(count, usable(key, ancestors, null));
+        return count <= 0 ? 0 : withdraw(key, count, null, false, ancestors);
+    }
+
     void credit(ItemKey key, int amount, WorldStation station) {
         if (key == null || amount <= 0) return;
-        planned.merge(key, amount, ShortageInventory::add);
         available.merge(key, amount, ShortageInventory::add);
-        if (key.isSmelteryFluid() && tanks != null && station != null) {
+        if (!key.isSmelteryFluid()) {
+            planned.merge(key, amount, ShortageInventory::add);
+        } else if (station != null) {
             tanks.computeIfAbsent(station.pos, ignored -> new LinkedHashMap<>())
+                    .merge(key, amount, ShortageInventory::add);
+            producedMelt.computeIfAbsent(station.pos, ignored -> new LinkedHashMap<>())
                     .merge(key, amount, ShortageInventory::add);
         }
     }

@@ -78,6 +78,8 @@ final class StageMerger {
                     if (b.removed || b.keepUnmerged) continue;
                     if (b.origId < protectedBootstrapCount) continue;
                     if (!keyA.equals(b.mergeKey())) continue;
+                    // 同一编号可能经过不同的选料收窄。合并后只保留 a 的配方，不能丢掉 b 的约束。
+                    if (!a.requiredTools.equals(b.requiredTools) || !sameRecipe(a.recipe, b.recipe)) continue;
                     if (!withinConsolidatedCapacity(a, b)) continue;
                     // 合并 DAG 中不可比的两个节点（既无 a->b 路径也无 b->a 路径）在数学上严格保证不会引入环路。
                     if (dependsTransitively(nodes, b.origId, a.origId) || dependsTransitively(nodes, a.origId, b.origId)) {
@@ -88,9 +90,6 @@ final class StageMerger {
                     a.expectedOutputCount += b.expectedOutputCount;
                     for (Map.Entry<ItemKey, Integer> e : b.consumedInputs.entrySet()) {
                         a.consumedInputs.merge(e.getKey(), e.getValue(), Integer::sum);
-                    }
-                    for (ItemKey t : b.requiredTools) {
-                        if (!a.requiredTools.contains(t)) a.requiredTools.add(t);
                     }
                     a.deps.addAll(b.deps);
                     a.deps.remove(a.origId);
@@ -215,11 +214,22 @@ final class StageMerger {
         return result;
     }
 
+    private static boolean sameRecipe(RecipeStep a, RecipeStep b) {
+        if (a == b) return true;
+        if (!a.successfulRouteSignature().equals(b.successfulRouteSignature()) || a.inputs.size() != b.inputs.size())
+            return false;
+        for (int i = 0; i < a.inputs.size(); i++) {
+            if (!a.inputs.get(i).alternatives.equals(b.inputs.get(i).alternatives)) return false;
+        }
+        return true;
+    }
+
     private static boolean withinConsolidatedCapacity(MutableMergedStage a, MutableMergedStage b) {
-        int mergedBatches = a.batches + b.batches;
+        long mergedBatches = (long) a.batches + b.batches;
+        if (mergedBatches > Integer.MAX_VALUE) return false;
         if ((long) ProductionPlanner.bucketSlotsPerBatch(a.recipe) * mergedBatches > ProductionPlanner.BUCKETS_PER_WAVE) return false;
         if (mergedBatches > StageMetrics.handCraftWaveBatches(a.recipe)) return false;
-        int mergedOut = a.expectedOutputCount + b.expectedOutputCount;
+        long mergedOut = (long) a.expectedOutputCount + b.expectedOutputCount;
         // 流体产出总量必须控制在 StageMetrics.MAX_FLUID_CHUNK_MB 以内，防止可复用的通用流体单元溢出
         if (a.recipe.primaryOutput.isFluid() || a.recipe.primaryOutput.isSmelteryFluid()) {
             if (mergedOut > StageMetrics.MAX_FLUID_CHUNK_MB) return false;
@@ -238,11 +248,11 @@ final class StageMerger {
         // 检查消耗输入上限（同时校验流体储罐/单元上限、固体 4 组携带上限、单方块物理输入槽上限以及背包真实槽位占用）
         Set<ItemKey> allKeys = new HashSet<>(a.consumedInputs.keySet());
         allKeys.addAll(b.consumedInputs.keySet());
-        int totalSolidSlots = a.requiredTools.size();
+        long totalSolidSlots = a.requiredTools.size();
         int mergedDistinctSolidTypes = a.requiredTools.size();
         var inventoryOnly = a.recipe.inventoryOnlyContainer();
         for (ItemKey k : allKeys) {
-            int sum = a.consumedInputs.getOrDefault(k, 0) + b.consumedInputs.getOrDefault(k, 0);
+            long sum = (long) a.consumedInputs.getOrDefault(k, 0) + b.consumedInputs.getOrDefault(k, 0);
             if (k.isFluid() || k.isSmelteryFluid()) {
                 if (sum > (a.station == null ? StageMetrics.MAX_FLUID_CHUNK_MB
                         : a.station.inputFluidVolume(StageMetrics.MAX_FLUID_CHUNK_MB))) return false;

@@ -828,12 +828,8 @@ public final class ProductionPlanner {
                 if (ck == null || mCnt <= 0) continue;
                 ItemKeyAdapter.ContainedFluidInfo info = ItemKeyAdapter.resolveDiscreteContainedFluidSafe(ck);
                 if (info == null || !want.equals(info.fluidName)) continue;
-                for (ItemKey anc : visiting) {
-                    if (anc != null && !anc.isFluid() && !anc.isSmelteryFluid()
-                            && (ck.equals(anc) || (ck.meta != ItemKey.WILDCARD_META && ck.matches(anc)))) {
-                        lockedMb += (long) mCnt * (long) Math.max(1, info.amountMb);
-                        break;
-                    }
+                if (ancestorContainer(ck, visiting)) {
+                    lockedMb += (long) mCnt * (long) Math.max(1, info.amountMb);
                 }
             }
             return (int) Math.min((long) Integer.MAX_VALUE, lockedMb);
@@ -848,6 +844,23 @@ public final class ProductionPlanner {
                                                     ItemKey consumedKey,
                                                     int previousHave,
                                                     int amountRequested) {
+            applyMirroredConsumption(stock, mirroredContainers, consumedKey, previousHave, amountRequested, null);
+        }
+
+        private static boolean ancestorContainer(ItemKey container, Set<ItemKey> visiting) {
+            if (visiting == null) return false;
+            for (ItemKey ancestor : visiting) {
+                if (ancestor != null && !ancestor.isFluid() && !ancestor.isSmelteryFluid()
+                        && (container.equals(ancestor) || (container.meta != ItemKey.WILDCARD_META
+                        && container.matches(ancestor)))) return true;
+            }
+            return false;
+        }
+
+        static void applyMirroredConsumption(Map<ItemKey, Integer> stock,
+                                             Map<ItemKey, Integer> mirroredContainers,
+                                             ItemKey consumedKey, int previousHave,
+                                             int amountRequested, Set<ItemKey> visiting) {
             if (stock == null || mirroredContainers == null || mirroredContainers.isEmpty()
                     || consumedKey == null || previousHave <= 0 || amountRequested <= 0) {
                 return;
@@ -871,6 +884,8 @@ public final class ProductionPlanner {
                     ItemKeyAdapter.ContainedFluidInfo info = ItemKeyAdapter.resolveDiscreteContainedFluidSafe(ck);
                     if (info != null && wantFluid.equals(info.fluidName)) {
                         totalMirroredMb += (long) mCnt * (long) Math.max(1, info.amountMb);
+                        // 祖先容器仍占用剩余液量，但本次只能从已计入可用量的其他容器中扣除。
+                        if (ancestorContainer(ck, visiting)) continue;
                         if (matchingContainers == null) {
                             matchingContainers = new ArrayList<>(4);
                         }

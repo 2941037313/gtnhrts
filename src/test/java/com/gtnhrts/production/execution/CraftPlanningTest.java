@@ -80,6 +80,21 @@ class CraftPlanningTest {
         assertTrue(CraftPlanning.stale(1, 1, stock, stock, Map.of(), Map.of("pipe", "bender"), plan, null));
     }
 
+    @Test void aToolDamagedInPlaceInvalidatesOnlyPlansWhichUseIt() {
+        ItemKey file = ItemKey.of("test:file");
+        ItemKey spare = ItemKey.of("test:other");
+        RecipeStep recipe = new RecipeStep("pipe", RecipeStep.Kind.CRAFTING_2X2, "craft", 0, -1, 1,
+                List.of(IngredientSpec.nonConsumedCatalyst(file), IngredientSpec.consumed(PLATE, 1)),
+                List.of(), false, PIPE, 1, List.of());
+        var stage = new ProductionPlan.PlannedStage(0, recipe, null, 4, 4, Map.of(PLATE, 4), List.of(file));
+        var before = Map.of(file.withCraftUses(4), 1, spare.withCraftUses(9), 1, PLATE, 4);
+        var worn = Map.of(file.withCraftUses(3), 1, spare.withCraftUses(9), 1, PLATE, 4);
+        var other = Map.of(file.withCraftUses(4), 1, spare.withCraftUses(1), 1, PLATE, 4);
+        var plan = ProductionPlan.ok(PIPE, 4, List.of(stage), Map.of(PLATE, 4), before, null);
+        assertTrue(CraftPlanning.stale(4, 4, before, worn, Map.of(), Map.of(), plan, null));
+        assertFalse(CraftPlanning.stale(4, 4, before, other, Map.of(), Map.of(), plan, null));
+    }
+
     @Test void aFullBucketCannotAlsoSupplyTheFluidInputWhenTheTankRunsDry() {
         ItemKey bucket = ItemKey.of("minecraft:water_bucket");
         ItemKey water = ItemKey.fluid("water");

@@ -22,9 +22,13 @@ public final class QueuePlanCache {
         return Arrays.asList(session, recipes, lines, language, feet, cell, machines, QuestRecipeHints.current(), ProductionQueue.get().disabledRecipes());
     }
 
+    public static List<?> stockKey(Map<ItemKey, Integer> stock) {
+        return List.of(new LinkedHashMap<>(stock), ItemKey.observedUses(stock, key -> true));
+    }
+
     public static List<?> orderKey(List<?> context, ItemKey target, int count,
                                    Map<String, String> pins, Map<ItemKey, Integer> remaining) {
-        return Arrays.asList(context, target, count, new LinkedHashMap<>(pins), new LinkedHashMap<>(remaining));
+        return Arrays.asList(context, target, count, new LinkedHashMap<>(pins), stockKey(remaining));
     }
 
     public static synchronized ProductionPlan get(List<?> key) {

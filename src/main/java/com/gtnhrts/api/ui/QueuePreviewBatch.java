@@ -61,7 +61,7 @@ final class QueuePreviewBatch {
         for (QueueEntry earlier : queue.getEntries()) {
             if (earlier == row) break;
             ProductionPlan plan = planFor.apply(earlier);
-            if (plan != null && plan.success) ProductionQueue.deductBaseResources(stock, plan.baseResourcesUsed);
+            ProductionQueue.reservePlan(stock, plan);
         }
     }
 

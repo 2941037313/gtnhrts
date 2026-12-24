@@ -215,7 +215,7 @@ public final class PinnedRecipeSpec {
     }
 
     /** 只对实际按枚举顺序生成编号的来源去掉编号。产线、熔炉等有稳定业务含义的 ID 完整保留。 */
-    private static String stableRecipeId(String id) {
+    static String stableRecipeId(String id) {
         int split = id.indexOf(':');
         String source = split < 0 ? id : id.substring(0, split);
         switch (source) {
@@ -267,7 +267,9 @@ public final class PinnedRecipeSpec {
         RecipeStep focused = narrowStepToCardSlots(step, recipeInputsForCard(step.machineId, cardSlots));
         if (focused == null) return null; // 一条聚合输入无法表达混合用料，交给界面明确提示。
         // 保留具体选材，另存原配方身份。同机有多张同原料、不同摆法或产量的卡片时也能区分。
-        return encode(step.machineId, step.recipeId, buildSummaryHint(focused), computeInputSignature(focused))
+        // 有序配方的多个可替换格可能都接受相同的两种物品，按物品名排序会对调玩家选定的格子。
+        boolean ordered = step.shaped && step.inputs.stream().filter(PinnedRecipeSpec::selectable).limit(2).count() == 2;
+        return encode(step.machineId, step.recipeId, buildSummaryHint(focused), inputSignature(focused, ordered))
                 + SEP + step.successfulRouteSignature() + "/" + step.primaryOutputCount;
     }
 
@@ -294,7 +296,7 @@ public final class PinnedRecipeSpec {
             slots = cardSlots;
             assignment = alignInputs(step, slots, PinnedRecipeSpec::acceptsFocus, true);
         }
-        if (assignment == null) return step;
+        if (assignment == null) return null;
         List<IngredientSpec> inputs = new ArrayList<>(step.inputs);
         for (int i = 0; i < assignment.length; i++) {
             if (assignment[i] < 0) continue;
@@ -340,8 +342,8 @@ public final class PinnedRecipeSpec {
     }
 
     private static boolean selectable(IngredientSpec input) {
-        return input.alternatives.size() > 1 || input.alternatives.size() == 1
-                && input.alternatives.get(0) != null && input.alternatives.get(0).meta == ItemKey.WILDCARD_META;
+        return input != null && (input.alternatives.size() > 1 || input.alternatives.size() == 1
+                && input.alternatives.get(0) != null && input.alternatives.get(0).meta == ItemKey.WILDCARD_META);
     }
 
     private static IngredientSpec lockMaterial(IngredientSpec input, ItemKey key) {
@@ -378,6 +380,17 @@ public final class PinnedRecipeSpec {
         if (!partial && slots.size() != count) return null;
         int[] owner = new int[size];
         Arrays.fill(owner, -1);
+        if (!partial && step.shaped) {
+            int next = 0;
+            for (int i = 0; i < size; i++) {
+                IngredientSpec item = step.inputs.get(i);
+                if (item == null || item.isProgrammedCircuit) continue;
+                if (scores[next][i] == 0) break;
+                owner[i] = next++;
+            }
+            if (next == slots.size()) return owner;
+            Arrays.fill(owner, -1);
+        }
         for (int j = slots.size() - 1; j >= 0; j--) {
             if (!assignCardSlot(j, scores, owner, new boolean[size])) return null;
         }
@@ -451,6 +464,10 @@ public final class PinnedRecipeSpec {
      * 计算与输入顺序及索引无关的规范化电路号与输入签名，使钉选在通配与具体查询之间保持精确一致。
      */
     public static String computeInputSignature(RecipeStep step) {
+        return inputSignature(step, false);
+    }
+
+    private static String inputSignature(RecipeStep step, boolean ordered) {
         if (step == null) return "";
         List<String> tokens = new ArrayList<>(step.inputs.size());
         for (IngredientSpec in : step.inputs) {
@@ -458,7 +475,7 @@ public final class PinnedRecipeSpec {
             String tok = (in.nonConsumed ? "NC:" : "") + canonicalSpecToken(in) + "x" + in.count;
             tokens.add(tok);
         }
-        Collections.sort(tokens);
+        if (!ordered) Collections.sort(tokens);
         StringBuilder sb = new StringBuilder();
         sb.append('C').append(step.requiredCircuit);
         for (String t : tokens) {
@@ -497,7 +514,12 @@ public final class PinnedRecipeSpec {
                     && !"vanilla:crafting_table".equals(trimmed)
                     && !trimmed.startsWith("tconstruct:")
                     && !"chisel:chisel".equals(trimmed)
-                    && !"railcraft:coke_oven".equals(trimmed);
+                    && !"railcraft:coke_oven".equals(trimmed)
+                    && !NasaTier1Layout.MACHINE_ID.equals(trimmed)
+                    && !"gtnhrts:water_source".equals(trimmed)
+                    && !trimmed.startsWith("gtnhrts:blackbox:")
+                    && !trimmed.startsWith("gtnhrts:passive:")
+                    && !trimmed.startsWith("gtnhrts:proxy:");
         }
         return !recipeIdOf(trimmed).isEmpty() || !inputSignatureOf(trimmed).isEmpty();
     }
@@ -516,6 +538,19 @@ public final class PinnedRecipeSpec {
         }
     }
 
+    private static ItemKey parsePinnedItem(String value) {
+        int at = value.lastIndexOf('@');
+        if (at == 0) return null;
+        if (at > 0) {
+            try {
+                Integer.parseInt(value.substring(at + 1));
+            } catch (NumberFormatException invalidMeta) {
+                return null; // 通用存档读取会把损坏的元数据回退到 0，显式选材不能这样恢复。
+            }
+        }
+        return ItemKey.fromCanonicalKey(value);
+    }
+
     private static List<ParsedSigToken> parseSignatureTokens(String sig, int[] circuitOut) {
         if (sig == null || sig.isEmpty()) return Collections.emptyList();
         if (sig.startsWith(SELECTED_INPUTS)) sig = sig.substring(SELECTED_INPUTS.length());
@@ -526,10 +561,12 @@ public final class PinnedRecipeSpec {
             if (p.isEmpty()) continue;
             if (i == 0 && p.charAt(0) == 'C') {
                 try {
-                    if (circuitOut != null && circuitOut.length > 0) {
-                        circuitOut[0] = Integer.parseInt(p.substring(1));
-                    }
-                } catch (NumberFormatException ignored) {}
+                    int circuit = Integer.parseInt(p.substring(1));
+                    if (circuit < -1) return Collections.emptyList();
+                    if (circuitOut != null && circuitOut.length > 0) circuitOut[0] = circuit;
+                } catch (NumberFormatException invalidCircuit) {
+                    return Collections.emptyList();
+                }
                 continue;
             }
             boolean nc = p.startsWith("NC:");
@@ -542,13 +579,14 @@ public final class PinnedRecipeSpec {
             } catch (NumberFormatException e) {
                 return Collections.emptyList();
             }
+            if (cnt < 0) return Collections.emptyList();
             String itemPart = body.substring(0, xIdx);
             if (itemPart.startsWith("fl:")) {
-                out.add(new ParsedSigToken(null, itemPart.substring(3), Math.max(1, cnt), nc));
+                out.add(new ParsedSigToken(null, itemPart.substring(3), cnt, nc));
             } else {
-                ItemKey ik = ItemKey.fromCanonicalKey(itemPart);
+                ItemKey ik = parsePinnedItem(itemPart);
                 if (ik == null) return Collections.emptyList();
-                out.add(new ParsedSigToken(ik, null, Math.max(1, cnt), nc));
+                out.add(new ParsedSigToken(ik, null, cnt, nc));
             }
         }
         return out;
@@ -579,7 +617,15 @@ public final class PinnedRecipeSpec {
         if (rid == null || !rid.startsWith("furnace:")) return null;
         int arrow = rid.indexOf("->");
         if (arrow <= "furnace:".length()) return null;
-        return ItemKey.fromCanonicalKey(rid.substring("furnace:".length(), arrow).trim());
+        return parsePinnedItem(rid.substring("furnace:".length(), arrow).trim());
+    }
+
+    private static boolean matchesFurnaceOutput(RecipeStep step, String recipeId) {
+        if (!recipeId.startsWith("furnace:")) return true;
+        int arrow = recipeId.indexOf("->");
+        if (arrow < 0) return true;
+        ItemKey output = parsePinnedItem(recipeId.substring(arrow + 2).trim());
+        return step.primaryOutput.equals(output);
     }
 
     /** 判断 {@code pin} 是否精确命中该 {@link RecipeStep}（支持矿辞替代变体与熔炉/电炉互通匹配，FIX-068）。 */
@@ -588,6 +634,7 @@ public final class PinnedRecipeSpec {
         String trimmed = pin.trim();
         if (trimmed.isEmpty()) return false;
         if (!trimmed.contains(SEP)) {
+            if (!matchesFurnaceOutput(step, trimmed)) return false;
             if (stableRecipeId(trimmed).equals(trimmed) && (trimmed.equals(step.recipeId)
                     || (!step.recipeId.isEmpty() && stripFlAlt(step.recipeId).equals(trimmed)))) {
                 return true;
@@ -601,6 +648,7 @@ public final class PinnedRecipeSpec {
             return false;
         }
         String rid = recipeIdOf(trimmed);
+        if (!matchesFurnaceOutput(step, rid)) return false;
         String sig = inputSignatureOf(trimmed);
         if (sig.startsWith(SELECTED_INPUTS) && (!mid.equals(step.machineId)
                 || !step.successfulRouteSignature().equals(recipeIdentityOf(trimmed)))) return false;
@@ -835,6 +883,9 @@ public final class PinnedRecipeSpec {
             }
         }
         List<SlotInput> safeSlots = recipeInputsForCard(expectedMachineId, neiInputs);
+        for (SlotInput slot : safeSlots) {
+            if (slot == null || slot.alternatives.isEmpty() || slot.alternatives.get(0) == null) return null;
+        }
         List<SlotInput> aggregatedSlots = aggregateSlots(safeSlots);
 
         RecipeStep best = null;
@@ -917,14 +968,49 @@ public final class PinnedRecipeSpec {
         for (int i = 0; i < size; i++) {
             for (int j = 0; j < size; j++) scores[i][j] = pairMatchScore(stepSpecs.get(i), cardSlots.get(j));
         }
-        int[] owner = new int[size];
-        Arrays.fill(owner, -1);
-        for (int i = 0; i < size; i++) {
-            if (!assignCardSlot(i, scores, owner, new boolean[size])) return -1;
+        return bestAlignmentScore(scores);
+    }
+
+    /** 匈牙利算法求所有输入的一一匹配最高分。零分表示不能匹配，缺一格就拒绝整张卡。 */
+    private static int bestAlignmentScore(int[][] scores) {
+        int n = scores.length;
+        int[] owner = new int[n + 1], from = new int[n + 1];
+        int[] rowCost = new int[n + 1], colCost = new int[n + 1];
+        for (int row = 1; row <= n; row++) {
+            owner[0] = row;
+            int col = 0;
+            int[] distance = new int[n + 1];
+            Arrays.fill(distance, Integer.MAX_VALUE);
+            boolean[] used = new boolean[n + 1];
+            do {
+                used[col] = true;
+                int current = owner[col], next = 0;
+                for (int j = 1; j <= n; j++) {
+                    if (used[j]) continue;
+                    int score = scores[current - 1][j - 1];
+                    int cost = -score - rowCost[current] - colCost[j];
+                    if (score > 0 && cost < distance[j]) {
+                        distance[j] = cost;
+                        from[j] = col;
+                    }
+                    if (distance[j] < distance[next]) next = j;
+                }
+                if (next == 0) return -1;
+                int delta = distance[next];
+                for (int j = 0; j <= n; j++) {
+                    if (used[j]) {
+                        rowCost[owner[j]] += delta;
+                        colCost[j] -= delta;
+                    } else if (distance[j] != Integer.MAX_VALUE) distance[j] -= delta;
+                }
+                col = next;
+            } while (owner[col] != 0);
+            do {
+                owner[col] = owner[from[col]];
+                col = from[col];
+            } while (col != 0);
         }
-        int total = 0;
-        for (int j = 0; j < size; j++) total += scores[owner[j]][j];
-        return total;
+        return colCost[0];
     }
 
     /** 两个矿辞槽可能都接受同一件物品；允许给已占用的槽换一个匹配项。 */
@@ -943,25 +1029,13 @@ public final class PinnedRecipeSpec {
     private static int pairMatchScore(IngredientSpec spec, SlotInput slot) {
         if (spec == null || slot == null || slot.alternatives.isEmpty()) return 0;
         if (!spec.nonConsumed && spec.count != slot.count) return 0;
-        int bestAltScore = 0;
-        ItemKey specPrimary = spec.alternatives.isEmpty() ? null : spec.alternatives.get(0);
-        for (ItemKey cardKey : slot.alternatives) {
-            if (cardKey == null) continue;
-            if (specPrimary != null && ItemKeyAdapter.MatchLogic.matchesKey(cardKey, specPrimary)) {
-                bestAltScore = Math.max(bestAltScore, 160);
-                break;
-            }
-            if (spec.accepts(cardKey)) {
-                bestAltScore = Math.max(bestAltScore, 135);
-                continue;
-            }
-            for (ItemKey sAlt : spec.alternatives) {
-                if (ItemKeyAdapter.MatchLogic.matchesKey(cardKey, sAlt)) {
-                    bestAltScore = Math.max(bestAltScore, 120);
-                    break;
-                }
-            }
-        }
-        return bestAltScore;
+        // 第一项是当前显示的材料。轮播列表的其他项只能佐证配方身份，不能代替玩家选中的变体。
+        ItemKey focus = slot.alternatives.get(0);
+        if (focus == null || !acceptsFocus(spec, slot)) return 0;
+        if (spec.alternatives.equals(slot.alternatives)) return 160;
+        if (spec.alternatives.size() == slot.alternatives.size() && spec.alternatives.size() > 1
+                && new java.util.HashSet<>(spec.alternatives).equals(new java.util.HashSet<>(slot.alternatives))) return 160;
+        if (spec.alternatives.contains(focus)) return 145;
+        return 120;
     }
 }
