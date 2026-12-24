@@ -1,6 +1,6 @@
 # P021 · 任务调度器、指令网关与 tick 预算 — 交接
 
-- 状态：**DONE_WITH_CAVEAT · DONE_PENDING_MERGE**（实现/专项/整树门禁通过，待总控复核；未独立复审，由总控复核；不自行合并）
+- 状态：**DONE_WITH_CAVEAT · 已合入本地 `rewrite-v2` @ `2a5f179`**（最终 clean 分支 `pkg/P021-task-scheduler @ c8269e5`，含初版 `45ade14`/`78c3dd4`/`473522a` + a117 生命周期补丁 `277aff5`/`8dedfcd`/`c8269e5`；2026-12-24 22:14 总控复核合入；独立 ASCII 镜像在含 P023/P018 addendum/P016 ArchUnit 门禁的最新主线运行 `r2Check --no-daemon` BUILD SUCCESSFUL 1m51s，**498 PASSED / 0 FAILED** = 纯测试469（既有447 + P021新增22：SingleInstructionGate3/SchedulerTick5/SchedulerFairness4/SchedulerPauseYield10；111纯测试套件bad0）+ r2Test29；与年糕自验22/22、整树498/0一致无回归。**a117 缺口已补并验证**：C01 TaskDriver 的 onStart/onCancel 生命周期回调已落地，onStart 每任务首次激活前恰一次并在任何 onTick 前、onCancel 进入 CANCELLED 后恰一次覆盖外部取消/父级联、onResume 仅在真正取得租约继续运行后一次；回调异常统一012隔离+CAS NEEDS_ATTENTION，不崩不重试；新增6回归覆盖顺序/异常/取消级联。`TaskSchedulePort.default onInstructionTerminal` 保留为P021自有默认兼容扩展、adapter override 清P018 active并按裁决隔离清理失败。预算只 defer 非active RUNNING等披露接受；**无独立reviewer，仅总控复核，不虚称APPROVE；未实机/未打包/未改版本**）
 - 分支 / worktree：`pkg/P021-task-scheduler` @ `.agents/worktrees/P021-task-scheduler`
 - 基线：已 rebase 最新 `rewrite-v2@90446b3`（含已合入 P023 task-diagnostics、P018 scheduler-seam addendum `bc744d6`、P016 ArchUnit/CI、P019/P020/P017/P025/P029/P143/P145 等）
 - 执行者：年糕（dsh-3）
