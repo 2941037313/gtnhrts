@@ -9,7 +9,8 @@
 - 进行中：无。下一可认领包：**P007**（API 界面、诊断、模块与扩展点；依赖 P002–P006 在 P006 合入后满足；豆沙已预读，待总控通知后从最新 rewrite-v2 新建独立 worktree 并群内报备）。再后续按 index/packages.csv 依赖核对后逐个认领。
 - 剩余有效包：136（144 − 已合入 8）；延期候选 7（`index/deferred.csv`，未获明确许可不做）。
 - 远端：`rewrite-v2` 已推送到 `origin`（非 force；首次成功推送 `8a99c0e..b7305a8`，随后快进推送进度文档、P004/P019、P005；P006 合入后再次快进推送）。`main` 未触碰（不合并主链）。环境备注：`gh` 未登录、HTTPS 的 schannel 无凭据；Git 推送通过 `GIT_SSH=C:\Windows\System32\OpenSSH\ssh.exe` 使用本机 SSH key 可用（Windows OpenSSH 不自带 `sh`，勿设置成 Git 自带 sh 路径）。
-- 总控集成复核（2026-12-24 17:39）：对含 P005 的 `rewrite-v2` 在独立 ASCII 镜像 + ASCII `GRADLE_USER_HOME` 运行 `r2Check --no-daemon` → `BUILD SUCCESSFUL in 2m 22s`；**92 PASSED / 0 FAILED**（纯测试 91 = P005 recipe 15 + machine 10 + plan 13 + P019 control 21 + P012 runtime 31 + P001 scaffold 1；`r2Test` 1）。P005 交接自报纯测试 91 / r2Check 92 与总控实测一致。
+- 总控集成复核（2026-12-24 17:39）：对含 P005 的 `rewrite-v2` 在独立 ASCII 镜像 + ASCII `GRADLE_USER_HOME` 运行 `r2Check --no-daemon` → `BUILD SUCCESSFUL in 2m 22s`；**92 PASSED / 0 FAILED**（纯测试 91 = P005 recipe 15 + machine 10 + plan 13 + P019 control 21 + P012 runtime 31 + P001 scaffold 1；`r2Test` 1）。P005 交接自报纯测试 91 / r2Check 92 与总控实测一致。总控在独立 ASCII 镜像+独立 Gradle home 再次复核，与桃酥独立复核结论一致。
+- 总控集成复核（2026-12-24 17:43，含 P006）：`r2Check --no-daemon` → `BUILD SUCCESSFUL in 1m 25s`；**92 PASSED / 0 FAILED**（纯测试 91 与上项相同；`r2Test` 1）。新增 `api.blueprint` 18、`api.build` 34、`api.wire` 9 个 `.class`，共 61；年糕独立复核 APPROVE，结论一致。
 - P006 跨包口径裁决（总控 2026-12-24 17:41）：**维持 C06/P006 的 `readOnly=true ⇒ canExecute=false`**。P099 文档 §5 写全息 `readOnly=true` 且 `canExecute=true` 为下游陈旧草案；P099 实现时须改用 `canExecute=false` + `deniedReasons.isEmpty()`/独立验证表达“只读工具允许原生引导”，不得要求 P006 放宽构造校验，除非先正式修订 C06/P006。P006 自身按 C06/P006 实现正确，此冲突不阻断合入。
 - 总控集成复核（2026-12-24 16:31）：对含 P004、P019 的 `rewrite-v2` 运行 `r2Check` → `BUILD SUCCESSFUL`；**54 PASSED / 0 FAILED**（纯测试 53：P019 control 21 + P012 runtime 31 + P001 scaffold 1；`r2Test` 1）。P019 交接原写 control“22/22”与 JUnit XML 实测 `6+8+7=21` 不符，以 XML 为准。
 - P005 自验（2026-12-24 17:24，年糕）：ASCII 镜像 `compileRtsApiJava r2Check` → `BUILD SUCCESSFUL`；`rtsPureTest` **91 PASSED / 0 FAILED**（既有 53 + P005 新增 38）、`r2Test` **1/1**；只完成 API 值模型/静态契约测试，求解/提交行为测试仍归 P050–P064。已合入 `838a4f4`。
@@ -26,7 +27,7 @@
 | P004 | API 资源、仓储与预留 | DONE · 已合入 rewrite-v2 @ `4cbb21a` | `pkg/P004-api-resource-storage` | [P004-api-resource-storage.md](P004-api-resource-storage.md) |
 | P019 | 玩家控制状态机 | DONE · 已合入 rewrite-v2 @ `8fb44e9` | `pkg/P019-player-control` | [P019-player-control.md](P019-player-control.md) |
 | P005 | API 配方、机器与规划 | DONE · 已合入 rewrite-v2 @ `838a4f4`（年糕） | `pkg/P005-api-recipe-plan` | [P005-api-recipe-plan.md](P005-api-recipe-plan.md) |
-| P006 | API 建筑、蓝图与布线 | DONE · 已合入 rewrite-v2（杏仁；见 `git log` 的 Merge P006，复核中） | `pkg/P006-api-build` | [P006-api-build.md](P006-api-build.md) |
+| P006 | API 建筑、蓝图与布线 | DONE · 已合入 rewrite-v2 @ `c02c104`（杏仁） | `pkg/P006-api-build` | [P006-api-build.md](P006-api-build.md) |
 
 > 其余包尚未开工，不预填进度；开工时先建本包交接文件，随后在每次有意义的状态变化（开始、测试、阻塞、提交、合入）时更新。
 

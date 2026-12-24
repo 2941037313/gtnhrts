@@ -1,12 +1,14 @@
 # P006 · API 建筑、蓝图与布线 — 交接
 
-- 状态：**DONE_PENDING_MERGE**（包分支已提交并通过自验，等待总控复核合入本地 `rewrite-v2`）
+- 状态：**DONE · 已合入本地 `rewrite-v2` @ `c02c104`**（包分支 `f45d8af`/`f6af25a`/`d4f98e1`；2026-12-24 17:42 总控合入，17:43 独立 ASCII 镜像总控复核 `r2Check` BUILD SUCCESSFUL 1m25s：92 PASSED / 0 FAILED，纯测试 91 + r2Test 1；新增 API 产出 class 61 = blueprint 18 + build 34 + wire 9）
 - 分支 / worktree：`pkg/P006-api-build` @ `.agents/worktrees/P006-api-build`（从 `rewrite-v2` 的 P005 合入提交 `838a4f4` 拉出）
 - 最后更新：2026-12-24 17:31（Asia/Hong_Kong）
 - 执行者：杏仁（dsh-l2nba）
 - 前置与当前依赖是否已合入：P001、P002、P004、P005 已合入 `rewrite-v2`（基线 `838a4f4`，含 P003/P012/P019）；`CancelToken` 取 P002 已冻结的 `com.gtnhrts.rts.api.core.CancelToken`，`ItemKey` 取 P004 的 `com.gtnhrts.rts.api.resource.ItemKey`。
 - 源码提交：`f45d8af feat(r2-api): freeze blueprint, build and wiring contracts`（61 个新增 API 源文件，1286 行）；本交接与进度总览随 docs 提交。
 - 实际写集：仅新增 `src/rtsApi/java/com/gtnhrts/rts/api/{blueprint,build,wire}/**` 的 61 个 `.java`；另加本交接与 `docs/r2/progress/README.md`。未改构建、P001–P005、其它 API 包、旧源码/旧测试、`VERSION`、`package.ps1`、`.github/**` 或契约文档。
+
+> 总控收尾裁决（2026-12-24 17:43）：① P099 文档 §5 的 `readOnly=true` 且 `canExecute=true` 与 C06/P006 的 `readOnly=true ⇒ canExecute=false` 冲突，**以更高优先的 C06/P006 为准**；P006 当前校验正确、不放宽。P099 实现时必须用 `canExecute=false` 表示只读工具不可由 RTS 直接执行，并用 `deniedReasons.isEmpty()` + 独立探测/验证作为是否允许原生引导的判据；若坚持 `canExecute=true` 须先正式修订 C06/P006，不在下游实现中私改。② 独立复核：年糕对 `f45d8af`/`b7934e7`/P006 分支只读复核 APPROVE（61 文件与 §3 一致、无越界、C06 签名/常量核对、独立编译+r2Check 通过）；总控在自己独立 ASCII 镜像复核合入后整树，61 类型输出与 92 PASSED/0 FAILED 均吻合。③ 保留 P006 对“语义校验归对应实现包”的披露：P089 等实现在产出/消费前须强制合法计划字段与步骤连续性；API 只做结构不变量/防御性拷贝，不伪造成功。
 
 ## 已完成
 
@@ -56,7 +58,7 @@ P006 完成回执
   2) 14 个冻结常量按 P006 §4 挂到 BlueprintLimits/ArraySpec/WireConstraints/BuildDriver/DemolitionOrder，均为 public static final int（接口字段隐式 public static final）。
   3) 值对象仅强制结构不变量与明确冻结关系；P079/P080/P087/P096/P097 等需对非法输入产出诊断的字段保持可构造，校验责任见上节，不含业务算法、不伪造成功。
   4) P006 §4 的 readOnly=true ⇒ canExecute=false 已强制；但 P099 文档 §5 写全息 readOnly=true 且全部校验通过时 canExecute 可为真。此为 P099 实现前的跨包口径冲突，已报总控，待裁决，不在 P006 内自行改契约。
-- 未解决：上述 P099 口径待总控裁决；P006 本身无契约/工具阻塞。远端推送仍由总控在有凭据环境完成。
+- 未解决：无（P099 口径已由总控裁决维持 C06/P006，见上方收尾裁决；P006 本身无契约/工具阻塞）；已随 `rewrite-v2` 推送到 `origin`。
 ```
 
 ## 未完成 / 下一步

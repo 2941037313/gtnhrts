@@ -43,6 +43,7 @@
 | 全量 R2 快速门禁 | `.\gradlew.bat compileRtsApiJava r2Check --console=plain --no-watch-fs` | `BUILD SUCCESSFUL in 31s`；`rtsPureTest` **91 passed / 0 failed / 0 errors / 0 skipped**（既有 53 + P005 38）；`r2Test` **1/1 passed** |
 | 静态卫生 | `git diff --check`、逐文件 UTF-8/BOM/ASCII、import/禁止别名扫描 | 无空白错误、无 BOM；无 MC/Forge/Gson/旧包 import；无 `StockKey`/`RecipeKey`/`PlanPreview`/`PlanCommit` 等旧草稿类型；`api.machine.TriState` 不存在 |
 | 独立只读评审 | 子代理逐项对 C04/P005 审查，含一轮 REQUEST_CHANGES 后复审 | 首轮发现 `Ingredient` 把 TOOL/CATALYST 耐久约束写反、已修正为二者均允许 `toolUsesPerBatch>=0` 并补测；复审 **APPROVE**，无剩余阻断项 |
+| 总控与独立复核收尾（17:40） | 桃酥对最终 `b7934e7` 的 46 文件（43 API + 3 测试）逐文件 SHA-256 对齐并在独立 ASCII 镜像跑完整 `r2Check`；总控在独立 ASCII 镜像 + ASCII `GRADLE_USER_HOME` 跑 `r2Check --no-daemon` | 桃酥：`BUILD SUCCESSFUL` 42s，`rtsPureTest` 12 classes / 91 tests / 0 fail/error/skip（既有 53 + 新增 38），`r2Test` 1/1，API/纯测试重新编译通过；总控：`BUILD SUCCESSFUL` 2m22s，92 PASSED / 0 FAILED（纯测试 91 + r2Test 1），与年糕自验一致 |
 
 ### 测试覆盖口径（重要，不夸大）
 
