@@ -14,7 +14,6 @@ import com.gtnhrts.production.recipe.ItemKey;
 import com.gtnhrts.production.recipe.ItemKeyAdapter;
 import com.gtnhrts.production.recipe.ProductionPlan;
 import com.gtnhrts.production.recipe.ProductionPlanner;
-import com.gtnhrts.production.recipe.RecipeStep;
 import com.gtnhrts.world.BlockPos3;
 import com.gtnhrts.world.StationRegistry;
 import com.gtnhrts.world.StorageAccessConfig;
@@ -138,6 +137,7 @@ public final class CraftStationAction implements IExecutionStep {
 
     private Phase phase;
     private int batchesCompleted;
+    private CraftInputPlan inputPlan;
     private int fillAttempts;
     private int resultWaitTicks;
     private boolean triedNeiFillThisBatch;
@@ -158,7 +158,18 @@ public final class CraftStationAction implements IExecutionStep {
     private boolean needsStorageSpace;
     private String failureReason = "";
 
+    private CraftInputPlan.Wave plannedWave(int size) {
+        if (inputPlan == null) inputPlan = CraftInputPlan.create(stage, size);
+        if (inputPlan == null) throw new ClickReceipts.Hold("合成格和计划的材料、工具或数量不符，请重新核对配方");
+        return inputPlan.wave(batchesCompleted);
+    }
+
     public boolean needsStorageSpace() { return needsStorageSpace; }
+
+    /** 只在入包、合成格和点击回执全部核对后，才会增加 batchesCompleted。 */
+    public int confirmedOutput() {
+        return (int) Math.min(stage.expectedOutputCount, (long) batchesCompleted * stage.recipe.primaryOutputCount);
+    }
 
     private boolean aeGrid() {
         return station != null && station.isAeCraftingStation();
@@ -233,6 +244,23 @@ public final class CraftStationAction implements IExecutionStep {
 
     public boolean isKeepOpenOnDone() {
         return keepOpenOnDone;
+    }
+
+    /** 只允许已完成清理、仍由自动化持有的同一窗口交给后一工序。 */
+    public boolean canHandOff(Minecraft mc) {
+        return keepOpenOnDone && station != null && phase == Phase.CLOSING && failureReason.isEmpty()
+                && batchesCompleted >= stage.batches && window != null && window.windowId == windowId
+                && HeadlessContainerHelper.getOpenServerContainer(mc) == window
+                && !HeadlessContainerHelper.isPlayerOwnedWindow(mc) && !unsettled();
+    }
+
+    public void continueWindow(Minecraft mc, CraftStationAction previous) {
+        if (!reuseAlreadyOpen || previous == null || !previous.canHandOff(mc)
+                || station == null || !station.pos.equals(previous.station.pos)) {
+            throw new ClickReceipts.Hold("连续合成的原窗口已变化，请核对工作台");
+        }
+        bindWindow(previous.window);
+        phase = Phase.CLEAR_GRID;
     }
 
     public boolean isReusingAlreadyOpen() {
@@ -392,19 +420,13 @@ public final class CraftStationAction implements IExecutionStep {
                 if (gridSize != (station == null ? 4 : 9) || slots.craftResultSlot == null)
                     throw new ClickReceipts.Hold("填格时合成窗口已变化，请核对背包和合成格");
                 // 将配方输入（2x2 或 3x3 有序/无序）严格按当前打开容器的实际网格尺寸（4 格或 9 格）对齐映射，消除 2x2 配方在 3x3 工作站内的行跨度错位
-                IngredientSpec[] targetPattern = RecipeStep.GridLayoutPolicy.resolveTargetPattern(
-                        stage.recipe.craftingGrid, stage.recipe.inputs, stage.recipe.shaped, gridSize);
-                if (targetPattern == null) {
-                    failureReason = "Recipe " + stage.recipe.recipeId + " does not fit into "
-                            + gridSize + "-slot crafting grid";
-                    phase = Phase.CLEANUP_GRID;
-                    return Status.RUNNING;
-                }
+                var wave = plannedWave(gridSize);
+                IngredientSpec[] targetPattern = wave.pattern();
 
                 // 在调用 NEI 自动填格或手动摆放原料之前，同时计算 GT 工具安全耐久上限与玩家背包输出容纳上限，
                 // 确保 Shift 点击输出槽 craftResultSlot 时绝不会敲爆残血 GT 工具，也绝不会导致不可堆叠/小堆叠产物
                 // （maxStackSize == 1 或 16）因放不下而溢出卡死！
-                int remainingBatches = stage.batches - batchesCompleted;
+                int remainingBatches = wave.batches();
                 if (remainingBatches <= 0) {
                     phase = Phase.CLEANUP_GRID;
                     return Status.RUNNING;
@@ -439,7 +461,7 @@ public final class CraftStationAction implements IExecutionStep {
                 // Bug #11：即便后续批次中非消耗的 GT 工具仍留在合成格内，也允许继续调用 NEI 自动补齐原料，
                 // 并将单轮批量严格限制在 safeBatchCap（受工具剩余耐久与背包可用输出空间双重约束！）以内。
                 List<Integer> fillOrder = new ArrayList<>(gridSize);
-                boolean hasMaterialChoice = false;
+                boolean hasMaterialChoice = wave.choices();
                 for (int index = 0; index < gridSize; index++) {
                     fillOrder.add(index);
                     hasMaterialChoice |= targetPattern[index] != null && targetPattern[index].hasMaterialChoice();
@@ -503,16 +525,7 @@ public final class CraftStationAction implements IExecutionStep {
                         phase = Phase.CLEANUP_GRID;
                         return Status.RUNNING;
                     }
-                    Slot playerSrc = null;
-                    if (spec.hasMaterialChoice()) {
-                        for (ItemKey planned : stage.consumedInputs.keySet()) {
-                            if (spec.accepts(planned)) {
-                                playerSrc = findPlayerSlotForSpec(slots, IngredientSpec.consumed(planned, 1));
-                                if (playerSrc != null) break;
-                            }
-                        }
-                    }
-                    if (playerSrc == null) playerSrc = findPlayerSlotForSpec(slots, spec);
+                    Slot playerSrc = findPlayerSlotForSpec(slots, spec);
                     if (playerSrc == null) {
                         if (movedThisTick > 0) {
                             return Status.RUNNING; // 等待已排队的点击序列先同步更新各槽位的物品数量
@@ -591,8 +604,7 @@ public final class CraftStationAction implements IExecutionStep {
                 if (slots.craftResultSlot == null || slots.craftGridSlots.size() != (station == null ? 4 : 9)
                         || mc.thePlayer.inventory.getItemStack() != null || !clicker.isIdle())
                     throw new ClickReceipts.Hold("取成品前合成窗口或光标已变化");
-                IngredientSpec[] pattern = RecipeStep.GridLayoutPolicy.resolveTargetPattern(
-                        stage.recipe.craftingGrid, stage.recipe.inputs, stage.recipe.shaped, slots.craftGridSlots.size());
+                IngredientSpec[] pattern = plannedWave(slots.craftGridSlots.size()).pattern();
                 CraftGridBatch grid = CraftGridBatch.inspect(slots.craftGridSlots, pattern, stage.recipe.shaped);
                 if (grid == null) throw new ClickReceipts.Hold("取成品前合成格已变化，请核对配方");
                 if (grid.toolUses() <= 0 || shouldReplaceTool(slots, grid.pattern())) {
@@ -678,7 +690,7 @@ public final class CraftStationAction implements IExecutionStep {
         if (pickup != null || grid == null || grid.toolUses() <= 0 || out == null
                 || out.stackSize != stage.recipe.primaryOutputCount || !matchesCraftOutput(out, stage.recipe.primaryOutput))
             throw new ClickReceipts.Hold("合成结果或工具发生变化，请核对合成格");
-        int remaining = stage.batches - batchesCompleted;
+        int remaining = plannedWave(slots.craftGridSlots.size()).batches();
         boolean single = aeGrid() || out.stackSize > out.getMaxStackSize()
                 || CraftResultPickup.mayRefillStorage(slots.storageSlots, out);
         // Vanilla retries Shift while the same product is visible, even if the recipe changes.

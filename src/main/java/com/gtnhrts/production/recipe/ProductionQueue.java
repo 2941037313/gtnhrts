@@ -974,8 +974,13 @@ public final class ProductionQueue {
     public static void reservePlan(Map<ItemKey, Integer> workingStock, ProductionPlan plan) {
         if (plan == null || !plan.success || workingStock == null || workingStock.isEmpty()) return;
         deductBaseResources(workingStock, plan.baseResourcesUsed);
+        reserveToolUses(workingStock, plan.stages);
+    }
+
+    /** 同一工作台连续制作与队列预留都要扣减可确认的工具耐久。 */
+    public static void reserveToolUses(Map<ItemKey, Integer> workingStock, List<ProductionPlan.PlannedStage> stages) {
         Map<ItemKey, Long> used = new LinkedHashMap<>();
-        for (var stage : plan.stages) {
+        for (var stage : stages) {
             if (stage.requiredTools.isEmpty() || stage.recipe == null
                     || !(stage.recipe.isCraftingRecipe() || stage.recipe.isTreeFarm())) continue;
             for (ItemKey tool : stage.requiredTools) used.merge(tool, (long) stage.batches, Long::sum);

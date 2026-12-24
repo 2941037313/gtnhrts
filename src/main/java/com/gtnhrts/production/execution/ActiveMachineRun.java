@@ -526,7 +526,7 @@ public final class ActiveMachineRun {
 
     /** 直投机器没有输入箱的搬运回执，按机器已确认的每种原料数量核算完整批次。 */
     public int batchesAvailableForHarvest() {
-        if (!usesMachineIo()) return stage.batches;
+        if (!usesMachineIo() && (boundLine == null || boundLine.mode != ProductionLine.Mode.BLACK_BOX)) return stage.batches;
         if (usesExternalInput()) return fedShadowBatches;
         return ProductionLineRecipeBridge.LineExecutionPolicy.computeFullyFedBatches(
                 stage.batches, stage.consumedInputs, remainingItemsToLoad, remainingFluidsToLoad);

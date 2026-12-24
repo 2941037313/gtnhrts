@@ -60,8 +60,8 @@ public final class ProductionLineRecipeBridge {
                 if (key == null || totalReq <= 0) continue;
                 int rem = lookupRemaining(key.isFluid() ? remainingFluids : remainingItems, key);
                 int fed = Math.max(0, totalReq - Math.max(0, rem));
-                int perBatch = Math.max(1, totalReq / totalBatches);
-                int batchesForInput = Math.min(totalBatches, fed / perBatch);
+                // 拆分的替代材料或概率耗材总量可能不能整除批次，不能向下取整每批用量。
+                int batchesForInput = (int) ((long) fed * totalBatches / totalReq);
                 if (batchesForInput < minComplete) {
                     minComplete = batchesForInput;
                 }

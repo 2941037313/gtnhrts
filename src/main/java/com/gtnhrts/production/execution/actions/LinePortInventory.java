@@ -18,7 +18,16 @@ final class LinePortInventory {
 
     /** 点击队列完成并清空光标后才核对背包，箱内物品可能已被漏斗抽走。 */
     record PendingMove(Container window, ItemKey key, int before, int units) {
-        int delivered(int after) { return Math.max(0, Math.min(units, before - after)); }
+        int delivered(int after) {
+            int debit = before - after;
+            return debit > 0 && debit <= units ? debit : 0;
+        }
+
+        int confirmed(int after, int movedItems, int unit, boolean feed) {
+            long moved = (long) movedItems * unit;
+            long delta = feed ? (long) before - after : (long) after - before;
+            return moved > 0 && moved <= units && moved == delta ? (int) moved : 0;
+        }
     }
 
     static int resolveFluidPerContainerMb(ItemStack st) {
@@ -52,6 +61,7 @@ final class LinePortInventory {
                 if (ItemKeyAdapter.stackMatches(st, target)) count += st.stackSize;
                 continue;
             }
+            if (!ItemKeyAdapter.canSupplyMachineFluid(st)) continue;
             net.minecraftforge.fluids.FluidStack fs = ItemKeyAdapter.getContainedFluid(st);
             if (fs != null && fs.getFluid() != null && fs.amount > 0) {
                 ItemKey fk = ItemKeyAdapter.fromFluid(fs);

@@ -58,11 +58,7 @@ final class FluidContainers {
                 allowStandardCells && acceptsStandardCell(stage.recipe), allowBuckets);
     }
 
-    /**
-     * 统计玩家背包快照中等效持有的目标流体总毫桶数：
-     * 当快照已由库存采集器生成显式虚拟流体键（{@code fluid:<name>}，已扣除实体预留单元）时直接汇总虚拟流体键，避免对实体容器重复双计；
-     * 仅在未含任何虚拟流体键的纯合成测试映射表下回退按实体容器名称折算。
-     */
+    /** 仅供原始库存估算。已扣实体预留的执行快照必须走 StageSupplies.deficits，缺少液体键时不能重新折算。 */
     static int countFluidEquivalentInInventory(Map<ItemKey, Integer> playerInv, String fluidName) {
         if (playerInv == null || fluidName == null || fluidName.isEmpty()) return 0;
         int explicitFluidTotal = 0;
@@ -74,14 +70,13 @@ final class FluidContainers {
             if (k.isFluid()) {
                 sawAnyExplicitFluidKey = true;
                 if (cnt > 0 && fluidName.equalsIgnoreCase(k.getFluidName())) {
-                    explicitFluidTotal += cnt;
+                    explicitFluidTotal = StageSupplies.add(explicitFluidTotal, cnt);
                 }
             }
         }
         if (sawAnyExplicitFluidKey) {
             return explicitFluidTotal;
         }
-        // 若输入快照是由 collectUnreservedPlayerInventoryStock 生成，可能因所有容器均被实体预留而移除了 fluid:<name> 键；
         // 仅当快照中完全不存在受管理流体标记时才作为纯物品映射做容器折算。
         int containerFallback = 0;
         for (Map.Entry<ItemKey, Integer> e : playerInv.entrySet()) {
@@ -90,7 +85,7 @@ final class FluidContainers {
             if (k == null || cnt <= 0 || k.isFluid()) continue;
             String contained = FluidContainerReservationPolicy.resolveHeadlessContainedFluidName(k);
             if (contained != null && fluidName.equalsIgnoreCase(contained)) {
-                containerFallback += cnt * 1000;
+                containerFallback = StageSupplies.add(containerFallback, (int) Math.min(Integer.MAX_VALUE, (long) cnt * 1000));
             }
         }
         return containerFallback;
@@ -101,9 +96,9 @@ final class FluidContainers {
         ItemKey ufc = ItemKeyAdapter.getUniversalFluidCellKey();
         int inChests = 0;
         for (Map<ItemKey, Integer> chest : StationRegistry.get().getStorageContentsSnapshot().values()) {
-            inChests += StorageCapacity.countMatching(chest, ufc);
+            inChests = StageSupplies.add(inChests, StorageCapacity.countMatching(chest, ufc));
         }
-        return inInv + inChests;
+        return StageSupplies.add(inInv, inChests);
     }
 
     /** 统计玩家主背包与所有可读仓储快照中的标准空单元（{@code IC2:itemCellEmpty}）总数，供整千毫桶流体产物排液评估使用。 */
@@ -134,12 +129,17 @@ final class FluidContainers {
                 ItemKey.of("IguanaTweaksTConstruct:clayBucketFired", 0, "Clay Bucket")}) {
             if (key == null || !FluidGuiHelper.canContainerAcceptFluid(ItemKeyAdapter.toStack(key), fluid)) continue;
             int stored = countTotalStoredInReadableStorages(key);
-            if (stored > 0) counts.merge(key, stored, Integer::sum);
+            if (stored > 0) counts.merge(key, stored, StageSupplies::add);
         }
+        return usableCount(counts, reserved);
+    }
+
+    static int usableCount(Map<ItemKey, Integer> counts, Map<ItemKey, Integer> reserved) {
         int usable = 0;
+        var pending = reserved == null ? null : new LinkedHashMap<>(reserved);
         for (Map.Entry<ItemKey, Integer> entry : counts.entrySet()) {
-            int held = FluidContainerReservationPolicy.countMatchingSolidReservation(reserved, entry.getKey());
-            usable += Math.max(0, entry.getValue() - held);
+            int held = FluidContainerReservationPolicy.consumeMatchingReservation(pending, entry.getKey(), entry.getValue());
+            usable = StageSupplies.add(usable, entry.getValue() - held);
         }
         return usable;
     }
@@ -164,9 +164,9 @@ final class FluidContainers {
     static boolean hasCompatibleEmptyFluidContainerInPlayerInv(Minecraft mc, FluidStack fluid,
             boolean standaloneTank, int need, Map<ItemKey, Integer> reserved) {
         if (mc == null || mc.thePlayer == null || mc.thePlayer.inventory == null) return false;
+        var pending = reserved == null ? null : new LinkedHashMap<>(reserved);
         for (ItemStack st : ProductionInventory.slots(mc.thePlayer.inventory.mainInventory)) {
-            if (st == null || (reserved != null && FluidContainerReservationPolicy.countMatchingSolidReservation(
-                    reserved, ItemKeyAdapter.fromStack(st)) > 0)) continue;
+            if (ProductionInventory.availableInStack(st, pending) <= 0) continue;
             if (TankContainerFill.bulkFillAmount(st, fluid, need, standaloneTank) > 0) return true;
             if (TankContainerFill.check(st, fluid, standaloneTank) != TankContainerFill.UNAVAILABLE) return true;
         }
@@ -198,12 +198,19 @@ final class FluidContainers {
             Map<ItemKey, Integer> stock = ce.getValue();
             if (cPos == null || cPos.equals(tankPos) || stock == null || stock.isEmpty()) continue;
             double distSq = WorldStation.effectiveStorageDistSq(cPos, playerFeet);
+            Map<ItemKey, Integer> localReserve = null;
             for (Map.Entry<ItemKey, Integer> se : stock.entrySet()) {
                 ItemKey ck = se.getKey();
                 int avail = se.getValue() != null ? se.getValue() : 0;
                 if (ck == null || avail <= 0 || ck.isFluid() || ck.isSmelteryFluid()) continue;
-                if (ck.registryId.contains("#fluid=")
-                        || FluidContainerReservationPolicy.countMatchingSolidReservation(globalSolidReserve, ck) > 0) continue;
+                if (ck.registryId.contains("#fluid=")) continue;
+                if (FluidContainerReservationPolicy.countMatchingSolidReservation(globalSolidReserve, ck) > 0) {
+                    if (localReserve == null) localReserve = FluidContainerReservationPolicy
+                            .computeLocalChestSolidReservations(rawChestSnap, cPos, globalSolidReserve);
+                    // 独立储罐本次只需找一种空容器，不能把整种材料的所有余量都视为已占用。
+                    avail -= FluidContainerReservationPolicy.countMatchingSolidReservation(localReserve, ck);
+                    if (avail <= 0) continue;
+                }
                 ItemStack probe = ItemKeyAdapter.toStack(ck);
                 if (probe == null || probe.getItem() == null) continue;
                 int fill = TankContainerFill.bulkFillAmount(probe, fluid, tankFluidNeedMb, standaloneTank);
@@ -239,7 +246,7 @@ final class FluidContainers {
         int sum = 0;
         for (RecipeStep.ItemAmount ex : recipe.extraOutputs) {
             if (ex != null && ex.item != null && ex.item.isFluid() && ex.count > 0) {
-                sum += ex.count;
+                sum = StageSupplies.add(sum, ex.count);
             }
         }
         return sum;
@@ -269,8 +276,8 @@ final class FluidContainers {
     private static int countTotalStoredInReadableStorages(ItemKey wanted) {
         if (wanted == null) return 0;
         int total = 0;
-        for (BlockPos3 pos : StationRegistry.get().findStoragesContaining(wanted)) {
-            total += Math.max(0, StationRegistry.get().getStoredCountIn(pos, wanted));
+        for (var stock : StationRegistry.get().getStorageContentsSnapshot().values()) {
+            total = StageSupplies.add(total, StorageCapacity.countMatching(stock, wanted));
         }
         return total;
     }

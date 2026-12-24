@@ -72,6 +72,7 @@ class CraftStationReceiptTest {
         action.observePickup(null);
         CraftStationAction resumed = action.resumeAfterPause().resumeAfterToolFetch().resumeAfterDeposit();
         assertTrue(resumed.diagnosticDetail().contains("batches=3/5"));
+        assertEquals(6, resumed.confirmedOutput());
         fill(3); // Shift would overproduce after resuming.
         CraftResultPickup next = begin(resumed);
         assertTrue(next.direct);

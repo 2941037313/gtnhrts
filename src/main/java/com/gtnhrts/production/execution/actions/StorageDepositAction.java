@@ -216,7 +216,6 @@ public final class StorageDepositAction implements IExecutionStep {
     private boolean syncedContainer;
     private boolean hadItemWithNoStorageSpace;
     private int lastClickedPlayerSlot = -1;
-    private int lastClickedSlotStackBefore = -1;
     private record DirectMove(Container window, Slot source, Slot destination, ItemStack sample,
                               int playerBefore, int destinationBefore, int requested) {}
     private DirectMove pendingMove;
@@ -226,6 +225,17 @@ public final class StorageDepositAction implements IExecutionStep {
     private int receiptWait;
     private int postClickSyncWaitTicks;
     private Container aeWindow;
+    private Container depositWindow;
+    private int depositWindowId;
+    private TileEntity depositHost;
+    private StorageTransferBalance shiftBalance;
+    private boolean barrelPending;
+    private boolean networkPending;
+
+    public boolean hasPendingTransfer() {
+        return barrelPending || networkPending || pendingMove != null || lastClickedPlayerSlot >= 0
+                || receipt != null || clicker.hasQueuedOps();
+    }
     private final Ae2WindowCache network = new Ae2WindowCache();
     private final java.util.Set<Integer> rejectedPlayerSlots = new java.util.HashSet<>();
     private final java.util.Set<Integer> directMoveRejectedPlayerSlots = new java.util.HashSet<>();
@@ -416,6 +426,14 @@ public final class StorageDepositAction implements IExecutionStep {
             return Status.FAILED;
         }
         if (barrelItem != null) return tickBarrel(mc);
+        if (phase != Phase.WALK_AND_OPEN) {
+            Container open = HeadlessContainerHelper.getOpenServerContainer(mc);
+            if (open == null || open != depositWindow || open.windowId != depositWindowId
+                    || HeadlessContainerHelper.isPlayerOwnedWindow(mc) || depositHost != liveHost(mc)
+                    || depositHost != null && depositHost.isInvalid()) {
+                return unverifiable("存入窗口或目标仓库已更换");
+            }
+        }
         switch (phase) {
             case WALK_AND_OPEN: {
                 Status st = walkAction.tick(mc);
@@ -425,6 +443,10 @@ public final class StorageDepositAction implements IExecutionStep {
                 }
                 if (st == Status.DONE) {
                     Container opened = HeadlessContainerHelper.getOpenServerContainer(mc);
+                    if (opened == null) return unverifiable("存入窗口未打开");
+                    depositWindow = opened;
+                    depositWindowId = opened.windowId;
+                    depositHost = liveHost(mc);
                     if (UnifiedStorageBridge.isAe2MonitorableContainer(opened)) aeWindow = opened;
                     phase = Phase.DEPOSITING;
                 }
@@ -440,17 +462,7 @@ public final class StorageDepositAction implements IExecutionStep {
                     failureReason = com.gtnhrts.client.RtsI18n.zhEn("存入时 AE2 窗口已变化", "AE2 window changed during deposit");
                     return Status.FAILED;
                 }
-                if (pendingMove != null && open != pendingMove.window()) {
-                    clearReceipt();
-                    failureReason = "存入物品时窗口已变化，无法确认入库 @" + chestPos;
-                    return Status.FAILED;
-                }
-                if (open == null) {
-                    exitReason = "窗口在DEPOSITING前已关闭(open==null)";
-                    com.gtnhrts.FailureLog.event("存仓提前结束 @" + chestPos + " 模式=" + depositModeLabel()
-                            + " 原因=" + exitReason + " deposited=" + depositedCount);
-                    return Status.DONE;
-                }
+
                 if (pendingMove != null && TabbedDepositPolicy.isBinnieTabbedContainer(open.getClass().getName())) {
                     if (receipt != null && receipt.rejected()) {
                         clicker.clear();
@@ -526,32 +538,22 @@ public final class StorageDepositAction implements IExecutionStep {
                             + " 空槽=" + freePlayer + "/" + targetFreeSlots
                             + (depositContext.isEmpty() ? "" : " " + depositContext));
                 }
-                // 核验上一次 Shift 点击是否确实减少了源玩家槽位数量；若被拒绝（如模具箱 PatternChest 或受限槽位），
-                // 将该玩家槽位加入当前容器的黑名单，彻底杜绝无限死循环点击！
                 if (lastClickedPlayerSlot >= 0) {
-                    int nowSize = 0;
-                    for (Slot ps : slots.playerSlots) {
-                        if (ps.slotNumber == lastClickedPlayerSlot && ps.getHasStack()) {
-                            nowSize = ps.getStack().stackSize;
-                            break;
-                        }
-                    }
-                    if (nowSize >= lastClickedSlotStackBefore && postClickSyncWaitTicks > 0) {
-                        postClickSyncWaitTicks--;
-                        return Status.RUNNING;
-                    }
-                    if (nowSize >= lastClickedSlotStackBefore) {
+                    int moved = shiftBalance.moved(open, te, slots.playerSlots,
+                            aeWindow == null ? slots.storageSlots : null, false);
+                    // 只在目标与源侧均未变化时才认定拒收并尝试其他槽位。
+                    if (moved <= 0 && postClickSyncWaitTicks-- > 0) return Status.RUNNING;
+                    if (moved < 0) return unverifiable("存仓后背包与目标库存增量不符");
+                    if (moved == 0) {
                         rejectedPlayerSlots.add(lastClickedPlayerSlot);
                         addBounded(rejectedItems, lastClickedItemDesc + "(Shift被拒)", 10);
-                        com.gtnhrts.FailureLog.event("存仓Shift被拒 @" + chestPos + " " + lastClickedItemDesc
-                                + " now=" + nowSize + "/" + lastClickedSlotStackBefore);
+                        com.gtnhrts.FailureLog.event("存仓Shift被拒 @" + chestPos + " " + lastClickedItemDesc);
                     } else {
                         depositedCount++;
-                        int moved = lastClickedSlotStackBefore - nowSize;
                         addBounded(depositedItems, lastClickedItemDesc + "(-" + moved + ")", 10);
                     }
+                    shiftBalance = null;
                     lastClickedPlayerSlot = -1;
-                    lastClickedSlotStackBefore = -1;
                 }
                 if (depositAttempts >= 40
                         || (depositedCount == 0 && rejectedPlayerSlots.size() >= 3)) {
@@ -721,8 +723,9 @@ public final class StorageDepositAction implements IExecutionStep {
                                     isBinnieTabbed || rejectedPlayerSlots.contains(bestSlot.slotNumber),
                                     true);
                     lastClickedPlayerSlot = bestSlot.slotNumber;
-                    lastClickedSlotStackBefore = st.stackSize;
-                    postClickSyncWaitTicks = isAe2Term ? 20 : 0;
+                    postClickSyncWaitTicks = isAe2Term ? 20 : 12;
+                    if (isAe2Term) networkPending = true;
+                    else StationRegistry.get().invalidateStorageSnapshot(chestPos);
                     depositAttempts++;
                     currentItemLabel = formatStack(st);
                     lastClickedItemDesc = currentItemLabel + "[槽" + bestSlot.getSlotIndex() + "]";
@@ -747,6 +750,8 @@ public final class StorageDepositAction implements IExecutionStep {
                                 + lastClickedItemDesc + " score=" + bestScore);
                         GtnhRtsMod.LOG.info("[StorageDeposit] Shift-offloading {}x {} (priority={}) to chest@{}",
                                 st.stackSize, st.getDisplayName(), bestScore, chestPos);
+                        shiftBalance = new StorageTransferBalance(open, te, st, st.stackSize,
+                                slots.playerSlots, isAe2Term ? null : slots.storageSlots);
                         clicker.enqueueShiftClick(open, bestSlot.slotNumber);
                     }
                     return Status.RUNNING;
@@ -770,6 +775,7 @@ public final class StorageDepositAction implements IExecutionStep {
                     }
                     if (aeWindow != null) {
                         if (!network.observe(mc, open, chestPos)) return Status.RUNNING;
+                        networkPending = false;
                     } else if (syncedContainer) {
                         StationRegistry.get().recordOpenStorageContainer(chestPos, open);
                     }
@@ -785,6 +791,21 @@ public final class StorageDepositAction implements IExecutionStep {
             }
         }
         return Status.RUNNING;
+    }
+
+    private TileEntity liveHost(Minecraft mc) {
+        return WorldStation.isZeroWalkVirtualStorage(chestPos) ? null
+                : mc.theWorld.getTileEntity(chestPos.x, chestPos.y, chestPos.z);
+    }
+
+    private Status unverifiable(String reason) {
+        clearReceipt();
+        failureReason = reason + " @" + chestPos;
+        if (hasPendingTransfer()) {
+            StationRegistry.get().invalidateStorageSnapshot(chestPos);
+            throw new com.gtnhrts.production.execution.gui.ClickReceipts.Hold(failureReason);
+        }
+        return Status.FAILED;
     }
 
     private ItemStack barrelItem;
@@ -820,6 +841,7 @@ public final class StorageDepositAction implements IExecutionStep {
 
     private Status finishBarrel(Minecraft mc) {
         NavigationEngine.get().cancel();
+        barrelPending = false;
         hadItemWithNoStorageSpace = depositedCount == 0;
         StationRegistry.get().refreshClientSyncedStorageAt(mc.theWorld, chestPos);
         return Status.DONE;
@@ -885,6 +907,8 @@ public final class StorageDepositAction implements IExecutionStep {
         addBounded(attemptedItems, currentItemLabel + "(JABBA桶)", 10);
         com.gtnhrts.FailureLog.event("存仓尝试JABBA桶 @" + chestPos + " " + currentItemLabel + " before=" + barrelBefore);
         barrelTicks = 0;
+        barrelPending = true;
+        StationRegistry.get().invalidateStorageSnapshot(chestPos);
         HeadlessContainerHelper.markAutoNonGuiInteraction(800L);
         InputOverrideHandler.rightClickBlockWithSneak(mc, held, chestPos.x, chestPos.y,
                 chestPos.z, aim.hit.sideHit, aim.hit.hitVec, false);
@@ -1023,6 +1047,7 @@ public final class StorageDepositAction implements IExecutionStep {
 
     @Override
     public void cancel(Minecraft mc) {
+        if (hasPendingTransfer()) StationRegistry.get().invalidateStorageSnapshot(chestPos);
         clearReceipt();
         walkAction.cancel(mc);
         clicker.clear();

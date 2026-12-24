@@ -34,6 +34,14 @@ public final class Ae2PickBlockFetchAction implements IExecutionStep {
     private Phase phase = Phase.INIT;
     private StorageDepositAction subDeposit;
     private int initialCount;
+    private int received;
+    private boolean awaitingPick;
+
+    int receivedCount() { return received; }
+
+    boolean pendingTransfer() {
+        return awaitingPick || (subDeposit != null && subDeposit.hasPendingTransfer());
+    }
     private int waitTicks;
     private String statusText;
     private String failureReason = "";
@@ -63,6 +71,7 @@ public final class Ae2PickBlockFetchAction implements IExecutionStep {
 
         // 若上次同步后 ME 库存已归零，拦截并关闭意外弹出的 AE2 GuiCraftAmount / ContainerCraftAmount（无论前台或无头模式）
         if (isAe2CraftAmountOpen(mc)) {
+            awaitingPick = false;
             HeadlessContainerHelper.closeServerContainerSafely(mc);
             failureReason = RtsI18n.zhEn(
                     "AE2 库存不足 (" + targetKey.displayName + ")",
@@ -123,6 +132,8 @@ public final class Ae2PickBlockFetchAction implements IExecutionStep {
             case WAITING_PICK: {
                 int nowCount = countInPlayerInv(mc, targetKey);
                 if (nowCount > initialCount) {
+                    received = nowCount - initialCount;
+                    awaitingPick = false;
                     GtnhRtsMod.LOG.info("[AE2PickBlock] Pulled {}x {} directly from AE2 in {} ticks",
                             (nowCount - initialCount), targetKey.displayName, waitTicks);
                     return Status.DONE;
@@ -147,6 +158,7 @@ public final class Ae2PickBlockFetchAction implements IExecutionStep {
         }
         com.gtnhrts.world.StationRegistry.get().invalidateAe2Transfer(WorldStation.AE2_WIRELESS_POS);
         waitTicks = 0;
+        awaitingPick = true;
         phase = Phase.WAITING_PICK;
         statusText = RtsI18n.zhEn("AE2 无线直拉: ", "AE2 Wireless Direct Pull: ") + targetKey.displayName;
         return Status.RUNNING;

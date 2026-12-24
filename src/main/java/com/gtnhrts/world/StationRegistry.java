@@ -141,8 +141,7 @@ public final class StationRegistry {
     private ItemStack[] inventorySlotsSnapshot = new ItemStack[0];
     private Map<ItemKey, Integer> inventoryCounts = Collections.emptyMap();
     private int cachedStockAccessRev = -1;
-    private int cachedStockFeetCellX = Integer.MIN_VALUE;
-    private int cachedStockFeetCellZ = Integer.MIN_VALUE;
+    private BlockPos3 cachedStockFeet;
 
     private void bumpStorageRevision() {
         storageRevision++;
@@ -337,6 +336,7 @@ public final class StationRegistry {
         if (pos == null) return;
         StorageObservation state = observations.get(pos);
         boolean changed = removeStorageEntry(pos);
+        changed |= itemHolders.update(pos, Map.of());
         if (state != null && state.partner() != null) changed |= removeStorageEntry(state.partner());
         if (changed) bumpStorageRevision();
     }
@@ -2300,6 +2300,7 @@ public final class StationRegistry {
             changed |= putStorageEntry(paired, Collections.emptyMap(), freeSlots, nowMs,
                     new StorageObservation(source, tile, pos, false), Collections.emptyMap());
         }
+        if (changed) bumpStorageRevision();
         return changed;
     }
 
@@ -2509,14 +2510,13 @@ public final class StationRegistry {
         if (StorageAccessConfig.get().isManuallyBlocked(pos)) return;
         VirtualMachineShadowManager.get().onRealOutputContainerObserved(pos, counts, null, 0);
         if (ProductionLineStore.get().isBlockedFromPublicStorageFetch(pos, paired, null)) return;
-        boolean stockChanged = cacheStorageSnapshot(pos, paired, counts, freeSlots, System.currentTimeMillis(),
+        cacheStorageSnapshot(pos, paired, counts, freeSlots, System.currentTimeMillis(),
                 Source.WINDOW, storageTileKey(liveStorageTe), partial);
         if (!stations.containsKey(pos) && !allDiscoveredStations.containsKey(pos)) {
             WorldStation ws = WorldStation.storage(pos, RtsI18n.tr("gtnhrts.station.storage", "Storage"));
             stations.put(pos, ws);
             allDiscoveredStations.putIfAbsent(pos, ws);
         }
-        if (stockChanged) bumpStorageRevision();
         flushStorageCacheIfNeeded(false);
     }
 
@@ -2564,9 +2564,31 @@ public final class StationRegistry {
 
     void publishNetwork(BlockPos3 pos, Object grid, Map<ItemKey, Integer> counts, Map<ItemKey, ItemStack> partial,
                         String tile, long sampled) {
+        // 保留每个入口自己的巡查时间和权限，但同一已知网络只保留一份最新的内容。
+        // 最新入口失电、越界或被移除后，旧入口也不能把已经取空的材料重新交给规划器。
+        if (grid != null) {
+            long newest = sampled;
+            for (var peer : observedAe2Grids.entrySet()) {
+                if (peer.getValue() != grid) continue;
+                long seen = storageLastUpdatedMs.getOrDefault(peer.getKey(), 0L);
+                if (seen > newest) {
+                    newest = seen;
+                    counts = storageContents.get(peer.getKey());
+                    partial = partialCells.getOrDefault(peer.getKey(), Map.of());
+                }
+            }
+        }
         cacheStorageSnapshot(pos, null, counts, 9999, sampled, Source.WINDOW, tile, partial);
         if (grid == null) observedAe2Grids.remove(pos);
-        else observedAe2Grids.put(pos, grid);
+        else {
+            observedAe2Grids.put(pos, grid);
+            for (var peer : observedAe2Grids.entrySet()) {
+                if (peer.getValue() != grid || peer.getKey().equals(pos)) continue;
+                storageContents.put(peer.getKey(), counts);
+                if (partial.isEmpty()) partialCells.remove(peer.getKey());
+                else partialCells.put(peer.getKey(), partial);
+            }
+        }
         // A newly read endpoint can change which copy contributes even if its own quantity is unchanged.
         bumpStorageRevision();
     }
@@ -2648,8 +2670,7 @@ public final class StationRegistry {
         long now = System.currentTimeMillis();
         boolean inventoryChanged = updateInventorySnapshot(inv);
         int accessRev = StorageAccessConfig.get().getRevision();
-        int cellX = feet != null ? (feet.x >> 2) : 0;
-        int cellZ = feet != null ? (feet.z >> 2) : 0;
+        // 工作区边缘相差一格或上下楼层都会改变可取范围。
 
         World effWorld = world != null ? world : (player != null ? player.worldObj : null);
         if (effWorld != null && (now - lastClientSyncedRefreshMs) >= CLIENT_SYNCED_REFRESH_TTL_MS) {
@@ -2662,8 +2683,7 @@ public final class StationRegistry {
                 && cachedStockStorageRev == storageRevision
                 && !inventoryChanged
                 && cachedStockAccessRev == accessRev
-                && cachedStockFeetCellX == cellX
-                && cachedStockFeetCellZ == cellZ) {
+                && Objects.equals(cachedStockFeet, feet)) {
             return;
         }
 
@@ -2698,8 +2718,7 @@ public final class StationRegistry {
         cachedAvailableStockAtMs = now;
         cachedStockStorageRev = storageRevision;
         cachedStockAccessRev = accessRev;
-        cachedStockFeetCellX = cellX;
-        cachedStockFeetCellZ = cellZ;
+        cachedStockFeet = feet;
     }
 
     /**
@@ -2773,7 +2792,7 @@ public final class StationRegistry {
         for (ItemStack stack : inventorySlotsSnapshot) {
             if (stack != null) addStackAndContainedFluid(counts, stack, stack.stackSize);
         }
-        if (ItemKey.sameObservedStock(counts, inventoryCounts)) return false;
+        // 即使物品种类和数量不变，背包换槽或内容 NBT 变化也要刷新虚拟仓库。
         inventoryCounts = counts;
         return true;
     }
@@ -2832,7 +2851,7 @@ public final class StationRegistry {
         return inv;
     }
 
-    private static void addStackAndContainedFluid(Map<ItemKey, Integer> counts, ItemStack stack, int totalCount) {
+    public static void addStackAndContainedFluid(Map<ItemKey, Integer> counts, ItemStack stack, int totalCount) {
         if (stack == null || totalCount <= 0) return;
         // Bug #10 & FIX-010：绝不将彻底无法完成 1 次合成的损坏工具（或濒临损坏的匠魂工具）计入可用库存，
         // 同时允许剩余 1..4 次单格合成寿命的普通 GT 元工具在单批保护下自然用尽，杜绝残血工具堆满背包！
@@ -2843,6 +2862,7 @@ public final class StationRegistry {
         if (key != null) {
             if (stack.getMaxStackSize() == 1) {
                 int uses = ToolSet1710.remainingCraftUses(stack);
+                if (uses == 0 && ToolSet1710.canCompleteSingleGtContainerCraft(stack)) uses = 1;
                 if (uses >= 0) key = key.withCraftUses((int) Math.min(Integer.MAX_VALUE, (long) uses * totalCount));
             }
             ItemKey.mergeStock(counts, key, totalCount);
@@ -3221,8 +3241,12 @@ public final class StationRegistry {
                                              java.util.Set<BlockPos3> excludedChests) {
         if (mandatoryDeficits == null || mandatoryDeficits.isEmpty()) return null;
         BlockPos3 feet = origin != null ? origin : currentPlayerFeet();
-        Map<BlockPos3, Map<ItemKey, Integer>> snap = getStorageContentsSnapshot();
-        // 快照已经按容器和物品过滤过权限，并包含槽位扩展。批量查找只需遍历一次。
+        Map<ItemKey, Set<BlockPos3>> exhausted = new LinkedHashMap<>();
+        if (excludedChests != null && !excludedChests.isEmpty()) {
+            for (ItemKey key : mandatoryDeficits.keySet()) exhausted.put(key, excludedChests);
+        }
+        // 先排除已尝试的入口再选同网备用终端。去重后再排除会漏掉仍可访问的入口。
+        Map<BlockPos3, Map<ItemKey, Integer>> snap = getFetchSnapshot(exhausted);
         List<StorageSelector.FetchCandidate> scored = new ArrayList<>();
         for (Map.Entry<BlockPos3, Map<ItemKey, Integer>> entry : snap.entrySet()) {
             BlockPos3 cPos = entry.getKey();
@@ -3236,7 +3260,7 @@ public final class StationRegistry {
                 int avail = countMatchingInMap(cStock, req.getKey());
                 if (avail > 0) {
                     matches++;
-                    totalQty += Math.min(avail, Math.max(1, req.getValue()));
+                    totalQty = (int) Math.min(Integer.MAX_VALUE, (long) totalQty + Math.min(avail, Math.max(1, req.getValue())));
                     if (avail < req.getValue()) {
                         satisfiesAllMatched = false;
                     }
@@ -3249,7 +3273,8 @@ public final class StationRegistry {
                     if (countMatchingInMap(cStock, uk) > 0) upMatches++;
                 }
             }
-            scored.add(new StorageSelector.FetchCandidate(cPos, matches, upMatches, satisfiesAllMatched, totalQty));
+            scored.add(new StorageSelector.FetchCandidate(cPos, matches, upMatches,
+                    matches == mandatoryDeficits.size() && satisfiesAllMatched, totalQty));
         }
         return StorageSelector.selectBestFetch(scored, feet);
     }

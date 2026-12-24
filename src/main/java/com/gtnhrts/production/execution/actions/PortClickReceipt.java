@@ -14,6 +14,7 @@ public final class PortClickReceipt {
     private final Set<Short> pending = ConcurrentHashMap.newKeySet();
     private volatile boolean capturing;
     private volatile boolean rejected;
+    private volatile boolean sent;
 
     private PortClickReceipt(Object connection, int window) {
         this.connection = connection;
@@ -46,6 +47,7 @@ public final class PortClickReceipt {
         PortClickReceipt r = current;
         if (r != null && r.capturing && r.connection == connection && r.window == window) {
             r.pending.add(action);
+            r.sent = true;
         }
     }
 
@@ -56,6 +58,7 @@ public final class PortClickReceipt {
         }
     }
 
+    boolean accepted() { return sent && !rejected && pending.isEmpty(); }
     boolean waiting() { return !rejected && !pending.isEmpty(); }
     boolean rejected() { return rejected; }
 

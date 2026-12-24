@@ -114,6 +114,11 @@ public final class ClickReceipts {
 
     synchronized boolean canContinue() { return state == Outcome.PENDING; }
 
+    /** 收到所有回复也要等 tick 核对原窗口，再允许恢复或重新规划。 */
+    public synchronized boolean unsettled() {
+        return overlay || state == Outcome.PENDING || state == Outcome.UNKNOWN || state == Outcome.REJECTED;
+    }
+
     public synchronized boolean owns(Object owner) {
         return owner != null && owner == container && state != Outcome.NOT_SENT;
     }

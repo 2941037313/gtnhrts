@@ -181,7 +181,7 @@ final class StorageCapacity {
             if (req.getKey() != null && req.getValue() != null && req.getValue() > 0
                     && (req.getKey().matches(key) || key.matches(req.getKey()))) {
                 int batches = Math.max(1, stage.batches);
-                int perBatch = Math.max(1, (req.getValue() + batches - 1) / batches);
+                int perBatch = 1 + (req.getValue() - 1) / batches;
                 return Math.min(req.getValue(), perBatch);
             }
         }
@@ -233,9 +233,14 @@ final class StorageCapacity {
     }
 
     static int countMatching(Map<ItemKey, Integer> map, ItemKey pattern) {
+        if (map == null || pattern == null) return 0;
         int sum = 0;
-        for (Map.Entry<ItemKey, Integer> e : map.entrySet()) {
-            if (e.getKey().matches(pattern)) sum += e.getValue();
+        for (var entry : map.entrySet()) {
+            if (entry.getKey() == null || entry.getValue() == null || entry.getValue() <= 0) continue;
+            if (entry.getKey().matches(pattern)) {
+                sum = StageSupplies.add(sum, entry.getValue());
+                if (sum == Integer.MAX_VALUE) break;
+            }
         }
         return sum;
     }
