@@ -13,6 +13,8 @@ public final class RtsConfig {
     public static boolean useLpRequestTable = false;
     public static String defaultStorageFilterMode = "BLACKLIST";
     public static int clickCooldownTicks = 1;
+    public static int storageOpenTimeoutTicks = 40;
+    public static int storageOpenRetries = 3;
     public static int machineWaitTimeoutTicks = 2400; // 120 秒
     public static int machineStallTimeoutTicks = 400; // 20 秒内产物无变化
     public static int pathPrimaryTimeoutMs = 1500;
@@ -129,6 +131,10 @@ public final class RtsConfig {
                     "Default storage filter mode: BLACKLIST, WHITELIST, or HYBRID.");
             clickCooldownTicks = cfg.getInt("clickCooldownTicks", "execution", 1, 0, 10,
                     "Minimum ticks between GUI windowClick packets (1 = fast, 1 click/tick).");
+            storageOpenTimeoutTicks = cfg.getInt("storageOpenTimeoutTicks", "execution", 40, 10, 200,
+                    "First storage GUI wait. Each retry adds the same wait, capped at 200 ticks.");
+            storageOpenRetries = cfg.getInt("storageOpenRetries", "execution", 3, 0, 5,
+                    "Additional attempts for an unopened storage GUI. Does not repeat transfers.");
             machineWaitTimeoutTicks = cfg.getInt("machineWaitTimeoutTicks", "execution", 2400, 200, 24000,
                     "Maximum ticks to wait for a single machine processing batch.");
             machineStallTimeoutTicks = cfg.getInt("machineStallTimeoutTicks", "execution", 400, 60, 6000,
@@ -258,6 +264,8 @@ public final class RtsConfig {
             cfg.get("scanner", "defaultStorageFilterMode", "BLACKLIST").set(
                     defaultStorageFilterMode != null ? defaultStorageFilterMode : "BLACKLIST");
             cfg.get("execution", "clickCooldownTicks", 1).set(Math.max(0, Math.min(10, clickCooldownTicks)));
+            cfg.get("execution", "storageOpenTimeoutTicks", 40).set(Math.max(10, Math.min(200, storageOpenTimeoutTicks)));
+            cfg.get("execution", "storageOpenRetries", 3).set(Math.max(0, Math.min(5, storageOpenRetries)));
             cfg.get("execution", "machineWaitTimeoutTicks", 2400).set(Math.max(200, Math.min(24000, machineWaitTimeoutTicks)));
             cfg.get("execution", "machineStallTimeoutTicks", 400).set(Math.max(60, Math.min(6000, machineStallTimeoutTicks)));
             cfg.get("execution", "useAe2DirectPickBlock", true).set(useAe2DirectPickBlock);

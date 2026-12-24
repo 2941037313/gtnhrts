@@ -109,8 +109,7 @@ public final class MachineIoDraft {
                 continue;
             }
             if (!line.enabled) continue;
-            if (hit.pos.equals(line.machinePos) || line.blocksPublicMachineAt(hit.pos)
-                    || line.blocksPublicMachineAt(hit.partner)) {
+            if (line.conflictsWithBinding(hit.pos, hit.partner, next == Point.OUTPUT)) {
                 return UiActionResult.fail(RtsI18n.zhEn("此处已被产线占用 · ", "Already used by ") + line.name);
             }
         }

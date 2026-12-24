@@ -7,6 +7,7 @@ import com.gtnhrts.production.recipe.InGameRecipeSource.PrimaryFeedstockAllowlis
 import com.gtnhrts.production.recipe.ItemKeyAdapter.ItemMetaKey;
 import com.gtnhrts.world.GtMachineInspector;
 import cpw.mods.fml.common.registry.GameData;
+import gregtech.api.enums.Materials;
 import gregtech.api.enums.OrePrefixes;
 import gregtech.api.objects.ItemData;
 import gregtech.api.recipe.RecipeMap;
@@ -33,6 +34,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.BiFunction;
 
 final class GtRecipeReader {
     private GtRecipeReader() {}
@@ -160,7 +162,7 @@ final class GtRecipeReader {
                 || !ExactRecipeTags.register(recipe.mOutputs))) return false;
         // 原料粉碎和玻璃熔化等正向配方也可能有 RECYCLE 标记。
         boolean recycling = Boolean.TRUE.equals(recipe.getMetadataOrDefault(GTRecipeConstants.RECYCLE, Boolean.FALSE));
-        return !recycling || isLegitForwardCrushingRecipe(mapName, recipe) || isIngotShaping(mapName, recipe);
+        return !recycling || isLegitForwardCrushingRecipe(mapName, recipe) || isForwardShaping(mapName, recipe);
     }
 
     /** 检查 GT 配方固体输入槽中是否包含任何已盛装流体的满流体容器物品。 */
@@ -175,8 +177,9 @@ final class GtRecipeReader {
         return false;
     }
 
-    // 部分锭 + 模具的正向成型配方也标为 RECYCLE，仅放行基础锭和不消耗的模具。
-    private static boolean isIngotShaping(String mapName, GTRecipe recipe) {
+    // 正向成型即使标有 RECYCLE 也要保留。读取候选和生成 RecipeStep 必须使用相同的判断。
+    private static boolean isForwardShaping(String mapName, GTRecipe recipe) {
+        if (formsLongRod(mapName, recipe)) return true;
         if (!"gt.recipe.alloysmelter".equals(mapName) || recipe.mInputs == null) return false;
         boolean mold = false, ingot = false;
         for (ItemStack stack : recipe.mInputs) {
@@ -189,6 +192,37 @@ final class GtRecipeReader {
             else return false;
         }
         return mold && ingot;
+    }
+
+    private static boolean formsLongRod(String mapName, GTRecipe recipe) {
+        return isLongRodPair(mapName, recipe.mInputs, recipe.mOutputs, GtRecipeReader::materialForPrefix)
+                && !hasValidSpecialItem(recipe.mSpecialItems)
+                && countValidFluids(recipe.mFluidInputs) == 0 && countValidFluids(recipe.mFluidOutputs) == 0;
+    }
+
+    /** GT5U ProcessingStick 将两根同材短杆锻为一根长杆，短杆在其他回收配方中仍受保护。 */
+    static <M> boolean isLongRodPair(String mapName, ItemStack[] inputs, ItemStack[] outputs,
+                                    BiFunction<ItemStack, String, M> material) {
+        if (!"gt.recipe.hammer".equals(mapName) || inputs == null || inputs.length != 1
+                || outputs == null || outputs.length != 1) return false;
+        ItemStack in = inputs[0], out = outputs[0];
+        if (in == null || in.getItem() == null || in.stackSize != 2
+                || out == null || out.getItem() == null || out.stackSize != 1) return false;
+        M rod = material.apply(in, "stick");
+        return rod != null && rod.equals(material.apply(out, "stickLong"));
+    }
+
+    private static Materials materialForPrefix(ItemStack stack, String prefix) {
+        try {
+            ItemData association = GTOreDictUnificator.getAssociation(stack);
+            if (association == null || !association.hasValidPrefixMaterialData()
+                    || !prefix.equals(association.mPrefix.name())) return null;
+            Materials material = association.mMaterial.mMaterial;
+            return material == Materials._NULL ? null : material;
+        } catch (RuntimeException | LinkageError ex) {
+            GtnhRtsMod.LOG.debug("No GT material association for {}", prefix, ex);
+            return null;
+        }
     }
 
     private static boolean isLegitForwardCrushingRecipe(String mapName, GTRecipe r) {
@@ -271,6 +305,8 @@ final class GtRecipeReader {
         boolean isMeltOrCrush = mapName.contains("fluidextractor") || mapName.contains("extractor")
                 || mapName.contains("macerator") || mapName.contains("pulverizer") || mapName.contains("hammer");
         if ((!isMeltOrCrush && !isArc && !isAlloySmelter) || r.mInputs == null || r.mInputs.length == 0) return false;
+        // 配方索引和可达图共用此入口。先确认成型方向，再按加工件输入排除回收。
+        if (formsLongRod(mapName, r)) return false;
         // 对于合金炉，过滤掉所有使用模具（锭/粒/块/板）重熔加工零件的回收配方。
         if (isAlloySmelter) {
             boolean hasRemeltMold = false;
@@ -713,7 +749,7 @@ final class GtRecipeReader {
             try {
                 reqCleanroom = Boolean.TRUE.equals(r.getMetadataOrDefault(GTRecipeConstants.CLEANROOM, Boolean.FALSE));
                 isRecycle = Boolean.TRUE.equals(r.getMetadataOrDefault(GTRecipeConstants.RECYCLE, Boolean.FALSE))
-                        && !isIngotShaping(entry.recipeMapName, r);
+                        && !isForwardShaping(entry.recipeMapName, r);
             } catch (Throwable ignored) {}
 
             int outChance = 10000;

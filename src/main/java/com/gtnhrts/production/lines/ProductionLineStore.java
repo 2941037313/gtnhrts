@@ -216,8 +216,11 @@ public final class ProductionLineStore {
         if (line.mode == ProductionLine.Mode.SINGLE_MACHINE_PROXY
                 && ((line.isInputPort(pos) && (line.isOutputPort(pos) || line.isOutputPort(partner)))
                 || (line.isOutputPort(pos) && line.isInputPort(partner)))) return false;
+        boolean proxyOutput = line.mode == ProductionLine.Mode.SINGLE_MACHINE_PROXY && line.isOutputPort(pos);
+        // 保存后拼成大箱时，同一条线也不能把两半各记一次基线。
+        if (proxyOutput && line.isOutputPort(partner)) return false;
         for (ProductionLine other : linesById.values()) {
-            if (other != line && (other.blocksPublicMachineAt(pos) || other.blocksPublicMachineAt(partner))) return false;
+            if (other != line && other.conflictsWithBinding(pos, partner, proxyOutput)) return false;
         }
         return true;
     }

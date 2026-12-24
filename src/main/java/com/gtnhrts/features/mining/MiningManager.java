@@ -7,6 +7,7 @@ import com.gtnhrts.features.mining.GtnhOreSimulator.PredictedOilField;
 import com.gtnhrts.features.mining.GtnhOreSimulator.TerrainCoverage;
 import com.gtnhrts.features.mining.automation.OreMiningController;
 import com.gtnhrts.features.mining.math.GtnhOreSimMath.OregenMode;
+import com.gtnhrts.features.mining.math.GtnhOreSimMath.PlacementRule;
 import com.gtnhrts.features.mining.math.GtnhOreSimMath.PredictedOre;
 import com.gtnhrts.features.mining.math.GtnhOreSimMath.VeinRoll;
 import com.gtnhrts.features.mining.math.GtnhOreSimMath;
@@ -140,6 +141,11 @@ public final class MiningManager {
         return evidence;
     }
 
+    PlacementRule placementRule(long seed, int dimension) {
+        return hasSeed && activeSeed == seed && currentDimId == dimension
+                ? evidence.predictionRule() : PlacementRule.CURRENT;
+    }
+
     public boolean hasWorldSeed() {
         return hasSeed() && !seedSource.oreOnly();
     }
@@ -246,7 +252,14 @@ public final class MiningManager {
                 }
             }
             beaconRefreshCooldown = 0;
-            if (change == null || change.dimId == currentDimId) evidence = hasSeed ? checkVeins(activeSeed) : VeinEvidence.NONE;
+            if (change == null || change.dimId == currentDimId) {
+                PlacementRule previous = evidence.predictionRule();
+                evidence = hasSeed ? checkVeins(activeSeed) : VeinEvidence.NONE;
+                if (previous != evidence.predictionRule()) {
+                    seedRevision++;
+                    invalidateSimulationCaches();
+                }
+            }
         }
         boolean blocked = hasSeed && seedSource != SeedSource.SINGLEPLAYER
                 && (scanner.getTerrain().conflict() || evidence.contradictsSeed()
@@ -355,7 +368,9 @@ public final class MiningManager {
         TerrainCoverage terrain = GtnhOreSimulator.terrainCoverage(world, first.oreseedX, first.oreseedZ);
         Observation observed = VisualProspectingBridge.getVein(world, dimId, first.oreseedX, first.oreseedZ);
         GtnhVeinObs scan = GtnhOreSimulator.scannedVein(world, dimId, first.oreseedX, first.oreseedZ);
-        if (terrain == TerrainCoverage.UNLOADED && observed == null && scan == null) return first;
+        PlacementRule rule = placementRule(activeSeed, dimId);
+        if (rule == PlacementRule.CURRENT && terrain == TerrainCoverage.UNLOADED && observed == null && scan == null)
+            return first;
         CachedVeinRoll cached = veinRollCache.get(key);
         // 切换语言或重建维度矿脉池时，同一个位置也需要更新显示名。
         if (cached != null && cached.first.oreveinSeed == first.oreveinSeed && cached.first.vein == first.vein
@@ -363,7 +378,7 @@ public final class MiningManager {
             return cached.roll;
         }
         VeinRoll roll = GtnhOreSimulator.resolvePlacement(first, GtnhOreSimulator.getDimensionPool(world, dimName),
-                world, observed, scan, terrain);
+                world, observed, scan, terrain, rule);
         if (veinRollCache.size() >= MAX_CACHED_VEIN_ROLLS) veinRollCache.clear();
         veinRollCache.put(key, new CachedVeinRoll(first, roll, terrain, observed, scan));
         return roll;

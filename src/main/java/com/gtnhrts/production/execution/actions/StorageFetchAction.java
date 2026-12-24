@@ -374,9 +374,12 @@ public final class StorageFetchAction implements IExecutionStep {
         return false;
     }
 
-    private boolean canDecant(ItemKey key, ItemStack stack, int need) {
-        return key.isFluid() && portions.getOrDefault(key, 0) >= 1000 && need >= 1000
-                && TankDecantAction.canPlace(stack);
+    private boolean canDecant(Minecraft mc, ItemKey key, ItemStack stack, int need) {
+        if (!key.isFluid()) return false;
+        int amount = Math.min(need, portions.getOrDefault(key, 0));
+        if (amount >= 1000) return TankDecantAction.canPlace(stack);
+        return amount > 0 && !mc.thePlayer.capabilities.isCreativeMode && MeteredPortion.plan(stack,
+                mc.thePlayer.inventory.mainInventory, key.getFluidName(), amount, reservedSolidItems) != null;
     }
 
     private java.util.function.Predicate<ItemStack> withdrawalFilter(ItemKey key, int need) {
@@ -400,7 +403,7 @@ public final class StorageFetchAction implements IExecutionStep {
         this.chestPos = chestPos;
         this.remainingToTake = new LinkedHashMap<>(neededItems);
         this.nextTargetHint = nextTargetHint;
-        this.walkAction = new WalkAndOpenAction(chestPos,
+        this.walkAction = WalkAndOpenAction.storage(chestPos,
                 com.gtnhrts.client.RtsI18n.tr("gtnhrts.station.storage", "Storage"),
                 nextTargetHint);
     }
@@ -727,7 +730,7 @@ public final class StorageFetchAction implements IExecutionStep {
                     ItemKey key = req.getKey();
                     StorageDrawerBridge.SlotMatch match = StorageDrawerBridge.findMatchingSlot(te, key);
                     if (match == null || match.storedCount <= 0) continue;
-                    if (!fitsPortion(key, match.prototype, need) && !canDecant(key, match.prototype, need)) continue;
+                    if (!fitsPortion(key, match.prototype, need) && !canDecant(mc, key, match.prototype, need)) continue;
                     int unreservedDrawerCount = match.storedCount;
                     if (key.isFluid() && reservedSolidItems != null && !reservedSolidItems.isEmpty()
                             && match.prototype != null) {
@@ -954,7 +957,7 @@ public final class StorageFetchAction implements IExecutionStep {
                         reopenAttempts++;
                         clicker.clear();
                         syncWaitTicks = 0;
-                        walkAction = new WalkAndOpenAction(chestPos,
+                        walkAction = WalkAndOpenAction.storage(chestPos,
                                 com.gtnhrts.client.RtsI18n.tr("gtnhrts.station.storage", "Storage"), nextTargetHint);
                         phase = Phase.INIT;
                         GtnhRtsMod.LOG.info("[StorageFetch] Reopening storage {} after window loss ({}/2)",
@@ -1026,7 +1029,7 @@ public final class StorageFetchAction implements IExecutionStep {
                         // 先选适合直接投料的单元。没有合适的小容器时，才取一只可安全落地分装的储罐。
                         if (!sent && rejectedPortion && key.isFluid() && cellFilter == null) {
                             sent = UnifiedStorageBridge.tryWithdrawFromOpenAe2Terminal(mc, open, key, false, need,
-                                    stack -> canDecant(key, stack, need) && ProductionJob.FluidContainerReservationPolicy
+                                    stack -> canDecant(mc, key, stack, need) && ProductionJob.FluidContainerReservationPolicy
                                             .countMatchingSolidReservation(reservedSolidItems, ItemKeyAdapter.fromStack(stack)) == 0);
                         }
                         if (sent) {
@@ -1049,7 +1052,8 @@ public final class StorageFetchAction implements IExecutionStep {
                         if (++syncWaitTicks < AE2_SYNC_TIMEOUT_TICKS) return Status.RUNNING;
                         if (rejectedPortion && req.getKey().isFluid()) {
                             storageUnavailable = true;
-                            failureReason = "AE2 中没有适合分仓投料的容器：" + req.getKey().displayName;
+                            failureReason = "AE2 中没有适合分仓投料的容器：" + req.getKey().displayName
+                                    + TankDecantAction.requirements(Math.min(req.getValue(), portions.getOrDefault(req.getKey(), 0)));
                             break;
                         }
                         storageUnavailable = true;
@@ -1212,7 +1216,7 @@ public final class StorageFetchAction implements IExecutionStep {
                         HeadlessContainerHelper.closeServerContainerSafely(mc);
                         fetchWindow = null;
                         syncWaitTicks = windowSyncTicks = postFetchSettleTicks = 0;
-                        walkAction = new WalkAndOpenAction(chestPos,
+                        walkAction = WalkAndOpenAction.storage(chestPos,
                                 com.gtnhrts.client.RtsI18n.tr("gtnhrts.station.storage", "Storage"), nextTargetHint);
                         phase = Phase.INIT;
                         GtnhRtsMod.LOG.info("[StorageFetch] Checking unexpected empty chest {} once more", chestPos);
@@ -1283,7 +1287,7 @@ public final class StorageFetchAction implements IExecutionStep {
                         if (!ItemKeyAdapter.stackMatches(st, key)) continue;
                         if (cellFilter != null && !cellFilter.test(st)) continue;
                         boolean direct = fitsPortion(key, st, need);
-                        if (!direct && !canDecant(key, st, need)) continue;
+                        if (!direct && !canDecant(mc, key, st, need)) continue;
                         if (key.isFluid()) {
                             int maxAllowFromSlot = st.stackSize;
                             if (storageSolidTotals != null && !storageSolidTotals.isEmpty()) {
@@ -1441,7 +1445,7 @@ public final class StorageFetchAction implements IExecutionStep {
         fetchWindow = null;
         ae2WindowWait = ae2CooldownTicks = syncWaitTicks = repoTicks = postFetchSettleTicks = 0;
         repository.reset();
-        walkAction = new WalkAndOpenAction(chestPos,
+        walkAction = WalkAndOpenAction.storage(chestPos,
                 com.gtnhrts.client.RtsI18n.tr("gtnhrts.station.storage", "Storage"), nextTargetHint);
         phase = Phase.INIT;
         com.gtnhrts.FailureLog.event("AE2 窗口中断，回到原终端续取 @" + chestPos + " 剩余=" + remainingToTake);
@@ -1523,7 +1527,7 @@ public final class StorageFetchAction implements IExecutionStep {
             if (key.isFluid()) {
                 FluidStack fluid = ItemKeyAdapter.getContainedFluid(sample);
                 if (fluid == null || fluid.amount <= 0 || (!fitsPortion(key, sample, need)
-                        && !canDecant(key, sample, need))) continue;
+                        && !canDecant(mc, key, sample, need))) continue;
                 need = (need - 1) / fluid.amount + 1;
                 if (reservedSolidItems != null) {
                     int hold = ProductionJob.FluidContainerReservationPolicy.countMatchingSolidReservation(

@@ -163,6 +163,38 @@ class StationProtectionTest {
     }
 
     @Test
+    void sharedMachineOutputIsPrivateAndRechecksBothHalvesAndOtherBindings() {
+        var a = inside.offset(0, 0, 4);
+        var b = a.offset(1, 0, 0);
+        var first = ProductionLine.singleMachineProxy("one", "一", inside, emptyList(),
+                singletonList(ProductionLine.PortBinding.generic(a, ProductionLine.PortRole.OUTPUT_PORT)), null);
+        var second = ProductionLine.singleMachineProxy("two", "二", outside, emptyList(),
+                singletonList(ProductionLine.PortBinding.generic(b, ProductionLine.PortRole.OUTPUT_PORT)), null);
+        lines.putLine(first);
+        lines.putLine(second);
+        access.rememberChestPartner(a, b);
+        assertTrue(access.isLinePermitted(first));
+        assertTrue(access.isLinePermitted(second));
+        for (var side : java.util.List.of(a, b)) {
+            assertFalse(access.isStorageReadable(side, null));
+            assertFalse(access.isStorageWritable(side, null));
+        }
+        manual.addBlock(a);
+        assertFalse(access.isLinePermitted(first));
+        assertFalse(access.isLinePermitted(second));
+        manual.removeBlock(a);
+        lines.putLine(ProductionLine.singleMachineProxy("three", "三", inside.offset(2, 0, 0),
+                singletonList(ProductionLine.PortBinding.generic(b, ProductionLine.PortRole.INPUT_PORT)), emptyList(), null));
+        assertFalse(access.isLinePermitted(first));
+        assertFalse(access.isLinePermitted(second));
+        lines.removeLine("three");
+        assertTrue(access.isLinePermitted(second));
+        lines.removeLine("two");
+        assertFalse(access.isLinePortPermitted(second, b));
+        assertTrue(access.isLinePortPermitted(first, a));
+    }
+
+    @Test
     void proxyStopsIfSeparateChestsAreLaterMergedOrTheOtherHalfIsBlocked() {
         BlockPos3 input = new BlockPos3(7, 64, 8);
         BlockPos3 output = new BlockPos3(8, 64, 8);

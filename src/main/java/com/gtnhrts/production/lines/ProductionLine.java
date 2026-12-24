@@ -210,6 +210,14 @@ public final class ProductionLine {
         return false;
     }
 
+    /** 仅允许两条单机代理共用实体出料箱。机器、保护区、进料口和其他产线仍独占两半。 */
+    public boolean conflictsWithBinding(BlockPos3 pos, BlockPos3 partner, boolean proxyOutput) {
+        if (!enabled) return false;
+        if (isInsideProtectedRegion(pos) || isInsideProtectedRegion(partner)
+                || isInputPort(pos) || isInputPort(partner)) return true;
+        return (isOutputPort(pos) || isOutputPort(partner)) && !(proxyOutput && mode == Mode.SINGLE_MACHINE_PROXY);
+    }
+
     /**
      * 铁律 #1：严格位于 BLACK_BOX 或 PASSIVE 保护区域内的任何机器 100% 锁定，禁止公共任务借用。
      * 对于 SINGLE_MACHINE_PROXY，其可选保护区域内的任何其他机器同样被锁定（而 {@code machinePos} 本身仅允许通过绑定的代理端口使用）。

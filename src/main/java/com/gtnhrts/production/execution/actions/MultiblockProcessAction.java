@@ -300,6 +300,7 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
     private Phase afterClosePhase;
     private WalkAndOpenAction activeWalk;
     private TankDecantAction decant;
+    private MeteredPortion measured;
     private BlockPos3 activeHatchPos;
     private record CatalystMove(Container window, ItemKey key, int inventoryBefore, int busBefore, boolean loading) {}
     private CatalystMove catalystMove;
@@ -500,6 +501,7 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
             Status result = decant.tick(mc);
             if (result == Status.FAILED) failureReason = decant.getFailureReason();
             if (result != Status.DONE) return result;
+            measured = decant.measured();
             decant = null;
             startWalkTo(activeHatchPos, station.displayName + " Input Hatch", Phase.IN_INPUT_HATCH);
             return Status.RUNNING;
@@ -1220,8 +1222,15 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
                 if (needMb > 0 && !hatchFullThisPass) {
                     FluidSlotSyncHandler tank = FluidGuiHelper.findInputTankFor(open, fluidKey.getFluidName());
                     var reserved = buildLiveReservedSolidItems();
-                    FluidGuiHelper.SelectedFluidSlot selectedCell = FluidGuiHelper.selectPlayerSlotWithFluid(
-                            slots, fluidKey.getFluidName(), needMb, reserved, run, tank);
+                    FluidGuiHelper.SelectedFluidSlot selectedCell = measured == null
+                            ? FluidGuiHelper.selectPlayerSlotWithFluid(slots, fluidKey.getFluidName(), needMb, reserved, run, tank)
+                            : measured.select(slots, fluidKey.getFluidName(), needMb, reserved);
+                    if (measured != null && (selectedCell == null || tank == null || tank.getFluidTank() == null
+                            || tank.getFluidTank().getCapacity() - tank.getFluidTank().getFluidAmount() < needMb)) {
+                        failureReason = "定量分装后烧瓶、需求或输入仓容量已变化 @" + activeHatchPos;
+                        closeAndThen(Phase.DONE_OR_FAIL);
+                        return Status.RUNNING;
+                    }
                     if (selectedCell == null && run.parallel != null) {
                         int reassigned = run.parallel.reassignToFedFurnaces(activeHatchPos, fluidKey, req.getValue());
                         if (reassigned > 0) {
@@ -1238,7 +1247,7 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
                                     reserved, activeHatchPos);
                             if (decant != null) return Status.RUNNING;
                             failureReason = "输入仓 @" + activeHatchPos + " 无法定量注入 " + fluidKey.displayName
-                                    + "，请提供不超过 " + needMb + " L 的分装容器";
+                                    + "，请提供不超过 " + needMb + " L 的分装容器" + TankDecantAction.requirements(needMb);
                             closeAndThen(Phase.DONE_OR_FAIL);
                             return Status.RUNNING;
                         }
@@ -1270,7 +1279,8 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
                                 estMb, fluidKey.displayName, activeHatchPos, needMb, batchAll, burstClicks);
                         pendingFluidInputEntry = req;
                         pendingFluidInputName = fluidKey.getFluidName();
-                        pendingFluidInvBefore = countFluidInPlayerIncludingCursor(mc, pendingFluidInputName);
+                        pendingFluidInvBefore = measured == null ? countFluidInPlayerIncludingCursor(mc, pendingFluidInputName)
+                                : measured.carried(mc.thePlayer.inventory.mainInventory, mc.thePlayer.inventory.getItemStack());
                         pendingFluidTargetSolidBefore = (stage.recipe.primaryOutput != null && !stage.recipe.primaryOutput.isFluid())
                                 ? countSolidTargetIncludingCursor(mc)
                                 : -1;
@@ -2313,7 +2323,9 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
                 return true;
             }
             if (cursor != null && ((pendingDrainTank != null && !FluidGuiHelper.canDrainInto(pendingDrainTank, cursor))
-                    || (pendingFluidInputEntry != null && !FluidGuiHelper.canPourFrom(pendingFluidTank, cursor, pendingFluidInputName)))) {
+                    || (pendingFluidInputEntry != null && (!FluidGuiHelper.canPourFrom(pendingFluidTank, cursor, pendingFluidInputName)
+                    || (measured != null && (!measured.matches(cursor)
+                    || pendingFluidTank.getFluidTank().getCapacity() - pendingFluidTank.getFluidTank().getFluidAmount() < measured.amount)))))) {
                 pendingFluidTank = null;
                 pendingFluidBurstClicks = 0;
                 fluidStepDelay = 3;
@@ -2374,13 +2386,23 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
             fluidStepDelay--;
             if (fluidStepDelay == 0) {
                 if (pendingFluidInputEntry != null) {
-                    int after = countFluidInPlayerIncludingCursor(mc, pendingFluidInputName);
+                    int after = measured == null ? countFluidInPlayerIncludingCursor(mc, pendingFluidInputName)
+                            : measured.carried(mc.thePlayer.inventory.mainInventory, mc.thePlayer.inventory.getItemStack());
                     int actualPoured = MachineProcessAction.InputTopUpLogic.confirmedPour(
                             pendingPourSentMb, pendingFluidInvBefore, after, pourSyncTicks--);
-                    if (actualPoured < 0) {
+                    boolean flaskReturned = measured == null || measured.receivedEmpty(
+                            mc.thePlayer.inventory.mainInventory, mc.thePlayer.inventory.getItemStack());
+                    if (actualPoured < 0 || (!flaskReturned && pourSyncTicks > 0)) {
                         fluidStepDelay = 1;
                         return true;
                     }
+                    if (measured != null && (!flaskReturned || actualPoured != measured.amount)) {
+                        failureReason = "未确认定量烧瓶投料，已停止，请核对输入仓 @" + activeHatchPos;
+                        pendingFluidInputEntry = null;
+                        closeAndThen(Phase.DONE_OR_FAIL);
+                        return true;
+                    }
+                    measured = null;
                     if (actualPoured > 0) {
                         ItemKey input = pendingFluidInputEntry.getKey();
                         int currentRem = pendingFluidInputEntry.getValue();

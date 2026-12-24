@@ -742,6 +742,11 @@ public final class StorageAccessConfig {
         return manuallyBlockedAt(pos) || (partner != null && manuallyBlockedAt(partner));
     }
 
+    /** 派工和访问权限使用同一份双箱关系。 */
+    public synchronized BlockPos3 chestPartner(BlockPos3 pos) {
+        return chestPartners.get(pos);
+    }
+
     /** 专属任务只可访问仍属于该产线、且没有其他禁令的端口。 */
     public synchronized boolean isLinePortPermitted(ProductionLine line, BlockPos3 pos) {
         return withinStorageArea(pos) && !isManuallyBlocked(pos)

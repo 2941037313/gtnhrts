@@ -4,6 +4,8 @@ import com.gtnhrts.GtnhRtsMod;
 import com.gtnhrts.compat.VisualProspectingBridge;
 import com.gtnhrts.compat.VisualProspectingBridge.Observation;
 import com.gtnhrts.features.mining.math.GtnhOreSimMath.OregenMode;
+import com.gtnhrts.features.mining.math.GtnhOreSimMath.PlacementRule;
+import com.gtnhrts.features.mining.math.LegacyVeinPool;
 import com.gtnhrts.features.mining.math.GtnhOreSimMath.PredictedOre;
 import com.gtnhrts.features.mining.math.GtnhOreSimMath.VeinDef;
 import com.gtnhrts.features.mining.math.GtnhOreSimMath.VeinRoll;
@@ -63,6 +65,7 @@ public final class GtnhOreSimulator {
         public final List<VeinDef> veins;
         public final int totalWeight;
         public final Map<String, VeinDef> byName;
+        final LegacyVeinPool legacy;
 
         DimensionVeinPool(String dimName, int oreVeinChance, boolean respectsHeights,
                           List<VeinDef> veins, int totalWeight) {
@@ -76,6 +79,7 @@ public final class GtnhOreSimulator {
                 map.put(v.internalName, v);
             }
             this.byName = Collections.unmodifiableMap(map);
+            this.legacy = new LegacyVeinPool(veins);
         }
     }
 
@@ -333,7 +337,7 @@ public final class GtnhOreSimulator {
         if (world == null || first == null) return first;
         Observation observation = VisualProspectingBridge.getVein(world, dimId, oreseedX, oreseedZ);
         return resolvePlacement(first, pool, world, observation, scannedVein(world, dimId, oreseedX, oreseedZ),
-                terrainCoverage(world, oreseedX, oreseedZ));
+                terrainCoverage(world, oreseedX, oreseedZ), MiningManager.get().placementRule(worldSeed, dimId));
     }
 
     static GtnhVeinObs scannedVein(World world, int dimId, int x, int z) {
@@ -359,17 +363,20 @@ public final class GtnhOreSimulator {
     }
 
     static VeinRoll resolvePlacement(VeinRoll first, DimensionVeinPool pool, World world,
-                                     Observation observation, GtnhVeinObs scan, TerrainCoverage terrain) {
+                                     Observation observation, GtnhVeinObs scan, TerrainCoverage terrain, PlacementRule rule) {
         int x = first.oreseedX;
         int z = first.oreseedZ;
         // GT 分别限制抽取次数和地形不适合时的重试次数，不能把重试上限写死为四次。
         int attempts = placementAttempts();
         boolean checkHeight = terrain != TerrainCoverage.UNLOADED && pool.respectsHeights;
-        if (!pool.respectsHeights) scan = null;
-        if (!checkHeight && observation == null && scan == null) return first;
-        return VeinPlacementResolver.choose(attempts,
-                i -> i == 0 ? first : GtnhOreSimMath.rollVeinAttempt(first.oreveinSeed, i,
-                        pool.veins, pool.totalWeight, x, z),
+        if (!pool.respectsHeights) {
+            scan = null;
+            rule = PlacementRule.CURRENT;
+        }
+        if (rule == PlacementRule.CURRENT && !checkHeight && observation == null && scan == null) return first;
+        LegacyVeinPool legacy = world != null && world.provider != null
+                && LegacyVeinPool.supports(world.provider.dimensionId) ? pool.legacy : null;
+        return VeinPlacementResolver.choose(attempts, first, pool.veins, pool.totalWeight, legacy, rule,
                 observation, scan, checkHeight ? roll -> GtnhOreSimMath.anyOreInChunk(roll, x, z,
                         (bx, by, bz, role) -> isStoneOrOre(world, bx, by, bz)) : null,
                 // 没有探矿记录且完整放矿区域内无合法落点时，不能再把首抽当成矿脉。

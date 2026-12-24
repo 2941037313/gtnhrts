@@ -42,9 +42,17 @@ public final class HeadlessContainerHelper {
         private LatePopupPolicy() {}
 
         public static boolean shouldArmSuppression(long lastAutoOpenRequestMs, long nowMs) {
+            return isPending(lastAutoOpenRequestMs, nowMs, AUTO_OPEN_CORRELATION_MS);
+        }
+
+        public static boolean isPending(long lastAutoOpenRequestMs, long nowMs, long budgetMs) {
             return lastAutoOpenRequestMs > 0L
                     && nowMs >= lastAutoOpenRequestMs
-                    && (nowMs - lastAutoOpenRequestMs) <= AUTO_OPEN_CORRELATION_MS;
+                    && (nowMs - lastAutoOpenRequestMs) <= budgetMs;
+        }
+
+        public static long storageBudgetMs(int waitTicks) {
+            return Math.max(AUTO_OPEN_CORRELATION_MS, 50L * Math.min(200, waitTicks) + 500L);
         }
 
         public static boolean isSuppressionActive(long suppressUntilMs, long nowMs) {
@@ -80,6 +88,7 @@ public final class HeadlessContainerHelper {
     private static final Set<Container> playerWindows = Collections.newSetFromMap(new WeakHashMap<Container, Boolean>());
     private static long manualOpenUntilMs;
     private static long lastAutoOpenRequestMs;
+    private static long autoOpenCorrelationMs = AUTO_OPEN_CORRELATION_MS;
     private static NativeGuiOpenAttempt<Container> exactAutoOpen;
     private static long suppressLateAutoContainerUntilMs;
     /** 非开窗类自动化右键（如放置方块、贴覆盖板）期间开启的意外容器弹窗抑制截止时间戳。 */
@@ -97,7 +106,29 @@ public final class HeadlessContainerHelper {
     public static void markAutoContainerOpenRequested() {
         exactAutoOpen = null;
         suppressUnintendedAutoGuiUntilMs = 0L;
+        autoOpenCorrelationMs = AUTO_OPEN_CORRELATION_MS;
         lastAutoOpenRequestMs = System.currentTimeMillis();
+    }
+
+    private static boolean awaitingAutoOpen(long now) {
+        return LatePopupPolicy.isPending(lastAutoOpenRequestMs, now, autoOpenCorrelationMs);
+    }
+
+    /** 仅延长当前仓储请求的识别时间，手动交互仍立即撤销关联。 */
+    public static void runStorageOpen(NativeGuiOpenAttempt<Container> exact, int waitTicks, Runnable rightClick) {
+        runAutoContainerOpen(exact, () -> {
+            autoOpenCorrelationMs = LatePopupPolicy.storageBudgetMs(waitTicks);
+            rightClick.run();
+        });
+    }
+
+    /** 只撤销仍属本次取存的请求。手动交互或下一次开窗会立即解除迟到窗口抑制。 */
+    public static void retireStorageOpen(NativeGuiOpenAttempt<Container> exact) {
+        if (exact == null || exactAutoOpen != exact) return;
+        exactAutoOpen = null;
+        lastAutoOpenRequestMs = 0L;
+        autoOpenCorrelationMs = AUTO_OPEN_CORRELATION_MS;
+        markAutoNonGuiInteraction(1500L);
     }
 
     /** 部分原生工作台会打开两次：本地使用方块时一次，FML 处理服务端通知时再开一次。 */
@@ -134,6 +165,17 @@ public final class HeadlessContainerHelper {
         return isServerContainerOpen(mc) && playerWindows.contains(mc.thePlayer.openContainer);
     }
 
+    /** 分装或取货在光标持物时中断，交还原窗口。此时关窗可能丢出容器和余液。 */
+    static boolean retainCursorWindow(Container open, net.minecraft.entity.player.InventoryPlayer inventory) {
+        if (open == null || open instanceof RtsDummyContainer || inventory.getItemStack() == null) return false;
+        playerWindows.add(open);
+        if (pendingDeferredCloseContainer == open) {
+            pendingDeferredCloseContainer = null;
+            pendingDeferredCloseTicks = 0;
+        }
+        return true;
+    }
+
     static boolean isPersonalInventoryScreen(net.minecraft.client.gui.GuiScreen screen) {
         return (screen instanceof LiquidCommanderScreen commander && commander.holdingTerminalStack())
                 || screen instanceof net.minecraft.client.gui.inventory.GuiInventory
@@ -152,7 +194,7 @@ public final class HeadlessContainerHelper {
      */
     public static void suppressLateAutoContainerOpens(long windowMs) {
         long now = System.currentTimeMillis();
-        if (LatePopupPolicy.shouldArmSuppression(lastAutoOpenRequestMs, now)) {
+        if (awaitingAutoOpen(now)) {
             long targetUntil = now + Math.max(200L, Math.min(windowMs, 4000L));
             if (targetUntil > suppressLateAutoContainerUntilMs) {
                 suppressLateAutoContainerUntilMs = targetUntil;
@@ -166,7 +208,7 @@ public final class HeadlessContainerHelper {
      */
     public static void tickDeferredCleanup(Minecraft mc) {
         if (exactAutoOpen != null && (mc == null || mc.theWorld == null
-                || !LatePopupPolicy.shouldArmSuppression(lastAutoOpenRequestMs, System.currentTimeMillis()))) {
+                || !awaitingAutoOpen(System.currentTimeMillis()))) {
             exactAutoOpen = null;
         }
         if (activeHeadlessGui != null && (mc == null || mc.thePlayer == null
@@ -175,6 +217,13 @@ public final class HeadlessContainerHelper {
                     activeHeadlessGui.inventorySlots.windowId, activeHeadlessGui.inventorySlots.getClass().getSimpleName(),
                     mc == null || mc.currentScreen == null ? "world" : mc.currentScreen.getClass().getSimpleName());
             activeHeadlessGui = null;
+        }
+        // 等用户退出前台界面，再显示仍然属于当前玩家的原窗口。无需重新右键。
+        if (activeHeadlessGui != null && mc.currentScreen == null && mc.theWorld != null && isPlayerOwnedWindow(mc)) {
+            GuiContainer held = activeHeadlessGui;
+            activeHeadlessGui = null;
+            markManualContainerOpenRequested();
+            mc.displayGuiScreen(held);
         }
         if (pendingDeferredCloseContainer == null) return;
         if (mc == null || mc.thePlayer == null) {
@@ -191,6 +240,7 @@ public final class HeadlessContainerHelper {
             if (activeHeadlessGui != null && activeHeadlessGui.inventorySlots == pending) activeHeadlessGui = null;
             return;
         }
+        if (retainCursorWindow(pending, mc.thePlayer.inventory)) return;
         boolean stamped = pending.windowId != 0;
         if (!stamped && --pendingDeferredCloseTicks > 0) {
             return;
@@ -212,9 +262,6 @@ public final class HeadlessContainerHelper {
         activeHeadlessGui = null;
         try {
             pending.onContainerClosed(mc.thePlayer);
-        } catch (Throwable ignored) {}
-        try {
-            mc.thePlayer.inventory.setItemStack(null);
         } catch (Throwable ignored) {}
         if (mc.thePlayer.openContainer == pending) {
             restoreNonServerContainer(mc);
@@ -385,6 +432,7 @@ public final class HeadlessContainerHelper {
         for (int i = 0; i < occupied.length; i++) occupied[i] = mc.thePlayer.inventory.mainInventory[i] != null;
         int chosenHotbar = ProductionHotbar.chooseSwapSlot(hotbarSlot, occupied);
         closeServerContainerSafely(mc);
+        if (isPlayerOwnedWindow(mc)) return false;
 
         // 安全保护：若此前被打断的点击在玩家鼠标光标上残留了物品，先将其停放到
         // 空闲背包槽位（仅发 1 个包），待下一 tick 再执行快捷栏交换。
@@ -489,6 +537,7 @@ public final class HeadlessContainerHelper {
             return;
         }
 
+        if (retainCursorWindow(open, mc.thePlayer.inventory)) return;
         if (isHeadlessHostScreen(mc) || (activeHeadlessGui != null && activeHeadlessGui.inventorySlots == open)) {
             int wid = open.windowId;
             try {
@@ -504,9 +553,6 @@ public final class HeadlessContainerHelper {
             activeHeadlessGui = null;
             try {
                 open.onContainerClosed(mc.thePlayer);
-            } catch (Throwable ignored) {}
-            try {
-                mc.thePlayer.inventory.setItemStack(null);
             } catch (Throwable ignored) {}
             // 恢复宿主界面的本地容器（或 inventoryContainer），保持 NEI/任务书/模组/RTS 界面完好无损
             Container hostContainer = (mc.currentScreen instanceof GuiContainer)
@@ -536,6 +582,7 @@ public final class HeadlessContainerHelper {
         Container open = mc.thePlayer.openContainer;
         if (activeHeadlessGui != null && open == activeHeadlessGui.inventorySlots
                 && open != null && open != mc.thePlayer.inventoryContainer && open.windowId != 0) {
+            if (retainCursorWindow(open, mc.thePlayer.inventory)) return;
             try {
                 if (mc.thePlayer.sendQueue != null) {
                     mc.thePlayer.sendQueue.addToSendQueue(new C0DPacketCloseWindow(open.windowId));
@@ -606,7 +653,7 @@ public final class HeadlessContainerHelper {
 
         boolean autoActive = TaskManager.get().isAutoControlActive();
         long now = System.currentTimeMillis();
-        boolean requested = LatePopupPolicy.shouldArmSuppression(lastAutoOpenRequestMs, now);
+        boolean requested = awaitingAutoOpen(now);
         boolean late = !autoActive && LatePopupPolicy.isSuppressionActive(suppressLateAutoContainerUntilMs, now);
         boolean manual = LatePopupPolicy.isSuppressionActive(manualOpenUntilMs, now);
         boolean inventoryTookOver = !manual && requested && isPersonalInventoryScreen(mc.currentScreen);

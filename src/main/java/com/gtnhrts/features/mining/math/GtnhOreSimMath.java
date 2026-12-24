@@ -16,6 +16,9 @@ public final class GtnhOreSimMath {
         AXIS_SYMMETRICAL
     }
 
+    /** GTNH 2.9，#42 样本所用的按维度抽取 + XOR 放矿，以及 2.8.4 全局抽取。 */
+    public enum PlacementRule { CURRENT, LEGACY_XOR, GT_284 }
+
     public enum OreRole {
         PRIMARY,
         SECONDARY,
@@ -229,7 +232,17 @@ public final class GtnhOreSimMath {
             return null;
         }
 
-        long placementSeed = PureFnv1a64.hashStep(h, layer.primaryId);
+        return place(oreveinSeed, attempt, oreseedX, oreseedZ, layer, PureFnv1a64.hashStep(h, layer.primaryId), veinRng);
+    }
+
+    /** 参考 XuRainbow 的 #42。旧版用矿脉区块与主矿材料确定高度和边界，重抽同种矿不会改变位置。 */
+    public static VeinRoll xorPlacement(long oreveinSeed, int attempt, int x, int z, VeinDef layer) {
+        long placementSeed = oreveinSeed ^ layer.primaryId;
+        return place(oreveinSeed, attempt, x, z, layer, placementSeed, new PureXstr(placementSeed));
+    }
+
+    private static VeinRoll place(long oreveinSeed, int attempt, int oreseedX, int oreseedZ,
+                                  VeinDef layer, long placementSeed, PureXstr veinRng) {
         veinRng.setSeed(placementSeed);
 
         int yRange = Math.max(1, layer.maxY - layer.minY - 5);

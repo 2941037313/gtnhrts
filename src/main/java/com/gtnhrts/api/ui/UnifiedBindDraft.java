@@ -351,8 +351,7 @@ public final class UnifiedBindDraft {
         }
         for (ProductionLine line : lines) {
             if (line.id.equals(existingLineId) || !line.enabled) continue;
-            if (pos.equals(line.machinePos) || line.blocksPublicMachineAt(pos)
-                    || (partner != null && line.blocksPublicMachineAt(partner))) {
+            if (line.conflictsWithBinding(pos, partner, !isInput)) {
                 return UiActionResult.fail(zhEn("此处已被产线占用 · ", "Already used by ") + line.name);
             }
         }
@@ -504,14 +503,14 @@ public final class UnifiedBindDraft {
             return UiActionResult.fail("WORLD_CHANGED", zhEn("世界或维度已变化，请取消后重选", "World changed. Cancel and retry."));
         }
         return switch (context) {
-            case MACHINES -> commitMachines(rules);
+            case MACHINES -> commitMachines(world, rules);
             case STORAGE -> commitStorage(rules);
             case AREAS -> commitArea(rules);
             case MULTIBLOCK -> commitMultiblocks(world, rules);
         };
     }
 
-    private UiActionResult commitMachines(StorageAccessConfig rules) {
+    private UiActionResult commitMachines(World world, StorageAccessConfig rules) {
         if (machines.isEmpty()) {
             return UiActionResult.fail(zhEn("请先左键选择至少 1 台机器", "Pick at least one machine first"));
         }
@@ -521,6 +520,25 @@ public final class UnifiedBindDraft {
             store.ensureLoadedCurrent();
             ProductionLine old = existingLineId != null ? store.getLine(existingLineId)
                     : store.findSingleMachineProxy(machinePos);
+            if (existingLineId != null && (old == null || old.mode != ProductionLine.Mode.SINGLE_MACHINE_PROXY)) {
+                return UiActionResult.fail(zhEn("原绑定已变化，请重新选择", "Binding changed. Select it again."));
+            }
+            // 保存时重读两半，避免点选之后并箱、改绑或加黑名单导致端口越权。
+            var verified = new UnifiedBindDraft(Context.MACHINES, Mode.IO_INPUT, label, old == null ? null : old.id);
+            verified.machines.add(machinePos);
+            var lines = store.getAllLines();
+            for (Mode role : List.of(Mode.IO_INPUT, Mode.IO_OUTPUT)) {
+                boolean input = role == Mode.IO_INPUT;
+                for (BlockEndpoint port : input ? ioInputs : ioOutputs) {
+                    WorldStation station = StationRegistry.get().inspectMachineIo(world, port.pos());
+                    UiActionResult check = verified.pickIoChest(input, port.pos(),
+                            station == null ? null : station.type, StationRegistry.findPairedDoubleChestPos(world, port.pos()), lines);
+                    if (!check.ok) return check;
+                }
+            }
+            if (verified.ioInputs.size() != ioInputs.size() || verified.ioOutputs.size() != ioOutputs.size()) {
+                return UiActionResult.fail(zhEn("箱子已合并，请重新选择端口", "Chests merged. Select ports again."));
+            }
             String id = old != null ? old.id : store.nextUniqueId("proxy");
             String name = !label.isEmpty() ? label : (old != null ? old.name : zhEn("外置 IO ", "External IO ") + machinePos);
             List<PortBinding> inPorts = new ArrayList<>();

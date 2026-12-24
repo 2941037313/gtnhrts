@@ -2,9 +2,12 @@ package com.gtnhrts.production.execution;
 
 import com.gtnhrts.production.execution.ProductionJob.StationSelectionPolicy;
 import com.gtnhrts.production.execution.actions.MachineProcessAction;
+import com.gtnhrts.production.lines.ProductionLine;
+import com.gtnhrts.production.lines.ProductionLineStore;
 import com.gtnhrts.production.recipe.ItemKey;
 import com.gtnhrts.production.recipe.ProductionPlan;
 import com.gtnhrts.production.recipe.ProductionPlanner;
+import com.gtnhrts.production.recipe.RecipeStep;
 import com.gtnhrts.world.BlockPos3;
 import com.gtnhrts.client.RtsI18n;
 import com.gtnhrts.world.GtMachineInspector;
@@ -107,8 +110,8 @@ final class MachineDispatch {
         String reason = deferred != null ? deferred.reason()
                 : blockedByPort ? RtsI18n.zhEn("共用的输入或输出端口仍被占用", "A shared input or output port is occupied")
                 : RtsI18n.zhEn("可用机器仍有运行信号", "Compatible machine still signals activity");
-        String hint = blockedByPort ? RtsI18n.zhEn("核对共墙控制器和总线绑定，检查并联机器是否还在工作",
-                "Check shared controller and bus bindings and other active machines")
+        String hint = blockedByPort ? RtsI18n.zhEn("等待共用输出箱的同类产物收完，或核对共墙控制器和总线绑定",
+                "Wait for matching output to be collected or check shared controller buses")
                 : RtsI18n.zhEn("检查这台机器是否在加工其他订单，确认输入和输出没有堵塞",
                 "Check other jobs on this machine and whether its inputs or outputs are blocked");
         String clock = timedOut ? RtsI18n.zhEn("等待空闲机器超时", "Machine wait timed out")
@@ -198,6 +201,34 @@ final class MachineDispatch {
         return findMachine(s, feet, liveWorld, StationRegistry.get().getStations(), StorageAccessConfig.get());
     }
 
+    /** 从投料前核对到收货结束，已有在途工序独占该箱中能计入其产量的物品。 */
+    private boolean sharedOutputBusy(BlockPos3 machine, RecipeStep recipe, StorageAccessConfig access) {
+        if (runningStages.isEmpty()) return false;
+        ProductionLine proxy = ProductionLineStore.get().findSingleMachineProxy(machine);
+        if (proxy == null || proxy.outputPorts.isEmpty()) return false;
+        for (ActiveMachineRun run : runningStages.values()) {
+            if (!run.usesExternalOutput()) continue;
+            RecipeStep active = run.stage.recipe;
+            if (!couldSupply(active, recipe.primaryOutput) && !couldSupply(recipe, active.primaryOutput)) continue;
+            // 管道也能把副产物送入未被选作本次收货目标的出口。两半大箱只算一个。
+            for (var own : proxy.outputPorts) {
+                if (own.isAe2()) continue;
+                if (run.boundLine.isOutputPort(own.pos)
+                        || run.boundLine.isOutputPort(access.chestPartner(own.pos))) return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean couldSupply(RecipeStep recipe, ItemKey target) {
+        if (recipe.primaryOutput.matches(target)) return true;
+        for (var extra : recipe.extraOutputs) {
+            if (extra.item.matches(target)) return true;
+        }
+        // 同一份装液物品可能同时按物品和按流体计数。
+        return target.isFluid() || recipe.producesFluid();
+    }
+
     WorldStation findMachine(ProductionPlan.PlannedStage s, BlockPos3 feet, World liveWorld,
                              List<WorldStation> allStations, StorageAccessConfig access) {
         if (s.station == null) return null;
@@ -208,11 +239,13 @@ final class MachineDispatch {
         int topRankTotalCount = 0;
         Set<BlockPos3> busyPorts = s.station.type == StationType.GT_MULTIBLOCK
                 ? occupiedMultiblockPorts(allStations, liveWorld) : Set.of();
+        Set<BlockPos3> waitingOutputs = new HashSet<>();
         for (WorldStation stAll : allStations) {
             if (routeFailed(s, stAll.pos) || !access.isPublicStationPermitted(stAll, feet)) continue;
             if (!StationSelectionPolicy.canPeerStationExecuteStage(stAll, s)) continue;
             if (isOccupied(stAll.pos)) continue;
-            if (usesOccupiedPort(stAll, busyPorts) || externallyBusy(stAll, liveWorld)) {
+            if (sharedOutputBusy(stAll.pos, s.recipe, access)) waitingOutputs.add(stAll.pos);
+            if (waitingOutputs.contains(stAll.pos) || usesOccupiedPort(stAll, busyPorts) || externallyBusy(stAll, liveWorld)) {
                 if (busyCandidate == null || stAll.pos.equals(s.station.pos)) busyCandidate = stAll;
                 continue;
             }
@@ -239,7 +272,7 @@ final class MachineDispatch {
                 continue;
             }
             // 一旦基地内已有通电/蒸汽动力机器则淘汰原版熔炉；一旦同型最高等级机器达到 >=4 台则淘汰低等级旧机器。
-            if (cand.getMachineSpeedRank() < minAllowedRank || usesOccupiedPort(cand, busyPorts)
+            if (cand.getMachineSpeedRank() < minAllowedRank || waitingOutputs.contains(cand.pos) || usesOccupiedPort(cand, busyPorts)
                     || externallyBusy(cand, liveWorld)) continue;
             boolean sameType = cand.type == s.station.type;
             boolean circuitMatch = s.recipe.requiredCircuit >= 0 && cand.configuredCircuit == s.recipe.requiredCircuit;
@@ -286,7 +319,8 @@ final class MachineDispatch {
             blockedStage = s;
             blockedCandidate = busyCandidate;
             // Occupied ports also include the candidate's own ports while it is running or cooling down.
-            blockedByPort = usesOccupiedPort(busyCandidate, busyPorts) && !externallyBusy(busyCandidate, liveWorld);
+            blockedByPort = waitingOutputs.contains(busyCandidate.pos)
+                    || (usesOccupiedPort(busyCandidate, busyPorts) && !externallyBusy(busyCandidate, liveWorld));
         }
         return best;
     }
@@ -303,7 +337,8 @@ final class MachineDispatch {
 
     MultiblockBatch planGroup(ProductionPlan.PlannedStage stage, WorldStation assigned, BlockPos3 feet) {
         if (assigned == null || assigned.type != StationType.GT_MULTIBLOCK || stage.recipe.primaryOutput.isFluid()
-                || stage.recipe.isTreeFarm() || stage.batches < 1) return null;
+                || stage.recipe.isTreeFarm() || stage.batches < 1
+                || ProductionLineStore.get().findSingleMachineProxy(assigned.pos) != null) return null;
         boolean canSplit = MultiblockBatch.canSplitInputs(stage);
         World world = Minecraft.getMinecraft().theWorld;
         var stations = StationRegistry.get().getStationsOfType(StationType.GT_MULTIBLOCK);
@@ -315,7 +350,8 @@ final class MachineDispatch {
             for (WorldStation other : stations) {
                 if (!member.sharesMaterialPortWith(other) || group.stream().anyMatch(s -> s.pos.equals(other.pos))) continue;
                 if (!canSplit && !MultiblockBatch.sameFeeds(assigned, other)) continue;
-                if (!isStationRuntimePermitted(other, feet) || !StationSelectionPolicy.canPeerStationExecuteStage(other, stage)
+                if (ProductionLineStore.get().findSingleMachineProxy(other.pos) != null
+                        || !isStationRuntimePermitted(other, feet) || !StationSelectionPolicy.canPeerStationExecuteStage(other, stage)
                         || externallyBusy(other, world) || isOccupied(other.pos) || usesOccupiedPort(other, busy)
                         || !GtMachineInspector.bindingLive(world, other.pos)) continue;
                 group.add(other);

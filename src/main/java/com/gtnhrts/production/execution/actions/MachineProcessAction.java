@@ -457,6 +457,7 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
     private BlockPos3 nextTargetHint;
     private WalkAndOpenAction walkAction;
     private TankDecantAction decant;
+    private MeteredPortion measured;
     private final GuiClickDriver clicker = new GuiClickDriver();
 
     private Phase phase = Phase.WALK_AND_OPEN;
@@ -801,6 +802,7 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
             Status result = decant.tick(mc);
             if (result == Status.FAILED) failureReason = decant.getFailureReason();
             if (result != Status.DONE) return result;
+            measured = decant.measured();
             decant = null;
             missingFluidSyncTicks = 0;
             resumePhase = phase;
@@ -1322,8 +1324,16 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
                                 entry.setValue(needMb);
                             }
                         }
-                        FluidGuiHelper.SelectedFluidSlot selectedCell = FluidGuiHelper.selectPlayerSlotWithFluid(
-                                slots, fluidKey.getFluidName(), needMb, buildLiveReservedSolidItems(), run, tank);
+                        FluidGuiHelper.SelectedFluidSlot selectedCell = measured == null
+                                ? FluidGuiHelper.selectPlayerSlotWithFluid(slots, fluidKey.getFluidName(), needMb,
+                                        buildLiveReservedSolidItems(), run, tank)
+                                : measured.select(slots, fluidKey.getFluidName(), needMb, buildLiveReservedSolidItems());
+                        if (measured != null && (selectedCell == null || tank.getFluidTank() == null
+                                || tank.getFluidTank().getCapacity() - tank.getFluidTank().getFluidAmount() < needMb)) {
+                            failureReason = "定量分装后烧瓶、需求或输入槽容量已变化 @" + station.pos;
+                            phase = Phase.CLOSING;
+                            return Status.RUNNING;
+                        }
                         Slot cellSlot = selectedCell != null ? selectedCell.slot : null;
                         if (cellSlot == null || cellSlot.getStack() == null) {
                             // 高速装罐时机器可能已经产出了整批满单元，先走正常收料核验。
@@ -1350,7 +1360,7 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
                                         + " [tank=" + FluidGuiHelper.getFluidAmountInTank(tank, fluidKey.getFluidName())
                                         + "/" + tank.getFluidTank().getCapacity() + ", drain=" + tank.canDrainSlot()
                                         + ", solidLimit=" + run.hasSolidBatchLimit() + ", shared="
-                                        + run.sharedFluidDemand.contains(fnLower) + "]";
+                                        + run.sharedFluidDemand.contains(fnLower) + "]" + TankDecantAction.requirements(needMb);
                                 phase = Phase.CLOSING;
                                 return Status.RUNNING;
                             }
@@ -1394,7 +1404,7 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
                                 + " capacity=" + ItemKeyAdapter.getContainerCapacity(cellSlot.getStack()) + "L");
                         com.gtnhrts.FailureLog.event("准备注入 " + pendingFluidInputName + " need=" + needMb
                                 + "L tankBefore=" + pendingFluidTankBefore + "L " + fluidSupplyDetail);
-                        pendingFluidInvBefore = countFluidInPlayerIncludingCursor(mc, pendingFluidInputName);
+                        pendingFluidInvBefore = carriedInput(mc);
                         pendingFluidTargetSolidBefore = (stage.recipe.primaryOutput != null && !stage.recipe.primaryOutput.isFluid())
                                 ? ProductionInventory.countSolidIncludingCursor(mc, stage.recipe.primaryOutput)
                                 : -1;
@@ -2403,7 +2413,8 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
             FluidSlotSyncHandler tank = FluidGuiHelper.findInputTankFor(open, pendingFluidInputName);
             if (tank == null) return false;
             int gained = FluidGuiHelper.getFluidAmountInTank(tank, pendingFluidInputName) - pendingFluidTankBefore;
-            int spent = pendingFluidInvBefore - countFluidInPlayerIncludingCursor(mc, pendingFluidInputName);
+            int spent = pendingFluidInvBefore - carriedInput(mc);
+            if (measured != null && pendingPourSentMb > 0 && spent != measured.amount) return false;
             if (!InputTopUpLogic.matchesReopenedTransfer(spent, gained, pendingPourSentMb)) return false;
             pendingPourSyncTicks = 0;
             if (spent > 0) {
@@ -2441,7 +2452,9 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
                 long cursorMb = matching ? (long) held.amount * cursor.stackSize : 0;
                 // 上一次右键尚未改变光标时不连点。空单元右键反而会把槽里的油取回来。
                 if (lastPourCursorMb > 0 && cursorMb >= lastPourCursorMb && pendingPourSyncTicks-- > 0) return true;
-                boolean hasRoom = FluidGuiHelper.canPourFrom(pendingFluidTank, cursor, pendingFluidInputName);
+                boolean hasRoom = FluidGuiHelper.canPourFrom(pendingFluidTank, cursor, pendingFluidInputName)
+                        && (measured == null || measured.matches(cursor)
+                        && pendingFluidTank.getFluidTank().getCapacity() - pendingFluidTank.getFluidTank().getFluidAmount() >= measured.amount);
                 if (cursorMb > 0 && hasRoom && (lastPourCursorMb == 0 || cursorMb < lastPourCursorMb)
                         && FluidGuiHelper.clickFluidSlot(pendingFluidTank, pendingFluidBatch)) {
                     long sent = pendingFluidBatch ? cursorMb : held.amount;
@@ -2500,13 +2513,22 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
             fluidStepDelay--;
             if (fluidStepDelay == 0) {
                 if (pendingFluidInputEntry != null) {
-                    int after = countFluidInPlayerIncludingCursor(mc, pendingFluidInputName);
+                    int after = carriedInput(mc);
                     int actualPoured = InputTopUpLogic.confirmedPour(
                             pendingPourSentMb, pendingFluidInvBefore, after, pendingPourSyncTicks--);
-                    if (actualPoured < 0) {
+                    boolean flaskReturned = measured == null || measured.receivedEmpty(
+                            mc.thePlayer.inventory.mainInventory, mc.thePlayer.inventory.getItemStack());
+                    if (actualPoured < 0 || (!flaskReturned && pendingPourSyncTicks > 0)) {
                         fluidStepDelay = 1;
                         return true;
                     }
+                    if (measured != null && (!flaskReturned || actualPoured != measured.amount)) {
+                        failureReason = "未确认定量烧瓶投料，已停止，请核对输入槽 @" + station.pos;
+                        pendingFluidInputEntry = null;
+                        phase = Phase.CLOSING;
+                        return true;
+                    }
+                    measured = null;
                     if (actualPoured > 0) {
                         windowRecovery.onProgress();
                         if (sharedBulkPour && actualPoured > pendingFluidInputEntry.getValue()) {
@@ -2598,6 +2620,11 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
             return true;
         }
         return false;
+    }
+
+    private int carriedInput(Minecraft mc) {
+        return measured == null ? countFluidInPlayerIncludingCursor(mc, pendingFluidInputName)
+                : measured.carried(mc.thePlayer.inventory.mainInventory, mc.thePlayer.inventory.getItemStack());
     }
 
     private static int countFluidInPlayerIncludingCursor(Minecraft mc, String fluidName) {

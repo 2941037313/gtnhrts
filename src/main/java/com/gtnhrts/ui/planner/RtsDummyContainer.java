@@ -102,6 +102,11 @@ public final class RtsDummyContainer extends Container {
     }
 
     @Override
+    public void onContainerClosed(EntityPlayer player) {
+        // 本地占位窗口不持有光标上的物品，关闭它时保留真实窗口中尚未放回的容器。
+    }
+
+    @Override
     public boolean canInteractWith(EntityPlayer player) {
         return true;
     }

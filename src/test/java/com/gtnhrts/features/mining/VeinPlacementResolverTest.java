@@ -2,9 +2,12 @@ package com.gtnhrts.features.mining;
 
 import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.List;
 
 import com.gtnhrts.compat.VisualProspectingBridge.Observation;
 import com.gtnhrts.features.mining.math.GtnhOreSimMath.PredictedOre;
+import com.gtnhrts.features.mining.math.GtnhOreSimMath.PlacementRule;
+import com.gtnhrts.features.mining.math.LegacyVeinPool;
 import com.gtnhrts.features.mining.math.GtnhOreSimMath;
 import com.gtnhrts.features.mining.math.GtnhOreSimMath.VeinDef;
 import com.gtnhrts.features.mining.math.GtnhOreSimMath.VeinRoll;
@@ -134,5 +137,39 @@ class VeinPlacementResolverTest {
         var scan = new GtnhVeinObs(29, "mars", 0, 0, "iron", 31, 34, 40);
         var roll = attempt(0, "iron", 32);
         assertSame(roll, VeinPlacementResolver.choose(1, i -> roll, null, scan, r -> true, r -> false));
+    }
+
+    @Test
+    void replayLegacyGlobalDrawsAndRecoverNewOrTransitionalPocketsInAnOldMap() {
+        var pool = List.of(
+                new VeinDef("ore.mix.coal", "", 30, 80, 80, 2, 32, 31, "", 1, 2, "", 2, 3, "", 3, 4, "", 4),
+                new VeinDef("ore.mix.iron", "", 10, 40, 120, 2, 24, 41, "", 1, 2, "", 2, 3, "", 3, 4, "", 4),
+                new VeinDef("ore.mix.copper", "", 5, 60, 80, 2, 24, 51, "", 1, 2, "", 2, 3, "", 3, 4, "", 4));
+        var legacy = new LegacyVeinPool(pool);
+        long seed = GtnhOreSimMath.computeOreVeinSeed(24681012, 0, -14, -62);
+        var first = GtnhOreSimMath.rollVeinAttempt(seed, 0, pool, 280, -14, -62);
+        assertEquals("ore.mix.iron", first.vein.internalName);
+        assertEquals(27, first.veinMinY);
+        var old = VeinPlacementResolver.choose(1, first, pool, 280, legacy, PlacementRule.GT_284,
+                null, null, null, r -> false);
+        assertEquals("ore.mix.coal", old.vein.internalName);
+        assertEquals(69, old.veinMinY);
+        assertEquals(-227, old.veinWestX);
+        assertEquals(-194, old.veinEastX);
+        assertEquals(-997, old.veinNorthZ);
+        assertEquals(-968, old.veinSouthZ);
+        var currentScan = new GtnhVeinObs(0, "Overworld", -14, -62, "ore.mix.iron", 26, 34, 75);
+        assertSame(first, VeinPlacementResolver.choose(1, first, pool, 280, legacy, PlacementRule.GT_284,
+                null, currentScan, null, r -> false));
+        var xorScan = new GtnhVeinObs(0, "Overworld", -14, -62, "ore.mix.iron", 11, 19, 75);
+        assertEquals(12, VeinPlacementResolver.choose(1, first, pool, 280, legacy, PlacementRule.GT_284,
+                null, xorScan, null, r -> false).veinMinY);
+        var oldScan = new GtnhVeinObs(0, "Overworld", -14, -62, "ore.mix.coal", 68, 76, 75);
+        assertEquals(old.placementSeed, VeinPlacementResolver.choose(1, first, pool, 280, legacy,
+                PlacementRule.CURRENT, null, oldScan, null, r -> false).placementSeed);
+        assertNull(VeinPlacementResolver.choose(1, first, pool, 280, legacy, PlacementRule.CURRENT,
+                new Observation("ore.mix.coal", true), oldScan, null, r -> false));
+        assertNull(VeinPlacementResolver.choose(1, first, pool, 280, legacy, PlacementRule.CURRENT,
+                null, oldScan, r -> false, r -> true));
     }
 }

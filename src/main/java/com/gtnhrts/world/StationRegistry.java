@@ -41,7 +41,6 @@ import net.minecraft.world.World;
 import net.minecraft.world.chunk.Chunk;
 
 import java.io.File;
-import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -154,12 +153,7 @@ public final class StationRegistry {
     private static Method mIsDrawerEnabled;
     private static Method mGetStoredItemPrototype;
     private static Method mGetStoredItemCount;
-    private static Map<?, ?> holoTileInventoryMap;
-    private static Field fCoordDim;
-    private static Field fCoordX;
-    private static Field fCoordY;
-    private static Field fCoordZ;
-    private static Field fNamedDataData;
+    private static HoloInventoryCache holoInventory;
 
     private StationRegistry() {}
 
@@ -2284,69 +2278,62 @@ public final class StationRegistry {
      */
     private void importHoloInventoryCache(int dim) {
         initClientCompatReflection();
-        if (holoTileInventoryMap == null || fCoordX == null || fNamedDataData == null) return;
-        try {
-            Minecraft mc = Minecraft.getMinecraft();
-            World world = mc != null ? mc.theWorld : null;
-            long nowMs = System.currentTimeMillis();
-            for (Map.Entry<?, ?> entry : holoTileInventoryMap.entrySet()) {
-                Object coord = entry.getKey();
-                Object namedData = entry.getValue();
-                if (coord == null || namedData == null) continue;
-                if (fCoordDim != null && fCoordDim.getInt(coord) != dim) continue;
-                BlockPos3 pos = new BlockPos3(fCoordX.getInt(coord), fCoordY.getInt(coord), fCoordZ.getInt(coord));
-                WorldStation ws = stations.get(pos);
-                if (ws == null || ws.type != StationType.STORAGE) continue;
-                if (world != null) {
-                    TileEntity liveTe = world.getTileEntity(pos.x, pos.y, pos.z);
-                    // 严禁用 HoloInventory 按字节截断压缩的快照覆盖客户端原生精确同步的抽屉/木桶/储罐；
-                    // 对 GT 超级箱（getItemsForHoloGlasses 返回精确 mItemCount），仅当客户端自身尚未读到非空计数时允许 HoloInventory 预填！
-                    if (StorageDrawerBridge.isClientSyncedStorage(liveTe)) {
-                        if (!UnifiedStorageBridge.isGtDigitalChest(liveTe)
-                                || !UnifiedStorageBridge.readGtDigitalChest(liveTe).isEmpty()) {
-                            continue;
-                        }
+        if (holoInventory == null) return;
+        Minecraft mc = Minecraft.getMinecraft();
+        importHoloInventoryCache(dim, mc != null ? mc.theWorld : null, holoInventory);
+    }
+
+    void importHoloInventoryCache(int dim, World world, HoloInventoryCache cache) {
+        long nowMs = System.currentTimeMillis();
+        cache.read(dim, (pos, stacks) -> {
+            WorldStation ws = stations.get(pos);
+            if (ws == null || ws.type != StationType.STORAGE) return;
+            if (world != null) {
+                TileEntity liveTe = world.getTileEntity(pos.x, pos.y, pos.z);
+                // 严禁用 HoloInventory 按字节截断压缩的快照覆盖客户端原生精确同步的抽屉/木桶/储罐；
+                // 对 GT 超级箱（getItemsForHoloGlasses 返回精确 mItemCount），仅当客户端自身尚未读到非空计数时允许 HoloInventory 预填！
+                if (StorageDrawerBridge.isClientSyncedStorage(liveTe)) {
+                    if (!UnifiedStorageBridge.isGtDigitalChest(liveTe)
+                            || !UnifiedStorageBridge.readGtDigitalChest(liveTe).isEmpty()) {
+                        return;
                     }
                 }
-                Object rawData = fNamedDataData.get(namedData);
-                if (!(rawData instanceof ItemStack[])) continue;
-                ItemStack[] stacks = (ItemStack[]) rawData;
-                Map<ItemKey, Integer> counts = new HashMap<>();
-                int freeSlots = 0;
-                for (ItemStack st : stacks) {
-                    if (st == null || st.getItem() == null || st.stackSize <= 0) {
-                        freeSlots++;
-                    } else {
-                        addStackAndContainedFluid(counts, st, st.stackSize);
-                    }
-                }
-                VirtualMachineShadowManager.get().onRealOutputContainerObserved(pos, counts, null, 0);
-                if (ProductionLineStore.get().isBlockedFromPublicStorageFetch(pos)) {
-                    continue;
-                }
-                // 对 54 格原版/模组大箱子去重：HoloInventory 会在左右两半坐标下各发送一份完整的 54 格物品列表！
-                BlockPos3 primaryPos = pos;
-                BlockPos3 secondaryPos = null;
-                if (stacks.length > 27 && world != null) {
-                    BlockPos3 paired = findPairedDoubleChestPos(world, pos);
-                    if (paired != null) {
-                        WorldStation pairedWs = stations.get(paired);
-                        if (pairedWs != null && pairedWs.type == StationType.STORAGE
-                                && !PassiveBlacklistStore.get().isBlacklisted(paired)
-                                && !ProductionLineStore.get().isBlockedFromPublicStorageFetch(paired)) {
-                            if (DoubleChestPolicy.isCanonicalHalf(pos, paired)) {
-                                primaryPos = pos;
-                                secondaryPos = paired;
-                            } else {
-                                primaryPos = paired;
-                                secondaryPos = pos;
-                            }
-                        }
-                    }
-                }
-                cacheStorageSnapshot(primaryPos, secondaryPos, counts, freeSlots, nowMs);
             }
-        } catch (Throwable ignored) {}
+            Map<ItemKey, Integer> counts = new HashMap<>();
+            int freeSlots = 0;
+            for (ItemStack st : stacks) {
+                if (st == null || st.getItem() == null || st.stackSize <= 0) {
+                    freeSlots++;
+                } else {
+                    addStackAndContainedFluid(counts, st, st.stackSize);
+                }
+            }
+            VirtualMachineShadowManager.get().onRealOutputContainerObserved(pos, counts, null, 0);
+            if (ProductionLineStore.get().isBlockedFromPublicStorageFetch(pos)) {
+                return;
+            }
+            // 对 54 格原版/模组大箱子去重：HoloInventory 会在左右两半坐标下各发送一份完整的 54 格物品列表！
+            BlockPos3 primaryPos = pos;
+            BlockPos3 secondaryPos = null;
+            if (stacks.length > 27 && world != null) {
+                BlockPos3 paired = findPairedDoubleChestPos(world, pos);
+                if (paired != null) {
+                    WorldStation pairedWs = stations.get(paired);
+                    if (pairedWs != null && pairedWs.type == StationType.STORAGE
+                            && !PassiveBlacklistStore.get().isBlacklisted(paired)
+                            && !ProductionLineStore.get().isBlockedFromPublicStorageFetch(paired)) {
+                        if (DoubleChestPolicy.isCanonicalHalf(pos, paired)) {
+                            primaryPos = pos;
+                            secondaryPos = paired;
+                        } else {
+                            primaryPos = paired;
+                            secondaryPos = pos;
+                        }
+                    }
+                }
+            }
+            cacheStorageSnapshot(primaryPos, secondaryPos, counts, freeSlots, nowMs);
+        });
     }
 
     private static void initClientCompatReflection() {
@@ -2365,27 +2352,7 @@ public final class StationRegistry {
         } catch (Throwable ignored) {
             iDrawerGroupClass = null;
         }
-        try {
-            Class<?> rendererCls = Class.forName("net.dries007.holoInventory.client.Renderer");
-            Field fMap = rendererCls.getField("tileInventoryMap");
-            Object mapObj = fMap.get(null);
-            if (mapObj instanceof Map) {
-                holoTileInventoryMap = (Map<?, ?>) mapObj;
-                Class<?> coordCls = Class.forName("net.dries007.holoInventory.util.Coord");
-                fCoordX = coordCls.getField("x");
-                fCoordY = coordCls.getField("y");
-                fCoordZ = coordCls.getField("z");
-                try {
-                    fCoordDim = coordCls.getField("dim");
-                } catch (NoSuchFieldException ignored) {
-                    fCoordDim = null;
-                }
-                Class<?> namedCls = Class.forName("net.dries007.holoInventory.util.NamedData");
-                fNamedDataData = namedCls.getField("data");
-            }
-        } catch (Throwable ignored) {
-            holoTileInventoryMap = null;
-        }
+        holoInventory = HoloInventoryCache.connect();
     }
 
     /**

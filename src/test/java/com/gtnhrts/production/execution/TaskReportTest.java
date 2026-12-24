@@ -129,6 +129,18 @@ class TaskReportTest {
     }
 
     @Test
+    void storageTimeoutKeepsTheTargetAndAttemptCountAndDiffersFromMachineFailures() {
+        for (String name : List.of("储物容器", "Storage", "Mill Input Port", "蒸汽锤 输出口")) {
+            String raw = "Timed out opening GUI of " + name + " @(-495, 63, -1020) (4 attempts)";
+            var held = TaskReport.problem(HELD, "Plate", "Fetch", raw, "");
+            assertTrue(held.advice().contains("storageOpenTimeoutTicks"));
+            assertTrue(held.detail().contains(raw));
+        }
+        var mill = TaskReport.problem(HELD, "Plate", "Load", "Timed out opening GUI of Mill", "");
+        assertFalse(mill.advice().contains("storageOpenTimeoutTicks"));
+    }
+
+    @Test
     void stoppedOrderOutlivesTemporaryNoticesUntilRemovedOrResumed() {
         var cache = new TaskReportMemory();
         var stopped = TaskReport.problem(HELD, "Plate", "Load", "GUI closed during input loading", "");

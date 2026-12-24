@@ -1,10 +1,36 @@
 package com.gtnhrts.production.execution.actions;
 
+import com.gtnhrts.production.execution.ActiveMachineRun;
+import com.gtnhrts.production.recipe.ItemKey;
+import com.gtnhrts.production.recipe.ProductionPlan;
+import com.gtnhrts.production.recipe.RecipeStep;
+import com.gtnhrts.world.BlockPos3;
+import com.gtnhrts.world.WorldStation;
 import org.junit.jupiter.api.Test;
+
+import java.util.List;
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.*;
 
 class MachineIoReceiptTest {
+    @Test
+    void matchingOutputCountsAreUnsafeIfChestsMergeOrSplitAfterLoading() {
+        var chest = new BlockPos3(30, 65, 5);
+        var partner = chest.offset(1, 0, 0);
+        var station = WorldStation.gtMachine(chest.up(), "gt.recipe.mixer", "Mixer", 1, 1, -1);
+        var recipe = new RecipeStep("mix", RecipeStep.Kind.GT_MACHINE, station.machineId, 1, -1, 20,
+                List.of(), List.of(), false, ItemKey.of("test:mixed"), 1, List.of());
+        var run = new ActiveMachineRun(new ProductionPlan.PlannedStage(0, recipe, station, 1, 1, Map.of(), List.of()), 0);
+        assertTrue(ProductionLineAction.outputChestMatches(run, chest, partner, partner));
+        assertFalse(ProductionLineAction.outputChestMatches(run, chest, null, partner));
+        run.baselineOutputSnapshot.put(chest, 8);
+        assertFalse(ProductionLineAction.outputChestMatches(run, chest, partner, partner));
+        run.baselineChestPartners.put(chest, partner);
+        assertTrue(ProductionLineAction.outputChestMatches(run, chest, partner, partner));
+        assertFalse(ProductionLineAction.outputChestMatches(run, chest, null, null));
+    }
+
     @Test
     void allClicksInThisMoveNeedTheirOwnServerReply() {
         Object connection = new Object();

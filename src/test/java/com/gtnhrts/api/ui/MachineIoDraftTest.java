@@ -98,6 +98,31 @@ class MachineIoDraftTest {
     }
 
     @Test
+    void bothEditorsAllowSharedOutputOnlyForMachineProxies() {
+        ProductionLine old = pickAll(StationType.GT_SINGLEBLOCK).build("old", "已有", null);
+        BlockPos3 second = MACHINE.offset(1, 0, 0);
+        BlockPos3 otherHalf = OUT.offset(1, 0, 0);
+        var draft = UnifiedBindDraft.externalIoForMachine(second, "第二台");
+        assertFalse(draft.pickMachineEndpointForTest(otherHalf, StationType.STORAGE, OUT, List.of(old)).ok);
+        draft.setMode(UnifiedBindDraft.Mode.IO_OUTPUT);
+        assertFalse(draft.pickMachineEndpointForTest(IN, StationType.STORAGE, null, List.of(old)).ok);
+        assertTrue(draft.pickMachineEndpointForTest(otherHalf, StationType.STORAGE, OUT, List.of(old)).ok);
+        assertEquals(1, draft.ioOutputs().size());
+
+        MachineIoDraft io = new MachineIoDraft(1);
+        assertTrue(io.pick(new Endpoint(second, StationType.GT_SINGLEBLOCK, null), List.of(old), null).ok);
+        assertTrue(io.pick(chest(IN.offset(2, 0, 0)), List.of(old), null).ok);
+        var region = new PassiveBlacklistStore.Region("独占", 1, 1, 1, 5, 5, 5);
+        var passive = ProductionLine.passive("p", "被动", region, old.outputPorts, List.of());
+        var box = ProductionLine.blackBox("b", "黑盒", region, List.of(), old.outputPorts, List.of());
+        assertFalse(io.pick(chest(OUT), List.of(passive), null).ok);
+        assertFalse(io.pick(chest(OUT), List.of(box), null).ok);
+        assertFalse(io.pick(new Endpoint(OUT, StationType.STORAGE, IN), List.of(old), null).ok);
+        assertTrue(io.pick(chest(OUT), List.of(old), null).ok);
+        assertTrue(io.ready());
+    }
+
+    @Test
     void changingJustTheOutputKeepsTheMachineAndInputChest() {
         ProductionLine old = pickAll(StationType.GT_MULTIBLOCK).build("test", "测试", null);
         MachineIoDraft io = new MachineIoDraft(3);

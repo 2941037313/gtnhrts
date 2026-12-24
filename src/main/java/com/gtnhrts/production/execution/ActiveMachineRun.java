@@ -127,6 +127,8 @@ public final class ActiveMachineRun {
     private MachineIoProgress machineIo;
     /** 按输出端口保存本轮投料前的目标物品存量，补料时不能覆盖。 */
     public final Map<BlockPos3, Integer> baselineOutputSnapshot = new LinkedHashMap<>();
+    /** 投料前的双箱关系决定库存基线的范围，拆分或合并后不可沿用旧数量。 */
+    public final Map<BlockPos3, BlockPos3> baselineChestPartners = new LinkedHashMap<>();
 
     // 机器装料与收货可能是多次访问，基线只在首次装料前记录。
     public record OutputBox(BlockPos3 source, BlockPos3 partner, int initialCount) {}

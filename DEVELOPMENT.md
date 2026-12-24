@@ -83,7 +83,19 @@
 4. [PortClickReceipt](src/main/java/com/gtnhrts/production/execution/actions/PortClickReceipt.java) 按连接、窗口和交易号核对箱子点击。漏斗改动源堆导致点击被拒时，先停掉剩余点击，等服务器同步。收货时光标上可能还有旧货，必须退回输出箱。一次开箱的上限由首次读数确定，`MachineIoProgress.OutputWindow` 按背包累计增量去重，新到货留到下次。
 5. [MachineIoProgress](src/main/java/com/gtnhrts/production/lines/MachineIoProgress.java) 决定访问间隔和无进展超时。机器运转、投料和实收会刷新进度。影子模拟器的预测值可以提前触发一次验货，不能直接完成订单。
 
-回归测试用 `--tests "*MachineIo*Test"`。实机检查时在输出箱预留 8 个同种成品，把原料放在第三个仓库箱，下 257 件订单。另试输入箱只空一格、途中暂停再继续、红石暂锁输出漏斗。检查原料只投一遍、输出箱留下 8 件、其他仓储任务不会征用两个端口。
+回归测试用 `--tests "*MachineIo*Test" --tests "*SharedMachineOutputTest" --tests "*StationProtectionTest"`。实机检查时在输出箱预留 8 个同种成品，把原料放在第三个仓库箱，下 257 件订单。另试输入箱只空一格、途中暂停再继续、红石暂锁输出漏斗。检查原料只投一遍、输出箱留下 8 件、其他仓储任务不会征用两个端口。
+
+同一输出箱可以绑定多台机器。两个点选入口和运行时都调用 `ProductionLine.conflictsWithBinding`。在 `MachineDispatch.findMachine` 里，用当前在途工序判断另一台机器的产物能否计入同一箱的收货量。可能混淆的工序在第一次核对原有库存前就要错开，直到前一工序完成收货。检查两台机器分别绑定同一大箱的两半、主产物相同、副产物与另一主产物相同、产物完全独立四种情况。中途拆分或合并箱子时，旧基线失效。
+
+## 升级地图和现场回归
+
+旧存档可能同时包含不同版本生成的区块。当前算法、过渡版放矿规则和 GTNH 2.8.4 的全局矿池分别验证，见 `VeinVersionTest` 和 `VeinPlacementResolverTest`。过渡规则参考 [XuRainbow 的 PR #42](https://github.com/2941037313/gtnhrts/pull/42)。旧全局权重依据 [GT5U 5.09.51.482 的世界生成器](https://github.com/GTNewHorizons/GT5-Unofficial/blob/5.09.51.482/src/main/java/gregtech/common/GTWorldgenerator.java#L341-L355)，仅对默认主世界、下界和末地启用，且要求当前维度仍注册对应矿种。少于 12 个有效矿点时使用一种规则。混合样本按坐标去重，每处只计一次。未扫描区块按当前维度的首选规则预测，扫描证据改变规则时清空预测缓存。
+
+其余实机复核可按以下步骤进行。
+
+1. 在负坐标单箱和双箱内预放材料，重登后等待 HoloInventory 显示。首次打开配方树前不要手动开箱，核对库存数量和黑名单。用两根同材质短杆确认锻造锤长杆配方可选，回收零件仍被过滤。
+2. 用可保液的 GT 数字储罐和大型金属单元分别提供 16,000 L 熔融橡胶。用预调 72 L 的空容量烧瓶完成一次投料。核对余液 15,928 L、空烧瓶、回收的储罐和实际产物。再试错误容量、满背包、回填时暂停和中途换窗。
+3. 在高延迟服务器分别测试第一次等待、换站位时到达的回包和始终未开窗三种情况。确认已开始的转移动作不会随开窗重试再次发出，手动窗口和光标物品保留。
 
 ## 改代码时容易踩的坑
 

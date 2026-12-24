@@ -259,7 +259,7 @@ public final class StorageDepositAction implements IExecutionStep {
         this.keepForNextStage = keepForNextStage;
         this.targetFreeSlots = targetFreeSlots;
         this.nextTargetHint = nextTargetHint;
-        this.walkAction = new WalkAndOpenAction(chestPos,
+        this.walkAction = WalkAndOpenAction.storage(chestPos,
                 com.gtnhrts.client.RtsI18n.tr("gtnhrts.station.storage", "Storage"),
                 nextTargetHint);
     }

@@ -286,7 +286,7 @@ public final class ProductionLineAction implements IExecutionStep {
                     return Status.FAILED;
                 }
                 BlockPos3 portHint = resolveNextFeedHint(feedPortIdx);
-                activeWalk = new WalkAndOpenAction(activePortPos,
+                activeWalk = WalkAndOpenAction.storage(activePortPos,
                         line.name + RtsI18n.zhEn(" 输入口", " Input Port"), portHint);
                 feedSettleTicks = 0;
                 phase = Phase.FEED_WALK_AND_OPEN;
@@ -516,7 +516,7 @@ public final class ProductionLineAction implements IExecutionStep {
                 }
 
                 BlockPos3 portHint = resolveNextHarvestHint(harvestPortIdx);
-                activeWalk = new WalkAndOpenAction(activePortPos,
+                activeWalk = WalkAndOpenAction.storage(activePortPos,
                         line.name + RtsI18n.zhEn(" 输出口", " Output Port"), portHint);
                 phase = Phase.HARVEST_WALK_AND_OPEN;
                 return Status.RUNNING;
@@ -679,6 +679,13 @@ public final class ProductionLineAction implements IExecutionStep {
             }
 
             case HARVEST_TAKE_ITEMS: {
+                if (run.usesExternalOutput() && !activePortIsAe2
+                        && !outputChestMatches(run, activePortPos, access.chestPartner(activePortPos),
+                                StationRegistry.findPairedDoubleChestPos(mc.theWorld, activePortPos))) {
+                    failureReason = RtsI18n.zhEn("输出箱已拆分或合并，请核对已有成品 · ",
+                            "Output chest changed. Check existing items · ") + activePortPos;
+                    return Status.FAILED;
+                }
                 Container open = HeadlessContainerHelper.getOpenServerContainer(mc);
                 if (pendingMove != null && pendingMove.window() != open) {
                     failureReason = RtsI18n.zhEn("取货时输出箱已关闭 · ", "Output closed during collection · ") + activePortPos;
@@ -975,8 +982,14 @@ public final class ProductionLineAction implements IExecutionStep {
         return false;
     }
 
+    static boolean outputChestMatches(ActiveMachineRun run, BlockPos3 pos, BlockPos3 known, BlockPos3 live) {
+        return java.util.Objects.equals(known, live) && (!run.baselineOutputSnapshot.containsKey(pos)
+                || java.util.Objects.equals(run.baselineChestPartners.get(pos), live));
+    }
+
     private void saveBaseline(int count) {
         run.baselineOutputSnapshot.put(activePortPos, count);
+        run.baselineChestPartners.put(activePortPos, StorageAccessConfig.get().chestPartner(activePortPos));
         com.gtnhrts.FailureLog.event("投料前核对输出口 @" + activePortPos + " 原有=" + count
                 + " " + stage.recipe.primaryOutput.displayName);
         GtnhRtsMod.LOG.info("[ProdLine] '{}' output @{} before feeding: {}x {}",
@@ -1390,7 +1403,10 @@ public final class ProductionLineAction implements IExecutionStep {
     @Override
     public void cancel(Minecraft mc) {
         clearReceipt();
-        if (run.usesMachineIo() && checkingOutputs) run.baselineOutputSnapshot.clear();
+        if (run.usesMachineIo() && checkingOutputs) {
+            run.baselineOutputSnapshot.clear();
+            run.baselineChestPartners.clear();
+        }
         if (failureReason.isEmpty() && run.usesMachineIo() && pendingMove != null && mc != null && mc.thePlayer != null
                 && pendingMove.window() == HeadlessContainerHelper.getOpenServerContainer(mc)) {
             if (phase == Phase.FEED_PUT_ITEMS) confirmFeed(mc);
