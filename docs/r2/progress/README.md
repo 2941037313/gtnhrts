@@ -6,7 +6,7 @@
 
 - 集成分支：`rewrite-v2`（不合并 `main`）。
 - 已完成并合入（21 包）：**P001**、**P002**、**P003**（桃酥）、**P004**、**P005**（年糕）、**P006**（杏仁）、**P007**（豆沙；兼容修复 `99563a4`/`34a361f`）、**P008**（豆沙，`8c412ab`）、**P009**（豆沙，`9b5aa58`）、**P010**（豆沙，`31d6521`）、**P011**（山楂，`49044a2`）、**P012**（山楂，`59697d2`）、**P013**（豆沙，`4ee2e34`）、**P015**（杏仁，`d3c0f46` +回归 `0b0562a`）、**P019**（豆沙，`8fb44e9`）、**P020**（instruction-tx，桃酥，包提交 `aec502b`/`480c46b`/`6f7e99e`，合入 `eb71ee6`）、**P025**（桃酥，`c2adc39`）、**P026**（山楂，`3a4d12c`；兼容修复 `b3e68f0`/`608fdd5`）、**P027**（年糕，`c820171`）、**P028**（豆沙，`0bea138`）、**P105**（山楂，`f71d7cd`）。
-- 进行中（2026-12-24 20:16 更新）：**P020 已复核合入 `eb71ee6`**。**P029 world-snapshot（P0）归杏仁**：已建独立 worktree `P029-world-snapshot` / 分支 `pkg/P029-world-snapshot` 并有未提交进度；**P143 legacy-import-core（P1）归豆沙**：已完成 P028 后新派，待其建独立 worktree/回报开工；**P017 reservation-ledger（P0）** 年糕分支 ref 已推进到 `c875804`（rebase 后交接），总控下一步核验其 worktree clean/最终测试后合入，此前不虚记完成。未交付者均不虚记完成。
+- 进行中（2026-12-24 20:46 更新）：**P014 boot-forge（W0/P0）桃酥已完成实现并提交，待总控复核**（worktree `.agents/worktrees/P014-boot-forge` / 分支 `pkg/P014-boot-forge`，基线 f760af5；提交 eb3c217/03c6dce/eb3936e；状态 DONE_WITH_CAVEAT·DONE_PENDING_MERGE；写集按总控裁决缩减：保留 P015 `forge/command/**`，仅接线现有桥）。**P029 world-snapshot（P0）归杏仁**进行中；**P143 legacy-import-core（P1）归豆沙**；**P017 reservation-ledger（P0）** 年糕进行中；均不虚记完成。
 - 剩余有效包：123（144 − 已合入 21）；延期候选 7（`index/deferred.csv`，未获明确许可不做）。
 - 依赖重算（截至19:43，已合入17包后未合入且依赖全满足）：P013 testkit、P014 boot-forge、P015 command-bus（杏仁进行中）、P017 reservation-ledger（年糕进行中）、P020 instruction-tx（拟豆沙）、P028 module-health、P029 world-snapshot、P143 legacy-import-core（以及按P025合入后实际前置满足者）；每次先群内报备确认唯一归属再从最新 rewrite-v2 建独立 worktree。
 - 跨包兼容裁决（2026-12-24 18:41–18:45）：① P027 冻结终态事件字段 `operationKey/submittedTick/completedTick/elapsedMs`（camelCase）与 P026 `EventDraft` 键校验冲突 → 裁决保留 P027 冻结键，放宽 P026 键为 `[a-z][A-Za-z0-9._-]{0,47}`（仍小写开头/≤48/敏感词不区分大小写拦截），`EventBusTest` 回归通过，修复 `b3e68f0` 合入 `608fdd5`。② P008 合法连字符模块 ID（如 `machine-health`）生成 `rts.core.module.<id>.enabled` 被 P007 `ConfigOption` 旧校验拒绝 → 裁决放宽 P007 key 段允许 `-`（`[a-z][A-Za-z0-9_-]*(\.[a-z][A-Za-z0-9_-]*)+`），保留小写开头/owner 前缀/类型/secret约束；新增 `ConfigOptionKeyCompatibilityTest` 2 项回归通过，修复 `99563a4` 合入 `34a361f`。
@@ -59,6 +59,7 @@
 | P013 | 测试夹具与确定性运行时 | DONE_WITH_CAVEAT · 已合入 rewrite-v2 @ `4ee2e34`（豆沙） | `pkg/P013-testkit` | [P013-testkit.md](P013-testkit.md) |
 | P028 | 模块管理、降级与数据保留 | DONE_WITH_CAVEAT · 已合入 rewrite-v2 @ `0bea138`（豆沙） | `pkg/P028-module-health` | [P028-module-health.md](P028-module-health.md) |
 | P020 | 指令执行、意图日志、收据与核对 | DONE_WITH_CAVEAT · 已合入 rewrite-v2 @ `eb71ee6`（桃酥） | `pkg/P020-instruction-tx` | [P020-instruction-tx.md](P020-instruction-tx.md) |
+| P014 | R2 启动、Forge 桥与旧入口切换 | DONE_WITH_CAVEAT · DONE_PENDING_MERGE（桃酥） | `pkg/P014-boot-forge` | [P014-boot-forge.md](P014-boot-forge.md) |
 | P025 | 权限与能力鉴权 | DONE_WITH_CAVEAT · 已合入 rewrite-v2 @ `c2adc39`（桃酥） | `pkg/P025-permissions` | [P025-permissions.md](P025-permissions.md) |
 
 > 其余包尚未开工，不预填进度；开工时先建本包交接文件，随后在每次有意义的状态变化（开始、测试、阻塞、提交、合入）时更新。
