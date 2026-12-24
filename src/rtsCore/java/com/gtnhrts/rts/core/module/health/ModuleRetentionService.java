@@ -25,8 +25,9 @@ public final class ModuleRetentionService {
         boolean scanFailed = false;
         try {
             List<ModuleDataRef> scanned = inventory.scan(id);
-            refs = scanned == null ? List.of() : List.copyOf(scanned);
-        } catch (RuntimeException failure) {
+            if (scanned == null) throw new IllegalStateException("inventory returned null");
+            refs = List.copyOf(scanned);
+        } catch (Throwable failure) {
             scanFailed = true;
             refs = List.of();
         }
@@ -35,7 +36,11 @@ public final class ModuleRetentionService {
         boolean recovery = false;
         boolean present = scanFailed;
         for (ModuleDataRef ref : refs) {
-            if (ref == null) continue;
+            if (ref == null) {
+                unreadable = true;
+                present = true;
+                continue;
+            }
             if ("UNREADABLE".equalsIgnoreCase(ref.versionState())) unreadable = true;
             if ("TOO_NEW".equalsIgnoreCase(ref.versionState())) tooNew = true;
             if (ref.backupAvailable() || ref.quarantined()) recovery = true;
