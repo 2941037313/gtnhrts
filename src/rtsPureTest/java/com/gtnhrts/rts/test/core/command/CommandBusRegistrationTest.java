@@ -52,7 +52,8 @@ class CommandBusRegistrationTest {
         List<Runnable> rejected = new ArrayList<>();
         rejected.add(() -> assertFalse(registry.register("test.one", OWNER, second)));
         rejected.add(() -> assertFalse(registry.register("test.one", new ModuleId("other"), second)));
-        for (String bad : new String[]{null, "", "nodot", "Upper.case", "a..b", "1a.b", "a.b c", "a.b-c"}) {
+        // Hyphenated segments are legal per the P015 compatibility adjudication (rts2.my-cmd2).
+        for (String bad : new String[]{null, "", "nodot", "Upper.case", "a..b", "1a.b", "a.b c", "a.-b"}) {
             rejected.add(() -> assertFalse(registry.register(bad, OWNER, first)));
         }
         rejected.add(() -> assertFalse(registry.register("test.ownernull", null, first)));
