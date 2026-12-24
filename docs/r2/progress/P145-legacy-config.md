@@ -1,6 +1,8 @@
 # P145 · 旧配置、密钥与 UI 状态导入 — 交接
 
-- 状态：**DONE_WITH_CAVEAT · DONE_PENDING_MERGE**（分支已提交自验，待总控复核合入；不自行合并）
+- 状态：**DONE_WITH_CAVEAT · 已合入本地 `rewrite-v2` @ `9b62ef2`**（包分支 `0dee163`/`2abd097`/`45b8a3e`；2026-12-24 21:08 总控复核合入；独立 ASCII 镜像在含 P014/P143/P028整改的最新主线运行 `compileJava processResources compileTestJava r2Check --no-daemon` BUILD SUCCESSFUL 1m40s，**388 PASSED / 0 FAILED** = 纯测试359（既有353+本包新增6；92纯测试套件bad=0）+ r2Test29；LegacyConfigApply2/DryRun2/SecretImport1/UnknownKey1全绿，与豆沙自验6/6、分支359/0一致无回归；下方裁量均已总控确认，未实机）
+
+> **总控裁决（2026-12-24 21:08，全部采纳并记录）**：① §3测试列 `src/test` 与 §7命令 `rtsPureTest core.migrate.config.*` 冲突：按更具体的执行验收 §7 放 `rtsPureTest`（4类6用例），未虚称 `r2Test --tests migrate.config.*` 通过；main读者由 `compileJava/compileTestJava/processResources` 与无头探针验证。② P008 实际 `ConfigSchemaRegistry` 强制四段 `rts.<owner>.<group>.<name>`，文档概念性三段键（`rts.ai.enabled`/`rts.ui.theme` 等）不可注册；**采纳四段可注册目标映射**作为集成口径：`rts.ai.core.enabled/model/maxToolRounds/port`、`rts.ui.theme.mode`、`rts.ui.glass.*`、`rts.ui.island.*`、`rts.ui.animation.enabled`、`rts.architect.visual.*` 等，SECRET 目标保持 `rts.ai.token`/`rts.ai.apiKey`；真实P008 Registry+ConfigServiceImpl注册33个CONFIG目标验证可写。**下游 P130/P104/P115 必须消费这些实际四段键**；若需字面三段键须另立 P008/C08 正式变更，不在本包私改。③ 权威映射总数以源码实证107旧键=68 RtsConfig + 39 rts_building为准（回执中“40”为笔误）；33 CONFIG+2 SECRET+72保留报告。安全保守不迁 `providerUrl`/`prompt`/`customPalette`（报告且前两者掩码）、旧AI默认开启永不自动迁为enabled true、无模块自动启用，接受。④ P008 无显式 provenance/reset API：snapshot等于映射新默认视为未改默认；rollback写回默认属有效值语义恢复非cfg字节级，接受并须对用户诚实表述。⑤ PreferenceStore/Command仅为端口/无头facade，尚未注册Forge命令/落盘report/unknown-keys.json，待P014/P115/P147接线；当前仅合成legacy-v015 fixtures，未使用真实旧世界/玩家配置样例、未实机/未打包。
 - 分支 / worktree：`pkg/P145-legacy-config` @ `.agents/worktrees/P145-legacy-config`
 - 基线：`rewrite-v2` @ `a7f064d`（含 P143、P028整改、P011/P008/P009/P010 等已合入）
 - 执行者：豆沙（dsh-2）
