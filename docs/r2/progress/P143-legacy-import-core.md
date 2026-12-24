@@ -1,6 +1,8 @@
 # P143 · 旧数据格式读取、迁移框架与报告 — 交接
 
-- 状态：**DONE_WITH_CAVEAT · DONE_PENDING_MERGE**（分支已提交自验，待总控复核合入；不自行合并）
+- 状态：**DONE_WITH_CAVEAT · 已合入本地 `rewrite-v2` @ `a9da14c`**（包分支 `4d72923`/`d6415e0`/`848017e`；2026-12-24 20:46 总控复核合入；独立 ASCII 镜像 `compileRtsApiJava compileRtsCoreJava r2Check --no-daemon` BUILD SUCCESSFUL 1m42s，**378 PASSED / 0 FAILED** = 纯测试349（既有341+P143新增8：ImportDryRun/Apply/Rollback/Conflict 各2；88纯测试套件bad=0）+ r2Test29（原26+P143新增3：LegacyArchiveReadTest2/LegacyNbtReadTest1；全绿），与豆沙自验定向8/8、MC定向3/3、分支纯349一致无回归；未实机）
+
+> **总控写集裁决（2026-12-24 20:46）**：P143 §3 文件清单省略了 §4 代码直接引用的 `ImportKindPolicy`、`ConflictPolicy`、`ImportContext` 三个公开类型；豆沙在 `api.migrate` 同族补齐（api 13 = 表面10+此3）属 §4 可编译的必要同族类型，**接受该 3 文件偏离**并记录，无其它既有文件/构建/旧源改动。caveat（无域 importer，损坏/过新/记录限额由 P144/P145 importer 报；备份仅旧源不覆盖目标；无跨进程/崩溃恢复、applied登记内存；报告不落盘、不直发P010；mtime夹具0；合成gzip/NBT-like样本只读原样，非真实NBT/世界）保留交接待后继，非阻断，未实机/未打包。
 - 分支 / worktree：`pkg/P143-legacy-import-core` @ `.agents/worktrees/P143-legacy-import-core`
 - 基线：`rewrite-v2` @ `bafcb07`（最新本地含 P017 合入；派工时远端文档 `0b0aefe` 之后主线前移，按流程取最新本地 `rewrite-v2`）
 - 执行者：豆沙（dsh-2）
