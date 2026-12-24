@@ -25,7 +25,7 @@ import java.util.regex.Pattern;
  */
 public final class CommandBusImpl implements CommandBus {
 
-    private static final Pattern COMMAND_NAME = Pattern.compile("[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)+");
+    private static final Pattern COMMAND_NAME = Pattern.compile("[a-z][a-z0-9_-]*(\\.[a-z][a-z0-9_-]*)+");
     private static final Pattern ARG_KEY = Pattern.compile("[a-zA-Z0-9_.-]{1,64}");
     private static final int MAX_ARGS = 32;
     private static final int MAX_ARG_VALUE_LENGTH = 1024;

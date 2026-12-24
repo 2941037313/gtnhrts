@@ -1,5 +1,7 @@
 # P015 · 命令总线、请求幂等与审计 — 交接
 
+> **总控裁决与兼容修复（2026-12-24 20:06）**：保留 P015 §5.6 parser 对连字符子命令的冻结口径（`my-cmd2` → `rts2.my-cmd2` 合法）。P002 `RtsCommand` 名称校验及本包 `CommandBusImpl.COMMAND_NAME`、`CommandRecords.NAME`、`CommandRegistryImpl.NAME` 统一放宽为 `[a-z][a-z0-9_-]*(\.[a-z][a-z0-9_-]*)+`（每段仍小写字母开头、点分隔、保留下划线，允许段内连字符）；新增总控回归 `RtsCommandNameCompatibilityTest`（api.core）与 `CommandNameHyphenCompatibilityTest`（core.command）验证 `rts2.my-cmd2`、`addons.machine-health.status-check` 可构造/注册，同时 `Rts2.demo`/`rts2..demo`/`rts2.-demo`/`single` 仍拒。`CommandFeedback` 作为 `Rts2CommandBridge.CommandFeedback` 嵌套接口供 P014 实现接线；真实 `/rts2` 注册/P019 联调待 P014，未实机。
+
 - 状态：**DONE_PENDING_MERGE**（包分支已提交并自验，等待总控复核合入本地 `rewrite-v2`）
 - 分支 / worktree：`pkg/P015-command-bus` @ `.agents/worktrees/P015-command-bus`（从 `rewrite-v2@0d69ce1` 独立拉出）
 - 最后更新：2026-12-24 20:00（Asia/Hong_Kong）

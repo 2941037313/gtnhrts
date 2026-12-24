@@ -20,7 +20,7 @@ import java.util.regex.Pattern;
  */
 public final class CommandRegistryImpl implements CommandRegistry {
 
-    private static final Pattern NAME = Pattern.compile("[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)+");
+    private static final Pattern NAME = Pattern.compile("[a-z][a-z0-9_-]*(\\.[a-z][a-z0-9_-]*)+");
 
     private final Map<String, CommandRegistration> registrations = new LinkedHashMap<>();
     private final DiagnosticSink diagnostics;

@@ -34,7 +34,7 @@ public final class CommandRecords {
     public static final String PHASE_BEGIN = "BEGIN";
     public static final String PHASE_RESULT = "RESULT";
 
-    private static final Pattern NAME = Pattern.compile("[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)+");
+    private static final Pattern NAME = Pattern.compile("[a-z][a-z0-9_-]*(\\.[a-z][a-z0-9_-]*)+");
     private static final Pattern DIGEST = Pattern.compile("sha256:[0-9a-f]{64}");
 
     private CommandRecords() {
