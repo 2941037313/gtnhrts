@@ -1,6 +1,6 @@
 # P009 · 持久化、作用域、原子写与 WAL — 交接
 
-- 状态：**DONE_WITH_CAVEAT · DONE_PENDING_MERGE**（包分支已提交并自验；不自行合并）
+- 状态：**DONE_WITH_CAVEAT · 已合入本地 `rewrite-v2` @ `9b5aa58`**（包分支 `b899066`/`c46382c`/`592cbe7`；2026-12-24 19:22 总控复核合入；独立 ASCII 镜像 `r2Check --no-daemon` BUILD SUCCESSFUL 1m，**200 PASSED / 0 FAILED** = 纯测试 199（含 P009 13 类新增 + 既有 P027 等186）+ r2Test1；JUnit XML 49 个纯测试套件 failures=0 errors=0 skipped=0，与豆沙自验175/0一致且无回归。下方 caveat 作为已披露限制保留，非合入阻断）
 - 分支 / worktree：`pkg/P009-data-store` @ `.agents/worktrees/P009-data-store`
 - 基线：`rewrite-v2` @ `e56ba69`（已含 P008 与 P007 key 修复）
 - 执行者：豆沙（dsh-2）
