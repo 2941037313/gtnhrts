@@ -1,6 +1,6 @@
 # P022 · 恢复协调器 — 交接
 
-- 状态：**DONE_WITH_CAVEAT · DONE_PENDING_MERGE**（实现/专项/整树门禁通过，待总控复核；无独立 reviewer，未实机；不自行合并）
+- 状态：**DONE_WITH_CAVEAT · 已合入本地 `rewrite-v2` @ `d46d9d9`**（最终 clean 分支 `pkg/P022-recovery @ e257761`，提交 `8129f23`/`378fad1`/`e257761` 基于 `d08c112` 含P030/P021/P018 addendum/P016；2026-12-24 22:34 总控复核合入；独立 ASCII 镜像在最新主线实际运行 `r2Check --no-daemon` BUILD SUCCESSFUL 1m53s，**536 PASSED / 0 FAILED** = 纯测试507（既有491 + P022新增16：RecoveryReport3/Sequence4/Idempotency4/Failure5；119纯XML套件bad0，含ArchUnit门禁）+ r2Test29；与年糕16/16、整树536/0一致无回归。**无独立reviewer，仅总控复核，如实保留不称APPROVE**；caveat①P020 IntentReplay连续单在途限制/多未确认以仍UNCERTAIN场景测试，②TaskSchedulePort/ReservationLedger/DataStore/Probe为spec允许内存fake、真实P017/P009跨模块端到端与P018 adapter未在本包直测，③R8二级markNeedsAttention失败/R9 DONE保存失败/R7重试失败代码有测试未单独注入，④真实崩溃/重登/换服/容器未实机；均非阻断待P049/P147/P014等后续。未实机/未打包/未改版本）
 - 分支 / worktree：`pkg/P022-recovery` @ `.agents/worktrees/P022-recovery`
 - 基线：`rewrite-v2@5e7e13d` 新建；最终已 rebase 到 `rewrite-v2@d08c112`（含 P030 item-identity 合入、P021 `2a5f179`、P018 addendum、P016 ArchUnit/CI、P023、P020/P017/P019/P009/P010）
 - 执行者：年糕（dsh-3）
