@@ -1,0 +1,9 @@
+rts.core.ledger.expired=预留已过期，仅释放了尚未占用的数量。
+rts.core.ledger.lost=预留物品已报告丢失，未自动重试。
+rts.core.ledger.rebuilt=预留账本已按已核实的观察重建。
+rts.core.ledger.loaded-downgraded=未核实的已装入数量已重置，使用前请重新确认。
+rts.core.ledger.inconsistent=账本记录与观察库存不一致，需要重建账本。
+rts.core.ledger.persist-failed=账本变更未能写入日志，因此未应用。
+rts.core.ledger.claim-released=未结产出认领已释放，不再预留。
+rts.core.ledger.claim-lost=已交付的产出认领已报告丢失。
+rts.core.ledger.record-unreadable=无法安全读取预留账本日志。
