@@ -5,12 +5,13 @@
 ## 当前状态
 
 - 集成分支：`rewrite-v2`（不合并 `main`）。
-- 已完成并合入：**P001**（构建与源集骨架）、**P002**（API 核心）、**P003**（API 世界、交互与寻路，执行者桃酥）、**P004**（API 资源、仓储与预留；包提交 `509dcb7`/`502e1dc`，合入 `4cbb21a`）、**P012**（时钟、执行器、预算与取消，执行者山楂，合入 `59697d2`）、**P019**（玩家控制状态机；包提交 `10cd4e8`/`2e14b54`/`a683b5c`，合入 `8fb44e9`）。
-- 进行中：**P005**（API 配方、机器与规划；执行者年糕，分支 `pkg/P005-api-recipe-plan`，提交 `ccb1a80`/`a632823`，`DONE_PENDING_MERGE` 待合入）。其余下一批可从 P006/P007/P010/P011/P013/P014/P015/P017/P018 等依赖已满足的包起，每次少量领取。
-- 剩余有效包：138（144 − 已合入 6；P005 待合入不计）；延期候选 7（`index/deferred.csv`，未获明确许可不做）。
+- 已完成并合入：**P001**（构建与源集骨架）、**P002**（API 核心）、**P003**（API 世界、交互与寻路，执行者桃酥）、**P004**（API 资源、仓储与预留；包提交 `509dcb7`/`502e1dc`，合入 `4cbb21a`）、**P012**（时钟、执行器、预算与取消，执行者山楂，合入 `59697d2`）、**P019**（玩家控制状态机；包提交 `10cd4e8`/`2e14b54`/`a683b5c`，合入 `8fb44e9`）、**P005**（API 配方、机器与规划；执行者年糕，包提交 `ccb1a80`/`a632823`/`b7934e7`，合入 `838a4f4`）。
+- 进行中：**P006**（API 建筑、蓝图与布线；执行者杏仁，分支 `pkg/P006-api-build`，提交 `f45d8af`，`DONE_PENDING_MERGE` 待合入）。其余下一批按最新合入基线核对依赖与认领后再开工，每次少量领取。
+- 剩余有效包：137（144 − 已合入 7；P006 待合入不计）；延期候选 7（`index/deferred.csv`，未获明确许可不做）。
 - 远端：`rewrite-v2` 已推送到 `origin`（非 force；首次成功推送 `8a99c0e..b7305a8`，随后快进推送进度文档；P004/P019 合入后再次快进推送）。`main` 未触碰（不合并主链）。环境备注：`gh` 未登录、HTTPS 的 schannel 无凭据；Git 推送通过 `GIT_SSH=C:\Windows\System32\OpenSSH\ssh.exe` 使用本机 SSH key 可用（Windows OpenSSH 不自带 `sh`，勿设置成 Git 自带 sh 路径）。
 - 总控集成复核（2026-12-24 16:31）：对含 P004、P019 的 `rewrite-v2` 运行 `r2Check` → `BUILD SUCCESSFUL`；**54 PASSED / 0 FAILED**（纯测试 53：P019 control 21 + P012 runtime 31 + P001 scaffold 1；`r2Test` 1）。P019 交接原写 control“22/22”与 JUnit XML 实测 `6+8+7=21` 不符，以 XML 为准。
-- P005 分支自验（2026-12-24 17:24，年糕，待总控复核）：ASCII 镜像 `compileRtsApiJava r2Check` → `BUILD SUCCESSFUL`；`rtsPureTest` **91 PASSED / 0 FAILED**（既有 53 + P005 新增 38）、`r2Test` **1/1**；只完成 API 值模型/静态契约测试，求解/提交行为测试仍归 P050–P064。
+- P005 自验（2026-12-24 17:24，年糕）：ASCII 镜像 `compileRtsApiJava r2Check` → `BUILD SUCCESSFUL`；`rtsPureTest` **91 PASSED / 0 FAILED**（既有 53 + P005 新增 38）、`r2Test` **1/1**；只完成 API 值模型/静态契约测试，求解/提交行为测试仍归 P050–P064。已合入 `838a4f4`。
+- P006 分支自验（2026-12-24 17:30，杏仁，待总控复核）：基于 `838a4f4` 的 ASCII 镜像 `compileRtsApiJava rtsPureTest` → `BUILD SUCCESSFUL`；`rtsPureTest` **91 PASSED / 0 FAILED**（均为既有 P001/P005/P012/P019 测试，P006 按写集不新增测试）；`r2Check` → `BUILD SUCCESSFUL`，`r2Test` **1/1**；新增 61 个 API 源文件（blueprint 18 / build 34 / wire 9，含 3 个 `package-info`）。
 
 ## 工程包交接索引
 
@@ -22,7 +23,8 @@
 | P012 | 时钟、执行器、预算与取消 | DONE · 已合入 rewrite-v2 @ `59697d2` | `pkg/P012-runtime-clock` | [P012-runtime-clock.md](P012-runtime-clock.md) |
 | P004 | API 资源、仓储与预留 | DONE · 已合入 rewrite-v2 @ `4cbb21a` | `pkg/P004-api-resource-storage` | [P004-api-resource-storage.md](P004-api-resource-storage.md) |
 | P019 | 玩家控制状态机 | DONE · 已合入 rewrite-v2 @ `8fb44e9` | `pkg/P019-player-control` | [P019-player-control.md](P019-player-control.md) |
-| P005 | API 配方、机器与规划 | DONE_PENDING_MERGE · 待合入（年糕） | `pkg/P005-api-recipe-plan` | [P005-api-recipe-plan.md](P005-api-recipe-plan.md) |
+| P005 | API 配方、机器与规划 | DONE · 已合入 rewrite-v2 @ `838a4f4`（年糕） | `pkg/P005-api-recipe-plan` | [P005-api-recipe-plan.md](P005-api-recipe-plan.md) |
+| P006 | API 建筑、蓝图与布线 | DONE_PENDING_MERGE · 待总控复核合入（杏仁） | `pkg/P006-api-build` @ `f45d8af` | [P006-api-build.md](P006-api-build.md) |
 
 > 其余包尚未开工，不预填进度；开工时先建本包交接文件，随后在每次有意义的状态变化（开始、测试、阻塞、提交、合入）时更新。
 
