@@ -1,6 +1,6 @@
 # P029 · 世界快照、区块与方块/实体查询 — 交接
 
-- 状态：**DONE_PENDING_MERGE**（包分支已提交自验，待总控复核合入本地 `rewrite-v2`）
+- 状态：**DONE_WITH_CAVEAT · 已合入本地 `rewrite-v2` @ `f3c90d6`**（包分支 `330d6cf`/`bd9c3bc`/`8509658`；2026-12-24 20:29 总控复核合入；独立 ASCII 镜像 `compileRtsAutomationJava r2Check --no-daemon` BUILD SUCCESSFUL 1m14s，**367 PASSED / 0 FAILED** = 纯测试341（既有314+P01727，rtsPureTest UP-TO-DATE无回归）+ r2Test26（原3 + P029新增23：Contract5/Bounds6/Revision3/Entity5/Collision4），7个r2Test套件全绿；生产27文件+8测试/fake与交接一致，未实机）
 - 分支 / worktree：`pkg/P029-world-snapshot` @ `.agents/worktrees/P029-world-snapshot`（从 `rewrite-v2@5136db5` 独立拉出）
 - 最后更新：2026-12-24 20:25（Asia/Hong_Kong）
 - 执行者：杏仁（dsh-l2nba）
