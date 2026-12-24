@@ -1,6 +1,6 @@
 # P016 · 架构守卫、纯测试与 CI 基线 — 交接
 
-- 状态：**DONE_WITH_CAVEAT · DONE_PENDING_MERGE**（分支已提交自验，待总控复核合入；不自行合并）
+- 状态：**DONE_WITH_CAVEAT · 已合入本地 `rewrite-v2` @ `ba83a14`**（包分支 `f652f0b`/`6c1f267`/`5f88e68`；2026-12-24 21:40 总控复核合入；独立 ASCII 镜像同步 `build.gradle.kts` 一行 ArchUnit 依赖后，在含 P018/P143/P145/P028整改等最新主线运行 `r2Check --no-daemon` BUILD SUCCESSFUL 1m51s，**440 PASSED / 0 FAILED** = 纯测试411（既有P018后381 + P016新增30；102个纯测试套件bad=0）+ r2Test29；ArchUnit依赖解析成功、6个arch类30用例全绿、既有测试无回归。桃酥另自验 `test build` 第二次重试 BUILD SUCCESSFUL 1m44s，旧 test 192套件/1210全过并产出 reobf 主JAR（10,101,561 bytes）+dev/sources、JAR条目/依赖审计/嵌入CI Python gate与PR diff负测见其报告；总控本轮未重跑旧全量test/build或GitHub Actions，沿用桃酥证据并注明其首次旧规划测试偶发随机失败、第二次全绿。GitHub Actions未实跑无链接；P130 的 rtsAddons pure classpath 缺口经桃酥核查不属P016冻结写集，P016不修改（维持无MC纯闭包），采Option B P130测试放src/test用r2Test并记NEED_SHARED_CHANGE）
 - 分支 / worktree：`pkg/P016-arch-ci` @ `.agents/worktrees/P016-arch-ci`（独立 worktree）
 - 基线：`rewrite-v2` @ `a468abc`（已含 P001–P020、P025–P029、P105、P143 等合入；P018/P104/P145 仍他人进行中）
 - 执行者：桃酥（dsh-4）
