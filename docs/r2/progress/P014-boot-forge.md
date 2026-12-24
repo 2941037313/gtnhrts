@@ -1,6 +1,6 @@
 # P014 · R2 启动、Forge 桥与旧入口切换 — 交接
 
-- 状态：**DONE_WITH_CAVEAT · DONE_PENDING_MERGE**（分支已提交自验，待总控复核合入；不自行合并）
+- 状态：**DONE_WITH_CAVEAT · 已合入本地 `rewrite-v2` @ `01424c8`**（包分支 `eb3c217`/`03c6dce`/`eb3936e`/`277579e`；2026-12-24 20:51 总控复核合入；独立 ASCII 镜像合入到含 P143/P028整改等最新主线后 `compileJava r2Check --no-daemon` BUILD SUCCESSFUL 1m24s，**382 PASSED / 0 FAILED** = 纯测试353 + r2Test29；`compileJava`通过、`rtsPureTest`/`compileTestJava`/核心/automation UP-TO-DATE，与桃酥自验314+3一致无回归。写集裁决执行确认：`forge/command/Rts2Command.java`/`Rts2CommandBridge.java` P015两文件相对基线零变化；实际写集=新增forge12文件+修改旧入口 `GtnhRtsMod.java`/`BuildingModule.java`+交接。**未实机/未runClient**；真实启动/ASM发现/聊天/scope/快捷键冒烟待实机；`R2Boot.start`非幂等由模组实例字段防重；权限懒注册后不跨角色/世界重绑；P028 ModuleManagement适配器/P020 InstructionExecutor/P019状态机注册未接线（仅空InstructionHandlerRegistry）；仅编译/无头门禁与开发JAR条目验证，未正式打包/安装/改版本）
 - 分支 / worktree：`pkg/P014-boot-forge` @ `.agents/worktrees/P014-boot-forge`（独立 worktree）
 - 基线：`rewrite-v2` @ `f760af5`（含 P001–P013、P015、P019/P020、P025–P028、P105 等）
 - 执行者：桃酥（dsh-4）
