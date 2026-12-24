@@ -6,7 +6,7 @@
 
 - 集成分支：`rewrite-v2`（不合并 `main`）。
 - 已完成并合入（17 包）：**P001**、**P002**、**P003**（桃酥）、**P004**、**P005**（年糕）、**P006**（杏仁）、**P007**（豆沙；兼容修复 `99563a4`/`34a361f`）、**P008**（豆沙，`8c412ab`）、**P009**（豆沙，`9b5aa58`）、**P010**（豆沙，`31d6521`）、**P011**（山楂，`49044a2`）、**P012**（山楂，`59697d2`）、**P019**（豆沙，`8fb44e9`）、**P025**（permissions，桃酥，包提交 `28cedd8`/`d6749a5`/`e0dc5e2`，合入 `c2adc39`）、**P026**（山楂，`3a4d12c`；兼容修复 `b3e68f0`/`608fdd5`）、**P027**（年糕，`c820171`）、**P105**（山楂，`f71d7cd`）。
-- 进行中（2026-12-24 19:48 更新）：**P013 testkit（W0/P0）归豆沙**——其 worktree `.agents/worktrees/P013-testkit` / 分支 `pkg/P013-testkit` 创建于19:43:07（早于19:46派工）且有未提交进度，按先到先得确认归豆沙；**P020 instruction-tx（P0）改派桃酥**（从最新 e7bb6fd 新建独立 worktree，此前误派P013已撤回，豆沙不再接P020）。**P017 reservation-ledger（P0）** 年糕已建独立 worktree 并开工（有未提交文件）；**P015 command-bus（P0）** 杏仁已建立 worktree/分支 `pkg/P015-command-bus` 并有未提交进度；三者均尚未交付，不虚记完成。
+- 进行中（2026-12-24 20:13 更新）：**P020 instruction-tx（P0）桃酥已完成并提交待总控复核**（15 生产 `aec502b` + 4 测试 `480c46b`，独立 worktree `.agents/worktrees/P020-instruction-tx` / 分支 `pkg/P020-instruction-tx`，基于 `037d4bb`，状态 DONE_WITH_CAVEAT·DONE_PENDING_MERGE）；**P013 testkit（W0/P0）归豆沙**；**P017 reservation-ledger（P0）** 年糕进行中；**P015 command-bus（P0）** 杏仁进行中；均不虚记完成。
 - 剩余有效包：127（144 − 已合入 17）；延期候选 7（`index/deferred.csv`，未获明确许可不做）。
 - 依赖重算（截至19:43，已合入17包后未合入且依赖全满足）：P013 testkit、P014 boot-forge、P015 command-bus（杏仁进行中）、P017 reservation-ledger（年糕进行中）、P020 instruction-tx（拟豆沙）、P028 module-health、P029 world-snapshot、P143 legacy-import-core（以及按P025合入后实际前置满足者）；每次先群内报备确认唯一归属再从最新 rewrite-v2 建独立 worktree。
 - 跨包兼容裁决（2026-12-24 18:41–18:45）：① P027 冻结终态事件字段 `operationKey/submittedTick/completedTick/elapsedMs`（camelCase）与 P026 `EventDraft` 键校验冲突 → 裁决保留 P027 冻结键，放宽 P026 键为 `[a-z][A-Za-z0-9._-]{0,47}`（仍小写开头/≤48/敏感词不区分大小写拦截），`EventBusTest` 回归通过，修复 `b3e68f0` 合入 `608fdd5`。② P008 合法连字符模块 ID（如 `machine-health`）生成 `rts.core.module.<id>.enabled` 被 P007 `ConfigOption` 旧校验拒绝 → 裁决放宽 P007 key 段允许 `-`（`[a-z][A-Za-z0-9_-]*(\.[a-z][A-Za-z0-9_-]*)+`），保留小写开头/owner 前缀/类型/secret约束；新增 `ConfigOptionKeyCompatibilityTest` 2 项回归通过，修复 `99563a4` 合入 `34a361f`。
@@ -52,6 +52,7 @@
 | P010 | 诊断、日志、脱敏与失败记录 | DONE_WITH_CAVEAT · 已合入 rewrite-v2 @ `31d6521`（豆沙） | `pkg/P010-diagnostics` | [P010-diagnostics.md](P010-diagnostics.md) |
 | P027 | 后台计算、代次失效与结果应用 | DONE · 已合入 rewrite-v2 @ `c820171`（年糕） | `pkg/P027-background-planner` | [P027-background-planner.md](P027-background-planner.md) |
 | P025 | 权限与能力鉴权 | DONE_WITH_CAVEAT · 已合入 rewrite-v2 @ `c2adc39`（桃酥） | `pkg/P025-permissions` | [P025-permissions.md](P025-permissions.md) |
+| P020 | 指令执行、意图日志、收据与未确认隔离 | DONE_WITH_CAVEAT · DONE_PENDING_MERGE（桃酥） | `pkg/P020-instruction-tx` | [P020-instruction-tx.md](P020-instruction-tx.md) |
 
 > 其余包尚未开工，不预填进度；开工时先建本包交接文件，随后在每次有意义的状态变化（开始、测试、阻塞、提交、合入）时更新。
 
