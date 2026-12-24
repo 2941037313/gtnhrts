@@ -1,0 +1,37 @@
+# Synthetic legacy-v015 fixture for P145 tests only. Contains no real credentials.
+scanner {
+    I:stationScanRadius=96
+    I:storageScanRadius=96
+    B:useLpRequestTable=false
+}
+execution {
+    I:clickCooldownTicks=1
+    B:useAe2DirectPickBlock=true
+}
+ai {
+    B:aiApiEnabled=true
+    S:aiApiBaseUrl=https://api.openai.com/v1
+    S:aiApiKey=TEST_ONLY_NOT_A_REAL_APIKEY_145
+    S:aiModel=custom-local-model
+    I:aiMaxToolRounds=8
+    S:aiSystemPromptExtra=private prompt text must not leak
+    B:aiLocalServerEnabled=true
+    I:aiLocalServerPort=25575
+    S:aiLocalServerToken=TEST_ONLY_NOT_A_REAL_TOKEN_145
+}
+ui {
+    S:uiThemeId=trm-dark
+    D:uiGlassBlurSigma=0.75
+    D:uiGlassBloomStrength=0.36
+    I:uiCommanderWidthPercent=70
+    S:terminalFilter=ALL
+}
+unknown {
+    B:foo=bar
+}
+team {
+    S:team.ownerSecret=team-only-value
+}
+server {
+    S:server.address=play.example.invalid
+}

@@ -1,0 +1,17 @@
+# P145 旧配置/界面状态迁移语言片段。
+rts.core.migrate.config.title=旧配置导入
+rts.core.migrate.config.dryRun=预览旧配置导入
+rts.core.migrate.config.apply=应用旧配置导入
+rts.core.migrate.config.rollback=回退旧配置导入
+rts.core.migrate.config.unknown=未知旧设置已保留在报告中
+rts.core.migrate.config.unsupported=此旧设置不会自动迁移
+rts.core.migrate.config.conflict=保留 R2 已有值
+rts.core.migrate.config.rejected=旧设置被拒绝：类型或范围无效
+rts.core.migrate.config.skippedDefault=旧值等于旧默认值，已跳过
+rts.core.migrate.config.migrated=已迁移
+rts.core.migrate.config.secretMigrated=密钥已迁移到密钥库
+rts.core.migrate.config.secretExists=密钥库已配置，保留原值
+rts.core.migrate.config.secretMissing=未发现旧密钥
+rts.core.migrate.config.corrupt=旧配置无法读取，继续使用默认值
+rts.core.migrate.config.confirm=确认旧配置导入
+rts.core.migrate.config.rollbackDone=旧配置已恢复
