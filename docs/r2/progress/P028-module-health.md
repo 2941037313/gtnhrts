@@ -1,6 +1,6 @@
 # P028 · 模块管理、降级与数据保留 — 交接
 
-- 状态：**DONE_WITH_CAVEAT · DONE_PENDING_MERGE**（分支已提交自验，待总控复核合入；不自行合并）
+- 状态：**DONE_WITH_CAVEAT · 已合入本地 `rewrite-v2` @ `0bea138`**（包分支 `d5e0243`/`108edfc`/`88135c3`；2026-12-24 20:11 总控复核合入；独立 ASCII 镜像 `r2Check --no-daemon` BUILD SUCCESSFUL 1m32s，**285 PASSED / 0 FAILED** = 纯测试282（含 P028新增10 + 既有P015后272）+ r2Test3；75个纯测试XML套件 failures/errors/skipped全0，与豆沙分支全量251/0（其基线241+P02810）及定向10/10一致无回归；下方内部签名/后续接线披露保留，非阻断）
 - 分支 / worktree：`pkg/P028-module-health` @ `.agents/worktrees/P028-module-health`
 - 基线：`rewrite-v2` @ `4ee2e34`（含 P008/P009/P010/P026 等已合入）
 - 执行者：豆沙（dsh-2）
