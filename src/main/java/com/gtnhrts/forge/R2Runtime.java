@@ -132,11 +132,14 @@ public final class R2Runtime {
     private final DefaultAsyncTaskService asyncService;
     private final InstructionHandlerRegistry instructionHandlers;
     private final CommandRegistry commandRegistry;
-    private final CommandBusImpl commandBus;
+    private final CommandBusImpl globalCommandBus;
+    private final CommandBus scopedCommandBus;
 
     private volatile String activeScopeKey = GLOBAL_SCOPE;
     private volatile long worldRevision;
     private ScopeId activeBaseScope;
+    private volatile CommandBusImpl activeCommandBus;
+    private boolean playerScopedBus;
     private boolean permissionRegistered;
     private boolean ready;
     private boolean closed;
@@ -175,12 +178,14 @@ public final class R2Runtime {
         this.instructionHandlers = new InstructionHandlerRegistry();
         this.commandRegistry = new CommandRegistryImpl(diagnosticService);
         BuiltinRts2Commands.register(commandRegistry, this::statusRows, rtsServices, appVersion);
-        this.commandBus = newCommandBus(ScopeId.global());
+        this.globalCommandBus = newCommandBus(ScopeId.global());
+        this.activeCommandBus = globalCommandBus;
+        this.scopedCommandBus = new ScopedCommandBus();
         List<ModuleCandidate> candidates = new RtsModuleDiscovery().discover(asmData, this);
         moduleRegistry.registerDiscovered(candidates);
         moduleRegistry.installAll();
         applyConfiguredLogLevel();
-        Rts2CommandBridge.register(commandBus, commandRegistry, this::sendCommandFeedback,
+        Rts2CommandBridge.register(scopedCommandBus, commandRegistry, this::sendCommandFeedback,
                 () -> new CommandId(UUID.randomUUID()), diagnosticService);
         Optional<ModuleStatus> core = moduleRegistry.status(new ModuleId(CORE_ID));
         if (core.isEmpty() || core.get().state() != ModuleState.ENABLED) {
@@ -234,7 +239,7 @@ public final class R2Runtime {
         provide(services, owner, AsyncTaskService.class, asyncService);
         provide(services, owner, DefaultAsyncTaskService.class, asyncService);
         provide(services, owner, CommandRegistry.class, commandRegistry);
-        provide(services, owner, CommandBus.class, commandBus);
+        provide(services, owner, CommandBus.class, scopedCommandBus);
         provide(services, owner, InstructionHandlerRegistry.class, instructionHandlers);
         provide(services, owner, RtsServices.class, rtsServices);
         provide(services, owner, LogService.class, logService);
@@ -319,8 +324,21 @@ public final class R2Runtime {
             return;
         }
         long tick = tickCounter.advance();
+        ensurePlayerScopedBus();
         ensurePermissionService();
         tickPipeline.dispatch(tick);
+    }
+
+    private void ensurePlayerScopedBus() {
+        if (playerScopedBus || closed || activeBaseScope == null) {
+            return;
+        }
+        Minecraft minecraft = Minecraft.getMinecraft();
+        if (minecraft == null || minecraft.thePlayer == null) {
+            return;
+        }
+        activeCommandBus = newCommandBus(activeBaseScope.player(minecraft.thePlayer.getUniqueID()));
+        playerScopedBus = true;
     }
 
     private void ensurePermissionService() {
@@ -394,10 +412,14 @@ public final class R2Runtime {
             activeScopeKey = key;
             activeBaseScope = baseScope != null && baseScope.kind() != com.gtnhrts.rts.api.data.ScopeKind.PLAYER
                     && baseScope.kind() != com.gtnhrts.rts.api.data.ScopeKind.GLOBAL ? baseScope : null;
+            activeCommandBus = globalCommandBus;
+            playerScopedBus = false;
             worldRevision++;
         } catch (RuntimeException failure) {
             activeScopeKey = GLOBAL_SCOPE;
             activeBaseScope = null;
+            activeCommandBus = globalCommandBus;
+            playerScopedBus = false;
             worldRevision++;
             try {
                 config.activateScope(GLOBAL_SCOPE);
@@ -416,6 +438,8 @@ public final class R2Runtime {
         }
         activeScopeKey = GLOBAL_SCOPE;
         activeBaseScope = null;
+        activeCommandBus = globalCommandBus;
+        playerScopedBus = false;
         worldRevision++;
         try {
             config.activateScope(GLOBAL_SCOPE);
@@ -479,5 +503,23 @@ public final class R2Runtime {
 
     public boolean isClosed() {
         return closed;
+    }
+
+    /** Stable bridge-facing bus that routes to the current local player scope once a world is ready. */
+    private final class ScopedCommandBus implements CommandBus {
+        @Override
+        public CommandResult execute(RtsCommand command) {
+            return activeCommandBus.execute(command);
+        }
+
+        @Override
+        public CommandResult execute(RtsCommand command, Map<String, String> attributes) {
+            return activeCommandBus.execute(command, attributes);
+        }
+
+        @Override
+        public Optional<CommandResult> lookup(CommandId id) {
+            return activeCommandBus.lookup(id);
+        }
     }
 }
