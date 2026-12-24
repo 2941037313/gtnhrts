@@ -1,0 +1,5 @@
+rts.core.taskgroup.deny.002=That task or task group does not exist.
+rts.core.taskgroup.deny.004=The group changed since it was loaded; refresh and try again.
+rts.core.taskgroup.deny.005=That parent/child or queue ordering change is not allowed.
+rts.core.taskgroup.deny.008=The task still has an instruction in progress.
+rts.core.taskgroup.deny.012=The saved task groups are inconsistent and could not be restored.

@@ -1,0 +1,5 @@
+rts.core.taskgroup.deny.002=该任务或任务组不存在。
+rts.core.taskgroup.deny.004=任务组在读取后已发生变化，请刷新后重试。
+rts.core.taskgroup.deny.005=该父子关系或队列顺序调整不被允许。
+rts.core.taskgroup.deny.008=该任务仍有指令正在执行。
+rts.core.taskgroup.deny.012=保存的任务组数据不一致，无法恢复。
