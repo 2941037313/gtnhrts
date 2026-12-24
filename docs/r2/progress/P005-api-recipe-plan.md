@@ -1,6 +1,6 @@
 # P005 · API 配方、机器与规划 — 交接
 
-- 状态：**DONE_PENDING_MERGE**（包分支提交完成，等待总控评审合入 `rewrite-v2`）
+- 状态：**DONE · 已合入本地 `rewrite-v2` @ `838a4f4`**（包分支 `ccb1a80`/`a632823`/`b7934e7`，2026-12-24 17:26 总控合入；17:39 独立 ASCII 镜像复核 `r2Check` BUILD SUCCESSFUL：92 PASSED / 0 FAILED = 纯测试 91 + r2Test 1）
 - 分支 / worktree：`pkg/P005-api-recipe-plan` @ `.agents/worktrees/P005-api-recipe-plan`（从 `rewrite-v2` @ `ad63071` 独立拉出，不占共享 worktree）
 - 提交：`ccb1a80 feat(r2-api): freeze recipe, machine and planning contracts`、`a632823 test(r2-api): cover recipe, machine and plan contracts`
 - 最后更新：2026-12-24 17:24（Asia/Hong_Kong）
