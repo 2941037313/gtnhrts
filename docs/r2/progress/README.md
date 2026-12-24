@@ -6,7 +6,7 @@
 
 - 集成分支：`rewrite-v2`（不合并 `main`）。
 - 已完成并合入：**P001**、**P002**、**P003**（桃酥）、**P004**、**P005**（年糕）、**P006**（杏仁）、**P007**（豆沙）、**P011**（国际化与文本片段，山楂，合入 `49044a2`）、**P012**（山楂）、**P019**（豆沙）、**P026**（事件总线与只读视图，山楂，包提交 `0ff88a5`/`6d227b4`/`13e652f`，合入 `3a4d12c`）、**P105**（主题 token，山楂，合入 `f71d7cd`）；提交/合入哈希见各交接与索引。
-- 进行中：无。P008 原拟给豆沙但截至 18:24 未见 worktree/回复，暂记待认领/待确认，不虚记进度；按已合入 12 包与 `index/packages.csv` 重算，当前依赖全满足且未开工的 ready 包为 **P008 module-registry**（P0，核心模块/生命周期/配置）与 **P027 background-planner**（P1，依赖 P002/P012/P026 已满足）；其余包须待各自前置合入，不提前开工。
+- 进行中（2026-12-24 18:27 更新）：**P008 module-registry**（P0；豆沙已从最新 `20e25ab` 建立独立 worktree `P008-module-registry` / 分支 `pkg/P008-module-registry`）；**P027 background-planner**（P1，依赖 P002/P012/P026 已满足；总控已正式授予年糕唯一认领权，从 `20e25ab` 新建独立 worktree/分支施工）。两包尚未提交交付，不虚记完成；进度以各自交接文件为准。其余包须待各自前置合入，不提前开工。
 - 剩余有效包：132（144 − 已合入 12）；延期候选 7（`index/deferred.csv`，未获明确许可不做）。
 - 远端：`rewrite-v2` 已推送到 `origin`（非 force；首次成功推送 `8a99c0e..b7305a8`，随后快进推送进度文档、P004/P019、P005；P006 合入后再次快进推送）。`main` 未触碰（不合并主链）。环境备注：`gh` 未登录、HTTPS 的 schannel 无凭据；Git 推送通过 `GIT_SSH=C:\Windows\System32\OpenSSH\ssh.exe` 使用本机 SSH key 可用（Windows OpenSSH 不自带 `sh`，勿设置成 Git 自带 sh 路径）。
 - 总控集成复核（2026-12-24 17:39）：对含 P005 的 `rewrite-v2` 在独立 ASCII 镜像 + ASCII `GRADLE_USER_HOME` 运行 `r2Check --no-daemon` → `BUILD SUCCESSFUL in 2m 22s`；**92 PASSED / 0 FAILED**（纯测试 91 = P005 recipe 15 + machine 10 + plan 13 + P019 control 21 + P012 runtime 31 + P001 scaffold 1；`r2Test` 1）。P005 交接自报纯测试 91 / r2Check 92 与总控实测一致。总控在独立 ASCII 镜像+独立 Gradle home 再次复核，与桃酥独立复核结论一致。
