@@ -1,6 +1,6 @@
 # P017 · 预留账本 — 交接
 
-- 状态：**DONE_PENDING_MERGE**（包分支已提交并自验；独立复审首轮 6 项已修复并复审 **APPROVE**，等待总控核验合入 `rewrite-v2`）
+- 状态：**DONE_WITH_CAVEAT · 已合入本地 `rewrite-v2` @ `bafcb07`**（最终 clean 分支 `pkg/P017-reservation-ledger` HEAD `3d13a3b`，含 `dc341c9`/`0d506b8`/`799e899`/`4e8df2b`；独立复审首轮6项已修复并复审 APPROVE；2026-12-24 20:26 总控复核合入；独立 ASCII 镜像 `r2Check --no-daemon` BUILD SUCCESSFUL 1m17s，**344 PASSED / 0 FAILED** = 纯测试341（既有314 + P017 27）+ r2Test3；84个纯测试XML套件 failures/errors/skipped全0，与年糕自验27/27、整树341+3一致无回归。C02调用方归属缺口由P021/P025校验、SUPPLY到账/共享意图流日志/内部wholeUnitOnly与BATCH字段等披露保留，非阻断；未实机）
 - 分支 / worktree：`pkg/P017-reservation-ledger` @ `.agents/worktrees/P017-reservation-ledger`（已 rebase 到最新 `rewrite-v2` @ `f760af5`，即含 P001–P015/P019/P020/P025–P028/P105 等 21 个已合入包的集成年）
 - 提交：`dc341c9 feat(r2-ledger): add reservation ledger, supply claims and recovery`；`0d506b8 test(r2-ledger): cover conservation, fluid locks, claims and rebuild`；`799e899 fix(r2-ledger): make multi-change commits atomic and validate replay`；最终 HEAD `test(r2-ledger): cover atomic batch, strict replay and lookup diagnostics`（前身 `edf62e4`，含复审回归、交接/README 最终修订，哈希见 `git log`；更早 `4e8df2b` 为初版 docs）
 - 最后更新：2026-12-24 20:27（Asia/Hong_Kong）
