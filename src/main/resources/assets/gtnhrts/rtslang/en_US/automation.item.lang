@@ -1,0 +1,5 @@
+# P030 display-only fallback text. Never used as identity.
+rts.automation.item.display.unknown-item=Unknown item
+rts.automation.item.display.unknown-fluid=Unknown fluid
+rts.automation.item.display.fallback=Display name unavailable; showing registry identity.
+rts.automation.item.display.icon-fallback=Icon unavailable; showing a text fallback.
