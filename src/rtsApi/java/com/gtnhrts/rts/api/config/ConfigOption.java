@@ -18,7 +18,8 @@ public record ConfigOption(
 
     public ConfigOption {
         Objects.requireNonNull(key, "key");
-        if (!key.matches("[a-z][A-Za-z0-9_]*(\\.[a-z][A-Za-z0-9_]*)+")) {
+        // P008 module ids allow '-', and enabled keys embed the module id as a segment.
+        if (!key.matches("[a-z][A-Za-z0-9_-]*(\\.[a-z][A-Za-z0-9_-]*)+")) {
             throw new IllegalArgumentException("config key must be dotted camel-case segments starting lower-case");
         }
         Objects.requireNonNull(type, "type");
