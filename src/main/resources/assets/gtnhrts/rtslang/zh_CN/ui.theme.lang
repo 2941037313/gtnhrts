@@ -1,0 +1,5 @@
+# P105 主题显示名与诊断（UTF-8 无 BOM）。
+rts.ui.theme.default.name=默认深色
+rts.ui.theme.light.name=浅色
+rts.ui.theme.fallback=主题 token 缺失或无效，已使用默认值。
+rts.ui.theme.contrastLow=主题对比度不足，已恢复默认深色主题。

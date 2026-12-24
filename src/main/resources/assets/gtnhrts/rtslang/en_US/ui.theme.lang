@@ -1,0 +1,5 @@
+# P105 theme display names and diagnostics (UTF-8, no BOM).
+rts.ui.theme.default.name=Default Dark
+rts.ui.theme.light.name=Light
+rts.ui.theme.fallback=Theme token missing or invalid; the default value was used.
+rts.ui.theme.contrastLow=Theme contrast is too low; the default dark theme was restored.
