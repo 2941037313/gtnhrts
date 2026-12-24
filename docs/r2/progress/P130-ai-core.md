@@ -3,7 +3,7 @@
 - 状态：**DONE_WITH_CAVEAT / PARTIAL_PENDING_MERGE**（纯逻辑子集已实现并 6/6 通过；未达 P130 完整验收，显著缺口见下；待总控裁决是否按子集合入或补派）
 - 分支 / worktree：`pkg/P130-ai-core` @ `.agents/worktrees/P130-ai-core`，基线本地 `rewrite-v2 @ 3e0500c`（已含 P018 合入，晚于派工 `2a46c1e` 仅其它包/文档）
 - 执行者：豆沙（dsh-2）
-- 交付文件（28? 实际）：`src/rtsApi/java/com/gtnhrts/rts/api/ext/ai/**` 10 文件（package-info + ToolRisk/ToolRequestState/ConversationState/ToolCallRequest/ApprovalBinding/ApprovalDecision/AiToolSpec/LegacyToolMapping/CancelReceipt）；`src/rtsAddons/java/com/gtnhrts/rts/addons/ai/core/**` 10 文件（package-info + ToolRegistry/ApprovalService/ToolRequestMachine/CancelService/ConversationController/ToolGateway/AiStore/AiConversation）；`src/test/java/com/gtnhrts/rts/addons/ai/core/AiCoreTest.java` 1 个测试类6用例；本交接。共22文件（生产20+测试1+文档1）。未改既有/API/构建/P008/P025/P145/P009/P010，未新增 lang。
+- 交付文件：`src/rtsApi/java/com/gtnhrts/rts/api/ext/ai/**` 10 文件（package-info + ToolRisk/ToolRequestState/ConversationState/ToolCallRequest/ApprovalBinding/ApprovalDecision/AiToolSpec/LegacyToolMapping/CancelReceipt）；`src/rtsAddons/java/com/gtnhrts/rts/addons/ai/core/**` 9 文件（package-info + ToolRegistry/ApprovalService/ToolRequestMachine/CancelService/ConversationController/ToolGateway/AiStore/AiConversation）；`src/test/java/com/gtnhrts/rts/addons/ai/core/AiCoreTest.java` 1 个测试类6用例；本交接。共21文件（生产19+测试1+文档1）。未改既有/API/构建/P008/P025/P145/P009/P010，未新增 lang。
 
 ## 已实现
 
@@ -38,7 +38,7 @@
 P130 部分交付回执（豆沙）
 - 状态：DONE_WITH_CAVEAT / PARTIAL；不建议按完整P130验收，请总控裁决子集接收或另派补全
 - 分支/提交：pkg/P130-ai-core，基线3e0500c，提交见git log（本文件同提交/后续docs）
-- 实际文件：API ext.ai 10 + addons.ai.core 10 + r2Test AiCoreTest 1 + 本交接 =22；无既有/构建修改，无lang
+- 实际文件：API ext.ai 10 + addons.ai.core 9 + r2Test AiCoreTest 1 + 本交接 =21；无既有/构建修改，无lang
 - 验证：compileRtsApiJava compileRtsAddonsJava成功；r2Test --tests com.gtnhrts.rts.addons.ai.core.* 6/6 PASSED；rtsPureTest未能编译addons测试因pureOutputs不含rtsAddons
 - 已实现：风险/审批绑定SHA256/人工单次原子消费/状态机/取消/网关fail-closed/对话界/内存脱敏投影
 - 未完成：真实P025授权适配与ai白名单、P009 DataStore持久化、Provider/Gateway实现、P145四段配置消费、lang、熔断/诊断、六类测试拆分等（见handoff缺口）
