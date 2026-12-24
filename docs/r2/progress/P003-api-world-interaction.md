@@ -1,6 +1,6 @@
 # P003 · API 世界、交互与寻路 — 交接
 
-- 状态：**DONE_PENDING_MERGE**（分支提交完成，等待总控合入本地 `rewrite-v2`）
+- 状态：**DONE · 已合入本地 `rewrite-v2` @ `bf16505`**（分支提交 `dbc1bc6`/`1e61785`；2026-12-24 16:26 由总控复核合入；复核 `r2Check` 33 PASSED / 0 FAILED）
 - 分支 / worktree：`pkg/P003-api-world-interaction` @ `.agents/worktrees/rewrite-v2`
 - 最后更新：2026-12-24 16:21（Asia/Hong_Kong）
 - 前置与当前依赖是否已合入：P001、P002 已合入 `rewrite-v2`（基线 `c2f446c`）
