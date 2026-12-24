@@ -1,0 +1,11 @@
+rts.core.task.invalid-spec=任务请求无效，或该任务类型尚未注册。
+rts.core.task.not-found=该任务或任务组不存在。
+rts.core.task.illegal-transition=任务当前状态不允许执行该操作。
+rts.core.task.revision-conflict=任务在读取后已发生变化，请刷新后重试。
+rts.core.task.parent-child=该父子关系或队列顺序调整不被允许。
+rts.core.task.instruction-pending=任务仍有正在执行的指令。
+rts.core.task.stale-instruction=指令结果与任务当前在途指令不匹配。
+rts.core.task.recovery-failed=任务无法恢复，已标记为失败。
+rts.core.task.persist-failed=任务变更保存失败，未应用到内存。
+rts.core.task.store-blocked=任务存储已阻塞；请先重启或恢复任务数据再修改。
+rts.core.task.driver-duplicate=该任务类型已注册驱动。
