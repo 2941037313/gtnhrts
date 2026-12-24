@@ -1,0 +1,9 @@
+# P015 command-bus fragment. Keys already owned by P011 core.lang are intentionally not duplicated.
+rts.core.command.usage=用法：/rts2 <命令> [键=值 ...]
+rts.core.command.unknown=未知命令。
+rts.core.command.invalid_args=命令参数无效。
+rts.core.command.denied=命令未被授权。
+rts.core.command.conflict=命令 ID 已被用于不同的参数。
+rts.core.command.record_failed=无法记录命令。
+rts.core.command.record_unreadable=命令记录无法读取，命令执行已阻塞。
+rts.core.command.unknown_outcome=命令结果未知，未重放。

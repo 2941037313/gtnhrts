@@ -1,0 +1,9 @@
+# P015 command-bus fragment. Keys already owned by P011 core.lang are intentionally not duplicated.
+rts.core.command.usage=Usage: /rts2 <command> [key=value ...]
+rts.core.command.unknown=Unknown command.
+rts.core.command.invalid_args=Invalid command arguments.
+rts.core.command.denied=Command not allowed.
+rts.core.command.conflict=Command id was already used with different arguments.
+rts.core.command.record_failed=Command could not be recorded.
+rts.core.command.record_unreadable=Command record is unreadable; command execution is blocked.
+rts.core.command.unknown_outcome=Command outcome is unknown and was not replayed.
