@@ -2,7 +2,7 @@
 
 - 状态：**DONE · 已合入本地 `rewrite-v2`**（分支提交 `7516f79`、`0e190fa`、`72474b8`；合并提交 `59697d2`，2026-12-24 16:25）
 - 分支 / worktree：`pkg/P012-runtime-clock` @ `.agents/worktrees/P012-runtime-clock`（独立工作树；从 `rewrite-v2` @ `c2f446c` 拉出，避免与并行施工的 P003 共享工作目录）
-- 最后更新：2026-12-24 16:23（Asia/Hong_Kong）
+- 最后更新：2026-12-24 16:29（Asia/Hong_Kong）
 - 执行者：山楂
 - 前置：P001、P002 已合入 `rewrite-v2`；未依赖 P003–P011
 - 实际写集：`src/rtsCore/java/com/gtnhrts/rts/core/runtime/` 新增 16 个生产文件（`package-info` + 15 类型）；`src/rtsPureTest/java/com/gtnhrts/rts/test/core/runtime/` 新增 5 个纯测试；另加进度文档。无构建/API/其它源集改动。
@@ -45,6 +45,6 @@ P012 完成回执
 - 测试：compileRtsCoreJava BUILD SUCCESSFUL；runtime 31/31 PASSED；全量 rtsPureTest 32/32 PASSED，失败 0
 - 实机：未做（纯运行时，无 MC 运行面）
 - 偏离：无契约偏离；测试内使用包文档要求的私有替身验证接口（生产实现归 P013/P014）；TickCounter 增加恢复用非负 initialTick 构造
-- 未解决：无；本地 rewrite-v2 待合入，远端推送受凭据/网络限制
+- 未解决：无；已合入 `rewrite-v2` 并随分支推送到 `origin/rewrite-v2`
 - 给后继包：Clock（SystemClock.INSTANCE）、Ticker/TickCounter、Generation/GenerationSource、CancelSource（产出 api.core.CancelToken）、Budget、Executor、MainThread/MainThreadViolation、TickPipeline/TickListener/TickFailureHandler 均在 com.gtnhrts.rts.core.runtime；P013 可据其写 FakeClock/DirectExecutor，P014 实现 Forge 主线程/执行器，P027/P062 使用 Budget/Generation/CancelSource
 ```

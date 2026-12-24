@@ -43,7 +43,7 @@ P003 完成回执
   2) 包说明 §1 写“无方法体”，C03 §3/§5 明确给出 OpenPolicy.standard() 与 MovementPolicy.standard() 的工厂体；按 C03 实现两个 static 工厂。
   3) C03/P003 未逐一枚举 standard().allowedMoves；取全部 7 个 MoveKind，FLY 使用仍须 canFly 且策略包含 FLY。
   4) 按 P002 先例为值对象增加防御性拷贝与基本构造校验；对未确认/失败占位保持宽容（WindowIdentity.windowId=0/空描述串、WindowSlot/CursorView 空串 0、Path.standingSpot=null、diagnosticCode 可空）。
-- 未解决：无契约缺口；远端 GitHub 推送仍受凭据/网络限制，待有权限环境推送本地 rewrite-v2。
+- 未解决：无契约缺口；总控已于 2026-12-24 16:28 通过 SSH 将含本包的 `rewrite-v2` 推送到 `origin`（`8a99c0e..b7305a8`）。
 ```
 
 ## 未完成 / 下一步
