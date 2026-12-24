@@ -1,0 +1,17 @@
+# P145 legacy config/UI migration language fragment.
+rts.core.migrate.config.title=Legacy configuration import
+rts.core.migrate.config.dryRun=Preview legacy configuration import
+rts.core.migrate.config.apply=Apply legacy configuration import
+rts.core.migrate.config.rollback=Roll back legacy configuration import
+rts.core.migrate.config.unknown=Unknown legacy setting preserved in the report
+rts.core.migrate.config.unsupported=Legacy setting is not migrated automatically
+rts.core.migrate.config.conflict=Existing R2 value kept
+rts.core.migrate.config.rejected=Legacy setting rejected: invalid type or range
+rts.core.migrate.config.skippedDefault=Unchanged legacy default skipped
+rts.core.migrate.config.migrated=Migrated
+rts.core.migrate.config.secretMigrated=Secret migrated to secret store
+rts.core.migrate.config.secretExists=Secret already configured; kept existing value
+rts.core.migrate.config.secretMissing=No legacy secret present
+rts.core.migrate.config.corrupt=Legacy configuration unreadable; defaults remain active
+rts.core.migrate.config.confirm=Confirm legacy configuration import
+rts.core.migrate.config.rollbackDone=Legacy configuration restored
