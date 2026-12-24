@@ -1,6 +1,6 @@
 # P018 · 任务模型、任务存储与生命周期 — 交接
 
-- 状态：**DONE_WITH_CAVEAT · DONE_PENDING_MERGE**（实现/纯测试/全量门禁通过；独立只读复审首轮 APPROVE_WITH_NITS 的 3 项已修并提交，第二轮只读复核 **APPROVE**；待总控核验合入，不自行合并）
+- 状态：**DONE_WITH_CAVEAT · 已合入本地 `rewrite-v2` @ `3e0500c`**（最终 clean 分支 `pkg/P018-task-model @ 3b61a56`，提交 `c9bbbd1`/`dbe5f57`/`13f713d`/`ede8f41`/`3b61a56`；独立复审首轮 APPROVE_WITH_NITS 三项已全修、二审 APPROVE；2026-12-24 21:17 总控复核合入；独立 ASCII 镜像 `r2Check --no-daemon` BUILD SUCCESSFUL 1m57s，**410 PASSED / 0 FAILED** = 纯测试381（既有P145后359 + P018新增22：TaskLifecycle5/TaskGroupOrder4/TaskPersistence7/TaskRecovery6；96纯测试套件bad=0）+ r2Test29；与年糕自验22/22、整树410/0一致无回归。下方 caveat/接缝保留交接待后继接线，**未实机/未打包/未改版本**）
 - 分支 / worktree：`pkg/P018-task-model` @ `.agents/worktrees/P018-task-model`
 - 基线：已 rebase 到最新 `rewrite-v2@2a46c1e`（含 P014/P025/P028/P029/P143/P145 等 26 个已合入包）；最终提交（rebase 后）：`c9bbbd1 feat(r2-task): add task model, store, state machine and TaskService`；`dbe5f57 test(r2-task): cover transitions, groups, fail-closed store and recovery`；`13f713d fix(r2-task): reject parent cycles and harden runtime seam`；`ede8f41 test(r2-task): cover parent cycles and internal argument errors`；另本交接/README 的 docs 提交（final HEAD 以 `git log` 为准）
 - 执行者：年糕（dsh-3）
