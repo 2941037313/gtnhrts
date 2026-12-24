@@ -1,7 +1,11 @@
 package com.gtnhrts.rts.core.task.store;
 
+import com.gtnhrts.rts.api.core.RecoveryReport;
+import com.gtnhrts.rts.api.core.RtsServices;
 import com.gtnhrts.rts.api.core.TaskAction;
+import com.gtnhrts.rts.api.core.TaskContext;
 import com.gtnhrts.rts.api.core.TaskDriver;
+import com.gtnhrts.rts.api.core.TaskFailure;
 import com.gtnhrts.rts.api.core.TaskFilter;
 import com.gtnhrts.rts.api.core.TaskGroup;
 import com.gtnhrts.rts.api.core.TaskId;
@@ -47,6 +51,21 @@ public final class TaskServiceImpl implements TaskService {
         this(new TaskRuntime(scope, store, ticker, mainThread, clock, sink, ids, drivers));
     }
 
+    /** Scheduler-seam assembly overload with default registry and injected services. */
+    public TaskServiceImpl(ScopeId scope, TaskStorePort store, Ticker ticker,
+            MainThread mainThread, Clock clock, DiagnosticSink sink, TaskIdSource ids,
+            RtsServices services) {
+        this(new TaskRuntime(scope, store, ticker, mainThread, clock, sink, ids, services));
+    }
+
+    /** Scheduler-seam assembly overload with shared registry and services. */
+    public TaskServiceImpl(ScopeId scope, TaskStorePort store, Ticker ticker,
+            MainThread mainThread, Clock clock, DiagnosticSink sink, TaskIdSource ids,
+            TaskKindRegistry drivers, RtsServices services) {
+        this(new TaskRuntime(scope, store, ticker, mainThread, clock, sink, ids, drivers,
+                services));
+    }
+
     public TaskRuntime runtime() {
         return runtime;
     }
@@ -54,6 +73,38 @@ public final class TaskServiceImpl implements TaskService {
     /** Convenience for assembly/P021; registration never invokes driver callbacks. */
     public void registerDriver(TaskDriver driver) {
         runtime.registerDriver(driver);
+    }
+
+    public TaskContext bindContext(TaskId id, long tick, TaskInstructionAdmission admission) {
+        return runtime.bindContext(id, tick, admission);
+    }
+
+    public Optional<TaskWaitInfo> waitInfo(TaskId id) {
+        return runtime.waitInfo(id);
+    }
+
+    public boolean markRunning(TaskId id, long expectedRevision) {
+        return runtime.markRunning(id, expectedRevision);
+    }
+
+    public boolean markWaitingWoken(TaskId id, long expectedRevision) {
+        return runtime.markWaitingWoken(id, expectedRevision);
+    }
+
+    public boolean markPaused(TaskId id, long expectedRevision) {
+        return runtime.markPaused(id, expectedRevision);
+    }
+
+    public boolean markNeedsAttention(TaskId id, long expectedRevision, TaskFailure failure) {
+        return runtime.markNeedsAttention(id, expectedRevision, failure);
+    }
+
+    public boolean markRecovering(TaskId id, long expectedRevision) {
+        return runtime.markRecovering(id, expectedRevision);
+    }
+
+    public void deliverRecover(TaskId id, RecoveryReport report) {
+        runtime.deliverRecover(id, report);
     }
 
     @Override
