@@ -1,23 +1,14 @@
 package com.gtnhrts.compat;
 
-import com.gtnhrts.production.recipe.ItemKey;
 import org.junit.jupiter.api.Test;
-
-import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.*;
 
 class Ae2WithdrawalTest {
     @Test
-    void cellsWaitForRealAeIdentityWhileOrdinaryItemsKeepTheFallback() {
-        assertTrue(Ae2Withdrawal.requiresRealStack(ItemKey.of("IC2:itemCellEmpty", 0, "空单元")));
-        assertTrue(Ae2Withdrawal.requiresRealStack(ItemKey.of("IC2:itemCellEmpty", 1, "水单元")));
-        assertTrue(Ae2Withdrawal.requiresRealStack(ItemKey.of("IC2:itemFluidCell")));
-        assertTrue(Ae2Withdrawal.requiresRealStack(ItemKey.of("IC2:itemFluidCell#fluid=water")));
-        assertTrue(Ae2Withdrawal.requiresRealStack(ItemKey.fluid("water")));
-        assertTrue(Ae2Withdrawal.requiresRealStack(new ItemKey("gregtech:gt.metaitem.01", 30001, "氧单元", Set.of("cellOxygen"))));
-        assertFalse(Ae2Withdrawal.requiresRealStack(ItemKey.of("minecraft:iron_ingot")));
-        assertFalse(Ae2Withdrawal.requiresRealStack(new ItemKey("test:fiber", 0, "纤维", Set.of("cellulose"))));
+    void neverFallsBackToAnUnboundedPickupForSingleItems() {
+        assertEquals("PICKUP_SINGLE", Ae2Withdrawal.action(false));
+        assertEquals("SHIFT_CLICK", Ae2Withdrawal.action(true));
     }
 
     @Test

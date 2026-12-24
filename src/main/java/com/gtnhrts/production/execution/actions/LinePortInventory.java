@@ -66,7 +66,7 @@ final class LinePortInventory {
         int sum = 0;
         for (Map.Entry<ItemKey, Integer> e : map.entrySet()) {
             if (e.getKey() != null && e.getKey().matches(target)) {
-                sum += Math.max(0, e.getValue());
+                sum = (int) Math.min(Integer.MAX_VALUE, (long) sum + Math.max(0, e.getValue()));
             }
         }
         return sum;

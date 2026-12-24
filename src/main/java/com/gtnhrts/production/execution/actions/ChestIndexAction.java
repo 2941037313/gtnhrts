@@ -203,7 +203,6 @@ public final class ChestIndexAction {
 
     private final List<WorldStation> remainingQueue;
     private final List<ItemKey> missingHints;
-    private final boolean refreshWirelessEvenIfCached;
     private final boolean findItStaleLookupOnly;
 
     private WorldStation activeTarget;
@@ -211,14 +210,12 @@ public final class ChestIndexAction {
     private int initialTotalCount;
     private WalkAndOpenAction currentOpen;
     private boolean wirelessOpening;
+    private boolean wirelessRequested;
     private int wirelessRetries;
     private int wirelessCooldownTicks;
     private int holdTicks;
-    private final Ae2SyncWindow ae2Sync = new Ae2SyncWindow();
-
-    private boolean synced(java.util.List<UnifiedStorageBridge.StoredEntry> entries) {
-        return ae2Sync.ready(holdTicks, entries.size(), Ae2SyncWindow.signature(entries));
-    }
+    private final Ae2WindowCache ae2Sync = new Ae2WindowCache();
+    private Container ae2Window;
     private int totalTicks;
     private boolean done;
 
@@ -282,7 +279,6 @@ public final class ChestIndexAction {
         }
         this.initialTotalCount = this.remainingQueue.size();
         this.missingHints = missingHints != null ? new ArrayList<>(missingHints) : Collections.emptyList();
-        this.refreshWirelessEvenIfCached = refreshWirelessEvenIfCached;
         this.findItStaleLookupOnly = findItStaleLookupOnly;
         if (refreshWirelessEvenIfCached) {
             this.forceRefreshPositions.add(StationRegistry.AE2_WIRELESS_POS);
@@ -348,6 +344,7 @@ public final class ChestIndexAction {
                 Math.max(initialTotalCount, visitedCount + remainingQueue.size() + 1) * 140
                         + 120 + missingHints.size() * 25);
         if (totalTicks > maxTicks) {
+            if (activeTarget != null) StationRegistry.get().invalidateAe2Snapshot(activeTarget.pos);
             cancel(mc);
             return;
         }
@@ -385,12 +382,18 @@ public final class ChestIndexAction {
         WorldStation target = activeTarget;
         if (!com.gtnhrts.world.StorageAccessConfig.get().isStorageReadable(target.pos, null)) {
             if (currentOpen != null) currentOpen.cancel(mc);
+            else if (wirelessOpening) HeadlessContainerHelper.closeServerContainerSafely(mc);
             advanceNext();
             return;
         }
         boolean forceRefresh = forceRefreshPositions.contains(target.pos);
-        if (!forceRefresh && StationRegistry.get().hasCachedStorage(target.pos)) {
+        if (!forceRefresh && !StationRegistry.get().needsStorageInspection(target.pos)) {
+            if (currentOpen != null) currentOpen.cancel(mc);
             advanceNext();
+            return;
+        }
+        if (ae2Window != null) {
+            tickAe2Sync(mc, target.pos, HeadlessContainerHelper.getOpenServerContainer(mc));
             return;
         }
 
@@ -419,35 +422,16 @@ public final class ChestIndexAction {
         }
         IExecutionStep.Status st = currentOpen.tick(mc);
         if (st == IExecutionStep.Status.DONE) {
-            holdTicks++;
             Container open = HeadlessContainerHelper.getOpenServerContainer(mc);
-            boolean isAe2 = UnifiedStorageBridge.isAe2MonitorableContainer(open);
-            if (isAe2) {
-                var entries = UnifiedStorageBridge.readOpenAe2GuiRepo(mc);
-                boolean ready = synced(entries);
-                if (ready || holdTicks >= Ae2SyncWindow.MAX_TICKS) {
-                    if (open != null) {
-                        if (ready) StationRegistry.get().recordOpenStorageContainer(target.pos, open);
-                        else GtnhRtsMod.LOG.warn("[ChestIndex] AE2 sync timeout @{}, keeping previous snapshot", target.pos);
-                        HeadlessContainerHelper.closeServerContainerSafely(mc);
-                    }
-                    StationRegistry.get().flushStorageCacheIfNeeded(true);
-                    forceRefreshPositions.remove(target.pos);
-                    findItPriorityPositions.remove(target.pos);
-                    if (shouldExitEarlyAfterCacheUpdate(mc)) {
-                        done = true;
-                        return;
-                    }
-                    advanceNext();
-                }
-            } else if (holdTicks >= 4 && !HeadlessContainerHelper.isAsyncSlotSyncPending(open, holdTicks)) {
+            if (UnifiedStorageBridge.isAe2MonitorableContainer(open) || UnifiedStorageBridge.isAe2TerminalOrChest(liveTe)) {
+                tickAe2Sync(mc, target.pos, open);
+            } else if (++holdTicks >= 4 && !HeadlessContainerHelper.isAsyncSlotSyncPending(open, holdTicks)) {
                 if (open != null) {
+                    if (com.gtnhrts.production.execution.gui.ChestWindowSync.waiting(open) && holdTicks < 40) return;
                     StationRegistry.get().recordOpenStorageContainer(target.pos, open);
                     HeadlessContainerHelper.closeServerContainerSafely(mc);
                 }
                 StationRegistry.get().flushStorageCacheIfNeeded(true);
-                forceRefreshPositions.remove(target.pos);
-                findItPriorityPositions.remove(target.pos);
                 if (shouldExitEarlyAfterCacheUpdate(mc)) {
                     done = true;
                     return;
@@ -455,10 +439,9 @@ public final class ChestIndexAction {
                 advanceNext();
             }
         } else if (st == IExecutionStep.Status.FAILED) {
+            StationRegistry.get().invalidateAe2Snapshot(target.pos);
             com.gtnhrts.FailureLog.record(mc, "仓储扫描", "target=" + target.pos, currentOpen.getFailureReason());
             // 跳过无法到达的箱子，并从玩家实时脚下位置动态改选下一个最近的箱子
-            forceRefreshPositions.remove(target.pos);
-            findItPriorityPositions.remove(target.pos);
             advanceNext();
         }
     }
@@ -474,7 +457,7 @@ public final class ChestIndexAction {
 
     private void pruneAlreadyCachedFromRemaining() {
         remainingQueue.removeIf(ws -> ws == null
-                || (!forceRefreshPositions.contains(ws.pos) && StationRegistry.get().hasCachedStorage(ws.pos)));
+                || (!forceRefreshPositions.contains(ws.pos) && !StationRegistry.get().needsStorageInspection(ws.pos)));
     }
 
     private BlockPos3 peekNextPhysicalTargetPos(BlockPos3 afterPos) {
@@ -621,54 +604,62 @@ public final class ChestIndexAction {
                 hits.size(), prioritized.size(), staleAdded, remainingQueue.size());
     }
 
-    private void tickWirelessTerminalIndex(Minecraft mc) {
-        Container open = HeadlessContainerHelper.getOpenServerContainer(mc);
-        if (UnifiedStorageBridge.isAe2MonitorableContainer(open)) {
-            holdTicks++;
-            var entries = UnifiedStorageBridge.readOpenAe2GuiRepo(mc);
-            boolean ready = synced(entries);
-            if (ready || holdTicks >= Ae2SyncWindow.MAX_TICKS) {
-                if (ready) StationRegistry.get().recordOpenStorageContainer(StationRegistry.AE2_WIRELESS_POS, open);
-                else GtnhRtsMod.LOG.warn("[ChestIndex] Wireless AE2 sync timeout, keeping previous snapshot");
-                StationRegistry.get().flushStorageCacheIfNeeded(true);
-                HeadlessContainerHelper.closeServerContainerSafely(mc);
-                forceRefreshPositions.remove(StationRegistry.AE2_WIRELESS_POS);
-                if (shouldExitEarlyAfterCacheUpdate(mc)) {
-                    done = true;
-                    return;
-                }
-                advanceNext();
-            }
+    private void tickAe2Sync(Minecraft mc, BlockPos3 pos, Container open) {
+        if (!ae2Sync.matches(mc, open, pos)) {
+            failAe2Sync(mc, pos, "目标终端或窗口已变化");
             return;
         }
+        ae2Window = open;
+        if (!ae2Sync.observe(mc, open, pos)) return;
+        boolean cached = StationRegistry.get().hasCachedStorage(pos);
+        if (!cached) GtnhRtsMod.LOG.warn("[ChestIndex] AE2 @{} 未发布库存，终端状态 {}",
+                pos, UnifiedStorageBridge.readAe2Snapshot(mc, open).status());
+        StationRegistry.get().flushStorageCacheIfNeeded(true);
+        HeadlessContainerHelper.closeServerContainerSafely(mc);
+        advanceNext();
+        if (cached && shouldExitEarlyAfterCacheUpdate(mc)) done = true;
+    }
 
+    private void failAe2Sync(Minecraft mc, BlockPos3 pos, String reason) {
+        GtnhRtsMod.LOG.warn("[ChestIndex] AE2 @{} {}", pos, reason);
+        StationRegistry.get().invalidateAe2Snapshot(pos);
+        StationRegistry.get().flushStorageCacheIfNeeded(true);
+        HeadlessContainerHelper.suppressLateAutoContainerOpens(1500L);
+        if (ae2Window == null || mc.thePlayer.openContainer == ae2Window)
+            HeadlessContainerHelper.closeServerContainerSafely(mc);
+        advanceNext();
+    }
+
+    private void tickWirelessTerminalIndex(Minecraft mc) {
+        BlockPos3 pos = StationRegistry.AE2_WIRELESS_POS;
+        Container open = HeadlessContainerHelper.getOpenServerContainer(mc);
+        if (wirelessRequested && open != null) {
+            tickAe2Sync(mc, pos, open);
+            return;
+        }
         if (!wirelessOpening) {
             HeadlessContainerHelper.closeServerContainerSafely(mc);
             wirelessOpening = true;
-            wirelessRetries = 0;
-            wirelessCooldownTicks = 0;
-            holdTicks = 0;
-            ae2Sync.reset();
+        }
+        if (HeadlessContainerHelper.getOpenServerContainer(mc) != null) {
+            failAe2Sync(mc, pos, "已有其他窗口打开");
+            return;
         }
         if (wirelessCooldownTicks > 0) {
             wirelessCooldownTicks--;
             return;
         }
         if (wirelessRetries >= 6) {
-            GtnhRtsMod.LOG.warn("[ChestIndex] Could not open AE2 Wireless Terminal after {} attempts", wirelessRetries);
-            HeadlessContainerHelper.suppressLateAutoContainerOpens(1500L);
-            HeadlessContainerHelper.closeServerContainerSafely(mc);
-            forceRefreshPositions.remove(StationRegistry.AE2_WIRELESS_POS);
-            advanceNext();
+            failAe2Sync(mc, pos, "无线终端打开超时");
             return;
         }
         int res = UnifiedStorageBridge.tryOpenPlayerWirelessTerminal(mc);
         if (res < 0) {
-            forceRefreshPositions.remove(StationRegistry.AE2_WIRELESS_POS);
-            advanceNext();
+            failAe2Sync(mc, pos, "没有可打开的已绑定无线终端");
             return;
         }
         if (res > 0) {
+            wirelessRequested = true;
             HeadlessContainerHelper.markAutoContainerOpenRequested();
         }
         wirelessRetries++;
@@ -685,7 +676,6 @@ public final class ChestIndexAction {
                 StationRegistry.get().recordOpenStorageContainer(openedBag != null ? openedBag : vpos, open);
                 StationRegistry.get().flushStorageCacheIfNeeded(true);
                 HeadlessContainerHelper.closeServerContainerSafely(mc);
-                forceRefreshPositions.remove(vpos);
                 if (shouldExitEarlyAfterCacheUpdate(mc)) {
                     done = true;
                     return;
@@ -708,7 +698,6 @@ public final class ChestIndexAction {
         if (wirelessRetries >= 6) {
             HeadlessContainerHelper.suppressLateAutoContainerOpens(1500L);
             HeadlessContainerHelper.closeServerContainerSafely(mc);
-            forceRefreshPositions.remove(vpos);
             advanceNext();
             return;
         }
@@ -723,7 +712,6 @@ public final class ChestIndexAction {
         }
         int res = BackpackStorageBridge.tryOpenVirtualBackpack(mc, openedBag != null ? openedBag : vpos);
         if (res < 0) {
-            forceRefreshPositions.remove(vpos);
             advanceNext();
             return;
         }
@@ -756,12 +744,16 @@ public final class ChestIndexAction {
     }
 
     private void advanceNext() {
+        forceRefreshPositions.remove(activeTarget.pos);
+        findItPriorityPositions.remove(activeTarget.pos);
         openedBag = null;
         currentOpen = null;
         wirelessOpening = false;
+        wirelessRequested = false;
         wirelessRetries = 0;
         wirelessCooldownTicks = 0;
         holdTicks = 0;
+        ae2Window = null;
         ae2Sync.reset();
         activeTarget = null;
         visitedCount++;

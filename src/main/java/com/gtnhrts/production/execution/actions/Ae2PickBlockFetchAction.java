@@ -145,6 +145,7 @@ public final class Ae2PickBlockFetchAction implements IExecutionStep {
             failureReason = "Failed to send AE2 PacketPickBlock for " + targetKey.displayName;
             return Status.FAILED;
         }
+        com.gtnhrts.world.StationRegistry.get().invalidateAe2Transfer(WorldStation.AE2_WIRELESS_POS);
         waitTicks = 0;
         phase = Phase.WAITING_PICK;
         statusText = RtsI18n.zhEn("AE2 无线直拉: ", "AE2 Wireless Direct Pull: ") + targetKey.displayName;

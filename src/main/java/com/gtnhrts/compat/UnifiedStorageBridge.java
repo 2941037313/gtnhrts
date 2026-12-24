@@ -4,10 +4,12 @@ import com.gtnhrts.GtnhRtsMod;
 import com.gtnhrts.building.projection.StructureLibBridge;
 import com.gtnhrts.navigation.world.ToolSet1710;
 import com.gtnhrts.production.execution.HeadlessContainerHelper;
+import com.gtnhrts.production.execution.gui.ClickReceipts;
 import com.gtnhrts.production.recipe.ItemKey;
 import com.gtnhrts.production.recipe.ItemKeyAdapter;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiScreen;
+import net.minecraft.client.gui.inventory.GuiContainer;
 import net.minecraft.inventory.Container;
 import net.minecraft.item.ItemStack;
 import net.minecraft.tileentity.TileEntity;
@@ -57,7 +59,24 @@ public final class UnifiedStorageBridge {
         MethodHolder(Method method) { this.method = method; }
     }
 
-    private static final String[] REPO_LIST_FIELD_NAMES = {"list", "view"};
+    /** EMPTY 也必须有本窗口的实收库存包，尚无包时只能报告 UNSYNCED。 */
+    public enum Ae2Status { AVAILABLE, EMPTY, UNSYNCED, UNPOWERED, UNAVAILABLE }
+
+    public record Ae2Snapshot(Ae2Status status, List<StoredEntry> entries, long inventoryRevision) {
+        Ae2Snapshot(Ae2Status status, List<StoredEntry> entries) {
+            this(status, entries, 0);
+        }
+
+        public Ae2Snapshot {
+            entries = List.copyOf(entries);
+        }
+
+        /** 已收到数据，可参与稳定观察。AE2 没有末包标志。 */
+        public boolean available() {
+            return inventoryRevision > 0 && (status == Ae2Status.AVAILABLE || status == Ae2Status.EMPTY);
+        }
+    }
+
     private static final ConcurrentHashMap<Class<?>, MethodHolder> SET_TARGET_STACK_CACHE = new ConcurrentHashMap<>();
     private static final ConcurrentHashMap<net.minecraft.item.Item, Boolean> KEEP_UTILITY_FAST_CACHE = new ConcurrentHashMap<>();
 
@@ -76,7 +95,6 @@ public final class UnifiedStorageBridge {
     private static volatile boolean ae2Available;
     private static Class<?> clsTileCableBus;
     private static Class<?> clsTileChest;
-    private static Class<?> clsGuiMonitorable;
     private static Class<?> clsContainerMonitorable;
     private static Class<?> clsGuiItemObject;
     private static Class<?> clsPacketMonitorableAction;
@@ -91,7 +109,6 @@ public final class UnifiedStorageBridge {
     private static Class<?> clsGuiCraftAmount;
     private static Object aeNetworkInstance;
     private static Method mAeSendToServer;
-    private static Field fGuiRepo;
     private static Method mGetPart;
 
     private static volatile boolean baublesInit;
@@ -103,10 +120,6 @@ public final class UnifiedStorageBridge {
     private static Method mGetWirelessTerminalHandler;
     private static Class<?> clsIWirelessTermHandler;
     private static Method mIWirelessGetEncryptionKey;
-
-    private static volatile boolean aeStorageInit;
-    private static Object aeStorageRegistry;
-    private static Method mCreateAeItemStack;
 
     private static volatile boolean wctInit;
     private static Object wctNetworkInstance;
@@ -514,11 +527,6 @@ public final class UnifiedStorageBridge {
                     clsGuiItemObject = Class.forName("appeng.api.implementations.guiobjects.IGuiItemObject");
                 } catch (ClassNotFoundException ignored) {}
                 try {
-                    clsGuiMonitorable = Class.forName("appeng.client.gui.implementations.GuiMEMonitorable");
-                    fGuiRepo = clsGuiMonitorable.getDeclaredField("repo");
-                    fGuiRepo.setAccessible(true);
-                } catch (Throwable ignored) {}
-                try {
                     clsPacketMonitorableAction = Class.forName("appeng.core.sync.packets.PacketMonitorableAction");
                     clsMonitorableAction = Class.forName("appeng.helpers.MonitorableAction");
                     ctorPacketMonitorableAction = clsPacketMonitorableAction.getConstructor(clsMonitorableAction, int.class);
@@ -541,6 +549,8 @@ public final class UnifiedStorageBridge {
                             break;
                         }
                     }
+                } catch (Throwable ignored) {}
+                try {
                     Class<?> netHandlerCls = Class.forName("appeng.core.sync.network.NetworkHandler");
                     aeNetworkInstance = netHandlerCls.getField("instance").get(null);
                     Class<?> aePacketCls = Class.forName("appeng.core.sync.AppEngPacket");
@@ -589,22 +599,6 @@ public final class UnifiedStorageBridge {
                 mIWirelessGetEncryptionKey = clsIWirelessTermHandler.getMethod("getEncryptionKey", ItemStack.class);
             } catch (Throwable ignored) {}
             aeWirelessInit = true;
-        }
-    }
-
-    private static void initAeStorage() {
-        if (aeStorageInit) return;
-        synchronized (UnifiedStorageBridge.class) {
-            if (aeStorageInit) return;
-            try {
-                Class<?> aeApiCls = Class.forName("appeng.api.AEApi");
-                Object api = aeApiCls.getMethod("instance").invoke(null);
-                aeStorageRegistry = api.getClass().getMethod("storage").invoke(api);
-                if (aeStorageRegistry != null) {
-                    mCreateAeItemStack = aeStorageRegistry.getClass().getMethod("createItemStack", ItemStack.class);
-                }
-            } catch (Throwable ignored) {}
-            aeStorageInit = true;
         }
     }
 
@@ -750,7 +744,12 @@ public final class UnifiedStorageBridge {
     }
 
     public static boolean isLinkedWirelessTerminal(ItemStack stack) {
-        if (stack == null || stack.getItem() == null) return false;
+        return wirelessLinkIdentity(stack) != null;
+    }
+
+    /** 仅供客户端运行时比较。不要写入日志或持久化缓存。 */
+    public static Object wirelessLinkIdentity(ItemStack stack) {
+        if (stack == null || stack.stackSize <= 0 || stack.getItem() == null) return null;
         initAeWireless();
         if (aeWirelessRegistry != null && mIsWirelessTerminal != null && mGetWirelessTerminalHandler != null) {
             try {
@@ -763,7 +762,7 @@ public final class UnifiedStorageBridge {
                                 : GtMachineInspector.ReflectionCache.findMethod(handler.getClass(), "getEncryptionKey", ItemStack.class);
                         if (mGetKey != null) {
                             String key = (String) mGetKey.invoke(handler, stack);
-                            if (key != null && !key.isEmpty()) return true;
+                            if (key != null && !key.isEmpty()) return Ae2TerminalLocation.link(key);
                         }
                     }
                 }
@@ -773,12 +772,23 @@ public final class UnifiedStorageBridge {
                 && clsIWirelessTermHandler.isInstance(stack.getItem())) {
             try {
                 String key = (String) mIWirelessGetEncryptionKey.invoke(stack.getItem(), stack);
-                return key != null && !key.isEmpty();
+                return Ae2TerminalLocation.link(key);
             } catch (Throwable ignored) {
-                return false;
+                return null;
             }
         }
-        return false;
+        return null;
+    }
+
+    public static Object openedWirelessLink(Container open) {
+        if (!isAe2MonitorableContainer(open) || clsGuiItemObject == null) return null;
+        try {
+            Object target = clsContainerMonitorable.getMethod("getTarget").invoke(open);
+            if (!clsGuiItemObject.isInstance(target)) return null;
+            return wirelessLinkIdentity((ItemStack) clsGuiItemObject.getMethod("getItemStack").invoke(target));
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError ignored) {
+            return null;
+        }
     }
 
     /**
@@ -948,51 +958,18 @@ public final class UnifiedStorageBridge {
         return ae2Available && clsContainerMonitorable != null && clsContainerMonitorable.isInstance(open);
     }
 
-    /** AE2 的窗口目标可能是 ME 箱、线缆上的终端部件或随身终端。 */
+    /** 只接受实际窗口绑定的终端。保留 lookedAt 参数兼容旧调用者，准星不能证明库存归属。 */
     public static BlockPos3 openedTerminal(Minecraft mc, Container open, BlockPos3 lookedAt) {
-        if (mc == null || mc.theWorld == null || !isAe2MonitorableContainer(open)) return null;
-        BlockPos3 attached = null;
-        boolean handheld = false;
+        if (mc == null || mc.thePlayer == null || mc.theWorld == null || mc.thePlayer.openContainer != open
+                || !isAe2MonitorableContainer(open) || open.windowId <= 0) return null;
         try {
-            Method getter = GtMachineInspector.ReflectionCache.findMethod(open.getClass(), "getTarget");
-            Object target = getter == null ? null : getter.invoke(open);
-            handheld = target != null && clsGuiItemObject != null && clsGuiItemObject.isInstance(target);
-            if (!handheld && target != null) {
-                if (!(target instanceof TileEntity)) {
-                    Method tile = GtMachineInspector.ReflectionCache.findMethod(target.getClass(), "getTile");
-                    target = tile == null ? null : tile.invoke(target);
-                }
-                if (target instanceof TileEntity te && !te.isInvalid() && te.getWorldObj() == mc.theWorld
-                        && isAe2TerminalOrChest(te)) {
-                    attached = new BlockPos3(te.xCoord, te.yCoord, te.zCoord);
-                }
-            }
-        } catch (ReflectiveOperationException | LinkageError ignored) {
-            // 兼容没有公开目标接口的旧版 AE2。
+            BlockPos3 attached = Ae2Repository.attached(mc, open);
+            Object link = attached == null ? openedWirelessLink(open) : null;
+            Object selected = link == null ? null : wirelessLinkIdentity(findLinkedWirelessTerminalStack(mc.thePlayer));
+            return Ae2TerminalLocation.resolve(attached, link, selected);
+        } catch (RuntimeException | LinkageError incompatible) {
+            return null;
         }
-        if (lookedAt != null && !isAe2TerminalOrChest(mc.theWorld.getTileEntity(lookedAt.x, lookedAt.y, lookedAt.z))) {
-            lookedAt = null;
-        }
-        boolean wirelessFallback = !handheld && attached == null && lookedAt == null
-                && hasLinkedWirelessTerminal(mc.thePlayer);
-        return Ae2TerminalLocation.resolve(attached, handheld, lookedAt, wirelessFallback);
-    }
-
-    private static Iterable<?> readAeRepoList(Object repo) {
-        if (repo == null) return null;
-        Class<?> repoCls = repo.getClass();
-        for (String fn : REPO_LIST_FIELD_NAMES) {
-            Field f = GtMachineInspector.ReflectionCache.findField(repoCls, fn);
-            if (f != null) {
-                try {
-                    Object val = f.get(repo);
-                    if (val instanceof Iterable) {
-                        return (Iterable<?>) val;
-                    }
-                } catch (Throwable ignored) {}
-            }
-        }
-        return null;
     }
 
     private static Method findSetTargetStackMethod(Class<?> containerCls) {
@@ -1022,67 +999,48 @@ public final class UnifiedStorageBridge {
         }
     }
 
-    /**
-     * 从当前激活的 AE2 {@code GuiMEMonitorable} 实时 {@code ItemRepo} 中读取 ME 网络库存的纯客户端方法
-     * （同时支持可见 GUI 模式与无头 RTS {@code BuilderScreen} 模式）。
-     */
+    /** 仅由库存包在原生 postUpdate 成功后调用。收到空包也属于一次有效的同步事件。 */
+    public static void onAe2InventoryApplied(GuiContainer gui) {
+        Minecraft mc = Minecraft.getMinecraft();
+        if (gui == null || mc == null || mc.thePlayer == null || gui.inventorySlots == null
+                || mc.thePlayer.openContainer != gui.inventorySlots || gui.inventorySlots.windowId <= 0) return;
+        try {
+            if (Ae2Repository.active(mc, gui.inventorySlots) == gui) Ae2Repository.applied(gui);
+        } catch (RuntimeException | LinkageError incompatible) {
+            // 旁路读取失败不能干扰原生终端操作。
+        }
+    }
+
+    public static Ae2Snapshot readAe2Snapshot(Minecraft mc, Container open) {
+        if (isAe2MonitorableContainer(open)) {
+            try {
+                return Ae2Repository.read(mc, open);
+            } catch (ReflectiveOperationException | RuntimeException | LinkageError incompatible) {
+                // 未知仓库布局、并发更新及坏记录都不能覆盖已有库存。
+            }
+        }
+        return new Ae2Snapshot(Ae2Status.UNAVAILABLE, List.of());
+    }
 
     public static List<StoredEntry> readOpenAe2GuiRepo(Minecraft mc) {
-        if (mc == null) return Collections.emptyList();
-        GuiScreen active = HeadlessContainerHelper.getActiveHeadlessGui();
-        if (active != null) {
-            List<StoredEntry> hidden = readOpenAe2GuiRepo(active);
-            if (!hidden.isEmpty()) return hidden;
-        }
-        return readOpenAe2GuiRepo(mc.currentScreen);
+        return mc == null || mc.thePlayer == null ? Collections.emptyList()
+                : readAe2Snapshot(mc, mc.thePlayer.openContainer).entries();
     }
 
-    /**
-     * 从已打开的 AE2 {@code GuiMEMonitorable} 实时 {@code ItemRepo} 中纯客户端读取 ME 网络存储内容。
-     */
     public static List<StoredEntry> readOpenAe2GuiRepo(GuiScreen gui) {
-        if (gui == null) return Collections.emptyList();
-        initAe2();
-        if (!ae2Available || clsGuiMonitorable == null || !clsGuiMonitorable.isInstance(gui) || fGuiRepo == null) {
+        if (!(gui instanceof GuiContainer container) || !isAe2MonitorableContainer(container.inventorySlots))
             return Collections.emptyList();
-        }
+        Minecraft mc = Minecraft.getMinecraft();
         try {
-            Object repo = fGuiRepo.get(gui);
-            Iterable<?> list = readAeRepoList(repo);
-            if (list == null) return Collections.emptyList();
-
-            List<StoredEntry> out = new ArrayList<>();
-            Class<?> lastAeCls = null;
-            Method mGetStackSize = null;
-            Method mGetItemStack = null;
-            for (Object aeStack : list) {
-                if (aeStack == null) continue;
-                Class<?> aeCls = aeStack.getClass();
-                if (aeCls != lastAeCls) {
-                    lastAeCls = aeCls;
-                    mGetStackSize = GtMachineInspector.ReflectionCache.findMethod(aeCls, "getStackSize");
-                    mGetItemStack = GtMachineInspector.ReflectionCache.findMethod(aeCls, "getItemStack");
-                }
-                if (mGetStackSize == null || mGetItemStack == null) continue;
-                long qty = ((Number) mGetStackSize.invoke(aeStack)).longValue();
-                if (qty <= 0L) continue;
-                ItemStack mcStack = (ItemStack) mGetItemStack.invoke(aeStack);
-                if (mcStack != null && mcStack.getItem() != null) {
-                    mcStack.stackSize = 1;
-                    out.add(new StoredEntry(mcStack, (int) Math.min(MAX_SAFE_READ_COUNT, qty)));
-                }
-            }
-            return out;
-        } catch (Throwable ignored) {
-            return Collections.emptyList();
+            if (gui == Ae2Repository.active(mc, container.inventorySlots))
+                return readAe2Snapshot(mc, container.inventorySlots).entries();
+        } catch (RuntimeException | LinkageError incompatible) {
+            // 过期 GUI 不能回退读取别的窗口。
         }
+        return Collections.emptyList();
     }
 
-    /**
-     * 纯客户端 ME 终端取物：设置 {@code ContainerMEMonitorable} 的目标 AE 物品堆叠（或从客户端缓存库匹配），
-     * 并发送 AE2 官方 {@code PacketMonitorableAction} / {@code PacketInventoryAction} 将物品直接提取到玩家背包，无需保持可见 GUI！
-     */
-    @SuppressWarnings({"unchecked", "rawtypes"})
+    /** SHIFT_CLICK 将整组送入背包。PICKUP_SINGLE 将一件送到光标，调用者须等待并收妥。 */
     public static boolean tryWithdrawFromOpenAe2Terminal(Minecraft mc, Container open, ItemKey wanted, boolean fullStack) {
         // 产线已按本次应收产量及投料前库存算好能否整组提取。
         return tryWithdrawFromOpenAe2Terminal(mc, open, wanted, fullStack, 0);
@@ -1095,18 +1053,18 @@ public final class UnifiedStorageBridge {
 
     public static boolean tryWithdrawFromOpenAe2Terminal(Minecraft mc, Container open, ItemKey wanted,
             boolean fullStack, int remainingUnits, java.util.function.Predicate<ItemStack> permitted) {
-        if (mc == null || open == null || wanted == null) return false;
-        initAe2();
-        if (!ae2Available || !isAe2MonitorableContainer(open)
-                || aeNetworkInstance == null || mAeSendToServer == null) {
-            return false;
-        }
+        if (mc == null || mc.thePlayer == null || open == null || wanted == null
+                || mc.thePlayer.inventory.getItemStack() != null || openedTerminal(mc, open, null) == null
+                || aeNetworkInstance == null || mAeSendToServer == null) return false;
+        int windowId = open.windowId;
+        boolean dispatching = false;
         try {
-            Object targetAeStack = findAeStackInOpenMonitorable(mc, open, wanted, remainingUnits, permitted);
-            if (targetAeStack == null) return false;
+            Object target = Ae2Repository.select(mc, open,
+                    stack -> scoreMatchingAeStack(stack, wanted, remainingUnits, permitted));
+            if (target == null) return false;
             if (fullStack && remainingUnits > 0) {
-                Method getItem = GtMachineInspector.ReflectionCache.findMethod(targetAeStack.getClass(), "getItemStack");
-                ItemStack actual = getItem == null ? null : (ItemStack) getItem.invoke(targetAeStack);
+                Method getItem = GtMachineInspector.ReflectionCache.findMethod(target.getClass(), "getItemStack");
+                ItemStack actual = getItem == null ? null : (ItemStack) getItem.invoke(target);
                 if (actual == null) return false;
                 int units = 1;
                 if (wanted.isFluid()) {
@@ -1116,118 +1074,50 @@ public final class UnifiedStorageBridge {
                 }
                 fullStack = Ae2Withdrawal.canTakeStack(remainingUnits, actual.getMaxStackSize(), units);
             }
-
-            Method mSetTarget = findSetTargetStackMethod(open.getClass());
-            if (mSetTarget == null) return false;
-            mSetTarget.invoke(open, targetAeStack);
-
-            // Bug #79（GTNH 2.9.0 AE2 rv3-beta-1095-GTNH）：ME 终端取物现使用 PacketMonitorableAction(MonitorableAction, int)！
-            if (ctorPacketMonitorableAction != null && clsMonitorableAction != null) {
-                Object actionEnum = Enum.valueOf((Class<Enum>) clsMonitorableAction,
-                        fullStack ? "SHIFT_CLICK" : "PICKUP_SINGLE");
-                Object pkt = ctorPacketMonitorableAction.newInstance(actionEnum, 0);
-                mAeSendToServer.invoke(aeNetworkInstance, pkt);
-                return true;
-            }
-
-            // 旧版 AE2 回退路径（使用合法 InventoryAction 枚举常量的 PacketInventoryAction）
-            if (ctorPacketInventoryAction == null || clsInventoryAction == null) return false;
-            Object actionEnum = Enum.valueOf((Class<Enum>) clsInventoryAction,
-                    fullStack ? "SHIFT_CLICK" : "PICKUP_OR_SET_DOWN");
-            Object pkt = packetInvActionThirdLong
-                    ? ctorPacketInventoryAction.newInstance(actionEnum, -1, 0L)
-                    : ctorPacketInventoryAction.newInstance(actionEnum, -1, 0);
-            mAeSendToServer.invoke(aeNetworkInstance, pkt);
+            Method setTarget = findSetTargetStackMethod(open.getClass());
+            Method getTarget = GtMachineInspector.ReflectionCache.findMethod(open.getClass(), "getTargetStack");
+            if (setTarget == null || getTarget == null) return false;
+            Object packet = withdrawalPacket(fullStack);
+            if (packet == null || mc.thePlayer.openContainer != open || open.windowId != windowId
+                    || mc.thePlayer.inventory.getItemStack() != null) return false;
+            // setTargetStack 自身可能分包发送目标。自此发生异常不能按“未发送”重试。
+            dispatching = true;
+            setTarget.invoke(open, target);
+            // AE2 序列化失败时可能直接返回，仍持有上一次的目标。不能对旧目标继续发取物动作。
+            if (!target.equals(getTarget.invoke(open)) || mc.thePlayer.openContainer != open
+                    || open.windowId != windowId || mc.thePlayer.inventory.getItemStack() != null)
+                throw new ClickReceipts.Hold("AE2 取物目标未确认或窗口已变化，已停止后续取物");
+            mAeSendToServer.invoke(aeNetworkInstance, packet);
             return true;
-        } catch (Throwable t) {
-            GtnhRtsMod.LOG.warn("[UnifiedStorage] AE2 withdrawal failed: {}", t.toString());
+        } catch (ClickReceipts.Hold hold) {
+            throw hold;
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError ex) {
+            if (dispatching) throw new ClickReceipts.Hold("AE2 取物发送状态未知，请核对终端、光标和背包");
+            GtnhRtsMod.LOG.warn("[UnifiedStorage] AE2 withdrawal unavailable: {}", ex.getClass().getSimpleName());
             return false;
         }
     }
 
-    private static Object findAeStackInOpenMonitorable(Minecraft mc, Container open, ItemKey wanted,
-            int need, java.util.function.Predicate<ItemStack> permitted) {
-        // 1. 检查活动的 GuiMEMonitorable 缓存库（可见界面或无头 RTS BuilderScreen 界面）
-        GuiScreen[] candidates = new GuiScreen[]{
-                HeadlessContainerHelper.getActiveHeadlessGui(),
-                mc.currentScreen
-        };
-        for (GuiScreen screen : candidates) {
-            if (screen instanceof net.minecraft.client.gui.inventory.GuiContainer
-                    && ((net.minecraft.client.gui.inventory.GuiContainer) screen).inventorySlots == open
-                    && clsGuiMonitorable != null && clsGuiMonitorable.isInstance(screen) && fGuiRepo != null) {
-                try {
-                    Object repo = fGuiRepo.get(screen);
-                    Iterable<?> list = readAeRepoList(repo);
-                    if (list != null) {
-                        // 遍历 AE 终端缓存仓库按工具健康度与耐久择优选择（避免盲取首个濒临损坏的残血工具）
-                        Object bestAe = null;
-                        long bestScore = -1L;
-                        for (Object aeStack : list) {
-                            long score = scoreMatchingAeStack(aeStack, wanted, need, permitted);
-                            if (score > bestScore) {
-                                bestScore = score;
-                                bestAe = aeStack;
-                                // 普通可堆叠无 NBT 材料命中满分 2_000_000_000L 时无需继续扫描，立即短路退出
-                                if (!wanted.isFluid() && bestScore >= 2_000_000_000L) break;
-                            }
-                        }
-                        if (bestAe != null) return bestAe;
-                    }
-                } catch (Throwable ignored) {}
-            }
-        }
-        // 单元的 NBT 和实际装液量必须来自终端。按图标构造的满单元无法匹配半满单元。
-        if (permitted != null || Ae2Withdrawal.requiresRealStack(wanted)) return null;
-        // 2. 回退路径：通过 AEApi.instance().storage().createItemStack(...) 直接构造 AEItemStack
-        initAeStorage();
-        if (aeStorageRegistry != null && mCreateAeItemStack != null) {
-            try {
-                ItemStack mcProto = ItemKeyAdapter.toStack(wanted);
-                if (mcProto != null) {
-                    return mCreateAeItemStack.invoke(aeStorageRegistry, mcProto);
-                }
-            } catch (Throwable ignored) {}
-        }
-        return null;
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    private static Object withdrawalPacket(boolean fullStack) throws ReflectiveOperationException {
+        // 旧版没有 PICKUP_SINGLE 时不能改用 PICKUP_OR_SET_DOWN，它可能取出一整组。
+        String action = Ae2Withdrawal.action(fullStack);
+        if (ctorPacketMonitorableAction != null && clsMonitorableAction != null)
+            return ctorPacketMonitorableAction.newInstance(Enum.valueOf((Class<Enum>) clsMonitorableAction, action), 0);
+        if (ctorPacketInventoryAction == null || clsInventoryAction == null) return null;
+        Object legacyAction = Enum.valueOf((Class<Enum>) clsInventoryAction, action);
+        return packetInvActionThirdLong ? ctorPacketInventoryAction.newInstance(legacyAction, -1, 0L)
+                : ctorPacketInventoryAction.newInstance(legacyAction, -1, 0);
     }
 
-    /**
-     * 对 AE 终端仓库中的单个候选 {@code IAEItemStack} 进行匹配校验与优先级打分：
-     * <ul>
-     *   <li>数量为 0、已彻底无法用于合成的工具、物品/流体不匹配时一律返回 {@code -1L}；</li>
-     *   <li>普通可堆叠无损伤无 NBT 的常规材料返回最高分 {@code 2_000_000_000L} 以支持快速短路；</li>
-     *   <li>工具或带 NBT 物品返回 {@link ToolSet1710#getToolRetentionScore(ItemStack)}，确保优先提取健康高耐久工具。</li>
-     * </ul>
-     */
-    private static long scoreMatchingAeStack(Object aeStack, ItemKey wanted, int need,
+    private static long scoreMatchingAeStack(ItemStack stack, ItemKey wanted, int need,
             java.util.function.Predicate<ItemStack> permitted) {
-        if (aeStack == null) return -1L;
-        try {
-            Class<?> aeCls = aeStack.getClass();
-            Method mGetStackSize = GtMachineInspector.ReflectionCache.findMethod(aeCls, "getStackSize");
-            Method mGetItemStack = GtMachineInspector.ReflectionCache.findMethod(aeCls, "getItemStack");
-            if (mGetStackSize == null || mGetItemStack == null) return -1L;
-            long qty = ((Number) mGetStackSize.invoke(aeStack)).longValue();
-            if (qty <= 0L) return -1L;
-            ItemStack mcStack = (ItemStack) mGetItemStack.invoke(aeStack);
-            // 剔除空堆及彻底无法完成哪怕 1 次合成的报废/濒碎工具，防止从 AE 抽出不可用废品占格
-            if (mcStack == null || ToolSet1710.isUnusableForCrafting(mcStack)) {
-                return -1L;
-            }
-            if (!ItemKeyAdapter.stackMatches(mcStack, wanted)
-                    || (wanted.isFluid() && ItemKeyAdapter.getContainedFluid(mcStack) == null)) {
-                return -1L;
-            }
-            if (permitted != null && !permitted.test(mcStack)) return -1L;
-            if (wanted.isFluid()) return ItemKeyAdapter.fluidSupplyScore(mcStack, need);
-            // 可堆叠、不可损耗且无 NBT 的普通物资之间完全等价，直接赋予满分以短路后续遍历
-            if (mcStack.getMaxStackSize() > 1 && !mcStack.isItemStackDamageable() && !mcStack.hasTagCompound()) {
-                return 2_000_000_000L;
-            }
-            return ToolSet1710.getToolRetentionScore(mcStack);
-        } catch (Throwable ignored) {
-            return -1L;
-        }
+        if (ToolSet1710.isUnusableForCrafting(stack) || !ItemKeyAdapter.stackMatches(stack, wanted)
+                || (wanted.isFluid() && ItemKeyAdapter.getContainedFluid(stack) == null)
+                || (permitted != null && !permitted.test(stack))) return -1;
+        if (wanted.isFluid()) return ItemKeyAdapter.fluidSupplyScore(stack, need);
+        if (stack.getMaxStackSize() > 1 && !stack.isItemStackDamageable() && !stack.hasTagCompound())
+            return Long.MAX_VALUE;
+        return ToolSet1710.getToolRetentionScore(stack);
     }
 }

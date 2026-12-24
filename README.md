@@ -19,7 +19,7 @@
   - 对 GT 要求精确 NBT 的已登记带标签物品核对标签。自定义工作台配方需有静态产物、可识别的材料和明确布局。工作台工具按库存中可读的剩余耐久估算，执行时仍需核对实际工具。
   - 匠魂熔液订单按可用冶炼炉内的存量计数。焦炉剩余不足一桶的杂酚油需要能部分装液的容器。共墙机器独立进液时，如果无法按整单元分配，会减少同时进料的控制器数量。
   - 排队列表按存档或服务器保存到游戏实例的 `config/gtnhrts/queues/<世界标识>.json`，包含数量、顺序、手选配方和工具升级选择。重进后保留队列，启动时重新核对库存和剩余任务。
-  - AE2 多个终端优先按可读取的网络身份去重。读不到时用相同库存或短时间内仅有少量差异的大库存估算。两个独立网络的库存十分接近时可能被合并，同一网络变化很大时仍可能重复计数。网络繁忙或权限受限时可刷新终端。
+  - [仓储取物与库存同步](docs/storage.md)按背包实收量在多个来源之间续取。AE2 按已核实的网络身份计数。客户端无法确认网络身份时，同种物品保守计一次，其他入口仍可用作备选。切换无线网络后请重新巡查。
   - 运行中可追加独立订单，开启队列后自动衔接。预览和轮到该单时核对材料，执行中按实际库存复核。熔炉按 GTNH 燃烧时间计算，开窗后核对起炉燃料。匠魂冶炼炉需准备燃料，配方树不包含自动制造燃料的步骤。
   - AE2 通过后台打开已绑定的无线终端并等待库存同步来读写物品，需要可用电量、网络覆盖及权限。
   - 结构预览和批量投影支持可解析的 GT5u 控制器及内置的 Railcraft 模板，暂不支持匠魂冶炼炉结构。外壳占位需要核对仓室、线圈及朝向。StructureLib 生存自动建造另需全息投影仪、无线 AE2 和材料，投影入队后仍需确认结构成型。
@@ -137,7 +137,7 @@ gtnhrts/
 | 点击坐标后发生了什么 | [WorldNavUiApi](src/main/java/com/gtnhrts/api/ui/WorldNavUiApi.java) 和 [AiToolExecutor](src/main/java/com/gtnhrts/ai/AiToolExecutor.java) 都调用 `TaskManager.walkTo`。半径为零时走到目标格，有半径时到附近即可。 |
 | 玩家如何找路、沿路移动 | [NavigationEngine](src/main/java/com/gtnhrts/navigation/NavigationEngine.java) 是入口，[AStarPathFinder](src/main/java/com/gtnhrts/navigation/pathing/AStarPathFinder.java) 算路，[PathExecutor](src/main/java/com/gtnhrts/navigation/pathing/PathExecutor.java) 执行每一步。 |
 | 地上的蓝色引路线 | [PathRenderer](src/main/java/com/gtnhrts/navigation/render/PathRenderer.java) 读取当前路线和执行进度，[GuideRibbon](src/main/java/com/gtnhrts/navigation/render/GuideRibbon.java) 负责圆角、线宽、颜色和流光。 |
-| 仓储取料 | [ChestIndexAction](src/main/java/com/gtnhrts/production/execution/actions/ChestIndexAction.java) 建立箱子索引，[StorageFetchAction](src/main/java/com/gtnhrts/production/execution/actions/StorageFetchAction.java) 执行取料。 |
+| 仓储取料 | [ChestIndexAction](src/main/java/com/gtnhrts/production/execution/actions/ChestIndexAction.java) 负责巡查，[DirectFetchAction](src/main/java/com/gtnhrts/production/execution/actions/DirectFetchAction.java) 负责跨仓续取，[StorageFetchAction](src/main/java/com/gtnhrts/production/execution/actions/StorageFetchAction.java) 核对单个来源的转移。 |
 | 生产计划和任务调度 | [用一笔合成订单读懂代码](DEVELOPMENT.md) 介绍各模块和测试入口。[ProductionPlanner](src/main/java/com/gtnhrts/production/recipe/ProductionPlanner.java) 规划生产，[TaskManager](src/main/java/com/gtnhrts/production/execution/TaskManager.java) 管理执行。 |
 | 矿脉预测 | [features/mining](src/main/java/com/gtnhrts/features/mining) 包含预测逻辑，从 `MiningManager` 开始读。 |
 | 蜜蜂、作物、神秘时代和匠魂 | [features](src/main/java/com/gtnhrts/features) 按玩法拆为 `bees`、`crops`、`thaumcraft`；[compat/tinkers](src/main/java/com/gtnhrts/compat/tinkers) 对接匠魂。 |

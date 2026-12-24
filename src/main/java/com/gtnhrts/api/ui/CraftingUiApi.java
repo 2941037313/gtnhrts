@@ -1098,10 +1098,9 @@ public final class CraftingUiApi {
 
     public UiActionResult fetchFromStorage(ItemKey target, int count) {
         if (target == null) return UiActionResult.fail("INVALID_ARG", RtsI18n.zhEn("目标物品不能为空。", "Target item cannot be null."));
-        int qty = Math.max(1, Math.min(2304, count));
-        boolean ok = TaskManager.get().startFetchFromStorage(target, qty);
+        boolean ok = TaskManager.get().startFetchFromStorage(target, count);
         return ok
-                ? UiActionResult.ok(RtsI18n.zhEn("已启动取料: ", "Started fetching: ") + target.displayName + " x" + qty)
+                ? UiActionResult.ok(RtsI18n.zhEn("已启动取料: ", "Started fetching: ") + com.gtnhrts.production.execution.TaskReport.amount(target, count))
                 : UiActionResult.fail("FETCH_FAILED", TaskManager.get().getLastNotice());
     }
 

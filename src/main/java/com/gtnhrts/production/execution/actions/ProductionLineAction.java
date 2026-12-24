@@ -14,6 +14,7 @@ import com.gtnhrts.production.execution.ProductionInventory;
 import com.gtnhrts.production.execution.gui.ContainerSlotAdapter;
 import com.gtnhrts.production.execution.gui.FluidGuiHelper;
 import com.gtnhrts.production.execution.gui.GuiClickDriver;
+import com.gtnhrts.production.execution.gui.ClickReceipts;
 import com.gtnhrts.production.lines.AdaptiveHarvestTracker;
 import com.gtnhrts.production.lines.MachineIoProgress;
 import com.gtnhrts.production.lines.ProductionLine;
@@ -117,6 +118,10 @@ public final class ProductionLineAction implements IExecutionStep {
     private int wirelessWaitTicks;
     private int wirelessRetries;
     private int ae2RepoWaitTicks;
+    private int meWindowTicks;
+    private final Ae2SyncWindow meListing = new Ae2SyncWindow();
+    private final Ae2WindowCache meCache = new Ae2WindowCache();
+    private int meMaxGain;
     private int ae2CooldownTicks;
     private int ae2LastInvCount = -1;
     private int ae2StallTicks;
@@ -451,6 +456,10 @@ public final class ProductionLineAction implements IExecutionStep {
                     return Status.RUNNING;
                 }
                 activePortPos = pb.pos;
+                meWindowTicks = 0;
+                meListing.reset();
+                meCache.reset();
+                ae2LastInvCount = -1;
                 activePortIsAe2 = pb.isAe2()
                         || ProductionLineRecipeBridge.LineExecutionPolicy.isWirelessAe2Port(activePortPos);
                 shadowReconciledThisOpen = false;
@@ -680,6 +689,18 @@ public final class ProductionLineAction implements IExecutionStep {
 
             case HARVEST_TAKE_ITEMS: {
                 Container open = HeadlessContainerHelper.getOpenServerContainer(mc);
+                if ((activePortIsAe2 || ae2LastInvCount >= 0 || UnifiedStorageBridge.isAe2MonitorableContainer(open))
+                        && !meCache.matches(mc, open, activePortPos)) {
+                    StationRegistry.get().invalidateAe2Snapshot(activePortPos);
+                    if (ae2LastInvCount >= 0) throw new ClickReceipts.Hold("产线取货的 ME 窗口已变化，请核对背包");
+                    failureReason = "产线输出终端已变化 @" + activePortPos;
+                    return Status.FAILED;
+                }
+                if (ae2LastInvCount >= 0 && mc.thePlayer.inventory.getItemStack() != null) {
+                    ItemStack held = mc.thePlayer.inventory.getItemStack();
+                    if (held.stackSize != 1 || !ItemKeyAdapter.stackMatches(held, stage.recipe.primaryOutput))
+                        throw new ClickReceipts.Hold("产线 ME 取货的光标物品不符，请核对");
+                }
                 if (pendingMove != null && pendingMove.window() != open) {
                     failureReason = RtsI18n.zhEn("取货时输出箱已关闭 · ", "Output closed during collection · ") + activePortPos;
                     return Status.FAILED;
@@ -711,40 +732,39 @@ public final class ProductionLineAction implements IExecutionStep {
                         ae2CooldownTicks--;
                         return Status.RUNNING;
                     }
-                    updateCollectedDelta(mc);
                     int nowInv = countTargetInPlayerInv(mc);
                     if (ae2LastInvCount >= 0) {
-                        if (nowInv > ae2LastInvCount) {
-                            recordCollected(nowInv - ae2LastInvCount);
-                            ae2StallTicks = 0;
-                        } else {
-                            ae2StallTicks++;
-                            if (ae2StallTicks >= 3) {
-                                phase = Phase.HARVEST_CLOSE;
-                                return Status.RUNNING;
-                            }
-                        }
+                        int gain = nowInv - ae2LastInvCount;
+                        if (gain == 0 && ++ae2StallTicks < Ae2SyncWindow.MAX_TICKS) return Status.RUNNING;
+                        if (gain <= 0 || gain > meMaxGain)
+                            throw new ClickReceipts.Hold("产线 ME 取货未确认或数量不符，停止后续提取");
+                        recordCollected(gain);
                         ae2LastInvCount = -1;
                     }
+                    updateCollectedDelta(mc);
                     if (run.isComplete()) {
                         phase = Phase.HARVEST_CLOSE;
                         return Status.RUNNING;
                     }
-                    List<UnifiedStorageBridge.StoredEntry> aeEntries = UnifiedStorageBridge.readOpenAe2GuiRepo(mc);
-                    if (aeEntries.isEmpty() && ae2RepoWaitTicks < 15) {
-                        ae2RepoWaitTicks++;
-                        return Status.RUNNING;
+                    var snapshot = UnifiedStorageBridge.readAe2Snapshot(mc, open);
+                    if (!meListing.ready(++meWindowTicks, open, snapshot)) {
+                        if (++ae2RepoWaitTicks < Ae2SyncWindow.MAX_TICKS) return Status.RUNNING;
+                        StationRegistry.get().invalidateAe2Snapshot(activePortPos);
+                        failureReason = "未能同步产线 ME 输出库存 @" + activePortPos;
+                        return Status.FAILED;
                     }
+                    var aeEntries = snapshot.entries();
                     if (checkingOutputs || (!shadowReconciledThisOpen && !aeEntries.isEmpty())) {
                         shadowReconciledThisOpen = true;
                         Map<ItemKey, Integer> aeMap = new LinkedHashMap<>();
                         for (UnifiedStorageBridge.StoredEntry se : aeEntries) {
                             ItemKey k = ItemKeyAdapter.fromStack(se.template);
-                            if (k != null) aeMap.merge(k, se.count, Integer::sum);
+                            if (k != null) ItemKey.mergeStock(aeMap, k, se.count);
                             net.minecraftforge.fluids.FluidStack fs = ItemKeyAdapter.getContainedFluid(se.template);
                             if (fs != null && fs.getFluid() != null && fs.amount > 0) {
                                 ItemKey fk = ItemKeyAdapter.fromFluid(fs);
-                                if (fk != null) aeMap.merge(fk, fs.amount * se.count, Integer::sum);
+                                if (fk != null) ItemKey.mergeStock(aeMap, fk,
+                                        (int) Math.min(Integer.MAX_VALUE, (long) fs.amount * se.count));
                             }
                         }
                         if (checkingOutputs) {
@@ -768,7 +788,7 @@ public final class ProductionLineAction implements IExecutionStep {
                         return Status.RUNNING;
                     }
                     int perCellMb = target.isFluid() ? resolveFluidPerContainerMb(match.template) : 1;
-                    int liveUnits = target.isFluid() ? match.count * perCellMb : match.count;
+                    int liveUnits = (int) Math.min(Integer.MAX_VALUE, (long) match.count * perCellMb);
                     int baseline = run.baselineOutputSnapshot.getOrDefault(activePortPos, 0);
                     int clampedNeed = ProductionLineRecipeBridge.LineExecutionPolicy.computeClampableHarvest(
                             line.mode, remNeed, liveUnits, baseline);
@@ -776,16 +796,26 @@ public final class ProductionLineAction implements IExecutionStep {
                         phase = Phase.HARVEST_CLOSE;
                         return Status.RUNNING;
                     }
-                    int itemsNeeded = target.isFluid()
-                            ? Math.max(1, (clampedNeed + perCellMb - 1) / perCellMb)
-                            : clampedNeed;
+                    if (line.mode == ProductionLine.Mode.BLACK_BOX && perCellMb > clampedNeed) {
+                        phase = Phase.HARVEST_CLOSE;
+                        return Status.RUNNING;
+                    }
                     int maxStack = Math.max(1, match.template.getMaxStackSize());
-                    int maxAllowedItems = target.isFluid() ? Math.max(0, clampedNeed / perCellMb) : clampedNeed;
-                    boolean takeStack = itemsNeeded >= maxStack
-                            && (line.mode != ProductionLine.Mode.BLACK_BOX || maxAllowedItems >= maxStack);
-                    ae2LastInvCount = nowInv;
-                    if (UnifiedStorageBridge.tryWithdrawFromOpenAe2Terminal(mc, open, target, takeStack)) {
+                    boolean takeStack = (long) perCellMb * maxStack <= clampedNeed && ProductionInventory.freeSlots(mc) > 0;
+                    if (!takeStack && GuiClickDriver.cursorDestination(open, match.template) == null) {
+                        run.outputBlockedByInventory = true;
+                        phase = Phase.HARVEST_CLOSE;
+                        return Status.RUNNING;
+                    }
+                    ItemStack matchTemplate = match.template;
+                    if (UnifiedStorageBridge.tryWithdrawFromOpenAe2Terminal(mc, open, target, takeStack, clampedNeed,
+                            s -> s.isItemEqual(matchTemplate) && ItemStack.areItemStackTagsEqual(s, matchTemplate))) {
+                        ae2LastInvCount = nowInv;
+                        meMaxGain = (int) Math.min(Integer.MAX_VALUE, (long) perCellMb * (takeStack ? maxStack : 1));
+                        meCache.sent(activePortPos, snapshot);
+                        ae2StallTicks = 0;
                         ae2CooldownTicks = 4;
+                        ae2RepoWaitTicks = 0;
                     } else {
                         phase = Phase.HARVEST_CLOSE;
                     }
@@ -880,7 +910,13 @@ public final class ProductionLineAction implements IExecutionStep {
                         return Status.RUNNING;
                     }
                     if (outputWindow != null) recordCollected(outputWindow.received(countTargetInPlayerInv(mc)));
-                    StationRegistry.get().recordOpenStorageContainer(activePortPos, open);
+                    if (UnifiedStorageBridge.isAe2MonitorableContainer(open)) {
+                        if (!meCache.matches(mc, open, activePortPos)) {
+                            failureReason = "收货结束前 ME 终端发生变化";
+                            return Status.FAILED;
+                        }
+                        if (!meCache.observe(mc, open, activePortPos)) return Status.RUNNING;
+                    } else StationRegistry.get().recordOpenStorageContainer(activePortPos, open);
                     HeadlessContainerHelper.closeServerContainerSafely(mc);
                 }
                 updateCollectedDelta(mc);

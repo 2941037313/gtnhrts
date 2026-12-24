@@ -1,0 +1,31 @@
+package com.gtnhrts.world;
+
+import java.util.Objects;
+
+/** 库存的来源和物理归属。重新读盘、读取渲染缓存都不是一次新的开箱观测。 */
+record StorageObservation(Source source, String tile, BlockPos3 partner, boolean restored) {
+    enum Source { WINDOW, SYNCED, HOLO, TILE, LEGACY }
+
+    // 仅决定显式巡查是否需要再开一次。旧库存仍可用于规划、选路和到箱复核。
+    private static final long INSPECTION_INTERVAL_MS = 60_000L;
+
+    boolean needsInspection(long timestamp, long now) {
+        if (restored || source == Source.HOLO || source == Source.TILE || source == Source.LEGACY) return true;
+        return stale(timestamp, now, INSPECTION_INTERVAL_MS);
+    }
+
+    static boolean stale(long timestamp, long now, long age) {
+        return timestamp <= 0 || timestamp > now || now - timestamp >= age;
+    }
+
+    boolean replaced(String currentTile, BlockPos3 currentPartner) {
+        // v4 及更老的文件没有方块和配对信息，无法仅凭缺少字段断定方块已更换。
+        return (!tile.isEmpty() && !tile.equals(currentTile))
+                || (source != Source.LEGACY && !Objects.equals(partner, currentPartner));
+    }
+
+    /** 没有服务端时间的被动来源不能覆盖已开窗或已直接同步的库存（包括已确认的空箱）。 */
+    boolean acceptsPassive(Source incoming) {
+        return source == Source.TILE || (incoming == Source.HOLO && source == Source.HOLO);
+    }
+}

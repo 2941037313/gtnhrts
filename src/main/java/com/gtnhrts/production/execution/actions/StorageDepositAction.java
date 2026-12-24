@@ -226,6 +226,7 @@ public final class StorageDepositAction implements IExecutionStep {
     private int receiptWait;
     private int postClickSyncWaitTicks;
     private Container aeWindow;
+    private final Ae2WindowCache network = new Ae2WindowCache();
     private final java.util.Set<Integer> rejectedPlayerSlots = new java.util.HashSet<>();
     private final java.util.Set<Integer> directMoveRejectedPlayerSlots = new java.util.HashSet<>();
     /** 是否对 {@code keepForNextStage} 保护集中的同类单件工具去重（默认开启，仅保留耐久最高的 1 把；紧急防烫伤卸载时关闭）。 */
@@ -432,8 +433,10 @@ public final class StorageDepositAction implements IExecutionStep {
 
             case DEPOSITING: {
                 Container open = HeadlessContainerHelper.getOpenServerContainer(mc);
-                if ((aeWindow != null && aeWindow != open) || (StationRegistry.AE2_WIRELESS_POS.equals(chestPos)
+                if ((aeWindow != null && (aeWindow != open || !network.matches(mc, open, chestPos)))
+                        || (StationRegistry.AE2_WIRELESS_POS.equals(chestPos)
                         && !UnifiedStorageBridge.isAe2MonitorableContainer(open))) {
+                    StationRegistry.get().invalidateAe2Snapshot(chestPos);
                     failureReason = com.gtnhrts.client.RtsI18n.zhEn("存入时 AE2 窗口已变化", "AE2 window changed during deposit");
                     return Status.FAILED;
                 }
@@ -710,6 +713,7 @@ public final class StorageDepositAction implements IExecutionStep {
                         directMoveRejectedPlayerSlots.add(bestSlot.slotNumber);
                         return Status.RUNNING;
                     }
+                    if (isAe2Term && !network.prepareDeposit(mc, open, chestPos)) return Status.RUNNING;
                     Slot directDest = isAe2Term ? null : findStorageDest(slots, st);
                     boolean useDirectMove = !isAe2Term && directDest != null
                             && TabbedDepositPolicy.shouldUseDirectSlotMoveForDeposit(
@@ -754,12 +758,19 @@ public final class StorageDepositAction implements IExecutionStep {
 
             case CLOSING: {
                 Container open = HeadlessContainerHelper.getOpenServerContainer(mc);
+                if (aeWindow != null && (open != aeWindow || !network.matches(mc, open, chestPos))) {
+                    StationRegistry.get().invalidateAe2Snapshot(chestPos);
+                    failureReason = com.gtnhrts.client.RtsI18n.zhEn("存仓结束前终端发生变化", "Terminal changed before deposit settled");
+                    return Status.FAILED;
+                }
                 if (open != null) {
                     if (!clicker.isIdle() || !clicker.ensureCursorEmpty(mc, open)) {
                         clicker.tick(mc);
                         return Status.RUNNING;
                     }
-                    if (syncedContainer) {
+                    if (aeWindow != null) {
+                        if (!network.observe(mc, open, chestPos)) return Status.RUNNING;
+                    } else if (syncedContainer) {
                         StationRegistry.get().recordOpenStorageContainer(chestPos, open);
                     }
                     if (depositedCount == 0 && !TabbedDepositPolicy.isBinnieTabbedContainer(open.getClass().getName())

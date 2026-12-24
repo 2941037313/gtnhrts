@@ -452,7 +452,7 @@ public final class GuiClickDriver {
         return false;
     }
 
-    static Slot cursorDestination(Container container, ItemStack held) {
+    public static Slot cursorDestination(Container container, ItemStack held) {
         Slot empty = null;
         for (Object obj : container.inventorySlots) {
             if (!(obj instanceof Slot s) || s.getSlotIndex() < 9 || s.getSlotIndex() >= 36

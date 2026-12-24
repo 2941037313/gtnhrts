@@ -4,6 +4,9 @@ import com.gtnhrts.production.execution.actions.NasaClickReceipt;
 import com.gtnhrts.production.execution.gui.ClickReceipts;
 import com.gtnhrts.production.execution.actions.PortClickReceipt;
 import net.minecraft.client.network.NetHandlerPlayClient;
+import net.minecraft.client.Minecraft;
+import net.minecraft.network.play.server.S30PacketWindowItems;
+import com.gtnhrts.production.execution.gui.ChestWindowSync;
 import net.minecraft.network.Packet;
 import net.minecraft.network.play.client.C0EPacketClickWindow;
 import net.minecraft.network.play.server.S32PacketConfirmTransaction;
@@ -28,6 +31,15 @@ public abstract class MixinNasaClickReceipt {
                     click.func_149543_e(), click.func_149542_h(), click.func_149547_f());
         }
         if (PortClickReceipt.active()) PortClickReceipt.sent(this, click.func_149548_c(), click.func_149547_f());
+    }
+
+    @Inject(method = "handleWindowItems", at = @At("RETURN"), require = 0)
+    private void gtnhrts$chestReceived(S30PacketWindowItems packet, CallbackInfo ci) {
+        if (packet.func_148911_c() <= 0 || packet.func_148910_d() == null) return;
+        Minecraft mc = Minecraft.getMinecraft();
+        if (mc.thePlayer != null && (Object) mc.getNetHandler() == this) {
+            ChestWindowSync.applied(mc.thePlayer.openContainer, packet.func_148911_c(), packet.func_148910_d().length);
+        }
     }
 
     @Inject(method = "handleConfirmTransaction", at = @At("RETURN"))

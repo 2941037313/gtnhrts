@@ -25,10 +25,12 @@ import com.gtnhrts.navigation.NavigationEngine;
 import com.gtnhrts.navigation.api.Goals;
 import com.gtnhrts.navigation.control.InputOverrideHandler;
 import com.gtnhrts.production.execution.actions.Ae2PickBlockFetchAction;
+import com.gtnhrts.production.execution.actions.Ae2WindowCache;
 import com.gtnhrts.production.execution.actions.BlockPlaceAction;
 import com.gtnhrts.production.execution.actions.BlueprintAssemblyAction;
 import com.gtnhrts.production.execution.actions.BlueprintReadAction;
 import com.gtnhrts.production.execution.actions.ChestIndexAction;
+import com.gtnhrts.production.execution.actions.DirectFetchAction;
 import com.gtnhrts.production.execution.actions.IExecutionStep;
 import com.gtnhrts.production.execution.actions.MachineRecoveryHarvestAction;
 import com.gtnhrts.production.execution.actions.MineBlockAction;
@@ -83,7 +85,7 @@ public final class TaskManager {
     private ProductionJob activeJob;
     private ChestIndexAction activeChestIndex;
     private MachineRecoveryHarvestAction activeCleanupOrRecovery;
-    private StorageFetchAction activeDirectFetch;
+    private DirectFetchAction activeDirectFetch;
     private StorageDepositAction activeDirectDeposit;
     private PutItemAction activeDirectPut;
     private WrenchConnectAction activeDirectConnect;
@@ -509,6 +511,8 @@ public final class TaskManager {
     private BlockPos3 lastLookedStoragePos;
     private boolean wasInWorld;
     private boolean wasManualStorageOpen;
+    private final Ae2WindowCache manualMe = new Ae2WindowCache();
+    private net.minecraft.inventory.Container manualWindow;
     /** 冷却时间映射表，防止对无法合成的物品（如虚影投影自身）陷入无限重复的 FindIt / ChestIndex 查找循环。 */
     private final Map<String, Long> lastAutoIndexAttemptMs = new java.util.HashMap<>();
     /** AE2 PacketPickBlock 因缺货未命中后的短暂冷却表，确保立即回退到箱子提取或合成流程。 */
@@ -837,7 +841,6 @@ public final class TaskManager {
         return true;
     }
 
-    /** 直接从附近的抽屉 / 箱子 / AE2 / 木桶中提取已存储的 {@code count} 个 {@code target}。 */
     public boolean terminalBusy() {
         return isAutoControlActive() || hasPausedOrSuspendedJob() || hasPendingReadyProjectionOrDemolition();
     }
@@ -879,22 +882,34 @@ public final class TaskManager {
         return true;
     }
 
+    /** 终端、AI 和开发桥共用同一条取物路径。流体按 mB 计量，固体按件。 */
     public boolean startFetchFromStorage(ItemKey target, int count) {
         Minecraft mc = Minecraft.getMinecraft();
-        if (target == null || count <= 0 || mc == null || mc.thePlayer == null || mc.theWorld == null) return false;
-        BlockPos3 feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
-        BlockPos3 bestPos = StationRegistry.get().findBestStorageFor(target, count, feet);
-        if (bestPos == null) {
-            StationRegistry.get().scanAroundPlayer();
-            bestPos = StationRegistry.get().findBestStorageFor(target, count, feet);
-        }
-        if (bestPos == null) {
-            setNotice(RtsI18n.zhEn("存储中未找到 " + target.displayName, "Not found in storage: " + target.displayName));
+        if (target == null || mc == null || mc.thePlayer == null || mc.theWorld == null) {
+            setNotice(RtsI18n.zhEn("没有有效的取物目标或玩家", "Missing withdrawal target or player"));
             return false;
         }
-        stopAll(false);
-        activeDirectFetch = new StorageFetchAction(bestPos, Collections.singletonMap(target, count));
-        setNotice(RtsI18n.zhEn("正在从存储取料: ", "Fetching from storage: ") + count + "x " + target.displayName);
+        int maximum = DirectFetchAction.maximum(target);
+        if (count <= 0 || count > maximum) {
+            setNotice(RtsI18n.zhEn("取物数量须为 1–", "Request must be between 1 and ") + maximum
+                    + (target.isFluid() ? " mB" : RtsI18n.zhEn(" 件", " items")));
+            return false;
+        }
+        if (terminalBusy() || ClickReceipts.live().owns(mc.thePlayer.openContainer)) {
+            setNotice(RtsI18n.zhEn("有任务正在执行或暂停，请先完成任务", "Finish the active or paused job first"));
+            return false;
+        }
+        if (mc.thePlayer.inventory.getItemStack() != null || HeadlessContainerHelper.isPlayerOwnedWindow(mc)) {
+            setNotice(RtsI18n.zhEn("请先放下光标物品并关闭容器", "Clear the cursor and close the container first"));
+            return false;
+        }
+        var request = new DirectFetchAction(target, count);
+        if (!request.start(mc)) {
+            setNotice(request.getFailureReason());
+            return false;
+        }
+        activeDirectFetch = request;
+        setNotice(RtsI18n.zhEn("正在从存储取料 ", "Fetching from storage ") + TaskReport.amount(target, count));
         return true;
     }
 
@@ -1570,6 +1585,7 @@ public final class TaskManager {
         }
         if (activeDirectFetch != null) {
             activeDirectFetch.cancel(mc);
+            if (notify) sendChat(EnumChatFormatting.YELLOW + activeDirectFetch.getFailureReason());
             activeDirectFetch = null;
         }
         if (activeDirectDeposit != null) {
@@ -1686,13 +1702,11 @@ public final class TaskManager {
             FailureLog.record(mc, type, step.getClass().getSimpleName(), error.getMessage(), error);
             throw error;
         }
-        if (result == IExecutionStep.Status.DONE && step == activeDirectFetch && !activeDirectFetch.requestedMaterial().isEmpty()) {
-            result = activeDirectFetch.incompleteDirectFetch();
-        }
         if (result != IExecutionStep.Status.RUNNING)
             FailureLog.event(type + " " + result + " " + FailureLog.describe(step::diagnosticDetail));
         if (result == IExecutionStep.Status.FAILED) {
             BlockPos3 pos = step instanceof StorageFetchAction fetch ? fetch.getChestPos()
+                    : step instanceof DirectFetchAction direct ? direct.getChestPos()
                     : step instanceof StorageDepositAction deposit ? deposit.getChestPos()
                     : step instanceof StructureLibAutoBuildAction build ? build.getControllerPos()
                     : step instanceof MineBlockAction mine ? mine.getPos() : getHighlightedTarget();
@@ -1721,6 +1735,8 @@ public final class TaskManager {
                 tracedWorld = tracedPlayer = tracedAction = null;
 
                 wasManualStorageOpen = false;
+                manualWindow = null;
+                manualMe.reset();
                 lastLookedStoragePos = null;
                 stopAll(false);
                 heldOrders.clear();
@@ -1764,6 +1780,7 @@ public final class TaskManager {
     }
 
     private void holdForReview(Minecraft mc, String reason) {
+        if (activeDirectFetch != null) reason = activeDirectFetch.progress() + " · " + reason;
         NavigationEngine.get().input().stopAll(mc);
         HeadlessContainerHelper.requestPlayerHandoff(mc);
         FailureLog.record(mc, "物品操作待核对", ClickReceipts.live().detail(), reason);
@@ -1891,11 +1908,14 @@ public final class TaskManager {
 
         // 3c. 若直接取物（FETCH）或多余杂物卸货（DEPOSIT）动作处于活动状态，推进其执行
         if (activeDirectFetch != null) {
-            IExecutionStep.Status fst = tickAction(mc, activeDirectFetch, "取物");
-            setNotice(activeDirectFetch.getStatusText());
-            if (fst == IExecutionStep.Status.DONE || fst == IExecutionStep.Status.FAILED) {
+            var request = activeDirectFetch;
+            IExecutionStep.Status fst = tickAction(mc, request, "取物");
+            if (activeDirectFetch != request) return;
+            if (fst == IExecutionStep.Status.RUNNING) {
+                setNotice(activeDirectFetch.getStatusText());
+            } else {
                 setNotice(fst == IExecutionStep.Status.DONE
-                        ? RtsI18n.zhEn("取料完成", "Fetch complete")
+                        ? RtsI18n.zhEn("取料完成 · ", "Fetch complete · ") + activeDirectFetch.progress()
                         : (RtsI18n.zhEn("取料失败: ", "Fetch failed: ") + activeDirectFetch.getFailureReason()));
                 if (fst == IExecutionStep.Status.FAILED) activeDirectFetch.cancel(mc);
                 activeDirectFetch = null;
@@ -2987,6 +3007,10 @@ public final class TaskManager {
     }
 
     private void trackManualStorageOpen(Minecraft mc) {
+        if (manualWindow != null && manualWindow != mc.thePlayer.openContainer) {
+            manualWindow = null;
+            manualMe.reset();
+        }
         if (!HeadlessContainerHelper.isServerContainerOpen(mc)) {
             if (wasManualStorageOpen) {
                 wasManualStorageOpen = false;
@@ -3020,7 +3044,8 @@ public final class TaskManager {
             if (UnifiedStorageBridge.isAe2MonitorableContainer(open)) {
                 BlockPos3 targetPos = UnifiedStorageBridge.openedTerminal(mc, open, lastLookedStoragePos);
                 if (targetPos != null) {
-                    StationRegistry.get().recordOpenStorageContainer(targetPos, open);
+                    manualWindow = open;
+                    manualMe.observe(mc, open, targetPos);
                     wasManualStorageOpen = true;
                 }
             } else {

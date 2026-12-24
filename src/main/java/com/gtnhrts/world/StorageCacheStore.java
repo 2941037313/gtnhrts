@@ -20,10 +20,10 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 
 /**
- * 按存档/服务器隔离的已读存储容器与 AE2 终端纯客户端本地磁盘持久化缓存。
+ * 按存档/服务器隔离的实体容器本地缓存。AE2 网络和随身背包仅在当前会话内有效。
  *
  * <p>保存在 {@code config/gtnhrts/storage_cache/<worldKey>_d<dim>.dat}。无论是玩家手动打开还是自动化读取过的
- * 每个箱子、抽屉、木桶或 AE2 终端都会以原子方式落盘保存，确保新建任务或重新进服时无需把已读容器重新开一遍。</p>
+ * 每个箱子、抽屉或木桶都会连同观测来源、时间和大箱配对信息一起保存。</p>
  */
 public final class StorageCacheStore {
     private StorageCacheStore() {}
@@ -109,9 +109,16 @@ public final class StorageCacheStore {
                             Map<BlockPos3, Map<ItemKey, Integer>> contents,
                             Map<BlockPos3, Integer> freeSlots,
                             Map<BlockPos3, Long> lastUpdatedMs) {
-        if (worldKey == null || worldKey.isEmpty() || worldKey.contains("gtnhrts-e2e-")) return;
-        File file = cacheFile(worldKey, dimension);
-        saveToFile(file, contents, freeSlots, lastUpdatedMs);
+        save(worldKey, dimension, contents, freeSlots, lastUpdatedMs, null);
+    }
+
+    static boolean save(String worldKey, int dimension,
+                        Map<BlockPos3, Map<ItemKey, Integer>> contents,
+                        Map<BlockPos3, Integer> freeSlots,
+                        Map<BlockPos3, Long> lastUpdatedMs,
+                        Map<BlockPos3, StorageObservation> observations) {
+        if (worldKey == null || worldKey.isEmpty() || worldKey.contains("gtnhrts-e2e-")) return true;
+        return saveToFile(cacheFile(worldKey, dimension), contents, freeSlots, lastUpdatedMs, observations);
     }
 
     /** 向指定文件执行原子化 NBT 序列化写入（包级可见，支持在 Minecraft 之外进行单元测试）。 */
@@ -126,26 +133,46 @@ public final class StorageCacheStore {
                                   Map<BlockPos3, Map<ItemKey, Integer>> contents,
                                   Map<BlockPos3, Integer> freeSlots,
                                   Map<BlockPos3, Long> lastUpdatedMs) {
-        if (file == null) return;
+        saveToFile(file, contents, freeSlots, lastUpdatedMs, null);
+    }
+
+    static boolean saveToFile(File file,
+                              Map<BlockPos3, Map<ItemKey, Integer>> contents,
+                              Map<BlockPos3, Integer> freeSlots,
+                              Map<BlockPos3, Long> lastUpdatedMs,
+                              Map<BlockPos3, StorageObservation> observations) {
+        if (file == null) return false;
         File parent = file.getParentFile();
         if (parent != null && !parent.exists()) {
             parent.mkdirs();
         }
         long nowMs = System.currentTimeMillis();
         NBTTagCompound root = new NBTTagCompound();
-        root.setInteger("v", 4);
+        root.setInteger("v", 5);
         root.setLong("savedAt", nowMs);
         NBTTagList chests = new NBTTagList();
         for (Map.Entry<BlockPos3, Map<ItemKey, Integer>> e : contents.entrySet()) {
             BlockPos3 pos = e.getKey();
-            if (pos == null || WorldStation.isVirtualBackpackPos(pos)) continue;
+            if (pos == null || WorldStation.isZeroWalkVirtualStorage(pos)) continue;
+            int free = freeSlots != null ? freeSlots.getOrDefault(pos, -1) : -1;
+            if (free == 9999) continue;
             NBTTagCompound cTag = new NBTTagCompound();
             cTag.setInteger("x", pos.x);
             cTag.setInteger("y", pos.y);
             cTag.setInteger("z", pos.z);
-            cTag.setInteger("f", freeSlots != null ? freeSlots.getOrDefault(pos, -1) : -1);
+            cTag.setInteger("f", free);
             Long ts = lastUpdatedMs != null ? lastUpdatedMs.get(pos) : null;
-            cTag.setLong("t", (ts != null && ts > 0L) ? ts : nowMs);
+            // 未知时间必须保持未知，不能拿重新保存文件的时间冒充最后一次开箱。
+            cTag.setLong("t", ts != null && ts > 0 && ts <= nowMs ? ts : 0L);
+            StorageObservation state = observations == null ? null : observations.get(pos);
+            if (state != null) {
+                cTag.setString("source", state.source().name());
+                cTag.setString("tile", state.tile());
+                if (state.partner() != null) {
+                    cTag.setInteger("dx", state.partner().x - pos.x);
+                    cTag.setInteger("dz", state.partner().z - pos.z);
+                }
+            }
             NBTTagList items = new NBTTagList();
             Map<ItemKey, Integer> map = e.getValue();
             if (map != null) {
@@ -181,7 +208,7 @@ public final class StorageCacheStore {
             CompressedStreamTools.writeCompressed(root, fos);
         } catch (Throwable t) {
             GtnhRtsMod.LOG.debug("[StorageCacheStore] Failed writing temp cache {}: {}", tmp.getName(), t.toString());
-            return;
+            return false;
         }
         try {
             Files.move(tmp.toPath(), file.toPath(),
@@ -191,8 +218,10 @@ public final class StorageCacheStore {
                 Files.move(tmp.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING);
             } catch (Throwable t) {
                 GtnhRtsMod.LOG.debug("[StorageCacheStore] Failed committing cache {}: {}", file.getName(), t.toString());
+                return false;
             }
         }
+        return true;
     }
 
     public static int load(String worldKey, int dimension,
@@ -205,9 +234,17 @@ public final class StorageCacheStore {
                            Map<BlockPos3, Map<ItemKey, Integer>> contentsOut,
                            Map<BlockPos3, Integer> freeSlotsOut,
                            Map<BlockPos3, Long> lastUpdatedMsOut) {
+        return load(worldKey, dimension, contentsOut, freeSlotsOut, lastUpdatedMsOut, null);
+    }
+
+    static int load(String worldKey, int dimension,
+                    Map<BlockPos3, Map<ItemKey, Integer>> contentsOut,
+                    Map<BlockPos3, Integer> freeSlotsOut,
+                    Map<BlockPos3, Long> lastUpdatedMsOut,
+                    Map<BlockPos3, StorageObservation> observationsOut) {
         if (worldKey == null || worldKey.isEmpty() || worldKey.contains("gtnhrts-e2e-")) return 0;
         File file = cacheFile(worldKey, dimension);
-        int loaded = loadFromFile(file, contentsOut, freeSlotsOut, lastUpdatedMsOut);
+        int loaded = loadFromFile(file, contentsOut, freeSlotsOut, lastUpdatedMsOut, observationsOut);
         if (loaded > 0) {
             GtnhRtsMod.LOG.info("[StorageCacheStore] Loaded {} cached storage container(s) for {} (dim {})",
                     loaded, worldKey, dimension);
@@ -227,12 +264,19 @@ public final class StorageCacheStore {
                                    Map<BlockPos3, Map<ItemKey, Integer>> contentsOut,
                                    Map<BlockPos3, Integer> freeSlotsOut,
                                    Map<BlockPos3, Long> lastUpdatedMsOut) {
+        return loadFromFile(file, contentsOut, freeSlotsOut, lastUpdatedMsOut, null);
+    }
+
+    static int loadFromFile(File file,
+                            Map<BlockPos3, Map<ItemKey, Integer>> contentsOut,
+                            Map<BlockPos3, Integer> freeSlotsOut,
+                            Map<BlockPos3, Long> lastUpdatedMsOut,
+                            Map<BlockPos3, StorageObservation> observationsOut) {
         if (file == null || !file.isFile()) return 0;
         try (FileInputStream fis = new FileInputStream(file)) {
             NBTTagCompound root = CompressedStreamTools.readCompressed(fis);
             if (root == null) return 0;
-            long savedAt = root.getLong("savedAt");
-            if (savedAt <= 0L) savedAt = System.currentTimeMillis();
+            long nowMs = System.currentTimeMillis();
             NBTTagList chests = root.getTagList("chests", Constants.NBT.TAG_COMPOUND);
             // 旧版开大箱会把相邻陷阱箱也存成空占位。只让疑似复制的空记录重新参与索引。
             Map<BlockPos3, Integer> legacySlots = new HashMap<>();
@@ -243,17 +287,35 @@ public final class StorageCacheStore {
                     legacySlots.put(pos, tag.getInteger("f"));
                 }
             }
-            int loaded = 0;
+            // 先完整读取和校验，避免文件损坏时只更新某一半或只留下部分索引。
+            Map<BlockPos3, Entry> pending = new LinkedHashMap<>();
             for (int i = 0; i < chests.tagCount(); i++) {
                 NBTTagCompound cTag = chests.getCompoundTagAt(i);
+                if (!cTag.hasKey("x") || !cTag.hasKey("y") || !cTag.hasKey("z")
+                        || !cTag.hasKey("i", Constants.NBT.TAG_LIST)) continue;
                 BlockPos3 pos = new BlockPos3(cTag.getInteger("x"), cTag.getInteger("y"), cTag.getInteger("z"));
-                if (WorldStation.isVirtualBackpackPos(pos)) continue;
-                int free = cTag.getInteger("f");
-                long chestTs = cTag.hasKey("t") ? cTag.getLong("t") : savedAt;
-                if (chestTs <= 0L) chestTs = savedAt;
+                int free = cTag.hasKey("f") ? cTag.getInteger("f") : -1;
+                if (WorldStation.isZeroWalkVirtualStorage(pos) || free == 9999) continue;
+                long chestTs = cTag.getLong("t");
+                if (chestTs < 0 || chestTs > nowMs) chestTs = 0;
+                StorageObservation.Source source = StorageObservation.Source.LEGACY;
+                if (cTag.hasKey("source")) {
+                    try {
+                        source = StorageObservation.Source.valueOf(cTag.getString("source"));
+                    } catch (IllegalArgumentException unknownSource) {
+                        continue;
+                    }
+                }
+                BlockPos3 partner = null;
+                if (cTag.hasKey("dx") || cTag.hasKey("dz")) {
+                    int dx = cTag.getInteger("dx"), dz = cTag.getInteger("dz");
+                    if (Math.abs((long) dx) + Math.abs((long) dz) != 1) continue;
+                    partner = pos.offset(dx, 0, dz);
+                }
+                StorageObservation state = new StorageObservation(source, cTag.getString("tile"), partner, true);
                 NBTTagList items = cTag.getTagList("i", Constants.NBT.TAG_COMPOUND);
                 if (items.tagCount() == 0 && needsChestRescan(pos, free, legacySlots)) continue;
-                Map<ItemKey, Integer> map = new HashMap<>();
+                Map<ItemKey, Integer> map = new LinkedHashMap<>();
                 for (int j = 0; j < items.tagCount(); j++) {
                     NBTTagCompound iTag = items.getCompoundTagAt(j);
                     String id = iTag.getString("id");
@@ -277,19 +339,33 @@ public final class StorageCacheStore {
                         ItemKey.mergeStock(map, k, count);
                     }
                 }
-                contentsOut.put(pos, new LinkedHashMap<>(map));
-                if (free >= 0 && freeSlotsOut != null) {
-                    freeSlotsOut.put(pos, free);
-                }
-                if (lastUpdatedMsOut != null) {
-                    lastUpdatedMsOut.put(pos, chestTs);
-                }
+                if (items.tagCount() != 0 && map.isEmpty()) continue;
+                pending.put(pos, new Entry(map, free, chestTs, state));
+            }
+            int loaded = 0;
+            for (var entry : pending.entrySet()) {
+                BlockPos3 pos = entry.getKey();
+                Entry value = entry.getValue();
+                BlockPos3 partner = value.state.partner();
+                if (partner != null && !value.matchesPartner(pos, pending.get(partner))) continue;
+                contentsOut.put(pos, value.counts);
+                if (value.free >= 0 && freeSlotsOut != null) freeSlotsOut.put(pos, value.free);
+                if (lastUpdatedMsOut != null) lastUpdatedMsOut.put(pos, value.timestamp);
+                if (observationsOut != null) observationsOut.put(pos, value.state);
                 loaded++;
             }
             return loaded;
         } catch (Throwable t) {
             GtnhRtsMod.LOG.debug("[StorageCacheStore] Failed loading cache {}: {}", file.getName(), t.toString());
             return 0;
+        }
+    }
+
+    private record Entry(Map<ItemKey, Integer> counts, int free, long timestamp, StorageObservation state) {
+        boolean matchesPartner(BlockPos3 pos, Entry other) {
+            return other != null && pos.equals(other.state.partner()) && free == other.free && timestamp == other.timestamp
+                    && state.source() == other.state.source() && state.tile().equals(other.state.tile())
+                    && (counts.isEmpty() || other.counts.isEmpty());
         }
     }
 

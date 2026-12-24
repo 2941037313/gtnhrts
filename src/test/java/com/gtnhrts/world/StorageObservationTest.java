@@ -1,0 +1,234 @@
+package com.gtnhrts.world;
+
+import com.gtnhrts.production.recipe.ItemKey;
+import com.gtnhrts.world.StorageObservation.Source;
+import net.minecraft.nbt.CompressedStreamTools;
+import net.minecraft.nbt.NBTTagCompound;
+import net.minecraft.nbt.NBTTagList;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.io.File;
+import java.io.FileOutputStream;
+import java.util.LinkedHashMap;
+import java.util.Map;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+class StorageObservationTest {
+    private final StationRegistry registry = StationRegistry.get();
+    private final BlockPos3 a = new BlockPos3(14, 64, 2);
+    private final BlockPos3 b = a.offset(1, 0, 0);
+    private final BlockPos3 c = b.offset(1, 0, 0);
+    private final ItemKey iron = ItemKey.of("minecraft:iron_ingot");
+
+    @BeforeEach
+    @AfterEach
+    void reset() {
+        registry.clear();
+        StorageAccessConfig.get().clearMemory();
+    }
+
+    @Test
+    void passiveInventoryNeverReplacesAWindowOrAConfirmedEmptyDoubleChest() {
+        assertTrue(holo(a, b, 45));
+        assertTrue(registry.isStorageCacheOlderThan(a, Long.MAX_VALUE));
+        assertFalse(holo(a, b, 45));
+        assertTrue(registry.needsStorageInspection(a));
+        assertTrue(registry.needsStorageInspection(b));
+
+        registry.cacheStorageSnapshot(b, a, Map.of(iron, 2), 53, System.currentTimeMillis());
+        assertFalse(holo(a, b, 45));
+        assertEquals(Map.of(iron, 2), registry.terminalStock());
+        assertEquals(2, registry.getStoredCountIn(b, iron));
+        assertFalse(registry.needsStorageInspection(a));
+        assertFalse(registry.needsStorageInspection(b));
+
+        registry.cacheStorageSnapshot(b, a, Map.of(), 54, System.currentTimeMillis());
+        assertFalse(holo(a, b, 45));
+        assertTrue(registry.terminalStock().isEmpty());
+        assertEquals(54, registry.getKnownFreeSlots(a));
+        assertEquals(54, registry.getKnownFreeSlots(b));
+    }
+
+    @Test
+    void topologyChangeAndInvalidationClearOnlyTheAffectedPairAndKeepStations() {
+        for (BlockPos3 pos : new BlockPos3[] {a, b, c}) {
+            registry.registerScannedTile(WorldStation.storage(pos, "Chest"), null, a);
+        }
+        registry.cacheStorageSnapshot(a, b, Map.of(iron, 9), 53, 100);
+        registry.cacheStorageSnapshot(c, null, Map.of(iron, 2), 26, 101);
+        registry.cacheStorageSnapshot(b, c, Map.of(iron, 3), 53, 102);
+        assertFalse(registry.hasCachedStorage(a));
+        assertEquals(-1, registry.getKnownFreeSlots(a));
+        assertEquals(Map.of(iron, 3), registry.collectAvailableStock(null));
+        registry.cacheStorageSnapshot(a, null, Map.of(iron, 4), 26, 103);
+        registry.markStorageReadOnlyForDeposit(c);
+        registry.invalidateStorageSnapshot(c);
+        assertFalse(registry.hasCachedStorage(b));
+        assertFalse(registry.hasCachedStorage(c));
+        assertEquals(-1, registry.getKnownFreeSlots(c));
+        assertTrue(registry.isStorageCacheOlderThan(b, Long.MAX_VALUE));
+        assertEquals(Map.of(iron, 4), registry.collectAvailableStock(null));
+        assertEquals(3, registry.getUncachedStorageStations(a).size());
+    }
+
+    @Test
+    void explicitInspectionCanReopenOldInventoryWithoutDiscardingPlanningStock() {
+        registry.registerScannedTile(WorldStation.storage(a, "Chest"), null, a);
+        registry.cacheStorageSnapshot(a, null, Map.of(iron, 7), 26, 1L);
+        assertTrue(registry.hasCachedStorage(a));
+        assertEquals(a, registry.getUncachedStorageStations(a).get(0).pos);
+        assertEquals(7, registry.getStoredCountIn(a, iron));
+        registry.cacheStorageSnapshot(a, null, Map.of(iron, 7), 26, System.currentTimeMillis());
+        assertTrue(registry.getUncachedStorageStations(a).isEmpty());
+        assertTrue(StorageObservation.stale(0, 100, 500));
+        assertTrue(StorageObservation.stale(101, 100, 500));
+        assertFalse(StorageObservation.stale(99, 100, 500));
+    }
+
+    @Test
+    void emptyNativeSyncClearsStockAndCapacityChangesCountAsUpdates() {
+        assertTrue(nativeRead(12, 0));
+        assertFalse(nativeRead(12, 0));
+        assertTrue(nativeRead(12, 1));
+        assertFalse(holo(a, null, 90));
+        assertEquals(12, registry.getStoredCountIn(a, iron));
+        assertTrue(nativeRead(0, 2));
+        assertFalse(holo(a, null, 90));
+        assertTrue(registry.terminalStock().isEmpty());
+        assertEquals(2, registry.getKnownFreeSlots(a));
+        assertFalse(registry.needsStorageInspection(a));
+        assertFalse(new StorageObservation(Source.WINDOW, "Chest", null, false).acceptsPassive(Source.TILE));
+    }
+
+    @Test
+    void diskRestoresOnlyPhysicalInventoriesAndRequiresBothHalves(@TempDir File temp) {
+        File file = new File(temp, "pair.dat");
+        BlockPos3 bag = new BlockPos3(1, WorldStation.VIRTUAL_BACKPACK_Y, 0);
+        var items = Map.of(iron, 9);
+        var slotCounts = Map.of(a, 53, b, 53, c, 9999);
+        var times = Map.of(a, 100L, b, 100L);
+        var records = Map.of(a, new StorageObservation(Source.WINDOW, "Chest", b, false),
+                b, new StorageObservation(Source.WINDOW, "Chest", a, false));
+        assertTrue(StorageCacheStore.saveToFile(file,
+                Map.of(a, items, b, Map.of(), c, items, WorldStation.AE2_WIRELESS_POS, items, bag, items),
+                slotCounts, times, records));
+        var stock = new LinkedHashMap<BlockPos3, Map<ItemKey, Integer>>();
+        var free = new LinkedHashMap<BlockPos3, Integer>();
+        var loadedTimes = new LinkedHashMap<BlockPos3, Long>();
+        var states = new LinkedHashMap<BlockPos3, StorageObservation>();
+        assertEquals(2, StorageCacheStore.loadFromFile(file, stock, free, loadedTimes, states));
+        assertEquals(Map.of(a, items, b, Map.of()), stock);
+        assertEquals(Map.of(a, 53, b, 53), free);
+        assertEquals(times, loadedTimes);
+        assertEquals(b, states.get(a).partner());
+        assertTrue(states.get(a).needsInspection(100, 101));
+        assertFalse(states.get(a).acceptsPassive(Source.HOLO));
+        assertTrue(states.get(a).replaced("Chest", null));
+        assertTrue(states.get(a).replaced("Trapped", b));
+        assertFalse(states.get(a).replaced("Chest", b));
+        assertTrue(StorageCacheStore.saveToFile(file, Map.of(a, items), slotCounts, times, records));
+        assertEquals(0, StorageCacheStore.loadFromFile(file, new LinkedHashMap<>(), null));
+    }
+
+    @Test
+    void v4NetworkRecordsAreSkippedAndSavingCannotAdvanceUnknownTime(@TempDir File temp) throws Exception {
+        File file = new File(temp, "v4.dat");
+        NBTTagCompound root = new NBTTagCompound();
+        root.setInteger("v", 4);
+        root.setLong("savedAt", 1000L);
+        NBTTagList entries = new NBTTagList();
+        for (BlockPos3 pos : new BlockPos3[] {a, b, c, WorldStation.AE2_WIRELESS_POS}) {
+            NBTTagCompound entry = chestTag(pos, pos.equals(c) ? 9999 : 27, 0);
+            if (pos.equals(b)) entry.setLong("t", Long.MAX_VALUE);
+            entries.appendTag(entry);
+        }
+        root.setTag("chests", entries);
+        try (var output = new FileOutputStream(file)) {
+            CompressedStreamTools.writeCompressed(root, output);
+        }
+        var stock = new LinkedHashMap<BlockPos3, Map<ItemKey, Integer>>();
+        var times = new LinkedHashMap<BlockPos3, Long>();
+        var states = new LinkedHashMap<BlockPos3, StorageObservation>();
+        assertEquals(2, StorageCacheStore.loadFromFile(file, stock, null, times, states));
+        assertEquals(Map.of(a, 0L, b, 0L), times);
+        assertTrue(states.get(a).needsInspection(1000, 1001));
+        assertTrue(StorageCacheStore.saveToFile(file, stock, null, times, states));
+        times.clear();
+        assertEquals(2, StorageCacheStore.loadFromFile(file, stock, null, times));
+        assertEquals(Map.of(a, 0L, b, 0L), times);
+    }
+
+    @Test
+    void preV4EmptyMirrorIsReindexedWhileIndependentStockSurvives(@TempDir File temp) throws Exception {
+        File file = new File(temp, "v3.dat");
+        NBTTagCompound root = new NBTTagCompound();
+        root.setInteger("v", 3);
+        NBTTagList entries = new NBTTagList();
+        entries.appendTag(chestTag(a, 53, 19));
+        entries.appendTag(chestTag(b, 53, 0));
+        entries.appendTag(chestTag(c, 27, 0));
+        root.setTag("chests", entries);
+        try (var output = new FileOutputStream(file)) {
+            CompressedStreamTools.writeCompressed(root, output);
+        }
+        var stock = new LinkedHashMap<BlockPos3, Map<ItemKey, Integer>>();
+        var free = new LinkedHashMap<BlockPos3, Integer>();
+        assertEquals(2, StorageCacheStore.loadFromFile(file, stock, free));
+        assertEquals(Map.of(a, Map.of(iron, 19), c, Map.of()), stock);
+        assertEquals(Map.of(a, 53, c, 27), free);
+        StorageCacheStore.saveToFile(file, stock, free);
+        var reloaded = new LinkedHashMap<BlockPos3, Map<ItemKey, Integer>>();
+        var states = new LinkedHashMap<BlockPos3, StorageObservation>();
+        assertEquals(2, StorageCacheStore.loadFromFile(file, reloaded, null, null, states));
+        assertEquals(stock, reloaded);
+        assertEquals(Source.LEGACY, states.get(a).source());
+        assertTrue(states.get(a).needsInspection(0, 1000));
+        assertFalse(states.get(a).acceptsPassive(Source.HOLO));
+        assertEquals(0, StorageCacheStore.load("gtnhrts-e2e-ignored", 0, reloaded, null));
+        assertEquals(stock, reloaded);
+    }
+
+    @Test
+    void oldContentsStayReadableIfTempFileCannotBeWritten(@TempDir File temp) {
+        File file = new File(temp, "cache.dat");
+        var previous = Map.of(a, Map.of(iron, 6));
+        StorageCacheStore.saveToFile(file, previous, null);
+        File tmp = new File(temp, "cache.dat.tmp");
+        assertTrue(tmp.mkdir());
+        assertFalse(StorageCacheStore.saveToFile(file, Map.of(), null, null, null));
+        var reloaded = new LinkedHashMap<BlockPos3, Map<ItemKey, Integer>>();
+        assertEquals(1, StorageCacheStore.loadFromFile(file, reloaded, null));
+        assertEquals(previous, reloaded);
+    }
+
+    private NBTTagCompound chestTag(BlockPos3 pos, int free, int count) {
+        NBTTagCompound entry = new NBTTagCompound();
+        entry.setInteger("x", pos.x);
+        entry.setInteger("y", pos.y);
+        entry.setInteger("z", pos.z);
+        entry.setInteger("f", free);
+        NBTTagList items = new NBTTagList();
+        if (count > 0) {
+            NBTTagCompound item = new NBTTagCompound();
+            item.setString("id", iron.registryId);
+            item.setInteger("c", count);
+            items.appendTag(item);
+        }
+        entry.setTag("i", items);
+        return entry;
+    }
+
+    private boolean holo(BlockPos3 pos, BlockPos3 partner, int amount) {
+        return registry.cacheStorageSnapshot(pos, partner, Map.of(iron, amount), partner == null ? 26 : 53,
+                0, Source.HOLO, "Chest", Map.of());
+    }
+
+    private boolean nativeRead(int amount, int free) {
+        return registry.cacheStorageSnapshot(a, null, amount > 0 ? Map.of(iron, amount) : Map.of(),
+                free, System.currentTimeMillis(), Source.SYNCED, "Drawer", Map.of());
+    }
+}

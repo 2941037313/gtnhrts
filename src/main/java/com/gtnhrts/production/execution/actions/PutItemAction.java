@@ -123,6 +123,7 @@ public final class PutItemAction implements IExecutionStep {
     private int terminalSlot = -1;
     private ItemStack terminalStack;
     private Container aeWindow;
+    private final Ae2WindowCache network = new Ae2WindowCache();
 
     public PutItemAction(BlockPos3 pos, ItemKey item, ItemStack stack, int slot) {
         this(pos, item, stack.stackSize);
@@ -193,7 +194,9 @@ public final class PutItemAction implements IExecutionStep {
             case INSERTING: {
                 Container open = HeadlessContainerHelper.getOpenServerContainer(mc);
                 boolean ae = UnifiedStorageBridge.isAe2MonitorableContainer(open);
-                if ((aeWindow != null && aeWindow != open) || (WorldStation.AE2_WIRELESS_POS.equals(targetPos) && !ae)) {
+                if ((aeWindow != null && (aeWindow != open || !network.matches(mc, open, targetPos)))
+                        || (WorldStation.AE2_WIRELESS_POS.equals(targetPos) && !ae)) {
+                    StationRegistry.get().invalidateAe2Snapshot(targetPos);
                     failureReason = RtsI18n.zhEn("存入时 AE2 窗口已变化", "AE2 window changed during deposit");
                     return Status.FAILED;
                 }
@@ -342,6 +345,7 @@ public final class PutItemAction implements IExecutionStep {
                         phase = Phase.CLOSING;
                         return Status.RUNNING;
                     }
+                    if (!network.prepareDeposit(mc, open, targetPos)) return Status.RUNNING;
                     pendingMovePlayerBefore = countMatchingInPlayerAndCursor(mc, open);
                     pendingMoveRequested = sample.stackSize;
                     pendingMoveSettleTicks = 20;
@@ -421,13 +425,20 @@ public final class PutItemAction implements IExecutionStep {
 
             case CLOSING: {
                 Container open = HeadlessContainerHelper.getOpenServerContainer(mc);
+                if (aeWindow != null && (open != aeWindow || !network.matches(mc, open, targetPos))) {
+                    StationRegistry.get().invalidateAe2Snapshot(targetPos);
+                    failureReason = RtsI18n.zhEn("存仓结束前终端发生变化", "Terminal changed before deposit settled");
+                    return Status.FAILED;
+                }
                 if (open != null) {
                     if (!clicker.isIdle() || !clicker.ensureCursorEmpty(mc, open)) {
                         clicker.tick(mc);
                         return Status.RUNNING;
                     }
                     WorldStation ws = StationRegistry.get().getStationAt(targetPos);
-                    if (ws != null && ws.type == StationType.STORAGE) {
+                    if (aeWindow != null) {
+                        if (!network.observe(mc, open, targetPos)) return Status.RUNNING;
+                    } else if (ws != null && ws.type == StationType.STORAGE) {
                         StationRegistry.get().recordOpenStorageContainer(targetPos, open);
                     }
                     HeadlessContainerHelper.closeServerContainerSafely(mc);
