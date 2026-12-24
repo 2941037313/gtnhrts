@@ -1,6 +1,6 @@
 # P013 · 测试夹具与确定性运行时 — 交接
 
-- 状态：**DONE_WITH_CAVEAT · DONE_PENDING_MERGE**（分支已提交自验，待总控复核合入；不自行合并）
+- 状态：**DONE_WITH_CAVEAT · 已合入本地 `rewrite-v2` @ `4ee2e34`**（包分支 `3a6d4f3`/`354aaf3`；2026-12-24 19:53 总控复核合入；独立 ASCII 镜像 `r2Check --no-daemon` BUILD SUCCESSFUL 31s，**244 PASSED / 0 FAILED** = 纯测试241（含 P013新增5 + 既有 P025后236）+ r2Test3（Scaffold1 + 新McTestKit2）；63个纯测试XML套件 failures/errors/skipped全0，与豆沙自验及定向结果一致，无回归。下方内部签名/caveat 保留，非阻断）
 - 分支 / worktree：`pkg/P013-testkit` @ `.agents/worktrees/P013-testkit`
 - 基线：`rewrite-v2` @ `0d69ce1`（含 P009/P010/P012 等已合入）
 - 执行者：豆沙（dsh-2）
