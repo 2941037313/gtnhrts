@@ -1,6 +1,6 @@
 # P026 · 事件总线、只读状态视图与订阅 — 交接
 
-- 状态：**DONE_PENDING_MERGE**（包分支待提交后自验完成，待总控复核合入 `rewrite-v2`）
+- 状态：**DONE · 已合入本地 `rewrite-v2` @ `3a4d12c`**（包分支 `0ff88a5`/`6d227b4`/`13e652f`；2026-12-24 18:24 山楂自验后合入；整树 `r2Check --no-daemon` BUILD SUCCESSFUL 53s：**144 PASSED / 0 FAILED** = 纯测试 143（既有 121 + P026 22）+ `r2Test` 1）
 - 分支 / worktree：`pkg/P026-events-views` @ `.agents/worktrees/P026-events-views`（从 `rewrite-v2` @ `06e8ace` 独立拉出，不占共享 worktree）
 - 最后更新：2026-12-24 18:24（Asia/Hong_Kong）
 - 执行者：山楂（dsh；原拟分配年糕，但派工后无 worktree/回复，已通知改由山楂接）
