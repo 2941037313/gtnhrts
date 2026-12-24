@@ -1,0 +1,9 @@
+rts.core.ledger.expired=The reservation expired; only its unoccupied amount was released.
+rts.core.ledger.lost=Reserved items were reported lost; no automatic retry was sent.
+rts.core.ledger.rebuilt=The reservation ledger was rebuilt from verified observations.
+rts.core.ledger.loaded-downgraded=Unverified loaded amounts were reset; confirm them again before use.
+rts.core.ledger.inconsistent=Ledger records and observed stock disagree; rebuild is required.
+rts.core.ledger.persist-failed=The ledger change could not be recorded and was not applied.
+rts.core.ledger.claim-released=A pending supply claim was released and is no longer reserved.
+rts.core.ledger.claim-lost=A delivered supply claim was reported lost.
+rts.core.ledger.record-unreadable=The reservation ledger journal could not be read safely.
