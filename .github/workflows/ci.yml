@@ -1,18 +1,24 @@
-name: Build & Test
+name: R2 Gate
 
 on:
   push:
     branches: [ '**' ]
   pull_request:
-    branches: [ main ]
+    branches: [ rewrite-v2, main ]
+
+permissions:
+  contents: read
 
 jobs:
-  build-and-test:
+  r2-gate:
+    name: R2 pure, headless, build and artifact checks
     runs-on: ubuntu-latest
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Set up JDK 17
         uses: actions/setup-java@v5
@@ -29,49 +35,299 @@ jobs:
           sudo apt-get install -y --no-install-recommends fonts-noto-cjk
           fc-cache -f
 
-      - name: Run headless tests & build mod JAR
+      - name: Prepare Gradle wrapper
+        run: chmod +x gradlew
+
+      - name: Run pure tests including ArchUnit
+        run: ./gradlew rtsPureTest --console=plain
+
+      - name: Run headless R2 tests
+        run: ./gradlew r2Test --console=plain
+
+      - name: Run legacy tests and build the mod JAR
+        run: ./gradlew test build --no-daemon --console=plain
+
+      - name: Audit pure-test and production runtime dependencies
         run: |
-          chmod +x gradlew
-          ./gradlew test build --no-daemon
+          mkdir -p build/ci-audit
+          ./gradlew dependencies --configuration rtsPureTestRuntimeClasspath --console=plain | tee build/ci-audit/rtsPureTestRuntimeClasspath.txt
+          ./gradlew dependencies --configuration runtimeClasspath --console=plain | tee build/ci-audit/runtimeClasspath.txt
 
-      - name: Run static architecture & localization checks
+      - name: Static rules, JAR/manifest/mcmod.info, reports and PR diffs
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_REF: ${{ github.head_ref }}
         run: |
-          # Pure client check: fail if src/main/java (outside dev/ and building/topdown/) imports server classes
-          if grep -rnE '^\s*import\s+(net\.minecraft\.server|net\.minecraft\.entity\.player\.EntityPlayerMP|net\.minecraft\.world\.WorldServer)' \
-            src/main/java/com/gtnhrts \
-            --exclude-dir=dev --exclude-dir=topdown; then
-            echo "ERROR: Server-side imports found in pure-client source!"
-            exit 1
-          fi
-
-          # Headless test check: fail if unit tests import MC/LWJGL classes directly
-          if grep -rnE '^\s*import\s+(net\.minecraft\.|org\.lwjgl\.)' src/test/java; then
-            echo "ERROR: Minecraft/LWJGL imports found in headless unit tests!"
-            exit 1
-          fi
-
-          # Localization parity check between en_US.lang and zh_CN.lang
-          python3 - <<'EOF'
+          set -euo pipefail
+          python3 - <<'PY'
+          import fnmatch
+          import json
+          import os
+          import re
+          import subprocess
+          import sys
+          import xml.etree.ElementTree as ET
+          import zipfile
           from pathlib import Path
-          def read_keys(p):
-              keys = set()
-              for line in Path(p).read_text(encoding='utf-8').splitlines():
-                  s = line.strip()
-                  if s and not s.startswith('#') and '=' in s:
-                      keys.add(s.split('=', 1)[0])
-              return keys
-          en = read_keys('src/main/resources/assets/gtnhrts/lang/en_US.lang')
-          zh = read_keys('src/main/resources/assets/gtnhrts/lang/zh_CN.lang')
-          if en != zh:
-              print('Only in en_US:', sorted(en - zh))
-              print('Only in zh_CN:', sorted(zh - en))
-              raise SystemExit(1)
-          print(f'Localization parity OK: {len(en)} keys')
-          EOF
 
-      - name: Upload built JAR
+          root = Path.cwd()
+          errors = []
+          notes = []
+
+          def err(message):
+              errors.append(str(message))
+
+          def check_xml_reports(directory, prefix, label):
+              if not directory.is_dir():
+                  err(f"{label}: missing test report directory {directory.relative_to(root)}")
+                  return []
+              files = sorted(directory.glob("TEST-*.xml"))
+              if not files:
+                  err(f"{label}: no JUnit XML reports")
+                  return []
+              suites = []
+              for path in files:
+                  try:
+                      suite = ET.parse(path).getroot()
+                  except Exception as failure:
+                      err(f"{label}: cannot parse {path.name}: {failure}")
+                      continue
+                  if suite.tag != "testsuite":
+                      err(f"{label}: unexpected XML root {suite.tag} in {path.name}")
+                      continue
+                  name = suite.attrib.get("name", "")
+                  tests = int(suite.attrib.get("tests", "0"))
+                  failures = int(suite.attrib.get("failures", "0"))
+                  errors_count = int(suite.attrib.get("errors", "0"))
+                  skipped = int(suite.attrib.get("skipped", "0"))
+                  if not name.startswith(prefix):
+                      err(f"{label}: report class {name!r} does not start with required prefix {prefix!r}")
+                  if tests < 1:
+                      err(f"{label}: report {name!r} has zero executed tests")
+                  if failures or errors_count or skipped:
+                      err(f"{label}: report {name!r} has failures={failures} errors={errors_count} skipped={skipped}")
+                  suites.append((name, tests))
+              notes.append(f"{label}: {len(files)} XML suites / {sum(t for _, t in suites)} tests")
+              return suites
+
+          pure_suites = check_xml_reports(root / "build/test-results/rtsPureTest", "com.gtnhrts.rts.test.", "rtsPureTest")
+          arch_suites = sorted({name for name, _ in pure_suites if name.startswith("com.gtnhrts.rts.test.arch.")})
+          if len(arch_suites) < 6:
+              err(f"rtsPureTest: expected at least 6 executed arch.* classes, got {len(arch_suites)}: {arch_suites}")
+          else:
+              notes.append(f"arch classes executed: {len(arch_suites)} ({', '.join(n.rsplit('.', 1)[-1] for n in arch_suites)})")
+
+          r2_suites = check_xml_reports(root / "build/test-results/r2Test", "com.gtnhrts.rts.", "r2Test")
+          if not r2_suites:
+              err("r2Test: no R2 test classes were reported")
+          else:
+              notes.append("r2Test report class prefixes: com.gtnhrts.rts.* only")
+
+          # Dependency audit. ArchUnit and its JUnit/SLF4J transitives are allowed only on rtsPureTest.
+          tree_line = re.compile(r"^[|+\\ -]*([A-Za-z0-9_.-]+):([A-Za-z0-9_.-]+):([^\s(]+)")
+
+          def artifacts(path, label):
+              if not path.is_file():
+                  err(f"{label}: missing dependency report {path.relative_to(root)}")
+                  return set()
+              found = set()
+              for line in path.read_text(encoding="utf-8").splitlines():
+                  match = tree_line.match(line)
+                  if match:
+                      found.add(match.groups())
+              if not found:
+                  err(f"{label}: dependency report contains no resolved artifacts")
+              return found
+
+          pure_artifacts = artifacts(root / "build/ci-audit/rtsPureTestRuntimeClasspath.txt", "dependency audit")
+          allowed_pure_groups = (
+              "org.junit", "org.opentest4j", "org.apiguardian", "com.google.code.gson",
+              "com.tngtech.archunit", "org.slf4j",
+          )
+          for group, artifact, version in sorted(pure_artifacts):
+              if not group.startswith(allowed_pure_groups):
+                  err(f"pure-test dependency audit: unexpected runtime artifact {group}:{artifact}:{version}")
+              if "logback" in artifact.lower() or group.startswith("org.slf4j") and artifact != "slf4j-api":
+                  err(f"pure-test dependency audit: forbidden logging binding {group}:{artifact}:{version}")
+              if group == "com.google.code.gson" and version != "2.2.4":
+                  err(f"pure-test dependency audit: Gson must remain 2.2.4, found {version}")
+          gson_versions = sorted({v for g, a, v in pure_artifacts if g == "com.google.code.gson" and a == "gson"})
+          if gson_versions != ["2.2.4"]:
+              err(f"pure-test dependency audit: expected Gson 2.2.4 only, got {gson_versions}")
+          if ("org.junit.jupiter", "junit-jupiter", "5.10.2") not in pure_artifacts:
+              err("pure-test dependency audit: JUnit Jupiter 5.10.2 missing from resolved tree")
+          for required in (
+              ("com.tngtech.archunit", "archunit-junit5", "1.3.0"),
+              ("com.tngtech.archunit", "archunit", "1.3.0"),
+              ("org.slf4j", "slf4j-api", "2.0.12"),
+          ):
+              if required not in pure_artifacts:
+                  err(f"pure-test dependency audit: expected ArchUnit transitive {':'.join(required)} missing")
+          if any("logback" in (g + ":" + a).lower() for g, a, _ in pure_artifacts):
+              err("pure-test dependency audit: logback must not be present")
+          notes.append("pure-test deps: " + ", ".join(sorted(f"{g}:{a}:{v}" for g, a, v in pure_artifacts
+                                                              if g.startswith("com.tngtech.archunit") or g.startswith("org.slf4j"))))
+
+          runtime_artifacts = artifacts(root / "build/ci-audit/runtimeClasspath.txt", "runtime dependency audit")
+          for group, artifact, version in sorted(runtime_artifacts):
+              coord = f"{group}:{artifact}:{version}"
+              if (group.startswith("org.slf4j") or "logback" in (group + ":" + artifact).lower()
+                      or group.startswith("com.tngtech.archunit") or group.startswith("org.junit")
+                      or group.startswith("org.opentest4j")):
+                  err(f"runtime dependency audit: test/logging dependency leaked into production runtimeClasspath: {coord}")
+          notes.append(f"runtime deps scanned: {len(runtime_artifacts)} artifacts, no test/ArchUnit/SLF4J/logback")
+
+          # PR diffs: VERSION immutable; build/deps only on explicitly allowed package branches; old lang and mixins frozen.
+          if os.environ.get("EVENT_NAME", "") == "pull_request":
+              base = os.environ.get("BASE_SHA", "").strip()
+              head_ref = os.environ.get("HEAD_REF", "").strip()
+              if not base:
+                  err("PR diff gate: github.event.pull_request.base.sha is empty; fetch-depth 0 is required")
+              else:
+                  def git(*args):
+                      return subprocess.run(["git", *args], text=True, capture_output=True, check=False)
+                  version_diff = git("diff", "--name-only", f"{base}...HEAD", "--", "VERSION")
+                  if version_diff.returncode != 0:
+                      err(f"PR diff gate: git diff for VERSION failed: {version_diff.stderr.strip()}")
+                  elif version_diff.stdout.strip():
+                      err("PR diff gate: VERSION must not change in a PR: " + version_diff.stdout.strip().replace("\n", ", "))
+                  build_paths = [
+                      "build.gradle.kts", "dependencies.gradle", "gradle.properties",
+                      "settings.gradle.kts", "gradle", "addon.gradle", "repositories.gradle",
+                  ]
+                  build_diff = git("diff", "--name-only", f"{base}...HEAD", "--", *build_paths)
+                  if build_diff.returncode != 0:
+                      err(f"PR diff gate: git diff for build files failed: {build_diff.stderr.strip()}")
+                  elif build_diff.stdout.strip():
+                      allowed_refs = re.compile(r"^pkg/P(?:001|016|148|149|151)-")
+                      if not allowed_refs.match(head_ref):
+                          err("PR diff gate: build/dependency files changed on disallowed head_ref "
+                              f"{head_ref!r}; only ^pkg/P(001|016|148|149|151)- may change them. Files: "
+                              + build_diff.stdout.strip().replace("\n", ", "))
+                      else:
+                          notes.append(f"build/deps PR diff authorized on {head_ref}: "
+                                       + build_diff.stdout.strip().replace("\n", ", "))
+                  frozen_paths = [
+                      "src/main/resources/assets/gtnhrts/lang",
+                      "src/main/resources/mixins.gtnhrts.json",
+                      "src/main/resources/mixins.rtsbuilding_gtnh_early.json",
+                      "src/main/resources/mixins.gtnhrts_late.json",
+                  ]
+                  frozen_diff = git("diff", "--name-only", f"{base}...HEAD", "--", *frozen_paths)
+                  if frozen_diff.returncode != 0:
+                      err(f"PR diff gate: git diff for frozen resources failed: {frozen_diff.stderr.strip()}")
+                  elif frozen_diff.stdout.strip():
+                      err("PR diff gate: legacy lang/mixin resources are frozen: "
+                          + frozen_diff.stdout.strip().replace("\n", ", "))
+              notes.append("PR diff gate checked against base " + base)
+          else:
+              notes.append("PR-only diff rules not applicable to event " + os.environ.get("EVENT_NAME", ""))
+
+          # Single built JAR: contains production classes/forge, never test fixtures or runtime data.
+          all_libs_jars = sorted((root / "build/libs").glob("gtnhrts-*.jar"))
+          # GTNHGradle's build emits auxiliary dev/sources archives alongside the reobfuscated
+          # installable mod JAR. Classifiers are not mod candidates; two unclassified JARs fail.
+          auxiliary_suffixes = ("-sources.jar", "-javadoc.jar", "-dev.jar")
+          jars = [j for j in all_libs_jars if not j.name.endswith(auxiliary_suffixes)]
+          if len(jars) != 1:
+              err(f"JAR gate: expected exactly one mod JAR in build/libs/gtnhrts-*.jar, found {[j.name for j in jars]}"
+                  f" (all archives: {[j.name for j in all_libs_jars]})")
+          else:
+              jar = jars[0]
+              notes.append(f"JAR: {jar.name} ({jar.stat().st_size} bytes); archives={[j.name for j in all_libs_jars]}")
+              with zipfile.ZipFile(jar) as archive:
+                  names = set(archive.namelist())
+                  required = [
+                      "com/gtnhrts/GtnhRtsMod.class",
+                      "com/gtnhrts/rts/api/package-info.class",
+                      "com/gtnhrts/rts/core/package-info.class",
+                      "com/gtnhrts/rts/api/core/TaskId.class",
+                      "com/gtnhrts/rts/core/runtime/TickCounter.class",
+                  ]
+                  for entry in required:
+                      if entry not in names:
+                          err(f"JAR gate: required entry missing {entry}")
+                  forge_classes = sorted(n for n in names if n.startswith("com/gtnhrts/forge/") and n.endswith(".class"))
+                  if not forge_classes:
+                      err("JAR gate: no compiled classes under com/gtnhrts/forge/")
+                  else:
+                      notes.append(f"JAR forge classes: {len(forge_classes)}")
+                  for entry in sorted(names):
+                      if (entry.startswith("com/gtnhrts/rts/test/") or entry.startswith("com/gtnhrts/rts/bench/")
+                              or entry.startswith("org/junit/") or entry.startswith("com/tngtech/")
+                              or entry.startswith("org/slf4j/")):
+                          err(f"JAR gate: forbidden test/fixture/library entry {entry}")
+                      if fnmatch.fnmatch(entry, "*.rtsd") or ".tmp-" in entry:
+                          err(f"JAR gate: transient/data entry leaked {entry}")
+                      if ("gtnhrts-r2.cfg" in entry or entry.startswith("secrets/") or "/secrets/" in entry):
+                          err(f"JAR gate: runtime configuration/secret entry leaked {entry}")
+                  try:
+                      raw_manifest = archive.read("META-INF/MANIFEST.MF").decode("utf-8")
+                      unfolded = []
+                      for line in raw_manifest.splitlines():
+                          if line.startswith(" ") and unfolded:
+                              unfolded[-1] += line[1:]
+                          else:
+                              unfolded.append(line)
+                      attributes = {}
+                      for line in unfolded:
+                          if ":" in line:
+                              key, value = line.split(":", 1)
+                              attributes[key.strip()] = value.strip()
+                      configured = [item.strip() for item in attributes.get("MixinConfigs", "").split(",") if item.strip()]
+                      expected_mixins = ["mixins.gtnhrts.json", "mixins.rtsbuilding_gtnh_early.json"]
+                      expected_mixins += sorted(p.name for p in (root / "src/main/resources").glob("mixins.gtnhrts.rts.*.json"))
+                      missing_mixins = sorted(set(expected_mixins) - set(configured))
+                      extra_mixins = sorted(set(configured) - set(expected_mixins))
+                      if missing_mixins or extra_mixins:
+                          err(f"JAR gate: MixinConfigs mismatch missing={missing_mixins} extra={extra_mixins} actual={configured}")
+                      else:
+                          notes.append("MixinConfigs: " + ",".join(configured))
+                  except KeyError:
+                      err("JAR gate: META-INF/MANIFEST.MF is missing")
+                  try:
+                      mcmod = json.loads(archive.read("mcmod.info").decode("utf-8-sig"))
+                      mods = mcmod["modList"]
+                      ids = [str(item["modid"]) for item in mods]
+                      if any(modid not in ("gtnhrts", "rtsbuilding") for modid in ids):
+                          err(f"JAR gate: unexpected mcmod.info modid set {ids}")
+                      main_entries = [item for item in mods if item.get("modid") == "gtnhrts"]
+                      if len(main_entries) != 1:
+                          err(f"JAR gate: expected exactly one gtnhrts mcmod.info entry, got {len(main_entries)}")
+                      else:
+                          version_file = (root / "VERSION").read_text(encoding="utf-8").strip()
+                          if str(main_entries[0].get("version")) != version_file:
+                              err(f"JAR gate: mcmod.info gtnhrts version {main_entries[0].get('version')!r} != VERSION {version_file!r}")
+                          else:
+                              notes.append(f"mcmod.info modids={ids}; gtnhrts version={version_file}")
+                  except (KeyError, ValueError, TypeError) as failure:
+                      err(f"JAR gate: mcmod.info missing or invalid: {failure}")
+
+          for note in notes:
+              print("[r2-gate] " + note)
+          if errors:
+              print("[r2-gate] FAILED with %d finding(s):" % len(errors), file=sys.stderr)
+              for finding in errors:
+                  print("[r2-gate] ERROR " + finding, file=sys.stderr)
+              sys.exit(1)
+          print("[r2-gate] all report, dependency, PR-diff, JAR, manifest and mcmod.info checks passed")
+          PY
+
+      - name: Upload test reports and dependency audits
+        if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: gtnhrts-mod-jar
+          name: r2-test-reports
+          path: |
+            build/reports/tests
+            build/test-results
+            build/ci-audit
+          if-no-files-found: error
+
+      - name: Upload built mod JAR
+        uses: actions/upload-artifact@v4
+        with:
+          name: gtnhrts-r2-jar
           path: build/libs/gtnhrts-*.jar
           if-no-files-found: error

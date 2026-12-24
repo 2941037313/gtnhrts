@@ -124,6 +124,7 @@ val pureOutputs = listOf(
 dependencies {
     add("rtsPureTestImplementation", "org.junit.jupiter:junit-jupiter:5.10.2")
     add("rtsPureTestImplementation", "com.google.code.gson:gson:2.2.4")
+    add("rtsPureTestImplementation", "com.tngtech.archunit:archunit-junit5:1.3.0")
     add("rtsPureTestRuntimeOnly", "org.junit.platform:junit-platform-launcher:1.10.2")
 }
 pureTest.compileClasspath = files(pureOutputs, configurations["rtsPureTestCompileClasspath"])
