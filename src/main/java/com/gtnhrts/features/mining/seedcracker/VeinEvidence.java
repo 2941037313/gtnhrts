@@ -2,12 +2,22 @@ package com.gtnhrts.features.mining.seedcracker;
 
 import java.util.List;
 
+import com.gtnhrts.features.mining.math.GtnhOreSimMath.PlacementRule;
 import com.gtnhrts.features.mining.math.GtnhOreSimMath.VeinDef;
 import com.gtnhrts.features.mining.seedcracker.SeedObservations.GtnhVeinObs;
 
 /** 用当前维度的矿种和有效高度复核低位候选。分数不能用来打破多个候选的平局。 */
-public record VeinEvidence(int matched, int checked) {
+public record VeinEvidence(int matched, int checked, PlacementRule preferredRule) {
     public static final VeinEvidence NONE = new VeinEvidence(0, 0);
+
+    public VeinEvidence(int matched, int checked) {
+        this(matched, checked, PlacementRule.CURRENT);
+    }
+
+    // 少量观测必须由单一规则解释，避免在两个高度之间逐点挑选巧合。
+    static boolean allowMixed(int checked) {
+        return checked >= GtnhSeedCracker.REVIEW_VEINS;
+    }
 
     public static VeinEvidence check(long seed, List<GtnhVeinObs> samples, List<VeinDef> pool,
                                      int totalWeight, int chance, int attempts) {
@@ -45,12 +55,8 @@ public record VeinEvidence(int matched, int checked) {
 
     static VeinEvidence checkPrepared(long seed, List<GtnhVeinObs> samples, List<VeinDef> pool,
                                       int totalWeight, int chance, int attempts) {
-        if (attempts <= 0) return NONE;
-        int matched = 0;
-        for (var sample : samples) {
-            if (GtnhSeedCrackerMath.matchesGtnhVein(seed, sample, pool, totalWeight, chance, attempts)) matched++;
-        }
-        return new VeinEvidence(matched, samples.size());
+        if (attempts <= 0 || totalWeight <= 0 || samples.isEmpty() || pool.isEmpty()) return NONE;
+        return GtnhSeedCrackerMath.evidence(seed, samples, pool, totalWeight, chance, attempts);
     }
 
     // 搜索和最终复核使用同一条规则，包括地形引起的后续重试。
@@ -60,6 +66,11 @@ public record VeinEvidence(int matched, int checked) {
 
     public boolean supportsSeed() {
         return matched >= requiredMatches(checked);
+    }
+
+    /** 单个巧合不能切换整张地图的预测方式。 */
+    public PlacementRule predictionRule() {
+        return supportsSeed() ? preferredRule : PlacementRule.CURRENT;
     }
 
     public boolean contradictsSeed() {

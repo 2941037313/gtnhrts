@@ -7,6 +7,7 @@ import com.gtnhrts.features.mining.GtnhOreSimulator.PredictedOilField;
 import com.gtnhrts.features.mining.GtnhOreSimulator.TerrainCoverage;
 import com.gtnhrts.features.mining.automation.OreMiningController;
 import com.gtnhrts.features.mining.math.GtnhOreSimMath.OregenMode;
+import com.gtnhrts.features.mining.math.GtnhOreSimMath.PlacementRule;
 import com.gtnhrts.features.mining.math.GtnhOreSimMath.PredictedOre;
 import com.gtnhrts.features.mining.math.GtnhOreSimMath.VeinRoll;
 import com.gtnhrts.features.mining.math.GtnhOreSimMath;
@@ -141,6 +142,11 @@ public final class MiningManager {
         return evidence;
     }
 
+    PlacementRule placementRule(long seed, int dimension) {
+        return hasSeed && activeSeed == seed && currentDimId == dimension
+                ? evidence.predictionRule() : PlacementRule.CURRENT;
+    }
+
     public boolean hasWorldSeed() {
         return hasSeed() && !seedSource.oreOnly();
     }
@@ -247,7 +253,14 @@ public final class MiningManager {
                 }
             }
             beaconRefreshCooldown = 0;
-            if (change == null || change.dimId == currentDimId) evidence = hasSeed ? checkVeins(activeSeed) : VeinEvidence.NONE;
+            if (change == null || change.dimId == currentDimId) {
+                PlacementRule previous = evidence.predictionRule();
+                evidence = hasSeed ? checkVeins(activeSeed) : VeinEvidence.NONE;
+                if (previous != evidence.predictionRule()) {
+                    seedRevision++;
+                    invalidateSimulationCaches();
+                }
+            }
         }
         boolean blocked = hasSeed && seedSource != SeedSource.SINGLEPLAYER
                 && (scanner.getTerrain().conflict() || evidence.contradictsSeed()
@@ -353,6 +366,9 @@ public final class MiningManager {
     /** 区块首次载入或探矿记录变化后，雷达和世界内标记都不能继续使用旧的首次抽取结果。 */
     public VeinRoll resolveVein(World world, int dimId, String dimName, VeinRoll first) {
         long key = GtnhOreSimMath.packChunkPos(first.oreseedX, first.oreseedZ);
+        // 后台搜索只保存当前版首抽，切换规则后连尚未加载的区块也要重新计算放矿位置。
+        PlacementRule rule = placementRule(activeSeed, dimId);
+        if (rule == PlacementRule.LEGACY_XOR) first = GtnhOreSimMath.withPlacement(first, rule);
         TerrainCoverage terrain = GtnhOreSimulator.terrainCoverage(world, first.oreseedX, first.oreseedZ);
         Observation observed = VisualProspectingBridge.getVein(world, dimId, first.oreseedX, first.oreseedZ);
         GtnhVeinObs scan = GtnhOreSimulator.scannedVein(world, dimId, first.oreseedX, first.oreseedZ);
@@ -360,11 +376,12 @@ public final class MiningManager {
         CachedVeinRoll cached = veinRollCache.get(key);
         // 切换语言或重建维度矿脉池时，同一个位置也需要更新显示名。
         if (cached != null && cached.first.oreveinSeed == first.oreveinSeed && cached.first.vein == first.vein
+                && cached.first.placementSeed == first.placementSeed
                 && cached.terrain == terrain && cached.scan == scan && Objects.equals(cached.observed, observed)) {
             return cached.roll;
         }
         VeinRoll roll = GtnhOreSimulator.resolvePlacement(first, GtnhOreSimulator.getDimensionPool(world, dimName),
-                world, observed, scan, terrain);
+                world, observed, scan, terrain, rule);
         if (veinRollCache.size() >= MAX_CACHED_VEIN_ROLLS) veinRollCache.clear();
         veinRollCache.put(key, new CachedVeinRoll(first, roll, terrain, observed, scan));
         return roll;

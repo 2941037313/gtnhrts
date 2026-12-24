@@ -1,6 +1,8 @@
 package com.gtnhrts.features.mining.seedcracker;
 
 import com.gtnhrts.features.mining.math.GtnhOreSimMath;
+import com.gtnhrts.features.mining.math.GtnhOreSimMath.PlacementRule;
+import com.gtnhrts.features.mining.math.PureXstr;
 import com.gtnhrts.features.mining.math.GtnhOreSimMath.VeinDef;
 import com.gtnhrts.features.mining.seedcracker.GtnhSeedCrackerMath.VeinCheck;
 import com.gtnhrts.features.mining.seedcracker.SeedObservations.GtnhVeinObs;
@@ -45,6 +47,54 @@ class VeinEvidenceTest {
 
     private static final VeinDef IRON = new VeinDef("iron", "", 10, 81, 1, 1, 12,
             1, "", 1, 2, "", 2, 3, "", 3, 4, "", 4);
+
+    // 直接按两种放矿公式构造互斥的完整矿带，确保某一规则的后续重抽也不会碰巧吻合。
+    private static List<GtnhVeinObs> mixed(long seed, int legacy, int current) {
+        var points = new ArrayList<GtnhVeinObs>();
+        for (int x = -101; points.size() < legacy + current && x < 200; x += 3) {
+            long cell = GtnhOreSimMath.computeOreVeinSeed(seed, 0, x, -8);
+            int y = IRON.minY + new PureXstr(cell ^ IRON.primaryId).nextInt(IRON.maxY - IRON.minY - 5);
+            var point = new GtnhVeinObs(0, "Overworld", x, -8, "iron", y - 1, y + 7, 75);
+            if (GtnhSeedCrackerMath.veinCheck(seed, point, List.of(IRON), 1, 100, 8,
+                    PlacementRule.CURRENT) == VeinCheck.MATCH) continue;
+            if (points.size() >= legacy) {
+                y = GtnhOreSimMath.rollVeinAttempt(cell, 0, List.of(IRON), 1, x, -8).veinMinY;
+                point = new GtnhVeinObs(0, "Overworld", x, -8, "iron", y - 1, y + 7, 75);
+            }
+            points.add(point);
+        }
+        assertEquals(legacy + current, points.size());
+        return points;
+    }
+
+    @Test
+    void dualPlacementUsesOneVotePerSiteAndRechecksTheSameRuleAfterRecovery() {
+        long seed = 72451830661L;
+        for (int legacy : new int[]{0, 6, 10, 12}) {
+            var samples = mixed(seed, legacy, 12 - legacy);
+            var verifier = GtnhSeedCrackerMath.verifier(samples, List.of(IRON), 1, 100, 8);
+            assertTrue(verifier.test(seed));
+            assertFalse(verifier.test(seed + 1));
+            var evidence = VeinEvidence.check(seed, samples, List.of(IRON), 1, 100, 8);
+            assertEquals(12, evidence.matched());
+            assertEquals(12, evidence.checked());
+            assertEquals(legacy > 6 ? PlacementRule.LEGACY_XOR : PlacementRule.CURRENT, evidence.predictionRule());
+            assertFalse(GtnhSeedCrackerMath.verifier(samples, List.of(IRON), 1, 0, 8).test(seed));
+        }
+    }
+
+    @Test
+    void smallSurveysMustAgreeOnOneRuleAndCannotSwitchFromASingleObservation() {
+        long seed = 95308163L;
+        var samples = mixed(seed, 3, 3);
+        var check = VeinEvidence.check(seed, samples, List.of(IRON), 1, 100, 8);
+        assertEquals(3, check.matched());
+        assertFalse(check.supportsSeed());
+        assertFalse(GtnhSeedCrackerMath.verifier(samples, List.of(IRON), 1, 100, 8).test(seed));
+        assertTrue(GtnhSeedCrackerMath.verifier(samples.subList(0, 3), List.of(IRON), 1, 100, 8).test(seed));
+        assertEquals(PlacementRule.CURRENT,
+                VeinEvidence.check(seed, samples.subList(0, 1), List.of(IRON), 1, 100, 8).predictionRule());
+    }
 
     @Test
     void filtersPhysicallyImpossibleLayersBeforeTheyCanVoteAgainstAnySeed() {

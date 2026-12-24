@@ -27,6 +27,7 @@ import com.gtnhrts.features.crops.CropsNhPlanner;
 import com.gtnhrts.features.mining.GtnhOreSimulator;
 import com.gtnhrts.features.mining.MiningConfig;
 import com.gtnhrts.features.mining.MiningManager;
+import com.gtnhrts.features.mining.math.GtnhOreSimMath.PlacementRule;
 import com.gtnhrts.features.mining.seedcracker.GtnhSeedCracker;
 import com.gtnhrts.features.mining.seedcracker.GtnhSeedCrackerMath;
 import com.gtnhrts.features.mining.seedcracker.SeedObservations;
@@ -1542,6 +1543,9 @@ final class LiquidCommanderPages {
         String info = terrainLabel(st);
         if (st.evidence.checked() > 0) {
             info += RtsI18n.zhEn(" · 矿脉吻合 ", " · Vein matches ") + st.evidence.matched() + "/" + st.evidence.checked();
+            if (st.evidence.predictionRule() == PlacementRule.LEGACY_XOR) {
+                info += RtsI18n.zhEn(" · 兼容放矿", " · Legacy placement");
+            }
         }
         info += st.predictionBlocked ? RtsI18n.zhEn(" · 请核对种子并重扫", " · Verify seed and rescan")
                 : st.seedSource.oreOnly()

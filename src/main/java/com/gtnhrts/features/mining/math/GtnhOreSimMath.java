@@ -16,6 +16,15 @@ public final class GtnhOreSimMath {
         AXIS_SYMMETRICAL
     }
 
+    /** 两种规则共用矿种抽取。放矿种子决定高度、边界和后续每块矿石的位置。 */
+    public enum PlacementRule {
+        CURRENT, LEGACY_XOR;
+
+        public long seed(long oreveinSeed, long attemptHash, int primaryId) {
+            return this == LEGACY_XOR ? oreveinSeed ^ primaryId : PureFnv1a64.hashStep(attemptHash, primaryId);
+        }
+    }
+
     public enum OreRole {
         PRIMARY,
         SECONDARY,
@@ -216,6 +225,11 @@ public final class GtnhOreSimMath {
      */
     public static VeinRoll rollVeinAttempt(long oreveinSeed, int attempt, List<VeinDef> dimVeins,
                                            int totalWeight, int oreseedX, int oreseedZ) {
+        return rollVeinAttempt(oreveinSeed, attempt, dimVeins, totalWeight, oreseedX, oreseedZ, PlacementRule.CURRENT);
+    }
+
+    public static VeinRoll rollVeinAttempt(long oreveinSeed, int attempt, List<VeinDef> dimVeins,
+                                          int totalWeight, int oreseedX, int oreseedZ, PlacementRule rule) {
         if (dimVeins == null || dimVeins.isEmpty() || totalWeight <= 0) {
             return null;
         }
@@ -229,7 +243,20 @@ public final class GtnhOreSimMath {
             return null;
         }
 
-        long placementSeed = PureFnv1a64.hashStep(h, layer.primaryId);
+        long placementSeed = rule.seed(oreveinSeed, h, layer.primaryId);
+        return place(oreveinSeed, attempt, oreseedX, oreseedZ, layer, placementSeed, veinRng);
+    }
+
+    /** 后台首抽快照可以跨规则复用矿种，但不能复用放矿坐标。 */
+    public static VeinRoll withPlacement(VeinRoll roll, PlacementRule rule) {
+        long h = PureFnv1a64.hashStep(PureFnv1a64.hashStep(PureFnv1a64.initialState(), roll.oreveinSeed), roll.attempt);
+        long seed = rule.seed(roll.oreveinSeed, h, roll.vein.primaryId);
+        if (seed == roll.placementSeed) return roll;
+        return place(roll.oreveinSeed, roll.attempt, roll.oreseedX, roll.oreseedZ, roll.vein, seed, new PureXstr(seed));
+    }
+
+    private static VeinRoll place(long oreveinSeed, int attempt, int oreseedX, int oreseedZ, VeinDef layer,
+                                  long placementSeed, PureXstr veinRng) {
         veinRng.setSeed(placementSeed);
 
         int yRange = Math.max(1, layer.maxY - layer.minY - 5);

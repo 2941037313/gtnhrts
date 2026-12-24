@@ -376,15 +376,18 @@ public final class GtnhSeedCracker {
     private void reportMismatch(Search run, long seed, List<GtnhVeinObs> samples, DimensionVeinPool pool) {
         var checks = new LinkedHashMap<GtnhVeinObs, VeinCheck>();
         int matched = 0, early = 0, empty = 0, wrongOre = 0, wrongY = 0;
+        var requiredRule = VeinEvidence.allowMixed(samples.size()) ? null
+                : VeinEvidence.checkPrepared(seed, samples, pool.veins, pool.totalWeight,
+                        pool.oreVeinChance, run.attempts).preferredRule();
         for (var sample : samples) {
             VeinCheck check = GtnhSeedCrackerMath.veinCheck(seed, sample, pool.veins, pool.totalWeight,
-                    pool.oreVeinChance, run.attempts);
+                    pool.oreVeinChance, run.attempts, requiredRule);
             checks.put(sample, check);
             switch (check) {
                 case MATCH -> {
                     matched++;
-                    if (GtnhSeedCrackerMath.matchesGtnhVein(seed, sample, pool.veins, pool.totalWeight,
-                            pool.oreVeinChance, Math.min(2, run.attempts))) early++;
+                    if (GtnhSeedCrackerMath.veinCheck(seed, sample, pool.veins, pool.totalWeight,
+                            pool.oreVeinChance, Math.min(2, run.attempts), requiredRule) == VeinCheck.MATCH) early++;
                 }
                 case NO_VEIN -> empty++;
                 case WRONG_ORE -> wrongOre++;

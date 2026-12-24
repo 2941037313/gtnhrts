@@ -1,5 +1,6 @@
 package com.gtnhrts.features.mining.seedcracker;
 
+import com.gtnhrts.features.mining.math.GtnhOreSimMath.PlacementRule;
 import com.gtnhrts.features.mining.math.GtnhOreSimMath.VeinDef;
 import com.gtnhrts.features.mining.math.GtnhOreSimMath.VeinRoll;
 import com.gtnhrts.features.mining.math.GtnhOreSimMath;
@@ -350,6 +351,12 @@ public final class GtnhSeedCrackerMath {
 
     static VeinCheck veinCheck(long s48, GtnhVeinObs obs, List<VeinDef> dimVeins,
                                int totalWeight, int oreVeinChance, int maxAttempts) {
+        return veinCheck(s48, obs, dimVeins, totalWeight, oreVeinChance, maxAttempts, null);
+    }
+
+    /** 单矿点允许两种放矿方式。小样本诊断指定整组观测选出的同一种规则。 */
+    static VeinCheck veinCheck(long s48, GtnhVeinObs obs, List<VeinDef> dimVeins,
+                               int totalWeight, int oreVeinChance, int maxAttempts, PlacementRule requiredRule) {
         long oreveinSeed = GtnhOreSimMath.computeOreVeinSeed(s48, obs.dimId, obs.oreseedX, obs.oreseedZ);
         if (!GtnhOreSimMath.rollChancePasses(oreveinSeed, oreVeinChance)) {
             return VeinCheck.NO_VEIN;
@@ -362,7 +369,13 @@ public final class GtnhSeedCrackerMath {
             if (!roll.vein.internalName.equals(obs.veinInternalName)) {
                 continue;
             }
-            if (coversLayer(roll.veinMinY, obs.observedMinY, obs.observedMaxY)) {
+            if (requiredRule != PlacementRule.LEGACY_XOR
+                    && coversLayer(roll.veinMinY, obs.observedMinY, obs.observedMaxY)) {
+                return VeinCheck.MATCH;
+            }
+            if (requiredRule != PlacementRule.CURRENT && coversLayer(
+                    GtnhOreSimMath.withPlacement(roll, PlacementRule.LEGACY_XOR).veinMinY,
+                    obs.observedMinY, obs.observedMaxY)) {
                 return VeinCheck.MATCH;
             }
             reason = VeinCheck.WRONG_HEIGHT;
@@ -770,6 +783,10 @@ public final class GtnhSeedCrackerMath {
         }
     }
 
+    private record Attempts(int current, int legacy) {
+        static final Attempts MISS = new Attempts(-1, -1);
+    }
+
     /** 将矿种对应的累计权重区间和矿点坐标预先算好，供多个结构候选复用。 */
     private static final class CompiledVeinObs {
         final long coordXor;
@@ -793,26 +810,34 @@ public final class GtnhSeedCrackerMath {
             this.obsMaxY = obsMaxY;
         }
 
-        int matchingAttempt(long s48, int totalWeight, int oreVeinChance, int maxAttempts) {
+        Attempts matchingAttempts(long s48, int totalWeight, int oreVeinChance, int maxAttempts) {
             long oreveinSeed = (s48 << 16) ^ coordXor;
             if (xstrFirstInt(oreveinSeed, 100) >= oreVeinChance) {
-                return -1;
+                return Attempts.MISS;
             }
             long hBase = PureFnv1a64.hashStep(
                     PureFnv1a64.INITIAL_STATE, oreveinSeed);
+            int legacy = -1;
+            boolean triedLegacy = false;
             for (int attempt = 0; attempt < maxAttempts; attempt++) {
                 long h = PureFnv1a64.hashStep(hBase, attempt);
                 int r = xstrFirstInt(h, totalWeight);
                 if (r < weightStart || r >= weightEnd) {
                     continue;
                 }
-                long placementSeed = PureFnv1a64.hashStep(h, primaryId);
+                // XOR 放矿只取决于矿脉区块和主矿材料，同一矿种重抽时高度不变。
+                if (!triedLegacy) {
+                    triedLegacy = true;
+                    long xor = PlacementRule.LEGACY_XOR.seed(oreveinSeed, h, primaryId);
+                    if (coversLayer(layerMinY + xstrFirstInt(xor, yRange), obsMinY, obsMaxY)) legacy = attempt;
+                }
+                long placementSeed = PlacementRule.CURRENT.seed(oreveinSeed, h, primaryId);
                 int veinMinY = layerMinY + xstrFirstInt(placementSeed, yRange);
                 if (coversLayer(veinMinY, obsMinY, obsMaxY)) {
-                    return attempt;
+                    return new Attempts(attempt, legacy);
                 }
             }
-            return -1;
+            return legacy < 0 ? Attempts.MISS : new Attempts(-1, legacy);
         }
     }
 
@@ -858,6 +883,48 @@ public final class GtnhSeedCrackerMath {
         return out.toArray(new CompiledVeinObs[0]);
     }
 
+    private record VeinScore(VeinEvidence evidence, boolean strict) {}
+
+    /** 搜索和应用种子时使用相同的计数。每个矿点只投一票，规则偏好只决定未扫描区域如何预测。 */
+    private static VeinScore score(long seed, CompiledVeinObs[] checks, int weight, int chance, int attempts,
+                                   int checked, int allowedMisses) {
+        int current = 0, legacy = 0, matched = 0, early = 0, currentEarly = 0, legacyEarly = 0;
+        int misses = checked - checks.length;
+        for (var check : checks) {
+            Attempts hits = check.matchingAttempts(seed, weight, chance, attempts);
+            if (hits == Attempts.MISS) {
+                if (++misses > allowedMisses) return null;
+                continue;
+            }
+            matched++;
+            boolean first = hits.current >= 0 && hits.current <= 1;
+            boolean firstLegacy = hits.legacy >= 0 && hits.legacy <= 1;
+            if (hits.current >= 0) current++;
+            if (hits.legacy >= 0) legacy++;
+            if (first) currentEarly++;
+            if (firstLegacy) legacyEarly++;
+            if (first || firstLegacy) early++;
+        }
+        boolean mixed = VeinEvidence.allowMixed(checked);
+        boolean preferLegacy = legacy > current;
+        if (!mixed) {
+            // 即便两种规则都达到总数门槛，也必须由同一规则独立满足前两次放矿的要求。
+            int required = VeinEvidence.requiredMatches(checked);
+            boolean currentOk = current >= required && (current == checked || currentEarly * 10 >= checked * 4);
+            boolean legacyOk = legacy >= required && (legacy == checked || legacyEarly * 10 >= checked * 4);
+            if (currentOk != legacyOk) preferLegacy = legacyOk;
+            matched = preferLegacy ? legacy : current;
+            early = preferLegacy ? legacyEarly : currentEarly;
+        }
+        var evidence = new VeinEvidence(matched, checked, preferLegacy ? PlacementRule.LEGACY_XOR : PlacementRule.CURRENT);
+        return new VeinScore(evidence, matched == checked || early * 10 >= checked * 4);
+    }
+
+    static VeinEvidence evidence(long seed, List<GtnhVeinObs> samples, List<VeinDef> pool, int weight,
+                                 int chance, int attempts) {
+        return score(seed, compileVeins(samples, pool), weight, chance, attempts, samples.size(), samples.size()).evidence;
+    }
+
     /** 只返回通过或不通过。矿点不足时保留结构候选，交给群系或最终现场核验。 */
     static LongPredicate verifier(List<GtnhVeinObs> samples, List<VeinDef> pool, int weight, int chance, int attempts) {
         return verifier(samples, pool, weight, chance, attempts, null);
@@ -869,17 +936,10 @@ public final class GtnhSeedCrackerMath {
         if (checks.length < 2 || weight <= 0 || attempts <= 0) return seed -> true;
         int allowedMisses = checks.length - VeinEvidence.requiredMatches(checks.length);
         return seed -> {
-            int misses = 0, early = 0;
-            for (var check : checks) {
-                int attempt = check.matchingAttempt(seed, weight, chance, attempts);
-                if (attempt < 0) {
-                    if (++misses > allowedMisses) return false;
-                } else if (attempt <= 1) {
-                    early++;
-                }
-            }
+            VeinScore result = score(seed, checks, weight, chance, attempts, checks.length, allowedMisses);
+            if (result == null || !result.evidence.supportsSeed()) return false;
             // 弱匹配不能占用正式候选名额，否则小样本下真解可能被提前截断。
-            if (misses == 0 || early * 10 >= checks.length * 4) return true;
+            if (result.strict) return true;
             if (lateMatch != null) lateMatch.accept(seed);
             return false;
         };
