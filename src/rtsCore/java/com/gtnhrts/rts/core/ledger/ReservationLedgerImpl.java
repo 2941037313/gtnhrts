@@ -72,8 +72,7 @@ public final class ReservationLedgerImpl implements ReservationLedger {
             }
             for (String line : lines) {
                 lineNumber++;
-                LedgerRecords.Parsed parsed = LedgerRecords.parse(line);
-                if (parsed != null) {
+                for (LedgerRecords.Parsed parsed : LedgerRecords.parseAll(line)) {
                     store.applyReplay(parsed);
                 }
             }
@@ -141,13 +140,11 @@ public final class ReservationLedgerImpl implements ReservationLedger {
                                 "rts.core.ledger.observation-missing");
                     }
                     long alreadyReserved = working.slotLockedRemaining(slot);
-                    long needed;
-                    try {
-                        needed = Math.addExact(alreadyReserved, amount);
-                    } catch (ArithmeticException overflow) {
-                        throw denied(LedgerCodes.INSUFFICIENT, "rts.core.ledger.insufficient");
+                    if (alreadyReserved > observedSlot) {
+                        working.inconsistent = true;
+                        throw denied(LedgerCodes.INCONSISTENT, LedgerCodes.KEY_INCONSISTENT);
                     }
-                    if (needed > observedSlot) {
+                    if (amount > observedSlot - alreadyReserved) {
                         throw denied(LedgerCodes.INSUFFICIENT, "rts.core.ledger.insufficient");
                     }
                 }
@@ -477,18 +474,25 @@ public final class ReservationLedgerImpl implements ReservationLedger {
         ReservationStore working = store.copy();
         working.attempts.put(snapshot.id(), snapshot);
         int duplicates = 0;
-        if (snapshot.confidence() == Confidence.CONFIRMED
-                || snapshot.confidence() == Confidence.OBSERVED) {
-            LinkedHashMap<SlotRef, StorageEntry> normalized = new LinkedHashMap<>();
-            for (StorageEntry entry : snapshot.entries()) {
-                if (entry.confidence() != Confidence.CONFIRMED
-                        && entry.confidence() != Confidence.OBSERVED) {
-                    continue;
-                }
-                if (normalized.put(entry.slot(), entry) != null) {
-                    duplicates++;
-                }
+        LinkedHashMap<SlotRef, StorageEntry> normalized = new LinkedHashMap<>();
+        for (StorageEntry entry : snapshot.entries()) {
+            if (entry.confidence() != Confidence.CONFIRMED
+                    && entry.confidence() != Confidence.OBSERVED) {
+                continue;
             }
+            if (normalized.put(entry.slot(), entry) != null) {
+                duplicates++;
+            }
+        }
+        boolean overwriteUsable = false;
+        if (snapshot.confidence() == Confidence.CONFIRMED && snapshot.entries().isEmpty()) {
+            overwriteUsable = true;
+        } else if (!normalized.isEmpty()
+                && (snapshot.confidence() == Confidence.CONFIRMED
+                        || snapshot.confidence() == Confidence.OBSERVED)) {
+            overwriteUsable = true;
+        }
+        if (overwriteUsable) {
             StorageSnapshot usableSnapshot = new StorageSnapshot(snapshot.id(),
                     snapshot.observedAt(), snapshot.revision(), snapshot.source(),
                     snapshot.confidence(), List.copyOf(normalized.values()),
@@ -496,7 +500,7 @@ public final class ReservationLedgerImpl implements ReservationLedger {
             working.usable.put(snapshot.id(), usableSnapshot);
         }
         store = working;
-        if (duplicates > 0) {
+        if (duplicates > 0 && overwriteUsable) {
             audit.emit(LedgerCodes.INCONSISTENT, LedgerCodes.KEY_INCONSISTENT, Severity.WARN,
                     Map.of("storageId", snapshot.id().value(),
                             "duplicates", Integer.toString(duplicates)));
@@ -510,10 +514,22 @@ public final class ReservationLedgerImpl implements ReservationLedger {
         List<String> logs = new ArrayList<>();
         List<Notice> notices = new ArrayList<>();
         try {
-            prepare(working, tick, logs, notices);
+            List<Reservation> expired = new ArrayList<>();
+            working.expire(tick, expired, notices);
+            List<SupplyClaim> released = new ArrayList<>();
+            try {
+                working.sweepClaims(tasks, tick, released, notices);
+            } catch (RuntimeException failure) {
+                audit.emit(LedgerCodes.CLAIM_INVALID, LedgerCodes.KEY_INCONSISTENT,
+                        Severity.ERROR, Map.of("lookup", "claim-sweep"));
+                if (failure instanceof ReservationDeniedException deniedFailure) {
+                    throw deniedFailure;
+                }
+                throw denied(LedgerCodes.CLAIM_INVALID, LedgerCodes.KEY_INCONSISTENT);
+            }
             working.downgradeLoaded(tick, notices);
             working.recomputeConsistency(resolver, notices);
-            commit(working, logs, notices);
+            commit(working, tick, logs, notices);
         } catch (ReservationDeniedException failure) {
             if (working.inconsistent) {
                 store.inconsistent = true;
@@ -538,7 +554,7 @@ public final class ReservationLedgerImpl implements ReservationLedger {
         try {
             prepare(working, tick, logs, notices);
             R result = body.run(working, logs, notices);
-            commit(working, logs, notices);
+            commit(working, tick, logs, notices);
             return result;
         } catch (ReservationDeniedException failure) {
             if (working.inconsistent) {
@@ -559,8 +575,12 @@ public final class ReservationLedgerImpl implements ReservationLedger {
         try {
             working.sweepClaims(tasks, tick, releasedClaims, notices);
         } catch (ReservationDeniedException failure) {
+            audit.emit(LedgerCodes.CLAIM_INVALID, LedgerCodes.KEY_INCONSISTENT,
+                    Severity.ERROR, Map.of("lookup", "claim-sweep"));
             throw failure;
         } catch (RuntimeException failure) {
+            audit.emit(LedgerCodes.CLAIM_INVALID, LedgerCodes.KEY_INCONSISTENT,
+                    Severity.ERROR, Map.of("lookup", "claim-sweep"));
             throw denied(LedgerCodes.CLAIM_INVALID, LedgerCodes.KEY_INCONSISTENT);
         }
         for (SupplyClaim claim : releasedClaims) {
@@ -568,9 +588,12 @@ public final class ReservationLedgerImpl implements ReservationLedger {
         }
     }
 
-    private void commit(ReservationStore working, List<String> logs, List<Notice> notices) {
+    private void commit(ReservationStore working, long tick, List<String> logs,
+            List<Notice> notices) {
         try {
-            for (String line : logs) {
+            if (!logs.isEmpty()) {
+                String line = logs.size() == 1 ? logs.get(0)
+                        : LedgerRecords.encodeBatch(tick, logs);
                 log.append(scope, line);
             }
         } catch (RuntimeException failure) {
@@ -597,10 +620,14 @@ public final class ReservationLedgerImpl implements ReservationLedger {
             exists = tasks.exists(taskId);
             taskScope = tasks.scopeOf(taskId);
         } catch (RuntimeException failure) {
+            audit.emit(LedgerCodes.NOT_FOUND, LedgerCodes.KEY_INCONSISTENT, Severity.ERROR,
+                    Map.of("lookup", "task"));
             throw denied(LedgerCodes.NOT_FOUND, "rts.core.ledger.task-missing");
         }
         if (!exists || taskScope == null || taskScope.isEmpty()
                 || !scope.equals(taskScope.get())) {
+            audit.emit(LedgerCodes.NOT_FOUND, LedgerCodes.KEY_INCONSISTENT, Severity.ERROR,
+                    Map.of("lookup", "task"));
             throw denied(LedgerCodes.NOT_FOUND, "rts.core.ledger.task-missing");
         }
     }
@@ -622,14 +649,20 @@ public final class ReservationLedgerImpl implements ReservationLedger {
             parentState = tasks.state(parentTaskId);
             childState = tasks.state(childTaskId);
         } catch (RuntimeException failure) {
+            audit.emit(LedgerCodes.CLAIM_INVALID, LedgerCodes.KEY_INCONSISTENT, Severity.ERROR,
+                    Map.of("lookup", "claim-task"));
             throw denied(LedgerCodes.CLAIM_INVALID, "rts.core.ledger.claim-invalid");
         }
         if (!parentExists || !childExists) {
+            audit.emit(LedgerCodes.NOT_FOUND, LedgerCodes.KEY_INCONSISTENT, Severity.ERROR,
+                    Map.of("lookup", "claim-task"));
             throw denied(LedgerCodes.NOT_FOUND, "rts.core.ledger.task-missing");
         }
         if (parentScope == null || childScope == null || parentScope.isEmpty()
                 || childScope.isEmpty() || !scope.equals(parentScope.get())
                 || !scope.equals(childScope.get())) {
+            audit.emit(LedgerCodes.CLAIM_INVALID, LedgerCodes.KEY_INCONSISTENT, Severity.ERROR,
+                    Map.of("lookup", "claim-scope"));
             throw denied(LedgerCodes.CLAIM_INVALID, "rts.core.ledger.claim-invalid");
         }
         if (!direct) {

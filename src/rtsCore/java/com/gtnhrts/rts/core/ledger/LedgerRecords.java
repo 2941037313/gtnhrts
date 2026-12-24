@@ -16,8 +16,10 @@ import com.gtnhrts.rts.api.resource.ItemKey;
 import com.gtnhrts.rts.api.resource.ResourceKey;
 import com.gtnhrts.rts.api.storage.SlotRef;
 import com.gtnhrts.rts.api.storage.StorageId;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
@@ -37,6 +39,7 @@ public final class LedgerRecords {
     public static final String CLAIM_CONSUME = "CLAIM_CONSUME";
     public static final String CLAIM_RELEASE = "CLAIM_RELEASE";
     public static final String CLAIM_LOSE = "CLAIM_LOSE";
+    public static final String BATCH = "BATCH";
 
     private static final Set<String> RESERVATION_OPS = Set.of(
             RESERVE, MARK_LOADED, CONFIRM, RELEASE, MARK_LOST, EXPIRE);
@@ -54,7 +57,40 @@ public final class LedgerRecords {
             InstructionId instructionId,
             ResourceKey key,
             Long amount,
-            boolean wholeUnitOnly) {
+            boolean wholeUnitOnly,
+            List<Parsed> batch) {
+    }
+
+    /** Encodes several state changes as one atomic journal append. */
+    public static String encodeBatch(long atTick, List<String> encodedRecords) {
+        if (encodedRecords == null) {
+            throw new IllegalArgumentException("records must not be null");
+        }
+        if (encodedRecords.isEmpty()) {
+            throw new IllegalArgumentException("empty batch");
+        }
+        if (encodedRecords.size() == 1) {
+            return encodedRecords.get(0);
+        }
+        JsonObject root = base(BATCH, atTick);
+        com.google.gson.JsonArray records = new com.google.gson.JsonArray();
+        for (String line : encodedRecords) {
+            if (line == null) {
+                throw new IllegalArgumentException("null record");
+            }
+            records.add(new JsonParser().parse(line));
+        }
+        root.add("records", records);
+        return root.toString();
+    }
+
+    /** Expands one line into its validated ledger records; non-ledger lines yield an empty list. */
+    public static List<Parsed> parseAll(String line) {
+        Parsed parsed = parse(line);
+        if (parsed == null) {
+            return List.of();
+        }
+        return BATCH.equals(parsed.op()) ? parsed.batch() : List.of(parsed);
     }
 
     public static String encodeReservation(
@@ -128,7 +164,7 @@ public final class LedgerRecords {
                 throw new IllegalArgumentException("reservation atTick mismatch");
             }
             return new Parsed(op, atTick, decoded.reservation(), null, null, null, null,
-                    decoded.wholeUnitOnly());
+                    decoded.wholeUnitOnly(), List.of());
         }
         if (CLAIM_OPS.contains(op)) {
             exactKeys(root, "record", "v", "op", "atTick", "claim");
@@ -136,7 +172,7 @@ public final class LedgerRecords {
             if (claim.updatedAtTick() != atTick) {
                 throw new IllegalArgumentException("claim atTick mismatch");
             }
-            return new Parsed(op, atTick, null, claim, null, null, null, false);
+            return new Parsed(op, atTick, null, claim, null, null, null, false, List.of());
         }
         if (INFLIGHT_NOTE.equals(op)) {
             exactKeys(root, "record", "v", "op", "atTick", "instructionId", "key", "amount");
@@ -144,13 +180,37 @@ public final class LedgerRecords {
                     string(required(root, "instructionId"), "instructionId"));
             ResourceKey key = parseKey(required(root, "key"));
             long amount = positiveLong(required(root, "amount"), "amount");
-            return new Parsed(op, atTick, null, null, instructionId, key, amount, false);
+            return new Parsed(op, atTick, null, null, instructionId, key, amount, false, List.of());
         }
         if (INFLIGHT_CLEAR.equals(op)) {
             exactKeys(root, "record", "v", "op", "atTick", "instructionId");
             InstructionId instructionId = InstructionId.parse(
                     string(required(root, "instructionId"), "instructionId"));
-            return new Parsed(op, atTick, null, null, instructionId, null, null, false);
+            return new Parsed(op, atTick, null, null, instructionId, null, null, false, List.of());
+        }
+        if (BATCH.equals(op)) {
+            exactKeys(root, "record", "v", "op", "atTick", "records");
+            JsonElement recordsElement = required(root, "records");
+            if (!recordsElement.isJsonArray()) {
+                throw new IllegalArgumentException("records must be an array");
+            }
+            com.google.gson.JsonArray array = recordsElement.getAsJsonArray();
+            if (array.size() < 2) {
+                throw new IllegalArgumentException("batch must contain at least two records");
+            }
+            List<Parsed> records = new ArrayList<>();
+            for (JsonElement item : array) {
+                if (item == null || !item.isJsonObject()) {
+                    throw new IllegalArgumentException("batch item must be an object");
+                }
+                Parsed nested = parse(item.toString());
+                if (nested == null || BATCH.equals(nested.op())) {
+                    throw new IllegalArgumentException("invalid nested batch item");
+                }
+                records.add(nested);
+            }
+            return new Parsed(BATCH, atTick, null, null, null, null, null, false,
+                    List.copyOf(records));
         }
         throw new IllegalArgumentException("unknown ledger op: " + op);
     }

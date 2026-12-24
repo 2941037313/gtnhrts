@@ -12,6 +12,7 @@ import com.gtnhrts.rts.api.ledger.ReservationId;
 import com.gtnhrts.rts.api.ledger.ReservationKind;
 import com.gtnhrts.rts.api.ledger.ReservationState;
 import com.gtnhrts.rts.api.ledger.SupplyClaim;
+import com.gtnhrts.rts.api.resource.FluidKey;
 import com.gtnhrts.rts.api.resource.ItemKey;
 import com.gtnhrts.rts.api.resource.MatchMode;
 import com.gtnhrts.rts.api.resource.ResourceKey;
@@ -394,6 +395,9 @@ public final class ReservationStore {
 
     void recomputeConsistency(LedgerMatchResolver resolver, List<Notice> notices) {
         inconsistent = false;
+        if (usable.isEmpty()) {
+            return;
+        }
         Set<ResourceKey> keys = new LinkedHashSet<>();
         for (StorageSnapshot snapshot : usable.values()) {
             for (StorageEntry entry : snapshot.entries()) {
@@ -444,10 +448,8 @@ public final class ReservationStore {
         String op = record.op();
         if (LedgerRecords.RESERVE.equals(op)) {
             Reservation r = requireReservation(record);
-            if (reservations.containsKey(r.id()) || r.reservedAmount() <= 0L
-                    || r.loadedAmount() != 0L || r.confirmedAmount() != 0L
-                    || r.releasedAmount() != 0L || r.lostAmount() != 0L
-                    || r.state() != ReservationState.RESERVED) {
+            if (reservations.containsKey(r.id())
+                    || !validInitialReservation(r, record.wholeUnitOnly())) {
                 throw new IllegalArgumentException("invalid initial reservation");
             }
             putReservation(r);
@@ -489,7 +491,8 @@ public final class ReservationStore {
         }
         Reservation next = requireReservation(record);
         Reservation old = reservations.get(next.id());
-        if (old == null || !validReservationSuccessor(old, next)) {
+        if (old == null || !validReservationReplay(op, old, next, record.wholeUnitOnly(),
+                expired.contains(old.id()))) {
             throw new IllegalArgumentException("illegal reservation transition");
         }
         putReservation(next);
@@ -575,27 +578,96 @@ public final class ReservationStore {
                 && old.key().equals(next.key()) && old.amount() == next.amount();
     }
 
-    static boolean validReservationSuccessor(Reservation old, Reservation next) {
+    private static boolean validInitialReservation(Reservation r, boolean wholeUnitOnly) {
+        if (r.reservedAmount() <= 0L || r.loadedAmount() != 0L || r.confirmedAmount() != 0L
+                || r.releasedAmount() != 0L || r.lostAmount() != 0L
+                || r.state() != ReservationState.RESERVED) {
+            return false;
+        }
+        if (r.expiresAtTick() != 0L && r.expiresAtTick() <= r.updatedAtTick()) {
+            return false;
+        }
+        SlotRef slot = r.sourceSlot();
+        if (r.kind() == ReservationKind.STOCK || r.kind() == ReservationKind.TOOL) {
+            if (slot == null || slot.index() < 0) {
+                return false;
+            }
+        } else if (r.kind() == ReservationKind.SUPPLY) {
+            if (slot != null) {
+                return false;
+            }
+        } else if (r.kind() == ReservationKind.OUTPUT) {
+            if (slot != null && slot.index() < 0) {
+                return false;
+            }
+        }
+        if (wholeUnitOnly && r.key() instanceof FluidKey
+                && (r.reservedAmount() <= 0L || r.reservedAmount() % 1000L != 0L)) {
+            return false;
+        }
+        return true;
+    }
+
+    private boolean validReservationReplay(String op, Reservation old, Reservation next,
+            boolean wholeFlag, boolean alreadyExpired) {
         if (!old.id().equals(next.id()) || !old.taskId().equals(next.taskId())
                 || old.kind() != next.kind() || !old.key().equals(next.key())
                 || old.reservedAmount() != next.reservedAmount()
                 || !Objects.equals(old.sourceSlot(), next.sourceSlot())
                 || old.expiresAtTick() != next.expiresAtTick()
-                || old.state() == ReservationState.CONFIRMED
-                || old.state() == ReservationState.RELEASED
-                || old.state() == ReservationState.LOST
+                || (old.state() != ReservationState.RESERVED
+                        && old.state() != ReservationState.LOADED)
                 || next.updatedAtTick() < old.updatedAtTick()
                 || next.confirmedAmount() < old.confirmedAmount()
                 || next.releasedAmount() < old.releasedAmount()
-                || next.lostAmount() < old.lostAmount()) {
+                || next.lostAmount() < old.lostAmount()
+                || wholeFlag != wholeUnitOnly.contains(old.id())) {
             return false;
         }
         long remaining = next.remaining();
-        if (next.loadedAmount() > remaining) {
+        if (next.loadedAmount() > remaining || next.state() != stateFor(remaining,
+                next.loadedAmount(), next.confirmedAmount(), next.lostAmount())) {
             return false;
         }
-        return next.state() == stateFor(remaining, next.loadedAmount(), next.confirmedAmount(),
-                next.lostAmount());
+        long deltaConfirmed = next.confirmedAmount() - old.confirmedAmount();
+        long deltaReleased = next.releasedAmount() - old.releasedAmount();
+        long deltaLost = next.lostAmount() - old.lostAmount();
+        boolean wholeFluid = wholeFlag && old.key() instanceof FluidKey;
+        if (LedgerRecords.MARK_LOADED.equals(op)) {
+            long deltaLoaded = next.loadedAmount() - old.loadedAmount();
+            return deltaLoaded > 0L && (next.loadedAmount() == addExact(old.loadedAmount(),
+                    deltaLoaded)) && deltaConfirmed == 0L && deltaReleased == 0L
+                    && deltaLost == 0L && (!wholeFluid || deltaLoaded % 1000L == 0L);
+        }
+        if (LedgerRecords.CONFIRM.equals(op)) {
+            long expectedLoaded = Math.max(0L, old.loadedAmount() - deltaConfirmed);
+            return deltaConfirmed > 0L && deltaReleased == 0L && deltaLost == 0L
+                    && next.loadedAmount() == expectedLoaded
+                    && (!wholeFluid || deltaConfirmed % 1000L == 0L);
+        }
+        if (LedgerRecords.RELEASE.equals(op)) {
+            return deltaReleased > 0L && deltaConfirmed == 0L && deltaLost == 0L
+                    && next.loadedAmount() == old.loadedAmount()
+                    && (!wholeFluid || deltaReleased % 1000L == 0L);
+        }
+        if (LedgerRecords.MARK_LOST.equals(op)) {
+            long expectedLoaded = Math.max(0L, old.loadedAmount() - deltaLost);
+            return deltaLost > 0L && deltaConfirmed == 0L && deltaReleased == 0L
+                    && next.loadedAmount() == expectedLoaded
+                    && (!wholeFluid || deltaLost % 1000L == 0L);
+        }
+        if (LedgerRecords.EXPIRE.equals(op)) {
+            if (alreadyExpired || old.expiresAtTick() <= 0L
+                    || next.updatedAtTick() < old.expiresAtTick()
+                    || deltaConfirmed != 0L || deltaLost != 0L
+                    || next.loadedAmount() != old.loadedAmount()) {
+                return false;
+            }
+            long expectedRelease = Math.max(0L, old.remaining() - old.loadedAmount());
+            return deltaReleased == expectedRelease
+                    && (!wholeFluid || expectedRelease % 1000L == 0L);
+        }
+        return false;
     }
 
     static String keyText(ResourceKey key) {
