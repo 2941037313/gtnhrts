@@ -1,0 +1,47 @@
+# P130 · AI 对话状态机、工具注册、审批与取消 — 交接（部分实现，需总控裁决范围）
+
+- 状态：**DONE_WITH_CAVEAT / PARTIAL_PENDING_MERGE**（纯逻辑子集已实现并 6/6 通过；未达 P130 完整验收，显著缺口见下；待总控裁决是否按子集合入或补派）
+- 分支 / worktree：`pkg/P130-ai-core` @ `.agents/worktrees/P130-ai-core`，基线本地 `rewrite-v2 @ 3e0500c`（已含 P018 合入，晚于派工 `2a46c1e` 仅其它包/文档）
+- 执行者：豆沙（dsh-2）
+- 交付文件（28? 实际）：`src/rtsApi/java/com/gtnhrts/rts/api/ext/ai/**` 10 文件（package-info + ToolRisk/ToolRequestState/ConversationState/ToolCallRequest/ApprovalBinding/ApprovalDecision/AiToolSpec/LegacyToolMapping/CancelReceipt）；`src/rtsAddons/java/com/gtnhrts/rts/addons/ai/core/**` 10 文件（package-info + ToolRegistry/ApprovalService/ToolRequestMachine/CancelService/ConversationController/ToolGateway/AiStore/AiConversation）；`src/test/java/com/gtnhrts/rts/addons/ai/core/AiCoreTest.java` 1 个测试类6用例；本交接。共22文件（生产20+测试1+文档1）。未改既有/API/构建/P008/P025/P145/P009/P010，未新增 lang。
+
+## 已实现
+
+- API 值模型：风险枚举及派生审批要求（MUTATING/DESTRUCTIVE 必须，READ_ONLY/CONTROL 不需）；8态 `ToolRequestState`；9态对话枚举；请求/绑定/工具规格/旧工具映射/取消回执不可变记录及基本校验。
+- `ApprovalService`：`hashCanonical(Map<String,String>)` 键排序 UTF-8 SHA-256（复用 P009 `ImportCodec.sha256`）；`bind` 生成含 approvalId/requestId/tool/target/quantity/scope/planHash/argsHash/player/session/expires 的绑定；`createPending`；`decide(...,humanChannel,now)` 仅 humanChannel=true 可批准/拒绝，过期/已用/重放拒绝；`consume` 原子单次，先查状态/过期，重算绑定逐字段 equals，不匹配 `APPROVAL_MISMATCH` 不消耗，成功后标记 USED，二次 `APPROVAL_REPLAY`。
+- `ToolRegistry`：owner 前缀命名约束、拒绝 null/重复/未授权；注入 `Predicate<AiToolSpec>` 授权器，默认 deny-all；**未直接绑定 P025 PermissionService**（可把 `permissions.checkModule(new ModuleCheck(...)).allowed()` 包装为 predicate，但本包未写该适配器）。
+- `ToolRequestMachine`：requestId 幂等（已有返回原状态，不重复建/不改审批）；read/control 自动 APPROVED 无审批；write 需 `requestWithApproval(req,approvalId,expires)` 建 PENDING，缺失/重复 approvalId 拒绝；只有 PENDING 经人工决定可 APPROVED/DENIED；模型/工具结果 `humanChannel=false` 无法自批；`beginExecute` 仅 APPROVED，写工具必须匹配原 approvalId 并原子消费绑定成功才 EXECUTING，read/control 直接 EXECUTING；只有 EXECUTING 可凭真实 terminal receipt SUCCEEDED/FAILED/UNCERTAIN 完成，迟到/重复回执丢弃，终态不再执行。
+- `CancelService`：PENDING/APPROVED→CANCELLED（不提交），取消幂等；EXECUTING 仅置 cancelRequested、保持 EXECUTING，不撤回已发动作，后续真实回执仍可转终态；已终态不产生新动作返回 `ALREADY_TERMINAL`；未知请求空回执。
+- `ToolGateway`：`CommandGateway.submit(request,requestId)` 注入端口；无网关→EXECUTING 后 FAILED `GATEWAY_UNAVAILABLE`；submit 抛异常/null→UNCERTAIN `GATEWAY_OUTCOME_UNKNOWN` 不重试不重发；明确拒绝→FAILED；accepted 但仅 HTTP202/EXECUTING→UNCERTAIN，只有回执明确 SUCCEEDED/FAILED/UNCERTAIN 才结束；不直接访问任务/预留/世界。
+- `ConversationController`：IDLE→CALLING_PROVIDER→STREAMING→WAITING_APPROVAL/EXECUTING_TOOL→COMPLETED/CANCELLED/FAILED；工具轮次有界 `maxToolRounds`；stream partial 追加有界（65536字符）、`partialReply`、中断/取消保留已收部分且不标 COMPLETED；审批等待→批准→执行；工具成功后未达上限回 CALLING_PROVIDER，达上限 COMPLETED；失败/取消不再收分片。
+- `AiStore`：仅内存投影，保存 requestId/tool/脱敏目标ref/quantity/scope/argsHash/planHash/state，不保留原始 args/plan/目标控制字符；`AiConversation` 仅摘要状态/轮数/partial 标志/哈希，不含 prompt/结果明文。
+- 无 MC/HTTP/UI/真实线程/网络/System.out/随机/系统时钟；时间全部外部 `long nowMs` 注入。
+
+## 验证
+
+- ASCII 镜像 `%TEMP%\wt-p130-build`：`compileRtsApiJava compileRtsAddonsJava` **BUILD SUCCESSFUL in 2m12s**；后修订 ConversationController 再次编译通过。
+- 测试实际放 `src/test/java/com/gtnhrts/rts/addons/ai/core/AiCoreTest.java`（见偏离）；`.\gradlew.bat r2Test --tests "com.gtnhrts.rts.addons.ai.core.*" --console=plain` → **BUILD SUCCESSFUL in 35s，6/6 PASSED / 0 FAILED**：风险/默认拒绝/读工具生命周期；写工具人工审批+逐字段绑定不符+过期/重放/拒绝；网关缺失/异常/202/终态回执；取消未提交/已提交/终态/重复；会话轮次上限/部分回复/取消保存；内存投影/摘要无原始敏感 args/plan。
+- 未跑全量 rtsPureTest/r2Test（本包0纯测；全量基线由总控复核）；未 r2Check、未打包、未实机、无真实 provider/HTTP。
+
+## 显著缺口 / NEED_SHARED_CHANGE（不可称完整 P130）
+
+1. **测试命令与构建类路径缺口**：P130 §5 要求 `rtsPureTest --tests com.gtnhrts.rts.test.addons.ai.core.*`，但 `build.gradle.kts` 的 `pureOutputs` 仅 rtsApi/rtsCore/rtsAutoCore/rtsArchCore/rtsUiCore/rtsUiKit，**不含 rtsAddons**；放 rtsPureTest 编译找不到 addons 类。禁止改构建，故将6用例放 `src/test/java/com/gtnhrts/rts/addons/ai/core/AiCoreTest.java` 用 r2Test 跑绿；纯测试命令无法执行。需总控立构建变更（把 rtsAddons 加入 pureOutputs）或接受 r2Test 验收。
+2. **P025 权限只到可注入 predicate，未完成真实适配**：P025 实际有 `core.perm.Capabilities.AI_TOOL`、`ModuleCheck`、`PermissionService.checkModule`，但无 P130 §2 所称 `api.ext.sec.ModulePermission/ModuleGrant`；本包写集不含 api.ext.sec，未自造。`ToolRegistry` 默认全拒，集成层须适配 P025 grant（含 AI_TOOL 白名单扩展）注入 predicate；未做完整 owner namespace 策略/动态 grant 变更验证。
+3. **持久化未接 DataStore**：`AiStore` 仅内存脱敏投影，不写 `modules/ai/<scope>/` 数据信封、无 P009 Codec/恢复/跨进程/禁用保留重载；未使用 P009/P010。`AiConversation` 仅值摘要，无真实 provider/streaming 接入。
+4. **未实现 P131–P133 外围**：无 ProviderClient/provider HTTP、ToolSink/CommandGateway 实现、30旧工具真实映射表（仅 `LegacyToolMapping` 值类型）、HTTP token≥128bit 校验、配置 key 声明/读取、`ai.core.lang` 语言键、UI/审批入口、命令桥接、审计 P150。已裁决 P145 四段键 `rts.ai.core.*` 未被本包消费；无配置默认关加载逻辑。未实现连续失败3次/60秒工具熔断、诊断 sink 上报、队列/线程有界（因无真实队列/线程）。无 P132 的 GET 写拒绝业务。
+5. **旧工具映射仅 API 值类型**：未提供30工具表/未知拒绝/写入审批分类映射，归 P132 明确职责；`CancelService` 不调用 machine.cancelRequested getter，取消期间回执状态以真实完成保留；取消后的审批记录不退券/不删，仅不提交。
+6. **测试仅1类6用例**：未拆 P130 §5 列出的 ToolRequestMachineTest/ApprovalBindingTest/CancelServiceTest/IdempotencyTest/RedactionTest/ToolRegistryTest 六类，未覆盖并发线程安全压力、DataStore恢复、真实P025授权、provider流式分片真实形态、MC默认关/启用/缺token测试。
+
+## 回执
+
+```text
+P130 部分交付回执（豆沙）
+- 状态：DONE_WITH_CAVEAT / PARTIAL；不建议按完整P130验收，请总控裁决子集接收或另派补全
+- 分支/提交：pkg/P130-ai-core，基线3e0500c，提交见git log（本文件同提交/后续docs）
+- 实际文件：API ext.ai 10 + addons.ai.core 10 + r2Test AiCoreTest 1 + 本交接 =22；无既有/构建修改，无lang
+- 验证：compileRtsApiJava compileRtsAddonsJava成功；r2Test --tests com.gtnhrts.rts.addons.ai.core.* 6/6 PASSED；rtsPureTest未能编译addons测试因pureOutputs不含rtsAddons
+- 已实现：风险/审批绑定SHA256/人工单次原子消费/状态机/取消/网关fail-closed/对话界/内存脱敏投影
+- 未完成：真实P025授权适配与ai白名单、P009 DataStore持久化、Provider/Gateway实现、P145四段配置消费、lang、熔断/诊断、六类测试拆分等（见handoff缺口）
+- 实机：未做；未联网/真实provider/HTTP；未打包
+- 给后继：P131/P132注入Gateway/Provider并适配P025 PermissionService：permissions.checkModule(new ModuleCheck(new ModuleId(spec.owner()),Capabilities.AI_TOOL, owner+"/ai-tools/"+name)).allowed()包装ToolRegistry predicate；迁移AiStore到P009信封；补全核心职责后再申请完整验收
+```
