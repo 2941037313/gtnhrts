@@ -131,6 +131,22 @@ final class EventBusTest {
         assertFalse(EventTopics.isValid("Task"));
         assertFalse(EventTopics.isValid("a".repeat(33)));
         assertFalse(EventTopics.isValid(null));
+        EventDraft finalAsyncFields = new EventDraft(9L, EventTopics.ASYNC, "async-1", 1L, Map.of(
+                "operationKey", "op-1",
+                "state", "APPLIED",
+                "code", "",
+                "label", "recalc",
+                "submittedTick", "10",
+                "completedTick", "12",
+                "elapsedMs", "5"));
+        assertEquals("op-1", finalAsyncFields.fields().get("operationKey"));
+        assertEquals("12", finalAsyncFields.fields().get("completedTick"));
+        assertEquals("5", finalAsyncFields.fields().get("elapsedMs"));
+        IllegalArgumentException leadingUpperCase = assertThrows(IllegalArgumentException.class,
+                () -> new EventDraft(1L, "task", "agg", 1L, Map.of("OperationKey", "x")));
+        assertTrue(leadingUpperCase.getMessage().contains(EventCodes.INVALID_EVENT));
+        assertThrows(IllegalArgumentException.class,
+                () -> new EventDraft(1L, "task", "agg", 1L, Map.of("operationToken", "x")));
         assertEquals(9, EventTopics.BUILT_IN_TOPICS.size());
         assertThrows(IllegalArgumentException.class, () -> new SubscriptionId("bad id!"));
         assertEquals("s-1", new SubscriptionId("s-1").value());

@@ -15,7 +15,8 @@ public record EventDraft(
 
     public static final int MAX_FIELDS = 32;
     public static final int MAX_VALUE_LENGTH = 256;
-    private static final String KEY_PATTERN = "[a-z][a-z0-9._-]{0,47}";
+    // Lower-case first character; later segments may use camelCase (P027 frozen fields such as operationKey).
+    private static final String KEY_PATTERN = "[a-z][A-Za-z0-9._-]{0,47}";
     private static final String AGGREGATE_PATTERN = "[A-Za-z0-9][A-Za-z0-9._:-]{0,127}";
     private static final String[] SENSITIVE_FRAGMENTS = {
         "token", "secret", "password", "apikey", "authorization", "cookie",
