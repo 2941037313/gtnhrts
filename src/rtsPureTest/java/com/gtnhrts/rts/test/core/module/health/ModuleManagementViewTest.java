@@ -111,4 +111,75 @@ final class ModuleManagementViewTest {
         service.onTick(19);
         assertTrue(service.view().revision() >= last.revision());
     }
+
+    @Test
+    void coreEnableIsAlwaysDeniedWithoutConfigWriteForEveryNonEnabledState() {
+        for (ModuleState state : List.of(ModuleState.FAILED, ModuleState.DISABLED, ModuleState.UNAVAILABLE)) {
+            ModuleId core = new ModuleId("core");
+            FakeModuleHealthControl control = new FakeModuleHealthControl()
+                    .put(core, "1.0.0", state, "RTS-MOD-007", "rts.core.module.runtimeFailure");
+            FakeSink sink = new FakeSink();
+            ModuleManagementService service = new ModuleManagementService(control, HealthPolicy.standard(), sink,
+                    Clock.fixed(Instant.parse("2026-12-23T15:20:00Z"), ZoneOffset.UTC), new FakePendingWorkProbe(),
+                    new FakeQuiescer(), new FakeDataInventory());
+            ModuleDisableOutcome outcome = service.requestEnable(core, 1);
+            assertFalse(outcome.accepted(), state.name());
+            assertEquals("RTS-MOD-010", outcome.code());
+            assertEquals("rts.core.module.coreUndeletable", outcome.messageKey());
+            assertEquals(state, outcome.state());
+            assertFalse(outcome.restartRequired());
+            assertTrue(outcome.dataRetained());
+            assertTrue(control.configWrites().isEmpty(), state.name());
+            assertNull(control.enabledValue(core));
+            assertTrue(control.calls().isEmpty());
+            assertEquals(1, sink.count("RTS-MOD-010"));
+            assertEquals(state.name(), sink.events().get(0).fields().get("state"));
+            assertFalse(service.view().restartRequired().contains(core));
+        }
+    }
+
+    @Test
+    void repeatedQuarantinedFailureAtSameTickAndDisabledRequestDoNotBumpRevisionWithoutContentChange() {
+        ModuleId core = new ModuleId("core");
+        ModuleId alpha = new ModuleId("alpha");
+        ModuleId beta = new ModuleId("beta");
+        FakeModuleHealthControl control = new FakeModuleHealthControl()
+                .put(core, ModuleState.ENABLED).put(alpha, ModuleState.ENABLED).put(beta, ModuleState.DISABLED);
+        FakeSink sink = new FakeSink();
+        ModuleManagementService service = new ModuleManagementService(control, HealthPolicy.standard(), sink,
+                Clock.fixed(Instant.parse("2026-12-23T15:20:00Z"), ZoneOffset.UTC), new FakePendingWorkProbe(),
+                new FakeQuiescer(), new FakeDataInventory());
+        service.reportRuntimeFailure(alpha, "RTS-MOD-007", 1);
+        assertEquals(ModuleHealthLevel.DEGRADED, service.view().health().stream()
+                .filter(h -> h.id().equals(alpha)).findFirst().orElseThrow().level());
+        service.reportRuntimeFailure(alpha, "RTS-MOD-007", 2);
+        assertEquals(ModuleHealthLevel.DEGRADED, service.view().health().stream()
+                .filter(h -> h.id().equals(alpha)).findFirst().orElseThrow().level());
+        service.reportRuntimeFailure(alpha, "RTS-MOD-007", 3);
+        assertEquals(ModuleHealthLevel.FAILED, service.view().health().stream()
+                .filter(h -> h.id().equals(alpha)).findFirst().orElseThrow().level());
+        assertEquals(1, sink.count("RTS-MOD-007"));
+        long quarantinedRevision = service.view().revision();
+        int eventsAfterQuarantine = sink.events().size();
+        ModuleManagementView beforeRepeat = service.view();
+        service.reportRuntimeFailure(alpha, "RTS-MOD-007", 3);
+        ModuleManagementView afterRepeat = service.view();
+        assertEquals(quarantinedRevision, afterRepeat.revision());
+        assertEquals(beforeRepeat.health(), afterRepeat.health());
+        assertEquals(beforeRepeat.observedAtTick(), afterRepeat.observedAtTick());
+        assertEquals(eventsAfterQuarantine, sink.events().size());
+
+        ModuleDisableOutcome firstDisabled = service.requestDisable(beta, 4);
+        assertTrue(firstDisabled.accepted());
+        assertEquals(ModuleState.DISABLED, firstDisabled.state());
+        long settledRevision = service.view().revision();
+        ModuleManagementView beforeIdempotent = service.view();
+        ModuleDisableOutcome secondDisabled = service.requestDisable(beta, 4);
+        assertTrue(secondDisabled.accepted());
+        assertNull(secondDisabled.code());
+        assertEquals(settledRevision, service.view().revision());
+        assertEquals(beforeIdempotent.health(), service.view().health());
+        assertEquals(beforeIdempotent.restartRequired(), service.view().restartRequired());
+        assertEquals(beforeIdempotent.observedAtTick(), service.view().observedAtTick());
+    }
 }
