@@ -13,6 +13,7 @@ import com.gtnhrts.production.execution.SurplusDeposit;
 import com.gtnhrts.production.execution.gui.ContainerSlotAdapter;
 import com.gtnhrts.production.execution.gui.FluidGuiHelper;
 import com.gtnhrts.production.execution.gui.GuiClickDriver;
+import com.gtnhrts.production.execution.gui.ClickReceipts;
 import com.gtnhrts.production.recipe.ItemKey;
 import com.gtnhrts.production.recipe.ItemKeyAdapter;
 import com.gtnhrts.world.BlockPos3;
@@ -55,6 +56,11 @@ public final class MachineRecoveryHarvestAction implements IExecutionStep {
 
     private final List<BlockPos3> targets = new ArrayList<>();
     private final Map<BlockPos3, WorldStation> owners = new HashMap<>();
+    private final Map<BlockPos3, List<WorldStation>> participants = new HashMap<>();
+    private MultiblockWindow boundPort;
+    private boolean sharedWithOtherOrder;
+    private int emptyTicks;
+    private MachineTransfer.Fluid recoveryDrain;
     private final boolean harvestOutputsOnlyIfWorking;
     private final ItemKey orderTarget;
     private final Set<BlockPos3> triedStorages = new HashSet<>();
@@ -155,6 +161,10 @@ public final class MachineRecoveryHarvestAction implements IExecutionStep {
     }
 
     private void addUniquePos(BlockPos3 p, WorldStation owner) {
+        if (p != null && owner != null && owner.type == StationType.GT_MULTIBLOCK) {
+            var members = participants.computeIfAbsent(p, ignored -> new ArrayList<>());
+            if (members.stream().noneMatch(w -> w.pos.equals(owner.pos))) members.add(owner);
+        }
         if (p != null && !owners.containsKey(p)) {
             targets.add(p);
             owners.put(p, owner);
@@ -171,6 +181,31 @@ public final class MachineRecoveryHarvestAction implements IExecutionStep {
                 || !java.util.Objects.equals(old.machineId, live.machineId)) return false;
         return target.equals(live.pos) || live.outputBuses.contains(target) || live.outputHatches.contains(target)
                 || live.inputBuses.contains(target) || live.inputHatches.contains(target);
+    }
+
+    static MultiblockTransfers.Port role(List<WorldStation> members, BlockPos3 pos) {
+        MultiblockTransfers.Port role = null;
+        for (var member : members) {
+            boolean attached = false;
+            for (var candidate : MultiblockTransfers.Port.values()) {
+                if (!MultiblockTransfers.attached(member, pos, candidate)) continue;
+                if (role != null && role != candidate) return null;
+                role = candidate;
+                attached = true;
+            }
+            if (!attached) return null;
+        }
+        return role;
+    }
+
+    static boolean otherOwner(BlockPos3 pos, List<WorldStation> members, List<WorldStation> discovered) {
+        for (var station : discovered) {
+            if (station.type != StationType.GT_MULTIBLOCK || members.stream().anyMatch(m -> m.pos.equals(station.pos)))
+                continue;
+            for (var port : MultiblockTransfers.Port.values())
+                if (MultiblockTransfers.attached(station, pos, port)) return true;
+        }
+        return false;
     }
 
     public int getItemsExtracted() {
@@ -231,6 +266,19 @@ public final class MachineRecoveryHarvestAction implements IExecutionStep {
                 }
                 if (st == Status.DONE) {
                     recoveryWindow = HeadlessContainerHelper.getOpenServerContainer(mc);
+                    boundPort = null;
+                    sharedWithOtherOrder = false;
+                    emptyTicks = 0;
+                    List<WorldStation> members = participants.get(currentPos);
+                    if (members != null) {
+                        var port = role(members, currentPos);
+                        if (port == null)
+                            return blocked("共用仓室的输入输出方向冲突，请核对", "Conflicting recovery port roles", currentPos);
+                        sharedWithOtherOrder = harvestOutputsOnlyIfWorking && otherOwner(currentPos, members,
+                                StationRegistry.get().getAllDiscoveredSortedByDistance(currentPos));
+                        boundPort = MultiblockWindow.capture(mc, currentPos, port, members);
+                        if (boundPort == null) return blocked("回收仓室或控制器已改变", "Recovery port changed", currentPos);
+                    }
                     phase = Phase.CLEAN_OPEN_GUI;
                 }
                 return Status.RUNNING;
@@ -243,7 +291,9 @@ public final class MachineRecoveryHarvestAction implements IExecutionStep {
                     phase = Phase.NEXT_TARGET;
                     return Status.RUNNING;
                 }
-                if (open != recoveryWindow) return blocked("回收窗口已更换", "Recovery window changed", currentPos);
+                if (open != recoveryWindow || boundPort != null && !boundPort.valid(mc)
+                        || !IdleOutputCleanup.matchesWindow(mc, open, currentPos))
+                    return blocked("回收窗口已更换", "Recovery window changed", currentPos);
                 if (advancePendingDrain(mc, open)) {
                     return Status.RUNNING;
                 }
@@ -269,8 +319,22 @@ public final class MachineRecoveryHarvestAction implements IExecutionStep {
                     pickupStack = null;
                 }
                 TileEntity te = mc.theWorld.getTileEntity(currentPos.x, currentPos.y, currentPos.z);
-                boolean working = isStationWorking(mc, currentPos, currentStation, te);
+                boolean working = boundPort == null ? isStationWorking(mc, currentPos, currentStation, te)
+                        : boundPort.ownerActive(mc);
                 ContainerSlotAdapter slots = ContainerSlotAdapter.inspect(open, currentStation, te);
+
+                // 恢复订单时不拿走其他控制器可能使用的物料。手动清空后允许重新核对并跳过。
+                if (sharedWithOtherOrder) {
+                    emptyTicks = nextEmptyTicks(emptyTicks, working, portEmpty(open, slots, boundPort.port()));
+                    if (emptyTicks >= 12) {
+                        phase = Phase.CLOSING;
+                        return Status.RUNNING;
+                    }
+                    if (++waitWorkingTicks >= 100)
+                        return blocked("共用仓室有物料、仍在加工或未同步，请核对后继续",
+                                "Check shared port contents, activity and sync before resuming", currentPos);
+                    return Status.RUNNING;
+                }
 
                 // 1. 始终优先收取已加工完成的成品输出
                 for (Slot outSlot : slots.machineOutputSlots) {
@@ -305,6 +369,11 @@ public final class MachineRecoveryHarvestAction implements IExecutionStep {
                                 drainAttempts++;
                                 drainWholeStack = MachineProcessAction.DrainBatch.plan(cur.amount, fit.unitMb(), cur.amount,
                                         fit.source().getStack().stackSize, fit.room(), true).wholeStack();
+                                var stack = fit.source().getStack();
+                                drainWholeStack = MultiblockTransfers.mayBatchDrain(drainWholeStack, stack.stackSize,
+                                        fit.room(), fit.unitMb(), cur.amount, cur.amount);
+                                recoveryDrain = new MachineTransfer.Fluid(mc, open, fh, stack, cur, null, fit.filled(),
+                                        fit.unitMb(), drainWholeStack ? stack.stackSize : 1, drainWholeStack, true, false);
                                 clicker.enqueueLeftClick(open, fit.source().slotNumber);
                                 pendingDrainTank = fh;
                                 fluidDelay = 1;
@@ -338,6 +407,26 @@ public final class MachineRecoveryHarvestAction implements IExecutionStep {
                 return Status.DONE;
         }
         return Status.RUNNING;
+    }
+
+    static int nextEmptyTicks(int previous, boolean working, boolean verifiedEmpty) {
+        return working || !verifiedEmpty ? 0 : previous + 1;
+    }
+
+    private static boolean portEmpty(Container open, ContainerSlotAdapter slots, MultiblockTransfers.Port port) {
+        return switch (port) {
+            case INPUT_BUS, OUTPUT_BUS -> {
+                var items = port == MultiblockTransfers.Port.INPUT_BUS ? slots.machineInputSlots : slots.machineOutputSlots;
+                yield !items.isEmpty() && items.stream().noneMatch(Slot::getHasStack);
+            }
+            case INPUT_HATCH, OUTPUT_HATCH -> {
+                var tanks = FluidGuiHelper.findFluidHandlers(open);
+                yield !tanks.isEmpty() && tanks.stream().allMatch(tank -> {
+                    FluidStack value = tank.getValue();
+                    return value == null || value.amount == 0;
+                });
+            }
+        };
     }
 
     private void openCurrentMachine(Minecraft mc) {
@@ -435,28 +524,42 @@ public final class MachineRecoveryHarvestAction implements IExecutionStep {
     }
 
     private boolean advancePendingDrain(Minecraft mc, Container open) {
-        if (pendingDrainTank != null) {
-            if (!clicker.isIdle()) {
-                clicker.tick(mc);
-                return true;
-            }
-            if (fluidDelay > 0) {
-                fluidDelay--;
-                return true;
-            }
+        if (pendingDrainTank == null) return false;
+        if (recoveryDrain.reopen(open) != pendingDrainTank || !recoveryDrain.sameFluid(pendingDrainTank))
+            throw new ClickReceipts.Hold("回收液槽已改变 @" + currentPos);
+        if (!clicker.isIdle()) {
+            clicker.tick(mc);
+            return true;
+        }
+        if (fluidDelay-- > 0) return true;
+        if (recoveryDrain.sent == 0) {
             ItemStack cursor = mc.thePlayer.inventory.getItemStack();
-            if (cursor != null) {
-                FluidGuiHelper.clickFluidSlot(pendingDrainTank, drainWholeStack);
-            }
-            pendingDrainTank = null;
+            if (cursor == null && ++recoveryDrain.wait < MultiblockTransfers.WAIT_TICKS) return true;
+            if (!ItemStack.areItemStacksEqual(cursor, recoveryDrain.source)
+                    || !recoveryDrain.before.equals(recoveryDrain.read(mc))
+                    || !FluidGuiHelper.canDrainInto(pendingDrainTank, cursor)
+                    || FluidGuiHelper.getFluidAmountInTank(pendingDrainTank, recoveryDrain.name) != recoveryDrain.tankBefore)
+                throw new ClickReceipts.Hold("排液前容器或液位已变化 @" + currentPos);
+            recoveryDrain.sent = recoveryDrain.limit;
+            recoveryDrain.wait = 0;
+            FluidGuiHelper.clickFluidSlot(pendingDrainTank, drainWholeStack);
             fluidDelay = 3;
             return true;
         }
-        if (fluidDelay > 0) {
-            fluidDelay--;
+        int confirmed = recoveryDrain.received(mc, pendingDrainTank, !recoveryDrain.returningCursor);
+        if (confirmed <= 0 || confirmed != recoveryDrain.witnessed) {
+            if (++recoveryDrain.wait < MultiblockTransfers.WAIT_TICKS) return true;
+            throw new ClickReceipts.Hold("回收排液未能核对液位与容器，已停止 @" + currentPos);
+        }
+        recoveryDrain.returningCursor = true;
+        if (!clicker.ensureCursorEmpty(mc, open)) {
+            clicker.tick(mc);
             return true;
         }
-        return false;
+        com.gtnhrts.FailureLog.event("回收排液已核对 @" + currentPos + " " + recoveryDrain.name + " " + confirmed + " mB");
+        pendingDrainTank = null;
+        recoveryDrain = null;
+        return true;
     }
 
     private BlockPos3 peekNextValidTarget(Minecraft mc, int fromIdx) {

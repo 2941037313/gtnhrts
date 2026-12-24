@@ -6,6 +6,7 @@ import com.gtnhrts.world.StorageAccessConfig;
 import com.gtnhrts.client.RtsI18n;
 import com.gtnhrts.compat.CutCornersFurnaceTiming;
 import com.gtnhrts.production.execution.HeadlessContainerHelper;
+import com.gtnhrts.production.execution.HotItemSafetyHelper;
 import com.gtnhrts.production.execution.MachineCleanupHelper;
 import com.gtnhrts.production.execution.ProductionJob;
 import com.gtnhrts.production.recipe.InGameRecipeSource;
@@ -19,6 +20,8 @@ import com.cleanroommc.modularui.value.sync.FluidSlotSyncHandler;
 import com.gtnhrts.GtnhRtsMod;
 import com.gtnhrts.RtsConfig;
 import com.gtnhrts.production.execution.ActiveMachineRun;
+import com.gtnhrts.production.execution.actions.MachineTransfer.Kind;
+import com.gtnhrts.production.execution.gui.ClickReceipts;
 import com.gtnhrts.production.execution.gui.ContainerSlotAdapter;
 import com.gtnhrts.production.execution.gui.FluidGuiHelper;
 import com.gtnhrts.production.execution.gui.GtCircuitHelper;
@@ -461,14 +464,17 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
 
     private Phase phase = Phase.WALK_AND_OPEN;
     private Container machineWindow;
+    private int machineWindowId;
+    private Object machineConnection;
+    private TileEntity machineTile;
     private Phase resumePhase;
     private final WindowRecovery windowRecovery = new WindowRecovery();
     private int windowChangeTicks;
-    private int reopenedInputSyncTicks;
-    private boolean collectingSolidOutput;
-    private int initialTargetCount = -1;
-    /** [FIX-035]：本次访问中作为配方输入装入机器的、与主产物同流体或同物品键的等效目标单位数。 */
-    private int targetUnitsLoadedAsInputThisVisit;
+    private int reopenedSyncTicks;
+    private boolean openedMachine;
+    private MachineTransfer.Solid solid;
+    private MachineTransfer.Fluid fluid;
+    private FluidSlotSyncHandler fluidTank;
     private int visitCollected;
     private boolean loadedAnythingThisVisit;
     /** [FIX-029]：本次访问中是否已成功从机器输出流体槽抽出过任意流体（用于区分有效排液进展与空单元缺失停滞）。 */
@@ -499,49 +505,15 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
     private final AdjacentOutput adjacentOutput = new AdjacentOutput();
     private int cleanupDrainAttempts;
     private int catalystPickupAttempts;
-    private int catalystSyncTicks;
     private int dieSyncTicks;
     private final SolidifierFinish solidifierFinish = new SolidifierFinish();
     private int missingInputSyncTicks;
-    // [FIX-028]：固体原料装机后的 3-tick 服务端同步核验事务状态（按真实减少量扣减 remainingItemsToLoad，杜绝乐观预扣丢料）
-    private Map.Entry<ItemKey, Integer> pendingSolidInputEntry;
-    private ItemKey pendingSolidInputKey;
-    private ItemStack pendingSolidSampleStack;
-    private int pendingSolidRequested;
-    private int pendingSolidHoldBack;
-    private int pendingSolidInvBefore;
-    private int pendingSolidSlot, pendingSolidSlotBefore;
-    private int pendingFluidTankBefore;
-    private int pendingSolidSettleTicks;
-    private int solidZeroMoveAttempts;
-
-    // 带精确增量核验的挂起流体槽点击事务（同时覆盖倾倒输入与抽取输出）
-    private FluidSlotSyncHandler pendingFluidTank;
-    private boolean pendingFluidBatch;
-    private int pendingFluidBurstClicks = 1;
-    private int fluidStepDelay;
-    private int fluidCursorWait;
-    private Map.Entry<ItemKey, Integer> pendingFluidInputEntry;
-    private String pendingFluidInputName;
-    private int pendingFluidInvBefore;
     private static final int FLUID_SYNC_TICKS = 12;
-    private int pendingPourSentMb;
-    private boolean sharedBulkPour;
+    private static final int RECEIPT_TIMEOUT = 40;
     private String fluidSupplyDetail = "";
     private int returnSyncWait;
-    private int pendingPourSyncTicks;
-    private long lastPourCursorMb;
     private int missingFluidSyncTicks;
-    /** [FIX-060]：开始流体输入倾倒前玩家背包（含光标）持有的固体主产物总件数，用于核算倾倒消耗的同目标满单元。 */
-    private int pendingFluidTargetSolidBefore = -1;
-    private FluidSlotSyncHandler pendingDrainTank;
-    private String pendingDrainFluidName;
-    private int pendingDrainBeforeMb;
-    private int pendingDrainInvBefore;
-    private int pendingDrainExpectedMb;
-    private int pendingDrainSyncTicks;
     private boolean checkingPreviousDrain;
-    private boolean previousDrainMismatch;
     private int partialCellIdleTicks;
     private int drainZeroAttempts;
     private boolean sawOutputFluidWaitingForCells;
@@ -686,8 +658,13 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
         return null;
     }
 
+    private boolean initialVisit() {
+        // 暂停可能发生在清旧料时。调度器以回访模式恢复，仍须先清完旧货再进入本单投料。
+        return mode != Mode.COLLECT_OR_TOPUP || run.checkingOldOutputs;
+    }
+
     private void creditExistingInputs(ContainerSlotAdapter slots) {
-        if (station.type != StationType.GT_SINGLEBLOCK || mode == Mode.COLLECT_OR_TOPUP
+        if (station.type != StationType.GT_SINGLEBLOCK || !initialVisit()
                 || run.loadedOnce || loadedAnythingThisVisit) return;
         Map<ItemKey, Integer> present = new LinkedHashMap<>();
         for (Slot slot : slots.machineInputSlots) {
@@ -702,15 +679,13 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
     }
 
     private boolean deferOccupiedMachine(Minecraft mc, Container open, ContainerSlotAdapter slots, TileEntity te) {
-        if (!com.gtnhrts.RtsConfig.avoidBusyMachines || mayHaveInputsInMachine() || mode == Mode.COLLECT_OR_TOPUP
+        if (!com.gtnhrts.RtsConfig.avoidBusyMachines || mayHaveInputsInMachine() || !initialVisit()
                 || (station.type != StationType.GT_SINGLEBLOCK && station.type != StationType.VANILLA_FURNACE
                     && station.type != StationType.RAILCRAFT_COKE_OVEN)) return false;
         boolean working = station.type == StationType.VANILLA_FURNACE
                 ? FurnaceWindow.read(slots, te, isLitFurnace(mc, station.getTelemetryPos())).cooking()
                 : run.isWorkingInWorld(mc);
-        ItemKey wanted = firstRemainingFluid();
-        boolean fluidConflict = station.type == StationType.GT_SINGLEBLOCK
-                && MachineCleanupHelper.findConflictingInputFluidTank(open, wanted == null ? null : wanted.getFluidName()) != null;
+        boolean fluidConflict = station.type == StationType.GT_SINGLEBLOCK && unrelatedInputTank(open) != null;
         Slot conflict = slots.machineInputSlots.stream().filter(s -> s != slots.circuitSlot && s != slots.fuelSlot
                 && s.getHasStack() && !isMatchingDie(s.getStack()) && matchingInput(s.getStack()) == null)
                 .findFirst().orElse(null);
@@ -734,17 +709,19 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
     }
 
     private Status clearOldOutputs(Minecraft mc, Container open, ContainerSlotAdapter slots) {
-        if (mode == Mode.COLLECT_OR_TOPUP || mayHaveInputsInMachine() || run.boundLine != null) return Status.DONE;
+        if (!initialVisit() || mayHaveInputsInMachine() || run.boundLine != null) return Status.DONE;
         Status status = oldOutputs.tick(mc, open, slots, clicker, station.getTelemetryPos(), run);
-        if (status == Status.FAILED) failureReason = oldOutputs.failure;
-        if (status == Status.DONE) initialTargetCount = countTargetInPlayerInv(mc);
+        if (status == Status.FAILED) {
+            if (oldOutputs.hasPendingTransfer()) throw unresolved(oldOutputs.failure);
+            failureReason = oldOutputs.failure;
+        }
         return status;
     }
 
     /** 世界缓存不一定有服务器的炉内燃料，必须等开窗后核对。至少能烧完一份才放入第一件原料。 */
     private Status checkStartingFuel(Minecraft mc, ContainerSlotAdapter slots, TileEntity te) {
         if (station.type != StationType.VANILLA_FURNACE || mayHaveInputsInMachine()
-                || mode == Mode.COLLECT_OR_TOPUP || run.boundLine != null) return Status.DONE;
+                || !initialVisit() || run.boundLine != null) return Status.DONE;
         FurnaceWindow furnace = FurnaceWindow.read(slots, te, isLitFurnace(mc, station.getTelemetryPos()));
         ItemStack fuel = slots.fuelSlot == null ? null : slots.fuelSlot.getStack();
         int rate = fuel == null ? 0 : TileEntityFurnace.getItemBurnTime(fuel);
@@ -767,7 +744,7 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
     /** 只有首次接近就失败才可换机。重开窗口和返程取料都必须认原来的机器。 */
     public boolean unreachableBeforeLoad() {
         return phase == Phase.WALK_AND_OPEN && walkAction.failedBeforeOpen()
-                && mode != Mode.COLLECT_OR_TOPUP && initialTargetCount < 0 && resumePhase == null
+                && mode != Mode.COLLECT_OR_TOPUP && !openedMachine && resumePhase == null
                 && !mayHaveInputsInMachine()
                 && run.hasUntouchedInputs();
     }
@@ -779,7 +756,49 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
     /** 整机同步执行或首次投料时，这台机器还可能没有登记到并行队列。 */
     public boolean mayHaveInputsInMachine() {
         return loadedAnythingThisVisit || run.loadedOnce || !run.catalystsLoaded.isEmpty()
-                || pendingSolidInputEntry != null || pendingFluidInputEntry != null;
+                || run.interruptedTransfer != null || solid != null && solid.kind.loading
+                || fluid != null && fluid.input != null;
+    }
+
+    public boolean hasPendingTransfer() {
+        return run.interruptedTransfer != null || run.outputDrainReceipt != null
+                || solid != null && solid.attempted || fluid != null && fluid.sent > 0
+                || adjacentOutput.hasPendingTransfer() || oldOutputs.hasPendingTransfer();
+    }
+
+    /** 保留发出时的证据，不在 cancel 中对预测状态记账，也不带回旧点击。 */
+    public static final class InterruptedTransfer {
+        private final MachineTransfer.Solid solid;
+        private final MachineTransfer.Fluid fluid;
+        private final Phase phase;
+        private final boolean previousDrain, loaded, checkingOldOutputs;
+        private final TileEntity tile;
+        private final Object connection;
+        private final java.util.Set<String> credited;
+
+        private InterruptedTransfer(MachineProcessAction action) {
+            tile = action.machineTile;
+            connection = action.machineConnection;
+            solid = action.solid;
+            fluid = action.fluid;
+            phase = action.resumePhase != null ? action.resumePhase : action.phase;
+            previousDrain = action.checkingPreviousDrain;
+            loaded = action.loadedAnythingThisVisit;
+            checkingOldOutputs = action.run.checkingOldOutputs;
+            credited = java.util.Set.copyOf(action.creditedInitialTankFluids);
+        }
+
+        private void restore(MachineProcessAction action) {
+            action.machineTile = tile;
+            action.machineConnection = connection;
+            action.solid = solid;
+            action.fluid = fluid;
+            action.resumePhase = phase;
+            action.checkingPreviousDrain = previousDrain;
+            action.loadedAnythingThisVisit = loaded;
+            action.run.checkingOldOutputs = checkingOldOutputs;
+            action.creditedInitialTankFluids.addAll(credited);
+        }
     }
 
     @Override
@@ -809,6 +828,7 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
             return Status.RUNNING;
         }
         if (station != null && !StorageAccessConfig.get().canOperateDirectly(station)) {
+            if (hasPendingTransfer()) throw unresolved("工作站权限已变化");
             failureReason = "工作站受保护，已停止交互 @" + station.pos;
             return Status.FAILED;
         }
@@ -817,9 +837,11 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
             return Status.FAILED;
         }
 
-        // 恢复时先按原排液前的背包量核账，再允许建立下一次访问的基准。
-        if (initialTargetCount < 0 && run.outputDrainReceipt != null) {
-            return pollOutputDrain(mc);
+        if (!openedMachine && run.interruptedTransfer != null && resumePhase == null) {
+            run.interruptedTransfer.restore(this);
+        }
+        if (!openedMachine && run.interruptedTransfer == null && run.outputDrainReceipt != null) {
+            return pollOutputDrain();
         }
         if (!run.outputBoxesChecked) {
             Status status = adjacentOutput.prepare(mc, run);
@@ -829,15 +851,18 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
         // 仅在真正操作机器自身容器的阶段校验 machineWindow；前往/读取相邻自动输出箱期间严禁误判机器关窗重开（FIX-070）
         if (AutoOutputHarvestPolicy.requiresOpenMachineWindow(phase.name())) {
             Container open = HeadlessContainerHelper.getOpenServerContainer(mc);
-            if (open != machineWindow || open == null) {
-                boolean trackedTransfer = pendingSolidInputEntry != null || pendingFluidInputEntry != null
-                        || pendingDrainTank != null;
+            if (open != machineWindow || open == null || open.windowId != machineWindowId) {
+                boolean trackedTransfer = solid != null || fluid != null;
                 boolean busyWindow = open != null || mc.thePlayer.inventory.getItemStack() != null;
                 // 关窗回包期间光标物品可能还没归位。等待时完全不点击，也不接管别的窗口。
                 if (busyWindow && ++windowChangeTicks <= 12) return Status.RUNNING;
                 boolean canDiscard = InputTopUpLogic.canDiscardWindowClicks(
-                        clicker.hasQueuedOps(), trackedTransfer, phase == Phase.WAIT_AND_COLLECT && collectingSolidOutput);
-                if (busyWindow || checkingPreviousDrain || !canDiscard || !windowRecovery.tryReopen()) {
+                        clicker.hasQueuedOps(), trackedTransfer, false);
+                if (oldOutputs.hasPendingTransfer() || !canDiscard || (trackedTransfer && busyWindow)) {
+                    throw unresolved("核对物料时机器窗口已变化");
+                }
+                if (busyWindow || !windowRecovery.tryReopen()) {
+                    if (hasPendingTransfer()) throw unresolved("无法重开原机器窗口");
                     failureReason = station.displayName + " GUI closed during " + phase
                             + " (otherWindow=" + (open != null) + ", cursorOccupied="
                             + (mc.thePlayer.inventory.getItemStack() != null) + ", queued="
@@ -846,16 +871,10 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
                 }
                 // 旧窗口的点击和流体控件不能在新窗口上重放。保留投料前的数量，等新窗口同步后核账。
                 clicker.clear();
-                collectingSolidOutput = false;
                 outputShiftAttempts = 0;
                 lastOutputShiftSlotNumber = -1;
                 windowChangeTicks = 0;
-                preservePendingOutputDrain();
-                pendingFluidTank = null;
-                pendingDrainTank = null;
-                pendingDrainFluidName = null;
-                pendingFluidBurstClicks = 0;
-                fluidStepDelay = 0;
+                fluidTank = null;
                 resumePhase = phase;
                 walkAction = new WalkAndOpenAction(station.pos, station.displayName, nextTargetHint);
                 phase = Phase.WALK_AND_OPEN;
@@ -865,37 +884,56 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
                 return Status.RUNNING;
             }
             windowChangeTicks = 0;
-            if (reopenedInputSyncTicks > 0) {
-                if (!reconcileReopenedInputs(mc, open)) {
-                    if (--reopenedInputSyncTicks > 0) return Status.RUNNING;
-                    failureReason = station.displayName + " GUI closed during " + phase
-                            + ": inventory and machine input changes do not match";
-                    return Status.FAILED;
-                }
-                reopenedInputSyncTicks = 0;
+            if (station.type == StationType.GT_SINGLEBLOCK) {
+                BlockPos3 p = station.getTelemetryPos();
+                if (!(machineTile instanceof gregtech.api.interfaces.tileentity.IGregTechTileEntity gt)
+                        || machineTile.isInvalid() || mc.theWorld.getTileEntity(p.x, p.y, p.z) != machineTile
+                        || gt.getMetaTileID() != station.metaTileId) throw unresolved("窗口所属机器已更换");
             }
+            if (mc.getNetHandler() != machineConnection || HeadlessContainerHelper.isPlayerOwnedWindow(mc)
+                    || !IdleOutputCleanup.matchesWindow(mc, open, station.getTelemetryPos())) {
+                throw unresolved("窗口与原机器不符");
+            }
+            if (reopenedSyncTicks > 0) {
+                if (!reconcileReopened(mc, open)) {
+                    if (--reopenedSyncTicks > 0) return Status.RUNNING;
+                    throw unresolved("重开时无法确认上次物料转移");
+                }
+                reopenedSyncTicks = 0;
+                run.interruptedTransfer = null;
+            }
+            if (solid != null && advanceSolid(mc, open)) return Status.RUNNING;
+            if (fluid != null && advanceFluid(mc, open)) return Status.RUNNING;
             windowRecovery.onSyncedTick();
         }
         switch (phase) {
             case WALK_AND_OPEN: {
                 Status st = walkAction.tick(mc);
                 if (st == Status.FAILED) {
+                    if (hasPendingTransfer()) throw unresolved(walkAction.getFailureReason());
                     failureReason = walkAction.getFailureReason();
                     return Status.FAILED;
                 }
                 if (st == Status.DONE) {
                     machineWindow = HeadlessContainerHelper.getOpenServerContainer(mc);
+                    machineWindowId = machineWindow == null ? -1 : machineWindow.windowId;
+                    BlockPos3 openedAt = station.getTelemetryPos();
+                    TileEntity currentTile = mc.theWorld.getTileEntity(openedAt.x, openedAt.y, openedAt.z);
+                    if ((solid != null && solid.attempted || fluid != null && fluid.sent > 0)
+                            && (machineConnection != mc.getNetHandler()
+                            || station.type == StationType.GT_SINGLEBLOCK && currentTile != machineTile)) {
+                        throw unresolved("重开时原机器或连接已更换，无法核对上次物料转移");
+                    }
+                    machineConnection = mc.getNetHandler();
+                    machineTile = currentTile;
+                    openedMachine = true;
                     if (resumePhase != null) {
                         // 机器槽位与玩家背包分别同步。核对成功前不得重投旧窗口里尚未确认的原料。
-                        reopenedInputSyncTicks = 6;
+                        reopenedSyncTicks = RECEIPT_TIMEOUT;
                         phase = resumePhase;
                         resumePhase = null;
                         return Status.RUNNING;
                     }
-                    initialTargetCount = countTargetInPlayerInv(mc);
-                    // 打开容器建立初始库存基准时同步清零本次装机同目标输入偏移量（FIX-035）
-                    targetUnitsLoadedAsInputThisVisit = 0;
-                    visitCollected = 0;
                     phase = (mode == Mode.COLLECT_OR_TOPUP) ? Phase.WAIT_AND_COLLECT : Phase.CONFIGURE_CIRCUIT;
                 }
                 return Status.RUNNING;
@@ -936,34 +974,30 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
                             circuitSettleTicks--;
                             return Status.RUNNING;
                         }
-                        if (circuitAttempts < 5) {
+                        if (circuitAttempts == 0) {
                             circuitAttempts++;
-                            if (GtCircuitHelper.trySetCircuit(open, slots.circuitSlot, reqCircInit)) {
-                                circuitSettleTicks = 8;
-                                return Status.RUNNING;
-                            }
+                            GtCircuitHelper.trySetCircuit(open, slots.circuitSlot, reqCircInit);
+                            circuitSettleTicks = RECEIPT_TIMEOUT;
+                            return Status.RUNNING;
                         }
                         // 若服务端维度卸载导致当前打开的 MUI2 容器失效，
                         // 干净地关闭并重新打开机器界面，以获取全新的有效 ModularContainer！
                         if (circuitReopenRetries < 2) {
                             circuitReopenRetries++;
-                            circuitAttempts = 0;
-                            circuitSettleTicks = 0;
+                            circuitSettleTicks = FLUID_SYNC_TICKS;
                             loggedOpen = false;
                             GtnhRtsMod.LOG.warn("[MachineProcess] Circuit #{} not confirmed on {} (reopen retry {}/2) — closing & reopening GUI",
                                     reqCircInit, station.displayName, circuitReopenRetries);
                             HeadlessContainerHelper.closeServerContainerSafely(mc);
                             walkAction = new WalkAndOpenAction(station.pos, station.displayName, nextTargetHint);
+                            resumePhase = Phase.CONFIGURE_CIRCUIT;
                             phase = Phase.WALK_AND_OPEN;
                             return Status.RUNNING;
                         }
-                        if (reqCircInit >= 0 && !GtCircuitHelper.isCircuitSatisfied(station, te, slots.circuitSlot, reqCircInit)) {
-                            failureReason = station.displayName + " requires Programmed Circuit #" + reqCircInit
-                                    + " (currently " + (cur >= 0 ? "#" + cur : "unset") + ")";
-                            phase = Phase.CLOSING;
-                            return Status.RUNNING;
-                        }
+                        // 清除旧电路也要在当前窗口看到结果，不能回退到站点缓存。
+                        throw unresolved("机器电路未确认，要求 " + reqCircInit + "，当前 " + cur);
                     } else if (circuitAttempts > 0) {
+                        circuitAttempts = circuitSettleTicks = circuitReopenRetries = 0;
                         GtnhRtsMod.LOG.info("[MachineProcess] Server confirmed ghost circuit #{} on {}",
                                 cur, station.displayName);
                     }
@@ -979,28 +1013,11 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
             case INSERT_INPUTS: {
                 Container open = HeadlessContainerHelper.getOpenServerContainer(mc);
                 if (open == null) {
-                    // 容器意外关闭前先结清挂起的固体装填实测减少量，避免已入槽原料漏记（FIX-028）
-                    settlePendingSolidInputMove(mc);
                     failureReason = station.displayName + " GUI closed during input loading";
                     return Status.FAILED;
                 }
-                if (advancePendingFluidClick(mc, open)) {
-                    return Status.RUNNING;
-                }
                 if (!clicker.isIdle() || !clicker.ensureCursorEmpty(mc, open)) {
                     clicker.tick(mc);
-                    return Status.RUNNING;
-                }
-                if (previousDrainMismatch) {
-                    failureReason = "旧产液减少量与背包收到的数量不符，已停止投料 @" + station.pos;
-                    return Status.FAILED;
-                }
-                if (checkingPreviousDrain) {
-                    run.confirmPreviousOutput(mc);
-                    checkingPreviousDrain = false;
-                }
-                // [FIX-028]：等待上一笔固体输入移动点击的服务端槽位同步完成并按实测减少量落账
-                if (awaitOrSettlePendingSolidInputMove(mc)) {
                     return Status.RUNNING;
                 }
 
@@ -1016,6 +1033,13 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
                 if (deferOccupiedMachine(mc, open, slots, te)) return Status.FAILED;
                 Status cleanup = clearOldOutputs(mc, open, slots);
                 if (cleanup != Status.DONE) return cleanup;
+                if (station.type == StationType.GT_SINGLEBLOCK && GtCircuitHelper.hasGhostCircuit(open, slots.circuitSlot)
+                        && GtCircuitHelper.normalizeRequiredCircuit(GtCircuitHelper.readCurrentCircuit(open, te, slots.circuitSlot))
+                        != GtCircuitHelper.normalizeRequiredCircuit(stage.recipe.requiredCircuit)) {
+                    // 回访补投与重开窗口必须再次核对电路，不能沿用初次装料前的状态。
+                    phase = Phase.CONFIGURE_CIRCUIT;
+                    return Status.RUNNING;
+                }
                 if (RockBreakerRecipes.MACHINE.equals(stage.recipe.machineId)
                         && (!RockBreakerRecipes.matchesWorld(mc.theWorld, tpos, stage.recipe)
                             || GtCircuitHelper.readCurrentCircuit(open, te, slots.circuitSlot) != stage.recipe.requiredCircuit)) {
@@ -1048,57 +1072,38 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
                     }
                 }
 
-                if (readyToPullCatalyst(mc, slots)) {
+                if (readyToPullCatalyst(slots)) {
                     phase = Phase.WAIT_AND_COLLECT;
                     return retrieveCatalyst(mc, open, slots);
                 }
 
-                // 旧成品在投料前已确认收取。任何已投料的机器都不能在这里重置收货基线。
-                if (mode != Mode.COLLECT_OR_TOPUP && !loadedAnythingThisVisit) {
+                // 首次投料前清理旧输入，单独核对，不能记作本工序产物。
+                if (initialVisit() && !loadedAnythingThisVisit) {
                     Slot residualIn = MachineCleanupHelper.findConflictingInputSlot(
                             slots.machineInputSlots, stage.consumedInputs, stage.requiredTools, slots.circuitSlot);
                     if (residualIn != null && MachineCleanupHelper.canPlayerReceive(slots, residualIn.getStack())) {
                         GtnhRtsMod.LOG.info("[MachineProcess] Clearing leftover input {}x {} from {} before next craft",
                                 residualIn.getStack().stackSize, residualIn.getStack().getDisplayName(), station.displayName);
-                        clicker.enqueueShiftClick(open, residualIn.slotNumber);
+                        beginTake(mc, open, residualIn, Kind.RESIDUE, null);
                         return Status.RUNNING;
                     }
                 }
 
-                // 1. 装料前先排空输入流体槽中任何冲突的残留流体（即便新配方完全不需要流体输入也要清理！）
-                ItemKey firstWantFluid = firstRemainingFluid();
-                if (mode != Mode.COLLECT_OR_TOPUP && !loadedAnythingThisVisit && drainZeroAttempts < 3) {
-                    String wantInName = firstWantFluid != null ? firstWantFluid.getFluidName() : null;
-                    FluidSlotSyncHandler conflictIn = MachineCleanupHelper.findConflictingInputFluidTank(open, wantInName);
-                    if (conflictIn != null && conflictIn.getValue() != null && conflictIn.getValue().amount > 0) {
-                        FluidStack cur = conflictIn.getValue();
-                        FluidGuiHelper.DrainFit emptyCell = findSafeEmptyContainer(slots, cur);
-                        if (emptyCell != null) {
-                            GtnhRtsMod.LOG.info("[MachineProcess] Clearing leftover input fluid {}L {} from {} before next craft",
-                                    cur.amount, cur.getFluid().getName(), station.displayName);
-                            if (beginFluidDrainClick(mc, open, emptyCell, conflictIn, cur, cur.amount)) {
-                                return Status.RUNNING;
-                            }
-                        }
-                    }
-                } else if (firstWantFluid != null && drainZeroAttempts < 3) {
-                    for (FluidSlotSyncHandler fh : FluidGuiHelper.findFluidHandlers(open)) {
-                        if (!fh.canFillSlot() || !fh.canDrainSlot()) continue;
-                        FluidStack cur = fh.getValue();
-                        if (cur != null && cur.getFluid() != null && cur.amount > 0
-                                && !cur.getFluid().getName().equalsIgnoreCase(firstWantFluid.getFluidName())) {
-                            FluidGuiHelper.DrainFit emptyCell = findSafeEmptyContainer(slots, cur);
-                            if (emptyCell != null) {
-                                if (beginFluidDrainClick(mc, open, emptyCell, fh, cur, cur.amount)) {
-                                    return Status.RUNNING;
-                                }
-                            }
+                // 已投完的另一种原料仍可能在机器内等待本批其余输入，不能当作残液回收。
+                if (drainZeroAttempts < 3 && (initialVisit() && !loadedAnythingThisVisit
+                        || hasRemainingFluids())) {
+                    var conflict = unrelatedInputTank(open);
+                    if (conflict != null) {
+                        FluidStack cur = conflict.getValue();
+                        var empty = findSafeEmptyContainer(slots, cur);
+                        if (empty != null && beginFluidDrainClick(mc, open, empty, conflict, cur, cur.amount)) {
+                            return Status.RUNNING;
                         }
                     }
                 }
                 // 1b. 仅在启动新的产流体工序前清理输出流体槽中冲突的残留流体
                 //     （能够准确识别如 水 + 空单元 -> 氧气单元 + 氢气 这类副产物进入输出流体槽的配方！）
-                if (mode != Mode.COLLECT_OR_TOPUP && !mayHaveInputsInMachine() && run.boundLine == null) {
+                if (initialVisit() && !mayHaveInputsInMachine() && run.boundLine == null) {
                     String wantTankFluid = getActualOutputTankFluid(stage.recipe);
                     int expectedTankFluidMb = getExpectedOutputTankFluidMb(stage.recipe, stage.batches);
                     if (wantTankFluid != null && expectedTankFluidMb > 0) {
@@ -1114,15 +1119,14 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
                                     tankCap = conflictingOut.getFluidTank().getCapacity();
                                 }
                             } catch (Throwable ignored) {}
-                        boolean wouldOverflowByproduct = !differentFluid && isByproductTankFluid
-                                && ((long) curOut.amount + expectedTankFluidMb > tankCap);
-                        boolean previousProduct = !isByproductTankFluid && !isCokeOvenBucketRecipe();
-                        if (differentFluid || wouldOverflowByproduct || previousProduct) {
+                            boolean wouldOverflowByproduct = !differentFluid && isByproductTankFluid
+                                    && ((long) curOut.amount + expectedTankFluidMb > tankCap);
+                            boolean previousProduct = !isByproductTankFluid && !isCokeOvenBucketRecipe();
+                            if (differentFluid || wouldOverflowByproduct || previousProduct) {
                                 FluidGuiHelper.DrainFit emptyCell = FluidGuiHelper.findDrainContainer(
                                         slots, curOut, buildLiveReservedSolidItems(), conflictingOut, true);
-                            if (emptyCell != null && drainZeroAttempts < 3) {
-                                    if (!com.gtnhrts.production.execution.HotItemSafetyHelper
-                                            .isPlayerProtectedAgainst(mc.thePlayer, emptyCell.filled())) {
+                                if (emptyCell != null && drainZeroAttempts < 3) {
+                                    if (!HotItemSafetyHelper.isPlayerProtectedAgainst(mc.thePlayer, emptyCell.filled())) {
                                         failureReason = "收取原有产液需要防热或防寒装备 @" + station.pos;
                                         return Status.FAILED;
                                     }
@@ -1132,21 +1136,21 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
                                             wantTankFluid, expectedTankFluidMb, tankCap);
                                     if (beginFluidDrainClick(mc, open, emptyCell, conflictingOut, curOut, curOut.amount)) {
                                         checkingPreviousDrain = true;
-                                    run.beforePreviousOutput(mc);
+                                        run.beforePreviousOutput(mc);
                                         return Status.RUNNING;
                                     }
                                 }
-                            if (FluidGuiHelper.countFreePlayerSlots(slots) == 0) oldOutputs.needsSpace = true;
-                            failureReason = "旧产液尚未收取 @" + station.pos + "，请检查可用容器和输出槽 "
-                                    + curOut.amount + " L " + curOut.getFluid().getName();
-                            return Status.FAILED;
+                                if (FluidGuiHelper.countFreePlayerSlots(slots) == 0) oldOutputs.needsSpace = true;
+                                failureReason = "旧产液尚未收取 @" + station.pos + "，请检查可用容器和输出槽 "
+                                        + curOut.amount + " L " + curOut.getFluid().getName();
+                                return Status.FAILED;
                             }
                         }
                     }
                 }
 
-                run.checkingOldOutputs = false;
                 creditExistingInputs(slots);
+                run.checkingOldOutputs = false;
                 // [FIX-059]：在清理完任何冲突异种流体后、首次倒入本工序流体前，采样记录输入流体槽原本已有的常备/管道流体基线
                 if (!run.recordedInitialInputTanks) {
                     run.recordedInitialInputTanks = true;
@@ -1163,8 +1167,7 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
                 int firstBatchMissing = missingForFirstExtruderBatch();
                 if (firstBatchMissing > 0) {
                     ItemKey material = run.remainingItemsToLoad.keySet().iterator().next();
-                    if (solidZeroMoveAttempts >= 3
-                            || ProductionInventory.countSolidIncludingCursor(mc, material) < firstBatchMissing) {
+                    if (ProductionInventory.countSolidIncludingCursor(mc, material) < firstBatchMissing) {
                         if (missingInputSyncTicks++ < 6) return Status.RUNNING;
                         failureReason = RtsI18n.zhEn("压模机无法投入首批原料 ", "Cannot load first extruder batch ")
                                 + firstBatchMissing + "x " + material.displayName + " @" + station.pos;
@@ -1185,10 +1188,7 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
                     Slot src = findMatchingPlayerSlot(slots, cat);
                     Slot dst = findCatalystDestinationSlot(slots, cat, src != null ? src.getStack() : null);
                     if (src != null && dst != null) {
-                        clicker.enqueueMoveExact(open, src, dst, 1);
-                        run.catalystsToLoad.remove(cat);
-                        if (!run.catalystsLoaded.contains(cat)) run.catalystsLoaded.add(cat);
-                        loadedAnythingThisVisit = true;
+                        beginLoad(mc, open, src, dst, Kind.TOOL_IN, cat, 1, 0);
                         return Status.RUNNING;
                     }
                 }
@@ -1250,12 +1250,6 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
                     }
                     missingInputSyncTicks = 0;
                     int loadLimit = Math.max(1, need - holdBackForTankDrain);
-                    if (solidZeroMoveAttempts >= 3) {
-                        if (mode == Mode.COLLECT_OR_TOPUP || (mode == Mode.LOAD_ONLY && loadedAnythingThisVisit)) {
-                            solidZeroMoveAttempts = 0;
-                            break;
-                        }
-                    }
                     // [FIX-028 / FIX-039]：高速运转机器优先挑选富余空输入槽，同时若同一矿辞配料槽已有另一变体进机，禁止挤占其余未进机配料的保底空槽
                     boolean workingNow = station.type == StationType.VANILLA_FURNACE
                             ? run.isWorkingInWorld(mc) : isStationWorking(te);
@@ -1280,17 +1274,7 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
                     }
                     GtnhRtsMod.LOG.info("[MachineProcess] Loading {}x {} into {} (slot {} -> {})",
                             toMove, key.displayName, station.displayName, src.slotNumber, dst.slotNumber);
-                    pendingSolidInputEntry = entry;
-                    pendingSolidInputKey = key;
-                    pendingSolidSampleStack = src.getStack() != null ? src.getStack().copy() : null;
-                    pendingSolidRequested = toMove;
-                    pendingSolidHoldBack = holdBackForTankDrain;
-                    pendingSolidSlot = dst.slotNumber;
-                    pendingSolidSlotBefore = curInDst;
-                    pendingSolidInvBefore = ProductionInventory.countSolidIncludingCursor(mc, key);
-                    pendingSolidSettleTicks = 3;
-                    clicker.enqueueMoveExact(open, src, dst, toMove);
-                    loadedAnythingThisVisit = true;
+                    beginLoad(mc, open, src, dst, Kind.INPUT, key, toMove, holdBackForTankDrain);
                     return Status.RUNNING;
                 }
 
@@ -1307,9 +1291,13 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
                             return Status.RUNNING;
                         }
                         // 在开始倾倒我们自己的流体单元之前，仅对槽内原本已有的同种流体抵扣一次需求量！
-                        String fnLower = fluidKey.getFluidName().toLowerCase();
-                        if (!run.loadedOnce && creditedInitialTankFluids.add(fnLower)) {
-                            int alreadyInTank = FluidGuiHelper.getFluidAmountInTank(tank, fluidKey.getFluidName());
+                        String fnLower = fluidKey.getFluidName().toLowerCase(java.util.Locale.ROOT);
+                        if (!run.loadedOnce && run.getPouredInputFluidMb(fnLower) == 0
+                                && stage.consumedInputs.getOrDefault(fluidKey, 0) == needMb
+                                && creditedInitialTankFluids.add(fnLower)) {
+                            // 高速机可能在固体刚放入时就耗掉原有流体。两个读数属于同一份库存，不能相加。
+                            int alreadyInTank = Math.max(run.getInitialStandingInputFluidMb(fnLower),
+                                    FluidGuiHelper.getFluidAmountInTank(tank, fluidKey.getFluidName()));
                             if (alreadyInTank > 0) {
                                 run.recordInitialStandingInputFluid(fluidKey.getFluidName(), alreadyInTank);
                             }
@@ -1370,36 +1358,29 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
                             return Status.RUNNING;
                         }
                         missingFluidSyncTicks = 0;
-                        pendingPourSentMb = 0;
-                        lastPourCursorMb = 0;
-                        pendingPourSyncTicks = FLUID_SYNC_TICKS;
                         FluidStack fs = ItemKeyAdapter.getContainedFluid(cellSlot.getStack());
-                        int cellMb = (fs != null && fs.amount > 0) ? fs.amount : 1000;
+                        if (fs == null || fs.amount <= 0) throw unresolved("投料前容器内液体已变化");
+                        int cellMb = fs.amount;
                         int stackCount = cellSlot.getStack().stackSize;
                         // FIX-040：当槽位混有受实体预留保护的满流体单元时，禁用整叠 batchAll 并截断连续点击上限，严防偷倒下游实体水单元
                         int[] clickPlan = ProductionJob.FluidContainerReservationPolicy.computePourClickPlan(
                                 stackCount, selectedCell.maxPourableCount, cellMb, needMb);
                         boolean batchAll = clickPlan[0] != 0;
-                        int burstClicks = Math.max(1, clickPlan[1]);
-                        int estMb = batchAll ? cellMb * stackCount : cellMb * burstClicks;
+                        int burstClicks = clickPlan[1];
+                        if (burstClicks == 0) continue;
+                        long estMb = (long) cellMb * (batchAll ? stackCount : burstClicks);
                         GtnhRtsMod.LOG.info("[MachineProcess] Pouring up to {}L {} into {} (need {}L, batch={}, burst={})",
                                 estMb, fluidKey.displayName, station.displayName, needMb, batchAll, burstClicks);
-                        pendingFluidInputEntry = entry;
-                        pendingFluidInputName = fluidKey.getFluidName();
-                        sharedBulkPour = cellMb > needMb && run.sharedFluidDemand.contains(fnLower)
+                        boolean sharedBulk = cellMb > needMb && run.sharedFluidDemand.contains(fnLower)
                                 && ItemKeyAdapter.isBulkFluidCarrier(cellSlot.getStack());
-                        pendingFluidTankBefore = FluidGuiHelper.getFluidAmountInTank(tank, pendingFluidInputName);
+                        fluid = new MachineTransfer.Fluid(mc, open, tank, cellSlot.getStack(), fs, fluidKey,
+                                null, cellMb, batchAll ? stackCount : burstClicks, batchAll, false, sharedBulk);
+                        fluid.standingSupply = run.getInitialStandingInputFluidMb(fnLower) > 0;
                         fluidSupplyDetail = com.gtnhrts.FailureLog.describe(() -> "容器=" + ItemKeyAdapter.fromStack(cellSlot.getStack())
                                 + " slot=" + cellSlot.slotNumber + " amount=" + cellMb + "L ×" + stackCount
                                 + " capacity=" + ItemKeyAdapter.getContainerCapacity(cellSlot.getStack()) + "L");
-                        com.gtnhrts.FailureLog.event("准备注入 " + pendingFluidInputName + " need=" + needMb
-                                + "L tankBefore=" + pendingFluidTankBefore + "L " + fluidSupplyDetail);
-                        pendingFluidInvBefore = countFluidInPlayerIncludingCursor(mc, pendingFluidInputName);
-                        pendingFluidTargetSolidBefore = (stage.recipe.primaryOutput != null && !stage.recipe.primaryOutput.isFluid())
-                                ? ProductionInventory.countSolidIncludingCursor(mc, stage.recipe.primaryOutput)
-                                : -1;
-                        beginFluidSlotClick(open, cellSlot, tank, batchAll, burstClicks);
-                        loadedAnythingThisVisit = true;
+                        com.gtnhrts.FailureLog.event("准备注入 " + fluid + " need=" + needMb + "L " + fluidSupplyDetail);
+                        beginFluidSlotClick(mc, open, cellSlot, tank);
                         return Status.RUNNING;
                     }
                 }
@@ -1431,8 +1412,7 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
                             int moveCount = FurnaceFuelLogic.computeFuelItemsToLoad(
                                     deficitBurn, burnPerItem, safeAvail, maxFit);
                             if (moveCount > 0) {
-                                clicker.enqueueMoveExact(open, fuelSrc, slots.fuelSlot, moveCount);
-                                loadedAnythingThisVisit = true;
+                                beginLoad(mc, open, fuelSrc, slots.fuelSlot, Kind.FUEL, null, moveCount, 0);
                                 return Status.RUNNING;
                             }
                         }
@@ -1468,38 +1448,29 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
             case WAIT_AND_COLLECT: {
                 Container open = HeadlessContainerHelper.getOpenServerContainer(mc);
                 if (open == null) {
-                    // 等待收料期间若窗口意外关闭，先结清尚未落账的固体装填差额
-                    settlePendingSolidInputMove(mc);
                     failureReason = station.displayName + " GUI closed while waiting for processing";
                     return Status.FAILED;
-                }
-                if (advancePendingFluidClick(mc, open)) {
-                    return Status.RUNNING;
                 }
                 if (!clicker.isIdle() || !clicker.ensureCursorEmpty(mc, open)) {
                     clicker.tick(mc);
                     return Status.RUNNING;
                 }
-                // [FIX-028]：等待上一笔固体输入移动点击的服务端槽位同步完成并按实测减少量落账
-                if (awaitOrSettlePendingSolidInputMove(mc)) {
-                    return Status.RUNNING;
-                }
-
                 // 槽位和背包分开同步。等光标归位后核账，不能带着未确认的产出离开或再抽一次。
-                if (run.outputDrainReceipt != null) return pollOutputDrain(mc);
+                if (run.outputDrainReceipt != null) return pollOutputDrain();
 
                 BlockPos3 tpos = station.getTelemetryPos();
                 TileEntity te = mc.theWorld.getTileEntity(tpos.x, tpos.y, tpos.z);
                 ContainerSlotAdapter slots = ContainerSlotAdapter.inspect(open, station, te);
 
-                collectingSolidOutput = false;
-                if (run.isDirectSolidifier()) updateCollectedDelta(mc);
-                if (readyToPullCatalyst(mc, slots)) return retrieveCatalyst(mc, open, slots);
+                if (readyToPullCatalyst(slots)) return retrieveCatalyst(mc, open, slots);
 
                 // 1. 收取已完工的固体产物（若玩家背包已彻底塞满，则干净地关窗先去卸货腾空间！）
                 for (Slot outSlot : slots.machineOutputSlots) {
                     if (outSlot.getHasStack()) {
                         ItemStack outSt = outSlot.getStack();
+                        if (!stage.recipe.primaryOutput.isFluid() && ItemKeyAdapter.stackMatches(outSt, stage.recipe.primaryOutput)
+                                && run.exceedsPhysicalYield(outSt.stackSize))
+                            throw unresolved("输出槽超过本次已安排批数的最大产量");
                         if (run.isDirectSolidifier()) {
                             boolean target = ItemKeyAdapter.stackMatches(outSt, stage.recipe.primaryOutput);
                             if (!target && run.isComplete()) continue;
@@ -1515,24 +1486,23 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
                         }
                         int nextAttempts = OutputCollectionPolicy.updatePerSlotShiftAttempts(
                                 lastOutputShiftSlotNumber, outSlot.slotNumber, outputShiftAttempts);
-                        // 输出槽只按实时余量拿取。断线式关窗后丢弃旧点击，保留本次背包增量基准。
-                        collectingSolidOutput = true;
                         lastOutputShiftSlotNumber = outSlot.slotNumber;
                         if (nextAttempts <= 2) {
                             outputShiftAttempts = nextAttempts;
-                            clicker.enqueueShiftClick(open, outSlot.slotNumber);
+                            beginTake(mc, open, outSlot, Kind.OUTPUT, null);
                         } else {
                             ItemStack dstSt = dst.getStack();
                             int dstCap = Math.min(dst.getSlotStackLimit(), outSt.getMaxStackSize());
                             int safeMove = OutputCollectionPolicy.computeSafeExactMoveAmount(
                                     outSt.stackSize, dstSt != null, dstSt != null ? dstSt.stackSize : 0, dstCap);
-                            if (safeMove > 0) {
-                                clicker.enqueueMoveExact(open, outSlot, dst, safeMove);
-                            } else {
-                                clicker.enqueueShiftClick(open, outSlot.slotNumber);
+                            if (safeMove <= 0 || safeMove < outSt.stackSize && !outSlot.isItemValid(outSt)) {
+                                // 纯输出槽不允许放回拆分余量。先腾出背包空间，避免整组停在光标上。
+                                return closeForOffload();
                             }
-                            outputShiftAttempts = 0;
-                            lastOutputShiftSlotNumber = -1;
+                            outputShiftAttempts = nextAttempts;
+                            trackTake(mc, outSlot, Kind.OUTPUT, null, safeMove);
+                            clicker.enqueueMoveExact(open, outSlot, dst, safeMove);
+                            solid.dispatch(mc, open, clicker);
                         }
                         collectSettleTicks = 3;
                         ticksSinceProgress = 0;
@@ -1543,7 +1513,6 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
                 outputShiftAttempts = 0;
                 lastOutputShiftSlotNumber = -1;
 
-                updateCollectedDelta(mc);
                 if (run.isComplete()) {
                     GtnhRtsMod.LOG.info("[MachineProcess] Completed {} ({}/{} {})",
                             station.displayName, run.collectedOutput, stage.expectedOutputCount,
@@ -1573,15 +1542,7 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
                         if (findPlayerDestinationSlot(slots, slots.fluidContainerOutSlot.getStack()) == null) {
                             return closeForOffload();
                         }
-                        clicker.enqueueShiftClick(open, slots.fluidContainerOutSlot.slotNumber);
-                        // 标记铁路焦炉已成功取出灌满的杂酚油容器并复位空单元等待计数
-                        drainedAnyFluidThisVisit = true;
-                        ItemStack filled = slots.fluidContainerOutSlot.getStack();
-                        FluidStack fluid = ItemKeyAdapter.getContainedFluid(filled);
-                        if (fluid != null && fluid.getFluid() != null && fluid.amount > 0) {
-                            drainedMb.merge(fluid.getFluid().getName(), fluid.amount * filled.stackSize, Integer::sum);
-                        }
-                        run.waitingForCellsVisits = 0;
+                        beginTake(mc, open, slots.fluidContainerOutSlot, Kind.OVEN_FILLED, null);
                         collectSettleTicks = 3;
                         ticksSinceProgress = 0;
                         idleGraceTicks = 0;
@@ -1599,7 +1560,8 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
                                 ? findEmptyContainerForFilledOutput(slots, creosote, stage.recipe.primaryOutput)
                                 : FluidGuiHelper.findOvenContainer(slots, creosote, buildLiveReservedSolidItems());
                         if (emptyCell != null && slots.fluidContainerInSlot.isItemValid(emptyCell.source().getStack())) {
-                            clicker.enqueueMoveExact(open, emptyCell.source(), slots.fluidContainerInSlot, 1);
+                            beginLoad(mc, open, emptyCell.source(), slots.fluidContainerInSlot,
+                                    Kind.OVEN_EMPTY, null, 1, 0);
                             collectSettleTicks = 4;
                             ticksSinceProgress = 0;
                             idleGraceTicks = 0;
@@ -1661,7 +1623,7 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
                     }
                 }
 
-                // 没有放成品的空位时先归仓。CLOSING 会结算这趟已收数量，调度器回来只收余量。
+                // 每笔实收已入账，空间不足时先归仓，调度器回来只收余量。
                 if (sawOutputFluidWaitingForCells && FluidGuiHelper.countFreePlayerSlots(slots) == 0) {
                     return closeForOffload();
                 }
@@ -1669,16 +1631,6 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
                 // 最后一次提取动作后短暂等待，确保玩家背包物品数量完成同步
                 if (collectSettleTicks > 0) {
                     collectSettleTicks--;
-                    return Status.RUNNING;
-                }
-
-                // 3. 更新精确的累计已收取总数量（[FIX-035 / BUG-036]：扣除本次装机消耗掉的同流体满单元/同键输入，确保退罐净产出精准计量！）
-                updateCollectedDelta(mc);
-                if (run.isComplete()) {
-                    GtnhRtsMod.LOG.info("[MachineProcess] Completed {} ({}/{} {})",
-                            station.displayName, run.collectedOutput, stage.expectedOutputCount,
-                            stage.recipe.primaryOutput.displayName);
-                    phase = Phase.RETRIEVE_AND_CLEANUP;
                     return Status.RUNNING;
                 }
 
@@ -1740,14 +1692,8 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
                         && GtCircuitHelper.hasGhostCircuit(open, slots.circuitSlot)) {
                     int curCirc = GtCircuitHelper.normalizeRequiredCircuit(
                             GtCircuitHelper.readCurrentCircuit(open, te, slots.circuitSlot));
-                    if (curCirc != reqCirc && circuitAttempts < 4) {
-                        if (circuitSettleTicks > 0) {
-                            circuitSettleTicks--;
-                            return Status.RUNNING;
-                        }
-                        circuitAttempts++;
-                        GtCircuitHelper.trySetCircuit(open, slots.circuitSlot, reqCirc);
-                        circuitSettleTicks = 6;
+                    if (curCirc != reqCirc) {
+                        phase = Phase.CONFIGURE_CIRCUIT;
                         idleGraceTicks = 0;
                         run.emptyCollectVisits = 0;
                         return Status.RUNNING;
@@ -1921,7 +1867,7 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
             }
 
             case AUTO_OUTPUT_CHEST_COLLECT: {
-                Status status = adjacentOutput.visit(mc, run, () -> updateCollectedDelta(mc));
+                Status status = adjacentOutput.visit(mc, run, this::recordCollection);
                 if (status == Status.FAILED) failureReason = adjacentOutput.failure;
                 if (status != Status.DONE) return status;
                 if (run.outputBlockedByInventory) return closeForOffload();
@@ -1950,20 +1896,11 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
             case RETRIEVE_AND_CLEANUP: {
                 Container open = HeadlessContainerHelper.getOpenServerContainer(mc);
                 if (open == null) {
-                    // 进入清理阶段发现窗口已关时先落账挂起的固体输入事务再转入收尾
-                    settlePendingSolidInputMove(mc);
                     phase = Phase.CLOSING;
-                    return Status.RUNNING;
-                }
-                if (advancePendingFluidClick(mc, open)) {
                     return Status.RUNNING;
                 }
                 if (!clicker.isIdle() || !clicker.ensureCursorEmpty(mc, open)) {
                     clicker.tick(mc);
-                    return Status.RUNNING;
-                }
-                // [FIX-028]：等待上一笔固体输入移动点击的服务端槽位同步完成并按实测减少量落账
-                if (awaitOrSettlePendingSolidInputMove(mc)) {
                     return Status.RUNNING;
                 }
                 BlockPos3 tpos = station.getTelemetryPos();
@@ -2083,23 +2020,14 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
 
             case CLOSING: {
                 Container open = HeadlessContainerHelper.getOpenServerContainer(mc);
-                if (open != null && open == machineWindow) {
-                    if (open == machineWindow && advancePendingFluidClick(mc, open)) {
-                        return Status.RUNNING;
-                    }
+                if (open != null && open == machineWindow && open.windowId == machineWindowId) {
                     if (!clicker.isIdle() || !clicker.ensureCursorEmpty(mc, open)) {
                         clicker.tick(mc);
                         return Status.RUNNING;
                     }
-                    if (open == machineWindow && awaitOrSettlePendingSolidInputMove(mc)) {
-                        return Status.RUNNING;
-                    }
                     HeadlessContainerHelper.closeServerContainerSafely(mc);
                     machineWindow = null;
-                } else {
-                    settlePendingSolidInputMove(mc);
                 }
-                if (initialTargetCount >= 0) updateCollectedDelta(mc);
                 if (mode == Mode.COLLECT_OR_TOPUP && !run.isComplete()
                         && (visitCollected > 0 || loadedAnythingThisVisit || drainedAnyFluidThisVisit)) {
                     // [FIX-065]：仅在机器仍在运行或仍有未耗尽输入时重置短轮询 sawActive；输入已全部耗尽停机时绝不洗掉活跃历史
@@ -2119,11 +2047,10 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
     }
 
     /** 异步回访也要在凑够目标时拔模。压模机等纯固体机器仍应先耗完机内原料。 */
-    private boolean readyToPullCatalyst(Minecraft mc, ContainerSlotAdapter slots) {
+    private boolean readyToPullCatalyst(ContainerSlotAdapter slots) {
         if (run.catalystsLoaded.isEmpty() || stage.recipe.primaryOutput.isFluid()
                 || !stage.recipe.hasFluidInputs() || (mode != Mode.FULL && !run.isDirectSolidifier())) return false;
-        int produced = run.collectedOutput + Math.max(0, TargetDeltaPolicy.computeVisitCollectedDelta(
-                countTargetInPlayerInv(mc), initialTargetCount, targetUnitsLoadedAsInputThisVisit) - visitCollected);
+        long produced = run.collectedOutput;
         for (Slot slot : slots.machineOutputSlots) {
             if (slot.getHasStack() && ItemKeyAdapter.stackMatches(slot.getStack(), stage.recipe.primaryOutput)) {
                 produced += slot.getStack().stackSize;
@@ -2134,27 +2061,14 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
 
     /** 只取本轮装入的工具。发出点击后必须等输入槽确认，满包则由调度器安排卸货和回访。 */
     private Status retrieveCatalyst(Minecraft mc, Container open, ContainerSlotAdapter slots) {
-        // 客户端会先预测物品已经移走。同步窗口内先不移除记录，以便服务端回滚时重试。
-        if (catalystSyncTicks > 0) {
-            catalystSyncTicks--;
-            return Status.RUNNING;
-        }
         ItemKey catalyst = run.catalystsLoaded.get(0);
         Slot slot = findLoadedCatalystSlot(slots, catalyst);
         if (slot == null) {
-            run.catalystsLoaded.remove(0);
-            catalystPickupAttempts = 0;
-            return Status.RUNNING;
+            if (++catalystPickupAttempts < FLUID_SYNC_TICKS) return Status.RUNNING;
+            throw unresolved("原工具已不在机器中，未确认回收 " + catalyst.displayName);
         }
         if (!MachineCleanupHelper.canPlayerReceive(slots, slot.getStack())) return closeForOffload();
-        if (++catalystPickupAttempts > 3) {
-            failureReason = RtsI18n.zhEn("未能收回模具或工具 ", "Could not retrieve catalyst ")
-                    + catalyst.displayName + " @" + station.pos;
-            return Status.FAILED;
-        }
-        clicker.enqueueShiftClick(open, slot.slotNumber);
-        if (run.isDirectSolidifier()) clicker.tick(mc);
-        catalystSyncTicks = 5;
+        beginTake(mc, open, slot, Kind.TOOL_OUT, catalyst);
         ticksSinceProgress = 0;
         return Status.RUNNING;
     }
@@ -2193,6 +2107,18 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
         }
     }
 
+    private FluidSlotSyncHandler unrelatedInputTank(Container open) {
+        for (var tank : FluidGuiHelper.findFluidHandlers(open)) {
+            if (!tank.canFillSlot() || !tank.canDrainSlot()) continue;
+            FluidStack current = tank.getValue();
+            if (current == null || current.getFluid() == null || current.amount <= 0) continue;
+            String name = current.getFluid().getName();
+            if (run.remainingFluidsToLoad.keySet().stream()
+                    .noneMatch(input -> name.equalsIgnoreCase(input.getFluidName()))) return tank;
+        }
+        return null;
+    }
+
     private ItemKey firstRemainingFluid() {
         for (Map.Entry<ItemKey, Integer> e : run.remainingFluidsToLoad.entrySet()) {
             if (e.getValue() > 0) return e.getKey();
@@ -2222,20 +2148,16 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
         return false;
     }
 
-    private void updateCollectedDelta(Minecraft mc) {
-        int currentInv = countTargetInPlayerInv(mc);
-        int visitDelta = TargetDeltaPolicy.computeVisitCollectedDelta(
-                currentInv, initialTargetCount, targetUnitsLoadedAsInputThisVisit);
-        if (visitDelta > visitCollected) {
-            windowRecovery.onProgress();
-            run.collectedOutput += (visitDelta - visitCollected);
-            run.everSawActivity = true;
-            visitCollected = visitDelta;
-            ticksSinceProgress = 0;
-            run.emptyCollectVisits = 0;
-            run.waitingForCellsVisits = 0;
-            triedTopUpThisVisit = false;
-        }
+    private void recordCollection(int amount) {
+        if (amount <= 0) return;
+        windowRecovery.onProgress();
+        run.collectedOutput = (int) Math.min(Integer.MAX_VALUE, (long) run.collectedOutput + amount);
+        visitCollected = (int) Math.min(Integer.MAX_VALUE, (long) visitCollected + amount);
+        run.everSawActivity = true;
+        ticksSinceProgress = 0;
+        run.emptyCollectVisits = 0;
+        run.waitingForCellsVisits = 0;
+        triedTopUpThisVisit = false;
     }
 
     private Status closeForOffload() {
@@ -2250,13 +2172,11 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
         return firstRemainingFluid() != null;
     }
 
-    private void beginFluidSlotClick(Container open, Slot cellSlot, FluidSlotSyncHandler targetTank, boolean batchFullStack, int burstClicks) {
+    private void beginFluidSlotClick(Minecraft mc, Container open, Slot cellSlot, FluidSlotSyncHandler targetTank) {
+        if (!cellSlot.canTakeStack(mc.thePlayer)) throw unresolved("流体容器来源槽不可取");
         clicker.enqueueLeftClick(open, cellSlot.slotNumber);
-        pendingFluidTank = targetTank;
-        pendingFluidBatch = batchFullStack;
-        pendingFluidBurstClicks = Math.max(1, burstClicks);
-        fluidStepDelay = 1;
-        fluidCursorWait = 0;
+        fluidTank = targetTank;
+        fluid.cooldown = 1;
     }
 
     // 只追踪本次排出的主产物。旧库存、前一批收料和槽位下降本身均不能确认本次到账。
@@ -2299,30 +2219,9 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
         }
     }
 
-    private void rememberOutputDrain(int drainedMb) {
-        ItemKey output = stage.recipe.primaryOutput;
-        if (drainedMb > 0 && phase == Phase.WAIT_AND_COLLECT && output.isFluid()
-                && output.getFluidName().equalsIgnoreCase(pendingDrainFluidName)) {
-            run.outputDrainReceipt = new OutputDrainReceipt(
-                    run.collectedOutput, drainedMb, stage.expectedOutputCount, pendingDrainInvBefore);
-        }
-    }
-
-    private void preservePendingOutputDrain() {
-        if (pendingDrainTank != null && run.outputDrainReceipt == null) {
-            int after = FluidGuiHelper.getFluidAmountInTank(pendingDrainTank, pendingDrainFluidName);
-            rememberOutputDrain(pendingDrainBeforeMb - after);
-        }
-    }
-
-    private Status pollOutputDrain(Minecraft mc) {
+    private Status pollOutputDrain() {
         OutputDrainReceipt receipt = run.outputDrainReceipt;
-        if (initialTargetCount < 0) {
-            receipt.reconcileInterrupted(run, FluidGuiHelper.countFluidInPlayerInventory(
-                    mc, stage.recipe.primaryOutput.getFluidName()));
-        } else {
-            updateCollectedDelta(mc);
-        }
+        // 新排液必须由对应的完整容器回执结算。孤立的回执不能凭恢复后同名库存变化补账。
         switch (receipt.check(run.collectedOutput)) {
             case WAITING: return Status.RUNNING;
             case RECEIVED:
@@ -2334,7 +2233,7 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
                 failureReason = station.displayName + " " + RtsI18n.zhEn(
                         fluid + " 已排出，背包仅确认 " + amounts,
                         fluid + " drained, inventory confirmed only " + amounts);
-                return Status.FAILED;
+                throw unresolved(failureReason);
         }
     }
 
@@ -2364,255 +2263,298 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
                                          FluidSlotSyncHandler targetTank,
                                          FluidStack fluid, long neededMb) {
         ItemStack empty = fit.source().getStack();
+        if (phase == Phase.INSERT_INPUTS && !HotItemSafetyHelper.isPlayerProtectedAgainst(mc.thePlayer, fit.filled())) {
+            throw unresolved("收取原有残液需要防热或防寒装备");
+        }
         int room = fit.room();
         // 点击送达时液槽可能已补满。若并非整组可用，不能越过余量或占用后续工序预留的空单元。
-        boolean canUseStack = room >= empty.stackSize || (targetTank.getFluidTank() != null
-                && targetTank.getFluidTank().getCapacity() == fluid.amount);
+        boolean canUseStack = (room >= empty.stackSize && (long) empty.stackSize * fit.unitMb() <= neededMb)
+                || (targetTank.getFluidTank() != null && targetTank.getFluidTank().getCapacity() == fluid.amount);
         DrainBatch batch = DrainBatch.plan(fluid.amount, fit.unitMb(), neededMb, empty.stackSize, room,
                 canUseStack && drainZeroAttempts == 0);
         if (batch.clicks() == 0) return false;
-        pendingDrainTank = targetTank;
-        pendingDrainFluidName = fluid.getFluid().getName();
-        pendingDrainBeforeMb = fluid.amount;
+        // 批量只发一个包，液槽在途中还能继续补液。上限取可用且未预留的容器数。
+        int fills = batch.wholeStack() ? Math.min(room, empty.stackSize) : batch.clicks();
+        this.fluid = new MachineTransfer.Fluid(mc, open, targetTank, empty, fluid, null, fit.filled(),
+                fit.unitMb(), fills, batch.wholeStack(),
+                phase == Phase.INSERT_INPUTS || phase == Phase.RETRIEVE_AND_CLEANUP && run.borrowedMb > 0, false);
         partialCellIdleTicks = 0;
-        pendingDrainInvBefore = countFluidInPlayerIncludingCursor(mc, pendingDrainFluidName);
-        int fills = batch.wholeStack() ? Math.min(room, fluid.amount / fit.unitMb()) : batch.clicks();
-        pendingDrainExpectedMb = fills * fit.unitMb();
-        pendingDrainSyncTicks = FLUID_SYNC_TICKS;
         GtnhRtsMod.LOG.info("[MachineProcess] Draining {}L {} from {} (need={}L, batch={}, burst={}, cell={}x{}, room={})",
-                fluid.amount, pendingDrainFluidName, station.displayName, neededMb,
+                fluid.amount, this.fluid.name, station.displayName, neededMb,
                 batch.wholeStack(), batch.clicks(), empty.getDisplayName(), empty.stackSize, room);
-        beginFluidSlotClick(open, fit.source(), targetTank, batch.wholeStack(), batch.clicks());
+        beginFluidSlotClick(mc, open, fit.source(), targetTank);
         return true;
     }
 
-    // 一笔未确认的投料只按背包减少、机器增加且两边相符的数量结算。
-    // 极速机器可能已经吃掉了输入；此时无法核实数量，交给上层回收并重规划。
-    private boolean reconcileReopenedInputs(Minecraft mc, Container open) {
-        if (open == null) return false;
-        if (pendingSolidInputEntry != null) {
-            if (pendingSolidSlot < 0 || pendingSolidSlot >= open.inventorySlots.size()) return false;
-            ItemStack stack = open.getSlot(pendingSolidSlot).getStack();
-            if (stack != null && !ItemKeyAdapter.stackMatches(stack, pendingSolidInputKey)) return false;
-            int gained = (stack == null ? 0 : stack.stackSize) - pendingSolidSlotBefore;
-            int spent = pendingSolidInvBefore - ProductionInventory.countSolidIncludingCursor(mc, pendingSolidInputKey);
-            if (!InputTopUpLogic.matchesReopenedTransfer(spent, gained, pendingSolidRequested)) return false;
-            settlePendingSolidInputMove(mc);
+    private ClickReceipts.Hold unresolved(String message) {
+        com.gtnhrts.FailureLog.event("机器操作待核对 " + message + " " + diagnosticDetail());
+        return new ClickReceipts.Hold(message + " @" + station.pos);
+    }
+
+    private void beginLoad(Minecraft mc, Container open, Slot src, Slot dst, Kind kind, ItemKey key,
+                           int amount, int reserved) {
+        if (!src.canTakeStack(mc.thePlayer)) throw unresolved("原料来源槽不可取");
+        solid = new MachineTransfer.Solid(mc.thePlayer.inventory, kind, dst, src.getStack(), key, amount, reserved);
+        clicker.enqueueMoveExact(open, src, dst, amount);
+    }
+
+    private void trackTake(Minecraft mc, Slot src, Kind kind, ItemKey key, int requested) {
+        if (!src.canTakeStack(mc.thePlayer)) throw unresolved("机器槽位不可取");
+        if (kind == Kind.RESIDUE && !HotItemSafetyHelper.isPlayerProtectedAgainst(mc.thePlayer, src.getStack())) {
+            throw unresolved("收取原有物品需要防热或防寒装备");
         }
-        if (pendingFluidInputEntry != null) {
-            FluidSlotSyncHandler tank = FluidGuiHelper.findInputTankFor(open, pendingFluidInputName);
-            if (tank == null) return false;
-            int gained = FluidGuiHelper.getFluidAmountInTank(tank, pendingFluidInputName) - pendingFluidTankBefore;
-            int spent = pendingFluidInvBefore - countFluidInPlayerIncludingCursor(mc, pendingFluidInputName);
-            if (!InputTopUpLogic.matchesReopenedTransfer(spent, gained, pendingPourSentMb)) return false;
-            pendingPourSyncTicks = 0;
-            if (spent > 0) {
-                // 使用正常投料的结算逻辑，同时更新同名产物的进出账。
-                fluidStepDelay = 1;
-                advancePendingFluidClick(mc, open);
-            } else {
-                pendingFluidInputEntry = null;
-                pendingFluidInputName = null;
-                pendingFluidTargetSolidBefore = -1;
+        solid = new MachineTransfer.Solid(mc.thePlayer.inventory, kind, src, src.getStack(), key, requested, 0);
+    }
+
+    private void beginTake(Minecraft mc, Container open, Slot src, Kind kind, ItemKey key) {
+        trackTake(mc, src, kind, key, src.getStack().stackSize);
+        clicker.enqueueShiftClick(open, src.slotNumber);
+        // 快机可能下一刻就补上一批，读取来源和派发必须在同一刻。
+        solid.dispatch(mc, open, clicker);
+    }
+
+    private boolean advanceSolid(Minecraft mc, Container open) {
+        solid.accepted();
+        if (!clicker.isIdle() || !clicker.ensureCursorEmpty(mc, open)) {
+            solid.dispatch(mc, open, clicker);
+            return true;
+        }
+        if (!solid.attempted) throw unresolved("未能确认机器点击已发送");
+        Slot slot = open.getSlot(solid.machineSlot);
+        // 保留原投料和拔模同步时间，其他成功收取可在 S32 到达后继续下一格。
+        int delay = switch (solid.kind) {
+            case INPUT, FUEL -> 3;
+            case TOOL_OUT -> 5;
+            default -> 0;
+        };
+        if (solid.wait++ < delay) return true;
+        int amount = solid.received(mc.thePlayer.inventory, slot);
+        if (amount > 0) {
+            settleSolid(amount);
+            return false;
+        }
+        if (solid.wait <= (solid.kind == Kind.OUTPUT ? FLUID_SYNC_TICKS : RECEIPT_TIMEOUT)) return true;
+        // 只有原版整笔接受、派发当刻与同步后两端均未移动的 Shift 才允许走原精确回退。
+        if (solid.kind == Kind.OUTPUT && outputShiftAttempts <= 2 && solid.confirmedNoOp(mc, slot)) {
+            solid = null;
+            return false;
+        }
+        throw unresolved("机器槽和背包未确认同一笔移动，已停止点击");
+    }
+
+    private void settleSolid(int amount) {
+        var move = solid;
+        if (move.kind.loading) loadedAnythingThisVisit = true;
+        windowRecovery.onProgress();
+        switch (move.kind) {
+            case INPUT -> {
+                int remaining = run.remainingItemsToLoad.get(move.key) - amount;
+                run.remainingItemsToLoad.put(move.key, remaining <= move.reserved ? 0 : remaining);
             }
+            case TOOL_IN -> {
+                run.catalystsToLoad.remove(move.key);
+                if (!run.catalystsLoaded.contains(move.key)) run.catalystsLoaded.add(move.key);
+            }
+            case TOOL_OUT -> {
+                if (amount == move.machineBefore) run.catalystsLoaded.remove(move.key);
+                catalystPickupAttempts = 0;
+            }
+            case OUTPUT, OVEN_FILLED -> {
+                outputShiftAttempts = 0;
+                lastOutputShiftSlotNumber = -1;
+                if (move.kind == Kind.OVEN_FILLED) {
+                    FluidStack held = ItemKeyAdapter.getContainedFluid(move.sample);
+                    if (held != null && held.getFluid() != null && held.amount > 0) {
+                        rememberDrained(held.getFluid().getName(),
+                                (int) Math.min(Integer.MAX_VALUE, (long) amount * held.amount));
+                    }
+                }
+                if (move.kind == Kind.OVEN_FILLED || !stage.recipe.primaryOutput.isFluid()) {
+                    recordCollection(computeTargetUnitsContainedInInputStack(
+                            move.sample, stage.recipe.primaryOutput, amount));
+                }
+            }
+            default -> { }
+        }
+        solid = null;
+        com.gtnhrts.FailureLog.event("机器已核对 @" + station.pos + " " + move + " count=" + amount);
+    }
+
+    // 只读重开后的原槽，不继续旧窗口中的拆分、整组或右键序列。
+    private boolean reconcileReopened(Minecraft mc, Container open) {
+        if (solid == null && fluid == null) return true;
+        if (mc.thePlayer.inventory.getItemStack() != null) return false;
+        if (solid != null) {
+            if (!solid.attempted) {
+                solid = null;
+                return true;
+            }
+            BlockPos3 pos = station.getTelemetryPos();
+            var slots = ContainerSlotAdapter.inspect(open, station, mc.theWorld.getTileEntity(pos.x, pos.y, pos.z));
+            if (solid.machineSlot < 0 || solid.machineSlot >= open.inventorySlots.size()) return false;
+            Slot slot = open.getSlot(solid.machineSlot);
+            if (!solid.matches(slots, slot)) return false;
+            int amount = solid.received(mc.thePlayer.inventory, slot);
+            if (amount == 0) return false;
+            settleSolid(amount);
+        }
+        if (fluid != null) {
+            if (fluid.sent == 0) {
+                fluid = null;
+                checkingPreviousDrain = false;
+                return true;
+            }
+            var tank = fluid.reopen(open);
+            int amount = fluid.received(mc, tank, false);
+            if (amount == 0) return false;
+            settleFluid(mc, amount);
         }
         return true;
     }
 
-    private boolean advancePendingFluidClick(Minecraft mc, Container open) {
-        if (pendingFluidTank != null) {
-            if (!clicker.isIdle()) {
+    private boolean advanceFluid(Minecraft mc, Container open) {
+        if (fluid.reopen(open) != fluidTank) throw unresolved("机器流体槽已变化");
+        if (!clicker.isIdle()) {
+            if (fluid.sent == 0 && !fluid.returningCursor && clicker.hasQueuedOps()
+                    && mc.thePlayer.inventory.getItemStack() != null) {
+                throw unresolved("拿取流体容器前光标已变化");
+            }
+            clicker.tick(mc);
+            return true;
+        }
+        if (fluid.cooldown > 0) {
+            fluid.cooldown--;
+            return true;
+        }
+        ItemStack cursor = mc.thePlayer.inventory.getItemStack();
+        if (fluid.returningCursor) {
+            if (!clicker.ensureCursorEmpty(mc, open)) {
                 clicker.tick(mc);
                 return true;
             }
-            if (fluidStepDelay > 0) {
-                fluidStepDelay--;
-                return true;
-            }
-            ItemStack cursor = mc.thePlayer.inventory.getItemStack();
-            if (cursor == null && fluidCursorWait < 4) {
-                fluidCursorWait++;
-                return true;
-            }
-            if (pendingFluidInputEntry != null) {
-                FluidStack held = cursor == null ? null : ItemKeyAdapter.getContainedFluid(cursor);
-                boolean matching = held != null && held.getFluid() != null && held.amount > 0
-                        && held.getFluid().getName().equalsIgnoreCase(pendingFluidInputName);
-                long cursorMb = matching ? (long) held.amount * cursor.stackSize : 0;
-                // 上一次右键尚未改变光标时不连点。空单元右键反而会把槽里的油取回来。
-                if (lastPourCursorMb > 0 && cursorMb >= lastPourCursorMb && pendingPourSyncTicks-- > 0) return true;
-                boolean hasRoom = FluidGuiHelper.canPourFrom(pendingFluidTank, cursor, pendingFluidInputName);
-                if (cursorMb > 0 && hasRoom && (lastPourCursorMb == 0 || cursorMb < lastPourCursorMb)
-                        && FluidGuiHelper.clickFluidSlot(pendingFluidTank, pendingFluidBatch)) {
-                    long sent = pendingFluidBatch ? cursorMb : held.amount;
-                    pendingPourSentMb = (int) Math.min(Integer.MAX_VALUE, pendingPourSentMb + sent);
-                    lastPourCursorMb = cursorMb;
-                    pendingPourSyncTicks = FLUID_SYNC_TICKS;
-                    if (!pendingFluidBatch && --pendingFluidBurstClicks > 0 && cursor.stackSize > 1) {
-                        fluidStepDelay = 1;
-                        return true;
-                    }
+            if (fluid.sent == 0) {
+                // 已明确未发出液槽点击。必须先把原容器放回背包。
+                if (!fluid.before.equals(fluid.read(mc))) {
+                    if (fluid.wait++ < RECEIPT_TIMEOUT) return true;
+                    throw unresolved("未能确认原容器归位 " + fluid.name);
                 }
-                pendingFluidTank = null;
-                fluidStepDelay = 3;
-                return true;
-            }
-            if (cursor != null && pendingDrainTank != null
-                    && !FluidGuiHelper.canDrainInto(pendingDrainTank, cursor)) {
-                pendingFluidTank = null;
-                pendingFluidBurstClicks = 0;
-                fluidStepDelay = 3;
-                return true;
-            }
-            if (cursor != null) {
-                if (pendingFluidBatch) {
-                    FluidGuiHelper.clickFluidSlot(pendingFluidTank, true);
-                    pendingFluidTank = null;
-                    pendingFluidBurstClicks = 0;
-                    fluidStepDelay = 3;
+                if (fluid.input != null) {
+                    fluidTankFullThisPass = true;
+                    run.lastFluidLoadStoppedByTankFull = fluidTank.getFluidTank() != null
+                            && fluidTank.getFluidTank().getFluidAmount() >= fluidTank.getFluidTank().getCapacity();
                 } else {
-                    // 按 tick 节拍限流：每 tick 最多发送 1 个 SYNC_CLICK，确保服务端干净地同步鼠标光标与流体槽状态
-                    FluidGuiHelper.clickFluidSlot(pendingFluidTank, false);
-                    pendingFluidBurstClicks--;
-                    if (pendingFluidBurstClicks <= 0 || cursor.stackSize <= 1) {
-                        pendingFluidTank = null;
-                        pendingFluidBurstClicks = 0;
-                        fluidStepDelay = 3;
-                    } else {
-                        fluidStepDelay = 1;
-                    }
-                }
-            } else {
-                GtnhRtsMod.LOG.warn("[MachineProcess] Cursor stayed empty before clicking fluid slot on {}",
-                        station.displayName);
-                if (pendingDrainTank != null) {
                     drainZeroAttempts++;
-                    pendingDrainTank = null;
-                    pendingDrainFluidName = null;
+                    checkingPreviousDrain = false;
                 }
-                pendingFluidTank = null;
-                pendingFluidBurstClicks = 0;
-                fluidStepDelay = 3;
+                fluid = null;
+                fluidTank = null;
+                return false;
             }
+            int confirmed = fluid.received(mc, fluidTank, false);
+            if (confirmed <= 0 || confirmed != fluid.witnessed) {
+                if (fluid.wait++ < RECEIPT_TIMEOUT) return true;
+                throw unresolved("容器归位后未确认流体到账 " + fluid.name);
+            }
+            settleFluid(mc, confirmed);
+            return false;
+        }
+
+        if (fluid.sent > 0) {
+            int mb = fluid.received(mc, fluidTank, true);
+            // 每次右键必须独立改变光标上的原容器数量；前一笔的回执不能放行后一笔。
+            if (mb <= 0) {
+                if (fluid.wait++ < RECEIPT_TIMEOUT) return true;
+                throw unresolved("流体点击未确认，请核对液槽和容器 " + fluid.name);
+            }
+            fluid.wait = 0;
+            if (fluid.batch || fluid.sent >= fluid.limit
+                    || MachineTransfer.count(cursor, fluid.source) != fluid.source.stackSize - fluid.sent) {
+                if (phase == Phase.WAIT_AND_COLLECT && fluid.input == null && stage.recipe.primaryOutput.isFluid()
+                        && stage.recipe.primaryOutput.getFluidName().equalsIgnoreCase(fluid.name)) {
+                    run.outputDrainReceipt = new OutputDrainReceipt(run.collectedOutput, mb, stage.expectedOutputCount,
+                            (int) Math.min(Integer.MAX_VALUE, fluid.before.fluidMb()));
+                }
+                fluid.returningCursor = true;
+                return true;
+            }
+        } else if (MachineTransfer.count(cursor, fluid.source) != fluid.source.stackSize
+                || !fluid.before.equals(fluid.read(mc))) {
+            if (fluid.wait++ < RECEIPT_TIMEOUT) return true;
+            throw unresolved("光标上的流体容器已变化");
+        }
+
+        boolean valid = fluid.sameFluid(fluidTank) && (fluid.input != null
+                ? FluidGuiHelper.canPourFrom(fluidTank, cursor, fluid.name)
+                : FluidGuiHelper.canDrainInto(fluidTank, cursor));
+        if (!valid) {
+            fluid.returningCursor = true;
             return true;
         }
-        if (fluidStepDelay > 0) {
-            fluidStepDelay--;
-            if (fluidStepDelay == 0) {
-                if (pendingFluidInputEntry != null) {
-                    int after = countFluidInPlayerIncludingCursor(mc, pendingFluidInputName);
-                    int actualPoured = InputTopUpLogic.confirmedPour(
-                            pendingPourSentMb, pendingFluidInvBefore, after, pendingPourSyncTicks--);
-                    if (actualPoured < 0) {
-                        fluidStepDelay = 1;
-                        return true;
-                    }
-                    if (actualPoured > 0) {
-                        windowRecovery.onProgress();
-                        if (sharedBulkPour && actualPoured > pendingFluidInputEntry.getValue()) {
-                            run.borrowedFluid = pendingFluidInputName;
-                            run.borrowedMb = actualPoured - pendingFluidInputEntry.getValue();
-                        com.gtnhrts.FailureLog.event("已注入 " + actualPoured + "L " + run.borrowedFluid
-                                + " 待收回=" + run.borrowedMb + "L");
-                            ItemStack returned = mc.thePlayer.inventory.getItemStack();
-                            if (returned != null && ItemKeyAdapter.isEmptyFluidContainer(returned)) {
-                                run.returnCarrier = ItemKeyAdapter.fromStack(returned);
-                            }
-                        }
-                        int rem = Math.max(0, pendingFluidInputEntry.getValue() - actualPoured);
-                        pendingFluidInputEntry.setValue(rem);
-                        // [FIX-034 / FIX-035 / FIX-059 / FIX-060]：记录本轮真实倒入量，并在流体产物同名或固体满单元产物被倾倒消耗时累加基准偏移
-                        run.lastFluidLoadStoppedByTankFull = false;
-                        run.recordPouredInputFluid(pendingFluidInputName, actualPoured);
-                        if (stage.recipe.primaryOutput != null && stage.recipe.primaryOutput.isFluid()
-                                && stage.recipe.primaryOutput.getFluidName().equalsIgnoreCase(pendingFluidInputName)) {
-                            targetUnitsLoadedAsInputThisVisit += actualPoured;
-                        } else if (pendingFluidTargetSolidBefore >= 0
-                                && stage.recipe.primaryOutput != null
-                                && !stage.recipe.primaryOutput.isFluid()) {
-                            int afterSolidTarget = ProductionInventory.countSolidIncludingCursor(mc, stage.recipe.primaryOutput);
-                            targetUnitsLoadedAsInputThisVisit += TargetDeltaPolicy.computeConsumedSolidTargetOnFluidPour(
-                                    true, pendingFluidTargetSolidBefore, afterSolidTarget);
-                        }
-                        GtnhRtsMod.LOG.info("[MachineProcess] Verified {}L {} poured (remaining {}L)",
-                                actualPoured, pendingFluidInputName, rem);
-                    } else {
-                        fluidTankFullThisPass = true;
-                        FluidSlotSyncHandler tank = FluidGuiHelper.findInputTankFor(open, pendingFluidInputName);
-                        run.lastFluidLoadStoppedByTankFull = tank != null
-                                && tank.getFluidTank().getFluidAmount() >= tank.getFluidTank().getCapacity();
-                        GtnhRtsMod.LOG.info("[MachineProcess] No confirmed pour for {} (sent={}L, tankFull={})",
-                                pendingFluidInputName, pendingPourSentMb, run.lastFluidLoadStoppedByTankFull);
-                    }
-                    pendingFluidTargetSolidBefore = -1;
-                    pendingFluidInputEntry = null;
-                    pendingFluidInputName = null;
-                }
-                if (pendingDrainTank != null) {
-                    int afterMb = FluidGuiHelper.getFluidAmountInTank(pendingDrainTank, pendingDrainFluidName);
-                    int afterInv = countFluidInPlayerIncludingCursor(mc, pendingDrainFluidName);
-                    int actualDrained = OutputFluidWaitPolicy.confirmedDrain(pendingDrainExpectedMb,
-                            pendingDrainInvBefore, afterInv, pendingDrainSyncTicks--);
-                    boolean returning = phase == Phase.RETRIEVE_AND_CLEANUP && run.borrowedMb > 0
-                            && pendingDrainFluidName.equalsIgnoreCase(run.borrowedFluid);
-                    if ((checkingPreviousDrain || returning) && afterInv - pendingDrainInvBefore != pendingDrainBeforeMb - afterMb) {
-                        if (pendingDrainSyncTicks >= 0) {
-                            fluidStepDelay = 1;
-                            return true;
-                        }
-                        if (checkingPreviousDrain) previousDrainMismatch = true;
-                        actualDrained = 0;
-                    }
-                    if (actualDrained < 0) {
-                        fluidStepDelay = 1;
-                        return true;
-                    }
-                    if (actualDrained > 0) {
-                        if (returning) {
-                            run.confirmReturn(actualDrained);
-                            com.gtnhrts.FailureLog.event("已收回 " + actualDrained + "L " + pendingDrainFluidName
-                                    + " 剩余=" + run.borrowedMb + "L");
-                        }
-                        windowRecovery.onProgress();
-                        drainZeroAttempts = 0;
-                        drainedAnyFluidThisVisit = true;
-                        // 投料前清理的流体没有本单来源，不能计为可丢弃副产物。
-                        if (pendingDrainFluidName != null && phase == Phase.WAIT_AND_COLLECT) {
-                            drainedMb.merge(pendingDrainFluidName, actualDrained, Integer::sum);
-                        }
-                        run.waitingForCellsVisits = 0;
-                        rememberOutputDrain(actualDrained);
-                        GtnhRtsMod.LOG.info("[MachineProcess] Verified drained {}L {} from {} ({} -> {})",
-                                actualDrained, pendingDrainFluidName, station.displayName, pendingDrainBeforeMb, afterMb);
-                    } else {
-                        drainZeroAttempts++;
-                        ItemStack cur = mc.thePlayer.inventory.getItemStack();
-                        GtnhRtsMod.LOG.warn("[MachineProcess] Fluid drain yielded 0L for {} on {} (attempt {}/3, batch={}, cursor={})",
-                                pendingDrainFluidName, station.displayName, drainZeroAttempts, pendingFluidBatch,
-                                cur != null ? (cur.getDisplayName() + "x" + cur.stackSize) : "null");
-                    }
-                    pendingDrainTank = null;
-                    pendingDrainFluidName = null;
-                }
-            }
-            return true;
+        int previous = fluid.sent;
+        // 发送本身抛异常时也可能已生效，cancel 必须能保存这笔操作。
+        fluid.sent = fluid.batch ? fluid.limit : previous + 1;
+        if (!FluidGuiHelper.clickFluidSlot(fluidTank, fluid.batch)) {
+            fluid.sent = previous;
+            fluid.returningCursor = true;
         }
-        return false;
+        fluid.wait = 0;
+        fluid.cooldown = fluid.batch || fluid.sent >= fluid.limit ? 2 : 1;
+        return true;
     }
 
-    private static int countFluidInPlayerIncludingCursor(Minecraft mc, String fluidName) {
-        int sum = FluidGuiHelper.countFluidInPlayerInventory(mc, fluidName);
-        ItemStack cursor = mc.thePlayer != null ? mc.thePlayer.inventory.getItemStack() : null;
-        if (cursor != null && cursor.stackSize > 0) {
-            FluidStack fs = ItemKeyAdapter.getContainedFluid(cursor);
-            if (fs != null && fs.getFluid() != null && fs.amount > 0
-                    && fs.getFluid().getName().equalsIgnoreCase(fluidName)) {
-                sum = (int) Math.min(Integer.MAX_VALUE, sum + (long) fs.amount * cursor.stackSize);
-            }
-        }
-        return sum;
+    private void rememberDrained(String name, int amount) {
+        drainedAnyFluidThisVisit = true;
+        drainedMb.merge(name, amount, (a, b) -> (int) Math.min(Integer.MAX_VALUE, (long) a + b));
+        run.waitingForCellsVisits = 0;
     }
 
+    private void settleFluid(Minecraft mc, int amount) {
+        var move = fluid;
+        if (run.outputDrainReceipt != null && run.outputDrainReceipt.drainedMb != amount) {
+            throw unresolved("重开后排液量变化");
+        }
+        windowRecovery.onProgress();
+        if (move.input != null) {
+            int needed = run.remainingFluidsToLoad.get(move.input);
+            if (move.sharedBulk && amount > needed) {
+                run.borrowedFluid = move.name;
+                run.borrowedMb = amount - needed;
+                if (amount == move.sourceMb && ItemKeyAdapter.isEmptyFluidContainer(move.result)) {
+                    run.returnCarrier = ItemKeyAdapter.fromStack(move.result);
+                }
+            }
+            run.remainingFluidsToLoad.put(move.input, Math.max(0, needed - amount));
+            run.recordPouredInputFluid(move.name, amount);
+            run.lastFluidLoadStoppedByTankFull = false;
+            loadedAnythingThisVisit = true;
+        } else {
+            drainZeroAttempts = 0;
+            drainedAnyFluidThisVisit = true;
+            run.waitingForCellsVisits = 0;
+            if (checkingPreviousDrain) {
+                run.confirmPreviousOutput(mc);
+                checkingPreviousDrain = false;
+            } else if (phase == Phase.RETRIEVE_AND_CLEANUP && run.borrowedMb > 0
+                    && move.name.equalsIgnoreCase(run.borrowedFluid)) {
+                run.confirmReturn(amount);
+            } else if (phase == Phase.WAIT_AND_COLLECT) {
+                rememberDrained(move.name, amount);
+                ItemKey target = stage.recipe.primaryOutput;
+                if (target.isFluid() && target.getFluidName().equalsIgnoreCase(move.name)) {
+                    OutputDrainReceipt receipt = run.outputDrainReceipt;
+                    int outstanding = receipt == null ? stage.expectedOutputCount - run.collectedOutput
+                            : receipt.expectedMb - receipt.received(run.collectedOutput);
+                    recordCollection(Math.min(amount, Math.max(0, outstanding)));
+                    run.outputDrainReceipt = null;
+                } else if (isCokeOvenBucketRecipe() && ItemKeyAdapter.stackMatches(move.result, target)) {
+                    recordCollection(amount / resolveTargetFilledContainerFluidMb());
+                }
+            }
+        }
+        fluid = null;
+        fluidTank = null;
+        com.gtnhrts.FailureLog.event("机器流体已核对 @" + station.pos + " " + move + " mb=" + amount);
+    }
     /** 判断当前工序是否为通过空桶/空单元从焦炉或储罐输出流体槽直接灌装满容器的特殊配方（[FIX-007 / FIX-027]）。 */
     private boolean isCokeOvenBucketRecipe() {
         return stage != null && stage.recipe != null
@@ -2679,7 +2621,21 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
             ItemStack st = s.getStack();
             if (st == null || st.stackSize <= 0) continue;
             FluidGuiHelper.DrainFit fit = FluidGuiHelper.drainFit(slots, s, targetFluid);
-            if (fit.room() > 0 && ItemKeyAdapter.stackMatches(fit.filled(), desiredFilledKey)) return fit;
+            if (fit.room() <= 0 || !ItemKeyAdapter.stackMatches(fit.filled(), desiredFilledKey)) continue;
+            // 本工序留在背包内的桶正是灌装材料，只有其他工序预留的桶必须扣除。
+            ItemKey emptyKey = ItemKeyAdapter.fromStack(st);
+            int reserved = ProductionJob.FluidContainerReservationPolicy.countMatchingSolidReservation(
+                    protectedIngredients, emptyKey);
+            if (reserved <= 0) return fit;
+            int total = 0;
+            for (Slot slot : slots.playerSlots) {
+                if (slot.getHasStack() && ItemKeyAdapter.stackMatches(slot.getStack(), emptyKey)) {
+                    total += slot.getStack().stackSize;
+                }
+            }
+            int room = ProductionJob.FluidContainerReservationPolicy.computeMaxPourableFromSlot(
+                    fit.room(), total, reserved);
+            if (room > 0) return new FluidGuiHelper.DrainFit(s, fit.filled(), fit.unitMb(), room);
         }
         return null;
     }
@@ -2688,14 +2644,6 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
         if (targetFluid == null || targetFluid.getFluid() == null || targetFluid.amount <= 0) return null;
         // FIX-052：统一委托 FluidGuiHelper 排除 GT 大型流体单元（32405..32420）、容量烧瓶、星系专用罐及所有被当前/后道工序预留的实体空容器！
         return FluidGuiHelper.findDrainContainer(slots, targetFluid, buildLiveReservedSolidItems());
-    }
-
-    private int countTargetInPlayerInv(Minecraft mc) {
-        ItemKey out = stage.recipe.primaryOutput;
-        if (out.isFluid()) {
-            return countFluidInPlayerIncludingCursor(mc, out.getFluidName());
-        }
-        return ProductionInventory.countSolidIncludingCursor(mc, out);
     }
 
     private static boolean isLitFurnace(Minecraft mc, BlockPos3 pos) {
@@ -2974,57 +2922,6 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
     }
 
     /**
-     * [FIX-028]：若存在挂起的固体输入移动事务，先递减等待服务端槽位同步；倒计时结束后执行实测差额落账。
-     *
-     * @return {@code true} 表示仍在同步等待期内，调用方本 tick 应保持等待
-     */
-    private boolean awaitOrSettlePendingSolidInputMove(Minecraft mc) {
-        if (pendingSolidInputEntry == null || pendingSolidInputKey == null) {
-            return false;
-        }
-        if (pendingSolidSettleTicks > 0) {
-            pendingSolidSettleTicks--;
-            return true;
-        }
-        settlePendingSolidInputMove(mc);
-        return false;
-    }
-
-    /** [FIX-028]：对比移动前后「玩家主背包 + 鼠标光标」中的同名固体总数，按实际进入机器的净减少量精确扣减待装填余量。 */
-    private void settlePendingSolidInputMove(Minecraft mc) {
-        pendingSolidSettleTicks = 0;
-        if (pendingSolidInputEntry == null || pendingSolidInputKey == null) {
-            return;
-        }
-        int after = ProductionInventory.countSolidIncludingCursor(mc, pendingSolidInputKey);
-        int actualLoaded = InputTopUpLogic.computeVerifiedSolidLoadedDelta(
-                pendingSolidInvBefore, after, pendingSolidRequested);
-        int prevNeed = pendingSolidInputEntry.getValue();
-        if (actualLoaded > 0) {
-            windowRecovery.onProgress();
-            solidZeroMoveAttempts = 0;
-            targetUnitsLoadedAsInputThisVisit += computeTargetUnitsContainedInInputStack(
-                    pendingSolidSampleStack, stage.recipe.primaryOutput, actualLoaded);
-            int remAfterMove = Math.max(0, prevNeed - actualLoaded);
-            int nextVal = remAfterMove <= pendingSolidHoldBack ? 0 : remAfterMove;
-            pendingSolidInputEntry.setValue(nextVal);
-            if (actualLoaded < pendingSolidRequested) {
-                GtnhRtsMod.LOG.info("[MachineProcess] Partial solid insert verified: {}x/{}x {} entered {} (remaining {})",
-                        actualLoaded, pendingSolidRequested, pendingSolidInputKey.displayName, station.displayName, nextVal);
-            }
-        } else {
-            solidZeroMoveAttempts++;
-            GtnhRtsMod.LOG.debug("[MachineProcess] Solid insert yielded 0 delta for {} on {} (attempt {}/3)",
-                    pendingSolidInputKey.displayName, station.displayName, solidZeroMoveAttempts);
-        }
-        pendingSolidInputEntry = null;
-        pendingSolidInputKey = null;
-        pendingSolidSampleStack = null;
-        pendingSolidRequested = 0;
-        pendingSolidHoldBack = 0;
-    }
-
-    /**
      * 为待装填固体原料查找目标机器输入槽：当机器正在运行吞料且剩余空闲输入槽充足（{@code FIX-028}）时，
      * 优先投向空闲输入槽以避免部分堆叠槽同步竞态漏计；同时保留其他异种原料所需的保底空槽。
      */
@@ -3205,7 +3102,6 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
                 triedAdjacentAutoOutputThisVisit)) {
             return false;
         }
-        settlePendingSolidInputMove(mc);
         triedAdjacentAutoOutputThisVisit = true;
         collectedBeforeChest = run.collectedOutput;
         adjacentOutput.collect(run);
@@ -3233,11 +3129,7 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
         return "普通机器 " + station.displayName + "@" + station.pos + " recipe=" + stage.recipe.recipeId
                 + " mode=" + mode + " phase=" + phase + " " + run.shortLabel()
                 + " wait=" + totalWaitTicks + " noProgress=" + ticksSinceProgress
-                + " solid=" + pendingSolidInputKey + " requested=" + pendingSolidRequested
-                + " fluid=" + pendingFluidInputName + " tankBefore=" + pendingFluidTankBefore
-                + " heldBefore=" + pendingFluidInvBefore + " sent=" + pendingPourSentMb
-                + " pourSync=" + pendingPourSyncTicks + " drain=" + pendingDrainFluidName
-                + " drainBefore=" + pendingDrainBeforeMb + " expected=" + pendingDrainExpectedMb
+                + " solid=" + solid + " fluid=" + fluid
                 + " drained=" + drainedMb + " collected=" + visitCollected + " shiftAttempts=" + outputShiftAttempts
                 + " " + fluidSupplyDetail
                 + (phase == Phase.WALK_AND_OPEN && walkAction != null ? " " + walkAction.diagnosticDetail() : "");
@@ -3266,26 +3158,15 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
     @Override
     public void cancel(Minecraft mc) {
         if (decant != null) decant.cancel(mc);
-        if (mc != null && mc.thePlayer != null) {
-            preservePendingOutputDrain();
-            if (run.outputDrainReceipt != null) {
-                run.outputDrainReceipt.reconcileInterrupted(run, FluidGuiHelper.countFluidInPlayerInventory(
-                        mc, stage.recipe.primaryOutput.getFluidName()));
-                if (failureReason.isEmpty()) run.outputDrainReceipt.ticksLeft = FLUID_SYNC_TICKS + 1;
-            }
+        if (run.interruptedTransfer == null && (solid != null && solid.attempted || fluid != null && fluid.sent > 0)) {
+            run.interruptedTransfer = new InterruptedTransfer(this);
         }
         walkAction.cancel(mc);
         adjacentOutput.cancel(mc);
         clicker.clear();
-        // 取消动作时同步清理挂起的固体输入同步核验状态
-        pendingSolidInputEntry = null;
-        pendingSolidInputKey = null;
-        pendingSolidSampleStack = null;
-        pendingSolidRequested = 0;
-        pendingSolidHoldBack = 0;
-        pendingFluidTank = null;
-        pendingFluidInputEntry = null;
-        pendingFluidInputName = null;
+        solid = null;
+        fluid = null;
+        fluidTank = null;
         HeadlessContainerHelper.closeServerContainerSafely(mc);
     }
 

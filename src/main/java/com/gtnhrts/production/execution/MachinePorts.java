@@ -1,0 +1,138 @@
+package com.gtnhrts.production.execution;
+
+import com.gtnhrts.production.lines.ProductionLine;
+import com.gtnhrts.production.lines.ProductionLineStore;
+import com.gtnhrts.world.BlockPos3;
+import com.gtnhrts.world.GtMachineInspector;
+import com.gtnhrts.world.StationRegistry;
+import com.gtnhrts.world.StationType;
+import com.gtnhrts.world.WorldStation;
+import net.minecraft.world.World;
+
+import java.util.Collection;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
+/** Physical resources of one live dispatch. Casing, coils and power hatches are not material paths. */
+final class MachinePorts {
+    private MachinePorts() {}
+
+    static List<WorldStation> controllers(ActiveMachineRun run) {
+        if (run.parallel != null) return run.parallel.members;
+        return run.assignedStation == null ? List.of() : List.of(run.assignedStation);
+    }
+
+    /** At most one controller per physical batch can be consuming energy at the same time. */
+    record Demand(int steam, long electric) {}
+
+    static Demand demand(WorldStation station, MultiblockBatch batch, int batches, int tier) {
+        var members = batch != null ? batch.members : List.of(station);
+        int count = Math.min(Math.max(1, batches), members.size());
+        int tierEu = tier > 0 ? 8 << (2 * Math.min(tier, 6)) : 0;
+        int steam = 0;
+        long eu = 0;
+        for (int i = 0; i < count; i++) {
+            WorldStation machine = members.get(i);
+            steam += GtMachineInspector.estimateSteamDemandLt(machine);
+            eu += GtMachineInspector.estimateElectricDemandEuT(machine, tierEu);
+        }
+        return new Demand(steam, eu);
+    }
+
+    static void reserve(ActiveMachineRun run, Set<BlockPos3> reserved) {
+        for (WorldStation machine : controllers(run)) {
+            reserved.add(machine.pos);
+            reserved.add(machine.getTelemetryPos());
+            MachineDispatch.reservePorts(machine, reserved);
+        }
+        reserved.addAll(run.sharedFurnaceBuses.keySet());
+        reserved.addAll(run.sharedFurnaceBuses.values());
+        reserved.addAll(run.reservedDestinations);
+        run.outputBoxes.forEach((box, data) -> {
+            reserved.add(box);
+            if (data.partner() != null) reserved.add(data.partner());
+        });
+        if (run.boundLine != null) addLine(null, run.boundLine, reserved);
+    }
+
+    private static void addBox(World world, BlockPos3 pos, Set<BlockPos3> ports) {
+        if (pos == null || !ports.add(pos) || world == null || WorldStation.isZeroWalkVirtualStorage(pos)
+                || !world.blockExists(pos.x, pos.y, pos.z)) return;
+        BlockPos3 other = StationRegistry.findPairedDoubleChestPos(world, pos);
+        if (other != null) ports.add(other);
+    }
+
+    private static void addLine(World world, ProductionLine line, Set<BlockPos3> ports) {
+        for (var port : line.inputPorts) addBox(world, port.pos, ports);
+        for (var port : line.outputPorts) addBox(world, port.pos, ports);
+    }
+
+    static void addDestinations(World world, WorldStation station, Set<BlockPos3> ports) {
+        if (world == null) return;
+        if (station.type == StationType.GT_SINGLEBLOCK || station.type == StationType.GT_MULTIBLOCK) {
+            ProductionLine proxy = ProductionLineStore.get().findSingleMachineProxy(station.pos);
+            if (proxy != null) {
+                addLine(world, proxy, ports);
+                if (!proxy.outputPorts.isEmpty()) return;
+            }
+            var sources = station.type == StationType.GT_SINGLEBLOCK
+                    ? List.of(station.getTelemetryPos()) : station.outputBuses;
+            for (var source : sources) addBox(world, GtMachineInspector.getAutoOutputAdjacentInventoryPos(world, source), ports);
+        } else if (station.type == StationType.PRODUCTION_LINE) {
+            for (var line : ProductionLineStore.get().getAllLines()) {
+                if (line.enabled && station.machineId.equals(line.virtualStationMachineId())) addLine(world, line, ports);
+            }
+        }
+    }
+
+    static void bind(ActiveMachineRun run, World world, Collection<WorldStation> stations) {
+        var members = controllers(run);
+        Set<BlockPos3> group = new HashSet<>();
+        Set<BlockPos3> ownOutputs = new HashSet<>();
+        Set<BlockPos3> inputs = new HashSet<>();
+        for (var controller : members) {
+            group.add(controller.pos);
+            inputs.addAll(controller.inputBuses);
+            inputs.addAll(controller.inputHatches);
+            addDestinations(world, controller, run.reservedDestinations);
+            for (var bus : controller.outputBuses) if (!ownOutputs.add(bus)) run.sharedOutputPorts.add(bus);
+            for (var hatch : controller.outputHatches) if (!ownOutputs.add(hatch)) run.sharedOutputPorts.add(hatch);
+        }
+        if (run.boundLine != null) addLine(world, run.boundLine, run.reservedDestinations);
+        if (ownOutputs.isEmpty() && inputs.isEmpty()) return;
+        for (var other : stations) {
+            if (group.contains(other.pos) || other.type != StationType.GT_MULTIBLOCK) continue;
+            boolean shared = !java.util.Collections.disjoint(inputs, other.inputBuses)
+                    || !java.util.Collections.disjoint(inputs, other.inputHatches);
+            for (var list : List.of(other.outputBuses, other.outputHatches)) {
+                for (var output : list) if (ownOutputs.contains(output)) {
+                    run.externalOutputPorts.add(output);
+                    shared = true;
+                }
+            }
+            if (shared) run.externalControllers.put(other.pos, other.metaTileId);
+        }
+        run.sharedOutputPorts.addAll(run.externalOutputPorts);
+    }
+
+    /** A reopened scan must not reinterpret a bus as the opposite direction or another medium. */
+    static Set<BlockPos3> conflictingRoles(Collection<WorldStation> stations) {
+        Map<BlockPos3, Integer> roles = new HashMap<>();
+        Set<BlockPos3> conflicts = new HashSet<>();
+        for (var station : stations) {
+            if (station.type != StationType.GT_MULTIBLOCK) continue;
+            int role = 0;
+            for (var list : List.of(station.inputBuses, station.outputBuses, station.inputHatches, station.outputHatches)) {
+                for (var pos : list) {
+                    Integer prior = roles.putIfAbsent(pos, role);
+                    if (prior != null && prior != role) conflicts.add(pos);
+                }
+                role++;
+            }
+        }
+        return conflicts;
+    }
+}

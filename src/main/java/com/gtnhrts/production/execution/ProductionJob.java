@@ -183,6 +183,7 @@ public final class ProductionJob {
         }
     }
     private SuspendedStep stepToResume;
+    private boolean reviewBeforeRetry;
     private int stickyFetchStageIdx = -1;
     private final Set<BlockPos3> currentSweepVisitedChests = new HashSet<>();
     /** 记录在背包空间充足条件下已开箱核实「无可提取余量」的 (请求物料键 -> 存储坐标集合)，杜绝同一箱子零进展无限死循环。 */
@@ -360,6 +361,7 @@ public final class ProductionJob {
     /** 工序数量变化时，取料和预留也要使用新的用量。机器占用、冷却和站点依赖保持不变。 */
     private void useExecutionPlan(ProductionPlan current) {
         this.plan = current;
+        if (dispatch != null) dispatch.usePlan(current);
         this.reservations = new JobReservations(current, completedStages, runningStages);
         this.supplies = new StageSupplies(reservations);
         cachedStandingCreditsTick = -1;
@@ -391,7 +393,7 @@ public final class ProductionJob {
     // 已投料的机器和冶炼炉必须继续原来的收料流程，不能再次派料。
     boolean canRefreshPausedPlan() {
         return userPaused && !furnaceSuspended && activeSmelteryMelts.isEmpty()
-                && (interruptedLoad != null || canYieldBeforeDispatch());
+                && (reviewBeforeRetry || interruptedLoad != null || canYieldBeforeDispatch());
     }
 
     boolean canYieldBeforeDispatch() {
@@ -418,16 +420,41 @@ public final class ProductionJob {
     }
 
     /** 暂停当前的走位与 GUI 交互动作，但不丢弃任务进度或正在燃烧的熔炉状态。 */
-    public void pauseByUser(Minecraft mc) {
+    public void pauseByUser(Minecraft mc) { pause(mc, false); }
+
+    void holdForReview(Minecraft mc) { pause(mc, true); }
+
+    private void pause(Minecraft mc, boolean unresolved) {
         if (state != State.RUNNING) return;
         if (stopReport == null) stopReport = new TaskReport(TaskReport.State.PAUSED, JobReports.target(plan),
                 activeStep == null ? "" : currentOperation(), RtsI18n.zhEn("玩家暂停了合成", "Paused by player"),
                 RtsI18n.zhEn("按键继续或在控制台恢复", "Resume using the key or the console"), "");
         userPaused = true;
         offloadForFetchStage = -1;
-        if (activeStep != null) {
+        boolean retain = false;
+        if (activeStep instanceof CraftStationAction craft) {
+            CraftStationAction next = unresolved ? null : craft.resumeAfterPause();
+            // An outstanding grid transfer is tied to this window. Only a voluntary pause
+            // may continue that same action; a rejected click must never be replayed.
+            retain = !unresolved && next == null;
+            if (unresolved) reviewBeforeRetry = true;
+            else if (next != null && activeStepStageIdx >= 0)
+                stepToResume = new SuspendedStep(next, activeStepStageIdx, craft.getStation());
+        } else if (activeStep instanceof MultiblockProcessAction multi) {
+            retain = !unresolved && multi.hasPendingTransfer();
+            if (unresolved) reviewBeforeRetry = true;
+        }
+        if (activeStep != null && !retain) {
             interruptedLoad = unregisteredLoad();
             activeStep.cancel(mc);
+            if (activeStep instanceof MachineProcessAction single && activeStepStageIdx >= 0) {
+                var run = single.getRun();
+                if (run.interruptedTransfer != null || run.outputDrainReceipt != null || !run.hasUntouchedInputs()) {
+                    // A short inline job was not registered yet. Keep its actual station and receipt.
+                    runningStages.put(activeStepStageIdx, run);
+                    interruptedLoad = null;
+                } else if (unresolved) reviewBeforeRetry = true;
+            }
             activeStep = null;
             activeStepStageIdx = -1;
             activeStepIsLoad = false;
@@ -437,7 +464,7 @@ public final class ProductionJob {
         exhaustedStoragesForKey.clear();
         currentSweepStops = 0;
         stickyFetchStageIdx = -1;
-        closeOpenCraftingStationIfAny(mc);
+        if (!retain) closeOpenCraftingStationIfAny(mc);
         highlightedTarget = null;
         try {
             NavigationEngine.get().cancel();
@@ -515,9 +542,6 @@ public final class ProductionJob {
         if (pickup == null) return;
         ActiveMachineRun run = pickup.run();
         int received = pickup.count();
-        if (activeStep instanceof MultiblockProcessAction action && action.getRun() == run) {
-            action.excludeManualPickup(received);
-        }
         run.collectedOutput += received;
         run.everSawActivity = true;
         run.outputBlockedByInventory = false;
@@ -670,7 +694,7 @@ public final class ProductionJob {
     }
 
     public void tick(Minecraft mc) {
-        if (state != State.RUNNING) return;
+        if (state != State.RUNNING || userPaused) return;
         if (mc == null || mc.thePlayer == null || mc.theWorld == null) return;
         if (supplyOrigin == null) supplyOrigin = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
         if (jobTick == 0) initialCellFluids.addAll(filledCellCounts(mc).keySet());
@@ -718,6 +742,16 @@ public final class ProductionJob {
             if (postResumeGraceTicks > 0) {
                 // 递减恢复后防重挂起宽限期计数器
                 postResumeGraceTicks--;
+            }
+            // Outstanding item transfers are checked on the original machine BEFORE
+            // fetching, returning cells, reallocating anything or giving a peer the work.
+            for (ActiveMachineRun pending : runningStages.values()) {
+                if (pending.interruptedTransfer == null && pending.outputDrainReceipt == null) continue;
+                int index = pending.stage.stageIndex;
+                var action = new MachineProcessAction(pending, MachineProcessAction.Mode.COLLECT_OR_TOPUP,
+                        false, reservations.playerReservationsExcluding(index));
+                startStep(action, index, false, true, pending.assignedStation.pos);
+                return;
             }
             if (stepToResume != null) {
                 SuspendedStep pending = stepToResume;
@@ -857,6 +891,12 @@ public final class ProductionJob {
         }
 
         IExecutionStep.Status st = activeStep.tick(mc);
+        if (st == IExecutionStep.Status.FAILED && (
+                activeStep instanceof MachineProcessAction machine && machine.hasPendingTransfer()
+                || activeStep instanceof MultiblockProcessAction multi && multi.hasPendingTransfer())) {
+            throw new com.gtnhrts.production.execution.gui.ClickReceipts.Hold(
+                    "机器操作尚未核对，保留原订单 · " + activeStep.getFailureReason());
+        }
         if (st == IExecutionStep.Status.RUNNING && activeStep instanceof StorageDepositAction dep
                 && !loggedStuckDepositForCurrentStep && dep.getDepositedCount() == 0
                 && (jobTick - stepStartedAt) >= 200L) {
@@ -1519,6 +1559,7 @@ public final class ProductionJob {
                     }
                 }
                 if (allAvailable) {
+                    run.recordRetryBatches(extraBatches);
                     if (run.parallel != null) run.parallel.retry(extraInputs);
                     for (Map.Entry<ItemKey, Integer> req : extraInputs.entrySet()) {
                         if (req.getKey().isFluid()) {
@@ -1946,7 +1987,7 @@ public final class ProductionJob {
         // 在横跨基地远距离跑路前，优先顺路收取附近已完工的零等待机器（<= 5.5m 始终触发，非粘性取物期间 <= 10.0m 触发）
         // 避免舍近求远。
         // A nearby tank must not repeatedly preempt making its own drain containers.
-        if (!pauseNewDispatches && runningStages.size() < MAX_CONCURRENT_MACHINES && cellBootstrapPending()
+        if (!pauseNewDispatches && getRunningMachineCount() < MAX_CONCURRENT_MACHINES && cellBootstrapPending()
                 && stickyFetchStageIdx <= plan.fluidCellBootstrapStageIndex
                 && readyToCollect != null && !isBootstrapStage(readyToCollect.stage)
                 && readyToCollect.stage.recipe.primaryOutput.isFluid() && !readyToCollect.isComplete()) {
@@ -1972,7 +2013,7 @@ public final class ProductionJob {
         // 优先级 -0.25（粘性多箱连续取物工序）：
         // 在凑齐 stickyFetchStageIdx 的必取缺口期间持续锁定服务该工序，防止从 1 号箱顺带预取的物料
         // 意外解锁了 35m 外的其他工序，导致玩家还没开 2 号箱就被半路截胡拉走。
-        if (!pauseNewDispatches && stickyFetchStageIdx >= 0 && runningStages.size() < MAX_CONCURRENT_MACHINES) {
+        if (!pauseNewDispatches && stickyFetchStageIdx >= 0 && getRunningMachineCount() < MAX_CONCURRENT_MACHINES) {
             ProductionPlan.PlannedStage stickyStage = plan.stages.get(stickyFetchStageIdx);
             WorldStation stickyFree = stickyStage.station != null ? findFreeCompatibleStation(stickyStage, feet) : null;
             Map<ItemKey, Integer> totalAvail = reservations.availableStock(mc);
@@ -1988,7 +2029,7 @@ public final class ProductionJob {
         // 优先级 0：从第 0 tick 起优先启动慢速关键路径机器（如电解机产氧、工业高炉 EBF、LCR、高压釜）、
         // UFC 初始制作、可回收空单元的流体消费工序及固体机器——除非有一台零等待的已完工机器
         // 距离近得多（collectDist * 2.0 < pendingStageDist），此时顺路先收再走。
-        if (!pauseNewDispatches && runningStages.size() < MAX_CONCURRENT_MACHINES && freeSlots > 4) {
+        if (!pauseNewDispatches && getRunningMachineCount() < MAX_CONCURRENT_MACHINES && freeSlots > 4) {
             int totalEmptyUfc = FluidContainers.countTotalEmptyUniversalCells(mc);
             ProductionPlan.PlannedStage readyMachine = pickBestReadyPendingStage(mc, feet, true);
             if (readyMachine != null) {
@@ -1998,7 +2039,7 @@ public final class ProductionJob {
                 boolean highPriorityStart = isHighPriorityParallelStage(readyMachine)
                         || isBootstrapStage(readyMachine)
                         || FluidContainers.stageConsumesFluid(readyMachine)
-                        || runningStages.size() < 28;
+                        || getRunningMachineCount() < 28;
                 if (allowedPreempt && highPriorityStart) {
                     if (readyToCollect != null && !isBootstrapStage(readyMachine)) {
                         WorldStation rmStation = readyMachine.station != null
@@ -2036,7 +2077,7 @@ public final class ProductionJob {
         }
 
         // 然后派发其余已就绪的工序。
-        if (!pauseNewDispatches && runningStages.size() < MAX_CONCURRENT_MACHINES) {
+        if (!pauseNewDispatches && getRunningMachineCount() < MAX_CONCURRENT_MACHINES) {
             ProductionPlan.PlannedStage readyToStart = pickBestReadyPendingStage(mc, feet, false);
             if (readyToStart != null) {
                 launchPendingStage(mc, readyToStart, feet);
@@ -2502,7 +2543,7 @@ public final class ProductionJob {
                 if (d < nearest) nearest = d;
             }
         }
-        if (runningStages.size() + 1 < MAX_CONCURRENT_MACHINES) {
+        if (getRunningMachineCount() + 1 < MAX_CONCURRENT_MACHINES) {
             Map<ItemKey, Integer> totalAvail = reservations.availableStock(mc);
             for (int i = 0; i < plan.stages.size(); i++) {
                 if (i == excludeStageIdx || completedStages[i]
@@ -2766,6 +2807,7 @@ public final class ProductionJob {
             }
             ActiveMachineRun run = new ActiveMachineRun(readyToStart, readyToStart.station, jobTick);
             run.boundLine = line;
+            bindPorts(mc, run, feet);
             runningStages.put(readyToStart.stageIndex, run);
             GtnhRtsMod.LOG.info("[ParallelJob] Dispatching {} line '{}' ({}): {}",
                     line.mode, line.name, runningStages.size(), readyToStart);
@@ -2814,7 +2856,9 @@ public final class ProductionJob {
                 state = State.FAILED;
                 return;
             }
-            assigned = readyToStart.station;
+            failureReason = "开工前已无兼容的空闲机器，请重新核对设备和端口";
+            state = State.FAILED;
+            return;
         }
         BlockPos3 postMachineHint = peekNextReadyPendingStationPos(
                 mc, assigned != null ? assigned.pos : feet, readyToStart.stageIndex);
@@ -2829,6 +2873,7 @@ public final class ProductionJob {
         if (singleProxy != null) {
             ActiveMachineRun run = new ActiveMachineRun(readyToStart, assigned, jobTick);
             run.boundLine = singleProxy;
+            bindPorts(mc, run, feet);
             runningStages.put(readyToStart.stageIndex, run);
             GtnhRtsMod.LOG.info("[ParallelJob] Dispatching SINGLE_MACHINE_PROXY '{}' on {}@{}: {}",
                     singleProxy.name, assigned.displayName, assigned.pos, readyToStart);
@@ -2884,7 +2929,7 @@ public final class ProductionJob {
         if (runAsync) {
             ActiveMachineRun run = new ActiveMachineRun(readyToStart, assigned, jobTick);
             if (isMultiblock) dispatch.assignParallelGroup(run, feet);
-            reserveSiblingFluids(run);
+            bindPorts(mc, run, feet);
             runningStages.put(readyToStart.stageIndex, run);
             GtnhRtsMod.LOG.info("[ParallelJob] Dispatching ASYNC ({} concurrent) on {}@{}: {}",
                     runningStages.size(), assigned != null ? assigned.displayName : "?",
@@ -2900,7 +2945,7 @@ public final class ProductionJob {
             }
         } else {
             ActiveMachineRun run = new ActiveMachineRun(readyToStart, assigned, jobTick);
-            reserveSiblingFluids(run);
+            bindPorts(mc, run, feet);
             Map<ItemKey, Integer> prot = reservations.playerReservationsExcluding(readyToStart.stageIndex);
             MachineProcessAction mp = new MachineProcessAction(run, MachineProcessAction.Mode.FULL, false, prot)
                     .withNextTargetHint(postStageHint);
@@ -2908,7 +2953,18 @@ public final class ProductionJob {
         }
     }
 
+    private void bindPorts(Minecraft mc, ActiveMachineRun run, BlockPos3 feet) {
+        var stations = run.isMultiblock() ? StationRegistry.get().getAllDiscoveredSortedByDistance(feet)
+                : Collections.<WorldStation>emptyList();
+        MachinePorts.bind(run, mc.theWorld, stations);
+        run.otherRunPorts.addAll(dispatch.reservedRunPorts());
+        if (!Collections.disjoint(run.reservedDestinations, run.otherRunPorts))
+            throw new com.gtnhrts.production.execution.gui.ClickReceipts.Hold("工作站的收发箱仍由其他工序占用，请核对端口");
+    }
+
     private void reserveSiblingFluids(ActiveMachineRun run) {
+        run.sharedFluidDemand.clear();
+        run.sharedFluidDemandMb.clear();
         if (run.remainingFluidsToLoad.isEmpty()) return;
         for (var stage : plan.stages) {
             if (stage.stageIndex == run.stage.stageIndex || completedStages[stage.stageIndex]) continue;
@@ -2919,7 +2975,8 @@ public final class ProductionJob {
                 if (otherNeed > 0) {
                     String fn = key.getFluidName().toLowerCase(Locale.ROOT);
                     run.sharedFluidDemand.add(fn);
-                    run.sharedFluidDemandMb.merge(fn, otherNeed, Integer::sum);
+                    run.sharedFluidDemandMb.merge(fn, otherNeed,
+                        (a, b) -> (int) Math.min(Integer.MAX_VALUE, (long) a + b));
                 }
             }
         }
@@ -3230,7 +3287,7 @@ public final class ProductionJob {
         ActiveMachineRun active = runningStages.get(index);
         if (active != null) return active.parallel;
         var stage = plan.stages.get(index);
-        if (stage.station == null || stage.station.type != StationType.GT_MULTIBLOCK
+        if (stage.station == null || !stage.recipe.isMachineRecipe()
                 || !FluidContainers.stageConsumesFluid(stage)) return null;
         return dispatch.planGroup(stage, findFreeCompatibleStation(stage, feet), feet);
     }
@@ -3286,6 +3343,7 @@ public final class ProductionJob {
         this.activeStep = step;
         if (step instanceof IExecutionStep.FluidCollector collector) {
             ActiveMachineRun run = collector.getRun();
+            reserveSiblingFluids(run);
             run.orderTarget = plan.target;
             run.checkingOldOutputs = !isCollect && !run.loadedOnce && run.boundLine == null;
         }
@@ -3573,9 +3631,9 @@ public final class ProductionJob {
         long runningEuT = 0L;
         for (ActiveMachineRun run : runningStages.values()) {
             if (run.assignedStation == null || run.stage == null) continue;
-            runningSteamLt += GtMachineInspector.estimateSteamDemandLt(run.assignedStation);
-            int tierEu = run.stage.recipe.minTier > 0 ? (8 << (2 * Math.min(run.stage.recipe.minTier, 6))) : 0;
-            runningEuT += GtMachineInspector.estimateElectricDemandEuT(run.assignedStation, tierEu);
+            var demand = MachinePorts.demand(run.assignedStation, run.parallel, run.stage.batches, run.stage.recipe.minTier);
+            runningSteamLt += demand.steam();
+            runningEuT += demand.electric();
         }
 
         ProductionPlan.PlannedStage best = null;
@@ -3592,9 +3650,12 @@ public final class ProductionJob {
                     : null;
             if (s.station != null && freeStation == null) continue;
             if (freeStation != null && s.recipe.isMachineRecipe() && powerBudget != null) {
-                int candSteamLt = GtMachineInspector.estimateSteamDemandLt(freeStation);
-                int candTierEu = s.recipe.minTier > 0 ? (8 << (2 * Math.min(s.recipe.minTier, 6))) : 0;
-                long candEuT = GtMachineInspector.estimateElectricDemandEuT(freeStation, candTierEu);
+                var group = freeStation.type == StationType.GT_MULTIBLOCK && !runningStages.isEmpty()
+                        && ProductionLineStore.get().findSingleMachineProxy(freeStation.pos) == null
+                        ? dispatch.planGroup(s, freeStation, feet) : null;
+                var demand = MachinePorts.demand(freeStation, group, s.batches, s.recipe.minTier);
+                int candSteamLt = demand.steam();
+                long candEuT = demand.electric();
                 if (!GtMachineInspector.canDispatchWithinPowerBudget(
                         runningSteamLt, candSteamLt, powerBudget.activeSteamGenLt, powerBudget.ratedSteamGenLt,
                         runningEuT, candEuT, powerBudget.ratedEuGenPerTick, powerBudget.totalStoredEu)) {
@@ -3705,7 +3766,7 @@ public final class ProductionJob {
                 return true;
             }
         }
-        if (runningStages.size() < MAX_CONCURRENT_MACHINES) {
+        if (getRunningMachineCount() < MAX_CONCURRENT_MACHINES) {
             BlockPos3 feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
             ProductionPlan.PlannedStage p = pickBestReadyPendingStage(mc, feet, false);
             return p != null && p.stageIndex != excludeStageIdx;
@@ -6193,12 +6254,12 @@ public final class ProductionJob {
             if (needsTopUp || isBootstrapStage || !primaryOutputIsFluid || forceUnblockIdleDeadlock) {
                 return true;
             }
-            int effectiveEmpty = Math.max(0, totalEmptyUfc)
+            long effectiveEmpty = Math.max(0L, totalEmptyUfc)
                     + (isOutputThousandMultiple ? Math.max(0, totalEmptyStdCells) : 0);
             if (effectiveEmpty <= 0) {
                 return false;
             }
-            int cellsNeededToFinish = Math.max(1, (Math.max(1, remainingPrimaryFluidMb) + 999) / 1000);
+            int cellsNeededToFinish = 1 + (Math.max(1, remainingPrimaryFluidMb) - 1) / 1000;
             if (effectiveEmpty >= cellsNeededToFinish) {
                 return true;
             }

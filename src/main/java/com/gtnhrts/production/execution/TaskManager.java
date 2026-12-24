@@ -1786,7 +1786,7 @@ public final class TaskManager {
         FailureLog.record(mc, "物品操作待核对", ClickReceipts.live().detail(), reason);
         ClickReceipts.live().reset();
         if (activeJob != null && activeJob.getState() == ProductionJob.State.RUNNING) {
-            if (!activeJob.isUserPaused()) activeJob.pauseByUser(mc);
+            activeJob.holdForReview(mc);
             if (!activeJobIsForProjection) rememberOrder(mc, checkpointJob());
             safetyHold = reason;
         } else {

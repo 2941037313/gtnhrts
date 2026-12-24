@@ -26,7 +26,8 @@ import java.util.Set;
 final class MachineDispatch {
     /** 记录每台单方块机器输出槽上次产出的流体名称，用于流体槽亲和度调度（避免交叉污染）。 */
     private final Map<BlockPos3, String> stationLastOutputFluid = new HashMap<>();
-    private final ProductionPlan plan;
+    private ProductionPlan plan;
+    private final Map<WorldStation, Set<BlockPos3>> destinations = new java.util.IdentityHashMap<>();
     private final boolean[] completedStages;
     private final Map<Integer, ActiveMachineRun> runningStages;
 
@@ -40,16 +41,21 @@ final class MachineDispatch {
         stationLastOutputFluid.put(position, fluid);
     }
 
-    private Set<BlockPos3> collectOccupiedStationPositions() {
-        if (runningStages.isEmpty()) return Collections.emptySet();
-        Set<BlockPos3> occupied = new HashSet<>(runningStages.size());
-        for (ActiveMachineRun r : runningStages.values()) {
-            if (r.parallel != null) for (var member : r.parallel.members) occupied.add(member.pos);
-            if (r.assignedStation != null && r.assignedStation.pos != null) {
-                occupied.add(r.assignedStation.pos);
-            }
-        }
-        return occupied;
+    void usePlan(ProductionPlan current) {
+        plan = current;
+    }
+
+    private boolean portConflict(WorldStation station, Set<BlockPos3> occupied, World world) {
+        if (occupied.isEmpty()) return false;
+        if (occupied.contains(station.pos) || occupied.contains(station.getTelemetryPos())
+                || usesOccupiedPort(station, occupied)) return true;
+        if (world == null) return false;
+        Set<BlockPos3> linked = destinations.computeIfAbsent(station, key -> {
+            Set<BlockPos3> outputs = new HashSet<>();
+            MachinePorts.addDestinations(world, key, outputs);
+            return outputs;
+        });
+        return !Collections.disjoint(occupied, linked);
     }
 
     BlockPos3 downstreamStation(ProductionPlan.PlannedStage s) {
@@ -119,6 +125,7 @@ final class MachineDispatch {
 
     void beginDispatch(long now) {
         tick = now;
+        destinations.clear();
         waitingForPeer = false;
         blockedStage = null;
         blockedCandidate = null;
@@ -165,8 +172,8 @@ final class MachineDispatch {
     }
 
     private boolean externallyBusy(WorldStation station, World world) {
-        if (!RtsConfig.avoidBusyMachines) return false;
         if (retryAfter.containsKey(station.pos)) return true;
+        if (!RtsConfig.avoidBusyMachines) return false;
         if (world == null || (station.type != StationType.GT_SINGLEBLOCK
                 && station.type != StationType.GT_MULTIBLOCK && station.type != StationType.VANILLA_FURNACE)) return false;
         BlockPos3 p = station.getTelemetryPos();
@@ -189,8 +196,11 @@ final class MachineDispatch {
                     && HeadlessContainerHelper.getOpenServerContainer(Minecraft.getMinecraft()) != null)
                     ? openCraftingStationPos
                     : null;
+            Set<BlockPos3> occupied = reservedRunPorts();
             WorldStation selected = StationSelectionPolicy.selectNearestNonMachineStation(
-                    StationRegistry.get().getStations(), s, feet, activeOpenCraft, collectOccupiedStationPositions());
+                    StationRegistry.get().getStations(), s, feet, activeOpenCraft, occupied);
+            if (selected != null && s.recipe.isProductionLineRecipe()
+                    && portConflict(selected, occupied, Minecraft.getMinecraft().theWorld)) return null;
             // 旧计划可能仍引用刚被保护的工作台。
             return selected != null && isStationRuntimePermitted(selected, feet) ? selected : null;
         }
@@ -206,13 +216,13 @@ final class MachineDispatch {
         int maxCompatibleRank = 0;
         WorldStation busyCandidate = null;
         int topRankTotalCount = 0;
-        Set<BlockPos3> busyPorts = s.station.type == StationType.GT_MULTIBLOCK
-                ? occupiedMultiblockPorts(allStations, liveWorld) : Set.of();
+        // A single-block plan can actually be dispatched to a compatible multiblock and vice versa.
+        Set<BlockPos3> busyPorts = occupiedMultiblockPorts(allStations, liveWorld);
         for (WorldStation stAll : allStations) {
             if (routeFailed(s, stAll.pos) || !access.isPublicStationPermitted(stAll, feet)) continue;
             if (!StationSelectionPolicy.canPeerStationExecuteStage(stAll, s)) continue;
             if (isOccupied(stAll.pos)) continue;
-            if (usesOccupiedPort(stAll, busyPorts) || externallyBusy(stAll, liveWorld)) {
+            if (portConflict(stAll, busyPorts, liveWorld) || externallyBusy(stAll, liveWorld)) {
                 if (busyCandidate == null || stAll.pos.equals(s.station.pos)) busyCandidate = stAll;
                 continue;
             }
@@ -239,7 +249,7 @@ final class MachineDispatch {
                 continue;
             }
             // 一旦基地内已有通电/蒸汽动力机器则淘汰原版熔炉；一旦同型最高等级机器达到 >=4 台则淘汰低等级旧机器。
-            if (cand.getMachineSpeedRank() < minAllowedRank || usesOccupiedPort(cand, busyPorts)
+            if (cand.getMachineSpeedRank() < minAllowedRank || portConflict(cand, busyPorts, liveWorld)
                     || externallyBusy(cand, liveWorld)) continue;
             boolean sameType = cand.type == s.station.type;
             boolean circuitMatch = s.recipe.requiredCircuit >= 0 && cand.configuredCircuit == s.recipe.requiredCircuit;
@@ -286,7 +296,7 @@ final class MachineDispatch {
             blockedStage = s;
             blockedCandidate = busyCandidate;
             // Occupied ports also include the candidate's own ports while it is running or cooling down.
-            blockedByPort = usesOccupiedPort(busyCandidate, busyPorts) && !externallyBusy(busyCandidate, liveWorld);
+            blockedByPort = portConflict(busyCandidate, busyPorts, liveWorld) && !externallyBusy(busyCandidate, liveWorld);
         }
         return best;
     }
@@ -315,8 +325,9 @@ final class MachineDispatch {
             for (WorldStation other : stations) {
                 if (!member.sharesMaterialPortWith(other) || group.stream().anyMatch(s -> s.pos.equals(other.pos))) continue;
                 if (!canSplit && !MultiblockBatch.sameFeeds(assigned, other)) continue;
-                if (!isStationRuntimePermitted(other, feet) || !StationSelectionPolicy.canPeerStationExecuteStage(other, stage)
-                        || externallyBusy(other, world) || isOccupied(other.pos) || usesOccupiedPort(other, busy)
+                if (routeFailed(stage, other.pos) || !isStationRuntimePermitted(other, feet)
+                        || !StationSelectionPolicy.canPeerStationExecuteStage(other, stage)
+                        || externallyBusy(other, world) || isOccupied(other.pos) || portConflict(other, busy, world)
                         || !GtMachineInspector.bindingLive(world, other.pos)) continue;
                 group.add(other);
             }
@@ -336,23 +347,16 @@ final class MachineDispatch {
 
     private Set<BlockPos3> occupiedMultiblockPorts(List<WorldStation> stations, World world) {
         Set<BlockPos3> ports = reservedRunPorts();
-        if (RtsConfig.avoidBusyMachines) {
-            for (WorldStation furnace : stations) {
-                if (furnace.type == StationType.GT_MULTIBLOCK && externallyBusy(furnace, world)) reservePorts(furnace, ports);
-            }
+        ports.addAll(MachinePorts.conflictingRoles(stations));
+        for (WorldStation other : stations) {
+            if (other.type == StationType.GT_MULTIBLOCK && externallyBusy(other, world)) reservePorts(other, ports);
         }
         return ports;
     }
 
     Set<BlockPos3> reservedRunPorts() {
         Set<BlockPos3> ports = new HashSet<>();
-        for (ActiveMachineRun run : runningStages.values()) {
-            if (run.assignedStation != null && run.assignedStation.type == StationType.GT_MULTIBLOCK) {
-                reservePorts(run.assignedStation, ports);
-                if (run.parallel != null) for (var member : run.parallel.members) reservePorts(member, ports);
-                ports.addAll(run.sharedFurnaceBuses.keySet());
-            }
-        }
+        for (ActiveMachineRun run : runningStages.values()) MachinePorts.reserve(run, ports);
         return ports;
     }
 

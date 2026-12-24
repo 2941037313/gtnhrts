@@ -24,6 +24,7 @@ public final class ClickReceipts {
     private long id;
     private Short rejectedAction;
     private Click armed;
+    private boolean overlay;
     private Outcome state = Outcome.NOT_SENT;
 
     public static ClickReceipts live() { return live; }
@@ -48,7 +49,35 @@ public final class ClickReceipts {
         return true;
     }
 
+    // Native NEI issues its own windowClicks in one synchronous call. Capture only those
+    // C0E packets and let the normal tick barrier wait for the entire burst afterwards.
+    public synchronized void beginOverlay(Object link, Object owner, int number) {
+        if (overlay || state != Outcome.NOT_SENT || link == null || owner == null || number <= 0)
+            throw new Hold("NEI 填格窗口或上一组点击尚未确认");
+        connection = link;
+        container = owner;
+        window = number;
+        overlay = true;
+    }
+
+    public synchronized boolean endOverlay() {
+        overlay = false;
+        if (state == Outcome.NOT_SENT) {
+            connection = container = null;
+            window = -1;
+            return false; // A native handler may use a custom packet instead.
+        }
+        if (state != Outcome.PENDING) throw new Hold("NEI 填格回执异常，请核对合成格");
+        return true;
+    }
+
     public synchronized void sent(Object link, int number, int slot, int button, int mode, short action) {
+        if (overlay) {
+            if (connection != link || number != window || slot < 0 || !arm(link, container, number, slot, button, mode)) {
+                if (state != Outcome.REJECTED) state = Outcome.UNKNOWN;
+                return;
+            }
+        }
         if (armed == null || state != Outcome.PENDING || connection != link || number != window
                 || armed.slot != slot || armed.button != button || armed.mode != mode) return;
         if (sent.containsKey(action)) state = Outcome.UNKNOWN;
@@ -99,6 +128,7 @@ public final class ClickReceipts {
         if (state != Outcome.NOT_SENT) {
             FailureLog.event("CLICK_" + (state == Outcome.PENDING ? Outcome.UNKNOWN : state) + " " + detail());
         }
+        overlay = false;
         connection = container = armed = null;
         rejectedAction = null;
         id = 0;

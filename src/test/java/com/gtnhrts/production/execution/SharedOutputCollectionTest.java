@@ -67,13 +67,13 @@ class SharedOutputCollectionTest {
         return run;
     }
 
-    @Test void oversizedPrimaryStackOnlyTakenFromAPreviouslyEmptyDirectBus() {
+    @Test void initiallyEmptyBusDoesNotAuthorizeMoreThanThePhysicalBatchYield() {
         var run = pair(16, furnace(2, OTHER));
         assertFalse(run.canCollectWholeStack(SHARED, 36));
         run.recordEmptyBeforeLoad(SHARED);
         run.loadedOnce = true;
         run.recordEmptyBeforeLoad(OTHER);
-        assertTrue(run.canCollectWholeStack(SHARED, 36));
+        assertFalse(run.canCollectWholeStack(SHARED, 36));
         assertFalse(run.canCollectWholeStack(OTHER, 36));
         assertTrue(run.canCollectWholeStack(OTHER, 16));
     }
@@ -317,6 +317,18 @@ class SharedOutputCollectionTest {
             run.collectedOutput = 64;
             assertTrue(run.canReleaseStation());
         }
+    }
+
+    @Test void oversizedManualPickupCannotHideBehindTheRemainingOrderCount() {
+        var run = pair(11, furnace(2, SHARED));
+        run.recordEmptyBeforeLoad(SHARED);
+        run.loadedOnce = true;
+        var transfer = new ManualBusPickup.Transfer(32, 0);
+        assertEquals(0, transfer.sampleForRun(run, SHARED, 0, 32));
+        assertEquals(0, transfer.sampleForRun(run, SHARED, 11, 32));
+        assertEquals(5, transfer.sampleForRun(run, SHARED, 6, 37));
+        run.collectedOutput = 5;
+        assertEquals(6, transfer.sampleForRun(run, SHARED, 0, 43));
     }
 
     @Test void manualPickupRequiresBothSidesAndCapsCreditAtRemainder() {

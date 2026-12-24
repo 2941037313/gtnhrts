@@ -360,8 +360,8 @@ public final class FluidGuiHelper {
             sh.syncToServer(FluidSlotSyncHandler.SYNC_CLICK, md::writeToPacket);
             return true;
         } catch (LinkageError | RuntimeException e) {
-            GtnhRtsMod.LOG.warn("[FluidGuiHelper] Failed to click fluid slot: {}", e.getMessage());
-            return false;
+            GtnhRtsMod.LOG.warn("[FluidGuiHelper] Fluid slot send status unknown", e);
+            throw new ClickReceipts.Hold("流体点击发送状态不明，请核对容器和机器液位");
         }
     }
 
