@@ -45,3 +45,10 @@ P130 部分交付回执（豆沙）
 - 实机：未做；未联网/真实provider/HTTP；未打包
 - 给后继：P131/P132注入Gateway/Provider并适配P025 PermissionService：permissions.checkModule(new ModuleCheck(new ModuleId(spec.owner()),Capabilities.AI_TOOL, owner+"/ai-tools/"+name)).allowed()包装ToolRegistry predicate；迁移AiStore到P009信封；补全核心职责后再申请完整验收
 ```
+
+## 2026-12-24 21:33 追加整改（状态 PARTIAL_IN_PROGRESS）
+
+- 总控裁决：子集不按完整P130验收、不回退、不合并为完成；保留有效基础，要求补齐①P025真实授权②P009持久化+P010③熔断④配置/语言/模块边界⑤六类测试。P131/P132/P133/P150真实Provider/HTTP/30工具映射/UI不属P130缺失。
+- **已完成优先① P025真实授权适配**：`ToolRegistry` 不再使用可注入 Predicate；主构造 `ToolRegistry(PermissionService)` 通过真实P025 `DefaultPermissionService.checkModule(new ModuleCheck(new ModuleId(spec.owner()), Capabilities.AI_TOOL, namespace))` 授权。`ai` owner 使用基线已有 namespace `rts.ai/tools/<name>`，其他模块使用 `<owner>/ai.tools/<name>`；注册前还强制工具名以 `<owner>.` 开头、拒绝 null/重复名（不覆盖），未注入PermissionService时默认拒绝。记录稳定 `denialCodes()`（P025 reason codes，无原始参数/异常文本）。默认无参 `ToolRegistry()` 全拒。
+- **测试证据更新**：`AiCoreTest.riskRegistryAndReadToolLifecycle` 改用真实 `PermissionPolicyAssembler` + `DefaultPermissionService`、known modules core/ai/exploration；验证 ai 的4个工具获 AI_TOOL 成功注册；unknown module `RTS-PERM-002` 拒绝、无AI_TOOL授权的 exploration `RTS-PERM-001` 拒绝、owner前缀不匹配拒绝、重复名不覆盖返回false、默认无服务全拒。定向 `r2Test --tests com.gtnhrts.rts.addons.ai.core.*` → **BUILD SUCCESSFUL in 48s，6/6 PASSED**（仍单一 AiCoreTest 类，测试拆分待补）。
+- **仍未完成（继续在同分支）**：②AiStore接P009 DataStore信封/恢复/scope隔离/损坏写失败fail-closed/P010诊断；③注入Clock连续3次或60s熔断/诊断/新requestId只读重试策略；④P145四段配置纯适配（`rts.ai.core.enabled/model/maxToolRounds/port`默认关、secret仅代称）、en_US/zh_CN `ai.core.lang`、模块禁用/卸载CANCELLED/UNCERTAIN注入逻辑；⑤拆 Six 测试类覆盖 §4 全边界。构建缺口仍为 NEED_SHARED_CHANGE：`pureOutputs` 不含 rtsAddons，测试暂置于 `src/test/.../addons/ai/core/**` 用 r2Test，不改 build。未实机/未联网/未打包/未全量r2Test/未r2Check；不可按完整P130验收。

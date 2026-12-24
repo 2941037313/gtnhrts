@@ -4,6 +4,10 @@ import static org.junit.jupiter.api.Assertions.*;
 
 import com.gtnhrts.rts.addons.ai.core.*;
 import com.gtnhrts.rts.api.ext.ai.*;
+import com.gtnhrts.rts.api.data.ScopeId;
+import com.gtnhrts.rts.api.module.ModuleId;
+import com.gtnhrts.rts.core.perm.DefaultPermissionService;
+import com.gtnhrts.rts.core.perm.PermissionPolicyAssembler;
 import java.util.*;
 import org.junit.jupiter.api.Test;
 
@@ -16,7 +20,10 @@ final class AiCoreTest {
                 Map.of("command", "doThing", "count", "2"), "player:alice", "session-1");
     }
     private static ToolRegistry registry() {
-        ToolRegistry r = new ToolRegistry(spec -> spec.owner().equals("ai"));
+        var policy = new PermissionPolicyAssembler().assemble(UUID.fromString("00000000-0000-0000-0000-000000000130"),
+                ScopeId.solo("save-a"), Set.of(new ModuleId("core"), new ModuleId("ai"), new ModuleId("exploration")), List.of(), true);
+        assertTrue(policy.issues().isEmpty());
+        ToolRegistry r = new ToolRegistry(new DefaultPermissionService(policy.policy()));
         assertTrue(r.register(spec("ai.read", ToolRisk.READ_ONLY)));
         assertTrue(r.register(spec("ai.control", ToolRisk.CONTROL)));
         assertTrue(r.register(spec("ai.write", ToolRisk.MUTATING)));
@@ -28,9 +35,17 @@ final class AiCoreTest {
         assertTrue(ToolRisk.MUTATING.requiresApproval()); assertTrue(ToolRisk.DESTRUCTIVE.requiresApproval());
         assertThrows(IllegalArgumentException.class, () -> new AiToolSpec("ai.bad", "ai", ToolRisk.READ_ONLY, true, Map.of()));
         ToolRegistry r = registry();
-        assertFalse(r.register(null)); assertFalse(r.register(spec("other.read", ToolRisk.READ_ONLY)));
+        assertFalse(r.register(null)); assertFalse(r.register(AiToolSpec.of("other.read", "other", ToolRisk.READ_ONLY, Map.of())));
+        assertFalse(r.register(AiToolSpec.of("exploration.read", "exploration", ToolRisk.READ_ONLY, Map.of())));
+        assertTrue(r.denialCodes().contains("RTS-PERM-002"));
+        assertTrue(r.denialCodes().contains("RTS-PERM-001"), "known module without AI_TOOL grant denied");
+        assertFalse(r.register(AiToolSpec.of("ai.read", "exploration", ToolRisk.READ_ONLY, Map.of())), "owner namespace mismatch denied");
         assertFalse(r.register(spec("ai.read", ToolRisk.READ_ONLY)));
-        assertFalse(new ToolRegistry().register(spec("ai.read", ToolRisk.READ_ONLY)));
+        assertEquals(4, r.all().size());
+        assertTrue(new ToolRegistry().register(spec("ai.read", ToolRisk.READ_ONLY)) == false);
+        ToolRegistry denyAll = new ToolRegistry();
+        assertFalse(denyAll.register(spec("ai.read", ToolRisk.READ_ONLY)));
+        assertTrue(denyAll.denialCodes().contains("RTS-PERM-002"));
         ApprovalService approvals = new ApprovalService(); ToolRequestMachine m = new ToolRequestMachine(r, approvals);
         ToolCallRequest read = request("r1", "ai.read", "world/spawn");
         assertEquals(ToolRequestState.APPROVED, m.request(read)); assertEquals(ToolRequestState.APPROVED, m.request(read));
