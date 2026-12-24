@@ -1,6 +1,6 @@
 # P020 · 指令执行、意图日志、收据与未确认隔离 — 交接
 
-- 状态：**DONE_WITH_CAVEAT · DONE_PENDING_MERGE**（包分支已提交并自验；不自行合并）
+- 状态：**DONE_WITH_CAVEAT · 已合入本地 `rewrite-v2` @ `eb71ee6`**（包分支 `aec502b`/`480c46b`/`6f7e99e`；2026-12-24 20:16 总控复核合入；独立 ASCII 镜像 `r2Check --no-daemon` BUILD SUCCESSFUL 1m46s，**317 PASSED / 0 FAILED** = 纯测试314（既有P028后282 + P020新增32）+ r2Test3；79个纯测试XML套件 failures/errors/skipped全0，与桃酥定向32/32、分支全量268/0一致无回归；下方内部签名/重放类型/异常映射等 caveat 保留供P021/P022知悉，非阻断）
 - 分支 / worktree：`pkg/P020-instruction-tx` @ `.agents/worktrees/P020-instruction-tx`（独立 worktree）
 - 基线：`rewrite-v2` @ `037d4bb`（含 P001–P012、P019、P025、P026、P027、P105；依赖 P002/P009/P010/P019 均已合入）
 - 执行者：桃酥（dsh-4）
