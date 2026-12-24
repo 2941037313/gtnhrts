@@ -1,0 +1,11 @@
+rts.core.task.invalid-spec=The task request is invalid or its kind is not registered.
+rts.core.task.not-found=That task or task group does not exist.
+rts.core.task.illegal-transition=That action is not allowed in the task's current state.
+rts.core.task.revision-conflict=The task changed since you loaded it; refresh and try again.
+rts.core.task.parent-child=That parent/child or queue ordering change is not allowed.
+rts.core.task.instruction-pending=The task still has an instruction in progress.
+rts.core.task.stale-instruction=The instruction result does not match the task's active instruction.
+rts.core.task.recovery-failed=The task could not be recovered and was marked failed.
+rts.core.task.persist-failed=Task changes could not be saved and were not applied.
+rts.core.task.store-blocked=Task storage is blocked; restart or recover the task data before making changes.
+rts.core.task.driver-duplicate=A task driver is already registered for that kind.
