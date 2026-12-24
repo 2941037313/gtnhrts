@@ -818,9 +818,9 @@ public class TaskRuntime implements LedgerTaskLookup {
     }
 
     /**
-     * READY/RUNNING/WAITING/RECOVERING→PAUSED with exact revision CAS. PAUSED at the
-     * same revision is an idempotent true no-op (no write, no revision change). PAUSED
-     * clears any stored failure, preserves progress and clears wait fields. A live
+     * READY/RUNNING/WAITING/RECOVERING→PAUSED with exact revision CAS. Already PAUSED
+     * returns false with no write/revision change. The target PAUSED state clears any
+     * stored failure, preserves progress and clears wait fields. A live
      * activeInstruction is retained for READY/RUNNING/WAITING→PAUSED; when landing from
      * RECOVERING it is cleared because recovery already reconciled P020 and the old
      * record is stale (matching finishRecovery's clean activeInstruction end state).
@@ -835,9 +835,6 @@ public class TaskRuntime implements LedgerTaskLookup {
         TaskRecord current = document.byId().get(id);
         if (current == null || current.revision() != expectedRevision) {
             return false;
-        }
-        if (current.state() == TaskState.PAUSED) {
-            return true;
         }
         if (current.state() != TaskState.READY && current.state() != TaskState.RUNNING
                 && current.state() != TaskState.WAITING
@@ -889,7 +886,7 @@ public class TaskRuntime implements LedgerTaskLookup {
 
     /**
      * Any non-terminal, non-RECOVERING state→RECOVERING with exact revision CAS.
-     * RECOVERING at the same revision is an idempotent true no-op. Preserves progress,
+     * Already RECOVERING returns false with no write. Preserves progress,
      * activeInstruction and stored failure, clears wait fields; no driver callback occurs
      * here (deliverRecover is separate).
      */
@@ -902,10 +899,7 @@ public class TaskRuntime implements LedgerTaskLookup {
         if (current == null || current.revision() != expectedRevision) {
             return false;
         }
-        if (current.state() == TaskState.RECOVERING) {
-            return true;
-        }
-        if (current.state().isTerminal()) {
+        if (current.state() == TaskState.RECOVERING || current.state().isTerminal()) {
             return false;
         }
         if (status.blocked()) {
@@ -1121,12 +1115,8 @@ public class TaskRuntime implements LedgerTaskLookup {
     }
 
     private boolean persistCas(TaskRecord before, TaskRecord after) {
-        try {
-            persistOne(before, after);
-            return true;
-        } catch (TaskRuleException persistenceFailure) {
-            return false;
-        }
+        persistOne(before, after);
+        return true;
     }
 
     private final class RuntimeTaskContext implements TaskContext {
