@@ -1,0 +1,10 @@
+# R2 permission language fragment (UTF-8 without BOM).
+rts.core.perm.deny.001=You do not have permission to use this capability.
+rts.core.perm.deny.002=The requesting player or module could not be verified.
+rts.core.perm.deny.003=This capability is not available in this context.
+rts.core.perm.deny.004=This command is not allowed for your role.
+rts.core.perm.deny.005=That namespace belongs to another module.
+rts.core.perm.deny.006=This action is not allowed from the current source.
+rts.core.perm.deny.007=The request does not match the active player or world scope.
+rts.core.perm.deny.009=This administrative command is restricted to the local player or core.
+rts.core.perm.issue.008=An invalid permission declaration was ignored.

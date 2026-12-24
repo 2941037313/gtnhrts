@@ -1,0 +1,10 @@
+# R2 权限语言片段（UTF-8 无 BOM）。
+rts.core.perm.deny.001=你没有使用该能力的权限。
+rts.core.perm.deny.002=无法确认请求的玩家或模块。
+rts.core.perm.deny.003=该能力在当前来源下不可用。
+rts.core.perm.deny.004=你的角色不允许执行该命令。
+rts.core.perm.deny.005=该命名空间属于其他模块。
+rts.core.perm.deny.006=当前来源不允许执行此操作。
+rts.core.perm.deny.007=请求与当前玩家或世界作用域不匹配。
+rts.core.perm.deny.009=该管理命令仅限本地玩家或核心模块使用。
+rts.core.perm.issue.008=已忽略无效的权限声明。
