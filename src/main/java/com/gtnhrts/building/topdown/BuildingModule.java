@@ -28,10 +28,7 @@ public final class BuildingModule {
 
     @Mod.EventHandler
     public void preInit(FMLPreInitializationEvent event) {
-        Config.initialize(event.getModConfigurationDirectory(), true);
-        if (event.getSide().isClient()) {
-            initializeClientSide(event);
-        }
+        // Legacy top-down boot is retired in R2; this compatibility @Mod stays inert.
     }
 
     /** 将旧单人存档升级至纯客户端模式时，静默忽略遗留的服务端 rtsbuilding:* 物品/方块 ID。 */
@@ -41,16 +38,6 @@ public final class BuildingModule {
             if (m != null && m.name != null && m.name.startsWith(MODID + ":")) {
                 m.ignore();
             }
-        }
-    }
-
-    private static void initializeClientSide(FMLPreInitializationEvent event) {
-        try {
-            Class<?> bootstrap = Class.forName(
-                    "com.gtnhrts.building.topdown.client.bootstrap.RtsClientBootstrap");
-            bootstrap.getMethod("registerClient", FMLPreInitializationEvent.class).invoke(null, event);
-        } catch (ReflectiveOperationException failure) {
-            throw new IllegalStateException("注册俯视建造客户端事件失败", failure);
         }
     }
 }

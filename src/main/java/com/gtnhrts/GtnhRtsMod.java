@@ -1,7 +1,8 @@
 package com.gtnhrts;
 
+import com.gtnhrts.forge.R2Boot;
+import com.gtnhrts.forge.R2Runtime;
 import cpw.mods.fml.common.Mod;
-import cpw.mods.fml.common.SidedProxy;
 import cpw.mods.fml.common.event.FMLInitializationEvent;
 import cpw.mods.fml.common.event.FMLPostInitializationEvent;
 import cpw.mods.fml.common.event.FMLPreInitializationEvent;
@@ -28,28 +29,25 @@ public final class GtnhRtsMod {
     @Mod.Instance(MODID)
     public static GtnhRtsMod INSTANCE;
 
-    @SidedProxy(
-            clientSide = "com.gtnhrts.ClientProxy",
-            serverSide = "com.gtnhrts.CommonProxy"
-    )
-    public static CommonProxy proxy;
+    /** R2 runtime owned by this mod instance; old proxies are intentionally never initialized. */
+    private R2Runtime runtime;
 
     @Mod.EventHandler
     public void preInit(FMLPreInitializationEvent event) {
         if (event.getSide().isServer()) return;
-        FailureLog.configure(event.getModConfigurationDirectory().toPath().toAbsolutePath().getParent());
-        proxy.preInit(event);
+        if (runtime != null) return;
+        runtime = R2Boot.start(event);
     }
 
     @Mod.EventHandler
     public void init(FMLInitializationEvent event) {
         if (event.getSide().isServer()) return;
-        proxy.init(event);
+        R2Boot.init(event, runtime);
     }
 
     @Mod.EventHandler
     public void postInit(FMLPostInitializationEvent event) {
         if (event.getSide().isServer()) return;
-        proxy.postInit(event);
+        R2Boot.postInit(event, runtime);
     }
 }
