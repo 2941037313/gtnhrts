@@ -77,7 +77,8 @@ public final class ModuleDisableCoordinator {
             }
             attention = result.attentionTasks();
             PendingWork remaining = result.remaining();
-            if (remaining.hasInFlight() || remaining.hasUnsafeUiState()) {
+            if (remaining.hasInFlight() || remaining.hasUnsafeUiState()
+                    || (remaining.nonTerminalTasks() > 0 && attention.isEmpty())) {
                 return reject(id, state, "RTS-MOD-009", "rts.core.module.pendingUnconfirmed", "remaining", attention, tick, true);
             }
         }

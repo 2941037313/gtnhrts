@@ -114,4 +114,26 @@ final class ModuleDisablePendingTest {
         assertEquals(List.of("disable:alpha:USER"), control.calls());
         assertEquals(0, sink.count("RTS-MOD-009"));
     }
+
+    @Test
+    void remainingNonTerminalTasksWithoutAttentionFailClosedAsPendingUnconfirmed() {
+        FakeModuleHealthControl control = new FakeModuleHealthControl().put(ALPHA, ModuleState.ENABLED);
+        FakePendingWorkProbe probe = new FakePendingWorkProbe().set(ALPHA, new PendingWork(1, 1, 1, 0, 1, 0, 0));
+        FakeQuiescer inconsistent = new FakeQuiescer().result(ALPHA, new PendingWork(2, 0, 0, 0, 0, 0, 0), List.of());
+        FakeSink sink = new FakeSink();
+        ModuleDisableCoordinator coordinator = new ModuleDisableCoordinator(control, probe, inconsistent, diagnostics(sink));
+        ModuleDisableOutcome outcome = coordinator.requestDisable(ALPHA, 7);
+        assertFalse(outcome.accepted());
+        assertEquals("RTS-MOD-009", outcome.code());
+        assertEquals("rts.core.module.pendingUnconfirmed", outcome.messageKey());
+        assertEquals(ModuleState.ENABLED, outcome.state());
+        assertTrue(outcome.attentionTasks().isEmpty());
+        assertTrue(outcome.dataRetained());
+        assertFalse(outcome.restartRequired());
+        assertTrue(control.calls().isEmpty());
+        assertEquals(ModuleState.ENABLED, control.statuses().get(0).state());
+        assertEquals(List.of("alpha@7"), inconsistent.calls());
+        assertEquals(1, sink.count("RTS-MOD-009"));
+        assertEquals("0", sink.events().get(0).fields().get("attentionCount"));
+    }
 }

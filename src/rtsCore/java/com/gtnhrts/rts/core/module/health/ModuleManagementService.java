@@ -51,10 +51,10 @@ public final class ModuleManagementService {
         if (tick == observedAtTick && !monitor.view().modules().isEmpty()) {
             return;
         }
-        List<ModuleHealth> before = monitor.view().modules();
+        ModuleManagementView before = view();
         monitor.evaluate(control.statuses(), checks, tick);
-        if (!monitor.view().modules().equals(before)) viewRevision++;
         observedAtTick = tick;
+        refreshRevision(before);
     }
 
     public synchronized ModuleManagementView view() {
@@ -65,13 +65,13 @@ public final class ModuleManagementService {
     public synchronized ModuleDisableOutcome requestDisable(ModuleId id, long tick) {
         Objects.requireNonNull(id, "id");
         if (tick < 0) throw new IllegalArgumentException("negative tick");
+        ModuleManagementView before = view();
         ModuleDisableOutcome outcome = coordinator.requestDisable(id, tick);
         if (outcome.accepted()) {
             restartRequired.remove(id);
-            List<ModuleHealth> before = monitor.view().modules();
             monitor.evaluate(control.statuses(), checks, tick);
-            if (!monitor.view().modules().equals(before)) viewRevision++;
             observedAtTick = Math.max(observedAtTick, tick);
+            refreshRevision(before);
         }
         return outcome;
     }
@@ -86,6 +86,15 @@ public final class ModuleManagementService {
                     List.of(), true, false, tick);
         }
         ModuleState state = status.state();
+        if ("core".equals(id.value())) {
+            Map<String, String> fields = new LinkedHashMap<>();
+            fields.put("moduleId", id.value());
+            fields.put("state", state.name());
+            fields.put("reason", "RTS-MOD-010");
+            diagnostics.emit(id.value(), "RTS-MOD-010", "rts.core.module.coreUndeletable", Severity.WARN, tick, fields);
+            return new ModuleDisableOutcome(id, false, state, "RTS-MOD-010", "rts.core.module.coreUndeletable",
+                    List.of(), true, false, tick);
+        }
         if (state == ModuleState.ENABLED || state == ModuleState.LOADING) {
             return new ModuleDisableOutcome(id, false, state, "RTS-MOD-010", "rts.core.module.alreadyEnabled",
                     List.of(), true, false, tick);
@@ -94,6 +103,7 @@ public final class ModuleManagementService {
         if (alreadyRequested) {
             return new ModuleDisableOutcome(id, true, state, null, null, List.of(), true, true, tick);
         }
+        ModuleManagementView before = view();
         try {
             control.setEnabledConfig(id, true);
         } catch (RuntimeException failure) {
@@ -106,18 +116,19 @@ public final class ModuleManagementService {
                     List.of(), true, false, tick);
         }
         restartRequired.add(id);
-        viewRevision++;
         observedAtTick = Math.max(observedAtTick, tick);
+        refreshRevision(before);
         return new ModuleDisableOutcome(id, true, state, null, null, List.of(), true, true, tick);
     }
 
     public synchronized ModuleRetentionStatus refreshRetention(ModuleId id, long tick) {
         Objects.requireNonNull(id, "id");
         if (tick < 0) throw new IllegalArgumentException("negative tick");
+        ModuleManagementView before = view();
         ModuleRetentionStatus status = retention.refresh(id, tick);
-        ModuleRetentionStatus previous = retentionStatuses.put(id, status);
-        if (!status.equals(previous)) viewRevision++;
+        retentionStatuses.put(id, status);
         observedAtTick = Math.max(observedAtTick, tick);
+        refreshRevision(before);
         return status;
     }
 
@@ -125,9 +136,20 @@ public final class ModuleManagementService {
         Objects.requireNonNull(id, "id");
         if (tick < 0) throw new IllegalArgumentException("negative tick");
         String safeCode = code == null || code.isBlank() ? "RTS-MOD-007" : code;
+        ModuleManagementView before = view();
         monitor.reportFailure(id, safeCode, "rts.core.module.runtimeFailure", tick);
-        viewRevision++;
         observedAtTick = Math.max(observedAtTick, tick);
+        refreshRevision(before);
+    }
+
+    /** Revision is derived only from externally visible projection changes. */
+    private void refreshRevision(ModuleManagementView before) {
+        ModuleManagementView after = view();
+        if (!after.health().equals(before.health()) || !after.retention().equals(before.retention())
+                || !after.restartRequired().equals(before.restartRequired())
+                || after.observedAtTick() != before.observedAtTick()) {
+            viewRevision++;
+        }
     }
 
     public synchronized ModuleHealthView healthView() { return monitor.view(); }

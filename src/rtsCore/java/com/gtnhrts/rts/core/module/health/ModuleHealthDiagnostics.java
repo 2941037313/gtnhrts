@@ -30,7 +30,7 @@ public final class ModuleHealthDiagnostics {
         if (moduleId == null || moduleId.isEmpty() || reasonCode == null || reasonCode.isEmpty() || tick < 0) {
             throw new IllegalArgumentException("invalid diagnostic identity");
         }
-        String key = moduleId + "|" + reasonCode + "|" + rawFields.getOrDefault("level", "");
+        String key = moduleId + "|" + reasonCode + "|" + (rawFields == null ? "" : rawFields.getOrDefault("level", ""));
         Long previous = lastEmitted.get(key);
         if (previous != null && tick >= previous && tick - previous < policy.diagnosticCooldownTicks()) {
             return false;

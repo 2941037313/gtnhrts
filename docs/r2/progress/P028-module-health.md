@@ -49,3 +49,15 @@ P028 完成回执（豆沙）
 - 未解决：无契约阻塞；P014/P026/P009 适配与接线待后续包落地；等待总控复核/合入/推送
 - 给后继：P115 只读 ModuleManagementView，写操作仅 requestEnable/requestDisable/refreshRetention；P014 构造 ModuleManagementService 并每 tick onTick、报告运行失败、映射 health changes 到 P026；P022 对 NEEDS_ATTENTION 任务核对不重放；P115 显式恢复仍走 P009 recover
 ```
+
+## 独立复核缺陷修复（2026-12-24 20:46，追加于分支 `pkg/P028-module-health`，不改写已合入历史）
+
+年糕对 `88135c3` 做只读独立复核，现有10项测试通过但隔离探针复现4项缺口；总控要求不得带高阻断留给 P014/P115。豆沙逐项复现、修复并补回归，均在同一 P028 写集内：
+
+1. **[高/阻断] `requestEnable(core)` 在 core 非 ENABLED/LOADING 时漏拒 → 已修**：`ModuleManagementService.requestEnable` 现在取得观测状态后、任何 ENABLED/LOADING/restart/写配置判断之前直接对 `"core".equals(id.value())` 返回 `accepted=false, code=RTS-MOD-010, messageKey=rts.core.module.coreUndeletable, restartRequired=false, dataRetained=true`，保留当前状态并只发 WARN RTS-MOD-010 诊断（fields 白名单），绝不调用 `setEnabledConfig`。回归 `ModuleManagementViewTest.coreEnableIsAlwaysDeniedWithoutConfigWriteForEveryNonEnabledState` 遍历 core=`FAILED/DISABLED/UNAVAILABLE`，断言配置写0、enabledValue null、control.calls空、状态保持、诊断1条。
+2. **[中] `refreshRetention` 把 `inventory.scan` 返回 null 当无数据 → 已修**：`ModuleRetentionService.refresh` 在 try 内将 null 扫描转 `IllegalStateException`，捕获 `Throwable` 标 `scanFailed=true`；结果 `unreadable=true,dataPresent=true,recovered=false,retained=true,reasonCode=RTS-MOD-008` 并冷却发诊断。同时 refs 内 null 元素也按 unreadable+present fail-closed。回归 `ModuleRetentionTest.nullInventoryScanAndNullRefsAreUnreadableAndRetainedNotTreatedAsEmpty`；`FakeDataInventory` 新增 `returnNull` 开关/允许 null ref 测试。
+3. **[中] quiescer 返回剩余非终态任务但 attentionTasks 为空被当干净禁用 → 已修**：`ModuleDisableCoordinator.requestDisable` 在 quiesce 后除 `remaining.hasInFlight()/hasUnsafeUiState()` 外，新增 `remaining.nonTerminalTasks()>0 && attention.isEmpty()` 即 fail-closed 拒绝 RTS-MOD-009（messageKey pendingUnconfirmed，保持 ENABLED，无 control.disable，报告 attention空、诊断1条 attentionCount=0）。仅剩 NEEDS_ATTENTION 且适配器明确给出非空 attentionTasks 时才允许 disable并带009。回归 `ModuleDisablePendingTest.remainingNonTerminalTasksWithoutAttentionFailClosedAsPendingUnconfirmed`。
+4. **[中/低] `reportRuntimeFailure` 内容不变仍递增视图 revision → 已修并统一**：`ModuleManagementService` 新增 `refreshRevision(before)`，仅当 `health` 列表、`retention` 列表、`restartRequired`、`observedAtTick` 任一真正变化时才 `viewRevision++`；`onTick/requestDisable/requestEnable成功/refreshRetention/reportRuntimeFailure` 全部统一由投影内容变化驱动，移除无条件/手工 bump。隔离后同 tick 重复 `reportRuntimeFailure`（窗口新增被 FAILED 映射覆盖、诊断冷却、健康内容/observedAtTick不变）revision稳定；DISABLED 上重复 requestDisable 幂等 revision稳定。回归 `ModuleManagementViewTest.repeatedQuarantinedFailureAtSameTickAndDisabledRequestDoNotBumpRevisionWithoutContentChange`。
+5. **[低] `ModuleHealthDiagnostics.emit` rawFields=null NPE → 顺手已修**：cooldown key 构造与字段遍历均空安全；`ModuleHealthDiagnostics.emit(...,null)` 正常发事件。已含于 retention 新回归。
+
+修复后自验（独立 ASCII 镜像 `wt-p028-build`）：`compileRtsCoreJava` 成功；`rtsPureTest --tests "com.gtnhrts.rts.test.core.module.health.*"` **14/14 PASSED / 0 FAILED**（原10 + 回归4）；全量 `rtsPureTest` **255 PASSED / 0 FAILED**（本分支基线251 + 新回归4；主线合并后基线更大，由总控用主线重跑复核）。未实机/未打包/未跑 r2Test（无MC改动）。修复提交追加在 `88135c3` 之后（不改历史），请总控复核后合入/摘取修复提交并通知年糕复审。

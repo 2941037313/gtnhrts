@@ -82,4 +82,38 @@ final class ModuleRetentionTest {
         assertThrows(IllegalArgumentException.class, () -> new ModuleRetentionStatus(new ModuleId("alpha"), true, false, false, false, false, List.of(), null, 0));
         assertThrows(IllegalArgumentException.class, () -> new PendingWork(-1, 0, 0, 0, 0, 0, 0));
     }
+
+    @Test
+    void nullInventoryScanAndNullRefsAreUnreadableAndRetainedNotTreatedAsEmpty() {
+        ModuleId alpha = new ModuleId("alpha");
+        ModuleId beta = new ModuleId("beta");
+        FakeDataInventory inventory = new FakeDataInventory();
+        inventory.returnNull = true;
+        FakeSink sink = new FakeSink();
+        ModuleRetentionService service = new ModuleRetentionService(inventory, new ModuleHealthDiagnostics(sink,
+                Clock.fixed(Instant.parse("2026-12-23T15:20:00Z"), ZoneOffset.UTC), HealthPolicy.standard()));
+        ModuleRetentionStatus unknown = service.refresh(alpha, 9);
+        assertTrue(unknown.unreadable());
+        assertTrue(unknown.dataPresent());
+        assertTrue(unknown.retained());
+        assertFalse(unknown.tooNew());
+        assertFalse(unknown.recoveryAvailable());
+        assertEquals("RTS-MOD-008", unknown.reasonCode());
+        assertTrue(unknown.refs().isEmpty());
+        assertEquals(1, sink.count("RTS-MOD-008"));
+        assertEquals("true", sink.events().get(0).fields().get("unreadable"));
+
+        inventory.returnNull = false;
+        inventory.put(beta, (ModuleDataRef) null);
+        ModuleRetentionStatus malformed = service.refresh(beta, 10);
+        assertTrue(malformed.unreadable());
+        assertTrue(malformed.dataPresent());
+        assertTrue(malformed.retained());
+        assertEquals("RTS-MOD-008", malformed.reasonCode());
+        assertEquals(2, sink.count("RTS-MOD-008"));
+        // The diagnostic helper tolerates null raw fields instead of failing the caller.
+        ModuleHealthDiagnostics diagnostics = new ModuleHealthDiagnostics(sink,
+                Clock.fixed(Instant.parse("2026-12-23T15:20:00Z"), ZoneOffset.UTC), HealthPolicy.standard());
+        assertTrue(diagnostics.emit("alpha", "RTS-MOD-007", "rts.core.module.runtimeFailure", com.gtnhrts.rts.api.diag.Severity.INFO, 1, null));
+    }
 }
