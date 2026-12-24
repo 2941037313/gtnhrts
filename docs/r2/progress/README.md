@@ -6,7 +6,7 @@
 
 - 集成分支：`rewrite-v2`（不合并 `main`）。
 - 已完成并合入（13 包）：**P001**、**P002**、**P003**（桃酥）、**P004**、**P005**（年糕）、**P006**（杏仁）、**P007**（豆沙；后续兼容修复 `99563a4`/`34a361f`）、**P008**（module-registry，豆沙，包提交 `311332d`/`fac6377`/`fe319a1`，合入 `8c412ab`）、**P011**（山楂，`49044a2`）、**P012**（山楂，`59697d2`）、**P019**（豆沙，`8fb44e9`）、**P026**（事件总线/视图，山楂，`3a4d12c`；兼容修复 `b3e68f0`/`608fdd5`）、**P105**（山楂，`f71d7cd`）。
-- 进行中（2026-12-24 18:45 更新）：**P027 background-planner**（P1；年糕唯一认领，已建独立 worktree `P027-background-planner` / 分支 `pkg/P027-background-planner` 并从 `20e25ab` 开工，已见提交 `ee64520` 测试，尚未交最终回执，不虚记完成）。其余包须待各自前置合入，不提前开工。P008 已交付合入。
+- 进行中（2026-12-24 18:47 更新）：无。**P027 background-planner**（P1；年糕唯一认领）已完成提交 `e344c6a`（生产）/`1f88a07`（测试），状态 **DONE_PENDING_MERGE**，待总控复核合入，不虚记已合入；其余包须待各自前置合入，不提前开工。P008 已交付合入。
 - 剩余有效包：131（144 − 已合入 13）；延期候选 7（`index/deferred.csv`，未获明确许可不做）。
 - 跨包兼容裁决（2026-12-24 18:41–18:45）：① P027 冻结终态事件字段 `operationKey/submittedTick/completedTick/elapsedMs`（camelCase）与 P026 `EventDraft` 键校验冲突 → 裁决保留 P027 冻结键，放宽 P026 键为 `[a-z][A-Za-z0-9._-]{0,47}`（仍小写开头/≤48/敏感词不区分大小写拦截），`EventBusTest` 回归通过，修复 `b3e68f0` 合入 `608fdd5`。② P008 合法连字符模块 ID（如 `machine-health`）生成 `rts.core.module.<id>.enabled` 被 P007 `ConfigOption` 旧校验拒绝 → 裁决放宽 P007 key 段允许 `-`（`[a-z][A-Za-z0-9_-]*(\.[a-z][A-Za-z0-9_-]*)+`），保留小写开头/owner 前缀/类型/secret约束；新增 `ConfigOptionKeyCompatibilityTest` 2 项回归通过，修复 `99563a4` 合入 `34a361f`。
 - 远端：`rewrite-v2` 已推送到 `origin`（非 force；首次成功推送 `8a99c0e..b7305a8`，随后快进推送进度文档、P004/P019、P005；P006 合入后再次快进推送）。`main` 未触碰（不合并主链）。环境备注：`gh` 未登录、HTTPS 的 schannel 无凭据；Git 推送通过 `GIT_SSH=C:\Windows\System32\OpenSSH\ssh.exe` 使用本机 SSH key 可用（Windows OpenSSH 不自带 `sh`，勿设置成 Git 自带 sh 路径）。
@@ -19,6 +19,7 @@
 - P026 自验（2026-12-24 18:23，分支工作快照）：`rtsPureTest --tests core.event.* --tests core.view.*` 22/22 PASSED；`r2Check --no-daemon` BUILD SUCCESSFUL 53s，**144 PASSED / 0 FAILED**（纯测试143=既有121+P026 22；r2Test1）。并发取舍/敏感键按词子串护栏/EventCodes 003 预留已在交接披露。
 - P026 集成状态：已合入 rewrite-v2 @ `3a4d12c`；整树 144 PASSED / 0 FAILED 与分支自验一致，已推送到 `origin/rewrite-v2`。
 - P008 集成复核（2026-12-24 18:43）：豆沙自验 `core.module.*` 17/17、全量纯测试160、Nio/Secret 临时磁盘探针 OK。总控在独立 ASCII 镜像合入后跑整树 `r2Check --no-daemon`：先于 P007 兼容修复前 BUILD SUCCESSFUL 34s，**161 PASSED / 0 FAILED**（纯测试160=既有143+P00817；r2Test1）。随后 P007 连字符兼容修复新增2测试，最终整树 `r2Check --no-daemon` **BUILD SUCCESSFUL 22s，163 PASSED / 0 FAILED**（32个纯测试XML共162用例 + r2Test1）。P008 caveat（连字符模块ID）已由 `34a361f` 修复关闭。
+- P027 自验（2026-12-24 18:47，年糕，待总控复核）：分支基于 `e56ba69`（含 P026 camelCase 键修复）；ASCII 镜像 `rtsPureTest --tests "com.gtnhrts.rts.test.core.async.*"` **24/24 PASSED**（Background 10、Invalidation 4、CancelBudget 6、Idempotency 4）；`compileRtsCoreJava r2Check` **BUILD SUCCESSFUL 50s**，全量纯测试 **186/186 PASSED** + `r2Test` **1/1**，失败/错误/跳过 0。纯核心无 MC 运行面，未实机、未打包。
 - 跨包裁决（2026-12-24 17:57）：P105 冻结键 `rts.ui.theme.contrastLow` 的 camelCase 与 P011 旧键正则冲突，维持 P105 键名，已通知桃酥在 P011 解析器允许后续段 camelCase 并补测试；不改 P105 键名、不改 P105/C07。
 - P006 跨包口径裁决（总控 2026-12-24 17:41）：**维持 C06/P006 的 `readOnly=true ⇒ canExecute=false`**。P099 文档 §5 写全息 `readOnly=true` 且 `canExecute=true` 为下游陈旧草案；P099 实现时须改用 `canExecute=false` + `deniedReasons.isEmpty()`/独立验证表达“只读工具允许原生引导”，不得要求 P006 放宽构造校验，除非先正式修订 C06/P006。P006 自身按 C06/P006 实现正确，此冲突不阻断合入。
 - 总控集成复核（2026-12-24 16:31）：对含 P004、P019 的 `rewrite-v2` 运行 `r2Check` → `BUILD SUCCESSFUL`；**54 PASSED / 0 FAILED**（纯测试 53：P019 control 21 + P012 runtime 31 + P001 scaffold 1；`r2Test` 1）。P019 交接原写 control“22/22”与 JUnit XML 实测 `6+8+7=21` 不符，以 XML 为准。
@@ -42,6 +43,7 @@
 | P011 | 国际化与文本片段 | DONE · 已合入 rewrite-v2 @ `49044a2`（山楂） | `pkg/P011-i18n` | [P011-i18n.md](P011-i18n.md) |
 | P026 | 事件总线、只读状态视图与订阅 | DONE · 已合入 rewrite-v2 @ `3a4d12c`（山楂） | `pkg/P026-events-views` | [P026-events-views.md](P026-events-views.md) |
 | P008 | 模块注册、生命周期与配置 schema | DONE · 已合入 rewrite-v2 @ `8c412ab`（豆沙） | `pkg/P008-module-registry` | [P008-module-registry.md](P008-module-registry.md) |
+| P027 | 后台计算、代次失效与结果应用 | DONE_PENDING_MERGE · 待合入（年糕） | `pkg/P027-background-planner` | [P027-background-planner.md](P027-background-planner.md) |
 
 > 其余包尚未开工，不预填进度；开工时先建本包交接文件，随后在每次有意义的状态变化（开始、测试、阻塞、提交、合入）时更新。
 
