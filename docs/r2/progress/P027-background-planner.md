@@ -1,6 +1,6 @@
 # P027 · 后台计算、代次失效与结果应用 — 交接
 
-- 状态：**DONE_PENDING_MERGE**（独立分支已提交并自验，等待总控复核合入 `rewrite-v2`）
+- 状态：**DONE · 已合入本地 `rewrite-v2` @ `c820171`**（包分支 `e344c6a`/`1f88a07`/`2601ae4`；2026-12-24 19:05 总控复核合入；独立 ASCII 镜像 `r2Check --no-daemon` BUILD SUCCESSFUL 1m3s：**187 PASSED / 0 FAILED** = 纯测试186（既有162 + P02724）+ r2Test1；`core.async.*` JUnit XML：Background10/Invalidation4/CancelBudget6/Idempotency4 均0失败，与年糕自验一致）
 - 分支 / worktree：`pkg/P027-background-planner` @ `.agents/worktrees/P027-background-planner`（从 `20e25ab` 拉出，已 rebase 至最新 `rewrite-v2` @ `e56ba69`）
 - 提交：`e344c6a feat(r2-async): add background task execution, generation invalidation and main-thread apply`；`1f88a07 test(r2-async): cover stale discard, cancel, budget, idempotency and failure isolation`
 - 最后更新：2026-12-24 18:47（Asia/Hong_Kong）
