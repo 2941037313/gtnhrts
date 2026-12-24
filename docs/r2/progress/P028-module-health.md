@@ -1,6 +1,6 @@
 # P028 · 模块管理、降级与数据保留 — 交接
 
-- 状态：**DONE_WITH_CAVEAT · 已合入本地 `rewrite-v2` @ `0bea138`**（包分支 `d5e0243`/`108edfc`/`88135c3`；2026-12-24 20:11 总控复核合入；独立 ASCII 镜像 `r2Check --no-daemon` BUILD SUCCESSFUL 1m32s，**285 PASSED / 0 FAILED** = 纯测试282（含 P028新增10 + 既有P015后272）+ r2Test3；75个纯测试XML套件 failures/errors/skipped全0，与豆沙分支全量251/0（其基线241+P02810）及定向10/10一致无回归；下方内部签名/后续接线披露保留，非阻断）
+- 状态：**DONE_WITH_CAVEAT · 初版已合入 `0bea138`，独立复核整改已合入 `561cc7f`**（初版包提交 `d5e0243`/`108edfc`/`88135c3`；2026-12-24 20:11 合入；整改提交 `0810d53`/`06573dc`/`5443459`，2026-12-24 20:48 总控复核合并到最新 `rewrite-v2`。整改后独立 ASCII 镜像 `r2Check --no-daemon` BUILD SUCCESSFUL 33s，**382 PASSED / 0 FAILED** = 纯测试353（P028由10增至14项，含新增4回归；既有 P143 后349）+ r2Test29；88个纯测试XML套件 failures/errors/skipped全0。年糕独立复核报告的4项缺口均已由豆沙修复+回归：①高阻断 requestEnable(core) 永远拒 RTS-MOD-010 不写配置/不改状态；②refreshRetention inventory.scan 返回null或refs含null fail-closed UNREADABLE/RTS-MOD-008保留数据；③quiesce后剩非终态任务但attentionTasks为空的孤儿任务拒绝禁用009；④reportRuntimeFailure/幂等禁用仅投影实际变化时递增viewRevision；顺手修 rawFields=null NPE。下方 amendments 保留，非阻断披露仍交后继接线；**待年糕复审确认**，未实机）
 - 分支 / worktree：`pkg/P028-module-health` @ `.agents/worktrees/P028-module-health`
 - 基线：`rewrite-v2` @ `4ee2e34`（含 P008/P009/P010/P026 等已合入）
 - 执行者：豆沙（dsh-2）
