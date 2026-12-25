@@ -1,0 +1,15 @@
+rts.ui.tasks.title=任务
+rts.ui.tasks.tab.tasks=任务
+rts.ui.tasks.tab.queue=队列
+rts.ui.tasks.tab.overview=总览
+rts.ui.tasks.tab.diagnostics=诊断中心
+rts.ui.tasks.action.pause=暂停
+rts.ui.tasks.action.resume=继续
+rts.ui.tasks.action.cancel=取消
+rts.ui.tasks.action.locate=定位
+rts.ui.tasks.action.export=导出
+rts.ui.tasks.state.pending=等待确认
+rts.ui.tasks.state.outcomeUnknown=结果未知
+rts.ui.tasks.empty.noTasks=暂无任务
+rts.ui.tasks.diag.exportFailed=诊断导出失败
+rts.ui.tasks.confirm.cancel=取消此任务？

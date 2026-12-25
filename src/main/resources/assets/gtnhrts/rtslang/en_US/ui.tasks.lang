@@ -1,0 +1,15 @@
+rts.ui.tasks.title=Tasks
+rts.ui.tasks.tab.tasks=Tasks
+rts.ui.tasks.tab.queue=Queue
+rts.ui.tasks.tab.overview=Overview
+rts.ui.tasks.tab.diagnostics=Diagnostics
+rts.ui.tasks.action.pause=Pause
+rts.ui.tasks.action.resume=Resume
+rts.ui.tasks.action.cancel=Cancel
+rts.ui.tasks.action.locate=Locate
+rts.ui.tasks.action.export=Export
+rts.ui.tasks.state.pending=Pending confirmation
+rts.ui.tasks.state.outcomeUnknown=Outcome unknown
+rts.ui.tasks.empty.noTasks=No tasks
+rts.ui.tasks.diag.exportFailed=Diagnostic export failed
+rts.ui.tasks.confirm.cancel=Cancel this task?
