@@ -55,10 +55,11 @@ interface ProductionDriver { void tick(String orderId); void pause(String orderI
 record CancelReport(List<String> releasedClaims, List<String> inFlightUnconfirmed, List<String> machineLeftovers, List<String> outstandingOrders, boolean recoveryRequired) {}
 interface PortScheduler { Optional<PortClaim> tryAcquire(String orderId, int stageIndex, String groupId, Set<String> ports, ClaimKind kind); void beginRelease(String claimId); void confirmReleased(String claimId); }
 interface MachineRunPort { DispatchDecision dispatch(StageRun stage, Set<String> busyStations, Map<String,Integer> availableStock, long tick); CollectionResult collect(MachineRun run, OutputPolicy policy); }
-record DispatchDecision(Optional<String> stationId, boolean wait, String reasonCode) {}; record CollectionResult(boolean complete, List<Receipt> receipts, String blockerCode) {}
+record DispatchDecision(Optional<String> stationId, boolean waitRequired, String reasonCode) {}; record CollectionResult(boolean complete, List<Receipt> receipts, String blockerCode) {}
 interface Ae2Port { Ae2Request submit(Ae2Request draft); Ae2Request poll(String requestId); } // draft 为 DRAFT 态；续取时 continuationOf=原 requestId
 interface LpPort { LpOrder submit(LpOrder draft); LpOrder poll(String orderId); } // draft 为 RECORDED 态
 ```
+**Erratum 2026-12-25（总控山楂批准，C05 唯一字段名修订）**：`DispatchDecision` 的 boolean 组件原名 `wait` 在 Java record 中非法（accessor `wait()` 与 `Object.wait()` final 冲突，无法编译）；组件名修订为 **`waitRequired`**，字段顺序/类型/其余组件与 `MachineRunPort.dispatch` 方法签名保持不变。下游 P078/P073、P065 等一律使用 `waitRequired()`；除此之外类型清单与字段不改。
 ## 3. 状态机（仅允许下列迁移；其它拒绝并报 `RTS-EXEC-030`）
 **队列**：`QUEUED → PLANNING → EXECUTING → COMPLETED`；`PLANNING` 失败 → `WAITING_MANUAL`（保留行、`paused=true`、`running=false`、订单 `WAITING`，**不自动跳下一单**）；`WAITING_MANUAL → PLANNING` 仅玩家修复/确认重算后；`→ FAILED | CANCELLED`。仅 `COMPLETED` 后 `startEntry(next)`。`PLANNING/EXECUTING` 行锁定：`setCount` 忽略、不合并；空闲且无 pin 时同目标合并；带 pin 或忙时新增行且不打断活动任务。
 **订单**：`PLANNING → READY → RUNNING ↔ WAITING`；`RUNNING/WAITING → PAUSED → RUNNING`；`RUNNING/WAITING → NEEDS_ATTENTION → RECOVERING → RUNNING | FAILED`；`→ CANCELLED`。`COMPLETED` 仅当 `confirmedProduced >= targetCount` 且阶段全 `DONE`、输出/余料收尾完成。
