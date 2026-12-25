@@ -37,6 +37,7 @@ final class AiHttpPolicyTest {
         assertEquals(2, limiter.active("token-id")); assertEquals(6, limiter.queued("token-id"));
         assertEquals(RateLimiter.Admission.RATE_LIMITED, limiter.tryAcquire("token-id", 0));
         assertTrue(limiter.release("token-id")); assertEquals(2, limiter.active("token-id")); assertEquals(5, limiter.queued("token-id"));
+        assertTrue(limiter.takePromoted("token-id")); assertFalse(limiter.takePromoted("token-id"));
         assertEquals(RateLimiter.Admission.QUEUED, limiter.tryAcquire("token-id", 250));
         assertEquals(6, limiter.queued("token-id")); assertEquals(RateLimiter.Admission.RATE_LIMITED, limiter.tryAcquire("token-id", 260));
         assertEquals(RateLimiter.Admission.ALLOWED, limiter.tryAcquire("other-token", 0));

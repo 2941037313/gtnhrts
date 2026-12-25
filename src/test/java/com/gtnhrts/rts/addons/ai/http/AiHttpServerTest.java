@@ -7,6 +7,7 @@ import java.net.http.*;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.*;
+import java.util.concurrent.*;
 import org.junit.jupiter.api.Test;
 final class AiHttpServerTest {
     private static final String TOKEN = "AiHttpTest-Token-4f8C9e2A7b6D5c1E";
@@ -92,5 +93,27 @@ final class AiHttpServerTest {
             assertEquals(429, limited.statusCode()); assertTrue(limited.body().contains("\"code\":\"RTS-AI-010\""));
             assertEquals(200, call(c, p, "GET", "/api/v1/health", Map.of(), null).statusCode(), "health remains available");
         } finally { fresh.close(); }
+    }
+    @Test void queuedRequestWaitsForConcurrencySlotThenSucceeds() throws Exception {
+        Secrets secrets = new Secrets(); CountDownLatch entered = new CountDownLatch(2), release = new CountDownLatch(1); List<String> lifecycle = Collections.synchronizedList(new ArrayList<>());
+        AiHttpServer.Backend blocking = new AiHttpServer.Backend() {
+            public AiHttpServer.Response handle(String method, RouteTable.Match match, byte[] body, String requestId) throws Exception {
+                entered.countDown(); release.await(3, TimeUnit.SECONDS); return new AiHttpServer.Response(200, "{\"ok\":true}");
+            }
+            public void onServerStarted() { lifecycle.add("started"); }
+            public void onServerStopped() { lifecycle.add("stopped"); }
+        };
+        AiHttpServer server = new AiHttpServer(true, true, 0, secrets, e -> {}, new RateLimiter(), blocking); HttpClient c = client();
+        try {
+            assertTrue(server.start()); int p = server.port(); Map<String,String> json = Map.of("Authorization", "Bearer " + TOKEN, "Content-Type", "application/json");
+            CompletableFuture<HttpResponse<String>> first = c.sendAsync(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + p + "/api/v1/tools/call")).timeout(Duration.ofSeconds(5)).header("Authorization", "Bearer " + TOKEN).header("Content-Type", "application/json").POST(HttpRequest.BodyPublishers.ofString("{}")).build(), HttpResponse.BodyHandlers.ofString());
+            CompletableFuture<HttpResponse<String>> second = c.sendAsync(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + p + "/api/v1/tools/call")).timeout(Duration.ofSeconds(5)).header("Authorization", "Bearer " + TOKEN).header("Content-Type", "application/json").POST(HttpRequest.BodyPublishers.ofString("{}")).build(), HttpResponse.BodyHandlers.ofString());
+            assertTrue(entered.await(2, TimeUnit.SECONDS), "two concurrency slots active");
+            CompletableFuture<HttpResponse<String>> queued = c.sendAsync(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + p + "/api/v1/tools/call")).timeout(Duration.ofSeconds(5)).header("Authorization", "Bearer " + TOKEN).header("Content-Type", "application/json").POST(HttpRequest.BodyPublishers.ofString("{}")).build(), HttpResponse.BodyHandlers.ofString());
+            Thread.sleep(180); assertFalse(queued.isDone(), "third request waits instead of receiving 429"); assertFalse(server.start(), "server is already running and refuses duplicate start");
+            release.countDown();
+            assertEquals(200, first.get(3, TimeUnit.SECONDS).statusCode()); assertEquals(200, second.get(3, TimeUnit.SECONDS).statusCode()); assertEquals(200, queued.get(3, TimeUnit.SECONDS).statusCode());
+            server.close(); assertEquals(List.of("started", "stopped"), lifecycle);
+        } finally { release.countDown(); server.close(); }
     }
 }

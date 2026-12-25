@@ -120,4 +120,16 @@ final class AiHttpBackendTest {
             assertEquals("64", c.machine.requestOf("legacy-walk").orElseThrow().args().get("y")); assertTrue(write.body().contains("\"state\":\"PENDING\""));
         }
     }
+    @Test void serverStopCancelsUnsubmittedAndMakesSubmittedReconciliationOnly() throws Exception {
+        Case c = new Case();
+        var pending = c.post("/api/v1/tools/call", "{\"requestId\":\"stop-pending\",\"tool\":\"ai.write\",\"target\":\"x\"}");
+        assertEquals(202, pending.statusCode()); assertEquals(ToolRequestState.PENDING, c.machine.state("stop-pending").orElseThrow());
+        ToolCallRequest read = new ToolCallRequest("stop-running", "call-stop-running", "ai.read", "doc", 1, "global", Map.of(), Map.of(), "local-player", "http-session");
+        assertEquals(ToolRequestState.APPROVED, c.machine.request(read)); assertTrue(c.machine.beginExecute("stop-running", null, c.now[0]).accepted());
+        assertEquals(ToolRequestState.EXECUTING, c.machine.state("stop-running").orElseThrow());
+        c.close();
+        assertFalse(c.machine.moduleEnabled()); assertEquals(0, c.writes[0]); assertEquals(0, c.reads[0]);
+        assertEquals(ToolRequestState.CANCELLED, c.machine.state("stop-pending").orElseThrow()); assertEquals(ToolRequestState.UNCERTAIN, c.machine.state("stop-running").orElseThrow());
+        var late = c.machine.decide("stop-pending", ApprovalDecision.APPROVED, true, c.now[0]); assertFalse(late.accepted()); assertEquals(ToolRequestState.CANCELLED, late.state());
+    }
 }

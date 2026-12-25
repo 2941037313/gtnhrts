@@ -17,6 +17,9 @@ public final class AiHttpBackend implements AiHttpServer.Backend {
     private final ToolRegistry registry; private final ToolRequestMachine machine; private final ApprovalService approvals;
     private final ToolGateway gateway; private final CancelService cancel; private final LongSupplier nowMs;
     private final long approvalTtlMs; private final HttpAudit audit; private final ChatDelegate chat;
+    /** Module lifecycle hook: new HTTP work only while enabled; pending/approved work is cancelled on stop. */
+    @Override public void onServerStarted() { machine.setModuleEnabled(true); }
+    @Override public void onServerStopped() { machine.setModuleEnabled(false); }
     public AiHttpBackend(ToolRegistry registry, ToolRequestMachine machine, ApprovalService approvals, ToolGateway gateway,
             LongSupplier nowMs, long approvalTtlMs, HttpAudit audit) {
         this(registry, machine, approvals, gateway, nowMs, approvalTtlMs, audit, null);

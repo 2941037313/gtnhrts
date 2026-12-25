@@ -17,7 +17,11 @@ import java.util.concurrent.atomic.*;
  */
 public final class AiHttpServer implements AutoCloseable {
     public static final String TOKEN_KEY = "rts.ai.httpToken";
-    public interface Backend { Response handle(String method, RouteTable.Match match, byte[] body, String requestId) throws Exception; }
+    public interface Backend {
+        Response handle(String method, RouteTable.Match match, byte[] body, String requestId) throws Exception;
+        default void onServerStarted() {}
+        default void onServerStopped() {}
+    }
     public record Response(int status, String json) {
         public Response { if (status < 200 || status > 599 || json == null) throw new IllegalArgumentException("invalid backend response"); }
     }
@@ -44,11 +48,12 @@ public final class AiHttpServer implements AutoCloseable {
         HttpServer candidate = null;
         try {
             candidate = HttpServer.create(new InetSocketAddress(InetAddress.getByName("127.0.0.1"), requestedPort), 0);
-            ExecutorService pool = Executors.newFixedThreadPool(2, new ThreadFactory() {
+            ExecutorService pool = Executors.newFixedThreadPool(RateLimiter.MAX_ACTIVE + RateLimiter.MAX_QUEUED + 4, new ThreadFactory() {
                 private final AtomicInteger n = new AtomicInteger(1);
                 public Thread newThread(Runnable r) { Thread t = new Thread(r, "gtnhrts-ai-http-" + n.getAndIncrement()); t.setDaemon(true); return t; }
             });
             candidate.createContext("/", this::handle); candidate.setExecutor(pool); candidate.start();
+            if (backend != null) backend.onServerStarted();
             server = candidate; executor = pool; boundPort = candidate.getAddress().getPort(); diagnostic("RTS-AI-002", "rts.ai.http.started");
             return true;
         } catch (IOException | RuntimeException failure) {
@@ -59,7 +64,10 @@ public final class AiHttpServer implements AutoCloseable {
     public synchronized boolean stop() {
         if (server == null) return false;
         HttpServer old = server; ExecutorService pool = executor; server = null; executor = null; boundPort = -1;
-        try { old.stop(0); } finally { if (pool != null) pool.shutdownNow(); }
+        try { old.stop(0); } finally {
+            try { if (pool != null) pool.shutdownNow(); }
+            finally { if (backend != null) { try { backend.onServerStopped(); } catch (RuntimeException ignored) {} } }
+        }
         return true;
     }
     public synchronized void close() { stop(); }
@@ -81,7 +89,21 @@ public final class AiHttpServer implements AutoCloseable {
             if ("GET".equals(method) && "/api/v1/health".equals(path)) { status = 200; respond(exchange, 200, "{\"ok\":true}", requestId); return; }
             if (!auth.authorize(exchange.getRequestHeaders().getFirst("Authorization"), exchange.getRequestHeaders().getFirst("X-API-Key"))) throw HttpApiError.auth();
             RateLimiter.Admission admission = limiter.tryAcquire("ai-http-token", System.nanoTime() / 1_000_000L);
-            if (admission != RateLimiter.Admission.ALLOWED) throw HttpApiError.rate();
+            if (admission == RateLimiter.Admission.RATE_LIMITED || admission == RateLimiter.Admission.OVERLOADED) throw HttpApiError.rate();
+            if (admission == RateLimiter.Admission.QUEUED) {
+                long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(2_000L);
+                boolean promoted = false;
+                try {
+                    synchronized (limiter) {
+                        while (!(promoted = limiter.takePromoted("ai-http-token"))) {
+                            long remainingNanos = deadline - System.nanoTime();
+                            if (remainingNanos <= 0) { limiter.abandonQueued("ai-http-token"); break; }
+                            limiter.awaitPromotion(Math.max(1L, Math.min(25L, remainingNanos / 1_000_000L)));
+                        }
+                    }
+                } catch (InterruptedException interrupted) { limiter.abandonQueued("ai-http-token"); Thread.currentThread().interrupt(); throw HttpApiError.rate(); }
+                if (!promoted) throw HttpApiError.rate();
+            }
             ratePermit = true;
             RouteTable.Match match = RouteTable.resolve(method, path);
             if (match.route() == RouteTable.Route.LEGACY_TOOL) {
