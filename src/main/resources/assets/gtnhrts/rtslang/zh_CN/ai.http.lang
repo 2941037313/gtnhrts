@@ -15,3 +15,7 @@ rts.ai.http.started=AI HTTP 回环服务已启动
 rts.ai.http.error.notImplemented=AI HTTP 路由桥接尚未实现
 rts.ai.http.error.internal=AI HTTP 请求失败
 rts.ai.http.error.toolUnknown=未知的旧版 AI 工具
+rts.ai.http.error.approvalMismatch=审批内容与本次操作不一致
+rts.ai.http.error.approvalUsed=审批已使用、已过期或不在待审批状态
+rts.ai.http.error.approvalDenied=审批已被拒绝
+rts.ai.http.error.toolUncertain=工具结果尚未确认成功

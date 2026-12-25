@@ -101,9 +101,9 @@ public final class AiHttpServer implements AutoCloseable {
                 }
             }
             Response response;
-            if (match.route() == RouteTable.Route.STATUS) response = new Response(200, "{\"status\":\"ready\",\"http\":true}");
+            if (backend != null) response = backend.handle(method, match, body, requestId);
+            else if (match.route() == RouteTable.Route.STATUS) response = new Response(200, "{\"status\":\"ready\",\"http\":true}");
             else if (match.route() == RouteTable.Route.TOOLS) response = new Response(200, "{\"tools\":[]}");
-            else if (backend != null) response = backend.handle(method, match, body, requestId);
             else throw new HttpApiError(501, HttpApiError.BAD_REQUEST, "rts.ai.http.error.notImplemented");
             status = response.status(); respond(exchange, response.status(), response.json(), requestId);
         } catch (HttpApiError error) {

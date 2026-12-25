@@ -15,3 +15,7 @@ rts.ai.http.started=AI HTTP loopback service started
 rts.ai.http.error.notImplemented=AI HTTP route bridge is not implemented yet
 rts.ai.http.error.internal=AI HTTP request failed
 rts.ai.http.error.toolUnknown=Unknown legacy AI tool
+rts.ai.http.error.approvalMismatch=Approval does not match this action
+rts.ai.http.error.approvalUsed=Approval was already used, expired or is not pending
+rts.ai.http.error.approvalDenied=Approval was denied
+rts.ai.http.error.toolUncertain=Tool outcome is not a confirmed success
