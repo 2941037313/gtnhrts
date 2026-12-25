@@ -86,7 +86,7 @@ final class PatternEditor {
         RecipeStep focused = substitutes ? step : PinnedRecipeSpec.narrowStepToPinnedInputs(step, imported);
         for (int i = 0; i < focused.inputs.size(); i++) {
             var input = focused.inputs.get(i);
-            if (input != null && !input.alternatives.isEmpty()) choices.put(i, input.alternatives.get(0));
+            if (input != null && !input.alternatives.isEmpty()) choices.put(i, input.displayAlternative());
         }
     }
 
@@ -485,7 +485,7 @@ final class PatternEditor {
                 var spec = i < cells.size() ? cells.get(i) : null;
                 int match = shaped ? inputFor(spec) : i;
                 ItemKey item = spec == null ? null : choices.get(match);
-                if (item == null && spec != null && !spec.alternatives.isEmpty()) item = spec.alternatives.get(0);
+                if (item == null && spec != null) item = spec.displayAlternative();
                 boolean editable = match >= 0 && match < recipe.inputs.size() && spec != null
                         && recipe.inputs.get(match) != null && recipe.inputs.get(match).alternatives.size() > 1;
                 String count = spec == null ? "" : spec.isProgrammedCircuit ? "#" + spec.circuitNumber

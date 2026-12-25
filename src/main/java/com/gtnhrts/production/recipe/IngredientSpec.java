@@ -99,11 +99,35 @@ public final class IngredientSpec {
                 String plain = tag.substring(0, tag.length() - grade.length()) + "Iron";
                 for (ItemKey candidate : alternatives) {
                     if (candidate != null && !candidate.equals(other) && candidate.meta != ItemKey.WILDCARD_META
-                            && candidate.oreTags.contains(plain)) return candidate;
+                            && candidate.oreTags.contains(plain)) return preferredPlate(candidate);
                 }
             }
         }
         return null;
+    }
+
+    /** Keep the ore-dictionary choice open. A plate from a different metal is never a display alias. */
+    public ItemKey displayAlternative() {
+        if (alternatives.isEmpty()) return null;
+        ItemKey iron = plainIronAlternative();
+        return iron != null ? iron : preferredPlate(alternatives.get(0));
+    }
+
+    static boolean specificPlate(String tag) {
+        return tag != null && tag.startsWith("plate") && tag.length() > 5 && !tag.startsWith("plateAny");
+    }
+
+    private ItemKey preferredPlate(ItemKey first) {
+        if (first == null || nonConsumed || isProgrammedCircuit || alternatives.size() == 1
+                || first.registryId.startsWith("gregtech:")) return first;
+        for (String tag : first.oreTags) {
+            if (!specificPlate(tag)) continue;
+            for (ItemKey other : alternatives) {
+                if (other != null && other.registryId.startsWith("gregtech:") && other.meta != ItemKey.WILDCARD_META
+                        && other.oreTags.contains(tag)) return other;
+            }
+        }
+        return first;
     }
 
     public static IngredientSpec consumed(ItemKey key, int count) {

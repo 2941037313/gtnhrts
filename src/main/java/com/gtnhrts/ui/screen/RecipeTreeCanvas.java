@@ -566,7 +566,7 @@ final class RecipeTreeCanvas {
             if (input.isProgrammedCircuit) {
                 CommanderWidgets.center("#" + input.circuitNumber, x + i * pitch, y + 19, pitch, 31, 11, pal.ink);
             } else if (!input.alternatives.isEmpty()) {
-                var key = input.alternatives.get(0);
+                var key = input.displayAlternative();
                 if (key != null) drawItem(mc, key, Math.max(1, input.count), x + i * pitch, y + 19, pitch - 1, pal);
             }
         }

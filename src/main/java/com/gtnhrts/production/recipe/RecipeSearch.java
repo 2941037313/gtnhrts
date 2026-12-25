@@ -3153,6 +3153,7 @@ final class RecipeSearch {
         if (spec.alternatives.size() == 1) return spec.alternatives.get(0);
         Map<ItemKey, Integer> scores = new LinkedHashMap<>();
         Set<ItemKey> craftable = new HashSet<>();
+        Set<ItemKey> hasRecipe = new HashSet<>();
         boolean hasPinnedChoice = false;
         for (ItemKey alt : spec.alternatives) {
             if (alt == null || RecipeSelection.matchesAnyVisiting(alt, visiting)) continue;
@@ -3177,6 +3178,7 @@ final class RecipeSearch {
                     if (!ProductionPlanner.matchesTargetOrToolFamily(r.primaryOutput, alt)) continue;
                     int estB = orderBatches(r, needed);
                     if (RecipeSelection.hasImmediateCycleInput(r, visiting)) continue;
+                    hasRecipe.add(alt);
                     if (findBestStationFor(r) != null
                             || r.kind == RecipeStep.Kind.CRAFTING_2X2
                             || r.kind == RecipeStep.Kind.CHISEL) {
@@ -3211,6 +3213,15 @@ final class RecipeSearch {
             scores.put(alt, score);
         }
         if (scores.isEmpty()) return null;
+        // 缺卷板机仍要显示真正的制板路线。无配方的同材质板只使用现货或玩家指定的选择。
+        if (!hasPinnedChoice && !hasRecipe.isEmpty() && hasRecipe.size() < scores.size()) {
+            Set<String> plates = new HashSet<>();
+            for (ItemKey key : hasRecipe)
+                for (String tag : key.oreTags) if (IngredientSpec.specificPlate(tag)) plates.add(tag);
+            if (!plates.isEmpty()) scores.keySet().removeIf(key -> !hasRecipe.contains(key)
+                    && !java.util.Collections.disjoint(key.oreTags, plates)
+                    && countAvailableInMap(diagStock, key, visiting) == 0);
+        }
         // 同一矿辞下有本机能加工的零件时，不能把无生产配方的跨模组别名当成更便宜的原料。
         if (!hasPinnedChoice && !craftable.isEmpty()) {
             scores.keySet().removeIf(key -> !craftable.contains(key)

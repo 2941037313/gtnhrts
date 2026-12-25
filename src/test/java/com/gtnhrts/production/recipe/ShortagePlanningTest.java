@@ -186,6 +186,24 @@ class ShortagePlanningTest {
     }
 
     @Test
+    void plateWithARecipeRemainsTheSourceWhenThePressIsMissing() {
+        var ic2 = new ItemKey("IC2:itemPlates", 4, "IC2 Iron", java.util.Set.of("plateIron"));
+        var gt = new ItemKey("gregtech:gt.metaitem.01", 17032, "GT Iron", java.util.Set.of("plateIron"));
+        var step = craft("assembly", TARGET, 1, IngredientSpec.consumedAny(List.of(ic2, gt), 1, "Iron plate"));
+        press("bender", gt, 1, false, 10000, consumed(IRON, 2));
+        var pin = Map.of(TARGET.canonicalKey(), PinnedRecipeSpec.encodeIndexedChoice(step));
+        var blocked = ProductionPlanner.plan(TARGET, 1, true, Map.of(), List.of(), source, pin);
+        assertFalse(blocked.success);
+        assertEquals(gt, blocked.rootTree.children.get(0).item, blocked.summary);
+        var available = ProductionPlanner.plan(TARGET, 1, true, Map.of(IRON, 2), List.of(LV), source, pin);
+        assertTrue(available.success, available.summary);
+        assertEquals(gt, available.rootTree.children.get(0).item);
+        var fromStock = ProductionPlanner.plan(TARGET, 1, true, Map.of(ic2, 1), List.of(), source, pin);
+        assertTrue(fromStock.success, fromStock.summary);
+        assertEquals(Map.of(ic2, 1), fromStock.stages.get(0).consumedInputs);
+    }
+
+    @Test
     void keepsCompatibleRemaindersForTheLastMachineBatch() {
         press("circuit", TARGET, 1, false, 10000, IngredientSpec.consumedAny(List.of(COPPER, TIN), 4, "Pin"));
         Map<ItemKey, Integer> stock = Map.of(COPPER, 3, TIN, 2);

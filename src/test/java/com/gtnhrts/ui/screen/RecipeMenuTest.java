@@ -29,6 +29,38 @@ class RecipeMenuTest {
         assertTrue(batch.height(150) > batch.height(321));
     }
 
+    @Test void platePreviewAndAutomaticIronChoiceAgreeWithoutReplacingExplicitMaterials() {
+        var ic2 = plate("IC2:itemPlates", 4, "plateIron");
+        var gt = plate("gregtech:gt.metaitem.01", 17, "plateIron");
+        var wrought = plate("gregtech:gt.metaitem.01", 18, "plateWroughtIron");
+        var deadCopper = plate("IC2:itemPlates", 0, "plateCopper");
+        var copper = plate("gregtech:gt.metaitem.01", 19, "plateCopper");
+        var recipe = new RecipeStep("device", RecipeStep.Kind.CRAFTING_2X2, "crafting", 0, -1, 1,
+                List.of(IngredientSpec.consumedAny(List.of(ic2, wrought, gt), 1, "iron"),
+                        IngredientSpec.consumedAny(List.of(deadCopper, copper), 1, "copper")),
+                List.of(), false, gravel, 1, List.of());
+        var row = RecipeMenuRow.of(recipe, null);
+        assertEquals(gt, IngredientSpec.consumedAny(List.of(wrought, ic2, gt), 1, "iron").displayAlternative());
+        var any = plate("IC2:itemPlates", 1, "plateAnyIron");
+        var grade = plate("gregtech:gt.metaitem.01", 18, "plateAnyIron");
+        assertEquals(any, IngredientSpec.consumedAny(List.of(any, grade), 1, "any").displayAlternative());
+        assertEquals(gt, row.inputs().get(0).key());
+        assertEquals(copper, row.inputs().get(1).key());
+        var pin = PinnedRecipeSpec.encodeMenuChoice(recipe, null);
+        var selected = PinnedRecipeSpec.narrowStepToPinnedInputs(recipe, pin);
+        assertEquals(List.of(gt), selected.inputs.get(0).alternatives);
+        assertEquals(List.of(deadCopper, copper), selected.inputs.get(1).alternatives);
+        var manual = PinnedRecipeSpec.encodeWithFocusedInputs(recipe, List.of(
+                PinnedRecipeSpec.SlotInput.single(ic2, 1), PinnedRecipeSpec.SlotInput.single(deadCopper, 1)));
+        var locked = PinnedRecipeSpec.narrowStepToPinnedInputs(recipe, manual);
+        assertEquals(ic2, RecipeMenuRow.of(locked, null).inputs().get(0).key());
+        assertEquals(deadCopper, RecipeMenuRow.of(locked, null).inputs().get(1).key());
+    }
+
+    private static ItemKey plate(String registry, int meta, String ore) {
+        return new ItemKey(registry, meta, ore, java.util.Set.of(ore));
+    }
+
     @Test void circuitAppearsOnceAndFluidHasExactTooltip() {
         var mix = new RecipeStep("mix", RecipeStep.Kind.GT_MACHINE, "mixer", 2, 7, 20,
                 List.of(IngredientSpec.circuit(7), IngredientSpec.consumed(ItemKey.fluid("water"), 1000)),
