@@ -525,6 +525,12 @@ public final class FluidGuiHelper {
 
     public static SelectedFluidSlot selectPlayerSlotWithFluid(ContainerSlotAdapter slots, String fluidName,
             int needMb, Map<ItemKey, Integer> reservedSolidItems, ActiveMachineRun run, FluidSlotSyncHandler tank) {
+        return selectPlayerSlotWithFluid(slots, fluidName, needMb, reservedSolidItems, run, tank, false);
+    }
+
+    public static SelectedFluidSlot selectPlayerSlotWithFluid(ContainerSlotAdapter slots, String fluidName,
+            int needMb, Map<ItemKey, Integer> reservedSolidItems, ActiveMachineRun run, FluidSlotSyncHandler tank,
+            boolean privateInput) {
         if (slots == null || fluidName == null || fluidName.isEmpty()) return null;
         java.util.Map<ItemKey, Integer> invTotals = new java.util.LinkedHashMap<>();
         if (reservedSolidItems != null && !reservedSolidItems.isEmpty()) {
@@ -591,9 +597,10 @@ public final class FluidGuiHelper {
                     if (transfer > needMb) {
                         boolean split = run.parallel != null && run.parallel.hatches.size() > 1;
                         boolean shared = split && fitsHatchDemand(run, fluidName, needMb, room, fs.amount, totalPourableFluidMb);
-                        boolean recoverable = tank.canDrainSlot() && run.getInitialStandingInputFluidMb(fluidName) == 0
-                                && canRecover(slots, st, fs, transfer, transfer - needMb, reservedSolidItems, tank);
-                        if (!delivery.accepts(needMb, transfer, recoverable, !split || shared)) continue;
+                        boolean safe = tank.canDrainSlot() && (privateInput && run.canKeepInput(fluidName)
+                                || run.getInitialStandingInputFluidMb(fluidName) == 0
+                                && canRecover(slots, st, fs, transfer, transfer - needMb, reservedSolidItems, tank));
+                        if (!delivery.accepts(needMb, transfer, safe, !split || shared)) continue;
                     }
                 }
                 long score = ItemKeyAdapter.fluidSupplyScore(st, needMb);

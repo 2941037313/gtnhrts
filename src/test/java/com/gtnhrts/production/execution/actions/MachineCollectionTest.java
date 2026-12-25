@@ -230,5 +230,20 @@ class MachineCollectionTest {
         assertEquals(new DrainBatch(true, 1), DrainBatch.plan(432, 144, 432, 64, 3, true));
         assertEquals(new DrainBatch(false, 2), DrainBatch.plan(432, 144, 288, 64, 3, true));
         assertEquals(new DrainBatch(false, 0), DrainBatch.plan(432, 144, 0, 64, 3, true));
+        assertEquals(new DrainBatch(false, 1), DrainBatch.plan(3000, 1000, 250, 8, 8, true));
+        assertEquals(new DrainBatch(false, 2), DrainBatch.plan(3000, 125, 250, 8, 8, true));
+        assertEquals(new DrainBatch(false, 2), DrainBatch.plan(3000, 1000, 1250, 8, 8, true));
+        assertEquals(new DrainBatch(false, 1), DrainBatch.plan(250, 250, 250, 8, 8, true));
+    }
+
+    @Test void collectAfterProductionOrBeforeTheNextBatchWouldBlock() {
+        assertFalse(OutputFluidWaitPolicy.blocksNextBatch(4000, 32000, 1000));
+        assertFalse(OutputFluidWaitPolicy.blocksNextBatch(900, 1000, 100));
+        assertTrue(OutputFluidWaitPolicy.blocksNextBatch(900, 1000, 101));
+        assertTrue(OutputFluidWaitPolicy.blocksNextBatch(Integer.MAX_VALUE - 1, Integer.MAX_VALUE, 100));
+        assertTrue(MachineProcessAction.postponeDrain(250, 3000, 250, 1000, true));
+        assertFalse(MachineProcessAction.postponeDrain(250, 3000, 250, 1000, false));
+        assertFalse(MachineProcessAction.postponeDrain(900, 1000, 250, 2000, true));
+        assertFalse(MachineProcessAction.postponeDrain(250, 3000, 250, 250, true));
     }
 }

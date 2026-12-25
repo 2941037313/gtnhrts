@@ -339,8 +339,20 @@ public final class ActiveMachineRun {
         return name.equalsIgnoreCase(borrowedFluid) ? borrowedMb : furtherReturns.getOrDefault(name, 0);
     }
 
+    /** 未预留的少量余液可以留在独立输入槽，下次开机再按实测液位抵扣。 */
+    public boolean canKeepInput(String name) {
+        if (name == null || assignedStation == null || parallel != null || stage.recipe.piped(name)) return false;
+        String key = name.toLowerCase(java.util.Locale.ROOT);
+        return (getInitialStandingInputFluidMb(key) == 0 || reusedRemainders.contains(key))
+                && !sharedFluidDemand.contains(key) && sharedFluidDemandMb.getOrDefault(key, 0) == 0;
+    }
+
     /** 只有已被槽位与背包回执证实的数量才可冲减需求、建立退液义务。 */
     public int confirmFluidInput(BlockPos3 port, ItemKey input, int amount, ItemKey emptyCarrier) {
+        return confirmFluidInput(port, input, amount, emptyCarrier, false);
+    }
+
+    public int confirmFluidInput(BlockPos3 port, ItemKey input, int amount, ItemKey emptyCarrier, boolean keepRemainder) {
         int need = remainingFluidsToLoad.getOrDefault(input, 0);
         if (need <= 0 || amount <= 0 || input == null || !input.isFluid())
             throw new com.gtnhrts.production.execution.gui.ClickReceipts.Hold("未找到对应的流体投料需求");
@@ -349,17 +361,18 @@ public final class ActiveMachineRun {
         if (credited <= 0) throw new com.gtnhrts.production.execution.gui.ClickReceipts.Hold("仓室配额已变化 @" + port);
         remainingFluidsToLoad.put(input, need - credited);
         recordPouredInputFluid(name, amount);
+        boolean keep = keepRemainder && amount > credited && canKeepInput(name);
         if (isMultiblock()) {
             pouredHatchFluids.computeIfAbsent(port, ignored -> new LinkedHashMap<>()).merge(name, amount, Math::addExact);
-            if (parallel == null || !parallel.canShareFeed(input) || parallel.hatches.size() == 1)
+            if (!keep && (parallel == null || !parallel.canShareFeed(input) || parallel.hatches.size() == 1))
                 hatchReturns.poured(port, name, amount, credited);
-        } else if (amount > credited) {
+        } else if (!keep && amount > credited) {
             if (borrowedFluid == null || name.equals(borrowedFluid)) {
                 borrowedFluid = name;
                 borrowedMb = Math.addExact(borrowedMb, amount - credited);
             } else furtherReturns.merge(name, amount - credited, Math::addExact);
         }
-        if (amount > credited && emptyCarrier != null) {
+        if (!keep && amount > credited && emptyCarrier != null) {
             returnCarrier = emptyCarrier;
             returnCarriers.add(emptyCarrier);
         }
@@ -407,6 +420,8 @@ public final class ActiveMachineRun {
     public boolean recordedInitialInputTanks;
     /** [FIX-059]：本轮工序装料前机器输入流体槽原本已有的常备/管道输入流体毫桶基线（按小写流体注册名索引）。 */
     public final Map<String, Integer> initialStandingInputFluidMb = new LinkedHashMap<>();
+    /** 本次已核对并抵扣的上单余量与管道常备液分开。 */
+    public final java.util.Set<String> reusedRemainders = new java.util.HashSet<>();
     /** [FIX-059]：本轮工序由玩家容器实际倾倒进入机器输入流体槽的流体毫桶累计量（按小写流体注册名索引）。 */
     public final Map<String, Integer> pouredByRunInputFluidMb = new LinkedHashMap<>();
 

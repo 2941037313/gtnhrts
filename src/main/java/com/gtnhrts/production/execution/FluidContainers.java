@@ -121,10 +121,9 @@ final class FluidContainers {
         return FluidGuiHelper.canContainerAcceptFluid(ItemKeyAdapter.toStack(EMPTY_CELL), fluid);
     }
 
-    /** Count only containers the GUI can fill, excluding cells still needed as solid ingredients. */
-    static int usableDrainContainers(Minecraft mc, ItemKey output, int remainingMb,
-                                     Map<ItemKey, Integer> reserved) {
-        FluidStack fluid = FluidRegistry.getFluidStack(output.getFluidName(), Math.min(1000, remainingMb));
+    /** 调度只估算能否带容器去收货。实际可装量由打开后的液槽决定，可能超过订单尾数。 */
+    static int usableDrainContainers(Minecraft mc, ItemKey output, Map<ItemKey, Integer> reserved) {
+        FluidStack fluid = FluidRegistry.getFluidStack(output.getFluidName(), 1000);
         if (fluid == null) return 0;
         Map<ItemKey, Integer> counts = new LinkedHashMap<>();
         if (mc != null && mc.thePlayer != null) {

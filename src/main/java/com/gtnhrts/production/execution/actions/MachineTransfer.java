@@ -1,6 +1,7 @@
 package com.gtnhrts.production.execution.actions;
 
 import com.cleanroommc.modularui.value.sync.FluidSlotSyncHandler;
+import com.gtnhrts.production.execution.ActiveMachineRun;
 import com.gtnhrts.production.execution.ProductionInventory;
 import com.gtnhrts.production.execution.gui.ClickReceipts;
 import com.gtnhrts.production.execution.gui.ContainerSlotAdapter;
@@ -8,11 +9,13 @@ import com.gtnhrts.production.execution.gui.FluidGuiHelper;
 import com.gtnhrts.production.execution.gui.GuiClickDriver;
 import com.gtnhrts.production.recipe.ItemKey;
 import com.gtnhrts.production.recipe.ItemKeyAdapter;
+import com.gtnhrts.world.BlockPos3;
 import net.minecraft.client.Minecraft;
 import net.minecraft.entity.player.InventoryPlayer;
 import net.minecraft.inventory.Container;
 import net.minecraft.inventory.Slot;
 import net.minecraft.item.ItemStack;
+import net.minecraft.tileentity.TileEntity;
 import net.minecraftforge.fluids.FluidContainerRegistry;
 import net.minecraftforge.fluids.FluidStack;
 import net.minecraftforge.fluids.IFluidContainerItem;
@@ -20,6 +23,43 @@ import net.minecraftforge.fluids.IFluidContainerItem;
 /** 一次实际移动的证据。只保存栈的副本和槽位标识，暂停时不保留旧窗口或点击队列。 */
 final class MachineTransfer {
     private MachineTransfer() {}
+
+    // 只允许在同一台仍加载的设备、同一槽、同一装量上清理本次留下的余液。
+    // 它不是库存或访问权限。换机、卸载或液位变化后，仍按原来的占用检查处理。
+    private static final java.util.Map<TileEntity, java.util.Map<Integer, FluidStack>> remainders =
+            new java.util.WeakHashMap<>();
+
+    static boolean leftByUs(TileEntity tile, Container open, FluidSlotSyncHandler tank) {
+        if (tile == null || tile.isInvalid() || tank == null || !tank.canDrainSlot() || !tank.canFillSlot()) return false;
+        var remembered = remainders.get(tile);
+        if (remembered == null) return false;
+        int slot = FluidGuiHelper.findFluidHandlers(open).indexOf(tank);
+        var expected = remembered.get(slot);
+        var current = tank.getValue();
+        if (expected != null && current != null && expected.amount == current.amount && expected.isFluidEqual(current))
+            return true;
+        remembered.remove(slot);
+        return false;
+    }
+
+    static void reuseInput(ActiveMachineRun run, TileEntity tile, Container open, FluidSlotSyncHandler tank,
+                           int initial, int used) {
+        if (used <= 0 || !leftByUs(tile, open, tank) || initial != tank.getValue().amount) return;
+        String name = tank.getValue().getFluid().getName().toLowerCase(java.util.Locale.ROOT);
+        if (run.getInitialStandingInputFluidMb(name) != initial) return;
+        run.reusedRemainders.add(name);
+        reduceRemainder(tile, FluidGuiHelper.findFluidHandlers(open).indexOf(tank), tank.getValue(), used);
+    }
+
+    private static void reduceRemainder(TileEntity tile, int slot, FluidStack before, int used) {
+        var remembered = remainders.get(tile);
+        if (remembered == null) return;
+        var expected = remembered.get(slot);
+        if (expected == null) return;
+        if (!expected.isFluidEqual(before) || expected.amount != before.amount || used >= before.amount)
+            remembered.remove(slot);
+        else expected.amount -= used;
+    }
 
     enum Kind {
         INPUT(true), FUEL(true), TOOL_IN(true), OVEN_EMPTY(true),
@@ -200,6 +240,24 @@ final class MachineTransfer {
                 throw new ClickReceipts.Hold("无法核对流体槽或空满容器配对 " + name);
             }
             before = read(mc);
+        }
+
+        int confirmInput(ActiveMachineRun run, BlockPos3 port, TileEntity tile, int amount, ItemKey empty,
+                         boolean privateInput) {
+            boolean keep = privateInput && tile != null && drainable && run.canKeepInput(name);
+            int credited = run.confirmFluidInput(port, input, amount, empty, keep);
+            if (keep && amount > credited) {
+                FluidStack rest = fluid.copy();
+                rest.amount = amount - credited;
+                remainders.computeIfAbsent(tile, k -> new java.util.HashMap<>()).put(tankIndex, rest);
+            } else if (remainders.containsKey(tile)) {
+                remainders.get(tile).remove(tankIndex);
+            }
+            return credited;
+        }
+
+        void confirmDrain(TileEntity tile, int amount) {
+            if (fillable && input == null) reduceRemainder(tile, tankIndex, fluid, amount);
         }
 
         private static ItemStack emptied(ItemStack source, int mb) {

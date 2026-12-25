@@ -3049,17 +3049,7 @@ public final class ProductionJob {
             }
             return;
         }
-        if (assigned != null && assigned.type == StationType.RAILCRAFT_COKE_OVEN
-                && readyToStart.recipe.primaryOutput.isFluid() && readyToStart.expectedOutputCount % 1000 != 0) {
-            int remainder = readyToStart.expectedOutputCount % 1000;
-            if (FluidContainers.usableDrainContainers(mc, readyToStart.recipe.primaryOutput, remainder,
-                    reservations.reservedSolidItems()) == 0) {
-                failureReason = "焦炉投料前检查 @" + assigned.pos + "，收取剩余 " + remainder
-                        + " mB 需要可部分装液的空容器（如通用流体单元），请准备后继续";
-                state = State.FAILED;
-                return;
-            }
-        }
+        // 焦炉内可能已有焦油。能否装满桶要看现场液位，不能仅凭订单尾数拒绝开工。
         boolean isMultiblock = assigned != null && assigned.type == StationType.GT_MULTIBLOCK;
         boolean producesHotUnprotected = HotItemSafetyHelper.stageProducesHotItem(readyToStart)
                 && !HotItemSafetyHelper.isPlayerHeatProtected(mc.thePlayer);
@@ -3626,10 +3616,10 @@ public final class ProductionJob {
             if (producesFluid && primaryIsFluid && !run.isComplete() && !isBoot && !run.isProductionLineRun()) {
                 if (reserved == null) reserved = reservations.reservedSolidItems();
                 ItemKey output = run.stage.recipe.primaryOutput;
-                Integer cached = remPrimaryFluidMb >= 1000 ? drainCounts.get(output) : null;
+                Integer cached = drainCounts.get(output);
                 if (cached == null) {
-                    cached = FluidContainers.usableDrainContainers(mc, output, remPrimaryFluidMb, reserved);
-                    if (remPrimaryFluidMb >= 1000) drainCounts.put(output, cached);
+                    cached = FluidContainers.usableDrainContainers(mc, output, reserved);
+                    drainCounts.put(output, cached);
                 }
                 usableCells = cached;
                 // Permit one idle probe for direct/adjacent output. After a confirmed shortage,

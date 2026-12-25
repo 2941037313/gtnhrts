@@ -43,9 +43,10 @@ final class MultiblockFluidClick {
 
     String name() { return receipt.name; }
     boolean pouring() { return receipt.input != null; }
-    ItemKey returnedCarrier(int poured) {
-        return poured == receipt.sourceMb && ItemKeyAdapter.isEmptyFluidContainer(receipt.result)
+    int confirmInput(com.gtnhrts.production.execution.ActiveMachineRun run, int poured) {
+        var empty = poured == receipt.sourceMb && ItemKeyAdapter.isEmptyFluidContainer(receipt.result)
                 ? ItemKeyAdapter.fromStack(receipt.result) : null;
+        return receipt.confirmInput(run, window.pos(), window.tile(), poured, empty, !shared);
     }
 
     private ClickReceipts.Hold hold(String why) {
@@ -102,6 +103,7 @@ final class MultiblockFluidClick {
                 clicks.tick(mc);
                 return 0;
             }
+            if (!pouring()) receipt.confirmDrain(window.tile(), amount);
             return amount;
         }
         if (waited >= MultiblockTransfers.WAIT_TICKS) {

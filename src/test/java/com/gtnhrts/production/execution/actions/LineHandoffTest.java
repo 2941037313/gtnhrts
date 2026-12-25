@@ -48,6 +48,12 @@ class LineHandoffTest {
         assertEquals(2000, move.confirmed(6000, 2, 1000, false));
         assertEquals(2000, move.confirmed(2000, 2, 1000, true));
         assertEquals(0, move.delivered(1000));
+        assertEquals(2000, move.confirmed(7000, 2, 1000, false, true));
+        assertEquals(0, move.confirmed(5000, 2, 1000, false, true));
+        assertEquals(0, move.confirmed(7000, 3, 1000, false, true));
+        assertEquals(0, move.confirmed(3000, 2, 1000, true, true));
+        var cell = new LinePortInventory.PendingMove(null, ItemKey.fluid("water"), 4000, 2000);
+        assertEquals(0, cell.confirmed(7000, 2, 1000, false, true));
     }
 
     @Test void withdrawnBatchesAreBoundedByWhatTheLineActuallyReceived() {

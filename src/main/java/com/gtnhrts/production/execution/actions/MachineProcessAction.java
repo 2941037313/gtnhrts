@@ -233,6 +233,10 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
 
         private OutputFluidWaitPolicy() {}
 
+        static boolean blocksNextBatch(int stored, int capacity, int perBatch) {
+            return stored > 0 && capacity > 0 && perBatch > 0 && (long) stored + perBatch > capacity;
+        }
+
         /** 先补下一批原料，留在槽中的零头可以与下一批合装。不能因此堵住小槽或最后一批。 */
         static boolean keepPartialCell(int tankMb, int capacity, int perBatch, int neededMb, int cellMb,
                                        boolean moreInputOrActive, int idleTicks) {
@@ -683,7 +687,8 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
         boolean working = station.type == StationType.VANILLA_FURNACE
                 ? FurnaceWindow.read(slots, te, isLitFurnace(mc, station.getTelemetryPos())).cooking()
                 : run.isWorkingInWorld(mc);
-        boolean fluidConflict = station.type == StationType.GT_SINGLEBLOCK && unrelatedInputTank(open) != null;
+        var other = station.type == StationType.GT_SINGLEBLOCK ? unrelatedInputTank(open) : null;
+        boolean fluidConflict = other != null && !MachineTransfer.leftByUs(te, open, other);
         Slot conflict = slots.machineInputSlots.stream().filter(s -> s != slots.circuitSlot && s != slots.fuelSlot
                 && s.getHasStack() && !stage.recipe.resident(s.getStack()) && !isMatchingDie(s.getStack()) && matchingInput(s.getStack()) == null)
                 .findFirst().orElse(null);
@@ -1083,10 +1088,18 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
                     var conflict = unrelatedInputTank(open);
                     if (conflict != null) {
                         FluidStack cur = conflict.getValue();
-                        var empty = findSafeEmptyContainer(slots, cur);
-                        if (empty != null && beginFluidDrainClick(mc, open, empty, conflict, cur, cur.amount)) {
+                        if (isStationWorking(te) || (com.gtnhrts.RtsConfig.avoidBusyMachines
+                                && !MachineTransfer.leftByUs(te, open, conflict))) {
+                            failureReason = "输入槽内有其他流体 @" + station.pos;
+                            phase = Phase.CLOSING;
                             return Status.RUNNING;
                         }
+                        var empty = FluidGuiHelper.findDrainContainer(slots, cur, buildLiveReservedSolidItems(), conflict, true);
+                        if (empty == null) return requestDrainSupplies(cur, true, 0);
+                        if (!beginFluidDrainClick(mc, open, empty, conflict, cur, cur.amount)) return closeForOffload();
+                        checkingPreviousDrain = true;
+                        run.beforePreviousOutput(mc);
+                        return Status.RUNNING;
                     }
                 }
                 // 1b. 仅在启动新的产流体工序前清理输出流体槽中冲突的残留流体
@@ -1108,7 +1121,8 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
                                 }
                             } catch (Throwable ignored) {}
                             boolean wouldOverflowByproduct = !differentFluid && isByproductTankFluid
-                                    && ((long) curOut.amount + expectedTankFluidMb > tankCap);
+                                    && OutputFluidWaitPolicy.blocksNextBatch(curOut.amount, tankCap,
+                                            getExpectedOutputTankFluidMb(stage.recipe, 1));
                             boolean previousProduct = !isByproductTankFluid && !isCokeOvenBucketRecipe();
                             if (differentFluid || wouldOverflowByproduct || previousProduct) {
                                 FluidGuiHelper.DrainFit emptyCell = FluidGuiHelper.findDrainContainer(
@@ -1291,6 +1305,7 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
                                     FluidGuiHelper.getFluidAmountInTank(tank, fluidKey.getFluidName()));
                             if (alreadyInTank > 0) {
                                 run.recordInitialStandingInputFluid(fluidKey.getFluidName(), alreadyInTank);
+                                MachineTransfer.reuseInput(run, te, open, tank, alreadyInTank, Math.min(alreadyInTank, needMb));
                             }
                             if (alreadyInTank >= needMb) {
                                 entry.setValue(0);
@@ -1302,7 +1317,7 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
                             }
                         }
                         var selectedCell = FluidGuiHelper.selectPlayerSlotWithFluid(slots, fluidKey.getFluidName(),
-                                needMb, buildLiveReservedSolidItems(), run, tank);
+                                needMb, buildLiveReservedSolidItems(), run, tank, station.type == StationType.GT_SINGLEBLOCK);
                         Slot cellSlot = selectedCell != null ? selectedCell.slot : null;
                         if (cellSlot == null || cellSlot.getStack() == null) {
                             // 高速装罐时机器可能已经产出了整批满单元，先走正常收料核验。
@@ -1510,7 +1525,7 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
                     return Status.RUNNING;
                 }
 
-                // 2b. 仅从专用的纯输出流体槽抽取已完工的流体产物（严禁超额多抽多余流体！）
+                // 2b. 纯输出槽按真实容器收货。整桶可以多于订单尾数，到账只抵扣剩余需求。
                 if (drainZeroAttempts >= 3 && station.type == StationType.GT_SINGLEBLOCK
                         && stage.recipe.primaryOutput.isFluid()) {
                     failureReason = RtsI18n.zhEn("连续三次未收到流体，请检查容器和输出槽 ",
@@ -1571,26 +1586,35 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
                     FluidSlotSyncHandler outTank = wantOutFluid != null
                             ? FluidGuiHelper.findSingleblockOutputTankWith(open, wantOutFluid)
                             : null;
-                    if (outTank == null && !cokeBucketStage) {
+                    if (outTank == null && !cokeBucketStage && !run.isComplete()) {
                         FluidSlotSyncHandler byTank = FluidGuiHelper.findSingleblockOutputTankWith(open, null);
-                        if (byTank != null && byTank.getValue() != null && byTank.getValue().amount >= 4000) {
+                        if (byTank != null && byTank.getValue() != null && byTank.getFluidTank() != null
+                                && OutputFluidWaitPolicy.blocksNextBatch(byTank.getValue().amount,
+                                        byTank.getFluidTank().getCapacity(), getExpectedOutputTankFluidMb(stage.recipe, 1))) {
                             outTank = byTank;
                         }
                     }
                     if (outTank != null) {
                         FluidStack curOut = outTank.getValue();
                         int minDrainMb = cokeBucketStage ? resolveTargetFilledContainerFluidMb() : 1;
-                        if (curOut != null && curOut.amount >= minDrainMb) {
+                        int remaining = stage.expectedOutputCount - run.collectedOutput;
+                        boolean target = curOut != null && curOut.getFluid() != null && wantOutFluid != null
+                                && wantOutFluid.equalsIgnoreCase(curOut.getFluid().getName());
+                        if (curOut != null && curOut.amount >= minDrainMb && (!target || remaining > 0)) {
                             FluidGuiHelper.DrainFit emptyCell = cokeBucketStage
                                     ? findEmptyContainerForFilledOutput(slots, curOut, stage.recipe.primaryOutput)
-                                : FluidGuiHelper.findDrainContainer(slots, curOut, buildLiveReservedSolidItems(), outTank, false);
-                            int remaining = stage.expectedOutputCount - run.collectedOutput;
+                                    : FluidGuiHelper.findDrainContainer(slots, curOut, buildLiveReservedSolidItems(), outTank, false);
                             long neededMb = cokeBucketStage ? (long) remaining * minDrainMb
-                                    : stage.recipe.primaryOutput.isFluid() ? remaining : curOut.amount;
-                            boolean waitForBatch = wantOutFluid != null && !cokeBucketStage
-                                    && emptyCell != null && curOut.getFluid() != null
-                                    && wantOutFluid.equalsIgnoreCase(curOut.getFluid().getName())
-                                    && deferPartialCell(te, outTank, curOut, remaining, emptyCell);
+                                    : target ? remaining : curOut.amount;
+                            int capacity = outTank.getFluidTank() == null ? 0 : outTank.getFluidTank().getCapacity();
+                            boolean working = isStationWorking(te);
+                            if (working) partialCellIdleTicks = 0;
+                            boolean waitForBatch = target && !cokeBucketStage
+                                    && (postponeDrain(curOut.amount, capacity, run.primaryPerBatch(), remaining, working)
+                                    || emptyCell != null && OutputFluidWaitPolicy.keepPartialCell(curOut.amount,
+                                            capacity, run.primaryPerBatch(), remaining,
+                                            ItemKeyAdapter.getContainerCapacity(emptyCell.source().getStack()),
+                                            run.hasRemainingInputsToLoad(), partialCellIdleTicks++));
                             if (!waitForBatch && emptyCell != null
                                     && beginFluidDrainClick(mc, open, emptyCell, outTank, curOut, neededMb)) {
                                 collectSettleTicks = 2;
@@ -1602,8 +1626,6 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
                                         && emptyCell == null && outTank.canDrainSlot() && curOut.getFluid() != null
                                         && !DrainResupply.waitForFullCell(curOut.amount, remaining, isStationWorking(te),
                                             outTank.getFluidTank() == null ? 0 : outTank.getFluidTank().getCapacity())) {
-                                    boolean target = wantOutFluid != null
-                                            && wantOutFluid.equalsIgnoreCase(curOut.getFluid().getName());
                                     return requestDrainSupplies(curOut, false, target ? remaining : 0);
                                 }
                                 // 机器输出流体槽内已产出目标或副产物流体，当前在等待空通用流体单元/空单元或背包腾出槽位！
@@ -1951,51 +1973,20 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
                     returnSyncWait = 0;
                     return Status.RUNNING;
                 }
-                if (cleanupDrainAttempts < 8 && drainZeroAttempts < 3) {
-                    FluidSlotSyncHandler leftover = null;
-                    // 已确认的输入余液在上方清账。此后槽中出现的液体可能是管道补入，不能再按旧投料量抽取。
-                    boolean mustCollectExtraFluid = false;
-                    FluidSlotSyncHandler outLeft = FluidGuiHelper.findSingleblockOutputTankWith(open, null);
-                    if (outLeft != null && outLeft.getValue() != null && outLeft.getValue().amount > 0) {
-                        String outFn = outLeft.getValue().getFluid() != null ? outLeft.getValue().getFluid().getName() : "";
-                        for (RecipeStep.ItemAmount ex : stage.recipe.extraOutputs) {
-                            if (ex.item != null && ex.item.isFluid()
-                                    && ex.item.getFluidName() != null
-                                    && ex.item.getFluidName().equalsIgnoreCase(outFn)) {
-                                mustCollectExtraFluid = true;
-                                break;
-                            }
-                        }
-                        if (mustCollectExtraFluid || outLeft.getValue().amount <= 4000) {
-                            leftover = outLeft;
-                        }
-                    }
-                    if (leftover != null && leftover.getValue() != null && leftover.getValue().amount > 0) {
-                        FluidStack lf = leftover.getValue();
-                        String fName = lf.getFluid() != null ? lf.getFluid().getName() : "";
-                        boolean isRawAbundant = !mustCollectExtraFluid && ("water".equalsIgnoreCase(fName)
-                                || "oil".equalsIgnoreCase(fName)
-                                || "oil_heavy".equalsIgnoreCase(fName));
-                        FluidGuiHelper.DrainFit emptyCell = FluidGuiHelper.findDrainContainer(
-                                slots, lf, buildLiveReservedSolidItems(), leftover, leftover.canFillSlot());
-                        if (emptyCell != null && (!isRawAbundant || leftover.canFillSlot()
-                                || FluidGuiHelper.countEmptyFluidContainersInInventory(mc) >= 12)) {
-                            // Bug #117：当玩家背包空闲槽位为 0 时，绝不拆分多个叠放的流体单元栈！
-                            boolean hasFreeInv = false;
-                            for (Slot ps : slots.playerSlots) {
-                                if (!ps.getHasStack()) { hasFreeInv = true; break; }
-                            }
-                            if (run.isDirectSolidifier() && !hasFreeInv
-                                    && (emptyCell == null || emptyCell.source().getStack().stackSize > 1)) {
-                                // 模具和粒收齐时可能刚好占满背包。卸货后再回来收本单多投的熔液。
-                                run.solidifierSettled = false;
-                                return closeForOffload();
-                            }
-                            if (emptyCell != null && (hasFreeInv || emptyCell.source().getStack().stackSize == 1)) {
+                // 只顺带收配方明确列出的副产液。主产物已够量时不为清空液槽再拆一只容器。
+                if (cleanupDrainAttempts < 8 && drainZeroAttempts < 3 && !stage.recipe.extraOutputs.isEmpty()) {
+                    var out = FluidGuiHelper.findSingleblockOutputTankWith(open, null);
+                    FluidStack extra = out == null ? null : out.getValue();
+                    if (extra != null && extra.getFluid() != null && extra.amount > 0) {
+                        String name = extra.getFluid().getName();
+                        boolean primary = stage.recipe.primaryOutput.isFluid()
+                                && name.equalsIgnoreCase(stage.recipe.primaryOutput.getFluidName());
+                        if (!primary && stage.recipe.extraOutputs.stream().anyMatch(ex -> ex.item != null
+                                && ex.item.isFluid() && name.equalsIgnoreCase(ex.item.getFluidName()))) {
+                            var fit = FluidGuiHelper.findDrainContainer(slots, extra, buildLiveReservedSolidItems(), out, false);
+                            if (fit != null) {
                                 cleanupDrainAttempts++;
-                                if (beginFluidDrainClick(mc, open, emptyCell, leftover, lf, lf.amount)) {
-                                    return Status.RUNNING;
-                                }
+                                if (beginFluidDrainClick(mc, open, fit, out, extra, extra.amount)) return Status.RUNNING;
                             }
                         }
                     }
@@ -2095,6 +2086,9 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
     }
 
     private FluidSlotSyncHandler unrelatedInputTank(Container open) {
+        if (run.remainingFluidsToLoad.entrySet().stream().noneMatch(e -> e.getValue() > 0
+                && run.directInput(e.getKey()) && FluidGuiHelper.findInputTankFor(open, e.getKey().getFluidName()) == null))
+            return null;
         for (var tank : FluidGuiHelper.findFluidHandlers(open)) {
             if (!tank.canFillSlot() || !tank.canDrainSlot()) continue;
             FluidStack current = tank.getValue();
@@ -2237,6 +2231,7 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
         // 左键会处理光标上的整组，还可能再灌一个零头。不同装量不能叠放，零头留到下一轮核对。
         static DrainBatch plan(int tankMb, int unitMb, long neededMb, int stack, int room, boolean allowBatch) {
             if (neededMb <= 0 || unitMb <= 0) return new DrainBatch(false, 0);
+            // 最后一只容器可以多装。按实际装量验收，按剩余需求记进度。
             int wanted = (int) Math.min(Integer.MAX_VALUE, 1 + (neededMb - 1) / unitMb);
             int count = directFillCount(tankMb, unitMb, wanted, Math.min(stack, room));
             boolean all = allowBatch && count > 1 && (count == stack || (long) count * unitMb == tankMb);
@@ -2244,15 +2239,9 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
         }
     }
 
-    private boolean deferPartialCell(TileEntity te, FluidSlotSyncHandler tank, FluidStack fluid, int neededMb,
-                                     FluidGuiHelper.DrainFit fit) {
-        int capacity = tank.getFluidTank() == null ? 0 : tank.getFluidTank().getCapacity();
-        int cellMb = ItemKeyAdapter.getContainerCapacity(fit.source().getStack());
-        if (fluid.amount >= cellMb || fluid.amount >= neededMb) return false;
-        boolean producing = run.hasRemainingInputsToLoad() || isStationWorking(te);
-        if (producing) partialCellIdleTicks = 0;
-        return OutputFluidWaitPolicy.keepPartialCell(fluid.amount, capacity, stage.recipe.primaryOutputCount,
-                neededMb, cellMb, producing, partialCellIdleTicks++);
+    static boolean postponeDrain(int stored, int capacity, int perBatch, int remaining, boolean working) {
+        // 加工时不为零头反复开槽。若再产一批会堵住输出，先收货腾空间。
+        return working && stored > 0 && stored < remaining && perBatch > 0 && (long) stored + perBatch <= capacity;
     }
 
     private boolean beginFluidDrainClick(Minecraft mc, Container open, FluidGuiHelper.DrainFit fit,
@@ -2518,7 +2507,7 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
         if (move.input != null) {
             var empty = move.returnExcess && amount == move.sourceMb && ItemKeyAdapter.isEmptyFluidContainer(move.result)
                     ? ItemKeyAdapter.fromStack(move.result) : null;
-            run.confirmFluidInput(station.pos, move.input, amount, empty);
+            move.confirmInput(run, station.pos, machineTile, amount, empty, station.type == StationType.GT_SINGLEBLOCK);
             loadedAnythingThisVisit = true;
         } else {
             drainZeroAttempts = 0;
@@ -2526,6 +2515,7 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
             drainedAnyFluidThisVisit = true;
             run.waitingForCellsVisits = 0;
             if (checkingPreviousDrain) {
+                move.confirmDrain(machineTile, amount);
                 run.confirmPreviousOutput(mc);
                 checkingPreviousDrain = false;
             } else if (phase == Phase.RETRIEVE_AND_CLEANUP && run.borrowedMb > 0

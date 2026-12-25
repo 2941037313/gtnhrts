@@ -113,7 +113,12 @@ public final class ManualDelivery {
         waited = 0;
         // slotClick has already run locally. Wait for all its replies and an empty
         // cursor before certifying a split or a shift-click, even if the GUI closes.
-        after = mc.thePlayer.inventory.getItemStack() == null ? read(mc) : null;
+        try {
+            after = mc.thePlayer.inventory.getItemStack() == null ? read(mc) : null;
+        } catch (RuntimeException | LinkageError ignored) {
+            // 可选的手动交货记录不能打断原版发包。读不到可靠快照就放弃这次记录。
+            reset();
+        }
     }
 
     public synchronized void confirmed(Object link, int window, short action, boolean accepted) {

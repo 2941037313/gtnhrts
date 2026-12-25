@@ -7,7 +7,7 @@ import com.gtnhrts.world.BlockPos3;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
-/** 一次真实点击的上限由容器和槽位决定。只在余量可取回且不会再启动一批时超投。 */
+/** 一次真实点击的上限由容器和槽位决定。余液须能留在本机或取回，且不能额外开工。 */
 public record FluidDelivery(int perBatch, boolean solidLimited) {
     public static FluidDelivery forInput(ProductionPlan.PlannedStage stage, String name) {
         int total = 0;
@@ -29,9 +29,9 @@ public record FluidDelivery(int perBatch, boolean solidLimited) {
         return transfer <= need || solidLimited || transfer - need < perBatch;
     }
 
-    public boolean accepts(int need, int transfer, boolean reversible, boolean independent) {
+    public boolean accepts(int need, int transfer, boolean safeRemainder, boolean independent) {
         if (!withinBatch(need, transfer)) return false;
-        return transfer <= need || reversible && independent;
+        return transfer <= need || safeRemainder && independent;
     }
 
     /** 只认本次真正投入且未计入配方的量。相同流体在不同物理仓内分别归还。 */

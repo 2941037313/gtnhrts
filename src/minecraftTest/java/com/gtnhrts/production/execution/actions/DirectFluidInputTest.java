@@ -128,7 +128,7 @@ class DirectFluidInputTest {
         assertEquals(30, cell.getFluid(stack).amount);
     }
 
-    @Test void extraFluidInAHatchOnlyAllowsContainersWhoseActualFillFitsTheRun() {
+    @Test void onlySharedHatchesRequireTheWholeFillToFitTheQuota() {
         var player = new InventoryPlayer(null);
         var window = new ContainerChest(player, new InventoryBasic("chest", false, 27));
         var full = new ItemStack(new Cell());
@@ -137,6 +137,10 @@ class DirectFluidInputTest {
         });
         player.setInventorySlotContents(9, full);
         var slots = ContainerSlotAdapter.inspect(window, null, null);
+        var ordinary = FluidGuiHelper.findDrainContainer(slots, fluid(3000), Map.of(), null, false);
+        assertNotNull(ordinary);
+        assertSame(full, ordinary.source().getStack());
+        assertEquals(1000, ordinary.unitMb());
         assertNull(FluidGuiHelper.findDrainContainer(slots, fluid(3000), Map.of(), null, false, 250));
         player.setInventorySlotContents(10, small);
         var fit = FluidGuiHelper.findDrainContainer(slots, fluid(3000), Map.of(), null, false, 250);
@@ -147,6 +151,28 @@ class DirectFluidInputTest {
         assertEquals(125, FluidGuiHelper.findDrainContainer(slots, fluid(125), Map.of(), null, false, 125).unitMb());
         assertFalse(full.hasTagCompound());
         assertFalse(small.hasTagCompound());
+    }
+
+    @Test void noSparePartialCellIsNeededWhenTheDedicatedTankCanKeepTheRemainder() {
+        var player = new InventoryPlayer(null);
+        var window = new ContainerChest(player, new InventoryBasic("chest", false, 27));
+        var cell = new Cell() {
+            @Override public int fill(ItemStack s, FluidStack f, boolean commit) {
+                return f.amount == 30 ? super.fill(s, f, commit) : 0;
+            }
+        };
+        var full = new ItemStack(cell);
+        cell.fill(full, fluid(30), true);
+        player.setInventorySlotContents(9, full);
+        var slots = ContainerSlotAdapter.inspect(window, null, null);
+        var tank = new FluidSlotSyncHandler(new FluidTank(1000)).canDrainSlot(true).canFillSlot(true);
+        var run = runWithEighteen();
+        assertNull(FluidGuiHelper.selectPlayerSlotWithFluid(slots, "water", 18, Map.of(), run, tank, false));
+        assertSame(full, FluidGuiHelper.selectPlayerSlotWithFluid(slots, "water", 18, Map.of(), run, tank, true)
+                .slot.getStack());
+        run.sharedFluidDemand.add("water");
+        assertNull(FluidGuiHelper.selectPlayerSlotWithFluid(slots, "water", 18, Map.of(), run, tank, true));
+        assertEquals(30, cell.getFluid(full).amount);
     }
 
     @Test void exactCarrierWinsAndAnExistingInputBalancePreventsOverfill() {
@@ -167,6 +193,41 @@ class DirectFluidInputTest {
         run.recordInitialStandingInputFluid("water", 2);
         assertNull(FluidGuiHelper.selectPlayerSlotWithFluid(slots, "water", 16, Map.of(), run, tank));
         assertEquals(30, cell.getFluid(larger).amount);
+    }
+
+    @Test void onlyTheVerifiedRemainderOnTheSameLiveTankCanBeReusedOrMoved() {
+        var mc = org.mockito.Mockito.mock(net.minecraft.client.Minecraft.class);
+        mc.thePlayer = org.mockito.Mockito.mock(net.minecraft.client.entity.EntityClientPlayerMP.class);
+        var player = mc.thePlayer.inventory = new InventoryPlayer(mc.thePlayer);
+        var window = new ContainerChest(player, new InventoryBasic("chest", false, 27));
+        var tile = org.mockito.Mockito.mock(net.minecraft.tileentity.TileEntity.class);
+        var other = org.mockito.Mockito.mock(net.minecraft.tileentity.TileEntity.class);
+        var cell = new Cell();
+        var full = new ItemStack(cell);
+        cell.fill(full, fluid(30), true);
+        var slot = new FluidSlotSyncHandler(new FluidTank(1000)).canDrainSlot(true).canFillSlot(true);
+        var first = runWithEighteen();
+        try (var gui = org.mockito.Mockito.mockStatic(FluidGuiHelper.class, org.mockito.Mockito.CALLS_REAL_METHODS)) {
+            gui.when(() -> FluidGuiHelper.findFluidHandlers(window)).thenReturn(List.of(slot));
+            var receipt = new MachineTransfer.Fluid(mc, window, slot, full, fluid(30), ItemKey.fluid("water"),
+                    new ItemStack(cell), 30, 1, false, false, true);
+            assertEquals(18, receipt.confirmInput(first, first.assignedStation.pos, tile, 30, null, true));
+            slot.setValue(fluid(12), false, false);
+            assertTrue(MachineTransfer.leftByUs(tile, window, slot));
+            assertFalse(MachineTransfer.leftByUs(other, window, slot));
+            var next = runWithEighteen();
+            next.recordInitialStandingInputFluid("water", 12);
+            assertFalse(next.canKeepInput("water"));
+            MachineTransfer.reuseInput(next, tile, window, slot, 12, 6);
+            slot.setValue(fluid(6), false, false);
+            assertTrue(MachineTransfer.leftByUs(tile, window, slot));
+            assertTrue(next.canKeepInput("water"));
+            // A foreign top-up voids the attribution even if the level matches again later.
+            slot.setValue(fluid(7), false, false);
+            assertFalse(MachineTransfer.leftByUs(tile, window, slot));
+            slot.setValue(fluid(6), false, false);
+            assertFalse(MachineTransfer.leftByUs(tile, window, slot));
+        }
     }
 
     @Test void selectsThirtyForEighteenWithoutModifyingTheActualCell() {

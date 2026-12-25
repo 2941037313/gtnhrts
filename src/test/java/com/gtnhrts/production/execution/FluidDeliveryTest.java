@@ -25,7 +25,7 @@ class FluidDeliveryTest {
         return new PlannedStage(0, step, machine, batches, batches, Map.of(RUBBER, batches * 18), List.of(mold), Set.of());
     }
 
-    @Test void thirtyCanSupplyEighteenAndTwelveMustReturn() {
+    @Test void pouringRequiresASafeUseForTheRemainderAndCannotStartAnExtraBatch() {
         var quote = FluidDelivery.forInput(stage(1), RUBBER.getFluidName());
         assertFalse(quote.solidLimited());
         assertTrue(quote.accepts(18, 30, true, true));
@@ -35,6 +35,34 @@ class FluidDeliveryTest {
         assertFalse(quote.accepts(18, 36, true, true));
         assertFalse(quote.accepts(18, 1000, true, true));
         assertTrue(new FluidDelivery(18, true).accepts(18, 1000, true, true));
+    }
+
+    @Test void privateInputKeepsTwelveWithoutReservingAnEmptyCellOrHoldingTheNextJob() {
+        var run = new ActiveMachineRun(stage(1), 0);
+        assertTrue(run.canKeepInput("molten.rubber"));
+        assertEquals(18, run.confirmFluidInput(A, RUBBER, 30, ItemKey.of("test:cell"), true));
+        assertEquals(30, run.getPouredInputFluidMb("molten.rubber"));
+        assertEquals(0, run.remainingFluidsToLoad.get(RUBBER));
+        assertFalse(run.hasFluidReturns());
+        assertNull(run.returnCarrier);
+        run.solidifierSettled = true;
+        run.collectedOutput = 1;
+        assertTrue(run.canReleaseStation());
+        assertTrue(JobRecoveryManager.balances(List.of(run)).isEmpty());
+    }
+
+    @Test void existingSupplyAndReservedFluidCannotBecomePrivateRemainders() {
+        var run = new ActiveMachineRun(stage(1), 0);
+        run.recordInitialStandingInputFluid("molten.rubber", 1);
+        assertFalse(run.canKeepInput("molten.rubber"));
+        var reserved = new ActiveMachineRun(stage(1), 0);
+        reserved.sharedFluidDemand.add("molten.rubber");
+        assertFalse(reserved.canKeepInput("MOLTEN.RUBBER"));
+        assertEquals(18, reserved.confirmFluidInput(A, RUBBER, 30, ItemKey.of("test:cell"), true));
+        assertEquals(12, reserved.borrowedMb);
+        assertFalse(reserved.canReleaseStation());
+        reserved.confirmReturn(12);
+        assertFalse(reserved.hasFluidReturns());
     }
 
     @Test void guardUsesOneBatchEvenForLongOrdersAndAlreadyCreditedLiquid() {
