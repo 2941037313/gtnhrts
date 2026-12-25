@@ -1,0 +1,9 @@
+rts.automation.policy.denied=Blocked by the storage access policy.
+rts.automation.policy.unknown=The policy cannot verify this target, so it is denied until refreshed.
+rts.automation.policy.conflict=Allow and deny rules conflict; the stricter rule applies.
+rts.automation.policy.readOnly=Policy data is protected and read-only until it is repaired.
+rts.automation.policy.writeBlocked=The policy changed or could not be saved; reload and try again.
+rts.automation.policy.permissionDenied=You do not have permission to edit storage policy rules.
+rts.automation.policy.invalidRule=The policy argument or rule is invalid.
+rts.automation.policy.unmappedLegacy=Some legacy entries were not mapped and were not applied.
+rts.automation.policy.passiveProtected=This area is protected by a passive protection zone.
