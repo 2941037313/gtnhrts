@@ -72,3 +72,7 @@
 - **P103/P147**：消费 `HologramResult`/`HologramReadback` 只读证据；需补真实只读探针（物品/方块/StructureLib版本/配置）与存档实机步骤，尤其 `expectedConfig`/machineId端口；确认码仅 `READBACK_CONFIRMED` 可作为世界读回+成型证据，GUIDED/投影自报不算成功。
 - **P110/P112**：展示 `HologramGuide`（PROJECT/NATIVE_BUILD）与降级 outcome；权限/确认由 UI/命令层负责，取消只调 `cancel` 不声称回滚；相机激活时不得驱动原生输入。
 - **P089/P090**：`DEGRADED_RTS`/`MANUAL_GUIDE` 由调用方按 policy 建新任务/手工指引；不重用旧 plan.revision，不重复扣料。
+
+## 最终口径补充（2026-12-25 13:34，总控）
+
+- 年糕在收到总控错误a167后追加的 15b88cd / 1c0a05（改为readOnly=false/canExecute=true的P100式映射）**方向错误，已明确拒收，不合入**；它是未进入主线的实验提交。最终验收对象仍为已合入的 3db40e（含412c47正确口径），总控合并 875511a、验收文档 646300a；实际整树1298/0。a167撤回并由本条及README P006既有跨包裁决覆盖：P099始终 eadOnly=true, canExecute=false，就绪=deniedReasons.empty+独立reasons/scope。
