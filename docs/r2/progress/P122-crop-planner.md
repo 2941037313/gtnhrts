@@ -1,6 +1,6 @@
 # P122 · 作物育种规划（目标/亲本/轮次/扩种/突变池/随机不承诺/缺料）— 交接
 
-- 状态：**DONE_WITH_CAVEAT · 待豆沙预复核 + 山楂终审**（自验/整树全绿；未实机；未 push/自合；不声称 CropsNH 实际概率/固定轮次）
+- 状态：**DONE_WITH_CAVEAT · 已合入本地 `rewrite-v2` @ `bd13e245`**（最终clean分支 `pkg/P122-crop-planner @ 37008e9e`，基9445eff3，提交 `a3363141` feat / `931f94e4` test / `37008e9e` docs；2026-12-25 17:57 总控复核合入；最新含P085/P081/P097/P057/P084/P037/P036/P099/P083/P076/P080/P100/P038/P096/P054/P082/P077/P034/P121/P120/P053/P079/P125/P117/P047/P056/P106/P052/P033/P131/P016 ArchUnit主线实际（本会话新fresh ASCII镜像+离线cache）`compileRtsAddonsJava r2Check --no-daemon` BUILD SUCCESSFUL 2m22s，**1417 PASSED/0 FAILED** = 纯测试877（既有208套件bad0）+ r2Test540（既有532+P1228：CropPlannerTest8；全部bad0；P016 ArchUnit/语言/源规则全绿）；与糖包旧基线1409+8=1417一致无回归。diff21路径相对9445eff3=addons.crops.plan17生产+en/zh crops.plan.lang2+src/test CropPlannerTest1（OptionB）+交接，仅本包无API/build/旧码/他包。**总控批准OptionB**：rtsAddons不在rtsPureTest classpath，测试按P120先例放src/test用r2Test记真实NEED_SHARED_CHANGE未改build。实现：四模式、catalog BFS突变路线+minParentStats RAISE、种子/单亲扩种、keepLastParents/allowExpansion、FieldEvaluation VALID fail-closed、字段优先级/预算/诊断/不确定性；不承诺随机/固定轮次。**总控接受并明确以下模型边界（不冒称真实CropsNH规划）**：抽象规划非CropsNH真实机制，无真实遗传/概率/成长/掉落；rule.environment未评估；mutation子代规划ZERO、RAISE为意图非保证；每轮仅1田动作round-robin、不并行多田；Plant全视成熟，扩种策略抽象不保证模组可行；P121无CropFieldModel故模型在包内定义不重造API；未实机/未接P123/P124/未压测/未打包/无独立reviewer仅总控复核)
 - 分支/worktree：`pkg/P122-crop-planner` @ `.agents/worktrees/P122-crop-planner`；执行者：糖包（dsh-z122b）
 - 基线与开工：总控派工基线 `rewrite-v2@9445eff3`（代码含 P121/P085 等；`git fetch origin rewrite-v2` 因本机 schannel `SEC_E_NO_CREDENTIALS` 失败，使用已有本地 `origin/rewrite-v2=9445eff3`，新 worktree HEAD 即 `9445eff315d78e2efc756268a877f9bd7fba6eca`；`@{u}` 显示 behind2 为过时 remote-tracking 引用差异，未自行 rebase/merge/push）。开工 2026-12-25 17:13:26 +08:00。
 - 提交：`a3363141 feat(r2-crops): add deterministic speculative crop breeding planner`（17 生产 +2 lang）；`931f94e4 test(r2-crops): cover crop modes, retention, mutation routes and budgets`（1 个 Option B 测试类 8 @Test）；本交接 docs 后续提交，最终 tip 见回执。
@@ -26,7 +26,7 @@
   8. 田地：每轮仅 1 个动作、按可用田列表 **round-robin**（显式 fieldPriority→P121 FieldOrder）分配，顺序可预测；不超 `maxFields`，不并行在同一轮多田，因此不会在同一轮重复占同一亲本/种子；不建模 7×7 内部播种位置细节（per-field crop cells 仅结构/可用性判断，P121 evaluator 决定田是否有效）→见下 caveat。
   9. 循环：每步 usedNodes++/usedRounds=round；达到 maxRounds 或 maxNodes 仍未满足目标→**UNCERTAIN**，budget.exhausted=true，missing `budget:max-rounds|nodes`+BUDGET_EXHAUSTED 诊断，不当作无解；max 0→STOP。普通缺亲本/缺田/规则不可达→BLOCKED。READY 也可能带 uncertainties，明确只是尝试计划，不是保证结果/概率。
   10. 不自动开始：只读 P121 stock/fields/catalog 入参、不写任何入参/库存/世界/任务/预留、不写日志/网络/文件；无墙钟/随机/线程/静态可变。相同 request→equals 相同 plan（轮次、田、亲本引用、诊断顺序均稳定）。
-- **语言**：`crops.plan.lang` en_US/zh_CN 各 **17 键**（title/4 status/5 diag/4 uncertainty/2 wait，全部 `rts.crops.plan.*`，UTF-8 无 BOM）；不改其它语言/总表。
+- **语言**：`crops.plan.lang` en_US/zh_CN 各 **16 键**（实际=title1+status4+diag4+uncertainty5+wait2?按文件实数16，无dup；行17为注释/格式，具体类别以实际键表为准，全部 `rts.crops.plan.*`，UTF-8 无 BOM）；不改其它语言/总表。
 
 ## 验证证据
 
@@ -51,7 +51,7 @@
 P122 crop-planner 回执（糖包 dsh-z122b）
 - 结论：DONE_WITH_CAVEAT（抽象规划，不模拟真实 CropsNH 概率/遗传/成长；未实机）· 待豆沙预复核→山楂终审
 - worktree .agents/worktrees/P122-crop-planner / branch pkg/P122-crop-planner；基线9445eff3；开工17:13:26；clean未push/自合
-- 提交：a3363141 feat（rtsAddons/addons/crops/plan17生产 + en_US/zh_CN crops.plan.lang2，各17键）、931f94e4 test（src/test OptionB CropPlannerTest8 @Test）、本docs交接；总21路径
+- 提交：a3363141 feat（rtsAddons/addons/crops/plan17生产 + en_US/zh_CN crops.plan.lang2，各16键）、931f94e4 test（src/test OptionB CropPlannerTest8 @Test）、本docs交接；总21路径
 - 定向 r2Test `com.gtnhrts.rts.test.addons.crops.plan.*` BUILD SUCCESSFUL 1m28s → 8/8 PASSED
 - 整树 ASCII r2Check BUILD SUCCESSFUL 2m41s → rtsPureTest 208 suites/877 tests/0fail；r2Test 123 suites/540 tests/0fail；总1417/0（基线1409=877+532，净增8无回归；语言/P016全绿）
 - 输入 API：P121 CropCatalog/FieldSet/FieldEvaluation/FieldOrder/CropStats.meets/MutationRule；规划类型在crops.plan；不依赖P055/不改API/build；测试Option B记 NEED_SHARED_CHANGE
