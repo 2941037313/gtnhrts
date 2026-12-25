@@ -1,0 +1,15 @@
+# P117 勘探调查显示与扫描诊断（UTF-8 无 BOM）。
+rts.exploration.grade.measured=实测
+rts.exploration.grade.inferred=推断
+rts.exploration.grade.predicted=预测（未实测）
+rts.exploration.grade.depleted=已耗尽（待复查）
+rts.exploration.grade.unknown=未知
+rts.exploration.kind.vein=矿脉
+rts.exploration.kind.oilField=油田
+rts.exploration.scan.budgetExhausted=扫描在区块预算处停止，覆盖不完整。
+rts.exploration.scan.unloadedSkipped=部分位置位于未加载区块，未扫描。
+rts.exploration.scan.loadedUnreadable=部分已加载位置读取失败，已跳过。
+rts.exploration.scan.complete=请求区域已完整扫描。
+rts.exploration.scan.partial=请求区域仅完成部分扫描。
+rts.exploration.deposit.needsRecheck=该已耗尽矿床需要重新复查。
+rts.exploration.deposit.predictionNotMeasured=预测记录仅供查看，不能作为实测目标挖掘。
