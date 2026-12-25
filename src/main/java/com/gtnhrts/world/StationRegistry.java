@@ -297,15 +297,20 @@ public final class StationRegistry {
         lastWorldKey = "";
     }
 
+    /** 1.7.10 的 ChunkProviderClient 对未加载区块也会报告存在，并返回 EmptyChunk。 */
+    public static Chunk loadedStorageChunk(World world, int x, int y, int z) {
+        if (!world.blockExists(x, y, z)) return null;
+        Chunk chunk = world.getChunkFromChunkCoords(x >> 4, z >> 4);
+        return chunk != null && chunk.isChunkLoaded && !(chunk instanceof net.minecraft.world.chunk.EmptyChunk)
+                ? chunk : null;
+    }
+
     /** 由客户端在 ensureDiskCacheLoaded 后调用，同时覆盖手动拆除和 RTS 拆除。 */
     public void reconcileWhitelist(World world) {
         if (world == null || world.provider == null || world.provider.dimensionId != lastDimension) return;
         Set<BlockPos3> removed = StorageAccessConfig.get().reconcileWhitelist(pos -> {
-            if (!world.blockExists(pos.x, pos.y, pos.z)) return StorageMarks.Presence.UNLOADED;
-            Chunk chunk = world.getChunkFromChunkCoords(pos.x >> 4, pos.z >> 4);
-            if (chunk == null || !chunk.isChunkLoaded || chunk instanceof net.minecraft.world.chunk.EmptyChunk) {
-                return StorageMarks.Presence.UNLOADED;
-            }
+            Chunk chunk = loadedStorageChunk(world, pos.x, pos.y, pos.z);
+            if (chunk == null) return StorageMarks.Presence.UNLOADED;
             Block block = chunk.getBlock(pos.x & 15, pos.y, pos.z & 15);
             if (block == null) return StorageMarks.Presence.UNLOADED;
             return block.isAir(world, pos.x, pos.y, pos.z) || block.getMaterial().isLiquid()
@@ -449,6 +454,24 @@ public final class StationRegistry {
         if (feet != null && out.size() > 1) {
             return ChestIndexAction.Routing
                     .sortNearestNeighborStations(out, feet, null);
+        }
+        return out;
+    }
+
+    /** 显式检查会重读刚盘点过的实体箱。已直接同步的库存和随身背包仍按各自的刷新策略处理。 */
+    public List<WorldStation> inspectionStations(BlockPos3 feet) {
+        List<WorldStation> out = new ArrayList<>();
+        Set<BlockPos3> seen = new HashSet<>();
+        StorageAccessConfig access = StorageAccessConfig.get();
+        for (WorldStation s : allDiscoveredStations.values()) {
+            if (s.type != StationType.STORAGE || seen.contains(s.pos) || !access.isStorageReadable(s.pos, feet)) continue;
+            StorageObservation state = observations.get(s.pos);
+            if ((WorldStation.isZeroWalkVirtualStorage(s.pos) || state != null && state.source() == Source.SYNCED)
+                    && !needsStorageInspection(s.pos)) continue;
+            BlockPos3 partner = access.chestPartner(s.pos);
+            if (partner != null && !access.isStorageReadable(partner, feet)) continue;
+            out.add(s);
+            if (partner != null) seen.add(partner);
         }
         return out;
     }
@@ -2145,9 +2168,9 @@ public final class StationRegistry {
         if (!(te instanceof net.minecraft.tileentity.TileEntityChest)) return null;
         BlockPos3 paired = findPairedDoubleChestPos(world, pos);
         StorageObservation old = observations.get(pos);
-        if (paired == null && old != null && old.partner() != null) {
-            BlockPos3 other = old.partner();
-            if (!world.blockExists(other.x, other.y, other.z)) return other;
+        if (paired == null) {
+            BlockPos3 other = old != null ? old.partner() : StorageAccessConfig.get().chestPartner(pos);
+            if (other != null && loadedStorageChunk(world, other.x, other.y, other.z) == null) return other;
         }
         return paired;
     }
@@ -2169,9 +2192,8 @@ public final class StationRegistry {
         for (BlockPos3 pos : new ArrayList<>(storageContents.keySet())) {
             if (WorldStation.isZeroWalkVirtualStorage(pos) || !storageContents.containsKey(pos)) continue;
             if (pos.distSq(feet) > radiusSq && !StorageAccessConfig.get().isInStorageWhitelist(pos)) continue;
-            if (!world.blockExists(pos.x, pos.y, pos.z)) continue;
-            Chunk chunk = world.getChunkFromChunkCoords(pos.x >> 4, pos.z >> 4);
-            if (chunk == null || !chunk.isChunkLoaded || chunk instanceof net.minecraft.world.chunk.EmptyChunk) continue;
+            Chunk chunk = loadedStorageChunk(world, pos.x, pos.y, pos.z);
+            if (chunk == null) continue;
             Block block = world.getBlock(pos.x, pos.y, pos.z);
             if (block == null) continue;
             if (block.isAir(world, pos.x, pos.y, pos.z) || !block.hasTileEntity(world.getBlockMetadata(pos.x, pos.y, pos.z))) {
@@ -2456,19 +2478,29 @@ public final class StationRegistry {
     }
 
     public void recordOpenStorageContainer(BlockPos3 pos, Container container, boolean allowEmptyAe2) {
-        if (pos == null || container == null) return;
-        if (StorageAccessConfig.get().isManuallyBlocked(pos)) return;
+        recordWindow(pos, container, allowEmptyAe2);
+    }
+
+    /** 只有本次开窗实际写入快照才算完成。已有缓存、部分同步和无有效储物格都不能代替本次盘点。 */
+    public boolean recordInspectedInventory(BlockPos3 pos, Container container) {
+        return com.gtnhrts.production.execution.gui.ChestWindowSync.received(container)
+                && recordWindow(pos, container, false);
+    }
+
+    private boolean recordWindow(BlockPos3 pos, Container container, boolean allowEmptyAe2) {
+        if (pos == null || container == null) return false;
+        if (StorageAccessConfig.get().isManuallyBlocked(pos)) return false;
         Minecraft mc = Minecraft.getMinecraft();
         if (mc != null && mc.theWorld != null) {
             ensureDiskCacheLoaded(mc);
         }
-        if (recordOpenItemHolder(container)) return;
+        if (recordOpenItemHolder(container)) return false;
         if (UnifiedStorageBridge.isAe2MonitorableContainer(container)) {
             // A single peek cannot establish a complete ME listing. Only callers that have
             // settled the current packet stream may publish a network view.
             if (allowEmptyAe2) recordSyncedAe2(pos, container, UnifiedStorageBridge.readAe2Snapshot(mc, container));
             else invalidateAe2Snapshot(pos);
-            return;
+            return false;
         }
         // 严禁用 GUI 容器槽位覆盖客户端原生同步的 StorageDrawers / 木桶 / GT 数字箱
         // （例如 Shift+右键打开的 ContainerDrawers 含有升级槽，且 SlotStorage 数量会被 S30 数据包有符号字节截断！）
@@ -2481,7 +2513,7 @@ public final class StationRegistry {
                 bumpStorageRevision();
                 flushStorageCacheIfNeeded(false);
             }
-            return;
+            return false;
         }
         Map<ItemKey, Integer> counts = new LinkedHashMap<>();
         int freeSlots = 0;
@@ -2502,16 +2534,16 @@ public final class StationRegistry {
                 rememberPartial(partial, st);
             }
         }
-        if (totalStorageSlots == 0) return;
-        if (counts.isEmpty() && com.gtnhrts.production.execution.gui.ChestWindowSync.waiting(container)) return;
+        if (totalStorageSlots == 0) return false;
+        if (counts.isEmpty() && com.gtnhrts.production.execution.gui.ChestWindowSync.waiting(container)) return false;
         BlockPos3 paired = liveStorageTe == null ? null : currentPartner(mc.theWorld, pos, liveStorageTe);
-        if (paired != null && totalStorageSlots <= 27) return;
+        if (paired != null && totalStorageSlots <= 27) return false;
         if (liveStorageTe != null && liveStorageTe.getClass() == net.minecraft.tileentity.TileEntityChest.class
-                && totalStorageSlots != (paired == null ? 27 : 54)) return;
+                && totalStorageSlots != (paired == null ? 27 : 54)) return false;
         StorageAccessConfig.get().rememberChestPartner(pos, paired);
-        if (StorageAccessConfig.get().isManuallyBlocked(pos)) return;
+        if (StorageAccessConfig.get().isManuallyBlocked(pos)) return false;
         VirtualMachineShadowManager.get().onRealOutputContainerObserved(pos, counts, null, 0);
-        if (ProductionLineStore.get().isBlockedFromPublicStorageFetch(pos, paired, null)) return;
+        if (ProductionLineStore.get().isBlockedFromPublicStorageFetch(pos, paired, null)) return false;
         cacheStorageSnapshot(pos, paired, counts, freeSlots, System.currentTimeMillis(),
                 Source.WINDOW, storageTileKey(liveStorageTe), partial);
         if (!stations.containsKey(pos) && !allDiscoveredStations.containsKey(pos)) {
@@ -2520,6 +2552,7 @@ public final class StationRegistry {
             allDiscoveredStations.putIfAbsent(pos, ws);
         }
         flushStorageCacheIfNeeded(false);
+        return true;
     }
 
     /** Revalidate ownership at publication. The revision is tied to this particular GUI update. */

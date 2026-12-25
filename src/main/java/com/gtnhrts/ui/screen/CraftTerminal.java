@@ -215,8 +215,10 @@ final class CraftTerminal {
             if (over) ui.deferTooltip(search.mode().label(), search.description() + zhEn(" · 点击切换", " · Click to cycle"),
                     k.root.getContext().getAbsMouseX(), k.root.getContext().getAbsMouseY());
         }, mouse -> search.cycle(mouse == 1 ? -1 : 1, ui));
-        k.icon(searchBox.right(unit), RtsIcons.Icon.REFRESH, zhEn("刷新库存", "Refresh storage"),
-                () -> { if (!busy()) toast.accept(CraftingUiApi.get().startStorageIndex(true).message); });
+        k.icon(searchBox.right(unit), RtsIcons.Icon.REFRESH, zhEn("检查库存 · 自动走到附近的容器前逐个开箱",
+                "Check stock · Walk to each nearby container and open it"),
+                () -> toast.accept(busy() ? zhEn("请等当前任务结束再检查库存", "Finish the current task before checking stock")
+                        : CraftingUiApi.get().startStorageIndex(true).message));
         var bar = layout.filters();
         int menuWidth = Math.min(112, Math.max(76, bar.w() / 4));
         k.tabs(bar.before(menuWidth + 8), TABS.stream().map(Filter::label).toArray(String[]::new),
@@ -239,7 +241,7 @@ final class CraftTerminal {
                     : !query.isEmpty() ? zhEn("没有找到匹配的物品", "No matches")
                     : filter == Filter.PATTERNS ? zhEn("还没有保存样板", "No patterns saved")
                     : stockOnly || filter != Filter.ALL ? zhEn("没有符合条件的物品", "No matching items")
-                    : zhEn("搜索配方，或点刷新检查仓库", "Search recipes or refresh storage");
+                    : zhEn("搜索配方，或点击“检查库存”逐个开箱", "Search recipes or use Check stock");
             center(line, 0, h / 2 - 14, w, 28, 13, p.muted);
         });
         inventoryGrid = null;

@@ -5,6 +5,8 @@ key.gtnhrts.nei_produce=开始或停止解谜，在 NEI 中选择合成数量
 key.gtnhrts.puzzle_hints=切换解谜棋盘提示
 key.gtnhrts.stop_all=停止当前任务与寻路
 key.gtnhrts.toggle_hud=显示或隐藏任务进度
+key.gtnhrts.skip_storage=检查库存时跳过当前容器一次
+key.gtnhrts.exclude_storage=检查库存时移除当前容器（可在工作区恢复）
 
 gui.gtnhrts.state.on=开
 gui.gtnhrts.state.off=关

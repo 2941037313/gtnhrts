@@ -22,6 +22,10 @@ public final class Ae2WindowCache {
     private long before, published;
     private boolean invalidated;
 
+    boolean published() {
+        return published > 0 && !invalidated;
+    }
+
     public void reset() {
         sync.reset();
         owner = null;

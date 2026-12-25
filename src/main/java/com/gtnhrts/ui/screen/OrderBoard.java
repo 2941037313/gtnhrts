@@ -177,7 +177,8 @@ final class OrderBoard {
         k.button(bottom.left(Math.min(110, bottom.w() - 104)), zhEn("全部开始", "Start all"), Style.OUTLINE,
                 tasks.isRunningQueue() ? null : host::startAllOrders);
         k.icon(bottom.right(30), Icon.TRASH, zhEn("清空队列", "Clear queue"), host::clearOrders);
-        k.icon(bottom.right(65).left(30), Icon.REFRESH, zhEn("刷新库存和设备", "Refresh and replan"), host::replanQueue);
+        k.icon(bottom.right(65).left(30), Icon.REFRESH, zhEn("刷新附近设备并重算队列，不开箱",
+                "Refresh nearby devices and replan without opening containers"), host::replanQueue);
         k.icon(bottom.right(100).left(30), Icon.STORAGE, zhEn("把多余物品存入仓库", "Store spare items"),
                 () -> host.depositFromHome(host.pointerX(), host.pointerY()));
         if (!compact) detail(k, b.after(leftW + gap), selected);

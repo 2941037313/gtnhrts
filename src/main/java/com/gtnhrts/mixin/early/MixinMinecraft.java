@@ -18,8 +18,13 @@ public class MixinMinecraft {
     private void gtnhrts$markPlayerUse(CallbackInfo ci) {
         Minecraft mc = (Minecraft) (Object) this;
         if (mc.currentScreen == null && mc.thePlayer != null) {
-            HeadlessContainerHelper.markManualContainerOpenRequested();
+            HeadlessContainerHelper.beginPlayerUse(mc);
         }
+    }
+
+    @Inject(method = "func_147121_ag()V", at = @At("RETURN"))
+    private void gtnhrts$endPlayerUse(CallbackInfo ci) {
+        HeadlessContainerHelper.endPlayerUse();
     }
 
     /**

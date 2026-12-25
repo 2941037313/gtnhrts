@@ -1,6 +1,7 @@
 package com.gtnhrts.production.execution.actions;
 
 import com.gtnhrts.GtnhRtsMod;
+import com.gtnhrts.client.RtsKeyHandler;
 import com.gtnhrts.compat.BackpackStorageBridge;
 import com.gtnhrts.compat.FindItBridge;
 import com.gtnhrts.compat.StorageDrawerBridge;
@@ -8,10 +9,12 @@ import com.gtnhrts.compat.UnifiedStorageBridge;
 import com.gtnhrts.navigation.NavigationEngine;
 import com.gtnhrts.navigation.control.InputOverrideHandler;
 import com.gtnhrts.production.execution.HeadlessContainerHelper;
+import com.gtnhrts.production.execution.TaskReport;
 import com.gtnhrts.production.recipe.ItemKey;
 import com.gtnhrts.production.recipe.ItemKeyAdapter;
 import com.gtnhrts.world.BlockPos3;
 import com.gtnhrts.world.StationRegistry;
+import com.gtnhrts.world.StorageAccessConfig;
 import com.gtnhrts.world.WorldStation;
 import net.minecraft.client.Minecraft;
 import net.minecraft.inventory.Container;
@@ -19,17 +22,19 @@ import net.minecraft.item.ItemStack;
 
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
+import static com.gtnhrts.client.RtsI18n.zhEn;
+
 /**
  * 带本地持久化磁盘缓存的纯客户端按需仓储索引器：
  * <ul>
- *   <li>仅打开尚未收录进 {@link StationRegistry} 本地缓存的存储容器
- *       （或通过 {@link FindItBridge} / AE2 无线终端刷新被显式标记为缓存过期的容器）；</li>
+ *   <li>显式盘点重查允许访问的实体容器；合成缺料时只补查缺失或过期的库存；</li>
  *   <li>支持零走位原地索引玩家已绑定的 {@code AE2_WIRELESS_POS} 无线终端：
  *       发送合法右键点击并等待 {@code GuiMEMonitorable} 的实时 {@code ItemRepo} 同步完毕；</li>
  *   <li>当提供了缺失物品提示列表时，调用 GTNH 内置的 {@code FindIt}（按 {@code Y} 键搜索）
@@ -206,8 +211,12 @@ public final class ChestIndexAction {
     private final boolean findItStaleLookupOnly;
 
     private WorldStation activeTarget;
+    private InspectionVisit.Session inspection;
+    private final Map<BlockPos3, InspectionVisit> plannedVisits = new HashMap<>();
+    private InspectionVisit visit;
+    private int readCount;
+    private int targetTicks;
     private int visitedCount;
-    private int initialTotalCount;
     private WalkAndOpenAction currentOpen;
     private boolean wirelessOpening;
     private boolean wirelessRequested;
@@ -216,7 +225,7 @@ public final class ChestIndexAction {
     private int holdTicks;
     private final Ae2WindowCache ae2Sync = new Ae2WindowCache();
     private Container ae2Window;
-    private int totalTicks;
+    private int lookupTicks;
     private boolean done;
 
     /**
@@ -264,6 +273,20 @@ public final class ChestIndexAction {
         this(uncachedChests, Collections.emptyList(), false, false);
     }
 
+    /** 只有玩家明确发起的盘点可以接管、跳过或移除，不能影响合成缺料时的自动查询。 */
+    public static ChestIndexAction inspect(Minecraft mc, List<WorldStation> stations) {
+        var action = new ChestIndexAction(stations);
+        action.inspection = new InspectionVisit.Session(mc);
+        // 绑定发现时的方块实例。排队期间若被替换或卸载，不能在同坐标开箱或写入移除标记。
+        BlockPos3 feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
+        for (WorldStation station : action.remainingQueue) {
+            if (WorldStation.isZeroWalkVirtualStorage(station.pos)) continue;
+            var visit = InspectionVisit.start(mc.theWorld, station.pos, StorageAccessConfig.get(), feet);
+            if (visit != null) action.plannedVisits.put(station.pos, visit);
+        }
+        return action;
+    }
+
     public ChestIndexAction(List<WorldStation> uncachedChests,
                             List<ItemKey> missingHints,
                             boolean refreshWirelessEvenIfCached,
@@ -277,7 +300,6 @@ public final class ChestIndexAction {
                 }
             }
         }
-        this.initialTotalCount = this.remainingQueue.size();
         this.missingHints = missingHints != null ? new ArrayList<>(missingHints) : Collections.emptyList();
         this.findItStaleLookupOnly = findItStaleLookupOnly;
         if (refreshWirelessEvenIfCached) {
@@ -288,7 +310,7 @@ public final class ChestIndexAction {
     }
 
     private boolean shouldRunFindItPhase() {
-        if (!FindItBridge.isAvailable() || missingHints.isEmpty()) return false;
+        if (missingHints.isEmpty() || !FindItBridge.isAvailable()) return false;
         for (ItemKey k : missingHints) {
             if (k != null && !k.isFluid() && !k.isSmelteryFluid()) return true;
         }
@@ -296,7 +318,7 @@ public final class ChestIndexAction {
     }
 
     private boolean hasRemainingFindItHints(Minecraft mc) {
-        if (!FindItBridge.isAvailable() || nextFindItHintIdx >= missingHints.size()) return false;
+        if (nextFindItHintIdx >= missingHints.size() || !FindItBridge.isAvailable()) return false;
         Map<ItemKey, Integer> stock = (mc != null && mc.thePlayer != null)
                 ? StationRegistry.get().collectAvailableStock(mc.thePlayer)
                 : Collections.emptyMap();
@@ -312,6 +334,21 @@ public final class ChestIndexAction {
     }
 
     public String getStatusText() {
+        if (manual()) return progressText() + zhEn(" · 请手动开箱，", " · Open manually · ") + timeLeft();
+        return progressText();
+    }
+
+    private String timeLeft() {
+        return zhEn(visit.secondsLeft() + " 秒后跳过", "Skipping in " + visit.secondsLeft() + "s");
+    }
+
+    private String progressText() {
+        if (inspection != null && done) {
+            int skipped = visitedCount - readCount;
+            return zhEn("库存检查完毕，已读取 " + readCount + " 个，跳过 " + skipped + " 个",
+                    "Stock check finished · Read " + readCount + " · Skipped " + skipped);
+        }
+        if (inspection != null && activeTarget == null) return zhEn("准备检查库存", "Preparing stock check");
         if (!findItPhaseDone) {
             return com.gtnhrts.client.RtsI18n.tr("gtnhrts.action.findit_scan",
                     "Locating missing item via FindIt (Y)...");
@@ -322,13 +359,74 @@ public final class ChestIndexAction {
                     "FindIt chest lookup complete");
         }
         int cur = Math.min(visitedCount + 1, total);
-        return com.gtnhrts.client.RtsI18n.trf("gtnhrts.action.indexing_chest",
-                "Auto-indexing uncached chest %d/%d", cur, total);
+        String progress = (inspection == null ? zhEn("查找缺料 ", "Finding materials ")
+                : zhEn("检查库存 ", "Checking stock ")) + cur + "/" + total;
+        if (activeTarget == null) return progress;
+        return progress + " · " + activeTarget.displayName
+                + (WorldStation.isZeroWalkVirtualStorage(activeTarget.pos) ? "" : " " + activeTarget.pos);
+    }
+
+    public TaskReport report() {
+        if (inspection == null) return new TaskReport(TaskReport.State.WORKING, zhEn("查找缺料", "Finding materials"),
+                getStatusText(), "", "", "");
+        String hint = visit == null ? "" : RtsKeyHandler.inspectionKeys();
+        String status = progressText();
+        if (!manual()) return new TaskReport(TaskReport.State.WORKING, zhEn("检查库存", "Check stock"),
+                status, "", hint, "");
+        String help = zhEn("请手动走到高亮的容器前打开它", "Walk to the highlighted container and open it");
+        return new TaskReport(TaskReport.State.WAITING, zhEn("自动开箱失败", "Could not open storage"),
+                status, help, hint, timeLeft());
+    }
+
+    public boolean manual() { return visit != null && visit.manual() && !done; }
+
+    public BlockPos3 highlighted(Minecraft mc, boolean partner) {
+        return !done && visit != null && inspection.current(mc) ? (partner ? visit.partner : visit.pos) : null;
+    }
+
+    public void playerClicked(Minecraft mc, BlockPos3 pos) {
+        if (manual() && inspection.current(mc)) visit.playerClicked(pos);
+    }
+
+    public void playerOpened(Minecraft mc, Container window) {
+        if (manual() && inspection.current(mc)) visit.playerOpened(window);
+    }
+
+    public boolean skip(Minecraft mc, boolean exclude) {
+        if (done || visit == null || !visit.canSkip() || !inspection.current(mc) || mc.currentScreen != null
+                || HeadlessContainerHelper.isPlayerOwnedWindow(mc)) return false;
+        if (exclude) {
+            StorageAccessConfig access = StorageAccessConfig.get();
+            access.ensureLoadedCurrent();
+            if (!inspection.current(mc) || !visit.exclude(mc.theWorld, access,
+                    InputOverrideHandler.getPlayerFeet(mc.thePlayer))) return false;
+        }
+        skipCurrent(mc);
+        return true;
+    }
+
+    private void skipCurrent(Minecraft mc) {
+        if (currentOpen != null) currentOpen.cancel(mc);
+        else if (wirelessOpening) HeadlessContainerHelper.closeServerContainerSafely(mc);
+        advanceNext();
+    }
+
+    private void handOffOrSkip(Minecraft mc) {
+        if (visit == null) {
+            skipCurrent(mc);
+            return;
+        }
+        if (currentOpen != null) currentOpen.cancel(mc);
+        currentOpen = null;
+        ae2Sync.reset();
+        ae2Window = null;
+        visit.handOff();
     }
 
     public void cancel(Minecraft mc) {
         done = true;
-        NavigationEngine.get().cancel();
+        if (currentOpen != null) currentOpen.cancel(mc);
+        else NavigationEngine.get().cancel();
         HeadlessContainerHelper.suppressLateAutoContainerOpens(1500L);
         HeadlessContainerHelper.closeServerContainerSafely(mc);
         StationRegistry.get().flushStorageCacheIfNeeded(true);
@@ -339,25 +437,25 @@ public final class ChestIndexAction {
             done = true;
             return;
         }
-        totalTicks++;
-        int maxTicks = Math.max(400,
-                Math.max(initialTotalCount, visitedCount + remainingQueue.size() + 1) * 140
-                        + 120 + missingHints.size() * 25);
-        if (totalTicks > maxTicks) {
-            if (activeTarget != null) StationRegistry.get().invalidateAe2Snapshot(activeTarget.pos);
+        if (inspection != null && !inspection.current(mc)) {
             cancel(mc);
             return;
         }
 
         // 阶段 0：针对所有仍缺失的非流体物品执行可选的 GTNH FindIt（Y 键）精准定位查询
         if (!findItPhaseDone) {
+            if (++lookupTicks > 120 + missingHints.size() * 25) {
+                nextFindItHintIdx = missingHints.size();
+                findItPhaseDone = true;
+                return;
+            }
             tickFindItPhase(mc);
             return;
         }
 
         // 根据玩家实时脚下坐标动态挑选距离最近的未访问容器！
         if (activeTarget == null) {
-            pruneAlreadyCachedFromRemaining();
+            if (inspection == null) pruneAlreadyCachedFromRemaining();
             // 在回退去盲开任何非优先箱子之前，先对下一个仍缺失的提示物品发起 FindIt 查询！
             if (findItPriorityPositions.isEmpty() && !hasZeroWalkInRemainingQueue() && hasRemainingFindItHints(mc)) {
                 findItPhaseDone = false;
@@ -377,16 +475,39 @@ public final class ChestIndexAction {
                 return;
             }
             activeTarget = remainingQueue.remove(nextIdx);
+            if (inspection != null && !WorldStation.isZeroWalkVirtualStorage(activeTarget.pos)) {
+                visit = plannedVisits.remove(activeTarget.pos);
+                if (visit == null) {
+                    advanceNext();
+                    return;
+                }
+            }
         }
 
         WorldStation target = activeTarget;
-        if (!com.gtnhrts.world.StorageAccessConfig.get().isStorageReadable(target.pos, null)) {
-            if (currentOpen != null) currentOpen.cancel(mc);
-            else if (wirelessOpening) HeadlessContainerHelper.closeServerContainerSafely(mc);
-            advanceNext();
+        BlockPos3 feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
+        StorageAccessConfig access = StorageAccessConfig.get();
+        boolean permitted = visit != null ? visit.valid(mc.theWorld, access, feet)
+                : access.isStorageReadable(target.pos, feet) && (openedBag == null || access.isStorageReadable(openedBag, feet));
+        if (!permitted) {
+            skipCurrent(mc);
             return;
         }
-        boolean forceRefresh = forceRefreshPositions.contains(target.pos);
+        if (visit != null && visit.tickExpired()) {
+            if (manual()) skipCurrent(mc);
+            else handOffOrSkip(mc);
+            return;
+        }
+        if (manual()) {
+            tickManual(mc);
+            return;
+        }
+        // 每个目标独立计时；即使背包或终端永远不回包，也不占用下一项的时间。
+        if (visit == null && ++targetTicks > InspectionVisit.AUTO_TICKS) {
+            skipCurrent(mc);
+            return;
+        }
+        boolean forceRefresh = inspection != null || forceRefreshPositions.contains(target.pos);
         if (!forceRefresh && !StationRegistry.get().needsStorageInspection(target.pos)) {
             if (currentOpen != null) currentOpen.cancel(mc);
             advanceNext();
@@ -406,17 +527,25 @@ public final class ChestIndexAction {
             tickVirtualBackpackIndex(mc, target.pos);
             return;
         }
-        net.minecraft.tileentity.TileEntity liveTe =
-                mc.theWorld.getTileEntity(target.pos.x, target.pos.y, target.pos.z);
+        if (visit == null && StationRegistry.loadedStorageChunk(mc.theWorld, target.pos.x, target.pos.y, target.pos.z) == null) {
+            skipCurrent(mc);
+            return;
+        }
+        var liveTe = visit == null ? mc.theWorld.getTileEntity(target.pos.x, target.pos.y, target.pos.z) : visit.tile;
+        if (liveTe == null || liveTe.isInvalid()) {
+            skipCurrent(mc);
+            return;
+        }
         if (StorageDrawerBridge.isClientSyncedStorage(liveTe)) {
             StationRegistry.get().refreshClientSyncedStorageAt(mc.theWorld, target.pos);
+            if (!StationRegistry.get().needsStorageInspection(target.pos)) readCount++;
             advanceNext();
             return;
         }
 
         if (currentOpen == null) {
             BlockPos3 nextHint = peekNextPhysicalTargetPos(target.pos);
-            currentOpen = new WalkAndOpenAction(target.pos, target.displayName, nextHint);
+            currentOpen = WalkAndOpenAction.storage(target.pos, target.displayName, nextHint);
             holdTicks = 0;
             ae2Sync.reset();
         }
@@ -426,11 +555,13 @@ public final class ChestIndexAction {
             if (UnifiedStorageBridge.isAe2MonitorableContainer(open) || UnifiedStorageBridge.isAe2TerminalOrChest(liveTe)) {
                 tickAe2Sync(mc, target.pos, open);
             } else if (++holdTicks >= 4 && !HeadlessContainerHelper.isAsyncSlotSyncPending(open, holdTicks)) {
-                if (open != null) {
-                    if (com.gtnhrts.production.execution.gui.ChestWindowSync.waiting(open) && holdTicks < 40) return;
-                    StationRegistry.get().recordOpenStorageContainer(target.pos, open);
-                    HeadlessContainerHelper.closeServerContainerSafely(mc);
+                if ((visit != null && !visit.inventoryReady(open))
+                        || !StationRegistry.get().recordInspectedInventory(target.pos, open)) {
+                    if (holdTicks >= 40) handOffOrSkip(mc);
+                    return;
                 }
+                readCount++;
+                HeadlessContainerHelper.closeServerContainerSafely(mc);
                 StationRegistry.get().flushStorageCacheIfNeeded(true);
                 if (shouldExitEarlyAfterCacheUpdate(mc)) {
                     done = true;
@@ -439,11 +570,24 @@ public final class ChestIndexAction {
                 advanceNext();
             }
         } else if (st == IExecutionStep.Status.FAILED) {
-            StationRegistry.get().invalidateAe2Snapshot(target.pos);
-            com.gtnhrts.FailureLog.record(mc, "仓储扫描", "target=" + target.pos, currentOpen.getFailureReason());
-            // 跳过无法到达的箱子，并从玩家实时脚下位置动态改选下一个最近的箱子
-            advanceNext();
+            if (UnifiedStorageBridge.isAe2TerminalOrChest(liveTe)) StationRegistry.get().invalidateAe2Snapshot(target.pos);
+            com.gtnhrts.FailureLog.record(mc, "检查库存", "target=" + target.pos, currentOpen.getFailureReason());
+            handOffOrSkip(mc);
         }
+    }
+
+    private void tickManual(Minecraft mc) {
+        Container open = HeadlessContainerHelper.getOpenServerContainer(mc);
+        if (!HeadlessContainerHelper.isPlayerOwnedWindow(mc) || !visit.owns(open)) return;
+        if (UnifiedStorageBridge.isAe2TerminalOrChest(visit.tile)) {
+            if (ae2Window != open) ae2Sync.reset();
+            ae2Window = open;
+            if (!ae2Sync.matches(mc, open, visit.pos) || !ae2Sync.observe(mc, open, visit.pos) || !ae2Sync.published()) return;
+        } else if (!visit.inventoryReady(open) || !StationRegistry.get().recordInspectedInventory(visit.pos, open)) return;
+        readCount++;
+        StationRegistry.get().flushStorageCacheIfNeeded(true);
+        // 玩家仍持有窗口。在玩家关窗之前 TaskManager 会让出下一步。
+        advanceNext();
     }
 
     private boolean hasZeroWalkInRemainingQueue() {
@@ -599,7 +743,6 @@ public final class ChestIndexAction {
         BlockPos3 feet = mc != null && mc.thePlayer != null ? InputOverrideHandler.getPlayerFeet(mc.thePlayer) : null;
         remainingQueue.clear();
         remainingQueue.addAll(Routing.sortNearestNeighborStations(combined, feet, findItPriorityPositions));
-        initialTotalCount = Math.max(initialTotalCount, visitedCount + remainingQueue.size());
         GtnhRtsMod.LOG.info("[ChestIndex] FindIt highlighted {} container(s) -> prioritized={}, staleAdded={}, totalQueue={}",
                 hits.size(), prioritized.size(), staleAdded, remainingQueue.size());
     }
@@ -611,11 +754,16 @@ public final class ChestIndexAction {
         }
         ae2Window = open;
         if (!ae2Sync.observe(mc, open, pos)) return;
-        boolean cached = StationRegistry.get().hasCachedStorage(pos);
+        boolean cached = ae2Sync.published();
+        if (cached) readCount++;
         if (!cached) GtnhRtsMod.LOG.warn("[ChestIndex] AE2 @{} 未发布库存，终端状态 {}",
                 pos, UnifiedStorageBridge.readAe2Snapshot(mc, open).status());
         StationRegistry.get().flushStorageCacheIfNeeded(true);
         HeadlessContainerHelper.closeServerContainerSafely(mc);
+        if (!cached && visit != null) {
+            handOffOrSkip(mc);
+            return;
+        }
         advanceNext();
         if (cached && shouldExitEarlyAfterCacheUpdate(mc)) done = true;
     }
@@ -627,7 +775,7 @@ public final class ChestIndexAction {
         HeadlessContainerHelper.suppressLateAutoContainerOpens(1500L);
         if (ae2Window == null || mc.thePlayer.openContainer == ae2Window)
             HeadlessContainerHelper.closeServerContainerSafely(mc);
-        advanceNext();
+        handOffOrSkip(mc);
     }
 
     private void tickWirelessTerminalIndex(Minecraft mc) {
@@ -673,7 +821,13 @@ public final class ChestIndexAction {
         if (open != null) {
             holdTicks++;
             if (holdTicks >= 4) {
-                StationRegistry.get().recordOpenStorageContainer(openedBag != null ? openedBag : vpos, open);
+                BlockPos3 bag = openedBag != null ? openedBag : vpos;
+                if (!wirelessRequested || !bag.equals(BackpackStorageBridge.identifyOpenBackpackContainer(mc, open))
+                        || !StationRegistry.get().recordInspectedInventory(bag, open)) {
+                    if (holdTicks >= 40) skipCurrent(mc);
+                    return;
+                }
+                readCount++;
                 StationRegistry.get().flushStorageCacheIfNeeded(true);
                 HeadlessContainerHelper.closeServerContainerSafely(mc);
                 if (shouldExitEarlyAfterCacheUpdate(mc)) {
@@ -716,6 +870,7 @@ public final class ChestIndexAction {
             return;
         }
         if (res > 0) {
+            wirelessRequested = true;
             HeadlessContainerHelper.markAutoContainerOpenRequested();
         }
         wirelessRetries++;
@@ -744,6 +899,8 @@ public final class ChestIndexAction {
     }
 
     private void advanceNext() {
+        visit = null;
+        targetTicks = 0;
         forceRefreshPositions.remove(activeTarget.pos);
         findItPriorityPositions.remove(activeTarget.pos);
         openedBag = null;

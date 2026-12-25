@@ -22,14 +22,18 @@ public final class ChestWindowSync {
     }
 
     public static void applied(Container open, int number, int slots) {
-        if (vanilla(open) && number > 0 && open.windowId == number && slots == open.inventorySlots.size())
+        if (open != null && number > 0 && open.windowId == number && slots == open.inventorySlots.size())
             last = new ChestWindowSync(open, slots);
     }
 
     public static boolean waiting(Container open) {
-        if (!vanilla(open)) return false;
+        return vanilla(open) && !received(open);
+    }
+
+    /** Explicit inspections also require a full inventory for modded slot windows. */
+    public static boolean received(Container open) {
         ChestWindowSync current = last;
-        return current == null || current.window.get() != open || current.number != open.windowId
-                || current.size != open.inventorySlots.size();
+        return open != null && current != null && current.window.get() == open && current.number == open.windowId
+                && current.size == open.inventorySlots.size();
     }
 }

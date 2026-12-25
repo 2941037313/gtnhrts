@@ -38,6 +38,10 @@ public final class RtsKeyHandler {
             new KeyBinding("key.gtnhrts.stop_all", Keyboard.KEY_P, CATEGORY);
     public static final KeyBinding KEY_TOGGLE_HUD =
             new KeyBinding("key.gtnhrts.toggle_hud", Keyboard.KEY_H, CATEGORY);
+    public static final KeyBinding KEY_SKIP_STORAGE =
+            new KeyBinding("key.gtnhrts.skip_storage", Keyboard.KEY_END, CATEGORY);
+    public static final KeyBinding KEY_EXCLUDE_STORAGE =
+            new KeyBinding("key.gtnhrts.exclude_storage", Keyboard.KEY_DELETE, CATEGORY);
 
     public static void registerKeyBindings() {
         ClientRegistry.registerKeyBinding(KEY_OPEN_RTS);
@@ -46,6 +50,8 @@ public final class RtsKeyHandler {
         ClientRegistry.registerKeyBinding(KEY_STOP_ALL);
         ClientRegistry.registerKeyBinding(KEY_PUZZLE_HINTS);
         ClientRegistry.registerKeyBinding(KEY_TOGGLE_HUD);
+        ClientRegistry.registerKeyBinding(KEY_SKIP_STORAGE);
+        ClientRegistry.registerKeyBinding(KEY_EXCLUDE_STORAGE);
     }
 
     public static int getOpenRtsKeyCode() {
@@ -76,12 +82,28 @@ public final class RtsKeyHandler {
     public static String toggleHudKeyLabel() { return keyLabel(KEY_TOGGLE_HUD, "H"); }
     public static String builderKeyLabel() { return keyLabel(ClientKeyMappings.TOGGLE_RTS, "G"); }
 
+    public static String inspectionKeys() {
+        String unbound = RtsI18n.zhEn("未绑定", "Unbound");
+        return "[" + keyLabel(KEY_SKIP_STORAGE, unbound) + "] " + RtsI18n.zhEn("本次跳过", "Skip once")
+                + " · [" + keyLabel(KEY_EXCLUDE_STORAGE, unbound) + "] " + RtsI18n.zhEn("移出工作区", "Remove from workspace");
+    }
+
+    // 直接处理本次按下，不能延迟消费 KeyBinding.isPressed() 中积压的次数。
+    static boolean inspectionKey(Minecraft mc, int code) {
+        if (mc == null || !mc.inGameHasFocus || mc.currentScreen != null || mc.thePlayer == null || AutoInputGuard.watchLocked
+                || code == Keyboard.KEY_NONE || code == KEY_STOP_ALL.getKeyCode()
+                || ClientRtsController.get().isEnabled()) return false;
+        if (code == KEY_SKIP_STORAGE.getKeyCode()) return TaskManager.get().skipInspection(mc, false);
+        return code == KEY_EXCLUDE_STORAGE.getKeyCode() && TaskManager.get().skipInspection(mc, true);
+    }
+
     @SubscribeEvent
     public void onKeyInput(InputEvent.KeyInputEvent event) {
         Minecraft mc = Minecraft.getMinecraft();
         // K 在容器里由 NEI 处理，世界中控制解谜。直接匹配当前按下事件，避免同键绑定和重复事件反复切换。
         if (mc.currentScreen == null && mc.thePlayer != null && !ClientRtsController.get().isEnabled()
                 && Keyboard.getEventKeyState() && !Keyboard.isRepeatEvent() && Keyboard.getEventKey() != Keyboard.KEY_NONE) {
+            if (inspectionKey(mc, Keyboard.getEventKey())) return;
             if (Keyboard.getEventKey() == KEY_PRODUCE_HOVER.getKeyCode()) {
                 String message = PuzzleController.get().toggle();
                 TaskManager.get().setNotice(message);
