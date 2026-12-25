@@ -32,19 +32,28 @@ public final class OtherSourceTable {
     static {
         LinkedHashMap<String, Entry> map = new LinkedHashMap<>();
         put(map, "tinkers.smeltery", "tinkers.smeltery", ApiMode.REFLECTION,
-                List.of("tconstruct.library.crafting.Smeltery", "tconstruct.library.crafting.Smeltery#getSmelteryRecipes",
-                        "tconstruct.library.crafting.Smeltery#getAlloyRecipes",
-                        "tconstruct.library.crafting.Smeltery#getCastingRecipes"),
-                List.of("tconstruct.library.crafting.Smeltery"),
+                List.of("tconstruct.library.crafting.Smeltery",
+                        "tconstruct.library.crafting.Smeltery#smelteryRecipes",
+                        "tconstruct.library.crafting.Smeltery#alloyRecipes",
+                        "tconstruct.library.crafting.Smeltery#castingRecipes"),
+                List.of("tconstruct.library.crafting.Smeltery",
+                        "tconstruct.library.crafting.Smeltery#smelteryRecipes",
+                        "tconstruct.library.crafting.Smeltery#alloyRecipes",
+                        "tconstruct.library.crafting.Smeltery#castingRecipes"),
                 List.of("tinkers.tool_station", "tinkers.part_assembly", "tinkers.infitool_assembly"), "TConstruct");
         put(map, "railcraft.coke_oven", "railcraft.coke_oven", ApiMode.COMPILE_ONLY,
-                List.of("mods.railcraft.common.blocks.machine.alpha.TileCokeOven",
+                List.of("mods.railcraft.common.util.crafting.RailcraftCraftingManager",
                         "mods.railcraft.common.util.crafting.RailcraftCraftingManager#cokeOven",
                         "mods.railcraft.common.carts.ICokeOvenRecipe#getInput",
                         "mods.railcraft.common.carts.ICokeOvenRecipe#getOutput",
                         "mods.railcraft.common.carts.ICokeOvenRecipe#getFluidOutput",
                         "mods.railcraft.common.carts.ICokeOvenRecipe#getCookTime"),
-                List.of("mods.railcraft.common.util.crafting.RailcraftCraftingManager#cokeOven"),
+                List.of("mods.railcraft.common.util.crafting.RailcraftCraftingManager",
+                        "mods.railcraft.common.util.crafting.RailcraftCraftingManager#cokeOven",
+                        "mods.railcraft.common.carts.ICokeOvenRecipe#getInput",
+                        "mods.railcraft.common.carts.ICokeOvenRecipe#getOutput",
+                        "mods.railcraft.common.carts.ICokeOvenRecipe#getFluidOutput",
+                        "mods.railcraft.common.carts.ICokeOvenRecipe#getCookTime"),
                 List.of("railcraft.full_bucket_fill", "railcraft.canning"), "Railcraft");
         put(map, "gt.cokeoven", "gt.cokeoven", ApiMode.GT_DIRECT,
                 List.of("gregtech.api.recipes.RecipeMap#ALL_RECIPE_MAPS", "gregtech.api.util.GTRecipe"),
@@ -56,8 +65,15 @@ public final class OtherSourceTable {
                 List.of("gt.unregistered_special_map"), "GT5u");
         put(map, "nasa.workbench", "nasa.workbench", ApiMode.REFLECTION,
                 List.of("micdoodle8.mods.galacticraft.core.util.RecipeUtil",
-                        "micdoodle8.mods.galacticraft.core.recipe.NasaWorkbenchRecipe"),
-                List.of("micdoodle8.mods.galacticraft.core.util.RecipeUtil"),
+                        "micdoodle8.mods.galacticraft.core.util.RecipeUtil#nasaWorkbenchRecipes",
+                        "micdoodle8.mods.galacticraft.core.recipe.NasaWorkbenchRecipe#getTier",
+                        "micdoodle8.mods.galacticraft.core.recipe.NasaWorkbenchRecipe#getInput",
+                        "micdoodle8.mods.galacticraft.core.recipe.NasaWorkbenchRecipe#getOutput"),
+                List.of("micdoodle8.mods.galacticraft.core.util.RecipeUtil",
+                        "micdoodle8.mods.galacticraft.core.util.RecipeUtil#nasaWorkbenchRecipes",
+                        "micdoodle8.mods.galacticraft.core.recipe.NasaWorkbenchRecipe#getTier",
+                        "micdoodle8.mods.galacticraft.core.recipe.NasaWorkbenchRecipe#getInput",
+                        "micdoodle8.mods.galacticraft.core.recipe.NasaWorkbenchRecipe#getOutput"),
                 List.of("nasa.tier2_plus"), "Galacticraft");
         put(map, "chisel", "gt.industrialchisel", ApiMode.GT_DIRECT,
                 List.of("gregtech.api.recipes.RecipeMap#ALL_RECIPE_MAPS", "gregtech.api.util.GTRecipe"),
@@ -69,9 +85,13 @@ public final class OtherSourceTable {
                 List.of("cauldron.water_mix"), "GT5u");
         put(map, "water.fill", "water.source", ApiMode.REFLECTION,
                 List.of("net.minecraftforge.fluids.FluidContainerRegistry",
+                        "net.minecraftforge.fluids.FluidContainerRegistry#fluidContainers",
+                        "net.minecraftforge.fluids.FluidContainerRegistry#getContainerForFilledItem",
                         "net.minecraftforge.fluids.FluidContainerRegistry#getFluidForFilledItem",
                         "net.minecraftforge.fluids.FluidContainerRegistry#getFilledContainer"),
-                List.of("net.minecraftforge.fluids.FluidContainerRegistry"),
+                List.of("net.minecraftforge.fluids.FluidContainerRegistry",
+                        "net.minecraftforge.fluids.FluidContainerRegistry#fluidContainers",
+                        "net.minecraftforge.fluids.FluidContainerRegistry#getContainerForFilledItem"),
                 List.of("water.infinite_source", "water.non_water_container"), "Forge/GT");
         FROZEN = Collections.unmodifiableMap(map);
         ORDERED = List.copyOf(map.values());
