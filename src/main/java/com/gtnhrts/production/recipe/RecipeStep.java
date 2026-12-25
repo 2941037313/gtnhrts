@@ -371,6 +371,24 @@ public final class RecipeStep {
     }
     private volatile Boolean usesDisposable;
 
+    // GT 工具的物品键只表示工作模式，主材来自配方产物的 NBT。仅界面读取图标副本。
+    private String toolMaterial;
+    private net.minecraft.item.ItemStack toolIcon;
+
+    RecipeStep withToolMaterial(String material, net.minecraft.item.ItemStack output) {
+        if (GtCraftTools.valid(material)) {
+            toolMaterial = material;
+            toolIcon = output == null ? null : output.copy();
+        }
+        return this;
+    }
+
+    public String toolMaterial() { return toolMaterial; }
+    public boolean matchesToolMaterial(net.minecraft.item.ItemStack output) {
+        return toolMaterial == null || toolMaterial.equals(CraftingRecipeReader.toolMaterial(output));
+    }
+    public net.minecraft.item.ItemStack toolIcon() { return toolIcon == null ? null : toolIcon.copy(); }
+
     boolean usesDisposableTool() {
         Boolean cached = usesDisposable;
         if (cached == null) usesDisposable = cached = SingleUseTools.hasDisposableInput(inputs);
@@ -383,6 +401,8 @@ public final class RecipeStep {
                 primaryOutputSlotIndex, durationTicks, resolved, grid, shaped, primaryOutput, primaryOutputCount,
                 extraOutputs, toolQualityScore);
         step.controllerItems = controllerItems;
+        step.toolMaterial = toolMaterial;
+        step.toolIcon = toolIcon;
         step.beforeToolSplit = this;
         return step;
     }
@@ -430,6 +450,8 @@ public final class RecipeStep {
                 primaryOutput, primaryOutputCount, extraOutputs, toolQualityScore);
         copy.successfulRouteSignature = successfulRouteSignature();
         copy.controllerItems = controllerItems;
+        copy.toolMaterial = toolMaterial;
+        copy.toolIcon = toolIcon;
         copy.beforeToolSplit = beforeToolSplit;
         copy.supplied = supplied;
         copy.physical = physical;

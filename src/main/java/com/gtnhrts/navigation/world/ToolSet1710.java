@@ -392,11 +392,13 @@ public final class ToolSet1710 {
             return false;
         }
         int dmgPerCraft = readGtDamagePerCraft(stack);
+        if (stats.getBoolean("Electric") && tag.getLong("GT.ItemCharge") < dmgPerCraft) return false;
         return DurabilityPolicy.canCompleteSingleGtCraft(dmg, maxDmg, dmgPerCraft);
     }
 
     /** 判断工具是否已彻底无法用于容器合成（已损坏、濒临碎裂的匠魂工具，或剩余耐久不足 1 次合成的 GT 工具；非碎裂液位/气压/电量标尺物品恒可用，FIX-049）。 */
     public static boolean isUnusableForCrafting(ItemStack stack) {
+        if (hasGtWear(stack)) return remainingCraftUses(stack) == 0;
         if (isNonShatteringGaugeItem(stack)) {
             return false;
         }
@@ -448,12 +450,12 @@ public final class ToolSet1710 {
         }
 
         /**
-         * 判断 GT5u 工具剩余内部耐久是否足以支撑至少 1 次容器合成（GT5u 最小单次损耗按 100 内部单位兜底）。
+         * 按 GT5u 注册的单次损耗计算，未提供时使用 100。
          */
         public static boolean canCompleteSingleGtCraft(long dmg, long maxDmg, int damagePerCraft) {
             if (maxDmg <= 0) return false;
             long remaining = maxDmg - dmg;
-            int perCraft = Math.max(100, damagePerCraft);
+            int perCraft = damagePerCraft > 0 ? damagePerCraft : 100;
             return remaining >= perCraft;
         }
 
@@ -530,30 +532,37 @@ public final class ToolSet1710 {
         return DurabilityPolicy.isGtToolDurabilityLow(dmg, maxDmg, damagePerCraft, minCrafts);
     }
 
-    /** 估算 {@code stack} 在触及濒临损坏阈值之前，还能在合成格中安全使用的剩余次数。 */
+    /** 单次填格最多 64 批。 */
     public static int estimateSafeCraftUses(ItemStack stack) {
         int uses = remainingCraftUses(stack);
         return uses < 0 ? 64 : Math.min(64, uses);
     }
 
+    public static boolean hasGtWear(ItemStack stack) {
+        return stack != null && stack.hasTagCompound() && stack.getTagCompound().hasKey("GT.ToolStats")
+                && !stack.getTagCompound().hasKey("InfiTool");
+    }
+
     /** Whole inventory estimate. A non-wearing item has no durability budget. */
     public static int remainingCraftUses(ItemStack stack) {
         if (stack == null || stack.getItem() == null) return -1;
-        if (isNonShatteringGaugeItem(stack)) return -1;
-        if (isBrokenOrNearBreaking(stack)) return 0;
-        if (stack.hasTagCompound() && stack.getTagCompound().hasKey("GT.ToolStats")) {
+        if (hasGtWear(stack)) {
             net.minecraft.nbt.NBTTagCompound stats = stack.getTagCompound().getCompoundTag("GT.ToolStats");
             long maxDmg = stats.getLong("MaxDamage");
             if (maxDmg <= 0) maxDmg = stats.getInteger("MaxDamage");
             long dmg = stats.getLong("Damage");
             if (dmg <= 0) dmg = stats.getInteger("Damage");
             if (maxDmg > 0) {
-                int perCraft = Math.max(100, readGtDamagePerCraft(stack));
-                long threshold = Math.max(perCraft, Math.min(maxDmg / 5L, (long) Math.max(1, RtsConfig.toolMinDurability) * perCraft));
-                long usable = Math.max(0L, (maxDmg - dmg) - threshold);
-                return (int) Math.min(Integer.MAX_VALUE, Math.max(1L, usable / perCraft));
+                // 保留耐久只用于采掘。工作台允许用到最后一次完整的容器合成。
+                long usable = Math.max(0L, maxDmg - Math.max(0L, dmg));
+                // 电动工具可直接复用。每次扣电，磨损有概率，下一次按返回的实物重读。
+                if (stats.getBoolean("Electric")) usable = Math.min(usable,
+                        Math.max(0L, stack.getTagCompound().getLong("GT.ItemCharge")));
+                return (int) Math.min(Integer.MAX_VALUE, usable / readGtDamagePerCraft(stack));
             }
         }
+        if (isNonShatteringGaugeItem(stack)) return -1;
+        if (isBrokenOrNearBreaking(stack)) return 0;
         if (stack.isItemStackDamageable() && stack.getMaxDamage() > 1) {
             int rem = (stack.getMaxDamage() - stack.getItemDamage()) - RtsConfig.toolMinDurability;
             return Math.max(1, rem);

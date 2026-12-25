@@ -44,7 +44,16 @@ final class ShortageInventory {
 
     /** 工具实物只预留一次。合成台和树场还要扣除每个工序实际占用的耐久。 */
     RecipeTreeNode takeTool(IngredientSpec spec, int uses) {
+        return takeTool(spec, uses, false);
+    }
+
+    RecipeTreeNode takeTool(IngredientSpec spec, int uses, boolean partial) {
         for (ItemKey tool : tools) {
+            int left = remainingUses.getOrDefault(tool, -1);
+            if (partial && spec.accepts(tool) && left > 0 && left < uses) {
+                remainingUses.put(tool, 0);
+                return RecipeTreeNode.wornTool(tool, left);
+            }
             if (spec.accepts(tool) && spendUses(tool, uses)) return RecipeTreeNode.allocated(tool, 1, 1, true);
         }
         for (ItemKey pattern : spec.alternatives) {
@@ -52,6 +61,12 @@ final class ShortageInventory {
                 ItemKey key = entry.getKey();
                 if (entry.getValue() <= 0 || !key.matches(pattern)) continue;
                 boolean produced = planned.getOrDefault(key, 0) > 0;
+                if (partial && !produced && !tools.contains(key) && key.remainingCraftUses > 0 && key.remainingCraftUses < uses) {
+                    withdraw(key, 1, null, true, null);
+                    tools.add(key);
+                    remainingUses.put(key, 0);
+                    return RecipeTreeNode.wornTool(key, key.remainingCraftUses);
+                }
                 // 同一键下多件工具的耐久已在扫描时合计，不能按剩余件数重复领取。
                 if (!produced && (tools.contains(key) || !spendUses(key, uses))) continue;
                 int earlier = withdraw(key, 1, null, true, null);
@@ -59,6 +74,9 @@ final class ShortageInventory {
                 else tools.add(key);
                 return RecipeTreeNode.allocated(key, 1, earlier, true);
             }
+        }
+        if (partial) for (ItemKey tool : tools) {
+            if (tool.remainingCraftUses > 0 && spec.accepts(tool)) return RecipeTreeNode.wornTool(tool, 0);
         }
         return null;
     }

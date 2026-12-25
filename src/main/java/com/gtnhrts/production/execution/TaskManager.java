@@ -43,6 +43,7 @@ import com.gtnhrts.production.execution.actions.WrenchConnectAction;
 import com.gtnhrts.production.lines.ProductionLineStore;
 import com.gtnhrts.production.lines.VirtualMachineShadowManager;
 import com.gtnhrts.compat.tinkers.TinkersUpgrade;
+import com.gtnhrts.production.recipe.GtCraftTools;
 import com.gtnhrts.production.recipe.InGameRecipeSource;
 import com.gtnhrts.production.recipe.ItemKey;
 import com.gtnhrts.production.recipe.ItemKeyAdapter;
@@ -54,6 +55,7 @@ import com.gtnhrts.production.recipe.StationDiagnostics;
 import com.gtnhrts.production.recipe.ToolReplacement;
 import com.gtnhrts.ui.island.MuoniumIslandBridge;
 import com.gtnhrts.ui.screen.Builder3DHud;
+import com.gtnhrts.ui.screen.LiquidCommanderScreen;
 import com.gtnhrts.world.BlockPos3;
 import com.gtnhrts.world.StationRegistry;
 import com.gtnhrts.world.StationType;
@@ -132,6 +134,7 @@ public final class TaskManager {
         final int cap;
         final boolean allowIndexFallback;
         CompletableFuture<ProductionPlan> result;
+        boolean choosingTool;
         int count, retries, stationCount;
         String previousInputStall;
         Map<String, String> pins;
@@ -1360,14 +1363,14 @@ public final class TaskManager {
             }
             return;
         }
-        if (request.result != null && !request.result.isDone()) return;
+        if (request.choosingTool || request.result != null && !request.result.isDone()) return;
         if (ClientWarmupManager.get().isStationScanPending()) return;
         BlockPos3 feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
         StationRegistry registry = StationRegistry.get();
         List<WorldStation> stations = registry.getPlanningStations(mc.theWorld, feet);
         Map<ItemKey, Integer> stock = registry.collectAvailableStock(mc.thePlayer);
         Map<String, String> pins = request.entry == null && request.recovery != null && request.recovery.recipePins != null
-                ? request.recovery.recipePins : queue.getEffectivePinnedRecipes(request.entry);
+                ? queue.toolPreferences().planningInput(request.recovery.recipePins) : queue.getEffectivePinnedRecipes(request.entry);
         int needed;
         if (ToolReplacement.isReplacement(pins.get(request.target.canonicalKey()))) {
             needed = TinkersUpgrade.remaining(mc.thePlayer.inventory, stock, request.target, pins, request.recovery != null);
@@ -1442,6 +1445,12 @@ public final class TaskManager {
                     request.stock, List.copyOf(stations), request.pins, cell, request.origin, context);
             return;
         }
+        var choice = queue.toolPreferences().firstChoice(plan, pins);
+        if (choice != null) {
+            request.choosingTool = LiquidCommanderScreen.chooseToolMaterial(mc, choice,
+                    material -> finishToolChoice(mc, request, choice, material));
+            return;
+        }
         pendingPlan = null;
         if (ghost != null) {
             applyProjectionPlan(mc, request, plan);
@@ -1450,6 +1459,39 @@ public final class TaskManager {
         } else {
             applyQueuePlan(mc, index, request, plan);
         }
+    }
+
+    private boolean finishToolChoice(Minecraft mc, PendingQueuePlan request, GtCraftTools.Role role, String material) {
+        if (pendingPlan != request || mc.theWorld != request.world
+                || request.generation != ClientWarmupManager.currentSessionGeneration()) return true;
+        if (material == null) {
+            pendingPlan = null;
+            String reason = RtsI18n.zhEn("已暂停。继续任务时可重新选择", "Paused. Resume to choose a material for ")
+                    + role.title() + RtsI18n.zhEn("的材料。", ".");
+            if (request.projection != null) {
+                ProjectionManager.get().setAutoBuildEnabled(false);
+                releaseCraftProjection(null);
+                reason = RtsI18n.zhEn("自动建造已暂停。重新开启后可选择工具材料。",
+                        "Auto-build paused. Enable it again to choose a tool material.");
+            } else {
+                if (request.recovery == null && request.entry != null) {
+                    rememberOrder(mc, JobRecoveryManager.RecoverySnapshot.beginOrder(mc, request.target,
+                            request.entry.getCount(), runningQueue, request.pins).bind(request.entry.entryId));
+                }
+                runningQueue = false;
+            }
+            activeQueueEntryId = null;
+            activeQueueEntryIndex = -1;
+            setNotice(reason);
+            sendChat(reason);
+            return true;
+        }
+        if (!ProductionQueue.get().setToolPreference(role, material)) return false;
+        // 玩家选择期间物料和工作站可能变化。丢弃试算，按新材料重新规划。
+        request.choosingTool = false;
+        request.result = null;
+        request.retries = 0;
+        return true;
     }
 
     private void applyQueuePlan(Minecraft mc, int index, PendingQueuePlan request, ProductionPlan plan) {
@@ -2095,6 +2137,10 @@ public final class TaskManager {
             }
             // 同一 tick 发出的点击还没有经过窗口和服务端回执校验，不能提前结束订单或重投。
             if (ClickReceipts.live().unsettled()) return;
+            if (activeJob.needsToolReplan()) {
+                retryFromInventory(mc);
+                return;
+            }
             if (!activeJobIsForProjection && projectionTickCounter % 20 == 0
                     && activeJob.getState() == ProductionJob.State.RUNNING) {
                 JobRecoveryManager.get().saveActiveProgress(mc, activeOrder, runningQueue, activeJob);

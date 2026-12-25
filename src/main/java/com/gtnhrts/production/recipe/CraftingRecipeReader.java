@@ -139,22 +139,24 @@ final class CraftingRecipeReader {
             if (recipe == null) continue;
             ItemStack output = recipe.getRecipeOutput();
             if (output == null || output.stackSize <= 0) continue;
-            if (hasAnyPreferredGtTool && InGameRecipeSource.isGtMetaTool(output.getItem()) && !isPreferredToolMaterial(output)) {
-                continue;
-            }
             ItemKey outKey = ItemKeyAdapter.fromStack(output);
             if (outKey == null) continue;
+            var role = GtCraftTools.role(outKey);
+            boolean handTool = role != null && role.ordinary(outKey);
+            if (!handTool && hasAnyPreferredGtTool && InGameRecipeSource.isGtMetaTool(output.getItem())
+                    && !isPreferredToolMaterial(output)) continue;
 
             RecipeStep parsed = parse(recipe, outKey, output.stackSize, added);
             if (parsed != null) {
+                if (handTool) parsed.withToolMaterial(toolMaterial(output), output);
                 out.add(parsed);
                 added++;
             }
         }
     }
 
-    private static String toolMaterial(ItemStack tool) {
-        if (!tool.hasTagCompound()) return null;
+    static String toolMaterial(ItemStack tool) {
+        if (tool == null || !tool.hasTagCompound()) return null;
         NBTTagCompound tag = tool.getTagCompound();
         if (!tag.hasKey("GT.ToolStats")) return null;
         return tag.getCompoundTag("GT.ToolStats").getString("PrimaryMaterial");

@@ -166,6 +166,17 @@ public final class RecipeTreeNode {
                 catalyst, true, statusNote, children, true, fromEarlierStages);
     }
 
+    static RecipeTreeNode wornTool(ItemKey item, int uses) {
+        String note = uses > 0 ? RtsI18n.zhEnf("还可用 %d 次，用完后再核对备用工具", "%d uses left, check spares when exhausted", uses)
+                : RtsI18n.zhEn("前面的工序可能用尽工具，开工前会再检查", "Earlier steps may use up this tool. Recheck before crafting.");
+        return new RecipeTreeNode(item, 1, uses > 0 ? 1 : 0, 0, null, null, 0, true, false, note, List.of());
+    }
+
+    RecipeTreeNode asTool() {
+        return new RecipeTreeNode(item, requiredCount, fromStockCount, craftedCount, recipe, station, batches,
+                true, missing, statusNote, children, hasUnverifiedBranch, fromEarlierStages);
+    }
+
     static RecipeTreeNode allocated(ItemKey item, int required, int earlier, boolean tool) {
         if (earlier == 0) return fromStock(item, required, tool);
         String note = tool

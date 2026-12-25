@@ -9,6 +9,8 @@ import com.cleanroommc.modularui.utils.AssetHelper;
 import com.cleanroommc.modularui.widgets.ListWidget;
 import com.cleanroommc.modularui.widgets.SliderWidget;
 import com.cleanroommc.modularui.widgets.ToggleButton;
+import com.gtnhrts.production.recipe.GtCraftTools;
+import com.gtnhrts.production.recipe.GtCraftToolsTest;
 import com.gtnhrts.production.recipe.ItemKey;
 import net.minecraft.client.resources.IResource;
 import net.minecraft.util.ResourceLocation;
@@ -112,6 +114,31 @@ class CommanderWidgetTest {
         screen.onFrameUpdate();
         screen.onMousePressed(0);
         screen.onMouseRelease(0);
+    }
+
+    @Test void toolPickerUsesMaterialRowsAndCancelDoesNotRunAfterConfirmation() {
+        var role = GtCraftTools.Role.HARD_HAMMER;
+        var options = ToolMaterialPicker.options(role, List.of(GtCraftToolsTest.IRON_TOOL, GtCraftToolsTest.BRONZE_TOOL),
+                java.util.Map.of());
+        var bounds = CommanderSettings.bounds(396, 214);
+        for (var theme : List.of("gtnhrts.light", "gtnhrts.dark")) {
+            var calls = new java.util.ArrayList<String>();
+            var state = new CommanderSettings();
+            state.openPicker(new ToolMaterialPicker(role, true, calls::add, options));
+            var screen = CommanderWindow.mount(new GuiScreen(), new LiquidWidgets(), bounds, 396, 214, theme,
+                    k -> state.build(k, message -> fail(message), state::closePicker));
+            try (var loader = Mockito.mockStatic(Loader.class);
+                 var player = Mockito.mockStatic(MCHelper.class);
+                 var clock = Mockito.mockStatic(Minecraft.class);
+                 var sound = Mockito.mockStatic(Interactable.class)) {
+                var list = all(screen.getMainPanel()).filter(ListWidget.class::isInstance).findFirst().orElseThrow();
+                assertEquals(2, list.getChildren().size());
+                var second = list.getChildren().get(1).getArea();
+                click(screen, second.x + 65, second.y + 16);
+                state.closePicker();
+                assertEquals(List.of("Bronze"), calls);
+            } finally { close(screen); }
+        }
     }
 
     @Test void orderButtonsAndScrollAreasStaySeparateOnNarrowAndDockedPreviews() {

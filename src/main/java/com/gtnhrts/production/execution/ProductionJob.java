@@ -30,6 +30,7 @@ import com.gtnhrts.production.execution.actions.WaterFillAction;
 import com.gtnhrts.production.execution.gui.FluidGuiHelper;
 import com.gtnhrts.production.lines.ProductionLine;
 import com.gtnhrts.production.lines.ProductionLineStore;
+import com.gtnhrts.production.recipe.GtCraftTools;
 import com.gtnhrts.production.recipe.IngredientSpec;
 import com.gtnhrts.production.recipe.ItemKey;
 import com.gtnhrts.production.recipe.ItemKeyAdapter;
@@ -93,6 +94,7 @@ public final class ProductionJob {
     private int completedCount;
     private int partialCraftIndex = -1;
     private int partialCraftItems;
+    private boolean needsToolReplan;
     private JobReservations reservations;
     private final MachineDispatch dispatch;
     private StageSupplies supplies;
@@ -860,6 +862,10 @@ public final class ProductionJob {
                     idleZeroRunningTicks++;
                     idleFinishedRunningTicks = 0;
                     furnaceWaitIdleTicks = 0;
+                    if (idleZeroRunningTicks == 2 && completedCount > 0 && exhaustedBetweenStages(mc)) {
+                        needsToolReplan = true;
+                        return;
+                    }
                     if (idleZeroRunningTicks == 10 && tryReturnForSupplies(mc)) {
                         idleZeroRunningTicks = 0;
                         return;
@@ -1558,9 +1564,38 @@ public final class ProductionJob {
         return true;
     }
 
-    /** 工具耗尽时优先取备用工具，再尝试按本单已执行的配方补做一把。 */
+    boolean needsToolReplan() { return needsToolReplan; }
+
+    // 工具也可能恰好在上一道工序的最后一次合成时损坏。
+    private boolean exhaustedBetweenStages(Minecraft mc) {
+        Map<ItemKey, Integer> available = null;
+        for (var stage : plan.stages) {
+            if (completedStages[stage.stageIndex] || !areDependenciesComplete(stage)) continue;
+            for (var key : stage.requiredTools) {
+                if (!GtCraftTools.reusableSlot(stage.recipe, key)) continue;
+                if (available == null) available = reservations.availableStock(mc);
+                if (StageSupplies.deficits(available, Collections.emptyMap(), stage).containsKey(key)) return true;
+            }
+        }
+        return false;
+    }
+
+    boolean replanForMissingTool(int index, IngredientSpec missing) {
+        if (index < 0 || missing == null) return false;
+        var stage = plan.stages.get(index);
+        for (var key : stage.requiredTools) {
+            if (missing.accepts(key) && GtCraftTools.reusableSlot(stage.recipe, key)) {
+                needsToolReplan = true;
+                return true;
+            }
+        }
+        return false;
+    }
+
     private boolean tryResupplyCraftTool(Minecraft mc, CraftStationAction craft) {
         IngredientSpec missing = craft.missingToolForResupply();
+        // 此时已确认成品并收回工作台物品。重新扫描所有可取的备用工具，再决定是否需要补做。
+        if (replanForMissingTool(activeStepStageIdx, missing)) return true;
         if (missing == null || activeStepStageIdx < 0 || ProductionInventory.freeSlots(mc) == 0) {
             return false;
         }

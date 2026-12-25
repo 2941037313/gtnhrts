@@ -252,14 +252,10 @@ public final class ProductionQueue {
 
     public GtCraftTools toolPreferences() { return tools; }
 
-    /** Settings follow this world's saved patterns. Active tasks keep their running plan. */
-    public boolean setToolPreference(GtCraftTools.Role role, GtCraftTools.Choice choice) {
-        if (role == null || choice != null && !role.variants.contains(choice.meta())) return false;
-        if (choice != null && !choice.recipe().isBlank()) {
-            String signature = PinnedRecipeSpec.recipeIdentityOf(choice.recipe());
-            if (signature.isBlank() || disabledRecipes.entries().containsKey(signature)) return false;
-        }
-        GtCraftTools next = tools.with(role, choice);
+    /** 先写本存档，失败时保持原选项和规划。null 表示下次需要补做时重新询问。 */
+    public boolean setToolPreference(GtCraftTools.Role role, String material) {
+        if (role == null || material != null && !GtCraftTools.valid(material)) return false;
+        GtCraftTools next = tools.with(role, material);
         if (next == tools) return true;
         if (!next.save(toolFile)) return false;
         tools = next;

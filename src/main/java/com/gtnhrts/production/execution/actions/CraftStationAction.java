@@ -437,7 +437,7 @@ public final class CraftStationAction implements IExecutionStep {
                     neiPending = false;
                     fillWait = 0;
                 }
-                if (grid != null && grid.toolUses() > 0 && !shouldReplaceTool(slots, grid.pattern())) {
+                if (grid != null && grid.toolUses() > 0) {
                     resultWaitTicks = 0;
                     phase = Phase.TAKE_RESULT;
                     return Status.RUNNING;
@@ -462,15 +462,21 @@ public final class CraftStationAction implements IExecutionStep {
                 // 并将单轮批量严格限制在 safeBatchCap（受工具剩余耐久与背包可用输出空间双重约束！）以内。
                 List<Integer> fillOrder = new ArrayList<>(gridSize);
                 boolean hasMaterialChoice = wave.choices();
+                boolean needsToolCheck = grid != null && grid.toolUses() <= 0;
                 for (int index = 0; index < gridSize; index++) {
                     fillOrder.add(index);
                     hasMaterialChoice |= targetPattern[index] != null && targetPattern[index].hasMaterialChoice();
+                    // 工具用尽后让逐格检查处理退回和补给，避免把缺少工具的半次填格误当成 NEI 回执。
+                    if (batchesCompleted > 0 && targetPattern[index] != null && targetPattern[index].nonConsumed
+                            && !slots.craftGridSlots.get(index).getHasStack()
+                            && findPlayerSlotForSpec(slots, targetPattern[index]) == null)
+                        needsToolCheck = true;
                 }
                 if (hasMaterialChoice) {
                     fillOrder.sort(java.util.Comparator.comparingInt(index ->
                             targetPattern[index] == null ? -1 : targetPattern[index].allocationPriority()));
                 }
-                if (!triedNeiFillThisBatch && station != null && !aeGrid() && !hasMaterialChoice) {
+                if (!triedNeiFillThisBatch && station != null && !aeGrid() && !hasMaterialChoice && !needsToolCheck) {
                     triedNeiFillThisBatch = true;
                     boolean hasNearBreakingToolInGrid = false;
                     for (Slot gs : slots.craftGridSlots) {
@@ -505,12 +511,8 @@ public final class CraftStationAction implements IExecutionStep {
                         continue;
                     }
                     // 当前格子已放有匹配原料（或上一批留下的非消耗 GT 合成工具）：
-                    // 若工具已接近报废阈值，但背包/箱内已无更健康的替换工具且其耐久仍足以完成单次合成，则允许保留在格内做完最后 1 批
                     if (gridSlot.getHasStack() && matchesSpec(gridSlot.getStack(), spec)) {
-                        if (!spec.nonConsumed
-                                || !ToolSet1710.isNearBreaking(gridSlot.getStack())
-                                || (!hasHealthyToolInPlayerOrStorage(slots, spec)
-                                        && ToolSet1710.canCompleteSingleGtContainerCraft(gridSlot.getStack()))) {
+                        if (!spec.nonConsumed || !ToolSet1710.isUnusableForCrafting(gridSlot.getStack())) {
                             continue;
                         }
                     }
@@ -607,7 +609,7 @@ public final class CraftStationAction implements IExecutionStep {
                 IngredientSpec[] pattern = plannedWave(slots.craftGridSlots.size()).pattern();
                 CraftGridBatch grid = CraftGridBatch.inspect(slots.craftGridSlots, pattern, stage.recipe.shaped);
                 if (grid == null) throw new ClickReceipts.Hold("取成品前合成格已变化，请核对配方");
-                if (grid.toolUses() <= 0 || shouldReplaceTool(slots, grid.pattern())) {
+                if (grid.toolUses() <= 0) {
                     phase = Phase.FILL_GRID;
                     return Status.RUNNING;
                 }
@@ -688,7 +690,8 @@ public final class CraftStationAction implements IExecutionStep {
     /** Bind the live grid, output and destination baseline immediately before sending a single click. */
     CraftResultPickup beginPickup(ContainerSlotAdapter slots, CraftGridBatch grid, ItemStack out) {
         if (pickup != null || grid == null || grid.toolUses() <= 0 || out == null
-                || out.stackSize != stage.recipe.primaryOutputCount || !matchesCraftOutput(out, stage.recipe.primaryOutput))
+                || out.stackSize != stage.recipe.primaryOutputCount || !matchesCraftOutput(out, stage.recipe.primaryOutput)
+                || !stage.recipe.matchesToolMaterial(out))
             throw new ClickReceipts.Hold("合成结果或工具发生变化，请核对合成格");
         int remaining = plannedWave(slots.craftGridSlots.size()).batches();
         boolean single = aeGrid() || out.stackSize > out.getMaxStackSize()
@@ -698,6 +701,9 @@ public final class CraftStationAction implements IExecutionStep {
         int cap = Math.min(remaining, grid.toolUses());
         for (int i = 0; i < grid.pattern().length; i++) {
             IngredientSpec spec = grid.pattern()[i];
+            // GT 工具可能回到背包、损坏或切换模式。每次只取一批，下一次重新读格子实物。
+            if (spec != null && spec.nonConsumed && ToolSet1710.hasGtWear(slots.craftGridSlots.get(i).getStack()))
+                single = true;
             if (spec != null && !spec.nonConsumed && slots.craftGridSlots.get(i).getStack().stackSize > cap)
                 single = true;
         }
@@ -831,15 +837,6 @@ public final class CraftStationAction implements IExecutionStep {
         return false;
     }
 
-    private static boolean shouldReplaceTool(ContainerSlotAdapter slots, IngredientSpec[] pattern) {
-        for (int i = 0; i < pattern.length; i++) {
-            IngredientSpec spec = pattern[i];
-            if (spec != null && spec.nonConsumed && ToolSet1710.isNearBreaking(slots.craftGridSlots.get(i).getStack())
-                    && hasHealthyToolInPlayerOrStorage(slots, spec)) return true;
-        }
-        return false;
-    }
-
     private Container activeContainer(Minecraft mc) {
         if (station == null) {
             return HeadlessContainerHelper.isServerContainerOpen(mc) ? null : mc.thePlayer.inventoryContainer;
@@ -933,35 +930,11 @@ public final class CraftStationAction implements IExecutionStep {
         return false;
     }
 
-    /** 检查玩家背包或匠魂合成站关联箱子槽位中是否存在未濒临损坏的健康替换工具。 */
-    private static boolean hasHealthyToolInPlayerOrStorage(ContainerSlotAdapter slots, IngredientSpec spec) {
-        if (slots == null || spec == null) return false;
-        for (Slot s : slots.playerSlots) {
-            ItemStack st = s.getStack();
-            if (st != null && st.stackSize > 0 && !ToolSet1710.isNearBreaking(st) && matchesSpec(st, spec)) {
-                return true;
-            }
-        }
-        for (Slot s : slots.storageSlots) {
-            ItemStack st = s.getStack();
-            if (st != null && st.stackSize > 0 && !ToolSet1710.isNearBreaking(st) && matchesSpec(st, spec)) {
-                return true;
-            }
-        }
-        return false;
-    }
-
     private static Slot findPlayerSlotForSpec(ContainerSlotAdapter slots, IngredientSpec spec) {
         // 优先搜索玩家自身背包，随后再搜索匠魂工作站（Crafting Station）暴露的相邻箱子扩展槽位！
         if (spec.nonConsumed) {
-            Slot bestHealthy = findBestToolSlotInList(slots.playerSlots, spec, true);
-            if (bestHealthy != null) return bestHealthy;
-            bestHealthy = findBestToolSlotInList(slots.storageSlots, spec, true);
-            if (bestHealthy != null) return bestHealthy;
-            // 无高耐久健康工具时，允许使用仍能完成至少 1 次合成的普通 GT 元工具（单批 safeBatchCap=1 安全用尽）
-            Slot fallbackSingle = findBestToolSlotInList(slots.playerSlots, spec, false);
-            if (fallbackSingle != null) return fallbackSingle;
-            return findBestToolSlotInList(slots.storageSlots, spec, false);
+            Slot carried = findBestToolSlotInList(slots.playerSlots, spec);
+            return carried != null ? carried : findBestToolSlotInList(slots.storageSlots, spec);
         }
         for (Slot s : slots.playerSlots) {
             ItemStack st = s.getStack();
@@ -981,21 +954,17 @@ public final class CraftStationAction implements IExecutionStep {
         return null;
     }
 
-    /** 在候选槽位列表中按工具保留评分（剩余耐久最高优先）挑选最匹配 {@code spec} 的工具槽位。 */
-    private static Slot findBestToolSlotInList(List<Slot> slotList, IngredientSpec spec, boolean requireHealthy) {
+    /** GT 工具优先用完旧的。其它工具沿用原来的耐久保护。 */
+    static Slot findBestToolSlotInList(List<Slot> slotList, IngredientSpec spec) {
         if (slotList == null) return null;
         Slot best = null;
         long bestScore = -1L;
         for (Slot s : slotList) {
             ItemStack st = s.getStack();
             if (st == null || st.stackSize <= 0) continue;
-            if (requireHealthy) {
-                if (ToolSet1710.isNearBreaking(st)) continue;
-            } else {
-                if (ToolSet1710.isUnusableForCrafting(st)) continue;
-            }
-            if (!matchesSpec(st, spec)) continue;
-            long score = ToolSet1710.getToolRetentionScore(st);
+            if (!matchesSpec(st, spec) || ToolSet1710.isUnusableForCrafting(st)) continue;
+            long score = ToolSet1710.hasGtWear(st) ? (long) Integer.MAX_VALUE - ToolSet1710.remainingCraftUses(st)
+                    : ToolSet1710.getToolRetentionScore(st);
             if (score > bestScore) {
                 bestScore = score;
                 best = s;

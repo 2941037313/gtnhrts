@@ -30,6 +30,7 @@ import com.gtnhrts.ui.planner.TreeProcess;
 import com.gtnhrts.compat.GtnhPlannerCompat;
 import com.gtnhrts.compat.nei.NeiBridge;
 import com.gtnhrts.production.recipe.DisabledRecipes;
+import com.gtnhrts.production.recipe.GtCraftTools;
 import com.gtnhrts.production.recipe.InGameRecipeSource;
 import com.gtnhrts.production.recipe.ItemKey;
 import com.gtnhrts.production.recipe.PinnedRecipeSpec;
@@ -289,6 +290,23 @@ public final class LiquidCommanderScreen extends GuiContainer {
         this.route = initialRoute == Route.LINES ? Route.STORAGE : initialRoute != null ? initialRoute : Route.HOME;
         if (initialRoute == Route.LINES) workAreaPage.open("lines");
         this.history.add(this.route);
+    }
+
+    private boolean closeAfterToolChoice;
+
+    public static boolean chooseToolMaterial(net.minecraft.client.Minecraft mc, GtCraftTools.Role role,
+                                             java.util.function.Predicate<String> choose) {
+        boolean opened = mc.currentScreen == null;
+        if (!opened && !(mc.currentScreen instanceof LiquidCommanderScreen)) return false;
+        var screen = opened ? new LiquidCommanderScreen(Route.CRAFTING) : (LiquidCommanderScreen) mc.currentScreen;
+        if (screen.closing || screen.overlays.isOpen() || screen.treePatternDialog.isOpen()
+                || screen.holdingTerminalStack() || screen.ui.isPopupOpen()) return false;
+        if (opened) mc.displayGuiScreen(screen);
+        if (mc.currentScreen != screen) return false;
+        screen.ui.setFocusedInputId(null);
+        screen.overlays.openToolPicker(new ToolMaterialPicker(role, true, choose));
+        screen.closeAfterToolChoice = opened;
+        return true;
     }
 
     public void openSettingsModal() {
@@ -814,6 +832,10 @@ public final class LiquidCommanderScreen extends GuiContainer {
         super.updateScreen();
         commander.tick();
         overlays.tick();
+        if (closeAfterToolChoice && !overlays.isOpen()) {
+            closeAfterToolChoice = false;
+            requestAnimatedClose();
+        }
         treePatternDialog.tick();
         recipes.tick();
         updateRecipeChoices();
