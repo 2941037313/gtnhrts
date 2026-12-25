@@ -2,7 +2,7 @@
 
 - 状态：**DONE_WITH_CAVEAT · 待豆沙预复核/山楂终审**（P142 写集完整落盘；纯自验+整树绿；未实机/未打包/无独立 reviewer）
 - 分支/worktree：`pkg/P142-benchmarks` @ `.agents/worktrees/P142-benchmarks`
-- 基线：从总控指定最新 `rewrite-v2@2f6750bb`（代码 `59e2e3b1`，含 P130/P132 hardening 等）新建；最终 HEAD 见回执。
+- 基线：从总控指定最新 `rewrite-v2@2f6750bb`（代码 `59e2e3b1`，含 P130/P132 hardening 等）新建；后 merge 最新主线 `rewrite-v2@a166b817`（P041/P094 等）于 `047bb497`；最终 HEAD 见回执。
 - 执行者：年糕（dsh-3）；按总控紧急改派完成最小完整可验收切片，工作至 22:20+。
 
 ## 写集（严格 §3，仅新增 19 文件 + 本交接）
@@ -31,7 +31,8 @@
 - 编译 `compileRtsBenchJava compileRtsPureTestJava --offline --console=plain --no-watch-fs`：**BUILD SUCCESSFUL 42s**（修 4 处 API 名称后）。
 - 定向 `rtsPureTest --tests "com.gtnhrts.rts.test.performance.*" --offline --console=plain --no-watch-fs`：**BUILD SUCCESSFUL 33s，8/8 PASSED**（DeterministicBudget4 + PlanBudgetGuard4）。
 - `r2Bench --offline --console=plain --no-watch-fs --args="--out build/p142-report --format json"`：**BUILD SUCCESSFUL 41s**；8/8 场景逻辑 PASS；JSON 实际解析成功（8 results，B4 samples=320）；CSV/JSON/Markdown 输出均生成；stdout 报告见运行日志。
-- **最终 `r2Check --offline --console=plain --no-watch-fs`：BUILD SUCCESSFUL in 3m20s**；XML：纯 **1076/1076 PASSED**（250 套件 bad0，新增8；基线 1068）+ `r2Test` **716/716 PASSED**（165 类）=总 **1792/1792 PASSED**；含 P016 ArchUnit/语言/源规则全绿。
+- 基线自验 `r2Check --offline --console=plain --no-watch-fs`：BUILD SUCCESSFUL in 3m20s；纯 1076/1076 PASSED（250 套件 bad0，新增8；基线 1068）+ r2Test 716/716 PASSED（165 类）=总 1792/1792 PASSED；含 P016 ArchUnit/语言/源规则全绿。
+- **merge 最新主线后最终 `r2Check --offline --console=plain --no-watch-fs`：BUILD SUCCESSFUL in 2m8s**；XML：纯 **1076/1076 PASSED**（250 套件 bad0）+ `r2Test` **743/743 PASSED**（170 类，含主线新增 P041/P094 等）=总 **1819/1819 PASSED**；P142 性能测试 4+4 全绿。`r2Bench` 结果/源码不受主线 merge 影响，未重写报告数字。
 - 基线报告 `baseline.md` 记录一次实际 8 场景完整运行的环境/参数/统计/原始样本（B1 p50 658400ns/B4 p50 7919600ns p95 14534200ns/B5 p50 278005600ns 等，具体见报告）；两次运行数值随负载变化，未编造/未固定阈值。
 
 ## 明确未达成/未测（见 `docs/r2/performance/targets.md`）
