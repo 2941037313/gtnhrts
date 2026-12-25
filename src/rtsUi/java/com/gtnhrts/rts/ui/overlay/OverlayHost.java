@@ -24,6 +24,7 @@ public final class OverlayHost implements AutoCloseable {
     private final DiagnosticSink diagnostics;
     private final HostViewport viewport;
     private final OverlayViewState state;
+    private final MapProjectionAdapter.Factory projectionFactory;
     private final OverlayInputConsumer consumer;
     private boolean registered, closed;
     private DrawList lastFrame;
@@ -34,12 +35,18 @@ public final class OverlayHost implements AutoCloseable {
 
     public OverlayHost(UiRuntime runtime, ThemeStyle theme, TextMeasurer text, DiagnosticSink diagnostics,
             HostViewport viewport, OverlayViewState state) {
+        this(runtime, theme, text, diagnostics, viewport, state, null);
+    }
+    /** Explicit projection port (caller supplies a real P026/P087 adapter or a neutral fixture); no snapshot schema is invented. */
+    public OverlayHost(UiRuntime runtime, ThemeStyle theme, TextMeasurer text, DiagnosticSink diagnostics,
+            HostViewport viewport, OverlayViewState state, MapProjectionAdapter.Factory projectionFactory) {
         this.runtime = Objects.requireNonNull(runtime, "runtime");
         this.theme = Objects.requireNonNull(theme, "theme");
         this.text = Objects.requireNonNull(text, "text");
         this.diagnostics = Objects.requireNonNull(diagnostics, "diagnostics");
         this.viewport = Objects.requireNonNull(viewport, "viewport");
         this.state = state == null ? OverlayViewState.memory() : state;
+        this.projectionFactory = projectionFactory;
         this.consumer = new OverlayInputConsumer(runtime, this.state, OverlayActionHandler.NONE, diagnostics, this::invalidate);
         try { registered = runtime.registerInputConsumer(InputOwner.OVERLAY, consumer); }
         catch (RuntimeException failure) { registered = false; diag("RTS-UI-003", "overlayRegisterFailed"); }
@@ -48,6 +55,11 @@ public final class OverlayHost implements AutoCloseable {
     public static OverlayHost attach(HostServices services, HostViewport viewport, OverlayViewState state) {
         Objects.requireNonNull(services, "services");
         return new OverlayHost(services.runtime(), services.theme(), services.text(), services.diagnostics(), viewport, state);
+    }
+    public static OverlayHost attach(HostServices services, HostViewport viewport, OverlayViewState state,
+            MapProjectionAdapter.Factory projectionFactory) {
+        Objects.requireNonNull(services, "services");
+        return new OverlayHost(services.runtime(), services.theme(), services.text(), services.diagnostics(), viewport, state, projectionFactory);
     }
     public OverlayInputConsumer inputConsumer() { return consumer; }
     public OverlayViewState viewState() { return state; }
@@ -104,8 +116,8 @@ public final class OverlayHost implements AutoCloseable {
             if (mapKind) {
                 if (!projectionTried) {
                     projectionTried = true;
-                    try { projection = MapProjectionAdapter.fromSections(snapshot.sections(), vp); }
-                    catch (IllegalArgumentException invalid) { projection = null; }
+                    try { projection = projectionFactory == null ? null : projectionFactory.create(vp); }
+                    catch (RuntimeException invalid) { projection = null; }
                 }
                 if (projection == null) { failed |= true; diagOnce("RTS-UI-007", "mapUnavailable"); continue; }
             }

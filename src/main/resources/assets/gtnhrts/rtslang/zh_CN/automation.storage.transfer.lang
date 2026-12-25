@@ -1,0 +1,5 @@
+rts.automation.storage.transfer.result.completed=转移已完成
+rts.automation.storage.transfer.result.partial=转移部分完成
+rts.automation.storage.transfer.result.failed=转移失败
+rts.automation.storage.transfer.result.cancelled=转移已取消
+rts.automation.storage.transfer.result.uncertain=转移结果未确认

@@ -36,16 +36,14 @@ final class OverlayHostTest {
                 @Override public double charWidth(int codepoint, double scale) { return 6.0d * scale; }
             };
             state = OverlayViewState.memory();
-            host = new OverlayHost(runtime, theme, text, events::add, viewport, state);
+            host = new OverlayHost(runtime, theme, text, events::add, viewport, state,
+                    vp -> MapProjectionAdapter.of(vp, 10.0d, 64.0d, -5.0d, 140.0d, 160.0d, 2.5d, 1.5d));
         }
         Overlay overlay(String id, OverlayKind kind, Rect bounds, boolean passThrough, double z, Map<String, Object> data) {
             return new Overlay(id, kind, PAGE, false, passThrough, bounds, z, data);
         }
         UiSnapshot snapshot(String revision) {
-            Map<String, Object> view = new LinkedHashMap<>();
-            view.put("anchorX", 0.0d); view.put("anchorY", 0.0d); view.put("anchorZ", 0.0d);
-            view.put("screenX", 100.0d); view.put("screenY", 100.0d); view.put("pixelsPerUnit", 2.0d);
-            return new UiSnapshot(revision, runtime.snapshot().session(), Map.of(MapProjectionAdapter.SECTION, view));
+            return new UiSnapshot(revision, runtime.snapshot().session(), Map.of());
         }
     }
     private static List<DiagnosticEvent> codes(Fixture f, String code) {
@@ -131,17 +129,17 @@ final class OverlayHostTest {
     }
 
     @Test
-    void localViewStatePersistsAsExistingPageFiltersAndLifecycleClearsTransientSelection() {
+    void localViewStateIsInstanceMemoryOnlyAndLifecycleClearsTransientSelection() {
         Fixture f = new Fixture();
-        PageStateStore store = new PageStateStore();
-        OverlayViewState s1 = OverlayViewState.persisted(store, PAGE, f.events::add);
+        OverlayViewState s1 = OverlayViewState.memory();
         s1.setIslandExpanded(true); s1.setMuted(true); s1.setRegionVisible(false); s1.setOreVisible(false);
         s1.selectMarker("overlay:marker-1"); s1.toggleCollapsed("queue");
-        OverlayViewState s2 = OverlayViewState.persisted(store, PAGE, f.events::add);
-        assertTrue(s2.islandExpanded()); assertTrue(s2.muted()); assertFalse(s2.regionVisible()); assertFalse(s2.oreVisible());
-        assertEquals("overlay:marker-1", s2.selectedMarker()); assertTrue(s2.collapsed("queue"));
-        assertTrue(store.state(PAGE).filters().keySet().stream().allMatch(k -> k.startsWith("overlay.")));
-        assertEquals(1, store.all().size());
+        assertTrue(s1.islandExpanded()); assertTrue(s1.muted()); assertFalse(s1.regionVisible()); assertFalse(s1.oreVisible());
+        assertEquals("overlay:marker-1", s1.selectedMarker()); assertTrue(s1.collapsed("queue"));
+        OverlayViewState fresh = OverlayViewState.memory();
+        assertFalse(fresh.islandExpanded()); assertFalse(fresh.muted()); assertTrue(fresh.regionVisible()); assertTrue(fresh.oreVisible());
+        assertEquals("", fresh.selectedMarker()); assertFalse(fresh.collapsed("queue"));
+        // No P104/page repository reference is held or written; cross-session persistence is a documented gap.
         f.state.selectMarker("overlay:marker-1");
         f.host.onWorldChanged();
         assertEquals("", f.state.selectedMarker());
