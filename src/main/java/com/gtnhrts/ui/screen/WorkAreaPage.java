@@ -12,6 +12,7 @@ import com.gtnhrts.production.lines.ProductionLine;
 import com.gtnhrts.production.execution.TaskManager;
 import com.gtnhrts.production.recipe.ItemKey;
 import com.gtnhrts.production.recipe.ItemKeyAdapter;
+import com.gtnhrts.production.recipe.StationDiagnostics;
 import com.gtnhrts.world.PassiveBlacklistStore.Region;
 import com.cleanroommc.modularui.api.widget.IWidget;
 import com.cleanroommc.modularui.widgets.layout.Flow;
@@ -417,18 +418,13 @@ final class WorkAreaPage {
     private void beginPick(UnifiedBindDraft draft) { startUnifiedBinding.accept(draft); }
 
     private void newLineMenu() {
-        popup(zhEn("选择生产设备或区域", "Choose a device or area"), List.of(
-                action(zhEn("选择机器", "Pick a machine"), () -> beginPick(UnifiedBindDraft.select(
-                        UnifiedBindDraft.Context.MACHINES, UnifiedBindDraft.Mode.SELECT, zhEn("选择一台机器", "Pick one machine"), points -> {
-                    var st = points.size() == 1 ? StationRegistry.get().discoveredAt(points.get(0)) : null;
-                    if (!canConfigure(st)) return UiActionResult.fail(zhEn("选择已识别的 GT 机器或熔炉", "Pick a GT machine or furnace"));
-                    editor.openMachine(st, proxyByMachine.get(st.pos));
-                    return UiActionResult.ok("");
-                }))),
-                action(zhEn("选择输出箱或储罐", "Pick an output or tank"), () -> editor.startAtOutput(null)),
+        popup(zhEn("新建产线", "New line"), List.of(
+                action(zhEn("原版熔炉、GT 单方块或多方块控制器", "Vanilla furnace or GT machine / controller"), editor::selectMachine),
+                action(zhEn("其他设备 · 自定义进出料和配方", "Other machines · Custom ports and recipe"), editor::startCustom),
+                action(zhEn("持续生产 · 选择输出箱或储罐", "Continuous output · Chest or tank"), () -> editor.startAtOutput(null)),
                 action(zhEn("框选生产区域", "Select production area"), editor::startArea),
                 action(zhEn("修正多台控制器的仓室", "Adjust linked controllers"), () -> beginPick(UnifiedBindDraft.multiblock())),
-                action(zhEn("查看多方块控制器", "Review controllers"), () -> openPorts(null))));
+                action(zhEn("重新识别控制器或指定仓室", "Recheck controller or assign ports"), () -> openPorts(null))));
     }
 
     private void batchMenu() {
@@ -696,6 +692,12 @@ final class WorkAreaPage {
             if (feet != null) portRows.sort(java.util.Comparator.comparingDouble(p -> p.distSq(feet)));
             return;
         }
+        var feet = RtsUiApi.world().getPlayerFeet();
+        var fresh = StationRegistry.get().reinspectMachine(world, pos, feet);
+        if (fresh != null && fresh.blast != null) {
+            String reason = StationDiagnostics.restriction(fresh, rules, feet);
+            changed(reason.isEmpty() ? fresh.blast.description() : reason);
+        }
         choices = GtMachineInspector.portChoices(world, pos);
         openedBinding = rules.binding(pos);
         MultiblockBinding saved = editor.binding(pos);
@@ -703,9 +705,8 @@ final class WorkAreaPage {
             selectedPorts.putAll(saved.ports());
             overrides.addAll(saved.overrides());
         }
-        WorldStation detected = StationRegistry.get().discoveredAt(pos);
-        if (detected != null && choices != null) {
-            for (var group : List.of(detected.inputBuses, detected.outputBuses, detected.inputHatches, detected.outputHatches))
+        if (fresh != null && choices != null) {
+            for (var group : List.of(fresh.inputBuses, fresh.outputBuses, fresh.inputHatches, fresh.outputHatches))
                 for (var port : group) {
                     var type = choices.ports().get(port);
                     if (type != null && !overrides.contains(type.kind())) selectedPorts.put(port, type);
@@ -1038,6 +1039,7 @@ final class WorkAreaPage {
                 : zhEn("已手动调整", "Adjusted"), Style.TEXT, inThisWorld(() -> openPorts(station.pos)));
         var details = new ArrayList<Info>();
         if (multi) {
+            if (station.blast != null) furnaceDetails(details, station);
             portGroup(details, zhEn("物品输入总线", "Item inputs"), station.inputBuses);
             portGroup(details, zhEn("物品输出总线", "Item outputs"), station.outputBuses);
             portGroup(details, zhEn("流体输入仓", "Fluid inputs"), station.inputHatches);
@@ -1070,6 +1072,30 @@ final class WorkAreaPage {
                 if (over) k.tooltip(info.name + " · " + info.value);
             }, action == null ? null : mouse -> { if (mouse == 0) action.run(); });
         });
+    }
+
+    private void furnaceDetails(List<Info> details, WorldStation st) {
+        var report = st.blast;
+        String restriction = StationDiagnostics.restriction(st, rules, RtsUiApi.world().getPlayerFeet());
+        details.add(new Info(zhEn("重新识别", "Recheck"), report.description(), () -> {
+            var feet = RtsUiApi.world().getPlayerFeet();
+            var fresh = StationRegistry.get().reinspectMachine(Minecraft.getMinecraft().theWorld, st.pos, feet);
+            if (fresh == null || fresh.blast == null) {
+                changed(zhEn("控制器已更换或不在范围内", "Controller changed or out of range"));
+                return;
+            }
+            String reason = StationDiagnostics.restriction(fresh, rules, feet);
+            changed(reason.isEmpty() ? fresh.blast.description() : reason);
+        }));
+        if (!restriction.isEmpty() && !restriction.equals(report.description()))
+            details.add(new Info(zhEn("使用权限", "Access"), restriction, null));
+        details.add(new Info(zhEn("线圈", "Coil"), report.baseHeat() > 0
+                ? report.coil() + " · T" + report.coilTier() : zhEn("未知", "Unknown"), null));
+        details.add(new Info(zhEn("基础炉温", "Base heat"), StationDiagnostics.heat(report.baseHeat()), null));
+        details.add(new Info(zhEn("供电等级", "Power tier"), report.voltage() > 0
+                ? StationDiagnostics.tier(st.tier) : zhEn("未知", "Unknown"), null));
+        details.add(new Info(report.measured() ? zhEn("有效炉温", "Effective heat") : zhEn("推算炉温", "Calculated heat"),
+                StationDiagnostics.heat(st.heatCapacity), null));
     }
 
     private record Info(String name, String value, Runnable choose) {}
@@ -1203,6 +1229,7 @@ final class WorkAreaPage {
         var proxy = proxyByMachine.get(pos);
         String state = accessLabel(row);
         if (removed) state = zhEn("已移除", "Removed");
+        else if (station.inspectionFailed()) state = station.blast.description();
         else if (row.available()) {
             if (!box && station.isUnderpowered()) state = zhEn("等待供能", "Needs power");
             else if (proxy != null) state = formatExternalIoBrief(proxy);

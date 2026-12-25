@@ -37,6 +37,17 @@ import java.util.Set;
 import java.util.function.BiFunction;
 
 final class GtRecipeReader {
+    /** EBF.validateRecipe 比较 mSpecialValue。砖高炉的特殊值不是工业高炉温度。 */
+    static int requiredHeat(String map, GTRecipe recipe) {
+        if ("gt.recipe.blastfurnace".equals(map) && recipe.mSpecialValue > 0) return recipe.mSpecialValue;
+        try {
+            Integer heat = recipe.getMetadataOrDefault(GTRecipeConstants.COIL_HEAT, 0);
+            return heat == null ? 0 : Math.max(0, heat);
+        } catch (RuntimeException | LinkageError ignored) {
+            return 0;
+        }
+    }
+
     private GtRecipeReader() {}
 
     // GTNH 2.9.0 的物品装罐和流体灌装共用 RecipeMaps.cannerRecipes。
@@ -734,15 +745,7 @@ final class GtRecipeReader {
                 }
             }
 
-            int reqHeat = 0;
-            try {
-                Integer h = r.getMetadataOrDefault(GTRecipeConstants.COIL_HEAT, 0);
-                if (h != null && h > 0) {
-                    reqHeat = h;
-                } else if (entry.recipeMapName.contains("blastfurnace") && r.mSpecialValue > 0) {
-                    reqHeat = r.mSpecialValue;
-                }
-            } catch (Throwable ignored) {}
+            int reqHeat = requiredHeat(entry.recipeMapName, r);
 
             boolean reqCleanroom = false;
             boolean isRecycle = false;

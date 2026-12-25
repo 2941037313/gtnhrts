@@ -386,7 +386,7 @@ public final class StationRegistry {
      * 只读已有记录，不扫描世界、不改库存。生产仍须用 getPlanningStations 核对权限和水量。
      */
     public List<WorldStation> getDiscoveredStationsForManagement(BlockPos3 feet) {
-        return discoveredStations(feet, true);
+        return discoveredStations(feet, true).stream().map(StationRegistry::withLineSetup).toList();
     }
 
     /** Filter before sorting. Planning and diagnostics still see every usable bucket-fill location. */
@@ -465,22 +465,33 @@ public final class StationRegistry {
 
     /** 工作区和规划器共用主线程补扫，处理服务器稍后同步的主机和仓室。 */
     public void refreshSyncedMachines(World world, BlockPos3 feet) {
-        if (world != null && feet != null && !ClientWarmupManager.get().isStationScanPending()
-                && (lastMachineCheckNanos == 0 || System.nanoTime() - lastMachineCheckNanos >= 1_000_000_000L)) {
-            refreshLoadedMachines(world, feet, true);
-        }
+        refreshSyncedMachines(world, feet, false);
     }
 
-    /** 主线程创建合成快照时剔除已卸载、失效或放不出一桶水的旧记录，不改动实际的仓库登记。 */
+    private void refreshSyncedMachines(World world, BlockPos3 feet, boolean planning) {
+        if (world == null || feet == null || world.provider == null || world.provider.dimensionId != lastDimension) return;
+        boolean due = !ClientWarmupManager.get().isStationScanPending()
+                && (lastMachineCheckNanos == 0 || System.nanoTime() - lastMachineCheckNanos >= 1_000_000_000L);
+        // 加载列表不包含刚卸载或已拆除的主机。按旧坐标核对，避免保留拆改前的仓室、供电或炉温。
+        if (due || planning) {
+            var furnaces = allDiscoveredStations.values().stream().filter(st -> st.blast != null).toList();
+            for (var furnace : furnaces) reinspectMachine(world, furnace.pos, feet);
+        }
+        if (due) refreshLoadedMachines(world, feet, true);
+    }
+
+    /** 主线程创建合成快照时剔除已卸载、失效或放不出一桶水的旧记录。 */
     public List<WorldStation> getPlanningStations(World world, BlockPos3 feet) {
-        refreshSyncedMachines(world, feet);
+        refreshSyncedMachines(world, feet, true);
         Minecraft mc = world == null ? null : Minecraft.getMinecraft();
         if (mc != null && mc.theWorld == world) refreshWireless(mc.thePlayer, feet);
         List<WorldStation> snapshot = getStationsSortedByDistance(feet);
         if (world == null || feet == null) return snapshot;
         for (java.util.ListIterator<WorldStation> it = snapshot.listIterator(); it.hasNext();) {
             WorldStation station = it.next();
-            if (station.type == StationType.GT_MULTIBLOCK && !GtMachineInspector.bindingLive(world, station.pos)) {
+            if (station.type == StationType.GT_MULTIBLOCK && (!GtMachineInspector.bindingLive(world, station.pos)
+                    || Boolean.FALSE.equals(GtMachineInspector.confirmedStructure(world, station.pos,
+                            System.nanoTime() - 5_000_000_000L)))) {
                 it.remove();
                 continue;
             }
@@ -583,15 +594,17 @@ public final class StationRegistry {
     private static int addPermittedViews(StorageAccessConfig access, WorldStation station,
                                          BlockPos3 feet, List<WorldStation> result) {
         if (!access.isPublicStationPermitted(station, feet)) return 0;
-        if (result != null) {
-            var line = station.type == StationType.GT_SINGLEBLOCK || station.type == StationType.GT_MULTIBLOCK
-                    || station.type == StationType.VANILLA_FURNACE ? ProductionLineStore.get().machineLine(station.pos) : null;
-            result.add(line == null ? station : station.withSetup(line.setup));
-        }
+        if (result != null) result.add(withLineSetup(station));
         WorldStation grid = station.craftingView();
         if (grid == null || !access.isPublicStationPermitted(grid, feet)) return 1;
         if (result != null) result.add(grid);
         return 2;
+    }
+
+    private static WorldStation withLineSetup(WorldStation station) {
+        var line = station.type == StationType.GT_SINGLEBLOCK || station.type == StationType.GT_MULTIBLOCK
+                || station.type == StationType.VANILLA_FURNACE ? ProductionLineStore.get().machineLine(station.pos) : null;
+        return line == null ? station : station.withSetup(line.setup);
     }
 
     /** 只读客户端已经加载的实体，不遍历白名单框中的空气，也不向服务器请求区块。 */
@@ -607,9 +620,11 @@ public final class StationRegistry {
             if (id < 0) continue;
             BlockPos3 pos = new BlockPos3(te.xCoord, te.yCoord, te.zCoord);
             WorldStation current = allDiscoveredStations.get(pos);
-            if ((!requiresMachineCheck(current, id) && (afterScan || current.type != StationType.GT_MULTIBLOCK)) || !access.scanMachineAt(pos, pos.distSq(feet), radiusSq)
+            if (afterScan && current != null && current.blast != null) continue;
+            if ((!requiresMachineCheck(current, id) && (afterScan || current.type != StationType.GT_MULTIBLOCK))
+                    || !access.scanMachineAt(pos, pos.distSq(feet), radiusSq)
                     || !world.blockExists(pos.x, pos.y, pos.z) || world.getTileEntity(pos.x, pos.y, pos.z) != te) continue;
-            if (GtMachineInspector.isProcessController(te)) {
+            if (GtMachineInspector.isProcessController(te) && !GtMachineInspector.isBlastController(te)) {
                 controllers.add(te);
                 continue;
             }
@@ -628,15 +643,13 @@ public final class StationRegistry {
     /** 未通过整机识别的高炉只作诊断，不能写入可用站点。 */
     public BlockPos3 pendingBlastController(World world, BlockPos3 feet) {
         if (world == null || feet == null || world.provider == null || world.provider.dimensionId != lastDimension) return null;
-        int radiusSq = StorageAccessConfig.get().stationRadius() * StorageAccessConfig.get().stationRadius();
-        StorageAccessConfig access = StorageAccessConfig.get();
         BlockPos3 nearest = null;
         for (Object entry : world.loadedTileEntityList) {
             if (!(entry instanceof TileEntity te) || te.isInvalid() || te.getWorldObj() != world
                     || !GtMachineInspector.isBlastController(te)) continue;
             BlockPos3 pos = new BlockPos3(te.xCoord, te.yCoord, te.zCoord);
             double distance = pos.distSq(feet);
-            if ((nearest == null || distance < nearest.distSq(feet)) && access.scanMachineAt(pos, distance, radiusSq)
+            if ((nearest == null || distance < nearest.distSq(feet))
                     && world.blockExists(pos.x, pos.y, pos.z) && world.getTileEntity(pos.x, pos.y, pos.z) == te) {
                 nearest = pos;
             }
@@ -645,7 +658,7 @@ public final class StationRegistry {
     }
 
     static boolean requiresMachineCheck(WorldStation current, int id) {
-        if (current == null || current.metaTileId != id) return true;
+        if (current == null || current.metaTileId != id || current.blast != null) return true;
         if (current.type == StationType.GT_SINGLEBLOCK) return false;
         if (current.type != StationType.GT_MULTIBLOCK) return true;
         // 工业高炉最先同步的可能只有气体仓，等物品总线同步后再核对主机能力。
@@ -655,26 +668,63 @@ public final class StationRegistry {
     }
 
     public void refreshController(World world, BlockPos3 pos, BlockPos3 feet) {
-        if (world == null || feet == null || !world.blockExists(pos.x, pos.y, pos.z)) return;
-        TileEntity tile = world.getTileEntity(pos.x, pos.y, pos.z);
-        int range = StorageAccessConfig.get().stationRadius();
-        if (GtMachineInspector.isProcessController(tile) && StorageAccessConfig.get().scanMachineAt(pos, pos.distSq(feet), range * range))
-            refreshMachine(world, tile, pos, feet, true);
+        reinspectMachine(world, pos, feet);
     }
 
-    private void refreshMachine(World world, TileEntity te, BlockPos3 pos, BlockPos3 feet, boolean afterScan) {
-        WorldStation machine = GtMachineInspector.inspectTileEntity(world, te, pos);
-        if (machine == null || (machine.type != StationType.GT_SINGLEBLOCK && machine.type != StationType.GT_MULTIBLOCK)) return;
-        if (afterScan && GtMachineInspector.isSteamMachineUnderpowered(machine, lastPowerBudget)) {
+    /** 点选和重扫共用。只刷新本坐标，既不改白名单也不把未加载的旧记录当成真机。 */
+    public WorldStation reinspectMachine(World world, BlockPos3 pos, BlockPos3 feet) {
+        if (world == null || feet == null || pos == null || world.provider == null
+                || world.provider.dimensionId != lastDimension) return null;
+        boolean loaded = world.blockExists(pos.x, pos.y, pos.z);
+        TileEntity tile = loaded ? world.getTileEntity(pos.x, pos.y, pos.z) : null;
+        var previous = discoveredAt(pos);
+        if (previous != null && previous.blast != null && (!loaded || tile == null || tile.isInvalid()
+                || GtMachineInspector.isPendingMachine(tile))) {
+            if (!loaded || GtMachineInspector.isMachineBlock(world, pos)) {
+                var pending = BlastFurnaceScan.unavailable(previous, loaded
+                        ? BlastFurnaceScan.Issue.UNSYNCED : BlastFurnaceScan.Issue.UNLOADED);
+                return updateMachine(pending, tile, pos, feet, true);
+            }
+        }
+        if (tile == null || tile.isInvalid()) return updateMachine(null, tile, pos, feet, true);
+        int range = StorageAccessConfig.get().stationRadius();
+        if (!StorageAccessConfig.get().scanMachineAt(pos, pos.distSq(feet), range * range)) {
+            if (previous != null && previous.blast != null)
+                return updateMachine(BlastFurnaceScan.unavailable(previous, BlastFurnaceScan.Issue.OUT_OF_RANGE),
+                        tile, pos, feet, true);
+            return null;
+        }
+        return refreshMachine(world, tile, pos, feet, true);
+    }
+
+    private WorldStation refreshMachine(World world, TileEntity te, BlockPos3 pos, BlockPos3 feet, boolean afterScan) {
+        WorldStation machine = te instanceof TileEntityFurnace ? WorldStation.vanillaFurnace(pos)
+                : GtMachineInspector.inspectTileEntity(world, te, pos);
+        return updateMachine(machine, te, pos, feet, afterScan);
+    }
+
+    WorldStation updateMachine(WorldStation machine, TileEntity te, BlockPos3 pos, BlockPos3 feet, boolean afterScan) {
+        WorldStation previous = discoveredAt(pos);
+        if (machine == null) {
+            if (previous != null && (previous.type == StationType.GT_MULTIBLOCK
+                    || previous.type == StationType.GT_SINGLEBLOCK || previous.type == StationType.VANILLA_FURNACE)) {
+                allDiscoveredStations.remove(pos);
+                stations.remove(pos);
+                bumpStorageRevision();
+            }
+            return null;
+        }
+        if (afterScan && (machine.isBronzeSteam() || machine.isHighPressureSteam())
+                && GtMachineInspector.isSteamMachineUnderpowered(machine, lastPowerBudget)) {
             machine = machine.withExtraTag("gt:underpowered");
         }
-        WorldStation previous = allDiscoveredStations.get(pos);
         if (afterScan && previous != null) {
             if (previous.insideCleanroom && previous.metaTileId == machine.metaTileId) machine = machine.withCleanroom(true);
-            if (previous.planningProperties().equals(machine.planningProperties())) return;
+            if (previous.planningProperties().equals(machine.planningProperties())) return previous;
         }
         registerScannedTile(machine, te, feet);
         if (afterScan) bumpStorageRevision();
+        return machine;
     }
 
     void registerScannedTile(WorldStation station, TileEntity te, BlockPos3 feet) {

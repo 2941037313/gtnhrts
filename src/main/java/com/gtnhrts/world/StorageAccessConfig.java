@@ -1123,6 +1123,22 @@ public final class StorageAccessConfig {
         return stationAccess(st, playerFeet) == Access.ALLOWED;
     }
 
+    public synchronized Access portAccess(WorldStation st, BlockPos3 pos) {
+        Access veto = machineVeto(pos, st.pos);
+        if (veto != Access.ALLOWED) return veto;
+        return st.type == StationType.GT_MULTIBLOCK && ownedByOther(st.pos, pos) ? Access.ATTACHMENT : Access.ALLOWED;
+    }
+
+    public synchronized BlockPos3 restrictedPort(WorldStation st) {
+        BlockPos3 maintenance = st.getMaintenanceHatchPos();
+        if (maintenance != null && machineVeto(maintenance, st.pos) != Access.ALLOWED) return maintenance;
+        if (st.inputBuses.isEmpty() && st.outputBuses.isEmpty() && st.inputHatches.isEmpty() && st.outputHatches.isEmpty())
+            return null;
+        for (var ports : List.of(st.inputBuses, st.outputBuses, st.inputHatches, st.outputHatches))
+            for (BlockPos3 p : ports) if (portAccess(st, p) != Access.ALLOWED) return p;
+        return null;
+    }
+
     /** 管理页和规划器共用此判定，避免一边显示可用，另一边拒绝。 */
     public synchronized Access stationAccess(WorldStation st, BlockPos3 feet) {
         if (st == null || st.pos == null) return Access.UNKNOWN;
@@ -1142,18 +1158,15 @@ public final class StorageAccessConfig {
             }
             return Access.LINE;
         }
+        Access result = machineAccess(st.pos, feet);
+        if (result != Access.ALLOWED) return result;
+        if (st.inspectionFailed()) return Access.UNKNOWN;
         if (st.type == StationType.GT_MULTIBLOCK) {
             MultiblockBinding binding = bindings.get(st.pos);
             if (binding == null ? st.extraMachineIds.stream().anyMatch(id -> id.startsWith(MultiblockBinding.TAG))
                     : st.metaTileId != binding.controllerId() || !st.extraMachineIds.contains(MultiblockBinding.TAG + binding.encode()))
                 return Access.ATTACHMENT;
-            if (!portOwners.isEmpty()) {
-                for (List<BlockPos3> ports : List.of(st.inputBuses, st.outputBuses, st.inputHatches, st.outputHatches))
-                    for (BlockPos3 p : ports) if (ownedByOther(st.pos, p)) return Access.ATTACHMENT;
-            }
         }
-        Access result = machineAccess(st.pos, feet);
-        if (result != Access.ALLOWED) return result;
         if (isolatedTestFile == null) {
             ProductionLine proxy = ProductionLineStore.get().findSingleMachineProxy(st.pos);
             if (proxy != null && !isLinePermitted(proxy)) return Access.LINE;
@@ -1166,12 +1179,7 @@ public final class StorageAccessConfig {
             if (controller != null && machineVeto(controller) != Access.ALLOWED) return Access.ATTACHMENT;
             if (machineVeto(faucet != null ? faucet : st.pos.up()) != Access.ALLOWED) return Access.ATTACHMENT;
         }
-        BlockPos3 maintenance = st.getMaintenanceHatchPos();
-        if (maintenance != null && machineVeto(maintenance, st.pos) != Access.ALLOWED) return Access.ATTACHMENT;
-        for (BlockPos3 p : st.inputBuses) if (machineVeto(p, st.pos) != Access.ALLOWED) return Access.ATTACHMENT;
-        for (BlockPos3 p : st.outputBuses) if (machineVeto(p, st.pos) != Access.ALLOWED) return Access.ATTACHMENT;
-        for (BlockPos3 p : st.inputHatches) if (machineVeto(p, st.pos) != Access.ALLOWED) return Access.ATTACHMENT;
-        for (BlockPos3 p : st.outputHatches) if (machineVeto(p, st.pos) != Access.ALLOWED) return Access.ATTACHMENT;
+        if (restrictedPort(st) != null) return Access.ATTACHMENT;
         return Access.ALLOWED;
     }
 
