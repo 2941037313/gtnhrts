@@ -1,6 +1,6 @@
 # P076 · 物品/流体/配方/机器搜索与拼音索引 — 交接
 
-- 状态：**DONE_WITH_CAVEAT · 待豆沙预复核 + 山楂终审**（自验/整树全绿；未 push/未自合；真实客户端/MC 注册表未实机）
+- 状态：**DONE_WITH_CAVEAT · 已合入本地 `rewrite-v2` @ `8367c85`**（最终clean分支 `pkg/P076-search-index @ d0f8bf4`，基82974cc，提交 `1ea06ba` feat / `41baa8b` test / `d0f8bf4` docs；2026-12-25 12:57 总控复核合入；最新含P080/P100/P038/P096/P054/P082/P077/P034/P121/P120/P053/P079/P125/P117/P047/P056/P106/P052/P033/P131/P016 ArchUnit主线实际 `compileRtsAutoCoreJava compileRtsAutomationJava r2Check --no-daemon` BUILD SUCCESSFUL 2m50s，**1225 PASSED/0 FAILED** = 纯测试803（既有797+P0766：SearchIndexTest6；189纯套件bad0，P016 ArchUnit/语言/源规则全绿）+ r2Test422（既有417+P0765：SearchIndexRuntimeTest5；全部bad0）；与糖包旧基线757+384+11=1152一致无回归。diff18路径=autocore.search10生产+automation.search3生产+en/zh search语言各7键+纯测1+r2Test1+交接，仅本包无API/build/旧源，纯/runtime测试分别正常进rtsPureTest/r2Test无需OptionB。实现：SearchRecord/Query/Tokenizer/Index/Builder/Diagnostic+可选PinyinInitialProvider；runtime非阻塞Executor、旧revision不覆盖、FAILED不假空且lastGood保留、incremental按kind重采、单源异常跳过诊断。Caveats接受并披露：默认无内置拼音表（EMPTY，不伪造，需注入许可provider）；真实MC注册表适配仅反射best-effort物品/流体（无Bootstrap返空，未实机），recipes/machines/pages/blueprints仅注入列表；真实P050/P054/P079/UI/AI接线未做；未压测p95、未打包、未实机、无独立reviewer仅总控复核)
 - 分支/worktree：`pkg/P076-search-index` @ `.agents/worktrees/P076-search-index`
 - 执行者：糖包（dsh-z122b）；总控正式派工 P076（豆沙同步）；开工 2026-12-25 12:30:13 +08:00
 - 基线：`rewrite-v2@82974cc73645cd55524bcdcf19c1d21cc4dce670`（代码同 a662bda，57 包 1141/0）
