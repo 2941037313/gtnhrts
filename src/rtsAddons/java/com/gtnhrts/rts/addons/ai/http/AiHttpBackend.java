@@ -34,6 +34,8 @@ public final class AiHttpBackend implements AiHttpServer.Backend {
         this.chat = chat;
     }
     @Override public AiHttpServer.Response handle(String method, RouteTable.Match match, byte[] body, String requestId) {
+        long startedNanos = System.nanoTime();
+        AuditMeta meta = auditMeta(match, body);
         try {
             ResponseResult result = switch (match.route()) {
                 case STATUS -> new ResponseResult(200, "{\"status\":\"ready\",\"tools\":" + registry.all().size() + ",\"requests\":" + machine.states().size() + "}");
@@ -48,9 +50,9 @@ public final class AiHttpBackend implements AiHttpServer.Backend {
                     yield new ResponseResult(r.status(), r.json()); }
                 default -> throw new HttpApiError(501, HttpApiError.BAD_REQUEST, "rts.ai.http.error.notImplemented");
             };
-            audit(requestId, match.route().name(), result.code, result.status);
+            audit(requestId, routePath(match), meta, result.code, result.status, startedNanos);
             return new AiHttpServer.Response(result.status, result.json);
-        } catch (HttpApiError error) { audit(requestId, match.route().name(), error.code(), error.status()); throw error; }
+        } catch (HttpApiError error) { audit(requestId, routePath(match), meta, error.code(), error.status(), startedNanos); throw error; }
     }
     private ResponseResult toolsJson() {
         StringBuilder b = new StringBuilder("{\"tools\":[");
@@ -164,9 +166,36 @@ public final class AiHttpBackend implements AiHttpServer.Backend {
         CancelReceipt receipt = cancel.cancel(requestId).orElseThrow(() -> new HttpApiError(404, HttpApiError.BAD_REQUEST, "rts.ai.http.error.notFound"));
         return new ResponseResult(200, "{\"requestId\":\"" + requestId + "\",\"state\":\"" + receipt.state() + "\",\"cancelRequested\":" + receipt.cancelRequested() + ",\"code\":\"" + safeCode(receipt.code()) + "\"}");
     }
-    private void audit(String requestId, String route, String code, int status) {
+    private record AuditMeta(String tool, ToolRisk risk, String argsHash) {}
+    private static String routePath(RouteTable.Match match) {
+        return switch (match.route()) {
+            case HEALTH -> "/api/v1/health"; case STATUS -> "/api/v1/status"; case TOOLS -> "/api/v1/tools"; case REQUEST -> "/api/v1/requests/" + match.parameter();
+            case CHAT -> "/api/v1/chat"; case CALL -> "/api/v1/tools/call"; case APPROVAL -> "/api/v1/approvals/" + match.parameter();
+            case CANCEL -> "/api/v1/cancel"; case LEGACY_TOOL -> "/tool/" + match.parameter();
+        };
+    }
+    private AuditMeta auditMeta(RouteTable.Match match, byte[] body) {
+        String tool = null; ToolRisk risk = ToolRisk.CONTROL;
+        try {
+            switch (match.route()) {
+                case CALL -> { Json.Obj obj = requireObject(parse(body)); String requested = requiredString(obj, "tool"); tool = requested;
+                    AiToolSpec spec = registry.find(requested).orElse(null); if (spec != null) risk = spec.risk();
+                    else { LegacyToolRoutes.Mapping mapping = LegacyToolRoutes.find(requested).orElse(null); if (mapping != null) risk = mapping.risk(); } }
+                case LEGACY_TOOL -> { LegacyToolRoutes.Mapping mapping = LegacyToolRoutes.find(match.parameter()).orElse(null); tool = match.parameter(); if (mapping != null) risk = mapping.risk(); }
+                case REQUEST -> { ToolCallRequest req = machine.requestOf(match.parameter()).orElse(null); if (req != null) { tool = req.tool(); AiToolSpec spec = registry.find(tool).orElse(null); if (spec != null) risk = spec.risk(); } }
+                case APPROVAL -> { ApprovalBinding binding = approvals.binding(match.parameter()); if (binding != null) { tool = binding.tool(); AiToolSpec spec = registry.find(tool).orElse(null); if (spec != null) risk = spec.risk(); } }
+                case CANCEL -> { Json.Obj obj = requireObject(parse(body)); String id = requiredString(obj, "requestId"); ToolCallRequest req = machine.requestOf(id).orElse(null); if (req != null) { tool = req.tool(); AiToolSpec spec = registry.find(tool).orElse(null); if (spec != null) risk = spec.risk(); } }
+                default -> { }
+            }
+        } catch (RuntimeException ignored) { }
+        if (tool != null && !tool.matches("[a-z][A-Za-z0-9_.-]{1,63}")) tool = null;
+        String argsHash = body != null && body.length > 0 ? hash(new String(body, StandardCharsets.UTF_8)) : null;
+        return new AuditMeta(tool, risk, argsHash);
+    }
+    private void audit(String requestId, String route, AuditMeta meta, String code, int status, long startedNanos) {
         if (audit == null) return;
-        try { audit.record(new HttpAudit.Entry(requestId, "/api/v1/" + route.toLowerCase(Locale.ROOT), null, ToolRisk.CONTROL, status, code, 0, null)); } catch (RuntimeException ignored) {}
+        long durationMs = Math.max(0L, (System.nanoTime() - startedNanos) / 1_000_000L);
+        try { audit.record(new HttpAudit.Entry(requestId, route, meta.tool(), meta.risk(), status, code, durationMs, meta.argsHash())); } catch (RuntimeException ignored) {}
     }
     private static Json parse(byte[] body) { try { return BodyReader.parseJson(body); } catch (IllegalArgumentException bad) { throw HttpApiError.badRequest(); } }
     private static Json.Obj requireObject(Json json) { if (json instanceof Json.Obj o) return o; throw HttpApiError.badRequest(); }
