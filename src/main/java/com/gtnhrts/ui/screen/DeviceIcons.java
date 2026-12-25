@@ -1,0 +1,82 @@
+package com.gtnhrts.ui.screen;
+
+import com.gtnhrts.compat.StorageDrawerBridge;
+import com.gtnhrts.compat.UnifiedStorageBridge;
+import com.gtnhrts.production.recipe.ItemKey;
+import com.gtnhrts.production.recipe.ItemKeyAdapter;
+import com.gtnhrts.ui.screen.DeviceCatalog.Category;
+import com.gtnhrts.world.BlockPos3;
+import com.gtnhrts.world.StationType;
+import com.gtnhrts.world.WorldStation;
+import gregtech.api.interfaces.tileentity.IGregTechTileEntity;
+import net.minecraft.block.Block;
+import net.minecraft.client.Minecraft;
+import net.minecraft.item.Item;
+import net.minecraft.item.ItemStack;
+import net.minecraft.tileentity.TileEntity;
+import net.minecraft.world.World;
+
+import java.util.Locale;
+
+/** Use the same model for the overview, workspace grid, details and production lines. */
+final class DeviceIcons {
+    private static final String GT_MACHINES = "gregtech:gt.blockmachines";
+
+    static Category category(WorldStation station, World world, BlockPos3 partner, BlockPos3 network) {
+        if (station.type != StationType.STORAGE) return Category.machine(station);
+        BlockPos3 pos = station.pos;
+        if (network != null || WorldStation.AE2_WIRELESS_POS.equals(pos)
+                || station.extraMachineIds.contains("ae2:crafting_terminal")) return Category.ME;
+        if (partner != null) return Category.CHEST;
+        TileEntity tile = world == null || !world.blockExists(pos.x, pos.y, pos.z)
+                ? null : world.getTileEntity(pos.x, pos.y, pos.z);
+        if (UnifiedStorageBridge.isAe2TerminalOrChest(tile)) return Category.ME;
+        if (StorageDrawerBridge.isStorageDrawer(tile)) return Category.DRAWER;
+        if (UnifiedStorageBridge.isStandaloneFluidTank(tile) || UnifiedStorageBridge.isGtDigitalTank(tile)
+                || station.extraMachineIds.contains("gtnhrts:water_source")) return Category.TANK;
+        if (UnifiedStorageBridge.isGtDigitalChest(tile)) return Category.CHEST;
+        if (UnifiedStorageBridge.isJabbaBarrel(tile)) return Category.BARREL;
+        String type = (tile == null ? station.displayName : tile.getClass().getSimpleName()).toLowerCase(Locale.ROOT);
+        if (type.contains("drawer") || type.contains("抽屉")) return Category.DRAWER;
+        if (type.contains("barrel") || type.contains("木桶")) return Category.BARREL;
+        if (type.contains("tank") || type.contains("储罐") || type.contains("量子缸") || type.contains("超级缸"))
+            return Category.TANK;
+        if (type.contains("ae2") || type.startsWith("me ")) return Category.ME;
+        if (type.contains("chest") || type.contains("crate") || type.contains("箱")) return Category.CHEST;
+        return Category.STORAGE;
+    }
+
+    static ItemStack icon(WorldStation station) {
+        if (station == null || station.naturalWater) return null;
+        Minecraft mc = Minecraft.getMinecraft();
+        var pos = station.pos;
+        if (WorldStation.AE2_WIRELESS_POS.equals(pos))
+            return mc == null || mc.thePlayer == null ? null : UnifiedStorageBridge.findLinkedWirelessTerminalStack(mc.thePlayer);
+        if (WorldStation.isVirtualBackpackPos(pos)) return null;
+        var world = mc == null ? null : mc.theWorld;
+        if (world == null || !world.blockExists(pos.x, pos.y, pos.z))
+            return ItemKeyAdapter.toStack(gtKey(-1, station.metaTileId));
+        var block = world.getBlock(pos.x, pos.y, pos.z);
+        int model = gtModel(world.getTileEntity(pos.x, pos.y, pos.z));
+        if (model > 0 || GT_MACHINES.equals(Block.blockRegistry.getNameForObject(block))) {
+            // GT block metadata describes the casing. A digital tank is a STORAGE with no recipe-machine ID.
+            return ItemKeyAdapter.toStack(gtKey(model, station.metaTileId));
+        }
+        var item = Item.getItemFromBlock(block);
+        return item == null ? null : new ItemStack(item, 1, world.getBlockMetadata(pos.x, pos.y, pos.z));
+    }
+
+    private static int gtModel(TileEntity tile) {
+        try {
+            if (tile instanceof IGregTechTileEntity gt && !tile.isInvalid()) return gt.getMetaTileID();
+        } catch (LinkageError | RuntimeException ignored) {}
+        return -1;
+    }
+
+    static ItemKey gtKey(int liveId, int scannedId) {
+        int id = liveId > 0 ? liveId : scannedId;
+        return id > 0 ? ItemKey.of(GT_MACHINES, id) : null;
+    }
+
+    private DeviceIcons() {}
+}
