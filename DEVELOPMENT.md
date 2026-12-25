@@ -10,10 +10,13 @@
 
 [主题索引](src/main/resources/assets/gtnhrts/themes.json) 注册深浅两套主题。修改 JSON 后用 [CommanderWidgetTest](src/minecraftTest/java/com/gtnhrts/ui/screen/CommanderWidgetTest.java) 检查 ModularUI2 加载结果和弹窗命中。[InventoryGridTest](src/minecraftTest/java/com/gtnhrts/ui/screen/InventoryGridTest.java) 和 [DeviceGridTest](src/minecraftTest/java/com/gtnhrts/ui/screen/DeviceGridTest.java) 检查网格滚动和点击。库存列数随可用宽度变化，背包保留九列。
 
-在独立的开发客户端工作目录写入 **gtnhrts-e2e.trigger**，文件内容选用下面一项。两项检查都需要图形环境，会新建临时存档，结束后将结果写入同目录的 **e2e_report.txt** 并退出客户端。
+在独立的开发客户端工作目录写入 **gtnhrts-e2e.trigger**，文件内容选用下面一项。这些检查都需要图形环境，会新建临时存档，结束后将结果写入同目录的 **e2e_report.txt** 并退出客户端。
 
-- **ui_e2e** 检查主面板、搜索、订单数量、取消操作和书签。NEI 使用独立的内存面板。加载 GregTech 时还会核对铁制锻造锤配方和选材弹窗。
+- **ui_e2e** 检查分开和合并布局、搜索、订单数量、取消操作、书签和 NEI 配方爱心同步。会在 screenshots 下保存终端、样板、队列和合成树截图。NEI 书签使用独立的内存面板。加载 GregTech 时还会核对铁制锻造锤配方和选材弹窗。没有手动爱心的临时存档还会检查 LV 泵、7 号电路和组装机的 144 L 熔融橡胶线缆配方。
 - **ui_craft_e2e** 在生存模式中放置工作台，保持合成页面打开，使用 16 个圆石制作两个熔炉。检查后台工作台、实际收货、扣料和鼠标上是否留有物品。
+- **ui_patterns_e2e** 用同一套材料检查强制样板模式。无样板时订单必须保留且不得扣料，本单手选后能做出两个熔炉，完成后不写入样板。
+- **ui_assembler_e2e** 在 LV 组装机中使用装有 2,016 L 熔融橡胶的 32,000 L 容器制作一根铜线缆，核对背包里的成品、1,872 L 余液和空光标。**ui_assembler_chest_e2e** 将成品自动送到相邻箱子，检查取货后是否回到原机收液。
+- **ui_work_range_e2e** 把旧工作半径设为 56 格，从中点出发，先到西边 40 格外的线材轧机加工铜锭，再到东边 40 格外的组装机制作线缆。检查两端的设备和仓库保持可用，并在完工后恢复跟随玩家。需要加载两台机器所在的区块。
 
 ## 跟一笔订单
 
