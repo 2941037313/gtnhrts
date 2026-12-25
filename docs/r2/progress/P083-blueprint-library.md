@@ -3,7 +3,7 @@
 - 状态：**DONE_WITH_CAVEAT（GLOBAL 库服务/持久化/版本/软删除/显式清除/撤销重做/配额已实现并经真实 P009 tmp DataStore + WAL/备份/QUARANTINE 测试；本包无实机世界面，旧库导入实机归 P143/P147；未实机、未打包、无独立 reviewer，待总控复核）· DONE_PENDING_MERGE**
 - 分支 / worktree：`pkg/P083-blueprint-library` @ `.agents/worktrees/P083-blueprint-library`
 - 执行者：年糕（dsh-3）
-- 从 `rewrite-v2@cfb8b35` 新建；最终合并基线 `rewrite-v2@82c0f73`（含 P080/P100/P038/P096/P054/P077/P082/P079/P009 等），最终 HEAD 见回执。
+- 从 `rewrite-v2@cfb8b35` 新建；最终合并基线 `rewrite-v2@8367c85`（含 P076/P080/P100/P038/P096/P054/P077/P082/P079/P009 等），最终 HEAD 见回执。
 
 ## 实际写集（严格 §3）
 
@@ -41,11 +41,11 @@
   - `recoverFromBackup(assetId, Backup, confirm)`：`confirm=false` 或 null backup→005；`assetId==null/blank` 显式恢复索引备份（P009 RESTORE_BACKUP 校验 hash/路径，恢复后需非隔离）；非空 assetId 恢复该资产 current 内容备份并验证可读+模型有效，失败005；不自动恢复/不自动回滚。`backupIndex(reason)`/`backupAsset(assetId,version,reason)` 仅辅助显式备份（version<=0=current，>0=归档）。
   - 内容可读性：`view` 逐活跃/已删资产检查 current 及非current归档；缺失/校验失败/损坏→unreadable=true 不删文件不转空；`readCurrent` 已删→004，缺失→RTS-DATA-001 + unreadable key，损坏→存储码；`openEditSession` 已删→007；`undo`/`redo` 空栈/不可逆/已删→007、名称冲突002、CAS→006；`readCurrent`/`view` 均以 P009 QUARANTINE 只读优先级保护损坏索引。
 
-## 验证证据（最终基线 rewrite-v2@82c0f73，最终 HEAD 见回执）
+## 验证证据（最终基线 rewrite-v2@8367c85，最终 HEAD 见回执）
 
 - 环境：`%TEMP%\gtnhrts-p083-ascii` ASCII 镜像，JDK25.0.1，GRADLE_USER_HOME `%TEMP%\gtnhrts-gradle-home-ascii`；测试使用 `@TempDir` 真实 tmp root + 自写 `MutableClock`/`RecordingSink`/`InjectableOps`(委托 NioStoreFileOps 故障注入) + 真实 `DataStoreImpl`/`Kinds.all`/`KindRegistry`，非 mock 持久化。
 - 定向：`.\gradlew.bat r2Test --tests "com.gtnhrts.rts.architect.blueprint.library.*" --console=plain --no-watch-fs` → **BUILD SUCCESSFUL in 1m29s**；**21/21 PASSED**（Index4/Rename3/DeleteRestore4/UndoRedo4/Quota2/Recovery4；0 failed/error/skipped）。
-- 合并 P080 最新主线 `82c0f73` 后整树：`.\gradlew.bat r2Check --console=plain --no-watch-fs` → **BUILD SUCCESSFUL in 3m17s**；纯测试 **797/797 PASSED**（188 纯套件 bad0）；`r2Test` **438/438 PASSED**（98 类 = 集成基线417 + P083 6类21）；总 **1235/1235 PASSED**。
+- 合并最新主线（P080+P076）`8367c85` 后整树：`.\gradlew.bat r2Check --console=plain --no-watch-fs` → **BUILD SUCCESSFUL in 3m15s**；纯测试 **803/803 PASSED**（189 纯套件 bad0，含 P076 新增6）；`r2Test` **443/443 PASSED**（99 类 = 集成基线422 + P083 6类21）；总 **1246/1246 PASSED**。P080/P076 合并后无回归。
 - 语言 en/zh 各 **13** 键 diff0；生产 17 文件仅 import api.blueprint/data/diag、archcore模型、Java标准库、P082 format、P009 core store（No MC/Forge/Gson/旧 com.gtnhrts/文件IO/网络/随机/墙钟/静态可变）；service 23 个公开入口 synchronized。
 
 ## 覆盖边界表（§7 #1~#10）
