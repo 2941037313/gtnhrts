@@ -1,0 +1,11 @@
+rts.automation.recipe.vanilla.diag.unsupported_dynamic_output=该配方的产物是动态的，无法静态读取。
+rts.automation.recipe.vanilla.diag.unreadable_input=该配方的输入不可读，已跳过。
+rts.automation.recipe.vanilla.diag.non_static_output=配方产物与静态输出不一致，已跳过。
+rts.automation.recipe.vanilla.diag.invalid_grid=工作台网格的形状或尺寸无效。
+rts.automation.recipe.vanilla.diag.empty_output=配方没有可读的输出。
+rts.automation.recipe.vanilla.diag.missing_duration=机器配方时长缺失或无效。
+rts.automation.recipe.vanilla.diag.fuel_unavailable=没有可用于熔炉配方的已验证燃料。
+rts.automation.recipe.vanilla.diag.fuel_truncated=燃料候选列表超过上限，已截断。
+rts.automation.recipe.vanilla.diag.provider_unavailable=该可选配方提供器不可用。
+rts.automation.recipe.vanilla.diag.limit_exceeded=配方或诊断数量超过上限。
+rts.automation.recipe.vanilla.diag.scan_failed=无法读取配方注册表。

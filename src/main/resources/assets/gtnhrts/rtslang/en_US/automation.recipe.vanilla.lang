@@ -1,0 +1,11 @@
+rts.automation.recipe.vanilla.diag.unsupported_dynamic_output=This recipe has a dynamic output that cannot be read statically.
+rts.automation.recipe.vanilla.diag.unreadable_input=This recipe has unreadable inputs and was skipped.
+rts.automation.recipe.vanilla.diag.non_static_output=The recipe result does not match its static output and was skipped.
+rts.automation.recipe.vanilla.diag.invalid_grid=The crafting grid shape or dimensions are invalid.
+rts.automation.recipe.vanilla.diag.empty_output=The recipe has no readable output.
+rts.automation.recipe.vanilla.diag.missing_duration=The machine recipe duration is missing or invalid.
+rts.automation.recipe.vanilla.diag.fuel_unavailable=No verified fuel is available for furnace recipes.
+rts.automation.recipe.vanilla.diag.fuel_truncated=The fuel candidate list was truncated to its limit.
+rts.automation.recipe.vanilla.diag.provider_unavailable=This optional recipe provider is not available.
+rts.automation.recipe.vanilla.diag.limit_exceeded=The recipe or diagnostic limit was exceeded.
+rts.automation.recipe.vanilla.diag.scan_failed=A recipe registry could not be read.
