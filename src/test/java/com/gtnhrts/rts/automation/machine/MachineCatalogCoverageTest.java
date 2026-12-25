@@ -44,13 +44,16 @@ class MachineCatalogCoverageTest {
                 "ic2.compressor", "ic2.extractor", "ic2.ore_washer", "ic2.centrifuge",
                 "ic2.metal_former", "ic2.block_cutter", "tinkers.smeltery",
                 "railcraft.coke_oven", "gt.cokeoven", "gt.industrialcokeoven",
-                "nasa.workbench", "gt.industrialchisel", "gt.cauldron", "water.source")) {
+                "nasa.workbench", "gt.industrialchisel", "cauldron", "gt.cauldron",
+                "water.source")) {
             assertFalse(catalog.byGroup(group).isEmpty(), group);
             for (MachineCatalogEntry entry : catalog.byGroup(group)) {
                 assertEquals(group, entry.spec().machineGroup(), group);
                 assertNotNull(entry);
             }
         }
+        assertTrue(MachineCatalogTable.expectedGroups().contains("cauldron"));
+        assertFalse(MachineCatalogTable.expectedGroups().contains("gt.cauldron"));
         for (GtMachineGroupTable.Entry group : GtMachineGroupTable.all()) {
             List<MachineCatalogEntry> rows = catalog.byGroup(group.machineGroup());
             assertEquals(1, rows.size(), group.machineGroup());

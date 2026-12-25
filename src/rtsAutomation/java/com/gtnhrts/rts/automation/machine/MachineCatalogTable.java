@@ -46,7 +46,7 @@ public final class MachineCatalogTable {
             "ic2.centrifuge", "ic2.metal_former", "ic2.block_cutter");
     private static final Set<String> P053_GROUPS = sortedSet(
             "tinkers.smeltery", "railcraft.coke_oven", "gt.cokeoven", "gt.industrialcokeoven",
-            "nasa.workbench", "gt.industrialchisel", "gt.cauldron", "water.source");
+            "nasa.workbench", "gt.industrialchisel", "cauldron", "water.source");
     private static final Set<String> BLOCK_STATION_IDS = sortedSet(
             "crafting.table", "vanilla.furnace", "cauldron", "water.source", "nasa.workbench");
     private static final Set<String> KNOWN_MACHINE_BLOCK_IDS = sortedSet(
