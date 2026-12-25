@@ -1,0 +1,17 @@
+# P122 作物育种规划状态、诊断与不确定性说明。
+rts.crops.plan.title=育种计划
+rts.crops.plan.status.ready=计划已生成（仅列出尝试；随机结果不作保证）
+rts.crops.plan.status.blocked=计划受阻：缺少亲本、可用田或突变路线
+rts.crops.plan.status.uncertain=在轮次/节点预算内未算完；观察结果后重新规划
+rts.crops.plan.status.stop=配置预算为零，规划已停止
+rts.crops.plan.diag.field=田地未验证、不适用、过期或不可用。
+rts.crops.plan.diag.parent=缺少所需亲本材料或需保留的种源。
+rts.crops.plan.diag.route=目录中没有目标对应的有效物种条目或突变路线。
+rts.crops.plan.diag.budget=计划在 maxRounds 或 maxNodes 停止；这不代表无解。
+rts.crops.plan.diag.already=当前可访问库存已满足目标，无需安排轮次。
+rts.crops.plan.uncertainty.mutation=突变是随机候选；计划只是尝试。
+rts.crops.plan.uncertainty.stat=属性提升并不确定；阈值是目标而非保证。
+rts.crops.plan.uncertainty.drop=种子、叶、果实等掉落可能失败；数量只是计划意图。
+rts.crops.plan.uncertainty.parentLoss=亲本可能受损；应保留备份并在观察后重规划。
+rts.crops.plan.wait.growth=先观察生长，再执行依赖它的后续动作。
+rts.crops.plan.wait.outcome=先观察育种结果，再重新规划。
