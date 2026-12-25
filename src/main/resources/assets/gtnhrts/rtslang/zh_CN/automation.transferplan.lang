@@ -1,0 +1,8 @@
+rts.automation.transferplan.issue.001=无法规划：仓储观察或槽位布局不可用。
+rts.automation.transferplan.issue.002=来源可移动的物品或流体数量不足。
+rts.automation.transferplan.issue.003=来源或目的槽位为虚拟、未规划、异属或不受支持。
+rts.automation.transferplan.issue.004=无法规划：仅支持精确匹配转移。
+rts.automation.transferplan.issue.005=无法规划：仓储身份、修订、观察或槽位事实不一致。
+rts.automation.transferplan.issue.008=整栈或整单元要求留下无法填满的余数。
+rts.automation.transferplan.issue.015=无法规划：槽位数据重复、为负数或超出数值范围。
+rts.automation.transferplan.issue.016=目的容量不足或达到步骤上限，仍有缺口。
