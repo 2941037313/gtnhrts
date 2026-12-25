@@ -2,7 +2,7 @@
 
 - 状态：**DONE_WITH_CAVEAT · DONE_PENDING_MERGE**（纯模型 14 生产文件 + 4 测试类 12 @Test 全部通过；无真实 MC/GT/世界/库存适配、无渲染/执行、无实机）
 - 分支 / worktree：`pkg/P087-projection-model` @ `.agents/worktrees/P087-projection-model`
-- 基线：从 `rewrite-v2@9445eff3`（代码 `a6237366`）新建；最终 merge `rewrite-v2@bd13e245`（含 P122 等最新主线）；最终 HEAD 见回执
+- 基线：从 `rewrite-v2@9445eff3`（代码 `a6237366`）新建；最终 merge `rewrite-v2@29818e8b`（含 P132/P122 等最新主线）；最终 HEAD 见回执
 - 执行者：年糕（dsh-3）
 
 ## 写集（严格 §3，仅新增 18 文件）
@@ -26,12 +26,12 @@
   7. `ProjectionModel`/`ProjectionSummary`/issues：summary 按最终 status 六计数守恒（total=unique cells）；blocked 仅 status BLOCKED 同序；issues 外层：dim/stale 全局（target空）015/035；重复 target 每目标 005；其余有非空 code 的最终 cell 逐格 issue（code/severity/detail），已知库存缺料逐格033 `missing_material:step=i`，stock unknown 逐格033 `stock-unknown`；CONFIG_MISMATCH/ALREADY 等无 issue 当 code 空？CONFIG_MISMATCH code019 有 issue；OUT_OF_RANGE code空无 issue；issues 稳定排序+去重。Severity 映射：stale/dim/conflict/protection/occupied/target stale/config unreadable/verify mismatch→BLOCKER；material/stock/chunk unloaded/config mismatch→WARNING；其它 INFO。
   8. `ProjectionRules.modelHash`：长度前缀稳定串（planId/planHash、worldRevision(site)、dimension(site)、canonical cells 全部期望/状态/码/详情、required/available/missing 有序键、blocked、stale/materialKnown、排序 issues）+ SHA-256 lowercase hex；不含 observerPos、stock observedAtTick、墙钟/随机/输入遍历序；同输入同哈希，乱序 steps/cells 同结果。`ProjectionDeriver` 无状态；材料分配无剩余池泄漏；所有返回集合不可变。
 
-## 验证（最终基线 `rewrite-v2@bd13e245`）
+## 验证（最终基线 `rewrite-v2@29818e8b`）
 
 - 环境：`%TEMP%\gtnhrts-p087-ascii` ASCII 镜像；JDK25.0.1；GRADLE_USER_HOME `%TEMP%\gtnhrts-gradle-home-clean`（从既有缓存复制离线使用）。
 - 编译：`.\gradlew.bat compileRtsArchCoreJava --offline --console=plain --no-watch-fs` → **BUILD SUCCESSFUL in 47s**。
 - 定向：`.\gradlew.bat rtsPureTest --tests "com.gtnhrts.rts.test.archcore.projection.*" --offline --console=plain --no-watch-fs` → **BUILD SUCCESSFUL in 48s**；**12/12 PASSED**（ProjectionState3、ProjectionMaterial3、ProjectionStaleRange3、ProjectionDeterminism3）。
-- 合并 `bd13e245` 后整树：`.\gradlew.bat r2Check --offline --console=plain --no-watch-fs` → **BUILD SUCCESSFUL in 4m47s**；纯测试 **889/889 PASSED**（212 纯套件 bad0，集成基线877+P08712）；`r2Test` **540/540 PASSED**（123 类）；总 **1429/1429 PASSED**。
+- 合并 `29818e8b` 后整树：`.\gradlew.bat r2Check --offline --console=plain --no-watch-fs` → **BUILD SUCCESSFUL in 2m9s**；纯测试 **889/889 PASSED**（212 纯套件 bad0，集成基线877+P08712）；`r2Test` **563/563 PASSED**（128 类）；总 **1452/1452 PASSED**。
 - 生产14/测试4类12；无新增 lang/资源/错误码；生产红线扫描无 MC/GT/NBT/文件/网络/线程/随机/墙钟/静态可变（仅 static final 常量/比较器/方法）。
 
 ## 边界表 §7 1–9 证据
