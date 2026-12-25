@@ -22,6 +22,7 @@ import com.gtnhrts.rts.autocore.plan.budget.BudgetCodes;
 import com.gtnhrts.rts.autocore.plan.budget.BudgetOutcome;
 import com.gtnhrts.rts.autocore.plan.budget.GenerationVerdict;
 import com.gtnhrts.rts.autocore.plan.budget.PlanAttempt;
+import com.gtnhrts.rts.autocore.plan.cost.PlanHashes;
 import com.gtnhrts.rts.core.runtime.CancelSource;
 import com.gtnhrts.rts.core.runtime.Generation;
 import com.gtnhrts.rts.core.runtime.GenerationSource;
@@ -171,11 +172,12 @@ final class GenerationStaleTest {
     }
 
     @Test
-    void localPolicyFingerprintCoversPolicyAndBudgetOnlyAndIsClockIndependent() {
+    void p061PolicyFingerprintCoversPolicyAndBudgetOnlyAndIsClockIndependent() {
         PlanPolicy policy = PlanFixtures.policy();
         PlanBudget budget = PlanBudget.standard();
         String baseline = PlanAttempt.policyHash(policy, budget);
-        assertTrue(baseline.startsWith("sha256:"));
+        assertTrue(baseline.matches("[0-9a-f]{64}"), "P061 canonical hash is 64 lowercase hex without a prefix");
+        assertEquals(PlanHashes.policyHash(policy, budget), baseline);
         assertEquals(baseline, PlanAttempt.policyHash(PlanFixtures.policy(), PlanBudget.standard()));
         assertNotEquals(baseline, PlanAttempt.policyHash(policy, new PlanBudget(47, 120_000, 6000L, 2048, 300, 64)));
         assertNotEquals(baseline, PlanAttempt.policyHash(policy, new PlanBudget(48, 119_999, 6000L, 2048, 300, 64)));
