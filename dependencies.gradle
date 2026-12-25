@@ -1,4 +1,8 @@
 dependencies {
+    // 可选客户端联动。正式包不附带 ServerUtilities，也不要求服务器安装 RTS。
+    compileOnly("com.github.GTNewHorizons:ServerUtilities:2.5.4:dev") { transitive = false }
+    compileOnly("com.github.GTNewHorizons:Navigator:1.1.10:dev") { transitive = false }
+    compileOnly("it.unimi.dsi:fastutil:8.5.18") { transitive = false }
     compileOnly("com.github.GTNewHorizons:LogisticsPipes:1.5.39-GTNH:dev") { transitive = false }
     compileOnly("com.github.GTNewHorizons:BetterQuesting:3.8.92-GTNH:dev") { transitive = false }
     compileOnly("com.github.GTNewHorizons:jabel-javac-plugin:1.0.2-GTNH") { transitive = false }

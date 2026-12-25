@@ -3760,7 +3760,7 @@ public final class ProductionJob {
         GtMachineInspector.PowerBudget powerBudget = StationRegistry.get().getLastPowerBudget();
         if (!runningStages.isEmpty() && mc.theWorld != null) {
             powerBudget = GtMachineInspector.inspectPowerBudget(
-                    mc.theWorld, feet, com.gtnhrts.world.StorageAccessConfig.get().workRange());
+                    mc.theWorld, feet, com.gtnhrts.world.StorageAccessConfig.get().workChunks());
         }
         int runningSteamLt = 0;
         long runningEuT = 0L;

@@ -686,7 +686,7 @@ public final class StationRegistry {
         if (world.provider == null || world.provider.dimensionId != lastDimension) return;
         lastMachineCheckNanos = System.nanoTime();
         StorageAccessConfig access = StorageAccessConfig.get();
-        WorkRange range = access.workRange();
+        WorkChunks range = access.workChunks();
         List<TileEntity> controllers = new ArrayList<>();
         for (TileEntity te : loadedGtTiles(world, feet)) {
             int id = GtMachineInspector.processMachineId(te);
@@ -979,24 +979,22 @@ public final class StationRegistry {
     /** GT 客户端的控制器和仓室可能不在世界的 tick 列表里。只取工作范围内已加载区块的快照。 */
     static List<TileEntity> loadedGtTiles(World world, BlockPos3 feet) {
         if (world == null || feet == null) return List.of();
-        var range = StorageAccessConfig.get().workRange();
+        var range = StorageAccessConfig.get().workChunks();
         var result = new ArrayList<TileEntity>();
-        for (int x = range.firstBlock(feet.x); x <= range.lastBlock(feet.x); x += 16) {
-            for (int z = range.firstBlock(feet.z); z <= range.lastBlock(feet.z); z += 16) {
-                var chunk = loadedStorageChunk(world, x, feet.y, z);
-                if (chunk == null) continue;
-                for (var te : tileSnapshot(chunk)) {
-                    if (GtMachineInspector.isGregTechTileEntity(te) && !te.isInvalid() && te.getWorldObj() == world
-                            && (te.xCoord >> 4) == (x >> 4) && (te.zCoord >> 4) == (z >> 4)) result.add(te);
-                }
+        for (var cell : range.cells(feet)) {
+            var chunk = loadedStorageChunk(world, cell.blockX(), feet.y, cell.blockZ());
+            if (chunk == null) continue;
+            for (var te : tileSnapshot(chunk)) {
+                if (GtMachineInspector.isGregTechTileEntity(te) && !te.isInvalid() && te.getWorldObj() == world
+                        && (te.xCoord >> 4) == cell.x() && (te.zCoord >> 4) == cell.z()) result.add(te);
             }
         }
         return result;
     }
 
-    private WorkRange prepareScan(Minecraft mc, World world, BlockPos3 feet, String worldKey, int dim) {
+    private WorkChunks prepareScan(Minecraft mc, World world, BlockPos3 feet, String worldKey, int dim) {
         ensureAccessLoaded(worldKey, dim);
-        WorkRange range = StorageAccessConfig.get().workRange();
+        WorkChunks range = StorageAccessConfig.get().workChunks();
         if (dim != lastDimension || !worldKey.equals(lastWorldKey)) {
             flushStorageCacheIfNeeded(true);
             clear();
@@ -1057,8 +1055,9 @@ public final class StationRegistry {
         }
     }
 
-    private void scanColumn(World world, BlockPos3 feet, int x, int z, int minY, int maxY) {
-        if (loadedStorageChunk(world, x, minY, z) == null) return;
+    private void scanColumn(World world, BlockPos3 feet, WorkChunks.Cell cell, int column, int minY, int maxY) {
+        int x = cell.blockX() + (column >> 4);
+        int z = cell.blockZ() + (column & 15);
         for (int y = minY; y <= maxY; y++) {
             Block block = world.getBlock(x, y, z);
             if (block == Blocks.chest || block == Blocks.trapped_chest) {
@@ -1108,10 +1107,8 @@ public final class StationRegistry {
         int dim = world.provider != null ? world.provider.dimensionId : 0;
         String worldKey = StorageCacheStore.resolveCurrentWorldKey(mc);
         BlockPos3 feet = InputOverrideHandler.getPlayerFeet(player);
-        WorkRange range = prepareScan(mc, world, feet, worldKey, dim);
-        int chunkRad = range.side / 2;
-        int pcx = feet.x >> 4;
-        int pcz = feet.z >> 4;
+        WorkChunks range = prepareScan(mc, world, feet, worldKey, dim);
+        var cells = range.cells(feet);
 
         // 虚拟 AE2 无线终端站点（寻路距离为 0，在多人服务器任意位置均可原地访问！）（#75）
         refreshWireless(player, feet);
@@ -1121,11 +1118,7 @@ public final class StationRegistry {
 
         // 1. 快速遍历已加载区块中的 TileEntity（GT 单方块/多方块/超净间、熔炉、匠魂工作站、各类箱子）
         List<int[]> cleanroomBoxes = new ArrayList<>();
-        for (int dx = -chunkRad; dx <= chunkRad; dx++) {
-            for (int dz = -chunkRad; dz <= chunkRad; dz++) {
-                scanChunk(world, feet, pcx + dx, pcz + dz, cleanroomBoxes);
-            }
-        }
+        for (var cell : cells) scanChunk(world, feet, cell.x(), cell.z(), cleanroomBoxes);
 
         refreshLoadedMachines(world, feet, false);
         // 为位于已发现超净间包围盒内部的机器打上超净间标记
@@ -1162,10 +1155,9 @@ public final class StationRegistry {
 
         // 2. 方块扫描：发现无 TileEntity 的原版工作台、炼药锅以及可交互的无限水源/蓄水池
         int minY = Math.max(1, feet.y - 10), maxY = Math.min(254, feet.y + 10);
-        for (int x = range.firstBlock(feet.x); x <= range.lastBlock(feet.x); x++) {
-            for (int z = range.firstBlock(feet.z); z <= range.lastBlock(feet.z); z++) {
-                scanColumn(world, feet, x, z, minY, maxY);
-            }
+        for (var cell : cells) {
+            if (loadedStorageChunk(world, cell.blockX(), minY, cell.blockZ()) == null) continue;
+            for (int column = 0; column < 256; column++) scanColumn(world, feet, cell, column, minY, maxY);
         }
 
         reconcileStorageSnapshots(world, feet, range);
@@ -1192,7 +1184,8 @@ public final class StationRegistry {
             private int dim;
             private String worldKey;
             private BlockPos3 feet;
-            private WorkRange range;
+            private WorkChunks range;
+            private List<WorkChunks.Cell> cells;
             private int chunkCursor, colCursor;
             private int minY;
             private int maxY;
@@ -1212,12 +1205,18 @@ public final class StationRegistry {
                 EntityPlayerSP player = mc.thePlayer;
                 ticksSpent++;
 
+                // 领地变化时队列里可能已有同名任务。重启当前任务，不混用新旧边界。
+                if (stage != 0 && range != StorageAccessConfig.get().workChunks()) {
+                    stage = chunkCursor = colCursor = 0;
+                    cleanroomBoxes.clear();
+                }
                 if (stage == 0) {
                     startNanos = System.nanoTime();
                     dim = world.provider != null ? world.provider.dimensionId : 0;
                     worldKey = StorageCacheStore.resolveCurrentWorldKey(mc);
                     feet = InputOverrideHandler.getPlayerFeet(player);
                     range = prepareScan(mc, world, feet, worldKey, dim);
+                    cells = range.cells(feet);
 
                     refreshWireless(player, feet);
                     refreshVirtualCarriedBackpacks(player);
@@ -1232,23 +1231,21 @@ public final class StationRegistry {
 
                 // 校验分片扫描中途玩家是否切换了维度
                 int curDim = world.provider != null ? world.provider.dimensionId : 0;
-                if (curDim != dim || !worldKey.equals(lastWorldKey) || dim != lastDimension
-                        || range != StorageAccessConfig.get().workRange()) {
+                if (curDim != dim || !worldKey.equals(lastWorldKey) || dim != lastDimension) {
                     return true;
                 }
 
                 if (stage == 1) {
                     int processed = 0;
-                    while (chunkCursor < range.side * range.side) {
-                        int cx = (feet.x >> 4) + chunkCursor / range.side - range.side / 2;
-                        int cz = (feet.z >> 4) + chunkCursor % range.side - range.side / 2;
-                        chunkCursor++;
-                        scanChunk(world, feet, cx, cz, cleanroomBoxes);
+                    while (chunkCursor < cells.size()) {
+                        var cell = cells.get(chunkCursor++);
+                        scanChunk(world, feet, cell.x(), cell.z(), cleanroomBoxes);
                         processed++;
                         if (processed >= 2 && System.nanoTime() >= deadlineNanos) {
                             return false;
                         }
                     }
+                    chunkCursor = 0;
                     stage = 2;
                     if (System.nanoTime() >= deadlineNanos) {
                         return false;
@@ -1256,17 +1253,17 @@ public final class StationRegistry {
                 }
 
                 if (stage == 2) {
-                    int processed = 0;
-                    int width = range.side * 16;
-                    while (colCursor < width * width) {
-                        int x = range.firstBlock(feet.x) + colCursor / width;
-                        int z = range.firstBlock(feet.z) + colCursor % width;
-                        colCursor++;
-                        scanColumn(world, feet, x, z, minY, maxY);
-                        processed++;
-                        if ((processed & 15) == 0 && System.nanoTime() >= deadlineNanos) {
-                            return false;
+                    while (chunkCursor < cells.size()) {
+                        var cell = cells.get(chunkCursor);
+                        if (loadedStorageChunk(world, cell.blockX(), minY, cell.blockZ()) != null) {
+                            while (colCursor < 256) {
+                                scanColumn(world, feet, cell, colCursor++, minY, maxY);
+                                if ((colCursor & 15) == 0 && System.nanoTime() >= deadlineNanos) return false;
+                            }
                         }
+                        chunkCursor++;
+                        colCursor = 0;
+                        if (System.nanoTime() >= deadlineNanos) return false;
                     }
                     stage = 3;
                     if (System.nanoTime() >= deadlineNanos) {
@@ -2074,49 +2071,43 @@ public final class StationRegistry {
         if (feet == null) return false;
 
         StorageAccessConfig sac = StorageAccessConfig.get();
-        WorkRange range = sac.workRange();
-        int chunkRad = range.side / 2;
-        int pcx = feet.x >> 4;
-        int pcz = feet.z >> 4;
+        WorkChunks range = sac.workChunks();
+        var cells = range.cells(feet);
 
         boolean changed = reconcileStorageSnapshots(world, feet, range);
 
-        for (int dx = -chunkRad; dx <= chunkRad; dx++) {
-            for (int dz = -chunkRad; dz <= chunkRad; dz++) {
-                int cx = pcx + dx;
-                int cz = pcz + dz;
-                Chunk chunk = loadedStorageChunk(world, cx << 4, feet.y, cz << 4);
-                if (chunk == null) continue;
+        for (var cell : cells) {
+            Chunk chunk = loadedStorageChunk(world, cell.blockX(), feet.y, cell.blockZ());
+            if (chunk == null) continue;
 
-                for (TileEntity te : tileSnapshot(chunk)) {
-                    if (te == null || te.isInvalid()) continue;
-                    if (!StorageDrawerBridge.isClientSyncedStorage(te)) continue;
-                    if (UnifiedStorageBridge.isDrawerControllerOrSlave(te)) continue;
+            for (TileEntity te : tileSnapshot(chunk)) {
+                if (te == null || te.isInvalid()) continue;
+                if (!StorageDrawerBridge.isClientSyncedStorage(te)) continue;
+                if (UnifiedStorageBridge.isDrawerControllerOrSlave(te)) continue;
 
-                    BlockPos3 pos = new BlockPos3(te.xCoord, te.yCoord, te.zCoord);
-                    if (!range.contains(feet, pos)) continue;
-                    if (sac.isManuallyBlocked(pos)) {
-                        // 新放进禁区的容器也能在管理页找到。只登记方块名称，不读取或导入其中的库存。
-                        if (!allDiscoveredStations.containsKey(pos)) {
-                            allDiscoveredStations.put(pos, WorldStation.storage(pos, resolveStorageDisplayName(world, pos, null)));
-                            changed = true;
-                        }
-                        continue;
+                BlockPos3 pos = new BlockPos3(te.xCoord, te.yCoord, te.zCoord);
+                if (!range.contains(feet, pos)) continue;
+                if (sac.isManuallyBlocked(pos)) {
+                    // 新放进禁区的容器也能在管理页找到。只登记方块名称，不读取或导入其中的库存。
+                    if (!allDiscoveredStations.containsKey(pos)) {
+                        allDiscoveredStations.put(pos, WorldStation.storage(pos, resolveStorageDisplayName(world, pos, null)));
+                        changed = true;
                     }
+                    continue;
+                }
 
-                    changed |= tryImportClientSyncedStorageTile(pos, te);
+                changed |= tryImportClientSyncedStorageTile(pos, te);
 
-                    WorldStation ws = classifyTileEntity(world, te, pos);
-                    if (ws != null && ws.type == StationType.STORAGE) {
-                        WorldStation prevDiscovered = allDiscoveredStations.put(pos, ws);
-                        if (prevDiscovered == null || !java.util.Objects.equals(prevDiscovered.displayName, ws.displayName)) {
+                WorldStation ws = classifyTileEntity(world, te, pos);
+                if (ws != null && ws.type == StationType.STORAGE) {
+                    WorldStation prevDiscovered = allDiscoveredStations.put(pos, ws);
+                    if (prevDiscovered == null || !java.util.Objects.equals(prevDiscovered.displayName, ws.displayName)) {
+                        changed = true;
+                    }
+                    if (sac.isStorageReadable(pos, feet)) {
+                        WorldStation prevActive = stations.put(pos, ws);
+                        if (prevActive == null || !java.util.Objects.equals(prevActive.displayName, ws.displayName)) {
                             changed = true;
-                        }
-                        if (sac.isStorageReadable(pos, feet)) {
-                            WorldStation prevActive = stations.put(pos, ws);
-                            if (prevActive == null || !java.util.Objects.equals(prevActive.displayName, ws.displayName)) {
-                                changed = true;
-                            }
                         }
                     }
                 }
@@ -2157,7 +2148,7 @@ public final class StationRegistry {
     }
 
     /** 只依据已加载的真实方块判定拆除和替换。扫描遗漏、区块未到及临时权限变化不删除历史库存。 */
-    private boolean reconcileStorageSnapshots(World world, BlockPos3 feet, WorkRange range) {
+    private boolean reconcileStorageSnapshots(World world, BlockPos3 feet, WorkChunks range) {
         int before = storageRevision;
         for (BlockPos3 pos : new ArrayList<>(storageContents.keySet())) {
             if (WorldStation.isZeroWalkVirtualStorage(pos) || !storageContents.containsKey(pos)) continue;
@@ -2378,6 +2369,7 @@ public final class StationRegistry {
             BlockPos3 pos = location;
             WorldStation ws = stations.get(pos);
             if (ws == null || ws.type != StationType.STORAGE || !acceptsPassive(pos, Source.HOLO)
+                    || !StorageAccessConfig.get().inStorageRange(pos, null)
                     || StorageAccessConfig.get().isManuallyBlocked(pos)) return;
             TileEntity te = null;
             if (world != null) {
@@ -2389,6 +2381,7 @@ public final class StationRegistry {
             }
             BlockPos3 paired = currentPartner(world, pos, te);
             if (paired != null && (stacks.length <= 27 || !acceptsPassive(paired, Source.HOLO)
+                    || !StorageAccessConfig.get().inStorageRange(paired, null)
                     || StorageAccessConfig.get().isManuallyBlocked(paired))) return;
             if (te != null && te.getClass() == net.minecraft.tileentity.TileEntityChest.class
                     && stacks.length != (paired == null ? 27 : 54)) return;

@@ -525,6 +525,12 @@ public final class NavigationEngine {
         int chunkRadius = Math.max(8, (RtsConfig.stationScanRadius >> 4) + 2);
         boolean requireComplete = MiningManager.get().getMiner().isActive();
         if (requireComplete) chunkRadius = Math.max(chunkRadius, mc.gameSettings.renderDistanceChunks + 1);
+        if (goal instanceof Goals.VisibleStand stand) {
+            // 盘点要求一次找到完整路线。远处已加载的领地也要纳入寻路快照，仍只读客户端区块。
+            int targetDistance = Math.max(Math.abs((stand.target().x >> 4) - (start.x >> 4)),
+                    Math.abs((stand.target().z >> 4) - (start.z >> 4)));
+            chunkRadius = Math.max(chunkRadius, Math.min(targetDistance + 2, mc.gameSettings.renderDistanceChunks + 2));
+        }
         MinecraftWorldView worldView = MinecraftWorldView.capture(
                 mc.theWorld, mc.thePlayer, chunkRadius, allowBreakForGoal, allowPlaceForGoal, flightRoute);
         worldView.setMiningBounds(MiningManager.get().getMiner().pathBreakBounds(start));

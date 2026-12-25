@@ -430,7 +430,7 @@ public final class RtsCommanderBridge {
                 BlockPos3 feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
                 GtMachineInspector.PowerBudget pb =
                         GtMachineInspector.inspectPowerBudget(
-                                mc.theWorld, feet, StorageAccessConfig.get().workRange());
+                                mc.theWorld, feet, StorageAccessConfig.get().workChunks());
                 return pb.formatSummary();
             }
 

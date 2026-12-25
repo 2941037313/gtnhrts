@@ -12,12 +12,14 @@ import com.gtnhrts.api.ui.OreSimUiApi;
 import com.gtnhrts.building.topdown.client.screen.blueprint.BlueprintPanel;
 import com.gtnhrts.building.topdown.common.persist.RtsClientUiStateStore;
 import com.gtnhrts.compat.GtnhPlannerCompat;
+import com.gtnhrts.compat.ServerUtilitiesClaims;
 import com.gtnhrts.compat.nei.NeiFavoriteRecipes;
 import com.gtnhrts.compat.tinkers.TinkersRecipeBridge;
 import com.gtnhrts.features.mining.GtnhOreSimulator;
 import com.gtnhrts.features.mining.MiningManager;
 import com.gtnhrts.production.recipe.InGameRecipeSource;
 import com.gtnhrts.world.StationRegistry;
+import com.gtnhrts.world.StorageAccessConfig;
 import com.gtnhrts.world.StorageCacheStore;
 import cpw.mods.fml.common.eventhandler.SubscribeEvent;
 import cpw.mods.fml.common.gameevent.TickEvent;
@@ -303,6 +305,7 @@ public final class ClientWarmupManager {
     }
 
     public void onWorldUnload() {
+        ServerUtilitiesClaims.reset();
         resetQuestRecipes();
         NeiFavoriteRecipes.reset();
         CraftingUiApi.get().clearRecipeChoiceCache();
@@ -341,8 +344,11 @@ public final class ClientWarmupManager {
         }
 
         int dim = mc.theWorld.provider != null ? mc.theWorld.provider.dimensionId : 0;
-        String worldDimKey = StorageCacheStore.resolveCurrentWorldKey(mc) + "#d" + dim;
+        String worldKey = StorageCacheStore.resolveCurrentWorldKey(mc);
+        String worldDimKey = worldKey + "#d" + dim;
         if (!inWorld || !worldDimKey.equals(activeWorldDimKey)) {
+            StorageAccessConfig.get().ensureLoadedFor(worldKey, dim);
+            ServerUtilitiesClaims.reset();
             if (inWorld) {
                 mainQueue.clear();
                 asyncRunner.advanceGeneration();
@@ -361,6 +367,7 @@ public final class ClientWarmupManager {
             lastWarmedOreDim = Integer.MIN_VALUE;
         }
 
+        ServerUtilitiesClaims.tick(mc);
         NeiFavoriteRecipes.tick();
         if (ticksInWorld == 0 && questRecipes == null && Loader.isModLoaded("betterquesting")) {
             questRecipes = new QuestRecipeReader();

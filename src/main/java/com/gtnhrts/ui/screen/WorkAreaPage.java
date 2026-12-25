@@ -35,7 +35,8 @@ import com.gtnhrts.world.StorageAccessConfig.AreaScope;
 import com.gtnhrts.world.StorageAccessConfig.TransferMode;
 import com.gtnhrts.world.StorageAccessConfig.WorkArea;
 import com.gtnhrts.world.WorldStation;
-import com.gtnhrts.world.WorkRange;
+import com.gtnhrts.compat.ServerUtilitiesClaims;
+import com.gtnhrts.world.WorkChunks;
 import net.minecraft.client.Minecraft;
 
 import java.util.ArrayList;
@@ -98,7 +99,7 @@ final class WorkAreaPage {
     private record Ports(BlockPos3 controller, Object choices, List<BlockPos3> positions,
                          Object selected, Object overrides, int revision) {}
     private record AreaView(View view, Object areas, Object counts, Object restrictions, StorageListRow rename,
-                            WorkRange range, int revision) {}
+                            WorkChunks range, int revision) {}
     private record PageKey(Tab tab, View view, String query, Object displayed, Object selected, int revision,
                            boolean detailOpen, boolean ports, boolean scanning, Object draft) {}
 
@@ -343,7 +344,7 @@ final class WorkAreaPage {
         if (narrow && automaticDetail) closeDetail();
         refresh();
         if (view == View.RANGE || view == View.LEGACY)
-            return new AreaView(view, areas, areaCounts, marks, renaming, rules.workRange(), revision);
+            return new AreaView(view, areas, areaCounts, marks, renaming, rules.workChunks(), revision);
         if (portEditor) return new Ports(controller, choices, List.copyOf(portRows), Map.copyOf(selectedPorts),
                 java.util.Set.copyOf(overrides), revision);
         String q = search.value.trim().toLowerCase(Locale.ROOT);
@@ -616,6 +617,16 @@ final class WorkAreaPage {
         return new String[]{zhEn("机器", "Machines"), zhEn("仓储", "Storage"), zhEn("全部", "Both")};
     }
 
+    private void useClaims(boolean enabled) {
+        if (!rules.setUseClaims(enabled)) {
+            toast.accept(zhEn("未能保存工作范围", "Could not save work area"));
+            return;
+        }
+        rescan();
+        toast.accept(enabled ? ServerUtilitiesClaims.status(rules.workChunks())
+                : zhEn("已恢复跟随玩家 · ", "Following player · ") + rules.workRange().dimensions());
+    }
+
     private void range(CommanderWidgets k) {
         boolean legacy = view == View.LEGACY;
         var bar = k.body.top(32);
@@ -645,21 +656,30 @@ final class WorkAreaPage {
             else k.list("wa_rows", list, marks.size(), i -> markRow(k, marks.get(i), list.w() - 9));
             return;
         }
-        WorkRange current = rules.workRange();
-        String size = current.dimensions() + zhEn(" 区块", " chunks");
+        var current = rules.workChunks();
         var end = bar.right(bar.w() < 430 ? 32 : 106);
         boolean showRules = limited || !marks.isEmpty();
         var selector = bar.after(39).before(end.w() + (showRules ? 43 : 7));
-        k.button(selector, selector.w() < 150 ? size : zhEn("扫描范围 · ", "Range · ") + size,
-                Icon.TARGET, Style.OUTLINE, current.blockDimensions() + zhEn(" 格，以所在区块为中心，只检查已加载的机器和仓储",
-                        " blocks around your current chunk. Only loaded machines and storage are checked."), () -> {
-                    var options = new ArrayList<LiquidWidgets.MenuOption>();
-                    for (WorkRange range : WorkRange.values())
-                        options.add(action(range.dimensions() + zhEn(" 区块 · ", " chunks · ")
-                                        + range.blockDimensions() + zhEn(" 格", " blocks"),
-                                () -> { rules.setWorkRange(range); rescan(); }));
-                    popup(zhEn("机器和仓储的扫描范围", "Machine and storage range"), options);
-                });
+        String follow = zhEn("跟随玩家 · ", "Follow · ") + current.followRange().dimensions();
+        boolean claims = current.usesClaims();
+        String label = claims ? zhEn("本队认领 · ", "Claims · ") + current.size() + zhEn(" 区块", " chunks") : follow;
+        String hint = claims ? ServerUtilitiesClaims.status(current)
+                : current.followRange().blockDimensions() + zhEn(" 格 · 可切换为本队认领区块", " blocks · Switch to your team's claims");
+        k.button(selector, label, Icon.TARGET, Style.OUTLINE, hint, () -> {
+            var options = new ArrayList<LiquidWidgets.MenuOption>();
+            if (ServerUtilitiesClaims.available()) {
+                options.add(action(zhEn("使用本队认领区块", "Use team claims"), () -> useClaims(true)));
+                options.add(action(zhEn("打开 ServerUtilities 认领地图", "Open ServerUtilities claims"), () -> {
+                    if (!ServerUtilitiesClaims.openMap()) toast.accept(zhEn("认领地图不可用", "Claim map unavailable"));
+                }));
+            } else {
+                options.add(LiquidWidgets.MenuOption.item(zhEn("需要 ServerUtilities 和 Navigator",
+                        "Requires ServerUtilities and Navigator"), false, null));
+            }
+            options.add(action(follow + " · " + current.followRange().blockDimensions() + zhEn(" 格", " blocks"),
+                    () -> useClaims(false)));
+            popup(zhEn("机器和仓储的工作范围", "Machine and storage area"), options);
+        });
         if (showRules) k.icon(bar.before(end.w() + 6).right(32), Icon.LOCK,
                 zhEn("设备限制", "Device restrictions"), () -> show(View.LEGACY));
         k.button(end, end.w() == 32 ? "" : zhEn("添加范围", "Add area"), Icon.PLUS, Style.PRIMARY,
@@ -674,7 +694,8 @@ final class WorkAreaPage {
                             RegionDrawDraft.beginWorkArea(zhEn("基地 ", "Base ") + (areas.size() + 1), AreaScope.BOTH);
                             enterBuilder.run();
                         }))));
-        if (areas.isEmpty()) empty(k, list, limited
+        if (areas.isEmpty() && claims) empty(k, list, hint);
+        else if (areas.isEmpty()) empty(k, list, limited
                 ? zhEn("仅使用指定设备，点锁图标查看限制", "Only selected devices are allowed. Click the lock for details.")
                 : zhEn("默认使用附近的设备。点 ＋ 选择基地范围。", "Use nearby devices. Add a boundary with +."));
         else k.list("wa_rows", list, areas.size(), i -> areaRow(k, areas.get(i), i, list.w() - 9));

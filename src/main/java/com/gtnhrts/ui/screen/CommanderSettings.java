@@ -103,11 +103,12 @@ final class CommanderSettings {
             case 2 -> {
                 if (workArea != null) rows.add(k.action(w, h, (width, height, over) -> {
                     if (over) rect(0, 2, width, height - 4, 4, k.colors.hover);
-                    var range = StorageAccessConfig.get().workRange();
+                    var range = StorageAccessConfig.get().workChunks();
                     text(zhEn("工作范围", "Work area"), 5, 0, 92, height, 13, k.colors.ink);
-                    right(range.dimensions() + zhEn(" 区块 · ", " chunks · ") + range.blockDimensions()
-                            + zhEn(" 格  ›", " blocks  ›"), 98, 0, width - 108, height, 13, k.colors.accent);
-                    if (over) k.tooltip(zhEn("调整扫描范围和基地边界", "Change scan range and base boundaries"));
+                    String detail = range.usesClaims() ? zhEn("本队认领 ", "Team claims ") + range.size() + zhEn(" 区块", " chunks")
+                            : zhEn("跟随玩家 ", "Follow ") + range.followRange().dimensions();
+                    right(detail + "  ›", 98, 0, width - 108, height, 13, k.colors.accent);
+                    if (over) k.tooltip(zhEn("选择跟随玩家或使用本队认领的区块", "Follow the player or use your team’s claims"));
                 }, mouse -> { if (mouse == 0) workArea.run(); }));
                 rows.add(toggle(k,w,h,zhEn("寻路时疾跑", "Sprint while moving"),
                         () -> RtsConfig.allowSprint, cfg::setAllowSprint));

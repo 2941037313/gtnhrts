@@ -184,6 +184,34 @@ class StationProtectionTest {
     }
 
     @Test
+    void teamClaimsDoNotSplitLinePortsOrUnprotectSavedLines(@org.junit.jupiter.api.io.TempDir java.nio.file.Path dir)
+            throws Exception {
+        var config = dir.resolve("work.properties");
+        var edge = new BlockPos3(31, 64, 8);
+        var far = edge.offset(1, 0, 0);
+        access.rememberChestPartner(edge, far);
+        var output = ProductionLine.PortBinding.generic(edge, ProductionLine.PortRole.OUTPUT_PORT);
+        var line = ProductionLine.passive("shared", "测试", null, singletonList(output), singletonList(iron));
+        lines.putLine(line);
+        var furnace = WorldStation.gtMultiblock(inside, "gt.recipe.blastfurnace", "高炉", 3, 1000, 1801, false,
+                emptyList(), singletonList(far.offset(1,0,0)), singletonList(outside), emptyList(), emptyList());
+        for (boolean linked : new boolean[]{false, true, false}) {
+            java.nio.file.Files.writeString(config, "serverUtilitiesClaims=true");
+            access.loadFromFile(config.toFile());
+            var cells = new java.util.HashSet<>(java.util.Set.of(new WorkChunks.Cell(0, 0), new WorkChunks.Cell(1, 0)));
+            if (linked) cells.add(new WorkChunks.Cell(2, 0));
+            assertTrue(access.updateClaims(access.workChunks(), cells));
+            assertEquals(linked, access.isLinePermitted(line));
+            assertEquals(linked, access.isLinePortPermitted(line, edge));
+            assertEquals(linked, access.isPublicStationPermitted(furnace, null));
+            assertEquals(linked, registry.getPlanningStations(null, far.offset(400,0,0)).stream()
+                    .anyMatch(s -> s.machineId.equals(line.virtualStationMachineId())));
+            assertSame(line, lines.getLine(line.id));
+            assertFalse(access.isStorageWritable(far, null));
+        }
+    }
+
+    @Test
     void automaticDispatchHonorsEveryPhysicalLinePortButKeepsSavedBindingsAndProtection() {
         access.setWorkRange(WorkRange.THREE);
         var edge = new BlockPos3(31, 64, 8);

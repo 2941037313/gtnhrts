@@ -79,7 +79,7 @@ public final class StorageAccessConfig {
     // 用户移除的坐标独立于历史名单，恢复不会自动赋予原来没有的权限。
     private final StorageMarks removedMachines = new StorageMarks();
     private final StorageMarks removedStorage = new StorageMarks();
-    private WorkRange workRange = WorkRange.DEFAULT;
+    private WorkChunks workChunks = WorkChunks.following(WorkRange.DEFAULT);
     // 保存过的自定义方块半径在玩家首次选择区块大小前仍是额外限制。
     private int workRadius = legacyMachineRadius();
     private final StorageMarks machineWhitelist = new StorageMarks();
@@ -160,7 +160,7 @@ public final class StorageAccessConfig {
         workAreas.clear();
         removedMachines.clear();
         removedStorage.clear();
-        workRange = WorkRange.DEFAULT;
+        workChunks = WorkChunks.following(WorkRange.DEFAULT);
         workRadius = legacyMachineRadius();
         machineMode = MachineMode.LINKED;
         bindings.clear();
@@ -524,7 +524,29 @@ public final class StorageAccessConfig {
     }
 
     public synchronized WorkRange workRange() {
-        return workRange;
+        return workChunks.followRange();
+    }
+
+    public synchronized WorkChunks workChunks() { return workChunks; }
+
+    /** 只记住是否跟随领地。断线、换维度或重进游戏后必须重新确认区块归属。 */
+    public synchronized boolean setUseClaims(boolean enabled) {
+        ensureLoadedCurrent();
+        if (enabled == workChunks.usesClaims()) return true;
+        WorkChunks previous = workChunks;
+        workChunks = enabled ? previous.withClaims(Set.of()) : WorkChunks.following(workRange());
+        if (saveCurrent()) return true;
+        workChunks = previous;
+        return false;
+    }
+
+    public synchronized boolean updateClaims(WorkChunks expected, Set<WorkChunks.Cell> cells) {
+        if (expected != workChunks || !workChunks.usesClaims()) return false;
+        WorkChunks next = workChunks.withClaims(cells);
+        if (next == workChunks) return false;
+        workChunks = next;
+        revision++;
+        return true;
     }
 
     private static int legacyMachineRadius() {
@@ -533,26 +555,27 @@ public final class StorageAccessConfig {
 
     public synchronized void setWorkRange(WorkRange range) {
         ensureLoadedCurrent();
-        workRange = java.util.Objects.requireNonNull(range);
+        workChunks = WorkChunks.following(range);
         workRadius = 0;
         storageScanRadius = RtsConfig.DEFAULT_SCAN_RADIUS;
         saveCurrent();
     }
 
     public synchronized boolean inMachineRange(BlockPos3 pos, BlockPos3 feet) {
-        return workRange.contains(feet, pos) && (workRadius <= 0 || isWithinStorageRange(pos, feet, workRadius, 0));
+        return workChunks.contains(feet, pos)
+                && (workChunks.usesClaims() || workRadius <= 0 || isWithinStorageRange(pos, feet, workRadius, 0));
     }
 
     /** 自动盘点只遍历本次扫描的区块。旧存档对指定远端容器的单独授权不扩张扫描范围。 */
     public synchronized boolean inStorageRange(BlockPos3 pos, BlockPos3 center) {
         if (WorldStation.isZeroWalkVirtualStorage(pos)) return true;
         BlockPos3 partner = chestPartners.get(pos);
-        return workRange.contains(center, pos) && (partner == null || workRange.contains(center, partner));
+        return workChunks.contains(center, pos) && (partner == null || workChunks.contains(center, partner));
     }
 
     /** 派工前核对整条路线，防止投完原料才发现收货端在范围外。已派工的回收和端口保护独立于玩家走位。 */
     synchronized boolean inLineRange(ProductionLine line, BlockPos3 center) {
-        if (center == null) return true;
+        if (center == null && !workChunks.usesClaims()) return true;
         for (var input : line.inputPorts) if (!inStorageRange(input.pos, center)) return false;
         for (var output : line.outputPorts) if (!inStorageRange(output.pos, center)) return false;
         return true;
@@ -903,7 +926,8 @@ public final class StorageAccessConfig {
     }
 
     public synchronized boolean isAvailableForLine(BlockPos3 pos) {
-        return pos != null && withinStorageArea(pos) && !isManuallyBlocked(pos) && !pos.equals(disposalTank);
+        return pos != null && inStorageRange(pos, null) && withinStorageArea(pos)
+                && !isManuallyBlocked(pos) && !pos.equals(disposalTank);
     }
 
     /** 销毁权限只属于这台机器、指定设施和明确选择的副产物。 */
@@ -930,7 +954,7 @@ public final class StorageAccessConfig {
 
     /** 产线锚点可在禁区内，实际交互只通过声明的端口。 */
     public synchronized boolean isLinePermitted(ProductionLine line) {
-        if (line == null || !line.enabled) return false;
+        if (line == null || !line.enabled || !inLineRange(line, null)) return false;
         if (line.mode == ProductionLine.Mode.SINGLE_MACHINE_PROXY) {
             if (line.machinePos == null || !isStationPermitted(line.machinePos, null)
                     && line.setup.peers().stream().noneMatch(p -> isStationPermitted(p, null))) return false;
@@ -1025,6 +1049,10 @@ public final class StorageAccessConfig {
         return storageAccess(pos, playerFeet, item) == Access.ALLOWED;
     }
 
+    private boolean withinHeight(BlockPos3 pos, BlockPos3 feet) {
+        return feet == null || storageScanVerticalRadius <= 0 || Math.abs((long) pos.y - feet.y) <= storageScanVerticalRadius;
+    }
+
     private Access storageAccess(BlockPos3 pos, BlockPos3 feet, ItemKey item) {
         if (pos == null) return Access.UNKNOWN;
         if (removed(pos, true)) return Access.STORAGE_DENIED;
@@ -1040,8 +1068,14 @@ public final class StorageAccessConfig {
         boolean listed = whitelist.contains(pos);
         boolean hasWhite = !whitelist.isEmpty() || whitelistCovered;
         boolean legacyLimit = workRadius > 0 || storageScanRadius != RtsConfig.DEFAULT_SCAN_RADIUS || storageScanVerticalRadius > 0;
-        boolean inRange = inStorageRange(pos, feet)
-                && (!legacyLimit || isWithinStorageRange(pos, feet, storageScanRadius, storageScanVerticalRadius));
+        boolean inRange = inStorageRange(pos, feet);
+        if (workChunks.usesClaims()) {
+            // 旧版远程授权不能越出本队领地的水平边界，原有高度过滤继续生效。
+            if (!inRange) return Access.OUT_OF_RANGE;
+            inRange = WorldStation.isZeroWalkVirtualStorage(pos) || withinHeight(pos, feet);
+        } else if (legacyLimit) {
+            inRange &= isWithinStorageRange(pos, feet, storageScanRadius, storageScanVerticalRadius);
+        }
         if (storagePolicyAllows(pos, inRange, filterMode, listed, false, hasWhite, whitelistRespectsRange, hybridIncludeInRange,
                 allowAe2WirelessInWhitelistMode)) return Access.ALLOWED;
         if (WorldStation.AE2_WIRELESS_POS.equals(pos)) return Access.WIRELESS_DISABLED;
@@ -1132,8 +1166,9 @@ public final class StorageAccessConfig {
         if (machineMode == MachineMode.WHITELIST) return Access.NOT_LISTED;
         if (machineMode == MachineMode.BLACKLIST) return Access.ALLOWED;
         boolean listed = whitelist.contains(pos);
-        if (evaluateStationAccess(pos, feet, Math.max(storageScanRadius, RtsConfig.stationScanRadius),
-                storageScanVerticalRadius, filterMode, listed, false, !whitelist.isEmpty() || whitelistCovered,
+        boolean within = workChunks.usesClaims() ? withinHeight(pos, feet) : isWithinStorageRange(pos, feet,
+                Math.max(storageScanRadius, RtsConfig.stationScanRadius), storageScanVerticalRadius);
+        if (stationPolicyAllows(within, filterMode, listed, !whitelist.isEmpty() || whitelistCovered,
                 whitelistRespectsRange, hybridIncludeInRange)) return Access.ALLOWED;
         return listed ? Access.OUT_OF_RANGE : Access.NOT_LISTED;
     }
@@ -1150,6 +1185,7 @@ public final class StorageAccessConfig {
 
     private Access machineVeto(BlockPos3 pos, BlockPos3 controller) {
         if (pos == null) return Access.UNKNOWN;
+        if (!workChunks.contains(null, pos)) return Access.OUT_OF_RANGE;
         if (!withinArea(pos, AreaScope.MACHINES)) return Access.OUTSIDE_AREA;
         if (removedMachines.contains(pos) || machineBlacklist.contains(pos)) return Access.MACHINE_DENIED;
         if (machineMode == MachineMode.LINKED && blacklist.contains(pos)) return Access.STORAGE_DENIED;
@@ -1245,16 +1281,21 @@ public final class StorageAccessConfig {
                                                 boolean hasAnyWhitelistEntries,
                                                 boolean whitelistRespectsRange,
                                                 boolean hybridIncludeInRange) {
-        if (pos == null || isBlacklisted) return false;
+        return pos != null && !isBlacklisted && stationPolicyAllows(
+                isWithinStorageRange(pos, playerFeet, stationRadius, verticalRadius), mode, isWhitelisted,
+                hasAnyWhitelistEntries, whitelistRespectsRange, hybridIncludeInRange);
+    }
+
+    private static boolean stationPolicyAllows(boolean within, StorageFilterMode mode, boolean isWhitelisted,
+                                                boolean hasAnyWhitelistEntries, boolean whitelistRespectsRange,
+                                                boolean hybridIncludeInRange) {
         StorageFilterMode m = mode != null ? mode : StorageFilterMode.BLACKLIST;
         switch (m) {
             case WHITELIST:
-                return isWhitelisted && (!whitelistRespectsRange
-                        || isWithinStorageRange(pos, playerFeet, stationRadius, verticalRadius));
+                return isWhitelisted && (!whitelistRespectsRange || within);
             case HYBRID:
                 if (isWhitelisted) {
-                    return hybridIncludeInRange || !whitelistRespectsRange
-                            || isWithinStorageRange(pos, playerFeet, stationRadius, verticalRadius);
+                    return hybridIncludeInRange || !whitelistRespectsRange || within;
                 }
                 if (hybridIncludeInRange || !hasAnyWhitelistEntries) {
                     return true;
@@ -1283,7 +1324,7 @@ public final class StorageAccessConfig {
 
     public synchronized String getStatusSummary() {
         return "mode=" + filterMode
-                + ", workChunks=" + workRange.dimensions()
+                + ", workChunks=" + (workChunks.usesClaims() ? "claims=" + workChunks.size() : workRange().dimensions())
                 + ", radius=" + storageScanRadius
                 + ", vRadius=" + storageScanVerticalRadius
                 + ", wlRespectRange=" + whitelistRespectsRange
@@ -1301,12 +1342,9 @@ public final class StorageAccessConfig {
     //  持久化读写
     // -------------------------------------------------------------------------
 
-    private void saveCurrent() {
+    private boolean saveCurrent() {
         revision++;
-        File f = isolatedTestFile != null ? isolatedTestFile : resolveFile(loadedWorldKey, loadedDim);
-        if (f != null) {
-            saveToFile(f);
-        }
+        return saveToFile(isolatedTestFile != null ? isolatedTestFile : resolveFile(loadedWorldKey, loadedDim));
     }
 
     private static File resolveFile(String worldKey, int dim) {
@@ -1322,15 +1360,16 @@ public final class StorageAccessConfig {
         }
     }
 
-    public synchronized void saveToFile(File file) {
-        if (file == null) return;
+    public synchronized boolean saveToFile(File file) {
+        if (file == null) return false;
         File parent = file.getParentFile();
         if (parent != null && !parent.exists()) parent.mkdirs();
 
         Properties p = new Properties();
         saveMarks(p, "removedMachines", "removedMachines", removedMachines);
         saveMarks(p, "removedStorage", "removedStorage", removedStorage);
-        p.setProperty("workChunks", Integer.toString(workRange.side));
+        p.setProperty("workChunks", Integer.toString(workRange().side));
+        if (workChunks.usesClaims()) p.setProperty("serverUtilitiesClaims", "true");
         if (workRadius > 0) p.setProperty("workRadius", Integer.toString(workRadius));
         p.setProperty("mode", filterMode.name());
         p.setProperty("machineMode", machineMode.name());
@@ -1357,8 +1396,10 @@ public final class StorageAccessConfig {
 
         try {
             WorkspaceFiles.store(file, p, "GTNH-RTS Work area");
+            return true;
         } catch (Throwable t) {
             GtnhRtsMod.LOG.warn("[StorageAccessConfig] Save failed: {}", t.toString());
+            return false;
         }
     }
 
@@ -1369,7 +1410,9 @@ public final class StorageAccessConfig {
             p.load(r);
             bindings.clear();
             portOwners.clear();
-            workRange = WorkRange.fromSaved(parseInt(p.getProperty("workChunks"), WorkRange.DEFAULT.side));
+            WorkRange follow = WorkRange.fromSaved(parseInt(p.getProperty("workChunks"), WorkRange.DEFAULT.side));
+            workChunks = WorkChunks.following(follow);
+            if (Boolean.parseBoolean(p.getProperty("serverUtilitiesClaims"))) workChunks = workChunks.withClaims(Set.of());
             int fallbackRadius = p.containsKey("workChunks") ? 0 : legacyMachineRadius();
             workRadius = Math.max(0, Math.min(256, parseInt(p.getProperty("workRadius"), fallbackRadius)));
             loadMarks(p, "removedMachines", "removedMachines", removedMachines, "Machines");

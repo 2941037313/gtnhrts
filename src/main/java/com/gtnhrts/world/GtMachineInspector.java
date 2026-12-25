@@ -1811,15 +1811,11 @@ public final class GtMachineInspector {
         return WorldStation.isSteamMachineUnderpoweredPure(st, budget.ratedSteamGenLt, budget.unpressurizedSteamMachines);
     }
 
-    /** 扫描 {@code center} 周围已加载的客户端区块，统计 GT 锅炉、发电机、电池箱及用电器。 */
-    public static PowerBudget inspectPowerBudget(World clientWorld, BlockPos3 center, WorkRange range) {
+    /** 扫描 工作范围内已加载的客户端区块，统计 GT 锅炉、发电机、电池箱及用电器。 */
+    public static PowerBudget inspectPowerBudget(World clientWorld, BlockPos3 center, WorkChunks range) {
         if (!GT_LOADED || clientWorld == null || center == null) return PowerBudget.empty();
         World world = clientWorld;
         boolean pureClient = world.isRemote;
-
-        int chunkRad = range.side / 2;
-        int pcx = center.x >> 4;
-        int pcz = center.z >> 4;
 
         int boilers = 0, activeBoilers = 0, ratedSteamGen = 0, activeSteamGen = 0;
         int steamMachines = 0, steamDemand = 0;
@@ -1829,205 +1825,200 @@ public final class GtMachineInspector {
         java.util.Set<BlockPos3> unpressurizedSteam = new java.util.HashSet<>();
 
         try {
-            for (int dx = -chunkRad; dx <= chunkRad; dx++) {
-                for (int dz = -chunkRad; dz <= chunkRad; dz++) {
-                    int cx = pcx + dx;
-                    int cz = pcz + dz;
-                    if (!world.getChunkProvider().chunkExists(cx, cz)) continue;
-                    net.minecraft.world.chunk.Chunk chunk = world.getChunkFromChunkCoords(cx, cz);
-                    if (chunk == null || !chunk.isChunkLoaded) continue;
-                    @SuppressWarnings("unchecked")
-                    java.util.Collection<TileEntity> tes = chunk.chunkTileEntityMap.values();
-                    for (TileEntity te : tes) {
-                        if (te == null || te.isInvalid()) continue;
-                        BlockPos3 p = new BlockPos3(te.xCoord, te.yCoord, te.zCoord);
-                        if (!range.contains(center, p)) continue;
-                        if (!(te instanceof IGregTechTileEntity)) {
-                            // Bug #18/#19：在供能预算中一并识别铁路（Railcraft）锅炉与蒸汽储罐！
-                            String teCls = te.getClass().getSimpleName();
-                            if (teCls.contains("TileBoilerFirebox")) {
-                                boilers++;
-                                activeBoilers++;
-                                ratedSteamGen += 180;
-                                activeSteamGen += 180;
-                            } else if (te instanceof net.minecraftforge.fluids.IFluidHandler) {
-                                try {
-                                    net.minecraftforge.fluids.FluidTankInfo[] infos =
-                                            ((net.minecraftforge.fluids.IFluidHandler) te).getTankInfo(net.minecraftforge.common.util.ForgeDirection.UNKNOWN);
-                                    if (infos != null) {
-                                        for (net.minecraftforge.fluids.FluidTankInfo info : infos) {
-                                            if (info != null && info.fluid != null && info.fluid.amount >= 1000
-                                                    && info.fluid.getFluid() != null
-                                                    && info.fluid.getFluid().getName() != null
-                                                    && info.fluid.getFluid().getName().toLowerCase(java.util.Locale.ROOT).contains("steam")) {
-                                                ratedSteamGen += 64;
-                                                activeSteamGen += 64;
-                                                break;
-                                            }
-                                        }
-                                    }
-                                } catch (Throwable ignored) {}
-                            }
-                            continue;
-                        }
-                        IGregTechTileEntity gte = (IGregTechTileEntity) te;
-                        IMetaTileEntity mte = gte.getMetaTileEntity();
-                        if (mte == null) continue;
-                        String cls = mte.getClass().getSimpleName();
-                        int mteId = gte.getMetaTileID();
-
-                        // 1. GT 锅炉（单方块锅炉、热力锅炉、GT++ 锅炉以及大型多方块锅炉）
-                        if (cls.startsWith("MTEBoiler") || cls.startsWith("MTELargeBoiler")
-                                || cls.startsWith("MTEThermalBoiler") || cls.startsWith("MTEAdvancedBoiler")) {
+            for (var cell : range.cells(center)) {
+                var chunk = StationRegistry.loadedStorageChunk(world, cell.blockX(), center.y, cell.blockZ());
+                if (chunk == null) continue;
+                @SuppressWarnings("unchecked")
+                java.util.Collection<TileEntity> tes = chunk.chunkTileEntityMap.values();
+                for (TileEntity te : tes) {
+                    if (te == null || te.isInvalid()) continue;
+                    BlockPos3 p = new BlockPos3(te.xCoord, te.yCoord, te.zCoord);
+                    if (!range.contains(center, p)) continue;
+                    if (!(te instanceof IGregTechTileEntity)) {
+                        // Bug #18/#19：在供能预算中一并识别铁路（Railcraft）锅炉与蒸汽储罐！
+                        String teCls = te.getClass().getSimpleName();
+                        if (teCls.contains("TileBoilerFirebox")) {
                             boilers++;
-                            int rate = ratedBoilerSteamLt(cls, mteId);
-                            ratedSteamGen += rate;
-                            int temp = readIntField(mte, "mTemperature", 20);
-                            int steamAmt = readBoilerSteamAmount(mte);
-                            int waterAmt = readBoilerWaterAmount(mte);
-                            // 在纯客户端下，锅炉内部水量与温度未同步，因此依据 gte.isActive() 判断工作状态。
-                            boolean hasWater = pureClient || cls.startsWith("MTELargeBoiler") || waterAmt > 0;
-                            boolean active = (temp >= 100 || gte.isActive()) && hasWater;
-                            if (active) {
-                                activeBoilers++;
-                                activeSteamGen += rate;
-                            }
-                            if (details.size() < 40) {
-                                String alert = (temp >= 100 && !cls.startsWith("MTELargeBoiler") && waterAmt < 500)
-                                        ? " [!!!LOW_WATER_ALERT!!!]" : "";
-                                String fullPipeNote = (temp >= 450 && steamAmt >= 12000) ? " [FULL_OR_CHECK_PIPE]" : "";
-                                details.add("BOILER " + mte.getLocalName() + "@" + p
-                                        + " rate=" + rate + "L/t temp=" + temp + "C water=" + waterAmt + "L steam=" + steamAmt + "L" + alert + fullPipeNote);
-                            }
-                            continue;
-                        }
-
-                        // 2. GT 蒸汽机器
-                        if (mte instanceof MTEBasicMachineBronze) {
-                            steamMachines++;
-                            boolean hp = cls.toLowerCase(java.util.Locale.ROOT).contains("steel");
-                            String mapName = ((MTEBasicMachine) mte).getRecipeMap() != null
-                                    ? ((MTEBasicMachine) mte).getRecipeMap().unlocalizedName : "";
-                            int dem = hp
-                                    ? ((mapName.contains("alloy") || mapName.contains("hammer")) ? 64 : 32)
-                                    : ((mapName.contains("alloy") || mapName.contains("hammer")) ? 32 : 16);
-                            steamDemand += dem;
-                            int buf = 0;
+                            activeBoilers++;
+                            ratedSteamGen += 180;
+                            activeSteamGen += 180;
+                        } else if (te instanceof net.minecraftforge.fluids.IFluidHandler) {
                             try {
-                                net.minecraftforge.fluids.FluidTankInfo[] ti = mte.getTankInfo(net.minecraftforge.common.util.ForgeDirection.UNKNOWN);
-                                if (ti != null && ti.length > 0 && ti[0] != null && ti[0].fluid != null) {
-                                    buf = ti[0].fluid.amount;
+                                net.minecraftforge.fluids.FluidTankInfo[] infos =
+                                        ((net.minecraftforge.fluids.IFluidHandler) te).getTankInfo(net.minecraftforge.common.util.ForgeDirection.UNKNOWN);
+                                if (infos != null) {
+                                    for (net.minecraftforge.fluids.FluidTankInfo info : infos) {
+                                        if (info != null && info.fluid != null && info.fluid.amount >= 1000
+                                                && info.fluid.getFluid() != null
+                                                && info.fluid.getFluid().getName() != null
+                                                && info.fluid.getFluid().getName().toLowerCase(java.util.Locale.ROOT).contains("steam")) {
+                                            ratedSteamGen += 64;
+                                            activeSteamGen += 64;
+                                            break;
+                                        }
+                                    }
                                 }
                             } catch (Throwable ignored) {}
-                            boolean paused = false;
-                            if (!pureClient) {
-                                try {
-                                    paused = !gte.isAllowedToWork();
-                                } catch (Throwable ignored) {}
+                        }
+                        continue;
+                    }
+                    IGregTechTileEntity gte = (IGregTechTileEntity) te;
+                    IMetaTileEntity mte = gte.getMetaTileEntity();
+                    if (mte == null) continue;
+                    String cls = mte.getClass().getSimpleName();
+                    int mteId = gte.getMetaTileID();
+
+                    // 1. GT 锅炉（单方块锅炉、热力锅炉、GT++ 锅炉以及大型多方块锅炉）
+                    if (cls.startsWith("MTEBoiler") || cls.startsWith("MTELargeBoiler")
+                            || cls.startsWith("MTEThermalBoiler") || cls.startsWith("MTEAdvancedBoiler")) {
+                        boilers++;
+                        int rate = ratedBoilerSteamLt(cls, mteId);
+                        ratedSteamGen += rate;
+                        int temp = readIntField(mte, "mTemperature", 20);
+                        int steamAmt = readBoilerSteamAmount(mte);
+                        int waterAmt = readBoilerWaterAmount(mte);
+                        // 在纯客户端下，锅炉内部水量与温度未同步，因此依据 gte.isActive() 判断工作状态。
+                        boolean hasWater = pureClient || cls.startsWith("MTELargeBoiler") || waterAmt > 0;
+                        boolean active = (temp >= 100 || gte.isActive()) && hasWater;
+                        if (active) {
+                            activeBoilers++;
+                            activeSteamGen += rate;
+                        }
+                        if (details.size() < 40) {
+                            String alert = (temp >= 100 && !cls.startsWith("MTELargeBoiler") && waterAmt < 500)
+                                    ? " [!!!LOW_WATER_ALERT!!!]" : "";
+                            String fullPipeNote = (temp >= 450 && steamAmt >= 12000) ? " [FULL_OR_CHECK_PIPE]" : "";
+                            details.add("BOILER " + mte.getLocalName() + "@" + p
+                                    + " rate=" + rate + "L/t temp=" + temp + "C water=" + waterAmt + "L steam=" + steamAmt + "L" + alert + fullPipeNote);
+                        }
+                        continue;
+                    }
+
+                    // 2. GT 蒸汽机器
+                    if (mte instanceof MTEBasicMachineBronze) {
+                        steamMachines++;
+                        boolean hp = cls.toLowerCase(java.util.Locale.ROOT).contains("steel");
+                        String mapName = ((MTEBasicMachine) mte).getRecipeMap() != null
+                                ? ((MTEBasicMachine) mte).getRecipeMap().unlocalizedName : "";
+                        int dem = hp
+                                ? ((mapName.contains("alloy") || mapName.contains("hammer")) ? 64 : 32)
+                                : ((mapName.contains("alloy") || mapName.contains("hammer")) ? 32 : 16);
+                        steamDemand += dem;
+                        int buf = 0;
+                        try {
+                            net.minecraftforge.fluids.FluidTankInfo[] ti = mte.getTankInfo(net.minecraftforge.common.util.ForgeDirection.UNKNOWN);
+                            if (ti != null && ti.length > 0 && ti[0] != null && ti[0].fluid != null) {
+                                buf = ti[0].fluid.amount;
                             }
-                            boolean ventBlocked = false;
+                        } catch (Throwable ignored) {}
+                        boolean paused = false;
+                        if (!pureClient) {
                             try {
-                                // 解析真实蒸汽排气口朝向（gte.getFrontFacing()，而非装饰性正面 mMainFacing）
-                                net.minecraftforge.common.util.ForgeDirection mainF = ((MTEBasicMachine) mte).mMainFacing;
-                                net.minecraftforge.common.util.ForgeDirection frontF = gte.getFrontFacing();
-                                int ventOrd = SteamMachinePolicy.resolveExhaustVentOrdinal(
-                                        mainF != null ? mainF.ordinal() : -1,
-                                        frontF != null ? frontF.ordinal() : -1);
-                                net.minecraftforge.common.util.ForgeDirection vf = (ventOrd >= 0 && ventOrd < 6)
-                                        ? net.minecraftforge.common.util.ForgeDirection.getOrientation(ventOrd)
-                                        : net.minecraftforge.common.util.ForgeDirection.UNKNOWN;
-                                boolean hasCover = false;
-                                boolean hasHitBox = false;
-                                if (vf != null && vf != net.minecraftforge.common.util.ForgeDirection.UNKNOWN) {
-                                    // 排气面贴有 GT 覆盖板同样会阻断蒸汽排放
+                                paused = !gte.isAllowedToWork();
+                            } catch (Throwable ignored) {}
+                        }
+                        boolean ventBlocked = false;
+                        try {
+                            // 解析真实蒸汽排气口朝向（gte.getFrontFacing()，而非装饰性正面 mMainFacing）
+                            net.minecraftforge.common.util.ForgeDirection mainF = ((MTEBasicMachine) mte).mMainFacing;
+                            net.minecraftforge.common.util.ForgeDirection frontF = gte.getFrontFacing();
+                            int ventOrd = SteamMachinePolicy.resolveExhaustVentOrdinal(
+                                    mainF != null ? mainF.ordinal() : -1,
+                                    frontF != null ? frontF.ordinal() : -1);
+                            net.minecraftforge.common.util.ForgeDirection vf = (ventOrd >= 0 && ventOrd < 6)
+                                    ? net.minecraftforge.common.util.ForgeDirection.getOrientation(ventOrd)
+                                    : net.minecraftforge.common.util.ForgeDirection.UNKNOWN;
+                            boolean hasCover = false;
+                            boolean hasHitBox = false;
+                            if (vf != null && vf != net.minecraftforge.common.util.ForgeDirection.UNKNOWN) {
+                                // 排气面贴有 GT 覆盖板同样会阻断蒸汽排放
+                                try {
+                                    hasCover = gte.hasCoverAtSide(vf);
+                                } catch (Throwable ignored) {}
+                                int vx = p.x + vf.offsetX, vy = p.y + vf.offsetY, vz = p.z + vf.offsetZ;
+                                // 精确对齐 MTEBasicMachineBronze.allowToCheckRecipe()：使用 GTUtility.hasBlockHitBox 检测管道/机器/方块遮挡！
+                                if (!world.isAirBlock(vx, vy, vz)) {
                                     try {
-                                        hasCover = gte.hasCoverAtSide(vf);
-                                    } catch (Throwable ignored) {}
-                                    int vx = p.x + vf.offsetX, vy = p.y + vf.offsetY, vz = p.z + vf.offsetZ;
-                                    // 精确对齐 MTEBasicMachineBronze.allowToCheckRecipe()：使用 GTUtility.hasBlockHitBox 检测管道/机器/方块遮挡！
-                                    if (!world.isAirBlock(vx, vy, vz)) {
-                                        try {
-                                            hasHitBox = gregtech.api.util.GTUtility.hasBlockHitBox(world, vx, vy, vz);
-                                        } catch (Throwable t) {
-                                            net.minecraft.block.Block vb = world.getBlock(vx, vy, vz);
-                                            hasHitBox = vb != null && vb.getMaterial().blocksMovement();
-                                        }
+                                        hasHitBox = gregtech.api.util.GTUtility.hasBlockHitBox(world, vx, vy, vz);
+                                    } catch (Throwable t) {
+                                        net.minecraft.block.Block vb = world.getBlock(vx, vy, vz);
+                                        hasHitBox = vb != null && vb.getMaterial().blocksMovement();
                                     }
                                 }
-                                // 结合服务端同步的错误位掩码（bit 64 = mNeedsSteamVenting）综合判定排气口是否堵塞
-                                int errId = 0;
-                                try {
-                                    errId = ((MTEBasicMachine) mte).getErrorDisplayID();
-                                } catch (Throwable ignored) {}
-                                ventBlocked = SteamMachinePolicy.isExhaustVentBlocked(hasCover, hasHitBox, errId);
+                            }
+                            // 结合服务端同步的错误位掩码（bit 64 = mNeedsSteamVenting）综合判定排气口是否堵塞
+                            int errId = 0;
+                            try {
+                                errId = ((MTEBasicMachine) mte).getErrorDisplayID();
                             } catch (Throwable ignored) {}
-                            // 客户端世界（world.isRemote）下空闲蒸汽机内部储罐不同步恒为 0，委托策略类屏蔽客户端空罐假阳性误报
-                            if (SteamMachinePolicy.isSteamMachineUnpressurized(
-                                    pureClient || world.isRemote, buf, gte.isActive(), paused, ventBlocked)) {
-                                unpressurizedSteam.add(p);
-                            }
-                            if (details.size() < 40) {
-                                String flags = (paused ? " [PAUSED]" : "") + (ventBlocked ? " [VENT_BLOCKED]" : "");
-                                details.add("STEAM_MACHINE " + mte.getLocalName() + "@" + p
-                                        + " need=" + dem + "L/t buf=" + buf + "L active=" + gte.isActive() + flags);
-                            }
-                            continue;
+                            ventBlocked = SteamMachinePolicy.isExhaustVentBlocked(hasCover, hasHitBox, errId);
+                        } catch (Throwable ignored) {}
+                        // 客户端世界（world.isRemote）下空闲蒸汽机内部储罐不同步恒为 0，委托策略类屏蔽客户端空罐假阳性误报
+                        if (SteamMachinePolicy.isSteamMachineUnpressurized(
+                                pureClient || world.isRemote, buf, gte.isActive(), paused, ventBlocked)) {
+                            unpressurizedSteam.add(p);
                         }
+                        if (details.size() < 40) {
+                            String flags = (paused ? " [PAUSED]" : "") + (ventBlocked ? " [VENT_BLOCKED]" : "");
+                            details.add("STEAM_MACHINE " + mte.getLocalName() + "@" + p
+                                    + " need=" + dem + "L/t buf=" + buf + "L active=" + gte.isActive() + flags);
+                        }
+                        continue;
+                    }
 
-                        // 3. GT 发电机 / 调试电源 / 电池箱 / 动力仓
-                        if (cls.contains("Generator") || cls.contains("Turbine") || cls.contains("HatchDynamo")
-                                || cls.contains("BatteryBuffer") || cls.contains("Transformer")
-                                || cls.contains("CreativeEnergy") || cls.contains("DebugPower")
-                                || cls.contains("InfinityEnergy")) {
-                            long outV = gte.getOutputVoltage();
-                            long outA = gte.getOutputAmperage();
-                            long stEu = gte.getStoredEU();
-                            if (cls.contains("DebugPower") || cls.contains("CreativeEnergy")) {
-                                try {
-                                    Class<?> mteCls = mte.getClass();
-                                    Method mActV = ReflectionCache.findMethod(mteCls, "getActualVoltage");
-                                    Method mAmp = ReflectionCache.findMethod(mteCls, "getAmperage");
-                                    Method mProd = ReflectionCache.findMethod(mteCls, "isProducing");
-                                    boolean prod = mProd != null && Boolean.TRUE.equals(mProd.invoke(mte));
-                                    if (prod && mActV != null && mAmp != null) {
-                                        long av = ((Number) mActV.invoke(mte)).longValue();
-                                        long aa = ((Number) mAmp.invoke(mte)).longValue();
-                                        if (av > 0) {
-                                            outV = av;
-                                            outA = Math.max(1L, aa);
-                                        }
+                    // 3. GT 发电机 / 调试电源 / 电池箱 / 动力仓
+                    if (cls.contains("Generator") || cls.contains("Turbine") || cls.contains("HatchDynamo")
+                            || cls.contains("BatteryBuffer") || cls.contains("Transformer")
+                            || cls.contains("CreativeEnergy") || cls.contains("DebugPower")
+                            || cls.contains("InfinityEnergy")) {
+                        long outV = gte.getOutputVoltage();
+                        long outA = gte.getOutputAmperage();
+                        long stEu = gte.getStoredEU();
+                        if (cls.contains("DebugPower") || cls.contains("CreativeEnergy")) {
+                            try {
+                                Class<?> mteCls = mte.getClass();
+                                Method mActV = ReflectionCache.findMethod(mteCls, "getActualVoltage");
+                                Method mAmp = ReflectionCache.findMethod(mteCls, "getAmperage");
+                                Method mProd = ReflectionCache.findMethod(mteCls, "isProducing");
+                                boolean prod = mProd != null && Boolean.TRUE.equals(mProd.invoke(mte));
+                                if (prod && mActV != null && mAmp != null) {
+                                    long av = ((Number) mActV.invoke(mte)).longValue();
+                                    long aa = ((Number) mAmp.invoke(mte)).longValue();
+                                    if (av > 0) {
+                                        outV = av;
+                                        outA = Math.max(1L, aa);
                                     }
-                                } catch (Throwable ignored) {}
-                            }
-                            storedEu += stEu;
-                            if (!cls.contains("BatteryBuffer") && !cls.contains("Transformer")) {
-                                gens++;
-                                euGen += outV * Math.max(1L, outA);
-                            }
-                            if (details.size() < 40) {
-                                details.add("POWER " + mte.getLocalName() + "@" + p
-                                        + " out=" + outV + "x" + outA + "EU/t stored=" + stEu + "EU");
-                            }
-                            continue;
-                        }
-
-                        // 4. GT 电力单方块用电器
-                        if (mte instanceof MTEBasicMachine && gte.getInputVoltage() > 0) {
-                            elecMachines++;
-                            long inV = gte.getInputVoltage();
-                            euDemand += inV;
-                            storedEu += gte.getStoredEU();
-                            boolean paused = false;
-                            if (!pureClient) {
-                                try {
-                                    paused = !gte.isAllowedToWork();
-                                } catch (Throwable ignored) {}
-                            }
-                            if (paused) {
-                                unpressurizedSteam.add(p);
-                                if (details.size() < 40) {
-                                    details.add("ELECTRIC_MACHINE " + mte.getLocalName() + "@" + p + " [PAUSED]");
                                 }
+                            } catch (Throwable ignored) {}
+                        }
+                        storedEu += stEu;
+                        if (!cls.contains("BatteryBuffer") && !cls.contains("Transformer")) {
+                            gens++;
+                            euGen += outV * Math.max(1L, outA);
+                        }
+                        if (details.size() < 40) {
+                            details.add("POWER " + mte.getLocalName() + "@" + p
+                                    + " out=" + outV + "x" + outA + "EU/t stored=" + stEu + "EU");
+                        }
+                        continue;
+                    }
+
+                    // 4. GT 电力单方块用电器
+                    if (mte instanceof MTEBasicMachine && gte.getInputVoltage() > 0) {
+                        elecMachines++;
+                        long inV = gte.getInputVoltage();
+                        euDemand += inV;
+                        storedEu += gte.getStoredEU();
+                        boolean paused = false;
+                        if (!pureClient) {
+                            try {
+                                paused = !gte.isAllowedToWork();
+                            } catch (Throwable ignored) {}
+                        }
+                        if (paused) {
+                            unpressurizedSteam.add(p);
+                            if (details.size() < 40) {
+                                details.add("ELECTRIC_MACHINE " + mte.getLocalName() + "@" + p + " [PAUSED]");
                             }
                         }
                     }
