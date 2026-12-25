@@ -55,6 +55,8 @@
 
 - P021 自验（2026-12-24 22:05，年糕，待总控复核）：`pkg/P021-task-scheduler @ 90446b3` 已含 P023/P018 addendum；新增 `core.sched` 15 生产（含授权 `TaskRuntimeScheduleAdapter`）+ 4 测试类/22 @Test（a117补丁新增生命周期回归6）。`rtsPureTest --tests "com.gtnhrts.rts.test.core.sched.*"` **22/22 PASSED**（Gate3/Tick5/Fairness4/PauseYield10）；最终整树 `compileRtsCoreJava r2Check` **BUILD SUCCESSFUL in 33s**，纯测试 **469/469 PASSED**（集成基线447含P02330+P02122；111套件全0失败/错误/跳过）+ `r2Test` **29/29**（9套件），总 **498/498**；生产红线扫描0命中。真实 P018 TaskRuntime+TaskRuntimeScheduleAdapter+P020 InstructionExecutor 集成测试覆盖 gate准入/active记账/UNCERTAIN交付清理、CAS/waitInfo/recover、预算公平轮转、P/STOPPED/让出取消、cancelOnYield=false、driver异常隔离。未实机/未打包；无独立复审，待总控。
 
+- P104 整改最终回执（2026-12-25 09:35，杏仁，DONE_WITH_CAVEAT · DONE_PENDING_MERGE 待总控复核）：已基于最新主线 `a05a761`（含 P130 语言命名空间修复 `1df7ca6`）重整为单提交；彻底移除 `core.store.*`（UI 自有 `SliceStore/SliceHandle/Versioned/versionToken` 端口，真实 P009 adapter 留 P014/P115/main）。P104 定向 `ui.core.runtime.*` **13/13** + `UiBoundaryArchTest` **3/3** 全绿；整树 `compileRtsUiCoreJava r2Check` **BUILD SUCCESSFUL 3m27s**：rtsPureTest **531/0**（129类，含P10413、UiBoundaryArchTest3、ArchUnit/语言守卫）、r2Test **46/0**（16类），合计 **577 PASSED/0 FAILED** 全绿。caveat：P009 StoreHandle.load 无 checksum 需真实 adapter 提供 versionToken/CAS；ui-state 实际仅 GLOBAL 可写；详见 [P104-ui-runtime.md](P104-ui-runtime.md)。
+
 ## 工程包交接索引
 
 | 包 | 标题 | 状态 | 分支/合并 | 交接文件 |
@@ -93,6 +95,7 @@
 | P130 | AI 对话/工具审批状态机与安全边界 | DONE_WITH_CAVEAT · 已合入 rewrite-v2 @ `37a0695` +修复 `1df7ca6`（豆沙） | `pkg/P130-ai-core` | [P130-ai-core.md](P130-ai-core.md) |
 | P145 | 旧配置、密钥与 UI 状态导入 | DONE_WITH_CAVEAT · 已合入 rewrite-v2 @ `9b62ef2`（豆沙） | `pkg/P145-legacy-config` | [P145-legacy-config.md](P145-legacy-config.md) |
 | P025 | 权限与能力鉴权 | DONE_WITH_CAVEAT · 已合入 rewrite-v2 @ `c2adc39`（桃酥） | `pkg/P025-permissions` | [P025-permissions.md](P025-permissions.md) |
+| P104 | UI 运行时：页面、路由、层栈、焦点、草稿 | DONE_WITH_CAVEAT · 整改完成 DONE_PENDING_MERGE 待总控复核（杏仁） | `pkg/P104-ui-runtime`（最新主线单提交） | [P104-ui-runtime.md](P104-ui-runtime.md) |
 
 > 其余包尚未开工，不预填进度；开工时先建本包交接文件，随后在每次有意义的状态变化（开始、测试、阻塞、提交、合入）时更新。
 

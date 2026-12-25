@@ -1,0 +1,4 @@
+rts.ui.runtime.pageNotFound=请求的页面尚未注册。
+rts.ui.runtime.stateUnreadable=已保存的页面状态无法读取，当前以只读默认值显示。
+rts.ui.runtime.outcomeUnknown=命令结果未知，请在重试前先核对。
+rts.ui.runtime.requestPending=该请求仍在等待结果。
