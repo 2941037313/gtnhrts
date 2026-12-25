@@ -1,0 +1,25 @@
+# P121 optional crop model language fragment (en_US).
+rts.crops.model.title=Crop model
+rts.crops.model.status.valid=Valid
+rts.crops.model.status.invalid=Invalid
+rts.crops.model.status.unknown=Unknown
+rts.crops.model.issue.tooManyFields=Too many fields in the field set
+rts.crops.model.issue.duplicateFieldId=Duplicate field id
+rts.crops.model.issue.tooManyCells=Too many cells in the field
+rts.crops.model.issue.cellOutOfBounds=Cell is outside the 7x7 field
+rts.crops.model.issue.duplicateCell=Duplicate cell in the field
+rts.crops.model.issue.noCropCell=Field has no crop cell
+rts.crops.model.issue.dimensionMismatch=Dimension mismatch
+rts.crops.model.issue.yMismatch=Field level mismatch
+rts.crops.model.issue.fieldOverlap=Field footprints overlap
+rts.crops.model.issue.speciesUnknown=Crop species is unknown
+rts.crops.model.issue.snapshotStale=World snapshot is stale or unreliable
+rts.crops.model.issue.soilNotLoaded=Soil block is not loaded
+rts.crops.model.issue.soilNotAllowed=Soil block is not allowed
+rts.crops.model.issue.soilMoistureUnknown=Soil moisture is unknown
+rts.crops.model.issue.soilMoistureTooLow=Soil moisture is too low
+rts.crops.model.issue.waterUnknown=Water availability is unknown
+rts.crops.model.issue.waterMissing=No allowed water source nearby
+rts.crops.model.issue.lightUnknown=Light level is unknown
+rts.crops.model.issue.lightTooLow=Light level is too low
+rts.crops.model.issue.evaluationFailed=Field evaluation failed

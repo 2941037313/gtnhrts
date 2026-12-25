@@ -1,0 +1,25 @@
+# P121 可选作物模型语言片段（zh_CN）。
+rts.crops.model.title=作物模型
+rts.crops.model.status.valid=有效
+rts.crops.model.status.invalid=无效
+rts.crops.model.status.unknown=未知
+rts.crops.model.issue.tooManyFields=田块集合超过数量上限
+rts.crops.model.issue.duplicateFieldId=田块 ID 重复
+rts.crops.model.issue.tooManyCells=田块格数超过上限
+rts.crops.model.issue.cellOutOfBounds=格位超出 7×7 田块范围
+rts.crops.model.issue.duplicateCell=田块格位重复
+rts.crops.model.issue.noCropCell=田块没有作物格
+rts.crops.model.issue.dimensionMismatch=维度不一致
+rts.crops.model.issue.yMismatch=田块高度不一致
+rts.crops.model.issue.fieldOverlap=田块占地范围重叠
+rts.crops.model.issue.speciesUnknown=作物物种未知
+rts.crops.model.issue.snapshotStale=世界快照过期或不可靠
+rts.crops.model.issue.soilNotLoaded=土壤方块所在区块未加载
+rts.crops.model.issue.soilNotAllowed=土壤方块不在允许列表
+rts.crops.model.issue.soilMoistureUnknown=土壤湿度未知
+rts.crops.model.issue.soilMoistureTooLow=土壤湿度不足
+rts.crops.model.issue.waterUnknown=水源情况未知
+rts.crops.model.issue.waterMissing=附近没有允许的水源
+rts.crops.model.issue.lightUnknown=光照强度未知
+rts.crops.model.issue.lightTooLow=光照强度不足
+rts.crops.model.issue.evaluationFailed=田块评估失败
