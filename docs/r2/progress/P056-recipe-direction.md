@@ -1,6 +1,6 @@
 # P056 · 回收/方向过滤与替代料规则 — 交接
 
-- 状态：**DONE_WITH_CAVEAT（纯输入级判定完成；无实机面）· DONE_PENDING_MERGE**
+- 状态：**DONE_WITH_CAVEAT · 已合入本地 `rewrite-v2` @ `361c0cb`**（最终clean分支 `pkg/P056-recipe-direction @ 45ec18d`，基最新750a170，提交 `76cbcc0`/`279686a`/`45ec18d`；2026-12-25 10:58 总控复核合入；独立ASCII镜像在含P106/P052/P033/P131/P051/P016 ArchUnit最新主线实际 `compileRtsAutoCoreJava r2Check --no-daemon` BUILD SUCCESSFUL 2m52s，**765 PASSED/0 FAILED** = 纯测试639（既有622 + P05617：RecycleDirection7/ProductProtection5/AlternativeSlotOrder5；152纯套件bad0，P016 ArchUnit/语言/源码守卫全绿）+ r2Test126；与年糕17/17、其基线639+126=765一致无回归。diff19路径=autocore.recipe.direction12生产+3纯测/en-zh automation.recipe.direction.lang各1键+docs2，未改他包/构建/API。**总控裁决采纳其§6.2字面优先序**：①正向消耗 target/goal→只记 TARGET_PROTECTED（即使同时自消耗不记 SELF_LOOP）；②pin回收+allowRecycle消耗 goal/target→允许 RECYCLE（§6.4/#8/#10冲突以更具体pin回收放行为准）；③SELF_LOOP用于消耗自身非目标副产物（forward或pin回收）；pin回收被拒转PIN_INFEASIBLE；叠加只记首个原因。pin细化接受：非pin非法候选先INVALID_RECIPE+诊断再PIN_DISABLED；被pin非法→INVALID_RECIPE；pin命中reservedToolKeys保RESERVED_TOOL_PROTECTED；其余pin失败PIN_INFEASIBLE。只有invalid_recipe发双语键诊断，其他拒绝走RouteRejectionReason枚举供P063映射；available原值不预留，CASE占用后更新余量由P057传candidates；WIRE缺槽total0，缺料007归P057/P063；helper负值钳0/DirectionContext拒负。未接P057/P060/P061/P063/P064，纯输入判定无实机面/无独立reviewer仅总控复核/未打包/未改版本。
 - 分支 / worktree：`pkg/P056-recipe-direction` @ `.agents/worktrees/P056-recipe-direction`
 - 基线：从 `rewrite-v2@95d5589` 新建，最终 rebase 最新 `rewrite-v2@750a170`（含 P050/P051/P052/P106 等已合入包）
 - 执行者：年糕（dsh-3）
