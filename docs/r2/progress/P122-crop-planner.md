@@ -26,7 +26,7 @@
   8. 田地：每轮仅 1 个动作、按可用田列表 **round-robin**（显式 fieldPriority→P121 FieldOrder）分配，顺序可预测；不超 `maxFields`，不并行在同一轮多田，因此不会在同一轮重复占同一亲本/种子；不建模 7×7 内部播种位置细节（per-field crop cells 仅结构/可用性判断，P121 evaluator 决定田是否有效）→见下 caveat。
   9. 循环：每步 usedNodes++/usedRounds=round；达到 maxRounds 或 maxNodes 仍未满足目标→**UNCERTAIN**，budget.exhausted=true，missing `budget:max-rounds|nodes`+BUDGET_EXHAUSTED 诊断，不当作无解；max 0→STOP。普通缺亲本/缺田/规则不可达→BLOCKED。READY 也可能带 uncertainties，明确只是尝试计划，不是保证结果/概率。
   10. 不自动开始：只读 P121 stock/fields/catalog 入参、不写任何入参/库存/世界/任务/预留、不写日志/网络/文件；无墙钟/随机/线程/静态可变。相同 request→equals 相同 plan（轮次、田、亲本引用、诊断顺序均稳定）。
-- **语言**：`crops.plan.lang` en_US/zh_CN 各 **17 键**（title/4 status/5 diag/4 uncertainty/2 wait，全部 `rts.crops.plan.*`，UTF-8 无 BOM）；不改其它语言/总表。
+- **语言**：`crops.plan.lang` en_US/zh_CN 各 **16 键**（title1/status4/diag5/uncertainty4/wait2=16，同键集无重复；文件第17行为注释/格式不计键；全部 `rts.crops.plan.*`，UTF-8 无 BOM）；不改其它语言/总表。
 
 ## 验证证据
 
@@ -51,7 +51,7 @@
 P122 crop-planner 回执（糖包 dsh-z122b）
 - 结论：DONE_WITH_CAVEAT（抽象规划，不模拟真实 CropsNH 概率/遗传/成长；未实机）· 待豆沙预复核→山楂终审
 - worktree .agents/worktrees/P122-crop-planner / branch pkg/P122-crop-planner；基线9445eff3；开工17:13:26；clean未push/自合
-- 提交：a3363141 feat（rtsAddons/addons/crops/plan17生产 + en_US/zh_CN crops.plan.lang2，各17键）、931f94e4 test（src/test OptionB CropPlannerTest8 @Test）、本docs交接；总21路径
+- 提交：a3363141 feat（rtsAddons/addons/crops/plan17生产 + en_US/zh_CN crops.plan.lang2，各16键）、931f94e4 test（src/test OptionB CropPlannerTest8 @Test）、本docs交接；总21路径
 - 定向 r2Test `com.gtnhrts.rts.test.addons.crops.plan.*` BUILD SUCCESSFUL 1m28s → 8/8 PASSED
 - 整树 ASCII r2Check BUILD SUCCESSFUL 2m41s → rtsPureTest 208 suites/877 tests/0fail；r2Test 123 suites/540 tests/0fail；总1417/0（基线1409=877+532，净增8无回归；语言/P016全绿）
 - 输入 API：P121 CropCatalog/FieldSet/FieldEvaluation/FieldOrder/CropStats.meets/MutationRule；规划类型在crops.plan；不依赖P055/不改API/build；测试Option B记 NEED_SHARED_CHANGE
