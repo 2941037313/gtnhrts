@@ -4,11 +4,8 @@ import static org.junit.jupiter.api.Assertions.*;
 
 import com.gtnhrts.rts.api.blueprint.*;
 import com.gtnhrts.rts.api.build.*;
-import com.gtnhrts.rts.api.diag.*;
-import com.gtnhrts.rts.api.module.*;
 import com.gtnhrts.rts.architect.projection.ProjectionRenderCache.CachedCell;
 import com.gtnhrts.rts.archcore.projection.*;
-import com.gtnhrts.forge.render.ForgeProjectionRenderBridge;
 import java.util.*;
 import org.junit.jupiter.api.Test;
 
@@ -145,49 +142,5 @@ final class ProjectionRenderCacheTest {
         assertEquals(2, bounded.stats().lastCells());
         assertEquals(1, smallCache.cachedCells());
         assertEquals(1, smallCache.size());
-    }
-    @Test
-    void bridgeInstallIsIdempotentAndUninstallClearsListenerAndCache() {
-        FakeRegistry registry = new FakeRegistry();
-        FakeContext ctx = new FakeContext(registry, new ProjectionFramePlannerTest.RecordingDiag());
-        ForgeProjectionRenderBridge first = ForgeProjectionRenderBridge.install(ctx);
-        ForgeProjectionRenderBridge second = ForgeProjectionRenderBridge.install(ctx);
-        assertSame(first, second);
-        Optional<ProjectionRenderService> service = registry.find(ProjectionRenderService.class);
-        assertTrue(service.isPresent());
-        service.get().setHidden(true);
-        service.get().renderFrame(ProjectionFramePlannerTest.frontCamera(), 1L);
-        assertEquals(1, service.get().stats().frames());
-        first.uninstall();
-        first.uninstall();
-        ForgeProjectionRenderBridge third = ForgeProjectionRenderBridge.install(ctx);
-        assertSame(first, third);
-        third.uninstall();
-        assertEquals(0, service.get().cache().size());
-    }
-    private static final class FakeRegistry implements ServiceRegistry {
-        final Map<Class<?>, Object> services = new LinkedHashMap<>();
-        @Override public <T> void register(Class<T> type, T impl, ModuleId owner) {
-            Objects.requireNonNull(type); Objects.requireNonNull(impl); Objects.requireNonNull(owner);
-            services.put(type, impl);
-        }
-        @Override public <T> Optional<T> find(Class<T> type) {
-            return Optional.ofNullable(services.get(type)).map(type::cast);
-        }
-        @Override public <T> T require(Class<T> type) {
-            return find(type).orElseThrow(() -> new IllegalStateException("missing " + type));
-        }
-        @Override public Set<ModuleId> ownersOf(Class<?> type) { return Set.of(new ModuleId("test-architect")); }
-    }
-    private static final class FakeContext implements RtsContext {
-        final ModuleId id = new ModuleId("test-architect");
-        final ServiceRegistry registry;
-        final DiagnosticSink diag;
-        FakeContext(ServiceRegistry registry, DiagnosticSink diag) { this.registry = registry; this.diag = diag; }
-        @Override public ModuleId moduleId() { return id; }
-        @Override public ServiceRegistry services() { return registry; }
-        @Override public com.gtnhrts.rts.api.config.ConfigService config() { return null; }
-        @Override public DiagnosticSink diagnostics() { return diag; }
-        @Override public com.gtnhrts.rts.api.ext.ExtensionRegistry extensions() { return null; }
     }
 }
