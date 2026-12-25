@@ -108,6 +108,46 @@ class ManualRecipeTreeTest {
     }
 
     @Test
+    void autoSaveAtStartIgnoresAutomaticRoutesAndOneTimeChoices(@org.junit.jupiter.api.io.TempDir java.nio.file.Path dir) {
+        queue.setRequirePatterns(false);
+        queue.useSuccessfulRecipeWorld(dir.resolve("server.json").toFile());
+        queue.addManualTreeEntry(MACHINE, null, 1, null);
+        var automatic = queue.getSelectedEntry();
+        queue.addManualTreeEntry(MACHINE, null, 1, encodeIndexedChoice(ASSEMBLE));
+        var temporary = queue.getSelectedEntry();
+        temporary.setRoutePin(MACHINE, encodeIndexedChoice(DIRECT));
+        queue.addManualTreeEntry(PLATE, null, 1, encodeIndexedChoice(PRESS));
+        var generated = queue.getSelectedEntry();
+        queue.replaceNeiFavorites(Map.of(PLATE.canonicalKey(), encodeIndexedChoice(PRESS)));
+        queue.replanAll(Map.of(INGOT, 10), List.of(), RECIPES);
+        for (var entry : List.of(automatic, temporary, generated)) assertTrue(entry.getLastPlan().success);
+        assertTrue(queue.saveChosenOutputsOnStart(queue.getEntries()));
+        assertTrue(queue.manualPins().isEmpty());
+        queue.replaceNeiFavorites(Map.of());
+        assertTrue(queue.patternChoices().isEmpty());
+        assertEquals(encodeIndexedChoice(DIRECT), queue.getEffectivePinnedRecipes(temporary).get(MACHINE.canonicalKey()));
+    }
+
+    @Test
+    void autoSaveAtStartKeepsExplicitOutputsWithoutPromotingTemporaryInputs(@org.junit.jupiter.api.io.TempDir java.nio.file.Path dir) {
+        queue.useSuccessfulRecipeWorld(dir.resolve("server.json").toFile());
+        queue.addManualTreeEntry(MACHINE, null, 1, encodeIndexedChoice(ASSEMBLE));
+        var order = queue.getSelectedEntry();
+        order.setRoutePin(PLATE, encodeIndexedChoice(PRESS));
+        var gear = ItemKey.of("test:gear");
+        var form = craft("gear", gear, consumed(INGOT, 1));
+        queue.addManualTreeEntry(gear, null, 1, encodeIndexedChoice(form));
+        queue.replanAll(Map.of(INGOT, 3), List.of(), recipes(ASSEMBLE, PRESS, form));
+        assertTrue(order.getLastPlan().success);
+        assertTrue(queue.getSelectedEntry().getLastPlan().success);
+        assertTrue(queue.saveChosenOutputsOnStart(queue.getEntries()));
+        assertEquals(Map.of(MACHINE.canonicalKey(), encodeIndexedChoice(ASSEMBLE),
+                gear.canonicalKey(), encodeIndexedChoice(form)), queue.manualPins());
+        assertTrue(order.hasRoutePin(PLATE));
+        assertTrue(order.hasRoutePin(MACHINE));
+    }
+
+    @Test
     void treeSaveOnlyIncludesHandPickedDescendantsOfTheSavedNode(@org.junit.jupiter.api.io.TempDir java.nio.file.Path dir) {
         var ore = ItemKey.of("test:ore");
         var smelt = craft("smelt", INGOT, consumed(ore, 1));

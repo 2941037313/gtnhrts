@@ -1844,8 +1844,8 @@ public final class LiquidCommanderScreen extends GuiContainer {
     void startAllOrders() {
         var snapshot = List.copyOf(ProductionQueue.get().getEntries());
         var result = RtsUiApi.crafting().startQueueAll();
-        if (result.ok) snapshot.forEach(this::maybeAutoSaveManualTreeRootPattern);
         showToast(result.message);
+        if (result.ok) saveOutputsOnStart(snapshot);
         refreshView();
     }
 
@@ -1875,17 +1875,9 @@ public final class LiquidCommanderScreen extends GuiContainer {
                         false, false, true, remove)));
     }
 
-    private void maybeAutoSaveManualTreeRootPattern(ProductionQueue.QueueEntry entry) {
-        if (!RtsConfig.autoSaveManualTreePatternOnStart || entry == null || !entry.isManualTree()) return;
-        ProductionPlan plan = entry.getLastPlan();
-        if (plan == null || !plan.success || plan.rootTree == null || plan.rootTree.recipe == null || entry.target == null) return;
-        ProductionQueue queue = ProductionQueue.get();
-        Map<String, String> pins = queue.getEffectivePinnedRecipes(entry);
-        String selected = ProductionQueue.lookupPinnedValue(pins, entry.target);
-        String pin = PinnedRecipeSpec.matchesExactRecipe(plan.rootTree.recipe, selected)
-                ? selected : PinnedRecipeSpec.encodeIndexedChoice(plan.rootTree.recipe);
-        if (queue.savePattern(entry.target, pin)) {
-            entry.setRoutePin(entry.target, null);
+    private void saveOutputsOnStart(List<ProductionQueue.QueueEntry> entries) {
+        if (RtsConfig.autoSaveManualTreePatternOnStart && !ProductionQueue.get().saveChosenOutputsOnStart(entries)) {
+            showToast(zhEn("已开始合成，成品样板未保存", "Crafting started. Could not save the output pattern."));
         }
     }
 
@@ -1894,8 +1886,8 @@ public final class LiquidCommanderScreen extends GuiContainer {
         if (index >= 0) {
             ProductionQueue.QueueEntry entry = ProductionQueue.get().findByEntryId(item.entryId);
             UiActionResult res = RtsUiApi.crafting().startQueueEntry(index);
-            if (res != null && res.ok) maybeAutoSaveManualTreeRootPattern(entry);
             showToast(res != null ? res.message : "");
+            if (res != null && res.ok && entry != null) saveOutputsOnStart(List.of(entry));
         }
         lastSnapshotMs = 0;
     }

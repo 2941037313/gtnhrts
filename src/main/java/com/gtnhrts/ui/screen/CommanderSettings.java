@@ -12,6 +12,7 @@ import com.gtnhrts.api.ui.RtsUiApi;
 import com.gtnhrts.production.recipe.GtCraftTools;
 import com.gtnhrts.production.recipe.ProductionQueue;
 import com.gtnhrts.ui.glass.RtsIcons.Icon;
+import com.gtnhrts.ui.glass.RtsTrueTypeFont;
 import com.gtnhrts.ui.island.MuoniumIslandBridge;
 import com.gtnhrts.ui.island.RtsDynamicIsland;
 import com.gtnhrts.ui.theme.RtsTheme;
@@ -136,6 +137,9 @@ final class CommanderSettings {
                 rows.add(toggle(k,w,h,zhEn("一并保存手选子配方", "Save manually selected subrecipes"),
                         zhEn("只包含这条分支里手选的做法。关闭后只存当前配方。", "Include hand-picked inputs on this branch. Off saves only this recipe."),
                         () -> RtsConfig.saveManualSubpatterns, v -> { RtsConfig.saveManualSubpatterns = v; RtsConfig.save(); }));
+                rows.add(toggle(k,w,h,zhEn("开工时保存手选成品配方", "Save chosen output on start"),
+                        zhEn("只存打开合成树前选定的成品配方。“只用这次”不会保存。", "Only save the output chosen before opening the tree. This order stays temporary."),
+                        () -> RtsConfig.autoSaveManualTreePatternOnStart, v -> { RtsConfig.autoSaveManualTreePatternOnStart = v; RtsConfig.save(); }));
                 rows.add(toggle(k,w,h,zhEn("寻路时疾跑", "Sprint while moving"),
                         () -> RtsConfig.allowSprint, cfg::setAllowSprint));
                 rows.add(toggle(k,w,h,zhEn("自动起飞", "Take off automatically"),
@@ -254,7 +258,11 @@ final class CommanderSettings {
             }
             rect(width - 40,height / 2 - 9,35,18,9,on ? p.accent : p.border);
             rect(width - (on ? 21 : 38),height / 2 - 7,14,14,7,on ? p.onAccent() : p.muted);
-            if (over) k.tooltip(hint.isEmpty() ? text + (on ? zhEn(" · 已开启", " · On") : zhEn(" · 已关闭", " · Off")) : hint);
+            if (over) {
+                if (hint.isEmpty()) k.tooltip(text + (on ? zhEn(" · 已开启", " · On") : zhEn(" · 已关闭", " · Off")));
+                else if (RtsTrueTypeFont.regular(13).width(text) > width - 54
+                        || RtsTrueTypeFont.regular(11).width(hint) > width - 54) k.tooltip(text + "\n" + hint);
+            }
         });
         return button;
     }

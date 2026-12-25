@@ -301,6 +301,24 @@ public final class ProductionQueue {
         return item != null && pin != null && savePatterns(Map.of(item, pin));
     }
 
+    /** 开工时只保存进入合成树前指定的成品。自动规划、本单临时改选和已有 NEI 样板都不转成本地样板。 */
+    public boolean saveChosenOutputsOnStart(List<QueueEntry> orders) {
+        Map<ItemKey, String> selected = new LinkedHashMap<>();
+        for (var entry : orders) {
+            String pin = entry.pinnedRecipeOverride;
+            var plan = entry.getLastPlan();
+            if (!entry.manualTree || pin == null || entry.target == null || plan == null || !plan.success
+                    || plan.rootTree == null || !PinnedRecipeSpec.matchesExactRecipe(plan.rootTree.recipe, pin)
+                    || PinnedRecipeSpec.recipeIdentityOf(pin).isEmpty()) continue;
+            String key = entry.target.canonicalKey();
+            if (patternChoices().stream().anyMatch(p -> p.key().equals(key)
+                    && PinnedRecipeSpec.sameSavedChoice(p.pin(), pin))) continue;
+            selected.putIfAbsent(entry.target, pin);
+        }
+        // 更新样板会使预览失效。先读完所有订单，再一起写入，保留每单自己的做法。
+        return savePatterns(selected);
+    }
+
     /** 一次写入本节点及其手选子配方。自动规划、其他分支、全局样板均不当成本单手选。 */
     public int saveTreePatterns(QueueEntry entry, RecipeTreeNode node, ItemKey target, String selected,
                                 boolean includeManualInputs) {
@@ -534,9 +552,9 @@ public final class ProductionQueue {
     /** 每棵手动树独占一单，入口带来的配方也能通过节点菜单撤销。 */
     public int addManualTreeEntry(ItemKey key, ItemStack iconStack, int count, String pin) {
         if (key == null || count <= 0) return -1;
-        QueueEntry entry = new QueueEntry(key, iconStack, count);
+        // 从入口带来的手选成品可按设置自动保存。树里的“只用这次”会清掉该来源，另存到 routePins。
+        QueueEntry entry = new QueueEntry(key, iconStack, count, pin);
         entry.manualTree = true;
-        entry.setRoutePin(key, pin);
         // 第一层不需要查询库存或工作站。即使前一单仍在规划，玩家也能立即选根配方。
         if (requirePatterns && !entry.hasRoutePin(key) && lookupPinnedValue(patterns(), key) == null) {
             entry.setLastPlan(ProductionPlanner.waitingForSelection(key, entry.count, entry.count, Map.of()));
