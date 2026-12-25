@@ -16,7 +16,12 @@ import java.util.concurrent.atomic.*;
  * authenticated write routes are safely refused until the business bridge is attached.
  */
 public final class AiHttpServer implements AutoCloseable {
+    /** Canonical secret key also recognized by P130 AiCoreConfig. */
+    public static final String CANONICAL_TOKEN_KEY = "rts.ai.token";
+    /** Earlier P132 key retained as a compatibility fallback only when the canonical secret is absent/blank. */
     public static final String TOKEN_KEY = "rts.ai.httpToken";
+    public static final int AUTH_FAILURE_LIMIT = 32;
+    private static final long AUTH_FAILURE_WINDOW_NANOS = TimeUnit.SECONDS.toNanos(60L);
     public interface Backend {
         Response handle(String method, RouteTable.Match match, byte[] body, String requestId) throws Exception;
         default void onServerStarted() {}
@@ -28,6 +33,7 @@ public final class AiHttpServer implements AutoCloseable {
     private final boolean apiEnabled, httpEnabled; private final int requestedPort;
     private final SecretStore secrets; private final DiagnosticSink diagnostics; private final RateLimiter limiter;
     private final AuthGuard auth; private final Backend backend; private final AtomicLong requestCounter = new AtomicLong(1);
+    private final AuthFailureLimiter authFailures = new AuthFailureLimiter(AUTH_FAILURE_LIMIT, AUTH_FAILURE_WINDOW_NANOS);
     private HttpServer server; private ExecutorService executor; private volatile int boundPort = -1;
     public AiHttpServer(boolean apiEnabled, boolean httpEnabled, int port, SecretStore secrets, DiagnosticSink diagnostics) {
         this(apiEnabled, httpEnabled, port, secrets, diagnostics, new RateLimiter(), null);
@@ -39,25 +45,31 @@ public final class AiHttpServer implements AutoCloseable {
         this.limiter = Objects.requireNonNull(limiter, "limiter"); this.backend = backend;
         this.auth = new AuthGuard(this::readToken);
     }
-    private String readToken() { try { return secrets.read(TOKEN_KEY); } catch (IOException | RuntimeException unavailable) { return null; } }
+    private String readToken() {
+        String canonical = null; try { canonical = secrets.read(CANONICAL_TOKEN_KEY); } catch (IOException | RuntimeException unavailable) { canonical = null; }
+        if (canonical != null && !canonical.isBlank()) return canonical;
+        try { return secrets.read(TOKEN_KEY); } catch (IOException | RuntimeException unavailable) { return null; }
+    }
     public synchronized boolean start() {
         if (server != null) return false;
         if (!apiEnabled || !httpEnabled) { diagnostic("RTS-AI-006", "rts.ai.http.error.disabled"); return false; }
         if (requestedPort != 0 && (requestedPort < 1024 || requestedPort > 65535)) { diagnostic("RTS-AI-009", "rts.ai.http.error.badPort"); return false; }
         if (!AuthGuard.isStrongToken(readToken())) { diagnostic("RTS-AI-007", "rts.ai.http.error.weakToken"); return false; }
-        HttpServer candidate = null;
+        HttpServer candidate = null; ExecutorService pool = null; boolean hookCalled = false;
         try {
             candidate = HttpServer.create(new InetSocketAddress(InetAddress.getByName("127.0.0.1"), requestedPort), 0);
-            ExecutorService pool = Executors.newFixedThreadPool(RateLimiter.MAX_ACTIVE + RateLimiter.MAX_QUEUED + 4, new ThreadFactory() {
+            pool = Executors.newFixedThreadPool(RateLimiter.MAX_ACTIVE + RateLimiter.MAX_QUEUED + 4, new ThreadFactory() {
                 private final AtomicInteger n = new AtomicInteger(1);
                 public Thread newThread(Runnable r) { Thread t = new Thread(r, "gtnhrts-ai-http-" + n.getAndIncrement()); t.setDaemon(true); return t; }
             });
             candidate.createContext("/", this::handle); candidate.setExecutor(pool); candidate.start();
-            if (backend != null) backend.onServerStarted();
+            if (backend != null) { hookCalled = true; backend.onServerStarted(); }
             server = candidate; executor = pool; boundPort = candidate.getAddress().getPort(); diagnostic("RTS-AI-002", "rts.ai.http.started");
             return true;
         } catch (IOException | RuntimeException failure) {
             if (candidate != null) { try { candidate.stop(0); } catch (RuntimeException ignored) {} }
+            if (pool != null) { try { pool.shutdownNow(); } catch (RuntimeException ignored) {} }
+            if (hookCalled && backend != null) { try { backend.onServerStopped(); } catch (RuntimeException ignored) {} }
             boundPort = -1; diagnostic("RTS-AI-006", "rts.ai.http.error.bindFailed"); return false;
         }
     }
@@ -85,9 +97,12 @@ public final class AiHttpServer implements AutoCloseable {
             if (method.equals("OPTIONS")) throw HttpApiError.forbidden();
             String origin = exchange.getRequestHeaders().getFirst("Origin");
             if (origin != null) throw HttpApiError.forbidden();
-            if (!validHost(exchange.getRequestHeaders().getFirst("Host"))) throw HttpApiError.forbidden();
+            if (!validHost(exchange.getRequestHeaders().getFirst("Host"), boundPort)) throw HttpApiError.forbidden();
             if ("GET".equals(method) && "/api/v1/health".equals(path)) { status = 200; respond(exchange, 200, "{\"ok\":true}", requestId); return; }
-            if (!auth.authorize(exchange.getRequestHeaders().getFirst("Authorization"), exchange.getRequestHeaders().getFirst("X-API-Key"))) throw HttpApiError.auth();
+            if (!auth.authorize(exchange.getRequestHeaders().getFirst("Authorization"), exchange.getRequestHeaders().getFirst("X-API-Key"))) {
+                if (!authFailures.allowAttempt(System.nanoTime())) throw HttpApiError.rate();
+                throw HttpApiError.auth();
+            }
             RateLimiter.Admission admission = limiter.tryAcquire("ai-http-token", System.nanoTime() / 1_000_000L);
             if (admission == RateLimiter.Admission.RATE_LIMITED || admission == RateLimiter.Admission.OVERLOADED) throw HttpApiError.rate();
             if (admission == RateLimiter.Admission.QUEUED) {
@@ -134,10 +149,29 @@ public final class AiHttpServer implements AutoCloseable {
             status = 500; code = HttpApiError.BAD_REQUEST; respond(exchange, 500, "{\"code\":\"RTS-AI-009\",\"messageKey\":\"rts.ai.http.error.internal\",\"requestId\":\"" + requestId + "\"}", requestId);
         } finally { if (ratePermit) limiter.release("ai-http-token"); exchange.close(); }
     }
-    private static boolean validHost(String host) {
-        if (host == null) return false;
-        String h = host.trim().toLowerCase(Locale.ROOT);
-        return h.matches("(127\\.0\\.0\\.1|localhost)(:[0-9]{1,5})?") || h.matches("\\[::1\\](:[0-9]{1,5})?");
+    /** Host must be an exact loopback spelling with an explicit port equal to this server's bound port. */
+    private static boolean validHost(String host, int port) {
+        if (host == null || port <= 0) return false;
+        String h = host.trim().toLowerCase(Locale.ROOT); String hostPart, portText;
+        if (h.startsWith("[")) {
+            int close = h.indexOf(']'); if (close < 0 || close + 1 >= h.length() || h.charAt(close + 1) != ':') return false;
+            hostPart = h.substring(0, close + 1); portText = h.substring(close + 2);
+        } else {
+            int colon = h.lastIndexOf(':'); if (colon <= 0 || h.indexOf(':') != colon) return false;
+            hostPart = h.substring(0, colon); portText = h.substring(colon + 1);
+        }
+        if (!Set.of("127.0.0.1", "localhost", "[::1]").contains(hostPart)) return false;
+        if (portText.isEmpty() || portText.length() > 5 || !portText.chars().allMatch(Character::isDigit)) return false;
+        try { return Integer.parseInt(portText) == port; } catch (NumberFormatException invalid) { return false; }
+    }
+    private static final class AuthFailureLimiter {
+        private final int limit; private final long windowNanos; private long windowStart; private int failures;
+        AuthFailureLimiter(int limit, long windowNanos) { this.limit = limit; this.windowNanos = windowNanos; }
+        synchronized boolean allowAttempt(long nowNanos) {
+            if (nowNanos - windowStart >= windowNanos) { windowStart = nowNanos; failures = 0; }
+            if (failures >= limit) return false;
+            failures++; return true;
+        }
     }
     private static void respond(HttpExchange exchange, int status, String json, String requestId) throws IOException {
         byte[] bytes = json.getBytes(StandardCharsets.UTF_8);
