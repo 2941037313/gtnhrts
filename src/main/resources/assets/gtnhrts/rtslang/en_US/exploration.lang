@@ -1,0 +1,15 @@
+# P117 exploration survey display and scan diagnostics (UTF-8, no BOM).
+rts.exploration.grade.measured=Measured
+rts.exploration.grade.inferred=Inferred
+rts.exploration.grade.predicted=Predicted (not measured)
+rts.exploration.grade.depleted=Depleted (needs recheck)
+rts.exploration.grade.unknown=Unknown
+rts.exploration.kind.vein=Ore vein
+rts.exploration.kind.oilField=Oil field
+rts.exploration.scan.budgetExhausted=Scan stopped at its block budget; coverage is partial.
+rts.exploration.scan.unloadedSkipped=Some positions were in unloaded chunks and were not scanned.
+rts.exploration.scan.loadedUnreadable=Some loaded positions could not be read and were skipped.
+rts.exploration.scan.complete=The requested area was completely scanned.
+rts.exploration.scan.partial=Only part of the requested area was scanned.
+rts.exploration.deposit.needsRecheck=This depleted deposit is due for a fresh recheck.
+rts.exploration.deposit.predictionNotMeasured=Prediction records are informational and cannot be mined as measured targets.
