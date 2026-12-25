@@ -1,75 +1,99 @@
-# P053 · 匠魂/铁路/NASA/其他配方读取 — 交接
+# P053 · 匠魂/铁路/NASA/其他配方读取 — 交接（整改后）
 
-- 状态：**DONE_WITH_CAVEAT / BLOCKED_MC_TEST_HARNESS（纯模型/映射/Reader/布局/限制与 fixture 契约全测；真实可选模组扫描仅 GT 特殊映射为部分反射实现，Tinkers/Railcraft/NASA/water 为 probe-only fail-closed，未实机）· DONE_PENDING_MERGE**
+- 状态：**DONE_WITH_CAVEAT / BLOCKED_MC_TEST_HARNESS（8 源提取路径均已实现并经注入 ReflectivePort 的 fake 结构验证正常读取+缺类+签名不符三态；真实模组 JAR/字段签名/客户端实机仍未验证）· DONE_PENDING_MERGE**
 - 分支 / worktree：`pkg/P053-recipe-other` @ `.agents/worktrees/P053-recipe-other`
-- 基线：从 `rewrite-v2@22e4dfd` 新建，最终 rebase 最新 `rewrite-v2@e244955`（docs tip；代码同 `269ef33`，含 P125/P117/P056/P106/P052/P051/P050 等）
+- 历史：从 `22e4dfd` 新建；原交付 `740ec73` 被山楂裁决为 WIP（四源仅 probe）。**未改写原提交历史**，追加整改提交并 merge 最新主线：
+  - 原链：`5ceeecc` feat → `c07433e` test → `740ec73` docs
+  - 整改追加：`c7c84fe feat(r2-recipe): implement reflective water, Railcraft, NASA and Tinkers extraction` → `89d0ccd test(r2-recipe): verify normal extraction and missing class or member states via injected port` → 本 docs commit
+  - 同步主线：merge `rewrite-v2@05b2b53`（含 P079、P125/P117/P106 等；merge 保留原提交历史）→ 最终 merge commit `c08badd` 后追加 docs commit（见 HEAD）。
 - 执行者：年糕（dsh-3）
 
-## 实际写集（严格 §3，仅新增）
+## 实际写集（严格 §3，仅新增；整改仅修改本包已有文件）
 
-- `src/rtsAutomation/java/com/gtnhrts/rts/automation/recipe/other/` **22 生产文件**：
+- `src/rtsAutomation/java/com/gtnhrts/rts/automation/recipe/other/` **22 生产文件**（未增文件）：
   `package-info, OtherReadContext, OtherReadLimits, OtherSourceTable, OtherSourceStatus, OtherRecipeSnapshot, OtherScanIssue, OtherRawRecipe, OtherRawInput, OtherRawOutput, OtherLimitation, OtherRecipeLimitations, OtherChanceCodec, OtherRecipeLayout, OtherRecipeLayoutIndex, OtherRecipeDiagnostics, OtherRecipeMapper, OtherRecipeReadResult, OtherRecipeReader, OtherRecipeSource, OtherRecipeScanner, McOtherRecipeScanner`。
-- `src/test/java/com/gtnhrts/rts/automation/recipe/other/` **6 测试类 / 20 @Test**：
-  `TinkersSmelteryReadTest` 3、`RailcraftCokeOvenReadTest` 2、`GtSpecialMapsReadTest` 3、`NasaWorkbenchReadTest` 3、`WaterFillReadTest` 2、`OtherRecipeBoundaryTest` 7。
-- `src/main/resources/assets/gtnhrts/rtslang/{en_US,zh_CN}/automation.recipe.other.lang`：各 **22 键**（`rts.automation.recipe.other.diag.*`，同键、UTF-8 无 BOM）。
-- 新增本交接 + README 证据。未改 API/P005/P030/P050/P054/P051/P052/P056/构建/CI/旧源码/旧测试/其它语言/VERSION。
+- `src/test/java/com/gtnhrts/rts/automation/recipe/other/` **6 测试类 / 25 @Test**：
+  `TinkersSmelteryReadTest` 4、`RailcraftCokeOvenReadTest` 3、`GtSpecialMapsReadTest` 4、`NasaWorkbenchReadTest` 4、`WaterFillReadTest` 3、`OtherRecipeBoundaryTest` 7。
+- `src/main/resources/assets/gtnhrts/rtslang/{en_US,zh_CN}/automation.recipe.other.lang`：各 **22 键**（同键、UTF-8 无 BOM）。
+- 本交接 + README（整改更新）。未改 API/P005/P030/P050/P054/P051/P052/P056/构建/CI/旧源码/旧测试/其它语言/VERSION。
 
-## 实现摘要（纯逻辑/接口）
+## 整改核心：可测试的真实提取路径
 
-- **Context/Limits/Issue**：`OtherReadContext(catalogId,revision,tick,RecipeModelLimits,OtherReadLimits)` 非空/>=0 校验 IAE；`OtherReadLimits.standard()=2000/20000/64/16/64` 全>0。`OtherScanIssue(sourceId,severity,messageKey,args)` args 仅 String/Integer 不可变；`OtherChanceCodec` 0→10000bp、1..10000原值、越界 IAE/valid=false。
-- **Raw**：`OtherRawInput(anyOfItems,anyOfFluids,count,use,chanceCode,batchQuantum,toolUsesPerBatch)` 纯值不可变；`OtherRawOutput(item,fluid,count,chanceCode,role)`；`OtherRawRecipe(sourceId,machineGroup,kind,inputs,outputs,durationTicks,conditions,fuel,flags,layoutHints,verification)` 深/不可变复制（flags/hints 不可变）。`layoutHints` 为 `Map<String,String>`（约定键 `gridWidth/gridHeight/slotToInput(逗号分隔)/toolInput/castInput/controllerSlot/emptyContainer/filledContainer/containedFluidMb`；物品类 hint 值为对应 ItemKey.canonical()）；`verification` 必须为 `"verified"` 才发布，否则跳过 `unverified`。
-- **Limitations**：`OtherRecipeLimitations` 冻结 **13** 条（tinkers3：tool_station/part_assembly/infitool_assembly；railcraft2：full_bucket_fill/canning；nasa1：tier2_plus；chisel2：hand/tool_durability；cauldron1：water_mix；water2：infinite_source/non_water_container；gt.cokeoven/gt.industrialcokeoven 各1：unregistered_special_map），`all()/of(sourceId)` 不可变；`OtherLimitation(sourceId,key,scope,args)` args 仅 String/Integer。Mapper 对结果中 active source 每源发 **一次** INFO 聚合诊断（`reason=limitations`, args `{count}`, nodeKey=sourceId），不重复每个 recipe；`OtherRecipeReadResult.limitations` 始终导出全部13条冻结清单。
-- **OtherSourceTable**：冻结 8 源（顺序 tinkers.smeltery、railcraft.coke_oven、gt.cokeoven、gt.industrialcokeoven、nasa.workbench、chisel、cauldron、water.fill），每源 `sourceId/machineGroup/apiMode/probeTargets/requiredTargets/limitations/versionProbe`；machineGroup 映射 `tinkers.smeltery/railcraft.coke_oven/gt.cokeoven/gt.industrialcokeoven/nasa.workbench/gt.industrialchisel/cauldron/water.source`；apiMode：tinkers REFLECTION、railcraft COMPILE_ONLY、gt四源 GT_DIRECT、nasa REFLECTION、water REFLECTION。`all()/frozen()/find/sourceIds` 只读。`OtherSourceStatus(sourceId,available,reason,apiMode,verification)` + available/unavailable 工厂。
-- **Snapshot/Result**：`OtherRecipeSnapshot(observedAtTick,sources,issues,statuses)`（第4组件 statuses 为接口扩展，3参便捷构造默认空 statuses；见 caveat）；`OtherRecipeReadResult(catalog,layouts,limitations,statuses,issues)` 不可变。
-- **Mapper**（`OtherRecipeMapper.map(ctx,snapshot)` 纯、无状态）：
-  - active sources = snapshot raw sourceId ∪ status sourceId，按 sourceId 排序逐源处理；raw 保持 source 内原序；每个 raw 分配稳定 sample `<sourceId>#<source内原序号>`。
-  - 源不可用（status.available=false）：跳过该源全部原始行；若 snapshot issues 未含同源同 reason 则补 `OtherScanIssue`（`source_failed/api_mismatch/source_unavailable`→ERROR，其它→WARN），不把不可用当无配方；unknown source→ERROR `source_unavailable`；table 存在但 status 缺失→默认 available（fixture 便利，真实 scanner 总会出 status）。
-  - `verification!="verified"`→WARN `unverified` 跳过；条件/flags 防御校验；空 inputs→`no_input`；inputs>maxInputs→WARN `limit_exceeded`；每输入：物品/流体 anyOf 各自 canonical 排序去重（不跨 kind 合并）、空→`invalid_input`、总替代数>maxAlternatives→WARN `limit_exceeded`；CONSUME chanceCode 经 `OtherChanceCodec` 越界→`invalid_chance`；非 CONSUME 要求 chanceCode==0 且 mapper 输出 consumeChanceBp=0；count/use/batchQuantum/toolUses 按 P005/P050 规则校验（CONSUME count>0 tool0；CIRCUIT count0 tool0 chance0；batch>0整除；TOOL/CATALYST chance0）→`invalid_input`；输出保持 raw 序（先物品后流体由 raw/scanner 保证）：恰一 item/fluid、count>0、chance 解码、role 非空、PRIMARY<=1，否则 `invalid_output`/`invalid_chance`；空输出→`empty_output`；duration<0→`invalid_duration`，railcraft 或 gt.*（除 cauldron）duration<=0→`missing_duration`；未知 sourceId→`source_unavailable`。
-  - RecipeId：`prefix/<16hex>`（占位 `prefix/_` 的 P050 contentKey 前16位）；prefix = tinkers:smeltery / railcraft:coke_oven / gt:cokeoven / gt:industrialcokeoven / nasa:workbench / chisel:industrial / cauldron:wash / water:fill；sourceId 恒为 raw.sourceId；经 P050 CatalogBuilder 归一/去重/冲突拒绝/排序；碰撞交 P050 冲突规则拒绝并诊断。
-  - 布局：`OtherRecipeLayout(recipeId,sourceId,gridWidth,gridHeight,slotToInput,toolInput,castInput,controllerSlot,emptyContainer,filledContainer,containedFluidMb)`；hints 未知键/非整数/宽高不一致/slot 数不符/索引越界/物品 canonical 未在 raw 输入输出键中解析→WARN `unverified` 跳过该配方（不猜）；槽索引指向最终 `Recipe.inputs` 下标；每发布配方产出一条 layout（无 hints 则全默认 grid0/null/0）；Index 不可变、layoutOf/all(recipeId排序)、重复 IAE、equals/hashCode。
-  - 限额/诊断：每源有效映射>maxRecipesPerSource→该源整组不发布+ERROR `limit_exceeded`（args count/limit/sample=sourceId）；按 sourceId 顺序总有效数超过 maxRecipesTotal→当前源整组不发布并停止后续+ERROR 列当前首个未发布 sourceId；issues 按 `(sourceId,messageKey)` 聚合，args `{count,[limit],sample<=3排序}`，severity取最高，最终按 `(sourceId,messageKey,args规范串)` 排序；`maxIssues` 同时约束 issues 列表与合并诊断（含 P050 builder诊断/limitations），超限追加 ERROR `limit_exceeded` nodeKey=`other`；`OtherRecipeDiagnostics` 仅复用 `RTS-PLAN-002`、键前缀 `rts.automation.recipe.other.diag.`、stageIndex=-1、nodeKey=sourceId、args String/Integer；不新增错误码/RecipeIssue/旧UNAVAILABLE。
-  - P050 Builder 输出最终 catalog；layouts 只为最终 catalog 中保留的 recipeId 输出；同内容重复 raw 被 Builder 合并、layout 去重；result.limitations 全量13，statuses 按 sourceId 排序（含 scanner statuses）。
-- **Reader/Source/Scanner**：`OtherRecipeReader.readAll/readSource/sources`；`readSource` 仅接受 OtherSourceTable 已知 sourceId（未知/null IAE），过滤 raw/status/issues 到该源，若扫描无该源 status 则合成 unavailable `provider_unavailable` 显式诊断；`sources(ctx)` 对 8 源各返回 `OtherRecipeSource`（`sourceId/revision=ctx.revision/available/read`），available 来自本次扫描 status；`read()` 每次调用 `readSource` 重新 `scanner.scan`，无缓存；不可用源返回空目录+显式诊断；编程错误 null ctx/scanner/未知 source IAE。
+### ReflectivePort（包内桥/适配器端口，位于 `McOtherRecipeScanner`）
 
-## 真实适配器 McGtRecipeScanner（唯一 MC/模组适配）
+- `McOtherRecipeScanner()` 默认使用 `ReflectionPort`（只读反射实现 `ReflectivePort`）；`McOtherRecipeScanner(ReflectivePort)` 供测试注入 `FakePort` 结构。全部 8 源（含 GT 四特殊映射）的提取逻辑都只经该端口读取 registry/recipe 对象，**不是预造 Raw 直接喂 Mapper**；测试走 `McOtherRecipeScanner(port).scan/readSource → OtherRawRecipe → OtherRecipeMapper → P050 Catalog` 全链路。
+- `ReflectivePort` 方法：`probe(class#member)` → `Probe.OK/MISSING_CLASS/MISSING_MEMBER`；`staticField`；`inspectField`；`invoke`；`invokeStatic`；`itemKey`；`itemCount`；`fluidKey`；`fluidAmount`；`isEmptyStack`。
+- `ReflectionPort`：`Class.forName(name,false,loader)`、declared field/method 探测与反射读写；不写状态、不调用 fill/drain/add/remove/点击/开窗；NBT tag 非空返回 null（不猜键）；无 MC/模组/GT import，无新增依赖/构建改动。
+- 三态：① `probe` 缺 class → `OtherSourceStatus.unavailable(reason=provider_unavailable,verification=unverified)` + WARN `provider_unavailable`；② class 在但 required member 缺失 → unavailable `api_mismatch` + WARN `api_mismatch`；③ required 全过 → 调用真实提取逻辑；registry 静态字段不存在/类型不符等顶层签名问题→WARN `api_mismatch` unavailable；逐条 recipe 异常只跳过该条并聚合 WARN；正常返回 `available=true, verification="reflection"`。正常读取即使 0 条也返回 available（空目录≠不可用）。
 
-- 无 MC/模组/GT import；全反射 `Class.forName(...,false)`/字段/方法，全部 try/catch；只读不调用 fill/drain/add/remove/点击/开窗。无依赖/编译配置改动。
-- **GT 特殊映射（gt.cokeoven/gt.industrialcokeoven/chisel/cauldron）部分反射实现**：读取 `RecipeMap.ALL_RECIPE_MAPS` 中 `gt.recipe.cokeoven/gt.recipe.industrialcokeoven/gt.recipe.industrialchisel/gt.recipe.cauldron`；缺 class/map→status unavailable `provider_unavailable`/`source_unavailable` + issue；从 RecipeMap `getRecipeList`/`mRecipeList` 逐 GTRecipe 反射 `mInputs/mOutputs/mFluidInputs/mFluidOutputs/mInputChances/mFluidInputChances/mOutputChances/mFluidOutputChances/mSpecialItems/mDuration/mEUt`；构造 OtherRawRecipe（验证状态 `verified`）；条件按源硬编码：cokeoven minTier0 formedtrue maintfalse、industrial EU/t 档位 minTier+formedtrue+mainttrue、chisel 电压档 machineGroup gt.industrialchisel formedfalse maintfalse、cauldron minTier0 duration>=0 formedfalse maintfalse；fuel=null flags空 hints空。chisel `mSpecialItems` 非空→不发配方+WARN `tool_semantics_unverified`；`mAltFluidInputs` 非空→WARN `unverified` 跳过；NBT stack/tag→`unreadable_input`；机会数组长度不符→`chance_mismatch`；空输出/缺时长/tier越界→对应 WARN 跳过；单配方异常隔离。
-- **Tinkers/Railcraft/NASA/water.fill 仅 probe-only fail-closed（未实现真实提取）**：`OtherSourceTable.requiredTargets` 逐 class/member `Class.forName(false)`/declared字段方法探测；缺类→status unavailable `provider_unavailable`+WARN；缺成员→`api_mismatch`+WARN；即使全部探测通过，本包仍未验证其真实提取 schema，故统一 fail-closed unavailable `api_mismatch` + WARN `api_mismatch` sample `extraction_unverified:<sourceId>`，**不发射伪造/猜测配方**。因此真实模组环境目前只有 GT 四特殊映射可能发布，其余四源全部显式 unavailable，需后续 P147/后续补真实适配。
-- scan 逐源生成 8 个 status；issues 受 maxIssues 限制并超限追加 ERROR `limit_exceeded`；issues 最终按 `(sourceId,messageKey,args)` 排序；无后台线程/缓存/文件/网络/日志。
+### 8 源提取实现（与 `OtherSourceTable.requiredTargets` 对应）
 
-## 验证证据（TEMP ASCII 镜像，最终基线 e244955；代码同 269ef33，r2Check 在该代码树执行）
+1. **water.fill**（`OtherSourceTable` required：`net.minecraftforge.fluids.FluidContainerRegistry`、`#fluidContainers`、`#getContainerForFilledItem`；ApiMode=REFLECTION）
+   - 读 `FluidContainerRegistry#fluidContainers`（Map：已装容器栈→FluidStack）→逐条只读枚举；`getContainerForFilledItem(filledStack)` 只读取得空容器（不调用 fill/drain）。
+   - fluidKey 为 `water`（或 `*:water`）、容量 `fluidAmount>0`、filled/empty ItemKey 均可读且不同：产出 `OtherRawRecipe(water.fill, water.source, CUSTOM)`：输入空容器 `CONSUME count1 chance0 batchQuantum1`（不消耗任何流体/水；无水输入）、输出满水容器 `PRIMARY count1 chance0`、duration0、fuel=null、allowedIds `water.source`、formed=false；hints `emptyContainer/filledContainer/containedFluidMb`。
+   - 非水→WARN `not_water`（sample=fluid canonical）跳过；容量<=0/无法解析容器→WARN `unregistered_container`（sample=fluidContainers#i）跳过；无任何水容器→available 空目录 + 已发布限制 `water.infinite_source`/`water.non_water_container`。
+2. **railcraft.coke_oven**（required：`mods.railcraft.common.util.crafting.RailcraftCraftingManager`、`#cokeOven`、`mods.railcraft.common.carts.ICokeOvenRecipe#getInput/#getOutput/#getFluidOutput/#getCookTime`；ApiMode 标 COMPILE_ONLY，实现仅反射探测）
+   - 读静态 `RailcraftCraftingManager#cokeOven` 列表；每条调用 `getInput/getOutput/getFluidOutput/getCookTime`：输入物品→`CONSUME count=stackCount chance0 batchQuantum1`；输出物品 `PRIMARY` 必得 chance10000bp；`getFluidOutput` 非空→流体 `EXTRA` 必得 mB 原值；`getCookTime` 必须 Number>0→duration，否则 WARN `missing_duration` 跳过；空/不可读输入→WARN `unreadable_input`；item count<=0→`empty_output`。条件 railcraft.coke_oven minTier0 formed=true maintenance=false fuel=null flags空；不生成满桶直灌/装罐配方（限制 `railcraft.full_bucket_fill`/`railcraft.canning`）。
+3. **nasa.workbench**（required：`micdoodle8.mods.galacticraft.core.util.RecipeUtil`、`#nasaWorkbenchRecipes`、`micdoodle8.mods.galacticraft.core.recipe.NasaWorkbenchRecipe#getTier/#getInput/#getOutput`；ApiMode=REFLECTION）
+   - 读 `RecipeUtil#nasaWorkbenchRecipes` 列表；每条 `getTier`：非 Number→WARN `unverified` 跳过；Tier≠1（Tier-2+）不发布，仅保留 `nasa.tier2_plus` 限制；Tier1 取 9 格 `getInput`（List/Object[]，null/空栈视为空格）与 `getOutput`。
+   - 输入按 3×3 行优先，仅非空格生成 `CONSUME count=stackCount chance0 batchQuantum1`（空格不入 inputs），生成 hints `gridWidth=3,gridHeight=3,slotToInput`（空格=-1，占用格=输入下标）；`getInput` 非列表/长度≠9/空输入/null 输出→WARN `non_static_output` 跳过；非空栈不可读→WARN `unreadable_input`；输出 count<=0→`empty_output`。duration0、fuel=null、kind=CUSTOM、group nasa.workbench、conditions allowed nasa.workbench formed=false maint=false；动态/随机/未验证输出不发布。
+4. **tinkers.smeltery**（required：`tconstruct.library.crafting.Smeltery`、`#smelteryRecipes`、`#alloyRecipes`、`#castingRecipes`；ApiMode=REFLECTION）
+   - **冶炼**：`smelteryRecipes` Map 逐条枚举（key 单栈 / List/Object[] 多输入；元素为 List 视为该槽替代集）：每输入物品→`CONSUME count=stackCount chance0 batchQuantum1`，value FluidStack→`PRIMARY` 流体 mB 原值；不可读/量<=0→WARN `unreadable_input` 跳过。
+   - **合金**：`alloyRecipes` 列表；每条 `getResult`（回退 `getOutput`）取流体产物，`getInputs`（回退 `getFluidInputs`/字段 `inputs`）逐流体栈取 mB（必须 >0）→多个 `CONSUME` 流体 Ingredient（保序，batchQuantum1）→`PRIMARY` 流体结果 mB。
+   - **浇铸**：`castingRecipes` 列表；每条 `getInput` FluidStack（熔融 mB）+`getCast` ItemStack（铸模→`CATALYST count0 chance0 batch0 toolUses0`，不消耗）+`getOutput` ItemStack（`PRIMARY` count=itemCount）→hints `castInput` 指向铸模 canonical；缺字段/不可读→WARN `unreadable_input`，输出 count<=0→`empty_output`。
+   - 全部 kind=SMELTERY、source/group `tinkers.smeltery`、duration0、allowedIds `tinkers.smeltery`、formed=true maintenance=false；fuel 冻结 `FuelSpec(anyOfItems=[], anyOfFluids=[minecraft:lava], minUnitsPerBatch=1, burnTicksPerUnit=1000, residualAllowed=false)`（测试/本包冻结表值，非真实模组公式验证）；限制 `tinkers.tool_station`/`tinkers.part_assembly`/`tinkers.infitool_assembly`。
+5. **GT 四特殊映射**（保留原部分反射并迁到端口）：`RecipeMap#ALL_RECIPE_MAPS` 中 `gt.recipe.cokeoven`/`gt.recipe.industrialcokeoven`/`gt.recipe.industrialchisel`/`gt.recipe.cauldron`；缺 map→WARN `source_unavailable` unavailable；逐 GTRecipe 字段经 `ReflectivePort` 读 `mInputs/mOutputs/mFluidInputs/mFluidOutputs/mInputChances/.../mSpecialItems/mDuration/mEUt`；Chisel 特殊工具`mSpecialItems`非空→WARN `tool_semantics_unverified` 跳过；非 chisel 特殊项作 CATALYST；`mAltFluidInputs`非空→WARN `unverified` 跳过；条件按源硬编码（cokeoven minTier0 formedtrue maintfalse；industrial/chisel 按 EU/t 档位，industrial formedtrue mainttrue、chisel group gt.industrialchisel formedfalse maintfalse；cauldron minTier0 duration>=0 formedfalse）；NBT 栈/tag→`unreadable_input`。
 
-- 定向：`.\gradlew.bat r2Test --tests "com.gtnhrts.rts.automation.recipe.other.*" --console=plain --no-watch-fs` → **BUILD SUCCESSFUL in 36s**；**20/20 PASSED**（Tinkers3/Railcraft2/GtSpecial3/Nasa3/Water2/Boundary7；0 failed/error/skipped）。
-- 整树：`.\gradlew.bat r2Check --console=plain --no-watch-fs` → **BUILD SUCCESSFUL in 2m 51s**；纯测试 **676/676 PASSED**（160 纯 XML 套件 bad0）；`r2Test` **245/245 PASSED**（57 类 = 集成基线 225 + P053 6类20）；总 **921/921 PASSED**。
-- 语言 en/zh 各 **22** 键 diff0；生产22/测试6类；`other` 生产 import 仅 `api.*`/`autocore.recipe.model`/JDK，无 MC/GT/模组/Gson/旧`com.gtnhrts.*`/StockKey/ClickOp/IO/线程/墙钟/System.out；无静态可变/缓存。
+### 纯模型/Mapper/Reader（保留，整改未改语义，仅表 probe 目标同步）
 
-## Caveat / 未验证与偏离
+- `OtherReadContext/Limits`（2000/20000/64/16/64）；`OtherRawRecipe/Input/Output/Limitation/ScanIssue` 不可变纯值；`OtherChanceCodec` 0→10000bp、1..10000原值、越界拒；`OtherSourceTable` 8 源冻结（本次将 probe/required 目标更新为上述真实提取所用 class#member）；`OtherRecipeLimitations` 13 条冻结限制（active source 每源一次 INFO `limitations` 聚合诊断，result.limitations 全量13）。
+- `OtherRecipeMapper.map(ctx,snapshot)` 纯逻辑：按 sourceId 排序、raw 保 source 内原序；不可用源跳过并显式诊断；verification=`"verified"` 才发布否则 WARN `unverified`；输入/输出计数/替代/chance/PRIMARY<=1/条件/时长（railcraft 与 gt.* 除 cauldron 要求 >0；cauldron>=0）校验；`OtherChanceCodec`；`anyOf` 各自 canonical 去重；layoutHints 解析/未知键或越界→`unverified` 跳过；ID `<prefix>/<16hex>`（prefix tinkers:smeltery/railcraft:coke_oven/gt:cokeoven/gt:industrialcokeoven/nasa:workbench/chisel:industrial/cauldron:wash/water:fill）；P050 Builder 归一/去重/冲突拒绝/排序；每源/总量/输入/替代/诊断限额（per-source/total 整组不发布+ERROR limit_exceeded；maxInputs/maxAlternatives 单条 WARN limit_exceeded；maxIssues 同时约束 issues 与合并诊断）；issues 按 `(sourceId,messageKey,args)` 聚合/排序；diagnostics 仅 RTS-PLAN-002、stage -1、nodeKey=sourceId、args String/Integer；layouts 仅最终目录 recipeId；layoutIndex 不可变、layoutOf/all排序、重复 IAE、equals/hashCode。
+- `OtherRecipeReader.readAll/readSource/sources`：readSource 只接受 8 已知源（否则 IAE）；每次重扫无缓存；过滤该源 raw/status/issues（无 status 时合成 unavailable `provider_unavailable` 显式诊断）；sources 固定 8 `OtherRecipeSource(revision=ctx.revision, available=本次 status)`；不可用源 `read()` 空目录+显式诊断。
 
-1. **真实模组扫描大面积未实现（BLOCKED_MC_TEST_HARNESS）**：6 测试类全 fixture/fake snapshot；`realOptionalModScannerSmokeFailsClosedWithoutThrowing` 只证明 McGt 无异常返回快照/status/issue 有界，不等于真实 Tinkers/Railcraft/NASA/GT/Chisel/接水/炼药锅成功读取。Tinkers/Railcraft/NASA/water 四源为 probe-only unavailable（即使类在也 `api_mismatch extraction_unverified`）；GT四特殊映射反射为最佳努力，字段名/RecipeMap 结构/特殊槽/工具语义/概率/电压条件未实机；真实客户端/存档/模组版本按 P147 实机记录。
-2. **GT 反射限制**：`mAltFluidInputs` 直接 `unverified` 跳过（无替代流体展开）；`mSpecialValue`/热值/洁净/电路/特殊槽未按 GT 完整规则解析，非 chisel 的 `mSpecialItems` 仅反射为 CATALYST 输入；`mSpecialItems` 对 chisel 一律 `tool_semantics_unverified` 跳过；NBT stack/tag/fluid 跳过 `unreadable_input`；item/fluid 只取 registry名+meta / fluid.name+amount，不经 P030 CanonicalNbt/矿辞通配展开；GT map 未注册/其它 GT 映射不读；无 compileOnly Railcraft/NASA/Tinkers API 依赖（仅反射/探测）。
-3. **接口/类型偏离与未冻结细节**：
-   - `OtherRecipeSnapshot` 增加第4组件 `statuses`（3参便捷构造默认空），文档表列快照字段仅 observedAtTick,sources,issues；为使 Mapper 纯函数能表达每源 available/reason/apiMode/verification，扩展接口需总控确认。
-   - `OtherRawRecipe.layoutHints` 具体类型未在文档冻结，本包采用 `Map<String,String>`（约定键/值为 canonical 或十进制整数）；`verification` 采用 String `"verified"`；`OtherRawRecipe` 构造器不校验 source-specific kind/machineGroup/fuel/conditions 语义，Mapper 通用校验+源级 duration 规则，依赖 Scanner/raw 正确填充；真实 scanner 部分未必满足。
-   - `OtherSourceTable.Entry` 的 probe/required target 字符串（class#member）为本包初版近似清单，未与目标模组 JAR 逐一核对；Railcraft apiMode 标 COMPILE_ONLY 但实现仅反射探测且未添加 compileOnly 依赖。
-   - `OtherRecipeReadResult.limitations` 始终全量13条（含不活跃源）；诊断只为 active source 各发一次 `limitations` INFO。`available=false` 时若 status.reason 为空用 `provider_unavailable`；reason 非本包已知键时可能没有对应语言键（scanner 只发已知键）。语言22键仅覆盖本包代码实际发出的 reason 与 limitations。
-4. **规则/数据细节**：Node `OtherRecipeMapper` 非 CONSUME raw chanceCode 必须为0（主映射输出0）；CONSUME chanceCode走0→10000；tinkers fixture 的燃料换算 `minUnits=1,burnTicksPerUnit=1000` 为测试显式冻结值，非真实模组公式验证；tinkers/railcraft/nasa/water 语义（百毫桶 mB、cast/tool/container layout hints、batchQuantum=1、duration=0）为 fixture 契约示例；真实数据映射未验证。
-5. **P050/P054/P057 后继未接**：P054 尚未登记 8 机器组（`tinkers.smeltery/railcraft.coke_oven/gt.cokeoven/gt.industrialcokeoven/gt.industrialchisel/cauldron/water.source/nasa.workbench`）；P055/P057/P060/P066/P075/water.source 站点来源/概率与燃料/工具耐久/回收购物单等均未接；不发布动态/随机/不可读/未验证；`water.fill` 仅水容器且不消耗水输入（无限源限制已公布），非水/未注册由 scanner issue 表达；P053 不重复 P051/P052 通用映射；GT 四特殊映射已由 P052 排除，本包映射但未实机。无独立 reviewer/未打包未递增版本。
+## 验证证据（最终合并基线 `05b2b53`，含 P079）
+
+- 定向：`.\gradlew.bat r2Test --tests "com.gtnhrts.rts.automation.recipe.other.*" --console=plain --no-watch-fs` → **BUILD SUCCESSFUL in 40s**；**25/25 PASSED**（Tinkers4/Railcraft3/GtSpecial4/Nasa4/Water3/Boundary7；0 failed/error/skipped）。
+  - 其中新增的真实提取适配器测试（均注入 `FakePort` 走 `McOtherRecipeScanner(port).readSource → 提取 → OtherRawRecipe → OtherRecipeMapper → P050`）：
+    - `WaterFillReadTest.reflectiveExtractionReadsWaterContainersAndHonoursMissingThreeStates`：正常→1 水容器配方（含 not_water/unregistered_container 跳过）、缺 class→provider_unavailable、缺 member→api_mismatch。
+    - `RailcraftCokeOvenReadTest.reflectiveExtractionReadsCokeOvenListAndDegradesOnMissingClassOrMember`：正常→煤→焦炭+杂酚油（cookTime1800），cookTime0→missing_duration、null 输入→unreadable_input；缺 class/member 三态。
+    - `NasaWorkbenchReadTest.reflectiveExtractionReadsTier1RecipesSkipsTier2AndDynamicAndHonoursMissingStates`：正常 Tier1→3×3 slotToInput `[0,1,-1,2,3,-1,4,5,6]` 1 配方；Tier2 跳过、dynamic→non_static_output；缺 class/member 三态。
+    - `TinkersSmelteryReadTest.reflectiveExtractionReadsSmeltingAlloyAndCastingFromRegistryAndHonoursMissingThreeStates`：正常→冶炼(144mB)/合金(216mB)/浇铸(铸模 CATALYST+castInput)3 配方，fuel=lava 1000；缺 class/member 三态。
+    - `GtSpecialMapsReadTest.reflectiveGtSpecialMapExtractionReadsFourMapsThroughTheSamePort`：正常→GT 四特殊 map 各 1 配方（coke/industrial/chisel/cauldron）条件/时长/档位。
+- 合并 P079 后整树：`.\gradlew.bat r2Check --console=plain --no-watch-fs` → **BUILD SUCCESSFUL in 2m 18s**；纯测试 **696/696 PASSED**（166 纯 XML 套件 bad0）；`r2Test` **250/250 PASSED**（57 类 = 集成基线 225 + P053 25）；总 **946/946 PASSED**。
+- 语言 en/zh 各 **22** 键 diff0；生产22/测试6类；`other` 生产 import 仅 `api.*`/`autocore.recipe.model`/JDK；无 MC/GT/模组/Gson/旧`com.gtnhrts.*`/StockKey/ClickOp/IO/线程/墙钟/System.out；无静态可变/缓存。
+
+## Caveat / 未验证与偏离（整改后）
+
+1. **真实模组提取仍未实机（BLOCKED_MC_TEST_HARNESS）；正常读取由 FakePort 结构验证而非真实 JAR**：25 项测试中新增 5 项通过测试注入 `FakePort`（Map 结构模拟 registry/recipe 对象与 item/fluid 栈）驱动实际 `McOtherRecipeScanner` 提取逻辑，证明“探测成功→正常读取→OtherRawRecipe→Mapper→P050”路径存在且可工作；但默认 `ReflectionPort` 对真实 Tinkers/Railcraft/NASA/GT/Forge 类的字段/方法/类型签名未在游戏或真实模组依赖上验证。`realOptionalModScannerSmokeFailsClosedWithoutThrowing` 仅证明真实反射默认路径不抛异常并返回有界快照；真实客户端/存档/模组版本按 P147 实机记录，若真实类名/成员/字段与下列假设不符将显式 unavailable provider_unavailable/api_mismatch 或逐条 unreadable_input，不伪造配方。
+2. **四源真实 API 反射目标假设（未核对目标 JAR；如不符需按 P147 校正 table/提取器）**：
+   - water.fill：假设 Forge `FluidContainerRegistry#fluidContainers` 为 Map（已装容器→FluidStack）且静态 `getContainerForFilledItem(filledStack)` 返回空容器；流体名判水用 `water`/`*:water`；未接 GTUtility 只读查询备用路径；若 map 语义相反（容器→?) 或方法名不同则可能空/不可用。禁止 fill/drain。
+   - railcraft：假设 `mods.railcraft.common.util.crafting.RailcraftCraftingManager#cokeOven` 为 List，条目实现 `getInput/getOutput/getFluidOutput/getCookTime`；实际 Railcraft 包名/注册表字段/条目接口名可能不同；`getFluidOutput` 可空已支持；未生成桶/装罐。
+   - nasa：假设 `micdoodle8.mods.galacticraft.core.util.RecipeUtil#nasaWorkbenchRecipes` List，条目 `getTier/getInput/getOutput`，getInput 为 9 格 List/Object[]；真实 Galacticraft 表名/条目形状/Tier 表达/动态配方判定可能不同；动态输出用形状/null 检测并报 `non_static_output`，未调用真实动态方法；Tier2+ 仅以 tier!=1 跳过并保留限制。
+   - tinkers：假设 `tconstruct.library.crafting.Smeltery#smelteryRecipes` Map（key 单栈/多栈/槽替代 List→FluidStack）、`#alloyRecipes` List（getResult/getInputs 或字段 inputs，流体栈带 mB）、`#castingRecipes` List（getInput 熔融流体/getCast 铸模/getOutput 产物）；真实 TConstruct 1.7.10 这些注册表的字段名/元素形状/合金输入表达（可能为流体名/固定量）可能不同；全部假设字段缺失会 api_mismatch 不可用，条目缺方法/栈不可读则 WARN 跳过；浇铸已实现假设结构，不宣称真实 TConstruct 浇铸签名已验证。Tinkers 燃料 `lava minUnits1/burnTicksPerUnit1000/residualfalse` 是本包冻结表值，未从模组校验。
+   - GT 四特殊映射：同前，`RecipeMap.ALL_RECIPE_MAPS`/GTRecipe 字段假设未实机；`mAltFluidInputs` 非空→`unverified` 跳过；chisel 特殊工具→`tool_semantics_unverified` 跳过；非 chisel 特殊项→CATALYST；热值/洁净/电路/特殊槽未完整解析；NBT/矿号通配未接 P030；item/fluid 只取 registry名+meta / fluid.name+amount；GT 条件/档位按硬编码 EU/t 表。
+3. **接口/类型偏离**：
+   - `OtherRecipeSnapshot` 增加第4组件 `statuses`（3参便捷构造默认空 statuses）——文档快照字段仅 observedAtTick,sources,issues；为使 Mapper 纯函数取得每源 available/reason/apiMode/verification 的扩展，需总控确认。
+   - `OtherRawRecipe.layoutHints` 类型采用 `Map<String,String>`（约定键 gridWidth/gridHeight/slotToInput/toolInput/castInput/controllerSlot/emptyContainer/filledContainer/containedFluidMb；物品值为 ItemKey.canonical 或十进制整数），`verification` 为 String `"verified"`；文档未冻结具体类型。
+   - `OtherRawRecipe` 构造器不校验 source-specific kind/machineGroup/fuel/conditions 语义，Mapper 通用校验+源级 duration；Scanner/fixtures负责合理填充（真实 Scanner 构造时已按源设置）。
+   - `OtherSourceTable.Entry` 的 probe/required 目标已更新为上述提取实现所用 class#member 假设；Railcraft apiMode 仍标 COMPILE_ONLY 但实现仅反射（无 compileOnly 依赖/新增依赖）。`ReflectivePort`/`FakePort` 为嵌套端口/测试桩，未新增顶层文件/API。
+4. **限制/诊断细节**：`OtherRecipeReadResult.limitations` 始终全量13条（含不活跃源），诊断只为 active source 每源发一次 `limitations` INFO `{count}`；限制项含 tinkers3/railcraft2/nasa1/chisel2/cauldron1/water2/gt2。`available=false` 且 reason 空时用 `provider_unavailable`；scanner 只发语言已登记 reason（22 键）。非 CONSUME raw chanceCode 必须0；Tinkers duration固定0；chance0→10000。
+5. **未接后继**：P054 尚未登记 8 机器组（tinkers.smeltery/railcraft.coke_oven/gt.cokeoven/gt.industrialcokeoven/gt.industrialchisel/cauldron/water.source/nasa.workbench）；P055/P057/P060/P066/P075、water.source 站点来源、概率/工具耐久/燃料规划/回收购物单均未接；P053 不重复 P051/P052 通用映射；无独立 reviewer（仅山楂复核）；未实机/未打包/未递增版本。
 
 ## 回执
 
 ```text
-P053 recipe-other 回执（年糕）
-- 结论：DONE_WITH_CAVEAT / BLOCKED_MC_TEST_HARNESS（纯映射/Reader/布局/限制与fixture契约完成；真实Tinkers/Railcraft/NASA/water提取未实现，GT四特殊映射反射部分实现未实机）
-- 写集：automation.recipe.other 22生产 + 6测试类20 @Test + 双语各22键 + 交接/README；严格§3
-- 提交：feat 5ceeecc + test c07433e（最终 rebase 后；docs acd943b）；最终基线e244955（代码同269ef33）
-- 验证：定向 r2Test --tests other.* 20/20 PASSED（BUILD SUCCESSFUL 36s）；整树 r2Check BUILD SUCCESSFUL 2m51s；纯676/676（160类）+r2Test245/245（57类）=总921/921；语言diff0；静态红线0命中
-- 实机：未做；未打包/未递增版本；无独立reviewer
-- 偏离/限制：真实四源probe-only api_mismatch extraction_unverified；GT反射字段/替代流体/工具语义限制；Snapshot+statuses第4组件；layoutHints Map<String,String>；SourceTable探测清单近似；limitations全量13/诊断仅active source；非CONSUME chanceCode仅0；P054/P057/P060/P066/P075未接
+P053 recipe-other 整改回执（年糕，追加提交不改写原历史；非DONE，待山楂复核）
+- 整改前：740ec73 被裁 WIP（四源 probe-only）
+- 追加提交：c7c84fe feat(r2-recipe): implement reflective water, Railcraft, NASA and Tinkers extraction；89d0ccd test(r2-recipe): verify normal extraction and missing class or member states via injected port；+docs HEAD；merge rewrite-v2@05b2b53（P079）保留原历史
+- 整改：McOtherRecipeScanner.ReflectivePort/ReflectionPort/FakePort注入；water.fill/Railcraft/NASA/Tinkers 8源真实提取实现（registry枚举→校验→OtherRawRecipe→Mapper→P050），缺类provider_unavailable/缺成员api_mismatch/正常available三态；GT四特殊保留并端口化
+- 写集：22生产（未增文件）+6测试类25 @Test（Tinkers4/Railcraft3/GtSpecial4/Nasa4/Water3/Boundary7）+双语各22键+交接/README；严格§3
+- 验证：定向 r2Test other.* 25/25 PASSED（40s）；合并05b2b53后整树 r2Check BUILD SUCCESSFUL 2m18s；纯696/696（166类bad0）+r2Test250/250（57类）=总946/946；语言diff0；静态红线0命中
+- 实机：未做（真实模型JAR/字段签名未验证）；未打包/未递增版本/无独立reviewer
+- 仍存caveat：ReflectionPort真实API字段/方法名为假设（water Forge fluidContainers/getContainerForFilledItem；Railcraft RailcraftCraftingManager.cokeOven/ICokeOvenRecipe getters；NASA RecipeUtil.nasaWorkbenchRecipes/getTier/getInput/getOutput；Tinkers Smeltery smelteryRecipes/alloyRecipes/castingRecipes及条目形状；GT同前部分）；FakePort结构测试证明提取正常路径但非真实JAR；Snapshot+statuses第4组件/layoutHints Map<String,String>/SourceTable目标近似/limitations全量13；P054/P057/P060/P066/P075未接
 ```
 
 ## 给后继
 
-- **P054 machine-catalog**：登记上述8个机器组 MachineSpec；`result.statuses`/`OtherSourceTable.machineGroup` 为机器组键源；未登记组由 P057 报 `RTS-PLAN-004`（站点缺口），不误报缺料；`water.source` 站点来源与 `gt.industrialcokeoven`/`gt.industrialchisel` 形态需实例核对。
-- **P057/P060/P066/P075**：读取 `OtherRecipeReadResult.catalog`（P050 归一配方）、`layouts.layoutOf(recipeId)`（grid/tool/cast/controller/empty/filled/containedFluidMb）与 `limitations`；GC/IC2/GT 不重复读取；回收/方向/概率/工具耐久/燃料/成本分别归 P056/P060/P061；不可用源必须按 status/诊断显式传播，不当无配方。
-- **P147 实机**：按 `04 K10` 记录实例/模组版本/步骤/证据；优先补 Tinkers Smeltery（熔炼/合金/浇铸）、Railcraft 焦炉（cookTime/creosote）、NASA Tier-1/2 区别、Chisel 工具耐久、GT 特殊映射字段、炼药锅/接水容器枚举；未核对前保持 fail-closed 限制。
+- **P054 machine-catalog**：登记上述8机器组 MachineSpec；`result.statuses`/`OtherSourceTable` 为键源；未登记由 P057 报 `RTS-PLAN-004`，不因站点缺失丢配方。
+- **P057/P060/P066/P075/P085**：消费 `OtherRecipeReadResult.catalog`（P050）、`layouts.layoutOf(recipeId)`、`limitations`；方向/回收/概率/工具耐久/燃料/成本分别由 P056/P060/P061 处理；不可用源按 status/诊断传播，不当“无配方”。
+- **P147 实机**：按 `04 K10` 记录实例/模组版本/步骤/证据；重点核对并修正上述真实类名/字段/方法/类型/条目形状（先 water/Railcraft/NASA/Tinkers 四源，再 GT 特殊字段）；未核对前真实 ReflectionPort 可能显式 unavailable，不宣称真实支持；实机通过后补更多真实栈/容器/动态输出测试。
