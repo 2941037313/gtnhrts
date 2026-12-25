@@ -1,0 +1,8 @@
+rts.automation.plan.core.diag.observation_unknown=The world or stock observation is not confirmed; planning cannot start.
+rts.automation.plan.core.diag.budget_exhausted=The planning budget was exhausted before a complete route was proved.
+rts.automation.plan.core.diag.cancelled=Planning was cancelled before a complete route was found.
+rts.automation.plan.core.diag.chanced_target=The target is probabilistic; the route is tentative and does not guarantee delivery.
+rts.automation.plan.core.diag.missing_tool=No available tool satisfies the required tool slot.
+rts.automation.plan.core.diag.missing_catalyst=No available catalyst satisfies the required catalyst slot.
+rts.automation.plan.core.diag.missing_circuit=No available circuit satisfies the required circuit slot.
+rts.automation.plan.core.diag.missing_fuel=No confirmed fuel satisfies the explicit per-batch fuel requirement.

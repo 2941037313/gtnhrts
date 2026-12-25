@@ -1,0 +1,8 @@
+rts.automation.plan.core.diag.observation_unknown=世界或库存观测未确认，无法开始规划。
+rts.automation.plan.core.diag.budget_exhausted=在证明完整路线前规划预算已耗尽。
+rts.automation.plan.core.diag.cancelled=在找到完整路线前规划已取消。
+rts.automation.plan.core.diag.chanced_target=目标是概率产出，该路线仅为暂定，不保证到账。
+rts.automation.plan.core.diag.missing_tool=没有可用工具满足所需工具槽。
+rts.automation.plan.core.diag.missing_catalyst=没有可用催化剂满足所需催化槽。
+rts.automation.plan.core.diag.missing_circuit=没有可用电路满足所需电路槽。
+rts.automation.plan.core.diag.missing_fuel=没有已确认燃料满足显式每批燃料需求。
