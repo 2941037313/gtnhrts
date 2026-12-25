@@ -1,0 +1,8 @@
+# P045 path execution messages (UTF-8, no BOM).
+rts.automation.nav.exec.noPath=No executable path is available from the current position.
+rts.automation.nav.exec.stuck=Movement could not progress within the allowed retries or tick budget.
+rts.automation.nav.exec.yielded=Automatic movement yielded because input or control ownership is not available.
+rts.automation.nav.exec.cancelled=Path execution was cancelled or the control state stopped.
+rts.automation.nav.exec.unsupportedFlight=Flight is not supported by path execution.
+rts.automation.nav.exec.standingUnverified=The final standing position or line of sight could not be verified.
+rts.automation.nav.exec.stale=The path or world snapshot is stale and cannot be executed as planned.

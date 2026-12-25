@@ -1,0 +1,8 @@
+# P045 路径执行提示（UTF-8 无 BOM）。
+rts.automation.nav.exec.noPath=当前位置没有可执行的路径。
+rts.automation.nav.exec.stuck=移动在允许的重试或 tick 预算内没有进展。
+rts.automation.nav.exec.yielded=输入或控制所有权不可用，自动移动已让出。
+rts.automation.nav.exec.cancelled=路径执行已取消，或控制状态已停止。
+rts.automation.nav.exec.unsupportedFlight=路径执行不支持飞行。
+rts.automation.nav.exec.standingUnverified=无法核实最终站位或到目标的视线。
+rts.automation.nav.exec.stale=路径或世界快照已过期，不能按原计划执行。
