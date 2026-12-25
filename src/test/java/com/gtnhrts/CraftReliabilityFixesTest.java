@@ -39,7 +39,7 @@ import com.gtnhrts.production.recipe.ProductionQueue;
 import com.gtnhrts.production.recipe.ReachabilityMap;
 import com.gtnhrts.production.recipe.RecipeStep;
 import com.gtnhrts.production.recipe.RecipeTreeNode;
-import com.gtnhrts.ui.hud.RtsHudOverlay;
+import com.gtnhrts.ui.island.IslandLayout;
 import com.gtnhrts.ui.planner.RtsDummyContainer;
 import com.gtnhrts.world.BlockPos3;
 import com.gtnhrts.world.GtMachineInspector;
@@ -554,30 +554,18 @@ class CraftReliabilityFixesTest {
                 "RtsDummyContainer must forward windowId=0 S30PacketWindowItems updates to player inventoryContainer");
     }
 
-    /** [FIX-003] 验证右下角 RTS HUD 悬浮面板自动避让底部停靠的 WAILA 提示框与右上角 JourneyMap 小地图。 */
+    /** [FIX-003] 统一任务浮窗位于实际小地图和右下角 WAILA 之间。 */
     @Test
-    void wailaBottomRightHudAvoidanceLiftsCardClearOfWailaAndJourneyMap() {
-        assertTrue(RtsHudOverlay.LayoutPolicy.isWailaDockedBottomRight(true, true, 10000, 10000));
-        assertFalse(RtsHudOverlay.LayoutPolicy.isWailaDockedBottomRight(true, false, 10000, 10000));
-        assertFalse(RtsHudOverlay.LayoutPolicy.isWailaDockedBottomRight(true, true, 5000, 0),
-                "Top-center WAILA should not trigger bottom-right lift");
-        assertFalse(RtsHudOverlay.LayoutPolicy.isWailaDockedBottomRight(false, true, 10000, 10000));
-
-        // 1280x720 虚拟视口（对应 1920x1080 dpr=1.5）：JourneyMap 占 y<=207，右下角 WAILA 占 y>=501
-        int[] tallCard = RtsHudOverlay.LayoutPolicy.computeCardBounds(1280, 720, 16, 220.0, true);
-        int cyTall = tallCard[1];
-        int hTall = tallCard[3];
-        assertTrue(cyTall >= 210, "HUD top must stay below top-right JourneyMap minimap (y>=210), got cy=" + cyTall);
-        assertTrue(cyTall + hTall <= 485,
-                "HUD bottom must stay above bottom-right WAILA tooltip (y<=485 < 501), got bottom=" + (cyTall + hTall));
-
-        int[] shortCard = RtsHudOverlay.LayoutPolicy.computeCardBounds(1280, 720, 3, 200.0, true);
-        assertTrue(shortCard[1] + shortCard[3] <= 485,
-                "Compact 3-line notice HUD must also sit cleanly above WAILA tooltip");
-
-        int[] noWailaCard = RtsHudOverlay.LayoutPolicy.computeCardBounds(1280, 720, 3, 200.0, false);
-        assertEquals(720 - 54, noWailaCard[1] + noWailaCard[3],
-                "When WAILA is not in bottom-right, HUD uses normal 54px bottom dock");
+    void taskHudClearsBottomRightWailaAndJourneyMap() {
+        var map = new IslandLayout.Rect(1080, 0, 1280, 207);
+        var waila = new IslandLayout.Rect(860, 501, 1280, 720);
+        var card = IslandLayout.place(1280, 720, 2, 374, 74, map, waila, null);
+        assertTrue(card.y() > map.bottom());
+        assertTrue(card.y() + card.availableHeight() < waila.top());
+        assertTrue(card.availableHeight() >= 156);
+        var withoutWaila = IslandLayout.place(1280, 720, 2, 374, 74, map, null, null);
+        assertEquals(card.y(), withoutWaila.y());
+        assertTrue(withoutWaila.availableHeight() > card.availableHeight());
     }
 
     /** [FIX-004] 验证投影放置站位优选无遮挡正交邻格，剔除视线被已放邻块挡死的对角站位并保证叠放箱子按住潜行。 */

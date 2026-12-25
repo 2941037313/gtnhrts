@@ -3,6 +3,8 @@ package com.gtnhrts.ui.island;
 import com.gtnhrts.production.execution.TaskReport;
 import org.junit.jupiter.api.Test;
 
+import java.util.List;
+
 import static org.junit.jupiter.api.Assertions.*;
 
 class TaskPanelTextTest {
@@ -33,5 +35,39 @@ class TaskPanelTextTest {
         assertTrue(failed.alert());
         assertFalse(failed.reason().isBlank());
         assertFalse(failed.advice().isBlank());
+    }
+
+    @Test
+    void limitedRowsKeepTheCauseAndAdviceBeforeOptionalMachineAndHotkeyDetails() {
+        var report = new TaskReport(TaskReport.State.WAITING, "Steel", "#4/6", "No output", "Check bus", "40s");
+        var keys = new TaskPanelText.Line(TaskPanelText.Field.KEYS, "[B] Panel");
+        var run = new TaskPanelText.Line(TaskPanelText.Field.RUN, "Furnace");
+        var pages = TaskPanelText.pages(report, List.of(run, keys), 2, 20, String::length);
+        assertEquals(List.of("No output", "Check bus"), pages.get(0).stream().map(TaskPanelText.Line::text).toList());
+        assertTrue(pages.stream().flatMap(List::stream).toList().containsAll(List.of(run, keys)));
+        assertEquals("No output", TaskPanelText.pages(report, 1, 20, String::length).get(0).get(0).text());
+    }
+
+    @Test
+    void taskCardUsesItsActualSlotForFoldingPagingAndInlineNotices() {
+        var panel = new TaskIslandPanel();
+        var summary = new MuoniumIslandBridge.RtsSummarySnapshot("Steel", "Smelting", "", "",
+                MuoniumIslandBridge.RtsSummarySnapshot.MODE_CRAFTING, true, 0.5);
+        var info = new TaskHudDetails("[P] Pause", List.of(new TaskPanelText.Line(TaskPanelText.Field.RUN, "Furnace")));
+        var slot = new IslandLayout.Slot(895, 244, 374, 180);
+        double h = panel.prepare(summary, info, slot, "", "info");
+        assertEquals(h + 17, panel.prepare(summary, info, slot, "Excluded chest", "warn"));
+        assertEquals(h, panel.prepare(summary, info, slot, "Smelting", "info"));
+        assertFalse(panel.click(640, 18, 1));
+        assertFalse(panel.click(1200, 660, 1));
+        assertTrue(panel.click(1250, 260, 0));
+        assertEquals(38, panel.prepare(summary, info, slot, "", "info"));
+        assertTrue(panel.click(1000, 260, 0));
+        var small = new IslandLayout.Slot(12, 110, 210, 74);
+        assertEquals(74, panel.prepare(summary, info, small, "Excluded chest", "info"));
+        assertFalse(panel.click(1250, 260, 0));
+        assertTrue(panel.click(120, 158, 0));
+        panel.hide();
+        assertFalse(panel.click(120, 158, 0));
     }
 }

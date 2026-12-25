@@ -16,7 +16,7 @@ import com.gtnhrts.ui.island.motion.TransitionCurveCache;
  *       并使用 MuoniumPlayer 原汁原味的六通道临界阻尼解析弹簧（{@code 880ms / 3.0 = 293ms}）
  *       平滑展开为全高 {@link LiquidCommanderScreen} 窗口。</li>
  *   <li>{@code OPEN}：在更高的控制台窗口占据顶部区域期间，保持灵动岛完全隐藏。</li>
- *   <li>{@code OPEN/OPENING -> CLOSING}：保留当前边界与瞬时速度，平滑折叠收回至顶部居中的紧凑态灵动岛胶囊
+ *   <li>{@code OPEN/OPENING -> CLOSING}：保留当前边界与瞬时速度，平滑折叠收回至任务浮窗的位置
  *       （{@code 650ms / 3.0 = 217ms}）。</li>
  *   <li>{@code CLOSING -> IDLE}：干净地交接回 HUD 灵动岛，并触发 MuoniumPlayer 原版的
  *       260ms {@code beginPlayerAbsorbImpact()} 挤压拉伸接住回弹波。</li>
@@ -92,7 +92,7 @@ public final class CommanderIslandTransition {
         MOVEMENT.sample(0.0, FRAME);
     }
 
-    /** 将控制台窗口平滑折叠收回至顶部居中的紧凑态灵动岛胶囊。 */
+    /** 将控制台窗口平滑折叠收回至任务浮窗的位置。 */
     public static void close(double screenW) {
         if (state == OPENING || state == OPEN) {
             double[] compact = captureCompactIslandBounds(screenW);
@@ -200,18 +200,10 @@ public final class CommanderIslandTransition {
     }
 
     private static double[] captureLiveIslandBounds(double screenW) {
-        double[] mu = MuoniumIslandBridge.getLiveIslandBounds();
-        if (mu != null && mu.length >= 5 && mu[2] > 4.0 && mu[3] > 4.0) {
-            return mu;
-        }
         return RtsDynamicIsland.get().getLiveAnchorBounds(screenW);
     }
 
     private static double[] captureCompactIslandBounds(double screenW) {
-        double[] mu = MuoniumIslandBridge.getCompactIslandBounds();
-        if (mu != null && mu.length >= 5 && mu[2] > 4.0 && mu[3] > 4.0) {
-            return mu;
-        }
         return RtsDynamicIsland.get().getCompactAnchorBounds(screenW);
     }
 

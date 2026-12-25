@@ -71,7 +71,7 @@ final class CommanderSettings {
                         () -> RtsConfig.showAccessOverlay, v -> { RtsConfig.showAccessOverlay = v; RtsConfig.save(); }));
             }
             case 1 -> {
-                rows.add(toggle(k,w,h,zhEn("显示任务提示", "Show task notifications"),
+                rows.add(toggle(k,w,h,zhEn("显示任务浮窗", "Show task HUD"),
                         () -> RtsConfig.showHud, cfg::setShowHud));
                 if (RtsConfig.showHud) hud(k, w, h, rows, toast);
             }
@@ -95,10 +95,10 @@ final class CommanderSettings {
         int active = 0;
         for (int i = 0; i < styles.length; i++) if (RtsConfig.uiIslandStyle == styles[i]) active = i;
         rows.add(choice(k, w, h, "", labels, active, i -> {
-            MuoniumIslandBridge.syncIslandStyle(styles[i]);
+            MuoniumIslandBridge.setIslandStyle(styles[i]);
             MuoniumIslandBridge.publishNotice(zhEn("提示样式", "HUD style"), labels[i], "info");
         }));
-        rows.add(toggle(k,w,h,zhEn("轮流显示进度和队列", "Alternate progress and queue"),
+        rows.add(toggle(k,w,h,zhEn("空闲时轮流显示状态和队列", "Rotate status and queue when idle"),
                 () -> RtsConfig.uiIslandRotate, v -> { RtsConfig.uiIslandRotate = v; RtsConfig.save(); }));
         int half = (w - 6) / 2;
         rows.add(Flow.row().size(w, h).childPadding(6)
@@ -112,9 +112,7 @@ final class CommanderSettings {
         rows.add(k.action(w, h, (width,height,over) -> {
             if (over) rect(0,2,width,height - 4,4,k.colors.hover);
             center(preview,0,0,width,height,13,k.colors.accent);
-            if (over && MuoniumIslandBridge.isMuoniumLoaded()) k.tooltip(MuoniumIslandBridge.isMuoniumIslandActive()
-                    ? zhEn("已连接 MuoniumPlayer", "Linked to MuoniumPlayer")
-                    : zhEn("已检测到 MuoniumPlayer", "MuoniumPlayer detected"));
+            if (over) k.tooltip(zhEn("任务浮窗会避开小地图和坐标", "The task HUD leaves the minimap and coordinates clear"));
         }, button -> {
             if (button != 0) return;
             MuoniumIslandBridge.publishNotice(zhEn("任务提示", "Notifications"), preview, "ok");
