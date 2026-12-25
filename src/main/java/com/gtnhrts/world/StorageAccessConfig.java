@@ -523,6 +523,36 @@ public final class StorageAccessConfig {
         saveCurrent();
     }
 
+    /** 只追加明确选中的未列名设备。既不擦除旧禁用规则，也不为将来放置的方块画框。 */
+    public synchronized int allowUnlisted(List<WorldStation> stations, BlockPos3 feet) {
+        ensureLoadedCurrent();
+        Set<BlockPos3> machines = new LinkedHashSet<>(), boxes = new LinkedHashSet<>();
+        int accepted = 0;
+        for (var st : stations) {
+            if (st == null || st.naturalWater || stationAccess(st, feet) != Access.NOT_LISTED) continue;
+            var pos = st.pos;
+            if (st.type == StationType.STORAGE) {
+                var partner = chestPartners.get(pos);
+                if (!inStorageRange(pos, feet) || isManuallyBlocked(pos) || !boxes.add(pos)) continue;
+                if (partner != null && !whitelist.contains(partner)) boxes.add(partner);
+            } else {
+                if (WorldStation.isZeroWalkVirtualStorage(pos) || machineAccess(pos, feet) != Access.NOT_LISTED
+                        || !machines.add(pos)) continue;
+            }
+            accepted++;
+        }
+        if (accepted == 0) return 0;
+        boolean covered = whitelistCovered;
+        machineWhitelist.blocks.addAll(machines);
+        whitelist.blocks.addAll(boxes);
+        if (!boxes.isEmpty()) whitelistCovered = false;
+        if (saveCurrent()) return accepted;
+        machineWhitelist.blocks.removeAll(machines);
+        whitelist.blocks.removeAll(boxes);
+        whitelistCovered = covered;
+        return 0;
+    }
+
     public synchronized WorkRange workRange() {
         return workChunks.followRange();
     }

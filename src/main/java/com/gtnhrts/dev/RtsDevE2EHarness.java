@@ -36,6 +36,7 @@ import com.gtnhrts.production.recipe.RecipeStep;
 import com.gtnhrts.production.recipe.RecipeTreeNode;
 import com.gtnhrts.ui.planner.UnifiedCommandDock;
 import com.gtnhrts.ui.screen.LiquidCommanderScreen;
+import com.gtnhrts.ui.screen.LiquidWidgets;
 import com.gtnhrts.ui.screen.StandaloneQuantityPickerOverlay;
 import com.gtnhrts.world.BlockPos3;
 import com.gtnhrts.world.GtMachineInspector;
@@ -128,6 +129,9 @@ public final class RtsDevE2EHarness {
     private boolean retriedWithChoice;
     private AssemblerRemainderCheck assemblerCheck;
     private boolean initialCombined;
+    private EnderIoE2E enderIo;
+    private Ae2WorkbenchE2E ae2Workbench;
+    private DevWorldReloadE2E checkDifficulty;
     private boolean sawHiddenWorkbench;
     private final boolean projectionTestMode;
     private final boolean drawerSandboxMode;
@@ -241,6 +245,9 @@ public final class RtsDevE2EHarness {
         boolean checkWorkbench = false;
         boolean checkPatternPolicy = false;
         AssemblerRemainderCheck checkAssembler = null;
+        boolean checkEnderIo = false;
+        boolean checkAe2Workbench = false;
+        boolean checkDifficulty = false;
         boolean projectionMode = false;
         boolean drawerSandbox = false;
         boolean taskBookAll = false;
@@ -260,6 +267,15 @@ public final class RtsDevE2EHarness {
                 } else if ("smeltery_e2e".equalsIgnoreCase(content)) {
                     enableCkpts = false;
                     smelteryMode = true;
+                } else if ("ae2_workbench_e2e".equalsIgnoreCase(content)) {
+                    enableCkpts = false;
+                    commanderUi = checkWorkbench = checkAe2Workbench = true;
+                } else if ("peaceful_e2e".equalsIgnoreCase(content)) {
+                    enableCkpts = false;
+                    commanderUi = checkWorkbench = checkDifficulty = true;
+                } else if ("ender_io_e2e".equalsIgnoreCase(content)) {
+                    enableCkpts = false;
+                    commanderUi = checkWorkbench = checkEnderIo = true;
                 } else if ("ui_e2e".equalsIgnoreCase(content) || "ui_craft_e2e".equalsIgnoreCase(content)
                         || "ui_patterns_e2e".equalsIgnoreCase(content)) {
                     enableCkpts = false;
@@ -297,6 +313,9 @@ public final class RtsDevE2EHarness {
         harness.checkWorkbench = checkWorkbench;
         harness.checkPatternPolicy = checkPatternPolicy;
         harness.assemblerCheck = checkAssembler;
+        if (checkEnderIo) harness.enderIo = new EnderIoE2E();
+        if (checkAe2Workbench) harness.ae2Workbench = new Ae2WorkbenchE2E();
+        if (checkDifficulty) harness.checkDifficulty = new DevWorldReloadE2E();
         if (commanderUi) GtnhRtsMod.LOG.info("[E2E] Running commander UI checks");
         FMLCommonHandler.instance().bus().register(harness);
         MinecraftForge.EVENT_BUS.register(harness);
@@ -321,7 +340,7 @@ public final class RtsDevE2EHarness {
         stageTicks++;
 
         // 为包含 250 个阶段的 HV 产线造 IV 主机（含高炉/大化反/超净间）预留充裕的全局超时（约 40 分钟）
-        if (tickCounter > (commanderUi ? 3600 : 48000) && stage != Stage.DONE) {
+        if (tickCounter > (enderIo != null ? 7200 : commanderUi ? 3600 : 48000) && stage != Stage.DONE) {
             fail("Global E2E timeout reached in stage " + stage);
             writeReportAndShutdown(mc);
             return;
@@ -357,6 +376,7 @@ public final class RtsDevE2EHarness {
                         : drawerSandboxMode ? DRAWER_SANDBOX_FOLDER : WORLD_NAME;
                 String targetTitle = commanderUi ? targetFolder : drawerSandboxMode ? DRAWER_SANDBOX_TITLE : WORLD_NAME;
                 File worldDir = new File(savesDir, targetFolder);
+                DevWorldDifficulty.prepare(targetFolder);
                 if (!drawerSandboxMode && resumeTarget != null && !resumeTarget.isEmpty()) {
                     File ckptDir = resolveCheckpointDir(savesDir, resumeTarget);
                     if (ckptDir != null && ckptDir.isDirectory()) {
@@ -1084,7 +1104,6 @@ public final class RtsDevE2EHarness {
             case SMELTERY_TEST_E2E: {
                 if (smelterySubStep == 0) {
                     smelterySubStep = 1;
-                    mc.gameSettings.difficulty = net.minecraft.world.EnumDifficulty.PEACEFUL;
                     final BlockPos3 origin = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
                     serverTasks.add(() -> prepareSmelteryWorkshop(origin));
                     break;
@@ -1259,8 +1278,15 @@ public final class RtsDevE2EHarness {
                 break;
             }
             case COMMANDER_CRAFT: {
-                if (assemblerCheck == null) checkHiddenWorkbench(mc);
-                else if (assemblerCheck.tick(mc, stageTicks, serverTasks::add, this::assertCheck)) writeReportAndShutdown(mc);
+                if (assemblerCheck != null) {
+                    if (assemblerCheck.tick(mc, stageTicks, serverTasks::add, this::assertCheck)) writeReportAndShutdown(mc);
+                } else if (checkDifficulty != null) {
+                    if (checkDifficulty.tick(mc, stageTicks, serverTasks, this::assertCheck)) writeReportAndShutdown(mc);
+                } else if (ae2Workbench != null) {
+                    if (ae2Workbench.tick(mc, stageTicks, serverTasks, this::assertCheck)) writeReportAndShutdown(mc);
+                } else if (enderIo != null) {
+                    if (enderIo.tick(mc, stageTicks, serverTasks, this::assertCheck)) writeReportAndShutdown(mc);
+                } else checkHiddenWorkbench(mc);
                 break;
             }
             case I18N_ARC_TEST_E2E: {
@@ -1286,7 +1312,6 @@ public final class RtsDevE2EHarness {
                     };
                     if (!taskBookDispatched) {
                         taskBookDispatched = true;
-                        mc.gameSettings.difficulty = net.minecraft.world.EnumDifficulty.PEACEFUL;
                         taskBookSuite.dispatchServerSetup(InputOverrideHandler.getPlayerFeet(mc.thePlayer), serverTasks, rep);
                     } else {
                         List<BlockPos3> pm = taskBookSuite.getPoweredMachines();
@@ -2322,6 +2347,7 @@ public final class RtsDevE2EHarness {
             default -> {
                 com.gtnhrts.RtsConfig.uiCombinedTerminal = initialCombined;
                 mc.displayGuiScreen(null);
+                checkExplorationReopen(mc);
                 probe = null;
                 writeReportAndShutdown(mc);
                 return;
@@ -2330,14 +2356,40 @@ public final class RtsDevE2EHarness {
         mc.displayGuiScreen(probe);
     }
 
+    private void checkExplorationReopen(Minecraft mc) {
+        var previous = MiningConfig.exploration();
+        try {
+            var widgets = LiquidCommanderScreen.class.getDeclaredField("ui");
+            widgets.setAccessible(true);
+            for (String query : List.of("LootGames", "")) {
+                var screen = new LiquidCommanderScreen(LiquidCommanderScreen.Route.ORESIM);
+                mc.displayGuiScreen(screen);
+                screen.openOreSimSubTab("structures");
+                var fields = (LiquidWidgets) widgets.get(screen);
+                fields.registerInput("radar_structures", "", "", 48).value = query;
+                mc.displayGuiScreen(null);
+                var saved = MiningConfig.exploration();
+                var reopened = new LiquidCommanderScreen(LiquidCommanderScreen.Route.ORESIM);
+                mc.displayGuiScreen(reopened);
+                var restored = ((LiquidWidgets) widgets.get(reopened)).registerInput("radar_structures", "", "", 48);
+                assertCheck(saved.tab().equals("structures") && query.equals(saved.structures())
+                                && query.equals(restored.value),
+                        "Reopening exploration restores the structures tab and " +
+                                (query.isEmpty() ? "cleared search" : "LootGames search"));
+                mc.displayGuiScreen(null);
+            }
+        } catch (ReflectiveOperationException e) {
+            throw new IllegalStateException("Cannot inspect the world exploration search field", e);
+        } finally {
+            mc.displayGuiScreen(null);
+            MiningConfig.saveExploration(previous);
+        }
+    }
+
     private void advanceDrawerSandbox(Minecraft mc) {
         if (drawerSandboxSubStep == 0) {
             drawerSandboxSubStep = 1;
             stageTicks = 0;
-            // 在 MC 1.7.10 单人模式中，游戏难度持久化保存在 options.txt（mc.gameSettings.difficulty）而非 level.dat 中！
-            // 因此同步设置客户端 GameSettings 为和平难度并保存 options.txt，确保重载存档后依然保持和平难度。
-            mc.gameSettings.difficulty = net.minecraft.world.EnumDifficulty.PEACEFUL;
-            mc.gameSettings.saveOptions();
             drawerSandboxOrigin = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
             final BlockPos3 origin = drawerSandboxOrigin;
             serverTasks.add(() -> {
@@ -2373,10 +2425,8 @@ public final class RtsDevE2EHarness {
                                 + ", mobDrops=" + (res != null ? res.mobDropCount : 0)
                                 + ", machines=" + (res != null ? res.machineCount : -1)
                                 + ", rawIron=" + (res != null ? res.rawIronStoredCount + "/" + res.rawIronMaxCapacity : "null") + ")");
-                assertCheck(mc.gameSettings.difficulty == net.minecraft.world.EnumDifficulty.PEACEFUL
-                                && mc.theWorld.difficultySetting == net.minecraft.world.EnumDifficulty.PEACEFUL,
-                        "Game difficulty locked to PEACEFUL (client=" + mc.gameSettings.difficulty
-                                + ", world=" + mc.theWorld.difficultySetting + ")");
+                assertCheck(mc.theWorld.difficultySetting == net.minecraft.world.EnumDifficulty.PEACEFUL,
+                        "Test world difficulty locked to PEACEFUL (" + mc.theWorld.difficultySetting + ")");
                 assertCheck(!mc.theWorld.isRaining() && !mc.theWorld.isThundering(),
                         "Weather locked to permanent clear sky (raining=" + mc.theWorld.isRaining() + ")");
                 takeShot(mc, "e2e_drawer_01_wall.png");
@@ -2451,9 +2501,7 @@ public final class RtsDevE2EHarness {
         }
         if (drawerSandboxSubStep == 4) {
             // 将玩家端正复位到抽屉墙正前方，清空测试木板，将橡木原木抽屉恢复至 2,000,000 个，
-            // 强制锁定 options.txt 和平难度与永久晴天，完整保存所有区块后干净退出！
-            mc.gameSettings.difficulty = net.minecraft.world.EnumDifficulty.PEACEFUL;
-            mc.gameSettings.saveOptions();
+            // 保存测试世界与晴天设置，保留玩家的全局难度。
             drawerSandboxSubStep = 5;
             stageTicks = 0;
             final BlockPos3 origin = drawerSandboxOrigin;

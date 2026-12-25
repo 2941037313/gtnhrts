@@ -26,7 +26,8 @@ public final class RecipeStep {
         CHISEL,
         BLACKBOX_LINE,
         PASSIVE_LINE,
-        NASA_T1_WORKBENCH
+        NASA_T1_WORKBENCH,
+        ENDER_IO
     }
 
     /**
@@ -297,6 +298,14 @@ public final class RecipeStep {
     /** Bug #97b：在 GT5U mOutputs 中的 0 基物品输出槽位下标（例如 1+ 槽位要求 HV 研磨机或多输出槽机器！）。 */
     public final int primaryOutputSlotIndex;
     public final int durationTicks;
+    private EnderIoRecipe.Layout enderIo;
+
+    public EnderIoRecipe.Layout enderIo() { return enderIo; }
+
+    RecipeStep withEnderIo(EnderIoRecipe.Layout layout) {
+        enderIo = layout;
+        return this;
+    }
     public final List<IngredientSpec> inputs;
 
     public boolean hasChancedInputs() {
@@ -403,6 +412,7 @@ public final class RecipeStep {
                 requiredHeat, requiresCleanroom, isRecycle, outputChance, actualFluidOutputSlots,
                 primaryOutputSlotIndex, durationTicks, resolved, grid, shaped, primaryOutput, primaryOutputCount,
                 extraOutputs, toolQualityScore);
+        step.enderIo = enderIo;
         step.controllerItems = controllerItems;
         step.toolMaterial = toolMaterial;
         step.toolIcon = toolIcon;
@@ -452,6 +462,7 @@ public final class RecipeStep {
                 primaryOutputSlotIndex, durationTicks, narrowedInputs, narrowedGrid, shaped,
                 primaryOutput, primaryOutputCount, extraOutputs, toolQualityScore);
         copy.successfulRouteSignature = successfulRouteSignature();
+        copy.enderIo = enderIo;
         copy.controllerItems = controllerItems;
         copy.toolMaterial = toolMaterial;
         copy.toolIcon = toolIcon;
@@ -543,7 +554,7 @@ public final class RecipeStep {
     }
 
     public boolean isMachineRecipe() {
-        return kind == Kind.GT_MACHINE || kind == Kind.SMELTING;
+        return kind == Kind.GT_MACHINE || kind == Kind.SMELTING || kind == Kind.ENDER_IO;
     }
 
     public boolean isCraftingRecipe() {

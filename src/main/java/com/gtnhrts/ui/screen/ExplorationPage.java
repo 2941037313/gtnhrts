@@ -9,6 +9,7 @@ import com.gtnhrts.features.mining.ExplorationIndex.Source;
 import com.gtnhrts.features.mining.seedcracker.LootGame;
 import com.gtnhrts.features.mining.seedcracker.SeedObservations.StructureType;
 import com.gtnhrts.features.mining.MiningManager;
+import com.gtnhrts.features.mining.ExplorationPreferences;
 import com.gtnhrts.ui.glass.LiquidGlassRenderer;
 import com.gtnhrts.ui.glass.RtsIcons.Icon;
 import com.gtnhrts.ui.glass.RtsTrueTypeFont;
@@ -24,17 +25,27 @@ import static com.gtnhrts.features.mining.ExplorationIndex.SPAWNER;
 
 final class ExplorationPage {
     private LiquidWidgets.TextInput structures, biomes;
-    private int radius = 2048;
-    private Filter structureFilter = Filter.ALL, biomeFilter = Filter.ALL;
+    private int radius;
+    private Filter structureFilter, biomeFilter;
     private Filter lastFilter;
     private String lastQuery, lastRegion;
     private int lastRadius;
     private Point hovered;
     private long hoverStart;
 
-    void register(LiquidWidgets ui) {
-        structures = ui.registerInput("radar_structures", "", "", 48);
-        biomes = ui.registerInput("radar_biomes", "", "", 48);
+    void register(LiquidWidgets ui, ExplorationPreferences saved) {
+        if (structures == null) {
+            radius = saved.radius();
+            structureFilter = saved.structureFilter();
+            biomeFilter = saved.biomeFilter();
+        }
+        structures = ui.registerInput("radar_structures", saved.structures(), "", 48);
+        biomes = ui.registerInput("radar_biomes", saved.biomes(), "", 48);
+    }
+
+    ExplorationPreferences snapshot(String tab, String veins, String oil, int chunks) {
+        return new ExplorationPreferences(tab, veins, oil, chunks, structures.value, biomes.value,
+                radius, structureFilter, biomeFilter);
     }
 
     private static String sourceName(Source source) {

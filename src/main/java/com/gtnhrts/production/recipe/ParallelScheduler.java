@@ -162,8 +162,7 @@ final class ParallelScheduler {
     private static List<WorldStation> findParallelPeerStations(ProductionPlan.PlannedStage st,
                                                                List<WorldStation> availableStations) {
         if (st == null || st.station == null || st.recipe == null) return Collections.emptyList();
-        RecipeStep.Kind kind = st.recipe.kind;
-        if (kind != RecipeStep.Kind.SMELTING && kind != RecipeStep.Kind.GT_MACHINE) {
+        if (!st.recipe.isMachineRecipe()) {
             return Collections.emptyList();
         }
         long estDurationTicks = StageMetrics.durationTicks(st.recipe, st.station, st.batches);

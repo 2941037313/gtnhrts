@@ -320,7 +320,7 @@ final class RecipeTreeCanvas {
             case BLACKBOX_LINE, PASSIVE_LINE -> RtsIcons.Icon.LINES;
             case TIC_SMELTERY_MELT, TIC_SMELTERY_ALLOY, TIC_CASTING_BASIN, TIC_CASTING_TABLE,
                     TIC_PART_BUILDER, TIC_TOOL_ASSEMBLY, TIC_STENCIL -> RtsIcons.Icon.TINKERS;
-            case GT_MACHINE -> RtsIcons.Icon.SETTINGS;
+            case GT_MACHINE, ENDER_IO -> RtsIcons.Icon.SETTINGS;
             case SMELTING -> RtsIcons.Icon.BOLT;
             case WATER_FILL, CAULDRON_WASH -> RtsIcons.Icon.DOWNLOAD;
             default -> RtsIcons.Icon.CRAFTING;
@@ -668,6 +668,7 @@ final class RecipeTreeCanvas {
         return switch (node.recipe.kind) {
             case CRAFTING_2X2, CRAFTING_3X3 -> ItemKey.of("minecraft:crafting_table");
             case SMELTING -> ItemKey.of("minecraft:furnace");
+            case ENDER_IO -> node.recipe.enderIo() == null ? null : ItemKey.of(node.recipe.enderIo().machine().block);
             default -> null;
         };
     }

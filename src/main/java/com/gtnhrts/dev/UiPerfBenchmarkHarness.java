@@ -14,7 +14,6 @@ import cpw.mods.fml.common.gameevent.TickEvent;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGameOver;
 import net.minecraft.util.ScreenShotHelper;
-import net.minecraft.world.EnumDifficulty;
 import net.minecraft.world.WorldSettings;
 import net.minecraft.world.WorldType;
 
@@ -363,7 +362,7 @@ public final class UiPerfBenchmarkHarness {
                 mc.gameSettings.enableVsync = false;
                 mc.gameSettings.limitFramerate = 260; // MC 1.7.10 中代表不限帧率（Unlimited）
                 mc.gameSettings.renderDistanceChunks = 8;
-                mc.gameSettings.difficulty = EnumDifficulty.PEACEFUL;
+                DevWorldDifficulty.prepare(WORLD_NAME);
                 File worldDir = new File(new File(mc.mcDataDir, "saves"), WORLD_NAME);
                 if (worldDir.isDirectory()) {
                     GtnhRtsMod.LOG.info("[UI-PERF] Loading existing world '{}'", WORLD_NAME);
@@ -381,9 +380,7 @@ public final class UiPerfBenchmarkHarness {
 
             case WAIT_WORLD_READY:
                 if (mc.theWorld != null && mc.thePlayer != null && mc.getIntegratedServer() != null && stateTicks > 60) {
-                    mc.gameSettings.difficulty = EnumDifficulty.PEACEFUL;
                     if (mc.getIntegratedServer().worldServers != null && mc.getIntegratedServer().worldServers.length > 0 && mc.getIntegratedServer().worldServers[0] != null) {
-                        mc.getIntegratedServer().func_147139_a(EnumDifficulty.PEACEFUL);
                         mc.getIntegratedServer().worldServers[0].setWorldTime(6000L);
                     }
                     if (mc.thePlayer.isDead || mc.thePlayer.getHealth() <= 0.0f || mc.currentScreen instanceof GuiGameOver) {

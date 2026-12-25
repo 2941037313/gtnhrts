@@ -18,5 +18,6 @@ public enum StationType {
     STORAGE,
     FLUID_TRASH,
     PRODUCTION_LINE,
-    NASA_T1_WORKBENCH
+    NASA_T1_WORKBENCH,
+    ENDER_IO
 }

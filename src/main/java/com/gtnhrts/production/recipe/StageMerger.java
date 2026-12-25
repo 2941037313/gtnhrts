@@ -134,11 +134,13 @@ final class StageMerger {
         for (Map.Entry<Integer, Integer> e : tmpInDeg.entrySet()) {
             if (e.getValue() == 0) q.add(e.getKey());
         }
+        int[] layer = new int[n];
         List<Integer> topoIds = new ArrayList<>(survivingIds.size());
         while (!q.isEmpty()) {
             int cur = q.poll();
             topoIds.add(cur);
             for (int child : children.getOrDefault(cur, Collections.emptyList())) {
+                layer[child] = Math.max(layer[child], layer[cur] + 1);
                 int nd = tmpInDeg.get(child) - 1;
                 tmpInDeg.put(child, nd);
                 if (nd == 0) q.add(child);
@@ -158,12 +160,13 @@ final class StageMerger {
 
         // 带优先级的 Kahn 拓扑排序：
         // 1. 通用流体单元前置引导阶段最优先（origId < protectedBootstrapCount）
-        // 2. 关键路径最长的阶段次优先（确保慢速的电解制氧 / EBF 高炉在 t=0 时刻立即点火）
+        // 2. 先备齐底层材料，同层优先启动最长的加工链
         // 3. 原始阶段顺序作为确定性平局决胜条件
         PriorityQueue<Integer> ready = new PriorityQueue<>((aId, bId) -> {
             boolean aBoot = aId < protectedBootstrapCount;
             boolean bBoot = bId < protectedBootstrapCount;
             if (aBoot != bBoot) return aBoot ? -1 : 1;
+            if (layer[aId] != layer[bId]) return Integer.compare(layer[aId], layer[bId]);
             long cpA = cpTicks.getOrDefault(aId, 0L);
             long cpB = cpTicks.getOrDefault(bId, 0L);
             int cmp = Long.compare(cpB, cpA);
@@ -265,7 +268,7 @@ final class StageMerger {
             }
         }
         // 禁止将使用不同矿辞变体的两个同配方阶段合并成超出单方块机器物理输入槽数（如 6 槽电路组装机）的超载阶段
-        if (a.station != null && a.station.type == StationType.GT_SINGLEBLOCK) {
+        if (a.station != null && (a.station.type == StationType.GT_SINGLEBLOCK || a.station.type == StationType.ENDER_IO)) {
             int slotCap = Math.max(1, a.station.getItemInputSlots());
             int distinctA = a.requiredTools.size() + StageMetrics.machineSolidInputs(a.recipe, a.consumedInputs);
             int distinctB = b.requiredTools.size() + StageMetrics.machineSolidInputs(b.recipe, b.consumedInputs);

@@ -59,6 +59,10 @@ public final class WorldStation {
     }
 
     public static int estimateDurationTicksOn(WorldStation station, RecipeStep recipe, int batches) {
+        if (recipe.enderIo() != null) {
+            long ticks = recipe.enderIo().ticks(station);
+            return (int) Math.min(Integer.MAX_VALUE, ticks * Math.max(1, batches));
+        }
         // GT5U 工业高炉每多 1800 K 可将一次已有的普通超频转为完美超频。温度本身不能增加电压档位。
         int heatOverclocks = 0;
         if (station != null && station.isBlastFurnace() && "gt.recipe.blastfurnace".equals(recipe.machineId)
@@ -248,6 +252,10 @@ public final class WorldStation {
      * </ul>
      */
     public int getMachineSpeedRank() {
+        if (type == StationType.ENDER_IO) {
+            var machine = EnderIoMachine.forId(machineId);
+            return machine == null ? 0 : machine.power(this);
+        }
         if (type == StationType.VANILLA_FURNACE) return 1;
         if (type == StationType.CAULDRON) return 2;
         if (type == StationType.RAILCRAFT_COKE_OVEN) return 5;
@@ -478,6 +486,10 @@ public final class WorldStation {
 
     /** Bug #125：GT 单方块机器的物理物品输入槽位数（无限制或多方块时默认为 99）。 */
     public int getItemInputSlots() {
+        if (type == StationType.ENDER_IO) {
+            var machine = EnderIoMachine.forId(machineId);
+            return machine == null ? 0 : machine.inputs;
+        }
         for (String tag : extraMachineIds) {
             if (tag != null && tag.startsWith("gt:in_slots=")) {
                 try {
@@ -493,6 +505,10 @@ public final class WorldStation {
      * 同时覆盖单方块机器与覆写了 {@code getItemOutputLimit() == 1} 的蒸汽研磨机多方块；未带标签的单元测试单方块研磨机按 GT5u 等级回退）。
      */
     public int getItemOutputSlots() {
+        if (type == StationType.ENDER_IO) {
+            var machine = EnderIoMachine.forId(machineId);
+            return machine == null ? 0 : machine.outputs;
+        }
         for (String tag : extraMachineIds) {
             if (tag != null && tag.startsWith("gt:out_slots=")) {
                 try {
@@ -521,6 +537,11 @@ public final class WorldStation {
                                             int requiredCircuit,
                                             boolean primaryOutputIsFluid,
                                             int primaryOutputSlotIndex) {
+        if (type == StationType.ENDER_IO) {
+            return fluidInCount == 0 && fluidOutCount == 0 && !primaryOutputIsFluid && requiredCircuit <= 0
+                    && itemInCount <= getItemInputSlots() && itemOutCount <= getItemOutputSlots()
+                    && primaryOutputSlotIndex < getItemOutputSlots();
+        }
         if (!primaryOutputIsFluid && primaryOutputSlotIndex >= getItemOutputSlots()) {
             return false;
         }
@@ -603,7 +624,7 @@ public final class WorldStation {
     /** 若该工作站可执行要求 {@code requiredCircuit} 编程电路的配方（<= 0 表示无需编程电路），则返回 true。 */
     public boolean supportsCircuit(int requiredCircuit) {
         if (requiredCircuit <= 0) return true;
-        if (extraMachineIds.contains("gt:no_circuit")) return false;
+        if (type == StationType.ENDER_IO || extraMachineIds.contains("gt:no_circuit")) return false;
         if (type == StationType.GT_SINGLEBLOCK && (isBronzeSteam() || isHighPressureSteam())) {
             return false;
         }
@@ -687,6 +708,11 @@ public final class WorldStation {
                 return false;
             }
             return true;
+        }
+        if (type == StationType.ENDER_IO) {
+            return machineId.equals(requiredMachineId) && EnderIoMachine.forId(machineId) != null
+                    && requiredTier <= 0 && requiredHeat <= 0 && !requiresCleanroom
+                    && !extraMachineIds.contains("enderio:furnace_only");
         }
         if (type == StationType.VANILLA_FURNACE) {
             return "vanilla:furnace".equals(requiredMachineId) && requiredHeat <= 0 && !requiresCleanroom;

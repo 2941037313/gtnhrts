@@ -172,7 +172,7 @@ final class Ae2Repository {
     }
 
     /** 按相同来源匹配原生堆叠，保留真实 NBT 和部分装液量。绝不用图标或搜索结果重建目标。 */
-    static Object select(Minecraft mc, Container open, ToLongFunction<ItemStack> score) throws IllegalAccessException {
+    static Selection select(Minecraft mc, Container open, ToLongFunction<ItemStack> score) throws IllegalAccessException {
         Update update = last;
         if (read(mc, open).status() != Ae2Status.AVAILABLE) return null;
         GuiContainer gui = active(mc, open);
@@ -192,6 +192,9 @@ final class Ae2Repository {
                 if (value == Long.MAX_VALUE) break;
             }
         }
-        return best == null || last != update || gui != active(mc, open) ? null : best.copy();
+        if (best == null || last != update || gui != active(mc, open)) return null;
+        return new Selection(best.copy(), template(best), best.getStackSize());
     }
+
+    record Selection(Object target, ItemStack sample, long count) {}
 }

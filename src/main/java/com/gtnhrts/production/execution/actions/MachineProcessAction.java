@@ -30,6 +30,7 @@ import com.gtnhrts.production.recipe.ItemKey;
 import com.gtnhrts.production.recipe.ItemKeyAdapter;
 import com.gtnhrts.production.recipe.ProductionPlan;
 import com.gtnhrts.world.GtMachineInspector;
+import com.gtnhrts.world.EnderIoMachine;
 import com.gtnhrts.world.StationType;
 import com.gtnhrts.world.WorldStation;
 import net.minecraft.client.Minecraft;
@@ -652,7 +653,8 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
 
     // 只承认当前工序已选定的消耗品。模具、容器和同矿辞的其他变体不能抵扣配方用量。
     ItemKey matchingInput(ItemStack stack) {
-        if (station.type != StationType.GT_SINGLEBLOCK || stack == null) return null;
+        if (stack == null || (station.type != StationType.GT_SINGLEBLOCK && station.type != StationType.ENDER_IO))
+            return null;
         var heldContainer = stage.recipe.inventoryOnlyContainer();
         for (ItemKey key : run.remainingItemsToLoad.keySet()) {
             if (key.isSmelteryFluid() || (heldContainer != null && heldContainer.accepts(key))) continue;
@@ -682,6 +684,14 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
     }
 
     private boolean deferOccupiedMachine(Minecraft mc, Container open, ContainerSlotAdapter slots, TileEntity te) {
+        if (station.type == StationType.ENDER_IO) {
+            // Existing inputs can start a different recipe as soon as we place one ingredient.
+            if (mayHaveInputsInMachine() || !initialVisit()) return false;
+            occupiedBeforeLoad = EnderIoMachine.active(te) || slots.machineInputSlots.stream().anyMatch(Slot::getHasStack);
+            if (occupiedBeforeLoad) failureReason = RtsI18n.zhEn("Ender IO 机器仍在加工或有原料，请等待空闲",
+                    "Ender IO machine is active or contains inputs") + " @" + station.pos;
+            return occupiedBeforeLoad;
+        }
         if (!com.gtnhrts.RtsConfig.avoidBusyMachines || mayHaveInputsInMachine() || !initialVisit()
                 || (station.type != StationType.GT_SINGLEBLOCK && station.type != StationType.VANILLA_FURNACE
                     && station.type != StationType.RAILCRAFT_COKE_OVEN)) return false;
@@ -707,6 +717,21 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
     private boolean occupiedBeforeLoad;
     private final IdleOutputCleanup oldOutputs = new IdleOutputCleanup();
     private int furnaceSyncTicks;
+    private int enderIoSyncTicks;
+
+    private Status checkEnderIo(Container open, TileEntity tile, ContainerSlotAdapter slots) {
+        if (station.type != StationType.ENDER_IO || !run.hasRemainingInputsToLoad()) return Status.DONE;
+        var window = ContainerSlotAdapter.enderIoWindow(open, station, tile);
+        String reason = EnderIoFeed.check(stage, tile, window, slots.playerSlots);
+        if (reason == null) {
+            enderIoSyncTicks = 0;
+            return Status.DONE;
+        }
+        if (++enderIoSyncTicks < 10) return Status.RUNNING;
+        failureReason = reason + " @" + station.pos;
+        phase = Phase.CLOSING;
+        return Status.RUNNING;
+    }
 
     public boolean needsOldOutputSpace() {
         return oldOutputs.needsSpace;
@@ -877,6 +902,17 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
                 return Status.RUNNING;
             }
             windowChangeTicks = 0;
+            if (station.type == StationType.ENDER_IO) {
+                var pos = station.getTelemetryPos();
+                if (machineTile == null || mc.theWorld.getTileEntity(pos.x, pos.y, pos.z) != machineTile
+                        || ContainerSlotAdapter.enderIoWindow(open, station, machineTile) == null) {
+                    String reason = RtsI18n.zhEn("Ender IO 窗口、槽位或机器已变化",
+                            "Ender IO window, slots or machine changed");
+                    if (hasPendingTransfer() || mayHaveInputsInMachine()) throw unresolved(reason);
+                    failureReason = reason;
+                    return Status.FAILED;
+                }
+            }
             if (station.type == StationType.GT_SINGLEBLOCK) {
                 BlockPos3 p = station.getTelemetryPos();
                 if (!(machineTile instanceof gregtech.api.interfaces.tileentity.IGregTechTileEntity gt)
@@ -914,7 +950,8 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
                     TileEntity currentTile = mc.theWorld.getTileEntity(openedAt.x, openedAt.y, openedAt.z);
                     if ((solid != null && solid.attempted || fluid != null && fluid.sent > 0)
                             && (machineConnection != mc.getNetHandler()
-                            || station.type == StationType.GT_SINGLEBLOCK && currentTile != machineTile)) {
+                            || (station.type == StationType.GT_SINGLEBLOCK || station.type == StationType.ENDER_IO)
+                                    && currentTile != machineTile)) {
                         throw unresolved("重开时原机器或连接已更换，无法核对上次物料转移");
                     }
                     machineConnection = mc.getNetHandler();
@@ -941,6 +978,8 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
                 BlockPos3 tpos = station.getTelemetryPos();
                 TileEntity te = mc.theWorld.getTileEntity(tpos.x, tpos.y, tpos.z);
                 ContainerSlotAdapter slots = ContainerSlotAdapter.inspect(open, station, te);
+                Status enderIo = checkEnderIo(open, te, slots);
+                if (enderIo != Status.DONE) return enderIo;
                 if (RockBreakerRecipes.MACHINE.equals(stage.recipe.machineId)
                         && !RockBreakerRecipes.matchesWorld(mc.theWorld, tpos, stage.recipe)) {
                     failureReason = "岩破机周围方块不符合配方 @" + tpos + " " + stage.recipe.recipeId;
@@ -1018,6 +1057,8 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
                 BlockPos3 tpos = station.getTelemetryPos();
                 TileEntity te = mc.theWorld.getTileEntity(tpos.x, tpos.y, tpos.z);
                 ContainerSlotAdapter slots = ContainerSlotAdapter.inspect(open, station, te);
+                Status enderIo = checkEnderIo(open, te, slots);
+                if (enderIo != Status.DONE) return enderIo;
                 if (slots.machineInputSlots.isEmpty() && slots.specialSlot == null && run.remainingFluidsToLoad.isEmpty()) {
                     failureReason = "Could not detect input slots on " + station.displayName;
                     phase = Phase.CLOSING;
@@ -1208,11 +1249,22 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
                 }
 
                 // 3. 精确放入需要消耗的固体输入物品
+                var feed = station.type == StationType.ENDER_IO
+                        ? EnderIoFeed.next(stage.recipe, slots, run.remainingItemsToLoad) : null;
+                if (station.type == StationType.ENDER_IO && feed == null && !mayHaveInputsInMachine()
+                        && run.hasRemainingInputsToLoad()) {
+                    if (++missingInputSyncTicks < 10) return Status.RUNNING;
+                    failureReason = RtsI18n.zhEn("无法凑齐一批 Ender IO 原料，请核对配方和背包物品 ",
+                            "Cannot fill one Ender IO batch. Check the recipe and inventory ") + station.pos;
+                    phase = Phase.CLOSING;
+                    return Status.RUNNING;
+                }
                 for (Map.Entry<ItemKey, Integer> entry : run.remainingItemsToLoad.entrySet()) {
                     if (!run.directInput(entry.getKey())) continue;
                     int need = entry.getValue();
                     if (need <= 0) continue;
                     ItemKey key = entry.getKey();
+                    if (station.type == StationType.ENDER_IO && (feed == null || !feed.key().equals(key))) continue;
                     if (exhaustedSolidInputsThisVisit.contains(key)) continue;
                     Slot src = findMatchingPlayerSlot(slots, key);
                     // [FIX-007 / FIX-027]：焦炉桶装杂酚油或储罐灌装配方中，将专供输出流体槽灌装的空桶/空单元预留在玩家背包内
@@ -1258,8 +1310,10 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
                     boolean workingNow = station.type == StationType.VANILLA_FURNACE
                             ? run.isWorkingInWorld(mc) : isStationWorking(te);
                     boolean specAlreadyLoaded = isSameRecipeSpecAlreadyPresent(slots.machineInputSlots, key);
-                    Slot dst = findFreeMachineInputSlot(
-                            slots, key, src.getStack(), countOtherUnloadedItemTypes(slots, key), workingNow, loadLimit, specAlreadyLoaded);
+                    if (feed != null) loadLimit = Math.min(loadLimit, feed.amount());
+                    Slot dst = feed != null ? slots.machineInputSlots.get(feed.slot())
+                            : findFreeMachineInputSlot(slots, key, src.getStack(), countOtherUnloadedItemTypes(slots, key),
+                                    workingNow, loadLimit, specAlreadyLoaded);
                     if (dst == null) {
                         continue; // 当前物品对应的输入槽已满；继续尝试装填配方所需的其他不同输入原料！
                     }
@@ -1518,6 +1572,10 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
                 lastOutputShiftSlotNumber = -1;
 
                 if (run.isComplete()) {
+                    if (EnderIoMachine.SAG.id.equals(stage.recipe.machineId)) {
+                        Status settled = settleSagMill(mc, open, te, slots);
+                        if (settled != Status.DONE) return settled;
+                    }
                     GtnhRtsMod.LOG.info("[MachineProcess] Completed {} ({}/{} {})",
                             station.displayName, run.collectedOutput, stage.expectedOutputCount,
                             stage.recipe.primaryOutput.displayName);
@@ -1821,6 +1879,7 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
                                 ? station.displayName + " 未收齐产物，请核对概率消耗的原料 " + stage.recipe.inputs
                                         + " (" + run.collectedOutput + "/" + stage.expectedOutputCount + ")"
                                 : furnace != null ? furnaceStallReason(furnace)
+                                : station.type == StationType.ENDER_IO ? enderIoStallReason()
                                 : station.displayName + " stalled (" + run.collectedOutput + "/"
                                 + stage.expectedOutputCount + ", check EU/steam/cleanroom/fluid/circuit #"
                                 + reqCirc + ")";
@@ -1881,6 +1940,7 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
                 if (ticksSinceProgress > run.waitLimit(true)) {
                     failureReason = run.inaccessibleOutputBox != null ? AdjacentOutput.denied(run.inaccessibleOutputBox)
                             : furnace != null ? furnaceStallReason(furnace)
+                            : station.type == StationType.ENDER_IO ? enderIoStallReason()
                             : station.displayName + " stalled (check EU/steam, cleanroom, fluid, or circuit #"
                             + reqCirc + ")";
                     phase = Phase.RETRIEVE_AND_CLEANUP;
@@ -2331,7 +2391,8 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
         trackTake(mc, src, kind, key, src.getStack().stackSize);
         if (kind == Kind.OUTPUT && !stage.recipe.primaryOutput.isFluid()
                 && ItemKeyAdapter.stackMatches(solid.sample, stage.recipe.primaryOutput)) {
-            int remaining = run.maximumOutput(run.primaryPerBatch()) - run.collectedOutput;
+            int remaining = EnderIoMachine.SAG.id.equals(stage.recipe.machineId) ? Integer.MAX_VALUE
+                    : run.maximumOutput(run.primaryPerBatch()) - run.collectedOutput;
             solid.output = new ClickPrediction.MachineOutput(remaining);
             clicker.enqueueOutputPickup(open, src.slotNumber, solid.output);
         } else {
@@ -2694,7 +2755,46 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
         return station.displayName + " " + reason + " (" + run.collectedOutput + "/" + stage.expectedOutputCount + ")";
     }
 
+    /** Bonus rolls can satisfy the target before the mill consumes the whole stack.
+     * Return the unused feed, then drain the batch already under way before releasing the mill. */
+    private Status settleSagMill(Minecraft mc, Container open, TileEntity tile, ContainerSlotAdapter slots) {
+        var input = slots.machineInputSlots.get(0);
+        if (input.getHasStack()) {
+            ItemKey key = matchingInput(input.getStack());
+            if (key == null || input.getStack().stackSize > stage.consumedInputs.getOrDefault(key, 0)
+                    - run.remainingItemsToLoad.getOrDefault(key, 0)) {
+                failureReason = RtsI18n.zhEn("SAG 磨粉机的余料与本单不符", "Unexpected feed in the SAG Mill");
+                phase = Phase.CLOSING;
+                return Status.RUNNING;
+            }
+            if (findPlayerDestinationSlot(slots, input.getStack()) == null) return closeForOffload();
+            beginTake(mc, open, input, Kind.RESIDUE, null);
+            collectSettleTicks = 4;
+            return Status.RUNNING;
+        }
+        if (EnderIoMachine.active(tile)) {
+            if (++totalWaitTicks > 600L + 3L * WorldStation.estimateDurationTicksOn(station, stage.recipe, 1)) {
+                failureReason = enderIoStallReason();
+                phase = Phase.CLOSING;
+            }
+            collectSettleTicks = 4;
+            return Status.RUNNING;
+        }
+        if (collectSettleTicks > 0) {
+            collectSettleTicks--;
+            return Status.RUNNING;
+        }
+        run.sagSettled = true;
+        return Status.DONE;
+    }
+
+    private String enderIoStallReason() {
+        return station.displayName + " (" + run.collectedOutput + "/" + stage.expectedOutputCount + ") "
+                + RtsI18n.zhEn("请核对 RF 供电、红石控制、原料与工具", "Check RF power, redstone mode, inputs and tools");
+    }
+
     private boolean isStationWorking(TileEntity te) {
+        if (station.type == StationType.ENDER_IO) return EnderIoMachine.active(te);
         if (station.type == StationType.RAILCRAFT_COKE_OVEN && te != null) {
             return isRailcraftCokeOvenCooking(te);
         }
@@ -2733,6 +2833,8 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
 
     /** 检查当前机器是否存在可安全补投的空槽或满足 {@link InputTopUpLogic#computeActivePartialTopUpAmount} 阈值的半满输入槽（[FIX-028]）。 */
     private boolean canInsertAnyRemainingSolid(ContainerSlotAdapter slots, boolean machineActivelyWorking) {
+        if (station.type == StationType.ENDER_IO)
+            return EnderIoFeed.next(stage.recipe, slots, run.remainingItemsToLoad) != null;
         if (slots == null) return false;
         for (ItemKey cat : run.catalystsToLoad) {
             if (findLoadedCatalystSlot(slots, cat) != null) {

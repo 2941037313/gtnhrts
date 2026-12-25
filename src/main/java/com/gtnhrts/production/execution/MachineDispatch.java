@@ -14,6 +14,7 @@ import com.gtnhrts.client.RtsI18n;
 import com.gtnhrts.world.GtMachineInspector;
 import com.gtnhrts.RtsConfig;
 import com.gtnhrts.world.StationRegistry;
+import com.gtnhrts.world.EnderIoMachine;
 import com.gtnhrts.world.StationType;
 import com.gtnhrts.world.StorageAccessConfig;
 import com.gtnhrts.world.WorldStation;
@@ -221,10 +222,12 @@ final class MachineDispatch {
         if (retryAfter.containsKey(station.pos)) return true;
         if (!RtsConfig.avoidBusyMachines) return false;
         if (world == null || (station.type != StationType.GT_SINGLEBLOCK
-                && station.type != StationType.GT_MULTIBLOCK && station.type != StationType.VANILLA_FURNACE)) return false;
+                && station.type != StationType.GT_MULTIBLOCK && station.type != StationType.VANILLA_FURNACE
+                && station.type != StationType.ENDER_IO)) return false;
         BlockPos3 p = station.getTelemetryPos();
         if (!world.blockExists(p.x, p.y, p.z)) return false;
         var tile = world.getTileEntity(p.x, p.y, p.z);
+        if (station.type == StationType.ENDER_IO) return EnderIoMachine.active(tile);
         return tile instanceof net.minecraft.tileentity.TileEntityFurnace furnace
                 ? furnace.furnaceCookTime > 0 && furnace.getStackInSlot(0) != null
                 : GtMachineInspector.isMachineActive(tile);

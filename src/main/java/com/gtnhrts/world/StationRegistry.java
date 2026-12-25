@@ -770,7 +770,8 @@ public final class StationRegistry {
 
     private WorldStation refreshMachine(World world, TileEntity te, BlockPos3 pos, BlockPos3 feet, boolean afterScan) {
         WorldStation machine = te instanceof TileEntityFurnace ? WorldStation.vanillaFurnace(pos)
-                : GtMachineInspector.inspectTileEntity(world, te, pos);
+                : EnderIoMachine.inspect(pos, te);
+        if (machine == null) machine = GtMachineInspector.inspectTileEntity(world, te, pos);
         return updateMachine(machine, te, pos, feet, afterScan);
     }
 
@@ -778,7 +779,8 @@ public final class StationRegistry {
         WorldStation previous = discoveredAt(pos);
         if (machine == null) {
             if (previous != null && (previous.type == StationType.GT_MULTIBLOCK
-                    || previous.type == StationType.GT_SINGLEBLOCK || previous.type == StationType.VANILLA_FURNACE)) {
+                    || previous.type == StationType.GT_SINGLEBLOCK || previous.type == StationType.VANILLA_FURNACE
+                    || previous.type == StationType.ENDER_IO)) {
                 allDiscoveredStations.remove(pos);
                 stations.remove(pos);
                 bumpStorageRevision();
@@ -1408,6 +1410,10 @@ public final class StationRegistry {
             return new WorldStation(pos, StationType.WATER_SOURCE, "gtnhrts:water_source",
                     RtsI18n.zhEn("蓄水仓", "Reservoir Hatch"), 0, -1, -1);
         }
+
+        // Recognize these inventories before the generic storage path. Ender IO also exposes upgrade/tool slots.
+        WorldStation enderIo = EnderIoMachine.inspect(pos, te);
+        if (enderIo != null) return enderIo;
 
         // 1b. GregTech 单方块与多方块机器
         WorldStation gt = GtMachineInspector.inspectTileEntity(world, te, pos);

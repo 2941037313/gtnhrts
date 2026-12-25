@@ -1102,6 +1102,7 @@ public final class ProductionPlanner {
             if (sub == null || sub.isRecycle || sub.primaryOutputCount <= 0) return false;
             switch (sub.kind) {
                 case SMELTING:
+                case ENDER_IO:
                 case TIC_SMELTERY_MELT:
                 case TIC_SMELTERY_ALLOY:
                 case TIC_CASTING_TABLE:

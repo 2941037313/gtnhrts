@@ -329,7 +329,8 @@ final class WorkAreaPage {
         if (access == Access.ATTACHMENT || access == Access.UNKNOWN && station.inspectionFailed()) return State.FAULT;
         if (access != Access.ALLOWED) return State.RESTRICTED;
         if (station.isUnderpowered()) return State.FAULT;
-        if (tab == Tab.MACHINES && (canConfigure(station) || station.type == StationType.RAILCRAFT_COKE_OVEN)) {
+        if (tab == Tab.MACHINES && (canConfigure(station) || station.type == StationType.RAILCRAFT_COKE_OVEN
+                || station.type == StationType.ENDER_IO)) {
             Boolean running = HomeDashboard.activity(mc, station);
             if (running == null) return State.UNKNOWN;
             if (running) return State.RUNNING;
@@ -564,8 +565,14 @@ final class WorkAreaPage {
         boolean remove = view != View.REMOVED;
         String verb = remove ? zhEn("移除", "Remove") : zhEn("恢复", "Restore");
         var operation = RegionAction.devices(boxes, remove);
-        popup(operation.label(), List.of(
-                action(zhEn("逐个选择", "Select devices"), () -> beginPick(operation.pickDevices(false, positions -> {
+        var items = new ArrayList<LiquidWidgets.MenuOption>();
+        if (remove) {
+            var selected = browser().result().tiles().stream().flatMap(group -> group.members().stream())
+                    .filter(DeviceAccess::candidate).toList();
+            if (!selected.isEmpty()) items.add(action(zhEn("允许使用筛选结果", "Allow filtered devices")
+                    + " × " + selected.size(), () -> confirmAllow(selected)));
+        }
+        items.add(action(verb + zhEn(" · 逐个选择", " · Select devices"), () -> beginPick(operation.pickDevices(false, positions -> {
                     for (var pos : positions) {
                         var device = StationRegistry.get().discoveredAt(pos);
                         if ((device == null || device.naturalWater || (device.type == StationType.STORAGE) != boxes)
@@ -574,15 +581,32 @@ final class WorkAreaPage {
                     }
                     rules.setRemoved(positions, boxes, remove);
                     return UiActionResult.ok(verb + " × " + positions.size());
-                }))),
-                action(zhEn("框选区域（含以后放置的设备）", "Select area including future devices"), () ->
+                }))));
+        items.add(action(verb + zhEn(" · 框选区域（含以后放置的设备）", " · Area including future devices"), () ->
                         beginPick(operation.pickDevices(true, points -> {
                     var a = points.get(0);
                     var b = points.get(1);
                     rules.setRemovedArea(new com.gtnhrts.world.PassiveBlacklistStore.Region(verb,
                             a.x,a.y,a.z,b.x,b.y,b.z), boxes, remove);
                     return UiActionResult.ok(zhEn("范围已更新", "Area updated"));
-                })))));
+                }))));
+        popup(zhEn("批量操作", "Batch actions"), items);
+    }
+
+    private void confirmAllow(List<Device> selected) {
+        String count = " × " + selected.size();
+        confirm(zhEn("允许使用这些设备？", "Allow these devices?") + count,
+                zhEn("加入允许列表", "Add to allow list") + count,
+                zhEn("仅限当前选择，保留其他限制", "Selected devices only. Keep other restrictions."), Icon.UNLOCK,
+                () -> allowSelected(selected));
+    }
+
+    private void allowSelected(List<Device> selected) {
+        int allowed = DeviceAccess.allowSelected(rules, selected, RtsUiApi.world().getPlayerFeet(),
+                StationRegistry.get()::discoveredAt);
+        changed(allowed == 0 ? zhEn("未更改权限，请刷新设备后重试", "No change. Refresh devices and try again.")
+                : zhEn("已允许使用 ", "Allowed ") + allowed + " / " + selected.size()
+                + zhEn("，其他限制仍然生效", " · Other restrictions still apply"));
     }
 
     private void changed(String message) {
@@ -1071,12 +1095,22 @@ final class WorkAreaPage {
                             + zhEn(" 个入口可用，点击选择入口", " usable entrances. Choose one")
                     : group.status() + zhEn(" · 单击看合计，双击看单台", " · Click for totals, double-click for individual setup");
         }
+        if (group.members().stream().anyMatch(DeviceAccess::candidate)) {
+            sub += zhEn(" · Shift + 左键允许使用本组", " · Shift-click to allow group");
+        }
         ui.deferTooltip(title, sub, mx, my);
     }
 
     private void select(Group group, int mouse) {
         if (mouse > 1) return;
         inThisWorld(() -> {
+            if (mouse == 0 && net.minecraft.client.gui.GuiScreen.isShiftKeyDown()) {
+                var selected = group.members().stream().filter(DeviceAccess::candidate).toList();
+                if (!selected.isEmpty()) {
+                    confirmAllow(selected);
+                    return;
+                }
+            }
             boolean twice = mouse == 0 && browser().doubleClick(group, System.currentTimeMillis());
             if (group.machineGroup()) {
                 var selected = group.member(selectedDevice);
@@ -1132,15 +1166,7 @@ final class WorkAreaPage {
     }
 
     private void allow(Device row) {
-        var st = row.station();
-        var current = StationRegistry.get().discoveredAt(st.pos);
-        if (current == null || current.type != st.type || current.metaTileId != st.metaTileId
-                || !current.machineId.equals(st.machineId) || !java.util.Objects.equals(row.partner(), rules.chestPartner(st.pos))
-                || !DeviceAccess.allow(rules, current, RtsUiApi.world().getPlayerFeet())) {
-            changed(zhEn("设备或权限已变化，请重新选择", "Device or access changed. Select again."));
-            return;
-        }
-        changed(zhEn("已允许使用，其他限制仍然生效", "Device allowed. Other restrictions still apply."));
+        allowSelected(List.of(row));
     }
 
     private static boolean canConfigure(WorldStation station) {
@@ -1188,7 +1214,14 @@ final class WorkAreaPage {
         for (var member : group.members()) {
             details.add(new Info(member.station().pos.toString(), deviceState(member), () -> openMember(group, member)));
         }
-        infoRows(k, b.below(80), details);
+        var pending = group.members().stream().filter(DeviceAccess::candidate).toList();
+        var list = b.below(80);
+        if (!pending.isEmpty()) {
+            k.button(list.bottom(26), zhEn("允许使用本组", "Allow group") + " × " + pending.size(),
+                    Style.PRIMARY, inThisWorld(() -> confirmAllow(pending)));
+            list = list.above(30);
+        }
+        infoRows(k, list, details);
     }
 
     private void deviceDetail(CommanderWidgets k, CommanderBounds area, Device row, boolean boxes, boolean removed) {

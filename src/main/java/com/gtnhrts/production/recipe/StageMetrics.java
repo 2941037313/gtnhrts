@@ -64,9 +64,28 @@ public final class StageMetrics {
         return Math.max(single, (int) Math.min(Integer.MAX_VALUE, (long) rounds * members * perBatch));
     }
 
-    /** 手工合成每趟最多带每种普通材料一组。不可堆叠的桶由专用分波规则处理。 */
+    /** 有实物配方格时每格可铺一组。抽象配方、工具和容器仍沿用原来的携带上限。 */
     static int handCraftWaveBatches(RecipeStep recipe) {
         if (!recipe.isCraftingRecipe()) return Integer.MAX_VALUE;
+        if (!recipe.craftingGrid.isEmpty() && recipe.extraOutputs.isEmpty()) {
+            int perSlot = 64;
+            boolean plain = false;
+            for (var input : recipe.craftingGrid) {
+                if (input == null) continue;
+                if (input.nonConsumed || input.isProgrammedCircuit || input.count != 1 || input.alternatives.isEmpty()) {
+                    plain = false;
+                    break;
+                }
+                int stack = ProductionPlanner.estimateMaxStackSize(input.alternatives.get(0));
+                if (stack <= 1) {
+                    plain = false;
+                    break;
+                }
+                plain = true;
+                perSlot = Math.min(perSlot, stack);
+            }
+            if (plain) return perSlot;
+        }
         Map<ItemKey, Integer> perBatch = new LinkedHashMap<>();
         for (IngredientSpec input : recipe.inputs) {
             if (input.nonConsumed || input.isProgrammedCircuit || input.alternatives.isEmpty()) continue;
@@ -223,6 +242,7 @@ public final class StageMetrics {
 
     static long durationTicks(RecipeStep recipe, WorldStation station, int batches) {
         if (recipe == null) return 1L;
+        if (recipe.enderIo() != null) return (long) recipe.enderIo().ticks(station) * Math.max(1, batches);
         int stationTier = station != null ? station.tier : recipe.minTier;
         int overclocks = Math.max(0, stationTier - Math.max(1, recipe.minTier));
         int divisor = 1 << Math.min(4, overclocks);

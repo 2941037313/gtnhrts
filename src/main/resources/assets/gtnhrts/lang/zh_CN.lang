@@ -225,6 +225,9 @@ gtnhrts.machine.tconstruct:casting_table=浇铸台
 gtnhrts.machine.tconstruct:casting_basin=铸造盆
 gtnhrts.machine.storage:chest=储物容器
 gtnhrts.machine.utility:fluid_trash=垃圾桶（流体）
+gtnhrts.machine.enderio:alloy_smelter=Ender IO 合金炉
+gtnhrts.machine.enderio:sag_mill=Ender IO SAG 磨粉机
+gtnhrts.machine.enderio:slice_and_splice=Ender IO 切片拼接机
 gtnhrts.machine.railcraft:coke_oven=铁路焦炉
 
 gtnhrts.smeltery_fluid_suffix= [冶炼炉]

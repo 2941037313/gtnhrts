@@ -25,6 +25,7 @@ import com.gtnhrts.features.crops.CropsNhAutoController;
 import com.gtnhrts.features.crops.CropsNhPlanner;
 import com.gtnhrts.features.mining.GtnhOreSimulator;
 import com.gtnhrts.features.mining.MiningConfig;
+import com.gtnhrts.features.mining.ExplorationPreferences;
 import com.gtnhrts.features.mining.MiningManager;
 import com.gtnhrts.features.mining.math.GtnhOreSimMath.PlacementRule;
 import com.gtnhrts.features.mining.seedcracker.GtnhSeedCracker;
@@ -128,9 +129,10 @@ final class LiquidCommanderPages {
     private Tc4UiApi.Tc4StatusSnapshot cachedTc4Status;
 
     // 路由 8：OreSim 矿脉模拟 + SeedCracker 种子反推
-    String oreTab = "veins";
+    private ExplorationPreferences savedSearch = MiningConfig.exploration();
+    String oreTab = savedSearch.tab();
     private final ExplorationPage exploration = new ExplorationPage();
-    int oreRadiusChunks = 24;
+    int oreRadiusChunks = savedSearch.chunks();
     // 默认选中 GTNH 2.9.0 地表最易遇到的原生村庄结构（替代被 RWWG/模组接管的原版沙漠神殿）
     SeedObservations.StructureType crackerStructType = SeedObservations.StructureType.GTNH_VILLAGE;
     String crackerObsTab = "structures"; // 观测记录子页签：structures | veins | biomes
@@ -188,7 +190,17 @@ final class LiquidCommanderPages {
     LiquidWidgets.TextInput inBeeSearch;
     LiquidWidgets.TextInput inBeeCustom;
     LiquidWidgets.TextInput inOreSeed;
-    LiquidWidgets.TextInput inOreQuery;
+    LiquidWidgets.TextInput inOreQuery, inOilQuery;
+
+    void saveExploration() {
+        if (inOreQuery != null && inOilQuery != null) {
+            var current = exploration.snapshot(oreTab, inOreQuery.value, inOilQuery.value, oreRadiusChunks);
+            if (!current.equals(savedSearch)) {
+                MiningConfig.saveExploration(current);
+                savedSearch = current;
+            }
+        }
+    }
     LiquidWidgets.TextInput inStructCx;
     LiquidWidgets.TextInput inStructCz;
     LiquidWidgets.TextInput inTicToolSearch;
@@ -205,8 +217,9 @@ final class LiquidCommanderPages {
         inBeeCustom = ui.registerInput("bee_custom", "", "", 48);
         inOreSeed = ui.registerInput("ore_seed", "", "", 40);
         inOreSeed.imeEnabled = false;
-        exploration.register(ui);
-        inOreQuery = ui.registerInput("ore_query", "", "", 32);
+        exploration.register(ui, savedSearch);
+        inOreQuery = ui.registerInput("ore_query", savedSearch.veins(), "", 32);
+        inOilQuery = ui.registerInput("oil_query", savedSearch.oil(), "", 32);
         inStructCx = ui.registerInput("struct_cx", "", "cX", 12);
         inStructCx.imeEnabled = false;
         inStructCz = ui.registerInput("struct_cz", "", "cZ", 12);
@@ -232,7 +245,8 @@ final class LiquidCommanderPages {
         if (inBeeSearch != null) inBeeSearch.placeholder = RtsI18n.zhEn("搜索蜂种或亲本", "Search bees or parents");
         if (inBeeCustom != null) inBeeCustom.placeholder = RtsI18n.zhEn("蜂种名称或 ID", "Species or ID");
         if (inOreSeed != null) inOreSeed.placeholder = RtsI18n.zhEn("完整种子或 S48=数值…", "World seed or S48=value…");
-        if (inOreQuery != null) inOreQuery.placeholder = RtsI18n.zhEn("搜索矿脉或油田", "Search veins or oilfields");
+        if (inOreQuery != null) inOreQuery.placeholder = RtsI18n.zhEn("搜索矿脉", "Search veins");
+        if (inOilQuery != null) inOilQuery.placeholder = RtsI18n.zhEn("搜索油田", "Search oilfields");
         if (inTicToolSearch != null) inTicToolSearch.placeholder = RtsI18n.zhEn("搜索工具", "Search tools");
         if (inTicMatSearch != null) inTicMatSearch.placeholder = RtsI18n.zhEn("搜索材质或特性", "Material or trait");
         if (inWalkCoords != null) inWalkCoords.placeholder = RtsI18n.zhEn("目标坐标 x, y, z", "Destination x, y, z");
@@ -1138,7 +1152,7 @@ final class LiquidCommanderPages {
 
         int by = ty + 42;
         int bh = Math.max(160, (y + h) - by);
-        String effOreQuery = inOreQuery.value.trim();
+        String effOreQuery = ("oil".equals(oreTab) ? inOilQuery : inOreQuery).value.trim();
         if (effOreQuery.isEmpty() && activeGlobalFilter != null && !activeGlobalFilter.trim().isEmpty()) {
             effOreQuery = activeGlobalFilter.trim();
         }
@@ -1236,7 +1250,7 @@ final class LiquidCommanderPages {
                 for (String ln : eLines) { fReg.draw(ln, x + 16, ey, pal.muted); ey += 18; }
             }
         } else if ("oil".equals(oreTab)) {
-            ui.drawTextInputWithIcon(inOreQuery, x, by, w - 40, 32, RtsIcons.Icon.SEARCH);
+            ui.drawTextInputWithIcon(inOilQuery, x, by, w - 40, 32, RtsIcons.Icon.SEARCH);
             ui.icon(x + w - 32, by, 32, RtsIcons.Icon.ORESIM, "ghost",
                     RtsI18n.zhEn("种子反推", "Recover seed"), mx, my, () -> oreTab = "cracker");
 

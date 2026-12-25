@@ -41,6 +41,15 @@ public final class MiningConfig {
     private static File configDir;
     private static File cfgFile;
     private static File seedFile;
+    private static volatile ExplorationPreferences exploration = ExplorationPreferences.DEFAULT;
+
+    public static ExplorationPreferences exploration() { return exploration; }
+
+    public static synchronized void saveExploration(ExplorationPreferences value) {
+        if (exploration.equals(value)) return;
+        exploration = value;
+        save();
+    }
 
     public static volatile boolean espEnabled = true;
     public static volatile EspStyle espStyle = EspStyle.OUTLINES;
@@ -77,10 +86,12 @@ public final class MiningConfig {
         cfgFile = new File(configDir, "oresim.properties");
         seedFile = new File(configDir, "oresim_seeds.properties");
 
+        exploration = ExplorationPreferences.DEFAULT;
         if (cfgFile.exists()) {
             Properties p = new Properties();
             try (FileInputStream in = new FileInputStream(cfgFile)) {
                 p.load(in);
+                exploration = ExplorationPreferences.read(p);
                 espEnabled = Boolean.parseBoolean(p.getProperty("espEnabled", "true"));
                 try {
                     espStyle = EspStyle.valueOf(p.getProperty("espStyle", "OUTLINES"));
@@ -123,6 +134,7 @@ public final class MiningConfig {
     public static synchronized void save() {
         if (cfgFile == null) return;
         Properties p = new Properties();
+        exploration.store(p);
         p.setProperty("espEnabled", Boolean.toString(espEnabled));
         p.setProperty("espStyle", espStyle.name());
         p.setProperty("espRangeBlocks", Integer.toString(espRangeBlocks));

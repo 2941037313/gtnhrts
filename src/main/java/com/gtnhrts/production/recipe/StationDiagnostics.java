@@ -1,6 +1,7 @@
 package com.gtnhrts.production.recipe;
 
 import com.gtnhrts.world.BlockPos3;
+import com.gtnhrts.world.StationType;
 import com.gtnhrts.world.StorageAccessConfig;
 import com.gtnhrts.world.WorldStation;
 
@@ -67,10 +68,15 @@ public final class StationDiagnostics {
         int bestTier = -1, bestHeat = -1;
         String capacity = null;
         for (WorldStation st : discovered) {
-            if (!st.matchesGtMap(recipe.machineId)) continue;
+            boolean enderIo = st.type == StationType.ENDER_IO && st.machineId.equals(recipe.machineId);
+            if (!enderIo && !st.matchesGtMap(recipe.machineId)) continue;
             String reason = restriction(st, access, feet);
             if (!reason.isEmpty()) {
                 if (blocked == null) blocked = st.pos + " · " + reason;
+                continue;
+            }
+            if (enderIo && st.extraMachineIds.contains("enderio:furnace_only")) {
+                incompatible = zhEn("合金炉处于仅烧炼模式，请切换为仅合金", "Switch the Alloy Smelter from furnace to alloys only");
                 continue;
             }
             if (st.isBlastFurnace() && (st.tier < recipe.minTier || st.heatCapacity < recipe.requiredHeat)) {

@@ -149,6 +149,7 @@ public final class CraftStationAction implements IExecutionStep {
     private static final int RECEIPT_TIMEOUT_TICKS = 20;
     private int pickupTicks;
     private CraftResultPickup pickup;
+    private ClickReceipts.Confirmation shiftConfirmation;
     private Container window;
     private int windowId;
     private final Ae2WindowCache terminal = new Ae2WindowCache();
@@ -303,8 +304,25 @@ public final class CraftStationAction implements IExecutionStep {
                 throw new ClickReceipts.Hold("AE2 合成终端或无线连接已变化，请核对合成格");
             }
         }
-        if (pickup != null) return confirmPickup(mc);
+        if (pickup != null) {
+            Status status = confirmPickup(mc);
+            if (pickup != null || status != Status.RUNNING) return status;
+        }
 
+        // Clearing an empty grid, recognising a complete recipe and closing an empty
+        // window are local checks. Do not spend a network tick on each phase change.
+        for (int i = 0; i < 4; i++) {
+            Phase before = phase;
+            Status status = advance(mc);
+            if (status != Status.RUNNING || phase == before || pickup != null || !clicker.isIdle()
+                    || !failureReason.isEmpty() || aeGrid()
+                    || ClickReceipts.live().unsettled() || before == Phase.WALK_AND_OPEN && !reuseAlreadyOpen)
+                return status;
+        }
+        return Status.RUNNING;
+    }
+
+    private Status advance(Minecraft mc) {
         switch (phase) {
             case WALK_AND_OPEN: {
                 if (reuseAlreadyOpen) {
@@ -457,7 +475,24 @@ public final class CraftStationAction implements IExecutionStep {
                     return Status.RUNNING;
                 }
 
-                // 极速通道：直接调用 GTNH NEI 原生的 CraftingStationOverlayHandler / DefaultOverlayHandler 自动填格！
+                // Empty plain matrix: honour the planner's exact material variants, including
+                // ore dictionary choices. No NEI GUI manager is required for background windows.
+                if (!aeGrid() && grid == null) {
+                    var fill = CraftGridFill.plan(slots, targetPattern, safeBatchCap);
+                    if (fill != null) {
+                        fillAttempts += fill.moves().size();
+                        for (var move : fill.moves().entrySet()) {
+                            expectFill(move.getKey(), move.getValue(), fill.batches());
+                            clicker.enqueueMultiSlotDistribute(open, move.getKey(), move.getValue(), fill.batches());
+                        }
+                        if (!fillMatches(beforeBurst)) throw new ClickReceipts.Hold("批量填格前材料或目标格变化");
+                        dispatchNow(mc);
+                        beforeBurst.replaceAll((slot, old) -> ItemStack.copyItemStack(slot.getStack()));
+                        return Status.RUNNING;
+                    }
+                }
+
+                // 特殊网格保留 GTNH NEI 原生的 CraftingStationOverlayHandler / DefaultOverlayHandler 填格。
                 // Bug #11：即便后续批次中非消耗的 GT 工具仍留在合成格内，也允许继续调用 NEI 自动补齐原料，
                 // 并将单轮批量严格限制在 safeBatchCap（受工具剩余耐久与背包可用输出空间双重约束！）以内。
                 List<Integer> fillOrder = new ArrayList<>(gridSize);
@@ -646,7 +681,10 @@ public final class CraftStationAction implements IExecutionStep {
                     if (pickup.direct) clicker.enqueueLeftClick(open, slots.craftResultSlot.slotNumber);
                     else clicker.enqueueShiftClick(open, slots.craftResultSlot.slotNumber);
                     dispatchNow(mc);
-                    if (!pickup.direct) pickup.recordShift();
+                    if (!pickup.direct) {
+                        pickup.recordShift();
+                        shiftConfirmation = ClickReceipts.live().confirmation(open);
+                    }
                 }
                 return Status.RUNNING;
             }
@@ -803,12 +841,17 @@ public final class CraftStationAction implements IExecutionStep {
             throw new ClickReceipts.Hold(reclaim ? "材料或工具回收未确认，请核对背包、光标和合成格"
                     : stage.recipe.primaryOutput.displayName + " 入包或材料消耗未确认，已停止补做，请核对合成格和背包");
         }
-        if (!reclaim && pickupTicks < SETTLE_TICKS && (pickup.direct || BatchSafetyPolicy.waitForInventorySync(
+        // When every transaction has settled AND the full Shift result, grid deductions,
+        // tool/container returns and destinations match, another six ticks cannot add evidence.
+        boolean settledShift = !pickup.direct && shiftConfirmation != null && shiftConfirmation.settled()
+                && received == pickup.limit;
+        if (!reclaim && !settledShift && pickupTicks < SETTLE_TICKS && (pickup.direct || BatchSafetyPolicy.waitForInventorySync(
                 station == null, SETTLE_TICKS - pickupTicks, received * stage.recipe.primaryOutputCount,
                 stage.recipe.primaryOutputCount, stage.batches - batchesCompleted, pickup.limit))) return Status.RUNNING;
         if (!reclaim && received > stage.batches - batchesCompleted)
             throw new ClickReceipts.Hold("合成实收超出剩余批数，请核对背包和合成格");
         pickup = null;
+        shiftConfirmation = null;
         pickupTicks = 0;
         if (reclaim) return Status.RUNNING;
         batchesCompleted += received;

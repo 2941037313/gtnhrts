@@ -13,6 +13,8 @@ import com.gtnhrts.RtsConfig;
 import com.gtnhrts.production.recipe.GtCraftTools;
 import com.gtnhrts.production.recipe.GtCraftToolsTest;
 import com.gtnhrts.production.recipe.ItemKey;
+import com.gtnhrts.production.recipe.ProductionPlan;
+import com.gtnhrts.production.recipe.RecipeStep;
 import net.minecraft.client.resources.IResource;
 import net.minecraft.util.ResourceLocation;
 import com.cleanroommc.modularui.api.widget.Interactable;
@@ -24,6 +26,7 @@ import org.junit.jupiter.api.Test;
 
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Stream;
 
@@ -234,14 +237,18 @@ class CommanderWidgetTest {
              var player = Mockito.mockStatic(MCHelper.class);
              var clock = Mockito.mockStatic(Minecraft.class);
              var sound = Mockito.mockStatic(Interactable.class)) {
-            for (var bounds : List.of(new CommanderBounds(18, 12, 306, 324),
+            for (boolean ready : List.of(true, false)) for (var bounds : List.of(new CommanderBounds(18, 12, 306, 324),
                     new CommanderBounds(682, 75, 352, 474), new CommanderBounds(95, 58, 454, 548),
                     new CommanderBounds(670, 8, 274, 604), new CommanderBounds(670, 8, 264, 394),
                     new CommanderBounds(670, 8, 240, 420))) {
                 var dialog = new OrderSheet();
                 var item = ItemKey.of("test:part", 0, "部件");
                 var events = Mockito.mock(OrderSheet.Events.class);
-                var preview = new OrderSheet.Preview(item, 130, "", null, false, false, "", null, 0);
+                var recipe = new RecipeStep("part", RecipeStep.Kind.CRAFTING_2X2, "workbench", 0, -1, 12,
+                        List.of(), List.of(), false, item, 1, List.of());
+                var stage = new ProductionPlan.PlannedStage(0, recipe, null, 130, 130, Map.of(), List.of());
+                var plan = ready ? ProductionPlan.ok(item, 130, List.of(stage), Map.of(), Map.of(), null) : null;
+                var preview = new OrderSheet.Preview(item, 130, "", plan, false, false, "", null, 0);
                 var fields = new LiquidWidgets();
                 var screen = CommanderWindow.mount(new GuiScreen(), fields, bounds, 1180, 640,
                         "gtnhrts.dark", k -> dialog.build(k, preview, null, events));
@@ -265,9 +272,9 @@ class CommanderWidgetTest {
                     int offset = bounds.w() <= 264 ? 46 : 14;
                     click(screen, bounds.x() + bounds.w() / 4, bounds.bottom() - bounds.pad() - offset);
                     Mockito.verify(events).submit(false);
-                    // No confirmed plan. The primary control must not start crafting.
+                    // The time and bottleneck should not obstruct the primary control on a confirmed plan.
                     click(screen, bounds.right() - bounds.w() / 4, bounds.bottom() - bounds.pad() - 14);
-                    Mockito.verify(events, Mockito.never()).submit(true);
+                    Mockito.verify(events, Mockito.times(ready ? 1 : 0)).submit(true);
                     click(screen, bounds.right() - bounds.pad() - 14, bounds.y() + 15);
                     Mockito.verify(events).close();
                 } finally { close(screen); }

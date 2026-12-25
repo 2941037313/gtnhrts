@@ -133,6 +133,7 @@ public final class InGameRecipeSource implements IRecipeSource {
         final Map<Item, List<IRecipe>> craftByItem;
         final List<RecipeStep> cokeOvenRecipes;
         final List<RecipeStep> environmental = environmentRecipes();
+        final Map<String, List<RecipeStep>> enderIo = EnderIoRecipe.index();
 
         private static List<RecipeStep> environmentRecipes() {
             if (!GtMachineInspector.isGregTechLoaded()) return List.of();
@@ -407,6 +408,8 @@ public final class InGameRecipeSource implements IRecipeSource {
                 if (wk != null) unique.putIfAbsent(wk.canonicalKey(), wk);
             }
             for (RecipeStep step : snap.environmental) unique.putIfAbsent(step.primaryOutput.canonicalKey(), step.primaryOutput);
+            for (var recipes : snap.enderIo.values()) for (var step : recipes)
+                unique.putIfAbsent(step.primaryOutput.canonicalKey(), step.primaryOutput);
             List<ItemKey> keys = new ArrayList<>(unique.size());
             List<SearchEntry> entries = new ArrayList<>(unique.size());
             for (ItemKey k : unique.values()) {
@@ -591,6 +594,9 @@ public final class InGameRecipeSource implements IRecipeSource {
         ItemMetaKey exact = exactKey(targetItem, target.meta);
 
         NasaTier1RecipeBridge.collect(target, found);
+        for (var step : snap.enderIo.getOrDefault(target.registryId, List.of())) {
+            if (step.primaryOutput.matches(target)) found.add(step);
+        }
         for (RecipeStep step : snap.environmental) {
             if (step.primaryOutput.matches(target)) found.add(step);
         }
@@ -2110,6 +2116,17 @@ public final class InGameRecipeSource implements IRecipeSource {
                 builder.addRule(List.of(inputs), List.of(builder.intern(step.primaryOutput.canonicalKey())));
             }
         }
+        if (availableStations != null && availableStations.stream().anyMatch(s -> s != null && s.type == StationType.ENDER_IO)) {
+            for (var steps : snap.enderIo.values()) for (var step : steps) {
+                if (!anyStationCanRun(availableStations, step.machineId, 0, 0, false, -1,
+                        0, 0, step.inputs.size(), step.extraOutputs.size() + 1)) continue;
+                List<int[]> ingredients = new ArrayList<>();
+                for (var input : step.inputs) {
+                    ingredients.add(input.alternatives.stream().mapToInt(k -> builder.intern(k.canonicalKey())).toArray());
+                }
+                builder.addRule(ingredients, List.of(builder.intern(step.primaryOutput.canonicalKey())));
+            }
+        }
         boolean hasFluidCanner = anyStationCanRun(availableStations, CANNER_MAP, 1, 0, false, -1, 1, 0, 1, 1);
         Set<String> tankProducedFluids = new HashSet<>();
         if (GtMachineInspector.isGregTechLoaded() && availableStations != null && !availableStations.isEmpty()) {
@@ -2636,6 +2653,8 @@ public final class InGameRecipeSource implements IRecipeSource {
             if (!s.supportsCircuit(requiredCircuit)) continue;
             if (s.type == StationType.CAULDRON) {
                 return true;
+            } else if (s.type == StationType.ENDER_IO) {
+                if (s.supportsPhysicalCapacity(flIn, flOut, itIn, itOut, requiredCircuit, false, 0)) return true;
             } else if (s.type == StationType.GT_SINGLEBLOCK) {
                 if (flIn <= 1 && flOut <= 1 && itIn <= s.getItemInputSlots()) return true;
             } else if (s.type == StationType.GT_MULTIBLOCK) {

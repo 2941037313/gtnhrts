@@ -56,9 +56,10 @@ class RecursivePlanningReliabilityTest {
         var stock = Map.of(COPPER, 1, TIN, 2);
         var plan = solve(stock);
         assertEquals(stock, plan.baseResourcesUsed);
-        assertEquals(List.of("spare", "core", "frame", "assemble"),
+        assertEquals(List.of("spare", "frame", "core", "assemble"),
                 plan.stages.stream().map(s -> s.recipe.recipeId).toList());
-        assertEquals(Set.of(0), plan.stages.get(1).dependsOn);
+        assertTrue(plan.stages.get(1).dependsOn.isEmpty());
+        assertEquals(Set.of(0), plan.stages.get(2).dependsOn);
         assertEquals(Set.of(1, 2), plan.stages.get(3).dependsOn);
         var locked = new RecipeSearch(stock, List.of(), source,
                 Map.of(STRIP.canonicalKey(), PinnedRecipeSpec.encodeIndexedChoice(cheap)), null, null, () -> false);

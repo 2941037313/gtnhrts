@@ -12,6 +12,7 @@ import com.gtnhrts.production.recipe.ItemKeyAdapter;
 import com.gtnhrts.ui.glass.RtsIcons.Icon;
 import com.gtnhrts.world.WorldStation;
 import com.gtnhrts.world.BlockPos3;
+import com.gtnhrts.world.EnderIoMachine;
 import com.gtnhrts.world.GtMachineInspector;
 import com.gtnhrts.world.StationRegistry;
 import com.gtnhrts.world.StationType;
@@ -97,7 +98,8 @@ final class HomeDashboard {
         }
         for (var station : stations) {
             if (station.type != StationType.GT_SINGLEBLOCK && station.type != StationType.GT_MULTIBLOCK
-                    && station.type != StationType.VANILLA_FURNACE && station.type != StationType.RAILCRAFT_COKE_OVEN) continue;
+                    && station.type != StationType.VANILLA_FURNACE && station.type != StationType.RAILCRAFT_COKE_OVEN
+                    && station.type != StationType.ENDER_IO) continue;
             var run = assigned.get(station.pos);
             var access = StorageAccessConfig.get().stationAccess(station.station, feet);
             boolean allowed = access == StorageAccessConfig.Access.ALLOWED;
@@ -123,6 +125,11 @@ final class HomeDashboard {
         if (mc == null || mc.theWorld == null || !mc.theWorld.blockExists(p.x, p.y, p.z)) return null;
         var tile = mc.theWorld.getTileEntity(p.x, p.y, p.z);
         if (tile == null || tile.isInvalid()) return null;
+        if (station.type == StationType.ENDER_IO) {
+            var machine = EnderIoMachine.forTile(tile);
+            return machine != null && machine.id.equals(station.machineId)
+                    ? EnderIoMachine.active(tile) : null;
+        }
         if (station.type == StationType.RAILCRAFT_COKE_OVEN) return MachineProcessAction.isRailcraftCokeOvenCooking(tile);
         if (station.type == StationType.VANILLA_FURNACE)
             return tile instanceof TileEntityFurnace oven ? oven.isBurning() : null;

@@ -15,6 +15,7 @@ import com.gtnhrts.production.recipe.ProductionPlan;
 import com.gtnhrts.production.recipe.RecipeStep;
 import com.gtnhrts.world.BlockPos3;
 import com.gtnhrts.world.GtMachineInspector;
+import com.gtnhrts.world.EnderIoMachine;
 import com.gtnhrts.world.StationType;
 import com.gtnhrts.world.WorldStation;
 import net.minecraft.client.Minecraft;
@@ -95,6 +96,8 @@ public final class ActiveMachineRun {
     public final DrainResupply drainSupply = new DrainResupply();
     /** 拔模后输出槽已稳定清空，可以把本台固化器交还调度器。 */
     public boolean solidifierSettled;
+    /** The SAG mill can still be grinding after a bonus roll satisfies the order. */
+    public boolean sagSettled;
     public final long loadedAtTick;
     public long lastVisitTick;
     public boolean sawActive;
@@ -204,7 +207,9 @@ public final class ActiveMachineRun {
     }
 
     public boolean exceedsPhysicalYield(int nextStack) {
-        return hasSolidBatchLimit() && !isDirectSolidifier()
+        // SAG has chance rolls and grinding-ball bonuses, including duplicates of the primary.
+        // Old output is drained before loading and real receipts are counted separately.
+        return !EnderIoMachine.SAG.id.equals(stage.recipe.machineId) && hasSolidBatchLimit() && !isDirectSolidifier()
                 && (long) collectedOutput + nextStack > maximumOutput(primaryPerBatch());
     }
 
@@ -565,6 +570,8 @@ public final class ActiveMachineRun {
             return !outputBlockedByInventory && catalystsLoaded.isEmpty() && pendingOutputBuses().isEmpty();
         }
         if (usesMachineIo() && !catalystsLoaded.isEmpty()) return false;
+        if (assignedStation != null && assignedStation.type == StationType.ENDER_IO)
+            return !outputBlockedByInventory && (!EnderIoMachine.SAG.id.equals(assignedStation.machineId) || sagSettled);
         if (boundLine != null || assignedStation == null || assignedStation.type != StationType.GT_SINGLEBLOCK) return true;
         return !outputBlockedByInventory && catalystsLoaded.isEmpty()
                 && (!isDirectSolidifier() || solidifierSettled);
@@ -597,6 +604,7 @@ public final class ActiveMachineRun {
         if (mc == null || mc.theWorld == null || assignedStation == null) return false;
         BlockPos3 tpos = assignedStation.getTelemetryPos();
         TileEntity te = mc.theWorld.getTileEntity(tpos.x, tpos.y, tpos.z);
+        if (assignedStation.type == StationType.ENDER_IO) return EnderIoMachine.active(te);
         if (assignedStation.type == StationType.RAILCRAFT_COKE_OVEN && te != null) {
             return MachineProcessAction.isRailcraftCokeOvenCooking(te);
         }
@@ -761,7 +769,7 @@ public final class ActiveMachineRun {
     private boolean checksMachineOutput() {
         return loadedOnce && boundLine == null && assignedStation != null
                 && (assignedStation.type == StationType.GT_SINGLEBLOCK || isMultiblock()
-                    || assignedStation.type == StationType.RAILCRAFT_COKE_OVEN);
+                    || assignedStation.type == StationType.RAILCRAFT_COKE_OVEN || assignedStation.type == StationType.ENDER_IO);
     }
 
     /** 这是下次调度检查的时间，不承诺机器一定已经完工。 */
