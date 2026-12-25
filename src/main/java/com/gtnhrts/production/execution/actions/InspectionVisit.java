@@ -46,6 +46,7 @@ final class InspectionVisit {
     final TileEntity tile;
     private final TileEntity other;
     private int ticks;
+    private int lastProgress;
     private int handOffAt = -1;
     private int requested = -OPEN_TICKS;
     private Container window;
@@ -92,7 +93,8 @@ final class InspectionVisit {
         return partner == null;
     }
 
-    boolean tickExpired() { return ++ticks > (manual() ? handOffAt + MANUAL_TICKS : AUTO_TICKS); }
+    void recordProgress() { lastProgress = ticks; }
+    boolean tickExpired() { return ++ticks > (manual() ? handOffAt + MANUAL_TICKS : lastProgress + AUTO_TICKS); }
     boolean manual() { return handOffAt >= 0; }
     int secondsLeft() { return (handOffAt + MANUAL_TICKS - ticks + 19) / 20; }
 

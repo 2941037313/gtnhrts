@@ -430,7 +430,7 @@ public final class RtsCommanderBridge {
                 BlockPos3 feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
                 GtMachineInspector.PowerBudget pb =
                         GtMachineInspector.inspectPowerBudget(
-                                mc.theWorld, feet, RtsConfig.stationScanRadius);
+                                mc.theWorld, feet, StorageAccessConfig.get().workRange());
                 return pb.formatSummary();
             }
 
@@ -1217,7 +1217,7 @@ public final class RtsCommanderBridge {
                 reg.ensureDiskCacheLoaded(mc);
                 BlockPos3 feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
                 int cached = reg.getCachedStorageCount();
-                int uncached = reg.getUncachedStorageStations(feet).size();
+                int uncached = reg.getUncachedStorageStations(mc.theWorld, feet).size();
                 boolean ae2Cached = reg.hasCachedStorage(StationRegistry.AE2_WIRELESS_POS);
                 java.io.File df = StorageCacheStore.cacheFile(reg.getCurrentWorldKey(), reg.getCurrentDimension());
                 return "CACHE worldKey=" + reg.getCurrentWorldKey()

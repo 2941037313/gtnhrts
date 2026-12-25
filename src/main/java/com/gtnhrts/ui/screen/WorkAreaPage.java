@@ -35,6 +35,7 @@ import com.gtnhrts.world.StorageAccessConfig.AreaScope;
 import com.gtnhrts.world.StorageAccessConfig.TransferMode;
 import com.gtnhrts.world.StorageAccessConfig.WorkArea;
 import com.gtnhrts.world.WorldStation;
+import com.gtnhrts.world.WorkRange;
 import net.minecraft.client.Minecraft;
 
 import java.util.ArrayList;
@@ -97,7 +98,7 @@ final class WorkAreaPage {
     private record Ports(BlockPos3 controller, Object choices, List<BlockPos3> positions,
                          Object selected, Object overrides, int revision) {}
     private record AreaView(View view, Object areas, Object counts, Object restrictions, StorageListRow rename,
-                            int machineRange, int storageRange, int revision) {}
+                            WorkRange range, int revision) {}
     private record PageKey(Tab tab, View view, String query, Object displayed, Object selected, int revision,
                            boolean detailOpen, boolean ports, boolean scanning, Object draft) {}
 
@@ -341,7 +342,7 @@ final class WorkAreaPage {
         if (portEditor) return new Ports(controller, choices, List.copyOf(portRows), Map.copyOf(selectedPorts),
                 java.util.Set.copyOf(overrides), revision);
         if (view == View.RANGE || view == View.LEGACY)
-            return new AreaView(view, areas, areaCounts, marks, renaming, rules.stationRadius(), rules.getStorageScanRadius(), revision);
+            return new AreaView(view, areas, areaCounts, marks, renaming, rules.workRange(), revision);
         String q = search.value.trim().toLowerCase(Locale.ROOT);
         boolean devices = tab != Tab.AREAS;
         if (!editor.active() && !portEditor && (view == View.DEVICES || view == View.REMOVED)) {
@@ -630,16 +631,20 @@ final class WorkAreaPage {
             else k.list("wa_rows", list, marks.size(), i -> markRow(k, marks.get(i), list.w() - 9));
             return;
         }
-        String radius = rules.stationRadius() == rules.getStorageScanRadius()
-                ? rules.stationRadius() + zhEn(" 格", " blocks") : zhEn("沿用原设置", "Previous range");
+        WorkRange current = rules.workRange();
+        String size = current.dimensions() + zhEn(" 区块", " chunks");
         var end = bar.right(bar.w() < 430 ? 32 : 106);
         boolean showRules = limited || !marks.isEmpty();
-        k.button(bar.after(39).before(end.w() + (showRules ? 43 : 7)), zhEn("扫描范围 · ", "Range · ") + radius,
-                Icon.TARGET, Style.OUTLINE, zhEn("机器和仓储的扫描半径", "Device radius"), () -> {
+        var selector = bar.after(39).before(end.w() + (showRules ? 43 : 7));
+        k.button(selector, selector.w() < 150 ? size : zhEn("扫描范围 · ", "Range · ") + size,
+                Icon.TARGET, Style.OUTLINE, current.blockDimensions() + zhEn(" 格，以所在区块为中心，只检查已加载的机器和仓储",
+                        " blocks around your current chunk. Only loaded machines and storage are checked."), () -> {
                     var options = new ArrayList<LiquidWidgets.MenuOption>();
-                    for (int r : new int[]{8,16,32,48,64,96,128,192,256})
-                        options.add(action(r + zhEn(" 格", " blocks"), () -> { rules.setWorkRadius(r); rescan(); }));
-                    popup(zhEn("机器和仓储的扫描半径", "Device radius"), options);
+                    for (WorkRange range : WorkRange.values())
+                        options.add(action(range.dimensions() + zhEn(" 区块 · ", " chunks · ")
+                                        + range.blockDimensions() + zhEn(" 格", " blocks"),
+                                () -> { rules.setWorkRange(range); rescan(); }));
+                    popup(zhEn("机器和仓储的扫描范围", "Machine and storage range"), options);
                 });
         if (showRules) k.icon(bar.before(end.w() + 6).right(32), Icon.LOCK,
                 zhEn("设备限制", "Device restrictions"), () -> show(View.LEGACY));

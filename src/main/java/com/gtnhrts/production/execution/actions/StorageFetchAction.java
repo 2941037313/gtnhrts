@@ -313,6 +313,7 @@ public final class StorageFetchAction implements IExecutionStep {
     private int ae2CursorUnits;
     private boolean ae2NoSpace;
     private long ae2PriorRevision;
+    private UnifiedStorageBridge.Ae2Snapshot withdrawalBefore;
     private boolean trySingleCarrier;
     private boolean unconfirmed;
     private int ae2ReopensWithoutProgress;
@@ -1112,7 +1113,8 @@ public final class StorageFetchAction implements IExecutionStep {
                     return Status.FAILED;
                 }
                 if (!clicker.isIdle()) {
-                    clicker.tick(mc);
+                    if (pendingBalance != null) pendingBalance.dispatch(mc, clicker, false);
+                    else clicker.tick(mc);
                     return Status.RUNNING;
                 }
                 ItemStack cursor = mc.thePlayer.inventory.getItemStack();
@@ -1142,7 +1144,11 @@ public final class StorageFetchAction implements IExecutionStep {
                     }
                     // 在服务端处理完上一个 AE2 PacketInventoryAction 后，测量玩家背包的真实物品增量！
                     if (ae2LastKey != null) {
-                        if (!confirmWithdrawal(countInPlayerMainInv(mc, ae2LastKey))) return Status.RUNNING;
+                        int now = countInPlayerMainInv(mc, ae2LastKey);
+                        boolean excess = !ae2LastKey.isFluid() && ae2CursorUnits == 0
+                                && now - ae2LastInvCount > remainingUnits(ae2LastKey);
+                        if (!confirmWithdrawal(now, excess ? UnifiedStorageBridge.readAe2Snapshot(mc, open) : null))
+                            return Status.RUNNING;
                         if (unconfirmed) return Status.FAILED;
                     }
                     var beforeRead = UnifiedStorageBridge.readAe2Snapshot(mc, open);
@@ -1191,7 +1197,7 @@ public final class StorageFetchAction implements IExecutionStep {
                             }
                             ae2PriorRevision = beforeRead.inventoryRevision();
                             repository.sent(chestPos, beforeRead);
-                            beginWithdrawal(key, before);
+                            beginWithdrawal(key, before, beforeRead);
                             return Status.RUNNING;
                         }
                     }
@@ -1433,6 +1439,7 @@ public final class StorageFetchAction implements IExecutionStep {
                     int actual = countInPlayerMainInv(mc, lastSolidKey) - stockBeforeSolidMove;
                     int moved = pendingBalance == null ? -1
                             : pendingBalance.moved(open, te, slots.storageSlots, slots.playerSlots, reconcileSolidMove);
+                    if (!lastSolidKey.isFluid() && moved > 0 && actual > moved) actual = moved;
                     if (moved <= 0 || lastSolidMoveSize <= 0
                             || (long) moved * lastMoveAmount != (long) actual * lastSolidMoveSize) {
                         if (++windowSyncTicks < 40) return Status.RUNNING;
@@ -1568,6 +1575,7 @@ public final class StorageFetchAction implements IExecutionStep {
                             clicker.enqueueMoveExact(open, s, dest, takeItems);
                         }
                         // Only a confirmed inventory increase consumes this request.
+                        pendingBalance.dispatch(mc, clicker, false);
                         postFetchSettleTicks = 0;
                         queuedAny = true;
                     }
@@ -1638,6 +1646,11 @@ public final class StorageFetchAction implements IExecutionStep {
     }
 
     void beginWithdrawal(ItemKey key, int before) {
+        beginWithdrawal(key, before, null);
+    }
+
+    void beginWithdrawal(ItemKey key, int before, UnifiedStorageBridge.Ae2Snapshot snapshot) {
+        withdrawalBefore = snapshot;
         ae2LastKey = key;
         ae2CursorUnits = 0;
         syncWaitTicks = 0;
@@ -1652,7 +1665,7 @@ public final class StorageFetchAction implements IExecutionStep {
     Status resumeInterruptedTerminal(int currentCount, boolean safeToOpen) {
         clicker.clear();
         if (unconfirmed) return Status.FAILED;
-        if (ae2LastKey != null && !confirmWithdrawal(currentCount)) return Status.RUNNING;
+        if (ae2LastKey != null && !confirmWithdrawal(currentCount, null)) return Status.RUNNING;
         if (unconfirmed) return Status.FAILED;
         if (!safeToOpen) {
             if (++ae2WindowWait < AE2_SYNC_TIMEOUT_TICKS) return Status.RUNNING;
@@ -1678,11 +1691,22 @@ public final class StorageFetchAction implements IExecutionStep {
     }
 
     /** A closed window does not cancel an already sent packet. Never retransmit while pending. */
-    private boolean confirmWithdrawal(int currentCount) {
+    boolean confirmWithdrawal(int currentCount, UnifiedStorageBridge.Ae2Snapshot latest) {
         int gained = currentCount - ae2LastInvCount;
         if (gained > 0) {
             ae2ReopensWithoutProgress = 0;
             int need = remainingToTake.getOrDefault(ae2LastKey, 0);
+            if (!ae2LastKey.isFluid()) {
+                if (ae2CursorUnits > 0 && gained >= ae2CursorUnits) {
+                    gained = ae2CursorUnits;
+                } else if (gained > need && latest != null && withdrawalBefore != null) {
+                    // Shift-click skips the cursor. Require a fresh matching network debit
+                    // before separating an unrelated pickup from the inventory increase.
+                    if (latest.available() && latest.inventoryRevision() > withdrawalBefore.inventoryRevision()
+                            && ae2Total(withdrawalBefore) - ae2Total(latest) == need) gained = need;
+                    else if (++ae2ConfirmTicks < AE2_SYNC_TIMEOUT_TICKS) return false;
+                }
+            }
             if ((ae2CursorUnits > 0 && ae2CursorUnits != gained)
                     || ((directFetch || !ae2LastKey.isFluid()) && gained > need)) {
                 unknown("AE2 背包增量与请求不符，请核对 " + ae2LastKey.displayName);
@@ -1698,8 +1722,16 @@ public final class StorageFetchAction implements IExecutionStep {
             return true;
         }
         ae2LastKey = null;
+        withdrawalBefore = null;
         ae2LastInvCount = -1;
         return true;
+    }
+
+    private long ae2Total(UnifiedStorageBridge.Ae2Snapshot snapshot) {
+        long count = 0;
+        for (var row : snapshot.entries())
+            if (row.count > 0 && ItemKeyAdapter.stackMatches(row.template, ae2LastKey)) count += row.count;
+        return count;
     }
 
     private static int playerSlotRoom(Slot slot, ItemStack sample) {

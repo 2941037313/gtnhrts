@@ -24,8 +24,13 @@ final class LinePortInventory {
         }
 
         int confirmed(int after, int movedItems, int unit, boolean feed) {
+            return confirmed(after, movedItems, unit, feed, false);
+        }
+
+        int confirmed(int after, int movedItems, int unit, boolean feed, boolean witnessed) {
             long moved = (long) movedItems * unit;
             long delta = feed ? (long) before - after : (long) after - before;
+            if (!feed && witnessed && !key.isFluid() && delta > moved) delta = moved;
             return moved > 0 && moved <= units && moved == delta ? (int) moved : 0;
         }
     }

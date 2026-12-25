@@ -6,6 +6,7 @@ import com.gtnhrts.world.BlockPos3;
 import com.gtnhrts.world.GtMachineInspector;
 import com.gtnhrts.world.StationRegistry;
 import com.gtnhrts.world.StationType;
+import com.gtnhrts.world.StorageAccessConfig;
 import com.gtnhrts.world.WorldStation;
 import net.minecraft.world.World;
 
@@ -43,6 +44,13 @@ final class MachinePorts {
     }
 
     static void reserve(ActiveMachineRun run, Set<BlockPos3> reserved) {
+        reserveExclusive(run, reserved);
+        reserved.addAll(run.reservedDestinations);
+        if (run.boundLine != null) addLine(null, run.boundLine, reserved);
+    }
+
+    /** 控制器、仓室和自动发现的相邻箱不能参与显式输出箱共享。 */
+    static void reserveExclusive(ActiveMachineRun run, Set<BlockPos3> reserved) {
         for (WorldStation machine : controllers(run)) {
             reserved.add(machine.pos);
             reserved.add(machine.getTelemetryPos());
@@ -50,18 +58,16 @@ final class MachinePorts {
         }
         reserved.addAll(run.sharedFurnaceBuses.keySet());
         reserved.addAll(run.sharedFurnaceBuses.values());
-        reserved.addAll(run.reservedDestinations);
         run.outputBoxes.forEach((box, data) -> {
             reserved.add(box);
             if (data.partner() != null) reserved.add(data.partner());
         });
-        if (run.boundLine != null) addLine(null, run.boundLine, reserved);
     }
 
     private static void addBox(World world, BlockPos3 pos, Set<BlockPos3> ports) {
-        if (pos == null || !ports.add(pos) || world == null || WorldStation.isZeroWalkVirtualStorage(pos)
-                || !world.blockExists(pos.x, pos.y, pos.z)) return;
-        BlockPos3 other = StationRegistry.findPairedDoubleChestPos(world, pos);
+        if (pos == null || !ports.add(pos) || WorldStation.isZeroWalkVirtualStorage(pos)) return;
+        BlockPos3 other = world != null && world.blockExists(pos.x, pos.y, pos.z)
+                ? StationRegistry.findPairedDoubleChestPos(world, pos) : StorageAccessConfig.get().chestPartner(pos);
         if (other != null) ports.add(other);
     }
 
@@ -71,13 +77,14 @@ final class MachinePorts {
     }
 
     static void addDestinations(World world, WorldStation station, Set<BlockPos3> ports) {
-        if (station.type == StationType.GT_SINGLEBLOCK || station.type == StationType.GT_MULTIBLOCK) {
+        if (station.type == StationType.GT_SINGLEBLOCK || station.type == StationType.GT_MULTIBLOCK
+                || station.type == StationType.VANILLA_FURNACE) {
             ProductionLine proxy = ProductionLineStore.get().findSingleMachineProxy(station.pos);
             if (proxy != null) {
                 addLine(world, proxy, ports);
                 if (!proxy.outputPorts.isEmpty()) return;
             }
-            if (world == null) return;
+            if (world == null || station.type == StationType.VANILLA_FURNACE) return;
             var sources = station.type == StationType.GT_SINGLEBLOCK
                     ? List.of(station.getTelemetryPos()) : station.outputBuses;
             for (var source : sources) addBox(world, GtMachineInspector.getAutoOutputAdjacentInventoryPos(world, source), ports);

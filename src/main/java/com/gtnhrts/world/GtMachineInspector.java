@@ -1818,13 +1818,12 @@ public final class GtMachineInspector {
     }
 
     /** 扫描 {@code center} 周围已加载的客户端区块，统计 GT 锅炉、发电机、电池箱及用电器。 */
-    public static PowerBudget inspectPowerBudget(World clientWorld, BlockPos3 center, int radius) {
+    public static PowerBudget inspectPowerBudget(World clientWorld, BlockPos3 center, WorkRange range) {
         if (!GT_LOADED || clientWorld == null || center == null) return PowerBudget.empty();
         World world = clientWorld;
         boolean pureClient = world.isRemote;
 
-        int rSq = radius * radius;
-        int chunkRad = (radius >> 4) + 1;
+        int chunkRad = range.side / 2;
         int pcx = center.x >> 4;
         int pcz = center.z >> 4;
 
@@ -1848,7 +1847,7 @@ public final class GtMachineInspector {
                     for (TileEntity te : tes) {
                         if (te == null || te.isInvalid()) continue;
                         BlockPos3 p = new BlockPos3(te.xCoord, te.yCoord, te.zCoord);
-                        if (p.distSq(center) > rSq) continue;
+                        if (!range.contains(center, p)) continue;
                         if (!(te instanceof IGregTechTileEntity)) {
                             // Bug #18/#19：在供能预算中一并识别铁路（Railcraft）锅炉与蒸汽储罐！
                             String teCls = te.getClass().getSimpleName();

@@ -74,6 +74,16 @@ public final class WalkAndOpenAction implements IExecutionStep {
     private ApproachCandidates approaches;
     private String failureReason = "";
     private boolean approachFailed;
+    private boolean inspection;
+
+    /** 盘点不会为了靠近未知容器而掘进、搭桥或执行未到终点的半段路线。 */
+    void requireReachableStand() {
+        inspection = true;
+    }
+
+    boolean approachingStorage() {
+        return inspection && phase == Phase.WALKING && openRetries == 0;
+    }
 
     /** 在首次发出开窗请求之前已穷尽可达站位。等待回包超时不属于这种失败。 */
     public boolean failedBeforeOpen() {
@@ -147,7 +157,7 @@ public final class WalkAndOpenAction implements IExecutionStep {
     }
 
     private int waitBudget() {
-        return storage == null ? 30 : storage.timeout(openRetries);
+        return storage == null ? HeadlessContainerHelper.MACHINE_OPEN_TICKS : storage.timeout(openRetries);
     }
 
     WalkAndOpenAction(BlockPos3 targetPos, String label, BlockPos3 nextTargetHint,
@@ -222,8 +232,7 @@ public final class WalkAndOpenAction implements IExecutionStep {
                     phase = Phase.OPENING;
                     return Status.RUNNING;
                 }
-                walkTo(buildPrimaryApproachGoal(mc, false));
-                return Status.RUNNING;
+                return startApproach(mc);
             }
 
             case WALKING: {
@@ -232,7 +241,7 @@ public final class WalkAndOpenAction implements IExecutionStep {
                         && mc.theWorld.blockExists(targetPos.x, targetPos.y, targetPos.z)
                         && InputOverrideHandler.getPlayerFeet(mc.thePlayer).distSq(targetPos) <= 28.0D * 28.0D) {
                     startedWithUnloadedTarget = false;
-                    walkTo(buildPrimaryApproachGoal(mc, false));
+                    return startApproach(mc);
                 }
 
                 NavigationEngine nav = NavigationEngine.get();
@@ -251,6 +260,7 @@ public final class WalkAndOpenAction implements IExecutionStep {
 
                 BlockPos3 endpoint = nav.getLastEndpoint();
                 boolean noPath = nav.failedToFindPath();
+                if (approachingStorage() && (noPath || st == NavigationEngine.State.FAILED)) return noApproach();
                 if (!noPath && (endpoint == null || !walkingGoal.isInGoal(endpoint))) {
                     // 导航被取消或分段执行中断，尚不能判定这批站位不可达。
                     if (++interruptedRetries > 2) {
@@ -261,7 +271,7 @@ public final class WalkAndOpenAction implements IExecutionStep {
                     return Status.RUNNING;
                 }
                 if (tryAnotherApproach(mc, endpoint, noPath)) return Status.RUNNING;
-                if (!triedAdjacentFallback) {
+                if (!inspection && !triedAdjacentFallback) {
                     triedAdjacentFallback = true;
                     walkTo(new Goals.GoalAdjacentBlock(targetPos));
                     return Status.RUNNING;
@@ -291,7 +301,7 @@ public final class WalkAndOpenAction implements IExecutionStep {
                         return Status.FAILED;
                     }
                     if (openRetries > 0 && walkingGoal != null) walkTo(walkingGoal);
-                    else walkTo(buildPrimaryApproachGoal(mc, false));
+                    else return startApproach(mc);
                     return Status.RUNNING;
                 }
                 int playerSelection = mc.thePlayer.inventory.currentItem;
@@ -409,24 +419,35 @@ public final class WalkAndOpenAction implements IExecutionStep {
         return MobilityMath.canEarlyCancelWalkForOpen(hitDistSq, rawReach, horizSpeed);
     }
 
-    private Goal buildPrimaryApproachGoal(Minecraft mc, boolean excludeCurrentFeet) {
+    private Status noApproach() {
+        approachFailed = true;
+        failureReason = RtsI18n.zhEn("没有可到达的开箱位置 ", "No reachable position to open ") + targetPos;
+        return Status.FAILED;
+    }
+
+    private Status startApproach(Minecraft mc) {
         if (!mc.theWorld.blockExists(targetPos.x, targetPos.y, targetPos.z)) {
+            if (inspection) return noApproach();
             startedWithUnloadedTarget = true;
-            return new Goals.GoalGetToBlock(targetPos);
+            walkTo(new Goals.GoalGetToBlock(targetPos));
+            return Status.RUNNING;
         }
         startedWithUnloadedTarget = false;
-        approaches = standPositions(mc,excludeCurrentFeet);
-        return approaches.current().isEmpty() ? new Goals.GoalGetToBlock(targetPos) : approachGoal(approaches.current());
+        approaches = standPositions(mc, false);
+        if (inspection && approaches.current().isEmpty()) return noApproach();
+        walkTo(approaches.current().isEmpty() ? new Goals.GoalGetToBlock(targetPos) : approachGoal(approaches.current()));
+        return Status.RUNNING;
     }
 
     private ApproachCandidates standPositions(Minecraft mc, boolean excludeFeet) {
         var plan = InputOverrideHandler.computeLineOfSightVantagePlan(mc,targetPos,excludeFeet,nextTargetHint);
         var stops = MinecraftWorldView.liveStops(mc.theWorld);
         var ranked = plan.allRankedVantages.stream().filter(p -> !stops.isDoorway(p.x,p.y,p.z)).toList();
-        return new ApproachCandidates(ranked,plan.primaryCompositeVantages);
+        return new ApproachCandidates(ranked, inspection ? ranked : plan.primaryCompositeVantages);
     }
 
-    private static Goal approachGoal(List<BlockPos3> positions) {
+    private Goal approachGoal(List<BlockPos3> positions) {
+        if (inspection) return new Goals.VisibleStand(targetPos, java.util.Set.copyOf(positions));
         if (positions.size() == 1) return Goals.block(positions.get(0));
         return Goals.composite(positions.stream().<Goal>map(Goals::block).toList());
     }
@@ -434,7 +455,8 @@ public final class WalkAndOpenAction implements IExecutionStep {
     private void walkTo(Goal goal) {
         walkingGoal = goal;
         phase = Phase.WALKING;
-        NavigationEngine.get().setGoalAndPath(goal);
+        if (inspection) NavigationEngine.get().setGoalAndPath(goal, false, false, false);
+        else NavigationEngine.get().setGoalAndPath(goal);
     }
 
     private boolean tryAnotherApproach(Minecraft mc, BlockPos3 attempted, boolean noPath) {

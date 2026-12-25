@@ -1,5 +1,7 @@
 package com.gtnhrts.production.execution.actions;
 
+import com.gtnhrts.compat.UnifiedStorageBridge;
+
 import com.gtnhrts.production.execution.ActiveMachineRun;
 import com.gtnhrts.production.execution.gui.ContainerSlotAdapter;
 import com.gtnhrts.production.lines.MachineIoProgress;
@@ -141,6 +143,22 @@ class MixerRecoveryTest {
         assertEquals(IExecutionStep.Status.DONE, fetch.resumeInterruptedTerminal(8, true));
         assertEquals(29, fetch.getTotalFetchedCount());
         assertTrue(fetch.getStorageExhaustedKeys().isEmpty());
+    }
+
+    @Test
+    void magnetDoesNotInflateOrCancelAnIndependentlyConfirmedTerminalWithdrawal() {
+        var fetch = new StorageFetchAction(TERMINAL, Map.of(iron, 64));
+        var sample = new ItemStack(dust, 1, 2032);
+        var before = new UnifiedStorageBridge.Ae2Snapshot(UnifiedStorageBridge.Ae2Status.AVAILABLE,
+                List.of(new UnifiedStorageBridge.StoredEntry(sample, 99)), 10);
+        fetch.beginWithdrawal(iron, 8, before);
+        assertFalse(fetch.confirmWithdrawal(73, before));
+        assertEquals(0, fetch.getTotalFetchedCount());
+        var after = new UnifiedStorageBridge.Ae2Snapshot(UnifiedStorageBridge.Ae2Status.AVAILABLE,
+                List.of(new UnifiedStorageBridge.StoredEntry(sample, 35)), 11);
+        assertTrue(fetch.confirmWithdrawal(73, after));
+        assertEquals(64, fetch.getTotalFetchedCount());
+        assertEquals(IExecutionStep.Status.DONE, fetch.resumeInterruptedTerminal(73, true));
     }
 
     @Test

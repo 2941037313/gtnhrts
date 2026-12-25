@@ -88,6 +88,10 @@ final class MachineTransfer {
         // TaskManager 在下一次进入动作前已核实整个原版事务批次；拒绝或超时直接走 cancel。
         void accepted() { awaitingAck = false; }
 
+        boolean witnessedTransfer(int amount) {
+            return consistent && attempted && !awaitingAck && amount > 0 && amount <= requested && witnessed == amount;
+        }
+
         void dispatch(Minecraft mc, Container open, GuiClickDriver clicks) {
             Slot slot = open.getSlot(machineSlot);
             int before = count(slot.getStack(), sample);
@@ -119,6 +123,7 @@ final class MachineTransfer {
             int sign = kind.loading ? 1 : -1;
             int player = sign * (playerBefore - carried(inventory, sample));
             int machine = sign * (count(slot.getStack(), sample) - machineBefore);
+            if (kind == Kind.OUTPUT && witnessedTransfer(witnessed) && player >= witnessed) return witnessed;
             boolean dynamic = kind != Kind.TOOL_IN && kind != Kind.TOOL_OUT && kind != Kind.RESIDUE;
             return solidAmount(requested, player, machine, witnessed, consistent && !awaitingAck, dynamic);
         }
@@ -151,10 +156,11 @@ final class MachineTransfer {
     // 旧液和借出的余液需要精确槽差。正常生产期间液槽可能持续进出液，
     // 同窗口点击导致的光标换罐与玩家持有的空满容器守恒可以独立证明这次转移。
     static boolean confirmedFluid(int amount, int tankDelta, boolean cursorChanged, boolean strict,
-                                  boolean suppliedInput) {
-        // 原有常备液的输入槽可能同时收到管道补给；只扣已换罐的实际量。
+                                  boolean concurrentFlow) {
+        // Production outputs may drain to pipes while a cell fills. Old stock and
+        // borrowed liquid always require the exact tank delta.
         return amount > 0 && (amount == tankDelta || !strict && cursorChanged
-                && (tankDelta < amount || suppliedInput));
+                && (tankDelta < amount || concurrentFlow));
     }
 
     static final class Fluid {
@@ -292,7 +298,7 @@ final class MachineTransfer {
             }
             int delta = FluidGuiHelper.getFluidAmountInTank(tank, name) - tankBefore;
             return confirmedFluid(mb, input != null ? delta : -delta, witnessed == mb, strict,
-                    standingSupply && input != null) ? mb : 0;
+                    input == null || standingSupply) ? mb : 0;
         }
 
         @Override public String toString() {

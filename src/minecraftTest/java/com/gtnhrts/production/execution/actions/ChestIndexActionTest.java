@@ -104,7 +104,55 @@ class ChestIndexActionTest {
         assertFalse(access.removed(a, true));
     }
 
-    @Test void stalledDungeonChestReleasesControlAndTimesOutWithoutEndingTheBatch() {
+    @Test void noPathSkipsOnlyThisVisitWithoutWaitingForPlayerOrRemovingTheChest() {
+        var check = ChestIndexAction.inspect(mc, targets);
+        when(walk.tick(mc)).thenReturn(IExecutionStep.Status.FAILED, IExecutionStep.Status.RUNNING);
+        when(walk.failedBeforeOpen()).thenReturn(true);
+        check.tick(mc);
+        assertFalse(check.manual());
+        check.tick(mc);
+        assertEquals(b, check.highlighted(mc, false));
+        assertTrue(access.removedPositions(true).isEmpty());
+        var retry = ChestIndexAction.inspect(mc, targets);
+        retry.tick(mc);
+        assertEquals(a, retry.highlighted(mc, false));
+    }
+
+    @Test void crossingAChunkDoesNotMoveTheInspectionCenterOrBypassNewRestrictions() {
+        var check = ChestIndexAction.inspect(mc, targets);
+        tick(check, 5);
+        assertTrue(check.skip(mc, false));
+        mc.thePlayer.posX = 33;
+        check.tick(mc);
+        assertEquals(b, check.highlighted(mc, false));
+        access.setTransferMode(b, StorageAccessConfig.TransferMode.DEPOSIT_ONLY);
+        check.tick(mc);
+        assertNull(check.highlighted(mc, false));
+        assertFalse(check.manual());
+        check.tick(mc);
+        assertTrue(check.isDone());
+    }
+
+    @Test void longApproachRenewsTimeoutOnlyWhenGettingCloser() {
+        var check = ChestIndexAction.inspect(mc, targets);
+        when(walk.approachingStorage()).thenReturn(true);
+        mc.thePlayer.posX = a.x - 50;
+        tick(check, 105);
+        mc.thePlayer.posX += 20;
+        tick(check, 105);
+        assertEquals(a, check.highlighted(mc, false));
+        assertFalse(check.manual());
+        // 在刚经过的两格间来回走，不能反复续期。
+        for (int i = 0; i < 100; ++i) {
+            mc.thePlayer.posX = a.x - 30 - i % 2;
+            check.tick(mc);
+        }
+        assertFalse(check.manual());
+        assertEquals(b, check.highlighted(mc, false));
+        verify(walk).cancel(mc);
+    }
+
+    @Test void stalledOpenReleasesControlAndTimesOutWithoutEndingTheBatch() {
         ChestIndexAction check = ChestIndexAction.inspect(mc, targets);
         tick(check, InspectionVisit.AUTO_TICKS + 1);
         assertTrue(check.manual());

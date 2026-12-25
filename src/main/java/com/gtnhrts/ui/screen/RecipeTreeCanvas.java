@@ -648,8 +648,8 @@ final class RecipeTreeCanvas {
                 if (controller != null) {
                     var st = registry.reinspectMachine(world, controller, feet);
                     if (st != null) lastStationHint = stationHint(recipe, List.of(st), access, feet);
-                    else lastStationHint = controller + (controller.distSq(feet) > (double) access.stationRadius() * access.stationRadius()
-                            ? zhEn(" · 高炉超出扫描半径，请靠近后重新识别", " · Furnace outside scan range. Move closer")
+                    else lastStationHint = controller + (!access.inMachineRange(controller, feet)
+                            ? zhEn(" · 高炉超出工作范围，请靠近后重新识别", " · Furnace outside work area. Move closer")
                             : zhEn(" · 已找到高炉控制器，机型或配方表尚未同步", " · Controller found. Waiting for machine data"));
                 }
             }

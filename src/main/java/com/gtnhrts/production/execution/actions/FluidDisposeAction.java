@@ -14,6 +14,7 @@ import com.gtnhrts.world.BlockPos3;
 import com.gtnhrts.world.WorldStation;
 import com.gtnhrts.compat.GtStorageTank;
 import com.gtnhrts.compat.UnifiedStorageBridge;
+import com.gtnhrts.production.execution.gui.ClickReceipts;
 import com.gtnhrts.production.execution.gui.ContainerSlotAdapter;
 import com.gtnhrts.production.execution.gui.GuiClickDriver;
 import com.gtnhrts.world.StationType;
@@ -21,6 +22,7 @@ import net.minecraft.inventory.Container;
 import net.minecraft.inventory.Slot;
 import net.minecraft.client.Minecraft;
 import net.minecraft.item.ItemStack;
+import net.minecraftforge.fluids.FluidContainerRegistry;
 import net.minecraftforge.fluids.FluidStack;
 
 /**
@@ -97,16 +99,39 @@ public final class FluidDisposeAction implements IExecutionStep {
     }
     private net.minecraft.tileentity.TileEntity feedHost;
     private ItemStack feedSample;
+    private ItemStack fixedReturn;
     private int feedCount;
+
+    /** GT 容器槽可退还注册的另一种空物品。世界右键仍只使用通用单元，避免放桶或放置储罐。 */
+    record TankFeed(ItemStack source, FluidStack fluid, ItemStack fixedReturn) {
+        static TankFeed select(ItemStack stack, boolean gtTank, int remaining) {
+            return select(stack, gtTank, remaining, FluidContainerRegistry::drainFluidContainer);
+        }
+
+        static TankFeed select(ItemStack stack, boolean gtTank, int remaining,
+                               java.util.function.Function<ItemStack, ItemStack> drainRegistered) {
+            if (stack == null || stack.stackSize <= 0 || !ItemKeyAdapter.canSupplyMachineFluid(stack)) return null;
+            FluidStack fluid = gtTank ? ItemKeyAdapter.getContainedFluid(stack) : filledUniversalCell(stack);
+            if (fluid == null || fluid.getFluid() == null || fluid.amount <= 0 || fluid.amount > remaining) return null;
+            if (ItemKeyAdapter.isPartialFluidContainer(stack)) return new TankFeed(stack, fluid, null);
+            ItemStack one = stack.copy();
+            one.stackSize = 1;
+            ItemStack empty = drainRegistered.apply(one);
+            if (empty == null || empty.stackSize != 1 || !ItemKeyAdapter.isEmptyFluidContainer(empty)) return null;
+            return new TankFeed(stack, fluid, empty);
+        }
+    }
 
     /** 单次只送一只已确认容量的容器，按空容器回执结算。不能用销毁授权为产线放行。 */
     static FluidDisposeAction feed(com.gtnhrts.production.lines.ProductionLine line, BlockPos3 pos,
-                                   net.minecraft.tileentity.TileEntity host, ItemStack sample, Minecraft mc) {
-        var fluid = ItemKeyAdapter.getContainedFluid(sample);
-        var step = returnToTank(WorldStation.storage(pos, line.name), fluid.getFluid().getName(), 1);
+                                   net.minecraft.tileentity.TileEntity host, TankFeed selected, Minecraft mc) {
+        var step = returnToTank(WorldStation.storage(pos, line.name), selected.fluid.getFluid().getName(), 1);
         step.feedLine = line;
         step.feedHost = host;
-        step.feedSample = sample.copy();
+        step.feedSample = selected.source.copy();
+        step.fixedReturn = selected.fixedReturn;
+        if (step.fixedReturn != null && !UnifiedStorageBridge.isGtDigitalTank(host))
+            throw new ClickReceipts.Hold("进料罐类型已改变 @" + pos);
         step.feedCount = step.countMatchingCells(mc);
         return step;
     }
@@ -398,7 +423,8 @@ public final class FluidDisposeAction implements IExecutionStep {
                 tankWait = 0;
             } else {
                 if (!out.getHasStack()) return Status.RUNNING;
-                if (!isReturnedCell(out.getStack())) return tankFailed("废液罐未能完整排液");
+                if (!isReturnedCell(out.getStack()) || out.getStack().stackSize != 1)
+                    return tankFailed("储罐未退回预期的单个空容器");
                 tankClicks.enqueueShiftClick(tankWindow, out.slotNumber);
                 collectingEmpty = true;
                 return Status.RUNNING;
@@ -430,6 +456,8 @@ public final class FluidDisposeAction implements IExecutionStep {
     }
 
     private boolean isReturnedCell(ItemStack stack) {
+        if (fixedReturn != null) return stack != null && fixedReturn.isItemEqual(stack)
+                && ItemStack.areItemStackTagsEqual(fixedReturn, stack);
         return stack != null && stack.getItem() == insertedCell.getItem() && ItemKeyAdapter.isEmptyFluidContainer(stack);
     }
 

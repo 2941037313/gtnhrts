@@ -30,7 +30,8 @@ public enum MoveType {
     ELEVATOR_UP(0, 1, 0, true),
     ELEVATOR_DOWN(0, -1, 0, true),
     FLIGHT_UP(0, 1, 0, false),
-    FLIGHT_DOWN(0, -1, 0, false);
+    FLIGHT_DOWN(0, -1, 0, false),
+    SWIM_UP(0, 1, 0, false);
 
     public final int dx;
     public final int dy;
@@ -93,6 +94,17 @@ public enum MoveType {
             case PILLAR_UP:
                 evalPillarUp(world, x, y, z, out);
                 break;
+            case SWIM_UP:
+                // 脚下仍须有水，不能靠游泳爬上空气格、凿顶或在水里垫方块。
+                if (y < 254 && world.isLoaded(x, z) && world.isWater(x, y, z) && world.isWater(x, y + 1, z)
+                        && world.canWalkThrough(x, y + 1, z) && world.canWalkThrough(x, y + 2, z)
+                        && !world.isDangerous(x, y + 1, z) && !world.isDangerous(x, y + 2, z)) {
+                    out.x = x;
+                    out.y = y + 1;
+                    out.z = z;
+                    out.cost = ActionCosts.WALK_ONE_IN_WATER_COST;
+                }
+                break;
             case DOWNWARD:
                 evalDownward(world, x, y, z, out);
                 break;
@@ -145,6 +157,8 @@ public enum MoveType {
         double baseCost = (world.isWater(x, y, z) || world.isWater(nx, y, nz))
                 ? ActionCosts.WALK_ONE_IN_WATER_COST
                 : ((world.allowSprint() ? ActionCosts.SPRINT_ONE_BLOCK_COST : ActionCosts.WALK_ONE_BLOCK_COST) / speedDiv);
+        // 优先浮出水面再横游。头顶有遮挡时仍可横移到能上浮的位置。
+        if (world.isWater(nx, y + 1, nz)) baseCost += ActionCosts.WALK_ONE_IN_WATER_COST;
 
         if (world.canWalkOn(nx, y - 1, nz)) {
             if (world.isDangerous(nx, y - 1, nz)) return;
@@ -173,7 +187,7 @@ public enum MoveType {
             out.x = nx;
             out.y = y;
             out.z = nz;
-            out.cost = ActionCosts.WALK_ONE_IN_WATER_COST + breakHead + breakFeet;
+            out.cost = baseCost + breakHead + breakFeet;
             return;
         }
 
@@ -232,7 +246,7 @@ public enum MoveType {
     }
 
     private static void evalPillarUp(IWorldView world, int x, int y, int z, MoveResult out) {
-        if (y >= 254) return;
+        if (y >= 254 || world.isWater(x, y, z)) return;
         // 沿梯子或藤蔓垂直向上攀爬
         if (world.isClimbable(x, y, z) || world.isClimbable(x, y + 1, z)) {
             if (!world.isDangerous(x, y + 2, z) && world.canWalkThrough(x, y + 2, z)) {

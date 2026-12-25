@@ -468,7 +468,9 @@ public final class LiquidCommanderScreen extends GuiContainer {
     @Override
     public void initGui() {
         long initT0 = System.nanoTime();
+        var previous = mc.thePlayer.openContainer;
         super.initGui();
+        HeadlessContainerHelper.restoreAfterRtsInit(mc, previous, inventorySlots);
         UiPrewarmer.startBackgroundPrewarm();
         Keyboard.enableRepeatEvents(true);
         computeShellBounds();
@@ -3275,6 +3277,11 @@ public final class LiquidCommanderScreen extends GuiContainer {
                 return;
             default:
                 break;
+        }
+        if ((keyCode == Keyboard.KEY_ESCAPE || keyCode == invKeyCode)
+                && HeadlessContainerHelper.hasActiveHeadlessContainer()) {
+            requestAnimatedClose();
+            return;
         }
         if (NeiBridge.isAnyTextFieldFocused()) {
             super.keyTyped(typedChar, keyCode);

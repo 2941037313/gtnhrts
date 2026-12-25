@@ -334,7 +334,11 @@ public final class ProductionLine {
     public boolean conflictsWithBinding(BlockPos3 pos, BlockPos3 partner, boolean proxyOutput) {
         if (isInsideProtectedRegion(pos) || isInsideProtectedRegion(partner)
                 || isInputPort(pos) || isInputPort(partner) || isWastePort(pos) || isWastePort(partner)) return true;
-        return (isOutputPort(pos) || isOutputPort(partner)) && !(proxyOutput && mode == Mode.SINGLE_MACHINE_PROXY);
+        for (PortBinding output : outputPorts) {
+            if (!output.pos.equals(pos) && !output.pos.equals(partner)) continue;
+            if (!proxyOutput || mode != Mode.SINGLE_MACHINE_PROXY || output.tank || output.isAe2()) return true;
+        }
+        return false;
     }
 
     /**

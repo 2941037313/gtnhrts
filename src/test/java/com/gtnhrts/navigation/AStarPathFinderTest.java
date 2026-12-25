@@ -23,6 +23,72 @@ import static org.junit.jupiter.api.Assertions.*;
  * 岩浆避险、对角线墙角防卡穿、梯子攀爬以及工作站邻接交互场景下的无头 JUnit 5 单元测试。
  */
 class AStarPathFinderTest {
+    @Test void inspectionDoesNotFollowAPartialPathToASealedRoom() {
+        var world = new MockWorld(63) {
+            @Override public boolean isLoaded(int x, int z) { return z == 0 && x >= 0 && x <= 16; }
+        };
+        var start = new BlockPos3(0, 64, 0);
+        var chest = new BlockPos3(15, 64, 0);
+        var inside = chest.offset(-1, 0, 0);
+        var stand = new Goals.VisibleStand(chest, java.util.Set.of(inside));
+        world.fill(12, 64, 0, 12, 66, 0, Cell.SOLID);
+        PathResult partial = new AStarPathFinder(start, Goals.block(inside), world).calculate(500, 800).orElseThrow();
+        assertFalse(partial.reachedGoal);
+        assertFalse(new AStarPathFinder(start, stand, world).calculate(500, 800).isPresent());
+        world.fill(12, 64, 0, 12, 65, 0, Cell.AIR);
+        var reopened = new AStarPathFinder(start, stand, world).calculate(500, 800).orElseThrow();
+        assertTrue(reopened.reachedGoal);
+        assertEquals(inside, reopened.dest());
+    }
+
+    @Test void swimmingCannotClimbThroughACeilingOrPillarOutOfTheSurface() {
+        var world = new MockWorld(56);
+        world.fill(0, 57, 0, 0, 63, 0, Cell.WATER);
+        var move = new MoveType.MoveResult();
+        MoveType.SWIM_UP.evaluate(world, 0, 63, 0, move);
+        assertEquals(ActionCosts.COST_INF, move.cost);
+        MoveType.PILLAR_UP.evaluate(world, 0, 63, 0, move);
+        assertEquals(ActionCosts.COST_INF, move.cost);
+        for (var ceiling : new Cell[] {Cell.LAVA, Cell.SOLID}) {
+            world.set(0, 61, 0, ceiling);
+            MoveType.SWIM_UP.evaluate(world, 0, 59, 0, move);
+            assertEquals(ActionCosts.COST_INF, move.cost);
+            MoveType.SWIM_UP.evaluate(world, 0, 60, 0, move);
+            assertEquals(ActionCosts.COST_INF, move.cost);
+        }
+    }
+
+    @Test void deepWaterRouteRisesToTheSurfaceThenClimbsOntoShore() {
+        var world = new MockWorld(63);
+        world.fill(-3, 57, -3, 3, 63, 3, Cell.WATER);
+        var start = new BlockPos3(0, 57, 0);
+        var shore = new BlockPos3(5, 64, 0);
+        var route = new AStarPathFinder(start, Goals.block(shore), world)
+                .calculate(1000, 2000, Map.of(), true).orElseThrow();
+        assertTrue(route.reachedGoal);
+        assertEquals(shore, route.dest());
+        for (int i = 1; i <= 6; i++) assertEquals(start.up(i), route.positions.get(i));
+        assertTrue(route.moves.contains(MoveType.ASCEND_EAST));
+    }
+
+    @Test void deepWaterIsCrossableFromShoreWithoutScaffolding() {
+        var world = new MockWorld(63) {
+            @Override public boolean isLoaded(int x, int z) { return z == 0 && x >= 0 && x <= 6; }
+        };
+        world.fill(1, 57, 0, 5, 63, 0, Cell.WATER);
+        var route = new AStarPathFinder(new BlockPos3(0, 64, 0), Goals.block(new BlockPos3(6, 64, 0)), world)
+                .calculate(1000, 2000, Map.of(), true).orElseThrow();
+        assertEquals(MoveType.DESCEND_EAST, route.moves.get(0));
+        assertEquals(MoveType.ASCEND_EAST, route.moves.get(route.moves.size() - 1));
+        assertTrue(route.positions.stream().allMatch(p -> p.y >= 63));
+    }
+
+    @Test void surfaceSwimmingDoesNotPulseJumpAsFeetRiseWithinOneBlock() {
+        for (double y : new double[]{62.9, 63.1, 63.21, 63.45, 63.6, 63.4}) {
+            assertTrue(MobilityMath.shouldJumpForStep(63, 63, y, false, true, false, false, false, false, 1));
+        }
+    }
+
     @Test void breedingWalkAvoidsWaterAndJumpButNormalRouteIsUnchanged() {
         var world = new MockWorld(63);
         world.set(1,64,0,Cell.WATER);

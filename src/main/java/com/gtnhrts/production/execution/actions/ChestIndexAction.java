@@ -211,11 +211,13 @@ public final class ChestIndexAction {
     private final boolean findItStaleLookupOnly;
 
     private WorldStation activeTarget;
+    private BlockPos3 scanCenter;
     private InspectionVisit.Session inspection;
     private final Map<BlockPos3, InspectionVisit> plannedVisits = new HashMap<>();
     private InspectionVisit visit;
     private int readCount;
     private int targetTicks;
+    private int nearestDistance;
     private int visitedCount;
     private WalkAndOpenAction currentOpen;
     private boolean wirelessOpening;
@@ -279,6 +281,7 @@ public final class ChestIndexAction {
         action.inspection = new InspectionVisit.Session(mc);
         // 绑定发现时的方块实例。排队期间若被替换或卸载，不能在同坐标开箱或写入移除标记。
         BlockPos3 feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
+        action.scanCenter = feet;
         for (WorldStation station : action.remainingQueue) {
             if (WorldStation.isZeroWalkVirtualStorage(station.pos)) continue;
             var visit = InspectionVisit.start(mc.theWorld, station.pos, StorageAccessConfig.get(), feet);
@@ -398,8 +401,7 @@ public final class ChestIndexAction {
         if (exclude) {
             StorageAccessConfig access = StorageAccessConfig.get();
             access.ensureLoadedCurrent();
-            if (!inspection.current(mc) || !visit.exclude(mc.theWorld, access,
-                    InputOverrideHandler.getPlayerFeet(mc.thePlayer))) return false;
+            if (!inspection.current(mc) || !visit.exclude(mc.theWorld, access, scanCenter)) return false;
         }
         skipCurrent(mc);
         return true;
@@ -441,6 +443,7 @@ public final class ChestIndexAction {
             cancel(mc);
             return;
         }
+        if (scanCenter == null) scanCenter = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
 
         // 阶段 0：针对所有仍缺失的非流体物品执行可选的 GTNH FindIt（Y 键）精准定位查询
         if (!findItPhaseDone) {
@@ -475,6 +478,7 @@ public final class ChestIndexAction {
                 return;
             }
             activeTarget = remainingQueue.remove(nextIdx);
+            nearestDistance = (int) activeTarget.pos.dist(liveFeet);
             if (inspection != null && !WorldStation.isZeroWalkVirtualStorage(activeTarget.pos)) {
                 visit = plannedVisits.remove(activeTarget.pos);
                 if (visit == null) {
@@ -485,26 +489,32 @@ public final class ChestIndexAction {
         }
 
         WorldStation target = activeTarget;
-        BlockPos3 feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
         StorageAccessConfig access = StorageAccessConfig.get();
-        boolean permitted = visit != null ? visit.valid(mc.theWorld, access, feet)
-                : access.isStorageReadable(target.pos, feet) && (openedBag == null || access.isStorageReadable(openedBag, feet));
+        // 只用实时位置排序。走向一端不能把另一端移出本次范围，权限和实体仍须逐刻核对。
+        boolean permitted = access.inStorageRange(target.pos, scanCenter) && (visit != null
+                ? visit.valid(mc.theWorld, access, scanCenter) : access.isStorageReadable(target.pos, scanCenter)
+                && (openedBag == null || access.isStorageReadable(openedBag, scanCenter)));
         if (!permitted) {
             skipCurrent(mc);
             return;
         }
-        if (visit != null && visit.tickExpired()) {
-            if (manual()) skipCurrent(mc);
+        boolean approaching = currentOpen != null && currentOpen.approachingStorage();
+        if (approaching) {
+            // 走到 7×7 区块的另一端可能超过 10 秒。仅在刷新最短距离时续期，原地打转仍会超时。
+            int distance = (int) target.pos.dist(InputOverrideHandler.getPlayerFeet(mc.thePlayer));
+            if (distance < nearestDistance) {
+                nearestDistance = distance;
+                targetTicks = 0;
+                if (visit != null) visit.recordProgress();
+            }
+        }
+        if (visit != null ? visit.tickExpired() : ++targetTicks > InspectionVisit.AUTO_TICKS) {
+            if (visit == null || manual() || approaching) skipCurrent(mc);
             else handOffOrSkip(mc);
             return;
         }
         if (manual()) {
             tickManual(mc);
-            return;
-        }
-        // 每个目标独立计时；即使背包或终端永远不回包，也不占用下一项的时间。
-        if (visit == null && ++targetTicks > InspectionVisit.AUTO_TICKS) {
-            skipCurrent(mc);
             return;
         }
         boolean forceRefresh = inspection != null || forceRefreshPositions.contains(target.pos);
@@ -544,8 +554,13 @@ public final class ChestIndexAction {
         }
 
         if (currentOpen == null) {
+            if (StationRegistry.get().skipChestInspection(mc.theWorld, target.pos)) {
+                advanceNext();
+                return;
+            }
             BlockPos3 nextHint = peekNextPhysicalTargetPos(target.pos);
             currentOpen = WalkAndOpenAction.storage(target.pos, target.displayName, nextHint);
+            currentOpen.requireReachableStand();
             holdTicks = 0;
             ae2Sync.reset();
         }
@@ -570,6 +585,10 @@ public final class ChestIndexAction {
                 advanceNext();
             }
         } else if (st == IExecutionStep.Status.FAILED) {
+            if (currentOpen.failedBeforeOpen()) {
+                skipCurrent(mc);
+                return;
+            }
             if (UnifiedStorageBridge.isAe2TerminalOrChest(liveTe)) StationRegistry.get().invalidateAe2Snapshot(target.pos);
             com.gtnhrts.FailureLog.record(mc, "检查库存", "target=" + target.pos, currentOpen.getFailureReason());
             handOffOrSkip(mc);

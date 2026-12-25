@@ -506,7 +506,8 @@ public final class MachineRecoveryHarvestAction implements IExecutionStep {
                                 drainWholeStack = MultiblockTransfers.mayBatchDrain(drainWholeStack, stack.stackSize,
                                         fit.room(), fit.unitMb(), cur.amount, cur.amount);
                                 recoveryDrain = new MachineTransfer.Fluid(mc, open, fh, stack, cur, null, fit.filled(),
-                                        fit.unitMb(), drainWholeStack ? stack.stackSize : 1, drainWholeStack, true, false);
+                                        fit.unitMb(), drainWholeStack ? stack.stackSize : 1, drainWholeStack,
+                                        !output || !harvestOutputsOnlyIfWorking || sharedWithOtherOrder, false);
                                 clicker.enqueueLeftClick(open, fit.source().slotNumber);
                                 pendingDrainTank = fh;
                                 returningFluid = balance;
@@ -656,8 +657,7 @@ public final class MachineRecoveryHarvestAction implements IExecutionStep {
             drainSupply.fetched(restock);
             restock = null;
         }
-        if (HeadlessContainerHelper.isServerContainerOpen(mc) || mc.thePlayer.inventory.getItemStack() != null)
-            throw new ClickReceipts.Hold("回收窗口或持物尚未核对 @" + currentPos);
+        if (!HeadlessContainerHelper.readyForResupply(mc)) return Status.RUNNING;
         if (!drainSupply.stalled() && drainSupply.hasCompatible(mc, Map.of())) {
             drainSupply.returning();
             openCurrentMachine(mc);
@@ -724,13 +724,28 @@ public final class MachineRecoveryHarvestAction implements IExecutionStep {
         }
         if (fluidDelay-- > 0) return true;
         if (recoveryDrain.sent == 0) {
+            if (recoveryDrain.returningCursor) {
+                if (!clicker.ensureCursorEmpty(mc, open)) clicker.tick(mc);
+                else {
+                    recoveryDrain = null;
+                    pendingDrainTank = null;
+                    drainAttempts--;
+                }
+                return true;
+            }
             ItemStack cursor = mc.thePlayer.inventory.getItemStack();
             if (cursor == null && ++recoveryDrain.wait < MultiblockTransfers.WAIT_TICKS) return true;
+            int now = FluidGuiHelper.getFluidAmountInTank(pendingDrainTank, recoveryDrain.name);
             if (!ItemStack.areItemStacksEqual(cursor, recoveryDrain.source)
                     || !recoveryDrain.before.equals(recoveryDrain.read(mc))
-                    || !FluidGuiHelper.canDrainInto(pendingDrainTank, cursor)
-                    || FluidGuiHelper.getFluidAmountInTank(pendingDrainTank, recoveryDrain.name) != recoveryDrain.tankBefore)
+                    || recoveryDrain.strict && now != recoveryDrain.tankBefore)
                 throw new ClickReceipts.Hold("排液前容器或液位已变化 @" + currentPos);
+            if (!FluidGuiHelper.canDrainInto(pendingDrainTank, cursor)
+                    || now != recoveryDrain.tankBefore && now < (long) recoveryDrain.maxPerCell * recoveryDrain.limit) {
+                // No fluid packet was sent. Return the unchanged cell and read the new level.
+                recoveryDrain.returningCursor = true;
+                return true;
+            }
             recoveryDrain.sent = recoveryDrain.limit;
             recoveryDrain.wait = 0;
             FluidGuiHelper.clickFluidSlot(pendingDrainTank, drainWholeStack);

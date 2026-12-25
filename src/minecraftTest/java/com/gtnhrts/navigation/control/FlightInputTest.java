@@ -10,6 +10,33 @@ import static org.junit.jupiter.api.Assertions.*;
 
 /** Drives Minecraft's MovementInput so the bridge and in-game movement are checked together. */
 class FlightInputTest {
+    @Test void swimmingHoldsJumpBetweenStepsAndReleasesOnExitOrCancellation() {
+        var input = new InputOverrideHandler();
+        var movement = new InputOverrideHandler.BotMovementInput(input, new MovementInput());
+        for (int i = 0; i < 40; i++) {
+            input.clearAllKeys();
+            input.setSwimming(true);
+            movement.updatePlayerMoveState();
+            assertTrue(movement.jump);
+            assertFalse(movement.sneak);
+        }
+        input.setSwimming(false);
+        movement.updatePlayerMoveState();
+        assertFalse(movement.jump);
+        input.setWalkOnly(true);
+        input.setSwimming(true);
+        assertFalse(input.isForced(JUMP));
+        input.setWalkOnly(false);
+        input.setInput(SNEAK, true);
+        input.setSwimming(true);
+        assertFalse(input.isForced(JUMP));
+        input.clearAllKeys();
+        input.setSwimming(true);
+        input.stopAll(null);
+        movement.updatePlayerMoveState();
+        assertFalse(movement.jump);
+    }
+
     @Test void cruiseBrakeAndStopReleaseAllEquipmentKeysAndRestoreWalkingScale() {
         var input = new InputOverrideHandler();
         var movement = new InputOverrideHandler.BotMovementInput(input, new MovementInput());

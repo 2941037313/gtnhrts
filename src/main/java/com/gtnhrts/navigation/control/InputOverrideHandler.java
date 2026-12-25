@@ -214,6 +214,17 @@ public final class InputOverrideHandler {
         carefulWalk = enabled;
     }
 
+    /** 原版浸水判定会在水面起伏时短暂变假。脚还泡在水里时继续游，避免反复松开跳跃键。 */
+    public static boolean swimming(EntityPlayerSP player, BlockPos3 feet) {
+        return !player.isOnLadder() && (player.isInWater()
+                || !player.onGround && !player.capabilities.isFlying
+                && player.worldObj.getBlock(feet.x, feet.y, feet.z).getMaterial() == net.minecraft.block.material.Material.water);
+    }
+
+    public void setSwimming(boolean inWater) {
+        setInput(Input.JUMP, inWater && !walkOnly && !isForced(Input.SNEAK));
+    }
+
     public boolean isForced(Input input) {
         if (carefulWalk && input == Input.SNEAK) return true;
         if (walkOnly && (input == Input.SPRINT || input == Input.JUMP)) return false;

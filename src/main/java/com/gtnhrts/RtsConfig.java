@@ -7,8 +7,9 @@ import java.io.File;
 import java.util.ArrayList;
 
 public final class RtsConfig {
-    public static int stationScanRadius = 96;
-    public static int storageScanRadius = 96;
+    public static final int DEFAULT_SCAN_RADIUS = 96;
+    public static int stationScanRadius = DEFAULT_SCAN_RADIUS;
+    public static int storageScanRadius = DEFAULT_SCAN_RADIUS;
     public static int storageScanVerticalRadius = 0; // 0 = 使用球形半径 storageScanRadius
     public static boolean useLpRequestTable = false;
     public static String defaultStorageFilterMode = "BLACKLIST";
@@ -121,12 +122,12 @@ public final class RtsConfig {
         try {
             cfg.load();
             migrateNavigation(cfg);
-            stationScanRadius = cfg.getInt("stationScanRadius", "scanner", 96, 8, 256,
-                    "Block radius around the player to scan for machines and crafting stations.");
-            storageScanRadius = cfg.getInt("storageScanRadius", "scanner", 96, 4, 256,
-                    "Block radius around the player to read storage chests/containers.");
+            stationScanRadius = cfg.getInt("stationScanRadius", "scanner", DEFAULT_SCAN_RADIUS, 8, 256,
+                    "Legacy machine radius limit until a chunk range is selected in the workspace.");
+            storageScanRadius = cfg.getInt("storageScanRadius", "scanner", DEFAULT_SCAN_RADIUS, 4, 256,
+                    "Legacy storage radius limit until a chunk range is selected in the workspace.");
             storageScanVerticalRadius = cfg.getInt("storageScanVerticalRadius", "scanner", 0, 0, 128,
-                    "Optional vertical Y radius for storage scanning (0 = spherical using storageScanRadius).");
+                    "Optional vertical limit for storage scanning, in blocks (0 = no extra vertical limit).");
             useLpRequestTable = cfg.getBoolean("useLpRequestTable", "scanner", false,
                     "Use a reachable LogisticsPipes request table on a fully loaded, trusted drawer network. "
                     + "Unsupported connections fall back to normal fetch. LP chooses the supplier.");

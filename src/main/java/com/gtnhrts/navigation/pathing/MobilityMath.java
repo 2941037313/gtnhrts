@@ -372,7 +372,7 @@ public final class MobilityMath {
             }
             return !hasStepAssist && onGround && (horizDistSq < 1.35D * 1.35D || isCollidedHorizontally);
         }
-        return inWater && feetY < dstY + 0.2D;
+        return inWater;
     }
 
     /**

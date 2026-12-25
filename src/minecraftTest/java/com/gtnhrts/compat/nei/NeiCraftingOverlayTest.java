@@ -37,18 +37,23 @@ class NeiCraftingOverlayTest {
         assertTrue(hasClickManager(Manager.class, Manager.foreground));
     }
 
-    @Test void onlyAnUnchangedDefaultTransferWithoutClicksCanUseManualFilling() {
+    @Test void onlyKnownUnchangedTransfersWithoutClicksCanUseManualFilling() {
         var stack = new ItemStack(new Item(), 4);
         window.getSlot(0).putStack(stack);
         var before = List.of(stack.copy());
-        assertEquals(0, checkedTransfer(window, before, 0, 4, false, true));
-        assertThrows(ClickReceipts.Hold.class, () -> checkedTransfer(window, before, 0, 4, true, true));
-        assertThrows(ClickReceipts.Hold.class, () -> checkedTransfer(window, before, 0, 4, false, false));
-        assertThrows(ClickReceipts.Hold.class, () -> checkedTransfer(window, before, 5, 4, true, true));
-        assertEquals(4, checkedTransfer(window, before, 4, 4, false, false));
-        stack.stackSize--;
-        assertThrows(ClickReceipts.Hold.class, () -> checkedTransfer(window, before, 0, 4, false, true));
-        window.getSlot(0).putStack(null);
-        assertThrows(ClickReceipts.Hold.class, () -> checkedTransfer(window, before, 0, 4, false, true));
+        var unknown = "other.mod.CraftingStationOverlayHandler";
+        assertThrows(ClickReceipts.Hold.class, () -> checkedTransfer(window, before, 0, 4, false, unknown));
+        assertEquals(4, checkedTransfer(window, before, 4, 4, false, unknown));
+        for (var handler : List.of("codechicken.nei.recipe.DefaultOverlayHandler",
+                "tconstruct.plugins.nei.CraftingStationOverlayHandler")) {
+            window.getSlot(0).putStack(stack.copy());
+            assertEquals(0, checkedTransfer(window, before, 0, 4, false, handler));
+            assertThrows(ClickReceipts.Hold.class, () -> checkedTransfer(window, before, 0, 4, true, handler));
+            assertThrows(ClickReceipts.Hold.class, () -> checkedTransfer(window, before, 5, 4, true, handler));
+            window.getSlot(0).getStack().stackSize--;
+            assertThrows(ClickReceipts.Hold.class, () -> checkedTransfer(window, before, 0, 4, false, handler));
+            window.getSlot(0).putStack(null);
+            assertThrows(ClickReceipts.Hold.class, () -> checkedTransfer(window, before, 0, 4, false, handler));
+        }
     }
 }

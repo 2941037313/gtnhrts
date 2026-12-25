@@ -9,6 +9,9 @@ import net.minecraft.inventory.InventoryBasic;
 import net.minecraft.nbt.CompressedStreamTools;
 import net.minecraft.nbt.NBTTagCompound;
 import net.minecraft.nbt.NBTTagList;
+import net.minecraft.world.World;
+import net.minecraft.world.chunk.Chunk;
+import net.minecraft.world.chunk.EmptyChunk;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -21,6 +24,8 @@ import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 class StorageObservationTest {
     private final StationRegistry registry = StationRegistry.get();
@@ -77,7 +82,27 @@ class StorageObservationTest {
         assertEquals(-1, registry.getKnownFreeSlots(c));
         assertTrue(registry.isStorageCacheOlderThan(b, Long.MAX_VALUE));
         assertEquals(Map.of(iron, 4), registry.collectAvailableStock(null));
-        assertEquals(3, registry.getUncachedStorageStations(a).size());
+        assertEquals(3, registry.getUncachedStorageStations(null, a).size());
+    }
+
+    @Test
+    void unloadedStorageLeavesBothInspectionQueuesWithoutErasingCacheOrPermissions() {
+        registry.registerScannedTile(WorldStation.storage(a, "Chest"), null, a);
+        registry.cacheStorageSnapshot(a, null, Map.of(iron, 7), 26, 1L);
+        var world = mock(World.class);
+        when(world.blockExists(a.x, a.y, a.z)).thenReturn(true);
+        var empty = mock(EmptyChunk.class);
+        empty.isChunkLoaded = true;
+        var loaded = mock(Chunk.class);
+        loaded.isChunkLoaded = true;
+        when(world.getChunkFromChunkCoords(0, 0)).thenReturn(empty);
+        assertTrue(registry.inspectionStations(world, a).isEmpty());
+        assertTrue(registry.getUncachedStorageStations(world, a).isEmpty());
+        assertEquals(7, registry.getStoredCountIn(a, iron));
+        assertTrue(StorageAccessConfig.get().isStorageReadable(a, a));
+        when(world.getChunkFromChunkCoords(0, 0)).thenReturn(loaded);
+        assertEquals(a, registry.inspectionStations(world, a).get(0).pos);
+        assertEquals(a, registry.getUncachedStorageStations(world, a).get(0).pos);
     }
 
     @Test
@@ -85,10 +110,10 @@ class StorageObservationTest {
         registry.registerScannedTile(WorldStation.storage(a, "Chest"), null, a);
         registry.cacheStorageSnapshot(a, null, Map.of(iron, 7), 26, 1L);
         assertTrue(registry.hasCachedStorage(a));
-        assertEquals(a, registry.getUncachedStorageStations(a).get(0).pos);
+        assertEquals(a, registry.getUncachedStorageStations(null, a).get(0).pos);
         assertEquals(7, registry.getStoredCountIn(a, iron));
         registry.cacheStorageSnapshot(a, null, Map.of(iron, 7), 26, System.currentTimeMillis());
-        assertTrue(registry.getUncachedStorageStations(a).isEmpty());
+        assertTrue(registry.getUncachedStorageStations(null, a).isEmpty());
         assertTrue(StorageObservation.stale(0, 100, 500));
         assertTrue(StorageObservation.stale(101, 100, 500));
         assertFalse(StorageObservation.stale(99, 100, 500));
@@ -101,13 +126,13 @@ class StorageObservationTest {
         StorageAccessConfig access = StorageAccessConfig.get();
         access.rememberChestPartner(a, b);
         registry.cacheStorageSnapshot(a, b, Map.of(iron, 9), 53, System.currentTimeMillis());
-        assertTrue(registry.getUncachedStorageStations(a).isEmpty());
-        assertEquals(1, registry.inspectionStations(a).size());
+        assertTrue(registry.getUncachedStorageStations(null, a).isEmpty());
+        assertEquals(1, registry.inspectionStations(null, a).size());
         access.setRemoved(List.of(b), true, true);
-        assertTrue(registry.inspectionStations(a).isEmpty());
+        assertTrue(registry.inspectionStations(null, a).isEmpty());
         assertTrue(access.removedPositions(true).containsAll(List.of(a, b)));
         access.setRemoved(List.of(a), true, false);
-        assertEquals(1, registry.inspectionStations(a).size());
+        assertEquals(1, registry.inspectionStations(null, a).size());
     }
 
     @Test

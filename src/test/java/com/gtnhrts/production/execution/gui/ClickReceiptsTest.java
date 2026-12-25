@@ -38,6 +38,64 @@ class ClickReceiptsTest {
         assertEquals(REJECTED, batch.poll(connection, container, 12));
     }
 
+    @Test void rejectionNeedsAFullWindowThenCursorOnTheSameLinkAndContainer() {
+        click(12);
+        batch.expect(42, () -> true, true);
+        batch.expect(-1, () -> true, true);
+        batch.windowApplied(connection, container, 12); // earlier inventory update
+        batch.confirmed(connection, 12, (short) 12, false);
+        assertFalse(batch.canContinue());
+        batch.windowApplied(new Object(), container, 12);
+        batch.windowApplied(connection, new Object(), 12);
+        batch.windowApplied(connection, container, 7);
+        batch.cursorApplied(connection, container);
+        assertEquals(PENDING, batch.poll(connection, container, 12));
+        batch.windowApplied(connection, container, 12);
+        batch.cursorApplied(new Object(), container);
+        batch.cursorApplied(connection, new Object());
+        assertEquals(PENDING, batch.poll(connection, container, 12));
+        batch.cursorApplied(connection, container);
+        assertEquals(RESYNCED, batch.poll(connection, container, 12));
+        assertFalse(batch.allowBurst(connection));
+        batch.reset();
+        assertFalse(batch.unsettled());
+    }
+
+    @Test void resyncMustMatchTheFinalStateOfEveryTouchedSlotAndCursor() {
+        for (int mismatch : new int[] { -1, 42, 43, 99 }) {
+            batch.reset();
+            click(1);
+            batch.expect(42, () -> mismatch != 42, true);
+            batch.expect(-1, () -> false, true);
+            click(2);
+            batch.expect(43, () -> mismatch != 43, true);
+            batch.expect(-1, () -> mismatch != -1, true);
+            batch.confirmed(connection, 12, (short) 1, true);
+            batch.confirmed(connection, 12, (short) 2, false);
+            batch.windowApplied(connection, container, 12);
+            batch.cursorApplied(connection, container);
+            assertEquals(mismatch == 99 ? RESYNCED : REJECTED, batch.poll(connection, container, 12));
+        }
+    }
+
+    @Test void missingResyncOrAReplacedWindowNeverCreditsARejectedClick() {
+        click(7);
+        batch.expect(-1, () -> true, true);
+        batch.confirmed(connection, 12, (short) 7, false);
+        batch.windowApplied(connection, container, 12);
+        for (int i=1; i<ClickReceipts.TIMEOUT; i++) assertEquals(PENDING, batch.poll(connection, container, 12));
+        assertEquals(UNKNOWN, batch.poll(connection, container, 12));
+        batch.cursorApplied(connection, container);
+        assertEquals(UNKNOWN, batch.poll(connection, container, 12));
+        batch.reset();
+        click(8);
+        batch.expect(-1, () -> true, true);
+        batch.confirmed(connection, 12, (short) 8, false);
+        batch.windowApplied(connection, container, 12);
+        batch.cursorApplied(connection, container);
+        assertEquals(UNKNOWN, batch.poll(connection, new Object(), 12));
+    }
+
     @Test void evenAnAcceptedReplyCannotSettleAReplacedContainerWithTheSameId() {
         click(4);
         batch.confirmed(connection, 12, (short) 4, true);

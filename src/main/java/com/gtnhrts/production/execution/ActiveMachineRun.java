@@ -226,14 +226,29 @@ public final class ActiveMachineRun {
     }
 
     public boolean canCollectWholeStack(BlockPos3 bus, int amount) {
-        if (amount <= 0 || assignedStation == null || bus == null || stage.recipe.primaryOutput.isFluid()) return false;
+        return amount > 0 && amount <= remainingBusOutput(bus);
+    }
+
+    public int remainingBusOutput(BlockPos3 bus) {
+        if (assignedStation == null || bus == null || stage.recipe.primaryOutput.isFluid()) return 0;
         boolean direct = assignedStation.outputBuses.contains(bus)
                 || parallel != null && parallel.outputBuses.contains(bus);
-        if (!direct && !sharedFurnaceBuses.containsKey(bus)) return false;
-        long after = (long) collectedOutput + amount;
+        if (!direct && !sharedFurnaceBuses.containsKey(bus)) return 0;
         // An empty preflight permits rounding to a whole recipe batch, never unrelated stock.
-        return after <= stage.expectedOutputCount || (direct && initiallyEmptyBuses.contains(bus)
-                && after <= maximumOutput(primaryPerBatch()));
+        int limit = stage.expectedOutputCount;
+        if (direct && initiallyEmptyBuses.contains(bus)) limit = Math.max(limit, maximumOutput(primaryPerBatch()));
+        return Math.max(0, limit - collectedOutput);
+    }
+
+    /** A known product beyond the run's quota must remain in the bus, even during cleanup. */
+    public boolean surplusOnBus(BlockPos3 bus, ItemKey item, int count) {
+        if (item == null || count <= 0 || !isComplete()) return false;
+        if (item.matches(stage.recipe.primaryOutput)) return count > remainingBusOutput(bus);
+        for (var extra : expectedSolidByproducts().entrySet()) {
+            if (item.matches(extra.getKey()))
+                return count > extra.getValue() - receivedByproducts.getOrDefault(extra.getKey(), 0);
+        }
+        return false;
     }
 
     /** Other controllers can also write to these buses. Preflight must leave their old stock alone. */

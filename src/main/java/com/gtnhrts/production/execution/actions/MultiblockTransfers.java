@@ -51,12 +51,18 @@ final class MultiblockTransfers {
         return true;
     }
 
-    /** 机器可能在操作间隙消耗一批原料，或向正在抽取的出口追加产物。
-     * 只有本口控制器活动、差额为整批且玩家实收实付在本次上限内才可放行。 */
-    static boolean matched(int requested, int playerDelta, int portDelta, boolean active, int batchSize) {
+    /** A fast recipe may start and finish before its activity flag reaches the client. */
+    static boolean matched(int requested, int playerDelta, int portDelta, boolean witnessed, int batchSize) {
         if (playerDelta <= 0 || playerDelta > requested) return false;
         long missing = (long) playerDelta - portDelta;
-        return missing == 0 || (active && batchSize > 0 && missing > 0 && missing % batchSize == 0);
+        return missing == 0 || (witnessed && batchSize > 0 && missing > 0 && missing % batchSize == 0);
+    }
+
+    static boolean matchedFluid(int requested, int amount, int witnessed, int movement, boolean pouring,
+                                boolean shared, boolean active, int batchSize) {
+        if (amount <= 0 || amount != witnessed || amount > requested) return false;
+        if (!shared && !pouring && batchSize > 0) return true; // verified conversion at a private live output
+        return matched(requested, amount, movement, !shared || active, batchSize);
     }
 
     static boolean mayBatchDrain(boolean planned, int stack, int room, int unitMb, int available, int needed) {

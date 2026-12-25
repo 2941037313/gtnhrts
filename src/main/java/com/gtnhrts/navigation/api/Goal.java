@@ -25,6 +25,9 @@ public interface Goal {
 
     default boolean allowsStep(int fromY, int toY) { return true; }
 
+    /** 只在能抵达终点时出发，不能用一段向目标靠近的路线代替。 */
+    default boolean requiresCompletePath() { return false; }
+
     double heuristic(int x, int y, int z);
 
     default boolean isInGoal(BlockPos3 pos) {

@@ -79,7 +79,9 @@ public final class StorageAccessConfig {
     // 用户移除的坐标独立于历史名单，恢复不会自动赋予原来没有的权限。
     private final StorageMarks removedMachines = new StorageMarks();
     private final StorageMarks removedStorage = new StorageMarks();
-    private int workRadius;
+    private WorkRange workRange = WorkRange.THREE;
+    // 保存过的自定义方块半径在玩家首次选择区块大小前仍是额外限制。
+    private int workRadius = legacyMachineRadius();
     private final StorageMarks machineWhitelist = new StorageMarks();
     private final StorageMarks machineBlacklist = new StorageMarks();
 
@@ -158,7 +160,8 @@ public final class StorageAccessConfig {
         workAreas.clear();
         removedMachines.clear();
         removedStorage.clear();
-        workRadius = 0;
+        workRange = WorkRange.THREE;
+        workRadius = legacyMachineRadius();
         machineMode = MachineMode.LINKED;
         bindings.clear();
         portOwners.clear();
@@ -291,6 +294,13 @@ public final class StorageAccessConfig {
         return partner == null || withinArea(partner, AreaScope.STORAGE);
     }
 
+    synchronized boolean inDesignatedStorageArea(BlockPos3 pos) {
+        for (WorkArea area : workAreas) {
+            if (area.enabled && area.scope != AreaScope.MACHINES && area.region.contains(pos)) return true;
+        }
+        return false;
+    }
+
     public synchronized Map<BlockPos3, MultiblockBinding> bindings() { return Map.copyOf(bindings); }
     public synchronized MultiblockBinding binding(BlockPos3 controller) { return bindings.get(controller); }
 
@@ -411,12 +421,6 @@ public final class StorageAccessConfig {
         return machineWhitelist.contains(pos) ? MachineRule.WHITELIST : MachineRule.DEFAULT;
     }
 
-    /** 显式机器白名单可扩展发现范围，实际使用仍须通过 stationAccess。 */
-    synchronized boolean scanMachineAt(BlockPos3 pos, double distanceSq, int radiusSq) {
-        return distanceSq <= radiusSq || machineWhitelist.contains(pos)
-                || (machineMode == MachineMode.LINKED && !whitelistRespectsRange && whitelist.contains(pos));
-    }
-
     public synchronized boolean hasMachineWhitelist() {
         return !machineWhitelist.isEmpty();
     }
@@ -517,6 +521,41 @@ public final class StorageAccessConfig {
         if (rule == MachineRule.WHITELIST) machineWhitelist.blocks.add(pos);
         if (rule == MachineRule.BLACKLIST) machineBlacklist.blocks.add(pos);
         saveCurrent();
+    }
+
+    public synchronized WorkRange workRange() {
+        return workRange;
+    }
+
+    private static int legacyMachineRadius() {
+        return RtsConfig.stationScanRadius == RtsConfig.DEFAULT_SCAN_RADIUS ? 0 : RtsConfig.stationScanRadius;
+    }
+
+    public synchronized void setWorkRange(WorkRange range) {
+        ensureLoadedCurrent();
+        workRange = java.util.Objects.requireNonNull(range);
+        workRadius = 0;
+        storageScanRadius = RtsConfig.DEFAULT_SCAN_RADIUS;
+        saveCurrent();
+    }
+
+    public synchronized boolean inMachineRange(BlockPos3 pos, BlockPos3 feet) {
+        return workRange.contains(feet, pos) && (workRadius <= 0 || isWithinStorageRange(pos, feet, workRadius, 0));
+    }
+
+    /** 自动盘点只遍历本次扫描的区块。旧存档对指定远端容器的单独授权不扩张扫描范围。 */
+    public synchronized boolean inStorageRange(BlockPos3 pos, BlockPos3 center) {
+        if (WorldStation.isZeroWalkVirtualStorage(pos)) return true;
+        BlockPos3 partner = chestPartners.get(pos);
+        return workRange.contains(center, pos) && (partner == null || workRange.contains(center, partner));
+    }
+
+    /** 派工前核对整条路线，防止投完原料才发现收货端在范围外。已派工的回收和端口保护独立于玩家走位。 */
+    synchronized boolean inLineRange(ProductionLine line, BlockPos3 center) {
+        if (center == null) return true;
+        for (var input : line.inputPorts) if (!inStorageRange(input.pos, center)) return false;
+        for (var output : line.outputPorts) if (!inStorageRange(output.pos, center)) return false;
+        return true;
     }
 
     public synchronized int stationRadius() {
@@ -1000,8 +1039,10 @@ public final class StorageAccessConfig {
         }
         boolean listed = whitelist.contains(pos);
         boolean hasWhite = !whitelist.isEmpty() || whitelistCovered;
-        if (evaluateStorageAccess(pos, feet, storageScanRadius, storageScanVerticalRadius, filterMode,
-                listed, false, hasWhite, whitelistRespectsRange, hybridIncludeInRange,
+        boolean legacyLimit = workRadius > 0 || storageScanRadius != RtsConfig.DEFAULT_SCAN_RADIUS || storageScanVerticalRadius > 0;
+        boolean inRange = inStorageRange(pos, feet)
+                && (!legacyLimit || isWithinStorageRange(pos, feet, storageScanRadius, storageScanVerticalRadius));
+        if (storagePolicyAllows(pos, inRange, filterMode, listed, false, hasWhite, whitelistRespectsRange, hybridIncludeInRange,
                 allowAe2WirelessInWhitelistMode)) return Access.ALLOWED;
         if (WorldStation.AE2_WIRELESS_POS.equals(pos)) return Access.WIRELESS_DISABLED;
         boolean needsMark = filterMode == StorageFilterMode.WHITELIST
@@ -1037,6 +1078,15 @@ public final class StorageAccessConfig {
                                                 boolean whitelistRespectsRange,
                                                 boolean hybridIncludeInRange,
                                                 boolean allowAe2WirelessInWhitelistMode) {
+        return storagePolicyAllows(pos, isWithinStorageRange(pos, playerFeet, radius, verticalRadius), mode,
+                isWhitelisted, isBlacklisted, hasAnyWhitelistEntries, whitelistRespectsRange, hybridIncludeInRange,
+                allowAe2WirelessInWhitelistMode);
+    }
+
+    private static boolean storagePolicyAllows(BlockPos3 pos, boolean withinRange, StorageFilterMode mode,
+                                                boolean isWhitelisted, boolean isBlacklisted, boolean hasAnyWhitelistEntries,
+                                                boolean whitelistRespectsRange, boolean hybridIncludeInRange,
+                                                boolean allowAe2WirelessInWhitelistMode) {
         if (pos == null) return false;
         StorageFilterMode m = mode != null ? mode : StorageFilterMode.BLACKLIST;
 
@@ -1048,7 +1098,6 @@ public final class StorageAccessConfig {
             return true;
         }
 
-        boolean withinRange = isWithinStorageRange(pos, playerFeet, radius, verticalRadius);
         switch (m) {
             case BLACKLIST:
                 return withinRange && !isBlacklisted;
@@ -1078,7 +1127,7 @@ public final class StorageAccessConfig {
     private Access machineAccess(BlockPos3 pos, BlockPos3 feet) {
         Access veto = machineVeto(pos);
         if (veto != Access.ALLOWED) return veto;
-        if (workRadius > 0 && !isWithinStorageRange(pos, feet, workRadius, 0)) return Access.OUT_OF_RANGE;
+        if (!inMachineRange(pos, feet)) return Access.OUT_OF_RANGE;
         if (machineWhitelist.contains(pos)) return Access.ALLOWED;
         if (machineMode == MachineMode.WHITELIST) return Access.NOT_LISTED;
         if (machineMode == MachineMode.BLACKLIST) return Access.ALLOWED;
@@ -1153,7 +1202,8 @@ public final class StorageAccessConfig {
         if (st.type == StationType.PRODUCTION_LINE) {
             for (ProductionLine line : ProductionLineStore.get().getAllLines()) {
                 if (line.virtualStationMachineId().equals(st.machineId) && line.getAnchorPos().equals(st.pos)) {
-                    return isLinePermitted(line) ? Access.ALLOWED : Access.LINE;
+                    if (!isLinePermitted(line)) return Access.LINE;
+                    return inLineRange(line, feet) ? Access.ALLOWED : Access.OUT_OF_RANGE;
                 }
             }
             return Access.LINE;
@@ -1170,6 +1220,7 @@ public final class StorageAccessConfig {
         if (isolatedTestFile == null) {
             ProductionLine proxy = ProductionLineStore.get().findSingleMachineProxy(st.pos);
             if (proxy != null && !isLinePermitted(proxy)) return Access.LINE;
+            if (proxy != null && !inLineRange(proxy, feet)) return Access.OUT_OF_RANGE;
         }
         if (st.telemetryPos != null && !st.pos.equals(st.telemetryPos)
                 && machineVeto(st.telemetryPos) != Access.ALLOWED) return Access.ATTACHMENT;
@@ -1232,6 +1283,7 @@ public final class StorageAccessConfig {
 
     public synchronized String getStatusSummary() {
         return "mode=" + filterMode
+                + ", workChunks=" + workRange.dimensions()
                 + ", radius=" + storageScanRadius
                 + ", vRadius=" + storageScanVerticalRadius
                 + ", wlRespectRange=" + whitelistRespectsRange
@@ -1278,6 +1330,7 @@ public final class StorageAccessConfig {
         Properties p = new Properties();
         saveMarks(p, "removedMachines", "removedMachines", removedMachines);
         saveMarks(p, "removedStorage", "removedStorage", removedStorage);
+        p.setProperty("workChunks", Integer.toString(workRange.side));
         if (workRadius > 0) p.setProperty("workRadius", Integer.toString(workRadius));
         p.setProperty("mode", filterMode.name());
         p.setProperty("machineMode", machineMode.name());
@@ -1316,7 +1369,9 @@ public final class StorageAccessConfig {
             p.load(r);
             bindings.clear();
             portOwners.clear();
-            workRadius = Math.max(0, Math.min(256, parseInt(p.getProperty("workRadius"), 0)));
+            workRange = WorkRange.fromSaved(parseInt(p.getProperty("workChunks"), 3));
+            int fallbackRadius = p.containsKey("workChunks") ? 0 : legacyMachineRadius();
+            workRadius = Math.max(0, Math.min(256, parseInt(p.getProperty("workRadius"), fallbackRadius)));
             loadMarks(p, "removedMachines", "removedMachines", removedMachines, "Machines");
             loadMarks(p, "removedStorage", "removedStorage", removedStorage, "Storage");
             filterMode = StorageFilterMode.fromString(p.getProperty("mode", RtsConfig.defaultStorageFilterMode));

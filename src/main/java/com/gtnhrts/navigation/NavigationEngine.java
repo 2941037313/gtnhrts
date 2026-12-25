@@ -449,9 +449,13 @@ public final class NavigationEngine {
             }
         }
 
-        // 推力式背包在等待空中路线时仍会下落；只在掉高度时补推力。
-        if (exec == null && state == State.CALCULATING && flightRoute && !input.walkOnly()) {
-            input.setInput(InputOverrideHandler.Input.JUMP, !mc.thePlayer.capabilities.isFlying && mc.thePlayer.motionY < 0);
+        if (state == State.CALCULATING && !input.walkOnly()) {
+            if (flightRoute) {
+                // 推力式背包在等待空中路线时只在掉高度时补推力。
+                input.setInput(InputOverrideHandler.Input.JUMP, !mc.thePlayer.capabilities.isFlying && mc.thePlayer.motionY < 0);
+            } else {
+                input.setSwimming(InputOverrideHandler.swimming(mc.thePlayer, feet));
+            }
         }
         applyMotion(mc);
     }
@@ -529,7 +533,8 @@ public final class NavigationEngine {
         state = State.CALCULATING;
 
         long primaryMs = RtsConfig.pathPrimaryTimeoutMs;
-        long failMs = RtsConfig.pathFailureTimeoutMs;
+        // 盘点的候选已经全部加载。首轮搜索没有完整的开箱路线就继续检查下一个容器。
+        long failMs = goal.requiresCompletePath() ? Math.min(500, RtsConfig.pathFailureTimeoutMs) : RtsConfig.pathFailureTimeoutMs;
 
         Map<Long, Map<Long, Double>> blockedStepCosts = recovery.snapshot(clientTick);
         executor.execute(() -> {

@@ -1,0 +1,41 @@
+package com.gtnhrts.production.execution.actions;
+
+import com.gtnhrts.production.execution.gui.GuiClickDriver;
+import net.minecraft.inventory.Container;
+import net.minecraft.inventory.Slot;
+
+/** Bounded output collection. An output-only slot cannot accept split leftovers. */
+final class OutputPickup {
+    private OutputPickup() {}
+
+    static int amount(Slot source, Slot destination, int quota) {
+        var stack = source.getStack();
+        if (stack == null || quota <= 0 || destination == null || !destination.isItemValid(stack)) return 0;
+        var existing = destination.getStack();
+        if (existing != null && MachineTransfer.count(existing, stack) == 0) return 0;
+        int room = Math.min(destination.getSlotStackLimit(), stack.getMaxStackSize())
+                - (existing == null ? 0 : existing.stackSize);
+        int amount = Math.min(Math.min(quota, stack.stackSize), room);
+        if (amount <= 0) return 0;
+        if (amount == stack.stackSize || source.isItemValid(stack)) return amount;
+        int half = (stack.stackSize + 1) / 2;
+        return half <= amount ? half : 0;
+    }
+
+    static void enqueue(GuiClickDriver clicks, Container window, Slot source, Slot destination, int amount,
+                        boolean shiftWhole) {
+        if (amount <= 0 || amount(source, destination, amount) != amount
+                || window.getSlot(source.slotNumber) != source || window.getSlot(destination.slotNumber) != destination)
+            throw new com.gtnhrts.production.execution.gui.ClickReceipts.Hold("取货槽位或可用数量已变化");
+        var stack = source.getStack();
+        if (shiftWhole && amount == stack.stackSize) {
+            clicks.enqueueShiftClick(window, source.slotNumber);
+        } else if (amount < stack.stackSize && !source.isItemValid(stack)) {
+            // Vanilla right-click with an empty cursor takes ceil(n/2) without reinserting anything.
+            clicks.enqueueRightClick(window, source.slotNumber);
+            clicks.enqueueLeftClick(window, destination.slotNumber);
+        } else {
+            clicks.enqueueMoveExact(window, source, destination, amount);
+        }
+    }
+}

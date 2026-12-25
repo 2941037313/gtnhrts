@@ -12,6 +12,7 @@ import com.gtnhrts.world.BlockPos3;
 import cpw.mods.fml.common.eventhandler.EventPriority;
 import cpw.mods.fml.common.eventhandler.SubscribeEvent;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.GuiScreen;
 import net.minecraft.client.gui.inventory.GuiContainer;
 import net.minecraft.inventory.Container;
 import net.minecraft.network.play.client.C08PacketPlayerBlockPlacement;
@@ -40,6 +41,7 @@ import java.util.WeakHashMap;
 public final class HeadlessContainerHelper {
     private static final HeadlessContainerHelper INSTANCE = new HeadlessContainerHelper();
     private static final long AUTO_OPEN_CORRELATION_MS = 2500L;
+    public static final int MACHINE_OPEN_TICKS = 100;
 
     /** 可无头测试的纯策略逻辑：用于在停止/取消后拦截迟到的自动化开窗事件。 */
     public static final class LatePopupPolicy {
@@ -88,6 +90,36 @@ public final class HeadlessContainerHelper {
     private static GuiContainer activeHeadlessGui;
     private static GuiContainer handoff;
     private static Object handoffPlayer;
+    private record InventoryRequest(Object player, Object world, GuiScreen previous, GuiScreen inventory) {}
+    private static InventoryRequest inventoryRequest;
+
+    /** GuiInventory.initGui replaces openContainer with window zero. Let the current
+     * transfer close its own server window first, then yield normally to the player. */
+    private static boolean inventoryBusy(Minecraft mc) {
+        return TaskManager.get().isContainerAutomationActive() && !isPlayerOwnedWindow(mc)
+                && (activeHeadlessGui != null || awaitingAutoOpen(System.currentTimeMillis())
+                || ClickReceipts.live().unsettled() || mc.thePlayer.inventory.getItemStack() != null);
+    }
+
+    static void tickInventoryRequest(Minecraft mc) {
+        var request = inventoryRequest;
+        if (request == null) return;
+        if (mc == null || mc.thePlayer != request.player || mc.theWorld != request.world
+                || mc.currentScreen != request.previous || handoff != null || isPlayerOwnedWindow(mc)) {
+            inventoryRequest = null;
+            return;
+        }
+        if (inventoryBusy(mc)) return;
+        inventoryRequest = null;
+        if (!isServerContainerOpen(mc) && mc.thePlayer.inventory.getItemStack() == null)
+            mc.displayGuiScreen(request.inventory);
+    }
+
+    /** Called around the vanilla GuiContainer.initGui assignment on opening/resizing an RTS screen. */
+    public static void restoreAfterRtsInit(Minecraft mc, Container previous, Container dummy) {
+        if (previous != null && activeHeadlessGui != null && previous == activeHeadlessGui.inventorySlots
+                && mc.thePlayer.openContainer == dummy) mc.thePlayer.openContainer = previous;
+    }
 
     /** Do not close a server window with an unsettled cursor. Show the same GUI instance,
      * without sending another right-click. Never replace a foreground GUI chosen by the player. */
@@ -153,7 +185,7 @@ public final class HeadlessContainerHelper {
     public static void markAutoContainerOpenRequested() {
         exactAutoOpen = null;
         suppressUnintendedAutoGuiUntilMs = 0L;
-        autoOpenCorrelationMs = AUTO_OPEN_CORRELATION_MS;
+        autoOpenCorrelationMs = LatePopupPolicy.storageBudgetMs(MACHINE_OPEN_TICKS);
         lastAutoOpenRequestMs = System.currentTimeMillis();
     }
 
@@ -191,7 +223,8 @@ public final class HeadlessContainerHelper {
 
     public static void beginPlayerUse(Minecraft mc) {
         markManualContainerOpenRequested();
-        inspectingPlayerUse = TaskManager.get().manualInspection() && !isServerContainerOpen(mc);
+        inspectingPlayerUse = !isServerContainerOpen(mc);
+        ManualDelivery.live().requested(null);
         if (inspectingPlayerUse) TaskManager.get().inspectionClick(mc, null);
     }
 
@@ -201,12 +234,16 @@ public final class HeadlessContainerHelper {
     public static void observePlayerUse(Object connection, C08PacketPlayerBlockPlacement use) {
         if (!inspectingPlayerUse || use.func_149568_f() == 255) return;
         Minecraft mc = Minecraft.getMinecraft();
-        if (mc != null && connection == mc.getNetHandler()) TaskManager.get().inspectionClick(mc,
-                new BlockPos3(use.func_149576_c(), use.func_149571_d(), use.func_149570_e()));
+        if (mc != null && connection == mc.getNetHandler()) {
+            var pos = new BlockPos3(use.func_149576_c(), use.func_149571_d(), use.func_149570_e());
+            TaskManager.get().inspectionClick(mc, pos);
+            ManualDelivery.live().requested(pos);
+        }
     }
 
     /** 玩家实际使用方块/物品后，优先等待其服务端窗口；没有窗口的右键会自然超时。 */
     public static void markManualContainerOpenRequested() {
+        inventoryRequest = null;
         exactAutoOpen = null;
         lastAutoOpenRequestMs = 0L;
         suppressLateAutoContainerUntilMs = 0L;
@@ -251,6 +288,19 @@ public final class HeadlessContainerHelper {
         // 背包使用 windowId=0。玩家整理背包时，不能给同一个玩家再挂载机器或 AE2 窗口。
         return (mc != null && isPersonalInventoryScreen(mc.currentScreen)) || isPlayerOwnedWindow(mc)
                 || LatePopupPolicy.isSuppressionActive(manualOpenUntilMs, System.currentTimeMillis());
+    }
+
+    /** Between completed steps only. A manual window, its cursor and any in-flight
+     * click belong to their current owner until the normal handoff completes. */
+    public static boolean readyForResupply(Minecraft mc) {
+        if (mc == null || mc.thePlayer == null || shouldYieldContainerActions(mc)
+                || ClickReceipts.live().unsettled() || handoff != null) return false;
+        if (mc.thePlayer.inventory.getItemStack() != null)
+            throw new ClickReceipts.Hold("上一笔操作仍有光标物品，请核对后继续");
+        if (!isServerContainerOpen(mc)) return true;
+        if (activeHeadlessGui != null && activeHeadlessGui.inventorySlots == mc.thePlayer.openContainer)
+            closeServerContainerSafely(mc);
+        return false;
     }
 
     /**
@@ -630,7 +680,7 @@ public final class HeadlessContainerHelper {
 
     /**
      * 当用户主动关闭 {@link BuilderScreen} 本身（例如按下 Esc）时调用，
-     * 确保 RTS 自动化期间在后台打开的任何无头服务端容器都在服务端同步关闭。
+     * 公共自动化动作自己管理后台窗口，退出宿主不能关闭仍在使用的服务器容器。
      */
     public static void onBuilderScreenClosed(Minecraft mc) {
         if (mc == null || mc.thePlayer == null) {
@@ -640,6 +690,8 @@ public final class HeadlessContainerHelper {
             return;
         }
         tickDeferredCleanup(mc);
+        if (activeHeadlessGui != null && activeHeadlessGui.inventorySlots == mc.thePlayer.openContainer
+                && TaskManager.get().isContainerAutomationActive()) return;
         if (isPlayerOwnedWindow(mc) || preserveWindow(mc)) return;
         Container open = mc.thePlayer.openContainer;
         if (activeHeadlessGui != null && open == activeHeadlessGui.inventorySlots
@@ -687,8 +739,21 @@ public final class HeadlessContainerHelper {
         Minecraft mc = Minecraft.getMinecraft();
         if (mc == null || mc.thePlayer == null) return;
 
-        // 若用户在挂载了隐藏服务端容器的状态下离开无头宿主界面，
-        // 在返回主世界或切换到非容器界面时干净地关闭隐藏服务端容器。
+        if (event.gui instanceof net.minecraft.client.gui.inventory.GuiInventory
+                || event.gui instanceof net.minecraft.client.gui.inventory.GuiContainerCreative) {
+            // Creative inventory already assigned its local container in the constructor.
+            if (event.gui instanceof net.minecraft.client.gui.inventory.GuiContainerCreative creative
+                    && activeHeadlessGui != null && mc.thePlayer.openContainer == creative.inventorySlots)
+                mc.thePlayer.openContainer = activeHeadlessGui.inventorySlots;
+            if (inventoryBusy(mc)) {
+                inventoryRequest = new InventoryRequest(mc.thePlayer, mc.theWorld, mc.currentScreen, event.gui);
+                event.setCanceled(true);
+                TaskManager.get().setNotice(com.gtnhrts.client.RtsI18n.zhEn("本次操作完成后打开背包",
+                        "Opening inventory after the current transfer"));
+                return;
+            }
+        }
+        // Returning to the world must not tear down an active transfer.
         if (isHeadlessHostScreen(mc) && activeHeadlessGui != null && event.gui != mc.currentScreen
                 && (event.gui == null
                 || !(event.gui instanceof GuiContainer)
@@ -749,7 +814,7 @@ public final class HeadlessContainerHelper {
                 requested = false;
             }
         }
-        boolean backgroundAction = TaskManager.get().isProductionControlActive() || TaskManager.get().isBlueprintConfigActive();
+        boolean backgroundAction = TaskManager.get().isContainerAutomationActive();
         if (LatePopupPolicy.isPlayerOpen(manual,
                 autoActive, backgroundAction, requested, late)) {
             // GuiOpenEvent 到达时 windowId 可能尚未写入，按 Container 对象记录归属。

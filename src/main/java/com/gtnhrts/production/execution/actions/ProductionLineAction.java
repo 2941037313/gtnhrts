@@ -145,7 +145,6 @@ public final class ProductionLineAction implements IExecutionStep {
     private boolean didTopUpThisVisit;
     private int feedSettleTicks;
     private PendingMove pendingMove;
-    private PortClickReceipt receipt;
     private int transportWait;
 
     /** 输出端口收获访问队列。 */
@@ -204,7 +203,7 @@ public final class ProductionLineAction implements IExecutionStep {
 
     public boolean hasPendingTransfer() {
         return tankFeed != null && tankFeed.pendingLineClick() || tankHarvest != null && tankHarvest.hasPendingTransfer()
-                || pendingMove != null || receipt != null || drawerPickup != null || ae2LastInvCount >= 0
+                || pendingMove != null || drawerPickup != null || ae2LastInvCount >= 0
                 || activeAe2Pick != null && activeAe2Pick.pendingTransfer() || clicker.hasQueuedOps();
     }
 
@@ -458,7 +457,7 @@ public final class ProductionLineAction implements IExecutionStep {
                         return Status.RUNNING;
                     }
                     if (!src.canTakeStack(mc.thePlayer)) continue;
-                    beginMove(mc, open, te, key, st, actualMove, perCellMb, slots.playerSlots, null);
+                    beginMove(mc, open, te, key, st, actualMove, perCellMb, slots.playerSlots, dstSlots);
                     clicker.enqueueMoveExact(open, src, dst, actualMove);
                     dispatchPortClick(mc, open);
                     movedAny = true;
@@ -997,9 +996,10 @@ public final class ProductionLineAction implements IExecutionStep {
                         } else {
                             takeItems = Math.min(Math.min(st.stackSize, dstSpace), clampedNeed);
                         }
+                        takeItems = OutputPickup.amount(s, dst, takeItems);
                         if (takeItems <= 0) continue;
                         beginMove(mc, open, te, target, st, takeItems, perCellMb, srcSlots, slots.playerSlots);
-                        clicker.enqueueMoveExact(open, s, dst, takeItems);
+                        OutputPickup.enqueue(clicker, open, s, dst, takeItems, false);
                         dispatchPortClick(mc, open);
                         tookAny = true;
                         harvestSettleTicks = 0;
@@ -1157,15 +1157,15 @@ public final class ProductionLineAction implements IExecutionStep {
             ItemKey key = entry.getKey();
             if (!key.isFluid()) throw new ClickReceipts.Hold("储罐只接受流体 @" + activePortPos);
             var keep = new LinkedHashMap<>(reserved);
-            ItemStack best = null;
+            FluidDisposeAction.TankFeed best = null;
             int size = 0;
+            boolean gtTank = UnifiedStorageBridge.isGtDigitalTank(tile);
             for (var stack : ProductionInventory.slots(mc.thePlayer.inventory.mainInventory)) {
-                if (ProductionInventory.availableInStack(stack, keep) <= 0 || !ItemKeyAdapter.canSupplyMachineFluid(stack)
-                        || !ItemKeyAdapter.isPartialFluidContainer(stack)) continue;
-                // 世界右键只使用已验证的通用单元，不能把可放置的储罐物品当成注液工具。
-                var held = UnifiedStorageBridge.isGtDigitalTank(tile)
-                        ? ItemKeyAdapter.getContainedFluid(stack) : FluidDisposeAction.filledUniversalCell(stack);
-                if (held == null || held.getFluid() == null || held.amount <= size || held.amount > entry.getValue()
+                if (ProductionInventory.availableInStack(stack, keep) <= 0) continue;
+                var candidate = FluidDisposeAction.TankFeed.select(stack, gtTank, entry.getValue());
+                if (candidate == null) continue;
+                var held = candidate.fluid();
+                if (held.amount <= size
                         || !key.getFluidName().equalsIgnoreCase(held.getFluid().getName())) continue;
                 if (!UnifiedStorageBridge.canReturnFluid(tile, held, true)) {
                     sawFullInputPort = true;
@@ -1173,7 +1173,7 @@ public final class ProductionLineAction implements IExecutionStep {
                     run.fullInput(key, activePortPos);
                     continue;
                 }
-                best = stack;
+                best = candidate;
                 size = held.amount;
             }
             if (best == null) {
@@ -1568,16 +1568,16 @@ public final class ProductionLineAction implements IExecutionStep {
 
     private int confirmMove(Minecraft mc, Container open, boolean feeding) {
         var slots = ContainerSlotAdapter.inspect(open, null, transferHost);
-        var output = slots.storageSlots.isEmpty() ? slots.machineOutputSlots : slots.storageSlots;
-        // 投料可能立刻被管道吸走，必须看到原物品从玩家槽扣除和完整的点击回执。收货核对双方。
-        int moved = balance.moved(open, transferHost, feeding ? slots.playerSlots : output,
-                feeding ? null : slots.playerSlots, false);
-        int units = pendingMove.confirmed(countPlayerUnits(mc, pendingMove.key()), moved, pendingUnit, feeding);
+        var port = !slots.storageSlots.isEmpty() ? slots.storageSlots
+                : feeding ? slots.machineInputSlots : slots.machineOutputSlots;
+        int moved = balance.moved(open, transferHost, feeding ? slots.playerSlots : port,
+                feeding ? port : slots.playerSlots, false);
+        int units = pendingMove.confirmed(countPlayerUnits(mc, pendingMove.key()), moved, pendingUnit, feeding,
+                balance.verified());
         if (units <= 0) {
             if (++settleWait < 40) return 0;
             throw new ClickReceipts.Hold("产线转移数量未能核对，已停止重试 @" + activePortPos);
         }
-        clearReceipt();
         balance = null;
         return units;
     }
@@ -1589,20 +1589,6 @@ public final class ProductionLineAction implements IExecutionStep {
                 || transferHost != mc.theWorld.getTileEntity(activePortPos.x, activePortPos.y, activePortPos.z)
                 || HeadlessContainerHelper.isPlayerOwnedWindow(mc)))
             throw new ClickReceipts.Hold("产线操作过程中端口或窗口已变化 @" + activePortPos);
-        if (receipt != null && receipt.rejected()) {
-            clicker.clear();
-            throw new ClickReceipts.Hold("产线转移被拒绝，请核对光标和两端物料 @" + activePortPos);
-        }
-
-        // 同一组搬运中，前一次点击有可能因漏斗改变槽位而被拒绝。等回执再继续分堆。
-        if (receipt != null && receipt.waiting()) {
-            if (++transportWait >= 200) {
-                failureReason = RtsI18n.zhEn("未收到服务器的物品转移确认，请核对箱子和背包 · ",
-                        "Transfer unconfirmed. Check chest and inventory · ") + activePortPos;
-                clearReceipt();
-            }
-            return false;
-        }
         if (pendingMove != null && phase == Phase.HARVEST_TAKE_ITEMS && clicker.isIdle()
                 && mc.thePlayer.inventory.getItemStack() != null) {
             // 服务器拒绝拿取时，整个源堆仍可能留在光标上，其中包含开工前就有的旧货。
@@ -1626,21 +1612,14 @@ public final class ProductionLineAction implements IExecutionStep {
         }
         if (pendingMove == null) return true;
         if (++transportWait < 3) return false;
-        if (receipt == null || !receipt.accepted()) throw new ClickReceipts.Hold("产线转移缺少回执 @" + activePortPos);
+        if (!balance.settled()) throw new ClickReceipts.Hold("产线转移缺少回执 @" + activePortPos);
         return true;
     }
 
     private void dispatchPortClick(Minecraft mc, Container open) {
         transportWait = 0;
-        if (receipt == null) receipt = PortClickReceipt.begin(mc.getNetHandler(), open.windowId);
-        receipt.capture(() -> clicker.tick(mc));
-    }
-
-    private void clearReceipt() {
-        if (receipt != null) {
-            receipt.clear();
-            receipt = null;
-        }
+        // Use the same S32/S30/cursor barrier as other inventory actions before each split.
+        balance.dispatch(mc, clicker, phase != Phase.HARVEST_TAKE_ITEMS);
     }
 
     private void confirmFeed(int delivered) {
@@ -1701,7 +1680,6 @@ public final class ProductionLineAction implements IExecutionStep {
     @Override
     public void cancel(Minecraft mc) {
         if (furnaceCheck != null) furnaceCheck.cancel(mc);
-        clearReceipt();
         if (tankFeed != null) tankFeed.cancel(mc);
         if (tankHarvest != null) tankHarvest.cancel(mc);
         if (checkingOutputs) {

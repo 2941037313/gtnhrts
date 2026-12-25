@@ -69,6 +69,39 @@ class DirectFluidInputTest {
         return new ActiveMachineRun(new PlannedStage(0, recipe, machine, 1, 1, Map.of(key, 18), List.of()), 0);
     }
 
+    @Test void gtTankAcceptsRegisteredFullCellsOnlyWhenTheWholeAmountAndReturnAreKnown() {
+        var water = fluid(1000);
+        var fixed = new Cell() {
+            @Override public int getCapacity(ItemStack s) { return 0; }
+            @Override public FluidStack getFluid(ItemStack s) { return water; }
+        };
+        var full = new ItemStack(fixed, 5, 30013);
+        var empty = new ItemStack(new Cell());
+        java.util.function.Function<ItemStack, ItemStack> drain = one -> {
+            assertNotSame(full, one);
+            assertEquals(1, one.stackSize);
+            return empty;
+        };
+        assertNull(FluidDisposeAction.TankFeed.select(full, true, 1000, one -> null));
+        var accepted = FluidDisposeAction.TankFeed.select(full, true, 1000, drain);
+        assertSame(water, accepted.fluid());
+        assertSame(empty, accepted.fixedReturn());
+        assertNull(FluidDisposeAction.TankFeed.select(full, true, 999, drain));
+        assertNull(FluidDisposeAction.TankFeed.select(full, false, 1000, drain));
+        assertEquals(5, full.stackSize);
+        empty.stackSize = 2;
+        assertNull(FluidDisposeAction.TankFeed.select(full, true, 1000, drain));
+    }
+
+    @Test void anExternalTankCannotPromiseToReturnAnOverfillLikeADirectMachine() {
+        var cell = new Cell();
+        var held = new ItemStack(cell);
+        cell.fill(held, fluid(30), true);
+        assertNull(FluidDisposeAction.TankFeed.select(held, true, 18));
+        assertEquals(30, FluidDisposeAction.TankFeed.select(held, true, 30).fluid().amount);
+        assertEquals(30, cell.getFluid(held).amount);
+    }
+
     @Test void bothMachineAndExternalFeedPreserveSolidCellReservations() {
         var player = new InventoryPlayer(null);
         var window = new ContainerChest(player, new InventoryBasic("chest", false, 27));
@@ -93,6 +126,27 @@ class DirectFluidInputTest {
         assertNull(LinePortInventory.fluidFeed(slots.playerSlots, water, 90, Map.of(reserved, 3)));
         assertEquals(3, stack.stackSize);
         assertEquals(30, cell.getFluid(stack).amount);
+    }
+
+    @Test void extraFluidInAHatchOnlyAllowsContainersWhoseActualFillFitsTheRun() {
+        var player = new InventoryPlayer(null);
+        var window = new ContainerChest(player, new InventoryBasic("chest", false, 27));
+        var full = new ItemStack(new Cell());
+        var small = new ItemStack(new Cell() {
+            @Override public int getCapacity(ItemStack s) { return 250; }
+        });
+        player.setInventorySlotContents(9, full);
+        var slots = ContainerSlotAdapter.inspect(window, null, null);
+        assertNull(FluidGuiHelper.findDrainContainer(slots, fluid(3000), Map.of(), null, false, 250));
+        player.setInventorySlotContents(10, small);
+        var fit = FluidGuiHelper.findDrainContainer(slots, fluid(3000), Map.of(), null, false, 250);
+        assertNotNull(fit);
+        assertEquals(250, fit.unitMb());
+        assertSame(small, fit.source().getStack());
+        assertNull(FluidGuiHelper.findDrainContainer(slots, fluid(3000), Map.of(), null, false, 249));
+        assertEquals(125, FluidGuiHelper.findDrainContainer(slots, fluid(125), Map.of(), null, false, 125).unitMb());
+        assertFalse(full.hasTagCompound());
+        assertFalse(small.hasTagCompound());
     }
 
     @Test void exactCarrierWinsAndAnExistingInputBalancePreventsOverfill() {

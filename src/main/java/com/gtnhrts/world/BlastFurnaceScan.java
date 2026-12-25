@@ -27,7 +27,7 @@ public final class BlastFurnaceScan {
                 case NONE -> Boolean.TRUE.equals(formed) ? zhEn("已成型", "Formed")
                         : zhEn("炉体完整，成型状态未同步，投料前核对", "Frame complete. Verify controller before loading");
                 case UNFORMED -> zhEn("控制器报告未成型，请查看控制器里的结构错误", "Controller reports an incomplete structure");
-                case OUT_OF_RANGE -> zhEn("控制器超出扫描半径，请靠近后重新识别", "Controller outside scan range. Move closer");
+                case OUT_OF_RANGE -> zhEn("控制器超出工作范围，请靠近后重新识别", "Controller outside work area. Move closer");
                 case UNLOADED -> zhEn("炉体所在区块未加载，请靠近后重新识别", "Chunk unloaded. Move closer and retry");
                 case UNSYNCED -> zhEn("机器信息未同步，请打开控制器后重新识别", "Machine data pending. Open the controller and retry");
                 case FACING -> zhEn("控制器朝向未同步", "Waiting for controller orientation");

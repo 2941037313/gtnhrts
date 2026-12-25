@@ -207,6 +207,21 @@ public final class PathExecutor {
         double horizSpeed = Math.hypot(player.motionX, player.motionZ);
         boolean highSpeedMode = mob.hasHighSpeed || horizSpeed > 0.36;
         double feetY = player.boundingBox.minY;
+        // 每刻清键后先恢复游泳输入，换节点、上岸和等待开门时也不能断一刻。
+        boolean swimming = InputOverrideHandler.swimming(player, feet);
+        input.setSwimming(swimming);
+        // 等待异步路线时可能已浮过多个节点，不能再往下追旧水层。
+        while (index < path.moves.size() && path.moves.get(index) == MoveType.SWIM_UP
+                && feet.y >= path.positions.get(index + 1).y
+                && feet.x == path.positions.get(index + 1).x && feet.z == path.positions.get(index + 1).z) {
+            index++;
+            ticksOnStep = 0;
+        }
+        if (index >= path.moves.size()) {
+            finished = true;
+            input.clearLookTarget();
+            return;
+        }
         boolean airborne = allowFlight && mob.canFlyOrJetpack && !player.onGround
                 && !player.isInWater() && !player.isOnLadder();
         int flightEnd = index + 1;
@@ -302,8 +317,19 @@ public final class PathExecutor {
             return;
         }
 
+        if (move == MoveType.SWIM_UP) {
+            // 垂直游动无需前进或转头。水被抽走、头顶被封或被水流冲出原列后重新寻路。
+            if (++ticksOnStep > STEP_TIMEOUT_TICKS || !swimming || feet.x != src.x || feet.z != src.z
+                    || mc.theWorld.getBlock(dst.x, dst.y, dst.z).getMaterial() != net.minecraft.block.material.Material.water
+                    || !InputOverrideHandler.isPassableStandSpace(mc.theWorld, dst.x, dst.y + 1, dst.z)) {
+                failed = true;
+            }
+            input.clearLookTarget();
+            return;
+        }
+
         // 第 8 项：每当挖掘或打通隧道时执行瞬时堵岩浆安全检查！
-        if ((allowBreak || RtsConfig.allowPathBreakBlocks)
+        if (allowBreak
                 && LavaSafetyPlugger.tryInstantPlugNearbyLava(mc, input)) {
             ticksOnStep = Math.min(ticksOnStep, 20);
             return;
@@ -400,8 +426,9 @@ public final class PathExecutor {
 
         // Bug #12：当路径需要垫方块时，执行临时搭脚手架 / 垂直垫高 / 搭桥逻辑
         if (scaffoldCooldownTicks > 0) scaffoldCooldownTicks--;
-        boolean mining = MiningManager.get().getMiner().isActive();
-        if (!airborne && !stair && (allowPlace || (!mining && RtsConfig.allowPathPlaceBlocks))
+        if (!airborne && !stair && !swimming
+                && mc.theWorld.getBlock(dst.x, dst.y, dst.z).getMaterial() != net.minecraft.block.material.Material.water
+                && allowPlace
                 && tryExecuteScaffoldPlacement(mc, input, src, dst, move)) {
             return;
         }
@@ -411,8 +438,8 @@ public final class PathExecutor {
             return;
         }
 
-        // 检查是否需要挖掘阻挡物（仅当当前目标或全局允许挖掘方块时生效）
-        if ((stair || allowBreak || (!mining && RtsConfig.allowPathBreakBlocks)) && tryBreakBlocking(mc, input, src, dst, move)) {
+        // 全局默认值已在下达目标时解析，不能覆盖盘点等任务显式禁止破坏地形的要求。
+        if ((stair || allowBreak) && tryBreakBlocking(mc, input, src, dst, move)) {
             breakTicksOnStep++;
             if (breakTicksOnStep < 320) {
                 ticksOnStep = Math.min(ticksOnStep, 20);
@@ -519,12 +546,12 @@ public final class PathExecutor {
         double landingY = InputOverrideHandler.resolveStandSurfaceY(mc.theWorld, dst.x, dst.y, dst.z);
         boolean stairs = mc.theWorld.getBlock(dst.x, dst.y - 1, dst.z) instanceof net.minecraft.block.BlockStairs;
         boolean needAscendJump = dst.y >= src.y && landingY - feetY > 0.1D && !nearFarmland;
-        if (needAscendJump) {
+        if (needAscendJump && !swimming) {
             // 穿戴量子靴/高跳靴进行 1 格上行跳跃时绝不疾跑或开启加速（防止撞天花板！）
             if (mob.hasHighJumpBoots) {
                 input.setInput(Input.SPRINT, false);
             }
-            if (player.isInWater() || player.isOnLadder()) {
+            if (player.isOnLadder()) {
                 input.setInput(Input.JUMP, true);
             } else if (player.onGround && tickNumber >= nextGroundJumpTick
                     && (move.dy != 1 || Math.abs(move.dx * player.motionZ - move.dz * player.motionX) <= 0.1D)
@@ -533,8 +560,6 @@ public final class PathExecutor {
                 input.setInput(Input.JUMP, true);
                 nextGroundJumpTick = tickNumber + 10;
             }
-        } else if (player.isInWater() && feetY < dst.y + 0.2) {
-            input.setInput(Input.JUMP, true);
         }
     }
 

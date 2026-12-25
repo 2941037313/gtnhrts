@@ -479,10 +479,10 @@ class Round2UiPerfAndWidgetsTest {
         assertFalse(storageUiSrc.contains("getStorageContentsSnapshot()"),
                 "StorageUiApi must NEVER deep-clone getStorageContentsSnapshot() on UI render path");
 
-        // 3. 源码级守卫：覆盖工作站注册表 40m 初始扫描与只读库存、UiScaleFrame GL 状态还原以及指挥官界面 Esc/E 键处理
+        // 3. 分帧预热和主动盘点共用区块内的方块扫描，不能只登记带 TileEntity 的机器。
         String stationRegSrc = readUtf8("src/main/java/com/gtnhrts/world/StationRegistry.java");
-        assertTrue(stationRegSrc.contains("Math.min(radius, 40)"),
-                "StationRegistry incremental scan must cover 40m radius for Crafting Tables & Water Sources");
+        assertEquals(2, stationRegSrc.lines().filter(line -> line.contains("scanColumn(world, feet,")).count(),
+                "Both scans must cover crafting tables and water sources in the selected chunks");
         assertTrue(stationRegSrc.contains("getAvailableStockReadOnly("));
         assertTrue(stationRegSrc.contains("StorageAccessConfig.get().getRevision()"));
 

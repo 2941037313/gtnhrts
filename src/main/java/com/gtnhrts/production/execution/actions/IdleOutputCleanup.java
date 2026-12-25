@@ -84,12 +84,17 @@ final class IdleOutputCleanup {
         }
         Slot source = slots.fluidContainerOutSlot;
         for (Slot slot : slots.machineOutputSlots) {
-            if (slot.getHasStack()) { source = slot; break; }
+            if (!slot.getHasStack()) continue;
+            if (finishing && run.surplusOnBus(pos, com.gtnhrts.production.recipe.ItemKeyAdapter.fromStack(slot.getStack()),
+                    slot.getStack().stackSize)) continue;
+            source = slot;
+            break;
         }
         if (source == null || !source.getHasStack()) return Status.DONE;
         ItemStack stack = source.getStack();
         if (finishing) {
             finishingKey = com.gtnhrts.production.recipe.ItemKeyAdapter.fromStack(stack);
+            if (run.surplusOnBus(pos, finishingKey, stack.stackSize)) return Status.DONE;
             if (!run.mayClearRemainder(pos, finishingKey, stack.stackSize))
                 return fail("总线有超出本批配额或来源不明的物品，已保留现场", pos);
         } else if (run.sharedOutputPorts.contains(pos)) {

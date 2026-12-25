@@ -698,16 +698,22 @@ public final class FluidGuiHelper {
 
     public static DrainFit findDrainContainer(ContainerSlotAdapter slots, FluidStack targetFluid,
             Map<ItemKey, Integer> reservedSolidItems, FluidSlotSyncHandler source, boolean preferBulk) {
-        return findDrainContainer(slots, targetFluid, reservedSolidItems, source, preferBulk, false);
+        return findDrainContainer(slots, targetFluid, reservedSolidItems, source, preferBulk, Integer.MAX_VALUE);
+    }
+
+    public static DrainFit findDrainContainer(ContainerSlotAdapter slots, FluidStack targetFluid,
+            Map<ItemKey, Integer> reservedSolidItems, FluidSlotSyncHandler source, boolean preferBulk, int quotaMb) {
+        return findDrainContainer(slots, targetFluid, reservedSolidItems, source, preferBulk, false, quotaMb);
     }
 
     /** Railcraft can only fill one real container at a time. Save fractional containers for the last draw. */
     public static DrainFit findOvenContainer(ContainerSlotAdapter slots, FluidStack fluid, Map<ItemKey, Integer> reserved) {
-        return findDrainContainer(slots, fluid, reserved, null, false, true);
+        return findDrainContainer(slots, fluid, reserved, null, false, true, Integer.MAX_VALUE);
     }
 
     private static DrainFit findDrainContainer(ContainerSlotAdapter slots, FluidStack targetFluid,
-            Map<ItemKey, Integer> reservedSolidItems, FluidSlotSyncHandler source, boolean preferBulk, boolean oven) {
+            Map<ItemKey, Integer> reservedSolidItems, FluidSlotSyncHandler source, boolean preferBulk, boolean oven,
+            int quotaMb) {
         if (slots == null || targetFluid == null || targetFluid.getFluid() == null || targetFluid.amount <= 0) return null;
         java.util.Map<ItemKey, Integer> invTotals = new java.util.LinkedHashMap<>();
         if (reservedSolidItems != null && !reservedSolidItems.isEmpty()) {
@@ -744,7 +750,8 @@ public final class FluidGuiHelper {
                 if (maxUsable <= 0) continue;
             }
             DrainFit fit = drainFit(slots, s, targetFluid, topUp);
-            if (fit.room() == 0) continue;
+            // Simulate the actual tank. A 1 B cell cannot extract just 200 mB from a full hatch.
+            if (fit.room() == 0 || fit.unitMb() > quotaMb) continue;
             if (maxUsable < fit.room()) fit = new DrainFit(s, fit.filled(), fit.unitMb(), maxUsable);
             if (!ItemKeyAdapter.isEmptyFluidContainer(st)) {
                 if (refill == null || fit.unitMb() < refill.unitMb()) refill = fit;

@@ -285,8 +285,8 @@ public final class GuiClickDriver {
         }
         Container activeContainer = swapToPlayerInv ? mc.thePlayer.inventoryContainer : open;
         if (op.owner != activeContainer || (op.checkSlot &&
-                !ItemStack.areItemStacksEqual(op.slotBefore, getSlotStack(activeContainer, op.slotNumber))) || (verifyCursor &&
-                !ItemStack.areItemStacksEqual(expectedCursor, mc.thePlayer.inventory.getItemStack()))) {
+                !ClickPrediction.same(op.slotBefore, getSlotStack(activeContainer, op.slotNumber))) || (verifyCursor &&
+                !ClickPrediction.same(expectedCursor, mc.thePlayer.inventory.getItemStack()))) {
             clear();
             if (ClickReceipts.dispatching()) throw new ClickReceipts.Hold("窗口、来源槽或光标物品已变化，停止剩余点击");
             return false;
@@ -312,11 +312,12 @@ public final class GuiClickDriver {
         }
         try {
             dispatch(mc, op);
-            if (fastBurstEnabled && !firstOpTouchedSensitive && ClickReceipts.live().allowBurst(mc.getNetHandler())) {
+            boolean allowBurst = !firstOpTouchedSensitive && ClickReceipts.live().allowBurst(mc.getNetHandler());
+            if (fastBurstEnabled && allowBurst) {
                 // 对安全的无 NBT / 无耐久可堆叠普通物品启用类似 NEI 的快速摆格连点；
                 // 严禁将带 NBT / 带耐久 / 不可堆叠物品的拾取操作卷入同 tick 突发连点！
                 int burst = 1;
-                while (burst < MAX_FAST_CRAFT_BURST) {
+                while (burst < MAX_FAST_CRAFT_BURST && !ClickReceipts.live().rejected()) {
                     ClickOp next = queue.peekFirst();
                     if (next == null) {
                         break;
@@ -337,10 +338,10 @@ public final class GuiClickDriver {
                     dispatch(mc, next);
                     burst++;
                 }
-            } else if (!firstOpTouchedSensitive && op.mode == MODE_PICKUP && op.mouseButton == 1) {
+            } else if (allowBurst && op.mode == MODE_PICKUP && op.mouseButton == 1) {
                 // 将同一容器同一槽位上的连续单件右键放置聚合成单 tick 突发连点（类似 MouseTweaks 手感）
                 int burst = 1;
-                while (burst < MAX_RIGHT_CLICK_BURST) {
+                while (burst < MAX_RIGHT_CLICK_BURST && !ClickReceipts.live().rejected()) {
                     ClickOp next = queue.peekFirst();
                     if (next == null || next.owner != op.owner || next.windowId != op.windowId
                             || next.mode != MODE_PICKUP || next.mouseButton != 1
@@ -377,7 +378,7 @@ public final class GuiClickDriver {
     }
 
     private static void dispatch(Minecraft mc, ClickOp op) {
-        // Dedicated port transactions already wait for all replies and reconcile a rejected transfer.
+        // Binnie's paged inventory reconciles the actual active tab after a rejection.
         if (!ClickReceipts.dispatching() || PortClickReceipt.capturing()) {
             mc.playerController.windowClick(op.windowId, op.slotNumber, op.mouseButton, op.mode, mc.thePlayer);
             return;
@@ -390,7 +391,9 @@ public final class GuiClickDriver {
         String before = FailureLog.describe(() -> facts(mc, op));
         boolean returned = false;
         try {
+            var prediction = new ClickPrediction(mc.thePlayer.inventory, op.owner, op.slotNumber, op.mode);
             mc.playerController.windowClick(op.windowId, op.slotNumber, op.mouseButton, op.mode, mc.thePlayer);
+            prediction.record(receipt);
             returned = true;
         } catch (RuntimeException | LinkageError failure) {
             FailureLog.record(mc, "点击异常", receipt.detail(), "无法排除点击已生效", failure);
@@ -400,7 +403,7 @@ public final class GuiClickDriver {
         }
         FailureLog.event("CLICK_PENDING " + receipt.detail() + " slot=" + op.slotNumber + " mode=" + op.mode
                 + " button=" + op.mouseButton + " before=" + before + " predicted=" + FailureLog.describe(() -> facts(mc, op)));
-        if (!receipt.canContinue()) throw new ClickReceipts.Hold("未能核实本次点击，请检查窗口和物品");
+        if (!receipt.canContinue() && !receipt.rejected()) throw new ClickReceipts.Hold("未能核实本次点击，请检查窗口和物品");
     }
 
     private static String facts(Minecraft mc, ClickOp op) {

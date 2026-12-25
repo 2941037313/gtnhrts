@@ -2,6 +2,7 @@ package com.gtnhrts.production.execution;
 
 import com.gtnhrts.production.execution.ProductionJob.StationSelectionPolicy;
 import com.gtnhrts.production.execution.actions.MachineProcessAction;
+import com.gtnhrts.production.execution.gui.ClickReceipts;
 import com.gtnhrts.production.lines.ProductionLine;
 import com.gtnhrts.production.lines.ProductionLineStore;
 import com.gtnhrts.production.recipe.ItemKey;
@@ -48,7 +49,7 @@ final class MachineDispatch {
         plan = current;
     }
 
-    private boolean portConflict(WorldStation station, Set<BlockPos3> occupied, World world) {
+    private boolean portConflict(WorldStation station, Set<BlockPos3> occupied, World world, RecipeStep recipe) {
         if (occupied.isEmpty()) return false;
         if (occupied.contains(station.pos) || occupied.contains(station.getTelemetryPos())
                 || usesOccupiedPort(station, occupied)) return true;
@@ -57,25 +58,36 @@ final class MachineDispatch {
             MachinePorts.addDestinations(world, key, outputs);
             return outputs;
         });
-        for (BlockPos3 pos : linked) {
-            if (occupied.contains(pos) && !sharedProxyOutputsOnly(station, pos)) return true;
+        if (Collections.disjoint(linked, occupied)) return false;
+        ProductionLine proxy = station.type == StationType.PRODUCTION_LINE ? null
+                : ProductionLineStore.get().findSingleMachineProxy(station.pos);
+        return destinationConflict(linked, occupied, proxy, recipe);
+    }
+
+    /** 选机和投料前都按真实端口复核。只有明确共用的实体输出箱可以按产物分开计数。 */
+    private boolean destinationConflict(Set<BlockPos3> linked, Set<BlockPos3> occupied,
+                                        ProductionLine proxy, RecipeStep recipe) {
+        for (BlockPos3 box : linked) {
+            if (!occupied.contains(box)) continue;
+            BlockPos3 partner = StorageAccessConfig.get().chestPartner(box);
+            if (!outputOnly(proxy, box, partner) || !sharedOutputSafe(box, partner, recipe)) return true;
         }
         return false;
     }
 
-    /** 只有明确绑定的输出箱允许按产物分开调度。主副产物冲突由 sharedOutputBusy 检查。 */
-    private boolean sharedProxyOutputsOnly(WorldStation station, BlockPos3 box) {
-        if (WorldStation.isZeroWalkVirtualStorage(box) || station.type == StationType.PRODUCTION_LINE) return false;
-        var proxy = ProductionLineStore.get().findSingleMachineProxy(station.pos);
-        BlockPos3 partner = StorageAccessConfig.get().chestPartner(box);
-        if (!outputOnly(proxy, box, partner)) return false;
+    private boolean sharedOutputSafe(BlockPos3 box, BlockPos3 partner, RecipeStep recipe) {
         boolean found = false;
+        var exclusive = new HashSet<BlockPos3>();
         for (var run : runningStages.values()) {
-            if (run.outputBoxes.containsKey(box) || run.sharedFurnaceBuses.containsKey(box)) return false;
+            MachinePorts.reserveExclusive(run, exclusive);
+            if (exclusive.contains(box) || exclusive.contains(partner)) return false;
             if (run.usesExternalOutput() && outputOnly(run.boundLine, box, partner)) {
+                var active = run.stage.recipe;
+                if (couldSupply(active, recipe.primaryOutput) || couldSupply(recipe, active.primaryOutput)) return false;
                 found = true;
-            } else if (run.reservedDestinations.contains(box) || run.boundLine != null
-                    && (run.boundLine.isInputPort(box) || run.boundLine.isOutputPort(box))) {
+            } else if (run.reservedDestinations.contains(box) || run.reservedDestinations.contains(partner)
+                    || run.boundLine != null && (run.boundLine.isInputPort(box) || run.boundLine.isInputPort(partner)
+                    || run.boundLine.isOutputPort(box) || run.boundLine.isOutputPort(partner))) {
                 return false;
             }
         }
@@ -83,8 +95,13 @@ final class MachineDispatch {
     }
 
     private static boolean outputOnly(ProductionLine proxy, BlockPos3 pos, BlockPos3 partner) {
-        return proxy != null && (proxy.isOutputPort(pos) || proxy.isOutputPort(partner))
-                && !proxy.isInputPort(pos) && !proxy.isInputPort(partner);
+        if (proxy == null || proxy.mode != ProductionLine.Mode.SINGLE_MACHINE_PROXY
+                || WorldStation.isZeroWalkVirtualStorage(pos) || proxy.conflictsWithBinding(pos, partner, true)) return false;
+        for (var port : proxy.outputPorts) {
+            if (port.pos.equals(pos) || port.pos.equals(partner))
+                return !port.tank && StorageAccessConfig.get().isLinePortPermitted(proxy, port.pos);
+        }
+        return false;
     }
 
     BlockPos3 downstreamStation(ProductionPlan.PlannedStage s) {
@@ -229,7 +246,7 @@ final class MachineDispatch {
             WorldStation selected = StationSelectionPolicy.selectNearestNonMachineStation(
                     StationRegistry.get().getStations(), s, feet, activeOpenCraft, occupied);
             if (selected != null && s.recipe.isProductionLineRecipe()
-                    && portConflict(selected, occupied, Minecraft.getMinecraft().theWorld)) return null;
+                    && portConflict(selected, occupied, Minecraft.getMinecraft().theWorld, s.recipe)) return null;
             // 旧计划可能仍引用刚被保护的工作台。
             return selected != null && isStationRuntimePermitted(selected, feet) ? selected : null;
         }
@@ -237,25 +254,7 @@ final class MachineDispatch {
         return findMachine(s, feet, liveWorld, StationRegistry.get().getStations(), StorageAccessConfig.get());
     }
 
-    /** 从投料前核对到收货结束，已有在途工序独占该箱中能计入其产量的物品。 */
-    private boolean sharedOutputBusy(BlockPos3 machine, RecipeStep recipe, StorageAccessConfig access) {
-        if (runningStages.isEmpty()) return false;
-        ProductionLine proxy = ProductionLineStore.get().findSingleMachineProxy(machine);
-        if (proxy == null || proxy.outputPorts.isEmpty()) return false;
-        for (ActiveMachineRun run : runningStages.values()) {
-            if (!run.usesExternalOutput()) continue;
-            RecipeStep active = run.stage.recipe;
-            if (!couldSupply(active, recipe.primaryOutput) && !couldSupply(recipe, active.primaryOutput)) continue;
-            // 管道也能把副产物送入未被选作本次收货目标的出口。两半大箱只算一个。
-            for (var own : proxy.outputPorts) {
-                if (own.isAe2()) continue;
-                if (run.boundLine.isOutputPort(own.pos)
-                        || run.boundLine.isOutputPort(access.chestPartner(own.pos))) return true;
-            }
-        }
-        return false;
-    }
-
+    /** 管道也可能把副产物送进共用箱，任一方向可能计入对方收货时都要错开。 */
     private static boolean couldSupply(RecipeStep recipe, ItemKey target) {
         if (recipe.primaryOutput.matches(target)) return true;
         for (var extra : recipe.extraOutputs) {
@@ -275,14 +274,13 @@ final class MachineDispatch {
         int topRankTotalCount = 0;
         // A single-block plan can actually be dispatched to a compatible multiblock and vice versa.
         Set<BlockPos3> busyPorts = occupiedMultiblockPorts(allStations, liveWorld);
-        Set<BlockPos3> waitingOutputs = new HashSet<>();
+        Set<BlockPos3> waitingPorts = new HashSet<>();
         for (WorldStation stAll : allStations) {
             if (routeFailed(s, stAll.pos) || !access.isPublicStationPermitted(stAll, feet)) continue;
             if (!StationSelectionPolicy.canPeerStationExecuteStage(stAll, s)) continue;
             if (isOccupied(stAll.pos)) continue;
-            if (sharedOutputBusy(stAll.pos, s.recipe, access)) waitingOutputs.add(stAll.pos);
-            if (waitingOutputs.contains(stAll.pos) || portConflict(stAll, busyPorts, liveWorld)
-                    || externallyBusy(stAll, liveWorld)) {
+            if (portConflict(stAll, busyPorts, liveWorld, s.recipe)) waitingPorts.add(stAll.pos);
+            if (waitingPorts.contains(stAll.pos) || externallyBusy(stAll, liveWorld)) {
                 if (busyCandidate == null || stAll.pos.equals(s.station.pos)) busyCandidate = stAll;
                 continue;
             }
@@ -309,8 +307,7 @@ final class MachineDispatch {
                 continue;
             }
             // 一旦基地内已有通电/蒸汽动力机器则淘汰原版熔炉；一旦同型最高等级机器达到 >=4 台则淘汰低等级旧机器。
-            if (cand.getMachineSpeedRank() < minAllowedRank || waitingOutputs.contains(cand.pos)
-                    || portConflict(cand, busyPorts, liveWorld)
+            if (cand.getMachineSpeedRank() < minAllowedRank || waitingPorts.contains(cand.pos)
                     || externallyBusy(cand, liveWorld)) continue;
             boolean sameType = cand.type == s.station.type;
             boolean circuitMatch = s.recipe.requiredCircuit >= 0 && cand.configuredCircuit == s.recipe.requiredCircuit;
@@ -357,8 +354,7 @@ final class MachineDispatch {
             blockedStage = s;
             blockedCandidate = busyCandidate;
             // Occupied ports also include the candidate's own ports while it is running or cooling down.
-            blockedByPort = waitingOutputs.contains(busyCandidate.pos)
-                    || portConflict(busyCandidate, busyPorts, liveWorld) && !externallyBusy(busyCandidate, liveWorld);
+            blockedByPort = waitingPorts.contains(busyCandidate.pos) && !externallyBusy(busyCandidate, liveWorld);
         }
         return best;
     }
@@ -391,7 +387,7 @@ final class MachineDispatch {
                 if (ProductionLineStore.get().findSingleMachineProxy(other.pos) != null
                         || routeFailed(stage, other.pos) || !isStationRuntimePermitted(other, feet)
                         || !StationSelectionPolicy.canPeerStationExecuteStage(other, stage)
-                        || externallyBusy(other, world) || isOccupied(other.pos) || portConflict(other, busy, world)
+                        || externallyBusy(other, world) || isOccupied(other.pos) || portConflict(other, busy, world, stage.recipe)
                         || !GtMachineInspector.bindingLive(world, other.pos)) continue;
                 group.add(other);
             }
@@ -416,6 +412,13 @@ final class MachineDispatch {
             if (other.type == StationType.GT_MULTIBLOCK && externallyBusy(other, world)) reservePorts(other, ports);
         }
         return ports;
+    }
+
+    void bindPorts(ActiveMachineRun run, World world, List<WorldStation> stations) {
+        MachinePorts.bind(run, world, stations);
+        run.otherRunPorts.addAll(reservedRunPorts());
+        if (destinationConflict(run.reservedDestinations, run.otherRunPorts, run.boundLine, run.stage.recipe))
+            throw new ClickReceipts.Hold("工作站的收发箱仍由其他工序占用，请核对端口");
     }
 
     Set<BlockPos3> reservedRunPorts() {

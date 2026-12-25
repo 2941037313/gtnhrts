@@ -3,7 +3,9 @@ package com.gtnhrts.production.execution.gui;
 import com.gtnhrts.FailureLog;
 
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.function.BooleanSupplier;
 
 /**
  * One client dispatch (including an existing rapid crafting burst) owns all its vanilla
@@ -11,7 +13,7 @@ import java.util.Map;
  * only compare identity tokens and packet fields. Acceptance alone never credits an item.
  */
 public final class ClickReceipts {
-    public enum Outcome { NOT_SENT, PENDING, CONFIRMED, REJECTED, UNKNOWN }
+    public enum Outcome { NOT_SENT, PENDING, CONFIRMED, RESYNCED, REJECTED, UNKNOWN }
     static final int TIMEOUT = 120;
     private static final ClickReceipts live = new ClickReceipts();
     private static volatile Thread dispatcher;
@@ -19,6 +21,23 @@ public final class ClickReceipts {
 
     private record Click(int slot, int button, int mode) {}
     private final Map<Short, Click> sent = new LinkedHashMap<>();
+    // The last prediction for each touched slot (including cursor -1) wins in a burst.
+    private final Map<Integer, BooleanSupplier> expected = new LinkedHashMap<>();
+    private boolean changed, windowApplied, cursorApplied;
+    private Confirmation confirmation;
+
+    /** A cancelled or timed-out dispatch can never certify a local prediction. */
+    public static final class Confirmation {
+        private volatile boolean settled;
+        private Confirmation() {}
+        public boolean settled() { return settled; }
+    }
+
+    public synchronized Confirmation confirmation(Object owner) {
+        if (!owns(owner) || (state != Outcome.PENDING && state != Outcome.REJECTED)) return null;
+        if (confirmation == null) confirmation = new Confirmation();
+        return confirmation;
+    }
     private Object connection, container;
     private int window, age, accepted;
     // 迟回执自动关闭连点，连续几次正常确认后再恢复。无论是否连点都等完整回执。
@@ -98,6 +117,25 @@ public final class ClickReceipts {
         return state == Outcome.PENDING;
     }
 
+    synchronized void expect(int slot, BooleanSupplier matches, boolean moved) {
+        expected.put(slot, matches);
+        changed |= moved;
+    }
+
+    // 1.7.10 runs slotClick before comparing the predicted result. On a mismatch
+    // it sends S32(false), S30 (whole window), then S2F(-1, -1) (cursor).
+    public synchronized void windowApplied(Object link, Object owner, int number) {
+        if (state == Outcome.REJECTED && connection == link && container == owner && window == number) {
+            windowApplied = true;
+            cursorApplied = false;
+        }
+    }
+
+    public synchronized void cursorApplied(Object link, Object owner) {
+        if (state == Outcome.REJECTED && windowApplied && connection == link && container == owner)
+            cursorApplied = true;
+    }
+
     public synchronized void confirmed(Object link, int number, short action, boolean ok) {
         if (state != Outcome.PENDING || connection != link || window != number) return;
         if (sent.get(action) == null) return;
@@ -106,11 +144,42 @@ public final class ClickReceipts {
         if (ok) accepted++;
         else {
             rejectedAction = action;
+            age = 0;
             state = Outcome.REJECTED;
         }
     }
 
-    public synchronized Outcome poll(Object link, Object owner, int number) {
+    public Outcome poll(Object link, Object owner, int number) {
+        List<BooleanSupplier> checks;
+        long dispatch;
+        synchronized (this) {
+            if (state != Outcome.REJECTED) return pollAccepted(link, owner, number);
+            if (connection != link || container != owner || window != number || armed != null)
+                return state = Outcome.UNKNOWN;
+            if (!changed || !expected.containsKey(-1)) return Outcome.REJECTED;
+            if (!cursorApplied) return ++age < TIMEOUT ? Outcome.PENDING : (state = Outcome.UNKNOWN);
+            dispatch = id;
+            checks = List.copyOf(expected.values());
+        }
+        // Read mod slots on the client tick, never in a packet callback or under the lock.
+        boolean matches;
+        try {
+            matches = checks.stream().allMatch(BooleanSupplier::getAsBoolean);
+        } catch (RuntimeException | LinkageError invalidSlot) {
+            matches = false;
+        }
+        synchronized (this) {
+            if (id != dispatch || state != Outcome.REJECTED || !cursorApplied) return Outcome.UNKNOWN;
+            expected.clear();
+            if (!matches) return Outcome.REJECTED;
+            lastLink = new java.lang.ref.WeakReference<>(link);
+            slowWindow = 4;
+            if (confirmation != null) confirmation.settled = true;
+            return state = Outcome.RESYNCED;
+        }
+    }
+
+    private Outcome pollAccepted(Object link, Object owner, int number) {
         if (state == Outcome.PENDING) {
             if (connection != link || container != owner || window != number || armed != null) state = Outcome.UNKNOWN;
             else if (!sent.isEmpty() && accepted == sent.size()) {
@@ -119,6 +188,7 @@ public final class ClickReceipts {
                     lastLink = new java.lang.ref.WeakReference<>(link);
                 }
                 slowWindow = age >= 5 ? 4 : Math.max(0, slowWindow - 1);
+                if (confirmation != null) confirmation.settled = true;
                 state = Outcome.CONFIRMED;
             }
             else if (++age >= TIMEOUT) state = Outcome.UNKNOWN;
@@ -127,6 +197,8 @@ public final class ClickReceipts {
     }
 
     synchronized boolean canContinue() { return state == Outcome.PENDING; }
+
+    synchronized boolean rejected() { return state == Outcome.REJECTED; }
 
     /** 收到所有回复也要等 tick 核对原窗口，再允许恢复或重新规划。 */
     public synchronized boolean unsettled() {
@@ -153,6 +225,9 @@ public final class ClickReceipts {
         id = 0;
         window = -1;
         sent.clear();
+        expected.clear();
+        confirmation = null;
+        changed = windowApplied = cursorApplied = false;
         age = accepted = 0;
         state = Outcome.NOT_SENT;
     }

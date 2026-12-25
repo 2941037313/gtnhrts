@@ -65,6 +65,7 @@ final class AdjacentOutput {
         final ItemKey key;
         final net.minecraft.item.ItemStack stack;
         final int beforePlayer, beforeOutput, requested;
+        final StorageTransferBalance balance;
 
         Pickup(Container window, BlockPos3 box, ItemKey key, Slot source, List<Slot> outputs,
                List<Slot> players, int requested) {
@@ -74,6 +75,7 @@ final class AdjacentOutput {
             this.key = key;
             this.requested = requested;
             stack = source.getStack().copy();
+            balance = new StorageTransferBalance(window, box, stack, requested, outputs, players);
             beforePlayer = count(players);
             beforeOutput = count(outputs);
         }
@@ -90,6 +92,7 @@ final class AdjacentOutput {
 
         int received(Container current, BlockPos3 pos, List<Slot> outputs, List<Slot> players) {
             if (current != window || current.windowId != id || !box.equals(pos)) return -1;
+            if (balance.verified()) return balance.moved(current, box, outputs, players, false);
             int gain = count(players) - beforePlayer;
             int loss = beforeOutput - count(outputs);
             if (gain > requested || loss > requested || gain < 0 || loss < 0) return -1;
@@ -104,8 +107,10 @@ final class AdjacentOutput {
         return Math.min(Math.max(0, current - initial), Math.max(0, expected - collected));
     }
 
-    static boolean exceedsYield(int current, int initial, int maximum, int received) {
-        return initial >= 0 && current > initial && (long) current - initial + received > maximum;
+    void advancePickup(Minecraft mc, GuiClickDriver driver) {
+        var move = pending != null ? pending : pendingExtra;
+        if (move != null) move.balance.dispatch(mc, driver, false);
+        else driver.tick(mc);
     }
 
     static String denied(BlockPos3 box) {
@@ -283,7 +288,7 @@ final class AdjacentOutput {
         if (bus && (busWindow == null || !busWindow.valid(mc))) return fail(mc, "输出总线实例已发生变化 @" + box);
         if (!clicks.isIdle() || !clicks.ensureCursorEmpty(mc, window)) {
             emptyTicks = 0;
-            clicks.tick(mc);
+            advancePickup(mc, clicks);
             return Status.RUNNING;
         }
         if (++wait < 4 || HeadlessContainerHelper.isAsyncSlotSyncPending(window, wait)) return Status.RUNNING;
@@ -317,7 +322,7 @@ final class AdjacentOutput {
             retriedSample = false;
             queue.remove();
             run.confirmOutputBusEmpty(box);
-            com.gtnhrts.FailureLog.event("完工已确认输出总线为空 @" + box + " recipe=" + run.stage.recipe.recipeId);
+            com.gtnhrts.FailureLog.event("完工已核对本批输出，保留额外库存 @" + box + " recipe=" + run.stage.recipe.recipeId);
             return Status.RUNNING;
         }
         if (owner != null) {
@@ -351,15 +356,9 @@ final class AdjacentOutput {
             if (count == 0 && wait < 10) return Status.RUNNING;
             if (info != null) run.outputBoxes.put(box, new ActiveMachineRun.OutputBox(info.source(), info.partner(), count));
         } else if (!run.stage.recipe.primaryOutput.isFluid()) {
-            boolean surplus = bus
-                    ? info.initialCount() >= 0 && count > info.initialCount()
-                        && !run.canCollectWholeStack(box, count - info.initialCount())
-                    : run.hasSolidBatchLimit() && !run.isDirectSolidifier()
-                        && exceedsYield(count, info.initialCount(), run.maximumOutput(run.primaryPerBatch()), run.collectedOutput);
-            if (surplus) {
-                throw new ClickReceipts.Hold("输出增量超过本批可收数量，请核对 @" + box);
-            }
             int need = available(count, info.initialCount(), run.stage.expectedOutputCount, run.collectedOutput);
+            if (run.hasSolidBatchLimit() && !run.isDirectSolidifier())
+                need = Math.min(need, Math.max(0, run.maximumOutput(run.primaryPerBatch()) - run.collectedOutput));
             if (need == 0 && !run.isComplete() && wait < 10) return Status.RUNNING;
             if (source != null && need > 0) {
                 var stack = source.getStack();
@@ -367,24 +366,14 @@ final class AdjacentOutput {
                 if (dest == null) {
                     run.outputBlockedByInventory = true;
                 } else {
-                    int space = Math.min(dest.getSlotStackLimit(), stack.getMaxStackSize())
-                            - (dest.getHasStack() ? dest.getStack().stackSize : 0);
-                    int take = Math.min(Math.min(need, space), stack.stackSize);
-                    if (take <= 0 || !source.canTakeStack(mc.thePlayer)) return fail(mc, "输出槽无法取货 @" + box);
-                    // 只出不进的总线不能把多取的半组放回原槽。遇到混在一起的历史库存时禁止整组搬走。
-                    boolean whole = bus && (need >= stack.stackSize
-                            || (info.initialCount() == 0 && run.canCollectWholeStack(box, stack.stackSize)));
-                    if (bus && !whole && !source.isItemValid(stack)) {
-                        return fail(mc, "并联机器输出中混有原库存，请单独收取 @" + box);
-                    }
+                    int take = OutputPickup.amount(source, dest, need);
+                    if (take <= 0 || !source.canTakeStack(mc.thePlayer)) return fail(mc, "输出槽无法安全拆分 @" + box);
                     if (!HotItemSafetyHelper.isPlayerProtectedAgainst(mc.thePlayer, stack))
                         return fail(mc, "取出外接成品需要防热或防寒装备 @" + box);
-                    if (take < stack.stackSize && !whole && !source.isItemValid(stack))
-                        return fail(mc, "无法将余量安全退回原格 @" + box);
                     pending = new Pickup(window, box, run.stage.recipe.primaryOutput, source,
-                            outputs, slots.playerSlots, whole ? stack.stackSize : take);
-                    if (whole) clicks.enqueueShiftClick(window, source.slotNumber);
-                    else clicks.enqueueMoveExact(window, source, dest, take);
+                            outputs, slots.playerSlots, take);
+                    OutputPickup.enqueue(clicks, window, source, dest, take, bus);
+                    advancePickup(mc, clicks);
                     wait = 0;
                     return Status.RUNNING;
                 }
@@ -432,9 +421,6 @@ final class AdjacentOutput {
             }
             int prior = baseline.getOrDefault(key, bus ? 0 : -1);
             int received = run.receivedByproducts.getOrDefault(key, 0);
-            if (exceedsYield(count, prior, expected.getValue(), received)) {
-                throw new ClickReceipts.Hold("副产物增量超过本批可收数量，请核对 @" + box + " " + key.displayName);
-            }
             int need = available(count, prior, expected.getValue(), received);
             if (need == 0 || source == null) continue;
             var stack = source.getStack();
@@ -443,19 +429,17 @@ final class AdjacentOutput {
                 run.outputBlockedByInventory = true;
                 return Status.DONE;
             }
-            int space = Math.min(dest.getSlotStackLimit(), stack.getMaxStackSize())
-                    - (dest.getHasStack() ? dest.getStack().stackSize : 0);
-            int requestedExtra = Math.min(Math.min(need, stack.stackSize), space);
-            if (requestedExtra <= 0 || !source.canTakeStack(mc.thePlayer)
-                    || !HotItemSafetyHelper.isPlayerProtectedAgainst(mc.thePlayer, stack)
-                    || (stack.stackSize > requestedExtra && !source.isItemValid(stack))) {
+            int requestedExtra = OutputPickup.amount(source, dest, need);
+            if (requestedExtra <= 0) continue; // 不可拆的额外副产物留在原槽。
+            if (!source.canTakeStack(mc.thePlayer)
+                    || !HotItemSafetyHelper.isPlayerProtectedAgainst(mc.thePlayer, stack)) {
                 failure = "无法安全分离副产物 @" + box + " " + key.displayName;
                 return Status.FAILED;
             }
             pendingExtra = new Pickup(open, box, key, source, outputs, slots.playerSlots, requestedExtra);
             extraWait = 0;
-            if (bus && requestedExtra == stack.stackSize) driver.enqueueShiftClick(open, source.slotNumber);
-            else driver.enqueueMoveExact(open, source, dest, requestedExtra);
+            OutputPickup.enqueue(driver, open, source, dest, requestedExtra, bus);
+            advancePickup(mc, driver);
             return Status.RUNNING;
         }
         return Status.DONE;

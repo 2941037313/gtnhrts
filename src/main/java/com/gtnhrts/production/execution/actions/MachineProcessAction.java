@@ -1449,9 +1449,10 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
                 for (Slot outSlot : slots.machineOutputSlots) {
                     if (outSlot.getHasStack()) {
                         ItemStack outSt = outSlot.getStack();
-                        if (!stage.recipe.primaryOutput.isFluid() && ItemKeyAdapter.stackMatches(outSt, stage.recipe.primaryOutput)
-                                && run.exceedsPhysicalYield(outSt.stackSize))
-                            throw unresolved("输出槽超过本次已安排批数的最大产量");
+                        boolean surplus = !stage.recipe.primaryOutput.isFluid()
+                                && ItemKeyAdapter.stackMatches(outSt, stage.recipe.primaryOutput)
+                                && run.exceedsPhysicalYield(outSt.stackSize);
+                        if (surplus && run.isComplete()) continue;
                         if (run.isDirectSolidifier()) {
                             boolean target = ItemKeyAdapter.stackMatches(outSt, stage.recipe.primaryOutput);
                             if (!target && run.isComplete()) continue;
@@ -1468,7 +1469,14 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
                         int nextAttempts = OutputCollectionPolicy.updatePerSlotShiftAttempts(
                                 lastOutputShiftSlotNumber, outSlot.slotNumber, outputShiftAttempts);
                         lastOutputShiftSlotNumber = outSlot.slotNumber;
-                        if (nextAttempts <= 2) {
+                        if (surplus) {
+                            int remaining = Math.max(0, run.maximumOutput(run.primaryPerBatch()) - run.collectedOutput);
+                            int take = OutputPickup.amount(outSlot, dst, remaining);
+                            if (take == 0) continue;
+                            trackTake(mc, outSlot, Kind.OUTPUT, null, take);
+                            OutputPickup.enqueue(clicker, open, outSlot, dst, take, false);
+                            solid.dispatch(mc, open, clicker);
+                        } else if (nextAttempts <= 2) {
                             outputShiftAttempts = nextAttempts;
                             beginTake(mc, open, outSlot, Kind.OUTPUT, null);
                         } else {
@@ -2797,6 +2805,7 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
         Slot empty = null;
         Slot partialAny = null;
         for (Slot s : slots.playerSlots) {
+            if (!s.isItemValid(sample) || s.getSlotStackLimit() <= 0) continue;
             ItemStack cur = s.getStack();
             if (cur == null) {
                 if (empty == null) empty = s;

@@ -110,4 +110,44 @@ class RecoveryContinuityTest {
         var offloaded = order().withProgress(plan, i -> false, List.of(run), item -> 0);
         assertEquals(4, offloaded.afterHarvest(4).computeRemaining(0));
     }
+
+    @Test void largeLineOrdersCanBeDeliveredAcrossChestsAndRestartsWithoutCountingOldStock(@TempDir Path dir) {
+        var one = POS.offset(1, 0, 0);
+        var two = POS.offset(2, 0, 0);
+        var delivery = new JobRecoveryManager.Delivery(TARGET, 3007, 3000, "press");
+        var start = new RecoverySnapshot(TARGET, 3000, 7, true, List.of(POS), 99L,
+                Map.of(), Map.of()).bind("A").withDeliveries(List.of(delivery));
+        assertSame(delivery, delivery.transferred(one, 7, 7, 64, 1364));
+        assertSame(delivery, delivery.transferred(one, 1007, 7, 64, 64));
+        var first = delivery.transferred(one, 1507, 7, 64, 1564);
+        assertEquals(1500, first.missing(7, pos -> true));
+        assertEquals(3000, first.missing(7, pos -> false));
+        var partial = start.withDeliveries(List.of(first));
+        var file = dir.resolve("partial.properties").toFile();
+        JobRecoveryManager.writeSnapshot(file, partial);
+        var loaded = JobRecoveryManager.readSnapshot(file);
+        assertNotNull(loaded);
+        assertEquals(first, loaded.pendingDeliveries.get(0));
+        assertEquals(first, start.preserveDeliveries(loaded).pendingDeliveries.get(0));
+        assertEquals(delivery, start.bind("B").preserveDeliveries(loaded).pendingDeliveries.get(0));
+
+        var next = first.transferred(two, 1507, 7, 39, 1539);
+        assertEquals(0, next.missing(7, pos -> true));
+        assertEquals(1500, next.missing(7, one::equals));
+        var taken = next.transferred(one, 7, 507, 1564, 1064);
+        assertEquals(0, taken.missing(507, pos -> true));
+        assertEquals(500, taken.missing(7, pos -> true));
+        var done = loaded.withDeliveries(List.of(taken)).deliveriesReceived();
+        assertEquals(0, done.computeRemaining(7));
+        assertTrue(done.pendingDeliveries.isEmpty());
+        assertEquals(List.of(POS), done.inFlightMachines);
+        assertSame(done, done.deliveriesReceived());
+    }
+
+    @Test void offloadedIntermediateProductsNeverAdvanceTheFinalTarget() {
+        var extra = new JobRecoveryManager.Delivery(INPUT, 4, 4, "secondary").transferred(POS, 4, 0, 12, 16);
+        assertEquals(0, extra.missing(0, pos -> true));
+        var result = order().receivedTarget(3).withDeliveries(List.of(extra)).deliveriesReceived();
+        assertEquals(7, result.computeRemaining(0));
+    }
 }

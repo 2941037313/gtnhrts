@@ -431,7 +431,9 @@ public GuiTextField getCraftSearchBox() {
     @Override
     public void initGui() {
         syncCenterViewportBounds();
+        var previous = mc.thePlayer.openContainer;
         super.initGui();
+        com.gtnhrts.production.execution.HeadlessContainerHelper.restoreAfterRtsInit(mc, previous, inventorySlots);
         // 恢复左侧 NEI 书签栏与右侧 NEI 物品网格之间精确的中央视口区域
         syncCenterViewportBounds();
         this.lifecycleOwner.init();
@@ -666,6 +668,12 @@ boolean forwardUnhandledMouseClicked(double mouseX, double mouseY, int button) {
                 return;
             }
             this.lifecycleOwner.onClose();
+        }
+        if ((keyCode == Keyboard.KEY_ESCAPE || keyCode == mc.gameSettings.keyBindInventory.getKeyCode())
+                && com.gtnhrts.production.execution.HeadlessContainerHelper.hasActiveHeadlessContainer()) {
+            // GuiContainer.keyTyped calls player.closeScreen(), which would clear the real cursor.
+            mc.displayGuiScreen(null);
+            return;
         }
         super.keyTyped(typedChar, keyCode);
     }

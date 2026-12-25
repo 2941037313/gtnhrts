@@ -84,6 +84,12 @@ final class StairMovement {
         double clear = mining(w, nx, y - 1, nz, false) + mining(w, nx, y, nz, false) + mining(w, nx, y + 1, nz, true);
         if (clear >= COST_INF) return;
         double edge = WALK_OFF_BLOCK_COST * (w.isSoulSand(x, y - 1, z) ? 2 : 1);
+        // 从岸上只迈下一格进入静水表层。深水不需要实心河床，也不放宽高处跳水条件。
+        if (clear == 0 && w.isStillWater(nx, y - 1, nz) && !w.isWater(nx, y, nz)
+                && w.isWater(nx, y - 2, nz) && !w.isDangerous(nx, y - 2, nz)) {
+            result(out, nx, y - 1, nz, edge + WALK_ONE_IN_WATER_COST);
+            return;
+        }
         if (w.canWalkOn(nx, y - 2, nz)) {
             if (w.isClimbable(nx, y - 1, nz) || w.isDangerous(nx, y - 2, nz) || w.isFarmland(nx, y - 2, nz)) return;
             result(out, nx, y - 1, nz, clear + edge + Math.max(FALL_N_BLOCKS_COST[1], CENTER_AFTER_FALL_COST));

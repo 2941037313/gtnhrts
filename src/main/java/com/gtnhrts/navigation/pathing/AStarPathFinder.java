@@ -93,6 +93,7 @@ public final class AStarPathFinder {
 
     public Optional<PathResult> calculate(long primaryTimeoutMs, long failureTimeoutMs,
                                           Map<Long, Map<Long, Double>> blockedStepCosts, boolean requireComplete) {
+        requireComplete |= goal.requiresCompletePath();
         long startTime = System.currentTimeMillis();
         if (goal.canStopAt(world, startX, startY, startZ)) {
             return Optional.of(new PathResult(

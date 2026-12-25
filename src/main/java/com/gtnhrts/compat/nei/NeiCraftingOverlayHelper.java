@@ -25,6 +25,9 @@ import java.util.List;
  * 一次调用可能发出多次点击，必须等整组回执并在调用处复查实际网格。
  */
 public final class NeiCraftingOverlayHelper {
+    private static final String DEFAULT_OVERLAY = "codechicken.nei.recipe.DefaultOverlayHandler";
+    private static final String TINKERS_OVERLAY = "tconstruct.plugins.nei.CraftingStationOverlayHandler";
+
     private NeiCraftingOverlayHelper() {}
 
     /**
@@ -336,8 +339,8 @@ public final class NeiCraftingOverlayHelper {
                         || mc.thePlayer.inventory.getItemStack() != null || HeadlessContainerHelper.isPlayerOwnedWindow(mc)) {
                     throw new ClickReceipts.Hold("NEI 填格后窗口或光标已变化，请核对合成格");
                 }
-                return checkedTransfer(window, before, transferred, mult, sent,
-                        overlayHandler.getClass().getName().equals("codechicken.nei.recipe.DefaultOverlayHandler"));
+                if (sent) com.gtnhrts.production.execution.gui.ClickPrediction.recordOverlay(mc.thePlayer.inventory, window, before);
+                return checkedTransfer(window, before, transferred, mult, sent, overlayHandler.getClass().getName());
             } finally {
                 if (savedOffsets != null) {
                     savedOffsets.restore();
@@ -368,13 +371,13 @@ public final class NeiCraftingOverlayHelper {
     }
 
     static int checkedTransfer(Container window, List<ItemStack> before, int transferred, int limit,
-                               boolean sent, boolean defaultHandler) {
+                               boolean sent, String handlerClass) {
         if (transferred < 0 || transferred > limit)
             throw new ClickReceipts.Hold("NEI 报告的填格数量异常，请核对合成格");
         // 正数仅表示等待同步，由调用端核对合成格。不能据此记账或再次补料。
         if (transferred > 0) return transferred;
-        // 仅默认处理器已知只走原版点击。其他处理器可能发了尚未同步的自定义包。
-        if (sent || !defaultHandler)
+        // 匠魂合成站只修正 offsetx 再调用默认 transferRecipe。其他子类仍可能发送自定义包。
+        if (sent || !(DEFAULT_OVERLAY.equals(handlerClass) || TINKERS_OVERLAY.equals(handlerClass)))
             throw new ClickReceipts.Hold("未能确认 NEI 是否已放入材料，已停止填格");
         if (window.inventorySlots.size() != before.size())
             throw new ClickReceipts.Hold("NEI 填格后槽位发生变化，请核对合成格");
@@ -421,13 +424,13 @@ public final class NeiCraftingOverlayHelper {
             // 当打开的是 CraftingStationContainer 时，优先使用匠魂的 CraftingStationOverlayHandler！
             if (gui.inventorySlots != null
                     && gui.inventorySlots.getClass().getName().contains("CraftingStationContainer")) {
-                Class<?> tcOverlayCls = Class.forName("tconstruct.plugins.nei.CraftingStationOverlayHandler");
+                Class<?> tcOverlayCls = Class.forName(TINKERS_OVERLAY);
                 return tcOverlayCls.getDeclaredConstructor().newInstance();
             }
         } catch (Throwable ignored) {}
 
         try {
-            Class<?> defCls = Class.forName("codechicken.nei.recipe.DefaultOverlayHandler");
+            Class<?> defCls = Class.forName(DEFAULT_OVERLAY);
             return defCls.getDeclaredConstructor().newInstance();
         } catch (Throwable ignored) {
             return null;

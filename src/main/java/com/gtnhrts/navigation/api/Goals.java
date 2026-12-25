@@ -5,6 +5,7 @@ import com.gtnhrts.navigation.pathing.ActionCosts;
 import com.gtnhrts.world.BlockPos3;
 
 import java.util.List;
+import java.util.Set;
 
 /**
  * 常用的寻路目标（GoalBlock、GoalNear、GoalGetToBlock、GoalXZ、GoalComposite）。
@@ -34,6 +35,26 @@ public final class Goals {
 
     public static Goal getToBlock(BlockPos3 pos) {
         return new GoalGetToBlock(pos);
+    }
+
+    /** 候选均已在客户端验证视线。一次搜索全部站位，避免为同个密室逐批重算。 */
+    public record VisibleStand(BlockPos3 target, Set<BlockPos3> positions) implements Goal {
+        public VisibleStand {
+            positions = Set.copyOf(positions);
+            if (positions.isEmpty()) throw new IllegalArgumentException("No visible stand position");
+        }
+
+        @Override public boolean requiresCompletePath() { return true; }
+
+        @Override public boolean isInGoal(int x, int y, int z) {
+            return positions.contains(new BlockPos3(x, y, z));
+        }
+
+        @Override public double heuristic(int x, int y, int z) {
+            return blockHeuristic(target.x - x, target.y - y, target.z - z);
+        }
+
+        @Override public String toString() { return "VisibleStand" + target; }
     }
 
     public static Goal placeBlock(BlockPos3 targetPos, net.minecraftforge.common.util.ForgeDirection preferredSide) {

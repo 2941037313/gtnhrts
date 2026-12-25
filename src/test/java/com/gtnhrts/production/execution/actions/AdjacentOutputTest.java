@@ -14,10 +14,10 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class AdjacentOutputTest {
     @Test void stockAlreadyPresentIsExcludedBeforeCheckingTheRemainingYield() {
-        assertFalse(AdjacentOutput.exceedsYield(43, 40, 16, 13));
-        assertTrue(AdjacentOutput.exceedsYield(44, 40, 16, 13));
-        assertFalse(AdjacentOutput.exceedsYield(40, 40, 16, 16));
-        assertTrue(AdjacentOutput.exceedsYield(Integer.MAX_VALUE, 0, Integer.MAX_VALUE, 1));
+        assertEquals(3, AdjacentOutput.available(43, 40, 16, 13));
+        assertEquals(3, AdjacentOutput.available(44, 40, 16, 13));
+        assertEquals(0, AdjacentOutput.available(40, 40, 16, 16));
+        assertEquals(Integer.MAX_VALUE - 1, AdjacentOutput.available(Integer.MAX_VALUE, 0, Integer.MAX_VALUE, 1));
     }
 
     @Test

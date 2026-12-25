@@ -61,14 +61,15 @@ class StationProtectionTest {
 
     @Test
     void loadedWhitelistedMachineCanReplaceAnOldStorageWithoutBypassingProtection() {
-        double outsideScan = 10000;
-        assertFalse(access.scanMachineAt(inside, outsideScan, 256));
         access.setMachineMode(StorageAccessConfig.MachineMode.WHITELIST);
+        assertFalse(access.isStationPermitted(inside, outside));
         access.setMachineRule(inside, StorageAccessConfig.MachineRule.WHITELIST);
-        assertTrue(access.scanMachineAt(inside, outsideScan, 256));
+        assertTrue(access.isStationPermitted(inside, outside));
         access.addMachineRegion(StorageAccessConfig.MachineRule.WHITELIST, "提取区", inside, inside.up());
-        assertTrue(access.scanMachineAt(inside.up(), outsideScan, 256));
-        assertFalse(access.scanMachineAt(outside, outsideScan, 256));
+        assertTrue(access.isStationPermitted(inside.up(), outside));
+        assertFalse(access.isStationPermitted(outside, outside));
+        assertFalse(access.isStationPermitted(inside, outside.offset(32, 0, 0)));
+        assertFalse(access.isStationPermitted(inside.up(), outside.offset(32, 0, 0)));
 
         registry.registerScannedTile(WorldStation.storage(inside, "旧箱子"), null, outside);
         registry.cacheStorageSnapshot(inside, null, java.util.Map.of(iron, 16), 1, 1);
@@ -160,6 +161,47 @@ class StationProtectionTest {
         assertTrue(registry.getStations().isEmpty());
         assertTrue(registry.collectAvailableStock(null).isEmpty());
         assertTrue(registry.getStorageContentsSnapshot().isEmpty());
+    }
+
+    @Test
+    void automaticDispatchHonorsEveryPhysicalLinePortButKeepsSavedBindingsAndProtection() {
+        var edge = new BlockPos3(31, 64, 8);
+        var far = edge.offset(1, 0, 0);
+        access.rememberChestPartner(edge, far);
+        var input = ProductionLine.PortBinding.generic(inside, ProductionLine.PortRole.INPUT_PORT);
+        var output = ProductionLine.PortBinding.generic(edge, ProductionLine.PortRole.OUTPUT_PORT);
+        var controller = WorldStation.gtMachine(outside, "gt.recipe.macerator", "研磨机", 1, 301, -1);
+        registry.registerScannedTile(controller, null, outside);
+        for (var line : java.util.List.of(
+                ProductionLine.passive("p", "被动", null, singletonList(output), singletonList(iron)),
+                ProductionLine.blackBox("b", "整线", null, singletonList(input), singletonList(output), emptyList()),
+                ProductionLine.singleMachineProxy("m", "单机", outside, emptyList(), singletonList(output), null))) {
+            lines.putLine(line);
+            var station = line.machinePos == null ? WorldStation.productionLine(line) : controller;
+            assertTrue(access.isLinePermitted(line));
+            assertEquals(StorageAccessConfig.Access.OUT_OF_RANGE, access.stationAccess(station, outside), line.name);
+            assertTrue(registry.getPlanningStations(null, outside).stream().noneMatch(s -> s.machineId.equals(station.machineId)));
+            assertFalse(access.isStorageWritable(far, outside));
+            access.setWorkRange(WorkRange.FIVE);
+            assertTrue(access.isPublicStationPermitted(station, outside));
+            assertTrue(registry.getPlanningStations(null, outside).stream().anyMatch(s -> s.machineId.equals(station.machineId)));
+            access.setWorkRange(WorkRange.THREE);
+            assertSame(line, lines.getLine(line.id));
+            assertTrue(access.isLinePortPermitted(line, edge));
+            assertFalse(access.isStorageWritable(far, null));
+            lines.clearAllInMemory();
+        }
+    }
+
+    @Test
+    void wirelessOnlyLineDoesNotUseSyntheticWorldOriginAsItsRangeAnchor() {
+        var wireless = ProductionLine.passive("ae", "无线", null,
+                singletonList(ProductionLine.PortBinding.ae2Output()), singletonList(iron));
+        lines.putLine(wireless);
+        var remote = outside.offset(-600, 0, 311);
+        assertTrue(access.isPublicStationPermitted(WorldStation.productionLine(wireless), remote));
+        assertTrue(registry.getPlanningStations(null, remote).stream().anyMatch(
+                s -> s.machineId.equals(wireless.virtualStationMachineId())));
     }
 
     @Test

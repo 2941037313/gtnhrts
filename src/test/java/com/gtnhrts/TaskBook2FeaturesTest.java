@@ -304,6 +304,7 @@ class TaskBook2FeaturesTest {
         assertTrue(reloaded.isStorageReadable(new BlockPos3(6, 64, 5), feet), "Inside whitelist region -> readable");
         assertFalse(reloaded.isStorageReadable(new BlockPos3(5, 64, 5), feet), "Blacklisted cutout inside whitelist region -> blocked!");
         assertTrue(reloaded.isStorageReadable(new BlockPos3(50, 64, 50), feet), "Explicit distant whitelisted block with wlRespectRange=false -> readable");
+        assertFalse(reloaded.inStorageRange(new BlockPos3(50, 64, 50), feet), "Remote access does not expand automatic stock checks");
         assertFalse(reloaded.isStorageReadable(new BlockPos3(25, 64, 5), feet), "Outside whitelist -> blocked");
     }
 

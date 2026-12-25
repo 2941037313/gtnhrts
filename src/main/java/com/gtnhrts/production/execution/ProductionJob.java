@@ -1846,8 +1846,7 @@ public final class ProductionJob {
     private void continueDrainSupply(Minecraft mc, ActiveMachineRun run) {
         DrainResupply supply = run.drainSupply;
         int index = run.stage.stageIndex;
-        if (mc.thePlayer.inventory.getItemStack() != null || HeadlessContainerHelper.isServerContainerOpen(mc))
-            throw new com.gtnhrts.production.execution.gui.ClickReceipts.Hold("补取排液容器前请核对上一笔操作和光标物品");
+        if (!HeadlessContainerHelper.readyForResupply(mc)) return;
         if (supply.recheck() || (!supply.stalled()
                 && supply.hasCompatible(mc, reservations.playerReservationsForStage(run.stage)))) {
             boolean beforeLoad = supply.previous();
@@ -3116,10 +3115,7 @@ public final class ProductionJob {
     private void bindPorts(Minecraft mc, ActiveMachineRun run, BlockPos3 feet) {
         var stations = run.isMultiblock() ? StationRegistry.get().getAllDiscoveredSortedByDistance(feet)
                 : Collections.<WorldStation>emptyList();
-        MachinePorts.bind(run, mc.theWorld, stations);
-        run.otherRunPorts.addAll(dispatch.reservedRunPorts());
-        if (!Collections.disjoint(run.reservedDestinations, run.otherRunPorts))
-            throw new com.gtnhrts.production.execution.gui.ClickReceipts.Hold("工作站的收发箱仍由其他工序占用，请核对端口");
+        dispatch.bindPorts(run, mc.theWorld, stations);
     }
 
     private void reserveSiblingFluids(ActiveMachineRun run) {
@@ -3747,7 +3743,7 @@ public final class ProductionJob {
         GtMachineInspector.PowerBudget powerBudget = StationRegistry.get().getLastPowerBudget();
         if (!runningStages.isEmpty() && mc.theWorld != null) {
             powerBudget = GtMachineInspector.inspectPowerBudget(
-                    mc.theWorld, feet, com.gtnhrts.world.StorageAccessConfig.get().stationRadius());
+                    mc.theWorld, feet, com.gtnhrts.world.StorageAccessConfig.get().workRange());
         }
         int runningSteamLt = 0;
         long runningEuT = 0L;

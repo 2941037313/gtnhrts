@@ -1,0 +1,99 @@
+package com.gtnhrts.production.execution;
+
+import com.gtnhrts.navigation.control.InputOverrideHandler;
+import com.gtnhrts.production.execution.gui.ChestWindowSync;
+import com.gtnhrts.production.recipe.ItemKeyAdapter;
+import com.gtnhrts.world.BlockPos3;
+import com.gtnhrts.world.StorageAccessConfig;
+import java.util.List;
+import java.util.Map;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.entity.EntityClientPlayerMP;
+import net.minecraft.client.multiplayer.WorldClient;
+import net.minecraft.client.network.NetHandlerPlayClient;
+import net.minecraft.entity.player.InventoryPlayer;
+import net.minecraft.inventory.ContainerChest;
+import net.minecraft.inventory.InventoryBasic;
+import net.minecraft.item.Item;
+import net.minecraft.item.ItemStack;
+import net.minecraft.tileentity.TileEntityChest;
+import org.junit.jupiter.api.Test;
+
+import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.*;
+
+class ManualDeliveryTest {
+    @Test void acceptedManualMovesSurviveCloseAndRejectedOrUnrelatedClicksNeverSatisfyRecovery() {
+        var observer = new ManualDelivery();
+        var mc = mock(Minecraft.class);
+        var link = mock(NetHandlerPlayClient.class);
+        when(mc.getNetHandler()).thenReturn(link);
+        mc.theWorld = mock(WorldClient.class);
+        mc.thePlayer = mock(EntityClientPlayerMP.class);
+        var bag = mc.thePlayer.inventory = new InventoryPlayer(mc.thePlayer);
+        var chest = new InventoryBasic("chest", false, 27);
+        var window = new ContainerChest(bag, chest);
+        window.windowId = 42;
+        mc.thePlayer.openContainer = window;
+        var tile = new TileEntityChest();
+        var pos = new BlockPos3(5, 63, 5);
+        when(mc.theWorld.blockExists(5, 63, 5)).thenReturn(true);
+        when(mc.theWorld.getTileEntity(5, 63, 5)).thenReturn(tile);
+        var access = mock(StorageAccessConfig.class);
+        var stack = new ItemStack(new Item(), 20, 123);
+        var key = ItemKeyAdapter.fromStack(stack);
+        var order = new JobRecoveryManager.RecoverySnapshot(key, 20, 0, false, List.of(), 1, Map.of(), Map.of())
+                .withDeliveries(List.of(new JobRecoveryManager.Delivery(key, 20, 20, "plate")));
+        var original = order.pendingDeliveries.get(0);
+        bag.setInventorySlotContents(9, stack.copy());
+        chest.setInventorySlotContents(0, stack.copy());
+        try (var games = mockStatic(Minecraft.class); var windows = mockStatic(HeadlessContainerHelper.class);
+                var controls = mockStatic(InputOverrideHandler.class); var permission = mockStatic(StorageAccessConfig.class)) {
+            games.when(Minecraft::getMinecraft).thenReturn(mc);
+            windows.when(() -> HeadlessContainerHelper.isPlayerOwnedWindow(mc)).thenReturn(true);
+            controls.when(() -> InputOverrideHandler.getPlayerFeet(mc.thePlayer)).thenReturn(pos);
+            permission.when(StorageAccessConfig::get).thenReturn(access);
+            when(access.isStorageReadable(pos, pos, key)).thenReturn(true);
+            when(access.isStorageWritable(pos, pos)).thenReturn(true);
+            observer.opened(mc, window, order);
+            assertFalse(observer.observing()); // no player use
+            observer.requested(pos);
+            observer.opened(mc, window, order);
+            assertSame(order, observer.tick(mc, order));
+            observer.sent(link, 42, (short) 1);
+            assertFalse(observer.awaiting()); // no initial S30 yet
+            ChestWindowSync.applied(window, 42, window.inventorySlots.size());
+            assertSame(order, observer.tick(mc, order));
+            assertEquals(20, original.missing(0, p -> true)); // preexisting stock
+            window.slotClick(27, 0, 1, mc.thePlayer);
+            observer.sent(link, 42, (short) 2);
+            observer.confirmed(new Object(), 42, (short) 2, true);
+            observer.confirmed(link, 43, (short) 2, true);
+            assertSame(order, observer.tick(mc, order));
+            assertTrue(observer.awaiting());
+            observer.confirmed(link, 42, (short) 2, true);
+            mc.thePlayer.openContainer = null;
+            var stored = observer.tick(mc, order);
+            assertNotSame(order, stored);
+            var receipt = stored.pendingDeliveries.get(0);
+            assertEquals(0, receipt.missing(0, p -> ManualDelivery.permitted(mc, p, key)));
+            when(access.isStorageWritable(pos, pos)).thenReturn(false);
+            assertEquals(20, receipt.missing(0, p -> ManualDelivery.permitted(mc, p, key)));
+            when(access.isStorageWritable(pos, pos)).thenReturn(true);
+            mc.thePlayer.openContainer = window;
+            observer.requested(pos);
+            observer.opened(mc, window, stored);
+            observer.tick(mc, stored);
+            window.slotClick(0, 0, 1, mc.thePlayer);
+            observer.sent(link, 42, (short) 3);
+            observer.confirmed(link, 42, (short) 3, true);
+            var returned = observer.tick(mc, stored);
+            assertEquals(original, returned.pendingDeliveries.get(0));
+            window.slotClick(62, 0, 1, mc.thePlayer);
+            observer.sent(link, 42, (short) 4);
+            observer.confirmed(link, 42, (short) 4, false);
+            assertSame(returned, observer.tick(mc, returned));
+            assertFalse(observer.observing());
+        }
+    }
+}

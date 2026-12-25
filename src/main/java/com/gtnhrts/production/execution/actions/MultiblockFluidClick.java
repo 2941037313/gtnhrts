@@ -17,15 +17,17 @@ final class MultiblockFluidClick {
     private final FluidSlotSyncHandler tank;
     private final MachineTransfer.Fluid receipt;
     private final int requested, batchSize;
+    private final boolean shared;
     private boolean active;
     private int waited;
 
     MultiblockFluidClick(Minecraft mc, GuiClickDriver clicks, MultiblockWindow window,
                          FluidSlotSyncHandler tank, Slot slot, FluidStack fluid, ItemStack filled,
-                         int unit, boolean wholeStack, int batchSize) {
+                         int unit, boolean wholeStack, int batchSize, boolean shared) {
         this.window = window;
         this.tank = tank;
         this.batchSize = batchSize;
+        this.shared = shared;
         var stack = slot.getStack();
         int units = wholeStack ? stack.stackSize : 1;
         if (!slot.canTakeStack(mc.thePlayer) || unit <= 0 || units <= 0 || (long) unit * units > Integer.MAX_VALUE
@@ -50,30 +52,36 @@ final class MultiblockFluidClick {
         return new ClickReceipts.Hold(why + " @" + window.pos() + " " + receipt);
     }
 
-    /** 返回 0 仅表示继续等待。超时后不能把已发出的点击当作未执行。 */
+    /** 0 等待、-1 未发出流体点击且原容器已归位。已发送的点击绝不重发。 */
     int advance(Minecraft mc, GuiClickDriver clicks) {
         if (receipt.reopen(window.container()) != tank || !receipt.sameFluid(tank)) throw hold("流体槽位已变化");
         if (!clicks.isIdle()) {
-            if (receipt.sent == 0 && clicks.hasQueuedOps() && mc.thePlayer.inventory.getItemStack() != null)
+            if (receipt.sent == 0 && !receipt.returningCursor && clicks.hasQueuedOps()
+                    && mc.thePlayer.inventory.getItemStack() != null)
                 throw hold("取容器前光标已变化");
             clicks.tick(mc);
             return 0;
         }
         int now = FluidGuiHelper.getFluidAmountInTank(tank, name());
         if (receipt.sent == 0) {
+            if (receipt.returningCursor) {
+                if (clicks.ensureCursorEmpty(mc, window.container())) return -1;
+                clicks.tick(mc);
+                return 0;
+            }
             var cursor = mc.thePlayer.inventory.getItemStack();
             if (cursor == null && ++waited < MultiblockTransfers.WAIT_TICKS) return 0;
-            if (!ItemStack.areItemStacksEqual(cursor, receipt.source)
-                    || !receipt.before.equals(receipt.read(mc))
-                    || (pouring() ? !FluidGuiHelper.canPourFrom(tank, cursor, name())
-                                  : !FluidGuiHelper.canDrainInto(tank, cursor))) {
-                throw hold("流体容器、背包或收发方向已变化");
-            }
+            if (!ItemStack.areItemStacksEqual(cursor, receipt.source) || !receipt.before.equals(receipt.read(mc)))
+                throw hold("流体容器或背包已变化");
+            boolean canTransfer = pouring() ? FluidGuiHelper.canPourFrom(tank, cursor, name())
+                    : FluidGuiHelper.canDrainInto(tank, cursor);
             // 液位改变后仍须确认整次请求都装得下，尤其是可部分灌装的大罐。
-            if (now != receipt.tankBefore && (pouring() ? receipt.tankCapacity - now < requested
+            if (!canTransfer || now != receipt.tankBefore && (pouring() ? receipt.tankCapacity - now < requested
                     || receipt.tankCapacity - receipt.tankBefore < requested : now < requested
                     || (ItemKeyAdapter.isPartialFluidContainer(cursor) && receipt.maxPerCell > requested))) {
-                throw hold("发包前液位已变化，请核对容器装量");
+                if (batchSize <= 0 || shared) throw hold("发包前液位已变化，请核对容器装量");
+                receipt.returningCursor = true;
+                return 0;
             }
             active = window.ownerActive(mc);
             waited = 0;
@@ -86,7 +94,8 @@ final class MultiblockFluidClick {
         if (++waited < 3) return 0;
         int amount = receipt.received(mc, tank, !receipt.returningCursor);
         int movement = pouring() ? now - receipt.tankBefore : receipt.tankBefore - now;
-        if (amount == receipt.witnessed && MultiblockTransfers.matched(requested, amount, movement, active, batchSize)) {
+        if (MultiblockTransfers.matchedFluid(requested, amount, receipt.witnessed, movement, pouring(),
+                shared, active, batchSize)) {
             // 原窗口内确认光标与容器转换，归位后重核两侧，才允许更新订单。
             receipt.returningCursor = true;
             if (!clicks.ensureCursorEmpty(mc, window.container())) {

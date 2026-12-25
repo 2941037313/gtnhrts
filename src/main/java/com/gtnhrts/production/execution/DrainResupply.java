@@ -16,6 +16,7 @@ import net.minecraftforge.fluids.FluidStack;
 
 import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -41,7 +42,7 @@ public final class DrainResupply {
     private FluidStack sample;
     private BlockPos3 port;
     private boolean previous;
-    private int plannedMb;
+    private int plannedMb, quotaMb;
     private boolean recycled, recheck;
     private ItemKey fetching;
 
@@ -50,12 +51,18 @@ public final class DrainResupply {
     public BlockPos3 port() { return port; }
 
     public void request(BlockPos3 port, FluidStack fluid, boolean previous, int remainingOutputMb) {
+        request(port, fluid, previous, remainingOutputMb, Integer.MAX_VALUE);
+    }
+
+    public void request(BlockPos3 port, FluidStack fluid, boolean previous, int remainingOutputMb, int quotaMb) {
         if (fluid == null || fluid.getFluid() == null || fluid.amount <= 0 || port == null || pending())
             throw new IllegalStateException("Invalid drain resupply");
+        if (quotaMb <= 0) throw new IllegalArgumentException("No liquid left to collect");
+        this.quotaMb = quotaMb;
         this.port = port;
         this.previous = previous;
         sample = fluid.copy();
-        plannedMb = Math.max(0, remainingOutputMb);
+        plannedMb = Math.min(quotaMb, Math.max(0, remainingOutputMb));
         budget.revisit();
     }
 
@@ -91,6 +98,11 @@ public final class DrainResupply {
 
     public String message() {
         if (!pending()) return "";
+        if (quotaMb < sample.amount) {
+            return RtsI18n.zhEn("仓内有额外库存，请准备单次最多能装 " + quotaMb + " mB 的空容器",
+                    "Surplus in tank. Supply a container taking at most " + quotaMb + " mB per fill")
+                    + " (" + sample.getFluid().getName() + ") @" + port;
+        }
         String label = previous ? RtsI18n.zhEn("原有产液", "Previous output") : RtsI18n.zhEn("待收流体", "Fluid to collect");
         return label + " " + sample.amount + " mB " + sample.getFluid().getName() + " @" + port
                 + (sample.amount % 1000 == 0
@@ -121,12 +133,30 @@ public final class DrainResupply {
         if (!pending()) return false;
         var left = new LinkedHashMap<>(reserved);
         for (ItemStack st : ProductionInventory.slots(mc.thePlayer.inventory.mainInventory)) {
-            if (st == null || st.stackSize <= 0 || ItemKeyAdapter.isDedicatedFluidComponentStack(st)
-                    || !FluidGuiHelper.canContainerAcceptFluid(st, sample)) continue;
+            if (acceptedMb(st) == 0) continue;
             if (ProductionInventory.availableInStack(st, left) > 0
                     && (st.stackSize == 1 || ProductionInventory.freeSlots(mc) > 0)) return true;
         }
         return false;
+    }
+
+    int acceptedMb(ItemStack empty) {
+        if (!pending() || empty == null || empty.stackSize <= 0 || !ItemKeyAdapter.canSupplyMachineFluid(empty)
+                || !ItemKeyAdapter.isEmptyFluidContainer(empty)) return 0;
+        // Don't clip the simulated fill to the quota. A real hatch would fill a large tank in one click.
+        int accepted;
+        if (empty.getItem() instanceof net.minecraftforge.fluids.IFluidContainerItem carrier) {
+            ItemStack one = empty.copy();
+            one.stackSize = 1;
+            try {
+                accepted = carrier.fill(one, sample.copy(), true);
+            } catch (RuntimeException | LinkageError ignored) {
+                return 0;
+            }
+        } else {
+            accepted = FluidGuiHelper.simulatedFillMb(empty, sample);
+        }
+        return accepted > 0 && accepted <= Math.min(quotaMb, sample.amount) ? accepted : 0;
     }
 
     record Choice(BlockPos3 source, ItemKey key, int count) {}
@@ -183,14 +213,19 @@ public final class DrainResupply {
         var reserved = FluidContainerReservationPolicy.computeLocalSolidReservationsAfterElsewhereStock(
                 globalReserve, registry.collectPlayerInventoryStock(mc.thePlayer));
         var feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
-        for (ItemKey key : candidates(ItemKeyAdapter.getUniversalFluidCellKey(), sample.amount, plannedMb)) {
+        // Try common cells first, then the actual empty containers in readable storage.
+        // Keep the same reservation, permissions and per-store failure checks for every type.
+        var options = new LinkedHashSet<>(candidates(ItemKeyAdapter.getUniversalFluidCellKey(), sample.amount, plannedMb));
+        for (var store : stores.values()) options.addAll(store.keySet());
+        for (ItemKey key : options) {
+            if (key == null || key.isFluid() || key.isSmelteryFluid() || key.meta == ItemKey.WILDCARD_META
+                    || key.registryId == null || key.registryId.contains("#fluid=") || key.registryId.contains("#tic=")) continue;
             ItemStack empty = ItemKeyAdapter.toStack(key);
-            if (empty == null || ItemKeyAdapter.isDedicatedFluidComponentStack(empty)) continue;
-            int accepted = FluidGuiHelper.simulatedFillMb(empty, sample);
+            int accepted = acceptedMb(empty);
             if (accepted <= 0) continue;
             boolean partial = ItemKeyAdapter.isPartialFluidContainer(empty);
             int unitMb = partial ? ItemKeyAdapter.getContainerCapacity(empty) : accepted;
-            int want = target(sample.amount, plannedMb, previous, partial, unitMb);
+            int want = target(Math.min(quotaMb, sample.amount), plannedMb, previous, partial, unitMb);
             int limit = batchLimit(slots, empty.getMaxStackSize());
             Choice choice = choose(stores, reserved, exhausted, feet, port, key, Math.min(limit, want));
             if (choice == null) continue;

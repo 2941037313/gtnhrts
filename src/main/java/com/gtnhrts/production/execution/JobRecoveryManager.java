@@ -36,7 +36,38 @@ import java.util.Set;
  */
 public final class JobRecoveryManager {
     /** 专用产线端口和普通仓库可能位于同一只箱子，恢复模式绝不整箱搬空。 */
-    record Delivery(ItemKey item, int requiredInBag, int quantity, String line) {}
+    record Delivery(ItemKey item, int requiredInBag, int quantity, String line, Map<BlockPos3, Integer> stored) {
+        Delivery(ItemKey item, int requiredInBag, int quantity, String line) {
+            this(item, requiredInBag, quantity, line, Map.of());
+        }
+
+        Delivery {
+            stored = Map.copyOf(stored);
+        }
+
+        int missing(int bag, java.util.function.Predicate<BlockPos3> readable) {
+            int remaining = requiredInBag - Math.max(0, bag);
+            for (var entry : stored.entrySet()) {
+                if (remaining <= 0) break;
+                if (readable.test(entry.getKey())) remaining -= entry.getValue();
+            }
+            return Math.max(0, remaining);
+        }
+
+        /** Only an accepted manual transfer can increase this credit. A later withdrawal,
+         * including taking the same items back into the bag, consumes it first. */
+        Delivery transferred(BlockPos3 pos, int bagBefore, int bagNow, int chestBefore, int chestNow) {
+            int held = stored.getOrDefault(pos, 0);
+            int delta = chestNow - chestBefore;
+            if (delta > 0 && delta != bagBefore - bagNow) delta = 0;
+            int current = Math.max(0, Math.min(requiredInBag, Math.min(chestNow, add(Math.min(held, chestBefore), delta))));
+            if (current == held) return this;
+            var updated = new LinkedHashMap<>(stored);
+            if (current == 0) updated.remove(pos);
+            else updated.put(pos, current);
+            return new Delivery(item, requiredInBag, quantity, line, updated);
+        }
+    }
 
     /** 共用进料总线的余量只记一次。各输入仓的实际消耗必须是整批。 */
     public record SharedReturn(int stage, int perBatch, int remaining) {
@@ -276,6 +307,37 @@ public final class JobRecoveryManager {
                     recipePins, confirmedRecipes, entryId, confirmedOutput, pendingDeliveries, current);
         }
 
+        RecoverySnapshot withDeliveries(List<Delivery> pending) {
+            if (pending.equals(pendingDeliveries)) return this;
+            return new RecoverySnapshot(target, originalCount, baselineInvCount, queueMode, inFlightMachines, savedAtMs,
+                    recipePins, confirmedRecipes, entryId, confirmedOutput, pending, fluidBalances);
+        }
+
+        /** A paused job may be checkpointed again after its player has already started
+         * collecting. Preserve the original baseline and receipts for that same batch. */
+        RecoverySnapshot preserveDeliveries(RecoverySnapshot previous) {
+            if (previous == null || pendingDeliveries.isEmpty() || !Objects.equals(entryId, previous.entryId)
+                    || !target.equals(previous.target) || originalCount != previous.originalCount
+                    || confirmedOutput != previous.confirmedOutput) return this;
+            List<Delivery> pending = new ArrayList<>();
+            for (Delivery delivery : pendingDeliveries) {
+                Delivery prior = previous.pendingDeliveries.stream().filter(old -> old.item.equals(delivery.item)
+                        && old.line.equals(delivery.line) && old.quantity == delivery.quantity).findFirst().orElse(null);
+                pending.add(prior == null ? delivery : prior);
+            }
+            return withDeliveries(pending);
+        }
+
+        RecoverySnapshot deliveriesReceived() {
+            if (pendingDeliveries.isEmpty()) return this;
+            int delivered = confirmedOutput;
+            for (Delivery delivery : pendingDeliveries) {
+                if (delivery.item.matches(target)) delivered = add(delivered, delivery.quantity);
+            }
+            return new RecoverySnapshot(target, originalCount, baselineInvCount, queueMode, inFlightMachines, savedAtMs,
+                    recipePins, confirmedRecipes, entryId, delivered, List.of(), fluidBalances);
+        }
+
         RecoverySnapshot receivedTarget(int quantity) {
             if (quantity <= 0) return this;
             return new RecoverySnapshot(target, originalCount, baselineInvCount, queueMode, inFlightMachines, savedAtMs,
@@ -436,7 +498,8 @@ public final class JobRecoveryManager {
             }
             snapshot = new RecoverySnapshot(snapshot.target, snapshot.originalCount, snapshot.baselineInvCount,
                     snapshot.queueMode, snapshot.inFlightMachines, snapshot.savedAtMs, snapshot.recipePins,
-                    snapshot.confirmedRecipes, snapshot.entryId, snapshot.confirmedOutput, pending, snapshot.fluidBalances);
+                    snapshot.confirmedRecipes, snapshot.entryId, snapshot.confirmedOutput, pending, snapshot.fluidBalances)
+                    .preserveDeliveries(memorySnapshot);
         }
         if (!snapshotSavedToDisk || !snapshot.hasSameProgress(memorySnapshot)) tryWriteSnapshot(lastSnapshotFile, snapshot);
     }
@@ -552,6 +615,12 @@ public final class JobRecoveryManager {
             p.setProperty(prefix + "required", Integer.toString(delivery.requiredInBag));
             p.setProperty(prefix + "quantity", Integer.toString(delivery.quantity));
             p.setProperty(prefix + "line", delivery.line);
+            int index = 0;
+            for (var entry : delivery.stored.entrySet()) {
+                BlockPos3 pos = entry.getKey();
+                p.setProperty(prefix + "stored." + index++, pos.x + "," + pos.y + "," + pos.z + "," + entry.getValue());
+            }
+            p.setProperty(prefix + "stored", Integer.toString(index));
         }
         p.setProperty("savedAtMs", Long.toString(snap.savedAtMs));
         if (snap.recipePins != null) {
@@ -628,8 +697,18 @@ public final class JobRecoveryManager {
                 int required = Integer.parseInt(p.getProperty(prefix + "required"));
                 int quantity = Integer.parseInt(p.getProperty(prefix + "quantity"));
                 if (item == null || required <= 0 || quantity <= 0 || quantity > required) return null;
+                Map<BlockPos3, Integer> stored = new LinkedHashMap<>();
+                int locations = Integer.parseInt(p.getProperty(prefix + "stored", "0"));
+                if (locations < 0 || locations > p.size()) return null;
+                for (int j = 0; j < locations; j++) {
+                    var row = p.getProperty(prefix + "stored." + j, "").split(",");
+                    if (row.length != 4) return null;
+                    int[] v = java.util.Arrays.stream(row).mapToInt(Integer::parseInt).toArray();
+                    if (v[3] <= 0 || v[3] > required || stored.put(new BlockPos3(v[0], v[1], v[2]), v[3]) != null) return null;
+                }
                 deliveries.add(new Delivery(ItemKey.fromSavedTarget(item.registryId, item.meta,
-                        p.getProperty(prefix + "name", item.displayName)), required, quantity, p.getProperty(prefix + "line", "")));
+                        p.getProperty(prefix + "name", item.displayName)), required, quantity, p.getProperty(prefix + "line", ""),
+                        stored));
             }
             int n = Integer.parseInt(p.getProperty("fluidCount", "0"));
             if (n < 0 || n > p.size()) return null;

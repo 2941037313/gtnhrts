@@ -141,8 +141,8 @@ final class FacilityEditor {
                     return UiActionResult.fail(zhEn("GT 机型还没同步，请稍后重新点选", "GT machine data pending. Try again shortly"));
                 if (GtMachineInspector.portAt(world, pos) != null)
                     return UiActionResult.fail(zhEn("选中的是仓室，请点多方块控制器", "This is a port. Select its controller"));
-                if (feet != null && pos.distSq(feet) > (double) rules.stationRadius() * rules.stationRadius())
-                    return UiActionResult.fail(zhEn("超出扫描半径，请靠近机器", "Move within scan range"));
+                if (!rules.inMachineRange(pos, feet))
+                    return UiActionResult.fail(zhEn("超出工作范围，请靠近机器", "Move within the work area"));
                 if (GtMachineInspector.isProcessController(tile)) {
                     if (Boolean.FALSE.equals(GtMachineInspector.confirmedStructure(world, pos, System.nanoTime() - 5_000_000_000L)))
                         return UiActionResult.fail(zhEn("控制器报告结构未成型", "Controller reports incomplete structure"));

@@ -228,7 +228,7 @@ public final class StorageDepositAction implements IExecutionStep {
     private Container depositWindow;
     private int depositWindowId;
     private TileEntity depositHost;
-    private StorageTransferBalance shiftBalance;
+    private StorageTransferBalance depositBalance;
     private boolean barrelPending;
     private boolean networkPending;
 
@@ -484,7 +484,8 @@ public final class StorageDepositAction implements IExecutionStep {
                     clearReceipt();
                 }
                 if (!clicker.isIdle() || (pendingMove == null && !clicker.ensureCursorEmpty(mc, open))) {
-                    clicker.tick(mc);
+                    if (depositBalance != null) depositBalance.dispatch(mc, clicker, true);
+                    else clicker.tick(mc);
                     return Status.RUNNING;
                 }
                 // [FIX-071]：等待林业/Binnie 钻石组合箱（ContainerCraftGUI 8 页 400 格）完成异步 SLOT_REG 槽位注册后再扫描存入！
@@ -539,7 +540,7 @@ public final class StorageDepositAction implements IExecutionStep {
                             + (depositContext.isEmpty() ? "" : " " + depositContext));
                 }
                 if (lastClickedPlayerSlot >= 0) {
-                    int moved = shiftBalance.moved(open, te, slots.playerSlots,
+                    int moved = depositBalance.moved(open, te, slots.playerSlots,
                             aeWindow == null ? slots.storageSlots : null, false);
                     // 只在目标与源侧均未变化时才认定拒收并尝试其他槽位。
                     if (moved <= 0 && postClickSyncWaitTicks-- > 0) return Status.RUNNING;
@@ -552,7 +553,7 @@ public final class StorageDepositAction implements IExecutionStep {
                         depositedCount++;
                         addBounded(depositedItems, lastClickedItemDesc + "(-" + moved + ")", 10);
                     }
-                    shiftBalance = null;
+                    depositBalance = null;
                     lastClickedPlayerSlot = -1;
                 }
                 if (depositAttempts >= 40
@@ -735,6 +736,8 @@ public final class StorageDepositAction implements IExecutionStep {
                         int moveCount = TabbedDepositPolicy.computeDirectDepositMoveCount(st.stackSize, curDst, dstCap);
                         pendingMove = new DirectMove(open, bestSlot, directDest, st.copy(),
                                 countMatching(slots.playerSlots, st), curDst, moveCount);
+                        if (!isBinnieTabbed) depositBalance = new StorageTransferBalance(open, te, st, moveCount,
+                                slots.playerSlots, java.util.List.of(directDest));
                         moveWait = 0;
                         cursorReturns = 0;
                         lastClickedPlayerSlot = -1;
@@ -750,10 +753,11 @@ public final class StorageDepositAction implements IExecutionStep {
                                 + lastClickedItemDesc + " score=" + bestScore);
                         GtnhRtsMod.LOG.info("[StorageDeposit] Shift-offloading {}x {} (priority={}) to chest@{}",
                                 st.stackSize, st.getDisplayName(), bestScore, chestPos);
-                        shiftBalance = new StorageTransferBalance(open, te, st, st.stackSize,
+                        depositBalance = new StorageTransferBalance(open, te, st, st.stackSize,
                                 slots.playerSlots, isAe2Term ? null : slots.storageSlots);
                         clicker.enqueueShiftClick(open, bestSlot.slotNumber);
                     }
+                    if (depositBalance != null) depositBalance.dispatch(mc, clicker, true);
                     return Status.RUNNING;
                 }
                 exitReason = "无匹配可存槽位(空槽=" + freePlayer + "/" + targetFreeSlots + ", " + lastSkipSummary + ")";
@@ -955,7 +959,9 @@ public final class StorageDepositAction implements IExecutionStep {
         int decrease = move.playerBefore() - countMatching(slots.playerSlots, move.sample());
         ItemStack dest = move.destination().getStack();
         int increase = (sameStack(dest, move.sample()) ? dest.stackSize : 0) - move.destinationBefore();
-        if (TabbedDepositPolicy.confirmed(decrease, increase, move.requested())) {
+        if (TabbedDepositPolicy.confirmed(decrease, increase, move.requested())
+                || depositBalance != null && decrease > 0 && decrease == depositBalance.moved(move.window(),
+                depositHost, slots.playerSlots, java.util.List.of(move.destination()), false)) {
             depositedCount++;
             addBounded(depositedItems, formatStack(move.sample()) + "(直搬-" + decrease + ")", 10);
         } else {
@@ -977,6 +983,7 @@ public final class StorageDepositAction implements IExecutionStep {
             }
         }
         pendingMove = null;
+        depositBalance = null;
         return Status.RUNNING;
     }
 
