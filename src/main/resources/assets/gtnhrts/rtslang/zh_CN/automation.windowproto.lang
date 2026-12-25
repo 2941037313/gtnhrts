@@ -1,0 +1,9 @@
+rts.automation.windowproto.code.004=窗口尚未确认或开窗超时；请以新的打开序号重试。
+rts.automation.windowproto.code.005=窗口身份、布局或槽位与本次尝试不符。
+rts.automation.windowproto.code.006=窗口已丢失或已关闭。
+rts.automation.windowproto.code.007=读数过期或未同步，或槽位/读后屏障已变化。
+rts.automation.windowproto.code.008=本地点击前置条件不满足。
+rts.automation.windowproto.code.010=游标物品在步数上限内没有合法的归还槽位。
+rts.automation.windowproto.code.011=控制权已让给玩家。
+rts.automation.windowproto.code.016=容器类型或布局尚未验证。
+rts.automation.windowproto.code.018=该操作编号已使用，或点击账本已满。
