@@ -1,6 +1,6 @@
 # P100 · 物质操纵仪能力、状态、坐标与限权（只读）— 交接
 
-- 状态：**DONE_WITH_CAVEAT**（已提交、定向/整树自验全绿，待豆沙预复核后报总控山楂终审）
+- 状态：**DONE_WITH_CAVEAT · 已合入本地 `rewrite-v2` @ `833dfa4`**（最终clean分支 `pkg/P100-mm-adapter @ 5efffc2`，基e72638c，提交 `bba2881`/`3c44d12`/`5efffc2`；2026-12-25 12:40 总控复核合入；最新含P038/P096/P054/P082/P077/P034/P121/P120/P053/P079/P125/P117/P047/P056/P106/P052/P033/P131/P016 ArchUnit主线实际 `compileRtsArchitectJava r2Check --no-daemon` BUILD SUCCESSFUL 2m54s，**1195 PASSED/0 FAILED** = 纯测试778（既有，182纯套件bad0，P100无纯测）+ r2Test417（既有394+P10023：MmCapability7/MmCoordinates4/MmRangePermission6/MmReadOnlyAdapter6；全部bad0；P016 ArchUnit/语言/源规则全绿）；与面包旧基线696+332+23=1051一致无回归。diff21路径=architect.mm.state16生产+src/test4类23+交接，仅本包无语言/资源/build/API/旧源；测试按契约置src/test由r2Test，无OptionB偏离。实现：read-only Matter Manipulator状态/能力/坐标/选区/范围/权限/tranform读取适配；真实MM 0.1.77识别文本/NBT形态/权限本地化/模式升级能量范围值为文档口径保守fail-closed；基线Requirements仅MOVING且无已知升级；真实MC只读Facts适配与实机验证待P147；不写/不改工具状态不执行操作；未实机/未打包/无独立reviewer仅总控复核)
 - 执行者：面包（dsh-4rxv8）；副队长豆沙正式派工，总控山楂确认
 - 分支 / worktree：`pkg/P100-mm-adapter` @ `.agents/worktrees/P100-mm-adapter`
 - 基线：`rewrite-v2 @ e72638c`（代码 `f03882a`，53 包；已含 P006/P029/P079/P100 依赖）
