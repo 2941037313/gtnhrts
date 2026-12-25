@@ -5,6 +5,7 @@ import com.gtnhrts.client.RtsKeyHandler;
 import com.gtnhrts.client.lifecycle.ClientEventRegistrar;
 import com.gtnhrts.client.lifecycle.ClientWarmupManager;
 import com.gtnhrts.compat.nei.NeiBridge;
+import com.gtnhrts.dev.DevWorldDifficulty;
 import com.gtnhrts.dev.RtsCommanderBridge;
 import com.gtnhrts.dev.RtsDevE2EHarness;
 import com.gtnhrts.dev.UiPerfBenchmarkHarness;
@@ -58,6 +59,7 @@ public class ClientProxy extends CommonProxy {
         });
 
         // 开发测试入口。! 表示取反，只有界面性能测试没有启动时，才继续检查是否启用全流程测试。
+        DevWorldDifficulty.register();
         if (!UiPerfBenchmarkHarness.initIfEnabled()) {
             RtsDevE2EHarness.initIfEnabled();
         }

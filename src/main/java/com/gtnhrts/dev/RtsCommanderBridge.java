@@ -3802,6 +3802,7 @@ public final class RtsCommanderBridge {
                         wt);
             }
         }
+        DevWorldDifficulty.prepare(folder);
         mc.launchIntegratedServer(folder, folder, settings);
     }
 
