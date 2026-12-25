@@ -48,12 +48,12 @@ final class TerminalCatalog {
 
         static Grid fit(int width, int height, int slot) {
             int usable = Math.max(1, width - InventoryLayout.SCROLLBAR);
-            int target = Math.max(25, Math.min(33, slot));
-            int columns = Math.max(1, usable / target);
-            int pitch = Math.max(1, Math.min(34, usable / columns));
+            // NEI's pitch is already in the host's logical pixels. Leave any remainder in the margin.
+            int pitch = Math.min(usable, Math.max(InventoryLayout.MIN_PITCH, Math.min(InventoryLayout.MAX_PITCH, slot)));
+            int columns = usable / pitch;
             return new Grid(columns, Math.max(0, height / pitch), pitch);
         }
-        int rows(int size) { return (size + columns - 1) / columns; }
+        int rows(int size) { return size <= 0 ? 0 : 1 + (size - 1) / columns; }
     }
 
     static boolean fluid(ItemKey key) { return key.isFluid() || key.isSmelteryFluid(); }

@@ -227,7 +227,7 @@ final class PatternEditor {
 
     private IWidget savedRow(CommanderWidgets k, NeiFavoriteRecipes.SavedRecipe saved, int width) {
         var p = k.colors;
-        int height = 47, icon = height - 15;
+        int height = 40, icon = height - 12;
         var row = Flow.row().size(width, height);
         var item = ItemKey.fromCanonicalKey(saved.key);
         boolean picked = target != null && target.canonicalKey().equals(saved.key)
@@ -236,8 +236,8 @@ final class PatternEditor {
         var open = k.action(width - 62, height, (w,h,over) -> {
             if (over || picked) rect(0,1,w,h - 2,4,picked ? p.trmAccentSoft() : p.hover);
             rect(0,h - 1,w,1,0,p.trmHairline());
-            strong(name, icon + 9, 2, w - icon - 10, 22, 13, p.ink);
-            text(saved.description(), icon + 9, 24, w - icon - 10, 20, 11, p.muted);
+            strong(name, icon + 9, 1, w - icon - 10, 20, 13, p.ink);
+            text(saved.description(), icon + 9, 20, w - icon - 10, 18, 11, p.muted);
             if (over) ui.deferTooltip(name, saved.description(), host.pointerX(), host.pointerY());
         }, mouse -> {
             if (mouse == 0) load(item, saved.recipePin());
@@ -314,21 +314,37 @@ final class PatternEditor {
         if (space.h() > 0) ingredients(k, space);
     }
 
+    record IngredientGrid(int pitch, int columns, int rows) {
+        static IngredientGrid fit(CommanderBounds b, boolean shaped, int count) {
+            // Reserve two cells for the arrow and output, plus the scrollbar gutter.
+            int room = b.w() - 9;
+            int pitch = Math.min(Math.min(room / 5, b.h()),
+                    Math.min(InventoryLayout.MAX_PITCH, Math.max(InventoryLayout.MIN_PITCH, b.h() / 3)));
+            if (pitch < InventoryLayout.MIN_PITCH) return null;
+            int columns = shaped ? 3 : Math.max(1, Math.min(count, room / pitch - 2));
+            return new IngredientGrid(pitch, columns, Math.max(1, (count + columns - 1) / columns));
+        }
+
+        int width() { return pitch * columns + 9; }
+    }
+
     private void ingredients(CommanderWidgets k, CommanderBounds b) {
         boolean shaped = recipe.isCraftingRecipe() && !recipe.craftingGrid.isEmpty();
         var cells = shaped ? recipe.craftingGrid : recipe.inputs;
-        int pitch = Math.min(56, Math.min((b.w() - 12) / 5, Math.max(24, b.h() / 3)));
-        int rows = Math.max(1, (cells.size() + 2) / 3);
-        int height = Math.min(b.h(), rows * pitch);
-        int left = b.cx() - (pitch * 5 + 9) / 2, top = b.cy() - height / 2;
-        var grid = new Grid().pos(left, top).size(pitch * 3 + 9, height).showScrollShadows(false);
+        var layout = IngredientGrid.fit(b, shaped, cells.size());
+        if (layout == null) return;
+        int pitch = layout.pitch(), columns = layout.columns();
+        int height = Math.min(b.h(), layout.rows() * pitch);
+        int gridWidth = layout.width();
+        int left = b.cx() - (gridWidth + 2 * pitch) / 2, top = b.cy() - height / 2;
+        var grid = new Grid().pos(left, top).size(gridWidth, height).showScrollShadows(false);
         var scroll = new VerticalScrollData(false, 5);
         scroll.setScrollSpeed(pitch);
         grid.scrollable(scroll);
-        for (int r = 0; r < rows; r++) {
-            IWidget[] slots = new IWidget[3];
-            for (int c = 0; c < 3; c++) {
-                int i = r * 3 + c;
+        for (int r = 0; r < layout.rows(); r++) {
+            IWidget[] slots = new IWidget[shaped ? columns : Math.min(columns, cells.size() - r * columns)];
+            for (int c = 0; c < slots.length; c++) {
+                int i = r * columns + c;
                 var spec = i < cells.size() ? cells.get(i) : null;
                 int match = shaped ? inputFor(spec) : i;
                 ItemKey item = spec == null ? null : choices.get(match);
@@ -346,11 +362,11 @@ final class PatternEditor {
             grid.row(slots);
         }
         k.root.child(grid);
-        k.paint(new CommanderBounds(left + pitch * 3 + 9, top, pitch, height),
+        k.paint(new CommanderBounds(left + gridWidth, top, pitch, height),
                 (w,h,over) -> center("→",0,0,w,h,18,k.colors.muted));
         var result = slot(k, recipe.primaryOutput, pitch, TerminalCatalog.badge(recipe.primaryOutput, recipe.primaryOutputCount),
                 recipe.primaryOutput.displayName + " · " + PinnedRecipeSpec.buildSummaryHint(recipe), null);
-        k.root.child(result.pos(left + pitch * 4 + 9, b.cy() - pitch / 2));
+        k.root.child(result.pos(left + gridWidth + pitch, b.cy() - pitch / 2));
     }
 
     private com.cleanroommc.modularui.widgets.ButtonWidget<?> slot(CommanderWidgets k, ItemKey item, int size,
@@ -362,11 +378,12 @@ final class PatternEditor {
             if (over && hint != null) k.tooltip(hint);
         }, click == null ? null : mouse -> { if (mouse == 0) click.run(); });
         if (item != null) {
-            int art = Math.max(14, Math.min(size - 6, size - (amount.isEmpty() ? 6 : 11)));
-            button.child(display(item, ItemKeyAdapter.toStack(item), art).pos((size - art) / 2, 3));
-        }
-        if (!amount.isEmpty()) button.overlay((ctx,x,y,w,h,theme) ->
-                CommanderWidgets.right(amount, 3,h - 15,w - 7,14,11,click != null ? p.accent : p.ink));
+            var icon = display(item, ItemKeyAdapter.toStack(item), size - 4).pos(2, 2);
+            if (!amount.isEmpty()) icon.overlay((ctx,x,y,w,h,theme) ->
+                    SlotBadge.draw(amount, 0, 0, w, 0xFFFFFFFF));
+            button.child(icon);
+        } else if (!amount.isEmpty()) button.overlay((ctx,x,y,w,h,theme) ->
+                center(amount, 2, 0, w - 4, h, 11, p.ink));
         return button;
     }
 

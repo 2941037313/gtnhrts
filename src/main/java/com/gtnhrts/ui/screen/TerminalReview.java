@@ -95,7 +95,7 @@ final class TerminalReview {
         String[] columns = {zhEn("需要", "Need"), zhEn("可用", "Available"),
                 zhEn("合成", "Make"), zhEn("还缺", "Missing")};
         int col = Math.min(108, (table.w() - 9) / 6);
-        int listHeight = Math.max(29, Math.min(40, table.h() / 8));
+        int listHeight = Math.max(27, Math.min(32, table.h() / 10));
         k.paint(table.top(24).before(9), (w,h,over) -> {
             text(zhEn("材料", "Material"), 4, 0, w - 4 * col, h, 12, p.muted);
             for (int i = 0; i < columns.length; i++)

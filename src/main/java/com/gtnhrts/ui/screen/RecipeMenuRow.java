@@ -61,9 +61,9 @@ record RecipeMenuRow(RecipeStep.Kind kind, String station, String details, List<
         return new RecipeMenuRow(step.kind, machine, details, List.copyOf(inputs), output, chance);
     }
 
-    private static final int PITCH = 34;
+    private static final int PITCH = 30;
     private static int stationWidth(int width) { return Math.min(102, width / 3); }
-    private static int columns(int width) { return Math.max(1, (width - stationWidth(width) - 70) / PITCH); }
+    private static int columns(int width) { return Math.max(1, (width - stationWidth(width) - 62) / PITCH); }
 
     int height(int width) {
         int cols = columns(width);
@@ -89,7 +89,7 @@ record RecipeMenuRow(RecipeStep.Kind kind, String station, String details, List<
             int sy = y + 4 + i / cols * PITCH;
             if (drawCell(input, sx, sy, mx, my, icons)) label = input.tooltip;
         }
-        int ox = x + width - 48;
+        int ox = x + width - 40;
         RtsIcons.draw(RtsIcons.Icon.CHEVRON_RIGHT, ox - 10, center, 12, pal.muted);
         drawCell(output, ox, center - PITCH / 2, mx, my, icons);
         if (chance) RtsTrueTypeFont.bold(10).draw("%", ox + 1, center - 16, pal.trmDanger());
@@ -114,7 +114,7 @@ record RecipeMenuRow(RecipeStep.Kind kind, String station, String details, List<
         if (icon == null) {
             var font = RtsTrueTypeFont.bold(10);
             String fallback = cell.badge.startsWith("#") ? "IC" : font.trim(cell.tooltip, PITCH - 4);
-            font.drawCentered(fallback, x + 16, y + 4, RtsTheme.resolvedPalette().ink);
+            font.drawCentered(fallback, x + n / 2d, y + 1, RtsTheme.resolvedPalette().ink);
         }
         return hover;
     }
