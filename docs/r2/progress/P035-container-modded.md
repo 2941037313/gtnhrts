@@ -1,7 +1,7 @@
 # P035 · 模组容器适配（只读）— 交接
 
 - 状态：**DONE_WITH_CAVEAT · 待总控独立复核/合入**（不自行合入或 push）
-- 分支/worktree：`pkg/P035-container-modded` @ `.agents/worktrees/P035-container-modded`，基于创建时最新 `rewrite-v2 @ 6ea20468`（含 P031/P033/P034/P036/P037/P038/P054 与 P132/P062/P087 等）。总控派工提到 `d561ddc5`，但创建时本地主线已前进至 `6ea20468`，故使用最新包含全部前置的基线；代码包为本包纯新增，未改共享契约/构建/语言/资源/依赖/他包。
+- 分支/worktree：`pkg/P035-container-modded` @ `.agents/worktrees/P035-container-modded`。创建时本地主线已前进至 `6ea20468`（非派工文本的旧 `d561ddc5`），最终无冲突 rebase 至交付时最新 `rewrite-v2 @ 02a84cbd`（代码含 P039/P086/P087/P132/P062 等）；生产/测试实现在 rebase 后为提交 **`6b9ab688`**，本同步文档为随后一笔纯文档提交，最终 tip 见 `git log -1`/回执。
 - 施工者：豆沙（副队长自做自检，按总控指示无需副队预复核；交山楂终审）。开工约2026-12-25 18:15，计划工作至23:00；本交接记录当前交付。
 
 ## 1. 实际文件（全部新增 A）
@@ -34,7 +34,7 @@
 
 ## 4. 验证记录
 - 定向 `r2Test --tests "com.gtnhrts.rts.automation.storage.modded.*"`：最终源码（含ModdedSlotSpec提升公共类型）**BUILD SUCCESSFUL 58s，12/12 PASSED**；此前初轮12/12通过。
-- 整树 ASCII副本 `r2Check --no-daemon --console=plain`（最终生产类型提升前一轮；提升后定向重编译全绿）：**BUILD SUCCESSFUL 2m51s exit0**；XML `rtsPureTest` **216 suites / 908 tests / 0 fail/0 error/0 skip**；`r2Test` **575 tests / 0 fail/0 error/0 skip**（131 suites），总计 **1483 PASSED / 0 FAILED**（基线 `6ea20468` 实测README P087为1471/0：纯908+r2Test563；本包净增12 r2Test测，无回归；P016 ArchUnit/语言/源规则全绿）。
+- 整树 ASCII副本最终 rebase 后 `r2Check --no-daemon --console=plain`（含 `ModdedSlotSpec`顶层提升）：**BUILD SUCCESSFUL 3m31s exit0**；XML `rtsPureTest` **227 suites / 964 tests / 0 fail/0 error/0 skip**；`r2Test` **582 tests / 0 fail/0 error/0 skip**（133 suites，其中P035三套件12/12），总计 **1546 PASSED / 0 FAILED**；与最新 README `02a84cbd` 实测基线 **1534 PASSED/0 FAILED**（纯964+r2Test570）相比净增12 r2Test用例，无回归；P016 ArchUnit/语言/源规则全绿。此前在早期 `6ea20468` 基线上同一实现曾自验1483/0（216纯套件908+r2Test575），后仅rebase+顶层类型提升并定向12/12，再最终整树1546/0，结果一致。
 - 生产静态：无 MC/Forge/MC类/可选模组import/旧com.gtnhrts/新Gson/文件IO/System.out/Logger/线程/随机/时钟；`ModdedProbe`中只有计划类名字符串用于`Class.forName(...,false,..)`，非编译依赖。`compileRtsAutomationJava`随定向/全量成功。
 - 未实机、未联网、未打包、未独立reviewer（除本自检）；没有改构建/CI。
 
