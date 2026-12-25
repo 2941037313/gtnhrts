@@ -57,6 +57,41 @@ class CraftStationReceiptTest {
         return action.beginPickup(slots, CraftGridBatch.inspect(slots.craftGridSlots, pattern, true), output);
     }
 
+    @Test void paperWithOneWaterBucketPerCraftOnlyCreditsFourConfirmedBatches() {
+        // 逐格填料可一次分完 32 份木末，中心不可堆叠的水桶每次只够做两张纸。
+        Item empty = new Item() {};
+        Item water = new Item() {{ setMaxStackSize(1); setHasSubtypes(true); setContainerItem(empty); }};
+        var fullBucket = new ItemStack(water, 1, 2);
+        var bucket = IngredientSpec.consumed(ItemKeyAdapter.fromStack(fullBucket), 1);
+        var layout = List.of(left, left, left, left, bucket, left, left, left, left);
+        RecipeStep recipe = new RecipeStep("paper", RecipeStep.Kind.CRAFTING_3X3, "vanilla:crafting_table",
+                0, 0, 1, layout, layout, true, ItemKeyAdapter.fromStack(output), 2, List.of());
+        var action = new CraftStationAction(new ProductionPlan.PlannedStage(0, recipe, table, 4, 8, Map.of(), List.of()));
+        pattern = layout.toArray(IngredientSpec[]::new);
+        for (int i = 0; i < 9; i++) {
+            Slot slot = new Slot(inventory, i, 0, 0);
+            if (i != 4) slot.putStack(input(4, 1));
+            slots.craftGridSlots.add(slot);
+        }
+        slots.playerSlots.addAll(List.of(first, second));
+        first.putStack(input(3, 3)); // 原有的三张纸不算本次产出。
+        for (int batch = 1; batch <= 4; batch++) {
+            assertNull(CraftGridBatch.inspect(slots.craftGridSlots, pattern, true));
+            slots.craftGridSlots.get(4).putStack(fullBucket.copy());
+            CraftResultPickup pickup = begin(action);
+            assertEquals(1, pickup.limit);
+            assertFalse(pickup.direct);
+            for (Slot slot : slots.craftGridSlots) slot.decrStackSize(1);
+            second.putStack(new ItemStack(empty, batch));
+            assertEquals(0, pickup.received(null, false));
+            first.putStack(input(3 + batch * 2, 3));
+            pickup.recordShift();
+            action.observePickup(null);
+            assertEquals(2 * batch, action.confirmedOutput());
+        }
+        assertTrue(slots.craftGridSlots.stream().noneMatch(Slot::getHasStack));
+    }
+
     @Test void confirmedInventoryShiftSurvivesPauseResupplyAndDepositWithoutReplayingCompletedBatches() {
         CraftStationAction action = stage(null, 5, 3);
         CraftResultPickup pickup = begin(action);

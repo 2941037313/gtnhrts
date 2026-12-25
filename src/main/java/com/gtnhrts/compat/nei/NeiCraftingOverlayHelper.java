@@ -24,6 +24,8 @@ import java.util.List;
  * 一次调用可能发出多次点击，必须等整组回执并在调用处复查实际网格。
  */
 public final class NeiCraftingOverlayHelper {
+    private static final String DEFAULT_OVERLAY = "codechicken.nei.recipe.DefaultOverlayHandler";
+
     private NeiCraftingOverlayHelper() {}
 
     /**
@@ -225,6 +227,17 @@ public final class NeiCraftingOverlayHelper {
             Object overlayHandler = resolveOverlayHandler(gui);
             if (overlayHandler == null) return 0;
 
+            // 后台打开的工作台可能未执行 initGui。NEI 默认处理器（包括匠魂子类）
+            // 清空合成格时就要通过该 GUI 的管理器点击。发送前可安全改用逐格填料。
+            if (Class.forName(DEFAULT_OVERLAY).isInstance(overlayHandler)) {
+                Class<?> managerClass = Class.forName("codechicken.nei.guihook.GuiContainerManager");
+                if (!hasClickManager(managerClass, GuiContainer.class, gui)) {
+                    GtnhRtsMod.LOG.debug("[NeiCraftingOverlay] No click manager for {}, using slot clicks",
+                            gui.getClass().getSimpleName());
+                    return 0;
+                }
+            }
+
             // 2. 查询针对该产出物品的 NEI 实时合成处理器列表
             Class<?> guiCraftingCls = Class.forName("codechicken.nei.recipe.GuiCraftingRecipe");
             Method getHandlers = guiCraftingCls.getMethod("getCraftingHandlers", String.class, Object[].class);
@@ -381,6 +394,12 @@ public final class NeiCraftingOverlayHelper {
         return null;
     }
 
+    static <G> boolean hasClickManager(Class<?> managerClass, Class<G> guiClass, G gui) throws ReflectiveOperationException {
+        // 必须与 FastTransferManager.clickSlot 一样按目标 GUI 查询。无参重载指向前台指挥官窗口。
+        Object manager = managerClass.getMethod("getManager", guiClass).invoke(null, gui);
+        return manager != null && managerClass.getField("window").get(manager) == gui;
+    }
+
     private static Object resolveOverlayHandler(GuiContainer gui) {
         // 优先向 NEI 的 RecipeInfo 注册表查询当前 GUI 精确注册的专属填充器（兼容匠魂、无尽贪婪等）
         try {
@@ -402,7 +421,7 @@ public final class NeiCraftingOverlayHelper {
         } catch (Throwable ignored) {}
 
         try {
-            Class<?> defCls = Class.forName("codechicken.nei.recipe.DefaultOverlayHandler");
+            Class<?> defCls = Class.forName(DEFAULT_OVERLAY);
             return defCls.getDeclaredConstructor().newInstance();
         } catch (Throwable ignored) {
             return null;
