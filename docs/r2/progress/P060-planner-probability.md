@@ -11,7 +11,7 @@
   `package-info, ProbabilityCodes, ChanceProvisioning, ProbabilityInput, ToolStock, ToolProvision, FuelStock, FuelProvision, ProbabilityPlan, ProbabilityPlanPass`。
 - `src/rtsPureTest/java/com/gtnhrts/rts/test/autocore/plan/**` **4 纯测试类 19 @Test**：
   `ProbabilityExtrasPlanTest` 4、`ChancedConsumptionTest` 5、`ChancedTargetTest` 4、`ToolFuelProvisionTest` 6，合计 19。
-- 无新增语言/资源文件（§3 没有 `.lang` 路径；诊断 messageKey 使用 `rts.automation.plan.probability.diag.<reason>` 键，未新增语言片段，见 caveat）；仅本交接 + README。未改 `rtsApi`/C04/C02/C05/P005/P050/P057/P058/P059/P061–P064/build/CI/旧代码/旧测试/其它 docs。生产只 import `api.plan`/`api.recipe`/`api.resource` + JDK；无 MC/Forge/Gson/旧 `com.gtnhrts.*`/随机/时钟/线程/IO/静态可变。
+- 无新增语言/资源文件（§3 没有 `.lang` 路径；诊断 messageKey 使用 `rts.automation.plan.probability.diag.<reason>` 键，未新增语言片段，见 caveat）；仅本包交接；共享 `docs/r2/progress/README.md` 修改已按副队预复核撤回（恢复基线 `2de86c5d` 内容），未作为本包交付。未改 `rtsApi`/C04/C02/C05/P005/P050/P057/P058/P059/P061–P064/build/CI/旧代码/旧测试/其它 docs。生产只 import `api.plan`/`api.recipe`/`api.resource` + JDK；无 MC/Forge/Gson/旧 `com.gtnhrts.*`/随机/时钟/线程/IO/静态可变。
 
 ## 总控口径（a58）执行结果
 
