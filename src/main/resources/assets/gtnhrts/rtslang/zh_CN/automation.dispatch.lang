@@ -1,0 +1,14 @@
+# P078 动态机器分派诊断（UTF-8，无 BOM）。
+rts.automation.dispatch.diag.unavailable=站点当前不可用于该阶段。
+rts.automation.dispatch.diag.occupied=站点正忙、正在运行或已被占用，不能抢占。
+rts.automation.dispatch.diag.capability=站点不满足所需能力、等级、供电、温度、洁净或电路条件。
+rts.automation.dispatch.diag.port=所需端口不存在、不属于该站点、已被占用或共享容量不足。
+rts.automation.dispatch.diag.bound=绑定站点不可用，不能改派到其他站点。
+rts.automation.dispatch.diag.unknown=站点或其证据未知/未确认，因此未选择。
+rts.automation.dispatch.diag.other=偏好站点因已记录原因被替换。
+rts.automation.dispatch.diag.budget=分派预算已耗尽，未完成全部候选评估。
+rts.automation.dispatch.diag.cancelled=分派已取消，未产生分配或副作用。
+rts.automation.dispatch.diag.wait_occupied=所有合适站点均被占用或正在运行；稍后重试。
+rts.automation.dispatch.diag.wait_port=所有合适站点都在等待必需端口或共享端口。
+rts.automation.dispatch.diag.need_replan=当前计划或约束下没有可用候选，需要重新规划。
+rts.automation.dispatch.diag.blocked=根据所给快照，该阶段没有可分派的站点。
