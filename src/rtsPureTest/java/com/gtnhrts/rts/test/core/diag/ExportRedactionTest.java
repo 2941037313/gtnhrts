@@ -29,12 +29,21 @@ final class ExportRedactionTest {
         fields.put("seed", "987654321");
         fields.put("stack_ref", "C:\\Users\\private\\crash.log");
         fields.put("operation", "fetch");
+        fields.put("player.name", "PrivateExportPlayer");
+        fields.put("chat_message", "PrivateExportChat");
+        fields.put("seed_words", "PrivateExportSeed");
+        fields.put("api_key", "PrivateExportApiKey");
+        fields.put("coords_x", "PrivateExportCoord");
+        fields.put("server_name", "mc.private-export.example");
+        fields.put("description", "mc.private-host.example");
         service.emit(new DiagnosticEvent(0, 0, "ai", "RTS-AI-007", Severity.ERROR, "op-1", "", fields,
                 "java.lang.RuntimeException", "relative/stack.log"));
         Map<String, Object> config = new LinkedHashMap<>();
         config.put("rts.ai.apiKey", "plain-api-key");
         config.put("rts.ai.httpToken", "bearer-token-2");
         config.put("rts.ai.providerUrl", "https://private.example.com");
+        config.put("rts.ai.server_name", "mc.private-export.example");
+        config.put("rts.ai.nested", new LinkedHashMap<>(Map.of("hostname", "nested.private-export.example", "label", "kept")));
         List<ModuleExport> modules = List.of(new ModuleExport("ai", "1.0", com.gtnhrts.rts.api.module.ModuleState.FAILED,
                 "RTS-MOD-007", List.of("optional-mod")));
         ExportEnvironment env = new ExportEnvironment("0.2.0.0", List.of("global"), 1L, config, modules);
@@ -45,7 +54,9 @@ final class ExportRedactionTest {
             for (String name : new String[] {"version.json", "events.jsonl", "failures.jsonl", "config.json", "modules.json", "manifest.json"}) {
                 String content = new String(zip.getInputStream(zip.getEntry(name)).readAllBytes(), StandardCharsets.UTF_8);
                 for (String raw : List.of("top-secret-token", "hunter2-password", "api.provider.invalid", "PrivatePlayer",
-                        "private chat", "987654321", "C:\\\\Users", "plain-api-key", "bearer-token-2", "private.example.com")) {
+                        "private chat", "987654321", "C:\\\\Users", "plain-api-key", "bearer-token-2", "private.example.com",
+                        "PrivateExportPlayer", "PrivateExportChat", "PrivateExportSeed", "PrivateExportApiKey", "PrivateExportCoord",
+                        "private-export.example", "private-host.example", "nested.private-export.example")) {
                     assertFalse(content.contains(raw), name + " leaked " + raw);
                 }
             }
@@ -53,6 +64,8 @@ final class ExportRedactionTest {
             assertTrue(failures.contains("\"reasonCode\":\"RTS-AI-007\""));
             assertTrue(failures.contains("\"exceptionClass\":\"java.lang.RuntimeException\""));
             assertTrue(failures.contains("\"***\""));
+            String configContent = new String(zip.getInputStream(zip.getEntry("config.json")).readAllBytes(), StandardCharsets.UTF_8);
+            assertTrue(configContent.contains("\"label\":\"kept\""), "benign nested value survives export");
         }
     }
 }
