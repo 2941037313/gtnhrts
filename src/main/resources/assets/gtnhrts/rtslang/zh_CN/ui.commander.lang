@@ -1,0 +1,16 @@
+rts.ui.commander.title=指挥台
+rts.ui.commander.home=主页
+rts.ui.commander.tasks=任务
+rts.ui.commander.recipe=配方
+rts.ui.commander.storage=仓储
+rts.ui.commander.build=建造
+rts.ui.commander.settings=设置
+rts.ui.commander.nav.prev=上一页
+rts.ui.commander.nav.next=下一页
+rts.ui.commander.nav.page=页
+rts.ui.commander.command.placeholder=输入命令
+rts.ui.commander.command.rejected=命令被拒绝或不可用
+rts.ui.commander.command.pending=等待确认
+rts.ui.commander.confirm.title=确认操作
+rts.ui.commander.confirm.ok=确认
+rts.ui.commander.confirm.cancel=取消

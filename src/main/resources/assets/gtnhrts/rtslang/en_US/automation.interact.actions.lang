@@ -1,0 +1,11 @@
+rts.automation.interact.actions.invalidArgs=The action arguments are invalid.
+rts.automation.interact.actions.unsupported=This action is not supported.
+rts.automation.interact.actions.targetChanged=The target or slot changed and the action stopped.
+rts.automation.interact.actions.toolRequired=A suitable held tool is required.
+rts.automation.interact.actions.toolUnsafe=The held tool is not safe for this action.
+rts.automation.interact.actions.rejected=The action was rejected.
+rts.automation.interact.actions.unconfirmed=The action could not be confirmed; it will not be replayed.
+rts.automation.interact.actions.windowUnusable=The window or slot cannot be configured.
+rts.automation.interact.actions.protectionDenied=Protection denied or could not authorize the action.
+rts.automation.interact.actions.targetForbidden=The target is forbidden for this action.
+rts.automation.interact.actions.yielded=The action yielded control and will not resume automatically.
