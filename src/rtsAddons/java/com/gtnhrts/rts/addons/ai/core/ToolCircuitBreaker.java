@@ -48,7 +48,7 @@ public final class ToolCircuitBreaker {
             failures.remove(tool);
             if (tools.add(tool)) {
                 Map<String, String> fields = new LinkedHashMap<>();
-                fields.put("tool", tool); fields.put("messageKey", "rts.ai.circuit.open");
+                fields.put("tool", tool); fields.put("messageKey", "rts.ai.core.circuit.open");
                 diagnostics.emit(new DiagnosticEvent(0L, 0L, "ai", "RTS-AI-004", Severity.WARN, "circuit", "ai-core",
                         fields, null, null));
             }

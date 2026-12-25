@@ -72,7 +72,7 @@ public final class AiStore {
                     Optional<StoredRequest> loaded = store.handle(k, CODEC).load();
                     if (loaded.isEmpty() || !hash(loaded.get().requestId()).equals(h)) {
                         corruptHashes.add(h);
-                        emit("RTS-AI-002", "rts.ai.store.corruptRecordPreserved", name);
+                        emit("RTS-AI-002", "rts.ai.core.store.corruptRecordPreserved", name);
                         continue;
                     }
                     int known = loadedVersion.getOrDefault(h, 0);
@@ -82,18 +82,18 @@ public final class AiStore {
                     }
                 } catch (RuntimeException corrupt) {
                     corruptHashes.add(h);
-                    emit("RTS-AI-002", "rts.ai.store.corruptRecordPreserved", name);
+                    emit("RTS-AI-002", "rts.ai.core.store.corruptRecordPreserved", name);
                 }
             }
             for (Map.Entry<String, Long> e : maxVersion.entrySet()) nextVersions.put(e.getKey(), e.getValue() + 1);
-        } catch (RuntimeException failure) { unavailable = true; emit("RTS-AI-002", "rts.ai.store.loadFailed", null); }
+        } catch (RuntimeException failure) { unavailable = true; emit("RTS-AI-002", "rts.ai.core.store.loadFailed", null); }
     }
     public synchronized boolean save(ToolCallRequest request, ToolRequestState state) {
         Objects.requireNonNull(request, "request"); Objects.requireNonNull(state, "state");
         String requestId = request.requestId();
         if (store == null) { records.put(requestId, project(request, state)); return true; }
         String h = hash(requestId);
-        if (unavailable || corruptHashes.contains(h)) { emit("RTS-AI-003", "rts.ai.store.corruptRecordPreserved", h); return false; }
+        if (unavailable || corruptHashes.contains(h)) { emit("RTS-AI-003", "rts.ai.core.store.corruptRecordPreserved", h); return false; }
         StoredRequest next = project(request, state);
         long version = nextVersions.getOrDefault(h, 1L);
         try {
@@ -101,7 +101,7 @@ public final class AiStore {
             handle.save(next, null);
             records.put(requestId, next); nextVersions.put(h, version + 1L); return true;
         } catch (RuntimeException failure) {
-            emit("RTS-AI-001", "rts.ai.store.saveFailed", h); return false;
+            emit("RTS-AI-001", "rts.ai.core.store.saveFailed", h); return false;
         }
     }
     private static StoredRequest project(ToolCallRequest request, ToolRequestState state) {
