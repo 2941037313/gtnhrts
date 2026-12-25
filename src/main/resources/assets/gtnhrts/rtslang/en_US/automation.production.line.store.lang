@@ -1,0 +1,27 @@
+# P069 line-store diagnostics and validation tokens.
+rts.automation.production.line.store.tooNew=Stored line data uses a newer schema; the original file is preserved.
+rts.automation.production.line.store.bad-row=An invalid stored line record was skipped.
+rts.automation.production.line.store.migrated=Line data was migrated to the current schema.
+rts.automation.production.line.store.read-only=The line store is read-only; changes were not saved.
+rts.automation.production.line.store.write-failed=Could not save line data; the previous file was kept where possible.
+rts.automation.production.line.store.future-schema=Stored line data is from a newer version and will not be overwritten.
+rts.automation.production.line.store.bad-store-file=Stored line data could not be read; the original file is preserved.
+rts.automation.production.line.store.load-failed=Could not load line data; the store is read-only.
+rts.automation.production.line.store.legacy-missing=Legacy line data disappeared before migration.
+rts.automation.production.line.store.legacy-read-failed=Legacy line data could not be read; the original file is preserved.
+rts.automation.production.line.store.migration-rejected=Line data could not be migrated safely; the original file is preserved.
+rts.automation.production.line.store.migration-write-failed=Could not save migrated line data; the original file is preserved.
+rts.automation.production.line.store.confirmation-required=The line was enabled; confirm it against the live world before execution.
+rts.automation.production.line.store.recovery-stale=A stored line binding drifted from the live world and cannot be used.
+rts.automation.production.line.store.recovery-missing=A stored line binding was not found at its recorded site.
+rts.automation.production.line.store.baseline-invalidation-failed=The line changed but old external IO baselines could not be cleared.
+rts.automation.production.line.store.invalid-binding=The line binding is invalid.
+rts.automation.production.line.store.invalid-dimension=The line binding dimension is invalid.
+rts.automation.production.line.store.invalid-passive-binding=A passive line binding needs valid passive output keys.
+rts.automation.production.line.store.invalid-external-io=The external IO binding is invalid.
+rts.automation.production.line.store.invalid-passive=A passive line record is invalid or claims predictability.
+rts.automation.production.line.store.version-not-increasing=The line binding version must increase.
+rts.automation.production.line.store.explicit-confirmation-required=Deleting a line binding requires explicit player confirmation.
+rts.automation.production.line.store.in-flight-or-unfinished=The line has in-flight or unfinished work and cannot be deleted.
+rts.automation.production.line.store.passive-read-only-no-supply=Passive output keys are read-only and are never available supply.
+rts.automation.production.line.store.stale-revision=The line store changed concurrently; retry from the reloaded revision.

@@ -1,0 +1,27 @@
+# P069 产线存储诊断与校验提示。
+rts.automation.production.line.store.tooNew=已保存的产线数据来自更新版本；原文件已保留。
+rts.automation.production.line.store.bad-row=已跳过一条损坏的产线记录。
+rts.automation.production.line.store.migrated=产线数据已迁移到当前版本。
+rts.automation.production.line.store.read-only=产线存储当前只读；修改未保存。
+rts.automation.production.line.store.write-failed=无法保存产线数据；已尽可能保留原文件。
+rts.automation.production.line.store.future-schema=已保存的产线数据来自更新版本，不会被覆盖。
+rts.automation.production.line.store.bad-store-file=无法读取已保存的产线数据；原文件已保留。
+rts.automation.production.line.store.load-failed=无法加载产线数据；存储已设为只读。
+rts.automation.production.line.store.legacy-missing=迁移前旧版产线数据已不存在。
+rts.automation.production.line.store.legacy-read-failed=无法读取旧版产线数据；原文件已保留。
+rts.automation.production.line.store.migration-rejected=无法安全迁移产线数据；原文件已保留。
+rts.automation.production.line.store.migration-write-failed=无法保存迁移后的产线数据；原文件已保留。
+rts.automation.production.line.store.confirmation-required=产线已启用；执行前请先用最新现场确认。
+rts.automation.production.line.store.recovery-stale=已保存的产线绑定与现场不一致，不能使用。
+rts.automation.production.line.store.recovery-missing=在记录的现场未找到该产线绑定。
+rts.automation.production.line.store.baseline-invalidation-failed=产线已变更，但旧的外置 IO 基线未能清除。
+rts.automation.production.line.store.invalid-binding=产线绑定无效。
+rts.automation.production.line.store.invalid-dimension=产线绑定的维度无效。
+rts.automation.production.line.store.invalid-passive-binding=被动产线绑定需要有效的被动输出键。
+rts.automation.production.line.store.invalid-external-io=外置 IO 绑定无效。
+rts.automation.production.line.store.invalid-passive=被动产线记录无效或声称可预测。
+rts.automation.production.line.store.version-not-increasing=产线绑定版本必须递增。
+rts.automation.production.line.store.explicit-confirmation-required=删除产线绑定需要玩家明确确认。
+rts.automation.production.line.store.in-flight-or-unfinished=产线仍有在途或未完成工作，不能删除。
+rts.automation.production.line.store.passive-read-only-no-supply=被动输出键仅供只读记录，绝不可当作可用供给。
+rts.automation.production.line.store.stale-revision=产线存储已被并发修改；请按重新加载的修订重试。
