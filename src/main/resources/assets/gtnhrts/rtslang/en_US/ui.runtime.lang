@@ -1,0 +1,4 @@
+rts.ui.runtime.pageNotFound=The requested page is not registered.
+rts.ui.runtime.stateUnreadable=Saved page state is unreadable; defaults are shown read-only.
+rts.ui.runtime.outcomeUnknown=The command outcome is unknown. Check before retrying.
+rts.ui.runtime.requestPending=This request is already pending.
