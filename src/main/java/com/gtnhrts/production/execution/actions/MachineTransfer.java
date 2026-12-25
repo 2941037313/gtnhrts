@@ -43,6 +43,18 @@ final class MachineTransfer {
         return false;
     }
 
+    static FluidSlotSyncHandler finishedRemainder(ActiveMachineRun run, TileEntity tile, Container open) {
+        if (!run.isComplete() || run.hasRemainingInputsToLoad() || !remainders.containsKey(tile)) return null;
+        for (var tank : FluidGuiHelper.findFluidHandlers(open)) {
+            FluidStack current = tank.getValue();
+            if (current == null || current.amount <= 0 || current.getFluid() == null) continue;
+            String name = current.getFluid().getName().toLowerCase(java.util.Locale.ROOT);
+            if ((run.getPouredInputFluidMb(name) > 0 || run.reusedRemainders.contains(name))
+                    && run.canKeepInput(name) && leftByUs(tile, open, tank)) return tank;
+        }
+        return null;
+    }
+
     static void reuseInput(ActiveMachineRun run, TileEntity tile, Container open, FluidSlotSyncHandler tank,
                            int initial, int used) {
         if (used <= 0 || !leftByUs(tile, open, tank) || initial != tank.getValue().amount) return;
@@ -228,6 +240,7 @@ final class MachineTransfer {
         int sent, witnessed, wait, cooldown;
         boolean returningCursor;
         boolean standingSupply;
+        boolean reclaimingRemainder;
 
         Fluid(Minecraft mc, Container open, FluidSlotSyncHandler tank, ItemStack stack, FluidStack fluid,
               ItemKey input, ItemStack filled, int unitMb, int limit, boolean batch, boolean strict, boolean returnExcess) {

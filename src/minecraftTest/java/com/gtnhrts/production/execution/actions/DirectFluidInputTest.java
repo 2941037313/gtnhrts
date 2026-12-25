@@ -215,6 +215,13 @@ class DirectFluidInputTest {
             slot.setValue(fluid(12), false, false);
             assertTrue(MachineTransfer.leftByUs(tile, window, slot));
             assertFalse(MachineTransfer.leftByUs(other, window, slot));
+            assertNull(MachineTransfer.finishedRemainder(first, tile, window), "still producing");
+            first.collectedOutput = 1;
+            assertSame(slot, MachineTransfer.finishedRemainder(first, tile, window));
+            assertNull(MachineTransfer.finishedRemainder(first, other, window));
+            first.sharedFluidDemand.add("water");
+            assertNull(MachineTransfer.finishedRemainder(first, tile, window), "reserved for another stage");
+            first.sharedFluidDemand.clear();
             var next = runWithEighteen();
             next.recordInitialStandingInputFluid("water", 12);
             assertFalse(next.canKeepInput("water"));
@@ -224,10 +231,35 @@ class DirectFluidInputTest {
             assertTrue(next.canKeepInput("water"));
             // A foreign top-up voids the attribution even if the level matches again later.
             slot.setValue(fluid(7), false, false);
+            assertNull(MachineTransfer.finishedRemainder(first, tile, window));
             assertFalse(MachineTransfer.leftByUs(tile, window, slot));
             slot.setValue(fluid(6), false, false);
             assertFalse(MachineTransfer.leftByUs(tile, window, slot));
         }
+    }
+
+    @Test void checksTheFilledCellAndActualSpaceBeforeDeclaringAFluidSafeToCollect() {
+        var player = new InventoryPlayer(null);
+        var window = new ContainerChest(player, new InventoryBasic("chest", false, 27));
+        var normal = new Cell();
+        var safe = new Cell();
+        player.setInventorySlotContents(9, new ItemStack(normal));
+        var slots = ContainerSlotAdapter.inspect(window, null, null);
+        java.util.function.Predicate<ItemStack> canCarry = stack ->
+                stack.getItem() == safe && safe.getFluid(stack).amount == 144;
+        assertNull(FluidGuiHelper.findCarryableContainer(slots, fluid(144), Map.of(), null, canCarry));
+        var group = new ItemStack(safe, 4);
+        player.setInventorySlotContents(10, group);
+        var fit = FluidGuiHelper.findCarryableContainer(slots, fluid(144), Map.of(), null, canCarry);
+        assertNotNull(fit);
+        assertSame(group, fit.source().getStack());
+        assertFalse(group.hasTagCompound());
+        assertNull(FluidGuiHelper.findCarryableContainer(slots, fluid(145), Map.of(), null, canCarry));
+        for (int i = 0; i < 36; i++) if (player.getStackInSlot(i) == null)
+            player.setInventorySlotContents(i, new ItemStack(normal, 64));
+        assertNull(FluidGuiHelper.findCarryableContainer(slots, fluid(144), Map.of(), null, canCarry));
+        group.stackSize = 1;
+        assertNotNull(FluidGuiHelper.findCarryableContainer(slots, fluid(144), Map.of(), null, canCarry));
     }
 
     @Test void selectsThirtyForEighteenWithoutModifyingTheActualCell() {

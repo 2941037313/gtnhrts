@@ -27,6 +27,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Predicate;
 
 /**
  * 面向 ModularUI 2 容器（GT5u 单方块机器、流体输入仓、流体输出仓与储罐）的合法客户端流体槽检查器与点击驱动器。
@@ -710,17 +711,23 @@ public final class FluidGuiHelper {
 
     public static DrainFit findDrainContainer(ContainerSlotAdapter slots, FluidStack targetFluid,
             Map<ItemKey, Integer> reservedSolidItems, FluidSlotSyncHandler source, boolean preferBulk, int quotaMb) {
-        return findDrainContainer(slots, targetFluid, reservedSolidItems, source, preferBulk, false, quotaMb);
+        return findDrainContainer(slots, targetFluid, reservedSolidItems, source, preferBulk, false, quotaMb, null);
     }
 
     /** Railcraft can only fill one real container at a time. Save fractional containers for the last draw. */
     public static DrainFit findOvenContainer(ContainerSlotAdapter slots, FluidStack fluid, Map<ItemKey, Integer> reserved) {
-        return findDrainContainer(slots, fluid, reserved, null, false, true, Integer.MAX_VALUE);
+        return findDrainContainer(slots, fluid, reserved, null, false, true, Integer.MAX_VALUE, null);
+    }
+
+    /** 按灌装结果选择。相同流体装入普通单元和通用单元，实际背包伤害可能不同。 */
+    public static DrainFit findCarryableContainer(ContainerSlotAdapter slots, FluidStack fluid,
+            Map<ItemKey, Integer> reserved, FluidSlotSyncHandler source, Predicate<ItemStack> canCarry) {
+        return findDrainContainer(slots, fluid, reserved, source, false, false, Integer.MAX_VALUE, canCarry);
     }
 
     private static DrainFit findDrainContainer(ContainerSlotAdapter slots, FluidStack targetFluid,
             Map<ItemKey, Integer> reservedSolidItems, FluidSlotSyncHandler source, boolean preferBulk, boolean oven,
-            int quotaMb) {
+            int quotaMb, Predicate<ItemStack> canCarry) {
         if (slots == null || targetFluid == null || targetFluid.getFluid() == null || targetFluid.amount <= 0) return null;
         java.util.Map<ItemKey, Integer> invTotals = new java.util.LinkedHashMap<>();
         if (reservedSolidItems != null && !reservedSolidItems.isEmpty()) {
@@ -759,6 +766,7 @@ public final class FluidGuiHelper {
             DrainFit fit = drainFit(slots, s, targetFluid, topUp);
             // Simulate the actual tank. A 1 B cell cannot extract just 200 mB from a full hatch.
             if (fit.room() == 0 || fit.unitMb() > quotaMb) continue;
+            if (canCarry != null && !canCarry.test(fit.filled())) continue;
             if (maxUsable < fit.room()) fit = new DrainFit(s, fit.filled(), fit.unitMb(), maxUsable);
             if (!ItemKeyAdapter.isEmptyFluidContainer(st)) {
                 if (refill == null || fit.unitMb() < refill.unitMb()) refill = fit;

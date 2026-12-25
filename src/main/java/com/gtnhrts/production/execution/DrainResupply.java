@@ -103,7 +103,7 @@ public final class DrainResupply {
                     "Surplus in tank. Supply a container taking at most " + quotaMb + " mB per fill")
                     + " (" + sample.getFluid().getName() + ") @" + port;
         }
-        String label = previous ? RtsI18n.zhEn("原有产液", "Previous output") : RtsI18n.zhEn("待收流体", "Fluid to collect");
+        String label = previous ? RtsI18n.zhEn("投料前需收回的余液", "Fluid to remove before loading") : RtsI18n.zhEn("待收流体", "Fluid to collect");
         return label + " " + sample.amount + " mB " + sample.getFluid().getName() + " @" + port
                 + (sample.amount % 1000 == 0
                 ? RtsI18n.zhEn("，请准备能装这种液体的空容器并腾出背包空格后继续",

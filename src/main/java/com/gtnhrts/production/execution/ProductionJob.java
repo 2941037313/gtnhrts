@@ -27,6 +27,7 @@ import com.gtnhrts.production.execution.actions.StorageFetchAction;
 import com.gtnhrts.production.execution.actions.TinkersCraftAction;
 import com.gtnhrts.production.execution.actions.TinkersSmelteryAction;
 import com.gtnhrts.production.execution.actions.WaterFillAction;
+import com.gtnhrts.production.execution.gui.ContainerSlotAdapter;
 import com.gtnhrts.production.execution.gui.FluidGuiHelper;
 import com.gtnhrts.production.lines.ProductionLine;
 import com.gtnhrts.production.lines.ProductionLineStore;
@@ -204,6 +205,7 @@ public final class ProductionJob {
     private String failureReason = "";
     private TaskReport stopReport;
     private TaskReport powerWait;
+    private ActiveMachineRun waitingForProtection;
     private record SupplyWait(long until, String message, WorldStation station) {}
     private final Map<Integer, SupplyWait> supplyWaits = new LinkedHashMap<>();
     private WorldStation checkedSupply;
@@ -285,6 +287,17 @@ public final class ProductionJob {
                     plan.stages.size(), wait.getValue().station()), wait.getValue().message(),
                     RtsI18n.zhEn("补足后自动重查，或调整产线", "Refill or edit the line"),
                     RtsI18n.zhEn("未投料", "Nothing loaded"));
+        }
+        if (waitingForProtection != null) {
+            var run = waitingForProtection;
+            return new TaskReport(TaskReport.State.WAITING, target,
+                    TaskReport.stage(run.stage, plan.stages.size(), run.assignedStation),
+                    RtsI18n.zhEn("产物暂留机器，等待安全收取", "Output left in machine until safe to collect"),
+                    run.stage.recipe.primaryOutput.isFluid()
+                            ? RtsI18n.zhEn("备好安全容器、防护或可用的存放处后自动收取",
+                                    "Bring a safe container, protection or storage to resume")
+                            : RtsI18n.zhEn("备好防护或可用的存放处后自动收取", "Provide protection or storage to resume"),
+                    run.shortLabel());
         }
         if (powerWait != null) return powerWait;
         if (first != null) return first;
@@ -841,6 +854,7 @@ public final class ProductionJob {
                 return;
             }
             powerWait = null;
+            waitingForProtection = null;
             dispatch.beginDispatch(jobTick);
             dispatchNextAction(mc);
             if (activeStep == null && !supplyWaits.isEmpty() && runningStages.isEmpty() && !pauseNewDispatches) {
@@ -925,7 +939,7 @@ public final class ProductionJob {
                     }
                     // 所有在途机器与冶炼炉均已停机但连续 200 tick 无法派发任何收料进展时，
                     // 立即识别空流体单元耗尽或零进展收料死锁并快速失败，交由 TaskManager 自动触发重规划补做空单元。
-                    if (!anyStillWorking && activeSmelteryMelts.isEmpty()) {
+                    if (!anyStillWorking && activeSmelteryMelts.isEmpty() && waitingForProtection == null) {
                         idleFinishedRunningTicks++;
                         if (idleFinishedRunningTicks >= 200) {
                             closeOpenCraftingStationIfAny(mc);
@@ -3599,12 +3613,14 @@ public final class ProductionJob {
         for (ActiveMachineRun run : runningStages.values()) {
             if (run.chancedShortfall) continue;
             if (!run.isReadyForVisit(mc, jobTick)) continue;
-            // 防烫伤门控：若该运行实例产出高温热锭且玩家缺乏隔热防护，
-            // 仅当下游真空冷冻机或非抽屉普通箱子处于空闲可立即接收状态时才允许前往收取。
-            if (!run.isComplete() && HotItemSafetyHelper.stageProducesHotItem(run.stage)
-                    && !HotItemSafetyHelper.isPlayerHeatProtected(mc.thePlayer)
+            run.safeFluidOnly = false;
+            if (!run.isComplete() && !HotItemSafetyHelper.isPlayerProtectedAgainst(mc.thePlayer, run.stage.recipe.primaryOutput)
                     && !hasImmediateHotDestination(mc, feet, run.stage.recipe.primaryOutput)) {
-                continue;
+                if (!canCollectInSafeContainer(mc, run)) {
+                    if (waitingForProtection == null) waitingForProtection = run;
+                    continue;
+                }
+                run.safeFluidOnly = true;
             }
             boolean needsTopUp = run.hasRemainingInputsToLoad();
             if (run.prioritizeOutputVisit(jobTick) && (!ufcPending || !run.stage.recipe.primaryOutput.isFluid())) return run;
@@ -3669,6 +3685,17 @@ public final class ProductionJob {
             }
         }
         return best;
+    }
+
+    private boolean canCollectInSafeContainer(Minecraft mc, ActiveMachineRun run) {
+        ItemKey output = run.stage.recipe.primaryOutput;
+        if (!output.isFluid() || run.assignedStation == null || run.assignedStation.type != StationType.GT_SINGLEBLOCK
+                || run.isProductionLineRun()) return false;
+        var fluid = ItemKeyAdapter.toFluidStack(output, run.stage.expectedOutputCount - run.collectedOutput);
+        if (fluid == null) return false;
+        var slots = ContainerSlotAdapter.inspect(mc.thePlayer.inventoryContainer, null, null);
+        return FluidGuiHelper.findCarryableContainer(slots, fluid, reservations.playerReservationsExcluding(run.stage.stageIndex),
+                null, stack -> HotItemSafetyHelper.isPlayerProtectedAgainst(mc.thePlayer, stack)) != null;
     }
 
     private boolean hasImmediateHotDestination(Minecraft mc, BlockPos3 feet, ItemKey hotOutput) {

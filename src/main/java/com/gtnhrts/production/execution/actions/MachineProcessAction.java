@@ -1095,7 +1095,7 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
                             phase = Phase.CLOSING;
                             return Status.RUNNING;
                         }
-                        var empty = FluidGuiHelper.findDrainContainer(slots, cur, buildLiveReservedSolidItems(), conflict, true);
+                        var empty = drainContainer(mc, slots, conflict, cur, true);
                         if (empty == null) return requestDrainSupplies(cur, true, 0);
                         if (!beginFluidDrainClick(mc, open, empty, conflict, cur, cur.amount)) return closeForOffload();
                         checkingPreviousDrain = true;
@@ -1126,8 +1126,7 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
                                             getExpectedOutputTankFluidMb(stage.recipe, 1));
                             boolean previousProduct = !isByproductTankFluid && !isCokeOvenBucketRecipe();
                             if (differentFluid || wouldOverflowByproduct || previousProduct) {
-                                FluidGuiHelper.DrainFit emptyCell = FluidGuiHelper.findDrainContainer(
-                                        slots, curOut, buildLiveReservedSolidItems(), conflictingOut, true);
+                                FluidGuiHelper.DrainFit emptyCell = drainContainer(mc, slots, conflictingOut, curOut, true);
                                 if (emptyCell != null && drainZeroAttempts < 3) {
                                     if (!HotItemSafetyHelper.isPlayerProtectedAgainst(mc.thePlayer, emptyCell.filled())) {
                                         failureReason = "收取原有产液需要防热或防寒装备 @" + station.pos;
@@ -1604,7 +1603,12 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
                         if (curOut != null && curOut.amount >= minDrainMb && (!target || remaining > 0)) {
                             FluidGuiHelper.DrainFit emptyCell = cokeBucketStage
                                     ? findEmptyContainerForFilledOutput(slots, curOut, stage.recipe.primaryOutput)
-                                    : FluidGuiHelper.findDrainContainer(slots, curOut, buildLiveReservedSolidItems(), outTank, false);
+                                    : drainContainer(mc, slots, outTank, curOut, false);
+                            if (run.safeFluidOnly && emptyCell != null
+                                    && !HotItemSafetyHelper.isPlayerProtectedAgainst(mc.thePlayer, emptyCell.filled())) {
+                                phase = Phase.CLOSING;
+                                return Status.RUNNING;
+                            }
                             long neededMb = cokeBucketStage ? (long) remaining * minDrainMb
                                     : target ? remaining : curOut.amount;
                             int capacity = outTank.getFluidTank() == null ? 0 : outTank.getFluidTank().getCapacity();
@@ -1974,6 +1978,21 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
                     returnSyncWait = 0;
                     return Status.RUNNING;
                 }
+                // 取完主产物后顺手收回本工序的余液，给下一种配方腾槽。没有现成容器就保留原来的复用记录。
+                if (station.type == StationType.GT_SINGLEBLOCK && drainZeroAttempts == 0 && !isStationWorking(te)) {
+                    var input = MachineTransfer.finishedRemainder(run, te, open);
+                    if (input != null) {
+                        FluidStack rest = input.getValue();
+                        var fit = drainContainer(mc, slots, input, rest, true);
+                        if (fit != null && fit.unitMb() == rest.amount
+                                && (fit.source().getSlotIndex() >= 9 || GuiClickDriver.cursorDestination(open, fit.filled()) != null)
+                                && HotItemSafetyHelper.isPlayerProtectedAgainst(mc.thePlayer, fit.filled())
+                                && beginFluidDrainClick(mc, open, fit, input, rest, rest.amount)) {
+                            fluid.reclaimingRemainder = true;
+                            return Status.RUNNING;
+                        }
+                    }
+                }
                 // 只顺带收配方明确列出的副产液。主产物已够量时不为清空液槽再拆一只容器。
                 if (cleanupDrainAttempts < 8 && drainZeroAttempts < 3 && !stage.recipe.extraOutputs.isEmpty()) {
                     var out = FluidGuiHelper.findSingleblockOutputTankWith(open, null);
@@ -2245,6 +2264,17 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
         return working && stored > 0 && stored < remaining && perBatch > 0 && (long) stored + perBatch <= capacity;
     }
 
+    private FluidGuiHelper.DrainFit drainContainer(Minecraft mc, ContainerSlotAdapter slots,
+                                                     FluidSlotSyncHandler tank, FluidStack liquid, boolean preferBulk) {
+        var reserved = buildLiveReservedSolidItems();
+        var fit = FluidGuiHelper.findDrainContainer(slots, liquid, reserved, tank, preferBulk);
+        if (fit == null || HotItemSafetyHelper.isPlayerProtectedAgainst(mc.thePlayer, fit.filled())) return fit;
+        var safe = FluidGuiHelper.findCarryableContainer(slots, liquid, reserved, tank,
+                stack -> HotItemSafetyHelper.isPlayerProtectedAgainst(mc.thePlayer, stack));
+        // 没有替代品时仍交给原有的防护和即时转存规则判断。
+        return safe != null ? safe : fit;
+    }
+
     private boolean beginFluidDrainClick(Minecraft mc, Container open, FluidGuiHelper.DrainFit fit,
                                          FluidSlotSyncHandler targetTank,
                                          FluidStack fluid, long neededMb) {
@@ -2263,11 +2293,11 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
         int fills = batch.wholeStack() ? Math.min(room, empty.stackSize) : batch.clicks();
         this.fluid = new MachineTransfer.Fluid(mc, open, targetTank, empty, fluid, null, fit.filled(),
                 fit.unitMb(), fills, batch.wholeStack(),
-                phase == Phase.INSERT_INPUTS || phase == Phase.RETRIEVE_AND_CLEANUP && run.borrowedMb > 0, false);
+                phase == Phase.INSERT_INPUTS || phase == Phase.RETRIEVE_AND_CLEANUP && targetTank.canFillSlot(), false);
         partialCellIdleTicks = 0;
         GtnhRtsMod.LOG.info("[MachineProcess] Draining {}L {} from {} (need={}L, batch={}, burst={}, cell={}x{}, room={})",
                 fluid.amount, this.fluid.name, station.displayName, neededMb,
-                batch.wholeStack(), batch.clicks(), empty.getDisplayName(), empty.stackSize, room);
+                batch.wholeStack(), batch.clicks(), empty.copy().getDisplayName(), empty.stackSize, room);
         beginFluidSlotClick(mc, open, fit.source(), targetTank);
         return true;
     }
@@ -2481,6 +2511,12 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
                 && FluidGuiHelper.getFluidAmountInTank(fluidTank, fluid.name) != fluid.tankBefore) {
             throw unresolved("回收余液前提已变化，请核对输入槽");
         }
+        // 拿起空容器后设备可能已开始下一批。还没点击过液槽，可以原样放回容器结束清理。
+        if (fluid.sent == 0 && fluid.reclaimingRemainder && (isStationWorking(machineTile)
+                || !MachineTransfer.leftByUs(machineTile, open, fluidTank))) {
+            fluid.returningCursor = true;
+            return true;
+        }
         boolean valid = fluid.sameFluid(fluidTank) && (fluid.input != null
                 ? FluidGuiHelper.canPourFrom(fluidTank, cursor, fluid.name)
                 : FluidGuiHelper.canDrainInto(fluidTank, cursor));
@@ -2526,9 +2562,9 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
                 move.confirmDrain(machineTile, amount);
                 run.confirmPreviousOutput(mc);
                 checkingPreviousDrain = false;
-            } else if (phase == Phase.RETRIEVE_AND_CLEANUP && run.borrowedMb > 0
-                    && move.name.equalsIgnoreCase(run.borrowedFluid)) {
-                run.confirmReturn(amount);
+            } else if (phase == Phase.RETRIEVE_AND_CLEANUP && move.fillable) {
+                if (run.borrowedMb > 0 && move.name.equalsIgnoreCase(run.borrowedFluid)) run.confirmReturn(amount);
+                else move.confirmDrain(machineTile, amount);
             } else if (phase == Phase.WAIT_AND_COLLECT) {
                 rememberDrained(move.name, amount);
                 ItemKey target = stage.recipe.primaryOutput;

@@ -113,6 +113,8 @@ public final class ActiveMachineRun {
     public int unlitFurnaceInputs;
     /** [FIX-029 / BUG-029]：输出流体槽已满但玩家与仓储无可用空单元时的连续零进展访问次数（防无限开关窗死循环）。 */
     public int waitingForCellsVisits;
+    /** 只有模拟灌装结果可安全携带时才允许这一趟收料，开窗后还需按真实液量复核。 */
+    public boolean safeFluidOnly;
     private int treeCycleStart = -1;
 
     public void treeToolInserted() {
