@@ -4,6 +4,8 @@ package com.gtnhrts.ui.screen;
 record InventoryLayout(CommanderBounds search, CommanderBounds filters, CommanderBounds grid, CommanderBounds bag,
                        int columns, int rowPitch, int bagPitch) {
     static final int SCROLLBAR = 7;
+    static final int MIN_PITCH = 18;
+    static final int MAX_PITCH = 32;
     static final int BAG_HEADER = 25;
     static final int HOTBAR_GAP = 5;
 
@@ -16,21 +18,49 @@ record InventoryLayout(CommanderBounds search, CommanderBounds filters, Commande
     static InventoryLayout fit(CommanderBounds area) { return fit(area, 28, false); }
 
     static InventoryLayout fit(CommanderBounds area, int preferredPitch, boolean folded) {
-        int height = Math.min(30, Math.max(24, area.h() / 18));
+        return fit(area, preferredPitch, folded, Integer.MAX_VALUE);
+    }
+
+    static InventoryLayout fit(CommanderBounds area, int preferredPitch, boolean folded, int items) {
+        int height = area.h() < 180 ? 20 : Math.min(30, Math.max(24, area.h() / 18));
         var search = area.top(height);
         var filters = area.below(height + 2).top(height);
         var content = area.below(height * 2 + 7);
-        var cells = TerminalCatalog.Grid.fit(content.w(), content.h(), preferredPitch);
-        // Keep the player's 9×3 + hotbar layout. Only the network inventory changes column count.
-        int slot = Math.min(cells.pitch(), Math.min(content.w() / 9,
-                (content.h() - BAG_HEADER - HOTBAR_GAP - cells.pitch() * 2) / 4));
-        if (slot < 19 || folded) slot = 0;
-        int bagHeight = slot == 0 ? 0 : slot * 4 + HOTBAR_GAP;
-        var bag = content.bottom(bagHeight + BAG_HEADER);
-        var grid = content.above(bag.h());
-        int used = cells.columns() * cells.pitch() + SCROLLBAR;
-        grid = grid.move((grid.w() - used) / 2, 0).left(used);
-        return new InventoryLayout(search, filters, grid, bag, cells.columns(), cells.pitch(), slot);
+        // On short screens shrink both grids before giving up the last network row or the hotbar.
+        int available = content.h() - BAG_HEADER - HOTBAR_GAP;
+        int target = Math.min(preferredPitch, available / (available >= 6 * MIN_PITCH ? 6 : 5));
+        var cells = TerminalCatalog.Grid.fit(content.w(), content.h(), target);
+        int pitch = cells.pitch();
+        int slot = Math.min(pitch, content.w() / 9);
+        if (folded || slot < MIN_PITCH || available < 4 * slot + pitch) slot = 0;
+        int bagHeight = BAG_HEADER + (slot == 0 ? 0 : slot * 4 + HOTBAR_GAP);
+        int room = Math.max(0, content.h() - bagHeight);
+        int lines = Math.min(room / pitch, items == 0 ? 2 : cells.rows(items));
+        int used = cells.columns() * pitch + SCROLLBAR;
+        int margin = Math.max(0, (content.w() - used) / 2);
+        var grid = content.after(margin).left(used).top(lines > 0 ? lines * pitch : room);
+        // Keep the backpack near the results, even when a search only returns a single item.
+        var bag = content.after(Math.min(margin, content.w() - 9 * slot)).below(grid.h());
+        return new InventoryLayout(search, filters, grid, bag, cells.columns(), pitch, slot);
+    }
+
+    boolean sideRoom() { return bagPitch > 0 && bag.w() - 9 * bagPitch >= 257; }
+
+    /** Keep the same item in the top row across repeated openings of the order panel. */
+    static final class Scroll {
+        private int item, inset;
+
+        void reset() { item = inset = 0; }
+
+        void save(InventoryLayout view, int offset) {
+            int row = offset / view.rowPitch;
+            if (item / view.columns != row) item = row * view.columns;
+            inset = offset % view.rowPitch;
+        }
+
+        int offset(InventoryLayout view) {
+            return item / view.columns * view.rowPitch + Math.min(inset, view.rowPitch - 1);
+        }
     }
 
     int visibleRows() { return (grid.h() + rowPitch - 1) / rowPitch; }

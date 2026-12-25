@@ -49,7 +49,7 @@ final class CraftTerminal {
     private InventoryGrid viewport;
     private boolean stockOnly = RtsConfig.terminalStockOnly;
     private boolean reverse = RtsConfig.terminalReverseSort;
-    private int savedScroll;
+    private final InventoryLayout.Scroll savedScroll = new InventoryLayout.Scroll();
     private int layoutRevision;
     private boolean folded;
     private InventoryLayout geometry;
@@ -109,8 +109,7 @@ final class CraftTerminal {
             query = text;
             catalogReady = ready;
             indexRevision = source.getIndexRevision();
-            savedScroll = 0;
-            if (viewport != null) viewport.syncPosition(0);
+            resetScroll();
             matches = text.isEmpty() ? List.of() : CraftingUiApi.get().searchItems(text, 100)
                     .stream().filter(result -> result.craftable).map(result -> result.key).toList();
         }
@@ -150,9 +149,18 @@ final class CraftTerminal {
         } else lastClick = now;
     }
 
-    void leave() {
-        if (viewport != null) savedScroll = viewport.offset();
+    private void resetScroll() {
+        savedScroll.reset();
+        if (viewport != null) viewport.syncPosition(0);
+    }
+
+    private void detachGrid() {
+        if (viewport != null) savedScroll.save(geometry, viewport.offset());
         viewport = null;
+    }
+
+    void leave() {
+        detachGrid();
         inventoryGrid = null;
         hovered = null;
         search.leave();
@@ -165,16 +173,13 @@ final class CraftTerminal {
             return review.prepare();
         }
         if (!modal) search.enter(ui, input);
-        refresh(input.value.trim());
+        // Keep the destination slots still while moving a stack, even if the network changes size.
+        if (!carrying()) refresh(input.value.trim());
         int slot = NeiBridge.inventorySlotSize(UiScaleFrame.widthInt(), host.width);
-        var next = InventoryLayout.fit(bounds, slot, folded);
-        if (geometry != null && viewport != null && !geometry.equals(next)) {
-            int first = viewport.offset() / geometry.rowPitch() * geometry.columns();
-            savedScroll = first / next.columns() * next.rowPitch();
-            viewport = null;
-        }
+        var next = InventoryLayout.fit(bounds, slot, folded, rows.size());
+        if (!next.equals(geometry)) detachGrid();
         geometry = next;
-        boolean side = sideRoom(next);
+        boolean side = next.sideRoom();
         return new Layout(next, next.poolRows(rows.size()), layoutRevision, folded,
                 side && board.hasOrders() ? board.layoutKey() : null, side ? pinRevision : -1);
     }
@@ -185,15 +190,13 @@ final class CraftTerminal {
         RtsConfig.terminalStockOnly = stockOnly;
         RtsConfig.terminalReverseSort = reverse;
         RtsConfig.save();
-        if (viewport != null) viewport.syncPosition(0);
-        savedScroll = 0;
+        resetScroll();
         refreshAt = 0;
         layoutRevision++;
     }
 
     void build(CommanderWidgets k, LiquidWidgets.TextInput input, OrderBoard board) {
-        if (viewport != null) savedScroll = viewport.offset();
-        viewport = null;
+        detachGrid();
         if (review != null) {
             buildReview(k);
             return;
@@ -228,8 +231,8 @@ final class CraftTerminal {
                 stockOnly ? RtsIcons.Icon.FILTER : RtsIcons.Icon.CHEVRON_DOWN, stockOnly ? Style.OUTLINE : Style.TEXT,
                 stockOnly ? Filter.STOCK.label() : zhEn("排序和筛选", "Sort and filter"),
                 () -> options(k.window.x() + menu.x(), k.window.y() + menu.bottom()));
-        if (!rows.isEmpty()) {
-            viewport = new InventoryGrid(k, layout, () -> rows, savedScroll, this::icon, this::hover, this::click);
+        if (!rows.isEmpty() && layout.grid().h() > 0) {
+            viewport = new InventoryGrid(k, layout, () -> rows, savedScroll.offset(layout), this::icon, this::hover, this::click);
             k.root.child(viewport);
         } else k.paint(layout.grid(), (w, h, over) -> {
             if (!rows.isEmpty()) return;
@@ -286,6 +289,7 @@ final class CraftTerminal {
     }
 
     private void hover(Row entry) {
+        if (host.isModalOpen()) return;
         var key = entry.key();
         hovered = key;
         String amount = entry.count() + (fluid(key) ? " L" : "");
@@ -328,20 +332,16 @@ final class CraftTerminal {
         }
     }
 
-    private static boolean sideRoom(InventoryLayout layout) {
-        return layout.bagPitch() > 0 && layout.bag().w() - 9 * layout.bagPitch() >= 257;
-    }
-
     private void backpack(CommanderWidgets k, InventoryLayout layout, OrderBoard board) {
         int size = layout.bagPitch();
         var b = layout.bag();
         int head = InventoryLayout.BAG_HEADER;
-        boolean side = sideRoom(layout) && (board.hasOrders() || !patterns.isEmpty());
-        int width = side ? 9 * size : b.w();
-        var main = b.left(width);
+        boolean side = layout.sideRoom() && (board.hasOrders() || !patterns.isEmpty());
+        int width = 9 * size;
+        var main = b.left(side ? width : Math.max(width, 310));
         k.hit(main.top(head).left(76), (w,h,over) -> {
             int color = over ? k.colors.accent : k.colors.ink;
-            RtsIcons.draw(folded ? RtsIcons.Icon.CHEVRON_RIGHT : RtsIcons.Icon.CHEVRON_DOWN,8,h / 2d,12,color);
+            RtsIcons.draw(size == 0 ? RtsIcons.Icon.CHEVRON_RIGHT : RtsIcons.Icon.CHEVRON_DOWN,8,h / 2d,12,color);
             strong(zhEn("背包", "Backpack"),18,0,w - 18,h,12,color);
         }, button -> {
             if (button == 0 && !carrying()) {
@@ -351,17 +351,20 @@ final class CraftTerminal {
         });
         if (size <= 0) return;
         k.paint(main.top(head).after(76), (w, h, over) -> {
-            String hint = carrying() ? zhEn("右键放一个 · Esc 放回原位", "Right-click one · Esc return")
-                    : w >= 208 ? zhEn("右键拆分 · Shift + 左键存入仓库", "Right-click split · Shift-click store")
-                    : zhEn("Shift + 左键存入仓库", "Shift-click to store");
+            String hint;
+            if (carrying()) hint = w < 165 ? zhEn("Esc 放回", "Esc to return")
+                    : zhEn("右键放一个 · Esc 放回原位", "Right-click one · Esc return");
+            else hint = w < 125 ? zhEn("Shift 左键存入", "Shift-click")
+                    : w < 208 ? zhEn("Shift + 左键存入仓库", "Shift-click to store")
+                    : zhEn("右键拆分 · Shift + 左键存入仓库", "Right-click split · Shift-click store");
             right(hint,0,0,w - 2,h,11,k.colors.muted);
         });
-        var start = main.below(head).move((main.w() - size * 9) / 2, 0);
+        var start = main.below(head);
         inventoryGrid = new TerminalInventoryGrid(k.window.x() + start.x(), k.window.y() + start.y(), size);
         for (int row : new int[]{0, 3}) {
-            var grid = InventoryGrid.backpack(k, inventoryGrid, row * 9, row == 0 ? 3 : 1, size,
+            var grid = InventoryGrid.backpack(k, inventoryGrid, row * 9, row == 0 ? 3 : 1,
                     this::inventoryStack, this::hoverStack, this::pressStack);
-            k.root.child(grid.pos(start.x(), start.y() + row * size + (row == 0 ? 0 : InventoryLayout.HOTBAR_GAP)));
+            k.root.child(grid.pos(start.x(), inventoryGrid.y(row * 9) - k.window.y()));
         }
         if (!side) return;
         var room = b.after(width + k.pad * 2);
@@ -375,6 +378,7 @@ final class CraftTerminal {
             var section = new InventoryLayout(slots.top(0), slots.top(0), slots, slots.bottom(0),
                     Math.max(1,(slots.w() - InventoryLayout.SCROLLBAR) / size), size, 0);
             k.root.child(new InventoryGrid(k, section, () -> shortcuts, 0, this::icon, row -> {
+                if (host.isModalOpen()) return;
                 hovered = row.key();
                 k.tooltip(row.key().displayName + zhEn(" · 点击合成", " · Click to craft"));
             }, (row, button) -> {
@@ -390,9 +394,10 @@ final class CraftTerminal {
     }
 
     private void hoverStack(ItemStack stack) {
-        if (carrying()) return;
+        if (host.isModalOpen()) return;
         hovered = ItemKeyAdapter.fromStack(stack);
-        ui.deferTooltip(stack.getDisplayName(), zhEn("Shift + 左键存入仓库 · 中键合成 · R 配方 · U 用途",
+        String name = stack.getDisplayName() + (stack.stackSize > 1 ? " × " + stack.stackSize : "");
+        ui.deferTooltip(name, zhEn("Shift + 左键存入仓库 · 中键合成 · R 配方 · U 用途",
                 "Shift-click to store · Middle craft · R recipes · U uses"), host.pointerX(), host.pointerY());
     }
 
@@ -495,16 +500,9 @@ final class CraftTerminal {
     }
 
     static void slotContents(int x, int y, int n, ItemStack icon, String count, boolean marked) {
-        var pal = RtsTheme.resolvedPalette();
         var mc = Minecraft.getMinecraft();
         if (icon != null) LiquidWidgets.drawItemStack(mc, mc.fontRenderer, icon, x + (n - 24) / 2,
-                y + Math.max(0, (n - 24 - (count.isEmpty() ? 0 : 9)) / 2));
-        if (!count.isEmpty()) {
-            var font = RtsTrueTypeFont.bold(9.5f);
-            double textW = font.width(count);
-            double tx = x + n - textW - 3;
-            LiquidGlassRenderer.drawRoundedRect(tx - 2, y + n - 12, textW + 4, 12, 3, pal.trmSurface());
-            font.draw(count, tx, y + n - 12, marked ? pal.trmAccentText() : pal.ink);
-        }
+                y + (count.isEmpty() ? (n - 24) / 2 : 1));
+        SlotBadge.draw(count, x, y, n, marked ? 0xFF94D9FF : 0xFFFFFFFF);
     }
 }
