@@ -1,6 +1,6 @@
 # P106 · UI 控件库 — 交接
 
-- 状态：**DONE_WITH_CAVEAT · DONE_PENDING_MERGE**（23生产+7纯测试实现并整树全绿；真实字体/GL/实机未做）
+- 状态：**DONE_WITH_CAVEAT · 已合入本地 `rewrite-v2` @ `00990c2`**（最终clean分支 `pkg/P106-ui-kit @ 47bcb8d`，基adb86e1，提交 `0898801`/`332b10c`/`47bcb8d`；2026-12-25 10:38 总控复核合入；最新含P052/P033/P131/P051/P016 ArchUnit主线实际 `compileRtsUiKitJava r2Check --no-daemon` BUILD SUCCESSFUL 1m，**748 PASSED/0 FAILED** = 纯测试622（既有602 + P10620：Canvas2D2/TextLayout3/LayoutEngine4/UiLayoutHitTest4/WidgetModel3/UiAnimation2/PixelAlign2；149纯套件bad0，含P016 UiBoundaryArchTest/UI1/Language/Source/PureModule全绿）+ r2Test126（既有99+P05227；含P106后全部套件bad0）；与杏仁旧基线档案622+99=721一致无回归。写集严格31路径=23生产rtsUiKit（canvas3+text4+layout5+hit2+widget7+anim1+pixel1）+7纯测试+交接，不含kit/theme/语言/资源/API/构建。总控裁决已采纳：§3明确23生产路径，文字“24源文件”为笔误不私增；Direction嵌套LayoutSpec、ButtonVariant嵌套ButtonModel、DrawOpKind嵌套DrawOp（TextAlign为顶层enum）作为公开类型供P107/P108引用；实际TextMeasurer/DrawList GL渲染/字体图标/半透明/像素观感未实机，TextInputPainter多行/复杂脚本/双向光标为近似，父布局STACK无align/GRID等宽行高、O(1) VisibleRange、Animator单调等API口径详见原交接；未实机/未打包/无独立reviewer仅总控复核)
 - 分支/worktree：`pkg/P106-ui-kit` @ `.agents/worktrees/P106-ui-kit`；基线 `rewrite-v2@adb86e1`（含P033合入/P104/P105/P016）
 - 执行者：杏仁（dsh-l2nba）；最后更新：2026-12-25 10:35
 - 提交：`0898801 feat(r2-ui): add pure canvas, text layout, widgets, layout, hit testing and animation kit`（23生产）+ `332b10c test(r2-ui): cover canvas, text, layout, hit, widgets, animation and pixels`（7测试）+ 本交接docs提交。
