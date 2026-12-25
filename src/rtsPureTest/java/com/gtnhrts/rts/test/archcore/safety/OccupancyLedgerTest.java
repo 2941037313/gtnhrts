@@ -16,7 +16,8 @@ class OccupancyLedgerTest {
         assertTrue(l.declare(occ(A,OccupancyKind.BUILD_JOB,"player:a",5)).isEmpty());
         assertEquals(1,l.at(A).size()); assertEquals(5,l.revision());
         assertTrue(l.declare(occ(A,OccupancyKind.PROJECTION,"viewer:x",5)).isEmpty());
-        assertEquals(2,l.at(A).size()); assertTrue(l.conflicts(A,"player:b",OccupancyKind.BUILD_JOB,5).stream().anyMatch(c->!c.stale()));
+        assertEquals(2,l.activeAt(A).size()); assertEquals(1,l.at(A).size(),"P081 OccupancyView must not see read-only PROJECTION as occupancy");
+        assertTrue(l.conflicts(A,"player:b",OccupancyKind.BUILD_JOB,5).stream().anyMatch(c->!c.stale()));
         assertTrue(l.at(B).isEmpty()); assertTrue(l.conflicts(B,"player:b",OccupancyKind.BUILD_JOB,5).isEmpty(),"adjacent cells are never inferred occupied");
         assertTrue(l.declare(occ(B,OccupancyKind.DEMOLITION,"player:b",5)).isEmpty()); assertEquals(1,l.at(B).size());
     }

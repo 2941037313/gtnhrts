@@ -24,7 +24,7 @@ public final class OccupancyLedger implements OccupancyView, ProtectionSourcePro
     public record Snapshot(long revision, List<OccupancyEntry> entries, boolean stale) implements OccupancyView {
         public Snapshot { entries=List.copyOf(entries); }
         @Override public List<Occupancy> at(GridPos pos) {
-            List<Occupancy> out=new ArrayList<>(); for(OccupancyEntry e:entries) if(e.occupancy().pos().equals(pos)) out.add(e.occupancy()); return List.copyOf(out);
+            List<Occupancy> out=new ArrayList<>(); for(OccupancyEntry e:entries) if(e.occupancy().pos().equals(pos)&&mutex(e.occupancy().kind())) out.add(e.occupancy()); return List.copyOf(out);
         }
     }
     private final Map<GridPos,List<OccupancyEntry>> entries = new LinkedHashMap<>();
@@ -83,9 +83,12 @@ public final class OccupancyLedger implements OccupancyView, ProtectionSourcePro
         if(!conflicts.isEmpty()) { entries.clear(); entries.putAll(backup); currentRevision=backupRevision; throw new IllegalArgumentException("recovery occupancy conflict: " + conflicts.size()); }
         return List.copyOf(sorted);
     }
-    @Override public synchronized List<Occupancy> at(GridPos worldPos) { return activeAt(worldPos); }
+    /** P081 OccupancyView sees only mutex occupancy kinds; projections and protective declarations are not occupancy blocks. */
+    @Override public synchronized List<Occupancy> at(GridPos worldPos) {
+        List<Occupancy> out=new ArrayList<>(); for(Occupancy o:activeAt(worldPos)) if(mutex(o.kind())) out.add(o); return List.copyOf(out);
+    }
     @Override public ProtectionVerdict check(GridPos pos, SafetyAction action, long revision) {
-        List<Occupancy> rows=at(pos);
+        List<Occupancy> rows=activeAt(pos);
         boolean unknown=false;
         for(Occupancy o:rows) {
             if(o.revision()!=revision) { unknown=true; continue; }
