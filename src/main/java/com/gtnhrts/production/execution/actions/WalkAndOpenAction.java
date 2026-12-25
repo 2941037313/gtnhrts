@@ -582,7 +582,7 @@ public final class WalkAndOpenAction implements IExecutionStep {
      * （否则可能误旋转机器朝向、切换设置、灌入流体或在机器表面放上方块，而不是打开 GUI）。
      * 点击前通过 {@code updateController()}（C09PacketHeldItemChange）同步快捷栏选中槽位。
      */
-    private static boolean selectSafeInteractionHotbarSlot(Minecraft mc) {
+    private boolean selectSafeInteractionHotbarSlot(Minecraft mc) {
         if (mc == null || mc.thePlayer == null || mc.thePlayer.inventory == null) return false;
         int cur = mc.thePlayer.inventory.currentItem;
         ItemStack held = (cur >= 0 && cur < 9) ? mc.thePlayer.inventory.mainInventory[cur] : null;
@@ -612,8 +612,10 @@ public final class WalkAndOpenAction implements IExecutionStep {
             for (int i = 9; i < 36; i++) {
                 ItemStack st = mc.thePlayer.inventory.mainInventory[i];
                 if (st == null || !isRiskyRightClickItem(st)) {
-                    return HeadlessContainerHelper.swapMainInventoryToHotbar(mc, i, 8)
-                            && !isRiskyRightClickItem(mc.thePlayer.inventory.getCurrentItem());
+                    if (!HeadlessContainerHelper.swapMainInventoryToHotbar(mc, i, 8)) return false;
+                    // 先在背包窗口完成这笔换位，下一次进入开机动作时再核对手持物。
+                    handSettle = 3;
+                    return !isRiskyRightClickItem(mc.thePlayer.inventory.getCurrentItem());
                 }
             }
         }

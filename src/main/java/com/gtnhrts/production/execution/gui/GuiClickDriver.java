@@ -55,6 +55,7 @@ public final class GuiClickDriver {
         final int mouseButton;
         final int mode;
         ItemStack slotBefore;
+        ClickPrediction.MachineOutput output;
         boolean checkSlot;
 
         ClickOp(Container container, int slotNumber, int mouseButton, int mode) {
@@ -174,6 +175,12 @@ public final class GuiClickDriver {
 
     public void enqueueShiftClick(Container container, int slotNumber) {
         enqueue(new ClickOp(container, slotNumber, 0, MODE_SHIFT_CLICK));
+    }
+
+    public void enqueueOutputPickup(Container container, int slotNumber, ClickPrediction.MachineOutput output) {
+        var op = new ClickOp(container, slotNumber, 0, MODE_SHIFT_CLICK);
+        op.output = output;
+        enqueue(op);
     }
 
     /**
@@ -393,7 +400,7 @@ public final class GuiClickDriver {
         try {
             var prediction = new ClickPrediction(mc.thePlayer.inventory, op.owner, op.slotNumber, op.mode);
             mc.playerController.windowClick(op.windowId, op.slotNumber, op.mouseButton, op.mode, mc.thePlayer);
-            prediction.record(receipt);
+            prediction.record(receipt, op.output);
             returned = true;
         } catch (RuntimeException | LinkageError failure) {
             FailureLog.record(mc, "点击异常", receipt.detail(), "无法排除点击已生效", failure);

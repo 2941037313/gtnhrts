@@ -14,12 +14,14 @@ public final class ClickPrediction {
     private final Container window;
     private final ItemStack cursor;
     private final int first;
+    private final int shiftSource;
     private final List<ItemStack> before;
 
     ClickPrediction(InventoryPlayer player, Container window, int slot, int mode) {
         this.player = player;
         this.window = window;
         cursor = ItemStack.copyItemStack(player.getItemStack());
+        shiftSource = mode == GuiClickDriver.MODE_SHIFT_CLICK ? slot : -1;
         boolean pickup = mode == GuiClickDriver.MODE_PICKUP;
         first = pickup ? slot : 0;
         int size = pickup ? 1 : window.inventorySlots.size();
@@ -28,7 +30,62 @@ public final class ClickPrediction {
     }
 
     void record(ClickReceipts receipts) {
+        record(receipts, null);
+    }
+
+    /** 仅供取本工序主产物的单次 Shift 使用。数量来自完整重同步，普通确认仍走原来的两端核账。 */
+    public static final class MachineOutput {
+        private final int limit;
+        private int predicted, received;
+
+        public MachineOutput(int limit) { this.limit = limit; }
+        public int received() { return received; }
+
+        public boolean matchesPickup(ItemStack sample, int gain) {
+            return predicted > 0 && predicted == sample.stackSize && gain >= predicted
+                    && gain <= limit && gain <= sample.getMaxStackSize();
+        }
+    }
+
+    void record(ClickReceipts receipts, MachineOutput output) {
+        if (output != null && shiftSource >= 0 && cursor == null && player.getItemStack() == null) {
+            Slot source = window.getSlot(shiftSource);
+            ItemStack sample = before.get(shiftSource);
+            if (sample != null && !ContainerSlotAdapter.isPlayerInventorySlot(source) && !source.getHasStack()
+                    && sample.stackSize > 0 && sample.stackSize < output.limit
+                    && outputGain(sample) == sample.stackSize) {
+                // 客户端刚看到第一件时，服务端可能已经产出第二件并一起移入背包。
+                output.predicted = sample.stackSize;
+                receipts.expect(-1, () -> player.getItemStack() == null, false);
+                receipts.expect(shiftSource, () -> {
+                    if (window.getSlot(shiftSource) != source || source.getHasStack()) return false;
+                    int gain = outputGain(sample);
+                    if (!output.matchesPickup(sample, gain)) return false;
+                    output.received = gain;
+                    return true;
+                }, true);
+                return;
+            }
+        }
         record(receipts, player, window, first, before, cursor);
+    }
+
+    /** 对照点击前的格子，允许同物品并堆或跨格，不能用另一格的减少抵消多收的数量。 */
+    private int outputGain(ItemStack sample) {
+        int gain = 0;
+        for (int i = 0; i < before.size(); i++) {
+            if (i == shiftSource) continue;
+            Slot slot = window.getSlot(i);
+            ItemStack old = before.get(i);
+            ItemStack now = slot.getStack();
+            if (same(old, now) || !ContainerSlotAdapter.isPlayerInventorySlot(slot)) continue;
+            if (!sameKind(sample, old) && !sameKind(sample, now)) continue;
+            if (!sameKind(sample, now) || old != null && !sameKind(sample, old)) return -1;
+            int delta = now.stackSize - (old == null ? 0 : old.stackSize);
+            if (delta <= 0 || now.stackSize > Math.min(now.getMaxStackSize(), slot.getSlotStackLimit())) return -1;
+            gain += delta;
+        }
+        return gain;
     }
 
     public static void recordOverlay(InventoryPlayer player, Container window, List<ItemStack> before) {
@@ -53,8 +110,12 @@ public final class ClickPrediction {
     // IC2 and other renderers can attach an empty tag to an otherwise untagged stack.
     // Never ignore actual metadata, fluid contents, charge, tool state or named tags.
     static boolean same(ItemStack a, ItemStack b) {
-        return ItemStack.areItemStacksEqual(a, b) || (a != null && b != null && a.stackSize == b.stackSize
-                && a.isItemEqual(b) && (!a.hasTagCompound() || a.getTagCompound().hasNoTags())
+        return a == b || a != null && b != null && a.stackSize == b.stackSize && sameKind(a, b);
+    }
+
+    public static boolean sameKind(ItemStack a, ItemStack b) {
+        return a != null && b != null && a.isItemEqual(b) && (ItemStack.areItemStackTagsEqual(a, b)
+                || (!a.hasTagCompound() || a.getTagCompound().hasNoTags())
                 && (!b.hasTagCompound() || b.getTagCompound().hasNoTags()));
     }
 }

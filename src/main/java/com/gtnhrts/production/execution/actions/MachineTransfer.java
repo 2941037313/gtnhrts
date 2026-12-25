@@ -3,6 +3,7 @@ package com.gtnhrts.production.execution.actions;
 import com.cleanroommc.modularui.value.sync.FluidSlotSyncHandler;
 import com.gtnhrts.production.execution.ActiveMachineRun;
 import com.gtnhrts.production.execution.ProductionInventory;
+import com.gtnhrts.production.execution.gui.ClickPrediction;
 import com.gtnhrts.production.execution.gui.ClickReceipts;
 import com.gtnhrts.production.execution.gui.ContainerSlotAdapter;
 import com.gtnhrts.production.execution.gui.FluidGuiHelper;
@@ -70,8 +71,7 @@ final class MachineTransfer {
     }
 
     static int count(ItemStack stack, ItemStack sample) {
-        return stack != null && stack.stackSize > 0 && sample.isItemEqual(stack)
-                && ItemStack.areItemStackTagsEqual(sample, stack) ? stack.stackSize : 0;
+        return stack != null && stack.stackSize > 0 && ClickPrediction.sameKind(sample, stack) ? stack.stackSize : 0;
     }
 
     private static int carried(InventoryPlayer inventory, ItemStack sample) {
@@ -96,6 +96,7 @@ final class MachineTransfer {
         final ItemStack sample;
         final int machineSlot, index, requested, reserved, machineBefore, playerBefore;
         private int witnessed;
+        ClickPrediction.MachineOutput output;
         private boolean consistent = true;
         private boolean awaitingAck;
         boolean attempted;
@@ -162,10 +163,23 @@ final class MachineTransfer {
         int received(InventoryPlayer inventory, Slot slot) {
             int sign = kind.loading ? 1 : -1;
             int player = sign * (playerBefore - carried(inventory, sample));
+            if (kind == Kind.OUTPUT && output != null && output.received() > 0) {
+                return attempted && !awaitingAck && consistent && player == output.received() ? player : 0;
+            }
             int machine = sign * (count(slot.getStack(), sample) - machineBefore);
             if (kind == Kind.OUTPUT && witnessedTransfer(witnessed) && player >= witnessed) return witnessed;
             boolean dynamic = kind != Kind.TOOL_IN && kind != Kind.TOOL_OUT && kind != Kind.RESIDUE;
             return solidAmount(requested, player, machine, witnessed, consistent && !awaitingAck, dynamic);
+        }
+
+        int receivedOnReopen(InventoryPlayer inventory, Slot slot) {
+            // 旧窗口的回执不会再到。只对已见整组 Shift 的主产物，重新按空来源和背包净增量核账。
+            if (kind == Kind.OUTPUT && output != null && attempted && consistent && witnessed == machineBefore
+                    && inventory.getItemStack() == null && !slot.getHasStack()) {
+                int gain = carried(inventory, sample) - playerBefore;
+                if (output.matchesPickup(sample, gain)) return gain;
+            }
+            return received(inventory, slot);
         }
 
         boolean confirmedNoOp(Minecraft mc, Slot slot) {

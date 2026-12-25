@@ -20,6 +20,7 @@ import com.gtnhrts.RtsConfig;
 import com.gtnhrts.production.execution.ActiveMachineRun;
 import com.gtnhrts.production.execution.DrainResupply;
 import com.gtnhrts.production.execution.actions.MachineTransfer.Kind;
+import com.gtnhrts.production.execution.gui.ClickPrediction;
 import com.gtnhrts.production.execution.gui.ClickReceipts;
 import com.gtnhrts.production.execution.gui.ContainerSlotAdapter;
 import com.gtnhrts.production.execution.gui.FluidGuiHelper;
@@ -2293,7 +2294,14 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
 
     private void beginTake(Minecraft mc, Container open, Slot src, Kind kind, ItemKey key) {
         trackTake(mc, src, kind, key, src.getStack().stackSize);
-        clicker.enqueueShiftClick(open, src.slotNumber);
+        if (kind == Kind.OUTPUT && !stage.recipe.primaryOutput.isFluid()
+                && ItemKeyAdapter.stackMatches(solid.sample, stage.recipe.primaryOutput)) {
+            int remaining = run.maximumOutput(run.primaryPerBatch()) - run.collectedOutput;
+            solid.output = new ClickPrediction.MachineOutput(remaining);
+            clicker.enqueueOutputPickup(open, src.slotNumber, solid.output);
+        } else {
+            clicker.enqueueShiftClick(open, src.slotNumber);
+        }
         // 快机可能下一刻就补上一批，读取来源和派发必须在同一刻。
         solid.dispatch(mc, open, clicker);
     }
@@ -2380,7 +2388,7 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
             if (solid.machineSlot < 0 || solid.machineSlot >= open.inventorySlots.size()) return false;
             Slot slot = open.getSlot(solid.machineSlot);
             if (!solid.matches(slots, slot)) return false;
-            int amount = solid.received(mc.thePlayer.inventory, slot);
+            int amount = solid.receivedOnReopen(mc.thePlayer.inventory, slot);
             if (amount == 0) return false;
             settleSolid(amount);
         }
