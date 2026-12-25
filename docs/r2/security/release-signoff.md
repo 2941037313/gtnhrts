@@ -84,3 +84,9 @@
 
 - P010原写集owner豆沙已在同包兼容hotfix `pkg/P010-redactor-security-fix @ 73ba43eb`（基bfdee16e，rebase c0814c02；生产只改core.diag.Redactor+ExportRedactionTest更新+新增RedactorSecurityHardeningTest5+交接补记，共4路径）实施 F-150-01候选修复；总控独立复核合入 `rewrite-v2 @ 2f97a082`（未新增包数）。fresh镜像整树 `r2Check` **1740 PASSED/0 FAILED**（纯1048=既有1043+RedactorSecurityHardeningTest5；r2Test692既有；diag定向8/8；P150 LogRedactionTest4仍全绿；P016全绿）。
 - **此条不是安全复审签核**：原P150报告基线b0aee6ab的findings/NO-GO快照保持；F-150-01状态待独立审计owner（面包）按新代码复核证据后更新disposition。候选修复：tokens+canonical键规范化/身份内容边界词元+前缀折叠，复合player.name/player_name/chat.*/seed.*/api_key/coords_x/server_name/hostname等遮罩，message_key仅rts/gtnhrts白名单保留，泛型value/detail/prompt等保守MASK，纯hostname/域/IPv6/MAC/端口/路径/URL/Bearer与编码转义更严，redactConfig嵌套Map/Collection递归+未知对象MASK；TraceRedactor不动；无新语言/配置/API，未改日志落盘/导出结构。残余启发式边界：非generic良性键承载自然语言原文、未列TLD/单标签自定义hostname/IDN/更深编码不保证；generic保守MASK影响可读性；message_key白名单外可能误遮；未实机/未渗透。P148/P149发布/打包仍NO-GO直到风险关闭/书面接受并复审。
+
+## F-150-03 blocked assessment（2026-12-25 20:42，总控记录；原审计发现仍未修/未接受）
+
+- 杏仁受派P008/P009密钥ACL安全加固（worktree pkg/P008-secret-acl-fix，从c0814c02创建，无生产/测试/文档改动，无commit）后对当前受限低完整性Windows sandbox实测：JDK AclFileAttributeView存在但临时目录owner非当前用户/无WRITE_DAC，setAcl(原ACL或owner-only)均AccessDenied；F盘worktree目录setAcl成功但替换DACL移除当前受限进程依赖的restricted-token能力SID后，owner自己也无法create/delete/restore ACL（AccessDenied）；JDK AclFileAttributeView只能设DACL，不能设置/恢复SACL integrity label，硬编码环境专属SID不当；DPAPI需JNI/外部依赖被禁止。
+- **总控裁决：F-150-03 当前执行环境 BLOCKED，立即止损；不采用未验证的“生产代码仅静态验证”方案，不硬编码sandbox SID，不弱化ACL/权限，不伪称修复。** 原继承目录ACL条件风险继续未关闭；P150原NO-GO/非安全认证保持。后继需在真实medium-IL普通Windows用户进程/宿主权限下由合格owner设计显式owner-only DACL或DPAPI/凭据保护并独立验证，或由有权发布接受人书面接受风险；本记录不是接受。
+- 残留：仅worktree `pkg/P008-secret-acl-fix` 内sandbox探针生成的空目录`acl-probe-dir`被owner-only DACL锁出，git不跟踪/交付树clean、无真实密钥/外部路径；已停止权限操作，由宿主清理或接受，不影响主线。
