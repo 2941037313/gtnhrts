@@ -1,0 +1,4 @@
+package com.gtnhrts.rts.api.plan;
+
+/** C05 AE2 request lifecycle. */
+public enum Ae2RequestState { DRAFT, RECORDED, SUBMITTED, AWAITING, PARTIAL, CONFIRMED, TIMEOUT, STORAGE_UNAVAILABLE, PERMISSION_DENIED, WINDOW_INTERRUPTED, FAILED }

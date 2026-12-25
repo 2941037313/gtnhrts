@@ -1,0 +1,3 @@
+rts.ui.host.backendUnavailable=The UI backend is unavailable; core shortcuts continue to work.
+rts.ui.host.renderError=The UI frame could not be rendered; the last valid frame is kept.
+rts.ui.host.inputError=The UI input callback failed; input routing continues safely.

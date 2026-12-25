@@ -1,0 +1,12 @@
+{
+  "schema": "rts-bench-blueprint-v1",
+  "scenario": "B5",
+  "seed": 14205,
+  "warmupRounds": 3,
+  "measureRounds": 10,
+  "sizeX": 100,
+  "sizeY": 10,
+  "sizeZ": 10,
+  "arrayCount": 1,
+  "note": "10,000 synthetic cells; 50,000-cell extension is a documented target, not a default run."
+}
