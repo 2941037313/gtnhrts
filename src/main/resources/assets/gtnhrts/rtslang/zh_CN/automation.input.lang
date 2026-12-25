@@ -1,0 +1,7 @@
+# P044 输入桥提示（UTF-8 无 BOM）。
+rts.automation.input.ownershipConflict=合成输入已停止：控制所有权、租约或输入所有者无效。
+rts.automation.input.yielded=当前不允许自动运行，自动输入已让出。
+rts.automation.input.cancelled=会话已停止或取消，合成输入被拒绝。
+rts.automation.input.unsupported=不支持该合成输入类型、按键或鼠标键。
+rts.automation.input.replayForbidden=过期、真实或未发送的输入不能重放或合成。
+rts.automation.input.released=已释放全部合成按键与鼠标键。
