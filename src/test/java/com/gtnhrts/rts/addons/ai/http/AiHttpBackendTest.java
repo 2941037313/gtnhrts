@@ -20,6 +20,7 @@ final class AiHttpBackendTest {
     }
     private static final class Case implements AutoCloseable {
         final long[] now = {1000L}; final int[] reads = {0}, writes = {0}; final ApprovalService approvals = new ApprovalService();
+        final HttpAudit audit = new HttpAudit(128);
         final ToolRegistry registry; final ToolRequestMachine machine; final AiHttpServer server; final HttpClient client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(2)).build();
         Case() throws Exception {
             var assembly = new PermissionPolicyAssembler().assemble(UUID.fromString("00000000-0000-0000-0000-000000000132"), ScopeId.solo("save-a"),
@@ -33,7 +34,7 @@ final class AiHttpBackendTest {
                 if (req.tool().equals("ai.write") || req.tool().equals("ai.destroy")) { writes[0]++; return new ToolGateway.Receipt(true, ToolRequestState.SUCCEEDED, "receipt-ok"); }
                 return new ToolGateway.Receipt(true, ToolRequestState.SUCCEEDED, "control-ok");
             });
-            AiHttpBackend backend = new AiHttpBackend(registry, machine, approvals, gateway, () -> now[0], 5000L, new HttpAudit());
+            AiHttpBackend backend = new AiHttpBackend(registry, machine, approvals, gateway, () -> now[0], 5000L, audit);
             server = new AiHttpServer(true, true, 0, new Secrets(), e -> {}, new RateLimiter(), backend); assertTrue(server.start());
         }
         HttpResponse<String> get(String path) throws Exception { return call("GET", path, null); }
@@ -131,5 +132,29 @@ final class AiHttpBackendTest {
         assertFalse(c.machine.moduleEnabled()); assertEquals(0, c.writes[0]); assertEquals(0, c.reads[0]);
         assertEquals(ToolRequestState.CANCELLED, c.machine.state("stop-pending").orElseThrow()); assertEquals(ToolRequestState.UNCERTAIN, c.machine.state("stop-running").orElseThrow());
         var late = c.machine.decide("stop-pending", ApprovalDecision.APPROVED, true, c.now[0]); assertFalse(late.accepted()); assertEquals(ToolRequestState.CANCELLED, late.state());
+    }
+    @Test void backendAuditRecordsConcreteRouteToolRiskArgsHashAndDuration() throws Exception {
+        try (Case c = new Case()) {
+            String readBody = "{\"requestId\":\"audit-read\",\"tool\":\"ai.read\",\"target\":\"SENSITIVE_TARGET_AUDIT\",\"args\":{\"query\":\"SENSITIVE_ARG_AUDIT\"}}";
+            assertEquals(200, c.post("/api/v1/tools/call", readBody).statusCode());
+            HttpAudit.Entry read = c.audit.records().stream().filter(e -> e.tool() != null && e.tool().equals("ai.read")).findFirst().orElseThrow();
+            assertEquals("/api/v1/tools/call", read.route()); assertEquals(ToolRisk.READ_ONLY, read.risk()); assertEquals(200, read.status()); assertEquals("RTS-AI-002", read.code());
+            assertEquals(ImportCodec.sha256(readBody.getBytes(java.nio.charset.StandardCharsets.UTF_8)), read.argsHash()); assertTrue(read.durationMs() >= 0);
+            String writeBody = "{\"requestId\":\"audit-write\",\"tool\":\"ai.write\",\"target\":\"SENSITIVE_TARGET_AUDIT\",\"args\":{\"secret\":\"SENSITIVE_ARG_AUDIT\"}}";
+            assertEquals(202, c.post("/api/v1/tools/call", writeBody).statusCode());
+            HttpAudit.Entry pending = c.audit.records().stream().filter(e -> e.tool() != null && e.tool().equals("ai.write")).findFirst().orElseThrow();
+            assertEquals("/api/v1/tools/call", pending.route()); assertEquals(ToolRisk.MUTATING, pending.risk()); assertEquals(202, pending.status());
+            assertEquals(ImportCodec.sha256(writeBody.getBytes(java.nio.charset.StandardCharsets.UTF_8)), pending.argsHash());
+            String approveBody = "{}"; var approval = c.post("/api/v1/approvals/ap-invalid-audit", approveBody); assertEquals(409, approval.statusCode());
+            HttpAudit.Entry approvalAudit = c.audit.records().stream().filter(e -> e.route().equals("/api/v1/approvals/ap-invalid-audit")).findFirst().orElseThrow();
+            assertEquals(409, approvalAudit.status()); assertEquals("RTS-AI-017", approvalAudit.code()); assertEquals(ImportCodec.sha256(approveBody.getBytes(java.nio.charset.StandardCharsets.UTF_8)), approvalAudit.argsHash());
+            assertEquals(200, c.get("/api/v1/status").statusCode());
+            HttpAudit.Entry status = c.audit.records().stream().filter(e -> e.route().equals("/api/v1/status")).findFirst().orElseThrow();
+            assertNull(status.tool()); assertEquals(ToolRisk.CONTROL, status.risk()); assertNull(status.argsHash());
+            assertEquals(200, c.get("/tool/get_status").statusCode());
+            HttpAudit.Entry legacy = c.audit.records().stream().filter(e -> e.route().equals("/tool/get_status")).findFirst().orElseThrow();
+            assertEquals("get_status", legacy.tool()); assertEquals(ToolRisk.READ_ONLY, legacy.risk()); assertNull(legacy.argsHash());
+            String report = c.audit.report(); assertFalse(report.contains("SENSITIVE")); assertTrue(report.contains("ai.read")); assertTrue(report.contains("READ_ONLY")); assertTrue(report.contains("/api/v1/tools/call"));
+        }
     }
 }

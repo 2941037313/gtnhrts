@@ -9,7 +9,7 @@ public final class HttpAudit {
         public Entry {
             if (requestId == null || !requestId.matches("[A-Za-z0-9._-]{1,64}")) throw new IllegalArgumentException("invalid request id");
             if (route == null || !route.matches("[A-Za-z0-9/_.-]{1,96}")) throw new IllegalArgumentException("invalid route");
-            if (tool != null && !tool.matches("[a-z][a-z0-9_]{1,47}")) throw new IllegalArgumentException("invalid tool");
+            if (tool != null && !tool.matches("[a-z][A-Za-z0-9_.-]{1,63}")) throw new IllegalArgumentException("invalid tool");
             if (risk == null || status < 100 || status > 599 || code == null || !code.matches("RTS-AI-[0-9]{3}") || durationMs < 0) throw new IllegalArgumentException("invalid audit metadata");
             if (argsHash != null && !argsHash.matches("[0-9a-f]{64}")) throw new IllegalArgumentException("invalid args hash");
         }

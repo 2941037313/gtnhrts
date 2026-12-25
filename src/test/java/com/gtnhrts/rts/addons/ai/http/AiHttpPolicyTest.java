@@ -11,12 +11,12 @@ import java.util.*;
 import org.junit.jupiter.api.Test;
 final class AiHttpPolicyTest {
     @Test void authIsConstantTimeStyleStrongAndRotatesWithoutExposingToken() {
-        String[] token = {"A1b2C3d4E5f6G7h8I9j0K1l2"}; AuthGuard guard = new AuthGuard(() -> token[0]);
+        String[] token = {"gH7kL9mN2pQ4rS6tV8wX3yZ5aB7cD9eF"}; AuthGuard guard = new AuthGuard(() -> token[0]);
         assertTrue(AuthGuard.isStrongToken(token[0])); assertFalse(AuthGuard.isStrongToken("")); assertFalse(AuthGuard.isStrongToken("short"));
         assertFalse(AuthGuard.isStrongToken("aaaaaaaaaaaaaaaaaaaaaaaa")); assertFalse(AuthGuard.isStrongToken(" tokenWithLeadingSpace123"));
         assertTrue(guard.authorize("Bearer " + token[0], null)); assertTrue(guard.authorize(null, token[0]));
         assertFalse(guard.authorize("Bearer wrong-token", null)); assertFalse(guard.authorize("Basic " + token[0], null)); assertFalse(guard.authorize(null, null));
-        token[0] = "Z9y8X7w6V5u4T3s2R1q0P9o8"; assertFalse(guard.authorize("Bearer A1b2C3d4E5f6G7h8I9j0K1l2", null)); assertTrue(guard.authorize("Bearer Z9y8X7w6V5u4T3s2R1q0P9o8", null));
+        token[0] = "mK4pR8sT2vW6xY9zA3cE7gJ5nQ1uB8dF"; assertFalse(guard.authorize("Bearer gH7kL9mN2pQ4rS6tV8wX3yZ5aB7cD9eF", null)); assertTrue(guard.authorize("Bearer mK4pR8sT2vW6xY9zA3cE7gJ5nQ1uB8dF", null));
         assertFalse(new AuthGuard(() -> null).authorize("Bearer x", null)); assertFalse(new AuthGuard(() -> { throw new IllegalStateException("secret-token-should-not-leak"); }).authorize("Bearer x", null));
     }
     @Test void routeWhitelistRejectsTraversalEncodingGetWritesAndCorsPreflight() {
