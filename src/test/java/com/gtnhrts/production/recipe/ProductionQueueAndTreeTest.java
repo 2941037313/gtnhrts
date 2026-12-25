@@ -74,6 +74,23 @@ class ProductionQueueAndTreeTest {
     }
 
     @Test
+    void concreteGridCanFillEveryCellWithAWholeStackInOneTrip() {
+        ItemKey brick = ItemKey.of("test:brick");
+        ItemKey block = ItemKey.of("test:brick_block");
+        var cell = IngredientSpec.consumed(brick, 1);
+        RecipeStep recipe = new RecipeStep("grid:bricks", RecipeStep.Kind.CRAFTING_2X2, "workbench", 0, -1, 1,
+                List.of(IngredientSpec.consumed(brick, 4)), List.of(cell, cell, cell, cell), true, block, 1, List.of());
+        for (int amount : new int[]{36, 64, 97}) {
+            ProductionPlan plan = ProductionPlanner.plan(block, amount, Map.of(brick, 4 * amount), List.of(),
+                    key -> key.equals(block) ? List.of(recipe) : List.of());
+            assertTrue(plan.success, plan.summary);
+            assertEquals((amount + 63) / 64, plan.stages.size());
+            assertEquals(4 * amount, plan.stages.stream().mapToInt(s -> s.consumedInputs.get(brick)).sum());
+            assertTrue(plan.stages.stream().allMatch(s -> s.batches <= 64));
+        }
+    }
+
+    @Test
     void bulkHandCraftKeepsEachWaveWithinAStackAndProducesTheWholeOrder() {
         ItemKey brick = ItemKey.of("test:brick");
         ItemKey block = ItemKey.of("test:brick_block");

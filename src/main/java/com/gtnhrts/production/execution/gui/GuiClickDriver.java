@@ -22,6 +22,7 @@ public final class GuiClickDriver {
     public static final int MODE_PICKUP = 0;
     public static final int MODE_SHIFT_CLICK = 1;
     public static final int MODE_HOTBAR_SWAP = 2;
+    private static final int MODE_DRAG = 5;
     private static final int MAX_RIGHT_CLICK_BURST = 4;
     private static final int MAX_FAST_CRAFT_BURST = 24;
 
@@ -135,7 +136,7 @@ public final class GuiClickDriver {
             if (currentBurstCount >= maxBurst || !sameWindow || nextSlotNumber < 0) {
                 return false;
             }
-            if (nextMode != MODE_PICKUP) {
+            if (nextMode != MODE_PICKUP && nextMode != MODE_DRAG) {
                 return false;
             }
             if (nextTargetHasStack && nextTargetIsSensitive) {
@@ -243,8 +244,43 @@ public final class GuiClickDriver {
             expectedCursor = null;
         }
         int totalToPlace = slotsFillable * amountPerSlot;
-        enqueueLeftClick(container, srcSlot.slotNumber);
-        int cursorRem = available;
+        var targets = dstSlots.subList(0, slotsFillable);
+        boolean plainGrid = fastBurstEnabled && !isSensitiveStack(srcStack)
+                && targets.stream().allMatch(slot -> slot.inventory instanceof net.minecraft.inventory.InventoryCrafting
+                        && !slot.getHasStack() && slot.isItemValid(srcStack) && slot.getSlotStackLimit() >= amountPerSlot);
+        // Vanilla right pickup takes ceil(n/2). Two equal halves need only four clicks.
+        if (plainGrid && slotsFillable == 2 && totalToPlace == available) {
+            enqueueRightClick(container, srcSlot.slotNumber);
+            enqueueLeftClick(container, targets.get(0).slotNumber);
+            enqueueLeftClick(container, srcSlot.slotNumber);
+            enqueueLeftClick(container, targets.get(1).slotNumber);
+            return totalToPlace;
+        }
+        boolean half = plainGrid && (available + 1) / 2 >= totalToPlace;
+        if (half) enqueueRightClick(container, srcSlot.slotNumber);
+        else enqueueLeftClick(container, srcSlot.slotNumber);
+        int cursorRem = half ? (available + 1) / 2 : available;
+        int excess = cursorRem - totalToPlace;
+        int individual = excess == 0 ? totalToPlace - amountPerSlot + 1 : totalToPlace + 1;
+        if (plainGrid && slotsFillable == 1 && excess + 1 < individual) {
+            for (int i = 0; i < excess; i++) enqueueRightClick(container, srcSlot.slotNumber);
+            enqueueLeftClick(container, targets.get(0).slotNumber);
+            return totalToPlace;
+        }
+        // Normal left drag divides the cursor evenly. Start/end on an actual matrix slot
+        // (these two phases ignore the slot number), never send a click outside the window.
+        int trim = excess < slotsFillable ? 0 : excess;
+        int dragCost = trim + slotsFillable + 2 + (excess > trim ? 1 : 0);
+        if (plainGrid && slotsFillable > 1 && dragCost < individual
+                && targets.stream().allMatch(container::canDragIntoSlot)) {
+            for (int i = 0; i < trim; i++) enqueueRightClick(container, srcSlot.slotNumber);
+            int first = targets.get(0).slotNumber;
+            enqueue(new ClickOp(container, first, 0, MODE_DRAG));
+            for (Slot target : targets) enqueue(new ClickOp(container, target.slotNumber, 1, MODE_DRAG));
+            enqueue(new ClickOp(container, first, 2, MODE_DRAG));
+            if (excess > trim) enqueueLeftClick(container, srcSlot.slotNumber);
+            return totalToPlace;
+        }
         for (int s = 0; s < slotsFillable; s++) {
             Slot dst = dstSlots.get(s);
             if (cursorRem == amountPerSlot) {
