@@ -1,0 +1,8 @@
+rts.architect.diff.status.match=已经匹配
+rts.architect.diff.status.keep=保持原样
+rts.architect.diff.status.place=放置
+rts.architect.diff.status.replace=替换现有方块
+rts.architect.diff.status.remove=拆除现有方块
+rts.architect.diff.status.config=重新配置
+rts.architect.diff.status.block=受阻
+rts.architect.diff.status.unknown=未知或不可读

@@ -1,0 +1,8 @@
+rts.architect.diff.status.match=Already matched
+rts.architect.diff.status.keep=Keep as is
+rts.architect.diff.status.place=Place
+rts.architect.diff.status.replace=Replace existing block
+rts.architect.diff.status.remove=Remove existing block
+rts.architect.diff.status.config=Reconfigure
+rts.architect.diff.status.block=Blocked
+rts.architect.diff.status.unknown=Unknown or unreadable
