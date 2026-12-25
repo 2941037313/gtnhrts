@@ -4,9 +4,10 @@ import com.gtnhrts.rts.core.store.StoreFileOps;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.util.ArrayList;
-import java.util.Collections;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Objects;
+import java.util.PriorityQueue;
 
 /** Bounded read-only tree walker on injected StoreFileOps; never follows symlinks or mutates sources. */
 public final class SourceScanner {
@@ -33,6 +34,12 @@ public final class SourceScanner {
         }
     }
 
+    private record Pending(Path path, String relativePath) { }
+
+    /**
+     * Best-first traversal over canonical '/'-relative paths. The file-count cut is applied only
+     * after that global order is established, so filesystem list order cannot change the kept set.
+     */
     public ScanOutcome scan(Path root) {
         List<FileSnapshot> files = new ArrayList<>();
         List<String> warnings = new ArrayList<>();
@@ -46,7 +53,38 @@ public final class SourceScanner {
                 warnings.add("source-root-symlink-skipped");
                 return new ScanOutcome(files, warnings);
             }
-            walk(normalized, normalized, "", files, warnings);
+            PriorityQueue<Pending> pending = new PriorityQueue<>(Comparator.comparing(Pending::relativePath));
+            enqueue(normalized, "", pending);
+            while (!pending.isEmpty()) {
+                Pending next = pending.poll();
+                Path child = next.path();
+                String rel = next.relativePath();
+                if (ops.isSymbolicLink(child)) {
+                    warnings.add("symlink-skipped:" + rel);
+                    continue;
+                }
+                byte[] bytes;
+                try {
+                    bytes = ops.readAllBytes(child);
+                } catch (IOException maybeDirectory) {
+                    List<Path> nested = ops.list(child);
+                    if (!nested.isEmpty()) {
+                        enqueue(child, rel, pending);
+                        continue;
+                    }
+                    warnings.add("unreadable:" + rel);
+                    continue;
+                }
+                if (files.size() >= maxFiles) {
+                    warnings.add("file-count-limit-exceeded");
+                    break;
+                }
+                if (bytes.length > maxBytes) {
+                    warnings.add("file-too-large:" + rel);
+                    continue;
+                }
+                files.add(new FileSnapshot(rel, bytes.length, ImportCodec.sha256(bytes), 0L));
+            }
         } catch (IOException | RuntimeException failure) {
             warnings.add("scan-failed:" + failure.getClass().getSimpleName());
         }
@@ -54,35 +92,11 @@ public final class SourceScanner {
         return new ScanOutcome(files, warnings);
     }
 
-    private void walk(Path root, Path directory, String prefix, List<FileSnapshot> files, List<String> warnings)
-            throws IOException {
+    private void enqueue(Path directory, String prefix, PriorityQueue<Pending> pending) throws IOException {
         for (Path child : ops.list(directory)) {
-            String rel = prefix.isEmpty() ? child.getFileName().toString() : prefix + "/" + child.getFileName();
-            if (ops.isSymbolicLink(child)) {
-                warnings.add("symlink-skipped:" + rel);
-                continue;
-            }
-            byte[] bytes = null;
-            try {
-                bytes = ops.readAllBytes(child);
-            } catch (IOException maybeDirectory) {
-                List<Path> nested = ops.list(child);
-                if (!nested.isEmpty()) {
-                    walk(root, child, rel, files, warnings);
-                    continue;
-                }
-                warnings.add("unreadable:" + rel);
-                continue;
-            }
-            if (files.size() >= maxFiles) {
-                warnings.add("file-count-limit-exceeded");
-                return;
-            }
-            if (bytes.length > maxBytes) {
-                warnings.add("file-too-large:" + rel);
-                continue;
-            }
-            files.add(new FileSnapshot(rel, bytes.length, ImportCodec.sha256(bytes), 0L));
+            String name = child.getFileName() == null ? child.toString() : child.getFileName().toString();
+            String rel = prefix.isEmpty() ? name : prefix + "/" + name;
+            pending.add(new Pending(child, rel));
         }
     }
 
