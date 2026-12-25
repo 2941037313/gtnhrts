@@ -1,0 +1,8 @@
+rts.automation.transferplan.issue.001=Cannot plan: storage observation or slot layout is not usable.
+rts.automation.transferplan.issue.002=Not enough movable items or fluid from the source.
+rts.automation.transferplan.issue.003=A source or destination slot is virtual, unplanned, foreign, or unsupported.
+rts.automation.transferplan.issue.004=Cannot plan: only exact-match transfers are supported.
+rts.automation.transferplan.issue.005=Cannot plan: storage identity, revision, observation, or slot facts disagree.
+rts.automation.transferplan.issue.008=The whole-stack or whole-unit requirement leaves an unfillable remainder.
+rts.automation.transferplan.issue.015=Cannot plan: slot data is duplicated, negative, or overflows its numeric range.
+rts.automation.transferplan.issue.016=Not enough destination capacity or the step limit leaves a shortfall.
