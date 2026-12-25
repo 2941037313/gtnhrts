@@ -68,8 +68,9 @@ final class HologramProjectorTest {
         assertEquals(HologramOutcome.GUIDED, result.outcome());
         assertEquals("", result.primaryCode());
         assertTrue(result.diagnostics().isEmpty());
-        assertTrue(result.capability().canExecute());
-        assertFalse(result.capability().readOnly());
+        assertFalse(result.capability().canExecute());
+        assertTrue(result.capability().readOnly());
+        assertTrue(result.capability().deniedReasons().isEmpty());
         assertEquals(ToolKind.HOLOGRAM, result.capability().kind());
         assertTrue(result.capability().deniedReasons().isEmpty());
         assertEquals(Set.of("PROJECT", "NATIVE_BUILD", "VERIFY"), result.capability().modes());
@@ -171,7 +172,9 @@ final class HologramProjectorTest {
         assertEquals(HologramOutcome.READY, result.outcome());
         assertTrue(result.mapping().orElseThrow().projection().empty());
         assertTrue(result.guide().isEmpty());
-        assertTrue(result.capability().canExecute());
+        assertTrue(result.capability().readOnly());
+        assertFalse(result.capability().canExecute());
+        assertTrue(result.capability().deniedReasons().isEmpty());
         assertEquals(HologramOutcome.READY, new HologramAdapter().readback(empty, f.typicalSite(),
                 f.world, f.allow, f.probe, f.libProbe, null, null, 0, HologramMode.VERIFY).outcome());
     }

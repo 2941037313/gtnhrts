@@ -68,7 +68,9 @@ final class HologramDegradeTest {
         HologramResult inRange = ADAPTER.prepare(boundary, f.site(0, new GridPos(0, 0, 0), new GridPos(2, 0, 0), 7L),
                 f.world, f.allow, () -> Optional.of(shortRange), f.libProbe, HologramMode.PROJECT);
         assertEquals(HologramOutcome.GUIDED, inRange.outcome());
-        assertTrue(inRange.capability().canExecute());
+        assertTrue(inRange.capability().readOnly());
+        assertFalse(inRange.capability().canExecute());
+        assertTrue(inRange.capability().deniedReasons().isEmpty());
         assertEquals(before.get(new GridPos(0, 0, 0)), f.blocks.get(new GridPos(0, 0, 0)));
         assertEquals(before.get(new GridPos(1, 0, 0)), f.blocks.get(new GridPos(1, 0, 0)));
     }

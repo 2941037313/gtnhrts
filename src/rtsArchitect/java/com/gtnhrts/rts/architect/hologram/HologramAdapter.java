@@ -152,7 +152,9 @@ public final class HologramAdapter {
         boolean pass = reasons.isEmpty();
         Set<String> modeNames = new TreeSet<>();
         for (HologramMode supported : descriptor.supportedModes()) modeNames.add(supported.name());
-        ToolCapability capability = new ToolCapability(ToolKind.HOLOGRAM, !pass, pass,
+        // P006 frozen rule (README cross-package ruling): readOnly=true => canExecute=false.
+        // Readiness for native guidance is expressed by empty deniedReasons plus the adapter's independent checks.
+        ToolCapability capability = new ToolCapability(ToolKind.HOLOGRAM, true, false,
                 state == null ? 0 : state.tier(), state == null ? 0 : state.rangeBlocks(), state == null ? 0L : state.charge(),
                 state != null && state.energySufficient(), modeNames,
                 pass ? List.of() : List.copyOf(reasons));

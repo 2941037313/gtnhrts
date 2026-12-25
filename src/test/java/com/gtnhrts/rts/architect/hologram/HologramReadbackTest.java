@@ -27,7 +27,9 @@ final class HologramReadbackTest {
         assertEquals(HologramOutcome.READBACK_CONFIRMED, result.outcome());
         assertTrue(result.confirmed());
         assertEquals("", result.primaryCode());
-        assertTrue(result.capability().canExecute());
+        assertTrue(result.capability().readOnly());
+        assertFalse(result.capability().canExecute());
+        assertTrue(result.capability().deniedReasons().isEmpty());
         HologramReadback rb = result.readback().orElseThrow();
         assertEquals(2, rb.matched());
         assertEquals(0, rb.mismatched());
