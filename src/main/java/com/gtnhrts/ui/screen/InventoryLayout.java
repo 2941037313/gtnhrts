@@ -4,12 +4,22 @@ package com.gtnhrts.ui.screen;
 record InventoryLayout(CommanderBounds search, CommanderBounds filters, CommanderBounds grid, CommanderBounds bag,
                        int columns, int rowPitch, int bagPitch) {
     static final int SCROLLBAR = 7;
-    static final int MIN_PITCH = 20;
-    static final int PREFERRED_PITCH = 22;
+    static final int MIN_PITCH = 20; // smallest manually resized backpack cell
+    static final int MIN_GRID_PITCH = 30;
+    static final int PREFERRED_PITCH = 36;
     static final int ONE_ROW_WIDTH = 680;
-    static final int MAX_PITCH = 24;
+    static final int MAX_PITCH = 54;
     static final int BAG_HEADER = 20;
     static final int HOTBAR_GAP = 5;
+
+    /** The AE2 grid uses an 18-unit square and a 16-unit sprite in Minecraft GUI coordinates. */
+    static int slotPitch(int viewportWidth, int guiWidth) {
+        if (guiWidth <= 0) return PREFERRED_PITCH;
+        return Math.max(MIN_GRID_PITCH, Math.min(MAX_PITCH, Math.round(18f * viewportWidth / guiWidth)));
+    }
+
+    // ItemDisplayWidget leaves a 1px border of its own. The fluid renderer uses the matching inset.
+    static int iconInset(int pitch) { return Math.max(0, Math.round(pitch / 18f) - 1); }
 
     static InventoryLayout fit(CommanderBounds area) { return fit(area, PREFERRED_PITCH, false); }
 
@@ -21,37 +31,35 @@ record InventoryLayout(CommanderBounds search, CommanderBounds filters, Commande
         boolean wide = area.w() >= ONE_ROW_WIDTH;
         int gap = CommanderBounds.TOOL_GAP;
         int height = area.h() < 180 ? 20 : wide ? 28 : 26;
-        // The two square controls live next to the field. Keep the field itself 230–250 wide.
+        // Leave room for the two search controls and the separate terminal’s queue shortcut.
         int searchWidth = Math.min(250, 230 + (area.w() - ONE_ROW_WIDTH) / 4) + (height + gap) * 2;
         var search = wide ? area.top(height).left(searchWidth) : area.top(height);
         var filters = wide ? area.top(height).after(search.w() + gap) : area.below(height + gap).top(height);
         var content = area.below((height + gap) * (wide ? 1 : 2));
-        int available = content.h() - BAG_HEADER - HOTBAR_GAP - CommanderBounds.GAP;
-        int target = Math.min(preferredPitch, available / (available >= 6 * MIN_PITCH ? 6 : 5));
-        var cells = TerminalCatalog.Grid.fit(content.w(), content.h(), target);
+        var cells = TerminalCatalog.Grid.fit(content.w(), content.h(), preferredPitch);
         int pitch = cells.pitch();
         int width = cells.columns() * pitch;
         int margin = Math.max(0, (content.w() - width - SCROLLBAR) / 2);
-        int normal = Math.min(42, Math.round(width / 9f));
-        int ceiling = maxBagPitch(content.h(), width, pitch);
-        int slot = Math.min(ceiling, requested > 0 ? Math.max(MIN_PITCH, requested) : normal);
-        if (folded || width < 9 * MIN_PITCH || slot < MIN_PITCH) slot = 0;
+        int ceiling = maxBagPitch(content.h(), content.w(), pitch);
+        int slot = Math.min(ceiling, requested > 0 ? Math.max(MIN_PITCH, requested) : pitch);
+        if (folded || slot < MIN_PITCH) slot = 0;
         int bagHeight = BAG_HEADER + (slot == 0 ? 0 : slot * 4 + HOTBAR_GAP);
         int room = Math.max(0, content.h() - bagHeight - CommanderBounds.GAP);
         int lines = room / pitch;
         var aligned = content.after(margin);
         var grid = aligned.left(width + SCROLLBAR).top(lines > 0 ? lines * pitch : room);
-        // Both grids end at the last item column, excluding the storage scrollbar.
-        var bag = aligned.left(width).bottom(bagHeight);
+        // Keep all nine backpack columns square even on a full-width standalone terminal.
+        int bagWidth = slot == 0 ? width : slot * 9;
+        var bag = content.after((content.w() - bagWidth) / 2).left(bagWidth).bottom(bagHeight);
         return new InventoryLayout(search, filters, grid, bag, cells.columns(), pitch, slot);
     }
 
     private static int maxBagPitch(int height, int width, int pitch) {
         int space = height - BAG_HEADER - HOTBAR_GAP - CommanderBounds.GAP - pitch;
-        return Math.min(Math.min(64, width / 6), space / 4);
+        return Math.min(Math.min(64, width / 9), space / 4);
     }
 
-    int maxBagPitch() { return maxBagPitch(bag.bottom() - grid.y(), bag.w(), rowPitch); }
+    int maxBagPitch() { return maxBagPitch(bag.bottom() - grid.y(), filters.right() - search.x(), rowPitch); }
 
     CommanderBounds divider() {
         return new CommanderBounds(search.x(), bag.y() - CommanderBounds.GAP, filters.right() - search.x(), CommanderBounds.GAP);

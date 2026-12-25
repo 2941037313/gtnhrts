@@ -763,7 +763,7 @@ public final class LiquidWidgets {
         activePopup.recipeActions = actions;
     }
 
-    /** 为当前打开的配方弹窗附加顶部三态保存模式条（收藏 / 样板 / 仅本单）与底部快捷键提示。 */
+    /** 为当前打开的配方弹窗附加顶部选择模式条（仅本单 / 样板）与底部快捷键提示。 */
     void setRecipeMenuModeBar(String[] labels, RtsIcons.Icon[] icons, int[] colors, int selected,
                               java.util.function.IntConsumer onSelect, String footerHint) {
         if (activePopup == null) return;

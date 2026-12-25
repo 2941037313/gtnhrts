@@ -604,7 +604,6 @@ public final class RtsRecipeButton extends GuiRecipeButton {
                                                             ItemKey fallbackTarget,
                                                             String machineId) {
         List<RecipeStep> combined = new ArrayList<>();
-        java.util.Set<String> seenIds = new java.util.HashSet<>();
         ItemKey[] probes = {primaryTarget,
                 ItemKeyAdapter.MatchLogic.matchesRecipeOutput(fallbackTarget, primaryTarget)
                         && fallbackTarget.isSmelteryFluid() == primaryTarget.isSmelteryFluid() ? fallbackTarget : null};
@@ -612,18 +611,12 @@ public final class RtsRecipeButton extends GuiRecipeButton {
             if (probe == null) continue;
             List<RecipeStep> found = InGameRecipeSource.get().findRecipesProducing(probe);
             if (found == null || found.isEmpty()) continue;
-            boolean anyMachineMatch = false;
-            for (RecipeStep s : found) {
-                if (s != null && machineId.equals(s.machineId)) {
-                    anyMachineMatch = true;
-                    if (seenIds.add(s.recipeId)) {
-                        combined.add(s);
-                    }
-                }
+            // 同一张工作台配方会展开为可重复用的工具和一次性工具等变体，recipeId 相同。
+            // 必须让实际槽位和产量决定是哪种做法，不能只留下第一种。
+            for (RecipeStep step : found) {
+                if (step != null && machineId.equals(step.machineId)) combined.add(step);
             }
-            if (anyMachineMatch) {
-                return combined;
-            }
+            if (!combined.isEmpty()) return combined;
         }
         return combined;
     }
@@ -643,6 +636,8 @@ public final class RtsRecipeButton extends GuiRecipeButton {
         List<PinnedRecipeSpec.SlotInput> slots = new ArrayList<>();
         GTRecipe gtRecipe = tryExtractGtRecipe(ref);
         boolean isTinkers = machineId != null && machineId.startsWith("tconstruct:");
+        // 工作台配方实际消耗电路。只有机器上的电路才指定模式。
+        boolean workbench = "vanilla:crafting_table".equals(machineId);
         boolean cutter = "gt.recipe.cuttingsaw".equals(machineId);
         FluidStack cuttingFluid = null;
         List<FluidPortion> shownFluids = new ArrayList<>();
@@ -698,7 +693,7 @@ public final class RtsRecipeButton extends GuiRecipeButton {
                 // 防止被矿辞数组首项（如 EIO 铁粉）覆盖！
                 if (ps.item != null && ps.item.getItem() != null
                         && !isDummyBlockRendererStack(ps.item)
-                        && !isIntegratedCircuitStack(ps.item)
+                        && (workbench || !isIntegratedCircuitStack(ps.item))
                         && ItemKeyAdapter.getDisplayFluid(ps.item) == null) {
                     ItemKey focusedKey = ItemKeyAdapter.fromStack(ps.item);
                     if (focusedKey != null) {
@@ -716,7 +711,7 @@ public final class RtsRecipeButton extends GuiRecipeButton {
                 }
                 for (ItemStack st : ps.items) {
                     if (st == null || st.getItem() == null || isDummyBlockRendererStack(st)) continue;
-                    if (isIntegratedCircuitStack(st)) {
+                    if (!workbench && isIntegratedCircuitStack(st)) {
                         if (circuitOut[0] < 0) circuitOut[0] = st.getItemDamage();
                         continue;
                     }
@@ -796,7 +791,7 @@ public final class RtsRecipeButton extends GuiRecipeButton {
                     slots.add(PinnedRecipeSpec.SlotInput.single(fluid.key(), fluid.amount()));
                 }
             }
-        } else if (circuitOut[0] < 0) {
+        } else if (!workbench && circuitOut[0] < 0) {
             List<PositionedStack> others = ref.handler.getOtherStacks(ref.recipeIndex);
             if (others != null) {
                 for (PositionedStack ps : others) {

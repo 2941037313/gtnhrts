@@ -25,8 +25,8 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class DeviceGridTest {
     @Test void orderAndRecipeTilesRejectReplacementsAndSubRowScrollUntilPainted() {
-        for (int width : new int[]{OrderBoard.TILE_WIDTH, PatternEditor.TILE_WIDTH}) {
-            int pitch = width == OrderBoard.TILE_WIDTH ? OrderBoard.TILE_HEIGHT : PatternEditor.TILE_HEIGHT;
+        for (int width : new int[]{OrderBoard.TILE_WIDTH, 30, 36, 54}) {
+            int pitch = width == OrderBoard.TILE_WIDTH ? OrderBoard.TILE_HEIGHT : width;
             var box = new CommanderBounds(12, 44, 444, pitch * 3);
             var bounds = new CommanderBounds(77, 24, 622, 410);
             var items = new java.util.ArrayList<>(IntStream.range(0, 50000).mapToObj(i -> "key-" + i).toList());

@@ -11,7 +11,7 @@ final class TerminalCatalog {
     // STOCK retains its old configuration key. It is a separate switch in the current UI.
     enum Filter {
         ALL("全部", "All"), ITEMS("物品", "Items"), FLUIDS("流体", "Fluids"),
-        PATTERNS("样板", "Patterns"), STOCK("只看仓库里有的", "In stock only");
+        PATTERNS("有样板", "Patterned"), STOCK("只看仓库里有的", "In stock only");
         private final String chinese, english;
         Filter(String chinese, String english) { this.chinese = chinese; this.english = english; }
         String label() { return RtsI18n.zhEn(chinese, english); }
@@ -49,7 +49,7 @@ final class TerminalCatalog {
         static Grid fit(int width, int height, int slot) {
             int usable = Math.max(1, width - InventoryLayout.SCROLLBAR);
             // Leave spare pixels in the margin. The grid never stretches to fill a short result set.
-            int pitch = Math.max(InventoryLayout.MIN_PITCH, Math.min(InventoryLayout.MAX_PITCH, slot));
+            int pitch = Math.max(InventoryLayout.MIN_GRID_PITCH, Math.min(InventoryLayout.MAX_PITCH, slot));
             int columns = Math.max(1, usable / pitch);
             return new Grid(columns, Math.max(0, height / pitch), pitch);
         }

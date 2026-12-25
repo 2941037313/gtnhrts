@@ -137,7 +137,7 @@ class UnifiedBindDraftTest {
     }
 
     @Test
-    void productionQueueBatchSavesFavoritesSeparatelyFromPatterns(@TempDir Path dir) {
+    void productionQueueSavesTreePatternsAsOneValidatedBatch(@TempDir Path dir) {
         ProductionQueue queue = new ProductionQueue();
         queue.useSuccessfulRecipeWorld(dir.resolve("world.json").toFile());
         ItemKey gear = ItemKey.of("gregtech:gt.metaitem.02", 31306);
@@ -149,12 +149,10 @@ class UnifiedBindDraftTest {
         String gearPin = PinnedRecipeSpec.encodeIndexedChoice(gearStep);
         String ingotPin = PinnedRecipeSpec.encodeIndexedChoice(ingotStep);
 
-        queue.saveFavorites(Map.of(gear, gearPin));
-        // 收藏不占用样板列表（不污染下单终端），但 favoriteFor 可查到
-        assertEquals(gearPin, queue.favoriteFor(gear));
-        assertNull(queue.patternFor(gear));
-
-        assertTrue(queue.savePatterns(Map.of(ingot, ingotPin)));
+        assertFalse(queue.savePatterns(Map.of(gear, gearPin, ingot, "invalid")));
+        assertTrue(queue.patterns().isEmpty());
+        assertTrue(queue.savePatterns(Map.of(gear, gearPin, ingot, ingotPin)));
+        assertEquals(gearPin, queue.patternFor(gear));
         assertEquals(ingotPin, queue.patternFor(ingot));
     }
 }

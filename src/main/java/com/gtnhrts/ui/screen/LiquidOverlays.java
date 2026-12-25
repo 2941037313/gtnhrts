@@ -144,7 +144,7 @@ public final class LiquidOverlays {
         /**
          * 数量选择器确认动作：
          * <ul>
-         *   <li>{@link #OPEN_RECIPE_TREE}：普通回车打开逐层手选树。界面更改配方时默认自动补全其他步骤；</li>
+         *   <li>{@link #OPEN_RECIPE_TREE}：普通回车打开合成树，手选与自动补全遵循设置；</li>
          *   <li>{@link #START_IMMEDIATELY}：Shift+回车 / 主按钮 —— 立即启动（或追加排队）自动合成；</li>
          *   <li>{@link #QUEUE_ONLY}：Ctrl+回车 / 更多 —— 仅加入生产队列，不切换当前界面。</li>
          * </ul>

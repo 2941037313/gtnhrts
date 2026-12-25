@@ -512,7 +512,12 @@ class ProductionQueueAndTreeTest {
         assertEquals(machine, row.getLastPlan().rootTree.recipe);
         long revision = queue.disabledRevision();
         queue.disableRecipe(row.getLastPlan().rootTree.recipe);
+        assertEquals(revision, queue.disabledRevision(), "Patterns must be removed before disabling their recipe");
+        assertTrue(queue.unpinRecipe(BRONZE_PLATE.canonicalKey()));
+        queue.disableRecipe(machine);
         assertTrue(queue.disabledRevision() > revision);
+        // A previously disabled recipe may later arrive via an NEI heart. Restore reactivates the choice.
+        queue.replaceNeiFavorites(Map.of(BRONZE_PLATE.canonicalKey(), pin));
         assertNull(row.getLastPlan());
         assertTrue(queue.getEffectivePinnedRecipes(row).isEmpty());
         assertTrue(queue.getEffectivePinnedRecipes(BRONZE_PLATE, 2).isEmpty());

@@ -124,6 +124,10 @@ public final class RtsDevE2EHarness {
     private LiquidCommanderScreen probe;
     private int toolPickerCancellations;
     private boolean checkWorkbench;
+    private boolean checkPatternPolicy;
+    private boolean retriedWithChoice;
+    private AssemblerRemainderCheck assemblerCheck;
+    private boolean initialCombined;
     private boolean sawHiddenWorkbench;
     private final boolean projectionTestMode;
     private final boolean drawerSandboxMode;
@@ -235,6 +239,8 @@ public final class RtsDevE2EHarness {
         boolean i18nArcMode = false;
         boolean commanderUi = false;
         boolean checkWorkbench = false;
+        boolean checkPatternPolicy = false;
+        AssemblerRemainderCheck checkAssembler = null;
         boolean projectionMode = false;
         boolean drawerSandbox = false;
         boolean taskBookAll = false;
@@ -254,10 +260,17 @@ public final class RtsDevE2EHarness {
                 } else if ("smeltery_e2e".equalsIgnoreCase(content)) {
                     enableCkpts = false;
                     smelteryMode = true;
-                } else if ("ui_e2e".equalsIgnoreCase(content) || "ui_craft_e2e".equalsIgnoreCase(content)) {
+                } else if ("ui_e2e".equalsIgnoreCase(content) || "ui_craft_e2e".equalsIgnoreCase(content)
+                        || "ui_patterns_e2e".equalsIgnoreCase(content)) {
                     enableCkpts = false;
                     commanderUi = true;
-                    checkWorkbench = "ui_craft_e2e".equalsIgnoreCase(content);
+                    checkPatternPolicy = "ui_patterns_e2e".equalsIgnoreCase(content);
+                    checkWorkbench = checkPatternPolicy || "ui_craft_e2e".equalsIgnoreCase(content);
+                } else if ("ui_assembler_e2e".equalsIgnoreCase(content) || "ui_assembler_chest_e2e".equalsIgnoreCase(content)
+                        || "ui_work_range_e2e".equalsIgnoreCase(content)) {
+                    enableCkpts = false;
+                    commanderUi = true;
+                    checkAssembler = new AssemblerRemainderCheck(content);
                 } else if ("i18n_arc_e2e".equalsIgnoreCase(content)) {
                     enableCkpts = false;
                     i18nArcMode = true;
@@ -282,6 +295,8 @@ public final class RtsDevE2EHarness {
         RtsDevE2EHarness harness = new RtsDevE2EHarness(resume, enableCkpts, keepOpen, rtsBuildMode, oresimMode, smelteryMode, i18nArcMode, projectionMode, drawerSandbox, taskBookAll);
         harness.commanderUi = commanderUi;
         harness.checkWorkbench = checkWorkbench;
+        harness.checkPatternPolicy = checkPatternPolicy;
+        harness.assemblerCheck = checkAssembler;
         if (commanderUi) GtnhRtsMod.LOG.info("[E2E] Running commander UI checks");
         FMLCommonHandler.instance().bus().register(harness);
         MinecraftForge.EVENT_BUS.register(harness);
@@ -376,7 +391,14 @@ public final class RtsDevE2EHarness {
             case WAIT_WORLD_READY: {
                 if (mc.theWorld != null && mc.thePlayer != null && mc.getIntegratedServer() != null && stageTicks > 40) {
                     if (commanderUi) {
-                        stage = checkWorkbench ? Stage.COMMANDER_CRAFT : Stage.COMMANDER_UI;
+                        // A random slime in the flat development world can end a modal interaction with a death screen.
+                        mc.gameSettings.difficulty = net.minecraft.world.EnumDifficulty.PEACEFUL;
+                        serverTasks.add(() -> {
+                            var world = DimensionManager.getWorld(0);
+                            world.difficultySetting = net.minecraft.world.EnumDifficulty.PEACEFUL;
+                            world.getGameRules().setOrCreateGameRule("doMobSpawning", "false");
+                        });
+                        stage = checkWorkbench || assemblerCheck != null ? Stage.COMMANDER_CRAFT : Stage.COMMANDER_UI;
                         stageTicks = 0;
                     } else if (oresimTestMode) {
                         stage = Stage.ORESIM_VERIFY_SIMULATION;
@@ -1237,7 +1259,8 @@ public final class RtsDevE2EHarness {
                 break;
             }
             case COMMANDER_CRAFT: {
-                checkHiddenWorkbench(mc);
+                if (assemblerCheck == null) checkHiddenWorkbench(mc);
+                else if (assemblerCheck.tick(mc, stageTicks, serverTasks::add, this::assertCheck)) writeReportAndShutdown(mc);
                 break;
             }
             case I18N_ARC_TEST_E2E: {
@@ -2046,11 +2069,33 @@ public final class RtsDevE2EHarness {
                     "Workbench and 16 cobblestone synchronized from the integrated server");
             var furnace = new ItemStack(Blocks.furnace);
             primaryTargetKey = ItemKeyAdapter.fromStack(furnace);
+            ProductionQueue.get().setRequirePatterns(checkPatternPolicy);
             ProductionQueue.get().addOrIncrement(primaryTargetKey, furnace, 2);
             probe = new LiquidCommanderScreen(LiquidCommanderScreen.Route.CRAFTING);
             mc.displayGuiScreen(probe);
         } else if (stageTicks == 45) {
-            assertCheck(tasks.startQueueEntry(0), "Started the two-furnace order");
+            assertCheck(tasks.startQueueEntry(0), "Requested the two-furnace order");
+        } else if (stageTicks > 45 && checkPatternPolicy && !retriedWithChoice) {
+            var queue = ProductionQueue.get();
+            var entry = queue.getSelectedEntry();
+            if ((tasks.terminalBusy() || queue.getLastDiagnosticEntry() == null) && stageTicks < 345) return;
+            boolean refused = entry != null && queue.getLastDiagnosticEntry() == entry && !tasks.terminalBusy()
+                    && entry.getLastPlan() != null && !entry.getLastPlan().success
+                    && countMatchingInInventory(mc, stone) == 16 && countMatchingInInventory(mc, primaryTargetKey) == 0;
+            assertCheck(refused, "Missing pattern leaves the order editable without consuming stock or crafting");
+            var recipe = InGameRecipeSource.get().enabledProductionRecipes(primaryTargetKey).stream()
+                    .filter(step -> step.isCraftingRecipe() && step.primaryOutputCount == 1
+                            && step.inputs.stream().allMatch(input -> input.accepts(stone)))
+                    .findFirst().orElse(null);
+            assertCheck(recipe != null, "Found the cobblestone furnace card");
+            if (!refused || recipe == null) {
+                queue.setRequirePatterns(com.gtnhrts.RtsConfig.requirePatterns);
+                writeReportAndShutdown(mc);
+                return;
+            }
+            entry.setRoutePin(primaryTargetKey, PinnedRecipeSpec.encodeIndexedChoice(recipe));
+            retriedWithChoice = true;
+            assertCheck(tasks.startQueueEntry(0), "Retried the same order using a one-time choice");
         } else if (stageTicks > 45) {
             sawHiddenWorkbench |= mc.currentScreen == probe && HeadlessContainerHelper.getActiveHeadlessGui()
                     instanceof net.minecraft.client.gui.inventory.GuiCrafting;
@@ -2059,6 +2104,9 @@ public final class RtsDevE2EHarness {
             assertCheck(!tasks.terminalBusy() && countMatchingInInventory(mc, primaryTargetKey) == 2
                             && countMatchingInInventory(mc, stone) == 0 && mc.thePlayer.inventory.getItemStack() == null,
                     "Received two furnaces, consumed 16 cobblestone and left the cursor empty. " + tasks.getLastNotice());
+            if (checkPatternPolicy) assertCheck(ProductionQueue.get().patternFor(primaryTargetKey) == null,
+                    "One-time choice did not silently become a pattern");
+            ProductionQueue.get().setRequirePatterns(com.gtnhrts.RtsConfig.requirePatterns);
             mc.displayGuiScreen(null);
             writeReportAndShutdown(mc);
         }
@@ -2071,6 +2119,15 @@ public final class RtsDevE2EHarness {
             assertCheck(mc.currentScreen == probe && panel[0] >= 0 && panel[1] >= 0 && panel[2] > 0 && panel[3] > 0
                     && panel[0] + panel[2] <= probe.width && panel[1] + panel[3] <= probe.height,
                     "Commander view " + (step - 1) + " stayed open within the game window");
+            String shot = switch (step) {
+                case 2 -> "terminal";
+                case 4 -> "patterns";
+                case 5 -> "tree";
+                case 29 -> "combined";
+                case 30 -> "queue";
+                default -> null;
+            };
+            if (shot != null) takeShot(mc, "commander-" + shot + ".png");
             if (step == 3 || step == 12 || step == 14 || step == 23) {
                 int[] rect = probe.getOverlayAvoidRectMc();
                 assertCheck(probe.isModalOpen() && rect != null && rect[2] > 0 && rect[3] > 0,
@@ -2081,6 +2138,8 @@ public final class RtsDevE2EHarness {
         var item = ItemKeyAdapter.fromStack(stack);
         switch (step) {
             case 0 -> {
+                initialCombined = com.gtnhrts.RtsConfig.uiCombinedTerminal;
+                com.gtnhrts.RtsConfig.uiCombinedTerminal = false;
                 ProductionQueue.get().addOrIncrement(item, stack, 1);
                 probe = new LiquidCommanderScreen(LiquidCommanderScreen.Route.HOME);
             }
@@ -2106,7 +2165,7 @@ public final class RtsDevE2EHarness {
                             .handleDragNDrop(probe, panel[0] + panel[2] / 2, panel[1] + panel[3] / 2, stack.copy(), 0);
                     assertCheck(handled && mc.currentScreen instanceof codechicken.nei.recipe.GuiRecipe<?>
                                     && queue.size() == 1 && original.getCount() == count,
-                            "Dragging onto My recipes opens NEI without placing or increasing an order");
+                            "Dragging onto Patterns opens NEI without placing or increasing an order");
                 }
                 probe = new LiquidCommanderScreen(LiquidCommanderScreen.Route.STORAGE);
             }
@@ -2254,7 +2313,14 @@ public final class RtsDevE2EHarness {
                 }
                 return;
             }
+            case 28 -> {
+                com.gtnhrts.RtsConfig.uiCombinedTerminal = true;
+                probe.navigate(LiquidCommanderScreen.Route.INVENTORY);
+                return;
+            }
+            case 29 -> { probe.openCraftingSubTab("queue"); return; }
             default -> {
+                com.gtnhrts.RtsConfig.uiCombinedTerminal = initialCombined;
                 mc.displayGuiScreen(null);
                 probe = null;
                 writeReportAndShutdown(mc);

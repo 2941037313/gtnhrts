@@ -17,10 +17,11 @@ class InventoryLayoutTest {
                 for (int orders : new int[]{0, 1, 30}) {
                     int queueHeight = CraftingLayout.orderHeight(desk.recipes(), orders);
                     assertEquals(orders == 0, queueHeight == 0);
-                    var view = InventoryLayout.fit(area, 22, false);
+                    var view = InventoryLayout.fit(area, InventoryLayout.PREFERRED_PITCH, false);
                     assertEquals(fixed, view);
-                    assertEquals(view.grid().x(), view.bag().x());
-                    assertEquals(view.grid().right() - InventoryLayout.SCROLLBAR, view.bag().right());
+                    assertTrue(Math.abs(area.cx() - view.bag().cx()) <= 1);
+                    assertEquals(9 * view.bagPitch(), view.bag().w());
+                    assertTrue(view.bag().right() <= area.right());
                     assertEquals(Math.min((count + view.columns() - 1) / view.columns(), view.visibleRows() + 1),
                             view.poolRows(count));
                     assertEquals(area.bottom(), view.bag().bottom());
@@ -34,22 +35,24 @@ class InventoryLayoutTest {
         }
     }
 
-    @Test void referenceSizesStayDenseWithoutStretchingForGuiScaleOrHiddenNei() {
-        for (int[] scenario : new int[][]{
-                {66, 960, 540, 830, 604, 18, 15}, {44, 960, 540, 550, 608, 12, 18},
-                {86, 960, 540, 1086, 604, 24, 15}, {66, 640, 360, 828, 574, 18, 14},
-                {0, 960, 540, 1164, 634, 25, 16}}) {
-            var shell = CommanderLayout.computeShellBounds(1280, 720, scenario[1], scenario[2],
-                    scenario[0] != 0, scenario[0], scenario[0] == 0 ? 0 : 1);
-            var body = new CommanderBounds(0, 0, shell.shellW(), shell.shellH()).body();
-            var desk = CraftingLayout.fit(body);
-            var view = InventoryLayout.fit(desk.inventory());
-            assertArrayEquals(scenario, new int[]{scenario[0], scenario[1], scenario[2], body.w(), body.h(),
-                    view.columns(), view.visibleRows()});
-            assertEquals(22, view.rowPitch());
-            assertEquals(60, view.grid().y() - body.y());
-            assertEquals(desk.recipes(), desk.orderPanel());
-            assertEquals(view.bag(), InventoryLayout.fit(body.before(desk.orderPanel().w() + CommanderBounds.GAP)).bag());
+    @Test void aeStylePitchTracksGuiScaleWithALegibilityFloorAndNoStretching() {
+        assertEquals(30, InventoryLayout.slotPitch(1280, 960));
+        assertEquals(36, InventoryLayout.slotPitch(1280, 640));
+        assertEquals(48, InventoryLayout.slotPitch(1280, 480));
+        assertEquals(54, InventoryLayout.slotPitch(1280, 427));
+        for (int gui : new int[]{1920, 1280, 960, 640, 480, 427, 320}) {
+            int pitch = InventoryLayout.slotPitch(1280, gui);
+            int sprite = pitch - 2 * (1 + InventoryLayout.iconInset(pitch));
+            assertEquals(pitch * 16 / 18d, sprite, 1d);
+            for (int width : new int[]{218, 550, 830, 1086, 1164}) {
+                var area = new CommanderBounds(18, 46, width, 604);
+                var view = InventoryLayout.fit(area, pitch, false);
+                assertEquals(pitch, view.rowPitch());
+                assertEquals((width - InventoryLayout.SCROLLBAR) / pitch, view.columns());
+                assertEquals(Math.min(pitch, width / 9), view.bagPitch());
+                assertEquals(9 * view.bagPitch(), view.bag().w());
+                assertTrue(view.grid().bottom() <= view.divider().y());
+            }
         }
     }
 
@@ -65,9 +68,9 @@ class InventoryLayoutTest {
                         var layout = CraftingLayout.fit(body, 500, true);
                         var dock = layout.orderPanel();
                         var remaining = layout.inventory();
-                        int nei = Math.round(18f * width / mcW);
+                        int nei = InventoryLayout.slotPitch(width, mcW);
                         var view = InventoryLayout.fit(remaining, nei, false);
-                        assertTrue(view.rowPitch() >= 20 && view.rowPitch() <= 24);
+                        assertEquals(nei, view.rowPitch());
                         assertTrue(view.visibleRows() >= 1);
                         assertEquals(0, view.grid().h() % view.rowPitch());
                         assertEquals(view.columns() * view.rowPitch() + InventoryLayout.SCROLLBAR, view.grid().w());
@@ -106,28 +109,30 @@ class InventoryLayoutTest {
         for (int width : new int[]{160, 220, 400}) {
             for (int height : new int[]{40, 54, 96, 300}) {
                 var box = new CommanderBounds(0, 0, width, height);
-                var crafting = PatternEditor.IngredientGrid.fit(box, true, 9);
+                var crafting = PatternEditor.IngredientGrid.fit(box, true, 9, 36);
                 assertEquals(3, crafting.columns());
                 assertEquals(3, crafting.rows());
                 if (height >= 54) assertTrue(3 * crafting.pitch() <= height);
-                var machine = PatternEditor.IngredientGrid.fit(box, false, 23);
+                var machine = PatternEditor.IngredientGrid.fit(box, false, 23, 36);
                 assertTrue(machine.width() + 2 * machine.pitch() <= width);
-                assertTrue(machine.pitch() <= 32);
+                assertTrue(machine.pitch() <= 36);
                 assertEquals((int) Math.ceil(23d / machine.columns()), machine.rows());
-                if (width >= 220) assertTrue(machine.columns() > 3);
-                assertEquals(1, PatternEditor.IngredientGrid.fit(box, false, 1).columns());
+                assertEquals(Math.min(23, (width - 9) / machine.pitch() - 2), machine.columns());
+                assertEquals(1, PatternEditor.IngredientGrid.fit(box, false, 1, 36).columns());
             }
         }
     }
 
     @Test void largeCountsAndFluidUnitsStayInTheBottomHalfIncludingTheirShadow() {
-        var font = RtsTrueTypeFont.bold(10);
-        for (int size : new int[]{14, 16, 18, 19, 22, 26, 30, 32}) {
+        for (int size : new int[]{14, 16, 18, 19, 22, 26, 30, 32, 36, 48, 54}) {
+            var font = RtsTrueTypeFont.bold(SlotBadge.fontSize(size));
             for (String count : new String[]{"1", "64", "9999L", "999ML", "2.1BL", "合成", "Craft"}) {
-                float width = font.width(count), height = font.height();
+                float width = font.width(count), height = Math.min(font.height(), SlotBadge.fontSize(size));
                 float scale = SlotBadge.scale(size, width, height);
-                assertTrue((width + 1) * scale <= size);
-                assertTrue((height + 1) * scale <= size / 2f);
+                assertTrue(Math.ceil((width + 1) * scale) + 2 * SlotBadge.padding(size) <= size - 1);
+                assertTrue(Math.ceil((height + 1) * scale) + 2 <= Math.ceil(size / 2f));
+                if (size >= 30 && count.equals("64")) assertTrue(height * scale >= 9.5);
+                if (size >= 36 && count.equals("64")) assertTrue(height * scale >= 12);
             }
         }
     }

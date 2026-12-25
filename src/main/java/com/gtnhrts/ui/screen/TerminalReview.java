@@ -22,11 +22,13 @@ final class TerminalReview {
     private CompletableFuture<ProductionPlan> work;
     private final ProductionQueue.QueueEntry draft;
     private boolean treeVisible;
+    private long pinsRevision = ProductionQueue.get().manualPinsRevision();
     private final Set<String> folded = new HashSet<>();
     private record View(TerminalReview review, ProductionPlan plan, boolean finished, boolean tree, boolean busy) {}
 
     private View view;
     Object prepare() {
+        if (pinsRevision != ProductionQueue.get().manualPinsRevision()) refresh();
         // Read the completion flag first. A failed future must never break the render thread.
         boolean done = work.isDone();
         ProductionPlan plan = done && !work.isCompletedExceptionally() ? work.getNow(null) : null;
@@ -46,6 +48,7 @@ final class TerminalReview {
 
     private void refresh() {
         if (work != null) cancel();
+        pinsRevision = ProductionQueue.get().manualPinsRevision();
         treeVisible = false;
         folded.clear();
         work = CraftingUiApi.get().previewTerminalOrder(key, count, pin);
@@ -67,8 +70,9 @@ final class TerminalReview {
                 : zhEn("检查中…", "Checking…")
                 : ready ? zhEn("材料齐全", "Ready") : OrderMaterials.issue(plan);
         k.paint(b.below(32).top(25), (w,h,over) -> {
-            text(status, 0, 0, w, h, 13, ready ? p.trmOk() : v.finished ? p.trmWarn() : p.muted);
-            if (over) k.tooltip(status);
+            String label = OrderMaterials.recipePolicy() + " · " + status;
+            text(label, 0, 0, w, h, 13, ready ? p.trmOk() : v.finished ? p.trmWarn() : p.muted);
+            if (over) k.tooltip(label);
         });
         boolean hasTree = plan != null && plan.rootTree != null;
         boolean narrow = b.w() < 440;

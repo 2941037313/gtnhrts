@@ -31,6 +31,26 @@ class ExactRecipeTagsTest {
         assertFalse(ExactRecipeTags.restore(restored, "#nbt=unknown"));
     }
 
+    @Test void circuitProgrammingOnlyUsesBlankInputAndNeverReconfiguresOwnedCircuits() {
+        String id = "gregtech:gt.integrated_circuit";
+        ItemKey blank = ItemKey.of(id), target = ItemKey.of(id, 7), other = ItemKey.of(id, 12);
+        var wildcard = IngredientSpec.consumedAny(List.of(ItemKey.of(id, ItemKey.WILDCARD_META), blank, other), 1, id);
+        var driver = IngredientSpec.tool(List.of(GtCraftTools.Role.SCREWDRIVER.key()), "screwdriver");
+        var grid = java.util.Arrays.asList(driver, null, wildcard);
+        CraftingRecipeReader.selectBlankCircuit(grid, target);
+        assertEquals(List.of(blank), grid.get(2).alternatives);
+        assertFalse(grid.get(2).accepts(other));
+        assertFalse(grid.get(2).accepts(target));
+        assertSame(driver, grid.get(0));
+        assertNull(grid.get(1));
+        grid.set(2, wildcard);
+        CraftingRecipeReader.selectBlankCircuit(grid, blank);
+        assertSame(wildcard, grid.get(2));
+        grid.set(0, IngredientSpec.tool(List.of(GtCraftTools.Role.FILE.key()), "file"));
+        CraftingRecipeReader.selectBlankCircuit(grid, target);
+        assertSame(wildcard, grid.get(2));
+    }
+
     public static class Grid {
         public int width = 2, height = 2;
         public Object[] input = {new ItemStack(new Item()), null, null, List.of(new ItemStack(new Item()))};

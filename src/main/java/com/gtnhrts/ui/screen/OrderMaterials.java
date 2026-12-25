@@ -2,6 +2,7 @@ package com.gtnhrts.ui.screen;
 
 import com.gtnhrts.production.recipe.ItemKey;
 import com.gtnhrts.production.recipe.ProductionPlan;
+import com.gtnhrts.production.recipe.ProductionQueue;
 import com.gtnhrts.production.recipe.RecipeStep;
 import com.gtnhrts.ui.planner.RecipeTreeSummary;
 
@@ -74,10 +75,16 @@ final class OrderMaterials {
         return n + (TerminalCatalog.fluid(key) ? " L" : "");
     }
 
+    static String recipePolicy() {
+        return ProductionQueue.get().requiresPatterns()
+                ? zhEn("强制使用样板", "Patterns required") : zhEn("样板优先", "Patterns first");
+    }
+
     static String issue(ProductionPlan plan) {
         if (plan == null || plan.success) return "";
         if (!plan.routeStationShortfalls.isBlank()) return plan.routeStationShortfalls;
         for (var gap : plan.missing) if (gap.stationMissing || gap.item == null) return gap.reason;
+        for (var gap : plan.missing) if (gap.missingPattern()) return gap.item.displayName + " · " + gap.reason;
         for (var gap : plan.missing) if (gap.missingCount > 0)
             return zhEn("还缺 ", "Need ") + gap.item.displayName + " " + amount(gap.item, gap.missingCount);
         return plan.availabilitySummary();

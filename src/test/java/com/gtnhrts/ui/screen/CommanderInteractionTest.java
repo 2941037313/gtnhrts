@@ -46,9 +46,9 @@ class CommanderInteractionTest {
             for (int count : new int[]{0, 1, 30, 100, 1000}) {
                 var library = right.below(CraftingLayout.orderHeight(right, count));
                 assertTrue(library.h() >= 320);
-                assertEquals(0, CraftingLayout.savedHeight(library, 0));
-                assertEquals(32, CraftingLayout.savedHeight(library, 1));
-                assertTrue(CraftingLayout.savedHeight(library, 1000) <= library.h());
+                assertEquals(0, CraftingLayout.savedHeight(library, 0, 36));
+                assertEquals(36, CraftingLayout.savedHeight(library, 1, 36));
+                assertTrue(CraftingLayout.savedHeight(library, 1000, 36) <= library.h());
                 assertEquals(right.bottom(), library.bottom());
             }
         }
@@ -168,10 +168,10 @@ class CommanderInteractionTest {
                 var layout = CraftingLayout.fit(body, 500, true);
                 var dock = layout.orderPanel();
                 var view = InventoryLayout.fit(layout.inventory());
-                assertTrue(view.columns() >= 9);
+                assertEquals((layout.inventory().w() - InventoryLayout.SCROLLBAR) / view.rowPitch(), view.columns());
                 assertEquals(view.rowPitch(), view.cellWidth());
-                assertTrue(view.rowPitch() >= 20 && view.rowPitch() <= 24);
-                assertEquals(view.columns() * view.rowPitch(), view.bag().w());
+                assertEquals(InventoryLayout.PREFERRED_PITCH, view.rowPitch());
+                if (view.bagPitch() > 0) assertEquals(view.bagPitch() * 9, view.bag().w());
                 assertTrue(view.grid().w() >= view.columns() * view.cellWidth());
                 assertEquals(0, view.poolRows(0));
                 assertEquals(1, view.poolRows(1));
@@ -192,9 +192,9 @@ class CommanderInteractionTest {
     @Test void referenceScreenHasRoomForMoreThanNineColumnsAndCanFoldTheBag() {
         var b = new CommanderBounds(11, 60, 690, 595);
         var dense = InventoryLayout.fit(b, 28, false);
-        assertEquals(28, dense.columns());
+        assertEquals(22, dense.columns());
         assertTrue(dense.visibleRows() >= 13);
-        assertEquals(42, dense.bagPitch());
+        assertEquals(30, dense.bagPitch());
         var folded = InventoryLayout.fit(b, 28, true);
         assertEquals(dense.columns(), folded.columns());
         assertTrue(folded.visibleRows() >= dense.visibleRows() + 4);

@@ -87,14 +87,13 @@ final class InventoryGrid extends Grid {
 
     private IWidget tile(CommanderWidgets k, int cell, java.util.function.Function<ItemKey, ItemStack> items,
                          java.util.function.Consumer<Row> hover, Click click) {
-        // ItemDisplayWidget already leaves a pixel on each edge (16px art at NEI's 18px pitch).
-        var icon = new CellIcon(pitch, 1);
+        var icon = new CellIcon(pitch, InventoryLayout.iconInset(pitch));
         var button = k.action(pitch, pitch, (w, h, over) -> {
             var entry = at(cell);
             icon.update(entry, items);
             icon.paintedOffset = offset();
             if (entry == null) return;
-            tileBackground(k.colors, 1, 1, w - 2, h - 2, over, false);
+            inventorySlot(k.colors, 1, 1, w - 2, h - 2, over, false);
             if (over) hover.accept(entry);
         }, null);
         button.onMousePressed(mouse -> {
@@ -134,7 +133,7 @@ final class InventoryGrid extends Grid {
             size(size);
             invisible();
             child(new ItemDisplayWidget().item(new ObjectValue.Dynamic<>(ItemStack.class, () -> stack, null))
-                    .size(size - 2 * inset).pos(inset, inset).invisible());
+                    .displayAmount(false).size(size - 2 * inset).pos(inset, inset).invisible());
             child(new FluidDisplayWidget().value(new ObjectValue.Dynamic<>(FluidStack.class, () -> liquid, null))
                     .contentPadding(1 + inset).displayAmount(false).size(size).invisible());
         }
@@ -175,9 +174,9 @@ final class InventoryGrid extends Grid {
                 int index = grid.index(start + r * 9 + c);
                 ItemStack[] painted = {null};
                 int width = grid.slotWidth(c);
-                int art = Math.min(width, grid.slotSize());
+                int art = Math.min(width, size - 2 * InventoryLayout.iconInset(size));
                 var button = k.action(width, grid.slotSize(), (w, h, over) -> {
-                    tileBackground(k.colors, 0, 0, w, h, over, false);
+                    inventorySlot(k.colors, 0, 0, w, h, over, false);
                     var stack = source.apply(index);
                     if (!ItemStack.areItemStacksEqual(stack, painted[0]))
                         painted[0] = stack == null ? null : stack.copy();
@@ -187,7 +186,7 @@ final class InventoryGrid extends Grid {
                 });
                 cells[c] = button.marginRight(2).child(new ItemDisplayWidget().item(
                         new ObjectValue.Dynamic<>(ItemStack.class, () -> source.apply(index), null))
-                        .size(art).pos((width - art) / 2, (grid.slotSize() - art) / 2).invisible().overlay((ctx, x, y, w, h, theme) -> {
+                        .displayAmount(false).size(art).pos((width - art) / 2, (grid.slotSize() - art) / 2).invisible().overlay((ctx, x, y, w, h, theme) -> {
                             var stack = source.apply(index);
                             if (stack != null && stack.stackSize > 1)
                                 SlotBadge.draw(compact(stack.stackSize), 0, 0, w, 0xFFFFFFFF);

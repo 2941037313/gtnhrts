@@ -11,12 +11,32 @@ import static org.junit.jupiter.api.Assertions.*;
 class TerminalDividersTest {
     private static final CommanderBounds BODY = new CommanderBounds(8, 44, 830, 604);
 
-    @Test void bothFormerNamesAndSearchTermsOpenTheSameTerminal() {
-        var routes = LiquidCommanderScreen.Route.PRIMARY;
-        for (String term : List.of("终端", "库存", "合成", "terminal", "inventory", "crafting")) {
-            var hits = routes.stream().filter(r -> LiquidCommanderScreen.GlobalSearchPolicy
-                    .matchesRoute(r.name(), r.label + " " + r.labelEn, term)).toList();
-            assertEquals(List.of(LiquidCommanderScreen.Route.CRAFTING), hits);
+    @Test void separatePagesHaveNoSpuriousColumnDividerAndNoDock() {
+        for (var body : List.of(BODY, BODY.left(380))) {
+            for (boolean inventory : new boolean[]{true, false}) {
+                var view = CraftingLayout.page(body, false, 490, inventory);
+                assertEquals(body, inventory ? view.inventory() : view.recipes());
+                assertNull(inventory ? view.recipes() : view.inventory());
+                assertFalse(view.sideBySide());
+                assertNull(view.switcher());
+                assertNull(view.divider());
+                assertNull(view.orderPanel());
+                assertEquals(CraftingLayout.fit(body, 490, inventory), CraftingLayout.page(body, true, 490, inventory));
+            }
+        }
+    }
+
+    @Test void globalSearchSeparatesInventoryPatternsAndQueue() {
+        var routes = List.of(LiquidCommanderScreen.Route.INVENTORY, LiquidCommanderScreen.Route.CRAFTING,
+                LiquidCommanderScreen.Route.QUEUE);
+        var terms = List.of(List.of("终端", "库存", "terminal", "inventory"),
+                List.of("样板", "配方", "patterns", "crafting"), List.of("队列", "合成", "queue", "orders"));
+        for (int i = 0; i < routes.size(); i++) {
+            for (String term : terms.get(i)) {
+                var hits = routes.stream().filter(r -> LiquidCommanderScreen.GlobalSearchPolicy
+                        .matchesRoute(r.name(), r.label + " " + r.labelEn, term)).toList();
+                assertEquals(List.of(routes.get(i)), hits, term);
+            }
         }
     }
 
@@ -68,7 +88,7 @@ class TerminalDividersTest {
                         assertEquals(-1, slots.at(x, y + h));
                         sum += w + 2;
                     }
-                    assertEquals(view.columns() * view.rowPitch() * 4, sum);
+                    assertEquals(36 * view.bagPitch(), sum);
                     assertEquals(body.bottom() + 27, slots.y(35) + slots.pitch());
                 }
             }
@@ -81,8 +101,8 @@ class TerminalDividersTest {
         var grip = new Grip(Axis.BACKPACK, initial.divider(), initial.bagPitch(), initial.maxBagPitch());
         assertEquals(InventoryLayout.MIN_PITCH, grip.value(2000));
         assertEquals(initial.maxBagPitch(), grip.value(-2000));
-        for (int delta : new int[]{-40, 0, 12, 68}) {
-            var result = InventoryLayout.fitWithBag(left, 22, false, grip.value(delta));
+        for (int delta : new int[]{-32, 0, 12, 64}) {
+            var result = InventoryLayout.fitWithBag(left, initial.rowPitch(), false, grip.value(delta));
             assertEquals(initial.bag().y() + delta, result.bag().y());
             assertEquals(initial.grid().y(), result.grid().y());
             assertEquals(initial.bag().bottom(), result.bag().bottom());

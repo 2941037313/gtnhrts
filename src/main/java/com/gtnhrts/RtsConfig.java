@@ -38,6 +38,8 @@ public final class RtsConfig {
     public static boolean renderPath = true;
     public static int toolMinDurability = 5;
     public static boolean autoSaveManualTreePatternOnStart = false;
+    public static boolean saveManualSubpatterns = true;
+    public static boolean requirePatterns = false;
     public static boolean useAe2DirectPickBlock = true;
     public static boolean useStructureLibAutoBuild = true;
     public static boolean avoidAoEToolsForDemolition = true;
@@ -79,6 +81,7 @@ public final class RtsConfig {
     public static boolean uiShowBuilderNeiSidebars = false;
     public static int uiCommanderWidthPercent = 66;
     public static boolean uiLayoutLocked = false;
+    public static boolean uiCombinedTerminal = false;
     public static int uiTerminalSplit = 500;
     public static int uiBackpackPitch = 0;
     public static int uiQueueRows = 0;
@@ -179,6 +182,10 @@ public final class RtsConfig {
                     "Minimum remaining durability required for GT crafting tools.");
             autoSaveManualTreePatternOnStart = cfg.getBoolean("autoSaveManualTreePatternOnStart", "crafting", false,
                     "Automatically save the root product as a pattern when starting a manually configured recipe tree.");
+            requirePatterns = cfg.getBoolean("requirePatterns", "crafting", false,
+                    "Only use saved patterns or recipes explicitly selected for this order. Stock is still usable.");
+            saveManualSubpatterns = cfg.getBoolean("saveManualSubpatterns", "crafting", true,
+                    "When saving a pattern, also save recipes explicitly selected for its inputs.");
             aiApiEnabled = cfg.getBoolean("aiApiEnabled", "ai", true,
                     "Enable the built-in OpenAI-compatible AI agent client (driven via UI API / local HTTP API).");
             aiApiBaseUrl = cfg.getString("aiApiBaseUrl", "ai", "https://api.openai.com/v1",
@@ -242,6 +249,7 @@ public final class RtsConfig {
             uiCommanderWidthPercent = cfg.getInt("uiCommanderWidthPercent", "ui", 66, 44, 86,
                     "Preferred width percentage (44..86) of LiquidCommanderScreen when docked between native NEI sidebars.");
             uiLayoutLocked = cfg.getBoolean("uiLayoutLocked", "ui", false, "Lock the window and terminal dividers.");
+            uiCombinedTerminal = cfg.getBoolean("uiCombinedTerminal", "ui", false, "Show inventory and patterns side by side.");
             uiTerminalSplit = cfg.getInt("uiTerminalSplit", "ui", 500, 0, 1000, "Inventory share of terminal width, in thousandths.");
             uiBackpackPitch = cfg.getInt("uiBackpackPitch", "ui", 0, 0, 64, "Backpack row height. Zero fits the column.");
             uiQueueRows = cfg.getInt("uiQueueRows", "ui", 0, 0, 100, "Maximum visible order rows. Zero fits the page.");
@@ -290,6 +298,8 @@ public final class RtsConfig {
             cfg.get("ui", "renderPath", true).set(renderPath);
             cfg.get("crafting", "toolMinDurability", 5).set(Math.max(0, Math.min(100, toolMinDurability)));
             cfg.get("crafting", "autoSaveManualTreePatternOnStart", false).set(autoSaveManualTreePatternOnStart);
+            cfg.get("crafting", "saveManualSubpatterns", true).set(saveManualSubpatterns);
+            cfg.get("crafting", "requirePatterns", false).set(requirePatterns);
             cfg.get("ai", "aiApiEnabled", true).set(aiApiEnabled);
             cfg.get("ai", "aiApiBaseUrl", "https://api.openai.com/v1").set(
                     aiApiBaseUrl != null ? aiApiBaseUrl : "https://api.openai.com/v1");
@@ -324,6 +334,7 @@ public final class RtsConfig {
             cfg.get("ui", "uiShowBuilderNeiSidebars", false).set(uiShowBuilderNeiSidebars);
             cfg.get("ui", "uiCommanderWidthPercent", 66).set(Math.max(44, Math.min(86, uiCommanderWidthPercent)));
             cfg.get("ui", "uiLayoutLocked", false).set(uiLayoutLocked);
+            cfg.get("ui", "uiCombinedTerminal", false).set(uiCombinedTerminal);
             cfg.get("ui", "uiTerminalSplit", 500).set(uiTerminalSplit);
             cfg.get("ui", "uiBackpackPitch", 0).set(uiBackpackPitch);
             cfg.get("ui", "uiQueueRows", 0).set(uiQueueRows);

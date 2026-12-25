@@ -264,10 +264,14 @@ final class PlanDiagnostics {
     private static String formatConciseMissingItem(ProductionPlan.MissingRequirement mr) {
         if (mr == null || mr.item == null) return "";
         String r = mr.reason != null ? mr.reason : "";
-        if (mr.stationMissing || r.equals(unavailablePinReason())) {
+        if (mr.stationMissing || r.equals(unavailablePinReason()) || mr.missingPattern()) {
             return mr.item.displayName + " (" + r + ")";
         }
         return mr.materialLabel();
+    }
+
+    static String missingPatternReason() {
+        return RtsI18n.zhEn("缺少样板，可补库存或手选配方", "Missing pattern. Restock or pick a recipe.");
     }
 
     static String unavailablePinReason() {

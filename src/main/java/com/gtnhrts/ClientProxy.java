@@ -32,6 +32,7 @@ public class ClientProxy extends CommonProxy {
         super.preInit(event);
         // 两套配置共用一个目录，分别管理 RTS 功能和矿脉模拟。
         RtsConfig.load(event.getModConfigurationDirectory());
+        com.gtnhrts.production.recipe.ProductionQueue.get().setRequirePatterns(RtsConfig.requirePatterns);
         MiningConfig.load(event.getModConfigurationDirectory());
 
         // Forge 启动时已经扫描过注解。只从本模组的记录中找带 @SubscribeEvent 的方法。

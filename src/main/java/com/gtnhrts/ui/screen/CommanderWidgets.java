@@ -93,7 +93,17 @@ final class CommanderWidgets {
         paint(area.inset(-2), (w, h, hover) -> CommanderSkin.section(colors, 0, 0, w, h));
     }
 
-    /** The backpack's recessed tile, shared by every item and device grid. */
+    /** Keep the item slot's inset and rim separate from the sprite and quantity. */
+    static void inventorySlot(RtsTheme.Palette p, int x, int y, int w, int h, boolean over, boolean selected) {
+        int fill = RtsTheme.blendColor(p.surface, p.ink, p.dark ? .085f : .135f);
+        if (over || selected) fill = RtsTheme.blendColor(fill, p.accent, over ? .32f : .18f);
+        int high = RtsTheme.blendColor(fill, 0xFFFFFFFF, p.dark ? .19f : .65f);
+        int low = RtsTheme.blendColor(fill, 0xFF000000, p.dark ? .64f : .26f);
+        rect(x, y, w, h, 0, over || selected ? p.accent : high);
+        if (!over && !selected) rect(x, y, w - 1, h - 1, 0, low);
+        rect(x + 1, y + 1, w - 2, h - 2, 0, fill);
+    }
+
     static void tileBackground(RtsTheme.Palette p, int x, int y, int w, int h, boolean over, boolean selected) {
         CommanderSkin.tile(p, x, y, w, h, over, selected);
     }

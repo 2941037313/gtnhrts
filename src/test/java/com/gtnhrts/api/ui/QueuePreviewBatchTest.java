@@ -61,6 +61,24 @@ class QueuePreviewBatchTest {
     }
 
     @Test
+    void switchingPolicyOrRemovingAnNeiHeartRejectsAnAlreadyComputedPreview() {
+        QueueEntry first = add(1);
+        var automatic = new QueuePreviewBatch(queue);
+        queue.setRequirePatterns(true);
+        assertEquals(ORDER_CHANGED, automatic.finish(queue, List.of(plan(1)), true));
+        assertNull(automatic.snapshotFor(first));
+        queue.replaceNeiFavorites(Map.of(DISTILLERY.canonicalKey(), "gt.recipe.assembler"));
+        var withHeart = new QueuePreviewBatch(queue);
+        queue.replaceNeiFavorites(Map.of());
+        assertEquals(ORDER_CHANGED, withHeart.finish(queue, List.of(plan(1)), true));
+        assertNull(withHeart.snapshotFor(first));
+        var strict = new QueuePreviewBatch(queue);
+        queue.setRequirePatterns(false);
+        assertFalse(strict.sameOrders(queue));
+        assertNull(first.getLastPlan());
+    }
+
+    @Test
     void changingTheFirstCountOrPinInvalidatesTheEntireReservationOrder() {
         QueueEntry first = add(1);
         QueueEntry second = add(1);

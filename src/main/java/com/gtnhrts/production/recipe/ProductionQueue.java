@@ -11,11 +11,12 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * 客户端 RTS 生产队列与按物品绑定的 NEI 配方锁定注册表。
+ * 客户端生产队列、按世界保存的样板和本单配方选择。
  * 与 GUI 渲染完全解耦，以便对队列增删改与重规划逻辑直接进行单元测试。
  */
 public final class ProductionQueue {
-    // 物品键都以 @数字 结尾。把模式放入订单快照，让缓存、后台校验和断点恢复都能区分手动树。
+    // 物品键都以 @数字 结尾。把全局模式放入规划快照，防止缓存和后台任务混用两种规则。
+    private boolean requirePatterns;
     static final String MANUAL_TREE_KEY = "gtnhrts.manual-tree";
 
     public static final class QueueEntry {
@@ -61,15 +62,9 @@ public final class ProductionQueue {
             return !replacements.isEmpty();
         }
 
+        /** 是否用逐步编辑入口建单。旧存档保留此标记和所有手选项，自动补全统一由全局设置决定。 */
         public boolean isManualTree() {
             return manualTree;
-        }
-
-        /** 自动补全只放开未选的工序。再次切回手动时仍保留玩家亲自选过的配方。 */
-        public void setManualTree(boolean enabled) {
-            if (manualTree == enabled) return;
-            manualTree = enabled;
-            lastPlan = null;
         }
 
         private boolean canMerge(ItemKey key) {
@@ -245,10 +240,9 @@ public final class ProductionQueue {
     public void protectExecutingEntries(java.util.function.Predicate<QueueEntry> predicate) {
         executing = java.util.Objects.requireNonNull(predicate);
     }
-    /** 按产出物品规范化键记录的用户锁定 machineId 或 recipeId（从 NEI 界面点击指定）。 */
-    private final Map<String, String> pinnedRecipes = new LinkedHashMap<>();
-    private File manualPinsFile;
-    private File patternsFile;
+    public record Pattern(String key, String pin, boolean fromNei, boolean preferred) {}
+    private final RecipePatterns library = new RecipePatterns(this::patternsChanged);
+    private File recipeWorld;
     private File toolFile;
     private GtCraftTools tools = GtCraftTools.AUTO;
 
@@ -278,101 +272,80 @@ public final class ProductionQueue {
         }
     }
 
-    private Map<String, String> patterns = Map.of();
-
     /** 样板按世界、产物保存。订单里的临时选择优先，不写回样板。 */
-    public Map<String, String> patterns() { return patterns; }
+    public Map<String, String> patterns() { return library.defaults(); }
+    public List<Pattern> patternChoices() { return library.choices(); }
 
     public String patternFor(ItemKey item) {
-        return item == null ? null : patterns.get(item.canonicalKey());
-    }
-
-    /** 返回物品已保存的收藏配方（优先 RTS 全局收藏，其次 NEI 爱心收藏；忽略不可自动化的占位标记）。 */
-    public String favoriteFor(ItemKey item) {
-        if (item == null) return null;
-        String key = item.canonicalKey();
-        String rts = pinnedRecipes.get(key);
-        if (rts != null && !rts.isEmpty()) return rts;
-        String nei = neiFavorites.get(key);
-        if (nei != null && !nei.isEmpty() && !"nei:unavailable_favorite".equals(nei)) return nei;
-        return null;
+        return item == null ? null : patterns().get(item.canonicalKey());
     }
 
     public boolean savePatterns(Map<ItemKey, String> batch) {
         if (batch == null || batch.isEmpty()) return true;
-        Map<String, String> next = new LinkedHashMap<>(patterns);
-        boolean changed = false;
-        for (Map.Entry<ItemKey, String> e : batch.entrySet()) {
-            ItemKey item = e.getKey();
+        Map<String, String> selected = new LinkedHashMap<>();
+        for (var e : batch.entrySet()) {
             String pin = e.getValue();
-            if (item == null || pin == null || PinnedRecipeSpec.recipeIdentityOf(pin).isEmpty()
-                    || disabledRecipes.entries().containsKey(PinnedRecipeSpec.recipeIdentityOf(pin))) {
-                continue;
-            }
-            String prev = next.put(item.canonicalKey(), pin);
-            if (!pin.equals(prev)) changed = true;
+            if (e.getKey() == null || pin == null || PinnedRecipeSpec.recipeIdentityOf(pin).isEmpty()
+                    || disabledRecipes.entries().containsKey(PinnedRecipeSpec.recipeIdentityOf(pin))) return false;
+            selected.put(e.getKey().canonicalKey(), pin);
         }
-        return !changed || writePatterns(next);
-    }
-
-    public void saveFavorites(Map<ItemKey, String> batch) {
-        if (batch == null || batch.isEmpty()) return;
-        boolean changed = false;
-        for (Map.Entry<ItemKey, String> e : batch.entrySet()) {
-            ItemKey item = e.getKey();
-            String norm = normalizePin(e.getValue());
-            if (item == null || norm == null) continue;
-            String prev = pinnedRecipes.put(item.canonicalKey(), norm);
-            if (!norm.equals(prev)) changed = true;
-        }
-        if (changed) saveManualPins();
+        return recipeWorld != null && library.save(selected);
     }
 
     public boolean usesPattern(RecipeStep step) {
-        return step != null && patterns.values().stream()
-                .anyMatch(pin -> step.successfulRouteSignature().equals(PinnedRecipeSpec.recipeIdentityOf(pin)));
+        return step != null && patternChoices().stream()
+                .anyMatch(p -> step.successfulRouteSignature().equals(PinnedRecipeSpec.recipeIdentityOf(p.pin())));
     }
 
     public boolean savePattern(ItemKey item, String pin) {
-        if (item == null || pin == null || PinnedRecipeSpec.recipeIdentityOf(pin).isEmpty()
-                || disabledRecipes.entries().containsKey(PinnedRecipeSpec.recipeIdentityOf(pin))) {
-            return false;
+        return item != null && pin != null && savePatterns(Map.of(item, pin));
+    }
+
+    /** 一次写入本节点及其手选子配方。自动规划、其他分支、全局样板均不当成本单手选。 */
+    public int saveTreePatterns(QueueEntry entry, RecipeTreeNode node, ItemKey target, String selected,
+                                boolean includeManualInputs) {
+        if (entry == null || node == null || target == null) return 0;
+        if (selected == null) {
+            if (node.recipe == null) return 0;
+            String current = lookupPinnedValue(getEffectivePinnedRecipes(entry), target);
+            selected = PinnedRecipeSpec.matchesExactRecipe(node.recipe, current)
+                    && !PinnedRecipeSpec.recipeIdentityOf(current).isEmpty()
+                    ? current : PinnedRecipeSpec.encodeIndexedChoice(node.recipe);
         }
-        if (pin.equals(patternFor(item))) return true;
-        Map<String, String> next = new LinkedHashMap<>(patterns);
-        next.put(item.canonicalKey(), pin);
-        return writePatterns(next);
+        Map<ItemKey, String> batch = new LinkedHashMap<>();
+        batch.put(target, selected);
+        // 从选方菜单改成另一张配方时，画面仍然显示旧分支，不能把它的材料做法一并写入。
+        if (includeManualInputs && PinnedRecipeSpec.matchesExactRecipe(node.recipe, selected)) {
+            collectManualInputs(entry, node, batch);
+        }
+        if (!savePatterns(batch)) return 0;
+        for (ItemKey item : batch.keySet()) entry.setRoutePin(item, null);
+        return batch.size();
+    }
+
+    private void collectManualInputs(QueueEntry entry, RecipeTreeNode parent, Map<ItemKey, String> batch) {
+        for (RecipeTreeNode child : parent.children) {
+            if (child == null || child.item == null) continue;
+            String choice = entry.routePins.get(child.item.canonicalKey());
+            if (choice != null && !PinnedRecipeSpec.recipeIdentityOf(choice).isEmpty()
+                    && !disabledRecipes.entries().containsKey(PinnedRecipeSpec.recipeIdentityOf(choice))
+                    && (child.recipe == null || PinnedRecipeSpec.matchesExactRecipe(child.recipe, choice))) {
+                batch.putIfAbsent(child.item, choice);
+            }
+            collectManualInputs(entry, child, batch);
+        }
     }
 
     public boolean removePattern(String key, String expected) {
-        Map<String, String> next = new LinkedHashMap<>(patterns);
-        return expected != null && next.remove(key, expected) && writePatterns(next);
+        return library.remove(key, expected);
     }
 
-    private boolean writePatterns(Map<String, String> next) {
-        if (!SuccessfulRecipeRoutes.writeJson(patternsFile, next, PIN_MAP)) return false;
-        patterns = Collections.unmodifiableMap(next);
+    private void patternsChanged() {
         manualPinsRevision++;
-        invalidateFrom(0);
+        for (var row : entries) if (!executing.test(row)) row.setLastPlan(null);
         if (lastDiagnosticEntry != null) lastDiagnosticEntry.setLastPlan(null);
-        return true;
     }
 
-    private void loadPatterns(File dataFile) {
-        patterns = Map.of();
-        patternsFile = dataFile == null ? null : new File(dataFile.getParentFile(), dataFile.getName() + ".patterns.json");
-        if (patternsFile == null || !patternsFile.isFile()) return;
-        try (java.io.Reader in = java.nio.file.Files.newBufferedReader(patternsFile.toPath(), java.nio.charset.StandardCharsets.UTF_8)) {
-            Map<String, String> saved = new com.google.gson.Gson().fromJson(in, PIN_MAP);
-            if (saved == null) return;
-            saved.entrySet().removeIf(e -> e.getKey() == null || e.getValue() == null
-                    || PinnedRecipeSpec.recipeIdentityOf(e.getValue()).isEmpty());
-            patterns = Collections.unmodifiableMap(saved);
-        } catch (java.io.IOException | com.google.gson.JsonParseException e) {
-            com.gtnhrts.GtnhRtsMod.LOG.warn("Could not read recipe patterns from {}", patternsFile, e);
-            patternsFile = null;
-        }
-    }
     private File disabledFile;
     private volatile DisabledRecipes disabledRecipes = DisabledRecipes.EMPTY;
     private volatile long disabledRevision;
@@ -398,20 +371,9 @@ public final class ProductionQueue {
     }
 
     private long manualPinsRevision;
-    private static final java.lang.reflect.Type PIN_MAP =
-            new com.google.gson.reflect.TypeToken<Map<String, String>>() {}.getType();
-
-    public Map<String, String> manualPins() { return Collections.unmodifiableMap(pinnedRecipes); }
+    public Map<String, String> manualPins() { return library.local(); }
     public long manualPinsRevision() { return manualPinsRevision; }
 
-    private void saveManualPins() {
-        manualPinsRevision++;
-        SuccessfulRecipeRoutes.writeJson(manualPinsFile, pinnedRecipes, PIN_MAP);
-        for (QueueEntry entry : entries) entry.setLastPlan(null);
-        if (lastDiagnosticEntry != null) lastDiagnosticEntry.setLastPlan(null);
-    }
-
-    private Map<String, String> neiFavorites = Collections.emptyMap();
     private final SuccessfulRecipeRoutes successfulRoutes = new SuccessfulRecipeRoutes();
     private int selectedIndex = -1;
 
@@ -573,10 +535,10 @@ public final class ProductionQueue {
     public int addManualTreeEntry(ItemKey key, ItemStack iconStack, int count, String pin) {
         if (key == null || count <= 0) return -1;
         QueueEntry entry = new QueueEntry(key, iconStack, count);
-        entry.setManualTree(true);
+        entry.manualTree = true;
         entry.setRoutePin(key, pin);
         // 第一层不需要查询库存或工作站。即使前一单仍在规划，玩家也能立即选根配方。
-        if (!entry.hasRoutePin(key) && lookupPinnedValue(patterns, key) == null) {
+        if (requirePatterns && !entry.hasRoutePin(key) && lookupPinnedValue(patterns(), key) == null) {
             entry.setLastPlan(ProductionPlanner.waitingForSelection(key, entry.count, entry.count, Map.of()));
         }
         entries.add(entry);
@@ -610,27 +572,13 @@ public final class ProductionQueue {
 
     public void useSuccessfulRecipeWorld(File dataFile) {
         successfulRoutes.useWorld(dataFile);
-        File file = dataFile == null ? null : new File(dataFile.getParentFile(), dataFile.getName() + ".pins.json");
-        if (java.util.Objects.equals(file, manualPinsFile)) return;
-        manualPinsFile = file;
-        loadPatterns(dataFile);
+        if (java.util.Objects.equals(dataFile, recipeWorld)) return;
+        recipeWorld = dataFile;
+        library.load(dataFile);
         loadToolPreferences(dataFile);
         disabledFile = dataFile == null ? null : new File(dataFile.getParentFile(), dataFile.getName() + ".disabled.json");
         disabledRecipes = DisabledRecipes.load(disabledFile);
         disabledRevision++;
-        invalidateFrom(0);
-        if (lastDiagnosticEntry != null) lastDiagnosticEntry.setLastPlan(null);
-        pinnedRecipes.clear();
-        manualPinsRevision++;
-        if (file == null || !file.isFile()) return;
-        try (java.io.Reader in = java.nio.file.Files.newBufferedReader(file.toPath(), java.nio.charset.StandardCharsets.UTF_8)) {
-            Map<String, String> saved = new com.google.gson.Gson().fromJson(in, PIN_MAP);
-            if (saved != null) saved.forEach((key, pin) -> {
-                if (key != null && normalizePin(pin) != null) pinnedRecipes.put(key, pin);
-            });
-        } catch (java.io.IOException | com.google.gson.JsonParseException e) {
-            com.gtnhrts.GtnhRtsMod.LOG.warn("Could not read recipe pins from {}", file, e);
-        }
     }
 
     public void rememberSuccessfulRoute(ItemKey target, Map<String, String> route) {
@@ -645,13 +593,31 @@ public final class ProductionQueue {
         successfulRoutes.forget(target);
     }
 
+    public boolean requiresPatterns() { return requirePatterns; }
+
+    public void setRequirePatterns(boolean required) {
+        if (requirePatterns == required) return;
+        requirePatterns = required;
+        patternsChanged();
+    }
+
     public Map<String, String> getEffectivePinnedRecipes(ItemKey target, int orderCount) {
-        return tools.planningInput(disabledRecipes.activePins(getPinnedRecipes()));
+        return getEffectivePinnedRecipes(null);
     }
 
     public Map<String, String> getEffectivePinnedRecipes(QueueEntry entry) {
-        return tools.planningInput(disabledRecipes.activePins(entry == null ? getPinnedRecipes()
-                : Collections.unmodifiableMap(manualPinsFor(entry))));
+        return planningPins(entry == null ? patterns() : manualPinsFor(entry));
+    }
+
+    /** 旧断点可能带有上次的开关状态。保留原来的指定配方，按当前设置重新检查。 */
+    public Map<String, String> planningPins(Map<String, String> chosen) {
+        Map<String, String> pins = disabledRecipes.activePins(chosen);
+        if (pins.containsKey(MANUAL_TREE_KEY) != requirePatterns) {
+            pins = new LinkedHashMap<>(pins);
+            if (requirePatterns) pins.put(MANUAL_TREE_KEY, "1");
+            else pins.remove(MANUAL_TREE_KEY);
+        }
+        return tools.planningInput(Collections.unmodifiableMap(pins));
     }
 
     /** 再做一份只沿用本单指定的成品配方，自动规划的订单仍按当前库存选配方。 */
@@ -661,10 +627,9 @@ public final class ProductionQueue {
     }
 
     private Map<String, String> manualPinsFor(QueueEntry entry) {
-        if (!entry.manualTree && !entry.isToolUpgrade() && entry.pinnedRecipeOverride == null && entry.routePins.isEmpty()) return getPinnedRecipes();
-        // 手动树只继承已保存样板与本单手选，避免空白树被全局收藏自动展开；普通订单继承全部收藏与样板。
-        Map<String, String> manual = new LinkedHashMap<>(entry.manualTree ? patterns : getPinnedRecipes());
-        if (entry.manualTree) manual.put(MANUAL_TREE_KEY, "1");
+        if (!entry.isToolUpgrade() && entry.pinnedRecipeOverride == null && entry.routePins.isEmpty()) return patterns();
+        // 自动和手动树使用同一套样板。本单手选只覆盖当前订单。
+        Map<String, String> manual = new LinkedHashMap<>(patterns());
         if (entry.target != null && entry.pinnedRecipeOverride != null) {
             manual.put(entry.target.canonicalKey(), entry.pinnedRecipeOverride);
         }
@@ -806,25 +771,12 @@ public final class ProductionQueue {
         return (alt.isSmelteryFluid() || alt.isFluid()) && compatibleFluidPin(pins, alt) != null;
     }
 
-    /** 手选树不继承全局收藏，显式点击收藏也要把当前节点固定到本单。保留已有的独立样板。 */
-    public void favoriteForOrder(QueueEntry entry, ItemKey item, String pin) {
-        if (entry == null || item == null || normalizePin(pin) == null) return;
-        pinRecipe(item, pin);
-        entry.setRoutePin(item, pin);
-        invalidateAfter(entry);
-    }
-
+    /** 兼容 UI API 早期的机器或配方锁定。和编辑器共用样板库，不再写旧收藏文件。 */
     public void pinRecipe(ItemKey item, String machineOrRecipeId) {
         if (item == null) return;
-        String norm = normalizePin(machineOrRecipeId);
-        String prior = pinnedRecipes.get(item.canonicalKey());
-        if (norm == null) {
-            pinnedRecipes.remove(item.canonicalKey());
-        } else {
-            pinnedRecipes.put(item.canonicalKey(), norm);
-        }
-        if (!java.util.Objects.equals(prior, norm)) saveManualPins();
-        // 全局偏好只影响未指定配方的订单。独立订单的覆盖值由 setEntryPinnedRecipe 管理。
+        String pin = normalizePin(machineOrRecipeId);
+        if (pin == null) unpinRecipe(item.canonicalKey());
+        else library.save(Map.of(item.canonicalKey(), pin));
     }
 
     /**
@@ -858,34 +810,17 @@ public final class ProductionQueue {
         }
     }
 
-    public void clearPinnedRecipes() {
-        if (pinnedRecipes.isEmpty()) return;
-        pinnedRecipes.clear();
-        saveManualPins();
-    }
+    public void clearPinnedRecipes() { library.clearLocal(); }
 
     public boolean unpinRecipe(String canonicalItemKey) {
-        if (canonicalItemKey == null || canonicalItemKey.isEmpty()
-                || pinnedRecipes.remove(canonicalItemKey) == null) return false;
-        saveManualPins();
-        return true;
+        return canonicalItemKey != null && library.remove(canonicalItemKey, manualPins().get(canonicalItemKey));
     }
 
-    public Map<String, String> getPinnedRecipes() {
-        if (neiFavorites.isEmpty() && patterns.isEmpty()) return Collections.unmodifiableMap(pinnedRecipes);
-        if (pinnedRecipes.isEmpty() && patterns.isEmpty()) return neiFavorites;
-        Map<String, String> merged = new LinkedHashMap<>(neiFavorites);
-        merged.putAll(pinnedRecipes);
-        merged.putAll(patterns);
-        return Collections.unmodifiableMap(merged);
-    }
+    public Map<String, String> getPinnedRecipes() { return patterns(); }
 
-    /** NEI 是收藏的唯一数据源，取消爱心后下次规划立即使用新的快照。 */
-    public void replaceNeiFavorites(Map<String, String> current) {
-        if (neiFavorites.equals(current)) return;
-        neiFavorites = Collections.unmodifiableMap(new LinkedHashMap<>(current));
-        for (QueueEntry e : entries) e.setLastPlan(null);
-        if (lastDiagnosticEntry != null) lastDiagnosticEntry.setLastPlan(null);
+    /** 在一次完整的 NEI 扫描后提交，未匹配的卡片不会阻塞正常规划。 */
+    public boolean replaceNeiFavorites(Map<String, String> current) {
+        return library.sync(current);
     }
 
     public void beginRecipeResolution(ItemKey item, ItemStack stack) {

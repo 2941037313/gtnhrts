@@ -4,7 +4,6 @@ import com.gtnhrts.RtsConfig;
 import com.gtnhrts.api.ui.CraftingUiApi;
 import com.gtnhrts.compat.UnifiedStorageBridge;
 import com.gtnhrts.compat.nei.NeiBridge;
-import com.gtnhrts.compat.nei.NeiFavoriteRecipes;
 import com.gtnhrts.production.execution.HeadlessContainerHelper;
 import com.gtnhrts.production.execution.TaskManager;
 import com.gtnhrts.ui.planner.RtsDummyContainer;
@@ -134,8 +133,8 @@ final class CraftTerminal {
         if (pinRevision != queue.manualPinsRevision() || changed) {
             pinRevision = queue.manualPinsRevision();
             patterns.clear();
-            for (var saved : NeiFavoriteRecipes.savedRecipes()) {
-                if (!saved.isPattern()) continue;
+            for (var saved : SavedPattern.all()) {
+                if (!saved.preferred()) continue;
                 ItemKey key = ItemKey.fromCanonicalKey(saved.key);
                 if (key == null) continue;
                 if (saved.icon != null) key = ItemKey.of(key.registryId, key.meta, saved.icon.getDisplayName());
@@ -189,7 +188,7 @@ final class CraftTerminal {
         if (!modal) search.enter(ui, input);
         // Keep the destination slots still while moving a stack, even if the network changes size.
         if (!carrying()) refresh(input.value.trim());
-        var next = InventoryLayout.fitWithBag(bounds, InventoryLayout.PREFERRED_PITCH, folded, RtsConfig.uiBackpackPitch);
+        var next = InventoryLayout.fitWithBag(bounds, host.slotPitch(), folded, RtsConfig.uiBackpackPitch);
         if (!next.equals(geometry)) detachGrid();
         geometry = next;
         return new Layout(next, next.poolRows(rows.size()), layoutRevision, folded, emptyState());
@@ -212,6 +211,13 @@ final class CraftTerminal {
         dividers.backpack(k, layout);
         var searchBox = layout.search();
         int unit = searchBox.h();
+        if (!RtsConfig.uiCombinedTerminal) {
+            int width = searchBox.w() >= 290 ? 96 : unit;
+            k.button(searchBox.right(width), zhEn("合成队列", "Queue"), RtsIcons.Icon.LIST, Style.OUTLINE,
+                    zhEn("在样板页查看合成队列", "Show the crafting queue in Patterns"),
+                    () -> host.openCraftingSubTab("queue"));
+            searchBox = searchBox.before(width + 4);
+        }
         k.content(searchBox.before((unit + 4) * 2), (x, y, w, h, mx, my) ->
                 ui.drawTextInputWithIcon(input, x, y, w, h, RtsIcons.Icon.SEARCH));
         k.hit(searchBox.right(unit).move(-unit - 4, 0), (w, h, over) -> {

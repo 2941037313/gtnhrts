@@ -58,8 +58,9 @@ final class OrderSheet {
         var name = canSave ? title.before(30) : title;
         k.paint(name, (w, h, over) -> {
             strong(item.displayName, 0, 0, w, h / 2 + 1, 14, p.ink);
-            String hint = data.pin.isBlank() ? zhEn("可用 ", "Available ") + OrderMaterials.amount(item, data.stock)
-                    : zhEn("已指定 ", "Using ") + data.pin;
+            String hint = OrderMaterials.recipePolicy() + " · " + (data.pin.isBlank()
+                    ? zhEn("可用 ", "Available ") + OrderMaterials.amount(item, data.stock)
+                    : zhEn("已指定 ", "Using ") + data.pin);
             text(hint, 0, h / 2, w, h / 2, 11, p.muted);
             if (over) k.tooltip(item.displayName + " · " + hint);
         });

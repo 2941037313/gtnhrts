@@ -1,11 +1,18 @@
 package com.gtnhrts.ui.screen;
 
-/** Only the space inside the recipe column changes when selecting an order. */
+/** Inventory and patterns use the entire page separately or share the same resizable desk. */
 record CraftingLayout(CommanderBounds inventory, CommanderBounds recipes, CommanderBounds switcher) {
     static final int MIN_INVENTORY = 218;
     static final int MIN_RECIPES = 264;
     static final int HEADER = 28;
     static final int SEPARATION = HEADER + CommanderBounds.TOOL_GAP;
+
+    static CraftingLayout page(CommanderBounds body, boolean combined, int share, boolean showInventory) {
+        if (combined) return fit(body, share, showInventory);
+        return showInventory ? new CraftingLayout(body, null, null) : new CraftingLayout(null, body, null);
+    }
+
+    boolean sideBySide() { return inventory != null && recipes != null; }
 
     static CraftingLayout fit(CommanderBounds body) { return fit(body, 500, false); }
 
@@ -20,11 +27,11 @@ record CraftingLayout(CommanderBounds inventory, CommanderBounds recipes, Comman
     }
 
     CommanderBounds divider() {
-        return switcher == null ? recipes.move(-CommanderBounds.GAP, 0).left(CommanderBounds.GAP) : null;
+        return sideBySide() ? recipes.move(-CommanderBounds.GAP, 0).left(CommanderBounds.GAP) : null;
     }
 
     CommanderBounds orderPanel() {
-        return switcher == null && recipes.h() >= 394 ? recipes : null;
+        return sideBySide() && recipes.h() >= 394 ? recipes : null;
     }
 
     static int orderHeight(CommanderBounds area, int count) { return orderHeight(area, count, 0); }
@@ -45,10 +52,10 @@ record CraftingLayout(CommanderBounds inventory, CommanderBounds recipes, Comman
         return SEPARATION + rows * OrderBoard.TILE_HEIGHT + CommanderBounds.GAP;
     }
 
-    static int savedHeight(CommanderBounds grid, int count) {
+    static int savedHeight(CommanderBounds grid, int count, int pitch) {
         if (count == 0) return 0;
-        int columns = VirtualGrid.columns(grid, PatternEditor.TILE_WIDTH);
+        int columns = VirtualGrid.columns(grid, pitch);
         int rows = 1 + (count - 1) / columns;
-        return Math.min(grid.h(), rows * PatternEditor.TILE_HEIGHT);
+        return Math.min(grid.h(), rows * pitch);
     }
 }

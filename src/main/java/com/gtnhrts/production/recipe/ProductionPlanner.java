@@ -203,8 +203,7 @@ public final class ProductionPlanner {
 
     /** 空白树只提供选配方的入口。未选成品时没有实际用料，不把成品本身列为缺料。 */
     static ProductionPlan waitingForSelection(ItemKey target, int count, int needed, Map<ItemKey, Integer> stock) {
-        String prompt = RtsI18n.zhEnf("点「＋」选择 %s 的配方，或自动补全。",
-                "Use + to choose a recipe for %s, or auto-complete.", target.displayName);
+        String prompt = RtsI18n.zhEnf("%s 缺少样板，点「＋」手选配方。", "Missing pattern for %s. Use + to pick a recipe.", target.displayName);
         return ProductionPlan.fail(target, count, stock, List.of(),
                 RecipeTreeNode.missingLeaf(target, needed, 0, false, prompt), prompt);
     }

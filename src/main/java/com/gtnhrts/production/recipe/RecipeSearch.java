@@ -2479,7 +2479,10 @@ final class RecipeSearch {
         return RecipeTreeNode.missingLeaf(target, needed, 0, catalyst, PlanDiagnostics.unavailablePinReason());
     }
 
-    private static RecipeTreeNode shortage(ItemKey target, int needed, int have, boolean catalyst) {
+    private RecipeTreeNode shortage(ItemKey target, int needed, int have, boolean catalyst) {
+        if (pinnedRecipes.containsKey(ProductionQueue.MANUAL_TREE_KEY) && lookupPinned(target) == null) {
+            return RecipeTreeNode.missingLeaf(target, needed, have, catalyst, PlanDiagnostics.missingPatternReason());
+        }
         String reason = catalyst ? RtsI18n.tr("gtnhrts.plan.missing_tool_short", "Missing tool/catalyst")
                 : RtsI18n.trf("gtnhrts.plan.need_have", "Need %d (have %d)", needed, have);
         return RecipeTreeNode.missingLeaf(target, needed, have, catalyst, reason);

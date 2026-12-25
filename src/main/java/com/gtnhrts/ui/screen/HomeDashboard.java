@@ -3,7 +3,6 @@ package com.gtnhrts.ui.screen;
 import com.gtnhrts.api.ui.CraftingUiApi.StationSnapshot;
 import com.gtnhrts.api.ui.RtsUiApi;
 import com.gtnhrts.client.RtsI18n;
-import com.gtnhrts.compat.nei.NeiFavoriteRecipes;
 import com.gtnhrts.production.execution.ActiveMachineRun;
 import com.gtnhrts.production.execution.TaskManager;
 import com.gtnhrts.production.execution.actions.MachineProcessAction;
@@ -79,8 +78,8 @@ final class HomeDashboard {
         if (mc.theWorld == null || mc.thePlayer == null) return;
         if (!queue.patterns().isEmpty()) {
             var stock = StationRegistry.get().terminalStock();
-            for (var saved : NeiFavoriteRecipes.savedRecipes()) {
-                if (!saved.isPattern()) continue;
+            for (var saved : SavedPattern.all()) {
+                if (!saved.preferred()) continue;
                 var key = ItemKey.fromCanonicalKey(saved.key);
                 if (key == null) continue;
                 if (saved.icon != null) key = ItemKey.of(key.registryId, key.meta, saved.icon.getDisplayName());
@@ -174,14 +173,14 @@ final class HomeDashboard {
 
     private void shortcuts(CommanderWidgets k, CommanderBounds area, int count) {
         var p = k.colors;
-        Runnable open = () -> host.openCraftingSubTab("pinned");
+        Runnable open = () -> host.openCraftingSubTab("patterns");
         if (count == 0) {
-            k.button(area.left(124), zhEn("添加常用配方", "Add recipe"), Icon.PLUS, Style.TEXT, null, open);
+            k.button(area.left(124), zhEn("添加样板", "Add pattern"), Icon.PLUS, Style.TEXT, null, open);
             return;
         }
         var header = area.left(88);
-        k.title(header.top(26), zhEn("常用配方", "Recipes"), Icon.HEART);
-        k.button(header.bottom(26), zhEn("我的配方 ›", "View all ›"), Style.TEXT, open);
+        k.title(header.top(26), zhEn("常用样板", "Patterns"), Icon.BLUEPRINTS);
+        k.button(header.bottom(26), zhEn("全部样板 ›", "View all ›"), Style.TEXT, open);
         var shelf = area.after(92).left(count * 148);
         for (int i = 0; i < count; i++) {
             int index = i;

@@ -1384,8 +1384,8 @@ public final class TaskManager {
     }
 
     private String planSource(PendingQueuePlan request) {
-        return (request.recovery == null ? "新订单" : "恢复订单") + " 手选配方="
-                + (request.entry != null && request.entry.isManualTree()) + " 扫描工作站=" + request.stationCount
+        return (request.recovery == null ? "新订单" : "恢复订单") + " 强制使用样板="
+                + ProductionQueue.get().requiresPatterns() + " 扫描工作站=" + request.stationCount
                 + " 规划起点=" + request.origin + " 规划重试=" + request.retries
                 + (request.projection == null ? "" : " 投影位置=" + request.projection.pos);
     }
@@ -1432,7 +1432,7 @@ public final class TaskManager {
         List<WorldStation> stations = registry.getPlanningStations(mc.theWorld, feet);
         Map<ItemKey, Integer> stock = registry.collectAvailableStock(mc.thePlayer);
         Map<String, String> pins = request.entry == null && request.recovery != null && request.recovery.recipePins != null
-                ? queue.toolPreferences().planningInput(request.recovery.recipePins) : queue.getEffectivePinnedRecipes(request.entry);
+                ? queue.planningPins(request.recovery.recipePins) : queue.getEffectivePinnedRecipes(request.entry);
         int needed;
         if (ToolReplacement.isReplacement(pins.get(request.target.canonicalKey()))) {
             needed = TinkersUpgrade.remaining(mc.thePlayer.inventory, stock, request.target, pins, request.recovery != null);
@@ -1557,13 +1557,14 @@ public final class TaskManager {
     }
 
     private void applyQueuePlan(Minecraft mc, int index, PendingQueuePlan request, ProductionPlan plan) {
+        ProductionQueue queue = ProductionQueue.get();
         ProductionQueue.QueueEntry entry = request.entry;
         BlockPos3 feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
         entry.setLastPlan(plan);
 
         if (!plan.success) {
-            // 手选订单缺少上游配方时应留在树上等玩家选择，不能擅自派角色去巡箱。
-            if (request.allowIndexFallback && !entry.isManualTree()) {
+            // 强制使用样板时缺少上游配方，应留在树上等玩家选择。
+            if (request.allowIndexFallback && !queue.requiresPatterns()) {
                 ChestIndexAction fallback = buildAutoIndexFallback(mc, feet, plan);
                 if (fallback != null) {
                     entryIdAfterStorageIndex = entry.entryId;
@@ -1584,7 +1585,7 @@ public final class TaskManager {
             String notice = plan.availabilitySummary();
             logPlanningFailure(request, notice, null, plan);
             setNotice(notice);
-            String problem = entry.isManualTree() ? RtsI18n.zhEn("请检查手选配方和库存", "Review chosen recipes and stock")
+            String problem = queue.requiresPatterns() ? RtsI18n.zhEn("请检查样板、手选配方和库存", "Review patterns, chosen recipes and stock")
                     : plan.hasUnavailableOutputRecipe() ? RtsI18n.zhEn("未找到配方", "Recipe unavailable")
                     : RtsI18n.zhEn("当前无法生产", "Cannot craft");
             MuoniumIslandBridge.publishNotice(

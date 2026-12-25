@@ -43,7 +43,7 @@ final class RecipeWorkspace {
         var row = q.getSelectedEntry();
         var issue = q.getLastDiagnosticEntry();
         boolean diagnostic = issue != null && issue.getLastPlan() != null && issue.getLastPlan().rootTree != null
-                && (row == null || row.entryId.equals(issue.entryId)) && !issue.isManualTree();
+                && (row == null || row.entryId.equals(issue.entryId)) && !q.requiresPatterns();
         if (diagnostic) row = issue;
         var cr = CraftingUiApi.get();
         var draft = cr.previewTree(row);
@@ -57,7 +57,7 @@ final class RecipeWorkspace {
         if (current != null && current.order != row) { batch = null; focusOnDraw = null; }
         current = new View(row, plan, cr.isPreviewPending() || draft != null,
                 row == null || row.isToolUpgrade() || TaskManager.get().isQuantityLocked(row),
-                diagnostic, missingOnly, showSummary, row == null ? 0 : row.getCount(), row != null && row.isManualTree(),
+                diagnostic, missingOnly, showSummary, row == null ? 0 : row.getCount(), q.requiresPatterns(),
                 graph, graph ? Set.of() : Set.copyOf(collapsed), TaskManager.get().terminalBusy());
         return current;
     }

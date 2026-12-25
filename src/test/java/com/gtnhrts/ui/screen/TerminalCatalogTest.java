@@ -63,8 +63,8 @@ class TerminalCatalogTest {
             assertTrue(grid.columns() > 0);
             assertEquals(0, grid.visible());
         }
-        assertEquals(0, Grid.fit(342, 21).visible());
-        assertEquals(1, Grid.fit(342, 22).visible());
+        assertEquals(0, Grid.fit(342, 35).visible());
+        assertEquals(1, Grid.fit(342, 36).visible());
     }
 
     @Test void neverRoundsStockUp() {
@@ -90,7 +90,7 @@ class TerminalCatalogTest {
         assertEquals(iron, rows(stock, patterns, List.of(), "@MineCraft tieding", Filter.ALL, Sort.NAME).get(0).key());
         assertTrue(rows(stock, patterns, List.of(iron), "@gt", Filter.STOCK, Sort.COUNT).isEmpty());
         assertEquals(circuit, rows(stock, patterns, List.of(), "@gt dl", Filter.ITEMS, Sort.NAME).get(0).key());
-        assertEquals(26, Grid.fit(600, 360).columns());
+        assertEquals(16, Grid.fit(600, 360).columns());
     }
 
     @Test void searchPresetsAreCumulativeAndReversible() {

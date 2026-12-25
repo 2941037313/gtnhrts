@@ -83,6 +83,7 @@ public final class ProductionPlan {
     }
 
     public String availabilitySummary() {
+        for (var gap : missing) if (gap.missingPattern()) return gap.item.displayName + " · " + gap.reason;
         var tool = GtCraftTools.missingTool(rootTree);
         if (tool != null) {
             String need = PlanDiagnostics.collectLeafMissingRequirements(tool).stream()
@@ -115,6 +116,10 @@ public final class ProductionPlan {
             this.missingCount = missingCount;
             this.reason = reason;
             this.stationMissing = stationMissing;
+        }
+
+        public boolean missingPattern() {
+            return item != null && !stationMissing && PlanDiagnostics.missingPatternReason().equals(reason);
         }
 
         public boolean unavailablePin() {

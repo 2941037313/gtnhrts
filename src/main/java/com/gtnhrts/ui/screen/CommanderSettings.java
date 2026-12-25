@@ -32,9 +32,9 @@ final class CommanderSettings {
     private boolean widthChanged;
     private ToolMaterialPicker picker;
     private boolean orderPicker;
-    private record View(int tab, boolean hud, int style, ToolMaterialPicker picker, String query, GtCraftTools tools) {}
+    private record View(int tab, boolean combined, boolean hud, int style, ToolMaterialPicker picker, String query, GtCraftTools tools) {}
 
-    Object view() { return new View(page, RtsConfig.showHud, RtsConfig.uiIslandStyle, picker,
+    Object view() { return new View(page, RtsConfig.uiCombinedTerminal, RtsConfig.showHud, RtsConfig.uiIslandStyle, picker,
             picker == null ? "" : picker.query(), ProductionQueue.get().toolPreferences()); }
 
     void openPicker(ToolMaterialPicker picker) {
@@ -88,6 +88,15 @@ final class CommanderSettings {
                 rows.add(choice(k, w, h, zhEn("主题", "Theme"),
                         new String[]{zhEn("浅色", "Light"), zhEn("深色", "Dark")}, k.colors.dark ? 1 : 0,
                         i -> RtsTheme.select(i == 0 ? "trm-light" : "trm-dark")));
+                rows.add(choice(k, w, h, zhEn("终端和样板", "Terminal and patterns"),
+                        new String[]{zhEn("分开", "Separate"), zhEn("合并", "Combined")},
+                        RtsConfig.uiCombinedTerminal ? 1 : 0, i -> {
+                            if (RtsConfig.uiCombinedTerminal == (i == 1)) return;
+                            RtsConfig.uiCombinedTerminal = i == 1;
+                            RtsConfig.save();
+                            toast.accept(i == 1 ? zhEn("终端包含样板，合成队列单独显示", "Patterns share the terminal. Queue has its own page.")
+                                    : zhEn("终端单独显示，合成队列在样板页", "Queue is on the Patterns page."));
+                        }));
                 rows.add(widthSlider(k, w, h));
                 rows.add(toggle(k,w,h,zhEn("显示 NEI 侧栏", "Show NEI sidebars"),
                         () -> RtsConfig.uiShowNeiSidebars, v -> { RtsConfig.uiShowNeiSidebars = v; RtsConfig.save(); }));
@@ -106,10 +115,27 @@ final class CommanderSettings {
                     var range = StorageAccessConfig.get().workChunks();
                     text(zhEn("工作范围", "Work area"), 5, 0, 92, height, 13, k.colors.ink);
                     String detail = range.usesClaims() ? zhEn("本队认领 ", "Team claims ") + range.size() + zhEn(" 区块", " chunks")
+                            : range.productionOrigin() != null ? zhEn("开工位置 ", "Order origin ") + range.productionOrigin()
                             : zhEn("跟随玩家 ", "Follow ") + range.followRange().dimensions();
                     right(detail + "  ›", 98, 0, width - 108, height, 13, k.colors.accent);
-                    if (over) k.tooltip(zhEn("选择跟随玩家或使用本队认领的区块", "Follow the player or use your team’s claims"));
+                    if (over) k.tooltip(range.productionOrigin() != null ? zhEn("本轮生产结束后重新跟随玩家",
+                            "Follows the player again after production") : zhEn("选择跟随玩家或使用本队认领的区块",
+                            "Follow the player or use your team’s claims"));
                 }, mouse -> { if (mouse == 0) workArea.run(); }));
+                rows.add(toggle(k,w,h,zhEn("强制使用样板", "Require patterns"),
+                        zhEn("本单手选优先，其次用样板。开启后不自动找配方。", "Order choices override patterns. Turn on to block automatic recipes."),
+                        () -> RtsConfig.requirePatterns, required -> {
+                            RtsConfig.requirePatterns = required;
+                            RtsConfig.save();
+                            ProductionQueue.get().setRequirePatterns(required);
+                            RtsUiApi.crafting().requestQueuePreview();
+                            toast.accept(required
+                                    ? zhEn("缺少样板时请手选配方，已有库存照常使用", "Pick recipes for missing patterns. Stock is still used.")
+                                    : zhEn("手选优先于样板，两者都没有时自动选配方", "Order choices override patterns. Auto-select if neither exists."));
+                        }));
+                rows.add(toggle(k,w,h,zhEn("一并保存手选子配方", "Save manually selected subrecipes"),
+                        zhEn("只包含这条分支里手选的做法。关闭后只存当前配方。", "Include hand-picked inputs on this branch. Off saves only this recipe."),
+                        () -> RtsConfig.saveManualSubpatterns, v -> { RtsConfig.saveManualSubpatterns = v; RtsConfig.save(); }));
                 rows.add(toggle(k,w,h,zhEn("寻路时疾跑", "Sprint while moving"),
                         () -> RtsConfig.allowSprint, cfg::setAllowSprint));
                 rows.add(toggle(k,w,h,zhEn("自动起飞", "Take off automatically"),
@@ -212,15 +238,23 @@ final class CommanderSettings {
     }
 
     private IWidget toggle(CommanderWidgets k, int w, int h, String text, BooleanSupplier get, Consumer<Boolean> set) {
+        return toggle(k, w, h, text, "", get, set);
+    }
+
+    private IWidget toggle(CommanderWidgets k, int w, int h, String text, String hint, BooleanSupplier get, Consumer<Boolean> set) {
         var button = new ToggleButton().size(w, h).invisible().value(new BoolValue.Dynamic(get, set::accept));
         button.background((ctx,x,y,width,height,theme) -> {
             var p = k.colors;
             boolean on = get.getAsBoolean(), over = button.isBelowMouse();
             if (over) rect(0,2,width,height - 4,4,p.hover);
-            CommanderWidgets.text(text,5,0,width - 54,height,13,p.ink);
+            if (hint.isEmpty()) CommanderWidgets.text(text, 5, 0, width - 54, height, 13, p.ink);
+            else {
+                CommanderWidgets.text(text, 5, 1, width - 54, height / 2, 13, p.ink);
+                CommanderWidgets.text(hint, 5, height / 2, width - 54, height / 2 - 1, 11, p.muted);
+            }
             rect(width - 40,height / 2 - 9,35,18,9,on ? p.accent : p.border);
             rect(width - (on ? 21 : 38),height / 2 - 7,14,14,7,on ? p.onAccent() : p.muted);
-            if (over) k.tooltip(text + (on ? zhEn(" · 已开启", " · On") : zhEn(" · 已关闭", " · Off")));
+            if (over) k.tooltip(hint.isEmpty() ? text + (on ? zhEn(" · 已开启", " · On") : zhEn(" · 已关闭", " · Off")) : hint);
         });
         return button;
     }

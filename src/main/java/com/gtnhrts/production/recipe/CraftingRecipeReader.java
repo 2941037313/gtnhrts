@@ -391,6 +391,7 @@ final class CraftingRecipeReader {
             }
         }
         if (nonEmptyCount == 0) return null;
+        if (shaped && nonEmptyCount == 2 && outCount == 1) selectBlankCircuit(grid, outKey);
         // 无序配方统一规范化排布至左上角 2x2 子网格或紧凑连续槽位，防止稀疏槽位在 2x2 背包合成时越界丢料
         if (!shaped) {
             grid = RecipeStep.GridLayoutPolicy.normalize3x3ShapelessGrid(grid);
@@ -718,6 +719,28 @@ final class CraftingRecipeReader {
         } catch (ReflectiveOperationException | RuntimeException | LinkageError unsupported) {
             return null;
         }
+    }
+
+    // GT 的螺丝刀调档用通配输入，直接索引会被判为自循环。仅允许从 0 号编程，
+    // 不能为了做出一种档位而拿走仓库里已配置好的其他档位。
+    static void selectBlankCircuit(List<IngredientSpec> grid, ItemKey output) {
+        if (!"gregtech:gt.integrated_circuit".equals(output.registryId) || output.meta < 1 || output.meta > 24) return;
+        int source = -1;
+        boolean screwdriver = false;
+        ItemKey blank = null;
+        for (int i = 0; i < grid.size(); i++) {
+            var cell = grid.get(i);
+            if (cell == null) continue;
+            if (cell.nonConsumed) {
+                screwdriver = cell.alternatives.stream().anyMatch(item -> GtCraftTools.role(item) == GtCraftTools.Role.SCREWDRIVER);
+            } else if (cell.count == 1 && cell.alternatives.stream().anyMatch(item ->
+                    output.registryId.equals(item.registryId) && item.meta == ItemKey.WILDCARD_META)) {
+                source = i;
+                blank = cell.alternatives.stream().filter(item -> output.registryId.equals(item.registryId) && item.meta == 0)
+                        .findFirst().orElse(null);
+            }
+        }
+        if (screwdriver && blank != null) grid.set(source, IngredientSpec.consumed(blank, 1));
     }
 
     private static IngredientSpec toCraftingIngredient(ItemStack stack) {

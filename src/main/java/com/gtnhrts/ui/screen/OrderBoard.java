@@ -268,7 +268,7 @@ final class OrderBoard {
                            QueueEntrySnapshot current) {
         int index = visible.indexOf(current);
         var controls = bar.right(138);
-        k.button(bar.before(142).left(118), zhEn("我的配方", "My recipes"), Icon.CHEVRON_LEFT,
+        k.button(bar.before(142).left(118), zhEn("收起详情", "Close details"), Icon.CHEVRON_LEFT,
                 Style.TEXT, zhEn("收起任务详情", "Close order details"), this::back);
         k.paint(controls.inset(32, 0), (w,h,over) ->
                 center((index + 1) + "/" + visible.size(), 0, 0, w, h, 12, k.colors.ink));
@@ -278,9 +278,9 @@ final class OrderBoard {
                 index + 1 >= visible.size() ? null : () -> select(visible.get(index + 1)));
     }
 
-    private void queueActions(CommanderWidgets k, CommanderBounds bar, PatternEditor editor) {
+    private void queueActions(CommanderWidgets k, CommanderBounds bar) {
         int unit = bar.w() < 340 ? 24 : 28;
-        k.icon(bar.right(unit), Icon.PLUS, zhEn("添加合成任务", "Add order"), editor::focusSearch);
+        k.icon(bar.right(unit), Icon.PLUS, zhEn("添加合成任务", "Add order"), host::findPattern);
         k.icon(bar.before(unit).right(unit), Icon.TRASH, zhEn("清空队列", "Clear queue"), host::clearOrders);
         k.icon(bar.before(unit * 2).right(unit), Icon.REFRESH, zhEn("刷新附近设备并重算队列，不开箱",
                 "Refresh nearby devices and replan without opening containers"), host::replanQueue);
@@ -325,14 +325,29 @@ final class OrderBoard {
     }
 
     void build(CommanderWidgets k, CommanderBounds area, PatternEditor editor, TerminalDividers dividers) {
+        boolean standalone = editor == null;
+        if (standalone && orders.isEmpty()) {
+            empty(k, area);
+            return;
+        }
+        if (orders.isEmpty()) {
+            var bar = area.top(CraftingLayout.HEADER);
+            k.title(bar.left(124), zhEn("合成队列", "Queue"), Icon.LIST);
+            k.paint(bar.after(126), (w, h, over) -> text(
+                    zhEn("暂无任务 · 中键点击下方物品开始合成", "No orders yet · Middle-click an item below to craft"),
+                    0, 0, w, h, 12, k.colors.muted));
+            area = area.below(CraftingLayout.SEPARATION);
+        }
         var current = current();
         if (!orders.isEmpty()) {
             var items = visible();
-            int height = dividers.orders(k, area, Math.max(items.size(), 1));
-            queueActions(k, area.top(CraftingLayout.HEADER), editor);
+            int height = standalone && current == null ? area.h()
+                    : dividers.orders(k, area, Math.max(items.size(), 1));
+            queueActions(k, area.top(CraftingLayout.HEADER));
             var cells = area.top(height - CommanderBounds.GAP).below(CraftingLayout.SEPARATION);
             if (!items.isEmpty()) grid(k, cells, items, current);
             else k.paint(cells, (w,h,over) -> center(zhEn("没有异常任务", "No issues"), 0,0,w,h,12,k.colors.muted));
+            if (standalone && current == null) return;
             area = area.below(height);
         }
         k.section(area);
@@ -340,19 +355,19 @@ final class OrderBoard {
             stepOrder(k, area.top(26), visible(), current);
             area = selectedBar(k, area.below(28), current);
             if (preview != null && preview.plan != null && (preview.tree() || !preview.plan.stages.isEmpty())) {
-                int height = previewHeight(area, preview);
+                int height = standalone ? area.h() : previewHeight(area, preview);
                 if (height >= 64) {
                     preview(k, area.top(height), current, preview);
                     area = area.below(height + CommanderBounds.TOOL_GAP);
                 }
             }
         }
-        editor.build(k, area, current == null);
+        if (!standalone) editor.build(k, area, current == null);
     }
 
     private int previewHeight(CommanderBounds area, Preview view) {
         // Even a one-step order keeps the remaining recipes within reach.
-        int reserve = 2 * PatternEditor.TILE_HEIGHT + CraftingLayout.SEPARATION + CommanderBounds.TOOL_GAP;
+        int reserve = 2 * host.slotPitch() + CraftingLayout.SEPARATION + CommanderBounds.TOOL_GAP;
         int limit = Math.max(0, area.h() - reserve);
         if (limit < 100) limit = Math.max(0, area.h() - CraftingLayout.SEPARATION - CommanderBounds.TOOL_GAP);
         if (!view.tree() || steps != null) {
@@ -370,7 +385,7 @@ final class OrderBoard {
         k.paint(message, (w, h, over) -> center(zhEn("还没有合成任务", "No orders yet"), 0, 0, w, h, 14, k.colors.muted));
         var button = space.below(space.h() / 2).top(34);
         k.button(button.inset(Math.max(0, button.w() - 130) / 2, 0), zhEn("选择物品", "Choose an item"),
-                Icon.PLUS, Style.PRIMARY, null, () -> host.openCraftingSubTab("queue"));
+                Icon.PLUS, Style.PRIMARY, null, host::findPattern);
     }
 
     private CommanderBounds selectedBar(CommanderWidgets k, CommanderBounds area, QueueEntrySnapshot item) {
