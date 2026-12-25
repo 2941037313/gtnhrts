@@ -1,8 +1,8 @@
 # P042 · 转移执行、回执与部分/不确定处理 — 交接
 
 - 状态：**DONE_WITH_CAVEAT · BLOCKED_MC_TEST_HARNESS · FLUID_EXECUTION_NEED_SHARED_CHANGE（待总控终审/合入；不自行 merge/push）**
-- 执行者：豆沙（副队自做自检）；分支/worktree：`pkg/P042-transfer-executor` @ `.agents/worktrees/P042-transfer-executor`，创建基线 `rewrite-v2 @ 68245e74`（代码 `a166b817`，含 P041 恢复/P094 等 92 包）；实现/测试/语言/交接提交见 git log 与最终回执。
-- 写集精确为 P042 §3 所列 **25 路径**：新增纯生产10 + 纯测试4（`TransferReceiptTest` + `GesturePlannerTest`/`TransferExecutionMachineTest`/`TransferReconcilerTest`），automation 生产7 + r2 测试2（`TransferExecutorContractTest`/`TransferReconcileTest`），中英语言2（`automation.storage.transfer.lang`，5 键）。无既有文件修改、无 rtsApi/build/旧码/他包。
+- 执行者：豆沙（副队自做自检）；分支/worktree：`pkg/P042-transfer-executor` @ `.agents/worktrees/P042-transfer-executor`，创建基线 `rewrite-v2 @ 68245e74`（代码 `a166b817`，含 P041 恢复/P094 等 92 包），已无冲突 rebase 至交付时最新 `5c0fb697`（含 C05/P039/P095/P113 合入）；实现提交最终 rebase 后 `a3149a60`（原 `b3ccb55a`/`a1560abb`/`1ed91bde`），本说明随后的文档提交见 git log/回执。
+- 写集精确为 P042 §3 所列 **25 生产/测试/语言路径 + 本交接 =26 新增文件**：纯生产10 + 纯测试4（`TransferReceiptTest` + `GesturePlannerTest`/`TransferExecutionMachineTest`/`TransferReconcilerTest`），automation 生产7 + r2 测试2（`TransferExecutorContractTest`/`TransferReconcileTest`），中英语言2（`automation.storage.transfer.lang`，5 键）。无既有文件修改、无 rtsApi/build/旧码/他包。
 
 ## 1. 已实现
 
@@ -22,7 +22,7 @@
 
 - 纯定向：`rtsPureTest --tests "com.gtnhrts.rts.test.autocore.transfer.TransferReceiptTest" --tests "com.gtnhrts.rts.test.autocore.transfer.exec.*"`：`GesturePlannerTest`7 + `TransferExecutionMachineTest`8 + `TransferReconcilerTest`5 + `TransferReceiptTest`8 = **28/28 PASSED**。
 - r2 定向：`r2Test --tests "com.gtnhrts.rts.automation.storage.transfer.*"`：`TransferExecutorContractTest`10 + `TransferReconcileTest`4 = **14/14 PASSED**（真实 P041 WindowExecutor + 真实 P033 WindowProtocol + fake WindowGameBridge/StorageService/control/world；不是 fake InteractionPort 绕过）。
-- 整树（创建基线最新 ASCII 镜像，未实机/未打包）：`r2Check --no-daemon --console=plain` **BUILD SUCCESSFUL in 1m35s exit0**：`rtsPureTest` **252 suites / 1096 tests / 0 fail / 0 error / 0 skip**；`r2Test` **172 suites / 757 tests / 0/0/0**；合计 **1853 PASSED / 0 FAILED**；相对基线 1811/0 净增 42（纯28+r2 14），P016 语言/ArchUnit 全绿。两次 `compileRtsAutoCoreJava compileRtsAutomationJava` 生产真实编译成功。
+- 整树（最终 rebase `5c0fb697` 后同步完整源码至 ASCII 镜像，未实机/未打包）：`r2Check --no-daemon --console=plain` **BUILD SUCCESSFUL in 1m2s exit0**：`rtsPureTest` **255 suites / 1108 tests / 0 fail / 0 error / 0 skip**；`r2Test` **183 suites / 814 tests / 0/0/0**；合计 **1922 PASSED / 0 FAILED**；相对最终 rebase 基线 1880/0 净增 42（纯28+r2 14，即新 `GesturePlannerTest`7+`TransferExecutionMachineTest`8+`TransferReconcilerTest`5+`TransferReceiptTest`8=28；`TransferExecutorContractTest`10+`TransferReconcileTest`4=14），P016 语言/ArchUnit 全绿。中间 rebase `e209c616` 自验 **1905/0**（1108+797，1m26s）、`35bf3ed8` 自验 **1884/0**（1108+776，2m35s）；创建基线 `68245e74` 自验 **1853/0**（1096+757，1m35s），均无回归。`compileRtsAutoCoreJava compileRtsAutomationJava` 生产真实编译成功。
 
 ## 3. 未做/缺口（如实，不冒称完整）
 
