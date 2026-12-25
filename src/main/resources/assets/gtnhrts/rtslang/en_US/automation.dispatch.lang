@@ -1,0 +1,14 @@
+# P078 dynamic machine dispatch diagnostics (UTF-8, no BOM).
+rts.automation.dispatch.diag.unavailable=A station is unavailable for this stage.
+rts.automation.dispatch.diag.occupied=A station is busy, active or reserved and cannot be taken.
+rts.automation.dispatch.diag.capability=A station does not satisfy the required capability, tier, power, heat, cleanroom or circuit condition.
+rts.automation.dispatch.diag.port=The required port is missing, not owned, already held, or shared-capacity constrained.
+rts.automation.dispatch.diag.bound=The bound station is unavailable and cannot be substituted.
+rts.automation.dispatch.diag.unknown=A station or its evidence is unknown or unconfirmed, so it was not selected.
+rts.automation.dispatch.diag.other=The preferred station was replaced for a recorded dispatch reason.
+rts.automation.dispatch.diag.budget=The dispatch budget was exhausted before all candidates could be considered.
+rts.automation.dispatch.diag.cancelled=Dispatch was cancelled; no assignment or side effect was produced.
+rts.automation.dispatch.diag.wait_occupied=All suitable stations are occupied or active; retry after they become free.
+rts.automation.dispatch.diag.wait_port=All suitable stations are waiting for required or shared ports.
+rts.automation.dispatch.diag.need_replan=No usable candidate remains with the current plan or constraints; replanning is required.
+rts.automation.dispatch.diag.blocked=No station can be dispatched for this stage with the supplied snapshot.
