@@ -53,3 +53,7 @@ P141 devtools 完成回执（豆沙）— DONE_WITH_CAVEAT，待总控复核合�
 - 偏离：无lang写集未建rts.devtools文本；无真实模块/Forge命令/UI/P025权限接线；ReplayPlayer纯模型不驱动真实Task/Executor；export仅返回脱敏字符串不落盘/不上传；脱敏启发式信任recorder入口；同步有界采集未实机规模压力
 - 给后继：P014/P150仅在显式devtools启用时实例化DevtoolsModule并attach P026 bus/P010 sink；P147用真实采集事件适配ReplayEvent字段/回执映射、生成脱敏轨迹供回放；不要默认开启/不要用纯回放结果冒充实机；补语言key与命令注册需另获写集
 ```
+
+## r2Check 追加结果（09:39）
+
+- 紧接全量 `rtsPureTest r2Test` 执行53s绿之后，在同一ASCII镜像运行 `.\gradlew.bat r2Check --no-daemon --console=plain` → **BUILD SUCCESSFUL in 24s，r2CheckExit=0**；25 tasks 均 UP-TO-DATE（复用刚完成的compile/test/R2门禁输出，日志 `%TEMP%\p141-r2check.log`、XML同前述527纯/50 r2、bad=0）。无红灯；未实机/未打包。上述“未跑r2Check”仅为提交前旧注，以本条实测为准。
