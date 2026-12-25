@@ -68,6 +68,11 @@ class StationProtectionTest {
         access.addMachineRegion(StorageAccessConfig.MachineRule.WHITELIST, "提取区", inside, inside.up());
         assertTrue(access.isStationPermitted(inside.up(), outside));
         assertFalse(access.isStationPermitted(outside, outside));
+        assertEquals(WorkRange.NINE, access.workRange());
+        assertTrue(access.isStationPermitted(inside, outside.offset(64, 0, 0)));
+        assertFalse(access.isStationPermitted(inside, outside.offset(80, 0, 0)));
+        assertFalse(access.isStationPermitted(inside.up(), outside.offset(80, 0, 0)));
+        access.setWorkRange(WorkRange.THREE);
         assertFalse(access.isStationPermitted(inside, outside.offset(32, 0, 0)));
         assertFalse(access.isStationPermitted(inside.up(), outside.offset(32, 0, 0)));
 
@@ -164,7 +169,23 @@ class StationProtectionTest {
     }
 
     @Test
+    void reducingRangeKeepsHistoryButDropsTheFourthRingFromBothInspectionQueuesAndPlanning() {
+        var fourthRing = outside.offset(64, 0, 0);
+        var chest = WorldStation.storage(fourthRing, "箱子");
+        registry.registerScannedTile(chest, null, outside);
+        assertEquals(singletonList(chest), registry.inspectionStations(null, outside));
+        access.setWorkRange(WorkRange.SEVEN);
+        assertEquals(singletonList(chest), registry.getDiscoveredStationsForManagement(outside));
+        assertTrue(registry.inspectionStations(null, outside).isEmpty());
+        assertTrue(registry.getUncachedStorageStations(null, outside).isEmpty());
+        assertTrue(registry.getPlanningStations(null, outside).isEmpty());
+        access.setWorkRange(WorkRange.NINE);
+        assertEquals(singletonList(chest), registry.inspectionStations(null, outside));
+    }
+
+    @Test
     void automaticDispatchHonorsEveryPhysicalLinePortButKeepsSavedBindingsAndProtection() {
+        access.setWorkRange(WorkRange.THREE);
         var edge = new BlockPos3(31, 64, 8);
         var far = edge.offset(1, 0, 0);
         access.rememberChestPartner(edge, far);

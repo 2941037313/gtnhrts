@@ -288,7 +288,8 @@ class TaskBook2FeaturesTest {
         cfg.setHybridIncludeInRange(false);
         cfg.setAllowAe2WirelessInWhitelistMode(false);
         cfg.addWhitelistRegion(new PassiveBlacklistStore.Region("中央仓库", 0, 60, 0, 20, 70, 20));
-        cfg.addWhitelistBlock(new BlockPos3(50, 64, 50));
+        var remote = new BlockPos3(80, 64, 80);
+        cfg.addWhitelistBlock(remote);
         cfg.addBlacklistBlock(new BlockPos3(5, 64, 5));
 
         // 从磁盘重新加载全新配置实例验证持久化完整性
@@ -303,8 +304,8 @@ class TaskBook2FeaturesTest {
         BlockPos3 feet = new BlockPos3(0, 64, 0);
         assertTrue(reloaded.isStorageReadable(new BlockPos3(6, 64, 5), feet), "Inside whitelist region -> readable");
         assertFalse(reloaded.isStorageReadable(new BlockPos3(5, 64, 5), feet), "Blacklisted cutout inside whitelist region -> blocked!");
-        assertTrue(reloaded.isStorageReadable(new BlockPos3(50, 64, 50), feet), "Explicit distant whitelisted block with wlRespectRange=false -> readable");
-        assertFalse(reloaded.inStorageRange(new BlockPos3(50, 64, 50), feet), "Remote access does not expand automatic stock checks");
+        assertTrue(reloaded.isStorageReadable(remote, feet), "Explicit distant whitelisted block with wlRespectRange=false -> readable");
+        assertFalse(reloaded.inStorageRange(remote, feet), "Remote access does not expand automatic stock checks");
         assertFalse(reloaded.isStorageReadable(new BlockPos3(25, 64, 5), feet), "Outside whitelist -> blocked");
     }
 

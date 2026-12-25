@@ -500,7 +500,7 @@ public final class ChestIndexAction {
         }
         boolean approaching = currentOpen != null && currentOpen.approachingStorage();
         if (approaching) {
-            // 走到 7×7 区块的另一端可能超过 10 秒。仅在刷新最短距离时续期，原地打转仍会超时。
+            // 走到工作范围的另一端可能超过 10 秒。仅在刷新最短距离时续期，原地打转仍会超时。
             int distance = (int) target.pos.dist(InputOverrideHandler.getPlayerFeet(mc.thePlayer));
             if (distance < nearestDistance) {
                 nearestDistance = distance;

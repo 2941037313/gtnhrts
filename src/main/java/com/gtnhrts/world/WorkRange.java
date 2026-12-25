@@ -2,8 +2,9 @@ package com.gtnhrts.world;
 
 /** 水平范围按玩家所在区块对齐。算术右移在负坐标也与 Minecraft 的区块编号一致。 */
 public enum WorkRange {
-    THREE(3), FIVE(5), SEVEN(7);
+    THREE(3), FIVE(5), SEVEN(7), NINE(9);
 
+    public static final WorkRange DEFAULT = NINE;
     public final int side;
 
     WorkRange(int side) {
@@ -11,7 +12,8 @@ public enum WorkRange {
     }
 
     public static WorkRange fromSaved(int side) {
-        return side == 7 ? SEVEN : side == 5 ? FIVE : THREE;
+        for (var range : values()) if (range.side == side) return range;
+        return DEFAULT;
     }
 
     public boolean contains(BlockPos3 center, BlockPos3 pos) {

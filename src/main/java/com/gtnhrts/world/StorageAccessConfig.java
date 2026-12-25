@@ -79,7 +79,7 @@ public final class StorageAccessConfig {
     // 用户移除的坐标独立于历史名单，恢复不会自动赋予原来没有的权限。
     private final StorageMarks removedMachines = new StorageMarks();
     private final StorageMarks removedStorage = new StorageMarks();
-    private WorkRange workRange = WorkRange.THREE;
+    private WorkRange workRange = WorkRange.DEFAULT;
     // 保存过的自定义方块半径在玩家首次选择区块大小前仍是额外限制。
     private int workRadius = legacyMachineRadius();
     private final StorageMarks machineWhitelist = new StorageMarks();
@@ -160,7 +160,7 @@ public final class StorageAccessConfig {
         workAreas.clear();
         removedMachines.clear();
         removedStorage.clear();
-        workRange = WorkRange.THREE;
+        workRange = WorkRange.DEFAULT;
         workRadius = legacyMachineRadius();
         machineMode = MachineMode.LINKED;
         bindings.clear();
@@ -1369,7 +1369,7 @@ public final class StorageAccessConfig {
             p.load(r);
             bindings.clear();
             portOwners.clear();
-            workRange = WorkRange.fromSaved(parseInt(p.getProperty("workChunks"), 3));
+            workRange = WorkRange.fromSaved(parseInt(p.getProperty("workChunks"), WorkRange.DEFAULT.side));
             int fallbackRadius = p.containsKey("workChunks") ? 0 : legacyMachineRadius();
             workRadius = Math.max(0, Math.min(256, parseInt(p.getProperty("workRadius"), fallbackRadius)));
             loadMarks(p, "removedMachines", "removedMachines", removedMachines, "Machines");
