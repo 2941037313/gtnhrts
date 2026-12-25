@@ -1,0 +1,5 @@
+rts.automation.storage.transfer.result.completed=Transfer completed
+rts.automation.storage.transfer.result.partial=Transfer partially completed
+rts.automation.storage.transfer.result.failed=Transfer failed
+rts.automation.storage.transfer.result.cancelled=Transfer cancelled
+rts.automation.storage.transfer.result.uncertain=Transfer outcome uncertain
