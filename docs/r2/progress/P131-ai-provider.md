@@ -1,6 +1,6 @@
 # P131 · 供应商设置、流式响应、超时与取消 — 交接
 
-- 状态：**DONE_WITH_CAVEAT · 待总控复核合入**
+- 状态：**DONE_WITH_CAVEAT · 已合入本地 `rewrite-v2` @ `63c60cc`**（最终clean分支 `pkg/P131-ai-provider @ 9c7caec`，基1e71ed5，单提交；2026-12-25 10:05 总控复核合入；独立ASCII镜像在最新含P031/P051/P141/P050/P104/P130/P016 ArchUnit主线实际 `compileRtsAddonsJava r2Check --no-daemon` BUILD SUCCESSFUL 1m24s，**676 PASSED/0 FAILED** = 纯测试577既有（140套件bad0，P016 ArchUnit/语言守卫全绿）+ r2Test99（既有87 + P13112：OpenAiCompatibleClient5/ProviderConfig3/StreamAssembler4；全部套件bad0），与豆沙定向12/12、旧基线554/62一致无回归。写集23：addons.ai.provider16生产+ai.provider.lang en/zh各26键+src/test4（1 helper+3测试）+交接，无既有源码/构建修改；语言前缀经P016守卫全绿。caveats全部接受并保留：P130无ProviderClient挂钩本包按写集独立定义待P132/后续桥接；真实TLS/HTTP/SSE未联网仅编译+fake transport，JDK阻塞body read无法硬抢占/流式deadline仅块间隙取消，需P132工作线程/可中断transport；3xx一律REDIRECT无同源跟随；SSE仅单行data无多行/event/id/usage/reasoning方言；ProviderConfig由调用方构造未新增schema/UI/持久化且原文仅内存；rtsAddons不在pureOutputs测试放src/test用r2Test（OptionB，总控已代跑r2Check）；未实机/未打包/不联网/无独立reviewer仅总控复核)
 - 分支 / worktree：`pkg/P131-ai-provider` @ `.agents/worktrees/P131-ai-provider`
 - 基线：`rewrite-v2 @ 1e71ed5`（最新，含 P130/P141 合入）
 - 执行者：豆沙（dsh-2）
