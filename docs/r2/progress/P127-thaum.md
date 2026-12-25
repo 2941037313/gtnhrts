@@ -2,7 +2,7 @@
 
 - 状态：**DONE_WITH_CAVEAT · BLOCKED_API_INTEGRATION/BLOCKED_MC_TEST_HARNESS · NEED_SHARED_CHANGE(P114/P033/P046/P127/P147, P009/P127) · 未实机**。
 - 分支/worktree：`pkg/P127-thaum @ .agents/worktrees/P127-thaum`；执行者年糕（dsh-3）；2026-12-26 00:55 开工，01:15 交付候选；不自行 merge/push。
-- 起始 `rewrite-v2@afc19c6a`（代码 `e777afea`，107包2089/0）；随后 merge 最新主线，最终 HEAD/提交链见回执。
+- 起始 `rewrite-v2@afc19c6a`（代码 `e777afea`，107包2089/0）；代码 `ec818111 feat(r2-research): add neutral thaum research model, solver and fail-closed driver` → 测试 `b27271d0 test(r2-research): cover thaum solver proof, readback, replay lock and drafts` → `f708333f` 初版交接 → merge 最新 `rewrite-v2@b15456bf`（含 P098/P092/P078/P128 等）于 `f8d16c29` → 本交接定稿 docs 提交；最终 HEAD 见回执。
 
 ## 精确写集（本次新增）
 
@@ -74,7 +74,7 @@
 - 镜像 `%TEMP%\gtnhrts-p087-ascii`（全量复制本 worktree `src`）；`JAVA_HOME=C:\Program Files\Java\jdk-25.0.1`; `GRADLE_USER_HOME=%TEMP%\gtnhrts-gradle-home-clean`。
 - 定向：`.\gradlew.bat r2Test --tests "com.gtnhrts.rts.addons.research.thaum.*" --offline --console=plain --no-watch-fs` → **BUILD SUCCESSFUL**；最终新增 depletion/unknown-screen 断言后 targeted BUILD SUCCESSFUL in 21s，31/31（6类：Model4、PlanVerifier4、Solver9、Driver7、Module4、Draft3）。
 - 合起始主线的首次整树（31个 test 前的30测试）：`.\gradlew.bat r2Check --offline --console=plain --no-watch-fs` → BUILD SUCCESSFUL in 55s；`rtsPureTest` 纯 **1128/0（261套件）**，`r2Test` **991/0（223类）**=**2119/0**；P127 六类当时30全绿；P016 ArchUnit/语言/源规则全绿（新增研究包/双语24键被包含）。
-- 之后只增补最后一个 Driver 回归并合最新主线；最终整树读数和 clean HEAD 见回执后续更新。
+- **最终合并最新主线 `rewrite-v2@b15456bf` 后（clean 代码 HEAD `f8d16c29`，本交接更新 docs 提交前）整树**：`.\gradlew.bat r2Check --offline --console=plain --no-watch-fs` → **BUILD SUCCESSFUL in 1m 48s**；`rtsPureTest` **1147/0**（265 套件），`r2Test` **1047/0**（234 类）= **合计 2194/0 PASSED**；P127 XML 实际六类 **31/31** 全绿（Draft3/Driver7/Model4/PlanVerifier4/Solver9/Module4），P016 ArchUnit/双语所有权/源规则全绿；相对 `b15456bf` 本包当时 39 新增路径全 A +2692/-0（28生产+8测试+2 lang+1交接；本交接定稿 docs 提交后最终见回执）。与自验合并前 2119/0（纯1128+r2Test991）相比新增主线 P128 等测试与 P127 最后1回归，无本包回归。
 - **无 `src/rtsPureTest/.../thaum` 新增**：当前 `rtsPureTest.classpath` 只含 `rtsApi/rtsCore/rtsAutoCore/rtsArchCore/rtsUiCore/rtsUiKit`，不含 rtsAddons；不伪调生产类写“假纯测”，真实行为全在 `src/test` 的 r2Test（headless、无 Minecraft 类型）。若要求纯JVM单独classpath需 P016/build 调整，记 `NEED_SHARED_CHANGE(P016/P127)`。
 
 ## 未解决/后继（诚实 caveat，不冒称）
