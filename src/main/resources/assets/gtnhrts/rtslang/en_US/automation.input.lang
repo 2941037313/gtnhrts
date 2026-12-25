@@ -1,0 +1,7 @@
+# P044 input bridge messages (UTF-8, no BOM).
+rts.automation.input.ownershipConflict=Synthetic input stopped: control ownership, lease or input owner is not valid.
+rts.automation.input.yielded=Automatic input yielded because automation is not currently allowed to run.
+rts.automation.input.cancelled=Synthetic input was rejected because the session is stopped or cancelled.
+rts.automation.input.unsupported=This synthetic input type, key or mouse button is not supported.
+rts.automation.input.replayForbidden=A stale, real or unsent input cannot be replayed or synthesized.
+rts.automation.input.released=All synthetic keys and mouse buttons were released.
