@@ -66,3 +66,54 @@ P143 完成回执（豆沙）
 - 未解决：无契约阻塞；真实旧数据样例/P144/P145域importer/NBT真实解析/P147验收待后续；等待总控复核/合入/推送
 - 给后继：P144/P145 实现 Importer（kind/id/dryRun/apply），使用 ImportContext.read/put 与 ImportCodec 版本/规范哈希，解析损坏/过新自行报 RTS-DATA-001/002/003；P147 注册 domain importer、prepare explicit ScopeId via registerScope、discover→dryRun→玩家确认→apply(digest/confirm)，rollback仅同进程applied；P144 LP订单/恢复只标NEEDS_ATTENTION/参考不提交不重放；不要把api.migrate依赖到core或引入MC到core.migrate
 ```
+
+## P143 security-fix 补记（F-150-02 / F-150-09；杏仁）
+
+- 状态：**安全加固已复核合入（DONE_WITH_CAVEAT，同包兼容整改不计新包）**：最终clean分支 `pkg/P143-security-fix @ 0253a255`（基86fb8d93，提交 `6944db7e` fix / `2622002f` test / `0253a255` docs）；2026-12-25 20:21 总控复核合入 `rewrite-v2 @ 759eb663`；最新含P132加固/P062 hash-align等主线 fresh ASCII镜像实际 `compileRtsCoreJava r2Check --no-daemon` BUILD SUCCESSFUL 1m47s，**1735 PASSED/0 FAILED = 纯1043（既有1036+P143 ImportSecurityTest7；243纯套件bad0）+ r2Test692（既有；P150 ImportPathSecurityTest5仍全绿）**；相对合并基线86fb8d93仅4路径（BackupStore/SourceScanner2生产修改+新增ImportSecurityTest7+P143交接补记），无API/P009/P010/其他P143生产/build/CI/旧源/他包/lang。**F-150-02修复**：BackupStore三入口统一合法单安全段importId（原白名单+拒null/空/超长/`.`/`..`/尾点，分隔符/绝对/盘符/UNC/控制空白白名单拒；合法dotted嵌套/`.hidden`/`a..b`/64ASCII兼容）；directory非法→IAE(`invalid importId`)，manifest/backupSources非法→IOException兼容；directory/manifest normalize后直接子目录(startsWith+parent==backupsRoot+!=root)，StoreFileOps.isSymbolicLink拒base/manifest/根/parent/file/target symlink；manifest读异常统一`manifest unavailable`不泄路径；directory合法id但base symlink→IAE(`unsafe backup path`)。backupSources源根normalize+根symlink拒；snapshot rel拒空/首`/`/任何`\`/任何`:`/ISO控制/空段/`.`/`..`，resolve后必须startsWith源根且target `base/files/rel`根内；**保留既有兼容skip语义（P150 ImportPathSecurityTest期望恶意snapshot跳过good继续备份）**：非法rel在任何读写前跳过、不读根外、不进manifest；原C:/先读后拒已封住；有效snapshot从源根到叶每个已存在组件及备份base/files/target/manifest symlink读取/写前检查拒；稳定通用错误source unavailable/source changed while backing up/backup write failed/manifest unavailable等不携真实路径，ImportFramework仍catch IOException→既有RTS-DATA-004 backupFailed不改框架/新码。**F-150-09修复**：SourceScanner.scan改best-first优先队列，各层list子项按完整canonical `/`相对路径入PQ全局升序；目录读完失败→非空list子项入队；无论NioStoreFileOps.list逆序或任意枚举，文件处理/截断集=全局canonical升序前N（a.txt<a/z.txt<a0.txt<b.txt），仅即将接纳文件时判maxFiles，第N+1候选既有file-count-limit-exceeded停；保持惰性不预读超限、原warnings/maxBytes/root缺失/root symlink/symlink-skipped/unreadable/too-large/scan-failed及ScanOutcome/read不变。**总控接受为候选修复，待P150 owner独立复审更新disposition；不自动关闭审计/不构成安全认证**：残留StoreFileOps无原子nofollow打开/realpath，校验后写入前TOCTOU、硬链接/junction/挂载由适配层决定，不声称抗并发FS攻击；备份内容阶段逐文件非全事务（后一文件失败可已有先前副本、manifest未成，原P143口径）；未实机/真实OS symlink攻击测试仅ProbeOps/既有NIO r2Test绿；未打包/无独立reviewer仅总控复核。
+- 驱动：P150 审计 F-150-02（Medium confirmed，备份目录/源路径越界）与 F-150-09（Low，扫描截断依赖枚举顺序）。原交接仍保留上文；本次仅做兼容加固，不改正常备份/清单格式、scan结果排序/已有warnings/公开签名、ImportFramework 的 `RTS-DATA-004 backupFailed` 映射。
+
+### F-150-02 修复详情（BackupStore）
+
+1. **importId 单安全段**：继续原字符白名单 `[A-Za-z0-9._-]{1,64}`，额外明确拒 `null`、空、超过64、整段 `.`/`..`、尾随 `.`（Windows别名风险）；所有含 `/`、`\`、绝对前导符、驱动器/UNC、空白/控制字符/非白名单字符均拒。**合法点/嵌套后缀id兼容**，例如 `apply-1`、`tenant.import-1`、`A_Z-09`、`.hidden`、`a..b`、64字符ASCII合法id；`directory`/`manifest`/`backupSources`共用 `checkedDirectory`，强制 `backupsRoot.resolve(id).normalize()` 是备份根的直接子目录（`startsWith`且parent==root且不等于root）。
+2. **异常契约**：`directory(invalid)` 仍无checked签名，抛 `IllegalArgumentException("invalid importId")`；`manifest(invalid)`/`backupSources(invalid,...)` 沿用 `IOException("invalid importId")`（原 backupSources 就是 IOException，manifest原有throws IOException）；`directory`若合法id但现有base目录是symlink→`IllegalArgumentException("unsafe backup path")`，`manifest`同场景→`IOException("unsafe backup path")`。无真实绝对/相对路径进入这些错误消息。
+3. **directory/manifest根/链接校验**：`directory` 校验id+直接子目录+经 `StoreFileOps.isSymbolicLink` 检查现有base不跟链；`manifest` 同校验base和`manifest.json`非symlink后才 `ops.readAllBytes`，读取异常统一 `IOException("manifest unavailable")`（不泄底层路径）；缺manifest合法id同统一错误。`NioStoreFileOps.exists`为NOFOLLOW，Fake/Probe也按路径标记；`requireNotSymlink`直接调用`isSymbolicLink`（不再以exists为前置），可拒断链，ops异常统一通用消息。
+4. **backupSources 源根/相对路径包含**：显式 `sourceRoot.toAbsolutePath().normalize()`；先 `isSymbolicLink(root)` 拒根symlink；每个snapshot的相对路径必须是合法POSIX相对段：非空、非首`/`、无`\`、无`:`（覆盖Windows驱动器/ADS/URI形）、无任何ISO控制字符（含NUL/换行/DEL）、每段非空且非`.`/`..`；再 `root.resolve(rel).normalize()` 必须 `startsWith(root)`且不等于root；目标 `base/files/rel` 同样必须包含在 `base/files`内。**保留原有兼容语义**：不合法的snapshot相对路径仍沿用原实现“跳过该条、有效条目继续备份”，但现在跳过发生在任何读取/写入之前，不会把`../`、绝对/盘符/UNC或控制名字用于 `readAllBytes`/`writeNew`（原实现会 `continue`但 `C:/...` 仍可先读源根外，本次封住）。`dir\outside`/`/abs`/`../`不进入manifest。合法嵌套路径（含普通空格、 Unicode 文件名如 `config/sub dir/数据.json`）仍正常备份/manifest。
+5. **symlink拒绝（优于误读）**：对每个有效源相对路径，从已规范化sourceRoot到源文件逐组件调用 `StoreFileOps.isSymbolicLink`，任何存在的组件（根/父目录/叶子）为symlink→`IOException("symlink refused")`，在读取前中止且不写备份。对备份目标：base、`files`、每个已存在组件及target均查symlink，命中→`IOException("unsafe backup path")`；写入前再次复查base/files/组件，防前后变化。`backupSources`先对所有snapshot做路径/包含/symlink/目标预校验，再做读取/写入，恶意路径/源symlink时不会产生因本轮校验导致的读/写（注：内容阶段仍是逐文件，若后续文件内容哈希失败/写失败可有先前已写文件，非事务性回滚，保持原P143非原子备份口径；见下）。
+6. **内容/写/清单错误去路径**：源读取失败→`IOException("source unavailable")`；长度或SHA不符→`IOException("source changed while backing up")`（原带rel，现不泄）；写目录/writeNew/force失败→`IOException("backup write failed")`；manifest写失败同类；清单仍写 `{"importId":id,"files":[{"path":rel,"bytes":n,"sha256":...}]}`，仅合法成功snapshot。`ImportFramework.apply`仍catch IOException→既有 `DataStoreException("RTS-DATA-004","rts.core.migrate.backupFailed")`；未新增/改动错误码，未修改 ImportFramework。
+7. **更深受限点（已早报总控）**：原`backupSources` id正则本身允许整id `.`/`..`且只在base startsWith时抓`..`；`directory/manifest`无校验；备份base/files/manifest symlink未检查；`C:/...`相对snapshot可先读源根外后才在目标处失败；原错误含rel/路径→均已修。残留：StoreFileOps 只有 isSymbolicLink 无“打开时不跟随链接”句柄/realpath，校验与写入间TOCTOU理论上仍可能由同机竞态替换symlink；本修复拒绝所有校验时存在的symlink并在写前复查，未声称可抗任意并发FS攻击（端口边界）。硬链接/挂载点/Windowsjunction若适配层 isSymbolicLink 不识别不在保证内。`backupSources`内容阶段非全事务，失败可能已有先前文件副本（manifest未成）——原P143已有口径，不属新安全承诺。
+
+### F-150-09 修复详情（SourceScanner）
+
+- `scan(root)` 改为 **best-first 稳定canonical相对路径优先队列**：每层 `ops.list(directory)`子项以 `/` 连接rel入 `PriorityQueue<Pending>`，按整段 `relativePath`自然字典序全局取出；遇目录按当前读取失败→`ops.list(child)`非空则入队子项；因此即使底层 `NioStoreFileOps.list`逆序/本地FS枚举任意，文件处理顺序=全局canonical相对路径升序（含 `a.txt`(点46) < `a/z.txt`(斜杠47) < `a0.txt`(0 48) < `b.txt` 等前缀交错，非仅按每层名字DFS）。**只在即将接纳一个文件时应用maxFiles**：按序读取到第maxFiles+1个候选文件，若已达上限则加既有 `file-count-limit-exceeded`并停止；`maxFiles`内结果=全局前N个可接纳文件。仍是惰性，不预读全部超限文件/不改变 maxBytes/单文件warn语义/root缺失/source-root-symlink/scan-failed/symlink-skipped/unreadable/file-too-large；最后保留既有files排序/不可变ScanOutcome。`read(root,relative)`未改。
+- 测试用合成 `ProbeOps`（委托 FakeFileOps，可逆转list、标记symlink、记录reads）证明：max=1..4时正序/逆序两个文件系统枚举得到完全相同files与warnings；max=4无cap警告，max<4有cap警告；逆序下仍先取`a.txt`而非`b.txt`/嵌套先；symlink/too-large/缺失根warnings与reads行为保持；root symlink不读。
+
+### 新增回归（`ImportSecurityTest`，7 methods）
+
+1. `rejectsUnsafeImportIdsWithoutReadingOutsideBackupRoot`：多形 invalid id（空、`.`/`..`、`../`、`..\\`、绝对、`C:/`、`C:\\`、UNC、斜杠、尾点、`...`、控制/空白、超64；null）对directory IAE、manifest/backupSources IOException；seed备份根外`../outside/manifest.json`断言`ops.reads`空不读；合法点/嵌套/`.hidden`/`a..b`/64长度directory兼容。
+2. `validDottedIdAndNestedUnicodeOrSpaceSourcePathsRemainCompatible`：`tenant.import-1`备份成功，base/file副本字节、manifest含id/path/hash，仅读2源+manifest；中文/空格嵌套路径保留。
+3. `traversal...SnapshotsAreSkippedBeforeAnyReadWhileValidPathWorks`：17类恶意snapshot rel（空/./../反斜杠/绝对/drive/UNC/`safe/../../`/`safe/./`/`//`/控制/冒号等）与有效`ok.txt`同批，恶意条目全跳过、不读源外、不写坏目标/manifest，有效副本/manifest正常；reads精确=有效源+manifest；兼容 P150既有 `ImportPathSecurityTest` skip（本轮先试抛错版本导致该r2Test红灯，已改回兼容skip并复测全绿）。
+4. `rejectsSymlinkedRootParentFileAndBackupTargetOrManifestBeforeReading`：模拟根symlink、父目录symlink、叶子symlink→`symlink refused`且reads空；备份目标父组件symlink→`unsafe backup path`且reads空；base目录symlink→directory IAE/manifest IOException且reads空。
+5. `changedOrUnavailableSourceErrorsAreStableAndDoNotLeakPaths`：源内容哈希不符→`source changed while backing up`不含rel/根；缺源→`source unavailable`不含路径；缺manifest→`manifest unavailable`不含id/path；且未写该目标。
+6. `scannerTruncationUsesCanonicalRelativePathOrderRegardlessOfListingOrder`：`a.txt,a/z.txt,a0.txt,b.txt` 正/逆序list、max=1..4全部一致且等于canonical前N；files/warnings相等，cap warning边界正确。
+7. `scannerWarningsForSymlinksOversizedFilesAndMissingRootRemainDeterministic`：逆序list下still `a.txt,a0.txt`（大文件/symlink不占文件上限，too-large/symlink warnings保持，无cap warning）；缺根`source-root-missing`；根symlink仅`source-root-symlink-skipped`且reads空。
+
+### 验证命令/实际计数（2026-12-25 晚）
+
+> 本地F盘worktree仅作源码；TEMP ASCII镜像 `p143-build-ascii`，当前会话离线 `GRADLE_USER_HOME=…\gradle-home-current`；JDK25 daemon/JDK17工具链；无真实密钥/外部用户路径/实机/打包。
+
+| 验证 | 命令 | 结果 |
+|---|---|---|
+| P143定向（含新增7） | `gradlew.bat rtsPureTest --tests "com.gtnhrts.rts.test.core.migrate.*" --offline --console=plain` | **BUILD SUCCESSFUL in 22s，21/21 PASSED**：原ImportApply/Conflict/DryRun/Rollback各2+原core下LegacyConfig4类6 + **ImportSecurityTest7/0fail/0err/0skip**（`rtsPureTest`的`com.gtnhrts.rts.test.core.migrate.*`包含config子包共21）。 |
+| **最终整树（rebase最新86fb8d93 fresh镜像）** | `gradlew.bat compileRtsCoreJava r2Check --offline --console=plain` | **BUILD SUCCESSFUL in 4m4s**；`rtsPureTest` **242 classes /1040 tests /0fail/0err/0skip**（最新上游1033+本次7；含ImportSecurity7及config迁移6全绿）；`r2Test` **157 classes /686 tests /0fail/0err/0skip**（与最新基线一致，含P150 `ImportPathSecurityTest`全绿，先前红已解决）；合计 **1726 PASSED /0 FAILED**；P016 ArchUnit/语言/源规则全绿。 |
+| 写集/静态 | git diff --check、文件列表 | 仅2生产修改+1测试新增+本补记；无API/P009/P010/其它P143生产/build/语言/资源/外部路径；无MC/旧包/IO新增旁路（仍仅StoreFileOps端口）；新测试全部FakeFileOps合成路径/值，无真实密钥。 |
+| 实机/OS级symlink | — | **未实机/未真实OS symlink攻击验证（新纯测试模拟ProbeOps symlink；既有r2Test NIO测试验证普通真实temp文件/扫描symlink支持时行为且全绿）**；未打包；未测并发TOCTOU/硬链接/junction/Windows重解析跨挂载。不声称完整FS竞态安全或实机。 |
+
+### 回执 / 残留
+
+```text
+P143 security-fix 补记回执（杏仁）
+- 结论：DONE_WITH_CAVEAT（2生产修改+1新纯测试7 cases+docs补记；最终整树1726/0=纯1040+r2Test686，基线86fb8d93；待豆沙预复核/总控终审）
+- 修复：F-150-02 BackupStore id/directory/manifest/backupSources/源与目标symlink/稳定无路径IOException；F-150-09 SourceScanner全局canonical best-first确定性截断
+- 兼容：合法点id/嵌套源路径/正常manifest格式/既有scan排序warnings/公开API签名/ImportFramework错误映射未变；P150既有路径安全r2Test全绿
+- 未修/边界：StoreFileOps端口无原子nofollow打开/realpath，校验后写入前TOCTOU/硬链接/junction/挂载非本修复承诺；backupSources仍非全事务内容备份（原口径）；原P143其它未改
+```
