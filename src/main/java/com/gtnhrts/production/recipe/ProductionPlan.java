@@ -148,6 +148,7 @@ public final class ProductionPlan {
     public final int fluidCellBootstrapStageIndex;
     /** 从每个阶段到最终目标产物的自底向上 DAG 关键路径耗时（单位：tick）。 */
     private final int[] criticalPathTicks;
+    private final int[] dependencyLayers;
 
     private ProductionPlan(ItemKey target, int targetCount, boolean success,
                            List<PlannedStage> stages, Map<ItemKey, Integer> baseResourcesUsed,
@@ -206,6 +207,17 @@ public final class ProductionPlan {
         this.routeDiagnosticNote = note;
         this.fluidCellBootstrapStageIndex = fluidCellBootstrapStageIndex;
         this.criticalPathTicks = computeCriticalPaths(this.stages);
+        this.dependencyLayers = new int[this.stages.size()];
+        for (int i = 0; i < this.stages.size(); i++) {
+            for (int dep : this.stages.get(i).dependsOn) {
+                if (dep >= 0 && dep < i) dependencyLayers[i] = Math.max(dependencyLayers[i], dependencyLayers[dep] + 1);
+            }
+        }
+    }
+
+    /** Earliest material layer after merging, splitting and renumbering. A preference, never a barrier. */
+    public int dependencyLayer(int index) {
+        return dependencyLayers[index];
     }
 
     /** 返回阶段 {@code stageIdx} 的关键路径总耗时（自身耗时 + 最长下游依赖链耗时）。 */

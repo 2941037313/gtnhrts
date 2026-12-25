@@ -1302,17 +1302,23 @@ final class RecipeSearch {
                     if (chunkNode == null) {
                         return null;
                     }
-                    // 保留容量分块。只有工作台与周转容器波次需要额外的顺序约束。
+                    // 按容量拆开的是本步，不是整棵原料树。让各波次独立的底层材料仍能合并。
                     int waveMainStageIdx = stages.size() - 1;
                     if (waveMainStageIdx >= stageBefore) {
                         RawStage waveMain = stages.get(waveMainStageIdx);
                         waveMain.keepUnmerged = true;
-                        if (prevWaveStageIdx >= 0 && (isReusableContainerWave || bucketSlots > 0 || recipe.isCraftingRecipe())) {
-                            // 将当前波次最早的子阶段（例如 WATER_FILL 接水阶段）挂载到 prevWaveStageIdx 之后
-                            RawStage firstInWave = stages.get(stageBefore);
-                            firstInWave.keepUnmerged = true;
-                            firstInWave.explicitDeps.add(prevWaveStageIdx);
-                            if (waveMain != firstInWave) waveMain.explicitDeps.add(prevWaveStageIdx);
+                        if (prevWaveStageIdx >= 0 && (isReusableContainerWave || bucketSlots > 0)) {
+                            // 桶位和返还物由 StageDependencies 按实际消耗建边。只把周转步骤
+                            // 挂在上一波之后，不能假定第一个子步骤就是打水或重装容器。
+                            waveMain.explicitDeps.add(prevWaveStageIdx);
+                            for (int j = stageBefore; j < waveMainStageIdx; j++) {
+                                RawStage supply = stages.get(j);
+                                if (supply.recipe.kind == RecipeStep.Kind.WATER_FILL
+                                        || supply.recipe.primaryOutput.isWaterOrConcreteBucket()) {
+                                    supply.keepUnmerged = true;
+                                    supply.explicitDeps.add(prevWaveStageIdx);
+                                }
+                            }
                         }
                         prevWaveStageIdx = waveMainStageIdx;
                     }

@@ -3752,6 +3752,7 @@ public final class ProductionJob {
         int totalEmptyUfc = FluidContainers.countTotalEmptyUniversalCells(mc);
         boolean useBucketsFirst = hasBucketWaveInHand(playerInv);
         int bestBucketPriority = Integer.MAX_VALUE;
+        int bestLayer = Integer.MAX_VALUE;
         int reserve = cellTarget();
         boolean lowOnEmptyCells = totalEmptyUfc < reserve;
         boolean veryLowOnEmptyCells = totalEmptyUfc < (reserve + 1) / 2;
@@ -3882,8 +3883,14 @@ public final class ProductionJob {
                 if (growth < 0 && alreadyInHand) bucketPriority = -1;
                 else if (growth > 0) bucketPriority = 1;
             }
-            if (bucketPriority < bestBucketPriority || (bucketPriority == bestBucketPriority && score < bestScore)) {
+            // 在可投料的工序间优先集中准备同层原料。没有空闲机器或暂时缺料的
+            // 底层任务不能把其它机器卡住，已开窗口、周转紧张和连续取料优先。
+            int layer = isBoot || isSticky || usesOpenCraft || lowOnEmptyCells && consumesFluid
+                    ? -1 : plan.dependencyLayer(i);
+            if (bucketPriority < bestBucketPriority || bucketPriority == bestBucketPriority
+                    && (layer < bestLayer || layer == bestLayer && score < bestScore)) {
                 bestBucketPriority = bucketPriority;
+                bestLayer = layer;
                 bestScore = score;
                 best = s;
             }
