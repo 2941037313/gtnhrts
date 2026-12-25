@@ -43,6 +43,7 @@ public final class PathExecutor {
     private int nextGroundJumpTick;
     private final boolean allowFlight;
     private final WalkProgress walkProgress = new WalkProgress();
+    private final FlightMotion.Progress flightProgress = new FlightMotion.Progress();
     private boolean blockedWalkingStep;
     private int breakTicksOnStep;
     private final FallingBlockWait fallingBlocks = new FallingBlockWait();
@@ -308,7 +309,15 @@ public final class PathExecutor {
             return;
         }
 
-        // 第 7 项：统一执行垂直飞行步进（创造飞行/重力胸甲、喷气背包/高级纳米/量子胸甲、直升机背包！）
+        boolean airborne = allowFlight && mob.canFlyOrJetpack && !player.onGround
+                && !player.isInWater() && !player.isOnLadder();
+        if (airborne && flightProgress.stuck(index, Math.sqrt(distDstSq))) {
+            failed = blockedWalkingStep = true;
+            input.clearLookTarget();
+            return;
+        }
+
+        // 飞行只使用真实的升降输入，不能靠走出悬崖边来改变高度。
         if (move == MoveType.FLIGHT_UP || move == MoveType.FLIGHT_DOWN) {
             ticksOnStep++;
             if (ticksOnStep > FLIGHT_STEP_TIMEOUT_TICKS || !allowFlight || !mob.canFlyOrJetpack) {
@@ -316,44 +325,14 @@ public final class PathExecutor {
                 input.clearLookTarget();
                 return;
             }
-            boolean reachedY = (move == MoveType.FLIGHT_UP)
-                    ? (feetY >= dst.y - 0.25)
-                    : (feetY <= dst.y + 0.25);
-            if (reachedY) {
+            if (feet.equals(dst)) {
                 index++;
                 ticksOnStep = 0;
-                if (index >= path.length() - 1) {
-                    finished = true;
-                    input.clearLookTarget();
-                }
+                if (index >= path.length() - 1) finished = true;
+                input.clearLookTarget();
                 return;
             }
-            // 垂直升降期间温和保持水平居中于当前柱体，避免刮碰屋檐或天花板边缘
-            double cx = (dst.x + 0.5) - player.posX;
-            double cz = (dst.z + 0.5) - player.posZ;
-            if (cx * cx + cz * cz > 0.22 * 0.22) {
-                float yaw = (float) Math.toDegrees(Math.atan2(-cx, cz));
-                input.setWalkLookTarget(new Rotation(yaw, 0.0F), new Rotation(yaw, 0.0F), RtsConfig.freeLook);
-                input.setInput(Input.MOVE_FORWARD, true);
-            }
-            if (move == MoveType.FLIGHT_UP) {
-                // 避免高推力喷气背包冲过目标高度 Y 太远
-                boolean nearTopAndFast = (dst.y - feetY < 0.75) && (player.motionY > 0.32);
-                if (!nearTopAndFast) {
-                    input.setInput(Input.JUMP, true);
-                }
-            } else {
-                // FLIGHT_DOWN：创造飞行、CopterPack 以及开启悬停模式的 IC2/GraviSuite 均需按住潜行键下降！
-                if (mob.canCreativeFly || mob.isCopterPack || mob.isHoverMode) {
-                    input.setInput(Input.SNEAK, true);
-                } else {
-                    // 非悬停模式喷气背包：依靠重力自然下落，并间歇点按跳跃键作为软着陆缓冲制动
-                    double remY = feetY - dst.y;
-                    if (player.motionY < -0.38 || (remY <= 1.4 && player.motionY < -0.22)) {
-                        input.setInput(Input.JUMP, true);
-                    }
-                }
-            }
+            steerFlight(player, input, dst, mob, false);
             return;
         }
 
@@ -406,7 +385,7 @@ public final class PathExecutor {
         // Bug #12：当路径需要垫方块时，执行临时搭脚手架 / 垂直垫高 / 搭桥逻辑
         if (scaffoldCooldownTicks > 0) scaffoldCooldownTicks--;
         boolean mining = MiningManager.get().getMiner().isActive();
-        if (!stair && (allowPlace || (!mining && RtsConfig.allowPathPlaceBlocks))
+        if (!airborne && !stair && (allowPlace || (!mining && RtsConfig.allowPathPlaceBlocks))
                 && tryExecuteScaffoldPlacement(mc, input, src, dst, move)) {
             return;
         }
@@ -481,6 +460,13 @@ public final class PathExecutor {
             return;
         }
 
+        if (airborne) {
+            // 只在仍有同向后续步时加速，转角、垂直步和终点留出制动距离。
+            boolean cruising = !isFinalNode && move.dy == 0 && path.moves.get(index + 1) == move;
+            steerFlight(player, input, dst, mob, cruising);
+            return;
+        }
+
         float desiredYaw = (float) Math.toDegrees(Math.atan2(-dx, dz));
         float desiredPitch = (move == MoveType.PILLAR_UP) ? -25.0F : 0.0F;
         if (move == MoveType.PILLAR_UP) {
@@ -532,24 +518,41 @@ public final class PathExecutor {
                             player.isCollidedHorizontally, horizDistSq)) {
                 input.setInput(Input.JUMP, true);
                 nextGroundJumpTick = tickNumber + 10;
-            } else if (allowFlight && mob.canJetpackFly && !player.onGround && feetY < dst.y - 0.05 && player.motionY < 0.12) {
-                // 非创造喷气背包 / 高级纳米胸甲 / 直升机背包辅助飞上高处平台边缘
-                input.setInput(Input.JUMP, true);
             }
         } else if (player.isInWater() && feetY < dst.y + 0.2) {
             input.setInput(Input.JUMP, true);
         }
+    }
 
-        // 跨越空中沟壑时维持高度，并在悬停模式（CopterPack / 高级纳米 / 量子 / 创造飞行）下干净下降落地！
-        if (allowFlight && mob.canFlyOrJetpack && !player.onGround) {
-            if (feetY < dst.y - 0.10 || (feetY < dst.y + 0.12 && player.motionY < -0.08)) {
-                input.setInput(Input.JUMP, true);
-            } else if (feetY > dst.y + 0.28 && (mob.canCreativeFly || mob.isCopterPack || mob.isHoverMode)) {
-                // 悬停模式会使玩家悬停在地面上方（例如 +0.5m），直到按下潜行键才会真正触地！
-                input.setInput(Input.SNEAK, true);
-                input.setInput(Input.SPRINT, false);
+    private static void steerFlight(EntityPlayerSP player, InputOverrideHandler input, BlockPos3 dst,
+                                    GtnhMobilityInspector.MobilityProfile mob, boolean cruising) {
+        double dx = dst.x + 0.5 - player.posX, dz = dst.z + 0.5 - player.posZ;
+        double dy = dst.y + 0.12 - player.boundingBox.minY;
+        float yaw = cruising ? (float) Math.toDegrees(Math.atan2(-dx, dz))
+                : FlightMotion.steer(dx, dz, player.motionX, player.motionZ);
+        // 偏离高度时先校正再往前，避免在低于目标层时持续顶墙。
+        if (Float.isFinite(yaw) && (Math.abs(dy) < 0.8 || dx * dx + dz * dz < 0.5)) {
+            Rotation aim = new Rotation(yaw, 0.0F);
+            input.setWalkLookTarget(aim, aim, RtsConfig.freeLook);
+            input.setInput(Input.MOVE_FORWARD, true);
+            if (cruising && RtsConfig.allowSprint && player.getFoodStats().getFoodLevel() > 6) {
+                input.setInput(Input.SPRINT, true);
             }
+        } else {
+            input.clearLookTarget();
         }
+        applyLift(player, input, mob, dy, false);
+    }
+
+    public static void applyLift(EntityPlayerSP player, InputOverrideHandler input,
+                                 GtnhMobilityInspector.MobilityProfile mob, double dy, boolean landing) {
+        // 没有声明悬停开关的背包也可能稳定滞空，此时只松开上升键无法下降。
+        boolean canDescend = player.capabilities.isFlying || mob.isCopterPack || mob.isHoverMode
+                || mob.canJetpackFly && Math.abs(player.motionY) < 0.05;
+        FlightMotion.Lift lift = FlightMotion.vertical(dy, player.motionY, canDescend, landing);
+        input.setInput(Input.JUMP, lift == FlightMotion.Lift.ASCEND);
+        input.setInput(Input.SNEAK, lift == FlightMotion.Lift.DESCEND);
+        if (lift == FlightMotion.Lift.DESCEND) input.setInput(Input.SPRINT, false);
     }
 
     /**

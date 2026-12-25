@@ -26,6 +26,24 @@ class CraftInputPlanTest {
                 0, -1, 1, List.of(grid), List.of(grid), true, RESULT, 1, List.of());
     }
 
+    @Test void aDisposableSawTravelsFromTheMixedDictionaryToTheGridAsMaterial() {
+        var disposable = ItemKey.of("gregtech:gt.ggfab.d1", 7);
+        var reusable = ItemKey.of("gregtech:gt.metatool.01", 10);
+        var craft = recipe(tool(List.of(reusable, disposable), "saw"), consumed(A, 1));
+        var plan = ProductionPlanner.plan(RESULT, 4, true, Map.of(A, 4, disposable, 4), List.of(),
+                item -> item.equals(RESULT) ? List.of(craft) : List.of());
+        assertTrue(plan.success, plan.summary);
+        var stage = plan.stages.get(0);
+        assertEquals(Map.of(A, 4, disposable, 4), stage.consumedInputs);
+        assertTrue(stage.requiredTools.isEmpty());
+        for (int size : new int[]{4, 9}) {
+            var wave = CraftInputPlan.create(stage, size).wave(0);
+            assertEquals(4, wave.batches());
+            assertFalse(wave.pattern()[0].nonConsumed);
+            assertEquals(List.of(disposable), wave.pattern()[0].alternatives);
+        }
+    }
+
     @Test void plannedVariantsSurviveTransferFromSearchToGrid() {
         var recipe = recipe(AB, AC);
         var plan = ProductionPlanner.plan(RESULT, 1, true, Map.of(A, 1, B, 1), List.of(),

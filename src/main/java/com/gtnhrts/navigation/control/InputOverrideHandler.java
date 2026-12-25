@@ -5,6 +5,7 @@ import com.gtnhrts.building.projection.ProjectionMath;
 import com.gtnhrts.client.AutoInputGuard;
 import com.gtnhrts.compat.UnifiedStorageBridge;
 import com.gtnhrts.mixin.early.MixinPlayerControllerMP;
+import com.gtnhrts.navigation.NavigationEngine;
 import com.gtnhrts.navigation.api.Rotation;
 import com.gtnhrts.navigation.pathing.MobilityMath;
 import com.gtnhrts.production.execution.TaskManager;
@@ -379,6 +380,7 @@ public final class InputOverrideHandler {
         // 预留 0.35 格走位停靠容差，防止角色停在方块非中心点时刚好超出服务端触及半径
         double reach = Math.max(3.3D, rawReach - 0.35D);
         BlockPos3 playerFeet = getPlayerFeet(mc.thePlayer);
+        boolean useAir = NavigationEngine.get().canUseFlightVantages(mc);
 
         BlockPos3 bestPos = null;
         double bestScore = Double.POSITIVE_INFINITY;
@@ -393,9 +395,10 @@ public final class InputOverrideHandler {
                     if (excludeCurrentFeet && sx == playerFeet.x && sy == playerFeet.y && sz == playerFeet.z) continue;
                     // 排除目标方块自身所在柱体（脚部或头部与目标重合的非法站位）
                     if (sx == target.x && sz == target.z && (sy == target.y || sy + 1 == target.y)) continue;
-                    if (!isStandableTile(world, sx, sy, sz)) continue;
+                    boolean supported = isStandableTile(world, sx, sy, sz);
+                    if (!supported && (!useAir || !isFlightVantage(world, sx, sy, sz))) continue;
 
-                    double standFeetY = resolveStandSurfaceY(world, sx, sy, sz);
+                    double standFeetY = supported ? resolveStandSurfaceY(world, sx, sy, sz) : sy;
                     Vec3 eye = Vec3.createVectorHelper(sx + 0.5, standFeetY + 1.62, sz + 0.5);
                     // 验证从该候选站位眼部出发能否无遮挡且不误碰途经液体地直接命中 requiredSide
                     if (findReachableBlockSideHitFrom(world, eye, target, reach, requiredSide, stopOnLiquid) == null) {
@@ -407,7 +410,8 @@ public final class InputOverrideHandler {
                     int[][] card = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
                     for (int[] c : card) {
                         int nx = sx + c[0], nz = sz + c[1];
-                        if (isStandableTile(world, nx, sy, nz)
+                        if (useAir && isFlightVantage(world, nx, sy, nz)
+                                || isStandableTile(world, nx, sy, nz)
                                 || isStandableTile(world, nx, sy - 1, nz)
                                 || isStandableTile(world, nx, sy + 1, nz)) {
                             exits++;
@@ -420,6 +424,7 @@ public final class InputOverrideHandler {
                     boolean hasHorizFace = prefX != 0 || prefZ != 0;
                     double score = MobilityMath.scoreVantageCandidate(
                             candPos, target, playerFeet, exits, prefX, prefZ, hasHorizFace, null, false);
+                    if (!supported) score += 6.0;
                     if (score < bestScore) {
                         bestScore = score;
                         bestPos = candPos;
@@ -459,6 +464,7 @@ public final class InputOverrideHandler {
         double rawReach = mc.playerController != null ? mc.playerController.getBlockReachDistance() : 4.5D;
         double reach = Math.max(3.3D, rawReach - 0.45D);
         BlockPos3 playerFeet = getPlayerFeet(mc.thePlayer);
+        boolean useAir = NavigationEngine.get().canUseFlightVantages(mc);
         ForgeDirection termFace = null;
         try {
             termFace = UnifiedStorageBridge.findTerminalPartDirection(
@@ -479,9 +485,10 @@ public final class InputOverrideHandler {
                     if (sy < 1 || sy > 253) continue;
                     if (excludeCurrentFeet && sx == playerFeet.x && sy == playerFeet.y && sz == playerFeet.z) continue;
                     if (sx == target.x && sz == target.z && (sy == target.y || sy + 1 == target.y)) continue;
-                    if (!isStandableTile(world, sx, sy, sz)) continue;
+                    boolean supported = isStandableTile(world, sx, sy, sz);
+                    if (!supported && (!useAir || !isFlightVantage(world, sx, sy, sz))) continue;
 
-                    double standFeetY = resolveStandSurfaceY(world, sx, sy, sz);
+                    double standFeetY = supported ? resolveStandSurfaceY(world, sx, sy, sz) : sy;
                     Vec3 eye = Vec3.createVectorHelper(sx + 0.5, standFeetY + 1.62, sz + 0.5);
                     if (findReachableBlockHitFrom(world, eye, target, reach) == null) continue;
 
@@ -490,7 +497,8 @@ public final class InputOverrideHandler {
                     int[][] card = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
                     for (int[] c : card) {
                         int nx = sx + c[0], nz = sz + c[1];
-                        if (isStandableTile(world, nx, sy, nz)
+                        if (useAir && isFlightVantage(world, nx, sy, nz)
+                                || isStandableTile(world, nx, sy, nz)
                                 || isStandableTile(world, nx, sy - 1, nz)
                                 || isStandableTile(world, nx, sy + 1, nz)) {
                             exits++;
@@ -514,6 +522,7 @@ public final class InputOverrideHandler {
                             nextTargetHint,
                             sharedLosToNext
                     );
+                    if (!supported) score += 6.0;
                     scored.add(new Object[]{score, candPos});
                 }
             }
@@ -544,6 +553,18 @@ public final class InputOverrideHandler {
             }
         } catch (Throwable ignored) {}
         return y;
+    }
+
+    /** 仅用于可飞行的交互候选。不得把无底板的格子当作步行、种田或游泳的着陆点。 */
+    public static boolean isFlightVantage(net.minecraft.world.World world, int x, int y, int z) {
+        if (world == null || y < 2 || y > 253 || !world.blockExists(x, y, z)) return false;
+        if (!world.isAirBlock(x, y, z) || !world.isAirBlock(x, y + 1, z)) return false;
+        var floor = world.getBlock(x, y - 1, z);
+        if (isDangerousStandBlock(floor) || floor instanceof net.minecraft.block.BlockFence
+                || floor instanceof net.minecraft.block.BlockWall || floor instanceof net.minecraft.block.BlockFenceGate)
+            return false;
+        AxisAlignedBB box = floor == null ? null : floor.getCollisionBoundingBoxFromPool(world, x, y - 1, z);
+        return box == null || box.maxY <= y;
     }
 
     public static boolean isStandableTile(net.minecraft.world.World world, int x, int y, int z) {

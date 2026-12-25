@@ -68,11 +68,9 @@ final class FluidCellBootstrap {
                 attempts.add(want);
             }
         }
-        // A single partial cell is sufficient for the final fractional draw when fixed buckets
-        // are available. Try it after a failed full reserve, even with less than 12 cells' materials.
-        if (existingUfcOnly == 0 && !attempts.contains(1) && stages.stream().anyMatch(s ->
-                "railcraft:coke_oven".equals(s.recipe.machineId) && s.recipe.primaryOutput.isFluid()
-                        && s.expectedOutputCount % 1000 != 0)) attempts.add(1);
+        // 即使备不齐整批周转量，也应尝试先做一只可装零头的通用单元。旧产液另按现场液位补给。
+        if (existingUfcOnly == 0 && !attempts.contains(1)
+                && stages.stream().anyMatch(s -> s.recipe.producesFluid())) attempts.add(1);
         return attempts;
     }
 
@@ -196,7 +194,7 @@ final class FluidCellBootstrap {
         int max = 1;
         for (RawStage s : stages) {
             if (s.recipe.primaryOutput.isFluid()) {
-                int cells = (s.expectedOutputCount + 999) / 1000;
+                int cells = (int) cellsFor(s.expectedOutputCount);
                 if (cells > max) max = cells;
             } else {
                 long byMb = 0L;
@@ -265,14 +263,14 @@ final class FluidCellBootstrap {
                 for (IngredientSpec in : s.recipe.inputs) {
                     if (!in.alternatives.isEmpty() && in.alternatives.get(0).isFluid() && (in.count % 1000 != 0)) {
                         stageNonThousand = true;
-                        stageCells = Math.max(stageCells, (in.count * Math.max(1, s.batches) + 999) / 1000);
+                        stageCells = Math.max(stageCells, (int) Math.min(320, cellsFor((long) in.count * Math.max(1, s.batches))));
                     }
                 }
             }
             if (s.recipe.primaryOutput.isFluid()) {
                 if (s.recipe.primaryOutputCount % 1000 != 0 || s.expectedOutputCount % 1000 != 0) {
                     stageNonThousand = true;
-                    stageCells = Math.max(stageCells, (s.expectedOutputCount + 999) / 1000);
+                    stageCells = Math.max(stageCells, (int) cellsFor(s.expectedOutputCount));
                 }
             } else if (s.station == null || s.station.type != StationType.GT_MULTIBLOCK) {
                 long byMb = 0L;
@@ -334,7 +332,7 @@ final class FluidCellBootstrap {
             if (e.getValue() <= 0) continue;
             ItemKey k = e.getKey();
             if (k.matches(cellKey) || (stdCell != null && !stdCell.matches(cellKey) && k.matches(stdCell))) {
-                sum += e.getValue();
+                sum = (int) Math.min(Integer.MAX_VALUE, (long) sum + e.getValue());
             }
         }
         return sum;

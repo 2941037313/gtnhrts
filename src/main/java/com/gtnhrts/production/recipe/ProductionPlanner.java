@@ -130,9 +130,9 @@ public final class ProductionPlanner {
                     null, origin, cancelled);
             RecipeTreeNode filled = guided.solveSelectedRoute(target, needed);
             if (filled != null) {
-                // 补料时可能也带回了普通炉料。只为自动选中的匠魂工序做一次限时复查，
-                // 不让临时的补料提示变成永久钉选。复查没找到可行路线就沿用已验证的方案。
-                if (guided.usedAutomaticSmeltery(0, pinnedRecipes)) {
+                // 补料后可能已经能用普通炉或耐用工具，限时复查自动选中的备用路线。
+                // 仍不可行时保留原来通过验证的方案。
+                if (guided.usedAutomaticFallback(pinnedRecipes)) {
                     RecipeTreeNode alternative = state.solveShortRoute(target, needed);
                     if (alternative != null) {
                         return state.finishPlan(target, count, alternative, autoFluidCellKey, initialCopy,
@@ -224,7 +224,12 @@ public final class ProductionPlanner {
                 }
             }
             // 旧入口有时只带机器名，同一台机器有多张配方时不能替玩家挑一张。
-            if (matches.size() > 1 && !PinnedRecipeSpec.hasExplicitRecipeConstraint(pin)) return List.of();
+            if (matches.size() > 1 && !PinnedRecipeSpec.hasExplicitRecipeConstraint(pin)) {
+                // 同一张旧卡拆出的耐久和一次性工具分支仍是同一配方，保留原有机器名固定。
+                var original = matches.get(0).beforeToolSplit();
+                if (original == null || matches.stream().anyMatch(step -> step.beforeToolSplit() != original))
+                    return List.of();
+            }
             return matches;
         };
     }

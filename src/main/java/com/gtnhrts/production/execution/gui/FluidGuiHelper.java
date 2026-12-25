@@ -173,24 +173,30 @@ public final class FluidGuiHelper {
      * 固定单元和桶的容量由 Forge 按空容器与流体的具体配对决定。
      */
     public static boolean canContainerAcceptFluid(ItemStack containerStack, FluidStack targetFluid) {
-        if (containerStack == null || containerStack.getItem() == null || containerStack.stackSize <= 0) return false;
-        if (targetFluid == null || targetFluid.getFluid() == null || targetFluid.amount <= 0) return false;
-        if (!ItemKeyAdapter.isEmptyFluidContainer(containerStack)) return false;
+        return simulatedFillMb(containerStack, targetFluid) > 0;
+    }
+
+    /** 一只空容器此刻实际能取多少。普通单元的定量由流体决定，不能一律按 1000 mB 取整。 */
+    public static int simulatedFillMb(ItemStack containerStack, FluidStack targetFluid) {
+        if (containerStack == null || containerStack.getItem() == null || containerStack.stackSize <= 0) return 0;
+        if (targetFluid == null || targetFluid.getFluid() == null || targetFluid.amount <= 0) return 0;
+        if (!ItemKeyAdapter.isEmptyFluidContainer(containerStack)) return 0;
 
         ItemStack single = containerStack.copy();
         single.stackSize = 1;
         FluidStack probe = targetFluid.copy();
         probe.amount = Math.min(targetFluid.amount, FluidContainerRegistry.BUCKET_VOLUME);
-
-        if (single.getItem() instanceof IFluidContainerItem) {
-            try {
-                int accepted = ((IFluidContainerItem) single.getItem()).fill(single, probe, false);
-                return accepted > 0;
-            } catch (Throwable ignored) {
-                return false;
+        try {
+            if (single.getItem() instanceof IFluidContainerItem container) {
+                int accepted = container.fill(single, probe, false);
+                return accepted > 0 && accepted <= probe.amount ? accepted : 0;
             }
+            ItemStack filled = simulateFixedFill(single, probe);
+            FluidStack actual = filled == null ? null : ItemKeyAdapter.getContainedFluid(filled);
+            return actual == null ? 0 : actual.amount;
+        } catch (RuntimeException | LinkageError ignored) {
+            return 0;
         }
-        return simulateFixedFill(single, probe) != null;
     }
 
     private static ItemStack simulateFixedFill(ItemStack single, FluidStack available) {
@@ -752,13 +758,12 @@ public final class FluidGuiHelper {
                 }
             }
         }
-        // 整千毫桶流体（>= 1000 mB 且为 1000 的整数倍）优先使用可 64 堆叠的普通空单元，避免挤占非整千熔融金属急需的通用流体单元（UFC）
-        boolean exactThousandMultiple = targetFluid.amount >= 1000 && (targetFluid.amount % 1000 == 0);
+
         boolean topUp = RtsConfig.refillPartialCells && permitsTopUp(source);
         DrainFit refill = null;
         DrainFit bulkFit = null;
         DrainFit partial = null;
-        DrainFit stackableExact1000 = null;
+        DrainFit stackableFixed = null;
         DrainFit bucketExact1000 = null;
         for (Slot s : slots.playerSlots) {
             ItemStack st = s.getStack();
@@ -787,23 +792,30 @@ public final class FluidGuiHelper {
                 if (partial == null) partial = fit;
             } else if (st.getMaxStackSize() >= 64) {
                 // 可 64 堆叠的标准整桶容器（如 IC2:itemCellEmpty）
-                if (stackableExact1000 == null) stackableExact1000 = fit;
+                if (stackableFixed == null) stackableFixed = fit;
             } else {
                 // 灌满后不可堆叠的铁桶/烧制粘土桶，仅作最后兜底选项
                 if (bucketExact1000 == null) bucketExact1000 = fit;
             }
         }
-        if (oven && targetFluid.amount >= 1000) {
-            if (stackableExact1000 != null && stackableExact1000.unitMb() == 1000) return stackableExact1000;
-            if (bucketExact1000 != null && bucketExact1000.unitMb() == 1000) return bucketExact1000;
-        }
+        return selectDrainFit(targetFluid.amount, oven, preferBulk, refill, bulkFit, partial,
+                stackableFixed, bucketExact1000);
+    }
+
+    static DrainFit selectDrainFit(int amount, boolean oven, boolean preferBulk, DrainFit refill, DrainFit bulkFit,
+                                   DrainFit partial, DrainFit stackableFixed, DrainFit bucketExact1000) {
         if (refill != null) return refill;
-        if (bulkFit != null && (preferBulk || targetFluid.amount > 1000)) return bulkFit;
-        if (exactThousandMultiple && stackableExact1000 != null) {
-            return stackableExact1000;
+        if (bulkFit != null && (preferBulk || amount > 1000)) return bulkFit;
+        // 即使有 1200 mB，也先用定量单元装走 1000 mB，把能分装的容器留给最后 200 mB。
+        if (stackableFixed != null && stackableFixed.unitMb() > 0
+                && (stackableFixed.unitMb() == 1000 && amount >= 1000
+                    || amount > 0 && amount % stackableFixed.unitMb() == 0)) return stackableFixed;
+        if (amount >= 1000) {
+            if ((oven || amount % 1000 != 0) && bucketExact1000 != null && bucketExact1000.unitMb() == 1000)
+                return bucketExact1000;
         }
         if (partial != null) return partial;
-        return stackableExact1000 != null ? stackableExact1000 : bucketExact1000 != null ? bucketExact1000 : bulkFit;
+        return stackableFixed != null ? stackableFixed : bucketExact1000 != null ? bucketExact1000 : bulkFit;
     }
 
     /** 仅已知 mB 数量时的向后兼容重载方法。 */

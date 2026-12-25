@@ -39,6 +39,24 @@ class FluidCellBootstrapTest {
     }
 
     @Test
+    void fractionalOutputStillMakesOnePartialCellWhenTheFullReserveIsUnaffordable() {
+        var feed = ItemKey.of("test:feed");
+        var liquid = ItemKey.fluid("coaltar");
+        var main = new RecipeStep("tar", RecipeStep.Kind.GT_MACHINE, MACHINE, 1, -1, 10,
+                List.of(consumed(feed, 1)), List.of(), false, liquid, 200, List.of());
+        var make = new RecipeStep("ufc", RecipeStep.Kind.CRAFTING_2X2, "vanilla:crafting_table",
+                0, -1, 1, List.of(consumed(TIN, 1)), List.of(), false, UFC, 1, List.of());
+        IRecipeSource source = k -> liquid.equals(k) ? List.of(main) : UFC.equals(k) ? List.of(make) : List.of();
+        var machine = WorldStation.gtMachine(new BlockPos3(1, 1, 1), MACHINE, "Test", 1, 1, -1);
+        var result = ProductionPlanner.plan(liquid, 200, true, Map.of(TIN, 1, feed, 1, STANDARD, 64),
+                List.of(machine), source, Map.of(), UFC, null);
+        assertTrue(result.success, result.summary);
+        assertEquals(1, craftedCells(result));
+        assertEquals(1, result.baseResourcesUsed.get(TIN));
+        assertEquals(UFC, result.stages.get(0).recipe.primaryOutput);
+    }
+
+    @Test
     void smallOrderDoesNotStockpileCells() {
         RecipeStep small = assemble(consumed(SOLDER, 144));
         assertEquals(2, craftedCells(plan(small, Map.of(TIN, 64, SOLDER, 144))));

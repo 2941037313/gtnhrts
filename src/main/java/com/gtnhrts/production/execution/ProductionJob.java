@@ -444,7 +444,10 @@ public final class ProductionJob {
         userPaused = true;
         offloadForFetchStage = -1;
         boolean retain = false;
-        if (activeStep instanceof CraftStationAction craft) {
+        if (activeStep instanceof IExecutionStep.FluidCollector collector && collector.getRun().drainSupply.pending()) {
+            retain = !unresolved;
+            if (unresolved) reviewBeforeRetry = true;
+        } else if (activeStep instanceof CraftStationAction craft) {
             CraftStationAction next = unresolved ? null : craft.resumeAfterPause();
             // An outstanding grid transfer is tied to this window. Only a voluntary pause
             // may continue that same action; a rejected click must never be replayed.
@@ -509,6 +512,7 @@ public final class ProductionJob {
         // 将所有运行中机器的 lastVisitTick 回拨至少 80 tick，使刚解除熔炉挂起的机器立即满足访问冷却门槛并前往验货收取
         long nudgeVisitTick = Math.max(0L, jobTick - 80L);
         for (ActiveMachineRun r : runningStages.values()) {
+            if (r != null && r.drainSupply.pending()) r.drainSupply.resume();
             if (r != null && r.usesMachineIo()) r.machineIo().resume();
             if (r != null && r.lastVisitTick > nudgeVisitTick) {
                 r.lastVisitTick = nudgeVisitTick;
@@ -781,6 +785,13 @@ public final class ProductionJob {
                         false, reservations.playerReservationsExcluding(index));
                 startStep(action, index, false, true, pending.assignedStation.pos);
                 return;
+            }
+            // 先处理已观察到的排液缺口，不能让缺空瓶的工序因不可收货而永远排不到补给。
+            for (ActiveMachineRun pending : runningStages.values()) {
+                if (pending.drainSupply.pending()) {
+                    continueDrainSupply(mc, pending);
+                    return;
+                }
             }
             if (stepToResume != null) {
                 SuspendedStep pending = stepToResume;
@@ -1222,12 +1233,31 @@ public final class ProductionJob {
         int idx = activeStepStageIdx;
         boolean wasLoad = activeStepIsLoad;
         boolean wasCollect = activeStepIsCollect;
+        if (finished instanceof StorageFetchAction fetched) {
+            var owner = runningStages.get(fetched.getRequestingStage());
+            if ((fetched == recoveryFetch || owner != null && owner.drainSupply.pending())
+                    && (fetched.hasPendingTransfer() || mc.thePlayer.inventory.getItemStack() != null))
+                throw new com.gtnhrts.production.execution.gui.ClickReceipts.Hold("补给空容器的取物回执尚未确认");
+        }
         updateRecyclableCells(mc, idx);
+        if (finished instanceof IExecutionStep.FluidCollector collector && collector.getRun().drainSupply.pending()
+                && (pendingTransfer(finished) || mc.thePlayer.inventory.getItemStack() != null
+                    || HeadlessContainerHelper.isServerContainerOpen(mc)))
+            throw new com.gtnhrts.production.execution.gui.ClickReceipts.Hold("离开机器补给前窗口或持物尚未核对");
 
         activeStep = null;
         activeStepStageIdx = -1;
         activeStepIsLoad = false;
         activeStepIsCollect = false;
+
+        if (finished instanceof IExecutionStep.FluidCollector collector && collector.getRun().drainSupply.pending()) {
+            var blocked = collector.getRun();
+
+            // 短工序的 FULL 模式原先不登记在途记录。此处保留同一运行实例和全部端口，不能换机重投。
+            runningStages.put(idx, blocked);
+            blocked.lastVisitTick = jobTick;
+            return;
+        }
 
         if (finished == recoveryFetch && recoveryFetch != null) {
             currentSweepVisitedChests.clear();
@@ -1277,6 +1307,13 @@ public final class ProductionJob {
             }
             // 多箱连扫：在横跨基地跑向机器房之前，立即串联顺路打开附近（<= 14m 或零走位虚拟存储）
             // 存有剩余必取缺口或后续工序输入/工具/通用流体单元（UFC）的可读箱子与抽屉。
+            var owner = runningStages.get(fetchDone.getRequestingStage());
+            if (owner != null && owner.drainSupply.pending()) {
+                owner.drainSupply.fetched(fetchDone);
+                currentSweepVisitedChests.clear();
+                currentSweepStops = 0;
+                return;
+            }
             StorageFetchAction chainedSweep = stepToResume != null || fetchDone.stoppedByInventorySpace()
                     ? null : tryCreateChainedSweepFetch(mc);
             if (chainedSweep != null) {
@@ -1731,6 +1768,57 @@ public final class ProductionJob {
             }
         }
         return bestPos;
+    }
+
+    private void continueDrainSupply(Minecraft mc, ActiveMachineRun run) {
+        DrainResupply supply = run.drainSupply;
+        int index = run.stage.stageIndex;
+        if (mc.thePlayer.inventory.getItemStack() != null || HeadlessContainerHelper.isServerContainerOpen(mc))
+            throw new com.gtnhrts.production.execution.gui.ClickReceipts.Hold("补取排液容器前请核对上一笔操作和光标物品");
+        if (supply.recheck() || (!supply.stalled()
+                && supply.hasCompatible(mc, reservations.playerReservationsForStage(run.stage)))) {
+            boolean beforeLoad = supply.previous();
+            supply.returning();
+            run.waitingForCellsVisits = 0;
+            run.outputBlockedByInventory = false;
+            if (beforeLoad) {
+                startDirectMachineLoad(run, true, null);
+            } else {
+                var protectedItems = reservations.playerReservationsExcluding(index);
+                IExecutionStep action = run.isMultiblock()
+                        ? new MultiblockProcessAction(run, MultiblockProcessAction.Mode.COLLECT_OR_TOPUP, protectedItems)
+                        : new MachineProcessAction(run, MachineProcessAction.Mode.COLLECT_OR_TOPUP, false, protectedItems);
+                startStep(action, index, false, true, supply.port());
+            }
+            return;
+        }
+        if (!supply.stalled()) {
+            if (ProductionInventory.freeSlots(mc) == 0) {
+                offloadForFetchStage = index;
+                continueOffloadForFetch(mc);
+                return;
+            }
+            StorageFetchAction fetch = supply.fetch(mc, reservations.reservedSolidItems());
+            if (fetch != null) {
+                com.gtnhrts.FailureLog.event("补取空容器 @" + fetch.getChestPos() + " -> " + supply.port());
+                startStep(fetch.forStage(index), -1, false, false, fetch.getChestPos());
+                return;
+            }
+            // 本次仅尝试把可回收的、非订单用液送回储罐，不为腾空瓶追加销毁动作。
+            if (supply.mayRecycle() && RtsConfig.recycleFluidCells) {
+                var feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
+                if (tryRecycleCells(mc, feet, true)) return;
+                if (RtsConfig.recoverStoredCells && RtsConfig.returnFluidToTanks
+                        && ProductionInventory.freeSlots(mc) >= 2 && tryStoredPartialCell(mc, feet)) return;
+            }
+        }
+        String reason = supply.message();
+        stopReport = TaskReport.problem(TaskReport.State.HELD, JobReports.target(plan),
+                TaskReport.stage(run.stage, plan.stages.size(), run.assignedStation), reason,
+                RtsI18n.zhEn("补足容器后继续，回原机核对余量", "Supply containers to resume at the original machine."));
+        com.gtnhrts.FailureLog.record(mc, "等待排液容器", diagnosticContext(), reason);
+        pauseByUser(mc);
+        TaskManager.sendChat(EnumChatFormatting.YELLOW + reason);
     }
 
     private void executeReadyCollect(Minecraft mc, ActiveMachineRun readyToCollect) {
@@ -3479,7 +3567,7 @@ public final class ProductionJob {
                 usableCells = cached;
                 // Permit one idle probe for direct/adjacent output. After a confirmed shortage,
                 // wait for supplies instead of reopening the same full tank.
-                if (usableCells == 0 && run.waitingForCellsVisits > 0 && !run.outputBlockedByInventory) continue;
+                if (usableCells == 0 && run.waitingForCellsVisits > 0 && !run.outputBlockedByInventory && !forceUnblockIdle) continue;
                 if (!CollectEligibilityPolicy.canVisitForCollect(needsTopUp, false, true, remPrimaryFluidMb,
                         usableCells, 0, false, ufcPending, forceUnblockIdle)) continue;
             }

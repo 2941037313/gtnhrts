@@ -43,6 +43,9 @@ final class ShortageRoutes {
     private int cursor;
     private int trials;
     private final List<Cost> routes = new ArrayList<>();
+    private RecipeTreeNode ready;
+    private RecipeSelection.OrderCost readyCost;
+    private Set<ItemKey> readyInputs;
 
     private final ReachabilityMap materials;
 
@@ -82,6 +85,10 @@ final class ShortageRoutes {
         return 0;
     }
 
+    boolean hasCompleteRoute() {
+        return ready != null;
+    }
+
     boolean hasPreferredAlternative() {
         return !pending.isEmpty() && pending.first().priority == 0;
     }
@@ -117,18 +124,30 @@ final class ShortageRoutes {
         return node;
     }
 
-    /** 已有完整的普通路线就结束预览。若上游仍需浇铸，保留这条路线并在原预算内比较其他分支。 */
-    boolean consider(RecipeTreeNode tree, double stockCost) {
-        Cost cost = new Cost(tree, stockCost, backwardSteps, primitiveFurnaces, unstockedRemelt, materials);
-        routes.add(cost);
-        return !tree.missing && !cost.usesSmeltery;
+    /** 单步普通现货不再展开。多步路线在原有预算内继续比较，避免预览先把绕路钉死。 */
+    boolean consider(RecipeTreeNode tree, ShortageInventory inventory) {
+        Cost cost = new Cost(tree, inventory.stockCost(), backwardSteps, primitiveFurnaces, unstockedRemelt, materials);
+        if (tree.missing) {
+            routes.add(cost);
+            return false;
+        }
+        // 已有完整试算时按执行规划的准则比较，不能为省一件原料绕开现成的组件。
+        var complete = new RecipeSelection.OrderCost(cost.materials, cost.work, primitiveFurnaces > 0
+                || backwardSteps > 0 || unstockedRemelt || cost.chanceSteps > 0);
+        if (ready == null || complete.improvesRoute(readyCost, inventory.stockInputs(), readyInputs)) {
+            ready = tree;
+            readyCost = complete;
+            readyInputs = inventory.stockInputs();
+        }
+        return !cost.work.usesSmeltery && !cost.work.usesSingleUse && cost.work.steps == 1;
     }
 
     /** 缺料树生成后只验证排名靠前的几条，不能让大量变体拖住预览。 */
     RecipeTreeNode best(Predicate<RecipeTreeNode> canReproduce) {
+        if (ready != null) return ready;
         routes.sort(Cost.ORDER);
         Cost first = routes.get(0);
-        if (first.tree.recipe == null || !first.tree.missing || first.unverified > 0
+        if (first.tree.recipe == null || first.unverified > 0
                 || first.unavailablePin || !first.missingStations.isEmpty()) return first.tree;
         int checked = 0;
         for (Cost candidate : routes) {
@@ -143,8 +162,7 @@ final class ShortageRoutes {
     private static final class Cost {
         // 看完一条路线后才比较实际缺口。数值相同则保留原有的任务提示和材质偏好顺序。
         static final Comparator<Cost> ORDER = Comparator
-                .comparingInt((Cost cost) -> cost.tree.missing ? 1 : 0)
-                .thenComparingInt(cost -> cost.unverified)
+                .comparingInt((Cost cost) -> cost.unverified)
                 .thenComparing(cost -> cost.unavailablePin)
                 // 比较整条路线时也保留缺料诊断的回熔降级。现货和手选路线不受影响。
                 .thenComparing(cost -> cost.unstockedRemelt)
@@ -152,7 +170,8 @@ final class ShortageRoutes {
                 .thenComparingInt(cost -> cost.missingStations.size())
                 .thenComparingInt(cost -> cost.missingTier)
                 .thenComparingInt(cost -> cost.untracedInputs)
-                .thenComparing(cost -> cost.usesSmeltery)
+                .thenComparing(cost -> cost.work.usesSingleUse)
+                .thenComparing(cost -> cost.work.usesSmeltery)
                 .thenComparingInt(cost -> cost.primitiveFurnaces)
                 .thenComparingInt(cost -> cost.backwardSteps)
                 .thenComparingInt(cost -> cost.uncommonInputs)
@@ -160,10 +179,11 @@ final class ShortageRoutes {
                 .thenComparingDouble(cost -> cost.missingUnits)
                 .thenComparingInt(cost -> cost.missingKinds)
                 .thenComparingDouble(cost -> cost.materials)
+                .thenComparingInt(cost -> cost.work.washes)
+                .thenComparingInt(cost -> cost.work.changes)
+                .thenComparingInt(cost -> cost.work.steps)
                 .thenComparingDouble(cost -> cost.perOutput)
-                .thenComparingInt(cost -> cost.cauldronWashes)
-                .thenComparingLong(cost -> cost.ticks)
-                .thenComparingInt(cost -> cost.steps);
+                .thenComparingLong(cost -> cost.work.ticks);
 
         final RecipeTreeNode tree;
         final Set<String> missingStations = new HashSet<>();
@@ -175,16 +195,14 @@ final class ShortageRoutes {
         boolean unknownOrigin;
         int missingTier;
         int untracedInputs;
-        boolean usesSmeltery;
+        final RecipeSelection.RouteWork work = new RecipeSelection.RouteWork();
         int uncommonInputs;
         int chanceSteps;
         double missingUnits;
         int missingKinds;
         double materials;
         double perOutput;
-        int cauldronWashes;
-        long ticks;
-        int steps;
+
 
         Cost(RecipeTreeNode tree, double stockCost, int backwardSteps, int primitiveFurnaces,
              boolean unstockedRemelt, ReachabilityMap sources) {
@@ -227,12 +245,9 @@ final class ShortageRoutes {
                 missingTier = Math.max(missingTier, step.minTier);
             }
             if (step.outputChance < 10000) chanceSteps++;
-            usesSmeltery |= step.isTinkersSmelteryRecipe();
-            if (step.kind == RecipeStep.Kind.CAULDRON_WASH) cauldronWashes++;
-            steps++;
             perOutput += step.consumedInputsPerOutput();
-            ticks += StageMetrics.durationTicks(step, node.station, node.batches);
             for (RecipeTreeNode child : node.children) accumulate(child);
+            work.add(step, node.station, node.batches);
         }
     }
 }

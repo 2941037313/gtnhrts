@@ -92,6 +92,7 @@ public final class ActiveMachineRun {
                 * Math.max(0, perBatch));
     }
     public boolean outputBlockedByInventory;
+    public final DrainResupply drainSupply = new DrainResupply();
     /** 拔模后输出槽已稳定清空，可以把本台固化器交还调度器。 */
     public boolean solidifierSettled;
     public final long loadedAtTick;
@@ -441,7 +442,7 @@ public final class ActiveMachineRun {
     }
 
     public boolean canReleaseStation() {
-        if (!isComplete() || interruptedTransfer != null || outputDrainReceipt != null) return false;
+        if (!isComplete() || drainSupply.pending() || interruptedTransfer != null || outputDrainReceipt != null) return false;
         if (boundLine == null && isMultiblock()) {
             return !outputBlockedByInventory && catalystsLoaded.isEmpty() && pendingOutputBuses().isEmpty();
         }

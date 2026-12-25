@@ -23,7 +23,12 @@ final class ShortageInventory {
     private final Map<ItemKey, Integer> remainingUses = new LinkedHashMap<>();
     private final Set<ItemKey> tools = new LinkedHashSet<>();
     private final Map<ItemKey, Integer> planned = new LinkedHashMap<>();
+    private final Set<ItemKey> stockInputs = new LinkedHashSet<>();
     private double stockCost;
+
+    Set<ItemKey> stockInputs() {
+        return stockInputs;
+    }
 
     double stockCost() {
         return stockCost;
@@ -116,7 +121,10 @@ final class ShortageInventory {
 
     private int withdraw(ItemKey key, int count, BlockPos3 smeltery, boolean tool, Set<ItemKey> ancestors) {
         int carried = key.isSmelteryFluid() ? withdrawMelt(key, count, smeltery) : debit(planned, key, count);
-        if (!tool) stockCost += RecipeStep.materialUnits(key, count - carried);
+        if (!tool && count > carried) {
+            stockCost += RecipeStep.materialUnits(key, count - carried);
+            stockInputs.add(key);
+        }
         int previous = available.getOrDefault(key, 0);
         available.put(key, previous - count);
         FluidContainerStockMirrorPolicy.applyMirroredConsumption(available, mirrored, key, previous, count, ancestors);

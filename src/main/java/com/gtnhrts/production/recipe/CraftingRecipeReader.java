@@ -764,8 +764,8 @@ final class CraftingRecipeReader {
             if (alts.isEmpty()) return null;
             if (anyTool) {
                 alts.sort((a, b) -> {
-                    int pa = a.registryId.contains("metatool") ? 0 : (a.displayName.toLowerCase(Locale.ROOT).contains("single use") ? 2 : 1);
-                    int pb = b.registryId.contains("metatool") ? 0 : (b.displayName.toLowerCase(Locale.ROOT).contains("single use") ? 2 : 1);
+                    int pa = a.registryId.contains("metatool") ? 0 : SingleUseTools.isSingleUse(a) ? 2 : 1;
+                    int pb = b.registryId.contains("metatool") ? 0 : SingleUseTools.isSingleUse(b) ? 2 : 1;
                     return Integer.compare(pa, pb);
                 });
                 return IngredientSpec.tool(alts, alts.get(0).displayName);

@@ -3,6 +3,7 @@ package com.gtnhrts.production.recipe;
 import com.gtnhrts.production.recipe.ProductionPlanner.ChancedRecipePriorityPolicy;
 import com.gtnhrts.production.recipe.ProductionPlanner.RodPriorityPolicy;
 import com.gtnhrts.production.recipe.RecipeSearch.RawStage;
+import com.gtnhrts.world.BlockPos3;
 import com.gtnhrts.world.WorldStation;
 
 import java.util.ArrayList;
@@ -16,48 +17,81 @@ import java.util.Set;
 final class RecipeSelection {
     private RecipeSelection() {}
 
-    /** 单步排序、右键菜单和整链回溯共用同一套规则。匠魂的配方耗时不含等炉温和逐次浇铸的时间。 */
+    /** 按投产顺序统计实际工序。连续使用同一个背包或同一台机器不需要转场。 */
+    static final class RouteWork {
+        int changes;
+        int steps;
+        int washes;
+        long ticks;
+        boolean usesSmeltery;
+        boolean usesSingleUse;
+        private BlockPos3 previous;
+
+        void add(RecipeStep recipe, WorldStation station, int batches) {
+            BlockPos3 location = station == null ? null : station.pos;
+            if (steps > 0 && !java.util.Objects.equals(previous, location)) changes++;
+            previous = location;
+            steps++;
+            if (recipe.kind == RecipeStep.Kind.CAULDRON_WASH) washes++;
+            usesSmeltery |= recipe.isTinkersSmelteryRecipe();
+            usesSingleUse |= recipe.usesDisposableTool();
+            ticks += WorldStation.estimateDurationTicksOn(station, recipe, batches);
+        }
+    }
+
+    /** 实算只对初始库存计价。木浆、压缩板等内部产物不按一份原料重复收费。 */
     static final class OrderCost implements Comparable<OrderCost> {
         final boolean usesSmeltery;
-        final double material;
-        final int washStages;
-        final long ticks;
+        final boolean usesSingleUse;
+        private final double material;
+        private final RouteWork work;
+        private final boolean fallback;
 
-        private OrderCost(boolean usesSmeltery, double material, int washStages, long ticks) {
-            this.usesSmeltery = usesSmeltery;
+        OrderCost(double material, RouteWork work, boolean fallback) {
             this.material = material;
-            this.washStages = washStages;
-            this.ticks = ticks;
+            this.work = work;
+            this.usesSmeltery = work.usesSmeltery;
+            this.usesSingleUse = work.usesSingleUse;
+            this.fallback = fallback;
         }
 
         static OrderCost estimate(CandidateOption option) {
-            RecipeStep step = option.recipe;
+            var step = option.recipe;
             int runs = ChancedRecipePriorityPolicy.computeInitialChancedBatches(option.batches, step.outputChance);
-            return new OrderCost(step.isTinkersSmelteryRecipe(), step.materialCostPerBatch() * runs,
-                    step.kind == RecipeStep.Kind.CAULDRON_WASH ? 1 : 0,
-                    WorldStation.estimateDurationTicksOn(option.station, step, runs));
+            var work = new RouteWork();
+            work.add(step, option.station, runs);
+            return new OrderCost(step.materialCostPerBatch() * runs, work, option.fallback());
         }
 
         static OrderCost forChain(double material, List<RawStage> stages) {
-            boolean usesSmeltery = false;
-            int washes = 0;
-            long ticks = 0;
+            var work = new RouteWork();
+            boolean fallback = false;
             for (RawStage stage : stages) {
-                usesSmeltery |= stage.recipe.isTinkersSmelteryRecipe();
-                if (stage.recipe.kind == RecipeStep.Kind.CAULDRON_WASH) washes++;
-                ticks += WorldStation.estimateDurationTicksOn(stage.station, stage.recipe, stage.batches);
+                work.add(stage.recipe, stage.station, stage.batches);
+                fallback |= stage.fallback;
             }
-            return new OrderCost(usesSmeltery, material, washes, ticks);
+            return new OrderCost(material, work, fallback);
+        }
+
+        /** 换一种库存去加工已经有的组件，并不能靠原料件数较少证明更省。
+         * 只有耗用相同来源的材料时，额外加工才可直接用产率与已有路线比较。 */
+        boolean improvesRoute(OrderCost incumbent, Set<ItemKey> inputs, Set<ItemKey> previousInputs) {
+            if (usesSingleUse == incumbent.usesSingleUse && usesSmeltery == incumbent.usesSmeltery
+                    && fallback == incumbent.fallback && work.steps > incumbent.work.steps
+                    && !previousInputs.containsAll(inputs)) return false;
+            return compareTo(incumbent) < 0;
         }
 
         @Override
         public int compareTo(OrderCost other) {
-            int cmp = Boolean.compare(usesSmeltery, other.usesSmeltery);
+            int cmp = Boolean.compare(usesSingleUse, other.usesSingleUse);
+            if (cmp == 0) cmp = Boolean.compare(usesSmeltery, other.usesSmeltery);
+            if (cmp == 0) cmp = Boolean.compare(fallback, other.fallback);
             if (cmp == 0) cmp = Double.compare(material, other.material);
-            // 炼药锅由执行器另行补水，配方输入未计水。只在已知耗材相同时比较补水工序，
-            // 不把一次整组洗矿误算成每份矿粉都要一桶水。
-            if (cmp == 0) cmp = Integer.compare(washStages, other.washStages);
-            if (cmp == 0) cmp = Long.compare(ticks, other.ticks);
+            if (cmp == 0) cmp = Integer.compare(work.washes, other.work.washes);
+            if (cmp == 0) cmp = Integer.compare(work.changes, other.work.changes);
+            if (cmp == 0) cmp = Integer.compare(work.steps, other.work.steps);
+            if (cmp == 0) cmp = Long.compare(work.ticks, other.work.ticks);
             return cmp;
         }
     }
@@ -77,6 +111,7 @@ final class RecipeSelection {
         boolean needsFluidPreparation;
         OrderCost cost;
         boolean readyFromStock;
+        final boolean usesSingleUse;
         boolean untracedInput;
         int materialDepth;
         boolean primitiveFallback;
@@ -86,8 +121,14 @@ final class RecipeSelection {
         int questScore;
         final int reachDepth;
 
+        boolean fallback() {
+            return primitiveFallback || needsFluidPreparation || unstockedRemelt || recipe.isRecycle
+                    || recipe.outputChance < 10000;
+        }
+
         CandidateOption(RecipeStep recipe, WorldStation station, int batches, int reachDepth) {
             this.recipe = recipe;
+            this.usesSingleUse = recipe.usesDisposableTool();
             this.station = station;
             this.batches = batches;
             this.reachDepth = reachDepth;
@@ -107,6 +148,25 @@ final class RecipeSelection {
         if (cmp != 0) return cmp;
         // 只在同一来源仍无法区分时读取配方自身缓存的内容签名。
         return a.successfulRouteSignature().compareTo(b.successfulRouteSignature());
+    }
+
+    /** 仅在已有完整结果后跳过严格不划算的备选。同机、同产物、每种固定原料都不少且耗时不短。
+     * 含返还物、可变材料、概率、不同电路时不能这样推断。 */
+    static boolean redundantAfterSuccess(CandidateOption chosen, CandidateOption next) {
+        RecipeStep a = chosen.recipe, b = next.recipe;
+        if (a.kind != b.kind || chosen.station != next.station || !a.machineId.equals(b.machineId)
+                || a.requiredCircuit != b.requiredCircuit || a.durationTicks > b.durationTicks
+                || a.primaryOutputCount != b.primaryOutputCount || !a.primaryOutput.equals(b.primaryOutput)
+                || a.inputs.size() != b.inputs.size() || !a.extraOutputs.isEmpty() || !b.extraOutputs.isEmpty()
+                || a.outputChance != 10000 || b.outputChance != 10000 || chosen.fallback()) return false;
+        for (int i = 0; i < a.inputs.size(); i++) {
+            IngredientSpec left = a.inputs.get(i), right = b.inputs.get(i);
+            if (left.nonConsumed || right.nonConsumed || left.isProgrammedCircuit || right.isProgrammedCircuit
+                    || left.consumptionChance != 10000 || right.consumptionChance != 10000
+                    || left.hasMaterialChoice() || !left.alternatives.equals(right.alternatives)
+                    || left.count > right.count) return false;
+        }
+        return true;
     }
 
     /** 两种炉都能接单才调整顺序。单炉、缺炉温或缺仓室的候选仍按原规则处理。 */

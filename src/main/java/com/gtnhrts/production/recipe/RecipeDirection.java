@@ -38,10 +38,11 @@ final class RecipeDirection {
         for (int i = 0; i < recipes.size(); i++) {
             RecipeStep original = recipes.get(i);
             RecipeStep step = productionRecipe(original);
-            if (step == null || step != original) {
-                if (kept == null) kept = new ArrayList<>(recipes.subList(0, i));
-            }
-            if (kept != null && step != null) kept.add(step);
+            List<RecipeStep> variants = step == null ? null : SingleUseTools.split(step);
+            if (kept == null && (step == null || step != original || variants != null))
+                kept = new ArrayList<>(recipes.subList(0, i));
+            if (variants != null) kept.addAll(variants);
+            else if (kept != null && step != null) kept.add(step);
         }
         return kept == null ? recipes : kept;
     }

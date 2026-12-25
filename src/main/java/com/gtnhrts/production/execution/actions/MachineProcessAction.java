@@ -20,6 +20,7 @@ import com.cleanroommc.modularui.value.sync.FluidSlotSyncHandler;
 import com.gtnhrts.GtnhRtsMod;
 import com.gtnhrts.RtsConfig;
 import com.gtnhrts.production.execution.ActiveMachineRun;
+import com.gtnhrts.production.execution.DrainResupply;
 import com.gtnhrts.production.execution.actions.MachineTransfer.Kind;
 import com.gtnhrts.production.execution.gui.ClickReceipts;
 import com.gtnhrts.production.execution.gui.ContainerSlotAdapter;
@@ -1142,7 +1143,8 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
                                         return Status.RUNNING;
                                     }
                                 }
-                                if (FluidGuiHelper.countFreePlayerSlots(slots) == 0) oldOutputs.needsSpace = true;
+                                if (emptyCell == null && drainZeroAttempts == 0 && conflictingOut.canDrainSlot())
+                                    return requestDrainSupplies(curOut, true, differentFluid ? 0 : expectedTankFluidMb);
                                 failureReason = "旧产液尚未收取 @" + station.pos + "，请检查可用容器和输出槽 "
                                         + curOut.amount + " L " + curOut.getFluid().getName();
                                 return Status.FAILED;
@@ -1579,12 +1581,8 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
                             idleGraceTicks = 0;
                             return Status.RUNNING;
                         } else {
-                            if (stage.recipe.primaryOutput.isFluid() && creosote.amount < 1000
-                                    && !isRailcraftCokeOvenCooking(te) && !run.hasRemainingInputsToLoad()
-                                    && run.waitingForCellsVisits >= 2) {
-                                failureReason = "焦炉剩余 " + creosote.amount + " mB，需可部分装液的空容器（如通用流体单元）";
-                                return Status.FAILED;
-                            }
+                            if (stage.recipe.primaryOutput.isFluid() && !run.isComplete())
+                                return requestDrainSupplies(creosote, false, stage.expectedOutputCount - run.collectedOutput);
                             sawOutputFluidWaitingForCells = true;
                             run.waitingOutputFluidName = "creosote";
                         }
@@ -1625,6 +1623,14 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
                                 idleGraceTicks = 0;
                                 return Status.RUNNING;
                             } else if (!waitForBatch) {
+                                if (!cokeBucketStage && station.type == StationType.GT_SINGLEBLOCK
+                                        && emptyCell == null && outTank.canDrainSlot() && curOut.getFluid() != null
+                                        && !DrainResupply.waitForFullCell(curOut.amount, remaining, isStationWorking(te),
+                                            outTank.getFluidTank() == null ? 0 : outTank.getFluidTank().getCapacity())) {
+                                    boolean target = wantOutFluid != null
+                                            && wantOutFluid.equalsIgnoreCase(curOut.getFluid().getName());
+                                    return requestDrainSupplies(curOut, false, target ? remaining : 0);
+                                }
                                 // 机器输出流体槽内已产出目标或副产物流体，当前在等待空通用流体单元/空单元或背包腾出槽位！
                                 sawOutputFluidWaitingForCells = true;
                                 run.waitingOutputFluidName = curOut.getFluid() != null
@@ -1954,7 +1960,8 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
                         return Status.FAILED;
                     }
                     var fit = FluidGuiHelper.findDrainContainer(slots, input.getValue(), buildLiveReservedSolidItems(), input, true);
-                    if (fit == null || !beginFluidDrainClick(mc, open, fit, input, input.getValue(), current)) {
+                    if (fit == null) return requestDrainSupplies(input.getValue(), false, 0);
+                    if (!beginFluidDrainClick(mc, open, fit, input, input.getValue(), current)) {
                         if (ProductionInventory.freeSlots(mc) == 0) return closeForOffload();
                         failureReason = "缺少可回收余液的空容器 " + run.borrowedFluid + " " + current + " L @" + station.pos;
                         return Status.FAILED;
@@ -2172,6 +2179,14 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
         triedTopUpThisVisit = false;
     }
 
+
+    private Status requestDrainSupplies(FluidStack liquid, boolean previous, int plannedMb) {
+        if (hasPendingTransfer() || !clicker.isIdle()) throw unresolved("排液尚未确认，不能离开机器补取容器");
+        run.drainSupply.request(station.pos, liquid, previous, plannedMb);
+        phase = Phase.CLOSING;
+        return Status.RUNNING;
+    }
+
     private Status closeForOffload() {
         run.outputBlockedByInventory = true;
         GtnhRtsMod.LOG.info("[MachineProcess] Inventory full at {} ({}/{}) -> closing to offload",
@@ -2377,6 +2392,7 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
                 if (move.kind == Kind.OVEN_FILLED) {
                     FluidStack held = ItemKeyAdapter.getContainedFluid(move.sample);
                     if (held != null && held.getFluid() != null && held.amount > 0) {
+                        run.drainSupply.resetAttempts();
                         rememberDrained(held.getFluid().getName(),
                                 (int) Math.min(Integer.MAX_VALUE, (long) amount * held.amount));
                     }
@@ -2542,6 +2558,7 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
             loadedAnythingThisVisit = true;
         } else {
             drainZeroAttempts = 0;
+            run.drainSupply.resetAttempts();
             drainedAnyFluidThisVisit = true;
             run.waitingForCellsVisits = 0;
             if (checkingPreviousDrain) {
@@ -3054,6 +3071,7 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
                 live.merge(k, v, Integer::sum);
             }
         }
+        for (ItemKey catalyst : run.catalystsToLoad) live.merge(catalyst, 1, Integer::sum);
         return live;
     }
 

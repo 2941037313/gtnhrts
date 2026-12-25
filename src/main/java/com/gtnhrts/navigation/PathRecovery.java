@@ -16,6 +16,17 @@ final class PathRecovery {
     private final List<BlockedStep> blocked = new ArrayList<>();
     private BlockPos3 lastFailurePosition;
     private int failures;
+    private BlockPos3 searchOrigin;
+    private int repeatedSearches;
+
+    /** 飞行和地面识别来回切换也可能触发重算。仅在真正离开附近区域后重新计数。 */
+    boolean repeatedSearch(BlockPos3 feet) {
+        if (searchOrigin == null || searchOrigin.distSq(feet) >= 9) {
+            searchOrigin = feet;
+            repeatedSearches = 0;
+        }
+        return ++repeatedSearches > 6;
+    }
 
     private record BlockedStep(long from, long to, double cost, long expires) {}
 
@@ -23,6 +34,8 @@ final class PathRecovery {
         failures = 0;
         lastFailurePosition = null;
         blocked.clear();
+        searchOrigin = null;
+        repeatedSearches = 0;
     }
 
     void reachedWaypoint(BlockPos3 feet) {

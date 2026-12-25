@@ -15,7 +15,7 @@ public interface IRecipeSource {
 
     /** 自动规划、缺料诊断和补料重放共用同一个候选范围。 */
     default List<RecipeStep> enabledProductionRecipes(ItemKey item) {
-        return RecipeDirection.productionRecipes(disabledRecipes().enabled(findRecipesProducing(item)));
+        return disabledRecipes().enabled(RecipeDirection.productionRecipes(findRecipesProducing(item)));
     }
 
     /** 仅在没有可用候选时查询，避免把只能拆解得到的中间件误报成原料。 */

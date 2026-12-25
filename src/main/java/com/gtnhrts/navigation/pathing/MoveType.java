@@ -60,6 +60,11 @@ public enum MoveType {
 
     public void evaluate(IWorldView world, int x, int y, int z, MoveResult out) {
         out.reset();
+        // 悬停中走下台阶或跳崖不会自然掉到路径预计的楼层，执行器就会在下层目标上方绕圈。
+        // 飞行路线改用逐格升降。需要挖穿楼板时仍允许原有的垂直开挖。
+        if (dy != 0 && world.canFlyOrJetpack() && this != FLIGHT_UP && this != FLIGHT_DOWN
+                && this != ELEVATOR_UP && this != ELEVATOR_DOWN
+                && !(this == DOWNWARD && world.allowBreak() && !world.canWalkThrough(x, y - 1, z))) return;
         switch (this) {
             case TRAVERSE_NORTH:
             case TRAVERSE_SOUTH:

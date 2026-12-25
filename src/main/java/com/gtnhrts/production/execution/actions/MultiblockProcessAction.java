@@ -17,6 +17,7 @@ import com.gtnhrts.GtnhRtsMod;
 import com.gtnhrts.RtsConfig;
 import com.gtnhrts.client.RtsI18n;
 import com.gtnhrts.production.execution.ActiveMachineRun;
+import com.gtnhrts.production.execution.DrainResupply;
 import com.gtnhrts.production.execution.gui.ContainerSlotAdapter;
 import com.gtnhrts.production.execution.gui.FluidGuiHelper;
 import com.gtnhrts.production.execution.gui.GtCircuitHelper;
@@ -1610,11 +1611,11 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
                             return Status.RUNNING;
                         } else if (MultiblockTopUpCollectPolicy.shouldFlagWaitingForEmptyCellsOnOutputHatch(
                                 run.isComplete(), isTargetFluid, byproductUnblockPass)) {
-                            if (FluidGuiHelper.countFreePlayerSlots(slots) == 0) {
-                                run.outputBlockedByInventory = true;
-                                closeAndThen(Phase.WAIT_PROCESSING);
-                                return Status.RUNNING;
-                            }
+                            int expected = targetFluidName != null && isTargetFluid
+                                    ? Math.max(0, stage.expectedOutputCount - run.collectedOutput) : 0;
+                            if (!DrainResupply.waitForFullCell(curTankMb, expected, run.isWorkingInWorld(mc),
+                                    tank.getFluidTank() == null ? 0 : tank.getFluidTank().getCapacity()))
+                                return requestDrainSupplies(curOut, false, expected);
                             // 仅当当前工序尚未收齐主产物时，才在缺少空单元时记录待排流体名以触发回收或补做空单元；已完工阶段顺手清理尾液无空单元时直接放行完结（FIX-047）
                             sawOutputFluidWaitingForCells = true;
                             run.waitingOutputFluidName = (curOut.getFluid() != null && curOut.getFluid().getName() != null)
@@ -1761,6 +1762,13 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
         return Status.RUNNING;
     }
 
+    private Status requestDrainSupplies(FluidStack fluid, boolean previous, int plannedMb) {
+        if (hasPendingTransfer() || !clicker.isIdle()) throw hold("正在核对排液，暂不能离开输出仓");
+        run.drainSupply.request(activeHatchPos, fluid, previous, plannedMb);
+        closeAndThen(Phase.DONE_OR_FAIL);
+        return Status.RUNNING;
+    }
+
     private Status checkPreviousFluid(Minecraft mc) {
         Container open = HeadlessContainerHelper.getOpenServerContainer(mc);
         var owner = portOwner(activeHatchPos);
@@ -1806,13 +1814,14 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
                     || owner.outputHatches.size() > 1 || handlers.size() > 1)) continue;
             if (!target && extraMb > 0 && !sharedPort(Port.OUTPUT_HATCH) && tank.getFluidTank() != null
                     && fluid.amount + extraMb <= tank.getFluidTank().getCapacity()) continue;
+            if (sharedPort(Port.OUTPUT_HATCH))
+                return invalidPort("共用输出仓有旧液，请核对归属并手动收取 " + name);
             TileEntity tile = mc.theWorld.getTileEntity(activeHatchPos.x, activeHatchPos.y, activeHatchPos.z);
             var slots = ContainerSlotAdapter.inspect(open, owner, tile);
             var fit = FluidGuiHelper.findDrainContainer(slots, fluid, buildLiveReservedSolidItems(), tank, true);
             if (fit == null) {
-                adjacentOutput.oldOutputs.needsSpace = FluidGuiHelper.countFreePlayerSlots(slots) == 0;
-                failureReason = "收取原有产液需要可用容器 @" + activeHatchPos + "，剩余 " + fluid.amount + " L " + name;
-                return Status.FAILED;
+                return requestDrainSupplies(fluid, true, target ? stage.expectedOutputCount
+                        : (int) Math.min(Integer.MAX_VALUE, extraMb));
             }
             if (!com.gtnhrts.production.execution.HotItemSafetyHelper.isPlayerProtectedAgainst(mc.thePlayer, fit.filled())) {
                 failureReason = "收取原有产液需要防热或防寒装备 @" + activeHatchPos;
@@ -2355,6 +2364,7 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
                 }
                 run.waitingForCellsVisits = 0;
             }
+            run.drainSupply.resetAttempts();
             if (phase == Phase.CHECK_OLD_FLUID) run.confirmPreviousOutput(mc);
             GtnhRtsMod.LOG.info("[Multiblock] Verified {}L {} drained at {}", amount, name, activeHatchPos);
         }

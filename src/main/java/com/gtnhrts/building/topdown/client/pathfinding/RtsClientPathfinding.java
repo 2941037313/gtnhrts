@@ -3,7 +3,11 @@ package com.gtnhrts.building.topdown.client.pathfinding;
 import com.gtnhrts.building.topdown.client.controller.ClientRtsController;
 import com.gtnhrts.RtsConfig;
 import com.gtnhrts.navigation.NavigationEngine;
-import com.gtnhrts.navigation.TakeoffInput;
+import com.gtnhrts.navigation.api.Goal;
+import com.gtnhrts.navigation.api.Goals;
+import com.gtnhrts.navigation.control.InputOverrideHandler;
+import com.gtnhrts.navigation.control.NavigationInputBridge;
+import com.gtnhrts.navigation.pathing.MobilityMath;
 import com.gtnhrts.building.topdown.client.network.RtsClientPacketGateway;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.entity.EntityPlayerSP;
@@ -21,7 +25,7 @@ import cpw.mods.fml.relauncher.Side;
 import cpw.mods.fml.relauncher.SideOnly;
 
 /**
- * 客户端自动寻路——在每次客户端更新前通过设置本地玩家速度，驱动玩家朝目标方块移动。
+ * 俯视点选移动。飞行、跨高度移动与精准降落复用通用寻路器，地面及自定义模式保留原移动策略。
  * <p>
  * 使用 {@link RtsMovementModeRegistry} 根据玩家当前姿态/状态选择合适的
  * {@link MovementModeHandler}，由其按移动模式分别处理速度计算、速度维度（2D/3D）、
@@ -48,7 +52,8 @@ public final class RtsClientPathfinding {
      * 到达判定也要求 3D 接近（不含 horizontal-only 检查）。
      */
     private static int targetYOffset = 0;
-    private static int takeoffStartTick = -1;
+    private static Goal navigationGoal;
+    private static EntityPlayerSP navigatingPlayer;
 
     /** 到达判定：水平距离平方阈值。 */
     private static final double REACH_DISTANCE_SQ = 0.1 * 0.1;
@@ -80,7 +85,7 @@ public final class RtsClientPathfinding {
      * 同时向服务端发送数据包以便服务端跟踪与清理。
      */
     public static void goTo(BlockPos target) {
-        takeoffStartTick = -1;
+        stopMovement();
         RtsClientPathfinding.target = target.toImmutable();
         targetYOffset = 0;
         setHighlightedTarget(RtsClientPathfinding.target);
@@ -99,7 +104,7 @@ public final class RtsClientPathfinding {
      * @param yOffset 方块上方的垂直偏移量（传入 1 表示降落在顶面）
      */
     public static void goToAbove(BlockPos target, int yOffset) {
-        takeoffStartTick = -1;
+        stopMovement();
         RtsClientPathfinding.target = target.toImmutable();
         targetYOffset = Math.max(1, yOffset);
         setHighlightedTarget(RtsClientPathfinding.target);
@@ -116,26 +121,19 @@ public final class RtsClientPathfinding {
 
     /** 点地移动也走原版双击跳跃，在玩家采样输入后、判断双击前写入这一拍。 */
     public static void applyTakeoffInput(EntityPlayerSP player) {
-        if (target == null || !RtsConfig.autoTakeoff || !player.capabilities.allowFlying
-                || !ClientRtsController.get().isEnabled() || NavigationEngine.get().isBusy()
-                || player.ridingEntity != null || player.isInWater() || player.isOnLadder()
-                || player.handleLavaMovement()) return;
-        if (player.capabilities.isFlying) {
-            takeoffStartTick = -2; // 本次移动已经飞起来，不再双击。
-            return;
-        }
-        if (takeoffStartTick == -1 && player.onGround && player.worldObj.getCollidingBoundingBoxes(
-                player, player.boundingBox.addCoord(0, 1.0D, 0)).isEmpty()) {
-            takeoffStartTick = player.ticksExisted;
-        }
-        if (takeoffStartTick < 0) return;
-        int elapsed = player.ticksExisted - takeoffStartTick;
-        if (elapsed <= TakeoffInput.SECOND_PRESS) {
-            player.movementInput.jump = TakeoffInput.jumpDown(elapsed, false);
-        }
+        if (player == null || player != navigatingPlayer || navigationGoal == null) return;
+        NavigationEngine nav = NavigationEngine.get();
+        if (!nav.ownsGoal(navigationGoal) || !nav.controlsFlightInput()
+                || !NavigationInputBridge.isActive() || player.movementInput == null) return;
+        // 使用通用寻路器当前这一刻的指令，避免两套起飞按键相互覆盖。
+        player.movementInput.jump = nav.input().isForced(InputOverrideHandler.Input.JUMP);
+        player.movementInput.sneak = nav.input().isForced(InputOverrideHandler.Input.SNEAK);
     }
 
     private static void stopMovement() {
+        if (navigationGoal != null && NavigationEngine.get().ownsGoal(navigationGoal)) NavigationEngine.get().cancel();
+        navigationGoal = null;
+        navigatingPlayer = null;
         target = null;
         targetYOffset = 0;
         EntityPlayerSP player = Minecraft.getMinecraft().thePlayer;
@@ -185,12 +183,28 @@ public final class RtsClientPathfinding {
 
         Minecraft mc = Minecraft.getMinecraft();
         EntityPlayerSP player = mc.thePlayer;
-        if (player == null || !ClientRtsController.get().isEnabled()) {
+        if (player == null || mc.theWorld == null || !ClientRtsController.get().isEnabled()) {
             cancel();
             return;
         }
 
-        Vec3d playerPos = new Vec3d(player.posX, player.posY, player.posZ);
+        NavigationEngine nav = NavigationEngine.get();
+        if (navigationGoal != null) {
+            if (navigatingPlayer != player) cancel();
+            else if (nav.ownsGoal(navigationGoal)) return;
+            else if (nav.getState() == NavigationEngine.State.ARRIVED && nav.getLastEndpoint() != null
+                    && navigationGoal.isInGoal(nav.getLastEndpoint())) finishArrived();
+            else cancel();
+            return;
+        }
+        // 生产、采矿等任务可能已接手移动。俯视目标不能覆盖别的任务。
+        if (nav.isBusy()) {
+            cancel();
+            return;
+        }
+
+        double feetY = player.boundingBox == null ? player.posY - player.yOffset : player.boundingBox.minY;
+        Vec3d playerPos = new Vec3d(player.posX, feetY, player.posZ);
         Vec3d targetPos = computeTargetPos();
         Vec3d toTarget = targetPos.subtract(playerPos);
         Vec3d horizontal = new Vec3d(toTarget.x, 0.0D, toTarget.z);
@@ -200,14 +214,33 @@ public final class RtsClientPathfinding {
         if (RtsConfig.automationCamera) faceTarget(player, toTarget);
 
         // ── 解析当前移动模式 ──
-        MovementParams params = resolveMode(player);
+        MovementModeHandler handler = RtsMovementModeRegistry.findActive(player);
+        if (handler == BuiltinMovementModes.FLYING || handler == BuiltinMovementModes.WALKING
+                && (nav.canUseFlightVantages(mc) || targetYOffset > 0 || targetPos.y > feetY + 0.5D)) {
+            int x = target.getX(), z = target.getZ();
+            int landingY = MobilityMath.computeFeetBlockY(targetPos.y, true);
+            var destination = TopDownDestination.resolve(target.getY(), targetPos.y, targetYOffset,
+                    InputOverrideHandler.getPlayerFeet(player).y, !player.onGround && !nav.input().walkOnly(),
+                    InputOverrideHandler.isStandableTile(mc.theWorld, x, landingY, z), RtsConfig.autoTakeoff);
+            if (destination.y() < 1 || destination.y() > 253) {
+                cancel();
+                return;
+            }
+            if (previousMode != null) previousMode.onDeactivate(player);
+            previousMode = null;
+            navigatingPlayer = player;
+            navigationGoal = new Goals.GoalBlock(x, destination.y(), z);
+            nav.setGoalAndPath(navigationGoal, false, false, true, destination.land());
+            return;
+        }
+        MovementParams params = resolveMode(player, handler, toTarget, horizontalDist);
         if (params == null) {
             cancel();
             return;
         }
 
         // ── 到达判定 ──
-        if (isArrived(player, playerPos, targetPos, params)) {
+        if (isArrived(playerPos, targetPos, params)) {
             finishArrived();
             return;
         }
@@ -223,7 +256,7 @@ public final class RtsClientPathfinding {
 
         // ── 卡住 / 碰撞处理 ──
         if (player.isCollidedHorizontally
-                && target.getY() + 1.0D > player.posY + 0.2D) {
+                && targetPos.y > feetY + 0.2D) {
             handleStuck(player, params);
         }
     }
@@ -239,12 +272,11 @@ public final class RtsClientPathfinding {
      * 这样能够正确兼容台阶（顶面 Y+0.5）、地毯（Y+0.0625）、楼梯以及无碰撞体积方块
      * （空气、火把等——会向下回退取下方方块的顶面）。
      * <p>
-     * 精准降落模式（{@code targetYOffset > 0}）：使用目标方块上方的固定偏移量
-     * （例如降落在方块顶面时为 Y+1）。
+     * 双击降落也按实际支撑面选落点。只有更大的显式偏移才指定悬停高度。
      */
     private static Vec3d computeTargetPos() {
         double y;
-        if (targetYOffset > 0) {
+        if (targetYOffset > 1) {
             y = target.getY() + targetYOffset;
         } else {
             y = getBlockSurfaceY(target);
@@ -259,7 +291,7 @@ public final class RtsClientPathfinding {
      *   <li>下半砖 → Y+0.5</li>
      *   <li>地毯 → Y+0.0625</li>
      *   <li>无碰撞体积（空气、火把等） → 下方方块的顶面</li>
-     *   <li>连续两格均无碰撞体积 → {@code pos.getY() + 0.5}（目标方块中心）</li>
+     *   <li>连续两格均无碰撞体积 → 使用目标所在格高度，不要求着陆</li>
      * </ul>
      */
     private static double getBlockSurfaceY(BlockPos pos) {
@@ -269,21 +301,10 @@ public final class RtsClientPathfinding {
         BlockState state = BlockState.fromWorld(mc.theWorld, pos);
         AxisAlignedBB collision = state.getCollisionBoundingBox(mc.theWorld, pos);
 
-        if (collision != null) {
-            return pos.getY() + collision.maxY;
-        }
-
-        // 无碰撞体积（空气、火把、告示牌等）——继续检查正下方方块
+        if (collision != null) return TopDownDestination.surface(pos.getY(), collision.maxY, Double.NaN);
         BlockPos below = pos.down();
-        BlockState belowState = BlockState.fromWorld(mc.theWorld, below);
-        AxisAlignedBB belowCollision = belowState.getCollisionBoundingBox(mc.theWorld, below);
-
-        if (belowCollision != null) {
-            return below.getY() + belowCollision.maxY;
-        }
-
-        // 连续两格均无碰撞体积——以目标方块中心作为目标点
-        return pos.getY() + 0.5;
+        AxisAlignedBB support = BlockState.fromWorld(mc.theWorld, below).getCollisionBoundingBox(mc.theWorld, below);
+        return TopDownDestination.surface(pos.getY(), Double.NaN, support == null ? Double.NaN : support.maxY);
     }
 
     /**
@@ -302,63 +323,25 @@ public final class RtsClientPathfinding {
      *
      * @return 移动参数；若未匹配到可用模式则返回 {@code null}
      */
-    private static MovementParams resolveMode(EntityPlayerSP player) {
-        MovementModeHandler currentMode = RtsMovementModeRegistry.findActive(player);
+    private static MovementParams resolveMode(EntityPlayerSP player, MovementModeHandler currentMode,
+                                               Vec3d toTarget, double horizontalDist) {
         if (currentMode == null) return null;
-
-        // 处理移动模式切换（触发激活 / 停用生命周期回调）
         if (currentMode != previousMode) {
             if (previousMode != null) previousMode.onDeactivate(player);
             currentMode.onActivate(player);
             previousMode = currentMode;
         }
-
-        Vec3d toTarget = new Vec3d(
-                target.getX() + 0.5D - player.posX,
-                target.getY() + (targetYOffset > 0 ? targetYOffset : 1.0D) - player.posY,
-                target.getZ() + 0.5D - player.posZ);
-        double horizontalDist = Math.sqrt(toTarget.x * toTarget.x + toTarget.z * toTarget.z);
         return currentMode.computeParams(player, toTarget, horizontalDist);
     }
 
-    /**
-     * 检查玩家是否已抵达目标位置。
-     * 垂直方向的判定取决于当前移动模式以及是否启用了精准降落。
-     * <p>
-     * 精准降落模式（{@code targetYOffset > 0}）：
-     * 当玩家在 XZ 和 Y 方向上均足够接近目标时，关闭飞行状态，让玩家依靠重力自然落到
-     * 方块表面。随后 Minecraft 原生碰撞处理会自动适配任意方块形状（台阶、楼梯、地毯等），
-     * 同时取消寻路并交由步行模式完成最终着陆。
-     */
-    private static boolean isArrived(EntityPlayerSP player, Vec3d playerPos,
+    private static boolean isArrived(Vec3d playerPos,
                                      Vec3d targetPos, MovementParams params) {
         double dx = playerPos.x - targetPos.x;
         double dz = playerPos.z - targetPos.z;
         double horizDistSq = dx * dx + dz * dz;
-
-        if (targetYOffset > 0) {
-            // 精准降落（Ctrl+双击）：同时要求水平与垂直距离足够接近，
-            // 随后关闭创造模式飞行，让玩家自然落在目标方块提供的
-            // 任意碰撞箱表面上。
-            if (horizDistSq < 0.25) { // 水平距离在 0.5 格以内
-                double dy = playerPos.y - targetPos.y;
-                if (Math.abs(dy) < 0.5) {
-                    // 已足够接近——启动真实着陆：
-                    // 关闭创造模式飞行，使重力将玩家自然拉落至方块表面
-                    // （原生兼容台阶/楼梯/地毯等碰撞形状）。
-                    if (player.capabilities.isFlying) {
-                        player.capabilities.isFlying = false;
-                        player.sendPlayerAbilities();
-                    }
-                    return true;
-                }
-            }
-            return false;
-        }
-
-        // 普通模式：按各移动模式规则检查 Y 轴距离
-        if (horizDistSq >= REACH_DISTANCE_SQ) return false;
-        return params.arrivalCheckHorizontalOnly() || playerPos.y >= targetPos.y;
+        if (targetYOffset > 0) return horizDistSq < 0.25 && Math.abs(playerPos.y - targetPos.y) < 0.5;
+        return horizDistSq < REACH_DISTANCE_SQ
+                && (params.arrivalCheckHorizontalOnly() || playerPos.y >= targetPos.y - 0.05);
     }
 
     /**
@@ -410,12 +393,13 @@ public final class RtsClientPathfinding {
             return;
         }
 
-        if (horizontalDist <= EPSILON) return;
+        if (horizontalDist <= EPSILON && !params.threeDimensional()) return;
 
         double speed = params.speed();
         // 接近目标时按比例减速，防止冲过头
-        if (params.applyApproachSlowdown() && horizontalDist < 0.5) {
-            speed *= horizontalDist / 0.5;
+        double remaining = params.threeDimensional() ? toTarget.length() : horizontalDist;
+        if (params.applyApproachSlowdown() && remaining < 0.5) {
+            speed *= remaining / 0.5;
         }
 
         if (params.threeDimensional()) {

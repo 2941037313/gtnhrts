@@ -320,6 +320,31 @@ public final class RecipeStep {
     /** 可选的可合成工具耐久/等级品质评分（例如 GT 元工具 / 铁路撬棍，Bug #9）。 */
     public final int toolQualityScore;
     private volatile String successfulRouteSignature;
+    private RecipeStep beforeToolSplit;
+    private volatile Boolean usesDisposable;
+
+    boolean usesDisposableTool() {
+        Boolean cached = usesDisposable;
+        if (cached == null) usesDisposable = cached = SingleUseTools.hasDisposableInput(inputs);
+        return cached;
+    }
+
+    RecipeStep withToolChoice(List<IngredientSpec> resolved, List<IngredientSpec> grid) {
+        RecipeStep step = new RecipeStep(recipeId, kind, machineId, minTier, requiredCircuit,
+                requiredHeat, requiresCleanroom, isRecycle, outputChance, actualFluidOutputSlots,
+                primaryOutputSlotIndex, durationTicks, resolved, grid, shaped, primaryOutput, primaryOutputCount,
+                extraOutputs, toolQualityScore);
+        step.controllerItems = controllerItems;
+        step.beforeToolSplit = this;
+        return step;
+    }
+
+    boolean matchesIdentity(String identity) {
+        return successfulRouteSignature().equals(identity)
+                || beforeToolSplit != null && beforeToolSplit.successfulRouteSignature().equals(identity);
+    }
+
+    RecipeStep beforeToolSplit() { return beforeToolSplit; }
     private List<net.minecraft.item.ItemStack> controllerItems = Collections.emptyList();
 
     public boolean isTreeFarm() {
@@ -357,6 +382,7 @@ public final class RecipeStep {
                 primaryOutput, primaryOutputCount, extraOutputs, toolQualityScore);
         copy.successfulRouteSignature = successfulRouteSignature();
         copy.controllerItems = controllerItems;
+        copy.beforeToolSplit = beforeToolSplit;
         return copy;
     }
 

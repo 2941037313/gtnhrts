@@ -5,6 +5,7 @@ import com.gtnhrts.navigation.control.InputOverrideHandler;
 import com.cleanroommc.modularui.value.sync.FluidSlotSyncHandler;
 import com.gtnhrts.GtnhRtsMod;
 import com.gtnhrts.client.RtsI18n;
+import com.gtnhrts.production.execution.DrainResupply;
 import com.gtnhrts.production.execution.HeadlessContainerHelper;
 import com.gtnhrts.production.execution.HotItemSafetyHelper;
 import com.gtnhrts.production.execution.MachineCleanupHelper;
@@ -50,6 +51,7 @@ public final class MachineRecoveryHarvestAction implements IExecutionStep {
         WALK_AND_OPEN,
         CLEAN_OPEN_GUI,
         OFFLOAD,
+        RESTOCK,
         CLOSING,
         DONE
     }
@@ -65,6 +67,8 @@ public final class MachineRecoveryHarvestAction implements IExecutionStep {
     private final ItemKey orderTarget;
     private final Set<BlockPos3> triedStorages = new HashSet<>();
     private StorageDepositAction deposit;
+    private StorageFetchAction restock;
+    private final DrainResupply drainSupply = new DrainResupply();
     private int freeBeforeOffload;
     private final GuiClickDriver clicker = new GuiClickDriver();
     private WalkAndOpenAction walkAction;
@@ -275,6 +279,7 @@ public final class MachineRecoveryHarvestAction implements IExecutionStep {
                         currentPos = cand;
                         openCurrentMachine(mc);
                         drainAttempts = 0;
+                        drainSupply.resetAttempts();
                         waitWorkingTicks = 0;
                         pendingDrainTank = null;
                         fluidDelay = 0;
@@ -411,16 +416,22 @@ public final class MachineRecoveryHarvestAction implements IExecutionStep {
                         if (mustWaitForFluid(harvestOutputsOnlyIfWorking, output, fh.canDrainSlot(), drainAttempts))
                             return blocked("输出液未收完，请核对液位与容器", "Uncollected fluid output", currentPos);
                         if (fh.canDrainSlot() && (output || drainAttempts < 4)) {
-                            FluidGuiHelper.DrainFit fit = FluidGuiHelper.findDrainContainer(slots, cur, java.util.Collections.emptyMap());
+                            FluidGuiHelper.DrainFit fit = FluidGuiHelper.findDrainContainer(
+                                    slots, cur, Map.of(), output && harvestOutputsOnlyIfWorking ? fh : null, false);
                             if (fit == null && harvestOutputsOnlyIfWorking && ProductionInventory.freeSlots(mc) == 0
                                     && needsRoomForFilledCell(slots, cur)) {
                                 return startOffload(mc);
                             }
                             if (fit == null && harvestOutputsOnlyIfWorking && output) {
-                                return blocked("输出液仍在机器中，需兼容的空容器或手动收取",
-                                        "Collect fluid output or supply a compatible empty container", currentPos);
+                                if (ProductionInventory.freeSlots(mc) == 0) return startOffload(mc);
+                                drainSupply.request(currentPos, cur, false, 0);
+                                HeadlessContainerHelper.closeServerContainerSafely(mc);
+                                phase = Phase.RESTOCK;
+                                return Status.RUNNING;
                             }
                             if (fit != null) {
+                                if (!HotItemSafetyHelper.isPlayerProtectedAgainst(mc.thePlayer, fit.filled()))
+                                    return blocked("排液前请装备防热或防寒装备", "Thermal protection required to drain", currentPos);
                                 settledTicks = 0;
                                 drainAttempts++;
                                 drainWholeStack = MachineProcessAction.DrainBatch.plan(cur.amount, fit.unitMb(), cur.amount,
@@ -444,6 +455,9 @@ public final class MachineRecoveryHarvestAction implements IExecutionStep {
                 phase = Phase.CLOSING;
                 return Status.RUNNING;
             }
+
+            case RESTOCK:
+                return tickRestock(mc);
 
             case OFFLOAD:
                 return tickOffload(mc);
@@ -561,6 +575,37 @@ public final class MachineRecoveryHarvestAction implements IExecutionStep {
         return OffloadDecision.TRY_STORAGE;
     }
 
+    private Status tickRestock(Minecraft mc) {
+        if (restock != null) {
+            var status = restock.tick(mc);
+            if (status == Status.RUNNING) return status;
+            if (restock.hasPendingTransfer() || mc.thePlayer.inventory.getItemStack() != null)
+                throw new ClickReceipts.Hold("回收补取空容器的操作尚未确认 @" + currentPos);
+            if (status == Status.FAILED && !restock.canTryOtherStorage() && !restock.stoppedByInventorySpace()) {
+                failureReason = restock.getFailureReason();
+                return Status.FAILED;
+            }
+            if (status == Status.FAILED) restock.cancel(mc);
+            drainSupply.fetched(restock);
+            restock = null;
+        }
+        if (HeadlessContainerHelper.isServerContainerOpen(mc) || mc.thePlayer.inventory.getItemStack() != null)
+            throw new ClickReceipts.Hold("回收窗口或持物尚未核对 @" + currentPos);
+        if (!drainSupply.stalled() && drainSupply.hasCompatible(mc, Map.of())) {
+            drainSupply.returning();
+            openCurrentMachine(mc);
+            return Status.RUNNING;
+        }
+        if (ProductionInventory.freeSlots(mc) == 0) {
+            drainSupply.returning();
+            return startOffload(mc);
+        }
+        restock = drainSupply.fetch(mc, Map.of());
+        if (restock != null) return Status.RUNNING;
+        failureReason = drainSupply.message();
+        return Status.FAILED;
+    }
+
     private Status tickOffload(Minecraft mc) {
         if (deposit != null) {
             Status status = deposit.tick(mc);
@@ -642,6 +687,7 @@ public final class MachineRecoveryHarvestAction implements IExecutionStep {
         com.gtnhrts.FailureLog.event("回收排液已核对 @" + currentPos + " " + recoveryDrain.name + " " + confirmed + " mB");
         pendingDrainTank = null;
         recoveryDrain = null;
+        drainSupply.resetAttempts();
         return true;
     }
 
@@ -677,6 +723,8 @@ public final class MachineRecoveryHarvestAction implements IExecutionStep {
 
     @Override
     public String getStatusText() {
+        if (phase == Phase.RESTOCK) return restock != null ? restock.getStatusText() :
+                RtsI18n.zhEn("正在为回收补取空容器 @", "Fetching empty containers for recovery @") + currentPos;
         if (phase == Phase.OFFLOAD) {
             return RtsI18n.zhEn("回收时背包已满，正在暂存材料，随后继续收取 @",
                     "Making room to resume collection @") + currentPos;
@@ -692,7 +740,8 @@ public final class MachineRecoveryHarvestAction implements IExecutionStep {
 
     @Override
     public void cancel(Minecraft mc) {
-        if (deposit != null) deposit.cancel(mc);
+        if (restock != null) restock.cancel(mc);
+        else if (deposit != null) deposit.cancel(mc);
         else if (walkAction != null) walkAction.cancel(mc);
         clicker.clear();
         pendingDrainTank = null;

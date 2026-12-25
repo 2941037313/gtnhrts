@@ -58,6 +58,7 @@ public final class AStarPathFinder {
     // 只走干燥且能迈过去的路。斜穿水坑边缘也会碰水，向下跳一格则可能踩坏作物架。
     private boolean walkable(PathNode from, MoveType.MoveResult to) {
         if (!walkArea.contains(from.x,from.y,from.z) && !walkArea.contains(to.x,to.y,to.z)) return true;
+        if (world.canFlyOrJetpack() && !world.canWalkOn(to.x, to.y - 1, to.z)) return false;
         int dy = to.y - from.y;
         if (Math.abs(dy) > 1 || (dy != 0 && to.x == from.x && to.z == from.z)) return false;
         if (dy > 0 && !world.hasStepAssist() && !world.isBottomSlab(to.x,to.y-1,to.z)

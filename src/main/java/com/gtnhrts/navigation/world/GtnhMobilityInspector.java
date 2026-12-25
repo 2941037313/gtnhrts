@@ -148,8 +148,8 @@ public final class GtnhMobilityInspector {
         CachedMobilitySnapshot snap = cachedSnapshot;
         if (snap != null
                 && snap.playerRef.get() == player
-                && player.ticksExisted >= snap.tickExisted
-                && (player.ticksExisted - snap.tickExisted) < 4
+                // 同一件装备的油量、电量和飞行开关可在任一 tick 变化。
+                && player.ticksExisted == snap.tickExisted
                 && snap.inWater == inWater
                 && snap.allowFlyCap == allowFlyCap
                 && snap.bootsItem == bootsItem

@@ -214,7 +214,10 @@ public final class WalkAndOpenAction implements IExecutionStep {
                 HeadlessContainerHelper.closeServerContainerSafely(mc);
                 InputOverrideHandler.AimHit directHit = findAim(mc);
                 double initHorizSpeed = Math.hypot(mc.thePlayer.motionX, mc.thePlayer.motionZ);
-                if (directHit != null && (isWithinSafeEarlyCancelMargin(mc, directHit) || initHorizSpeed <= 0.03D)) {
+                NavigationEngine nav = NavigationEngine.get();
+                boolean steady = !nav.settlingFlight(mc) && (!nav.isActuallyFlying(mc)
+                        || com.gtnhrts.navigation.pathing.FlightMotion.settled(initHorizSpeed, mc.thePlayer.motionY));
+                if (directHit != null && steady && (isWithinSafeEarlyCancelMargin(mc, directHit) || initHorizSpeed <= 0.03D)) {
                     NavigationEngine.get().cancel();
                     phase = Phase.OPENING;
                     return Status.RUNNING;
@@ -236,7 +239,7 @@ public final class WalkAndOpenAction implements IExecutionStep {
                 NavigationEngine.State st = nav.getState();
                 boolean arrived = st == NavigationEngine.State.ARRIVED;
                 // 右键超时后必须先走到新站位，否则原地仍有视线会立即取消新路线。
-                if (openRetries == 0 || arrived) {
+                if ((openRetries == 0 || arrived) && !nav.settlingFlight(mc)) {
                     InputOverrideHandler.AimHit hit = findAim(mc);
                     if (hit != null && (arrived || isWithinSafeEarlyCancelMargin(mc, hit))) {
                         if (!arrived) nav.cancel();

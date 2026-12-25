@@ -45,6 +45,8 @@ final class RecipeSearch {
     private static final long REPLAY_TIME_MS = 40L;
     private static final int MAX_CRAFT_ALTS_PER_INGREDIENT = 64;
     private static final int MAX_CANDIDATES_PER_NODE = 300;
+    private static final int MAX_ROUTE_REPLAYS = 16;
+    private static final int MAX_ROUTE_NODES = 512;
     private boolean paddedChance;
     private boolean minimumBatchesOnly;
     private boolean stageLimitReached;
@@ -87,6 +89,9 @@ final class RecipeSearch {
     private final Map<RecipeStep, WorldStation> staticStationChoices = new IdentityHashMap<>();
     private final Map<RecipeStep, Set<IngredientSpec>> siblingProducts = new IdentityHashMap<>();
     private SiblingChoices choices;
+    private ShortageClock optimizationClock;
+    private boolean optionalReplay;
+    private int optionalAttempts;
     private int searchNodes;
     /** 当前子分支被分配的局部节点上限，以及是否发生过预算截断的标记（防止截断误写入 uncraftableMemo）。 */
     private int activeBranchNodeLimit = MAX_SEARCH_NODES;
@@ -220,6 +225,15 @@ final class RecipeSearch {
             RecipeStep step = stages.get(i).recipe;
             if (step.isTinkersSmelteryRecipe()
                     && ProductionQueue.lookupPinnedValue(manualPins, step.primaryOutput) == null) return true;
+        }
+        return false;
+    }
+
+    boolean usedAutomaticFallback(Map<String, String> manualPins) {
+        if (usedAutomaticSmeltery(0, manualPins)) return true;
+        for (RawStage stage : stages) {
+            if (stage.recipe.usesDisposableTool()
+                    && ProductionQueue.lookupPinnedValue(manualPins, stage.recipe.primaryOutput) == null) return true;
         }
         return false;
     }
@@ -365,6 +379,7 @@ final class RecipeSearch {
     private boolean budgetExceeded() {
         checkCancelled();
         searchNodes++;
+        if (optionalReplay && optimizationClock.elapsedMillis() >= REPLAY_TIME_MS) return true;
         boolean exceeded = searchNodes > activeBranchNodeLimit
                 || searchNodes > MAX_SEARCH_NODES
                 || DeepTreeBudgetPolicy.isRawStageLimitExceeded(stages.size())
@@ -394,7 +409,9 @@ final class RecipeSearch {
      * 分叉序号按实际访问顺序生成，不按物品名合并。失败候选的分叉随库存快照一起撤销。
      */
     private static final class SiblingChoices {
-        private record Point(int position, int next) {}
+        private record Point(int position, int next, int alternative, Point prior) {}
+        private final ArrayDeque<Map<Integer, Integer>> alternatives = new ArrayDeque<>();
+        private final Set<Map<Integer, Integer>> proposed = new HashSet<>();
         private Point latest;
         private final Map<Integer, Integer> prefix = new HashMap<>();
         private int cursor;
@@ -402,7 +419,33 @@ final class RecipeSearch {
         int position(int size) { return size > 1 ? cursor++ : -1; }
         int first(int position) { return position < 0 ? 0 : prefix.getOrDefault(position, 0); }
         void remember(int position, int selected, int size) {
-            if (position >= 0 && selected + 1 < size) latest = new Point(position, selected + 1);
+            if (position >= 0 && selected + 1 < size)
+                latest = new Point(position, selected + 1, selected + 1, latest);
+        }
+
+        void remember(int position, int selected, List<CandidateOption> candidates) {
+            if (position < 0 || selected + 1 >= candidates.size()) return;
+            int alternative = selected + 1;
+            while (alternative < candidates.size() && RecipeSelection.redundantAfterSuccess(
+                    candidates.get(selected), candidates.get(alternative))) alternative++;
+            latest = new Point(position, selected + 1, alternative < candidates.size() ? alternative : -1, latest);
+        }
+
+        // 已可完成整单时，从每个仍可替换的节点各取一个候选，防止一个矿辞吃掉所有比较机会。
+        boolean compareNext() {
+            for (Point p = latest; p != null && proposed.size() < MAX_ROUTE_REPLAYS; p = p.prior) {
+                if (p.alternative < 0) continue;
+                var trial = new HashMap<>(prefix);
+                int position = p.position;
+                trial.keySet().removeIf(i -> i > position);
+                trial.put(position, p.alternative);
+                if (proposed.add(trial)) alternatives.addLast(trial);
+            }
+            if (alternatives.isEmpty()) return false;
+            prefix.clear();
+            prefix.putAll(alternatives.removeFirst());
+            cursor = 0;
+            return true;
         }
 
         boolean advance() {
@@ -416,6 +459,7 @@ final class RecipeSearch {
 
     private static final class Snapshot {
         final SiblingChoices.Point lastChoice;
+        final int choiceCursor;
         final Map<ItemKey, Integer> stock;
         final Map<ItemKey, Integer> mirroredContainers;
         final Map<ItemKey, Integer> baseUsed;
@@ -428,6 +472,7 @@ final class RecipeSearch {
 
         Snapshot(RecipeSearch s) {
             this.lastChoice = s.choices == null ? null : s.choices.latest;
+            this.choiceCursor = s.choices == null ? 0 : s.choices.cursor;
             this.stock = new LinkedHashMap<>(s.stock);
             this.mirroredContainers = new LinkedHashMap<>(s.mirroredContainers);
             this.baseUsed = new LinkedHashMap<>(s.baseUsed);
@@ -440,7 +485,10 @@ final class RecipeSearch {
         }
 
         void restore(RecipeSearch s) {
-            if (s.choices != null) s.choices.latest = lastChoice;
+            if (s.choices != null) {
+                s.choices.latest = lastChoice;
+                s.choices.cursor = choiceCursor;
+            }
             s.stock.clear();
             s.stock.putAll(stock);
             s.mirroredContainers.clear();
@@ -679,7 +727,8 @@ final class RecipeSearch {
         boolean hitBranchQuota = false;
         // 直接用现货的候选已经按整单耗材、耗时排好。需要补做中间件时，
         // 在根节点比较实际成功的生产链，防止一个昂贵的中间件被算成“一件原料”。
-        boolean compareRootCosts = depth == 0 && !PinnedRecipeSpec.hasExplicitRecipeConstraint(pinned) && diverse.size() > 1
+        boolean compareRootCosts = depth == 0 && !(recipeSource instanceof PlanDiagnostics.Replay)
+                && !PinnedRecipeSpec.hasExplicitRecipeConstraint(pinned) && diverse.size() > 1
                 && diverse.stream().anyMatch(option -> !option.readyFromStock);
         boolean checkUpstream = depth > 0 && !PinnedRecipeSpec.hasExplicitRecipeConstraint(pinned) && diverse.size() > 1
                 && !(recipeSource instanceof PlanDiagnostics.Replay);
@@ -700,6 +749,7 @@ final class RecipeSearch {
                 CandidateOption opt = diverse.get(i);
                 if (winningOption != null) {
                     if (searchNodes >= comparisonLimit || searchMillis() >= deadlineMs) break;
+                    if (RecipeSelection.redundantAfterSuccess(winningOption, opt)) continue;
                     // 中间件只继续找普通工序。整单也已有普通路线时，跳过浇铸及其前置。
                     if (opt.cost.usesSmeltery && (!compareRootCosts || !bestCost.usesSmeltery)) continue;
                     if (opt.recipe.isRecycle != winningOption.recipe.isRecycle
@@ -709,7 +759,7 @@ final class RecipeSearch {
                     if (opt.readyFromStock && !betterRoute(opt, opt.cost, winningOption, bestCost)) continue;
                 }
                 Snapshot snap = new Snapshot(this);
-                if (choices != null) choices.remember(position, i, diverse.size());
+                if (choices != null) choices.remember(position, i, diverse);
                 int prevBranchLimit = this.activeBranchNodeLimit;
                 // 当后面仍有备选路线时，按 DeepTreeBudgetPolicy 为当前子分支划分受控预算，防止首条深层死分支耗光全局配额导致无法回退到次选路线
                 boolean cappedSubBranch = (i + 1 < diverse.size());
@@ -742,14 +792,9 @@ final class RecipeSearch {
                     // 工作台配方也可能要先浇铸部件。中间件只有遇到这种间接路线才继续比较。
                     if (!compareRootCosts && (!checkUpstream || opt.recipe.isTinkersSmelteryRecipe()
                             || !usedAutomaticSmeltery(snap.stageCount, pinnedRecipes))) return node;
-                    double material = 0;
-                    for (Map.Entry<ItemKey, Integer> used : baseUsed.entrySet()) {
-                        int fromStorage = Math.min(used.getValue(), initialStock.getOrDefault(used.getKey(), 0));
-                        material += RecipeStep.materialUnits(used.getKey(), fromStorage);
-                    }
-                    OrderCost actual = OrderCost.forChain(material, stages.subList(snap.stageCount, stages.size()));
+                    OrderCost actual = chainCost(snap);
                     if (betterRoute(opt, actual, winningOption, bestCost)) {
-                        if (winningTree == null) comparisonLimit = Math.min(activeBranchNodeLimit, searchNodes + 512);
+                        if (winningTree == null) comparisonLimit = Math.min(activeBranchNodeLimit, searchNodes + MAX_ROUTE_NODES);
                         bestCost = actual;
                         winningOption = opt;
                         winningTree = node;
@@ -786,6 +831,7 @@ final class RecipeSearch {
     private static boolean betterRoute(CandidateOption option, OrderCost cost,
                                        CandidateOption best, OrderCost bestCost) {
         if (best == null) return true;
+        if (cost.usesSingleUse != bestCost.usesSingleUse) return !cost.usesSingleUse;
         if (option.primitiveFallback && "gt.recipe.blastfurnace".equals(best.recipe.machineId)) return false;
         if (best.primitiveFallback && "gt.recipe.blastfurnace".equals(option.recipe.machineId)) return true;
         if (cost.usesSmeltery == bestCost.usesSmeltery && option.needsFluidPreparation != best.needsFluidPreparation) {
@@ -798,6 +844,7 @@ final class RecipeSearch {
     /** 只缓存当前节点的排序依据，回溯或换库存后会重新生成候选。 */
     private static final Comparator<CandidateOption> BASE_RANK = Comparator
             .comparingInt((CandidateOption o) -> o.pinRank)
+            .thenComparing(o -> o.cost.usesSingleUse)
             .thenComparingInt(o -> o.recipe.isRecycle ? 1 : 0)
             .thenComparingInt(o -> o.unstockedRemelt ? 1 : 0)
             // 中间件通常采用第一条能做完的路线。即使炉缸已有余液，也先试普通工序。
@@ -1078,25 +1125,62 @@ final class RecipeSearch {
         return sum;
     }
 
+    private OrderCost chainCost(Snapshot start) {
+        double material = 0;
+        for (var used : baseUsed.entrySet()) {
+            int delta = used.getValue() - start.baseUsed.getOrDefault(used.getKey(), 0);
+            if (delta > 0) material += RecipeStep.materialUnits(used.getKey(), delta);
+        }
+        return OrderCost.forChain(material, stages.subList(start.stageCount, stages.size()));
+    }
+
+    /** 从同一份初始库存比较整单。只在根节点重放，避免每个中间件都再展开一棵搜索树。 */
     private RecipeTreeNode trySiblingRoutes(CandidateOption opt, int needed, Set<ItemKey> visiting, Snapshot start) {
         choices = new SiblingChoices();
         try {
-            RecipeTreeNode result = tryExecuteCandidate(opt, needed, 0, visiting);
-            if (result != null || choices.latest == null) return result;
-            // 同一根配方的重放共用首次搜索的截止时间和节点配额，给其他根配方保留机会。
-            activeBranchNodeLimit = Math.min(activeBranchNodeLimit, searchNodes + 512);
-            int retries = 0;
-            while (choices.advance()) {
-                if (++retries > 16 || budgetExceeded()) {
-                    sawBudgetAbort = true;
+            RecipeTreeNode best = null;
+            Snapshot winner = null;
+            List<RawStage> work = null;
+            OrderCost cost = null;
+            for (int trial = 0; ; trial++) {
+                optionalReplay = best != null;
+                RecipeTreeNode result = tryExecuteCandidate(opt, needed, 0, visiting);
+                optionalReplay = false;
+                if (result != null) {
+                    if (best == null && (choices.latest == null || stages.size() == start.stageCount + 1)) return result;
+                    OrderCost actual = chainCost(start);
+                    if (best == null || actual.improvesRoute(cost, baseUsed.keySet(), winner.baseUsed.keySet())) {
+                        best = result;
+                        winner = new Snapshot(this);
+                        work = new ArrayList<>(stages.subList(start.stageCount, stages.size()));
+                        cost = actual;
+                    }
+                }
+                // 尚无可执行路线时维持原来的最短回退。找到后只用剩余配额优化，超限仍可用已核对的方案。
+                if (best == null) {
+                    if (!choices.advance()) break;
+                } else {
+                    if (optionalAttempts >= MAX_ROUTE_REPLAYS || !choices.compareNext()) break;
+                    // 全单共用一次优化额度。已得到可行结果后，不让可选的重放占满大仓库的整轮规划。
+                    if (optimizationClock == null) optimizationClock = new ShortageClock(SHORT_SEARCH_TIME_MS);
+                    if (optimizationClock.elapsedMillis() >= REPLAY_TIME_MS) break;
+                    optionalAttempts++;
+                }
+                if (trial == 0) activeBranchNodeLimit = Math.min(activeBranchNodeLimit, searchNodes + MAX_ROUTE_NODES);
+                if (trial >= MAX_ROUTE_REPLAYS || budgetExceeded()) {
+                    if (best == null) sawBudgetAbort = true;
                     break;
                 }
                 start.restore(this);
-                result = tryExecuteCandidate(opt, needed, 0, visiting);
-                if (result != null) return result;
             }
-            return null;
+            if (winner != null) {
+                start.restore(this);
+                winner.restore(this);
+                stages.addAll(work);
+            }
+            return best;
         } finally {
+            optionalReplay = false;
             choices = null;
         }
     }
@@ -1462,8 +1546,10 @@ final class RecipeSearch {
             }
         }
 
-        stages.add(new RawStage(recipe, opt.station, batches, producedTotal,
-                consumedForStage, reservedForStage, toolsForStage, explicitDepsForStage));
+        RawStage raw = new RawStage(recipe, opt.station, batches, producedTotal,
+                consumedForStage, reservedForStage, toolsForStage, explicitDepsForStage);
+        raw.fallback = opt.fallback();
+        stages.add(raw);
         String note = RecipeTreeNode.productionNote(recipe, opt.station, batches, false);
         for (var input : recipe.inputs) {
             if (input.consumptionChance < 10000) note += RtsI18n.zhEn(" · 概率消耗 ", " · Chance to consume ")
@@ -2126,11 +2212,14 @@ final class RecipeSearch {
             diagNodes++;
             RecipeTreeNode tree = routes.chooseRecipe(options, selected -> expandDiagnostic(target, neededCount,
                     new HashSet<>(), false, inventory, routes, selected, pinned != null, 0));
-            boolean preferred = routes.consider(tree, inventory.stockCost());
+            boolean preferred = routes.consider(tree, inventory);
             diagTimeLimitMs = Math.min(diagTimeLimitMs, SHORT_SEARCH_TIME_MS);
+            // 已有可行预览时，仅再给一次重放的时间比较其它可行链。缺料树仍保留原复核时间。
+            if (!tree.missing) {
+                diagTimeLimitMs = Math.min(diagTimeLimitMs, diagnosticClock.replayDeadline(REPLAY_TIME_MS));
+            }
             long remaining = remainingDiagnosticMillis();
-            // 首选工序缺料时，优先把剩余时间用于复算替代炉。已走通的树不需要虚拟补料。
-            long reserve = routes.hasPreferredAlternative() ? 0L : REPLAY_TIME_MS;
+            long reserve = routes.hasCompleteRoute() || routes.hasPreferredAlternative() ? 0L : REPLAY_TIME_MS;
             if (preferred || diagNodes >= DiagnosticBudgetPolicy.MAX_DIAGNOSTIC_NODES
                     || remaining <= reserve) break;
         }
@@ -2565,6 +2654,7 @@ final class RecipeSearch {
             preferStockedProcessFluid(options, needed, pool, ancestors);
         Comparator<CandidateOption> availability = Comparator
                 .comparingInt((CandidateOption option) -> PinnedRecipeSpec.matchRank(option.recipe, pinned))
+                .thenComparing(option -> option.usesSingleUse)
                 .thenComparing(option -> option.unstockedRemelt)
                 .thenComparingInt(option -> !hasLocalSource && materialReachability != null && option.untracedInput ? 1 : 0)
                 .thenComparingInt(option -> hasStation(option) ? 0 : 1)
@@ -4025,6 +4115,7 @@ final class RecipeSearch {
         final List<ItemKey> requiredTools;
         final Set<Integer> explicitDeps;
         boolean keepUnmerged;
+        boolean fallback;
 
         RawStage(RecipeStep recipe, WorldStation station, int batches, int expectedOutputCount,
                  Map<ItemKey, Integer> consumedInputs, Map<ItemKey, Integer> plannerReservedInputs,

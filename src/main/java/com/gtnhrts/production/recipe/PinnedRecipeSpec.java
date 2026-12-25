@@ -594,7 +594,9 @@ public final class PinnedRecipeSpec {
 
     private static boolean specAcceptsSigToken(IngredientSpec sp, ParsedSigToken tok) {
         if (sp == null || tok == null || sp.isProgrammedCircuit) return false;
-        if (sp.nonConsumed != tok.nonConsumed) return false;
+        // 旧 NEI 卡片可能将一次性工具保存在 NC 格中，仍要精确匹配所选的那一件工具。
+        if (sp.nonConsumed != tok.nonConsumed && !(tok.nonConsumed && SingleUseTools.isSingleUse(tok.key)))
+            return false;
         if (!sp.nonConsumed && sp.count != tok.count) return false;
         if (tok.fluidName != null) return fluidChoice(sp, tok.fluidName) != null;
         return tok.key != null && sp.accepts(tok.key);
@@ -651,9 +653,9 @@ public final class PinnedRecipeSpec {
         if (!matchesFurnaceOutput(step, rid)) return false;
         String sig = inputSignatureOf(trimmed);
         if (sig.startsWith(SELECTED_INPUTS) && (!mid.equals(step.machineId)
-                || !step.successfulRouteSignature().equals(recipeIdentityOf(trimmed)))) return false;
+                || !step.matchesIdentity(recipeIdentityOf(trimmed)))) return false;
         if (sig.startsWith(SUCCESSFUL_SIGNATURE)) {
-            return mid.equals(step.machineId) && sig.equals(step.successfulRouteSignature());
+            return mid.equals(step.machineId) && step.matchesIdentity(sig);
         }
         if ("exact-id".equals(sig)) {
             // 老菜单只保存编号；注册顺序相关的编号在换包后可能指向另一张卡，需要重新选择。
@@ -667,7 +669,8 @@ public final class PinnedRecipeSpec {
             String identity = trimmed.substring(identityStart + SEP.length());
             if (!identity.startsWith(SUCCESSFUL_SIGNATURE)) return true; // 带原料签名的旧钉选
             if (mid.equals(step.machineId)) {
-                return identity.equals(step.successfulRouteSignature() + "/" + step.primaryOutputCount);
+                String suffix = "/" + step.primaryOutputCount;
+                return identity.endsWith(suffix) && step.matchesIdentity(identity.substring(0, identity.length() - suffix.length()));
             }
             // 原版熔炉和 GT 电炉允许执行相同输入、相同产量的烧炼配方。
             return identity.endsWith("/" + step.primaryOutputCount);
