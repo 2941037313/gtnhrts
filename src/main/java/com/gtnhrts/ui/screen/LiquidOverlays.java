@@ -231,6 +231,7 @@ public final class LiquidOverlays {
 
     private void cancelPreview() {
         settings.saveWidth();
+        settings.closePicker();
         if (quantityPreview != null) quantityPreview.cancel(false);
         quantityPreview = null;
         previewCount = -1;
@@ -304,6 +305,11 @@ public final class LiquidOverlays {
 
     void tick() {
         if (isOpen()) modalWindow.tick();
+    }
+
+    void openToolPicker(ToolMaterialPicker picker) {
+        open(Sheet.SETTINGS);
+        settings.openPicker(picker);
     }
 
     public void open(Sheet sheet) {

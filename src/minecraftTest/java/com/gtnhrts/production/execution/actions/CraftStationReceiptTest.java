@@ -2,11 +2,14 @@ package com.gtnhrts.production.execution.actions;
 
 import com.gtnhrts.production.execution.gui.ClickReceipts;
 import com.gtnhrts.production.execution.gui.ContainerSlotAdapter;
+import com.gtnhrts.production.recipe.GtCraftToolsTest;
 import com.gtnhrts.production.recipe.IngredientSpec;
+import com.gtnhrts.production.recipe.ItemKey;
 import com.gtnhrts.production.recipe.ItemKeyAdapter;
 import com.gtnhrts.production.recipe.ProductionPlan;
 import com.gtnhrts.production.recipe.RecipeStep;
 import com.gtnhrts.world.BlockPos3;
+import com.gtnhrts.world.StationRegistry;
 import com.gtnhrts.world.WorldStation;
 import net.minecraft.inventory.InventoryBasic;
 import net.minecraft.inventory.Slot;
@@ -14,6 +17,7 @@ import net.minecraft.item.Item;
 import net.minecraft.item.ItemStack;
 import net.minecraft.nbt.NBTTagCompound;
 import org.junit.jupiter.api.Test;
+import org.mockito.Mockito;
 
 import java.util.List;
 import java.util.Map;
@@ -202,6 +206,87 @@ class CraftStationReceiptTest {
         assertEquals(0, pickup.received(null, false));
         second.putStack(tool);
         assertEquals(3, pickup.received(null, false));
+    }
+
+    public static class HammerItem extends Item {
+        public HammerItem() { setMaxStackSize(1); }
+        public HammerItem getToolStats(ItemStack stack) { return this; }
+        public int getToolDamagePerContainerCraft() { return 400; }
+    }
+
+    private static ItemStack worn(Item item, int uses) {
+        var stack = new ItemStack(item, 1, 12);
+        var stats = new NBTTagCompound();
+        stats.setLong("MaxDamage", 64000);
+        stats.setLong("Damage", 64000L - 400L * uses);
+        stack.setTagCompound(new NBTTagCompound());
+        stack.getTagCompound().setTag("GT.ToolStats", stats);
+        return stack;
+    }
+
+    @Test void eachGtPickupReadsRealWearAndLastUseCanBreak() {
+        var action = stage(table, 64, 32);
+        var hammer = new HammerItem();
+        var cell = slots.craftGridSlots.get(2);
+        pattern[2] = IngredientSpec.tool(List.of(ItemKeyAdapter.fromStack(worn(hammer, 32))), "hammer");
+        for (int remaining = 32; remaining >= 1; remaining--) {
+            cell.putStack(worn(hammer, remaining));
+            var grid = CraftGridBatch.inspect(slots.craftGridSlots, pattern, true);
+            assertEquals(remaining, grid.toolUses());
+            var pickup = begin(action);
+            assertTrue(pickup.direct);
+            assertEquals(1, pickup.limit);
+            assertSame(first, pickup.nextDestination(output.copy()));
+            first.putStack(input((33 - remaining) * 2, 3));
+            fill(remaining - 1);
+            cell.putStack(null);
+            if (remaining > 1) {
+                assertEquals(0, pickup.received(null, false));
+                cell.putStack(worn(hammer, remaining - 1));
+            }
+            assertEquals(1, pickup.received(null, false));
+            for (int tick = 0; tick < 6; tick++) action.observePickup(null);
+        }
+        assertEquals(64, action.confirmedOutput());
+        fill(32);
+        cell.putStack(worn(hammer, 0));
+        assertThrows(ClickReceipts.Hold.class, () -> begin(action));
+    }
+
+    @Test void finishWornToolBeforeFreshOneAndRejectInsufficientCharge() {
+        var hammer = new HammerItem();
+        first.putStack(worn(hammer, 100));
+        second.putStack(worn(hammer, 1));
+        var spec = IngredientSpec.tool(List.of(ItemKeyAdapter.fromStack(first.getStack())), "hammer");
+        var candidates = List.of(first, second);
+        assertSame(second, CraftStationAction.findBestToolSlotInList(candidates, spec));
+        var tag = second.getStack().getTagCompound();
+        tag.getCompoundTag("GT.ToolStats").setBoolean("Electric", true);
+        tag.setLong("GT.ItemCharge", 399L);
+        assertSame(first, CraftStationAction.findBestToolSlotInList(candidates, spec));
+        tag.setLong("GT.ItemCharge", 400L);
+        assertEquals(1, CraftGridBatch.toolUses(second.getStack()));
+    }
+
+    @Test void inventoryAggregatesOnlyUsableToolsAndOutputMustHaveTheChosenMaterial() {
+        var hammer = new HammerItem();
+        var stock = new java.util.LinkedHashMap<ItemKey, Integer>();
+        // 无头环境没有 Forge 的流体注册表。锤子不携带流体，物品键和库存合并仍走正式代码。
+        try (var adapter = Mockito.mockStatic(ItemKeyAdapter.class, Mockito.CALLS_REAL_METHODS)) {
+            adapter.when(() -> ItemKeyAdapter.canSupplyMachineFluid(Mockito.any())).thenReturn(false);
+            for (int uses : List.of(31, 1, 0)) StationRegistry.addStackAndContainedFluid(stock, worn(hammer, uses), 1);
+        }
+        assertEquals(1, stock.size());
+        var key = stock.keySet().iterator().next();
+        assertEquals(2, stock.get(key));
+        assertEquals(32, key.remainingCraftUses);
+        var result = worn(hammer, 160);
+        var stats = result.getTagCompound().getCompoundTag("GT.ToolStats");
+        stats.setString("PrimaryMaterial", "Bronze");
+        var selected = GtCraftToolsTest.BRONZE_TOOL;
+        assertTrue(selected.matchesToolMaterial(result));
+        stats.setString("PrimaryMaterial", "Iron");
+        assertFalse(selected.matchesToolMaterial(result));
     }
 
     @Test void clearingUsesMainBackpackAndNeedsBothGridRemovalAndAnActualDeposit() {

@@ -9,6 +9,8 @@ import com.cleanroommc.modularui.widgets.ToggleButton;
 import com.cleanroommc.modularui.widgets.layout.Flow;
 import com.gtnhrts.RtsConfig;
 import com.gtnhrts.api.ui.RtsUiApi;
+import com.gtnhrts.production.recipe.GtCraftTools;
+import com.gtnhrts.production.recipe.ProductionQueue;
 import com.gtnhrts.ui.glass.RtsIcons.Icon;
 import com.gtnhrts.ui.island.MuoniumIslandBridge;
 import com.gtnhrts.ui.island.RtsDynamicIsland;
@@ -27,9 +29,23 @@ import static com.gtnhrts.ui.screen.CommanderWidgets.*;
 final class CommanderSettings {
     private int page;
     private boolean widthChanged;
-    private record View(int tab, boolean hud, int style) {}
+    private ToolMaterialPicker picker;
+    private boolean orderPicker;
+    private record View(int tab, boolean hud, int style, ToolMaterialPicker picker, GtCraftTools tools) {}
 
-    Object view() { return new View(page, RtsConfig.showHud, RtsConfig.uiIslandStyle); }
+    Object view() { return new View(page, RtsConfig.showHud, RtsConfig.uiIslandStyle, picker,
+            ProductionQueue.get().toolPreferences()); }
+
+    void openPicker(ToolMaterialPicker picker) {
+        this.picker = picker;
+        orderPicker = true;
+    }
+
+    void closePicker() {
+        if (picker != null) picker.finish(null);
+        picker = null;
+        orderPicker = false;
+    }
 
     static CommanderBounds bounds(int w, int h) {
         int width = Math.min(524, w - 24), height = Math.min(355, h - 24);
@@ -44,6 +60,10 @@ final class CommanderSettings {
     }
 
     void build(CommanderWidgets k, Consumer<String> toast, Runnable close) {
+        if (picker != null) {
+            picker.build(k, toast, orderPicker ? close : this::closePicker);
+            return;
+        }
         var head = k.header.inset(k.pad, 0);
         var size = Math.min(32, head.h());
         var left = head.w() < 390 ? 0 : 66;
@@ -82,9 +102,37 @@ final class CommanderSettings {
                         () -> RtsConfig.autoTakeoff, cfg::setAutoTakeoff));
                 rows.add(toggle(k,w,h,zhEn("允许自动转动视角", "Allow automatic camera movement"),
                         () -> RtsConfig.automationCamera, cfg::setAutomationCamera));
+                toolSettings(k, w, h, rows, toast);
             }
         }
         k.list(b, rows.size(), rows::get);
+    }
+
+    private void toolSettings(CommanderWidgets k, int w, int h, List<IWidget> rows, Consumer<String> toast) {
+        var queue = ProductionQueue.get();
+        rows.add(k.action(w, h, (width,height,over) -> text(zhEn("工具用尽后，首次补做时选择材料。清除后会重新询问。",
+                "Choose when a tool runs out. Clear to be asked again."), 5,0,width - 10,height,12,k.colors.ink), null));
+        for (var role : GtCraftTools.Role.values()) {
+            String material = queue.toolPreferences().get(role);
+            if (material == null) continue;
+            String label = role.title() + " · " + ToolMaterialPicker.name(material);
+            rows.add(Flow.row().size(w, h).childPadding(4)
+                    .child(k.action(w - 78, h, (width, height, over) -> {
+                        if (over) rect(0, 2, width, height - 4, 4, k.colors.hover);
+                        text(label, 5, 0, width - 71, height, 13, k.colors.ink);
+                        right(zhEn("更改", "Change"), width - 66, 0, 62, height, 13, k.colors.accent);
+                    }, mouse -> {
+                        if (mouse == 0) picker = new ToolMaterialPicker(role, false,
+                                selected -> selected == null || queue.setToolPreference(role, selected));
+                    }))
+                    .child(k.action(74, h, (width, height, over) -> {
+                        if (over) rect(0, 2, width, height - 4, 4, k.colors.hover);
+                        center(zhEn("清除", "Clear"), 0, 0, width, height, 13, k.colors.ink);
+                    }, mouse -> {
+                        if (mouse == 0 && !queue.setToolPreference(role, null))
+                            toast.accept(zhEn("无法保存更改，请重试。", "Could not save. Try again."));
+                    })));
+        }
     }
 
     private void hud(CommanderWidgets k, int w, int h, List<IWidget> rows, Consumer<String> toast) {

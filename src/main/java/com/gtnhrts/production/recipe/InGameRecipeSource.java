@@ -2312,7 +2312,9 @@ public final class InGameRecipeSource implements IRecipeSource {
                 if (out == null || out.getItem() == null || out.stackSize <= 0) continue;
                 String outK = fastCanonicalKey(out, itemRegCache);
                 if (outK == null) continue;
-                if (isGtMetaTool(out.getItem()) && !CraftingRecipeReader.isPreferredToolMaterial(out)) continue;
+                if (isGtMetaTool(out.getItem()) && !(GtCraftTools.ordinaryMeta(out.getItemDamage())
+                        && outK.startsWith(GtCraftTools.ID + "@"))
+                        && !CraftingRecipeReader.isPreferredToolMaterial(out)) continue;
 
                 List<int[]> groups = CraftingRecipeReader.reachabilityInputs(rec, hasCraftingTable, builder, itemRegCache);
                 if (groups != null && !groups.isEmpty()) {

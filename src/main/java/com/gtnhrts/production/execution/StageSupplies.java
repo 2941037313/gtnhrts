@@ -6,6 +6,7 @@ import com.gtnhrts.production.execution.actions.MachineProcessAction;
 import com.gtnhrts.production.execution.actions.MultiblockProcessAction;
 import com.gtnhrts.production.lines.ProductionLineStore;
 import com.gtnhrts.production.recipe.InGameRecipeSource.CokeOvenBucketPolicy;
+import com.gtnhrts.production.recipe.GtCraftTools;
 import com.gtnhrts.production.recipe.ItemKey;
 import com.gtnhrts.production.recipe.ItemKeyAdapter;
 import com.gtnhrts.production.recipe.ProductionPlan;
@@ -37,7 +38,7 @@ final class StageSupplies {
     static Map<ItemKey, Integer> deficits(Map<ItemKey, Integer> inventory, Map<ItemKey, Integer> requirements,
                                            ProductionPlan.PlannedStage stage) {
         int uses = stage.recipe.isCraftingRecipe() || stage.recipe.isTreeFarm() ? stage.batches : 0;
-        return deficits(inventory, requirements, stage.requiredTools, uses);
+        return deficits(inventory, requirements, stage.requiredTools, uses, stage);
     }
 
     private record Need(ItemKey key, int amount, boolean tool) {}
@@ -49,6 +50,11 @@ final class StageSupplies {
 
     static Map<ItemKey, Integer> deficits(Map<ItemKey, Integer> inventory, Map<ItemKey, Integer> requirements,
                                            Collection<ItemKey> tools, int uses) {
+        return deficits(inventory, requirements, tools, uses, null);
+    }
+
+    private static Map<ItemKey, Integer> deficits(Map<ItemKey, Integer> inventory, Map<ItemKey, Integer> requirements,
+                                          Collection<ItemKey> tools, int uses, ProductionPlan.PlannedStage stage) {
         var needs = new ArrayList<Need>(requirements.size() + tools.size());
         for (ItemKey tool : tools) if (tool != null) needs.add(new Need(tool, 1, true));
         requirements.forEach((key, amount) -> {
@@ -60,10 +66,11 @@ final class StageSupplies {
         var spent = new LinkedHashMap<ItemKey, Integer>();
         for (Need need : needs) {
             int left = need.amount;
+            int requiredUses = need.tool && stage != null && GtCraftTools.reusableSlot(stage.recipe, need.key) ? 1 : uses;
             for (var entry : inventory.entrySet()) {
                 ItemKey actual = entry.getKey();
                 if (actual == null || entry.getValue() == null || !actual.matches(need.key)) continue;
-                if (need.tool && uses > 0 && actual.remainingCraftUses >= 0 && actual.remainingCraftUses < uses)
+                if (need.tool && actual.remainingCraftUses >= 0 && actual.remainingCraftUses < requiredUses)
                     continue;
                 int taken = spent.getOrDefault(actual, 0);
                 int amount = Math.min(left, entry.getValue() - taken);
@@ -83,6 +90,7 @@ final class StageSupplies {
         if (stage == null || stage.requiredTools.isEmpty()
                 || !(stage.recipe.isCraftingRecipe() || stage.recipe.isTreeFarm())) return;
         for (ItemKey tool : stage.requiredTools) {
+            if (GtCraftTools.reusableSlot(stage.recipe, tool)) continue;
             if (!missing.containsKey(tool) || stage.consumedInputs.containsKey(tool)) continue;
             boolean knownFit = sources.values().stream().anyMatch(items -> items.entrySet().stream()
                     .anyMatch(entry -> entry.getValue() > 0 && entry.getKey().matches(tool)

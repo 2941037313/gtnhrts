@@ -63,6 +63,7 @@ final class RecipeSearch {
     private final List<WorldStation> stations;
     private IRecipeSource recipeSource;
     private final Map<String, String> pinnedRecipes;
+    private final GtCraftTools craftTools;
     private final ReachabilityMap reachability;
     private ReachabilityMap materialReachability;
     private final BlockPos3 origin;
@@ -136,6 +137,7 @@ final class RecipeSearch {
         this.recipeSource = recipeSource;
         this.pinnedRecipes = pinnedRecipes == null ? Collections.emptyMap()
                 : recipeSource.disabledRecipes().activePins(pinnedRecipes);
+        this.craftTools = GtCraftTools.fromPlanningInput(this.pinnedRecipes);
         this.reachability = reachability;
         this.origin = origin;
         this.stages = new ArrayList<>();
@@ -625,6 +627,11 @@ final class RecipeSearch {
 
     private RecipeTreeNode produce(ItemKey target, int neededCount, int depth, Set<ItemKey> visiting,
                            boolean forbidChiselRecipes) {
+        return produce(target, neededCount, depth, visiting, forbidChiselRecipes, false);
+    }
+
+    private RecipeTreeNode produce(ItemKey target, int neededCount, int depth, Set<ItemKey> visiting,
+                                   boolean forbidChiselRecipes, boolean replacement) {
         if (neededCount <= 0) return RecipeTreeNode.fromStock(target, 0, false);
         if (depth == 0) {
             // 根节点入口：若外部未提供全局固有波次表（如无头单测），惰性构建局部固有正向合成波次表
@@ -649,6 +656,7 @@ final class RecipeSearch {
 
         List<RecipeStep> targetCandidates = new ArrayList<>(rawCandidates.size());
         for (RecipeStep step : rawCandidates) {
+            if (replacement && pinned == null && !craftTools.permits(target, step)) continue;
             if (ProductionPlanner.matchesTargetOrToolFamily(step.primaryOutput, target)) {
                 targetCandidates.add(step);
             }
@@ -675,6 +683,7 @@ final class RecipeSearch {
                 reachDepth = 0;
             }
             int estBatches = batchesFor(step, neededCount);
+            if (pinned == null && GtCraftTools.requiresDisposableProduction(step, estBatches, stock)) continue;
             if (RecipeSelection.hasImmediateCycleInput(step, visiting)) {
                 continue;
             }
@@ -1415,17 +1424,22 @@ final class RecipeSearch {
             }
             if (spec.nonConsumed) {
                 int uses = recipe.isCraftingRecipe() || recipe.isTreeFarm() ? batches : 0;
-                ItemKey matchedTool = findExistingAlternative(spec, uses);
+                boolean handTool = recipe.isCraftingRecipe() && GtCraftTools.roleOf(spec) != null;
+                ItemKey matchedTool = findExistingAlternative(spec, handTool ? 1 : uses);
+                // 本次快照中仍有实物时，不提前制作备用工具。在实际用尽、收回格子后重新核算剩余订单。
+                if (handTool && matchedTool == null) matchedTool = observedTool(spec);
                 if (matchedTool != null) {
-                    if (uses > 0) remainingToolUses.computeIfPresent(matchedTool, (k, left) -> left - uses);
+                    int left = remainingToolUses.getOrDefault(matchedTool, Integer.MAX_VALUE);
+                    if (uses > 0) remainingToolUses.computeIfPresent(matchedTool, (k, n) -> Math.max(0, n - uses));
                     if (!toolsForStage.contains(matchedTool)) {
                         toolsForStage.add(matchedTool);
                     }
                     reservedTools.add(matchedTool);
-                    slotNodes.add(RecipeTreeNode.fromStock(matchedTool, 1, true));
+                    slotNodes.add(left < uses ? RecipeTreeNode.wornTool(matchedTool, left)
+                            : RecipeTreeNode.fromStock(matchedTool, 1, true));
                 } else {
                     // 用基础材料自动合成缺失的 GT 工具 / 模具 / 透镜。
-                    ProducedAlt craftedTool = tryProduceToolOrCatalyst(spec, depth + 1, visiting);
+                    ProducedAlt craftedTool = tryProduceToolOrCatalyst(spec, depth + 1, visiting, recipe.isCraftingRecipe());
                     if (craftedTool == null) {
                         ItemKey worn = findExistingAlternative(spec);
                         if (worn != null && uses > 0) {
@@ -1442,7 +1456,7 @@ final class RecipeSearch {
                         toolsForStage.add(craftedTool.item);
                     }
                     reservedTools.add(craftedTool.item);
-                    slotNodes.add(craftedTool.node);
+                    slotNodes.add(handTool ? craftedTool.node.asTool() : craftedTool.node);
                 }
                 continue;
             }
@@ -2287,7 +2301,8 @@ final class RecipeSearch {
     }
 
     private RecipeTreeNode diagnose(ItemKey target, int needed, Set<ItemKey> visiting, boolean catalyst,
-                                    boolean forbidChisel, ShortageInventory inventory, ShortageRoutes routes, int reuseLimit) {
+                                    boolean forbidChisel, ShortageInventory inventory, ShortageRoutes routes, int reuseLimit,
+                                    boolean replacement) {
         checkCancelled();
         diagNodes++;
         if (visiting.size() >= ProductionPlanner.MAX_DIAGNOSTIC_DEPTH
@@ -2296,6 +2311,8 @@ final class RecipeSearch {
         }
         String pinned = lookupPinned(target);
         List<RecipeStep> matching = diagnosticRecipes(target, forbidChisel, pinned);
+        if (replacement && pinned == null && GtCraftTools.role(target) != null)
+            matching = matching.stream().filter(step -> craftTools.permits(target, step)).toList();
         if (pinned == null && RecipeDirection.repeatsMaterial(target, visiting)) {
             // 已经分配过现货，再向上索要同一矿辞的另一种锭或粉是在兜圈。
             return RecipeTreeNode.unverifiedLeaf(target, needed, 0, catalyst);
@@ -2356,7 +2373,7 @@ final class RecipeSearch {
                 RecipeTreeNode child;
                 if (spec.nonConsumed) {
                     int uses = recipe.isCraftingRecipe() || recipe.isTreeFarm() ? batches : 0;
-                    child = diagnosticTool(spec, visiting, siblings, inventory, routes, uses);
+                    child = diagnosticTool(spec, visiting, siblings, inventory, routes, uses, recipe.isCraftingRecipe());
                 } else if (inputBatches == 0) {
                     child = RecipeTreeNode.allocated(firstOrPlaceholder(spec), 1, 1, false);
                 } else {
@@ -2435,12 +2452,18 @@ final class RecipeSearch {
     }
 
     private RecipeTreeNode diagnosticTool(IngredientSpec spec, Set<ItemKey> visiting, Set<ItemKey> siblings,
-                                          ShortageInventory inventory, ShortageRoutes routes, int uses) {
-        RecipeTreeNode supplied = inventory.takeTool(spec, uses);
+                                          ShortageInventory inventory, ShortageRoutes routes, int uses, boolean crafting) {
+        RecipeTreeNode supplied = inventory.takeTool(spec, uses, crafting && GtCraftTools.roleOf(spec) != null);
         if (supplied != null) return supplied;
+        var replacements = crafting ? GtCraftTools.replacements(spec, visiting, this::hasDirectPin) : spec.alternatives;
+        if (replacements.isEmpty()) {
+            var role = GtCraftTools.roleOf(spec);
+            return shortage(role == null ? firstOrPlaceholder(spec) : role.key(), 1, 0, true);
+        }
+        if (replacements != spec.alternatives) spec = IngredientSpec.tool(replacements, spec.label);
         ItemKey tool = selectDiagnosticAlternative(spec, 1, visiting, inventory.available, siblings, true, routes);
         if (tool == null) return shortage(firstOrPlaceholder(spec), 1, 0, true);
-        RecipeTreeNode child = diagnose(tool, 1, visiting, true, false, inventory, routes, 0);
+        RecipeTreeNode child = diagnose(tool, 1, visiting, true, false, inventory, routes, 0, crafting);
         if (!child.hasUnverifiedBranch) inventory.reserveProducedTool(child.item);
         return child;
     }
@@ -2568,7 +2591,7 @@ final class RecipeSearch {
         }
         int reuseLimit = reusableBucketCount(parent, batches, spec, chosen, remainder);
         RecipeTreeNode child = diagnose(chosen, remainder, visiting, false, parent.kind == RecipeStep.Kind.CHISEL,
-                inventory, routes, reuseLimit);
+                inventory, routes, reuseLimit, false);
         used.merge(child.item, remainder, Integer::sum);
         return portion.taken == 0 ? child : child.withAllocatedInputs(required, portion.taken, portion.fromEarlier);
     }
@@ -2596,6 +2619,7 @@ final class RecipeSearch {
             if (RecipeSelection.hasImmediateCycleInput(recipe, ancestors)) continue;
             boolean explicit = pinned != null && PinnedRecipeSpec.matchesExactRecipe(recipe, pinned);
             int batches = orderBatches(recipe, needed);
+            if (pinned == null && GtCraftTools.requiresDisposableProduction(recipe, batches, pool)) continue;
             int depth = reachability != null ? reachability.getRecipeDepth(recipe) : 0;
             CandidateOption option = new CandidateOption(recipe, choice.station(),
                     batches, depth >= 0 ? depth : 999);
@@ -3282,6 +3306,13 @@ final class RecipeSearch {
         return findExistingAlternative(spec, 0);
     }
 
+    private ItemKey observedTool(IngredientSpec spec) {
+        for (var e : stock.entrySet()) {
+            if (e.getValue() > 0 && e.getKey().remainingCraftUses > 0 && spec.accepts(e.getKey())) return e.getKey();
+        }
+        return null;
+    }
+
     private ItemKey findExistingAlternative(IngredientSpec spec, int uses) {
         for (ItemKey alt : spec.alternatives) {
             for (Map.Entry<ItemKey, Integer> e : stock.entrySet()) {
@@ -3298,8 +3329,9 @@ final class RecipeSearch {
      * 尝试利用现有基础原料合成缺失的不消耗 GT 工具、模具或激光透镜。
      * 对相同 ItemKey 去重，并优先尝试 GT 元工具或低成本配方。
      */
-    private ProducedAlt tryProduceToolOrCatalyst(IngredientSpec spec, int depth, Set<ItemKey> visiting) {
-        List<ItemKey> ordered = new ArrayList<>(new LinkedHashSet<>(spec.alternatives));
+    private ProducedAlt tryProduceToolOrCatalyst(IngredientSpec spec, int depth, Set<ItemKey> visiting, boolean crafting) {
+        var alternatives = crafting ? GtCraftTools.replacements(spec, visiting, this::hasDirectPin) : spec.alternatives;
+        List<ItemKey> ordered = new ArrayList<>(new LinkedHashSet<>(alternatives));
         if (reachability != null) {
             ordered.removeIf(alt -> !reachability.isReachable(alt));
         }
@@ -3314,7 +3346,7 @@ final class RecipeSearch {
             ItemKey alt = ordered.get(i);
             Snapshot snap = new Snapshot(this);
             if (choices != null) choices.remember(position, i, ordered.size());
-            RecipeTreeNode node = produce(alt, 1, depth, visiting);
+            RecipeTreeNode node = produce(alt, 1, depth, visiting, false, crafting);
             if (node != null) {
                 return new ProducedAlt(node.item, node);
             }
@@ -3359,7 +3391,10 @@ final class RecipeSearch {
                 }
                 for (IngredientSpec sp : step.inputs) {
                     if (sp == null || sp.isProgrammedCircuit) continue;
-                    for (ItemKey alt : sp.alternatives) {
+                    var alternatives = step.isCraftingRecipe() && sp.nonConsumed
+                            ? GtCraftTools.replacements(sp, Set.of(cur), this::hasDirectPin)
+                            : sp.alternatives;
+                    for (ItemKey alt : alternatives) {
                         if (alt == null) continue;
                         seenItems.putIfAbsent(alt.canonicalKey(), alt);
                         if (!expandedTargets.contains(alt.canonicalKey()) && expandedTargets.size() + q.size() < 512) {

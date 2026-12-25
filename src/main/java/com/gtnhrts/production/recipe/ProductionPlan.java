@@ -83,6 +83,17 @@ public final class ProductionPlan {
     }
 
     public String availabilitySummary() {
+        var tool = GtCraftTools.missingTool(rootTree);
+        if (tool != null) {
+            String need = PlanDiagnostics.collectLeafMissingRequirements(tool).stream()
+                    .filter(m -> !m.item.equals(tool.item)).limit(4)
+                    .map(m -> m.item.displayName + " ×" + m.missingCount)
+                    .collect(java.util.stream.Collectors.joining(" · "));
+            return com.gtnhrts.client.RtsI18n.zhEn("缺少普通", "Missing manual ") + GtCraftTools.role(tool.item).title()
+                    + (need.isEmpty() ? "" : com.gtnhrts.client.RtsI18n.zhEn("，还缺 ", ". Also needed ") + need)
+                    + com.gtnhrts.client.RtsI18n.zhEn("。补齐后继续，或在设置中更改材料。",
+                            ". Restock and resume, or change the material in Settings.");
+        }
         return hasFailedRoute() && (!missing.isEmpty() || !rootTree.hasUnverifiedBranch || summary == null || summary.isEmpty())
                 ? com.gtnhrts.client.RtsI18n.zhEnf("当前库存和工作站下，未找到制作 %s ×%d 的可行配方。",
                         "No feasible recipe for %s ×%d with current stock and stations.", target.displayName, targetCount)

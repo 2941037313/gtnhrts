@@ -1,16 +1,16 @@
 package com.gtnhrts.production.recipe;
 
+import com.google.gson.Gson;
+import com.google.gson.reflect.TypeToken;
+
 import java.io.File;
 import java.io.IOException;
+import java.lang.reflect.Type;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
-import java.util.ArrayList;
 import java.util.Collections;
-import java.util.Comparator;
 import java.util.EnumMap;
-import java.util.HashMap;
 import java.util.LinkedHashMap;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -18,238 +18,213 @@ import java.util.function.Predicate;
 
 import static com.gtnhrts.client.RtsI18n.zhEn;
 
-/**
- * GT5U IDMetaTool01 identifies a tool by its working mode. Keep usable tools,
- * replacement choices and explicit recipe pins separate. Never enlarge a recipe's accepted inputs.
- */
+/** 只记住普通工具的主材。现货能否使用始终由原矿辞槽和实物耐久决定。 */
 public final class GtCraftTools {
     public static final String ID = "gregtech:gt.metatool.01";
     private static final String OPTION = "$craftTool/";
-    private static final Map<Integer, Role> roles = new HashMap<>();
+    private static final Type FORMAT = new TypeToken<Map<String, String>>() {}.getType();
 
+    // GT5U IDMetaTool01。其它模式只用来识别用途、阻止递归，绝不向配方添加替代物。
     public enum Role {
-        SCREWDRIVER("螺丝刀", "Screwdriver", 22, 150,152,154,190),
-        FILE("锉刀", "File", 18, 202,204,206,184),
-        HARD_HAMMER("锻造锤", "Hammer", 12, 130,132,134),
+        SCREWDRIVER("螺丝刀", "Screwdriver", 22, 150, 152, 154, 190),
+        FILE("锉刀", "File", 18, 202, 204, 206, 184),
+        HARD_HAMMER("锻造锤", "Forge hammer", 12, 130, 132, 134),
         SOFT_MALLET("软锤", "Soft mallet", 14),
-        WRENCH("扳手", "Wrench", 16, 120,122,124),
-        WIRE_CUTTER("剪线钳", "Wire cutter", 26, 196,198,200,192),
-        SAW("锯子", "Saw", 10, 110,112,114,140,142,144,188),
+        WRENCH("扳手", "Wrench", 16, 120, 122, 124),
+        WIRE_CUTTER("剪线钳", "Wire cutter", 26, 196, 198, 200, 192),
+        SAW("锯子", "Saw", 10, 110, 112, 114, 140, 142, 144, 188),
         CROWBAR("撬棍", "Crowbar", 20),
         MORTAR("研钵", "Mortar", 24),
-        KNIFE("小刀", "Knife", 34, 36,186),
-        BRANCH_CUTTER("剪枝器", "Branch cutter", 30,182),
+        KNIFE("小刀", "Knife", 34, 36, 186),
+        BRANCH_CUTTER("剪枝器", "Branch cutter", 30, 182),
         SCOOP("捕虫网", "Scoop", 28),
         PLUNGER("搋子", "Plunger", 44),
-        ROLLING_PIN("擀面杖", "Rolling pin", 46),
-        DRILL("电钻", "Drill", 100,102,104),
-        SOLDERING_IRON("电烙铁", "Soldering iron", 160,162,164);
+        ROLLING_PIN("擀面杖", "Rolling pin", 46);
 
         private final String cn, en;
-        public final int standard;
-        public final List<Integer> variants;
+        private final int standard;
+        private final int[] otherModes;
 
-        Role(String cn, String en, int standard, Integer... others) {
+        Role(String cn, String en, int standard, int... otherModes) {
             this.cn = cn;
             this.en = en;
             this.standard = standard;
-            var ids = new ArrayList<Integer>();
-            ids.add(standard);
-            Collections.addAll(ids, others);
-            this.variants = List.copyOf(ids);
+            this.otherModes = otherModes;
         }
 
         public String title() { return zhEn(cn, en); }
-        public ItemKey key(int meta) {
-            if (!variants.contains(meta)) throw new IllegalArgumentException("Unsupported variant " + meta);
-            return ItemKey.of(ID, meta, nameOf(meta));
-        }
-
-        public String nameOf(int meta) {
-            if (meta == 36) return zhEn("屠刀", "Butchery knife");
-            if (meta >= 182 && meta <= 192) return zhEn("万能工具", "Multitool") + " · " + title();
-            if (meta < 100) return title();
-            int base = meta >= 202 ? 202 : meta >= 196 ? 196 : meta / 10 * 10;
-            String tier = switch (meta - base) {
-                case 0 -> "LV";
-                case 2 -> "MV";
-                default -> "HV";
-            };
-            String tool = switch (base) {
-                case 110 -> zhEn("链锯", "Chainsaw");
-                case 130 -> zhEn("气锤", "Jackhammer");
-                case 140 -> zhEn("圆锯", "Buzzsaw");
-                case 100,160 -> title();
-                default -> zhEn("电动", "Electric ") + title();
-            };
-            return tool + " (" + tier + ")";
+        public ItemKey key() { return ItemKey.of(ID, standard, title()); }
+        public boolean ordinary(ItemKey item) {
+            return item != null && item.meta == standard && ID.equals(item.registryId);
         }
     }
 
-    static {
-        for (Role role : Role.values()) for (int meta : role.variants) roles.put(meta, role);
-    }
-
-    public static Role role(ItemKey key) {
-        if (key == null) return null;
-        if (ID.equals(key.registryId)) return roles.get(key.meta);
-        if (key.meta >= 0 && key.meta < 8 && ("gregtech:gt.ggfab.d1".equals(key.registryId)
-                || "ggfab:gt.ggfab.d1".equals(key.registryId))) {
-            return switch (key.meta) {
-                case 0 -> Role.FILE;
-                case 1 -> Role.WRENCH;
-                case 2 -> Role.CROWBAR;
-                case 3 -> Role.WIRE_CUTTER;
-                case 4 -> Role.HARD_HAMMER;
-                case 5 -> Role.SOFT_MALLET;
-                case 6 -> Role.SCREWDRIVER;
-                default -> Role.SAW;
-            };
+    public static Role role(ItemKey item) {
+        if (item == null || !ID.equals(item.registryId)) return null;
+        for (Role role : Role.values()) {
+            if (role.standard == item.meta) return role;
+            for (int other : role.otherModes) if (other == item.meta) return role;
         }
         return null;
     }
 
-    /** The normal tool is the common member of a mixed ore-dictionary input. */
-    public static Role roleOf(IngredientSpec input) {
-        if (input == null || !input.nonConsumed || input.isProgrammedCircuit) return null;
-        Role role = null;
-        for (var alt : input.alternatives) {
-            var found = role(alt);
-            if (found == null) continue;
-            if (role != null && role != found) return null;
-            role = found;
-        }
-        return role;
+    static boolean ordinaryMeta(int meta) {
+        for (Role role : Role.values()) if (role.standard == meta) return true;
+        return false;
     }
 
-    public record Choice(int meta, String recipe) {
-        public Choice {
-            if (recipe == null) recipe = "";
+    public static Role roleOf(IngredientSpec spec) {
+        if (spec == null || !spec.nonConsumed || spec.isProgrammedCircuit) return null;
+        for (ItemKey alt : spec.alternatives) {
+            Role role = role(alt);
+            if (role != null && role.ordinary(alt)) return role;
         }
-
-        public boolean matches(ItemKey item) { return item != null && item.meta == meta && ID.equals(item.registryId); }
-        private String encode() { return meta + "|" + recipe; }
-
-        private static Choice read(Role role, String value) {
-            if (value == null) return null;
-            int split = value.indexOf('|');
-            if (split <= 0) return null;
-            try {
-                int meta = Integer.parseInt(value.substring(0,split));
-                if (!role.variants.contains(meta)) return null;
-                String recipe = value.substring(split + 1);
-                if (!recipe.isEmpty() && PinnedRecipeSpec.recipeIdentityOf(recipe).isEmpty()) return null;
-                return new Choice(meta, recipe);
-            } catch (IllegalArgumentException invalid) {
-                return null;
-            }
-        }
+        return null;
     }
 
-    private final Map<Role,Choice> choices;
+    public static boolean reusableSlot(RecipeStep recipe, ItemKey key) {
+        return recipe.isCraftingRecipe() && recipe.inputs.stream().anyMatch(spec ->
+                roleOf(spec) != null && spec.accepts(key));
+    }
 
+    /** 先在完整的配方槽中找现货，只有补做才调用这里。 */
+    static List<ItemKey> replacements(IngredientSpec spec, Set<ItemKey> visiting, Predicate<ItemKey> pinned) {
+        Role role = roleOf(spec);
+        if (role == null && spec.alternatives.stream().noneMatch(k -> ID.equals(k.registryId))) {
+            return spec.alternatives;
+        }
+        if (role != null && visiting.stream().anyMatch(k -> role(k) == role)) return List.of();
+        var manual = spec.alternatives.stream().filter(pinned).toList();
+        if (!manual.isEmpty()) return manual;
+        return role == null ? List.of() : spec.alternatives.stream().filter(role::ordinary).distinct().toList();
+    }
+
+    /** 一次性分支可消耗现货。不能从混合工具格自动倒推一次性工具的生产线。 */
+    static boolean requiresDisposableProduction(RecipeStep step, int batches, Map<ItemKey, Integer> stock) {
+        var original = step.beforeToolSplit();
+        if (original == null || !step.usesDisposableTool()) return false;
+        for (int i = 0; i < step.inputs.size(); i++) {
+            var input = step.inputs.get(i);
+            if (input.nonConsumed || roleOf(original.inputs.get(i)) == null) continue;
+            long need = (long) input.count * batches;
+            for (var entry : stock.entrySet()) if (input.accepts(entry.getKey())) need -= entry.getValue();
+            if (need > 0) return true;
+        }
+        return false;
+    }
+
+    private final Map<Role, String> materials;
     public static final GtCraftTools AUTO = new GtCraftTools(Map.of());
 
-    private GtCraftTools(Map<Role,Choice> choices) {
-        this.choices = Map.copyOf(choices);
-    }
+    private GtCraftTools(Map<Role, String> materials) { this.materials = Map.copyOf(materials); }
 
-    public Choice get(Role role) { return role == null ? null : choices.get(role); }
-    public boolean automatic() { return choices.isEmpty(); }
+    public String get(Role role) { return role == null ? null : materials.get(role); }
 
-    public GtCraftTools with(Role role, Choice choice) {
-        if (choice != null && !role.variants.contains(choice.meta)) throw new IllegalArgumentException("Wrong tool type");
-        if (java.util.Objects.equals(choices.get(role),choice)) return this;
-        var copy = new EnumMap<Role,Choice>(Role.class);
-        copy.putAll(choices);
-        if (choice == null) copy.remove(role);
-        else copy.put(role,choice);
+    GtCraftTools with(Role role, String material) {
+        if (java.util.Objects.equals(get(role), material)) return this;
+        var copy = new EnumMap<Role, String>(Role.class);
+        copy.putAll(materials);
+        if (material == null) copy.remove(role);
+        else copy.put(role, material);
         return copy.isEmpty() ? AUTO : new GtCraftTools(copy);
     }
 
-    // Use the existing immutable per-order planning input. A setting is never keyed like a recipe pin,
-    // so it participates in snapshot invalidation without locking a parent, favorite or tool recipe.
-    Map<String,String> planningInput(Map<String,String> pins) {
-        if (choices.isEmpty()) return pins;
-        Map<String,String> result = new LinkedHashMap<>(pins);
-        choices.forEach((role, choice) -> result.put(OPTION + role.name(),choice.encode()));
+    // 与配方锁定共用不可变的规划快照和缓存键。恢复旧订单时以本存档的最新选择为准。
+    public Map<String, String> planningInput(Map<String, String> pins) {
+        if (materials.isEmpty() && pins.keySet().stream().noneMatch(k -> k.startsWith(OPTION))) return pins;
+        var result = new LinkedHashMap<>(pins);
+        result.keySet().removeIf(k -> k.startsWith(OPTION));
+        materials.forEach((role, material) -> result.put(OPTION + role.name(), material));
         return Collections.unmodifiableMap(result);
     }
 
-    static GtCraftTools fromPlanningInput(Map<String,String> pins) {
-        if (pins == null || pins.isEmpty()) return AUTO;
-        return decode(pins, OPTION);
-    }
+    static GtCraftTools fromPlanningInput(Map<String, String> pins) { return decode(pins, OPTION); }
 
-    private static GtCraftTools decode(Map<String,String> stored, String prefix) {
-        var result = new EnumMap<Role, Choice>(Role.class);
-        for (var role : Role.values()) {
-            var choice = Choice.read(role,stored.get(prefix + role.name()));
-            if (choice != null) result.put(role,choice);
+    private static GtCraftTools decode(Map<String, String> stored, String prefix) {
+        if (stored == null || stored.isEmpty()) return AUTO;
+        var result = new EnumMap<Role, String>(Role.class);
+        for (Role role : Role.values()) {
+            String material = stored.get(prefix + role.name());
+            if (valid(material)) result.put(role, material);
         }
         return result.isEmpty() ? AUTO : new GtCraftTools(result);
+    }
+
+    static boolean valid(String material) {
+        return material != null && !material.isBlank() && !material.contains("|") && !material.equals("_NULL");
     }
 
     static GtCraftTools load(File path) throws IOException {
         if (path == null || !path.exists()) return AUTO;
         try (var reader = Files.newBufferedReader(path.toPath(), StandardCharsets.UTF_8)) {
-            Map<String,String> saved = new com.google.gson.Gson().fromJson(reader,
-                    new com.google.gson.reflect.TypeToken<Map<String,String>>() {}.getType());
-            return saved == null ? AUTO : decode(saved, "");
+            return decode(new Gson().fromJson(reader, FORMAT), "");
         }
     }
 
     boolean save(File path) {
-        Map<String,String> saved = new LinkedHashMap<>();
-        for (Role role : Role.values()) if (get(role) != null) saved.put(role.name(),get(role).encode());
-        return SuccessfulRecipeRoutes.writeJson(path, saved, new com.google.gson.reflect.TypeToken<Map<String,String>>() {}.getType());
+        Map<String, String> saved = new LinkedHashMap<>();
+        materials.forEach((role, material) -> saved.put(role.name(), material));
+        return SuccessfulRecipeRoutes.writeJson(path, saved, FORMAT);
     }
 
-    String preferredRecipe(ItemKey target) {
-        var choice = get(role(target));
-        return choice != null && choice.matches(target) && !choice.recipe.isBlank() ? choice.recipe : null;
+    /** 仅限制作为工具补做的配方。显式成品和玩家指定的配方走原有逻辑。 */
+    boolean permits(ItemKey tool, RecipeStep recipe) {
+        Role role = role(tool);
+        if (role == null || !role.ordinary(tool)) return true;
+        String material = get(role);
+        return role.ordinary(recipe.primaryOutput) && recipe.isCraftingRecipe()
+                && (material == null || material.equals(recipe.toolMaterial()));
     }
 
-    /** Stable ties preserve a mod's original input order. Non-GT tools and machine molds are untouched. */
-    IngredientSpec forStock(IngredientSpec input, Predicate<ItemKey> pinned) {
-        if (input.alternatives.size() < 2) return input;
-        Role role = roleOf(input);
-        if (role == null) return input;
-        Choice preference = get(role);
-        var copy = new ArrayList<>(input.alternatives);
-        copy.sort(Comparator.comparingInt(key -> rank(key,role,preference,pinned)));
-        return copy.equals(input.alternatives) ? input : IngredientSpec.tool(copy,input.label);
-    }
-
-    private static int rank(ItemKey key, Role role, Choice preference, Predicate<ItemKey> pinned) {
-        if (pinned.test(key)) return 0;
-        if (preference != null && preference.matches(key)) return 1;
-        if (ID.equals(key.registryId) && key.meta == role.standard) return 2;
-        if (ID.equals(key.registryId) && key.meta >= 100) return 4;
-        return 3;
-    }
-
-    public ItemKey example(IngredientSpec input) {
-        if (input == null || input.alternatives.isEmpty()) return null;
-        return forStock(input, key -> false).alternatives.get(0);
-    }
-
-    /** A worn or missing hand tool is never a request to build every electric tier or a pocket tool. */
-    List<ItemKey> replacements(IngredientSpec input, Set<ItemKey> visiting, Predicate<ItemKey> pinned) {
-        Role role = roleOf(input);
-        if (role == null) return input.alternatives;
-        Choice choice = get(role);
-        boolean repeating = visiting.stream().anyMatch(parent -> role(parent) == role);
-        List<ItemKey> result = new ArrayList<>();
-        for (var key : new LinkedHashSet<>(input.alternatives)) {
-            if (RecipeSelection.matchesAnyVisiting(key,visiting)) continue;
-            boolean manual = pinned.test(key);
-            boolean ordinary = ID.equals(key.registryId) && key.meta == role.standard && key.meta < 100;
-            if (repeating && !ordinary) continue;
-            if (manual || ordinary || choice != null && choice.matches(key)
-                    || !ID.equals(key.registryId) && !repeating && !SingleUseTools.isSingleUse(key)) result.add(key);
+    /** 只供实际派单调用。树上展示的示例图标、显式目标和已经选定的配方都不触发询问。 */
+    public Role firstChoice(ProductionPlan plan, Map<String, String> pins) {
+        var node = plan.rootTree;
+        if (node == null) return null;
+        if (plan.success) return firstChoice(node, pins);
+        // 如果订单只卡在补工具，允许先指定材料再按缺口补货。其它缺料或未核实的分支仍只做诊断。
+        if (node.hasUnverifiedBranch) return null;
+        while (node.missing && !node.isStationMissing() && node.recipe != null) {
+            if (node.catalyst && node.recipe.toolMaterial() != null) {
+                Role choice = choiceFor(node, pins);
+                if (choice != null) return choice;
+            }
+            RecipeTreeNode gap = null;
+            for (var child : node.children) if (child.missing) {
+                if (gap != null) return null;
+                gap = child;
+            }
+            if (gap == null || gap.catalyst && !node.recipe.isCraftingRecipe()) return null;
+            node = gap;
         }
-        result.sort(Comparator.comparingInt(key -> rank(key,role,choice,pinned)));
-        return result;
+        return null;
+    }
+
+    private Role choiceFor(RecipeTreeNode node, Map<String, String> pins) {
+        Role role = role(node.item);
+        if (node.catalyst && node.recipe != null
+                && role != null && role.ordinary(node.item) && get(role) == null
+                && ProductionQueue.lookupPinnedValue(pins, node.item) == null) return role;
+        return null;
+    }
+
+    private Role firstChoice(RecipeTreeNode node, Map<String, String> pins) {
+        Role current = choiceFor(node, pins);
+        if (current != null) return current;
+        for (var child : node.children) {
+            Role choice = firstChoice(child, pins);
+            if (choice != null) return choice;
+        }
+        return null;
+    }
+
+    static RecipeTreeNode missingTool(RecipeTreeNode node) {
+        if (node == null || !node.missing) return null;
+        Role role = role(node.item);
+        if (node.catalyst && role != null && role.ordinary(node.item)) return node;
+        for (var child : node.children) {
+            var missing = missingTool(child);
+            if (missing != null) return missing;
+        }
+        return null;
     }
 }
