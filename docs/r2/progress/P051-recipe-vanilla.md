@@ -1,6 +1,6 @@
 # P051 · 工作台/熔炉/IC2/自定义工作台读取 — 交接
 
-- 状态：**DONE_WITH_CAVEAT / BLOCKED_MC_TEST_HARNESS（真实注册表扫描未实机；MC 自定义/NBT/IC2 真实路径为 fail-closed 部分实现，待 P147/后续补齐）· DONE_PENDING_MERGE**
+- 状态：**DONE_WITH_CAVEAT / BLOCKED_MC_TEST_HARNESS · 已合入本地 `rewrite-v2` @ `48622b2`**（最终clean分支 `pkg/P051-recipe-vanilla @ d076555`，提交 `ea227c0`/`c262e00`/`d076555` 基于最新79e1be9；2026-12-25 10:02 总控复核合入；独立ASCII镜像在含P031/P141/P050/P104/P130/P016 ArchUnit最新主线实际运行 `compileRtsAutomationJava r2Check --no-daemon` BUILD SUCCESSFUL 1m7s，**664 PASSED / 0 FAILED** = 纯测试577（既有，140套件bad0）+ r2Test87（既有66 + P05121：RecipeCatalogContract4/Crafting3/Furnace3/Ic2 2/Custom3/Boundary6；全部套件bad0）；与年糕定向21/21一致无回归。**总控裁决：接受为MC部分实现+caveat，但明确不宣称完整真机原版/IC2/custom覆盖**：McVanillaRecipeScanner反射fail-closed，自定义IRecipe动态输出一律INFO unsupported_dynamic_output不猜结果；NBT ItemStack反射stackKey跳过unreadable_input（未接P030 CanonicalNbt）；ore/通配/IC2真实字段仅最佳努力未验证；真实MC/IC2注册表扫描未跑（测试fixture/fake scanner，仅降级探针证明无客户端不崩）；furnace RecipeId格式vanilla:furnace/smelting/<16hex>本包自定（文档未冻结）；P054注册/P066/P073布局索引消费未接线；未实机/未打包/未改版本。无独立reviewer，仅总控复核)
 - 分支 / worktree：`pkg/P051-recipe-vanilla` @ `.agents/worktrees/P051-recipe-vanilla`
 - 基线：从 `rewrite-v2@f36da94` 新建并最终 rebase 到最新 `rewrite-v2@79e1be9`（含 P050/P031/P141 合入）
 - 执行者：年糕（dsh-3）
