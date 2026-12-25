@@ -1,6 +1,7 @@
 package com.gtnhrts.mixin.early;
 
 import com.gtnhrts.production.execution.actions.NasaClickReceipt;
+import com.gtnhrts.production.execution.HeadlessContainerHelper;
 import com.gtnhrts.production.execution.gui.ClickReceipts;
 import com.gtnhrts.production.execution.actions.PortClickReceipt;
 import net.minecraft.client.network.NetHandlerPlayClient;
@@ -8,6 +9,7 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.network.play.server.S30PacketWindowItems;
 import com.gtnhrts.production.execution.gui.ChestWindowSync;
 import net.minecraft.network.Packet;
+import net.minecraft.network.play.client.C08PacketPlayerBlockPlacement;
 import net.minecraft.network.play.client.C0EPacketClickWindow;
 import net.minecraft.network.play.server.S32PacketConfirmTransaction;
 import org.spongepowered.asm.mixin.Mixin;
@@ -20,6 +22,9 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 public abstract class MixinNasaClickReceipt {
     @Inject(method = "addToSendQueue", at = @At("HEAD"))
     private void gtnhrts$nasaSent(Packet packet, CallbackInfo ci) {
+        if (packet instanceof C08PacketPlayerBlockPlacement use && !ClickReceipts.dispatching()) {
+            HeadlessContainerHelper.observePlayerUse(this, use);
+        }
         if (!(packet instanceof C0EPacketClickWindow)) return;
         C0EPacketClickWindow click = (C0EPacketClickWindow) packet;
         if (ClickReceipts.dispatching()) {

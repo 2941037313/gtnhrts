@@ -531,11 +531,16 @@ public final class AutoInputGuard {
     public void onWorldMouse(MouseEvent event) {
         Minecraft mc = Minecraft.getMinecraft();
         boolean inWorld = (mc == null || mc.currentScreen == null);
+        if (inWorld && !watchLocked && event.button >= 0 && event.buttonstate
+                && RtsKeyHandler.inspectionKey(mc, event.button - 100)) {
+            event.setCanceled(true);
+            return;
+        }
         boolean playerUse = mc != null && mc.gameSettings != null && event.button >= 0
                 && event.button - 100 == mc.gameSettings.keyBindUseItem.getKeyCode()
                 && TaskManager.get().isProductionControlActive();
         boolean guardedClick = mc != null && mc.inGameHasFocus && event.button >= 0
-                && TaskManager.get().isAutoControlActive() && !playerUse;
+                && TaskManager.get().isAutoControlActive() && !TaskManager.get().manualInspection() && !playerUse;
         if (inWorld && (watchLocked || locksWorldLook() || guardedClick)) {
             event.setCanceled(true);
         }

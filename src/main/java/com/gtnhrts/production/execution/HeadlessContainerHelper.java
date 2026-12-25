@@ -8,11 +8,13 @@ import com.gtnhrts.client.AutoInputGuard;
 import com.gtnhrts.compat.UnifiedStorageBridge;
 import com.gtnhrts.ui.planner.RtsDummyContainer;
 import com.gtnhrts.ui.screen.LiquidCommanderScreen;
+import com.gtnhrts.world.BlockPos3;
 import cpw.mods.fml.common.eventhandler.EventPriority;
 import cpw.mods.fml.common.eventhandler.SubscribeEvent;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.inventory.GuiContainer;
 import net.minecraft.inventory.Container;
+import net.minecraft.network.play.client.C08PacketPlayerBlockPlacement;
 import net.minecraft.network.play.client.C0DPacketCloseWindow;
 import net.minecraftforge.client.event.GuiOpenEvent;
 
@@ -183,6 +185,24 @@ public final class HeadlessContainerHelper {
         if (exact != null) exact.beginUse();
         try { rightClick.run(); }
         finally { if (exact != null) exact.endUse(); }
+    }
+
+    private static boolean inspectingPlayerUse;
+
+    public static void beginPlayerUse(Minecraft mc) {
+        markManualContainerOpenRequested();
+        inspectingPlayerUse = TaskManager.get().manualInspection() && !isServerContainerOpen(mc);
+        if (inspectingPlayerUse) TaskManager.get().inspectionClick(mc, null);
+    }
+
+    public static void endPlayerUse() { inspectingPlayerUse = false; }
+
+    /** 只关联原版使用键调用期间实际发出的方块包，不采信准星指向。 */
+    public static void observePlayerUse(Object connection, C08PacketPlayerBlockPlacement use) {
+        if (!inspectingPlayerUse || use.func_149568_f() == 255) return;
+        Minecraft mc = Minecraft.getMinecraft();
+        if (mc != null && connection == mc.getNetHandler()) TaskManager.get().inspectionClick(mc,
+                new BlockPos3(use.func_149576_c(), use.func_149571_d(), use.func_149570_e()));
     }
 
     /** 玩家实际使用方块/物品后，优先等待其服务端窗口；没有窗口的右键会自然超时。 */
@@ -735,6 +755,7 @@ public final class HeadlessContainerHelper {
             // GuiOpenEvent 到达时 windowId 可能尚未写入，按 Container 对象记录归属。
             if (activeHeadlessGui == null || activeHeadlessGui.inventorySlots != container) {
                 playerWindows.add(container);
+                TaskManager.get().inspectionWindow(mc, manual ? container : null);
                 if (isInRtsScreen(mc) && !incoming.getClass().getName().startsWith("codechicken.nei.")) {
                     // displayGuiScreen 随后会调用旧 Builder 的 onGuiClosed。服务器已切到新窗，
                     // 此时再为旧窗发送 CloseWindow 可能会连玩家刚开的新窗一并关闭。

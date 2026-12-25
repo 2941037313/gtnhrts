@@ -221,9 +221,7 @@ public final class TaskManager {
                     : RtsI18n.zhEn("正在核对配方树与库存", "Checking recipe tree and stock");
             return new TaskReport(TaskReport.State.WORKING, task, step, "", "", "");
         }
-        if (activeChestIndex != null && !activeChestIndex.isDone())
-            return new TaskReport(TaskReport.State.WORKING, RtsI18n.zhEn("扫描仓储", "Scan storage"),
-                    activeChestIndex.getStatusText(), "", "", "");
+        if (activeChestIndex != null && !activeChestIndex.isDone()) return activeChestIndex.report();
         if (liveAction != null) return new TaskReport(TaskReport.State.WORKING, liveActionName,
                 liveAction.getStatusText(), "", "", "");
         var nav = NavigationEngine.get();
@@ -1034,9 +1032,35 @@ public final class TaskManager {
     }
 
     public BlockPos3 getHighlightedTarget() {
+        if (activeChestIndex != null) return inspectionHighlight(false);
         if (activeProjection != null) return activeProjection.pos;
         if (activeDemolition != null) return activeDemolition.pos;
         return activeJob != null ? activeJob.getHighlightedTarget() : null;
+    }
+
+    public BlockPos3 inspectionHighlight(boolean partner) {
+        return activeChestIndex == null ? null : activeChestIndex.highlighted(Minecraft.getMinecraft(), partner);
+    }
+
+    public boolean manualInspection() {
+        return activeChestIndex != null && activeChestIndex.manual();
+    }
+
+    public boolean skipInspection(Minecraft mc, boolean exclude) {
+        if (activeChestIndex == null || !activeChestIndex.skip(mc, exclude)) return false;
+        String notice = exclude ? RtsI18n.zhEn("已移除，可在工作区的“已移除”中恢复", "Removed · Restore in Workspace → Removed")
+                : RtsI18n.zhEn("本次跳过，下次仍会检查", "Skipped for this check only");
+        setNotice(notice);
+        MuoniumIslandBridge.publishNotice(RtsI18n.zhEn("检查库存", "Check stock"), notice, "info");
+        return true;
+    }
+
+    public void inspectionClick(Minecraft mc, BlockPos3 pos) {
+        if (manualInspection()) activeChestIndex.playerClicked(mc, pos);
+    }
+
+    void inspectionWindow(Minecraft mc, net.minecraft.inventory.Container window) {
+        if (manualInspection()) activeChestIndex.playerOpened(mc, window);
     }
 
     /** 在终止动作、撤销导航或替换重规划的订单前读取。 */
@@ -1823,7 +1847,8 @@ public final class TaskManager {
         if (wasInWorld && tracedWorld != null && (tracedWorld != mc.theWorld
                 || tracedDimension != mc.thePlayer.dimension || tracedPlayer != mc.thePlayer)) {
             // 维度切换或死亡重建玩家时，旧窗口和在途订单都不能绑定到新世界的同坐标机器。
-            if (activeJob != null || pendingPlan != null || pendingResumeSnapshot != null || entryIdAfterStorageIndex != null)
+            if (activeJob != null || pendingPlan != null || pendingResumeSnapshot != null
+                    || activeChestIndex != null || entryIdAfterStorageIndex != null)
                 stopAll(false);
             heldOrders.clear();
             pendingHarvests.clear();
@@ -1922,7 +1947,8 @@ public final class TaskManager {
         VirtualMachineShadowManager.get().tickClient(mc);
 
         // 2. 每当玩家手动打开箱子或 AE2 无线终端时，被动记录并更新其库存缓存
-        trackManualStorageOpen(mc);
+        if (activeChestIndex == null) trackManualStorageOpen(mc);
+        else lastLookedStoragePos = null;
 
         // 2b. 每 5 tick 将客户端虚影投影及精准拆除队列与实时世界方块状态对账同步
         projectionTickCounter++;
@@ -1933,6 +1959,12 @@ public final class TaskManager {
             StationRegistry.get().reconcileWhitelist(mc.theWorld);
         }
 
+        // 接管时只观察玩家打开的窗口。不能被下面的常规让行逻辑挡住，也不驱动寻路或关窗。
+        if (manualInspection()) {
+            activeChestIndex.tick(mc);
+            setNotice(activeChestIndex.getStatusText());
+            return;
+        }
         if ((isProductionControlActive() || isBlueprintConfigActive() || activeDirectFetch != null || activeDirectDeposit != null
                 || activeCleanupOrRecovery != null || activeDirectPut != null)
                 && HeadlessContainerHelper.shouldYieldContainerActions(mc)) {
@@ -1974,7 +2006,7 @@ public final class TaskManager {
                     if (runningQueue) launchQueueEntry(nextQueuedIndex(-1), true);
                 }
             }
-            NavigationEngine.get().onClientTick();
+            if (!manualInspection()) NavigationEngine.get().onClientTick();
             return;
         }
 
@@ -3027,30 +3059,24 @@ public final class TaskManager {
     public boolean startStorageIndex(boolean forceRefreshWireless) {
         Minecraft mc = Minecraft.getMinecraft();
         if (mc == null || mc.thePlayer == null || mc.theWorld == null) return false;
-        StationRegistry.get().scanAroundPlayer();
-        BlockPos3 feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
-        List<WorldStation> uncached = StationRegistry.get().getUncachedStorageStations(feet);
-        boolean refreshWireless = false;
-        if (forceRefreshWireless && UnifiedStorageBridge.hasLinkedWirelessTerminal(mc.thePlayer)) {
-            boolean alreadyQueued = false;
-            for (WorldStation ws : uncached) {
-                if (StationRegistry.AE2_WIRELESS_POS.equals(ws.pos)) {
-                    alreadyQueued = true;
-                    break;
-                }
-            }
-            if (!alreadyQueued) {
-                uncached.add(0, WorldStation.storage(StationRegistry.AE2_WIRELESS_POS,
-                        RtsI18n.zhEn("AE2 无线终端", "AE2 Wireless Terminal")));
-            }
-            refreshWireless = true;
-        }
-        if (uncached.isEmpty()) {
-            setNotice(RtsI18n.zhEn("所有已发现的存储容器均已缓存", "All discovered storages are already locally cached"));
+        if (terminalBusy()) {
+            setNotice(RtsI18n.zhEn("请等当前任务结束再检查库存", "Finish the current task before checking stock"));
             return false;
         }
-        stopAll(false);
-        activeChestIndex = new ChestIndexAction(uncached, Collections.emptyList(), refreshWireless, false);
+        StationRegistry.get().scanAroundPlayer();
+        BlockPos3 feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
+        List<WorldStation> targets = StationRegistry.get().inspectionStations(feet);
+        if (forceRefreshWireless && StorageAccessConfig.get().isStorageReadable(StationRegistry.AE2_WIRELESS_POS, feet)
+                && UnifiedStorageBridge.hasLinkedWirelessTerminal(mc.thePlayer)
+                && targets.stream().noneMatch(ws -> StationRegistry.AE2_WIRELESS_POS.equals(ws.pos))) {
+            targets.add(0, WorldStation.storage(StationRegistry.AE2_WIRELESS_POS,
+                    RtsI18n.zhEn("AE2 无线终端", "AE2 Wireless Terminal")));
+        }
+        if (targets.isEmpty()) {
+            setNotice(RtsI18n.zhEn("附近没有需要开箱检查的容器", "No nearby containers need opening"));
+            return false;
+        }
+        activeChestIndex = ChestIndexAction.inspect(mc, targets);
         setNotice(activeChestIndex.getStatusText());
         return true;
     }

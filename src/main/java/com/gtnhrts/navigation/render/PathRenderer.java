@@ -22,21 +22,22 @@ public final class PathRenderer {
         Minecraft mc = Minecraft.getMinecraft();
         EntityLivingBase view = mc.renderViewEntity;
         EntityLivingBase player = mc.thePlayer;
-        if (!RtsConfig.renderPath || view == null || player == null || mc.theWorld == null) {
+        if (view == null || player == null || mc.theWorld == null) {
             renderedPath = null;
             ribbon = null;
             return;
         }
 
         NavigationEngine engine = NavigationEngine.get();
-        PathResult path = engine.getCurrentPath();
+        PathResult path = RtsConfig.renderPath ? engine.getCurrentPath() : null;
         if (path != renderedPath) {
             renderedPath = path;
             ribbon = path != null && path.length() >= 2 ? new GuideRibbon(path) : null;
         }
         int step = engine.getCurrentPathIndex();
         boolean drawRoute = ribbon != null && step < path.length() - 1;
-        BlockPos3 target = TaskManager.get().getHighlightedTarget();
+        TaskManager tasks = TaskManager.get();
+        BlockPos3 target = RtsConfig.renderPath ? tasks.getHighlightedTarget() : tasks.inspectionHighlight(false);
         if (!drawRoute && target == null) return;
 
         double partial = event.partialTicks;
@@ -70,6 +71,8 @@ public final class PathRenderer {
                 GL11.glLineWidth(2.5F);
                 t.startDrawing(GL11.GL_LINES);
                 addBoxOutlineVertices(t, target.x, target.y, target.z, 1.0F, 0.82F, 0.15F, 0.95F);
+                BlockPos3 other = tasks.inspectionHighlight(true);
+                if (other != null) addBoxOutlineVertices(t, other.x, other.y, other.z, 1.0F, 0.82F, 0.15F, 0.95F);
                 t.draw();
             }
         } finally {

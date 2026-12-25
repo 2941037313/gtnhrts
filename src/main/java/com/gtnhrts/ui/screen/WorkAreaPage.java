@@ -382,7 +382,8 @@ final class WorkAreaPage {
         k.button(bar.before(actionW + 6).right(rangeW), rangeW == 32 ? "" : zhEn("工作范围", "Work area"),
                 Icon.SETTINGS, Style.TEXT, zhEn("工作范围", "Work area"), () -> show(View.RANGE));
         k.icon(bar.before(actionW + rangeW + 12).right(32), Icon.REFRESH,
-                scanning ? zhEn("正在查找设备", "Scanning") : zhEn("刷新附近设备", "Refresh devices"), this::rescan);
+                scanning ? zhEn("正在查找设备", "Scanning") : zhEn("刷新附近设备 · 原地查找机器和容器，不开箱",
+                        "Refresh nearby devices · Find machines and containers without walking or opening them"), this::rescan);
         b = b.below(32 + k.pad);
         boolean split = !narrow && detailOpen;
         int listWidth = !split ? b.w() : lines ? Math.min(370, b.w() * 38 / 100)
@@ -1102,14 +1103,15 @@ final class WorkAreaPage {
 
     private void stockDetails(CommanderWidgets k, CommanderBounds b) {
         var p = k.colors;
-        k.title(b.top(32).before(34), zhEn("库存记录", "Recorded stock"));
-        k.icon(b.top(32).right(32), Icon.REFRESH, zhEn("检查仓库里的物品", "Refresh storage"), inThisWorld(() -> {
+        k.title(b.top(32).before(118), zhEn("库存记录", "Recorded stock"));
+        k.button(b.top(32).right(112), zhEn("检查库存", "Check stock"), Icon.REFRESH, Style.OUTLINE,
+                zhEn("自动走到附近可用的容器前，逐个开箱检查", "Walk to each accessible container nearby and check its contents"), inThisWorld(() -> {
             nextStock = 0;
             if (!TaskManager.get().terminalBusy()) toast.accept(RtsUiApi.crafting().startStorageIndex(true).message);
-            else toast.accept(zhEn("请等当前任务结束再刷新", "Refresh after the current task"));
+            else toast.accept(zhEn("请等当前任务结束再检查库存", "Finish the current task before checking stock"));
         }));
         var list = b.below(36);
-        if (stock.isEmpty()) { empty(k, list, zhEn("没有库存记录，点击刷新检查仓库", "Refresh to check storage")); return; }
+        if (stock.isEmpty()) { empty(k, list, zhEn("没有库存记录，点击“检查库存”逐个开箱", "Use Check stock to open each container")); return; }
         int height = Math.max(29, Math.min(42, list.h() / 7));
         var entries = stock;
         int art = height - 7;

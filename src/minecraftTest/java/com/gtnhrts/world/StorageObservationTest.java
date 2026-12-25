@@ -1,7 +1,11 @@
 package com.gtnhrts.world;
 
+import com.gtnhrts.production.execution.gui.ChestWindowSync;
 import com.gtnhrts.production.recipe.ItemKey;
 import com.gtnhrts.world.StorageObservation.Source;
+import net.minecraft.entity.player.InventoryPlayer;
+import net.minecraft.inventory.ContainerChest;
+import net.minecraft.inventory.InventoryBasic;
 import net.minecraft.nbt.CompressedStreamTools;
 import net.minecraft.nbt.NBTTagCompound;
 import net.minecraft.nbt.NBTTagList;
@@ -13,6 +17,7 @@ import org.junit.jupiter.api.io.TempDir;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -87,6 +92,40 @@ class StorageObservationTest {
         assertTrue(StorageObservation.stale(0, 100, 500));
         assertTrue(StorageObservation.stale(101, 100, 500));
         assertFalse(StorageObservation.stale(99, 100, 500));
+    }
+
+    @Test
+    void inspectionReopensFreshStorageOncePerDoubleChestAndHonorsRemoval() {
+        registry.registerScannedTile(WorldStation.storage(a, "Chest"), null, a);
+        registry.registerScannedTile(WorldStation.storage(b, "Chest"), null, a);
+        StorageAccessConfig access = StorageAccessConfig.get();
+        access.rememberChestPartner(a, b);
+        registry.cacheStorageSnapshot(a, b, Map.of(iron, 9), 53, System.currentTimeMillis());
+        assertTrue(registry.getUncachedStorageStations(a).isEmpty());
+        assertEquals(1, registry.inspectionStations(a).size());
+        access.setRemoved(List.of(b), true, true);
+        assertTrue(registry.inspectionStations(a).isEmpty());
+        assertTrue(access.removedPositions(true).containsAll(List.of(a, b)));
+        access.setRemoved(List.of(a), true, false);
+        assertEquals(1, registry.inspectionStations(a).size());
+    }
+
+    @Test
+    void anExistingSnapshotOrAnUnusableWindowDoesNotCountAsAnInspection() {
+        registry.cacheStorageSnapshot(a, null, Map.of(iron, 9), 26, System.currentTimeMillis());
+        var player = new InventoryPlayer(null);
+        var window = new ContainerChest(player, new InventoryBasic("container.chest", false, 27));
+        window.windowId = 8;
+        assertFalse(registry.recordInspectedInventory(a, window));
+        assertEquals(9, registry.getStoredCountIn(a, iron));
+        ChestWindowSync.applied(window, 8, window.inventorySlots.size());
+        assertTrue(registry.recordInspectedInventory(a, window));
+        assertEquals(0, registry.getStoredCountIn(a, iron));
+        assertEquals(27, registry.getKnownFreeSlots(a));
+        var empty = new ContainerChest(player, new InventoryBasic("invalid", false, 0));
+        empty.windowId = 9;
+        ChestWindowSync.applied(empty, 9, empty.inventorySlots.size());
+        assertFalse(registry.recordInspectedInventory(a, empty));
     }
 
     @Test

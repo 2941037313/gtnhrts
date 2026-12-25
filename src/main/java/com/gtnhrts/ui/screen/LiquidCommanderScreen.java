@@ -1387,7 +1387,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
                 refreshView();
             }));
         }
-        actions.add(LiquidWidgets.MenuOption.item(zhEn("刷新库存和设备", "Refresh inventory and stations"), false, this::replanQueue));
+        actions.add(LiquidWidgets.MenuOption.item(zhEn("刷新附近设备并重算队列", "Refresh devices and replan"), false, this::replanQueue));
         if (!TaskManager.get().isExecutingEntry(row) && !row.isToolUpgrade()) {
             actions.add(LiquidWidgets.MenuOption.item(zhEn("手动选择每一步", "Choose each step"), row.isManualTree(),
                     () -> toggleManualTree(row)));
@@ -2256,7 +2256,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
     void replanQueue() {
         RtsUiApi.crafting().requestQueuePreview(true);
         lastSnapshotMs = 0L;
-        showToast(RtsI18n.zhEn("正在检查设备和库存", "Scanning stations and updating queue"));
+        showToast(RtsI18n.zhEn("正在原地查找设备，用已有库存记录重算队列", "Finding devices and replanning with recorded stock"));
     }
 
     private void confirmClear(String id, String title, int x, int y, Runnable clear) {

@@ -5,6 +5,8 @@ key.gtnhrts.nei_produce=Toggle puzzle solver / queue hovered NEI item
 key.gtnhrts.puzzle_hints=Toggle puzzle hints
 key.gtnhrts.stop_all=Stop Active Task / Pathing
 key.gtnhrts.toggle_hud=Toggle Production HUD
+key.gtnhrts.skip_storage=Check stock – skip this container once
+key.gtnhrts.exclude_storage=Check stock – remove this container (restore in Workspace)
 
 gui.gtnhrts.state.on=ON
 gui.gtnhrts.state.off=OFF
