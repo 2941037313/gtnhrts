@@ -1,6 +1,6 @@
 # P033 · 窗口会话协议 — 交接
 
-- 状态：**DONE_WITH_CAVEAT · DONE_PENDING_MERGE**（纯状态机实现/13边界纯测/整树门禁通过；未实机）
+- 状态：**DONE_WITH_CAVEAT · 已合入本地 `rewrite-v2` @ `b89e1bc`**（最终clean分支 `pkg/P033-window-protocol @ 9269175`，基366645e，提交 `d749da2` feat / `af9633d` test / `9269175` docs；2026-12-25 10:15 总控复核合入；在最新含P032/P131/P051/P141/P050/P031/P104/P130/P016 ArchUnit主线实际运行 `compileRtsAutoCoreJava r2Check --no-daemon` BUILD SUCCESSFUL 1m20s，**701 PASSED / 0 FAILED** = 纯测试602（既有P032后589 + P033新增13：WindowSessionProtocolTest13；142纯套件bad0，P016 ArchUnit/语言/源码守卫全绿）+ r2Test99（既有含P131/P051）；与杏仁旧基线档案544+46=590一致无回归。diff16路径=12生产autocore.window+自动机（WindowProtocol/Config/Phase/各Decision/OpenAttempt/ClickLedgerEntry/CursorRestoreStep）+en/zh automation.windowproto.lang各9键+1纯测试+交接；只写本包无他包/构建/API。**未实机/未打包**；Caveat接受：C03 WindowIdentity无face字段缺口按实际C03/包说明消费，不伪造face；真实窗口/点击/世界由P044/P107/P147适配；纯协议不执行输入/世界动作不虚称端到端。无独立reviewer仅总控复核)
 - 分支/worktree：`pkg/P033-window-protocol` @ `.agents/worktrees/P033-window-protocol`；基线 `rewrite-v2@366645e`（含 P003/P029/P030/P016/P104 等既有主线）
 - 执行者：杏仁（dsh-l2nba）；最后更新：2026-12-25 09:55
 - 提交：`d749da2 feat(r2-window): add pure window session protocol`（12生产+2语言=14文件）+ `af9633d test(r2-window): cover identity, sync, cursor and close boundaries`（1测试类322行）+ 本交接 docs 提交。
