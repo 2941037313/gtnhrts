@@ -1,6 +1,6 @@
 # P096 · 线缆/管道类型、连接规则与图模型 — 交接
 
-- 状态：**DONE_WITH_CAVEAT · 待豆沙预复核 + 山楂终审**（自验/整树全绿；未 push/未自行合并；未实机；纯规则/图，无真实 MC 接线）
+- 状态：**DONE_WITH_CAVEAT · 已合入本地 `rewrite-v2` @ `a662bda`**（最终clean分支 `pkg/P096-wiring-rules @ 9919cd4`，基811a091，提交 `8ffc795` feat / `baf3b0c` test / `9919cd4` docs；2026-12-25 12:26 总控复核合入；最新含P054/P082/P077/P034/P121/P120/P053/P079/P125/P117/P047/P056/P106/P052/P033/P131/P016 ArchUnit主线实际 `compileRtsArchCoreJava r2Check --no-daemon` BUILD SUCCESSFUL 2m41s，**1141 PASSED/0 FAILED** = 纯测试757（既有745+P09612：WiringRules3/WireGraphModel4/WireFamilyRule2/WireEndpointRule3；179纯套件bad0，P016 ArchUnit/纯模块/语言/源规则全绿）+ r2Test384（既有，P096无MC测试）；与糖包旧基线696+279=975加P09612对应708+279=987一致无回归。diff30路径=archcore.wire.model25生产+4纯测试12+交接，无API/build/资源/语言/旧码/他包修改。**总控裁决接受两项偏离**：①§3列24但§4必需`WireRuleCheck`漏列，按OreVision同族补齐为25生产文件接受，写集仍在本包archcore.wire.model/**；②P006 BuildWorldView只有count无方向位mask，P096用WireObservedView 6-bit作为规则输入合理，P098真实适配必须提供方向位，记CONTRACT-GAP/NEED_SHARED_CHANGE不猜不读世界。实现：线缆/管道family规则、连接位、端点/复用与WireGraph校验、6-bit方向模型；纯规则/图无真实MC接线。Caveats接受并披露：未实机/无真实GT-AE-OC目录/不判负载；P097/P098等后续真实适配未接；纯测试正常进rtsPureTest无需OptionB；无独立reviewer仅总控复核/未打包)
 - 分支/worktree：`pkg/P096-wiring-rules` @ `.agents/worktrees/P096-wiring-rules`
 - 执行者：糖包（dsh-z122b）；正式派工：豆沙副队长（山楂核定 ready/无占用）；开工 2026-12-25 11:54:51 +08:00
 - 基线：`rewrite-v2@811a0918a1448c617fac84a3153644ee65c043aa`（代码同 3bdf0af；含 P006/P029/P030/P031/P050/P117/P120 等）
