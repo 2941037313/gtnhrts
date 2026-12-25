@@ -1387,7 +1387,8 @@ final class RecipeSearch {
         boolean fluidOnlyWithCatalyst = recipe.isMachineRecipe() && hasNonConsumedCatalyst && !hasConsumedSolidInput;
         // 记录目标站点的物理固体输入槽容量与机器/匠魂整批粒度标志，严控单阶段跨矿辞变体混装
         boolean isMachineOrTicRecipe = recipe.isMachineRecipe() || recipe.isTinkersRecipe() || recipe.isTinkersSmelteryRecipe();
-        int stationSolidSlotCap = (opt.station != null && opt.station.type == StationType.GT_SINGLEBLOCK)
+        int stationSolidSlotCap = opt.station != null && (opt.station.type == StationType.GT_SINGLEBLOCK
+                || opt.station.type == StationType.ENDER_IO)
                 ? Math.max(1, opt.station.getItemInputSlots())
                 : Integer.MAX_VALUE;
         // 配料表仍按实物扣空容器。预算中仅补回它自己占的那一项，不给普通配方额外槽位。

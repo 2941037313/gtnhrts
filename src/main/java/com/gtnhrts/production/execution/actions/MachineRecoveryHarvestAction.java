@@ -22,6 +22,7 @@ import com.gtnhrts.production.recipe.ItemKeyAdapter;
 import com.gtnhrts.world.BlockPos3;
 import com.gtnhrts.world.GtMachineInspector;
 import com.gtnhrts.world.StationRegistry;
+import com.gtnhrts.world.EnderIoMachine;
 import com.gtnhrts.world.StationType;
 import com.gtnhrts.world.WorldStation;
 import net.minecraft.client.Minecraft;
@@ -805,6 +806,7 @@ public final class MachineRecoveryHarvestAction implements IExecutionStep {
                 return true;
             }
         }
+        if (station != null && station.type == StationType.ENDER_IO) return EnderIoMachine.active(te);
         return GtMachineInspector.isMachineActive(te);
     }
 

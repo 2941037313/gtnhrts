@@ -268,7 +268,7 @@ final class StageMerger {
             }
         }
         // 禁止将使用不同矿辞变体的两个同配方阶段合并成超出单方块机器物理输入槽数（如 6 槽电路组装机）的超载阶段
-        if (a.station != null && a.station.type == StationType.GT_SINGLEBLOCK) {
+        if (a.station != null && (a.station.type == StationType.GT_SINGLEBLOCK || a.station.type == StationType.ENDER_IO)) {
             int slotCap = Math.max(1, a.station.getItemInputSlots());
             int distinctA = a.requiredTools.size() + StageMetrics.machineSolidInputs(a.recipe, a.consumedInputs);
             int distinctB = b.requiredTools.size() + StageMetrics.machineSolidInputs(b.recipe, b.consumedInputs);

@@ -224,6 +224,9 @@ gtnhrts.machine.tconstruct:casting_table=Casting Table
 gtnhrts.machine.tconstruct:casting_basin=Casting Basin
 gtnhrts.machine.storage:chest=Storage
 gtnhrts.machine.utility:fluid_trash=Fluid Trash Can
+gtnhrts.machine.enderio:alloy_smelter=Ender IO Alloy Smelter
+gtnhrts.machine.enderio:sag_mill=Ender IO SAG Mill
+gtnhrts.machine.enderio:slice_and_splice=Ender IO Slice'N'Splice
 gtnhrts.machine.railcraft:coke_oven=Railcraft Coke Oven
 
 gtnhrts.smeltery_fluid_suffix= [Smeltery]

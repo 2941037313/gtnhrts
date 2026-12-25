@@ -2882,6 +2882,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
             switch (type) {
                 case CRAFTING_STATION: return RtsI18n.zhEn("工作台", "Crafting Table");
                 case VANILLA_FURNACE: return RtsI18n.zhEn("熔炉", "Furnace");
+                case ENDER_IO: return "Ender IO";
                 case GT_SINGLEBLOCK: return RtsI18n.zhEn("格雷单方块机器", "GT Singleblock");
                 case GT_MULTIBLOCK: return RtsI18n.zhEn("格雷多方块机器", "GT Multiblock");
                 case TIC_STENCIL_TABLE: return RtsI18n.zhEn("匠魂模板台", "Stencil Table");

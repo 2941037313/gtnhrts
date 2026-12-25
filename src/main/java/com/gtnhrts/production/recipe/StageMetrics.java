@@ -242,6 +242,7 @@ public final class StageMetrics {
 
     static long durationTicks(RecipeStep recipe, WorldStation station, int batches) {
         if (recipe == null) return 1L;
+        if (recipe.enderIo() != null) return (long) recipe.enderIo().ticks(station) * Math.max(1, batches);
         int stationTier = station != null ? station.tier : recipe.minTier;
         int overclocks = Math.max(0, stationTier - Math.max(1, recipe.minTier));
         int divisor = 1 << Math.min(4, overclocks);

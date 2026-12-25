@@ -24,7 +24,7 @@ final class DeviceCatalog {
     enum Category {
         SINGLE("单方块", "Single block"), MULTI("多方块", "Multiblock"), STEAM("蒸汽机器", "Steam"),
         BENCH("工作台", "Workbench"), FURNACE("熔炉", "Furnace"), TINKERS("匠魂", "Tinkers"),
-        WATER("蓄水设备", "Water supply"), OTHER("其他", "Other"),
+        ENDER_IO("Ender IO", "Ender IO"), WATER("蓄水设备", "Water supply"), OTHER("其他", "Other"),
         CHEST("箱子", "Chest"), DRAWER("抽屉", "Drawer"), TANK("储罐", "Tank"),
         BARREL("木桶", "Barrel"), ME("ME 网络", "ME network"), STORAGE("其他仓储", "Other storage");
 
@@ -36,6 +36,7 @@ final class DeviceCatalog {
             return switch (station.type) {
                 case GT_SINGLEBLOCK -> station.isBronzeSteam() || station.isHighPressureSteam() ? STEAM : SINGLE;
                 case GT_MULTIBLOCK -> MULTI;
+                case ENDER_IO -> ENDER_IO;
                 case CRAFTING_STATION, NASA_T1_WORKBENCH -> BENCH;
                 case VANILLA_FURNACE, RAILCRAFT_COKE_OVEN -> FURNACE;
                 case TIC_STENCIL_TABLE, TIC_PART_BUILDER, TIC_TOOL_STATION, TIC_TOOL_FORGE, TIC_SMELTERY,

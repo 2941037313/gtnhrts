@@ -329,7 +329,8 @@ final class WorkAreaPage {
         if (access == Access.ATTACHMENT || access == Access.UNKNOWN && station.inspectionFailed()) return State.FAULT;
         if (access != Access.ALLOWED) return State.RESTRICTED;
         if (station.isUnderpowered()) return State.FAULT;
-        if (tab == Tab.MACHINES && (canConfigure(station) || station.type == StationType.RAILCRAFT_COKE_OVEN)) {
+        if (tab == Tab.MACHINES && (canConfigure(station) || station.type == StationType.RAILCRAFT_COKE_OVEN
+                || station.type == StationType.ENDER_IO)) {
             Boolean running = HomeDashboard.activity(mc, station);
             if (running == null) return State.UNKNOWN;
             if (running) return State.RUNNING;

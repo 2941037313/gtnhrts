@@ -782,6 +782,13 @@ public final class ProductionJob {
             timing.observe(run.stage.stageIndex, jobTick, run.assignedStation, run.observedActiveControllers(),
                     run.controllerCount(), run.collectedOutput);
         }
+        // A short job can stay at the machine from loading through pickup. It never joins
+        // runningStages. Read the same world signal without advancing the scheduler twice.
+        ActiveMachineRun foreground = unregisteredLoad();
+        if (foreground != null) {
+            timing.observe(foreground.stage.stageIndex, jobTick, foreground.assignedStation,
+                    foreground.isWorkingInWorld(mc) ? 1 : 0, 1, foreground.collectedOutput);
+        }
         if (!updateActiveSmelteryMelts(mc)) {
             if (activeStep != null) {
                 activeStep.cancel(mc);
@@ -2693,6 +2700,8 @@ public final class ProductionJob {
 
     private static boolean exceedsSingleblockLoadCapacity(ProductionPlan.PlannedStage stage, WorldStation assigned) {
         if (stage == null) return false;
+        // The Slice'N'Splice accepts just one item per ingredient slot, including repeated keys.
+        if (stage.batches > 1 && com.gtnhrts.world.EnderIoMachine.SLICE.id.equals(stage.recipe.machineId)) return true;
         int distinctSolids = StageMetrics.machineSolidInputs(stage.recipe, stage.consumedInputs) + stage.requiredTools.size();
         var inventoryOnly = stage.recipe.inventoryOnlyContainer();
         for (Map.Entry<ItemKey, Integer> e : stage.consumedInputs.entrySet()) {
@@ -3053,7 +3062,7 @@ public final class ProductionJob {
         }
         // 模式 1（单机显式 I/O 代理产线）：若分配的机器绑定了显式代理产线，
         // 始终通过其 INPUT_PORT / OUTPUT_PORT 配合客户端 VirtualMachineShadow 进行路由。
-        ProductionLine singleProxy = assigned != null
+        ProductionLine singleProxy = assigned != null && assigned.type != StationType.ENDER_IO
                 ? ProductionLineStore.get().findSingleMachineProxy(assigned.pos)
                 : null;
         if (singleProxy != null) {

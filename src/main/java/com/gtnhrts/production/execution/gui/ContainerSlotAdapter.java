@@ -2,6 +2,7 @@ package com.gtnhrts.production.execution.gui;
 
 import com.gtnhrts.compat.GtStorageTank;
 import com.gtnhrts.compat.UnifiedStorageBridge;
+import com.gtnhrts.world.EnderIoMachine;
 import com.gtnhrts.world.GtMachineInspector;
 import com.gtnhrts.world.StationType;
 import com.gtnhrts.world.WorldStation;
@@ -13,6 +14,7 @@ import net.minecraft.inventory.Container;
 import net.minecraft.inventory.ContainerFurnace;
 import net.minecraft.inventory.ContainerPlayer;
 import net.minecraft.inventory.ContainerWorkbench;
+import net.minecraft.inventory.IInventory;
 import net.minecraft.inventory.InventoryCrafting;
 import net.minecraft.inventory.Slot;
 import net.minecraft.inventory.SlotCrafting;
@@ -121,6 +123,31 @@ public final class ContainerSlotAdapter {
         craftResultSlot = result;
     }
 
+    // Only the tile's material slots are writable. Never expose a grinding ball, axe, shears or
+    // capacitor as a material, output or spare storage slot, even when a GUI reorders the slots.
+    public static Slot[] enderIoWindow(Container container, WorldStation station, TileEntity tile) {
+        var machine = EnderIoMachine.forTile(tile);
+        if (station == null || station.type != StationType.ENDER_IO || machine == null
+                || !machine.id.equals(station.machineId) || tile.isInvalid() || container == null
+                || !machine.containerClass.equals(container.getClass().getName())
+                || !(tile instanceof IInventory inventory)) return null;
+        return enderIoSlots(container, inventory, machine);
+    }
+
+    static Slot[] enderIoSlots(Container container, IInventory tile, EnderIoMachine machine) {
+        var slots = new Slot[machine.firstOutput + machine.outputs];
+        for (Object value : container.inventorySlots) {
+            if (!(value instanceof Slot slot) || slot.inventory != tile) continue;
+            int i = slot.getSlotIndex();
+            if (i < 0 || i >= slots.length) continue;
+            if (slots[i] != null || slot.slotNumber < 0 || slot.slotNumber >= container.inventorySlots.size()
+                    || container.inventorySlots.get(slot.slotNumber) != slot) return null;
+            slots[i] = slot;
+        }
+        for (var slot : slots) if (slot == null) return null;
+        return slots;
+    }
+
     public static ContainerSlotAdapter inspect(Container container, WorldStation station, TileEntity te) {
         ContainerSlotAdapter adapter = new ContainerSlotAdapter();
         if (container == null || container.inventorySlots == null) return adapter;
@@ -141,6 +168,16 @@ public final class ContainerSlotAdapter {
 
         // 同种原料或空位都先用主背包，避免自动合成来回搬动快捷栏工具。
         adapter.playerSlots.sort(Comparator.comparingInt(s -> s.getSlotIndex() < 9 ? 1 : 0));
+
+        if ((station != null && station.type == StationType.ENDER_IO) || EnderIoMachine.forTile(te) != null) {
+            var slots = enderIoWindow(container, station, te);
+            if (slots != null) {
+                var machine = EnderIoMachine.forId(station.machineId);
+                for (int i = 0; i < machine.inputs; i++) adapter.machineInputSlots.add(slots[i]);
+                for (int i = machine.firstOutput; i < slots.length; i++) adapter.machineOutputSlots.add(slots[i]);
+            }
+            return adapter;
+        }
 
         if (UnifiedStorageBridge.isAe2MonitorableContainer(container)) {
             adapter.inspectAeSlots(nonPlayer);

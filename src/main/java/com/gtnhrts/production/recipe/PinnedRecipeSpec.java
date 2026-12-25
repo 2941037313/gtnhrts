@@ -83,6 +83,8 @@ public final class PinnedRecipeSpec {
         String cls = handlerClassName != null ? handlerClassName.toLowerCase(java.util.Locale.ROOT) : "";
         String ov = overlayId != null ? overlayId.toLowerCase(java.util.Locale.ROOT) : "";
 
+        var enderIo = com.gtnhrts.world.EnderIoMachine.forNei(cls, ov);
+        if (enderIo != null) return enderIo.id;
         if (cls.contains("recipehandlerchisel") || cls.contains(".chisel.") || "chisel".equals(ov)) {
             return "chisel:chisel";
         }
@@ -514,6 +516,7 @@ public final class PinnedRecipeSpec {
                     && !trimmed.startsWith("tconstruct:")
                     && !"chisel:chisel".equals(trimmed)
                     && !"railcraft:coke_oven".equals(trimmed)
+                    && com.gtnhrts.world.EnderIoMachine.forId(trimmed) == null
                     && !NasaTier1Layout.MACHINE_ID.equals(trimmed)
                     && !"gtnhrts:water_source".equals(trimmed)
                     && !trimmed.startsWith("gtnhrts:blackbox:")

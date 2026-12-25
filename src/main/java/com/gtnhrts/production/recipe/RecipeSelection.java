@@ -408,6 +408,7 @@ final class RecipeSelection {
     static int kindPriority(RecipeStep.Kind kind) {
         switch (kind) {
             case GT_MACHINE:
+            case ENDER_IO:
                 return 0;
             case SMELTING:
                 return 1;
