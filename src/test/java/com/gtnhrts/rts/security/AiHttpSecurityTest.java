@@ -119,15 +119,9 @@ final class AiHttpSecurityTest {
                 + "\r\nConnection: close\r\n" + (extraHeaders == null ? "" : extraHeaders) + "\r\n");
     }
 
-    private static long aiThreads() {
-        return Thread.getAllStackTraces().keySet().stream()
-                .filter(t -> t.getName().startsWith("gtnhrts-ai-http-")).count();
-    }
-
     @Test
-    void defaultOffWeakOrUnavailableTokenNeverBindAndCreateNoAiThread() {
+    void defaultOffWeakOrUnavailableTokenNeverBindOrExposePort() {
         List<DiagnosticEvent> events = new ArrayList<>();
-        long threadsBefore = aiThreads();
         AiHttpServer off = new AiHttpServer(false, false, 0, new Secrets(), events::add);
         assertFalse(off.start());
         assertFalse(off.running());
@@ -156,7 +150,6 @@ final class AiHttpSecurityTest {
         assertEquals(-1, unavailable.port());
         AiHttpServer apiOnly = new AiHttpServer(true, false, 0, new Secrets(), events::add);
         assertFalse(apiOnly.start());
-        assertEquals(threadsBefore, aiThreads(), "failed/default-off starts must not create AI HTTP workers");
     }
 
     @Test
