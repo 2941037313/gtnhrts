@@ -174,6 +174,8 @@ public final class ProductionLineAction implements IExecutionStep {
     private final Ae2SyncWindow meListing = new Ae2SyncWindow();
     private final Ae2WindowCache meCache = new Ae2WindowCache();
     private int meMaxGain;
+    private UnifiedStorageBridge.Ae2Transfer meTransfer;
+    private int meCursorCount;
     private long meBeforeRevision;
     private ItemStack meSample;
     private int ae2CooldownTicks;
@@ -810,9 +812,13 @@ public final class ProductionLineAction implements IExecutionStep {
                 }
                 if (ae2LastInvCount >= 0 && mc.thePlayer.inventory.getItemStack() != null) {
                     ItemStack held = mc.thePlayer.inventory.getItemStack();
-                    if (held.stackSize != 1 || meSample == null || !meSample.isItemEqual(held)
-                            || !ItemStack.areItemStackTagsEqual(meSample, held))
+                    if (meTransfer == null || meCursorCount > 0 && !clicker.hasQueuedOps())
                         throw new ClickReceipts.Hold("产线 ME 取货的光标物品不符，请核对");
+                    if (!meTransfer.cursorReady(held)) {
+                        if (++ae2StallTicks < Ae2SyncWindow.MAX_TICKS) return Status.RUNNING;
+                        throw new ClickReceipts.Hold("产线 ME 只收到部分光标物品，请核对");
+                    }
+                    meCursorCount = held.stackSize;
                 }
                 if (pendingMove != null && pendingMove.window() != open) {
                     failureReason = RtsI18n.zhEn("取货时输出箱已关闭 · ", "Output closed during collection · ") + activePortPos;
@@ -851,13 +857,15 @@ public final class ProductionLineAction implements IExecutionStep {
                                 && Ae2WindowCache.canPublish(meBeforeRevision, snapshot.inventoryRevision());
                         if (gain < 0 || gain > meMaxGain)
                             throw new ClickReceipts.Hold("产线 ME 取货数量不符，停止后续提取");
-                        if (!fresh || gain == 0) {
+                        if (!fresh || gain == 0 || meTransfer != null && meTransfer.cursor()
+                                && (meCursorCount == 0 || gain != meCursorCount)) {
                             if (++ae2StallTicks < Ae2SyncWindow.MAX_TICKS) return Status.RUNNING;
                             throw new ClickReceipts.Hold("产线 ME 取货未确认，请核对网络和背包");
                         }
                         int unit = harvestItem().isFluid() ? resolveFluidPerContainerMb(meSample) : 1;
                         recordCollected((int) Math.min(Integer.MAX_VALUE, (long) gain * unit));
                         ae2LastInvCount = -1;
+                        meTransfer = null;
                         meSample = null;
                     }
                     if (!checkingOutputs && remainingToHarvest() == 0) {
@@ -921,15 +929,18 @@ public final class ProductionLineAction implements IExecutionStep {
                     }
                     ItemStack matchTemplate = match.template.copy();
                     int before = countExactInBag(mc, matchTemplate);
-                    if (UnifiedStorageBridge.tryWithdrawFromOpenAe2Terminal(mc, open, target, takeStack, clampedNeed,
-                            s -> s.isItemEqual(matchTemplate) && ItemStack.areItemStackTagsEqual(s, matchTemplate))) {
+                    meTransfer = UnifiedStorageBridge.requestAe2Items(mc, open, target, takeStack, clampedNeed,
+                            s -> s.isItemEqual(matchTemplate) && ItemStack.areItemStackTagsEqual(s, matchTemplate),
+                            StorageFetchAction.MAX_WITHDRAW_PACKETS_PER_VISIT, true);
+                    if (meTransfer != null) {
                         ae2LastInvCount = before;
                         meSample = matchTemplate;
                         meBeforeRevision = snapshot.inventoryRevision();
-                        meMaxGain = takeStack ? maxStack : 1;
+                        meMaxGain = meTransfer.maxItems();
+                        meCursorCount = 0;
                         meCache.sent(activePortPos, snapshot);
                         ae2StallTicks = 0;
-                        ae2CooldownTicks = 4;
+                        ae2CooldownTicks = meTransfer.cursor() && !target.isFluid() ? 0 : 4;
                         ae2RepoWaitTicks = 0;
                     } else {
                         phase = Phase.HARVEST_CLOSE;
@@ -1602,7 +1613,7 @@ public final class ProductionLineAction implements IExecutionStep {
             }
             clicker.enqueueLeftClick(open, back.slotNumber);
         }
-        if (!clicker.isIdle() || !clicker.ensureCursorEmpty(mc, open)) {
+        if (!clicker.isIdle() || !clicker.ensureCursorEmpty(mc, open, meTransfer != null)) {
             if (pendingMove != null) {
                 dispatchPortClick(mc, open);
             } else {

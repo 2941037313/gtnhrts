@@ -477,6 +477,10 @@ public final class GuiClickDriver {
 
     /** Never click outside, swap with an unrelated stack or use a protected hotbar slot. */
     public boolean ensureCursorEmpty(Minecraft mc, Container container) {
+        return ensureCursorEmpty(mc, container, false);
+    }
+
+    public boolean ensureCursorEmpty(Minecraft mc, Container container, boolean requireWholeStack) {
         if (mc == null || mc.thePlayer == null) return true;
         ItemStack held = mc.thePlayer.inventory.getItemStack();
         if (held == null) {
@@ -484,7 +488,7 @@ public final class GuiClickDriver {
             return true;
         }
         if (hasQueuedOps()) return false;
-        Slot destination = cursorDestination(container, held);
+        Slot destination = cursorDestination(container, held, requireWholeStack ? held.stackSize : 1);
         if (destination == null || ++cursorAttempts > 36) {
             if (ClickReceipts.dispatching()) {
                 throw new ClickReceipts.Hold("光标物品没有安全落点，请腾出主背包并核对持物");
@@ -499,6 +503,10 @@ public final class GuiClickDriver {
     }
 
     public static Slot cursorDestination(Container container, ItemStack held) {
+        return cursorDestination(container, held, 1);
+    }
+
+    public static Slot cursorDestination(Container container, ItemStack held, int requiredSpace) {
         Slot empty = null, merge = null;
         // 归还刚倒空的单元时，服务端可能仍区分空标签和无标签。优先落到实际空格。
         boolean preferEmpty = held.getItem() instanceof net.minecraftforge.fluids.IFluidContainerItem
@@ -509,12 +517,12 @@ public final class GuiClickDriver {
                     || ContainerSlotAdapter.isExcludedEquipmentSlot(s) || !s.isItemValid(held)) continue;
             ItemStack st = s.getStack();
             int limit = Math.min(held.getMaxStackSize(), s.getSlotStackLimit());
-            if (limit <= 0) continue;
+            if (limit < requiredSpace) continue;
             if (st == null) {
                 if (preferEmpty) return s;
                 if (empty == null) empty = s;
             } else if (st.isItemEqual(held) && ItemStack.areItemStackTagsEqual(st, held)
-                    && st.stackSize < limit) {
+                    && st.stackSize <= limit - requiredSpace) {
                 if (!preferEmpty) return s;
                 if (merge == null) merge = s;
             }

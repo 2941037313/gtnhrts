@@ -311,6 +311,7 @@ public final class StorageFetchAction implements IExecutionStep {
     private ItemKey ae2LastKey;
     private int ae2ConfirmTicks;
     private int ae2CursorUnits;
+    private UnifiedStorageBridge.Ae2Transfer ae2Transfer;
     private boolean ae2NoSpace;
     private long ae2PriorRevision;
     private UnifiedStorageBridge.Ae2Snapshot withdrawalBefore;
@@ -1120,17 +1121,21 @@ public final class StorageFetchAction implements IExecutionStep {
                 ItemStack cursor = mc.thePlayer.inventory.getItemStack();
                 if (cursor != null && ae2LastKey != null) {
                     int need = remainingUnits(ae2LastKey);
-                    if (ae2CursorUnits != 0 || cursor.stackSize != 1 || !ItemKeyAdapter.stackMatches(cursor, ae2LastKey)
+                    if (ae2Transfer == null || ae2CursorUnits != 0 || !ItemKeyAdapter.stackMatches(cursor, ae2LastKey)
                             || !fitsPortion(ae2LastKey, cursor, need))
                         return unknown("AE2 光标物品与取料不符，请核对 " + ae2LastKey.displayName);
+                    if (!ae2Transfer.cursorReady(cursor)) {
+                        if (++ae2ConfirmTicks < AE2_SYNC_TIMEOUT_TICKS) return Status.RUNNING;
+                        return unknown("AE2 批量取料只收到部分光标物品，请核对终端");
+                    }
                     FluidStack liquid = ae2LastKey.isFluid() ? ItemKeyAdapter.getContainedFluid(cursor) : null;
                     if (ae2LastKey.isFluid() && (liquid == null || liquid.amount <= 0))
                         return unknown("AE2 光标容器的实际装量不明");
-                    ae2CursorUnits = liquid == null ? 1 : liquid.amount;
+                    ae2CursorUnits = liquid == null ? cursor.stackSize : liquid.amount;
                 } else if (directFetch && cursor != null) {
                     return unknown("取料时光标有未核实的物品");
                 }
-                if (!clicker.ensureCursorEmpty(mc, open)) {
+                if (!clicker.ensureCursorEmpty(mc, open, ae2Transfer != null)) {
                     clicker.tick(mc);
                     return Status.RUNNING;
                 }
@@ -1169,27 +1174,29 @@ public final class StorageFetchAction implements IExecutionStep {
                         ItemKey key = req.getKey();
                         int itemsNeeded = key.isFluid() ? 1 + (need - 1) / 1000 : need;
                         int before = countInPlayerMainInv(mc, key);
-                        // SHIFT_CLICK 直接拉取最多 1 组进背包；PICKUP_SINGLE 拿取 1 个到鼠标光标（随后由 ensureCursorEmpty 落袋！）
+                        // 实物按实际堆叠上限决定整组、半组或精确的一小批。流体容器仍按原规则。
                         boolean fullStack = itemsNeeded >= 16 && ProductionInventory.freeSlots(mc) > 0;
                         ae2NoSpace = false;
                         trySingleCarrier = false;
                         java.util.function.Predicate<ItemStack> filter = cellFilter != null ? cellFilter
                                 : stack -> fitsPortion(key, stack, need);
-                        boolean sent = UnifiedStorageBridge.tryWithdrawFromOpenAe2Terminal(mc, open, key,
+                        int budget = MAX_WITHDRAW_PACKETS_PER_VISIT - ae2PacketsSent;
+                        var transfer = UnifiedStorageBridge.requestAe2Items(mc, open, key,
                                 fullStack, need, stack -> filter.test(stack)
-                                        && ae2Destination(open, stack, key, need, fullStack, beforeRead));
+                                        && ae2Destination(open, stack, key, need, fullStack, beforeRead), budget, cellFilter == null);
                         // 只有部分满单元可供液时走单件，不能 Shift 连同其他工序的实物预留一起拿走。
-                        if (!sent && fullStack && trySingleCarrier) {
-                            sent = UnifiedStorageBridge.tryWithdrawFromOpenAe2Terminal(mc, open, key, false, need,
-                                    stack -> filter.test(stack) && ae2Destination(open, stack, key, need, false, beforeRead));
+                        if (transfer == null && fullStack && trySingleCarrier) {
+                            transfer = UnifiedStorageBridge.requestAe2Items(mc, open, key, false, need,
+                                    stack -> filter.test(stack) && ae2Destination(open, stack, key, need, false, beforeRead),
+                                    budget, false);
                         }
-                        if (!sent && ae2NoSpace) {
+                        if (transfer == null && ae2NoSpace) {
                             stoppedByInventorySpace = true;
                             if (!fetchedAnything) failureReason = "Player inventory full while fetching " + key.displayName;
                             phase = Phase.CLOSING;
                             return Status.RUNNING;
                         }
-                        if (sent) {
+                        if (transfer != null) {
                             if (!loggedOpen) {
                                 loggedOpen = true;
                                 GtnhRtsMod.LOG.info("[StorageFetch] AE2 Terminal@{} withdrawing {}x {} (allowFullStack={})",
@@ -1197,7 +1204,7 @@ public final class StorageFetchAction implements IExecutionStep {
                             }
                             ae2PriorRevision = beforeRead.inventoryRevision();
                             repository.sent(chestPos, beforeRead);
-                            beginWithdrawal(key, before, beforeRead);
+                            beginWithdrawal(key, before, beforeRead, transfer);
                             return Status.RUNNING;
                         }
                     }
@@ -1650,15 +1657,21 @@ public final class StorageFetchAction implements IExecutionStep {
     }
 
     void beginWithdrawal(ItemKey key, int before, UnifiedStorageBridge.Ae2Snapshot snapshot) {
+        beginWithdrawal(key, before, snapshot, null);
+    }
+
+    void beginWithdrawal(ItemKey key, int before, UnifiedStorageBridge.Ae2Snapshot snapshot,
+                         UnifiedStorageBridge.Ae2Transfer transfer) {
         withdrawalBefore = snapshot;
+        ae2Transfer = transfer;
         ae2LastKey = key;
         ae2CursorUnits = 0;
         syncWaitTicks = 0;
         ae2ConfirmTicks = 0;
         ae2LastInvCount = before;
-        ae2PacketsSent++;
+        ae2PacketsSent += transfer == null ? 1 : transfer.packets();
         com.gtnhrts.FailureLog.event("AE2_PENDING " + chestPos + " before=" + before + " item=" + key.displayName);
-        ae2CooldownTicks = 2;
+        ae2CooldownTicks = transfer != null && transfer.cursor() && !key.isFluid() ? 0 : 2;
     }
 
     /** 背包界面会关闭后台终端。旧点击不能重放，也不能把本次没取完的所有物料记成缺货。 */
@@ -1693,6 +1706,11 @@ public final class StorageFetchAction implements IExecutionStep {
     /** A closed window does not cancel an already sent packet. Never retransmit while pending. */
     boolean confirmWithdrawal(int currentCount, UnifiedStorageBridge.Ae2Snapshot latest) {
         int gained = currentCount - ae2LastInvCount;
+        if (ae2Transfer != null && ae2Transfer.cursor() && ae2CursorUnits == 0) {
+            if (++ae2ConfirmTicks < AE2_SYNC_TIMEOUT_TICKS) return false;
+            unknown("AE2 取料光标未确认，请核对终端和背包");
+            return true;
+        }
         if (gained > 0) {
             ae2ReopensWithoutProgress = 0;
             int need = remainingToTake.getOrDefault(ae2LastKey, 0);
@@ -1722,6 +1740,7 @@ public final class StorageFetchAction implements IExecutionStep {
             return true;
         }
         ae2LastKey = null;
+        ae2Transfer = null;
         withdrawalBefore = null;
         ae2LastInvCount = -1;
         return true;

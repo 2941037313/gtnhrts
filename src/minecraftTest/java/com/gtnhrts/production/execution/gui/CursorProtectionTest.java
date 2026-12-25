@@ -14,6 +14,27 @@ class CursorProtectionTest {
     private final ContainerChest box = new ContainerChest(inventory, new InventoryBasic("box", false, 27));
     private final Item item = new Item();
 
+    @Test void batchMustLandInOneRealSlotAndWaitForItsLastCursorUpdate() {
+        var sample = new ItemStack(item, 1);
+        inventory.mainInventory[9] = new ItemStack(item, 60);
+        assertEquals(10, GuiClickDriver.cursorDestination(box, sample, 16).getSlotIndex());
+        assertEquals(9, GuiClickDriver.cursorDestination(box, sample, 4).getSlotIndex());
+        for (int i = 10; i < 36; i++) inventory.mainInventory[i] = new ItemStack(item, 64);
+        assertNull(GuiClickDriver.cursorDestination(box, sample, 16));
+        var transfer = new com.gtnhrts.compat.UnifiedStorageBridge.Ae2Transfer(sample, 16, 16, true);
+        assertFalse(transfer.cursorReady(new ItemStack(item, 1)));
+        assertFalse(transfer.cursorReady(new ItemStack(item, 15)));
+        assertTrue(transfer.cursorReady(new ItemStack(item, 16)));
+        assertThrows(ClickReceipts.Hold.class, () -> transfer.cursorReady(new ItemStack(item, 17)));
+        var different = new ItemStack(item, 16);
+        different.setStackDisplayName("different");
+        assertThrows(ClickReceipts.Hold.class, () -> transfer.cursorReady(different));
+        var split = new com.gtnhrts.compat.UnifiedStorageBridge.Ae2Transfer(sample, 1, 32, true);
+        assertTrue(split.cursorReady(new ItemStack(item, 20)));
+        var shift = new com.gtnhrts.compat.UnifiedStorageBridge.Ae2Transfer(sample, 1, 64, false);
+        assertThrows(ClickReceipts.Hold.class, () -> shift.cursorReady(new ItemStack(item, 32)));
+    }
+
     @Test void aDrainedCellWithAnEmptyTagGoesBackToAFreeSlotBeforeMerging() {
         var held = new ItemStack(new net.minecraftforge.fluids.ItemFluidContainer(0, 1000));
         held.setTagCompound(new NBTTagCompound());

@@ -172,6 +172,18 @@ class MixerRecoveryTest {
     }
 
     @Test
+    void aCursorBatchCannotBeCreditedFromAMagnetOrReplayedAfterWindowLoss() {
+        var fetch = new StorageFetchAction(TERMINAL, Map.of(iron, 20));
+        var transfer = new UnifiedStorageBridge.Ae2Transfer(new ItemStack(dust, 1, 2032), 16, 16, true);
+        fetch.beginWithdrawal(iron, 7, null, transfer);
+        for (int t = 1; t < Ae2SyncWindow.MAX_TICKS; t++)
+            assertEquals(IExecutionStep.Status.RUNNING, fetch.resumeInterruptedTerminal(23, true));
+        assertEquals(IExecutionStep.Status.FAILED, fetch.resumeInterruptedTerminal(23, true));
+        assertEquals(0, fetch.getTotalFetchedCount());
+        assertFalse(fetch.canTryOtherStorage());
+    }
+
+    @Test
     void firstUnconfirmedWithdrawalStopsAndLatePacketsCannotReopenTheWindow() {
         var fetch = new StorageFetchAction(WorldStation.AE2_WIRELESS_POS, Map.of(iron, 20));
         fetch.beginWithdrawal(iron, 7);

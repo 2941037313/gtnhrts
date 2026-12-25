@@ -5,6 +5,7 @@ import com.gtnhrts.building.projection.StructureLibBridge;
 import com.gtnhrts.navigation.world.ToolSet1710;
 import com.gtnhrts.production.execution.HeadlessContainerHelper;
 import com.gtnhrts.production.execution.gui.ClickReceipts;
+import com.gtnhrts.production.execution.gui.GuiClickDriver;
 import com.gtnhrts.production.recipe.ItemKey;
 import com.gtnhrts.production.recipe.ItemKeyAdapter;
 import net.minecraft.client.Minecraft;
@@ -1051,9 +1052,8 @@ public final class UnifiedStorageBridge {
         return Collections.emptyList();
     }
 
-    /** SHIFT_CLICK 将整组送入背包。PICKUP_SINGLE 将一件送到光标，调用者须等待并收妥。 */
+    /** Preserve the original one-action contract for callers without batch receipt tracking. */
     public static boolean tryWithdrawFromOpenAe2Terminal(Minecraft mc, Container open, ItemKey wanted, boolean fullStack) {
-        // 产线已按本次应收产量及投料前库存算好能否整组提取。
         return tryWithdrawFromOpenAe2Terminal(mc, open, wanted, fullStack, 0);
     }
 
@@ -1064,33 +1064,67 @@ public final class UnifiedStorageBridge {
 
     public static boolean tryWithdrawFromOpenAe2Terminal(Minecraft mc, Container open, ItemKey wanted,
             boolean fullStack, int remainingUnits, java.util.function.Predicate<ItemStack> permitted) {
+        return requestAe2Items(mc, open, wanted, fullStack, remainingUnits, permitted, 1, false) != null;
+    }
+
+    /** A confirmed cursor stack is independent of any unrelated gains in the inventory. */
+    public record Ae2Transfer(ItemStack sample, int packets, int maxItems, boolean cursor) {
+        public boolean cursorReady(ItemStack held) {
+            if (!cursor || held == null || held.stackSize <= 0 || held.stackSize > maxItems
+                    || !sample.isItemEqual(held) || !ItemStack.areItemStackTagsEqual(sample, held))
+                throw new ClickReceipts.Hold("AE2 取料时光标物品或数量不符，请核对背包和终端");
+            // SPLIT is one action and can legitimately return less than half a stack.
+            // Several queued singles produce intermediate cursor updates. Wait for the last.
+            return packets == 1 || held.stackSize == maxItems;
+        }
+    }
+
+    public static Ae2Transfer requestAe2Items(Minecraft mc, Container open, ItemKey wanted,
+            boolean fullStack, int remainingUnits, java.util.function.Predicate<ItemStack> permitted,
+            int packetBudget, boolean allowBatch) {
         if (mc == null || mc.thePlayer == null || open == null || wanted == null
                 || mc.thePlayer.inventory.getItemStack() != null || openedTerminal(mc, open, null) == null
-                || aeNetworkInstance == null || mAeSendToServer == null) return false;
+                || aeNetworkInstance == null || mAeSendToServer == null) return null;
         int windowId = open.windowId;
         boolean dispatching = false;
         try {
-            Object target = Ae2Repository.select(mc, open,
+            var selection = Ae2Repository.select(mc, open,
                     stack -> scoreMatchingAeStack(stack, wanted, remainingUnits, permitted));
-            if (target == null) return false;
+            if (selection == null || selection.sample() == null) return null;
+            Object target = selection.target();
+            ItemStack actual = selection.sample();
+            int maxStack = actual.getMaxStackSize();
             if (fullStack && remainingUnits > 0) {
-                Method getItem = GtMachineInspector.ReflectionCache.findMethod(target.getClass(), "getItemStack");
-                ItemStack actual = getItem == null ? null : (ItemStack) getItem.invoke(target);
-                if (actual == null) return false;
                 int units = 1;
                 if (wanted.isFluid()) {
                     FluidStack fluid = ItemKeyAdapter.getContainedFluid(actual);
-                    if (fluid == null || fluid.amount <= 0) return false;
+                    if (fluid == null || fluid.amount <= 0) return null;
                     units = fluid.amount;
                 }
-                fullStack = Ae2Withdrawal.canTakeStack(remainingUnits, actual.getMaxStackSize(), units);
+                fullStack = Ae2Withdrawal.canTakeStack(remainingUnits, maxStack, units);
             }
+            boolean plain = allowBatch && ctorPacketMonitorableAction != null && !wanted.isFluid()
+                    && maxStack > 1 && !actual.isItemStackDamageable() && !actual.hasTagCompound()
+                    && !actual.getItem().hasContainerItem(actual);
+            int room = 1;
+            if (plain && !fullStack) {
+                var slot = GuiClickDriver.cursorDestination(open, actual, Math.max(1, Math.min(remainingUnits, maxStack)));
+                if (slot == null) slot = GuiClickDriver.cursorDestination(open, actual);
+                if (slot == null) return null;
+                room = Math.min(slot.getSlotStackLimit(), maxStack) - (slot.getHasStack() ? slot.getStack().stackSize : 0);
+            }
+            var batch = Ae2Withdrawal.plan(fullStack, remainingUnits, maxStack, selection.count(), room, packetBudget, plain);
+            if (batch == null) return null;
             Method setTarget = findSetTargetStackMethod(open.getClass());
             Method getTarget = GtMachineInspector.ReflectionCache.findMethod(open.getClass(), "getTargetStack");
-            if (setTarget == null || getTarget == null) return false;
-            Object packet = withdrawalPacket(fullStack);
-            if (packet == null || mc.thePlayer.openContainer != open || open.windowId != windowId
-                    || mc.thePlayer.inventory.getItemStack() != null) return false;
+            if (setTarget == null || getTarget == null) return null;
+            Object[] packets = new Object[batch.packets()];
+            for (int i = 0; i < packets.length; i++) {
+                packets[i] = withdrawalPacket(batch.action());
+                if (packets[i] == null) return null;
+            }
+            if (mc.thePlayer.openContainer != open || open.windowId != windowId
+                    || mc.thePlayer.inventory.getItemStack() != null) return null;
             // setTargetStack 自身可能分包发送目标。自此发生异常不能按“未发送”重试。
             dispatching = true;
             setTarget.invoke(open, target);
@@ -1098,21 +1132,20 @@ public final class UnifiedStorageBridge {
             if (!target.equals(getTarget.invoke(open)) || mc.thePlayer.openContainer != open
                     || open.windowId != windowId || mc.thePlayer.inventory.getItemStack() != null)
                 throw new ClickReceipts.Hold("AE2 取物目标未确认或窗口已变化，已停止后续取物");
-            mAeSendToServer.invoke(aeNetworkInstance, packet);
-            return true;
+            for (Object packet : packets) mAeSendToServer.invoke(aeNetworkInstance, packet);
+            return new Ae2Transfer(actual, batch.packets(), batch.maxItems(), batch.cursor());
         } catch (ClickReceipts.Hold hold) {
             throw hold;
         } catch (ReflectiveOperationException | RuntimeException | LinkageError ex) {
             if (dispatching) throw new ClickReceipts.Hold("AE2 取物发送状态未知，请核对终端、光标和背包");
             GtnhRtsMod.LOG.warn("[UnifiedStorage] AE2 withdrawal unavailable: {}", ex.getClass().getSimpleName());
-            return false;
+            return null;
         }
     }
 
     @SuppressWarnings({"unchecked", "rawtypes"})
-    private static Object withdrawalPacket(boolean fullStack) throws ReflectiveOperationException {
+    private static Object withdrawalPacket(String action) throws ReflectiveOperationException {
         // 旧版没有 PICKUP_SINGLE 时不能改用 PICKUP_OR_SET_DOWN，它可能取出一整组。
-        String action = Ae2Withdrawal.action(fullStack);
         if (ctorPacketMonitorableAction != null && clsMonitorableAction != null)
             return ctorPacketMonitorableAction.newInstance(Enum.valueOf((Class<Enum>) clsMonitorableAction, action), 0);
         if (ctorPacketInventoryAction == null || clsInventoryAction == null) return null;
