@@ -21,16 +21,28 @@ import net.minecraft.client.gui.FontRenderer;
 public final class McUiBackend implements UiBackend {
     public static final String ID = "default";
     private final HostServices services; private final UiRuntime runtime; private final HostSceneBuilder scene;
-    private final DiagnosticSink diagnostics; private final McUiHost ownHost;
+    private final DiagnosticSink diagnostics; private final McUiHost ownHost; private final boolean sceneAttached;
     private UiHost attached; private boolean enabled = true;
     public McUiBackend(HostServices services, HostSceneBuilder scene, FontRenderer font, DiagnosticSink diagnostics) {
         this.services = Objects.requireNonNull(services); this.runtime = services.runtime(); this.scene = scene;
         this.diagnostics = Objects.requireNonNull(diagnostics);
-        this.ownHost = scene == null ? null : new McUiHost(services, scene, font, diagnostics);
+        McUiHost candidate = null; boolean attachedScene = false;
         if (scene == null) diag("sceneMissing");
+        else if (font == null) diag("fontUnavailable");
+        else {
+            try {
+                // P108 providers receive the whitelisted services exactly once at construction.
+                scene.attach(services, services.state()); attachedScene = true;
+                candidate = new McUiHost(services, scene, font, diagnostics);
+            } catch (RuntimeException failure) {
+                try { scene.dispose(); } catch (RuntimeException ignored) { }
+                candidate = null; attachedScene = false; diag("sceneAttachFailed");
+            }
+        }
+        this.ownHost = candidate; this.sceneAttached = attachedScene && candidate != null;
     }
     @Override public String id() { return ID; }
-    @Override public synchronized boolean available() { return enabled && ownHost != null && ownHost.available(); }
+    @Override public synchronized boolean available() { return enabled && sceneAttached && ownHost != null && ownHost.available(); }
     @Override public UiState state() { return runtime.state(); }
     public McUiHost host() { return ownHost; }
     @Override public synchronized void attach(UiHost host) {
