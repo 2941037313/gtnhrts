@@ -59,7 +59,9 @@ public final class NavPlanner {
         if (world.worldRevision() != request.snapshot().revision()
                 || world.dimension() != request.snapshot().dimension()
                 || request.start().dimension() != world.dimension()
-                || request.target().pos().dimension() != world.dimension()) {
+                || request.target().pos().dimension() != world.dimension()
+                || (request.snapshot().observation().confidence() != com.gtnhrts.rts.api.world.Confidence.OBSERVED
+                    && request.snapshot().observation().confidence() != com.gtnhrts.rts.api.world.Confidence.CONFIRMED)) {
             return failed(world, request, NavCodes.STALE);
         }
         NavMoveGenerator generator = new NavMoveGenerator(world, request.policy(),

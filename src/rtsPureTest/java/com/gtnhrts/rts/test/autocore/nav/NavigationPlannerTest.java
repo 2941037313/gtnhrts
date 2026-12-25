@@ -376,6 +376,11 @@ final class NavigationPlannerTest {
         NavigationRequest wrongReq = new NavigationRequest("req-dim", 1L, req.snapshot(), otherDimStart,
                 req.target(), req.policy());
         assertEquals(NavCodes.STALE, planner.plan(t.world(), wrongReq).diagnosticCode());
+        Observation uncertain = new Observation(5L, REV, "test", Confidence.UNKNOWN);
+        WorldSnapshot weak = new WorldSnapshot(REV, 0, 5L, uncertain, req.snapshot().player(), List.of(), List.of());
+        NavigationRequest weakReq = new NavigationRequest("req-weak", 1L, weak, START, req.target(), req.policy());
+        assertEquals(NavCodes.STALE, planner.plan(t.world(), weakReq).diagnosticCode(),
+                "estimated/unknown snapshot confidence cannot authorize a planned path");
     }
 
     @Test
