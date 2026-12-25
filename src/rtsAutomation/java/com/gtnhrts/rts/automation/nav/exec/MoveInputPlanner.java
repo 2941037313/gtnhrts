@@ -13,7 +13,8 @@ import java.util.Set;
 public final class MoveInputPlanner {
     public record MoveIntent(Set<Integer> keys, double yawDelta, double pitchDelta) {
         public MoveIntent {
-            keys = Collections.unmodifiableSet(new LinkedHashSet<>(Objects.requireNonNull(keys, "keys")));
+            keys = Collections.unmodifiableSet(new LinkedHashSet<>(new java.util.TreeSet<>(
+                    Objects.requireNonNull(keys, "keys"))));
             if (!Double.isFinite(yawDelta) || !Double.isFinite(pitchDelta)) {
                 throw new IllegalArgumentException("look deltas must be finite");
             }
