@@ -1,0 +1,27 @@
+# P128 可选谜题求解器界面/诊断文案。研究模块默认关闭。
+rts.research.puzzle.title=谜题求解器
+rts.research.puzzle.disabled=谜题助手已在研究设置中关闭。
+rts.research.puzzle.noBoard=当前没有受支持的谜题盘面。
+rts.research.puzzle.hint.safeClick=此格可以安全揭示
+rts.research.puzzle.hint.mineFlag=已证明此格是地雷
+rts.research.puzzle.hint.digitPlace=在此格填入该数字
+rts.research.puzzle.hint.toggle=切换这盏灯
+rts.research.puzzle.status.solved=已带证明求解
+rts.research.puzzle.status.progress=有已证明的下一步
+rts.research.puzzle.status.ambiguous=存在多种可能，助手不会猜测
+rts.research.puzzle.status.noSolution=此局面无解
+rts.research.puzzle.status.unresolved=已达到搜索限制，结果未知
+rts.research.puzzle.status.unsupported=不支持此谜题布局或规则版本
+rts.research.puzzle.proof.neighbor=所有合法雷位分布都满足相邻数字提示。
+rts.research.puzzle.proof.exactCombination=已枚举该小连通分量的全部合法雷位分布。
+rts.research.puzzle.proof.nakedSingle=该格只有一个候选数字。
+rts.research.puzzle.proof.hiddenSingle=该数字在本单元中只有一个可放位置。
+rts.research.puzzle.proof.branchCoverage=已覆盖全部分支，完成解唯一。
+rts.research.puzzle.proof.gf2=该解满足灯序在 GF(2) 上的线性方程。
+rts.research.puzzle.proof.minimum=已比较全部合法解以最少点击；此解并非唯一。
+rts.research.puzzle.auto.confirm=是否执行此已证明的步骤？
+rts.research.puzzle.auto.stopped=谜题自动步骤已停止：%s
+rts.research.puzzle.auto.completed=已使用已证明步骤完成谜题。
+rts.research.puzzle.auto.notConfirmed=未确认该步骤，没有执行点击。
+rts.research.puzzle.auto.changed=玩家或谜题窗口已变化，自动执行已停止。
+rts.research.puzzle.auto.unchanged=执行后盘面未变化，未重试。
