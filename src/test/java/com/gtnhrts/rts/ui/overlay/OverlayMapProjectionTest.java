@@ -10,16 +10,8 @@ import java.util.*;
 import org.junit.jupiter.api.Test;
 
 final class OverlayMapProjectionTest {
-    private static Map<String, Object> view(double scale) {
-        Map<String, Object> m = new LinkedHashMap<>();
-        m.put("anchorX", 10.0d); m.put("anchorY", 64.0d); m.put("anchorZ", -5.0d);
-        m.put("screenX", 140.0d); m.put("screenY", 160.0d); m.put("pixelsPerUnit", scale);
-        m.put("verticalScale", 1.5d);
-        return m;
-    }
-    private static UiSnapshot snapshot(OverlayHostTest.Fixture f, String rev, Map<String, Object> view, boolean include) {
-        Map<String, Object> sections = include ? Map.of(MapProjectionAdapter.SECTION, view) : Map.of();
-        return new UiSnapshot(rev, f.runtime.snapshot().session(), sections);
+    private static UiSnapshot snapshot(OverlayHostTest.Fixture f, String rev) {
+        return new UiSnapshot(rev, f.runtime.snapshot().session(), Map.of());
     }
     private static Map<String, Object> point(double x, double y, double z) {
         return Map.of("x", x, "y", y, "z", z);
@@ -37,9 +29,7 @@ final class OverlayMapProjectionTest {
             HostViewport hv = new HostViewport(e -> { });
             Viewport vp = hv.update(c[0], c[1], c[2], c[3]);
             assertFalse(vp.fallback());
-            Map<String, Object> v = view(2.5);
-            Map<String, Object> sections = Map.of(MapProjectionAdapter.SECTION, v);
-            MapProjectionAdapter projection = MapProjectionAdapter.fromSections(sections, vp);
+            MapProjectionAdapter projection = MapProjectionAdapter.of(vp, 10.0d, 64.0d, -5.0d, 140.0d, 160.0d, 2.5d, 1.5d);
             for (double[] world : new double[][]{{10, 64, -5}, {17.5, 63.25, 3.5}, {0, 70, 0}}) {
                 double[] screen = projection.worldToScreen(world[0], world[1], world[2]);
                 assertEquals(3, screen.length);
@@ -55,13 +45,12 @@ final class OverlayMapProjectionTest {
         HostViewport hv = new HostViewport(e -> { });
         Viewport small = hv.update(1280, 720, 2, 1.5);
         assertTrue(small.fallback());
-        assertThrows(IllegalArgumentException.class, () -> MapProjectionAdapter.fromSections(Map.of(MapProjectionAdapter.SECTION, view(1)), small));
+        assertThrows(IllegalArgumentException.class, () -> MapProjectionAdapter.of(small, 10, 64, -5, 140, 160, 2.5, 1.5));
         Viewport valid = new HostViewport(e -> { }).update(480, 270, 1, 1);
-        assertTrue(assertThrows(IllegalArgumentException.class, () -> MapProjectionAdapter.fromSections(Map.of(), valid)).getMessage().startsWith("RTS-UI-007"));
-        Map<String, Object> unknown = new LinkedHashMap<>(view(1)); unknown.put("unknown", true);
-        assertThrows(IllegalArgumentException.class, () -> MapProjectionAdapter.fromSections(Map.of(MapProjectionAdapter.SECTION, unknown), valid));
-        Map<String, Object> badScale = new LinkedHashMap<>(view(0)); badScale.put("pixelsPerUnit", 0.0d);
-        assertThrows(IllegalArgumentException.class, () -> MapProjectionAdapter.fromSections(Map.of(MapProjectionAdapter.SECTION, badScale), valid));
+        assertTrue(assertThrows(IllegalArgumentException.class, () -> MapProjectionAdapter.of(null, 10, 64, -5, 140, 160, 2.5, 1.5)).getMessage().startsWith("RTS-UI-007"));
+        assertThrows(IllegalArgumentException.class, () -> MapProjectionAdapter.of(valid, Double.NaN, 64, -5, 140, 160, 2.5, 1.5));
+        assertThrows(IllegalArgumentException.class, () -> MapProjectionAdapter.of(valid, 10, 64, -5, 140, 160, 0.0d, 1.5));
+        assertThrows(IllegalArgumentException.class, () -> MapProjectionAdapter.of(valid, 10, 64, -5, 140, 160, 2.5, -1.0d));
     }
 
     @Test
@@ -94,21 +83,23 @@ final class OverlayMapProjectionTest {
     }
 
     @Test
-    void missingInvalidOrUnknownProjectionSkipsMapWith007AndRecoversOnNextSnapshot() {
+    void missingOrInvalidProjectionSkipsMapWith007AndRecoversWithExplicitPort() {
         OverlayHostTest.Fixture f = new OverlayHostTest.Fixture();
         f.host.publish(f.overlay("marker", OverlayKind.MAP_MARKER, new Rect(0, 0, 640, 360), false, OverlayZOrder.MAP_MARKER,
                 fullRectData("rts.ui.overlay.map.marker", 10, 64, 0)));
-        DrawList missing = f.host.paint(snapshot(f, "missing", view(2), false));
+        OverlayHost noProjection = new OverlayHost(f.runtime, f.theme, f.text, f.events::add, f.viewport, f.state);
+        DrawList missing = noProjection.paint(snapshot(f, "missing"));
         assertTrue(missing.isEmpty());
-        assertTrue(f.host.lastFrameHadDiagnostic("mapUnavailable"));
+        assertTrue(noProjection.lastFrameHadDiagnostic("mapUnavailable"));
         assertTrue(f.events.stream().anyMatch(e -> e.reasonCode().equals("RTS-UI-007")));
-        DrawList recovered = f.host.paint(snapshot(f, "valid", view(2), true));
+        DrawList recovered = f.host.paint(snapshot(f, "valid"));
         assertFalse(recovered.isEmpty());
         // A fresh host without a viewport never guesses UI coordinates and fails closed with 007.
         HostViewport unset = new HostViewport(e -> { });
         List<com.gtnhrts.rts.api.diag.DiagnosticEvent> events = new ArrayList<>();
-        OverlayHost fresh = new OverlayHost(f.runtime, f.theme, f.text, events::add, unset, OverlayViewState.memory());
-        assertTrue(fresh.paint(snapshot(f, "unset", view(2), true)).isEmpty());
+        OverlayHost fresh = new OverlayHost(f.runtime, f.theme, f.text, events::add, unset, OverlayViewState.memory(),
+                vp -> MapProjectionAdapter.of(vp, 10, 64, -5, 140, 160, 2.5, 1.5));
+        assertTrue(fresh.paint(snapshot(f, "unset")).isEmpty());
         assertTrue(events.stream().anyMatch(e -> e.reasonCode().equals("RTS-UI-007")));
     }
 
