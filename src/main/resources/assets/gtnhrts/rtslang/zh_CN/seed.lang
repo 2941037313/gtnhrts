@@ -1,0 +1,16 @@
+# P120 种子工具诊断与证据分层文案（UTF-8 无 BOM）。
+rts.seed.diag.inputInvalid=种子输入为空或超出支持的数值范围。
+rts.seed.diag.modelUnavailable=当前世界版本没有可用的已验证预测模型。
+rts.seed.diag.budgetExceeded=请求的预测或反推范围超出有界预算。
+rts.seed.diag.sessionInvalid=当前操作没有活动种子会话。
+rts.seed.diag.requestInvalid=种子工具请求未绑定到活动会话、作用域与维度。
+rts.seed.diag.writeFailed=预测批次无法原子写入，未保存任何部分结果。
+rts.seed.diag.candidateInvalid=所选反推候选未知或已失效。
+rts.seed.diag.validationUnavailable=调查事实不可用，无法执行预测校验。
+rts.seed.diag.observationUnavailable=有界种子反推所需的已观察调查数据不可用。
+rts.seed.prediction.notMeasured=种子预测不是实测证据，不能作为挖掘目标。
+rts.seed.prediction.unavailable=种子工具已禁用或没有已验证模型注册。
+rts.seed.inference.unique=有一个候选与观察样本最匹配。
+rts.seed.inference.ambiguous=多个候选并列最佳匹配；如需采用请显式选择。
+rts.seed.inference.noMatch=有界范围内没有候选能匹配已观察矿体。
+rts.seed.privacy.redacted=敏感种子材料已脱敏。
