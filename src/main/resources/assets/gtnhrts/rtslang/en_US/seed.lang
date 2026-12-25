@@ -1,0 +1,16 @@
+# P120 seed tool diagnostics and separations (UTF-8, no BOM).
+rts.seed.diag.inputInvalid=The seed input is empty or outside the supported numeric range.
+rts.seed.diag.modelUnavailable=No verified prediction model is available for this world version.
+rts.seed.diag.budgetExceeded=The requested prediction or inference range exceeds its bounded budget.
+rts.seed.diag.sessionInvalid=There is no active seed session for this operation.
+rts.seed.diag.requestInvalid=The seed tool request is not bound to the active session, scope and dimension.
+rts.seed.diag.writeFailed=The prediction batch could not be written atomically; no partial result was saved.
+rts.seed.diag.candidateInvalid=The selected inference candidate is unknown or no longer valid.
+rts.seed.diag.validationUnavailable=Survey facts are unavailable, so prediction validation cannot run.
+rts.seed.diag.observationUnavailable=Observed survey data is unavailable for bounded seed inference.
+rts.seed.prediction.notMeasured=Seed predictions are not measured evidence and cannot be mined as targets.
+rts.seed.prediction.unavailable=Seed tools are disabled or no verified model is registered.
+rts.seed.inference.unique=One candidate matches the observations best.
+rts.seed.inference.ambiguous=Several candidates tie for the best match; adopt one explicitly if desired.
+rts.seed.inference.noMatch=No candidate in the bounded range matches an observed deposit.
+rts.seed.privacy.redacted=Sensitive seed material is redacted.
