@@ -3,10 +3,13 @@ package com.gtnhrts.production.execution.actions;
 import com.gtnhrts.production.execution.actions.MachineTransfer.Kind;
 import com.gtnhrts.production.execution.actions.MachineTransfer.Solid;
 import com.gtnhrts.production.execution.gui.ContainerSlotAdapter;
+import com.gtnhrts.production.recipe.ItemKeyAdapter;
 import com.gtnhrts.world.BlockPos3;
 import com.gtnhrts.world.WorldStation;
 import net.minecraft.entity.player.InventoryPlayer;
 import net.minecraft.inventory.ContainerFurnace;
+import net.minecraft.inventory.InventoryBasic;
+import net.minecraft.inventory.Slot;
 import net.minecraft.item.Item;
 import net.minecraft.item.ItemStack;
 import net.minecraft.nbt.NBTTagCompound;
@@ -16,6 +19,34 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 class MachineTransferContainerTest {
+    @Test
+    void assemblerSkipsRejectedFullAndIncompatibleSlotsBeforePickingUpTheInput() {
+        var parts = new InventoryBasic("assembler", false, 4);
+        var slots = ContainerSlotAdapter.inspect(null, null, null);
+        slots.machineInputSlots.add(new Slot(parts, 0, 0, 0) {
+            @Override public boolean isItemValid(ItemStack stack) { return false; }
+        });
+        slots.machineInputSlots.add(new Slot(parts, 1, 0, 0) {
+            @Override public int getSlotStackLimit() { return 1; }
+        });
+        var source = new ItemStack(new Item(), 2);
+        var key = ItemKeyAdapter.fromStack(source);
+        parts.setInventorySlotContents(1, new ItemStack(source.getItem()));
+        var other = source.copy();
+        other.setTagCompound(new NBTTagCompound());
+        other.getTagCompound().setString("material", "other");
+        assertTrue(ItemKeyAdapter.stackMatches(other, key));
+        parts.setInventorySlotContents(2, other);
+        slots.machineInputSlots.add(new Slot(parts, 2, 0, 0));
+        assertNull(MachineProcessAction.findFreeMachineInputSlot(slots, key, source, 0, false, 2, true));
+        var free = new Slot(parts, 3, 0, 0);
+        slots.machineInputSlots.add(free);
+        assertSame(free, MachineProcessAction.findFreeMachineInputSlot(slots, key, source, 0, false, 2, true));
+        parts.setInventorySlotContents(2, source.copy());
+        assertSame(slots.machineInputSlots.get(2),
+                MachineProcessAction.findFreeMachineInputSlot(slots, key, source, 0, false, 2, true));
+    }
+
     @Test
     void reopenedFurnaceNeedsTheSameSlotAndBothSidesOfTheMove() {
         var player = new InventoryPlayer(null);

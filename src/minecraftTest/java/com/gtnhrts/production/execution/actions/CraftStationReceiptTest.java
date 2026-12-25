@@ -57,6 +57,26 @@ class CraftStationReceiptTest {
         return action.beginPickup(slots, CraftGridBatch.inspect(slots.craftGridSlots, pattern, true), output);
     }
 
+    @Test void eachReturnedBucketMustArriveEvenIfOneIsAlreadyInTheBag() {
+        var empty = new Item();
+        var water = new Item() {{ setMaxStackSize(1); setContainerItem(empty); }};
+        var bucket = IngredientSpec.consumed(ItemKeyAdapter.fromStack(new ItemStack(water)), 1);
+        var grid = List.of(new Slot(inventory, 0, 0, 0), new Slot(inventory, 1, 0, 0));
+        for (Slot slot : grid) slot.putStack(new ItemStack(water));
+        second.putStack(new ItemStack(empty));
+        var batch = CraftGridBatch.inspect(grid, new IngredientSpec[]{bucket, bucket}, true);
+        assertNotNull(batch);
+        var pickup = new CraftResultPickup(List.of(first, second), output, grid, batch, 1, false, false);
+        for (Slot slot : grid) slot.decrStackSize(1);
+        first.putStack(output.copy());
+        pickup.recordShift();
+        assertEquals(0, pickup.received(null, false));
+        grid.get(0).putStack(new ItemStack(empty));
+        assertEquals(0, pickup.received(null, false));
+        second.putStack(new ItemStack(empty, 2));
+        assertEquals(1, pickup.received(null, false));
+    }
+
     @Test void confirmedInventoryShiftSurvivesPauseResupplyAndDepositWithoutReplayingCompletedBatches() {
         CraftStationAction action = stage(null, 5, 3);
         CraftResultPickup pickup = begin(action);

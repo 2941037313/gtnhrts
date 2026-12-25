@@ -18,6 +18,8 @@ final class CraftResultPickup {
     private final ItemStack[] inputs;
     private final List<ToolReturn> tools = new ArrayList<>();
     private record ToolReturn(ItemStack tool, int count) {}
+    private final List<ContainerReturn> containers = new ArrayList<>();
+    private record ContainerReturn(ItemStack stack, int before, int perBatch) {}
     private final boolean ae;
     final boolean direct;
     final int limit;
@@ -48,11 +50,34 @@ final class CraftResultPickup {
             ItemStack input = grid.get(i).getStack().copy();
             if (!batch.pattern()[i].nonConsumed) {
                 inputs[i] = input;
+                if (!ae && input.getItem().hasContainerItem(input))
+                    expectContainer(CraftGridBatch.containerOf(input));
             } else if (!(CraftGridBatch.toolUses(input) == 1 && ToolSet1710.canCompleteSingleGtContainerCraft(input))) {
                 // A GT tool on its last legal use may break. Other tools must return to the grid or bag.
                 tools.add(new ToolReturn(input, toolCount(input)));
             }
         }
+    }
+
+    // Forge 可把空桶放回原格或直接放入背包。相同的返还物要合计，旧库存不能抵本批返还。
+    private void expectContainer(ItemStack stack) {
+        if (stack == null || stack.stackSize <= 0
+                || stack.isItemStackDamageable() && stack.getItemDamage() > stack.getMaxDamage()) return;
+        for (int i = 0; i < containers.size(); i++) {
+            var saved = containers.get(i);
+            if (same(saved.stack, stack)) {
+                containers.set(i, new ContainerReturn(stack, saved.before, saved.perBatch + stack.stackSize));
+                return;
+            }
+        }
+        containers.add(new ContainerReturn(stack, containerCount(stack), stack.stackSize));
+    }
+
+    private int containerCount(ItemStack stack) {
+        int total = 0;
+        for (Slot slot : players) if (same(slot.getStack(), stack)) total += slot.getStack().stackSize;
+        for (Slot slot : grid) if (same(slot.getStack(), stack)) total += slot.getStack().stackSize;
+        return total;
     }
 
     /** Reclaim grid contents directly instead of letting Shift route tools into adjacent storage. */
@@ -126,6 +151,12 @@ final class CraftResultPickup {
         for (ToolReturn saved : tools) if (toolCount(saved.tool) < saved.count) return 0;
         // A terminal can replenish the exact same inputs. Its one server cursor result is required above.
         if (ae) return direct && batches == 1 ? 1 : 0;
+        for (var saved : containers) {
+            // 另一格可能同时消耗同种空容器，核对本批的净变化。
+            int perBatch = saved.perBatch;
+            for (ItemStack input : inputs) if (same(input, saved.stack)) perBatch--;
+            if (containerCount(saved.stack) - saved.before < (long) batches * perBatch) return 0;
+        }
         for (int i = 0; i < inputs.length; i++) {
             ItemStack input = inputs[i];
             if (input == null) continue;

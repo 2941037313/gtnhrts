@@ -161,7 +161,6 @@ public final class TaskManager {
     private String liveActionName;
     private enum PlayerWait { CONTAINER, HOTBAR }
     private PlayerWait waitingForPlayer;
-    private String safetyHold;
     private Object tracedWorld, tracedPlayer;
     private int tracedDimension;
     private Object tracedAction;
@@ -197,10 +196,6 @@ public final class TaskManager {
     /** Called on the client thread by the island and the commander's status bar. */
     public TaskReport taskReport() {
         TaskReport current = currentTaskReport();
-        if (safetyHold != null && activeJob != null && activeJob.isUserPaused()) {
-            return new TaskReport(TaskReport.State.HELD, current.task(), current.step(), safetyHold,
-                    RtsI18n.zhEn("核对窗口、背包和机器后手动继续", "Check the window, inventory and machine before resuming"), "");
-        }
         if (waitingForPlayer == null || current != null && (current.stopped() || current.state() == TaskReport.State.PAUSED))
             return current;
         boolean hotbar = waitingForPlayer == PlayerWait.HOTBAR;
@@ -1552,7 +1547,6 @@ public final class TaskManager {
         if (mc != null && mc.thePlayer != null && ClickReceipts.live().owns(mc.thePlayer.openContainer))
             HeadlessContainerHelper.requestPlayerHandoff(mc);
         ClickReceipts.live().reset();
-        safetyHold = null;
         PuzzleController.get().stop();
         boolean wasRunningQueue = this.runningQueue;
         boolean wasJobForProjection = this.activeJobIsForProjection;
@@ -1797,7 +1791,6 @@ public final class TaskManager {
         wasInWorld = true;
         traceSession(mc);
         waitingForPlayer = null;
-        if (activeJob == null || !activeJob.isUserPaused()) safetyHold = null;
         var receipts = ClickReceipts.live();
         try {
             var open = mc.thePlayer.openContainer;
@@ -1839,9 +1832,8 @@ public final class TaskManager {
         FailureLog.record(mc, "物品操作待核对", ClickReceipts.live().detail(), reason);
         ClickReceipts.live().reset();
         if (activeJob != null && activeJob.getState() == ProductionJob.State.RUNNING) {
-            activeJob.holdForReview(mc);
+            activeJob.holdForReview(mc, reason);
             if (!activeJobIsForProjection) rememberOrder(mc, checkpointJob());
-            safetyHold = reason;
         } else {
             if (activeProjectionStep != null) ProjectionManager.get().setAutoBuildEnabled(false);
             if (activeDemolitionStep != null) DemolitionManager.get().setAutoDemolishEnabled(false);

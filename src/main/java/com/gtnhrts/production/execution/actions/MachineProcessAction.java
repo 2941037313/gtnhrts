@@ -1245,12 +1245,12 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
                             ? run.isWorkingInWorld(mc) : isStationWorking(te);
                     boolean specAlreadyLoaded = isSameRecipeSpecAlreadyPresent(slots.machineInputSlots, key);
                     Slot dst = findFreeMachineInputSlot(
-                            slots, key, countOtherUnloadedItemTypes(slots, key), workingNow, loadLimit, specAlreadyLoaded);
+                            slots, key, src.getStack(), countOtherUnloadedItemTypes(slots, key), workingNow, loadLimit, specAlreadyLoaded);
                     if (dst == null) {
                         continue; // 当前物品对应的输入槽已满；继续尝试装填配方所需的其他不同输入原料！
                     }
                     int curInDst = dst.getHasStack() ? dst.getStack().stackSize : 0;
-                    int maxInDst = dst.getHasStack() ? dst.getStack().getMaxStackSize() : src.getStack().getMaxStackSize();
+                    int maxInDst = Math.min(dst.getSlotStackLimit(), src.getStack().getMaxStackSize());
                     int toMove = InputTopUpLogic.computeActivePartialTopUpAmount(
                             workingNow, curInDst, maxInDst, loadLimit, src.getStack().stackSize);
                     if (toMove <= 0) {
@@ -1752,6 +1752,10 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
                                 station.displayName, flDesc, run.waitingForCellsVisits,
                                 OutputFluidWaitPolicy.MAX_WAITING_FOR_CELLS_VISITS);
                         run.emptyCollectVisits = 0;
+                        phase = Phase.CLOSING;
+                        return Status.RUNNING;
+                    }
+                    if (!lastObservedInputSlotsNonEmpty && run.waitingForFirstOutput()) {
                         phase = Phase.CLOSING;
                         return Status.RUNNING;
                     }
@@ -2693,7 +2697,6 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
                 return true;
             }
         }
-        int emptyCount = countEmptySlots(slots.machineInputSlots);
         for (Map.Entry<ItemKey, Integer> e : run.remainingItemsToLoad.entrySet()) {
             int need = e.getValue();
             if (need <= 0) continue;
@@ -2706,22 +2709,9 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
             if (mode == Mode.COLLECT_OR_TOPUP && src == null) {
                 continue;
             }
-            int srcAvail = (src != null && src.getStack() != null) ? src.getStack().stackSize : 64;
-            boolean hasPartial = false;
-            for (Slot s : slots.machineInputSlots) {
-                ItemStack st = s.getStack();
-                if (st != null && ItemKeyAdapter.stackMatches(st, key)
-                        && InputTopUpLogic.computeActivePartialTopUpAmount(
-                                machineActivelyWorking, st.stackSize, st.getMaxStackSize(), need, srcAvail) > 0) {
-                    hasPartial = true;
-                    break;
-                }
-            }
-            boolean alreadyPresent = containsInSlots(slots.machineInputSlots, key);
-            int reserve = countOtherUnloadedItemTypes(slots, key);
-            if (InputTopUpLogic.canInsertSolidInput(need, hasPartial, emptyCount, alreadyPresent, reserve)) {
-                return true;
-            }
+            if (findFreeMachineInputSlot(slots, key, src == null ? null : src.getStack(),
+                    countOtherUnloadedItemTypes(slots, key), machineActivelyWorking, need,
+                    isSameRecipeSpecAlreadyPresent(slots.machineInputSlots, key)) != null) return true;
         }
         return false;
     }
@@ -2747,18 +2737,12 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
         }
         int unloadedConsumedTypes = countUnloadedConsumedItemTypes(slots);
         int reserve = slots.specialSlot != null ? unloadedConsumedTypes : 0;
-        Slot inDst = findFreeMachineInputSlot(slots, cat, reserve);
-        if (inDst != null && (srcStack == null || inDst.isItemValid(srcStack))) {
-            return inDst;
-        }
+        Slot inDst = findFreeMachineInputSlot(slots, cat, srcStack, reserve, false, 1, false);
+        if (inDst != null) return inDst;
         if (canPlaceInSpecialSlot(slots.specialSlot, srcStack)) {
             return slots.specialSlot;
         }
-        Slot fallbackIn = findFreeMachineInputSlot(slots, cat, 0);
-        if (fallbackIn != null && (srcStack == null || fallbackIn.isItemValid(srcStack))) {
-            return fallbackIn;
-        }
-        return null;
+        return findFreeMachineInputSlot(slots, cat, srcStack, 0, false, 1, false);
     }
 
     private static boolean prefersSpecialSlotForCatalyst(ItemKey cat) {
@@ -2788,14 +2772,6 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
             }
         }
         return unloaded;
-    }
-
-    private static int countEmptySlots(List<Slot> slots) {
-        int empty = 0;
-        for (Slot s : slots) {
-            if (!s.getHasStack()) empty++;
-        }
-        return empty;
     }
 
     private static boolean containsInSlots(List<Slot> slots, ItemKey key) {
@@ -2904,41 +2880,33 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
     }
 
     /**
-     * 为待装填固体原料查找目标机器输入槽：当机器正在运行吞料且剩余空闲输入槽充足（{@code FIX-028}）时，
-     * 优先投向空闲输入槽以避免部分堆叠槽同步竞态漏计；同时保留其他异种原料所需的保底空槽。
-     */
-    private static Slot findFreeMachineInputSlot(ContainerSlotAdapter slots, ItemKey key, int reserveEmptyForOtherTypes) {
-        return findFreeMachineInputSlot(slots, key, reserveEmptyForOtherTypes, false, 1,
-                containsInSlots(slots.machineInputSlots, key));
-    }
-
-    /**
      * 查找可装填 {@code key} 的机器固体输入槽（[FIX-028 / FIX-039]）：
      * 当机器正高速运转且半满槽已接近满组时，若存在无需预留给其他原料种类的富余空输入槽，则优先返回全新空槽以规避满叠同步回退；
      * 若同一配方配料槽的其他矿辞变体已进机（{@code sameSpecAlreadyPresent}），在空槽紧缺时严禁抢占其余未进机配料的保底空槽。
      */
-    private static Slot findFreeMachineInputSlot(ContainerSlotAdapter slots,
-                                                 ItemKey key,
-                                                 int reserveEmptyForOtherTypes,
-                                                 boolean machineActivelyWorking,
-                                                 int neededCount,
-                                                 boolean sameSpecAlreadyPresent) {
+    static Slot findFreeMachineInputSlot(ContainerSlotAdapter slots, ItemKey key, ItemStack source,
+                                         int reserveEmptyForOtherTypes, boolean machineActivelyWorking,
+                                         int neededCount, boolean sameSpecAlreadyPresent) {
         boolean alreadyPresent = sameSpecAlreadyPresent || containsInSlots(slots.machineInputSlots, key);
         int emptyCount = 0;
         Slot firstEmpty = null;
         for (Slot s : slots.machineInputSlots) {
-            if (!s.getHasStack()) {
+            if (!s.getHasStack() && s.getSlotStackLimit() > 0) {
                 emptyCount++;
-                if (firstEmpty == null) firstEmpty = s;
+                if (firstEmpty == null && (source == null || s.isItemValid(source))) firstEmpty = s;
             }
         }
         Slot firstPartial = null;
         for (Slot s : slots.machineInputSlots) {
             ItemStack st = s.getStack();
-            if (st != null && ItemKeyAdapter.stackMatches(st, key)
-                    && InputTopUpLogic.hasPartialStackSpace(st.stackSize, st.getMaxStackSize())) {
+            // 配方允许的替代品不一定能叠在一起。MUI2 可能把不同标签的物品直接对调。
+            if (st == null || !ItemKeyAdapter.stackMatches(st, key)
+                    || source != null && (MachineTransfer.count(st, source) == 0 || !s.isItemValid(source))) continue;
+            int limit = Math.min(st.getMaxStackSize(), s.getSlotStackLimit());
+            if (InputTopUpLogic.computeActivePartialTopUpAmount(machineActivelyWorking,
+                    st.stackSize, limit, neededCount, source == null ? 64 : source.stackSize) > 0) {
                 if (firstEmpty != null && InputTopUpLogic.shouldPreferEmptySlotOverActivePartial(
-                        machineActivelyWorking, st.stackSize, st.getMaxStackSize(),
+                        machineActivelyWorking, st.stackSize, limit,
                         neededCount, emptyCount, alreadyPresent, reserveEmptyForOtherTypes)) {
                     return firstEmpty;
                 }

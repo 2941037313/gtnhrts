@@ -102,6 +102,7 @@ public final class ActiveMachineRun {
 
     int observedActiveControllers() { return activeControllers; }
     private long controllerStoppedAt = -1;
+    private long firstOutputDue = -1;
     /** [FIX-065]：本波次投料加工期间是否曾观测到机器运转或已实收部分产出（不受单次部分收料重置 {@link #sawActive} 影响，仅在概率重试新波次补投时复位）。 */
     public boolean everSawActivity;
     public boolean loadedOnce;
@@ -671,12 +672,25 @@ public final class ActiveMachineRun {
     void observeActivity(int count, long nowTick) {
         if (count < activeControllers) controllerStoppedAt = nowTick;
         activeControllers = count;
+        // 投料可能远晚于创建任务。只从第一次确认投齐开始计时，开关窗口不能续期。
+        if (firstOutputDue < 0 && loadedOnce && boundLine == null && assignedStation != null
+                && assignedStation.type == StationType.GT_SINGLEBLOCK && stage.recipe.outputChance >= 10000
+                && !stage.recipe.primaryOutput.isFluid() && !stage.recipe.hasChancedInputs() && !hasRemainingInputsToLoad()) {
+            firstOutputDue = nowTick + WorldStation.estimateDurationTicksOn(assignedStation, stage.recipe, 1);
+        }
+        if (firstOutputDue > 0 && nowTick >= firstOutputDue) firstOutputDue = 0;
         boolean active = count > 0;
         if (usesMachineIo()) machineIo().observe(nowTick, active);
         if (active) {
             sawActive = true;
             everSawActivity = true;
         }
+    }
+
+    /** 单方块组装机可能已吃料，但客户端还看不到运转信号。仍照常开窗收货，不据此推断产量。 */
+    public boolean waitingForFirstOutput() {
+        return firstOutputDue > 0 && collectedOutput == 0 && !hasRemainingInputsToLoad()
+                && inaccessibleOutputBox == null && !outputBlockedByInventory && interruptedTransfer == null;
     }
 
     /** 基于动态分配工作站计算的超频后预计运行耗时（支持更高电压等级的并行同型机器）。 */

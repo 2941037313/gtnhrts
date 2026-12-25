@@ -448,7 +448,11 @@ public final class ProductionJob {
 
     public void pauseByUser(Minecraft mc) { pause(mc, false); }
 
-    void holdForReview(Minecraft mc) { pause(mc, true); }
+    void holdForReview(Minecraft mc, String reason) {
+        // 取消动作会清掉工序下标和窗口，先保留本次点击所属的真实步骤。
+        stopReport = JobReports.review(JobReports.target(plan), currentOperation(), activeStep, reason);
+        pause(mc, true);
+    }
 
     private void pause(Minecraft mc, boolean unresolved) {
         if (state != State.RUNNING) return;

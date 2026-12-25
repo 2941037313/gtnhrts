@@ -1,5 +1,6 @@
 package com.gtnhrts.production.execution;
 
+import com.gtnhrts.production.execution.actions.CraftStationAction;
 import com.gtnhrts.production.execution.actions.IExecutionStep;
 import com.gtnhrts.production.execution.actions.MachineProcessAction;
 import com.gtnhrts.production.execution.actions.StorageDepositAction;
@@ -59,11 +60,24 @@ final class JobReports {
             return new TaskReport(WORKING, task, stage, zhEn("等待下一批投料", "Waiting to refill"), "", progress);
         if (active > 0)
             return new TaskReport(WORKING, task, stage, zhEn("机器加工中", "Processing"), "", progress);
+        if (run.emptyCollectVisits == 0 && run.waitingForFirstOutput())
+            return new TaskReport(WORKING, task, stage, zhEn("已投齐材料，等待首批产物", "Loaded, waiting for the first output"), "", progress);
         if (run.ticksToOutputCheck(tick) >= 0 && !run.isComplete()
                 && (run.emptyCollectVisits >= 2 || (!run.everSawActivity && tick - run.loadedAtTick >= 120))) {
             return noOutput(plan, run, progress);
         }
         return new TaskReport(WORKING, task, stage, progress, "", "");
+    }
+
+    static TaskReport review(String task, String operation, IExecutionStep step, String reason) {
+        String advice = step instanceof CraftStationAction
+                ? zhEn("核对背包和合成格，收回余料和光标物品后点继续",
+                "Check the grid and inventory. Put away leftovers and the cursor stack, then resume.")
+                : step instanceof MachineProcessAction
+                ? zhEn("核对背包和机器进出料槽，清空光标后点继续，勿重复投料",
+                "Check inventory and machine inputs and outputs. Clear the cursor and resume without reloading.")
+                : zhEn("核对窗口、背包和机器后手动继续", "Check the window, inventory and machine before resuming");
+        return new TaskReport(HELD, task, operation, reason, advice, "");
     }
 
     static TaskReport noOutput(ProductionPlan plan, ActiveMachineRun run, String progress) {

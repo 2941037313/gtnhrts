@@ -9,6 +9,7 @@ import com.gtnhrts.production.recipe.ItemKeyAdapter;
 import com.gtnhrts.production.recipe.RecipeStep;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.inventory.GuiContainer;
+import net.minecraft.inventory.Container;
 import net.minecraft.item.ItemStack;
 
 import java.lang.reflect.Field;
@@ -217,10 +218,18 @@ public final class NeiCraftingOverlayHelper {
         if (gui.mc == null) {
             gui.mc = mc;
         }
-        ItemStack targetStack = ItemKeyAdapter.toStack(recipe.primaryOutput);
-        if (targetStack == null) return 0;
-
+        boolean transferStarted = false;
         try {
+            // FastTransferManager.clickSlot 读取的是这个窗口经 initGui 初始化的 manager。
+            // 后台打开的 GuiCrafting 可能没有它。此时还没有清格或发包，可以直接逐格填料。
+            if (!hasClickManager(Class.forName("codechicken.nei.guihook.GuiContainerManager"), gui)) {
+                GtnhRtsMod.LOG.debug("[NeiCraftingOverlay] No click manager for {}, using slot clicks",
+                        gui.getClass().getSimpleName());
+                return 0;
+            }
+            ItemStack targetStack = ItemKeyAdapter.toStack(recipe.primaryOutput);
+            if (targetStack == null) return 0;
+
             // 1. 获取适配当前 GUI 的最佳 NEI 覆盖填充处理器（打开匠魂合成站时优先选用 CraftingStationOverlayHandler！）
             Object overlayHandler = resolveOverlayHandler(gui);
             if (overlayHandler == null) return 0;
@@ -305,7 +314,9 @@ public final class NeiCraftingOverlayHelper {
                 Method transferM = overlayHandler.getClass().getMethod(
                         "transferRecipe", GuiContainer.class, iRecipeHandlerCls, int.class, int.class);
                 if (mc.thePlayer.openContainer != window || gui.inventorySlots != window || window.windowId != number
-                        || mc.thePlayer.inventory.getItemStack() != null || !ClickReceipts.dispatching()) return 0;
+                        || mc.thePlayer.inventory.getItemStack() != null || HeadlessContainerHelper.isPlayerOwnedWindow(mc))
+                    throw new ClickReceipts.Hold("填格前工作台窗口或光标已变化，请核对合成格");
+                if (!ClickReceipts.dispatching()) return 0;
                 List<ItemStack> before = new ArrayList<>(window.inventorySlots.size());
                 for (Object obj : window.inventorySlots) {
                     if (!(obj instanceof net.minecraft.inventory.Slot slot)) return 0;
@@ -313,33 +324,20 @@ public final class NeiCraftingOverlayHelper {
                 }
                 var receipts = ClickReceipts.live();
                 receipts.beginOverlay(mc.getNetHandler(), window, number);
+                transferStarted = true;
                 int transferred;
                 boolean sent;
                 try {
                     transferred = ((Number) transferM.invoke(overlayHandler, gui, bestHandler, bestIndex, mult)).intValue();
-                } catch (Throwable failure) {
-                    // The handler can throw *after* filling a slot, including via a custom packet.
-                    GtnhRtsMod.LOG.warn("[NeiCraftingOverlay] Transfer failed for {}", recipe.recipeId, failure);
-                    throw new ClickReceipts.Hold("NEI 填格发送状态不明，请核对背包和合成格");
                 } finally {
                     sent = receipts.endOverlay();
                 }
                 if (mc.thePlayer.openContainer != window || gui.inventorySlots != window || window.windowId != number
-                        || mc.thePlayer.inventory.getItemStack() != null || transferred < 0
-                        || (sent && transferred == 0)) {
-                    throw new ClickReceipts.Hold("NEI 填格后窗口、光标或移动数量异常，请核对合成格");
+                        || mc.thePlayer.inventory.getItemStack() != null || HeadlessContainerHelper.isPlayerOwnedWindow(mc)) {
+                    throw new ClickReceipts.Hold("NEI 填格后窗口或光标已变化，请核对合成格");
                 }
-                if (transferred == 0) {
-                    // Even without a vanilla packet, a custom handler could have changed a slot.
-                    if (window.inventorySlots.size() != before.size())
-                        throw new ClickReceipts.Hold("NEI 填格后槽位发生变化，请核对合成格");
-                    for (int i = 0; i < before.size(); i++) {
-                        if (!ItemStack.areItemStacksEqual(before.get(i), window.getSlot(i).getStack()))
-                            throw new ClickReceipts.Hold("NEI 未报告数量但物品已移动，请核对合成格");
-                    }
-                }
-                // Native packets may not update the local grid immediately. Do not also enqueue manual filling.
-                return transferred;
+                return checkedTransfer(window, before, transferred, mult, sent,
+                        overlayHandler.getClass().getName().equals("codechicken.nei.recipe.DefaultOverlayHandler"));
             } finally {
                 if (savedOffsets != null) {
                     savedOffsets.restore();
@@ -354,10 +352,37 @@ public final class NeiCraftingOverlayHelper {
         } catch (ClickReceipts.Hold hold) {
             throw hold;
         } catch (Throwable t) {
+            // 包括调用返回后读取槽位、核对物品或恢复窗口时的异常。此时不能再走逐格填料。
+            if (transferStarted) {
+                GtnhRtsMod.LOG.warn("[NeiCraftingOverlay] Transfer failed for {}", recipe.recipeId, t);
+                throw new ClickReceipts.Hold("NEI 填格中断，材料可能已放入，已停止填格");
+            }
             GtnhRtsMod.LOG.debug("[NeiCraftingOverlay] Native NEI overlay fallback for {}: {}",
                     recipe.primaryOutput.displayName, t.getMessage());
             return 0;
         }
+    }
+
+    static boolean hasClickManager(Class<?> managerType, GuiContainer gui) throws ReflectiveOperationException {
+        return managerType.getMethod("getManager", GuiContainer.class).invoke(null, gui) != null;
+    }
+
+    static int checkedTransfer(Container window, List<ItemStack> before, int transferred, int limit,
+                               boolean sent, boolean defaultHandler) {
+        if (transferred < 0 || transferred > limit)
+            throw new ClickReceipts.Hold("NEI 报告的填格数量异常，请核对合成格");
+        // 正数仅表示等待同步，由调用端核对合成格。不能据此记账或再次补料。
+        if (transferred > 0) return transferred;
+        // 仅默认处理器已知只走原版点击。其他处理器可能发了尚未同步的自定义包。
+        if (sent || !defaultHandler)
+            throw new ClickReceipts.Hold("未能确认 NEI 是否已放入材料，已停止填格");
+        if (window.inventorySlots.size() != before.size())
+            throw new ClickReceipts.Hold("NEI 填格后槽位发生变化，请核对合成格");
+        for (int i = 0; i < before.size(); i++) {
+            if (!ItemStack.areItemStacksEqual(before.get(i), window.getSlot(i).getStack()))
+                throw new ClickReceipts.Hold("NEI 未报告数量但物品已移动，请核对合成格");
+        }
+        return 0;
     }
 
     private static OverlayMatchPolicy.OffsetSnapshot syncOverlayOffsets(Object overlayHandler, GuiContainer gui) {
