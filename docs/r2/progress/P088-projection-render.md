@@ -2,7 +2,7 @@
 
 - 状态：**DONE_WITH_CAVEAT · DONE_PENDING_MERGE**（21 个新文件：16 `rtsArchitect` 生产 + 1 `main` Forge 桥 + 4 测试类 14 @Test；无真实客户端/GL 画面验证、无实机）
 - 分支 / worktree：`pkg/P088-projection-render` @ `.agents/worktrees/P088-projection-render`
-- 基线：从 `rewrite-v2@0e0d7375`（代码 `6ea20468`，含 P087）新建；最终 merge `rewrite-v2@0b0d3a20`（含 P058/P035/P086 等）；最终 HEAD 见回执
+- 基线：从 `rewrite-v2@0e0d7375`（代码 `6ea20468`，含 P087）新建；最终 merge `rewrite-v2@61847e16`（代码 `0b0d3a20`，含 P058/P035/P086 等）；最终 HEAD 见回执
 - 执行者：年糕（dsh-3）
 
 ## 写集（严格 §3，仅新增 21 文件）
@@ -36,12 +36,12 @@
 - **GL sink `McProjectionRenderSink`**：实现 sink；无参/带 DiagnosticSink 构造均不触 GL（无头构造安全）。`draw` 空/无 batch/camera 直接 return；`GLContext.getCapabilities()` 无上下文异常/空→静默 no-op；有上下文才渲染：save/restore `glPushAttrib(ENABLE|COLOR_BUFFER|DEPTH_BUFFER|CURRENT)`+`glPushMatrix`，translate `-camera.eye` 整数，关 texture/lighting/cull/alpha-test，开 blend/depth、depthMask false，`GL_SRC_ALPHA/GL_ONE_MINUS_SRC_ALPHA`；逐面 Tessellator.startDrawingQuads/setColorRGBA_F/六面顶点/draw；finally popMatrix/popAttrib；Runtime/Linkage/Assertion 捕获并发一次 WARN diag（不抛帧）；不写世界/方块/库存/NBT/日志刷屏。
 - **main 桥 `ForgeProjectionRenderBridge`**：`public static ForgeProjectionRenderBridge install(RtsContext)` 返回实例（重复调用返回同一实例，幂等）；首次在 `ctx.services()` 查/建 `ProjectionRenderService`（若未注册则以动态 `ProjectionRenderSource` 查找 `ctx.services().find(ProjectionRenderSource.class).flatMap(...)` 为源、`new McProjectionRenderSink(ctx.diagnostics())` 为 sink、defaults config、ctx diagnostics 创建并注册到 ctx.moduleId），再注册桥本身并 `MinecraftForge.EVENT_BUS.register(this)`；已注册异常被捕获并 WARN 诊断（headless 无 LaunchClassLoader 时不会抛出）。实例 `uninstall()` 幂等：已注册时 `EVENT_BUS.unregister(this)`（异常诊断），`service.clear()`；另提供 static `uninstall(RtsContext)` 找桥调用。唯一 `@SubscribeEvent onRenderWorldLast(RenderWorldLastEvent)`：从 `Minecraft.getMinecraft().renderViewEntity` 取插值 pos + eyeHeight、yaw/pitch、gameSettings.fovSetting、displayWidth/Height、world.provider.dimensionId、world.getTotalWorldTime，构造 camera 调 service；全过程 try/catch 诊断不抛进帧；不读旧 ProjectionManager/Renderer、不写计划/世界/任务。
 
-## 验证（最终合并基线 `rewrite-v2@0b0d3a20`）
+## 验证（最终合并基线 `rewrite-v2@61847e16`，代码 `0b0d3a20`）
 
 - 环境：`%TEMP%\gtnhrts-p087-ascii` ASCII 镜像；JDK25.0.1；GRADLE_USER_HOME `%TEMP%\gtnhrts-gradle-home-clean`；离线 Gradle。
 - 编译：`.\gradlew.bat compileRtsArchCoreJava compileRtsArchitectJava compileJava --offline --console=plain --no-watch-fs` → **BUILD SUCCESSFUL in 2m25s**（main+architect+core 生产首次全编译；合并最新主线后 `r2Check` 的 compile tasks 亦成功）。
 - 定向：`.\gradlew.bat r2Test --tests "com.gtnhrts.rts.architect.projection.*" --offline --console=plain --no-watch-fs` → **BUILD SUCCESSFUL in 17s**；**14/14 PASSED**（FramePlanner5、Visibility4、RenderCache3、Palette2）。
-- 合并 `0b0d3a20` 后整树：`.\gradlew.bat r2Check --offline --console=plain --no-watch-fs` → **BUILD SUCCESSFUL in 1m16s**（最终通过；此前1m+ pure源规则发现并修掉测试导入 main forge 类）；纯测试 **985/985 PASSED**（231 纯套件 bad0，含 P058/P035/P086 等最新基线）；`r2Test` **596/596 PASSED**（137 类，含 P088 4类14）；总 **1581/1581 PASSED**。
+- 合并 `61847e16`（代码 `0b0d3a20`）后整树：`.\gradlew.bat r2Check --offline --console=plain --no-watch-fs` → **BUILD SUCCESSFUL in 1m16s**（最终通过；此前1m+ pure源规则发现并修掉测试导入 main forge 类）；纯测试 **985/985 PASSED**（231 纯套件 bad0，含 P058/P035/P086 等最新基线）；`r2Test` **596/596 PASSED**（137 类，含 P088 4类14）；总 **1581/1581 PASSED**。
 - 生产红线：16 rtsArchitect +1 main +4 tests；仅 McSink 有 MC/LWJGL import，仅 main 桥有 `@SubscribeEvent`；无其它 `@Mod/@Mixin`/旧 `com.gtnhrts.*`/Gson/文件/网络/线程/随机/墙钟/静态可变状态。
 
 ## 边界表 §7 1–7 证据
