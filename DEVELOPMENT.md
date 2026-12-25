@@ -2,6 +2,8 @@
 
 第一次读代码，可以从 [ProductionPlanner.planWithPreview](src/main/java/com/gtnhrts/production/recipe/ProductionPlanner.java) 和 [ProductionJob.tick](src/main/java/com/gtnhrts/production/execution/ProductionJob.java) 开始。前者生成生产计划，后者每个游戏刻推进正在执行的任务。计划与界面之间通过 [ProductionPlan](src/main/java/com/gtnhrts/production/recipe/ProductionPlan.java) 和 [RecipeTreeNode](src/main/java/com/gtnhrts/production/recipe/RecipeTreeNode.java) 传递结果。
 
+玩家操作见[使用手册](docs/guide.md)。查代码可以看[代码目录](#代码目录)，构建和运行测试见[在本机验证](#在本机验证)。
+
 ## 界面和测试
 
 [LiquidCommanderScreen](src/main/java/com/gtnhrts/ui/screen/LiquidCommanderScreen.java) 保留现有的游戏容器、背包点击和 NEI 事件入口。[CommanderWindow](src/main/java/com/gtnhrts/ui/screen/CommanderWindow.java) 在该容器内挂载客户端 ModularUI2 面板。库存和配方里的物品、流体是展示控件，点击时调用原有操作。不要给这些预览添加服务端槽位。输入法、合成树画布和专用工具通过同一个面板接入。世界框选仍由 WorldBinding 和建造视口负责。
@@ -151,3 +153,46 @@ GitHub 公开版本从标签读取。例如推送 `v0.1.7` 时，[发布流程](
 测试报告位于 `build/reports/tests/test/index.html`。对比重构前后结果时，用相同运行环境，按测试类、方法和失败原因逐项核对。配置与本地化检查见 [CI 工作流](.github/workflows/ci.yml)。
 
 涉及游戏内交互时，建议在测试存档中分别试一下固定 NEI 配方、两台机器并行收料、箱子和无线 AE2 取料、背包接近满载时排液，以及暂停后继续执行。无头测试不能覆盖这些交互的全部细节。
+
+构建产物在 `build/libs/`。本地版本默认读取 [VERSION](VERSION)。
+
+## 代码目录
+
+```text
+gtnhrts/
+├── src/main/java/com/gtnhrts/       # 模组入口、代理和全局配置
+│   ├── client/                     # 快捷键、输入保护、事件注册和数据预热
+│   ├── world/                      # 通用坐标、机器识别、工作站和仓储
+│   ├── navigation/                 # 寻路目标、路径计算、移动控制和路线绘制
+│   ├── production/                 # recipe 规划配方，execution 执行任务，lines 管理产线
+│   ├── building/                   # topdown 俯视建造，projection 投影和拆除
+│   ├── features/                   # mining 矿脉和挖矿，crops 作物，bees 蜜蜂，thaumcraft 神秘时代
+│   ├── ui/                         # 指挥界面、叠加提示、主题和动画
+│   ├── api/ui/                     # 界面调用各项功能的公开接口
+│   ├── ai/                         # 指挥官和本地工具接口
+│   ├── compat/                     # 外部模组适配和可选注入加载器
+│   ├── mixin/                      # early 启动时注入，late 按模组加载情况注入
+│   ├── network/                    # 网络接口
+│   └── dev/                        # 开发调试和实机测试
+├── src/uiCore/java/com/gtnhrts/ui/core/  # 通用界面基础能力
+├── src/uiKit/java/com/gtnhrts/ui/kit/    # 可复用界面组件和布局
+├── src/main/resources/              # Mixin 配置、mcmod.info、zh_CN / en_US 本地化文件
+├── src/test/java/com/gtnhrts/       # 无头 JUnit 5 回归测试套件
+├── src/minecraftTest/java/com/gtnhrts/ # 用到游戏类的兼容性测试
+├── ui-template/                     # UI 设计稿原型与样式参考
+└── UI_API_REFERENCE.md              # 界面与本地 HTTP 接口参考
+```
+
+从具体功能找代码，可以从这些入口读起。下表中的包都位于 `src/main/java/com/gtnhrts/`。
+
+| 想看什么 | 从哪里开始 |
+| --- | --- |
+| 游戏启动和事件监听 | 从 [ClientProxy](src/main/java/com/gtnhrts/ClientProxy.java) 进入 [ClientEventRegistrar](src/main/java/com/gtnhrts/client/lifecycle/ClientEventRegistrar.java)。俯视建造由 [BuildingModule](src/main/java/com/gtnhrts/building/topdown/BuildingModule.java) 单独初始化。两个入口共用 Forge 的 `ASMDataTable`，分开注册各自的 `@SubscribeEvent` 监听器。 |
+| 点击坐标后发生了什么 | [WorldNavUiApi](src/main/java/com/gtnhrts/api/ui/WorldNavUiApi.java) 和 [AiToolExecutor](src/main/java/com/gtnhrts/ai/AiToolExecutor.java) 都调用 `TaskManager.walkTo`。半径为零时走到目标格，有半径时到附近即可。 |
+| 玩家如何找路、沿路移动 | [NavigationEngine](src/main/java/com/gtnhrts/navigation/NavigationEngine.java) 是入口，[AStarPathFinder](src/main/java/com/gtnhrts/navigation/pathing/AStarPathFinder.java) 算路，[PathExecutor](src/main/java/com/gtnhrts/navigation/pathing/PathExecutor.java) 执行每一步。 |
+| 地上的蓝色引路线 | [PathRenderer](src/main/java/com/gtnhrts/navigation/render/PathRenderer.java) 读取当前路线和执行进度，[GuideRibbon](src/main/java/com/gtnhrts/navigation/render/GuideRibbon.java) 负责圆角、线宽、颜色和流光。 |
+| 仓储取料 | [ChestIndexAction](src/main/java/com/gtnhrts/production/execution/actions/ChestIndexAction.java) 负责巡查，[DirectFetchAction](src/main/java/com/gtnhrts/production/execution/actions/DirectFetchAction.java) 负责跨仓续取，[StorageFetchAction](src/main/java/com/gtnhrts/production/execution/actions/StorageFetchAction.java) 核对单个来源的转移。 |
+| 生产计划和任务调度 | [跟一笔订单](#跟一笔订单) 介绍各模块和测试入口。[ProductionPlanner](src/main/java/com/gtnhrts/production/recipe/ProductionPlanner.java) 规划生产，[TaskManager](src/main/java/com/gtnhrts/production/execution/TaskManager.java) 管理执行。 |
+| 矿脉预测 | [features/mining](src/main/java/com/gtnhrts/features/mining) 包含预测逻辑，从 `MiningManager` 开始读。 |
+| 蜜蜂、作物、神秘时代和匠魂 | [features](src/main/java/com/gtnhrts/features) 按玩法拆为 `bees`、`crops`、`thaumcraft`，[compat/tinkers](src/main/java/com/gtnhrts/compat/tinkers) 对接匠魂。 |
+| 指挥界面 | [ui/screen](src/main/java/com/gtnhrts/ui/screen) 负责页面和交互，规划树布局在 [ui/planner](src/main/java/com/gtnhrts/ui/planner)。 |
