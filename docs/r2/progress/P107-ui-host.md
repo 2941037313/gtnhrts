@@ -1,7 +1,7 @@
 # P107 · MC 屏幕宿主、缩放、IME、输入路由与渲染节流 — 完成加固交接
 
 - 状态：**DONE_WITH_CAVEAT · BLOCKED_MC_TEST_HARNESS（运行时）· DONE_PENDING_MERGE**；§3 全部生产文件已落盘/真实 MC/Forge 类型编译通过，无头可测部分/整树绿；不冒称真机/实机通过。
-- 分支/worktree：`pkg/P107-ui-host-complete` @ `.agents/worktrees/P107-ui-host-complete`；基线 **`rewrite-v2@2f6750bb`**（代码59e2e3b1，90包1784/0）。
+- 分支/worktree：`pkg/P107-ui-host-complete` @ `.agents/worktrees/P107-ui-host-complete`；从 **`rewrite-v2@2f6750bb`**（代码59e2e3b1，90包1784/0）创建，完成后fetch/rebase到**最新本地 `rewrite-v2@b0d3ee33`**（代码含P094合入；该tip可能正在由总控推送，以总控实际fetch为准），最终提交 **`6169436d feat(r2-ui): complete Minecraft UI host, screen and Forge adapters`**，diff `b0d3ee33..6169436d` 仅本包21路径。 
 - 执行：杏仁（dsh-l2nba）；2026-12-25 通宵续作。恢复原桃酥 WIP `pkg/P107-ui-host@3f3eea0` 的5 host/2测试/双语lang，补齐原先缺的8 host +3 Forge入口。
 - 最终文件（全部§3）：`src/rtsUi/java/com/gtnhrts/rts/ui/host/` **13生产**（HostViewport/HostInputBridge/ImeHostBridge/PointerCapture/RenderThrottle + **HostSceneBuilder/HostServices/HostCommandBridge/McTextMeasurer/McDrawRenderer/McUiHost/McUiScreen/McUiBackend**）；`src/main/java/com/gtnhrts/forge/ui/` **3入口**（ForgeUiBootstrap/UiKeyBindings/UiScreenHooks）；`src/test/java/com/gtnhrts/rts/ui/{UiHostInputTest,ImeHostBridgeTest}.java`（原WIP恢复并给UiHostInputTest加HostCommandBridge回归，7+5=12）；`rtslang/{en_US,zh_CN}/ui.host.lang` 各3键（原WIP恢复）；本交接。**未触碰** `UiBoundaryArchTest`（P016既有，回归3/3绿；原WIP也保持原样），未改 API/P104–P106/P015/P014/build/CI/旧UI/旧测试/其它语言。
 
@@ -48,7 +48,7 @@
 | 全部生产编译 | `gradlew.bat compileRtsUiJava compileJava --offline` | **BUILD SUCCESSFUL in 2m55s**；13 host（含真实MC `GuiScreen/FontRenderer/ScaledResolution/GL11/Keyboard/Mouse/Minecraft/MouseHelper`）+3 Forge入口（Forge `SubscribeEvent/TickEvent/GuiOpenEvent/MinecraftForge`）真实API类型编译通过。 |
 | P107定向 | `r2Test --tests "com.gtnhrts.rts.ui.UiHostInputTest" --tests "com.gtnhrts.rts.ui.ImeHostBridgeTest" --offline` | **BUILD SUCCESSFUL in 1m16s，12/12**：UiHostInputTest **7**（原6+HostCommandBridgeTracker/fakebus去重/非法origin·type拒/跨线程tick/超时008无重发）、ImeHostBridgeTest **5**；0fail/0err/0skip。 |
 | Arch边界 | `rtsPureTest --tests "com.gtnhrts.rts.test.arch.UiBoundaryArchTest" --offline` | **BUILD SUCCESSFUL in 48s，3/3**（既有P016 arch；未改其源码）。 |
-| **最终整树** | `r2Check --offline --console=plain` | **BUILD SUCCESSFUL in 2m2s**；`rtsPureTest` **248 classes/1068 tests/0fail/0err/0skip**（baseline未变）；`r2Test` **167 classes/728 tests/0fail/0err/0skip**（baseline716+P107新增12）；合计 **1796 PASSED/0 FAILED**；P016 ArchUnit/语言/源全绿。 |
+| **最终整树（rebase b0d3ee33后fresh镜像）** | `r2Check --offline --console=plain` | **BUILD SUCCESSFUL in 4m38s**；`compileJava`/`compileRtsUiJava`/`r2Test`/`rtsPureTest`/`r2Check`实际执行；`rtsPureTest` **248 classes/1068 tests/0fail/0err/0skip**；`r2Test` **170 classes/741 tests/0fail/0err/0skip**（最新基线729+P107新增12）；合计 **1809 PASSED/0 FAILED**；P016 ArchUnit/语言/源全绿。rebase前2f6750bb fresh镜像为pure1068+r2Test728=1796/0，无回归；P094新增测试使基线到729。 |
 | 实机 | — | **未实机/未打包**：无GL/字体/真实键鼠/IME/Forge事件/窗口缩放/指针grab/NEI/世界；**BLOCKED_MC_TEST_HARNESS**；需P147 + P108/P014装配。 |
 
 ## 回执 / 后继入口
@@ -57,7 +57,7 @@
 P107 完成加固回执（杏仁）
 - 结论：DONE_WITH_CAVEAT / BLOCKED_MC_TEST_HARNESS（源码全§3+真实API编译+无头测试/整树绿；实机及P108/P014装配未完成）
 - 文件：13 host +3 forge.ui +2测试(7+5)+2 lang(各3键)+handoff；未改P104–P106/P014/API/build/旧源/其他语言/旧WIPpkg
-- 测试：P107定向12/12；UiBoundaryArchTest3/3；整树 pure1068/248 + r2Test728/167 =1796/0；P016全绿
+- 测试：P107定向12/12；UiBoundaryArchTest3/3；最终rebase后整树 pure1068/248 + r2Test741/170 =1809/0；P016全绿
 - 给P108：实现HostSceneBuilder（ServiceLoader META-INF/services，唯一；attach/buildScene(RenderFrame)/dispose）；仅经HostServices使用runtime/commands/theme/text/diagnostics；画DrawList交McDrawRenderer；不自己建Screen/硬件输入。
 - 给P014/P147：装配McUiBackend(id=default)+HostServices(HostCommandBridge(runtime,P015 CommandBus,diag))+ThemeStyle/TextMeasurer/McTextMeasurer(FontRenderer)+真实scene@ServiceLoader；ForgeUiBootstrap.register/dispose需从真实客户端生命周期调用；验证GL/font/键盘鼠标/IME/Esc/pointer/fullscreen/DPR/NEI/no-UI fallback/真实命令重放/过期；未接即无UI fallback(RTS-UI-001)，不冒称已接。
 - 已知边界：P108不存在→unavailable；真实MC/Forge仅compile；ImeHostBridge保守影子/1.7.10无真实composition；McUiScreen不super.drawScreen/无默认背景；ICON矩形占位+诊断；attribute key dryRun/confirmToken；NEI/InputEvent/无屏B未接。
