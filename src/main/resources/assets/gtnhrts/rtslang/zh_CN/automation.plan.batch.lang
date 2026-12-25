@@ -1,0 +1,13 @@
+rts.automation.plan.batch.diag.no_yield=配方每批不保证任何目标产物；概率目标不能在此按整批必得产出规划。
+rts.automation.plan.batch.diag.quantum_invalid=原料的显式或推导整批量子不能整除其正的每批数量。
+rts.automation.plan.batch.diag.slots_insufficient=没有可用站点具备容纳一批所需的物品/流体槽位或容量。
+rts.automation.plan.batch.diag.limit_exceeded=所需批数或工具使用次数超过配置的算术上限。
+rts.automation.plan.batch.diag.slot_limit_exceeded=配方每批槽位单元数超过配置的槽位上限。
+rts.automation.plan.batch.diag.no_station=没有可用于分片分配的合格站点。
+rts.automation.plan.batch.diag.unknown_port=显式共享端口未出现在拓扑快照中。
+rts.automation.plan.batch.diag.owner_mismatch=共享端口的归属站点与显式共享组成员不一致。
+rts.automation.plan.batch.diag.type_mismatch=共享端口类型与其输入/输出/能源分区不匹配。
+rts.automation.plan.batch.diag.unknown_filter=共享流体端口没有可用的流体过滤器。
+rts.automation.plan.batch.diag.filter_conflict=共享流体端口的过滤器未覆盖配方所需流体。
+rts.automation.plan.batch.diag.port_conflict=端口或组标识重复，或同时属于冲突分区。
+rts.automation.plan.batch.diag.capacity=所需共享端口吞吐量或能源超过去重后的物理容量。

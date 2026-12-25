@@ -1,0 +1,13 @@
+rts.automation.plan.batch.diag.no_yield=The recipe guarantees no target output per batch; a probabilistic target cannot be planned as a whole-batch yield here.
+rts.automation.plan.batch.diag.quantum_invalid=An ingredient's explicit or derived batch quantum does not divide its positive per-batch count.
+rts.automation.plan.batch.diag.slots_insufficient=No eligible station has enough item/fluid slots or capacity for one batch.
+rts.automation.plan.batch.diag.limit_exceeded=Required batches or tool uses exceed the configured arithmetic limit.
+rts.automation.plan.batch.diag.slot_limit_exceeded=The recipe's per-batch slot unit count exceeds the configured slot-unit limit.
+rts.automation.plan.batch.diag.no_station=No eligible station is available for shard assignment.
+rts.automation.plan.batch.diag.unknown_port=An explicitly shared port is missing from the topology snapshot.
+rts.automation.plan.batch.diag.owner_mismatch=A shared port's owners do not equal its explicit group members.
+rts.automation.plan.batch.diag.type_mismatch=A shared port kind does not match its explicit input/output/energy section.
+rts.automation.plan.batch.diag.unknown_filter=A shared fluid port has no usable fluid filter.
+rts.automation.plan.batch.diag.filter_conflict=A shared fluid port filter does not cover the required recipe fluid.
+rts.automation.plan.batch.diag.port_conflict=A port or group identifier is duplicated or belongs to conflicting sections.
+rts.automation.plan.batch.diag.capacity=Required shared-port throughput or energy exceeds the distinct physical capacity.
