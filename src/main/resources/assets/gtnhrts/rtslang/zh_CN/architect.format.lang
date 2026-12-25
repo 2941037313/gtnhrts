@@ -1,0 +1,15 @@
+rts.architect.format.diag.unsupported_format=该蓝图格式或版本不受支持。
+rts.architect.format.diag.too_new=该蓝图格式版本高于当前支持范围。
+rts.architect.format.diag.corrupt=蓝图数据损坏或被截断。
+rts.architect.format.diag.limit_exceeded=蓝图格式的大小、尺寸、方块或深度限制被超过。
+rts.architect.format.diag.zip_unsafe=压缩包未通过路径穿越、条目或压缩炸弹安全检查。
+rts.architect.format.diag.unknown_block=未知方块 ID 已保留为 UNKNOWN 占位并诊断。
+rts.architect.format.diag.unknown_property=未知方块属性或朝向已保留并给出诊断。
+rts.architect.format.diag.be_field_dropped=禁止或不在白名单中的方块实体数据已丢弃。
+rts.architect.format.diag.config_unknown=方块实体配置未知，未进行猜测。
+rts.architect.format.diag.entities_ignored=源文件中的实体已忽略，不会导入。
+rts.architect.format.diag.legacy_migrated=旧版 1.7.10 方块数组已迁移为方块状态。
+rts.architect.format.diag.role_defaulted=未知结构角色已替换为默认角色。
+rts.architect.format.diag.diagnostics_truncated=格式诊断列表已按上限截断。
+rts.architect.format.diag.blueprint_invalid=解码出的蓝图未通过模型校验。
+rts.architect.format.diag.write_unsupported=该格式仅支持导入，不能导出。
