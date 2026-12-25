@@ -1,0 +1,8 @@
+# P076 search index status and diagnostics (UTF-8, no BOM).
+rts.automation.search.diag.building=The search index is still being built.
+rts.automation.search.diag.buildFailed=The search index could not be rebuilt; the previous good index was retained.
+rts.automation.search.diag.sourceSkipped=A search data source was unavailable and was skipped.
+rts.automation.search.diag.pinyinUnavailable=Pinyin initials are unavailable from the supplied provider.
+rts.automation.search.status.unavailable=Search is not ready yet; this is not an empty result.
+rts.automation.search.status.noMatch=No indexed object matches the query.
+rts.automation.search.limit.applied=Additional matches exist; refine the query or narrow the kind filter.

@@ -1,0 +1,8 @@
+# P076 搜索索引状态与诊断（UTF-8 无 BOM）。
+rts.automation.search.diag.building=搜索索引仍在构建中。
+rts.automation.search.diag.buildFailed=搜索索引重建失败，已保留上一次可用索引。
+rts.automation.search.diag.sourceSkipped=某个搜索数据源不可用，已跳过该来源。
+rts.automation.search.diag.pinyinUnavailable=提供的拼音数据源无法给出首字母。
+rts.automation.search.status.unavailable=搜索尚未就绪；这不代表没有匹配对象。
+rts.automation.search.status.noMatch=没有已索引对象匹配该查询。
+rts.automation.search.limit.applied=还有更多匹配；请细化查询或缩小种类过滤。
