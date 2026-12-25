@@ -1,0 +1,14 @@
+{
+  "schema": "rts-bench-wiring-v1",
+  "scenario": "B6",
+  "seed": 14206,
+  "warmupRounds": 3,
+  "measureRounds": 10,
+  "sizeX": 100,
+  "sizeY": 100,
+  "sizeZ": 20,
+  "maxNodes": 4096,
+  "maxLength": 512,
+  "maxBends": 256,
+  "note": "Fixed 100x100x20 loaded site with a deterministic wall and gap; no world read."
+}
