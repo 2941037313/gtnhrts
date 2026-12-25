@@ -4,8 +4,10 @@ import com.gtnhrts.rts.api.data.Codec;
 import com.gtnhrts.rts.api.data.DataCodecException;
 import com.gtnhrts.rts.api.data.DataKey;
 import com.gtnhrts.rts.api.data.DataStoreException;
+import com.gtnhrts.rts.api.data.ScopeKey;
 import com.gtnhrts.rts.api.diag.DiagnosticSink;
 import com.gtnhrts.rts.core.store.DataStore;
+import com.gtnhrts.rts.core.store.EnvelopeCodec;
 import com.gtnhrts.rts.core.store.StoreHandle;
 import com.gtnhrts.rts.autocore.policy.PolicyCodec;
 import com.gtnhrts.rts.autocore.policy.PolicyCodes;
@@ -29,6 +31,7 @@ public final class PolicyStore {
     private final DataKey key;
     private final StoreHandle<PolicyRules> handle;
     private final PolicyDiagnostics diagnostics;
+    private final DataStore batchStore;
     private State state = State.UNLOADED;
     private PolicyRules rules = PolicyRules.empty();
     private String checksum;
@@ -36,14 +39,18 @@ public final class PolicyStore {
     private long loadedAtTick;
 
     public PolicyStore(DataStore store, DataKey key, DiagnosticSink sink) {
-        this(store.handle(Objects.requireNonNull(key, "key"), new PolicyCodec()), key,
-                new PolicyDiagnostics(Objects.requireNonNull(sink, "sink")));
+        Objects.requireNonNull(store, "store");
+        this.key = Objects.requireNonNull(key, "key");
+        this.handle = store.handle(key, new PolicyCodec());
+        this.diagnostics = new PolicyDiagnostics(Objects.requireNonNull(sink, "sink"));
+        this.batchStore = store;
     }
 
     public PolicyStore(StoreHandle<PolicyRules> handle, DataKey key, PolicyDiagnostics diagnostics) {
         this.handle = Objects.requireNonNull(handle, "handle");
         this.key = Objects.requireNonNull(key, "key");
         this.diagnostics = Objects.requireNonNull(diagnostics, "diagnostics");
+        this.batchStore = null;
     }
 
     public synchronized PolicyStore load(long tick) {
@@ -59,8 +66,13 @@ public final class PolicyStore {
                 lastCode = "";
                 return this;
             }
-            rules = loaded.orElseGet(PolicyRules::empty);
-            checksum = null; // Only a following save() return exposes the current checksum.
+            if (loaded.isPresent()) {
+                rules = loaded.get();
+                checksum = checksumOf(rules);
+            } else {
+                rules = PolicyRules.empty();
+                checksum = null;
+            }
             state = State.READY;
             lastCode = "";
         } catch (DataStoreException failure) {
@@ -75,6 +87,18 @@ public final class PolicyStore {
             diagnostics.code(lastCode, PolicyCodes.READ_ONLY_MESSAGE_KEY, key.kind(), null, key.dimension());
         }
         return this;
+    }
+
+    /**
+     * P018-proven public P009 derivation: StoreHandle.load returns only the decoded value, so
+     * recompute the envelope checksum from the canonical exact payload with fixed metadata.
+     */
+    private String checksumOf(PolicyRules value) {
+        PolicyCodec codec = new PolicyCodec();
+        String kind = key.kind();
+        String scopeText = ScopeKey.of(key.scope()).value();
+        byte[] encoded = EnvelopeCodec.encode(codec, kind, scopeText, value, "1970-01-01T00:00:00Z");
+        return EnvelopeCodec.decode(encoded, codec, kind, scopeText).checksum();
     }
 
     private void quarantine(String underlying) {
@@ -126,6 +150,19 @@ public final class PolicyStore {
 
     public synchronized String lastCode() {
         return lastCode;
+    }
+
+    DataStore dataStore() {
+        return batchStore;
+    }
+
+    /** Called only after P009 StoreBatch.commit succeeded for this exact candidate. */
+    synchronized boolean adoptBatchSaved(PolicyRules candidate) {
+        if (state != State.READY || candidate == null) return false;
+        rules = candidate;
+        checksum = checksumOf(candidate);
+        lastCode = "";
+        return true;
     }
 
     public DataKey key() {
