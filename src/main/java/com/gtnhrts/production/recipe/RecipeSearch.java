@@ -2205,7 +2205,7 @@ final class RecipeSearch {
         return buildDiagnosticTree(target, neededCount, orderCount, limit);
     }
 
-    private RecipeTreeNode buildDiagnosticTree(ItemKey target, int neededCount, int orderCount, long timeLimitMs) {
+    RecipeTreeNode buildDiagnosticTree(ItemKey target, int neededCount, int orderCount, long timeLimitMs) {
         diagTimeLimitMs = timeLimitMs;
         ensureLocalIntrinsicWaves(target);
         materialReachability = recipeSource.computeMaterialReachability(initialStock, stations);
@@ -2328,8 +2328,15 @@ final class RecipeSearch {
             }
             return shortage(target, needed, 0, catalyst);
         }
-        if (diagNodes > DiagnosticBudgetPolicy.MAX_DIAGNOSTIC_NODES || remainingDiagnosticMillis() <= 0) {
+        if (diagNodes > DiagnosticBudgetPolicy.MAX_DIAGNOSTIC_NODES) {
             return RecipeTreeNode.unverifiedLeaf(target, needed, 0, catalyst);
+        }
+        if (remainingDiagnosticMillis() <= 0) {
+            // 前面的复杂工具分支可能耗尽预览时间。只核对现有矿石的一步熔炼，
+            // 不继续搜索加工链；照常分配库存并检查熔炉，不能把预览当成可执行计划。
+            RecipeStep smelt = catalyst ? null : stockedOreSmelt(target, needed, matching, visiting, inventory.available);
+            if (smelt == null) return RecipeTreeNode.unverifiedLeaf(target, needed, 0, catalyst);
+            matching = List.of(smelt);
         }
         List<CandidateOption> options = diagnosticOptions(target, needed, visiting, inventory.available, matching, pinned);
         if (options.isEmpty()) {
@@ -2345,6 +2352,31 @@ final class RecipeSearch {
 
         return routes.chooseRecipe(options, selected -> expandDiagnostic(target, needed, visiting, catalyst,
                 inventory, routes, selected, pinned != null, reuseLimit));
+    }
+
+    private RecipeStep stockedOreSmelt(ItemKey target, int needed, List<RecipeStep> matching,
+                                       Set<ItemKey> visiting, Map<ItemKey, Integer> available) {
+        if (!RecipeDirection.isIngot(target) || available.isEmpty()) return null;
+        RecipeStep best = null;
+        int covered = 0;
+        for (RecipeStep step : matching) {
+            if (!directOreSmelt(step)) continue;
+            checkCancelled();
+            var input = step.inputs.get(0);
+            int have = countAvailableSpecInMap(available, input, visiting, Integer.MAX_VALUE);
+            int amount = (int) Math.min(needed, (long) (have / input.count) * step.primaryOutputCount);
+            if (amount > covered) {
+                best = step;
+                covered = amount;
+                if (covered == needed) break;
+            }
+        }
+        return best;
+    }
+
+    private static boolean directOreSmelt(RecipeStep step) {
+        return step.kind == RecipeStep.Kind.SMELTING && step.inputs.size() == 1
+                && step.outputChance == 10000 && RawMaterials.onlyOreInputs(step);
     }
 
     private RecipeTreeNode expandDiagnostic(ItemKey target, int needed, Set<ItemKey> visiting, boolean catalyst,
@@ -2691,8 +2723,12 @@ final class RecipeSearch {
         }
         if (!PinnedRecipeSpec.hasExplicitRecipeConstraint(pinned))
             preferStockedProcessFluid(options, needed, pool, ancestors);
+        boolean stockedOre = pinned == null && RecipeDirection.isIngot(target)
+                && options.stream().anyMatch(o -> o.stockReadiness > 0 && directOreSmelt(o.recipe));
         Comparator<CandidateOption> availability = Comparator
                 .comparingInt((CandidateOption option) -> PinnedRecipeSpec.matchRank(option.recipe, pinned))
+                // 背包里有可直接熔炼的粗矿时，缺熔炉也先说明缺哪台机器，别先倒推铁粒和矿莓。
+                .thenComparing(option -> stockedOre && !option.readyFromStock && isReversePacking(option.recipe))
                 .thenComparing(option -> option.usesSingleUse)
                 .thenComparing(option -> option.unstockedRemelt)
                 .thenComparingInt(option -> !hasLocalSource && materialReachability != null && option.untracedInput ? 1 : 0)

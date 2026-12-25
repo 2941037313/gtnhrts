@@ -282,6 +282,74 @@ class RawMaterialTracingTest {
     private static final ItemKey MARS = new ItemKey("gregtech:gt.blockores", 12345, "火星铁矿石",
             Set.of("oreIron", "oreMarsIron"));
 
+    private RecipeTreeNode coldPreview(Map<ItemKey, Integer> stock, Map<String, String> pins) {
+        var search = new RecipeSearch(stock, stations, source, pins, null, null, () -> false);
+        return search.buildDiagnosticTree(PART, 1, 1, 0L);
+    }
+
+    @Test
+    void coldPreviewKeepsStockedSmeltingEvenWhenAnEarlierBranchUsedTheTimeBudget() {
+        craft("steam-macerator", PART, 1, consumed(WATER, 1), consumed(INGOT, 6), consumed(INGOT, 2));
+        for (int i = 0; i < 300; i++) smelt(gt(i + 200, "rawOreIron"));
+        smelt(RAW);
+        var tree = coldPreview(Map.of(RAW, 7), Map.of());
+        var six = tree.children.stream().filter(n -> INGOT.equals(n.item) && n.requiredCount == 6).findFirst().orElseThrow();
+        assertNotNull(six.recipe);
+        assertEquals(RecipeStep.Kind.SMELTING, six.recipe.kind);
+        assertEquals(RAW, six.children.get(0).item);
+        assertEquals(6, six.children.get(0).fromStockCount);
+        assertFalse(six.missing);
+        var two = tree.children.stream().filter(n -> INGOT.equals(n.item) && n.requiredCount == 2).findFirst().orElseThrow();
+        assertEquals(1, two.children.get(0).fromStockCount);
+        assertTrue(two.missing);
+        assertEquals(1, ProductionPlanner.collectLeafMissingRequirements(tree).stream()
+                .filter(missing -> RAW.equals(missing.item)).findFirst().orElseThrow().missingCount);
+    }
+
+    @Test
+    void coldPreviewDoesNotInventOreSmeltingOrOverrideTheChosenRecipe() {
+        craft("steam-macerator", PART, 1, consumed(INGOT, 6));
+        smelt(ORE);
+        assertNull(coldPreview(Map.of(RAW, 6), Map.of()).children.get(0).recipe);
+        String pin = PinnedRecipeSpec.encodeIndexedChoice(recipes.get(INGOT).get(0));
+        smelt(RAW);
+        var pinned = coldPreview(Map.of(RAW, 6), Map.of(INGOT.canonicalKey(), pin)).children.get(0);
+        assertTrue(pinned.missing);
+        assertTrue(pinned.recipe == null || pinned.recipe.inputs.get(0).accepts(ORE));
+        var partial = coldPreview(Map.of(INGOT, 2, RAW, 4), Map.of()).children.get(0);
+        assertEquals(2, partial.fromStockCount);
+        assertEquals(4, partial.batches);
+    }
+
+    @Test
+    void stockedOreWithoutAFurnaceShowsTheMissingStationAndNotAnUnverifiedIngot() {
+        craft("steam-macerator", PART, 1, consumed(INGOT, 6));
+        smelt(RAW);
+        stations.clear();
+        var child = coldPreview(Map.of(RAW, 6), Map.of()).children.get(0);
+        assertNotNull(child.recipe);
+        assertNull(child.station);
+        assertTrue(child.missing);
+        assertFalse(child.hasUnverifiedBranch);
+        assertEquals(6, child.children.get(0).fromStockCount);
+        assertTrue(ProductionPlanner.collectLeafMissingRequirements(child).stream().anyMatch(m -> m.stationMissing));
+        assertFalse(plan(1, Map.of(RAW, 6)).success);
+    }
+
+    @Test
+    void craftingRecoveryOfMachineCasingsIsNotAnIngotSourceButStorageBlocksStillAre() {
+        var casing = ItemKey.of("IC2:blockMachine");
+        var block = ItemKey.of("minecraft:iron_block");
+        craft("dismantle", INGOT, 8, consumed(casing, 1));
+        craft("unpack", INGOT, 9, consumed(block, 1));
+        smelt(RAW);
+        assertFalse(ironPlan(Map.of(casing, 1), "").success);
+        assertTrue(ironPlan(Map.of(block, 1), "").success);
+        assertTrue(ironPlan(Map.of(RAW, 4), "").success);
+        assertFalse(ProductionPlanner.diagnosticRecipeChoices(INGOT, source).stream()
+                .anyMatch(recipe -> recipe.recipeId.equals("dismantle")));
+    }
+
     private RecipeStep sharedFurnaceRecipe() {
         return add(new RecipeStep("furnace:" + MARS.canonicalKey() + "->" + INGOT.canonicalKey(),
                 RecipeStep.Kind.SMELTING, "vanilla:furnace", 0, -1, 200,

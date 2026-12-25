@@ -65,12 +65,16 @@ final class RecipeDirection {
         boolean circuit = isCircuit(step.primaryOutput) && step.inputs.stream()
                 .filter(input -> !input.nonConsumed && !input.isProgrammedCircuit && input.count > 0)
                 .limit(2).count() == 1;
-        if (!recovery && !destructive && !circuit) return step;
+        // IC2 的基础机器外壳可在工作台直接拆回铁锭，配方没有 RECYCLE 标记。
+        boolean unpackMachine = step.isCraftingRecipe() && isIngot(step.primaryOutput) && step.primaryOutputCount > 1;
+        if (!recovery && !destructive && !circuit && !unpackMachine) return step;
 
         Predicate<ItemKey> rejected = key -> {
             if (key == null || key.isFluid() || key.isSmelteryFluid()) return false;
             if (destructive && RecipeSelection.isProtectedReusableMoldShapeOrTool(key)) return true;
             if (circuit && isConfiguredDevice(key)) return true;
+            if (unpackMachine && ("IC2:blockMachine".equalsIgnoreCase(key.registryId)
+                    || "gregtech:gt.blockmachines".equalsIgnoreCase(key.registryId))) return true;
             return recovery && isManufacturedInput(key);
         };
         List<IngredientSpec> inputs = withoutRecoveryInputs(step.inputs, rejected);
