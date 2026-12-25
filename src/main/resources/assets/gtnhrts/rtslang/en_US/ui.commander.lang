@@ -1,0 +1,16 @@
+rts.ui.commander.title=Commander
+rts.ui.commander.home=Home
+rts.ui.commander.tasks=Tasks
+rts.ui.commander.recipe=Recipe
+rts.ui.commander.storage=Storage
+rts.ui.commander.build=Build
+rts.ui.commander.settings=Settings
+rts.ui.commander.nav.prev=Previous page
+rts.ui.commander.nav.next=Next page
+rts.ui.commander.nav.page=Page
+rts.ui.commander.command.placeholder=Type a command
+rts.ui.commander.command.rejected=Command rejected or unavailable
+rts.ui.commander.command.pending=Awaiting confirmation
+rts.ui.commander.confirm.title=Confirm action
+rts.ui.commander.confirm.ok=Confirm
+rts.ui.commander.confirm.cancel=Cancel
