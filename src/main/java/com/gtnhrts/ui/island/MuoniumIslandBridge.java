@@ -491,10 +491,10 @@ public final class MuoniumIslandBridge {
             String openKey = RtsKeyHandler.openRtsKeyLabel();
             return new String[] {
                     readyTitle,
-                    "[" + builderKey + "] 3D · [" + openKey + "] " + RtsI18n.zhEn("控制台", "Console")
+                    "[" + builderKey + "] 3D · [" + openKey + "] " + RtsI18n.zhEn("主面板", "Main panel")
             };
         } catch (Throwable ignored) {
-            return new String[] { readyTitle, RtsI18n.zhEn("[G] 3D · [B] 控制台", "[G] 3D · [B] Console") };
+            return new String[] { readyTitle, RtsI18n.zhEn("[G] 建造 · [B] 主面板", "[G] 3D · [B] Console") };
         }
     }
 
@@ -563,7 +563,7 @@ public final class MuoniumIslandBridge {
                 String openKey = RtsKeyHandler.openRtsKeyLabel();
                 return new RtsSummarySnapshot(
                         RtsI18n.zhEn("[RTS 队列] 待产 " + qCount + " 项", "[RTS Queue] " + qCount + " pending"),
-                        RtsI18n.zhEn("按 [" + openKey + "] 打开控制台启动", "Press [" + openKey + "] to start in Console"),
+                        RtsI18n.zhEn("按 [" + openKey + "] 打开主面板", "Press [" + openKey + "] to open the main panel"),
                         idle[0], idle[1], RtsSummarySnapshot.MODE_QUEUE, false, 0.0);
             }
             if (lastNotice != null && !lastNotice.isEmpty()

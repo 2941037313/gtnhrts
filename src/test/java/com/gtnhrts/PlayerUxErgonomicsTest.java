@@ -227,13 +227,13 @@ public class PlayerUxErgonomicsTest {
                 "Ctrl+Left-Click must craft 1 stack (64) immediately");
         assertEquals(16, RtsRecipeButtonHandler.ButtonPolicy.quickCraftCount(false, true, 16),
                 "Ctrl+Left-Click on 16-stack item crafts 1 stack (16)");
-        assertEquals("左键: 选数进配方树 | Shift+左键: 立即合成1个 | Ctrl+左键: 立即合成1组",
+        assertEquals("左键选数量 · Shift+左键合成一个 · Ctrl+左键合成一组",
                 RtsRecipeButtonHandler.ButtonPolicy.TOOLTIP_HINT_ZH);
 
         String zhLang = readUtf8("src/main/resources/assets/gtnhrts/lang/zh_CN.lang");
         assertTrue(zhLang.contains("gui.gtnhrts.nei_btn.add_desc=" + com.gtnhrts.compat.nei.RtsRecipeButtonHandler.ButtonPolicy.TOOLTIP_HINT_ZH));
 
-        // 3. 数量选择器：普通回车 -> OPEN_RECIPE_TREE（先进配方树），Shift+回车 -> START_IMMEDIATELY（立即合成），Ctrl+回车 -> QUEUE_ONLY（仅入队），以及滚轮调节（±1 / ±8 / ±64）
+        // 3. 数量选择器：普通回车 -> OPEN_RECIPE_TREE（查看合成树），Shift+回车 -> START_IMMEDIATELY（立即合成），Ctrl+回车 -> QUEUE_ONLY（加入队列），以及滚轮调节（±1 / ±10 / ±64）
         assertEquals(LiquidOverlays.QuantityMath.ConfirmAction.OPEN_RECIPE_TREE,
                 LiquidOverlays.QuantityMath.resolveEnterAction(false, false),
                 "Plain Enter/NumpadEnter must enter the Recipe Tree first so player can review/pick recipes");
@@ -250,8 +250,8 @@ public class PlayerUxErgonomicsTest {
 
         assertEquals(1, LiquidOverlays.QuantityMath.wheelStepDelta(120, false, false));
         assertEquals(-1, LiquidOverlays.QuantityMath.wheelStepDelta(-120, false, false));
-        assertEquals(8, LiquidOverlays.QuantityMath.wheelStepDelta(120, true, false));
-        assertEquals(-8, LiquidOverlays.QuantityMath.wheelStepDelta(-120, true, false));
+        assertEquals(10, LiquidOverlays.QuantityMath.wheelStepDelta(120, true, false));
+        assertEquals(-10, LiquidOverlays.QuantityMath.wheelStepDelta(-120, true, false));
         assertEquals(64, LiquidOverlays.QuantityMath.wheelStepDelta(120, false, true));
         assertEquals(-64, LiquidOverlays.QuantityMath.wheelStepDelta(-120, false, true));
 
@@ -264,11 +264,11 @@ public class PlayerUxErgonomicsTest {
 
         overlays.scroll(120, false, false);  // +1 -> 2
         assertEquals("2", overlays.getQuantityInputValue());
-        overlays.scroll(120, true, false);   // Shift+滚轮上滚 +8 -> 10
-        assertEquals("10", overlays.getQuantityInputValue());
-        overlays.scroll(120, false, true);   // Ctrl+滚轮上滚 +64 -> 74
-        assertEquals("74", overlays.getQuantityInputValue());
-        overlays.scroll(-120, true, false);  // Shift+滚轮下滚 -8 -> 66
+        overlays.scroll(120, true, false);   // Shift+滚轮上滚 +10 -> 12
+        assertEquals("12", overlays.getQuantityInputValue());
+        overlays.scroll(120, false, true);   // Ctrl+滚轮上滚 +64 -> 76
+        assertEquals("76", overlays.getQuantityInputValue());
+        overlays.scroll(-120, true, false);  // Shift+滚轮下滚 -10 -> 66
         assertEquals("66", overlays.getQuantityInputValue());
         overlays.scroll(-120, false, true);  // Ctrl+滚轮下滚 -64 -> 2
         assertEquals("2", overlays.getQuantityInputValue());
@@ -295,7 +295,7 @@ public class PlayerUxErgonomicsTest {
         assertTrue(manual.hasRoutePin(rodKey));
         assertEquals("gt.recipe.extruder", ProductionQueue.get().getEffectivePinnedRecipes(manual).get(rodKey.canonicalKey()));
         assertFalse(ProductionQueue.get().manualPins().containsKey(rodKey.canonicalKey()));
-        assertTrue(toastCapture[0].contains("配方树") || toastCapture[0].contains("Recipe Tree"),
+        assertTrue(toastCapture[0].contains("合成树") || toastCapture[0].contains("Recipe Tree"),
                 "Plain Enter toast must indicate opening Recipe Tree, got: " + toastCapture[0]);
         ProductionQueue.get().clear();
         ProductionQueue.get().clearPinnedRecipes();

@@ -2,6 +2,14 @@
 
 第一次读代码，可以从 [ProductionPlanner.planWithPreview](src/main/java/com/gtnhrts/production/recipe/ProductionPlanner.java) 和 [ProductionJob.tick](src/main/java/com/gtnhrts/production/execution/ProductionJob.java) 开始。前者生成生产计划，后者每个游戏刻推进正在执行的任务。计划与界面之间通过 [ProductionPlan](src/main/java/com/gtnhrts/production/recipe/ProductionPlan.java) 和 [RecipeTreeNode](src/main/java/com/gtnhrts/production/recipe/RecipeTreeNode.java) 传递结果。
 
+## 界面和测试
+
+[LiquidCommanderScreen](src/main/java/com/gtnhrts/ui/screen/LiquidCommanderScreen.java) 保留现有的游戏容器、背包点击和 NEI 事件入口。[CommanderWindow](src/main/java/com/gtnhrts/ui/screen/CommanderWindow.java) 在该容器内挂载客户端 ModularUI2 面板。库存和配方里的物品、流体是展示控件，点击时调用原有操作。不要给这些预览添加服务端槽位。输入法、合成树画布和专用工具通过同一个面板接入。世界框选仍由 WorldBinding 和建造视口负责。
+
+[主题索引](src/main/resources/assets/gtnhrts/themes.json) 注册深浅两套主题。修改 JSON 后用 [CommanderWidgetTest](src/minecraftTest/java/com/gtnhrts/ui/screen/CommanderWidgetTest.java) 检查 ModularUI2 加载结果、九列库存、列表边界和弹窗命中。测试配置里的 LWJGL、动画接口和集合库只用于在没有 Forge 启动器的测试进程里加载控件。
+
+开发客户端支持专用的 **ui_e2e** 检查。在独立的开发客户端工作目录写入名为 **gtnhrts-e2e.trigger** 的文本文件，内容为 **ui_e2e**。检查会新建临时测试世界，打开主面板、工具和弹窗，并验证搜索、任务数量、取消操作和书签。NEI 使用内存中的独立面板。执行结束后客户端退出，结果写入同目录的 **e2e_report.txt**。这项检查需要真实的图形环境，不会生成界面效果图。
+
 ## 跟一笔订单
 
 假设合成一件工具需要 5 个锭，手头有 5 份矿石和两台相邻的同级熔炉，每批烧制耗时 200 tick。这个例子只讨论工序和数量，燃料由执行时的补料逻辑处理。
@@ -53,7 +61,7 @@
 
 补料验证只开放诊断树选中的工序。[RefillRoutes](src/main/java/com/gtnhrts/production/recipe/RefillRoutes.java) 在当前配方索引中最多记住 16 个目标的配方选择。同一物品分批使用不同工序时，按所需数量优先试各批原来的配方。再次规划会复查目标数量、玩家钉选、机器属性、配方内容及补料数量，再按真实库存试算。验证失败就回到正常搜索。
 
-树上“待采集”显示还要取得的数量，流体按 mB 计。标成“缺中间件”的材料缺少可继续追溯的正向配方，仍可自行补入。遇到缺机器、循环或查找超时，分别查看机器要求和“待核实”提示。测试配方的倍率仅用于验证数量计算，详见 [RawMaterialTracingTest](src/test/java/com/gtnhrts/production/recipe/RawMaterialTracingTest.java)。
+树上“待采集”显示还要取得的数量，界面以 L 显示流体数量，每 1000 L 为一桶。标成“缺少中间产物”的材料缺少可继续追溯的正向配方，仍可自行补入。遇到缺机器、循环或查找超时，分别查看机器要求和“待核实”提示。测试配方的倍率仅用于验证数量计算，详见 [RawMaterialTracingTest](src/test/java/com/gtnhrts/production/recipe/RawMaterialTracingTest.java)。
 
 ### 流体供给与副产物
 

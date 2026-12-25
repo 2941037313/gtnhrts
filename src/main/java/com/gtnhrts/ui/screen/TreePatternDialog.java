@@ -8,11 +8,12 @@ import com.gtnhrts.production.recipe.ItemKey;
 import com.gtnhrts.production.recipe.PinnedRecipeSpec;
 import com.gtnhrts.production.recipe.ProductionPlan;
 import com.gtnhrts.production.recipe.ProductionQueue;
-import com.gtnhrts.production.recipe.RecipeStep;
 import com.gtnhrts.production.recipe.RecipeTreeNode;
 import com.gtnhrts.ui.glass.LiquidGlassRenderer;
 import com.gtnhrts.ui.glass.RtsIcons;
-import com.gtnhrts.ui.glass.RtsTrueTypeFont;
+import com.cleanroommc.modularui.api.widget.IWidget;
+import com.cleanroommc.modularui.widgets.layout.Flow;
+import com.gtnhrts.ui.glass.RtsIcons.Icon;
 import com.gtnhrts.ui.theme.RtsTheme;
 import net.minecraft.client.Minecraft;
 import net.minecraft.item.ItemStack;
@@ -26,15 +27,9 @@ import java.util.function.Consumer;
 import java.util.function.Function;
 
 import static com.gtnhrts.client.RtsI18n.zhEn;
+import static com.gtnhrts.ui.screen.CommanderWidgets.*;
 
-/**
- * 配方树「生成样板」确认与逐项微调模态窗：
- * <ul>
- *   <li>最终成品（根节点）默认勾选「样板」；</li>
- *   <li>本单手选或已收藏的子配方默认保持「收藏」，支持逐行点亮 [❏] 升级为样板或点灭跳过；</li>
- *   <li>未修改的自动规划子配方默认折叠且全部不选，避免把临时兜底的冗余配方锁死进全局。</li>
- * </ul>
- */
+/** Save selected recipes without adding a task or changing stock. */
 final class TreePatternDialog {
     enum SaveTarget { FAVORITE, PATTERN, SKIP }
 
@@ -68,6 +63,11 @@ final class TreePatternDialog {
     private final List<Row> primaryRows = new ArrayList<>();
     private final List<Row> autoRows = new ArrayList<>();
     private boolean showAutoRows;
+    private final CommanderWindow window = new CommanderWindow();
+    private CommanderBounds bounds;
+    private record View(boolean expanded, int patterns, int favorites, int replaced, boolean automatic) {}
+    private long pinsRevision;
+    private int replacements;
 
     TreePatternDialog(LiquidWidgets ui, Consumer<String> toast, Function<ItemKey, ItemStack> icons) {
         this.ui = ui;
@@ -79,6 +79,8 @@ final class TreePatternDialog {
 
     void close() {
         open = false;
+        bounds = null;
+        window.invalidate();
         entry = null;
         onSaved = null;
         primaryRows.clear();
@@ -94,7 +96,7 @@ final class TreePatternDialog {
         Map<String, Row> collected = new LinkedHashMap<>();
         collectTree(plan.rootTree, true, order, queue, effectivePins, collected);
         if (collected.isEmpty()) {
-            toast.accept(zhEn("当前配方树没有可保存的工序", "No craftable recipes to save in this tree"));
+            toast.accept(zhEn("没有可以保存的配方", "No craftable recipes to save in this tree"));
             return;
         }
         for (Row row : collected.values()) {
@@ -102,6 +104,7 @@ final class TreePatternDialog {
             else primaryRows.add(row);
         }
         this.entry = order;
+        this.pinsRevision = queue.manualPinsRevision();
         this.onSaved = onSaved;
         this.open = true;
         this.showAutoRows = false;
@@ -128,13 +131,13 @@ final class TreePatternDialog {
                 String badge;
                 if (isRoot) {
                     initial = SaveTarget.PATTERN;
-                    badge = hasPattern ? zhEn("成品 · 原样板", "Output · Pattern") : zhEn("成品", "Output");
+                    badge = hasPattern ? zhEn("成品 · 已保存的样板", "Output · Pattern") : zhEn("成品", "Output");
                 } else if (hasPattern) {
                     initial = SaveTarget.PATTERN;
-                    badge = zhEn("原样板", "Pattern");
+                    badge = zhEn("已保存的样板", "Pattern");
                 } else if (hasRoutePin) {
                     initial = SaveTarget.FAVORITE;
-                    badge = zhEn("本单手选", "Chosen");
+                    badge = zhEn("手动选择", "Chosen");
                 } else if (hasFavorite) {
                     initial = SaveTarget.FAVORITE;
                     badge = zhEn("已收藏", "Favorite");
@@ -176,29 +179,43 @@ final class TreePatternDialog {
     private void confirm() {
         if (!open || entry == null) return;
         ProductionQueue queue = ProductionQueue.get();
+        if (queue.manualPinsRevision() != pinsRevision || queue.findByEntryId(entry.entryId) != entry
+                && queue.getLastDiagnosticEntry() != entry) {
+            toast.accept(zhEn("任务或配方有变化，请重新选择", "Task or recipes changed. Select again."));
+            close();
+            return;
+        }
         Map<ItemKey, String> patterns = new LinkedHashMap<>();
         Map<ItemKey, String> favorites = new LinkedHashMap<>();
         List<Row> all = new ArrayList<>(primaryRows.size() + autoRows.size());
         all.addAll(primaryRows);
-        if (showAutoRows) all.addAll(autoRows);
+        all.addAll(autoRows);
 
         for (Row row : all) {
             if (row.target == SaveTarget.PATTERN) {
                 patterns.put(row.item, row.pin);
             } else if (row.target == SaveTarget.FAVORITE) {
-                // 如果某物品原本是样板但用户显式切回收藏，则移除原样板，让收藏生效。
-                String existingPattern = queue.patternFor(row.item);
-                if (existingPattern != null) queue.removePattern(row.item.canonicalKey(), existingPattern);
                 favorites.put(row.item, row.pin);
             }
         }
         if (patterns.isEmpty() && favorites.isEmpty()) {
-            toast.accept(zhEn("未选择需要保存的条目", "Nothing selected to save"));
-            close();
+            toast.accept(zhEn("请先选择要保存的配方", "Choose a recipe to save"));
             return;
         }
-        if (!patterns.isEmpty()) queue.savePatterns(patterns);
+        if (!patterns.isEmpty() && !queue.savePatterns(patterns)) {
+            toast.accept(zhEn("保存样板失败，请检查存档", "Could not save patterns. Check the world save."));
+            return;
+        }
         if (!favorites.isEmpty()) {
+            for (var item : favorites.keySet()) {
+                String previous = queue.patternFor(item);
+                if (previous != null && !queue.removePattern(item.canonicalKey(), previous)) {
+                    toast.accept(zhEn("无法将样板改为收藏，请重新检查", "Could not convert a pattern to a favorite."));
+                    close();
+                    CraftingUiApi.get().requestQueuePreview();
+                    return;
+                }
+            }
             queue.saveFavorites(favorites);
             for (Map.Entry<ItemKey, String> fav : favorites.entrySet()) {
                 NeiFavoriteRecipes.syncFavoriteToNei(fav.getKey(), fav.getValue());
@@ -220,133 +237,128 @@ final class TreePatternDialog {
                 + favorites.size() + zhEn(" 个收藏", " favorites"));
     }
 
-    void render(Minecraft mc, int vw, int vh, int mx, int my) {
-        if (!open) return;
-        ui.beginModalLayer();
-        RtsTheme.Palette pal = RtsTheme.resolvedPalette();
-        RtsTrueTypeFont fTitle = RtsTrueTypeFont.bold(15f);
-        RtsTrueTypeFont fBold = RtsTrueTypeFont.bold(12f);
-        RtsTrueTypeFont fReg = RtsTrueTypeFont.regular(11.5f);
-        RtsTrueTypeFont fSub = RtsTrueTypeFont.regular(10.5f);
-
-        LiquidGlassRenderer.drawRoundedRect(0, 0, vw, vh, 0, RtsTheme.withAlpha(0xFF000000, pal.dark ? 0.56f : 0.34f));
-        int mw = Math.min(540, vw - 40);
-        int mh = Math.min(440, vh - 40);
-        int mx0 = (vw - mw) / 2;
-        int my0 = (vh - mh) / 2;
-        // 点击遮罩关闭弹窗
-        ui.addHit(0, 0, vw, vh, this::close);
-        ui.addHit(mx0, my0, mw, mh, () -> {});
-
-        int surf = pal.trmSurface();
-        LiquidGlassRenderer.drawSdfPanel(mx0, my0, mw, mh, 14.0, surf, surf, pal.trmHairline(), 1.0f,
-                pal.dark ? 0.65f : 0.25f, 30.0f, 10.0f, 0f, -1f);
-
-        int px = mx0 + 16, pw = mw - 32;
-        fTitle.draw(zhEn("保存配方树方案", "Save Recipe Tree"), px, my0 + 14, pal.ink);
-        ui.icon(mx0 + mw - 40, my0 + 10, 28, RtsIcons.Icon.CLOSE, "text", zhEn("关闭", "Close"), mx, my, this::close);
-
-        int barY = my0 + 46;
-        fSub.draw(zhEn("成品默认存样板进终端，子配方默认存收藏（联动 NEI）",
-                "Output defaults to Pattern; sub-recipes default to Favorite (synced to NEI)"), px, barY + 6, pal.muted);
-        int btnW = 92;
-        ui.drawIconTextButton(px + pw - btnW * 2 - 6, barY, btnW, 24, RtsIcons.Icon.HEART,
-                zhEn("子配方全收藏", "Subs ♥"), "ghost", mx, my, () -> setAllSubTarget(SaveTarget.FAVORITE), null);
-        ui.drawIconTextButton(px + pw - btnW, barY, btnW, 24, RtsIcons.Icon.COPY,
-                zhEn("子配方全样板", "Subs ❏"), "ghost", mx, my, () -> setAllSubTarget(SaveTarget.PATTERN), null);
-
-        List<Object> displayList = new ArrayList<>(primaryRows);
-        if (!autoRows.isEmpty()) {
-            displayList.add("AUTO_HEADER");
-            if (showAutoRows) displayList.addAll(autoRows);
-        }
-
-        int listTop = barY + 32;
-        int footerH = 74;
-        int listH = Math.max(80, mh - (listTop - my0) - footerH);
-        int rowH = 38;
-        int visible = Math.max(1, listH / rowH);
-        int offset = ui.registerScrollRegion("tree_pattern_rows", px, listTop, pw, visible * rowH, displayList.size(), visible);
-        int rw = displayList.size() > visible ? pw - 10 : pw;
-
-        int favCol = RecipeTreeCanvas.favoriteTint(pal);
-        for (int i = offset; i < Math.min(displayList.size(), offset + visible); i++) {
-            int ry = listTop + (i - offset) * rowH;
-            Object itemObj = displayList.get(i);
-            if ("AUTO_HEADER".equals(itemObj)) {
-                boolean hov = mx >= px && mx < px + rw && my >= ry && my < ry + rowH - 4;
-                ui.drawRow(px, ry, rw, rowH - 4, false, hov);
-                String lbl = (showAutoRows ? "▾ " : "▸ ")
-                        + zhEn("未修改的自动规划子配方（" + autoRows.size() + " 项，默认不锁定防冗余）",
-                        "Unmodified auto-planned recipes (" + autoRows.size() + ", skipped by default)");
-                fSub.draw(fSub.trim(lbl, rw - 16), px + 8, ry + 11, pal.muted);
-                ui.addHit(px, ry, rw, rowH - 4, () -> showAutoRows = !showAutoRows);
-                continue;
-            }
-            Row row = (Row) itemObj;
-            boolean hov = mx >= px && mx < px + rw && my >= ry && my < ry + rowH - 4;
-            ui.drawRow(px, ry, rw, rowH - 4, row.root, hov);
-            ItemStack icon = icons.apply(row.item);
-            if (icon != null) LiquidWidgets.drawItemStack(mc, mc.fontRenderer, icon, px + 6, ry + 5);
-            int patBtnX = px + rw - 32;
-            int favBtnX = patBtnX - 32;
-            int textMax = Math.max(40, favBtnX - (px + 34) - 8);
-            fBold.draw(fBold.trim(row.item.displayName, textMax), px + 34, ry + 4, pal.ink);
-            fSub.draw(fSub.trim(row.originBadge + " · " + row.machineLabel, textMax), px + 34, ry + 19, pal.muted);
-
-            boolean isFav = row.target == SaveTarget.FAVORITE;
-            boolean isPat = row.target == SaveTarget.PATTERN;
-            drawToggleIcon(favBtnX, ry + 4, 26, RtsIcons.Icon.HEART, isFav, favCol,
-                    zhEn("设为收藏（不进终端，联动 NEI）", "Save as Favorite (sync NEI)"), mx, my,
-                    () -> row.target = isFav ? SaveTarget.SKIP : SaveTarget.FAVORITE);
-            drawToggleIcon(patBtnX, ry + 4, 26, RtsIcons.Icon.COPY, isPat, pal.trmOk(),
-                    zhEn("设为样板（进入终端下单列表）", "Save as Pattern (appears in Terminal)"), mx, my,
-                    () -> row.target = isPat ? SaveTarget.SKIP : SaveTarget.PATTERN);
-        }
-        ui.drawThinScrollBar(px + pw - 5, listTop, visible * rowH, offset, visible, displayList.size());
-
-        int footY = my0 + mh - footerH + 6;
-        LiquidGlassRenderer.drawRoundedRect(px, footY - 4, pw, 1.0, 0.5, pal.trmHairline());
-        fReg.draw(zhEn("启动手选配方树时自动将成品存为样板", "Auto-save output as pattern on manual tree start"),
-                px, footY + 4, pal.muted);
-        ui.drawSwitch("tree_autosave_start", px + pw - 40, footY + 1, RtsConfig.autoSaveManualTreePatternOnStart, () -> {
-            RtsConfig.autoSaveManualTreePatternOnStart = !RtsConfig.autoSaveManualTreePatternOnStart;
-            RtsConfig.save();
-        });
-
-        int patCount = 0, favCount = 0;
-        for (Row r : primaryRows) {
-            if (r.target == SaveTarget.PATTERN) patCount++;
-            else if (r.target == SaveTarget.FAVORITE) favCount++;
-        }
-        if (showAutoRows) {
-            for (Row r : autoRows) {
-                if (r.target == SaveTarget.PATTERN) patCount++;
-                else if (r.target == SaveTarget.FAVORITE) favCount++;
-            }
-        }
-        int btnY = my0 + mh - 40;
-        int confirmW = 196;
-        ui.drawIconTextButton(px + pw - confirmW - 86, btnY, 78, 30, null, zhEn("取消", "Cancel"),
-                "ghost", mx, my, this::close, null);
-        String saveLabel = zhEn("确认保存（" + patCount + " 样板 · " + favCount + " 收藏）",
-                "Save (" + patCount + " pat · " + favCount + " fav)");
-        ui.drawIconTextButton(px + pw - confirmW, btnY, confirmW, 30, RtsIcons.Icon.SAVE, saveLabel,
-                (patCount + favCount) > 0 ? "primary" : "ghost", mx, my, this::confirm, null);
+    void dispose() {
+        close();
+        window.release();
     }
 
-    private void drawToggleIcon(int x, int y, int size, RtsIcons.Icon icon, boolean active, int activeColor,
-                                String tip, int mx, int my, Runnable click) {
-        RtsTheme.Palette pal = RtsTheme.resolvedPalette();
-        boolean hov = mx >= x && mx < x + size && my >= y && my < y + size;
-        if (active) {
-            LiquidGlassRenderer.drawRoundedRect(x, y, size, size, 6.0, RtsTheme.withAlpha(activeColor, 0.24f));
-            LiquidGlassRenderer.drawRoundedOutline(x, y, size, size, 6.0, 1.0f, activeColor);
-        } else if (hov) {
-            LiquidGlassRenderer.drawRoundedRect(x, y, size, size, 6.0, pal.trmInkHover());
+    void tick() { if (open) window.tick(); }
+    void drag(int x, int y, int button, long time) { window.drag(x, y, button, time); }
+    void scroll(int x, int y, int wheel) { window.wheel(x, y, wheel); }
+    boolean release(int x, int y, int button) { return window.up(x, y, button); }
+    void click(int x, int y, int button) {
+        if (!window.press(x, y, button) && button == 0) close();
+    }
+
+    int[] avoidRect(int width, int height) {
+        return bounds == null ? null : bounds.toMcGui(width, height);
+    }
+
+    void render(Minecraft mc, int vw, int vh, int mx, int my) {
+        if (!open) { window.release(); return; }
+        ui.beginModalLayer();
+        int w = Math.min(565, vw - 24), h = Math.min(455, vh - 24);
+        bounds = new CommanderBounds((vw - w) / 2, (vh - h) / 2, w, h);
+        LiquidGlassRenderer.drawRoundedRect(0, 0, vw, vh, 0, RtsTheme.withAlpha(0xFF0A0E14, 0.4f));
+        int patterns = 0, favorites = 0;
+        replacements = 0;
+        for (var rows : List.of(primaryRows, autoRows)) {
+            for (var row : rows) {
+                if (row.target == SaveTarget.PATTERN) patterns++;
+                else if (row.target == SaveTarget.FAVORITE) {
+                    favorites++;
+                    if (ProductionQueue.get().patternFor(row.item) != null) replacements++;
+                }
+            }
         }
-        RtsIcons.draw(icon, x + size * 0.5, y + size * 0.5, 13.5, active ? activeColor : (hov ? pal.ink : pal.muted));
-        if (hov) ui.deferTooltip(tip, "", mx, my);
-        ui.addHit(x, y, size, size, click);
+        var state = new View(showAutoRows, patterns, favorites, replacements, RtsConfig.autoSaveManualTreePatternOnStart);
+        window.render(mc.currentScreen, ui, bounds, state, mx, my, 0, k -> build(k, state));
+    }
+
+    private void build(CommanderWidgets k, View state) {
+        var p = k.colors;
+        var top = k.header.inset(k.pad,0);
+        k.title(top.before(36), zhEn("保存配方", "Save recipes"));
+        k.icon(top.right(30), Icon.CLOSE, zhEn("关闭", "Close"), this::close);
+        var body = k.body;
+        if (primaryRows.size() > 1 || showAutoRows && !autoRows.isEmpty()) {
+            var tools = body.top(30);
+            k.button(tools.cell(0, 2, 5), zhEn("收藏材料配方", "Favorite inputs"), Icon.HEART,
+                    Style.TEXT, zhEn("收藏列表中的材料配方，并同步到 NEI", "Favorite visible input recipes and sync to NEI"),
+                    () -> setAllSubTarget(SaveTarget.FAVORITE));
+            k.button(tools.cell(1, 2, 5), zhEn("材料存为样板", "Save input patterns"), Icon.COPY, Style.TEXT,
+                    zhEn("把列表中的材料配方存为样板", "Save visible input recipes as patterns"),
+                    () -> setAllSubTarget(SaveTarget.PATTERN));
+            body = body.below(33);
+        }
+        var actions = body.bottom(34);
+        var option = body.above(38).bottom(30);
+        var list = body.above(72);
+        if (replacements > 0) {
+            k.paint(list.bottom(25), (w,h,over) -> text(zhEn("将把 " + replacements + " 个样板改为收藏",
+                    replacements + " patterns will become favorites"), 0,0,w,h,12,p.trmWarn()));
+            list = list.above(26);
+        }
+        var rows = new ArrayList<>(primaryRows);
+        if (!autoRows.isEmpty()) {
+            rows.add(null);
+            if (showAutoRows) rows.addAll(autoRows);
+        }
+        int width = list.w() - 9;
+        k.list("tree_pattern_rows", list, rows.size(), index -> {
+            var row = rows.get(index);
+            if (row != null) return option(k, row, width);
+            return k.action(width, 36, (w,h,over) -> {
+                String label = (showAutoRows ? zhEn("收起", "Hide") : zhEn("展开", "Show"))
+                        + zhEn("自动选择的配方", " automatic recipes") + " (" + autoRows.size() + ")";
+                center(label, 0,0,w,h,12,p.accent);
+            }, mouse -> { if (mouse == 0) showAutoRows = !showAutoRows; });
+        });
+        k.hit(option, (w,h,over) -> {
+            if (over) rect(0,0,w,h,4,p.hover);
+            rect(4,h / 2 - 8,16,16,3,state.automatic ? p.accent : p.border);
+            if (state.automatic) RtsIcons.draw(Icon.CHECK,12,h / 2d,12,p.onAccent());
+            text(zhEn("开始合成时，自动保存手动选择的成品配方", "Save manually chosen output recipes on start"),
+                    26,0,w - 30,h,12,p.ink);
+        }, button -> {
+            if (button != 0) return;
+            RtsConfig.autoSaveManualTreePatternOnStart = !state.automatic;
+            RtsConfig.save();
+        });
+        int count = state.patterns + state.favorites;
+        String label = zhEn("保存 " + count + " 项", "Save " + count);
+        String tip = zhEn("样板 " + state.patterns + " · 收藏 " + state.favorites,
+                state.patterns + " patterns · " + state.favorites + " favorites");
+        k.button(actions.cell(0,2,6), zhEn("取消", "Cancel"), Style.TEXT, this::close);
+        k.button(actions.cell(1,2,6), label, Icon.SAVE, Style.PRIMARY, tip, count > 0 ? this::confirm : null);
+    }
+
+    private IWidget option(CommanderWidgets k, Row row, int w) {
+        var p = k.colors;
+        int h = 42;
+        int choice = Math.min(68, Math.max(44, w / 6));
+        var flow = Flow.row().size(w,h);
+        var name = k.action(w - choice * 2,h,(width,height,over) -> {
+            strong(row.item.displayName,39,1,width - 41,21,13,p.ink);
+            String detail = row.originBadge + " · " + row.machineLabel;
+            text(detail,39,21,width - 41,18,11,p.muted);
+            if (over) k.tooltip(row.item.displayName + " · " + detail);
+        },null);
+        flow.child(name.child(display(row.item, icons.apply(row.item), 30).pos(3,6)));
+        for (var target : List.of(SaveTarget.FAVORITE, SaveTarget.PATTERN)) {
+            boolean favorite = target == SaveTarget.FAVORITE;
+            flow.child(k.action(choice,h,(width,height,over) -> {
+                boolean picked = row.target == target;
+                if (picked || over) rect(2,6,width - 4,height - 12,5,picked ? p.trmAccentSoft() : p.hover);
+                center(favorite ? zhEn("收藏", "Favorite") : zhEn("样板", "Pattern"),0,0,width,height,12,
+                        picked ? p.accent : p.muted);
+                if (over) k.tooltip(picked ? zhEn("取消选择", "Deselect") : favorite
+                        ? zhEn("加入收藏，并同步到 NEI", "Favorite and sync to NEI")
+                        : zhEn("存为样板，可在库存里合成", "Save a pattern for crafting from inventory"));
+            }, mouse -> {
+                if (mouse == 0) row.target = row.target == target ? SaveTarget.SKIP : target;
+            }));
+        }
+        return flow;
     }
 }

@@ -10,23 +10,21 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class CommanderLayoutTest {
     @Test
-    void navAndFooterStayOutsideTheWorkspaceAtBothDockSizes() {
-        int routes = LiquidCommanderScreen.Route.values().length;
-        for (int width : new int[]{640, 735, 736, 868, 1140, 1180}) {
-            for (int height : new int[]{480, 654, 720}) {
-                for (boolean collapsed : new boolean[]{true, false}) {
-                    int rail = CommanderLayout.railWidth(width, collapsed);
-                    CommanderLayout frame = new CommanderLayout(180, 10, width, height, rail);
-                    assertTrue(frame.pageWidth() >= 540);
-                    assertTrue(frame.pageHeight() >= 360);
-                    assertTrue(frame.pageX() > frame.x() + rail);
-                    assertTrue(frame.pageX() + frame.pageWidth() < frame.x() + width);
-                    assertTrue(frame.pageY() + frame.pageHeight() < frame.footerY());
-                    int step = CommanderLayout.navStep(height, routes);
-                    assertTrue(step >= 32);
-                    assertTrue(frame.y() + CommanderLayout.HEADER + 17 + routes * step <= frame.footerY());
-                    if (collapsed || width < 736) assertEquals(CommanderLayout.COMPACT_RAIL, rail);
-                }
+    void navigationHasFiveStableDestinationsAndDoesNotCoverTheContent() {
+        var pages = LiquidCommanderScreen.Route.PRIMARY;
+        assertEquals(java.util.List.of("HOME", "INVENTORY", "CRAFTING", "STORAGE", "TOOLS"),
+                pages.stream().map(Enum::name).toList());
+        for (int width : new int[]{320, 560, 640, 735, 736, 868, 1140, 1180}) {
+            for (int height : new int[]{240, 480, 654, 720}) {
+                var window = new CommanderBounds(0, 0, width, height);
+                var header = window.top(window.headerHeight()).inset(window.pad(), 0);
+                var content = window.below(window.headerHeight()).inset(window.pad());
+                assertTrue(header.bottom() <= content.y());
+                assertTrue(content.right() < width && content.bottom() < height);
+                var nav = header.before(5 * (Math.min(34, width / 14) + Math.max(1, window.pad() / 3)) + window.pad());
+                assertTrue(nav.w() / pages.size() >= 32);
+                for (int index = 1; index < pages.size(); index++)
+                    assertTrue(nav.cell(index - 1, pages.size(), 0).right() <= nav.cell(index, pages.size(), 0).x());
             }
         }
     }
@@ -160,7 +158,8 @@ class CommanderLayoutTest {
                 Paths.get("src/main/java/com/gtnhrts/ui/screen/LiquidCommanderScreen.java")), StandardCharsets.UTF_8);
         assertTrue(commanderSrc.contains("this.drawGradientRect(0, 0, this.width, this.height,"),
                 "LiquidCommanderScreen.drawDefaultBackground must darken the world backdrop behind NEI");
-        assertTrue(commanderSrc.contains("renderTopFolderTabs(") && commanderSrc.contains("renderLeftPixelEarDock("),
-                "LiquidCommanderScreen must render redesigned top folder tabs and detached left pixel ear-dock");
+        assertTrue(commanderSrc.contains("commander.render(") && commanderSrc.contains("buildNavigation(k,"));
+        assertFalse(commanderSrc.contains("renderLeftPixelEarDock("));
+        assertFalse(commanderSrc.contains("sidebarVersionBadge("));
     }
 }

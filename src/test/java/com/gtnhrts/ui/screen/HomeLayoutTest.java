@@ -12,31 +12,37 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class HomeLayoutTest {
     @Test
-    void referenceWidthShowsFourPatternTilesAndThreeOrMoreMachines() {
-        var layout = HomeLayout.of(816, 410);
+    void referenceWidthUsesEqualCardsAndAtMostSixRecipes() {
+        var layout = HomeLayout.fit(new CommanderBounds(14, 52, 816, 410), 12, false);
         assertFalse(layout.tabbed());
-        assertEquals(2, layout.patternColumns());
-        assertEquals(2, layout.patternRows());
-        assertTrue(layout.machineRows() >= 3);
-        assertTrue(layout.queueWidth() > layout.sideWidth());
+        assertEquals(408 - 6, layout.queue().w());
+        assertEquals(layout.queue().w(), layout.machines().w());
+        assertEquals(6, layout.shortcutCount(80));
+        assertEquals(2, layout.shortcutCount(2));
+        assertEquals(816, layout.shortcuts().w());
     }
 
     @Test
     void panelsStayInsideContentAcrossSmallAndWideWindows() {
-        for (int w = 220; w <= 1120; w += 16) {
-            for (int h = 120; h <= 680; h += 8) {
-                var layout = HomeLayout.of(w, h);
-                if (layout.tabbed()) {
-                    assertEquals(w, layout.sideWidth());
-                    assertEquals(w, layout.queueWidth());
-                    assertEquals(h - (layout.inlineHeader() ? 32 : 68), layout.patternHeight());
-                    assertTrue(layout.bodyHeight() >= 88);
-                } else {
-                    assertEquals(w, layout.queueWidth() + HomeLayout.GAP + layout.sideWidth());
-                    assertEquals(h - 38, layout.patternHeight() + HomeLayout.GAP + layout.machineHeight());
+        for (int w = 260; w <= 1120; w += 16) {
+            for (int h = 190; h <= 680; h += 8) {
+                for (boolean interrupted : new boolean[]{true,false}) {
+                    var body = new CommanderBounds(14,52,w,h);
+                    var layout = HomeLayout.fit(body, 10, interrupted);
+                    if (layout.tabbed()) {
+                        assertEquals(body.w(), layout.queue().w());
+                        assertEquals(layout.machines(), layout.queue());
+                    } else {
+                        assertEquals(layout.queue().right() + 10, layout.machines().x());
+                    }
+                    assertEquals(body.right(), layout.machines().right());
+                    assertTrue(layout.queue().h() >= 120);
+                    assertTrue(layout.tabs().bottom() <= layout.recovery().y());
+                    assertTrue(layout.recovery().bottom() <= layout.queue().y());
+                    assertTrue(layout.queue().bottom() <= layout.shortcuts().y());
+                    assertEquals(body.bottom(), layout.shortcuts().bottom());
+                    if (layout.shortcuts().h() == 0) assertEquals(0, layout.shortcutCount(10));
                 }
-                assertTrue(layout.machineRows() * 44 + 36 <= layout.machineHeight());
-                assertTrue(layout.patternRows() * 40 + 36 <= layout.patternHeight());
             }
         }
     }
@@ -65,6 +71,6 @@ class HomeLayoutTest {
                 List.of(new ProductionPlan.MissingRequirement(fluid, 4125, "")), null, "");
         String detail = HomeStatus.detail(plan);
         assertTrue(detail.contains("Ethylene"));
-        assertTrue(detail.contains("4125 mB"));
+        assertTrue(detail.contains("4125 L"));
     }
 }

@@ -1,20 +1,22 @@
 package com.gtnhrts.ui.screen;
 
-/** Content dimensions in the commander's logical pixels. Narrow shells use a tab strip. */
-record HomeLayout(int queueWidth, int sideWidth, int bodyHeight, int patternHeight, int machineHeight,
-                  int patternColumns, int patternRows, int machineRows, int queueStep, boolean tabbed, boolean inlineHeader) {
-    static final int GAP = 10;
+/** The home page shares one card on narrow screens and hides the shortcut row before either card gets clipped. */
+record HomeLayout(boolean tabbed, CommanderBounds tabs, CommanderBounds recovery, CommanderBounds queue,
+                  CommanderBounds machines, CommanderBounds shortcuts) {
+    static HomeLayout fit(CommanderBounds body, int gap, boolean interrupted) {
+        boolean tabbed = body.w() < 588 || body.h() < 325;
+        var tabs = body.top(tabbed ? 30 : 0);
+        if (tabbed) body = body.below(34);
+        var recovery = body.top(interrupted ? 32 : 0);
+        if (interrupted) body = body.below(36);
+        int shelf = body.h() < 290 ? 0 : Math.max(90, Math.min(166, body.h() * 30 / 100));
+        var cards = body.above(shelf == 0 ? 0 : shelf + gap);
+        var left = tabbed ? cards : cards.left((cards.w() - gap) / 2);
+        var right = tabbed ? cards : cards.after(left.w() + gap);
+        return new HomeLayout(tabbed, tabs, recovery, left, right, body.bottom(shelf));
+    }
 
-    static HomeLayout of(int width, int height) {
-        boolean tabbed = width < 496 || height < 238;
-        boolean inline = height < 156;
-        int body = Math.max(0, height - (inline ? 32 : tabbed ? 68 : 38));
-        int right = tabbed ? width : Math.max(220, width * 41 / 100);
-        int left = tabbed ? width : width - GAP - right;
-        int top = tabbed ? body : Math.min(164, (body - GAP) * 44 / 100);
-        int bottom = tabbed ? body : body - GAP - top;
-        return new HomeLayout(left, right, body, top, bottom, right >= 248 ? 2 : 1,
-                Math.max(1, Math.min(2, (top - 38) / 40)), Math.max(1, (bottom - 38) / 44),
-                body >= 250 ? 74 : 58, tabbed, inline);
+    int shortcutCount(int recipes) {
+        return shortcuts.h() == 0 ? 0 : Math.min(recipes, Math.max(1, Math.min(6, shortcuts.w() / 116)));
     }
 }

@@ -58,7 +58,7 @@ public record TaskReport(State state, String task, String step, String reason, S
 
     public static String amount(ItemKey key, int count) {
         if (key == null) return "";
-        return key.displayName + (key.isFluid() || key.isSmelteryFluid() ? " " + count + " mB" : " ×" + count);
+        return key.displayName + (key.isFluid() || key.isSmelteryFluid() ? " " + count + " L" : " ×" + count);
     }
 
     static String position(BlockPos3 pos) {
@@ -79,7 +79,7 @@ public record TaskReport(State state, String task, String step, String reason, S
     static TaskReport planning(ItemKey target, int count, ProductionPlan plan, String fallback, boolean retained,
                                Function<RecipeStep, String> stationHint) {
         String title = amount(target, count);
-        String phase = zhEn("核对配方、库存与工作站", "Checking recipe, stock and stations");
+        String phase = zhEn("正在检查配方、库存和机器", "Checking recipe, stock and stations");
         State state = retained ? State.HELD : State.FAILED;
         if (plan == null || plan.missing.isEmpty()) {
             String reason = fallback;
@@ -106,10 +106,10 @@ public record TaskReport(State state, String task, String step, String reason, S
                 if (!why.isBlank() && !distinct.contains(why)) gaps.add(0, why);
             }
         }
-        String hint = first.unavailablePin() ? zhEn("在配方树中重新选择这一项的配方", "Choose this recipe again in the tree")
-                : first.stationMissing ? zhEn("核对工作区绑定、机器等级和配方要求，再重新规划",
+        String hint = first.unavailablePin() ? zhEn("打开合成树，重新选择配方", "Choose this recipe again in the tree")
+                : first.stationMissing ? zhEn("确认工作区内有符合配方和电压要求的机器，然后刷新",
                 "Check bindings, machine tier and recipe requirements, then replan")
-                : zhEn("补齐材料或检查仓储读取权限，在配方树重扫后启动订单",
+                : zhEn("补齐材料，检查仓储是否允许取出，然后刷新再合成",
                 "Restock or check storage access, then rescan the tree and start the order");
         return new TaskReport(state, title, phase, gaps.isEmpty() ? fallback : gaps.get(0), hint,
                 gaps.size() > 1 ? String.join(" · ", gaps.subList(1, gaps.size())) : "");
@@ -150,31 +150,31 @@ public record TaskReport(State state, String task, String step, String reason, S
             hint = zhEn("检查终端绑定、电量、无线覆盖范围和网络权限", "Check linking, charge, range and network access");
         } else if (contains(key, "no valid path", "cannot path", "out of reach", "out of front pickup reach", "path execution", "pathfinder", "navigation", "unreachable",
                 "no path", "pathing", "failed to reach", "寻路", "路线受阻", "不可达", "无法到达", "无法靠近", "入口")) {
-            hint = zhEn("检查目标旁能否站立、通道高度和门禁，靠近目标后重试",
+            hint = zhEn("检查通道是否够高、门能否打开，目标旁是否有地方站立",
                     "Check standing space, headroom and doors. Move closer and retry");
             if (contains(key, "out of reach", "out of front pickup reach")) {
                 detail = join(detail, reason);
-                reason = zhEn("已接近目标，但仍超出交互距离", "Near the target but out of reach");
+                reason = zhEn("距离还是太远，请再靠近一点", "Near the target but out of reach");
             } else if (key.contains("no valid path")) {
                 detail = join(detail, reason);
-                reason = zhEn("没有找到通往目标的可行路线", "No usable path to the target");
+                reason = zhEn("找不到路，请检查通道", "No usable path to the target");
             } else if (key.contains("path execution stalled")) {
                 detail = join(detail, reason);
-                reason = zhEn("行走连续受阻或偏离路线", "Movement repeatedly stalled or left the route");
+                reason = zhEn("前方有障碍，或已偏离路线", "Movement repeatedly stalled or left the route");
             }
         } else if (contains(key, "timed out waiting for", "unable to collect", "zero-progress collect", "chanced_shortfall[")) {
             detail = join(detail, reason);
             reason = key.contains("chanced_shortfall[") ? zhEn("概率产物未达到计划数量", "Chance output below target")
-                    : zhEn("等待产物超时，尚未收齐", "Timed out before all output was collected");
+                    : zhEn("等待时间过长，产物还没收齐", "Timed out before all output was collected");
             hint = zhEn("核对输出槽、总线、管道抽取和实际产量", "Check output slots, buses, extraction and yield");
         } else if (contains(key, "programmed circuit", "电路不匹配")) {
             hint = zhEn("检查机器是否支持编程电路，并核对电路编号", "Verify circuit support and configuration number");
         } else if (contains(key, "背包空间", "背包已满", "空格不足", "背包满", "inventory full", "inventory space", "free slots")) {
-            hint = zhEn("腾出背包空格，或提供有空位且允许存入的仓储", "Free inventory slots or provide writable storage");
+            hint = zhEn("腾出背包空间，或找一个能存放物品的容器", "Free inventory slots or provide writable storage");
         } else if (contains(key, "空单元", "空容器", "empty cell", "empty fluid", "empty container")) {
             if (key.contains("out of empty fluid cells")) {
                 detail = join(detail, reason);
-                reason = zhEn("收料未完成，可用空单元很少", "Collection stalled with few empty cells");
+                reason = zhEn("空单元快用完了，产物还没收齐", "Collection stalled with few empty cells");
             }
             hint = zhEn("准备兼容的空容器，并检查输出仓能否取液", "Supply compatible empty containers and check hatch access");
         } else if (contains(key, "电压", "供电", "电力", "蒸汽", "voltage", "underpowered", "power", "steam")) {
@@ -187,7 +187,7 @@ public record TaskReport(State state, String task, String step, String reason, S
             }
             hint = zhEn("检查交互面、遮挡和访问权限，确认能手动打开目标", "Check the face, obstruction and permission to open the target");
         } else if (contains(key, "输出", "产物", "output", "collect", "收料")) {
-            hint = zhEn("核对输出总线和输出仓绑定、剩余空间，以及产物是否被管道抽走",
+            hint = zhEn("检查输出总线和输出仓是否选对、是否有空位，产物有没有被管道抽走",
                     "Check output bindings, free space and any pipes extracting the product");
         } else if (contains(key, "tool", "工具", "耐久")) {
             hint = zhEn("检查所需工具、耐久度和采掘等级", "Check tools, durability and harvest level");
@@ -196,7 +196,7 @@ public record TaskReport(State state, String task, String step, String reason, S
                 reason = zhEn("缺少 ", "Missing ") + reason.substring(reason.indexOf(": ") + 2);
             hint = zhEn("检查材料种类、数量、仓储权限和背包空位", "Check item variants, stock, storage access and free slots");
         } else if (contains(key, "机器", "工作站", "station", "machine", "配方", "recipe", "tier")) {
-            hint = zhEn("核对配方、机器等级和工作区绑定，重扫工作站", "Check the recipe, tier and bindings, then rescan stations");
+            hint = zhEn("核对配方、机器等级和工作范围，然后刷新设备", "Check the recipe, tier and bindings, then rescan stations");
         } else {
             hint = zhEn("检查上一步和目标位置，若反复出现请保留失败日志", "Check the last step and target. Keep the failure log if this recurs");
         }
@@ -216,7 +216,7 @@ public record TaskReport(State state, String task, String step, String reason, S
 
     TaskReport retry(int count) {
         return new TaskReport(State.RETRYING, task, step, reason,
-                zhEn("第 " + count + " 次重新核对库存与配方，无需手动继续",
+                zhEn("第 " + count + " 次检查库存和配方，稍后自动继续",
                         "Rechecking stock and recipe, attempt " + count + ". No action needed"), detail);
     }
 }

@@ -1,0 +1,42 @@
+{
+  "parent": "DEFAULT",
+  "color": "0xFF171B22",
+  "textColor": "0xFFE4E9EF",
+  "textShadow": false,
+  "panel": {
+    "color": "0xFF171B22",
+    "textColor": "0xFFE4E9EF",
+    "iconColor": "0xFF98A3AF"
+  },
+  "button": {
+    "color": "0xFF232933",
+    "textColor": "0xFFE4E9EF",
+    "iconColor": "0xFF4AA3F0"
+  },
+  "button:hover": {
+    "color": "0xFF2B323E",
+    "textColor": "0xFFE4E9EF",
+    "iconColor": "0xFF63B0F4"
+  },
+  "itemSlot": {
+    "color": "0xFF232933",
+    "slotHoverColor": "0xFF2B323E"
+  },
+  "fluidSlot": {
+    "color": "0xFF232933",
+    "slotHoverColor": "0xFF2B323E"
+  },
+  "textField": {
+    "color": "0xFF1A1F27",
+    "textColor": "0xFFE4E9EF"
+  },
+  "scrollbar": {
+    "color": "0xFF394352",
+    "textColor": "0xFF98A3AF"
+  },
+  "toggleButton": {
+    "color": "0xFF1F242D",
+    "textColor": "0xFFE4E9EF",
+    "iconColor": "0xFF4AA3F0"
+  }
+}

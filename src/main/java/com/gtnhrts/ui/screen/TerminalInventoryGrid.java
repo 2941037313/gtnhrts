@@ -4,7 +4,7 @@ package com.gtnhrts.ui.screen;
 record TerminalInventoryGrid(int left, int top, int pitch) {
     int index(int cell) { return (cell + 9) % 36; }
     int x(int cell) { return left + cell % 9 * pitch; }
-    int y(int cell) { return top + cell / 9 * pitch + (cell >= 27 ? 8 : 0); }
+    int y(int cell) { return top + cell / 9 * pitch + (cell >= 27 ? InventoryLayout.HOTBAR_GAP : 0); }
 
     int at(int mx, int my) {
         for (int cell = 0; cell < 36; cell++) {

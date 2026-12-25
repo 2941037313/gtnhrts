@@ -9,10 +9,9 @@ import com.gtnhrts.production.execution.TaskManager;
 import com.gtnhrts.production.execution.actions.MachineProcessAction;
 import com.gtnhrts.production.recipe.ItemKey;
 import com.gtnhrts.production.recipe.ProductionQueue;
-import com.gtnhrts.ui.glass.LiquidGlassRenderer;
-import com.gtnhrts.ui.glass.RtsIcons;
-import com.gtnhrts.ui.glass.RtsTrueTypeFont;
-import com.gtnhrts.ui.theme.RtsTheme;
+import com.gtnhrts.production.recipe.ItemKeyAdapter;
+import com.gtnhrts.ui.glass.RtsIcons.Icon;
+import com.gtnhrts.world.WorldStation;
 import com.gtnhrts.world.BlockPos3;
 import com.gtnhrts.world.GtMachineInspector;
 import com.gtnhrts.world.StationRegistry;
@@ -30,7 +29,7 @@ import java.util.Map;
 import java.util.function.Consumer;
 
 import static com.gtnhrts.client.RtsI18n.zhEn;
-import static com.gtnhrts.ui.glass.LiquidGlassRenderer.drawRoundedRect;
+import static com.gtnhrts.ui.screen.CommanderWidgets.*;
 
 /** Home side panels. Read world data on the station snapshot cadence, never from a draw loop. */
 final class HomeDashboard {
@@ -43,6 +42,11 @@ final class HomeDashboard {
     private final List<Pattern> patterns = new ArrayList<>();
     private final List<MachineRow> machines = new ArrayList<>();
     private int busy, idle;
+    private record LayoutKey(List<BlockPos3> positions, List<String> shortcuts, long revision, boolean machines, boolean resume) {}
+    private LayoutKey layoutKey;
+    private boolean showMachines;
+    private boolean resume;
+    private String recoveryText = "";
     private long revision = -1;
     private Object world;
 
@@ -52,7 +56,6 @@ final class HomeDashboard {
         this.toast = toast;
     }
 
-    int size() { return machines.size(); }
 
     boolean stale(Minecraft mc) {
         return world != mc.theWorld || revision != ProductionQueue.get().manualPinsRevision();
@@ -101,6 +104,7 @@ final class HomeDashboard {
             if (state == HomeStatus.Machine.IDLE) idle++;
         }
         machines.sort(Comparator.comparing(MachineRow::state).thenComparingDouble(row -> row.station.distanceBlocks));
+        layoutKey = null;
     }
 
     /** null is a missing signal, distinct from a confirmed inactive machine. */
@@ -115,146 +119,162 @@ final class HomeDashboard {
         return GtMachineInspector.observedActivity(tile, station.station.metaTileId);
     }
 
-    /** Walk, cleanup and deposit take over player control and call stopAll in TaskManager. */
-    void runStandalone(int x, int y, String action, Runnable start) {
-        if (!TaskManager.get().terminalBusy()) {
-            start.run();
-            return;
+    Object layoutKey(boolean recoverable, String summary) {
+        recoveryText = summary == null ? "" : summary;
+        if (layoutKey == null || recoverable != resume || showMachines != layoutKey.machines) {
+            resume = recoverable;
+            layoutKey = new LayoutKey(machines.stream().map(row -> row.station.pos).toList(),
+                    patterns.stream().limit(6).map(row -> row.key.canonicalKey()).toList(), revision, showMachines, resume);
         }
-        ui.openContextMenu("home_takeover", x, y, zhEn("将停止当前任务", "This will stop the current job"), List.of(
-                LiquidWidgets.MenuOption.item(zhEn("取消", "Cancel"), false, ui::closePopup),
-                new LiquidWidgets.MenuOption(zhEn("停止并", "Stop and ") + action, "", RtsIcons.Icon.STOP,
-                        false, false, true, start)));
+        return layoutKey;
     }
 
-    private static boolean over(int mx, int my, int x, int y, int w, int h) {
-        return mx >= x && mx < x + w && my >= y && my < y + h;
+    void build(CommanderWidgets k, OrderBoard board, Consumer<StationSnapshot> locate, Runnable workArea, Runnable more) {
+        var p = k.colors;
+        int gap = k.pad;
+        var layout = HomeLayout.fit(k.body, gap, resume);
+        boolean compact = layout.tabbed();
+        if (compact) {
+            var tabs = layout.tabs();
+            k.tabs(tabs.before(38), new String[]{zhEn("当前任务", "Orders"), zhEn("机器状态", "Machines")},
+                    showMachines ? 1 : 0, index -> { showMachines = index == 1; host.refreshView(); });
+            k.icon(tabs.right(30), Icon.MORE, zhEn("更多操作", "More"), more);
+        }
+        if (resume) {
+            var banner = layout.recovery();
+            k.paint(banner.before(110), (w, h, hover) -> {
+                String msg = recoveryText.isBlank() ? zhEn("上次合成还没结束", "You have an unfinished order") : recoveryText;
+                text(msg, 0, 0, w, h, 12, p.trmWarn());
+                if (hover) k.tooltip(msg);
+            });
+            k.button(banner.right(105), zhEn("继续上次合成", "Resume order"), Style.OUTLINE, host::resumeJob);
+        }
+        var orders = layout.queue();
+        var equipment = layout.machines();
+        if (!compact || !showMachines) {
+            k.surface(orders);
+            board.home(k, orders.inset(gap));
+        }
+        if (!compact || showMachines) {
+            k.surface(equipment);
+            equipment(k, equipment.inset(gap), locate, workArea, compact ? null : more);
+        }
+        if (layout.shortcuts().h() > 0) shortcuts(k, layout.shortcuts(), layout.shortcutCount(patterns.size()));
     }
 
-    static void panel(LiquidWidgets ui, int x, int y, int w, int h, boolean accent) {
-        var pal = RtsTheme.resolvedPalette();
-        ui.drawCard(x, y, w, h, false);
-        if (accent) LiquidGlassRenderer.drawRoundedOutline(x, y, w, h, 10, 1.15f, RtsTheme.withAlpha(pal.accent, .65f));
-    }
-
-    static void tile(int x, int y, int w, int h, boolean hover, int edge) {
-        var pal = RtsTheme.resolvedPalette();
-        drawRoundedRect(x, y, w, h, 7, hover ? pal.trmInkHover() : pal.trmWorkspaceBg());
-        LiquidGlassRenderer.drawRoundedOutline(x, y, w, h, 7, 1, hover ? pal.accent : edge);
-    }
-
-    void patterns(HomeLayout layout, int x, int y, int mx, int my, Consumer<Pattern> submit) {
-        int w = layout.sideWidth(), h = layout.patternHeight();
-        var pal = RtsTheme.resolvedPalette();
-        var name = RtsTrueTypeFont.bold(11.5f);
-        var sub = RtsTrueTypeFont.regular(10.5f);
-        panel(ui, x, y, w, h, true);
-        name.draw(name.trim(zhEn("常用样板 · 一键下单", "Patterns · Quick order"), w - 78), x + 12, y + 10, pal.trmAccentText());
-        Runnable all = () -> host.openCraftingSubTab("pinned");
-        ui.drawButton(null, x + w - 60, y + 4, 54, 24, zhEn("全部 ›", "All ›"), "text", mx, my, all, null);
+    private void shortcuts(CommanderWidgets k, CommanderBounds area, int count) {
+        var p = k.colors;
+        var header = area.top(29);
+        k.title(header.before(134), zhEn("常用配方", "Quick recipes"));
+        k.button(header.right(120), zhEn("我的配方", "My recipes"), Icon.CHEVRON_RIGHT, Style.TEXT, null,
+                () -> host.openCraftingSubTab("pinned"));
+        var shelf = area.below(33);
         if (patterns.isEmpty()) {
-            String text = zhEn("添加样板", "Add patterns");
-            ui.drawIconTextButton(x + w / 2 - 72, y + 32 + (h - 65) / 2, 144, 28,
-                    RtsIcons.Icon.PLUS, text, "ghost", mx, my, all, null);
+            k.button(shelf, zhEn("添加常用配方", "Save a recipe"), Icon.PLUS, Style.OUTLINE, null,
+                    () -> host.openCraftingSubTab("pinned"));
             return;
         }
-        int cols = layout.patternColumns(), rows = layout.patternRows();
-        int total = (patterns.size() + cols - 1) / cols;
-        int scroll = ui.registerScrollRegion("home_patterns", x, y + 32, w, h - 36, total, rows);
-        int cellW = (w - 14 - (total > rows ? 6 : 0)) / cols, cellH = Math.min(60, (h - 36) / rows);
-        for (int i = 0; i < rows * cols && i + scroll * cols < patterns.size(); i++) {
-            Pattern item = patterns.get(i + scroll * cols);
-            int sx = x + 10 + i % cols * cellW, sy = y + 32 + i / cols * cellH;
-            int cw = cellW - 6, ch = cellH - 5;
-            boolean hover = over(mx, my, sx, sy, cw, ch);
-            tile(sx, sy, cw, ch, hover, pal.trmHairline());
-            Minecraft mc = Minecraft.getMinecraft();
-            if (item.icon != null) LiquidWidgets.drawItemStack(mc, mc.fontRenderer, item.icon, sx + 6, sy + (ch - 24) / 2);
-            else RtsIcons.draw(RtsIcons.Icon.COPY, sx + 18, sy + ch / 2, 16, pal.muted);
-            name.draw(name.trim(item.key.displayName, cw - 40), sx + 34, sy + ch / 2 - 14, pal.ink);
-            String amount = zhEn("存 ", "Stock ") + HomeStatus.count(item.key, item.stock);
-            sub.draw(sub.trim(amount, cw - 40), sx + 34, sy + ch / 2 + 1, item.stock == 0 ? pal.trmWarn() : pal.muted);
-            if (hover) ui.deferTooltip(item.key.displayName + " · " + amount,
-                    RtsI18n.pinSummary(item.pin) + "\n" + zhEn("左键选数量 · 右键快速入队 ", "Click for amount · Right-click queues ")
-                            + HomeStatus.count(item.key, HomeStatus.orderSize(item.key)), mx, my);
-            ui.addHit(sx, sy, cw, ch, () -> host.openQuantityPicker(item.key, item.icon, item.pin),
-                    () -> submit.accept(item));
+        int slots = Math.max(count, Math.min(4, shelf.w() / 116));
+        for (int i = 0; i < count; i++) {
+            int index = i;
+            var shortcut = patterns.get(i);
+            var b = shelf.cell(i, slots, k.pad);
+            int size = Math.min(54, Math.min(b.w() / 2, Math.max(20, b.h() - 30)));
+            var button = k.action(b.w(), b.h(), (w, h, over) -> {
+                rect(0, 0, w, h, 6, over ? p.accent : p.border);
+                rect(1, 1, w - 2, h - 2, 5, over ? p.hover : p.surface);
+                center(shortcut.key.displayName, 4, h - 27, w - 8, 25, 13, p.ink);
+                if (over && index < patterns.size()) k.tooltip(shortcut.key.displayName + " · "
+                        + zhEn("库存 ", "Stock ") + HomeStatus.count(shortcut.key, patterns.get(index).stock)
+                        + zhEn(" · 左键选数量，右键加入队列", " · Left for amount, right to queue"));
+            }, mouse -> {
+                if (!shortcut.pin.equals(ProductionQueue.get().patternFor(shortcut.key))) {
+                    toast.accept(zhEn("配方已变化，请重新选择", "The recipe changed. Select again."));
+                    return;
+                }
+                if (mouse == 0) host.openQuantityPicker(shortcut.key, shortcut.icon, shortcut.pin);
+                else if (mouse == 1) host.enqueuePattern(shortcut);
+            });
+            button.child(display(shortcut.key, shortcut.icon == null ? ItemKeyAdapter.toStack(shortcut.key) : shortcut.icon,
+                    size).pos((b.w() - size) / 2, Math.max(1, (b.h() - 24 - size) / 2)));
+            k.root.child(button.pos(b.x(), b.y()));
         }
-        ui.drawThinScrollBar(x + w - 6, y + 32, h - 40, scroll, rows, total);
     }
 
-    void machines(HomeLayout layout, int x, int y, int mx, int my, Runnable browse, Consumer<StationSnapshot> locate) {
-        var pal = RtsTheme.resolvedPalette();
-        var name = RtsTrueTypeFont.bold(11.5f);
-        var sub = RtsTrueTypeFont.regular(10.5f);
-        int w = layout.sideWidth(), h = layout.machineHeight();
-        panel(ui, x, y, w, h, true);
-        String counts = zhEn(busy + " 忙碌 · " + idle + " 空闲", busy + " busy · " + idle + " idle");
-        int rest = machines.size() - busy - idle;
-        if (rest > 0) counts += " · " + rest + " ?";
-        name.draw(name.trim(zhEn("基地机器实况", "Machines"), w - sub.width(counts) - 32),
-                x + 12, y + 10, pal.trmOk());
-        sub.draw(counts, x + w - 12 - sub.width(counts), y + 11, pal.muted);
-        if (over(mx, my, x, y, w, 30)) ui.deferTooltip(zhEn("查看工作区机器", "Manage machines"),
-                zhEn("GT 机器、熔炉和焦炉 · 未同步或受限的机器不计入空闲",
-                        "GT, furnaces and coke ovens · Unknown and excluded machines are not counted as idle"), mx, my);
-        ui.addHit(x, y, w, 30, browse);
+    private void equipment(CommanderWidgets k, CommanderBounds area, Consumer<StationSnapshot> locate, Runnable browse, Runnable more) {
+        var p = k.colors;
+        var header = area.top(32);
+        k.title(header.before(126), zhEn("机器状态", "Machines"));
+        k.button(header.right(more != null ? 116 : 82).left(82), zhEn("工作区", "Workspace"), Style.TEXT, browse);
+        if (more != null) k.icon(header.right(30), Icon.MORE, zhEn("更多操作", "More actions"), more);
+        k.paint(area.below(32).top(39), (w, h, hover) -> {
+            int total = machines.size();
+            int rest = Math.max(0, total - busy - idle);
+            text(zhEn("使用中 ", "Busy ") + busy, 0, 0, w / 3, 26, 12, p.ink);
+            center(zhEn("空闲 ", "Idle ") + idle, w / 3, 0, w / 3, 26, 12, p.muted);
+            right(zhEn("其他 ", "Other ") + rest, w * 2 / 3, 0, w / 3, 26, 12, rest > 0 ? p.trmWarn() : p.muted);
+            rect(0, 29, w, 5, 2, p.border);
+            if (total == 0) return;
+            rect(0, 29, w * busy / total, 5, 2, p.trmOk());
+            rect(w - w * rest / total, 29, w * rest / total, 5, 2, p.trmWarn());
+            if (hover) k.tooltip(zhEn("这些机器已停用，或暂时看不到状态",
+                    "Other includes unavailable or excluded machines"));
+        });
+        var list = area.below(76);
         if (machines.isEmpty()) {
-            ui.drawIconTextButton(x + w / 2 - 86, y + 32 + (h - 65) / 2, 172, 28,
-                    RtsIcons.Icon.SEARCH, zhEn("查看工作区机器", "Manage machines"), "ghost", mx, my, browse, null);
+            k.button(list.top(32), zhEn("查找附近的机器", "Scan for machines"), Style.OUTLINE, host::rescanHome);
             return;
         }
-        int rows = layout.machineRows(), total = machines.size();
-        int scroll = ui.registerScrollRegion("home_machines", x, y + 32, w, h - 36, total, rows);
-        int step = Math.min(55, (h - 36) / rows), rw = w - (total > rows ? 26 : 20);
-        for (int i = 0; i < rows && i + scroll < total; i++) {
-            var row = machines.get(i + scroll);
-            var st = row.station;
-            int sx = x + 10, sy = y + 32 + i * step, rh = step - 4;
-            int color = switch (row.state) {
-                case BLOCKED -> pal.trmDanger();
-                case CHECK_OUTPUT, PROCESSING, RESERVED, LOADING -> pal.trmWarn();
-                case IDLE -> pal.trmOk();
-                default -> pal.muted;
-            };
-            String state = switch (row.state) {
-                case BLOCKED -> zhEn("收料受阻", "Blocked");
-                case LOADING -> zhEn("待补料", "Needs inputs");
-                case CHECK_OUTPUT -> zhEn("待核对产物", "Check outputs");
-                case PROCESSING -> zhEn("加工中", "Processing");
-                case RESERVED -> zhEn("已占用", "Reserved");
-                case IDLE -> zhEn("空闲", "Idle");
-                case UNKNOWN -> zhEn("状态未知", "Unknown");
-                case EXCLUDED -> zhEn("受限", "Excluded");
-            };
-            String distance = Math.round(st.distanceBlocks) + "m · " + state;
-            boolean hover = over(mx, my, sx, sy, rw - 60, rh);
-            tile(sx, sy, rw, rh, hover, pal.trmHairline());
-            LiquidGlassRenderer.drawCircle(sx + 12, sy + rh / 2 - 6, 3.5, color);
-            String label = st.displayName;
-            if (st.tier > 0 && st.tier < RtsTheme.GT_TIER_NAMES.length
-                    && !st.station.isBronzeSteam() && !st.station.isHighPressureSteam()
-                    && !label.toUpperCase(java.util.Locale.ROOT).contains(RtsTheme.GT_TIER_NAMES[st.tier].toUpperCase(java.util.Locale.ROOT)))
-                label += " (" + RtsTheme.GT_TIER_NAMES[st.tier] + ")";
-            name.draw(name.trim(label, rw - 86), sx + 22, sy + rh / 2 - 14, pal.ink);
-            sub.draw(sub.trim(distance, rw - 86), sx + 22, sy + rh / 2 + 1, pal.muted);
-            if (hover) ui.deferTooltip(label + " · " + st.pos, distance
-                    + (row.order.isEmpty() ? "" : "\n" + zhEn("本工序已收 ", "Stage collected ") + row.order), mx, my);
-            ui.addHit(sx, sy, rw - 60, rh, () -> locate.accept(st));
-            ui.icon(sx + rw - 58, sy + (rh - 26) / 2, 26, RtsIcons.Icon.TARGET, "text",
-                    zhEn("前往机器 ", "Walk to ") + st.pos, mx, my, () -> runStandalone(mx, my, zhEn("前往机器", "walk to machine"),
-                            () -> toast.accept(RtsUiApi.crafting().walkToStation(st.pos).message)));
-            ui.icon(sx + rw - 30, sy + (rh - 26) / 2, 26, RtsIcons.Icon.SETTINGS, "text",
-                    zhEn("管理机器", "Machine actions"), mx, my, () -> {
-                        List<LiquidWidgets.MenuOption> options = new ArrayList<>();
-                        options.add(LiquidWidgets.MenuOption.item(zhEn("在工作区定位", "Locate in workspace"), false, () -> locate.accept(st)));
-                        if (row.state == HomeStatus.Machine.IDLE)
-                            options.add(LiquidWidgets.MenuOption.item(zhEn("清理机器", "Clean machine"), false,
-                                    () -> runStandalone(mx, my, zhEn("清理机器", "clean machine"),
-                                            () -> toast.accept(RtsUiApi.crafting().cleanupMachine(st.pos).message))));
-                        ui.openContextMenu("home_station", mx, my, st.displayName, options);
-                    });
-        }
-        ui.drawThinScrollBar(x + w - 6, y + 32, h - 40, scroll, rows, total);
+        int height = Math.min(34, Math.max(28, list.h() / 7));
+        k.list("home_devices", list, machines.size(), i -> {
+            var ref = machines.get(i).station;
+            int art = height - 10;
+            var button = k.action(list.w() - 8, height, (w, h, over) -> {
+                if (i >= machines.size()) return;
+                var row = machines.get(i);
+                var state = row.state;
+                if (over) rect(0, 0, w, h, 4, p.hover);
+                rect(0, h - 1, w, 1, 0, p.trmHairline());
+                int color = switch (state) {
+                    case PROCESSING -> p.trmOk();
+                    case BLOCKED, CHECK_OUTPUT, LOADING -> p.trmWarn();
+                    default -> p.muted;
+                };
+                int used = Math.min(104, w / 3);
+                text(ref.displayName, art + 8, 0, w - used - art - 10, h, 13, over ? p.accent : p.ink);
+                right(machineState(state), w - used, 0, used - 4, h, 12, color);
+                if (over) k.tooltip(ref.displayName + " · " + ref.pos + (row.order.isEmpty() ? "" : " · " + row.order));
+            }, mouse -> {
+                if (mouse == 0) locate.accept(ref);
+                else if (mouse == 1) ui.runStandalone(host.pointerX(), host.pointerY(), zhEn("前往机器", "walk to machine"),
+                        () -> toast.accept(RtsUiApi.crafting().walkToStation(ref.pos).message));
+            });
+            return button.child(display(null, deviceIcon(ref.station), art).pos(0, 5));
+        });
+    }
+
+    static ItemStack deviceIcon(WorldStation station) {
+        if (station == null || WorldStation.isZeroWalkVirtualStorage(station.pos)) return null;
+        if (station.metaTileId > 0 && (station.type == StationType.GT_MULTIBLOCK || station.type == StationType.GT_SINGLEBLOCK))
+            return ItemKeyAdapter.toStack(ItemKey.of("gregtech:gt.blockmachines", station.metaTileId));
+        var level = Minecraft.getMinecraft().theWorld;
+        var pos = station.pos;
+        if (level == null || !level.blockExists(pos.x, pos.y, pos.z)) return null;
+        var block = level.getBlock(pos.x, pos.y, pos.z);
+        var item = net.minecraft.item.Item.getItemFromBlock(block);
+        return item == null ? null : new ItemStack(item, 1, level.getBlockMetadata(pos.x, pos.y, pos.z));
+    }
+
+    static String machineState(HomeStatus.Machine state) {
+        return switch (state) {
+            case BLOCKED -> zhEn("无法收取", "Blocked");
+            case LOADING -> zhEn("等待补料", "Needs inputs");
+            case CHECK_OUTPUT -> zhEn("请检查产物", "Check outputs");
+            case PROCESSING -> zhEn("加工中", "Processing");
+            case RESERVED -> zhEn("已占用", "Reserved");
+            case IDLE -> zhEn("空闲", "Idle");
+            case UNKNOWN -> zhEn("状态未知", "Unknown");
+            case EXCLUDED -> zhEn("不可用", "Unavailable");
+        };
     }
 }

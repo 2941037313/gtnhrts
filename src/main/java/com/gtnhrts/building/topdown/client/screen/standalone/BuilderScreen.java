@@ -221,8 +221,12 @@ public void openModeWheelForPreview() {
     }
 
 public void onQueueMutatedFromNei() {
+        onQueueMutatedFromNei(RtsI18n.zhEn("已加入队列", "Added to queue"));
+    }
+
+public void onQueueMutatedFromNei(String message) {
         this.unifiedDock.onQueueMutatedFromNei();
-        this.builder3dHud.showToast(RtsI18n.zhEn("已加入生产队列", "Added to production queue"));
+        this.builder3dHud.showToast(message);
     }
 
 public void onStorageSyncArrived() {

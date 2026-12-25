@@ -276,21 +276,13 @@ public class LiquidGlassUiTest {
         assertTrue(narrow[1] >= 12 && narrow[1] + narrow[3] <= 240, "Short viewport HUD card must stay in-bounds");
         assertTrue(narrow[4] >= 2 && narrow[4] < 12, "Short viewport must cap visible body lines cleanly");
 
-        // 3. 设置弹窗（LiquidOverlays）将滚轮偏移限制在 [0, maxScrollPx] 区间，并在重新打开时归零
+        // 3. A freshly opened modal never reports the previous screen's exclusion rectangle.
         LiquidOverlays overlays = new LiquidOverlays();
         overlays.open(LiquidOverlays.Sheet.SETTINGS);
         assertTrue(overlays.isOpen());
-        overlays.setMaxScrollForTest(100);
-        overlays.scroll(-120);
-        assertEquals(36, overlays.getScrollPx());
-        overlays.scroll(-120);
-        overlays.scroll(-120);
-        overlays.scroll(-120);
-        assertEquals(100, overlays.getScrollPx(), "Modal scroll must clamp at maxScrollPx");
-        overlays.scroll(120);
-        assertEquals(64, overlays.getScrollPx());
-        overlays.open(LiquidOverlays.Sheet.SETTINGS);
-        assertEquals(0, overlays.getScrollPx(), "Reopening modal must reset scroll to top");
+        assertNull(overlays.getActiveSheetBoundsCss());
+        overlays.close();
+        assertFalse(overlays.isOpen());
 
         // 4. TRM 亮色与暗色语义化令牌均保持前景文字与背景面板的高对比度
         RtsTheme.Palette light = RtsTheme.byId("trm-light").base;
@@ -309,7 +301,7 @@ public class LiquidGlassUiTest {
                 StorageAccessConfig.StorageFilterMode.WHITELIST));
         assertEquals("混合模式", com.gtnhrts.ui.screen.LiquidCommanderScreen.Labels.formatStorageFilterMode(
                 StorageAccessConfig.StorageFilterMode.HYBRID));
-        assertEquals("格雷单机", com.gtnhrts.ui.screen.LiquidCommanderScreen.Labels.formatStationType(
+        assertEquals("格雷单方块机器", com.gtnhrts.ui.screen.LiquidCommanderScreen.Labels.formatStationType(
                 StationType.GT_SINGLEBLOCK));
         assertEquals("存储容器", com.gtnhrts.ui.screen.LiquidCommanderScreen.Labels.formatStationType(
                 StationType.STORAGE));

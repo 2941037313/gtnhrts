@@ -24,7 +24,7 @@ final class HomeStatus {
     }
 
     static String count(ItemKey key, int quantity) {
-        return key != null && (key.isFluid() || key.isSmelteryFluid()) ? quantity + " mB" : "×" + quantity;
+        return key != null && (key.isFluid() || key.isSmelteryFluid()) ? quantity + " L" : "×" + quantity;
     }
 
     static int orderSize(ItemKey key) {

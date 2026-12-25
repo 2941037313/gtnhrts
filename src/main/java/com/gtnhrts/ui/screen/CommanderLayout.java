@@ -79,14 +79,14 @@ public record CommanderLayout(int x, int y, int width, int height, int rail) {
         int dockedMcX = (safeMcW - dockedMcW) / 2;
 
         int dockedX = toCss(dockedMcX, safeVw, safeMcW);
-        int dockedW = Math.max(240, toCss(dockedMcX + dockedMcW, safeVw, safeMcW) - dockedX);
+        int dockedW = toCss(dockedMcX + dockedMcW, safeVw, safeMcW) - dockedX;
         int dockedY = toCss(dockedMcY, safeVh, safeMcH);
-        int dockedH = Math.max(240, toCss(dockedMcY + dockedMcH, safeVh, safeMcH) - dockedY);
+        int dockedH = toCss(dockedMcY + dockedMcH, safeVh, safeMcH) - dockedY;
 
         // 2. NEI 隐藏时的居中全幅工作室几何（blend = 0）
         int spacing = 16;
-        int fullW = Math.min(1180, Math.max(560, safeVw - spacing * 2));
-        int fullH = Math.max(440, safeVh - spacing * 2);
+        int fullW = Math.min(1180, safeVw - spacing * 2);
+        int fullH = safeVh - spacing * 2;
         int fullX = Math.max(spacing, (safeVw - fullW) / 2);
         int fullY = Math.max(spacing, (safeVh - fullH) / 2);
         int fullMcW = Math.max(120, Math.min(safeMcW - 8, toMc(fullW, safeMcW, safeVw)));

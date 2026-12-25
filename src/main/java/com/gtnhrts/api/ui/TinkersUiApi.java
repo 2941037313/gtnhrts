@@ -134,7 +134,7 @@ public final class TinkersUiApi {
             if (preview.steps().isEmpty()) return UiActionResult.fail("NO_REPLACEMENT", preview.error());
             index = queue.addToolUpgrade(preview.steps(), preview.result());
             if (index < 0) return UiActionResult.fail("ALREADY_QUEUED",
-                    RtsI18n.zhEn("这把工具已有升级订单。", "This tool is already queued for upgrade."));
+                    RtsI18n.zhEn("这把工具已在升级队列里。", "This tool is already queued for upgrade."));
             notice = RtsI18n.zhEn("已加入换件队列 · ", "Queued upgrade · ") + original.tool().getDisplayName();
         } else {
             if (!createNew && !candidates(tool).isEmpty()) return UiActionResult.fail("CHOOSE_TOOL",

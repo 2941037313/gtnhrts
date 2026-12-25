@@ -223,9 +223,9 @@ public final class StorageUiApi {
             return UiActionResult.fail("NO_TARGET", RtsI18n.zhEn("准星未指向任何方块。", "Aim at a block first."));
         }
         if (!StorageAccessConfig.get().clearStorageBlock(pos)) {
-            return UiActionResult.fail("NOT_MARKED", RtsI18n.zhEn("这格没有仓储黑白名单标记 ", "No storage mark at ") + pos);
+            return UiActionResult.fail("NOT_MARKED", RtsI18n.zhEn("这里没有单独设置的存取规则 · ", "No storage mark at ") + pos);
         }
-        return UiActionResult.ok(RtsI18n.zhEn("已清除这格的仓储黑白名单标记 ", "Cleared storage mark at ") + pos);
+        return UiActionResult.ok(RtsI18n.zhEn("已移除这里的存取规则 · ", "Cleared storage mark at ") + pos);
     }
 
     public UiActionResult clearLookedBlockLists() {
@@ -237,8 +237,8 @@ public final class StorageUiApi {
         if (pos == null) return UiActionResult.fail("NO_TARGET", RtsI18n.zhEn("准星未指向任何方块。", "Crosshair is not pointing at any block."));
         boolean added = toggleWhitelistBlock(pos);
         return UiActionResult.ok((added
-                ? RtsI18n.zhEn("已加入存储白名单: ", "Added to storage whitelist: ")
-                : RtsI18n.zhEn("已移出存储白名单: ", "Removed from storage whitelist: ")) + pos);
+                ? RtsI18n.zhEn("已允许使用这处仓储 · ", "Added to storage whitelist: ")
+                : RtsI18n.zhEn("已取消对这处仓储的单独许可 · ", "Removed from storage whitelist: ")) + pos);
     }
 
     public UiActionResult toggleLookedBlockBlacklist() {
@@ -246,8 +246,8 @@ public final class StorageUiApi {
         if (pos == null) return UiActionResult.fail("NO_TARGET", RtsI18n.zhEn("准星未指向任何方块。", "Crosshair is not pointing at any block."));
         boolean added = toggleBlacklistBlock(pos);
         return UiActionResult.ok((added
-                ? RtsI18n.zhEn("已加入存储黑名单: ", "Added to storage blacklist: ")
-                : RtsI18n.zhEn("已移出存储黑名单: ", "Removed from storage blacklist: ")) + pos);
+                ? RtsI18n.zhEn("已移除这处仓储 · ", "Added to storage blacklist: ")
+                : RtsI18n.zhEn("已恢复这处仓储 · ", "Removed from storage blacklist: ")) + pos);
     }
 
     // -------------------------------------------------------------------------

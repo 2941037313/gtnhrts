@@ -379,6 +379,24 @@ class WorkAreaPermissionsTest {
     }
 
     @Test
+    void shorelineNeverCrowdsOutAWorkbenchAndStillProvidesWaterForCrafting() {
+        access.setMachineMode(MachineMode.BLACKLIST);
+        var bench = WorldStation.craftingStation(a.offset(8, 0, 0), "工作台");
+        var reservoir = new WorldStation(a.offset(10,0,0), StationType.WATER_SOURCE,
+                "gtnhrts:water_source", "蓄水仓", 0,-1,-1);
+        var tank = WorldStation.storage(a.offset(12,0,0), "储罐").withExtraTag("gtnhrts:water_source");
+        for (int dx = -6; dx <= 6; dx++) for (int dz = -6; dz <= 6; dz++)
+            registry.registerScannedTile(WorldStation.waterSource(a.offset(dx, -1, dz)), null, a);
+        for (var device : List.of(bench, reservoir, tank)) registry.registerScannedTile(device, null, a);
+        assertEquals(List.of(bench, reservoir, tank), registry.getWorkspaceDevices(a));
+        assertEquals(List.of(bench, reservoir, tank), registry.getWorkspaceDevices(a.up()));
+        assertTrue(registry.getPlanningStations(null, a).stream().anyMatch(st -> st.naturalWater));
+        assertTrue(registry.getPlanningStations(null, a).contains(bench));
+        assertFalse(reservoir.naturalWater);
+        assertTrue(WorldStation.waterSource(b).withCleanroom(true).naturalWater);
+    }
+
+    @Test
     void managementIncludesBlockedPhysicalStationsWithoutExposingThemToPlanning() {
         access.setMachineMode(MachineMode.BLACKLIST);
         access.setMachineRule(c, MachineRule.BLACKLIST);

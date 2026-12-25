@@ -10,7 +10,6 @@ import com.gtnhrts.production.execution.TaskManager;
 import com.gtnhrts.production.recipe.ItemKey;
 import com.gtnhrts.production.recipe.ItemKeyAdapter;
 import com.gtnhrts.production.recipe.ProductionQueue;
-import com.gtnhrts.ui.island.MuoniumIslandBridge;
 import com.gtnhrts.ui.screen.Builder3DHud;
 import com.gtnhrts.ui.screen.LiquidCommanderScreen;
 import com.gtnhrts.ui.screen.StandaloneQuantityPickerOverlay;
@@ -333,6 +332,34 @@ public final class NeiBridge {
         return RtsConfig.uiShowBuilderNeiSidebars && isNeiVisible();
     }
 
+    /** Logical size of an NEI slot at the player's current GUI scale. */
+    public static int inventorySlotSize(int logicalWidth, int guiWidth) {
+        if (guiWidth > 0 && isCommanderNeiActive()) {
+            try {
+                int px = NeiImpl.slotSize();
+                if (px > 0) return Math.round((float) px * logicalWidth / guiWidth);
+            } catch (RuntimeException | LinkageError unavailable) {}
+        }
+        return 28;
+    }
+
+    /** Null means NEI has no live search box, which is different from an empty query. */
+    public static String inventoryQuery() {
+        if (!isCommanderNeiActive()) return null;
+        try {
+            return NeiImpl.inventoryQuery();
+        } catch (RuntimeException | LinkageError unavailable) {
+            return null;
+        }
+    }
+
+    public static void inventoryQuery(String text) {
+        if (text == null || !Loader.isModLoaded("NotEnoughItems")) return;
+        try {
+            NeiImpl.inventoryQuery(text);
+        } catch (RuntimeException | LinkageError unavailable) {}
+    }
+
     /** 在切换侧边栏显隐或调整窗口尺寸后立即重新执行 NEI 布局计算。 */
     public static void refreshLayout(GuiContainer gui) {
         if (gui == null || !Loader.isModLoaded("NotEnoughItems")) return;
@@ -513,6 +540,17 @@ public final class NeiBridge {
             LayoutManager.layout(gui);
         }
 
+        static int slotSize() { return codechicken.nei.ItemsGrid.SLOT_SIZE; }
+
+        static String inventoryQuery() {
+            return LayoutManager.searchField == null ? null : LayoutManager.searchField.text();
+        }
+
+        static void inventoryQuery(String text) {
+            if (LayoutManager.searchField != null && !text.equals(LayoutManager.searchField.text()))
+                LayoutManager.searchField.setText(text);
+        }
+
         static int[] bookmarkPanelBounds() {
             return widgetBounds(ItemPanels.bookmarkPanel);
         }
@@ -671,18 +709,9 @@ public final class NeiBridge {
             int quickCount = RtsRecipeButtonHandler.ButtonPolicy.quickCraftCount(
                     GuiScreen.isShiftKeyDown(), GuiScreen.isCtrlKeyDown(), hovered.getMaxStackSize(), isFluid);
             if (quickCount > 0) {
-                TaskManager.get().enqueueOrStart(key, hovered, quickCount, null);
-                String qtyLbl = isFluid ? (" " + quickCount + " mB") : (" x" + quickCount);
-                MuoniumIslandBridge.publishNotice(
-                        TaskManager.get().isAutoControlActive()
-                                ? com.gtnhrts.client.RtsI18n.zhEn("已追加排队", "Queued")
-                                : com.gtnhrts.client.RtsI18n.zhEn("立即合成", "Craft Now"),
-                        hovered.getDisplayName() + qtyLbl, "ok");
-                if (gui instanceof BuilderScreen) {
-                    ((BuilderScreen) gui).onQueueMutatedFromNei();
-                } else if (gui instanceof LiquidCommanderScreen) {
-                    ((LiquidCommanderScreen) gui).onQueueMutatedFromNei();
-                }
+                String message = RtsRecipeButton.quickCraft(key, hovered, quickCount);
+                if (gui instanceof BuilderScreen builder) builder.onQueueMutatedFromNei(message);
+                else if (gui instanceof LiquidCommanderScreen commander) commander.onQueueMutatedFromNei(message);
                 return true;
             }
             if (gui instanceof BuilderScreen && ((BuilderScreen) gui).getBuilder3dHud() != null) {

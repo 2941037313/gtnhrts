@@ -475,6 +475,9 @@ public final class LiquidWidgets {
     private int lastKnownMouseY = -1000;
 
     // 延迟渲染的悬停提示文本状态（在最顶层叠加通道绘制，绝不被面板裁切遮挡）
+    /** Optional contents are rendered in the same popup as the text, after list and canvas clipping. */
+    interface TooltipPreview { void draw(int x, int y, int width, RtsTheme.Palette theme); }
+    private TooltipPreview tooltipPreview;
     private String deferredTooltipText;
     private String deferredTooltipSub;
     private int deferredTooltipX;
@@ -523,6 +526,7 @@ public final class LiquidWidgets {
         popupClampMaxX = Integer.MAX_VALUE;
         deferredTooltipText = null;
         deferredTooltipSub = null;
+        tooltipPreview = null;
         if (focusedInputId != null && !focusChangedSinceLastFrame) {
             TextInput focused = findInput(focusedInputId);
             if (focused == null || !focused.visibleThisFrame || focused.blockedByModal) {
@@ -568,6 +572,7 @@ public final class LiquidWidgets {
         modalScrollBarStart = scrollBars.size();
         deferredTooltipText = null;
         deferredTooltipSub = null;
+        tooltipPreview = null;
         for (TextInput ti : inputs) {
             ti.blockedByModal = true;
         }
@@ -598,7 +603,14 @@ public final class LiquidWidgets {
         setTooltip(title, sub, mx, my);
     }
 
+    void recipeTooltip(String title, String sub, int mx, int my, TooltipPreview preview) {
+        if (isPopupOpen()) return;
+        setTooltip(title, sub, mx, my);
+        tooltipPreview = preview;
+    }
+
     private void setTooltip(String title, String sub, int mx, int my) {
+        tooltipPreview = null;
         this.deferredTooltipText = title;
         this.deferredTooltipSub = sub != null ? sub : "";
         this.deferredTooltipX = mx;
@@ -638,6 +650,11 @@ public final class LiquidWidgets {
         }
         int tw = (int) Math.ceil(contentW) + 18;
         int th = 24 + 14 * details.length;
+        boolean preview = tooltipPreview != null && vw >= 265 && th + 60 < vh - 16;
+        if (preview) {
+            tw = Math.max(tw, 246);
+            th += 57;
+        }
 
         int tx = deferredTooltipX + 10;
         int ty = deferredTooltipY + 14;
@@ -654,6 +671,7 @@ public final class LiquidWidgets {
         } else {
             fMain.draw(t1, tx + 9, ty + (th - fMain.height()) * 0.5, pal.ink);
         }
+        if (preview) tooltipPreview.draw(tx + 9, ty + th - 58, tw - 18, pal);
     }
 
     public float dt() {
@@ -924,6 +942,18 @@ public final class LiquidWidgets {
         double thumbY = ScrollBarMath.computeThumbY(y, h, scroll, visibleItems, totalItems);
         int maxSc = Math.max(1, totalItems - visibleItems);
         scrollBars.add(new ScrollBarZone(regionId, x, y, h, thumbY, thumbH, maxSc, false));
+    }
+
+    /** Walk, cleanup and deposit take over player control and call stopAll in TaskManager. */
+    void runStandalone(int x, int y, String action, Runnable start) {
+        if (!com.gtnhrts.production.execution.TaskManager.get().terminalBusy()) {
+            start.run();
+            return;
+        }
+        openContextMenu("replace_task", x, y, com.gtnhrts.client.RtsI18n.zhEn("将停止当前任务", "This will stop the current job"), List.of(
+                LiquidWidgets.MenuOption.item(com.gtnhrts.client.RtsI18n.zhEn("取消", "Cancel"), false, this::closePopup),
+                new LiquidWidgets.MenuOption(com.gtnhrts.client.RtsI18n.zhEn("停止并", "Stop and ") + action, "", RtsIcons.Icon.STOP,
+                        false, false, true, start)));
     }
 
     public boolean handleMouseClicked(int mx, int my, int button) {

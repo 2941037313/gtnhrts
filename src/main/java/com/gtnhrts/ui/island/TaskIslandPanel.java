@@ -108,7 +108,7 @@ final class TaskIslandPanel {
                         ? "[" + RtsKeyHandler.openRtsKeyLabel() + "] " + zhEn("处理后在队列中继续", "Review order, then resume")
                         : "[" + RtsKeyHandler.stopAllKeyLabel() + "] " + zhEn("处理后继续", "Fix and resume");
                 case WAITING, RETRYING -> zhEn("仍在自动处理", "Still working automatically");
-                default -> "[" + RtsKeyHandler.openRtsKeyLabel() + "] " + zhEn("控制台", "Console");
+                default -> "[" + RtsKeyHandler.openRtsKeyLabel() + "] " + zhEn("主面板", "Main panel");
             };
             String next = pages.size() > 1 ? zhEn("点击翻页 ", "Click for more ") + (page + 1) + "/" + pages.size()
                     : zhEn("右键收起", "Right-click to fold");

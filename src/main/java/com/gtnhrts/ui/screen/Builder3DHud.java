@@ -549,7 +549,10 @@ public final class Builder3DHud {
     }
 
     /** 当 {@link BuilderScreen} 关闭时释放当前激活的文本输入焦点与操作系统输入法（IME）会话。 */
+    public int[] getOverlayAvoidRectMc() { return overlays.avoidRect(screen); }
+
     public void onClosed() {
+        overlays.dispose();
         cancelPinnedMultiblock();
         ui.releaseImeFocus();
     }
@@ -798,7 +801,7 @@ public final class Builder3DHud {
             } else {
                 showToast(undone == UndoRoutingPolicy.UndoDomain.DEMOLITION
                         ? RtsI18n.zhEn("已撤销上一步拆除操作", "Undid last demolish action")
-                        : RtsI18n.zhEn("已撤销上一步幽灵投影", "Undid last ghost projection"));
+                        : RtsI18n.zhEn("已撤销上一个投影", "Undid last ghost projection"));
             }
         }
     }
@@ -940,7 +943,7 @@ public final class Builder3DHud {
         }
         var result = ProjectionManager.get().addStructure(mc.theWorld, batch, groupLabel);
         if (result.conflicts() > 0) {
-            showToast(RtsI18n.zhEn("结构未入队，冲突或不可用 " + result.conflicts() + " 格，已匹配 " + result.matched() + " 格",
+            showToast(RtsI18n.zhEn("无法添加结构，请检查位置和材料 " + result.conflicts() + " 格，已匹配 " + result.matched() + " 格",
                     "Not queued. Blocked or unavailable " + result.conflicts() + ", matched " + result.matched()));
             return false;
         }
@@ -1345,7 +1348,7 @@ public final class Builder3DHud {
             recordPanel(centerMidX - whispW / 2, whispY - 1, whispW, 17);
             if (Math.abs(vmx - centerMidX) < whispW / 2 && vmy >= whispY - 1 && vmy < whispY + 16) {
                 ui.deferTooltip(RtsI18n.zhEn("WASD 移动 · Ctrl + 鼠标旋转视角", "WASD pan · Ctrl + mouse orbit"),
-                        RtsI18n.zhEn("1–6 切换槽位 · Ctrl + Z 撤销 · Esc 返回", "1–6 slots · Ctrl + Z undo · Esc back"), vmx, vmy);
+                        RtsI18n.zhEn("1–6 切换栏位 · Ctrl + Z 撤销 · Esc 返回", "1–6 slots · Ctrl + Z undo · Esc back"), vmx, vmy);
             }
 
             // 当前工具的操作栏
@@ -1782,7 +1785,7 @@ public final class Builder3DHud {
                             if (it.key == null) return;
                             int qIdx = RtsUiApi.crafting().addToQueue(it.key, 4);
                             showToast(qIdx >= 0
-                                    ? RtsI18n.zhEn("已入队 ", "Queued ") + it.displayName + " ×4"
+                                    ? RtsI18n.zhEn("已加入队列 ", "Queued ") + it.displayName + " ×4"
                                     : RtsI18n.zhEn("无法加入队列 ", "Cannot queue ") + it.displayName);
                         });
                 ry += rowStep;
@@ -1852,7 +1855,7 @@ public final class Builder3DHud {
                         for (GtnhPlannerCompat.PlannedMachine pm : cachedPlannerSnap.aggregatedMachines) {
                             if (pm.itemKey != null) { RtsUiApi.crafting().addToQueue(pm.itemKey, pm.requiredCount); n++; }
                         }
-                        showToast(RtsI18n.zhEn("已入队 " + n + " 类 Planner 产线机器", "Queued " + n + " Planner machine types"));
+                        showToast(RtsI18n.zhEn("已加入队列 " + n + " 类 Planner 产线机器", "Queued " + n + " Planner machine types"));
                     }
                 }, null);
             }
@@ -1909,7 +1912,7 @@ public final class Builder3DHud {
                         showToast(RtsI18n.zhEn("已重试 ", "Retried ") + n);
                     });
             ui.icon(x + 46, by, 28, RtsIcons.Icon.MINUS, "ghost",
-                    RtsI18n.zhEn("仅移除失败项", "Remove failed entries only"), mx, my, () -> {
+                    RtsI18n.zhEn("移除失败项", "Remove failed entries only"), mx, my, () -> {
                         int n = projApi.clearFailed();
                         invalidateHudDataCaches();
                         showToast(RtsI18n.zhEn("已移除失败项 ", "Removed failed entries ") + n);
@@ -2114,7 +2117,7 @@ public final class Builder3DHud {
                 }, null);
             } else {
                 String label = emptySlot ? RtsI18n.zhEn("从 NEI 或选材面板选择方块", "Choose a block in NEI or Materials")
-                        : mbBp == null ? cur.displayName + (cur.multiblock ? RtsI18n.zhEn(" · 仅控制器", " · Controller only") : "")
+                        : mbBp == null ? cur.displayName + (cur.multiblock ? RtsI18n.zhEn(" · 只放控制器", " · Controller only") : "")
                         : mbBp.displayName + " · " + mbBp.sizeX + "×" + mbBp.sizeY + "×" + mbBp.sizeZ;
                 boolean action = mbBp != null || (!emptySlot && cur.multiblock);
                 int inset = action ? 58 : 24;
@@ -2237,7 +2240,7 @@ public final class Builder3DHud {
                 int cancelW = 68;
                 int saveW = areaBox.isReady() ? (w < 440 ? 96 : 132) : 0;
                 int rightBlock = cancelW + (saveW > 0 ? saveW + 6 : 0) + 14;
-                String statusLbl = RtsI18n.zhEn("收集蓝图 · ", "Capture · ") + selectionSummary();
+                String statusLbl = RtsI18n.zhEn("保存蓝图 · ", "Capture · ") + selectionSummary();
                 fBold.draw(fBold.trim(statusLbl, Math.max(80, w - rightBlock - 14)), x + 14, y + (h - fBold.height()) * 0.5, pal.trmAccentText());
                 int bx = x + w - 8 - cancelW;
                 ui.drawIconTextButton(bx, y + 5, cancelW, 26, RtsIcons.Icon.CLOSE, RtsI18n.zhEn("取消", "Cancel"), "danger", mx, my, new Runnable() {
@@ -2279,7 +2282,7 @@ public final class Builder3DHud {
                         RtsI18n.zhEn("蓝图库", "Library"), mx, my,
                         () -> activeDrawer = "blueprint".equals(activeDrawer) ? null : "blueprint");
                 ui.icon(end - 58, y + 5, 26, RtsIcons.Icon.PLUS, hasSelBp ? "text" : "primary",
-                        RtsI18n.zhEn("收集蓝图", "Capture blueprint"), mx, my, this::startBlueprintBoxCapture);
+                        RtsI18n.zhEn("保存蓝图", "Capture blueprint"), mx, my, this::startBlueprintBoxCapture);
                 if (hasSelBp) {
                     ui.icon(end - 26, y + 5, 26, RtsIcons.Icon.CLOSE, "text",
                             RtsI18n.zhEn("取消选择", "Deselect"), mx, my, () -> {
@@ -2314,8 +2317,8 @@ public final class Builder3DHud {
                     mx, my, () -> cullListOpen = !cullListOpen);
             rx -= 32;
             ui.icon(rx, y + 5, 26, RtsIcons.Icon.TARGET, cullSingleRevealMode ? "on" : "text",
-                    cullSingleRevealMode ? RtsI18n.zhEn("切换到框选隐藏", "Select areas to hide")
-                            : RtsI18n.zhEn("切换到单格恢复", "Reveal individual blocks"), mx, my, () -> {
+                    cullSingleRevealMode ? RtsI18n.zhEn("框选隐藏", "Select areas to hide")
+                            : RtsI18n.zhEn("逐个恢复", "Reveal individual blocks"), mx, my, () -> {
                         cullSingleRevealMode = !cullSingleRevealMode;
                         areaBox.reset();
                     });
@@ -2403,7 +2406,7 @@ public final class Builder3DHud {
                 int dGap = 4;
                 int modeW = (w - 16 - 26 - 4 * dGap) / 4;
                 String[][] dm = {
-                        { "SINGLE", RtsI18n.zhEn("单格入队", "Queue") },
+                        { "SINGLE", RtsI18n.zhEn("添加单个方块", "Queue") },
                         { "BOX", RtsI18n.zhEn("框选", "Area") },
                         { "CONNECTED", RtsI18n.zhEn("连锁", "Chain") },
                         { "INSTANT", RtsI18n.zhEn("立即单拆", "Mine Now") }
@@ -2959,7 +2962,7 @@ public final class Builder3DHud {
 
     private String singleRegionHint() {
         if ("passive".equals(regionKind)) {
-            return RtsI18n.zhEn("单格模式 · 点击方块切换被动保护", "Single block · Click to toggle passive protection");
+            return RtsI18n.zhEn("点击方块开启或关闭保护", "Single block · Click to toggle passive protection");
         }
         return RtsI18n.zhEn("单格模式 · 左键应用 · 右键恢复此设备",
                 "Single block · LMB apply · RMB restore");
@@ -2982,6 +2985,12 @@ public final class Builder3DHud {
         int vmx = UiScaleFrame.fromMcGuiX(mcMouseX, screen.width);
         int vmy = UiScaleFrame.fromMcGuiY(mcMouseY, screen.height);
 
+        if (overlays.isOpen()) {
+            overlays.click(ui, vmx, vmy, button);
+            NeiBridge.clearNeiTextFocus();
+            invalidateHudDataCaches();
+            return true;
+        }
         if (ui.handleMouseClicked(vmx, vmy, button)) {
             NeiBridge.clearNeiTextFocus();
             invalidateHudDataCaches();
@@ -3113,13 +3122,21 @@ public final class Builder3DHud {
         if (screen == null || screen.getMinecraft() == null) return false;
         UiScaleFrame.update(screen.getMinecraft());
         int x = UiScaleFrame.fromMcGuiX(mcMouseX, screen.width);
-        if (areaHandles.drag(x, UiScaleFrame.fromMcGuiY(mcMouseY, screen.height))) return true;
+        int y = UiScaleFrame.fromMcGuiY(mcMouseY, screen.height);
+        if (overlays.isOpen()) {
+            if (!overlays.drag(x, y, 0, 0)) ui.handleMouseDragged(x);
+            return true;
+        }
+        if (areaHandles.drag(x, y)) return true;
         ui.handleMouseDragged(x);
         return overlays.isOpen();
     }
 
     public boolean mouseReleased(int mcMouseX, int mcMouseY, int button) {
         ui.handleMouseReleased();
+        if (screen != null && overlays.release(UiScaleFrame.fromMcGuiX(mcMouseX, screen.width),
+                UiScaleFrame.fromMcGuiY(mcMouseY, screen.height), button)) return true;
+        if (overlays.isOpen()) return true;
         if (button != 0 || areaHandles.activeFace() == null) return false;
         mouseDragged(mcMouseX, mcMouseY);
         areaHandles.release();
@@ -3133,13 +3150,13 @@ public final class Builder3DHud {
         if (wheel == 0) {
             wheel = scrollY > 0.0D ? 120 : -120;
         }
-        if (overlays.isOpen()) {
-            overlays.scroll(wheel);
-            return true;
-        }
         UiScaleFrame.update(screen.getMinecraft());
         int vmx = UiScaleFrame.fromMcGuiX((int) Math.round(mcMouseX), screen.width);
         int vmy = UiScaleFrame.fromMcGuiY((int) Math.round(mcMouseY), screen.height);
+        if (overlays.isOpen()) {
+            overlays.scrollAt(vmx, vmy, wheel);
+            return true;
+        }
         var selection = WorldBinding.get().overheadDraft();
         if (selection != null && selection.availableModes().size() > 1 && !containsMc(mcMouseX, mcMouseY)) {
             selection.cycleWheel(wheel);

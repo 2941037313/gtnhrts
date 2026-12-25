@@ -1,0 +1,87 @@
+package com.gtnhrts.ui.screen;
+
+import com.gtnhrts.production.recipe.ItemKey;
+import com.gtnhrts.production.recipe.ProductionPlan;
+import com.gtnhrts.production.recipe.RecipeStep;
+import com.gtnhrts.ui.planner.RecipeTreeSummary;
+
+import java.util.ArrayList;
+import java.util.LinkedHashSet;
+import java.util.List;
+
+import static com.gtnhrts.client.RtsI18n.zhEn;
+
+/** A read-only projection. The planner is the sole source of shortages, tools and byproduct credits. */
+final class OrderMaterials {
+    record Line(ItemKey key, int needed, int available, int missing, int making) {}
+    record Hint(int batches, int produced, int perBatch) {
+        int remainder(int requested) { return Math.max(0, produced - requested); }
+    }
+
+    static List<Line> rows(ProductionPlan plan) {
+        if (plan == null) return List.of();
+        var summary = RecipeTreeSummary.from(plan);
+        var keys = new LinkedHashSet<>(summary.missing.keySet());
+        keys.addAll(summary.materials.keySet());
+        keys.addAll(summary.intermediates.keySet());
+        var result = new ArrayList<Line>();
+        for (var key : keys) {
+            int used = summary.materials.getOrDefault(key, 0);
+            int missing = summary.missing.getOrDefault(key, 0);
+            int available = plan.initialStockSnapshot.getOrDefault(key, 0);
+            int making = summary.intermediates.getOrDefault(key, 0);
+            result.add(new Line(key, Math.max(missing, used), available, missing, making));
+        }
+        return List.copyOf(result);
+    }
+
+    static Hint hint(ProductionPlan plan) {
+        if (plan == null || plan.rootTree == null || plan.rootTree.hasUnverifiedBranch) return null;
+        var step = plan.rootTree.recipe;
+        if (step == null || step.kind == RecipeStep.Kind.PASSIVE_LINE || step.outputChance < 10000
+                || step.primaryOutputCount < 1 || step.hasChancedInputs() || !step.primaryOutput.matches(plan.target)) return null;
+        return hint(plan.targetCount, step.primaryOutputCount);
+    }
+
+    static Hint hint(int amount, int perBatch) {
+        if (perBatch <= 0 || amount <= 0) return null;
+        int batches = 1 + (amount - 1) / perBatch;
+        long produced = (long) batches * perBatch;
+        return produced > Integer.MAX_VALUE ? null : new Hint(batches, (int) produced, perBatch);
+    }
+
+    static int stepBatches(int current, int direction, boolean shift, boolean control, int perBatch, int limit) {
+        if (perBatch < 1 || current < 1 || direction == 0 || limit < perBatch) return current;
+        long batches = 1 + (current - 1) / perBatch;
+        if (control) batches = direction > 0 ? batches * 2 : (batches + 1) / 2;
+        else batches += (long) Integer.signum(direction) * (shift ? 16 : 1);
+        return (int) Math.max(1, Math.min(limit / perBatch, batches)) * perBatch;
+    }
+
+    static String split(int amount, int stackSize, boolean fluid) {
+        if (amount <= 0) return "";
+        if (fluid) {
+            if (amount < 1000) return amount + " L";
+            return (amount / 1000) + zhEn(" 桶", " buckets") + (amount % 1000 == 0 ? "" : " + " + (amount % 1000) + " L");
+        }
+        if (stackSize <= 1 || amount < stackSize) return amount + zhEn(" 件", " items");
+        int rest = amount % stackSize;
+        return amount / stackSize + zhEn(" 组 × ", " stacks × ") + stackSize
+                + (rest == 0 ? "" : " + " + rest + zhEn(" 件", " items"));
+    }
+
+    static String amount(ItemKey key, int n) {
+        return n + (TerminalCatalog.fluid(key) ? " L" : "");
+    }
+
+    static String issue(ProductionPlan plan) {
+        if (plan == null || plan.success) return "";
+        if (!plan.routeStationShortfalls.isBlank()) return plan.routeStationShortfalls;
+        for (var gap : plan.missing) if (gap.stationMissing || gap.item == null) return gap.reason;
+        for (var gap : plan.missing) if (gap.missingCount > 0)
+            return zhEn("还缺 ", "Need ") + gap.item.displayName + " " + amount(gap.item, gap.missingCount);
+        return plan.availabilitySummary();
+    }
+
+    private OrderMaterials() {}
+}

@@ -72,4 +72,29 @@ class TerminalCatalogTest {
         assertEquals("999K", compact(999999));
         assertEquals("2B", compact(2000000000));
     }
+
+    @Test void typeAndAvailabilityCanBeCombinedAndSearchFiltersTheModFirst() {
+        assertEquals(List.of(Filter.ALL, Filter.ITEMS, Filter.FLUIDS, Filter.PATTERNS), TABS);
+        assertEquals(List.of(new Row(iron, 52, true)),
+                rows(stock, patterns, List.of(), "", Filter.ITEMS, Sort.COUNT, true, false));
+        assertEquals(List.of(new Row(water, 4000, false)),
+                rows(stock, patterns, List.of(), "", Filter.FLUIDS, Sort.COUNT, true, false));
+        assertEquals(List.of(new Row(iron, 52, true)),
+                rows(stock, patterns, List.of(), "", Filter.PATTERNS, Sort.COUNT, true, false));
+        assertEquals(iron, rows(stock, patterns, List.of(), "@MineCraft tieding", Filter.ALL, Sort.NAME).get(0).key());
+        assertTrue(rows(stock, patterns, List.of(iron), "@gt", Filter.STOCK, Sort.COUNT).isEmpty());
+        assertEquals(circuit, rows(stock, patterns, List.of(), "@gt dl", Filter.ITEMS, Sort.NAME).get(0).key());
+        assertEquals(21, Grid.fit(600, 360).columns());
+    }
+
+    @Test void searchPresetsAreCumulativeAndReversible() {
+        assertFalse(SearchMode.NORMAL.autoFocus());
+        assertTrue(SearchMode.FOCUS.autoFocus());
+        assertFalse(SearchMode.FOCUS.remember());
+        assertTrue(SearchMode.REMEMBER.remember());
+        assertTrue(SearchMode.NEI.autoFocus());
+        assertTrue(SearchMode.NEI.remember());
+        assertEquals(SearchMode.NORMAL, SearchMode.NEI.next(1));
+        for (var mode : SearchMode.values()) assertEquals(mode, mode.next(1).next(-1));
+    }
 }

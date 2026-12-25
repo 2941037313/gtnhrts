@@ -58,7 +58,7 @@ public final class RtsRecipeButtonHandler {
     /** 按钮点击范围与快捷合成数量。 */
     public static final class ButtonPolicy {
         public static final String TOOLTIP_HINT_ZH =
-                "左键: 选数进配方树 | Shift+左键: 立即合成1个 | Ctrl+左键: 立即合成1组";
+                "左键选数量 · Shift+左键合成一个 · Ctrl+左键合成一组";
         public static final String TOOLTIP_HINT_EN =
                 "L-Click: Pick Qty & Tree | Shift+L: Craft 1 (1000L) | Ctrl+L: Craft Stack";
 

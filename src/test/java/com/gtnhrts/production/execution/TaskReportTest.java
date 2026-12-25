@@ -58,7 +58,7 @@ class TaskReportTest {
         assertEquals(HELD, report.state());
         assertTrue(report.step().contains("Plate"));
         assertTrue(report.step().contains("Oxygen"));
-        assertTrue(report.reason().contains("8000 mB"));
+        assertTrue(report.reason().contains("8000 L"));
         assertTrue(report.detail().contains("Iron ×3"));
         assertFalse(report.advice().isBlank());
     }

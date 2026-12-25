@@ -287,7 +287,7 @@ public final class UnifiedCommandDock {
         long now = System.currentTimeMillis();
         if (now - lastStationCountMs >= 250L) {
             lastStationCountMs = now;
-            cachedStationCount = StationRegistry.get().getEffectiveStationCount();
+            cachedStationCount = StationRegistry.get().getEffectiveDeviceCount();
         }
         int stCount = cachedStationCount;
 
@@ -338,7 +338,7 @@ public final class UnifiedCommandDock {
 
         // 0. 跳转至 TRM-UI 指挥台控制台的按钮
         RtsTheme.Palette pal = RtsTheme.resolvedPalette();
-        String conLbl = dockW < 340 ? "UI" : RtsI18n.zhEn("控制台", "Console");
+        String conLbl = dockW < 340 ? RtsI18n.zhEn("面板", "Panel") : RtsI18n.zhEn("主面板", "Main panel");
         int conW = font.getStringWidth(conLbl) + 10;
         if (rx - conW >= minLeft) {
             rx -= conW;

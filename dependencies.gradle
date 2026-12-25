@@ -11,6 +11,13 @@ dependencies {
     def mui2 = "com.github.GTNewHorizons:ModularUI2:2.3.94-1.7.10:dev"
     devOnlyNonPublishable(mui2) { transitive = false }
     testImplementation(mui2) { transitive = false }
+    // Exercise the actual MUI2 panel and layout classes without launching a client.
+    testRuntimeOnly("com.github.GTNewHorizons:GTNHLib:0.11.54:dev") { transitive = false }
+    testRuntimeOnly("it.unimi.dsi:fastutil:8.5.18") { transitive = false }
+    testRuntimeOnly("org.joml:joml:1.10.8") { transitive = false }
+    testRuntimeOnly("curse.maven:neverenoughanimation-1062347:7664003") { transitive = false }
+    testRuntimeOnly("com.github.GTNewHorizons:lwjgl3ify:3.0.34:api") { transitive = false }
+    testRuntimeOnly("org.lwjgl.lwjgl:lwjgl:2.9.4-nightly-20150209") { transitive = false }
     // 无头测试没有启动 Forge 流体注册表，只替代 FluidStack 的注册表查询。
     testImplementation("org.mockito:mockito-core:5.14.2")
     devOnlyNonPublishable("com.github.GTNewHorizons:GTNHLib:0.11.54:dev") { transitive = false }

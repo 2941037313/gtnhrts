@@ -2,120 +2,123 @@ package com.gtnhrts.ui.screen;
 
 import com.gtnhrts.api.ui.CraftingUiApi;
 import com.gtnhrts.production.execution.TaskManager;
-import com.gtnhrts.production.recipe.*;
-import com.gtnhrts.ui.glass.*;
-import com.gtnhrts.ui.planner.RecipeTreeSummary;
-import com.gtnhrts.ui.theme.RtsTheme;
-import net.minecraft.client.Minecraft;
+import com.gtnhrts.production.recipe.ItemKey;
+import com.gtnhrts.production.recipe.ProductionPlan;
+import com.gtnhrts.production.recipe.ProductionQueue;
+import com.gtnhrts.ui.glass.RtsIcons.Icon;
 
-import java.util.*;
+import java.util.HashSet;
+import java.util.Set;
+import java.util.StringJoiner;
 import java.util.concurrent.CompletableFuture;
 
 import static com.gtnhrts.client.RtsI18n.zhEn;
+import static com.gtnhrts.ui.screen.CommanderWidgets.*;
 
 final class TerminalReview {
     final ItemKey key;
     final int count;
+    final String pin;
     private CompletableFuture<ProductionPlan> work;
-    private List<Line> lines;
     private final ProductionQueue.QueueEntry draft;
     private boolean treeVisible;
     private final Set<String> folded = new HashSet<>();
-    private record Line(ItemKey item, int stock, int make, int missing) {}
+    private record View(TerminalReview review, ProductionPlan plan, boolean finished, boolean tree, boolean busy) {}
 
-    TerminalReview(ItemKey key, int count) {
+    private View view;
+    Object prepare() {
+        // Read the completion flag first. A failed future must never break the render thread.
+        boolean done = work.isDone();
+        ProductionPlan plan = done && !work.isCompletedExceptionally() ? work.getNow(null) : null;
+        return view = new View(this, plan, done, treeVisible, TaskManager.get().terminalBusy());
+    }
+
+    TerminalReview(ItemKey key, int count, String pin, ProductionPlan preview) {
+        this.pin = pin;
         this.key = key;
         this.count = Math.min(count, ProductionQueue.QueueEntry.maxAllowedCount(key));
-        draft = new ProductionQueue.QueueEntry(key, null, this.count);
-        refresh();
+        draft = new ProductionQueue.QueueEntry(key, null, this.count, pin);
+        if (preview == null) refresh();
+        else work = CompletableFuture.completedFuture(preview);
     }
 
     void cancel() { work.cancel(false); }
 
     private void refresh() {
         if (work != null) cancel();
-        lines = null;
         treeVisible = false;
         folded.clear();
-        work = CraftingUiApi.get().previewTerminalOrder(key, count);
+        work = CraftingUiApi.get().previewTerminalOrder(key, count, pin);
     }
 
-    private static List<Line> materials(ProductionPlan plan) {
-        var summary = RecipeTreeSummary.from(plan);
-        Set<ItemKey> keys = new LinkedHashSet<>(summary.missing.keySet());
-        keys.addAll(summary.materials.keySet());
-        keys.addAll(summary.intermediates.keySet());
-        List<Line> rows = new ArrayList<>();
-        for (ItemKey item : keys) {
-            rows.add(new Line(item, plan.initialStockSnapshot.getOrDefault(item, 0),
-                    summary.intermediates.getOrDefault(item, 0), summary.missing.getOrDefault(item, 0)));
-        }
-        return rows;
-    }
-
-    private static String quantity(ItemKey key, int amount) {
-        if (amount <= 0) return "—";
-        return Integer.toString(amount) + (TerminalCatalog.fluid(key) ? " mB" : "");
-    }
-
-    void draw(LiquidWidgets ui, LiquidCommanderScreen host, int x, int y, int w, int h, int mx, int my,
-              Runnable cancel, Runnable tree, Runnable start) {
-        var pal = RtsTheme.resolvedPalette();
-        var title = RtsTrueTypeFont.bold(13);
-        var font = RtsTrueTypeFont.regular(11.5f);
-        var mc = Minecraft.getMinecraft();
-        // 先读取完成状态，避免后台恰好在两个判断之间失败，getNow 向渲染线程抛出异常。
-        boolean done = work.isDone();
-        boolean failed = done && work.isCompletedExceptionally();
-        ProductionPlan plan = done && !failed ? work.getNow(null) : null;
+    void build(CommanderWidgets k, LiquidCommanderScreen host, Runnable cancel, Runnable tree, Runnable start) {
+        var p = k.colors;
+        var b = k.body;
+        var v = view;
+        var plan = v.plan;
         boolean ready = plan != null && plan.success;
-        String label = key.displayName + " ×" + quantity(key, count);
-        title.draw(title.trim(label, w - 80), x, y + 4, pal.ink);
-        ui.icon(x + w - 66, y, 30, RtsIcons.Icon.EDIT, "text",
-                zhEn("手选配方 · 新建独立订单", "Pick recipes in a new order"), mx, my, tree);
-        ui.icon(x + w - 30, y, 30, RtsIcons.Icon.REFRESH, "text", zhEn("重新核对", "Recheck"), mx, my, this::refresh);
-        String status = failed ? zhEn("试算中断，请点刷新重试", "Preview interrupted. Refresh to retry.")
-                : plan == null ? zhEn("正在核对材料与机器…", "Checking materials and machines…")
-                : !plan.routeStationShortfalls.isEmpty() ? plan.routeStationShortfalls
-                : !plan.routeDiagnosticNote.isEmpty() ? plan.routeDiagnosticNote : plan.availabilitySummary();
-        font.draw(font.trim(status, w - 36), x, y + 27, ready ? pal.trmOk() : plan == null ? pal.muted : pal.trmWarn());
-        if (my >= y + 24 && my < y + 46 && mx >= x && mx < x + w - 32) ui.deferTooltip(status, mx, my);
+        var title = b.top(32);
+        k.title(title.before(72), key.displayName + " × " + OrderMaterials.amount(key, count));
+        k.icon(title.before(36).right(32), Icon.EDIT,
+                zhEn("加入队列并选择配方", "Add to queue and choose recipes"), tree);
+        k.icon(title.right(32), Icon.REFRESH, zhEn("重新检查", "Recheck"), this::refresh);
+        String status = plan == null ? v.finished ? zhEn("无法预览，请刷新重试", "Preview unavailable. Refresh to retry.")
+                : zhEn("正在检查材料和机器…", "Checking materials and machines…")
+                : ready ? zhEn("材料齐全", "Ready") : OrderMaterials.issue(plan);
+        k.paint(b.below(32).top(25), (w,h,over) -> {
+            text(status, 0, 0, w, h, 13, ready ? p.trmOk() : v.finished ? p.trmWarn() : p.muted);
+            if (over) k.tooltip(status);
+        });
         boolean hasTree = plan != null && plan.rootTree != null;
-        if (treeVisible && hasTree) {
-            host.drawReviewTree(draft, plan, folded, x, y + 46, w, h - 86, mx, my);
-        } else if (plan != null) {
-            if (lines == null) lines = materials(plan);
-            int col = Math.min(122, w / 5), left = x + w - 3 * col - 9;
-            font.draw(zhEn("材料", "Material"), x + 6, y + 56, pal.muted);
-            font.draw(zhEn("库存", "Stock"), left, y + 56, pal.muted);
-            font.draw(zhEn("制作", "Make"), left + col, y + 56, pal.muted);
-            font.draw(zhEn("缺少", "Missing"), left + col * 2, y + 56, pal.muted);
-            int visible = Math.max(1, (h - 114) / 32);
-            int scroll = ui.registerScrollRegion("terminal_bill", x, y + 73, w, visible * 32, lines.size(), visible);
-            for (int i = scroll; i < Math.min(scroll + visible, lines.size()); i++) {
-                Line row = lines.get(i);
-                int top = y + 73 + (i - scroll) * 32;
-                boolean hover = mx >= x && mx < x + w && my >= top && my < top + 30;
-                ui.drawRow(x, top, w - 8, 30, false, hover);
-                LiquidWidgets.drawItemStack(mc, mc.fontRenderer, ItemKeyAdapter.toStack(row.item), x + 5, top + 3);
-                font.draw(font.trim(row.item.displayName, left - x - 42), x + 34, top + 7, pal.ink);
-                int[] values = {row.stock, row.make, row.missing};
-                for (int j = 0; j < 3; j++) {
-                    font.draw(font.trim(quantity(row.item, values[j]), col - 6), left + j * col, top + 7,
-                            values[j] == 0 ? pal.muted : j == 2 ? pal.trmDanger() : j == 1 ? pal.trmAccentText() : pal.ink);
-                }
-                if (hover) ui.deferTooltip(row.item.displayName, quantity(row.item, row.stock) + " / "
-                        + quantity(row.item, row.make) + " / " + quantity(row.item, row.missing), mx, my);
-            }
-            ui.drawThinScrollBar(x + w - 5, y + 73, visible * 32, scroll, visible, lines.size());
+        var area = b.below(59).above(43);
+        if (v.tree && hasTree) k.content(area, (x,y,w,h,mx,my) ->
+                host.drawReviewTree(draft, plan, folded, x, y, w, h, mx, my));
+        else if (plan != null) table(k, area, plan);
+        var actions = b.bottom(34);
+        k.button(actions.cell(0, 3, 6), zhEn("取消", "Cancel"), Style.TEXT, cancel);
+        k.button(actions.cell(1, 3, 6), v.tree ? zhEn("材料清单", "Materials") : zhEn("查看合成树", "Recipe tree"),
+                v.tree ? Icon.LIST : Icon.TREE, Style.OUTLINE, null, hasTree ? () -> treeVisible = !v.tree : null);
+        k.button(actions.cell(2, 3, 6), v.busy ? zhEn("加入队列", "Add to queue") : zhEn("开始合成", "Start"),
+                Style.PRIMARY, ready ? () -> {
+                    if (v.busy == TaskManager.get().terminalBusy() && view.equals(v)) start.run();
+                } : null);
+    }
+
+    private static void table(CommanderWidgets k, CommanderBounds table, ProductionPlan plan) {
+        var rows = OrderMaterials.rows(plan);
+        var p = k.colors;
+        if (rows.isEmpty()) {
+            if (plan.success) k.paint(table, (w,h,over) -> center(zhEn("无需额外材料", "No extra materials"),
+                    0,0,w,h,13,p.muted));
+            return;
         }
-        int bottom = y + h - 32, width = (w - 16) / 3;
-        ui.drawIconTextButton(x, bottom, width, 32, null, zhEn("取消", "Cancel"), "ghost", mx, my, cancel, null);
-        ui.drawIconTextButton(x + width + 8, bottom, width, 32, treeVisible ? RtsIcons.Icon.LIST : RtsIcons.Icon.TREE,
-                treeVisible ? zhEn("材料清单", "Materials") : zhEn("查看合成树", "Recipe tree"),
-                hasTree ? "ghost" : "text", mx, my, hasTree ? () -> treeVisible = !treeVisible : null, null);
-        ui.drawIconTextButton(x + 2 * width + 16, bottom, width, 32, RtsIcons.Icon.PLAY,
-                TaskManager.get().terminalBusy() ? zhEn("排队合成", "Queue") : zhEn("开始合成", "Start"),
-                ready ? "primary" : "text", mx, my, ready ? start : null, null);
+        String[] columns = {zhEn("需要", "Need"), zhEn("可用", "Available"),
+                zhEn("合成", "Make"), zhEn("还缺", "Missing")};
+        int col = Math.min(108, (table.w() - 9) / 6);
+        int listHeight = Math.max(29, Math.min(40, table.h() / 8));
+        k.paint(table.top(24).before(9), (w,h,over) -> {
+            text(zhEn("材料", "Material"), 4, 0, w - 4 * col, h, 12, p.muted);
+            for (int i = 0; i < columns.length; i++)
+                right(columns[i], w - (4 - i) * col, 0, col - 5, h, 12, p.muted);
+        });
+        k.virtualList("terminal_bill", table.below(25), rows.size(), listHeight, i -> rows.get(i).key(),
+                (index,w,h,hover) -> {
+                    var row = rows.get(index);
+                    var item = row.key();
+                    if (hover) rect(0, 1, w, h - 2, 4, p.hover);
+                    rect(0, h - 1, w, 1, 0, p.trmHairline());
+                    text(item.displayName, h, 0, w - 4 * col - h, h, 12, row.missing() > 0 ? p.trmWarn() : p.ink);
+                    int[] amounts = {row.needed(), row.available(), row.making(), row.missing()};
+                    var caption = hover ? new StringJoiner("   ") : null;
+                    for (int i = 0; i < amounts.length; i++) {
+                        int value = amounts[i];
+                        String label = value > 0 || i == 1 ? OrderMaterials.amount(item, value) : "—";
+                        int color = value <= 0 ? p.muted : i == 3 ? p.trmDanger() : i == 2 ? p.accent : p.ink;
+                        right(label, w - (4 - i) * col, 0, col - 5, h, 12, color);
+                        if (hover && value > 0) caption.add(columns[i] + " " + label);
+                    }
+                    if (hover) k.ui.deferTooltip(item.displayName, caption.toString(),
+                            k.root.getContext().getAbsMouseX(), k.root.getContext().getAbsMouseY());
+                }, null);
     }
 }

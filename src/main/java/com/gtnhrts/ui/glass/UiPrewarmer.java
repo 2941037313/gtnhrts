@@ -60,9 +60,9 @@ public final class UiPrewarmer {
                     + "·…×—–→←›‹✦✓✕◆└▶☀☾°≤≥•「」【】（）()[]{}<>:：,，.。/\\|-_+*#@!！?？%0123456789";
 
     private static final String TITLE_UI_VOCABULARY =
-            "GTNH-RTS基地总览与工作流AI指挥官自动合成库存检索生产队列蓝图库Planner站点箱子读取名单产线管理虚拟影子监控"
+            "总览库存合成工作区工具全部物品流体样板搜索名称拼音模组我的配方机器状态仓储产线队列当前任务设备设置"
                     + "特色自动化CropsNH杂交林业养蜂神秘时代4矿脉油田雷达OreSim种子反推匠魂定制工坊TinkersConstruct世界导航"
-                    + "投影建造安全1×1拆除外观运行灵动岛设置RtsUiApiStorageUiApiAiUiApi0123456789·()—…";
+                    + "投影建造安全1×1拆除浅深色界面任务提示自动化常用配方合成预览查看用料开始还缺加入进料口出料口0123456789·()—…";
 
     private UiPrewarmer() {}
 

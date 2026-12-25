@@ -255,11 +255,8 @@ public final class CraftingUiApi {
             return Collections.emptyList();
         }
         int cap = Math.max(1, Math.min(100, limit));
-        String normQ = AiToolSchema.normalizeSearchText(query);
-        if (normQ.isEmpty()) {
-            return Collections.emptyList();
-        }
-        String[] tokens = normQ.indexOf(' ') >= 0 ? normQ.split("\\s+") : null;
+        InventoryQuery search = InventoryQuery.parse(query);
+        if (search.empty()) return Collections.emptyList();
         Map<ItemKey, Integer> stock = StationRegistry.get().collectAvailableStock(mc.thePlayer);
         Map<String, Integer> stockByCanon = new LinkedHashMap<>(Math.max(16, stock.size() * 2));
         for (Map.Entry<ItemKey, Integer> e : stock.entrySet()) {
@@ -273,22 +270,20 @@ public final class CraftingUiApi {
         // 非阻塞：若后台预热仍在构建 50,000+ 配方的搜索目录，
         // 则先立即返回现有库存中的匹配项，待后台预热完成后让 UI 无缝刷新。
         for (InGameRecipeSource.SearchEntry entry : InGameRecipeSource.get().getSearchEntriesNonBlocking()) {
-            if (entry == null || entry.key == null || !seen.add(entry.canonicalKey)) continue;
+            if (entry == null || entry.key == null || !search.acceptsMod(entry.key) || !seen.add(entry.canonicalKey)) continue;
             int stk = stockByCanon.getOrDefault(entry.canonicalKey, 0);
-            int sc = AiToolSchema.scorePreNormalizedItemSearchMatch(
-                    normQ, tokens, entry.normDisplay, entry.normReg, entry.normRegMeta, true, stk);
+            int sc = search.score(entry.normDisplay, entry.normReg, entry.normRegMeta, true, stk);
             if (sc > 0) {
                 candidates.add(new SearchCandidate(entry.key, true, stk, sc));
             }
         }
         for (Map.Entry<ItemKey, Integer> e : stock.entrySet()) {
             ItemKey k = e.getKey();
-            if (k == null || !seen.add(k.canonicalKey())) continue;
+            if (k == null || !search.acceptsMod(k) || !seen.add(k.canonicalKey())) continue;
             int stk = e.getValue() != null ? e.getValue() : 0;
             String nd = AiToolSchema.normalizeSearchText(k.displayName);
             String nr = AiToolSchema.normalizeSearchText(k.registryId);
-            int sc = AiToolSchema.scorePreNormalizedItemSearchMatch(
-                    normQ, tokens, nd, nr, nr + "@" + k.meta, false, stk);
+            int sc = search.score(nd, nr, nr + "@" + k.meta, false, stk);
             if (sc > 0) {
                 candidates.add(new SearchCandidate(k, false, stk, sc));
             }
@@ -863,7 +858,7 @@ public final class CraftingUiApi {
                         } catch (RuntimeException e) {
                             work.computationFailed = true;
                             com.gtnhrts.GtnhRtsMod.LOG.error("Recipe queue preview failed for " + target, e);
-                            String reason = RtsI18n.zhEn("配方计算中断，请重扫并规划。错误：", "Recipe check interrupted. Replan. Error: ")
+                            String reason = RtsI18n.zhEn("计算中断，请刷新重试。", "Recipe check interrupted. Replan. Error: ")
                                     + e.getClass().getSimpleName();
                             plan = ProductionPlan.fail(target, counts.get(i), Collections.emptyMap(), Collections.emptyList(),
                                     RecipeTreeNode.missingLeaf(target, counts.get(i), 0, false, reason), reason);
@@ -900,7 +895,7 @@ public final class CraftingUiApi {
             if (error instanceof java.util.concurrent.TimeoutException) {
                 // 不将仅供浏览的中间树当成可执行计划，也不对同一份输入无限重试。
                 plans = new ArrayList<>();
-                String reason = RtsI18n.zhEn("配方核对超时，请调整路线或重扫", "Recipe check timed out. Change route or rescan.");
+                String reason = RtsI18n.zhEn("检查配方超时，请刷新或换个配方", "Recipe check timed out. Change route or rescan.");
                 for (int i = 0; i < rows.size(); i++) {
                     ItemKey target = targets.get(i);
                     ProductionPlan partial = work.diagnostics.get(i);
@@ -982,14 +977,16 @@ public final class CraftingUiApi {
     public UiActionResult startQueueAll() {
         boolean ok = TaskManager.get().startQueueProduction();
         return ok
-                ? UiActionResult.ok(RtsI18n.zhEn("已启动生产队列。", "Started production queue."))
+                ? UiActionResult.ok(RtsI18n.zhEn("已开始按顺序合成", "Started production queue."))
                 : UiActionResult.fail("QUEUE_START_FAILED", TaskManager.get().getLastNotice());
     }
 
     public UiActionResult startQueueEntry(int index) {
+        boolean busy = TaskManager.get().terminalBusy();
         boolean ok = TaskManager.get().startQueueEntry(index);
         return ok
-                ? UiActionResult.ok(RtsI18n.zhEn("已启动/加入队列项 #", "Started/enqueued queue entry #") + index)
+                ? UiActionResult.ok(busy ? RtsI18n.zhEn("已排到下一项", "Will craft next")
+                        : RtsI18n.zhEn("已开始合成", "Crafting started"))
                 : UiActionResult.fail("QUEUE_ENTRY_FAILED", TaskManager.get().getLastNotice());
     }
 
@@ -1000,7 +997,7 @@ public final class CraftingUiApi {
             return UiActionResult.fail("QUEUE_ENQUEUE_FAILED", TaskManager.get().getLastNotice());
         }
         return UiActionResult.ok(wasBusy
-                ? RtsI18n.zhEn("已追加至排队队列，当前任务完成后自动继续。", "Appended to production queue; will continue automatically after current job.")
+                ? RtsI18n.zhEn("已加入队列，当前任务结束后继续合成", "Appended to production queue; will continue automatically after current job.")
                 : TaskManager.get().getLastNotice());
     }
 
@@ -1050,6 +1047,7 @@ public final class CraftingUiApi {
         List<WorldStation> raw = reg.getAllDiscoveredSortedByDistance(feet);
         List<StationSnapshot> out = new ArrayList<>(raw.size());
         for (WorldStation ws : raw) {
+            if (ws.naturalWater) continue;
             double dist = WorldStation.AE2_WIRELESS_POS.equals(ws.pos)
                     ? 0.0 : Math.sqrt(feet.distSq(ws.pos));
             boolean isStorage = ws.type == StationType.STORAGE;
@@ -1082,7 +1080,7 @@ public final class CraftingUiApi {
             return UiActionResult.fail("NOT_FOUND", RtsI18n.zhEn("坐标 " + pos + " 处未注册站点。", "No station registered at " + pos + "."));
         }
         TaskManager.get().walkToStation(st);
-        return UiActionResult.ok(RtsI18n.zhEn("正在寻路前往: ", "Pathing to: ") + st.displayName);
+        return UiActionResult.ok(RtsI18n.zhEn("正在前往 ", "Pathing to: ") + st.displayName);
     }
 
     public UiActionResult cleanupMachine(BlockPos3 pos) {
@@ -1097,7 +1095,7 @@ public final class CraftingUiApi {
         }
         boolean ok = TaskManager.get().cleanupStation(st);
         return ok
-                ? UiActionResult.ok(RtsI18n.zhEn("已启动清理机器: ", "Started cleaning machine: ") + st.displayName)
+                ? UiActionResult.ok(RtsI18n.zhEn("正在清理 ", "Started cleaning machine: ") + st.displayName)
                 : UiActionResult.fail("CLEANUP_FAILED", TaskManager.get().getLastNotice());
     }
 
@@ -1105,7 +1103,7 @@ public final class CraftingUiApi {
         if (target == null) return UiActionResult.fail("INVALID_ARG", RtsI18n.zhEn("目标物品不能为空。", "Target item cannot be null."));
         boolean ok = TaskManager.get().startFetchFromStorage(target, count);
         return ok
-                ? UiActionResult.ok(RtsI18n.zhEn("已启动取料: ", "Started fetching: ") + com.gtnhrts.production.execution.TaskReport.amount(target, count))
+                ? UiActionResult.ok(RtsI18n.zhEn("正在取出 ", "Started fetching: ") + com.gtnhrts.production.execution.TaskReport.amount(target, count))
                 : UiActionResult.fail("FETCH_FAILED", TaskManager.get().getLastNotice());
     }
 
@@ -1114,7 +1112,7 @@ public final class CraftingUiApi {
         int qty = Math.max(1, Math.min(2304, count));
         boolean ok = TaskManager.get().startPutItemIntoContainer(pos, target, qty);
         return ok
-                ? UiActionResult.ok(RtsI18n.zhEn("已启动放入容器: ", "Started putting into container: ") + target.displayName + " x" + qty)
+                ? UiActionResult.ok(RtsI18n.zhEn("正在存入 ", "Started putting into container: ") + target.displayName + " x" + qty)
                 : UiActionResult.fail("PUT_FAILED", TaskManager.get().getLastNotice());
     }
 
@@ -1122,7 +1120,7 @@ public final class CraftingUiApi {
         int slots = Math.max(4, Math.min(34, targetFreeSlots));
         boolean ok = TaskManager.get().startDepositSurplusToChest(slots);
         return ok
-                ? UiActionResult.ok(RtsI18n.zhEn("已启动整理背包存仓（目标空位 " + slots + "）。",
+                ? UiActionResult.ok(RtsI18n.zhEn("正在整理背包，准备腾出 " + slots + " 格",
                         "Started depositing surplus inventory (target free slots: " + slots + ")."))
                 : UiActionResult.fail("DEPOSIT_FAILED", TaskManager.get().getLastNotice());
     }
@@ -1130,7 +1128,7 @@ public final class CraftingUiApi {
     public UiActionResult startStorageIndex(boolean forceRefreshWireless) {
         boolean ok = TaskManager.get().startStorageIndex(forceRefreshWireless);
         return ok
-                ? UiActionResult.ok(RtsI18n.zhEn("已启动附近存储索引。", "Started indexing nearby storage."))
+                ? UiActionResult.ok(RtsI18n.zhEn("正在检查附近的仓储", "Started indexing nearby storage."))
                 : UiActionResult.fail("INDEX_FAILED", TaskManager.get().getLastNotice());
     }
 

@@ -328,7 +328,7 @@ final class LiquidCommanderPages {
         saveCropSelection();
         boolean ok = breeder.startOrder(fields,selected);
         if (ok) cropPanel = 1;
-        if (ok) MuoniumIslandBridge.publishNotice("CropsNH 杂交启动", selected.target, "ok");
+        if (ok) MuoniumIslandBridge.publishNotice("已开始杂交", selected.target, "ok");
         lastCropsCacheMs = 0L;
         toast.accept(breeder.getStatusText());
     }
@@ -577,7 +577,7 @@ final class LiquidCommanderPages {
         ui.drawRow(x + 14, prevY, leftW - 28, 42, !activeTarget.isEmpty(), false);
         fBold.draw(fBold.trim(RtsI18n.zhEn("当前目标：", "Target: ")
                 + (activeLabel.isEmpty() ? RtsI18n.zhEn("（未指定）", "(None)") : activeLabel)
-                + (activeTarget.isEmpty() ? "" : RtsI18n.zhEn("  ·  查看排田 ›", "  ·  View route ›")), leftW - 50), x + 22, prevY + 5, pal.trmAccentText());
+                + (activeTarget.isEmpty() ? "" : RtsI18n.zhEn("  ·  查看农田安排 ›", "  ·  View route ›")), leftW - 50), x + 22, prevY + 5, pal.trmAccentText());
         String planDesc = plan != null && plan.summaryText != null && !plan.summaryText.isEmpty()
                 ? plan.summaryText
                 : RtsI18n.zhEn("正在计算亲本和农田安排…", "Planning parents and fields…");
@@ -616,7 +616,7 @@ final class LiquidCommanderPages {
                 @Override public void accept(double v) { cropSelection.resistance = (int) Math.round(v); changedStats = true; }
             });
         } else if (mode == CropPageState.Mode.BULK) {
-            fSub.draw("目标背包种子数  ×" + cropSelection.amount,x+14,slY,pal.ink);
+            fSub.draw("背包里要留的种子数  ×" + cropSelection.amount,x+14,slY,pal.ink);
             ui.drawSlider("c_amount",x+14,slY+16,leftW-28,1,64,cropSelection.amount,v -> {
                 cropSelection.amount = (int)Math.round(v);
                 changedStats = true;
@@ -642,7 +642,7 @@ final class LiquidCommanderPages {
         // ---- 右侧卡片：农田区域管理（支持滚动） ----
         ui.drawCard(rightX, y, rightW, h, false);
         int tabWidth = (rightW - 24) / 3;
-        String[] tabs = {"农田 " + selectedCount, "排田", "种子库"};
+        String[] tabs = {"农田 " + selectedCount, "农田安排", "种子库"};
         for (int tab = 0; tab < tabs.length; tab++) {
             final int choice = tab;
             int tx = rightX + 12 + tab * tabWidth;
@@ -658,8 +658,8 @@ final class LiquidCommanderPages {
                 lastCropsCacheMs = 0;
             },null);
         } else {
-            String hint = cropPanel == 0 ? "打开开关允许使用，点名称设为优先田"
-                    : cropPanel == 1 ? (cs.active ? "本轮进度 · 成熟后收种，按需补位" : "预计安排 · 按实际收种重新排田")
+            String hint = cropPanel == 0 ? "勾选要用的农田，点击名称设为优先"
+                    : cropPanel == 1 ? (cs.active ? "本轮进度 · 成熟后收种并补种" : "预计安排 · 根据收到的种子调整")
                     : "历史属性不计入可用库存";
             fSub.draw(fSub.trim(hint,rightW-30),rightX+14,y+46,pal.muted);
         }
@@ -763,7 +763,7 @@ final class LiquidCommanderPages {
             };
             int lastX = rightX + rightW - 12 - button;
             ui.icon(lastX - step, buttonsY, button, RtsIcons.Icon.TARGET, "text",
-                    RtsI18n.zhEn("点选重划主田", "Pick new main farm corners"), mx, my, () -> redraw.accept(startBinding));
+                    RtsI18n.zhEn("重新选择主田", "Pick new main farm corners"), mx, my, () -> redraw.accept(startBinding));
             ui.icon(lastX, buttonsY, button, RtsIcons.Icon.CUBE_3D, "text",
                     RtsI18n.zhEn("在 3D 中重划主田", "Redraw main farm in 3D"), mx, my, () -> redraw.accept(openFarmDraft));
         }
@@ -773,7 +773,7 @@ final class LiquidCommanderPages {
             RegionDrawDraft.beginFarm(name, null);
         };
         ui.icon(rightX + 12, buttonsY, button, RtsIcons.Icon.TARGET, "ghost",
-                RtsI18n.zhEn("点选绑定 · 农田的两个地面对角", "Pick opposite ground corners for a farm"),
+                RtsI18n.zhEn("选择农田地面的两个对角", "Pick opposite ground corners for a farm"),
                 mx, my, () -> { prepareFarm.run(); startBinding.run(); });
         ui.icon(rightX + 12 + step, buttonsY, button, RtsIcons.Icon.CUBE_3D, "primary",
                 RtsI18n.zhEn("在 3D 中框选农田", "Draw a farm in 3D"),
@@ -881,7 +881,7 @@ final class LiquidCommanderPages {
             public void run() {
                 String t = !selectedBeeCanonical.isEmpty() ? selectedBeeCanonical : inBeeCustom.value.trim();
                 UiActionResult r = bees.startBreeding(t);
-                if (r.ok) MuoniumIslandBridge.publishNotice(RtsI18n.zhEn("养蜂育种启动", "Bee Breeding Started"), t, "ok");
+                if (r.ok) MuoniumIslandBridge.publishNotice(RtsI18n.zhEn("已开始育种", "Bee Breeding Started"), t, "ok");
                 lastBeesCacheMs = 0L;
                 toast.accept(r.message);
             }
@@ -892,7 +892,7 @@ final class LiquidCommanderPages {
             public void run() {
                 bees.stop();
                 lastBeesCacheMs = 0L;
-                toast.accept(RtsI18n.zhEn("已停止养蜂自动化", "Stopped bee breeding automation"));
+                toast.accept(RtsI18n.zhEn("已停止养蜂", "Stopped bee breeding automation"));
             }
         });
 
@@ -1016,7 +1016,7 @@ final class LiquidCommanderPages {
                     selectedBeeParents = b.parentsSummary;
                     selectedBeeMod = b.modName;
                     UiActionResult r = bees.startBreeding(b.canonicalName);
-                    if (r.ok) MuoniumIslandBridge.publishNotice(RtsI18n.zhEn("养蜂育种启动", "Bee Breeding Started"), b.displayName, "ok");
+                    if (r.ok) MuoniumIslandBridge.publishNotice(RtsI18n.zhEn("已开始育种", "Bee Breeding Started"), b.displayName, "ok");
                     toast.accept(r.message);
                 }
             });
@@ -1184,7 +1184,7 @@ final class LiquidCommanderPages {
             }
             List<GtnhOreSimulator.VeinSearchResult> veins = cachedOreVeins;
             int switchY = by + 40;
-            String fullLabel = RtsI18n.zhEn("背包满时继续采矿", "Keep mining when full");
+            String fullLabel = RtsI18n.zhEn("背包满了也继续采矿", "Keep mining when full");
             fReg.draw(fullLabel, x + 8, switchY + 2, pal.ink);
             int switchX = x + (int) Math.ceil(fReg.width(fullLabel)) + 20;
             int statusW = w - (switchX - x) - 56;
@@ -1213,7 +1213,7 @@ final class LiquidCommanderPages {
                 fBold.draw(fBold.trim(vp.roll.vein.displayName + "  (" + Math.round(vp.distanceBlocks) + "m)", Math.max(60, rowW - 90)), x + 14, ly + 5, pal.ink);
                 fSub.draw(fSub.trim(RtsI18n.zhEn("预计位置 (", "Estimate (") + cx + ", Y=" + cy + ", " + cz + ") · " + vp.roll.vein.summaryOres(), Math.max(60, rowW - 90)), x + 14, ly + 21, pal.muted);
                 ui.icon(x + rowW - 68, ly + 5, 28, RtsIcons.Icon.WORLD, "text",
-                        RtsI18n.zhEn("导航前往", "Navigate"), mx, my, new Runnable() {
+                        RtsI18n.zhEn("前往此处", "Navigate"), mx, my, new Runnable() {
                     @Override public void run() { toast.accept(RtsUiApi.world().walkTo(new BlockPos3(cx, cy, cz), 2).message); }
                 });
                 ui.icon(x + rowW - 34, ly + 5, 28, RtsIcons.Icon.PLAY, "text",
@@ -1270,7 +1270,7 @@ final class LiquidCommanderPages {
                         "区块 (" + oil.chunkX + ", " + oil.chunkZ + ") · 坐标 (" + ox + ", " + oz + ")",
                         "Chunk (" + oil.chunkX + ", " + oil.chunkZ + ") · Pos (" + ox + ", " + oz + ")"), oilTxtMax), x + 14, ly + 21, pal.muted);
                 ui.icon(x + rowW - 34, ly + 5, 28, RtsIcons.Icon.WORLD, "text",
-                        RtsI18n.zhEn("导航前往", "Navigate"), mx, my, new Runnable() {
+                        RtsI18n.zhEn("前往此处", "Navigate"), mx, my, new Runnable() {
                     @Override public void run() { toast.accept(RtsUiApi.world().walkTo(new BlockPos3(ox, 65, oz), 2).message); }
                 });
                 ly += rowStep;
@@ -1437,7 +1437,7 @@ final class LiquidCommanderPages {
             ui.icon(x + 50, actY, 30, RtsIcons.Icon.STOP, "danger", RtsI18n.zhEn("取消反推", "Cancel recovery"), mx, my, new Runnable() {
                 @Override public void run() {
                     ore.cancelSeedCracker();
-                    toast.accept(RtsI18n.zhEn("已取消后台种子反推", "Cancelled background seed cracking"));
+                    toast.accept(RtsI18n.zhEn("已取消种子反推", "Cancelled background seed cracking"));
                 }
             });
         } else if (sc.canStartCrack) {
@@ -1452,7 +1452,7 @@ final class LiquidCommanderPages {
                     RtsI18n.zhEn("填入候选", "Use candidate"), "ghost", mx, my, () -> {
                         if (oreScope == MiningManager.get().getSeedCracker() && sc.pendingOreSeed.equals(oreScope.pendingOreSeed())) {
                             inOreSeed.value = "S48=" + sc.pendingOreSeed;
-                            toast.accept(RtsI18n.zhEn("请点上方对勾核验并保存", "Click the checkmark to verify and save"));
+                            toast.accept(RtsI18n.zhEn("点上方的对勾检查并保存", "Click the checkmark to verify and save"));
                         }
                     }, null);
         }
@@ -1515,7 +1515,7 @@ final class LiquidCommanderPages {
                     toast.accept(ore.addStructureObservation(crackerStructType, cxVal, czVal).message);
                 } catch (NumberFormatException ex) {
                     toast.accept(RtsI18n.zhEn(
-                            "请输入整数区块坐标 cX 与 cZ（方块坐标 ÷ 16 向下取整）",
+                            "请输入区块坐标 X 和 Z，方块坐标除以 16 后向下取整",
                             "Enter integer chunk coordinates cX and cZ (floor(block / 16))"));
                 }
             }
@@ -1536,7 +1536,7 @@ final class LiquidCommanderPages {
                     : RtsI18n.zhEn("偏移超出范围 0–" + maxOff, "Offset out of range 0–" + maxOff);
             valCol = ok ? pal.trmOk() : pal.trmDanger();
         } catch (Throwable ignored) {
-            valMsg = RtsI18n.zhEn("输入区块坐标 cX、cZ", "Enter chunk coordinates cX and cZ");
+            valMsg = RtsI18n.zhEn("输入区块坐标 X 和 Z", "Enter chunk coordinates cX and cZ");
             valCol = pal.muted;
         }
         fSub.draw(fSub.trim(valMsg, rightW - 28), rightX + 14, valY, valCol);
@@ -1620,7 +1620,7 @@ final class LiquidCommanderPages {
             }
             ui.drawThinScrollBar(rightX + rightW - 12, listY + 2, listH - 4, oScroll, vis, total);
             if (total == 0) {
-                fSub.draw(fSub.trim(RtsI18n.zhEn("暂无 GTNH 矿脉观测 · 开启自动扫描或点「扫 11×11」", "No GTNH vein observations · Enable auto-scan or click Scan 11×11"), Math.max(80, rightW - 32)), rightX + 16, listY + 12, pal.muted);
+                fSub.draw(fSub.trim(RtsI18n.zhEn("还没发现矿脉，请开启自动扫描或点“扫描 11×11 区块”", "No GTNH vein observations · Enable auto-scan or click Scan 11×11"), Math.max(80, rightW - 32)), rightX + 16, listY + 12, pal.muted);
             }
         } else {
             int total = sc.biomes.size();
@@ -1639,7 +1639,7 @@ final class LiquidCommanderPages {
             }
             ui.drawThinScrollBar(rightX + rightW - 12, listY + 2, listH - 4, oScroll, vis, total);
             if (total == 0) {
-                fSub.draw(fSub.trim(RtsI18n.zhEn("暂无生物群系采样（用于 S48 → 64-bit 高 16 位提升）", "No biome samples yet (used for S48 → 64-bit upper-16 lift)"), Math.max(80, rightW - 32)), rightX + 16, listY + 12, pal.muted);
+                fSub.draw(fSub.trim(RtsI18n.zhEn("还没有生物群系样本，暂时无法推算完整种子", "No biome samples yet (used for S48 → 64-bit upper-16 lift)"), Math.max(80, rightW - 32)), rightX + 16, listY + 12, pal.muted);
             }
         }
     }
@@ -1662,11 +1662,11 @@ final class LiquidCommanderPages {
         if (st == null) return RtsI18n.zhEn("待机", "Idle");
         switch (st) {
             case IDLE: return RtsI18n.zhEn("待机", "Idle");
-            case CRACKING_48: return RtsI18n.zhEn("求解 S48", "Solving S48");
-            case LIFTING_64: return RtsI18n.zhEn("64-bit 提升", "Lifting 64-bit");
+            case CRACKING_48: return RtsI18n.zhEn("推算种子的低 48 位", "Solving S48");
+            case LIFTING_64: return RtsI18n.zhEn("推算完整种子", "Lifting 64-bit");
             case CRACKED: return RtsI18n.zhEn("完整种子已核验", "World seed verified");
             case ORE_ONLY: return RtsI18n.zhEn("低 48 位", "Low 48 bits");
-            case AMBIGUOUS: return RtsI18n.zhEn("需要更多观测", "More samples needed");
+            case AMBIGUOUS: return RtsI18n.zhEn("还需要更多样本", "More samples needed");
             case FAILED: return RtsI18n.zhEn("求解失败", "Failed");
             default: return st.name();
         }
@@ -1698,7 +1698,7 @@ final class LiquidCommanderPages {
             @Override
             public void accept(int idx) {
                 ore.setEspStyle(espStyles[idx]);
-                toast.accept(RtsI18n.zhEn("ESP 透视风格：", "ESP style: ") + espStyles[idx].displayLabel());
+                toast.accept(RtsI18n.zhEn("高亮样式", "ESP style: ") + espStyles[idx].displayLabel());
             }
         });
 
@@ -1706,13 +1706,13 @@ final class LiquidCommanderPages {
         ui.drawIconTextButton(x + 16, y + 90, bw, 32, RtsIcons.Icon.CHECK, RtsI18n.zhEn("全选矿脉", "Select all"), "ghost", mx, my, new Runnable() {
             @Override public void run() {
                 ore.enableAllVeins();
-                toast.accept(RtsI18n.zhEn("已为全部矿脉开启 ESP 高亮", "Enabled ESP highlight for all veins"));
+                toast.accept(RtsI18n.zhEn("已高亮全部矿脉", "Enabled ESP highlight for all veins"));
             }
         }, null);
         ui.drawIconTextButton(x + 24 + bw, y + 90, bw, 32, RtsIcons.Icon.CLOSE, RtsI18n.zhEn("取消全选", "Deselect all"), "ghost", mx, my, new Runnable() {
             @Override public void run() {
                 ore.disableAllVeins();
-                toast.accept(RtsI18n.zhEn("已关闭全部单矿脉 ESP 高亮", "Disabled per-vein ESP highlights"));
+                toast.accept(RtsI18n.zhEn("已取消矿脉高亮", "Disabled per-vein ESP highlights"));
             }
         }, null);
 
@@ -2090,7 +2090,7 @@ final class LiquidCommanderPages {
         if (preview != null) LiquidWidgets.drawItemStack(mc, fr, preview, rightX + 14, bodyY + 12);
         int ticHeadMax = Math.max(60, rightW - 92);
         fBold.draw(fBold.trim(tool.displayName, ticHeadMax), rightX + 46, bodyY + 12, pal.ink);
-        fSub.draw(fSub.trim(upgrading ? RtsI18n.zhEn("工作站换件", "Station upgrade") : tool.requiresToolForge()
+        fSub.draw(fSub.trim(upgrading ? RtsI18n.zhEn("更换工具部件", "Station upgrade") : tool.requiresToolForge()
                 ? RtsI18n.zhEn("工具锻造台", "Tool Forge")
                 : RtsI18n.zhEn("工具装配台", "Tool Station"), ticHeadMax), rightX + 46, bodyY + 29, pal.muted);
         ui.icon(rightX + rightW - 40, bodyY + 12, 28, RtsIcons.Icon.REFRESH, "text",

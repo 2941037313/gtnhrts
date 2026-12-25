@@ -1,18 +1,24 @@
 package com.gtnhrts.ui.screen;
 
+import com.cleanroommc.modularui.api.widget.IWidget;
+import com.cleanroommc.modularui.widget.scroll.VerticalScrollData;
+import com.cleanroommc.modularui.widgets.layout.Flow;
+import com.cleanroommc.modularui.widgets.layout.Grid;
 import com.gtnhrts.api.ui.CraftingUiApi;
+import com.gtnhrts.api.ui.InventoryQuery;
 import com.gtnhrts.client.RtsI18n;
 import com.gtnhrts.compat.nei.NeiBridge;
 import com.gtnhrts.compat.nei.NeiFavoriteRecipes;
 import com.gtnhrts.production.recipe.*;
-import com.gtnhrts.ui.glass.*;
-import com.gtnhrts.ui.theme.RtsTheme;
-import net.minecraft.client.Minecraft;
+import com.gtnhrts.ui.glass.RtsIcons;
+import com.gtnhrts.ui.glass.RtsIcons.Icon;
+import com.gtnhrts.ui.glass.RtsTrueTypeFont;
 
 import java.util.*;
 import java.util.function.Consumer;
 
 import static com.gtnhrts.client.RtsI18n.zhEn;
+import static com.gtnhrts.ui.screen.CommanderWidgets.*;
 
 /** 只编辑索引中真实存在的配方。点击保存前，草稿不改变生产规则。 */
 final class PatternEditor {
@@ -29,6 +35,9 @@ final class PatternEditor {
     private String pin;
     private boolean substitutes;
     private long revision;
+    private boolean narrow;
+    private record View(List<NeiFavoriteRecipes.SavedRecipe> saved, String query, ItemKey target,
+                        RecipeStep recipe, Map<Integer, ItemKey> choices, boolean substitutes, String pin) {}
     private final Map<Integer, ItemKey> choices = new HashMap<>();
 
     PatternEditor(LiquidWidgets ui, Consumer<String> toast, LiquidCommanderScreen host) {
@@ -56,14 +65,14 @@ final class PatternEditor {
                 return;
             }
         }
-        toast.accept(zhEn("收藏未匹配到原配方，请手动选择", "Select a matching recipe"));
+        toast.accept(zhEn("找不到收藏的配方，请重新选择", "Select a matching recipe"));
     }
 
     private void select(RecipeStep step, String imported) {
         recipe = step;
         choices.clear();
         pin = imported;
-        ui.setScrollOffset("editor_inputs", 0);
+
         if (step == null) return;
         substitutes = imported == null || PinnedRecipeSpec.encodeIndexedChoice(step).equals(imported);
         RecipeStep focused = substitutes ? step : PinnedRecipeSpec.narrowStepToPinnedInputs(step, imported);
@@ -94,7 +103,7 @@ final class PatternEditor {
             for (var entry : choices.entrySet()) {
                 var alternatives = checked.inputs.get(entry.getKey()).alternatives;
                 if (alternatives.size() != 1 || !alternatives.contains(entry.getValue())) {
-                    toast.accept(zhEn("无法锁定该材料，请重新选材或允许替代", "Cannot lock this material. Allow substitutions or choose again."));
+                    toast.accept(zhEn("无法指定这种材料，请换一种或允许替代", "Cannot lock this material. Allow substitutions or choose again."));
                     return;
                 }
             }
@@ -121,14 +130,14 @@ final class PatternEditor {
             }));
         }
         if (!options.isEmpty()) ui.openRecipeMenu("editor_recipes", x, y, zhEn("选择配方", "Select recipe"), List.of(), options);
-        else toast.accept(zhEn("没有匹配的可执行配方", "No executable recipe"));
+        else toast.accept(zhEn("没有可用的配方", "No executable recipe"));
     }
 
     private void chooseMaterial(int input, int x, int y) {
         List<LiquidWidgets.MenuOption> options = new ArrayList<>();
         for (ItemKey item : recipe.inputs.get(input).alternatives) {
             if (item == null || item.meta == ItemKey.WILDCARD_META) continue;
-            options.add(new LiquidWidgets.MenuOption(item.displayName, item.canonicalKey(), null,
+            options.add(new LiquidWidgets.MenuOption(item.displayName, "", null,
                     item.equals(choices.get(input)), false, false, () -> {
                 choices.put(input, item);
                 substitutes = false;
@@ -144,7 +153,7 @@ final class PatternEditor {
         if (key == null || chosen == null || chosen.isBlank() || NeiFavoriteRecipes.savedRecipes().stream()
                 .noneMatch(current -> current.isPattern() == saved.isPattern() && current.key.equals(saved.key)
                         && chosen.equals(current.recipePin()))) {
-            toast.accept(zhEn("配方未匹配或已变更，请重新选择", "Recipe unavailable or changed. Select again."));
+            toast.accept(zhEn("配方已变化，请重新选择", "Recipe unavailable or changed. Select again."));
             return;
         }
         host.openQuantityPicker(key, saved.icon, chosen);
@@ -158,118 +167,207 @@ final class PatternEditor {
         return true;
     }
 
-    void draw(int x, int y, int w, int h, int mx, int my) {
-        var mc = Minecraft.getMinecraft();
-        var pal = RtsTheme.resolvedPalette();
-        var font = RtsTrueTypeFont.regular(11.5f);
-        var title = RtsTrueTypeFont.bold(13);
-        int left = Math.max(126, w * 43 / 100);
-        int right = x + left + 14, width = w - left - 14;
-        ui.drawTextInputWithIcon(search, x, y, left - 6, 30, RtsIcons.Icon.SEARCH);
+    Object prepare() {
         String query = search.value.trim();
         var all = NeiFavoriteRecipes.savedRecipes();
         if (all != lastLibrary || !query.equals(lastSearch)) {
             if (!query.equals(lastSearch)) ui.setScrollOffset("pattern_library", 0);
             lastSearch = query;
             lastLibrary = all;
-            filtered = query.isEmpty() ? all : all.stream().filter(s -> matches(query,
-                    s.icon == null ? s.key : s.icon.getDisplayName(), s.key,
-                    (s.isPattern() ? zhEn("样板", "Pattern") : zhEn("收藏", "Favorite")) + " " + s.description())).toList();
+            var parsed = InventoryQuery.parse(query);
+            filtered = query.isEmpty() ? all : all.stream().filter(saved -> {
+                String name = displayName(saved);
+                if (matches(query, name, saved.key, saved.description())) return true;
+                var key = ItemKey.fromCanonicalKey(saved.key);
+                return key != null && parsed.acceptsMod(key)
+                        && parsed.matches(ItemKey.of(key.registryId, key.meta, name), saved.isPattern(), 0);
+            }).toList();
         }
-        var library = filtered;
-        int listY = y + 36, listH = Math.max(1, h - 36);
-        int visible = Math.max(1, listH / 44);
-        int start = ui.registerScrollRegion("pattern_library", x, listY, left, listH, library.size(), visible);
-        for (int i = start; i < Math.min(start + visible, library.size()); i++) {
-            int top = listY + (i - start) * 44;
-            var saved = library.get(i);
-            String name = saved.icon == null ? saved.key : saved.icon.getDisplayName();
-            boolean hover = mx >= x && mx < x + left - 72 && my >= top && my < top + 40;
-            ui.drawRow(x, top, left - 8, 40, target != null && target.canonicalKey().equals(saved.key)
-                    && Objects.equals(pin, saved.recipePin()), hover);
-            LiquidWidgets.drawItemStack(mc, mc.fontRenderer, saved.icon, x + 6, top + 8);
-            font.draw(font.trim(name, left - 108), x + 35, top + 4, pal.ink);
-            font.draw(font.trim(saved.description(), left - 108), x + 35, top + 21, pal.muted);
-            if (hover) ui.deferTooltip(name, saved.description(), mx, my);
-            ui.addHit(x, top, left - 72, 40, () -> load(ItemKey.fromCanonicalKey(saved.key), saved.recipePin()),
-                    () -> NeiBridge.openRecipesFor(saved.icon));
-            ui.icon(x + left - 72, top + 6, 28, RtsIcons.Icon.PLUS, "ghost",
-                    zhEn("用这张配方下单", "Order with this recipe"), mx, my, () -> orderSaved(saved));
-            ui.icon(x + left - 40, top + 6, 28, RtsIcons.Icon.TRASH, "text",
-                    saved.isPattern() ? zhEn("删除样板", "Delete pattern") : zhEn("移除收藏", "Remove favorite"), mx, my, () -> {
-                if (saved.remove()) {
-                    if (target != null && saved.key.equals(target.canonicalKey())) target = null;
-                    CraftingUiApi.get().requestQueuePreview();
-                    toast.accept(zhEn("已移除", "Removed"));
-                } else toast.accept(zhEn("配方已变化，请重新选择", "Recipe changed. Select again."));
-            });
-        }
-        ui.drawThinScrollBar(x + left - 5, listY, listH, start, visible, library.size());
-        if (library.isEmpty()) font.draw(query.isEmpty() ? zhEn("还没有样板或收藏", "No patterns or favorites")
-                : zhEn("没有匹配的配方", "No matching recipes"), x + 6, listY + 8, pal.muted);
-        ui.drawCard(right, y, width, h, false);
-        int inner = right + 12, available = width - 24;
-        if (target == null) {
-            title.draw(zhEn("新样板", "New pattern"), inner, y + 14, pal.ink);
-            String hint = zhEn("点右侧 NEI 物品，再点配方旁的蓝色 ＋ 导入。也可以点左侧收藏。",
-                    "Pick an NEI item and click the blue + beside a recipe, or select a favorite.");
-            int lineY = y + 44;
-            for (String line : font.wrap(hint, available, 5)) {
-                font.draw(line, inner, lineY, pal.muted);
-                lineY += 18;
-            }
+        return new View(filtered, query, target, recipe, Map.copyOf(choices), substitutes, pin);
+    }
+
+    private String displayName(NeiFavoriteRecipes.SavedRecipe saved) {
+        if (saved.icon != null) return saved.icon.getDisplayName();
+        var key = ItemKey.fromCanonicalKey(saved.key);
+        return key == null ? zhEn("无法识别的物品", "Unknown item") : key.displayName;
+    }
+
+    boolean back() {
+        if (!narrow || target == null) return false;
+        clear();
+        return true;
+    }
+
+    private void clear() {
+        target = null;
+        recipes = List.of();
+        select(null, null);
+    }
+
+    void build(CommanderWidgets k, CommanderBounds area) {
+        narrow = area.w() < 576;
+        int leftWidth = narrow ? area.w() : area.w() * 43 / 100;
+        if (!narrow || target == null) library(k, area.left(leftWidth));
+        if (!narrow || target != null) edit(k, narrow ? area : area.after(leftWidth + k.pad));
+    }
+
+    private void library(CommanderWidgets k, CommanderBounds area) {
+        k.content(area.top(32), (x,y,w,h,mx,my) -> ui.drawTextInputWithIcon(search, x, y, w, h, Icon.SEARCH));
+        var list = area.below(38);
+        if (filtered.isEmpty()) {
+            String empty = lastSearch.isEmpty() ? zhEn("还没有样板或收藏", "No patterns or favorites")
+                    : zhEn("没有匹配的配方", "No matching recipes");
+            k.paint(list.top(34), (w,h,over) -> center(empty, 0,0,w,h,13,k.colors.muted));
+            if (narrow && lastSearch.isEmpty()) tip(k, list.below(40).inset(k.pad));
             return;
         }
-        String name = recipe == null ? target.displayName : recipe.primaryOutput.displayName;
-        title.draw(title.trim(name, available - 32), inner, y + 12, pal.ink);
-        ui.icon(right + width - 38, y + 6, 26, RtsIcons.Icon.CLOSE, "text", zhEn("清空草稿", "Clear draft"),
-                mx, my, () -> target = null);
-        ui.drawIconTextButton(inner, y + 39, available, 28, RtsIcons.Icon.CHEVRON_DOWN,
-                recipe == null ? zhEn("选择机器和配方", "Select recipe") : RtsI18n.machineName(recipe.machineId),
-                "ghost", mx, my, () -> chooseRecipe(inner, y + 67), null);
-        if (recipe == null) return;
-        int pitch = Math.max(28, Math.min(42, Math.min(available / 5, (h - 148) / 3)));
-        boolean grid = recipe.isCraftingRecipe() && !recipe.craftingGrid.isEmpty();
-        var cells = grid ? recipe.craftingGrid : recipe.inputs;
-        int shown = Math.max(1, Math.min(3, (h - 148) / pitch));
-        int total = Math.max(1, (cells.size() + 2) / 3);
-        int top = y + 76;
-        int offset = ui.registerScrollRegion("editor_inputs", inner, top, 3 * pitch, shown * pitch, total, shown);
-        for (int j = 0; j < shown * 3; j++) {
-            int idx = offset * 3 + j;
-            IngredientSpec spec = idx < cells.size() ? cells.get(idx) : null;
-            int sx = inner + j % 3 * pitch, sy = top + j / 3 * pitch;
-            int match = grid ? inputFor(spec) : idx;
-            ItemKey item = spec == null ? null : choices.get(match);
-            if (item == null && spec != null && !spec.alternatives.isEmpty()) item = spec.alternatives.get(0);
-            boolean editable = match >= 0 && spec != null && recipe.inputs.get(match).alternatives.size() > 1;
-            String qty = spec == null ? "" : spec.isProgrammedCircuit ? "#" + spec.circuitNumber
-                    : spec.nonConsumed ? "◇" : spec.count > 1 ? TerminalCatalog.compact(spec.count) : "";
-            if (CraftTerminal.slot(sx, sy, pitch, mx, my, item == null ? null : ItemKeyAdapter.toStack(item), qty, editable)
-                    && spec != null) {
-                String desc = item == null ? spec.label : item.displayName + (spec.nonConsumed ? "" : " ×" + spec.count);
-                ui.deferTooltip(desc, editable ? zhEn("点击指定材料", "Choose material") : spec.label, mx, my);
-            }
-            if (editable) ui.addHit(sx, sy, pitch - 2, pitch - 2, () -> chooseMaterial(match, sx, sy + pitch));
-        }
-        ui.drawThinScrollBar(inner + pitch * 3 + 1, top, shown * pitch, offset, shown, total);
-        int outputX = inner + available - pitch, outputY = top + (shown - 1) * pitch / 2;
-        title.drawCentered("→", (outputX + inner + pitch * 3) / 2, outputY + pitch / 2 - 8, pal.muted);
-        if (CraftTerminal.slot(outputX, outputY, pitch, mx, my, ItemKeyAdapter.toStack(recipe.primaryOutput),
-                TerminalCatalog.compact(recipe.primaryOutputCount), false)) {
-            ui.deferTooltip(name, PinnedRecipeSpec.buildSummaryHint(recipe), mx, my);
-        }
-        int bottom = y + h - 42;
-        font.draw(zhEn("矿辞替代", "Substitutions"), inner, bottom - 24, pal.ink);
-        ui.drawSwitch("pattern_substitutes", inner + available - 40, bottom - 27, substitutes, () -> {
-            substitutes = !substitutes;
-            pin = null;
+        var saved = filtered;
+        k.list("pattern_library", list, saved.size(), index -> savedRow(k, saved.get(index), list.w() - 9));
+    }
+
+    private IWidget savedRow(CommanderWidgets k, NeiFavoriteRecipes.SavedRecipe saved, int width) {
+        var p = k.colors;
+        int height = 47, icon = height - 15;
+        var row = Flow.row().size(width, height);
+        var item = ItemKey.fromCanonicalKey(saved.key);
+        boolean picked = target != null && target.canonicalKey().equals(saved.key)
+                && Objects.equals(pin, saved.recipePin());
+        var name = displayName(saved);
+        var open = k.action(width - 62, height, (w,h,over) -> {
+            if (over || picked) rect(0,1,w,h - 2,4,picked ? p.trmAccentSoft() : p.hover);
+            rect(0,h - 1,w,1,0,p.trmHairline());
+            strong(name, icon + 9, 2, w - icon - 10, 22, 13, p.ink);
+            text(saved.description(), icon + 9, 24, w - icon - 10, 20, 11, p.muted);
+            if (over) ui.deferTooltip(name, saved.description(), host.pointerX(), host.pointerY());
+        }, mouse -> {
+            if (mouse == 0) load(item, saved.recipePin());
+            else if (mouse == 1 && saved.icon != null) NeiBridge.openRecipesFor(saved.icon);
         });
-        int saveWidth = (available - 6) / 2;
-        ui.drawIconTextButton(inner, bottom, saveWidth, 30, RtsIcons.Icon.SAVE, zhEn("保存", "Save"),
-                "ghost", mx, my, () -> submit(false), null);
-        ui.drawIconTextButton(inner + saveWidth + 6, bottom, available - saveWidth - 6, 30,
-                RtsIcons.Icon.PLUS, zhEn("下单", "Order"), "primary", mx, my, () -> submit(true), null);
+        row.child(open.child(display(item, saved.icon, icon).pos(3, (height - icon) / 2)));
+        row.child(k.action(31, height, (w,h,over) -> {
+            RtsIcons.draw(Icon.PLUS, w / 2d, h / 2d, 16, over ? p.accent : p.ink);
+            if (over) k.tooltip(zhEn("用这个配方合成", "Craft with this recipe"));
+        }, mouse -> { if (mouse == 0) orderSaved(saved); }));
+        String action = saved.isPattern() ? zhEn("删除样板", "Delete pattern") : zhEn("取消收藏", "Remove favorite");
+        row.child(k.action(31, height, (w,h,over) -> {
+            RtsIcons.draw(saved.isPattern() ? Icon.TRASH : Icon.HEART, w / 2d, h / 2d, 16, over ? p.trmDanger() : p.muted);
+            if (over) k.tooltip(action);
+        }, mouse -> {
+            if (mouse != 0) return;
+            ui.openContextMenu("remove_saved", host.pointerX(), host.pointerY(), name, List.of(
+                    LiquidWidgets.MenuOption.item(zhEn("返回", "Back"), false, ui::closePopup),
+                    new LiquidWidgets.MenuOption(action, saved.isNeiFavorite()
+                            ? zhEn("也会从 NEI 收藏中移除", "Also removes the NEI favorite") : "",
+                            Icon.TRASH, false, true, true, () -> remove(saved))));
+        }));
+        return row;
+    }
+
+    private void remove(NeiFavoriteRecipes.SavedRecipe saved) {
+        if (!saved.remove()) {
+            toast.accept(zhEn("配方已变化，请重新选择", "Recipe changed. Select again."));
+            return;
+        }
+        if (target != null && saved.key.equals(target.canonicalKey()) && Objects.equals(pin, saved.recipePin())) clear();
+        CraftingUiApi.get().requestQueuePreview();
+        toast.accept(saved.isPattern() ? zhEn("已删除样板", "Pattern deleted") : zhEn("已取消收藏", "Favorite removed"));
+    }
+
+    private void tip(CommanderWidgets k, CommanderBounds area) {
+        k.paint(area, (w,h,over) -> {
+            String hint = zhEn("按住 Alt，点 NEI 配方旁的 ＋ 导入，也可以从收藏中选择。",
+                    "Hold Alt and click + beside an NEI recipe, or choose a favorite.");
+            var font = RtsTrueTypeFont.regular(13);
+            int top = 0;
+            for (var line : font.wrap(hint, w, Math.min(4, h / 20))) {
+                font.draw(line, 0, top, k.colors.muted);
+                top += 20;
+            }
+        });
+    }
+
+    private void edit(CommanderWidgets k, CommanderBounds area) {
+        k.surface(area);
+        var b = area.inset(k.pad);
+        if (target == null) {
+            k.title(b.top(32), zhEn("新建样板", "New pattern"));
+            tip(k, b.below(42));
+            return;
+        }
+        var title = b.top(32);
+        k.title(title.before(36), recipe == null ? target.displayName : recipe.primaryOutput.displayName);
+        k.icon(title.right(32), Icon.CLOSE, zhEn("清空草稿", "Clear draft"), this::clear);
+        var machine = b.below(36).top(30);
+        k.button(machine, recipe == null ? zhEn("选择机器和配方", "Select recipe") : RtsI18n.machineName(recipe.machineId),
+                Icon.CHEVRON_DOWN, Style.OUTLINE, zhEn("选择配方", "Select recipe"),
+                () -> chooseRecipe(host.pointerX(), host.pointerY()));
+        if (recipe == null) return;
+        var actions = b.bottom(32);
+        k.button(actions.cell(0, 2, 6), zhEn("保存样板", "Save pattern"), Icon.SAVE, Style.OUTLINE, null, () -> submit(false));
+        k.button(actions.cell(1, 2, 6), zhEn("合成", "Craft"), Icon.PLUS, Style.PRIMARY, null, () -> submit(true));
+        var space = b.above(38).below(71);
+        if (recipe.inputs.stream().anyMatch(it -> it != null && it.alternatives.size() > 1)) {
+            k.tabs(space.bottom(30), new String[]{zhEn("允许替代", "Allow substitutes"), zhEn("只用所选材料", "Exact materials")},
+                    substitutes ? 0 : 1, i -> { substitutes = i == 0; pin = null; });
+            space = space.above(34);
+        }
+        if (space.h() > 0) ingredients(k, space);
+    }
+
+    private void ingredients(CommanderWidgets k, CommanderBounds b) {
+        boolean shaped = recipe.isCraftingRecipe() && !recipe.craftingGrid.isEmpty();
+        var cells = shaped ? recipe.craftingGrid : recipe.inputs;
+        int pitch = Math.min(56, Math.min((b.w() - 12) / 5, Math.max(24, b.h() / 3)));
+        int rows = Math.max(1, (cells.size() + 2) / 3);
+        int height = Math.min(b.h(), rows * pitch);
+        int left = b.cx() - (pitch * 5 + 9) / 2, top = b.cy() - height / 2;
+        var grid = new Grid().pos(left, top).size(pitch * 3 + 9, height).showScrollShadows(false);
+        var scroll = new VerticalScrollData(false, 5);
+        scroll.setScrollSpeed(pitch);
+        grid.scrollable(scroll);
+        for (int r = 0; r < rows; r++) {
+            IWidget[] slots = new IWidget[3];
+            for (int c = 0; c < 3; c++) {
+                int i = r * 3 + c;
+                var spec = i < cells.size() ? cells.get(i) : null;
+                int match = shaped ? inputFor(spec) : i;
+                ItemKey item = spec == null ? null : choices.get(match);
+                if (item == null && spec != null && !spec.alternatives.isEmpty()) item = spec.alternatives.get(0);
+                boolean editable = match >= 0 && match < recipe.inputs.size() && spec != null
+                        && recipe.inputs.get(match) != null && recipe.inputs.get(match).alternatives.size() > 1;
+                String count = spec == null ? "" : spec.isProgrammedCircuit ? "#" + spec.circuitNumber
+                        : spec.nonConsumed ? "◇" : spec.count > 1 || item != null && TerminalCatalog.fluid(item) ? TerminalCatalog.badge(item, spec.count) : "";
+                String tip = spec == null ? null : item == null ? spec.label : item.displayName
+                        + (spec.nonConsumed ? zhEn(" · 不消耗", " · Reusable") : " × " + OrderMaterials.amount(item, spec.count));
+                if (editable) tip += zhEn(" · 点击选择材料", " · Select material");
+                slots[c] = slot(k, item, pitch, count, tip, editable
+                        ? () -> chooseMaterial(match, host.pointerX(), host.pointerY()) : null);
+            }
+            grid.row(slots);
+        }
+        k.root.child(grid);
+        k.paint(new CommanderBounds(left + pitch * 3 + 9, top, pitch, height),
+                (w,h,over) -> center("→",0,0,w,h,18,k.colors.muted));
+        var result = slot(k, recipe.primaryOutput, pitch, TerminalCatalog.badge(recipe.primaryOutput, recipe.primaryOutputCount),
+                recipe.primaryOutput.displayName + " · " + PinnedRecipeSpec.buildSummaryHint(recipe), null);
+        k.root.child(result.pos(left + pitch * 4 + 9, b.cy() - pitch / 2));
+    }
+
+    private com.cleanroommc.modularui.widgets.ButtonWidget<?> slot(CommanderWidgets k, ItemKey item, int size,
+                                                                 String amount, String hint, Runnable click) {
+        var p = k.colors;
+        var button = k.action(size, size, (w,h,over) -> {
+            rect(1,1,w - 2,h - 2,4,over || click != null ? p.accent : p.border);
+            rect(2,2,w - 4,h - 4,3,over ? p.hover : p.input);
+            if (over && hint != null) k.tooltip(hint);
+        }, click == null ? null : mouse -> { if (mouse == 0) click.run(); });
+        if (item != null) {
+            int art = Math.max(14, Math.min(size - 6, size - (amount.isEmpty() ? 6 : 11)));
+            button.child(display(item, ItemKeyAdapter.toStack(item), art).pos((size - art) / 2, 3));
+        }
+        if (!amount.isEmpty()) button.overlay((ctx,x,y,w,h,theme) ->
+                CommanderWidgets.right(amount, 3,h - 15,w - 7,14,11,click != null ? p.accent : p.ink));
+        return button;
     }
 
     private int inputFor(IngredientSpec cell) {

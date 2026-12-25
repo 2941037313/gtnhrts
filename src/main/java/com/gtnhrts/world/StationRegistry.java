@@ -386,16 +386,26 @@ public final class StationRegistry {
      * 只读已有记录，不扫描世界、不改库存。生产仍须用 getPlanningStations 核对权限和水量。
      */
     public List<WorldStation> getDiscoveredStationsForManagement(BlockPos3 feet) {
+        return discoveredStations(feet, true);
+    }
+
+    /** Filter before sorting. Planning and diagnostics still see every usable bucket-fill location. */
+    public List<WorldStation> getWorkspaceDevices(BlockPos3 feet) {
+        return discoveredStations(feet, false);
+    }
+
+    private List<WorldStation> discoveredStations(BlockPos3 feet, boolean includeTerrain) {
         List<WorldStation> visible = new ArrayList<>(allDiscoveredStations.size());
         for (WorldStation found : allDiscoveredStations.values()) {
-            if (!isPhysicalStation(found)) continue;
+            if (!isPhysicalStation(found) || !includeTerrain && found.naturalWater) continue;
             // 扫描结束时会给有效机器补充超净间、蒸汽等信息。箱子的最新名称以发现记录为准。
             WorldStation active = stations.get(found.pos);
             visible.add(active != null && active.type == found.type && found.type != StationType.STORAGE
                     ? active : found);
         }
         for (WorldStation active : stations.values()) {
-            if (isPhysicalStation(active) && !isPhysicalStation(allDiscoveredStations.get(active.pos))) {
+            if (isPhysicalStation(active) && (includeTerrain || !active.naturalWater)
+                    && !isPhysicalStation(allDiscoveredStations.get(active.pos))) {
                 visible.add(active);
             }
         }
@@ -545,14 +555,23 @@ public final class StationRegistry {
     }
 
     /** 站点缓存保存发现结果。查看、统计和规划均按实时权限筛选，不能靠管理列表绕过保护。 */
+    public int getEffectiveDeviceCount() {
+        return visitEffectiveStations(currentPlayerFeet(), null, false);
+    }
+
     private int visitEffectiveStations(BlockPos3 feet, List<WorldStation> result) {
+        return visitEffectiveStations(feet, result, true);
+    }
+
+    private int visitEffectiveStations(BlockPos3 feet, List<WorldStation> result, boolean includeTerrain) {
         StorageAccessConfig access = StorageAccessConfig.get();
         int count = 0;
         for (WorldStation station : stations.values()) {
-            count += addPermittedViews(access, station, feet, result);
+            if (includeTerrain || !station.naturalWater) count += addPermittedViews(access, station, feet, result);
         }
         for (Map.Entry<BlockPos3, WorldStation> entry : allDiscoveredStations.entrySet()) {
-            if (!stations.containsKey(entry.getKey())) count += addPermittedViews(access, entry.getValue(), feet, result);
+            if (!stations.containsKey(entry.getKey()) && (includeTerrain || !entry.getValue().naturalWater))
+                count += addPermittedViews(access, entry.getValue(), feet, result);
         }
         // 产线和实体输出箱可以是同一坐标。虚拟站点只供规划，不覆盖真实箱子，也不跨重划保留。
         List<WorldStation> lines = ProductionLineRecipeBridge.buildVirtualLineStations(
@@ -881,7 +900,8 @@ public final class StationRegistry {
                     boolean stillValid = (existing.type == StationType.CRAFTING_STATION
                             && (blk == Blocks.crafting_table || blk instanceof BlockWorkbench))
                             || (existing.type == StationType.CAULDRON && blk == Blocks.cauldron)
-                            || (existing.type == StationType.WATER_SOURCE && isAccessibleWaterTankOrSource(world, blk, p.x, p.y, p.z, feet));
+                            || (existing.type == StationType.WATER_SOURCE && existing.naturalWater == (blk == Blocks.water)
+                                    && isAccessibleWaterTankOrSource(world, blk, p.x, p.y, p.z, feet));
                     if (stillValid) {
                         preservedNonTe.add(existing);
                     }
@@ -1010,7 +1030,7 @@ public final class StationRegistry {
                         }
                     } else if (isAccessibleWaterTankOrSource(world, block, x, y, z, feet)) {
                         BlockPos3 pos = new BlockPos3(x, y, z);
-                        WorldStation ws = WorldStation.waterSource(pos);
+                        WorldStation ws = waterStation(world, block, pos);
                         allDiscoveredStations.putIfAbsent(pos, ws);
                         if (StorageAccessConfig.get().isStationPermitted(pos, feet)) {
                             stations.putIfAbsent(pos, ws);
@@ -1103,7 +1123,8 @@ public final class StationRegistry {
                                 boolean stillValid = (existing.type == StationType.CRAFTING_STATION
                                         && (blk == Blocks.crafting_table || blk instanceof BlockWorkbench))
                                         || (existing.type == StationType.CAULDRON && blk == Blocks.cauldron)
-                                        || (existing.type == StationType.WATER_SOURCE && isAccessibleWaterTankOrSource(world, blk, p.x, p.y, p.z, feet));
+                                        || (existing.type == StationType.WATER_SOURCE && existing.naturalWater == (blk == Blocks.water)
+                                    && isAccessibleWaterTankOrSource(world, blk, p.x, p.y, p.z, feet));
                                 if (stillValid) {
                                     preservedNonTe.add(existing);
                                 }
@@ -1239,7 +1260,7 @@ public final class StationRegistry {
                                 }
                             } else if (isAccessibleWaterTankOrSource(world, block, x, y, z, feet)) {
                                 BlockPos3 pos = new BlockPos3(x, y, z);
-                                WorldStation ws = WorldStation.waterSource(pos);
+                                WorldStation ws = waterStation(world, block, pos);
                                 allDiscoveredStations.putIfAbsent(pos, ws);
                                 if (StorageAccessConfig.get().isStationPermitted(pos, feet)) {
                                     stations.putIfAbsent(pos, ws);
@@ -1840,6 +1861,12 @@ public final class StationRegistry {
         int amount = waterTankAmount(world, te);
         if (amount == UNCONFIRMED_WATER) return WaterSourceSelection.UNKNOWN;
         return amount >= 1000 ? amount / 1000 : WaterSourceSelection.UNAVAILABLE;
+    }
+
+    private static WorldStation waterStation(World world, Block block, BlockPos3 pos) {
+        if (block == Blocks.water) return WorldStation.waterSource(pos);
+        return new WorldStation(pos, StationType.WATER_SOURCE, "gtnhrts:water_source",
+                resolveStorageDisplayName(world, pos, null), 0, -1, -1);
     }
 
     private static boolean isAccessibleWaterTankOrSource(World world, Block block, int x, int y, int z, BlockPos3 feet) {

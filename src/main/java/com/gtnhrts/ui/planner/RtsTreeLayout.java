@@ -18,6 +18,9 @@ public final class RtsTreeLayout {
     public static final int V_SPACING = 140;
     public static final int PROCESS_RX = 27;
     public static final int PROCESS_RY = 20;
+    public static final int PROCESS_WIDTH = 104;
+    private static final int MATERIAL_GAP = 46;
+    private static final int PROCESS_GAP = 28;
 
     public static final class PositionedNode {
         public final RecipeTreeNode data;
@@ -30,6 +33,7 @@ public final class RtsTreeLayout {
         public final String path;
         public final boolean expandable;
         public final boolean collapsed;
+        private boolean horizontal;
 
         public PositionedNode(RecipeTreeNode data, PositionedNode parent, int x, int y, int width, int height, int depth) {
             this(data, parent, x, y, width, height, depth, "0", data != null && !data.children.isEmpty(), false);
@@ -61,13 +65,17 @@ public final class RtsTreeLayout {
             return !collapsed && data != null && data.recipe != null;
         }
 
-        public int processY() { return bottomY() + 35; }
+        public int processY() { return horizontal ? y + height / 2 : bottomY() + 35; }
+        public int processX() { return horizontal ? x - PROCESS_GAP - PROCESS_WIDTH / 2 : centerX(); }
+        public int visualLeft() { return horizontal && hasProcess() ? processX() - PROCESS_WIDTH / 2 : x; }
 
         public int visualBottom() {
-            return hasProcess() ? processY() + PROCESS_RY + 16 : bottomY();
+            return !horizontal && hasProcess() ? processY() + PROCESS_RY + 16 : bottomY();
         }
 
         public boolean containsProcess(double wx, double wy) {
+            if (horizontal) return hasProcess() && Math.abs(wx - processX()) <= PROCESS_WIDTH / 2.0
+                    && Math.abs(wy - processY()) <= PROCESS_RY;
             return hasProcess() && Math.abs(wx - centerX()) / PROCESS_RX
                     + Math.abs(wy - processY()) / PROCESS_RY <= 1;
         }
@@ -202,6 +210,25 @@ public final class RtsTreeLayout {
         TreeVolume vol = layoutRecursive(root, 0, "0", collapsed, missing);
         vol.centerRoot();
         return vol;
+    }
+
+    /** Reuse branch packing and stable paths. Materials flow from left to right via explicit processes. */
+    public static TreeVolume horizontal(RecipeTreeNode root, Set<String> collapsed, boolean missingOnly) {
+        var result = layout(root, collapsed, missingOnly);
+        int top = result.getMinLeft() + NODE_W / 2;
+        result.depthBounds.clear();
+        for (var node : result.nodes) {
+            int lane = node.centerX() - top;
+            node.x = -node.depth * (NODE_W + PROCESS_WIDTH + MATERIAL_GAP + PROCESS_GAP);
+            node.y = (int) Math.round(lane * (NODE_H + 24.0) / (NODE_W + H_GAP));
+            node.horizontal = true;
+            result.updateBounds(node.depth, node.visualLeft(), node.x + node.width);
+        }
+        return result;
+    }
+
+    public static boolean directLink(PositionedNode child, PositionedNode focus) {
+        return focus != null && child.parent != null && (child == focus || child.parent == focus);
     }
 
     /** 只遍历一遍诊断树，保留缺料节点到根之间的整条路径。 */

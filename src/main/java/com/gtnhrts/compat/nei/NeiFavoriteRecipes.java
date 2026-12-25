@@ -52,12 +52,13 @@ public final class NeiFavoriteRecipes {
         }
 
         public boolean isPattern() { return pattern; }
+        public boolean isNeiFavorite() { return favorite != null; }
 
         public String recipePin() { return favorite == null ? manualPin : favorite.pin; }
 
         public String description() {
             if (pattern) return RtsI18n.zhEn("样板 · ", "Pattern · ") + RtsI18n.pinSummary(manualPin);
-            String source = favorite == null ? "RTS" : manualPin == null ? "NEI" : "NEI + RTS";
+            String source = favorite == null ? RtsI18n.zhEn("收藏", "Favorite") : RtsI18n.zhEn("NEI 收藏", "NEI favorite");
             return source + " · " + (favorite != null ? favorite.description() : RtsI18n.pinSummary(manualPin));
         }
 
@@ -125,35 +126,42 @@ public final class NeiFavoriteRecipes {
         if (unsupported || item == null || pin == null || pin.isEmpty()) return;
         try {
             if (!NEIClientConfig.favoritesEnabled()) return;
-            ItemStack targetStack = ItemKeyAdapter.toStack(item);
-            if (targetStack == null) return;
-            for (codechicken.nei.recipe.ICraftingHandler raw : codechicken.nei.recipe.GuiCraftingRecipe.craftinghandlers) {
-                if (raw == null) continue;
-                codechicken.nei.recipe.ICraftingHandler handler = raw.getRecipeHandler("item", targetStack);
-                if (handler == null || handler.numRecipes() <= 0) continue;
-                String machine = RtsRecipeButton.resolveMachineId(handler);
-                if (!PinnedRecipeSpec.areCompatiblePinMachines(PinnedRecipeSpec.machineIdOf(pin), machine)) continue;
-                int limit = Math.min(handler.numRecipes(), 64);
-                for (int idx = 0; idx < limit; idx++) {
-                    RecipeId id = resolveNeiRecipeId(handler, idx);
-                    if (id == null) continue;
-                    RecipeHandlerRef ref = RecipeHandlerRef.of(id);
-                    if (ref == null) continue;
-                    String candidatePin = RtsRecipeButton.resolvePinSpec(ref, machine, item, null);
-                    if (candidatePin != null && PinnedRecipeSpec.sameSavedChoice(candidatePin, pin)) {
-                        FavoriteRecipes.setFavorite(targetStack, id);
-                        revision = null;
-                        tick();
-                        return;
-                    }
-                }
-            }
+            var id = matchingCard(item, pin);
+            if (id == null) return;
+            FavoriteRecipes.setFavorite(ItemKeyAdapter.toStack(item), id);
+            revision = null;
+            tick();
         } catch (Throwable ignored) {
             // 非 NEI 可表示的合成/流体单元/产线配方静默回退到 RTS 本地收藏。
         }
     }
 
     /** 若该物品在 NEI 中存在手动收藏，则一并移除其 NEI 爱心。 */
+    /** Resolve the exact machine and input choice without changing the default recipe. */
+    static RecipeId matchingCard(ItemKey item, String pin) {
+        ItemStack targetStack = ItemKeyAdapter.toStack(item);
+        if (targetStack == null) return null;
+        for (codechicken.nei.recipe.ICraftingHandler raw : codechicken.nei.recipe.GuiCraftingRecipe.craftinghandlers) {
+            if (raw == null) continue;
+            codechicken.nei.recipe.ICraftingHandler handler = raw.getRecipeHandler("item", targetStack);
+            if (handler == null || handler.numRecipes() <= 0) continue;
+            String machine = RtsRecipeButton.resolveMachineId(handler);
+            if (!PinnedRecipeSpec.areCompatiblePinMachines(PinnedRecipeSpec.machineIdOf(pin), machine)) continue;
+            int limit = Math.min(handler.numRecipes(), 64);
+            for (int idx = 0; idx < limit; idx++) {
+                RecipeId id = resolveNeiRecipeId(handler, idx);
+                if (id == null) continue;
+                RecipeHandlerRef ref = RecipeHandlerRef.of(id);
+                if (ref == null) continue;
+                String candidatePin = RtsRecipeButton.resolvePinSpec(ref, machine, item, null);
+                if (candidatePin != null && PinnedRecipeSpec.sameSavedChoice(candidatePin, pin)) {
+                    return id;
+                }
+            }
+        }
+        return null;
+    }
+
     public static void removeFavoriteFromNei(ItemKey item) {
         if (unsupported || item == null) return;
         try {

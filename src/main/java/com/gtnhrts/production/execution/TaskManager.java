@@ -678,7 +678,7 @@ public final class TaskManager {
             boolean ok = resumeInterruptedJob();
             if (!ok && getLastNotice() != null && !getLastNotice().isBlank()) return getLastNotice();
             String msg = ok
-                    ? RtsI18n.zhEn("已恢复中断的生产任务", "Resumed interrupted production job")
+                    ? RtsI18n.zhEn("已继续上次合成", "Resumed interrupted production job")
                     : RtsI18n.zhEn("无法恢复中断任务", "Cannot resume interrupted job");
             MuoniumIslandBridge.publishNotice(
                     ok ? RtsI18n.zhEn("任务已恢复", "Job Resumed") : RtsI18n.zhEn("恢复失败", "Recovery Failed"),
@@ -688,8 +688,8 @@ public final class TaskManager {
         if (!ProductionQueue.get().isEmpty()) {
             boolean ok = startQueueProduction();
             return ok
-                    ? RtsI18n.zhEn("已启动生产队列", "Started production queue")
-                    : RtsI18n.zhEn("队列无法启动", "Cannot start production queue");
+                    ? RtsI18n.zhEn("已开始按顺序合成", "Started production queue")
+                    : RtsI18n.zhEn("暂时无法开始合成", "Cannot start production queue");
         }
         return "";
     }
@@ -1013,7 +1013,7 @@ public final class TaskManager {
         if (mc == null || mc.thePlayer == null || mc.theWorld == null) return false;
         StorageDepositAction deposit = SurplusDeposit.forManualSort(mc, targetFreeSlots);
         if (deposit == null) {
-            setNotice(RtsI18n.zhEn("未找到可写的仓储或已绑定的 AE2 终端", "No writable storage or linked AE2 terminal found"));
+            setNotice(RtsI18n.zhEn("附近没有能存放物品的仓储或已连接的 AE2 终端", "No writable storage or linked AE2 terminal found"));
             return false;
         }
         stopAll(false);
@@ -1120,13 +1120,13 @@ public final class TaskManager {
             ProductionQueue.QueueEntry queued = ProductionQueue.get().getEntries().get(index);
             if (!queued.entryId.equals(activeQueueEntryId)) nextRequestedEntryId = queued.entryId;
             String qmsg = RtsI18n.zhEn(
-                    "当前任务运行中，已开启队列自动衔接（排队共 " + ProductionQueue.get().size() + " 项，包含 "
-                            + queued.target.displayName + " ×" + queued.getCount() + "）",
+                    "已加入队列，共 " + ProductionQueue.get().size() + " 项 · "
+                            + queued.target.displayName + " ×" + queued.getCount(),
                     "Task running; enabled queue auto-advance (" + ProductionQueue.get().size() + " queued, incl. "
                             + queued.target.displayName + " ×" + queued.getCount() + ")");
             setNotice(qmsg);
             MuoniumIslandBridge.publishNotice(
-                    RtsI18n.zhEn("已加入排队", "Queued"),
+                    RtsI18n.zhEn("已加入队列", "Queued"),
                     RtsI18n.zhEn(
                             queued.target.displayName + " ×" + queued.getCount() + "（当前队列 " + ProductionQueue.get().size() + " 项）",
                             queued.target.displayName + " ×" + queued.getCount() + " (" + ProductionQueue.get().size() + " in queue)"),
@@ -1157,11 +1157,11 @@ public final class TaskManager {
         if (QueueDispatchLogic.decideOnAdd(busy) == QueueDispatchLogic.EnqueueDecision.APPEND_TO_RUNNING_QUEUE) {
             runningQueue = true;
             String qmsg = RtsI18n.zhEn(
-                    "已追加至排队队列（共 " + ProductionQueue.get().size() + " 项）：" + target.displayName + " ×" + count,
+                    "已加入队列，共 " + ProductionQueue.get().size() + " 项 · " + target.displayName + " ×" + count,
                     "Appended to queue (" + ProductionQueue.get().size() + " total): " + target.displayName + " ×" + count);
             setNotice(qmsg);
             MuoniumIslandBridge.publishNotice(
-                    RtsI18n.zhEn("已追加排队", "Appended to Queue"),
+                    RtsI18n.zhEn("已加入队列", "Appended to Queue"),
                     RtsI18n.zhEn(
                             target.displayName + " ×" + count + "（队列 " + ProductionQueue.get().size() + " 项）",
                             target.displayName + " ×" + count + " (" + ProductionQueue.get().size() + " queued)"),
@@ -1258,7 +1258,7 @@ public final class TaskManager {
         boolean cancelled = cancelPlan || cancelIndex || cancelJob || cancelRecovery;
         if (cancelled) {
             runningQueue = false;
-            setNotice(RtsI18n.zhEn("生产订单已取消", "Production order cancelled"));
+            setNotice(RtsI18n.zhEn("已取消合成任务", "Production order cancelled"));
         }
         return cancelled;
     }
@@ -1315,7 +1315,7 @@ public final class TaskManager {
         if (request.projection != null) releaseCraftProjection(reason);
         else {
             runningQueue = false;
-            reason = RtsI18n.zhEn("订单已保留，暂停生产。", "Order retained. Production paused. ") + reason;
+            reason = RtsI18n.zhEn("已暂停合成，任务还在队列里。", "Order retained. Production paused. ") + reason;
         }
         activeQueueEntryId = null;
         activeQueueEntryIndex = -1;
@@ -2211,7 +2211,7 @@ public final class TaskManager {
                     ProductionQueue queue = ProductionQueue.get();
                     int failedIndex = queue.indexOfEntryId(activeQueueEntryId);
                     if (failedIndex >= 0) queue.setSelectedIndex(failedIndex);
-                    failMsg = RtsI18n.zhEn("生产已暂停，订单已保留。修复后按继续。", "Order retained. Fix the issue and resume. ") + failMsg;
+                    failMsg = RtsI18n.zhEn("合成已暂停。解决问题后，点“继续合成”。", "Order retained. Fix the issue and resume. ") + failMsg;
                 }
                 setNotice(failMsg);
                 sendChat(EnumChatFormatting.RED + "[GTNH-RTS] " + failMsg);

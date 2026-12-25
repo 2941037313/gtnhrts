@@ -336,9 +336,9 @@ class TaskBook2FeaturesTest {
 
     @Test
     void productionLineUiApiFormatsModeLabelsInChinese() {
-        assertEquals("被动保护", com.gtnhrts.api.ui.ProductionLineUiApi.formatModeLabel(com.gtnhrts.production.lines.ProductionLine.Mode.PASSIVE));
-        assertEquals("黑箱外包", com.gtnhrts.api.ui.ProductionLineUiApi.formatModeLabel(com.gtnhrts.production.lines.ProductionLine.Mode.BLACK_BOX));
-        assertEquals("单机代理", com.gtnhrts.api.ui.ProductionLineUiApi.formatModeLabel(com.gtnhrts.production.lines.ProductionLine.Mode.SINGLE_MACHINE_PROXY));
+        assertEquals("持续生产", com.gtnhrts.api.ui.ProductionLineUiApi.formatModeLabel(com.gtnhrts.production.lines.ProductionLine.Mode.PASSIVE));
+        assertEquals("按批加工", com.gtnhrts.api.ui.ProductionLineUiApi.formatModeLabel(com.gtnhrts.production.lines.ProductionLine.Mode.BLACK_BOX));
+        assertEquals("机器加工", com.gtnhrts.api.ui.ProductionLineUiApi.formatModeLabel(com.gtnhrts.production.lines.ProductionLine.Mode.SINGLE_MACHINE_PROXY));
         assertEquals("未知模式", com.gtnhrts.api.ui.ProductionLineUiApi.formatModeLabel(null));
     }
 

@@ -1,0 +1,184 @@
+package com.gtnhrts.ui.screen;
+
+import com.cleanroommc.modularui.api.MCHelper;
+import com.cleanroommc.modularui.api.IThemeApi;
+import com.cleanroommc.modularui.api.widget.IWidget;
+import com.cleanroommc.modularui.screen.ModularScreen;
+import com.cleanroommc.modularui.theme.ThemeManager;
+import com.cleanroommc.modularui.utils.AssetHelper;
+import com.cleanroommc.modularui.widgets.ListWidget;
+import com.cleanroommc.modularui.widgets.SliderWidget;
+import com.cleanroommc.modularui.widgets.ToggleButton;
+import com.gtnhrts.production.recipe.ItemKey;
+import net.minecraft.client.resources.IResource;
+import net.minecraft.util.ResourceLocation;
+import com.cleanroommc.modularui.api.widget.Interactable;
+import cpw.mods.fml.common.Loader;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.GuiScreen;
+import org.mockito.Mockito;
+import org.junit.jupiter.api.Test;
+
+import java.util.Collections;
+import java.util.List;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.stream.Stream;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+class CommanderWidgetTest {
+    private static Stream<IWidget> all(IWidget parent) {
+        return Stream.concat(Stream.of(parent), parent.getChildren().stream().flatMap(CommanderWidgetTest::all));
+    }
+
+    private static void close(ModularScreen screen) {
+        screen.getPanelManager().closeAll();
+        screen.getPanelManager().dispose();
+    }
+
+    @Test void actualThemeLoaderReadsBothJsonPalettes() {
+        try (var assets = Mockito.mockStatic(AssetHelper.class)) {
+            var index = resource("themes.json");
+            assets.when(() -> AssetHelper.findAssets("themes.json")).thenReturn(List.of(index));
+            assets.when(() -> AssetHelper.findAsset(Mockito.any(ResourceLocation.class))).thenAnswer(call -> {
+                ResourceLocation location = call.getArgument(0);
+                if (!"gtnhrts".equals(location.getResourceDomain())) return null;
+                return resource(location.getResourcePath());
+            });
+            ThemeManager.reload();
+            var dark = IThemeApi.get().getTheme("gtnhrts.dark");
+            var light = IThemeApi.get().getTheme("gtnhrts.light");
+            assertEquals("gtnhrts.dark", dark.getId());
+            assertEquals("gtnhrts.light", light.getId());
+            assertEquals(0xFF171B22, dark.getPanelTheme().getTheme().getColor());
+            assertEquals(0xFF4AA3F0, dark.getButtonTheme().getTheme().getIconColor());
+            assertEquals(0xFF63B0F4, dark.getButtonTheme().getHoverTheme().getIconColor());
+            assertNotEquals(dark.getPanelTheme().getTheme().getColor(), light.getPanelTheme().getTheme().getColor());
+        }
+    }
+
+    private static IResource resource(String name) {
+        var file = Mockito.mock(IResource.class);
+        Mockito.when(file.getInputStream()).thenAnswer(call -> {
+            var stream = CommanderWidgetTest.class.getResourceAsStream("/assets/gtnhrts/" + name);
+            assertNotNull(stream, name);
+            return stream;
+        });
+        return file;
+    }
+
+    @Test void inventoryGridFitsCompactColumnsAndPreservesScrollLimitWithFiftyThousandItems() {
+        var bounds = new CommanderBounds(83, 25, 672, 520);
+        var rows = Collections.nCopies(50000, new TerminalCatalog.Row(ItemKey.of("test:ingot", 0, "铁锭"), 64, false));
+        var layout = InventoryLayout.fit(bounds.local().below(bounds.headerHeight()).inset(bounds.pad()));
+        var screen = CommanderWindow.mount(new GuiScreen(), new LiquidWidgets(), bounds, 850, 580, "gtnhrts.dark", k ->
+                k.root.child(new InventoryGrid(k, layout, () -> rows, 0, key -> null, item -> {}, (item,button) -> {})));
+        try {
+            var grid = (InventoryGrid) screen.getMainPanel().getChildren().get(0);
+            assertTrue(layout.columns() > 9);
+            assertEquals((layout.visibleRows() + 1) * layout.columns(), grid.getChildren().size());
+            assertEquals(bounds.x() + layout.grid().x(), grid.getArea().x);
+            assertEquals(layout.cellWidth(), grid.getChildren().get(1).getArea().x - grid.getChildren().get(0).getArea().x);
+            assertEquals(layout.rowPitch(), grid.getChildren().get(layout.columns()).getArea().y - grid.getChildren().get(0).getArea().y);
+            grid.syncPosition(layout.rowPitch() * 3 + 4);
+            assertEquals(4, grid.getScrollY());
+            grid.syncPosition(Integer.MAX_VALUE);
+            assertEquals(layout.scrollLimit(rows.size()), grid.offset());
+            grid.syncPosition(-1);
+            assertEquals(0, grid.offset());
+        } finally { close(screen); }
+    }
+
+    @Test void settingsUseRealSliderAndToggleWidgetsInAScrollablePanel() {
+        var state = new CommanderSettings();
+        var b = CommanderSettings.bounds(400, 211);
+        var screen = CommanderWindow.mount(new GuiScreen(), new LiquidWidgets(), b, 400, 211, "gtnhrts.light",
+                k -> state.build(k, ignored -> {}, () -> {}));
+        try {
+            var controls = all(screen.getMainPanel()).toList();
+            assertEquals(3, controls.stream().filter(ToggleButton.class::isInstance).count());
+            assertEquals(1, controls.stream().filter(SliderWidget.class::isInstance).count());
+            var list = (ListWidget<?,?>) controls.stream().filter(ListWidget.class::isInstance).findFirst().orElseThrow();
+            var data = list.getScrollData();
+            data.scrollTo(list.getScrollArea(), 100000);
+            assertEquals(Math.max(0, data.getScrollSize() - list.getArea().height), data.getScroll());
+            data.scrollTo(list.getScrollArea(), -100);
+            assertEquals(0, data.getScroll());
+        } finally { close(screen); }
+    }
+
+    private static void click(ModularScreen screen, int x, int y) {
+        screen.getContext().updateState(x, y, 0);
+        screen.onFrameUpdate();
+        screen.onMousePressed(0);
+        screen.onMouseRelease(0);
+    }
+
+    @Test void orderButtonsAndScrollAreasStaySeparateOnNarrowAndDockedPreviews() {
+        try (var loader = Mockito.mockStatic(Loader.class);
+             var player = Mockito.mockStatic(MCHelper.class);
+             var clock = Mockito.mockStatic(Minecraft.class);
+             var sound = Mockito.mockStatic(Interactable.class)) {
+            for (var bounds : List.of(new CommanderBounds(18, 12, 306, 324),
+                    new CommanderBounds(682, 75, 352, 474), new CommanderBounds(95, 58, 454, 548))) {
+                var dialog = new OrderSheet();
+                var item = ItemKey.of("test:part", 0, "部件");
+                var events = Mockito.mock(OrderSheet.Events.class);
+                var preview = new OrderSheet.Preview(item, 130, "", null, false, false, "", null, 0);
+                var screen = CommanderWindow.mount(new GuiScreen(), new LiquidWidgets(), bounds, 1180, 640,
+                        "gtnhrts.dark", k -> dialog.build(k, preview, null, events));
+                try {
+                    int stepY = bounds.y();
+                    while (stepY < bounds.bottom() && !dialog.onStepper(bounds.cx(), stepY)) stepY++;
+                    assertTrue(stepY > bounds.y() && stepY < bounds.cy());
+                    assertFalse(dialog.onStepper(bounds.cx(), bounds.bottom() - 16));
+                    click(screen, bounds.x() + bounds.pad() + 14, stepY + 14);
+                    click(screen, bounds.right() - bounds.pad() - 14, stepY + 14);
+                    Mockito.verify(events).adjust(-1);
+                    Mockito.verify(events).adjust(1);
+                    click(screen, bounds.x() + bounds.w() / 4, bounds.bottom() - bounds.pad() - 14);
+                    Mockito.verify(events).submit(false);
+                    // No confirmed plan. The primary control must not start crafting.
+                    click(screen, bounds.right() - bounds.w() / 4, bounds.bottom() - bounds.pad() - 14);
+                    Mockito.verify(events, Mockito.never()).submit(true);
+                    click(screen, bounds.right() - bounds.pad() - 14, bounds.y() + 15);
+                    Mockito.verify(events).close();
+                } finally { close(screen); }
+            }
+        }
+    }
+
+    @Test void realModularPanelResizesAndDispatchesToTheVisibleTab() {
+        var bounds = new CommanderBounds(110, 30, 590, 400);
+        var selected = new AtomicInteger(-1);
+        var screen = CommanderWindow.mount(new GuiScreen(), new LiquidWidgets(), bounds, 810, 460,
+                "gtnhrts.dark", k -> {
+                    k.tabs(k.header.left(400), new String[]{"总览","库存","合成","工作区","工具"}, 0, selected::set);
+                    k.virtualList("test", k.body, 15000, 32, null, (i,w,h,over) -> {}, null);
+                });
+        try (var loader = Mockito.mockStatic(Loader.class);
+             var player = Mockito.mockStatic(MCHelper.class);
+             var clock = Mockito.mockStatic(Minecraft.class);
+             var sound = Mockito.mockStatic(Interactable.class)) {
+            assertTrue(screen.isOverlay());
+            var root = screen.getPanelManager().getMainPanel();
+            assertEquals(bounds.x(), root.getArea().x);
+            assertEquals(bounds.y(), root.getArea().y);
+            screen.getContext().updateState(bounds.x() + 120, bounds.y() + 15, 0);
+            screen.onFrameUpdate();
+            screen.onMousePressed(0);
+            assertEquals(1, selected.get());
+            var list = (CommanderWidgets.VirtualRows) root.getChildren().get(1);
+            assertTrue(list.getChildren().size() < 20);
+            list.getScrollData().scrollTo(list.getScrollArea(), 32 * 2000 + 5);
+            assertEquals(2000, list.index(0));
+            assertEquals(5, list.getScrollY());
+            list.getScrollData().scrollTo(list.getScrollArea(), Integer.MAX_VALUE);
+            assertTrue(list.index(0) < 15000);
+            assertTrue(list.index(list.getChildren().size()) >= 15000);
+        } finally {
+            screen.getPanelManager().closeAll();
+            screen.getPanelManager().dispose();
+        }
+    }
+}

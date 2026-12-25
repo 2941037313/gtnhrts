@@ -124,8 +124,8 @@ class RtsTreeLayoutTest {
         assertEquals(TreeMaterialKind.LIQUID, TreeMaterialKind.of(ItemKey.fluid("oxygen"), false));
         assertEquals(TreeMaterialKind.GAS, TreeMaterialKind.of(ItemKey.fluid("custom"), true));
         assertEquals("×32", TreeMaterialKind.ITEM.quantity(32));
-        assertEquals("32 B", TreeMaterialKind.GAS.quantity(32000));
-        assertEquals("1250 mB", TreeMaterialKind.LIQUID.quantity(1250));
+        assertEquals("32000 L", TreeMaterialKind.GAS.quantity(32000));
+        assertEquals("1250 L", TreeMaterialKind.LIQUID.quantity(1250));
     }
 
     @Test
@@ -147,5 +147,22 @@ class RtsTreeLayoutTest {
         view.pan(-12, 7);
         assertSame(target, view.hit(tree, x - 12, y + 7));
         assertNull(view.hit(tree, x - 12, view.screenY(target.bottomY() + 10)));
+    }
+
+    @Test void horizontalMaterialsFlowIntoTheirOwnParentAndHighlightOnlyNeighbours() {
+        var product = node("board", node("wire", node("ingot", node("ore"))), node("plate"), node("resin"));
+        var tree = RtsTreeLayout.horizontal(product, Set.of(), false);
+        var view = new Viewport();
+        view.fit(tree, 900, 560);
+        var wire = tree.nodes.stream().filter(n -> n.data.item.registryId.equals("test:wire")).findFirst().orElseThrow();
+        for (var n : tree.nodes) {
+            if (n.parent != null) assertTrue(n.x + n.width < n.parent.visualLeft());
+            assertSame(n, view.hit(tree, view.screenX(n.centerX()), view.screenY(n.y + n.height / 2)));
+            assertTrue(view.screenY(n.y) >= 0);
+        }
+        assertEquals(2, tree.nodes.stream().filter(n -> RtsTreeLayout.directLink(n, wire)).count());
+        var folded = RtsTreeLayout.horizontal(product, Set.of(wire.path), false);
+        assertEquals(tree.nodes.size() - 2, folded.nodes.size());
+        assertTrue(folded.nodes.stream().anyMatch(n -> n.path.equals(wire.path) && n.collapsed));
     }
 }

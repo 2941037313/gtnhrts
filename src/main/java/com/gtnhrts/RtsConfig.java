@@ -57,6 +57,11 @@ public final class RtsConfig {
     public static String uiThemeId = "trm-dark";
     public static String terminalFilter = "ALL";
     public static String terminalSort = "COUNT";
+    public static boolean terminalStockOnly;
+    public static boolean terminalReverseSort;
+    public static String inventorySearchMode = "NORMAL";
+    public static String inventoryLastQuery = "";
+    public static String pinnedTools = "WORLD,BLUEPRINTS,ORESIM";
     public static float uiGlassBlurSigma = 0.75f;
     public static float uiGlassTintStrength = 0.12f;
     public static float uiGlassEdgeGlow = 0.90f;
@@ -190,6 +195,15 @@ public final class RtsConfig {
 
             terminalFilter = cfg.getString("terminalFilter", "ui", "ALL", "Last terminal filter");
             terminalSort = cfg.getString("terminalSort", "ui", "COUNT", "Last terminal sort order");
+            terminalStockOnly = cfg.getBoolean("terminalStockOnly", "ui", false, "Show stored items only");
+            if ("STOCK".equalsIgnoreCase(terminalFilter)) {
+                terminalFilter = "ALL";
+                terminalStockOnly = true;
+            }
+            terminalReverseSort = cfg.getBoolean("terminalReverseSort", "ui", false, "Reverse inventory sorting");
+            inventorySearchMode = cfg.getString("inventorySearchMode", "ui", "NORMAL", "Inventory search preset");
+            inventoryLastQuery = cfg.getString("inventoryLastQuery", "ui", "", "Remembered search text");
+            pinnedTools = cfg.getString("pinnedTools", "ui", "WORLD,BLUEPRINTS,ORESIM", "Pinned tools in display order");
             uiThemeId = cfg.getString("uiThemeId", "ui", "trm-dark",
                     "Active TRM-UI / MuoniumPlayer theme ID.");
             uiGlassBlurSigma = cfg.getFloat("uiGlassBlurSigma", "ui", 0.75f, 0.0f, 12.0f,
@@ -280,6 +294,11 @@ public final class RtsConfig {
             cfg.get("ui", "uiThemeId", "trm-dark").set(uiThemeId != null ? uiThemeId : "trm-dark");
             cfg.get("ui", "terminalFilter", "ALL").set(terminalFilter);
             cfg.get("ui", "terminalSort", "COUNT").set(terminalSort);
+            cfg.get("ui", "terminalStockOnly", false).set(terminalStockOnly);
+            cfg.get("ui", "terminalReverseSort", false).set(terminalReverseSort);
+            cfg.get("ui", "inventorySearchMode", "NORMAL").set(inventorySearchMode);
+            cfg.get("ui", "inventoryLastQuery", "").set(inventoryLastQuery);
+            cfg.get("ui", "pinnedTools", "WORLD,BLUEPRINTS,ORESIM").set(pinnedTools);
             cfg.get("ui", "uiGlassBlurSigma", 0.75f).set(Math.max(0.0f, Math.min(12.0f, uiGlassBlurSigma)));
             cfg.get("ui", "uiGlassTintStrength", 0.12f).set(Math.max(0.0f, Math.min(1.0f, uiGlassTintStrength)));
             cfg.get("ui", "uiGlassEdgeGlow", 0.90f).set(Math.max(0.0f, Math.min(1.5f, uiGlassEdgeGlow)));

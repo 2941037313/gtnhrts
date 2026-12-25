@@ -19,9 +19,9 @@ record RecipeMenuRow(RecipeStep.Kind kind, String station, String details, List<
     record Cell(ItemKey key, String badge, String tooltip) {
         static Cell item(ItemKey key, int count, boolean tool, String name) {
             boolean fluid = key != null && TerminalCatalog.fluid(key);
-            String amount = fluid && count % 1000 == 0 ? count / 1000 + "B" : TerminalCatalog.compact(count);
+            String amount = TerminalCatalog.badge(key, count);
             String badge = tool ? "◇" : count == 1 && !fluid ? "" : amount;
-            String tooltip = name + (tool ? zhEn(" · 不消耗", " · Reusable") : fluid ? " " + count + " mB" : " ×" + count);
+            String tooltip = name + (tool ? zhEn(" · 不消耗", " · Reusable") : fluid ? " " + count + " L" : " ×" + count);
             return new Cell(key, badge, tooltip);
         }
     }

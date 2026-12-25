@@ -131,7 +131,7 @@ public final class RtsRecipeButton extends GuiRecipeButton {
             String pin = resolvePinSpec(handlerRef, machineId, cardOutKey, null);
             if (pin == null) {
                 MuoniumIslandBridge.publishNotice(RtsI18n.zhEn("无法导入样板", "Cannot import pattern"),
-                        RtsI18n.zhEn("没有匹配的可执行配方", "No matching executable recipe"), "warn");
+                        RtsI18n.zhEn("没有可用的配方", "No matching executable recipe"), "warn");
                 return;
             }
             LiquidCommanderScreen editor = new LiquidCommanderScreen(LiquidCommanderScreen.Route.CRAFTING);
@@ -179,17 +179,10 @@ public final class RtsRecipeButton extends GuiRecipeButton {
 
         boolean isFluid = key.isFluid() || key.isSmelteryFluid();
         int maxStack = outStack != null ? outStack.getMaxStackSize() : 64;
-        String dispName = outStack != null ? outStack.getDisplayName() : key.displayName;
         int quickCount = RtsRecipeButtonHandler.ButtonPolicy.quickCraftCount(
                 GuiScreen.isShiftKeyDown(), GuiScreen.isCtrlKeyDown(), maxStack, isFluid);
         if (quickCount > 0) {
-            TaskManager.get().enqueueOrStart(key, outStack, quickCount, null);
-            String qtyLbl = isFluid ? (" " + quickCount + " mB") : (" x" + quickCount);
-            MuoniumIslandBridge.publishNotice(
-                    TaskManager.get().isAutoControlActive()
-                            ? com.gtnhrts.client.RtsI18n.zhEn("已追加排队", "Queued")
-                            : com.gtnhrts.client.RtsI18n.zhEn("立即合成", "Craft Now"),
-                    dispName + qtyLbl, "ok");
+            quickCraft(key, outStack, quickCount);
             return;
         }
 
@@ -197,6 +190,20 @@ public final class RtsRecipeButton extends GuiRecipeButton {
         String cardPin = resolvePinSpec(handlerRef, machineId, key, null, false);
         if (cardPin != null) StandaloneQuantityPickerOverlay.get().openFromRecipe(key, outStack, cardPin);
         else StandaloneQuantityPickerOverlay.get().open(key, outStack, null);
+    }
+
+    /** Keep the recipe button and the hovered-item hotkey consistent, including rejected requests. */
+    static String quickCraft(ItemKey key, ItemStack outStack, int quickCount) {
+        var tasks = TaskManager.get();
+        boolean busy = tasks.terminalBusy();
+        boolean ok = tasks.enqueueOrStart(key, outStack, quickCount, null);
+        String status = !ok ? RtsI18n.zhEn("无法合成", "Could not start")
+                : busy ? RtsI18n.zhEn("已加入队列", "Queued") : RtsI18n.zhEn("已开始合成", "Crafting");
+        String name = outStack != null ? outStack.getDisplayName() : key.displayName;
+        String quantity = key.isFluid() || key.isSmelteryFluid() ? " " + quickCount + " L" : " ×" + quickCount;
+        String detail = ok ? name + quantity : tasks.getLastNotice();
+        MuoniumIslandBridge.publishNotice(status, detail, ok ? "ok" : "warn");
+        return detail == null || detail.isBlank() ? status : status + " · " + detail;
     }
 
     /** 快捷键只认鼠标下的产物，不能把侧栏、原料或同页另一张配方误锁到本单。 */
@@ -234,7 +241,7 @@ public final class RtsRecipeButton extends GuiRecipeButton {
     @Override
     public List<String> handleTooltip(List<String> currenttip) {
         if (showImport()) {
-            currenttip.add("\u00a7b" + RtsI18n.zhEn("导入 RTS 样板草稿", "Import RTS pattern draft"));
+            currenttip.add("\u00a7b" + RtsI18n.zhEn("导入样板草稿", "Import RTS pattern draft"));
             return currenttip;
         }
         if (resolveMode) {
@@ -245,13 +252,19 @@ public final class RtsRecipeButton extends GuiRecipeButton {
                 currenttip.add("\u00a77" + tr("gui.gtnhrts.nei_btn.select_desc", "Click to use this recipe & return to RTS"));
             }
         } else {
-            currenttip.add("\u00a7b" + tr("gui.gtnhrts.nei_btn.add_title", "Add to RTS Production Queue"));
-            currenttip.add("\u00a77" + tr("gui.gtnhrts.nei_btn.add_desc",
-                    RtsI18n.zhEn(
+            ItemStack result = extractPrimaryOutput(handlerRef);
+            ItemKey key = result == null ? null : ItemKeyAdapter.fromRecipeOrNeiStack(result);
+            boolean fluid = key != null && (key.isFluid() || key.isSmelteryFluid());
+            currenttip.add("\u00a7b" + (fluid ? RtsI18n.zhEn("合成这种流体", "Craft this fluid")
+                    : tr("gui.gtnhrts.nei_btn.add_title", "Craft this item")));
+            currenttip.add("\u00a77" + (fluid
+                    ? RtsI18n.zhEn("左键选数量 · Shift 合成 1 桶 · Ctrl 合成 16 桶",
+                            "Click to choose amount · Shift 1 bucket · Ctrl 16 buckets")
+                    : tr("gui.gtnhrts.nei_btn.add_desc", RtsI18n.zhEn(
                             RtsRecipeButtonHandler.ButtonPolicy.TOOLTIP_HINT_ZH,
-                            RtsRecipeButtonHandler.ButtonPolicy.TOOLTIP_HINT_EN)));
+                            RtsRecipeButtonHandler.ButtonPolicy.TOOLTIP_HINT_EN))));
         }
-        currenttip.add("\u00a77" + RtsI18n.zhEn("按住 Alt 显示 +，导入 RTS 样板草稿",
+        currenttip.add("\u00a77" + RtsI18n.zhEn("按住 Alt，点 ＋ 导入样板草稿",
                 "Hold Alt to show + and import an RTS pattern draft"));
         return currenttip;
     }

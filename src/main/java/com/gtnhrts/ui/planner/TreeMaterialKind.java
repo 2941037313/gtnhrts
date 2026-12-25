@@ -22,6 +22,6 @@ public enum TreeMaterialKind {
 
     public String quantity(int count) {
         if (this == ITEM) return "×" + count;
-        return count >= 1000 && count % 1000 == 0 ? count / 1000 + " B" : count + " mB";
+        return count + " L";
     }
 }

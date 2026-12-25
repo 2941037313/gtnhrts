@@ -95,6 +95,7 @@ public final class RtsDevE2EHarness {
         ORESIM_TEST_TINKERS_CRAFTING,
         SMELTERY_TEST_E2E,
         I18N_ARC_TEST_E2E,
+        COMMANDER_UI,
         PROJECTION_PLANNER_E2E,
         DRAWER_SANDBOX_GEN,
         TASKBOOK_ALL_E2E,
@@ -114,6 +115,8 @@ public final class RtsDevE2EHarness {
     private final boolean oresimTestMode;
     private final boolean smelteryTestMode;
     private final boolean i18nArcTestMode;
+    private boolean commanderUi;
+    private LiquidCommanderScreen probe;
     private final boolean projectionTestMode;
     private final boolean drawerSandboxMode;
     private final boolean taskBookAllMode;
@@ -222,6 +225,7 @@ public final class RtsDevE2EHarness {
         boolean oresimMode = false;
         boolean smelteryMode = false;
         boolean i18nArcMode = false;
+        boolean commanderUi = false;
         boolean projectionMode = false;
         boolean drawerSandbox = false;
         boolean taskBookAll = false;
@@ -241,6 +245,9 @@ public final class RtsDevE2EHarness {
                 } else if ("smeltery_e2e".equalsIgnoreCase(content)) {
                     enableCkpts = false;
                     smelteryMode = true;
+                } else if ("ui_e2e".equalsIgnoreCase(content)) {
+                    enableCkpts = false;
+                    commanderUi = true;
                 } else if ("i18n_arc_e2e".equalsIgnoreCase(content)) {
                     enableCkpts = false;
                     i18nArcMode = true;
@@ -263,6 +270,8 @@ public final class RtsDevE2EHarness {
             trigger.delete();
         }
         RtsDevE2EHarness harness = new RtsDevE2EHarness(resume, enableCkpts, keepOpen, rtsBuildMode, oresimMode, smelteryMode, i18nArcMode, projectionMode, drawerSandbox, taskBookAll);
+        harness.commanderUi = commanderUi;
+        if (commanderUi) GtnhRtsMod.LOG.info("[E2E] Running commander UI checks");
         FMLCommonHandler.instance().bus().register(harness);
         MinecraftForge.EVENT_BUS.register(harness);
         GtnhRtsMod.LOG.info("[E2E] GTNH RTS live-client E2E self-test harness armed (prop={}, sentinel={}, resume={}, ckpts={}, keepOpen={}, rtsBuildMode={}, oresimMode={}, smelteryMode={}, i18nArcMode={}, projectionMode={})",
@@ -286,7 +295,7 @@ public final class RtsDevE2EHarness {
         stageTicks++;
 
         // 为包含 250 个阶段的 HV 产线造 IV 主机（含高炉/大化反/超净间）预留充裕的全局超时（约 40 分钟）
-        if (tickCounter > 48000 && stage != Stage.DONE) {
+        if (tickCounter > (commanderUi ? 3600 : 48000) && stage != Stage.DONE) {
             fail("Global E2E timeout reached in stage " + stage);
             writeReportAndShutdown(mc);
             return;
@@ -318,8 +327,9 @@ public final class RtsDevE2EHarness {
                 if (stageTicks < 5) return;
                 mc.gameSettings.pauseOnLostFocus = false;
                 File savesDir = new File(mc.mcDataDir, "saves");
-                String targetFolder = drawerSandboxMode ? DRAWER_SANDBOX_FOLDER : WORLD_NAME;
-                String targetTitle = drawerSandboxMode ? DRAWER_SANDBOX_TITLE : WORLD_NAME;
+                String targetFolder = commanderUi ? "gtnhrts-ui-" + System.currentTimeMillis()
+                        : drawerSandboxMode ? DRAWER_SANDBOX_FOLDER : WORLD_NAME;
+                String targetTitle = commanderUi ? targetFolder : drawerSandboxMode ? DRAWER_SANDBOX_TITLE : WORLD_NAME;
                 File worldDir = new File(savesDir, targetFolder);
                 if (!drawerSandboxMode && resumeTarget != null && !resumeTarget.isEmpty()) {
                     File ckptDir = resolveCheckpointDir(savesDir, resumeTarget);
@@ -336,8 +346,8 @@ public final class RtsDevE2EHarness {
                         GtnhRtsMod.LOG.warn("[E2E] Requested checkpoint '{}' not found; starting fresh!", resumeTarget);
                     }
                 }
-                deleteDir(worldDir);
-                if (!drawerSandboxMode) {
+                if (!commanderUi) deleteDir(worldDir);
+                if (!commanderUi && !drawerSandboxMode) {
                     deleteOldCheckpoints(savesDir);
                 }
                 WorldSettings ws = oresimTestMode
@@ -354,7 +364,10 @@ public final class RtsDevE2EHarness {
 
             case WAIT_WORLD_READY: {
                 if (mc.theWorld != null && mc.thePlayer != null && mc.getIntegratedServer() != null && stageTicks > 40) {
-                    if (oresimTestMode) {
+                    if (commanderUi) {
+                        stage = Stage.COMMANDER_UI;
+                        stageTicks = 0;
+                    } else if (oresimTestMode) {
                         stage = Stage.ORESIM_VERIFY_SIMULATION;
                         stageTicks = 0;
                         oresimSubStep = 0;
@@ -1208,6 +1221,10 @@ public final class RtsDevE2EHarness {
                 break;
             }
 
+            case COMMANDER_UI: {
+                if (stageTicks % 20 == 0) checkCommander(mc, stageTicks / 20 - 1);
+                break;
+            }
             case I18N_ARC_TEST_E2E: {
                 advanceI18nArcE2E(mc);
                 break;
@@ -1935,7 +1952,7 @@ public final class RtsDevE2EHarness {
                 String gtnhTab = com.gtnhrts.client.RtsI18n.tr("gui.gtnhrts.tab.queue", "Queue");
                 String rtsKey = com.gtnhrts.client.RtsI18n.tr("screen.rtsbuilding.topbar.storage", "UNTRANSLATED");
                 pass("Active locale check: gtnhrts.tab.queue='" + gtnhTab + "', rtsbuilding.topbar.storage='" + rtsKey + "'");
-                assertCheck("生产队列".equals(gtnhTab), "gtnhrts zh_CN.lang active ('生产队列')");
+                assertCheck("合成队列".equals(gtnhTab), "gtnhrts zh_CN.lang active ('合成队列')");
                 assertCheck("储存空间".equals(rtsKey), "rtsbuilding upstream zh_CN.lang active ('" + rtsKey + "')");
 
                 mc.displayGuiScreen(new LiquidCommanderScreen(LiquidCommanderScreen.Route.CRAFTING));
@@ -1990,6 +2007,109 @@ public final class RtsDevE2EHarness {
                 break;
             }
         }
+    }
+
+    /** Real client smoke test. Run with ui_e2e in the development client's trigger file. */
+    private void checkCommander(Minecraft mc, int step) {
+        if (probe != null) {
+            int[] panel = probe.getPanelBoundsMc();
+            assertCheck(mc.currentScreen == probe && panel[0] >= 0 && panel[1] >= 0 && panel[2] > 0 && panel[3] > 0
+                    && panel[0] + panel[2] <= probe.width && panel[1] + panel[3] <= probe.height,
+                    "Commander view " + (step - 1) + " stayed open within the game window");
+            if (step == 3 || step == 12 || step == 14 || step == 23) {
+                int[] rect = probe.getOverlayAvoidRectMc();
+                assertCheck(probe.isModalOpen() && rect != null && rect[2] > 0 && rect[3] > 0,
+                        "Modal reports bounds for NEI");
+            }
+        }
+        var stack = new ItemStack(Blocks.furnace);
+        var item = ItemKeyAdapter.fromStack(stack);
+        switch (step) {
+            case 0 -> {
+                ProductionQueue.get().addOrIncrement(item, stack, 1);
+                probe = new LiquidCommanderScreen(LiquidCommanderScreen.Route.HOME);
+            }
+            case 1 -> probe = new LiquidCommanderScreen(LiquidCommanderScreen.Route.INVENTORY);
+            case 2 -> { probe.openQuantityPicker(item, stack); return; }
+            case 3 -> {
+                probe.handleModalKeyTyped('0', org.lwjgl.input.Keyboard.KEY_0);
+                probe.handleModalKeyTyped((char) 0, org.lwjgl.input.Keyboard.KEY_ESCAPE);
+                assertCheck(!probe.isModalOpen() && ProductionQueue.get().size() == 1
+                                && ProductionQueue.get().getSelectedEntry().getCount() == 1,
+                        "Escape dismisses an edited quantity without changing the original task");
+                probe = new LiquidCommanderScreen(LiquidCommanderScreen.Route.CRAFTING);
+            }
+            case 4 -> { probe.openCraftingSubTab("tree"); return; }
+            case 5 -> { probe.openCraftingSubTab("pinned"); return; }
+            case 6 -> probe = new LiquidCommanderScreen(LiquidCommanderScreen.Route.STORAGE);
+            case 7 -> { probe.openStorageSubTab("storage"); return; }
+            case 8 -> { probe.openStorageSubTab("lines"); return; }
+            case 9 -> { probe.openStorageSubTab("lists"); return; }
+            case 10 -> {
+                if (com.gtnhrts.compat.nei.NeiPlanExport.available()) {
+                    UiBookmarkChecks.run(this::assertCheck, this::pass);
+                }
+                probe = new LiquidCommanderScreen(LiquidCommanderScreen.Route.TOOLS);
+            }
+            case 11 -> { probe.openSettingsModal(); return; }
+            case 12 -> {
+                probe.handleModalMouseClicked(0, 0, 0);
+                assertCheck(!probe.isModalOpen(), "Click outside settings closes the modal");
+                probe.navigate(LiquidCommanderScreen.Route.INVENTORY);
+                return;
+            }
+            case 13 -> {
+                var example = new ItemStack(Items.stick);
+                probe.openQuantityPicker(ItemKeyAdapter.fromStack(example), example);
+                return;
+            }
+            case 14 -> {
+                probe.handleModalKeyTyped('1', org.lwjgl.input.Keyboard.KEY_1);
+                probe.handleModalKeyTyped('3', org.lwjgl.input.Keyboard.KEY_3);
+                probe.handleModalKeyTyped('0', org.lwjgl.input.Keyboard.KEY_0);
+                var rect = probe.getOverlayAvoidRectMc();
+                if (rect != null) probe.handleModalMouseClicked(rect[0] + rect[2] / 4, rect[1] + rect[3] - rect[3] / 20, 0);
+                var queued = ProductionQueue.get().getSelectedEntry();
+                assertCheck(!probe.isModalOpen() && queued != null && queued.getCount() == 130
+                                && ProductionQueue.get().size() == 2 && !TaskManager.get().terminalBusy(),
+                        "Quantity input and Add to queue append exactly 130 items without starting a task");
+                probe.navigate(LiquidCommanderScreen.Route.CRAFTING);
+                return;
+            }
+            case 15 -> { probe.navigate(LiquidCommanderScreen.Route.TINKERS); return; }
+            case 16 -> { probe.navigate(LiquidCommanderScreen.Route.SPECIAL); return; }
+            case 17 -> { probe.navigate(LiquidCommanderScreen.Route.BLUEPRINTS); return; }
+            case 18 -> { probe.navigate(LiquidCommanderScreen.Route.ORESIM); return; }
+            case 19 -> { probe.navigate(LiquidCommanderScreen.Route.WORLD); return; }
+            case 20 -> { probe.navigate(LiquidCommanderScreen.Route.AI); return; }
+            case 21 -> {
+                var api = com.cleanroommc.modularui.api.IThemeApi.get();
+                assertCheck(api.hasTheme("gtnhrts.dark") && api.hasTheme("gtnhrts.light"),
+                        "Both commander theme resources loaded through ModularUI2");
+                var stock = com.gtnhrts.api.ui.CraftingUiApi.get().searchItems("@minecraft furnace", 100);
+                assertCheck(stock.stream().anyMatch(match -> item.equals(match.key)),
+                        "Inventory search applies the mod filter before limiting the matches");
+                String owner = com.gtnhrts.api.ui.InventoryQuery.owner(ItemKey.fluid("water"));
+                assertCheck(!owner.equals("fluid"), "Fluid search uses the Forge owner " + owner);
+                probe.navigate(LiquidCommanderScreen.Route.INVENTORY);
+                return;
+            }
+            case 22 -> { probe.openQuantityPicker(item, stack); return; }
+            case 23 -> {
+                probe.handleModalKeyTyped('\r', org.lwjgl.input.Keyboard.KEY_RETURN);
+                assertCheck(!probe.isModalOpen() && ProductionQueue.get().size() == 2,
+                        "Opening the materials review does not submit the request");
+                return;
+            }
+            case 24 -> { probe.openCraftingSubTab("queue"); return; }
+            default -> {
+                mc.displayGuiScreen(null);
+                probe = null;
+                writeReportAndShutdown(mc);
+                return;
+            }
+        }
+        mc.displayGuiScreen(probe);
     }
 
     private void advanceDrawerSandbox(Minecraft mc) {

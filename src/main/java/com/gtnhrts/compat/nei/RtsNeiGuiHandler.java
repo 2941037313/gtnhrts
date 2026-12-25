@@ -52,6 +52,9 @@ public final class RtsNeiGuiHandler extends INEIGuiAdapter {
 
     @Override
     public boolean hideItemPanelSlot(GuiContainer gui, int x, int y, int w, int h) {
+        int[] overlay = com.gtnhrts.ui.screen.StandaloneQuantityPickerOverlay.get().avoidRect(gui);
+        if (overlay != null && CommanderLayout.rectIntersects(x, y, w, h, overlay[0], overlay[1], overlay[2], overlay[3]))
+            return true;
         if (gui instanceof LiquidCommanderScreen) {
             LiquidCommanderScreen screen = (LiquidCommanderScreen) gui;
             int[] panel = screen.getPanelBoundsMc();
@@ -63,6 +66,10 @@ public final class RtsNeiGuiHandler extends INEIGuiAdapter {
                 return true;
             }
         } else if (gui instanceof BuilderScreen) {
+            var hud = ((BuilderScreen) gui).getBuilder3dHud();
+            int[] modal = hud == null ? null : hud.getOverlayAvoidRectMc();
+            if (modal != null && CommanderLayout.rectIntersects(x, y, w, h, modal[0], modal[1], modal[2], modal[3]))
+                return true;
             int[] vp = ((BuilderScreen) gui).getCenterViewportBoundsMc();
             if (CommanderLayout.rectIntersects(x, y, w, h, vp[0], vp[1], vp[2], vp[3])) {
                 return true;
@@ -76,8 +83,10 @@ public final class RtsNeiGuiHandler extends INEIGuiAdapter {
         if (draggedStack == null || draggedStack.getItem() == null) {
             return false;
         }
+        if (com.gtnhrts.ui.screen.StandaloneQuantityPickerOverlay.isOpen()) return true;
         if (gui instanceof BuilderScreen) {
             BuilderScreen bs = (BuilderScreen) gui;
+            if (bs.getBuilder3dHud() != null && bs.getBuilder3dHud().isOverlayBlocking()) return true;
             if (mousex < bs.centerLeftX() || mousex >= bs.centerRightX()) {
                 return false;
             }
@@ -102,6 +111,7 @@ public final class RtsNeiGuiHandler extends INEIGuiAdapter {
         }
         if (gui instanceof LiquidCommanderScreen) {
             LiquidCommanderScreen liquidGui = (LiquidCommanderScreen) gui;
+            if (liquidGui.isModalOpen()) return true;
             if (!liquidGui.isPointInRtsPanel(mousex, mousey)) {
                 return false;
             }
@@ -118,8 +128,8 @@ public final class RtsNeiGuiHandler extends INEIGuiAdapter {
                     : (GuiScreen.isCtrlKeyDown() ? 64 : (GuiScreen.isShiftKeyDown() ? 16 : 1));
             ProductionQueue.get().addOrIncrement(key, draggedStack, count);
             liquidGui.onQueueMutatedFromNei();
-            String qtyLbl = isFluid ? (" " + count + " mB") : (" x" + count);
-            MuoniumIslandBridge.publishNotice(RtsI18n.zhEn("已加入生产队列", "Added to Queue"),
+            String qtyLbl = isFluid ? (" " + count + " L") : (" ×" + count);
+            MuoniumIslandBridge.publishNotice(RtsI18n.zhEn("已加入队列", "Added to Queue"),
                     draggedStack.getDisplayName() + qtyLbl, "ok");
             draggedStack.stackSize = 0;
             return true;

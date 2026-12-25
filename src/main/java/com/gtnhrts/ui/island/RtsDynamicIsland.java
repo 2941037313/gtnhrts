@@ -92,13 +92,13 @@ public final class RtsDynamicIsland {
     private MuoniumIslandBridge.RtsSummarySnapshot cachedSummary =
             new MuoniumIslandBridge.RtsSummarySnapshot(
                     RtsI18n.zhEn("GTNH-RTS 就绪", "GTNH-RTS Ready"),
-                    RtsI18n.zhEn("[G] 3D · [B] 控制台", "[G] 3D · [B] Console"),
+                    RtsI18n.zhEn("[G] 建造 · [B] 主面板", "[G] 3D · [B] Console"),
                     RtsI18n.zhEn("GTNH-RTS 就绪", "GTNH-RTS Ready"),
-                    RtsI18n.zhEn("[G] 3D · [B] 控制台", "[G] 3D · [B] Console"),
+                    RtsI18n.zhEn("[G] 建造 · [B] 主面板", "[G] 3D · [B] Console"),
                     MuoniumIslandBridge.RtsSummarySnapshot.MODE_IDLE, false, 0.0);
     private String[] cachedRts = new String[] {
             RtsI18n.zhEn("GTNH-RTS 就绪", "GTNH-RTS Ready"),
-            RtsI18n.zhEn("[G] 3D · [B] 控制台", "[G] 3D · [B] Console")
+            RtsI18n.zhEn("[G] 建造 · [B] 主面板", "[G] 3D · [B] Console")
     };
     private double cachedProgress = 0.0;
     private boolean cachedRunning = false;
@@ -1088,7 +1088,7 @@ public final class RtsDynamicIsland {
             RtsTrueTypeFont fTiny = RtsTrueTypeFont.regular(10.5f);
 
             String title = cachedRts[0] != null ? cachedRts[0] : RtsI18n.zhEn("GTNH-RTS 指挥中枢", "GTNH-RTS Command Hub");
-            String sub = cachedRts[1] != null ? cachedRts[1] : RtsI18n.zhEn("生产队列待机", "Production Queue Idle");
+            String sub = cachedRts[1] != null ? cachedRts[1] : RtsI18n.zhEn("等待合成", "Production Queue Idle");
             int titleCol = trmFlat ? pal.ink : 0xFFFFFFFF;
             int subCol = trmFlat ? pal.muted : 0xE6F2FFFF;
             float headMaxW = (float) Math.max(48.0, w - 128.0);
@@ -1318,7 +1318,7 @@ public final class RtsDynamicIsland {
         }
         try {
             cachedKeybindFooter = "[" + com.gtnhrts.client.RtsKeyHandler.openRtsKeyLabel() + "] "
-                    + RtsI18n.zhEn("控制台", "Console") + " · ["
+                    + RtsI18n.zhEn("主面板", "Main panel") + " · ["
                     + com.gtnhrts.client.RtsKeyHandler.stopAllKeyLabel() + "] · " + AngelicaHudHook.getBackendName();
         } catch (Throwable ignored) {
             cachedKeybindFooter = AngelicaHudHook.getBackendName();

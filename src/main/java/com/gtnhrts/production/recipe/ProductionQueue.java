@@ -247,6 +247,39 @@ public final class ProductionQueue {
     private final Map<String, String> pinnedRecipes = new LinkedHashMap<>();
     private File manualPinsFile;
     private File patternsFile;
+    private File toolFile;
+    private GtCraftTools tools = GtCraftTools.AUTO;
+
+    public GtCraftTools toolPreferences() { return tools; }
+
+    /** Settings follow this world's saved patterns. Active tasks keep their running plan. */
+    public boolean setToolPreference(GtCraftTools.Role role, GtCraftTools.Choice choice) {
+        if (role == null || choice != null && !role.variants.contains(choice.meta())) return false;
+        if (choice != null && !choice.recipe().isBlank()) {
+            String signature = PinnedRecipeSpec.recipeIdentityOf(choice.recipe());
+            if (signature.isBlank() || disabledRecipes.entries().containsKey(signature)) return false;
+        }
+        GtCraftTools next = tools.with(role, choice);
+        if (next == tools) return true;
+        if (!next.save(toolFile)) return false;
+        tools = next;
+        manualPinsRevision++;
+        for (var row : entries) if (!executing.test(row)) row.setLastPlan(null);
+        if (lastDiagnosticEntry != null) lastDiagnosticEntry.setLastPlan(null);
+        return true;
+    }
+
+    private void loadToolPreferences(File dataFile) {
+        toolFile = dataFile == null ? null : new File(dataFile.getParentFile(), dataFile.getName() + ".tools.json");
+        try {
+            tools = GtCraftTools.load(toolFile);
+        } catch (java.io.IOException | com.google.gson.JsonParseException | IllegalStateException e) {
+            com.gtnhrts.GtnhRtsMod.LOG.warn("Could not read crafting tool preferences from {}", toolFile, e);
+            tools = GtCraftTools.AUTO;
+            toolFile = null; // Leave unreadable settings intact.
+        }
+    }
+
     private Map<String, String> patterns = Map.of();
 
     /** 样板按世界、产物保存。订单里的临时选择优先，不写回样板。 */
@@ -583,6 +616,7 @@ public final class ProductionQueue {
         if (java.util.Objects.equals(file, manualPinsFile)) return;
         manualPinsFile = file;
         loadPatterns(dataFile);
+        loadToolPreferences(dataFile);
         disabledFile = dataFile == null ? null : new File(dataFile.getParentFile(), dataFile.getName() + ".disabled.json");
         disabledRecipes = DisabledRecipes.load(disabledFile);
         disabledRevision++;
@@ -614,11 +648,12 @@ public final class ProductionQueue {
     }
 
     public Map<String, String> getEffectivePinnedRecipes(ItemKey target, int orderCount) {
-        return disabledRecipes.activePins(getPinnedRecipes());
+        return tools.planningInput(disabledRecipes.activePins(getPinnedRecipes()));
     }
 
     public Map<String, String> getEffectivePinnedRecipes(QueueEntry entry) {
-        return disabledRecipes.activePins(entry == null ? getPinnedRecipes() : Collections.unmodifiableMap(manualPinsFor(entry)));
+        return tools.planningInput(disabledRecipes.activePins(entry == null ? getPinnedRecipes()
+                : Collections.unmodifiableMap(manualPinsFor(entry))));
     }
 
     private Map<String, String> manualPinsFor(QueueEntry entry) {

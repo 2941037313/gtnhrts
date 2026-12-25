@@ -18,7 +18,7 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * 涵盖黑盒产线、被动产线与单机代理产线的完整 UI API。
+ * 涵盖黑盒产线、被动产线与机器加工产线的完整 UI API。
  */
 public final class ProductionLineUiApi {
     private static final ProductionLineUiApi INSTANCE = new ProductionLineUiApi();
@@ -52,9 +52,9 @@ public final class ProductionLineUiApi {
     public static String formatModeLabel(ProductionLine.Mode mode) {
         if (mode == null) return RtsI18n.zhEn("未知模式", "Unknown Mode");
         switch (mode) {
-            case PASSIVE: return RtsI18n.zhEn("被动保护", "Passive Protection");
-            case BLACK_BOX: return RtsI18n.zhEn("黑箱外包", "Black-Box Outsource");
-            case SINGLE_MACHINE_PROXY: return RtsI18n.zhEn("单机代理", "Single-Machine Proxy");
+            case PASSIVE: return RtsI18n.zhEn("持续生产", "Continuous production");
+            case BLACK_BOX: return RtsI18n.zhEn("按批加工", "Batch processing");
+            case SINGLE_MACHINE_PROXY: return RtsI18n.zhEn("机器加工", "Machine processing");
             default: return RtsI18n.zhEn("未知模式", "Unknown Mode");
         }
     }
@@ -68,7 +68,7 @@ public final class ProductionLineUiApi {
     }
 
     public UiActionResult putLine(ProductionLine line, Map<BlockPos3, MultiblockBinding.Change> corrections) {
-        if (line == null) return UiActionResult.fail("INVALID_ARG", RtsI18n.zhEn("产线定义不能为空。", "Production line definition cannot be null."));
+        if (line == null) return UiActionResult.fail("INVALID_ARG", RtsI18n.zhEn("请先设置产线。", "Production line definition cannot be null."));
         var store = ProductionLineStore.get();
         store.ensureLoadedCurrent();
         if (store.pending(line.id))
@@ -89,12 +89,12 @@ public final class ProductionLineUiApi {
         }
         if (inFlight()) {
             store.defer(line, corrections);
-            return UiActionResult.ok(RtsI18n.zhEn("更改已暂存，本单收尾后生效 · ", "Changes staged until this order finishes · ") + line.name);
+            return UiActionResult.ok(RtsI18n.zhEn("修改已暂存，当前任务结束后生效 · ", "Changes staged until this order finishes · ") + line.name);
         }
         if (!corrections.isEmpty()) {
             if (!StorageAccessConfig.get().applyCheckedBindings(corrections))
                 return UiActionResult.fail(RtsI18n.zhEn("仓室已变化或受保护，请重新选择", "Ports changed or protected. Select again."));
-            if (line.automaticMachine()) return UiActionResult.ok(RtsI18n.zhEn("已保存仓室修正", "Ports updated"));
+            if (line.automaticMachine()) return UiActionResult.ok(RtsI18n.zhEn("已更新仓室", "Ports updated"));
         }
         store.putLine(line);
         return UiActionResult.ok(RtsI18n.zhEn("已保存产线 · ", "Saved line · ") + line.name);
@@ -102,7 +102,7 @@ public final class ProductionLineUiApi {
 
     public UiActionResult pickMachineIo(BlockPos3 pos) {
         RegionDrawDraft draft = RegionDrawDraft.getActive();
-        if (draft == null || draft.machineIo == null) return UiActionResult.fail("NO_DRAFT", "没有待绑定的机器");
+        if (draft == null || draft.machineIo == null) return UiActionResult.fail("NO_DRAFT", "请先选择机器");
         return pickMachineIo(draft.machineIo, draft.existingLineId, pos);
     }
 
@@ -116,7 +116,7 @@ public final class ProductionLineUiApi {
         WorldStation station = StationRegistry.get().inspectMachineIo(world, pos);
         if (station == null) return UiActionResult.fail(io.prompt());
         if (StorageAccessConfig.get().isManuallyBlocked(pos)) {
-            return UiActionResult.fail(RtsI18n.zhEn("此处受黑名单保护", "This block is blacklisted"));
+            return UiActionResult.fail(RtsI18n.zhEn("这个位置已被排除", "This block is blacklisted"));
         }
         return io.pick(new MachineIoDraft.Endpoint(pos, station.type,
                 StationRegistry.findPairedDoubleChestPos(world, pos)), store.forEditing(), editingId);
@@ -189,7 +189,7 @@ public final class ProductionLineUiApi {
     public UiActionResult createLineInRegion(String name, ProductionLine.Mode mode,
                                              BlockPos3 corner1, BlockPos3 corner2) {
         if (corner1 == null || corner2 == null) {
-            return UiActionResult.fail("INVALID_REGION", RtsI18n.zhEn("产线 3D 区域角点不能为空。", "Production line 3D region corners cannot be null."));
+            return UiActionResult.fail("INVALID_REGION", RtsI18n.zhEn("请选择区域的两个对角。", "Production line 3D region corners cannot be null."));
         }
         ProductionLine.Mode resolvedMode = mode != null ? mode : ProductionLine.Mode.PASSIVE;
         if (resolvedMode == ProductionLine.Mode.SINGLE_MACHINE_PROXY) {
@@ -229,10 +229,10 @@ public final class ProductionLineUiApi {
      */
     public UiActionResult updateLineRegion(String lineId, BlockPos3 corner1, BlockPos3 corner2) {
         if (lineId == null || lineId.trim().isEmpty()) {
-            return UiActionResult.fail("INVALID_ARG", RtsI18n.zhEn("产线 ID 不能为空。", "Production line ID cannot be empty."));
+            return UiActionResult.fail("INVALID_ARG", RtsI18n.zhEn("请先选择产线。", "Production line ID cannot be empty."));
         }
         if (corner1 == null || corner2 == null) {
-            return UiActionResult.fail("INVALID_REGION", RtsI18n.zhEn("产线 3D 区域角点不能为空。", "Production line 3D region corners cannot be null."));
+            return UiActionResult.fail("INVALID_REGION", RtsI18n.zhEn("请选择区域的两个对角。", "Production line 3D region corners cannot be null."));
         }
         ProductionLineStore.get().ensureLoadedCurrent();
         ProductionLine existing = ProductionLineStore.get().getLine(lineId.trim());
@@ -246,7 +246,7 @@ public final class ProductionLineUiApi {
                 existing.name, min.x, min.y, min.z, max.x, max.y, max.z);
         BlockPos3 machinePos = existing.machinePos;
         if (existing.mode == ProductionLine.Mode.SINGLE_MACHINE_PROXY && machinePos == null) {
-            return UiActionResult.fail("MISSING_MACHINE", RtsI18n.zhEn("请在外置 IO 中重新点选机器", "Rebind the machine in External IO"));
+            return UiActionResult.fail("MISSING_MACHINE", RtsI18n.zhEn("请在产线设置中重新选择机器", "Rebind the machine in External IO"));
         }
         ProductionLine updated = new ProductionLine(
                 existing.id,

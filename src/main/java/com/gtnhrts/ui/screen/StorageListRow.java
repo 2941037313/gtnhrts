@@ -37,11 +37,11 @@ record StorageListRow(Kind kind, BlockPos3 block, Region region) {
 
         String title() {
             return switch (this) {
-                case MACHINE_ALLOW -> RtsI18n.zhEn("机器白名单", "Allow machines");
-                case MACHINE_DENY -> RtsI18n.zhEn("机器黑名单", "Block machines");
-                case WHITELIST -> RtsI18n.zhEn("仓储白名单", "Allow storage");
-                case BLACKLIST -> RtsI18n.zhEn("仓储黑名单", "Block storage");
-                case PASSIVE -> RtsI18n.zhEn("被动保护", "Protect line");
+                case MACHINE_ALLOW -> RtsI18n.zhEn("允许使用的机器", "Allow machines");
+                case MACHINE_DENY -> RtsI18n.zhEn("已移除的机器", "Block machines");
+                case WHITELIST -> RtsI18n.zhEn("允许使用的仓储", "Allow storage");
+                case BLACKLIST -> RtsI18n.zhEn("已移除的仓储", "Block storage");
+                case PASSIVE -> RtsI18n.zhEn("产线保护", "Protect line");
             };
         }
 

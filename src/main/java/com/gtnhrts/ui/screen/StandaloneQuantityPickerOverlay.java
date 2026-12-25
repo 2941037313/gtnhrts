@@ -65,8 +65,13 @@ public final class StandaloneQuantityPickerOverlay {
         this.overlays.setManualRecipeHint(manualPin);
     }
 
+    public int[] avoidRect(GuiScreen owner) {
+        return ownerScreen == owner && overlays.isOpen() ? overlays.avoidRect(owner) : null;
+    }
+
     public void close() {
         this.overlays.close(this.ui);
+        this.overlays.dispose();
         this.ui.releaseImeFocus();
         this.ownerScreen = null;
     }
@@ -93,9 +98,7 @@ public final class StandaloneQuantityPickerOverlay {
         } finally {
             UiScaleFrame.end();
         }
-        if (!overlays.isOpen()) {
-            ownerScreen = null;
-        }
+        if (!overlays.isOpen()) close();
     }
 
     public boolean handleGuiMouseInput(GuiScreen gui) {
@@ -112,23 +115,22 @@ public final class StandaloneQuantityPickerOverlay {
         boolean pressed = Mouse.getEventButtonState();
         int wheel = Mouse.getEventDWheel();
         if (wheel != 0) {
-            overlays.scroll(wheel);
+            overlays.scrollAt(vmx, vmy, wheel);
             if (!overlays.isQuantityPickerOpen()) {
                 ui.handleMouseWheel(vmx, vmy, wheel);
             }
         }
         if (btn >= 0) {
             if (pressed) {
-                ui.handleMouseClicked(vmx, vmy, btn);
+                overlays.click(ui, vmx, vmy, btn);
             } else {
+                overlays.release(vmx, vmy, btn);
                 ui.handleMouseReleased();
             }
         } else if (Mouse.isButtonDown(0)) {
-            ui.handleMouseDragged(vmx);
+            if (!overlays.drag(vmx, vmy, 0, 0)) ui.handleMouseDragged(vmx);
         }
-        if (!overlays.isOpen()) {
-            ownerScreen = null;
-        }
+        if (!overlays.isOpen()) close();
         return true;
     }
 
@@ -171,9 +173,7 @@ public final class StandaloneQuantityPickerOverlay {
             }
         } catch (Throwable ignored) {}
         overlays.handleKeyTyped(ui, ch, code, toastConsumer);
-        if (!overlays.isOpen()) {
-            ownerScreen = null;
-        }
+        if (!overlays.isOpen()) close();
         return true;
     }
 }

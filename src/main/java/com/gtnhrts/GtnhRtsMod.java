@@ -18,6 +18,7 @@ import org.apache.logging.log4j.Logger;
         modid = GtnhRtsMod.MODID,
         name = GtnhRtsMod.NAME,
         version = Tags.VERSION,
+        dependencies = "required-after:modularui2",
         acceptableRemoteVersions = "*"
 )
 public final class GtnhRtsMod {

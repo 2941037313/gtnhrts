@@ -84,6 +84,8 @@ public final class WorldStation {
     /** 当 {@link #pos} 是暴露在外壁的砖块（例如铁路焦炉）时，可选记录主控制器 TileEntity 的真实坐标。 */
     public final BlockPos3 telemetryPos;
     public final StationType type;
+    /** A block of still water is a place to fill buckets, not a machine or a tank. */
+    public final boolean naturalWater;
     /** 规范化的主机器/配方表键名：例如 "vanilla:crafting_table"、"gt.recipe.alloysmelter"、"gt.recipe.blastfurnace"。 */
     public final String machineId;
     public final String displayName;
@@ -145,7 +147,7 @@ public final class WorldStation {
                          boolean smelteryFluidInventoryKnown, Map<ItemKey, Integer> smelteryFluids) {
         this(pos, telemetryPos, type, machineId, displayName, tier, metaTileId, configuredCircuit,
                 heatCapacity, insideCleanroom, extraMachineIds, inputBuses, outputBuses, inputHatches, outputHatches,
-                smelteryFluidInventoryKnown, smelteryFluids, com.gtnhrts.production.lines.ProductionLine.Setup.AUTO);
+                smelteryFluidInventoryKnown, smelteryFluids, com.gtnhrts.production.lines.ProductionLine.Setup.AUTO, false);
     }
 
     private WorldStation(BlockPos3 pos, BlockPos3 telemetryPos, StationType type, String machineId, String displayName,
@@ -154,8 +156,9 @@ public final class WorldStation {
                          List<BlockPos3> inputBuses, List<BlockPos3> outputBuses,
                          List<BlockPos3> inputHatches, List<BlockPos3> outputHatches,
                          boolean smelteryFluidInventoryKnown, Map<ItemKey, Integer> smelteryFluids,
-                         com.gtnhrts.production.lines.ProductionLine.Setup setup) {
+                         com.gtnhrts.production.lines.ProductionLine.Setup setup, boolean naturalWater) {
         this.setup = setup;
+        this.naturalWater = naturalWater;
         this.pos = Objects.requireNonNull(pos, "pos");
         this.telemetryPos = telemetryPos != null ? telemetryPos : this.pos;
         this.type = Objects.requireNonNull(type, "type");
@@ -298,8 +301,10 @@ public final class WorldStation {
     }
 
     public static WorldStation waterSource(BlockPos3 pos) {
-        return new WorldStation(pos, StationType.WATER_SOURCE, "gtnhrts:water_source",
-                RtsI18n.tr("gtnhrts.station.water_source", "Water Source"), 0, -1, -1);
+        return new WorldStation(pos, pos, StationType.WATER_SOURCE, "gtnhrts:water_source",
+                RtsI18n.tr("gtnhrts.station.water_source", "Water Source"), 0, -1, -1,
+                0, false, null, null, null, null, null, false, Map.of(),
+                com.gtnhrts.production.lines.ProductionLine.Setup.AUTO, true);
     }
 
     public static WorldStation railcraftCokeOven(BlockPos3 interactPos, BlockPos3 masterPos) {
@@ -418,7 +423,7 @@ public final class WorldStation {
         if (setup.equals(value)) return this;
         return new WorldStation(pos, telemetryPos, type, machineId, displayName, tier, metaTileId, configuredCircuit,
                 heatCapacity, insideCleanroom, extraMachineIds, inputBuses, outputBuses, inputHatches, outputHatches,
-                smelteryFluidInventoryKnown, smelteryFluids, value);
+                smelteryFluidInventoryKnown, smelteryFluids, value, naturalWater);
     }
 
     public WorldStation withCleanroom(boolean cleanroom) {
@@ -426,7 +431,7 @@ public final class WorldStation {
         // 派生带超净间状态的新不可变实例时无损保留冶炼炉独立流体快照
         return new WorldStation(pos, telemetryPos, type, machineId, displayName, tier, metaTileId, configuredCircuit,
                 heatCapacity, cleanroom, extraMachineIds, inputBuses, outputBuses, inputHatches, outputHatches,
-                smelteryFluidInventoryKnown, smelteryFluids, setup);
+                smelteryFluidInventoryKnown, smelteryFluids, setup, naturalWater);
     }
 
     public WorldStation withExtraTag(String tag) {
@@ -445,14 +450,14 @@ public final class WorldStation {
     private WorldStation withMachineTags(List<String> next) {
         return new WorldStation(pos, telemetryPos, type, machineId, displayName, tier, metaTileId, configuredCircuit,
                 heatCapacity, insideCleanroom, next, inputBuses, outputBuses, inputHatches, outputHatches,
-                smelteryFluidInventoryKnown, smelteryFluids, setup);
+                smelteryFluidInventoryKnown, smelteryFluids, setup, naturalWater);
     }
 
     /** 机器实例在重扫后会重新创建。缓存比较规划所读取的实际属性。 */
     public List<?> planningProperties() {
         return java.util.Arrays.asList(pos, telemetryPos, type, machineId, displayName, tier, metaTileId,
                 configuredCircuit, heatCapacity, insideCleanroom, extraMachineIds, inputBuses, outputBuses,
-                inputHatches, outputHatches, smelteryFluidInventoryKnown, smelteryFluids, setup);
+                inputHatches, outputHatches, smelteryFluidInventoryKnown, smelteryFluids, setup, naturalWater);
     }
 
     public boolean isUnderpowered() {

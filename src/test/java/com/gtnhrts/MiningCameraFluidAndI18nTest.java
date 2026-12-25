@@ -192,7 +192,7 @@ class MiningCameraFluidAndI18nTest {
         assertEquals(64000, LiquidOverlays.QuantityMath.parseQuantity("64000", true));
         assertEquals(1_000_000, LiquidOverlays.QuantityMath.parseQuantity("9999999", true));
         assertEquals(1000, LiquidOverlays.QuantityMath.wheelStepDelta(120, false, false, true));
-        assertEquals(8000, LiquidOverlays.QuantityMath.wheelStepDelta(120, true, false, true));
+        assertEquals(10000, LiquidOverlays.QuantityMath.wheelStepDelta(120, true, false, true));
         assertEquals(64000, LiquidOverlays.QuantityMath.wheelStepDelta(120, false, true, true));
         assertEquals("16B", LiquidOverlays.QuantityMath.formatPresetChip(16000, true));
 

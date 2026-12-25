@@ -227,7 +227,7 @@ public final class RtsUiApi {
     public UiActionResult resumeInterruptedJob() {
         boolean ok = TaskManager.get().resumeInterruptedJob();
         return ok
-                ? UiActionResult.ok(RtsI18n.zhEn("已恢复中断的自动合成任务。", "Resumed interrupted crafting job."))
+                ? UiActionResult.ok(RtsI18n.zhEn("已继续上次合成。", "Resumed interrupted crafting job."))
                 : UiActionResult.fail("RESUME_FAILED", TaskManager.get().getLastNotice());
     }
 
@@ -245,7 +245,7 @@ public final class RtsUiApi {
         String jobSummary = "";
         if (job != null) {
             if (job.isFurnaceReadyForResume()) {
-                jobSummary = RtsI18n.zhEn("烧制完成待继续 · ", "Smelting ready to resume · ") + job.getCurrentStepText();
+                jobSummary = RtsI18n.zhEn("烧制完成，等待继续 · ", "Smelting ready to resume · ") + job.getCurrentStepText();
             } else if (job.isFurnaceSuspended()) {
                 jobSummary = RtsI18n.zhEn("等待烧制中 · ", "Waiting for smelting · ") + job.getCurrentStepText();
             } else if (job.isUserPaused()) {
@@ -264,7 +264,7 @@ public final class RtsUiApi {
                 jobSummary,
                 tm.getLastNotice(),
                 inWorld && UnifiedStorageBridge.hasLinkedWirelessTerminal(mc.thePlayer),
-                StationRegistry.get().getEffectiveStationCount(),
+                StationRegistry.get().getEffectiveDeviceCount(),
                 StationRegistry.get().getReadableStorageCount(),
                 StorageAccessConfig.get().getStatusSummary(),
                 ProjectionManager.get().size(),
