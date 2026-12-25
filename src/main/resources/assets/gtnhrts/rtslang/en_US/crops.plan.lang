@@ -1,0 +1,17 @@
+# P122 crop breeding planner status, diagnostics and uncertainty text.
+rts.crops.plan.title=Breeding plan
+rts.crops.plan.status.ready=Plan ready (attempts only; random outcomes are not guaranteed)
+rts.crops.plan.status.blocked=Plan blocked: required parents, fields or mutation route are missing
+rts.crops.plan.status.uncertain=Plan incomplete within the round/node budget; re-plan after observing results
+rts.crops.plan.status.stop=Planning stopped by the configured zero budget
+rts.crops.plan.diag.field=A field is unverified, unsuitable, stale or unavailable.
+rts.crops.plan.diag.parent=Required parent material or a retained seed is missing.
+rts.crops.plan.diag.route=No catalog mutation route or usable catalog entry exists for the target.
+rts.crops.plan.diag.budget=The plan stopped at maxRounds or maxNodes; this is not proof of impossibility.
+rts.crops.plan.diag.already=The requested goal is already satisfied by accessible stock; no rounds are planned.
+rts.crops.plan.uncertainty.mutation=Mutation is a random candidate; the plan is only an attempt.
+rts.crops.plan.uncertainty.stat=Attribute improvement is uncertain; thresholds are intents, not guarantees.
+rts.crops.plan.uncertainty.drop=Seed, leaf, fruit or other drops may fail; counts are planned intents only.
+rts.crops.plan.uncertainty.parentLoss=Parents may be harmed; retain backups and re-plan after observing.
+rts.crops.plan.wait.growth=Observe growth before the next dependent action.
+rts.crops.plan.wait.outcome=Observe the breeding outcome before re-planning.
