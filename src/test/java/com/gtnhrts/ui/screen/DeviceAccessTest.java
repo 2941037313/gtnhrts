@@ -21,6 +21,36 @@ class DeviceAccessTest {
     private final WorldStation peer = WorldStation.gtMachine(here.up(),"gt.recipe.mixer","搅拌机",2,100,-1);
     private final WorldStation chest = WorldStation.storage(here.up(2), "箱子");
 
+    @Test void filteredGroupCanGrant26DevicesInOneSaveAndSkipsStaleOrDeniedOnes(@TempDir Path dir) {
+        var file = dir.resolve("batch.properties").toFile();
+        var rules = StorageAccessConfig.createIsolatedForTest(file);
+        rules.setMachineMode(MachineMode.WHITELIST);
+        var rows = new java.util.ArrayList<DeviceCatalog.Device>();
+        var stations = new java.util.HashMap<BlockPos3, WorldStation>();
+        for (int i = 0; i < 30; i++) {
+            var station = WorldStation.gtMachine(here.up(i), "gt.recipe.mixer", "搅拌机", 2, 100, -1);
+            rows.add(new DeviceCatalog.Device(station, DeviceCatalog.Category.SINGLE, Access.NOT_LISTED, false, false,
+                    null, null, DeviceCatalog.State.RESTRICTED, ""));
+            stations.put(station.pos, station);
+        }
+        rules.setMachineRule(here.up(26), MachineRule.BLACKLIST);
+        stations.remove(here.up(27));
+        stations.put(here.up(28), WorldStation.gtMachine(here.up(28), "gt.recipe.mixer", "新机器", 3, 101, -1));
+        rules.setRemoved(java.util.List.of(here.up(29)), false, true);
+        rows.add(rows.get(0));
+        int revision = rules.getRevision();
+        assertEquals(26, DeviceAccess.allowSelected(rules, rows, here, stations::get));
+        assertEquals(revision + 1, rules.getRevision());
+        assertEquals(0, DeviceAccess.allowSelected(rules, rows, here, stations::get));
+        assertEquals(revision + 1, rules.getRevision());
+        var saved = StorageAccessConfig.createIsolatedForTest(file);
+        assertEquals(26, saved.machineMarks(MachineRule.WHITELIST).size());
+        assertEquals(MachineRule.BLACKLIST, saved.machineRule(here.up(26)));
+        assertTrue(saved.isRemovedHere(here.up(29), false));
+        assertEquals(MachineMode.WHITELIST, saved.getMachineMode());
+        assertTrue(saved.getWhitelistPositions().isEmpty());
+    }
+
     @Test void linkedSaveExplainsBothTabsAndGrantIsLimitedToTheSelectedAddress(@TempDir Path dir) {
         var file = dir.resolve("linked.properties").toFile();
         var rules = StorageAccessConfig.createIsolatedForTest(file);

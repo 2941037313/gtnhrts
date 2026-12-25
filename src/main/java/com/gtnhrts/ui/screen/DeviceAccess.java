@@ -1,13 +1,16 @@
 package com.gtnhrts.ui.screen;
 
 import com.gtnhrts.world.BlockPos3;
-import com.gtnhrts.world.StationType;
+import com.gtnhrts.ui.screen.DeviceCatalog.Device;
 import com.gtnhrts.world.StorageAccessConfig;
 import com.gtnhrts.world.StorageAccessConfig.Access;
 import com.gtnhrts.world.StorageAccessConfig.MachineMode;
-import com.gtnhrts.world.StorageAccessConfig.MachineRule;
 import com.gtnhrts.world.StorageAccessConfig.StorageFilterMode;
 import com.gtnhrts.world.WorldStation;
+
+import java.util.List;
+import java.util.Objects;
+import java.util.function.Function;
 
 import static com.gtnhrts.client.RtsI18n.zhEn;
 
@@ -59,16 +62,26 @@ enum DeviceAccess {
     }
 
     static boolean allow(StorageAccessConfig rules, WorldStation station, BlockPos3 feet) {
-        if (station == null || station.naturalWater || rules.stationAccess(station, feet) != Access.NOT_LISTED)
-            return false;
-        var pos = station.pos;
-        if (station.type == StationType.STORAGE) {
-            var partner = rules.chestPartner(pos);
-            if (rules.isManuallyBlocked(pos)) return false;
-            rules.addWhitelistBlock(pos);
-            if (partner != null) rules.addWhitelistBlock(partner);
-        } else rules.setMachineRule(pos, MachineRule.WHITELIST);
-        return true;
+        return station != null && rules.allowUnlisted(List.of(station), feet) == 1;
+    }
+
+    static boolean candidate(Device row) {
+        return !row.removed() && !row.station().naturalWater && row.reason() == Access.NOT_LISTED;
+    }
+
+    static int allowSelected(StorageAccessConfig rules, List<Device> rows, BlockPos3 feet,
+                             Function<BlockPos3, WorldStation> lookup) {
+        var stations = new java.util.ArrayList<WorldStation>();
+        for (var row : rows) {
+            if (!candidate(row)) continue;
+            var st = row.station();
+            var current = lookup.apply(st.pos);
+            if (current != null && st.pos.equals(current.pos) && current.type == st.type
+                    && current.metaTileId == st.metaTileId && current.machineId.equals(st.machineId)
+                    && Objects.equals(row.partner(), rules.chestPartner(st.pos))) stations.add(current);
+        }
+        if (stations.size() == 1) return allow(rules, stations.get(0), feet) ? 1 : 0;
+        return rules.allowUnlisted(stations, feet);
     }
 
     static boolean toggleRemoved(StorageAccessConfig rules, BlockPos3 pos, boolean storage, boolean removed) {

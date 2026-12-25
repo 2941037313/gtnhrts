@@ -16,6 +16,25 @@ class WorkspaceAccessTest {
     private final BlockPos3 a = new BlockPos3(1, 64, 2);
     private final BlockPos3 b = new BlockPos3(2, 64, 2);
 
+    @Test void batchAllowCountsDoubleChestOnceAndKeepsTransferLimitsAndVetoes(@TempDir Path dir) {
+        var file = dir.resolve("batch.properties").toFile();
+        var rules = StorageAccessConfig.createIsolatedForTest(file);
+        rules.setFilterMode(StorageAccessConfig.StorageFilterMode.WHITELIST);
+        rules.rememberChestPartner(a, b);
+        rules.setTransferMode(a, TransferMode.FETCH_ONLY);
+        rules.addBlacklistBlock(a.up());
+        int rev = rules.getRevision();
+        assertEquals(1, rules.allowUnlisted(List.of(WorldStation.storage(a, "左"), WorldStation.storage(b, "右"),
+                WorldStation.storage(a.up(), "已禁止"), WorldStation.waterSource(a.up(2))), a));
+        assertEquals(rev + 1, rules.getRevision());
+        var saved = StorageAccessConfig.createIsolatedForTest(file);
+        assertTrue(saved.isStorageReadable(a, a));
+        assertTrue(saved.isStorageReadable(b, a));
+        assertFalse(saved.isStorageWritable(a, a));
+        assertTrue(saved.isManuallyBlocked(a.up()));
+        assertFalse(saved.isInStorageWhitelist(a.up()));
+    }
+
     @Test void removalSurvivesReloadAndDoesNotGrantLegacyWritePermission(@TempDir Path dir) {
         var file = dir.resolve("old.properties");
         String old = "mode=WHITELIST\nwhitelistBlocks=1,64,2\nnoDeposit=1,64,2\n";
