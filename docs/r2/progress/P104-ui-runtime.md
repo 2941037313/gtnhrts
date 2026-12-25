@@ -1,10 +1,10 @@
 # P104 · UI 运行时 — 交接
 
-- 状态：**DONE_WITH_CAVEAT · DONE_PENDING_MERGE**（整改完成：UI 自有版本化持久化端口，零业务存储依赖；待总控复核合入）
+- 状态：**DONE_WITH_CAVEAT · 已合入本地 `rewrite-v2` @ `0c351ff`**（最终 clean 分支 `pkg/P104-ui-runtime @ c509f8a`，基于最新 `a05a761`；2026-12-25 09:34 总控复核合入；独立 ASCII 镜像实际运行 `compileRtsUiCoreJava r2Check --no-daemon` BUILD SUCCESSFUL 1m8s，**577 PASSED / 0 FAILED** = 纯测试531（主线518 + P104 13：CommandResult2/ImeComposition2/InputRouting3/NavigationFocus2/OverlayStack1/StatePersistence3；129套件bad0，含 **UiBoundaryArchTest 3/3绿**、Language/Arch门禁全绿）+ r2Test46（含P13017）；与杏仁复验531+46一致无回归。**首两版被拒教训**：原2ea01a5直接依赖core.store导致UI1 violated8次，之后510c9c8用Object/反射绕过UI1被总控明确拒绝；最终c509f8a真正改UI自有版本化端口，UI源/字节码零core.store/反射引用，复查通过。下方caveat保留，非阻断）
 - 分支/worktree：`pkg/P104-ui-runtime` @ `.agents/worktrees/P104-ui-runtime`，基于最新主线 `a05a761`（含 P017–P024/P030/P130 等，且含 P130 语言命名空间修复 `1df7ca6`）；最终代码/测试/lang/交接见本分支单一最终提交。
 - 执行者：杏仁（dsh-l2nba）；最后更新：2026-12-25 09:36
 - 写集：23 个 `src/rtsUiCore/.../ui/core/runtime/*.java` + 6 个 `src/rtsPureTest/.../ui/core/runtime/*.java` + `rtslang/{en_US,zh_CN}/ui.runtime.lang`（各4键）＝31 新文件；另加本交接/README。未改 API/P007/P009/P015/P016/构建/旧 UI/其它语言。
-- 整改历史：原 `2ea01a5`/rebase `510c9c8` 因 `UiBoundaryArchTest.ui1NeverDependsOnBusinessCoreImplementationOrLegacyPackages` 8 处违规未合入（`UiStateRepository` 直接引用 `core.store.DataStore/StoreHandle`；反射临时方案 `088b586` 已废弃）。最终 `c720582`/`4a5ef23` 改为 **UI 自有 SliceStore/SliceHandle 端口 + 不透明 versionToken**，UI 源与字节码彻底零 `core.store.*`。P016 的 UI1 守卫通过。
+- 整改历史：原 `2ea01a5`/rebase `510c9c8` 因 `UiBoundaryArchTest.ui1NeverDependsOnBusinessCoreImplementationOrLegacyPackages` 8 处违规未合入（`UiStateRepository` 直接引用 `core.store.DataStore/StoreHandle`；反射临时方案 `088b586` 已废弃）。最终单提交 `c509f8a`（整改临时哈希未保留）改为 **UI 自有 SliceStore/SliceHandle 端口 + 不透明 versionToken**，UI 源与字节码彻底零 `core.store.*`。P016 的 UI1 守卫通过。
 
 ## 已完成
 
