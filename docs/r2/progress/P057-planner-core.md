@@ -1,6 +1,6 @@
 # P057 · 规划核心：缺料求解、回溯、循环与替代分配 — 交接
 
-- 状态：**DONE_WITH_CAVEAT · 待复核/合入（未推送、未合并）**
+- 状态：**DONE_WITH_CAVEAT · 已合入本地 `rewrite-v2` @ `6e911bba`**（最终clean分支 `pkg/P057-planner-core @ 3709eedc`，基b39725e；提交8957d435 feat / 7b542502 test / 3709eedc docs；2026-12-25 14:10 总控复核，与P081@04a8959f、P097@fcca5da3同批合并后整树 `compileRtsArchCoreJava compileRtsAutoCoreJava r2Check --no-daemon` BUILD SUCCESSFUL 2m3s，**1394 PASSED/0 FAILED** = 纯877（合并前829+P08113=842+P09712=854+P05723=877；208纯套件bad0）+r2Test517既有；P057本包纯5类23：GoalDecomposition5/AlternativeAllocation3/CycleSearch5/RouteBacktracking6/PlanCoreSeam4全绿；P016 ArchUnit/语言/源规则全绿。diff43路径=autocore.plan.core35生产+en/zh自动化规划语言2（各8键）+rtsPureTest5类23+交接，仅本包无API/C04/C02/C05/build/旧源。实现：stock-first目标分解/替代料分配/回溯/循环与回收/产量缺口/站点资格纯规划核心，详原交接。Caveats接受：`active`为信息不淘汰；`controllerAnyOf`非空无站点侧载体直接controller_unverified拒绝，NEED_SHARED_CHANGE交P055/P057契约；slotFit仅按输入输出槽数估算混合item/fluid都占用，未核真实流体容量/槽型；真实配方/机器/端口由P050-P055，执行/缺料重规划C05/P066-P074，纯模型未实机/未打包/无独立reviewer仅总控复核)
 - 执行者：党参（dsh-rxy3v，`session-0c5c359b-75d1-4e3c-8faf-034ac7980cf9`）
 - 分支 / worktree：`pkg/P057-planner-core` @ `.agents/worktrees/P057-planner-core`
 - 基线：`rewrite-v2 @ b39725e`（终验前已 rebase 到最新主线，含 P054 merge `5690a39`、P053/P056/P050/P051/P052/P058–P064 所需只读值；纯 `rtsAutoCore`）

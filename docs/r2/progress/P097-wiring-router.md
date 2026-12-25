@@ -1,6 +1,6 @@
 # P097 · 布线寻路、复用、交叉、拐点与成本 — 交接
 
-- 状态：**DONE_WITH_CAVEAT · 待豆沙预复核 + 山楂终审**（自验/整树全绿；未实机；未 push/自合）
+- 状态：**DONE_WITH_CAVEAT · 已合入本地 `rewrite-v2` @ `fcca5da3`**（最终clean分支 `pkg/P097-wiring-router @ 3d90a697`，基b39725e；提交6bcf537d feat/后续test+3d90a697 docs；2026-12-25 14:10 总控复核，与P081/P057同批合并后整树 `compileRtsArchCoreJava compileRtsAutoCoreJava r2Check --no-daemon` BUILD SUCCESSFUL 2m3s，**1394 PASSED/0 FAILED** = 纯877（合并前829+P08113=842+P09712=854+P05723=877；208纯套件bad0）+r2Test517既有；P097本包纯4类12：WiringRouter4/WireReuse3/WireCost2/WireBranchVia3全绿；P016 ArchUnit/源规则全绿。diff22路径=archcore.wire.router17生产+rtsPureTest4类12+交接，仅本包无API/build/旧码/资源/lang，不依赖P055。实现：constrained orthogonal A*，P096 WireObservedView/WireTypeCatalog/WireFamilyRules/WireReuseRule/WireGraphBuilder/WireResult，复用旧线避让/成本/bends/via legs，仅P096/C06四码RTS-BLD-022/023/024/025失败无部分route，via仅2端点，多端点按列表顺序链式路由且中间可为degree3接头，history禁重复/终点除外，最终由P096 builder验path。**总控裁决接受重大范围限制**：多端点仅支持端点顺序链式，不支持任意星型/分叉树（WireGraphBuilder单path限制；星型/树形失败不作成功）；不调用ProtectionPolicy/不读世界负载，保护/正面/维护由P098折入avoid或站点；loadStates全UNVERIFIED、不部分放置/不扣料；无P098/P103/P112接线、未实机/未压测p95/无独立reviewer仅总控复核)
 - 分支/worktree：`pkg/P097-wiring-router` @ `.agents/worktrees/P097-wiring-router`；执行者：糖包（dsh-z122b）
 - 基线/HEAD：`rewrite-v2@b39725e05f26b0b11466952ef9705998b507e7e0`（代码 8367c85，61 包 1225/0）；开工 **2026-12-25 12:58:13 +08:00**
 - 提交：`6bcf537 feat(r2-wire): add constrained orthogonal A* wiring router with reuse, via and legs`（17 生产 +4 测试）；`docs` 交接为本分支后续提交；最终 tip 见回执
