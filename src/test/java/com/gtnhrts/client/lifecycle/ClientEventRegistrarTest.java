@@ -116,11 +116,12 @@ public class ClientEventRegistrarTest {
             assertEquals(java.util.EnumSet.of(Bus.FML), routes(name), name);
         }
         for (String name : List.of("production.execution.HeadlessContainerHelper", "navigation.render.PathRenderer",
-                "building.projection.ProjectionRenderer", "features.mining.render.MiningOverlayRenderer", "ui.hud.RtsHudOverlay",
+                "building.projection.ProjectionRenderer", "features.mining.render.MiningOverlayRenderer",
                 "ui.screen.StandaloneQuantityPickerOverlay")) {
             assertEquals(java.util.EnumSet.of(Bus.FORGE), routes(name), name);
         }
-        for (String name : List.of("client.AutoInputGuard", "features.thaumcraft.Tc4ResearchAutoController")) {
+        for (String name : List.of("client.AutoInputGuard", "features.thaumcraft.Tc4ResearchAutoController",
+                "ui.hud.RtsHudOverlay")) {
             assertEquals(java.util.EnumSet.allOf(Bus.class), routes(name), name);
         }
     }

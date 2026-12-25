@@ -15,20 +15,17 @@ import com.gtnhrts.ui.screen.LiquidCommanderScreen;
 import com.gtnhrts.ui.theme.RtsTheme;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiPlayerInfo;
+import net.minecraft.client.gui.GuiScreen;
 import net.minecraft.client.network.NetHandlerPlayClient;
 
+import java.lang.ref.WeakReference;
 import java.lang.reflect.Field;
 import java.text.SimpleDateFormat;
 import java.util.Date;
 import java.util.List;
+import java.util.StringJoiner;
 
-/**
- * 在 Hi-DPI CSS 像素坐标系（{@link UiScaleFrame}）下，结合 {@link RtsTrueTypeFont}、{@link RtsIcons}
- * 与光学液态玻璃逐像素还原的独立版 MuoniumPlayer v2.7.1-gtnh.3 灵动岛。
- *
- * <p>在未安装 MuoniumPlayer 时自动启用；当 {@link MuoniumIslandBridge#isMuoniumIslandActive()} 为 true 时
- * 完全让出渲染权，确保屏幕上绝不会同时出现两个灵动岛。</p>
- */
+/** 任务浮窗统一渲染任务详情、空闲状态、通知与控制按钮。 */
 public final class RtsDynamicIsland {
 
     public static final int STYLE_PILL = 0;
@@ -41,7 +38,6 @@ public final class RtsDynamicIsland {
     private static final double CARD_W = 348.0;
     private static final double CARD_H = 156.0;
     private static final double CARD_R = 28.0;
-    private static final double TOP_MARGIN = 10.0;
 
     // 与 MuoniumPlayer 完全一致的健康度配色（对应 DownloadDynamicIsland.java 第 3232-3237 行）
     private static final int COL_GOOD = 0xFF99FFBD;
@@ -58,7 +54,6 @@ public final class RtsDynamicIsland {
 
     // 平滑临界阻尼视觉边界（以 CSS 虚拟像素为单位）
     private double curW = 248.0;
-    private double curH = 38.0;
     private boolean boundsInitialized;
     private long lastFrameNs;
     private int lastModeSignature = Integer.MIN_VALUE;
@@ -70,6 +65,9 @@ public final class RtsDynamicIsland {
     private double lastR = 19.0;
     private boolean hasLiveBounds;
     private final TaskIslandPanel taskPanel = new TaskIslandPanel();
+    private TaskHudDetails taskDetails = TaskHudDetails.EMPTY;
+    private WeakReference<GuiScreen> drawnGui;
+    private double lastScreenW, lastScreenH;
     private int sampledSession = -1;
     private boolean expanded;
 
@@ -86,7 +84,7 @@ public final class RtsDynamicIsland {
     private int cachedPing = -1;
     private String cachedPingStr = "--";
     private String cachedClock = "12:00";
-    private String cachedFootLeft = "60 FPS · -- ms · 12:00";
+    private String cachedFootLeft = "";
     private String cachedKeybindFooter = "";
     private ProjectionUiApi.ProjectionStatusSnapshot cachedProjStatus;
     private MuoniumIslandBridge.RtsSummarySnapshot cachedSummary =
@@ -107,6 +105,7 @@ public final class RtsDynamicIsland {
     // 带 140ms 平滑淡入淡出的高优先级通知槽位
     private String noticeTitle = "";
     private String noticeValue = "";
+    private String inlineNotice = "";
     private String noticeTone = "info";
     private long noticeStartedAt;
     private long noticeExpiresAt;
@@ -185,27 +184,31 @@ public final class RtsDynamicIsland {
 
     /** 返回当前灵动岛（或展开态卡片）在 CSS 虚拟像素下的锚点边界 {@code [x, y, w, h, r]}。 */
     public double[] getLiveAnchorBounds(double screenW) {
-        if (hasLiveBounds && lastW > 16.0 && lastH > 12.0) {
+        if (hasLiveBounds && lastScreenW == screenW && lastScreenH == UiScaleFrame.height()) {
             return new double[] { lastX, lastY, lastW, lastH, lastR };
         }
         return getCompactAnchorBounds(screenW);
     }
 
-    /** 返回顶部居中紧凑态灵动岛在 CSS 虚拟像素下的锚点边界 {@code [x, y, w, h, r]}。 */
+    /** 返回紧凑态任务浮窗在 CSS 虚拟像素下的锚点边界 {@code [x, y, w, h, r]}。 */
     public double[] getCompactAnchorBounds(double screenW) {
         int style = RtsConfig.uiIslandStyle;
         double h = collapsedHeightForStyle(style);
-        double rawW = (hasLiveBounds && !expanded) ? lastW : computeStableCollapsedWidth(style, false);
-        double w = clampIslandWidth(rawW, screenW);
-        double r = h * 0.5;
-        double x = Math.max(8.0, (screenW - w) * 0.5);
-        return new double[] { x, TOP_MARGIN, w, h, r };
+        // A GUI can temporarily hide JourneyMap. Land on the last visible HUD slot in that case.
+        if (hasLiveBounds && lastScreenW == screenW && lastScreenH == UiScaleFrame.height()) {
+            return new double[] { lastX, lastY, lastW, Math.min(h, lastH), h * .5 };
+        }
+        double w = clampIslandWidth(computeStableCollapsedWidth(style, false), screenW);
+        var slot = IslandObstacles.place(Minecraft.getMinecraft(), w, h);
+        return new double[] { slot.x(), slot.y(), slot.width(), Math.min(h, slot.availableHeight()), h * .5 };
     }
 
     public void publishNotice(String title, String value, String tone, long durationMs) {
         long now = System.currentTimeMillis();
         this.noticeTitle = title != null ? title : "";
         this.noticeValue = value != null ? value : "";
+        this.inlineNotice = noticeValue.isBlank() ? noticeTitle
+                : "GTNH-RTS".equals(noticeTitle) ? noticeValue : noticeTitle + " · " + noticeValue;
         this.noticeTone = tone != null ? tone : "info";
         this.noticeStartedAt = now;
         this.noticeExpiresAt = now + Math.max(800L, durationMs);
@@ -232,10 +235,16 @@ public final class RtsDynamicIsland {
             lastDrawNs = 0L;
             return;
         }
-        boolean shared = MuoniumIslandBridge.isMuoniumIslandActive();
+        if (!inGuiScreen && drawnGui != null) {
+            expanded = false;
+            drawnGui = null;
+        }
+        taskPanel.hide();
         int session = com.gtnhrts.client.lifecycle.ClientWarmupManager.currentSessionGeneration();
         if (sampledSession != session) {
             sampledSession = session;
+            boundsInitialized = false;
+            hasLiveBounds = false;
             lastSampleMs = 0;
             expanded = false;
             taskPanel.reset();
@@ -260,74 +269,60 @@ public final class RtsDynamicIsland {
                 lastSampleMs = now;
             }
             var report = cachedSummary.report;
-            taskPanel.hide();
             if (report == null) taskPanel.reset();
-            if (shared) {
-                if (report != null && report.alert()) {
-                    double[] bounds = MuoniumIslandBridge.getLiveIslandBounds();
-                    double below = bounds == null ? 60 : bounds[1] + bounds[3] + 4;
-                    double available = UiScaleFrame.height() - below - 8;
-                    if (available >= 56) {
-                        double w = clampIslandWidth(426, sw);
-                        double h = taskPanel.prepare(report, w, available, true);
-                        taskPanel.draw((sw - w) / 2, below, w, h, cachedSummary);
-                    }
-                }
+            boolean hasNotice = hasActiveNotice(now);
+            int style = RtsConfig.uiIslandStyle;
+            boolean taskPinned = report != null || cachedSummary.taskActive;
+            var page = MuoniumIslandBridge.currentActivePage(now, false, taskPinned);
+            if (cachedFootLeft.isEmpty()) page = MuoniumIslandBridge.RotationPage.RTS_QUEUE;
+            var surface = IslandLayout.surface(expanded, report != null, hasNotice,
+                    MuoniumIslandBridge.isMuoniumIslandActive(),
+                    cachedSummary.modeId == MuoniumIslandBridge.RtsSummarySnapshot.MODE_IDLE
+                            || page == MuoniumIslandBridge.RotationPage.STATUS);
+            if (surface == IslandLayout.Surface.HIDDEN) {
+                hasLiveBounds = false;
                 return;
             }
-            boolean hasNotice = noticeExpiresAt > now && !noticeTitle.isEmpty() && (report == null || !report.alert());
-            float noticeAlpha = hasNotice ? Layout.computeNoticeAlpha(now, noticeStartedAt, noticeExpiresAt) : 0.0f;
-            if (!hasNotice && noticeExpiresAt > 0L) {
-                noticeExpiresAt = 0L;
-                noticeStartedAt = 0L;
+            float noticeAlpha = hasNotice ? Layout.computeNoticeAlpha(now, noticeStartedAt, noticeExpiresAt) : 0;
+            boolean taskCard = surface == IslandLayout.Surface.TASK;
+            double targetW = expanded ? CARD_W : taskCard ? (report.alert() ? 426 : 374)
+                    : computeStableCollapsedWidth(style, hasNotice);
+            targetW = clampIslandWidth(targetW, sw);
+            double minHeight = expanded ? CARD_H : taskCard ? TaskIslandPanel.MIN_HEIGHT : collapsedHeightForStyle(style);
+            var slot = IslandObstacles.place(mc, targetW, minHeight);
+            if (expanded && slot.availableHeight() < CARD_H) {
+                expanded = false;
+                taskCard = report != null;
+            }
+            if (slot.availableHeight() < (taskCard ? 38 : collapsedHeightForStyle(style)) || slot.width() < 150) {
+                hasLiveBounds = false;
+                return;
             }
 
-            // 关键注意：仅在直接渲染于 HUD 上时才捕获实时 3D 世界画面！
-            // 在 LiquidCommanderScreen 内部（inGuiScreen == true）时，界面已在绘制玻璃外壳之前提前捕获了纯净 3D 世界——
-            // 若在此处重复捕获，会把深色玻璃外壳一并采样进 rawFbo！
-            if (!inGuiScreen) {
-                LiquidGlassRenderer.captureBackdropIfNeeded(mc, true);
-            }
-
-            int style = RtsConfig.uiIslandStyle;
-            boolean taskPinned = cachedSummary.taskActive || MuoniumIslandBridge.isTaskRunningOrPaused();
-            MuoniumIslandBridge.RotationPage page = MuoniumIslandBridge.currentActivePage(now, false, taskPinned);
-
-            boolean taskCard = !expanded && report != null && (report.alert()
-                    || (!hasNotice && page == MuoniumIslandBridge.RotationPage.RTS_QUEUE));
-            double targetW;
-            double targetH;
-            double targetR;
-            if (expanded) {
-                targetW = clampIslandWidth(CARD_W, sw);
-                targetH = CARD_H;
-                targetR = CARD_R;
-            } else if (taskCard) {
-                targetW = clampIslandWidth(report.alert() ? 426 : 374, sw);
-                targetH = taskPanel.prepare(report, targetW, UiScaleFrame.height() - TOP_MARGIN - 8, false);
-                targetR = 14;
-            } else {
-                targetH = collapsedHeightForStyle(style);
-                targetR = targetH * 0.5;
-                targetW = clampIslandWidth(computeStableCollapsedWidth(style, hasNotice), sw);
-            }
-
-            if (!boundsInitialized) {
-                curW = targetW;
-                curH = targetH;
+            // Size text and hit boxes from the same free area. Never ease through a map or tooltip.
+            if (!boundsInitialized || expanded || taskCard || curW > slot.width()) {
+                curW = slot.width();
                 boundsInitialized = true;
             } else {
-                curW += (targetW - curW) * lerpFactor;
-                curH += (targetH - curH) * lerpFactor;
-                if (Math.abs(targetW - curW) < 0.35) curW = targetW;
-                if (Math.abs(targetH - curH) < 0.35) curH = targetH;
+                curW += (slot.width() - curW) * lerpFactor;
+                if (Math.abs(slot.width() - curW) < .35) curW = slot.width();
             }
-
-            double drawW = clampIslandWidth(curW, sw);
-            double drawH = curH;
-            double drawR = expanded || taskCard ? Math.min(targetR, Math.min(drawW, drawH) * 0.5) : (drawH * 0.5);
+            double drawW = curW;
+            double drawH;
+            double drawR;
+            if (expanded) {
+                drawH = CARD_H;
+                drawR = CARD_R;
+            } else if (taskCard) {
+                drawH = taskPanel.prepare(cachedSummary, taskDetails, slot, hasNotice ? inlineNotice : "", noticeTone);
+                drawR = 14;
+            } else {
+                drawH = collapsedHeightForStyle(style);
+                drawR = drawH / 2;
+            }
+            if (!inGuiScreen && !taskCard) LiquidGlassRenderer.captureBackdropIfNeeded(mc, true);
             double absorbGlow = 0.0;
-            if (playerAbsorbImpact && playerAbsorbStartedAt > 0L) {
+            if (!taskCard && !expanded && playerAbsorbImpact && playerAbsorbStartedAt > 0L) {
                 long elapsed = now - playerAbsorbStartedAt;
                 if (elapsed >= PLAYER_ABSORB_FEEDBACK_MS) {
                     playerAbsorbImpact = false;
@@ -335,15 +330,19 @@ public final class RtsDynamicIsland {
                 } else {
                     double phase = elapsed / (double) PLAYER_ABSORB_FEEDBACK_MS;
                     double wave = absorbWave(phase);
-                    drawW = clampIslandWidth(drawW * (1.0 + 0.28 * wave), sw);
+                    drawW = Math.min(slot.width(), drawW * (1.0 + 0.28 * wave));
                     drawH *= 1.0 - 0.36 * wave;
                     drawR = Math.min(drawR, Math.min(drawW, drawH) * 0.5);
                     absorbGlow = (1.0 - phase) * (0.28 + 0.72 * Math.min(1.0, Math.abs(wave) * 1.8));
                 }
             }
 
-            double x = Math.max(8.0, (sw - drawW) * 0.5);
-            double y = TOP_MARGIN;
+            double x = slot.x() + slot.width() - drawW;
+            double y = slot.y();
+            if (inGuiScreen && (drawnGui == null || drawnGui.get() != mc.currentScreen))
+                drawnGui = new WeakReference<>(mc.currentScreen);
+            lastScreenW = sw;
+            lastScreenH = UiScaleFrame.height();
             lastX = x;
             lastY = y;
             lastW = drawW;
@@ -356,7 +355,7 @@ public final class RtsDynamicIsland {
             } else if (taskCard) {
                 LiquidGlassRenderer.pushClip(mc, x, y, drawW, drawH);
                 try {
-                    taskPanel.draw(x, y, drawW, drawH, cachedSummary);
+                    taskPanel.draw(cachedSummary);
                 } finally {
                     LiquidGlassRenderer.popClip();
                 }
@@ -609,6 +608,15 @@ public final class RtsDynamicIsland {
             return Math.ceil(contentW);
         }
 
+        static String statusLine(boolean showFps, boolean showPing, boolean showClock,
+                                 String fps, String ping, String clock) {
+            var telemetry = new StringJoiner(" · ");
+            if (showFps) telemetry.add(fps + " FPS");
+            if (showPing) telemetry.add(ping + " ms");
+            if (showClock) telemetry.add(clock);
+            return telemetry.toString();
+        }
+
         /** 给定样式与遥测开关组合下 STATUS 页面所需的恒定收起态胶囊宽度。 */
         public static double computeStableStatusPillWidth(int style, boolean showFps, boolean showPing, boolean showClock) {
             double h = collapsedHeightForStyle(style);
@@ -742,8 +750,8 @@ public final class RtsDynamicIsland {
     private double computeStableCollapsedWidth(int style, boolean hasNotice) {
         MuoniumIslandBridge.RotationPage locked = MuoniumIslandBridge.getLockedPage();
         boolean rotateEnabled = RtsConfig.uiIslandRotate;
-        boolean lockedStatus = locked == MuoniumIslandBridge.RotationPage.STATUS;
-        boolean lockedRts = locked == MuoniumIslandBridge.RotationPage.RTS_QUEUE;
+        boolean lockedStatus = locked == MuoniumIslandBridge.RotationPage.STATUS && !cachedFootLeft.isEmpty();
+        boolean lockedRts = locked == MuoniumIslandBridge.RotationPage.RTS_QUEUE || cachedFootLeft.isEmpty();
         boolean showFps = RtsConfig.uiIslandShowFps;
         boolean showPing = RtsConfig.uiIslandShowPing;
         boolean showClock = RtsConfig.uiIslandShowClock;
@@ -899,8 +907,7 @@ public final class RtsDynamicIsland {
                 if (h <= 30.5) {
                     // 28-30px 纤薄胶囊：单行垂直居中显示通知，防止文字贴碰上下圆角边缘
                     double cyLine = y + (h - fBold.height()) * 0.5;
-                    String inline = noticeValue.isEmpty() ? noticeTitle : (noticeTitle + " · " + noticeValue);
-                    String trimmed = fBold.trim(inline, (float) maxTextW);
+                    String trimmed = fBold.trim(inlineNotice, (float) maxTextW);
                     double drawX = tx + Math.max(0.0, (maxTextW - fBold.width(trimmed)) * 0.5);
                     if (trmFlat) fBold.draw(trimmed, drawX, cyLine, valCol);
                     else fBold.drawShadow(trimmed, drawX, cyLine, valCol);
@@ -990,6 +997,14 @@ public final class RtsDynamicIsland {
             boolean showPing = RtsConfig.uiIslandShowPing;
             boolean showClock = RtsConfig.uiIslandShowClock;
             double stripW = Layout.computeStableStatusStripWidth(showFps, showPing, showClock);
+            if (stripW > maxTextW) {
+                String text = fReg.trim(cachedFootLeft, (float) maxTextW);
+                double sx = tx + Math.max(0, (maxTextW - fReg.width(text)) / 2);
+                double sy = y + (h - fReg.height()) / 2;
+                if (trmFlat) fReg.draw(text, sx, sy, mainInk);
+                else fReg.drawShadow(text, sx, sy, mainInk);
+                return;
+            }
             double cx = tx + Math.max(0.0, (maxTextW - stripW) * 0.5);
             double cyBold = y + (h - fBold.height()) * 0.5;
             double cyUnit = y + (h - fTiny.height()) * 0.5 + 1.0;
@@ -1118,8 +1133,7 @@ public final class RtsDynamicIsland {
                     int nFg = "ok".equals(noticeTone) ? (trmFlat ? pal.trmOk() : COL_GOOD)
                             : ("warn".equals(noticeTone) ? (trmFlat ? pal.trmWarn() : COL_WARN)
                             : ("err".equals(noticeTone) ? (trmFlat ? pal.trmDanger() : COL_BAD) : (trmFlat ? pal.trmAccentText() : 0xFFFFFFFF)));
-                    String inline = noticeValue.isEmpty() ? noticeTitle : (noticeTitle + " · " + noticeValue);
-                    String trimNotice = fSub.trim(inline, Math.max(36.0f, headMaxW - 14.0f));
+                    String trimNotice = fSub.trim(inlineNotice, Math.max(36.0f, headMaxW - 14.0f));
                     double pillW = Math.min(headMaxW, fSub.width(trimNotice) + 14.0);
                     LiquidGlassRenderer.drawRoundedRect(x + 74, y + 39, pillW, 20.0, 6.0, nBg);
                     fSub.draw(trimNotice, x + 81, y + 39 + (20.0 - fSub.height()) * 0.5, nFg);
@@ -1216,8 +1230,9 @@ public final class RtsDynamicIsland {
     /** 处理基于 Minecraft GUI 缩放坐标系的鼠标点击（内部自动换算为 Hi-DPI CSS 像素！）。 */
     public boolean handleMouseClick(int mcMouseX, int mcMouseY, int button) {
         Minecraft mc = Minecraft.getMinecraft();
-        if (mc == null || mc.currentScreen == null) return false;
+        if (mc == null || mc.currentScreen == null || drawnGui == null || mc.currentScreen != drawnGui.get()) return false;
         UiScaleFrame.update(mc);
+        if (UiScaleFrame.width() != lastScreenW || UiScaleFrame.height() != lastScreenH) return false;
         int vx = UiScaleFrame.fromMcGuiX(mcMouseX, mc.currentScreen.width);
         int vy = UiScaleFrame.fromMcGuiY(mcMouseY, mc.currentScreen.height);
         return handleVirtualMouseClick(vx, vy, button);
@@ -1225,9 +1240,8 @@ public final class RtsDynamicIsland {
 
     /** 直接在 Hi-DPI 虚拟 CSS 像素坐标系下处理鼠标点击。 */
     public boolean handleVirtualMouseClick(int mouseX, int mouseY, int button) {
-        if (!RtsConfig.showHud) return false;
+        if (!RtsConfig.showHud || !hasLiveBounds || playerSurfaceTransition) return false;
         if (taskPanel.click(mouseX, mouseY, button)) return true;
-        if (MuoniumIslandBridge.isMuoniumIslandActive()) return false;
         if (mouseX < lastX || mouseX > lastX + lastW || mouseY < lastY || mouseY > lastY + lastH) {
             if (expanded) {
                 expanded = false;
@@ -1310,7 +1324,8 @@ public final class RtsDynamicIsland {
             }
         } catch (Throwable ignored) {}
         cachedPingStr = cachedPing >= 0 ? String.valueOf(cachedPing) : "--";
-        cachedFootLeft = cachedFpsStr + " FPS · " + (cachedPing >= 0 ? (cachedPingStr + " ms") : "-- ms") + " · " + cachedClock;
+        cachedFootLeft = Layout.statusLine(RtsConfig.uiIslandShowFps, RtsConfig.uiIslandShowPing,
+                RtsConfig.uiIslandShowClock, cachedFpsStr, cachedPingStr, cachedClock);
         try {
             cachedProjStatus = RtsUiApi.projection().getStatus();
         } catch (Throwable ignored) {
@@ -1324,6 +1339,7 @@ public final class RtsDynamicIsland {
             cachedKeybindFooter = AngelicaHudHook.getBackendName();
         }
         cachedSummary = MuoniumIslandBridge.captureLiveRtsSummary();
+        taskDetails = TaskHudDetails.capture(mc, cachedSummary, cachedProjStatus);
         cachedRts = new String[] { cachedSummary.title, cachedSummary.sub };
         cachedRunning = cachedSummary.taskActive;
         cachedPaused = cachedSummary.taskPaused;

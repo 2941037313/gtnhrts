@@ -10,6 +10,7 @@ import com.gtnhrts.ui.glass.RtsTrueTypeFont;
 import com.gtnhrts.ui.glass.UiPerfTracker;
 import com.gtnhrts.ui.glass.UiPrewarmer;
 import com.gtnhrts.ui.hud.RtsHudOverlay;
+import com.gtnhrts.ui.island.IslandLayout;
 import com.gtnhrts.ui.island.MuoniumIslandBridge;
 import com.gtnhrts.ui.island.RtsDynamicIsland;
 import com.gtnhrts.ui.screen.Builder3DHud;
@@ -265,16 +266,15 @@ public class LiquidGlassUiTest {
         }
         assertEquals(100.0 + 174.0, RtsDynamicIsland.Layout.expandedCtrlX(100.0, 348.0, 2), 0.01);
 
-        // 2. 右下角 TRM 任务 HUD 卡片在超宽屏、标准屏、窄屏与矮视口下均安全限幅不越界
-        int[] wide = RtsHudOverlay.LayoutPolicy.computeCardBounds(1920, 1080, 10, 280.0);
-        assertTrue(wide[0] >= 12 && wide[0] + wide[2] <= 1920 - 12);
-        assertTrue(wide[1] >= 56 && wide[1] + wide[3] <= 1080 - 54);
-        assertEquals(10, wide[4]);
-
-        int[] narrow = RtsHudOverlay.LayoutPolicy.computeCardBounds(260, 240, 12, 320.0);
-        assertTrue(narrow[0] >= 12 && narrow[0] + narrow[2] <= 260, "Narrow viewport HUD card must stay in-bounds");
-        assertTrue(narrow[1] >= 12 && narrow[1] + narrow[3] <= 240, "Short viewport HUD card must stay in-bounds");
-        assertTrue(narrow[4] >= 2 && narrow[4] < 12, "Short viewport must cap visible body lines cleanly");
+        // 2. 任务浮窗在窄屏缩小可用区域，避开准星和底部快捷栏。
+        var wide = IslandLayout.place(1920, 1080, 2, 426, 74, null, null, null);
+        assertTrue(wide.x() > 960 && wide.x() + wide.width() < 1920);
+        assertTrue(wide.y() > 0 && wide.y() + wide.availableHeight() < 1080 - 54);
+        assertEquals(426, wide.width());
+        var narrow = IslandLayout.place(260, 240, 1, 426, 74, null, null, null);
+        assertTrue(narrow.x() > 0 && narrow.x() + narrow.width() < 260);
+        assertTrue(narrow.y() > 0 && narrow.y() + narrow.availableHeight() < 120);
+        assertTrue(narrow.availableHeight() >= 74 && narrow.availableHeight() < 156);
 
         // 3. A freshly opened modal never reports the previous screen's exclusion rectangle.
         LiquidOverlays overlays = new LiquidOverlays();

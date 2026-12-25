@@ -12,12 +12,12 @@ import com.gtnhrts.api.ui.ProjectionUiApi;
 import com.gtnhrts.api.ui.RtsUiApi;
 import com.gtnhrts.client.RtsI18n;
 import com.gtnhrts.client.RtsKeyHandler;
+import com.gtnhrts.features.lootgames.PuzzleController;
 import com.gtnhrts.production.execution.TaskManager;
 import com.gtnhrts.production.execution.TaskReport;
 import com.gtnhrts.ui.glass.UiScaleFrame;
 import cpw.mods.fml.common.Loader;
 import net.minecraft.client.Minecraft;
-import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
@@ -25,19 +25,7 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 
-/**
- * GTNH-RTS 与 MuoniumPlayer v2.7.1-gtnh.3 之间的无缝双模桥接层。
- *
- * <ul>
- *   <li><b>未安装 MuoniumPlayer 时</b>：{@link #isMuoniumIslandActive()} 返回 {@code false}；
- *       由 {@link RtsDynamicIsland} 渲染外观一致的独立灵动岛，轮播 2 个页面
- *       （{@code FPS/Ping/时钟 <-> GTNH-RTS 队列/建造/AI}）。</li>
- *   <li><b>已安装 MuoniumPlayer 时</b>：{@code MixinMuoniumIslandAmbientStatus} 在不修改 MuoniumPlayer JAR 的前提下
- *       挂钩 {@code IslandAmbientStatus.capture(long)}，并自动隐藏 GTNH-RTS 的独立灵动岛，
- *       仅由 MuoniumPlayer 自身的单个 Skija 灵动岛无缝轮播 3 个页面：
- *       {@code FPS/Ping/时钟 -> 正在播放音乐 -> GTNH-RTS 队列/建造/AI}。</li>
- * </ul>
- */
+/** RTS 任务和通知只归任务浮窗。MuoniumPlayer 自行管理音乐和状态，仅读取其位置避让。 */
 public final class MuoniumIslandBridge {
 
     public enum RotationPage {
@@ -58,33 +46,21 @@ public final class MuoniumIslandBridge {
     private static final long RTS_QUEUE_MS = 5000L;
 
     private static volatile Boolean muoniumLoadedCache;
-    private static volatile boolean mixinObserved;
+    private static volatile long lastPlayerFrameNs;
     private static volatile RotationPage lockedPage; // null 表示自动轮播
     private static volatile String lastPublishedTone = "info";
     private static volatile long lastPublishedAtMs = 0L;
 
     // 指向 MuoniumPlayer 的缓存反射句柄（仅在加载了 MuoniumPlayer 时初始化）
     private static volatile boolean reflectionInit;
-    private static Method mDescribeNowPlaying;
-    private static Method mCaptureStatus;
-    private static Method mCaptureNowPlaying;
-    private static Method mSnapshotIsEmpty;
-    private static Method mSampleMoving;
     private static Field fCurrentlyPlaying;
     private static Method mMusicGetName;
     private static Method mMusicGetArtists;
-    private static Field fHudIslandStyle;
-    private static Method mHudSave;
-    private static Method mPublishNotice3;
-    private static Object noticeTypeTheme;
-    private static Object noticeTypeSuccess;
-    private static Object noticeTypeError;
     private static Method mIslandBeginTransition;
     private static Method mIslandPrepareAbsorb;
     private static Method mIslandAbsorbImpact;
     private static Method mIslandCancelTransition;
     private static Method mIslandLiveBounds;
-    private static Method mIslandAnchorBounds;
     private static Method mRenderSystemLayoutWidth;
     private static Method mRenderSystemLayoutHeight;
 
@@ -103,9 +79,14 @@ public final class MuoniumIslandBridge {
         return loaded;
     }
 
-    /** 当屏幕上的唯一共享灵动岛归 MuoniumPlayer 接管时返回 true。 */
+    /** The player can be disabled without unloading the mod. Don't suppress idle status indefinitely. */
     public static boolean isMuoniumIslandActive() {
-        return isMuoniumLoaded() && mixinObserved;
+        long last = lastPlayerFrameNs;
+        return last != 0 && System.nanoTime() - last < 2_000_000_000L;
+    }
+
+    public static void observePlayerIsland() {
+        lastPlayerFrameNs = System.nanoTime();
     }
 
     public static RotationPage getLockedPage() {
@@ -171,6 +152,7 @@ public final class MuoniumIslandBridge {
     }
 
     public static RotationPage currentActivePage(long nowMs, boolean musicAvailable, boolean taskRunningOrPaused) {
+        if (taskRunningOrPaused) return RotationPage.RTS_QUEUE;
         if (lockedPage != null) {
             if (lockedPage == RotationPage.NOW_PLAYING && !musicAvailable) {
                 return RotationPage.RTS_QUEUE;
@@ -191,80 +173,7 @@ public final class MuoniumIslandBridge {
         return RotationPage.RTS_QUEUE;
     }
 
-    /**
-     * 由可选的后置 Mixin {@code MixinMuoniumIslandAmbientStatus} 在
-     * {@code com.muoniumplayer.core.rendering.IslandAmbientStatus.capture(long)} 头部（HEAD）调用。
-     */
-    public static void onMuoniumAmbientCapture(long now, CallbackInfoReturnable<Object> cir) {
-        mixinObserved = true;
-        if (!RtsConfig.showHud) return;
-        Minecraft mc = Minecraft.getMinecraft();
-        if (mc == null || mc.thePlayer == null) return;
-
-        ensureMuoniumHandles();
-        if (mDescribeNowPlaying == null) return;
-
-        RtsSummarySnapshot liveSummary = captureLiveRtsSummary();
-        boolean hasMusic = hasCurrentMusicTrack();
-        RotationPage page = liveSummary.report != null && liveSummary.report.alert()
-                ? RotationPage.RTS_QUEUE : currentActivePage(now, hasMusic, liveSummary.taskActive || isTaskRunningOrPaused());
-        try {
-            boolean moving = false;
-            if (mSampleMoving != null) {
-                Object mv = mSampleMoving.invoke(null, now);
-                moving = Boolean.TRUE.equals(mv);
-            }
-            if (page == RotationPage.STATUS) {
-                if (mCaptureStatus != null) {
-                    Object snap = mCaptureStatus.invoke(null, now, moving);
-                    if (snap != null && !isSnapshotEmpty(snap)) {
-                        cir.setReturnValue(snap);
-                    }
-                }
-                return;
-            }
-            if (page == RotationPage.NOW_PLAYING) {
-                if (mCaptureNowPlaying != null) {
-                    Object snap = mCaptureNowPlaying.invoke(null, now, moving);
-                    if (snap != null && !isSnapshotEmpty(snap)) {
-                        cir.setReturnValue(snap);
-                        return;
-                    }
-                }
-                // 若曲目在帧中途消失，则回退至常规状态页
-                if (mCaptureStatus != null) {
-                    Object snap = mCaptureStatus.invoke(null, now, moving);
-                    if (snap != null && !isSnapshotEmpty(snap)) {
-                        cir.setReturnValue(snap);
-                    }
-                }
-                return;
-            }
-
-            // RotationPage.RTS_QUEUE：将实时 GTNH-RTS 队列 / 建造 / AI 遥测信息注入 MuoniumPlayer 的灵动岛
-            if (liveSummary.title == null || liveSummary.title.isEmpty()) {
-                return;
-            }
-            Object snapshot = mDescribeNowPlaying.invoke(null, liveSummary.title, liveSummary.sub, now, moving);
-            if (snapshot != null && !isSnapshotEmpty(snapshot)) {
-                cir.setReturnValue(snapshot);
-            }
-        } catch (Throwable ignored) {
-            // 若内部方法签名变动则静默降级，绝不干扰 MuoniumPlayer 正常运行
-        }
-    }
-
-    private static boolean isSnapshotEmpty(Object snapshot) {
-        if (snapshot == null) return true;
-        if (mSnapshotIsEmpty == null) return false;
-        try {
-            return Boolean.TRUE.equals(mSnapshotIsEmpty.invoke(snapshot));
-        } catch (Throwable ignored) {
-            return false;
-        }
-    }
-
-    /** 发布高优先级灵动岛通知（若已联动则发往 MuoniumPlayer，否则发往独立灵动岛）。 */
+    /** 任务进行时，通知在同一张卡片内显示，不转发到音乐播放器。 */
     public static void publishNotice(String title, String value, String tone) {
         String safeTone = (tone != null && !tone.isEmpty()) ? tone : "info";
         lastPublishedTone = safeTone;
@@ -273,22 +182,6 @@ public final class MuoniumIslandBridge {
             RtsDynamicIsland.get().publishNotice(title, value, safeTone, 2400L);
         } catch (Throwable ignored) {
             // 兼容无头测试与专用服务端环境（类路径无 LWJGL/GuiScreen 时安全跳过）
-        }
-        if (!isMuoniumLoaded()) return;
-        ensureMuoniumHandles();
-        if (mPublishNotice3 != null && noticeTypeTheme != null) {
-            try {
-                Object chosenType = noticeTypeTheme;
-                if ("ok".equals(safeTone) && noticeTypeSuccess != null) {
-                    chosenType = noticeTypeSuccess;
-                } else if (("err".equals(safeTone) || "warn".equals(safeTone)) && noticeTypeError != null) {
-                    chosenType = noticeTypeError;
-                }
-                mPublishNotice3.invoke(null, chosenType,
-                        title != null ? title : "GTNH-RTS",
-                        value != null ? value : "");
-            } catch (Throwable ignored) {
-            }
         }
     }
 
@@ -304,19 +197,9 @@ public final class MuoniumIslandBridge {
         }
     }
 
-    /** 将灵动岛样式 ID（0/2/6/7/8）同步写入 GTNH-RTS 配置及已加载的 MuoniumPlayer HudConfig。 */
-    public static void syncIslandStyle(int styleId) {
+    public static void setIslandStyle(int styleId) {
         RtsConfig.uiIslandStyle = styleId;
         RtsConfig.save();
-        if (!isMuoniumLoaded()) return;
-        ensureMuoniumHandles();
-        if (fHudIslandStyle != null) {
-            try {
-                fHudIslandStyle.setInt(null, styleId);
-                if (mHudSave != null) mHudSave.invoke(null);
-            } catch (Throwable ignored) {
-            }
-        }
     }
 
     /** 在 LiquidCommanderScreen 接管界面期间隐藏 MuoniumPlayer 的原生灵动岛。 */
@@ -349,17 +232,10 @@ public final class MuoniumIslandBridge {
 
     /** 查询 MuoniumPlayer 当前灵动岛边界并换算为 UiScaleFrame CSS 像素坐标；不可用时返回 null。 */
     public static double[] getLiveIslandBounds() {
-        return readMuoniumBounds(mIslandLiveBounds);
-    }
-
-    /** 查询 MuoniumPlayer 紧凑态灵动岛边界并换算为 UiScaleFrame CSS 像素坐标；不可用时返回 null。 */
-    public static double[] getCompactIslandBounds() {
-        return readMuoniumBounds(mIslandAnchorBounds);
-    }
-
-    private static double[] readMuoniumBounds(Method getter) {
-        if (!isMuoniumIslandActive() || getter == null) return null;
+        if (!isMuoniumIslandActive()) return null;
         ensureMuoniumHandles();
+        Method getter = mIslandLiveBounds;
+        if (getter == null) return null;
         try {
             Object raw = getter.invoke(null);
             if (!(raw instanceof double[])) return null;
@@ -441,6 +317,7 @@ public final class MuoniumIslandBridge {
         public static final int MODE_BEES = 6;
         public static final int MODE_QUEUE = 7;
         public static final int MODE_RECENT_NOTICE = 8;
+        public static final int MODE_PUZZLE = 9;
 
         public final String title;
         public final String sub;
@@ -460,7 +337,9 @@ public final class MuoniumIslandBridge {
 
         public RtsSummarySnapshot(String title, String sub, String idleTitle, String idleSub,
                                   int modeId, boolean taskActive, boolean taskPaused, double progress) {
-            this(title, sub, idleTitle, idleSub, modeId, taskActive, taskPaused, progress, null, "");
+            this(title, sub, idleTitle, idleSub, modeId, taskActive, taskPaused, progress,
+                    taskActive ? new TaskReport(taskPaused ? TaskReport.State.PAUSED : TaskReport.State.WORKING,
+                            title, sub, "", "", "") : null, "");
         }
 
         private RtsSummarySnapshot(String title, String sub, String idleTitle, String idleSub,
@@ -504,8 +383,17 @@ public final class MuoniumIslandBridge {
         try {
             CraftingUiApi.ActiveJobSnapshot job = RtsUiApi.crafting().getActiveJob();
             TaskReport report = TaskManager.get().taskReport();
+            var puzzle = PuzzleController.get();
+            if (puzzle.running() && (job == null || !job.active) && (report == null || !report.alert())) {
+                return new RtsSummarySnapshot(RtsI18n.zhEn("自动解谜", "Puzzle assist"), puzzle.status(),
+                        idle[0], idle[1], RtsSummarySnapshot.MODE_PUZZLE, true, 0);
+            }
             if (report != null) {
                 boolean crafting = job != null && job.active;
+                if (crafting && job.furnaceSuspended && !report.alert()) {
+                    report = new TaskReport(TaskReport.State.PAUSED, report.task(), report.step(),
+                            job.currentStepText, report.advice(), report.detail());
+                }
                 boolean paused = report.stopped() || report.state() == TaskReport.State.PAUSED
                         || (crafting && job.isPausedOrSuspended());
                 double progress = crafting && job.totalStages > 0 ? (double) job.completedStages / job.totalStages : 0;
@@ -517,43 +405,49 @@ public final class MuoniumIslandBridge {
 
             AiUiApi.AiStateSnapshot ai = RtsUiApi.ai().getState();
             if (ai != null && ai.busy) {
-                return new RtsSummarySnapshot(RtsI18n.zhEn("[RTS AI] 执行中", "[RTS AI] Running"), trim(ai.activePhase, 22),
+                return new RtsSummarySnapshot(RtsI18n.zhEn("AI 任务", "AI task"), ai.activePhase,
                         idle[0], idle[1], RtsSummarySnapshot.MODE_AI, true, 0.0);
             }
 
             ProjectionUiApi.ProjectionStatusSnapshot ps = RtsUiApi.projection().getStatus();
             DemolitionUiApi.DemolitionStatusSnapshot ds = RtsUiApi.demolition().getStatus();
-            if (ps.pendingOrActiveCount > 0 || ds.queueSize > 0) {
+            if (ps.pendingOrActiveCount > 0 || ds.queueSize > 0 || ps.activeTargetPos != null) {
                 String title = RtsI18n.zhEn(
-                        "[RTS] 投影 " + ps.pendingOrActiveCount + " · 拆除 " + ds.queueSize,
-                        "[RTS] Build " + ps.pendingOrActiveCount + " · Break " + ds.queueSize);
-                String sub = (ps.autoBuildEnabled ? RtsI18n.zhEn("自建开", "Auto ON") : RtsI18n.zhEn("自建停", "Auto OFF"))
-                        + (ps.useAe2DirectPickBlock ? RtsI18n.zhEn(" · AE2直拉", " · AE2 Direct") : "");
+                        "投影 " + ps.pendingOrActiveCount + " · 拆除 " + ds.queueSize,
+                        "Build " + ps.pendingOrActiveCount + " · Break " + ds.queueSize);
+                boolean active = (ps.autoBuildEnabled && ps.pendingOrActiveCount > 0)
+                        || (ds.autoDemolishEnabled && ds.queueSize > 0);
+                String sub = ps.pendingOrActiveCount == 0 && ds.queueSize > 0
+                        ? (ds.autoDemolishEnabled ? RtsI18n.zhEn("自动拆除已开启", "Auto-break on")
+                        : RtsI18n.zhEn("自动拆除已关闭", "Auto-break off"))
+                        : (ps.autoBuildEnabled ? RtsI18n.zhEn("自动建造已开启", "Auto-build on")
+                        : RtsI18n.zhEn("自动建造已关闭", "Auto-build off"))
+                        + (ps.useAe2DirectPickBlock ? RtsI18n.zhEn(" · 从 AE2 取料", " · AE2 Direct") : "");
                 return new RtsSummarySnapshot(title, sub, idle[0], idle[1],
-                        RtsSummarySnapshot.MODE_PROJECTION, true, 0.0);
+                        RtsSummarySnapshot.MODE_PROJECTION, true, !active, 0.0);
             }
 
             OreSimUiApi.OreSimStatusSnapshot ore = RtsUiApi.oresim().getStatus();
             if (ore.minerActive) {
                 return new RtsSummarySnapshot(
-                        RtsI18n.zhEn("[RTS 挖矿] 已挖 " + ore.minedCount, "[RTS Miner] Mined " + ore.minedCount),
-                        trim(ore.minerStatus, 20),
+                        RtsI18n.zhEn("已挖 " + ore.minedCount + " 块矿石", "Mined " + ore.minedCount + " ores"),
+                        ore.minerStatus,
                         idle[0], idle[1], RtsSummarySnapshot.MODE_MINING, true, 0.0);
             }
 
             CropsUiApi.CropsStatusSnapshot crops = RtsUiApi.crops().getStatus();
             if (crops.active) {
                 return new RtsSummarySnapshot(
-                        RtsI18n.zhEn("[RTS 农业] 杂交运行中", "[RTS Crops] Breeding"),
-                        trim(crops.stageLabel.isEmpty() ? crops.statusText : crops.stageLabel, 20),
+                        RtsI18n.zhEn("作物杂交", "Crop breeding"),
+                        crops.stageLabel.isEmpty() ? crops.statusText : crops.stageLabel,
                         idle[0], idle[1], RtsSummarySnapshot.MODE_CROPS, true, 0.0);
             }
 
             BeesUiApi.BeesStatusSnapshot bees = RtsUiApi.bees().getStatus();
             if (bees.active) {
                 return new RtsSummarySnapshot(
-                        RtsI18n.zhEn("[RTS 养蜂] 第" + bees.generationsCompleted + "代", "[RTS Bees] Gen " + bees.generationsCompleted),
-                        trim(bees.statusText, 20),
+                        RtsI18n.zhEn("养蜂 · 第" + bees.generationsCompleted + "代", "Bees · Gen " + bees.generationsCompleted),
+                        bees.statusText,
                         idle[0], idle[1], RtsSummarySnapshot.MODE_BEES, true, 0.0);
             }
 
@@ -599,22 +493,6 @@ public final class MuoniumIslandBridge {
             if (reflectionInit) return;
             reflectionInit = true;
             try {
-                Class<?> ambientCls = Class.forName("com.muoniumplayer.core.rendering.IslandAmbientStatus");
-                mDescribeNowPlaying = ambientCls.getDeclaredMethod("describeNowPlaying",
-                        String.class, String.class, long.class, boolean.class);
-                mDescribeNowPlaying.setAccessible(true);
-                mCaptureStatus = ambientCls.getDeclaredMethod("captureStatus", long.class, boolean.class);
-                mCaptureStatus.setAccessible(true);
-                mCaptureNowPlaying = ambientCls.getDeclaredMethod("captureNowPlaying", long.class, boolean.class);
-                mCaptureNowPlaying.setAccessible(true);
-                mSampleMoving = ambientCls.getDeclaredMethod("sampleMoving", long.class);
-                mSampleMoving.setAccessible(true);
-                Class<?> snapCls = Class.forName("com.muoniumplayer.core.rendering.IslandAmbientStatus$Snapshot");
-                mSnapshotIsEmpty = snapCls.getDeclaredMethod("isEmpty");
-                mSnapshotIsEmpty.setAccessible(true);
-            } catch (Throwable ignored) {
-            }
-            try {
                 Class<?> cmCls = Class.forName("com.muoniumplayer.core.ncm.music.CloudMusic");
                 fCurrentlyPlaying = cmCls.getField("currentlyPlaying");
                 Class<?> musicCls = Class.forName("com.muoniumplayer.core.ncm.music.dto.Music");
@@ -623,27 +501,7 @@ public final class MuoniumIslandBridge {
             } catch (Throwable ignored) {
             }
             try {
-                Class<?> hudCfg = Class.forName("com.muoniumplayer.core.settings.HudConfig");
-                fHudIslandStyle = hudCfg.getField("dynamicIslandStyle");
-                mHudSave = hudCfg.getMethod("save");
-            } catch (Throwable ignored) {
-            }
-            try {
                 Class<?> islandCls = Class.forName("com.muoniumplayer.core.rendering.DownloadDynamicIsland");
-                Class<?> noticeTypeCls = Class.forName("com.muoniumplayer.core.rendering.DownloadDynamicIsland$IslandNoticeType");
-                Object[] constants = noticeTypeCls.getEnumConstants();
-                if (constants != null && constants.length > 0) {
-                    noticeTypeTheme = constants[0];
-                    for (Object c : constants) {
-                        String cname = String.valueOf(c);
-                        if ("THEME".equals(cname)) noticeTypeTheme = c;
-                        else if ("REFRESH_SUCCESS".equals(cname)) noticeTypeSuccess = c;
-                        else if ("REFRESH_ERROR".equals(cname)) noticeTypeError = c;
-                    }
-                    mPublishNotice3 = islandCls.getDeclaredMethod("publishNotice",
-                            noticeTypeCls, String.class, String.class);
-                    mPublishNotice3.setAccessible(true);
-                }
                 mIslandBeginTransition = islandCls.getDeclaredMethod("beginPlayerSurfaceTransition");
                 mIslandBeginTransition.setAccessible(true);
                 mIslandPrepareAbsorb = islandCls.getDeclaredMethod("preparePlayerAbsorb");
@@ -654,8 +512,6 @@ public final class MuoniumIslandBridge {
                 mIslandCancelTransition.setAccessible(true);
                 mIslandLiveBounds = islandCls.getDeclaredMethod("getLiveAnchorBounds");
                 mIslandLiveBounds.setAccessible(true);
-                mIslandAnchorBounds = islandCls.getDeclaredMethod("getAnchorBounds");
-                mIslandAnchorBounds.setAccessible(true);
                 Class<?> rsCls = Class.forName("com.muoniumplayer.core.rendering.rendersystem.RenderSystem");
                 mRenderSystemLayoutWidth = rsCls.getMethod("getLayoutWidth");
                 mRenderSystemLayoutHeight = rsCls.getMethod("getLayoutHeight");

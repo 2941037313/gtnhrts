@@ -20,11 +20,10 @@ public final class MixinMuoniumIslandAmbientStatus {
     @Inject(
             method = "capture(J)Lcom/muoniumplayer/core/rendering/IslandAmbientStatus$Snapshot;",
             at = @At("HEAD"),
-            cancellable = true,
             require = 0,
             remap = false
     )
-    private static void gtnhrts$injectRtsAmbientPage(long now, CallbackInfoReturnable<Object> cir) {
-        MuoniumIslandBridge.onMuoniumAmbientCapture(now, cir);
+    private static void gtnhrts$observePlayerIsland(long now, CallbackInfoReturnable<Object> cir) {
+        MuoniumIslandBridge.observePlayerIsland();
     }
 }

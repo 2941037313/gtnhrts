@@ -8,10 +8,10 @@ import java.util.function.ToDoubleFunction;
 
 import static com.gtnhrts.client.RtsI18n.zhEn;
 
-/** The first page always contains the cause and next action, even when a mod returns a long exception. */
+/** Prioritize the cause and next action, even when a mod returns a long exception. */
 final class TaskPanelText {
     enum Field {
-        STEP, REASON, CHECK, DETAIL;
+        STEP, REASON, CHECK, DETAIL, TARGET, RUN, QUEUE, STOCK, KEYS;
 
         String label(TaskReport.State state) {
             return switch (this) {
@@ -20,6 +20,11 @@ final class TaskPanelText {
                         : state == TaskReport.State.WAITING ? zhEn("等待", "Wait") : zhEn("原因", "Why");
                 case CHECK -> zhEn("建议", "Next");
                 case DETAIL -> zhEn("详情", "Info");
+                case TARGET -> zhEn("目标", "Target");
+                case RUN -> zhEn("运行", "Active");
+                case QUEUE -> zhEn("待办", "Next");
+                case STOCK -> zhEn("库存", "Stock");
+                case KEYS -> zhEn("按键", "Keys");
             };
         }
     }
@@ -27,12 +32,25 @@ final class TaskPanelText {
     record Line(Field field, String text) {}
 
     static List<List<Line>> pages(TaskReport report, int limit, double width, ToDoubleFunction<String> measure) {
+        return pages(report, List.of(), limit, width, measure);
+    }
+
+    static List<List<Line>> pages(TaskReport report, List<Line> extra, int limit, double width,
+                                  ToDoubleFunction<String> measure) {
+        limit = Math.max(1, limit);
         var fields = new ArrayList<Line>();
         if (!report.step().isBlank()) fields.add(new Line(Field.STEP, report.step()));
         if (!report.reason().isBlank() && !report.reason().equals(report.step())) fields.add(new Line(Field.REASON, report.reason()));
         if (!report.advice().isBlank()) fields.add(new Line(Field.CHECK, report.advice()));
         if (!report.detail().isBlank() && !report.detail().equals(report.reason())) fields.add(new Line(Field.DETAIL, report.detail()));
         if (fields.isEmpty()) fields.add(new Line(Field.STEP, report.task()));
+        var summary = new ArrayList<>(fields);
+        if (report.alert() && summary.size() > limit) {
+            summary.removeIf(line -> line.field() == Field.DETAIL);
+            if (summary.size() > limit) summary.removeIf(line -> line.field() == Field.STEP);
+            if (summary.size() > limit) summary.removeIf(line -> line.field() == Field.CHECK);
+        }
+        fields.addAll(extra);
         var full = new ArrayList<Line>();
         for (Line line : fields) {
             String value = line.text();
@@ -50,10 +68,10 @@ final class TaskPanelText {
                 start = end;
             }
         }
-        limit = Math.max(1, limit);
         if (full.size() <= limit) return List.of(full);
         var pages = new ArrayList<List<Line>>();
-        if (fields.size() <= limit) pages.add(fields);
+        // Keep the action and cause on page one. Repeat a field only when it needs wrapping.
+        if (summary.size() <= limit && !full.subList(0, limit).containsAll(summary)) pages.add(summary);
         for (int start = 0; start < full.size(); start += limit)
             pages.add(full.subList(start, Math.min(full.size(), start + limit)));
         return pages;

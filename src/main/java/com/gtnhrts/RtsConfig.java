@@ -223,7 +223,7 @@ public final class RtsConfig {
             uiIslandStyle = cfg.getInt("uiIslandStyle", "ui", 6, 0, 8,
                     "Dynamic Island style ID (0=PILL, 2=COMPACT, 6=LIQUID_GLASS, 7=BOUNCE, 8=MUSIC_CAPSULE).");
             uiIslandRotate = cfg.getBoolean("uiIslandRotate", "ui", true,
-                    "Auto-rotate Dynamic Island pages (FPS/Ping/Clock <-> Now Playing <-> GTNH-RTS Queue).");
+                    "Rotate status and queue while the task HUD is idle.");
             uiIslandShowFps = cfg.getBoolean("uiIslandShowFps", "ui", true,
                     "Show FPS chip on Dynamic Island status page.");
             uiIslandShowPing = cfg.getBoolean("uiIslandShowPing", "ui", true,
