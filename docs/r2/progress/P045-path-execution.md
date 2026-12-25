@@ -74,3 +74,9 @@ P045 path-execution 回执（糖包 dsh-z122b）
 ## 下一步
 
 - 早报/回执因代理消息上限20阻止自动投递，请人工转达豆沙/山楂。等待总控对 P039 委托缺失的裁决/集成；如授权或 P039 补委托后可重跑真实接线；本包保持 clean，不自行改 P039/API/build/push/merge。
+
+## 2026-12-25 22:20 · P039 委托 hotfix 解除 NEED_SHARED_CHANGE（待合入）
+
+- P045 原状态中的 `NEED_SHARED_CHANGE(P039) / NavigationService.start` 委托缺口由独立 hotfix `pkg/P039-navigation-service-fix`补齐：`DefaultNavigationService implements NavigationService`持有真实P039 planner及本包真实`PathExecutionService/PathHandle`（工厂接线使`RerouteController`注入的planner即adapter），接口两参start直接委托本包`start(request,path)`返回同一PathHandle；不改本包任何生产/测试/语义/语言。
+- 真实 `PathExecutionService` 自动重算/所有权yield/暂停/急停/取消/到达/飞行拒绝等均由新增`NavigationServiceIntegrationTest`最终7例在真实P045执行器+真实P039 planner下验证：stuck reroute成功回到adapter.plan；cancel按id取消P045 handle释放017；yield011/emergency017不自动恢复；planning失败002保留终态不启动执行；接口委派FLY路径由P045拒016/null路径012。整树`r2Check --rerun-tasks`最终1791/1791绿。整改后adapter cancel只取消通过本service启动并跟踪的active handle，不查询/不取消外部直接由本包PathExecutionService创建的handle；terminal移出跟踪表；两个线程同时cancel及重复cancel只一次CANCELLED017/一条诊断。
+- 本追加仅解除集成委托缺口；P045既有BLOCKED_MC_TEST_HARNESS/简化StandingVerifier/真实P040未注入等其它caveats保持，待总控终审合入；详见 [P039-navigation-service-fix.md](P039-navigation-service-fix.md)。
