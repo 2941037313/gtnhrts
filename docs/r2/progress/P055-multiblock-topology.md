@@ -2,8 +2,8 @@
 
 - 状态：**DONE_WITH_CAVEAT · PARTIAL_WORLD_SCAN · DONE_PENDING_MERGE**（纯规则/容量/共享一次/冲突未知/修订完全落盘并有12纯测；通用只读source-scanner预算取消/诊断/双语与8 r2Test全绿；**没有新增P054/世界/GT具体扫描适配器**，只提供显式 Source seam，真实共墙/共舱/扫描器读者需后继接线；未实机）
 - 分支/worktree：`pkg/P055-multiblock-topology` @ `.agents/worktrees/P055-multiblock-topology`
-- 合法基线：**`rewrite-v2@8aa190b`**（含P038合入4110e68、P034/P054/P038/P047/P121/P120等最新主线）
-- 提交：`adfb176 feat(r2-topology): add explicit port topology rules, capacity accounting and scanner`（6纯+3automation=9生产 +2lang =11文件）；`1e60807 test(r2-topology): cover shared-once capacity, conflicts, budgets and revision invalidation`（1纯测类12 +1 r2Test类8 =2文件）；docs本交接/README。
+- 合法基线：**`rewrite-v2@1cc0857`**（含P038合入4110e68、P034/P054/P038/P047/P121/P120等最新主线）
+- 提交：`dc1226d feat(r2-topology): add explicit port topology rules, capacity accounting and scanner`（6纯+3automation=9生产 +2lang =11文件）；`68d3ece test(r2-topology): cover shared-once capacity, conflicts, budgets and revision invalidation`（1纯测类12 +1 r2Test类8 =2文件）；docs本交接/README。
 - 写集严格§3新增：`src/rtsAutoCore/java/com/gtnhrts/rts/autocore/machine/topology/` **6**（package-info/TopologyCodes/TopologyIssue/TopologyValidation/TopologyRules/TopologySnapshot）；`src/rtsAutomation/java/com/gtnhrts/rts/automation/machine/topology/` **3**（package-info/TopologyScanner/TopologyDiagnostics）；`src/rtsPureTest/java/com/gtnhrts/rts/test/autocore/machine/topology/TopologyRulesTest.java` **1**；`src/test/java/com/gtnhrts/rts/automation/machine/topology/TopologyScannerTest.java` **1**；`src/main/resources/assets/gtnhrts/rtslang/{en_US,zh_CN}/automation.machine.topology.lang` **2**。**未修改/重定义C04 api.machine**（PortId/PortKind/PortRef/SharedPortGroup/PortTopology已存在，本包复用）；无build/API/P054/P038/P031/旧码/其它包资源修改，无额外fake文件。
 - 最后更新：2026-12-25 13:04（Asia/Hong_Kong）
 
@@ -35,14 +35,14 @@
 - `TopologyDiagnostics(DiagnosticSink)`：`emit(TopologySnapshot)`逐issue发稳定DiagnosticEvent，module=`automation.machine.topology`、code/messageKey=`rts.automation.machine.topology.<detail>`、fields只有detail/port_id/group_id/topology_revision/topology_complete；ids清洗`[A-Za-z0-9_.:-]`≤80截断，无坐标/规则内容/异常原文；sink异常吞不影响scan。
 - **语言**：`en_US/automation.machine.topology.lang` 1433 bytes/14键、`zh_CN`1333 bytes/14键，UTF-8无BOM同键：`rts.automation.machine.topology.{duplicatePort,invalidCapacity,unknownOwners,duplicateGroup,groupWithoutMembers,missingGroupPort,kindConflict,ownershipMismatch,duplicateSharedPort,sourceUnavailable,truncated,cancelled,partialCoverage,observationUnknown}`；只此包片段，无其它资源修改。
 
-## 测试与实跑证据（ASCII `%TEMP%\gtnhrts-r2-p055`，base8aa190b+§3覆盖）
+## 测试与实跑证据（最终ASCII `%TEMP%\gtnhrts-r2-p055-final`，git archive HEAD = 1cc0857+本包commits）
 
 - **纯 `TopologyRulesTest` 12 @Test全绿**：相邻/共墙独立不共享各自容量；同物理仓两controller显式组只128一次（组/owner/total都一次不乘2）；相同owners无组仍不共享/缺组zero；共享输入/输出/fluid/energy单位独立且energy不进materialTotal；共享输出/energy只grouped不猜数量；maint/energy独立桶；错共享类别kindConflict整组/端口隔离默认规划zero；ownershipMismatch/missingGroupPort/groupWithoutMembers均诊断隔离；重复port/invalidCapacity/unknownOwners整id quarantine总容量0；重复group与重复shared port quarantine不双计；TopologySnapshot complete/planSafe/revision旧对象；注入坏issue token/null输入/不可变失败无半对象。
 - **r2Test `TopologyScannerTest` 8 @Test全绿（纯fake Source，不启动MC/GT）**：完整scan stamp scanner id/rev1忽略source99/内容稳定/纯tick变化不涨rev；世界revision或显式绑定变化→rev递增旧snapshot不变；预算maxPorts1→保留前缀端口/完整组可见/completefalse truncated、重扫同内容rev稳定、扩预算完整rev增；取消/不完整→保留部分端口+PARTIAL取消/partialCoverage不空；source抛Runtime含raw秘密/返回null→UNKNOWN空未知+sourceUnavailable，重复同失败不churn，字符串不泄raw；UNKNOWN observation保留ports但unsafe，之后OBSERVED同内容complete变化→rev+1；validation+source conflict issues排序去重/诊断字段只有detail/id/rev/complete无坐标或raw；非法scan参数/blank topology/null source/null diagnostic sink拒绝不修改latest。
 - **实跑**：
   - `gradlew.bat rtsPureTest --tests "com.gtnhrts.rts.test.autocore.machine.topology.*" --no-daemon --console=plain` → BUILD SUCCESSFUL；TopologyRulesTest **12/0/0/0**。
   - `gradlew.bat r2Test --tests "com.gtnhrts.rts.automation.machine.topology.*" --no-daemon --console=plain` → BUILD SUCCESSFUL；TopologyScannerTest **8/0/0/0**。
-  - 最新parent8aa190b源码镜像 **`r2Check --rerun-tasks --no-daemon --console=plain` → BUILD SUCCESSFUL in 4m59s**；全部compileRts*/compileJava/compileTestJava/rtsPureTest实际重跑；`rtsPureTest` **183 classes/790 tests/0fail,error,skip**（基线778+P05512）；`r2Test` **89 classes/402 tests/0fail,error,skip**（基线394+P0558）；合计 **1192 PASSED/0 FAILED**；P016 ArchUnit/语言/Source及P038/P034/P047等既有回归全绿。
+  - 最新1cc0857+本包commits归档镜像 **`r2Check --rerun-tasks --no-daemon --console=plain` → BUILD SUCCESSFUL in 5m12s**；全部compileRts*/compileJava/compileTestJava/rtsPureTest实际重跑；`rtsPureTest` **190 classes/815 tests/0fail,error,skip**（基线803+P05512）；`r2Test` **100 classes/451 tests/0fail,error,skip**（基线443+P0558）；合计 **1266 PASSED/0 FAILED**；P016 ArchUnit/语言/Source及P038/P034/P047等既有回归全绿。
 - 静态：6纯仅api.machine/api.world/java零MC/Forge/旧码/IO/clock/random/static mutable；automation3仅api.machine/api.world/diag/autocore+JDK，无MC/Forge/GT依赖；无资源/lang额外；无点击/开窗/加载/写机器/容器读取/线程/磁盘。语言en/zh各14键同键无BOM。
 
 ## 偏离 / 范围缺口 / 未实机、给后继
@@ -58,8 +58,8 @@
 ```text
 P055 multiblock-topology 回执（桃酥）
 - 结论：DONE_WITH_CAVEAT · PARTIAL_WORLD_SCAN · DONE_PENDING_MERGE（纯规则/容量/共享一次/冲突未知/修订+source-scanner预算取消诊断双语全落盘测试绿；无P054/世界/GT具体扫描适配未实机，不虚称完成真实共墙共舱扫描）
-- 分支/提交：pkg/P055-multiblock-topology @ .agents/worktrees/P055-multiblock-topology；base rewrite-v2@8aa190b；adfb176 feat（6pure+3automation=9生产+2lang）+1e60807 test（纯1类12+r2Test1类8）+docs；diff 8aa190b..HEAD仅13新增§3+2docs，无API/build/旧码修改
-- 验证：定向纯TopologyRulesTest12/12；r2Test TopologyScannerTest8/8（fake Source无MC）；最新8aa镜像 r2Check --rerun-tasks --no-daemon BUILD SUCCESSFUL 4m59s；rtsPureTest183套件/790 tests/0fail,error,skip（基线778+P05512）；r2Test89套件/402 tests/0fail,error,skip（基线394+P0558）；合计1192/1192；P016 ArchUnit/语言14键无BOM/Source及旧回归全绿
+- 分支/提交：pkg/P055-multiblock-topology @ .agents/worktrees/P055-multiblock-topology；base rewrite-v2@1cc0857；dc1226d feat（6pure+3automation=9生产+2lang）+68d3ece test（纯1类12+r2Test1类8）+docs；diff 1cc0857..HEAD仅13新增§3+2docs，无API/build/旧码修改
+- 验证：定向纯TopologyRulesTest12/12；r2Test TopologyScannerTest8/8（fake Source无MC）；最新8aa镜像 r2Check --rerun-tasks --no-daemon BUILD SUCCESSFUL 5m12s；rtsPureTest190套件/815 tests/0fail,error,skip（基线803+P05512）；r2Test100套件/451 tests/0fail,error,skip（基线443+P0558）；合计1266/1266；P016 ArchUnit/语言14键无BOM/Source及旧回归全绿
 - 给后继：复用api.machine.PortRef/SharedPortGroup/PortTopology；TopologyRules.validate隔离重复/冲突/未知端口组，totalPhysicalCapacity一次物理容量不乘机器数，capacityForOwner各自一次不可跨owner相加，sharedGroupCapacity显式组一次且energy不进materialTotal，explicitSharedPorts无组为空；TopologySnapshot.complete/planSafe/revision供P062/P064失效旧计划；TopologyScanner.Source显式只读证据seam+预算maxPorts/取消/partial/unknown不空、revision content/worldRev/complete变才增；TopologyDiagnostics稳定token无坐标
 - 缺口/未实机：无真实P054/GT多方块/玩家绑定Source实现、无真实世界读取/加载/实机；真实共享输出数量归属/P068占用仍归后继，拓扑只显式标记与一次容量；规则细化/detail tokens见交接；未改任何其它包。
 ```
