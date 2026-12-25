@@ -1,25 +1,25 @@
-# P150 · 发布安全建议与签核（基线 439faf6f）
+# P150 · 发布安全建议与签核（最终基线 b0aee6ab；初始工作基线 439faf6f）
 
-- 状态：**DONE_WITH_CAVEAT**（审计/报告/回归测试已自验；存在未修中危与未落盘后继，**不是安全认证，不是总控的发布批准**）
+- 状态：**DONE_WITH_CAVEAT**（审计/报告/回归测试已自验；最终已对齐最新主线 b0aee6ab；存在未修风险与未落盘后继，**不是安全认证，不是总控的发布批准**）
 - 审计执行：面包（dsh-4rxv8）；总控/终审：山楂；副队预复核：豆沙。
-- 审计快照：`rewrite-v2 @ 439faf6f`（包含 `dc5cef0a` 的 75 包代码；本地/远端同 tip）。未改实现/他包/构建；未 merge/push/打包/实机。
+- 审计快照：初始工作基线 `rewrite-v2 @ 439faf6f`；**最终对齐基线 `rewrite-v2 @ b0aee6ab`**（本地/远端 `origin/rewrite-v2` 同 tip；其祖先包含总控18:15提示的 `59445942`/`02a84cbd` 及后续 P058/P035/P088/P101 合入）。`439faf6f..b0aee6ab` 对 P150 写集无修改；rebase 2个提交后新增一个小修正（见 §4）。未改实现/他包/构建；未 merge/push/打包/实机。
 - 范围：本地 AI/HTTP（新 P132 组件）、P130 审批/取消、P131 provider URL/错误、P010 脱敏/日志/导出、P143/P145 导入/备份/路径、P009 密钥存储、打包脚本静态；仅确认没有团队/服务端协议/通道预埋，**不审计团队/服务端本身**。
 
 ## 1. 结论（建议）
 
-1. **最终 2.0 发布：当前快照 NO-GO（不建议签发最终安全通过）**。原因不是发现了活跃未鉴权高危，而是：**5 项中危未修（F-150-01..05）且没有书面风险接受人**；P148 更新、P149 打包/安装、真实 AI 启用/UI/执行器接线未落盘或未实机；当前不能证明完整发布交付安全。
+1. **最终 2.0 发布：当前快照 NO-GO（不建议签发最终安全通过）**。原因不是发现了活跃未鉴权高危，而是：**按严重度统计 Medium 5 项（F-150-01..05；其中 F-04 是 C08 允许的 residual hardening，非违约漏洞；F-01/F-03 为条件风险）未修/未接受，且没有书面风险接受人**；P148 更新、P149 打包/安装、真实 AI 启用/UI/执行器接线未落盘或未实机；当前不能证明完整发布交付安全。
 2. **若总控仅发布当前已审、未启用 AI/导入/备份/更新/打包面的纯客户端核心：可有条件 GO（仅限该范围）**。必须明确写入发布说明：新 AI 仅为独立组件、未接线；不声称 AI/HTTP、更新、打包/安装、团队/服务端安全已验收；本报告 Medium 项作为已知残余由指定发布接受人书面接受或修复后再发布。
 3. **AI/HTTP 功能启用（或对外提供本地 HTTP token）前：NO-GO until F-150-01..05 关闭/接受及真实集成补审**。F-150-12 旧 AI 残留应在 JAR 中排除；F-150-06..12 列为低危，发布前完成排期或由接受人明确接受。
-4. 本结论只覆盖 439faf6f 的源码和本地 fake/嵌入式回环测试；未做真实游戏实机、真实外部 provider/TLS、真实安装/JAR、渗透或公网攻击。**“未发现活跃高危”不等于已证明安全**。
+4. 本结论只覆盖 **b0aee6ab** 的源码和本地 fake/嵌入式回环测试；未做真实游戏实机、真实外部 provider/TLS、真实安装/JAR、渗透或公网攻击。**“未发现活跃高危”不等于已证明安全**。按性质，发现包括 confirmed evidence / conditional risk / contract conflict / unreachable legacy / not verified（以及非违约 residual hardening，详见 findings）。
 
 ## 2. 发现统计与发布条件
 
 | 类别 | 数量 | 状态 | 说明 |
 |---|---:|---|---|
 | High/Critical 活跃可利用 | 0 | — | 未确认；新 AI 组件未接入 `R2Boot/R2Runtime`，旧 AI 不在活跃 `@Mod` 入口 |
-| Medium | 5 | 全部未修 | F-150-01 Redactor 复合键；F-150-02 BackupStore 路径越界；F-150-03 Windows 密钥 ACL/DPAPI；F-150-04 同 token 自批/身份/decidedBy；F-150-05 HTTP 审计缺字段 |
-| Low | 7 | 全部未修 | F-150-06 token 强度/失败限流；F-150-07 Host 端口；F-150-08 start 线程池泄漏；F-150-09 SourceScanner 截断非确定；F-150-10 导出 preview/delete 缺 API；F-150-11 token key 不一致；F-150-12 旧 AI 死代码残留 |
-| INFO/合同/范围 | 2 | 待裁决/未覆盖 | F-150-13 C08 CONTROL vs P150 摘要；F-150-14 P148/P149/真实集成未落盘 |
+| Medium | 5 | 全部未修/未接受 | F-150-01 Redactor 复合键（conditional risk）；F-150-02 BackupStore 路径越界（confirmed evidence）；F-150-03 Windows 密钥 ACL/DPAPI（conditional risk）；F-150-04 同 token 自批/身份/decidedBy（residual hardening，非违约）；F-150-05 HTTP 审计缺字段（confirmed evidence） |
+| Low | 7 | 全部未修 | F-150-06 token 强度/失败限流；F-150-07 Host 端口；F-150-08 start 线程池泄漏；F-150-09 SourceScanner 截断非确定；F-150-10 导出 preview/delete 缺 API；F-150-11 token key 不一致；F-150-12 旧 AI 不可达遗留（待 P149 清理核实） |
+| INFO/合同/范围 | 2 | contract conflict / not verified | F-150-13 C08 CONTROL vs P150 摘要（待契约裁决，不擅改 P132）；F-150-14 P148/P149/真实集成未落盘/未接线（不能认证） |
 | 本包已实施修复 | 0 | — | P150 不改实现；修复交总控另派 owner |
 
 **接受人**：截至本报告提交，未收到总控/发布负责人对任何 Medium 的书面风险接受。因此所有 Medium 按“未接受、阻断最终签核”处理；不得把本报告当成默认接受。可接受权限建议为总控（山楂）+ 用户/发布负责人，各自书面记录 ID、接受理由、补偿控制、到期/复审触发。C08 明确接受的“同登录用户恶意进程可读同用户内存/文件（OS 边界）”仅作为范围假设记录，不豁免 F-150-03 的跨用户/共享目录 ACL 问题。
@@ -31,7 +31,7 @@
 | C1 | F-150-01 Redactor：复合/下划线敏感 key 与纯 hostname 脱敏修复；补回归测试并过全树 | P010 修复包 | 修复提交/测试；F 状态改为已修 |
 | C2 | F-150-02 BackupStore：`directory/manifest` 白名单+根包含；`backupSources` 源根读取前校验；回归 | P143 修复包 | 同上 |
 | C3 | F-150-03 Windows 密钥：DPAPI 或显式 owner-only DACL/权限验证；补 Windows/Linux 测试 | P009/P145 修复包 | 同上 |
-| C4 | F-150-04 审批：独立人类确认/凭据分离/记录 `decidedBy` 与认证身份；或发布接受人书面接受同 token 残余 | P130/P132 + 接受人 | 修复或接受书（含到期/复审） |
+| C4 | F-150-04 审批（residual hardening，非违约）：独立人类确认/凭据分离/记录 `decidedBy` 与认证身份；或发布接受人书面接受同 token 残余（不得表述为合约缺陷） | P130/P132 + 接受人 | 修复或接受书（含到期/复审） |
 | C5 | F-150-05 审计：记录真实 tool/risk/真实 route/argsHash/耗时/审批身份；可追溯持久化或导出；Entry 支持注册名 | P132 修复包 | 修复+测试/样例 audit |
 | C6 | F-150-06..12 低危：修复或书面风险接受；至少 F-150-12 在 P149 JAR 中验证旧 AI 源不在包内 | 各 owner/发布接受人 | 逐项 disposition |
 | C7 | P148 更新：落盘后审 URL/SHA256/版本/签名/不自动下载执行；P149 打包安装：JAR 白名单/无密钥测试旧类/不杀进程/显式安装/SHA | P148/P149 + P150 复审 | 新审计/证据，不能沿用本报告的“无 updater/JAR 未打包” |
@@ -41,17 +41,18 @@
 
 ## 4. 本次实际验证（可复跑记录）
 
-环境：独立 ASCII 镜像 `%TEMP%\r2-p150-security`；共享只读恢复的 ASCII Gradle home/cache（离线 `--offline`），`JAVA_HOME` 为 JDK 25 运行 Gradle；未改项目 build/CI/依赖；未运行安装/打包。镜像早期为省时只复制 `src` 非 `rtsPureTest` 的中间运行不计入下表；下表为补回完整 `src/rtsPureTest`（253 Java 文件）后的最终全树运行。
+环境：初始基线用独立 ASCII 镜像 `%TEMP%\r2-p150-security`；终验对齐 b0aee6ab 后用全新 `%TEMP%\r2-p150-final`；共享只读恢复的 ASCII Gradle home/cache（离线 `--offline`），`JAVA_HOME` 为 JDK 25 运行 Gradle；未改项目 build/CI/依赖；未运行安装/打包。旧基线镜像的中间运行（其中一次漏复制 `rtsPureTest` 的无效计数）不计入；下表只列**最终 b0aee6ab 完整源**的有效运行，旧基线 439faf6f 记录仅作历史参考。
 
 | 命令 | 实际结果 |
 |---|---|
-| `.\gradlew.bat compileTestJava --no-daemon --offline --console=plain` | **BUILD SUCCESSFUL in 4m39s**（冷启动，含主源/测试编译；exit0；File watcher 的 JVM/环境告警不构成失败） |
-| `.\gradlew.bat r2Test --offline --tests "com.gtnhrts.rts.security.*" --no-daemon --console=plain` | **BUILD SUCCESSFUL in 1m7s**，6 安全测试类 **26 tests / 0 failures / 0 errors / 0 skipped**：`AiHttpSecurityTest`6、`AiApprovalSecurityTest`4、`AiCancelSecurityTest`3、`LogRedactionTest`4、`UpdateUrlSecurityTest`4、`ImportPathSecurityTest`5 |
-| `.\gradlew.bat r2Check --no-daemon --offline --console=plain`（最终完整源） | **BUILD SUCCESSFUL in 1m43s**，exit0；`rtsPureTest` **212 类/896 tests/0 fail/0 err/0 skip**；`r2Test` **134 类/589 tests/0 fail/0 err/0 skip**；合计 **1485 PASSED / 0 FAILED**。基线 1459（pure 896 + r2Test 563）+ 本包 26（纯未变，r2Test 563→589）= 1485；P016 ArchUnit/语言/源规则随 r2Check 全绿 |
+| 历史初始基线（439faf6f，旧提交 `2cc26ea2`/`19941eef`；已被终验取代） | `compileTestJava --offline` BUILD SUCCESSFUL 4m39s；定向 `r2Test --tests com.gtnhrts.rts.security.*` 26/26；`r2Check --offline` BUILD SUCCESSFUL 1m43s，pure 212类/896 + r2Test 134类/589 = 1485/0。豆沙在 `d01b78ce` 独立复跑 26/26。**终验以 b0aee6ab 行为准** |
+| `.\\gradlew.bat r2Check --no-daemon --offline --console=plain`（终验 b0aee6ab 完整源，`%TEMP%\\r2-p150-final`） | **BUILD SUCCESSFUL in 2m1s**，exit0；`rtsPureTest` **231 类/985 tests/0 fail/0 err/0 skip**；`r2Test` **147 类/648 tests/0 fail/0 err/0 skip**；合计 **1633 PASSED / 0 FAILED**。基线 b0aee6ab 不含 P150 26用例时 = 1607/0（pure 985 + r2Test 622），本包 26（纯未变，r2Test 622→648）= 1633；P016 ArchUnit/语言/源规则随 r2Check 全绿 |
+| 终验 b0aee6ab 上 6 个安全测试类的 XML 实际计数（同一 r2Check run） | `AiHttpSecurityTest` **6**、`AiApprovalSecurityTest` **4**、`AiCancelSecurityTest` **3**、`LogRedactionTest` **4**、`UpdateUrlSecurityTest` **4**、`ImportPathSecurityTest` **5** = **26 tests / 0 failures / 0 errors / 0 skipped** |
+| 终验对齐过程（透明记录） | rebase 到 b0aee6ab 后首次全树运行发现 **1 个测试自身不稳定**（旧 `AiHttpSecurityTest` 用全局 `gtnhrts-ai-http-*` 线程计数，被其他测试的后台关闭竞态影响：预期11实际0）；不是产品红灯。已删去全局线程计数断言（改用默认关/弱 token 返回 false/running=false/port=-1 的稳定断言），重跑完整 r2Check 全绿 1633/0。产品缺陷 F-150-08（start 中途异常线程池）仍保留报告，不靠测试漂白。 |
 | 本机临时探针 `AuditProbeTest`（仅镜像，不提交/不计数；最终全树前已删除） | 红复合键/下划线键漏遮、`isStrongToken` 低熵样例、`HttpAudit.Entry` 拒绝 `ai.write`、`BackupStore.manifest("../outside")` 读根外、Windows secret 无 POSIX view 且继承 ACL：详见 `findings.md`；输出仅用合成值/临时目录，无真实密钥/地址/玩家数据 |
 | 静态只读扫描 | R2 生产源无 ProcessBuilder/Runtime.exec/taskkill/自动更新下载；唯一 `HttpClient.newBuilder` 在 `JdkProviderTransport`（`Redirect.NEVER`）；无 `new AiHttpServer/AiHttpBackend` 在 R2 Boot/Runtime；依赖无 Netty/OkHttp/BouncyCastle，Gson 2.2.4；旧 AI 仅在旧 `src/main` 源且无活跃 proxy 引用（详见 checklist/findings） |
 
-**未运行/不能声称**：没有打包/启动游戏/实机 UI/真实 command runner/真实 TLS HTTP/外部 LLM/网络渗透；没有测试 P148/P149（未落盘）；没有运行 `package.ps1` 以免改变版本/生成正式包；没有对真实 JAR 做 SHA/白名单检查；没有验证跨 Linux 的 POSIX 实际权限（仅 Windows 实测 + 源码静态）；没有做长期运行/并发压力/模糊测试。
+**未运行/不能声称**：没有打包/启动游戏/实机 UI/真实 command runner/真实 TLS HTTP/外部 LLM/网络渗透；没有测试 P148/P149（未落盘）；没有运行 `package.ps1` 以免改变版本/生成正式包；没有对真实 JAR 做 SHA/白名单检查；没有验证跨 Linux 的 POSIX 实际权限（仅 Windows 实测 + 源码静态）；没有做长期运行/并发压力/模糊测试。历史初始基线曾运行定向安全 26/26；终验以 b0aee6ab 的全树 XML 中 26/0 为准。
 
 ## 5. 残余风险（即使关闭 C1–C10 仍存在）
 

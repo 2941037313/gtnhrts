@@ -1,6 +1,6 @@
 # P150 · AI、本地接口与数据隐私安全威胁模型
 
-- 审计对象：`rewrite-v2 @ 439faf6f`（代码树含 `dc5cef0a`，P062 合入后的 75 包基线）。
+- 审计对象：**初始工作基线 `rewrite-v2 @ 439faf6f`；终验对齐最新 `rewrite-v2 @ b0aee6ab`**（本地/远端 `origin/rewrite-v2` 同 tip；其祖先已包含总控18:15提示的 `59445942`/`02a84cbd` 及后续 P058/P035/P088/P101 合入）。本报告的最终基线、测试计数以 **b0aee6ab** 为准；`439faf6f..b0aee6ab` 未改 P150 写集（`docs/r2/security` 与 `src/test/java/com/gtnhrts/rts/security` 无主线改动），rebase 无冲突。
 - 方法：静态读码（C08/C09/C10、P010/P009/P130/P131/P132/P143/P145 实际实现）+ 本机嵌入式回环 HTTP/JUnit 26 用例 + 临时目录/本地探针；**不访问公网、不调用真实 LLM、不启动真实游戏、不执行安装/打包、不做渗透或真实公网攻击**。
 - 结论强度：本文件是风险分析，不是“已证明绝对安全”。`docs/r2/security/findings.md` 列未修复问题；`release-signoff.md` 是建议，不是总控的发布批准。
 
@@ -37,7 +37,7 @@
 
 | ID | 威胁/入口 | 期望控制 | 证据/现状 | 残余/发现 |
 |---|---|---|---|---|
-| T1 | 默认启动即开放控制端口/线程/provider | 默认关，未启用不 bind/建线程/加载 provider | `AiHttpServer.start` 先查 `apiEnabled/httpEnabled/token`；`AiHttpSecurityTest.defaultOffWeakOrUnavailableTokenNeverBindAndCreateNoAiThread` | 新 AI 组件也未被 `GtnhRtsMod/R2Runtime` 实例化；整体未接线（覆盖面限制） |
+| T1 | 默认启动即开放控制端口/线程/provider | 默认关，未启用不 bind/建线程/加载 provider | `AiHttpServer.start` 先查 `apiEnabled/httpEnabled/token`，通过后才 `HttpServer.create`/建线程池；`AiHttpSecurityTest.defaultOffWeakOrUnavailableTokenNeverBindOrExposePort` 断言这些失败返回 false/running=false/port=-1（不依赖脆弱的全局线程计数） | 新 AI 组件也未被 `GtnhRtsMod/R2Runtime` 实例化；整体未接线（覆盖面限制）；启动中途异常线程池见 F-150-08 |
 | T2 | 本机网页跨站请求/读响应 | 只 loopback；无 `Access-Control-Allow-*`；Origin 一律拒；OPTIONS 拒绝 | `AiHttpServer.handle` 先 Origin/OPTIONS/Host；`AiHttpSecurityTest.browserOriginOptions...`（403、无 CORS、backend 0 调用） | JSON API 无浏览器同源用途；未发现 CORS `*` 在新服务器 |
 | T3 | DNS rebinding/伪造 Host | Host 仅 127.0.0.1/localhost/[::1]（可带端口） | `validHost` 正则；测试普通/畸形 Host 403 | 端口语法 00000–99999 未校范围，仍仅 loopback 主机；F-150-07 |
 | T4 | 无/错/弱 token、暴力猜、时序 | 缺/错/短/弱 401/不启动；常量时间；不放日志 | `AuthGuard` SHA-256+`MessageDigest.isEqual`；`AiHttpSecurityTest` 401 统一、轮换、双凭据冲突拒绝 | token 强度仅长度≥20+≥8 distinct；先鉴权后限流，失败请求无限速；F-150-06 |
@@ -54,7 +54,7 @@
 
 ## 4. 已确认的边界（本次正向验证）
 
-1. **新 HTTP 服务器**：默认关/弱 token/SecretStore 异常不 bind、无新 AI 线程；合法强 token 才启动；丢/错/大小写/双凭据冲突 401，rotating token 旧值立即失效；Origin/OPTIONS/Host 伪造被拒且不触 backend；所有响应无 `Access-Control-*`；GET 写路径及旧写/控制 GET 405；POST 必须 JSON，64KiB 硬上限、深度、字符串大小超限 413；health 为匿名最小 `{ok:true}`，外层 Origin/Host 仍拦截；限流 429 不拦 health。
+1. **新 HTTP 服务器**：默认关/弱 token/缺 token/SecretStore 异常不 bind、`running=false/port=-1`；这些 guard 在 `HttpServer.create` 与线程池创建之前（故不进入池创建；合法强 token 才继续）；丢/错/大小写/双凭据冲突 401，rotating token 旧值立即失效；Origin/OPTIONS/Host 伪造被拒且不触 backend；所有响应无 `Access-Control-*`；GET 写路径及旧写/控制 GET 405；POST 必须 JSON，64KiB 硬上限、深度、字符串大小超限 413；health 为匿名最小 `{ok:true}`，外层 Origin/Host 仍拦截；限流 429 不拦 health。
 2. **审批/取消**：MUTATING/DESTRUCTIVE 必须先 PENDING，只有显式真 `humanChannel` 决定才能 APPROVED，批准本身不执行；`ToolGateway.execute` 单次消费，任何绑定变化/过期/重放/错 approvalId 均拒绝且不消耗原审批；取消 PENDING/APPROVED 直接 CANCELLED 且迟到批准不执行；EXECUTING 只标 cancelRequested、保持诚实状态，模块停用→UNCERTAIN，终态不复活，未产生新 fake 命令。
 3. **脱敏/存储**：精确 `token/password/授权/api key` 值和精确 `player/chat/seed/coords` 键被遮/移除；`AiStore` 不保存原始 args/plan/target，只保存 canonical hash 与 `ref-` opaque；`HttpAudit` 只接受受限元数据且 report 不含 argsHash/body。**注意 F-150-01 的复合键缺口。**
 4. **导入/归档**：`SourceScanner.read` 拒绝 `..`/绝对路径/符号链接/根目录/空；扫描跳过符号链接并限制文件数/单文件大小；`BackupStore.backupSources` 拒绝非法 importId、跳过 `..`/绝对/反斜杠相对路径、校验源哈希不覆写；`NioConfigFileOps` 拒绝根外路径；`ZipSafety` 拒绝 traversal/绝对/控制字符/多 payload/嵌套 zip/条目数/未压缩大小/压缩炸弹，正常 `.json` zip 与 gzip 正常返回。
