@@ -11,7 +11,9 @@ import com.gtnhrts.rts.autocore.nav.NavShapeSource;
 import com.gtnhrts.rts.automation.nav.exec.PathExecutionService;
 import com.gtnhrts.rts.automation.nav.exec.PathExecutionDiagnostics;
 import com.gtnhrts.rts.core.runtime.Clock;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
@@ -113,25 +115,40 @@ public final class DefaultNavigationService implements NavigationService {
     @Override
     public void cancel(String requestId) {
         if (requestId == null || requestId.isEmpty()) return;
+        purgeTerminal();
         NavigationHandle handle;
         synchronized (startLock) {
             handle = started.get(requestId);
         }
-        if (handle != null) {
-            handle.cancel();
-            return;
+        // Strictly only handles started and remembered through this service are cancellable.
+        // Never query execution.handle here: external direct P045 handles are not ours to alter.
+        if (handle == null) return;
+        handle.cancel();
+        if (terminal(handle.status())) {
+            synchronized (startLock) {
+                started.remove(requestId, handle);
+            }
         }
-        // A handle created directly on the same injected execution delegate is also cancellable.
-        Optional<com.gtnhrts.rts.automation.nav.exec.PathHandle> existing = execution.handle(requestId);
-        existing.ifPresent(com.gtnhrts.rts.automation.nav.exec.PathHandle::cancel);
     }
 
-    /** Read-only lookup among handles started through this facade, for integration assertions. */
+    /**
+     * Lookup among still-active handles started through this facade. Terminal handles are evicted
+     * on observation; a completed/yielded/cancelled/failed handle is never returned as active.
+     */
     public Optional<NavigationHandle> handle(String requestId) {
         if (requestId == null) return Optional.empty();
+        purgeTerminal();
+        NavigationHandle found;
         synchronized (startLock) {
-            return Optional.ofNullable(started.get(requestId));
+            found = started.get(requestId);
         }
+        if (found != null && terminal(found.status())) {
+            synchronized (startLock) {
+                started.remove(requestId, found);
+            }
+            return Optional.empty();
+        }
+        return Optional.ofNullable(found);
     }
 
     public NavPlanningFacade planning() {
@@ -144,9 +161,35 @@ public final class DefaultNavigationService implements NavigationService {
 
     private void remember(String requestId, NavigationHandle handle) {
         if (handle == null) return;
+        purgeTerminal();
+        if (terminal(handle.status())) return;
         synchronized (startLock) {
             started.putIfAbsent(requestId, handle);
         }
+    }
+
+    /**
+     * Opportunistic eviction of terminal handles. Status is sampled outside the adapter lock so
+     * executor locks are never nested with this lock; conditional remove protects newer entries.
+     */
+    private void purgeTerminal() {
+        List<Map.Entry<String, NavigationHandle>> snapshot;
+        synchronized (startLock) {
+            if (started.isEmpty()) return;
+            snapshot = new ArrayList<>(started.entrySet());
+        }
+        for (Map.Entry<String, NavigationHandle> entry : snapshot) {
+            NavigationHandle handle = entry.getValue();
+            if (terminal(handle.status())) {
+                synchronized (startLock) {
+                    started.remove(entry.getKey(), handle);
+                }
+            }
+        }
+    }
+
+    private static boolean terminal(NavigationStatus status) {
+        return status != NavigationStatus.PLANNED && status != NavigationStatus.MOVING;
     }
 
     private static Path failedPath(NavigationRequest request, String code) {
