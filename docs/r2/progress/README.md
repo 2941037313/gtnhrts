@@ -1,5 +1,7 @@
 # R2 施工进度总览
 
+> **治理模式（2026-12-25 11:15 Asia/Hong_Kong，用户最新安排）**：山楂（lead）为总工程师队长，统管总工程/路线/共享契约/最终独立复核与 rewrite-v2 merge/push，直接负责 **年糕/桃酥/杏仁**（当前：年糕 P053 recipe-other、桃酥 P034 container-vanilla、杏仁 P079 blueprint-model）；豆沙（dsh-2）为副工程师队长，负责 **面包/糖包/党参** 的任务建议、开工确认、范围/写集/测试/交接预复核与进度催办（当前：面包 P121 crop-model、糖包 P120 seed-tools、党参 P054 machine-catalog），并继续自身 P132 ai-http WIP整改。副队交付统一报山楂最终复核合入，不得自行 merge/push；跨队/换包先经山楂确认；山楂指令优先并可直接指挥副队队员（同步豆沙）。
+
 > 更新：2026-12-24（Asia/Hong_Kong）。本目录是施工期进度记录，不属于规划交付物；每个已开工工程包对应一份 `Pxxx-<slug>.md` 交接文件。
 
 ## 当前状态
