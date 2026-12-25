@@ -319,6 +319,12 @@ public final class LiquidCommanderScreen extends GuiContainer {
         overlays.open(LiquidOverlays.Sheet.SETTINGS);
     }
 
+    void openRangeSettings() {
+        navigate(Route.STORAGE);
+        workAreaPage.openRangeSettings();
+        commander.invalidate();
+    }
+
     public void openCraftingSubTab(String subTab) {
         if (subTab != null && !subTab.isEmpty()) {
             if ("search".equals(subTab)) {

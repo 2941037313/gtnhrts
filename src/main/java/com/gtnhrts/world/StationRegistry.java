@@ -667,8 +667,7 @@ public final class StationRegistry {
         StorageAccessConfig access = StorageAccessConfig.get();
         WorkRange range = access.workRange();
         List<TileEntity> controllers = new ArrayList<>();
-        for (Object entry : world.loadedTileEntityList) {
-            if (!(entry instanceof TileEntity te) || te.isInvalid() || te.getWorldObj() != world) continue;
+        for (TileEntity te : loadedGtTiles(world, feet)) {
             int id = GtMachineInspector.processMachineId(te);
             if (id < 0) continue;
             BlockPos3 pos = new BlockPos3(te.xCoord, te.yCoord, te.zCoord);
@@ -697,9 +696,8 @@ public final class StationRegistry {
     public BlockPos3 pendingBlastController(World world, BlockPos3 feet) {
         if (world == null || feet == null || world.provider == null || world.provider.dimensionId != lastDimension) return null;
         BlockPos3 nearest = null;
-        for (Object entry : world.loadedTileEntityList) {
-            if (!(entry instanceof TileEntity te) || te.isInvalid() || te.getWorldObj() != world
-                    || !GtMachineInspector.isBlastController(te)) continue;
+        for (TileEntity te : loadedGtTiles(world, feet)) {
+            if (!GtMachineInspector.isBlastController(te)) continue;
             BlockPos3 pos = new BlockPos3(te.xCoord, te.yCoord, te.zCoord);
             double distance = pos.distSq(feet);
             if ((nearest == null || distance < nearest.distSq(feet))
@@ -955,6 +953,24 @@ public final class StationRegistry {
     private static List<TileEntity> tileSnapshot(Chunk chunk) {
         if (chunk.chunkTileEntityMap == null || chunk.chunkTileEntityMap.isEmpty()) return List.of();
         return new ArrayList<>(chunk.chunkTileEntityMap.values());
+    }
+
+    /** GT 客户端的控制器和仓室可能不在世界的 tick 列表里。只取工作范围内已加载区块的快照。 */
+    static List<TileEntity> loadedGtTiles(World world, BlockPos3 feet) {
+        if (world == null || feet == null) return List.of();
+        var range = StorageAccessConfig.get().workRange();
+        var result = new ArrayList<TileEntity>();
+        for (int x = range.firstBlock(feet.x); x <= range.lastBlock(feet.x); x += 16) {
+            for (int z = range.firstBlock(feet.z); z <= range.lastBlock(feet.z); z += 16) {
+                var chunk = loadedStorageChunk(world, x, feet.y, z);
+                if (chunk == null) continue;
+                for (var te : tileSnapshot(chunk)) {
+                    if (GtMachineInspector.isGregTechTileEntity(te) && !te.isInvalid() && te.getWorldObj() == world
+                            && (te.xCoord >> 4) == (x >> 4) && (te.zCoord >> 4) == (z >> 4)) result.add(te);
+                }
+            }
+        }
+        return result;
     }
 
     private WorkRange prepareScan(Minecraft mc, World world, BlockPos3 feet, String worldKey, int dim) {

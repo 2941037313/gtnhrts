@@ -54,10 +54,17 @@ public final class WorldBinding {
         if (unified == null || !valid(Minecraft.getMinecraft())) return zhEn("选择已失效", "Selection expired");
         if (undo) unified.undo();
         else {
-            var result = unified.pick(Minecraft.getMinecraft().theWorld, pos);
-            if (!result.ok) return result.message;
+            var result = pick(Minecraft.getMinecraft(), pos);
+            if (!result.ok || unified == null) return result.message;
         }
         return unified.summaryLine();
+    }
+
+    private UiActionResult pick(Minecraft mc, BlockPos3 pos) {
+        var draft = unified;
+        var result = draft.pick(mc.theWorld, pos);
+        if (result.ok && draft.openOnPick()) finish(mc, true, result.message);
+        return result;
     }
 
     String finishFromAbove(boolean save) {
@@ -226,7 +233,7 @@ public final class WorldBinding {
                 error = "";
                 if (event.button == 1) unified.undo();
                 else {
-                    UiActionResult result = unified.pick(mc.theWorld, RtsUiApi.world().getLookedBlockPos());
+                    UiActionResult result = pick(mc, RtsUiApi.world().getLookedBlockPos());
                     if (!result.ok) error = result.message;
                 }
             }

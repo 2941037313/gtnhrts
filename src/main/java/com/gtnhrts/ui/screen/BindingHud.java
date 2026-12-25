@@ -45,6 +45,11 @@ final class BindingHud {
         return width;
     }
 
+    static List<Hint> machinePickHints() {
+        return List.of(new Hint(zhEn("左键", "LMB"), zhEn("打开设置", "Open settings")),
+                new Hint("Tab", zhEn("俯视", "Overhead")), new Hint("Esc", zhEn("取消", "Cancel")));
+    }
+
     static CommanderBounds bounds(int sw, int sh, int guiHeight, int desiredWidth, int keyRows, boolean warning) {
         int width = Math.min(desiredWidth, sw - 20);
         int height = BAR + BODY + KEYS + (warning ? WARNING : 0) + (keyRows - 1) * 19;
@@ -61,7 +66,8 @@ final class BindingHud {
         var p = CommanderSkin.palette();
         var modes = draft == null ? List.<Mode>of() : draft.availableModes();
         var io = draft != null ? null : selection.draft.machineIo;
-        var hints = shortcuts(draft != null, modes.size() > 1 || io != null, draft != null && draft.selecting());
+        var hints = draft != null && draft.openOnPick() ? machinePickHints()
+                : shortcuts(draft != null, modes.size() > 1 || io != null, draft != null && draft.selecting());
         var font = RtsTrueTypeFont.bold(11);
         int keyWidth = rowWidth(hints, font);
         int desired = Math.max(keyWidth + 28, io != null ? 560 : 468);

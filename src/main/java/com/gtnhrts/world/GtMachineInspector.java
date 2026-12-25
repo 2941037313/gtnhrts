@@ -658,13 +658,31 @@ public final class GtMachineInspector {
         }
     }
 
-    public record Controller(String name, int id, java.util.Map<BlockPos3, MultiblockBinding.Port> ports) {}
+    public record Controller(String name, int id, java.util.Map<BlockPos3, MultiblockBinding.Port> ports) {
+        public Controller { ports = java.util.Map.copyOf(ports); }
 
-    public static java.util.Map<BlockPos3, String> controllers(World world) {
+        /** GT 客户端的仓室未必参与 tick。按结构坐标读取，不依赖世界的 tick 列表。 */
+        static Controller scan(String name, int id, int[] bounds,
+                               java.util.function.Function<BlockPos3, MultiblockBinding.Port> readPort) {
+            var ports = new java.util.LinkedHashMap<BlockPos3, MultiblockBinding.Port>();
+            for (int x = bounds[0]; x <= bounds[1]; x++) {
+                for (int z = bounds[4]; z <= bounds[5]; z++) {
+                    for (int y = bounds[2]; y <= bounds[3]; y++) {
+                        var pos = new BlockPos3(x, y, z);
+                        var port = readPort.apply(pos);
+                        if (port != null) ports.put(pos, port);
+                    }
+                }
+            }
+            return new Controller(name, id, ports);
+        }
+    }
+
+    public static java.util.Map<BlockPos3, String> controllers(World world, BlockPos3 feet) {
         var result = new java.util.LinkedHashMap<BlockPos3, String>();
         if (!GT_LOADED || world == null) return result;
-        for (Object obj : world.loadedTileEntityList) {
-            if (!(obj instanceof TileEntity te) || te.isInvalid() || !isProcessController(te)) continue;
+        for (TileEntity te : StationRegistry.loadedGtTiles(world, feet)) {
+            if (!isProcessController(te) || world.getTileEntity(te.xCoord, te.yCoord, te.zCoord) != te) continue;
             try {
                 var multi = (MTEMultiBlockBase) ((IGregTechTileEntity) te).getMetaTileEntity();
                 var map = multi.getRecipeMap();
@@ -696,21 +714,6 @@ public final class GtMachineInspector {
         return new MultiblockBinding.Port(kind, gt.getMetaTileID());
     }
 
-    /** 返回多方块控制器对应的三维包络范围，供世界点选绑定多联多方块时自动匹配共墙仓室。 */
-    public static int[] controllerEnvelope(World world, BlockPos3 p) {
-        if (!GT_LOADED || world == null || p == null || !world.blockExists(p.x, p.y, p.z)) return null;
-        TileEntity tile = world.getTileEntity(p.x, p.y, p.z);
-        if (!(tile instanceof IGregTechTileEntity gt) || tile.isInvalid() || !isProcessController(tile)) return null;
-        try {
-            var multi = (MTEMultiBlockBase) gt.getMetaTileEntity();
-            var map = multi.getRecipeMap();
-            if (map == null) return null;
-            return controllerBounds(p, gt, multi, map);
-        } catch (RuntimeException | LinkageError ignored) {
-            return null;
-        }
-    }
-
     /** 打开邻炉总线前重新核实方块类型、控制器和朝向，避免根据旧扫描记录取错容器。 */
     public static boolean isBlastOutputBus(World world, WorldStation station, BlockPos3 bus) {
         BlockPos3 p = station.pos;
@@ -735,10 +738,7 @@ public final class GtMachineInspector {
         if (multi instanceof MTEElectricBlastFurnace furnace) {
             var layout = GtBlastFurnace.layout(p, gt.getFrontFacing(), furnace.getExtendedFacing());
             if (layout == null) return new int[]{p.x, p.x, p.y, p.y, p.z, p.z};
-            var a = layout.at(-1, 0, 0);
-            var b = layout.at(1, 3, 2);
-            return new int[]{Math.min(a.x, b.x), Math.max(a.x, b.x), Math.min(a.y, b.y), Math.max(a.y, b.y),
-                    Math.min(a.z, b.z), Math.max(a.z, b.z)};
+            return layout.bounds();
         }
         var front = gt.getFrontFacing();
         int bx = front != null && front.offsetY == 0 ? -front.offsetX : 0;
@@ -811,18 +811,12 @@ public final class GtMachineInspector {
             var map = multi.getRecipeMap();
             if (map == null) return null;
             var bounds = controllerBounds(p, gt, multi, map);
-            var choices = new java.util.LinkedHashMap<BlockPos3, MultiblockBinding.Port>();
             var rules = StorageAccessConfig.get();
-            for (Object obj : world.loadedTileEntityList) {
-                if (!(obj instanceof TileEntity te) || !(te instanceof IGregTechTileEntity) || te.isInvalid()
-                        || !MultiblockEnvelopePolicy.isWithinEnvelope(bounds, te.xCoord, te.yCoord, te.zCoord)) continue;
-                BlockPos3 pos = new BlockPos3(te.xCoord, te.yCoord, te.zCoord);
+            return Controller.scan(multi.getLocalName(), gt.getMetaTileID(), bounds, pos -> {
                 var port = controllerPort(world, p, gt, multi, pos);
-                if (port == null || !rules.isMachinePartPermitted(pos, p)) continue;
-                if (!validSteamPort(world, p, multi, pos)) continue;
-                choices.put(pos, port);
-            }
-            return new Controller(multi.getLocalName(), gt.getMetaTileID(), choices);
+                return port != null && rules.isMachinePartPermitted(pos, p) && validSteamPort(world, p, multi, pos)
+                        ? port : null;
+            });
         } catch (RuntimeException | LinkageError ignored) {
             return null;
         }

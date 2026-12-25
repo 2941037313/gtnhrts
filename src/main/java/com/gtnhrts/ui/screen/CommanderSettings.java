@@ -15,6 +15,7 @@ import com.gtnhrts.ui.glass.RtsIcons.Icon;
 import com.gtnhrts.ui.island.MuoniumIslandBridge;
 import com.gtnhrts.ui.island.RtsDynamicIsland;
 import com.gtnhrts.ui.theme.RtsTheme;
+import com.gtnhrts.world.StorageAccessConfig;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -63,7 +64,7 @@ final class CommanderSettings {
         }
     }
 
-    void build(CommanderWidgets k, Consumer<String> toast, Runnable close) {
+    void build(CommanderWidgets k, Consumer<String> toast, Runnable close, Runnable workArea) {
         if (picker != null) {
             picker.build(k, toast, orderPicker ? close : this::closePicker);
             return;
@@ -100,6 +101,14 @@ final class CommanderSettings {
                 if (RtsConfig.showHud) hud(k, w, h, rows, toast);
             }
             case 2 -> {
+                if (workArea != null) rows.add(k.action(w, h, (width, height, over) -> {
+                    if (over) rect(0, 2, width, height - 4, 4, k.colors.hover);
+                    var range = StorageAccessConfig.get().workRange();
+                    text(zhEn("工作范围", "Work area"), 5, 0, 92, height, 13, k.colors.ink);
+                    right(range.dimensions() + zhEn(" 区块 · ", " chunks · ") + range.blockDimensions()
+                            + zhEn(" 格  ›", " blocks  ›"), 98, 0, width - 108, height, 13, k.colors.accent);
+                    if (over) k.tooltip(zhEn("调整扫描范围和基地边界", "Change scan range and base boundaries"));
+                }, mouse -> { if (mouse == 0) workArea.run(); }));
                 rows.add(toggle(k,w,h,zhEn("寻路时疾跑", "Sprint while moving"),
                         () -> RtsConfig.allowSprint, cfg::setAllowSprint));
                 rows.add(toggle(k,w,h,zhEn("自动起飞", "Take off automatically"),

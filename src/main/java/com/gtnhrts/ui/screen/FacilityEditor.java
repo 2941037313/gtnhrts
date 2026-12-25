@@ -125,38 +125,44 @@ final class FacilityEditor {
     }
 
     void selectMachine() {
-        pick.accept(UnifiedBindDraft.select(UnifiedBindDraft.Context.MACHINES, UnifiedBindDraft.Mode.SELECT,
-                zhEn("选一台原版熔炉、GT 单方块或多方块控制器", "Pick one vanilla furnace, GT machine or controller"), points -> {
-            if (points.size() != 1) return UiActionResult.fail(zhEn("请只选一台机器", "Choose one machine"));
-            var pos = points.get(0);
-            var world = Minecraft.getMinecraft().theWorld;
-            var feet = RtsUiApi.world().getPlayerFeet();
-            var st = registry.reinspectMachine(world, pos, feet);
-            if (st == null) {
-                if (world == null || !world.blockExists(pos.x, pos.y, pos.z))
-                    return UiActionResult.fail(zhEn("区块未加载，请靠近机器重试", "Chunk unloaded. Move closer and retry"));
-                var tile = world.getTileEntity(pos.x, pos.y, pos.z);
-                if (GtMachineInspector.isPendingMachine(tile)
-                        || (tile == null || tile.isInvalid()) && GtMachineInspector.isMachineBlock(world, pos))
-                    return UiActionResult.fail(zhEn("GT 机型还没同步，请稍后重新点选", "GT machine data pending. Try again shortly"));
-                if (GtMachineInspector.portAt(world, pos) != null)
-                    return UiActionResult.fail(zhEn("选中的是仓室，请点多方块控制器", "This is a port. Select its controller"));
-                if (!rules.inMachineRange(pos, feet))
-                    return UiActionResult.fail(zhEn("超出工作范围，请靠近机器", "Move within the work area"));
-                if (GtMachineInspector.isProcessController(tile)) {
-                    if (Boolean.FALSE.equals(GtMachineInspector.confirmedStructure(world, pos, System.nanoTime() - 5_000_000_000L)))
-                        return UiActionResult.fail(zhEn("控制器报告结构未成型", "Controller reports incomplete structure"));
-                    return UiActionResult.fail(zhEn("未读到配方或可用进出仓。检查仓室，不支持直连时请用「其他设备」",
-                            "Check the recipe map and ports. For unsupported controllers use Other machines"));
-                }
-                return UiActionResult.fail(zhEn("暂不支持直接操作这台设备。请选「其他设备」，指定进出料箱和每批配方",
-                        "Direct control unavailable. Use Other machines, select input/output ports and set a batch recipe"));
+        pick.accept(UnifiedBindDraft.machinePicker(this::editPickedMachine));
+    }
+
+    private UiActionResult editPickedMachine(BlockPos3 pos) {
+        var world = Minecraft.getMinecraft().theWorld;
+        var feet = RtsUiApi.world().getPlayerFeet();
+        var st = registry.reinspectMachine(world, pos, feet);
+        if (st == null) {
+            if (world == null || !world.blockExists(pos.x, pos.y, pos.z))
+                return UiActionResult.fail(zhEn("区块未加载，请靠近机器重试", "Chunk unloaded. Move closer and retry"));
+            var tile = world.getTileEntity(pos.x, pos.y, pos.z);
+            if (GtMachineInspector.isPendingMachine(tile)
+                    || (tile == null || tile.isInvalid()) && GtMachineInspector.isMachineBlock(world, pos))
+                return UiActionResult.fail(zhEn("GT 机型还没同步，请稍后重新点选", "GT machine data pending. Try again shortly"));
+            if (GtMachineInspector.portAt(world, pos) != null)
+                return UiActionResult.fail(zhEn("选中的是仓室，请点多方块控制器", "This is a port. Select its controller"));
+            if (!rules.inMachineRange(pos, feet))
+                return UiActionResult.fail(zhEn("超出工作范围，请靠近机器", "Move within the work area"));
+            if (GtMachineInspector.isProcessController(tile)) {
+                if (Boolean.FALSE.equals(GtMachineInspector.confirmedStructure(world, pos, System.nanoTime() - 5_000_000_000L)))
+                    return UiActionResult.fail(zhEn("控制器报告结构未成型", "Controller reports incomplete structure"));
+                return UiActionResult.fail(zhEn("未读到配方或可用进出仓。检查仓室，不支持直连时请用「其他设备」",
+                        "Check the recipe map and ports. For unsupported controllers use Other machines"));
             }
+            return UiActionResult.fail(zhEn("暂不支持直接操作这台设备。请选「其他设备」，指定进出料箱和每批配方",
+                    "Direct control unavailable. Use Other machines, select input/output ports and set a batch recipe"));
+        }
+        var existing = store.machineLineForEditing(pos);
+        if (existing != null) {
+            if (store.pending(existing.id))
+                return UiActionResult.fail(zhEn("这条产线有待生效的修改，请等当前任务结束", "Line changes are pending until the order finishes"));
+            open(existing);
+        } else {
             String reason = StationDiagnostics.restriction(st, rules, feet);
             if (!reason.isEmpty()) return UiActionResult.fail(reason);
-            openMachine(st, store.machineLine(pos));
-            return UiActionResult.ok("");
-        }));
+            openMachine(st, null);
+        }
+        return UiActionResult.ok("");
     }
 
     void startCustom() {

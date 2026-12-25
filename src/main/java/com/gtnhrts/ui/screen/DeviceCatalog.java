@@ -13,6 +13,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.regex.Pattern;
 
@@ -119,6 +120,27 @@ final class DeviceCatalog {
         Device first() { return members.get(0); }
         int count() { return members.size(); }
         boolean single() { return count() == 1; }
+        boolean machineGroup() { return count() > 1 && !first().storage() && !first().removed(); }
+
+        /** 只统计当前机型、等级和筛选结果。共用一个实体仓室的多台主机只计一次。 */
+        List<BlockPos3> ports(Function<WorldStation, List<BlockPos3>> portList) {
+            return members.stream().flatMap(d -> portList.apply(d.station()).stream()).distinct().toList();
+        }
+
+        String status() {
+            int ready = 0, running = 0, faults = 0, limited = 0, unknown = 0;
+            for (var d : members) switch (d.state()) {
+                case READY -> ready++;
+                case RUNNING -> running++;
+                case FAULT -> faults++;
+                case RESTRICTED -> limited++;
+                case UNKNOWN -> unknown++;
+            }
+            return zhEn("可用 ", "Ready ") + ready + zhEn(" · 运行 ", " · Running ") + running
+                    + zhEn(" · 异常 ", " · Faults ") + faults
+                    + (limited > 0 ? zhEn(" · 受限 ", " · Restricted ") + limited : "")
+                    + (unknown > 0 ? zhEn(" · 未知 ", " · Unknown ") + unknown : "");
+        }
         Device member(BlockPos3 pos) {
             int i = position(pos);
             return i >= 0 ? members.get(i) : null;
@@ -138,13 +160,18 @@ final class DeviceCatalog {
     }
 
     record Result(List<Group> tiles, Group opened, int count, int removedCount) {
-        // The detail can show a controller while the grid still shows model groups.
         Group containing(BlockPos3 pos) {
             if (pos != null) {
                 if (opened != null) return opened.member(pos) == null ? null : opened;
                 for (var group : tiles) if (group.member(pos) != null) return group;
             }
             return null;
+        }
+
+        Group overview(BlockPos3 pos) {
+            if (opened != null) return null;
+            var group = containing(pos);
+            return group != null && group.machineGroup() ? group : null;
         }
 
         Device find(BlockPos3 pos) {

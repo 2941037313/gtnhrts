@@ -722,7 +722,11 @@ public final class LiquidOverlays {
         var bounds = settings.modalBounds(vw, vh);
         LiquidGlassRenderer.drawRoundedRect(0, 0, vw, vh, 0, RtsTheme.withAlpha(0xFF0A0E14, 0.38f));
         beginModal(ui, bounds);
-        modalWindow.render(owner, ui, bounds, settings.view(), mx, my, 0, k -> settings.build(k, toast, () -> close(ui)));
+        modalWindow.render(owner, ui, bounds, settings.view(), mx, my, 0, k -> settings.build(k, toast, () -> close(ui),
+                owner instanceof LiquidCommanderScreen screen ? () -> {
+                    close(ui);
+                    screen.openRangeSettings();
+                } : null));
         if (first) UiPerfTracker.recordFirstOpen("SettingsModal", lastOpenInitNanos, System.nanoTime() - start);
     }
 

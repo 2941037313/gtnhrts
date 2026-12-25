@@ -6,11 +6,35 @@ import net.minecraftforge.common.util.ForgeDirection;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
+import java.util.Map;
 
 import static com.gtnhrts.world.MultiblockBinding.Kind.*;
 import static org.junit.jupiter.api.Assertions.*;
 
 class GtBlastFurnaceTest {
+    @Test void fourUpsideDownControllersReadSharedPortsByPositionAcrossAChunkBoundary() {
+        var center = new BlockPos3(14, 68, 73);
+        var ports = Map.of(
+                center, new MultiblockBinding.Port(ITEM_IN, 1),
+                center.offset(-2, 0, 0), new MultiblockBinding.Port(ITEM_OUT, 2),
+                center.offset(2, 0, 0), new MultiblockBinding.Port(ITEM_OUT, 2),
+                center.offset(-1, 0, 0), new MultiblockBinding.Port(FLUID_IN, 3),
+                center.offset(1, 0, 0), new MultiblockBinding.Port(FLUID_IN, 3),
+                center.down(3), new MultiblockBinding.Port(FLUID_OUT, 4));
+        for (int side : List.of(-1, 1)) for (int row : List.of(-2, 2)) {
+            var ctrl = center.offset(side, 0, row);
+            var facing = row < 0 ? ExtendedFacing.NORTH_UPSIDE_DOWN_NONE : ExtendedFacing.SOUTH_UPSIDE_DOWN_NONE;
+            var front = facing.getDirection();
+            var layout = GtBlastFurnace.layout(ctrl, front, facing);
+            var found = GtMachineInspector.Controller.scan("EBF", 1000, layout.bounds(), pos -> {
+                var port = ports.get(pos);
+                return port != null && GtBlastFurnace.validPort(ctrl, front, facing, pos, port.kind()) ? port : null;
+            });
+            assertEquals(java.util.Set.of(center, center.down(3), center.offset(side, 0, 0), center.offset(side * 2, 0, 0)),
+                    found.ports().keySet(), ctrl.toString());
+        }
+    }
+
     @Test void readsGregTechLevelInsteadOfAssumingIncreasingMetadata() {
         var cupronickel = GtBlastFurnace.coil(meta -> HeatingCoilLevel.LV, 0);
         assertEquals(0, cupronickel.tier());

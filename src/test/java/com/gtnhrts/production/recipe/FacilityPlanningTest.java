@@ -212,6 +212,32 @@ class FacilityPlanningTest {
         assertEquals(site.setup,after.get(site.id).setup);
     }
 
+    @Test void pickingAPausedPeerFindsTheExistingEditorWithoutEnablingOrDuplicatingIt() {
+        var store = ProductionLineStore.get();
+        store.clearAllInMemory();
+        try {
+            var draft = new FacilityDraft("furnaces", "group", a, null);
+            draft.peers.add(b);
+            draft.addPort(c, true, false, "materials");
+            var paused = draft.build().withEnabled(false);
+            store.putLine(paused);
+            assertNull(store.machineLine(b));
+            assertSame(paused, store.machineLineForEditing(b));
+            assertSame(paused, store.machineLineForEditing(a));
+            assertNull(store.machineLineForEditing(c));
+            var opened = new FacilityDraft("new", "", b, store.machineLineForEditing(b));
+            assertEquals(a, opened.machine);
+            assertEquals(paused.id, opened.id);
+            assertEquals(paused.inputPorts, opened.inputs);
+            assertEquals(1, store.size());
+            assertNull(store.machineLine(a));
+            var next = paused.withEnabled(true);
+            store.defer(next);
+            assertTrue(store.pending(store.machineLineForEditing(b).id));
+            assertNull(store.machineLine(b));
+        } finally { store.clearAllInMemory(); }
+    }
+
     @Test void pendingRebindLeavesOriginalOwnerLiveAndCannotCrossWorld() {
         var store=ProductionLineStore.get();
         store.clearAllInMemory();

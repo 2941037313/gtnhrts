@@ -52,6 +52,13 @@ public final class BlastFurnaceScan {
 
     interface Layout {
         BlockPos3 at(int side, int up, int depth);
+
+        default int[] bounds() {
+            var a = at(-1, 0, 0);
+            var b = at(1, 3, 2);
+            return new int[]{Math.min(a.x, b.x), Math.max(a.x, b.x), Math.min(a.y, b.y), Math.max(a.y, b.y),
+                    Math.min(a.z, b.z), Math.max(a.z, b.z)};
+        }
     }
 
     enum Type { UNLOADED, UNSYNCED, INVALID, AIR, CASING, COIL, ENERGY, MAINTENANCE, MUFFLER, PORT, REMOTE_OUTPUT, REMOTE_BASE }

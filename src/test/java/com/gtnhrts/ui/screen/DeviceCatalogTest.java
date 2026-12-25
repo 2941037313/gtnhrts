@@ -21,6 +21,18 @@ import static org.junit.jupiter.api.Assertions.*;
 class DeviceCatalogTest {
     private static final BlockPos3 BASE = new BlockPos3(-12, 68, 86);
 
+    @Test void escapePassesThroughToCloseTheWindowEvenWhenADeviceDrawerIsOpen() {
+        var page = new WorkAreaPage(new LiquidWidgets(), message -> fail(message), () -> fail(), draft -> fail());
+        page.registerInputs();
+        page.locate(WorldStation.storage(BASE, "抽屉"));
+        assertFalse(page.back());
+        page.locate(WorldStation.gtMachine(BASE.up(), "gt.recipe.mixer", "搅拌机", 2, 998, -1));
+        assertFalse(page.back());
+        page.openRangeSettings();
+        assertTrue(page.back());
+        assertFalse(page.back());
+    }
+
     private static Device machine(WorldStation station, State state) {
         return new Device(station, Category.machine(station), Access.ALLOWED, false, false,
                 null, null, state, "");
@@ -82,6 +94,44 @@ class DeviceCatalogTest {
         assertEquals(26, layout.pitch());
         assertEquals(32, DeviceBrowser.gridArea(left.left(480), true).y() - left.y());
         assertEquals(62, DeviceBrowser.gridArea(left.left(479), true).y() - left.y());
+    }
+
+    @Test void modelOverviewCountsSharedPortsOnceBeforeDrillingDownToInvertedFurnaces() {
+        var hub = new BlockPos3(14, 68, 73);
+        var devices = new ArrayList<Device>();
+        for (int x : List.of(-1, 1)) for (int z : List.of(-2, 2)) {
+            var furnace = WorldStation.gtMultiblock(hub.offset(x, 0, z), "gt.recipe.blastfurnace",
+                    "工业高炉", 3, 1000, 2801, false, List.of(), List.of(hub), List.of(hub.offset(2 * x, 0, 0)),
+                    List.of(hub.offset(x, 0, 0)), List.of(hub.down(3)));
+            devices.add(machine(furnace, x < 0 ? State.READY : State.FAULT));
+        }
+        var b = new DeviceBrowser(false, false);
+        b.prepare(devices, "");
+        var pos = devices.get(0).station().pos;
+        var group = b.result().overview(pos);
+        assertEquals(4, group.count());
+        assertEquals(List.of(hub), group.ports(s -> s.inputBuses));
+        assertEquals(2, group.ports(s -> s.outputBuses).size());
+        assertEquals(2, group.ports(s -> s.inputHatches).size());
+        assertEquals(List.of(hub.down(3)), group.ports(s -> s.outputHatches));
+        assertFalse(b.doubleClick(group, 100));
+        assertFalse(b.doubleClick(group, 650));
+        assertTrue(b.doubleClick(group, 740));
+        b.open(group);
+        b.prepare(devices, "");
+        assertNull(b.result().overview(pos));
+        assertEquals(4, b.result().tiles().size());
+        assertEquals(1, b.result().find(pos).station().outputBuses.size());
+        assertEquals(1, b.result().find(pos).station().inputHatches.size());
+        assertTrue(b.back());
+        b.prepare(devices, "");
+        assertEquals(4, b.result().overview(pos).count());
+        b.filter(b.filter().toggleIssues());
+        b.prepare(devices, "");
+        var filtered = b.result().overview(devices.get(3).station().pos);
+        assertEquals(2, filtered.count());
+        assertEquals(1, filtered.ports(s -> s.outputBuses).size());
+        assertNull(b.result().overview(pos));
     }
 
     @Test void furnaceGroupKeepsTheFaultFirstAndStepsByPositionInsideTheFilteredGroup() {

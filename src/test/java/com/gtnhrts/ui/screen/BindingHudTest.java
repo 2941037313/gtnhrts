@@ -14,6 +14,32 @@ import java.util.List;
 import static org.junit.jupiter.api.Assertions.*;
 
 class BindingHudTest {
+    @Test void machinePickerOpensExactlyTheClickedMachineWithoutSavingOrKeepingInvalidTargets() {
+        var machine = new BlockPos3(15, 68, 71);
+        var opened = new java.util.ArrayList<BlockPos3>();
+        var draft = UnifiedBindDraft.machinePicker(pos -> {
+            if (!pos.equals(machine)) return UiActionResult.fail("wrong target");
+            opened.add(pos);
+            return UiActionResult.ok("");
+        });
+        assertTrue(draft.openOnPick());
+        assertTrue(draft.showMachineOverlay());
+        assertEquals(List.of(Mode.SELECT), draft.availableModes());
+        assertEquals(3, BindingHud.machinePickHints().size());
+        assertTrue(BindingHud.machinePickHints().stream().noneMatch(h -> h.key().equals("Enter")));
+        assertFalse(draft.pick(null, null).ok);
+        assertFalse(draft.pick(null, machine.up()).ok);
+        assertTrue(opened.isEmpty());
+        assertTrue(draft.pick(null, machine).ok);
+        assertTrue(draft.selectedMachines().isEmpty());
+        assertFalse(draft.commit(null).ok);
+        assertEquals(List.of(machine), opened);
+        var batch = UnifiedBindDraft.select(Context.MACHINES, Mode.SELECT, "", list -> UiActionResult.ok(""));
+        assertFalse(batch.openOnPick());
+        assertTrue(batch.pick(null, machine).ok);
+        assertEquals(List.of(machine), batch.selectedMachines());
+    }
+
     @Test
     void warningsLeaveSelectionStationaryAndClearOfHotbarAndCrosshair() {
         for (int[] frame : new int[][]{{1280, 720, 540}, {1280, 720, 360}, {984, 553, 360},

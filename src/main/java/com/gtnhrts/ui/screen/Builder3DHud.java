@@ -2427,13 +2427,14 @@ public final class Builder3DHud {
                 int left = centerMidX - width / 2;
                 drawCapsuleBg(left, y, width, h, pal);
                 BindingHud.badge(pal, BindingHud.icon(current), current.mode().rgb, left + 8, y + h / 2);
-                int textWidth = width - 146;
+                int actions = current.openOnPick() ? 76 : 108;
+                int textWidth = width - actions - 38;
                 fBold.draw(fBold.trimLabel(BindingHud.title(current), textWidth), left + 35, y + 10 - fBold.height() / 2, pal.ink);
                 fReg.draw(fReg.trim(BindingHud.summary(current), textWidth), left + 35, y + 25 - fReg.height() / 2, pal.trmAccentText());
-                LiquidGlassRenderer.drawRoundedRect(left + width - 108, y + 6, 1, h - 12, 0, pal.border);
-                ui.icon(left + width - 102, y+5, 26, RtsIcons.Icon.ROTATE, "text",
+                LiquidGlassRenderer.drawRoundedRect(left + width - actions, y + 6, 1, h - 12, 0, pal.border);
+                ui.icon(left + width - actions + 6, y+5, 26, RtsIcons.Icon.ROTATE, "text",
                         RtsI18n.zhEn("返回普通视角 · Tab", "Normal view · Tab"), mx, my, () -> WorldBinding.get().viewKey(Keyboard.KEY_TAB));
-                ui.icon(left + width - 70, y+5, 26, RtsIcons.Icon.CHECK, "primary",
+                if (!current.openOnPick()) ui.icon(left + width - 70, y+5, 26, RtsIcons.Icon.CHECK, "primary",
                         current.selecting() ? RtsI18n.zhEn("确认选择 · Enter", "Confirm · Enter")
                                 : RtsI18n.zhEn("保存 · Enter", "Save · Enter"), mx, my, () -> finishSelection(true));
                 ui.icon(left + width - 38, y+5, 26, RtsIcons.Icon.CLOSE, "text",

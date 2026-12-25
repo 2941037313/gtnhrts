@@ -165,7 +165,7 @@ class CommanderWidgetTest {
             RtsConfig.uiLayoutLocked = true;
             var bounds = CommanderSettings.bounds(520, 370);
             var panel = CommanderWindow.mount(new GuiScreen(), new LiquidWidgets(), bounds, 520, 370, "gtnhrts.dark",
-                    k -> new CommanderSettings().build(k, ignored -> {}, () -> {}));
+                    k -> new CommanderSettings().build(k, ignored -> {}, () -> {}, () -> {}));
             try {
                 assertTrue(all(panel.getMainPanel()).noneMatch(SliderWidget.class::isInstance));
                 assertEquals(3, all(panel.getMainPanel()).filter(ToggleButton.class::isInstance).count());
@@ -179,7 +179,7 @@ class CommanderWidgetTest {
         var state = new CommanderSettings();
         var b = CommanderSettings.bounds(400, 211);
         var screen = CommanderWindow.mount(new GuiScreen(), new LiquidWidgets(), b, 400, 211, "gtnhrts.light",
-                k -> state.build(k, ignored -> {}, () -> {}));
+                k -> state.build(k, ignored -> {}, () -> {}, () -> {}));
         try {
             var controls = all(screen.getMainPanel()).toList();
             assertEquals(3, controls.stream().filter(ToggleButton.class::isInstance).count());
@@ -210,7 +210,7 @@ class CommanderWidgetTest {
             var state = new CommanderSettings();
             state.openPicker(new ToolMaterialPicker(role, true, calls::add, options));
             var screen = CommanderWindow.mount(new GuiScreen(), new LiquidWidgets(), bounds, 396, 214, theme,
-                    k -> state.build(k, message -> fail(message), state::closePicker));
+                    k -> state.build(k, message -> fail(message), state::closePicker, null));
             try (var loader = Mockito.mockStatic(Loader.class);
                  var player = Mockito.mockStatic(MCHelper.class);
                  var clock = Mockito.mockStatic(Minecraft.class);

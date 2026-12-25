@@ -21,6 +21,7 @@ import java.util.Deque;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Function;
 
 import static com.gtnhrts.client.RtsI18n.zhEn;
 
@@ -53,7 +54,6 @@ public final class UnifiedBindDraft {
         public String label() { return zhEn(zh, en); }
     }
 
-    public record MbController(BlockPos3 pos, int controllerId, String name, int[] envelope) {}
     public record BlockEndpoint(BlockPos3 pos, BlockPos3 partner) {
         boolean overlaps(BlockPos3 other, BlockPos3 otherPartner) {
             return pos.equals(other) || (partner != null && partner.equals(other))
@@ -70,6 +70,7 @@ public final class UnifiedBindDraft {
     private final Context context;
     private final boolean machineOverlay;
     private final Selection selection;
+    private boolean openOnPick;
     private final List<Mode> modes;
     private Mode mode;
     private final Deque<UndoEntry> history = new ArrayDeque<>();
@@ -86,7 +87,7 @@ public final class UnifiedBindDraft {
     public final AreaBoxSelection area = new AreaBoxSelection();
 
     // MULTIBLOCK
-    private final Map<BlockPos3, MbController> mbControllers = new LinkedHashMap<>();
+    private final Map<BlockPos3, GtMachineInspector.Controller> mbControllers = new LinkedHashMap<>();
     private final Map<BlockPos3, MultiblockBinding.Port> mbPorts = new LinkedHashMap<>();
     private final Map<BlockPos3, Map<BlockPos3, MultiblockBinding.Port>> mbAssignments = new LinkedHashMap<>();
 
@@ -126,6 +127,16 @@ public final class UnifiedBindDraft {
 
     public boolean selecting() { return selection != null; }
 
+    /** 点选主机只打开编辑器，不提交产线。批量操作、仓室修正仍需显式确认。 */
+    public static UnifiedBindDraft machinePicker(Function<BlockPos3, UiActionResult> open) {
+        var draft = select(Context.MACHINES, Mode.SELECT, zhEn("点选绑定", "Pick machine"),
+                points -> open.apply(points.get(0)));
+        draft.openOnPick = true;
+        return draft;
+    }
+
+    public boolean openOnPick() { return openOnPick; }
+
     public static UnifiedBindDraft externalIoForMachine(BlockPos3 machinePos, String name) {
         UnifiedBindDraft draft = new UnifiedBindDraft(Context.MACHINES, Mode.IO_INPUT, name, null);
         if (machinePos != null) {
@@ -161,10 +172,8 @@ public final class UnifiedBindDraft {
             if (r.ok) {
                 MultiblockBinding existing = StorageAccessConfig.get().binding(controllerPos);
                 if (existing != null) {
-                    existing.ports().forEach((p, port) -> {
-                        draft.mbPorts.put(p, port);
-                        draft.mbAssignments.computeIfAbsent(controllerPos, k -> new LinkedHashMap<>()).put(p, port);
-                    });
+                    draft.mbPorts.putAll(existing.ports());
+                    draft.rebuildMbAssignments();
                 }
                 draft.mode = Mode.MB_PORTS;
             }
@@ -179,7 +188,7 @@ public final class UnifiedBindDraft {
     public List<BlockEndpoint> ioInputs() { return Collections.unmodifiableList(ioInputs); }
     public List<BlockEndpoint> ioOutputs() { return Collections.unmodifiableList(ioOutputs); }
     public List<BlockPos3> storages() { return Collections.unmodifiableList(storages); }
-    public Map<BlockPos3, MbController> mbControllers() { return Collections.unmodifiableMap(mbControllers); }
+    public Map<BlockPos3, GtMachineInspector.Controller> mbControllers() { return Collections.unmodifiableMap(mbControllers); }
     public Map<BlockPos3, MultiblockBinding.Port> mbPorts() { return Collections.unmodifiableMap(mbPorts); }
 
     public boolean mbControllerReady(BlockPos3 ctrl) {
@@ -205,6 +214,7 @@ public final class UnifiedBindDraft {
     public UiActionResult pick(World world, BlockPos3 pos) {
         if (pos == null) return UiActionResult.fail(zhEn("请对准一个方块", "Aim at a block"));
         if (selecting()) {
+            if (openOnPick) return confirmSelection(List.of(pos));
             if (context == Context.AREAS) return pickInAreaContext(pos);
             var list = context == Context.STORAGE ? storages : machines;
             if (list.remove(pos)) {
@@ -286,7 +296,7 @@ public final class UnifiedBindDraft {
     public UiActionResult pickMultiblockController(World world, BlockPos3 pos) {
         if (mbControllers.containsKey(pos)) {
             mbControllers.remove(pos);
-            mbAssignments.remove(pos);
+            history.removeIf(entry -> entry.kind() == ActionKind.MB_CTRL && entry.pos().equals(pos));
             rebuildMbAssignments();
             return UiActionResult.ok(zhEn("已移除控制器 ", "Removed controller ") + pos);
         }
@@ -294,15 +304,12 @@ public final class UnifiedBindDraft {
         if (info == null) {
             return UiActionResult.fail(zhEn("请对准已加载的 GT 多方块控制器", "Aim at a loaded GT multiblock controller"));
         }
-        int[] env = GtMachineInspector.controllerEnvelope(world, pos);
-        return addMultiblockController(new MbController(pos, info.id(), info.name(), env));
+        return addMultiblockController(pos, info);
     }
 
-    /** 无头单元测试入口：直接注册多方块控制器。 */
-    public UiActionResult addMultiblockController(MbController ctrl) {
-        mbControllers.put(ctrl.pos(), ctrl);
-        mbAssignments.computeIfAbsent(ctrl.pos(), k -> new LinkedHashMap<>());
-        history.push(new UndoEntry(ActionKind.MB_CTRL, ctrl.pos()));
+    UiActionResult addMultiblockController(BlockPos3 pos, GtMachineInspector.Controller info) {
+        mbControllers.put(pos, info);
+        history.push(new UndoEntry(ActionKind.MB_CTRL, pos));
         rebuildMbAssignments();
         return UiActionResult.ok(prompt());
     }
@@ -313,6 +320,7 @@ public final class UnifiedBindDraft {
         }
         if (mbPorts.containsKey(pos)) {
             mbPorts.remove(pos);
+            history.removeIf(entry -> entry.kind() == ActionKind.MB_PORT && entry.pos().equals(pos));
             rebuildMbAssignments();
             return UiActionResult.ok(zhEn("已移除仓室 ", "Removed port ") + pos);
         }
@@ -321,20 +329,20 @@ public final class UnifiedBindDraft {
             return UiActionResult.fail(zhEn("请对准 GT 物品总线或流体仓（支持固体、液体、气体）",
                     "Aim at a GT item bus or fluid hatch"));
         }
-        if (matchingControllersForPort(pos).stream().anyMatch(c -> !StorageAccessConfig.get().isMachinePartPermitted(pos,c))) {
-            return UiActionResult.fail(zhEn("仓室已停用、受保护或超出基地范围", "Port is blocked or outside work area"));
+        var rules = StorageAccessConfig.get();
+        if (mbControllers.entrySet().stream().anyMatch(c -> port.equals(c.getValue().ports().get(pos))
+                && !rules.isMachinePartPermitted(pos, c.getKey()))) {
+            return UiActionResult.fail(zhEn("仓室已停用、受保护或超出基地范围 · ", "Port blocked or outside work area · ") + pos);
         }
         return addMultiblockPort(pos, port);
     }
 
-    /** 无头单元测试入口：直接注册仓室并按包络自动分配给命中的多联控制器。 */
-    public UiActionResult addMultiblockPort(BlockPos3 pos, MultiblockBinding.Port port) {
+    UiActionResult addMultiblockPort(BlockPos3 pos, MultiblockBinding.Port port) {
         if (mbControllers.isEmpty()) {
             return UiActionResult.fail(zhEn("请先选控制器", "Select controllers first"));
         }
-        List<BlockPos3> owners = matchingControllersForPort(pos);
-        if (owners.isEmpty()) {
-            return UiActionResult.fail(zhEn("该仓室不在任何已选控制器的结构范围内", "Port is outside selected controllers' structure"));
+        if (mbControllers.values().stream().noneMatch(c -> port.equals(c.ports().get(pos)))) {
+            return UiActionResult.fail(zhEn("仓室受限或不属于已选控制器 · ", "Port blocked or outside selected controllers · ") + pos);
         }
         mbPorts.put(pos, port);
         history.push(new UndoEntry(ActionKind.MB_PORT, pos));
@@ -342,30 +350,20 @@ public final class UnifiedBindDraft {
         return UiActionResult.ok(prompt());
     }
 
-    private List<BlockPos3> matchingControllersForPort(BlockPos3 pos) {
-        List<BlockPos3> matched = new ArrayList<>();
-        for (MbController ctrl : mbControllers.values()) {
-            int[] env = ctrl.envelope();
-            if (env != null && GtMachineInspector.MultiblockEnvelopePolicy.isWithinEnvelope(env, pos.x, pos.y, pos.z)) {
-                matched.add(ctrl.pos());
-            }
-        }
-        if (matched.isEmpty() && mbControllers.size() == 1) {
-            // 单台非标大型多方块允许兜底归属到唯一选中的控制器。
-            MbController only = mbControllers.values().iterator().next();
-            if (only.envelope() == null) matched.add(only.pos());
-        }
-        return matched;
-    }
-
+    /** 只把仓室分给结构、类型和权限均匹配的主机。移除最后一位使用者时一并取消该仓室。 */
     private void rebuildMbAssignments() {
         mbAssignments.clear();
         for (BlockPos3 c : mbControllers.keySet()) mbAssignments.put(c, new LinkedHashMap<>());
-        for (Map.Entry<BlockPos3, MultiblockBinding.Port> pe : mbPorts.entrySet()) {
-            for (BlockPos3 owner : matchingControllersForPort(pe.getKey())) {
-                mbAssignments.get(owner).put(pe.getKey(), pe.getValue());
+        mbPorts.entrySet().removeIf(entry -> {
+            boolean used = false;
+            for (var controller : mbControllers.entrySet()) {
+                if (!entry.getValue().equals(controller.getValue().ports().get(entry.getKey()))) continue;
+                mbAssignments.get(controller.getKey()).put(entry.getKey(), entry.getValue());
+                used = true;
             }
-        }
+            return !used;
+        });
+        history.removeIf(entry -> entry.kind() == ActionKind.MB_PORT && !mbPorts.containsKey(entry.pos()));
     }
 
     public Map<BlockPos3, MultiblockBinding.Port> assignedPortsFor(BlockPos3 controller) {
@@ -401,22 +399,33 @@ public final class UnifiedBindDraft {
         }
     }
 
-    public UiActionResult commit(World world) {
+    private UiActionResult confirmSelection(List<BlockPos3> positions) {
+        if (!sameWorld()) return worldChanged();
+        return selection.accept(positions);
+    }
+
+    private boolean sameWorld() {
         StorageAccessConfig rules = StorageAccessConfig.get();
         rules.ensureLoadedCurrent();
-        if (startWorldId != null && !startWorldId.isEmpty() && !startWorldId.equals(rules.worldId())) {
-            return UiActionResult.fail("WORLD_CHANGED", zhEn("世界或维度已变化，请取消后重选", "World changed. Cancel and retry."));
-        }
+        return startWorldId == null || startWorldId.isEmpty() || startWorldId.equals(rules.worldId());
+    }
+
+    private UiActionResult worldChanged() {
+        return UiActionResult.fail("WORLD_CHANGED", zhEn("世界或维度已变化，请取消后重选", "World changed. Cancel and retry."));
+    }
+
+    public UiActionResult commit(World world) {
         if (selecting()) {
             if (context == Context.AREAS) {
                 if (!area.isReady()) return UiActionResult.fail(zhEn("请选择两个对角点", "Select both corners"));
-                return selection.accept(List.of(area.getCornerA(), area.getCornerB()));
+                return confirmSelection(List.of(area.getCornerA(), area.getCornerB()));
             }
             var selected = context == Context.STORAGE ? storages : machines;
             if (selected.isEmpty()) return UiActionResult.fail(zhEn("请先选择设备", "Select a device"));
-            return selection.accept(List.copyOf(selected));
+            return confirmSelection(List.copyOf(selected));
         }
-        return context == Context.MULTIBLOCK ? commitMultiblocks(world, rules) : commitExternalIo(world);
+        if (!sameWorld()) return worldChanged();
+        return context == Context.MULTIBLOCK ? commitMultiblocks(world, StorageAccessConfig.get()) : commitExternalIo(world);
     }
 
     private UiActionResult commitExternalIo(World world) {
@@ -473,20 +482,31 @@ public final class UnifiedBindDraft {
                     incomplete + " controller(s) still missing input or output ports"));
         }
         var updates = new LinkedHashMap<BlockPos3, MultiblockBinding>();
-        for (MbController ctrl : mbControllers.values()) {
-            Map<BlockPos3, MultiblockBinding.Port> ports = mbAssignments.get(ctrl.pos());
-            if (world != null) {
-                var live = GtMachineInspector.portChoices(world, ctrl.pos());
-                if (live == null || live.id() != ctrl.controllerId() || !live.ports().entrySet().containsAll(ports.entrySet()))
-                    return UiActionResult.fail(zhEn("仓室、方向或主机已变化，请重新选择 · ", "Controller or port changed · ") + ctrl.pos());
+        if (world == null) return UiActionResult.notInWorld();
+        for (var ctrl : mbControllers.entrySet()) {
+            var pos = ctrl.getKey();
+            var ports = mbAssignments.get(pos);
+            var live = GtMachineInspector.portChoices(world, pos);
+            if (live == null)
+                return UiActionResult.fail(zhEn("未读到控制器 · ", "Controller unavailable · ") + pos);
+            if (live.id() != ctrl.getValue().id())
+                return UiActionResult.fail(zhEn("控制器已更换 · ", "Controller replaced · ") + pos);
+            for (var entry : ports.entrySet()) {
+                var port = entry.getKey();
+                if (entry.getValue().equals(live.ports().get(port))) continue;
+                if (!rules.isMachinePartPermitted(port, pos))
+                    return UiActionResult.fail(zhEn("仓室受限或超出范围 · ", "Port blocked or out of range · ") + port);
+                if (!entry.getValue().equals(GtMachineInspector.portAt(world, port)))
+                    return UiActionResult.fail(zhEn("仓室未加载、已拆除或已更换 · ", "Port unavailable or replaced · ") + port);
+                return UiActionResult.fail(zhEn("仓室 ", "Port ") + port + zhEn(" 不属于控制器 ", " does not belong to ") + pos);
             }
-            updates.put(ctrl.pos(), new MultiblockBinding(ctrl.controllerId(), ports));
+            updates.put(pos, new MultiblockBinding(live.id(), ports));
         }
-        if (world != null && com.gtnhrts.production.execution.TaskManager.get().hasWorkspaceOperations())
+        if (com.gtnhrts.production.execution.TaskManager.get().hasWorkspaceOperations())
             return UiActionResult.fail(zhEn("设备仍在使用，请从产线编辑页暂存修正", "Devices busy. Stage changes in the line editor."));
         if (!rules.setBindings(updates))
             return UiActionResult.fail(zhEn("仓室受保护或绑定冲突，未修改任何控制器", "Blocked or conflicting ports. No changes saved."));
-        for (var pos : updates.keySet()) if (world != null)
+        for (var pos : updates.keySet())
             StationRegistry.get().refreshController(world, pos, RtsUiApi.world().getPlayerFeet());
         int saved = updates.size();
         return UiActionResult.ok(zhEn("已绑定多方块 ×", "Bound multiblocks ×") + saved
@@ -495,6 +515,7 @@ public final class UnifiedBindDraft {
     }
 
     public String prompt() {
+        if (openOnPick) return zhEn("左键点选机器，直接打开产线设置", "Click a machine to open its line settings");
         if (context == Context.AREAS) {
             if (area.isIdle()) return zhEn("选择起点 A", "Pick the first corner A");
             if (!area.isReady()) return zhEn("选择对角点 B", "Pick the opposite corner B");
@@ -516,6 +537,7 @@ public final class UnifiedBindDraft {
     }
 
     public String summaryLine() {
+        if (openOnPick) return zhEn("原版熔炉、GT 单方块或多方块控制器", "Vanilla furnace, GT machine or controller");
         return switch (context) {
             case MACHINES -> {
                 if (hasExternalIo()) {

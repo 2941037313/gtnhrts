@@ -55,6 +55,16 @@ public final class ProductionLineStore {
         return List.copyOf(all.values());
     }
 
+    /** 点选副机同样打开原产线。暂停或等待生效的配置只参与编辑查找，不改变调度。 */
+    public synchronized ProductionLine machineLineForEditing(BlockPos3 pos) {
+        if (pos == null) return null;
+        var active = machineLine(pos);
+        if (active != null) return active;
+        for (var line : forEditing())
+            if (line.mode == ProductionLine.Mode.SINGLE_MACHINE_PROXY && line.ownsMachine(pos)) return line;
+        return null;
+    }
+
     /** 旧配置已被其它入口替换时，不得把待生效的更改盖回去。 */
     public int applyDeferred() {
         // 在客户端主线程执行。先复制快照，再查工作区权限，避免与规划线程的配置读取反向加锁。

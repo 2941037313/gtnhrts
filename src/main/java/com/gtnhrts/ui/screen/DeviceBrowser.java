@@ -29,6 +29,8 @@ final class DeviceBrowser {
     private final DeviceGrid.Position splitMembers = new DeviceGrid.Position();
     private Filter filter = Filter.ALL;
     private String opened;
+    private String lastModel;
+    private long lastModelClick;
     private Result result;
     private List<Device> source;
     private BlockPos3 focused;
@@ -51,11 +53,21 @@ final class DeviceBrowser {
             root.startAt(0);
         }
         filter = next;
+        lastModel = null;
         focused = null;
         result = null;
     }
 
+    boolean doubleClick(Group group, long now) {
+        boolean twice = group.machineGroup() && group.key().equals(lastModel)
+                && now >= lastModelClick && now - lastModelClick <= 350;
+        lastModel = !twice && group.machineGroup() ? group.key() : null;
+        lastModelClick = now;
+        return twice;
+    }
+
     void open(Group group) {
+        lastModel = null;
         opened = group.key();
         result = null;
         members.startAt(0);
@@ -63,6 +75,7 @@ final class DeviceBrowser {
     }
 
     boolean back() {
+        lastModel = null;
         if (opened == null) return false;
         opened = null;
         result = null;
