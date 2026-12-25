@@ -1,0 +1,155 @@
+package com.gtnhrts.ui.screen;
+
+import com.gtnhrts.production.recipe.ItemKey;
+import com.gtnhrts.ui.screen.DeviceCatalog.Category;
+import com.gtnhrts.ui.screen.DeviceCatalog.Device;
+import com.gtnhrts.ui.screen.DeviceCatalog.Filter;
+import com.gtnhrts.ui.screen.DeviceCatalog.Group;
+import com.gtnhrts.ui.screen.DeviceCatalog.State;
+import com.gtnhrts.world.BlockPos3;
+import com.gtnhrts.world.StationType;
+import com.gtnhrts.world.StorageAccessConfig.Access;
+import com.gtnhrts.world.WorldStation;
+import org.junit.jupiter.api.Test;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+class DeviceCatalogTest {
+    private static final BlockPos3 BASE = new BlockPos3(-12, 68, 86);
+
+    private static Device machine(WorldStation station, State state) {
+        return new Device(station, Category.machine(station), Access.ALLOWED, false, false,
+                null, null, state, "");
+    }
+
+    private static Device storage(BlockPos3 pos, BlockPos3 partner, BlockPos3 network, boolean fetch) {
+        return new Device(WorldStation.storage(pos, "仓库"), network == null ? Category.CHEST : Category.ME,
+                fetch ? Access.ALLOWED : Access.NOT_LISTED, fetch, fetch, partner, network,
+                fetch ? State.READY : State.RESTRICTED, "");
+    }
+
+    @Test void groupsByMachineAndTierEvenDuringSearchAndDrillsDownToExactPosition() {
+        var devices = new ArrayList<Device>();
+        for (int i = 0; i < 500; i++) {
+            var mixer = WorldStation.gtMachine(BASE.offset(0,0,i), "gt.recipe.mixer", "搅拌机", 2, 998, i % 5);
+            devices.add(machine(mixer, i == 249 ? State.RUNNING : State.READY));
+        }
+        devices.add(machine(WorldStation.gtMachine(BASE.up(), "gt.recipe.mixer", "搅拌机", 3, 999, -1), State.FAULT));
+        devices.add(machine(WorldStation.gtMachine(BASE.up(2), "gt.recipe.mixer", "其他机型", 2, 1001, -1), State.READY));
+        devices.add(machine(WorldStation.gtMachine(BASE.up(3), "gt.recipe.mixer", "搅拌机", 2, 998, -1), State.REMOVED));
+        var all = DeviceCatalog.group(devices, false, false, Filter.ALL, null);
+        assertEquals(502, all.count());
+        assertEquals(1, all.removedCount());
+        assertEquals(List.of(500,1,1), all.tiles().stream().map(Group::count).toList());
+        var filter = new Filter(Category.SINGLE, "gt.recipe.mixer", "MV", "");
+        var browser = new DeviceBrowser(false, false);
+        browser.filter(filter);
+        browser.prepare(devices, "Jbj");
+        assertEquals(1, browser.result().tiles().size());
+        var tile = browser.result().tiles().get(0);
+        assertEquals(500, tile.count());
+        browser.open(tile);
+        browser.prepare(devices, "Jbj");
+        var address = BASE.offset(0,0,249);
+        assertEquals(500, browser.result().tiles().size());
+        assertSame(devices.get(249), browser.result().find(address));
+        assertEquals(State.RUNNING, browser.result().find(address).state());
+        assertTrue(browser.back());
+        browser.prepare(devices, "Jbj");
+        assertEquals(filter.search("Jbj"), browser.filter());
+        assertEquals(tile, browser.result().tiles().get(0));
+        assertEquals(501, DeviceCatalog.group(devices, false, false, Filter.ALL.search("jiaobanji"), null).count());
+        for (var q : List.of("-12 68 335", "(-12, 68, 335)", "-12，68，335"))
+            assertSame(devices.get(249), DeviceCatalog.group(devices, false, false, filter.search(q), null).find(address));
+        assertEquals(1, DeviceCatalog.group(devices, false, true, filter, null).count());
+        assertEquals(0, DeviceCatalog.group(devices, false, false, new Filter(null,"gt.recipe.lathe","",""), null).count());
+    }
+
+    @Test void waterTerrainNeverBecomesADeviceButRealReservoirsAndTanksRemain() {
+        var water = machine(WorldStation.waterSource(BASE), State.READY);
+        var reservoir = machine(new WorldStation(BASE.up(), StationType.WATER_SOURCE, "gtnhrts:water_source",
+                "蓄水仓", 0,-1,-1), State.READY);
+        var tank = WorldStation.storage(BASE.up(2), "量子缸 I").withExtraTag("gtnhrts:water_source");
+        var storedWater = new Device(tank, DeviceIcons.category(tank,null,null,null), Access.ALLOWED,
+                true, false, null, null, State.READY, "");
+        var all = List.of(water,reservoir,storedWater);
+        assertEquals(List.of(reservoir,storedWater), DeviceCatalog.distinct(all));
+        assertEquals(1, DeviceCatalog.group(all,false,false,Filter.ALL,null).count());
+        assertEquals(Category.WATER, reservoir.category());
+        var filter = new Filter(Category.TANK,"","","lzg");
+        assertSame(storedWater, DeviceCatalog.group(all,true,false,filter,null).find(tank.pos));
+        assertEquals(0, DeviceCatalog.group(all,true,false,new Filter(Category.CHEST,"","",""),null).count());
+    }
+
+    @Test void completeCoordinatesAreExactEvenWhenAnotherAddressHasTheSamePrefixOrSuffix() {
+        var devices = List.of(storage(BASE,null,null,true), storage(new BlockPos3(-12,68,860),null,null,true),
+                storage(new BlockPos3(12,68,86),null,null,true));
+        var result = DeviceCatalog.group(devices,true,false,Filter.ALL.search("12 68 86"),null);
+        assertEquals(1, result.count());
+        assertSame(devices.get(2), result.tiles().get(0).first());
+        assertEquals(1, DeviceCatalog.group(devices,true,false,Filter.ALL.search(BASE.toString()),null).count());
+    }
+
+    @Test void gtTankItemUsesTheLiveMetaTileRatherThanTheBlockCasingOrAnOldModel() {
+        var tank = WorldStation.storage(BASE, "量子缸 I");
+        var model = DeviceIcons.gtKey(12345, tank.metaTileId);
+        assertEquals("gregtech:gt.blockmachines", model.registryId);
+        assertEquals(12345, model.meta);
+        assertEquals(model, DeviceIcons.gtKey(12345, 1));
+        assertEquals(model, DeviceIcons.gtKey(0, 12345));
+        assertNull(DeviceIcons.gtKey(0, tank.metaTileId));
+    }
+
+    @Test void storageKindsAndSteamGradesDoNotDependOnTheCommonStorageOrLvId() {
+        var cases = Map.of("储物抽屉", Category.DRAWER, "木桶", Category.BARREL, "量子缸 I", Category.TANK,
+                "量子箱 I", Category.CHEST, "AE2 ME 终端", Category.ME, "旅行背包", Category.STORAGE);
+        cases.forEach((label, kind) -> assertEquals(kind, DeviceIcons.category(WorldStation.storage(BASE, label),null,null,null)));
+        var steam = WorldStation.gtMachine(BASE, "gt.recipe.macerator", "蒸汽研磨机", 1, 10,-1);
+        var low = machine(steam.withExtraTag("gt:steam_bronze"), State.READY);
+        var high = machine(steam.withExtraTag("gt:steam_hp"), State.READY);
+        assertEquals(Category.STEAM, low.category());
+        assertNotEquals("LV", low.tier());
+        assertNotEquals(low.key(), high.key());
+        assertEquals("LV", machine(steam,State.READY).tier());
+    }
+
+    @Test void doubleChestIsOneTargetSearchableByEitherHalfAndEmptyPlaceholderDoesNotHideStock() {
+        var other = BASE.offset(1,0,0);
+        var a = storage(BASE, other, null, false);
+        var b = storage(other, BASE, null, true);
+        var devices = DeviceCatalog.distinct(List.of(a,b,a));
+        assertEquals(List.of(b), devices);
+        var matches = DeviceCatalog.group(devices, true, false, Filter.ALL.search(BASE.toString()), null);
+        assertSame(b, matches.find(BASE));
+        assertSame(b, matches.find(other));
+        ItemKey item = ItemKey.of("test:part",1);
+        Map<BlockPos3, Map<ItemKey,Integer>> snapshot = Map.of(BASE, Map.of(item, 123456), other, Map.of());
+        assertEquals(Map.of(item, 123456), DeviceCatalog.stock(b,snapshot,Map.of(), key -> true));
+        assertTrue(DeviceCatalog.stock(a,snapshot,Map.of(), key -> true).isEmpty());
+    }
+
+    @Test void onlyKnownNetworkMirrorsCollapseAndStockUsesSelectedEntrancePermissions() {
+        var second = BASE.up();
+        var a = storage(BASE,null,BASE,true);
+        var b = storage(second,null,BASE,true);
+        var denied = storage(BASE.up(2),null,BASE,false);
+        var unknown = storage(BASE.up(3),null,null,true);
+        var distinct = storage(BASE.up(4),null,BASE.up(4),true);
+        var groups = DeviceCatalog.group(List.of(a,b,denied,unknown,distinct),true,false,Filter.ALL,null);
+        assertEquals(List.of(3,1,1), groups.tiles().stream().map(Group::count).toList());
+        var network = Map.of(BASE,BASE,second,BASE,BASE.up(2),BASE);
+        var liquid = ItemKey.fluid("water");
+        var hidden = ItemKey.of("test:reserved",0);
+        var snapshot = Map.of(BASE,Map.of(liquid,123456789,hidden,45), second,Map.of(liquid,123456789),
+                BASE.up(3),Map.of(hidden,90));
+        assertEquals(Map.of(liquid,123456789), DeviceCatalog.stock(b,snapshot,network,k -> !k.equals(hidden)));
+        assertTrue(DeviceCatalog.stock(b,Map.of(BASE,snapshot.get(BASE)),Map.of(BASE,BASE,second,second),
+                k -> true).isEmpty(), "an entrance moved to another network must not expose its former peers");
+        assertTrue(DeviceCatalog.stock(denied,snapshot,network,k -> true).isEmpty());
+        assertEquals(Map.of(hidden,90), DeviceCatalog.stock(unknown,snapshot,network,k -> true));
+    }
+}

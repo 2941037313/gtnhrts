@@ -93,7 +93,7 @@ final class HomeDashboard {
                     && station.type != StationType.VANILLA_FURNACE && station.type != StationType.RAILCRAFT_COKE_OVEN) continue;
             var run = assigned.get(station.pos);
             boolean allowed = StorageAccessConfig.get().stationAccess(station.station, feet) == StorageAccessConfig.Access.ALLOWED;
-            var state = HomeStatus.machine(activity(mc, station), run != null,
+            var state = HomeStatus.machine(activity(mc, station.station), run != null,
                     run != null && run.hasRemainingInputsToLoad(),
                     run != null && (run.outputBlockedByInventory || run.waitingForCellsVisits > 0),
                     run != null && (run.sawActive || run.everSawActivity || run.collectedOutput > 0), allowed);
@@ -108,15 +108,15 @@ final class HomeDashboard {
     }
 
     /** null is a missing signal, distinct from a confirmed inactive machine. */
-    private static Boolean activity(Minecraft mc, StationSnapshot station) {
-        BlockPos3 p = station.station.getTelemetryPos();
-        if (!mc.theWorld.blockExists(p.x, p.y, p.z)) return null;
+    static Boolean activity(Minecraft mc, WorldStation station) {
+        BlockPos3 p = station.getTelemetryPos();
+        if (mc == null || mc.theWorld == null || !mc.theWorld.blockExists(p.x, p.y, p.z)) return null;
         var tile = mc.theWorld.getTileEntity(p.x, p.y, p.z);
         if (tile == null || tile.isInvalid()) return null;
         if (station.type == StationType.RAILCRAFT_COKE_OVEN) return MachineProcessAction.isRailcraftCokeOvenCooking(tile);
         if (station.type == StationType.VANILLA_FURNACE)
             return tile instanceof TileEntityFurnace oven ? oven.isBurning() : null;
-        return GtMachineInspector.observedActivity(tile, station.station.metaTileId);
+        return GtMachineInspector.observedActivity(tile, station.metaTileId);
     }
 
     Object layoutKey(boolean recoverable, String summary) {
@@ -254,15 +254,7 @@ final class HomeDashboard {
     }
 
     static ItemStack deviceIcon(WorldStation station) {
-        if (station == null || WorldStation.isZeroWalkVirtualStorage(station.pos)) return null;
-        if (station.metaTileId > 0 && (station.type == StationType.GT_MULTIBLOCK || station.type == StationType.GT_SINGLEBLOCK))
-            return ItemKeyAdapter.toStack(ItemKey.of("gregtech:gt.blockmachines", station.metaTileId));
-        var level = Minecraft.getMinecraft().theWorld;
-        var pos = station.pos;
-        if (level == null || !level.blockExists(pos.x, pos.y, pos.z)) return null;
-        var block = level.getBlock(pos.x, pos.y, pos.z);
-        var item = net.minecraft.item.Item.getItemFromBlock(block);
-        return item == null ? null : new ItemStack(item, 1, level.getBlockMetadata(pos.x, pos.y, pos.z));
+        return DeviceIcons.icon(station);
     }
 
     static String machineState(HomeStatus.Machine state) {
