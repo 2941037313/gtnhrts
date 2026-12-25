@@ -1,0 +1,15 @@
+rts.ui.ext.title=扩展
+rts.ui.ext.page.unavailable=扩展页面不可用。
+rts.ui.ext.page.conflict=扩展页面与已有页面冲突。
+rts.ui.ext.panel.empty=没有可用的扩展面板。
+rts.ui.ext.overlay.unsupported=此覆盖层无法发布。
+rts.ui.ext.command.unknown=未知命令。
+rts.ui.ext.command.denied=不允许使用此命令。
+rts.ui.ext.backend.unavailable=UI 后端不可用。
+rts.ui.ext.backend.selected=已选择 UI 后端。
+rts.ui.ext.backend.none=未找到 UI 后端。
+rts.ui.ext.backend.restartRequired=更改 UI 后端需要重启。
+rts.ui.ext.contribution.rejected=扩展贡献已被拒绝。
+rts.ui.ext.module.disabled=扩展模块已禁用。
+rts.ui.ext.data.retained=扩展数据已保留。
+rts.ui.ext.state.unavailable=扩展状态不可用。

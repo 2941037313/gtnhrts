@@ -1,0 +1,15 @@
+rts.ui.ext.title=Extensions
+rts.ui.ext.page.unavailable=Extension page unavailable.
+rts.ui.ext.page.conflict=Extension page conflicts with an existing page.
+rts.ui.ext.panel.empty=No extension panels are available.
+rts.ui.ext.overlay.unsupported=This overlay cannot be published.
+rts.ui.ext.command.unknown=Unknown command.
+rts.ui.ext.command.denied=This command is not allowed.
+rts.ui.ext.backend.unavailable=The UI backend is unavailable.
+rts.ui.ext.backend.selected=UI backend selected.
+rts.ui.ext.backend.none=No UI backend was found.
+rts.ui.ext.backend.restartRequired=Restart required to change the UI backend.
+rts.ui.ext.contribution.rejected=An extension contribution was rejected.
+rts.ui.ext.module.disabled=The extension module is disabled.
+rts.ui.ext.data.retained=Extension data is retained.
+rts.ui.ext.state.unavailable=Extension state is unavailable.
