@@ -35,6 +35,8 @@ import com.gtnhrts.rts.automation.nav.world.NavPlanningFacade;
 import com.gtnhrts.rts.core.runtime.Clock;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
 
@@ -137,6 +139,8 @@ final class NavigationServiceIntegrationTest {
         assertEquals(NavigationStatus.AT_STANDING, handle.status());
         assertEquals(w.fixture.input.events.size(), Math.max(eventsBeforeFinal, w.fixture.input.events.size()),
                 "terminal ticks do not create a new navigation");
+        assertTrue(w.navigation.handle("walk").isEmpty(),
+                "arrived terminal handle is evicted from the adapter tracking map");
     }
 
     @Test
@@ -186,6 +190,7 @@ final class NavigationServiceIntegrationTest {
         assertEquals(NavigationStatus.CANCELLED, handle.currentPath().status());
         assertEquals(PathExecutionDiagnostics.CANCELLED, handle.currentPath().diagnosticCode());
         assertTrue(w.fixture.input.releaseAllReasons.contains("cancelled"));
+        assertTrue(w.navigation.handle("cancel").isEmpty(), "cancelled terminal handle is evicted");
         handle.tick();
         w.navigation.cancel("cancel");
         assertEquals(NavigationStatus.CANCELLED, handle.status());
@@ -204,11 +209,15 @@ final class NavigationServiceIntegrationTest {
         Path other = new Path("nav:reuse:1-other", 1L, 7L, NavigationStatus.PLANNED,
                 List.of(new PathNode(START, MoveKind.WALK, 0, 0.0d), new PathNode(PathExecutionContractTest.pos(0, 64, 2),
                         MoveKind.WALK, 2, 2.0d)), original.standingSpot(), original.target(), original.observation(), null);
+        assertSame(first, reuse.navigation.handle("reuse").orElseThrow());
         NavigationHandle conflict = reuse.navigation.start(req, other);
         assertEquals(NavigationStatus.FAILED, conflict.status());
         assertEquals(PathExecutionDiagnostics.REUSE_CONFLICT, conflict.currentPath().diagnosticCode());
+        assertSame(first, reuse.navigation.handle("reuse").orElseThrow(),
+                "rejected reuse 018 is terminal and never replaces the active original handle");
         reuse.navigation.cancel("reuse");
         assertEquals(NavigationStatus.CANCELLED, first.status(), "rejected path did not overwrite original handle");
+        assertTrue(reuse.navigation.handle("reuse").isEmpty());
     }
 
     @Test
@@ -228,6 +237,7 @@ final class NavigationServiceIntegrationTest {
         assertEquals(com.gtnhrts.rts.api.nav.ControlOwner.PLAYER, w.fixture.control.owner());
         handle.tick();
         assertEquals(NavigationStatus.YIELDED, handle.status(), "adapter does not auto-resume after yield");
+        assertTrue(w.navigation.handle("yield").isEmpty(), "yielded terminal handle is evicted");
         w.navigation.cancel("yield");
         assertEquals(NavigationStatus.YIELDED, handle.status(), "yield terminal state is not rewritten");
 
@@ -259,6 +269,8 @@ final class NavigationServiceIntegrationTest {
         assertFalse(failedHandle.currentPath().nodes().stream().findAny().isPresent());
         assertEquals(NavigationStatus.FAILED, failedHandle.status());
         assertEquals(NavCodes.NO_STANDING, failedHandle.currentPath().diagnosticCode());
+        assertTrue(w.navigation.handle("missing").isEmpty(),
+                "failed convenience-plan handle is terminal and not tracked for execution/cancel");
         failedHandle.tick();
         assertTrue(w.fixture.input.events.isEmpty(), "failed one-request plan never delegates execution");
         // Interface two-arg delegation still goes to P045, which rejects the failed/non-planned path.
@@ -320,5 +332,78 @@ final class NavigationServiceIntegrationTest {
                 (PathExecutionService) null));
         assertThrows(IllegalArgumentException.class, () -> new DefaultNavigationService(brokenPlanning,
                 (DefaultNavigationService.ExecutionFactory) null));
+    }
+
+    @Test
+    void externallyStartedExecutionHandleIsNeverTrackedCancelledOrInterferedWith() {
+        Wired w = new Wired();
+        NavigationRequest request = w.request("external-direct");
+        Path planned = w.navigation.plan(request);
+        assertEquals(NavigationStatus.PLANNED, planned.status());
+        // Bypass DefaultNavigationService completely and start directly on the injected P045 service.
+        PathHandle external = w.execution.get().start(request, planned);
+        external.tick();
+        assertEquals(NavigationStatus.MOVING, external.status());
+        int events = w.fixture.input.events.size();
+        assertTrue(w.navigation.handle("external-direct").isEmpty(), "plan/direct execution is not owned by adapter");
+        w.navigation.cancel("external-direct");
+        assertEquals(NavigationStatus.MOVING, external.status(),
+                "strict unknown-id no-op must not cancel an externally created P045 handle");
+        assertEquals(NavigationStatus.MOVING, external.currentPath().status());
+        assertTrue(external.currentPath().diagnosticCode() == null);
+        assertFalse(w.fixture.input.releaseAllReasons.contains("cancelled"));
+        assertEquals(events, w.fixture.input.events.size());
+        assertTrue(w.fixture.diagnostics.entries().stream()
+                .noneMatch(e -> e.code().equals(PathExecutionDiagnostics.CANCELLED)));
+        // The external owner can still cancel its own handle and P045 semantics remain unchanged.
+        external.cancel();
+        assertEquals(NavigationStatus.CANCELLED, external.status());
+        assertEquals(PathExecutionDiagnostics.CANCELLED, external.currentPath().diagnosticCode());
+    }
+
+    @Test
+    void concurrentAndRepeatedCancelOfOwnedActiveHandleAreIdempotentAndSingleDiagnostic() throws Exception {
+        Wired w = new Wired();
+        NavigationHandle handle = w.navigation.start(w.request("concurrent-cancel"));
+        handle.tick();
+        assertEquals(NavigationStatus.MOVING, handle.status());
+        int events = w.fixture.input.events.size();
+        CountDownLatch ready = new CountDownLatch(2);
+        CountDownLatch go = new CountDownLatch(1);
+        AtomicReference<Throwable> failure = new AtomicReference<>();
+        Runnable cancel = () -> {
+            try {
+                ready.countDown();
+                if (!go.await(5, TimeUnit.SECONDS)) throw new IllegalStateException("start gate timeout");
+                w.navigation.cancel("concurrent-cancel");
+            } catch (Throwable problem) {
+                failure.compareAndSet(null, problem);
+            }
+        };
+        Thread first = new Thread(cancel, "p039fix-cancel-a");
+        Thread second = new Thread(cancel, "p039fix-cancel-b");
+        first.start();
+        second.start();
+        assertTrue(ready.await(5, TimeUnit.SECONDS));
+        go.countDown();
+        first.join(5000L);
+        second.join(5000L);
+        assertFalse(first.isAlive());
+        assertFalse(second.isAlive());
+        assertNull(failure.get(), String.valueOf(failure.get()));
+        assertEquals(NavigationStatus.CANCELLED, handle.status());
+        assertEquals(PathExecutionDiagnostics.CANCELLED, handle.currentPath().diagnosticCode());
+        assertEquals(1, w.fixture.diagnostics.entries().stream()
+                .filter(e -> e.code().equals(PathExecutionDiagnostics.CANCELLED)).count());
+        assertTrue(w.fixture.input.releaseAllReasons.contains("cancelled"));
+        assertEquals(events, w.fixture.input.events.size());
+        assertTrue(w.navigation.handle("concurrent-cancel").isEmpty());
+        for (int i = 0; i < 8; i++) w.navigation.cancel("concurrent-cancel");
+        handle.tick();
+        assertEquals(NavigationStatus.CANCELLED, handle.status());
+        assertEquals(1, w.fixture.diagnostics.entries().stream()
+                .filter(e -> e.code().equals(PathExecutionDiagnostics.CANCELLED)).count(),
+                "repeated/raced cancellation stays one terminal transition and one diagnostic");
+        assertEquals(events, w.fixture.input.events.size());
     }
 }
