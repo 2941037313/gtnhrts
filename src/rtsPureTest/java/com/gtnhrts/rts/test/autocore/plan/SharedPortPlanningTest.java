@@ -3,6 +3,7 @@ package com.gtnhrts.rts.test.autocore.plan;
 import static org.junit.jupiter.api.Assertions.*;
 
 import com.gtnhrts.rts.api.machine.*;
+import com.gtnhrts.rts.api.plan.PlanDiagnostic;
 import com.gtnhrts.rts.api.plan.StageFlag;
 import com.gtnhrts.rts.api.recipe.*;
 import com.gtnhrts.rts.api.resource.ItemKey;
@@ -95,6 +96,15 @@ class SharedPortPlanningTest {
         assertEquals("RTS-PLAN-015", infeasible.diagnostics().get(0).code());
         assertEquals("rts.automation.plan.batch.diag.capacity",
                 infeasible.diagnostics().get(0).messageKey());
+        PlanDiagnostic typedCapacity = infeasible.diagnostics().get(0);
+        assertEquals("capacity", typedCapacity.args().get("reason"));
+        assertEquals("g:out", typedCapacity.args().get("groupId"));
+        assertEquals("p:shared_out", typedCapacity.args().get("portId"));
+        assertEquals("item_output", typedCapacity.args().get("section"));
+        assertEquals(1, typedCapacity.args().get("capacity"));
+        assertEquals(2, typedCapacity.args().get("demand"));
+        assertEquals(product.canonical(), typedCapacity.args().get("resource"));
+        assertEquals(0, typedCapacity.args().get("stageIndex"));
         assertTrue(infeasible.shards().isEmpty());
     }
 
@@ -277,6 +287,70 @@ class SharedPortPlanningTest {
         assertReason("unknown_filter", recipe, shards, owners, List.of(
                 BatchFixtures.port(fluid.value(), PortKind.FLUID_IN, 1_000, owners, null)),
                 List.of(BatchFixtures.group("g:fluid", owners, Set.of(fluid), Set.of(), Set.of())));
+    }
+
+    @Test
+    void sharedConflictDecisionRetainsTyped015ContextAcrossReasons() {
+        ItemKey raw = PlanFixtures.item("typed_raw");
+        ItemKey product = PlanFixtures.item("typed_product");
+        Recipe recipe = itemRecipe("r:typed", raw, product);
+        Station s1 = PlanFixtures.station("s1");
+        Station s2 = PlanFixtures.station("s2");
+        Set<StationId> owners = Set.of(s1.id(), s2.id());
+        PortId in = BatchFixtures.pid("p:typed_in");
+        PortId fluid = BatchFixtures.pid("p:typed_fluid");
+        List<Station> stations = List.of(s1, s2);
+
+        BatchDecision ownerMismatch = new SlotBatchPlanner().decide(BatchFixtures.request(
+                recipe, product, 2, 100, stations, BatchFixtures.topology(List.of(
+                        BatchFixtures.port(in.value(), PortKind.ITEM_IN, 8, Set.of(s1.id()), null)),
+                        List.of(BatchFixtures.group("g:typed_owner", owners, Set.of(in),
+                                Set.of(), Set.of())))));
+        assertTypedSharedFailure(ownerMismatch, "owner_mismatch", product);
+        PlanDiagnostic ownerDiag = ownerMismatch.diagnostics().get(0);
+        assertEquals("g:typed_owner", ownerDiag.args().get("groupId"));
+        assertEquals("p:typed_in", ownerDiag.args().get("portId"));
+        assertEquals("in", ownerDiag.args().get("section"));
+        assertEquals("s1", ownerDiag.args().get("owner"));
+        assertEquals("s1,s2", ownerDiag.args().get("members"));
+
+        BatchDecision typeMismatch = new SlotBatchPlanner().decide(BatchFixtures.request(
+                recipe, product, 2, 100, stations, BatchFixtures.topology(List.of(
+                        BatchFixtures.port(in.value(), PortKind.ITEM_OUT, 8, owners, null)),
+                        List.of(BatchFixtures.group("g:typed_type", owners, Set.of(in),
+                                Set.of(), Set.of())))));
+        assertTypedSharedFailure(typeMismatch, "type_mismatch", product);
+        assertEquals("g:typed_type", typeMismatch.diagnostics().get(0).args().get("groupId"));
+        assertEquals("p:typed_in", typeMismatch.diagnostics().get(0).args().get("portId"));
+
+        BatchDecision unknownFilter = new SlotBatchPlanner().decide(BatchFixtures.request(
+                recipe, product, 2, 100, stations, BatchFixtures.topology(List.of(
+                        BatchFixtures.port(fluid.value(), PortKind.FLUID_IN, 1_000, owners, null)),
+                        List.of(BatchFixtures.group("g:typed_filter", owners, Set.of(fluid),
+                                Set.of(), Set.of())))));
+        assertTypedSharedFailure(unknownFilter, "unknown_filter", product);
+        PlanDiagnostic filterDiag = unknownFilter.diagnostics().get(0);
+        assertEquals("g:typed_filter", filterDiag.args().get("groupId"));
+        assertEquals("p:typed_fluid", filterDiag.args().get("portId"));
+        assertEquals("in", filterDiag.args().get("section"));
+    }
+
+    private static void assertTypedSharedFailure(BatchDecision decision, String reason,
+            ItemKey target) {
+        assertFalse(decision.feasible());
+        assertNull(decision.code());
+        assertEquals(reason, decision.rejectReason());
+        assertEquals(0, decision.batches());
+        assertTrue(decision.shards().isEmpty());
+        assertTrue(decision.chains().isEmpty());
+        assertTrue(decision.requiredPorts().isEmpty());
+        assertEquals(1, decision.diagnostics().size());
+        PlanDiagnostic diagnostic = decision.diagnostics().get(0);
+        assertEquals("RTS-PLAN-015", diagnostic.code());
+        assertEquals("rts.automation.plan.batch.diag." + reason, diagnostic.messageKey());
+        assertEquals(reason, diagnostic.args().get("reason"));
+        assertEquals(target.canonical(), diagnostic.args().get("resource"));
+        assertEquals(0, diagnostic.args().get("stageIndex"));
     }
 
     private static void assertReason(String expected, Recipe recipe, List<BatchShard> shards,

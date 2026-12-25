@@ -166,20 +166,23 @@ public final class SlotBatchPlanner implements BatchPlanner {
 
         // 5. Shared explicit topology constraints; adjacency is never consulted.
         SharedPortConstraint shared;
+        SharedPortPlanner.Detailed detailedShared;
         try {
-            shared = SharedPortPlanner.constrain(request, recipe, batches, shards);
+            detailedShared = SharedPortPlanner.constrainDetailed(request, recipe, batches, shards);
+            shared = detailedShared.constraint();
         } catch (IllegalArgumentException invalid) {
-            return reject(request, BatchDiagnostics.UNKNOWN_PORT, BatchDiagnostics.SHARED_PORT,
-                    PlanSeverity.WARN, Map.of());
+            Map<String, Object> args = new LinkedHashMap<>();
+            args.put("resource", node);
+            args.put("stageIndex", request.stageIndex());
+            args.put("reason", BatchDiagnostics.UNKNOWN_PORT);
+            PlanDiagnostic diagnostic = BatchDiagnostics.diagnostic(BatchDiagnostics.SHARED_PORT,
+                    PlanSeverity.WARN, BatchDiagnostics.UNKNOWN_PORT, node, args);
+            return BatchDecision.rejected(BatchDiagnostics.UNKNOWN_PORT, null, List.of(diagnostic));
         }
         if (!shared.feasible()) {
-            Map<String, Object> args = new LinkedHashMap<>();
-            if (BatchDiagnostics.CAPACITY.equals(shared.reason())) {
-                args.put("capacity", shared.capacity());
-                args.put("demand", shared.demand());
-            }
             PlanDiagnostic diagnostic = BatchDiagnostics.diagnostic(BatchDiagnostics.SHARED_PORT,
-                    PlanSeverity.WARN, shared.reason(), node, args);
+                    PlanSeverity.WARN, shared.reason(), node,
+                    detailedShared.diagnosticArgs());
             // P057 BatchDecision currently whitelists 002/005/010/016 only. Keep 015 authoritative
             // in diagnostics and record NEED_SHARED_CHANGE(P058,P057) in the handoff; once P057
             // admits 015 this single branch flips to decision.code()=015 without changing callers.

@@ -35,10 +35,28 @@ import java.util.TreeSet;
  */
 public final class SharedPortPlanner {
 
+    /** Package-facing detailed result used by SlotBatchPlanner to retain typed 015 context. */
+    record Detailed(SharedPortConstraint constraint, Map<String, Object> diagnosticArgs) {
+        Detailed {
+            Objects.requireNonNull(constraint, "constraint");
+            diagnosticArgs = Collections.unmodifiableMap(
+                    new LinkedHashMap<>(Objects.requireNonNull(diagnosticArgs, "diagnosticArgs")));
+        }
+    }
+
+    private record GroupFailure(String reason, String groupId, String portId, String section,
+            Set<StationId> owners, Set<StationId> members) {
+    }
+
     private SharedPortPlanner() {
     }
 
     public static SharedPortConstraint constrain(BatchRequest request, Recipe recipe, int batches,
+            List<BatchShard> shards) {
+        return constrainDetailed(request, recipe, batches, shards).constraint();
+    }
+
+    static Detailed constrainDetailed(BatchRequest request, Recipe recipe, int batches,
             List<BatchShard> shards) {
         Objects.requireNonNull(request, "request");
         Objects.requireNonNull(recipe, "recipe");
@@ -63,26 +81,29 @@ public final class SharedPortPlanner {
         }
         PortTopology topology = request.topology();
         if (topology.groups().isEmpty()) {
-            return SharedPortConstraint.ok(Set.of(), List.of(), 0, 0);
+            return new Detailed(SharedPortConstraint.ok(Set.of(), List.of(), 0, 0), Map.of());
         }
 
         Map<String, PortRef> ports = new TreeMap<>();
         for (PortRef port : topology.ports()) {
             if (ports.put(port.id().value(), port) != null) {
-                return SharedPortConstraint.rejected(BatchDiagnostics.PORT_CONFLICT);
+                return fail(request, BatchDiagnostics.PORT_CONFLICT, "", port.id().value(),
+                        "topology", null, null, 0, 0);
             }
         }
         Map<String, SharedPortGroup> groups = new TreeMap<>();
         for (SharedPortGroup group : topology.groups()) {
             if (groups.put(group.groupId(), group) != null) {
-                return SharedPortConstraint.rejected(BatchDiagnostics.PORT_CONFLICT);
+                return fail(request, BatchDiagnostics.PORT_CONFLICT, group.groupId(), "",
+                        "groups", null, null, 0, 0);
             }
         }
         Map<String, String> portOwnerGroup = new LinkedHashMap<>();
         for (SharedPortGroup group : groups.values()) {
-            String failure = validateGroup(group, ports, portOwnerGroup);
+            GroupFailure failure = validateGroup(group, ports, portOwnerGroup);
             if (failure != null) {
-                return SharedPortConstraint.rejected(failure);
+                return fail(request, failure.reason(), failure.groupId(), failure.portId(),
+                        failure.section(), failure.owners(), failure.members(), 0, 0);
             }
         }
 
@@ -142,16 +163,19 @@ public final class SharedPortPlanner {
             requiredPorts.addAll(fluidOut);
             requiredPorts.addAll(energy);
             if (!fluidIn.isEmpty() && !coversFluids(fluidIn, ports, demands.inputFluids)) {
-                return SharedPortConstraint.rejected(BatchDiagnostics.FILTER_CONFLICT);
+                return fail(request, BatchDiagnostics.FILTER_CONFLICT, group.groupId(),
+                        joinPorts(fluidIn), "fluid_input", null, group.members(), 0, 0);
             }
             if (!fluidOut.isEmpty() && !coversFluids(fluidOut, ports, demands.outputFluids)) {
-                return SharedPortConstraint.rejected(BatchDiagnostics.FILTER_CONFLICT);
+                return fail(request, BatchDiagnostics.FILTER_CONFLICT, group.groupId(),
+                        joinPorts(fluidOut), "fluid_output", null, group.members(), 0, 0);
             }
 
             int members = memberShards.size();
             long[] result = checkCapacity(ports, itemIn, demands.itemInPerBatch * members);
             if (result == null) {
-                return capacityRejected(ports, itemIn, demands.itemInPerBatch * members);
+                return capacityFailure(request, ports, group.groupId(), "item_in", itemIn,
+                        demands.itemInPerBatch * members);
             }
             long[] best = choose(bestDemand, bestCapacity, result);
             if (best != null) {
@@ -160,7 +184,8 @@ public final class SharedPortPlanner {
             }
             result = checkCapacity(ports, fluidIn, demands.fluidInPerBatch * members);
             if (result == null) {
-                return capacityRejected(ports, fluidIn, demands.fluidInPerBatch * members);
+                return capacityFailure(request, ports, group.groupId(), "fluid_input", fluidIn,
+                        demands.fluidInPerBatch * members);
             }
             best = choose(bestDemand, bestCapacity, result);
             if (best != null) {
@@ -169,7 +194,8 @@ public final class SharedPortPlanner {
             }
             result = checkCapacity(ports, itemOut, demands.itemOutPerBatch * members);
             if (result == null) {
-                return capacityRejected(ports, itemOut, demands.itemOutPerBatch * members);
+                return capacityFailure(request, ports, group.groupId(), "item_output", itemOut,
+                        demands.itemOutPerBatch * members);
             }
             best = choose(bestDemand, bestCapacity, result);
             if (best != null) {
@@ -178,7 +204,8 @@ public final class SharedPortPlanner {
             }
             result = checkCapacity(ports, fluidOut, demands.fluidOutPerBatch * members);
             if (result == null) {
-                return capacityRejected(ports, fluidOut, demands.fluidOutPerBatch * members);
+                return capacityFailure(request, ports, group.groupId(), "fluid_output", fluidOut,
+                        demands.fluidOutPerBatch * members);
             }
             best = choose(bestDemand, bestCapacity, result);
             if (best != null) {
@@ -187,7 +214,8 @@ public final class SharedPortPlanner {
             }
             result = checkCapacity(ports, energy, demands.energyPerBatch * members);
             if (result == null) {
-                return capacityRejected(ports, energy, demands.energyPerBatch * members);
+                return capacityFailure(request, ports, group.groupId(), "energy", energy,
+                        demands.energyPerBatch * members);
             }
             best = choose(bestDemand, bestCapacity, result);
             if (best != null) {
@@ -216,10 +244,11 @@ public final class SharedPortPlanner {
                 .thenComparingInt(BatchChain::toShard).thenComparing(BatchChain::sharedPort));
         int capacity = bestDemand < 0 ? 0 : saturate(bestCapacity);
         int demand = bestDemand < 0 ? 0 : saturate(bestDemand);
-        return SharedPortConstraint.ok(requiredPorts, chains, capacity, demand);
+        return new Detailed(SharedPortConstraint.ok(requiredPorts, chains, capacity, demand),
+                Map.of());
     }
 
-    private static String validateGroup(SharedPortGroup group, Map<String, PortRef> ports,
+    private static GroupFailure validateGroup(SharedPortGroup group, Map<String, PortRef> ports,
             Map<String, String> portOwnerGroup) {
         Set<PortId> seen = new LinkedHashSet<>();
         for (Map.Entry<String, Set<PortId>> section : List.of(
@@ -227,25 +256,31 @@ public final class SharedPortPlanner {
                 Map.entry("energy", group.sharedEnergy()))) {
             for (PortId id : section.getValue()) {
                 if (!seen.add(id)) {
-                    return BatchDiagnostics.PORT_CONFLICT;
+                    return new GroupFailure(BatchDiagnostics.PORT_CONFLICT, group.groupId(),
+                            id.value(), section.getKey(), null, group.members());
                 }
                 String owner = portOwnerGroup.putIfAbsent(id.value(), group.groupId());
                 if (owner != null) {
-                    return BatchDiagnostics.PORT_CONFLICT;
+                    return new GroupFailure(BatchDiagnostics.PORT_CONFLICT, group.groupId(),
+                            id.value(), section.getKey(), null, group.members());
                 }
                 PortRef ref = ports.get(id.value());
                 if (ref == null) {
-                    return BatchDiagnostics.UNKNOWN_PORT;
+                    return new GroupFailure(BatchDiagnostics.UNKNOWN_PORT, group.groupId(),
+                            id.value(), section.getKey(), null, group.members());
                 }
                 if (!ref.owners().equals(group.members())) {
-                    return BatchDiagnostics.OWNER_MISMATCH;
+                    return new GroupFailure(BatchDiagnostics.OWNER_MISMATCH, group.groupId(),
+                            id.value(), section.getKey(), ref.owners(), group.members());
                 }
                 if (!kindAllowed(section.getKey(), ref.kind())) {
-                    return BatchDiagnostics.TYPE_MISMATCH;
+                    return new GroupFailure(BatchDiagnostics.TYPE_MISMATCH, group.groupId(),
+                            id.value(), section.getKey(), ref.owners(), group.members());
                 }
                 if (ref.kind() == PortKind.FLUID_IN || ref.kind() == PortKind.FLUID_OUT) {
                     if (ref.fluidFilter() == null || ref.fluidFilter().isBlank()) {
-                        return BatchDiagnostics.UNKNOWN_FILTER;
+                        return new GroupFailure(BatchDiagnostics.UNKNOWN_FILTER, group.groupId(),
+                                id.value(), section.getKey(), ref.owners(), group.members());
                     }
                 }
             }
@@ -284,14 +319,62 @@ public final class SharedPortPlanner {
         return demand <= capacity ? new long[]{demand, capacity} : null;
     }
 
-    private static SharedPortConstraint capacityRejected(Map<String, PortRef> ports,
-            Set<PortId> relevant, long demand) {
+    private static Detailed capacityFailure(BatchRequest request, Map<String, PortRef> ports,
+            String groupId, String section, Set<PortId> relevant, long demand) {
         long capacity = 0L;
         for (PortId id : relevant) {
             capacity += ports.get(id.value()).capacity();
         }
-        return new SharedPortConstraint(false, Set.of(), List.of(), saturate(capacity),
-                saturate(demand), BatchDiagnostics.CAPACITY);
+        return fail(request, BatchDiagnostics.CAPACITY, groupId, joinPorts(relevant), section,
+                null, null, saturate(capacity), saturate(demand));
+    }
+
+    private static Detailed fail(BatchRequest request, String reason, String groupId,
+            String portId, String section, Set<StationId> owners, Set<StationId> members,
+            int capacity, int demand) {
+        Map<String, Object> args = new LinkedHashMap<>();
+        args.put("resource", request.targetKey().canonical());
+        args.put("stageIndex", request.stageIndex());
+        args.put("reason", reason);
+        if (groupId != null && !groupId.isBlank()) {
+            args.put("groupId", groupId);
+        }
+        if (portId != null && !portId.isBlank()) {
+            args.put("portId", portId);
+        }
+        if (section != null && !section.isBlank()) {
+            args.put("section", section);
+        }
+        if (owners != null) {
+            args.put("owner", joinStations(owners));
+        }
+        if (members != null) {
+            args.put("members", joinStations(members));
+        }
+        if (capacity > 0 || demand > 0) {
+            args.put("capacity", capacity);
+            args.put("demand", demand);
+        }
+        return new Detailed(new SharedPortConstraint(false, Set.of(), List.of(), capacity, demand,
+                reason), args);
+    }
+
+    private static String joinPorts(Set<PortId> ports) {
+        List<String> values = new ArrayList<>();
+        for (PortId port : ports) {
+            values.add(port.value());
+        }
+        values.sort(String::compareTo);
+        return String.join(",", values);
+    }
+
+    private static String joinStations(Set<StationId> stations) {
+        List<String> values = new ArrayList<>();
+        for (StationId station : stations) {
+            values.add(station.value());
+        }
+        values.sort(String::compareTo);
+        return String.join(",", values);
     }
 
     private static long[] choose(long bestDemand, long bestCapacity, long[] candidate) {
