@@ -28,7 +28,7 @@
 
 ## 第五轮晚班追加（17:38，阶段 WIP，仍待 rebase 最新与整树独立复核）
 
-- 新增提交 `d0ade5fe`（发现本轮之前）前已打包的晚班提交说明：实际晚班提交为首个 `d0ade5fe` 包含下列 legacy+adapter；其后工作树新增队列/stop hook 尚待下一提交。以上第四轮“仍未做”中部分已被下面实现取代，旧段落仅作历史进度保留：
+- 晚班追加两提交（rebase 后）：`b730f74f`（legacy schema/路径+CommandBus/TaskService adapter）、`ff741d7e`（queue/lifecycle+交接）。以上第四轮“仍未做”中部分已被下面实现取代，旧段落仅作历史进度保留：
 - **30旧工具 schema/DTO/路径已接**：`LegacyToolRoutes` 每映射附 `Schema/Field`（STRING/INT/BOOL/ENUM，required、maxLength、整数范围、enum、unknown key拒），`CommandDto` 仅规范化标量args；`dto()`/`dtoJson()`拒绝未知/缺失/错类型/越范围 RTS-AI-014。12 READ_ONLY+16 MUTATING+1 DESTRUCTIVE demolished_blocks+1 CONTROL=30；`AiHttpBackend` 自动识别 `/tools/call`旧名、`GET /tool/<name>`仅READ_ONLY经同一P130 Gateway、写/控制GET405、未知404、`POST /tool/<name>`走同审批/执行流。旧工具映射到注册的 `ai.<legacy>`（未注册时按风险回退只读ai.read/写ai.write/控制ai.control，由调用方装配真实注册命令）；DTO/legacyName/taskKind入P130 request plan，不调用旧执行器/旧类/Minecraft。
 - **真实CommandBus/TaskService薄adapter**：`AiHttpCommandTaskAdapter` implements P130 `ToolGateway.CommandGateway`，依赖真实公开 P015 `CommandBus`、P018 `TaskService` 接口：
   - 旧只读/新工具经 `CommandBus.execute(RtsCommand(CommandId稳定UUIDv3(requestId), mapping.targetCommand或tool,args,CommandOrigin.AI_HTTP,actor=playerId))`；args规范化加target/quantity/scope/requestId/legacyTool；拒绝→FAILED稳定code，接受→SUCCEEDED，null→UNCERTAIN，异常上抛由P130 ToolGateway记UNCERTAIN；同requestId同UUID幂等交真实总线。
@@ -39,3 +39,10 @@
 - **晚班新增测试**：`AiHttpBackendTest`扩至5（真实回环旧GET只读→Gateway计数/旧GET写405/未知404/POST旧写202PENDING待批后SUCCEEDED/CommandDTO quantity规范化+plan映射；旧名经/tools/call读/缺参/未知字段/错类型/坏枚举/越界均400 RTS-AI-014且Gateway不调用、POST walk_to 202；server stop取消PENDING、EXECUTING→UNCERTAIN、禁批准）；`AiHttpPolicyTest`扩 schema全30 nonnull+未知参数拒、枚举/范围/错型拒、typed JSON bool规范化、MUTATING16+DESTRUCTIVE1=17；`AiHttpCommandTaskAdapterTest`4（只读真实接口fake CommandBus AI_HTTP/稳定ID；TaskService真实接口fake写只调Task且READY→UNCERTAIN/COMPLETED→SUCCEEDED/拒/失败；stop_all只CANCEL活动；bus拒/异常/错requestId不冒成功）；`AiHttpServerTest`扩至4（QUEUED等待成功+lifecycle hook顺序）。
 - **阶段定向自验**：晚班最后源码经 `r2Test --tests "com.gtnhrts.rts.addons.ai.http.*"` → **23/23 PASSED**（策略7+server4+backend5+chat3+adapter4），BUILD SUCCESSFUL（最后一次1m17s；见最终提交后的全量/r2Check另记）。lang en/zh各26键（新增 `toolArgsInvalid`）同键。此前首次排队测试/停止hook均无红灯；最终整树尚未跑，以提交后结果为准。
 - **仍缺/未实机（截至第五节）**：未 rebase/合入最新主线；未跑全量 `rtsTest/r2Check`（晚班代码只在ASCII副本定向绿）；未接真实CommandBusImpl/TaskServiceImpl/MainThread/真实TaskDriver，只接口fake；HTTP同步chat断连取消未传播；CONTROL stop_all真实TaskService实现与语义未实机；真实MC/UI/Forge/服务端/团队/持久化审计未接，审计仅元数据ring且无参数哈希/展示；鉴权token换桶未按token值隔离（限流key常量ai-http-token）；queue 2s超时/负载压测未做；错误/日志静态扫描与最终全量待做；未打包。
+
+## 第六节：晚班 rebase 最新主线与整树自验结果（17:43）
+
+- 已有提交全部 rebase 到当日晚班最新 `rewrite-v2 @ e9febe38`（含 P085 等 72 包及晚班文档），无冲突无强推；rebase 后提交链：`376e6b10`（策略）→`186c913e`（真loopback/lifecycle初版）→`0a962f50`（真实P130审批/取消）→`35842aec`（P131 chat桥接）→`b730f74f`（legacy schema/路径+CommandBus/TaskService适配器）→`ff741d7e`（有界排队/lifecycle stop hook+交接）；当前分支持续 WIP，等待山楂最终独立复核，不自行合入 push。
+- 全量自验（独立 ASCII 副本同步 rebase 后分支，`r2Check --no-daemon --console=plain`）：**BUILD SUCCESSFUL in 4m3s，exit 0**。XML 实测：`rtsPureTest` **208 suites / 877 tests / 0 failures / 0 errors / 0 skipped**；`r2Test` **127 suites / 555 tests / 0 failures / 0 errors / 0 skipped**；合计 **1432 PASSED / 0 FAILED**（含 P016 ArchUnit/双语语言/源码守卫）。P132 五套件：AiHttpBackendTest 6、AiHttpChatTest 3、AiHttpCommandTaskAdapterTest 4、AiHttpPolicyTest 6、AiHttpServerTest 4 = **23/23 PASSED**。纯/整树均无回归；P132测试按Option B在src/test由r2Test运行，未改build。
+- 语言 en_US/zh_CN `ai.http.lang` 各 **26键**同键；生产静态扫描仅 `AiHttpServer` 控制生命周期的新线程池/命名（仅启动成功后创建，stop shutdownNow释放），无System.out/printStackTrace/Logger/文件写；中文业务文案由语言键映射。
+- **并非全部验收项**：真实运行时仍需 P147/上层注入主线程调度器（CommandBus/TaskService主线程约束）、真实P015 CommandBusImpl/P018 TaskServiceImpl/TaskDriver/PlayerControl/游戏模块生命周期装配；当前完整主体只以接口fake/loopback真HTTP验证，未实机未联网未打包。CONTROL stop_all仅经真实TaskService接口语义由adapter取消活动任务，真实TaskService实现需上层接线；未实现团队/服务端/持久化审计导出。其余已知限制保留前节，以适当caveat/DONE_WITH_CAVEAT交山楂终审，是否合入由山楂裁决。
