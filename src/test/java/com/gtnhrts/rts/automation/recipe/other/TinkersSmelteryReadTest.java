@@ -8,6 +8,7 @@ import com.gtnhrts.rts.api.resource.*;
 import com.gtnhrts.rts.autocore.recipe.model.RecipeModelLimits;
 import java.util.*;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Function;
 import org.junit.jupiter.api.Test;
 
 public final class TinkersSmelteryReadTest {
@@ -125,6 +126,104 @@ public final class TinkersSmelteryReadTest {
         }
         public static FuelSpec tinkersFuel(FluidKey lava) {
             return new FuelSpec(List.of(), List.of(lava), 1, 1000, false);
+        }
+
+        /** Test-only fake of the reflective port; exercises the real extractor state machine. */
+        public static final class FakePort implements McOtherRecipeScanner.ReflectivePort {
+            private final Set<String> present = new LinkedHashSet<>();
+            private final Map<String, Object> statics = new LinkedHashMap<>();
+            private final Map<String, Function<Object[], Object>> staticCalls = new LinkedHashMap<>();
+
+            public FakePort() {
+                for (OtherSourceTable.Entry entry : OtherSourceTable.all()) {
+                    for (String target : entry.probeTargets()) {
+                        present.add(target);
+                        int hash = target.indexOf('#');
+                        if (hash >= 0) present.add(target.substring(0, hash));
+                    }
+                }
+            }
+            public FakePort hideClass(String className) {
+                present.removeIf(target -> target.equals(className) || target.startsWith(className + "#"));
+                return this;
+            }
+            public FakePort hideMember(String classMember) {
+                present.remove(classMember);
+                return this;
+            }
+            public FakePort staticField(String classMember, Object value) {
+                statics.put(classMember, value);
+                return this;
+            }
+            public FakePort staticCall(String classMember, Function<Object[], Object> call) {
+                staticCalls.put(classMember, call);
+                return this;
+            }
+            @Override public McOtherRecipeScanner.Probe probe(String target) {
+                int hash = target.indexOf('#');
+                String type = hash < 0 ? target : target.substring(0, hash);
+                if (!present.contains(type)) return McOtherRecipeScanner.Probe.MISSING_CLASS;
+                if (hash >= 0 && !present.contains(target)) return McOtherRecipeScanner.Probe.MISSING_MEMBER;
+                return McOtherRecipeScanner.Probe.OK;
+            }
+            @Override public Object staticField(String className, String fieldName) {
+                String key = className + "#" + fieldName;
+                if (!statics.containsKey(key)) throw new IllegalStateException("no fake static " + key);
+                return statics.get(key);
+            }
+            @Override public Object inspectField(Object target, String fieldName) {
+                if (target instanceof Map<?, ?> map && map.containsKey(fieldName)) return map.get(fieldName);
+                throw new IllegalStateException("no fake field " + fieldName);
+            }
+            @Override public Object invoke(Object target, String methodName, Object... args) {
+                if (target instanceof Map<?, ?> map && map.containsKey(methodName)) return map.get(methodName);
+                throw new IllegalStateException("no fake method " + methodName);
+            }
+            @Override public Object invokeStatic(String className, String methodName, Object... args) {
+                Function<Object[], Object> call = staticCalls.get(className + "#" + methodName);
+                if (call == null) throw new IllegalStateException("no fake static call " + className + "#" + methodName);
+                return call.apply(args);
+            }
+            @Override public ItemKey itemKey(Object stack) {
+                if (stack == null) return null;
+                if (stack instanceof ItemKey key) return key;
+                if (!(stack instanceof Map<?, ?> map)) return null;
+                if (Boolean.TRUE.equals(map.get("empty")) || Boolean.TRUE.equals(map.get("unreadable"))) return null;
+                Object nbt = map.get("nbt");
+                if (nbt != null && !String.valueOf(nbt).isEmpty()) return null;
+                Object itemId = map.get("itemId");
+                if (!(itemId instanceof String id) || id.isBlank()) return null;
+                Object metaObj = map.get("meta");
+                int meta = metaObj instanceof Number n ? n.intValue() : 0;
+                return new ItemKey(id, meta, "");
+            }
+            @Override public int itemCount(Object stack) {
+                if (stack instanceof Map<?, ?> map && map.get("count") instanceof Number n) return n.intValue();
+                return 0;
+            }
+            @Override public FluidKey fluidKey(Object fluid) {
+                if (fluid == null) return null;
+                if (fluid instanceof FluidKey key) return key;
+                if (!(fluid instanceof Map<?, ?> map)) return null;
+                Object nbt = map.get("nbt");
+                if (nbt != null && !String.valueOf(nbt).isEmpty()) return null;
+                Object name = map.get("fluid");
+                return name instanceof String s && !s.isBlank() ? new FluidKey(s, "") : null;
+            }
+            @Override public int fluidAmount(Object fluid) {
+                if (fluid instanceof Map<?, ?> map && map.get("amount") instanceof Number n) return n.intValue();
+                return 0;
+            }
+            @Override public boolean isEmptyStack(Object stack) {
+                return stack == null || (stack instanceof Map<?, ?> map && Boolean.TRUE.equals(map.get("empty")));
+            }
+        }
+
+        public static Map<String, Object> fakeItem(String id, int count) {
+            return Map.of("itemId", id, "meta", 0, "count", count);
+        }
+        public static Map<String, Object> fakeFluid(String fluid, int amount) {
+            return Map.of("fluid", fluid, "amount", amount);
         }
     }
 
@@ -267,5 +366,86 @@ public final class TinkersSmelteryReadTest {
         assertEquals(PlanSeverity.WARN, diagnostic.severity());
         assertEquals(-1, diagnostic.stageIndex());
         assertEquals("RTS-PLAN-002", result.catalog().diagnostics().get(0).code());
+    }
+
+    @Test
+    void reflectiveExtractionReadsSmeltingAlloyAndCastingFromRegistryAndHonoursMissingThreeStates() {
+        Fixtures.FakePort port = new Fixtures.FakePort();
+        Map<Object, Object> smeltRecipes = new LinkedHashMap<>();
+        smeltRecipes.put(List.of(Fixtures.fakeItem("test:ore", 1)),
+                Fixtures.fakeFluid("test:molten_iron", 144));
+        List<Object> alloyRecipes = List.of(Map.<String, Object>of(
+                "getResult", Fixtures.fakeFluid("test:alloy", 216),
+                "getInputs", List.of(Fixtures.fakeFluid("test:molten_iron", 144),
+                        Fixtures.fakeFluid("test:molten_gold", 72))));
+        List<Object> castingRecipes = List.of(Map.<String, Object>of(
+                "getInput", Fixtures.fakeFluid("test:molten_iron", 144),
+                "getCast", Fixtures.fakeItem("test:cast_mold", 1),
+                "getOutput", Fixtures.fakeItem("test:cast_ingot", 1)));
+        port.staticField("tconstruct.library.crafting.Smeltery#smelteryRecipes", smeltRecipes)
+                .staticField("tconstruct.library.crafting.Smeltery#alloyRecipes", alloyRecipes)
+                .staticField("tconstruct.library.crafting.Smeltery#castingRecipes", castingRecipes);
+        OtherRecipeReader reader = new OtherRecipeReader(new McOtherRecipeScanner(port));
+        OtherRecipeReadResult result = reader.readSource("tinkers.smeltery", Fixtures.ctx("tinkers-reflect"));
+        OtherSourceStatus status = result.statuses().stream().filter(s -> s.sourceId().equals("tinkers.smeltery"))
+                .findFirst().orElseThrow();
+        assertTrue(status.available());
+        assertEquals("reflection", status.verification());
+        assertEquals(3, result.catalog().recipes().size());
+        for (Recipe recipe : result.catalog().recipes()) {
+            assertTrue(recipe.id().canonical().matches("tinkers:smeltery/[0-9a-f]{16}"));
+            assertEquals("tinkers.smeltery", recipe.sourceId());
+            assertEquals(RecipeKind.SMELTERY, recipe.kind());
+            assertEquals("tinkers.smeltery", recipe.machineGroup());
+            assertTrue(recipe.conditions().requireFormedStructure());
+            assertFalse(recipe.conditions().requireMaintenance());
+            assertEquals(Set.of("tinkers.smeltery"), recipe.conditions().allowedMachineIds());
+            assertNotNull(recipe.fuel());
+            assertEquals(List.of(Fixtures.fluid("minecraft:lava")), recipe.fuel().anyOfFluids());
+            assertEquals(1, recipe.fuel().minUnitsPerBatch());
+            assertEquals(1000, recipe.fuel().burnTicksPerUnit());
+            assertFalse(recipe.fuel().residualAllowed());
+            assertTrue(result.layouts().layoutOf(recipe.id()).isPresent());
+        }
+        Recipe smelt = result.catalog().recipes().stream().filter(r -> r.outputs().size() == 1
+                && r.outputs().get(0).fluid() != null && r.outputs().get(0).fluid().fluidName().equals("test:molten_iron")
+                && r.inputs().size() == 1).findFirst().orElseThrow();
+        assertEquals(144, smelt.outputs().get(0).count());
+        assertEquals(1, smelt.inputs().get(0).count());
+        assertEquals(List.of(Fixtures.item("test:ore")), smelt.inputs().get(0).anyOfItems());
+        Ingredient catalyst = result.catalog().recipes().stream()
+                .filter(r -> r.outputs().get(0).item() != null
+                        && r.outputs().get(0).item().equals(Fixtures.item("test:cast_ingot")))
+                .findFirst().orElseThrow().inputs().get(1);
+        assertEquals(IngredientUse.CATALYST, catalyst.use());
+        assertEquals(0, catalyst.count());
+        Recipe casting = result.catalog().recipes().stream()
+                .filter(r -> r.outputs().get(0).item() != null
+                        && r.outputs().get(0).item().equals(Fixtures.item("test:cast_ingot")))
+                .findFirst().orElseThrow();
+        assertEquals(Fixtures.item("test:cast_mold"),
+                result.layouts().layoutOf(casting.id()).orElseThrow().castInput());
+        assertTrue(result.issues().isEmpty(), () -> "unexpected issues " + result.issues());
+        Fixtures.assertNoWarnOrError(result);
+        // Normal path produces recipes; missing class and missing member degrade explicitly.
+        OtherSourceTable.Entry tinkersEntry = OtherSourceTable.find("tinkers.smeltery").orElseThrow();
+        McOtherRecipeScanner.Probe sourceProbe = port.probe(tinkersEntry.probeTargets().get(0));
+        assertEquals(McOtherRecipeScanner.Probe.OK, sourceProbe);
+        Fixtures.FakePort missingClass = new Fixtures.FakePort()
+                .hideClass("tconstruct.library.crafting.Smeltery");
+        OtherRecipeReadResult absent = new OtherRecipeReader(new McOtherRecipeScanner(missingClass))
+                .readSource("tinkers.smeltery", Fixtures.ctx("tinkers-absent"));
+        assertTrue(absent.catalog().recipes().isEmpty());
+        assertFalse(absent.statuses().get(0).available());
+        assertEquals("provider_unavailable", absent.statuses().get(0).reason());
+        assertEquals("rts.automation.recipe.other.diag.provider_unavailable", absent.issues().get(0).messageKey());
+        Fixtures.FakePort missingMember = new Fixtures.FakePort()
+                .hideMember("tconstruct.library.crafting.Smeltery#castingRecipes");
+        OtherRecipeReadResult mismatch = new OtherRecipeReader(new McOtherRecipeScanner(missingMember))
+                .readSource("tinkers.smeltery", Fixtures.ctx("tinkers-mismatch"));
+        assertTrue(mismatch.catalog().recipes().isEmpty());
+        assertFalse(mismatch.statuses().get(0).available());
+        assertEquals("api_mismatch", mismatch.statuses().get(0).reason());
+        assertEquals("rts.automation.recipe.other.diag.api_mismatch", mismatch.issues().get(0).messageKey());
     }
 }

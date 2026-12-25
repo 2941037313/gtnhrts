@@ -118,4 +118,67 @@ final class NasaWorkbenchReadTest {
         assertEquals("RTS-PLAN-002",
                 Fixtures.diagnostic(result, "nasa.workbench", "unverified").code());
     }
+
+    @Test
+    void reflectiveExtractionReadsTier1RecipesSkipsTier2AndDynamicAndHonoursMissingStates() {
+        Fixtures.FakePort port = new Fixtures.FakePort();
+        List<Object> cells = new ArrayList<>(Arrays.asList(
+                Fixtures.fakeItem("test:nasa_a", 1), Fixtures.fakeItem("test:nasa_b", 1), null,
+                Fixtures.fakeItem("test:nasa_c", 1), Fixtures.fakeItem("test:nasa_d", 1), null,
+                Fixtures.fakeItem("test:nasa_e", 1), Fixtures.fakeItem("test:nasa_f", 1),
+                Fixtures.fakeItem("test:nasa_g", 1)));
+        Map<String, Object> resultStack = Fixtures.fakeItem("test:nasa_result", 1);
+        List<Object> recipes = new ArrayList<>();
+        recipes.add(Map.<String, Object>of("getTier", 1, "getInput", cells, "getOutput", resultStack));
+        recipes.add(Map.<String, Object>of("getTier", 2, "getInput", cells,
+                "getOutput", Fixtures.fakeItem("test:tier2_result", 1)));
+        recipes.add(Map.<String, Object>of("getTier", 1, "getInput", "dynamic-marker", "getOutput", resultStack));
+        port.staticField("micdoodle8.mods.galacticraft.core.util.RecipeUtil#nasaWorkbenchRecipes", recipes);
+        OtherRecipeReadResult result = new OtherRecipeReader(new McOtherRecipeScanner(port))
+                .readSource("nasa.workbench", Fixtures.ctx("nasa-reflect"));
+        OtherSourceStatus status = result.statuses().stream().filter(s -> s.sourceId().equals("nasa.workbench"))
+                .findFirst().orElseThrow();
+        assertTrue(status.available());
+        assertEquals("reflection", status.verification());
+        assertEquals(1, result.catalog().recipes().size());
+        Recipe recipe = result.catalog().recipes().get(0);
+        assertTrue(recipe.id().canonical().matches("nasa:workbench/[0-9a-f]{16}"));
+        assertEquals("nasa.workbench", recipe.sourceId());
+        assertEquals("nasa.workbench", recipe.machineGroup());
+        assertEquals(RecipeKind.CUSTOM, recipe.kind());
+        assertEquals(0, recipe.durationTicks());
+        assertNull(recipe.fuel());
+        assertEquals(7, recipe.inputs().size());
+        for (Ingredient ingredient : recipe.inputs()) {
+            assertEquals(1, ingredient.count());
+            assertEquals(1, ingredient.batchQuantum());
+            assertEquals(10_000, ingredient.consumeChanceBp());
+        }
+        assertEquals(Fixtures.item("test:nasa_result"), recipe.outputs().get(0).item());
+        assertEquals(OutputRole.PRIMARY, recipe.outputs().get(0).role());
+        OtherRecipeLayout layout = result.layouts().layoutOf(recipe.id()).orElseThrow();
+        assertEquals(3, layout.gridWidth());
+        assertEquals(3, layout.gridHeight());
+        assertEquals(List.of(0, 1, -1, 2, 3, -1, 4, 5, 6), layout.slotToInput());
+        assertEquals(1, result.issues().size());
+        OtherScanIssue issue = result.issues().get(0);
+        assertEquals("rts.automation.recipe.other.diag.non_static_output", issue.messageKey());
+        assertEquals("nasaWorkbenchRecipes#2", issue.args().get("sample"));
+        // Tier-2+ is not a published recipe, only an explicit limitation (one INFO limitation diagnostic).
+        assertEquals(1, Fixtures.diagnostic(result, "nasa.workbench", "limitations").args().get("count"));
+        Fixtures.FakePort missingClass = new Fixtures.FakePort()
+                .hideClass("micdoodle8.mods.galacticraft.core.util.RecipeUtil");
+        OtherRecipeReadResult absent = new OtherRecipeReader(new McOtherRecipeScanner(missingClass))
+                .readSource("nasa.workbench", Fixtures.ctx("nasa-absent"));
+        assertTrue(absent.catalog().recipes().isEmpty());
+        assertFalse(absent.statuses().get(0).available());
+        assertEquals("provider_unavailable", absent.statuses().get(0).reason());
+        Fixtures.FakePort missingMember = new Fixtures.FakePort()
+                .hideMember("micdoodle8.mods.galacticraft.core.util.RecipeUtil#nasaWorkbenchRecipes");
+        OtherRecipeReadResult mismatch = new OtherRecipeReader(new McOtherRecipeScanner(missingMember))
+                .readSource("nasa.workbench", Fixtures.ctx("nasa-mismatch"));
+        assertTrue(mismatch.catalog().recipes().isEmpty());
+        assertFalse(mismatch.statuses().get(0).available());
+        assertEquals("api_mismatch", mismatch.statuses().get(0).reason());
+    }
 }

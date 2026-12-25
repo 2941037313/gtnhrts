@@ -155,4 +155,62 @@ final class GtSpecialMapsReadTest {
         assertEquals(-1, diagnostic.stageIndex());
         assertEquals(1, Fixtures.diagnostic(result, "cauldron", "limitations").args().get("count"));
     }
+
+    @Test
+    void reflectiveGtSpecialMapExtractionReadsFourMapsThroughTheSamePort() {
+        Fixtures.FakePort port = new Fixtures.FakePort();
+        Map<String, Object> maps = new LinkedHashMap<>();
+        maps.put("gt.recipe.cokeoven", Map.of("mRecipeList", List.of(gtRecipe(
+                Fixtures.fakeItem("minecraft:coal", 1), Fixtures.fakeItem("test:coke", 1), 1000, 0L))));
+        maps.put("gt.recipe.industrialcokeoven", Map.of("mRecipeList", List.of(gtRecipe(
+                Fixtures.fakeItem("minecraft:coal", 1), Fixtures.fakeItem("test:coke", 1), 200, 128L))));
+        maps.put("gt.recipe.industrialchisel", Map.of("mRecipeList", List.of(gtRecipe(
+                Fixtures.fakeItem("test:block", 1), Fixtures.fakeItem("test:chiseled", 1), 100, 32L))));
+        maps.put("gt.recipe.cauldron", Map.of("mRecipeList", List.of(gtRecipe(
+                Fixtures.fakeItem("test:dirty", 1), Fixtures.fakeItem("test:clean", 1), 0, 0L))));
+        port.staticField("gregtech.api.recipes.RecipeMap#ALL_RECIPE_MAPS", maps);
+        OtherRecipeReader reader = new OtherRecipeReader(new McOtherRecipeScanner(port));
+        Recipe coke = Fixtures.onlyRecipe(reader.readSource("gt.cokeoven", Fixtures.ctx("gt-fake-coke")));
+        assertTrue(coke.id().canonical().matches("gt:cokeoven/[0-9a-f]{16}"));
+        assertEquals(0, coke.conditions().minTier());
+        assertTrue(coke.conditions().requireFormedStructure());
+        assertFalse(coke.conditions().requireMaintenance());
+        assertEquals(1000, coke.durationTicks());
+        Recipe industrial = Fixtures.onlyRecipe(reader.readSource("gt.industrialcokeoven",
+                Fixtures.ctx("gt-fake-industrial")));
+        assertTrue(industrial.id().canonical().matches("gt:industrialcokeoven/[0-9a-f]{16}"));
+        assertEquals(2, industrial.conditions().minTier());
+        assertTrue(industrial.conditions().requireFormedStructure());
+        assertTrue(industrial.conditions().requireMaintenance());
+        assertEquals(200, industrial.durationTicks());
+        Recipe chisel = Fixtures.onlyRecipe(reader.readSource("chisel", Fixtures.ctx("gt-fake-chisel")));
+        assertTrue(chisel.id().canonical().matches("chisel:industrial/[0-9a-f]{16}"));
+        assertEquals("chisel", chisel.sourceId());
+        assertEquals("gt.industrialchisel", chisel.machineGroup());
+        assertEquals(1, chisel.conditions().minTier());
+        assertFalse(chisel.conditions().requireFormedStructure());
+        Recipe cauldron = Fixtures.onlyRecipe(reader.readSource("cauldron", Fixtures.ctx("gt-fake-cauldron")));
+        assertTrue(cauldron.id().canonical().matches("cauldron:wash/[0-9a-f]{16}"));
+        assertEquals(0, cauldron.durationTicks());
+        assertFalse(cauldron.conditions().requireFormedStructure());
+        for (Recipe recipe : List.of(coke, industrial, chisel, cauldron)) {
+            assertEquals(RecipeKind.MACHINE, recipe.kind());
+            assertNull(recipe.fuel());
+            assertTrue(recipe.flags().isEmpty());
+            assertEquals(0, recipe.inputs().get(0).batchQuantum());
+            assertEquals(10_000, recipe.inputs().get(0).consumeChanceBp());
+        }
+    }
+
+    private static Map<String, Object> gtRecipe(Map<String, Object> inputStack, Map<String, Object> outputStack,
+            int duration, long euT) {
+        Map<String, Object> recipe = new LinkedHashMap<>();
+        recipe.put("mInputs", List.of(inputStack));
+        recipe.put("mOutputs", List.of(outputStack));
+        recipe.put("mInputChances", new int[]{0});
+        recipe.put("mOutputChances", new int[]{0});
+        recipe.put("mDuration", duration);
+        recipe.put("mEUt", euT);
+        return recipe;
+    }
 }

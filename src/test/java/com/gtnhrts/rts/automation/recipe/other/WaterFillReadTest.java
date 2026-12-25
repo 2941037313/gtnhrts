@@ -103,4 +103,71 @@ final class WaterFillReadTest {
         assertEquals("rts.automation.recipe.other.diag.provider_unavailable",
                 Fixtures.diagnostic(missing, "water.fill", "provider_unavailable").messageKey());
     }
+
+    @Test
+    void reflectiveExtractionReadsWaterContainersAndHonoursMissingThreeStates() {
+        Fixtures.FakePort port = new Fixtures.FakePort();
+        Map<String, Object> filledWater = Fixtures.fakeItem("test:water_bucket", 1);
+        Map<String, Object> filledLava = Fixtures.fakeItem("test:lava_bucket", 1);
+        Map<String, Object> unreadableFilled = Map.of("unreadable", true);
+        Map<String, Object> waterFluid = Fixtures.fakeFluid("water", 1000);
+        Map<String, Object> lavaFluid = Fixtures.fakeFluid("lava", 1000);
+        Map<Object, Object> registry = new LinkedHashMap<>();
+        registry.put(filledWater, waterFluid);
+        registry.put(filledLava, lavaFluid);
+        registry.put(unreadableFilled, waterFluid);
+        port.staticField("net.minecraftforge.fluids.FluidContainerRegistry#fluidContainers", registry);
+        port.staticCall("net.minecraftforge.fluids.FluidContainerRegistry#getContainerForFilledItem", args -> {
+            if (args[0] == filledWater) return Fixtures.fakeItem("test:empty_bucket", 1);
+            if (args[0] == filledLava) return Fixtures.fakeItem("test:empty_lava_bucket", 1);
+            return null;
+        });
+        OtherRecipeReadResult result = new OtherRecipeReader(new McOtherRecipeScanner(port))
+                .readSource("water.fill", Fixtures.ctx("water-reflect"));
+        OtherSourceStatus status = result.statuses().stream().filter(s -> s.sourceId().equals("water.fill"))
+                .findFirst().orElseThrow();
+        assertTrue(status.available());
+        assertEquals("reflection", status.verification());
+        assertEquals(1, result.catalog().recipes().size());
+        Recipe recipe = result.catalog().recipes().get(0);
+        assertTrue(recipe.id().canonical().matches("water:fill/[0-9a-f]{16}"));
+        assertEquals("water.fill", recipe.sourceId());
+        assertEquals("water.source", recipe.machineGroup());
+        assertEquals(RecipeKind.CUSTOM, recipe.kind());
+        assertEquals(Fixtures.item("test:empty_bucket"), recipe.inputs().get(0).anyOfItems().get(0));
+        assertEquals(IngredientUse.CONSUME, recipe.inputs().get(0).use());
+        assertEquals(List.of(), recipe.inputs().get(0).anyOfFluids());
+        assertTrue(recipe.inputs().get(0).anyOfFluids().isEmpty());
+        assertEquals(Fixtures.item("test:water_bucket"), recipe.outputs().get(0).item());
+        assertEquals(OutputRole.PRIMARY, recipe.outputs().get(0).role());
+        OtherRecipeLayout layout = result.layouts().layoutOf(recipe.id()).orElseThrow();
+        assertEquals(Fixtures.item("test:empty_bucket"), layout.emptyContainer());
+        assertEquals(Fixtures.item("test:water_bucket"), layout.filledContainer());
+        assertEquals(1000, layout.containedFluidMb());
+        assertEquals(2, result.issues().size());
+        Map<String, OtherScanIssue> issues = new LinkedHashMap<>();
+        for (OtherScanIssue issue : result.issues()) issues.put(issue.messageKey(), issue);
+        assertTrue(issues.containsKey("rts.automation.recipe.other.diag.not_water"));
+        assertTrue(issues.containsKey("rts.automation.recipe.other.diag.unregistered_container"));
+        assertTrue(result.issues().stream().allMatch(i -> i.sourceId().equals("water.fill")
+                && i.severity() == PlanSeverity.WARN));
+        // Missing class -> provider_unavailable, never an empty "no recipes" source.
+        Fixtures.FakePort missingClass = new Fixtures.FakePort()
+                .hideClass("net.minecraftforge.fluids.FluidContainerRegistry");
+        OtherRecipeReadResult absent = new OtherRecipeReader(new McOtherRecipeScanner(missingClass))
+                .readSource("water.fill", Fixtures.ctx("water-absent"));
+        assertTrue(absent.catalog().recipes().isEmpty());
+        assertFalse(absent.statuses().get(0).available());
+        assertEquals("provider_unavailable", absent.statuses().get(0).reason());
+        assertEquals("rts.automation.recipe.other.diag.provider_unavailable", absent.issues().get(0).messageKey());
+        // Class present but required member missing -> api_mismatch.
+        Fixtures.FakePort missingMember = new Fixtures.FakePort()
+                .hideMember("net.minecraftforge.fluids.FluidContainerRegistry#getContainerForFilledItem");
+        OtherRecipeReadResult mismatch = new OtherRecipeReader(new McOtherRecipeScanner(missingMember))
+                .readSource("water.fill", Fixtures.ctx("water-mismatch"));
+        assertTrue(mismatch.catalog().recipes().isEmpty());
+        assertFalse(mismatch.statuses().get(0).available());
+        assertEquals("api_mismatch", mismatch.statuses().get(0).reason());
+        assertEquals("rts.automation.recipe.other.diag.api_mismatch", mismatch.issues().get(0).messageKey());
+    }
 }

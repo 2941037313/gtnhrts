@@ -95,4 +95,71 @@ final class RailcraftCokeOvenReadTest {
             }
         }
     }
+
+    @Test
+    void reflectiveExtractionReadsCokeOvenListAndDegradesOnMissingClassOrMember() {
+        Fixtures.FakePort port = new Fixtures.FakePort();
+        List<Object> recipes = new ArrayList<>();
+        recipes.add(Map.<String, Object>of(
+                "getInput", Fixtures.fakeItem("minecraft:coal", 1),
+                "getOutput", Fixtures.fakeItem("railcraft:coke", 1),
+                "getFluidOutput", Fixtures.fakeFluid("railcraft:creosote", 500),
+                "getCookTime", 1800));
+        recipes.add(Map.<String, Object>of(
+                "getInput", Fixtures.fakeItem("minecraft:coal", 1),
+                "getOutput", Fixtures.fakeItem("railcraft:coke", 1),
+                "getFluidOutput", Fixtures.fakeFluid("railcraft:creosote", 500),
+                "getCookTime", 0));
+        Map<String, Object> nullInput = new LinkedHashMap<>();
+        nullInput.put("getInput", null);
+        nullInput.put("getOutput", Fixtures.fakeItem("railcraft:coke", 1));
+        nullInput.put("getFluidOutput", Fixtures.fakeFluid("railcraft:creosote", 500));
+        nullInput.put("getCookTime", 100);
+        recipes.add(nullInput);
+        port.staticField("mods.railcraft.common.util.crafting.RailcraftCraftingManager#cokeOven", recipes);
+        OtherRecipeReadResult result = new OtherRecipeReader(new McOtherRecipeScanner(port))
+                .readSource("railcraft.coke_oven", Fixtures.ctx("railcraft-reflect"));
+        OtherSourceStatus status = result.statuses().stream()
+                .filter(s -> s.sourceId().equals("railcraft.coke_oven")).findFirst().orElseThrow();
+        assertTrue(status.available());
+        assertEquals("reflection", status.verification());
+        assertEquals(1, result.catalog().recipes().size());
+        Recipe recipe = result.catalog().recipes().get(0);
+        assertTrue(recipe.id().canonical().matches("railcraft:coke_oven/[0-9a-f]{16}"));
+        assertEquals("railcraft.coke_oven", recipe.sourceId());
+        assertEquals(RecipeKind.MACHINE, recipe.kind());
+        assertEquals("railcraft.coke_oven", recipe.machineGroup());
+        assertEquals(1800, recipe.durationTicks());
+        assertNull(recipe.fuel());
+        assertTrue(recipe.conditions().requireFormedStructure());
+        assertFalse(recipe.conditions().requireMaintenance());
+        assertEquals(Set.of("railcraft.coke_oven"), recipe.conditions().allowedMachineIds());
+        assertEquals(Fixtures.item("minecraft:coal"), recipe.inputs().get(0).anyOfItems().get(0));
+        assertEquals(Fixtures.item("railcraft:coke"), recipe.outputs().get(0).item());
+        assertEquals(OutputRole.PRIMARY, recipe.outputs().get(0).role());
+        assertEquals(Fixtures.fluid("railcraft:creosote"), recipe.outputs().get(1).fluid());
+        assertEquals(500, recipe.outputs().get(1).count());
+        assertEquals(OutputRole.EXTRA, recipe.outputs().get(1).role());
+        assertEquals(2, result.issues().size());
+        Map<String, OtherScanIssue> issues = new LinkedHashMap<>();
+        for (OtherScanIssue issue : result.issues()) issues.put(issue.messageKey(), issue);
+        assertEquals("rts.automation.recipe.other.diag.missing_duration",
+                issues.get("rts.automation.recipe.other.diag.missing_duration").messageKey());
+        assertEquals("cokeOven#1", issues.get("rts.automation.recipe.other.diag.missing_duration").args().get("sample"));
+        assertEquals("cokeOven#2", issues.get("rts.automation.recipe.other.diag.unreadable_input").args().get("sample"));
+        Fixtures.FakePort missingClass = new Fixtures.FakePort()
+                .hideClass("mods.railcraft.common.util.crafting.RailcraftCraftingManager");
+        OtherRecipeReadResult absent = new OtherRecipeReader(new McOtherRecipeScanner(missingClass))
+                .readSource("railcraft.coke_oven", Fixtures.ctx("railcraft-absent"));
+        assertTrue(absent.catalog().recipes().isEmpty());
+        assertFalse(absent.statuses().get(0).available());
+        assertEquals("provider_unavailable", absent.statuses().get(0).reason());
+        Fixtures.FakePort missingMember = new Fixtures.FakePort()
+                .hideMember("mods.railcraft.common.util.crafting.RailcraftCraftingManager#cokeOven");
+        OtherRecipeReadResult mismatch = new OtherRecipeReader(new McOtherRecipeScanner(missingMember))
+                .readSource("railcraft.coke_oven", Fixtures.ctx("railcraft-mismatch"));
+        assertTrue(mismatch.catalog().recipes().isEmpty());
+        assertFalse(mismatch.statuses().get(0).available());
+        assertEquals("api_mismatch", mismatch.statuses().get(0).reason());
+    }
 }
