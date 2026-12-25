@@ -149,6 +149,14 @@ public final class ProductionPlan {
     /** 从每个阶段到最终目标产物的自底向上 DAG 关键路径耗时（单位：tick）。 */
     private final int[] criticalPathTicks;
     private final int[] dependencyLayers;
+    private transient volatile ProductionTimeline previewTimeline;
+
+    /** Only build the more detailed resource schedule if the preview is actually displayed. */
+    public ProductionTimeline timeline() {
+        var value = previewTimeline;
+        if (value == null) previewTimeline = value = new ProductionTimeline(this, null);
+        return value;
+    }
 
     private ProductionPlan(ItemKey target, int targetCount, boolean success,
                            List<PlannedStage> stages, Map<ItemKey, Integer> baseResourcesUsed,

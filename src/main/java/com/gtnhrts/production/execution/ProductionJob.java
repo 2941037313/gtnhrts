@@ -37,6 +37,7 @@ import com.gtnhrts.production.recipe.ItemKey;
 import com.gtnhrts.production.recipe.ItemKeyAdapter;
 import com.gtnhrts.production.recipe.PinnedRecipeSpec;
 import com.gtnhrts.production.recipe.ProductionPlan;
+import com.gtnhrts.production.recipe.ProductionTimeline;
 import com.gtnhrts.production.recipe.ProductionPlanner;
 import com.gtnhrts.production.recipe.ProductionQueue;
 import com.gtnhrts.production.recipe.RecipeStep;
@@ -92,6 +93,7 @@ public final class ProductionJob {
     private final ManualBusPickup manualPickup = new ManualBusPickup();
     private int lastSurplusCheck;
     private final boolean[] completedStages;
+    private final JobTiming timing;
     private int completedCount;
     private int partialCraftIndex = -1;
     private int partialCraftItems;
@@ -381,6 +383,7 @@ public final class ProductionJob {
     ProductionJob(ProductionPlan plan, Map<String, String> previouslyConfirmed) {
         this.confirmedRecipes.putAll(previouslyConfirmed);
         this.completedStages = new boolean[plan.stages.size()];
+        this.timing = new JobTiming(plan.stages.size());
         useExecutionPlan(plan);
         this.dispatch = new MachineDispatch(plan, completedStages, runningStages);
         if (!plan.success) {
@@ -553,6 +556,10 @@ public final class ProductionJob {
         }
     }
 
+    public ProductionTimeline timeline() {
+        return timing.snapshot(plan, jobTick);
+    }
+
     public ProductionPlan getPlan() {
         return plan;
     }
@@ -628,6 +635,7 @@ public final class ProductionJob {
 
     void recordCraftReceipt(int index, int confirmed) {
         if (index < 0 || index >= plan.stages.size() || confirmed <= 0 || completedStages[index]) return;
+        timing.received(index, confirmed);
         var stage = plan.stages.get(index);
         if (!stage.recipe.isCraftingRecipe() || !stage.recipe.primaryOutput.matches(plan.target)) return;
         if (partialCraftIndex != index) partialCraftItems = 0;
@@ -771,6 +779,8 @@ public final class ProductionJob {
         // 持续实时观测每一台异步运行中机器与匠魂冶炼炉熔化任务的 TileEntity 激活状态
         for (ActiveMachineRun run : runningStages.values()) {
             run.updateActivity(mc, jobTick);
+            timing.observe(run.stage.stageIndex, jobTick, run.assignedStation, run.observedActiveControllers(),
+                    run.controllerCount(), run.collectedOutput);
         }
         if (!updateActiveSmelteryMelts(mc)) {
             if (activeStep != null) {
@@ -1145,6 +1155,7 @@ public final class ProductionJob {
                 for (int i = 0; i <= plan.fluidCellBootstrapStageIndex && i < completedStages.length; i++) {
                     if (!completedStages[i]) {
                         completedStages[i] = true;
+                        timing.finish(i, jobTick);
                         completedCount++;
                     }
                 }
@@ -1164,6 +1175,7 @@ public final class ProductionJob {
         for (Map.Entry<Integer, ActiveSmelteryMelt> entry : activeSmelteryMelts.entrySet()) {
             ActiveSmelteryMelt melt = entry.getValue();
             if (!melt.waveMelting) continue;
+            timing.observe(entry.getKey(), jobTick, melt.stage.station, 1, 1, 0);
             TileEntity te = mc.theWorld.getTileEntity(melt.smelteryPos.x, melt.smelteryPos.y, melt.smelteryPos.z);
             if (te == null || !TinkersRecipeBridge.isValidSmeltery(te)) {
                 failureReason = "Smeltery @" + melt.smelteryPos + " is no longer valid during melting";
@@ -1666,6 +1678,7 @@ public final class ProductionJob {
         if (idx >= 0 && idx < completedStages.length && !completedStages[idx]) {
             fullDepositChests.clear(); // 新工序需要卸下的物品可能适合刚才放不进的箱子。
             completedStages[idx] = true;
+            timing.finish(idx, jobTick);
             completedCount++;
             if (idx > plan.fluidCellBootstrapStageIndex) {
                 ProductionPlan.PlannedStage stage = plan.stages.get(idx);
@@ -3490,6 +3503,7 @@ public final class ProductionJob {
             run.checkingOldOutputs = !isCollect && !run.loadedOnce && run.boundLine == null;
         }
         this.activeStepStageIdx = stageIdx;
+        timing.begin(step instanceof StorageFetchAction fetch ? fetch.getRequestingStage() : stageIdx, jobTick);
         this.activeStepIsLoad = isLoad;
         this.activeStepIsCollect = isCollect;
         this.highlightedTarget = highlight;

@@ -274,9 +274,7 @@ public final class LiquidOverlays {
             if (!plan.routeMaterialShortfalls.isEmpty()) return RtsI18n.zhEn("缺少 ", "Missing ") + plan.routeMaterialShortfalls;
             return plan.availabilitySummary();
         }
-        long seconds = Math.max(1, (plan.getTotalCriticalPathTicks() + 19L) / 20L);
-        return RtsI18n.zhEn("材料齐全 · " + plan.stages.size() + " 道工序 · 加工约 " + seconds + " 秒",
-                "Ready · " + plan.stages.size() + " steps · ~" + seconds + " s processing");
+        return RtsI18n.zhEn("材料齐全 · ", "Ready · ") + OrderTiming.summary(plan, plan.timeline(), false);
     }
     private java.util.function.IntConsumer reviewQuantity;
 

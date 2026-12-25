@@ -8,6 +8,7 @@ import com.gtnhrts.client.RtsI18n;
 import com.gtnhrts.production.execution.TaskManager;
 import com.gtnhrts.production.execution.TaskReport;
 import com.gtnhrts.production.recipe.ProductionPlan;
+import com.gtnhrts.production.recipe.ProductionTimeline;
 import com.gtnhrts.production.recipe.ProductionQueue;
 import com.gtnhrts.ui.glass.RtsIcons;
 import com.gtnhrts.ui.glass.RtsIcons.Icon;
@@ -139,6 +140,39 @@ final class OrderBoard {
         return !plan.missing.isEmpty() ? State.SUPPLIES : State.BLOCKED;
     }
 
+    private ProductionTimeline time(QueueEntrySnapshot item, ProductionPlan plan) {
+        var running = tasks.getActiveJob();
+        return (item == null || active(item)) && running != null && running.getPlan() == plan ? running.timeline() : plan.timeline();
+    }
+
+    private ProductionPlan timedPlan(QueueEntrySnapshot item) {
+        boolean live = active(item) && job != null && job.active;
+        var plan = live ? job.plan : item.lastPlan;
+        if (plan == null || !plan.success || plan.stages.isEmpty()) return null;
+        return live || item.target.equals(plan.target) && item.count == plan.targetCount ? plan : null;
+    }
+
+    private String timingTip(QueueEntrySnapshot item) {
+        var plan = timedPlan(item);
+        return plan == null ? "" : "\n" + OrderTiming.summary(plan, time(item, plan), active(item));
+    }
+
+    private void drawQueueTime(CommanderWidgets k, int w, int h, boolean over) {
+        long total = 0;
+        boolean partial = false;
+        for (var order : orders) {
+            var plan = timedPlan(order);
+            if (plan == null) { partial = true; continue; }
+            var schedule = time(order, plan);
+            total = ProductionTimeline.add(total, schedule.remainingTicks());
+            partial |= schedule.overdue();
+        }
+        text(OrderTiming.queue(total, partial, w < 95), 0, 0, w, h, 11, k.colors.muted);
+        if (over) k.tooltip(zhEn("队列", "Queue ") + OrderTiming.queue(total, partial, false)
+                + (partial ? zhEn("\n仅统计已有估时的加工，部分任务尚待核对。", "\nOnly estimated work is included.") : "")
+                + zhEn("\n不含走路、缺电和网络等待。", "\nExcludes travel, power and network delays."));
+    }
+
     private void paintOrder(CommanderWidgets k, QueueEntrySnapshot item, State state, int w, int h, boolean over) {
         var p = k.colors;
         int ink = state.ink(p);
@@ -159,7 +193,7 @@ final class OrderBoard {
         if (state.icon == null) center("!", x, 0, 16, h, 13, ink);
         else RtsIcons.draw(state.icon, x + 9, h / 2d, 14, ink);
         center(state.label(), x + 15, 0, badge - 17, h, 11, ink);
-        if (over) k.tooltip(item.displayName + " " + amount + " · " + state.label());
+        if (over) k.tooltip(item.displayName + " " + amount + " · " + state.label() + timingTip(item));
     }
 
     private void homeRows(CommanderWidgets k, CommanderBounds area, List<QueueEntrySnapshot> items) {
@@ -251,7 +285,7 @@ final class OrderBoard {
             if (over) {
                 String detail = item.lastPlan != null && state.issue() && !active(item)
                         ? OrderMaterials.issue(item.lastPlan) : "";
-                if (!picked || !detail.isBlank()) k.tooltip(item.displayName + (detail.isBlank() ? "" : "\n" + detail));
+                k.tooltip(item.displayName + (detail.isBlank() ? timingTip(item) : "\n" + detail));
             }
         }, (item, button) -> {
             var row = ProductionQueue.get().findByEntryId(item.entryId);
@@ -293,7 +327,9 @@ final class OrderBoard {
         var filters = bar.before(4 * unit + start + 6);
         int alertWidth = issues.isEmpty() && !issuesOnly ? 0 : filters.w() >= 180 ? 88 : 56;
         var all = filters.before(alertWidth);
-        var queue = all.left(132);
+        int timeWidth = all.w() < 94 ? 0 : Math.min(122, Math.max(50, all.w() - 118));
+        var queue = all.before(timeWidth).left(132);
+        if (timeWidth > 0) k.paint(all.after(queue.w() + 5), (w,h,over) -> drawQueueTime(k, w, h, over));
         String title = filterCaption(zhEn("合成队列", "Queue"), orders.size(), queue.w() - 23, 12);
         k.button(queue, title, Icon.LIST, issuesOnly ? Style.TEXT : Style.OUTLINE,
                 zhEn("全部任务", "All orders"), () -> filter(false));
@@ -437,7 +473,9 @@ final class OrderBoard {
             String msg = frozen ? zhEn("已暂停", "Paused")
                     : preview != null && preview.checking ? zhEn("检查中…", "Checking…")
                     : plan == null ? zhEn("待检查", "Not checked")
-                    : plan.success ? zhEn("可以合成", "Ready") : OrderMaterials.issue(plan);
+                    : plan.success && plan.stages.isEmpty() ? zhEn("可以合成", "Ready")
+                    : plan.success ? zhEn("可以合成 · ", "Ready · ") + OrderTiming.estimate(plan.timeline(), false)
+                    : OrderMaterials.issue(plan);
             k.hit(info, (w,h,over) -> {
                 int ink = plan != null && !plan.success && !preview.checking ? p.trmWarn() : p.muted;
                 text(msg, 0, 0, w, h, 12, ink);
@@ -452,6 +490,14 @@ final class OrderBoard {
         var menu = area.top(26);
         var content = area.below(30);
         boolean showSteps = !view.tree() || item.entryId.equals(steps);
+        var clock = view.tree() ? menu.before(64).after(194) : menu.after(70);
+        if (!plan.stages.isEmpty() && clock.w() >= 48) k.paint(clock, (w,h,over) -> {
+            var timing = time(item, plan);
+            String eta = w < 86 ? "≈" + OrderTiming.duration(timing.remainingTicks())
+                    : OrderTiming.estimate(timing, active(item));
+            text(eta, 0, 0, w, h, 11, k.colors.accent);
+            if (over) k.tooltip(OrderTiming.summary(plan, timing, active(item)));
+        });
         if (view.tree()) {
             k.tabs(menu.before(64).left(190), new String[]{zhEn("合成树", "Tree"),
                     plan.stages.isEmpty() ? zhEn("用料", "Materials") : zhEn("步骤", "Steps")},
@@ -465,25 +511,12 @@ final class OrderBoard {
                 if (summary > 0) materialRows(k, "preview_" + item.entryId, content.bottom(summary));
                 return;
             }
-        } else k.title(menu, zhEn("步骤", "Steps"));
+        } else k.title(menu.left(66), zhEn("步骤", "Steps"));
         var p = k.colors;
         if (!plan.stages.isEmpty()) {
             k.virtualList("steps_" + item.entryId, content, plan.stages.size(), 34, 22,
                     i -> plan.stages.get(i).recipe.primaryOutput, null, (i,w,h,hover) -> {
-                var step = plan.stages.get(i);
-                var running = tasks.getActiveJob();
-                boolean same = active(item) && running != null && running.getPlan() == plan;
-                boolean done = same && running.isStageCompleted(step.stageIndex);
-                boolean busy = same && running.isStageRunning(step.stageIndex);
-                rect(0, h - 1, w, 1, 0, p.trmHairline());
-                var output = step.recipe.primaryOutput;
-                String label = output.displayName + " " + HomeStatus.count(output, step.expectedOutputCount);
-                String machine = RtsI18n.machineName(step.recipe.machineId);
-                strong(label, 26, 0, w - 98, 17, 12, p.ink);
-                text(machine, 26, 16, w - 98, 17, 11, p.muted);
-                String state = done ? zhEn("已完成", "Done") : busy ? zhEn("进行中", "Active") : zhEn("等待中", "Waiting");
-                right(state, w - 70, 0, 66, h, 11, done ? p.trmOk() : busy ? p.accent : p.muted);
-                if (hover) k.tooltip(label + " · " + machine);
+                OrderTiming.drawStep(k, plan, time(item, plan), i, w, h, hover);
             }, null);
         } else {
             var lines = materials;
@@ -526,9 +559,12 @@ final class OrderBoard {
     void progress(CommanderWidgets k, CommanderBounds bounds) {
         var p = k.colors;
         k.paint(bounds, (w, h, over) -> {
-            if (job == null || !job.active) return;
-            text(zhEn("已完成的步骤", "Steps completed"), 0, 0, w - 90, h - 9, 12, p.muted);
-            right(job.completedStages + " / " + job.totalStages, w - 90, 0, 90, h - 9, 12, p.ink);
+            if (job == null || !job.active || job.plan == null) return;
+            var timing = time(active, job.plan);
+            text(OrderTiming.estimate(timing, true), 0, 0, w - 82, h - 9, 11, p.muted);
+            right(job.completedStages + " / " + job.totalStages, w - 82, 0, 82, h - 9, 12, p.ink);
+            if (over) k.tooltip(zhEn("已完成的步骤 ", "Steps completed ") + job.completedStages + " / " + job.totalStages
+                    + "\n" + OrderTiming.summary(job.plan, timing, true));
             rect(0, h - 7, w, 5, 2, p.border);
             if (job.totalStages > 0)
                 rect(0, h - 7, (int) Math.min(w, (long) w * job.completedStages / job.totalStages), 5, 2, p.accent);

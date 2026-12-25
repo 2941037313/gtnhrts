@@ -45,7 +45,17 @@ final class OrderSheet {
         var p = k.colors;
         var b = k.body;
         var header = k.header.inset(k.pad, 0);
-        k.title(header.before(35), zhEn("合成预览", "Craft preview"));
+        var plan = data.plan;
+        boolean timed = plan != null && plan.success && !plan.stages.isEmpty();
+        var heading = header.before(35);
+        int titleWidth = Math.min(112, heading.w() / 2);
+        k.title(timed ? heading.left(titleWidth) : heading, zhEn("合成预览", "Craft preview"));
+        if (timed) k.paint(heading.after(titleWidth), (w, h, over) -> {
+            String estimate = w < 84 ? "≈" + OrderTiming.duration(plan.timeline().remainingTicks())
+                    : OrderTiming.estimate(plan.timeline(), false);
+            right(estimate, 0, 0, w, h, 12, p.accent);
+            if (over) k.tooltip(OrderTiming.summary(plan, plan.timeline(), false));
+        });
         k.icon(header.right(28), RtsIcons.Icon.CLOSE, zhEn("关闭", "Close"), events::close);
 
         boolean compact = b.h() < 368;
@@ -101,8 +111,15 @@ final class OrderSheet {
         var state = b.above(actionHeight + 5).bottom(compact ? 22 : 30);
         var links = b.above(actionHeight + state.h() + 7).bottom(compact ? 24 : 32);
         var table = b.above(actionHeight + state.h() + links.h() + 11);
-        var plan = data.plan;
         boolean ready = plan != null && plan.success;
+        boolean ownLine = timed && table.h() >= 76;
+        if (ownLine) {
+            k.paint(table.top(21), (w,h,over) -> {
+                text(OrderTiming.bottleneck(plan, plan.timeline()), 0, 0, w, h, 11, p.trmWarn());
+                if (over) k.tooltip(OrderTiming.summary(plan, plan.timeline(), false));
+            });
+            table = table.below(22);
+        }
         boolean blocked = plan != null && !plan.success;
         var lines = OrderMaterials.rows(plan);
         if (!lines.isEmpty() && table.h() > 40) {
@@ -131,6 +148,11 @@ final class OrderSheet {
         k.paint(state, (w, h, over) -> {
             if (ready) {
                 strong(zhEn("材料齐全", "Ready"), 0, 0, w / 3, h, 12, p.trmOk());
+                if (timed && over) k.tooltip(OrderTiming.summary(plan, plan.timeline(), false));
+                if (timed && !ownLine && (hint == null || hint.produced() == data.amount)) {
+                    right(OrderTiming.bottleneck(plan, plan.timeline()), w / 3, 0, w * 2 / 3, h, 11, p.trmWarn());
+                    return;
+                }
                 if (hint == null ? plan.stages.size() < 2 : hint.produced() == data.amount) return;
                 String detail = hint == null ? plan.stages.size() + zhEn(" 道工序", plan.stages.size() == 1 ? " step" : " steps")
                         : hint.batches() + zhEn(" 批 · 预计 ", hint.batches() == 1 ? " batch · " : " batches · ") + OrderMaterials.amount(item, hint.produced())
