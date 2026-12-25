@@ -15,6 +15,16 @@ final class RecipeDirection {
 
     enum Source { PRODUCTION, POWDER, CONVERSION }
 
+    /** GTNR 会反转组装和工作台配方，生成的拆解配方不一定带 RECYCLE 标记。 */
+    static boolean isRecoveryMap(String id) {
+        return "gtnr.recipe.disassembler".equalsIgnoreCase(id)
+                || "gt.recipe.disassembler".equalsIgnoreCase(id)
+                || "ic.recipe.recycler".equalsIgnoreCase(id)
+                || "ic2.recycler".equalsIgnoreCase(id) // GT 回收机的 NEI 页面
+                || "otht.recipe.RCY".equalsIgnoreCase(id)
+                || "gt.recipe.recycler".equalsIgnoreCase(id);
+    }
+
     /** 同一种金属可能有多个模组的锭，换注册名没有改变原材料。 */
     static boolean repeatsMaterial(ItemKey input, Iterable<ItemKey> ancestors) {
         for (String tag : input.oreTags) {
@@ -48,8 +58,8 @@ final class RecipeDirection {
     }
 
     private static RecipeStep productionRecipe(RecipeStep step) {
-        if (step == null || RawMaterials.isRecycling(step) || !FluidSupply.isSource(step)
-                || "gt.recipe.recycler".equals(step.machineId) || "gt.recipe.disassembler".equals(step.machineId)) return null;
+        if (step == null || isRecoveryMap(step.machineId) || RawMaterials.isRecycling(step)
+                || !FluidSupply.isSource(step)) return null;
         boolean destructive = RecipeSelection.isDestructiveRemeltOrCrushStep(step);
         boolean recovery = (destructive || isRemelting(step)) && isBulkMaterial(step.primaryOutput);
         boolean circuit = isCircuit(step.primaryOutput) && step.inputs.stream()

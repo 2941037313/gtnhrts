@@ -37,6 +37,60 @@ class RecoveryRecipeFilterTest {
     }
 
     @Test
+    void disassemblyOfStockedMachinesIsNotASourceOfPartsEvenWithAnOldPin() {
+        ItemKey motor = ItemKey.of("test:lv_motor");
+        RecipeStep dismantle = new RecipeStep("gtnr:reverse", RecipeStep.Kind.GT_MACHINE,
+                "gtnr.recipe.disassembler", 1, -1, 600, List.of(consumed(HULL, 1)), List.of(), false,
+                motor, 2, List.of());
+        RecipeStep assemble = step("assembler", HULL, false, consumed(motor, 1));
+        // 同一订单的两项需求是兄弟节点。先拆库存整机，再用剩下的电机装回，会绕开递归栈的祖先检查。
+        ItemKey product = ItemKey.of("test:product");
+        RecipeStep finish = step("assembler", product, false, consumed(motor, 1), consumed(HULL, 1));
+        Map<ItemKey, List<RecipeStep>> recipes = Map.of(
+                motor, List.of(dismantle), HULL, List.of(assemble), product, List.of(finish));
+        IRecipeSource source = key -> recipes.getOrDefault(key, List.of());
+        List<WorldStation> machines = List.of(
+                WorldStation.gtMachine(new BlockPos3(1, 64, 1), dismantle.machineId, "Disassembler", 1, 300, -1),
+                WorldStation.gtMachine(new BlockPos3(2, 64, 1), assemble.machineId, "Assembler", 1, 301, -1));
+        Map<ItemKey, Integer> stock = Map.of(HULL, 1);
+        Map<String, String> pins = Map.of(motor.canonicalKey(), PinnedRecipeSpec.encode(dismantle));
+        ProductionPlan order = ProductionPlanner.plan(product, 1, stock, machines, source);
+
+        assertFalse(order.success, () -> order.stages.stream().map(s -> s.recipe.machineId).toList().toString());
+        assertTrue(order.stages.isEmpty());
+        assertTrue(order.rootTree.hasUnverifiedBranch);
+        assertFalse(ProductionPlanner.plan(motor, 1, stock, machines, source).success);
+        assertFalse(ProductionPlanner.plan(motor, 1, true, stock, machines, source, pins).success);
+        assertTrue(ProductionPlanner.diagnosticRecipeChoices(motor, source).isEmpty());
+        assertTrue(ProductionPlanner.recipeChoiceCandidates(motor, 1, stock, machines, source, null).isEmpty());
+        assertFalse(ProductionPlanner.plan(HULL, 1, stock, machines, source).success);
+        assertTrue(ProductionPlanner.plan(HULL, 1, Map.of(motor, 1), machines, source).success);
+
+        RecipeStep makeMotor = step("assembler", motor, false, consumed(PLATE, 1));
+        IRecipeSource both = key -> motor.equals(key) ? List.of(dismantle, makeMotor) : source.findRecipesProducing(key);
+        ProductionPlan shortage = ProductionPlanner.plan(product, 1, stock, machines, both);
+        assertEquals(List.of(PLATE), shortage.missing.stream().map(m -> m.item).toList());
+        ProductionPlan ready = ProductionPlanner.plan(product, 1, Map.of(HULL, 1, PLATE, 1), machines, both);
+        assertTrue(ready.success, ready.summary);
+        assertEquals(List.of(makeMotor, finish), ready.stages.stream().map(s -> s.recipe).toList());
+    }
+
+    @Test
+    void recoveryMapIdsAndNeiOverlaysAreExcludedWithoutARecycleFlag() {
+        RecipeStep forward = step("assembler", PLATE, false, consumed(IRON, 1));
+        for (String id : List.of("gt.recipe.recycler", "gt.recipe.disassembler", "ic.recipe.recycler",
+                "ic2.recycler", "gtnr.recipe.disassembler", "otht.recipe.RCY")) {
+            RecipeStep recovery = new RecipeStep("reverse", RecipeStep.Kind.GT_MACHINE, id,
+                    1, -1, 20, List.of(consumed(HULL, 1)), List.of(), false, PLATE, 1, List.of());
+            assertAll(id,
+                    () -> verifyBothDirections(recovery, forward),
+                    () -> assertTrue(PinnedRecipeSpec.isUnsupportedNonCraftingHandler("GTNEIDefaultHandler", id, "")),
+                    () -> assertTrue(PinnedRecipeSpec.isUnsupportedNonCraftingHandler("GTNEIDefaultHandler", "", id)));
+        }
+        assertFalse(PinnedRecipeSpec.isUnsupportedNonCraftingHandler("GTNEIDefaultHandler", "", forward.machineId));
+    }
+
+    @Test
     void oxygenDoesNotHideAnArcFurnaceRecoveryAndIronCanStillBeRefined() {
         ItemKey wrought = tagged("ingotWroughtIron");
         for (String machine : List.of("arcfurnace", "plasmaarcfurnace")) {

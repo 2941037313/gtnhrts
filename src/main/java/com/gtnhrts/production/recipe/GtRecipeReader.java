@@ -61,9 +61,7 @@ final class GtRecipeReader {
             "gt.recipe.replicator",
             "gt.recipe.massfab",
             "gt.recipe.uuamplifier",
-            "gt.recipe.disassembler",
-            "gt.recipe.fakecuttingsaw",
-            "gt.recipe.recycler"
+            "gt.recipe.fakecuttingsaw"
     ));
 
     static int index(Map<ItemMetaKey, List<IndexedGtRecipe>> gtByExact,

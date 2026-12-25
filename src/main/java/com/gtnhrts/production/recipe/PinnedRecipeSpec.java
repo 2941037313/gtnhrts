@@ -62,13 +62,12 @@ public final class PinnedRecipeSpec {
         return "gt.recipe.scanner".equals(mid)
                 || "gt.recipe.replicator".equals(mid)
                 || "gt.recipe.massfab".equals(mid)
-                || "gt.recipe.uuamplifier".equals(mid)
-                || "gt.recipe.disassembler".equals(mid)
-                || "gt.recipe.recycler".equals(mid);
+                || "gt.recipe.uuamplifier".equals(mid);
     }
 
     static boolean unsupportedDisplayMap(String id) {
-        return "gt.recipe.fakeassemblylineprocess".equalsIgnoreCase(id)
+        return RecipeDirection.isRecoveryMap(id)
+                || "gt.recipe.fakeassemblylineprocess".equalsIgnoreCase(id)
                 || "gt.recipe.fakeassemblyline".equalsIgnoreCase(id)
                 || "gt.recipe.researchstation".equalsIgnoreCase(id)
                 || "gt.recipe.treefarm".equalsIgnoreCase(id)
