@@ -39,11 +39,8 @@ final class StorageTransferBalance {
 
     private long count(List<Slot> slots) {
         long result = 0;
-        for (var slot : slots) {
-            ItemStack stack = slot.getStack();
-            if (stack != null && stack.stackSize > 0 && item.isItemEqual(stack)
-                    && ItemStack.areItemStackTagsEqual(item, stack)) result += stack.stackSize;
-        }
+        // 快捷栏绘制空单元可能附加空 NBT。槽位和光标使用相同的回执判定，仍严格核对非空标签。
+        for (var slot : slots) result += MachineTransfer.count(slot.getStack(), item);
         return result;
     }
 

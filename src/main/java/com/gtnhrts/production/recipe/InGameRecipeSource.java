@@ -2589,7 +2589,7 @@ public final class InGameRecipeSource implements IRecipeSource {
         if (item.isDamageable() && !item.getHasSubtypes()) meta = ItemKey.WILDCARD_META;
         if (item instanceof IFluidContainerItem) {
             try {
-                FluidStack fs = ((IFluidContainerItem) item).getFluid(stack);
+                FluidStack fs = ((IFluidContainerItem) item).getFluid(ItemKeyAdapter.fluidProbe(stack));
                 if (fs != null && fs.getFluid() != null && fs.amount > 0) {
                     reg = reg + "#fluid=" + fs.getFluid().getName().toLowerCase(Locale.ROOT);
                 }

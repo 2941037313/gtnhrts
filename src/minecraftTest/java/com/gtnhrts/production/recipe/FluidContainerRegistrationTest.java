@@ -10,6 +10,21 @@ import static org.junit.jupiter.api.Assertions.*;
 /** 用实际的物品栈验证固定单元和通用流体容器的空容器类型。 */
 class FluidContainerRegistrationTest {
     @Test
+    void probingAnEmptyCellCannotChangeItsStackabilityOnTheServer() {
+        var cell = new ItemFluidContainer(0, 1000) {
+            @Override public net.minecraftforge.fluids.FluidStack getFluid(ItemStack stack) {
+                if (!stack.hasTagCompound()) stack.setTagCompound(new net.minecraft.nbt.NBTTagCompound());
+                return null;
+            }
+        };
+        var empty = new ItemStack(cell, 4);
+        assertNull(ItemKeyAdapter.getContainedFluid(empty));
+        assertTrue(ItemKeyAdapter.isEmptyFluidContainer(empty));
+        assertFalse(empty.hasTagCompound());
+        assertEquals(4, empty.stackSize);
+    }
+
+    @Test
     void fixedCellWithAFluidInterfaceUsesItsRegisteredEmptyItem() {
         // 模拟 GT 单元。它实现了通用容器接口，但具体流体由物品编号决定，空单元是另一种物品。
         ItemFluidContainer fixed = new ItemFluidContainer(0, 0);

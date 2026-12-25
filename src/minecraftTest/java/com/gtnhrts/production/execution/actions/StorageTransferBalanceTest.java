@@ -68,6 +68,22 @@ class StorageTransferBalanceTest {
         assertEquals(-1, receipt.moved(window, new Object(), inventory, contents, false));
     }
 
+    @Test void renderedEmptyCellStillCountsOnTheHotbarButAChangedFluidDoesNot() {
+        var cell = new ItemStack(new net.minecraftforge.fluids.ItemFluidContainer(0, 1000));
+        chest.setInventorySlotContents(0, cell);
+        var hotbar = List.of(window.getSlot(54));
+        var receipt = new StorageTransferBalance(window, chest, cell, 1, contents, hotbar);
+        chest.setInventorySlotContents(0, null);
+        player.setInventorySlotContents(0, cell);
+        cell.setTagCompound(new NBTTagCompound());
+        assertEquals(1, receipt.moved(window, chest, contents, hotbar, false));
+        cell.getTagCompound().setString("Fluid", "ethylene");
+        assertEquals(-1, receipt.moved(window, chest, contents, hotbar, false));
+        cell.setTagCompound(null);
+        cell.stackSize = 2;
+        assertEquals(-1, receipt.moved(window, chest, contents, hotbar, false));
+    }
+
     @Test void withdrawalNeedsBothEndsAndSurvivesOnlyAKnownReopen() {
         var stack = new ItemStack(new Item(), 12);
         stack.setTagCompound(new NBTTagCompound());

@@ -363,7 +363,7 @@ public final class ItemKeyAdapter {
         Item item = stack.getItem();
         if (item instanceof IFluidContainerItem) {
             try {
-                FluidStack fs = ((IFluidContainerItem) item).getFluid(stack);
+                FluidStack fs = ((IFluidContainerItem) item).getFluid(fluidProbe(stack));
                 if (fs != null && fs.getFluid() != null && fs.amount > 0) {
                     return fs;
                 }
@@ -372,6 +372,12 @@ public final class ItemKeyAdapter {
             } catch (Throwable ignored) {}
         }
         return registered.apply(stack);
+    }
+
+    // IC2 的 getFluid 和显示名会给空单元写入 {}。客户端若单方面改了 NBT，
+    // 下次点击在本地是并堆，在服务端却是交换，剩下的一组会留在服务端光标上。
+    static ItemStack fluidProbe(ItemStack stack) {
+        return !stack.hasTagCompound() && isPartialFluidContainer(stack) ? stack.copy() : stack;
     }
 
     private static FluidStack registeredFluid(ItemStack stack) {
@@ -710,7 +716,7 @@ public final class ItemKeyAdapter {
             try {
                 IFluidContainerItem fc = (IFluidContainerItem) item;
                 if (fc.getCapacity(stack) > 0) {
-                    FluidStack fs = fc.getFluid(stack);
+                    FluidStack fs = fc.getFluid(stack.hasTagCompound() ? stack : stack.copy());
                     return fs == null || fs.amount <= 0;
                 }
             } catch (Throwable ignored) {}
@@ -830,6 +836,7 @@ public final class ItemKeyAdapter {
         // 将装有流体的 IFluidContainerItem（例如带流体 NBT 的 IC2 通用流体单元）与空单元严格区分开！
         if (item instanceof IFluidContainerItem) {
             try {
+                stack = fluidProbe(stack);
                 FluidStack contained = ((IFluidContainerItem) item).getFluid(stack);
                 if (contained != null && contained.getFluid() != null && contained.amount > 0) {
                     regName = regName + "#fluid=" + contained.getFluid().getName().toLowerCase(Locale.ROOT);
@@ -906,7 +913,7 @@ public final class ItemKeyAdapter {
         String rawFluidName = null;
         if (item instanceof IFluidContainerItem) {
             try {
-                FluidStack contained = ((IFluidContainerItem) item).getFluid(stack);
+                FluidStack contained = ((IFluidContainerItem) item).getFluid(fluidProbe(stack));
                 if (contained != null && contained.getFluid() != null && contained.amount > 0) {
                     rawFluidName = contained.getFluid().getName();
                 }

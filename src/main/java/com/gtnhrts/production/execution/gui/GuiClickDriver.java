@@ -463,7 +463,10 @@ public final class GuiClickDriver {
     }
 
     public static Slot cursorDestination(Container container, ItemStack held) {
-        Slot empty = null;
+        Slot empty = null, merge = null;
+        // 归还刚倒空的单元时，服务端可能仍区分空标签和无标签。优先落到实际空格。
+        boolean preferEmpty = held.getItem() instanceof net.minecraftforge.fluids.IFluidContainerItem
+                && held.hasTagCompound() && held.getTagCompound().hasNoTags();
         for (Object obj : container.inventorySlots) {
             if (!(obj instanceof Slot s) || s.getSlotIndex() < 9 || s.getSlotIndex() >= 36
                     || !ContainerSlotAdapter.isPlayerInventorySlot(s)
@@ -472,10 +475,14 @@ public final class GuiClickDriver {
             int limit = Math.min(held.getMaxStackSize(), s.getSlotStackLimit());
             if (limit <= 0) continue;
             if (st == null) {
+                if (preferEmpty) return s;
                 if (empty == null) empty = s;
             } else if (st.isItemEqual(held) && ItemStack.areItemStackTagsEqual(st, held)
-                    && st.stackSize < limit) return s;
+                    && st.stackSize < limit) {
+                if (!preferEmpty) return s;
+                if (merge == null) merge = s;
+            }
         }
-        return empty;
+        return empty != null ? empty : merge;
     }
 }

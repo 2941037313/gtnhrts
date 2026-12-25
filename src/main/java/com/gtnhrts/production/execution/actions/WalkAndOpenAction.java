@@ -306,13 +306,15 @@ public final class WalkAndOpenAction implements IExecutionStep {
                 }
                 int playerSelection = mc.thePlayer.inventory.currentItem;
                 try {
-                    if (coverSide != null ? !selectEmptyHand(mc) : !selectSafeInteractionHotbarSlot(mc)) {
+                    boolean ready = coverSide != null ? selectEmptyHand(mc) : selectSafeInteractionHotbarSlot(mc);
+                    // 刚从箱子取出的物品可能在换位同一帧又同步到手上。等换位确认后再看实际选中格。
+                    if (handSettle > 0) return Status.RUNNING;
+                    if (!ready) {
                         failureReason = coverSide != null ? "打开覆盖板需要一个空背包格，请腾出一格"
-                                : "No safe hand for opening " + label + " @" + targetPos;
+                                : RtsI18n.zhEn("请腾出一个可安全开机的快捷栏位置", "Free a safe hotbar slot to open")
+                                        + " " + label + " @" + targetPos;
                         return Status.FAILED;
                     }
-                    // 主背包换位需要服务端确认。隔几 tick 重新核对空手和视线后再点，避免误用原物品。
-                    if (handSettle > 0) return Status.RUNNING;
                     TileEntity openingTe = mc.theWorld.getTileEntity(targetPos.x, targetPos.y, targetPos.z);
                     if (storage != null && (openingTe == null || openingTe.isInvalid())) {
                         failureReason = RtsI18n.zhEn("开箱目标不可用 ", "Storage is unavailable ") + targetPos;

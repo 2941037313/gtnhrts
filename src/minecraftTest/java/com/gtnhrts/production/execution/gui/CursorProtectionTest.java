@@ -14,6 +14,17 @@ class CursorProtectionTest {
     private final ContainerChest box = new ContainerChest(inventory, new InventoryBasic("box", false, 27));
     private final Item item = new Item();
 
+    @Test void aDrainedCellWithAnEmptyTagGoesBackToAFreeSlotBeforeMerging() {
+        var held = new ItemStack(new net.minecraftforge.fluids.ItemFluidContainer(0, 1000));
+        held.setTagCompound(new NBTTagCompound());
+        var stack = held.copy();
+        stack.stackSize = 4;
+        inventory.mainInventory[9] = stack;
+        assertEquals(10, GuiClickDriver.cursorDestination(box, held).getSlotIndex());
+        assertEquals(4, stack.stackSize);
+        assertEquals(1, held.stackSize);
+    }
+
     @Test void fullBackpackDoesNotUseFreeHotbarOrThrowItemsOutsideTheWindow() {
         for (int i = 9; i < 36; i++) inventory.mainInventory[i] = new ItemStack(item, 64);
         var held = new ItemStack(item);
