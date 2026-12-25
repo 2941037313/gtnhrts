@@ -26,6 +26,9 @@ public final class NavWorldBuilder {
             if (shape == null || !shape.pos().equals(view.pos())) {
                 throw new IllegalArgumentException("RTS-NAV-003 shape identity mismatch");
             }
+            if (!view.loaded() && shape.loaded()) {
+                throw new IllegalArgumentException("RTS-NAV-003 unloaded view cannot become loaded shape");
+            }
             compiled.add(shape);
         }
         return new NavWorld(snapshot.revision(), snapshot.dimension(), compiled);
