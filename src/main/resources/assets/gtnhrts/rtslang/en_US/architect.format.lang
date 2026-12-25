@@ -1,0 +1,15 @@
+rts.architect.format.diag.unsupported_format=This blueprint format or version is not supported.
+rts.architect.format.diag.too_new=This blueprint format version is newer than supported.
+rts.architect.format.diag.corrupt=The blueprint payload is malformed or truncated.
+rts.architect.format.diag.limit_exceeded=A blueprint format size, dimension, cell or depth limit was exceeded.
+rts.architect.format.diag.zip_unsafe=The archive failed zip-slip, entry or compression-bomb safety checks.
+rts.architect.format.diag.unknown_block=An unknown block id was preserved as an UNKNOWN placeholder.
+rts.architect.format.diag.unknown_property=An unknown block property or direction was preserved with a diagnostic.
+rts.architect.format.diag.be_field_dropped=Forbidden or non-allowlisted block entity data was dropped.
+rts.architect.format.diag.config_unknown=Block entity configuration is unknown and was not inferred.
+rts.architect.format.diag.entities_ignored=Entities included in the source file were ignored.
+rts.architect.format.diag.legacy_migrated=Legacy 1.7.10 block arrays were migrated to block states.
+rts.architect.format.diag.role_defaulted=An unknown structure role was replaced by the default role.
+rts.architect.format.diag.diagnostics_truncated=The format diagnostic list was capped at its limit.
+rts.architect.format.diag.blueprint_invalid=The decoded blueprint failed model validation.
+rts.architect.format.diag.write_unsupported=This format is import-only and cannot be exported.
