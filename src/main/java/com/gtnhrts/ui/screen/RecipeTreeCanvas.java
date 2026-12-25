@@ -574,7 +574,13 @@ final class RecipeTreeCanvas {
         if (data.recipe != null) {
             lines.add(process ? item : machine);
             if (data.isStationMissing()) lines.add(stationHint(data.recipe));
-            else if (process && data.station != null) lines.add(data.station.displayName + " · " + data.station.pos);
+            else if (process && data.station != null) {
+                lines.add(data.station.displayName + " · " + data.station.pos);
+                if (data.station.isBlastFurnace()) {
+                    lines.add(StationDiagnostics.furnace(data.station));
+                    if (data.station.blast != null) lines.add(data.station.blast.description());
+                }
+            }
             if (process) {
                 var r = data.recipe;
                 List<String> req = new ArrayList<>();
@@ -626,8 +632,11 @@ final class RecipeTreeCanvas {
             if ("gt.recipe.blastfurnace".equals(recipe.machineId) && found.stream().noneMatch(st -> st.matchesGtMap(recipe.machineId))) {
                 BlockPos3 controller = registry.pendingBlastController(world, feet);
                 if (controller != null) {
-                    lastStationHint = zhEn("已找到高炉主机 ", "Controller found ") + controller
-                            + zhEn("，请检查朝向和进出仓", ", check facing and ports");
+                    var st = registry.reinspectMachine(world, controller, feet);
+                    if (st != null) lastStationHint = stationHint(recipe, List.of(st), access, feet);
+                    else lastStationHint = controller + (controller.distSq(feet) > (double) access.stationRadius() * access.stationRadius()
+                            ? zhEn(" · 高炉超出扫描半径，请靠近后重新识别", " · Furnace outside scan range. Move closer")
+                            : zhEn(" · 已找到高炉控制器，机型或配方表尚未同步", " · Controller found. Waiting for machine data"));
                 }
             }
             hintAt = now;

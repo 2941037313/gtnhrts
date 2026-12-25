@@ -12,6 +12,8 @@ import com.gtnhrts.production.lines.ProductionLineStore;
 import com.gtnhrts.production.recipe.ItemKey;
 import com.gtnhrts.production.recipe.ItemKeyAdapter;
 import com.gtnhrts.production.recipe.RecipeStep.ItemAmount;
+import com.gtnhrts.production.recipe.StationDiagnostics;
+import com.gtnhrts.world.GtMachineInspector;
 import com.gtnhrts.ui.glass.RtsIcons.Icon;
 import com.gtnhrts.world.BlockPos3;
 import com.gtnhrts.world.MultiblockBinding;
@@ -45,6 +47,7 @@ final class FacilityEditor {
     private final StorageAccessConfig rules = StorageAccessConfig.get();
     private final StationRegistry registry = StationRegistry.get();
     private FacilityDraft draft;
+    private WorldStation selectedMachine;
     private String world;
     private LiquidWidgets.TextInput name, query, amount;
     private int mx, my;
@@ -96,6 +99,7 @@ final class FacilityEditor {
     void close() {
         if (active()) ui.setFocusedInputId(null);
         draft = null;
+        selectedMachine = null;
         onItem = null;
         recipe = -1;
         diagram = false;
@@ -111,12 +115,53 @@ final class FacilityEditor {
         draft = new FacilityDraft(store.nextUniqueId("line"), label, machine, previous);
         name.value = draft.name;
         advanced = draft.circuit >= 0 || draft.wastePos != null || !draft.products.isEmpty() || draft.region != null;
-        var primary = draft.machine == null ? null : registry.discoveredAt(draft.machine);
-        suggested = primary == null || primary.type != StationType.GT_MULTIBLOCK ? List.of()
+        selectedMachine = draft.machine == null ? null : registry.discoveredAt(draft.machine);
+        suggested = selectedMachine == null || selectedMachine.type != StationType.GT_MULTIBLOCK ? List.of()
                 : registry.getStationsOfType(StationType.GT_MULTIBLOCK).stream()
-                        .filter(primary::sharesMaterialPortWith)
+                        .filter(peer -> selectedMachine.machineId.equals(peer.machineId))
+                        .filter(selectedMachine::sharesMaterialPortWith)
                         .filter(peer -> store.machineLine(peer.pos) == null).toList();
         ui.setScrollOffset("line_config", 0);
+    }
+
+    void selectMachine() {
+        pick.accept(UnifiedBindDraft.select(UnifiedBindDraft.Context.MACHINES, UnifiedBindDraft.Mode.SELECT,
+                zhEn("选一台原版熔炉、GT 单方块或多方块控制器", "Pick one vanilla furnace, GT machine or controller"), points -> {
+            if (points.size() != 1) return UiActionResult.fail(zhEn("请只选一台机器", "Choose one machine"));
+            var pos = points.get(0);
+            var world = Minecraft.getMinecraft().theWorld;
+            var feet = RtsUiApi.world().getPlayerFeet();
+            var st = registry.reinspectMachine(world, pos, feet);
+            if (st == null) {
+                if (world == null || !world.blockExists(pos.x, pos.y, pos.z))
+                    return UiActionResult.fail(zhEn("区块未加载，请靠近机器重试", "Chunk unloaded. Move closer and retry"));
+                var tile = world.getTileEntity(pos.x, pos.y, pos.z);
+                if (GtMachineInspector.isPendingMachine(tile)
+                        || (tile == null || tile.isInvalid()) && GtMachineInspector.isMachineBlock(world, pos))
+                    return UiActionResult.fail(zhEn("GT 机型还没同步，请稍后重新点选", "GT machine data pending. Try again shortly"));
+                if (GtMachineInspector.portAt(world, pos) != null)
+                    return UiActionResult.fail(zhEn("选中的是仓室，请点多方块控制器", "This is a port. Select its controller"));
+                if (feet != null && pos.distSq(feet) > (double) rules.stationRadius() * rules.stationRadius())
+                    return UiActionResult.fail(zhEn("超出扫描半径，请靠近机器", "Move within scan range"));
+                if (GtMachineInspector.isProcessController(tile)) {
+                    if (Boolean.FALSE.equals(GtMachineInspector.confirmedStructure(world, pos, System.nanoTime() - 5_000_000_000L)))
+                        return UiActionResult.fail(zhEn("控制器报告结构未成型", "Controller reports incomplete structure"));
+                    return UiActionResult.fail(zhEn("未读到配方或可用进出仓。检查仓室，不支持直连时请用「其他设备」",
+                            "Check the recipe map and ports. For unsupported controllers use Other machines"));
+                }
+                return UiActionResult.fail(zhEn("暂不支持直接操作这台设备。请选「其他设备」，指定进出料箱和每批配方",
+                        "Direct control unavailable. Use Other machines, select input/output ports and set a batch recipe"));
+            }
+            String reason = StationDiagnostics.restriction(st, rules, feet);
+            if (!reason.isEmpty()) return UiActionResult.fail(reason);
+            openMachine(st, store.machineLine(pos));
+            return UiActionResult.ok("");
+        }));
+    }
+
+    void startCustom() {
+        start(null, zhEn("自定义产线 ", "Custom line ") + (store.size() + 1), null);
+        pickPorts(true);
     }
 
     void openMachine(WorldStation st, ProductionLine previous) {
@@ -179,6 +224,23 @@ final class FacilityEditor {
         return UiActionResult.ok(zhEn("已选择设备，保存后生效", "Selected. Save to apply."));
     }
 
+    private boolean canBind(WorldStation station, BlockPos3 feet) {
+        // 已有配置可继续编辑和解除占用。新绑定只允许修正仓室，不把修正当成结构或权限证明。
+        if (draft.previous != null && draft.previous.ownsMachine(station.pos)) return true;
+        var access = rules.stationAccess(station, feet);
+        if (access == StorageAccessConfig.Access.ALLOWED) return true;
+        if (draft.corrections.containsKey(station.pos)) {
+            if (access == StorageAccessConfig.Access.ATTACHMENT) return true;
+            if (access == StorageAccessConfig.Access.UNKNOWN && station.blast != null
+                    && !Boolean.FALSE.equals(station.blast.formed()) && switch (station.blast.issue()) {
+                case BINDING, PORT_RESERVED, INPUT, OUTPUT -> true;
+                default -> false;
+            }) return true;
+        }
+        toast.accept(StationDiagnostics.restriction(station, rules, feet) + " · " + station.pos);
+        return false;
+    }
+
     private void save() {
         rules.ensureLoadedCurrent();
         store.ensureLoadedCurrent();
@@ -193,15 +255,21 @@ final class FacilityEditor {
         }
         var level = Minecraft.getMinecraft().theWorld;
         if (draft.machine != null) {
-            var main = registry.discoveredAt(draft.machine);
-            if (main == null || !level.blockExists(draft.machine.x, draft.machine.y, draft.machine.z)
-                    || draft.peers.stream().anyMatch(pos -> {
-                        var peer = registry.discoveredAt(pos);
-                        return peer == null || peer.type != StationType.GT_MULTIBLOCK || !main.machineId.equals(peer.machineId)
-                                || !level.blockExists(pos.x,pos.y,pos.z);
-                    })) {
-                toast.accept(zhEn("控制器或机器不可用，请重新扫描", "Device unavailable. Rescan."));
+            var feet = RtsUiApi.world().getPlayerFeet();
+            var main = registry.reinspectMachine(level, draft.machine, feet);
+            if (main == null || selectedMachine != null && (main.metaTileId != selectedMachine.metaTileId
+                    || main.type != selectedMachine.type || !main.machineId.equals(selectedMachine.machineId))) {
+                toast.accept(zhEn("设备已更换或未加载，请重新点选", "Device changed or unloaded. Select it again"));
                 return;
+            }
+            if (!canBind(main, feet)) return;
+            for (var pos : draft.peers) {
+                var peer = registry.reinspectMachine(level, pos, feet);
+                if (peer == null || peer.type != StationType.GT_MULTIBLOCK || !main.machineId.equals(peer.machineId)) {
+                    toast.accept(zhEn("同组控制器已更换或未加载 · ", "Peer controller changed or unloaded · ") + pos);
+                    return;
+                }
+                if (!canBind(peer, feet)) return;
             }
         }
         var check = draft.validate(store.forEditing(), p -> StationRegistry.findPairedDoubleChestPos(level,p),
@@ -321,9 +389,12 @@ final class FacilityEditor {
         pick.accept(UnifiedBindDraft.select(UnifiedBindDraft.Context.MACHINES, UnifiedBindDraft.Mode.SELECT,
                 zhEn("选择要加入的同类型控制器", "Choose peer controllers"), positions -> {
             for (var pos : positions) {
-                var peer = registry.discoveredAt(pos);
-                if (peer == null || peer.type != StationType.GT_MULTIBLOCK || !primary.machineId.equals(peer.machineId)
-                        || !rules.isStationPermitted(pos, null)) return UiActionResult.fail(zhEn("控制器不兼容 · ", "Incompatible controller · ") + pos);
+                var feet = RtsUiApi.world().getPlayerFeet();
+                var peer = registry.reinspectMachine(Minecraft.getMinecraft().theWorld, pos, feet);
+                if (peer == null || peer.type != StationType.GT_MULTIBLOCK || !primary.machineId.equals(peer.machineId))
+                    return UiActionResult.fail(zhEn("控制器不兼容 · ", "Incompatible controller · ") + pos);
+                String reason = StationDiagnostics.restriction(peer, rules, feet);
+                if (!reason.isEmpty()) return UiActionResult.fail(reason + " · " + pos);
             }
             for (var pos : positions) if (!pos.equals(draft.machine) && !draft.peers.contains(pos)) draft.peers.add(pos);
             return UiActionResult.ok(zhEn("已选择同组控制器", "Controllers selected"));
@@ -335,7 +406,15 @@ final class FacilityEditor {
         boolean machine = draft.machine != null;
         if (machine) {
             var st = registry.discoveredAt(draft.machine);
-            add(st == null ? draft.machine.toString() : st.displayName, zhEn("使用机器配方", "Native recipes"), null, null);
+            String usage = st == null ? zhEn("未识别，请重新点选", "Not detected. Select again")
+                    : switch (st.type) {
+                        case VANILLA_FURNACE -> zhEn("原版烧炼配方，需要燃料", "Vanilla smelting with fuel");
+                        case GT_MULTIBLOCK -> zhEn("使用控制器配方，按仓室进出料", "Controller recipes through buses and hatches");
+                        default -> zhEn("使用 GT 机器配方，直接操作机器槽位", "GT recipes through the machine slots");
+                    };
+            add(st == null ? draft.machine.toString() : st.displayName, usage, null, null);
+            if (st != null && st.blast != null) add(st.blast.description(), StationDiagnostics.furnace(st),
+                    () -> editPorts.accept(st.pos), null);
             if (st != null && st.type == StationType.GT_MULTIBLOCK) {
                 add(zhEn("检查仓室", "Review ports"), portLabel(draft.machine) + " · " + draft.machine,
                         () -> editPorts.accept(draft.machine), null);
@@ -349,6 +428,9 @@ final class FacilityEditor {
                     portLabel(peer) + zhEn(" · 点击检查仓室", " · Review ports"), () -> editPorts.accept(peer),
                     () -> { draft.peers.remove(peer); draft.corrections.remove(peer); });
         }
+        if (!machine && mode == ProductionLine.Mode.BLACK_BOX)
+            add(zhEn("自定义产线", "Custom line"), zhEn("设备自行加工。指定进出料箱或储罐，再添加每批配方",
+                    "The machine processes on its own. Set both ports and add a batch recipe"), null, null);
         ports(true);
         ports(false);
         if (machine) {

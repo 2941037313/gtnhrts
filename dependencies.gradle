@@ -6,7 +6,9 @@ dependencies {
     // 编译和开发客户端共用同一组 GTNH 版本，以便在普通 runClient25 中测试矿脉预测。
     devOnlyNonPublishable("com.github.GTNewHorizons:NotEnoughItems:2.8.171-GTNH:dev") { transitive = false }
     devOnlyNonPublishable("com.github.GTNewHorizons:CodeChickenCore:1.4.22:dev") { transitive = false }
-    devOnlyNonPublishable("com.github.GTNewHorizons:GT5-Unofficial:5.09.54.265:dev") { transitive = false }
+    def gt5 = "com.github.GTNewHorizons:GT5-Unofficial:5.09.54.265:dev"
+    devOnlyNonPublishable(gt5) { transitive = false }
+    testImplementation(gt5) { transitive = false }
     devOnlyNonPublishable("com.github.GTNewHorizons:ModularUI:1.3.4:dev") { transitive = false }
     def mui2 = "com.github.GTNewHorizons:ModularUI2:2.3.94-1.7.10:dev"
     devOnlyNonPublishable(mui2) { transitive = false }
@@ -21,7 +23,9 @@ dependencies {
     // 无头测试没有启动 Forge 流体注册表，只替代 FluidStack 的注册表查询。
     testImplementation("org.mockito:mockito-core:5.14.2")
     devOnlyNonPublishable("com.github.GTNewHorizons:GTNHLib:0.11.54:dev") { transitive = false }
-    devOnlyNonPublishable("com.github.GTNewHorizons:StructureLib:1.4.47:dev") { transitive = false }
+    def structureLib = "com.github.GTNewHorizons:StructureLib:1.4.47:dev"
+    devOnlyNonPublishable(structureLib) { transitive = false }
+    testImplementation(structureLib) { transitive = false }
     def ae2 = "com.github.GTNewHorizons:Applied-Energistics-2-Unofficial:rv3-beta-1095-GTNH:dev"
     devOnlyNonPublishable(ae2) { transitive = false }
     testImplementation(ae2) { transitive = false }

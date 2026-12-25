@@ -641,6 +641,13 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
                         return Status.FAILED;
                     }
                 }
+                if (member.blast != null) {
+                    String problem = BlastFurnaceCheck.liveProblem(mc, member);
+                    if (!problem.isEmpty()) {
+                        failureReason = problem + "，未投料 @" + member.pos;
+                        return Status.FAILED;
+                    }
+                }
                 if (!GtMachineInspector.controllerRecipeReady(mc.theWorld, member.pos, stage.recipe)) {
                     if (controllerWait < 40) return Status.RUNNING;
                     failureReason = stage.recipe.isTreeFarm()

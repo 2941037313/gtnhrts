@@ -88,6 +88,8 @@ public final class ProductionLineAction implements IExecutionStep {
 
     private Phase phase = Phase.INIT;
     private WalkAndOpenAction activeWalk;
+    private BlastFurnaceCheck furnaceCheck;
+    private boolean furnaceChecked;
     private Ae2PickBlockFetchAction activeAe2Pick;
     private BlockPos3 activePortPos;
     private boolean activePortIsAe2;
@@ -233,6 +235,7 @@ public final class ProductionLineAction implements IExecutionStep {
     }
 
     public BlockPos3 getCurrentHighlightPos() {
+        if (furnaceCheck != null) return run.assignedStation.pos;
         if (activePortPos != null && !WorldStation.AE2_WIRELESS_POS.equals(activePortPos)) {
             return activePortPos;
         }
@@ -363,6 +366,15 @@ public final class ProductionLineAction implements IExecutionStep {
                     return mode == Mode.COLLECT_OR_TOPUP ? finishHarvestAfterOptionalTopUp(mc) : Status.DONE;
                 }
                 Map.Entry<BlockPos3, Map<ItemKey, Integer>> entry = feedQueue.get(feedPortIdx);
+                if (!furnaceChecked && run.usesExternalInput() && run.assignedStation.blast != null) {
+                    if (furnaceCheck == null) furnaceCheck = new BlastFurnaceCheck(run.assignedStation, entry.getKey());
+                    Status status = furnaceCheck.tick(mc);
+                    if (status == Status.FAILED) failureReason = furnaceCheck.failure();
+                    if (status != Status.DONE) return status;
+                    furnaceCheck = null;
+                    furnaceChecked = true;
+                    return Status.RUNNING;
+                }
                 activePortPos = entry.getKey();
                 activePortIsAe2 = ProductionLineRecipeBridge.LineExecutionPolicy.isWirelessAe2Port(activePortPos);
                 if (activePortIsAe2) {
@@ -1667,6 +1679,7 @@ public final class ProductionLineAction implements IExecutionStep {
 
     @Override
     public String getStatusText() {
+        if (furnaceCheck != null) return furnaceCheck.label();
         if (line.mode == ProductionLine.Mode.SINGLE_MACHINE_PROXY) {
             String action = checkingOutputs || checksBeforeDirectLoad() ? RtsI18n.zhEn("核对输出箱", "Checking output")
                     : (mode == Mode.LOAD_ONLY || didTopUpThisVisit)
@@ -1687,6 +1700,7 @@ public final class ProductionLineAction implements IExecutionStep {
 
     @Override
     public void cancel(Minecraft mc) {
+        if (furnaceCheck != null) furnaceCheck.cancel(mc);
         clearReceipt();
         if (tankFeed != null) tankFeed.cancel(mc);
         if (tankHarvest != null) tankHarvest.cancel(mc);

@@ -2134,10 +2134,7 @@ public final class InGameRecipeSource implements IRecipeSource {
                             if (GtRecipeReader.isUndesirableDecompressionRecipe(mapName, r)) continue;
 
                             int tier = isCauldronMap ? 0 : RecipeStep.euToTier(r.mEUt);
-                            int reqHeat = 0;
-                            Integer h = r.getMetadataOrDefault(GTRecipeConstants.COIL_HEAT, 0);
-                            if (h != null && h > 0) reqHeat = h;
-                            else if (mapName.contains("blastfurnace") && r.mSpecialValue > 0) reqHeat = r.mSpecialValue;
+                            int reqHeat = GtRecipeReader.requiredHeat(mapName, r);
                             boolean reqCr = Boolean.TRUE.equals(r.getMetadataOrDefault(GTRecipeConstants.CLEANROOM, Boolean.FALSE));
 
                             int flIn = isCauldronMap ? 0 : GtRecipeReader.countValidFluids(r.mFluidInputs);
@@ -2517,7 +2514,7 @@ public final class InGameRecipeSource implements IRecipeSource {
         if (availableStations != null) {
             Set<String> uniq = new HashSet<>();
             for (WorldStation s : availableStations) {
-                if (s == null) continue;
+                if (s == null || s.inspectionFailed()) continue;
                 uniq.add(s.type + "|" + s.machineId + "|" + s.tier + "|" + s.metaTileId
                         + "|" + s.heatCapacity + "|" + s.insideCleanroom + "|" + s.configuredCircuit
                         + "|" + (s.extraMachineIds.isEmpty() ? "0" : s.extraMachineIds.toString())

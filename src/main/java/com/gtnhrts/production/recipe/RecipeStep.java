@@ -604,16 +604,18 @@ public final class RecipeStep {
         return count / 144.0;
     }
 
+    /** GTValues.V[14] 略低于 2³¹，配方和高炉电压加成均向上取整。 */
+    public static final long MAX_TIER_VOLTAGE = 2_147_483_640L;
+
     public static int euToTier(int euPerTick) {
-        if (euPerTick <= 8) return 0;   // ULV
-        if (euPerTick <= 32) return 1;  // LV / 蒸汽等级
-        if (euPerTick <= 128) return 2; // MV
-        if (euPerTick <= 512) return 3; // HV
-        if (euPerTick <= 2048) return 4; // EV
-        if (euPerTick <= 8192) return 5; // IV
-        if (euPerTick <= 32768) return 6; // LuV
-        if (euPerTick <= 131072) return 7; // ZPM
-        return 8; // UV+
+        return euToTier((long) euPerTick);
+    }
+
+    public static int euToTier(long euPerTick) {
+        if (euPerTick > MAX_TIER_VOLTAGE) return 15;
+        int tier = 0;
+        while (euPerTick > (8L << (2 * tier))) tier++;
+        return tier;
     }
 
     @Override

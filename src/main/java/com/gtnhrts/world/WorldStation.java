@@ -95,7 +95,9 @@ public final class WorldStation {
     public final int metaTileId;
     /** 当前配置的 GT 编程电路编号（无电路或未知时为 -1）。 */
     public final int configuredCircuit;
-    /** EBF 工业高炉线圈炉温上限（单位：开尔文 K；非加热类机器为 0）。 */
+    /** 仅工业高炉的逐格检查结果。未通过检查的控制器保留在管理列表供诊断。 */
+    public final BlastFurnaceScan.Report blast;
+    /** 工业高炉有效炉温（K），未知或不可用时为 0。 */
     public final int heatCapacity;
     /** 若该工作站位于合法成型的超净间（Cleanroom）内部，则返回 true。 */
     public final boolean insideCleanroom;
@@ -147,7 +149,7 @@ public final class WorldStation {
                          boolean smelteryFluidInventoryKnown, Map<ItemKey, Integer> smelteryFluids) {
         this(pos, telemetryPos, type, machineId, displayName, tier, metaTileId, configuredCircuit,
                 heatCapacity, insideCleanroom, extraMachineIds, inputBuses, outputBuses, inputHatches, outputHatches,
-                smelteryFluidInventoryKnown, smelteryFluids, com.gtnhrts.production.lines.ProductionLine.Setup.AUTO, false);
+                smelteryFluidInventoryKnown, smelteryFluids, com.gtnhrts.production.lines.ProductionLine.Setup.AUTO, false, null);
     }
 
     private WorldStation(BlockPos3 pos, BlockPos3 telemetryPos, StationType type, String machineId, String displayName,
@@ -156,7 +158,9 @@ public final class WorldStation {
                          List<BlockPos3> inputBuses, List<BlockPos3> outputBuses,
                          List<BlockPos3> inputHatches, List<BlockPos3> outputHatches,
                          boolean smelteryFluidInventoryKnown, Map<ItemKey, Integer> smelteryFluids,
-                         com.gtnhrts.production.lines.ProductionLine.Setup setup, boolean naturalWater) {
+                         com.gtnhrts.production.lines.ProductionLine.Setup setup, boolean naturalWater,
+                         BlastFurnaceScan.Report blast) {
+        this.blast = blast;
         this.setup = setup;
         this.naturalWater = naturalWater;
         this.pos = Objects.requireNonNull(pos, "pos");
@@ -304,7 +308,7 @@ public final class WorldStation {
         return new WorldStation(pos, pos, StationType.WATER_SOURCE, "gtnhrts:water_source",
                 RtsI18n.tr("gtnhrts.station.water_source", "Water Source"), 0, -1, -1,
                 0, false, null, null, null, null, null, false, Map.of(),
-                com.gtnhrts.production.lines.ProductionLine.Setup.AUTO, true);
+                com.gtnhrts.production.lines.ProductionLine.Setup.AUTO, true, null);
     }
 
     public static WorldStation railcraftCokeOven(BlockPos3 interactPos, BlockPos3 masterPos) {
@@ -423,7 +427,7 @@ public final class WorldStation {
         if (setup.equals(value)) return this;
         return new WorldStation(pos, telemetryPos, type, machineId, displayName, tier, metaTileId, configuredCircuit,
                 heatCapacity, insideCleanroom, extraMachineIds, inputBuses, outputBuses, inputHatches, outputHatches,
-                smelteryFluidInventoryKnown, smelteryFluids, value, naturalWater);
+                smelteryFluidInventoryKnown, smelteryFluids, value, naturalWater, blast);
     }
 
     public WorldStation withCleanroom(boolean cleanroom) {
@@ -431,7 +435,7 @@ public final class WorldStation {
         // 派生带超净间状态的新不可变实例时无损保留冶炼炉独立流体快照
         return new WorldStation(pos, telemetryPos, type, machineId, displayName, tier, metaTileId, configuredCircuit,
                 heatCapacity, cleanroom, extraMachineIds, inputBuses, outputBuses, inputHatches, outputHatches,
-                smelteryFluidInventoryKnown, smelteryFluids, setup, naturalWater);
+                smelteryFluidInventoryKnown, smelteryFluids, setup, naturalWater, blast);
     }
 
     public WorldStation withExtraTag(String tag) {
@@ -450,14 +454,14 @@ public final class WorldStation {
     private WorldStation withMachineTags(List<String> next) {
         return new WorldStation(pos, telemetryPos, type, machineId, displayName, tier, metaTileId, configuredCircuit,
                 heatCapacity, insideCleanroom, next, inputBuses, outputBuses, inputHatches, outputHatches,
-                smelteryFluidInventoryKnown, smelteryFluids, setup, naturalWater);
+                smelteryFluidInventoryKnown, smelteryFluids, setup, naturalWater, blast);
     }
 
     /** 机器实例在重扫后会重新创建。缓存比较规划所读取的实际属性。 */
     public List<?> planningProperties() {
         return java.util.Arrays.asList(pos, telemetryPos, type, machineId, displayName, tier, metaTileId,
                 configuredCircuit, heatCapacity, insideCleanroom, extraMachineIds, inputBuses, outputBuses,
-                inputHatches, outputHatches, smelteryFluidInventoryKnown, smelteryFluids, setup, naturalWater);
+                inputHatches, outputHatches, smelteryFluidInventoryKnown, smelteryFluids, setup, naturalWater, blast);
     }
 
     public boolean isUnderpowered() {
@@ -627,6 +631,25 @@ public final class WorldStation {
                 || !Collections.disjoint(outputHatches, other.outputHatches));
     }
 
+    WorldStation withBlastReport(BlastFurnaceScan.Report report) {
+        return new WorldStation(pos, telemetryPos, type, machineId, displayName, tier, metaTileId, configuredCircuit,
+                heatCapacity, insideCleanroom, extraMachineIds, inputBuses, outputBuses, inputHatches, outputHatches,
+                smelteryFluidInventoryKnown, smelteryFluids, setup, naturalWater, report);
+    }
+
+    public boolean inspectionFailed() {
+        return blast != null && blast.blocked();
+    }
+
+    /** 控制器窗口同步时，再核实规划后是否换过线圈、能源仓或进出料位置。 */
+    public boolean sameBlastHardware(WorldStation other) {
+        return blast != null && !inspectionFailed() && other != null && other.blast != null && !other.inspectionFailed()
+                && pos.equals(other.pos) && metaTileId == other.metaTileId && machineId.equals(other.machineId)
+                && tier == other.tier && heatCapacity == other.heatCapacity && blast.baseHeat() == other.blast.baseHeat()
+                && blast.coilTier() == other.blast.coilTier() && blast.voltage() == other.blast.voltage()
+                && blast.ports().equals(other.blast.ports()) && extraMachineIds.equals(other.extraMachineIds);
+    }
+
     public boolean isBlastFurnace() {
         return type == StationType.GT_MULTIBLOCK && matchesGtMap("gt.recipe.blastfurnace");
     }
@@ -647,7 +670,7 @@ public final class WorldStation {
     }
 
     public boolean supportsMachine(String requiredMachineId, int requiredTier, int requiredHeat, boolean requiresCleanroom) {
-        if (isUnderpowered()) {
+        if (inspectionFailed() || isUnderpowered()) {
             return false;
         }
         if (type == StationType.GT_SINGLEBLOCK || type == StationType.GT_MULTIBLOCK) {
