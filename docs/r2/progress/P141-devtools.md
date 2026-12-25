@@ -1,6 +1,6 @@
 # P141 · 回放、故障注入与诊断采集 — 交接
 
-- 状态：**DONE_WITH_CAVEAT · 待总控复核合入**（默认关闭的纯核心/纯 devtools 会话已实现并自验；真实模块/命令/持久化接线见限制）
+- 状态：**DONE_WITH_CAVEAT · 已合入本地 `rewrite-v2` @ `42d82b7`**（最终clean分支 `pkg/P141-devtools @ d819bcc`，提交 `38698e4`/`330437c`/`d819bcc` 基于40e5b97；2026-12-25 09:44 总控复核合入；独立ASCII镜像在最新含P050/P104/P130/P016 ArchUnit主线实际运行 `compileRtsAddonsJava compileRtsCoreJava r2Check --no-daemon` BUILD SUCCESSFUL 1m18s，**604 PASSED/0 FAILED** = 纯测试554（既有P050后545 + P1419：FaultDeterminism3/ReplayPlayer3/ReplayTrace3；136纯套件bad0，含P016 ArchUnit/语言/边界守卫）+ r2Test50（原46+P1414：DevtoolsModule2/TraceRecorder2；全部套件bad0）；与豆沙定向9/4、旧基线527/50一致无回归。**写集确认**：25新增/变更含生产core.replay10+addons.devtools7、纯测试3类9、src/test2类4、docs/r2/devtools2文档+交接；§3未分配语言资源故未新增lang（DevtoolsCommand返回rts.devtools.*键暂无文本，留P011/后继接线），docs/r2/devtools属§3写集。Caveat接受：DevtoolsModule纯状态默认关无自动订阅/线程，未注册真实RtsModule/config/boot、无Forge /rts2 dev注册/管理员P025权限/UI；ReplayPlayer仅元数据状态机不驱动真实P018/P020/P022，真实系统采集由P147适配；FaultInjector仅改模型结果不做真实网络/磁盘/窗口注入；export仅返回脱敏字符串不落盘/不上传/不清理，trace落modules/devtools待装配；脱敏启发式仅经TraceRedactor/Recorder入口，fromJsonl不反向DLP；同步有界采集无线程/规模压力未实机；未实机/未打包/未联网。
 - 分支 / worktree：`pkg/P141-devtools` @ `.agents/worktrees/P141-devtools`
 - 基线：`rewrite-v2 @ 40e5b97`（最新，含 P130 语言命名空间修复及 34 包）
 - 执行者：豆沙（dsh-2）
