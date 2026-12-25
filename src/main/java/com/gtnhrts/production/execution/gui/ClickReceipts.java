@@ -21,6 +21,13 @@ public final class ClickReceipts {
     private final Map<Short, Click> sent = new LinkedHashMap<>();
     private Object connection, container;
     private int window, age, accepted;
+    // 迟回执自动关闭连点，连续几次正常确认后再恢复。无论是否连点都等完整回执。
+    private int slowWindow;
+    private java.lang.ref.WeakReference<Object> lastLink = new java.lang.ref.WeakReference<>(null);
+
+    synchronized boolean allowBurst(Object link) {
+        return lastLink.get() != link || slowWindow == 0;
+    }
     private long id;
     private Short rejectedAction;
     private Click armed;
@@ -106,7 +113,14 @@ public final class ClickReceipts {
     public synchronized Outcome poll(Object link, Object owner, int number) {
         if (state == Outcome.PENDING) {
             if (connection != link || container != owner || window != number || armed != null) state = Outcome.UNKNOWN;
-            else if (!sent.isEmpty() && accepted == sent.size()) state = Outcome.CONFIRMED;
+            else if (!sent.isEmpty() && accepted == sent.size()) {
+                if (lastLink.get() != link) {
+                    slowWindow = 0;
+                    lastLink = new java.lang.ref.WeakReference<>(link);
+                }
+                slowWindow = age >= 5 ? 4 : Math.max(0, slowWindow - 1);
+                state = Outcome.CONFIRMED;
+            }
             else if (++age >= TIMEOUT) state = Outcome.UNKNOWN;
         }
         return state;

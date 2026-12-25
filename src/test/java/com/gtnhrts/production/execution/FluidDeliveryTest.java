@@ -1,0 +1,120 @@
+package com.gtnhrts.production.execution;
+
+import com.gtnhrts.production.recipe.IngredientSpec;
+import com.gtnhrts.production.recipe.ItemKey;
+import com.gtnhrts.production.recipe.ProductionPlan.PlannedStage;
+import com.gtnhrts.production.recipe.RecipeStep;
+import com.gtnhrts.world.BlockPos3;
+import com.gtnhrts.world.WorldStation;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import org.junit.jupiter.api.Test;
+import static org.junit.jupiter.api.Assertions.*;
+
+class FluidDeliveryTest {
+    private static final ItemKey RUBBER = ItemKey.fluid("molten.rubber");
+    private static final BlockPos3 A = new BlockPos3(10, 2, 0), B = new BlockPos3(12, 2, 0);
+
+    private static PlannedStage stage(int batches) {
+        var machine = WorldStation.gtMachine(A, "gt.recipe.fluidsolidifier", "Solidifier", 1, 1, -1);
+        var mold = ItemKey.of("test:mold");
+        var step = new RecipeStep("rubber", RecipeStep.Kind.GT_MACHINE, machine.machineId, 1, -1, 20,
+                List.of(IngredientSpec.consumed(RUBBER, 18), IngredientSpec.nonConsumedCatalyst(mold)),
+                null, false, ItemKey.of("test:rod"), 1, List.of());
+        return new PlannedStage(0, step, machine, batches, batches, Map.of(RUBBER, batches * 18), List.of(mold), Set.of());
+    }
+
+    @Test void thirtyCanSupplyEighteenAndTwelveMustReturn() {
+        var quote = FluidDelivery.forInput(stage(1), RUBBER.getFluidName());
+        assertFalse(quote.solidLimited());
+        assertTrue(quote.accepts(18, 30, true, true));
+        assertFalse(quote.accepts(18, 30, false, true));
+        assertFalse(quote.accepts(18, 30, true, false));
+        assertTrue(quote.accepts(18, 18, false, false));
+        assertFalse(quote.accepts(18, 36, true, true));
+        assertFalse(quote.accepts(18, 1000, true, true));
+        assertTrue(new FluidDelivery(18, true).accepts(18, 1000, true, true));
+    }
+
+    @Test void guardUsesOneBatchEvenForLongOrdersAndAlreadyCreditedLiquid() {
+        var rule = FluidDelivery.forInput(stage(8), RUBBER.getFluidName());
+        assertTrue(rule.withinBatch(144, 161));
+        assertFalse(rule.withinBatch(144, 162));
+        assertTrue(rule.withinBatch(10, 27));
+        assertFalse(rule.withinBatch(10, 28));
+        assertFalse(new FluidDelivery(0, false).withinBatch(1, 2));
+    }
+
+    @Test void returnsAreTiedToTheirHatchAndHoldTheMachineThroughPartialReceipts() {
+        var run = new ActiveMachineRun(stage(1), 0);
+        run.solidifierSettled = true;
+        run.collectedOutput = 1;
+        var outstanding = run.hatchReturns;
+        outstanding.poured(A, "RUBBER", 30, 18);
+        outstanding.poured(B, "rubber", 20, 18);
+        assertEquals(12, outstanding.at(A).get("rubber"));
+        assertFalse(run.canReleaseStation());
+        assertThrows(IllegalArgumentException.class, () -> outstanding.received(B, "rubber", 12));
+        outstanding.received(A, "rubber", 10);
+        outstanding.received(B, "rubber", 2);
+        assertFalse(run.canReleaseStation());
+        outstanding.received(A, "rubber", 2);
+        assertTrue(run.canReleaseStation());
+    }
+
+    @Test void twoDirectFluidsAreAccountedForEvenWhenSolidsArriveViaALine() {
+        var second = ItemKey.fluid("molten.tin");
+        var wire = ItemKey.of("test:cable");
+        var one = stage(1);
+        var stage = new PlannedStage(0, one.recipe, one.station, 1, 1,
+                Map.of(RUBBER, 18, second, 10, wire, 1), List.of(), Set.of());
+        var run = new ActiveMachineRun(stage, 0);
+        var draft = new com.gtnhrts.production.lines.FacilityDraft("id", "machine", A, null);
+        draft.addPort(B, true, false, "wire input");
+        run.boundLine = draft.build();
+        assertTrue(run.usesExternalInput());
+        assertEquals(18, run.confirmFluidInput(A, RUBBER, 30, null));
+        assertEquals(10, run.confirmFluidInput(A, second, 16, null));
+        assertEquals(12, run.borrowedMb);
+        var balances = JobRecoveryManager.balances(List.of(run));
+        assertEquals(2, balances.size());
+        assertTrue(balances.stream().allMatch(b -> b.lineId().equals("id")));
+        assertTrue(new JobRecoveryManager.RecoverySnapshot(wire, 1, 0, false, List.of(), 0)
+                .withFluidBalances(balances).needsHarvest());
+        assertEquals(18, balances.stream().mapToInt(JobRecoveryManager.FluidBalance::due).sum());
+        run.confirmReturn(12);
+        assertTrue(run.hasFluidReturns());
+        assertEquals(6, run.borrowedMb);
+        assertEquals(second.getFluidName(), run.borrowedFluid);
+        run.confirmReturn(6);
+        assertFalse(run.hasFluidReturns());
+    }
+
+    @Test void offlineRecoveryChecksActualPortMachineAndAmount(@org.junit.jupiter.api.io.TempDir java.nio.file.Path dir) {
+        var run = new ActiveMachineRun(stage(1), 0);
+        run.borrowedFluid = RUBBER.getFluidName();
+        run.borrowedMb = 12;
+        run.recordPouredInputFluid(run.borrowedFluid, 30);
+        var checkpoint = new JobRecoveryManager.RecoverySnapshot(RUBBER, 18, 0, false, List.of(A), 1L)
+                .withFluidBalances(JobRecoveryManager.balances(List.of(run))).bind("active");
+        var file = dir.resolve("job.properties").toFile();
+        JobRecoveryManager.writeSnapshot(file,checkpoint);
+        var restored = JobRecoveryManager.readSnapshot(file);
+        assertEquals(checkpoint.fluidBalances,restored.fluidBalances);
+        var refund = restored.fluidBalances.get(0);
+        assertTrue(refund.matches(A,run.assignedStation,run.borrowedFluid));
+        assertFalse(refund.matches(B,run.assignedStation,run.borrowedFluid));
+        assertTrue(refund.canReclaim(12));
+        assertFalse(refund.canReclaim(13));
+        assertFalse(refund.canReclaim(1));
+        assertTrue(refund.received(10).canReclaim(2));
+        assertFalse(refund.received(12).canReclaim(12));
+        assertTrue(restored.afterHarvest(0).fluidBalances.isEmpty());
+    }
+
+    @Test void handlingTargetDoesNotKeepAStandingStockOfSixteenForOneSmallPour() {
+        assertEquals(1,FluidContainers.waveDemand(stage(1),0));
+        assertTrue(new ActiveMachineRun(stage(1000),0).waitLimit(false) >= 20000);
+    }
+}

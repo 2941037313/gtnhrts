@@ -485,6 +485,10 @@ public final class CraftingUiApi {
 
     /** 终端确认页只读试算，不提前写进生产队列。启动时仍由调度器重新核实。 */
     public java.util.concurrent.CompletableFuture<ProductionPlan> previewTerminalOrder(ItemKey target, int count) {
+        return previewTerminalOrder(target, count, null);
+    }
+
+    public java.util.concurrent.CompletableFuture<ProductionPlan> previewTerminalOrder(ItemKey target, int count, String pinned) {
         var future = new java.util.concurrent.CompletableFuture<ProductionPlan>();
         Minecraft mc = Minecraft.getMinecraft();
         StationRegistry registry = StationRegistry.get();
@@ -492,6 +496,7 @@ public final class CraftingUiApi {
         List<WorldStation> stations = new ArrayList<>(registry.getPlanningStations(mc.theWorld, feet));
         Map<ItemKey, Integer> stock = new LinkedHashMap<>(registry.collectAvailableStock(mc.thePlayer));
         Map<String, String> pins = new LinkedHashMap<>(ProductionQueue.get().getEffectivePinnedRecipes(target, count));
+        if (pinned != null && !pinned.isBlank()) pins.put(target.canonicalKey(), pinned);
         ItemKey cell = ItemKeyAdapter.getUniversalFluidCellKey();
         int generation = ClientWarmupManager.currentSessionGeneration();
         boolean submitted = ClientWarmupManager.runWorldAsync("terminal-order:" + (++recipeChoiceSerial), () -> {

@@ -39,10 +39,12 @@ final class MultiblockFluidClick {
         clicks.enqueueLeftClick(window.container(), slot.slotNumber);
     }
 
-    void bindDose(MeteredPortion measured) { receipt.measured = measured; }
-
     String name() { return receipt.name; }
     boolean pouring() { return receipt.input != null; }
+    ItemKey returnedCarrier(int poured) {
+        return poured == receipt.sourceMb && ItemKeyAdapter.isEmptyFluidContainer(receipt.result)
+                ? ItemKeyAdapter.fromStack(receipt.result) : null;
+    }
 
     private ClickReceipts.Hold hold(String why) {
         return new ClickReceipts.Hold(why + " @" + window.pos() + " " + receipt);
@@ -61,7 +63,7 @@ final class MultiblockFluidClick {
         if (receipt.sent == 0) {
             var cursor = mc.thePlayer.inventory.getItemStack();
             if (cursor == null && ++waited < MultiblockTransfers.WAIT_TICKS) return 0;
-            if (!receipt.acceptsDose(tank, cursor) || !ItemStack.areItemStacksEqual(cursor, receipt.source)
+            if (!ItemStack.areItemStacksEqual(cursor, receipt.source)
                     || !receipt.before.equals(receipt.read(mc))
                     || (pouring() ? !FluidGuiHelper.canPourFrom(tank, cursor, name())
                                   : !FluidGuiHelper.canDrainInto(tank, cursor))) {

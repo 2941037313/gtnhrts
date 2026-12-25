@@ -79,6 +79,7 @@ public final class WorldStation {
         return (int) Math.min(Integer.MAX_VALUE, total);
     }
 
+    public final com.gtnhrts.production.lines.ProductionLine.Setup setup;
     public final BlockPos3 pos;
     /** 当 {@link #pos} 是暴露在外壁的砖块（例如铁路焦炉）时，可选记录主控制器 TileEntity 的真实坐标。 */
     public final BlockPos3 telemetryPos;
@@ -142,6 +143,19 @@ public final class WorldStation {
                          List<BlockPos3> inputBuses, List<BlockPos3> outputBuses,
                          List<BlockPos3> inputHatches, List<BlockPos3> outputHatches,
                          boolean smelteryFluidInventoryKnown, Map<ItemKey, Integer> smelteryFluids) {
+        this(pos, telemetryPos, type, machineId, displayName, tier, metaTileId, configuredCircuit,
+                heatCapacity, insideCleanroom, extraMachineIds, inputBuses, outputBuses, inputHatches, outputHatches,
+                smelteryFluidInventoryKnown, smelteryFluids, com.gtnhrts.production.lines.ProductionLine.Setup.AUTO);
+    }
+
+    private WorldStation(BlockPos3 pos, BlockPos3 telemetryPos, StationType type, String machineId, String displayName,
+                         int tier, int metaTileId, int configuredCircuit,
+                         int heatCapacity, boolean insideCleanroom, List<String> extraMachineIds,
+                         List<BlockPos3> inputBuses, List<BlockPos3> outputBuses,
+                         List<BlockPos3> inputHatches, List<BlockPos3> outputHatches,
+                         boolean smelteryFluidInventoryKnown, Map<ItemKey, Integer> smelteryFluids,
+                         com.gtnhrts.production.lines.ProductionLine.Setup setup) {
+        this.setup = setup;
         this.pos = Objects.requireNonNull(pos, "pos");
         this.telemetryPos = telemetryPos != null ? telemetryPos : this.pos;
         this.type = Objects.requireNonNull(type, "type");
@@ -400,12 +414,19 @@ public final class WorldStation {
         return inputHatches.size() >= 2 ? inputHatches.get(1) : null;
     }
 
+    public WorldStation withSetup(com.gtnhrts.production.lines.ProductionLine.Setup value) {
+        if (setup.equals(value)) return this;
+        return new WorldStation(pos, telemetryPos, type, machineId, displayName, tier, metaTileId, configuredCircuit,
+                heatCapacity, insideCleanroom, extraMachineIds, inputBuses, outputBuses, inputHatches, outputHatches,
+                smelteryFluidInventoryKnown, smelteryFluids, value);
+    }
+
     public WorldStation withCleanroom(boolean cleanroom) {
         if (this.insideCleanroom == cleanroom) return this;
         // 派生带超净间状态的新不可变实例时无损保留冶炼炉独立流体快照
         return new WorldStation(pos, telemetryPos, type, machineId, displayName, tier, metaTileId, configuredCircuit,
                 heatCapacity, cleanroom, extraMachineIds, inputBuses, outputBuses, inputHatches, outputHatches,
-                smelteryFluidInventoryKnown, smelteryFluids);
+                smelteryFluidInventoryKnown, smelteryFluids, setup);
     }
 
     public WorldStation withExtraTag(String tag) {
@@ -424,14 +445,14 @@ public final class WorldStation {
     private WorldStation withMachineTags(List<String> next) {
         return new WorldStation(pos, telemetryPos, type, machineId, displayName, tier, metaTileId, configuredCircuit,
                 heatCapacity, insideCleanroom, next, inputBuses, outputBuses, inputHatches, outputHatches,
-                smelteryFluidInventoryKnown, smelteryFluids);
+                smelteryFluidInventoryKnown, smelteryFluids, setup);
     }
 
     /** 机器实例在重扫后会重新创建。缓存比较规划所读取的实际属性。 */
     public List<?> planningProperties() {
         return java.util.Arrays.asList(pos, telemetryPos, type, machineId, displayName, tier, metaTileId,
                 configuredCircuit, heatCapacity, insideCleanroom, extraMachineIds, inputBuses, outputBuses,
-                inputHatches, outputHatches, smelteryFluidInventoryKnown, smelteryFluids);
+                inputHatches, outputHatches, smelteryFluidInventoryKnown, smelteryFluids, setup);
     }
 
     public boolean isUnderpowered() {

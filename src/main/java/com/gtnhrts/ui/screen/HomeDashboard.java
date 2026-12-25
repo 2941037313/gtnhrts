@@ -175,11 +175,10 @@ final class HomeDashboard {
             String amount = zhEn("存 ", "Stock ") + HomeStatus.count(item.key, item.stock);
             sub.draw(sub.trim(amount, cw - 40), sx + 34, sy + ch / 2 + 1, item.stock == 0 ? pal.trmWarn() : pal.muted);
             if (hover) ui.deferTooltip(item.key.displayName + " · " + amount,
-                    RtsI18n.pinSummary(item.pin) + "\n" + zhEn("左键入队 ", "Click to queue ")
-                            + HomeStatus.count(item.key, HomeStatus.orderSize(item.key))
-                            + zhEn(" · 右键选数量", " · Right-click for quantity"), mx, my);
-            ui.addHit(sx, sy, cw, ch, () -> submit.accept(item),
-                    () -> host.openQuantityPicker(item.key, item.icon, item.pin));
+                    RtsI18n.pinSummary(item.pin) + "\n" + zhEn("左键选数量 · 右键快速入队 ", "Click for amount · Right-click queues ")
+                            + HomeStatus.count(item.key, HomeStatus.orderSize(item.key)), mx, my);
+            ui.addHit(sx, sy, cw, ch, () -> host.openQuantityPicker(item.key, item.icon, item.pin),
+                    () -> submit.accept(item));
         }
         ui.drawThinScrollBar(x + w - 6, y + 32, h - 40, scroll, rows, total);
     }

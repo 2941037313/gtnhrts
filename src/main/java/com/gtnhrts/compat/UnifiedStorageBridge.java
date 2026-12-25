@@ -25,7 +25,6 @@ import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
-import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
@@ -311,22 +310,37 @@ public final class UnifiedStorageBridge {
         return c;
     }
 
-    /** GT++ 分级储罐与数字储罐并非同一实现，必须在实际类型上查找取液方法。 */
-    public static FluidStack readGtDigitalTank(TileEntity te) {
-        if (!isGtDigitalTank(te)) return null;
-        try {
-            Object mte = mGetMetaTe.invoke(te);
-            if (mte == null) return null;
-            for (String name : new String[]{"getDrainableStack", "getFillableStack", "getFluid"}) {
-                Method getter = GtMachineInspector.ReflectionCache.findMethod(mte.getClass(), name);
-                if (getter == null) continue;
-                Object value = getter.invoke(mte);
-                if (value instanceof FluidStack && ((FluidStack) value).amount > 0) return ((FluidStack) value).copy();
-            }
-        } catch (ReflectiveOperationException | RuntimeException | LinkageError ignored) {
-            // 可选模组接口不匹配时不计入库存。
+    /** 空罐是可用的基线，未同步或读取失败的罐不能当作空罐。 */
+    public record TankReading(boolean known, FluidStack contents) {
+        private static final TankReading UNKNOWN = new TankReading(false, null);
+        private static final TankReading EMPTY = new TankReading(true, null);
+        private static TankReading of(FluidStack value) {
+            if (value == null || value.amount == 0) return EMPTY;
+            if (value.amount < 0 || value.getFluid() == null) return UNKNOWN;
+            return new TankReading(true, value.copy());
         }
-        return null;
+    }
+
+    /** GT++ 分级储罐与数字储罐并非同一实现，必须在实际类型上查找取液方法。 */
+    static TankReading readGtContents(Object machine) {
+        if (machine == null) return TankReading.UNKNOWN;
+        try {
+            boolean queried = false;
+            for (String name : new String[]{"getDrainableStack", "getFillableStack", "getFluid"}) {
+                Method getter = GtMachineInspector.ReflectionCache.findMethod(machine.getClass(), name);
+                if (getter == null || !FluidStack.class.isAssignableFrom(getter.getReturnType())) continue;
+                var read = TankReading.of((FluidStack) getter.invoke(machine));
+                if (!read.known() || read.contents() != null) return read;
+                queried = true;
+            }
+            return queried ? TankReading.EMPTY : TankReading.UNKNOWN;
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError ignored) {
+            return TankReading.UNKNOWN;
+        }
+    }
+
+    public static FluidStack readGtDigitalTank(TileEntity te) {
+        return isGtDigitalTank(te) ? readTank(te).contents() : null;
     }
 
     /**
@@ -367,47 +381,44 @@ public final class UnifiedStorageBridge {
      * 对 BuildCraft {@code TileTank} 优先读取本单格私有 {@code tank} 字段，防止竖向叠放的多节储罐柱通过 {@code getTankInfo} 重复累加。
      */
     public static FluidStack readStandaloneFluidTank(TileEntity te) {
-        if (!isStandaloneFluidTank(te)) return null;
-        String clsName = te.getClass().getName();
+        return isStandaloneFluidTank(te) ? readTank(te).contents() : null;
+    }
+
+    public static TankReading readTank(TileEntity te) {
+        if (te == null || te.isInvalid()) return TankReading.UNKNOWN;
         try {
-            Field fTank = findFieldInHierarchy(te.getClass(), "tank");
-            if (fTank != null) {
-                Object tankObj = fTank.get(te);
-                if (tankObj instanceof net.minecraftforge.fluids.IFluidTank) {
-                    FluidStack fs = ((net.minecraftforge.fluids.IFluidTank) tankObj).getFluid();
-                    if (fs != null && fs.getFluid() != null && fs.amount > 0) {
-                        return fs;
-                    }
-                    if (StandaloneFluidTankPolicy.isBuildCraftColumnTankClass(clsName)) {
-                        return null;
-                    }
-                }
+            if (isGtDigitalTank(te)) return readGtContents(mGetMetaTe.invoke(te));
+            if (!isStandaloneFluidTank(te)) return TankReading.UNKNOWN;
+            String cls = te.getClass().getName();
+            Field f = findFieldInHierarchy(te.getClass(), "tank");
+            if (f != null && f.get(te) instanceof net.minecraftforge.fluids.IFluidTank tank)
+                return TankReading.of(tank.getFluid());
+            // 叠放的 BC 储罐只读本格。其它罐必须能确定只有一个物理液位。
+            if (!StandaloneFluidTankPolicy.isBuildCraftColumnTankClass(cls)
+                    && te instanceof net.minecraftforge.fluids.IFluidHandler handler) {
+                var infos = handler.getTankInfo(net.minecraftforge.common.util.ForgeDirection.UP);
+                if (infos != null && infos.length == 1 && infos[0] != null)
+                    return TankReading.of(infos[0].fluid);
             }
-        } catch (Throwable ignored) {}
-        if (!StandaloneFluidTankPolicy.isBuildCraftColumnTankClass(clsName)
-                && te instanceof net.minecraftforge.fluids.IFluidHandler) {
-            try {
-                net.minecraftforge.fluids.FluidTankInfo[] infos = ((net.minecraftforge.fluids.IFluidHandler) te)
-                        .getTankInfo(net.minecraftforge.common.util.ForgeDirection.UP);
-                if (infos != null) {
-                    for (net.minecraftforge.fluids.FluidTankInfo info : infos) {
-                        if (info != null && info.fluid != null && info.fluid.getFluid() != null && info.fluid.amount > 0) {
-                            return info.fluid;
-                        }
-                    }
-                }
-            } catch (Throwable ignored) {}
-        }
-        return null;
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError ignored) {}
+        return TankReading.UNKNOWN;
     }
 
     /** 普通回存优先同种液体。空罐仅允许显式授权，始终排除虚空模式。 */
     public static boolean canReturnFluid(TileEntity tile, FluidStack contents) {
+        return canReturnFluid(tile, contents, com.gtnhrts.RtsConfig.useEmptyFluidTanks);
+    }
+
+    /** 显式指定的进料罐允许首次注入空罐，仍核对容量、同种液体和虚空模式。 */
+    public static boolean canReturnFluid(TileEntity tile, FluidStack contents, boolean acceptEmpty) {
         if (contents == null || contents.getFluid() == null || contents.amount <= 0) return false;
+        if (tile == null || tile.isInvalid()) return false;
         try {
             if (isGtDigitalTank(tile)) {
-                FluidStack current = readGtDigitalTank(tile);
-                if (current == null ? !com.gtnhrts.RtsConfig.useEmptyFluidTanks : !current.isFluidEqual(contents)) return false;
+                var reading = readTank(tile);
+                if (!reading.known()) return false;
+                FluidStack current = reading.contents();
+                if (current == null ? !acceptEmpty : !current.isFluidEqual(contents)) return false;
                 Object machine = mGetMetaTe.invoke(tile);
                 Class<?> type = machine.getClass();
                 if (GtStorageTank.isDigital(type)
@@ -425,7 +436,7 @@ public final class UnifiedStorageBridge {
             Field field = findFieldInHierarchy(tile.getClass(), "tank");
             if (field == null || !(field.get(tile) instanceof net.minecraftforge.fluids.IFluidTank tank)) return false;
             FluidStack current = tank.getFluid();
-            if (current == null) return com.gtnhrts.RtsConfig.useEmptyFluidTanks && tank.getCapacity() >= contents.amount;
+            if (current == null) return acceptEmpty && tank.getCapacity() >= contents.amount;
             return current.isFluidEqual(contents)
                     && StandaloneFluidTankPolicy.fitsExistingFluid(current.amount, tank.getCapacity(), contents.amount);
         } catch (ReflectiveOperationException | RuntimeException | LinkageError ignored) {

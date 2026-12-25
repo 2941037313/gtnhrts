@@ -174,7 +174,7 @@ public final class ProjectionRenderer {
         WorldBinding.Preview binding = WorldBinding.get().preview(mc);
         WorldBinding.UnifiedPreview unified = WorldBinding.get().unifiedPreview(mc);
 
-        if (mc.currentScreen instanceof BuilderScreen) {
+        if (unified == null && mc.currentScreen instanceof BuilderScreen) {
             BuilderScreen bs = (BuilderScreen) mc.currentScreen;
             ClientRtsController controller = ClientRtsController.get();
             Builder3DHud hud = bs.getBuilder3dHud();
@@ -756,7 +756,7 @@ public final class ProjectionRenderer {
         switch (draft.context()) {
             case MACHINES -> {
                 int machineColor = draft.hasExternalIo() ? 0xBC93FF
-                        : (draft.mode() == UnifiedBindDraft.Mode.MACHINE_BLACKLIST ? 0xFF6B6B : 0x37E39F);
+                        : (draft.selecting() ? modeRgb : draft.mode() == UnifiedBindDraft.Mode.MACHINE_BLACKLIST ? 0xFF6B6B : 0x37E39F);
                 for (BlockPos3 p : draft.selectedMachines()) addBlockFill(tess, p, machineColor, 0.24F);
                 for (UnifiedBindDraft.BlockEndpoint e : draft.ioInputs()) addBlockFill(tess, e.pos(), 0x4BB5FF, 0.26F);
                 for (UnifiedBindDraft.BlockEndpoint e : draft.ioOutputs()) addBlockFill(tess, e.pos(), 0x37E39F, 0.26F);
@@ -802,7 +802,7 @@ public final class ProjectionRenderer {
         switch (draft.context()) {
             case MACHINES -> {
                 int machineColor = draft.hasExternalIo() ? 0xBC93FF
-                        : (draft.mode() == UnifiedBindDraft.Mode.MACHINE_BLACKLIST ? 0xFF6B6B : 0x37E39F);
+                        : (draft.selecting() ? modeRgb : draft.mode() == UnifiedBindDraft.Mode.MACHINE_BLACKLIST ? 0xFF6B6B : 0x37E39F);
                 for (BlockPos3 p : draft.selectedMachines()) addBlockWire(tess, p, machineColor, 0.032, 0.98F);
                 for (UnifiedBindDraft.BlockEndpoint e : draft.ioInputs()) addBlockWire(tess, e.pos(), 0x4BB5FF, 0.036, 1.0F);
                 for (UnifiedBindDraft.BlockEndpoint e : draft.ioOutputs()) addBlockWire(tess, e.pos(), 0x37E39F, 0.036, 1.0F);
@@ -992,12 +992,14 @@ public final class ProjectionRenderer {
 
         PassiveBlacklistStore passive = PassiveBlacklistStore.get();
         passiveOverlay = AccessOverlayMesh.build(passive.getBlockedPositions(), passive.getBlockedRegions());
+        var removed = new java.util.LinkedHashSet<>(config.removedPositions(!machines));
+        removed.addAll(machines ? config.machineMarks(MachineRule.BLACKLIST) : config.getBlacklistPositions());
+        var regions = new java.util.ArrayList<>(config.removedAreas(!machines));
+        regions.addAll(machines ? config.machineRegions(MachineRule.BLACKLIST) : config.getBlacklistRegions());
         AccessOverlayMesh.Pair overlay = machines
-                ? AccessOverlayMesh.buildPair(
-                        config.machineMarks(MachineRule.WHITELIST), config.machineRegions(MachineRule.WHITELIST),
-                        config.machineMarks(MachineRule.BLACKLIST), config.machineRegions(MachineRule.BLACKLIST))
-                : AccessOverlayMesh.buildPair(config.getWhitelistPositions(), config.getWhitelistRegions(),
-                        config.getBlacklistPositions(), config.getBlacklistRegions());
+                ? AccessOverlayMesh.buildPair(config.machineMarks(MachineRule.WHITELIST),
+                        config.machineRegions(MachineRule.WHITELIST), removed, regions)
+                : AccessOverlayMesh.buildPair(config.getWhitelistPositions(), config.getWhitelistRegions(), removed, regions);
         allowedOverlay = overlay.allowed();
         deniedOverlay = overlay.denied();
         activeWorkAreas = config.getWorkAreas().stream().filter(StorageAccessConfig.WorkArea::enabled).toList();

@@ -86,7 +86,10 @@ final class RecipeSearch {
     private int maxDepth = MAX_DEPTH;
     private final BooleanSupplier cancelled;
     private final Map<ItemKey, List<RecipeStep>> recipesByTarget = new HashMap<>();
-    private final Map<RecipeStep, WorldStation> staticStationChoices = new IdentityHashMap<>();
+    private record StationChoice(RecipeStep recipe, WorldStation station) {}
+    private record StationInputs(Map<ItemKey, Integer> supplied,
+                                 com.gtnhrts.production.lines.ProductionLine.Filters filters) {}
+    private final Map<RecipeStep, List<StationChoice>> staticStationChoices = new IdentityHashMap<>();
     private final Map<RecipeStep, Set<IngredientSpec>> siblingProducts = new IdentityHashMap<>();
     private SiblingChoices choices;
     private ShortageClock optimizationClock;
@@ -337,16 +340,17 @@ final class RecipeSearch {
     List<RecipeStep> recipeChoiceCandidates(ItemKey item, int quantity) {
         Map<RecipeStep, CandidateOption> choices = new LinkedHashMap<>();
         // 右键仍可选择蒸馏取水等手动路线。
-        for (RecipeStep step : recipeSource.enabledProductionRecipes(item)) {
+        for (RecipeStep step : recipeSource.enabledProductionRecipes(item)) for (var choice : stationChoices(step)) {
             if (choices.containsKey(step) || !ProductionPlanner.matchesTargetOrToolFamily(step.primaryOutput, item)) continue;
-            WorldStation station = findBestStationFor(step);
+            WorldStation station = choice.station();
             if (step.kind != RecipeStep.Kind.CRAFTING_2X2 && step.kind != RecipeStep.Kind.CHISEL && station == null) continue;
-            if (reachability != null && step.inputs.stream().anyMatch(input -> input.nonConsumed && !input.isProgrammedCircuit
+            var carried = choice.recipe();
+            if (reachability != null && carried.inputs.stream().anyMatch(input -> input.nonConsumed && !input.isProgrammedCircuit
                     && findExistingAlternative(input) == null && reachability.getIngredientDepth(input) < 0)) continue;
             int batches = batchesFor(step, quantity);
-            CandidateOption candidate = new CandidateOption(step, station, batches, 0);
+            CandidateOption candidate = new CandidateOption(carried, station, batches, 0);
             candidate.cost = OrderCost.estimate(candidate);
-            candidate.stockReadiness = scoreDiagnosticStockReadiness(step, batches, stock);
+            candidate.stockReadiness = scoreDiagnosticStockReadiness(carried, batches, stock);
             candidate.questScore = questHints.score(step);
             choices.put(step, candidate);
         }
@@ -358,7 +362,7 @@ final class RecipeSearch {
                 .thenComparingInt(o -> -o.questScore)
                 .thenComparing(RecipeSelection::compareStable));
         List<RecipeStep> ordered = new ArrayList<>(sorted.size());
-        for (CandidateOption option : sorted) ordered.add(option.recipe);
+        for (CandidateOption option : sorted) ordered.add(option.recipe.physical());
         return ordered;
     }
 
@@ -654,12 +658,13 @@ final class RecipeSearch {
         if (pinned != null && targetCandidates.isEmpty()) return null;
 
         List<CandidateOption> options = new ArrayList<>();
-        for (RecipeStep step : targetCandidates) {
+        for (RecipeStep raw : targetCandidates) for (var choice : stationChoices(raw)) {
+            var step = choice.recipe();
             // 同组雕琢可以一步到位，连续雕琢会反复尝试等价方块。
             if (forbidChiselRecipes && step.kind == RecipeStep.Kind.CHISEL) {
                 continue;
             }
-            WorldStation assigned = findBestStationFor(step);
+            WorldStation assigned = choice.station();
             if (assigned == null && step.kind != RecipeStep.Kind.CRAFTING_2X2 && step.kind != RecipeStep.Kind.CHISEL) {
                 continue;
             }
@@ -1533,7 +1538,9 @@ final class RecipeSearch {
             stageLimitReached = sawBudgetAbort = true;
             return null;
         }
-        int producedTotal = recipe.outputChance < 10000
+        // 持续供液按实际缺口收取，不能凭一份 1,000 L 的显示批量给后续工序预支余量。
+        int producedTotal = recipe.kind == RecipeStep.Kind.PASSIVE_LINE && recipe.primaryOutput.isFluid()
+                ? neededCount : recipe.outputChance < 10000
                 ? Math.max(neededCount, minBatches * recipe.primaryOutputCount)
                 : batches * recipe.primaryOutputCount;
         creditProducedStock(recipe.primaryOutput, producedTotal, opt.station);
@@ -1551,6 +1558,11 @@ final class RecipeSearch {
         raw.fallback = opt.fallback();
         stages.add(raw);
         String note = RecipeTreeNode.productionNote(recipe, opt.station, batches, false);
+        for (var supply : recipe.supplied().entrySet()) {
+            boolean fluid = supply.getKey().isFluid();
+            note += (fluid ? RtsI18n.zhEn(" · 管道供应 ", " · Piped ") : RtsI18n.zhEn(" · 机内常驻 ", " · Installed "))
+                    + supply.getKey().displayName + " ×" + supply.getValue() + (fluid ? " L" : "");
+        }
         for (var input : recipe.inputs) {
             if (input.consumptionChance < 10000) note += RtsI18n.zhEn(" · 概率消耗 ", " · Chance to consume ")
                     + input.label + " " + input.consumptionChance / 100.0 + "%";
@@ -2578,13 +2590,14 @@ final class RecipeSearch {
         boolean directOre = wave == 1 && RecipeDirection.isIngot(target) && candidates.stream().anyMatch(recipe ->
                 recipe.kind == RecipeStep.Kind.SMELTING && RawMaterials.onlyOreInputs(recipe));
         boolean gatherable = pinned == null && RawMaterials.canGather(target);
-        for (RecipeStep recipe : candidates) {
+        for (RecipeStep raw : candidates) for (var choice : stationChoices(raw)) {
             checkCancelled();
+            var recipe = choice.recipe();
             if (RecipeSelection.hasImmediateCycleInput(recipe, ancestors)) continue;
             boolean explicit = pinned != null && PinnedRecipeSpec.matchesExactRecipe(recipe, pinned);
             int batches = orderBatches(recipe, needed);
             int depth = reachability != null ? reachability.getRecipeDepth(recipe) : 0;
-            CandidateOption option = new CandidateOption(recipe, findBestStationFor(recipe),
+            CandidateOption option = new CandidateOption(recipe, choice.station(),
                     batches, depth >= 0 ? depth : 999);
             option.stockReadiness = scoreDiagnosticStockReadiness(recipe, batches, pool);
             option.readyFromStock = canStartFromStock(option, batches, pool, ancestors);
@@ -3975,17 +3988,19 @@ final class RecipeSearch {
     }
 
     private WorldStation findBestStationFor(RecipeStep step) {
-        // 普通机器只依赖本轮扫描。匠魂炉的余液和控制器锁会在搜索分支中变化。
-        if (step.isTinkersSmelteryRecipe()) return selectStation(step);
-        if (staticStationChoices.containsKey(step)) return staticStationChoices.get(step);
-        WorldStation station = selectStation(step);
-        staticStationChoices.put(step, station);
-        return station;
+        return stationChoices(step).get(0).station();
     }
 
-    private WorldStation selectStation(RecipeStep step) {
+    private List<StationChoice> stationChoices(RecipeStep step) {
+        // 普通机器只依赖本轮扫描。匠魂炉的余液和控制器锁会在搜索分支中变化。
+        return step.isTinkersSmelteryRecipe() ? selectStations(step)
+                : staticStationChoices.computeIfAbsent(step, this::selectStations);
+    }
+
+    /** 同配方的常驻物料组合各保留一个候选，避免最近的机器缺料就放弃另一台能做的机器。 */
+    private List<StationChoice> selectStations(RecipeStep step) {
         if (step.kind == RecipeStep.Kind.CRAFTING_2X2) {
-            return StationSelectionPolicy.selectCrafting2x2Station(stations, origin);
+            return List.of(new StationChoice(step, StationSelectionPolicy.selectCrafting2x2Station(stations, origin)));
         }
 
         StageMetrics.MachineSlots slots = StageMetrics.machineSlots(step);
@@ -3996,6 +4011,7 @@ final class RecipeSearch {
                 || step.kind == RecipeStep.Kind.TIC_CASTING_BASIN);
 
         WorldStation best = null;
+        Map<StationInputs, StationChoice> supplied = null;
         for (WorldStation s : stations) {
             if (!s.supportsMachine(step.machineId, step.minTier, step.requiredHeat, step.requiresCleanroom)) {
                 continue;
@@ -4015,15 +4031,24 @@ final class RecipeSearch {
                 continue;
             }
             // 统一执行物理流体储罐、固体输入槽与副产物输出槽位（如单输出槽 LV/MV/蒸汽研磨机拦截 primaryOutputSlotIndex >= 1）校验
-            if (!slots.fits(s, step)) continue;
-
-            if (best == null) {
-                best = s;
-            } else if (isBetterStation(s, best, step)) {
-                best = s;
+            if (!slots.fitsPhysical(s, step)) continue;
+            var local = step.physical().atStation(s);
+            if (local == null || step.physical() != step && !local.supplied().equals(step.supplied())) continue;
+            if (local.physical() == local) {
+                if (best == null || isBetterStation(s, best, step)) best = s;
+            } else {
+                if (supplied == null) supplied = new LinkedHashMap<>();
+                var key = new StationInputs(local.supplied(), s.setup.filters());
+                var previous = supplied.get(key);
+                if (previous == null || isBetterStation(s, previous.station(), step))
+                    supplied.put(key, new StationChoice(local, s));
             }
         }
-        return best;
+        if (supplied == null) return List.of(new StationChoice(step, best));
+        var result = new ArrayList<>(supplied.values());
+        result.sort(Comparator.comparingInt(choice -> -choice.recipe().supplied().size()));
+        if (best != null) result.add(new StationChoice(step, best));
+        return result;
     }
 
     private boolean isBetterStation(WorldStation cand, WorldStation best, RecipeStep step) {

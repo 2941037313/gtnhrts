@@ -75,15 +75,19 @@
 
 整单失败时只汇总最终选中树的缺料叶节点。预览全部可做时，用真实库存重新执行求解，必须得到完整工序才能进入队列。复算失败的分支标为“待核实”，不能拿另一路线的失败物品充当本路线的缺口。参见 [MultiblockPowerTest](src/test/java/com/gtnhrts/world/MultiblockPowerTest.java) 和 [IndustrialFurnacePlanningTest](src/test/java/com/gtnhrts/production/recipe/IndustrialFurnacePlanningTest.java)。
 
-## 机器外置物品箱
+## 工作区、产线和供液
 
-1. 从 [MachineIoDraft](src/main/java/com/gtnhrts/api/ui/MachineIoDraft.java) 看三点绑定。保存前 `ProductionLineUiApi.saveMachineIo` 在当前世界重读三个方块，检查双箱、重复占用和黑名单。沿用 `SINGLE_MACHINE_PROXY` 存档格式，新绑定不圈住管道沿途的机器。
+玩家流程和实机检查见[工作区与产线](docs/workspace.md)。普通设备按 `StorageAccessConfig` 过滤，`StationRegistry` 给规划用的机器副本附加 `ProductionLine.Setup`。`RecipeStep.atStation` 仅在选定设备后扣除该机已经常驻的工具和管道供液。`StandingSupplyCheck` 开窗复核，驻留物料不能变成全局库存。
+
+1. 从 [FacilityDraft](src/main/java/com/gtnhrts/production/lines/FacilityDraft.java) 和 [FacilityEditor](src/main/java/com/gtnhrts/ui/screen/FacilityEditor.java) 看编辑和校验。`UnifiedBindDraft.select` 只返回当前步骤的点选结果。`ProductionLineUiApi.putLine` 保存前检查区域、设备归属和双箱。在途编辑按世界会话暂存，由 `TaskManager` 在可以安全重算或收尾后应用。保留旧模式的序列化及三点绑定接口。
 2. 规划器仍选机器原生配方。`ProductionJob` 按最终分配的机器坐标查找绑定，派发 [ProductionLineAction](src/main/java/com/gtnhrts/production/execution/actions/ProductionLineAction.java)。首次访问复用收货路线，只记录输出箱内原有数量。补料不刷新这份记录。
 3. [LinePortInventory](src/main/java/com/gtnhrts/production/execution/actions/LinePortInventory.java) 负责槽位与背包读数。物品可能刚放进箱就被抽走，投料按背包减少量确认。收货同时受已投齐的配方批次、箱内新增库存和订单剩余量限制，按背包实收记账。
 4. [PortClickReceipt](src/main/java/com/gtnhrts/production/execution/actions/PortClickReceipt.java) 按连接、窗口和交易号核对箱子点击。漏斗改动源堆导致点击被拒时，先停掉剩余点击，等服务器同步。收货时光标上可能还有旧货，必须退回输出箱。一次开箱的上限由首次读数确定，`MachineIoProgress.OutputWindow` 按背包累计增量去重，新到货留到下次。
 5. [MachineIoProgress](src/main/java/com/gtnhrts/production/lines/MachineIoProgress.java) 决定访问间隔和无进展超时。机器运转、投料和实收会刷新进度。影子模拟器的预测值可以提前触发一次验货，不能直接完成订单。
 
-回归测试用 `--tests "*MachineIo*Test" --tests "*SharedMachineOutputTest" --tests "*StationProtectionTest"`。实机检查时在输出箱预留 8 个同种成品，把原料放在第三个仓库箱，下 257 件订单。另试输入箱只空一格、途中暂停再继续、红石暂锁输出漏斗。检查原料只投一遍、输出箱留下 8 件、其他仓储任务不会征用两个端口。
+[FluidDelivery](src/main/java/com/gtnhrts/production/execution/FluidDelivery.java) 依据每批消耗量与固体限产判断直投上限。`FluidGuiHelper` 在副本中验证容器回收，`ActiveMachineRun.confirmFluidInput` 只按回执抵扣需求并记录余液。多方块按实际仓室清账，共用固体总线允许按整批改派。`JobRecoveryManager.FluidBalance` 保存初始读数、实际投料和待回收量。每次回收都要扣减记录。混合物流中，恢复只能进入已记录的直投输入槽。
+
+回归测试用 `--tests "*MachineIo*Test" --tests "*SharedMachineOutputTest" --tests "*StationProtectionTest" --tests "*WorkspaceAccessTest" --tests "*FacilityPlanningTest" --tests "*FluidDeliveryTest" --tests "*DirectFluidInputTest" --tests "*SharedBlastFurnaceTest"`。实机检查时在输出箱预留 8 个同种成品，把原料放在第三个仓库箱，下 257 件订单。另试输入箱只空一格、途中暂停再继续、红石暂锁输出漏斗。检查原料只投一遍、输出箱留下 8 件、其他仓储任务不会征用两个端口。
 
 同一输出箱可以绑定多台机器。两个点选入口和运行时都调用 `ProductionLine.conflictsWithBinding`。在 `MachineDispatch.findMachine` 里，用当前在途工序判断另一台机器的产物能否计入同一箱的收货量。可能混淆的工序在第一次核对原有库存前就要错开，直到前一工序完成收货。检查两台机器分别绑定同一大箱的两半、主产物相同、副产物与另一主产物相同、产物完全独立四种情况。中途拆分或合并箱子时，旧基线失效。
 
@@ -93,8 +97,8 @@
 
 其余实机复核可按以下步骤进行。
 
-1. 在负坐标单箱和双箱内预放材料，重登后等待 HoloInventory 显示。首次打开配方树前不要手动开箱，核对库存数量和黑名单。用两根同材质短杆确认锻造锤长杆配方可选，回收零件仍被过滤。
-2. 用可保液的 GT 数字储罐和大型金属单元分别提供 16,000 L 熔融橡胶。用预调 72 L 的空容量烧瓶完成一次投料。核对余液 15,928 L、空烧瓶、回收的储罐和实际产物。再试错误容量、满背包、回填时暂停和中途换窗。
+1. 在负坐标单箱和双箱内预放材料，重登后等待 HoloInventory 显示。首次打开配方树前不要手动开箱，核对库存数量、移除记录和旧权限。用两根同材质短杆确认锻造锤长杆配方可选，回收零件仍被过滤。
+2. 用可回抽的输入槽测试每批 18 L 的配方，带 30 L 直投，核对实收 12 L 和一批产物。只靠液体即可连续加工时，36 L 应拒绝超投。再试输入槽已有液体、满背包、回收时暂停和中途换窗。复查物品箱加直投流体的混合路线以及共用进料总线的多仓订单。
 3. 在高延迟服务器分别测试第一次等待、换站位时到达的回包和始终未开窗三种情况。确认已开始的转移动作不会随开窗重试再次发出，手动窗口和光标物品保留。
 
 ## 改代码时容易踩的坑

@@ -38,7 +38,96 @@ public final class JobRecoveryManager {
     /** 专用产线端口和普通仓库可能位于同一只箱子，恢复模式绝不整箱搬空。 */
     record Delivery(ItemKey item, int requiredInBag, int quantity, String line) {}
 
+    /** 共用进料总线的余量只记一次。各输入仓的实际消耗必须是整批。 */
+    public record SharedReturn(int stage, int perBatch, int remaining) {
+        public SharedReturn {
+            if (stage < 0 || perBatch <= 0 || remaining < 0) throw new IllegalArgumentException("Invalid shared fluid amount");
+        }
+    }
+
+    /** 输入槽的归属证据。只按本次确认注入的上限回收，保留管道及投料前的存量。 */
+    public record FluidBalance(BlockPos3 port, BlockPos3 controller, int meta, String fluid,
+                               int initial, int poured, int due, String lineId, SharedReturn shared) {
+        public FluidBalance(BlockPos3 port, BlockPos3 controller, int meta, String fluid,
+                            int initial, int poured, int due) {
+            this(port, controller, meta, fluid, initial, poured, due, "", null);
+        }
+
+        public boolean matches(BlockPos3 position, WorldStation owner, String name) {
+            return port.equals(position) && owner != null && controller.equals(owner.pos)
+                    && meta == owner.metaTileId && fluid.equalsIgnoreCase(name);
+        }
+
+        public boolean pending() { return due > 0 || shared != null && shared.remaining > 0; }
+
+        public boolean canReclaim(int now) {
+            if (initial != 0 || now <= 0 || now > poured) return false;
+            return shared == null ? due <= 0 || now == due
+                    : now <= shared.remaining && (poured - now) % shared.perBatch == 0;
+        }
+
+        private FluidBalance withShared(SharedReturn value) {
+            return new FluidBalance(port, controller, meta, fluid, initial, poured, due, lineId, value);
+        }
+
+        public FluidBalance received(int amount) {
+            if (amount <= 0 || amount > poured || due > 0 && amount > due)
+                throw new IllegalArgumentException("Invalid recovery amount");
+            var next = shared == null ? null : new SharedReturn(shared.stage, shared.perBatch, shared.remaining - amount);
+            return new FluidBalance(port, controller, meta, fluid, initial, due == amount ? 0 : poured - amount,
+                    Math.max(0, due - amount), lineId, next);
+        }
+
+        public void settle(List<FluidBalance> balances, int amount) {
+            int index = balances.indexOf(this);
+            var updated = received(amount);
+            balances.set(index, updated);
+            if (shared == null) return;
+            for (int i = 0; i < balances.size(); i++) {
+                var other = balances.get(i);
+                if (i != index && shared.equals(other.shared) && fluid.equals(other.fluid))
+                    balances.set(i, other.withShared(updated.shared));
+            }
+        }
+    }
+
+    static List<FluidBalance> balances(List<ActiveMachineRun> runs) {
+        List<FluidBalance> out = new ArrayList<>();
+        for (var run : runs) {
+            if (run == null || run.assignedStation == null || run.checkingOldOutputs
+                    || run.usesExternalInput() && !run.needsDirectInputs()) continue;
+            var machine = run.assignedStation;
+            String line = run.boundLine == null ? "" : run.boundLine.id;
+            if (run.isMultiblock()) {
+                run.pouredHatchFluids.forEach((pos, contents) -> {
+                    var batch = run.parallel;
+                    var owner = batch == null ? machine : batch.owner(pos);
+                    if (owner == null) return;
+                    contents.forEach((name, poured) -> {
+                        int due = run.hatchReturns.at(pos).getOrDefault(name, 0);
+                        var shared = batch != null && batch.sharedReturnMb() > 0 && name.equalsIgnoreCase(batch.sharedFluid())
+                                ? new SharedReturn(run.stage.stageIndex, batch.sharedBatchMb(), batch.sharedReturnMb()) : null;
+                        if ((run.isComplete() || !line.isEmpty()) && due == 0 && shared == null) return;
+                        int limit = shared == null ? poured : poured - batch.receivedAt(pos);
+                        out.add(new FluidBalance(pos, owner.pos, owner.metaTileId, name,
+                                run.initialHatchFluids.getOrDefault(pos, Map.of()).getOrDefault(name, 0),
+                                limit, due, line, shared));
+                    });
+                });
+            } else {
+                run.pouredByRunInputFluidMb.forEach((name, poured) -> {
+                    int due = run.returnDue(name);
+                    if ((run.isComplete() || !line.isEmpty()) && due == 0) return;
+                    out.add(new FluidBalance(machine.pos, machine.pos, machine.metaTileId, name,
+                            run.getInitialStandingInputFluidMb(name), poured, due, line, null));
+                });
+            }
+        }
+        return List.copyOf(out);
+    }
+
     public static final class RecoverySnapshot {
+        public final List<FluidBalance> fluidBalances;
         final int confirmedOutput;
         final List<Delivery> pendingDeliveries;
         public final ItemKey target;
@@ -74,6 +163,15 @@ public final class JobRecoveryManager {
                                  List<BlockPos3> inFlightMachines, long savedAtMs, Map<String, String> recipePins,
                                  Map<String, String> confirmedRecipes, String entryId, int confirmedOutput,
                                  List<Delivery> pendingDeliveries) {
+            this(target, originalCount, baselineInvCount, queueMode, inFlightMachines, savedAtMs, recipePins,
+                    confirmedRecipes, entryId, confirmedOutput, pendingDeliveries, List.of());
+        }
+
+        private RecoverySnapshot(ItemKey target, int originalCount, int baselineInvCount, boolean queueMode,
+                                 List<BlockPos3> inFlightMachines, long savedAtMs, Map<String, String> recipePins,
+                                 Map<String, String> confirmedRecipes, String entryId, int confirmedOutput,
+                                 List<Delivery> pendingDeliveries, List<FluidBalance> balances) {
+            this.fluidBalances = List.copyOf(balances);
             this.confirmedOutput = Math.min(Math.max(0, originalCount), Math.max(0, confirmedOutput));
             this.pendingDeliveries = List.copyOf(pendingDeliveries);
             this.entryId = entryId;
@@ -97,14 +195,14 @@ public final class JobRecoveryManager {
 
         public RecoverySnapshot bind(String id) {
             return new RecoverySnapshot(target, originalCount, baselineInvCount, queueMode, inFlightMachines,
-                    savedAtMs, recipePins, confirmedRecipes, id, confirmedOutput, pendingDeliveries);
+                    savedAtMs, recipePins, confirmedRecipes, id, confirmedOutput, pendingDeliveries, fluidBalances);
         }
 
         RecoverySnapshot withPreviousOutput(int received) {
             if (received <= 0) return this;
             int baseline = (int) Math.min(Integer.MAX_VALUE, (long) baselineInvCount + received);
             return new RecoverySnapshot(target, originalCount, baseline, queueMode, inFlightMachines, savedAtMs,
-                    recipePins, confirmedRecipes, entryId, confirmedOutput, pendingDeliveries);
+                    recipePins, confirmedRecipes, entryId, confirmedOutput, pendingDeliveries, fluidBalances);
         }
 
         /** 重规划只更新机器清单。初始库存和原订单数量必须始终成对保存。 */
@@ -115,12 +213,12 @@ public final class JobRecoveryManager {
         RecoverySnapshot checkpoint(boolean queueMode, List<BlockPos3> machines, long savedAtMs,
                                             Map<String, String> confirmed) {
             return new RecoverySnapshot(target, originalCount, baselineInvCount, queueMode, machines, savedAtMs,
-                    recipePins, confirmed, entryId, confirmedOutput, pendingDeliveries);
+                    recipePins, confirmed, entryId, confirmedOutput, pendingDeliveries, fluidBalances);
         }
 
         RecoverySnapshot forEntry(int requested, Map<String, String> pins) {
             return new RecoverySnapshot(target, requested, baselineInvCount, queueMode, inFlightMachines, savedAtMs,
-                    pins, confirmedRecipes, entryId, confirmedOutput, pendingDeliveries);
+                    pins, confirmedRecipes, entryId, confirmedOutput, pendingDeliveries, fluidBalances);
         }
 
         RecoverySnapshot checkpointJob(Minecraft mc, boolean runningQueue, ProductionJob job) {
@@ -151,6 +249,15 @@ public final class JobRecoveryManager {
                 var item = run.stage.recipe.primaryOutput;
                 if (item.matches(target)) received += Math.max(0, Math.min(run.collectedOutput, run.stage.expectedOutputCount));
                 if (run.boundLine == null || run.boundLine.mode == ProductionLine.Mode.PASSIVE) continue;
+                if (run.boundLine.mode == ProductionLine.Mode.BLACK_BOX && !run.hasUntouchedInputs()) {
+                    for (var extra : run.stage.recipe.extraOutputs) {
+                        long remaining = (long) run.batchesAvailableForHarvest() * extra.count
+                                - run.lineExtras.getOrDefault(extra.item, 0);
+                        if (remaining <= 0) continue;
+                        outstanding.merge(extra.item, (int) Math.min(Integer.MAX_VALUE, remaining), JobRecoveryManager::add);
+                        lines.putIfAbsent(extra.item, run.boundLine.name);
+                    }
+                }
                 int pending = outstandingOutput(run);
                 if (pending <= 0) continue;
                 outstanding.merge(item, pending, JobRecoveryManager::add);
@@ -161,13 +268,18 @@ public final class JobRecoveryManager {
                     add(inBag.applyAsInt(item), count), count, lines.get(item))));
             return new RecoverySnapshot(target, originalCount, baselineInvCount, queueMode, inFlightMachines, savedAtMs,
                     recipePins, confirmedRecipes, entryId, (int) Math.max(confirmedOutput, Math.min(originalCount, received)),
-                    deliveries);
+                    deliveries, balances(runs));
+        }
+
+        RecoverySnapshot withFluidBalances(List<FluidBalance> current) {
+            return new RecoverySnapshot(target, originalCount, baselineInvCount, queueMode, inFlightMachines, savedAtMs,
+                    recipePins, confirmedRecipes, entryId, confirmedOutput, pendingDeliveries, current);
         }
 
         RecoverySnapshot receivedTarget(int quantity) {
             if (quantity <= 0) return this;
             return new RecoverySnapshot(target, originalCount, baselineInvCount, queueMode, inFlightMachines, savedAtMs,
-                    recipePins, confirmedRecipes, entryId, add(confirmedOutput, quantity), pendingDeliveries);
+                    recipePins, confirmedRecipes, entryId, add(confirmedOutput, quantity), pendingDeliveries, fluidBalances);
         }
 
         RecoverySnapshot afterHarvest(int inventory) {
@@ -188,7 +300,11 @@ public final class JobRecoveryManager {
         }
 
         boolean needsHarvest() {
-            return !inFlightMachines.isEmpty() || !pendingDeliveries.isEmpty();
+            return !inFlightMachines.isEmpty() || !pendingDeliveries.isEmpty() || hasPendingReturns();
+        }
+
+        boolean hasPendingReturns() {
+            return fluidBalances.stream().anyMatch(FluidBalance::pending);
         }
 
         boolean matchesOrder(String id, ItemKey item) {
@@ -198,6 +314,7 @@ public final class JobRecoveryManager {
         private boolean hasSameProgress(RecoverySnapshot previous) {
             return previous != null && Objects.equals(entryId, previous.entryId) && Objects.equals(target, previous.target)
                     && originalCount == previous.originalCount && baselineInvCount == previous.baselineInvCount
+                    && fluidBalances.equals(previous.fluidBalances)
                     && confirmedOutput == previous.confirmedOutput && pendingDeliveries.equals(previous.pendingDeliveries)
                     && queueMode == previous.queueMode && inFlightMachines.equals(previous.inFlightMachines)
                     && Objects.equals(recipePins, previous.recipePins) && confirmedRecipes.equals(previous.confirmedRecipes);
@@ -319,7 +436,7 @@ public final class JobRecoveryManager {
             }
             snapshot = new RecoverySnapshot(snapshot.target, snapshot.originalCount, snapshot.baselineInvCount,
                     snapshot.queueMode, snapshot.inFlightMachines, snapshot.savedAtMs, snapshot.recipePins,
-                    snapshot.confirmedRecipes, snapshot.entryId, snapshot.confirmedOutput, pending);
+                    snapshot.confirmedRecipes, snapshot.entryId, snapshot.confirmedOutput, pending, snapshot.fluidBalances);
         }
         if (!snapshotSavedToDisk || !snapshot.hasSameProgress(memorySnapshot)) tryWriteSnapshot(lastSnapshotFile, snapshot);
     }
@@ -416,6 +533,16 @@ public final class JobRecoveryManager {
         p.setProperty("baselineInvCount", Integer.toString(snap.baselineInvCount));
         p.setProperty("queueMode", Boolean.toString(snap.queueMode));
         p.setProperty("confirmedOutput", Integer.toString(snap.confirmedOutput));
+        p.setProperty("fluidCount", Integer.toString(snap.fluidBalances.size()));
+        for (int i = 0; i < snap.fluidBalances.size(); i++) {
+            var t = snap.fluidBalances.get(i);
+            p.setProperty("fluid." + i, t.port.x + "," + t.port.y + "," + t.port.z + ","
+                    + t.controller.x + "," + t.controller.y + "," + t.controller.z + "," + t.meta + ","
+                    + t.initial + "," + t.poured + "," + t.due + "," + t.fluid);
+            if (!t.lineId.isEmpty()) p.setProperty("fluidLine." + i, t.lineId);
+            if (t.shared != null) p.setProperty("fluidGroup." + i,
+                    t.shared.stage + "," + t.shared.perBatch + "," + t.shared.remaining);
+        }
         p.setProperty("deliveries", Integer.toString(snap.pendingDeliveries.size()));
         for (int i = 0; i < snap.pendingDeliveries.size(); i++) {
             Delivery delivery = snap.pendingDeliveries.get(i);
@@ -504,9 +631,27 @@ public final class JobRecoveryManager {
                 deliveries.add(new Delivery(ItemKey.fromSavedTarget(item.registryId, item.meta,
                         p.getProperty(prefix + "name", item.displayName)), required, quantity, p.getProperty(prefix + "line", "")));
             }
+            int n = Integer.parseInt(p.getProperty("fluidCount", "0"));
+            if (n < 0 || n > p.size()) return null;
+            var balances = new ArrayList<FluidBalance>();
+            for (int i = 0; i < n; i++) {
+                var row = p.getProperty("fluid." + i, "").split(",", 11);
+                if (row.length != 11 || row[10].isBlank()) return null;
+                int[] v = java.util.Arrays.stream(row,0,10).mapToInt(Integer::parseInt).toArray();
+                if (v[7] < 0 || v[8] < 0 || v[9] < 0 || v[9] > v[8]) return null;
+                var group = p.getProperty("fluidGroup." + i);
+                SharedReturn shared = null;
+                if (group != null) {
+                    int[] parts = java.util.Arrays.stream(group.split(",")).mapToInt(Integer::parseInt).toArray();
+                    if (parts.length != 3 || v[9] != 0) return null;
+                    shared = new SharedReturn(parts[0], parts[1], parts[2]);
+                }
+                balances.add(new FluidBalance(new BlockPos3(v[0],v[1],v[2]), new BlockPos3(v[3],v[4],v[5]),
+                        v[6],row[10],v[7],v[8],v[9], p.getProperty("fluidLine." + i, ""), shared));
+            }
             return new RecoverySnapshot(ItemKey.fromSavedTarget(reg, meta, name), orig, base, qMode, machines, savedAt,
                     Boolean.parseBoolean(p.getProperty("hasRecipePins")) ? pins : null, confirmed, p.getProperty("entryId"),
-                    done, deliveries);
+                    done, deliveries, balances);
         } catch (Throwable t) {
             GtnhRtsMod.LOG.warn("[JobRecovery] Failed to read recovery snapshot: {}", t.toString());
             return null;

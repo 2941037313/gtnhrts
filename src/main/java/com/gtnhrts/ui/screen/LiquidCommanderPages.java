@@ -5,7 +5,6 @@ import com.gtnhrts.api.ui.BeesUiApi;
 import com.gtnhrts.api.ui.CropsUiApi;
 import com.gtnhrts.api.ui.DemolitionUiApi;
 import com.gtnhrts.api.ui.OreSimUiApi;
-import com.gtnhrts.api.ui.ProductionLineUiApi;
 import com.gtnhrts.api.ui.ProjectionUiApi;
 import com.gtnhrts.api.ui.RegionDrawDraft;
 import com.gtnhrts.api.ui.RtsUiApi;
@@ -32,14 +31,12 @@ import com.gtnhrts.features.mining.seedcracker.GtnhSeedCracker;
 import com.gtnhrts.features.mining.seedcracker.GtnhSeedCrackerMath;
 import com.gtnhrts.features.mining.seedcracker.SeedObservations;
 import com.gtnhrts.features.mining.seedcracker.TerrainProfile;
-import com.gtnhrts.production.lines.ProductionLine;
 import com.gtnhrts.ui.glass.LiquidGlassRenderer;
 import com.gtnhrts.ui.glass.RtsIcons;
 import com.gtnhrts.ui.glass.RtsTrueTypeFont;
 import com.gtnhrts.ui.island.MuoniumIslandBridge;
 import com.gtnhrts.ui.theme.RtsTheme;
 import com.gtnhrts.world.BlockPos3;
-import com.gtnhrts.world.PassiveBlacklistStore;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.FontRenderer;
 import net.minecraft.item.ItemStack;
@@ -70,15 +67,7 @@ import java.util.function.IntConsumer;
  */
 final class LiquidCommanderPages {
 
-    // 路由 6：自动化产线
-    String lineFilter = "ALL";
-    String newLineMode = "PASSIVE";
     String activeGlobalFilter = "";
-    private long lastLinesCacheMs = 0L;
-    private List<ProductionLine> cachedAllLines = Collections.emptyList();
-    private List<ProductionLine> cachedLinesFilterSrc;
-    private String cachedLinesFilterKey = "";
-    private List<ProductionLine> cachedFilteredLines = Collections.emptyList();
 
     // 路由 7：专项自动化（CropsNH 作物 + 养蜂 + 神秘时代 TC4）
     String specialTab = "crops";
@@ -193,7 +182,6 @@ final class LiquidCommanderPages {
     private List<ProjectionUiApi.ProjectionEntrySnapshot> cachedWorldProjList = Collections.emptyList();
 
     // 已注册的文本输入框实例
-    LiquidWidgets.TextInput inLineName;
     LiquidWidgets.TextInput inCropTarget;
     LiquidWidgets.TextInput inZoneName;
     LiquidWidgets.TextInput inBeeSearch;
@@ -210,7 +198,6 @@ final class LiquidCommanderPages {
     private String lastLangCode = "";
 
     void registerInputs(LiquidWidgets ui) {
-        inLineName = ui.registerInput("line_name", "", "", 40);
         inCropTarget = ui.registerInput("crop_target", "", "", 48);
         inZoneName = ui.registerInput("zone_name", "", "", 32);
         inBeeSearch = ui.registerInput("bee_search", "", "", 48);
@@ -239,7 +226,6 @@ final class LiquidCommanderPages {
         String lang = RtsI18n.activeLanguageCode();
         if (lang.equals(lastLangCode)) return;
         lastLangCode = lang;
-        if (inLineName != null) inLineName.placeholder = RtsI18n.zhEn("产线名称", "Line name");
         if (inCropTarget != null) inCropTarget.placeholder = RtsI18n.zhEn("搜索作物或亲本", "Search crops or parents");
         if (inZoneName != null) inZoneName.placeholder = RtsI18n.zhEn("农田名称（可选）", "Farm name (optional)");
         if (inBeeSearch != null) inBeeSearch.placeholder = RtsI18n.zhEn("搜索蜂种或亲本", "Search bees or parents");
@@ -257,7 +243,6 @@ final class LiquidCommanderPages {
         cachedCropCatLang = "";
         cachedBeeModSrc = null;
         cachedBeeModLang = "";
-        cachedLinesFilterKey = "";
         cachedCropFilterKey = "";
         cachedPreviewKey = "";
         cachedBeeFilterKey = "";
@@ -277,202 +262,6 @@ final class LiquidCommanderPages {
     private static void drawHeading(String title, int x, int y, int width) {
         RtsTrueTypeFont font = RtsTrueTypeFont.bold(18f);
         font.draw(font.trim(title, Math.max(1, width)), x, y + 3, RtsTheme.resolvedPalette().ink);
-    }
-
-    // =========================================================================
-    //  路由 6：自动化产线
-    // =========================================================================
-
-    void lineSaved() {
-        inLineName.value = "";
-        lastLinesCacheMs = 0L;
-    }
-
-    void renderLines(FontRenderer fr, LiquidWidgets ui, int x, int y, int w, int h, int mx, int my,
-                     int scroll, final Consumer<String> toast, Runnable onOpen3DRegionDraft, Runnable startBinding) {
-        syncLanguageState();
-        final ProductionLineUiApi api = RtsUiApi.lines();
-        long now = System.currentTimeMillis();
-        if (lastLinesCacheMs == 0L || (now - lastLinesCacheMs) >= 150L) {
-            lastLinesCacheMs = now;
-            cachedAllLines = api.getAllLines();
-        }
-        RtsTheme.Palette pal = RtsTheme.resolvedPalette();
-        RtsTrueTypeFont fBold = RtsTrueTypeFont.bold(13.5f);
-        RtsTrueTypeFont fReg = RtsTrueTypeFont.regular(12.5f);
-        RtsTrueTypeFont fSub = RtsTrueTypeFont.regular(11.5f);
-
-        drawHeading(RtsI18n.zhEn("产线管理", "Production Lines"), x, y, w);
-        int fy = y + 36;
-        final String[] filters = { "ALL", "PASSIVE", "BLACK_BOX", "SINGLE_MACHINE_PROXY" };
-        String[] labels = {
-                RtsI18n.zhEn("全部", "All"),
-                RtsI18n.zhEn("被动保护", "Passive"),
-                RtsI18n.zhEn("黑箱外包", "Black-Box"),
-                RtsI18n.zhEn("外置 IO", "External IO")
-        };
-        int activeFilterIdx = 0;
-        for (int i = 0; i < filters.length; i++) {
-            if (filters[i].equals(lineFilter)) activeFilterIdx = i;
-        }
-        ui.drawTabs("lines_filter", x, fy, w, 32, labels, activeFilterIdx, mx, my, new IntConsumer() {
-            @Override public void accept(int idx) { lineFilter = filters[idx]; ui.setScrollOffset("lines_list", 0); }
-        });
-
-        int cy = fy + 42;
-        int createBtnW = 32;
-        int createBtnX = x + w - createBtnW;
-        int pickX = createBtnX - createBtnW - 6;
-        int modeDropW = Math.min(150, Math.max(104, (pickX - x - 16) / 3));
-        int modeDropX = pickX - modeDropW - 8;
-        ui.drawTextInputWithIcon(inLineName, x, cy, modeDropX - x - 8, 32, RtsIcons.Icon.LINES);
-        final String[] modeKeys = { "PASSIVE", "BLACK_BOX", "SINGLE_MACHINE_PROXY" };
-        String[] modeLabels = { labels[1], labels[2], labels[3] };
-        int modeIdx = "BLACK_BOX".equals(newLineMode) ? 1 : ("SINGLE_MACHINE_PROXY".equals(newLineMode) ? 2 : 0);
-        ui.drawDropdown("lines_new_mode", modeDropX, cy, modeDropW, 32, modeLabels[modeIdx], modeLabels, modeIdx, mx, my, new IntConsumer() {
-            @Override public void accept(int idx) { newLineMode = modeKeys[idx]; }
-        });
-        Runnable prepareLine = () -> {
-            String nm = inLineName.value.trim();
-            if (nm.isEmpty()) nm = RtsI18n.zhEn("新建产线 #", "New Line #") + (cachedAllLines.size() + 1);
-            ProductionLine.Mode mode = "BLACK_BOX".equals(newLineMode)
-                    ? ProductionLine.Mode.BLACK_BOX
-                    : ("SINGLE_MACHINE_PROXY".equals(newLineMode)
-                    ? ProductionLine.Mode.SINGLE_MACHINE_PROXY : ProductionLine.Mode.PASSIVE);
-            RegionDrawDraft.beginProductionLine(nm, mode);
-        };
-        ui.icon(pickX, cy, createBtnW, RtsIcons.Icon.TARGET, "ghost",
-                modeIdx == 2 ? RtsI18n.zhEn("点选绑定 · 机器、输入箱、输出箱", "Pick machine, input chest and output chest")
-                        : RtsI18n.zhEn("点选绑定 · 选择产线的两个对角", "Bind a line by picking two corners"),
-                mx, my, () -> { prepareLine.run(); startBinding.run(); });
-        ui.icon(createBtnX, cy, createBtnW, RtsIcons.Icon.CUBE_3D, "primary",
-                modeIdx == 2 ? RtsI18n.zhEn("在 3D 中绑定机器、输入箱和输出箱", "Bind machine and chests in 3D")
-                        : RtsI18n.zhEn("在 3D 中划定产线", "Draw a new line in 3D"), mx, my, () -> {
-                    prepareLine.run();
-                    lineSaved();
-                    onOpen3DRegionDraft.run();
-                });
-
-        String gq = activeGlobalFilter != null ? activeGlobalFilter.trim().toLowerCase(Locale.ROOT) : "";
-        String fKey = RtsI18n.activeLanguageCode() + "|" + lineFilter + "|" + gq;
-        if (cachedLinesFilterSrc != cachedAllLines || !fKey.equals(cachedLinesFilterKey)) {
-            cachedLinesFilterSrc = cachedAllLines;
-            cachedLinesFilterKey = fKey;
-            List<ProductionLine> built = new ArrayList<>();
-            for (ProductionLine pl : cachedAllLines) {
-                if (!"ALL".equals(lineFilter) && !pl.mode.name().equals(lineFilter)) continue;
-                if (!gq.isEmpty() && !pl.name.toLowerCase(Locale.ROOT).contains(gq)
-                        && !formatLineModeLabel(pl.mode).toLowerCase(Locale.ROOT).contains(gq)) {
-                    continue;
-                }
-                built.add(pl);
-            }
-            cachedFilteredLines = built;
-        }
-        List<ProductionLine> filtered = cachedFilteredLines;
-
-        int listTop = cy + 44;
-        int listH = Math.max(80, (y + h) - listTop);
-        int rowH = 56;
-        int vis = Math.max(1, listH / rowH);
-        int lScroll = ui.registerScrollRegion("lines_list", x, listTop, w, listH, filtered.size(), vis);
-        int rowW = filtered.size() > vis ? (w - 8) : w;
-        int ly = listTop;
-        for (int i = lScroll; i < filtered.size() && ly + rowH - 6 <= y + h; i++) {
-            final ProductionLine pl = filtered.get(i);
-            boolean hov = mx >= x && mx < x + rowW && my >= ly && my < ly + rowH - 6;
-            ui.drawRow(x, ly, rowW, rowH - 6, false, hov);
-
-            int delX = x + rowW - 38;
-            int togX = delX - 34;
-            int redrawX = togX - 34;
-            int rebindX = redrawX - 34;
-            boolean passive = pl.mode == ProductionLine.Mode.PASSIVE;
-            boolean needsOutput = passive && pl.outputPorts.isEmpty() && pl.passiveOutputs.isEmpty();
-            int textMaxW = Math.max(40, rebindX - x - 26 - (needsOutput ? 34 : 0));
-
-            fBold.draw(fBold.trim(pl.name, textMaxW), x + 16, ly + 8, pal.ink);
-            String mode = formatLineModeLabel(pl.mode);
-            String area;
-            String details;
-            boolean machineIo = pl.mode == ProductionLine.Mode.SINGLE_MACHINE_PROXY;
-            if (machineIo) {
-                area = pl.machinePos == null || pl.inputPorts.isEmpty() || pl.outputPorts.isEmpty()
-                        ? RtsI18n.zhEn("待绑定机器和箱子", "Bind machine and chests")
-                        : pl.inputPorts.get(0).pos + " → " + pl.machinePos + " → " + pl.outputPorts.get(0).pos;
-                details = area;
-            } else if (pl.region != null) {
-                int rw = pl.region.maxX - pl.region.minX + 1;
-                int rh = pl.region.maxY - pl.region.minY + 1;
-                int rd = pl.region.maxZ - pl.region.minZ + 1;
-                area = rw + "×" + rh + "×" + rd;
-                details = "(" + pl.region.minX + ", " + pl.region.minY + ", " + pl.region.minZ
-                        + ") → (" + pl.region.maxX + ", " + pl.region.maxY + ", " + pl.region.maxZ + ")";
-            } else {
-                area = RtsI18n.zhEn("未划区", "No region");
-                details = area;
-            }
-            if (needsOutput) {
-                area = RtsI18n.zhEn("待绑定输出箱和产物", "Bind chest and product");
-                ui.icon(rebindX - 34, ly + 11, 28, RtsIcons.Icon.PLUS, "on",
-                        RtsI18n.zhEn("手持产物对准区内独立输出箱，打开此页后点击绑定", "Hold a product, aim at a single chest in the line, open this page and click to bind"),
-                        mx, my, () -> { lastLinesCacheMs = 0L; toast.accept(api.bindPassiveOutput(pl).message); });
-            } else if (passive && !pl.passiveOutputs.isEmpty() && !pl.outputPorts.isEmpty()) {
-                area = pl.passiveOutputs.get(0).displayName + " @" + pl.outputPorts.get(0).pos;
-            }
-            String summary = (pl.enabled ? "" : RtsI18n.zhEn("已暂停 · ", "Paused · ")) + mode + " · " + area;
-            fSub.draw(fSub.trim(summary, textMaxW), x + 16, ly + 29, pl.enabled ? pal.muted : pal.trmWarn());
-            if (hov && mx < rebindX - (needsOutput ? 34 : 0)) ui.deferTooltip(pl.name, details, mx, my);
-
-            ui.icon(rebindX, ly + 11, 28, RtsIcons.Icon.TARGET, "text",
-                    machineIo ? RtsI18n.zhEn("点选重绑外置 IO", "Rebind IO by clicking blocks")
-                            : RtsI18n.zhEn("点选重划产线", "Pick new line corners"), mx, my, () -> {
-                        RegionDrawDraft.beginProductionLine(pl.id, pl.name, pl.mode);
-                        startBinding.run();
-                    });
-            ui.icon(redrawX, ly + 11, 28, RtsIcons.Icon.CUBE_3D, "text",
-                    machineIo ? RtsI18n.zhEn("在 3D 中重新绑定外置 IO", "Rebind IO in 3D")
-                            : RtsI18n.zhEn("在 3D 中重新划区", "Redraw in 3D"), mx, my, () -> {
-                        RegionDrawDraft.beginProductionLine(pl.id, pl.name, pl.mode);
-                        lastLinesCacheMs = 0L;
-                        onOpen3DRegionDraft.run();
-                    });
-            ui.icon(togX, ly + 11, 28, pl.enabled ? RtsIcons.Icon.PAUSE : RtsIcons.Icon.PLAY, "text",
-                    pl.enabled ? RtsI18n.zhEn("暂停产线", "Pause line") : RtsI18n.zhEn("启用产线", "Enable line"), mx, my, new Runnable() {
-                @Override public void run() { lastLinesCacheMs = 0L; toast.accept(api.setLineEnabled(pl.id, !pl.enabled).message); }
-            });
-            ui.icon(delX, ly + 11, 28, RtsIcons.Icon.TRASH, "text",
-                    RtsI18n.zhEn("删除产线", "Delete line"), mx, my, new Runnable() {
-                @Override public void run() {
-                    api.removeLine(pl.id);
-                    lastLinesCacheMs = 0L;
-                    toast.accept(RtsI18n.zhEn("已删除产线：", "Deleted line: ") + pl.name);
-                }
-            });
-            ly += rowH;
-        }
-        ui.drawThinScrollBar(x + w - 5, listTop, listH, lScroll, vis, filtered.size());
-        if (filtered.isEmpty()) {
-            String hint = cachedAllLines.isEmpty()
-                    ? RtsI18n.zhEn("点选绑定或 3D 框选两个对角。外置 IO 依次选机器、输入箱和输出箱。",
-                            "Pick corners or draw in 3D. For external IO, pick a machine, input chest and output chest.")
-                    : RtsI18n.zhEn("没有符合条件的产线", "No matching lines");
-            int ey = listTop + 16;
-            for (String ln : fReg.wrap(hint, w - 24, 3)) {
-                fReg.drawCentered(ln, x + w / 2, ey, pal.muted);
-                ey += 18;
-            }
-        }
-    }
-
-    static String formatLineModeLabel(ProductionLine.Mode mode) {
-        if (mode == null) return RtsI18n.zhEn("未知", "Unknown");
-        switch (mode) {
-            case PASSIVE: return RtsI18n.zhEn("被动保护", "Passive");
-            case BLACK_BOX: return RtsI18n.zhEn("黑箱外包", "Black-Box");
-            case SINGLE_MACHINE_PROXY: return RtsI18n.zhEn("外置 IO", "External IO");
-            default: return mode.name();
-        }
     }
 
     // =========================================================================
@@ -2422,7 +2211,19 @@ final class LiquidCommanderPages {
         RtsTrueTypeFont fReg = RtsTrueTypeFont.regular(12.5f);
         RtsTrueTypeFont fSub = RtsTrueTypeFont.regular(11.5f);
 
-        drawHeading(RtsI18n.zhEn("建造与导航", "Building & Navigation"), x, y, w);
+        drawHeading(RtsI18n.zhEn("建造与导航", "Building & Navigation"), x, y, w - 36);
+        ui.icon(x + w - 32, y, 30, RtsIcons.Icon.SETTINGS, "text",
+                RtsI18n.zhEn("建造与寻路权限", "Building and navigation permissions"), mx, my, () -> {
+            var settings = RtsUiApi.config();
+            var current = settings.getSnapshot();
+            ui.openContextMenu("world_permissions", mx, my, RtsI18n.zhEn("建造与寻路", "Building and navigation"), List.of(
+                    LiquidWidgets.MenuOption.item(RtsI18n.zhEn("寻路时允许垫方块", "Place blocks on path"),
+                            current.allowPathPlaceBlocks, () -> settings.setAllowPathPlaceBlocks(!current.allowPathPlaceBlocks)),
+                    LiquidWidgets.MenuOption.item(RtsI18n.zhEn("寻路时允许破坏方块", "Break blocks on path"),
+                            current.allowPathBreakBlocks, () -> settings.setAllowPathBreakBlocks(!current.allowPathBreakBlocks)),
+                    LiquidWidgets.MenuOption.item(RtsI18n.zhEn("按 StructureLib 投影建造", "Build StructureLib projections"),
+                            current.useStructureLibAutoBuild, () -> proj.setUseStructureLibAutoBuild(!current.useStructureLibAutoBuild))));
+        });
         int ty = y + 36;
         final String[] wKeys = { "proj", "demo", "nav" };
         String[] wLabels = {

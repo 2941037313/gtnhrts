@@ -22,6 +22,8 @@ public final class MultiblockBatch {
     private final ItemKey sharedFeedFluid;
     private final int fluidPerBatch;
     private int spareFeedMb;
+    private int sharedReturnMb;
+    private final Map<BlockPos3, Integer> sharedReceived = new LinkedHashMap<>();
 
     static boolean canSplitInputs(ProductionPlan.PlannedStage stage) {
         return stage.batches > 0 && !stage.recipe.hasChancedInputs() && stage.requiredTools.isEmpty() && stage.recipe.controllerItems().isEmpty()
@@ -96,12 +98,32 @@ public final class MultiblockBatch {
         return canShareFeed(key) && transfer > quota ? (transfer - quota) / fluidPerBatch * fluidPerBatch : 0;
     }
 
-    /** 按背包实扣记账。先保留各仓配额，只有确实多注入的整批量可以在分装失败前改派。 */
+    /** 共用同一条固体总线时，每台高炉实际完成的批次数可以不同，按整组核对多倒量。 */
+    public int sharedReturnMb() { return sharedReturnMb; }
+    public int sharedBatchMb() { return fluidPerBatch; }
+    public String sharedFluid() { return sharedFeedFluid == null ? null : sharedFeedFluid.getFluidName(); }
+    public int receivedAt(BlockPos3 hatch) { return sharedReceived.getOrDefault(hatch, 0); }
+
+    public boolean canReturn(BlockPos3 hatch, int poured, int live) {
+        int unclaimed = poured - receivedAt(hatch);
+        return fluidPerBatch > 0 && hatches.contains(hatch) && live >= 0 && live <= sharedReturnMb
+                && live <= unclaimed && (unclaimed - live) % fluidPerBatch == 0;
+    }
+
+    public void received(BlockPos3 hatch, int amount) {
+        if (!hatches.contains(hatch) || amount <= 0 || amount > sharedReturnMb)
+            throw new IllegalArgumentException("Unexpected shared return");
+        sharedReturnMb -= amount;
+        sharedReceived.merge(hatch, amount, Math::addExact);
+    }
+
+    /** 按背包实扣记账。先保留各仓配额，只有确实多注入的整批量可以改派。 */
     public int confirmPour(BlockPos3 hatch, ItemKey key, int outstanding, int poured) {
         int quota = limit(hatch, key, outstanding);
         if (quota <= 0 || poured <= 0) return 0;
         int credited = Math.min(poured, quota);
         accepted(hatch, key, credited);
+        if (canShareFeed(key)) sharedReturnMb = Math.addExact(sharedReturnMb, poured - credited);
         int extra = shareableExtra(key, credited, poured);
         if (extra > 0) {
             spareFeedMb = (int) Math.min(outstanding - credited, (long) spareFeedMb + extra);
@@ -115,6 +137,7 @@ public final class MultiblockBatch {
         int amount = Math.min(spareFeedMb, limit(hatch, key, outstanding)) / fluidPerBatch * fluidPerBatch;
         accepted(hatch, key, amount);
         spareFeedMb -= amount;
+        sharedReturnMb -= amount;
         return amount;
     }
 

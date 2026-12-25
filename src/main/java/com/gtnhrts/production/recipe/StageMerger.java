@@ -216,6 +216,7 @@ final class StageMerger {
 
     private static boolean sameRecipe(RecipeStep a, RecipeStep b) {
         if (a == b) return true;
+        if (!a.supplied().equals(b.supplied())) return false;
         if (!a.successfulRouteSignature().equals(b.successfulRouteSignature()) || a.inputs.size() != b.inputs.size())
             return false;
         for (int i = 0; i < a.inputs.size(); i++) {

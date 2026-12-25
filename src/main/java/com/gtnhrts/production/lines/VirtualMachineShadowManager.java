@@ -48,7 +48,7 @@ public final class VirtualMachineShadowManager {
 
     public synchronized void invalidateForLineUpdate(ProductionLine line) {
         if (line == null) return;
-        if (!line.enabled || line.mode != ProductionLine.Mode.SINGLE_MACHINE_PROXY || line.machinePos == null) {
+        if (!line.enabled || line.mode != ProductionLine.Mode.SINGLE_MACHINE_PROXY || line.machinePos == null || !line.setup.peers().isEmpty()) {
             removeByLineId(line.id);
             return;
         }
@@ -60,7 +60,7 @@ public final class VirtualMachineShadowManager {
 
     /** 获取或创建指定 {@link ProductionLine.Mode#SINGLE_MACHINE_PROXY} 对应的 {@link VirtualMachineShadow}。 */
     public synchronized VirtualMachineShadow getOrCreate(ProductionLine line) {
-        if (line == null || !line.enabled || line.mode != ProductionLine.Mode.SINGLE_MACHINE_PROXY || line.machinePos == null) {
+        if (line == null || !line.enabled || line.mode != ProductionLine.Mode.SINGLE_MACHINE_PROXY || line.machinePos == null || !line.setup.peers().isEmpty()) {
             return null;
         }
         VirtualMachineShadow sh = shadowsByLineId.get(line.id);

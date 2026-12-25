@@ -90,6 +90,37 @@ public final class FluidDisposeAction implements IExecutionStep {
     private String failureReason = "";
 
     private final boolean returnToStorage;
+    private com.gtnhrts.production.lines.ProductionLine feedLine, wasteSource;
+    public FluidDisposeAction forWasteSource(com.gtnhrts.production.lines.ProductionLine line) {
+        this.wasteSource = line;
+        return this;
+    }
+    private net.minecraft.tileentity.TileEntity feedHost;
+    private ItemStack feedSample;
+    private int feedCount;
+
+    /** 单次只送一只已确认容量的容器，按空容器回执结算。不能用销毁授权为产线放行。 */
+    static FluidDisposeAction feed(com.gtnhrts.production.lines.ProductionLine line, BlockPos3 pos,
+                                   net.minecraft.tileentity.TileEntity host, ItemStack sample, Minecraft mc) {
+        var fluid = ItemKeyAdapter.getContainedFluid(sample);
+        var step = returnToTank(WorldStation.storage(pos, line.name), fluid.getFluid().getName(), 1);
+        step.feedLine = line;
+        step.feedHost = host;
+        step.feedSample = sample.copy();
+        step.feedCount = step.countMatchingCells(mc);
+        return step;
+    }
+
+    boolean pendingLineClick() { return insertedCell != null || verifyingClick || tankClicks.hasQueuedOps(); }
+
+    private boolean canFillTank(net.minecraft.tileentity.TileEntity tile, FluidStack contents) {
+        return feedLine != null || wasteSource != null ? UnifiedStorageBridge.canReturnFluid(tile, contents, true)
+                : UnifiedStorageBridge.canReturnFluid(tile, contents);
+    }
+    private FluidStack contentsOf(ItemStack stack) {
+        return feedLine != null ? ItemKeyAdapter.getContainedFluid(stack) : filledUniversalCell(stack);
+    }
+
     private final int expectedCells;
 
     private int remainingMb = -1;
@@ -158,7 +189,8 @@ public final class FluidDisposeAction implements IExecutionStep {
 
     @Override
     public Status tick(Minecraft mc) {
-        if (trashStation != null && !StorageAccessConfig.get().isPublicStationPermitted(trashStation, null)) {
+        if (!returnToStorage && wasteSource == null) return tankFailed("没有对应机器的副产液授权");
+        if (feedLine == null && wasteSource == null && trashStation != null && !StorageAccessConfig.get().isPublicStationPermitted(trashStation, null)) {
             failureReason = "工作站受保护，已停止交互 @" + trashStation.pos;
             return Status.FAILED;
         }
@@ -166,7 +198,20 @@ public final class FluidDisposeAction implements IExecutionStep {
             failureReason = "Player not in world";
             return Status.FAILED;
         }
-        if (returnToStorage) {
+        if (wasteSource != null) {
+            BlockPos3 pos = trashStation.pos;
+            var tile = mc.theWorld.getTileEntity(pos.x, pos.y, pos.z);
+            var sink = wasteSource.setup.waste();
+            if (tile == null || tile.isInvalid() || !StorageAccessConfig.get().permitsWaste(wasteSource, pos, fluidName)
+                    || (sink.trash() ? !tile.getClass().getName().contains("TrashCanFluids")
+                            : !UnifiedStorageBridge.isDisposalTank(mc.theWorld, pos))) return tankFailed("废液设施或授权已变化");
+        } else if (feedLine != null) {
+            var p = trashStation.pos;
+            if (feedHost == null || feedHost.isInvalid() || mc.theWorld.getTileEntity(p.x,p.y,p.z) != feedHost
+                    || !StorageAccessConfig.get().isLinePortPermitted(feedLine, p)
+                    || !feedLine.isInputPort(p) || !UnifiedStorageBridge.isDisposalTank(mc.theWorld, p))
+                return tankFailed("产线储罐或权限已变化");
+        } else if (returnToStorage) {
             var access = StorageAccessConfig.get();
             BlockPos3 p = trashStation.pos;
             if (trashStation.type != StationType.STORAGE || !access.isStorageWritable(p, null)
@@ -175,11 +220,6 @@ public final class FluidDisposeAction implements IExecutionStep {
                     || !UnifiedStorageBridge.isDisposalTank(mc.theWorld, p)) {
                 return tankFailed("储罐已更换或禁止回存");
             }
-        } else if (trashStation.type == StationType.STORAGE
-                && (!StorageAccessConfig.get().canDisposeInto(trashStation.pos, InputOverrideHandler.getPlayerFeet(mc.thePlayer))
-                    || !UnifiedStorageBridge.isDisposalTank(mc.theWorld, trashStation.pos))) {
-            failureReason = "专用废液罐已解绑、不可用或禁止存入 @" + trashStation.pos;
-            return Status.FAILED;
         }
         if (trashStation.type == StationType.STORAGE) {
             BlockPos3 p = trashStation.pos;
@@ -202,7 +242,7 @@ public final class FluidDisposeAction implements IExecutionStep {
                 for (ItemStack stack : ProductionInventory.slots(mc.thePlayer.inventory.mainInventory)) {
                     if (isReturnedCell(stack)) empty += stack.stackSize;
                 }
-                if (now < pendingBefore && empty > emptyBefore) {
+                if (now == pendingBefore - 1 && empty == emptyBefore + 1) {
                     emptiedCount++;
                     debitReturned(1);
                     verifyingClick = false;
@@ -285,7 +325,7 @@ public final class FluidDisposeAction implements IExecutionStep {
         mc.playerController.updateController();
 
         pendingBefore = countMatchingCells(mc);
-        pendingCellMb = filledUniversalCell(mc.thePlayer.inventory.mainInventory[slotIdx]).amount;
+        pendingCellMb = contentsOf(mc.thePlayer.inventory.mainInventory[slotIdx]).amount;
         if (trashStation.type == StationType.STORAGE) {
             BlockPos3 pos = trashStation.pos;
             var tile = mc.theWorld.getTileEntity(pos.x, pos.y, pos.z);
@@ -293,7 +333,7 @@ public final class FluidDisposeAction implements IExecutionStep {
             FluidStack liquid = ItemKeyAdapter.getContainedFluid(held);
             if (liquid == null || mc.thePlayer.isSneaking() || mc.thePlayer.capabilities.isCreativeMode
                     || !UnifiedStorageBridge.isStandaloneFluidTank(tile)
-                    || (returnToStorage && !UnifiedStorageBridge.canReturnFluid(tile, liquid))) return Status.DONE;
+                    || !canFillTank(tile, liquid)) return Status.DONE;
             insertedCell = held.copy();
             emptyBefore = 0;
             for (ItemStack stack : ProductionInventory.slots(mc.thePlayer.inventory.mainInventory)) {
@@ -375,12 +415,12 @@ public final class FluidDisposeAction implements IExecutionStep {
                 && !fluidName.equalsIgnoreCase(current.getFluid().getName())) return Status.RUNNING;
         for (Slot src : slots.playerSlots) {
             if (!isMatchingPartialCell(src.getStack())) continue;
-            if (returnToStorage && !UnifiedStorageBridge.canReturnFluid(tile, ItemKeyAdapter.getContainedFluid(src.getStack()))) {
+            if (!canFillTank(tile, ItemKeyAdapter.getContainedFluid(src.getStack()))) {
                 HeadlessContainerHelper.closeServerContainerSafely(mc);
                 return Status.DONE;
             }
             insertedCell = src.getStack().copy();
-            pendingCellMb = filledUniversalCell(insertedCell).amount;
+            pendingCellMb = contentsOf(insertedCell).amount;
             emptyBefore = countReturnedCells(slots);
             tankClicks.enqueueMoveExact(tankWindow, src, in, 1);
             return Status.RUNNING;
@@ -431,8 +471,8 @@ public final class FluidDisposeAction implements IExecutionStep {
 
     // 导航和连续排液期间若同种单元数量发生意外变化，停止操作，避免动到后来放入的物品。
     private boolean canEmptyNextCell(Minecraft mc) {
-        if (returnToStorage ? !com.gtnhrts.RtsConfig.recycleFluidCells || !com.gtnhrts.RtsConfig.returnFluidToTanks
-                : !com.gtnhrts.RtsConfig.canVoidByproduct(fluidName)) return false;
+        if (feedLine != null) return emptiedCount == 0 && countMatchingCells(mc) == feedCount;
+        if (!returnToStorage && !StorageAccessConfig.get().permitsWaste(wasteSource, trashStation.pos, fluidName)) return false;
         if (emptiedCount >= expectedCells || countMatchingCells(mc) != expectedCells - emptiedCount) return false;
         if (remainingMb < 0) return true;
         long actual = 0;
@@ -452,6 +492,8 @@ public final class FluidDisposeAction implements IExecutionStep {
     }
 
     private boolean isMatchingPartialCell(ItemStack st) {
+        if (feedLine != null) return st != null && st.isItemEqual(feedSample)
+                && ItemStack.areItemStackTagsEqual(st, feedSample);
         FluidStack fs = filledUniversalCell(st);
         return fs != null && fluidName.equalsIgnoreCase(fs.getFluid().getName());
     }

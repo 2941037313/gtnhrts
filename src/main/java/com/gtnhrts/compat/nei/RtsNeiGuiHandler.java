@@ -108,6 +108,10 @@ public final class RtsNeiGuiHandler extends INEIGuiAdapter {
             ItemKey key = ItemKeyAdapter.fromRecipeOrNeiStack(draggedStack);
             if (key == null) return false;
 
+            if (liquidGui.acceptFacilitySample(key)) {
+                draggedStack.stackSize = 0;
+                return true;
+            }
             boolean isFluid = key.isFluid() || key.isSmelteryFluid();
             int count = isFluid
                     ? (GuiScreen.isCtrlKeyDown() ? 64000 : (GuiScreen.isShiftKeyDown() ? 16000 : 1000))

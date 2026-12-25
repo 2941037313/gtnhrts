@@ -15,17 +15,10 @@ final class FluidCellBootstrap {
 
     static List<Integer> quantities(List<RawStage> stages, List<WorldStation> availableStations,
                                     Map<ItemKey, Integer> initialStock, Map<ItemKey, Integer> available, ItemKey cellKey) {
-        if (!com.gtnhrts.RtsConfig.craftFluidCells || cellKey == null || !planRequiresFluidCells(stages)) return Collections.emptyList();
-        boolean portable = suppliedByCarriers(stages, initialStock);
-        int portionCells = portable ? portionCells(stages, availableStations) : 0;
-        if (portable && portionCells == 0) return Collections.emptyList();
-        // 未授权处理的副产物均要保留排液空间。只打开总开关并不足以减少预估。
-        boolean hasFluidTrash = hasStationOfType(availableStations, StationType.FLUID_TRASH)
-                && stages.stream().flatMap(s -> s.recipe.extraOutputs.stream())
-                        .filter(out -> out.item.isFluid() && out.count > 0)
-                        .allMatch(out -> com.gtnhrts.RtsConfig.canVoidByproduct(out.item.getFluidName()))
-                && com.gtnhrts.RtsConfig.disposeFluidByproducts && com.gtnhrts.RtsConfig.recycleFluidCells
-                && com.gtnhrts.RtsConfig.disposableFluidNames.length > 0;
+        if (cellKey == null || !planRequiresFluidCells(stages)) return Collections.emptyList();
+        if (suppliedByCarriers(stages, initialStock)) return Collections.emptyList();
+        // 附近有垃圾桶不能降低备料量。仅在所有副产液都被指定去处时减少预估。
+        boolean hasFluidTrash = allByproductsRouted(stages);
         int maxStageCells = maxFluidOutputCells(stages);
         int fluidStageCount = countFluidBearingStages(stages);
         int singleblockDrainCells = computeTotalSingleblockNonTrashDrainCells(stages);
@@ -43,11 +36,6 @@ final class FluidCellBootstrap {
         // 即使每次搬运都用新单元，小单也用不到默认的整组储备。大批排液继续沿用原来的容量限制。
         int upperBound = handlingLimit(stages, fluidStageCount, hasFluidTrash ? 0 : nonThousandStats[2]);
         targetCells = Math.min(targetCells, upperBound);
-        if (portable) {
-            // 分装单元可跨仓循环使用，不用按整份订单的总升数预制。
-            targetCells = Math.min(portionCells, 8);
-            mandatoryUfcBaseline = targetCells;
-        }
         mandatoryUfcBaseline = Math.min(mandatoryUfcBaseline, targetCells);
         boolean allowStdCellsCount = areOverflowOutputFluidsThousandMultiple(stages)
                 || (targetCells > mandatoryUfcBaseline && mandatoryUfcBaseline > 0);
@@ -93,35 +81,9 @@ final class FluidCellBootstrap {
         return Math.max(2, (int) limit);
     }
 
-    /** 按唯一物理输入仓估算首轮用量。绑定给两台控制器的同一坐标只算一个仓。 */
-    private static int portionCells(List<RawStage> stages, List<WorldStation> stations) {
-        int required = 0;
-        for (RawStage stage : stages) {
-            if (!stage.recipe.hasFluidInputs()) continue;
-            var hatches = new java.util.LinkedHashSet<com.gtnhrts.world.BlockPos3>();
-            if (stage.station != null && stage.station.type == StationType.GT_MULTIBLOCK && stations != null) {
-                for (var machine : stations) {
-                    if (machine.type == StationType.GT_MULTIBLOCK
-                            && machine.supportsMachine(stage.recipe.machineId, stage.recipe.minTier,
-                                    stage.recipe.requiredHeat, stage.recipe.requiresCleanroom)
-                            && machine.supportsCircuit(stage.recipe.requiredCircuit)) hatches.addAll(machine.inputHatches);
-                }
-            }
-            int groups = Math.max(1, Math.min(hatches.size(), stage.batches));
-            boolean split = groups > 1 || stage.consumedInputs.keySet().stream().noneMatch(k -> !k.isFluid() && !k.isSmelteryFluid());
-            for (var input : stage.consumedInputs.entrySet()) {
-                if (!input.getKey().isFluid() || input.getValue() < 1000) continue;
-                if (split || stages.stream().anyMatch(other -> other != stage && other.consumedInputs.containsKey(input.getKey()))) {
-                    required = Math.max(required, Math.max(1, input.getValue() / 1000 / groups));
-                }
-            }
-        }
-        return required;
-    }
-
     /** 纯供液工单已有装好目标液体的便携罐时，免去额外的开工制单元工序。 */
     private static boolean suppliedByCarriers(List<RawStage> stages, Map<ItemKey, Integer> stock) {
-        if (!com.gtnhrts.RtsConfig.useBulkFluidCarriers || stock == null) return false;
+        if (stock == null) return false;
         Map<ItemKey, Long> required = new java.util.LinkedHashMap<>();
         for (RawStage stage : stages) {
             if (stage.recipe.producesFluid()) return false;
@@ -140,7 +102,8 @@ final class FluidCellBootstrap {
                 ItemKey key = held.getKey();
                 if (key == null || held.getValue() <= 0 || key.isFluid() || !key.registryId.contains("#fluid=")
                         || !name.equalsIgnoreCase(ItemKeyAdapter.MatchLogic.extractFluidNameFromKey(key))) continue;
-                if (ItemKeyAdapter.isBulkFluidCarrier(ItemKeyAdapter.toStack(key))) {
+                if (ItemKeyAdapter.MatchLogic.hasMatchingBaseRegistry("IC2:itemFluidCell", key.registryId)
+                        || ItemKeyAdapter.isBulkFluidCarrier(ItemKeyAdapter.toStack(key))) {
                     portable = true;
                     break;
                 }
@@ -212,13 +175,15 @@ final class FluidCellBootstrap {
         return max;
     }
 
-    /** 检查可用工作站列表中是否存在指定类型的站点（例如流体垃圾桶 {@link StationType#FLUID_TRASH}）。 */
-    private static boolean hasStationOfType(List<WorldStation> stations, StationType type) {
-        if (stations == null || type == null) return false;
-        for (WorldStation ws : stations) {
-            if (ws != null && ws.type == type) return true;
+    private static boolean allByproductsRouted(List<RawStage> stages) {
+        boolean any = false;
+        for (var stage : stages) for (var extra : stage.recipe.extraOutputs) {
+            if (!extra.item.isFluid() || extra.count <= 0) continue;
+            var sink = stage.station == null ? null : stage.station.setup.waste();
+            if (sink == null || !sink.accepts(extra.item.getFluidName())) return false;
+            any = true;
         }
-        return false;
+        return any;
     }
 
     /**

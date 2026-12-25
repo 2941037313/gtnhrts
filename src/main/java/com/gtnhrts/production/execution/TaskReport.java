@@ -24,10 +24,10 @@ public record TaskReport(State state, String task, String step, String reason, S
             return switch (this) {
                 case WORKING -> zhEn("进行中", "Working");
                 case WAITING -> zhEn("等待中", "Waiting");
-                case RETRYING -> zhEn("自动重试", "Retrying");
-                case PAUSED -> zhEn("手动暂停", "Paused");
-                case HELD -> zhEn("订单暂停", "On hold");
-                case FAILED -> zhEn("未完成", "Failed");
+                case RETRYING -> zhEn("等待中", "Waiting");
+                case PAUSED -> zhEn("已暂停", "Paused");
+                case HELD -> zhEn("需要处理", "Action needed");
+                case FAILED -> zhEn("需要处理", "Action needed");
             };
         }
     }
@@ -140,8 +140,8 @@ public record TaskReport(State state, String task, String step, String reason, S
                 && contains(key, "storage", "储物容器", "输入口", "输出口", " input port", " output port")) {
             detail = join(detail, reason);
             reason = zhEn("等待储物容器打开超时", "Storage did not open in time");
-            hint = zhEn("确认能手动开箱。若服务器延迟较高，可调大 storageOpenTimeoutTicks",
-                    "Check manual access. For high latency, increase storageOpenTimeoutTicks");
+            hint = zhEn("检查距离、遮挡和开箱权限，靠近容器后重试",
+                    "Check reach, obstruction and permissions, then retry nearby");
         } else if (key.contains("ae2") && contains(key, "wireless", "无线", "terminal", "终端")) {
             detail = join(detail, reason);
             reason = key.contains("missing linked")

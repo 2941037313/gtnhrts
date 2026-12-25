@@ -95,9 +95,9 @@ class StationProtectionTest {
         assertTrue(registry.getStations().isEmpty());
         assertEquals(0, registry.getEffectiveStationCount());
         lines.putLine(line.withEnabled(false));
-        assertSame(machine, registry.getStationAt(inside));
-        assertSame(machine, registry.getRecoveryStation(inside));
-        assertEquals(1, registry.getEffectiveStationCount());
+        assertNull(registry.getStationAt(inside), "暂停不会让内部机器变成公用机器");
+        assertNull(registry.getRecoveryStation(inside));
+        assertEquals(0, registry.getEffectiveStationCount());
         registry.registerScannedTile(machine, null, outside);
         lines.putLine(line);
         assertTrue(registry.getStationsSortedByDistance(outside).isEmpty());
@@ -296,5 +296,42 @@ class StationProtectionTest {
         lines.clearAllInMemory();
         access.addBlacklistBlock(inside);
         assertTrue(registry.estimateStockAt(null, outside).isEmpty());
+    }
+
+    @Test void hostCanUseItsOwnHatchesButCannotExposeItsProtectedNeighbors() {
+        var port = inside.offset(0,0,1);
+        var furnace = WorldStation.gtMultiblock(inside,"gt.recipe.blastfurnace","EBF",3,1000,1801,false,
+                emptyList(),singletonList(port),singletonList(outside),emptyList(),emptyList());
+        var setup = new ProductionLine.Setup(singletonList(ItemKey.fluid("oxygen")),emptyList(),-1);
+        var line = new ProductionLine("owner","test",ProductionLine.Mode.SINGLE_MACHINE_PROXY,region,inside,
+                emptyList(), emptyList(), emptyList(), emptyList(),true,setup);
+        lines.putLine(line);
+        registry.registerScannedTile(furnace,null,outside);
+        assertEquals(setup, registry.getPlanningStations(null,outside).get(0).setup);
+        assertTrue(access.isPublicStationPermitted(furnace, outside));
+        assertTrue(access.isMachinePartPermitted(port,inside));
+        assertFalse(access.isMachinePartPermitted(port,outside));
+        assertFalse(access.isStationPermitted(port,outside));
+        assertFalse(access.isStorageReadable(port,outside));
+        access.setRemoved(singletonList(port),false,true);
+        assertFalse(access.isPublicStationPermitted(furnace,outside));
+    }
+
+    @Test void wasteRequiresItsOriginalLineSpecificPermission() {
+        var water = ItemKey.fluid("water");
+        var acid = ItemKey.fluid("testacid");
+        var waste = new ProductionLine.Waste(outside, true,java.util.List.of(acid,water));
+        var setup = new ProductionLine.Setup(emptyList(),emptyList(),-1,waste);
+        var line = new ProductionLine("acid","test",ProductionLine.Mode.SINGLE_MACHINE_PROXY,null,inside,
+                emptyList(),emptyList(),emptyList(),emptyList(),true,setup);
+        lines.putLine(line);
+        assertTrue(access.permitsWaste(line,outside,"testacid"));
+        assertFalse(access.permitsWaste(line,outside,"water"));
+        assertFalse(access.permitsWaste(line,inside,"testacid"));
+        assertFalse(access.isStorageReadable(outside,inside));
+        assertFalse(access.isStorageWritable(outside,inside));
+        lines.putLine(line.withEnabled(false));
+        assertFalse(access.permitsWaste(line,outside,"testacid"));
+        assertFalse(access.isStorageReadable(outside,inside));
     }
 }

@@ -312,7 +312,7 @@ public final class GuiClickDriver {
         }
         try {
             dispatch(mc, op);
-            if (fastBurstEnabled && !firstOpTouchedSensitive) {
+            if (fastBurstEnabled && !firstOpTouchedSensitive && ClickReceipts.live().allowBurst(mc.getNetHandler())) {
                 // 对安全的无 NBT / 无耐久可堆叠普通物品启用类似 NEI 的快速摆格连点；
                 // 严禁将带 NBT / 带耐久 / 不可堆叠物品的拾取操作卷入同 tick 突发连点！
                 int burst = 1;

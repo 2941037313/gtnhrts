@@ -559,6 +559,13 @@ public final class TaskManager {
         return ProductionHotbar.isReserved(slot);
     }
 
+    /** 中断订单仍可能按原仓室清账，恢复流程和直接取存同样持有设备。 */
+    public boolean hasWorkspaceOperations() {
+        return activeJob != null || pendingPlan != null || activeCleanupOrRecovery != null || activeChestIndex != null
+                || activeDirectFetch != null || activeDirectDeposit != null || pendingResumeSnapshot != null
+                || heldOrders.values().stream().anyMatch(JobRecoveryManager.RecoverySnapshot::needsHarvest);
+    }
+
     public boolean isProductionControlActive() {
         return pendingPlan != null || (activeJob != null && activeJob.getState() == ProductionJob.State.RUNNING
                 && !activeJob.isPausedOrSuspended()) || (activeChestIndex != null && !activeChestIndex.isDone());
@@ -786,10 +793,10 @@ public final class TaskManager {
             sendChat(EnumChatFormatting.YELLOW + "[GTNH-RTS] " + msg);
             return false;
         }
-        if (!snap.inFlightMachines.isEmpty()) {
+        if (!snap.inFlightMachines.isEmpty() || snap.hasPendingReturns()) {
             StationRegistry.get().scanAroundPlayer();
             pendingResumeSnapshot = snap;
-            activeCleanupOrRecovery = new MachineRecoveryHarvestAction(snap.inFlightMachines, snap.target);
+            activeCleanupOrRecovery = new MachineRecoveryHarvestAction(snap.inFlightMachines, snap.target).withBalances(snap.fluidBalances);
             String msg = RtsI18n.trf("gtnhrts.recovery.harvesting",
                     "Recovering interrupted %dx %s: harvesting %d in-flight machine(s)...",
                     snap.originalCount, snap.target.displayName, snap.inFlightMachines.size());
@@ -1816,6 +1823,15 @@ public final class TaskManager {
         }
     }
 
+    private void applyLineEdits() {
+        var store = com.gtnhrts.production.lines.ProductionLineStore.get();
+        int expected = store.pendingCount();
+        int applied = store.applyDeferred();
+        if (expected > applied) setNotice(RtsI18n.zhEn("设备或配置已变化，请重新编辑产线 × ",
+                "Changed devices or settings. Review lines × ") + (expected - applied));
+        else if (applied > 0) setNotice(RtsI18n.zhEn("产线更改已生效 × ", "Line changes applied × ") + applied);
+    }
+
     private void holdForReview(Minecraft mc, String reason) {
         if (activeDirectFetch != null) reason = activeDirectFetch.progress() + " · " + reason;
         NavigationEngine.get().input().stopAll(mc);
@@ -1854,6 +1870,19 @@ public final class TaskManager {
         // 1. 确保在进入世界或切换维度时立即加载本地持久化仓储磁盘缓存
         StationRegistry.get().ensureDiskCacheLoaded(mc);
         StationRegistry.get().flushStorageCacheIfNeeded(false);
+        if (!hasWorkspaceOperations() && com.gtnhrts.production.lines.ProductionLineStore.get().pendingCount() > 0) {
+            applyLineEdits();
+        }
+
+        if (activeJob != null && activeOrder != null && !activeJobIsForProjection
+                && activeJob.canYieldBeforeDispatch() && !activeJob.isPausedOrSuspended()
+                && heldOrders.keySet().stream().allMatch(id -> id.equals(activeOrder.entryId))
+                && com.gtnhrts.production.lines.ProductionLineStore.get().pendingCount() > 0) {
+            // 不存在在途工序，可从已核实的背包增量继续；等待管道的工序也能改为搬运。
+            applyLineEdits();
+            retryFromInventory(mc);
+            return;
+        }
 
         // 1b. 推进轻量级客户端虚拟机器影子模拟器（复杂度 O(K)，每台活动代理机器仅耗时 ~200ns）
         VirtualMachineShadowManager.get().tickClient(mc);
@@ -1918,6 +1947,11 @@ public final class TaskManager {
         // 3b. 推进中断任务机器产物回收 / 按需容器残留清理动作
         if (activeCleanupOrRecovery != null) {
             IExecutionStep.Status cst = tickAction(mc, activeCleanupOrRecovery, "回收");
+            var balances = activeCleanupOrRecovery.takeBalanceUpdate();
+            if (balances != null && pendingResumeSnapshot != null) {
+                pendingResumeSnapshot = pendingResumeSnapshot.withFluidBalances(balances);
+                if (!activeJobIsForProjection) rememberOrder(mc, pendingResumeSnapshot);
+            }
             int received = activeCleanupOrRecovery.takeReceivedTarget();
             if (received > 0 && pendingResumeSnapshot != null && !activeJobIsForProjection) {
                 pendingResumeSnapshot = pendingResumeSnapshot.receivedTarget(received);
@@ -2094,6 +2128,7 @@ public final class TaskManager {
                 String finishedEntryId = activeQueueEntryId;
                 boolean wasProj = activeJobIsForProjection;
                 activeJob = null;
+                if (heldOrders.isEmpty()) applyLineEdits();
                 resetOrderRetries();
                 activeQueueEntryIndex = -1;
                 activeQueueEntryId = null;
@@ -2141,9 +2176,8 @@ public final class TaskManager {
                                 || failMsg.contains("MISS_TOOL[")
                                 || failMsg.contains("MISS[")))
                         // FIX-029：将空流体单元耗尽导致的排液死锁纳入自动重规划恢复通道
-                        || (com.gtnhrts.RtsConfig.craftFluidCells
-                            && (StopAndRecoveryPolicy.shouldAutoReplanEmptyFluidCells(failMsg, activeJobAutoReplanCount)
-                            || StopAndRecoveryPolicy.shouldAutoReplanEmptyFluidCells(rawFailReason, activeJobAutoReplanCount)));
+                        || (StopAndRecoveryPolicy.shouldAutoReplanEmptyFluidCells(failMsg, activeJobAutoReplanCount)
+                            || StopAndRecoveryPolicy.shouldAutoReplanEmptyFluidCells(rawFailReason, activeJobAutoReplanCount));
                 // 长单取料期间库存可能改变。沿用 F6 的剩余量计算，保留已完成的产物和手动钉选。
                 boolean retryInputs = activeJob.shouldReplanInputStall(activeJobAutoReplanCount, reviewedShortfalls);
                 if ((isChancedShortfall && activeJobChancedReplanCount < 10)

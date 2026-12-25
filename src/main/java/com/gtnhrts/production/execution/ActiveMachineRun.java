@@ -142,6 +142,44 @@ public final class ActiveMachineRun {
     private MachineIoProgress machineIo;
     /** 按输出端口保存本轮投料前的目标物品存量，补料时不能覆盖。 */
     public final Map<BlockPos3, Integer> baselineOutputSnapshot = new LinkedHashMap<>();
+    public final Map<ItemKey, Map<BlockPos3, Integer>> lineBaselines = new LinkedHashMap<>();
+    public final Map<ItemKey, Integer> lineExtras = new LinkedHashMap<>();
+    private final Map<ItemKey, Integer> inputChoice = new LinkedHashMap<>();
+
+    public ProductionLine.PortBinding nextInput(ItemKey key, int ordinal) {
+        var choices = boundLine.inputsFor(key);
+        if (choices.isEmpty()) return null;
+        int i = inputChoice.computeIfAbsent(key, ignored -> ordinal % choices.size());
+        return choices.get(i % choices.size());
+    }
+
+    public void fullInput(ItemKey key, BlockPos3 pos) {
+        var options = boundLine.inputsFor(key);
+        if (options.size() < 2) return;
+        int index = inputChoice.getOrDefault(key, 0);
+        if (options.get(index).pos.equals(pos)) inputChoice.put(key,(index+1) % options.size());
+    }
+    public final Map<BlockPos3, net.minecraft.tileentity.TileEntity> lineTankHosts = new LinkedHashMap<>();
+
+    public String pendingLineOutput() {
+        if (isComplete() && boundLine != null && boundLine.mode == ProductionLine.Mode.BLACK_BOX) {
+            for (var extra : stage.recipe.extraOutputs) {
+                long expected = (long) extra.count * stage.batches;
+                int received = lineExtras.getOrDefault(extra.item, 0);
+                if (received < expected) return extra.item.displayName + " " + received + "/" + expected;
+            }
+        }
+        return stage.recipe.primaryOutput.displayName + " " + collectedOutput + "/" + stage.expectedOutputCount;
+    }
+
+    public boolean lineOutputsComplete() {
+        if (!isComplete()) return false;
+        if (boundLine != null && boundLine.mode == ProductionLine.Mode.BLACK_BOX) {
+            for (var extra : stage.recipe.extraOutputs)
+                if (lineExtras.getOrDefault(extra.item, 0) < (long) extra.count * stage.batches) return false;
+        }
+        return true;
+    }
     /** 投料前的双箱关系决定库存基线的范围，拆分或合并后不可沿用旧数量。 */
     public final Map<BlockPos3, BlockPos3> baselineChestPartners = new LinkedHashMap<>();
 
@@ -270,15 +308,62 @@ public final class ActiveMachineRun {
     /** 其他尚未投料完成的同订单工序对各流体的剩余需求总量（小写流体名 -> mB）。 */
     public final Map<String, Integer> sharedFluidDemandMb = new LinkedHashMap<>();
     /** 单机本次多倒的余量，后续工序还要使用。回访时按实际槽位核对。 */
+    public final FluidDelivery.Returns hatchReturns = new FluidDelivery.Returns();
     public String borrowedFluid;
     public int borrowedMb;
     public ItemKey returnCarrier;
+    private final Map<String, Integer> furtherReturns = new LinkedHashMap<>();
+    final java.util.Set<ItemKey> returnCarriers = new java.util.LinkedHashSet<>();
+
+    public boolean hasFluidReturns() {
+        return borrowedMb > 0 || hatchReturns.pending() || parallel != null && parallel.sharedReturnMb() > 0;
+    }
+
+    int returnDue(String name) {
+        return name.equalsIgnoreCase(borrowedFluid) ? borrowedMb : furtherReturns.getOrDefault(name, 0);
+    }
+
+    /** 只有已被槽位与背包回执证实的数量才可冲减需求、建立退液义务。 */
+    public int confirmFluidInput(BlockPos3 port, ItemKey input, int amount, ItemKey emptyCarrier) {
+        int need = remainingFluidsToLoad.getOrDefault(input, 0);
+        if (need <= 0 || amount <= 0 || input == null || !input.isFluid())
+            throw new com.gtnhrts.production.execution.gui.ClickReceipts.Hold("未找到对应的流体投料需求");
+        String name = input.getFluidName().toLowerCase(java.util.Locale.ROOT);
+        int credited = parallel == null ? Math.min(amount, need) : parallel.confirmPour(port, input, need, amount);
+        if (credited <= 0) throw new com.gtnhrts.production.execution.gui.ClickReceipts.Hold("仓室配额已变化 @" + port);
+        remainingFluidsToLoad.put(input, need - credited);
+        recordPouredInputFluid(name, amount);
+        if (isMultiblock()) {
+            pouredHatchFluids.computeIfAbsent(port, ignored -> new LinkedHashMap<>()).merge(name, amount, Math::addExact);
+            if (parallel == null || !parallel.canShareFeed(input) || parallel.hatches.size() == 1)
+                hatchReturns.poured(port, name, amount, credited);
+        } else if (amount > credited) {
+            if (borrowedFluid == null || name.equals(borrowedFluid)) {
+                borrowedFluid = name;
+                borrowedMb = Math.addExact(borrowedMb, amount - credited);
+            } else furtherReturns.merge(name, amount - credited, Math::addExact);
+        }
+        if (amount > credited && emptyCarrier != null) {
+            returnCarrier = emptyCarrier;
+            returnCarriers.add(emptyCarrier);
+        }
+        lastFluidLoadStoppedByTankFull = false;
+        return credited;
+    }
 
     public void confirmReturn(int amount) {
-        borrowedMb = Math.max(0, borrowedMb - Math.max(0, amount));
+        if (amount <= 0 || amount > borrowedMb)
+            throw new com.gtnhrts.production.execution.gui.ClickReceipts.Hold("余液实收超过本次投料的可回收量");
+        borrowedMb -= amount;
         if (borrowedMb == 0) {
             borrowedFluid = null;
-            returnCarrier = null;
+            if (furtherReturns.isEmpty()) {
+                returnCarrier = null;
+                returnCarriers.clear();
+            } else {
+                borrowedFluid = furtherReturns.keySet().iterator().next();
+                borrowedMb = furtherReturns.remove(borrowedFluid);
+            }
         }
     }
     public final Map<BlockPos3, Map<String, Integer>> initialHatchFluids = new LinkedHashMap<>();
@@ -442,18 +527,19 @@ public final class ActiveMachineRun {
     }
 
     public boolean canReleaseStation() {
-        if (!isComplete() || drainSupply.pending() || interruptedTransfer != null || outputDrainReceipt != null) return false;
+        if (!lineOutputsComplete() || hasFluidReturns() || drainSupply.pending() || interruptedTransfer != null || outputDrainReceipt != null) return false;
         if (boundLine == null && isMultiblock()) {
             return !outputBlockedByInventory && catalystsLoaded.isEmpty() && pendingOutputBuses().isEmpty();
         }
+        if (usesMachineIo() && !catalystsLoaded.isEmpty()) return false;
         if (boundLine != null || assignedStation == null || assignedStation.type != StationType.GT_SINGLEBLOCK) return true;
-        return borrowedMb == 0 && !outputBlockedByInventory && catalystsLoaded.isEmpty()
+        return !outputBlockedByInventory && catalystsLoaded.isEmpty()
                 && (!isDirectSolidifier() || solidifierSettled);
     }
 
     public boolean hasRemainingInputsToLoad() {
         // 外置物品箱只运送消耗品，常驻模具不会通过管道反复投放。
-        if (!usesMachineIo() && !catalystsToLoad.isEmpty()) return true;
+        if ((!usesMachineIo() || needsDirectInputs()) && !catalystsToLoad.isEmpty()) return true;
         for (int v : remainingItemsToLoad.values()) {
             if (v > 0) return true;
         }
@@ -515,11 +601,43 @@ public final class ActiveMachineRun {
     }
 
     public boolean usesExternalInput() {
-        return usesMachineIo() && !boundLine.inputPorts.isEmpty();
+        return usesMachineIo() && stage.consumedInputs.keySet().stream().anyMatch(boundLine::routesInput);
     }
 
     public boolean usesExternalOutput() {
-        return usesMachineIo() && !boundLine.outputPorts.isEmpty();
+        return usesMachineIo() && boundLine.routesOutput(stage.recipe.primaryOutput);
+    }
+
+    public boolean directInput(ItemKey key) {
+        return !usesMachineIo() || !boundLine.routesInput(key);
+    }
+
+    public boolean needsDirectInputs() {
+        return stage.consumedInputs.keySet().stream().anyMatch(this::directInput);
+    }
+
+    public boolean pendingInput(boolean direct) {
+        for (var items : List.of(remainingItemsToLoad, remainingFluidsToLoad))
+            for (var entry : items.entrySet()) if (entry.getValue() > 0 && directInput(entry.getKey()) == direct) return true;
+        return false;
+    }
+
+    /** 外置箱只能装下一批时，也要及时补齐机内投入，避免机器与进料箱相互等待。 */
+    public boolean readyForDirectLoad() {
+        if (!usesMachineIo() || isComplete()) return false;
+        if (!pendingInput(false)) return pendingInput(true) || !loadedOnce;
+        if (!pendingInput(true)) return false;
+        var external = ProductionLineRecipeBridge.LineExecutionPolicy.computeFullyFedBatches(stage.batches,
+                stage.consumedInputs, remainingItemsToLoad, remainingFluidsToLoad, boundLine::routesInput);
+        return external > batchesAvailableForHarvest();
+    }
+
+    /** 只有同一条有效产线的本次派工可以操作未代理的通道。 */
+    public boolean directOperationPermitted() {
+        var rules = com.gtnhrts.world.StorageAccessConfig.get();
+        if (!usesMachineIo()) return rules.canOperateDirectly(assignedStation);
+        return boundLine.ownsMachine(assignedStation.pos) && (needsDirectInputs() || !usesExternalOutput())
+                && rules.isLinePermitted(boundLine) && rules.isPublicStationPermitted(assignedStation, null);
     }
 
     /** 只绑定出料口时，必须先看过旧货，才允许直接向机器投第一批料。 */
@@ -530,7 +648,7 @@ public final class ActiveMachineRun {
     /** 直投机器没有输入箱的搬运回执，按机器已确认的每种原料数量核算完整批次。 */
     public int batchesAvailableForHarvest() {
         if (!usesMachineIo() && (boundLine == null || boundLine.mode != ProductionLine.Mode.BLACK_BOX)) return stage.batches;
-        if (usesExternalInput()) return fedShadowBatches;
+        if (usesExternalInput() && !needsDirectInputs()) return fedShadowBatches;
         return ProductionLineRecipeBridge.LineExecutionPolicy.computeFullyFedBatches(
                 stage.batches, stage.consumedInputs, remainingItemsToLoad, remainingFluidsToLoad);
     }
@@ -568,6 +686,15 @@ public final class ActiveMachineRun {
             return WorldStation.estimateDurationTicksOn(assignedStation, stage.recipe, stage.batches);
         }
         return stage.estimatedDurationTicks();
+    }
+
+    public int waitLimit(boolean stalled) {
+        int floor = stalled ? com.gtnhrts.RtsConfig.machineStallTimeoutTicks : com.gtnhrts.RtsConfig.machineWaitTimeoutTicks;
+        long estimate = WorldStation.estimateDurationTicksOn(assignedStation, stage.recipe, stalled ? 1 : stage.batches);
+        int factor = isMultiblock() ? 2 : 1;
+        return (int) Math.min(Integer.MAX_VALUE, Math.max((long) floor * factor,
+                Math.max(estimate * 2L, (long) stage.recipe.durationTicks * (stalled ? 1 : stage.batches))
+                        + (stalled ? 100 : 1200) * factor));
     }
 
     /** 估算熔炉/机器挂起倒计时所需的剩余加工 tick 数（Bug #15）。 */
@@ -636,7 +763,7 @@ public final class ActiveMachineRun {
      * <p>共用总线的机器可以先收取已完成的部分，其余机器按停机、补料或输出容量决定访问时间。
      */
     public boolean isReadyForVisit(Minecraft mc, long nowTick) {
-        if (isComplete() || outputDrainReceipt != null || interruptedTransfer != null) return true;
+        if (lineOutputsComplete() || outputDrainReceipt != null || interruptedTransfer != null) return true;
         if (boundLine != null) {
             return isProductionLineReadyForVisit(mc, nowTick);
         }

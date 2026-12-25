@@ -108,7 +108,6 @@ public final class MachineIoDraft {
                 }
                 continue;
             }
-            if (!line.enabled) continue;
             if (line.conflictsWithBinding(hit.pos, hit.partner, next == Point.OUTPUT)) {
                 return UiActionResult.fail(RtsI18n.zhEn("此处已被产线占用 · ", "Already used by ") + line.name);
             }
@@ -148,7 +147,7 @@ public final class MachineIoDraft {
                 emptyLegacy ? null : previous.region, pos(Point.MACHINE),
                 moveFirst(previous.inputPorts, pos(Point.INPUT), PortRole.INPUT_PORT),
                 moveFirst(previous.outputPorts, pos(Point.OUTPUT), PortRole.OUTPUT_PORT),
-                previous.blackBoxRecipes, previous.passiveOutputs, previous.enabled);
+                previous.blackBoxRecipes, previous.passiveOutputs, previous.enabled, previous.setup);
     }
 
     private static List<PortBinding> moveFirst(List<PortBinding> ports, BlockPos3 pos, PortRole role) {

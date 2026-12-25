@@ -477,7 +477,7 @@ public final class ItemKeyAdapter {
 
     /** 只放行可双向装卸的储罐和大型单元。其他模组用单件副本验证装卸，不碰真实背包。 */
     public static boolean isBulkFluidCarrier(ItemStack stack) {
-        if (!com.gtnhrts.RtsConfig.useBulkFluidCarriers || stack == null
+        if (stack == null
                 || !(stack.getItem() instanceof IFluidContainerItem) || getContainerCapacity(stack) <= 1000) return false;
         String id = getCachedRegistryId(stack.getItem());
         int meta = stack.getItemDamage();
@@ -515,7 +515,7 @@ public final class ItemKeyAdapter {
         if (fs == null || fs.amount <= 0 || !canSupplyMachineFluid(stack)) return -1;
         int amount = fs.amount;
         if (amount == needMb) return 20_000_000_000L;
-        if (com.gtnhrts.RtsConfig.preferFluidRemainders && amount < 1000 && amount <= needMb
+        if (amount < 1000 && amount <= needMb
                 && needMb <= 1000) return 17_000_000_000L + amount;
         if (amount < needMb) return 9_000_000_000L + amount;
         return 4_000_000_000L - amount;

@@ -82,6 +82,24 @@ final class LinePortInventory {
         return sum;
     }
 
+    record FluidFeed(Slot slot, int count, int volume) {}
+
+    /** 箱口没有回抽通道，最多投入需求以内的完整容器。其它配方预订的满单元要留在背包。 */
+    static FluidFeed fluidFeed(List<Slot> slots, ItemKey key, int need, Map<ItemKey, Integer> reserved) {
+        var keep = new java.util.LinkedHashMap<>(reserved);
+        FluidFeed best = null;
+        for (var slot : slots) {
+            var stack = slot.getStack();
+            int free = ProductionInventory.availableInStack(stack, keep);
+            if (free <= 0 || !ItemKeyAdapter.stackMatches(stack, key)) continue;
+            var liquid = ItemKeyAdapter.getContainedFluid(stack);
+            if (liquid == null || liquid.amount <= 0 || liquid.amount > need
+                    || best != null && liquid.amount <= best.volume()) continue;
+            best = new FluidFeed(slot, Math.min(free, need / liquid.amount), liquid.amount);
+        }
+        return best;
+    }
+
     static Slot findMatchingPlayerSlot(List<Slot> playerSlots, ItemKey key) {
         for (Slot s : playerSlots) {
             if (s.getHasStack() && ItemKeyAdapter.stackMatches(s.getStack(), key)) {

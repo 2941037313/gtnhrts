@@ -67,4 +67,21 @@ class ClickReceiptsTest {
         assertFalse(batch.finishSend(false));
         assertEquals(UNKNOWN, batch.poll(connection, container, 12));
     }
+
+    @Test void lateRepliesSlowDownThisConnectionOnlyAndRecoverWithoutChangingSettings() {
+        click(1);
+        for (int i=0;i<6;i++) assertEquals(PENDING,batch.poll(connection,container,12));
+        batch.confirmed(connection,12,(short)1,true);
+        assertEquals(CONFIRMED,batch.poll(connection,container,12));
+        batch.reset();
+        assertFalse(batch.allowBurst(connection));
+        assertTrue(batch.allowBurst(new Object()));
+        for (short i=2;i<=5;i++) {
+            click(i);
+            batch.confirmed(connection,12,i,true);
+            assertEquals(CONFIRMED,batch.poll(connection,container,12));
+            batch.reset();
+        }
+        assertTrue(batch.allowBurst(connection));
+    }
 }

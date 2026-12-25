@@ -133,7 +133,8 @@ class TaskReportTest {
         for (String name : List.of("储物容器", "Storage", "Mill Input Port", "蒸汽锤 输出口")) {
             String raw = "Timed out opening GUI of " + name + " @(-495, 63, -1020) (4 attempts)";
             var held = TaskReport.problem(HELD, "Plate", "Fetch", raw, "");
-            assertTrue(held.advice().contains("storageOpenTimeoutTicks"));
+            assertTrue(held.advice().contains("开箱权限") || held.advice().contains("permissions"));
+            assertFalse(held.advice().contains("storageOpenTimeoutTicks"), "普通提示不要求修改调试参数");
             assertTrue(held.detail().contains(raw));
         }
         var mill = TaskReport.problem(HELD, "Plate", "Load", "Timed out opening GUI of Mill", "");

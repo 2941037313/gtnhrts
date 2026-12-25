@@ -238,7 +238,7 @@ final class CraftTerminal {
 
     private void showTree(ItemKey key, int count) {
         ProductionQueue.get().clearLastDiagnosticPlan();
-        ProductionQueue.get().addManualTreeEntry(key, icon(key), count, null);
+        ProductionQueue.get().addNewEntryWithPinnedRecipe(key, icon(key), count, null);
         CraftingUiApi.get().requestQueuePreview();
         host.openCraftingSubTab("tree");
     }

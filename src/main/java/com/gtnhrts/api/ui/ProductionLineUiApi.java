@@ -1,9 +1,11 @@
 package com.gtnhrts.api.ui;
 
 import com.gtnhrts.client.RtsI18n;
+import com.gtnhrts.production.lines.FacilityDraft;
 import com.gtnhrts.production.lines.ProductionLine;
 import com.gtnhrts.production.lines.ProductionLineStore;
 import com.gtnhrts.world.BlockPos3;
+import com.gtnhrts.world.MultiblockBinding;
 import com.gtnhrts.world.PassiveBlacklistStore;
 import com.gtnhrts.world.StationRegistry;
 import com.gtnhrts.world.StorageAccessConfig;
@@ -13,6 +15,7 @@ import net.minecraft.world.World;
 
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 
 /**
  * 涵盖黑盒产线、被动产线与单机代理产线的完整 UI API。
@@ -56,11 +59,45 @@ public final class ProductionLineUiApi {
         }
     }
 
+    private static boolean inFlight() {
+        return com.gtnhrts.production.execution.TaskManager.get().hasWorkspaceOperations();
+    }
+
     public UiActionResult putLine(ProductionLine line) {
+        return putLine(line, Map.of());
+    }
+
+    public UiActionResult putLine(ProductionLine line, Map<BlockPos3, MultiblockBinding.Change> corrections) {
         if (line == null) return UiActionResult.fail("INVALID_ARG", RtsI18n.zhEn("产线定义不能为空。", "Production line definition cannot be null."));
-        ProductionLineStore.get().ensureLoadedCurrent();
-        ProductionLineStore.get().putLine(line);
-        return UiActionResult.ok(RtsI18n.zhEn("已保存产线: ", "Saved production line: ") + line.name + " (" + formatModeLabel(line.mode) + ")");
+        var store = ProductionLineStore.get();
+        store.ensureLoadedCurrent();
+        if (store.pending(line.id))
+            return UiActionResult.fail(RtsI18n.zhEn("已有更改待生效", "Changes are already pending"));
+        if (!corrections.keySet().stream().allMatch(line::ownsMachine)
+                || !corrections.isEmpty() && line.automaticMachine() && store.getLine(line.id) != null)
+            return UiActionResult.fail(RtsI18n.zhEn("请重新确认控制器和产线", "Review the controllers and line"));
+        var previous = store.getLine(line.id);
+        if (line.enabled || previous == null || previous.enabled == line.enabled) {
+            var rules = StorageAccessConfig.get();
+            rules.ensureLoadedCurrent();
+            var mc = Minecraft.getMinecraft();
+            var placement = FacilityDraft.checkPlacement(line, previous, store.forEditing(), pos -> {
+                var pair = mc == null || mc.theWorld == null ? null : StationRegistry.findPairedDoubleChestPos(mc.theWorld, pos);
+                return pair != null ? pair : rules.chestPartner(pos);
+            }, port -> rules.isAvailableForPort(port.pos, port.role == ProductionLine.PortRole.INPUT_PORT));
+            if (!placement.ok) return placement;
+        }
+        if (inFlight()) {
+            store.defer(line, corrections);
+            return UiActionResult.ok(RtsI18n.zhEn("更改已暂存，本单收尾后生效 · ", "Changes staged until this order finishes · ") + line.name);
+        }
+        if (!corrections.isEmpty()) {
+            if (!StorageAccessConfig.get().applyCheckedBindings(corrections))
+                return UiActionResult.fail(RtsI18n.zhEn("仓室已变化或受保护，请重新选择", "Ports changed or protected. Select again."));
+            if (line.automaticMachine()) return UiActionResult.ok(RtsI18n.zhEn("已保存仓室修正", "Ports updated"));
+        }
+        store.putLine(line);
+        return UiActionResult.ok(RtsI18n.zhEn("已保存产线 · ", "Saved line · ") + line.name);
     }
 
     public UiActionResult pickMachineIo(BlockPos3 pos) {
@@ -82,7 +119,7 @@ public final class ProductionLineUiApi {
             return UiActionResult.fail(RtsI18n.zhEn("此处受黑名单保护", "This block is blacklisted"));
         }
         return io.pick(new MachineIoDraft.Endpoint(pos, station.type,
-                StationRegistry.findPairedDoubleChestPos(world, pos)), store.getAllLines(), editingId);
+                StationRegistry.findPairedDoubleChestPos(world, pos)), store.forEditing(), editingId);
     }
 
     /** 玩家显式指定被动产线的输出箱和产物，不能按区域内所有箱子的内容推断。 */
@@ -120,9 +157,8 @@ public final class ProductionLineUiApi {
         }
         var port = ProductionLine.PortBinding.filtered(pos, ProductionLine.PortRole.OUTPUT_PORT,
                 java.util.Set.of(sample.canonicalKey()), sample.displayName);
-        store.putLine(new ProductionLine(line.id, line.name, line.mode, line.region, line.machinePos,
-                line.inputPorts, List.of(port), line.blackBoxRecipes, List.of(sample), line.enabled));
-        return UiActionResult.ok(RtsI18n.zhEn("已绑定被动产物 ", "Bound passive output ") + sample.displayName + " @" + pos);
+        return putLine(new ProductionLine(line.id, line.name, line.mode, line.region, line.machinePos,
+                line.inputPorts, List.of(port), line.blackBoxRecipes, List.of(sample), line.enabled, line.setup));
     }
 
     UiActionResult saveMachineIo(RegionDrawDraft draft) {
@@ -143,8 +179,7 @@ public final class ProductionLineUiApi {
             return UiActionResult.fail(RtsI18n.zhEn("产线已被删除或修改", "Line was removed or changed"));
         }
         ProductionLine line = checked.build(old == null ? store.nextUniqueId("proxy") : old.id, draft.label, old);
-        store.putLine(line);
-        return UiActionResult.ok(RtsI18n.zhEn("已绑定外置 IO · ", "External IO saved · ") + line.name);
+        return putLine(line);
     }
 
     /**
@@ -182,13 +217,10 @@ public final class ProductionLineUiApi {
             line = ProductionLine.passive(id, cleanName, region,
                     Collections.emptyList(), Collections.emptyList());
         }
-        ProductionLineStore.get().putLine(line);
-        if (line.mode == ProductionLine.Mode.PASSIVE) {
-            return UiActionResult.ok(RtsI18n.zhEn("已隔离产线区域。手持产物对准输出箱，在产线页点 + 绑定",
-                    "Region protected. Hold a product, aim at the chest and use + on Lines to bind it."));
-        }
-        return UiActionResult.ok(RtsI18n.zhEn("已保存产线: ", "Saved production line: ") + line.name + " (" + formatModeLabel(line.mode)
-                + ") [" + min.x + "," + min.y + "," + min.z + " -> " + max.x + "," + max.y + "," + max.z + "]");
+        var result = putLine(line);
+        if (!result.ok || ProductionLineStore.get().pending(id)) return result;
+        return UiActionResult.ok(RtsI18n.zhEn("区域已保护，打开工作区的产线页编辑进出料",
+                "Area protected. Edit its ports from Work area → Lines."));
     }
 
     /**
@@ -226,10 +258,8 @@ public final class ProductionLineUiApi {
                 existing.outputPorts,
                 existing.blackBoxRecipes,
                 existing.passiveOutputs,
-                existing.enabled);
-        ProductionLineStore.get().putLine(updated);
-        return UiActionResult.ok(RtsI18n.zhEn("已重划产线区域: ", "Updated production line region: ") + updated.name
-                + " [" + min.x + "," + min.y + "," + min.z + " -> " + max.x + "," + max.y + "," + max.z + "]");
+                existing.enabled, existing.setup);
+        return putLine(updated);
     }
 
     private static String prefixForMode(ProductionLine.Mode mode) {
@@ -242,10 +272,10 @@ public final class ProductionLineUiApi {
         ProductionLineStore.get().ensureLoadedCurrent();
         ProductionLine cur = ProductionLineStore.get().getLine(id);
         if (cur == null) return UiActionResult.fail("NOT_FOUND", RtsI18n.zhEn("未找到产线: ", "Production line not found: ") + id);
-        ProductionLineStore.get().putLine(cur.withEnabled(enabled));
-        return UiActionResult.ok((enabled
-                ? RtsI18n.zhEn("已启用产线: ", "Enabled production line: ")
-                : RtsI18n.zhEn("已停用产线: ", "Disabled production line: ")) + cur.name);
+        var result = putLine(cur.withEnabled(enabled));
+        if (!result.ok || ProductionLineStore.get().pending(id)) return result;
+        return UiActionResult.ok((enabled ? RtsI18n.zhEn("已恢复产线 · ", "Resumed line · ")
+                : RtsI18n.zhEn("已暂停产线 · ", "Paused line · ")) + cur.name);
     }
 
     public UiActionResult toggleLineEnabled(String id) {
@@ -257,6 +287,6 @@ public final class ProductionLineUiApi {
 
     public boolean removeLine(String id) {
         ProductionLineStore.get().ensureLoadedCurrent();
-        return ProductionLineStore.get().removeLine(id);
+        return !inFlight() && !ProductionLineStore.get().pending(id) && ProductionLineStore.get().removeLine(id);
     }
 }

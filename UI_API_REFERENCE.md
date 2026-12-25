@@ -2,7 +2,7 @@
 
 > **包路径**：`com.gtnhrts.api.ui`  
 > **总入口**：`RtsUiApi`  
-> **架构特性**：100% 纯客户端实现，**无任何聊天指令绑定**（已移除 `/ai` 指令），所有配置修改自动持久化至 `config/gtnhrts.cfg` 或当前存档配置目录。
+> **架构特性**：100% 纯客户端实现，**无任何聊天指令绑定**（已移除 `/ai` 指令），已生效的配置保存到 `config/gtnhrts.cfg` 或当前存档配置目录。生产期间处于待生效状态的修改保留在当前世界会话。
 
 ---
 
@@ -16,14 +16,14 @@ import com.gtnhrts.api.ui.*;
 |---|---|---|
 | `RtsUiApi.ai()` | `AiUiApi` | AI 对话、事件监听、厂商预设、API 参数、连接测试、本地 HTTP 服务、30 项工具直调 |
 | `RtsUiApi.crafting()` | `CraftingUiApi` | 物品模糊搜索、库存查询、多阶段合成规划/启动、队列、NEI 配方钉选、站点、清机、存取料 |
-| `RtsUiApi.storage()` | `StorageUiApi` | 箱子读取半径/限高、黑/白/混合名单、准星箱子一键加白/黑、被动产线黑名单 |
+| `RtsUiApi.storage()` | `StorageUiApi` | 工作区范围和历史权限的兼容接口 |
 | `RtsUiApi.projection()` | `ProjectionUiApi` | RTS 幽灵投影、AE2 零 GUI 直拉开关、StructureLib 全息多方块自动建造 |
 | `RtsUiApi.demolition()` | `DemolitionUiApi` | GTNH 安全 1x1 拆除队列、防 3x3 误拆、破后冷却、单格/区域/连锁拆除 |
 | `RtsUiApi.crops()` | `CropsUiApi` | CropsNH 目标育种、排田与种植条件预览、提属性（Gr/Ga/Re）、农田区管理 |
 | `RtsUiApi.bees()` | `BeesUiApi` | 林业 / Gendustry 自动育种、附近蜂箱扫描、突变表查询 |
 | `RtsUiApi.tc4()` | `Tc4UiApi` | 神秘时代 4（Thaumcraft 4）研究台自动解题 |
 | `RtsUiApi.oresim()` | `OreSimUiApi` | 存档种子管理、GTNH 矿脉/地下油田预测、ESP 渲染配置、种子引导自动挖矿 |
-| `RtsUiApi.lines()` | `ProductionLineUiApi` | 黑盒产线 / 被动产线 / 单机显式 I/O 代理产线增删改查与启停 |
+| `RtsUiApi.lines()` | `ProductionLineUiApi` | 统一编辑机器、进出料、批次配方、持续供货与保护区域 |
 | `RtsUiApi.tinkers()` | `TinkersUiApi` | 匠魂（Tinkers' Construct）多部件定制工具与冶炼炉队列/合成 |
 | `RtsUiApi.world()` | `WorldNavUiApi` | 玩家坐标、准星方块坐标、自动寻路、扳手连接、物品右键交互、RTS 俯视视角开关 |
 | `RtsUiApi.config()` | `ConfigUiApi` | 运行时通用模组参数读写（自动保存） |
@@ -309,7 +309,11 @@ ai.executeToolAsync("start_craft", argsJson, resJson -> { /* client thread */ })
 ### 5. 产线管理：`RtsUiApi.lines()` (`ProductionLineUiApi`)
 - `getAllLines()` / `getLinesByMode(Mode)` / `getLine(id)` / `nextUniqueId(prefix)`
 - `putLine(ProductionLine)` / `setLineEnabled(id, enabled)` / `toggleLineEnabled(id)` / `removeLine(id)`
-- 外置物品箱使用 `RegionDrawDraft.beginProductionLine(name, Mode.SINGLE_MACHINE_PROXY)` 开始绑定。按机器、输入箱、输出箱的顺序调用 `pickMachineIo(pos)`，由 `RegionDrawDraft.commitActive(null, null)` 核对并保存。重绑时用带 `existingLineId` 的重载。黑箱和被动产线仍使用区域框选。
+- 工作区使用 `StorageAccessConfig.setRemoved(positions, storage, removed)` 和 `setRemovedArea(region, storage, removed)` 管理移除与恢复。`storage=true` 指仓储。`setWorkRadius(radius)` 同时调整机器和仓储范围。保留旧名单接口兼容历史配置。
+- `UnifiedBindDraft.select(context, mode, label, callback)` 用于一次选点或框选。回调把坐标加入 `FacilityDraft`。`draft.validate(...)` 检查设备、同组控制器、端口、大箱另一半、范围冲突以及每批投入和产出。`draft.build()` 根据设备和实际物料生成 `ProductionLine`。
+- `ProductionLine.Setup` 保存管道供液、常驻工具、限定产物、编程电路、废液处理和同组控制器。`PortBinding.tank` 指实体储罐，`itemsOnly` 指只传物品。机器未指定的通道可以直接操作。`MultiblockBinding.overrides()` 表示手动修正的仓室类别。
+- `putLine(line, draft.corrections)` 同时提交产线和仓室更改。只修正仓室时可以保留普通机器身份。运行时通过 `ProductionLineStore.forEditing()` 展示待生效的修改，实际派工仍读取当前已生效定义。`pending(id)` 表示等待应用。暂停保留占用，删除释放占用。
+- 旧三点接口 `RegionDrawDraft.beginProductionLine`、`pickMachineIo`、`commitActive` 和区域重划仍可使用。新交互见[工作区与产线](docs/workspace.md)。
 
 ### 6. 匠魂工具：`RtsUiApi.tinkers()` (`TinkersUiApi`)
 - `isAvailable()` / `isSmelteryAvailable()`

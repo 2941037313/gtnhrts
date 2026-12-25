@@ -10,9 +10,7 @@ import net.minecraft.client.Minecraft;
 
 import java.io.File;
 import java.io.FileInputStream;
-import java.io.FileOutputStream;
 import java.io.InputStreamReader;
-import java.io.OutputStreamWriter;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -78,6 +76,10 @@ public final class StorageAccessConfig {
     private final Map<BlockPos3, MultiblockBinding> bindings = new HashMap<>();
     private final Map<BlockPos3, Set<BlockPos3>> portOwners = new HashMap<>();
     private MachineMode machineMode = MachineMode.LINKED;
+    // 用户移除的坐标独立于历史名单，恢复不会自动赋予原来没有的权限。
+    private final StorageMarks removedMachines = new StorageMarks();
+    private final StorageMarks removedStorage = new StorageMarks();
+    private int workRadius;
     private final StorageMarks machineWhitelist = new StorageMarks();
     private final StorageMarks machineBlacklist = new StorageMarks();
 
@@ -91,7 +93,7 @@ public final class StorageAccessConfig {
     private BlockPos3 disposalTank;
     private final Set<BlockPos3> noDeposit = new LinkedHashSet<>();
 
-    private StorageFilterMode filterMode = StorageFilterMode.fromString(RtsConfig.defaultStorageFilterMode);
+    private StorageFilterMode filterMode = StorageFilterMode.BLACKLIST;
     private int storageScanRadius = Math.max(4, Math.min(256, RtsConfig.storageScanRadius));
     private int storageScanVerticalRadius = Math.max(0, Math.min(128, RtsConfig.storageScanVerticalRadius));
     private boolean whitelistRespectsRange = true;
@@ -154,6 +156,9 @@ public final class StorageAccessConfig {
 
     private void resetInMemoryToDefaults() {
         workAreas.clear();
+        removedMachines.clear();
+        removedStorage.clear();
+        workRadius = 0;
         machineMode = MachineMode.LINKED;
         bindings.clear();
         portOwners.clear();
@@ -166,7 +171,7 @@ public final class StorageAccessConfig {
         whitelist.clear();
         blacklist.clear();
         whitelistCovered = false;
-        filterMode = StorageFilterMode.fromString(RtsConfig.defaultStorageFilterMode);
+        filterMode = StorageFilterMode.BLACKLIST;
         storageScanRadius = Math.max(4, Math.min(256, RtsConfig.storageScanRadius));
         storageScanVerticalRadius = Math.max(0, Math.min(128, RtsConfig.storageScanVerticalRadius));
         whitelistRespectsRange = true;
@@ -324,9 +329,63 @@ public final class StorageAccessConfig {
         return true;
     }
 
+    /** 一次多联点选全部核对后才提交，避免后面的仓室冲突留下半套绑定。 */
+    public synchronized boolean setBindings(Map<BlockPos3, MultiblockBinding> updates) {
+        ensureLoadedCurrent();
+        var owners = new HashMap<BlockPos3, MultiblockBinding.Port>();
+        var next = new HashMap<>(bindings);
+        updates.forEach((controller, binding) -> {
+            if (binding == null) next.remove(controller);
+            else next.put(controller, binding);
+        });
+        for (var entry : next.entrySet()) {
+            var ports = entry.getValue().ports();
+            if (ports.containsKey(entry.getKey())) return false;
+            for (var port : ports.entrySet()) {
+                if (updates.containsKey(entry.getKey()) && !isMachinePartPermitted(port.getKey(), entry.getKey())) return false;
+                var other = owners.putIfAbsent(port.getKey(), port.getValue());
+                if (other != null && !other.equals(port.getValue())) return false;
+            }
+        }
+        for (var pos : updates.keySet()) replaceBinding(pos, null);
+        updates.forEach(this::replaceBinding);
+        saveCurrent();
+        return true;
+    }
+
+    /** 先核对整组控制器和仓室。执行延后期间，拆机、换仓或再次修改都不能覆盖原配置。 */
+    public boolean applyCheckedBindings(Map<BlockPos3, MultiblockBinding.Change> changes) {
+        if (changes.isEmpty()) return true;
+        var mc = isolatedTestFile == null ? Minecraft.getMinecraft() : null;
+        if (isolatedTestFile == null && (mc == null || mc.theWorld == null || mc.thePlayer == null)) return false;
+        var updates = new HashMap<BlockPos3, MultiblockBinding>();
+        synchronized (this) {
+            ensureLoadedCurrent();
+            for (var entry : changes.entrySet()) {
+                var pos = entry.getKey();
+                var edit = entry.getValue();
+                if (!java.util.Objects.equals(edit.before(), bindings.get(pos))) return false;
+                var binding = edit.after();
+                if (binding != null && mc != null) {
+                    var live = GtMachineInspector.portChoices(mc.theWorld, pos);
+                    if (live == null || live.id() != binding.controllerId()
+                            || !live.ports().entrySet().containsAll(binding.ports().entrySet())) return false;
+                }
+                updates.put(pos, binding);
+            }
+            if (!setBindings(updates)) return false;
+        }
+        if (mc != null) {
+            var feet = com.gtnhrts.navigation.control.InputOverrideHandler.getPlayerFeet(mc.thePlayer);
+            for (var pos : updates.keySet()) StationRegistry.get().refreshController(mc.theWorld, pos, feet);
+            com.gtnhrts.client.lifecycle.ClientWarmupManager.get().requestStationScan(mc);
+        }
+        return true;
+    }
+
     public synchronized boolean setBinding(BlockPos3 controller, MultiblockBinding binding) {
         ensureLoadedCurrent();
-        if (binding != null && !binding.ports().keySet().stream().allMatch(this::isMachinePartPermitted)) return false;
+        if (binding != null && !binding.ports().keySet().stream().allMatch(p -> isMachinePartPermitted(p, controller))) return false;
         if (!replaceBinding(controller, binding)) return false;
         saveCurrent();
         return true;
@@ -460,6 +519,67 @@ public final class StorageAccessConfig {
         saveCurrent();
     }
 
+    public synchronized int stationRadius() {
+        return workRadius > 0 ? workRadius : RtsConfig.stationScanRadius;
+    }
+
+    public synchronized void setWorkRadius(int radius) {
+        ensureLoadedCurrent();
+        storageScanRadius = workRadius = Math.max(8, Math.min(256, radius));
+        storageScanVerticalRadius = 0;
+        saveCurrent();
+    }
+
+    public synchronized boolean isRemovedHere(BlockPos3 pos, boolean storage) {
+        return removed(pos, storage) || (storage
+                ? blacklist.contains(pos) || blacklist.contains(chestPartners.get(pos)) : machineBlacklist.contains(pos));
+    }
+
+    public synchronized boolean removed(BlockPos3 pos, boolean storage) {
+        if (pos == null) return false;
+        return storage ? removedStorage.contains(pos) || removedStorage.contains(chestPartners.get(pos))
+                : removedMachines.contains(pos);
+    }
+
+    public synchronized Set<BlockPos3> removedPositions(boolean storage) {
+        return Set.copyOf((storage ? removedStorage : removedMachines).blocks);
+    }
+
+    public synchronized List<PassiveBlacklistStore.Region> removedAreas(boolean storage) {
+        return List.copyOf((storage ? removedStorage : removedMachines).regions);
+    }
+
+    /** 一次多选只写一次文件。大箱子的两半一并记住，即使重登后尚未重新配对也不会漏掉。 */
+    public synchronized void setRemoved(java.util.Collection<BlockPos3> positions, boolean storage, boolean removed) {
+        ensureLoadedCurrent();
+        StorageMarks marks = storage ? removedStorage : removedMachines;
+        Set<BlockPos3> unique = new LinkedHashSet<>();
+        Set<BlockPos3> restoreLegacy = new LinkedHashSet<>();
+        for (var pos : positions) {
+            if (pos == null || WorldStation.isVirtualBackpackPos(pos)) continue;
+            var other = storage ? chestPartners.get(pos) : null;
+            // 一次恢复只解开一层。双箱任一半的新移除标记都不能顺带解除另一半的旧保护。
+            var target = !removed && !removed(pos, storage) ? restoreLegacy : unique;
+            target.add(pos);
+            if (other != null) target.add(other);
+        }
+        for (var pos : unique) {
+            if (!removed) marks.erase(pos);
+            else if (!marks.contains(pos)) marks.blocks.add(pos);
+        }
+        var legacy = storage ? blacklist : machineBlacklist;
+        for (var pos : restoreLegacy) legacy.erase(pos);
+        if (!unique.isEmpty() || !restoreLegacy.isEmpty()) saveCurrent();
+    }
+
+    public synchronized void setRemovedArea(PassiveBlacklistStore.Region area, boolean storage, boolean removed) {
+        ensureLoadedCurrent();
+        StorageMarks marks = storage ? removedStorage : removedMachines;
+        if (removed) marks.paint(area);
+        else marks.erase(area);
+        saveCurrent();
+    }
+
     public synchronized int getStorageScanRadius() {
         return storageScanRadius;
     }
@@ -495,10 +615,6 @@ public final class StorageAccessConfig {
     public synchronized void setFilterMode(StorageFilterMode mode) {
         ensureLoadedCurrent();
         this.filterMode = mode != null ? mode : StorageFilterMode.BLACKLIST;
-        if (isolatedTestFile == null) {
-            RtsConfig.defaultStorageFilterMode = this.filterMode.name();
-            RtsConfig.save();
-        }
         saveCurrent();
     }
 
@@ -732,7 +848,7 @@ public final class StorageAccessConfig {
     }
 
     private boolean manuallyBlockedAt(BlockPos3 pos) {
-        return isInStorageBlacklist(pos) || (isolatedTestFile == null && !WorldStation.isZeroWalkVirtualStorage(pos)
+        return removedStorage.contains(pos) || isInStorageBlacklist(pos) || (isolatedTestFile == null && !WorldStation.isZeroWalkVirtualStorage(pos)
                 && PassiveBlacklistStore.get().isBlacklisted(pos));
     }
 
@@ -747,9 +863,28 @@ public final class StorageAccessConfig {
         return chestPartners.get(pos);
     }
 
-    /** 专属任务只可访问仍属于该产线、且没有其他禁令的端口。 */
+    public synchronized boolean isAvailableForLine(BlockPos3 pos) {
+        return pos != null && withinStorageArea(pos) && !isManuallyBlocked(pos) && !pos.equals(disposalTank);
+    }
+
+    /** 销毁权限只属于这台机器、指定设施和明确选择的副产物。 */
+    public synchronized boolean permitsWaste(ProductionLine line, BlockPos3 pos, String fluid) {
+        if (line == null || !line.enabled || !line.isWastePort(pos) || !line.setup.waste().accepts(fluid)
+                || !isAvailableForLine(pos) || restricted(noDeposit,pos)) return false;
+        var store = ProductionLineStore.get();
+        if (store.getLine(line.id) != line) return false;
+        for (var other : store.getAllLines())
+            if (line != other && other.conflictsWithBinding(pos,chestPartners.get(pos),false)) return false;
+        return true;
+    }
+
+    /** 进料口需要向箱子存入，出料口需要从箱子取出。旧版单向限制也约束专用端口。 */
+    public synchronized boolean isAvailableForPort(BlockPos3 pos, boolean input) {
+        return isAvailableForLine(pos) && !restricted(input ? noDeposit : noFetch, pos);
+    }
+
     public synchronized boolean isLinePortPermitted(ProductionLine line, BlockPos3 pos) {
-        return withinStorageArea(pos) && !isManuallyBlocked(pos)
+        return line != null && isAvailableForPort(pos, line.isInputPort(pos))
                 && ProductionLineStore.get().ownsUsablePort(line, pos, chestPartners.get(pos))
                 && (!WorldStation.AE2_WIRELESS_POS.equals(pos) || isStorageReadable(pos, null));
     }
@@ -758,8 +893,9 @@ public final class StorageAccessConfig {
     public synchronized boolean isLinePermitted(ProductionLine line) {
         if (line == null || !line.enabled) return false;
         if (line.mode == ProductionLine.Mode.SINGLE_MACHINE_PROXY) {
-            if (line.machinePos == null || !isStationPermitted(line.machinePos, null)) return false;
-            if (line.inputPorts.isEmpty() && line.outputPorts.isEmpty()) return false;
+            if (line.machinePos == null || !isStationPermitted(line.machinePos, null)
+                    && line.setup.peers().stream().noneMatch(p -> isStationPermitted(p, null))) return false;
+            if (line.inputPorts.isEmpty() && line.outputPorts.isEmpty()) return !line.automaticMachine();
             for (ProductionLine.PortBinding input : line.inputPorts) {
                 if (!isLinePortPermitted(line, input.pos)) return false;
             }
@@ -773,7 +909,7 @@ public final class StorageAccessConfig {
         }
         if (line.mode == ProductionLine.Mode.BLACK_BOX) {
             BlockPos3 anchor = line.getAnchorPos();
-            if (!withinArea(anchor, AreaScope.MACHINES) || machineBlacklist.contains(anchor)
+            if (!withinArea(anchor, AreaScope.MACHINES) || removedMachines.contains(anchor) || machineBlacklist.contains(anchor)
                     || (machineMode == MachineMode.WHITELIST && !machineWhitelist.contains(anchor))) return false;
         }
         if (line.mode != ProductionLine.Mode.PASSIVE) {
@@ -852,6 +988,7 @@ public final class StorageAccessConfig {
 
     private Access storageAccess(BlockPos3 pos, BlockPos3 feet, ItemKey item) {
         if (pos == null) return Access.UNKNOWN;
+        if (removed(pos, true)) return Access.STORAGE_DENIED;
         if (!withinStorageArea(pos)) return Access.OUTSIDE_AREA;
         if (isManuallyBlocked(pos)) {
             return blacklist.contains(pos) || (chestPartners.containsKey(pos) && blacklist.contains(chestPartners.get(pos)))
@@ -941,6 +1078,7 @@ public final class StorageAccessConfig {
     private Access machineAccess(BlockPos3 pos, BlockPos3 feet) {
         Access veto = machineVeto(pos);
         if (veto != Access.ALLOWED) return veto;
+        if (workRadius > 0 && !isWithinStorageRange(pos, feet, workRadius, 0)) return Access.OUT_OF_RANGE;
         if (machineWhitelist.contains(pos)) return Access.ALLOWED;
         if (machineMode == MachineMode.WHITELIST) return Access.NOT_LISTED;
         if (machineMode == MachineMode.BLACKLIST) return Access.ALLOWED;
@@ -955,14 +1093,20 @@ public final class StorageAccessConfig {
         return machineVeto(pos) == Access.ALLOWED;
     }
 
-    private Access machineVeto(BlockPos3 pos) {
+    public synchronized boolean isMachinePartPermitted(BlockPos3 pos, BlockPos3 controller) {
+        return machineVeto(pos, controller) == Access.ALLOWED;
+    }
+
+    private Access machineVeto(BlockPos3 pos) { return machineVeto(pos, null); }
+
+    private Access machineVeto(BlockPos3 pos, BlockPos3 controller) {
         if (pos == null) return Access.UNKNOWN;
         if (!withinArea(pos, AreaScope.MACHINES)) return Access.OUTSIDE_AREA;
-        if (machineBlacklist.contains(pos)) return Access.MACHINE_DENIED;
+        if (removedMachines.contains(pos) || machineBlacklist.contains(pos)) return Access.MACHINE_DENIED;
         if (machineMode == MachineMode.LINKED && blacklist.contains(pos)) return Access.STORAGE_DENIED;
         if (isolatedTestFile == null) {
             if (PassiveBlacklistStore.get().isBlacklisted(pos)) return Access.PROTECTED;
-            if (ProductionLineStore.get().isBlockedFromPublicMachine(pos)) return Access.LINE;
+            if (ProductionLineStore.get().blocksMachinePart(pos, controller)) return Access.LINE;
         }
         return Access.ALLOWED;
     }
@@ -1023,11 +1167,11 @@ public final class StorageAccessConfig {
             if (machineVeto(faucet != null ? faucet : st.pos.up()) != Access.ALLOWED) return Access.ATTACHMENT;
         }
         BlockPos3 maintenance = st.getMaintenanceHatchPos();
-        if (maintenance != null && machineVeto(maintenance) != Access.ALLOWED) return Access.ATTACHMENT;
-        for (BlockPos3 p : st.inputBuses) if (machineVeto(p) != Access.ALLOWED) return Access.ATTACHMENT;
-        for (BlockPos3 p : st.outputBuses) if (machineVeto(p) != Access.ALLOWED) return Access.ATTACHMENT;
-        for (BlockPos3 p : st.inputHatches) if (machineVeto(p) != Access.ALLOWED) return Access.ATTACHMENT;
-        for (BlockPos3 p : st.outputHatches) if (machineVeto(p) != Access.ALLOWED) return Access.ATTACHMENT;
+        if (maintenance != null && machineVeto(maintenance, st.pos) != Access.ALLOWED) return Access.ATTACHMENT;
+        for (BlockPos3 p : st.inputBuses) if (machineVeto(p, st.pos) != Access.ALLOWED) return Access.ATTACHMENT;
+        for (BlockPos3 p : st.outputBuses) if (machineVeto(p, st.pos) != Access.ALLOWED) return Access.ATTACHMENT;
+        for (BlockPos3 p : st.inputHatches) if (machineVeto(p, st.pos) != Access.ALLOWED) return Access.ATTACHMENT;
+        for (BlockPos3 p : st.outputHatches) if (machineVeto(p, st.pos) != Access.ALLOWED) return Access.ATTACHMENT;
         return Access.ALLOWED;
     }
 
@@ -1124,6 +1268,9 @@ public final class StorageAccessConfig {
         if (parent != null && !parent.exists()) parent.mkdirs();
 
         Properties p = new Properties();
+        saveMarks(p, "removedMachines", "removedMachines", removedMachines);
+        saveMarks(p, "removedStorage", "removedStorage", removedStorage);
+        if (workRadius > 0) p.setProperty("workRadius", Integer.toString(workRadius));
         p.setProperty("mode", filterMode.name());
         p.setProperty("machineMode", machineMode.name());
         bindings.forEach((pos, binding) -> p.setProperty("gtPorts." + MultiblockBinding.key(pos), binding.encode()));
@@ -1147,8 +1294,8 @@ public final class StorageAccessConfig {
         if (disposalTank != null) p.setProperty("disposalTank", serializePositions(Set.of(disposalTank)));
         p.setProperty("noDeposit", serializePositions(noDeposit));
 
-        try (OutputStreamWriter w = new OutputStreamWriter(new FileOutputStream(file), StandardCharsets.UTF_8)) {
-            p.store(w, "GTNH-RTS Adjustable Storage Range & Whitelist/Blacklist/Hybrid Config");
+        try {
+            WorkspaceFiles.store(file, p, "GTNH-RTS Work area");
         } catch (Throwable t) {
             GtnhRtsMod.LOG.warn("[StorageAccessConfig] Save failed: {}", t.toString());
         }
@@ -1159,6 +1306,11 @@ public final class StorageAccessConfig {
         Properties p = new Properties();
         try (InputStreamReader r = new InputStreamReader(new FileInputStream(file), StandardCharsets.UTF_8)) {
             p.load(r);
+            bindings.clear();
+            portOwners.clear();
+            workRadius = Math.max(0, Math.min(256, parseInt(p.getProperty("workRadius"), 0)));
+            loadMarks(p, "removedMachines", "removedMachines", removedMachines, "Machines");
+            loadMarks(p, "removedStorage", "removedStorage", removedStorage, "Storage");
             filterMode = StorageFilterMode.fromString(p.getProperty("mode", RtsConfig.defaultStorageFilterMode));
             try {
                 machineMode = MachineMode.valueOf(p.getProperty("machineMode", "LINKED"));

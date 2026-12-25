@@ -11,6 +11,10 @@ import com.gtnhrts.production.execution.TaskManager;
 import com.gtnhrts.production.recipe.ItemKey;
 import com.gtnhrts.production.recipe.ItemKeyAdapter;
 import com.gtnhrts.production.recipe.ProductionQueue;
+import com.gtnhrts.production.recipe.ProductionPlan;
+import com.gtnhrts.world.StationRegistry;
+import com.gtnhrts.world.StorageAccessConfig;
+import com.gtnhrts.client.lifecycle.ClientWarmupManager;
 import com.gtnhrts.ui.glass.AngelicaHudHook;
 import com.gtnhrts.ui.glass.LiquidGlassRenderer;
 import com.gtnhrts.ui.glass.RtsIcons;
@@ -148,13 +152,14 @@ public final class LiquidOverlays {
         /**
          * 数量选择器确认动作：
          * <ul>
-         *   <li>{@link #OPEN_RECIPE_TREE}：普通回车 / 主按钮 —— 入队并扫描规划后打开「合成配方树」供玩家检查与切换配方；</li>
-         *   <li>{@link #START_IMMEDIATELY}：Shift+回车 / 次按钮 —— 立即启动（或追加排队）自动合成；</li>
-         *   <li>{@link #QUEUE_ONLY}：Ctrl+回车 / 第三按钮 —— 仅加入生产队列，不切换当前界面。</li>
+         *   <li>{@link #OPEN_RECIPE_TREE}：普通回车打开逐层手选树。界面更改配方时默认自动补全其他步骤；</li>
+         *   <li>{@link #START_IMMEDIATELY}：Shift+回车 / 主按钮 —— 立即启动（或追加排队）自动合成；</li>
+         *   <li>{@link #QUEUE_ONLY}：Ctrl+回车 / 更多 —— 仅加入生产队列，不切换当前界面。</li>
          * </ul>
          */
         public enum ConfirmAction {
             OPEN_RECIPE_TREE,
+            EDIT_WITH_AUTO,
             START_IMMEDIATELY,
             QUEUE_ONLY
         }
@@ -224,6 +229,53 @@ public final class LiquidOverlays {
     private String evaluatedText;
     private QuantityExpression.Result evaluatedQuantity;
     private Runnable qtyOnMutated;
+    private java.util.concurrent.CompletableFuture<ProductionPlan> quantityPreview;
+    private int previewCount = -1, previewRevision, previewScan;
+    private long previewAfter;
+    private String previewPin;
+    private boolean moreQuantityActions;
+
+    private void cancelPreview() {
+        if (quantityPreview != null) quantityPreview.cancel(false);
+        quantityPreview = null;
+        previewCount = -1;
+        moreQuantityActions = false;
+    }
+
+    /** 数量稳定后只提交一次只读试算，旧请求不能更新新数字或改动队列。 */
+    private ProductionPlan planForAmount(int amount) {
+        if (!isQuantityPickerOpen()) return null;
+        int revision = StorageAccessConfig.get().getRevision();
+        int scan = StationRegistry.get().getServerScanRevision();
+        long now = System.nanoTime();
+        if (amount != previewCount || revision != previewRevision || scan != previewScan
+                || !java.util.Objects.equals(previewPin, qtyPinnedMachineId)) {
+            if (quantityPreview != null) quantityPreview.cancel(false);
+            quantityPreview = null;
+            previewPin = qtyPinnedMachineId;
+            previewCount = amount;
+            previewRevision = revision;
+            previewScan = scan;
+            previewAfter = now + 180_000_000L;
+        }
+        if (amount <= 0 || now < previewAfter) return null;
+        if (quantityPreview == null && !ClientWarmupManager.get().isStationScanPending())
+            quantityPreview = RtsUiApi.crafting().previewTerminalOrder(qtyKey, amount, qtyPinnedMachineId);
+        if (quantityPreview == null || !quantityPreview.isDone() || quantityPreview.isCompletedExceptionally()) return null;
+        return quantityPreview.getNow(null);
+    }
+
+    static String previewSummary(ProductionPlan plan) {
+        if (plan == null) return RtsI18n.zhEn("正在核对材料和机器…", "Checking materials and machines…");
+        if (!plan.success) {
+            if (!plan.routeStationShortfalls.isEmpty()) return plan.routeStationShortfalls;
+            if (!plan.routeMaterialShortfalls.isEmpty()) return RtsI18n.zhEn("缺少 ", "Missing ") + plan.routeMaterialShortfalls;
+            return plan.availabilitySummary();
+        }
+        long seconds = Math.max(1, (plan.getTotalCriticalPathTicks() + 19L) / 20L);
+        return RtsI18n.zhEn("材料齐全 · " + plan.stages.size() + " 道工序 · 加工约 " + seconds + " 秒",
+                "Ready · " + plan.stages.size() + " steps · ~" + seconds + " s processing");
+    }
     private java.util.function.IntConsumer reviewQuantity;
 
     void setQuantityReview(java.util.function.IntConsumer review) {
@@ -274,6 +326,7 @@ public final class LiquidOverlays {
             preview.stackSize = 1;
         }
 
+        cancelPreview();
         this.qtyKey = key;
         this.qtyStackRaw = preview;
         String disp = "";
@@ -289,6 +342,8 @@ public final class LiquidOverlays {
         this.qtyOnMutated = onQueueMutated;
         reviewQuantity = null;
         this.qtyAvailableStock = queryStockOnce(key);
+        if (Minecraft.getMinecraft() != null && Minecraft.getMinecraft().theWorld != null
+                && !TaskManager.get().terminalBusy()) RtsUiApi.crafting().refreshChoiceStations();
         this.qtyLastRecipe = qtyPinnedMachineId.isEmpty()
                 ? ProductionQueue.get().getSuccessfulRoute(key).get(key.canonicalKey()) : null;
 
@@ -319,10 +374,12 @@ public final class LiquidOverlays {
     }
 
     public void close() {
+        cancelPreview();
         this.activeSheet = Sheet.NONE;
     }
 
     public void close(LiquidWidgets ui) {
+        cancelPreview();
         if (ui != null && qtyInput != null && qtyInput.id.equals(ui.getFocusedInputId())) {
             qtyInput.allSelected = false;
             ui.setFocusedInputId(null);
@@ -333,6 +390,7 @@ public final class LiquidOverlays {
     /** 面向无头单元测试的安全打开入口（零 ItemStack / Minecraft / LWJGL 类加载）。 */
     public void openQuantityPickerHeadless(LiquidWidgets ui, ItemKey key, String pinnedMachineId) {
         if (key == null) return;
+        cancelPreview();
         this.qtyKey = key;
         this.qtyStackRaw = null;
         this.qtyDisplayName = key.displayName != null ? key.displayName : key.registryId;
@@ -532,7 +590,8 @@ public final class LiquidOverlays {
         ProductionQueue.get().clearLastDiagnosticPlan();
 
         String msg;
-        boolean openTree = (effectiveAction == QuantityMath.ConfirmAction.OPEN_RECIPE_TREE);
+        boolean openTree = effectiveAction == QuantityMath.ConfirmAction.OPEN_RECIPE_TREE
+                || effectiveAction == QuantityMath.ConfirmAction.EDIT_WITH_AUTO;
         if (effectiveAction == QuantityMath.ConfirmAction.START_IMMEDIATELY) {
             UiActionResult res = RtsUiApi.crafting().enqueueOrStart(qtyKey, stack, qty, qtyPinnedMachineId);
             msg = (res != null && res.message != null && !res.message.isEmpty())
@@ -551,7 +610,9 @@ public final class LiquidOverlays {
             int idx;
             if (openTree) {
                 // 手选树是独立订单。即使队列里已有同名物品，也不改动它的数量和配方。
-                idx = ProductionQueue.get().addManualTreeEntry(qtyKey, stack, qty, manualRecipePin());
+                idx = effectiveAction == QuantityMath.ConfirmAction.OPEN_RECIPE_TREE
+                        ? ProductionQueue.get().addManualTreeEntry(qtyKey, stack, qty, manualRecipePin())
+                        : ProductionQueue.get().addNewEntryWithPinnedRecipe(qtyKey, stack, qty, manualRecipePin());
             } else if (busy) {
                 idx = ProductionQueue.get().addNewEntryWithPinnedRecipe(qtyKey, stack, qty, qtyPinnedMachineId);
             } else {
@@ -656,12 +717,12 @@ public final class LiquidOverlays {
         int sw, sh, sx, sy;
         if (renderedSheet == Sheet.QUANTITY_PICKER) {
             sw = Math.min(428, vw - 24);
-            sh = qtyLastRecipe == null ? 228 : 260;
+            sh = Math.min(qtyLastRecipe == null ? 256 : 288, Math.max(218, vh - 12));
             sx = (vw - sw) / 2;
-            sy = Math.max(48, (vh - sh) / 2);
+            sy = Math.max(0, (vh - sh) / 2);
         } else {
             sw = Math.min(662, vw - 32);
-            sh = Math.min(382, vh - 32);
+            sh = Math.min(automationSettings ? 268 : RtsConfig.showHud ? 424 : 286, vh - 32);
             sx = (vw - sw) / 2;
             sy = (vh - sh) / 2;
         }
@@ -809,7 +870,7 @@ public final class LiquidOverlays {
             }
         }
 
-        if (qtyLastRecipe != null) {
+        if (qtyLastRecipe != null && sh >= 280) {
             int routeY = inputY + 100;
             String saved = RtsI18n.zhEn("上次使用  ", "Last used  ") + RtsI18n.pinSummary(qtyLastRecipe);
             small.draw(small.trim(saved, w - 36), x, routeY + 5, pal.muted);
@@ -830,24 +891,37 @@ public final class LiquidOverlays {
             }
         }
 
-        int buttonY = sy + sh - 52;
-        int third = (w - 16) / 3;
-        boolean busy = TaskManager.get().isAutoControlActive();
-        if (ui.drawIconTextButton(x, buttonY, w - 2 * third - 16, 34, reviewQuantity == null ? RtsIcons.Icon.TREE : RtsIcons.Icon.LIST,
-                reviewQuantity == null ? RtsI18n.zhEn("手选配方", "Pick recipes") : RtsI18n.zhEn("核对材料", "Review"),
-                "primary", mx, my, () -> confirmQuantityPicker(ui, QuantityMath.ConfirmAction.OPEN_RECIPE_TREE, toast), null)) {
-            ui.deferTooltip(reviewQuantity == null ? RtsI18n.zhEn("新建订单，在配方树里选配方", "Choose recipes in a new order")
-                    : RtsI18n.zhEn("查看材料和缺口，暂不下单", "Review without placing an order"), "Enter", mx, my);
+        int buttonY = sy + sh - 48;
+        var plan = planForAmount(result.valid() ? amount : 0);
+        if (result.valid() && sh >= 238) {
+            String detail = quantityPreview != null && quantityPreview.isCompletedExceptionally()
+                    ? RtsI18n.zhEn("暂时无法试算，开工时会重新核对", "Preview unavailable, rechecking on start")
+                    : previewSummary(plan);
+            small.draw(small.trim(detail, w), x, buttonY - 27, plan == null ? pal.muted : plan.success ? pal.trmOk() : pal.trmWarn());
+            if (mx >= x && mx < right && my >= buttonY - 30 && my < buttonY) ui.deferTooltip(detail, mx, my);
         }
-        if (ui.drawIconTextButton(right - 2 * third - 8, buttonY, third, 34, RtsIcons.Icon.PLAY,
-                busy ? RtsI18n.zhEn("排队合成", "Queue craft") : RtsI18n.zhEn("直接合成", "Craft now"),
-                "ghost", mx, my, () -> confirmQuantityPicker(ui, QuantityMath.ConfirmAction.START_IMMEDIATELY, toast), null)) {
+        boolean busy = TaskManager.get().terminalBusy();
+        int primary = Math.min(164, (w - 44) / 2);
+        int secondary = w - primary - 50;
+        boolean showQueueOnly = moreQuantityActions;
+        var secondaryAction = showQueueOnly ? QuantityMath.ConfirmAction.QUEUE_ONLY
+                : reviewQuantity == null ? QuantityMath.ConfirmAction.EDIT_WITH_AUTO : QuantityMath.ConfirmAction.OPEN_RECIPE_TREE;
+        String secondaryLabel = showQueueOnly ? RtsI18n.zhEn("仅入队", "Queue only")
+                : reviewQuantity == null ? RtsI18n.zhEn("更改配方", "Recipe") : RtsI18n.zhEn("查看用料", "Details");
+        if (ui.drawButton(fr, x, buttonY, secondary, 34, secondaryLabel, "ghost", mx, my,
+                () -> confirmQuantityPicker(ui, secondaryAction, toast))) {
+            ui.deferTooltip(secondaryLabel, showQueueOnly ? "Ctrl + Enter" : reviewQuantity != null
+                    ? "Enter" : RtsI18n.zhEn("自动补全其他步骤 · Enter 逐层手选", "Auto-fill other steps · Enter for manual selection"), mx, my);
+        }
+        ui.icon(x + secondary + 7, buttonY, 34, RtsIcons.Icon.MORE, showQueueOnly ? "on" : "text",
+                RtsI18n.zhEn("更多 · 仅入队，暂不启动", "More · Queue without starting"), mx, my,
+                () -> moreQuantityActions = !moreQuantityActions);
+        if (ui.drawIconTextButton(right - primary, buttonY, primary, 34, w >= 320 ? RtsIcons.Icon.PLAY : null,
+                busy ? RtsI18n.zhEn("加入队列", "Queue") : RtsI18n.zhEn("开始合成", "Start"),
+                result.valid() ? "primary" : "text", mx, my, result.valid()
+                        ? () -> confirmQuantityPicker(ui, QuantityMath.ConfirmAction.START_IMMEDIATELY, toast) : null, null)) {
             ui.deferTooltip(busy ? RtsI18n.zhEn("排到现有任务之后", "Craft after queued tasks")
-                    : RtsI18n.zhEn("立即开始自动合成", "Start crafting now"), "Shift + Enter", mx, my);
-        }
-        if (ui.drawIconTextButton(right - third, buttonY, third, 34, RtsIcons.Icon.PLUS, RtsI18n.zhEn("仅入队", "Queue only"),
-                "ghost", mx, my, () -> confirmQuantityPicker(ui, QuantityMath.ConfirmAction.QUEUE_ONLY, toast), null)) {
-            ui.deferTooltip(RtsI18n.zhEn("加入队列，留在当前界面", "Queue and stay here"), "Ctrl + Enter", mx, my);
+                    : RtsI18n.zhEn("启动前重新核对库存", "Recheck stock and start"), "Shift + Enter", mx, my);
         }
     }
 
@@ -878,7 +952,7 @@ public final class LiquidOverlays {
     }
 
     private void renderSettingsSheet(LiquidWidgets ui, int x, int y, int w, int h, int mx, int my, Consumer<String> toast) {
-        int contentH = automationSettings ? 675 : 348;
+        int contentH = automationSettings ? 182 : (RtsConfig.showHud ? 348 : 202);
         maxScrollPx = Math.max(0, contentH - h);
         scrollPx = Math.min(maxScrollPx, Math.max(0, scrollPx));
         int top = y - scrollPx;
@@ -946,6 +1020,7 @@ public final class LiquidOverlays {
                     : MuoniumIslandBridge.isMuoniumLoaded() ? RtsI18n.zhEn("已检测到 MuoniumPlayer", "MuoniumPlayer detected") : "";
             ui.deferTooltip(hud + "  [" + key + "]", link, mx, my);
         }
+        if (!cs.showHud) return;
         int noticeY = top + 160;
         if (noticeY >= clipTop && noticeY + 28 <= clipBot && ui.drawIconButton(x + w - 40, noticeY, 28, 28,
                 RtsIcons.Icon.SEND, "text", mx, my, () -> {
@@ -993,122 +1068,18 @@ public final class LiquidOverlays {
 
     private void drawAutomation(LiquidWidgets ui, int x, int top, int w, int mx, int my, int clipTop, int clipBot,
                                 ConfigUiApi cfg, ConfigUiApi.RuntimeConfigSnapshot cs) {
-        int col = (w - 18) / 2;
-        int right = x + w - col;
         int row = top + 4;
-        drawSwitchRow(ui, x, row, col, RtsI18n.zhEn("寻路时疾跑", "Sprint while moving"),
+        drawSwitchRow(ui, x, row, w, RtsI18n.zhEn("寻路时疾跑", "Sprint while moving"),
                 cs.allowSprint, mx, my, clipTop, clipBot, () -> cfg.setAllowSprint(!cs.allowSprint));
-        drawSwitchRow(ui, right, row, col, RtsI18n.zhEn("寻路时自动起飞", "Auto takeoff"),
+        drawSwitchRow(ui, x, row + 44, w, RtsI18n.zhEn("允许自动起飞", "Auto takeoff"),
                 cs.autoTakeoff, mx, my, clipTop, clipBot, () -> cfg.setAutoTakeoff(!cs.autoTakeoff));
-        row += 42;
-        drawSwitchRow(ui, x, row, col, RtsI18n.zhEn("允许寻路时垫方块", "Allow placing blocks on path"),
-                cs.allowPathPlaceBlocks, mx, my, clipTop, clipBot, () -> cfg.setAllowPathPlaceBlocks(!cs.allowPathPlaceBlocks));
-        drawSwitchRow(ui, right, row, col, RtsI18n.zhEn("允许寻路时破坏方块", "Allow breaking blocks on path"),
-                cs.allowPathBreakBlocks, mx, my, clipTop, clipBot, () -> cfg.setAllowPathBreakBlocks(!cs.allowPathBreakBlocks));
-        row += 42;
-        drawSwitchRow(ui, x, row, col, RtsI18n.zhEn("从 AE2 无线终端取方块", "Fetch blocks via AE2 wireless"),
-                cs.useAe2DirectPickBlock, mx, my, clipTop, clipBot, () -> cfg.setUseAe2DirectPickBlock(!cs.useAe2DirectPickBlock));
-        drawSwitchRow(ui, right, row, col, RtsI18n.zhEn("按 StructureLib 投影建造", "Build StructureLib holograms"),
-                cs.useStructureLibAutoBuild, mx, my, clipTop, clipBot, () -> cfg.setUseStructureLibAutoBuild(!cs.useStructureLibAutoBuild));
-        row += 42;
-        drawSwitchRow(ui, x, row, col, RtsI18n.zhEn("拆除时避开范围工具", "Avoid area tools on demolition"),
-                cs.avoidAoEToolsForDemolition, mx, my, clipTop, clipBot, () -> cfg.setAvoidAoEToolsForDemolition(!cs.avoidAoEToolsForDemolition));
-        drawSwitchRow(ui, right, row, col, RtsI18n.zhEn("允许自动化接管视角", "Allow camera control"),
+        drawSwitchRow(ui, x, row + 88, w, RtsI18n.zhEn("允许自动转动视角", "Allow camera control"),
                 cs.automationCamera, mx, my, clipTop, clipBot, () -> cfg.setAutomationCamera(!cs.automationCamera));
-
-        row += 42;
-        drawSwitchRow(ui, x, row, col, RtsI18n.zhEn("显示黑白名单与保护区", "Show access overlays"),
+        drawSwitchRow(ui, x, row + 132, w, RtsI18n.zhEn("显示工作区边界", "Show work area boundaries"),
                 RtsConfig.showAccessOverlay, mx, my, clipTop, clipBot, () -> {
                     RtsConfig.showAccessOverlay = !RtsConfig.showAccessOverlay;
                     RtsConfig.save();
                 });
-        drawSwitchRow(ui, right, row, col, RtsI18n.zhEn("避开占用中的机器", "Avoid busy machines"),
-                RtsConfig.avoidBusyMachines, mx, my, clipTop, clipBot, () -> {
-                    RtsConfig.avoidBusyMachines = !RtsConfig.avoidBusyMachines;
-                    RtsConfig.save();
-                });
-        LiquidGlassRenderer.drawRoundedRect(x + 10, row + 46, w - 20, 1, 0, RtsTheme.resolvedPalette().trmHairline());
-        row += 62;
-        drawSettingSlider(ui, "c_scan", x + 10, row, col - 20, RtsI18n.zhEn("站点扫描半径", "Scan radius"),
-                cs.stationScanRadius + RtsI18n.zhEn(" 格", " blocks"), 8, 256, cs.stationScanRadius,
-                clipTop, clipBot, v -> cfg.setStationScanRadius((int) Math.round(v)));
-        drawSettingSlider(ui, "c_par", right + 10, row, col - 20, RtsI18n.zhEn("容器点击间隔", "Click interval"),
-                cs.clickCooldownTicks + " tick", 0, 10, cs.clickCooldownTicks,
-                clipTop, clipBot, v -> cfg.setClickCooldownTicks((int) Math.round(v)));
-        row += 56;
-        drawSettingSlider(ui, "c_path", x + 10, row, col - 20, RtsI18n.zhEn("GT 工具保留耐久", "GT tool reserve"),
-                String.valueOf(cs.toolMinDurability), 0, 100, cs.toolMinDurability,
-                clipTop, clipBot, v -> cfg.setToolMinDurability((int) Math.round(v)));
-        drawSettingSlider(ui, "c_time", right + 10, row, col - 20, RtsI18n.zhEn("机器等待上限", "Machine timeout"),
-                cs.machineWaitTimeoutTicks / 20 + RtsI18n.zhEn(" 秒", " s"), 200, 24000, cs.machineWaitTimeoutTicks,
-                clipTop, clipBot, v -> cfg.setMachineWaitTimeoutTicks((int) Math.round(v)));
-        row += 64;
-        LiquidGlassRenderer.drawRoundedRect(x + 10, row, w - 20, 1, 0, RtsTheme.resolvedPalette().trmHairline());
-        row += 8;
-        drawSwitchRow(ui, x, row, col, RtsI18n.zhEn("回收通用流体单元", "Recycle universal cells"),
-                RtsConfig.recycleFluidCells, mx, my, clipTop, clipBot, () -> {
-                    RtsConfig.recycleFluidCells = !RtsConfig.recycleFluidCells;
-                    RtsConfig.save();
-                });
-        drawSwitchRow(ui, right, row, col, RtsI18n.zhEn("优先使用零散液体", "Use partial cells first"),
-                RtsConfig.preferFluidRemainders, mx, my, clipTop, clipBot, () -> {
-                    RtsConfig.preferFluidRemainders = !RtsConfig.preferFluidRemainders;
-                    RtsConfig.save();
-                });
-        row += 42;
-        drawSwitchRow(ui, x, row, col, RtsI18n.zhEn("优先补满同种半满容器", "Top up matching containers"),
-                RtsConfig.refillPartialCells, mx, my, clipTop, clipBot, () -> {
-                    RtsConfig.refillPartialCells = !RtsConfig.refillPartialCells;
-                    RtsConfig.save();
-                });
-        drawSwitchRow(ui, right, row, col, RtsI18n.zhEn("余液回存到同种储罐", "Return fluids to matching tanks"),
-                RtsConfig.returnFluidToTanks, mx, my, clipTop, clipBot, () -> {
-                    RtsConfig.returnFluidToTanks = !RtsConfig.returnFluidToTanks;
-                    RtsConfig.save();
-                });
-        row += 42;
-        drawSwitchRow(ui, x, row, col, RtsI18n.zhEn("缺单元时无损整理仓储", "Reclaim stored cells without loss"),
-                RtsConfig.recoverStoredCells, mx, my, clipTop, clipBot, () -> {
-                    RtsConfig.recoverStoredCells = !RtsConfig.recoverStoredCells;
-                    RtsConfig.save();
-                });
-        drawSwitchRow(ui, right, row, col, RtsI18n.zhEn("完工后回存本单余液", "Return leftover fluids after orders"),
-                RtsConfig.returnFluidAfterOrder, mx, my, clipTop, clipBot, () -> {
-                    RtsConfig.returnFluidAfterOrder = !RtsConfig.returnFluidAfterOrder;
-                    RtsConfig.save();
-                });
-        row += 42;
-        drawSwitchRow(ui, x, row, col, RtsI18n.zhEn("允许占用未分配空罐", "Allow unassigned empty tanks"),
-                RtsConfig.useEmptyFluidTanks, mx, my, clipTop, clipBot, () -> {
-                    RtsConfig.useEmptyFluidTanks = !RtsConfig.useEmptyFluidTanks;
-                    RtsConfig.save();
-                });
-        drawSwitchRow(ui, right, row, col, RtsI18n.zhEn("销毁白名单中的本单副产物", "Void listed byproducts only"),
-                RtsConfig.disposeFluidByproducts, mx, my, clipTop, clipBot, () -> {
-                    RtsConfig.disposeFluidByproducts = !RtsConfig.disposeFluidByproducts;
-                    RtsConfig.save();
-                });
-        row += 42;
-        drawSwitchRow(ui, x, row, col, RtsI18n.zhEn("自动补做空单元", "Craft missing cells"),
-                RtsConfig.craftFluidCells, mx, my, clipTop, clipBot, () -> {
-                    RtsConfig.craftFluidCells = !RtsConfig.craftFluidCells;
-                    RtsConfig.save();
-                });
-        drawSwitchRow(ui, right, row, col, RtsI18n.zhEn("用量子缸和大型单元运液", "Use portable tanks and large cells"),
-                RtsConfig.useBulkFluidCarriers, mx, my, clipTop, clipBot, () -> {
-                    RtsConfig.useBulkFluidCarriers = !RtsConfig.useBulkFluidCarriers;
-                    RtsConfig.save();
-                });
-        row += 42;
-        drawSettingSlider(ui, "fluid_cells", x + 10, row, col - 20, RtsI18n.zhEn("空单元储备", "Empty cell reserve"),
-                String.valueOf(RtsConfig.fluidCellReserve), 1, 64, RtsConfig.fluidCellReserve, clipTop, clipBot, v -> {
-                    RtsConfig.fluidCellReserve = (int) Math.round(v);
-                    RtsConfig.save();
-                });
-        var note = RtsTrueTypeFont.regular(11.5f);
-        note.draw(note.trim(RtsI18n.zhEn("销毁白名单在 gtnhrts.cfg 中设置", "Edit the void list in gtnhrts.cfg"),
-                col - 18), right + 8, row + 4, RtsTheme.resolvedPalette().ink);
-        note.draw(note.trim("fluids.disposableFluidNames", col - 18), right + 8, row + 22, RtsTheme.resolvedPalette().ink);
     }
 
     private void drawSettingSlider(LiquidWidgets ui, String id, int x, int y, int w, String title, String value,

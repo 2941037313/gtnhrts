@@ -101,6 +101,61 @@ class SharedBlastFurnaceTest {
         assertFalse(canPour(run(16, 16000), RIGHT, 32000));
     }
 
+    @Test void sharedReturnsUseActualPoursMinusReassignedBatches() {
+        var run = run(16, 0);
+        assertEquals(8000, run.confirmFluidInput(RIGHT, OXYGEN, 32000, null));
+        var batch = run.parallel;
+        assertEquals(24000, batch.sharedReturnMb());
+        assertEquals(8000, batch.reassignToFedFurnaces(LEFT, OXYGEN, 8000));
+        assertEquals(16000, batch.sharedReturnMb());
+        assertTrue(run.hasFluidReturns());
+        assertFalse(batch.canReturn(RIGHT, 32000, 16001));
+        assertFalse(batch.canReturn(RIGHT, 32000, 15999));
+        assertTrue(batch.canReturn(RIGHT, 32000, 16000));
+        batch.received(RIGHT, 144);
+        assertTrue(batch.canReturn(RIGHT, 32000, 15856));
+        assertFalse(batch.canReturn(RIGHT, 32000, 16000));
+        assertThrows(IllegalArgumentException.class, () -> batch.received(RIGHT, 15857));
+        batch.received(RIGHT, 15856);
+        assertFalse(run.hasFluidReturns());
+    }
+
+    @Test void sharedOutputAllowsOneFurnaceToRunExtraWholeBatches() {
+        var run = run(48, 0);
+        run.confirmFluidInput(LEFT, OXYGEN, 32000, null);
+        run.confirmFluidInput(RIGHT, OXYGEN, 32000, null);
+        var batch = run.parallel;
+        assertEquals(16000, batch.sharedReturnMb());
+        assertTrue(batch.canReturn(LEFT, 32000, 10000));
+        batch.received(LEFT, 10000);
+        assertFalse(batch.canReturn(RIGHT, 32000, 8000));
+        assertTrue(batch.canReturn(RIGHT, 32000, 6000));
+        batch.received(RIGHT, 6000);
+        assertFalse(run.hasFluidReturns());
+    }
+
+    @Test void interruptedSharedHatchesOnlyRefundTheGroupTotal(@org.junit.jupiter.api.io.TempDir java.nio.file.Path dir) {
+        var run = run(48, 0);
+        run.confirmFluidInput(LEFT, OXYGEN, 32000, null);
+        run.confirmFluidInput(RIGHT, OXYGEN, 32000, null);
+        var snapshot = new JobRecoveryManager.RecoverySnapshot(INGOT, 48, 0, false, List.of(), 10)
+                .withFluidBalances(JobRecoveryManager.balances(List.of(run)));
+        var file = dir.resolve("handoff").toFile();
+        JobRecoveryManager.writeSnapshot(file, snapshot);
+        var restored = JobRecoveryManager.readSnapshot(file);
+        assertTrue(restored.needsHarvest());
+        assertEquals(snapshot.fluidBalances, restored.fluidBalances);
+        var balances = new java.util.ArrayList<>(restored.fluidBalances);
+        assertTrue(balances.get(0).canReclaim(10000));
+        balances.get(0).settle(balances, 10000);
+        assertFalse(balances.get(1).canReclaim(8000));
+        assertFalse(balances.get(1).canReclaim(5999));
+        assertTrue(balances.get(1).canReclaim(6000));
+        balances.get(1).settle(balances, 6000);
+        assertFalse(restored.withFluidBalances(balances).needsHarvest());
+        assertFalse(balances.get(0).canReclaim(1000));
+    }
+
     @Test void balancedSupplyStillUsesBothHatchesAndOnlyWholeBatchesCanMove() {
         var run = run(48, 0);
         assertTrue(canPour(run, LEFT, 64000));

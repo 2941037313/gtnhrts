@@ -321,6 +321,54 @@ public final class RecipeStep {
     public final int toolQualityScore;
     private volatile String successfulRouteSignature;
     private RecipeStep beforeToolSplit;
+    // 仅在为已选站点创建的副本上记录。全局配方索引、手选签名保留真实的完整输入。
+    private java.util.Map<ItemKey, Integer> supplied = java.util.Map.of();
+    private RecipeStep physical;
+    public java.util.Map<ItemKey, Integer> supplied() { return supplied; }
+    public RecipeStep physical() { return physical == null ? this : physical; }
+
+    public boolean resident(net.minecraft.item.ItemStack stack) {
+        for (var key : supplied.keySet()) if (!key.isFluid() && ItemKeyAdapter.stackMatches(stack, key)) return true;
+        return false;
+    }
+
+    public boolean piped(String fluidName) {
+        for (var key : supplied.keySet()) if (key.isFluid() && key.getFluidName().equalsIgnoreCase(fluidName)) return true;
+        return false;
+    }
+
+    public RecipeStep atStation(com.gtnhrts.world.WorldStation station) {
+        if (station == null || !isMachineRecipe() || physical != null || isTreeFarm()) return this;
+        var filters = station.setup.filters();
+        if (station.setup.supplies().isEmpty() && !filters.restrictsInputs()) return this;
+        var external = new java.util.LinkedHashMap<ItemKey, Integer>();
+        var carried = new java.util.ArrayList<IngredientSpec>();
+        boolean narrowed = false;
+        for (var input : inputs) {
+            var local = station.setup.provides(input);
+            if (input == inventoryOnlyContainer()) carried.add(input);
+            else if (local != null) external.merge(local, Math.max(1, input.count), Math::addExact);
+            else if (!filters.restrictsInputs() || input.nonConsumed || input.isProgrammedCircuit) carried.add(input);
+            else {
+                var allowed = input.alternatives.stream().filter(filters::acceptsInput).toList();
+                if (allowed.isEmpty()) return null;
+                if (allowed.size() == input.alternatives.size()) carried.add(input);
+                else {
+                    narrowed = true;
+                    carried.add(IngredientSpec.consumedAny(allowed, input.count, input.label)
+                            .withConsumptionChance(input.consumptionChance));
+                }
+            }
+        }
+        if (external.isEmpty() && !narrowed) return this;
+        // 没有可由订单控制的投入时必须使用持续生产出口，不能构造无限零成本配方。
+        if (carried.stream().noneMatch(i -> !i.nonConsumed && !i.isProgrammedCircuit
+                && i != inventoryOnlyContainer() && i.count > 0)) return null;
+        var copy = withPinnedInputs(carried, craftingGrid);
+        copy.physical = this;
+        copy.supplied = java.util.Collections.unmodifiableMap(external);
+        return copy;
+    }
     private volatile Boolean usesDisposable;
 
     boolean usesDisposableTool() {
@@ -383,6 +431,8 @@ public final class RecipeStep {
         copy.successfulRouteSignature = successfulRouteSignature();
         copy.controllerItems = controllerItems;
         copy.beforeToolSplit = beforeToolSplit;
+        copy.supplied = supplied;
+        copy.physical = physical;
         return copy;
     }
 

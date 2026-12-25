@@ -74,4 +74,22 @@ class LineHandoffTest {
         assertEquals(2, LineExecutionPolicy.computeFullyFedBatches(3, Map.of(INPUT, 5), Map.of(INPUT, 1), Map.of()));
         assertEquals(3, LineExecutionPolicy.computeFullyFedBatches(3, Map.of(INPUT, 2), Map.of(), Map.of()));
     }
+
+    @Test void blackBoxCannotReleaseUntilAllDeclaredOutputsWereReceived() {
+        var pos = new BlockPos3(1, 64, 1);
+        var water = ItemKey.fluid("water");
+        var line = ProductionLine.blackBox("test", "test", null,
+                List.of(ProductionLine.PortBinding.generic(pos, ProductionLine.PortRole.INPUT_PORT)),
+                List.of(ProductionLine.PortBinding.generic(pos.up(), ProductionLine.PortRole.OUTPUT_PORT)), List.of());
+        var recipe = new RecipeStep("test", RecipeStep.Kind.BLACKBOX_LINE, line.virtualStationMachineId(), 0,-1,20,
+                List.of(IngredientSpec.consumed(INPUT,1)),List.of(),false,TARGET,1,List.of(new RecipeStep.ItemAmount(water, 300)));
+        var run = new ActiveMachineRun(new PlannedStage(0,recipe,WorldStation.productionLine(line),2,2,Map.of(INPUT,2), List.of()),0);
+        run.boundLine=line;
+        run.collectedOutput=2;
+        run.lineExtras.put(water,599);
+        assertFalse(run.canReleaseStation());
+        assertTrue(run.pendingLineOutput().contains("599/600"));
+        run.lineExtras.put(water,600);
+        assertTrue(run.canReleaseStation());
+    }
 }

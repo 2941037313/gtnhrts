@@ -43,8 +43,22 @@ public final class ProductionLine {
         /** 空集合表示通用/通配端口（接受任意物品/流体）；非空集合表示仅允许指定规范化键通过的过滤端口。 */
         public final Set<String> filterKeys;
         public final String label;
+        /** 只允许和实际独立储罐交互；普通箱子端口依然搬运实体物品。 */
+        public final boolean tank;
+        /** 旧版箱口允许用装液物品供液。新版机器箱口默认只处理物品，原液走机器流体槽。 */
+        public final boolean itemsOnly;
 
         public PortBinding(BlockPos3 pos, PortRole role, Set<String> filterKeys, String label) {
+            this(pos, role, filterKeys, label, false);
+        }
+
+        public PortBinding(BlockPos3 pos, PortRole role, Set<String> filterKeys, String label, boolean tank) {
+            this(pos, role, filterKeys, label, tank, false);
+        }
+
+        public PortBinding(BlockPos3 pos, PortRole role, Set<String> filterKeys, String label, boolean tank, boolean itemsOnly) {
+            this.tank = tank;
+            this.itemsOnly = !tank && itemsOnly;
             this.pos = Objects.requireNonNull(pos, "pos");
             this.role = Objects.requireNonNull(role, "role");
             this.filterKeys = (filterKeys == null || filterKeys.isEmpty())
@@ -75,13 +89,13 @@ public final class ProductionLine {
             return filterKeys.isEmpty();
         }
 
+        public boolean carries(ItemKey key) {
+            return key != null && (key.isFluid() ? !itemsOnly : !tank);
+        }
+
         public boolean accepts(ItemKey key) {
-            if (key == null) return false;
-            if (filterKeys.isEmpty()) return true;
-            if (filterKeys.contains(key.canonicalKey())) return true;
-            // 同时允许针对通配损伤值过滤条件（例如 "minecraft:log:*"）仅按注册名匹配
-            String wild = key.registryId + ":*";
-            return filterKeys.contains(wild);
+            if (!carries(key)) return false;
+            return Filters.accepts(filterKeys, key);
         }
 
         @Override
@@ -107,6 +121,89 @@ public final class ProductionLine {
         }
     }
 
+    /** 机器自带配方的局部约束，和箱子、流体仓的物流选择相互独立。 */
+    public record Waste(BlockPos3 destination, boolean trash, List<ItemKey> fluids) {
+        public Waste {
+            Objects.requireNonNull(destination);
+            fluids = List.copyOf(fluids);
+        }
+        public boolean accepts(String name) {
+            return name != null && !name.equalsIgnoreCase("water") && !name.equalsIgnoreCase("oil")
+                    && fluids.stream().anyMatch(key -> key.isFluid() && name.equalsIgnoreCase(key.getFluidName()));
+        }
+    }
+
+    /** 规划快照只需知道本机可接收哪些物料。没有该通道时保留直投，通用端口不限制品种。 */
+    public record Filters(Set<String> itemsIn, Set<String> fluidsIn, Set<String> itemsOut, Set<String> fluidsOut) {
+        static final Filters ANY = new Filters(Set.of(), Set.of(), Set.of(), Set.of());
+
+        public Filters {
+            itemsIn = Set.copyOf(itemsIn);
+            fluidsIn = Set.copyOf(fluidsIn);
+            itemsOut = Set.copyOf(itemsOut);
+            fluidsOut = Set.copyOf(fluidsOut);
+        }
+
+        private static Set<String> allowed(List<PortBinding> ports, boolean fluid) {
+            Set<String> result = new LinkedHashSet<>();
+            for (var port : ports) {
+                if (fluid ? port.itemsOnly : port.tank) continue;
+                if (port.isGeneric()) return Set.of();
+                result.addAll(port.filterKeys);
+            }
+            return result;
+        }
+
+        static Filters of(List<PortBinding> inputs, List<PortBinding> outputs) {
+            if (inputs.stream().allMatch(PortBinding::isGeneric) && outputs.stream().allMatch(PortBinding::isGeneric))
+                return ANY;
+            return new Filters(allowed(inputs, false), allowed(inputs, true), allowed(outputs, false), allowed(outputs, true));
+        }
+
+        static boolean accepts(Set<String> keys, ItemKey key) {
+            return keys.isEmpty() || keys.contains(key.canonicalKey()) || keys.contains(key.registryId + ":*");
+        }
+
+        public boolean restrictsInputs() { return !itemsIn.isEmpty() || !fluidsIn.isEmpty(); }
+        public boolean acceptsInput(ItemKey key) { return accepts(key.isFluid() ? fluidsIn : itemsIn, key); }
+        boolean acceptsOutput(ItemKey key) { return accepts(key.isFluid() ? fluidsOut : itemsOut, key); }
+    }
+
+    public record Setup(List<ItemKey> supplies, List<ItemKey> outputs, int circuit, Waste waste,
+                        List<BlockPos3> peers, Filters filters) {
+        public Setup(List<ItemKey> supplies, List<ItemKey> outputs, int circuit, Waste waste, List<BlockPos3> peers) {
+            this(supplies, outputs, circuit, waste, peers, Filters.ANY);
+        }
+        public Setup(List<ItemKey> supplies, List<ItemKey> outputs, int circuit, Waste waste) {
+            this(supplies, outputs, circuit, waste, List.of());
+        }
+        public Setup(List<ItemKey> supplies, List<ItemKey> outputs, int circuit) {
+            this(supplies, outputs, circuit, null);
+        }
+        public static final Setup AUTO = new Setup(List.of(), List.of(), -1);
+        public Setup {
+            Objects.requireNonNull(filters);
+            peers = List.copyOf(peers);
+            supplies = List.copyOf(supplies);
+            outputs = List.copyOf(outputs);
+            if (circuit < -1 || circuit > 24) throw new IllegalArgumentException("Invalid circuit");
+        }
+
+        public boolean allows(RecipeStep step) {
+            return (circuit < 0 || circuit == step.requiredCircuit) && filters.acceptsOutput(step.primaryOutput)
+                    && (outputs.isEmpty() || outputs.stream().anyMatch(step.primaryOutput::matches));
+        }
+
+        public ItemKey provides(com.gtnhrts.production.recipe.IngredientSpec input) {
+            if (input.isProgrammedCircuit) return null;
+            for (var supplied : supplies) {
+                if (supplied.isFluid() != input.nonConsumed && input.accepts(supplied)) return supplied;
+            }
+            return null;
+        }
+    }
+
+    public final Setup setup;
     public final String id;
     public final String name;
     public final Mode mode;
@@ -130,6 +227,13 @@ public final class ProductionLine {
                           List<LineRecipe> blackBoxRecipes,
                           List<ItemKey> passiveOutputs,
                           boolean enabled) {
+        this(id, name, mode, region, machinePos, inputPorts, outputPorts, blackBoxRecipes, passiveOutputs, enabled, Setup.AUTO);
+    }
+
+    public ProductionLine(String id, String name, Mode mode, PassiveBlacklistStore.Region region,
+                          BlockPos3 machinePos, List<PortBinding> inputPorts, List<PortBinding> outputPorts,
+                          List<LineRecipe> blackBoxRecipes, List<ItemKey> passiveOutputs, boolean enabled, Setup setup) {
+        Objects.requireNonNull(setup);
         this.id = Objects.requireNonNull(id, "id").trim();
         this.name = (name == null || name.trim().isEmpty()) ? this.id : name.trim();
         this.mode = Objects.requireNonNull(mode, "mode");
@@ -140,6 +244,9 @@ public final class ProductionLine {
         this.blackBoxRecipes = blackBoxRecipes == null ? Collections.emptyList() : Collections.unmodifiableList(new ArrayList<>(blackBoxRecipes));
         this.passiveOutputs = passiveOutputs == null ? Collections.emptyList() : Collections.unmodifiableList(new ArrayList<>(passiveOutputs));
         this.enabled = enabled;
+        var filters = mode == Mode.SINGLE_MACHINE_PROXY ? Filters.of(this.inputPorts, this.outputPorts) : Filters.ANY;
+        this.setup = setup.filters.equals(filters) ? setup
+                : new Setup(setup.supplies, setup.outputs, setup.circuit, setup.waste, setup.peers, filters);
     }
 
     /** 模式 1 工厂方法：单机显式 I/O 代理（继承机器原生配方 + VirtualMachineShadow 数字孪生）。 */
@@ -191,7 +298,20 @@ public final class ProductionLine {
     public boolean isInsideProtectedRegion(BlockPos3 pos) {
         if (pos == null) return false;
         if (region != null && region.contains(pos)) return true;
-        return machinePos != null && machinePos.equals(pos);
+        return ownsMachine(pos);
+    }
+
+    /** 只修正控制器仓室时继续走普通设备路径，不创建空的代理产线。 */
+    public boolean automaticMachine() {
+        return machinePos != null && region == null && inputPorts.isEmpty() && outputPorts.isEmpty() && setup.equals(Setup.AUTO);
+    }
+
+    public boolean ownsMachine(BlockPos3 pos) {
+        return machinePos != null && pos != null && (machinePos.equals(pos) || setup.peers().contains(pos));
+    }
+
+    public boolean isWastePort(BlockPos3 pos) {
+        return setup.waste != null && setup.waste.destination.equals(pos);
     }
 
     public boolean isInputPort(BlockPos3 pos) {
@@ -212,9 +332,8 @@ public final class ProductionLine {
 
     /** 仅允许两条单机代理共用实体出料箱。机器、保护区、进料口和其他产线仍独占两半。 */
     public boolean conflictsWithBinding(BlockPos3 pos, BlockPos3 partner, boolean proxyOutput) {
-        if (!enabled) return false;
         if (isInsideProtectedRegion(pos) || isInsideProtectedRegion(partner)
-                || isInputPort(pos) || isInputPort(partner)) return true;
+                || isInputPort(pos) || isInputPort(partner) || isWastePort(pos) || isWastePort(partner)) return true;
         return (isOutputPort(pos) || isOutputPort(partner)) && !(proxyOutput && mode == Mode.SINGLE_MACHINE_PROXY);
     }
 
@@ -223,11 +342,11 @@ public final class ProductionLine {
      * 对于 SINGLE_MACHINE_PROXY，其可选保护区域内的任何其他机器同样被锁定（而 {@code machinePos} 本身仅允许通过绑定的代理端口使用）。
      */
     public boolean blocksPublicMachineAt(BlockPos3 pos) {
-        if (!enabled || pos == null) return false;
+        if (pos == null) return false;
         // 单独标在选区外的端口也不能作为普通机器借用。
-        if (isInputPort(pos) || isOutputPort(pos)) return true;
+        if (isInputPort(pos) || isOutputPort(pos) || isWastePort(pos)) return true;
         if (mode == Mode.SINGLE_MACHINE_PROXY) {
-            if (pos.equals(machinePos)) return false; // 可通过代理路由正常使用！
+            if (ownsMachine(pos)) return !enabled; // 暂停仍保留专属机器，不能绕过端口直接投料。
             return region != null && region.contains(pos);
         }
         return isInsideProtectedRegion(pos);
@@ -243,10 +362,10 @@ public final class ProductionLine {
 
     /** null 只检查容器是否可见。实际取料还要核对该端口和产线声明的产物。 */
     public boolean blocksPublicStorageFetchAt(BlockPos3 pos, ItemKey key) {
-        if (!enabled || pos == null || WorldStation.AE2_WIRELESS_POS.equals(pos)) return false;
-        if (isInputPort(pos)) return true;
+        if (pos == null || WorldStation.AE2_WIRELESS_POS.equals(pos)) return false;
+        if (isInputPort(pos) || isWastePort(pos)) return true;
         if (isOutputPort(pos)) {
-            if (mode != Mode.PASSIVE) return true;
+            if (!enabled || mode != Mode.PASSIVE) return true;
             if (key == null) return false;
             if (!passiveOutputs.isEmpty() && !producesPassiveItem(key)) return true;
             for (PortBinding port : outputPorts) {
@@ -261,23 +380,37 @@ public final class ProductionLine {
      * 铁律 #3：公共背包溢出清仓绝不允许将杂物倾倒进任何受保护区域、INPUT_PORT 或 OUTPUT_PORT！
      */
     public boolean blocksPublicDepositAt(BlockPos3 pos) {
-        if (!enabled || pos == null || WorldStation.AE2_WIRELESS_POS.equals(pos)) return false;
-        return isInsideProtectedRegion(pos) || isInputPort(pos) || isOutputPort(pos);
+        if (pos == null || WorldStation.AE2_WIRELESS_POS.equals(pos)) return false;
+        return isInsideProtectedRegion(pos) || isInputPort(pos) || isOutputPort(pos) || isWastePort(pos);
     }
 
-    /** 为 {@code item} 选择最佳 INPUT_PORT：优先匹配显式过滤端口，其次回退到通用端口。 */
-    public PortBinding findBestInputPortFor(ItemKey item) {
-        if (item == null) return inputPorts.isEmpty() ? null : inputPorts.get(0);
-        PortBinding genericFallback = null;
-        for (PortBinding p : inputPorts) {
-            if (!p.isGeneric() && p.accepts(item)) {
-                return p;
-            }
-            if (p.isGeneric() && genericFallback == null) {
-                genericFallback = p;
-            }
+    public boolean routesInput(ItemKey key) {
+        return mode != Mode.SINGLE_MACHINE_PROXY || inputPorts.stream().anyMatch(port -> port.carries(key));
+    }
+
+    public boolean routesOutput(ItemKey key) {
+        return mode != Mode.SINGLE_MACHINE_PROXY || outputPorts.stream().anyMatch(port -> port.carries(key));
+    }
+
+    /** 指定物料的端口优先。相同优先级有多个接收点时允许换口，避免永远等第一只满箱。 */
+    public List<PortBinding> inputsFor(ItemKey item) {
+        if (item == null) return inputPorts;
+        List<PortBinding> best = new ArrayList<>();
+        int rank = Integer.MAX_VALUE;
+        for (var port : inputPorts) {
+            if (!port.accepts(item) || port.isAe2()) continue;
+            int priority = (port.tank ? 0 : 2) + (port.isGeneric() ? 1 : 0);
+            if (priority > rank) continue;
+            if (priority < rank) best.clear();
+            rank = priority;
+            best.add(port);
         }
-        return genericFallback;
+        return best;
+    }
+
+    public PortBinding findBestInputPortFor(ItemKey item) {
+        var options = inputsFor(item);
+        return options.isEmpty() ? null : options.get(0);
     }
 
     /** 返回所有可存放 {@code item} 的合格 OUTPUT_PORT（显式过滤端口排在前面，通用端口排在后面）。 */
@@ -285,6 +418,11 @@ public final class ProductionLine {
         List<PortBinding> dedicated = new ArrayList<>();
         List<PortBinding> generic = new ArrayList<>();
         for (PortBinding p : outputPorts) {
+            if (item != null && !p.accepts(item)) continue;
+            if (item != null && item.isFluid() && p.tank) {
+                dedicated.add(p);
+                continue;
+            }
             if (!p.isGeneric()) {
                 if (item == null || p.accepts(item)) dedicated.add(p);
             } else {
@@ -305,6 +443,6 @@ public final class ProductionLine {
 
     public ProductionLine withEnabled(boolean newEnabled) {
         return new ProductionLine(id, name, mode, region, machinePos,
-                inputPorts, outputPorts, blackBoxRecipes, passiveOutputs, newEnabled);
+                inputPorts, outputPorts, blackBoxRecipes, passiveOutputs, newEnabled, setup);
     }
 }

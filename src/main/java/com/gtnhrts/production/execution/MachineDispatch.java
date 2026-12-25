@@ -375,7 +375,7 @@ final class MachineDispatch {
 
     MultiblockBatch planGroup(ProductionPlan.PlannedStage stage, WorldStation assigned, BlockPos3 feet) {
         if (assigned == null || assigned.type != StationType.GT_MULTIBLOCK || stage.recipe.primaryOutput.isFluid()
-                || stage.recipe.isTreeFarm() || stage.batches < 1
+                || stage.recipe.isTreeFarm() || !stage.recipe.supplied().isEmpty() || stage.batches < 1
                 || ProductionLineStore.get().findSingleMachineProxy(assigned.pos) != null) return null;
         boolean canSplit = MultiblockBatch.canSplitInputs(stage);
         World world = Minecraft.getMinecraft().theWorld;

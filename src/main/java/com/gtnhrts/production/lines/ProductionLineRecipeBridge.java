@@ -51,13 +51,19 @@ public final class ProductionLineRecipeBridge {
                                                  Map<ItemKey, Integer> totalConsumedInputs,
                                                  Map<ItemKey, Integer> remainingItems,
                                                  Map<ItemKey, Integer> remainingFluids) {
+            return computeFullyFedBatches(totalBatches, totalConsumedInputs, remainingItems, remainingFluids, key -> true);
+        }
+
+        public static int computeFullyFedBatches(int totalBatches, Map<ItemKey, Integer> totalConsumedInputs,
+                                                 Map<ItemKey, Integer> remainingItems, Map<ItemKey, Integer> remainingFluids,
+                                                 java.util.function.Predicate<ItemKey> include) {
             if (totalBatches <= 0) return 0;
             if (totalConsumedInputs == null || totalConsumedInputs.isEmpty()) return totalBatches;
             int minComplete = totalBatches;
             for (Map.Entry<ItemKey, Integer> e : totalConsumedInputs.entrySet()) {
                 ItemKey key = e.getKey();
                 int totalReq = e.getValue() != null ? e.getValue() : 0;
-                if (key == null || totalReq <= 0) continue;
+                if (key == null || totalReq <= 0 || !include.test(key)) continue;
                 int rem = lookupRemaining(key.isFluid() ? remainingFluids : remainingItems, key);
                 int fed = Math.max(0, totalReq - Math.max(0, rem));
                 // 拆分的替代材料或概率耗材总量可能不能整除批次，不能向下取整每批用量。

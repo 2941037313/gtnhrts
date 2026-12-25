@@ -144,17 +144,9 @@ final class StageSupplies {
             pending.put(req.getKey(), FluidContainers.waterCarryRequirement(run.stage, req.getKey(), req.getValue(), run));
         }
         Map<ItemKey, Integer> deficits = deficits(inventory, pending,
-                run.usesMachineIo() ? Collections.emptyList() : run.catalystsToLoad, run.stage.recipe.isTreeFarm() ? 1 : 0);
-        boolean needsResidualReclaimCell = false;
-        for (Map.Entry<ItemKey, Integer> e : run.stage.consumedInputs.entrySet()) {
-            if (e.getKey().isFluid() && e.getValue() > 0 && (e.getValue() % 1000 != 0)) {
-                String fn = e.getKey().getFluidName();
-                if (!"water".equalsIgnoreCase(fn) && !"oil".equalsIgnoreCase(fn) && !"oil_heavy".equalsIgnoreCase(fn)) {
-                    needsResidualReclaimCell = true;
-                    break;
-                }
-            }
-        }
+                run.usesMachineIo() && !run.needsDirectInputs() ? Collections.emptyList() : run.catalystsToLoad, run.stage.recipe.isTreeFarm() ? 1 : 0);
+        // 余液按已经确认的实际多投量准备，恰好投了 18 L 的容器不需要再去找两只空单元。
+        boolean needsResidualReclaimCell = run.hasFluidReturns();
         boolean stalledMultiblockWithOutputHatches = !run.usesMachineIo() && run.isMultiblock()
                 && run.emptyCollectVisits >= 1
                 && run.assignedStation != null
@@ -176,7 +168,8 @@ final class StageSupplies {
             }
         }
         if (run.stage.recipe.producesFluid() || needsResidualReclaimCell || stalledMultiblockWithOutputHatches) {
-            int wantCells = FluidContainers.drainCellTarget(run.stage, run.collectedOutput, true);
+            int wantCells = run.stage.recipe.producesFluid()
+                    ? FluidContainers.drainCellTarget(run.stage, run.collectedOutput, true) : 1;
             boolean allowStandardCells = !needsResidualReclaimCell
                     && run.stage.recipe.producesFluid()
                     && (FluidContainers.isStageOutputFluidThousandMultiple(run.stage.recipe)
@@ -202,7 +195,7 @@ final class StageSupplies {
     void addStationSupplies(Minecraft mc, ProductionPlan.PlannedStage stage, Map<ItemKey, Integer> deficits) {
         // 只绑出料口时仍然直投机器，要带上它需要的燃料和维护工具。
         var proxy = stage.station == null ? null : ProductionLineStore.get().findSingleMachineProxy(stage.station.pos);
-        if (proxy != null && !proxy.inputPorts.isEmpty()) return;
+        if (proxy != null && stage.consumedInputs.keySet().stream().allMatch(proxy::routesInput)) return;
         // 派发需要维护检修的 GT 多方块机器时，严格优先提取可重复使用的
         // GT 维护工具箱 / IC2 工具箱；仅当仓储中没有工具箱时才回退提取胶带（Duct Tape）。
         if (stage.station != null && stage.station.type == StationType.GT_MULTIBLOCK && mc.theWorld != null) {

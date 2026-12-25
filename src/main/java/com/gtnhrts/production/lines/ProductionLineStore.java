@@ -5,16 +5,16 @@ import com.gtnhrts.production.recipe.InGameRecipeSource;
 import com.gtnhrts.production.recipe.ItemKey;
 import com.gtnhrts.production.recipe.RecipeStep;
 import com.gtnhrts.world.BlockPos3;
+import com.gtnhrts.world.MultiblockBinding;
 import com.gtnhrts.world.PassiveBlacklistStore;
+import com.gtnhrts.world.StorageAccessConfig;
 import com.gtnhrts.world.StorageCacheStore;
 import com.gtnhrts.world.WorldStation;
 import net.minecraft.client.Minecraft;
 
 import java.io.File;
 import java.io.FileInputStream;
-import java.io.FileOutputStream;
 import java.io.InputStreamReader;
-import java.io.OutputStreamWriter;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -35,6 +35,55 @@ public final class ProductionLineStore {
     private static final ProductionLineStore INSTANCE = new ProductionLineStore();
 
     private final Map<String, ProductionLine> linesById = new LinkedHashMap<>();
+    private record Pending(ProductionLine before, ProductionLine after, Map<BlockPos3, MultiblockBinding.Change> corrections) {}
+    private final Map<String, Pending> pending = new LinkedHashMap<>();
+
+    /** 只存当前世界本次会话的编辑。运行中的订单继续使用原端口和原库存基线。 */
+    public synchronized void defer(ProductionLine line) {
+        defer(line, Map.of());
+    }
+
+    public synchronized void defer(ProductionLine line, Map<BlockPos3, MultiblockBinding.Change> corrections) {
+        pending.put(line.id, new Pending(linesById.get(line.id), line, Map.copyOf(corrections)));
+    }
+    public synchronized int pendingCount() { return pending.size(); }
+    public synchronized boolean pending(String id) { return pending.containsKey(id); }
+
+    public synchronized List<ProductionLine> forEditing() {
+        var all = new LinkedHashMap<>(linesById);
+        pending.forEach((id, change) -> all.put(id, change.after));
+        return List.copyOf(all.values());
+    }
+
+    /** 旧配置已被其它入口替换时，不得把待生效的更改盖回去。 */
+    public int applyDeferred() {
+        // 在客户端主线程执行。先复制快照，再查工作区权限，避免与规划线程的配置读取反向加锁。
+        List<Pending> edits;
+        synchronized (this) {
+            edits = List.copyOf(pending.values());
+            pending.clear();
+        }
+        int updated = 0;
+        int written = 0;
+        for (var change : edits) {
+            var line = change.after;
+            if (getLine(line.id) != change.before) continue;
+            if (!change.corrections.isEmpty() && !StorageAccessConfig.get().applyCheckedBindings(change.corrections)) continue;
+            updated++;
+            if (!change.corrections.isEmpty() && line.automaticMachine()) continue;
+            synchronized (this) {
+                linesById.put(line.id, line);
+                VirtualMachineShadowManager.get().invalidateForLineUpdate(line);
+                written++;
+            }
+        }
+        if (written > 0) synchronized (this) {
+            saveCurrent();
+            onLinesMutated();
+        }
+        return updated;
+    }
+
     /** 按配方学习到的实测周期时长（单位：tick，键格式为 lineId + ":" + recipeId）。 */
     private final Map<String, Double> learnedCycleTicks = new LinkedHashMap<>();
     private final java.util.concurrent.atomic.AtomicLong revision = new java.util.concurrent.atomic.AtomicLong(1L);
@@ -61,6 +110,7 @@ public final class ProductionLineStore {
 
     public synchronized void clearAllInMemory() {
         boolean hadAny = !linesById.isEmpty();
+        pending.clear();
         linesById.clear();
         learnedCycleTicks.clear();
         loadedWorldKey = "";
@@ -78,6 +128,7 @@ public final class ProductionLineStore {
         if (worldKey.equals(loadedWorldKey) && dim == loadedDim) return;
         loadedWorldKey = worldKey;
         loadedDim = dim;
+        pending.clear();
         linesById.clear();
         learnedCycleTicks.clear();
         VirtualMachineShadowManager.get().clearAll();
@@ -101,6 +152,7 @@ public final class ProductionLineStore {
 
     public synchronized void putLine(ProductionLine line) {
         if (line == null || line.id.isEmpty()) return;
+        pending.remove(line.id);
         linesById.put(line.id, line);
         VirtualMachineShadowManager.get().invalidateForLineUpdate(line);
         saveCurrent();
@@ -109,6 +161,7 @@ public final class ProductionLineStore {
 
     public synchronized boolean removeLine(String id) {
         if (id == null) return false;
+        pending.remove(id);
         boolean removed = linesById.remove(id) != null;
         if (removed) {
             VirtualMachineShadowManager.get().removeByLineId(id);
@@ -142,16 +195,22 @@ public final class ProductionLineStore {
         String p = (prefix == null || prefix.trim().isEmpty()) ? "line" : prefix.trim();
         for (int i = 1; i < 10000; i++) {
             String cand = p + "_" + i;
-            if (!linesById.containsKey(cand)) return cand;
+            if (!linesById.containsKey(cand) && !pending.containsKey(cand)) return cand;
         }
         return p + "_" + System.currentTimeMillis();
     }
 
     /** 查找绑定到 {@code machinePos} 且已启用的 {@link ProductionLine.Mode#SINGLE_MACHINE_PROXY}；若不存在则返回 null。 */
     public synchronized ProductionLine findSingleMachineProxy(BlockPos3 machinePos) {
+        ProductionLine line = machineLine(machinePos);
+        return line != null && (!line.inputPorts.isEmpty() || !line.outputPorts.isEmpty()) ? line : null;
+    }
+
+    /** 仅声明管道和常驻物品的机器仍走直接交互流程。 */
+    public synchronized ProductionLine machineLine(BlockPos3 machinePos) {
         if (machinePos == null) return null;
         for (ProductionLine l : linesById.values()) {
-            if (l.enabled && l.mode == ProductionLine.Mode.SINGLE_MACHINE_PROXY && machinePos.equals(l.machinePos)) {
+            if (l.enabled && l.mode == ProductionLine.Mode.SINGLE_MACHINE_PROXY && l.ownsMachine(machinePos)) {
                 return l;
             }
         }
@@ -172,8 +231,16 @@ public final class ProductionLineStore {
 
     /** 若 {@code pos} 是被锁定在任意 BLACK_BOX / PASSIVE / PROXY 保护区域内的机器，则返回 true。 */
     public synchronized boolean isBlockedFromPublicMachine(BlockPos3 pos) {
+        return blocksMachinePart(pos, null);
+    }
+
+    /** 产线主控可用自己区域内已验证的 GT 仓室，不把同区其他机器或专用物品端口开放出去。 */
+    public synchronized boolean blocksMachinePart(BlockPos3 pos, BlockPos3 controller) {
         if (pos == null) return false;
         for (ProductionLine l : linesById.values()) {
+            if (controller != null && l.enabled && l.mode == ProductionLine.Mode.SINGLE_MACHINE_PROXY
+                    && l.ownsMachine(controller) && !l.isInputPort(pos) && !l.isOutputPort(pos) && !l.isWastePort(pos))
+                continue;
             if (l.blocksPublicMachineAt(pos)) return true;
         }
         return false;
@@ -198,7 +265,7 @@ public final class ProductionLineStore {
     public synchronized boolean isBlockedFromPublicStorageFetch(BlockPos3 pos, BlockPos3 partner, ItemKey item) {
         if (pos == null) return false;
         for (ProductionLine l : linesById.values()) {
-            if (partner != null && l.enabled && (l.isOutputPort(pos) || l.isOutputPort(partner))) {
+            if (partner != null && (l.isOutputPort(pos) || l.isOutputPort(partner))) {
                 if (l.isInputPort(pos) || l.isInputPort(partner)
                         || (l.isOutputPort(pos) && l.blocksPublicStorageFetchAt(pos, item))
                         || (l.isOutputPort(partner) && l.blocksPublicStorageFetchAt(partner, item))) return true;
@@ -213,12 +280,11 @@ public final class ProductionLineStore {
         if (line == null || !line.enabled || linesById.get(line.id) != line
                 || (!line.isInputPort(pos) && !line.isOutputPort(pos))) return false;
         if (WorldStation.AE2_WIRELESS_POS.equals(pos)) return true;
-        if (line.mode == ProductionLine.Mode.SINGLE_MACHINE_PROXY
-                && ((line.isInputPort(pos) && (line.isOutputPort(pos) || line.isOutputPort(partner)))
-                || (line.isOutputPort(pos) && line.isInputPort(partner)))) return false;
-        boolean proxyOutput = line.mode == ProductionLine.Mode.SINGLE_MACHINE_PROXY && line.isOutputPort(pos);
-        // 保存后拼成大箱时，同一条线也不能把两半各记一次基线。
-        if (proxyOutput && line.isOutputPort(partner)) return false;
+        // 保存后拼成大箱时，同一条线也不能把两半当两个端口或既投又取。
+        if (line.isInputPort(pos) && line.isOutputPort(pos)
+                || partner != null && (line.isInputPort(partner) || line.isOutputPort(partner))) return false;
+        boolean proxyOutput = line.mode == ProductionLine.Mode.SINGLE_MACHINE_PROXY && line.outputPorts.stream()
+                .anyMatch(port -> port.pos.equals(pos) && !port.tank);
         for (ProductionLine other : linesById.values()) {
             if (other != line && other.conflictsWithBinding(pos, partner, proxyOutput)) return false;
         }
@@ -234,11 +300,11 @@ public final class ProductionLineStore {
         return false;
     }
 
-    /** 若 {@code pos} 位于任意已启用产线的保护区域内部，则返回 true（用于农作物收割与自动寻路安全避让）。 */
+    /** 若 {@code pos} 位于任意已保存产线的保护区域内部，则返回 true（用于农作物收割与自动寻路安全避让）。 */
     public synchronized boolean isInsideAnyProtectedRegion(BlockPos3 pos) {
         if (pos == null) return false;
         for (ProductionLine l : linesById.values()) {
-            if (l.enabled && l.isInsideProtectedRegion(pos)) return true;
+            if (l.isInsideProtectedRegion(pos)) return true;
         }
         return false;
     }
@@ -295,6 +361,15 @@ public final class ProductionLineStore {
             p.setProperty(pre + "name", l.name);
             p.setProperty(pre + "mode", l.mode.name());
             p.setProperty(pre + "enabled", Boolean.toString(l.enabled));
+            p.setProperty(pre + "peers", String.join(";", l.setup.peers().stream().map(ProductionLineStore::encodePos).toList()));
+            p.setProperty(pre + "supplies", encodeItemKeys(l.setup.supplies()));
+            p.setProperty(pre + "outputs", encodeItemKeys(l.setup.outputs()));
+            p.setProperty(pre + "circuit", Integer.toString(l.setup.circuit()));
+            if (l.setup.waste() != null) {
+                p.setProperty(pre + "waste", encodePos(l.setup.waste().destination()));
+                p.setProperty(pre + "trash", Boolean.toString(l.setup.waste().trash()));
+                p.setProperty(pre + "wasteFluids", encodeItemKeys(l.setup.waste().fluids()));
+            }
             if (l.machinePos != null) {
                 p.setProperty(pre + "machinePos", encodePos(l.machinePos));
             }
@@ -330,23 +405,8 @@ public final class ProductionLineStore {
             p.setProperty("cycleCount", Integer.toString(idx));
         }
 
-        File tmp = new File(file.getParentFile(), file.getName() + ".tmp");
         try {
-            if (file.getParentFile() != null && !file.getParentFile().exists()) {
-                file.getParentFile().mkdirs();
-            }
-            try (OutputStreamWriter w = new OutputStreamWriter(new FileOutputStream(tmp), StandardCharsets.UTF_8)) {
-                p.store(w, "GTNH-RTS Production Lines (Pure Client)");
-            }
-            if (file.exists() && !file.delete()) {
-                GtnhRtsMod.LOG.debug("[ProductionLines] Could not delete old file before atomic replace: {}", file);
-            }
-            if (!tmp.renameTo(file)) {
-                try (OutputStreamWriter w = new OutputStreamWriter(new FileOutputStream(file), StandardCharsets.UTF_8)) {
-                    p.store(w, "GTNH-RTS Production Lines (Pure Client)");
-                }
-                tmp.delete();
-            }
+            com.gtnhrts.world.WorkspaceFiles.store(file, p, "GTNH-RTS Production Lines");
         } catch (Throwable t) {
             GtnhRtsMod.LOG.warn("[ProductionLines] Save failed: {}", t.toString());
         }
@@ -405,8 +465,16 @@ public final class ProductionLineStore {
                     }
                 }
                 List<ItemKey> passiveOuts = decodeItemKeys(p.getProperty(pre + "passiveOutputs", ""));
+                var peers = java.util.Arrays.stream(p.getProperty(pre + "peers", "").split(";"))
+                        .map(ProductionLineStore::decodePos).filter(java.util.Objects::nonNull).distinct().toList();
+                var waste = decodePos(p.getProperty(pre + "waste"));
+                var sink = waste == null ? null : new ProductionLine.Waste(waste,
+                        Boolean.parseBoolean(p.getProperty(pre + "trash")), decodeItemKeys(p.getProperty(pre + "wasteFluids")));
                 outLines.put(id, new ProductionLine(id, name, mode, region, machinePos,
-                        inPorts, outPorts, recipes, passiveOuts, enabled));
+                        inPorts, outPorts, recipes, passiveOuts, enabled,
+                        new ProductionLine.Setup(decodeItemKeys(p.getProperty(pre + "supplies", "")),
+                                decodeItemKeys(p.getProperty(pre + "outputs", "")),
+                                Integer.parseInt(p.getProperty(pre + "circuit", "-1")), sink, peers)));
             }
             if (outCycles != null) {
                 int cc = Integer.parseInt(p.getProperty("cycleCount", "0").trim());
@@ -428,6 +496,8 @@ public final class ProductionLineStore {
     private static void writePort(Properties p, String pre, ProductionLine.PortBinding port) {
         p.setProperty(pre + "pos", encodePos(port.pos));
         p.setProperty(pre + "label", port.label);
+        if (port.tank) p.setProperty(pre + "tank", "true");
+        if (port.itemsOnly) p.setProperty(pre + "itemsOnly", "true");
         if (!port.filterKeys.isEmpty()) {
             StringBuilder sb = new StringBuilder();
             for (String fk : port.filterKeys) {
@@ -450,7 +520,8 @@ public final class ProductionLineStore {
                 if (!t.isEmpty()) filters.add(t);
             }
         }
-        return new ProductionLine.PortBinding(pos, role, filters, label);
+        return new ProductionLine.PortBinding(pos, role, filters, label, Boolean.parseBoolean(p.getProperty(pre + "tank")),
+                Boolean.parseBoolean(p.getProperty(pre + "itemsOnly")));
     }
 
     private static String encodePos(BlockPos3 pos) {

@@ -1,7 +1,6 @@
 package com.gtnhrts.world;
 
 import com.gtnhrts.GtnhRtsMod;
-import com.gtnhrts.RtsConfig;
 import com.gtnhrts.client.RtsI18n;
 import com.gtnhrts.client.lifecycle.ClientWarmupManager;
 import com.gtnhrts.compat.BackpackStorageBridge;
@@ -317,14 +316,6 @@ public final class StationRegistry {
         bumpStorageRevision();
     }
 
-    /** 移除临时分装储罐可能留下的扫描缓存，只在原坐标已确认恢复为空气时清理。 */
-    public void forgetTemporaryTank(World world, BlockPos3 pos) {
-        if (world == null || pos == null || !world.blockExists(pos.x, pos.y, pos.z)
-                || !world.isAirBlock(pos.x, pos.y, pos.z)) return;
-        forgetRemovedStation(pos);
-        bumpStorageRevision();
-    }
-
     /** 取放回执存疑或真实容器已更换。保留站点供下次巡查，整箱的主记录和占位同时失效。 */
     public void invalidateStorageSnapshot(BlockPos3 pos) {
         if (pos == null) return;
@@ -573,7 +564,11 @@ public final class StationRegistry {
     private static int addPermittedViews(StorageAccessConfig access, WorldStation station,
                                          BlockPos3 feet, List<WorldStation> result) {
         if (!access.isPublicStationPermitted(station, feet)) return 0;
-        if (result != null) result.add(station);
+        if (result != null) {
+            var line = station.type == StationType.GT_SINGLEBLOCK || station.type == StationType.GT_MULTIBLOCK
+                    || station.type == StationType.VANILLA_FURNACE ? ProductionLineStore.get().machineLine(station.pos) : null;
+            result.add(line == null ? station : station.withSetup(line.setup));
+        }
         WorldStation grid = station.craftingView();
         if (grid == null || !access.isPublicStationPermitted(grid, feet)) return 1;
         if (result != null) result.add(grid);
@@ -585,7 +580,7 @@ public final class StationRegistry {
         if (world.provider == null || world.provider.dimensionId != lastDimension) return;
         lastMachineCheckNanos = System.nanoTime();
         StorageAccessConfig access = StorageAccessConfig.get();
-        int radiusSq = RtsConfig.stationScanRadius * RtsConfig.stationScanRadius;
+        int radiusSq = StorageAccessConfig.get().stationRadius() * StorageAccessConfig.get().stationRadius();
         List<TileEntity> controllers = new ArrayList<>();
         for (Object entry : world.loadedTileEntityList) {
             if (!(entry instanceof TileEntity te) || te.isInvalid() || te.getWorldObj() != world) continue;
@@ -614,7 +609,7 @@ public final class StationRegistry {
     /** 未通过整机识别的高炉只作诊断，不能写入可用站点。 */
     public BlockPos3 pendingBlastController(World world, BlockPos3 feet) {
         if (world == null || feet == null || world.provider == null || world.provider.dimensionId != lastDimension) return null;
-        int radiusSq = RtsConfig.stationScanRadius * RtsConfig.stationScanRadius;
+        int radiusSq = StorageAccessConfig.get().stationRadius() * StorageAccessConfig.get().stationRadius();
         StorageAccessConfig access = StorageAccessConfig.get();
         BlockPos3 nearest = null;
         for (Object entry : world.loadedTileEntityList) {
@@ -643,7 +638,7 @@ public final class StationRegistry {
     public void refreshController(World world, BlockPos3 pos, BlockPos3 feet) {
         if (world == null || feet == null || !world.blockExists(pos.x, pos.y, pos.z)) return;
         TileEntity tile = world.getTileEntity(pos.x, pos.y, pos.z);
-        int range = RtsConfig.stationScanRadius;
+        int range = StorageAccessConfig.get().stationRadius();
         if (GtMachineInspector.isProcessController(tile) && StorageAccessConfig.get().scanMachineAt(pos, pos.distSq(feet), range * range))
             refreshMachine(world, tile, pos, feet, true);
     }
@@ -684,6 +679,21 @@ public final class StationRegistry {
         return WorldStation.effectiveStorageDistSq(pos, origin);
     }
 
+    /** 只在客户端确认同一网络对象时折叠终端。未知网络不按内容或显示名合并。 */
+    public Map<BlockPos3, BlockPos3> networkEntrances() {
+        var representatives = new java.util.IdentityHashMap<Object, BlockPos3>();
+        Map<BlockPos3, BlockPos3> groups = new LinkedHashMap<>();
+        observedAe2Grids.forEach((pos, grid) -> {
+            if (grid != null) groups.put(pos, representatives.computeIfAbsent(grid, ignored -> pos));
+        });
+        return groups;
+    }
+
+    /** 管理列表可查看受限位置，生产权限仍通过 getStationAt 核对。 */
+    public WorldStation discoveredAt(BlockPos3 pos) {
+        return allDiscoveredStations.getOrDefault(pos, stations.get(pos));
+    }
+
     public WorldStation getStationAt(BlockPos3 pos) {
         WorldStation station = stations.get(pos);
         if (station == null) station = allDiscoveredStations.get(pos);
@@ -710,7 +720,8 @@ public final class StationRegistry {
         if (station == null || station.type == StationType.STORAGE || station.type == StationType.PRODUCTION_LINE
                 || ProductionLineStore.get().findSingleMachineProxy(pos) != null
                 || !StorageAccessConfig.get().isPublicStationPermitted(station, null)) return null;
-        return station;
+        var line = ProductionLineStore.get().machineLine(pos);
+        return line == null ? station : station.withSetup(line.setup);
     }
 
     public int getEffectiveStationCount() {
@@ -838,7 +849,7 @@ public final class StationRegistry {
         int dim = world.provider != null ? world.provider.dimensionId : 0;
         String worldKey = StorageCacheStore.resolveCurrentWorldKey(mc);
         BlockPos3 feet = InputOverrideHandler.getPlayerFeet(player);
-        int radius = RtsConfig.stationScanRadius;
+        int radius = StorageAccessConfig.get().stationRadius();
         int radiusSq = radius * radius;
         ensureAccessLoaded(worldKey, dim);
         int storageRadius = StorageAccessConfig.get().getStorageScanRadius();
@@ -1063,7 +1074,7 @@ public final class StationRegistry {
                     dim = world.provider != null ? world.provider.dimensionId : 0;
                     worldKey = StorageCacheStore.resolveCurrentWorldKey(mc);
                     feet = InputOverrideHandler.getPlayerFeet(player);
-                    radius = RtsConfig.stationScanRadius;
+                    radius = StorageAccessConfig.get().stationRadius();
                     radiusSq = radius * radius;
                     ensureAccessLoaded(worldKey, dim);
                     int storageRadius = StorageAccessConfig.get().getStorageScanRadius();
@@ -2040,7 +2051,7 @@ public final class StationRegistry {
         if (feet == null) return false;
 
         StorageAccessConfig sac = StorageAccessConfig.get();
-        int storageRadius = Math.max(RtsConfig.stationScanRadius, sac.getStorageScanRadius());
+        int storageRadius = Math.max(StorageAccessConfig.get().stationRadius(), sac.getStorageScanRadius());
         int scanRadiusSq = storageRadius * storageRadius;
         int chunkRad = (storageRadius >> 4) + 1;
         int pcx = feet.x >> 4;

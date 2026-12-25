@@ -163,22 +163,14 @@ final class MachineTransfer {
         final FluidStack fluid;
         final String name;
         final int tankIndex, tankCapacity, tankBefore, sourceMb, maxPerCell, limit;
-        final boolean fillable, drainable, batch, strict, sharedBulk;
+        final boolean fillable, drainable, batch, strict, returnExcess;
         final Containers before;
         int sent, witnessed, wait, cooldown;
         boolean returningCursor;
         boolean standingSupply;
-        MeteredPortion measured;
-
-        boolean acceptsDose(FluidSlotSyncHandler tank, ItemStack cursor) {
-            if (measured == null) return true;
-            return input != null && limit == 1 && measured.matches(cursor) && sourceMb == measured.amount
-                    && tank != null && tank.getFluidTank() != null
-                    && tank.getFluidTank().getCapacity() - tank.getFluidTank().getFluidAmount() >= measured.amount;
-        }
 
         Fluid(Minecraft mc, Container open, FluidSlotSyncHandler tank, ItemStack stack, FluidStack fluid,
-              ItemKey input, ItemStack filled, int unitMb, int limit, boolean batch, boolean strict, boolean sharedBulk) {
+              ItemKey input, ItemStack filled, int unitMb, int limit, boolean batch, boolean strict, boolean returnExcess) {
             this.input = input;
             this.fluid = fluid.copy();
             name = fluid.getFluid().getName();
@@ -187,7 +179,7 @@ final class MachineTransfer {
             this.limit = Math.min(limit, stack.stackSize);
             this.batch = batch;
             this.strict = strict;
-            this.sharedBulk = sharedBulk;
+            this.returnExcess = returnExcess;
             tankIndex = FluidGuiHelper.findFluidHandlers(open).indexOf(tank);
             tankCapacity = capacity(tank);
             fillable = tank.canFillSlot();
@@ -287,8 +279,6 @@ final class MachineTransfer {
             Containers now = read(mc);
             int mb = before.transferred(now, input != null, sourceMb, sent, maxPerCell, batch);
             if (mb <= 0) return 0;
-            if (measured != null && !measured.confirmed(mc.thePlayer.inventory.mainInventory,
-                    mc.thePlayer.inventory.getItemStack(), mb)) return 0;
             int changed = before.original - now.original;
             if (observeCursor) {
                 ItemStack cursor = mc.thePlayer.inventory.getItemStack();

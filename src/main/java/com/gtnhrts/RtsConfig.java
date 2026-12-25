@@ -23,27 +23,10 @@ public final class RtsConfig {
     /** 允许自动化任务转动玩家镜头。关闭时仍可按目标方向行走和交互。 */
     public static boolean automationCamera = false;
     public static boolean showAccessOverlay = true;
-    public static boolean avoidBusyMachines = true;
-    public static boolean recycleFluidCells = true;
-    public static boolean preferFluidRemainders = true;
-    public static boolean refillPartialCells = true;
-    public static boolean returnFluidToTanks = true;
+    public static final boolean avoidBusyMachines = true;
+    // 旧配置只用于收紧权限。没有显式授权时，既不占用空罐，也不销毁物资。
     public static boolean recoverStoredCells = true;
-    public static boolean returnFluidAfterOrder = true;
-    public static boolean useEmptyFluidTanks = false;
-    public static boolean disposeFluidByproducts = false;
-    public static boolean craftFluidCells = true;
-    public static boolean useBulkFluidCarriers = true;
-    public static int fluidCellReserve = 16;
-    public static String[] disposableFluidNames = new String[0];
-
-    public static boolean canVoidByproduct(String name) {
-        if (!recycleFluidCells || !disposeFluidByproducts || name == null) return false;
-        for (String allowed : disposableFluidNames) {
-            if (name.equalsIgnoreCase(allowed.trim())) return true;
-        }
-        return false;
-    }
+    public static boolean useEmptyFluidTanks;
     public static boolean allowPathBreakBlocks = false;
     public static boolean allowPathPlaceBlocks = false;
     public static boolean allowSprint = true;
@@ -96,6 +79,17 @@ public final class RtsConfig {
     private static final String NAVIGATION = "navigation";
 
     private RtsConfig() {}
+
+    static void readLegacyFluidPermissions(Configuration cfg) {
+        boolean recycle = !cfg.hasKey("fluids", "recycleFluidCells")
+                || cfg.get("fluids", "recycleFluidCells", true).getBoolean();
+        recoverStoredCells = recycle && (!cfg.hasKey("fluids", "recoverStoredCells")
+                || cfg.get("fluids", "recoverStoredCells", true).getBoolean())
+                && (!cfg.hasKey("fluids", "returnFluidToTanks") || cfg.get("fluids", "returnFluidToTanks", true).getBoolean());
+        useEmptyFluidTanks = recoverStoredCells && cfg.hasKey("fluids", "useEmptyFluidTanks")
+                && cfg.get("fluids", "useEmptyFluidTanks", false).getBoolean();
+        // 全局垃圾桶及流体名列表无法说明哪台机器允许销毁。仅保留文件内容，执行改为逐设备授权。
+    }
 
     /** 先迁移再读取默认值。新旧配置同时存在时，以玩家已经修改过的新配置为准。 */
     static void migrateNavigation(Configuration cfg) {
@@ -152,20 +146,7 @@ public final class RtsConfig {
             pathFailureTimeoutMs = cfg.getInt("pathFailureTimeoutMs", NAVIGATION, 4000, 500, 20000,
                     "Failure A* search timeout in milliseconds.");
             showAccessOverlay = cfg.getBoolean("showAccessOverlay", "ui", true, "Show saved access and protection outlines.");
-            avoidBusyMachines = cfg.getBoolean("avoidBusyMachines", "automation", true, "Leave occupied machines alone.");
-            recycleFluidCells = cfg.getBoolean("recycleFluidCells", "fluids", true, "Recycle universal cells.");
-            preferFluidRemainders = cfg.getBoolean("preferFluidRemainders", "fluids", true, "Use partial cells first.");
-            refillPartialCells = cfg.getBoolean("refillPartialCells", "fluids", true, "Top up matching containers.");
-            returnFluidToTanks = cfg.getBoolean("returnFluidToTanks", "fluids", true, "Return fluids to matching tanks.");
-            recoverStoredCells = cfg.getBoolean("recoverStoredCells", "fluids", true, "Reclaim stored cells without loss.");
-            returnFluidAfterOrder = cfg.getBoolean("returnFluidAfterOrder", "fluids", true, "Return leftover fluids after orders.");
-            useEmptyFluidTanks = cfg.getBoolean("useEmptyFluidTanks", "fluids", false, "Allow unassigned empty tanks.");
-            disposeFluidByproducts = cfg.getBoolean("disposeFluidByproducts", "fluids", false, "Void listed byproducts only.");
-            craftFluidCells = cfg.getBoolean("craftFluidCells", "fluids", true, "Craft missing cells.");
-            useBulkFluidCarriers = cfg.getBoolean("useBulkFluidCarriers", "fluids", true, "Use portable tanks and large cells.");
-            fluidCellReserve = cfg.getInt("fluidCellReserve", "fluids", 16, 1, 64, "Target empty cell reserve.");
-            disposableFluidNames = cfg.getStringList("disposableFluidNames", "fluids", new String[0],
-                    "Exact fluid registry names allowed in the trash. Empty disables disposal. Never applies to storage.");
+            readLegacyFluidPermissions(cfg);
             automationCamera = cfg.getBoolean("automationCamera", "ui", false,
                     "Allow automation to turn the player camera. Disabled keeps manual mouse look.");
             autoTakeoff = cfg.getBoolean("autoTakeoff", NAVIGATION, false, "Take off automatically when navigating with usable flight equipment or flight permission.");
@@ -274,18 +255,6 @@ public final class RtsConfig {
             cfg.get("execution", "demolitionPostBreakCooldownTicks", 2).set(
                     Math.max(0, Math.min(10, demolitionPostBreakCooldownTicks)));
             cfg.get("ui", "showAccessOverlay", true).set(showAccessOverlay);
-            cfg.get("automation", "avoidBusyMachines", true).set(avoidBusyMachines);
-            cfg.get("fluids", "recycleFluidCells", true).set(recycleFluidCells);
-            cfg.get("fluids", "preferFluidRemainders", true).set(preferFluidRemainders);
-            cfg.get("fluids", "refillPartialCells", true).set(refillPartialCells);
-            cfg.get("fluids", "returnFluidToTanks", true).set(returnFluidToTanks);
-            cfg.get("fluids", "recoverStoredCells", true).set(recoverStoredCells);
-            cfg.get("fluids", "returnFluidAfterOrder", true).set(returnFluidAfterOrder);
-            cfg.get("fluids", "useEmptyFluidTanks", false).set(useEmptyFluidTanks);
-            cfg.get("fluids", "disposeFluidByproducts", false).set(disposeFluidByproducts);
-            cfg.get("fluids", "craftFluidCells", true).set(craftFluidCells);
-            cfg.get("fluids", "useBulkFluidCarriers", true).set(useBulkFluidCarriers);
-            cfg.get("fluids", "fluidCellReserve", 16).set(fluidCellReserve);
             cfg.get("ui", "automationCamera", false).set(automationCamera);
             cfg.get(NAVIGATION, "autoTakeoff", false).set(autoTakeoff);
             cfg.get(NAVIGATION, "allowPathBreakBlocks", false).set(allowPathBreakBlocks);

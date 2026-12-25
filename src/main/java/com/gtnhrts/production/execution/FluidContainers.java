@@ -34,6 +34,17 @@ final class FluidContainers {
         return false;
     }
 
+    static int waveDemand(ProductionPlan.PlannedStage stage, int collected) {
+        long units = 0;
+        if (stage.recipe.primaryOutput.isFluid()) units += (Math.max(0L, (long) stage.expectedOutputCount - collected) + 999) / 1000;
+        for (var extra : stage.recipe.extraOutputs) {
+            if (extra.item.isFluid() && extra.count > 0) units += ((long) extra.count * stage.batches + 999) / 1000;
+        }
+        // 每种原料可借用一个周转容器。机内残液与实际排液缺口另由现场补给处理。
+        if (units == 0) units = stage.consumedInputs.keySet().stream().filter(ItemKey::isFluid).count();
+        return (int) Math.min(32, units);
+    }
+
     static int drainCellTarget(ProductionPlan.PlannedStage stage, int collectedOutput, boolean collecting) {
         if (!stage.recipe.producesFluid()) return 2;
         long remainingMb = MachineProcessAction.OutputFluidWaitPolicy.computeRemainingStageOutputFluidMb(

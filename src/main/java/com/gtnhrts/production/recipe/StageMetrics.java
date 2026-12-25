@@ -109,12 +109,28 @@ public final class StageMetrics {
     /** 初选、并行拆分和执行改派共用物理槽位约束。满单元直灌只有液体输出，副产物另计。 */
     public record MachineSlots(int fluidIn, int fluidOut, int itemIn, int itemOut, boolean fluidPrimary) {
         public boolean fits(WorldStation station, RecipeStep step) {
+            if (!fitsPhysical(station, step)) return false;
+            var filters = station.setup.filters();
+            if (step.physical() == step && station.setup.supplies().isEmpty() && !filters.restrictsInputs()) return true;
+            var variant = step.physical().atStation(station);
+            if (variant == null || !variant.supplied().equals(step.supplied())) return false;
+            if (filters.restrictsInputs()) for (var in : step.inputs) {
+                if (!in.nonConsumed && !in.isProgrammedCircuit && in != step.inventoryOnlyContainer()
+                        && in.alternatives.stream().noneMatch(filters::acceptsInput)) return false;
+            }
+            return true;
+        }
+
+        /** 初选时先核实完整配方需要的物理槽位，再按设备生成携带清单。 */
+        boolean fitsPhysical(WorldStation station, RecipeStep step) {
+            if (!station.setup.allows(step)) return false;
             return station.supportsPhysicalCapacity(fluidIn, fluidOut, itemIn, itemOut,
                     step.requiredCircuit, fluidPrimary, step.primaryOutputSlotIndex);
         }
     }
 
     public static MachineSlots machineSlots(RecipeStep step) {
+        step = step.physical();
         return new MachineSlots(countDistinctFluidInputs(step), countDistinctFluidOutputs(step),
                 countDistinctItemInputs(step), countDistinctItemOutputs(step),
                 step.primaryOutput.isFluid() || step.drainsOutputTank());

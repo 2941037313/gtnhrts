@@ -6,6 +6,7 @@ import com.gtnhrts.api.ui.UiActionResult;
 import com.gtnhrts.api.ui.UnifiedBindDraft;
 import com.gtnhrts.building.projection.AreaBoxSelection;
 import com.gtnhrts.building.topdown.client.controller.ClientRtsController;
+import com.gtnhrts.building.topdown.client.screen.standalone.BuilderScreen;
 import com.gtnhrts.client.AutoInputGuard;
 import com.gtnhrts.client.RtsKeyHandler;
 import com.gtnhrts.production.execution.TaskManager;
@@ -36,6 +37,47 @@ public final class WorldBinding {
 
     private BindingSelection selection;
     private UnifiedBindDraft unified;
+    private boolean overhead;
+
+    UnifiedBindDraft overheadDraft() { return overhead ? unified : null; }
+
+    private void toggleView() {
+        if (unified == null) return;
+        overhead = !overhead;
+        if (overhead) BuilderScreen.setPendingInitialTool(Builder3DHud.Tool.REGION);
+        ClientRtsController.get().setLocalCameraEnabled(overhead, false);
+        if (!overhead) {
+            Minecraft mc = Minecraft.getMinecraft();
+            if (mc.currentScreen instanceof BuilderScreen) mc.displayGuiScreen(null);
+            mc.setIngameFocus();
+        }
+    }
+
+    String pickFromAbove(BlockPos3 pos, boolean undo) {
+        if (unified == null || !valid(Minecraft.getMinecraft())) return zhEn("选择已失效", "Selection expired");
+        if (undo) unified.undo();
+        else {
+            var result = unified.pick(Minecraft.getMinecraft().theWorld, pos);
+            if (!result.ok) return result.message;
+        }
+        return unified.summaryLine();
+    }
+
+    String finishFromAbove(boolean save) {
+        var mc = Minecraft.getMinecraft();
+        if (unified == null || !valid(mc)) return zhEn("选择已失效", "Selection expired");
+        var result = save ? unified.commit(mc.theWorld) : UiActionResult.ok(zhEn("已取消选择", "Cancelled"));
+        if (!result.ok) return result.message;
+        finish(mc, save, result.message);
+        return "";
+    }
+
+    boolean viewKey(int key) {
+        if (!overhead || unified == null) return false;
+        if (key != Keyboard.KEY_TAB) return false;
+        toggleView();
+        return true;
+    }
     private LiquidCommanderScreen source;
     private World world;
     private EntityPlayer player;
@@ -61,7 +103,13 @@ public final class WorldBinding {
     }
 
     public UnifiedPreview unifiedPreview(Minecraft mc) {
-        if (mc.currentScreen != null || unified == null || !valid(mc)) return null;
+        if (unified == null || !valid(mc)) return null;
+        if (overhead && mc.currentScreen instanceof BuilderScreen builder) {
+            var hit = builder.isWorldArea(builder.currentMouseX(), builder.currentMouseY()) ? builder.pickBlockHit() : null;
+            var p = hit == null ? null : hit.getBlockPos();
+            return new UnifiedPreview(unified, p == null ? null : new BlockPos3(p.getX(), p.getY(), p.getZ()));
+        }
+        if (mc.currentScreen != null) return null;
         BlockPos3 hover = (unified.context() == UnifiedBindDraft.Context.AREAS && unified.area.isReady())
                 ? null : RtsUiApi.world().getLookedBlockPos();
         return new UnifiedPreview(unified, hover);
@@ -120,13 +168,16 @@ public final class WorldBinding {
     private boolean valid(Minecraft mc) {
         boolean draftOk = (selection != null && selection.current()) || unified != null;
         return draftOk && mc.theWorld == world && mc.thePlayer == player
-                && player.dimension == dimension && player.isEntityAlive() && !busy();
+                && player.dimension == dimension && player.isEntityAlive() && (overhead
+                ? ClientRtsController.get().isEnabled() && !AutoInputGuard.watchLocked && !TaskManager.get().isAutoControlActive()
+                : !busy());
     }
 
     private void discard() {
         if (selection != null) selection.cancel();
         selection = null;
         unified = null;
+        overhead = false;
         world = null;
         player = null;
         source = null;
@@ -135,7 +186,9 @@ public final class WorldBinding {
 
     private void finish(Minecraft mc, boolean saved, String message) {
         LiquidCommanderScreen screen = source;
+        boolean closeCamera = overhead;
         discard();
+        if (closeCamera) ClientRtsController.get().setLocalCameraEnabled(false, false);
         if (screen != null) {
             screen.bindingFinished(saved, message);
             mc.displayGuiScreen(screen);
@@ -146,12 +199,12 @@ public final class WorldBinding {
     public void onTick(TickEvent.ClientTickEvent event) {
         if (!active() || event.phase != TickEvent.Phase.END) return;
         Minecraft mc = Minecraft.getMinecraft();
-        if (mc.currentScreen != null || !valid(mc)) discard();
+        if (!valid(mc) || (overhead ? !(mc.currentScreen instanceof BuilderScreen) : mc.currentScreen != null)) discard();
     }
 
     @SubscribeEvent
     public void onGuiOpen(GuiOpenEvent event) {
-        if (!active() || event.gui == null) return;
+        if (!active() || event.gui == null || overhead && event.gui instanceof BuilderScreen) return;
         // 1.7.10 在 fireKeyInput 前先打开暂停菜单，Esc 由同一轮键盘回调处理。
         if (event.gui instanceof GuiIngameMenu && Keyboard.getEventKey() == Keyboard.KEY_ESCAPE
                 && Keyboard.getEventKeyState()) return;
@@ -201,7 +254,7 @@ public final class WorldBinding {
 
     @SubscribeEvent(priority = EventPriority.HIGHEST)
     public void onKey(InputEvent.KeyInputEvent event) {
-        if (!active() || !Keyboard.getEventKeyState() || Keyboard.isRepeatEvent()) return;
+        if (!active() || overhead || !Keyboard.getEventKeyState() || Keyboard.isRepeatEvent()) return;
         Minecraft mc = Minecraft.getMinecraft();
         if (!valid(mc)) {
             discard();
@@ -216,7 +269,7 @@ public final class WorldBinding {
             if (result.ok) finish(mc, true, result.message);
             else error = result.message;
         } else if (mc.currentScreen == null && unified != null && key == Keyboard.KEY_TAB) {
-            unified.cycleContext();
+            toggleView();
             error = "";
         }
     }
@@ -293,9 +346,8 @@ public final class WorldBinding {
 
         String help = zhEn("左键选点   右键撤销   滚轮切模式   Enter 保存   Esc 取消",
                 "LMB pick   RMB undo   Wheel mode   Enter save   Esc cancel");
-        if (unified.context() != UnifiedBindDraft.Context.MULTIBLOCK && unified.existingLineId == null) {
-            help += zhEn("   Tab 换类", "   Tab category");
-        }
+        if (unified.selecting()) help = zhEn("左键选点   右键撤销   Enter 确认   Esc 取消", "LMB pick   RMB undo   Enter confirm   Esc cancel");
+        help += zhEn("   Tab 俯视", "   Tab overhead");
         String[] lines = { unified.prompt(), unified.summaryLine(), help, error };
         int count = hasError ? 4 : 3;
         for (int i = 0; i < count; i++) {

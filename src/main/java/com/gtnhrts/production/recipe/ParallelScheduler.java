@@ -185,7 +185,7 @@ final class ParallelScheduler {
             if (!cand.supportsCircuit(st.recipe.requiredCircuit)) continue;
             // 强制并行协同机器通过统一的物理输入槽、副产物输出槽位（primaryOutputSlotIndex < getItemOutputSlots）与流体储罐容量校验，
             // 严禁将黄石榴石/荧石等副产物研磨阶段分片到单输出槽 LV/MV 研磨机或蒸汽研磨机多方块。
-            if (!slots.fits(cand, st.recipe)) continue;
+            if (!cand.setup.equals(st.station.setup) || !slots.fits(cand, st.recipe)) continue;
             int candRank = cand.getMachineSpeedRank();
             if (cand.type == st.station.type && cand.tier == st.station.tier && candRank == targetRank) {
                 topPeers.add(cand);

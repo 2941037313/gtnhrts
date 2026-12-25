@@ -7,6 +7,7 @@ import com.gtnhrts.GtnhRtsMod;
 import com.gtnhrts.client.RtsI18n;
 import com.gtnhrts.production.execution.DrainResupply;
 import com.gtnhrts.production.execution.HeadlessContainerHelper;
+import com.gtnhrts.production.execution.JobRecoveryManager.FluidBalance;
 import com.gtnhrts.production.execution.HotItemSafetyHelper;
 import com.gtnhrts.production.execution.MachineCleanupHelper;
 import com.gtnhrts.production.execution.ProductionInventory;
@@ -15,6 +16,7 @@ import com.gtnhrts.production.execution.gui.ContainerSlotAdapter;
 import com.gtnhrts.production.execution.gui.FluidGuiHelper;
 import com.gtnhrts.production.execution.gui.GuiClickDriver;
 import com.gtnhrts.production.execution.gui.ClickReceipts;
+import com.gtnhrts.production.lines.ProductionLineStore;
 import com.gtnhrts.production.recipe.ItemKey;
 import com.gtnhrts.production.recipe.ItemKeyAdapter;
 import com.gtnhrts.world.BlockPos3;
@@ -63,6 +65,48 @@ public final class MachineRecoveryHarvestAction implements IExecutionStep {
     private boolean sharedWithOtherOrder;
     private int emptyTicks;
     private MachineTransfer.Fluid recoveryDrain;
+    private final List<FluidBalance> balances = new ArrayList<>();
+    private final Map<BlockPos3, FluidBalance> lineReturns = new HashMap<>();
+    private FluidBalance returningFluid;
+    private boolean balanceChanged;
+
+    public MachineRecoveryHarvestAction withBalances(List<FluidBalance> values) {
+        balances.addAll(values);
+        for (var value : values) {
+            if (value.lineId().isEmpty() || !value.pending()) continue;
+            // 仅为本单直投的输入槽开窗，不能顺带清理外置箱、物品槽或机器输出。
+            lineReturns.putIfAbsent(value.port(), value);
+            addUniquePos(value.port(), lineOwner(value));
+        }
+        return this;
+    }
+
+    private static WorldStation lineOwner(FluidBalance value) {
+        var line = ProductionLineStore.get().findSingleMachineProxy(value.controller());
+        if (line == null || !value.lineId().equals(line.id) || line.routesInput(ItemKey.fluid(value.fluid()))) return null;
+        var station = StationRegistry.get().getStationAt(value.controller());
+        if (station == null || station.metaTileId != value.meta()) return null;
+        if (station.type == StationType.GT_MULTIBLOCK ? !station.inputHatches.contains(value.port())
+                : station.type != StationType.GT_SINGLEBLOCK || !station.pos.equals(value.port())) return null;
+        return station.withSetup(line.setup);
+    }
+
+    public List<FluidBalance> takeBalanceUpdate() {
+        if (!balanceChanged) return null;
+        balanceChanged = false;
+        return List.copyOf(balances);
+    }
+
+    private FluidBalance inputBalance(String name) {
+        for (var balance : balances) if (balance.matches(currentPos, owners.get(currentPos), name)) return balance;
+        return null;
+    }
+
+    private boolean resident(ItemStack stack) {
+        var owner = owners.get(currentPos);
+        return owner != null && owner.setup.supplies().stream().anyMatch(
+                item -> !item.isFluid() && ItemKeyAdapter.stackMatches(stack, item));
+    }
     private final boolean harvestOutputsOnlyIfWorking;
     private final ItemKey orderTarget;
     private final Set<BlockPos3> triedStorages = new HashSet<>();
@@ -191,6 +235,10 @@ public final class MachineRecoveryHarvestAction implements IExecutionStep {
     private boolean canVisit(BlockPos3 target) {
         WorldStation old = owners.get(target);
         if (old == null) return false;
+        if (lineReturns.containsKey(target)) {
+            for (var entry : balances) if (entry.port().equals(target) && lineOwner(entry) == null) return false;
+            return true;
+        }
         return ownersStillValid(target, participants.getOrDefault(target, List.of(old)),
                 StationRegistry.get()::getRecoveryStation);
     }
@@ -285,6 +333,10 @@ public final class MachineRecoveryHarvestAction implements IExecutionStep {
                         fluidDelay = 0;
                         return Status.RUNNING;
                     }
+                }
+                if (harvestOutputsOnlyIfWorking) for (var balance : balances) {
+                    if (balance.pending()) return blocked("本单余液未核实，请检查输入槽与仓室",
+                            "Unverified return. Check the input tank", balance.port());
                 }
                 phase = Phase.DONE;
                 return Status.DONE;
@@ -382,12 +434,13 @@ public final class MachineRecoveryHarvestAction implements IExecutionStep {
                     return blocked("未能核对机器槽位，请检查输出", "Cannot verify machine slots", currentPos);
                 }
 
-                // 1. 始终优先收取已加工完成的成品输出
-                for (Slot outSlot : slots.machineOutputSlots) {
-                    if (takeOrMakeRoom(mc, open, slots, outSlot)) return Status.RUNNING;
+                boolean returnOnly = lineReturns.containsKey(currentPos);
+                if (!returnOnly) {
+                    for (Slot outSlot : slots.machineOutputSlots) {
+                        if (takeOrMakeRoom(mc, open, slots, outSlot)) return Status.RUNNING;
+                    }
+                    if (takeOrMakeRoom(mc, open, slots, slots.fluidContainerOutSlot)) return Status.RUNNING;
                 }
-
-                if (takeOrMakeRoom(mc, open, slots, slots.fluidContainerOutSlot)) return Status.RUNNING;
 
                 // 2. 若处于恢复模式且机器正在冲刺完成一个短周期配方，最多等待 5 秒顺手收走成品
                 if (harvestOutputsOnlyIfWorking && working) {
@@ -397,32 +450,45 @@ public final class MachineRecoveryHarvestAction implements IExecutionStep {
                 }
 
                 // 3. 当机器处于空闲状态或全量清理模式时，取出所有非编程电路的残留输入物品（含工作台合成格残留）
-                if (!harvestOutputsOnlyIfWorking || !working) {
-                    Slot residualIn = MachineCleanupHelper.findAnyNonCircuitItemSlot(slots.machineInputSlots, slots.circuitSlot);
+                if (!returnOnly && (!harvestOutputsOnlyIfWorking || !working)) {
+                    Slot residualIn = slots.machineInputSlots.stream().filter(slot ->
+                            slot != slots.circuitSlot && slot.getHasStack() && !resident(slot.getStack())
+                                    && MachineCleanupHelper.findAnyNonCircuitItemSlot(List.of(slot), slots.circuitSlot) != null)
+                            .findFirst().orElse(null);
                     if (takeOrMakeRoom(mc, open, slots, residualIn)) return Status.RUNNING;
                     Slot residualGrid = MachineCleanupHelper.findAnyNonCircuitItemSlot(slots.craftGridSlots, slots.circuitSlot);
                     if (takeOrMakeRoom(mc, open, slots, residualGrid)) return Status.RUNNING;
                 }
 
-                // 4. 将残留流体全部抽入玩家随身的空通用流体单元（UFC）中
+                // 自动恢复只处理可验证的投入。产线机器只回收已登记的输入余液。
                 if (harvestOutputsOnlyIfWorking || drainAttempts < 4) {
                     for (FluidSlotSyncHandler fh : FluidGuiHelper.findFluidHandlers(open)) {
                         FluidStack cur = fh.getValue();
                         if (cur == null || cur.getFluid() == null || cur.amount <= 0) continue;
                         boolean output = boundPort != null
                                 ? boundPort.port() == MultiblockTransfers.Port.OUTPUT_HATCH
-                                : !fh.canFillSlot() || orderTarget != null && orderTarget.isFluid()
-                                        && orderTarget.getFluidName().equalsIgnoreCase(cur.getFluid().getName());
+                                : !fh.canFillSlot();
+                        var balance = output ? null : inputBalance(cur.getFluid().getName());
+                        if (returnOnly && (balance == null || !balance.pending())) continue;
+                        if (!output && harvestOutputsOnlyIfWorking) {
+                            if (balance == null || balance.initial() > 0) continue;
+                            if (!balance.canReclaim(cur.amount)) {
+                                if (openTicks < 40) return Status.RUNNING;
+                                return blocked("输入槽余液与上次记录不符，请核对", "Unexpected input fluid", currentPos);
+                            }
+                        }
+                        if (!output && owners.get(currentPos) != null && owners.get(currentPos).setup.supplies().stream()
+                                .anyMatch(item -> item.isFluid() && item.getFluidName().equalsIgnoreCase(cur.getFluid().getName()))) continue;
                         if (mustWaitForFluid(harvestOutputsOnlyIfWorking, output, fh.canDrainSlot(), drainAttempts))
                             return blocked("输出液未收完，请核对液位与容器", "Uncollected fluid output", currentPos);
-                        if (fh.canDrainSlot() && (output || drainAttempts < 4)) {
+                        if (fh.canDrainSlot() && (output || balance != null || drainAttempts < 4)) {
                             FluidGuiHelper.DrainFit fit = FluidGuiHelper.findDrainContainer(
-                                    slots, cur, Map.of(), output && harvestOutputsOnlyIfWorking ? fh : null, false);
+                                    slots, cur, Map.of(), harvestOutputsOnlyIfWorking ? fh : null, balance != null);
                             if (fit == null && harvestOutputsOnlyIfWorking && ProductionInventory.freeSlots(mc) == 0
                                     && needsRoomForFilledCell(slots, cur)) {
                                 return startOffload(mc);
                             }
-                            if (fit == null && harvestOutputsOnlyIfWorking && output) {
+                            if (fit == null && harvestOutputsOnlyIfWorking && (output || balance != null)) {
                                 if (ProductionInventory.freeSlots(mc) == 0) return startOffload(mc);
                                 drainSupply.request(currentPos, cur, false, 0);
                                 HeadlessContainerHelper.closeServerContainerSafely(mc);
@@ -443,6 +509,7 @@ public final class MachineRecoveryHarvestAction implements IExecutionStep {
                                         fit.unitMb(), drainWholeStack ? stack.stackSize : 1, drainWholeStack, true, false);
                                 clicker.enqueueLeftClick(open, fit.source().slotNumber);
                                 pendingDrainTank = fh;
+                                returningFluid = balance;
                                 fluidDelay = 1;
                                 return Status.RUNNING;
                             }
@@ -685,6 +752,11 @@ public final class MachineRecoveryHarvestAction implements IExecutionStep {
                 && (boundPort != null ? boundPort.port() == MultiblockTransfers.Port.OUTPUT_HATCH
                         : !pendingDrainTank.canFillSlot())) receivedTarget += confirmed;
         com.gtnhrts.FailureLog.event("回收排液已核对 @" + currentPos + " " + recoveryDrain.name + " " + confirmed + " mB");
+        if (returningFluid != null) {
+            returningFluid.settle(balances, confirmed);
+            balanceChanged = true;
+            returningFluid = null;
+        }
         pendingDrainTank = null;
         recoveryDrain = null;
         drainSupply.resetAttempts();

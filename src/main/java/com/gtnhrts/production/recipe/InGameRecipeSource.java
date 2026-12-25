@@ -2500,6 +2500,12 @@ public final class InGameRecipeSource implements IRecipeSource {
             }
         }
 
+        // 可达图仅用于排除不可能的分支。实际扣料只在指定机器上减去其常驻投入。
+        if (availableStations != null) for (var station : availableStations) {
+            if (station == null) continue;
+            for (var supply : station.setup.supplies())
+                builder.addRule(Collections.emptyList(), List.of(builder.intern(supply.canonicalKey())));
+        }
         return builder.build(graphSig);
     }
 
@@ -2514,7 +2520,7 @@ public final class InGameRecipeSource implements IRecipeSource {
                         + "|" + s.heatCapacity + "|" + s.insideCleanroom + "|" + s.configuredCircuit
                         + "|" + (s.extraMachineIds.isEmpty() ? "0" : s.extraMachineIds.toString())
                         + "|" + s.inputBuses.size() + ":" + s.outputBuses.size()
-                        + ":" + s.inputHatches.size() + ":" + s.outputHatches.size());
+                        + ":" + s.inputHatches.size() + ":" + s.outputHatches.size() + "|" + s.setup);
             }
             stKeys.addAll(uniq);
             Collections.sort(stKeys);

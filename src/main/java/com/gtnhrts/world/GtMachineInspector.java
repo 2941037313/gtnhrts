@@ -766,7 +766,7 @@ public final class GtMachineInspector {
     private static boolean livePort(World world, WorldStation station, BlockPos3 pos, MultiblockBinding.Kind expected,
                                     boolean inPlan) {
         if (world == null || station == null || station.pos == null || pos == null) return false;
-        if (!inPlan || !StorageAccessConfig.get().isMachinePartPermitted(pos)) return false;
+        if (!inPlan || !StorageAccessConfig.get().isMachinePartPermitted(pos, station.pos)) return false;
         var p = station.pos;
         if (!world.blockExists(p.x, p.y, p.z)) return false;
         var tile = world.getTileEntity(p.x, p.y, p.z);
@@ -797,7 +797,7 @@ public final class GtMachineInspector {
                         || !MultiblockEnvelopePolicy.isWithinEnvelope(bounds, te.xCoord, te.yCoord, te.zCoord)) continue;
                 BlockPos3 pos = new BlockPos3(te.xCoord, te.yCoord, te.zCoord);
                 var port = portAt(world, pos);
-                if (port == null || !rules.isMachinePartPermitted(pos)) continue;
+                if (port == null || !rules.isMachinePartPermitted(pos, p)) continue;
                 if (!validSteamPort(world, p, multi, pos)) continue;
                 if (multi instanceof MTEElectricBlastFurnace && !MultiblockEnvelopePolicy.blastPortLayer(
                         pos.y - p.y, port.kind() == MultiblockBinding.Kind.FLUID_OUT)) continue;
@@ -920,14 +920,15 @@ public final class GtMachineInspector {
         // 已核实的高炉底面和顶面可直接逐格读取，不能因某类已同步了一个仓便跳过同类其余仓。
         var rules = StorageAccessConfig.get();
         var manual = rules.binding(controllerPos);
-        boolean checkCommonWall = manual == null && !blastFurnace
+        boolean auto = manual == null || manual.partial();
+        boolean checkCommonWall = auto && !blastFurnace
                 && MultiblockEnvelopePolicy.hasKnownFootprint(controllerClass);
         boolean fallback = blastFurnace || checkCommonWall;
         boolean scanInputBus = MultiblockEnvelopePolicy.scanPort(hasDirectHatches, fallback || exactBuses, inBuses.isEmpty());
         boolean scanOutputBus = MultiblockEnvelopePolicy.scanPort(hasDirectHatches, fallback || exactBuses, outBuses.isEmpty());
         boolean scanInputHatch = MultiblockEnvelopePolicy.scanPort(hasDirectHatches, fallback, inHatches.isEmpty());
         boolean scanOutputHatch = MultiblockEnvelopePolicy.scanPort(hasDirectHatches, fallback, outHatches.isEmpty());
-        boolean collectHatchesViaBfs = manual == null && (scanInputBus || scanOutputBus || scanInputHatch || scanOutputHatch);
+        boolean collectHatchesViaBfs = auto && (scanInputBus || scanOutputBus || scanInputHatch || scanOutputHatch);
         // 远程客户端可能只同步了输入输出仓。单独补扫能源仓，保持已绑定的物流仓不变。
         boolean scanPower = power.needsScan();
 
@@ -937,7 +938,7 @@ public final class GtMachineInspector {
             net.minecraftforge.common.util.ForgeDirection ctrlFront = gte.getFrontFacing();
             int backX = (ctrlFront != null && ctrlFront.offsetY == 0) ? -ctrlFront.offsetX : 0;
             int backZ = (ctrlFront != null && ctrlFront.offsetY == 0) ? -ctrlFront.offsetZ : 0;
-            if (blastFurnace && manual == null && hasBlastFrame(world, controllerPos, backX, backZ)) {
+            if (blastFurnace && auto && hasBlastFrame(world, controllerPos, backX, backZ)) {
                 BlockPos3 center = controllerPos.offset(backX, 0, backZ);
                 for (int dx = -1; dx <= 1; dx++) for (int dz = -1; dz <= 1; dz++) {
                     for (int dy = 0; dy <= 3; dy += 3) {
@@ -1058,16 +1059,13 @@ public final class GtMachineInspector {
                 if (blastFurnace && !MultiblockEnvelopePolicy.blastPortLayer(
                         pos.y - controllerPos.y, entry.getValue().kind() == MultiblockBinding.Kind.FLUID_OUT)) return null;
             }
-            inBuses.clear();
-            outBuses.clear();
-            inHatches.clear();
-            outHatches.clear();
-            inBuses.addAll(manual.positions(MultiblockBinding.Kind.ITEM_IN));
-            outBuses.addAll(manual.positions(MultiblockBinding.Kind.ITEM_OUT));
-            inHatches.addAll(manual.positions(MultiblockBinding.Kind.FLUID_IN));
-            outHatches.addAll(manual.positions(MultiblockBinding.Kind.FLUID_OUT));
+            manual.apply(MultiblockBinding.Kind.ITEM_IN, inBuses);
+            manual.apply(MultiblockBinding.Kind.ITEM_OUT, outBuses);
+            manual.apply(MultiblockBinding.Kind.FLUID_IN, inHatches);
+            manual.apply(MultiblockBinding.Kind.FLUID_OUT, outHatches);
             extraMaps.add(MultiblockBinding.TAG + manual.encode());
-        } else {
+        }
+        if (auto) {
             for (var ports : List.of(inBuses, outBuses, inHatches, outHatches))
                 ports.removeIf(p -> rules.ownedByOther(controllerPos, p));
         }
@@ -1528,7 +1526,7 @@ public final class GtMachineInspector {
         Integer errors = controllerErrors(world, controllerPos, System.nanoTime() - 5_000_000_000L);
         if (errors == null || (errors & ControllerStatus.MAINTENANCE_ERRORS) == 0
                 || (errors & ControllerStatus.STRUCTURE_ERROR) != 0 || maintPos == null
-                || !StorageAccessConfig.get().isMachinePartPermitted(maintPos)) return false;
+                || !StorageAccessConfig.get().isMachinePartPermitted(maintPos, controllerPos)) return false;
         return world.getTileEntity(maintPos.x, maintPos.y, maintPos.z) instanceof IGregTechTileEntity gt
                 && gt.getMetaTileEntity() instanceof MTEHatchMaintenance;
     }

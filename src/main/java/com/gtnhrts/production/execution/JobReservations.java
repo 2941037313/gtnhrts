@@ -301,6 +301,7 @@ final class JobReservations {
                 ItemKeyAdapter.getUniversalFluidCellKey(), required.allowStandardCells, required.allowBuckets));
         for (ActiveMachineRun run : runningStages.values()) {
             if (run.returnCarrier != null) keep.add(run.returnCarrier);
+            keep.addAll(run.returnCarriers);
         }
         return keep;
     }

@@ -16,15 +16,13 @@ import java.util.Set;
 import static org.junit.jupiter.api.Assertions.*;
 
 class BulkTankSupplyTest {
-    @Test void sharedLiquidIsAllowedWhenSolidsLimitTheAssemblerAndItCanBeDrained() {
-        assertTrue(FluidGuiHelper.canReturnSurplus(true, true, 0, true, true, false, false, true));
-        assertTrue(FluidGuiHelper.canReturnSurplus(true, true, 0, false, false, false, false, true));
-        assertFalse(FluidGuiHelper.canReturnSurplus(false, true, 0, true, true, false, false, true));
-        assertFalse(FluidGuiHelper.canReturnSurplus(true, false, 0, true, true, false, false, true));
-        assertFalse(FluidGuiHelper.canReturnSurplus(true, true, 200, true, true, false, false, true));
-        assertFalse(FluidGuiHelper.canReturnSurplus(true, true, 0, true, true, true, false, true));
-        assertFalse(FluidGuiHelper.canReturnSurplus(true, true, 0, true, false, false, true, true));
-        assertFalse(FluidGuiHelper.canReturnSurplus(true, true, 0, true, true, false, false, false));
+    @Test void sharedLiquidRequiresASafeTransferAndRoomToRecover() {
+        var limit = new com.gtnhrts.production.execution.FluidDelivery(144, true);
+        assertTrue(limit.accepts(144, 32000, true, true));
+        assertFalse(limit.accepts(144, 32000, false, true));
+        assertFalse(limit.accepts(144, 32000, true, false));
+        assertFalse(new com.gtnhrts.production.execution.FluidDelivery(144, false)
+                .accepts(144, 32000, true, true));
     }
 
     @Test void surplusPourIntoSolidLimitedHatchIsAllowedWhenRemainingFluidCoversOtherHatchesAndStages() {
@@ -40,17 +38,17 @@ class BulkTankSupplyTest {
         assertFalse(FluidGuiHelper.canAbsorbSurplusInTank(true, true, 16000, 6000, 32000, 0));
     }
 
-    @Test void preHatchDecantSkipsWhenSolidLimitedTankCoversHatchAndRemainingStages() {
+    @Test void hatchReserveCoversOtherStagesAtActualTankCapacity() {
         // 4连工业高炉 2 号仓：本仓需 16,000 L，HV 仓容 24,000 L / EV 仓容 32,000 L，量子缸余 64,000 L，第二批还需 32,000 L
-        assertTrue(FluidGuiHelper.shouldSkipPreHatchDecant(false, true, false, 16000, 24000, 64000, 64000, 32000));
-        assertTrue(FluidGuiHelper.shouldSkipPreHatchDecant(false, true, false, 16000, 32000, 64000, 64000, 32000));
-        // 若输入仓容量极大（如 64,000 L），一次倒光会饿死第二批 32,000 L -> 必须分装
-        assertFalse(FluidGuiHelper.shouldSkipPreHatchDecant(false, true, false, 16000, 64000, 64000, 64000, 32000));
-        // 纯流体或多流体配方 -> 不可跳过分装
-        assertFalse(FluidGuiHelper.shouldSkipPreHatchDecant(false, false, false, 16000, 24000, 64000, 64000, 32000));
-        assertFalse(FluidGuiHelper.shouldSkipPreHatchDecant(false, true, true, 16000, 24000, 64000, 64000, 32000));
-        // 已有 <= 分配量的小容器 -> 直接跳过分装
-        assertTrue(FluidGuiHelper.shouldSkipPreHatchDecant(true, false, true, 16000, 64000, 64000, 64000, 32000));
+        assertTrue(FluidGuiHelper.fitsHatchReserve(false, true, false, 16000, 24000, 64000, 64000, 32000));
+        assertTrue(FluidGuiHelper.fitsHatchReserve(false, true, false, 16000, 32000, 64000, 64000, 32000));
+        // 若输入仓容量极大（如 64,000 L），一次倒光会饿死第二批 32,000 L -> 不能投放
+        assertFalse(FluidGuiHelper.fitsHatchReserve(false, true, false, 16000, 64000, 64000, 64000, 32000));
+        // 纯流体或多流体配方 -> 不可占用其它仓的份额
+        assertFalse(FluidGuiHelper.fitsHatchReserve(false, false, false, 16000, 24000, 64000, 64000, 32000));
+        assertFalse(FluidGuiHelper.fitsHatchReserve(false, true, true, 16000, 24000, 64000, 64000, 32000));
+        // 已有 <= 分配量的小容器 -> 直接使用
+        assertTrue(FluidGuiHelper.fitsHatchReserve(true, false, true, 16000, 64000, 64000, 64000, 32000));
     }
 
     @Test void assemblerReturnsTheVerifiedSurplusBeforeReleasingTheStation() {

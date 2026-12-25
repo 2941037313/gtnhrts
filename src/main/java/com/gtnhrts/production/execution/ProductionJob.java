@@ -16,6 +16,7 @@ import com.gtnhrts.production.execution.actions.ChiselCraftAction;
 import com.gtnhrts.production.execution.actions.CraftStationAction;
 import com.gtnhrts.production.execution.actions.FluidDisposeAction;
 import com.gtnhrts.production.execution.actions.IExecutionStep;
+import com.gtnhrts.production.execution.actions.StandingSupplyCheck;
 import com.gtnhrts.production.execution.actions.MachineProcessAction;
 import com.gtnhrts.production.execution.actions.MultiblockProcessAction;
 import com.gtnhrts.production.execution.actions.NasaWorkbenchAction;
@@ -29,7 +30,6 @@ import com.gtnhrts.production.execution.actions.WaterFillAction;
 import com.gtnhrts.production.execution.gui.FluidGuiHelper;
 import com.gtnhrts.production.lines.ProductionLine;
 import com.gtnhrts.production.lines.ProductionLineStore;
-import com.gtnhrts.production.recipe.InGameRecipeSource;
 import com.gtnhrts.production.recipe.IngredientSpec;
 import com.gtnhrts.production.recipe.ItemKey;
 import com.gtnhrts.production.recipe.ItemKeyAdapter;
@@ -133,6 +133,7 @@ public final class ProductionJob {
     // 本单有来源记录的余液可回存。仅核实为额外产出的部分允许进入销毁白名单。
     private final Map<String, FilledCells> recyclableCells = new HashMap<>();
     private final Set<String> verifiedByproducts = new HashSet<>();
+    private final Map<String, ProductionLine> wasteSources = new HashMap<>();
     private final Set<String> initialCellFluids = new HashSet<>();
     private Map<String, FilledCells> cellsBeforeOutput;
     private StorageFetchAction recoveryFetch;
@@ -201,6 +202,12 @@ public final class ProductionJob {
     private String failureReason = "";
     private TaskReport stopReport;
     private TaskReport powerWait;
+    private record SupplyWait(long until, String message, WorldStation station) {}
+    private final Map<Integer, SupplyWait> supplyWaits = new LinkedHashMap<>();
+    private WorldStation checkedSupply;
+    private int checkedStage = -1;
+    private long checkedAt;
+
     private TaskReport retryReport;
     private long retryUntil, stepStartedAt;
 
@@ -270,6 +277,13 @@ public final class ProductionJob {
         if (pauseNewDispatches) return new TaskReport(TaskReport.State.WAITING, target,
                 first == null ? "" : first.step(), RtsI18n.zhEn("已暂停派发新工序", "New dispatches paused"),
                 RtsI18n.zhEn("恢复派发后才会启动下一道工序", "Enable dispatch to start the next stage"), getCurrentStepText());
+        if (!supplyWaits.isEmpty()) {
+            var wait = supplyWaits.entrySet().iterator().next();
+            return new TaskReport(TaskReport.State.WAITING, target, TaskReport.stage(plan.stages.get(wait.getKey()),
+                    plan.stages.size(), wait.getValue().station()), wait.getValue().message(),
+                    RtsI18n.zhEn("补足后自动重查，或调整产线", "Refill or edit the line"),
+                    RtsI18n.zhEn("未投料", "Nothing loaded"));
+        }
         if (powerWait != null) return powerWait;
         if (first != null) return first;
         return new TaskReport(TaskReport.State.WORKING, target, "", getCurrentStepText(), "", "");
@@ -638,6 +652,7 @@ public final class ProductionJob {
     }
 
     public BlockPos3 getHighlightedTarget() {
+        if (activeStep == null && !supplyWaits.isEmpty()) return supplyWaits.values().iterator().next().station().pos;
         return highlightedTarget;
     }
 
@@ -683,6 +698,7 @@ public final class ProductionJob {
         if (activeStep != null) {
             return activeStep.getStatusText();
         }
+        if (!supplyWaits.isEmpty() && runningStages.isEmpty()) return supplyWaits.values().iterator().next().message();
         if (dispatch.waitingForPeer && runningStages.isEmpty()) {
             long remaining = Math.max(0L, RtsConfig.machineWaitTimeoutTicks - waitingForPeerTicks + 19L) / 20L;
             return RtsI18n.zhEn("等待空闲机器 · " + remaining + "秒后超时",
@@ -749,7 +765,7 @@ public final class ProductionJob {
             applySolidifierSurplus();
             if (completedCount >= plan.stages.size()) {
                 closeOpenCraftingStationIfAny(mc);
-                if (RtsConfig.returnFluidAfterOrder && tryRecycleCells(mc,
+                if (tryRecycleCells(mc,
                         InputOverrideHandler.getPlayerFeet(mc.thePlayer), true)) return;
                 highlightedTarget = null;
                 state = State.COMPLETED;
@@ -821,6 +837,10 @@ public final class ProductionJob {
             powerWait = null;
             dispatch.beginDispatch(jobTick);
             dispatchNextAction(mc);
+            if (activeStep == null && !supplyWaits.isEmpty() && runningStages.isEmpty() && !pauseNewDispatches) {
+                idleZeroRunningTicks = 0;
+                return;
+            }
             if (activeStep == null && runningStages.isEmpty() && activeSmelteryMelts.isEmpty()
                     && !pauseNewDispatches && dispatch.waitingForPeer) {
                 if (++waitingForPeerTicks >= RtsConfig.machineWaitTimeoutTicks) {
@@ -1250,6 +1270,19 @@ public final class ProductionJob {
         activeStepIsLoad = false;
         activeStepIsCollect = false;
 
+        if (finished instanceof StandingSupplyCheck check) {
+            if (check.missing().isEmpty()) {
+                checkedSupply = check.station;
+                checkedStage = idx;
+                checkedAt = jobTick;
+                stickyFetchStageIdx = idx;
+                supplyWaits.remove(idx);
+            } else {
+                supplyWaits.put(idx, new SupplyWait(jobTick + 100, check.missing(), check.station));
+                stickyFetchStageIdx = -1;
+            }
+            return;
+        }
         if (finished instanceof IExecutionStep.FluidCollector collector && collector.getRun().drainSupply.pending()) {
             var blocked = collector.getRun();
 
@@ -1446,7 +1479,8 @@ public final class ProductionJob {
         if (wasLoad) {
             ActiveMachineRun run = runningStages.get(idx);
             if (run != null) {
-                if (finished instanceof ProductionLineAction check && check.checksBeforeDirectLoad()) {
+                if (finished instanceof ProductionLineAction check
+                        && (check.checksBeforeDirectLoad() || run.readyForDirectLoad())) {
                     startDirectMachineLoad(run, true, check.getNextTargetHint());
                     return;
                 }
@@ -1805,10 +1839,10 @@ public final class ProductionJob {
                 return;
             }
             // 本次仅尝试把可回收的、非订单用液送回储罐，不为腾空瓶追加销毁动作。
-            if (supply.mayRecycle() && RtsConfig.recycleFluidCells) {
+            if (supply.mayRecycle()) {
                 var feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
                 if (tryRecycleCells(mc, feet, true)) return;
-                if (RtsConfig.recoverStoredCells && RtsConfig.returnFluidToTanks
+                if (RtsConfig.recoverStoredCells
                         && ProductionInventory.freeSlots(mc) >= 2 && tryStoredPartialCell(mc, feet)) return;
             }
         }
@@ -1832,7 +1866,8 @@ public final class ProductionJob {
             readyToCollect.outputBlockedByInventory = false;
         }
         // 满包时可能已拿够订单数量，但模具或最后一炉仍留在这台机器。只回访收尾，不再取料。
-        if (readyToCollect.isComplete() && !readyToCollect.isProductionLineRun()
+        if (readyToCollect.isComplete() && (!readyToCollect.isProductionLineRun()
+                || readyToCollect.hasFluidReturns() || !readyToCollect.catalystsLoaded.isEmpty())
                 && (readyToCollect.isMultiblock() || !readyToCollect.canReleaseStation())) {
             if (readyToCollect.isMultiblock()) {
                 var finish = new MultiblockProcessAction(readyToCollect, MultiblockProcessAction.Mode.COLLECT_OR_TOPUP,
@@ -1900,8 +1935,7 @@ public final class ProductionJob {
         if (readyToCollect.isProductionLineRun()) {
             boolean needsTopUp = !readyToCollect.remainingItemsToLoad.values().stream().allMatch(v -> v <= 0)
                     || !readyToCollect.remainingFluidsToLoad.values().stream().allMatch(v -> v <= 0);
-            if (readyToCollect.usesExternalOutput() && !readyToCollect.usesExternalInput()
-                    && (needsTopUp || !readyToCollect.loadedOnce)) {
+            if (readyToCollect.readyForDirectLoad()) {
                 startDirectMachineLoad(readyToCollect, hasOtherWork, postCollectHint);
             } else if (readyToCollect.usesMachineIo() && !readyToCollect.usesExternalOutput()) {
                 if (needsTopUp) {
@@ -1959,10 +1993,9 @@ public final class ProductionJob {
         } else {
             Map<ItemKey, Integer> hotCheckInv = reservations.playerStock(mc);
             boolean criticalHealth = mc.thePlayer.getHealth() <= 6.0F;
-            WorldStation nearestFluidTrash = recyclableCells.isEmpty() ? null : findNearestFluidTrash(feet);
-            Map<ItemKey, Integer> protectedForTrash = nearestFluidTrash != null ? reservations.protectedIngredients() : Collections.emptyMap();
-            Set<String> disposableCells = nearestFluidTrash == null ? Collections.emptySet()
-                    : recyclableFluidNames(mc, protectedForTrash);
+            Map<ItemKey, Integer> protectedForTrash = wasteSources.isEmpty()
+                    ? Collections.emptyMap() : reservations.protectedIngredients();
+            Set<String> disposableCells = wasteSources.isEmpty() ? Collections.emptySet() : recyclableFluidNames(mc, protectedForTrash);
             Set<ItemKey> heldForActiveStage = new HashSet<>();
             ItemKey firstHot = null;
             for (ItemKey carriedHot : new LinkedHashSet<>(hotSlots.values())) {
@@ -1975,18 +2008,10 @@ public final class ProductionJob {
                 boolean allConsumerInputsInInv = hotConsumer != null
                         && hasAllRequiredInputsInInventory(hotCheckInv, hotConsumer);
                 boolean reservedByActive = isHotItemReservedByActiveFetchStage(carriedHot);
-                // 若附近配有流体垃圾桶，检查该危险物是否为剩余规划不再需要的无用危险副产物流体单元（可直接排空回收）
-                String disposableHotFluid = null;
-                if (nearestFluidTrash != null) {
-                    String cf = HotItemSafetyHelper.extractContainedFluidName(carriedHot);
-                    if (cf != null && !cf.isEmpty()) {
-                        String cfLower = cf.toLowerCase(Locale.ROOT);
-                        if (disposableCells.contains(cfLower) && verifiedByproducts.contains(cfLower)
-                                && RtsConfig.canVoidByproduct(cfLower) && isUnneededDisposableByproduct(cfLower, protectedForTrash)) {
-                            disposableHotFluid = cfLower;
-                        }
-                    }
-                }
+                // 应急处理同样只允许送往这台机器明确指定的设施。
+                var name = HotItemSafetyHelper.extractContainedFluidName(carriedHot);
+                String fluid = name == null ? "" : name.toLowerCase(Locale.ROOT);
+                var disposal = disposableCells.contains(fluid) ? authorizedWaste(fluid, protectedForTrash) : null;
                 HotItemSafetyHelper.AntiScaldDispatchPolicy.Action action =
                         HotItemSafetyHelper.AntiScaldDispatchPolicy.decideAction(
                                 hotTopUp != null,
@@ -1994,12 +2019,12 @@ public final class ProductionJob {
                                 consumerIsMultiblock,
                                 allConsumerInputsInInv,
                                 reservedByActive,
-                                disposableHotFluid != null,
+                                disposal != null,
                                 criticalHealth);
                 if (action == HotItemSafetyHelper.AntiScaldDispatchPolicy.Action.TOP_UP_RUNNING_STAGE && hotTopUp != null) {
                     GtnhRtsMod.LOG.info("[AntiScald] Immediately topping up hot {} into running {}",
                             carriedHot.displayName, hotTopUp.stage);
-                    if (hotTopUp.usesExternalInput()) {
+                    if (hotTopUp.usesExternalInput() && hotTopUp.pendingInput(false)) {
                         ProductionLineAction io = new ProductionLineAction(hotTopUp, hotTopUp.boundLine,
                                 ProductionLineAction.Mode.LOAD_ONLY);
                         startStep(io, hotTopUp.stage.stageIndex, false, true, io.getCurrentHighlightPos());
@@ -2022,12 +2047,8 @@ public final class ProductionJob {
                     return;
                 }
                 if (action == HotItemSafetyHelper.AntiScaldDispatchPolicy.Action.RECYCLE_AT_FLUID_TRASH
-                        && nearestFluidTrash != null && disposableHotFluid != null) {
-                    GtnhRtsMod.LOG.info("[AntiScald] Immediately disposing unneeded hazardous {} cell(s) at Fluid Trash Can@{}",
-                            disposableHotFluid, nearestFluidTrash.pos);
-                    FluidDisposeAction disp = new FluidDisposeAction(nearestFluidTrash, disposableHotFluid,
-                            recyclableCells.get(disposableHotFluid).count()).expectVolume(recyclableCells.get(disposableHotFluid).amountMb());
-                    startStep(disp, -1, false, false, disp.getTargetPos());
+                        && disposal != null) {
+                    startStep(disposal, -1, false, false, disposal.getTargetPos());
                     return;
                 }
                 if (action == HotItemSafetyHelper.AntiScaldDispatchPolicy.Action.HOLD_FOR_ACTIVE_STAGE_FETCH) {
@@ -2084,7 +2105,7 @@ public final class ProductionJob {
             return;
         }
         // 只有后续工序需要流体时才考虑回笼空单元，不能为凑库存从仓库取出满容器。
-        if (!pauseNewDispatches && RtsConfig.recycleFluidCells && needsCellRecycling(FluidContainers.countTotalEmptyUniversalCells(mc))
+        if (!pauseNewDispatches && needsCellRecycling(FluidContainers.countTotalEmptyUniversalCells(mc))
                 && tryRecycleCells(mc, feet)) return;
 
         // 优先级 -0.5（邻近零等待机器串联收取）：
@@ -2139,7 +2160,7 @@ public final class ProductionJob {
             if (readyMachine != null) {
                 boolean pureFluidProducer = readyMachine.recipe.producesFluid() && !FluidContainers.stageConsumesFluid(readyMachine);
                 int cpTicks = plan.getCriticalPathTicks(readyMachine.stageIndex);
-                boolean allowedPreempt = !(totalEmptyUfc < RtsConfig.fluidCellReserve && pureFluidProducer && cpTicks < 600);
+                boolean allowedPreempt = !(totalEmptyUfc < cellTarget() && pureFluidProducer && cpTicks < 600);
                 boolean highPriorityStart = isHighPriorityParallelStage(readyMachine)
                         || isBootstrapStage(readyMachine)
                         || FluidContainers.stageConsumesFluid(readyMachine)
@@ -2731,8 +2752,8 @@ public final class ProductionJob {
             // 玩家可能在规划完成后调整了机器黑名单或白名单。
             if (readyToStart.station != null && !MachineDispatch.isStationRuntimePermitted(readyToStart.station, feet)) {
                 failureReason = RtsI18n.zhEn(
-                        "目标工作站已被黑名单/白名单禁用且无可用替代机器: ",
-                        "Assigned station is blocked by blacklist/whitelist and no compatible alternative is available: ")
+                        "目标设备已移除或受保护，没有可用替代机器 · ",
+                        "No permitted replacement for ")
                         + readyToStart.station.displayName + " @" + readyToStart.station.pos;
                 state = State.FAILED;
                 return;
@@ -2951,6 +2972,15 @@ public final class ProductionJob {
         }
 
         WorldStation assigned = liveStation;
+        if (assigned != null && (!readyToStart.recipe.supplied().isEmpty() || assigned.setup.circuit() >= 0)) {
+            if (checkedStage != readyToStart.stageIndex || checkedSupply == null || !checkedSupply.pos.equals(assigned.pos)
+                    || !checkedSupply.setup.equals(assigned.setup) || jobTick - checkedAt > 20) {
+                startStep(new StandingSupplyCheck(assigned, readyToStart.recipe), readyToStart.stageIndex, false, false, assigned.pos);
+                return;
+            }
+            checkedSupply = null;
+            checkedStage = -1;
+        }
         BlockPos3 postMachineHint = peekNextReadyPendingStationPos(
                 mc, assigned != null ? assigned.pos : feet, readyToStart.stageIndex);
         if (postMachineHint == null) {
@@ -2968,7 +2998,7 @@ public final class ProductionJob {
             runningStages.put(readyToStart.stageIndex, run);
             GtnhRtsMod.LOG.info("[ParallelJob] Dispatching SINGLE_MACHINE_PROXY '{}' on {}@{}: {}",
                     singleProxy.name, assigned.displayName, assigned.pos, readyToStart);
-            if (!singleProxy.inputPorts.isEmpty()) {
+            if (run.usesExternalInput()) {
                 ProductionLineAction pla =
                         new ProductionLineAction(
                                 run, singleProxy, ProductionLineAction.Mode.LOAD_ONLY)
@@ -3376,6 +3406,8 @@ public final class ProductionJob {
     }
 
     private void startStep(IExecutionStep step, int stageIdx, boolean isLoad, boolean isCollect, BlockPos3 highlight) {
+        if (step instanceof ProductionLineAction line && stageIdx >= 0)
+            line.withReservations(reservations.playerReservationsExcluding(stageIdx));
         if (step instanceof StorageFetchAction fetch) {
             BlockPos3 cpos = fetch.getChestPos();
             if (fetch.hasFluidRequest()) {
@@ -3668,14 +3700,15 @@ public final class ProductionJob {
         int totalEmptyUfc = FluidContainers.countTotalEmptyUniversalCells(mc);
         boolean useBucketsFirst = hasBucketWaveInHand(playerInv);
         int bestBucketPriority = Integer.MAX_VALUE;
-        boolean lowOnEmptyCells = totalEmptyUfc < 24;
-        boolean veryLowOnEmptyCells = totalEmptyUfc < 16;
+        int reserve = cellTarget();
+        boolean lowOnEmptyCells = totalEmptyUfc < reserve;
+        boolean veryLowOnEmptyCells = totalEmptyUfc < (reserve + 1) / 2;
 
         // 分配新机器时要扣除运行中机器的蒸汽和 EU 消耗。
         GtMachineInspector.PowerBudget powerBudget = StationRegistry.get().getLastPowerBudget();
         if (!runningStages.isEmpty() && mc.theWorld != null) {
             powerBudget = GtMachineInspector.inspectPowerBudget(
-                    mc.theWorld, feet, RtsConfig.stationScanRadius);
+                    mc.theWorld, feet, com.gtnhrts.world.StorageAccessConfig.get().stationRadius());
         }
         int runningSteamLt = 0;
         long runningEuT = 0L;
@@ -3807,6 +3840,11 @@ public final class ProductionJob {
     }
 
     private WorldStation findFreeCompatibleStation(ProductionPlan.PlannedStage stage, BlockPos3 feet) {
+        var wait = supplyWaits.get(stage.stageIndex);
+        if (wait != null) {
+            if (wait.until > jobTick) return null;
+            supplyWaits.remove(stage.stageIndex);
+        }
         return dispatch.findFree(stage, feet, openCraftingStationPos);
     }
 
@@ -4586,8 +4624,9 @@ public final class ProductionJob {
             ItemKey ufc = ItemKeyAdapter.getUniversalFluidCellKey();
             if (StorageCapacity.countMatching(chestStock, ufc) > 0 && anyUpcomingFluidStages()) {
                 int haveUfc = FluidGuiHelper.countEmptyFluidContainersInInventory(mc);
-                if (haveUfc < RtsConfig.fluidCellReserve) {
-                    nearReadyNeed.merge(ufc, RtsConfig.fluidCellReserve - haveUfc, Integer::sum);
+                int target = cellTarget();
+                if (haveUfc < target) {
+                    nearReadyNeed.merge(ufc, target - haveUfc, Math::max);
                 }
             }
             List<Map<ItemKey, Integer>> demandPasses = Arrays.asList(nearReadyNeed, futureNeed);
@@ -4848,6 +4887,21 @@ public final class ProductionJob {
         }
     }
 
+    /** 只为当前并行波次与下一道可开工工序备容器。已有的满容器在投料后可周转。 */
+    private int cellTarget() {
+        int running = 0, next = 0;
+        for (var stage : plan.stages) {
+            if (completedStages[stage.stageIndex] || stage.recipe.isTinkersSmelteryRecipe()) continue;
+            var run = runningStages.get(stage.stageIndex);
+            if (run == null && !areDependenciesComplete(stage)) continue;
+            int demand = FluidContainers.waveDemand(stage, run == null ? 0 : run.collectedOutput);
+            if (run == null) next = Math.max(next, demand);
+            else running += demand;
+            if (running >= 64) break;
+        }
+        return Math.min(64, running + next);
+    }
+
     private boolean anyUpcomingFluidStages() {
         for (int i = 0; i < plan.stages.size(); i++) {
             if (completedStages[i]) continue;
@@ -4861,30 +4915,6 @@ public final class ProductionJob {
         int sum = 0;
         for (int v : m.values()) sum += v;
         return sum;
-    }
-
-    /** 查找基地已注册工作站中距离玩家脚下 {@code feet} 最近的流体垃圾桶站点。 */
-    private static WorldStation findNearestFluidTrash(BlockPos3 feet) {
-        var access = com.gtnhrts.world.StorageAccessConfig.get();
-        BlockPos3 bound = access.disposalTank();
-        if (bound != null) {
-            // 显式绑定后只向这个储罐排液。离线、被替换或禁止存入时保留单元。
-            if (!access.canDisposeInto(bound, feet)
-                    || !com.gtnhrts.compat.UnifiedStorageBridge.isDisposalTank(Minecraft.getMinecraft().theWorld, bound)) return null;
-            return WorldStation.storage(bound, RtsI18n.zhEn("专用废液罐", "Waste tank"));
-        }
-        List<WorldStation> trashes = StationRegistry.get().getStationsOfType(StationType.FLUID_TRASH);
-        if (trashes.isEmpty()) return null;
-        WorldStation trash = trashes.get(0);
-        double bestDist = feet != null ? trash.pos.distSq(feet) : 0.0D;
-        for (int i = 1; i < trashes.size(); i++) {
-            double d = feet != null ? trashes.get(i).pos.distSq(feet) : 0.0D;
-            if (d < bestDist) {
-                bestDist = d;
-                trash = trashes.get(i);
-            }
-        }
-        return trash;
     }
 
     private record FilledCells(int count, int amountMb) {
@@ -4928,6 +4958,7 @@ public final class ProductionJob {
         // 取料、存放、消耗或人为改动后，数量无法对上就不再自动处理这种单元。
         recyclableCells.entrySet().removeIf(e -> !e.getValue().equals(after.get(e.getKey())));
         verifiedByproducts.retainAll(recyclableCells.keySet());
+        wasteSources.keySet().retainAll(verifiedByproducts);
     }
 
     private void recordFluidOutput(IExecutionStep.FluidCollector collector, ItemKey output,
@@ -4944,6 +4975,11 @@ public final class ProductionJob {
             recyclableCells.put(name, now);
             if (byproduct && (before.count() == 0 || verifiedByproducts.contains(name))) verifiedByproducts.add(name);
             else verifiedByproducts.remove(name);
+            var owner = collector.getRun().assignedStation;
+            var source = owner == null ? null : ProductionLineStore.get().machineLine(owner.pos);
+            if (byproduct && before.count() == 0 && source != null && source.setup.waste() != null
+                    && source.setup.waste().accepts(name)) wasteSources.put(name, source);
+            else if (!byproduct || wasteSources.get(name) != source) wasteSources.remove(name);
         }
     }
 
@@ -4952,15 +4988,14 @@ public final class ProductionJob {
     }
 
     private boolean tryRecycleCells(Minecraft mc, BlockPos3 feet, boolean finishing) {
-        if (!RtsConfig.recycleFluidCells) return false;
-        FluidDisposeAction recycle = recyclableCells.isEmpty() ? null : createUnneededFluidRecycleStep(mc, feet, finishing);
+        FluidDisposeAction recycle = recyclableCells.isEmpty() ? null : createUnneededFluidRecycleStep(mc, feet);
         if (recycle != null) {
             startStep(recycle, -1, false, false, recycle.getTargetPos());
             return true;
         }
-        if (finishing || !RtsConfig.recoverStoredCells || !RtsConfig.returnFluidToTanks
+        if (finishing || !RtsConfig.recoverStoredCells
                 || !anyUpcomingFluidStages() || ProductionInventory.freeSlots(mc) < 2
-                || FluidContainers.countTotalEmptyUniversalCells(mc) >= RtsConfig.fluidCellReserve) return false;
+                || FluidContainers.countTotalEmptyUniversalCells(mc) >= cellTarget()) return false;
         return tryStoredPartialCell(mc, feet);
     }
 
@@ -5005,12 +5040,12 @@ public final class ProductionJob {
     }
 
     boolean needsCellRecycling(int empty) {
-        return empty < RtsConfig.fluidCellReserve && anyUpcomingFluidStages();
+        return empty < cellTarget() && anyUpcomingFluidStages();
     }
 
     private static boolean canReturnTo(Minecraft mc, BlockPos3 pos, FluidStack fs) {
         var access = com.gtnhrts.world.StorageAccessConfig.get();
-        return RtsConfig.recycleFluidCells && RtsConfig.returnFluidToTanks && !WorldStation.isZeroWalkVirtualStorage(pos)
+        return !WorldStation.isZeroWalkVirtualStorage(pos)
                 && access.isStorageWritable(pos, null) && access.isStorageReadable(pos, null)
                 && UnifiedStorageBridge.isDisposalTank(mc.theWorld, pos)
                 && !StationRegistry.get().isAutomationBufferStorage(mc.theWorld, pos)
@@ -5018,7 +5053,7 @@ public final class ProductionJob {
     }
 
     private static WorldStation returnTank(Minecraft mc, BlockPos3 feet, FluidStack fs) {
-        if (!RtsConfig.returnFluidToTanks) return null;
+        if (!RtsConfig.recoverStoredCells) return null;
         WorldStation best = null;
         double distance = Double.MAX_VALUE;
         for (WorldStation tank : StationRegistry.get().getStationsOfType(StationType.STORAGE)) {
@@ -5049,11 +5084,23 @@ public final class ProductionJob {
         return names;
     }
 
-    private FluidDisposeAction createUnneededFluidRecycleStep(Minecraft mc, BlockPos3 feet, boolean finishing) {
+    private FluidDisposeAction authorizedWaste(String name, Map<ItemKey, Integer> protectedMap) {
+        var source = wasteSources.get(name);
+        var cells = recyclableCells.get(name);
+        if (source == null || cells == null || !verifiedByproducts.contains(name)
+                || !isUnneededDisposableByproduct(name, protectedMap)) return null;
+        var sink = source.setup.waste();
+        if (sink == null || !com.gtnhrts.world.StorageAccessConfig.get().permitsWaste(source, sink.destination(), name))
+            return null;
+        WorldStation waste = sink.trash() ? WorldStation.fluidTrash(sink.destination(), source.name)
+                : WorldStation.storage(sink.destination(), source.name);
+        return new FluidDisposeAction(waste, name, cells.count()).forWasteSource(source).expectVolume(cells.amountMb());
+    }
+
+    private FluidDisposeAction createUnneededFluidRecycleStep(Minecraft mc, BlockPos3 feet) {
         Map<ItemKey, Integer> protectedMap = reservations.protectedIngredients();
         Set<String> candidates = recyclableFluidNames(mc, protectedMap);
         if (candidates.isEmpty()) return null;
-        String disposable = null;
         for (ItemStack st : ProductionInventory.slots(mc.thePlayer.inventory.mainInventory)) {
             FluidStack fs = FluidDisposeAction.filledUniversalCell(st);
             if (fs == null) continue;
@@ -5062,13 +5109,10 @@ public final class ProductionJob {
             WorldStation tank = returnTank(mc, feet, fs);
             if (tank != null) return FluidDisposeAction.returnToTank(tank, name, recyclableCells.get(name).count())
                     .expectVolume(recyclableCells.get(name).amountMb());
-            if (!finishing && verifiedByproducts.contains(name) && RtsConfig.canVoidByproduct(name)
-                    && isUnneededDisposableByproduct(name, protectedMap)) disposable = name;
+            var disposal = authorizedWaste(name, protectedMap);
+            if (disposal != null) return disposal;
         }
-        if (disposable == null) return null;
-        WorldStation trash = findNearestFluidTrash(feet);
-        return trash == null ? null : new FluidDisposeAction(trash, disposable, recyclableCells.get(disposable).count())
-                .expectVolume(recyclableCells.get(disposable).amountMb());
+        return null;
     }
 
     private static boolean isUnneededDisposableByproduct(String fluidName, Map<ItemKey, Integer> protectedMap) {
@@ -6187,6 +6231,7 @@ public final class ProductionJob {
             if (!candidate.supportsCircuit(recipe.requiredCircuit)) {
                 return false;
             }
+            if (stage.station != null && !stage.station.setup.equals(candidate.setup)) return false;
             return StageMetrics.machineSlots(stage).fits(candidate, recipe);
         }
     }
