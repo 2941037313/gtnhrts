@@ -41,7 +41,7 @@ public final class BlueprintLibraryService {
     public BlueprintLibraryStore store() { return store; }
     private String now() { return UTC.format(clock.instant()); }
 
-    public BlueprintLibraryView view() {
+    public synchronized BlueprintLibraryView view() {
         BlueprintLibraryStore.LoadResult loaded = store.load();
         if (loaded.quarantined()) {
             return new BlueprintLibraryView(0L, List.of(), Set.of(), true, loaded.errorCode(), loaded.errorMessageKey());
@@ -69,20 +69,20 @@ public final class BlueprintLibraryService {
         return new BlueprintLibraryView.AssetView(asset.meta(), asset.currentVersion(), asset.versions(),
                 asset.deleted(), unreadable, currentBytes, total);
     }
-    public Result<List<BlueprintLibraryView.AssetView>> list(boolean includeDeleted) {
+    public synchronized Result<List<BlueprintLibraryView.AssetView>> list(boolean includeDeleted) {
         BlueprintLibraryView view = view();
         if (view.quarantined()) return fail("list", null, view.libraryRevision(), view.quarantineCode(), view.quarantineMessageKey(), "");
         List<BlueprintLibraryView.AssetView> list = new ArrayList<>();
         for (BlueprintLibraryView.AssetView asset : view.assets()) if (includeDeleted || !asset.deleted()) list.add(asset);
         return Result.success(List.copyOf(list), view.libraryRevision());
     }
-    public Result<BlueprintLibraryView.AssetView> get(String assetId) {
+    public synchronized Result<BlueprintLibraryView.AssetView> get(String assetId) {
         BlueprintLibraryView view = view();
         if (view.quarantined()) return fail("get", assetId, view.libraryRevision(), view.quarantineCode(), view.quarantineMessageKey(), "");
         return view.find(assetId).map(a -> Result.<BlueprintLibraryView.AssetView>success(a, view.libraryRevision()))
                 .orElseGet(() -> fail("get", assetId, view.libraryRevision(), LibraryCodes.ASSET_STATE, LibraryCodes.ASSET_STATE_KEY, "asset not found"));
     }
-    public Result<Blueprint> readCurrent(String assetId) {
+    public synchronized Result<Blueprint> readCurrent(String assetId) {
         BlueprintLibraryStore.LoadResult loaded = store.load();
         if (loaded.quarantined()) return fail("readCurrent", assetId, 0L, loaded.errorCode(), loaded.errorMessageKey(), "library quarantined");
         BlueprintAsset asset = loaded.library().index().assets().get(assetId);
@@ -95,7 +95,7 @@ public final class BlueprintLibraryService {
                 "RTS-DATA-001", LibraryCodes.UNREADABLE_KEY, "content missing");
         return Result.success(content.blueprint(), loaded.library().index().libraryRevision());
     }
-    public Result<BlueprintEditSession> openEditSession(String assetId) {
+    public synchronized Result<BlueprintEditSession> openEditSession(String assetId) {
         BlueprintLibraryStore.LoadResult loaded = store.load();
         if (loaded.quarantined()) return fail("openEditSession", assetId, 0L, loaded.errorCode(), loaded.errorMessageKey(), "");
         BlueprintAsset asset = loaded.library().index().assets().get(assetId);
@@ -104,7 +104,7 @@ public final class BlueprintLibraryService {
         return Result.success(new BlueprintEditSession(assetId, loaded.library().history(assetId)), loaded.library().index().libraryRevision());
     }
     /** Session-scoped commit entry; records the same persisted edit history as direct metadata operations. */
-    public Result<BlueprintLibraryView.AssetView> commitEdit(BlueprintEditSession session, BlueprintEditOp operation) {
+    public synchronized Result<BlueprintLibraryView.AssetView> commitEdit(BlueprintEditSession session, BlueprintEditOp operation) {
         if (session == null || operation == null || !session.assetId().equals(operation.assetId()))
             return fail("commitEdit", session == null ? null : session.assetId(), currentRevision(), LibraryCodes.EDIT_NOT_APPLICABLE,
                     LibraryCodes.EDIT_NOT_APPLICABLE_KEY, "invalid edit session or operation");
@@ -267,7 +267,7 @@ public final class BlueprintLibraryService {
         return Result.success(assetView, revision);
     }
 
-    public Result<BlueprintLibraryView.AssetView> add(Blueprint blueprint, String name, String description,
+    public synchronized Result<BlueprintLibraryView.AssetView> add(Blueprint blueprint, String name, String description,
             List<String> tags, String sourceName, String sourceHash) {
         Normalized normalized = normalizeContent(blueprint, sourceName, sourceHash);
         if (normalized == null) return fail("add", null, currentRevision(), LibraryCodes.CONTENT_INVALID, LibraryCodes.CONTENT_INVALID_KEY, "invalid blueprint content");
@@ -303,7 +303,7 @@ public final class BlueprintLibraryService {
         return completed("add", assetId, revision + 1, "", "");
     }
 
-    public Result<BlueprintLibraryView.AssetView> replaceContent(String assetId, Blueprint blueprint) {
+    public synchronized Result<BlueprintLibraryView.AssetView> replaceContent(String assetId, Blueprint blueprint) {
         Normalized normalized = normalizeContent(blueprint, null, null);
         if (normalized == null) return fail("replaceContent", assetId, currentRevision(), LibraryCodes.CONTENT_INVALID, LibraryCodes.CONTENT_INVALID_KEY, "invalid blueprint content");
         BlueprintLibraryStore.LoadResult loaded = store.load();
@@ -340,7 +340,7 @@ public final class BlueprintLibraryService {
         return completed("replaceContent", assetId, revision + 1, "", "");
     }
 
-    public Result<BlueprintLibraryView.AssetView> rename(String assetId, String newName) {
+    public synchronized Result<BlueprintLibraryView.AssetView> rename(String assetId, String newName) {
         String normalizedName = normalizeName(newName);
         if (normalizedName == null) return fail("rename", assetId, currentRevision(), LibraryCodes.NAME_INVALID, LibraryCodes.NAME_INVALID_KEY, "invalid name");
         BlueprintLibraryStore.LoadResult loaded = store.load();
@@ -363,7 +363,7 @@ public final class BlueprintLibraryService {
         if (!save.success()) return storageFailure("rename", assetId, revision, save);
         return completed("rename", assetId, revision + 1, "", "");
     }
-    public Result<BlueprintLibraryView.AssetView> setTags(String assetId, List<String> tags) {
+    public synchronized Result<BlueprintLibraryView.AssetView> setTags(String assetId, List<String> tags) {
         List<String> normalizedTags = normalizeTags(tags);
         if (normalizedTags == null) return fail("setTags", assetId, currentRevision(), LibraryCodes.QUOTA_EXCEEDED, LibraryCodes.QUOTA_EXCEEDED_KEY, "invalid tags");
         BlueprintLibraryStore.LoadResult loaded = store.load();
@@ -384,7 +384,7 @@ public final class BlueprintLibraryService {
         if (!save.success()) return storageFailure("setTags", assetId, revision, save);
         return completed("setTags", assetId, revision + 1, "", "");
     }
-    public Result<BlueprintLibraryView.AssetView> setDescription(String assetId, String description) {
+    public synchronized Result<BlueprintLibraryView.AssetView> setDescription(String assetId, String description) {
         String normalizedDescription = normalizeDescription(description);
         if (normalizedDescription == null) return fail("setDescription", assetId, currentRevision(), LibraryCodes.QUOTA_EXCEEDED, LibraryCodes.QUOTA_EXCEEDED_KEY, "invalid description");
         BlueprintLibraryStore.LoadResult loaded = store.load();
@@ -410,7 +410,7 @@ public final class BlueprintLibraryService {
         return loaded.quarantined() ? 0L : loaded.library().index().libraryRevision();
     }
 
-    public Result<BlueprintLibraryView.AssetView> switchVersion(String assetId, int targetVersion) {
+    public synchronized Result<BlueprintLibraryView.AssetView> switchVersion(String assetId, int targetVersion) {
         BlueprintLibraryStore.LoadResult loaded = store.load();
         if (loaded.quarantined()) return quarantinedFailure("switchVersion", assetId, loaded);
         BlueprintLibrary library = loaded.library();
@@ -454,7 +454,7 @@ public final class BlueprintLibraryService {
         return completed(op, assetId, revision + 1, "", "");
     }
 
-    public Result<BlueprintLibraryView.AssetView> delete(String assetId) {
+    public synchronized Result<BlueprintLibraryView.AssetView> delete(String assetId) {
         BlueprintLibraryStore.LoadResult loaded = store.load();
         if (loaded.quarantined()) return quarantinedFailure("delete", assetId, loaded);
         BlueprintLibrary library = loaded.library();
@@ -470,7 +470,7 @@ public final class BlueprintLibraryService {
         return completed("delete", assetId, revision + 1, LibraryCodes.ASSET_STATE, LibraryCodes.DELETED_KEY);
     }
 
-    public Result<BlueprintLibraryView.AssetView> restore(String assetId) {
+    public synchronized Result<BlueprintLibraryView.AssetView> restore(String assetId) {
         BlueprintLibraryStore.LoadResult loaded = store.load();
         if (loaded.quarantined()) return quarantinedFailure("restore", assetId, loaded);
         BlueprintLibrary library = loaded.library();
@@ -494,13 +494,13 @@ public final class BlueprintLibraryService {
     }
 
     /** One-time explicit purge confirmation token; the token is consumed only by a successful purge. */
-    public String issuePurgeToken(String assetId) {
+    public synchronized String issuePurgeToken(String assetId) {
         if (assetId == null || assetId.isBlank()) throw new IllegalArgumentException("assetId required");
         String token = "purge:" + assetId + ":" + clock.millis() + ":" + tokenSeq.incrementAndGet();
         purgeTokens.put(assetId, token);
         return token;
     }
-    public Result<BlueprintLibraryView.AssetView> purge(String assetId, String confirmToken) {
+    public synchronized Result<BlueprintLibraryView.AssetView> purge(String assetId, String confirmToken) {
         BlueprintLibraryStore.LoadResult loaded = store.load();
         if (loaded.quarantined()) return quarantinedFailure("purge", assetId, loaded);
         BlueprintLibrary library = loaded.library();
@@ -531,7 +531,7 @@ public final class BlueprintLibraryService {
         return Result.success(before, revision + 1);
     }
 
-    public Result<Boolean> recoverFromBackup(String assetId, Backup backup, boolean confirm) {
+    public synchronized Result<Boolean> recoverFromBackup(String assetId, Backup backup, boolean confirm) {
         if (!confirm || backup == null) return fail("recoverFromBackup", assetId, currentRevision(), LibraryCodes.RECOVERY_FAILED, LibraryCodes.RECOVERY_FAILED_KEY, "explicit confirmation and backup required");
         if (assetId == null || assetId.isBlank()) {
             RecoveryResult result = store.recover(BlueprintLibraryStore.indexKey(), backup);
@@ -552,19 +552,19 @@ public final class BlueprintLibraryService {
         info("recoverFromBackup", assetId, revision, "", LibraryCodes.RESTORED_KEY, "");
         return Result.success(Boolean.TRUE, revision);
     }
-    public Optional<Backup> backupIndex(String reason) { return store.backupIndex(reason); }
-    public Optional<Backup> backupAsset(String assetId, int version, String reason) {
+    public synchronized Optional<Backup> backupIndex(String reason) { return store.backupIndex(reason); }
+    public synchronized Optional<Backup> backupAsset(String assetId, int version, String reason) {
         String name = version <= 0 ? assetId : assetId + ".v" + version;
         return store.backupContent(name, reason);
     }
-    public List<Backup> indexBackups() { return store.indexBackups(); }
-    public List<Backup> assetBackups(String assetId, int version) {
+    public synchronized List<Backup> indexBackups() { return store.indexBackups(); }
+    public synchronized List<Backup> assetBackups(String assetId, int version) {
         String name = version <= 0 ? assetId : assetId + ".v" + version;
         return store.contentBackups(name);
     }
 
-    public Result<BlueprintLibraryView.AssetView> undo(String assetId) { return historyStep(assetId, true); }
-    public Result<BlueprintLibraryView.AssetView> redo(String assetId) { return historyStep(assetId, false); }
+    public synchronized Result<BlueprintLibraryView.AssetView> undo(String assetId) { return historyStep(assetId, true); }
+    public synchronized Result<BlueprintLibraryView.AssetView> redo(String assetId) { return historyStep(assetId, false); }
     private Result<BlueprintLibraryView.AssetView> historyStep(String assetId, boolean undo) {
         String opName = undo ? "undo" : "redo";
         BlueprintLibraryStore.LoadResult loaded = store.load();
