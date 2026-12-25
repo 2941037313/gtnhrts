@@ -1,0 +1,12 @@
+{
+  "schema": "rts-bench-planning-v1",
+  "scenario": "B1",
+  "seed": 14201,
+  "warmupRounds": 3,
+  "measureRounds": 10,
+  "batches": 200,
+  "materialCount": 8,
+  "alternativeCount": 3,
+  "targetFluidMb": 1000,
+  "note": "Synthetic PTFE-shaped fluid/plate plan; no Minecraft registry or world data."
+}
