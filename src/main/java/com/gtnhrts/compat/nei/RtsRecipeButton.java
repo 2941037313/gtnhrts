@@ -13,6 +13,7 @@ import com.gtnhrts.ui.glass.RtsPixelIcons;
 import com.gtnhrts.ui.island.MuoniumIslandBridge;
 import com.gtnhrts.ui.screen.LiquidCommanderScreen;
 import com.gtnhrts.ui.screen.StandaloneQuantityPickerOverlay;
+import com.gtnhrts.world.EnderIoMachine;
 import codechicken.nei.PositionedStack;
 import codechicken.nei.recipe.FurnaceRecipeHandler;
 import codechicken.nei.recipe.GuiRecipeButton;
@@ -26,6 +27,7 @@ import gregtech.api.util.GTUtility;
 import gregtech.nei.GTNEIDefaultHandler;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiScreen;
+import net.minecraft.init.Items;
 import net.minecraft.item.ItemStack;
 import net.minecraft.util.StatCollector;
 import net.minecraftforge.fluids.FluidStack;
@@ -630,6 +632,25 @@ public final class RtsRecipeButton extends GuiRecipeButton {
         return reg != null && reg.contains("integrated_circuit");
     }
 
+    /** Ender IO 的 NEI 卡会把机内工具附在原料后面，不能将这些展示槽写入样板。 */
+    private static List<PositionedStack> materialSlots(String machineId, List<PositionedStack> shown) {
+        if (shown == null || shown.isEmpty()) return List.of();
+        if (EnderIoMachine.SAG.id.equals(machineId)) {
+            // SAG 只有一个进料槽，后面轮播的是可选研磨球。
+            return shown.subList(0, 1);
+        }
+        int n = shown.size();
+        if (EnderIoMachine.SLICE.id.equals(machineId) && n > 2) {
+            var axe = shown.get(n - 2);
+            var shears = shown.get(n - 1);
+            if (axe != null && axe.item != null && axe.item.getItem() == Items.iron_axe
+                    && shears != null && shears.item != null && shears.item.getItem() == Items.shears) {
+                return shown.subList(0, n - 2);
+            }
+        }
+        return shown;
+    }
+
     private static List<PinnedRecipeSpec.SlotInput> extractCardSlotInputs(RecipeHandlerRef ref,
                                                                           String machineId,
                                                                           int[] circuitOut) {
@@ -659,7 +680,7 @@ public final class RtsRecipeButton extends GuiRecipeButton {
 
         List<PositionedStack> ingStacks = ref.handler.getIngredientStacks(ref.recipeIndex);
         if (ingStacks != null) {
-            for (PositionedStack ps : ingStacks) {
+            for (PositionedStack ps : materialSlots(machineId, ingStacks)) {
                 if (ps == null) continue;
                 FluidStack tankFs = extractFluidFromPositionedStack(ps);
                 if (gtRecipe != null && (cutter || gtRecipe.mAltFluidInputs != null)) {

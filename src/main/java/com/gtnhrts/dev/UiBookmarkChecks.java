@@ -6,6 +6,8 @@ import codechicken.nei.NEIClientConfig;
 import codechicken.nei.recipe.Recipe.RecipeId;
 import codechicken.nei.recipe.ShapedRecipeHandler;
 import com.gtnhrts.compat.nei.NeiFavoriteRecipes;
+import com.gtnhrts.compat.nei.RtsRecipeButton;
+import com.gtnhrts.production.recipe.RecipeStep;
 import com.gtnhrts.production.recipe.PinnedRecipeSpec;
 import com.gtnhrts.production.recipe.ProductionQueue;
 import com.gtnhrts.compat.nei.NeiPlanExport;
@@ -92,6 +94,40 @@ final class UiBookmarkChecks {
         }
         checkFavoriteBatch(check, furnace, card);
         if (cpw.mods.fml.common.Loader.isModLoaded("gregtech")) checkAssemblerHeart(check);
+    }
+
+    /** Run only in the isolated Ender IO scenario. Keep the card's material choices for the actual order. */
+    static String enderIoHeart(RecipeStep expected, BiConsumer<Boolean, String> check) {
+        var queue = ProductionQueue.get();
+        var target = expected.primaryOutput;
+        String fallback = PinnedRecipeSpec.encodeIndexedChoice(expected);
+        if (!NEIClientConfig.favoritesEnabled() || FavoriteRecipes.hasManual() || queue.patternFor(target) != null)
+            return fallback;
+        var icon = ItemKeyAdapter.toStack(target);
+        for (var raw : codechicken.nei.recipe.GuiCraftingRecipe.craftinghandlers) {
+            if (!expected.machineId.equals(RtsRecipeButton.resolveMachineId(raw))) continue;
+            var handler = raw.getRecipeHandler("item", icon);
+            if (handler == null) continue;
+            for (int i = 0; i < handler.numRecipes(); i++) {
+                var card = RecipeId.of(handler, i);
+                if (card == null) continue;
+                try {
+                    FavoriteRecipes.setFavorite(icon, card);
+                    NeiFavoriteRecipes.tick();
+                    var pin = queue.patternFor(target);
+                    if (pin == null || !PinnedRecipeSpec.matchesExactRecipe(expected, pin)) continue;
+                    var narrowed = PinnedRecipeSpec.narrowStepToPinnedInputs(expected, pin);
+                    check.accept(narrowed.enderIo() != null && narrowed.enderIo().equals(expected.enderIo()),
+                            "NEI heart preserved inputs and slot layout for " + expected.machineId + " " + target);
+                    return pin;
+                } finally {
+                    FavoriteRecipes.setFavorite(icon, null);
+                    NeiFavoriteRecipes.tick();
+                }
+            }
+        }
+        check.accept(false, "No matching NEI heart for " + expected.machineId + " " + target);
+        return fallback;
     }
 
     private static void checkAssemblerHeart(BiConsumer<Boolean, String> check) {

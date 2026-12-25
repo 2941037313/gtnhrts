@@ -41,6 +41,7 @@ final class EnderIoE2E {
     private boolean started, observedStage;
     private BlockPos3 origin;
     private RecipeStep recipe;
+    private String pin;
     private final Set<ItemKey> provided = new LinkedHashSet<>();
     private volatile String setupFailure;
     private volatile boolean prepared;
@@ -76,6 +77,8 @@ final class EnderIoE2E {
                     .filter(r -> r.machineId.equals(test.machine.id) && r.outputChance == 10000
                             && (test.ingredient == null || r.inputs.stream().anyMatch(input -> input.accepts(test.ingredient))))
                     .findFirst().orElseThrow(() -> new IllegalStateException("Missing test recipe " + test));
+            pin = UiBookmarkChecks.enderIoHeart(recipe, check);
+            recipe = PinnedRecipeSpec.narrowStepToPinnedInputs(recipe, pin);
             prepared = false;
             queue.add(() -> supply(test));
             nextAt = tick + 12;
@@ -84,7 +87,7 @@ final class EnderIoE2E {
         if (!started) {
             int entry = ProductionQueue.get().addNewEntryWithPinnedRecipe(recipe.primaryOutput,
                     ItemKeyAdapter.toStack(recipe.primaryOutput), recipe.primaryOutputCount * test.batches,
-                    PinnedRecipeSpec.encodeIndexedChoice(recipe));
+                    pin);
             started = manager.startQueueEntry(entry);
             check.accept(started, "Started " + test.machine.id + " x" + test.batches);
             if (!started) return true;
