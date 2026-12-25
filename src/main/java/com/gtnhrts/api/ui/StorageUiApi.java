@@ -237,8 +237,8 @@ public final class StorageUiApi {
         if (pos == null) return UiActionResult.fail("NO_TARGET", RtsI18n.zhEn("准星未指向任何方块。", "Crosshair is not pointing at any block."));
         boolean added = toggleWhitelistBlock(pos);
         return UiActionResult.ok((added
-                ? RtsI18n.zhEn("已允许使用这处仓储 · ", "Added to storage whitelist: ")
-                : RtsI18n.zhEn("已取消对这处仓储的单独许可 · ", "Removed from storage whitelist: ")) + pos);
+                ? RtsI18n.zhEn("已允许使用这处仓储 · ", "Storage allowed · ")
+                : RtsI18n.zhEn("已取消对这处仓储的单独许可 · ", "Storage permission removed · ")) + pos);
     }
 
     public UiActionResult toggleLookedBlockBlacklist() {
@@ -246,8 +246,8 @@ public final class StorageUiApi {
         if (pos == null) return UiActionResult.fail("NO_TARGET", RtsI18n.zhEn("准星未指向任何方块。", "Crosshair is not pointing at any block."));
         boolean added = toggleBlacklistBlock(pos);
         return UiActionResult.ok((added
-                ? RtsI18n.zhEn("已移除这处仓储 · ", "Added to storage blacklist: ")
-                : RtsI18n.zhEn("已恢复这处仓储 · ", "Removed from storage blacklist: ")) + pos);
+                ? RtsI18n.zhEn("已移除这处仓储 · ", "Storage removed · ")
+                : RtsI18n.zhEn("已恢复这处仓储 · ", "Storage restored · ")) + pos);
     }
 
     // -------------------------------------------------------------------------

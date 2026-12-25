@@ -1,6 +1,5 @@
 package com.gtnhrts.ui.screen;
 
-import com.gtnhrts.api.ui.RegionDrawDraft;
 import com.gtnhrts.api.ui.StorageUiApi;
 import com.gtnhrts.ui.screen.Builder3DHud.HudLogic;
 import com.gtnhrts.world.BlockPos3;
@@ -22,7 +21,6 @@ class StorageListEditingTest {
     @BeforeEach
     @AfterEach
     void reset() {
-        RegionDrawDraft.clear();
         StorageAccessConfig.get().clearMemory();
         PassiveBlacklistStore.get().clearAllInMemory();
     }
@@ -32,15 +30,37 @@ class StorageListEditingTest {
     }
 
     @Test
-    void rightClickOnlyClearsSingleStorageMarksAndNeverCancelsABoxByEditingIt() {
-        for (String kind : List.of("whitelist", "blacklist")) {
-            assertTrue(HudLogic.shouldClearStorageBlock(1, kind, false));
-            assertFalse(HudLogic.shouldClearStorageBlock(0, kind, false));
-            assertFalse(HudLogic.shouldClearStorageBlock(1, kind, true));
-            assertTrue(HudLogic.isAreaBoxMode("REGION", "", false, "SINGLE", kind, true));
+    void builderActionsMatchWorkspaceAndDoNotOfferExtraRules() {
+        assertArrayEquals(new RegionAction[]{RegionAction.RESTORE_MACHINE, RegionAction.REMOVE_MACHINE,
+                RegionAction.RESTORE_STORAGE, RegionAction.REMOVE_STORAGE, RegionAction.PROTECT, RegionAction.LINE},
+                RegionAction.values());
+        for (boolean storage : List.of(false, true)) {
+            for (boolean remove : List.of(false, true)) {
+                var action = RegionAction.devices(storage, remove);
+                assertEquals(!storage, action.machines());
+                assertEquals(remove, action.removing());
+                assertEquals(remove ? "remove" : "restore", action.preview);
+                assertTrue(HudLogic.isAreaBoxMode("REGION", "", false, "SINGLE", action.preview, true));
+                assertFalse(HudLogic.isAreaBoxMode("REGION", "", false, "SINGLE", action.preview, false));
+            }
         }
-        assertFalse(HudLogic.shouldClearStorageBlock(1, "passive", false));
-        assertFalse(HudLogic.shouldClearStorageBlock(1, "line", false));
+        assertEquals("passive", RegionAction.PROTECT.preview);
+        assertEquals("line", RegionAction.LINE.preview);
+    }
+
+    @Test
+    void savedDefaultNamesAreTranslatedForDisplayButCustomNamesAndWorldDataAreKept() {
+        var generated = new PassiveBlacklistStore.Region("仓储黑名单区", 10, 1, 20, 20, 6, 40);
+        var mark = new StorageListRow(StorageListRow.Kind.BLACKLIST, null, generated);
+        assertEquals(mark.kind().title(), mark.label());
+        assertEquals(mark.label(), mark.customName(StorageAccessConfig.get()));
+        assertEquals("仓储黑名单区", generated.label);
+        var oldArea = new PassiveBlacklistStore.Region("Full Area", 10, 1, 20, 20, 6, 40);
+        assertTrue(StorageListRow.areaName(oldArea, 1).endsWith(" 2"));
+        assertEquals("Full Area", oldArea.label);
+        var named = new PassiveBlacklistStore.Region("采矿站 A", 10, 1, 20, 20, 6, 40);
+        assertEquals("采矿站 A", StorageListRow.areaName(named, 0));
+        assertEquals("采矿站 A", new StorageListRow(StorageListRow.Kind.BLACKLIST, null, named).label());
     }
 
     @Test
@@ -80,27 +100,28 @@ class StorageListEditingTest {
     }
 
     @Test
-    void builderEditsOnlyTheSelectedListForSingleBlocksAndBoxes() {
+    void removingAndRestoringSingleBlocksAndBoxesDoesNotWriteLegacyRules() {
         var cfg = StorageAccessConfig.get();
         cfg.ensureLoadedFor("builder_rules_test", 0);
         cfg.setMachineMode(StorageAccessConfig.MachineMode.WHITELIST);
-        var machine = StorageListRow.Kind.MACHINE_ALLOW;
-        var storageRule = StorageListRow.Kind.WHITELIST;
-        machine.editBlock(target, false);
-        assertEquals(StorageAccessConfig.MachineRule.WHITELIST, cfg.machineRule(target));
-        assertFalse(cfg.isInStorageWhitelist(target));
-        storageRule.editBlock(target, false);
-        machine.editBlock(target, true);
+        cfg.setMachineRule(target, StorageAccessConfig.MachineRule.WHITELIST);
+        storage.addWhitelistBlock(target);
+        var area = new PassiveBlacklistStore.Region("A", target.x, target.y, target.z, next.x, next.y, next.z);
+        cfg.setRemoved(List.of(target), true, true);
+        assertTrue(cfg.removed(target, true));
+        assertFalse(cfg.removed(target, false));
+        cfg.setRemovedArea(area, false, true);
+        assertTrue(cfg.removed(next, false));
+        assertFalse(cfg.removed(next, true));
+        cfg.setRemoved(List.of(target), true, false);
+        assertTrue(cfg.removed(target, false));
+        cfg.setRemovedArea(area, false, false);
+        assertFalse(cfg.removed(target, true));
+        assertFalse(cfg.removed(target, false));
         assertTrue(cfg.isInStorageWhitelist(target));
-        assertEquals(StorageAccessConfig.MachineRule.DEFAULT, cfg.machineRule(target));
-        var deny = StorageListRow.Kind.MACHINE_DENY;
-        RegionDrawDraft.beginStorageRegion(deny.target, "排除区");
-        assertTrue(RegionDrawDraft.commitActive(target, next).ok);
-        assertEquals(StorageAccessConfig.MachineRule.BLACKLIST, cfg.machineRule(next));
+        assertEquals(StorageAccessConfig.MachineRule.WHITELIST, cfg.machineRule(target));
+        assertEquals(StorageAccessConfig.MachineRule.DEFAULT, cfg.machineRule(next));
         assertFalse(cfg.isInStorageBlacklist(next));
-        storageRule.editBlock(target, true);
-        assertEquals(StorageAccessConfig.MachineRule.BLACKLIST, cfg.machineRule(target));
-        assertFalse(cfg.isInStorageWhitelist(target));
     }
 
     @Test

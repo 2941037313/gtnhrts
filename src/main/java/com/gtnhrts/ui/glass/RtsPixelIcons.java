@@ -36,7 +36,7 @@ public final class RtsPixelIcons {
         NAV_LINES("nav_lines", RtsIcons.Icon.LINES),
         NAV_BLUEPRINTS("nav_blueprints", RtsIcons.Icon.BLUEPRINTS),
 
-        // 左侧专项耳栏（5）
+        // 工具入口
         NAV_SPECIAL("nav_special", RtsIcons.Icon.SPECIAL_LEAF),
         NAV_ORESIM("nav_oresim", RtsIcons.Icon.ORESIM),
         NAV_TINKERS("nav_tinkers", RtsIcons.Icon.TINKERS),
@@ -63,7 +63,14 @@ public final class RtsPixelIcons {
         ACT_STOP("act_stop", RtsIcons.Icon.STOP),
         ACT_AUTOBUILD("act_autobuild", RtsIcons.Icon.BOLT),
         ACT_QUEUE("act_queue", RtsIcons.Icon.LIST),
-        STATUS_CORE("status_core", RtsIcons.Icon.ISLAND_DOT);
+        STATUS_CORE("status_core", RtsIcons.Icon.ISLAND_DOT),
+
+        NEI_ORDER("nei_order", RtsIcons.Icon.CRAFTING),
+        NEI_SELECT("nei_select", RtsIcons.Icon.CHECK),
+        EMPTY_QUEUE("empty_queue", RtsIcons.Icon.LIST),
+        EMPTY_PATTERNS("empty_patterns", RtsIcons.Icon.BLUEPRINTS),
+        EMPTY_SEARCH("empty_search", RtsIcons.Icon.SEARCH),
+        EMPTY_LINES("empty_lines", RtsIcons.Icon.LINES);
 
         public final String fileName;
         public final RtsIcons.Icon fallback;
@@ -91,14 +98,18 @@ public final class RtsPixelIcons {
 
     /** 以指定 ARGB 染色/透明度绘制锐利像素图标（使用 GL_NEAREST 采样）。 */
     public static void draw(PixelIcon icon, double cx, double cy, double size, int argbTint) {
-        if (icon == null || size <= 1.0 || LiquidGlassRenderer.currentAlpha() <= 0.004f) return;
+        draw(icon, cx, cy, size, size, argbTint);
+    }
+
+    public static void draw(PixelIcon icon, double cx, double cy, double width, double height, int argbTint) {
+        if (icon == null || Math.min(width, height) <= 1.0 || LiquidGlassRenderer.currentAlpha() <= 0.004f) return;
         int col = LiquidGlassRenderer.modulateAlpha(argbTint);
         int alpha = (col >>> 24) & 0xFF;
         if (alpha <= 1) return;
 
         int texId = resolveTextureId(icon);
         if (texId <= 0) {
-            RtsIcons.draw(icon.fallback, cx, cy, size, argbTint);
+            RtsIcons.draw(icon.fallback, cx, cy, Math.min(width, height), argbTint);
             return;
         }
 
@@ -117,11 +128,10 @@ public final class RtsPixelIcons {
         GL11.glBindTexture(GL11.GL_TEXTURE_2D, texId);
         GL11.glColor4f(r, g, b, a);
 
-        double half = size * 0.5;
-        double x0 = Math.round(cx - half);
-        double y0 = Math.round(cy - half);
-        double x1 = x0 + Math.round(size);
-        double y1 = y0 + Math.round(size);
+        double x0 = cx - width / 2;
+        double y0 = cy - height / 2;
+        double x1 = x0 + width;
+        double y1 = y0 + height;
 
         Tessellator t = Tessellator.instance;
         t.startDrawingQuads();

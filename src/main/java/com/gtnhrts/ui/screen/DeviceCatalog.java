@@ -51,6 +51,8 @@ final class DeviceCatalog {
                   BlockPos3 partner, BlockPos3 network, State state, String alias) {
         boolean storage() { return station.type == StationType.STORAGE; }
         boolean removed() { return state == State.REMOVED; }
+        int priority() { return state == State.FAULT ? 0 : state == State.RESTRICTED ? 1 : 2; }
+        boolean abnormal() { return state == State.FAULT || state == State.RESTRICTED; }
         // A failed structure check blocks use, but the controller was identified and can still be located.
         boolean identified() { return reason != Access.UNKNOWN || station.inspectionFailed(); }
         boolean available() { return storage() ? fetch || deposit : reason == Access.ALLOWED; }
@@ -68,16 +70,18 @@ final class DeviceCatalog {
 
         String key() {
             if (storage()) return network != null ? "me/" + network : "pos/" + station.pos;
-            if (reason == Access.UNKNOWN) return "pos/" + station.pos;
+            if (!identified()) return "pos/" + station.pos;
             // Different machines may share a recipe map. Conversely, line ownership is per address.
             return station.type + "/" + station.machineId + "/" + tier() + "/"
                     + (station.metaTileId > 0 ? station.metaTileId : station.displayName);
         }
     }
 
-    record Filter(Category category, String model, String tier, String query) {
+    record Filter(Category category, String model, String tier, String query, boolean issues) {
+        Filter(Category category, String model, String tier, String query) { this(category, model, tier, query, false); }
         static final Filter ALL = new Filter(null, "", "", "");
-        Filter search(String value) { return new Filter(category, model, tier, value.trim().toLowerCase(Locale.ROOT)); }
+        Filter search(String value) { return new Filter(category, model, tier, value.trim().toLowerCase(Locale.ROOT), issues); }
+        Filter toggleIssues() { return new Filter(category, model, tier, query, !issues); }
         boolean accepts(Device d) {
             return (category == null || d.category == category) && (model.isEmpty() || model.equals(d.station.machineId))
                     && (tier.isEmpty() || tier.equals(d.tier()));
@@ -115,17 +119,58 @@ final class DeviceCatalog {
         Device first() { return members.get(0); }
         int count() { return members.size(); }
         boolean single() { return count() == 1; }
+        Device member(BlockPos3 pos) {
+            int i = position(pos);
+            return i >= 0 ? members.get(i) : null;
+        }
+        int position(BlockPos3 pos) {
+            if (pos != null) for (int i = 0; i < members.size(); i++)
+                if (members.get(i).at(pos)) return i;
+            return -1;
+        }
+        String badge() { return count() + (first().storage() ? zhEn("口", " in") : ""); }
         String title() {
+            if (members.isEmpty()) return zhEn("组内没有异常", "No issues in group");
             if (single()) return first().name();
-            return (first().storage() ? Category.ME.label() : first().station.displayName) + " × " + count();
+            return first().storage() ? Category.ME.label() + " · " + count() + zhEn(" 个入口", " entrances")
+                    : first().station.displayName + " × " + count();
         }
     }
 
     record Result(List<Group> tiles, Group opened, int count, int removedCount) {
-        Device find(BlockPos3 pos) {
-            if (pos != null) for (var tile : tiles)
-                if (tile.single() && tile.first().at(pos)) return tile.first();
+        // The detail can show a controller while the grid still shows model groups.
+        Group containing(BlockPos3 pos) {
+            if (pos != null) {
+                if (opened != null) return opened.member(pos) == null ? null : opened;
+                for (var group : tiles) if (group.member(pos) != null) return group;
+            }
             return null;
+        }
+
+        Device find(BlockPos3 pos) {
+            if (pos != null) for (var group : tiles) {
+                var match = group.member(pos);
+                if (match != null) return match;
+            }
+            return null;
+        }
+
+        Device initial(BlockPos3 last) {
+            Device previous = find(last);
+            if (previous != null) return previous;
+            Device first = null;
+            for (var group : tiles) for (var device : group.members) {
+                if (device.state == State.FAULT) return device;
+                if (first == null) first = device;
+            }
+            return first;
+        }
+
+        Device neighbor(BlockPos3 pos, int delta) {
+            var group = containing(pos);
+            if (group == null) return null;
+            int next = group.position(pos) + delta;
+            return next < 0 || next >= group.count() ? null : group.members.get(next);
         }
     }
 
@@ -154,16 +199,27 @@ final class DeviceCatalog {
             if (d.station.naturalWater || d.storage() != storage) continue;
             if (d.removed()) removedCount++;
             if (d.removed() != removed || !filter.accepts(d) || !match.test(d)) continue;
-            byKey.computeIfAbsent(d.key(), ignored -> new ArrayList<>()).add(d);
+            String key = d.key();
+            if (filter.issues && !d.abnormal()) {
+                // Keep an empty drill-down scoped to its model until the player clears the filter.
+                if (key.equals(opened)) byKey.computeIfAbsent(key, ignored -> new ArrayList<>());
+                continue;
+            }
+            byKey.computeIfAbsent(key, ignored -> new ArrayList<>()).add(d);
             count++;
         }
         var tiles = new ArrayList<Group>();
         if (opened != null && byKey.containsKey(opened)) {
-            var group = new Group(opened, byKey.get(opened));
+            var members = byKey.get(opened);
+            if (!storage) members.sort(java.util.Comparator.comparingInt(Device::priority));
+            var group = new Group(opened, members);
             for (Device d : group.members) tiles.add(new Group(opened, List.of(d)));
             return new Result(tiles, group, group.count(), removedCount);
         }
-        byKey.forEach((key, members) -> tiles.add(new Group(key, members)));
+        byKey.forEach((key, members) -> {
+            if (!storage && members.size() > 1) members.sort(java.util.Comparator.comparingInt(Device::priority));
+            tiles.add(new Group(key, members));
+        });
         return new Result(tiles, null, count, removedCount);
     }
 

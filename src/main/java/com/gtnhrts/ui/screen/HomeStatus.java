@@ -7,9 +7,10 @@ import static com.gtnhrts.client.RtsI18n.zhEn;
 
 final class HomeStatus {
     enum Machine {
-        BLOCKED, CHECK_OUTPUT, LOADING, PROCESSING, RESERVED, IDLE, UNKNOWN, EXCLUDED;
+        FAULT, BLOCKED, CHECK_OUTPUT, LOADING, PROCESSING, RESERVED, IDLE, UNKNOWN, EXCLUDED;
 
-        boolean busy() { return this != IDLE && this != UNKNOWN && this != EXCLUDED; }
+        boolean fault() { return this == FAULT || this == BLOCKED; }
+        boolean busy() { return !fault() && this != IDLE && this != UNKNOWN && this != EXCLUDED; }
     }
 
     static Machine machine(Boolean active, boolean assigned, boolean needsInput, boolean blocked,
@@ -32,7 +33,7 @@ final class HomeStatus {
     }
 
     static String detail(ProductionPlan plan) {
-        if (plan.success) return zhEn(plan.stages.size() + " 道工序", plan.stages.size() + " steps");
+        if (plan.success) return zhEn(plan.stages.size() + " 道工序", plan.stages.size() + (plan.stages.size() == 1 ? " step" : " steps"));
         if (!plan.routeStationShortfalls.isBlank()) return plan.routeStationShortfalls;
         for (var gap : plan.missing) {
             if (gap.stationMissing || gap.item == null || gap.missingCount < 1) continue;

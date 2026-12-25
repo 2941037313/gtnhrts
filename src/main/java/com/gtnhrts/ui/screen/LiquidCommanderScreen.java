@@ -39,6 +39,7 @@ import com.gtnhrts.production.recipe.ProductionPlanner;
 import com.gtnhrts.production.recipe.ProductionQueue;
 import com.gtnhrts.production.recipe.RecipeStep;
 import com.gtnhrts.production.recipe.RecipeTreeNode;
+import com.gtnhrts.ui.glass.CommanderSkin;
 import com.gtnhrts.ui.glass.LiquidGlassRenderer;
 import com.gtnhrts.ui.glass.RtsIcons;
 import com.gtnhrts.ui.glass.RtsTrueTypeFont;
@@ -51,7 +52,6 @@ import com.gtnhrts.ui.planner.RtsDummyContainer;
 import com.gtnhrts.ui.planner.UnifiedCommandDock;
 import com.gtnhrts.ui.theme.RtsTheme;
 import com.gtnhrts.world.StationType;
-import com.gtnhrts.world.StorageAccessConfig;
 import net.minecraft.client.gui.inventory.GuiContainer;
 import net.minecraft.item.ItemStack;
 import com.gtnhrts.building.topdown.client.screen.blueprint.BlueprintMaterial;
@@ -82,17 +82,20 @@ public final class LiquidCommanderScreen extends GuiContainer {
         HOME(RtsIcons.Icon.HOME, "总览", "Overview", false),
         INVENTORY(RtsIcons.Icon.STORAGE, "库存", "Inventory", false),
         AI(RtsIcons.Icon.AI_SPARK, "AI 助手", "AI Assistant", false),
-        CRAFTING(RtsIcons.Icon.CRAFTING, "合成", "Crafting", false),
+        CRAFTING(RtsIcons.Icon.CRAFTING, "终端", "Terminal", false),
         BLUEPRINTS(RtsIcons.Icon.BLUEPRINTS, "蓝图库", "Blueprints", false),
-        STORAGE(RtsIcons.Icon.STORAGE, "工作区", "Work areas", false),
+        STORAGE(RtsIcons.Icon.LINES, "工作区", "Work areas", false),
         LINES(RtsIcons.Icon.LINES, "产线管理", "Production Lines", false),
         SPECIAL(RtsIcons.Icon.SPECIAL_LEAF, "农业与研究", "Farms & Research", true),
         ORESIM(RtsIcons.Icon.ORESIM, "世界探索", "Exploration", true),
         TINKERS(RtsIcons.Icon.TINKERS, "匠魂工坊", "Tinkers' Workshop", true),
         WORLD(RtsIcons.Icon.WORLD, "建造与导航", "Build & Navigate", true),
-        TOOLS(RtsIcons.Icon.SETTINGS, "工具", "Tools", false);
+        TOOLS(RtsIcons.Icon.FOLDER, "工具", "Tools", false);
 
-        static final List<Route> PRIMARY = List.of(HOME, INVENTORY, CRAFTING, STORAGE, TOOLS);
+        static final List<Route> PRIMARY = List.of(HOME, CRAFTING, STORAGE, TOOLS);
+
+        // Older key bindings, NEI and API callers can still request INVENTORY.
+        Route destination() { return this == INVENTORY ? CRAFTING : this; }
 
         public final RtsIcons.Icon icon;
         public final String label;
@@ -287,7 +290,8 @@ public final class LiquidCommanderScreen extends GuiContainer {
 
     public LiquidCommanderScreen(Route initialRoute) {
         super(new RtsDummyContainer());
-        this.route = initialRoute == Route.LINES ? Route.STORAGE : initialRoute != null ? initialRoute : Route.HOME;
+        this.route = initialRoute == Route.LINES ? Route.STORAGE : initialRoute != null ? initialRoute.destination() : Route.HOME;
+        compactInventory = initialRoute == Route.INVENTORY;
         if (initialRoute == Route.LINES) workAreaPage.open("lines");
         this.history.add(this.route);
     }
@@ -317,13 +321,15 @@ public final class LiquidCommanderScreen extends GuiContainer {
 
     public void openCraftingSubTab(String subTab) {
         if (subTab != null && !subTab.isEmpty()) {
-            if ("tree".equals(craftSubTab) && !"tree".equals(subTab)) recipes.commit();
             if ("search".equals(subTab)) {
                 navigate(Route.INVENTORY);
                 return;
             }
             if (this.route != Route.CRAFTING) navigate(Route.CRAFTING);
+            if ("tree".equals(craftSubTab) && !"tree".equals(subTab)) recipes.commit();
+            compactInventory = false;
             terminal.cancelReview();
+            if ("pinned".equals(subTab) || !"tree".equals(subTab) && !"tree".equals(craftSubTab)) board.back();
             this.craftSubTab = subTab;
             this.stageScroll = 0;
             if ("tree".equals(subTab)) {
@@ -371,7 +377,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
         }
         cachedActiveJob = RtsUiApi.crafting().getActiveJob();
         cachedTaskReport = TaskManager.get().taskReport();
-        board.update(cachedQueueEntries, cachedActiveJob, cachedTaskReport);
+        if (!holdingTerminalStack()) board.update(cachedQueueEntries, cachedActiveJob, cachedTaskReport);
         if (!force && slowRefreshSeeded && route == Route.HOME && dashboard.stale(mc)) refreshStationsSnapshot();
         cachedAutoBuild = RtsUiApi.projection().getStatus().autoBuildEnabled;
 
@@ -484,9 +490,9 @@ public final class LiquidCommanderScreen extends GuiContainer {
             ac = RtsUiApi.ai().getConfig();
         }
         inGlobalSearch = ui.registerInput("global_search", "",
-                RtsI18n.zhEn("搜索页面、物品、设备…", "Search pages, items, stations…"), 48);
+                RtsI18n.zhEn("搜索页面、设备、矿脉或物品", "Search pages, devices, veins or items"), 48);
         inCraftSearch = ui.registerInput("craft_search", "",
-                RtsI18n.zhEn("搜索名称、拼音或 @模组", "Find items or stock…"), 48);
+                RtsI18n.zhEn("搜库存 / @模组", "Search inventory / @mod"), 48);
         inAiPrompt = ui.registerInput("ai_prompt", "",
                 RtsI18n.zhEn("输入指令…", "Enter a command…"), 160);
         inAiBaseUrl = ui.registerInput("ai_url", ac.baseUrl,
@@ -585,7 +591,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
 
     private void attachRecipeModeBar(RecipeChoiceContext choice) {
         recipeSaveMode = RecipeSaveMode.ORDER_ONLY;
-        RtsTheme.Palette pal = RtsTheme.resolvedPalette();
+        RtsTheme.Palette pal = CommanderSkin.palette();
         String[] labels = { RtsI18n.zhEn("只用这次", "This order"), RtsI18n.zhEn("以后优先", "Remember") };
         RtsIcons.Icon[] icons = { RtsIcons.Icon.PIN, RtsIcons.Icon.HEART };
         int[] colors = { pal.accent, RecipeTreeCanvas.favoriteTint(pal) };
@@ -680,7 +686,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
         }
         if (cpw.mods.fml.common.Loader.isModLoaded("NotEnoughItems")) {
             actions.add(LiquidWidgets.MenuOption.action(
-                    RtsI18n.zhEn("在 NEI 查看用料，点 S 使用所选配方", "See inputs in NEI and select with S"),
+                    RtsI18n.zhEn("在 NEI 查看用料，点绿勾选择配方", "Click the green check in NEI to use this recipe"),
                     RtsIcons.Icon.SEARCH, false,
                     () -> {
                         if (!checkRecipeChoice(choice)) return;
@@ -757,7 +763,6 @@ public final class LiquidCommanderScreen extends GuiContainer {
         }
         // 让本单也使用样板。清掉此节点的临时覆盖，否则以后删改样板时这单仍会走旧路线。
         choice.entry.setRoutePin(choice.item, null);
-        if (choice.item.equals(choice.entry.target)) choice.entry.setPinnedRecipeOverride(null);
         ui.closePopup();
         cancelRecipeChoices();
         refreshRoute(choice.entry);
@@ -897,6 +902,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
                 extraPages.crackerObsTab, extraPages.worldSubTab);
         recipes.commit();
         recipes.close();
+        dividers.finish();
         commander.release();
         overlays.dispose();
         treePatternDialog.dispose();
@@ -978,7 +984,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
                 lastSnapshotMs = 0L;
             }
         });
-        if (route == Route.INVENTORY && key != null && pinnedMachineId == null) {
+        if (craftingDesk() && key != null && pinnedMachineId == null) {
             overlays.setQuantityReview(qty -> terminal.review(key, qty));
         }
     }
@@ -1057,9 +1063,21 @@ public final class LiquidCommanderScreen extends GuiContainer {
             workAreaPage.open("areas");
             target = Route.STORAGE;
         }
+        if (target == Route.INVENTORY) {
+            if (route == Route.CRAFTING && "tree".equals(craftSubTab)) recipes.commit();
+            target = target.destination();
+            craftSubTab = "queue";
+            compactInventory = true;
+            terminal.cancelReview();
+            ui.setFocusedInputId(null);
+            commander.invalidate();
+        }
         if (target == this.route) return;
         if (route == Route.CRAFTING && "tree".equals(craftSubTab)) recipes.commit();
-        if (route == Route.INVENTORY) terminal.leave();
+        if (target != Route.CRAFTING) {
+            if (inventoryVisible) terminal.leave();
+            terminal.cancelReview();
+        }
         ui.setFocusedInputId(null);
         commander.invalidate();
         this.route = target;
@@ -1116,7 +1134,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
     }
 
     private int hitShellResizeEdge(int vmx, int vmy) {
-        if (!NeiBridge.isCommanderNeiActive() || overlays.isOpen() || ui.isPopupOpen() || holdingTerminalStack()) {
+        if (RtsConfig.uiLayoutLocked || dividers.dragging() || !NeiBridge.isCommanderNeiActive() || isModalOpen() || ui.isPopupOpen()) {
             return 0;
         }
         if (vmy < shellY + headerHeight() + 12 || vmy > shellY + shellH - 20) {
@@ -1128,7 +1146,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
     }
 
     private void renderEdgeResizeGrips(int vmx, int vmy, RtsTheme.Palette pal) {
-        if (!NeiBridge.isCommanderNeiActive() || overlays.isOpen() || ui.isPopupOpen() || holdingTerminalStack()) {
+        if (RtsConfig.uiLayoutLocked || dividers.dragging() || !NeiBridge.isCommanderNeiActive() || isModalOpen() || ui.isPopupOpen()) {
             return;
         }
         int hoverEdge = hitShellResizeEdge(vmx, vmy);
@@ -1178,6 +1196,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
 
     @Override
     protected void drawGuiContainerBackgroundLayer(float partialTicks, int mouseX, int mouseY) {
+        if (dividers.dragging() && (!Mouse.isButtonDown(0) || !craftingDesk() || isModalOpen())) dividers.finish();
         if (resizingShellWidth) {
             if (Mouse.isButtonDown(0)) {
                 UiScaleFrame.update(this.mc);
@@ -1204,15 +1223,11 @@ public final class LiquidCommanderScreen extends GuiContainer {
 
         UiScaleFrame.begin(this.mc);
         try {
-            RtsTheme.ThemeDef theme = RtsTheme.active();
-            RtsTheme.Palette pal = RtsTheme.resolvedPalette(theme);
+            RtsTheme.Palette pal = CommanderSkin.palette();
             boolean animating = CommanderIslandTransition.isRunning();
             PlayerIslandMotion.Sample motion = CommanderIslandTransition.currentSample();
 
             // 窗口动画只控制外壳。面板布局、命中与裁剪共用同一套坐标。
-            float rootAlpha = theme.trueGlass ? RtsTheme.mpRootFactor(RtsConfig.uiGlassTintStrength)
-                    : (pal.dark ? 0.90f : 0.93f);
-            int outerBg = theme.trueGlass ? pal.bg : pal.trmShellBg();
             if (!animating) {
                 renderCommander(vmx, vmy, partialTicks);
                 renderEdgeResizeGrips(vmx, vmy, pal);
@@ -1223,7 +1238,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
                 double sh = motion.height;
                 double sr = motion.radius;
                 // 从灵动岛展开或收回灵动岛的全程中，从第 0 帧起保持主表面可见
-                LiquidGlassRenderer.drawGlassSurface(sx, sy, sw, sh, sr, outerBg, rootAlpha, true, false);
+                CommanderSkin.window(pal, sx, sy, sw, sh, 0);
 
                 // 复刻 PlayerIslandTransition 展开阶段的顶边高光脉冲
                 if (CommanderIslandTransition.isOpening()) {
@@ -1265,6 +1280,54 @@ public final class LiquidCommanderScreen extends GuiContainer {
     private record ViewKey(Route route, String tab, String lang, boolean search, boolean task,
                            Object content, CommanderBounds dock) {}
 
+    private Object craftingSide;
+    private boolean inventoryVisible, recipesVisible, compactInventory;
+    private final TerminalDividers dividers = new TerminalDividers();
+    private CraftingLayout desk;
+
+    private boolean craftingDesk() {
+        return route == Route.CRAFTING && !"tree".equals(craftSubTab);
+    }
+
+    void focusQueue() {
+        compactInventory = false;
+        craftSubTab = "queue";
+        ui.setFocusedInputId(null);
+        refreshView();
+    }
+
+    void focusRecipe() {
+        compactInventory = false;
+        board.back();
+        ui.setFocusedInputId(null);
+        refreshView();
+    }
+
+    private Object prepareCrafting(CraftingLayout layout) {
+        // The inventory is a real container. Hold the other column still during a pick/place sequence.
+        if (recipesVisible && (craftingSide == null || !holdingTerminalStack()))
+            craftingSide = List.of(board.queueLayoutKey(), terminal.patterns().prepare());
+        Object left = inventoryVisible ? terminal.prepare(inCraftSearch, isModalOpen(), layout.inventory()) : false;
+        Object right = terminal.reviewing() ? terminal.prepareReview() : recipesVisible ? craftingSide : false;
+        return List.of(layout, left, right, RtsConfig.uiQueueRows);
+    }
+
+    private void buildCrafting(CommanderWidgets k, CraftingLayout layout) {
+        if (layout.switcher() != null && !terminal.reviewing()) {
+            k.tabs(layout.switcher(), new String[]{zhEn("库存", "Inventory"), zhEn("合成", "Crafting")},
+                    new RtsIcons.Icon[]{RtsIcons.Icon.STORAGE, RtsIcons.Icon.CRAFTING}, compactInventory ? 0 : 1,
+                    index -> {
+                        compactInventory = index == 0;
+                        ui.setFocusedInputId(null);
+                        commander.invalidate();
+                    });
+        }
+        if (inventoryVisible) terminal.build(k, inCraftSearch, dividers);
+        if (layout.divider() != null) dividers.columns(k, layout);
+        if (terminal.reviewing()) terminal.buildReview(k, layout.switcher() == null ? layout.recipes() : k.body);
+        else if (recipesVisible) board.build(k, layout.recipes(), terminal.patterns(), dividers);
+    }
+
     private void renderCommander(int mx, int my, float partial) {
         interiorRenderedThisFrame = true;
         boolean find = inGlobalSearch != null && inGlobalSearch.id.equals(ui.getFocusedInputId());
@@ -1272,17 +1335,17 @@ public final class LiquidCommanderScreen extends GuiContainer {
         pointerX = mx;
         pointerY = my;
         var bounds = new CommanderBounds(shellX, shellY, shellW, shellH);
-        var body = bounds.local().below(bounds.headerHeight()).inset(bounds.pad());
-        CommanderBounds dock = route == Route.INVENTORY && overlays.isQuantityPickerOpen()
-                ? InventoryLayout.dock(body) : null;
+        var body = bounds.body();
+        var layout = craftingDesk() ? CraftingLayout.fit(body, RtsConfig.uiTerminalSplit, compactInventory) : null;
+        desk = layout;
+        CommanderBounds dock = layout != null && overlays.isQuantityPickerOpen() ? layout.orderPanel() : null;
+        inventoryVisible = layout != null && layout.inventory() != null && !(layout.switcher() != null && terminal.reviewing());
+        recipesVisible = layout != null && layout.recipes() != null && !terminal.reviewing() && dock == null;
         overlays.dock(dock == null ? null : dock.move(shellX, shellY));
-        if (route != Route.INVENTORY) terminal.leave();
+        if (!inventoryVisible) terminal.leave();
         Object page = switch (route) {
-            case INVENTORY -> terminal.prepare(inCraftSearch, isModalOpen(),
-                    dock == null ? body : body.before(dock.w() + bounds.pad()), board);
-            case CRAFTING -> "queue".equals(craftSubTab) ? board.layoutKey()
-                    : "pinned".equals(craftSubTab) ? terminal.patterns().prepare()
-                    : "tree".equals(craftSubTab) ? recipes.view(treeMissingOnly, showTreeGraph, collapsedTreePaths) : null;
+            case CRAFTING -> layout == null ? recipes.view(treeMissingOnly, showTreeGraph, collapsedTreePaths)
+                    : prepareCrafting(layout);
             case STORAGE, LINES -> workAreaPage.prepare(mx, my, bounds.w() - 2 * bounds.pad());
             case HOME -> List.of(board.layoutKey(), dashboard.layoutKey(cachedGlobalStatus.hasRecoverableJob,
                     cachedGlobalStatus.recoverableSummary));
@@ -1290,6 +1353,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
         };
         var view = new ViewKey(route, craftSubTab, RtsI18n.activeLanguageCode(), find, active, page, dock);
         commander.render(this, ui, bounds, view, mx, my, partial, k -> {
+            dividers.begin();
             buildNavigation(k, find, active);
             if (route == Route.HOME) dashboard.build(k, board, station -> {
                 workAreaPage.locate(station.station);
@@ -1298,9 +1362,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
                 openStorageSubTab("machines");
                 navigate(Route.STORAGE);
             }, () -> homeQuickControls(pointerX, pointerY, true));
-            else if (route == Route.INVENTORY) terminal.build(k, inCraftSearch, board);
-            else if (route == Route.CRAFTING && !"tree".equals(craftSubTab))
-                board.build(k, "pinned".equals(craftSubTab), terminal);
+            else if (layout != null) buildCrafting(k, layout);
             else if (route == Route.STORAGE || route == Route.LINES) workAreaPage.build(k);
             else if (page instanceof RecipeWorkspace.View tree) buildRecipeWorkspace(k, tree);
             else if (route == Route.TOOLS) tools.build(k, this::navigate, commander::invalidate, this::showToast);
@@ -1410,18 +1472,30 @@ public final class LiquidCommanderScreen extends GuiContainer {
         var close = h.right(size).inset(0, (h.h() - size) / 2);
         var settings = close.move(-control, 0);
         var theme = close.move(-control * 2, 0);
-        var searchBtn = close.move(-control * 3, 0);
-        var taskBtn = close.move(-control * 4, 0);
+        boolean wide = h.w() >= 620;
+        int searchWidth = wide ? 76 : size;
+        var searchBtn = new CommanderBounds(theme.x() - gap - searchWidth, theme.y(), searchWidth, theme.h());
+        var lock = theme.move(-control - searchWidth - gap, 0);
+        var taskBtn = lock.move(-control, 0);
+        boolean locked = RtsConfig.uiLayoutLocked;
+        k.icon(lock, locked ? RtsIcons.Icon.LOCK : RtsIcons.Icon.UNLOCK,
+                locked ? zhEn("解锁布局", "Unlock layout") : zhEn("锁定布局 · 拖动分隔线调整，双击还原",
+                        "Lock layout · Drag dividers to resize, double-click to reset"), () -> {
+                    RtsConfig.uiLayoutLocked = !RtsConfig.uiLayoutLocked;
+                    commander.invalidate();
+                    RtsConfig.save();
+                });
         k.icon(close, RtsIcons.Icon.CLOSE, zhEn("关闭", "Close"), this::requestAnimatedClose);
         k.icon(settings, RtsIcons.Icon.SETTINGS, zhEn("设置", "Settings") + " · " + RtsUiApi.get().getModVersion(), this::openSettingsModal);
         k.icon(theme, k.colors.dark ? RtsIcons.Icon.SUN : RtsIcons.Icon.MOON,
                 k.colors.dark ? zhEn("切换浅色", "Light mode") : zhEn("切换深色", "Dark mode"),
                 () -> RtsTheme.select(k.colors.dark ? "trm-light" : "trm-dark"));
-        k.icon(searchBtn, RtsIcons.Icon.SEARCH, zhEn("搜索页面、物品和设备", "Search pages, items and machines"),
+        k.button(searchBtn, wide ? zhEn("⌘ 全局", "⌘ Global") : "⌘", null, CommanderWidgets.Style.TEXT,
+                zhEn("搜索页面、设备、矿脉或物品", "Search pages, devices, veins or items"),
                 () -> ui.setFocusedInputId(inGlobalSearch.id));
         if (active) k.icon(taskBtn, RtsIcons.Icon.LIST, zhEn("当前任务", "Current task"),
                 () -> taskControls(k.window.x() + taskBtn.x(), k.window.y() + taskBtn.bottom()));
-        var left = h.before(control * (active ? 5 : 4) + gap);
+        var left = h.left((active ? taskBtn : lock).x() - h.x() - gap);
         if (search) {
             k.content(left.inset(0, 3), (x, y, w, height, mx, my) -> drawGlobalSearchBox(x, y, w, height));
             return;
@@ -1430,7 +1504,8 @@ public final class LiquidCommanderScreen extends GuiContainer {
         if (selected < 0) selected = Route.PRIMARY.indexOf(Route.TOOLS);
         var labels = Route.PRIMARY.stream().map(Route::label).toArray(String[]::new);
         int navWidth = Math.min(left.w(), Route.PRIMARY.size() * 108);
-        k.tabs(left.left(navWidth), labels, selected, index -> {
+        var icons = Route.PRIMARY.stream().map(r -> r.icon).toArray(RtsIcons.Icon[]::new);
+        k.tabs(left.left(navWidth), labels, icons, selected, index -> {
             if (Route.PRIMARY.get(index) == Route.CRAFTING) openCraftingSubTab("queue");
             else navigate(Route.PRIMARY.get(index));
         });
@@ -1483,6 +1558,8 @@ public final class LiquidCommanderScreen extends GuiContainer {
         }
         ui.beginFrame();
         recipeCanvas.beginFrame();
+        if (route != Route.CRAFTING || !"tree".equals(craftSubTab) || isModalOpen() || ui.isPopupOpen())
+            recipes.blurBatches();
         ui.setPopupHorizontalBounds(shellX + 8, shellX + shellW - 8);
 
         // 交由 GuiContainer + GTNH 2.9.0 NEI 绘制主外壳（背景层）+ NEI 物品面板 + 原生悬浮提示
@@ -1506,7 +1583,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
 
         UiScaleFrame.begin(this.mc);
         try {
-            RtsTheme.Palette pal = RtsTheme.resolvedPalette();
+            RtsTheme.Palette pal = CommanderSkin.palette();
             int vw = UiScaleFrame.widthInt();
             int vh = UiScaleFrame.heightInt();
 
@@ -1562,9 +1639,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
     }
 
     private void drawToastCard(int tx, int ty, int tw, String text, RtsTheme.Palette pal, RtsTrueTypeFont fToast) {
-        int surf = pal.trmSurface();
-        LiquidGlassRenderer.drawSdfPanel(tx, ty, tw, 34, 10.0, surf, surf, pal.trmHairline(), 1.0f,
-                pal.dark ? 0.50f : 0.20f, 18.0f, 6.0f, 0f, -1f);
+        CommanderSkin.panel(pal, tx, ty, tw, 34);
         LiquidGlassRenderer.drawRoundedRect(tx + 8, ty + 9, 3.0, 16.0, 1.5, pal.accent);
         fToast.draw(text, tx + 19, ty + (34 - fToast.height()) * 0.5, pal.ink);
     }
@@ -1595,9 +1670,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
         }
 
         ui.beginSearchOverlay(px, py, popW, popH, mx, my);
-        int surf = pal.trmSurface();
-        LiquidGlassRenderer.drawSdfPanel(px, py, popW, popH, 12.0, surf, surf, pal.trmFocusLine(), 1.0f,
-                pal.dark ? 0.60f : 0.24f, 24.0f, 8.0f, 0f, -1f);
+        CommanderSkin.window(pal, px, py, popW, popH, 0);
         RtsTrueTypeFont fBold = RtsTrueTypeFont.bold(12.0f);
         RtsTrueTypeFont fSub = RtsTrueTypeFont.regular(10.5f);
         if (hits.isEmpty() || count == 0) {
@@ -1645,7 +1718,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
             if (GlobalSearchPolicy.matchesRoute(r.name(), r.label + " " + r.labelEn, ql)) {
                 out.add(new OmniHit(RtsI18n.zhEn("页面", "Page"), "accent", r.label(),
                         RtsI18n.zhEn("打开页面", "Open page"), new Runnable() {
-                    @Override public void run() { navigate(r); }
+                    @Override public void run() { openSearchResult(r, ql); }
                 }));
             }
         }
@@ -1716,8 +1789,15 @@ public final class LiquidCommanderScreen extends GuiContainer {
         return out;
     }
 
+    private void openSearchResult(Route page, String query) {
+        if (page != Route.CRAFTING) navigate(page);
+        else if (GlobalSearchPolicy.INVENTORY_ALIASES.contains(query))
+            navigate(Route.INVENTORY);
+        else openCraftingSubTab("queue");
+    }
+
     private static final Route[] NAVIGATION = {
-            Route.HOME, Route.INVENTORY, Route.CRAFTING, Route.STORAGE, Route.TOOLS, Route.BLUEPRINTS,
+            Route.HOME, Route.CRAFTING, Route.STORAGE, Route.TOOLS, Route.BLUEPRINTS,
             Route.SPECIAL, Route.ORESIM, Route.TINKERS, Route.WORLD, Route.AI
     };
 
@@ -1732,7 +1812,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
             clearGlobalSearch();
             for (Route page : NAVIGATION) {
                 if (GlobalSearchPolicy.matchesRoute(page.name(), page.label + " " + page.labelEn, query.toLowerCase(Locale.ROOT))) {
-                    navigate(page);
+                    openSearchResult(page, query.toLowerCase(Locale.ROOT));
                     ui.setFocusedInputId(null);
                     return;
                 }
@@ -1742,7 +1822,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
             openCraftingSubTab("search");
             ui.setFocusedInputId(inCraftSearch.id);
         };
-        ui.drawTextInputWithIcon(inGlobalSearch, searchX, cy, searchW, h, RtsIcons.Icon.SEARCH);
+        ui.drawTextInput(null, inGlobalSearch, searchX, cy, searchW, h);
     }
 
     void resumeJob() {
@@ -1800,7 +1880,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
         ui.openContextMenu("cancel_order", pointerX, pointerY, zhEn("取消这项合成任务？", "Cancel this order?"), List.of(
                 LiquidWidgets.MenuOption.item(zhEn("返回", "Back"), false, ui::closePopup),
                 new LiquidWidgets.MenuOption(zhEn("取消任务", "Cancel order"),
-                        zhEn("已投入的材料不会自动退回", "Delivered inputs are not returned"), RtsIcons.Icon.STOP,
+                        inputWarning(), RtsIcons.Icon.STOP,
                         false, false, true, remove)));
     }
 
@@ -1815,7 +1895,6 @@ public final class LiquidCommanderScreen extends GuiContainer {
                 ? selected : PinnedRecipeSpec.encodeIndexedChoice(plan.rootTree.recipe);
         if (queue.savePattern(entry.target, pin)) {
             entry.setRoutePin(entry.target, null);
-            entry.setPinnedRecipeOverride(null);
         }
     }
 
@@ -1928,7 +2007,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
     private void renderAi(int x, int y, int w, int h, int mx, int my) {
         final AiUiApi ai = RtsUiApi.ai();
         AiUiApi.AiStateSnapshot st = cachedAiState != null ? cachedAiState : ai.getState();
-        RtsTheme.Palette pal = RtsTheme.resolvedPalette();
+        RtsTheme.Palette pal = CommanderSkin.palette();
         RtsTrueTypeFont fTitle = RtsTrueTypeFont.bold(18f);
         RtsTrueTypeFont fBold = RtsTrueTypeFont.bold(13f);
         RtsTrueTypeFont fReg = RtsTrueTypeFont.regular(12.5f);
@@ -2082,7 +2161,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
     }
 
     private void renderAiOptions(int rightX, int by, int rightW, int bh, int mx, int my, AiUiApi.AiStateSnapshot st) {
-        var pal = RtsTheme.resolvedPalette();
+        var pal = CommanderSkin.palette();
         var fSub = RtsTrueTypeFont.regular(11.5f);
         var fReg = RtsTrueTypeFont.regular(12.5f);
         var ai = RtsUiApi.ai();
@@ -2259,10 +2338,15 @@ public final class LiquidCommanderScreen extends GuiContainer {
         showToast(RtsI18n.zhEn("正在原地查找设备，用已有库存记录重算队列", "Finding devices and replanning with recorded stock"));
     }
 
+    private static String inputWarning() {
+        return zhEn("已投入机器的材料不会自动退回", "Machine inputs will not be returned automatically");
+    }
+
     private void confirmClear(String id, String title, int x, int y, Runnable clear) {
         ui.openContextMenu(id, x, y, title, List.of(
                 LiquidWidgets.MenuOption.item(RtsI18n.zhEn("取消", "Cancel"), false, ui::closePopup),
-                new LiquidWidgets.MenuOption(RtsI18n.zhEn("确认清空", "Clear all"), "", RtsIcons.Icon.TRASH,
+                new LiquidWidgets.MenuOption(RtsI18n.zhEn("确认清空", "Clear all"),
+                        "clear_queue".equals(id) ? inputWarning() : "", RtsIcons.Icon.TRASH,
                         false, false, true, clear)));
     }
 
@@ -2369,11 +2453,24 @@ public final class LiquidCommanderScreen extends GuiContainer {
         return node.statusNote.isBlank() ? zhEn("使用库存", "From stock") : node.statusNote;
     }
 
+    void fitQueueTree() { recipeCanvas.fit(); }
+
+    void drawQueueTree(ProductionQueue.QueueEntry row, ProductionPlan plan, java.util.Set<String> folded,
+                       int x, int y, int w, int h, int mx, int my) {
+        recipeCanvas.preview(mc, row, plan, folded, x, y, w, h, mx, my,
+                node -> openRecipeChoices(row, plan, node, mx, my, true),
+                node -> openProcessChoices(new RecipeChoiceContext(row, plan, node), mx, my));
+    }
+
     void drawReviewTree(ProductionQueue.QueueEntry draft, ProductionPlan plan, java.util.Set<String> folded,
-                        int x, int y, int w, int h, int mx, int my) {
-        recipeCanvas.options(false, null);
-        recipeCanvas.draw(mc, draft, plan, folded, false, x, y, w, h, mx, my, false,
-                node -> showToast(RtsI18n.zhEn("点右上角的铅笔，加入队列后选择配方", "Use the pencil to create a manual order")), null);
+                        boolean inline, int x, int y, int w, int h, int mx, int my) {
+        Consumer<RecipeTreeNode> hint = node -> showToast(zhEn("点右上角的铅笔，加入队列后选择配方",
+                "Use the pencil to create a manual order"));
+        if (inline) recipeCanvas.preview(mc, draft, plan, folded, x, y, w, h, mx, my, hint, null);
+        else {
+            recipeCanvas.options(false, null);
+            recipeCanvas.draw(mc, draft, plan, folded, false, x, y, w, h, mx, my, false, hint, null);
+        }
     }
 
     void clearTerminalSearch() {
@@ -2383,7 +2480,8 @@ public final class LiquidCommanderScreen extends GuiContainer {
     }
 
     public boolean isPatternEditor() {
-        return route == Route.CRAFTING && "pinned".equals(craftSubTab) && !overlays.isOpen();
+        return route == Route.CRAFTING && "pinned".equals(craftSubTab) && !overlays.isOpen()
+                && !terminal.reviewing() && !(desk != null && desk.switcher() != null && compactInventory);
     }
 
     public void editPattern(ItemKey key, String pin) {
@@ -2391,8 +2489,9 @@ public final class LiquidCommanderScreen extends GuiContainer {
     }
 
     public boolean terminalKey(int code) {
-        return route == Route.INVENTORY
-                && !overlays.isOpen() && terminal.key(code);
+        if (isModalOpen() || ui.isPopupOpen() || ui.hasFocusedInput()) return false;
+        if (recipesVisible && terminal.patterns().key(code)) return true;
+        return inventoryVisible && terminal.key(code);
     }
 
     // ======================== 路由 4：蓝图库与 GTNH Planner ========================
@@ -2418,7 +2517,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
     }
 
     private void renderBlueprints(int x, int y, int w, int h, int mx, int my) {
-        RtsTheme.Palette pal = RtsTheme.resolvedPalette();
+        RtsTheme.Palette pal = CommanderSkin.palette();
         RtsTrueTypeFont fTitle = RtsTrueTypeFont.bold(18f);
         RtsTrueTypeFont fBold = RtsTrueTypeFont.bold(13.5f);
         RtsTrueTypeFont fReg = RtsTrueTypeFont.regular(12.0f);
@@ -2769,16 +2868,6 @@ public final class LiquidCommanderScreen extends GuiContainer {
     public static final class Labels {
         private Labels() {}
 
-        public static String formatStorageFilterMode(StorageAccessConfig.StorageFilterMode mode) {
-            if (mode == null) return RtsI18n.zhEn("黑名单", "Blacklist");
-            switch (mode) {
-                case BLACKLIST: return RtsI18n.zhEn("黑名单", "Blacklist");
-                case WHITELIST: return RtsI18n.zhEn("白名单", "Whitelist");
-                case HYBRID: return RtsI18n.zhEn("混合模式", "Hybrid");
-                default: return mode.name();
-            }
-        }
-
         public static String formatStationType(StationType type) {
             if (type == null) return RtsI18n.zhEn("未知设备", "Unknown Station");
             switch (type) {
@@ -2892,6 +2981,8 @@ public final class LiquidCommanderScreen extends GuiContainer {
 
     /** 面向全局搜索的纯 Java 无头安全跨控制台路由匹配器（绝不触发外部 GuiContainer 类加载）。 */
     public static final class GlobalSearchPolicy {
+        private static final String INVENTORY_ALIASES = "库存 物品 流体 仓库 样板 搜索 inventory stock items fluids patterns search";
+
         private GlobalSearchPolicy() {}
 
         public static boolean matchesRoute(String routeName, String routeLabel, String queryLower) {
@@ -2906,17 +2997,17 @@ public final class LiquidCommanderScreen extends GuiContainer {
                 case "HOME":
                     return "首页 主页 总览 仪表盘 dashboard overview base workflow".contains(q);
                 case "INVENTORY":
-                    return "库存 物品 流体 仓库 样板 搜索 inventory stock items fluids patterns search".contains(q);
+                case "CRAFTING":
+                    return INVENTORY_ALIASES.contains(q)
+                            || "终端 合成 队列 配方 合成树 我的配方 收藏 terminal craft crafting queue tree recipes pinned".contains(q);
                 case "TOOLS":
                     return "工具 常用工具 快捷 tools favorites".contains(q);
                 case "AI":
                     return "llm http agent 工具 模型 对话 commander chat tools model".contains(q);
-                case "CRAFTING":
-                    return "合成 队列 配方 合成树 我的配方 收藏 craft crafting queue tree recipes pinned".contains(q);
                 case "BLUEPRINTS":
                     return "蓝图 流程图 planner blueprint blueprints schematic".contains(q);
                 case "STORAGE":
-                    return "工作区域 机器 权限 仓储 设备 箱子 白名单 黑名单 产线 被动保护 黑箱 外置 io ae2 storage station stations chest whitelist blacklist area machine line lines passive".contains(q);
+                    return "工作区域 机器 权限 仓储 设备 箱子 基地 范围 移除 恢复 产线 被动保护 黑箱 外置 io ae2 storage station stations chest remove restore area machine line lines passive".contains(q);
                 case "LINES":
                     return "产线 黑箱 被动 单机代理 外置 io 输入箱 输出箱 管道 漏斗 line lines production".contains(q);
                 case "SPECIAL":
@@ -2931,10 +3022,6 @@ public final class LiquidCommanderScreen extends GuiContainer {
                     return false;
             }
         }
-    }
-
-    public static String formatStorageFilterMode(StorageAccessConfig.StorageFilterMode mode) {
-        return Labels.formatStorageFilterMode(mode);
     }
 
     public static String formatStationType(StationType type) {
@@ -2987,6 +3074,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
 
     @Override
     protected void mouseClicked(int mouseX, int mouseY, int button) {
+        recipes.blurBatches();
         if (isModalOpen()) {
             handleModalMouseClicked(mouseX, mouseY, button);
             return;
@@ -2998,6 +3086,12 @@ public final class LiquidCommanderScreen extends GuiContainer {
         int vmx = UiScaleFrame.fromMcGuiX(mouseX, this.width);
         int vmy = UiScaleFrame.fromMcGuiY(mouseY, this.height);
 
+        if (dividers.dragging()) return;
+        if (button == 0 && craftingDesk() && !ui.isPopupOpen() && !ui.isOverSearchOverlay(vmx, vmy)
+                && dividers.press(vmx, vmy, System.currentTimeMillis())) {
+            NeiBridge.clearNeiTextFocus();
+            return;
+        }
         if (button == 0 && hitShellResizeEdge(vmx, vmy) != 0) {
             long now = System.currentTimeMillis();
             if (now - lastEdgeClickMs <= 320L) {
@@ -3015,7 +3109,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
             return;
         }
 
-        if (route == Route.INVENTORY && button == 0
+        if (inventoryVisible && button == 0
                 && !overlays.isOpen() && !ui.isPopupOpen() && inCraftSearch.contains(vmx, vmy)) terminal.clickSearch();
         if (button == 3 || button == 4) {
             int next = histIdx + (button == 3 ? -1 : 1);
@@ -3047,6 +3141,10 @@ public final class LiquidCommanderScreen extends GuiContainer {
             treePatternDialog.drag(mx, my, clickedMouseButton, timeSinceLastClick);
             return;
         }
+        if (dividers.dragging()) {
+            if (clickedMouseButton == 0 && !isModalOpen()) dividers.drag(mx, my);
+            return;
+        }
         if (resizingShellWidth && clickedMouseButton == 0) {
             int nextPct = CommanderLayout.widthPercentFromEdgeDrag(UiScaleFrame.widthInt(), mx);
             if (nextPct != RtsConfig.uiCommanderWidthPercent) {
@@ -3064,6 +3162,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
 
     @Override
     protected void mouseMovedOrUp(int mouseX, int mouseY, int state) {
+        if (state == 0 && dividers.finish()) return;
         if (state == 0 && resizingShellWidth) {
             resizingShellWidth = false;
             RtsConfig.save();
@@ -3082,7 +3181,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
     public void handleMouseInput() {
         super.handleMouseInput();
         int wheel = Mouse.getEventDWheel();
-        if (wheel != 0) {
+        if (wheel != 0 && !dividers.dragging()) {
             int mcMx = Mouse.getEventX() * this.width / Math.max(1, this.mc.displayWidth);
             int mcMy = this.height - Mouse.getEventY() * this.height / Math.max(1, this.mc.displayHeight) - 1;
             if (treePatternDialog.isOpen()) {
@@ -3133,22 +3232,23 @@ public final class LiquidCommanderScreen extends GuiContainer {
         if (!NeiBridge.isAnyTextFieldFocused() && !ui.isPopupOpen()) {
             if (keyCode == Keyboard.KEY_ESCAPE && ToolShelf.TOOLS.contains(route)) { navigate(Route.TOOLS); return; }
             if (isCtrlKeyDown() && keyCode == Keyboard.KEY_F) {
-                ui.setFocusedInputId(route == Route.INVENTORY ? inCraftSearch.id : inGlobalSearch.id);
+                if (inventoryVisible && (!recipesVisible || desk.inventory().contains(pointerX - shellX, pointerY - shellY)))
+                    ui.setFocusedInputId(inCraftSearch.id);
+                else if (recipesVisible) terminal.patterns().focusSearch();
+                else ui.setFocusedInputId(inGlobalSearch.id);
                 return;
             }
             if (keyCode == Keyboard.KEY_ESCAPE && route == Route.STORAGE && workAreaPage.back()) return;
-            if (keyCode == Keyboard.KEY_ESCAPE && route == Route.CRAFTING && "queue".equals(craftSubTab) && board.back()) return;
-            if (keyCode == Keyboard.KEY_ESCAPE && isPatternEditor()) {
-                if (!terminal.patterns().back()) openCraftingSubTab("queue");
-                return;
+            if (keyCode == Keyboard.KEY_ESCAPE && craftingDesk()) {
+                if (terminal.cancelReview()) return;
+                if (recipesVisible && (board.back() || terminal.patterns().back())) return;
+                if (isPatternEditor()) { focusQueue(); return; }
             }
             if (keyCode == Keyboard.KEY_ESCAPE && route == Route.CRAFTING && "tree".equals(craftSubTab)) {
                 openCraftingSubTab("queue");
                 return;
             }
             if (terminalKey(keyCode)) return;
-            if (keyCode == Keyboard.KEY_ESCAPE && route == Route.INVENTORY
-                    && terminal.cancelReview()) return;
         }
 
         int invKeyCode = (this.mc != null && this.mc.gameSettings != null && this.mc.gameSettings.keyBindInventory != null)

@@ -116,7 +116,7 @@ public final class ProductionLineUiApi {
         WorldStation station = StationRegistry.get().inspectMachineIo(world, pos);
         if (station == null) return UiActionResult.fail(io.prompt());
         if (StorageAccessConfig.get().isManuallyBlocked(pos)) {
-            return UiActionResult.fail(RtsI18n.zhEn("这个位置已被排除", "This block is blacklisted"));
+            return UiActionResult.fail(RtsI18n.zhEn("这个位置已被排除", "This block is excluded"));
         }
         return io.pick(new MachineIoDraft.Endpoint(pos, station.type,
                 StationRegistry.findPairedDoubleChestPos(world, pos)), store.forEditing(), editingId);

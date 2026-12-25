@@ -9,6 +9,38 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class IslandLayoutTest {
     @Test
+    void tutorialAndMapShareTheRightEdgeWithoutDoublingTheClearance() {
+        var notice = new Rect(960, 0, 1280, 64);
+        var map = new Rect(1000, 0, 1280, 210);
+        var free = IslandLayout.place(1280, 720, 2, 348, 132, null, null, null);
+        var tutorial = IslandLayout.place(1280, 720, 2, 348, 132, null, null, null, notice);
+        assertEquals(free.x(), tutorial.x());
+        assertEquals(free.y() + notice.bottom(), tutorial.y());
+        assertEquals(IslandLayout.place(1280, 720, 2, 348, 132, map, null, null),
+                IslandLayout.place(1280, 720, 2, 348, 132, map, null, null, notice));
+    }
+
+    @Test
+    void controlHitBoxesTrackThePaintedButtonsAndLeaveDeadSpaceBetweenActions() {
+        int x = 28, y = 74, mid = y + (int) RtsDynamicIsland.Layout.CONTROLS_Y;
+        for (int w : new int[]{150, 210, 284, 348}) {
+            double rightEdge = x;
+            for (int i = 0; i < 5; i++) {
+                double center = RtsDynamicIsland.Layout.expandedCtrlX(x, w, i);
+                double half = RtsDynamicIsland.Layout.controlSize(w, i) / 2;
+                assertTrue(center - half > rightEdge + 2);
+                assertTrue(center + half < x + w);
+                assertEquals(i, RtsDynamicIsland.Layout.controlAt(x, y, w, (int) center, mid));
+                assertEquals(i, RtsDynamicIsland.Layout.controlAt(x, y, w, (int) (center + half), mid));
+                int gap = (int) Math.round((rightEdge + center - half) / 2);
+                assertEquals(-1, RtsDynamicIsland.Layout.controlAt(x, y, w, gap, mid));
+                assertEquals(-1, RtsDynamicIsland.Layout.controlAt(x, y, w, (int) center, y + 25));
+                rightEdge = center + half;
+            }
+        }
+    }
+
+    @Test
     void journeyMapUsesPhysicalEdgesIncludingLabelsWhileWailaUsesScaledGuiUnits() {
         var map = IslandLayout.minimap(true, new int[]{1614, 0, 1920, 354}, 1280, 720, 1.5);
         assertEquals(new Rect(1076, 0, 1280, 236), map);

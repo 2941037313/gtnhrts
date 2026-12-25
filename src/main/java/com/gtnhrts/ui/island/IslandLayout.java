@@ -35,11 +35,16 @@ public final class IslandLayout {
 
     public static Slot place(double sw, double sh, double guiScale, double desiredWidth, double minHeight,
                              Rect map, Rect waila, Rect player) {
+        return place(sw, sh, guiScale, desiredWidth, minHeight, map, waila, player, null);
+    }
+
+    static Slot place(double sw, double sh, double guiScale, double desiredWidth, double minHeight,
+                      Rect map, Rect waila, Rect player, Rect achievement) {
         double width = Math.max(0, Math.min(desiredWidth, Math.min(sw - 2 * GAP, Math.max(210, sw / 2 - 36))));
         // Keep the hotbar and lower action/hotkey hints clear, even on a short window.
         double bottom = sh - Math.min(sh / 4, 48 * guiScale) - GAP;
         Rect aim = new Rect(sw / 2 - 14, sh / 2 - 14, sw / 2 + 14, sh / 2 + 14);
-        Rect[] occupied = {map, waila, player, aim};
+        Rect[] occupied = {map, waila, player, achievement, aim};
         Slot best = new Slot(sw - GAP - width, GAP, width, 0);
         for (int side = 0; side < 2; side++) {
             double x = side == 0 ? sw - GAP - width : GAP;

@@ -5,6 +5,8 @@ import com.gtnhrts.production.lines.ProductionLine;
 import com.gtnhrts.production.lines.ProductionLine.PortBinding;
 import com.gtnhrts.production.lines.ProductionLine.PortRole;
 import com.gtnhrts.production.recipe.ItemKey;
+import com.gtnhrts.production.recipe.ProductionPlan;
+import com.gtnhrts.production.execution.TaskReport;
 import com.gtnhrts.world.BlockPos3;
 import com.gtnhrts.world.WorldStation;
 import org.junit.jupiter.api.Test;
@@ -14,12 +16,92 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class CommanderInteractionTest {
     @Test void oneButtonClickIsOneStepEvenIfTheRequestedUnitIsABucket() {
-        assertEquals(1000, OrderBoard.buttonStep(1000, false, false, true));
-        assertEquals(-1000, OrderBoard.buttonStep(-1, false, false, true));
-        assertEquals(10_000, OrderBoard.buttonStep(1, true, false, true));
-        assertEquals(64_000, OrderBoard.buttonStep(1, true, true, true));
-        assertEquals(10, OrderBoard.buttonStep(1, true, false, false));
-        assertEquals(-64, OrderBoard.buttonStep(-1, false, true, false));
+        assertEquals(1000, OrderBoard.buttonStep(1000, 1000, false, false, true));
+        assertEquals(-1000, OrderBoard.buttonStep(2000, -1, false, false, true));
+        assertEquals(10_000, OrderBoard.buttonStep(10_000, 1, true, false, true));
+        assertEquals(64_000, OrderBoard.buttonStep(64_000, 1, true, true, true));
+        assertEquals(10, OrderBoard.buttonStep(10, 1, true, false, false));
+        assertEquals(-64, OrderBoard.buttonStep(128, -1, false, true, false));
+        assertEquals(64, 1 + OrderBoard.buttonStep(1, 1, false, true, false));
+        assertEquals(10, 1 + OrderBoard.buttonStep(1, 1, true, false, false));
+        assertEquals(64_000, 1000 + OrderBoard.buttonStep(1000, 1, false, true, true));
+    }
+
+    @Test void taskCountOnlyAffectsTheTopOfTheRecipeColumn() {
+        for (var width : new int[]{562, 846, 1102, 1180}) {
+            var body = new CommanderBounds(0, 0, width, 656).body();
+            var split = CraftingLayout.fit(body);
+            var right = split.recipes();
+            assertEquals(body.x(), split.inventory().x());
+            assertEquals(body.right(), right.right());
+            assertEquals(split.inventory().right() + CommanderBounds.GAP, right.x());
+            assertEquals(right, split.orderPanel());
+            assertTrue(InventoryLayout.fit(split.inventory()).bagPitch() >= 20);
+            int columns = VirtualGrid.columns(right, OrderBoard.TILE_WIDTH);
+            assertTrue(columns >= 4);
+            assertEquals(0, CraftingLayout.orderHeight(right, 0));
+            assertEquals(82, CraftingLayout.orderHeight(right, 1));
+            assertEquals(82, CraftingLayout.orderHeight(right, columns));
+            assertEquals(124, CraftingLayout.orderHeight(right, columns + 1));
+            for (int count : new int[]{0, 1, 30, 100, 1000}) {
+                var library = right.below(CraftingLayout.orderHeight(right, count));
+                assertTrue(library.h() >= 320);
+                assertEquals(0, CraftingLayout.savedHeight(library, 0));
+                assertEquals(32, CraftingLayout.savedHeight(library, 1));
+                assertTrue(CraftingLayout.savedHeight(library, 1000) <= library.h());
+                assertEquals(right.bottom(), library.bottom());
+            }
+        }
+        var tiny = new CommanderBounds(0, 0, 380, 315);
+        assertNull(CraftingLayout.fit(tiny).inventory());
+        var compact = CraftingLayout.fit(tiny);
+        assertEquals(tiny.below(CraftingLayout.SEPARATION), compact.recipes());
+        var inventory = CraftingLayout.fit(tiny, 500, true);
+        assertEquals(compact.recipes(), inventory.inventory());
+        assertEquals(compact.switcher(), inventory.switcher());
+        assertNull(inventory.recipes());
+        assertNull(CraftingLayout.fit(tiny).orderPanel());
+    }
+
+    @Test void steppingThroughOrdersScrollsOnlyWhenTheNextTileIsClipped() {
+        var position = new VirtualGrid.Position();
+        position.remember(46, 6, 42);
+        position.reveal(13, 6, 42, 210);
+        assertEquals(46, position.offset(6, 42));
+        position.reveal(6, 6, 42, 210);
+        assertEquals(42, position.offset(6, 42));
+        position.reveal(36, 6, 42, 210);
+        assertEquals(84, position.offset(6, 42));
+        position.reveal(0, 6, 42, 210);
+        assertEquals(0, position.offset(6, 42));
+    }
+
+    @Test void queueFiltersAlwaysKeepTheCountWhenDraggedToNarrowWidths() {
+        for (var title : List.of("异常", "Issues", "合成队列", "Queue")) {
+            for (int count : new int[]{0, 4, 30, 100, 1000}) {
+                assertEquals(Integer.toString(count), OrderBoard.filterCaption(title, count, 20, 11));
+                assertEquals(title + " " + count, OrderBoard.filterCaption(title, count, 150, 12));
+                String caption = OrderBoard.filterCaption(title, count, 53, 11);
+                assertTrue(caption.endsWith(Integer.toString(count)));
+                assertTrue(com.gtnhrts.ui.glass.RtsTrueTypeFont.bold(11).width(caption) <= 53);
+            }
+        }
+    }
+
+    @Test void queueKeepsIssueShapesAndTextDistinct() {
+        var item = ItemKey.of("test:missing");
+        var plan = ProductionPlan.fail(item, 10, java.util.Map.of(),
+                List.of(new ProductionPlan.MissingRequirement(item, 3, "")), null, "");
+        var missing = OrderBoard.state(false, false, null, null, plan);
+        var report = new TaskReport(TaskReport.State.PAUSED, "", "", "", "", "");
+        var paused = OrderBoard.state(true, true, null, report, plan);
+        assertEquals(OrderBoard.State.SUPPLIES, missing);
+        assertEquals(OrderBoard.State.PAUSED, paused);
+        assertTrue(missing.issue() && paused.issue());
+        assertNotEquals(missing.icon, paused.icon);
+        assertNotEquals(missing.label(), paused.label());
+        assertFalse(OrderBoard.state(true, true, null, null, null).issue());
+        assertFalse(OrderBoard.state(false, false, null, null, null).issue());
     }
 
     @Test void settingsConsumeSelectionAndConstructionKeysBeforeReturningToTheWorld() {
@@ -43,6 +125,19 @@ class CommanderInteractionTest {
         assertEquals(132, hint.produced());
         assertEquals(2, hint.remainder(130));
         assertNull(OrderMaterials.hint(Integer.MAX_VALUE, 2));
+    }
+
+    @Test void englishQuantitiesMatchSingleItemsBucketsAndStacks() {
+        var previous = com.gtnhrts.client.RtsI18n.getLanguageOverrideForTest();
+        try {
+            com.gtnhrts.client.RtsI18n.setLanguageOverrideForTest("en_US");
+            assertEquals("1 item", OrderMaterials.split(1, 64, false));
+            assertEquals("1 stack × 64 + 1 item", OrderMaterials.split(65, 64, false));
+            assertEquals("1 bucket + 18 L", OrderMaterials.split(1018, 64, true));
+            assertEquals("2 stacks × 64 + 2 items", OrderMaterials.split(130, 64, false));
+        } finally {
+            com.gtnhrts.client.RtsI18n.setLanguageOverrideForTest(previous);
+        }
     }
 
     @Test void batchAdjustmentsNeverSetZeroOrAnIncompleteBatch() {
@@ -70,21 +165,23 @@ class CommanderInteractionTest {
         for (int w : new int[]{320, 440, 560, 686, 790, 1024, 1280}) {
             for (int h : new int[]{220, 324, 415, 520, 680}) {
                 var body = new CommanderBounds(11, 49, w, h);
-                var dock = InventoryLayout.dock(body);
-                var view = InventoryLayout.fit(dock == null ? body : body.before(dock.w() + 12));
+                var layout = CraftingLayout.fit(body, 500, true);
+                var dock = layout.orderPanel();
+                var view = InventoryLayout.fit(layout.inventory());
                 assertTrue(view.columns() >= 9);
                 assertEquals(view.rowPitch(), view.cellWidth());
-                assertTrue(view.rowPitch() <= 34);
-                assertTrue(9 * view.bagPitch() <= view.bag().w());
+                assertTrue(view.rowPitch() >= 20 && view.rowPitch() <= 24);
+                assertEquals(view.columns() * view.rowPitch(), view.bag().w());
                 assertTrue(view.grid().w() >= view.columns() * view.cellWidth());
                 assertEquals(0, view.poolRows(0));
                 assertEquals(1, view.poolRows(1));
                 assertEquals(view.visibleRows() + 1, view.poolRows(50_000));
-                assertTrue(view.search().bottom() <= view.filters().y());
+                assertTrue(view.search().bottom() <= view.filters().y()
+                        || view.search().right() < view.filters().x());
                 assertTrue(view.filters().bottom() <= view.grid().y());
                 assertTrue(view.grid().bottom() <= view.bag().y());
                 assertEquals(body.bottom(), view.bag().bottom());
-                assertTrue(view.visibleRows() > 0 && view.visibleRows() < 24);
+                assertTrue(view.visibleRows() > 0 && view.visibleRows() * view.rowPitch() <= body.h());
                 assertEquals(0, view.scrollLimit(0));
                 assertTrue(view.scrollLimit(50000) > 0);
                 if (dock != null) assertTrue(view.grid().right() < dock.x());
@@ -95,9 +192,9 @@ class CommanderInteractionTest {
     @Test void referenceScreenHasRoomForMoreThanNineColumnsAndCanFoldTheBag() {
         var b = new CommanderBounds(11, 60, 690, 595);
         var dense = InventoryLayout.fit(b, 28, false);
-        assertEquals(24, dense.columns());
+        assertEquals(28, dense.columns());
         assertTrue(dense.visibleRows() >= 13);
-        assertEquals(28, dense.bagPitch());
+        assertEquals(42, dense.bagPitch());
         var folded = InventoryLayout.fit(b, 28, true);
         assertEquals(dense.columns(), folded.columns());
         assertTrue(folded.visibleRows() >= dense.visibleRows() + 4);

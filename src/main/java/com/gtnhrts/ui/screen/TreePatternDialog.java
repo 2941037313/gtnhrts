@@ -123,7 +123,7 @@ final class TreePatternDialog {
                     ? selected : PinnedRecipeSpec.encodeIndexedChoice(node.recipe);
             if (!PinnedRecipeSpec.recipeIdentityOf(pin).isEmpty()
                     && !queue.disabledRecipes().entries().containsKey(PinnedRecipeSpec.recipeIdentityOf(pin))) {
-                boolean hasRoutePin = order.hasRoutePin(item) || (isRoot && order.getPinnedRecipeOverride() != null);
+                boolean hasRoutePin = order.hasRoutePin(item);
                 boolean hasPattern = queue.patternFor(item) != null;
                 boolean hasFavorite = queue.favoriteFor(item) != null;
                 boolean autoPlanned = !isRoot && !hasRoutePin && !hasPattern && !hasFavorite;
@@ -223,11 +223,9 @@ final class TreePatternDialog {
         }
         for (ItemKey item : patterns.keySet()) {
             entry.setRoutePin(item, null);
-            if (item.equals(entry.target)) entry.setPinnedRecipeOverride(null);
         }
         for (ItemKey item : favorites.keySet()) {
             entry.setRoutePin(item, null);
-            if (item.equals(entry.target)) entry.setPinnedRecipeOverride(null);
         }
         Runnable callback = onSaved;
         close();

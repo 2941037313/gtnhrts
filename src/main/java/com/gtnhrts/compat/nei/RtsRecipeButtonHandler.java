@@ -77,7 +77,7 @@ public final class RtsRecipeButtonHandler {
                 return 0;
             }
             if (ctrlDown) {
-                return maxStackSize > 1 ? maxStackSize : 64;
+                return maxStackSize > 0 ? maxStackSize : 64;
             }
             if (shiftDown) {
                 return 1;
@@ -93,13 +93,10 @@ public final class RtsRecipeButtonHandler {
             return quickCraftCount(shiftDown, ctrlDown, 64, false);
         }
 
-        /**
-         * 判断点击 NEI 配方按钮时是否应当钉选当前页面配方：
-         * 仅当玩家从 RTS「合成配方树」点击节点进入配方选择模式（{@code [S]} 按钮）且队列正处于待解析状态时才执行钉选；
-         * 普通浏览 NEI 点击 {@code [R]} 下单一律以目标产物为准（绝不自动锁死当前页面配方或机器，保证规划器可全局择优）。
-         */
-        public static boolean shouldPinClickedNeiRecipe(boolean resolveMode, boolean resolvingInQueue) {
-            return resolveMode && resolvingInQueue;
+        public static int dragCount(boolean shift, boolean ctrl, int maxStackSize, boolean fluid) {
+            if (fluid) return ctrl ? 64000 : shift ? 16000 : 1000;
+            int stack = maxStackSize > 0 ? maxStackSize : 64;
+            return ctrl ? stack : shift ? Math.min(stack, 16) : 1;
         }
     }
 

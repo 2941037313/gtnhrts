@@ -22,13 +22,6 @@ final class BindingSelection {
         return RegionDrawDraft.getActive() == draft;
     }
 
-    private boolean singleMark() {
-        return switch (draft.kind) {
-            case WORK_AREA, PRODUCTION_LINE, CROP_FARM -> false;
-            default -> area.hasCornerA() && !area.isReady();
-        };
-    }
-
     UiActionResult pick(BlockPos3 hit) {
         if (!current()) return expired();
         if (hit == null) return UiActionResult.fail(zhEn("请对准一个方块", "Aim at a block"));
@@ -56,7 +49,7 @@ final class BindingSelection {
 
     UiActionResult save() {
         if (!current()) return expired();
-        return RegionDrawDraft.commitActive(area.getCornerA(), singleMark() ? area.getCornerA() : area.getCornerB());
+        return RegionDrawDraft.commitActive(area.getCornerA(), area.getCornerB());
     }
 
     void cancel() {
@@ -70,7 +63,6 @@ final class BindingSelection {
     String prompt() {
         if (draft.machineIo != null) return draft.machineIo.prompt();
         if (area.isReady()) return zhEn("核对范围，左键可重选终点", "Check bounds or click to replace corner B");
-        if (singleMark()) return zhEn("Enter 绑定单格，或左键选对角", "Enter for one block or click the opposite corner");
         if (draft.kind == RegionDrawDraft.TargetKind.CROP_FARM) {
             return area.isIdle() ? zhEn("左键选农田地面起点", "Click the first ground block")
                     : zhEn("左键选同高度对角，至少 3×3", "Click opposite corner at the same height, at least 3×3");
@@ -79,22 +71,12 @@ final class BindingSelection {
                 : zhEn("左键选对角", "Click the opposite corner");
     }
 
-    String positions() {
-        MachineIoDraft io = draft.machineIo;
-        if (io != null) {
-            StringBuilder line = new StringBuilder();
-            for (MachineIoDraft.Point point : MachineIoDraft.Point.values()) {
-                if (line.length() > 0) line.append("  ");
-                if (point == io.next()) line.append("> ");
-                line.append(point.label()).append(' ').append(coords(io.pos(point)));
-            }
-            return line.toString();
-        }
+    String areaPositions() {
         String size = area.isReady() ? "    " + area.getWidth() + "×" + area.getHeight() + "×" + area.getDepth() : "";
         return "A " + coords(area.getCornerA()) + "    B " + coords(area.getCornerB()) + size;
     }
 
-    private static String coords(BlockPos3 pos) {
+    static String coords(BlockPos3 pos) {
         return pos == null ? "—" : pos.x + "," + pos.y + "," + pos.z;
     }
 }

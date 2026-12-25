@@ -44,7 +44,7 @@ class InventoryGridTest {
         var window = new CommanderBounds(60, 18, 596, 402);
         var row = new Row(ItemKey.of("test:ore"), 64, false);
         var rows = Collections.nCopies(17, row);
-        var layout = InventoryLayout.fit(window.local().below(30).inset(8), 27, false, rows.size());
+        var layout = InventoryLayout.fit(window.local().below(30).inset(8), 27, false);
         var clicks = new ArrayList<Row>();
         var screen = CommanderWindow.mount(new GuiScreen(), new LiquidWidgets(), window, 720, 450,
                 "gtnhrts.light", k -> k.root.child(new InventoryGrid(k, layout, () -> rows, 999,
@@ -56,10 +56,11 @@ class InventoryGridTest {
              var renderer = Mockito.mockStatic(LiquidGlassRenderer.class)) {
             var grid = (InventoryGrid) screen.getMainPanel().getChildren().get(0);
             assertEquals(0, grid.offset());
-            assertEquals(layout.rowPitch(), grid.getArea().height);
+            assertEquals(layout.grid().h(), grid.getArea().height);
+            assertEquals(layout.columns(), grid.getChildren().size());
             assertFalse(grid.getScrollArea().mouseScroll(6, 6, -120, false));
             int x = grid.getArea().x + rows.size() * layout.rowPitch() - 1;
-            int y = window.y() + layout.bag().y() - 1;
+            int y = grid.getArea().y + layout.rowPitch() - 1;
             point(screen, x, y);
             paint(screen, grid);
             press(screen, 0);
@@ -68,6 +69,8 @@ class InventoryGridTest {
             paint(screen, grid);
             press(screen, 0);
             point(screen, x, y + 1);
+            press(screen, 0);
+            point(screen, x, window.y() + layout.bag().y() - 1);
             press(screen, 0);
             assertEquals(List.of(row), clicks);
         } finally { close(screen); }
@@ -155,7 +158,7 @@ class InventoryGridTest {
 
     @Test void backpackButtonsAndHeldStacksHaveIdenticalHitAreas() {
         var window = new CommanderBounds(46, 20, 346, 285);
-        var bag = new TerminalInventoryGrid(window.x() + 12, window.y() + 123, 21);
+        var bag = new TerminalInventoryGrid(window.x() + 12, window.y() + 123, 24, 286);
         var pressed = new ArrayList<Integer>();
         var screen = CommanderWindow.mount(new GuiScreen(), new LiquidWidgets(), window, 460, 340,
                 "gtnhrts.light", k -> {
@@ -171,13 +174,16 @@ class InventoryGridTest {
              var sound = Mockito.mockStatic(Interactable.class)) {
             for (int cell = 0; cell < 36; cell++) {
                 int x = bag.x(cell), y = bag.y(cell);
-                for (int d : new int[]{0, bag.slotSize() - 1, bag.slotSize(), bag.pitch() - 1}) {
-                    pressed.clear();
-                    point(screen, x + d, y);
-                    press(screen, 0);
-                    point(screen, x, y + d);
-                    press(screen, 1);
-                    assertEquals(d < bag.slotSize() ? List.of(bag.at(x + d, y), bag.at(x, y + d)) : List.of(), pressed);
+                int w = bag.slotWidth(cell), h = bag.slotSize();
+                for (int dx : new int[]{0, w - 1, w, w + 1}) {
+                    for (int dy : new int[]{0, h - 1, h, h + 1}) {
+                        pressed.clear();
+                        point(screen, x + dx, y + dy);
+                        press(screen, 0);
+                        int expected = dx < w && dy < h ? bag.index(cell) : -1;
+                        assertEquals(expected, bag.at(x + dx, y + dy));
+                        assertEquals(expected < 0 ? List.of() : List.of(expected), pressed);
+                    }
                 }
             }
             point(screen, bag.left(), bag.y(27) - 1);

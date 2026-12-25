@@ -43,14 +43,14 @@ final class TerminalCatalog {
     record Row(ItemKey key, int count, boolean pattern) {}
     record Grid(int columns, int visible, int pitch) {
         static Grid fit(int width, int height) {
-            return fit(width, height, 28);
+            return fit(width, height, InventoryLayout.PREFERRED_PITCH);
         }
 
         static Grid fit(int width, int height, int slot) {
             int usable = Math.max(1, width - InventoryLayout.SCROLLBAR);
-            // NEI's pitch is already in the host's logical pixels. Leave any remainder in the margin.
-            int pitch = Math.min(usable, Math.max(InventoryLayout.MIN_PITCH, Math.min(InventoryLayout.MAX_PITCH, slot)));
-            int columns = usable / pitch;
+            // Leave spare pixels in the margin. The grid never stretches to fill a short result set.
+            int pitch = Math.max(InventoryLayout.MIN_PITCH, Math.min(InventoryLayout.MAX_PITCH, slot));
+            int columns = Math.max(1, usable / pitch);
             return new Grid(columns, Math.max(0, height / pitch), pitch);
         }
         int rows(int size) { return size <= 0 ? 0 : 1 + (size - 1) / columns; }
@@ -60,6 +60,7 @@ final class TerminalCatalog {
 
     static String badge(ItemKey item, int count) {
         if (item == null || !fluid(item)) return compact(count);
+        if (count > 0 && count % 1000 == 0) return compact(count / 1000) + "B";
         if (count < 10_000) return count + "L";
         return compact(count) + "L";
     }

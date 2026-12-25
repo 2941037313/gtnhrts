@@ -23,7 +23,6 @@ import java.nio.ByteOrder;
 import java.nio.IntBuffer;
 import java.util.HashMap;
 import java.util.Iterator;
-import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -317,6 +316,51 @@ public final class LiquidGlassRenderer {
         int rKey = quantizeRadius(r);
         NinePatch patch = getFillPatch(rKey);
         drawNinePatch(patch, x, y, w, h, r, col, col, true);
+    }
+
+    // One small seamless grain mask for the whole panel. UVs are relative to the window.
+    private static int grainTexture;
+    private static final int GRAIN_SIZE = 64;
+
+    static BufferedImage grainTile() {
+        var mask = new BufferedImage(GRAIN_SIZE, GRAIN_SIZE, BufferedImage.TYPE_INT_ARGB);
+        var random = new java.util.Random(0x47544E48L);
+        for (int y = 0; y < GRAIN_SIZE; y++) {
+            for (int x = 0; x < GRAIN_SIZE; x++) {
+                int alpha = random.nextInt(160) + (((x + y) & 7) == 0 ? 92 : 0);
+                mask.setRGB(x, y, (alpha << 24) | 0xFFFFFF);
+            }
+        }
+        return mask;
+    }
+
+    public static void drawGrain(int x, int y, int w, int h, int ink) {
+        drawGrain((double) x, y, w, h, ink);
+    }
+
+    public static void drawGrain(double x, double y, double w, double h, int ink) {
+        if (w <= 0 || h <= 0 || activeAlpha <= .004f) return;
+        GL11.glEnable(GL11.GL_TEXTURE_2D);
+        if (grainTexture == 0) {
+            grainTexture = uploadWhiteAlphaTexture(grainTile());
+            GL11.glBindTexture(GL11.GL_TEXTURE_2D, grainTexture);
+            GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_WRAP_S, GL11.GL_REPEAT);
+            GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_WRAP_T, GL11.GL_REPEAT);
+        } else GL11.glBindTexture(GL11.GL_TEXTURE_2D, grainTexture);
+        GL11.glDisable(GL11.GL_ALPHA_TEST);
+        GL11.glEnable(GL11.GL_BLEND);
+        OpenGlHelper.glBlendFunc(GL11.GL_SRC_ALPHA, GL11.GL_ONE_MINUS_SRC_ALPHA, GL11.GL_ONE, GL11.GL_ONE_MINUS_SRC_ALPHA);
+        int color = modulateAlpha(ink);
+        GL11.glColor4f((color >> 16 & 255) / 255f, (color >> 8 & 255) / 255f, (color & 255) / 255f, (color >>> 24) / 255f);
+        double u = w / GRAIN_SIZE, v = h / GRAIN_SIZE;
+        Tessellator t = Tessellator.instance;
+        t.startDrawingQuads();
+        t.addVertexWithUV(x, y + h, 0, 0, v);
+        t.addVertexWithUV(x + w, y + h, 0, u, v);
+        t.addVertexWithUV(x + w, y, 0, u, 0);
+        t.addVertexWithUV(x, y, 0, 0, 0);
+        t.draw();
+        GL11.glColor4f(1f, 1f, 1f, 1f);
     }
 
     public static void drawRoundedGradientRect(double x, double y, double w, double h, double radius,

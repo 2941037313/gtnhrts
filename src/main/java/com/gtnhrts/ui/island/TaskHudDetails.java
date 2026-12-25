@@ -18,7 +18,9 @@ import java.util.List;
 import static com.gtnhrts.client.RtsI18n.zhEn;
 
 /** Extra facts from the former HUD, sampled together with the report, never drawn separately. */
-record TaskHudDetails(String action, List<Line> lines) {
+record TaskHudDetails(String action, List<Line> lines, Inspection inspection) {
+    record Inspection(String name, String location, String skip, String exclude) {}
+    TaskHudDetails(String action, List<Line> lines) { this(action, lines, null); }
     static final TaskHudDetails EMPTY = new TaskHudDetails("", List.of());
 
     static TaskHudDetails capture(Minecraft mc, RtsSummarySnapshot summary, ProjectionStatusSnapshot builds) {
@@ -30,6 +32,17 @@ record TaskHudDetails(String action, List<Line> lines) {
         }
         var lines = new ArrayList<Line>();
         var tm = TaskManager.get();
+        if (tm.manualInspection() && summary.report.state() == TaskReport.State.WAITING) {
+            var pos = tm.inspectionHighlight(false);
+            if (pos != null) {
+                var station = com.gtnhrts.world.StationRegistry.get().discoveredAt(pos);
+                var label = station == null ? zhEn("高亮的容器", "Highlighted container") : station.displayName;
+                String unbound = zhEn("未绑定", "Unbound");
+                return new TaskHudDetails(RtsKeyHandler.inspectionKeys(), List.of(), new Inspection(label, pos.toString(),
+                        RtsKeyHandler.keyLabel(RtsKeyHandler.KEY_SKIP_STORAGE, unbound),
+                        RtsKeyHandler.keyLabel(RtsKeyHandler.KEY_EXCLUDE_STORAGE, unbound)));
+            }
+        }
         var projection = tm.getActiveProjection();
         if (projection != null && projection.itemKey != null) {
             lines.add(new Line(Field.TARGET, projection.itemKey.displayName + " " + projection.pos));

@@ -49,20 +49,11 @@ public final class StandaloneQuantityPickerOverlay {
         return INSTANCE.overlays.isOpen() && INSTANCE.ownerScreen == mc.currentScreen;
     }
 
-    public void open(ItemKey key, ItemStack stack, String pinnedMachineId) {
-        open(key, stack, pinnedMachineId, null);
-    }
-
-    public void openFromRecipe(ItemKey key, ItemStack stack, String manualPin) {
-        open(key, stack, null, manualPin);
-    }
-
-    private void open(ItemKey key, ItemStack stack, String pinnedMachineId, String manualPin) {
+    public void open(ItemKey key, ItemStack stack, String recipePin) {
         Minecraft mc = Minecraft.getMinecraft();
         if (mc == null || mc.currentScreen == null || key == null) return;
         this.ownerScreen = mc.currentScreen;
-        this.overlays.openQuantityPicker(this.ui, key, stack, pinnedMachineId, null);
-        this.overlays.setManualRecipeHint(manualPin);
+        this.overlays.openQuantityPicker(this.ui, key, stack, recipePin, null);
     }
 
     public int[] avoidRect(GuiScreen owner) {
@@ -172,7 +163,12 @@ public final class StandaloneQuantityPickerOverlay {
                 lastKeyEventNanos = nanos;
             }
         } catch (Throwable ignored) {}
-        overlays.handleKeyTyped(ui, ch, code, toastConsumer);
+        return handleKeyTyped(ch, code, GuiScreen.isShiftKeyDown(), GuiScreen.isCtrlKeyDown());
+    }
+
+    public boolean handleKeyTyped(char ch, int code, boolean shift, boolean ctrl) {
+        if (!isOpen()) return false;
+        overlays.handleKeyTyped(ui, ch, code, shift, ctrl, toastConsumer);
         if (!overlays.isOpen()) close();
         return true;
     }

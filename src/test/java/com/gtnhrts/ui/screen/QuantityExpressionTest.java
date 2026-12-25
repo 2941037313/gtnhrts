@@ -64,6 +64,46 @@ class QuantityExpressionTest {
     }
 
     @Test
+    void fastStepsStartAtTenOrSixtyFourButPreserveAnEditedQuantity() {
+        picker.openQuantityPickerHeadless(ui, ItemKey.of("minecraft:chest"), null);
+        picker.scroll(120, false, true);
+        assertEquals("64", picker.getQuantityInputValue());
+        key('\0', 200, false, true); // Ctrl + Up
+        assertEquals("128", picker.getQuantityInputValue());
+        picker.scroll(-240, false, true);
+        assertEquals("1", picker.getQuantityInputValue());
+        key('\0', 200, true, false);
+        assertEquals("10", picker.getQuantityInputValue());
+        picker.scroll(120, true, false);
+        assertEquals("20", picker.getQuantityInputValue());
+
+        picker.openQuantityPickerHeadless(ui, ItemKey.of("minecraft:chest"), null);
+        picker.scroll(240, false, true);
+        assertEquals("128", picker.getQuantityInputValue());
+        picker.openQuantityPickerHeadless(ui, ItemKey.of("minecraft:chest"), null);
+        for (char c : "2+3".toCharArray()) key(c, 0, false, false);
+        picker.scroll(120, false, true);
+        assertEquals("69", picker.getQuantityInputValue());
+        picker.scroll(-120, false, true);
+        assertEquals("5", picker.getQuantityInputValue());
+    }
+
+    @Test
+    void bucketStepsReturnToOneBucketAndAllowExactLitres() {
+        picker.openQuantityPickerHeadless(ui, ItemKey.fluid("water"), null);
+        picker.scroll(120, false, true);
+        assertEquals("64000", picker.getQuantityInputValue());
+        picker.scroll(-120, false, true);
+        assertEquals("1000", picker.getQuantityInputValue());
+        picker.scroll(120, true, false);
+        assertEquals("10000", picker.getQuantityInputValue());
+        picker.openQuantityPickerHeadless(ui, ItemKey.fluid("water"), null);
+        for (char c : "18".toCharArray()) key(c, 0, false, false);
+        picker.scroll(120, true, false);
+        assertEquals("10018", picker.getQuantityInputValue());
+    }
+
+    @Test
     void invalidFormulaKeepsDialogOpenAndStepsApplyToTheCorrectedValue() {
         picker.openQuantityPickerHeadless(ui, ItemKey.fluid("water", "Water"), null);
         for (char c : "16000/0".toCharArray()) key(c, 0, false, false);

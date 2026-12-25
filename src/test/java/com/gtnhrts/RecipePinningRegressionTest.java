@@ -1,7 +1,6 @@
 package com.gtnhrts;
 
 import com.gtnhrts.client.RtsI18n;
-import com.gtnhrts.compat.nei.RtsRecipeButtonHandler;
 import com.gtnhrts.production.recipe.IRecipeSource;
 import com.gtnhrts.production.recipe.InGameRecipeSource;
 import com.gtnhrts.production.recipe.IngredientSpec;
@@ -31,9 +30,9 @@ import java.util.Set;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
- * 覆盖全部配方钉选（{@code [R]} 产出优先入队 / {@code [S]} 配方树精确钉选）与同种类矿辞优先工作流的纯无头回归测试套件：
+ * 覆盖配方钉选（{@code [R]} 本单配方 / {@code [S]} 合成树节点）与同种类矿辞优先工作流的纯无头回归测试套件：
  * 包括同机器多卡位配方（网格原料与编程电路号）消歧、严格禁止静默回退至未钉选配方、缺失诊断配方树实时重规划与回队列恢复、
- * GT 工具材质钉选覆盖、矿辞备选优先、匠魂/流体键名对称查询，以及普通 NEI {@code [R]} 产出优先与同木种栅栏/床合成一致性校验。
+ * GT 工具材质钉选覆盖、矿辞备选优先、匠魂/流体键名对称查询，以及同木种栅栏/床合成一致性校验。
  */
 public class RecipePinningRegressionTest {
 
@@ -552,33 +551,50 @@ public class RecipePinningRegressionTest {
         assertEquals("Crafting Table · 钢锭 ×1 + 圆石 ×4", RtsI18n.pinSummary(encoded));
     }
 
-    /**
-     * 验证普通 NEI {@code [R]} 按钮严格遵循“目标产出优先（不自动钉选当前浏览配方卡）”契约：
-     * 唯有从缺失诊断配方树进入 {@code [S]} 精确解析模式时才写入配方钉选；普通浏览雨林橡木切橡木木板配方页点击 {@code [R]} 时，
-     * 队列仅记录未钉选的目标产出橡木木板，使规划器直接利用库存中的普通橡木原木完成合成，而不会傻等缺失的雨林橡木。
-     */
     @Test
-    void normalNeiRButtonIsOutputFirstNeverAutoPinningRainforestOakForOakPlanks() throws Exception {
-        // 1. 按钮策略契约：仅配方树解析模式（[S]）才钉选具体配方卡；普通 NEI [R] 即使存在残留解析态也绝不自动钉选
-        assertFalse(RtsRecipeButtonHandler.ButtonPolicy.shouldPinClickedNeiRecipe(false, false));
-        assertFalse(RtsRecipeButtonHandler.ButtonPolicy.shouldPinClickedNeiRecipe(false, true),
-                "Normal [R] button must never auto-pin even if a stale resolution state exists");
-        assertFalse(RtsRecipeButtonHandler.ButtonPolicy.shouldPinClickedNeiRecipe(true, false));
-        assertTrue(RtsRecipeButtonHandler.ButtonPolicy.shouldPinClickedNeiRecipe(true, true),
-                "Recipe Tree [S] button must pin the explicitly selected NEI recipe card");
+    void chestOrderUsesTheAssemblerCardEvenWithAFavoriteWorkbenchRecipe() {
+        var chest = ItemKey.of("minecraft:chest");
+        var plank = ItemKey.of("minecraft:planks");
+        var table = new RecipeStep("craft:chest", RecipeStep.Kind.CRAFTING_3X3, "vanilla:crafting_table",
+                0, -1, 1, List.of(IngredientSpec.consumed(plank, 8)), List.of(), false, chest, 1, List.of());
+        var assembler = new RecipeStep("gt:chest", RecipeStep.Kind.GT_MACHINE, "gt.recipe.assembler",
+                1, -1, 40, List.of(IngredientSpec.consumed(plank, 8)), List.of(), false, chest, 1, List.of());
+        var recipes = List.of(table, assembler);
+        var selected = PinnedRecipeSpec.findBestMatchingStep(recipes, assembler.machineId, -1,
+                List.of(PinnedRecipeSpec.SlotInput.single(plank, 8)));
+        assertSame(assembler, selected);
+        var queue = ProductionQueue.get();
+        String favorite = PinnedRecipeSpec.encodeIndexedChoice(table);
+        queue.pinRecipe(chest, favorite);
+        queue.addOrIncrement(chest, null, 1);
+        var previous = queue.getSelectedEntry();
+        queue.addWithPinnedRecipe(chest, null, 1, PinnedRecipeSpec.encodeIndexedChoice(selected));
+        var order = queue.getSelectedEntry();
+        assertNotSame(previous, order);
+        var workbench = WorldStation.craftingStation(new BlockPos3(1, 64, 0), "工作台");
+        var machine = WorldStation.gtMachine(new BlockPos3(2, 64, 0), assembler.machineId, "组装机", 1, 1100, -1);
+        IRecipeSource source = key -> chest.equals(key) ? recipes : List.of();
+        queue.replanAll(Map.of(plank, 32), List.of(workbench, machine), source);
+        assertTrue(previous.getLastPlan().success);
+        assertTrue(order.getLastPlan().success);
+        assertEquals(table.recipeId, previous.getLastPlan().stages.get(0).recipe.recipeId);
+        assertEquals(assembler.recipeId, order.getLastPlan().stages.get(0).recipe.recipeId);
+        assertEquals(favorite, queue.getPinnedRecipes().get(chest.canonicalKey()));
+        assertNull(queue.recipeForRepeat(previous));
+        assertEquals(PinnedRecipeSpec.encodeIndexedChoice(assembler), queue.recipeForRepeat(order));
+        var missingMachine = ProductionPlanner.plan(chest, 1, true, Map.of(plank, 8), List.of(workbench),
+                source, queue.getEffectivePinnedRecipes(order));
+        assertFalse(missingMachine.success, "A missing assembler must not redirect the order to a workbench");
+        assertTrue(order.hasRoutePin(chest));
+        order.setRoutePin(chest, null);
+        assertFalse(order.hasRoutePin(chest));
+        assertNull(queue.recipeForRepeat(order));
+        assertNull(order.getLastPlan());
+        assertEquals(favorite, queue.getEffectivePinnedRecipes(order).get(chest.canonicalKey()));
+    }
 
-        // 2. 源码级防回退守卫：确保 RtsRecipeButton 普通 [R] 快捷入队与数量选择器均显式传入 null 钉选参数（产出优先）
-        String btnSrc = new String(
-                java.nio.file.Files.readAllBytes(java.nio.file.Paths.get(
-                        "src/main/java/com/gtnhrts/compat/nei/RtsRecipeButton.java")),
-                java.nio.charset.StandardCharsets.UTF_8);
-        assertTrue(btnSrc.contains("enqueueOrStart(key, outStack, quickCount, null)"),
-                "Normal NEI [R] quick-craft must pass null pin (output-first)");
-        assertTrue(btnSrc.contains("StandaloneQuantityPickerOverlay.get().open(key, outStack, null)"),
-                "Normal NEI [R] quantity picker must pass null pin (output-first)");
-
-        // 3. 在浏览“雨林橡木 -> 橡木木板”页面点击 [R] 时，按未钉选模式将橡木木板加入队列，
-        //    使 ProductionPlanner 直接用库存已有的普通橡木原木合成橡木木板，而不会卡在缺失雨林橡木上！
+    @Test
+    void itemOnlyOrdersStillChooseRecipesAccordingToStock() {
         ItemKey rainforestOakLog = ItemKey.of("gregtech:gt.blocklogs", 7, "雨林橡木");
         ItemKey vanillaOakLog = ItemKey.of("minecraft:log", 0, "橡木原木");
         ItemKey oakPlanks = ItemKey.of("minecraft:planks", 0, "橡木木板");
@@ -598,7 +614,7 @@ public class RecipePinningRegressionTest {
 
         ProductionQueue q = ProductionQueue.get();
         int idx = q.addOrIncrement(oakPlanks, null, 4);
-        assertTrue(q.getPinnedRecipes().isEmpty(), "Output-first NEI queueing must not add entries to Pinned Recipes");
+        assertTrue(q.getPinnedRecipes().isEmpty());
 
         Map<ItemKey, Integer> stock = new LinkedHashMap<>();
         stock.put(vanillaOakLog, 4);

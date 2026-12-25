@@ -10,45 +10,33 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class RecipeAndMarkSelectionTest {
     @Test
-    void cardHintIsLocalToTheManualPickerAndExplicitLibrarySelectionTakesPrecedence() {
-        var picker = new LiquidOverlays();
-        var widgets = new LiquidWidgets();
-        var shelf = ItemKey.of("minecraft:bookshelf");
-        picker.openQuantityPickerHeadless(widgets, shelf, null);
-        picker.setManualRecipeHint("gt.recipe.assembler");
-        assertEquals("gt.recipe.assembler", picker.manualRecipePin());
-        picker.openQuantityPickerHeadless(widgets, shelf, null);
-        assertEquals("", picker.manualRecipePin());
-        picker.openQuantityPickerHeadless(widgets, shelf, "vanilla:crafting_table");
-        picker.setManualRecipeHint("gt.recipe.assembler");
-        assertEquals("vanilla:crafting_table", picker.manualRecipePin());
-    }
-
-    @Test
-    void pressingEnterUsesTheCurrentCardAndDoesNotLeakIntoTheNextOrder() {
+    void manualAndQueuedOrdersKeepTheirOwnCardAndLeaveItemOrdersAutomatic() {
         var queue = ProductionQueue.get();
         var picker = new LiquidOverlays();
         var widgets = new LiquidWidgets();
-        var shelf = ItemKey.of("minecraft:bookshelf");
+        var chest = ItemKey.of("minecraft:chest");
+        String assembler = "gt.recipe.assembler||gt:chest||Planks||C-1;minecraft:planks@0x8";
         queue.clear();
         try {
-            picker.openQuantityPickerHeadless(widgets, shelf, null);
-            picker.setManualRecipeHint("gt.recipe.assembler");
+            picker.openQuantityPickerHeadless(widgets, chest, assembler);
             assertTrue(picker.handleKeyTyped(widgets, '\r', 28, false, false, null));
             var manual = queue.getSelectedEntry();
             assertTrue(manual.isManualTree());
-            assertEquals("gt.recipe.assembler", queue.getEffectivePinnedRecipes(manual).get(shelf.canonicalKey()));
-            picker.openQuantityPickerHeadless(widgets, shelf, null);
-            picker.setManualRecipeHint("gt.recipe.assembler");
+            assertEquals(assembler, queue.getEffectivePinnedRecipes(manual).get(chest.canonicalKey()));
+            picker.openQuantityPickerHeadless(widgets, chest, assembler);
             assertTrue(picker.handleKeyTyped(widgets, '\r', 28, false, true, null));
-            var automatic = queue.getSelectedEntry();
-            assertNotSame(manual, automatic);
-            assertFalse(automatic.isManualTree());
-            assertNull(automatic.getPinnedRecipeOverride());
-            picker.openQuantityPickerHeadless(widgets, shelf, "vanilla:crafting_table");
+            var queued = queue.getSelectedEntry();
+            assertFalse(queued.isManualTree());
+            assertEquals(assembler, queued.getPinnedRecipeOverride());
+            picker.openQuantityPickerHeadless(widgets, chest, "vanilla:crafting_table");
             assertTrue(picker.handleKeyTyped(widgets, '\r', 28, false, true, null));
             assertEquals("vanilla:crafting_table", queue.getSelectedEntry().getPinnedRecipeOverride());
-            assertEquals("gt.recipe.assembler", queue.getEffectivePinnedRecipes(manual).get(shelf.canonicalKey()));
+            picker.openQuantityPickerHeadless(widgets, chest, null);
+            assertTrue(picker.handleKeyTyped(widgets, '\r', 28, false, true, null));
+            assertNull(queue.getSelectedEntry().getPinnedRecipeOverride());
+            assertEquals(4, queue.size());
+            assertEquals(assembler, queue.getEffectivePinnedRecipes(queued).get(chest.canonicalKey()));
+            assertEquals(assembler, queue.getEffectivePinnedRecipes(manual).get(chest.canonicalKey()));
         } finally {
             queue.clear();
         }

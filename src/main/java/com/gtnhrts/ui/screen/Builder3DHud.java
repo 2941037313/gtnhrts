@@ -29,6 +29,8 @@ import com.gtnhrts.compat.nei.NeiBridge;
 import com.gtnhrts.production.lines.ProductionLine;
 import com.gtnhrts.production.recipe.ItemKey;
 import com.gtnhrts.production.recipe.ItemKeyAdapter;
+import com.gtnhrts.ui.glass.CommanderSkin;
+import com.gtnhrts.ui.island.IslandObstacles;
 import com.gtnhrts.ui.glass.LiquidGlassRenderer;
 import com.gtnhrts.ui.glass.RtsIcons;
 import com.gtnhrts.ui.glass.RtsTrueTypeFont;
@@ -82,7 +84,7 @@ public final class Builder3DHud {
         WRENCH(RtsIcons.Icon.TINKERS, "扳手", "Wrench",
                 "选择连接面，再点管道或线缆", "Select a face, then a pipe or cable"),
         REGION(RtsIcons.Icon.STORAGE, "划区", "Regions",
-                "标记仓储、产线或保护区", "Mark storage, production lines or protected areas"),
+                "移除或恢复设备、划定产线和保护区", "Remove or restore devices, mark lines and protected areas"),
         NAV(RtsIcons.Icon.WORLD, "导航", "Navigate",
                 "前往目标位置或使用方块", "Walk to a destination or use a block");
 
@@ -169,29 +171,6 @@ public final class Builder3DHud {
             return isPlaceTool && hasHotbarStack && !isBlueprintCapture && !hasSelectedBlueprint && !hasActiveRegionDraft;
         }
 
-        public static String regionColorKindForDraft(String draftKindName, String fallbackRegionKind) {
-            if (draftKindName != null) {
-                switch (draftKindName) {
-                    case "WORK_AREA": return "workArea";
-                    case "MACHINE_WHITELIST":
-                    case "STORAGE_WHITELIST": return "whitelist";
-                    case "MACHINE_BLACKLIST":
-                    case "STORAGE_BLACKLIST": return "blacklist";
-                    case "PASSIVE_PROTECTION": return "passive";
-                    case "PRODUCTION_LINE": return "line";
-                    default: break;
-                }
-            }
-            return normalizeRegionColorKind(fallbackRegionKind);
-        }
-
-        public static String normalizeRegionColorKind(String raw) {
-            if ("blacklist".equals(raw) || "passive".equals(raw) || "line".equals(raw)) {
-                return raw;
-            }
-            return "whitelist";
-        }
-
         public static boolean isAreaBoxMode(String toolName,
                                             String demoMode,
                                             boolean bpCaptureBoxMode,
@@ -270,10 +249,6 @@ public final class Builder3DHud {
 
         public static boolean shouldUnmarkDemolishOnRightClick(int button, String activeToolName, boolean areaBoxMode) {
             return button == 1 && "DEMOLISH".equals(activeToolName) && !areaBoxMode;
-        }
-
-        public static boolean shouldClearStorageBlock(int button, String kind, boolean boxMode) {
-            return button == 1 && !boxMode && ("whitelist".equals(kind) || "blacklist".equals(kind));
         }
 
         /** 纯 Java 滚轮守卫：确保当鼠标悬停在模态框、弹出菜单/抽屉、HUD 外框或 NEI 上时，areaBox 绝不抢占滚轮。 */
@@ -454,8 +429,7 @@ public final class Builder3DHud {
     private boolean cullListOpen = false;
     private ForgeDirection wrenchSide = ForgeDirection.NORTH;
     private String regionMode = "BOX"; // 区域框选模式：BOX | SINGLE
-    private StorageListRow.Kind regionList = StorageListRow.Kind.MACHINE_DENY;
-    private String regionKind = "blacklist"; // 区域规则类型：whitelist | blacklist | passive | line
+    private RegionAction regionAction = RegionAction.REMOVE_MACHINE;
     private String navAction = "walk"; // 导航动作类型：walk | use
     private int selectedPlannerIdx = 0;
     private String selectedBpFile = "";
@@ -619,21 +593,13 @@ public final class Builder3DHud {
         return HudLogic.isPlacementPreviewAllowed(placeTool, hasSlot, bpCap, hasBp, hasDraft);
     }
 
-    /** 返回 3D 区域高亮的颜色类别：{@code "whitelist"}、{@code "blacklist"}、{@code "passive"} 或 {@code "line"}。 */
     public String getRegionPreviewColorKind() {
         RegionDrawDraft draft = RegionDrawDraft.getActive();
-        if (draft != null && draft.kind != null) {
-            return HudLogic.regionColorKindForDraft(draft.kind.name(), regionKind);
-        }
-        return HudLogic.normalizeRegionColorKind(regionKind);
+        return draft == null ? regionAction.preview : draft.previewColorKind();
     }
 
-    /** 当 4 种空间框选模式之一处于激活态时暴露共享的 3D 框选状态机（否则返回 null）。 */
     public boolean isDrawingMachineRules() {
-        RegionDrawDraft draft = RegionDrawDraft.getActive();
-        if (draft != null) return draft.kind == RegionDrawDraft.TargetKind.MACHINE_WHITELIST
-                || draft.kind == RegionDrawDraft.TargetKind.MACHINE_BLACKLIST;
-        return activeTool == Tool.REGION && !"line".equals(regionKind) && regionList.machines();
+        return RegionDrawDraft.getActive() == null && activeTool == Tool.REGION && regionAction.machines();
     }
 
     public AreaBoxSelection getActiveAreaSelection() {
@@ -651,7 +617,7 @@ public final class Builder3DHud {
     public boolean isRegionBoxMode() {
         if (WorldBinding.get().overheadDraft() != null) return false;
         return activeTool == Tool.REGION && RegionDrawDraft.machineIo() == null
-                && (RegionDrawDraft.getActive() != null || "line".equals(regionKind) || "BOX".equals(regionMode));
+                && (RegionDrawDraft.getActive() != null || regionAction == RegionAction.LINE || "BOX".equals(regionMode));
     }
 
     public boolean isAreaBoxModeActive() {
@@ -662,7 +628,7 @@ public final class Builder3DHud {
                 demoMode,
                 bpCaptureBoxMode,
                 regionMode,
-                regionKind,
+                regionAction.preview,
                 RegionDrawDraft.getActive() != null);
     }
 
@@ -1318,8 +1284,12 @@ public final class Builder3DHud {
             int topReserve = neiOn ? Math.max(10, UiScaleFrame.fromMcGuiY(CommanderLayout.NEI_TOP_CLEARANCE_MC, screen.height) + 4) : 10;
             int bottomReserve = neiOn ? Math.max(52, UiScaleFrame.fromMcGuiY(CommanderLayout.NEI_BOTTOM_CLEARANCE_MC, screen.height) + 4) : 24;
 
-            final RtsTheme.ThemeDef theme = RtsTheme.active();
-            final RtsTheme.Palette pal = RtsTheme.resolvedPalette(theme);
+            // The builder suppresses the vanilla hotbar but health and hunger still render in survival.
+            if (mc.playerController != null && mc.playerController.shouldDrawHUD()) {
+                bottomReserve = Math.max(bottomReserve, UiScaleFrame.fromMcGuiY(44, screen.height) + 4);
+            }
+
+            final RtsTheme.Palette pal = CommanderSkin.palette();
 
             // 完整保留玩家原生 NEI 样式与控件，不再覆盖自定义液态玻璃皮肤
             renderAreaHandles(mc, vw, vh, leftEdge, rightEdge, vh - bottomReserve, vmx, vmy);
@@ -1342,10 +1312,8 @@ public final class Builder3DHud {
             String whispTrim = fWhisp.trim(whisp, centerW - 24);
             int whispW = (int) Math.ceil(fWhisp.width(whispTrim)) + 18;
             int whispY = bottomDockY + bottomDockH + 4;
-            LiquidGlassRenderer.drawRoundedRect(centerMidX - whispW * 0.5, whispY - 1, whispW, 17, 8.5,
-                    RtsTheme.withAlpha(pal.trmSurface(), pal.dark ? 0.84f : 0.92f));
-            fWhisp.drawCentered(whispTrim, centerMidX, whispY + 1.5, RtsTheme.withAlpha(pal.ink, 0.84f));
-            recordPanel(centerMidX - whispW / 2, whispY - 1, whispW, 17);
+            drawCapsuleBg(centerMidX - whispW / 2, whispY - 1, whispW, 17, pal);
+            fWhisp.drawCentered(whispTrim, centerMidX, whispY + (15 - fWhisp.height()) * .5, pal.ink);
             if (Math.abs(vmx - centerMidX) < whispW / 2 && vmy >= whispY - 1 && vmy < whispY + 16) {
                 ui.deferTooltip(RtsI18n.zhEn("WASD 移动 · Ctrl + 鼠标旋转视角", "WASD pan · Ctrl + mouse orbit"),
                         RtsI18n.zhEn("1–6 切换栏位 · Ctrl + Z 撤销 · Esc 返回", "1–6 slots · Ctrl + Z undo · Esc back"), vmx, vmy);
@@ -1358,7 +1326,10 @@ public final class Builder3DHud {
             // 左侧工具和右侧抽屉
             renderLeftToolRail(leftEdge, vh, topReserve, bottomReserve, vmx, vmy, pal, projSt, demoSt);
 
-            renderRightTriggersAndDrawer(mc, fr, rightEdge, centerW, topReserve, ctxY, vmx, vmy, pal, projApi, projSt, demoApi, demoSt);
+            var notice = IslandObstacles.vanillaNotice(mc);
+            int rightTop = notice != null && notice.left() < rightEdge
+                    ? Math.max(topReserve, (int) Math.ceil(notice.bottom()) + 10) : topReserve;
+            renderRightTriggersAndDrawer(mc, fr, rightEdge, centerW, rightTop, ctxY, vmx, vmy, pal, projApi, projSt, demoApi, demoSt);
 
             // 6. 先绘制模态面板（设置 / 数量选择器，以注册模态层级遮挡边界），再绘制 Toast 提示，最后绘制下拉菜单
             overlays.render(fr, ui, vw, vh, vmx, vmy, new Consumer<String>() {
@@ -1374,11 +1345,10 @@ public final class Builder3DHud {
                 int toastLeft = leftEdge + 70;
                 int tw = Math.min(Math.max(88, toastRight - toastLeft), (int) Math.ceil(fT.width(toastText)) + 32);
                 int tx = Math.max(toastLeft, Math.min(centerMidX - tw / 2, toastRight - tw));
-                int ty = (int) Math.round((topReserve + 42) + (1.0f - te) * -8.0f);
+                int ty = (int) Math.round((rightTop + 42) + (1.0f - te) * -8.0f);
                 LiquidGlassRenderer.pushAlpha(te);
                 try {
-                    LiquidGlassRenderer.drawSdfPanel(tx, ty, tw, 30, 10.0, pal.trmSurface(), pal.trmSurface(), pal.trmHairline(), 1.0f,
-                            pal.dark ? 0.48f : 0.18f, 14.0f, 5.0f, 0f, -1f);
+                    CommanderSkin.panel(pal, tx, ty, tw, 30);
                     LiquidGlassRenderer.drawRoundedRect(tx + 8, ty + 7, 3.0, 16.0, 1.5, pal.accent);
                     fT.draw(fT.trim(toastText, tw - 26), tx + 18, ty + (30 - fT.height()) * 0.5, pal.ink);
                 } finally {
@@ -1451,7 +1421,11 @@ public final class Builder3DHud {
     }
 
     private String toolHint() {
-        if (WorldBinding.get().overheadDraft() != null) return WorldBinding.get().overheadDraft().prompt();
+        var binding = WorldBinding.get().overheadDraft();
+        if (binding != null) {
+            String view = RtsI18n.zhEn("Tab 返回普通视角", "Tab normal view");
+            return BindingHud.hint(binding) + "  ·  " + view;
+        }
         if (activeTool == Tool.REGION && RegionDrawDraft.machineIo() != null) {
             return RegionDrawDraft.machineIo().prompt() + RtsI18n.zhEn(" · 左键选择 · 右键退一步", " · Click to select · Right-click to undo");
         }
@@ -1496,18 +1470,8 @@ public final class Builder3DHud {
     private static String formatDraftKindLabel(RegionDrawDraft draft) {
         if (draft == null || draft.kind == null) return RtsI18n.zhEn("区域", "Region");
         switch (draft.kind) {
-            case WORK_AREA:
-                return switch (draft.areaScope) {
-                    case MACHINES -> RtsI18n.zhEn("机器工作区", "Machine area");
-                    case STORAGE -> RtsI18n.zhEn("仓储工作区", "Storage area");
-                    case BOTH -> RtsI18n.zhEn("机器与仓储工作区", "Machines and storage");
-                };
+            case WORK_AREA: return RegionAction.baseTitle();
             case CROP_FARM: return RtsI18n.zhEn("杂交农田", "Breeding plot");
-            case MACHINE_WHITELIST: return RtsI18n.zhEn("机器白名单", "Allowed machines");
-            case MACHINE_BLACKLIST: return RtsI18n.zhEn("机器黑名单", "Blocked machines");
-            case STORAGE_WHITELIST: return RtsI18n.zhEn("仓储白名单", "Allowed storage");
-            case STORAGE_BLACKLIST: return RtsI18n.zhEn("仓储黑名单", "Blocked storage");
-            case PASSIVE_PROTECTION: return RtsI18n.zhEn("被动产线保护", "Passive Protection");
             case PRODUCTION_LINE:
                 return draft.existingLineId != null && !draft.existingLineId.isEmpty()
                         ? (RtsI18n.zhEn("重划产线 · ", "Redraw Line · ") + com.gtnhrts.api.ui.ProductionLineUiApi.formatModeLabel(draft.lineMode))
@@ -1517,7 +1481,7 @@ public final class Builder3DHud {
     }
 
     private static int regionKindColor(String kind, RtsTheme.Palette pal) {
-        if ("blacklist".equals(kind)) return pal.trmDanger();
+        if ("remove".equals(kind)) return pal.trmDanger();
         if ("passive".equals(kind)) return pal.trmWarn();
         if ("line".equals(kind) || "workArea".equals(kind)) return pal.accent;
         return pal.trmOk();
@@ -1526,7 +1490,7 @@ public final class Builder3DHud {
     // ======================== 1. 顶部居中返回与模式胶囊 ========================
 
     private void renderTopCapsule(int leftEdge, int rightEdge, int centerMidX, int topY, int mx, int my, RtsTheme.Palette pal) {
-        boolean dark = RtsTheme.active().base.dark;
+        boolean dark = pal.dark;
         boolean neiOn = RtsConfig.uiShowBuilderNeiSidebars;
         RtsTrueTypeFont font = RtsTrueTypeFont.bold(12);
         String tool = activeTool.title();
@@ -1556,7 +1520,7 @@ public final class Builder3DHud {
                 dark ? RtsI18n.zhEn("切换浅色", "Use light theme") : RtsI18n.zhEn("切换深色", "Use dark theme"),
                 mx, my, () -> {
                     RtsTheme.select(dark ? "trm-light" : "trm-dark");
-                    LiquidGlassRenderer.triggerThemeWave(end - 18, topY + 18, RtsTheme.active().base.accent);
+                    LiquidGlassRenderer.triggerThemeWave(end - 18, topY + 18, CommanderSkin.palette().accent);
                 });
     }
 
@@ -1657,13 +1621,7 @@ public final class Builder3DHud {
             activeDrawer = "demo";
         } else if (t == Tool.REGION) {
             RegionDrawDraft draft = RegionDrawDraft.getActive();
-            if (draft != null) {
-                regionMode = "BOX";
-                for (StorageListRow.Kind kind : StorageListRow.Kind.values()) {
-                    if (kind.target == draft.kind) regionList = kind;
-                }
-                if (draft.kind != RegionDrawDraft.TargetKind.WORK_AREA) regionKind = getRegionPreviewColorKind();
-            }
+            if (draft != null) regionMode = "BOX";
             activeDrawer = null;
         }
     }
@@ -1722,9 +1680,7 @@ public final class Builder3DHud {
         recordPanel(dx, dy, dw, dh);
         LiquidGlassRenderer.pushAlpha(eased);
         try {
-            int bg = RtsTheme.withAlpha(pal.trmSurface(), pal.dark ? 0.96f : 0.99f);
-            LiquidGlassRenderer.drawSdfPanel(dx, dy, dw, dh, 12.0, bg, bg, pal.trmHairline(), 1.0f,
-                    pal.dark ? 0.52f : 0.20f, 20.0f, 7.0f, 0f, -1f);
+            CommanderSkin.window(pal, dx, dy, dw, dh, 0);
             renderDrawerContent(mc, fr, renderedDrawer, dx, dy, dw, dh, mx, my, pal, projApi, demoApi, demoSt);
         } finally {
             LiquidGlassRenderer.popAlpha();
@@ -2344,7 +2300,7 @@ public final class Builder3DHud {
                 int popX = x + w - popW;
                 int popY = Math.max(12, y - popH - 8);
                 recordPanel(popX, popY, popW, popH);
-                LiquidGlassRenderer.drawSheetGlassSurface(popX, popY, popW, popH, 12.0, pal.trmSurface());
+                CommanderSkin.window(pal, popX, popY, popW, popH, 0);
                 RtsTrueTypeFont fCullSub = RtsTrueTypeFont.regular(11.0f);
                 fBold.draw(RtsI18n.zhEn("隐藏区域", "Hidden areas"), popX + 12, popY + 9, pal.ink);
                 if (cullBoxes.isEmpty()) {
@@ -2470,12 +2426,16 @@ public final class Builder3DHud {
                 int width = Math.min(maxW, 540);
                 int left = centerMidX - width / 2;
                 drawCapsuleBg(left, y, width, h, pal);
-                String label = current.mode().label() + " · " + current.summaryLine();
-                fBold.draw(fBold.trim(label, width - 116), left + 10, y + 10, pal.ink);
+                BindingHud.badge(pal, BindingHud.icon(current), current.mode().rgb, left + 8, y + h / 2);
+                int textWidth = width - 146;
+                fBold.draw(fBold.trimLabel(BindingHud.title(current), textWidth), left + 35, y + 10 - fBold.height() / 2, pal.ink);
+                fReg.draw(fReg.trim(BindingHud.summary(current), textWidth), left + 35, y + 25 - fReg.height() / 2, pal.trmAccentText());
+                LiquidGlassRenderer.drawRoundedRect(left + width - 108, y + 6, 1, h - 12, 0, pal.border);
                 ui.icon(left + width - 102, y+5, 26, RtsIcons.Icon.ROTATE, "text",
                         RtsI18n.zhEn("返回普通视角 · Tab", "Normal view · Tab"), mx, my, () -> WorldBinding.get().viewKey(Keyboard.KEY_TAB));
                 ui.icon(left + width - 70, y+5, 26, RtsIcons.Icon.CHECK, "primary",
-                        RtsI18n.zhEn("确认选择 · Enter", "Confirm · Enter"), mx, my, () -> finishSelection(true));
+                        current.selecting() ? RtsI18n.zhEn("确认选择 · Enter", "Confirm · Enter")
+                                : RtsI18n.zhEn("保存 · Enter", "Save · Enter"), mx, my, () -> finishSelection(true));
                 ui.icon(left + width - 38, y+5, 26, RtsIcons.Icon.CLOSE, "text",
                         RtsI18n.zhEn("取消 · Esc", "Cancel · Esc"), mx, my, () -> finishSelection(false));
             } else if (draft != null && draft.machineIo != null) {
@@ -2489,7 +2449,7 @@ public final class Builder3DHud {
                     ui.icon(rx, y + 5, 26, RtsIcons.Icon.CLOSE, "text", RtsI18n.zhEn("取消并返回", "Cancel and return"),
                             mx, my, this::cancelActiveRegionDraft);
                 } else {
-                    regionListButton(rx, y + 5, mx, my);
+                    regionPageButton(rx, y + 5, mx, my);
                 }
                 if (!areaBox.isIdle()) {
                     rx -= 32;
@@ -2501,7 +2461,7 @@ public final class Builder3DHud {
                     ui.icon(rx, y + 5, 26, RtsIcons.Icon.SAVE, "primary",
                             RtsI18n.zhEn("保存 · Enter", "Save · Enter"), mx, my, this::confirmActiveAreaBox);
                 }
-                String kind = draft == null ? ("line".equals(regionKind) ? RtsI18n.zhEn("产线区域", "Production area") : deviceActionLabel(regionList)) : formatDraftKindLabel(draft);
+                String kind = draft == null ? regionAction.label() : formatDraftKindLabel(draft);
                 String detail = selectionSummary();
                 if (RegionDrawDraft.drawingFarm() && areaBox.isReady()) {
                     detail = areaBox.getWidth() + "×" + areaBox.getDepth()
@@ -2520,24 +2480,17 @@ public final class Builder3DHud {
                 int w = Math.min(maxW, 390);
                 int x = centerMidX - w / 2;
                 drawCapsuleBg(x, y, w, h, pal);
-                boolean isLineKind = "line".equals(regionKind);
+                boolean isLineKind = regionAction == RegionAction.LINE;
                 int jumpW = 26;
                 int modeBtnW = w < 330 ? 70 : 100;
-                StorageListRow.Kind[] kinds = StorageListRow.Kind.values();
-                String[] labels = new String[kinds.length + 1];
-                for (StorageListRow.Kind kind : kinds) labels[kind.ordinal()] = deviceActionLabel(kind);
-                labels[kinds.length] = RtsI18n.zhEn("产线区域", "Production line");
-                int selected = isLineKind ? kinds.length : regionList.ordinal();
+                RegionAction[] actions = RegionAction.values();
+                String[] labels = new String[actions.length];
+                for (RegionAction action : actions) labels[action.ordinal()] = action.label();
                 ui.drawDropdown("b3d_region_target", x + 8, y + 5, w - 24 - jumpW - modeBtnW, 26,
-                        labels[selected], labels, selected, mx, my, index -> {
+                        regionAction.label(), labels, regionAction.ordinal(), mx, my, index -> {
                             areaBox.reset();
-                            if (index == kinds.length) {
-                                regionKind = "line";
-                                regionMode = "BOX";
-                            } else {
-                                regionList = kinds[index];
-                                regionKind = HudLogic.regionColorKindForDraft(regionList.target.name(), "whitelist");
-                            }
+                            regionAction = actions[index];
+                            if (regionAction == RegionAction.LINE) regionMode = "BOX";
                         });
                 int modeX = x + w - 8 - jumpW - 4 - modeBtnW;
                 if (isLineKind) {
@@ -2559,7 +2512,7 @@ public final class Builder3DHud {
                         }
                     }, null);
                 }
-                regionListButton(x + w - 8 - jumpW, y + 5, mx, my);
+                regionPageButton(x + w - 8 - jumpW, y + 5, mx, my);
             }
         } else {
             int w = Math.min(maxW, 240);
@@ -2584,13 +2537,13 @@ public final class Builder3DHud {
         if (!message.isEmpty()) showToast(message);
     }
 
-    private void regionListButton(int x, int y, int mx, int my) {
-        boolean line = "line".equals(regionKind);
+    private void regionPageButton(int x, int y, int mx, int my) {
+        boolean line = regionAction == RegionAction.LINE;
         ui.icon(x, y, 26, RtsIcons.Icon.LIST, "text",
                 line ? RtsI18n.zhEn("管理产线", "Manage lines") : RtsI18n.zhEn("工作区", "Work area"),
                 mx, my, () -> {
                     if (line) returnToCommander(LiquidCommanderScreen.Route.LINES);
-                    else returnToCommanderStorageLists();
+                    else returnToDevicePage();
                 });
     }
 
@@ -2623,8 +2576,13 @@ public final class Builder3DHud {
             BlockPos3 pos = io.pos(point);
             String label = point.label();
             if (pos != null) label += pointWidth >= 160 ? " " + pos : " ✓";
-            ui.drawIconTextButton(left, y + 5, pointWidth - 3, 26, null, label,
-                    io.next() == point ? "primary" : "ghost", mx, my,
+            var icon = switch (point) {
+                case MACHINE -> RtsIcons.Icon.CUBE_3D;
+                case INPUT -> RtsIcons.Icon.DOWNLOAD;
+                case OUTPUT -> RtsIcons.Icon.SEND;
+            };
+            ui.drawIconTextButton(left, y + 5, pointWidth - 3, 26, pointWidth >= 100 ? icon : null, label,
+                    io.next() == point ? "on" : "ghost", mx, my,
                     () -> { io.select(point); showToast(io.prompt()); }, null);
             left += pointWidth;
         }
@@ -2705,7 +2663,7 @@ public final class Builder3DHud {
                 returnFromRegionDraft(draft);
                 return;
             }
-            if ("line".equals(regionKind)) {
+            if (regionAction == RegionAction.LINE) {
                 String nm = RtsI18n.zhEn("3D 产线 #", "3D Line #") + (RtsUiApi.lines().getAllLines().size() + 1);
                 UiActionResult res = RtsUiApi.lines().createLineInRegion(nm, ProductionLine.Mode.PASSIVE, pMin, pMax);
                 areaBox.reset();
@@ -2714,12 +2672,12 @@ public final class Builder3DHud {
             } else {
                 var rules = com.gtnhrts.world.StorageAccessConfig.get();
                 rules.ensureLoadedCurrent();
-                String label = deviceActionLabel(regionList);
+                String label = regionAction.label();
                 var region = new com.gtnhrts.world.PassiveBlacklistStore.Region(label,
                         pMin.x, pMin.y, pMin.z, pMax.x, pMax.y, pMax.z);
-                if (regionList == StorageListRow.Kind.PASSIVE)
+                if (regionAction == RegionAction.PROTECT)
                     com.gtnhrts.world.PassiveBlacklistStore.get().addRegion(region);
-                else rules.setRemovedArea(region, !regionList.machines(), removingDevices());
+                else rules.setRemovedArea(region, !regionAction.machines(), regionAction.removing());
                 areaBox.reset();
                 showToast(label + " · " + sizeDesc);
                 invalidateHudDataCaches();
@@ -2743,12 +2701,12 @@ public final class Builder3DHud {
         } else if (draft != null && RegionDrawDraft.ROUTE_LINES.equals(draft.returnRouteName)) {
             returnToCommander(LiquidCommanderScreen.Route.LINES);
         } else {
-            returnToCommanderStorageLists();
+            returnToDevicePage();
         }
     }
 
-    private void returnToCommanderStorageLists() {
-        returnToCommanderStorage(regionList.machines() ? "machines" : "storage");
+    private void returnToDevicePage() {
+        returnToCommanderStorage(regionAction.machines() ? "machines" : "storage");
     }
 
     private void returnToCommanderStorage(String tab) {
@@ -2780,9 +2738,7 @@ public final class Builder3DHud {
 
     private void drawCapsuleBg(int x, int y, int w, int h, RtsTheme.Palette pal) {
         recordPanel(x, y, w, h);
-        int bg = RtsTheme.withAlpha(pal.trmSurface(), pal.dark ? 0.94f : 0.98f);
-        LiquidGlassRenderer.drawSdfPanel(x, y, w, h, 10.0, bg, bg, pal.trmHairline(), 1.0f,
-                pal.dark ? 0.44f : 0.16f, 16.0f, 5.0f, 0f, -1f);
+        CommanderSkin.panel(pal, x, y, w, h);
     }
 
     private static final ForgeDirection[] CARDINAL_FACINGS = {
@@ -2834,9 +2790,7 @@ public final class Builder3DHud {
         if (x < leftEdge + 6) x = leftEdge + 6;
 
         recordPanel(x, y, totalW, h);
-        int bg = RtsTheme.withAlpha(pal.trmSurface(), pal.dark ? 0.96f : 0.99f);
-        LiquidGlassRenderer.drawSdfPanel(x, y, totalW, h, 12.0, bg, bg, pal.trmHairline(), 1.0f,
-                pal.dark ? 0.52f : 0.20f, 20.0f, 7.0f, 0f, -1f);
+        CommanderSkin.window(pal, x, y, totalW, h, 0);
 
         // 6 个快捷栏槽位（左键切换选中槽位，空手右键清空该槽位！）
         int sx = x + 10;
@@ -2848,9 +2802,7 @@ public final class Builder3DHud {
             HotbarSlot slot = hotbar[i];
             boolean active = i == hotbarIdx;
             boolean hov = mx >= sx && mx < sx + slotSz && my >= sy && my < sy + slotSz;
-            int sBg = active ? pal.trmAccentSoft() : (hov ? pal.trmInkHover() : pal.trmWorkspaceBg());
-            int sEdge = active ? pal.accent : pal.trmHairline();
-            LiquidGlassRenderer.drawSdfPanel(sx, sy, slotSz, slotSz, 8.0, sBg, sBg, sEdge, active ? 1.5f : 1.0f, 0f, 0f, 0f, 0f, -1f);
+            CommanderSkin.tile(pal, sx, sy, slotSz, slotSz, hov, active);
             fNum.draw(String.valueOf(i + 1), sx + 4, sy + 2, active ? pal.trmAccentText() : pal.muted);
             if (slot.stack != null) {
                 LiquidWidgets.drawItemStack(mc, fr, slot.stack, sx + itemPad, sy + itemPad + 1);
@@ -2946,22 +2898,8 @@ public final class Builder3DHud {
                 });
     }
 
-    private boolean removingDevices() {
-        return regionList == StorageListRow.Kind.MACHINE_DENY || regionList == StorageListRow.Kind.BLACKLIST;
-    }
-
-    private static String deviceActionLabel(StorageListRow.Kind kind) {
-        return switch (kind) {
-            case MACHINE_ALLOW -> RtsI18n.zhEn("恢复机器", "Restore machines");
-            case MACHINE_DENY -> RtsI18n.zhEn("移除机器", "Remove machines");
-            case WHITELIST -> RtsI18n.zhEn("恢复仓储", "Restore storage");
-            case BLACKLIST -> RtsI18n.zhEn("移除仓储", "Remove storage");
-            case PASSIVE -> RtsI18n.zhEn("保护区域", "Protect area");
-        };
-    }
-
     private String singleRegionHint() {
-        if ("passive".equals(regionKind)) {
+        if (regionAction == RegionAction.PROTECT) {
             return RtsI18n.zhEn("点击方块开启或关闭保护", "Single block · Click to toggle passive protection");
         }
         return RtsI18n.zhEn("单格模式 · 左键应用 · 右键恢复此设备",
@@ -3100,11 +3038,13 @@ public final class Builder3DHud {
                     } else if (activeTool == Tool.WRENCH) {
                         showToast(RtsUiApi.world().wrenchConnect(pos, Collections.singletonList(wrenchSide)).message);
                     } else if (activeTool == Tool.REGION) {
-                        if (regionList == StorageListRow.Kind.PASSIVE) showToast(regionList.editBlock(pos, button == 1));
-                        else {
-                            boolean remove = button == 0 && removingDevices();
+                        if (regionAction == RegionAction.PROTECT) {
+                            boolean added = RtsUiApi.storage().togglePassiveBlock(pos);
+                            showToast((added ? RtsI18n.zhEn("已保护 ", "Protected ") : RtsI18n.zhEn("已解除保护 ", "Unprotected ")) + pos);
+                        } else {
+                            boolean remove = button == 0 && regionAction.removing();
                             var rules = com.gtnhrts.world.StorageAccessConfig.get();
-                            rules.setRemoved(List.of(pos), !regionList.machines(), remove);
+                            rules.setRemoved(List.of(pos), !regionAction.machines(), remove);
                             showToast((remove ? RtsI18n.zhEn("已移除 ", "Removed ") : RtsI18n.zhEn("已恢复 ", "Restored ")) + pos);
                         }
                         invalidateHudDataCaches();

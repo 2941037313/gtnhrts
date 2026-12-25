@@ -8,7 +8,9 @@ import com.gtnhrts.building.topdown.client.screen.layout.BottomPanelLayoutTypes;
 import com.gtnhrts.building.topdown.client.screen.panel.BottomPanel;
 import com.gtnhrts.building.topdown.client.screen.panel.RtsWindowPanel;
 import com.gtnhrts.building.topdown.client.screen.standalone.BuilderScreen;
-import com.gtnhrts.building.topdown.client.util.RtsClientUiUtil;
+import com.gtnhrts.ui.glass.CommanderSkin;
+import com.gtnhrts.ui.glass.RtsIcons;
+import com.gtnhrts.ui.glass.RtsTrueTypeFont;
 import com.gtnhrts.building.topdown.common.persist.RtsClientUiStateStore;
 import com.gtnhrts.building.topdown.network.progression.S2CRtsQuestDetectStatusPayload;
 import com.gtnhrts.ui.core.geometry.UiRect;
@@ -221,40 +223,42 @@ public final class RtsScreenOverlayRenderer {
         int panelW = Math.max(1, Math.min(360, this.screen.width - 24));
         int panelX = (this.screen.width - panelW) / 2;
         int panelY = 12;
-        List<String> cooldownLines = this.screen.font().listFormattedStringToWidth(
-                text("screen.rtsbuilding.home_select.cooldown"), panelW - 20);
-        int panelH = 58 + Math.max(1, cooldownLines.size()) * 10;
-        UiChromeRenderer.frame(
-                new MinecraftUiCanvas(graphics, this.screen.font(), this.screen),
-                new UiRect(panelX, panelY, panelW, panelH), 1.0D,
-                OverlayStyle.HOME_BACKGROUND,
-                OverlayStyle.HOME_BORDER_LIGHT,
-                OverlayStyle.HOME_BORDER_DARK);
-        RtsClientUiUtil.drawCenteredStringNoShadow(
-                graphics, this.screen.font(), text("screen.rtsbuilding.home_select.title"),
-                panelX + panelW / 2, panelY + 8, OverlayStyle.HOME_TITLE.toArgb());
-        RtsClientUiUtil.drawCenteredStringNoShadow(
-                graphics, this.screen.font(), text("screen.rtsbuilding.home_select.area"),
-                panelX + panelW / 2, panelY + 22, OverlayStyle.HOME_AREA.toArgb());
-        RtsClientUiUtil.drawCenteredStringNoShadow(
-                graphics, this.screen.font(), text("screen.rtsbuilding.home_select.confirm"),
-                panelX + panelW / 2, panelY + 34, OverlayStyle.HOME_CONFIRM.toArgb());
-        int cooldownY = panelY + 46;
-        for (String line : cooldownLines) {
-            graphics.drawString(this.screen.font(), line,
-                    panelX + (panelW - this.screen.font().getStringWidth(line)) / 2,
-                    cooldownY, OverlayStyle.HOME_GUIDE.toArgb(), false);
-            cooldownY += 10;
+        var p = CommanderSkin.palette();
+        var font = RtsTrueTypeFont.regular(9.5f);
+        var title = RtsTrueTypeFont.bold(10.5f);
+        int lineH = (int) Math.ceil(font.height()) + 1;
+        int bodyW = panelW - 20;
+        List<String> area = font.wrap(text("screen.rtsbuilding.home_select.area"), bodyW, 3);
+        List<String> actions = font.wrap(text("screen.rtsbuilding.home_select.confirm"), bodyW, 3);
+        List<String> cooldown = font.wrap(text("screen.rtsbuilding.home_select.cooldown"), bodyW, 4);
+        int panelH = 34 + (area.size() + actions.size() + cooldown.size()) * lineH;
+        double center = panelX + panelW * .5;
+        CommanderSkin.window(p, panelX, panelY, panelW, panelH, 20);
+        CommanderSkin.centeredLabel(title, RtsIcons.Icon.HOME, text("screen.rtsbuilding.home_select.title"),
+                center, panelY + 10, bodyW, p.ink);
+        int y = panelY + 24;
+        for (String line : area) {
+            font.drawCentered(line, center, y, p.muted);
+            y += lineH;
+        }
+        for (String line : actions) {
+            font.drawCentered(line, center, y, p.ink);
+            y += lineH;
+        }
+        y += 3;
+        for (String line : cooldown) {
+            font.drawCentered(line, center, y, p.trmWarn());
+            y += lineH;
         }
         RayTraceResult hit = this.screen.isWorldArea(mouseX, mouseY)
                 ? this.cursorPicker.pickBlockHit() : null;
         if (hit != null) {
             BlockPos pos = hit.getBlockPos();
-            RtsClientUiUtil.drawCenteredStringNoShadow(
-                    graphics, this.screen.font(),
-                    text("screen.rtsbuilding.home_select.target", pos.getX(), pos.getY(), pos.getZ()),
-                    this.screen.width / 2, panelY + panelH + 14,
-                    OverlayStyle.HOME_GUIDE.toArgb());
+            String target = text("screen.rtsbuilding.home_select.target", pos.getX(), pos.getY(), pos.getZ());
+            int w = Math.min(panelW, (int) Math.ceil(title.width(target) + title.height()) + 24);
+            y = panelY + panelH + 4;
+            CommanderSkin.panel(p, center - w * .5, y, w, 20);
+            CommanderSkin.centeredLabel(title, RtsIcons.Icon.TARGET, target, center, y + 10, w - 12, p.trmAccentText());
         }
     }
 

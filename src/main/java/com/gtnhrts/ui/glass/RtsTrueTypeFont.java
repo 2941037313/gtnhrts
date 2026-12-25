@@ -752,6 +752,25 @@ public final class RtsTrueTypeFont {
         return (((long) start) << 32) | (end & 0xFFFFFFFFL);
     }
 
+    /** Keep the GT tier visible in narrow rows. Ordinary text, input carets and wrapping still use trim. */
+    public String trimLabel(String text, float maxWidth) {
+        if (text != null && text.endsWith(")") && width(text) > maxWidth) {
+            int start = text.lastIndexOf('(');
+            if (start > 0 && text.length() - start <= 6 && switch (text.substring(start + 1, text.length() - 1)) {
+                case "ULV", "LV", "MV", "HV", "EV", "IV", "LuV", "LUV", "ZPM", "UV", "UHV", "UEV",
+                        "UIV", "UMV", "UXV", "MAX" -> true;
+                default -> false;
+            }) {
+                String tier = text.substring(start);
+                if (width(tier) <= maxWidth) {
+                    String prefix = trim(text.substring(0, start).stripTrailing(), maxWidth - width(" " + tier));
+                    return prefix.isEmpty() ? tier : prefix + " " + tier;
+                }
+            }
+        }
+        return trim(text, maxWidth);
+    }
+
     public String trim(String text, float maxWidth) {
         if (text == null || text.isEmpty() || maxWidth <= 4f) return "";
         if (width(text) <= maxWidth) return text;

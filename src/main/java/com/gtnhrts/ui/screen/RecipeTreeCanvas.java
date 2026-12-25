@@ -1,5 +1,6 @@
 package com.gtnhrts.ui.screen;
 
+import com.gtnhrts.ui.glass.CommanderSkin;
 import com.gtnhrts.client.RtsI18n;
 import com.gtnhrts.production.recipe.ItemKey;
 import com.gtnhrts.production.recipe.ProductionPlan;
@@ -41,9 +42,10 @@ import static com.gtnhrts.ui.glass.LiquidGlassRenderer.drawRoundedRect;
 
 /** 只负责展示订单的规划结果。点选后交给队列重新扣库存，不在界面里另算一套用量。 */
 final class RecipeTreeCanvas {
-    private boolean sideSummary;
+    private boolean sideSummary, preview;
     private Consumer<RecipeTreeNode> cycle;
     void options(boolean sideSummary, Consumer<RecipeTreeNode> cycle) {
+        preview = false;
         this.sideSummary = sideSummary;
         this.cycle = cycle;
     }
@@ -104,8 +106,11 @@ final class RecipeTreeCanvas {
         return mx >= x && mx < x + w && my >= y && my < y + h;
     }
 
-    private void fit() {
+    void fit() {
+        if (tree == null) return;
         view.fit(tree, w, h);
+        // A one-step recipe belongs directly under the queue toolbar, even in a tall window.
+        if (preview && view.screenY(0) > 14) view.pan(0, 14 - view.screenY(0));
         moved = false;
     }
 
@@ -169,14 +174,14 @@ final class RecipeTreeCanvas {
             occurrences.merge(n.data.item, 1, Integer::sum);
             materials.computeIfAbsent(n.data.item, RecipeTreeCanvas::materialKind);
         }
-        if (search != null && !search.value.trim().isEmpty()) {
+        if (!preview && search != null && !search.value.trim().isEmpty()) {
             // 刷新库存或折叠分支时重新核对匹配标记，保留玩家当前的视角。
             findNext(false);
         }
         if (!moved) {
             fit();
-            // 大树先保证根节点可读，仍可用“全图”查看整条产线。
-            if (view.scale() < 0.65 && !tree.nodes.isEmpty()) center(tree.nodes.get(0));
+            // Keep every branch in the inline preview, even when its column is at minimum width.
+            if (!preview && view.scale() < 0.65 && !tree.nodes.isEmpty()) center(tree.nodes.get(0));
         } else if (focusPath != null) {
             for (PositionedNode n : tree.nodes) {
                 if (focusPath.equals(n.path) && focusItem.equals(n.data.item)) {
@@ -188,17 +193,27 @@ final class RecipeTreeCanvas {
         focusPath = null;
     }
 
+    /** The queue provides its own compact status and controls above the canvas. */
+    void preview(Minecraft mc, QueueEntry row, ProductionPlan displayed, Set<String> collapsed,
+                 int x, int y, int w, int h, int mx, int my,
+                 Consumer<RecipeTreeNode> pick, Consumer<RecipeTreeNode> process) {
+        preview = true;
+        cycle = null;
+        draw(mc, row, displayed, collapsed, false, x, y, w, h, mx, my, false, pick, process);
+    }
+
     void draw(Minecraft mc, QueueEntry row, ProductionPlan displayed, Set<String> collapsed, boolean missingOnly,
               int left, int top, int width, int height, int mx, int my, boolean checking,
               Consumer<RecipeTreeNode> choose, Consumer<RecipeTreeNode> chooseProcess) {
         visible = true;
-        x = left + 6;
-        int legend = height >= 230 ? 24 : 0;
-        y = top + 36 + legend;
-        int footer = height >= 238 && !sideSummary ? 58 : 0;
-        update(row, displayed, collapsed, missingOnly, width - 12, height - 42 - legend - footer);
-        RtsTheme.Palette pal = RtsTheme.resolvedPalette();
-        drawToolbar(top, mx, my, checking, pal);
+        int margin = preview ? 0 : 6;
+        int legend = !preview && height >= 230 ? 24 : 0;
+        int footer = !preview && height >= 238 && !sideSummary ? 58 : 0;
+        x = left + margin;
+        y = top + (preview ? 0 : 36 + legend);
+        update(row, displayed, collapsed, missingOnly, width - 2 * margin, top + height - y - margin - footer);
+        RtsTheme.Palette pal = CommanderSkin.palette();
+        if (!preview) drawToolbar(top, mx, my, checking, pal);
         if (legend > 0) drawLegend(collapsed, mx, my, pal);
         drawRoundedRect(x, y, w, h, 7, pal.trmWorkspaceBg());
         ui.addHit(x, y, w, h, () -> {
@@ -359,8 +374,6 @@ final class RecipeTreeCanvas {
             font.draw(labels[i], tx + 18, cy - font.height() / 2, pal.muted);
             tx += 26 + (int) font.width(labels[i]);
         }
-        String hint = zhEn("右键展开或收起 · Shift 点击查找相同物品", "Right-click to fold · Shift-click to jump");
-        if (tx + font.width(hint) < x + w - 80) font.draw(hint, tx, cy - font.height() / 2, pal.muted);
         if (!jumpHistory.isEmpty()) ui.icon(x + w - 74, cy - 11, 22, RtsIcons.Icon.CHEVRON_LEFT, "text",
                 zhEn("返回上一个位置", "Back to previous branch"), mx, my, () -> {
                     jumped = jumpHistory.pop();
@@ -412,14 +425,15 @@ final class RecipeTreeCanvas {
         boolean pattern = !pinned && ProductionQueue.get().patternFor(data.item) != null;
         boolean favorite = !pinned && !pattern && ProductionQueue.get().favoriteFor(data.item) != null;
         int markColor = pinned ? pal.accent : pattern ? pal.trmOk() : favorite ? favoriteTint(pal) : 0;
-        boolean alert = data.isStationMissing() || select;
-        int status = data.isStationMissing() ? pal.trmDanger() : select ? pal.trmWarn() : (markColor != 0 ? markColor : tint);
+        boolean alert = data.isStationMissing() || data.missing;
+        int status = alert ? pal.trmDanger() : markColor != 0 ? markColor : tint;
         boolean focus = selected || hover;
         if (focus) shape(kind, nx - 3, ny - 3, nw + 6, nh + 6, RtsTheme.withAlpha(pal.accent, .45f));
         // 给本单手选/收藏/样板节点加粗独立框色，即使缩到极小（nh < 13）也能一眼区分默认与已钉选配方。
-        shape(kind, nx, ny, nw, nh, focus ? pal.accent : status);
+        // Focus adds a halo. The error outline remains visible below both text and icon thresholds.
+        shape(kind, nx, ny, nw, nh, focus && !alert ? pal.accent : status);
         if (nh >= 7) {
-            double inset = Math.max(markColor != 0 ? 1.8 : 1.0, (markColor != 0 ? 2.0 : 1.45) * s);
+            double inset = Math.max(alert || markColor != 0 ? 1.8 : 1.0, (markColor != 0 ? 2.0 : 1.45) * s);
             int fillTint = markColor != 0 ? markColor : tint;
             float fillAlpha = markColor != 0 ? (focus ? .28f : .16f) : (focus ? .22f : .09f);
             shape(kind, nx + inset, ny + inset, nw - inset * 2, nh - inset * 2,
@@ -442,7 +456,7 @@ final class RecipeTreeCanvas {
                 int tx = ix + side + 3, available = nx + nw - tx - (int) (10 * s);
                 var name = RtsTrueTypeFont.bold(nh < 38 ? 10 : 11.5f);
                 var amount = RtsTrueTypeFont.regular(nh < 38 ? 9 : 10.5f);
-                name.draw(name.trim(data.item.displayName, available), tx, ny + nh * .25 - name.height() / 2, pal.ink);
+                name.draw(name.trimLabel(data.item.displayName, available), tx, ny + nh * .25 - name.height() / 2, pal.ink);
                 String value = kind.quantity(data.requiredCount);
                 if (select) value = zhEn("缺 ", "Need ") + kind.quantity(Math.max(0, data.requiredCount
                         - data.fromStockCount - data.fromEarlierStages));

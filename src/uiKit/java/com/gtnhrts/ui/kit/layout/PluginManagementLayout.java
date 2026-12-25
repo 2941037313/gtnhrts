@@ -44,7 +44,7 @@ public final class PluginManagementLayout {
     public static final int UNINSTALL_H = 16;
     public static final int UNINSTALL_TEXT_X = 22;
     public static final int UNINSTALL_TEXT_Y = 9;
-    public static final int REFRESH_W = 52;
+    public static final int REFRESH_W = 66;
     public static final int REFRESH_H = 16;
     public static final int REFRESH_RIGHT_INSET = 7;
     public static final int REFRESH_TOP = 5;
@@ -81,7 +81,7 @@ public final class PluginManagementLayout {
         int inventoryTitleY = contentY + 60;
         Rect inventoryGrid = new Rect(gridX, inventoryTitleY + 14,
                 gridW, INVENTORY_ROWS * SLOT);
-        Rect back = new Rect(screenWidth - 86, screenHeight - 28, 74, 20);
+        Rect back = new Rect(panel.right() - PAD - 74, panel.bottom() - 28, 74, 20);
         return new Layout(panel, installed, install, inventoryGrid, back, rightX, rightW, inventoryTitleY);
     }
 

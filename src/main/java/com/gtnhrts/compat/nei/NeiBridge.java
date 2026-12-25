@@ -705,11 +705,10 @@ public final class NeiBridge {
                 openRecipesFor(key, hovered);
                 return true;
             }
-            boolean isFluid = key.isFluid() || key.isSmelteryFluid();
-            int quickCount = RtsRecipeButtonHandler.ButtonPolicy.quickCraftCount(
-                    GuiScreen.isShiftKeyDown(), GuiScreen.isCtrlKeyDown(), hovered.getMaxStackSize(), isFluid);
+            if (RtsRecipeButton.orderHoveredOutput(gui, key, hovered)) return true;
+            int quickCount = RtsRecipeButton.quickCount(key, hovered);
             if (quickCount > 0) {
-                String message = RtsRecipeButton.quickCraft(key, hovered, quickCount);
+                String message = RtsRecipeButton.quickCraft(key, hovered, quickCount, null);
                 if (gui instanceof BuilderScreen builder) builder.onQueueMutatedFromNei(message);
                 else if (gui instanceof LiquidCommanderScreen commander) commander.onQueueMutatedFromNei(message);
                 return true;
@@ -719,7 +718,7 @@ public final class NeiBridge {
             } else if (gui instanceof LiquidCommanderScreen) {
                 ((LiquidCommanderScreen) gui).openQuantityPicker(key, hovered, null);
             } else {
-                StandaloneQuantityPickerOverlay.get().openFromRecipe(key, hovered, RtsRecipeButton.hoveredOutputPin(gui, key));
+                StandaloneQuantityPickerOverlay.get().open(key, hovered, null);
             }
             return true;
         }

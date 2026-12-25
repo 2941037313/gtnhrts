@@ -31,6 +31,9 @@ final class RecipeWorkspace {
     private final NeiPlanExport export = new NeiPlanExport();
     private boolean showSummary;
     private BatchChange batch;
+    private QueueEntry batchFocus;
+
+    void blurBatches() { batchFocus = null; }
     private View current;
 
     RecipeWorkspace(LiquidCommanderScreen host) { this.host = host; }
@@ -47,8 +50,11 @@ final class RecipeWorkspace {
         var plan = draft != null && draft.rootTree != null ? draft : row == null ? null : row.getLastPlan();
         if (row != null && TaskManager.get().isExecutingEntry(row) && TaskManager.get().getActiveJob() != null)
             plan = TaskManager.get().getActiveJob().getPlan();
-        if (current != null && current.graph != graph) showSummary = false;
-        if (current != null && current.order != row) { showSummary = false; batch = null; focusOnDraw = null; }
+        if (current != null && (current.graph != graph || current.order != row)) {
+            showSummary = false;
+            blurBatches();
+        }
+        if (current != null && current.order != row) { batch = null; focusOnDraw = null; }
         current = new View(row, plan, cr.isPreviewPending() || draft != null,
                 row == null || row.isToolUpgrade() || TaskManager.get().isQuantityLocked(row),
                 diagnostic, missingOnly, showSummary, row == null ? 0 : row.getCount(), row != null && row.isManualTree(),
@@ -63,6 +69,7 @@ final class RecipeWorkspace {
 
     void close() {
         export.cancel();
+        blurBatches();
         batch = null;
         current = null;
     }
@@ -167,7 +174,7 @@ final class RecipeWorkspace {
         int panelWidth = compact ? (showSummary ? body.w() : 0) : Math.max(212, Math.min(328, body.w() / 3));
         if (panelWidth > 0) summary(k, body.right(panelWidth), v.plan, host::focusMaterial);
         if (panelWidth == body.w()) return;
-        var work = body.before(panelWidth + (compact ? 0 : k.pad));
+        var work = body.before(panelWidth + (compact ? 0 : CommanderBounds.GAP));
         if (!v.graph) {
             host.buildStepList(k, work, v);
             return;
@@ -186,18 +193,26 @@ final class RecipeWorkspace {
         boolean round = hint.remainder(v.count) > 0 && hint.produced() <= QueueEntry.maxAllowedCount(v.order.target);
         int width = round ? Math.min(85, b.w() / 2) : 0;
         var group = b.before(width);
-        var control = k.action(group.w(), group.h(), (w,h, over) -> {
+        var value = group.inset(28, 0);
+        var control = k.action(value.w(), value.h(), (w,h,over) -> {
+            boolean focused = batchFocus == v.order;
+            rect(0, 0, w, h, 4, focused ? p.accent : p.border);
+            rect(1, 1, w - 2, h - 2, 3, focused || over ? p.hover : p.surface);
             int count = batch == null ? v.count : batch.next;
             var currentHint = OrderMaterials.hint(count, hint.perBatch());
-            center(currentHint.batches() + zhEn(" 批", " batches"), 28, 0, w - 56, h, 12, p.ink);
-            if (over) k.tooltip(zhEn("滚轮调 1 批 · Shift 调 16 批 · Ctrl 翻倍或减半",
-                    "Scroll 1 batch · Shift 16 · Ctrl double or halve"));
-        }, null);
+            center(currentHint.batches() + zhEn(" 批", currentHint.batches() == 1 ? " batch" : " batches"), 1, 0, w - 2, h, 12, p.ink);
+            if (over) k.tooltip(focused
+                    ? zhEn("滚轮调 1 批 · Shift 调 16 批 · Ctrl 翻倍或减半", "Scroll 1 batch · Shift 16 · Ctrl double or halve")
+                    : zhEn("点击批数后可用滚轮调整", "Click the batch count to enable scrolling"));
+        }, mouse -> {
+            if (mouse == 0 && v.equals(current)) batchFocus = v.order;
+        });
         control.onMouseScrolled((dir, amount) -> {
-            adjust(v, hint, dir == com.cleanroommc.modularui.api.UpOrDown.UP ? 1 : -1);
+            if (batchFocus == v.order && !k.ui.isPopupOpen())
+                adjust(v, hint, dir == com.cleanroommc.modularui.api.UpOrDown.UP ? 1 : -1);
             return true;
         });
-        k.root.child(control.pos(group.x(), group.y()));
+        k.root.child(control.pos(value.x(), value.y()));
         k.icon(group.left(27), Icon.MINUS, zhEn("减少批数", "Fewer batches"), () -> adjust(v, hint, -1));
         k.icon(group.right(27), Icon.PLUS, zhEn("增加批数", "More batches"), () -> adjust(v, hint, 1));
         if (round) k.button(b.right(width), zhEn("补到 ", "Round to ") + hint.produced(), null,
@@ -215,7 +230,7 @@ final class RecipeWorkspace {
         var totals = RecipeTreeSummary.from(plan);
         var p = k.colors;
         k.surface(area);
-        var body = area.inset(Math.min(11, k.pad));
+        var body = area.inset(CommanderBounds.ROW_PAD);
         k.title(body.top(32), zhEn("材料清单", "Materials"));
         var entries = new ArrayList<SummaryLine>();
         add(entries, zhEn("还缺", "Missing"), totals.missing, true);

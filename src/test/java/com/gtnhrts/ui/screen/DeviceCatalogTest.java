@@ -69,6 +69,60 @@ class DeviceCatalogTest {
         assertEquals(0, DeviceCatalog.group(devices, false, false, new Filter(null,"gt.recipe.lathe","",""), null).count());
     }
 
+    @Test void detailKeepsTwentyByNineteenAndFiltersStayOnOneLineAtDefaultSize() {
+        var body = new CommanderBounds(0, 0, 846, 656).body();
+        var left = WorkAreaPage.deviceList(body, true);
+        assertEquals(548, left.w());
+        var grid = DeviceBrowser.gridArea(left.above(30), true);
+        assertEquals(32, grid.y() - left.y());
+        var layout = DeviceGrid.layout(grid);
+        assertEquals(20, layout.columns());
+        assertEquals(19, layout.visible());
+        assertEquals(layout.visible() * layout.pitch(), grid.h());
+        assertEquals(26, layout.pitch());
+        assertEquals(32, DeviceBrowser.gridArea(left.left(480), true).y() - left.y());
+        assertEquals(62, DeviceBrowser.gridArea(left.left(479), true).y() - left.y());
+    }
+
+    @Test void furnaceGroupKeepsTheFaultFirstAndStepsByPositionInsideTheFilteredGroup() {
+        var devices = new ArrayList<Device>();
+        for (int i = 0; i < 100; i++) {
+            var furnace = WorldStation.gtMultiblock(BASE.offset(i, 0, 0), "gt.recipe.blastfurnace",
+                    "工业高炉", 3, 1000, 0, false, List.of(), List.of(), List.of(), List.of(), List.of());
+            devices.add(machine(furnace, i == 96 ? State.FAULT : i == 8 ? State.RESTRICTED : State.READY));
+        }
+        var b = new DeviceBrowser(false, false);
+        b.prepare(devices, "");
+        var group = b.result().tiles().get(0);
+        assertEquals(100, group.count());
+        assertSame(devices.get(96), b.result().initial(null));
+        assertSame(devices.get(8), b.result().initial(devices.get(8).station().pos));
+        assertSame(devices.get(96), b.result().find(devices.get(96).station().pos));
+        assertSame(devices.get(8), b.result().neighbor(devices.get(96).station().pos, 1));
+        assertNull(b.result().neighbor(devices.get(96).station().pos, -1));
+        assertNull(b.result().opened());
+        b.open(group);
+        b.prepare(devices, "");
+        var fault = devices.get(96);
+        var restricted = devices.get(8);
+        var from = fault.station().pos;
+        assertSame(fault, b.result().tiles().get(0).first());
+        assertSame(restricted, b.result().neighbor(from, 1));
+        assertSame(fault, b.result().neighbor(restricted.station().pos, -1));
+        assertNull(b.result().neighbor(from, -1));
+        assertSame(devices.get(0), b.result().neighbor(restricted.station().pos, 1));
+        b.filter(b.filter().toggleIssues());
+        b.prepare(devices, "");
+        assertEquals(2, b.result().count());
+        assertNotNull(b.result().opened());
+        assertNull(b.result().neighbor(restricted.station().pos, 1));
+        assertNull(b.result().find(BASE));
+        assertSame(fault, b.result().tiles().get(0).first());
+        assertTrue(b.back());
+        b.prepare(devices, "");
+        assertEquals(2, b.result().tiles().get(0).count());
+    }
+
     @Test void waterTerrainNeverBecomesADeviceButRealReservoirsAndTanksRemain() {
         var water = machine(WorldStation.waterSource(BASE), State.READY);
         var reservoir = machine(new WorldStation(BASE.up(), StationType.WATER_SOURCE, "gtnhrts:water_source",
@@ -157,6 +211,7 @@ class DeviceCatalogTest {
         var distinct = storage(BASE.up(4),null,BASE.up(4),true);
         var groups = DeviceCatalog.group(List.of(a,b,denied,unknown,distinct),true,false,Filter.ALL,null);
         assertEquals(List.of(3,1,1), groups.tiles().stream().map(Group::count).toList());
+        assertTrue(List.of("3口", "3 in").contains(groups.tiles().get(0).badge()));
         var network = Map.of(BASE,BASE,second,BASE,BASE.up(2),BASE);
         var liquid = ItemKey.fluid("water");
         var hidden = ItemKey.of("test:reserved",0);

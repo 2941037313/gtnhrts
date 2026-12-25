@@ -36,22 +36,22 @@ public final class StationDiagnostics {
         return switch (reason) {
             case ALLOWED -> "";
             case NOT_LISTED -> access.isInStorageWhitelist(st.pos)
-                    ? zhEn("只加了仓储，请把主机加入机器白名单", "Only storage listed. Allow the machine controller.")
-                    : zhEn("主机未加入机器白名单", "Controller not on machine allow list");
-            case OUTSIDE_AREA -> zhEn("主机在机器工作区外", "Controller outside machine area");
+                    ? zhEn("仓储已启用，请在工作区允许使用主机", "Only storage listed. Allow the machine controller.")
+                    : zhEn("尚未允许使用主机", "Controller not allowed yet");
+            case OUTSIDE_AREA -> zhEn("主机在基地范围外", "Controller outside base boundary");
             case OUT_OF_RANGE -> zhEn("主机超出工作半径", "Controller out of range");
-            case MACHINE_DENIED -> zhEn("机器已移除或在黑名单中", "Machine removed or denied");
-            case STORAGE_DENIED -> zhEn("机器沿用仓储黑名单", "Blocked by linked storage rules");
+            case MACHINE_DENIED -> zhEn("机器已移除或被停用", "Machine removed or denied");
+            case STORAGE_DENIED -> zhEn("机器受仓储设置限制", "Blocked by linked storage rules");
             case ATTACHMENT -> {
                 var port = access.restrictedPort(st);
                 if (port == null) yield zhEn("仓室绑定已变化，请重新识别", "Bindings changed. Rescan ports");
                 String message = switch (access.portAccess(st, port)) {
-                    case OUTSIDE_AREA -> zhEn("仓室在机器工作区外", "Port outside machine area");
+                    case OUTSIDE_AREA -> zhEn("仓室在基地范围外", "Port outside base boundary");
                     case PROTECTED -> zhEn("仓室在保护区内", "Port is protected");
                     case LINE -> zhEn("仓室由其他产线占用", "Port reserved by another line");
                     case ATTACHMENT -> zhEn("仓室已指定给其他控制器", "Port assigned to another controller");
-                    case STORAGE_DENIED -> zhEn("仓室沿用仓储黑名单", "Port blocked by linked storage rules");
-                    default -> zhEn("仓室已移除或在黑名单中", "Port removed or denied");
+                    case STORAGE_DENIED -> zhEn("仓室受仓储设置限制", "Port blocked by linked storage rules");
+                    default -> zhEn("仓室已移除或被停用", "Port removed or denied");
                 };
                 yield message + " " + port;
             }

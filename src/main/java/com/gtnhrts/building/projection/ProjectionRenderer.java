@@ -73,8 +73,8 @@ public final class ProjectionRenderer {
     private static final float[] RGB_PREV_DEMOLISH  = { 0.98F, 0.18F, 0.18F };
     private static final float[] RGB_PREV_BLUEPRINT = { 0.18F, 0.72F, 1.00F };
     private static final float[] RGB_PREV_CULLING   = { 1.00F, 0.62F, 0.14F };
-    private static final float[] RGB_PREV_REG_WL    = { 0.15F, 0.92F, 0.45F };
-    private static final float[] RGB_PREV_REG_BL    = { 0.96F, 0.20F, 0.22F };
+    private static final float[] RGB_PREV_RESTORE    = { 0.15F, 0.92F, 0.45F };
+    private static final float[] RGB_PREV_REMOVE    = { 0.96F, 0.20F, 0.22F };
     private static final float[] RGB_PREV_REG_PAS   = { 0.98F, 0.42F, 0.14F };
     private static final float[] RGB_PREV_REG_LINE  = { 0.56F, 0.38F, 1.00F };
     private static final float[] RGB_WORK_MACHINES = { 0.98F, 0.79F, 0.23F };
@@ -199,8 +199,8 @@ public final class ProjectionRenderer {
                         regionKind);
                 // 仓储单格只画中性光标，避免刚清除的方块仍然染色，或让相反的两种颜色混在一起。
                 storageCursor = !hud.isRegionBoxMode()
-                        && (toolPreviewKind == ProjectionMath.ToolPreviewKind.REGION_WHITELIST_GREEN
-                        || toolPreviewKind == ProjectionMath.ToolPreviewKind.REGION_BLACKLIST_RED);
+                        && (toolPreviewKind == ProjectionMath.ToolPreviewKind.REGION_RESTORE_GREEN
+                        || toolPreviewKind == ProjectionMath.ToolPreviewKind.REGION_REMOVE_RED);
 
                 boolean inWorld = bs.isWorldArea(bs.currentMouseX(), bs.currentMouseY());
                 RayTraceResult blockHit = null;
@@ -275,8 +275,6 @@ public final class ProjectionRenderer {
         } else if (binding != null) {
             RegionDrawDraft draft = binding.draft();
             machineIo = draft.machineIo;
-            machines = draft.kind == RegionDrawDraft.TargetKind.MACHINE_WHITELIST
-                    || draft.kind == RegionDrawDraft.TargetKind.MACHINE_BLACKLIST;
             areaBox = binding.area();
             toolPreviewKind = ProjectionMath.resolveToolPreviewKind("REGION", false, false, draft.previewColorKind());
             BlockPos3 hover = binding.hover();
@@ -287,8 +285,7 @@ public final class ProjectionRenderer {
                 toolHoverZ = hover.z;
             }
         } else if (unified != null) {
-            UnifiedBindDraft.Context ctx = unified.draft().context();
-            machines = ctx == UnifiedBindDraft.Context.MACHINES || ctx == UnifiedBindDraft.Context.MULTIBLOCK;
+            machines = unified.draft().showMachineOverlay();
         }
 
         // 两种视角共用半透明填充、角点描边和确认前的高亮顶框。
@@ -721,8 +718,8 @@ public final class ProjectionRenderer {
         return kind == ProjectionMath.ToolPreviewKind.DEMOLISH_RED
                 || kind == ProjectionMath.ToolPreviewKind.BLUEPRINT_CAPTURE_BLUE
                 || kind == ProjectionMath.ToolPreviewKind.CULLING_AMBER
-                || kind == ProjectionMath.ToolPreviewKind.REGION_WHITELIST_GREEN
-                || kind == ProjectionMath.ToolPreviewKind.REGION_BLACKLIST_RED
+                || kind == ProjectionMath.ToolPreviewKind.REGION_RESTORE_GREEN
+                || kind == ProjectionMath.ToolPreviewKind.REGION_REMOVE_RED
                 || kind == ProjectionMath.ToolPreviewKind.REGION_PASSIVE_ORANGE
                 || kind == ProjectionMath.ToolPreviewKind.REGION_LINE_PURPLE
                 || kind == ProjectionMath.ToolPreviewKind.REGION_WORK_AREA;
@@ -755,8 +752,7 @@ public final class ProjectionRenderer {
         float mb = (modeRgb & 255) / 255F;
         switch (draft.context()) {
             case MACHINES -> {
-                int machineColor = draft.hasExternalIo() ? 0xBC93FF
-                        : (draft.selecting() ? modeRgb : draft.mode() == UnifiedBindDraft.Mode.MACHINE_BLACKLIST ? 0xFF6B6B : 0x37E39F);
+                int machineColor = draft.hasExternalIo() ? 0xBC93FF : modeRgb;
                 for (BlockPos3 p : draft.selectedMachines()) addBlockFill(tess, p, machineColor, 0.24F);
                 for (UnifiedBindDraft.BlockEndpoint e : draft.ioInputs()) addBlockFill(tess, e.pos(), 0x4BB5FF, 0.26F);
                 for (UnifiedBindDraft.BlockEndpoint e : draft.ioOutputs()) addBlockFill(tess, e.pos(), 0x37E39F, 0.26F);
@@ -801,8 +797,7 @@ public final class ProjectionRenderer {
         int modeRgb = draft.mode().rgb;
         switch (draft.context()) {
             case MACHINES -> {
-                int machineColor = draft.hasExternalIo() ? 0xBC93FF
-                        : (draft.selecting() ? modeRgb : draft.mode() == UnifiedBindDraft.Mode.MACHINE_BLACKLIST ? 0xFF6B6B : 0x37E39F);
+                int machineColor = draft.hasExternalIo() ? 0xBC93FF : modeRgb;
                 for (BlockPos3 p : draft.selectedMachines()) addBlockWire(tess, p, machineColor, 0.032, 0.98F);
                 for (UnifiedBindDraft.BlockEndpoint e : draft.ioInputs()) addBlockWire(tess, e.pos(), 0x4BB5FF, 0.036, 1.0F);
                 for (UnifiedBindDraft.BlockEndpoint e : draft.ioOutputs()) addBlockWire(tess, e.pos(), 0x37E39F, 0.036, 1.0F);
@@ -880,8 +875,8 @@ public final class ProjectionRenderer {
             case DEMOLISH_RED:           return RGB_PREV_DEMOLISH;
             case BLUEPRINT_CAPTURE_BLUE: return RGB_PREV_BLUEPRINT;
             case CULLING_AMBER:          return RGB_PREV_CULLING;
-            case REGION_WHITELIST_GREEN: return RGB_PREV_REG_WL;
-            case REGION_BLACKLIST_RED:   return RGB_PREV_REG_BL;
+            case REGION_RESTORE_GREEN: return RGB_PREV_RESTORE;
+            case REGION_REMOVE_RED:   return RGB_PREV_REMOVE;
             case REGION_PASSIVE_ORANGE:  return RGB_PREV_REG_PAS;
             case REGION_LINE_PURPLE:     return RGB_PREV_REG_LINE;
             case REGION_WORK_AREA:
@@ -984,7 +979,7 @@ public final class ProjectionRenderer {
         }
     }
 
-    /** 仓储与机器各用一套名单。切换工具、世界或修改标记时才重算，版本号也包含被动产线。 */
+    /** 按设备类型显示存档中的限制和保护。切换工具、世界或修改标记时才重算。 */
     private void refreshAccessOverlay(boolean machines) {
         StorageAccessConfig config = StorageAccessConfig.get();
         int revision = config.getRevision();

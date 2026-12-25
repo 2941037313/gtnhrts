@@ -702,8 +702,8 @@ public final class ProjectionMath {
         DEMOLISH_RED,
         BLUEPRINT_CAPTURE_BLUE,
         CULLING_AMBER,
-        REGION_WHITELIST_GREEN,
-        REGION_BLACKLIST_RED,
+        REGION_RESTORE_GREEN,
+        REGION_REMOVE_RED,
         REGION_PASSIVE_ORANGE,
         REGION_LINE_PURPLE,
         REGION_WORK_AREA,
@@ -738,11 +738,11 @@ public final class ProjectionMath {
             case "CULLING":
                 return ToolPreviewKind.CULLING_AMBER;
             case "REGION": {
-                if ("blacklist".equalsIgnoreCase(regionColorKind)) return ToolPreviewKind.REGION_BLACKLIST_RED;
+                if ("remove".equalsIgnoreCase(regionColorKind)) return ToolPreviewKind.REGION_REMOVE_RED;
                 if ("passive".equalsIgnoreCase(regionColorKind)) return ToolPreviewKind.REGION_PASSIVE_ORANGE;
                 if ("line".equalsIgnoreCase(regionColorKind)) return ToolPreviewKind.REGION_LINE_PURPLE;
                 if ("workArea".equalsIgnoreCase(regionColorKind)) return ToolPreviewKind.REGION_WORK_AREA;
-                return ToolPreviewKind.REGION_WHITELIST_GREEN;
+                return ToolPreviewKind.REGION_RESTORE_GREEN;
             }
             case "WRENCH":
                 return ToolPreviewKind.WRENCH_GOLD;
@@ -771,8 +771,8 @@ public final class ProjectionMath {
             case DEMOLISH_RED:           return new float[]{ 0.98F, 0.18F, 0.18F };
             case BLUEPRINT_CAPTURE_BLUE: return new float[]{ 0.18F, 0.72F, 1.00F };
             case CULLING_AMBER:          return new float[]{ 1.00F, 0.62F, 0.14F };
-            case REGION_WHITELIST_GREEN: return new float[]{ 0.15F, 0.92F, 0.45F };
-            case REGION_BLACKLIST_RED:   return new float[]{ 0.96F, 0.20F, 0.22F };
+            case REGION_RESTORE_GREEN: return new float[]{ 0.15F, 0.92F, 0.45F };
+            case REGION_REMOVE_RED:   return new float[]{ 0.96F, 0.20F, 0.22F };
             case REGION_PASSIVE_ORANGE:  return new float[]{ 0.98F, 0.42F, 0.14F };
             case REGION_LINE_PURPLE:     return new float[]{ 0.56F, 0.38F, 1.00F };
             case REGION_WORK_AREA:       return new float[]{ 0.27F, 0.61F, 1.00F };

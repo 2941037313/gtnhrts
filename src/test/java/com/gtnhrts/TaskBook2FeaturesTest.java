@@ -458,15 +458,14 @@ class TaskBook2FeaturesTest {
         assertFalse(noDraft.ok);
         assertEquals("NO_DRAFT", noDraft.code);
 
-        // 路由 5 存储白名单区域框选草稿
-        RegionDrawDraft wl = RegionDrawDraft.beginStorageRegion(
-                com.gtnhrts.api.ui.RegionDrawDraft.TargetKind.STORAGE_WHITELIST, "中央仓库");
-        assertSame(wl, RegionDrawDraft.getActive());
-        assertEquals(RegionDrawDraft.TargetKind.STORAGE_WHITELIST, wl.kind);
-        assertEquals("中央仓库", wl.label);
-        assertEquals("STORAGE", wl.returnRouteName);
-        assertEquals("whitelist", wl.previewColorKind());
-        assertFalse(wl.isRedraw());
+        // 基地框选沿用工作区的单一目标。
+        RegionDrawDraft area = RegionDrawDraft.beginWorkArea("中央仓库", null);
+        assertSame(area, RegionDrawDraft.getActive());
+        assertEquals(RegionDrawDraft.TargetKind.WORK_AREA, area.kind);
+        assertEquals("中央仓库", area.label);
+        assertEquals("STORAGE", area.returnRouteName);
+        assertEquals("workArea", area.previewColorKind());
+        assertFalse(area.isRedraw());
 
         // 路由 6 新建产线区域框选草稿
         RegionDrawDraft lineNew = RegionDrawDraft.beginProductionLine(

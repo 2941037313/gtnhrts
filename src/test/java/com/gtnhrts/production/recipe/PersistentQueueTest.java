@@ -32,6 +32,12 @@ class PersistentQueueTest {
         assertTrue(row.hasRoutePin(ItemKey.fluid("water")));
         assertTrue(row.target.hasOreTag("component"));
         assertEquals("machine", restored.getEntries().get(0).getPinnedRecipeOverride());
+        assertEquals("machine", restored.recipeForRepeat(restored.getEntries().get(0)));
+        assertEquals("route", restored.recipeForRepeat(row));
+        row.setRoutePin(part, "replacement");
+        assertEquals("replacement", restored.recipeForRepeat(row));
+        row.setRoutePin(part, null);
+        assertNull(restored.recipeForRepeat(row));
         assertNull(row.getLastPlan());
         restored.removeByEntryId(row.entryId);
         var next = new ProductionQueue();

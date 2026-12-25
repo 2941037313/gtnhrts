@@ -227,6 +227,15 @@ public class PlayerUxErgonomicsTest {
                 "Ctrl+Left-Click must craft 1 stack (64) immediately");
         assertEquals(16, RtsRecipeButtonHandler.ButtonPolicy.quickCraftCount(false, true, 16),
                 "Ctrl+Left-Click on 16-stack item crafts 1 stack (16)");
+        assertEquals(1, RtsRecipeButtonHandler.ButtonPolicy.quickCraftCount(false, true, 1),
+                "A stack of a non-stackable tool is one tool");
+        assertEquals(16000, RtsRecipeButtonHandler.ButtonPolicy.quickCraftCount(false, true, 1, true));
+        assertEquals(1000, RtsRecipeButtonHandler.ButtonPolicy.quickCraftCount(true, false, 1, true));
+        assertEquals(1, RtsRecipeButtonHandler.ButtonPolicy.dragCount(true, false, 1, false));
+        assertEquals(1, RtsRecipeButtonHandler.ButtonPolicy.dragCount(false, true, 1, false));
+        assertEquals(16, RtsRecipeButtonHandler.ButtonPolicy.dragCount(false, true, 16, false));
+        assertEquals(16, RtsRecipeButtonHandler.ButtonPolicy.dragCount(true, false, 64, false));
+        assertEquals(64000, RtsRecipeButtonHandler.ButtonPolicy.dragCount(false, true, 1, true));
         assertEquals("左键选数量 · Shift+左键合成一个 · Ctrl+左键合成一组",
                 RtsRecipeButtonHandler.ButtonPolicy.TOOLTIP_HINT_ZH);
 

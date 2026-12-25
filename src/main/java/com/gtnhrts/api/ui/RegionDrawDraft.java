@@ -8,21 +8,15 @@ import com.gtnhrts.production.lines.ProductionLineStore;
 import com.gtnhrts.world.BlockPos3;
 import com.gtnhrts.world.StorageAccessConfig;
 import com.gtnhrts.world.StorageAccessConfig.AreaScope;
-import com.gtnhrts.world.StorageAccessConfig.MachineRule;
 
 /**
- * 保存普通视角点选和 3D 框选共用的工作区、名单、产线或农田草稿。
+ * 普通视角和俯视共用的基地范围、产线和农田草稿。
  *
  * <p>零 Minecraft 渲染或 LWJGL 依赖，便于单元测试在无头模式下完整验证整个生命周期。</p>
  */
 public final class RegionDrawDraft {
 
     public enum TargetKind {
-        MACHINE_WHITELIST,
-        MACHINE_BLACKLIST,
-        STORAGE_WHITELIST,
-        STORAGE_BLACKLIST,
-        PASSIVE_PROTECTION,
         PRODUCTION_LINE,
         CROP_FARM,
         WORK_AREA
@@ -58,7 +52,7 @@ public final class RegionDrawDraft {
                             String existingLineId, String returnRouteName, AreaScope areaScope) {
         this.areaScope = areaScope;
         this.accessWorld = ROUTE_STORAGE.equals(returnRouteName) ? StorageAccessConfig.get().worldId() : null;
-        this.kind = kind != null ? kind : TargetKind.STORAGE_WHITELIST;
+        this.kind = java.util.Objects.requireNonNull(kind);
         this.farmId = this.kind == TargetKind.CROP_FARM ? existingLineId : null;
         this.farmWorld = this.kind == TargetKind.CROP_FARM
                 ? CropsFarmZoneStore.get().worldId() : null;
@@ -78,17 +72,7 @@ public final class RegionDrawDraft {
     private static String defaultLabelFor(TargetKind kind, ProductionLine.Mode mode) {
         switch (kind) {
             case WORK_AREA:
-                return RtsI18n.zhEn("工作区域", "Work area");
-            case MACHINE_WHITELIST:
-                return RtsI18n.zhEn("机器白名单", "Allowed machines");
-            case MACHINE_BLACKLIST:
-                return RtsI18n.zhEn("机器黑名单", "Blocked machines");
-            case STORAGE_WHITELIST:
-                return RtsI18n.zhEn("白名单仓储区", "Whitelist Storage Zone");
-            case STORAGE_BLACKLIST:
-                return RtsI18n.zhEn("黑名单仓储区", "Blacklist Storage Zone");
-            case PASSIVE_PROTECTION:
-                return RtsI18n.zhEn("被动产线保护区", "Passive Line Protection Zone");
+                return RtsI18n.zhEn("基地范围", "Base boundary");
             case CROP_FARM:
                 return RtsI18n.zhEn("杂交农田", "Breeding plot");
             case PRODUCTION_LINE:
@@ -106,17 +90,6 @@ public final class RegionDrawDraft {
         activeDraft = new RegionDrawDraft(TargetKind.WORK_AREA, label, null, null, ROUTE_STORAGE,
                 scope == null ? AreaScope.BOTH : scope);
         return activeDraft;
-    }
-
-    /** 开始一次由路由 5（机器和仓储名单 / 被动产线保护）发起的 3D 手动区域框选。 */
-    public static synchronized RegionDrawDraft beginStorageRegion(TargetKind kind, String label) {
-        if (kind == TargetKind.WORK_AREA) return beginWorkArea(label, AreaScope.BOTH);
-        StorageAccessConfig.get().ensureLoadedCurrent();
-        TargetKind resolved = (kind == null || kind == TargetKind.PRODUCTION_LINE || kind == TargetKind.CROP_FARM)
-                ? TargetKind.STORAGE_WHITELIST : kind;
-        RegionDrawDraft draft = new RegionDrawDraft(resolved, label, null, null, ROUTE_STORAGE);
-        activeDraft = draft;
-        return draft;
     }
 
     /** 开始一次由路由 6 发起、用于新建 {@link ProductionLine} 的 3D 手动区域框选。 */
@@ -174,22 +147,11 @@ public final class RegionDrawDraft {
 
     /** 将当前草稿的目标类型映射为 {@code Builder3DHud} 所需的 3D 预览颜色标识。 */
     public String previewColorKind() {
-        switch (kind) {
-            case WORK_AREA:
-                return "workArea";
-            case MACHINE_WHITELIST:
-            case STORAGE_WHITELIST:
-                return "whitelist";
-            case MACHINE_BLACKLIST:
-            case STORAGE_BLACKLIST:
-                return "blacklist";
-            case PASSIVE_PROTECTION:
-                return "passive";
-            case PRODUCTION_LINE:
-                return "line";
-            default:
-                return "whitelist";
-        }
+        return switch (kind) {
+            case WORK_AREA -> "workArea";
+            case PRODUCTION_LINE -> "line";
+            case CROP_FARM -> "farm";
+        };
     }
 
     /**
@@ -243,40 +205,15 @@ public final class RegionDrawDraft {
         }
         UiActionResult res;
         switch (draft.kind) {
-            case MACHINE_WHITELIST:
-            case MACHINE_BLACKLIST:
-                config.addMachineRegion(draft.kind == TargetKind.MACHINE_WHITELIST
-                        ? MachineRule.WHITELIST : MachineRule.BLACKLIST, draft.label, min, max);
-                res = UiActionResult.ok(RtsI18n.zhEn("已保存机器区域「" + draft.label + "」 " + coords,
-                        "Saved machine area " + draft.label + " " + coords));
-                break;
             case WORK_AREA: {
                 if (!config.addWorkArea(draft.label, draft.areaScope, min, max)) {
                     return UiActionResult.fail("INVALID_WORK_AREA", RtsI18n.zhEn(
-                            "工作区重复或坐标无效，请重新框选", "Duplicate or invalid work area. Select a different box."));
+                            "基地范围重复或坐标无效，请重新框选", "Duplicate or invalid work area. Select a different box."));
                 }
-                res = UiActionResult.ok(RtsI18n.zhEn("已保存工作区「" + draft.label + "」 " + coords,
+                res = UiActionResult.ok(RtsI18n.zhEn("已保存基地范围「" + draft.label + "」 " + coords,
                         "Saved work area " + draft.label + " " + coords));
                 break;
             }
-            case STORAGE_WHITELIST:
-                StorageUiApi.get().addWhitelistRegion(draft.label, min, max);
-                String tip = config.getFilterMode() == StorageAccessConfig.StorageFilterMode.WHITELIST
-                        ? RtsI18n.zhEn(" · 可在终端巡查仓库", " · Scan storage in Terminal")
-                        : RtsI18n.zhEn(" · 仅限白名单需在工作区切换仓储模式", " · Choose whitelist mode to exclude unlisted storage");
-                res = UiActionResult.ok(RtsI18n.zhEn("已保存白名单仓储区「" + draft.label + "」",
-                        "Saved whitelist storage zone \"" + draft.label + "\"") + tip);
-                break;
-            case STORAGE_BLACKLIST:
-                StorageUiApi.get().addBlacklistRegion(draft.label, min, max);
-                res = UiActionResult.ok(RtsI18n.zhEn("已保存黑名单仓储区「" + draft.label + "」 " + coords,
-                        "Saved blacklist storage zone \"" + draft.label + "\" " + coords));
-                break;
-            case PASSIVE_PROTECTION:
-                StorageUiApi.get().addPassiveRegion(draft.label, min, max);
-                res = UiActionResult.ok(RtsI18n.zhEn("已保存被动保护区「" + draft.label + "」 " + coords,
-                        "Saved passive protection zone \"" + draft.label + "\" " + coords));
-                break;
             case CROP_FARM: {
                 int y = farmCropY(min,max);
                 if (y < 0) return UiActionResult.fail("INVALID_FARM", "请在同一高度点选两块地面，农田至少 3×3，地面 Y 为 2–249");

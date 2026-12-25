@@ -9,6 +9,7 @@ import com.gtnhrts.production.recipe.ItemKeyAdapter;
 import com.gtnhrts.production.recipe.PinnedRecipeSpec;
 import com.gtnhrts.production.recipe.ProductionQueue;
 import com.gtnhrts.production.recipe.RecipeStep;
+import com.gtnhrts.ui.glass.RtsPixelIcons;
 import com.gtnhrts.ui.island.MuoniumIslandBridge;
 import com.gtnhrts.ui.screen.LiquidCommanderScreen;
 import com.gtnhrts.ui.screen.StandaloneQuantityPickerOverlay;
@@ -36,7 +37,7 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * R 按当前产物下单，S 为配方树中待选择的节点指定当前配方。按住 Alt 可从当前配方导入样板草稿。
+ * 锤子按当前配方下单，绿勾为配方树中待选择的节点指定当前配方。按住 Alt 可从当前配方导入样板草稿。
  */
 public final class RtsRecipeButton extends GuiRecipeButton {
     private static final int BUTTON_ID_OFFSET = 320;
@@ -50,7 +51,7 @@ public final class RtsRecipeButton extends GuiRecipeButton {
     }
 
     RtsRecipeButton(RecipeHandlerRef handlerRef, int x, int y, boolean resolveMode, boolean importPattern) {
-        super(handlerRef, x, y, BUTTON_ID_OFFSET + handlerRef.recipeIndex, importPattern ? "+" : resolveMode ? "S" : "R");
+        super(handlerRef, x, y, BUTTON_ID_OFFSET + handlerRef.recipeIndex, importPattern ? "+" : "");
         this.importPattern = importPattern;
         this.resolveMode = resolveMode;
     }
@@ -69,26 +70,27 @@ public final class RtsRecipeButton extends GuiRecipeButton {
     public void drawButton(Minecraft mc, int mouseX, int mouseY) {
         boolean importing = showImport();
         if (resolveMismatch) enabled = importing;
-        displayString = importing ? "+" : resolveMode ? "S" : "R";
+        displayString = importing ? "+" : "";
         super.drawButton(mc, mouseX, mouseY);
     }
 
     @Override
     protected void drawContent(Minecraft mc, int mouseX, int mouseY, boolean mouseOver) {
-        GL11.glColor4f(1.0F, 1.0F, 1.0F, this.enabled ? 1.0F : 0.45F);
-        String glyph = displayString;
-        int color;
-        if (!this.enabled) {
-            color = 0xFF777777;
-        } else if (resolveMode && !"+".equals(glyph)) {
-            color = mouseOver ? 0xFF66FF88 : 0xFF44CC66;
-        } else {
-            color = mouseOver ? 0xFF66EEFF : 0xFF33C8F0;
+        if ("+".equals(displayString)) {
+            int x = xPosition + (width - mc.fontRenderer.getStringWidth("+")) / 2;
+            mc.fontRenderer.drawStringWithShadow("+", x, yPosition + (height - 8) / 2,
+                    mouseOver ? 0xFF66EEFF : 0xFF33C8F0);
+            return;
         }
-        int x = xPosition + (width - mc.fontRenderer.getStringWidth(glyph)) / 2;
-        int y = yPosition + (height - 8) / 2;
-        mc.fontRenderer.drawStringWithShadow(glyph, x, y, color);
-        GL11.glColor4f(1.0F, 1.0F, 1.0F, 1.0F);
+        // Keep NEI's 12×12 hit target and background. Leave a margin like the adjacent native buttons.
+        GL11.glPushAttrib(GL11.GL_ENABLE_BIT | GL11.GL_COLOR_BUFFER_BIT | GL11.GL_TEXTURE_BIT | GL11.GL_CURRENT_BIT);
+        try {
+            RtsPixelIcons.draw(resolveMode ? RtsPixelIcons.PixelIcon.NEI_SELECT : RtsPixelIcons.PixelIcon.NEI_ORDER,
+                    xPosition + width * .5, yPosition + height * .5, 7, resolveMode ? 5.6 : 7,
+                    enabled ? 0xFFFFFFFF : 0x73BBBBBB);
+        } finally {
+            GL11.glPopAttrib();
+        }
     }
 
     @Override
@@ -128,24 +130,23 @@ public final class RtsRecipeButton extends GuiRecipeButton {
         }
 
         if (importing) {
-            String pin = resolvePinSpec(handlerRef, machineId, cardOutKey, null);
-            if (pin == null) {
-                MuoniumIslandBridge.publishNotice(RtsI18n.zhEn("无法导入样板", "Cannot import pattern"),
-                        RtsI18n.zhEn("没有可用的配方", "No matching executable recipe"), "warn");
-                return;
-            }
+            String pin = selectPin(handlerRef, machineId, cardOutKey, null, true);
+            if (pin == null) return;
             LiquidCommanderScreen editor = new LiquidCommanderScreen(LiquidCommanderScreen.Route.CRAFTING);
             mc.displayGuiScreen(editor);
             editor.editPattern(cardOutKey, pin);
             return;
         }
 
-        // 仅当玩家通过合成配方树节点 [S] 进入配方选择模式且队列存在待解析目标时，才将所点击的 NEI 配方钉选到目标物品
-        if (RtsRecipeButtonHandler.ButtonPolicy.shouldPinClickedNeiRecipe(
-                resolveMode, ProductionQueue.get().isResolvingRecipe())) {
+        if (resolveMode) {
             ItemKey pending = ProductionQueue.get().getPendingResolutionKey();
+            if (pending == null) {
+                MuoniumIslandBridge.publishNotice(RtsI18n.zhEn("这次选择已结束", "Selection ended"),
+                        RtsI18n.zhEn("请回到合成树重新选择。", "Select a step in the crafting tree again."), "warn");
+                return;
+            }
             // NEI 把同名流体放在同一页，但普通储罐和匠魂炉缸不能相互供料。
-            if (pending != null && (pending.isFluid() || pending.isSmelteryFluid())
+            if ((pending.isFluid() || pending.isSmelteryFluid())
                     && pending.isSmelteryFluid() != "tconstruct:smeltery".equals(machineId)) {
                 MuoniumIslandBridge.publishNotice(RtsI18n.zhEn("流体来源不匹配", "Wrong fluid source"),
                         pending.isSmelteryFluid()
@@ -153,13 +154,8 @@ public final class RtsRecipeButton extends GuiRecipeButton {
                                 : RtsI18n.zhEn("这一步需要能从储罐取用的流体", "This step requires fluid from storage"), "warn");
                 return;
             }
-            String pinForPending = resolvePinSpec(handlerRef, machineId, pending, cardOutKey);
-            if (pinForPending == null) {
-                MuoniumIslandBridge.publishNotice(RtsI18n.zhEn("无法固定这张配方", "Cannot pin this recipe"),
-                        RtsI18n.zhEn("当前配方表中找不到与这张卡片一致的可执行配方，请另选一张。",
-                                "No matching executable recipe in the current pack. Select another card."), "warn");
-                return;
-            }
+            String pinForPending = selectPin(handlerRef, machineId, pending, cardOutKey, true);
+            if (pinForPending == null) return;
             String pinForCard = (cardOutKey != null && !cardOutKey.equals(pending)
                     && ItemKeyAdapter.MatchLogic.matchesRecipeOutput(cardOutKey, pending))
                     ? resolvePinSpec(handlerRef, machineId, cardOutKey, pending)
@@ -175,28 +171,28 @@ public final class RtsRecipeButton extends GuiRecipeButton {
         if (outStack == null) {
             outStack = ItemKeyAdapter.toStack(cardOutKey);
         }
-        ItemKey key = cardOutKey;
+        orderFromCard(handlerRef, machineId, cardOutKey, outStack);
+    }
 
-        boolean isFluid = key.isFluid() || key.isSmelteryFluid();
-        int maxStack = outStack != null ? outStack.getMaxStackSize() : 64;
-        int quickCount = RtsRecipeButtonHandler.ButtonPolicy.quickCraftCount(
-                GuiScreen.isShiftKeyDown(), GuiScreen.isCtrlKeyDown(), maxStack, isFluid);
-        if (quickCount > 0) {
-            quickCraft(key, outStack, quickCount);
-            return;
-        }
+    // 本单固定配方，配方内允许替换的材料仍按库存选取。
+    private static void orderFromCard(RecipeHandlerRef ref, String machineId, ItemKey key, ItemStack stack) {
+        String pin = selectPin(ref, machineId, key, null, false);
+        if (pin == null) return;
+        int quickCount = quickCount(key, stack);
+        if (quickCount > 0) quickCraft(key, stack, quickCount, pin);
+        else StandaloneQuantityPickerOverlay.get().open(key, stack, pin);
+    }
 
-        // 手选时沿用这张卡，直接合成仍按库存自动选料。
-        String cardPin = resolvePinSpec(handlerRef, machineId, key, null, false);
-        if (cardPin != null) StandaloneQuantityPickerOverlay.get().openFromRecipe(key, outStack, cardPin);
-        else StandaloneQuantityPickerOverlay.get().open(key, outStack, null);
+    static int quickCount(ItemKey key, ItemStack stack) {
+        return RtsRecipeButtonHandler.ButtonPolicy.quickCraftCount(GuiScreen.isShiftKeyDown(),
+                GuiScreen.isCtrlKeyDown(), stack != null ? stack.getMaxStackSize() : 64, key.isFluid() || key.isSmelteryFluid());
     }
 
     /** Keep the recipe button and the hovered-item hotkey consistent, including rejected requests. */
-    static String quickCraft(ItemKey key, ItemStack outStack, int quickCount) {
+    static String quickCraft(ItemKey key, ItemStack outStack, int quickCount, String pin) {
         var tasks = TaskManager.get();
         boolean busy = tasks.terminalBusy();
-        boolean ok = tasks.enqueueOrStart(key, outStack, quickCount, null);
+        boolean ok = tasks.enqueueOrStart(key, outStack, quickCount, pin);
         String status = !ok ? RtsI18n.zhEn("无法合成", "Could not start")
                 : busy ? RtsI18n.zhEn("已加入队列", "Queued") : RtsI18n.zhEn("已开始合成", "Crafting");
         String name = outStack != null ? outStack.getDisplayName() : key.displayName;
@@ -207,19 +203,31 @@ public final class RtsRecipeButton extends GuiRecipeButton {
     }
 
     /** 快捷键只认鼠标下的产物，不能把侧栏、原料或同页另一张配方误锁到本单。 */
-    static String hoveredOutputPin(GuiScreen screen, ItemKey key) {
-        if (!(screen instanceof codechicken.nei.recipe.GuiRecipe<?> gui)) return null;
+    static boolean orderHoveredOutput(GuiScreen screen, ItemKey key, ItemStack stack) {
+        if (!(screen instanceof codechicken.nei.recipe.GuiRecipe<?> gui)) return false;
+        RecipeHandlerRef card = null;
         try {
-            // NEI 2.8.176 的 isMouseOver(stack, index) 只比较卡片内的相对坐标，不能区分同页两行。
-            var focused = gui.getFocusedRecipe();
-            if (focused == null) return null;
-            var ref = RecipeHandlerRef.of(focused.getRecipeId());
-            if (ref == null) return null;
-            String machine = resolveMachineId(gui.getHandler());
-            if (!machine.equals(resolveMachineId(ref.handler))) return null;
-            return resolvePinSpec(ref, machine, key, null, false);
-        } catch (RuntimeException | LinkageError ignored) {}
-        return null;
+            if (gui.getFocusedRecipe() == null) return false;
+            // NEI 的 isMouseOver 只比较槽位相对坐标。用当前页各行的原始索引，避免按 RecipeId 重新搜索。
+            IRecipeHandler handler = gui.getHandler();
+            for (int index : gui.getRecipeIndices()) {
+                var mouse = gui.getRecipeMousePosition(index);
+                PositionedStack result = handler.getResultStack(index);
+                var outputs = result != null ? List.of(result) : handler.getOtherStacks(index);
+                if (outputs != null && outputs.stream().anyMatch(slot -> slot != null && slot.contains(mouse.x, mouse.y))) {
+                    card = RecipeHandlerRef.of(handler, index);
+                    break;
+                }
+            }
+        } catch (RuntimeException | LinkageError e) {
+            com.gtnhrts.GtnhRtsMod.LOG.debug("Could not read hovered NEI recipe for {}", key, e);
+        }
+        String machine = card == null ? "" : resolveMachineId(card.handler);
+        if ("tconstruct:smeltery".equals(machine) && key.isFluid()) {
+            key = ItemKey.smelteryFluid(key.getFluidName(), key.displayName);
+        }
+        orderFromCard(card, machine, key, stack);
+        return true;
     }
 
     public static LiquidCommanderScreen openRtsRecipeTreeScreen(Minecraft mc) {
@@ -255,8 +263,7 @@ public final class RtsRecipeButton extends GuiRecipeButton {
             ItemStack result = extractPrimaryOutput(handlerRef);
             ItemKey key = result == null ? null : ItemKeyAdapter.fromRecipeOrNeiStack(result);
             boolean fluid = key != null && (key.isFluid() || key.isSmelteryFluid());
-            currenttip.add("\u00a7b" + (fluid ? RtsI18n.zhEn("合成这种流体", "Craft this fluid")
-                    : tr("gui.gtnhrts.nei_btn.add_title", "Craft this item")));
+            currenttip.add("\u00a7b" + tr("gui.gtnhrts.nei_btn.add_title", "Craft with this recipe"));
             currenttip.add("\u00a77" + (fluid
                     ? RtsI18n.zhEn("左键选数量 · Shift 合成 1 桶 · Ctrl 合成 16 桶",
                             "Click to choose amount · Shift 1 bucket · Ctrl 16 buckets")
@@ -511,11 +518,32 @@ public final class RtsRecipeButton extends GuiRecipeButton {
                                         String machineId,
                                         ItemKey primaryTarget,
                                         ItemKey fallbackTarget) {
-        return resolvePinSpec(ref, machineId, primaryTarget, fallbackTarget, true);
+        // 收藏同步保留原选择，恢复配方后可继续使用。
+        var match = matchCard(ref, machineId, primaryTarget, fallbackTarget);
+        return match == null ? null : match.focusedPin();
     }
 
-    private static String resolvePinSpec(RecipeHandlerRef ref, String machineId, ItemKey primaryTarget,
-                                         ItemKey fallbackTarget, boolean lockMaterials) {
+    private record CardMatch(RecipeStep step, List<PinnedRecipeSpec.SlotInput> inputs) {
+        String focusedPin() { return PinnedRecipeSpec.encodeWithFocusedInputs(step, inputs); }
+    }
+
+    private static String selectPin(RecipeHandlerRef ref, String machineId, ItemKey target, ItemKey fallback,
+                                    boolean lockMaterials) {
+        var match = matchCard(ref, machineId, target, fallback);
+        if (match == null) {
+            MuoniumIslandBridge.publishNotice(RtsI18n.zhEn("无法使用这张配方", "Recipe unavailable"),
+                    RtsI18n.zhEn("没有找到对应的配方，请换一张。", "No matching recipe found. Choose another card."), "warn");
+            return null;
+        }
+        if (ProductionQueue.get().disabledRecipes().contains(match.step())) {
+            MuoniumIslandBridge.publishNotice(RtsI18n.zhEn("这张配方已停用", "Recipe disabled"),
+                    RtsI18n.zhEn("可在合成树的“已停用的配方”中恢复。", "Restore it under Disabled recipes in the crafting tree."), "warn");
+            return null;
+        }
+        return lockMaterials ? match.focusedPin() : PinnedRecipeSpec.encodeIndexedChoice(match.step());
+    }
+
+    private static CardMatch matchCard(RecipeHandlerRef ref, String machineId, ItemKey primaryTarget, ItemKey fallbackTarget) {
         if (ref == null || ref.handler == null || primaryTarget == null || machineId == null || machineId.isEmpty()) return null;
         try {
             if (!RtsRecipeButtonHandler.recipeProduces(ref, primaryTarget)) return null;
@@ -550,11 +578,7 @@ public final class RtsRecipeButton extends GuiRecipeButton {
             if (!candidates.isEmpty()) {
                 RecipeStep best = PinnedRecipeSpec.findBestMatchingStep(
                         candidates, machineId, circuitHolder[0], slotInputs);
-                if (best != null) {
-                    // 手选订单沿用配方，但不把 NEI 自动轮播的矿辞木板当作玩家指定的材料。
-                    return lockMaterials ? PinnedRecipeSpec.encodeWithFocusedInputs(best, slotInputs)
-                            : PinnedRecipeSpec.encodeIndexedChoice(best);
-                }
+                if (best != null) return new CardMatch(best, slotInputs);
             }
         } catch (RuntimeException | LinkageError e) {
             com.gtnhrts.GtnhRtsMod.LOG.debug("Could not resolve NEI recipe card for {}", primaryTarget, e);

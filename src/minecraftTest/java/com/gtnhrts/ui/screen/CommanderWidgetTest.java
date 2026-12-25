@@ -9,6 +9,7 @@ import com.cleanroommc.modularui.utils.AssetHelper;
 import com.cleanroommc.modularui.widgets.ListWidget;
 import com.cleanroommc.modularui.widgets.SliderWidget;
 import com.cleanroommc.modularui.widgets.ToggleButton;
+import com.gtnhrts.RtsConfig;
 import com.gtnhrts.production.recipe.GtCraftTools;
 import com.gtnhrts.production.recipe.GtCraftToolsTest;
 import com.gtnhrts.production.recipe.ItemKey;
@@ -59,6 +60,34 @@ class CommanderWidgetTest {
         }
     }
 
+    @Test void bundledIconsHaveTheirIntendedBoundsAndTransparency() throws Exception {
+        for (String mask : List.of("search", "target", "refresh", "filter", "list", "tree", "pin", "heart",
+                "settings", "sun", "moon", "more", "edit", "save", "copy", "trash", "storage", "cube_3d",
+                "lines", "dock", "fit", "lock", "unlock", "ban", "folder", "download", "send", "bolt")) {
+            var icon = com.gtnhrts.ui.glass.RtsIcons.Icon.valueOf(mask.toUpperCase(java.util.Locale.ROOT));
+            image("commander/" + icon.name().toLowerCase(java.util.Locale.ROOT), 64, 64);
+        }
+        for (String tool : List.of("world", "blueprints", "ai", "special", "tinkers", "oresim"))
+            image("pixel_icons/nav_" + tool, 64, 64);
+        for (String section : List.of("queue", "lines", "patterns", "search"))
+            image("pixel_icons/empty_" + section, 144, 96);
+        image("pixel_icons/nei_order", 16, 16);
+        image("pixel_icons/nei_select", 10, 8);
+    }
+
+    private static void image(String name, int width, int height) throws java.io.IOException {
+        try (var stream = CommanderWidgetTest.class.getResourceAsStream("/assets/gtnhrts/textures/gui/" + name + ".png")) {
+            assertNotNull(stream, name);
+            var image = javax.imageio.ImageIO.read(stream);
+            assertNotNull(image, name);
+            assertEquals(width, image.getWidth(), name);
+            assertEquals(height, image.getHeight(), name);
+            var pixels = image.getRGB(0, 0, width, height, null, 0, width);
+            assertTrue(java.util.Arrays.stream(pixels).anyMatch(p -> p >>> 24 == 0), name);
+            assertTrue(java.util.Arrays.stream(pixels).anyMatch(p -> p >>> 24 > 200), name);
+        }
+    }
+
     private static IResource resource(String name) {
         var file = Mockito.mock(IResource.class);
         Mockito.when(file.getInputStream()).thenAnswer(call -> {
@@ -91,6 +120,61 @@ class CommanderWidgetTest {
         } finally { close(screen); }
     }
 
+    @Test void columnDragKeepsItsPointerAnchorAcrossRemountsAndSavesOnlyOnRelease() {
+        var window = new CommanderBounds(191, 38, 846, 656);
+        var handles = new TerminalDividers();
+        int oldSplit = RtsConfig.uiTerminalSplit;
+        boolean oldLock = RtsConfig.uiLayoutLocked;
+        try (var config = Mockito.mockStatic(RtsConfig.class)) {
+            RtsConfig.uiLayoutLocked = false;
+            RtsConfig.uiTerminalSplit = 500;
+            var first = CraftingLayout.fit(window.body());
+            var grip = first.divider().move(window.x(), window.y());
+            int x = grip.x() + 1;
+            int y = grip.cy();
+            for (int offset : new int[]{0, -20, -44, 15, 60}) {
+                var split = CraftingLayout.fit(window.body(), RtsConfig.uiTerminalSplit, false);
+                var panel = CommanderWindow.mount(new GuiScreen(), new LiquidWidgets(), window, 1280, 720, "gtnhrts.dark",
+                        k -> { handles.begin(); handles.columns(k, split); });
+                try {
+                    if (offset == 0) {
+                        assertFalse(handles.press(first.divider().cx(), first.divider().cy(), 1000));
+                        assertTrue(handles.press(x, y, 1000));
+                    }
+                    handles.drag(x + offset, y + 12);
+                    assertTrue(handles.dragging());
+                    var current = CraftingLayout.fit(window.body(), RtsConfig.uiTerminalSplit, false);
+                    assertEquals(first.inventory().w() + offset, current.inventory().w());
+                    config.verify(RtsConfig::save, Mockito.never());
+                } finally { close(panel); }
+            }
+            assertTrue(handles.finish());
+            assertFalse(handles.finish());
+            config.verify(RtsConfig::save, Mockito.times(1));
+            RtsConfig.uiLayoutLocked = true;
+            assertFalse(handles.press(x + 15, y, 2000));
+        } finally {
+            RtsConfig.uiTerminalSplit = oldSplit;
+            RtsConfig.uiLayoutLocked = oldLock;
+        }
+    }
+
+    @Test void layoutLockAlsoPreventsDraggingTheSettingsWidthSlider() {
+        boolean before = RtsConfig.uiLayoutLocked;
+        try {
+            RtsConfig.uiLayoutLocked = true;
+            var bounds = CommanderSettings.bounds(520, 370);
+            var panel = CommanderWindow.mount(new GuiScreen(), new LiquidWidgets(), bounds, 520, 370, "gtnhrts.dark",
+                    k -> new CommanderSettings().build(k, ignored -> {}, () -> {}));
+            try {
+                assertTrue(all(panel.getMainPanel()).noneMatch(SliderWidget.class::isInstance));
+                assertEquals(3, all(panel.getMainPanel()).filter(ToggleButton.class::isInstance).count());
+            } finally { close(panel); }
+        } finally {
+            RtsConfig.uiLayoutLocked = before;
+        }
+    }
+
     @Test void settingsUseRealSliderAndToggleWidgetsInAScrollablePanel() {
         var state = new CommanderSettings();
         var b = CommanderSettings.bounds(400, 211);
@@ -116,7 +200,7 @@ class CommanderWidgetTest {
         screen.onMouseRelease(0);
     }
 
-    @Test void toolPickerUsesMaterialRowsAndCancelDoesNotRunAfterConfirmation() {
+    @Test void toolPickerUsesMaterialTilesAndCancelDoesNotRunAfterConfirmation() {
         var role = GtCraftTools.Role.HARD_HAMMER;
         var options = ToolMaterialPicker.options(role, List.of(GtCraftToolsTest.IRON_TOOL, GtCraftToolsTest.BRONZE_TOOL),
                 java.util.Map.of());
@@ -131,9 +215,13 @@ class CommanderWidgetTest {
                  var player = Mockito.mockStatic(MCHelper.class);
                  var clock = Mockito.mockStatic(Minecraft.class);
                  var sound = Mockito.mockStatic(Interactable.class)) {
-                var list = all(screen.getMainPanel()).filter(ListWidget.class::isInstance).findFirst().orElseThrow();
-                assertEquals(2, list.getChildren().size());
-                var second = list.getChildren().get(1).getArea();
+                var grid = all(screen.getMainPanel()).filter(VirtualGrid.class::isInstance).findFirst().orElseThrow();
+                var second = grid.getChildren().get(1).getArea();
+                assertEquals(grid.getChildren().get(0).getArea().y, second.y);
+                var tile = (com.cleanroommc.modularui.widget.Widget<?>) grid.getChildren().get(1);
+                try (var draw = Mockito.mockStatic(CommanderWidgets.class)) {
+                    tile.getBackground().draw(screen.getContext(), 0, 0, second.width, second.height, null);
+                }
                 click(screen, second.x + 65, second.y + 16);
                 state.closePicker();
                 assertEquals(List.of("Bronze"), calls);
@@ -147,23 +235,35 @@ class CommanderWidgetTest {
              var clock = Mockito.mockStatic(Minecraft.class);
              var sound = Mockito.mockStatic(Interactable.class)) {
             for (var bounds : List.of(new CommanderBounds(18, 12, 306, 324),
-                    new CommanderBounds(682, 75, 352, 474), new CommanderBounds(95, 58, 454, 548))) {
+                    new CommanderBounds(682, 75, 352, 474), new CommanderBounds(95, 58, 454, 548),
+                    new CommanderBounds(670, 8, 274, 604), new CommanderBounds(670, 8, 264, 394),
+                    new CommanderBounds(670, 8, 240, 420))) {
                 var dialog = new OrderSheet();
                 var item = ItemKey.of("test:part", 0, "部件");
                 var events = Mockito.mock(OrderSheet.Events.class);
                 var preview = new OrderSheet.Preview(item, 130, "", null, false, false, "", null, 0);
-                var screen = CommanderWindow.mount(new GuiScreen(), new LiquidWidgets(), bounds, 1180, 640,
+                var fields = new LiquidWidgets();
+                var screen = CommanderWindow.mount(new GuiScreen(), fields, bounds, 1180, 640,
                         "gtnhrts.dark", k -> dialog.build(k, preview, null, events));
                 try {
                     int stepY = bounds.y();
                     while (stepY < bounds.bottom() && !dialog.onStepper(bounds.cx(), stepY)) stepY++;
                     assertTrue(stepY > bounds.y() && stepY < bounds.cy());
                     assertFalse(dialog.onStepper(bounds.cx(), bounds.bottom() - 16));
+                    assertFalse(dialog.acceptsWheel(bounds.cx(), stepY + 10));
+                    assertTrue(dialog.acceptsWheel(bounds.x() + bounds.pad() + 12, stepY + 10));
+                    assertTrue(dialog.acceptsWheel(bounds.right() - bounds.pad() - 12, stepY + 10));
+                    fields.registerInput(OrderSheet.INPUT, "1", "", 12);
+                    fields.setFocusedInputId(OrderSheet.INPUT);
+                    assertTrue(dialog.acceptsWheel(bounds.cx(), stepY + 10));
+                    assertFalse(dialog.acceptsWheel(bounds.cx(), stepY + 85));
+                    assertFalse(dialog.acceptsWheel(bounds.x() + bounds.pad() + 31, stepY + 10));
                     click(screen, bounds.x() + bounds.pad() + 14, stepY + 14);
                     click(screen, bounds.right() - bounds.pad() - 14, stepY + 14);
                     Mockito.verify(events).adjust(-1);
                     Mockito.verify(events).adjust(1);
-                    click(screen, bounds.x() + bounds.w() / 4, bounds.bottom() - bounds.pad() - 14);
+                    int offset = bounds.w() <= 264 ? 46 : 14;
+                    click(screen, bounds.x() + bounds.w() / 4, bounds.bottom() - bounds.pad() - offset);
                     Mockito.verify(events).submit(false);
                     // No confirmed plan. The primary control must not start crafting.
                     click(screen, bounds.right() - bounds.w() / 4, bounds.bottom() - bounds.pad() - 14);

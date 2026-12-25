@@ -59,9 +59,8 @@ public final class BlueprintNameWindowPanel extends RtsWindowPanel {
     protected void renderContent(LegacyGuiGraphics g, int mouseX, int mouseY, float partialTick) {
         String fileName = BlueprintPanel.pendingDeleteFileName();
         if (fileName != null) {
-            BlueprintNameDialog.renderDeleteContent(g,
-                    net.minecraft.client.Minecraft.getMinecraft().fontRenderer, contentX(), contentY(),
-                    contentWidth(), contentHeight(), mouseX, mouseY, fileName);
+            BlueprintNameDialog.renderDeleteContent(contentX(), contentY(), contentWidth(), contentHeight(),
+                    mouseX, mouseY, fileName);
             return;
         }
         BlueprintUiState state = BlueprintUiStateAdapter.snapshot();
@@ -70,10 +69,9 @@ public final class BlueprintNameWindowPanel extends RtsWindowPanel {
             return;
         }
         imeBridge.setActive(true);
-        imeBridge.updateCandidateRectMcGui(contentX() + 12, contentY() + 26, Math.max(40, contentWidth() - 24), 18);
-        BlueprintNameDialog.renderCoreContent(g,
-                net.minecraft.client.Minecraft.getMinecraft().fontRenderer, contentX(), contentY(),
-                contentWidth(), contentHeight(), mouseX, mouseY, state);
+        var layout = BlueprintWindowLayout.nameDialog(contentX(), contentY(), contentWidth(), contentHeight());
+        imeBridge.updateCandidateRectMcGui(layout.inputX, layout.inputY, layout.inputW, BlueprintWindowLayout.NAME_INPUT_H);
+        BlueprintNameDialog.renderCoreContent(layout, contentY(), mouseX, mouseY, state);
     }
 
     @Override

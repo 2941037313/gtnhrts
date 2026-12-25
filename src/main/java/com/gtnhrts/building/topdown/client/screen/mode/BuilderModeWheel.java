@@ -1,5 +1,6 @@
 package com.gtnhrts.building.topdown.client.screen.mode;
 
+import com.gtnhrts.ui.glass.CommanderSkin;
 import com.gtnhrts.RtsConfig;
 import com.gtnhrts.client.RtsI18n;
 import com.gtnhrts.compat.nei.NeiBridge;
@@ -110,7 +111,7 @@ public final class BuilderModeWheel {
             double vRingR = ringRadius * scale;
             double baseNodeR = Math.max(24.0, Math.min(34.0, OPTION_RADIUS * scale * 1.10));
 
-            RtsTheme.Palette pal = RtsTheme.resolvedPalette();
+            RtsTheme.Palette pal = CommanderSkin.palette();
             boolean autoBuildOn = ProjectionManager.get().isAutoBuildEnabled();
 
             LiquidGlassRenderer.pushAlpha(alpha);
@@ -248,9 +249,7 @@ public final class BuilderModeWheel {
                 : Math.max(54.0, vcy - vDist - maxNodeR - 12.0 - pillH);
         double px = Math.max(16.0, Math.min(vw - pillW - 16.0, vcx - pillW * 0.5));
 
-        int bg = RtsTheme.withAlpha(pal.trmSurface(), pal.dark ? 0.96f : 0.99f);
-        LiquidGlassRenderer.drawSdfPanel(px, py, pillW, pillH, 12.0, bg, bg, pal.trmHairline(), 1.0f,
-                pal.dark ? 0.50f : 0.18f, 18.0f, 6.0f, 0f, -1f);
+        CommanderSkin.panel(pal, px, py, pillW, pillH);
         LiquidGlassRenderer.drawRoundedRect(px + 8.0, py + 9.0, 3.0, pillH - 18.0, 1.5, pal.accent);
 
         double textCx = px + pillW * 0.5 + 3.0;

@@ -1,5 +1,6 @@
 package com.gtnhrts.ui.screen;
 
+import com.gtnhrts.ui.glass.CommanderSkin;
 import com.gtnhrts.ui.glass.LiquidGlassRenderer;
 import com.gtnhrts.ui.planner.TreeProcess;
 import com.gtnhrts.production.recipe.*;
@@ -72,7 +73,7 @@ record RecipeMenuRow(RecipeStep.Kind kind, String station, String details, List<
 
     // 只有可见行才解析物品图标。多余材料换行，避免两条配方因末尾用料被截断而无法区分。
     String draw(int x, int y, int width, int mx, int my, Function<ItemKey, ItemStack> icons) {
-        var pal = RtsTheme.resolvedPalette();
+        var pal = CommanderSkin.palette();
         var font = RtsTrueTypeFont.regular(11.5f);
         int center = y + height(width) / 2;
         int left = stationWidth(width);
@@ -100,7 +101,7 @@ record RecipeMenuRow(RecipeStep.Kind kind, String station, String details, List<
         ItemStack icon = cell.key == null ? null : icons.apply(cell.key);
         int n = PITCH - 2;
         boolean hover = mx >= x && mx < x + n && my >= y && my < y + n;
-        var pal = RtsTheme.resolvedPalette();
+        var pal = CommanderSkin.palette();
         if (cell.key == null) {
             CraftTerminal.slot(x, y, PITCH, mx, my, icon, cell.badge, false);
         } else {
@@ -114,7 +115,7 @@ record RecipeMenuRow(RecipeStep.Kind kind, String station, String details, List<
         if (icon == null) {
             var font = RtsTrueTypeFont.bold(10);
             String fallback = cell.badge.startsWith("#") ? "IC" : font.trim(cell.tooltip, PITCH - 4);
-            font.drawCentered(fallback, x + n / 2d, y + 1, RtsTheme.resolvedPalette().ink);
+            font.drawCentered(fallback, x + n / 2d, y + 1, CommanderSkin.palette().ink);
         }
         return hover;
     }

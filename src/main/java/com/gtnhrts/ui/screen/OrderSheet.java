@@ -26,7 +26,19 @@ final class OrderSheet {
         void input(int x, int y, int w, int h, int mx, int my);
     }
 
+    static final String INPUT = "overlay_qty_input";
     private CommanderBounds stepper;
+    private LiquidWidgets owner;
+
+    void resetWheel() { stepper = null; owner = null; }
+
+    boolean acceptsWheel(int x, int y) {
+        if (!onStepper(x, y)) return false;
+        int size = stepper.h();
+        if (stepper.left(size).contains(x, y) || stepper.right(size).contains(x, y)) return true;
+        return stepper.inset(size + 5, 0).contains(x, y) && INPUT.equals(owner.getFocusedInputId());
+    }
+
     boolean onStepper(int x, int y) { return stepper != null && stepper.contains(x, y); }
 
     void build(CommanderWidgets k, Preview data, ItemStack stack, Events events) {
@@ -37,7 +49,7 @@ final class OrderSheet {
         k.icon(header.right(28), RtsIcons.Icon.CLOSE, zhEn("关闭", "Close"), events::close);
 
         boolean compact = b.h() < 368;
-        int hero = compact ? 36 : Math.min(68, b.h() / 8);
+        int hero = compact ? 36 : Math.min(48, b.h() / 8);
         int art = hero - 6;
         var item = data.item;
         k.root.child(display(item, stack, art).pos(b.x(), b.y() + 3));
@@ -45,7 +57,7 @@ final class OrderSheet {
         boolean canSave = data.lastRecipe != null;
         var name = canSave ? title.before(30) : title;
         k.paint(name, (w, h, over) -> {
-            strong(item.displayName, 0, 0, w, h / 2 + 1, compact ? 14 : 17, p.ink);
+            strong(item.displayName, 0, 0, w, h / 2 + 1, 14, p.ink);
             String hint = data.pin.isBlank() ? zhEn("可用 ", "Available ") + OrderMaterials.amount(item, data.stock)
                     : zhEn("已指定 ", "Using ") + data.pin;
             text(hint, 0, h / 2, w, h / 2, 11, p.muted);
@@ -55,13 +67,17 @@ final class OrderSheet {
                 zhEn("把上次的配方存为样板", "Save the last recipe as a pattern"), events::savePattern);
         b = b.below(hero + (compact ? 0 : 4));
         boolean fluid = TerminalCatalog.fluid(item);
-        int hStep = compact ? 28 : 34;
+        int hStep = compact ? 28 : 30;
         if (!compact) {
-            k.paint(b.top(24), (w, h, over) -> text(fluid ? zhEn("合成数量（L）", "Amount (L)")
-                    : zhEn("合成数量", "Quantity"), 0, 0, w, h, 13, p.ink));
-            b = b.below(26);
+            k.paint(b.top(22), (w, h, over) -> {
+                text(fluid ? zhEn("合成数量（L）", "Amount (L)") : zhEn("合成数量", "Quantity"), 0, 0, w / 2, h, 12, p.ink);
+                if (INPUT.equals(k.ui.getFocusedInputId()))
+                    right(zhEn("滚轮调数", "Scroll to adjust"), w / 2, 0, w / 2, h, 11, p.accent);
+            });
+            b = b.below(22);
         }
         var row = b.top(hStep);
+        owner = k.ui;
         stepper = row.move(k.window.x(), k.window.y());
         k.content(row.inset(hStep + 5, 0), events::input);
         String tip = stepHint(fluid);
@@ -70,10 +86,17 @@ final class OrderSheet {
         int group = stack == null ? 1 : Math.max(1, stack.getMaxStackSize());
         var split = data.error.isEmpty() ? OrderMaterials.split(data.amount, group, fluid) : data.error;
         b = b.below(hStep);
-        k.paint(b.top(24), (w, h, over) -> center(split, 0, 0, w, h, 12, data.error.isEmpty() ? p.muted : p.trmWarn()));
+        k.paint(b.top(24), (w, h, over) -> {
+            boolean active = compact && INPUT.equals(k.ui.getFocusedInputId()) && data.error.isEmpty();
+            int hint = active ? 92 : 0;
+            center(split, 0, 0, w - hint, h, 12, data.error.isEmpty() ? p.muted : p.trmWarn());
+            if (active) right(zhEn("滚轮调数", "Scroll to adjust"), w - hint, 0, hint, h, 11, p.accent);
+            if (over) k.tooltip(split);
+        });
         b = b.below(24);
 
-        int actionHeight = compact ? 28 : 36;
+        boolean stacked = !data.busy && b.w() < 256 && b.h() >= 184;
+        int actionHeight = stacked ? 60 : compact ? 28 : 32;
         var actions = b.bottom(actionHeight);
         var state = b.above(actionHeight + 5).bottom(compact ? 22 : 30);
         var links = b.above(actionHeight + state.h() + 7).bottom(compact ? 24 : 32);
@@ -89,28 +112,29 @@ final class OrderSheet {
                 right(zhEn("可用", "Available"), w * 3 / 4, 0, w / 4 - 9, h, 12, p.muted);
             });
             int w = table.w() - 8;
-            int h = Math.max(28, Math.min(40, (table.h() - 22) / 4));
+            int h = 28;
             k.list(table.below(22), lines.size(), i -> line(k, lines.get(i), w, h));
-        } else if (table.h() > 14) {
-            String summary = blocked ? OrderMaterials.issue(plan) : ready ? zhEn("无需额外材料", "No extra materials")
-                    : data.unavailable ? zhEn("暂时无法预览", "Preview unavailable") : zhEn("正在检查材料和机器…", "Checking supplies…");
-            k.paint(table, (w, h, over) -> {
-                center(summary, 0, 0, w, h, 12, blocked ? p.trmWarn() : p.muted);
+        } else if (!blocked && !ready && table.h() > 14 && data.error.isEmpty()) {
+            String summary = data.unavailable ? zhEn("暂时无法预览", "Preview unavailable") : zhEn("检查中…", "Checking…");
+            k.paint(table.top(24), (w, h, over) -> {
+                center(summary, 0, 0, w, h, 12, p.muted);
                 if (over) k.tooltip(summary);
             });
         }
-        k.button(links.cell(0, 2, 5), zhEn("查看用料", "Materials"), null, Style.TEXT,
+        int reviewWidth = Math.min(links.w() - 78, Math.max(148, links.w() / 2));
+        k.button(links.left(reviewWidth), zhEn("核对用料（不下单）", "Review (no order)"), null, Style.TEXT,
                 zhEn("查看材料清单和合成树", "View materials and recipe tree"), data.amount > 0 ? events::inspect : null);
-        k.button(links.cell(1, 2, 5), zhEn("选择配方", "Recipes"), null, Style.TEXT,
+        k.button(links.after(reviewWidth + 4), zhEn("选择配方", "Recipes"), null, Style.TEXT,
                 zhEn("加入队列后选择配方", "Add to queue and choose recipes"), data.amount > 0 ? events::recipe : null);
         String issue = OrderMaterials.issue(plan);
         var hint = OrderMaterials.hint(plan);
         k.paint(state, (w, h, over) -> {
             if (ready) {
                 strong(zhEn("材料齐全", "Ready"), 0, 0, w / 3, h, 12, p.trmOk());
-                String detail = hint == null ? plan.stages.size() + zhEn(" 道工序", " steps")
-                        : hint.batches() + zhEn(" 批 · 预计 ", " batches · ") + OrderMaterials.amount(item, hint.produced())
-                        + (fluid ? "" : zhEn(" 件", " items"));
+                if (hint == null ? plan.stages.size() < 2 : hint.produced() == data.amount) return;
+                String detail = hint == null ? plan.stages.size() + zhEn(" 道工序", plan.stages.size() == 1 ? " step" : " steps")
+                        : hint.batches() + zhEn(" 批 · 预计 ", hint.batches() == 1 ? " batch · " : " batches · ") + OrderMaterials.amount(item, hint.produced())
+                        + (fluid ? "" : zhEn(" 件", hint.produced() == 1 ? " item" : " items"));
                 right(detail, w / 3, 0, w * 2 / 3, h, 12, p.muted);
             } else if (blocked) {
                 text(issue, 0, 0, w, h, 12, p.trmWarn());
@@ -119,14 +143,16 @@ final class OrderSheet {
         });
         boolean valid = data.amount > 0;
         if (data.busy) {
-            k.button(actions, zhEn("加入队列", "Add to queue"), null, Style.PRIMARY,
+            k.button(actions, zhEn("排入队列末尾", "Add to end of queue"), null, Style.PRIMARY,
                     zhEn("当前任务结束后继续合成", "Craft after the current task"), valid ? () -> events.submit(true) : null);
         } else {
-            k.button(actions.cell(0, 2, 7), zhEn("加入队列", "Add to queue"), null, Style.OUTLINE,
+            var later = stacked ? actions.top(28) : actions.cell(0, 2, 4);
+            var start = stacked ? actions.bottom(28) : actions.cell(1, 2, 4);
+            k.button(later, zhEn("加入队列（暂不开始）", "Queue for later"), null, Style.OUTLINE,
                     zhEn("Ctrl + 回车 · 稍后手动开始", "Ctrl + Enter · Start later"), valid ? () -> events.submit(false) : null);
             boolean retry = blocked || data.unavailable;
-            String caption = retry ? zhEn("重新检查", "Recheck") : zhEn("开始合成", "Start");
-            k.button(actions.cell(1, 2, 7), caption, null, Style.PRIMARY, ready ? zhEn("Shift + 回车", "Shift + Enter") : null,
+            String caption = retry ? zhEn("重新检查", "Recheck") : zhEn("立即开始合成", "Start crafting now");
+            k.button(start, caption, null, Style.PRIMARY, ready ? zhEn("Shift + 回车", "Shift + Enter") : null,
                     !valid ? null : retry ? events::retry : ready ? () -> events.submit(true) : null);
         }
     }

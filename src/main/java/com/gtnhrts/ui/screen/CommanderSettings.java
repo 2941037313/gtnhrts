@@ -31,10 +31,10 @@ final class CommanderSettings {
     private boolean widthChanged;
     private ToolMaterialPicker picker;
     private boolean orderPicker;
-    private record View(int tab, boolean hud, int style, ToolMaterialPicker picker, GtCraftTools tools) {}
+    private record View(int tab, boolean hud, int style, ToolMaterialPicker picker, String query, GtCraftTools tools) {}
 
     Object view() { return new View(page, RtsConfig.showHud, RtsConfig.uiIslandStyle, picker,
-            ProductionQueue.get().toolPreferences()); }
+            picker == null ? "" : picker.query(), ProductionQueue.get().toolPreferences()); }
 
     void openPicker(ToolMaterialPicker picker) {
         this.picker = picker;
@@ -45,6 +45,10 @@ final class CommanderSettings {
         if (picker != null) picker.finish(null);
         picker = null;
         orderPicker = false;
+    }
+
+    CommanderBounds modalBounds(int w, int h) {
+        return picker == null ? bounds(w, h) : picker.bounds(w, h);
     }
 
     static CommanderBounds bounds(int w, int h) {
@@ -110,8 +114,9 @@ final class CommanderSettings {
 
     private void toolSettings(CommanderWidgets k, int w, int h, List<IWidget> rows, Consumer<String> toast) {
         var queue = ProductionQueue.get();
-        rows.add(k.action(w, h, (width,height,over) -> text(zhEn("工具用尽后，首次补做时选择材料。清除后会重新询问。",
-                "Choose when a tool runs out. Clear to be asked again."), 5,0,width - 10,height,12,k.colors.ink), null));
+        if (java.util.Arrays.stream(GtCraftTools.Role.values()).noneMatch(role -> queue.toolPreferences().get(role) != null)) return;
+        rows.add(k.action(w, h, (width, height, over) -> strong(zhEn("工具材料", "Tool materials"),
+                5, 0, width - 10, height, 13, k.colors.ink), null));
         for (var role : GtCraftTools.Role.values()) {
             String material = queue.toolPreferences().get(role);
             if (material == null) continue;
@@ -169,6 +174,12 @@ final class CommanderSettings {
     }
 
     private IWidget widthSlider(CommanderWidgets k, int w, int h) {
+        if (RtsConfig.uiLayoutLocked) return k.action(w, h, (width, height, over) -> {
+            text(zhEn("窗口宽度", "Width") + "  " + RtsConfig.uiCommanderWidthPercent + "%",
+                    5, 0, width / 2, height, 13, k.colors.ink);
+            CommanderWidgets.right(zhEn("布局已锁定", "Layout locked"), width / 2, 0, width / 2 - 7, height, 12, k.colors.muted);
+            if (over) k.tooltip(zhEn("点击主窗口顶部的锁解锁", "Use the lock in the main window to unlock"));
+        }, null);
         int label = Math.min(138, w / 2);
         var line = Flow.row().size(w,h);
         line.child(new Widget<>().size(label,h).invisible().background((ctx,x,y,width,height,theme) ->

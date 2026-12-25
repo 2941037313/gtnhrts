@@ -41,8 +41,15 @@ final class HomeDashboard {
     private final Consumer<String> toast;
     private final List<Pattern> patterns = new ArrayList<>();
     private final List<MachineRow> machines = new ArrayList<>();
-    private int busy, idle;
-    private record LayoutKey(List<BlockPos3> positions, List<String> shortcuts, long revision, boolean machines, boolean resume) {}
+    private int busy, idle, faults;
+    private record MachineKey(BlockPos3 pos, StationType type, String id, int meta, String name) {
+        MachineKey(StationSnapshot st) { this(st.pos, st.type, st.machineId, st.station.metaTileId, st.displayName); }
+        boolean matches(StationSnapshot st) {
+            return pos.equals(st.pos) && type == st.type && meta == st.station.metaTileId
+                    && java.util.Objects.equals(id, st.machineId) && java.util.Objects.equals(name, st.displayName);
+        }
+    }
+    private record LayoutKey(List<MachineKey> positions, List<String> shortcuts, long revision, boolean machines, boolean resume) {}
     private LayoutKey layoutKey;
     private boolean showMachines;
     private boolean resume;
@@ -67,7 +74,8 @@ final class HomeDashboard {
         revision = queue.manualPinsRevision();
         patterns.clear();
         machines.clear();
-        busy = idle = 0;
+        busy = idle = faults = 0;
+        layoutKey = null;
         if (mc.theWorld == null || mc.thePlayer == null) return;
         if (!queue.patterns().isEmpty()) {
             var stock = StationRegistry.get().terminalStock();
@@ -92,19 +100,22 @@ final class HomeDashboard {
             if (station.type != StationType.GT_SINGLEBLOCK && station.type != StationType.GT_MULTIBLOCK
                     && station.type != StationType.VANILLA_FURNACE && station.type != StationType.RAILCRAFT_COKE_OVEN) continue;
             var run = assigned.get(station.pos);
-            boolean allowed = StorageAccessConfig.get().stationAccess(station.station, feet) == StorageAccessConfig.Access.ALLOWED;
-            var state = HomeStatus.machine(activity(mc, station.station), run != null,
+            var access = StorageAccessConfig.get().stationAccess(station.station, feet);
+            boolean allowed = access == StorageAccessConfig.Access.ALLOWED;
+            boolean fault = station.station.inspectionFailed() || access == StorageAccessConfig.Access.ATTACHMENT
+                    || allowed && station.station.isUnderpowered();
+            var state = fault ? HomeStatus.Machine.FAULT : HomeStatus.machine(activity(mc, station.station), run != null,
                     run != null && run.hasRemainingInputsToLoad(),
                     run != null && (run.outputBlockedByInventory || run.waitingForCellsVisits > 0),
                     run != null && (run.sawActive || run.everSawActivity || run.collectedOutput > 0), allowed);
             String product = run == null ? "" : run.stage.recipe.primaryOutput.displayName
                     + "  " + run.collectedOutput + "/" + run.stage.expectedOutputCount;
             machines.add(new MachineRow(station, state, product));
+            if (state.fault()) faults++;
             if (state.busy()) busy++;
             if (state == HomeStatus.Machine.IDLE) idle++;
         }
         machines.sort(Comparator.comparing(MachineRow::state).thenComparingDouble(row -> row.station.distanceBlocks));
-        layoutKey = null;
     }
 
     /** null is a missing signal, distinct from a confirmed inactive machine. */
@@ -123,7 +134,7 @@ final class HomeDashboard {
         recoveryText = summary == null ? "" : summary;
         if (layoutKey == null || recoverable != resume || showMachines != layoutKey.machines) {
             resume = recoverable;
-            layoutKey = new LayoutKey(machines.stream().map(row -> row.station.pos).toList(),
+            layoutKey = new LayoutKey(machines.stream().map(row -> new MachineKey(row.station)).toList(),
                     patterns.stream().limit(6).map(row -> row.key.canonicalKey()).toList(), revision, showMachines, resume);
         }
         return layoutKey;
@@ -131,13 +142,13 @@ final class HomeDashboard {
 
     void build(CommanderWidgets k, OrderBoard board, Consumer<StationSnapshot> locate, Runnable workArea, Runnable more) {
         var p = k.colors;
-        int gap = k.pad;
-        var layout = HomeLayout.fit(k.body, gap, resume);
+        int gap = CommanderBounds.GAP;
+        var layout = HomeLayout.fit(k.body, resume, patterns.size());
         boolean compact = layout.tabbed();
         if (compact) {
             var tabs = layout.tabs();
             k.tabs(tabs.before(38), new String[]{zhEn("当前任务", "Orders"), zhEn("机器状态", "Machines")},
-                    showMachines ? 1 : 0, index -> { showMachines = index == 1; host.refreshView(); });
+                    new Icon[]{Icon.LIST, Icon.CUBE_3D}, showMachines ? 1 : 0, index -> { showMachines = index == 1; host.refreshView(); });
             k.icon(tabs.right(30), Icon.MORE, zhEn("更多操作", "More"), more);
         }
         if (resume) {
@@ -149,41 +160,37 @@ final class HomeDashboard {
             });
             k.button(banner.right(105), zhEn("继续上次合成", "Resume order"), Style.OUTLINE, host::resumeJob);
         }
-        var orders = layout.queue();
-        var equipment = layout.machines();
-        if (!compact || !showMachines) {
-            k.surface(orders);
-            board.home(k, orders.inset(gap));
-        }
+        if (!compact || !showMachines) board.home(k, layout);
         if (!compact || showMachines) {
+            var equipment = layout.machineCard(machines.size());
             k.surface(equipment);
             equipment(k, equipment.inset(gap), locate, workArea, compact ? null : more);
         }
-        if (layout.shortcuts().h() > 0) shortcuts(k, layout.shortcuts(), layout.shortcutCount(patterns.size()));
+        if (layout.shortcuts().h() > 0) {
+            k.section(layout.shortcuts());
+            shortcuts(k, layout.shortcuts(), layout.shortcutCount(patterns.size()));
+        }
     }
 
     private void shortcuts(CommanderWidgets k, CommanderBounds area, int count) {
         var p = k.colors;
-        var header = area.top(29);
-        k.title(header.before(134), zhEn("常用配方", "Quick recipes"));
-        k.button(header.right(120), zhEn("我的配方", "My recipes"), Icon.CHEVRON_RIGHT, Style.TEXT, null,
-                () -> host.openCraftingSubTab("pinned"));
-        var shelf = area.below(33);
-        if (patterns.isEmpty()) {
-            k.button(shelf, zhEn("添加常用配方", "Save a recipe"), Icon.PLUS, Style.OUTLINE, null,
-                    () -> host.openCraftingSubTab("pinned"));
+        Runnable open = () -> host.openCraftingSubTab("pinned");
+        if (count == 0) {
+            k.button(area.left(124), zhEn("添加常用配方", "Add recipe"), Icon.PLUS, Style.TEXT, null, open);
             return;
         }
-        int slots = Math.max(count, Math.min(4, shelf.w() / 116));
+        var header = area.left(88);
+        k.title(header.top(26), zhEn("常用配方", "Recipes"), Icon.HEART);
+        k.button(header.bottom(26), zhEn("我的配方 ›", "View all ›"), Style.TEXT, open);
+        var shelf = area.after(92).left(count * 148);
         for (int i = 0; i < count; i++) {
             int index = i;
             var shortcut = patterns.get(i);
-            var b = shelf.cell(i, slots, k.pad);
-            int size = Math.min(54, Math.min(b.w() / 2, Math.max(20, b.h() - 30)));
+            var b = shelf.cell(i, count, 4);
+            int size = Math.min(28, b.h() - 25);
             var button = k.action(b.w(), b.h(), (w, h, over) -> {
-                rect(0, 0, w, h, 6, over ? p.accent : p.border);
-                rect(1, 1, w - 2, h - 2, 5, over ? p.hover : p.surface);
-                center(shortcut.key.displayName, 4, h - 27, w - 8, 25, 13, p.ink);
+                tileBackground(p, 0, 0, w, h, over, false);
+                center(shortcut.key.displayName, 4, h - 23, w - 8, 20, 12, p.ink);
                 if (over && index < patterns.size()) k.tooltip(shortcut.key.displayName + " · "
                         + zhEn("库存 ", "Stock ") + HomeStatus.count(shortcut.key, patterns.get(index).stock)
                         + zhEn(" · 左键选数量，右键加入队列", " · Left for amount, right to queue"));
@@ -203,53 +210,62 @@ final class HomeDashboard {
 
     private void equipment(CommanderWidgets k, CommanderBounds area, Consumer<StationSnapshot> locate, Runnable browse, Runnable more) {
         var p = k.colors;
-        var header = area.top(32);
-        k.title(header.before(126), zhEn("机器状态", "Machines"));
-        k.button(header.right(more != null ? 116 : 82).left(82), zhEn("工作区", "Workspace"), Style.TEXT, browse);
-        if (more != null) k.icon(header.right(30), Icon.MORE, zhEn("更多操作", "More actions"), more);
-        k.paint(area.below(32).top(39), (w, h, hover) -> {
-            int total = machines.size();
-            int rest = Math.max(0, total - busy - idle);
-            text(zhEn("使用中 ", "Busy ") + busy, 0, 0, w / 3, 26, 12, p.ink);
-            center(zhEn("空闲 ", "Idle ") + idle, w / 3, 0, w / 3, 26, 12, p.muted);
-            right(zhEn("其他 ", "Other ") + rest, w * 2 / 3, 0, w / 3, 26, 12, rest > 0 ? p.trmWarn() : p.muted);
-            rect(0, 29, w, 5, 2, p.border);
-            if (total == 0) return;
-            rect(0, 29, w * busy / total, 5, 2, p.trmOk());
-            rect(w - w * rest / total, 29, w * rest / total, 5, 2, p.trmWarn());
-            if (hover) k.tooltip(zhEn("这些机器已停用，或暂时看不到状态",
-                    "Other includes unavailable or excluded machines"));
+        var header = area.top(28);
+        var title = header.before(more != null ? 118 : 84);
+        k.title(faults == 0 ? title : title.before(74), zhEn("机器状态", "Machines"), Icon.CUBE_3D);
+        k.paint(title.right(72), (w, h, over) -> {
+            if (faults == 0) return;
+            rect(0, 4, w, h - 8, 4, p.trmDangerSoft());
+            center(zhEn("! 故障 ", "! Faults ") + faults, 0, 0, w, h, 11, p.trmDanger());
         });
-        var list = area.below(76);
+        k.button(header.right(more != null ? 116 : 82).left(82), zhEn("工作区", "Workspace"), Icon.LINES, Style.TEXT, null, browse);
+        if (more != null) k.icon(header.right(30), Icon.MORE, zhEn("更多操作", "More actions"), more);
         if (machines.isEmpty()) {
-            k.button(list.top(32), zhEn("查找附近的机器", "Scan for machines"), Style.OUTLINE, host::rescanHome);
+            k.button(area.below(36).top(32), zhEn("查找附近的机器", "Scan for machines"), Style.OUTLINE, host::rescanHome);
             return;
         }
-        int height = Math.min(34, Math.max(28, list.h() / 7));
-        k.list("home_devices", list, machines.size(), i -> {
+        k.paint(area.below(28).top(24), (w, h, hover) -> {
+            int rest = Math.max(0, machines.size() - busy - idle - faults);
+            text(zhEn("使用中 ", "Busy ") + busy, 0, 0, w / 3, h, 11, p.ink);
+            center(zhEn("空闲 ", "Idle ") + idle, w / 3, 0, w / 3, h, 11, p.muted);
+            if (rest > 0) right(zhEn("其他 ", "Other ") + rest, w * 2 / 3, 0, w / 3, h, 11, p.muted);
+            rect(0, h - 1, w, 1, 0, p.trmHairline());
+            if (hover && rest > 0) k.tooltip(zhEn("其他包括不可用或暂时看不到状态的机器",
+                    "Other includes unavailable or excluded machines"));
+        });
+        var list = area.below(HomeLayout.MACHINE_HEADER);
+        var refs = layoutKey.positions;
+        k.virtualList("home_devices", list, refs.size(), HomeLayout.MACHINE_ROW, 18, null,
+                i -> i < machines.size() && refs.get(i).matches(machines.get(i).station)
+                        ? deviceIcon(machines.get(i).station.station) : null, (i, w, h, over) -> {
+            if (i >= machines.size()) return;
+            var row = machines.get(i);
+            var ref = row.station;
+            if (!refs.get(i).matches(ref)) return;
+            var state = row.state;
+            if (over) rect(0, 0, w, h, 3, p.hover);
+            rect(0, h - 1, w, 1, 0, p.trmHairline());
+            if (state.fault()) rect(0, 1, 3, h - 2, 0, p.trmDanger());
+            int color = switch (state) {
+                case FAULT, BLOCKED -> p.trmDanger();
+                case PROCESSING -> p.trmOk();
+                case CHECK_OUTPUT, LOADING -> p.trmWarn();
+                default -> p.muted;
+            };
+            int used = Math.min(104, w / 3);
+            text(ref.displayName, 28, 0, w - used - 32, h, 12, over ? p.accent : p.ink);
+            right(machineState(state), w - used, 0, used - 4, h, 11, color);
+            if (over) {
+                String message = ref.station.inspectionFailed() ? ref.station.blast.description() : machineState(state);
+                k.tooltip(ref.displayName + " · " + ref.pos + " · " + message + (row.order.isEmpty() ? "" : " · " + row.order));
+            }
+        }, (i, mouse) -> {
+            if (i >= machines.size()) return;
             var ref = machines.get(i).station;
-            int art = height - 10;
-            var button = k.action(list.w() - 8, height, (w, h, over) -> {
-                if (i >= machines.size()) return;
-                var row = machines.get(i);
-                var state = row.state;
-                if (over) rect(0, 0, w, h, 4, p.hover);
-                rect(0, h - 1, w, 1, 0, p.trmHairline());
-                int color = switch (state) {
-                    case PROCESSING -> p.trmOk();
-                    case BLOCKED, CHECK_OUTPUT, LOADING -> p.trmWarn();
-                    default -> p.muted;
-                };
-                int used = Math.min(104, w / 3);
-                text(ref.displayName, art + 8, 0, w - used - art - 10, h, 13, over ? p.accent : p.ink);
-                right(machineState(state), w - used, 0, used - 4, h, 12, color);
-                if (over) k.tooltip(ref.displayName + " · " + ref.pos + (row.order.isEmpty() ? "" : " · " + row.order));
-            }, mouse -> {
-                if (mouse == 0) locate.accept(ref);
-                else if (mouse == 1) ui.runStandalone(host.pointerX(), host.pointerY(), zhEn("前往机器", "walk to machine"),
-                        () -> toast.accept(RtsUiApi.crafting().walkToStation(ref.pos).message));
-            });
-            return button.child(display(null, deviceIcon(ref.station), art).pos(0, 5));
+            if (!refs.get(i).matches(ref)) return;
+            if (mouse == 0) locate.accept(ref);
+            else if (mouse == 1) ui.runStandalone(host.pointerX(), host.pointerY(), zhEn("前往机器", "Walk to machine"),
+                    () -> toast.accept(RtsUiApi.crafting().walkToStation(ref.pos).message));
         });
     }
 
@@ -259,6 +275,7 @@ final class HomeDashboard {
 
     static String machineState(HomeStatus.Machine state) {
         return switch (state) {
+            case FAULT -> zhEn("设备故障", "Fault");
             case BLOCKED -> zhEn("无法收取", "Blocked");
             case LOADING -> zhEn("等待补料", "Needs inputs");
             case CHECK_OUTPUT -> zhEn("请检查产物", "Check outputs");

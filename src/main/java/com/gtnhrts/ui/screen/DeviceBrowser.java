@@ -25,7 +25,8 @@ final class DeviceBrowser {
     private final boolean storage, removed;
     private final DeviceGrid.Position root = new DeviceGrid.Position();
     private final DeviceGrid.Position members = new DeviceGrid.Position();
-    private final DeviceGrid.Position split = new DeviceGrid.Position();
+    private final DeviceGrid.Position splitRoot = new DeviceGrid.Position();
+    private final DeviceGrid.Position splitMembers = new DeviceGrid.Position();
     private Filter filter = Filter.ALL;
     private String opened;
     private Result result;
@@ -45,16 +46,20 @@ final class DeviceBrowser {
 
     void filter(Filter next) {
         if (next.equals(filter)) return;
+        if (!filter.toggleIssues().equals(next)) {
+            opened = null;
+            root.startAt(0);
+        }
         filter = next;
-        opened = null;
+        focused = null;
         result = null;
-        root.startAt(0);
     }
 
     void open(Group group) {
         opened = group.key();
         result = null;
         members.startAt(0);
+        splitMembers.startAt(0);
     }
 
     boolean back() {
@@ -87,45 +92,75 @@ final class DeviceBrowser {
         }
     }
 
+    static CommanderBounds gridArea(CommanderBounds area, boolean machineFilters) {
+        var grid = area.below(machineFilters && area.w() < 480 ? 62 : 32);
+        // Leave the remainder above the footer so the last group's count is never cut in half at rest.
+        return grid.h() < DeviceGrid.PITCH ? grid : grid.above(grid.h() % DeviceGrid.PITCH);
+    }
+
     void build(CommanderWidgets k, CommanderBounds area, LiquidWidgets.TextInput search, BlockPos3 selected,
-               Consumer<Group> hover, BiConsumer<Group, Integer> press) {
+               Consumer<Group> hover, BiConsumer<Group, Integer> press, Runnable refresh) {
         var bar = area.top(28);
-        boolean wrap = !storage && opened == null && bar.w() < 522;
-        int controls = opened != null || storage ? Math.min(142, bar.w() / 2) : Math.min(390, bar.w() * 61 / 100);
-        var filters = wrap ? area.below(31).top(26) : bar.right(controls);
-        k.content(wrap ? bar : bar.before(controls + 5),
+        boolean machineFilters = !storage && opened == null;
+        var grid = gridArea(area, machineFilters);
+        boolean wrap = grid.y() - area.y() > 32;
+        int issueWidth = storage || removed ? 0 : 70;
+        int controls = machineFilters ? Math.min(272 + issueWidth, bar.w() * 62 / 100)
+                : Math.min(128 + issueWidth, bar.w() / 2);
+        var actions = wrap ? area.below(32).top(26) : bar.right(controls);
+        var filters = actions.before(issueWidth);
+        k.content(wrap ? bar : bar.before(controls + 4),
                 (x,y,w,h,mx,my) -> k.ui.drawTextInputWithIcon(search,x,y,w,h,Icon.SEARCH));
+        if (issueWidth > 0) {
+            k.button(actions.right(issueWidth - 4), zhEn("仅异常", "Issues"), Icon.WARNING,
+                    filter.issues() ? Style.PRIMARY : Style.OUTLINE,
+                    zhEn("只看故障或受限的机器", "Show faulty and restricted machines"),
+                    () -> filter(filter.toggleIssues()));
+        }
         if (opened != null) {
             k.button(filters, storage ? zhEn("返回仓储", "Back to storage") : zhEn("返回机型", "Back to models"),
                     Icon.CHEVRON_LEFT, Style.OUTLINE, result.opened().title(), this::back);
         } else {
-            choice(k, storage ? filters : filters.cell(0,3,4), zhEn("全部类别", "Category"),
-                    categories, filter.category(), null, value -> filter(new Filter(value, "", "", filter.query())));
+            choice(k, storage ? filters : filters.cell(0,3,4), zhEn("类别", "Category"),
+                    categories, filter.category(), null, value -> filter(new Filter(value, "", "", filter.query(), filter.issues())));
             if (!storage) {
-                choice(k, filters.cell(1,3,4), zhEn("全部机型", "Model"), models, filter.model(), "",
-                        value -> filter(new Filter(filter.category(), value, "", filter.query())));
-                choice(k, filters.cell(2,3,4), zhEn("全部电压", "Voltage"), tiers, filter.tier(), "",
-                        value -> filter(new Filter(filter.category(), filter.model(), value, filter.query())));
+                choice(k, filters.cell(1,3,4), zhEn("机型", "Model"), models, filter.model(), "",
+                        value -> filter(new Filter(filter.category(), value, "", filter.query(), filter.issues())));
+                choice(k, filters.cell(2,3,4), zhEn("电压", "Voltage"), tiers, filter.tier(), "",
+                        value -> filter(new Filter(filter.category(), filter.model(), value, filter.query(), filter.issues())));
             }
         }
-        var grid = area.below(wrap ? 62 : 33);
         if (result.tiles().isEmpty()) {
             boolean filtered = !filter.equals(Filter.ALL);
-            String hint = filtered ? zhEn("没有匹配的设备，点击清除筛选", "No matches. Clear filters")
+            String hint = filtered ? zhEn("没有匹配的设备", "No matches")
                     : removed ? zhEn("没有已移除的设备", "No removed devices")
-                    : zhEn("没有找到设备，请刷新或检查工作范围", "Refresh or check the work area");
-            k.button(grid, hint, Style.TEXT, filtered ? () -> {
-                search.value = "";
-                search.syncCaret();
-                filter(Filter.ALL);
-            } : null);
+                    : storage ? zhEn("没找到仓储设备", "No storage found") : zhEn("没找到机器", "No machines found");
+            var state = grid.below(Math.max(0, (grid.h() - 56) / 2));
+            if (filtered) k.illustration(grid.top(state.y() - grid.y() - 8),
+                    com.gtnhrts.ui.glass.RtsPixelIcons.PixelIcon.EMPTY_SEARCH);
+            k.paint(state.top(24), (w,h,over) -> center(hint,0,0,w,h,12,k.colors.muted));
+            if (filtered || !removed) {
+                var action = state.below(28).top(28).inset(Math.max(0, (state.w() - 150) / 2), 0);
+                if (filtered) k.button(action, zhEn("清除筛选", "Clear filters"), Style.OUTLINE, () -> {
+                    search.value = "";
+                    search.syncCaret();
+                    filter(opened != null && filter.issues() ? filter.toggleIssues().search("") : Filter.ALL);
+                });
+                else k.button(action, zhEn("刷新附近设备", "Refresh nearby"), Icon.REFRESH, Style.OUTLINE,
+                        zhEn("原地查找机器和容器，不开箱", "Find nearby devices without walking or opening containers"), refresh);
+            }
             return;
         }
+        var split = opened == null ? splitRoot : splitMembers;
         Group chosen = null;
         if (selected != null) for (var tile : result.tiles()) {
-            if (!tile.single() || !tile.first().at(selected)) continue;
+            if (tile.member(selected) == null) continue;
             chosen = tile;
             if (focused == null) split.startAt(result.tiles().indexOf(tile));
+            else if (!focused.equals(selected)) {
+                var layout = DeviceGrid.layout(grid);
+                split.reveal(result.tiles().indexOf(tile), layout.columns(), layout.pitch(), grid.h());
+            }
             break;
         }
         focused = selected;
@@ -139,7 +174,7 @@ final class DeviceBrowser {
         k.button(box, caption + " ▾", null, current == null || current.equals(all) ? Style.OUTLINE : Style.PRIMARY,
                 caption, () -> {
                     var menu = new ArrayList<LiquidWidgets.MenuOption>();
-                    menu.add(LiquidWidgets.MenuOption.item(title, java.util.Objects.equals(current, all),
+                    menu.add(LiquidWidgets.MenuOption.item(zhEn("全部", "All"), java.util.Objects.equals(current, all),
                             () -> { k.ui.closePopup(); choose.accept(all); }));
                     options.entrySet().stream().sorted(Map.Entry.comparingByValue()).forEach(e ->
                             menu.add(LiquidWidgets.MenuOption.item(e.getValue(), e.getKey().equals(current),

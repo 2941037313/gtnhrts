@@ -108,11 +108,13 @@ public final class ProductionQueue {
         }
 
         public boolean hasRoutePin(ItemKey item) {
-            return routePins.containsKey(item.canonicalKey());
+            return (pinnedRecipeOverride != null && item.equals(target)) || routePins.containsKey(item.canonicalKey());
         }
 
         /** 同一订单中，同种物品共用一条手选路线。清除后按当前模式决定是否自动补全。 */
         public void setRoutePin(ItemKey item, String pin) {
+            // 改选或撤销成品配方时，同时替换从下单入口带来的选择。
+            if (item.equals(target)) setPinnedRecipeOverride(null);
             String key = item.canonicalKey();
             pin = normalizePin(pin);
             String previous = pin == null ? routePins.remove(key) : routePins.put(key, pin);
@@ -652,6 +654,12 @@ public final class ProductionQueue {
                 : Collections.unmodifiableMap(manualPinsFor(entry))));
     }
 
+    /** 再做一份只沿用本单指定的成品配方，自动规划的订单仍按当前库存选配方。 */
+    public String recipeForRepeat(QueueEntry entry) {
+        if (entry == null || !entry.hasRoutePin(entry.target)) return null;
+        return getEffectivePinnedRecipes(entry).get(entry.target.canonicalKey());
+    }
+
     private Map<String, String> manualPinsFor(QueueEntry entry) {
         if (!entry.manualTree && !entry.isToolUpgrade() && entry.pinnedRecipeOverride == null && entry.routePins.isEmpty()) return getPinnedRecipes();
         // 手动树只继承已保存样板与本单手选，避免空白树被全局收藏自动展开；普通订单继承全部收藏与样板。
@@ -802,7 +810,6 @@ public final class ProductionQueue {
     public void favoriteForOrder(QueueEntry entry, ItemKey item, String pin) {
         if (entry == null || item == null || normalizePin(pin) == null) return;
         pinRecipe(item, pin);
-        if (item.equals(entry.target)) entry.setPinnedRecipeOverride(null);
         entry.setRoutePin(item, pin);
         invalidateAfter(entry);
     }

@@ -2,13 +2,16 @@ package com.gtnhrts.building.topdown.client.screen.panel;
 
 import com.gtnhrts.building.topdown.client.controller.ClientRtsController;
 import com.gtnhrts.building.topdown.Config;
-import com.gtnhrts.building.topdown.client.screen.canvas.MinecraftUiCanvas;
 import com.gtnhrts.building.topdown.client.input.overlay.LegacyGuiGraphics;
 import com.gtnhrts.building.topdown.client.screen.standalone.BuilderScreen;
 import com.gtnhrts.building.topdown.client.widget.WindowButton;
 import com.gtnhrts.building.topdown.common.persist.BoundsProvider;
 import com.gtnhrts.building.topdown.common.persist.PersistableProperty;
-import com.gtnhrts.ui.core.geometry.UiRect;
+import com.gtnhrts.ui.glass.CommanderSkin;
+import com.gtnhrts.ui.glass.LiquidGlassRenderer;
+import com.gtnhrts.ui.glass.RtsIcons;
+import com.gtnhrts.ui.glass.RtsTrueTypeFont;
+import com.gtnhrts.ui.theme.RtsTheme;
 import com.gtnhrts.ui.core.event.UiEventReply;
 import com.gtnhrts.ui.core.event.UiKeyEvent;
 import com.gtnhrts.ui.core.event.UiPointerEvent;
@@ -16,16 +19,8 @@ import com.gtnhrts.ui.core.routing.UiEventTarget;
 import com.gtnhrts.ui.kit.animation.SystemUiClock;
 import com.gtnhrts.ui.kit.animation.UiEasing;
 import com.gtnhrts.ui.kit.animation.UiFloatAnimation;
-import com.gtnhrts.ui.kit.canvas.UiChromeRenderer;
-import com.gtnhrts.ui.kit.theme.UiColor;
-import com.gtnhrts.ui.kit.theme.RtsMainlineTheme;
-import net.minecraft.client.Minecraft;
-import net.minecraft.client.gui.FontRenderer;
-import net.minecraft.client.gui.ScaledResolution;
-import net.minecraft.util.ResourceLocation;
 import com.gtnhrts.building.topdown.platform.math.MathHelper;
 import net.minecraft.util.IChatComponent;
-import net.minecraft.util.ChatComponentText;
 import org.lwjgl.input.Keyboard;
 import org.lwjgl.opengl.GL11;
 
@@ -48,11 +43,6 @@ public abstract class RtsWindowPanel implements RtsPanel, BoundsProvider, UiEven
     private static final int DEFAULT_RESIZE_BORDER = 5;
     private static final int SCREEN_MARGIN = 4;
     private static final int CLOSE_BUTTON_SIZE = 14;
-    private static final int CLOSE_SHEET_W = 450;
-    private static final int CLOSE_SHEET_H = 900;
-    private static final int CLOSE_STATE_H = 450;
-    private static final ResourceLocation CLOSE_BUTTON_TEXTURE = new ResourceLocation(
-            "rtsbuilding", "textures/gui/general/close_button.png");
     private static final int SNAP_THRESHOLD = 6;
 
     protected BuilderScreen screen;
@@ -569,34 +559,6 @@ public abstract class RtsWindowPanel implements RtsPanel, BoundsProvider, UiEven
         return Math.max(getMinWindowHeight(), bottomSafe - this.screen.topBarBottomY() - 4);
     }
 
-    protected int getBackgroundColor() {
-        return RtsMainlineTheme.WINDOW_BACKGROUND.toArgb();
-    }
-
-    protected int getBorderLightColor() {
-        return RtsMainlineTheme.WINDOW_BORDER_LIGHT.toArgb();
-    }
-
-    protected int getBorderDarkColor() {
-        return RtsMainlineTheme.WINDOW_BORDER_DARK.toArgb();
-    }
-
-    protected int getHoverBorderLightColor() {
-        return RtsMainlineTheme.WINDOW_BORDER_HOVER_LIGHT.toArgb();
-    }
-
-    protected int getHoverBorderDarkColor() {
-        return RtsMainlineTheme.WINDOW_BORDER_HOVER_DARK.toArgb();
-    }
-
-    protected int getTitleBarColor() {
-        return RtsMainlineTheme.WINDOW_TITLE.toArgb();
-    }
-
-    protected int getTitleTextColor() {
-        return RtsMainlineTheme.WINDOW_TITLE_TEXT.toArgb();
-    }
-
     protected boolean canShowWindow() {
         return true;
     }
@@ -639,13 +601,8 @@ public abstract class RtsWindowPanel implements RtsPanel, BoundsProvider, UiEven
     }
 
     private WindowButton createCloseButton() {
-        return new WindowButton(0, 0, CLOSE_BUTTON_SIZE, CLOSE_BUTTON_SIZE,
-                new ChatComponentText(""), CLOSE_BUTTON_TEXTURE,
-                0, 0,
-                CLOSE_SHEET_W, CLOSE_STATE_H,
-                CLOSE_STATE_H, CLOSE_STATE_H,
-                CLOSE_SHEET_W, CLOSE_SHEET_H,
-                button -> setOpen(false));
+        return new WindowButton(0, 0, CLOSE_BUTTON_SIZE, CLOSE_BUTTON_SIZE, "", button -> setOpen(false))
+                .icon(RtsIcons.Icon.CLOSE);
     }
 
     protected void onClose() {
@@ -678,30 +635,17 @@ public abstract class RtsWindowPanel implements RtsPanel, BoundsProvider, UiEven
         double hoverProgress = Config.isUiAnimationsEnabled()
                 ? this.hoverBorderAnimation.value()
                 : (this.mouseHovering ? 1.0D : 0.0D);
-        int light = UiColor.interpolate(new UiColor(getBorderLightColor()),
-                new UiColor(getHoverBorderLightColor()), hoverProgress).toArgb();
-        int dark = UiColor.interpolate(new UiColor(getBorderDarkColor()),
-                new UiColor(getHoverBorderDarkColor()), hoverProgress).toArgb();
-        FontRenderer font = Minecraft.getMinecraft().fontRenderer;
-        UiChromeRenderer.frame(new MinecraftUiCanvas(g, font, this.screen),
-                new UiRect(this.windowX, this.windowY, this.windowWidth, this.windowHeight), 1.0D,
-                new UiColor(getBackgroundColor()), new UiColor(light), new UiColor(dark));
+        var p = CommanderSkin.palette();
         int titleH = getTitleBarHeight();
+        CommanderSkin.window(p, windowX, windowY, windowWidth, windowHeight, titleH);
+        if (hoverProgress > 0) {
+            LiquidGlassRenderer.drawRoundedOutline(windowX, windowY, windowWidth, windowHeight, 8, 1,
+                    RtsTheme.withAlpha(p.accent, (float) hoverProgress * .55f));
+        }
         if (titleH > 0) {
-            g.fill(this.windowX + 1, this.windowY + 1, this.windowX + this.windowWidth - 1,
-                    this.windowY + titleH, getTitleBarColor());
-            // GTNH Planner 标志性的标题栏下方 1px 分割线 + 悬停时顶部的柔和金色强调条
-            g.fill(this.windowX + 1, this.windowY + titleH - 1, this.windowX + this.windowWidth - 1,
-                    this.windowY + titleH, 0xFF1D1F23);
-            if (this.mouseHovering) {
-                g.fill(this.windowX + 1, this.windowY + 1, this.windowX + this.windowWidth - 1,
-                        this.windowY + 2, 0xFFFFD257);
-            }
-            String title = font.trimStringToWidth(getTitle().getUnformattedText(),
-                    Math.max(8, this.windowWidth - 36));
-            g.drawString(font, title, this.windowX + 8,
-                    this.windowY + Math.max(1, (titleH - font.FONT_HEIGHT) / 2),
-                    getTitleTextColor(), false);
+            var font = RtsTrueTypeFont.bold(10.5f);
+            String title = font.trim(getTitle().getUnformattedText(), Math.max(8, windowWidth - 36));
+            font.draw(title, windowX + 8, windowY + (titleH - font.height()) / 2, p.ink);
         }
         if (this.closable && this.closeButton != null) {
             this.closeButton.setX(closeButtonX());

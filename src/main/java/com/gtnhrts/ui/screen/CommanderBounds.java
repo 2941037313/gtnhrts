@@ -2,6 +2,10 @@ package com.gtnhrts.ui.screen;
 
 /** Rectangles are relative to their immediate MUI parent except the top-level window. */
 record CommanderBounds(int x, int y, int w, int h) {
+    static final int GAP = 8;
+    static final int TOOL_GAP = 4;
+    static final int ROW_PAD = 6;
+
     CommanderBounds {
         w = Math.max(0, w);
         h = Math.max(0, h);
@@ -37,6 +41,8 @@ record CommanderBounds(int x, int y, int w, int h) {
         int end = (column + 1) * (w + gap) / total;
         return new CommanderBounds(x + start, y, end - start - gap, h);
     }
-    int headerHeight() { return Math.max(30, Math.min(48, h / 13)); }
-    int pad() { return Math.max(5, Math.min(14, w / 60)); }
+    CommanderBounds body() { return local().below(headerHeight()).inset(pad()); }
+    int drawerWidth(int min, int max) { return Math.max(min, Math.min(max, Math.round(w * .33f))); }
+    int headerHeight() { return Math.max(30, Math.min(38, h / 18)); }
+    int pad() { return w <= 620 ? 6 : 8; }
 }

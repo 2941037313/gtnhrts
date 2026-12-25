@@ -1,23 +1,26 @@
 package com.gtnhrts.building.topdown.client.screen.standalone;
 
 import com.gtnhrts.building.topdown.client.controller.ClientRtsController;
-import com.gtnhrts.ui.kit.theme.StandaloneScreenStyle;
-import com.gtnhrts.ui.kit.theme.UiColor;
+import com.gtnhrts.ui.glass.CommanderButton;
+import com.gtnhrts.ui.glass.CommanderSkin;
+import com.gtnhrts.ui.glass.LiquidGlassRenderer;
+import com.gtnhrts.ui.glass.RtsIcons;
+import com.gtnhrts.ui.glass.RtsIcons.Icon;
+import com.gtnhrts.ui.glass.RtsTrueTypeFont;
 import net.minecraft.client.gui.GuiButton;
 import net.minecraft.client.gui.GuiScreen;
 import net.minecraft.client.resources.I18n;
 import com.gtnhrts.building.topdown.platform.math.BlockPos;
 import org.lwjgl.input.Keyboard;
 
-import java.io.IOException;
 import java.util.List;
 
-/** 1.12.2 的 RTS 家园信息页。页面只发起客户端命令，不持有服务端实现类。 */
+/** RTS 家园信息页。页面只发起客户端命令，不持有服务端实现类。 */
 public final class RtsHomeScreen extends GuiScreen {
     private static final int HOME_BUTTON = 0;
     private static final int BACK_BUTTON = 1;
     private static final int CONTENT_MAX_W = 560;
-    private static final int ROW_H = 28;
+    private static final int HEADER_H = 30;
     private static final int FOOTER_H = 36;
     private static final long TICKS_PER_GAME_DAY = 24000L;
 
@@ -25,6 +28,8 @@ public final class RtsHomeScreen extends GuiScreen {
     private final ClientRtsController controller = ClientRtsController.get();
     private GuiButton homeButton;
     private int refreshTicks;
+    private int top, rowHeight, panelHeight;
+    private List<String> warning;
 
     public RtsHomeScreen(GuiScreen parent) {
         this.parent = parent;
@@ -36,12 +41,17 @@ public final class RtsHomeScreen extends GuiScreen {
         this.controller.requestProgressionState();
         int actionW = footerActionWidth();
         int footerX = footerX(actionW);
-        int footerY = this.height - 28;
-        this.homeButton = new GuiButton(HOME_BUTTON, footerX, footerY, actionW, 20, homeButtonLabel());
+        warning = RtsTrueTypeFont.regular(9.5f).wrap(I18n.format("screen.rtsbuilding.home.warning"), contentWidth() - 31, 16);
+        int fixed = HEADER_H + 8 + warning.size() * 12 + 12 + FOOTER_H;
+        rowHeight = Math.max(16, Math.min(30, (height - fixed - 10) / 4));
+        panelHeight = fixed + rowHeight * 4;
+        top = (height - panelHeight) / 2;
+        int footerY = top + panelHeight - 28;
+        this.homeButton = new CommanderButton(HOME_BUTTON, footerX, footerY, actionW, 20, homeButtonLabel(), Icon.HOME, true);
         this.homeButton.enabled = canUseHomeButton();
         this.buttonList.add(this.homeButton);
-        this.buttonList.add(new GuiButton(BACK_BUTTON, footerX + actionW + 8, footerY, 80, 20,
-                I18n.format("gui.rtsbuilding.back")));
+        this.buttonList.add(new CommanderButton(BACK_BUTTON, footerX + actionW + 8, footerY, 80, 20,
+                I18n.format("gui.rtsbuilding.back"), Icon.CHEVRON_LEFT, false));
     }
 
     @Override
@@ -64,53 +74,54 @@ public final class RtsHomeScreen extends GuiScreen {
 
     @Override
     public void drawScreen(int mouseX, int mouseY, float partialTicks) {
-        renderPageBackground();
+        drawDefaultBackground();
+        var p = CommanderSkin.palette();
         if (this.homeButton != null) {
             this.homeButton.displayString = homeButtonLabel();
             this.homeButton.enabled = canUseHomeButton();
         }
         int contentW = contentWidth();
         int x = (this.width - contentW) / 2;
-        int y = 42;
-        drawCenteredString(this.fontRendererObj, I18n.format("screen.rtsbuilding.home"), this.width / 2, 12,
-                StandaloneScreenStyle.TITLE_TEXT.toArgb());
+        int y = top + HEADER_H + 8;
+        CommanderSkin.window(p, x - 9, top, contentW + 18, panelHeight, HEADER_H);
+        CommanderSkin.centeredLabel(RtsTrueTypeFont.bold(12), Icon.HOME, I18n.format("screen.rtsbuilding.home"),
+                width / 2.0, top + HEADER_H / 2.0, contentW, p.ink);
         drawInfoRow(x, y, contentW, I18n.format("screen.rtsbuilding.progression.title"),
                 I18n.format(this.controller.isProgressionEnabled()
-                        ? "screen.rtsbuilding.progression.survival_on"
-                        : "screen.rtsbuilding.progression.survival_off"),
-                StandaloneScreenStyle.progressionStatus(this.controller.isProgressionEnabled()));
-        y += ROW_H + 4;
+                        ? "config.rtsbuilding.enabled"
+                        : "config.rtsbuilding.disabled"),
+                this.controller.isProgressionEnabled() ? p.trmOk() : p.muted);
+        y += rowHeight;
         if (this.controller.isProgressionHomeSet()) {
             BlockPos pos = this.controller.getProgressionHomePos();
             long cooldownDays = remainingHomeCooldownDays();
             drawInfoRow(x, y, contentW, I18n.format("screen.rtsbuilding.home"),
                     I18n.format("screen.rtsbuilding.home.current_with_cooldown",
                             pos.getX(), pos.getY(), pos.getZ(), cooldownDays),
-                    StandaloneScreenStyle.homeStatus(cooldownDays > 0L));
-            y += ROW_H + 4;
+                    cooldownDays > 0L ? p.trmWarn() : p.trmOk());
+            y += rowHeight;
             drawInfoRow(x, y, contentW, I18n.format("screen.rtsbuilding.home.dimension_label"),
-                    I18n.format("screen.rtsbuilding.home.dimension", this.controller.getProgressionHomeDimension()),
-                    StandaloneScreenStyle.INFO_DIMENSION);
+                    String.valueOf(this.controller.getProgressionHomeDimension()),
+                    p.ink);
         } else {
             drawInfoRow(x, y, contentW, I18n.format("screen.rtsbuilding.home"),
-                    I18n.format("screen.rtsbuilding.home.not_set"), StandaloneScreenStyle.WARNING_TEXT);
-            y += ROW_H + 4;
+                    I18n.format("screen.rtsbuilding.home.not_set"), p.trmWarn());
+            y += rowHeight;
             drawInfoRow(x, y, contentW, I18n.format("screen.rtsbuilding.home.dimension_label"), "-",
-                    StandaloneScreenStyle.INFO_EMPTY);
+                    p.muted);
         }
-        y += ROW_H + 4;
+        y += rowHeight;
         drawInfoRow(x, y, contentW, I18n.format("screen.rtsbuilding.home.radius_label"),
                 I18n.format("screen.rtsbuilding.home.radius", this.controller.getProgressionRadiusBlocks()),
-                StandaloneScreenStyle.INFO_RADIUS);
-        y += ROW_H + 10;
-
-        String warning = I18n.format("screen.rtsbuilding.home.warning");
-        List<String> lines = this.fontRendererObj.listFormattedStringToWidth(warning, contentW - 20);
-        int warningHeight = 18 + Math.max(1, lines.size()) * 10;
-        int warningBottom = Math.max(y + 24, Math.min(this.height - FOOTER_H - 8, y + warningHeight));
-        drawRect(x, y, x + contentW, warningBottom, StandaloneScreenStyle.WARNING_BACKGROUND.toArgb());
-        drawRect(x, y, x + contentW, y + 1, StandaloneScreenStyle.WARNING_DIVIDER.toArgb());
-        drawWrapped(lines, x + 10, y + 9, StandaloneScreenStyle.WARNING_TEXT);
+                p.ink);
+        y += rowHeight;
+        LiquidGlassRenderer.drawRoundedRect(x, y, contentW, warning.size() * 12 + 12, 4, p.trmWarnSoft());
+        RtsIcons.draw(Icon.WARNING, x + 12, y + 12, 12, p.trmWarn());
+        var font = RtsTrueTypeFont.regular(9.5f);
+        for (var line : warning) {
+            font.draw(line, x + 23, y + 12 - font.height() / 2, p.ink);
+            y += 12;
+        }
         super.drawScreen(mouseX, mouseY, partialTicks);
     }
 
@@ -140,29 +151,14 @@ public final class RtsHomeScreen extends GuiScreen {
         return ticks <= 0L ? 0L : (ticks + TICKS_PER_GAME_DAY - 1L) / TICKS_PER_GAME_DAY;
     }
 
-    private void drawWrapped(List<String> lines, int x, int y, UiColor color) {
-        for (String line : lines) {
-            this.fontRendererObj.drawString(line, x, y, color.toArgb(), false);
-            y += 10;
-        }
-    }
-
-    private void drawInfoRow(int x, int y, int width, String label, String value, UiColor valueColor) {
+    private void drawInfoRow(int x, int y, int width, String label, String value, int valueColor) {
+        var p = CommanderSkin.palette();
+        var font = RtsTrueTypeFont.regular(10);
         int labelW = Math.min(132, Math.max(92, width / 3));
-        drawRect(x, y, x + width, y + ROW_H, StandaloneScreenStyle.INFO_ROW_BACKGROUND.toArgb());
-        drawRect(x, y, x + width, y + 1, StandaloneScreenStyle.INFO_ROW_DIVIDER.toArgb());
-        this.fontRendererObj.drawString(label, x + 10, y + 9, StandaloneScreenStyle.INFO_LABEL.toArgb(), false);
-        String valueText = this.fontRendererObj.trimStringToWidth(value, width - labelW - 24);
-        this.fontRendererObj.drawString(valueText, x + labelW, y + 9, valueColor.toArgb(), false);
-    }
-
-    private void renderPageBackground() {
-        drawRect(0, 0, this.width, this.height, StandaloneScreenStyle.PAGE_BACKGROUND.toArgb());
-        drawRect(0, 0, this.width, 32, StandaloneScreenStyle.BAR_BACKGROUND.toArgb());
-        drawRect(0, this.height - FOOTER_H, this.width, this.height, StandaloneScreenStyle.BAR_BACKGROUND.toArgb());
-        drawRect(0, 32, this.width, 33, StandaloneScreenStyle.BAR_DIVIDER.toArgb());
-        drawRect(0, this.height - FOOTER_H, this.width, this.height - FOOTER_H + 1,
-                StandaloneScreenStyle.BAR_DIVIDER.toArgb());
+        CommanderSkin.tile(p, x, y, width, rowHeight - 2, false, false);
+        double textY = y + (rowHeight - 2 - font.height()) / 2;
+        font.draw(font.trim(label, labelW - 16), x + 8, textY, p.muted);
+        font.draw(font.trim(value, width - labelW - 8), x + labelW, textY, valueColor);
     }
 
     private int footerActionWidth() { return Math.min(170, Math.max(118, this.width / 2 - 28)); }

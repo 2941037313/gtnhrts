@@ -10,6 +10,7 @@ import com.gtnhrts.building.topdown.client.network.RtsClientPacketGateway;
 import com.gtnhrts.building.topdown.client.screen.standalone.BuilderScreen;
 import com.gtnhrts.compat.GtnhPlannerCompat;
 import com.gtnhrts.compat.nei.NeiBridge;
+import com.gtnhrts.compat.nei.RtsRecipeButton;
 import com.gtnhrts.compat.tinkers.TinkersRecipeBridge;
 import com.gtnhrts.features.mining.GtnhOreSimulator;
 import com.gtnhrts.features.mining.MiningConfig;
@@ -26,6 +27,7 @@ import com.gtnhrts.production.recipe.InGameRecipeSource;
 import com.gtnhrts.production.recipe.IngredientSpec;
 import com.gtnhrts.production.recipe.ItemKey;
 import com.gtnhrts.production.recipe.ItemKeyAdapter;
+import com.gtnhrts.production.recipe.PinnedRecipeSpec;
 import com.gtnhrts.production.recipe.ProductionPlan;
 import com.gtnhrts.production.recipe.ProductionPlanner;
 import com.gtnhrts.production.recipe.ProductionQueue;
@@ -34,6 +36,7 @@ import com.gtnhrts.production.recipe.RecipeStep;
 import com.gtnhrts.production.recipe.RecipeTreeNode;
 import com.gtnhrts.ui.planner.UnifiedCommandDock;
 import com.gtnhrts.ui.screen.LiquidCommanderScreen;
+import com.gtnhrts.ui.screen.StandaloneQuantityPickerOverlay;
 import com.gtnhrts.world.BlockPos3;
 import com.gtnhrts.world.GtMachineInspector;
 import com.gtnhrts.world.StationRegistry;
@@ -2093,7 +2096,20 @@ public final class RtsDevE2EHarness {
             }
             case 4 -> { probe.openCraftingSubTab("tree"); return; }
             case 5 -> { probe.openCraftingSubTab("pinned"); return; }
-            case 6 -> probe = new LiquidCommanderScreen(LiquidCommanderScreen.Route.STORAGE);
+            case 6 -> {
+                if (com.gtnhrts.compat.nei.NeiPlanExport.available()) {
+                    int[] panel = probe.getPanelBoundsMc();
+                    var queue = ProductionQueue.get();
+                    var original = queue.getSelectedEntry();
+                    int count = original.getCount();
+                    boolean handled = probe.isPatternEditor() && new com.gtnhrts.compat.nei.RtsNeiGuiHandler()
+                            .handleDragNDrop(probe, panel[0] + panel[2] / 2, panel[1] + panel[3] / 2, stack.copy(), 0);
+                    assertCheck(handled && mc.currentScreen instanceof codechicken.nei.recipe.GuiRecipe<?>
+                                    && queue.size() == 1 && original.getCount() == count,
+                            "Dragging onto My recipes opens NEI without placing or increasing an order");
+                }
+                probe = new LiquidCommanderScreen(LiquidCommanderScreen.Route.STORAGE);
+            }
             case 7 -> { probe.openStorageSubTab("storage"); return; }
             case 8 -> { probe.openStorageSubTab("lines"); return; }
             case 9 -> { probe.openStorageSubTab("lists"); return; }
@@ -2176,6 +2192,66 @@ public final class RtsDevE2EHarness {
                 probe.handleModalKeyTyped((char) 0, org.lwjgl.input.Keyboard.KEY_ESCAPE);
                 assertCheck(!probe.isModalOpen() && toolPickerCancellations == 1 && ProductionQueue.get().size() == 2,
                         "Escape cancels the material choice exactly once and leaves both orders intact");
+                return;
+            }
+            case 27 -> {
+                if (!GtMachineInspector.isGregTechLoaded()) return;
+                var chest = new ItemStack(Blocks.chest);
+                var key = ItemKeyAdapter.fromStack(chest);
+                var handlers = codechicken.nei.recipe.GuiCraftingRecipe.getCraftingHandlers("item", chest);
+                var queue = ProductionQueue.get();
+                for (String machine : List.of("gt.recipe.assembler", "vanilla:crafting_table")) {
+                    var handler = handlers.stream().filter(h -> machine.equals(RtsRecipeButton.resolveMachineId(h))
+                            && h.numRecipes() > 0).findFirst().orElse(null);
+                    assertCheck(handler != null, "NEI has a chest recipe on " + machine);
+                    if (handler == null) continue;
+                    int before = queue.size();
+                    var ref = codechicken.nei.recipe.RecipeHandlerRef.of(handler, 0);
+                    new RtsRecipeButton(ref, 20, 20, true).mouseReleased(22, 22);
+                    assertCheck(!StandaloneQuantityPickerOverlay.isOpen() && before == queue.size(),
+                            "An expired NEI S button cannot start a new order on " + machine);
+                    if (StandaloneQuantityPickerOverlay.isOpen()) StandaloneQuantityPickerOverlay.get().close();
+                    new RtsRecipeButton(ref, 20, 20, false).mouseReleased(22, 22);
+                    assertCheck(StandaloneQuantityPickerOverlay.isOpen(), "R opens the quantity picker for " + machine);
+                    boolean assembler = "gt.recipe.assembler".equals(machine);
+                    var picker = StandaloneQuantityPickerOverlay.get();
+                    picker.handleKeyTyped('\0', org.lwjgl.input.Keyboard.KEY_UP, !assembler, assembler);
+                    picker.handleKeyTyped('\r', org.lwjgl.input.Keyboard.KEY_RETURN, false, true);
+                    var order = queue.getSelectedEntry();
+                    assertCheck(order.getCount() == (assembler ? 64 : 10), assembler
+                            ? "Ctrl+Up from one orders exactly 64 chests" : "Shift+Up from one orders exactly 10 chests");
+                    String pin = queue.getEffectivePinnedRecipes(order).get(key.canonicalKey());
+                    assertCheck(queue.size() == before + 1 && !order.isManualTree() && key.equals(order.target)
+                                    && order.hasRoutePin(key) && machine.equals(PinnedRecipeSpec.machineIdOf(pin))
+                                    && InGameRecipeSource.get().enabledProductionRecipes(key).stream()
+                                            .anyMatch(recipe -> PinnedRecipeSpec.matchesExactRecipe(recipe, pin)),
+                            "Ctrl+Enter queues the exact chest recipe on " + machine);
+                    if (assembler && pin != null) {
+                        var selected = InGameRecipeSource.get().enabledProductionRecipes(key).stream()
+                                .filter(recipe -> PinnedRecipeSpec.matchesExactRecipe(recipe, pin)).findFirst().orElse(null);
+                        if (selected == null) continue;
+                        queue.disableRecipe(selected);
+                        try {
+                            new RtsRecipeButton(ref, 20, 20, false).mouseReleased(22, 22);
+                            assertCheck(!StandaloneQuantityPickerOverlay.isOpen() && queue.recipeForRepeat(order) == null,
+                                    "Disabled recipes cannot be reused via R or a repeat order");
+                            queue.beginRecipeResolution(order, key, chest);
+                            new RtsRecipeButton(ref, 20, 20, true).mouseReleased(22, 22);
+                            assertCheck(queue.isResolvingRecipe() && pin.equals(order.getPinnedRecipeOverride()),
+                                    "A disabled NEI recipe cannot replace the original choice through S");
+                        } finally {
+                            queue.clearPendingResolution();
+                            queue.restoreRecipe(PinnedRecipeSpec.recipeIdentityOf(pin));
+                        }
+                        assertCheck(pin.equals(queue.recipeForRepeat(order)), "Repeating an order retains its assembler recipe");
+                        queue.beginRecipeResolution(order, key, chest);
+                        new RtsRecipeButton(ref, 20, 20, true).mouseReleased(22, 22);
+                        assertCheck(!queue.isResolvingRecipe() && queue.size() == before + 1
+                                        && order.getPinnedRecipeOverride() == null
+                                        && PinnedRecipeSpec.matchesExactRecipe(selected, queue.recipeForRepeat(order)),
+                                "S applies the restored recipe to the existing order without starting a new one");
+                    }
+                }
                 return;
             }
             default -> {

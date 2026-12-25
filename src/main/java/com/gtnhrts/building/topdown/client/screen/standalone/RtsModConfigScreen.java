@@ -4,7 +4,11 @@ import com.gtnhrts.building.topdown.Config;
 import com.gtnhrts.building.topdown.client.controller.ClientRtsController;
 import com.gtnhrts.building.topdown.server.service.mining.RangeMiningHarvestTier;
 import com.gtnhrts.ui.core.geometry.UiRect;
-import com.gtnhrts.ui.kit.theme.StandaloneScreenStyle;
+import com.gtnhrts.ui.glass.CommanderButton;
+import com.gtnhrts.ui.glass.CommanderSkin;
+import com.gtnhrts.ui.glass.LiquidGlassRenderer;
+import com.gtnhrts.ui.glass.RtsIcons.Icon;
+import com.gtnhrts.ui.glass.RtsTrueTypeFont;
 import net.minecraft.client.gui.GuiButton;
 import net.minecraft.client.gui.Gui;
 import net.minecraft.client.gui.GuiScreen;
@@ -17,11 +21,10 @@ import org.lwjgl.input.Keyboard;
 import org.lwjgl.input.Mouse;
 import org.lwjgl.opengl.GL11;
 
-import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
 
-/** Forge 1.12.2 配置页。所有修改先留在草稿中，只有“保存”才写配置。 */
+/** 建造设置。所有修改先留在草稿中，只有“保存”才写配置。 */
 public final class RtsModConfigScreen extends GuiScreen {
     private static final int CONTENT_MAX_W = 720, HEADER_H = 40, FOOTER_H = 40;
     private static final int OPTION_ROW_H = 38, SECTION_H = 18, SCROLL_STEP = 24;
@@ -53,9 +56,12 @@ public final class RtsModConfigScreen extends GuiScreen {
 
     @Override
     public void drawScreen(int mouseX, int mouseY, float partialTicks) {
-        renderPageBackground();
-        drawCenteredString(this.fontRendererObj, I18n.format("config.rtsbuilding.title"), this.width / 2, 14,
-                StandaloneScreenStyle.TITLE_TEXT.toArgb());
+        drawDefaultBackground();
+        var p = CommanderSkin.palette();
+        CommanderSkin.window(p, contentX() - 10, 5, contentWidth() + 20, height - 10, HEADER_H - 5);
+        CommanderSkin.centeredLabel(RtsTrueTypeFont.bold(12), Icon.SETTINGS, I18n.format("config.rtsbuilding.title"),
+                width / 2.0, (HEADER_H + 5) / 2.0, contentWidth(), p.ink);
+        drawRect(contentX(), height - FOOTER_H, contentX() + contentWidth(), height - FOOTER_H + 1, p.border);
         drawGeneralPage();
         for (GuiTextField field : this.visibleFields) field.drawTextBox();
         drawScrollbar();
@@ -128,10 +134,10 @@ public final class RtsModConfigScreen extends GuiScreen {
         addGeneralWidgets();
         int buttonW = Math.min(96, Math.max(72, this.width / 4));
         int startX = (this.width - buttonW * 2 - 8) / 2;
-        this.buttonList.add(new GuiButton(SAVE, startX, this.height - 28, buttonW, 20,
-                I18n.format("config.rtsbuilding.save")));
-        this.buttonList.add(new GuiButton(BACK, startX + buttonW + 8, this.height - 28, buttonW, 20,
-                I18n.format("gui.rtsbuilding.back")));
+        this.buttonList.add(new CommanderButton(SAVE, startX, this.height - 28, buttonW, 20,
+                I18n.format("config.rtsbuilding.save"), Icon.SAVE, true));
+        this.buttonList.add(new CommanderButton(BACK, startX + buttonW + 8, this.height - 28, buttonW, 20,
+                I18n.format("gui.rtsbuilding.back"), Icon.CHEVRON_LEFT, false));
     }
 
     private void addGeneralWidgets() {
@@ -152,15 +158,16 @@ public final class RtsModConfigScreen extends GuiScreen {
         if (fullyVisible(y, OPTION_ROW_H)) this.areaMineMaxDepthBox = addIntegerBox(controlX, y, controlW, draftAreaMineMaxDepth, 3); y += OPTION_ROW_H;
         if (fullyVisible(y, OPTION_ROW_H)) this.areaMineMaxVolumeBox = addIntegerBox(controlX, y, controlW, draftAreaMineMaxVolume, 6); y += OPTION_ROW_H;
         if (fullyVisible(y, OPTION_ROW_H)) this.areaDestroyMaxTargetsBox = addIntegerBox(controlX, y, controlW, draftAreaDestroyMaxTargets, 6); y += OPTION_ROW_H;
-        if (fullyVisible(y, OPTION_ROW_H)) this.buttonList.add(new GuiButton(HARVEST_TIER, controlX, y + 9, controlW, 20,
-                I18n.format("config.rtsbuilding.harvest_tier." + this.areaMineMaxHarvestTier.name().toLowerCase())));
+        if (fullyVisible(y, OPTION_ROW_H)) this.buttonList.add(new CommanderButton(HARVEST_TIER, controlX, y + 9, controlW, 20,
+                I18n.format("config.rtsbuilding.harvest_tier." + this.areaMineMaxHarvestTier.name().toLowerCase()), Icon.CHEVRON_RIGHT, false));
         y += OPTION_ROW_H + 6 + SECTION_H;
         addToggleIfVisible(DEVELOPER, controlX, y, controlW, this.developerMode);
     }
 
     private void addToggleIfVisible(int id, int x, int y, int width, boolean enabled) {
-        if (fullyVisible(y, OPTION_ROW_H)) this.buttonList.add(new GuiButton(id, x, y + 9, width, 20,
-                I18n.format(enabled ? "config.rtsbuilding.enabled" : "config.rtsbuilding.disabled")));
+        if (fullyVisible(y, OPTION_ROW_H)) this.buttonList.add(new CommanderButton(id, x, y + 9, width, 20,
+                I18n.format(enabled ? "config.rtsbuilding.enabled" : "config.rtsbuilding.disabled"),
+                enabled ? Icon.CHECK : Icon.MINUS, enabled));
     }
 
     private GuiTextField addIntegerBox(int x, int y, int width, String value, int maxLength) {
@@ -168,8 +175,6 @@ public final class RtsModConfigScreen extends GuiScreen {
                 x, y + 10, width, 18);
         box.setMaxStringLength(maxLength);
         box.setText(value);
-        box.setTextColor(StandaloneScreenStyle.TITLE_TEXT.toArgb());
-        box.setDisabledTextColour(StandaloneScreenStyle.INFO_EMPTY.toArgb());
         this.visibleFields.add(box);
         return box;
     }
@@ -240,26 +245,20 @@ public final class RtsModConfigScreen extends GuiScreen {
                 contentWidth() * factor, viewportHeight() * factor);
     }
 
-    private void renderPageBackground() {
-        drawRect(0, 0, width, height, StandaloneScreenStyle.PAGE_BACKGROUND.toArgb());
-        drawRect(0, 0, width, HEADER_H, StandaloneScreenStyle.BAR_BACKGROUND.toArgb());
-        drawRect(0, height - FOOTER_H, width, height, StandaloneScreenStyle.BAR_BACKGROUND.toArgb());
-        drawRect(0, HEADER_H, width, HEADER_H + 1, StandaloneScreenStyle.BAR_DIVIDER.toArgb());
-        drawRect(0, height - FOOTER_H, width, height - FOOTER_H + 1, StandaloneScreenStyle.BAR_DIVIDER.toArgb());
-    }
-
     private void drawSection(int x, int y, String key) {
-        this.fontRendererObj.drawString(I18n.format(key), x + 2, y + 5, StandaloneScreenStyle.SECTION_TEXT.toArgb(), false);
-        drawRect(x, y + SECTION_H - 1, x + contentWidth(), y + SECTION_H, StandaloneScreenStyle.INFO_ROW_DIVIDER.toArgb());
+        var p = CommanderSkin.palette();
+        var font = RtsTrueTypeFont.bold(10.5f);
+        font.draw(I18n.format(key), x + 4, y + (SECTION_H - font.height()) / 2, p.trmAccentText());
     }
 
     private void drawOptionRow(int x, int y, int width, String labelKey, String hintKey) {
-        int hintW = Math.max(24, width - controlWidth(width) - 34);
-        drawRect(x, y, x + width, y + OPTION_ROW_H - 2, StandaloneScreenStyle.INFO_ROW_BACKGROUND.toArgb());
-        drawRect(x, y, x + width, y + 1, StandaloneScreenStyle.INFO_ROW_DIVIDER.toArgb());
-        this.fontRendererObj.drawString(I18n.format(labelKey), x + 10, y + 7, StandaloneScreenStyle.INFO_VALUE.toArgb(), false);
-        String hint = this.fontRendererObj.trimStringToWidth(I18n.format(hintKey), hintW);
-        this.fontRendererObj.drawString(hint, x + 10, y + 20, StandaloneScreenStyle.INFO_LABEL.toArgb(), false);
+        var p = CommanderSkin.palette();
+        var title = RtsTrueTypeFont.bold(10);
+        var body = RtsTrueTypeFont.regular(9);
+        int room = Math.max(24, width - controlWidth(width) - 34);
+        CommanderSkin.tile(p, x, y, width - 7, OPTION_ROW_H - 2, false, false);
+        title.draw(title.trim(I18n.format(labelKey), room), x + 10, y + 11 - title.height() / 2, p.ink);
+        body.draw(body.trim(I18n.format(hintKey), room), x + 10, y + 25 - body.height() / 2, p.muted);
     }
 
     private void drawScrollbar() {
@@ -268,8 +267,9 @@ public final class RtsModConfigScreen extends GuiScreen {
         int x = contentX() + contentWidth() - 4, y = viewportTop();
         int thumbH = Math.max(18, viewportH * viewportH / contentH);
         int thumbY = y + (viewportH - thumbH) * scroll / max;
-        drawRect(x, y, x + 3, y + viewportH, StandaloneScreenStyle.SCROLLBAR_TRACK.toArgb());
-        drawRect(x, thumbY, x + 3, thumbY + thumbH, StandaloneScreenStyle.INFO_LABEL.toArgb());
+        var p = CommanderSkin.palette();
+        LiquidGlassRenderer.drawRoundedRect(x, y, 3, viewportH, 1.5, p.border);
+        LiquidGlassRenderer.drawRoundedRect(x, thumbY, 3, thumbH, 1.5, p.accent);
     }
 
     private int contentHeight() { return SECTION_H * 5 + OPTION_ROW_H * 13 + 24; }
@@ -283,7 +283,7 @@ public final class RtsModConfigScreen extends GuiScreen {
     private boolean fullyVisible(int y, int h) { return y >= viewportTop() && y + h <= viewportBottom(); }
     private boolean insideViewport(double x, double y) { return UiRect.contains(contentX(), viewportTop(), contentWidth(), viewportHeight(), x, y); }
 
-    /** 1.12 原版文本框固定画阴影；数字配置框改为无阴影绘制，输入状态仍由 GuiTextField 管理。 */
+    /** 数字输入仍由 GuiTextField 处理，保留原版光标宽度。 */
     private static final class NoShadowTextField extends GuiTextField {
         private final net.minecraft.client.gui.FontRenderer font;
         private final int drawX, drawY, drawW, drawH;
@@ -292,16 +292,15 @@ public final class RtsModConfigScreen extends GuiScreen {
         }
         @Override public void drawTextBox() {
             if (!getVisible()) return;
-            Gui.drawRect(drawX, drawY, drawX + drawW, drawY + drawH,
-                    StandaloneScreenStyle.INPUT_BORDER_LIGHT.toArgb());
-            Gui.drawRect(drawX + 1, drawY + 1, drawX + drawW - 1, drawY + drawH - 1,
-                    StandaloneScreenStyle.INPUT_BACKGROUND.toArgb());
+            var p = CommanderSkin.palette();
+            LiquidGlassRenderer.drawRoundedRect(drawX, drawY, drawW, drawH, 4, isFocused() ? p.accent : p.border);
+            LiquidGlassRenderer.drawRoundedRect(drawX + 1, drawY + 1, drawW - 2, drawH - 2, 3, p.input);
             String visible = font.trimStringToWidth(getText(), Math.max(1, drawW - 6), true);
             int textX = drawX + 3, textY = drawY + (drawH - 8) / 2;
-            font.drawString(visible, textX, textY, StandaloneScreenStyle.INPUT_TEXT.toArgb(), false);
+            font.drawString(visible, textX, textY, p.ink, false);
             if (isFocused()) Gui.drawRect(textX + font.getStringWidth(visible) + 1, textY - 1,
                     textX + font.getStringWidth(visible) + 2, textY + 9,
-                    StandaloneScreenStyle.INPUT_CURSOR.toArgb());
+                    p.accent);
         }
     }
 }

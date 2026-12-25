@@ -3,12 +3,12 @@ package com.gtnhrts.ui.screen;
 import com.gtnhrts.ui.glass.RtsTrueTypeFont;
 import org.lwjgl.opengl.GL11;
 
-/** Bottom-right count, including its shadow. Keep the middle of even an 18px slot clear. */
+/** Bottom-right count, including its shadow. Keep the middle of a 20px slot clear. */
 final class SlotBadge {
     private SlotBadge() {}
 
     static float scale(int size, float width, float height) {
-        return Math.min(1f, Math.min((size - 1) / (width + 1), size * .46f / (height + 1)));
+        return Math.min(1f, Math.min((size - 1) / (width + 1), size * .5f / (height + 1)));
     }
 
     static void draw(String text, int x, int y, int size, int color) {
@@ -20,7 +20,7 @@ final class SlotBadge {
         try {
             GL11.glTranslatef(x + size - (width + 1) * scale, y + size - (height + 1) * scale, 0);
             GL11.glScalef(scale, scale, 1);
-            font.draw(text, 1, 1, 0xF0000000);
+            font.draw(text, 1, 1, 0xFF10151E);
             font.draw(text, 0, 0, color);
         } finally {
             GL11.glPopMatrix();

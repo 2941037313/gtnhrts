@@ -10,7 +10,8 @@ import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 
 /** Resolve optional mod handles once. Bounds and visibility can change between any two frames. */
-final class IslandObstacles {
+public final class IslandObstacles {
+    private static final Field NOTICE_TIME = noticeTime();
     private static final JourneyMap MAP = JourneyMap.find();
     private static final Waila WAILA = Waila.find();
     private static final boolean HAS_WAILA = WAILA != null || Loader.isModLoaded("Waila");
@@ -23,7 +24,30 @@ final class IslandObstacles {
         double[] player = MuoniumIslandBridge.getLiveIslandBounds();
         Rect music = player == null ? null : new Rect(player[0], player[1], player[0] + player[2], player[1] + player[3]);
         return IslandLayout.place(sw, sh, guiScale, width, minHeight,
-                MAP.bounds(sw, sh), wailaBounds(sw, sh, guiScale), music);
+                MAP.bounds(sw, sh), wailaBounds(sw, sh, guiScale), music, vanillaNotice(mc));
+    }
+
+    // 1.7.10 GuiAchievement uses the same timer for the inventory tutorial and achievement popups.
+    private static Field noticeTime() {
+        try {
+            Field field = net.minecraft.client.gui.achievement.GuiAchievement.class.getDeclaredField("field_146263_l");
+            field.setAccessible(true);
+            return field;
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError ignored) {
+            return null;
+        }
+    }
+
+    public static Rect vanillaNotice(Minecraft mc) {
+        if (NOTICE_TIME == null || mc == null || mc.guiAchievement == null || mc.thePlayer == null) return null;
+        try {
+            if (NOTICE_TIME.getLong(mc.guiAchievement) == 0) return null;
+        } catch (IllegalAccessException | RuntimeException ignored) {
+            return null;
+        }
+        double scale = LiquidGlassRenderer.getScaleFactor(mc) / UiScaleFrame.dpr();
+        double right = UiScaleFrame.width();
+        return new Rect(right - 160 * scale, 0, right, 32 * scale);
     }
 
     private static Rect wailaBounds(double sw, double sh, double guiScale) {

@@ -49,6 +49,24 @@ class TaskPanelTextTest {
     }
 
     @Test
+    void blockedInspectionKeepsBothRemappedKeysVisibleAndExpandsForTheNextTarget() {
+        var panel = new TaskIslandPanel();
+        var summary = new MuoniumIslandBridge.RtsSummarySnapshot("自动开箱失败", "Test", "", "",
+                MuoniumIslandBridge.RtsSummarySnapshot.MODE_CRAFTING, true, 0);
+        var slot = new IslandLayout.Slot(12, 110, 210, 74);
+        var info = new TaskHudDetails("[J] 本次跳过 · [X] 移出工作区", List.of(),
+                new TaskHudDetails.Inspection("箱子", "(1, 2, 3)", "J", "X"));
+        assertEquals(74, panel.prepare(summary, info, slot, "notice", "warn"));
+        assertFalse(panel.click(40, 160, 0));
+        assertTrue(panel.click(40, 160, 1));
+        assertEquals(38, panel.prepare(summary, info, slot, "", "info"));
+        var other = new TaskHudDetails(info.action(), List.of(),
+                new TaskHudDetails.Inspection("箱子", "(1, 2, 4)", "J", "X"));
+        assertEquals(74, panel.prepare(summary, other, slot, "", "info"));
+        assertEquals(38, panel.prepare(summary, other, new IslandLayout.Slot(12, 110, 210, 50), "", "info"));
+    }
+
+    @Test
     void taskCardUsesItsActualSlotForFoldingPagingAndInlineNotices() {
         var panel = new TaskIslandPanel();
         var summary = new MuoniumIslandBridge.RtsSummarySnapshot("Steel", "Smelting", "", "",

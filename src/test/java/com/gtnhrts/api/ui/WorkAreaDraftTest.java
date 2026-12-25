@@ -1,7 +1,6 @@
 package com.gtnhrts.api.ui;
 
 import com.gtnhrts.building.projection.ProjectionMath;
-import com.gtnhrts.ui.screen.Builder3DHud;
 import com.gtnhrts.world.BlockPos3;
 import com.gtnhrts.world.StorageAccessConfig;
 import com.gtnhrts.world.StorageAccessConfig.AreaScope;
@@ -31,8 +30,8 @@ class WorkAreaDraftTest {
             assertEquals(RegionDrawDraft.TargetKind.WORK_AREA, draft.kind);
             assertEquals(RegionDrawDraft.ROUTE_STORAGE, draft.returnRouteName);
             assertEquals("车间", draft.label);
-            String color = Builder3DHud.HudLogic.regionColorKindForDraft(draft.kind.name(), "blacklist");
-            assertEquals(draft.previewColorKind(), color);
+            String color = draft.previewColorKind();
+            assertEquals("workArea", color);
             assertEquals(ProjectionMath.ToolPreviewKind.REGION_WORK_AREA,
                     ProjectionMath.resolveToolPreviewKind("REGION", false, false, color));
             assertTrue(RegionDrawDraft.commitActive(a, b).ok);
@@ -49,27 +48,25 @@ class WorkAreaDraftTest {
     }
 
     @Test
-    void machineDraftsUseTheRightColorAndOnlyWriteToTheirStartingDimension() {
+    void areaActionsAreFixedByThePageAndOnlyWriteToTheirStartingDimension() {
         access.ensureLoadedFor("workarea_test", 0);
-        for (var kind : new RegionDrawDraft.TargetKind[]{RegionDrawDraft.TargetKind.MACHINE_WHITELIST,
-                RegionDrawDraft.TargetKind.MACHINE_BLACKLIST}) {
-            boolean allow = kind == RegionDrawDraft.TargetKind.MACHINE_WHITELIST;
-            var rule = allow ? StorageAccessConfig.MachineRule.WHITELIST : StorageAccessConfig.MachineRule.BLACKLIST;
-            var draft = RegionDrawDraft.beginStorageRegion(kind, "  化工线  ");
-            assertEquals(allow ? "whitelist" : "blacklist", draft.previewColorKind());
-            assertEquals(draft.previewColorKind(), Builder3DHud.HudLogic.regionColorKindForDraft(kind.name(), "line"));
-            assertTrue(RegionDrawDraft.commitActive(a, b).ok);
-            assertEquals("化工线", access.machineRegions(rule).get(0).label);
-            assertEquals(rule, access.machineRule(a));
-            assertEquals(rule, access.machineRule(b));
-            assertTrue(access.machineMarks(rule).isEmpty());
+        for (var mode : java.util.List.of(UnifiedBindDraft.Mode.SELECT, UnifiedBindDraft.Mode.REMOVE,
+                UnifiedBindDraft.Mode.RESTORE)) {
+            var draft = UnifiedBindDraft.select(UnifiedBindDraft.Context.AREAS, mode, "化工线",
+                    positions -> fail("Changed dimension must not reach the callback"));
+            assertTrue(draft.pick(null, a).ok);
+            draft.cycleWheel(120);
+            assertTrue(draft.pick(null, b).ok);
+            draft.setMode(UnifiedBindDraft.Mode.MB_PORTS);
+            assertEquals(java.util.List.of(mode), draft.availableModes());
+            assertEquals(mode, draft.mode());
+            access.ensureLoadedFor("workarea_test", 1);
+            assertEquals("WORLD_CHANGED", draft.commit(null).code);
+            assertTrue(access.getWorkAreas().isEmpty());
+            assertFalse(access.hasMachineWhitelist());
             assertFalse(access.hasAnyWhitelistEntries());
-            assertTrue(access.getBlacklistRegions().isEmpty());
+            access.ensureLoadedFor("workarea_test", 0);
         }
-        RegionDrawDraft.beginStorageRegion(RegionDrawDraft.TargetKind.MACHINE_WHITELIST, "跨维度");
-        access.ensureLoadedFor("workarea_test", 1);
-        assertEquals("WORLD_CHANGED", RegionDrawDraft.commitActive(a, b).code);
-        assertFalse(access.hasMachineWhitelist());
     }
 
     @Test

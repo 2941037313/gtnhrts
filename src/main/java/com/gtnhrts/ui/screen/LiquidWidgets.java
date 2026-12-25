@@ -1,8 +1,8 @@
 package com.gtnhrts.ui.screen;
 
-import com.gtnhrts.RtsConfig;
 import com.gtnhrts.production.recipe.ItemKey;
 import com.gtnhrts.production.recipe.ItemKeyAdapter;
+import com.gtnhrts.ui.glass.CommanderSkin;
 import com.gtnhrts.ui.glass.LiquidGlassRenderer;
 import com.gtnhrts.ui.glass.RtsIcons;
 import com.gtnhrts.ui.glass.RtsPixelIcons;
@@ -635,21 +635,18 @@ public final class LiquidWidgets {
             if (System.nanoTime() - activePopup.hoverSince < 250_000_000L) return;
         }
         if (deferredTooltipText == null || deferredTooltipText.isEmpty()) return;
-        RtsTheme.Palette pal = RtsTheme.resolvedPalette();
+        RtsTheme.Palette pal = CommanderSkin.palette();
         RtsTrueTypeFont fMain = RtsTrueTypeFont.bold(11.5f);
         RtsTrueTypeFont fSub = RtsTrueTypeFont.regular(10.5f);
-        boolean hasSub = deferredTooltipSub != null && !deferredTooltipSub.isEmpty();
-
+        // Keep coordinates, exact fluid amounts and shortcuts visible even with long localized names.
         float maxTextW = Math.max(80.0f, Math.min(280.0f, vw - 36.0f));
-        String t1 = fMain.trim(deferredTooltipText, maxTextW);
-        String[] details = hasSub ? deferredTooltipSub.split("\\R", 8) : new String[0];
-        double contentW = fMain.width(t1);
-        for (int i = 0; i < details.length; i++) {
-            details[i] = fSub.trim(details[i], maxTextW);
-            contentW = Math.max(contentW, fSub.width(details[i]));
-        }
+        var titles = fMain.wrap(deferredTooltipText, maxTextW, 3);
+        var details = fSub.wrap(deferredTooltipSub, maxTextW, 8);
+        double contentW = 0;
+        for (String title : titles) contentW = Math.max(contentW, fMain.width(title));
+        for (String line : details) contentW = Math.max(contentW, fSub.width(line));
         int tw = (int) Math.ceil(contentW) + 18;
-        int th = 24 + 14 * details.length;
+        int th = 24 + 15 * (titles.size() - 1) + 14 * details.size();
         boolean preview = tooltipPreview != null && vw >= 265 && th + 60 < vh - 16;
         if (preview) {
             tw = Math.max(tw, 246);
@@ -661,15 +658,15 @@ public final class LiquidWidgets {
         if (tx + tw > vw - 8) tx = Math.max(8, deferredTooltipX - tw - 6);
         if (ty + th > vh - 8) ty = Math.max(8, deferredTooltipY - th - 6);
 
-        int bg = pal.trmSurface();
-        int bd = pal.dark ? pal.trmFocusLine() : pal.trmLine();
-        LiquidGlassRenderer.drawSdfPanel(tx, ty, tw, th, 7.0, bg, bg, bd, 1.0f,
-                pal.dark ? 0.50f : 0.22f, 14.0f, 4.0f, 0f, -1f);
-        if (hasSub) {
-            fMain.draw(t1, tx + 9, ty + 5, pal.ink);
-            for (int i = 0; i < details.length; i++) fSub.draw(details[i], tx + 9, ty + 20 + 14 * i, pal.muted);
-        } else {
-            fMain.draw(t1, tx + 9, ty + (th - fMain.height()) * 0.5, pal.ink);
+        CommanderSkin.panel(pal, tx, ty, tw, th);
+        int y = ty + 5;
+        for (String title : titles) {
+            fMain.draw(title, tx + 9, y, pal.ink);
+            y += 15;
+        }
+        for (String line : details) {
+            fSub.draw(line, tx + 9, y, pal.muted);
+            y += 14;
         }
         if (preview) tooltipPreview.draw(tx + 9, ty + th - 58, tw - 18, pal);
     }
@@ -916,7 +913,7 @@ public final class LiquidWidgets {
 
     private void drawThinScrollBarInternal(String regionId, boolean popupBar,
                                            int x, int y, int h, int scroll, int visibleItems, int totalItems) {
-        RtsTheme.Palette pal = RtsTheme.resolvedPalette();
+        RtsTheme.Palette pal = CommanderSkin.palette();
         double thumbH = ScrollBarMath.computeThumbHeight(h, visibleItems, totalItems);
         double thumbY = ScrollBarMath.computeThumbY(y, h, scroll, visibleItems, totalItems);
         int maxSc = Math.max(1, totalItems - visibleItems);
@@ -1165,7 +1162,7 @@ public final class LiquidWidgets {
                                    int mx, int my, final IntConsumer onSelect) {
         if (labels == null || labels.length == 0) return;
         RtsTheme.ThemeDef theme = RtsTheme.active();
-        RtsTheme.Palette pal = RtsTheme.resolvedPalette(theme);
+        RtsTheme.Palette pal = CommanderSkin.palette();
         int n = labels.length;
         int safeIdx = Math.max(0, Math.min(n - 1, selectedIdx));
 
@@ -1266,7 +1263,7 @@ public final class LiquidWidgets {
     public void drawTabs(String id, int x, int y, int w, int h,
                          String[] labels, int selectedIdx, int mx, int my, final IntConsumer onSelect) {
         if (labels == null || labels.length == 0) return;
-        RtsTheme.Palette pal = RtsTheme.resolvedPalette();
+        RtsTheme.Palette pal = CommanderSkin.palette();
         int n = labels.length;
         int safeIdx = Math.max(0, Math.min(n - 1, selectedIdx));
 
@@ -1372,8 +1369,7 @@ public final class LiquidWidgets {
                                 boolean preferAbove, boolean quiet,
                                 final String popoverTitle, final String headerActionLabel, final Runnable onHeaderAction,
                                 final List<MenuOption> options, int mx, int my, Runnable onRightClick) {
-        RtsTheme.ThemeDef theme = RtsTheme.active();
-        RtsTheme.Palette pal = RtsTheme.resolvedPalette(theme);
+        RtsTheme.Palette pal = CommanderSkin.palette();
         boolean open = isPopupOpen(id);
         boolean hover = mx >= x && mx < x + w && my >= y && my < y + h;
 
@@ -1396,26 +1392,18 @@ public final class LiquidWidgets {
             activePopup.options = options != null ? options : new ArrayList<MenuOption>();
         }
 
-        int bg, border, fg;
-        float bw = 1.0f;
+        int fg;
         if (primaryStyle) {
-            bg = hover || open ? pal.accentHover : pal.accent;
-            border = 0;
-            bw = 0f;
+            CommanderSkin.primary(pal, x, y, w, h, hover || open);
             fg = pal.onAccent();
-        } else if (quiet) {
-            bg = (open || hover) ? pal.trmInkHover() : 0;
-            border = 0;
-            bw = 0f;
-            fg = open ? pal.trmAccentText() : pal.ink;
         } else {
-            bg = open ? pal.trmAccentSoft()
-                    : (hover ? pal.trmInkHover() : (theme.trueGlass ? RtsTheme.withAlpha(pal.surface, 0.28f) : 0));
-            border = open ? pal.accent : (hover ? pal.trmFocusLine() : pal.trmLine());
+            if (quiet) {
+                if (hover || open) LiquidGlassRenderer.drawRoundedRect(x, y, w, h, 5, pal.hover);
+            } else {
+                CommanderSkin.outline(pal, x, y, w, h, hover || open);
+            }
             fg = open ? pal.trmAccentText() : pal.ink;
         }
-
-        LiquidGlassRenderer.drawSdfPanel(x, y, w, h, 8.0, bg, bg, border, bw, 0f, 0f, 0f, 0f, -1f);
 
         RtsTrueTypeFont font = primaryStyle ? RtsTrueTypeFont.bold(12.5f) : RtsTrueTypeFont.regular(12.5f);
         double leftPad = 10.0;
@@ -1471,7 +1459,7 @@ public final class LiquidWidgets {
 
         final PopupState ps = activePopup;
         deferredTooltipText = null;
-        RtsTheme.Palette pal = RtsTheme.resolvedPalette();
+        RtsTheme.Palette pal = CommanderSkin.palette();
         RtsTrueTypeFont fItem = RtsTrueTypeFont.regular(12.5f);
         RtsTrueTypeFont fItemBold = RtsTrueTypeFont.bold(12.5f);
         RtsTrueTypeFont fSub = RtsTrueTypeFont.regular(10.5f);
@@ -1548,10 +1536,7 @@ public final class LiquidWidgets {
                                           int pad, int headerH, boolean hasHeader, RtsTheme.Palette pal,
                                           RtsTrueTypeFont fItem, RtsTrueTypeFont fItemBold, RtsTrueTypeFont fSub,
                                           int mx, int my) {
-        int surf = pal.trmSurface();
-        LiquidGlassRenderer.drawSdfPanel(px, py, popW, popH, 12.0,
-                surf, surf, pal.trmHairline(), 1.0f,
-                pal.dark ? 0.62f : 0.24f, 26.0f, 10.0f, 0f, -1f);
+        CommanderSkin.window(pal, px, py, popW, popH, hasHeader ? headerH + pad : 0);
 
         int cy = py + pad;
         if (hasHeader) {
@@ -1697,7 +1682,8 @@ public final class LiquidWidgets {
                             lf.draw(lf.trim(opt.label, (float) textMaxW), tx, itemY + (rowH - lf.height()) * 0.5, fg);
                         } else {
                             lf.draw(lf.trim(opt.label, (float) textMaxW), tx, itemY + 5.5, fg);
-                            fSub.draw(fSub.trim(opt.subLabel, (float) textMaxW), tx, itemY + 23.0, pal.muted);
+                            fSub.draw(fSub.trim(opt.subLabel, (float) textMaxW), tx, itemY + 23.0,
+                                    opt.danger ? pal.trmDanger() : pal.muted);
                         }
                         if (hov && ps.recipeActions != null && lf.width(opt.label) > textMaxW)
                             setTooltip(opt.label, opt.subLabel, mx, my);
@@ -1728,26 +1714,18 @@ public final class LiquidWidgets {
     }
 
     // =========================================================================
-    //  核心 TRM-UI 基础图元（分层扁平表面与清晰 1px 细线描边）
+    //  分组与控件
     // =========================================================================
 
-    /** 分组共用一层玻璃。行只在选中或悬停时着色，避免长列表堆满边框。 */
     public void drawCard(int x, int y, int w, int h, boolean accentHero) {
-        if (w <= 0 || h <= 0) return;
-        RtsTheme.ThemeDef theme = RtsTheme.active();
-        RtsTheme.Palette pal = RtsTheme.resolvedPalette(theme);
-        int fill = accentHero ? RtsTheme.blendColor(pal.surface, pal.accent, 0.12f) : pal.surface;
-        float opacity = theme.trueGlass ? Math.min(0.52f,
-                RtsTheme.mpInteriorFactor(RtsConfig.uiGlassTintStrength) + 0.105f) : 0.82f;
-        int top = RtsTheme.withAlpha(fill, opacity);
-        int bottom = RtsTheme.withAlpha(fill, opacity * 0.83f);
-        int line = RtsTheme.withAlpha(accentHero ? pal.accent : pal.ink, accentHero ? 0.28f : 0.075f);
-        LiquidGlassRenderer.drawSdfPanel(x, y, w, h, 12, top, bottom, line, 0.8f, 0f, 0f, 0f, 0f, -1f);
+        var pal = CommanderSkin.palette();
+        CommanderSkin.surface(pal, x, y, w, h, accentHero);
+        CommanderSkin.section(pal, x, y, w, h);
     }
 
     public void drawRow(int x, int y, int w, int h, boolean selected, boolean hovered) {
         if (w <= 0 || h <= 0) return;
-        RtsTheme.Palette pal = RtsTheme.resolvedPalette();
+        RtsTheme.Palette pal = CommanderSkin.palette();
         if (!selected && !hovered) {
             if (w > 32) LiquidGlassRenderer.drawRoundedRect(x + 10, y + h - 1, w - 20, 1, 0,
                     RtsTheme.withAlpha(pal.ink, 0.07f));
@@ -1783,51 +1761,25 @@ public final class LiquidWidgets {
     public boolean drawIconTextButton(int x, int y, int w, int h, RtsIcons.Icon icon, String label, String variant,
                                       int mx, int my, Runnable onLeft, Runnable onRight) {
         RtsTheme.ThemeDef theme = RtsTheme.active();
-        RtsTheme.Palette pal = RtsTheme.resolvedPalette(theme);
+        RtsTheme.Palette pal = CommanderSkin.palette();
         boolean hover = mx >= x && mx < x + w && my >= y && my < y + h;
         boolean iconOnly = icon != null && (label == null || label.isEmpty());
-        double rad = Math.min(9, Math.min(w, h) * 0.28);
-
-        int bgCol, borderCol, textCol;
-        float bw = 1.0f;
-        float shadowA = 0f;
-
+        int textCol;
         if ("primary".equals(variant)) {
-            bgCol = hover ? pal.accentHover : pal.accent;
-            borderCol = 0;
-            bw = 0f;
+            CommanderSkin.primary(pal, x, y, w, h, hover);
             textCol = pal.onAccent();
-            shadowA = hover ? (pal.dark ? 0.24f : 0.14f) : 0f;
         } else if ("on".equals(variant)) {
-            bgCol = hover ? RtsTheme.withAlpha(pal.accent, pal.dark ? 0.24f : 0.18f) : pal.trmAccentSoft();
-            borderCol = RtsTheme.withAlpha(pal.accent, 0.56f);
+            CommanderSkin.tile(pal, x, y, w, h, hover, true);
             textCol = pal.trmAccentText();
         } else if ("danger".equals(variant)) {
-            bgCol = hover ? pal.trmDangerFill() : pal.trmDangerSoft();
-            borderCol = hover ? 0 : RtsTheme.withAlpha(0xFFD0533F, 0.44f);
-            bw = hover ? 0f : 1.0f;
+            LiquidGlassRenderer.drawRoundedRect(x, y, w, h, 5, hover ? pal.trmDangerFill() : pal.trmDangerSoft());
             textCol = hover ? 0xFFFFFFFF : pal.trmDanger();
-        } else if ("text".equals(variant)) {
-            bgCol = hover ? pal.trmInkHover() : 0;
-            borderCol = 0;
-            bw = 0f;
-            textCol = hover ? pal.ink : pal.muted;
+        } else if ("text".equals(variant) || iconOnly) {
+            if (hover) LiquidGlassRenderer.drawRoundedRect(x, y, w, h, 5, pal.hover);
+            textCol = hover || iconOnly ? pal.ink : pal.muted;
         } else {
-            // TRM-UI 默认幽灵/描边按钮样式
-            bgCol = hover
-                    ? (theme.trueGlass ? RtsTheme.withAlpha(pal.hover, 0.34f) : pal.trmInkHover())
-                    : (theme.trueGlass ? RtsTheme.withAlpha(pal.surface, 0.22f) : 0);
-            borderCol = hover ? pal.trmFocusLine() : pal.trmLine();
+            CommanderSkin.outline(pal, x, y, w, h, hover);
             textCol = pal.ink;
-        }
-
-        if (iconOnly && !"primary".equals(variant)) {
-            bw = 0;
-            borderCol = 0;
-            if ("ghost".equals(variant)) bgCol = hover ? pal.trmInkHover() : 0;
-        }
-        if (bgCol != 0 || borderCol != 0) {
-            LiquidGlassRenderer.drawSdfPanel(x, y, w, h, rad, bgCol, bgCol, borderCol, bw, shadowA, 8.0f, 2.0f, 0f, -1f);
         }
 
         String safeLbl = label != null ? label : "";
@@ -1870,7 +1822,7 @@ public final class LiquidWidgets {
 
     public void drawSwitch(String id, int x, int y, boolean on, Runnable onToggle) {
         int w = 36, h = 20;
-        RtsTheme.Palette pal = RtsTheme.resolvedPalette();
+        RtsTheme.Palette pal = CommanderSkin.palette();
         float target = on ? 1.0f : 0.0f;
         float cur = switchAnims.getOrDefault(id, target);
         cur = approachF(cur, target, 20.0f);
@@ -1895,7 +1847,7 @@ public final class LiquidWidgets {
     /** 清晰的 TRM-UI 连续/步进滑块控件。 */
     public void drawSlider(String id, int x, int y, int w, double min, double max, double value, DoubleConsumer onChange) {
         int h = 16;
-        RtsTheme.Palette pal = RtsTheme.resolvedPalette();
+        RtsTheme.Palette pal = CommanderSkin.palette();
         double frac = Math.max(0.0, Math.min(1.0, (value - min) / Math.max(1e-6, max - min)));
         int trackY = y + 6;
         int trackBg = pal.dark ? RtsTheme.blendColor(pal.bg, pal.ink, 0.16f) : RtsTheme.blendColor(pal.bg, pal.ink, 0.18f);
@@ -1931,7 +1883,7 @@ public final class LiquidWidgets {
     private void drawTextInputInternal(TextInput input, int x, int y, int w, int h,
                                        RtsIcons.Icon leadingIcon, RtsPixelIcons.PixelIcon pixelIcon) {
         RtsTheme.ThemeDef theme = RtsTheme.active();
-        RtsTheme.Palette pal = RtsTheme.resolvedPalette(theme);
+        RtsTheme.Palette pal = CommanderSkin.palette();
         input.syncCaret();
         input.lastX = x; input.lastY = y; input.lastW = w; input.lastH = h;
         input.visibleThisFrame = true;
@@ -1941,11 +1893,8 @@ public final class LiquidWidgets {
         boolean showClearBtn = !empty && w >= 64;
         input.clearButtonVisible = showClearBtn;
 
-        int bg = theme.trueGlass
-                ? RtsTheme.withAlpha(pal.input, focused ? 0.34f : 0.22f)
-                : pal.trmWorkspaceBg();
-        int border = focused ? pal.accent : pal.trmLine();
-        LiquidGlassRenderer.drawSdfPanel(x, y, w, h, 8.0, bg, bg, border, focused ? 1.35f : 1.0f, 0f, 0f, 0f, 0f, -1f);
+        LiquidGlassRenderer.drawRoundedRect(x, y, w, h, 5, focused ? pal.accent : pal.border);
+        LiquidGlassRenderer.drawRoundedRect(x + 1, y + 1, w - 2, h - 2, 4, pal.input);
 
         double textX = x + 11.0;
         if (pixelIcon != null) {
@@ -2016,7 +1965,7 @@ public final class LiquidWidgets {
 
     /** 清晰的 TRM-UI 状态胶囊标签（圆角 r=8px --rs，在深色与浅色主题下均保证 100% 清晰对比度）。 */
     public int drawChip(FontRenderer ignoredFr, int x, int y, String label, String tone) {
-        RtsTheme.Palette pal = RtsTheme.resolvedPalette();
+        RtsTheme.Palette pal = CommanderSkin.palette();
         int bg, fg;
         if ("ok".equals(tone)) {
             bg = pal.trmOkSoft();
@@ -2055,7 +2004,7 @@ public final class LiquidWidgets {
     }
 
     public void drawProgressBar(int x, int y, int w, int h, double ratio01, int fillArgb) {
-        RtsTheme.Palette pal = RtsTheme.resolvedPalette();
+        RtsTheme.Palette pal = CommanderSkin.palette();
         double f = Math.max(0.0, Math.min(1.0, ratio01));
         LiquidGlassRenderer.drawRoundedRect(x, y, w, h, h * 0.5, pal.trmHairline());
         if (f > 0.005) {

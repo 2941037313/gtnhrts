@@ -63,10 +63,16 @@ class TerminalCatalogTest {
             assertTrue(grid.columns() > 0);
             assertEquals(0, grid.visible());
         }
-        assertEquals(0, Grid.fit(342, 25).visible());
+        assertEquals(0, Grid.fit(342, 21).visible());
+        assertEquals(1, Grid.fit(342, 22).visible());
     }
 
     @Test void neverRoundsStockUp() {
+        assertEquals("1.2M", badge(iron, 1200000));
+        assertEquals("18L", badge(water, 18));
+        assertEquals("1B", badge(water, 1000));
+        assertEquals("16B", badge(water, 16000));
+        assertEquals("1999L", badge(water, 1999));
         assertEquals("999", compact(999));
         assertEquals("1.2K", compact(1299));
         assertEquals("999K", compact(999999));
@@ -84,7 +90,7 @@ class TerminalCatalogTest {
         assertEquals(iron, rows(stock, patterns, List.of(), "@MineCraft tieding", Filter.ALL, Sort.NAME).get(0).key());
         assertTrue(rows(stock, patterns, List.of(iron), "@gt", Filter.STOCK, Sort.COUNT).isEmpty());
         assertEquals(circuit, rows(stock, patterns, List.of(), "@gt dl", Filter.ITEMS, Sort.NAME).get(0).key());
-        assertEquals(21, Grid.fit(600, 360).columns());
+        assertEquals(26, Grid.fit(600, 360).columns());
     }
 
     @Test void searchPresetsAreCumulativeAndReversible() {

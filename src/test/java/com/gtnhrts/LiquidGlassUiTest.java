@@ -18,7 +18,6 @@ import com.gtnhrts.ui.screen.LiquidOverlays;
 import com.gtnhrts.ui.screen.LiquidWidgets;
 import com.gtnhrts.ui.theme.RtsTheme;
 import com.gtnhrts.world.StationType;
-import com.gtnhrts.world.StorageAccessConfig;
 import org.junit.jupiter.api.Test;
 
 import java.util.Arrays;
@@ -295,12 +294,6 @@ public class LiquidGlassUiTest {
         assertNotEquals(light.trmLine(), light.trmSurface());
 
         // 5. 枚举本地化辅助函数绝不泄露原始大写英文枚举名（纯嵌套 Label，零 GuiContainer 依赖）
-        assertEquals("黑名单", com.gtnhrts.ui.screen.LiquidCommanderScreen.Labels.formatStorageFilterMode(
-                StorageAccessConfig.StorageFilterMode.BLACKLIST));
-        assertEquals("白名单", com.gtnhrts.ui.screen.LiquidCommanderScreen.Labels.formatStorageFilterMode(
-                StorageAccessConfig.StorageFilterMode.WHITELIST));
-        assertEquals("混合模式", com.gtnhrts.ui.screen.LiquidCommanderScreen.Labels.formatStorageFilterMode(
-                StorageAccessConfig.StorageFilterMode.HYBRID));
         assertEquals("格雷单方块机器", com.gtnhrts.ui.screen.LiquidCommanderScreen.Labels.formatStationType(
                 StationType.GT_SINGLEBLOCK));
         assertEquals("存储容器", com.gtnhrts.ui.screen.LiquidCommanderScreen.Labels.formatStationType(
@@ -697,27 +690,19 @@ public class LiquidGlassUiTest {
         assertFalse(Builder3DHud.HudLogic.isPlacementPreviewAllowed(true, true, false, false, true),
                 "Active region draft must block placement preview");
 
-        // 4. 区域预览配色映射（路线 5/6 草稿框与自主框选工具 Tool.REGION）
-        assertEquals("whitelist", com.gtnhrts.ui.screen.Builder3DHud.HudLogic.regionColorKindForDraft("STORAGE_WHITELIST", "blacklist"));
-        assertEquals("blacklist", com.gtnhrts.ui.screen.Builder3DHud.HudLogic.regionColorKindForDraft("STORAGE_BLACKLIST", "whitelist"));
-        assertEquals("passive", com.gtnhrts.ui.screen.Builder3DHud.HudLogic.regionColorKindForDraft("PASSIVE_PROTECTION", "whitelist"));
-        assertEquals("line", com.gtnhrts.ui.screen.Builder3DHud.HudLogic.regionColorKindForDraft("PRODUCTION_LINE", "whitelist"));
-        assertEquals("line", com.gtnhrts.ui.screen.Builder3DHud.HudLogic.regionColorKindForDraft(null, "line"));
-        assertEquals("whitelist", com.gtnhrts.ui.screen.Builder3DHud.HudLogic.regionColorKindForDraft(null, "invalid"));
-
-        // 5. 统一 4 工具 3D 框选模式路由及再次点击蓝图取消选中
-        assertTrue(com.gtnhrts.ui.screen.Builder3DHud.HudLogic.isAreaBoxMode("DEMOLISH", "BOX", false, "BOX", "whitelist", false));
-        assertFalse(com.gtnhrts.ui.screen.Builder3DHud.HudLogic.isAreaBoxMode("DEMOLISH", "SINGLE", false, "BOX", "whitelist", false));
-        assertTrue(com.gtnhrts.ui.screen.Builder3DHud.HudLogic.isAreaBoxMode("BLUEPRINT", "SINGLE", true, "BOX", "whitelist", false));
-        assertFalse(com.gtnhrts.ui.screen.Builder3DHud.HudLogic.isAreaBoxMode("BLUEPRINT", "SINGLE", false, "BOX", "whitelist", false));
-        assertTrue(com.gtnhrts.ui.screen.Builder3DHud.HudLogic.isAreaBoxMode("CULLING", "SINGLE", false, "SINGLE", "whitelist", false));
-        assertTrue(com.gtnhrts.ui.screen.Builder3DHud.HudLogic.isAreaBoxMode("REGION", "SINGLE", false, "BOX", "whitelist", false));
-        assertFalse(com.gtnhrts.ui.screen.Builder3DHud.HudLogic.isAreaBoxMode("REGION", "SINGLE", false, "SINGLE", "whitelist", false));
+        // 4. 统一 4 工具 3D 框选模式路由及再次点击蓝图取消选中
+        assertTrue(com.gtnhrts.ui.screen.Builder3DHud.HudLogic.isAreaBoxMode("DEMOLISH", "BOX", false, "BOX", "restore", false));
+        assertFalse(com.gtnhrts.ui.screen.Builder3DHud.HudLogic.isAreaBoxMode("DEMOLISH", "SINGLE", false, "BOX", "restore", false));
+        assertTrue(com.gtnhrts.ui.screen.Builder3DHud.HudLogic.isAreaBoxMode("BLUEPRINT", "SINGLE", true, "BOX", "restore", false));
+        assertFalse(com.gtnhrts.ui.screen.Builder3DHud.HudLogic.isAreaBoxMode("BLUEPRINT", "SINGLE", false, "BOX", "restore", false));
+        assertTrue(com.gtnhrts.ui.screen.Builder3DHud.HudLogic.isAreaBoxMode("CULLING", "SINGLE", false, "SINGLE", "restore", false));
+        assertTrue(com.gtnhrts.ui.screen.Builder3DHud.HudLogic.isAreaBoxMode("REGION", "SINGLE", false, "BOX", "restore", false));
+        assertFalse(com.gtnhrts.ui.screen.Builder3DHud.HudLogic.isAreaBoxMode("REGION", "SINGLE", false, "SINGLE", "restore", false));
         assertTrue(com.gtnhrts.ui.screen.Builder3DHud.HudLogic.isAreaBoxMode("REGION", "SINGLE", false, "SINGLE", "line", false),
                 "Production line region drafting must always use 3D box selection");
-        assertTrue(com.gtnhrts.ui.screen.Builder3DHud.HudLogic.isAreaBoxMode("REGION", "SINGLE", false, "SINGLE", "whitelist", true),
+        assertTrue(com.gtnhrts.ui.screen.Builder3DHud.HudLogic.isAreaBoxMode("REGION", "SINGLE", false, "SINGLE", "restore", true),
                 "Active RegionDrawDraft must always force 3D box selection");
-        assertFalse(com.gtnhrts.ui.screen.Builder3DHud.HudLogic.isAreaBoxMode("SINGLE", "BOX", false, "BOX", "whitelist", false));
+        assertFalse(com.gtnhrts.ui.screen.Builder3DHud.HudLogic.isAreaBoxMode("SINGLE", "BOX", false, "BOX", "restore", false));
 
         assertTrue(com.gtnhrts.ui.screen.Builder3DHud.HudLogic.shouldDeselectBlueprintOnClick("ebf.nbt", "ebf.nbt"));
         assertFalse(com.gtnhrts.ui.screen.Builder3DHud.HudLogic.shouldDeselectBlueprintOnClick("ebf.nbt", "lcr.nbt"));

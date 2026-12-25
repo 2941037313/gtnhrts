@@ -1,6 +1,5 @@
 package com.gtnhrts.ui.screen;
 
-import com.gtnhrts.api.ui.RegionDrawDraft.TargetKind;
 import com.gtnhrts.api.ui.StorageUiApi;
 import com.gtnhrts.api.ui.StorageUiApi.StorageConfigSnapshot;
 import com.gtnhrts.api.ui.UiActionResult;
@@ -14,73 +13,38 @@ import com.gtnhrts.world.PassiveBlacklistStore.Region;
 import java.util.ArrayList;
 import java.util.List;
 
-/** 名单页的单格或区域。只列出显式单格，不把大框展开为逐格列表。 */
+/** 已保存的单格或区域。只列出显式单格，不把大框展开为逐格列表。 */
 record StorageListRow(Kind kind, BlockPos3 block, Region region) {
     Region highlightBounds() {
         return region != null ? region : new Region("", block.x, block.y, block.z, block.x, block.y, block.z);
     }
 
     enum Kind {
-        MACHINE_ALLOW(MarkList.MACHINE_ALLOW, TargetKind.MACHINE_WHITELIST),
-        MACHINE_DENY(MarkList.MACHINE_DENY, TargetKind.MACHINE_BLACKLIST),
-        WHITELIST(MarkList.STORAGE_ALLOW, TargetKind.STORAGE_WHITELIST),
-        BLACKLIST(MarkList.STORAGE_DENY, TargetKind.STORAGE_BLACKLIST),
-        PASSIVE(null, TargetKind.PASSIVE_PROTECTION);
+        MACHINE_ALLOW(MarkList.MACHINE_ALLOW),
+        MACHINE_DENY(MarkList.MACHINE_DENY),
+        WHITELIST(MarkList.STORAGE_ALLOW),
+        BLACKLIST(MarkList.STORAGE_DENY),
+        PASSIVE(null);
 
         final MarkList list;
-        final TargetKind target;
 
-        Kind(MarkList list, TargetKind target) {
+        Kind(MarkList list) {
             this.list = list;
-            this.target = target;
         }
 
         String title() {
             return switch (this) {
-                case MACHINE_ALLOW -> RtsI18n.zhEn("允许使用的机器", "Allow machines");
-                case MACHINE_DENY -> RtsI18n.zhEn("已移除的机器", "Block machines");
-                case WHITELIST -> RtsI18n.zhEn("允许使用的仓储", "Allow storage");
-                case BLACKLIST -> RtsI18n.zhEn("已移除的仓储", "Block storage");
-                case PASSIVE -> RtsI18n.zhEn("产线保护", "Protect line");
-            };
-        }
-
-        boolean machines() {
-            return this == MACHINE_ALLOW || this == MACHINE_DENY;
-        }
-
-        /** 3D 单格操作只修改当前选中的名单，右键也不能清掉另一套规则。 */
-        String editBlock(BlockPos3 pos, boolean clear) {
-            StorageAccessConfig rules = StorageAccessConfig.get();
-            rules.ensureLoadedCurrent();
-            StorageUiApi storage = StorageUiApi.get();
-            if (machines()) {
-                MachineRule rule = this == MACHINE_ALLOW ? MachineRule.WHITELIST : MachineRule.BLACKLIST;
-                boolean add = !clear && rules.machineRule(pos) != rule;
-                rules.setMachineRule(pos, add ? rule : MachineRule.DEFAULT);
-                return (add ? title() : RtsI18n.zhEn("已清除机器标记", "Machine mark cleared")) + " " + pos;
-            }
-            if (clear && this != PASSIVE) return storage.clearStorageBlock(pos).message;
-            boolean added = switch (this) {
-                case PASSIVE -> storage.togglePassiveBlock(pos);
-                case WHITELIST -> storage.toggleWhitelistBlock(pos);
-                case BLACKLIST -> storage.toggleBlacklistBlock(pos);
-                default -> throw new IllegalStateException(name());
-            };
-            return (added ? RtsI18n.zhEn("已加入", "Added to ") : RtsI18n.zhEn("已移出", "Removed from ")) + title() + " " + pos;
-        }
-
-        int category() {
-            return switch (this) {
-                case MACHINE_ALLOW, MACHINE_DENY -> 1;
-                case WHITELIST, BLACKLIST -> 2;
-                case PASSIVE -> 3;
+                case MACHINE_ALLOW -> RtsI18n.zhEn("允许使用的机器", "Allowed machines");
+                case MACHINE_DENY -> RtsI18n.zhEn("已移除的机器", "Removed machines");
+                case WHITELIST -> RtsI18n.zhEn("允许使用的仓储", "Allowed storage");
+                case BLACKLIST -> RtsI18n.zhEn("已移除的仓储", "Removed storage");
+                case PASSIVE -> RtsI18n.zhEn("产线保护", "Line protection");
             };
         }
     }
 
     String customName(StorageAccessConfig rules) {
-        if (region != null) return region.label;
+        if (region != null) return label();
         return kind.list == null ? "" : rules.blockLabel(kind.list, block);
     }
 
@@ -109,7 +73,27 @@ record StorageListRow(Kind kind, BlockPos3 block, Region region) {
     }
 
     String label() {
-        return block == null ? region.label : RtsI18n.zhEn("单格标记", "Single block");
+        if (block != null) return RtsI18n.zhEn("单格标记", "Single block");
+        // Recognise only the exact default captions written by earlier versions. Never rename saved regions.
+        boolean generated = switch (kind) {
+            case MACHINE_ALLOW -> matches(region, "机器白名单", "机器白名单区", "Allowed machines", "Allow Machines");
+            case MACHINE_DENY -> matches(region, "机器黑名单", "机器黑名单区", "Blocked machines", "Deny Machines");
+            case WHITELIST -> matches(region, "白名单仓储区", "仓储白名单区", "Whitelist Storage Zone", "Allow Storage");
+            case BLACKLIST -> matches(region, "黑名单仓储区", "仓储黑名单区", "Blacklist Storage Zone", "Deny Storage");
+            case PASSIVE -> false;
+        };
+        return generated ? kind.title() : region.label;
+    }
+
+    static String areaName(Region region, int index) {
+        return matches(region, "综合工作区", "机器工作区", "仓储工作区", "工作区域",
+                "Full Area", "Machine Area", "Storage Area", "Work area")
+                ? RtsI18n.zhEn("基地 ", "Base ") + (index + 1) : region.label;
+    }
+
+    private static boolean matches(Region region, String... defaults) {
+        for (String name : defaults) if (name.equals(region.label)) return true;
+        return false;
     }
 
     String coordinates() {
@@ -136,10 +120,10 @@ record StorageListRow(Kind kind, BlockPos3 block, Region region) {
             return stale();
         }
         if (block != null) return UiActionResult.ok(RtsI18n.zhEn("已移除标记 ", "Mark cleared ") + block);
-        return UiActionResult.ok(RtsI18n.zhEn("已删除 3D 区域 ", "Deleted 3D region ") + region.label);
+        return UiActionResult.ok(RtsI18n.zhEn("已删除区域 ", "Area removed · ") + label());
     }
 
     private static UiActionResult stale() {
-        return UiActionResult.fail("LIST_CHANGED", RtsI18n.zhEn("名单已更新，请重新选择", "List updated. Select the entry again."));
+        return UiActionResult.fail("LIST_CHANGED", RtsI18n.zhEn("设备限制已更新，请重新选择", "Restrictions changed. Select the entry again."));
     }
 }

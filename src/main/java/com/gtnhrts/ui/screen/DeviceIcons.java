@@ -58,7 +58,10 @@ final class DeviceIcons {
             return ItemKeyAdapter.toStack(gtKey(-1, station.metaTileId));
         var block = world.getBlock(pos.x, pos.y, pos.z);
         int model = gtModel(world.getTileEntity(pos.x, pos.y, pos.z));
-        if (model > 0 || GT_MACHINES.equals(Block.blockRegistry.getNameForObject(block))) {
+        // Some client chunk providers report an unloaded position as air. Use the same scanned
+        // model as the unavailable-chunk branch, without changing the station's actual status.
+        if (model > 0 || GT_MACHINES.equals(Block.blockRegistry.getNameForObject(block))
+                || block == net.minecraft.init.Blocks.air && station.metaTileId > 0) {
             // GT block metadata describes the casing. A digital tank is a STORAGE with no recipe-machine ID.
             return ItemKeyAdapter.toStack(gtKey(model, station.metaTileId));
         }

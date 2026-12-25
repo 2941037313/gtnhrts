@@ -28,9 +28,9 @@ enum DeviceAccess {
 
     String reason() {
         return switch (this) {
-            case MACHINES -> zhEn("旧存档只允许白名单里的机器", "Only listed machines are allowed");
-            case STORAGE -> zhEn("旧存档只允许白名单里的仓储", "Only listed storage is allowed");
-            case LINKED -> zhEn("机器和仓储沿用旧存档的同一份白名单", "Machines and storage share an allow list");
+            case MACHINES -> zhEn("仅允许使用指定的机器", "Only listed machines are allowed");
+            case STORAGE -> zhEn("仅允许使用指定的仓储", "Only listed storage is allowed");
+            case LINKED -> zhEn("仅允许使用指定的机器和仓储", "Only selected machines and storage are allowed");
             case NONE -> "";
         };
     }

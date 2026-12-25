@@ -1,16 +1,14 @@
 package com.gtnhrts.building.topdown.client.screen.blueprint;
 
-import com.gtnhrts.building.topdown.client.screen.canvas.MinecraftUiCanvas;
-import com.gtnhrts.building.topdown.client.input.overlay.LegacyGuiGraphics;
 import com.gtnhrts.ui.core.blueprint.BlueprintUiState;
 import com.gtnhrts.ui.core.geometry.UiRect;
-import com.gtnhrts.ui.kit.canvas.UiChromeRenderer;
 import com.gtnhrts.ui.kit.layout.BlueprintWindowLayout;
-import com.gtnhrts.ui.kit.theme.BlueprintDialogStyle;
-import net.minecraft.client.gui.FontRenderer;
+import com.gtnhrts.ui.glass.CommanderSkin;
+import com.gtnhrts.ui.glass.LiquidGlassRenderer;
+import com.gtnhrts.ui.glass.RtsIcons;
+import com.gtnhrts.ui.glass.RtsTrueTypeFont;
 
 import static com.gtnhrts.building.topdown.client.screen.blueprint.BlueprintPanelUi.text;
-import static com.gtnhrts.building.topdown.client.screen.blueprint.BlueprintPanelUi.trim;
 
 /**
  * 绘制蓝图命名、重命名和删除确认窗口的内容区，并对确认、取消按钮做命中分类。
@@ -23,72 +21,75 @@ final class BlueprintNameDialog {
     }
 
     /** 直接消费 Core 快照，避免生产窗与离屏窗各自拼装一套字段。 */
-    static void renderCoreContent(LegacyGuiGraphics g, FontRenderer font, int x, int y, int w, int h,
+    static void renderCoreContent(BlueprintWindowLayout.NameDialogGeometry layout, int y,
             int mouseX, int mouseY, BlueprintUiState state) {
-        MinecraftUiCanvas canvas = new MinecraftUiCanvas(g, font);
-        int textY = y + BlueprintWindowLayout.NAME_SUMMARY_TOP;
+        var p = CommanderSkin.palette();
+        var font = RtsTrueTypeFont.regular(10);
+        int left = layout.inputX;
+        int top = y + BlueprintWindowLayout.NAME_SUMMARY_TOP;
+        String summary;
         if (state.captureNameMode) {
-            g.drawString(font, trim(font,
-                            text("screen.rtsbuilding.blueprints.capture_preview_title"),
-                            w - BlueprintWindowLayout.NAME_SUMMARY_TEXT_INSET * 2),
-                    x + BlueprintWindowLayout.NAME_SUMMARY_TEXT_INSET,
-                    textY, BlueprintDialogStyle.CAPTURE_TEXT.toArgb(), false);
-            textY += BlueprintWindowLayout.NAME_SUMMARY_LINE_STEP;
-            String size = state.captureSize.x + "x" + state.captureSize.y + "x" + state.captureSize.z;
-            g.drawString(font, trim(font, text("screen.rtsbuilding.blueprints.capture_preview_summary",
-                            size, state.captureBlockCount),
-                            w - BlueprintWindowLayout.NAME_SUMMARY_TEXT_INSET * 2),
-                    x + BlueprintWindowLayout.NAME_SUMMARY_TEXT_INSET,
-                    textY, BlueprintDialogStyle.READY.toArgb(), false);
+            String size = state.captureSize.x + "×" + state.captureSize.y + "×" + state.captureSize.z;
+            summary = text("screen.rtsbuilding.blueprints.capture_preview_summary", size, state.captureBlockCount);
         } else {
-            g.drawString(font, trim(font, text("screen.rtsbuilding.blueprints.name_dialog_current",
-                            state.blueprintName),
-                            w - BlueprintWindowLayout.NAME_SUMMARY_TEXT_INSET * 2),
-                    x + BlueprintWindowLayout.NAME_SUMMARY_TEXT_INSET,
-                    textY, BlueprintDialogStyle.CURRENT_NAME_TEXT.toArgb(), false);
+            summary = text("screen.rtsbuilding.blueprints.name_dialog_current", state.blueprintName);
         }
+        font.draw(font.trimLabel(summary, layout.inputW), left, top, p.ink);
 
-        BlueprintWindowLayout.NameDialogGeometry layout = BlueprintWindowLayout.nameDialog(x, y, w, h);
-        g.drawString(font, text("screen.rtsbuilding.blueprints.name_dialog_label"), layout.inputX,
-                layout.inputY - BlueprintWindowLayout.NAME_INPUT_LABEL_GAP,
-                BlueprintDialogStyle.LABEL_TEXT.toArgb(), false);
-        UiChromeRenderer.frame(canvas, new UiRect(
-                        layout.inputX, layout.inputY, layout.inputW,
-                        BlueprintWindowLayout.NAME_INPUT_H), 1.0D,
-                BlueprintDialogStyle.INPUT_BACKGROUND, BlueprintDialogStyle.INPUT_BORDER,
-                BlueprintDialogStyle.DARK_BORDER);
-        g.drawString(font, trim(font, state.nameDraft + "_",
-                        layout.inputW - BlueprintWindowLayout.NAME_INPUT_TEXT_INSET * 2),
-                layout.inputX + BlueprintWindowLayout.NAME_INPUT_TEXT_INSET,
-                layout.inputY + BlueprintWindowLayout.NAME_INPUT_TEXT_TOP,
-                BlueprintDialogStyle.PRIMARY_TEXT.toArgb(), false);
-        drawActions(g, font, canvas, layout, mouseX, mouseY, text("screen.rtsbuilding.blueprints.name_dialog_confirm"));
+        var label = RtsTrueTypeFont.bold(9);
+        label.draw(text("screen.rtsbuilding.blueprints.name_dialog_label"), left,
+                layout.inputY - label.height() - 1, p.muted);
+        int h = BlueprintWindowLayout.NAME_INPUT_H;
+        CommanderSkin.outline(p, left, layout.inputY, layout.inputW, h, true);
+        int padding = BlueprintWindowLayout.NAME_INPUT_TEXT_INSET;
+        String value = state.nameDraft;
+        int maxWidth = layout.inputW - 2 * padding - 2;
+        // Names are edited at the end. Keep the caret and last typed characters visible.
+        int start = (int) (font.computeVisibleSlice(value, value.length(), maxWidth) >>> 32);
+        if (start < value.length() && Character.isLowSurrogate(value.charAt(start))) start++;
+        String visible = value.substring(start);
+        font.draw(visible, left + padding, layout.inputY + (h - font.height()) / 2, p.ink);
+        LiquidGlassRenderer.drawRoundedRect(left + padding + font.width(visible) + 1, layout.inputY + 3,
+                1, h - 6, 0, p.trmAccentText());
+        drawActions(layout, mouseX, mouseY, false);
     }
 
-    static void renderDeleteContent(LegacyGuiGraphics g, FontRenderer font, int x, int y, int w, int h,
-            int mouseX, int mouseY, String fileName) {
-        int inset = BlueprintWindowLayout.NAME_SUMMARY_TEXT_INSET;
-        g.drawString(font, trim(font, text("screen.rtsbuilding.blueprints.delete_confirm_message", fileName),
-                        w - inset * 2), x + inset, y + BlueprintWindowLayout.NAME_SUMMARY_TOP,
-                BlueprintDialogStyle.PRIMARY_TEXT.toArgb(), false);
-        drawActions(g, font, new MinecraftUiCanvas(g, font), BlueprintWindowLayout.nameDialog(x, y, w, h),
-                mouseX, mouseY, text("screen.rtsbuilding.blueprints.delete"));
+    static void renderDeleteContent(int x, int y, int w, int h, int mouseX, int mouseY, String fileName) {
+        var layout = BlueprintWindowLayout.nameDialog(x, y, w, h);
+        var font = RtsTrueTypeFont.regular(10);
+        var p = CommanderSkin.palette();
+        int lineHeight = (int) Math.ceil(font.height()) + 1;
+        int left = x + BlueprintWindowLayout.NAME_SUMMARY_TEXT_INSET;
+        int top = y + BlueprintWindowLayout.NAME_SUMMARY_TOP;
+        int lines = Math.max(1, (layout.buttonY - top - 4) / lineHeight);
+        String message = text("screen.rtsbuilding.blueprints.delete_confirm_message", fileName);
+        var wrapped = font.wrap(message, w - 2 * BlueprintWindowLayout.NAME_SUMMARY_TEXT_INSET - 18, lines);
+        top += Math.max(0, layout.buttonY - top - wrapped.size() * lineHeight - 4) / 2;
+        RtsIcons.draw(RtsIcons.Icon.WARNING, left + 6, top + font.height() / 2, 12, p.trmDanger());
+        for (String line : wrapped) {
+            font.draw(line, left + 18, top, p.ink);
+            top += lineHeight;
+        }
+        drawActions(layout, mouseX, mouseY, true);
     }
 
-    private static void drawActions(LegacyGuiGraphics g, FontRenderer font, MinecraftUiCanvas canvas,
-            BlueprintWindowLayout.NameDialogGeometry layout, int mouseX, int mouseY, String confirmLabel) {
-        drawCoreButton(g, font, canvas, layout.confirmX, layout.buttonY,
-                BlueprintWindowLayout.NAME_CONFIRM_W, BlueprintWindowLayout.NAME_BUTTON_H,
-                confirmLabel,
-                UiRect.contains(layout.confirmX, layout.buttonY,
-                        BlueprintWindowLayout.NAME_CONFIRM_W,
-                        BlueprintWindowLayout.NAME_BUTTON_H, mouseX, mouseY));
-        drawCoreButton(g, font, canvas, layout.cancelX, layout.buttonY,
-                BlueprintWindowLayout.NAME_CANCEL_W, BlueprintWindowLayout.NAME_BUTTON_H,
-                text("screen.rtsbuilding.blueprints.name_dialog_cancel"),
-                UiRect.contains(layout.cancelX, layout.buttonY,
-                        BlueprintWindowLayout.NAME_CANCEL_W,
-                        BlueprintWindowLayout.NAME_BUTTON_H, mouseX, mouseY));
+    private static void drawActions(BlueprintWindowLayout.NameDialogGeometry layout, int mouseX, int mouseY, boolean delete) {
+        var p = CommanderSkin.palette();
+        int y = layout.buttonY, h = BlueprintWindowLayout.NAME_BUTTON_H;
+        int confirmW = BlueprintWindowLayout.NAME_CONFIRM_W, cancelW = BlueprintWindowLayout.NAME_CANCEL_W;
+        boolean confirmHover = UiRect.contains(layout.confirmX, y, confirmW, h, mouseX, mouseY);
+        if (delete) {
+            LiquidGlassRenderer.drawRoundedRect(layout.confirmX, y, confirmW, h, 4,
+                    confirmHover ? p.trmDanger() : p.trmDangerFill());
+        } else CommanderSkin.primary(p, layout.confirmX, y, confirmW, h, confirmHover);
+        var font = RtsTrueTypeFont.bold(9);
+        String confirm = text(delete ? "screen.rtsbuilding.blueprints.delete" : "screen.rtsbuilding.blueprints.name_dialog_confirm");
+        CommanderSkin.centeredLabel(font, delete ? RtsIcons.Icon.TRASH : RtsIcons.Icon.CHECK, confirm,
+                layout.confirmX + confirmW * .5, y + h * .5, confirmW - 4, delete ? 0xFFFFFFFF : p.onAccent());
+        CommanderSkin.outline(p, layout.cancelX, y, cancelW, h,
+                UiRect.contains(layout.cancelX, y, cancelW, h, mouseX, mouseY));
+        CommanderSkin.centeredLabel(font, null, text("screen.rtsbuilding.blueprints.name_dialog_cancel"),
+                layout.cancelX + cancelW * .5, y + h * .5, cancelW - 4, p.ink);
     }
 
     static ClickResult clickContent(double mouseX, double mouseY, int x, int y, int w, int h) {
@@ -110,18 +111,5 @@ final class BlueprintNameDialog {
         NONE,
         CONFIRM,
         CANCEL
-    }
-
-    /** 当前窗口化命名流程使用共享九宫格。 */
-    private static void drawCoreButton(LegacyGuiGraphics g, FontRenderer font, MinecraftUiCanvas canvas,
-            int x, int y, int w, int h, String label, boolean hovered) {
-        UiChromeRenderer.frame(canvas, new UiRect(x, y, w, h), 1.0D,
-                hovered ? BlueprintDialogStyle.BUTTON_HOVER_BACKGROUND
-                        : BlueprintDialogStyle.BUTTON_BACKGROUND,
-                BlueprintDialogStyle.BUTTON_BORDER, BlueprintDialogStyle.BUTTON_DARK_BORDER);
-        String fitted = trim(font, label, w - BlueprintWindowLayout.NAME_BUTTON_TEXT_INSET);
-        g.drawString(font, fitted, x + (w - font.getStringWidth(fitted)) / 2,
-                y + BlueprintWindowLayout.NAME_BUTTON_TEXT_TOP,
-                BlueprintDialogStyle.PRIMARY_TEXT.toArgb(), false);
     }
 }

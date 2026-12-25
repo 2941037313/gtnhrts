@@ -31,7 +31,7 @@ public final class RtsIcons {
     public enum Icon {
         HOME, AI_SPARK, CRAFTING, BLUEPRINTS, STORAGE, LINES,
         SPECIAL_LEAF, ORESIM, TINKERS, WORLD,
-        PLAY, PAUSE, STOP, RESUME, BOLT, SEARCH,
+        PLAY, PAUSE, CLOCK, WARNING, FLUID, STOP, RESUME, BOLT, SEARCH,
         MENU, CHEVRON_LEFT, CHEVRON_RIGHT, CHEVRON_DOWN, SETTINGS, PALETTE, CUBE_3D,
         ISLAND_DOT, CLOSE, CHECK, PLUS, MINUS, MUSIC, SUN, MOON,
         TARGET, TRASH, EDIT, REFRESH, SAVE, FOLDER, FILTER, FIT, MORE, LOCK, UNLOCK,
@@ -154,6 +154,16 @@ public final class RtsIcons {
 
     /** 光栅化清晰的透明底纯白 64×64 抗锯齿图标图像（同样可在无头测试中安全调用）。 */
     static BufferedImage rasterizeIcon(Icon icon) {
+        // The supplied masks use the same white-alpha upload and theme tint as the built-in symbols.
+        String resource = "/assets/gtnhrts/textures/gui/commander/" + icon.name().toLowerCase(java.util.Locale.ROOT) + ".png";
+        try (var input = RtsIcons.class.getResourceAsStream(resource)) {
+            if (input != null) {
+                var sprite = javax.imageio.ImageIO.read(input);
+                if (sprite != null) return sprite;
+            }
+        } catch (java.io.IOException ignored) {
+            // Keep the vector fallback for a missing or unreadable sprite.
+        }
         BufferedImage img = new BufferedImage(SPRITE_PX, SPRITE_PX, BufferedImage.TYPE_INT_ARGB);
         Graphics2D g = img.createGraphics();
         g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
@@ -173,6 +183,24 @@ public final class RtsIcons {
                 g.scale(SPRITE_PX / 24.0, SPRITE_PX / 24.0);
                 g.setStroke(new BasicStroke(2f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
                 drawActionIcon(g, icon);
+            }
+            case FLUID -> {
+                var drop = new Path2D.Double();
+                drop.moveTo(cx, cy - s * .93);
+                drop.curveTo(cx - s * .2, cy - s * .46, cx - s * .69, cy - s * .02, cx - s * .69, cy + s * .26);
+                drop.curveTo(cx - s * .69, cy + s * 1.11, cx + s * .69, cy + s * 1.11, cx + s * .69, cy + s * .26);
+                drop.curveTo(cx + s * .69, cy - s * .02, cx + s * .2, cy - s * .46, cx, cy - s * .93);
+                g.draw(drop);
+            }
+            case WARNING -> {
+                var path = new Path2D.Double();
+                path.moveTo(cx, cy - s * .86);
+                path.lineTo(cx + s * .9, cy + s * .74);
+                path.lineTo(cx - s * .9, cy + s * .74);
+                path.closePath();
+                g.draw(path);
+                g.draw(new Line2D.Double(cx, cy - s * .22, cx, cy + s * .05));
+                g.fill(new java.awt.geom.Ellipse2D.Double(cx - sw / 2, cy + s * .24, sw, sw));
             }
             case HOME -> {
                 Path2D.Double p = new Path2D.Double();
@@ -261,6 +289,14 @@ public final class RtsIcons {
                 p.lineTo(cx - s * 0.24, cy + s * 0.06);
                 p.closePath();
                 g.fill(p);
+            }
+            case CLOCK -> {
+                g.draw(new Ellipse2D.Double(cx - s * .78, cy - s * .78, s * 1.56, s * 1.56));
+                Path2D.Double hands = new Path2D.Double();
+                hands.moveTo(cx, cy - s * .46);
+                hands.lineTo(cx, cy);
+                hands.lineTo(cx + s * .34, cy + s * .15);
+                g.draw(hands);
             }
             case PLAY -> {
                 Path2D.Double p = new Path2D.Double();

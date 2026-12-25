@@ -10,17 +10,14 @@ import com.gtnhrts.building.topdown.client.screen.standalone.BuilderScreen;
 import com.gtnhrts.client.AutoInputGuard;
 import com.gtnhrts.client.RtsKeyHandler;
 import com.gtnhrts.production.execution.TaskManager;
+import com.gtnhrts.ui.glass.UiScaleFrame;
 import com.gtnhrts.world.BlockPos3;
-
-import java.util.List;
 
 import cpw.mods.fml.common.eventhandler.EventPriority;
 import cpw.mods.fml.common.eventhandler.SubscribeEvent;
 import cpw.mods.fml.common.gameevent.InputEvent;
 import cpw.mods.fml.common.gameevent.TickEvent;
 import net.minecraft.client.Minecraft;
-import net.minecraft.client.gui.FontRenderer;
-import net.minecraft.client.gui.Gui;
 import net.minecraft.client.gui.GuiIngameMenu;
 import net.minecraft.entity.player.EntityPlayer;
 import net.minecraft.world.World;
@@ -222,6 +219,7 @@ public final class WorldBinding {
             event.setCanceled(true);
             if (!valid(mc) || !mc.inGameHasFocus) return;
             if (wheel) {
+                if (unified.availableModes().size() < 2) return;
                 unified.cycleWheel(event.dwheel);
                 error = "";
             } else if (event.buttonstate) {
@@ -279,81 +277,11 @@ public final class WorldBinding {
         if (!active() || event.type != RenderGameOverlayEvent.ElementType.ALL) return;
         Minecraft mc = Minecraft.getMinecraft();
         if (mc.currentScreen != null || !valid(mc)) return;
-        FontRenderer font = mc.fontRenderer;
-        int center = event.resolution.getScaledWidth() / 2;
-        int width = Math.min(480, center * 2 - 20);
-        int y = event.resolution.getScaledHeight() / 2 + 15;
-        if (unified != null) {
-            drawUnifiedOverlay(font, center, width, y);
-            return;
-        }
-        String help = zhEn("左键选择   右键撤回   Enter 保存   Esc 取消", "LMB pick   RMB undo   Enter save   Esc cancel");
-        if (selection.draft.machineIo != null) help += zhEn("   滚轮换点", "   Wheel switch");
-        String prompt = selection.prompt();
-        String label = font.trimStringToWidth(selection.draft.label, Math.max(0, width - font.getStringWidth(prompt) - 18));
-        String[] lines = { label.isEmpty() ? prompt : label + "  ·  " + prompt, selection.positions(), help, error };
-        int count = error.isEmpty() ? 3 : 4;
-        int row = font.FONT_HEIGHT + 3;
-        Gui.drawRect(center - width / 2 - 4, y - 4, center + width / 2 + 4, y + row * count + 1, 0xB0121922);
-        for (int i = 0; i < count; i++) {
-            String line = font.trimStringToWidth(lines[i], width);
-            int color = i == 3 ? 0xFFFF867A : i == 1 ? 0xFF94D6FF : 0xFFFFFFFF;
-            font.drawStringWithShadow(line, center - font.getStringWidth(line) / 2, y + i * row, color);
-        }
-    }
-
-    private void drawUnifiedOverlay(FontRenderer font, int center, int width, int y) {
-        List<UnifiedBindDraft.Mode> modes = unified.availableModes();
-        UnifiedBindDraft.Mode activeMode = unified.mode();
-        int row = font.FONT_HEIGHT + 3;
-        boolean hasError = !error.isEmpty();
-        int totalRows = 4 + (hasError ? 1 : 0);
-        Gui.drawRect(center - width / 2 - 6, y - 5, center + width / 2 + 6, y + row * totalRows + 5, 0xC4101720);
-        // 顶部滚轮模式条：高亮当前选中的模式及其对应主题色
-        int pillGap = 4;
-        int totalPillW = 0;
-        int[] pillWs = new int[modes.size()];
-        for (int i = 0; i < modes.size(); i++) {
-            pillWs[i] = font.getStringWidth(modes.get(i).label()) + 10;
-            totalPillW += pillWs[i] + (i > 0 ? pillGap : 0);
-        }
-        if (totalPillW <= width) {
-            int px = center - totalPillW / 2;
-            for (int i = 0; i < modes.size(); i++) {
-                UnifiedBindDraft.Mode m = modes.get(i);
-                boolean sel = m == activeMode;
-                int bg = sel ? (0xCC000000 | (m.rgb & 0xFFFFFF)) : 0x55222C3A;
-                Gui.drawRect(px, y - 1, px + pillWs[i], y + font.FONT_HEIGHT + 2, bg);
-                font.drawStringWithShadow(m.label(), px + 5, y + 1, sel ? 0xFF0A1018 : 0xFFB8C7D9);
-                px += pillWs[i] + pillGap;
-            }
-        } else {
-            // 模式较多时（如 9 种区域与保护）只展示当前及左右相邻项
-            int idx = Math.max(0, modes.indexOf(activeMode));
-            String prev = modes.get(Math.floorMod(idx - 1, modes.size())).label();
-            String curr = "[ " + activeMode.label() + " ]";
-            String next = modes.get(Math.floorMod(idx + 1, modes.size())).label();
-            String strip = prev + "   " + curr + "   " + next;
-            int sx = center - font.getStringWidth(strip) / 2;
-            int prevW = font.getStringWidth(prev + "   ");
-            int currW = font.getStringWidth(curr);
-            font.drawStringWithShadow(prev, sx, y + 1, 0xFF8FA3BA);
-            Gui.drawRect(sx + prevW - 2, y - 1, sx + prevW + currW + 2, y + font.FONT_HEIGHT + 2,
-                    0xCC000000 | (activeMode.rgb & 0xFFFFFF));
-            font.drawStringWithShadow(curr, sx + prevW, y + 1, 0xFF0A1018);
-            font.drawStringWithShadow(next, sx + prevW + currW + font.getStringWidth("   "), y + 1, 0xFF8FA3BA);
-        }
-
-        String help = zhEn("左键选点   右键撤销   滚轮切模式   Enter 保存   Esc 取消",
-                "LMB pick   RMB undo   Wheel mode   Enter save   Esc cancel");
-        if (unified.selecting()) help = zhEn("左键选点   右键撤销   Enter 确认   Esc 取消", "LMB pick   RMB undo   Enter confirm   Esc cancel");
-        help += zhEn("   Tab 俯视", "   Tab overhead");
-        String[] lines = { unified.prompt(), unified.summaryLine(), help, error };
-        int count = hasError ? 4 : 3;
-        for (int i = 0; i < count; i++) {
-            String line = font.trimStringToWidth(lines[i], width);
-            int color = i == 3 ? 0xFFFF867A : i == 1 ? 0xFF94D6FF : (i == 2 ? 0xFFB5C4D6 : 0xFFFFFFFF);
-            font.drawStringWithShadow(line, center - font.getStringWidth(line) / 2, y + (i + 1) * row + 2, color);
+        UiScaleFrame.begin(mc);
+        try {
+            BindingHud.draw(unified, selection, error, event.resolution.getScaledHeight());
+        } finally {
+            UiScaleFrame.end();
         }
     }
 }

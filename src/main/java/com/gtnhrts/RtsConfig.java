@@ -77,6 +77,10 @@ public final class RtsConfig {
     public static boolean uiShowNeiSidebars = true;
     public static boolean uiShowBuilderNeiSidebars = false;
     public static int uiCommanderWidthPercent = 66;
+    public static boolean uiLayoutLocked = false;
+    public static int uiTerminalSplit = 500;
+    public static int uiBackpackPitch = 0;
+    public static int uiQueueRows = 0;
     public static String uiCustomPaletteJson = "";
 
     private static File configFile;
@@ -236,6 +240,10 @@ public final class RtsConfig {
                     "Show GTNH 2.9.0 NEI sidebars in 3D top-down BuilderScreen (default off; toggleable via the NEI button).");
             uiCommanderWidthPercent = cfg.getInt("uiCommanderWidthPercent", "ui", 66, 44, 86,
                     "Preferred width percentage (44..86) of LiquidCommanderScreen when docked between native NEI sidebars.");
+            uiLayoutLocked = cfg.getBoolean("uiLayoutLocked", "ui", false, "Lock the window and terminal dividers.");
+            uiTerminalSplit = cfg.getInt("uiTerminalSplit", "ui", 500, 0, 1000, "Inventory share of terminal width, in thousandths.");
+            uiBackpackPitch = cfg.getInt("uiBackpackPitch", "ui", 0, 0, 64, "Backpack row height. Zero fits the column.");
+            uiQueueRows = cfg.getInt("uiQueueRows", "ui", 0, 0, 100, "Maximum visible order rows. Zero fits the page.");
             uiCustomPaletteJson = cfg.getString("uiCustomPaletteJson", "ui", "",
                     "Serialized per-theme 10-slot HSB custom palette overrides.");
         } finally {
@@ -314,6 +322,10 @@ public final class RtsConfig {
             cfg.get("ui", "uiShowNeiSidebars", true).set(uiShowNeiSidebars);
             cfg.get("ui", "uiShowBuilderNeiSidebars", false).set(uiShowBuilderNeiSidebars);
             cfg.get("ui", "uiCommanderWidthPercent", 66).set(Math.max(44, Math.min(86, uiCommanderWidthPercent)));
+            cfg.get("ui", "uiLayoutLocked", false).set(uiLayoutLocked);
+            cfg.get("ui", "uiTerminalSplit", 500).set(uiTerminalSplit);
+            cfg.get("ui", "uiBackpackPitch", 0).set(uiBackpackPitch);
+            cfg.get("ui", "uiQueueRows", 0).set(uiQueueRows);
             cfg.get("ui", "uiCustomPaletteJson", "").set(uiCustomPaletteJson != null ? uiCustomPaletteJson : "");
             cfg.save();
         } catch (Throwable ignored) {}

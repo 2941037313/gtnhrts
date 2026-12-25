@@ -222,7 +222,9 @@ ai.executeToolAsync("start_craft", argsJson, resJson -> { /* client thread */ })
 
 ---
 
-## 四、箱子读取范围与黑/白/混合名单：`RtsUiApi.storage()` (`StorageUiApi`)
+## 四、仓储读取范围与存档兼容接口
+
+`RtsUiApi.storage()` 提供 `StorageUiApi`。下表中的旧过滤接口供已有存档和调用方使用。工作区只提供移除、恢复和限定基地范围。不要用存档字段生成点选菜单。
 
 | 方法 | 说明 |
 |---|---|
@@ -310,7 +312,9 @@ ai.executeToolAsync("start_craft", argsJson, resJson -> { /* client thread */ })
 - `getAllLines()` / `getLinesByMode(Mode)` / `getLine(id)` / `nextUniqueId(prefix)`
 - `putLine(ProductionLine)` / `setLineEnabled(id, enabled)` / `toggleLineEnabled(id)` / `removeLine(id)`
 - 工作区使用 `StorageAccessConfig.setRemoved(positions, storage, removed)` 和 `setRemovedArea(region, storage, removed)` 管理移除与恢复。`storage=true` 指仓储。`setWorkRadius(radius)` 同时调整机器和仓储范围。保留旧名单接口兼容历史配置。
-- `UnifiedBindDraft.select(context, mode, label, callback)` 用于一次选点或框选。回调把坐标加入 `FacilityDraft`。`draft.validate(...)` 检查设备、同组控制器、端口、大箱另一半、范围冲突以及每批投入和产出。`draft.build()` 根据设备和实际物料生成 `ProductionLine`。
+- `UnifiedBindDraft.select(context, mode, label, callback)` 一次只执行页面指定的动作。普通视角和俯视共用草稿。`Tab` 切换视角，`Enter` 确认并提交坐标，`Esc` 取消。只有多方块修正与独立外置 IO 需要在两个步骤之间切换。
+- `RegionAction` 统一工作区和俯视工具里的移除、恢复操作。`RegionDrawDraft` 处理基地范围、产线和农田。选区不会切换到其他用途。
+- 产线编辑器收到坐标后更新 `FacilityDraft`。`draft.validate(...)` 检查设备、同组控制器、端口、大箱另一半、范围冲突以及每批投入和产出。`draft.build()` 根据设备和实际物料生成 `ProductionLine`。
 - `ProductionLine.Setup` 保存管道供液、常驻工具、限定产物、编程电路、废液处理和同组控制器。`PortBinding.tank` 指实体储罐，`itemsOnly` 指只传物品。机器未指定的通道可以直接操作。`MultiblockBinding.overrides()` 表示手动修正的仓室类别。
 - `putLine(line, draft.corrections)` 同时提交产线和仓室更改。只修正仓室时可以保留普通机器身份。运行时通过 `ProductionLineStore.forEditing()` 展示待生效的修改，实际派工仍读取当前已生效定义。`pending(id)` 表示等待应用。暂停保留占用，删除释放占用。
 - 旧三点接口 `RegionDrawDraft.beginProductionLine`、`pickMachineIo`、`commitActive` 和区域重划仍可使用。新交互见[工作区与产线](docs/workspace.md)。

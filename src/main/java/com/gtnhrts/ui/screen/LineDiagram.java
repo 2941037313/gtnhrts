@@ -195,8 +195,7 @@ final class LineDiagram {
         var p = k.colors;
         int art = Math.max(12, Math.min(49, Math.min(b.h() - 24, b.w() - 8)));
         var button = k.action(b.w(), b.h(), (w, h, over) -> {
-            rect(0, 0, w, h, 5, machine || over ? p.accent : p.border);
-            rect(1, 1, w - 2, h - 2, 4, over ? p.hover : p.input);
+            CommanderWidgets.tileBackground(p, 0, 0, w, h, over, machine);
             if (stack == null && node.material == null && h >= 36)
                 RtsIcons.draw(machine ? Icon.LINES : Icon.STORAGE, w / 2d, (h - 18) / 2d, art * .78, p.muted);
             center(node.title, 3, Math.max(0, h - 23), w - 6, 21, 12, p.ink);

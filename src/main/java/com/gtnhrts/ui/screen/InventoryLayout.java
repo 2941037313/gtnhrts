@@ -1,50 +1,65 @@
 package com.gtnhrts.ui.screen;
 
-/** Split only when both halves are usable. The order panel becomes a dialog on narrow screens. */
+/** Geometry of the storage and player grids in the terminal. */
 record InventoryLayout(CommanderBounds search, CommanderBounds filters, CommanderBounds grid, CommanderBounds bag,
                        int columns, int rowPitch, int bagPitch) {
     static final int SCROLLBAR = 7;
-    static final int MIN_PITCH = 18;
-    static final int MAX_PITCH = 32;
-    static final int BAG_HEADER = 25;
+    static final int MIN_PITCH = 20;
+    static final int PREFERRED_PITCH = 22;
+    static final int ONE_ROW_WIDTH = 680;
+    static final int MAX_PITCH = 24;
+    static final int BAG_HEADER = 20;
     static final int HOTBAR_GAP = 5;
 
-    static CommanderBounds dock(CommanderBounds body) {
-        if (body.w() < 686 || body.h() < 394) return null;
-        int w = Math.min(470, Math.max(294, body.w() * 39 / 100));
-        return body.right(w);
-    }
-
-    static InventoryLayout fit(CommanderBounds area) { return fit(area, 28, false); }
+    static InventoryLayout fit(CommanderBounds area) { return fit(area, PREFERRED_PITCH, false); }
 
     static InventoryLayout fit(CommanderBounds area, int preferredPitch, boolean folded) {
-        return fit(area, preferredPitch, folded, Integer.MAX_VALUE);
+        return fitWithBag(area, preferredPitch, folded, 0);
     }
 
-    static InventoryLayout fit(CommanderBounds area, int preferredPitch, boolean folded, int items) {
-        int height = area.h() < 180 ? 20 : Math.min(30, Math.max(24, area.h() / 18));
-        var search = area.top(height);
-        var filters = area.below(height + 2).top(height);
-        var content = area.below(height * 2 + 7);
-        // On short screens shrink both grids before giving up the last network row or the hotbar.
-        int available = content.h() - BAG_HEADER - HOTBAR_GAP;
+    static InventoryLayout fitWithBag(CommanderBounds area, int preferredPitch, boolean folded, int requested) {
+        boolean wide = area.w() >= ONE_ROW_WIDTH;
+        int gap = CommanderBounds.TOOL_GAP;
+        int height = area.h() < 180 ? 20 : wide ? 28 : 26;
+        // The two square controls live next to the field. Keep the field itself 230–250 wide.
+        int searchWidth = Math.min(250, 230 + (area.w() - ONE_ROW_WIDTH) / 4) + (height + gap) * 2;
+        var search = wide ? area.top(height).left(searchWidth) : area.top(height);
+        var filters = wide ? area.top(height).after(search.w() + gap) : area.below(height + gap).top(height);
+        var content = area.below((height + gap) * (wide ? 1 : 2));
+        int available = content.h() - BAG_HEADER - HOTBAR_GAP - CommanderBounds.GAP;
         int target = Math.min(preferredPitch, available / (available >= 6 * MIN_PITCH ? 6 : 5));
         var cells = TerminalCatalog.Grid.fit(content.w(), content.h(), target);
         int pitch = cells.pitch();
-        int slot = Math.min(pitch, content.w() / 9);
-        if (folded || slot < MIN_PITCH || available < 4 * slot + pitch) slot = 0;
+        int width = cells.columns() * pitch;
+        int margin = Math.max(0, (content.w() - width - SCROLLBAR) / 2);
+        int normal = Math.min(42, Math.round(width / 9f));
+        int ceiling = maxBagPitch(content.h(), width, pitch);
+        int slot = Math.min(ceiling, requested > 0 ? Math.max(MIN_PITCH, requested) : normal);
+        if (folded || width < 9 * MIN_PITCH || slot < MIN_PITCH) slot = 0;
         int bagHeight = BAG_HEADER + (slot == 0 ? 0 : slot * 4 + HOTBAR_GAP);
-        int room = Math.max(0, content.h() - bagHeight);
-        int lines = Math.min(room / pitch, items == 0 ? 2 : cells.rows(items));
-        int used = cells.columns() * pitch + SCROLLBAR;
-        int margin = Math.max(0, (content.w() - used) / 2);
-        var grid = content.after(margin).left(used).top(lines > 0 ? lines * pitch : room);
-        // Keep the backpack near the results, even when a search only returns a single item.
-        var bag = content.after(Math.min(margin, content.w() - 9 * slot)).below(grid.h());
+        int room = Math.max(0, content.h() - bagHeight - CommanderBounds.GAP);
+        int lines = room / pitch;
+        var aligned = content.after(margin);
+        var grid = aligned.left(width + SCROLLBAR).top(lines > 0 ? lines * pitch : room);
+        // Both grids end at the last item column, excluding the storage scrollbar.
+        var bag = aligned.left(width).bottom(bagHeight);
         return new InventoryLayout(search, filters, grid, bag, cells.columns(), pitch, slot);
     }
 
-    boolean sideRoom() { return bagPitch > 0 && bag.w() - 9 * bagPitch >= 257; }
+    private static int maxBagPitch(int height, int width, int pitch) {
+        int space = height - BAG_HEADER - HOTBAR_GAP - CommanderBounds.GAP - pitch;
+        return Math.min(Math.min(64, width / 6), space / 4);
+    }
+
+    int maxBagPitch() { return maxBagPitch(bag.bottom() - grid.y(), bag.w(), rowPitch); }
+
+    CommanderBounds divider() {
+        return new CommanderBounds(search.x(), bag.y() - CommanderBounds.GAP, filters.right() - search.x(), CommanderBounds.GAP);
+    }
+
+    TerminalInventoryGrid backpack(int offsetX, int offsetY) {
+        return new TerminalInventoryGrid(offsetX + bag.x(), offsetY + bag.y() + BAG_HEADER, bagPitch, bag.w());
+    }
 
     /** Keep the same item in the top row across repeated openings of the order panel. */
     static final class Scroll {

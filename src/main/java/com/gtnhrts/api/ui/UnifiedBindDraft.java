@@ -1,7 +1,6 @@
 package com.gtnhrts.api.ui;
 
 import com.gtnhrts.building.projection.AreaBoxSelection;
-import com.gtnhrts.client.RtsI18n;
 import com.gtnhrts.production.lines.ProductionLine;
 import com.gtnhrts.production.lines.ProductionLine.PortBinding;
 import com.gtnhrts.production.lines.ProductionLine.PortRole;
@@ -12,9 +11,6 @@ import com.gtnhrts.world.MultiblockBinding;
 import com.gtnhrts.world.StationRegistry;
 import com.gtnhrts.world.StationType;
 import com.gtnhrts.world.StorageAccessConfig;
-import com.gtnhrts.world.StorageAccessConfig.AreaScope;
-import com.gtnhrts.world.StorageAccessConfig.MachineRule;
-import com.gtnhrts.world.StorageAccessConfig.TransferMode;
 import com.gtnhrts.world.WorldStation;
 import net.minecraft.world.World;
 
@@ -29,13 +25,8 @@ import java.util.Map;
 import static com.gtnhrts.client.RtsI18n.zhEn;
 
 /**
- * 统一的世界内点选绑定草稿：支持左键点选、右键逐级撤销、滚轮切换模式、Enter 批量保存、Esc 取消。
- * <ul>
- *   <li>{@link Context#MACHINES}：多选机器白/黑名单；单台机器时滚轮解锁外置 IO（支持单边与多进/多出料口，自动加白）；</li>
- *   <li>{@link Context#STORAGE}：多选仓储白/黑名单及只取/只存/禁存取方向；</li>
- *   <li>{@link Context#AREAS}：两点成框划定工作区、被动保护、黑箱产线或区域名单；</li>
- *   <li>{@link Context#MULTIBLOCK}：多联多方块点选（先连点控制器，再点选固体总线/流体仓按包络自动归属共墙主机）。</li>
- * </ul>
+ * 普通视角和俯视共用同一次选择。工作区指定本次动作和接收坐标的回调，
+ * 只有独立的外置 IO 和多方块修正需要轮换选择步骤。
  */
 public final class UnifiedBindDraft {
     public enum Context { MACHINES, STORAGE, AREAS, MULTIBLOCK }
@@ -44,28 +35,8 @@ public final class UnifiedBindDraft {
         SELECT("选择设备", "Select devices", 0x4BB5FF),
         REMOVE("移除", "Remove", 0xFF6B6B),
         RESTORE("恢复", "Restore", 0x37E39F),
-        // 机器上下文
-        MACHINE_WHITELIST("白名单", "Allow", 0x37E39F),
-        MACHINE_BLACKLIST("黑名单", "Deny", 0xFF6B6B),
-        IO_INPUT("+ 进料口", "+ Input", 0x4BB5FF),
-        IO_OUTPUT("+ 出料口", "+ Output", 0x37E39F),
-        // 仓储上下文
-        STORAGE_WHITELIST("白名单", "Allow", 0x37E39F),
-        STORAGE_BLACKLIST("黑名单", "Deny", 0xFF6B6B),
-        STORAGE_FETCH_ONLY("只取", "Take", 0x4BB5FF),
-        STORAGE_DEPOSIT_ONLY("只存", "Store", 0xFFC84A),
-        STORAGE_DISABLED("禁存取", "Disable", 0xFF6B6B),
-        // 区域与保护上下文
-        AREA_MACHINES("机器工作区", "Machine Area", 0x4BB5FF),
-        AREA_STORAGE("仓储工作区", "Storage Area", 0x37E39F),
-        AREA_BOTH("综合工作区", "Full Area", 0x5CE1E6),
-        LINE_PASSIVE("被动保护", "Passive Line", 0xC678DD),
-        LINE_BLACK_BOX("黑箱产线", "Black-Box", 0xFF9F43),
-        REGION_MACHINE_ALLOW("机器白名单区", "Allow Machines", 0x37E39F),
-        REGION_MACHINE_DENY("机器黑名单区", "Deny Machines", 0xFF6B6B),
-        REGION_STORAGE_ALLOW("仓储白名单区", "Allow Storage", 0x37E39F),
-        REGION_STORAGE_DENY("仓储黑名单区", "Deny Storage", 0xFF6B6B),
-        // 多方块绑定上下文
+        IO_INPUT("进料口", "Input", 0x4BB5FF),
+        IO_OUTPUT("出料口", "Output", 0x37E39F),
         MB_CONTROLLERS("1. 选控制器", "1. Controllers", 0xBC93FF),
         MB_PORTS("2. 选仓室", "2. Buses/Hatches", 0x4BB5FF);
 
@@ -96,7 +67,10 @@ public final class UnifiedBindDraft {
     public final String startWorldId;
     public final String existingLineId;
     public final String label;
-    private Context context;
+    private final Context context;
+    private final boolean machineOverlay;
+    private final Selection selection;
+    private final List<Mode> modes;
     private Mode mode;
     private final Deque<UndoEntry> history = new ArrayDeque<>();
 
@@ -104,7 +78,6 @@ public final class UnifiedBindDraft {
     private final List<BlockPos3> machines = new ArrayList<>();
     private final List<BlockEndpoint> ioInputs = new ArrayList<>();
     private final List<BlockEndpoint> ioOutputs = new ArrayList<>();
-    private boolean machineBlacklistMode;
 
     // STORAGE
     private final List<BlockPos3> storages = new ArrayList<>();
@@ -118,9 +91,20 @@ public final class UnifiedBindDraft {
     private final Map<BlockPos3, Map<BlockPos3, MultiblockBinding.Port>> mbAssignments = new LinkedHashMap<>();
 
     private UnifiedBindDraft(Context context, Mode initialMode, String label, String existingLineId) {
+        this(context, initialMode, label, existingLineId, null, false);
+    }
+
+    private UnifiedBindDraft(Context target, Mode initialMode, String label, String existingLineId,
+                             Selection selection, boolean byArea) {
         StorageAccessConfig.get().ensureLoadedCurrent();
         this.startWorldId = StorageAccessConfig.get().worldId();
-        this.context = context;
+        this.context = byArea ? Context.AREAS : target;
+        // A machine box uses corner picking but still needs the machine outlines in both views.
+        this.machineOverlay = target == Context.MACHINES || target == Context.MULTIBLOCK;
+        this.selection = selection;
+        this.modes = selection != null ? List.of(initialMode)
+                : context == Context.MULTIBLOCK ? List.of(Mode.MB_CONTROLLERS, Mode.MB_PORTS)
+                : List.of(Mode.IO_INPUT, Mode.IO_OUTPUT);
         this.mode = initialMode;
         this.label = label == null ? "" : label.trim();
         this.existingLineId = existingLineId;
@@ -130,20 +114,17 @@ public final class UnifiedBindDraft {
     public interface Selection {
         UiActionResult accept(List<BlockPos3> positions);
     }
-    private Selection selection;
 
     /** 工作区选择器只暴露本次动作，普通视角与俯视模式共用同一份草稿。 */
     public static UnifiedBindDraft select(Context context, Mode mode, String label, Selection handler) {
-        var draft = new UnifiedBindDraft(context, mode, label, null);
-        draft.selection = java.util.Objects.requireNonNull(handler);
-        return draft;
+        return select(context, false, mode, label, handler);
+    }
+
+    public static UnifiedBindDraft select(Context target, boolean byArea, Mode mode, String label, Selection handler) {
+        return new UnifiedBindDraft(target, mode, label, null, java.util.Objects.requireNonNull(handler), byArea);
     }
 
     public boolean selecting() { return selection != null; }
-
-    public static UnifiedBindDraft machines() {
-        return new UnifiedBindDraft(Context.MACHINES, Mode.MACHINE_WHITELIST, "", null);
-    }
 
     public static UnifiedBindDraft externalIoForMachine(BlockPos3 machinePos, String name) {
         UnifiedBindDraft draft = new UnifiedBindDraft(Context.MACHINES, Mode.IO_INPUT, name, null);
@@ -169,18 +150,6 @@ public final class UnifiedBindDraft {
         return draft;
     }
 
-    public static UnifiedBindDraft storage() {
-        return new UnifiedBindDraft(Context.STORAGE, Mode.STORAGE_WHITELIST, "", null);
-    }
-
-    public static UnifiedBindDraft areas(String label) {
-        return new UnifiedBindDraft(Context.AREAS, Mode.AREA_BOTH, label, null);
-    }
-
-    public static UnifiedBindDraft areas(Mode initialMode, String label) {
-        return new UnifiedBindDraft(Context.AREAS, initialMode == null ? Mode.AREA_BOTH : initialMode, label, null);
-    }
-
     public static UnifiedBindDraft multiblock() {
         return new UnifiedBindDraft(Context.MULTIBLOCK, Mode.MB_CONTROLLERS, "", null);
     }
@@ -204,6 +173,7 @@ public final class UnifiedBindDraft {
     }
 
     public Context context() { return context; }
+    public boolean showMachineOverlay() { return machineOverlay; }
     public Mode mode() { return mode; }
     public List<BlockPos3> selectedMachines() { return Collections.unmodifiableList(machines); }
     public List<BlockEndpoint> ioInputs() { return Collections.unmodifiableList(ioInputs); }
@@ -221,63 +191,21 @@ public final class UnifiedBindDraft {
         return !ioInputs.isEmpty() || !ioOutputs.isEmpty();
     }
 
-    public List<Mode> availableModes() {
-        if (selecting()) return List.of(mode);
-        return switch (context) {
-            case MACHINES -> {
-                if (hasExternalIo()) {
-                    yield List.of(Mode.MACHINE_WHITELIST, Mode.IO_INPUT, Mode.IO_OUTPUT);
-                }
-                if (machines.size() == 1 && !machineBlacklistMode) {
-                    yield List.of(Mode.MACHINE_WHITELIST, Mode.MACHINE_BLACKLIST, Mode.IO_INPUT, Mode.IO_OUTPUT);
-                }
-                yield List.of(Mode.MACHINE_WHITELIST, Mode.MACHINE_BLACKLIST);
-            }
-            case STORAGE -> List.of(Mode.STORAGE_WHITELIST, Mode.STORAGE_BLACKLIST,
-                    Mode.STORAGE_FETCH_ONLY, Mode.STORAGE_DEPOSIT_ONLY, Mode.STORAGE_DISABLED);
-            case AREAS -> List.of(Mode.AREA_BOTH, Mode.AREA_MACHINES, Mode.AREA_STORAGE,
-                    Mode.LINE_PASSIVE, Mode.LINE_BLACK_BOX,
-                    Mode.REGION_MACHINE_ALLOW, Mode.REGION_MACHINE_DENY,
-                    Mode.REGION_STORAGE_ALLOW, Mode.REGION_STORAGE_DENY);
-            case MULTIBLOCK -> List.of(Mode.MB_CONTROLLERS, Mode.MB_PORTS);
-        };
-    }
+    public List<Mode> availableModes() { return modes; }
 
     public void cycleWheel(int dwheel) {
-        if (dwheel == 0) return;
-        List<Mode> modes = availableModes();
-        int idx = modes.indexOf(mode);
-        if (idx < 0) idx = 0;
-        int next = Math.floorMod(idx - Integer.signum(dwheel), modes.size());
-        setMode(modes.get(next));
+        if (dwheel == 0 || modes.size() == 1) return;
+        mode = modes.get(Math.floorMod(modes.indexOf(mode) - Integer.signum(dwheel), modes.size()));
     }
 
     public void setMode(Mode next) {
-        if (next == null) return;
-        this.mode = next;
-        if (next == Mode.MACHINE_BLACKLIST) {
-            machineBlacklistMode = true;
-            ioInputs.clear();
-            ioOutputs.clear();
-        } else if (next == Mode.MACHINE_WHITELIST) {
-            machineBlacklistMode = false;
-        }
-    }
-
-    public void cycleContext() {
-        if (selecting() || existingLineId != null || context == Context.MULTIBLOCK) return;
-        if (!history.isEmpty() || !area.isIdle()) return;
-        context = switch (context) {
-            case MACHINES -> Context.STORAGE;
-            case STORAGE -> Context.AREAS;
-            default -> Context.MACHINES;
-        };
-        mode = availableModes().get(0);
+        if (next != null && modes.contains(next)) mode = next;
     }
 
     public UiActionResult pick(World world, BlockPos3 pos) {
         if (pos == null) return UiActionResult.fail(zhEn("请对准一个方块", "Aim at a block"));
-        if (selecting() && context != Context.AREAS) {
+        if (selecting()) {
+            if (context == Context.AREAS) return pickInAreaContext(pos);
             var list = context == Context.STORAGE ? storages : machines;
             if (list.remove(pos)) {
                 history.removeIf(entry -> entry.pos.equals(pos));
@@ -287,60 +215,22 @@ public final class UnifiedBindDraft {
             history.push(new UndoEntry(context == Context.STORAGE ? ActionKind.STORAGE : ActionKind.MACHINE, pos));
             return UiActionResult.ok(prompt());
         }
-        return switch (context) {
-            case MACHINES -> pickInMachineContext(world, pos);
-            case STORAGE -> pickInStorageContext(pos);
-            case AREAS -> pickInAreaContext(pos);
-            case MULTIBLOCK -> mode == Mode.MB_CONTROLLERS
-                    ? pickMultiblockController(world, pos)
-                    : pickMultiblockPort(world, pos);
-        };
+        if (context != Context.MULTIBLOCK) return pickInMachineContext(world, pos);
+        return mode == Mode.MB_CONTROLLERS ? pickMultiblockController(world, pos) : pickMultiblockPort(world, pos);
     }
 
     /** 无头单元测试入口：直接传入已解析的方块类型和双箱伴侣。 */
     public UiActionResult pickMachineEndpointForTest(BlockPos3 pos, StationType type, BlockPos3 partner,
                                                      List<ProductionLine> lines) {
-        if (mode == Mode.MACHINE_WHITELIST || mode == Mode.MACHINE_BLACKLIST) {
-            return pickMachineBlock(pos);
-        }
         return pickIoChest(mode == Mode.IO_INPUT, pos, type, partner, lines);
     }
 
     private UiActionResult pickInMachineContext(World world, BlockPos3 pos) {
-        if (mode == Mode.MACHINE_WHITELIST || mode == Mode.MACHINE_BLACKLIST) {
-            return pickMachineBlock(pos);
-        }
         WorldStation station = world == null ? null : StationRegistry.get().inspectMachineIo(world, pos);
         StationType type = station == null ? null : station.type;
         BlockPos3 partner = world == null ? null : StationRegistry.findPairedDoubleChestPos(world, pos);
         ProductionLineStore.get().ensureLoadedCurrent();
         return pickIoChest(mode == Mode.IO_INPUT, pos, type, partner, ProductionLineStore.get().forEditing());
-    }
-
-    private UiActionResult pickMachineBlock(BlockPos3 pos) {
-        if (hasExternalIo()) {
-            // 已绑定了进/出料口时，点选机器即替换当前主机坐标。
-            if (machines.size() == 1 && machines.get(0).equals(pos)) {
-                return UiActionResult.ok(prompt());
-            }
-            for (BlockEndpoint e : ioInputs) if (e.overlaps(pos, null)) {
-                return UiActionResult.fail(zhEn("主机不能与进料口重叠", "Machine cannot overlap an input port"));
-            }
-            for (BlockEndpoint e : ioOutputs) if (e.overlaps(pos, null)) {
-                return UiActionResult.fail(zhEn("主机不能与出料口重叠", "Machine cannot overlap an output port"));
-            }
-            machines.clear();
-            machines.add(pos);
-            history.push(new UndoEntry(ActionKind.MACHINE, pos));
-            return UiActionResult.ok(prompt());
-        }
-        if (machines.contains(pos)) {
-            machines.remove(pos);
-            return UiActionResult.ok(zhEn("已取消选择 ", "Unselected ") + pos);
-        }
-        machines.add(pos);
-        history.push(new UndoEntry(ActionKind.MACHINE, pos));
-        return UiActionResult.ok(prompt());
     }
 
     private UiActionResult pickIoChest(boolean isInput, BlockPos3 pos, StationType type, BlockPos3 partner,
@@ -359,7 +249,7 @@ public final class UnifiedBindDraft {
             return UiActionResult.fail(zhEn("进/出料口不能与机器本身重叠", "Port cannot overlap the machine"));
         }
         if (StorageAccessConfig.get().isManuallyBlocked(pos)) {
-            return UiActionResult.fail(zhEn("此处受黑名单保护", "This chest is blacklisted"));
+            return UiActionResult.fail(zhEn("此容器已停用", "This container is disabled"));
         }
         // 已在同类端口中则再次左键取消
         List<BlockEndpoint> target = isInput ? ioInputs : ioOutputs;
@@ -384,16 +274,6 @@ public final class UnifiedBindDraft {
         }
         target.add(new BlockEndpoint(pos, partner));
         history.push(new UndoEntry(isInput ? ActionKind.IO_IN : ActionKind.IO_OUT, pos));
-        return UiActionResult.ok(prompt());
-    }
-
-    private UiActionResult pickInStorageContext(BlockPos3 pos) {
-        if (storages.contains(pos)) {
-            storages.remove(pos);
-            return UiActionResult.ok(zhEn("已取消选择 ", "Unselected ") + pos);
-        }
-        storages.add(pos);
-        history.push(new UndoEntry(ActionKind.STORAGE, pos));
         return UiActionResult.ok(prompt());
     }
 
@@ -442,7 +322,7 @@ public final class UnifiedBindDraft {
                     "Aim at a GT item bus or fluid hatch"));
         }
         if (matchingControllersForPort(pos).stream().anyMatch(c -> !StorageAccessConfig.get().isMachinePartPermitted(pos,c))) {
-            return UiActionResult.fail(zhEn("该仓室在黑名单/保护区或工作区外", "Port is blocked or outside work area"));
+            return UiActionResult.fail(zhEn("仓室已停用、受保护或超出基地范围", "Port is blocked or outside work area"));
         }
         return addMultiblockPort(pos, port);
     }
@@ -519,8 +399,6 @@ public final class UnifiedBindDraft {
                 rebuildMbAssignments();
             }
         }
-        // 若当前模式因撤销已不可用（如撤销唯一机器后处于 IO 模式），自动回到首项。
-        if (!availableModes().contains(mode)) mode = availableModes().get(0);
     }
 
     public UiActionResult commit(World world) {
@@ -538,121 +416,48 @@ public final class UnifiedBindDraft {
             if (selected.isEmpty()) return UiActionResult.fail(zhEn("请先选择设备", "Select a device"));
             return selection.accept(List.copyOf(selected));
         }
-        return switch (context) {
-            case MACHINES -> commitMachines(world, rules);
-            case STORAGE -> commitStorage(rules);
-            case AREAS -> commitArea(rules);
-            case MULTIBLOCK -> commitMultiblocks(world, rules);
-        };
+        return context == Context.MULTIBLOCK ? commitMultiblocks(world, rules) : commitExternalIo(world);
     }
 
-    private UiActionResult commitMachines(World world, StorageAccessConfig rules) {
-        if (machines.isEmpty()) {
-            return UiActionResult.fail(zhEn("请先左键选择至少 1 台机器", "Pick at least one machine first"));
+    private UiActionResult commitExternalIo(World world) {
+        if (machines.size() != 1) return UiActionResult.fail(zhEn("请先选择一台机器", "Pick one machine first"));
+        if (!hasExternalIo()) return UiActionResult.fail(zhEn("请选择进料口或出料口", "Pick an input or output"));
+        BlockPos3 machinePos = machines.get(0);
+        ProductionLineStore store = ProductionLineStore.get();
+        store.ensureLoadedCurrent();
+        ProductionLine old = existingLineId != null ? store.getLine(existingLineId)
+                : store.findSingleMachineProxy(machinePos);
+        if (existingLineId != null && (old == null || old.mode != ProductionLine.Mode.SINGLE_MACHINE_PROXY)) {
+            return UiActionResult.fail(zhEn("原绑定已变化，请重新选择", "Binding changed. Select it again."));
         }
-        if (hasExternalIo()) {
-            BlockPos3 machinePos = machines.get(0);
-            ProductionLineStore store = ProductionLineStore.get();
-            store.ensureLoadedCurrent();
-            ProductionLine old = existingLineId != null ? store.getLine(existingLineId)
-                    : store.findSingleMachineProxy(machinePos);
-            if (existingLineId != null && (old == null || old.mode != ProductionLine.Mode.SINGLE_MACHINE_PROXY)) {
-                return UiActionResult.fail(zhEn("原绑定已变化，请重新选择", "Binding changed. Select it again."));
-            }
-            // 保存时重读两半，避免点选之后并箱、改绑或加黑名单导致端口越权。
-            var verified = new UnifiedBindDraft(Context.MACHINES, Mode.IO_INPUT, label, old == null ? null : old.id);
-            verified.machines.add(machinePos);
-            var lines = store.forEditing();
-            for (Mode role : List.of(Mode.IO_INPUT, Mode.IO_OUTPUT)) {
-                boolean input = role == Mode.IO_INPUT;
-                for (BlockEndpoint port : input ? ioInputs : ioOutputs) {
-                    WorldStation station = StationRegistry.get().inspectMachineIo(world, port.pos());
-                    UiActionResult check = verified.pickIoChest(input, port.pos(),
-                            station == null ? null : station.type, StationRegistry.findPairedDoubleChestPos(world, port.pos()), lines);
-                    if (!check.ok) return check;
-                }
-            }
-            if (verified.ioInputs.size() != ioInputs.size() || verified.ioOutputs.size() != ioOutputs.size()) {
-                return UiActionResult.fail(zhEn("箱子已合并，请重新选择端口", "Chests merged. Select ports again."));
-            }
-            String id = old != null ? old.id : store.nextUniqueId("proxy");
-            String name = !label.isEmpty() ? label : (old != null ? old.name : zhEn("外置 IO ", "External IO ") + machinePos);
-            List<PortBinding> inPorts = new ArrayList<>();
-            for (BlockEndpoint e : ioInputs) inPorts.add(PortBinding.generic(e.pos(), PortRole.INPUT_PORT));
-            List<PortBinding> outPorts = new ArrayList<>();
-            for (BlockEndpoint e : ioOutputs) outPorts.add(PortBinding.generic(e.pos(), PortRole.OUTPUT_PORT));
-            ProductionLine line = new ProductionLine(id, name, ProductionLine.Mode.SINGLE_MACHINE_PROXY,
-                    old == null ? null : old.region, machinePos, inPorts, outPorts,
-                    old == null ? Collections.emptyList() : old.blackBoxRecipes,
-                    old == null ? Collections.emptyList() : old.passiveOutputs,
-                    old == null || old.enabled, old == null ? ProductionLine.Setup.AUTO : old.setup);
-            return ProductionLineUiApi.get().putLine(line);
-        }
-        MachineRule rule = mode == Mode.MACHINE_BLACKLIST ? MachineRule.BLACKLIST : MachineRule.WHITELIST;
-        for (BlockPos3 pos : machines) {
-            rules.setMachineRule(pos, rule);
-        }
-        return UiActionResult.ok((rule == MachineRule.WHITELIST ? zhEn("已加入机器白名单 ×", "Allowed machines ×")
-                : zhEn("已加入机器黑名单 ×", "Blocked machines ×")) + machines.size());
-    }
-
-    private UiActionResult commitStorage(StorageAccessConfig rules) {
-        if (storages.isEmpty()) {
-            return UiActionResult.fail(zhEn("请先左键选择至少 1 个容器", "Pick at least one container first"));
-        }
-        StorageUiApi api = StorageUiApi.get();
-        for (BlockPos3 pos : storages) {
-            switch (mode) {
-                case STORAGE_WHITELIST -> api.addWhitelistBlock(pos);
-                case STORAGE_BLACKLIST -> api.addBlacklistBlock(pos);
-                case STORAGE_FETCH_ONLY -> api.setTransferMode(pos, TransferMode.FETCH_ONLY);
-                case STORAGE_DEPOSIT_ONLY -> api.setTransferMode(pos, TransferMode.DEPOSIT_ONLY);
-                case STORAGE_DISABLED -> api.setTransferMode(pos, TransferMode.DISABLED);
-                default -> {}
+        // 保存时重读两半，避免点选之后并箱、改绑或移除设备导致端口越权。
+        var verified = new UnifiedBindDraft(Context.MACHINES, Mode.IO_INPUT, label, old == null ? null : old.id);
+        verified.machines.add(machinePos);
+        var lines = store.forEditing();
+        for (Mode role : List.of(Mode.IO_INPUT, Mode.IO_OUTPUT)) {
+            boolean input = role == Mode.IO_INPUT;
+            for (BlockEndpoint port : input ? ioInputs : ioOutputs) {
+                WorldStation station = StationRegistry.get().inspectMachineIo(world, port.pos());
+                UiActionResult check = verified.pickIoChest(input, port.pos(),
+                        station == null ? null : station.type, StationRegistry.findPairedDoubleChestPos(world, port.pos()), lines);
+                if (!check.ok) return check;
             }
         }
-        return UiActionResult.ok(zhEn("已更新仓储规则（", "Updated storage (") + mode.label() + " ×" + storages.size() + "）");
-    }
-
-    private UiActionResult commitArea(StorageAccessConfig rules) {
-        if (!area.isReady()) {
-            return UiActionResult.fail(zhEn("请先左键选择两个对角点", "Pick both opposite corners first"));
+        if (verified.ioInputs.size() != ioInputs.size() || verified.ioOutputs.size() != ioOutputs.size()) {
+            return UiActionResult.fail(zhEn("箱子已合并，请重新选择端口", "Chests merged. Select ports again."));
         }
-        BlockPos3[] norm = RegionDrawDraft.normalizeBox(area.getCornerA(), area.getCornerB());
-        BlockPos3 min = norm[0], max = norm[1];
-        String name = label.isEmpty() ? mode.label() : label;
-        return switch (mode) {
-            case AREA_MACHINES -> saveWorkArea(rules, name, AreaScope.MACHINES, min, max);
-            case AREA_STORAGE -> saveWorkArea(rules, name, AreaScope.STORAGE, min, max);
-            case AREA_BOTH -> saveWorkArea(rules, name, AreaScope.BOTH, min, max);
-            case LINE_PASSIVE -> ProductionLineUiApi.get().createLineInRegion(name, ProductionLine.Mode.PASSIVE, min, max);
-            case LINE_BLACK_BOX -> ProductionLineUiApi.get().createLineInRegion(name, ProductionLine.Mode.BLACK_BOX, min, max);
-            case REGION_MACHINE_ALLOW -> {
-                rules.addMachineRegion(MachineRule.WHITELIST, name, min, max);
-                yield UiActionResult.ok(zhEn("已保存机器白名单区 · ", "Saved machine allow zone · ") + name);
-            }
-            case REGION_MACHINE_DENY -> {
-                rules.addMachineRegion(MachineRule.BLACKLIST, name, min, max);
-                yield UiActionResult.ok(zhEn("已保存机器黑名单区 · ", "Saved machine deny zone · ") + name);
-            }
-            case REGION_STORAGE_ALLOW -> {
-                StorageUiApi.get().addWhitelistRegion(name, min, max);
-                yield UiActionResult.ok(zhEn("已保存仓储白名单区 · ", "Saved storage allow zone · ") + name);
-            }
-            case REGION_STORAGE_DENY -> {
-                StorageUiApi.get().addBlacklistRegion(name, min, max);
-                yield UiActionResult.ok(zhEn("已保存仓储黑名单区 · ", "Saved storage deny zone · ") + name);
-            }
-            default -> UiActionResult.fail("UNKNOWN_MODE", zhEn("未知模式", "Unknown mode"));
-        };
-    }
-
-    private static UiActionResult saveWorkArea(StorageAccessConfig rules, String name, AreaScope scope,
-                                               BlockPos3 min, BlockPos3 max) {
-        if (!rules.addWorkArea(name, scope, min, max)) {
-            return UiActionResult.fail("DUPLICATE", zhEn("该工作区已存在或坐标无效", "Duplicate or invalid work area"));
-        }
-        return UiActionResult.ok(zhEn("已保存工作区 · ", "Saved work area · ") + name);
+        String id = old != null ? old.id : store.nextUniqueId("proxy");
+        String name = !label.isEmpty() ? label : (old != null ? old.name : zhEn("外置 IO ", "External IO ") + machinePos);
+        List<PortBinding> inPorts = new ArrayList<>();
+        for (BlockEndpoint e : ioInputs) inPorts.add(PortBinding.generic(e.pos(), PortRole.INPUT_PORT));
+        List<PortBinding> outPorts = new ArrayList<>();
+        for (BlockEndpoint e : ioOutputs) outPorts.add(PortBinding.generic(e.pos(), PortRole.OUTPUT_PORT));
+        ProductionLine line = new ProductionLine(id, name, ProductionLine.Mode.SINGLE_MACHINE_PROXY,
+                old == null ? null : old.region, machinePos, inPorts, outPorts,
+                old == null ? Collections.emptyList() : old.blackBoxRecipes,
+                old == null ? Collections.emptyList() : old.passiveOutputs,
+                old == null || old.enabled, old == null ? ProductionLine.Setup.AUTO : old.setup);
+        return ProductionLineUiApi.get().putLine(line);
     }
 
     private UiActionResult commitMultiblocks(World world, StorageAccessConfig rules) {
@@ -690,27 +495,23 @@ public final class UnifiedBindDraft {
     }
 
     public String prompt() {
-        if (selecting()) return label + (context != Context.AREAS ? zhEn(" · 再点一次取消选择", " · Click again to unselect")
-                : area.isIdle() ? zhEn(" · 选择起点", " · Pick first corner")
-                : area.isReady() ? zhEn(" · 确认范围", " · Confirm area") : zhEn(" · 选择对角点", " · Pick opposite corner"));
-        return switch (context) {
-            case MACHINES -> {
-                if (mode == Mode.IO_INPUT) yield zhEn("左键连点进料箱（可多选，支持单边）", "Click input chest(s) (multi-pick, single-sided OK)");
-                if (mode == Mode.IO_OUTPUT) yield zhEn("左键连点出料箱（可多选，支持单边）", "Click output chest(s) (multi-pick, single-sided OK)");
-                if (machines.size() == 1 && !machineBlacklistMode) {
-                    yield zhEn("Enter 保存白名单，左键续选更多机器，或滚轮绑进/出料口", "Enter to allow, click more, or wheel for IO ports");
-                }
-                yield mode == Mode.MACHINE_BLACKLIST
-                        ? zhEn("左键连点机器加入黑名单", "Click machine(s) to block")
-                        : zhEn("左键连点机器加入白名单", "Click machine(s) to allow");
-            }
-            case STORAGE -> zhEn("左键连点容器设为「" + mode.label() + "」", "Click container(s) for " + mode.label());
-            case AREAS -> area.isIdle() ? zhEn("左键选起点角点 A（滚轮可切换区域类型）", "Click corner A (wheel switches type)")
-                    : area.isReady() ? zhEn("核对 3D 范围，Enter 保存，滚轮可换类型", "Verify box, Enter to save, wheel switches type")
-                    : zhEn("左键选对角点 B", "Click opposite corner B");
-            case MULTIBLOCK -> mode == Mode.MB_CONTROLLERS
-                    ? zhEn("左键连点多联控制器（如 12 连高炉主机），再滚轮切选仓室", "Click controller(s), then scroll to pick ports")
-                    : zhEn("左键连点固体总线/流体仓（自动归属共墙主机，全绿后 Enter）", "Click buses/hatches (auto-matched; Enter when all green)");
+        if (context == Context.AREAS) {
+            if (area.isIdle()) return zhEn("选择起点 A", "Pick the first corner A");
+            if (!area.isReady()) return zhEn("选择对角点 B", "Pick the opposite corner B");
+            return zhEn("核对选区范围", "Check the selected area");
+        }
+        if (selecting()) {
+            boolean empty = context == Context.STORAGE ? storages.isEmpty() : machines.isEmpty();
+            if (!empty) return zhEn("再次点击已选方块可取消选择", "Click a selected block again to deselect it");
+            return context == Context.STORAGE ? zhEn("选择容器", "Click a container")
+                    : zhEn("选择机器", "Click a machine");
+        }
+        return switch (mode) {
+            case MB_CONTROLLERS -> zhEn("选择控制器，再用滚轮切换到仓室", "Pick controllers, then scroll to buses and hatches");
+            case MB_PORTS -> zhEn("选择总线和流体仓，所有控制器就绪后保存", "Pick buses and hatches, then save when all controllers are ready");
+            case IO_INPUT -> zhEn("选择一个或多个进料箱", "Pick one or more input chests");
+            case IO_OUTPUT -> zhEn("选择一个或多个出料箱", "Pick one or more output chests");
+            default -> label;
         };
     }
 

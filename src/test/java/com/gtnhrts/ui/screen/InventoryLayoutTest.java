@@ -6,23 +6,50 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 class InventoryLayoutTest {
-    @Test void shortListsAndSmallSearchResultsDoNotLeaveEmptyRowsAboveTheBackpack() {
-        var area = new CommanderBounds(11, 60, 690, 595);
-        for (int pitch : new int[]{18, 21, 24, 28, 32}) {
-            var small = InventoryLayout.fit(area, pitch, false, 17);
-            assertEquals(pitch, small.rowPitch());
-            assertEquals((area.w() - InventoryLayout.SCROLLBAR) / pitch, small.columns());
-            assertEquals(pitch, small.grid().h());
-            assertEquals(small.grid().x(), small.bag().x());
-            assertEquals(small.grid().bottom(), small.bag().y());
-            assertTrue(small.sideRoom());
-            var extra = InventoryLayout.fit(area, pitch, false, small.columns() + 1);
-            assertEquals(2 * pitch, extra.grid().h());
-            assertEquals(0, extra.scrollLimit(extra.columns() + 1));
-            var empty = InventoryLayout.fit(area, pitch, false, 0);
-            assertEquals(0, empty.poolRows(0));
-            assertTrue(empty.grid().h() >= 28);
-            assertEquals(pitch, empty.bagPitch());
+    @Test void resultAndOrderCountsNeverMoveAnyOfThe36BackpackSlots() {
+        for (var window : new CommanderBounds[]{new CommanderBounds(0, 0, 846, 656),
+                new CommanderBounds(0, 0, 562, 656), new CommanderBounds(0, 0, 1102, 656)}) {
+            var desk = CraftingLayout.fit(window.body());
+            var area = desk.inventory();
+            var fixed = InventoryLayout.fit(area);
+            var bag = fixed.backpack(0, 0);
+            for (int count : new int[]{0, 17, 100, 1000}) {
+                for (int orders : new int[]{0, 1, 30}) {
+                    int queueHeight = CraftingLayout.orderHeight(desk.recipes(), orders);
+                    assertEquals(orders == 0, queueHeight == 0);
+                    var view = InventoryLayout.fit(area, 22, false);
+                    assertEquals(fixed, view);
+                    assertEquals(view.grid().x(), view.bag().x());
+                    assertEquals(view.grid().right() - InventoryLayout.SCROLLBAR, view.bag().right());
+                    assertEquals(Math.min((count + view.columns() - 1) / view.columns(), view.visibleRows() + 1),
+                            view.poolRows(count));
+                    assertEquals(area.bottom(), view.bag().bottom());
+                    var live = view.backpack(0, 0);
+                    for (int cell = 0; cell < 36; cell++) {
+                        assertEquals(bag.index(cell), live.at(bag.x(cell), bag.y(cell)));
+                        assertEquals(-1, live.at(bag.x(cell) + bag.slotWidth(cell), bag.y(cell)));
+                    }
+                }
+            }
+        }
+    }
+
+    @Test void referenceSizesStayDenseWithoutStretchingForGuiScaleOrHiddenNei() {
+        for (int[] scenario : new int[][]{
+                {66, 960, 540, 830, 604, 18, 15}, {44, 960, 540, 550, 608, 12, 18},
+                {86, 960, 540, 1086, 604, 24, 15}, {66, 640, 360, 828, 574, 18, 14},
+                {0, 960, 540, 1164, 634, 25, 16}}) {
+            var shell = CommanderLayout.computeShellBounds(1280, 720, scenario[1], scenario[2],
+                    scenario[0] != 0, scenario[0], scenario[0] == 0 ? 0 : 1);
+            var body = new CommanderBounds(0, 0, shell.shellW(), shell.shellH()).body();
+            var desk = CraftingLayout.fit(body);
+            var view = InventoryLayout.fit(desk.inventory());
+            assertArrayEquals(scenario, new int[]{scenario[0], scenario[1], scenario[2], body.w(), body.h(),
+                    view.columns(), view.visibleRows()});
+            assertEquals(22, view.rowPitch());
+            assertEquals(60, view.grid().y() - body.y());
+            assertEquals(desk.recipes(), desk.orderPanel());
+            assertEquals(view.bag(), InventoryLayout.fit(body.before(desk.orderPanel().w() + CommanderBounds.GAP)).bag());
         }
     }
 
@@ -35,19 +62,19 @@ class InventoryLayoutTest {
                         var shell = CommanderLayout.computeShellBounds(width, height, mcW, mcH, true, percent, 1);
                         var window = new CommanderBounds(0, 0, shell.shellW(), shell.shellH());
                         var body = window.below(window.headerHeight()).inset(window.pad());
-                        var dock = InventoryLayout.dock(body);
-                        var remaining = dock == null ? body : body.before(dock.w() + window.pad());
+                        var layout = CraftingLayout.fit(body, 500, true);
+                        var dock = layout.orderPanel();
+                        var remaining = layout.inventory();
                         int nei = Math.round(18f * width / mcW);
-                        var view = InventoryLayout.fit(remaining, nei, false, 50_000);
-                        assertTrue(view.rowPitch() >= 18 && view.rowPitch() <= 32);
+                        var view = InventoryLayout.fit(remaining, nei, false);
+                        assertTrue(view.rowPitch() >= 20 && view.rowPitch() <= 24);
                         assertTrue(view.visibleRows() >= 1);
                         assertEquals(0, view.grid().h() % view.rowPitch());
                         assertEquals(view.columns() * view.rowPitch() + InventoryLayout.SCROLLBAR, view.grid().w());
                         assertTrue(view.grid().right() <= remaining.right());
-                        assertTrue(view.bagPitch() >= 18);
-                        var bag = new TerminalInventoryGrid(view.bag().x(), view.bag().y() + InventoryLayout.BAG_HEADER,
-                                view.bagPitch());
-                        assertTrue(bag.x(35) + bag.pitch() <= remaining.right());
+                        assertTrue(view.bagPitch() >= 20);
+                        var bag = view.backpack(0, 0);
+                        assertTrue(bag.x(35) + bag.slotWidth(35) <= remaining.right());
                         assertTrue(bag.y(35) + bag.pitch() <= body.bottom());
                         if (dock != null) assertTrue(view.bag().right() < dock.x());
                     }
@@ -56,10 +83,10 @@ class InventoryLayoutTest {
         }
     }
 
-    @Test void dockingKeepsThePreviouslyVisibleItemOnTheFirstLine() {
+    @Test void resizingKeepsThePreviouslyVisibleItemOnTheFirstLine() {
         var area = new CommanderBounds(10, 40, 786, 452);
         var wide = InventoryLayout.fit(area, 27, false);
-        var narrow = InventoryLayout.fit(area.before(InventoryLayout.dock(area).w() + 12), 27, false);
+        var narrow = InventoryLayout.fit(CraftingLayout.fit(area).inventory(), 27, false);
         int offset = 923 * wide.rowPitch() + 7;
         var scroll = new InventoryLayout.Scroll();
         for (int i = 0; i < 5; i++) {

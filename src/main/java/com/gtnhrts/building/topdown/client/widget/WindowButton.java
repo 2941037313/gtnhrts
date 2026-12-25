@@ -1,5 +1,7 @@
 package com.gtnhrts.building.topdown.client.widget;
 
+import com.gtnhrts.ui.glass.CommanderSkin;
+import com.gtnhrts.ui.glass.RtsIcons;
 import com.gtnhrts.building.topdown.Config;
 import com.gtnhrts.building.topdown.client.input.overlay.LegacyGuiGraphics;
 import com.gtnhrts.building.topdown.client.screen.canvas.MinecraftUiCanvas;
@@ -14,7 +16,6 @@ import com.gtnhrts.ui.kit.theme.UiControlVisualStyle;
 import com.gtnhrts.ui.kit.theme.WindowButtonStyle;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.FontRenderer;
-import net.minecraft.client.gui.Gui;
 import net.minecraft.client.gui.GuiButton;
 import com.gtnhrts.building.topdown.platform.render.GlStateManager;
 import net.minecraft.util.ResourceLocation;
@@ -35,6 +36,7 @@ public class WindowButton extends GuiButton {
     private boolean selectedVisual;
     private boolean pressedVisual;
     private boolean focusedVisual;
+    private RtsIcons.Icon icon;
     private static boolean globalSkipHover;
 
     public WindowButton(int xPosition, int yPosition, int width, int height, IChatComponent message, OnPress onPress) {
@@ -60,6 +62,11 @@ public class WindowButton extends GuiButton {
         this.fullTextureWidth = fullWidth; this.fullTextureHeight = fullHeight;
     }
 
+    public WindowButton icon(RtsIcons.Icon icon) {
+        this.icon = icon;
+        return this;
+    }
+
     public void onPress() { if (onPress != null) onPress.onPress(this); }
 
     @Override public void drawButton(Minecraft minecraft, int mouseX, int mouseY) {
@@ -72,6 +79,13 @@ public class WindowButton extends GuiButton {
                 && mouseX < xPosition + width && mouseY < yPosition + height;
         this.field_146123_n = hoveredNow;
         boolean effectiveHovered = !globalSkipHover && (hoveredNow || focusedVisual);
+        if (icon != null) {
+            var p = CommanderSkin.palette();
+            CommanderSkin.tile(p, xPosition, yPosition, width, height, enabled && effectiveHovered, selectedVisual);
+            RtsIcons.draw(icon, xPosition + width * .5, yPosition + height * .5, Math.min(width, height) - 3,
+                    !enabled ? p.muted : effectiveHovered ? p.trmAccentText() : p.ink);
+            return;
+        }
         UiControlVisualStyle visual = resolveVisual(effectiveHovered);
         LegacyGuiGraphics graphics = new LegacyGuiGraphics(minecraft,
                 new net.minecraft.client.gui.ScaledResolution(minecraft, minecraft.displayWidth, minecraft.displayHeight).getScaledWidth(),

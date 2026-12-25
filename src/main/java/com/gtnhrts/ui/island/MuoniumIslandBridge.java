@@ -17,7 +17,6 @@ import com.gtnhrts.production.execution.TaskManager;
 import com.gtnhrts.production.execution.TaskReport;
 import com.gtnhrts.ui.glass.UiScaleFrame;
 import cpw.mods.fml.common.Loader;
-import net.minecraft.client.Minecraft;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
@@ -349,7 +348,7 @@ public final class MuoniumIslandBridge {
             this.stages = stages;
             this.title = title != null ? title : "GTNH-RTS";
             this.sub = sub != null ? sub : "";
-            this.idleTitle = idleTitle != null ? idleTitle : RtsI18n.zhEn("GTNH-RTS 就绪", "GTNH-RTS Ready");
+            this.idleTitle = idleTitle != null ? idleTitle : RtsI18n.zhEn("就绪", "Ready");
             this.idleSub = idleSub != null ? idleSub : "";
             this.modeId = modeId;
             this.taskActive = taskActive;
@@ -364,13 +363,13 @@ public final class MuoniumIslandBridge {
 
     /** 使用当前绑定的快捷键构建确定性的空闲摘要二元组 {@code [title, subtitle]}。 */
     public static String[] buildIdleRtsSummary() {
-        String readyTitle = RtsI18n.zhEn("GTNH-RTS 就绪", "GTNH-RTS Ready");
+        String readyTitle = RtsI18n.zhEn("就绪", "Ready");
         try {
             String builderKey = RtsKeyHandler.builderKeyLabel();
             String openKey = RtsKeyHandler.openRtsKeyLabel();
             return new String[] {
                     readyTitle,
-                    "[" + builderKey + "] 3D · [" + openKey + "] " + RtsI18n.zhEn("主面板", "Main panel")
+                    "[" + builderKey + "] " + RtsI18n.zhEn("建造", "Build") + " · [" + openKey + "] " + RtsI18n.zhEn("主面板", "Main panel")
             };
         } catch (Throwable ignored) {
             return new String[] { readyTitle, RtsI18n.zhEn("[G] 建造 · [B] 主面板", "[G] 3D · [B] Console") };
@@ -456,13 +455,13 @@ public final class MuoniumIslandBridge {
             if (qCount > 0) {
                 String openKey = RtsKeyHandler.openRtsKeyLabel();
                 return new RtsSummarySnapshot(
-                        RtsI18n.zhEn("[RTS 队列] 待产 " + qCount + " 项", "[RTS Queue] " + qCount + " pending"),
-                        RtsI18n.zhEn("按 [" + openKey + "] 打开主面板", "Press [" + openKey + "] to open the main panel"),
+                        RtsI18n.zhEn("队列中有 " + qCount + " 项", qCount + " queued"),
+                        "[" + openKey + "] " + RtsI18n.zhEn("主面板", "Main panel"),
                         idle[0], idle[1], RtsSummarySnapshot.MODE_QUEUE, false, 0.0);
             }
             if (lastNotice != null && !lastNotice.isEmpty()
                     && (System.currentTimeMillis() - TaskManager.get().getLastNoticeTimeMs()) < 10_000L) {
-                return new RtsSummarySnapshot("[GTNH-RTS]", trim(lastNotice, 24),
+                return new RtsSummarySnapshot(RtsI18n.zhEn("提示", "Notice"), trim(lastNotice, 24),
                         idle[0], idle[1], RtsSummarySnapshot.MODE_RECENT_NOTICE, false, 0.0);
             }
             return new RtsSummarySnapshot(idle[0], idle[1], idle[0], idle[1],

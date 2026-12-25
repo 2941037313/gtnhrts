@@ -62,12 +62,12 @@ final class OrderMaterials {
         if (amount <= 0) return "";
         if (fluid) {
             if (amount < 1000) return amount + " L";
-            return (amount / 1000) + zhEn(" 桶", " buckets") + (amount % 1000 == 0 ? "" : " + " + (amount % 1000) + " L");
+            return (amount / 1000) + zhEn(" 桶", amount < 2000 ? " bucket" : " buckets") + (amount % 1000 == 0 ? "" : " + " + (amount % 1000) + " L");
         }
-        if (stackSize <= 1 || amount < stackSize) return amount + zhEn(" 件", " items");
+        if (stackSize <= 1 || amount < stackSize) return amount + zhEn(" 件", amount == 1 ? " item" : " items");
         int rest = amount % stackSize;
-        return amount / stackSize + zhEn(" 组 × ", " stacks × ") + stackSize
-                + (rest == 0 ? "" : " + " + rest + zhEn(" 件", " items"));
+        return amount / stackSize + zhEn(" 组 × ", amount / stackSize == 1 ? " stack × " : " stacks × ") + stackSize
+                + (rest == 0 ? "" : " + " + rest + zhEn(" 件", rest == 1 ? " item" : " items"));
     }
 
     static String amount(ItemKey key, int n) {

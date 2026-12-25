@@ -6,7 +6,7 @@ import com.cleanroommc.modularui.screen.ModularPanel;
 import com.cleanroommc.modularui.screen.ModularScreen;
 import com.cleanroommc.modularui.screen.UISettings;
 import com.gtnhrts.ui.glass.UiScaleFrame;
-import com.gtnhrts.ui.theme.RtsTheme;
+import com.gtnhrts.ui.glass.CommanderSkin;
 import net.minecraft.client.gui.GuiScreen;
 import org.lwjgl.opengl.GL11;
 
@@ -28,7 +28,7 @@ final class CommanderWindow {
     void render(GuiScreen host, LiquidWidgets ui, CommanderBounds bounds, Object page,
                 int mx, int my, float partial, Consumer<CommanderWidgets> build) {
         int width = UiScaleFrame.widthInt(), height = UiScaleFrame.heightInt();
-        String theme = RtsTheme.resolvedPalette().dark ? "gtnhrts.dark" : "gtnhrts.light";
+        String theme = CommanderSkin.themeId();
         var key = new Layout(width, height, bounds, theme, page);
         if (!key.equals(layout)) {
             release();

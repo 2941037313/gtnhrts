@@ -36,7 +36,7 @@ class RecipeMenuTest {
         var row = RecipeMenuRow.of(mix, null);
         assertEquals(2, row.inputs().size());
         assertEquals("#7", row.inputs().get(0).badge());
-        assertEquals("1000L", row.inputs().get(1).badge());
+        assertEquals("1B", row.inputs().get(1).badge());
         assertEquals("1250L", row.output().badge());
         assertTrue(row.output().tooltip().contains("1250 L"));
     }

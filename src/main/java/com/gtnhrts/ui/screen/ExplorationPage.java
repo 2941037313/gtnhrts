@@ -1,5 +1,6 @@
 package com.gtnhrts.ui.screen;
 
+import com.gtnhrts.ui.glass.CommanderSkin;
 import com.gtnhrts.features.lootgames.PuzzleController;
 import com.gtnhrts.client.RtsKeyHandler;
 import com.gtnhrts.features.mining.ExplorationIndex.Point;
@@ -11,7 +12,6 @@ import com.gtnhrts.features.mining.MiningManager;
 import com.gtnhrts.ui.glass.LiquidGlassRenderer;
 import com.gtnhrts.ui.glass.RtsIcons.Icon;
 import com.gtnhrts.ui.glass.RtsTrueTypeFont;
-import com.gtnhrts.ui.theme.RtsTheme;
 import net.minecraft.client.Minecraft;
 
 import java.util.ArrayList;
@@ -104,7 +104,7 @@ final class ExplorationPage {
         var mc = Minecraft.getMinecraft();
         var small = RtsTrueTypeFont.regular(11);
         var title = RtsTrueTypeFont.bold(12);
-        var pal = RtsTheme.resolvedPalette();
+        var pal = CommanderSkin.palette();
         if (mc.theWorld == null || mc.thePlayer == null || mc.theWorld.provider == null || mc.theWorld.provider.dimensionId != MiningManager.get().dimensionId()) {
             title.drawCentered(zhEn("正在切换维度", "Switching dimensions"), x + w / 2, y + 24, pal.muted);
             return;

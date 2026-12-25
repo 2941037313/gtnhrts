@@ -11,12 +11,28 @@ import static com.gtnhrts.production.recipe.GtCraftToolsTest.*;
 import static org.junit.jupiter.api.Assertions.*;
 
 class ToolMaterialPickerTest {
-    @Test void ordinaryMaterialsShowStockAndSaveExactlyOnce() {
+    @Test void materialLabelsStayLocalizedWithoutExposingIngredientCountsOrChangingTheId() {
+        String lang = com.gtnhrts.client.RtsI18n.getLanguageOverrideForTest();
+        try {
+            com.gtnhrts.client.RtsI18n.setLanguageOverrideForTest("zh_CN");
+            assertEquals("铁", ToolMaterialPicker.name("Iron"));
+            assertEquals("铜", ToolMaterialPicker.name("Copper"));
+            assertEquals("钢", ToolMaterialPicker.name("Steel"));
+            assertEquals("青铜", ToolMaterialPicker.name("Bronze"));
+            assertEquals("钨钢", ToolMaterialPicker.name("TungstenSteel"));
+            com.gtnhrts.client.RtsI18n.setLanguageOverrideForTest("en_US");
+            assertEquals("Tungstensteel", ToolMaterialPicker.name("TungstenSteel"));
+        } finally {
+            com.gtnhrts.client.RtsI18n.setLanguageOverrideForTest(lang);
+        }
+    }
+
+    @Test void ordinaryMaterialsPrioritizeAvailableStockAndSaveExactlyOnce() {
         var choices = ToolMaterialPicker.options(Role.HARD_HAMMER, List.of(IRON_TOOL, PLATE, BRONZE_TOOL, IRON_TOOL),
                 Map.of(IRON, 3, BRONZE, 8));
         assertEquals(2, choices.size());
         assertEquals("Bronze", choices.get(0).material());
-        assertTrue(choices.get(0).supplies().contains("8/6"));
+        assertEquals(0, choices.get(0).missing());
         assertEquals(3, choices.get(1).missing());
         var calls = new ArrayList<String>();
         var picker = new ToolMaterialPicker(Role.HARD_HAMMER, true, calls::add, choices);

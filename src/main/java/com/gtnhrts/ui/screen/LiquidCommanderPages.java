@@ -31,6 +31,7 @@ import com.gtnhrts.features.mining.seedcracker.GtnhSeedCracker;
 import com.gtnhrts.features.mining.seedcracker.GtnhSeedCrackerMath;
 import com.gtnhrts.features.mining.seedcracker.SeedObservations;
 import com.gtnhrts.features.mining.seedcracker.TerrainProfile;
+import com.gtnhrts.ui.glass.CommanderSkin;
 import com.gtnhrts.ui.glass.LiquidGlassRenderer;
 import com.gtnhrts.ui.glass.RtsIcons;
 import com.gtnhrts.ui.glass.RtsTrueTypeFont;
@@ -261,7 +262,7 @@ final class LiquidCommanderPages {
 
     private static void drawHeading(String title, int x, int y, int width) {
         RtsTrueTypeFont font = RtsTrueTypeFont.bold(18f);
-        font.draw(font.trim(title, Math.max(1, width)), x, y + 3, RtsTheme.resolvedPalette().ink);
+        font.draw(font.trim(title, Math.max(1, width)), x, y + 3, CommanderSkin.palette().ink);
     }
 
     // =========================================================================
@@ -382,7 +383,7 @@ final class LiquidCommanderPages {
             }
         }
         final CropsUiApi.CropsStatusSnapshot cs = cachedCropStatus;
-        RtsTheme.Palette pal = RtsTheme.resolvedPalette();
+        RtsTheme.Palette pal = CommanderSkin.palette();
         RtsTrueTypeFont fBold = RtsTrueTypeFont.bold(13.5f);
         RtsTrueTypeFont fReg = RtsTrueTypeFont.regular(12.0f);
         RtsTrueTypeFont fSub = RtsTrueTypeFont.regular(11.0f);
@@ -833,7 +834,7 @@ final class LiquidCommanderPages {
             cachedNearbyApiaries = bees.findNearbyApiaries(beeRadius).size();
         }
         BeesUiApi.BeesStatusSnapshot bs = cachedBeeStatus;
-        RtsTheme.Palette pal = RtsTheme.resolvedPalette();
+        RtsTheme.Palette pal = CommanderSkin.palette();
         RtsTrueTypeFont fBold = RtsTrueTypeFont.bold(13.5f);
         RtsTrueTypeFont fReg = RtsTrueTypeFont.regular(12.0f);
         RtsTrueTypeFont fSub = RtsTrueTypeFont.regular(11.0f);
@@ -1043,7 +1044,7 @@ final class LiquidCommanderPages {
             cachedTc4Status = tc4.getStatus();
         }
         Tc4UiApi.Tc4StatusSnapshot ts = cachedTc4Status;
-        RtsTheme.Palette pal = RtsTheme.resolvedPalette();
+        RtsTheme.Palette pal = CommanderSkin.palette();
         RtsTrueTypeFont fBold = RtsTrueTypeFont.bold(15f);
         RtsTrueTypeFont fReg = RtsTrueTypeFont.regular(12.5f);
 
@@ -1098,7 +1099,7 @@ final class LiquidCommanderPages {
         }
         final OreSimUiApi.OreSimStatusSnapshot st = cachedOreSimStatus;
         final OreSimUiApi.SeedCrackerSnapshot sc = cachedSeedCrackerSnap;
-        RtsTheme.Palette pal = RtsTheme.resolvedPalette();
+        RtsTheme.Palette pal = CommanderSkin.palette();
         RtsTrueTypeFont fBold = RtsTrueTypeFont.bold(13f);
         RtsTrueTypeFont fReg = RtsTrueTypeFont.regular(12.0f);
         RtsTrueTypeFont fSub = RtsTrueTypeFont.regular(11.0f);
@@ -1320,7 +1321,7 @@ final class LiquidCommanderPages {
     private void renderSeedCrackerTab(FontRenderer fr, LiquidWidgets ui, final OreSimUiApi ore,
                                       OreSimUiApi.OreSimStatusSnapshot st, OreSimUiApi.SeedCrackerSnapshot sc,
                                       int x, int y, int w, int h, int mx, int my, final Consumer<String> toast) {
-        RtsTheme.Palette pal = RtsTheme.resolvedPalette();
+        RtsTheme.Palette pal = CommanderSkin.palette();
         RtsTrueTypeFont fBold = RtsTrueTypeFont.bold(13.0f);
         RtsTrueTypeFont fReg = RtsTrueTypeFont.regular(11.5f);
         RtsTrueTypeFont fSub = RtsTrueTypeFont.regular(10.5f);
@@ -1675,7 +1676,7 @@ final class LiquidCommanderPages {
     private void renderOreEspTab(FontRenderer fr, LiquidWidgets ui, final OreSimUiApi ore,
                                  final OreSimUiApi.OreSimStatusSnapshot st, int x, int y, int w, int h,
                                  int mx, int my, final Consumer<String> toast) {
-        RtsTheme.Palette pal = RtsTheme.resolvedPalette();
+        RtsTheme.Palette pal = CommanderSkin.palette();
         RtsTrueTypeFont fBold = RtsTrueTypeFont.bold(13.5f);
         RtsTrueTypeFont fReg = RtsTrueTypeFont.regular(12.0f);
         RtsTrueTypeFont fSub = RtsTrueTypeFont.regular(11.0f);
@@ -1785,7 +1786,7 @@ final class LiquidCommanderPages {
                        int scroll, final Consumer<String> toast) {
         syncLanguageState();
         final TinkersUiApi tic = RtsUiApi.tinkers();
-        RtsTheme.Palette pal = RtsTheme.resolvedPalette();
+        RtsTheme.Palette pal = CommanderSkin.palette();
         RtsTrueTypeFont fBold = RtsTrueTypeFont.bold(13.0f);
         RtsTrueTypeFont fReg = RtsTrueTypeFont.regular(12.0f);
         RtsTrueTypeFont fSub = RtsTrueTypeFont.regular(10.5f);
@@ -1948,7 +1949,7 @@ final class LiquidCommanderPages {
                 int cx = x + 12 + col * (cellW + colGap);
                 boolean active = ts.registryId.equals(tool.registryId);
                 boolean hov = mx >= cx && mx < cx + cellW && my >= ry && my < ry + cellH - 3;
-                ui.drawRow(cx, ry, cellW, cellH - 3, active, hov);
+                CommanderWidgets.tileBackground(pal, cx, ry, cellW, cellH - 3, hov, active);
                 String lbl = ts.displayName + (ts.requiresToolForge() ? RtsI18n.zhEn(" [锻]", " [Forge]") : "");
                 fReg.draw(fReg.trim(lbl, cellW - 14), cx + 8, ry + 6, active ? pal.trmAccentText() : pal.ink);
                 ui.addHit(cx, ry, cellW, cellH - 3, new Runnable() {
@@ -2206,7 +2207,7 @@ final class LiquidCommanderPages {
                 cachedWorldProjList = proj.getAllProjections();
             }
         }
-        RtsTheme.Palette pal = RtsTheme.resolvedPalette();
+        RtsTheme.Palette pal = CommanderSkin.palette();
         RtsTrueTypeFont fBold = RtsTrueTypeFont.bold(13.5f);
         RtsTrueTypeFont fReg = RtsTrueTypeFont.regular(12.5f);
         RtsTrueTypeFont fSub = RtsTrueTypeFont.regular(11.5f);

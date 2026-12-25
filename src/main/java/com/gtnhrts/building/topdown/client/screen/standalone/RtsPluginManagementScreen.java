@@ -3,13 +3,14 @@ package com.gtnhrts.building.topdown.client.screen.standalone;
 import com.gtnhrts.building.topdown.client.controller.ClientRtsController;
 import com.gtnhrts.building.topdown.client.controller.PluginStateManager;
 import com.gtnhrts.building.topdown.client.plugin.RtsClientPluginCatalog;
-import com.gtnhrts.building.topdown.client.screen.canvas.MinecraftUiCanvas;
 import com.gtnhrts.building.topdown.client.input.overlay.LegacyGuiGraphics;
-import com.gtnhrts.ui.core.geometry.UiRect;
-import com.gtnhrts.ui.kit.canvas.UiChromeRenderer;
+import com.gtnhrts.ui.glass.CommanderButton;
+import com.gtnhrts.ui.glass.CommanderSkin;
+import com.gtnhrts.ui.glass.LiquidGlassRenderer;
+import com.gtnhrts.ui.glass.RtsIcons.Icon;
+import com.gtnhrts.ui.glass.RtsTrueTypeFont;
+import com.gtnhrts.ui.theme.RtsTheme.Palette;
 import com.gtnhrts.ui.kit.layout.PluginManagementLayout;
-import com.gtnhrts.ui.kit.theme.PluginManagementStyle;
-import com.gtnhrts.ui.kit.theme.UiColor;
 import net.minecraft.client.gui.GuiButton;
 import net.minecraft.client.gui.GuiScreen;
 import net.minecraft.client.gui.ScaledResolution;
@@ -17,10 +18,9 @@ import net.minecraft.client.resources.I18n;
 import com.gtnhrts.building.topdown.platform.math.MathHelper;
 import net.minecraft.entity.player.InventoryPlayer;
 import net.minecraft.item.ItemStack;
+import net.minecraft.util.StringUtils;
 import org.lwjgl.input.Mouse;
 import org.lwjgl.input.Keyboard;
-
-import java.io.IOException;
 
 import java.util.List;
 
@@ -59,7 +59,8 @@ public final class RtsPluginManagementScreen extends GuiScreen {
         this.controller.requestPluginState();
         PluginManagementLayout.Layout layout = resolveLayout();
         this.buttonList.clear();
-        this.buttonList.add(new GuiButton(0, layout.back.x, layout.back.y, layout.back.width, layout.back.height, I18n.format("gui.rtsbuilding.back")));
+        this.buttonList.add(new CommanderButton(0, layout.back.x, layout.back.y, layout.back.width, layout.back.height,
+                I18n.format("gui.rtsbuilding.back"), Icon.CHEVRON_LEFT, false));
     }
 
     @Override
@@ -72,31 +73,24 @@ public final class RtsPluginManagementScreen extends GuiScreen {
     @Override
     public void drawScreen(int mouseX, int mouseY, float partialTick) {
         LegacyGuiGraphics g = new LegacyGuiGraphics(this.mc, this.width, this.height);
-        MinecraftUiCanvas canvas = new MinecraftUiCanvas(g, this.fontRendererObj);
-        renderPageBackground(canvas);
+        var p = CommanderSkin.palette();
+        drawDefaultBackground();
         this.hoveredInventorySlot = -1;
         this.hoveredInstalledPluginId = "";
         this.hoveredInstalledStack = null;
 
         PluginManagementLayout.Layout layout = resolveLayout();
         PluginManagementLayout.Rect panel = layout.panel;
-        drawFrame(canvas, panel.x, panel.y, panel.width, panel.height,
-                PluginManagementStyle.PANEL_BACKGROUND, PluginManagementStyle.PANEL_BORDER);
-        canvas.fill(panel.x + PluginManagementLayout.FRAME_INSET,
-                panel.y + PluginManagementLayout.FRAME_INSET,
-                panel.width - PluginManagementLayout.FRAME_INSET * 2,
-                PluginManagementLayout.HEADER_H - PluginManagementLayout.FRAME_INSET,
-                PluginManagementStyle.HEADER_BACKGROUND);
-        g.drawString(this.fontRendererObj, I18n.format("screen.rtsbuilding.plugins"), panel.x + PluginManagementLayout.PAD,
-                panel.y + PluginManagementLayout.HEADER_TITLE_TOP,
-                PluginManagementStyle.TITLE.toArgb(), false);
+        CommanderSkin.window(p, panel.x, panel.y, panel.width, panel.height, PluginManagementLayout.HEADER_H);
+        CommanderSkin.centeredLabel(RtsTrueTypeFont.bold(11.5f), Icon.CUBE_3D, I18n.format("screen.rtsbuilding.plugins"),
+                panel.x + panel.width * .5, panel.y + PluginManagementLayout.HEADER_H * .5, panel.width - 16, p.ink);
 
         PluginManagementLayout.Rect installed = layout.installed;
-        drawInstalledList(g, canvas, installed.x, installed.y,
+        drawInstalledList(g, p, installed.x, installed.y,
                 installed.width, installed.height, mouseX, mouseY);
         PluginManagementLayout.Rect install = layout.install;
-        drawInstallArea(g, canvas, install.x, install.y, install.width, mouseX, mouseY);
-        drawInventoryPlugins(g, canvas, layout, mouseX, mouseY);
+        drawInstallArea(p, install.x, install.y, install.width, mouseX, mouseY);
+        drawInventoryPlugins(g, p, layout, mouseX, mouseY);
 
         if (this.selectedInventorySlot >= 0) {
             ItemStack selected = inventoryStack(this.selectedInventorySlot);
@@ -212,33 +206,31 @@ public final class RtsPluginManagementScreen extends GuiScreen {
 
     @Override public boolean doesGuiPauseGame() { return false; }
 
-    private void drawInstalledList(LegacyGuiGraphics g, MinecraftUiCanvas canvas,
+    private void drawInstalledList(LegacyGuiGraphics g, Palette p,
                                    int x, int y, int w, int h, int mouseX, int mouseY) {
-        drawFrame(canvas, x, y, w, h,
-                PluginManagementStyle.SURFACE_BACKGROUND, PluginManagementStyle.SURFACE_BORDER);
-        g.drawString(this.fontRendererObj, I18n.format("screen.rtsbuilding.plugins.installed"),
-                x + PluginManagementLayout.SURFACE_TITLE_X,
-                y + PluginManagementLayout.SURFACE_TITLE_Y,
-                PluginManagementStyle.PRIMARY_TEXT.toArgb(), false);
+        CommanderSkin.panel(p, x, y, w, h);
+        var title = RtsTrueTypeFont.bold(10);
+        var body = RtsTrueTypeFont.regular(9);
+        int left = x + PluginManagementLayout.SURFACE_TITLE_X;
+        int textWidth = PluginManagementLayout.contentWidth(w);
+        String installedTitle = I18n.format("screen.rtsbuilding.plugins.installed");
+        title.draw(title.trim(installedTitle, textWidth), left,
+                y + PluginManagementLayout.SURFACE_TITLE_Y + 4 - title.height() / 2, p.ink);
         String teamName = this.controller.getPluginTeamName();
         boolean hasTeam = teamName != null && !teamName.trim().isEmpty();
         if (hasTeam) {
-            g.drawString(this.fontRendererObj, trim(
-                            I18n.format("screen.rtsbuilding.plugins.team", teamName),
-                            PluginManagementLayout.contentWidth(w)),
-                    x + PluginManagementLayout.SURFACE_TITLE_X,
-                    y + PluginManagementLayout.TEAM_TITLE_Y,
-                    PluginManagementStyle.MUTED_TEXT.toArgb(), false);
+            String team = I18n.format("screen.rtsbuilding.plugins.team", teamName);
+            body.draw(body.trim(StringUtils.stripControlCodes(team), textWidth), left,
+                    y + PluginManagementLayout.TEAM_TITLE_Y + 4 - body.height() / 2, p.muted);
         }
         List<PluginStateManager.InstalledPluginView> installed = this.controller.getInstalledPlugins();
         if (installed.isEmpty()) {
             this.installedScroll = 0;
-            drawWrapped(g, I18n.format("screen.rtsbuilding.plugins.empty"),
+            drawWrapped(I18n.format("screen.rtsbuilding.plugins.empty"),
                     x + PluginManagementLayout.CONTENT_TEXT_X,
                     y + (hasTeam ? PluginManagementLayout.EMPTY_WITH_TEAM_Y
                             : PluginManagementLayout.EMPTY_WITHOUT_TEAM_Y),
-                    PluginManagementLayout.contentWidth(w),
-                    PluginManagementStyle.MUTED_TEXT.toArgb());
+                    textWidth, 5, p.muted);
             return;
         }
 
@@ -264,11 +256,11 @@ public final class RtsPluginManagementScreen extends GuiScreen {
                 this.hoveredInstalledPluginId = plugin.pluginId();
                 this.hoveredInstalledStack = plugin.stack();
             }
-            canvas.fill(x + PluginManagementLayout.ROW_HORIZONTAL_INSET, rowY,
+            CommanderSkin.tile(p, x + PluginManagementLayout.ROW_HORIZONTAL_INSET, rowY,
                     w - PluginManagementLayout.ROW_HORIZONTAL_INSET * 2,
                     PluginManagementLayout.INSTALLED_ROW_H
                             - PluginManagementLayout.ROW_BOTTOM_INSET,
-                    hover ? PluginManagementStyle.ROW_HOVER : PluginManagementStyle.ROW_BACKGROUND);
+                    hover, false);
             ItemStack stack = plugin.stack();
             if (!com.gtnhrts.building.topdown.platform.storage.StackCompat.isEmpty(stack)) {
                 g.renderItem(stack,
@@ -276,73 +268,66 @@ public final class RtsPluginManagementScreen extends GuiScreen {
                         rowY + PluginManagementLayout.ROW_ITEM_Y);
             }
             String name = com.gtnhrts.building.topdown.platform.storage.StackCompat.isEmpty(stack) ? plugin.pluginId() : stack.getDisplayName();
-            g.drawString(this.fontRendererObj,
-                    trim(name, w - PluginManagementLayout.ROW_NAME_RIGHT_RESERVE),
-                    x + PluginManagementLayout.ROW_TEXT_X,
-                    rowY + PluginManagementLayout.ROW_NAME_Y,
-                    PluginManagementStyle.TITLE.toArgb(), false);
-            String status = pluginStatus(plugin);
-            g.drawString(this.fontRendererObj,
-                    trim(status, w - PluginManagementLayout.ROW_STATUS_RIGHT_RESERVE),
-                    x + PluginManagementLayout.ROW_TEXT_X,
-                    rowY + PluginManagementLayout.ROW_STATUS_Y,
-                    PluginManagementStyle.SECONDARY_TEXT.toArgb(), false);
+            int textX = x + PluginManagementLayout.ROW_TEXT_X;
+            int available = plugin.personal() ? w - PluginManagementLayout.ROW_STATUS_RIGHT_RESERVE
+                    : w - PluginManagementLayout.ROW_TEXT_X - PluginManagementLayout.CONTENT_HORIZONTAL_INSET;
+            title.draw(title.trimLabel(StringUtils.stripControlCodes(name), available),
+                    textX, rowY + 7 - title.height() / 2, p.ink);
+            body.draw(body.trim(StringUtils.stripControlCodes(pluginStatus(plugin)), available),
+                    textX, rowY + 18 - body.height() / 2, p.muted);
             if (plugin.personal()) {
                 int uninstallX = x + w - PluginManagementLayout.UNINSTALL_RIGHT_INSET;
-                canvas.fill(uninstallX, rowY + PluginManagementLayout.UNINSTALL_TOP,
+                LiquidGlassRenderer.drawRoundedRect(uninstallX, rowY + PluginManagementLayout.UNINSTALL_TOP,
                         PluginManagementLayout.UNINSTALL_W, PluginManagementLayout.UNINSTALL_H,
-                        PluginManagementStyle.DANGER_BACKGROUND);
-                g.drawCenteredString(this.fontRendererObj, I18n.format("screen.rtsbuilding.plugins.uninstall"), uninstallX + PluginManagementLayout.UNINSTALL_TEXT_X, rowY + PluginManagementLayout.UNINSTALL_TEXT_Y, PluginManagementStyle.DANGER_TEXT.toArgb());
+                        3, p.trmDangerSoft());
+                CommanderSkin.centeredLabel(RtsTrueTypeFont.bold(9), null,
+                        I18n.format("screen.rtsbuilding.plugins.uninstall"), uninstallX + PluginManagementLayout.UNINSTALL_TEXT_X,
+                        rowY + PluginManagementLayout.UNINSTALL_TOP + PluginManagementLayout.UNINSTALL_H / 2.0,
+                        PluginManagementLayout.UNINSTALL_W - 3, p.trmDanger());
             }
             rowY += PluginManagementLayout.INSTALLED_ROW_H;
         }
-        drawInstalledScrollBar(canvas, x, y, w, h, hasTeam,
+        drawInstalledScrollBar(p, x, y, w, h, hasTeam,
                 installed.size(), visibleRows, maxScroll);
     }
 
-    private void drawInstallArea(LegacyGuiGraphics g, MinecraftUiCanvas canvas,
+    private void drawInstallArea(Palette p,
                                  int x, int y, int w, int mouseX, int mouseY) {
         this.installX = x;
         this.installY = y;
         this.installW = w;
         this.installH = PluginManagementLayout.INSTALL_H;
         boolean hover = inside(mouseX, mouseY, x, y, w, this.installH);
-        drawFrame(canvas, x, y, w, this.installH,
-                hover ? PluginManagementStyle.INSTALL_HOVER : PluginManagementStyle.INSTALL_BACKGROUND,
-                hover ? PluginManagementStyle.INSTALL_HOVER_BORDER : PluginManagementStyle.INSTALL_BORDER);
+        CommanderSkin.surface(p, x, y, w, this.installH, hover);
+        CommanderSkin.section(p, x, y, w, this.installH);
+        if (hover) LiquidGlassRenderer.drawRoundedOutline(x, y, w, this.installH, 5, 1, p.accent);
         this.refreshW = PluginManagementLayout.REFRESH_W;
         this.refreshH = PluginManagementLayout.REFRESH_H;
         this.refreshX = x + w - this.refreshW - PluginManagementLayout.REFRESH_RIGHT_INSET;
         this.refreshY = y + PluginManagementLayout.REFRESH_TOP;
         boolean refreshHover = inside(mouseX, mouseY, this.refreshX, this.refreshY, this.refreshW, this.refreshH);
-        UiColor refreshFill = this.refreshFeedbackTicks > 0
-                ? PluginManagementStyle.REFRESH_SUCCESS
-                : refreshHover ? PluginManagementStyle.REFRESH_HOVER
-                : PluginManagementStyle.REFRESH_BACKGROUND;
-        drawFrame(canvas, this.refreshX, this.refreshY, this.refreshW, this.refreshH, refreshFill,
-                refreshHover ? PluginManagementStyle.REFRESH_HOVER_BORDER
-                        : PluginManagementStyle.REFRESH_BORDER);
-        g.drawCenteredString(this.fontRendererObj, I18n.format("screen.rtsbuilding.plugins.refresh"), this.refreshX + this.refreshW / 2, this.refreshY + PluginManagementLayout.REFRESH_TEXT_TOP, PluginManagementStyle.PRIMARY_TEXT.toArgb());
-        g.drawString(this.fontRendererObj, I18n.format("screen.rtsbuilding.plugins.install_area"),
-                x + PluginManagementLayout.CONTENT_TEXT_X,
-                y + PluginManagementLayout.INSTALL_TITLE_Y,
-                PluginManagementStyle.PRIMARY_TEXT.toArgb(), false);
+        CommanderSkin.outline(p, refreshX, refreshY, refreshW, refreshH, refreshHover);
+        boolean refreshed = refreshFeedbackTicks > 0;
+        CommanderSkin.centeredLabel(RtsTrueTypeFont.bold(9), refreshed ? Icon.CHECK : Icon.REFRESH,
+                I18n.format("screen.rtsbuilding.plugins.refresh"), refreshX + refreshW * .5,
+                refreshY + refreshH * .5, refreshW - 5, refreshed ? p.trmOk() : p.ink);
+        var title = RtsTrueTypeFont.bold(10);
+        String area = I18n.format("screen.rtsbuilding.plugins.install_area");
+        int left = x + PluginManagementLayout.CONTENT_TEXT_X;
+        title.draw(title.trim(area, refreshX - left - 4), left, refreshY + (refreshH - title.height()) / 2, p.ink);
         String hint = this.selectedInventorySlot >= 0
                 ? I18n.format("screen.rtsbuilding.plugins.drop_to_install")
                 : I18n.format("screen.rtsbuilding.plugins.pick_hint");
-        drawWrapped(g, hint,
-                x + PluginManagementLayout.CONTENT_TEXT_X,
-                y + PluginManagementLayout.INSTALL_HINT_Y,
-                PluginManagementLayout.contentWidth(w),
-                PluginManagementStyle.MUTED_TEXT.toArgb());
+        drawWrapped(hint, left, y + PluginManagementLayout.INSTALL_HINT_Y, PluginManagementLayout.contentWidth(w),
+                2, p.muted);
     }
 
-    private void drawInventoryPlugins(LegacyGuiGraphics g, MinecraftUiCanvas canvas,
+    private void drawInventoryPlugins(LegacyGuiGraphics g, Palette p,
                                       PluginManagementLayout.Layout layout,
                                       int mouseX, int mouseY) {
-        g.drawString(this.fontRendererObj, I18n.format("screen.rtsbuilding.plugins.inventory"),
-                layout.inventoryTitleX, layout.inventoryTitleY,
-                PluginManagementStyle.PRIMARY_TEXT.toArgb(), false);
+        var title = RtsTrueTypeFont.bold(10);
+        title.draw(title.trim(I18n.format("screen.rtsbuilding.plugins.inventory"), layout.inventoryTitleWidth),
+                layout.inventoryTitleX, layout.inventoryTitleY + 4 - title.height() / 2, p.ink);
         int[] slots = displayedInventorySlots();
         for (int i = 0; i < slots.length; i++) {
             int inventorySlot = slots[i];
@@ -356,10 +341,10 @@ public final class RtsPluginManagementScreen extends GuiScreen {
             if (hover) {
                 this.hoveredInventorySlot = inventorySlot;
             }
-            UiColor fill = selected ? PluginManagementStyle.SLOT_SELECTED
-                    : plugin ? PluginManagementStyle.SLOT_PLUGIN : PluginManagementStyle.SLOT_BACKGROUND;
-            drawFrame(canvas, sx, sy, slot.width, slot.height, fill,
-                    hover ? PluginManagementStyle.SLOT_HOVER_BORDER : PluginManagementStyle.SLOT_BORDER);
+            CommanderSkin.tile(p, sx, sy, slot.width - 1, slot.height - 1, hover, selected);
+            if (plugin && !hover && !selected) {
+                LiquidGlassRenderer.drawRoundedOutline(sx, sy, slot.width - 1, slot.height - 1, 2, 1, p.trmOk());
+            }
             if (!com.gtnhrts.building.topdown.platform.storage.StackCompat.isEmpty(stack)) {
                 g.renderItem(stack,
                         sx + PluginManagementLayout.SLOT_CONTENT_INSET,
@@ -471,20 +456,15 @@ public final class RtsPluginManagementScreen extends GuiScreen {
         return slots;
     }
 
-    private void drawWrapped(LegacyGuiGraphics g, String text, int x, int y, int width, int color) {
-        for (String line : this.fontRendererObj.listFormattedStringToWidth(text, width)) {
-            g.drawString(this.fontRendererObj, line, x, y, color, false);
-            y += 10;
+    private static void drawWrapped(String text, int x, int y, int width, int lines, int color) {
+        var body = RtsTrueTypeFont.regular(9);
+        for (String line : body.wrap(text, width, lines)) {
+            body.draw(line, x, y + 5 - body.height() / 2, color);
+            y += 11;
         }
     }
 
-    private void drawFrame(MinecraftUiCanvas canvas, int x, int y, int w, int h,
-                           UiColor fill, UiColor border) {
-        UiChromeRenderer.frame(canvas, new UiRect(x, y, w, h), 1.0D,
-                fill, border, PluginManagementStyle.DARK_BORDER);
-    }
-
-    private void drawInstalledScrollBar(MinecraftUiCanvas canvas,
+    private void drawInstalledScrollBar(Palette p,
             int x, int y, int w, int h, boolean hasTeam,
             int totalRows, int visibleRows, int maxScroll) {
         if (maxScroll <= 0) {
@@ -494,11 +474,11 @@ public final class RtsPluginManagementScreen extends GuiScreen {
         int trackH = Math.max(PluginManagementLayout.SCROLL_MIN_H,
                 y + h - PluginManagementLayout.SCROLL_BOTTOM_INSET - contentY);
         int trackX = x + w - PluginManagementLayout.SCROLL_RIGHT_INSET;
-        canvas.fill(trackX, contentY, 3, trackH, PluginManagementStyle.SCROLL_TRACK);
+        LiquidGlassRenderer.drawRoundedRect(trackX, contentY, 3, trackH, 1.5, p.border);
         int thumbH = MathHelper.clamp(trackH * visibleRows / Math.max(1, totalRows),
                 PluginManagementLayout.SCROLL_MIN_H, trackH);
         int thumbY = contentY + (trackH - thumbH) * this.installedScroll / maxScroll;
-        canvas.fill(trackX, thumbY, 3, thumbH, PluginManagementStyle.SCROLL_THUMB);
+        LiquidGlassRenderer.drawRoundedRect(trackX, thumbY, 3, thumbH, 1.5, p.accent);
     }
 
     private InstalledListMetrics installedListMetrics() {
@@ -512,16 +492,8 @@ public final class RtsPluginManagementScreen extends GuiScreen {
                 installed.width, installed.height, rows.maxScroll);
     }
 
-    private void renderPageBackground(MinecraftUiCanvas canvas) {
-        canvas.fill(0, 0, this.width, this.height, PluginManagementStyle.PAGE_BACKGROUND);
-    }
-
     private PluginManagementLayout.Layout resolveLayout() {
         return PluginManagementLayout.resolve(this.width, this.height);
-    }
-
-    private String trim(String text, int width) {
-        return this.fontRendererObj.trimStringToWidth(text == null ? "" : text, Math.max(8, width));
     }
 
     private boolean inside(double x, double y, int rx, int ry, int rw, int rh) {

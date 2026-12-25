@@ -1,7 +1,7 @@
 package com.gtnhrts.ui.island;
 
 import com.gtnhrts.production.execution.TaskReport;
-import com.gtnhrts.ui.glass.LiquidGlassRenderer;
+import com.gtnhrts.ui.glass.CommanderSkin;
 import com.gtnhrts.ui.glass.RtsIcons;
 import com.gtnhrts.ui.glass.RtsTrueTypeFont;
 import com.gtnhrts.ui.theme.RtsTheme;
@@ -48,6 +48,21 @@ final class TaskIslandPanel {
             page = 0;
         }
         compact = available < MIN_HEIGHT;
+        if (currentDetails.inspection() != null) {
+            if (details.inspection() == null || !currentDetails.inspection().location().equals(details.inspection().location()))
+                minimized = false;
+            details = currentDetails;
+            report = current;
+            page = 0;
+            pages = List.of();
+            maxLines = 0;
+            left = slot.x();
+            top = slot.y();
+            width = w;
+            height = compact || minimized ? 38 : MIN_HEIGHT;
+            visible = true;
+            return height;
+        }
         notice = message.equals(current.reason()) || message.equals(current.step()) ? "" : message;
         noticeTone = tone;
         if (available < MIN_HEIGHT + 17 && !compact && !minimized) notice = "";
@@ -78,67 +93,120 @@ final class TaskIslandPanel {
         return height;
     }
 
+    static RtsIcons.Icon statusIcon(TaskReport report) {
+        return switch (report.state()) {
+            case WORKING -> RtsIcons.Icon.PLAY;
+            case PAUSED -> RtsIcons.Icon.PAUSE;
+            case RETRYING -> RtsIcons.Icon.REFRESH;
+            case WAITING -> RtsIcons.Icon.CLOCK;
+            case HELD, FAILED -> RtsIcons.Icon.WARNING;
+        };
+    }
+
+    private static double tagWidth(TaskReport report, double w) {
+        double label = RtsTrueTypeFont.bold(10.5f).width(report.state().label());
+        return w < 185 || label + 26 > w * .42 ? 20 : label + 26;
+    }
+
+    private static double stageWidth(String stages, double w) {
+        return stages.isEmpty() ? 0 : Math.min(w * .24, RtsTrueTypeFont.bold(10.5f).width(stages)) + 7;
+    }
+
     private static double titleRoom(TaskReport report, String stages, double w) {
-        var small = RtsTrueTypeFont.bold(10.5f);
-        return Math.max(1, w - small.width(report.state().label()) - 75 - small.width(stages));
+        return Math.max(1, w - 48 - tagWidth(report, w) - stageWidth(stages, w));
+    }
+
+    private void foldButton(RtsTheme.Palette p, boolean folded, double cy) {
+        if (compact) return;
+        CommanderSkin.tile(p, left + width - 27, cy - 10, 20, 20, false, false);
+        RtsIcons.draw(folded ? RtsIcons.Icon.EXPAND : RtsIcons.Icon.COLLAPSE, left + width - 17, cy, 13, p.ink);
     }
 
     void draw(MuoniumIslandBridge.RtsSummarySnapshot summary) {
         double x = left, y = top, w = width, h = height;
-        var pal = RtsTheme.resolvedPalette();
-        int accent = report.stopped() ? pal.trmDanger() : report.alert() ? pal.trmWarn() : pal.trmOk();
-        int bg = RtsTheme.withAlpha(pal.trmSurface(), .97f);
-        LiquidGlassRenderer.drawSdfPanel(x, y, w, h, Math.min(14, h / 2), bg, bg,
-                RtsTheme.withAlpha(accent, .53f), 1, .32f, 13, 3, 0, -1);
+        var pal = CommanderSkin.palette();
+        boolean folded = minimized || compact;
+        boolean inspection = details.inspection() != null;
+        CommanderSkin.window(pal, x, y, w, h, folded ? 0 : inspection ? 24 : HEADER);
+        if (inspection) {
+            drawInspection(pal, folded);
+            return;
+        }
         var title = RtsTrueTypeFont.bold(12.5f);
         var body = RtsTrueTypeFont.regular(11.5f);
         var small = RtsTrueTypeFont.bold(10.5f);
-        boolean folded = minimized || compact;
+        int accent = report.stopped() ? pal.trmDanger() : report.alert() ? pal.trmWarn() : pal.trmOk();
         double cy = y + (folded ? 19 : 16);
-        String label = report.state().label();
-        double tag = small.width(label) + 16;
-        drawRoundedRect(x + 10, cy - 10, tag, 20, 6, RtsTheme.withAlpha(accent, .14f));
-        small.drawCentered(label, x + 10 + tag / 2, cy - small.height() / 2, accent);
+        double tag = tagWidth(report, w);
+        drawRoundedRect(x + 8, cy - 10, tag, 20, 4, RtsTheme.withAlpha(accent, .14f));
+        RtsIcons.draw(statusIcon(report), x + 18, cy, 12, accent);
+        if (tag > 20) small.draw(report.state().label(), x + 28, cy - small.height() / 2, accent);
         if (!summary.stages.isEmpty()) {
-            small.draw(summary.stages, x + w - 34 - small.width(summary.stages), cy - small.height() / 2, pal.muted);
+            String stage = small.trim(summary.stages, (float) (stageWidth(summary.stages, w) - 7));
+            small.draw(stage, x + w - 33 - small.width(stage), cy - small.height() / 2, pal.muted);
         }
         float room = (float) titleRoom(report, summary.stages, w);
         String heading = folded && !notice.isEmpty() ? notice : report.task();
-        title.draw(title.trim(heading, room), x + tag + 17, cy - title.height() / 2, pal.ink);
-        RtsIcons.draw(folded ? RtsIcons.Icon.EXPAND : RtsIcons.Icon.COLLAPSE,
-                x + w - 17, cy, 14, pal.muted);
+        title.draw(title.trimLabel(heading, room), x + tag + 15, cy - title.height() / 2, pal.ink);
+        foldButton(pal, folded, cy);
         if (folded) return;
-        cy = y + HEADER + 8;
+        cy = y + HEADER + 9;
         for (var line : pages.get(page)) {
             int color = switch (line.field()) {
                 case REASON -> report.alert() ? accent : pal.ink;
                 case CHECK -> pal.trmAccentText();
                 default -> pal.ink;
             };
-            small.draw(line.field().label(report.state()), x + 14, cy - small.height() / 2, pal.muted);
-            body.draw(body.trim(line.text(), (float) (w - 71)), x + 55, cy - body.height() / 2, color);
+            small.draw(line.field().label(report.state()), x + 12, cy - small.height() / 2, pal.muted);
+            body.draw(body.trim(line.text(), (float) (w - 68)), x + 55, cy - body.height() / 2, color);
             cy += 17;
         }
-        if (!notice.isEmpty()) {
-            int noticeColor = switch (noticeTone) {
-                case "warn" -> pal.trmWarn();
-                case "err" -> pal.trmDanger();
-                case "ok" -> pal.trmOk();
-                default -> pal.trmAccentText();
-            };
-            body.draw(body.trim(notice, (float) (w - 28)), x + 14, cy - body.height() / 2, noticeColor);
+        if (!notice.isEmpty())
+            body.draw(body.trim(notice, (float) (w - 24)), x + 12, cy - body.height() / 2,
+                    RtsDynamicIsland.toneColor(noticeTone, pal));
+
+        String next = pages.size() > 1 ? (page + 1) + "/" + pages.size() + zhEn("  翻页", "  More") : "";
+        float actionWidth = (float) (w - small.width(next) - 32);
+        double ty = y + h - 13 - small.height() / 2;
+        small.draw(small.trim(details.action(), actionWidth), x + 12, ty, pal.muted);
+        small.draw(next, x + w - 12 - small.width(next), ty, pal.trmAccentText());
+        drawRoundedRect(x + 10, y + h - 24, w - 20, 1, 0, pal.border);
+        if (!summary.stages.isBlank())
+            drawRoundedRect(x + 10, y + h - 24, (w - 20) * summary.progress, 2, 1, accent);
+    }
+
+    /** Four lines inside the existing obstacle-aware slot, with a reserved column for coordinates. */
+    private void drawInspection(RtsTheme.Palette p, boolean folded) {
+        var box = details.inspection();
+        var heading = RtsTrueTypeFont.bold(12);
+        var body = RtsTrueTypeFont.regular(11.5f);
+        var keys = RtsTrueTypeFont.bold(10.5f);
+        double x = left + 10, y = top + (folded ? 19 : 12);
+        float room = (float) width - 20;
+        float titleRoom = room - (compact ? 0 : 22);
+        float position = Math.min(titleRoom, heading.width(box.location()));
+        float icon = titleRoom - position > 42 ? 18 : 0;
+        if (icon > 0) RtsIcons.draw(RtsIcons.Icon.WARNING, x + 7, y, 14, p.trmWarn());
+        heading.draw(heading.trimLabel(box.name(), titleRoom - position - icon - 6), x + icon, y - heading.height() / 2, p.ink);
+        heading.draw(heading.trim(box.location(), position), x + titleRoom - position, y - heading.height() / 2, p.ink);
+        foldButton(p, folded, y);
+        if (folded) return;
+        String reason = report.task() + (report.detail().isEmpty() ? "" : " · " + report.detail());
+        body.draw(body.trim(reason, room), x, y + 20 - body.height() / 2, p.trmWarn());
+        String open = zhEn("走近并打开高亮的容器", "Walk up and open the highlighted container");
+        if (body.width(open) > room) open = zhEn("走近后手动打开", "Move closer and open it");
+        body.draw(body.trim(open, room), x, y + 35 - body.height() / 2, p.ink);
+
+        String skip = zhEn("本次跳过", "Skip once"), exclude = zhEn("移出工作区", "Remove from workspace");
+        double gap = width < 240 ? 8 : 18;
+        if (CommanderSkin.shortcutWidth(keys, box.skip(), skip)
+                + CommanderSkin.shortcutWidth(keys, box.exclude(), exclude) + gap > room) {
+            skip = zhEn("跳过", "Skip");
+            exclude = zhEn("移出", "Remove");
         }
-        String next = pages.size() > 1 ? (page + 1) + "/" + pages.size() + zhEn("  翻页", "  More")
-                : zhEn("右键收起", "Right-click to fold");
-        float actionWidth = (float) (w - small.width(next) - 36);
-        double ty = y + h - 15 - small.height() / 2;
-        small.draw(small.trim(details.action(), actionWidth), x + 14, ty, pal.muted);
-        small.draw(next, x + w - 14 - small.width(next), ty, pal.trmAccentText());
-        if (!summary.stages.isBlank()) {
-            double bar = w - 32;
-            drawRoundedRect(x + 16, y + h - 4, bar, 2.5, 1, pal.trmLine());
-            drawRoundedRect(x + 16, y + h - 4, bar * summary.progress, 2.5, 1, accent);
-        }
+        double first = Math.min(CommanderSkin.shortcutWidth(keys, box.skip(), skip), (room - gap) / 2);
+        CommanderSkin.shortcut(p, keys, box.skip(), skip, x, y + 50, first, p.trmAccentText());
+        CommanderSkin.shortcut(p, keys, box.exclude(), exclude, x + first + gap, y + 50, room - first - gap, p.trmDanger());
     }
 
     boolean click(int x, int y, int button) {

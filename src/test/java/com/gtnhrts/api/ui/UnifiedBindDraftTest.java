@@ -22,30 +22,53 @@ import static org.junit.jupiter.api.Assertions.*;
 class UnifiedBindDraftTest {
 
     @Test
-    void machineModeUnlocksSingleSidedAndMultiPortExternalIoOnlyForSingleMachine() {
-        UnifiedBindDraft draft = UnifiedBindDraft.machines();
-        // 未选机器前仅白/黑名单
-        assertEquals(List.of(Mode.MACHINE_WHITELIST, Mode.MACHINE_BLACKLIST), draft.availableModes());
+    void bindingOffersOnlyCurrentActionsAndDrafts() {
+        assertEquals(java.util.Set.of(Mode.SELECT, Mode.REMOVE, Mode.RESTORE, Mode.IO_INPUT, Mode.IO_OUTPUT,
+                Mode.MB_CONTROLLERS, Mode.MB_PORTS), java.util.EnumSet.allOf(Mode.class));
+        assertEquals(java.util.Set.of(RegionDrawDraft.TargetKind.WORK_AREA, RegionDrawDraft.TargetKind.PRODUCTION_LINE,
+                RegionDrawDraft.TargetKind.CROP_FARM), java.util.EnumSet.allOf(RegionDrawDraft.TargetKind.class));
+        var ports = UnifiedBindDraft.multiblock();
+        assertEquals(List.of(Mode.MB_CONTROLLERS, Mode.MB_PORTS), ports.availableModes());
+        ports.cycleWheel(-1);
+        assertEquals(Mode.MB_PORTS, ports.mode());
+        ports.cycleWheel(1);
+        assertEquals(Mode.MB_CONTROLLERS, ports.mode());
+    }
 
-        BlockPos3 m1 = new BlockPos3(10, 64, 10);
-        BlockPos3 m2 = new BlockPos3(11, 64, 10);
-        assertTrue(draft.pickMachineEndpointForTest(m1, StationType.GT_SINGLEBLOCK, null, List.of()).ok);
-        // 选中 1 台机器时，滚轮解锁 +进料口 / +出料口
-        assertTrue(draft.availableModes().contains(Mode.IO_INPUT));
-        assertTrue(draft.availableModes().contains(Mode.IO_OUTPUT));
+    @Test
+    void workspaceSelectionDoesNotSwitchActionsOrOpenAnIoEditor() {
+        var a = new BlockPos3(10, 64, 10);
+        var b = new BlockPos3(11, 64, 10);
+        for (var context : List.of(UnifiedBindDraft.Context.MACHINES, UnifiedBindDraft.Context.STORAGE)) {
+            for (var mode : List.of(Mode.SELECT, Mode.REMOVE, Mode.RESTORE)) {
+                var selected = new java.util.ArrayList<BlockPos3>();
+                var draft = UnifiedBindDraft.select(context, mode, "Choose", points -> {
+                    selected.addAll(points);
+                    return UiActionResult.ok("");
+                });
+                assertTrue(draft.pick(null, a).ok);
+                draft.cycleWheel(120);
+                draft.setMode(Mode.IO_OUTPUT);
+                assertEquals(List.of(mode), draft.availableModes());
+                assertTrue(draft.pick(null, b).ok);
+                draft.undo();
+                draft.cycleWheel(-120);
+                assertEquals(mode, draft.mode());
+                assertTrue(selected.isEmpty());
+                assertTrue(draft.commit(null).ok);
+                assertEquals(List.of(a), selected);
+            }
+        }
+    }
 
-        // 选中第 2 台机器后回到批量模式，隐藏外置 IO
-        assertTrue(draft.pickMachineEndpointForTest(m2, StationType.GT_SINGLEBLOCK, null, List.of()).ok);
-        assertEquals(2, draft.selectedMachines().size());
-        assertFalse(draft.availableModes().contains(Mode.IO_INPUT));
-
-        // 右键撤销回 1 台机器，重新解锁外置 IO
-        draft.undo();
-        assertEquals(1, draft.selectedMachines().size());
-        assertTrue(draft.availableModes().contains(Mode.IO_INPUT));
-
-        // 切到 +进料口，绑定 2 个进料箱（单边无出料口也合法）
-        draft.setMode(Mode.IO_INPUT);
+    @Test
+    void externalIoOnlySwitchesBetweenInputsAndOutputs() {
+        BlockPos3 machine = new BlockPos3(10, 64, 10);
+        UnifiedBindDraft draft = UnifiedBindDraft.externalIoForMachine(machine, "A");
+        assertEquals(List.of(Mode.IO_INPUT, Mode.IO_OUTPUT), draft.availableModes());
+        assertEquals(Mode.IO_INPUT, draft.mode());
+        assertFalse(draft.commit(null).ok);
+        assertFalse(draft.pickMachineEndpointForTest(machine, StationType.STORAGE, null, List.of()).ok);
         BlockPos3 in1 = new BlockPos3(10, 65, 10);
         BlockPos3 in2 = new BlockPos3(10, 66, 10);
         assertTrue(draft.pickMachineEndpointForTest(in1, StationType.STORAGE, null, List.of()).ok);
@@ -55,7 +78,8 @@ class UnifiedBindDraftTest {
         assertTrue(draft.hasExternalIo());
 
         // 切到 +出料口，尝试选进料箱的双箱伴侣应拒绝，选独立箱子应成功
-        draft.setMode(Mode.IO_OUTPUT);
+        draft.cycleWheel(-120);
+        assertEquals(Mode.IO_OUTPUT, draft.mode());
         BlockPos3 in1Partner = new BlockPos3(11, 65, 10);
         assertFalse(draft.pickMachineEndpointForTest(in1Partner, StationType.STORAGE, in1, List.of()).ok);
         BlockPos3 out1 = new BlockPos3(10, 63, 10);

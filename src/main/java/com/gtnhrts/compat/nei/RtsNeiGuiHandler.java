@@ -95,11 +95,7 @@ public final class RtsNeiGuiHandler extends INEIGuiAdapter {
                     || !(draggedStack.getItem() instanceof ItemBlock)) {
                 ItemKey key = ItemKeyAdapter.fromRecipeOrNeiStack(draggedStack);
                 if (key == null) return false;
-                boolean isFluid = key.isFluid() || key.isSmelteryFluid();
-                int count = isFluid
-                        ? (GuiScreen.isCtrlKeyDown() ? 64000 : (GuiScreen.isShiftKeyDown() ? 16000 : 1000))
-                        : (GuiScreen.isCtrlKeyDown() ? 64 : (GuiScreen.isShiftKeyDown() ? 16 : 1));
-                ProductionQueue.get().addOrIncrement(key, draggedStack, count);
+                ProductionQueue.get().addOrIncrement(key, draggedStack, dragCount(key, draggedStack));
                 bs.onQueueMutatedFromNei();
                 draggedStack.stackSize = 0;
                 return true;
@@ -118,14 +114,17 @@ public final class RtsNeiGuiHandler extends INEIGuiAdapter {
             ItemKey key = ItemKeyAdapter.fromRecipeOrNeiStack(draggedStack);
             if (key == null) return false;
 
+            if (liquidGui.isPatternEditor()) {
+                NeiBridge.openRecipesFor(key, draggedStack.copy());
+                draggedStack.stackSize = 0;
+                return true;
+            }
             if (liquidGui.acceptFacilitySample(key)) {
                 draggedStack.stackSize = 0;
                 return true;
             }
             boolean isFluid = key.isFluid() || key.isSmelteryFluid();
-            int count = isFluid
-                    ? (GuiScreen.isCtrlKeyDown() ? 64000 : (GuiScreen.isShiftKeyDown() ? 16000 : 1000))
-                    : (GuiScreen.isCtrlKeyDown() ? 64 : (GuiScreen.isShiftKeyDown() ? 16 : 1));
+            int count = dragCount(key, draggedStack);
             ProductionQueue.get().addOrIncrement(key, draggedStack, count);
             liquidGui.onQueueMutatedFromNei();
             String qtyLbl = isFluid ? (" " + count + " L") : (" ×" + count);
@@ -135,6 +134,11 @@ public final class RtsNeiGuiHandler extends INEIGuiAdapter {
             return true;
         }
         return false;
+    }
+
+    private static int dragCount(ItemKey key, ItemStack stack) {
+        return RtsRecipeButtonHandler.ButtonPolicy.dragCount(GuiScreen.isShiftKeyDown(), GuiScreen.isCtrlKeyDown(),
+                stack.getMaxStackSize(), key.isFluid() || key.isSmelteryFluid());
     }
 
     static void selectForProjection(ItemStack stack) {

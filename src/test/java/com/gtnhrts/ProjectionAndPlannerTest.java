@@ -540,23 +540,23 @@ public class ProjectionAndPlannerTest {
     void toolPreviewMatrixEnforcesEmptySlotNoneRedDemolishAndNonCyanNonPlacementTools() throws Exception {
         // 单放/框选模式下快捷栏为空手时 -> 返回 NONE（不画青色框、不画箭头、不画悬浮方块）
         assertEquals(ProjectionMath.ToolPreviewKind.NONE,
-                ProjectionMath.resolveToolPreviewKind("SINGLE", false, false, "whitelist"));
+                ProjectionMath.resolveToolPreviewKind("SINGLE", false, false, "restore"));
         assertEquals(ProjectionMath.ToolPreviewKind.NONE,
-                ProjectionMath.resolveToolPreviewKind("BOX", false, false, "whitelist"));
+                ProjectionMath.resolveToolPreviewKind("BOX", false, false, "restore"));
         assertFalse(ProjectionMath.shouldRenderCursorBlockPreview(false, true));
         assertFalse(ProjectionMath.shouldRenderFacingArrow(ProjectionMath.ToolPreviewKind.NONE));
 
         // 单放/框选模式下手持有效方块时 -> 返回 PLACEMENT_CYAN 青色预览框 + 朝向箭头 + 悬浮方块
         assertEquals(ProjectionMath.ToolPreviewKind.PLACEMENT_CYAN,
-                ProjectionMath.resolveToolPreviewKind("SINGLE", true, false, "whitelist"));
+                ProjectionMath.resolveToolPreviewKind("SINGLE", true, false, "restore"));
         assertEquals(ProjectionMath.ToolPreviewKind.PLACEMENT_CYAN,
-                ProjectionMath.resolveToolPreviewKind("BOX", true, false, "whitelist"));
+                ProjectionMath.resolveToolPreviewKind("BOX", true, false, "restore"));
         assertTrue(ProjectionMath.shouldRenderCursorBlockPreview(true, true));
         assertTrue(ProjectionMath.shouldRenderFacingArrow(ProjectionMath.ToolPreviewKind.PLACEMENT_CYAN));
 
         // 拆除模式 DEMOLISH -> 返回醒目红色框 DEMOLISH_RED（绝不混显青色框或朝向箭头）
         ProjectionMath.ToolPreviewKind demKind =
-                ProjectionMath.resolveToolPreviewKind("DEMOLISH", true, false, "whitelist");
+                ProjectionMath.resolveToolPreviewKind("DEMOLISH", true, false, "restore");
         assertEquals(ProjectionMath.ToolPreviewKind.DEMOLISH_RED, demKind);
         assertFalse(ProjectionMath.shouldRenderFacingArrow(demKind));
         float[] demRgb = ProjectionMath.previewRgb(demKind);
@@ -565,29 +565,29 @@ public class ProjectionAndPlannerTest {
 
         // 所有非放置类工具绝不能产生青色放置框或朝向箭头
         ProjectionMath.ToolPreviewKind bpCap =
-                ProjectionMath.resolveToolPreviewKind("BLUEPRINT", false, true, "whitelist");
+                ProjectionMath.resolveToolPreviewKind("BLUEPRINT", false, true, "restore");
         ProjectionMath.ToolPreviewKind bpPlace =
-                ProjectionMath.resolveToolPreviewKind("BLUEPRINT", false, false, "whitelist");
+                ProjectionMath.resolveToolPreviewKind("BLUEPRINT", false, false, "restore");
         ProjectionMath.ToolPreviewKind cull =
-                ProjectionMath.resolveToolPreviewKind("CULLING", false, false, "whitelist");
+                ProjectionMath.resolveToolPreviewKind("CULLING", false, false, "restore");
         ProjectionMath.ToolPreviewKind regWl =
-                ProjectionMath.resolveToolPreviewKind("REGION", false, false, "whitelist");
+                ProjectionMath.resolveToolPreviewKind("REGION", false, false, "restore");
         ProjectionMath.ToolPreviewKind regBl =
-                ProjectionMath.resolveToolPreviewKind("REGION", false, false, "blacklist");
+                ProjectionMath.resolveToolPreviewKind("REGION", false, false, "remove");
         ProjectionMath.ToolPreviewKind regPas =
                 ProjectionMath.resolveToolPreviewKind("REGION", false, false, "passive");
         ProjectionMath.ToolPreviewKind regLine =
                 ProjectionMath.resolveToolPreviewKind("REGION", false, false, "line");
         ProjectionMath.ToolPreviewKind wrench =
-                ProjectionMath.resolveToolPreviewKind("WRENCH", false, false, "whitelist");
+                ProjectionMath.resolveToolPreviewKind("WRENCH", false, false, "restore");
         ProjectionMath.ToolPreviewKind nav =
-                ProjectionMath.resolveToolPreviewKind("NAV", false, false, "whitelist");
+                ProjectionMath.resolveToolPreviewKind("NAV", false, false, "restore");
 
         assertEquals(ProjectionMath.ToolPreviewKind.BLUEPRINT_CAPTURE_BLUE, bpCap);
         assertEquals(ProjectionMath.ToolPreviewKind.NONE, bpPlace);
         assertEquals(ProjectionMath.ToolPreviewKind.CULLING_AMBER, cull);
-        assertEquals(ProjectionMath.ToolPreviewKind.REGION_WHITELIST_GREEN, regWl);
-        assertEquals(ProjectionMath.ToolPreviewKind.REGION_BLACKLIST_RED, regBl);
+        assertEquals(ProjectionMath.ToolPreviewKind.REGION_RESTORE_GREEN, regWl);
+        assertEquals(ProjectionMath.ToolPreviewKind.REGION_REMOVE_RED, regBl);
         assertEquals(ProjectionMath.ToolPreviewKind.REGION_PASSIVE_ORANGE, regPas);
         assertEquals(ProjectionMath.ToolPreviewKind.REGION_LINE_PURPLE, regLine);
         assertEquals(ProjectionMath.ToolPreviewKind.WRENCH_GOLD, wrench);

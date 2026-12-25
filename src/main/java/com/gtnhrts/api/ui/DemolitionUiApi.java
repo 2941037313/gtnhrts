@@ -139,7 +139,7 @@ public final class DemolitionUiApi {
         DemolitionManager.DemolitionTarget dt = DemolitionManager.get().addTarget(mc.theWorld, pos, false);
         return dt != null
                 ? UiActionResult.ok(RtsI18n.zhEn("已加入拆除队列: ", "Added to demolition queue: ") + dt.label + " @" + pos)
-                : UiActionResult.fail("NOT_DEMOLISHABLE", RtsI18n.zhEn("该方块不可拆除或已被被动黑名单保护。", "Block cannot be demolished or is protected by passive blacklist."));
+                : UiActionResult.fail("NOT_DEMOLISHABLE", RtsI18n.zhEn("该方块不可拆除或受产线保护。", "Block cannot be demolished or is protected by a production line."));
     }
 
     public UiActionResult addBox(BlockPos3 corner1, BlockPos3 corner2) {
