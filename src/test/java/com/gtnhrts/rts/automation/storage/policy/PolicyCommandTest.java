@@ -11,6 +11,7 @@ import com.gtnhrts.rts.api.core.CommandOrigin;
 import com.gtnhrts.rts.api.core.CommandResult;
 import com.gtnhrts.rts.api.core.RtsCommand;
 import com.gtnhrts.rts.api.data.DataStoreException;
+import com.gtnhrts.rts.api.data.ScopeId;
 import com.gtnhrts.rts.autocore.policy.AccessMode;
 import com.gtnhrts.rts.autocore.policy.ListMode;
 import com.gtnhrts.rts.autocore.policy.PolicyCodes;
@@ -23,11 +24,15 @@ import com.gtnhrts.rts.core.perm.ModuleCheck;
 import com.gtnhrts.rts.core.perm.PermissionDecision;
 import com.gtnhrts.rts.core.perm.PermissionService;
 import com.gtnhrts.rts.core.perm.PlayerCheck;
+import com.gtnhrts.rts.core.perm.DefaultPermissionService;
+import com.gtnhrts.rts.core.perm.PermissionPolicyAssembler;
 import com.gtnhrts.rts.core.command.CommandRegistryImpl;
 import com.gtnhrts.rts.api.module.ModuleId;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.Set;
 import org.junit.jupiter.api.Test;
 
 final class PolicyCommandTest {
@@ -296,5 +301,38 @@ final class PolicyCommandTest {
         assertTrue(registry.names().contains("rts.policy.storage-rule.set"));
         assertTrue(registry.names().contains("rts.policy.machine-rule.set"));
         assertEquals(PolicyCommands.COMMANDS.size(), registry.names().size());
+    }
+
+    @Test
+    void realP025AssemblerAndDefaultServiceAuthorizeLocalPlayerAndRejectOtherActor() {
+        UUID player = UUID.fromString("00000000-0000-0000-0000-000000000101");
+        UUID other = UUID.fromString("00000000-0000-0000-0000-000000000102");
+        ScopeId scope = ScopeId.solo("save-p047-auth");
+        var assembly = new PermissionPolicyAssembler().assemble(player, scope,
+                Set.of(new ModuleId("core")), List.of(), false);
+        assertTrue(assembly.issues().isEmpty());
+        DefaultPermissionService service = new DefaultPermissionService(assembly.policy());
+        PolicyStoreQuarantineTest.Rig rig = PolicyStoreQuarantineTest.rig();
+        rig.repository.load(1L);
+        PolicyCommands commands = new PolicyCommands(rig.repository, service);
+        CommandId allowedId = nextId();
+        RtsCommand allowedCommand = new RtsCommand(allowedId, "rts.policy.workspace.add",
+                boxArgs(1L, "real-auth-base", 0, 16), CommandOrigin.PLAYER_UI, player.toString());
+        CommandResult allowed = commands.execute(new CommandContext(allowedId, CommandOrigin.PLAYER_UI,
+                player.toString(), 1L, Map.of()), allowedCommand);
+        assertTrue(allowed.accepted(), allowed.code() + " " + allowed.messageKey());
+        assertEquals(2L, allowed.revision());
+        assertEquals(1, rig.repository.snapshot().orElseThrow().rules().regions().size());
+
+        CommandId deniedId = nextId();
+        RtsCommand deniedCommand = new RtsCommand(deniedId, "rts.policy.workspace.add",
+                boxArgs(2L, "real-auth-other", 0, 16), CommandOrigin.PLAYER_UI, other.toString());
+        CommandResult denied = commands.execute(new CommandContext(deniedId, CommandOrigin.PLAYER_UI,
+                other.toString(), 2L, Map.of()), deniedCommand);
+        assertFalse(denied.accepted());
+        assertEquals(PolicyCodes.NOT_AUTHORIZED, denied.code());
+        assertEquals(2L, rig.repository.snapshot().orElseThrow().revision());
+        assertEquals(1, rig.repository.snapshot().orElseThrow().rules().regions().size());
+        assertEquals(1, rig.mainHandle.saves, "denied edit wrote nothing");
     }
 }

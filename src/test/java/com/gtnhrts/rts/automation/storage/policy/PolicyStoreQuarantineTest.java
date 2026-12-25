@@ -9,6 +9,7 @@ import com.gtnhrts.rts.api.data.DataCodecException;
 import com.gtnhrts.rts.api.data.DataKey;
 import com.gtnhrts.rts.api.data.DataStoreException;
 import com.gtnhrts.rts.api.data.ScopeId;
+import com.gtnhrts.rts.api.diag.DiagnosticSink;
 import com.gtnhrts.rts.autocore.policy.AccessMode;
 import com.gtnhrts.rts.autocore.policy.ListMode;
 import com.gtnhrts.rts.autocore.policy.PolicyBox;
@@ -21,12 +22,24 @@ import com.gtnhrts.rts.autocore.policy.RegionKind;
 import com.gtnhrts.rts.autocore.policy.StorageRule;
 import com.gtnhrts.rts.autocore.policy.TargetMask;
 import com.gtnhrts.rts.core.store.Backup;
+import com.gtnhrts.rts.core.store.DataStoreImpl;
+import com.gtnhrts.rts.core.store.KindRegistry;
+import com.gtnhrts.rts.core.store.NioStoreFileOps;
+import com.gtnhrts.rts.core.store.StoreFileOps;
 import com.gtnhrts.rts.core.store.StoreHandle;
+import com.gtnhrts.rts.core.scope.DataRoot;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Clock;
+import java.time.Instant;
+import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 final class PolicyStoreQuarantineTest {
 
@@ -73,6 +86,74 @@ final class PolicyStoreQuarantineTest {
         @Override
         public void close() {
             closed = true;
+        }
+    }
+
+    static final class FailingOps implements StoreFileOps {
+        private final NioStoreFileOps delegate = new NioStoreFileOps();
+        boolean failStaged;
+
+        @Override
+        public byte[] readAllBytes(Path path) throws IOException {
+            return delegate.readAllBytes(path);
+        }
+
+        @Override
+        public boolean exists(Path path) throws IOException {
+            return delegate.exists(path);
+        }
+
+        @Override
+        public long size(Path path) throws IOException {
+            return delegate.size(path);
+        }
+
+        @Override
+        public void createDirectories(Path path) throws IOException {
+            delegate.createDirectories(path);
+        }
+
+        @Override
+        public List<Path> list(Path directory) throws IOException {
+            return delegate.list(directory);
+        }
+
+        @Override
+        public void writeNew(Path path, byte[] bytes) throws IOException {
+            if (failStaged && path.getFileName().toString().endsWith(".staged")) {
+                throw new IOException("injected staged write failure");
+            }
+            delegate.writeNew(path, bytes);
+        }
+
+        @Override
+        public void forceFile(Path path) throws IOException {
+            delegate.forceFile(path);
+        }
+
+        @Override
+        public void moveAtomic(Path source, Path target) throws IOException {
+            delegate.moveAtomic(source, target);
+        }
+
+        @Override
+        public void forceDir(Path directory) throws IOException {
+            delegate.forceDir(directory);
+        }
+
+        @Override
+        public void delete(Path path) throws IOException {
+            delegate.delete(path);
+        }
+
+        @Override
+        public void deleteDir(Path directory) throws IOException {
+            delegate.deleteDir(directory);
+        }
+
+        @Override
+        public boolean isSymbolicLink(Path path) throws IOException {
+            return delegate.isSymbolicLink(path);
         }
     }
 
@@ -231,5 +312,136 @@ final class PolicyStoreQuarantineTest {
         assertEquals(3L, changed.revision());
         assertTrue(changed.rules().regions().stream().noneMatch(r -> r.id().equals("base")));
         assertTrue(rig.mainHandle.value.regions().isEmpty());
+    }
+
+    private static DataStoreImpl realStore(Path temp, Clock clock, String session,
+            StoreFileOps ops, DiagnosticSink sink) {
+        return new DataStoreImpl(DataRoot.of(temp.resolve("game")), new KindRegistry(), ops, clock, sink, session);
+    }
+
+    private static final Clock FIXED = Clock.fixed(Instant.parse("2026-12-25T00:00:00Z"), ZoneOffset.UTC);
+
+    @Test
+    void realP009ReopenDerivesChecksumAndPersistsBothDatasets(@TempDir Path temp) {
+        DiagnosticSink sink = event -> { };
+        ScopeId scope = ScopeId.solo("save-p047");
+        PolicyRepository first = new PolicyRepository(realStore(temp, FIXED, "one", new NioStoreFileOps(), sink),
+                scope, 0, sink);
+        PolicySnapshot initial = first.load(10L);
+        assertFalse(initial.readOnly());
+        assertEquals(PolicyRules.empty(), initial.rules());
+        PolicyRules initialRules = sampleRules();
+        assertTrue(first.save(initialRules, 1L, 11L).accepted());
+        assertTrue(first.storageRulesStore().checksum() != null && first.passiveBlacklistStore().checksum() != null);
+
+        PolicyRepository reopened = new PolicyRepository(
+                realStore(temp, FIXED, "two", new NioStoreFileOps(), sink), scope, 0, sink);
+        PolicySnapshot loaded = reopened.load(20L);
+        assertFalse(loaded.readOnly());
+        assertEquals(initialRules, loaded.rules());
+        assertTrue(reopened.storageRulesStore().checksum() != null, "checksum derived from public EnvelopeCodec");
+        assertTrue(reopened.passiveBlacklistStore().checksum() != null);
+        PolicyRegion line = new PolicyRegion("line-new", RegionKind.PASSIVE_LINE, 0,
+                new PolicyBox(20, 60, 20, 22, 70, 22), TargetMask.BOTH, ListMode.NONE, true);
+        List<PolicyRegion> changedRegions = List.of(
+                new PolicyRegion("base", RegionKind.WORKSPACE, 0, new PolicyBox(0, 60, 0, 16, 80, 16),
+                        TargetMask.BOTH, ListMode.NONE, true), line);
+        PolicyRules changed = initialRules.withRegions(changedRegions).withStorageRules(List.of(
+                new StorageRule("chest:new", 0, ListMode.WHITELIST, AccessMode.DEPOSIT_ONLY)));
+        PolicyRepository.SaveOutcome saved = reopened.save(changed, loaded.revision(), 21L);
+        assertTrue(saved.accepted(), () -> saved.code() + " " + saved.messageKey());
+        assertEquals(2L, saved.snapshot().revision());
+
+        PolicyRepository third = new PolicyRepository(
+                realStore(temp, FIXED, "three", new NioStoreFileOps(), sink), scope, 0, sink);
+        PolicySnapshot afterRestart = third.load(30L);
+        assertFalse(afterRestart.readOnly());
+        assertEquals(changed, afterRestart.rules());
+        assertEquals(2, afterRestart.rules().regions().size());
+    }
+
+    @Test
+    void realP009BatchCasConflictAndStagedWriteFailureKeepBothDatasetsOld(@TempDir Path temp) {
+        DiagnosticSink sink = event -> { };
+        ScopeId scope = ScopeId.solo("save-p047-cas");
+        PolicyRepository original = new PolicyRepository(
+                realStore(temp, FIXED, "original", new NioStoreFileOps(), sink), scope, 0, sink);
+        original.load(1L);
+        assertTrue(original.save(sampleRules(), 1L, 2L).accepted());
+        PolicyRegion extraLine = new PolicyRegion("line-two", RegionKind.PASSIVE_LINE, 0,
+                new PolicyBox(30, 60, 30, 32, 70, 32), TargetMask.BOTH, ListMode.NONE, true);
+        PolicyRules passiveChanged = new PolicyRules(List.of(
+                sampleRules().regions().get(0), extraLine), sampleRules().storageRules(), List.of(), sampleRules().settings());
+        PolicyRepository competing = new PolicyRepository(
+                realStore(temp, FIXED, "competing", new NioStoreFileOps(), sink), scope, 0, sink);
+        PolicySnapshot competingLoaded = competing.load(3L);
+        assertTrue(competing.save(passiveChanged, competingLoaded.revision(), 4L).accepted());
+
+        PolicySnapshot oldSnapshot = original.snapshot().orElseThrow();
+        PolicyRules attempted = sampleRules().withRegions(List.of(
+                sampleRules().regions().get(0),
+                new PolicyRegion("line-attempt", RegionKind.PASSIVE_LINE, 0,
+                        new PolicyBox(40, 60, 40, 42, 70, 42), TargetMask.BOTH, ListMode.NONE, true)))
+                .withStorageRules(List.of(new StorageRule("chest:attempt", 0, ListMode.BLACKLIST, AccessMode.NONE)));
+        PolicyRepository.SaveOutcome stale = original.save(attempted, oldSnapshot.revision(), 5L);
+        assertFalse(stale.accepted());
+        assertEquals(PolicyCodes.REVISION_MISMATCH_OR_SAVE_FAILED, stale.code());
+        assertEquals(oldSnapshot, original.snapshot().orElseThrow());
+        PolicyRepository verify = new PolicyRepository(
+                realStore(temp, FIXED, "verify-cas", new NioStoreFileOps(), sink), scope, 0, sink);
+        assertEquals(passiveChanged, verify.load(6L).rules(), "no main/passive partial write on CAS failure");
+
+        // Real filesystem write fault before WAL commit leaves both old datasets intact.
+        FailingOps failingOps = new FailingOps();
+        PolicyRepository writeFault = new PolicyRepository(
+                realStore(temp.resolve("fault"), FIXED, "fault-one", failingOps, sink), scope, 0, sink);
+        writeFault.load(1L);
+        assertTrue(writeFault.save(sampleRules(), 1L, 2L).accepted());
+        PolicySnapshot beforeFault = writeFault.snapshot().orElseThrow();
+        failingOps.failStaged = true;
+        PolicyRepository.SaveOutcome fault = writeFault.save(attempted, beforeFault.revision(), 3L);
+        assertFalse(fault.accepted());
+        assertEquals(PolicyCodes.REVISION_MISMATCH_OR_SAVE_FAILED, fault.code());
+        assertEquals(beforeFault, writeFault.snapshot().orElseThrow());
+        PolicyRepository afterFault = new PolicyRepository(
+                realStore(temp.resolve("fault"), FIXED, "fault-verify", new NioStoreFileOps(), sink), scope, 0, sink);
+        assertEquals(sampleRules(), afterFault.load(4L).rules());
+        failingOps.failStaged = false;
+        PolicyRepository.SaveOutcome retried = writeFault.save(attempted, beforeFault.revision(), 5L);
+        assertTrue(retried.accepted(), () -> retried.code() + " " + retried.messageKey());
+        PolicyRepository finalRead = new PolicyRepository(
+                realStore(temp.resolve("fault"), FIXED, "fault-final", new NioStoreFileOps(), sink), scope, 0, sink);
+        assertEquals(attempted, finalRead.load(6L).rules());
+    }
+
+    @Test
+    void realP009CorruptFileQuarantinesAndRepositoryIsReadOnlyWithoutOverwriting(@TempDir Path temp)
+            throws IOException {
+        DiagnosticSink sink = event -> { };
+        ScopeId scope = ScopeId.solo("save-p047-corrupt");
+        PolicyRepository healthy = new PolicyRepository(
+                realStore(temp, FIXED, "healthy", new NioStoreFileOps(), sink), scope, 0, sink);
+        healthy.load(1L);
+        assertTrue(healthy.save(sampleRules(), 1L, 2L).accepted());
+        Path target = null;
+        try (var walk = Files.walk(temp.resolve("game"))) {
+            target = walk.filter(Files::isRegularFile).filter(path -> path.getFileName().toString().equals("policy.rtsd"))
+                    .filter(path -> path.toString().replace('\\', '/').contains("storage-rules"))
+                    .findFirst().orElseThrow();
+        }
+        byte[] corrupt = "{not-json-corrupt-policy".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        Files.write(target, corrupt);
+        PolicyRepository after = new PolicyRepository(
+                realStore(temp, FIXED, "after-corrupt", new NioStoreFileOps(), sink), scope, 0, sink);
+        PolicySnapshot snapshot = after.load(3L);
+        assertTrue(snapshot.readOnly());
+        assertEquals(PolicyRules.empty(), snapshot.rules());
+        assertEquals(PolicyStore.State.READ_ONLY, after.storageRulesStore().state());
+        assertEquals(PolicyCodes.READ_ONLY_OR_CORRUPT, after.storageRulesStore().lastCode());
+        PolicyRepository.SaveOutcome denied = after.save(sampleRules(), snapshot.revision(), 4L);
+        assertFalse(denied.accepted());
+        assertEquals(PolicyCodes.READ_ONLY_OR_CORRUPT, denied.code());
+        assertTrue(Files.exists(target), "corrupt original is preserved/quarantined, not deleted");
+        assertEquals(new String(corrupt, java.nio.charset.StandardCharsets.UTF_8), Files.readString(target));
     }
 }
