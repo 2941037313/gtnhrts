@@ -1,0 +1,9 @@
+rts.ai.http.error.auth=Authentication required
+rts.ai.http.error.forbidden=Request origin or permissions are not allowed
+rts.ai.http.error.badRequest=Invalid HTTP request
+rts.ai.http.error.tooLarge=Request body is too large
+rts.ai.http.error.rateLimited=Too many requests
+rts.ai.http.error.methodNotAllowed=HTTP method is not allowed for this route
+rts.ai.http.error.notFound=Route not found
+rts.ai.http.status=AI HTTP service status
+rts.ai.http.tools=Available AI tools

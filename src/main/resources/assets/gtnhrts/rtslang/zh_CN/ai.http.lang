@@ -1,0 +1,9 @@
+rts.ai.http.error.auth=需要身份验证
+rts.ai.http.error.forbidden=请求来源或权限不被允许
+rts.ai.http.error.badRequest=无效的 HTTP 请求
+rts.ai.http.error.tooLarge=请求体超出限制
+rts.ai.http.error.rateLimited=请求过于频繁
+rts.ai.http.error.methodNotAllowed=该路由不允许此 HTTP 方法
+rts.ai.http.error.notFound=未找到路由
+rts.ai.http.status=AI HTTP 服务状态
+rts.ai.http.tools=可用的 AI 工具
