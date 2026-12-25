@@ -23,7 +23,15 @@ public record PlanCoreDraft(
         List<FailureEvidence> failures,
         List<PlanDiagnostic> diagnostics,
         long nodesVisited,
-        long elapsedMillis) {
+        long elapsedMillis,
+        SearchTerminationEvidence terminal) {
+    /** Backward-compatible original constructor: terminal typed conservatively from outcome. */
+    public PlanCoreDraft(SearchOutcome outcome, List<PlanStage> stages, List<PlanEdge> edges,
+            Map<ResourceKey, Integer> baseResourcesUsed, List<FailureEvidence> failures,
+            List<PlanDiagnostic> diagnostics, long nodesVisited, long elapsedMillis) {
+        this(outcome, stages, edges, baseResourcesUsed, failures, diagnostics, nodesVisited, elapsedMillis,
+                SearchTerminationEvidence.derived(outcome, nodesVisited, elapsedMillis));
+    }
 
     private static final Comparator<FailureEvidence> FAILURE_ORDER = Comparator
             .comparingInt(FailureEvidence::depth).reversed()
@@ -40,6 +48,10 @@ public record PlanCoreDraft(
         Objects.requireNonNull(baseResourcesUsed, "baseResourcesUsed");
         Objects.requireNonNull(failures, "failures");
         Objects.requireNonNull(diagnostics, "diagnostics");
+        Objects.requireNonNull(terminal, "terminal");
+        if (terminal.outcome() != outcome) {
+            throw new IllegalArgumentException("terminal outcome must match draft outcome");
+        }
         if (nodesVisited < 0 || elapsedMillis < 0) {
             throw new IllegalArgumentException("nodesVisited/elapsedMillis must be >= 0");
         }
@@ -60,6 +72,9 @@ public record PlanCoreDraft(
             failureCopy.add(Objects.requireNonNull(failure, "failure"));
         }
         failureCopy.sort(FAILURE_ORDER);
+        for (int i = 0; i < failureCopy.size(); i++) {
+            failureCopy.set(i, failureCopy.get(i).withTerminal(terminal));
+        }
         List<PlanDiagnostic> diagnosticCopy = PlanCoreDiagnostics.distinctSorted(diagnostics);
         if (outcome == SearchOutcome.READY) {
             if (!failures.isEmpty() || !failureCopy.isEmpty()) {
@@ -81,6 +96,12 @@ public record PlanCoreDraft(
         baseResourcesUsed = base;
         failures = Collections.unmodifiableList(failureCopy);
         diagnostics = diagnosticCopy;
+        if (outcome == SearchOutcome.EXHAUSTED && !terminal.failuresAuthoritative()) {
+            throw new IllegalArgumentException("EXHAUSTED terminal must authorize failure evidence");
+        }
+        if (outcome != SearchOutcome.EXHAUSTED && !failureCopy.isEmpty()) {
+            throw new IllegalArgumentException("only EXHAUSTED may carry failure evidence");
+        }
     }
 
     public boolean ready() {

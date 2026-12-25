@@ -89,7 +89,9 @@ final class NeedResolver {
         if (activeKeys.contains(key)) {
             failures.add(new FailureEvidence(key, need, ledger.availableRaw(key), depth,
                     ledger.stageCount(), List.of(RouteRejectionReason.SELF_LOOP),
-                    List.of(), List.of(), false, 1, List.of("cycle", "sum:cycle:" + key.canonical())));
+                    List.of(), List.of(), false, 1, List.of("cycle", "sum:cycle:" + key.canonical()),
+                    RouteFailureCause.CYCLE, List.of(), List.of(), List.of(),
+                    SearchTerminationEvidence.untyped()));
             return false;
         }
         RouteExpander.Expanded expanded = expander.expand(key, need, ledger, reservedTools,
@@ -100,10 +102,22 @@ final class NeedResolver {
         List<AltAttempt> attempts = new ArrayList<>();
         List<StationReject> stationRejects = new ArrayList<>();
         List<String> steps = new ArrayList<>();
+        List<SlotAllocationEvidence> nodeSlotEvidence = new ArrayList<>();
+        List<PortConstraintEvidence> nodePortEvidence = new ArrayList<>();
+        List<RouteTrace> traces = new ArrayList<>();
+        for (RouteOption option : routes) {
+            traces.add(new RouteTrace(option));
+        }
         if (routes.isEmpty()) {
+            List<CandidateRouteEvidence> typedRejected = rejectedRoutes(expanded.decision().rejected(), 0);
+            RouteFailureCause cause = aggregateCause(typedRejected.stream().map(CandidateRouteEvidence::cause).toList());
+            if (cause == RouteFailureCause.LEGACY_UNSPECIFIED || cause == RouteFailureCause.NONE) {
+                cause = routeReasons.isEmpty() ? RouteFailureCause.ROUTE_REJECTED : causeOfRejection(routeReasons.get(0));
+            }
             failures.add(new FailureEvidence(key, need, ledger.availableRaw(key), depth,
                     ledger.stageCount(), routeReasons, List.of(), List.of(), false, 1,
-                    List.of("no_eligible_route", "sum:no_route")));
+                    List.of("no_eligible_route", "sum:no_route"), cause, typedRejected, List.of(), List.of(),
+                    SearchTerminationEvidence.untyped()));
             return false;
         }
         guard.checkCandidates(routes.size());
@@ -112,8 +126,12 @@ final class NeedResolver {
         }
         activeKeys.addLast(key);
         try {
+            int routeOrdinal = -1;
             for (RouteOption option : routes) {
+                routeOrdinal++;
+                RouteTrace trace = traces.get(routeOrdinal);
                 if (guard.stopped()) {
+                    markStopped(trace, guard);
                     break;
                 }
                 Recipe recipe = option.recipe();
@@ -123,6 +141,7 @@ final class NeedResolver {
                 Set<ResourceKey> ownTools = toolKeys(recipe);
                 if (ProductProtection.isConsumed(recipe, ownTools)) {
                     attempts.add(new AltAttempt(key, need, false, "reserved_tool_protected"));
+                    trace.fail(RouteAttemptOutcome.DISABLED, RouteFailureCause.RESERVED_TOOL_PROTECTED, "", null);
                     restore(routeSnapshot, reservedSnapshot);
                     continue;
                 }
@@ -130,9 +149,11 @@ final class NeedResolver {
                 int routeStageIndex = ledger.stageCount();
                 guard.checkStages(routeStageIndex + 1);
                 if (guard.stopped()) {
+                    markStopped(trace, guard);
                     restore(routeSnapshot, reservedSnapshot);
                     break;
                 }
+                int stationRejectMark = stationRejects.size();
                 List<Station> eligibleStations = new ArrayList<>();
                 for (Station station : request.stations()) {
                     StationEligibility.Assessment assessment = StationEligibility.assess(station,
@@ -146,6 +167,8 @@ final class NeedResolver {
                 if (eligibleStations.isEmpty()) {
                     attempts.add(new AltAttempt(key, need, false, "no_eligible_station"));
                     steps.add("station:none");
+                    trace.fail(RouteAttemptOutcome.NO_STATION, RouteFailureCause.NO_ELIGIBLE_STATION,
+                            stationCode(stationRejects.subList(stationRejectMark, stationRejects.size())), null);
                     restore(routeSnapshot, reservedSnapshot);
                     continue;
                 }
@@ -159,6 +182,8 @@ final class NeedResolver {
                 if (selectedOptional == null || selectedOptional.isEmpty()
                         || !eligibleStations.contains(selectedOptional.get())) {
                     attempts.add(new AltAttempt(key, need, false, "station_selector_invalid"));
+                    trace.fail(RouteAttemptOutcome.INTERNAL_ERROR, RouteFailureCause.STATION_SELECTOR_INVALID,
+                            "", null);
                     restore(routeSnapshot, reservedSnapshot);
                     continue;
                 }
@@ -178,40 +203,84 @@ final class NeedResolver {
                 }
                 if (batchDecision == null) {
                     attempts.add(new AltAttempt(key, need, false, "batch_hook_null"));
+                    trace.fail(RouteAttemptOutcome.INTERNAL_ERROR, RouteFailureCause.BATCH_HOOK_INVALID, "", null);
                     restore(routeSnapshot, reservedSnapshot);
                     continue;
                 }
                 diagnostics.addAll(batchDecision.diagnostics());
+                addPortEvidence(nodePortEvidence, batchDecision.diagnostics(), batchDecision.requiredPorts(),
+                        batchDecision.chains(), batchDecision.feasible());
                 if (!batchDecision.feasible() || batchDecision.batches() <= 0
                         || batchDecision.yieldPerBatch() <= 0 || !batchDecision.slotFit()
                         || (long) batchDecision.batches() * batchDecision.yieldPerBatch() < need) {
-                    attempts.add(new AltAttempt(key, need, false,
-                            batchDecision.feasible() ? "batch_yield_insufficient"
-                                    : batchDecision.rejectReason()));
+                    String reason = batchDecision.feasible() ? "batch_yield_insufficient"
+                            : batchDecision.rejectReason();
+                    attempts.add(new AltAttempt(key, need, false, reason));
+                    classifyBatchFailure(trace, batchDecision);
                     restore(routeSnapshot, reservedSnapshot);
                     continue;
                 }
                 int quantum = CoreBatchPlanner.effectiveQuantum(recipe);
+                int failuresBefore = failures.size();
                 SlotAllocator.Result allocation = SlotAllocator.allocate(ledger, recipe,
                         batchDecision.batches(), quantum,
                         (shortageKey, amount) -> ensure(shortageKey, amount, depth + 1));
+                nodeSlotEvidence.addAll(allocation.slotEvidence());
                 attempts.addAll(allocation.attempts());
                 if (guard.stopped()) {
+                    markStopped(trace, guard);
                     restore(routeSnapshot, reservedSnapshot);
                     break;
                 }
                 if (!allocation.success()) {
+                    RouteFailureCause nested = nestedCause(failures, failuresBefore);
+                    RouteAttemptOutcome outcome;
+                    RouteFailureCause cause;
+                    String code;
+                    boolean typedQuantumBlocked = allocation.slotEvidence().stream()
+                            .anyMatch(SlotAllocationEvidence::quantumBlocked);
+                    if (typedQuantumBlocked) {
+                        outcome = RouteAttemptOutcome.QUANTUM;
+                        cause = RouteFailureCause.QUANTUM_BLOCKED;
+                        code = PlanCoreDiagnostics.BATCH_QUANTUM;
+                    } else if (nested == RouteFailureCause.CYCLE) {
+                        outcome = RouteAttemptOutcome.CYCLE;
+                        cause = RouteFailureCause.CYCLE;
+                        code = "";
+                    } else if (nested == RouteFailureCause.QUANTUM_BLOCKED) {
+                        outcome = RouteAttemptOutcome.QUANTUM;
+                        cause = RouteFailureCause.QUANTUM_BLOCKED;
+                        code = PlanCoreDiagnostics.BATCH_QUANTUM;
+                    } else if (nested == RouteFailureCause.SHARED_PORT_CONFLICT) {
+                        outcome = RouteAttemptOutcome.SHARED_PORT_CONFLICT;
+                        cause = RouteFailureCause.SHARED_PORT_CONFLICT;
+                        code = PlanCoreDiagnostics.SHARED_PORT;
+                    } else if (nested != null && nested != RouteFailureCause.LEGACY_UNSPECIFIED
+                            && nested != RouteFailureCause.NONE) {
+                        outcome = RouteAttemptOutcome.UPSTREAM_FAILURE;
+                        cause = nested;
+                        code = "";
+                    } else {
+                        outcome = RouteAttemptOutcome.MISSING;
+                        cause = RouteFailureCause.MISSING_RESOURCE;
+                        code = "RTS-PLAN-007";
+                    }
+                    trace.fail(outcome, cause, code, allocation.missingResource());
                     failures.add(new FailureEvidence(allocation.missingResource(),
                             allocation.required(), allocation.available(), depth + 1,
                             ledger.stageCount(), List.of(), allocation.attempts(),
-                            stationRejects, allocation.quantumBlocked(), allocation.quantum(),
-                            allocation.steps()));
+                            new ArrayList<>(stationRejects), allocation.quantumBlocked(), allocation.quantum(),
+                            allocation.steps(), cause,
+                            typedRoutes(traces, routeOrdinal, expanded.decision().rejected()),
+                            new ArrayList<>(nodeSlotEvidence), new ArrayList<>(nodePortEvidence),
+                            SearchTerminationEvidence.untyped()));
                     attempts.add(new AltAttempt(key, need, false, "slot_allocation_failed"));
                     restore(routeSnapshot, reservedSnapshot);
                     continue;
                 }
                 guard.checkStages(ledger.stageCount() + 1);
                 if (guard.stopped()) {
+                    markStopped(trace, guard);
                     restore(routeSnapshot, reservedSnapshot);
                     break;
                 }
@@ -229,26 +298,45 @@ final class NeedResolver {
                 }
                 if (stageResult == null) {
                     attempts.add(new AltAttempt(key, need, false, "stage_hook_null"));
+                    trace.fail(RouteAttemptOutcome.INTERNAL_ERROR, RouteFailureCause.STAGE_HOOK_INVALID, "", null);
                     restore(routeSnapshot, reservedSnapshot);
                     continue;
                 }
                 diagnostics.addAll(stageResult.diagnostics());
+                addPortEvidence(nodePortEvidence, stageResult.diagnostics(), stageResult.requiredPorts(),
+                        stageResult.chains(), stageResult.feasible());
                 if (!stageResult.feasible()) {
                     ResourceKey missing = missingStageResource(recipe, committed,
                             batchDecision.batches());
+                    attempts.add(new AltAttempt(key, need, false, stageResult.rejectReason()));
+                    String code = stageResult.code() == null ? "" : stageResult.code();
+                    if (PlanCoreDiagnostics.SHARED_PORT.equals(code) || hasCode(stageResult.diagnostics(),
+                            PlanCoreDiagnostics.SHARED_PORT)) {
+                        trace.fail(RouteAttemptOutcome.SHARED_PORT_CONFLICT, RouteFailureCause.SHARED_PORT_CONFLICT,
+                                PlanCoreDiagnostics.SHARED_PORT, missing);
+                    } else if ("RTS-PLAN-008".equals(code) || "RTS-PLAN-009".equals(code)) {
+                        trace.fail(RouteAttemptOutcome.MISSING, RouteFailureCause.STAGE_INPUT_MISSING, code, missing);
+                    } else {
+                        trace.fail(RouteAttemptOutcome.STAGE_REJECTED, RouteFailureCause.STAGE_REJECTED, code, missing);
+                    }
                     if (missing != null) {
+                        RouteFailureCause cause = trace.cause == RouteFailureCause.STAGE_REJECTED
+                                ? RouteFailureCause.STAGE_REJECTED : trace.cause;
                         failures.add(new FailureEvidence(missing, need,
                                 Math.max(0, ledger.availableRaw(missing)), depth + 1,
-                                ledger.stageCount(), List.of(), List.of(), stationRejects, false,
-                                quantum, List.of("stage:" + stageResult.rejectReason())));
+                                ledger.stageCount(), List.of(), List.of(), new ArrayList<>(stationRejects), false,
+                                quantum, List.of("stage:" + stageResult.rejectReason()), cause,
+                                typedRoutes(traces, routeOrdinal, expanded.decision().rejected()),
+                                new ArrayList<>(nodeSlotEvidence), new ArrayList<>(nodePortEvidence),
+                                SearchTerminationEvidence.untyped()));
                     }
-                    attempts.add(new AltAttempt(key, need, false, stageResult.rejectReason()));
                     restore(routeSnapshot, reservedSnapshot);
                     continue;
                 }
                 if (!stageResult.consumed().equals(allocation.consumed())
                         || !stageResult.extraStages().isEmpty()) {
                     attempts.add(new AltAttempt(key, need, false, "stage_hook_unsupported"));
+                    trace.fail(RouteAttemptOutcome.STAGE_REJECTED, RouteFailureCause.STAGE_HOOK_UNSUPPORTED, "", null);
                     restore(routeSnapshot, reservedSnapshot);
                     continue;
                 }
@@ -284,18 +372,181 @@ final class NeedResolver {
                             Math.max(1, batchDecision.batches()), chain));
                 }
                 ledger.appendStage(stage, stageResult.guaranteedOutputs());
+                trace.succeed();
                 attempts.add(new AltAttempt(key, need, true, "produced"));
                 return true;
             }
+            for (RouteTrace trace : traces) {
+                if (trace.outcome == null) markStopped(trace, guard);
+            }
+            List<CandidateRouteEvidence> typed = typedRoutes(traces, traces.size() - 1,
+                    expanded.decision().rejected());
+            RouteFailureCause rootCause = aggregateCause(typed.stream().map(CandidateRouteEvidence::cause).toList());
             failures.add(new FailureEvidence(key, need, ledger.availableRaw(key), depth,
-                    ledger.stageCount(), routeReasons, attempts, stationRejects, false, 1,
-                    steps));
+                    ledger.stageCount(), routeReasons, attempts, new ArrayList<>(stationRejects), false, 1,
+                    steps, rootCause, typed, new ArrayList<>(nodeSlotEvidence), new ArrayList<>(nodePortEvidence),
+                    SearchTerminationEvidence.untyped()));
             return false;
         } finally {
             activeKeys.removeLast();
         }
     }
 
+    private static final class RouteTrace {
+        final RouteOption option;
+        RouteAttemptOutcome outcome;
+        RouteFailureCause cause;
+        String code = "";
+        ResourceKey missing;
+        RouteTrace(RouteOption option) { this.option = Objects.requireNonNull(option, "option"); }
+        void fail(RouteAttemptOutcome o, RouteFailureCause c, String code, ResourceKey missing) {
+            this.outcome = Objects.requireNonNull(o, "outcome");
+            this.cause = Objects.requireNonNull(c, "cause");
+            this.code = code == null ? "" : code;
+            this.missing = missing;
+        }
+        void succeed() { outcome = RouteAttemptOutcome.OK; cause = RouteFailureCause.NONE; code = ""; missing = null; }
+    }
+
+    private static void markStopped(RouteTrace trace, SearchGuard guard) {
+        SearchOutcome stopped = guard.stopped() ? guard.outcome() : null;
+        if (stopped == SearchOutcome.CANCELLED) {
+            trace.fail(RouteAttemptOutcome.CANCELLED, RouteFailureCause.CANCELLED, PlanCoreDiagnostics.CANCELLED, null);
+        } else if (stopped == SearchOutcome.TRUNCATED) {
+            trace.fail(RouteAttemptOutcome.TRUNCATED, RouteFailureCause.TRUNCATED,
+                    PlanCoreDiagnostics.BUDGET_EXHAUSTED, null);
+        } else if (stopped == SearchOutcome.BUDGET) {
+            trace.fail(RouteAttemptOutcome.BUDGET_EXHAUSTED, RouteFailureCause.BUDGET_EXHAUSTED,
+                    PlanCoreDiagnostics.BUDGET_EXHAUSTED, null);
+        } else {
+            trace.fail(RouteAttemptOutcome.INTERNAL_ERROR, RouteFailureCause.INTERNAL_ERROR, "", null);
+        }
+    }
+
+    private static List<CandidateRouteEvidence> typedRoutes(List<RouteTrace> traces, int upToInclusive,
+            List<RouteRejection> rejected) {
+        List<CandidateRouteEvidence> out = new ArrayList<>();
+        int limit = Math.min(upToInclusive, traces.size() - 1);
+        for (int i = 0; i <= limit; i++) {
+            RouteTrace trace = traces.get(i);
+            RouteOption o = trace.option;
+            out.add(new CandidateRouteEvidence(i, o.recipe().id(), o.kind(), o.pinned(), o.probabilistic(),
+                    trace.outcome, trace.cause, trace.code, trace.missing, null));
+        }
+        out.addAll(rejectedRoutes(rejected, out.size()));
+        return out;
+    }
+
+    private static List<CandidateRouteEvidence> rejectedRoutes(List<RouteRejection> rejected, int startOrder) {
+        List<CandidateRouteEvidence> out = new ArrayList<>();
+        int order = startOrder;
+        for (RouteRejection rejection : rejected) {
+            RouteRejectionReason reason = rejection.reason();
+            RouteAttemptOutcome outcome = reason == RouteRejectionReason.SELF_LOOP
+                    ? RouteAttemptOutcome.CYCLE : RouteAttemptOutcome.DISABLED;
+            out.add(new CandidateRouteEvidence(order++, rejection.recipeId(), null, false, false, outcome,
+                    causeOfRejection(reason), "", null, reason));
+        }
+        return out;
+    }
+
+    private static RouteFailureCause causeOfRejection(RouteRejectionReason reason) {
+        return switch (reason) {
+            case SELF_LOOP -> RouteFailureCause.CYCLE;
+            case RESERVED_TOOL_PROTECTED -> RouteFailureCause.RESERVED_TOOL_PROTECTED;
+            case TARGET_PROTECTED -> RouteFailureCause.TARGET_PROTECTED;
+            case CHANCED_TARGET_DISALLOWED -> RouteFailureCause.CHANCED_TARGET_DISALLOWED;
+            case PIN_DISABLED, PIN_INFEASIBLE -> RouteFailureCause.PIN_RESTRICTED;
+            case RECYCLE_DISABLED, RECYCLE_NOT_PINNED -> RouteFailureCause.RECYCLE_RESTRICTED;
+            case PASSIVE_LINE, MANUAL_ONLY -> RouteFailureCause.NON_EXECUTABLE_ROUTE;
+            case INVALID_RECIPE, NOT_PRODUCER -> RouteFailureCause.ROUTE_INVALID;
+        };
+    }
+
+    private static RouteFailureCause aggregateCause(List<RouteFailureCause> causes) {
+        List<RouteFailureCause> priority = List.of(RouteFailureCause.CYCLE, RouteFailureCause.QUANTUM_BLOCKED,
+                RouteFailureCause.SHARED_PORT_CONFLICT, RouteFailureCause.MISSING_RESOURCE,
+                RouteFailureCause.STAGE_INPUT_MISSING, RouteFailureCause.UPSTREAM_FAILURE,
+                RouteFailureCause.RESERVED_TOOL_PROTECTED, RouteFailureCause.NO_ELIGIBLE_STATION,
+                RouteFailureCause.BATCH_LIMIT, RouteFailureCause.BATCH_REJECTED,
+                RouteFailureCause.BATCH_YIELD_INSUFFICIENT, RouteFailureCause.STAGE_REJECTED,
+                RouteFailureCause.RESERVED_TOOL_PROTECTED, RouteFailureCause.RESERVED_TOOL_PROTECTED,
+                RouteFailureCause.PIN_RESTRICTED, RouteFailureCause.RECYCLE_RESTRICTED,
+                RouteFailureCause.NON_EXECUTABLE_ROUTE, RouteFailureCause.TARGET_PROTECTED,
+                RouteFailureCause.CHANCED_TARGET_DISALLOWED, RouteFailureCause.ROUTE_INVALID,
+                RouteFailureCause.BUDGET_EXHAUSTED, RouteFailureCause.CANCELLED,
+                RouteFailureCause.TRUNCATED, RouteFailureCause.INTERNAL_ERROR);
+        for (RouteFailureCause candidate : priority) if (causes.contains(candidate)) return candidate;
+        return RouteFailureCause.ROUTE_REJECTED;
+    }
+
+    private static void classifyBatchFailure(RouteTrace trace, BatchDecision decision) {
+        String code = decision.code() == null ? "" : decision.code();
+        if (PlanCoreDiagnostics.SHARED_PORT.equals(code)
+                || hasCode(decision.diagnostics(), PlanCoreDiagnostics.SHARED_PORT)) {
+            trace.fail(RouteAttemptOutcome.SHARED_PORT_CONFLICT, RouteFailureCause.SHARED_PORT_CONFLICT,
+                    PlanCoreDiagnostics.SHARED_PORT, null);
+        } else if (!decision.feasible()) {
+            boolean limit = PlanCoreDiagnostics.BUDGET_EXHAUSTED.equals(code)
+                    || "budget_exhausted".equals(decision.rejectReason())
+                    || "batch_overflow".equals(decision.rejectReason());
+            trace.fail(RouteAttemptOutcome.BATCH_REJECTED,
+                    limit ? RouteFailureCause.BATCH_LIMIT : RouteFailureCause.BATCH_REJECTED, code, null);
+        } else {
+            trace.fail(RouteAttemptOutcome.BATCH_REJECTED, RouteFailureCause.BATCH_YIELD_INSUFFICIENT, code, null);
+        }
+    }
+
+    private static RouteFailureCause nestedCause(List<FailureEvidence> failures, int from) {
+        List<RouteFailureCause> causes = new ArrayList<>();
+        for (int i = from; i < failures.size(); i++) causes.add(failures.get(i).rootCause());
+        RouteFailureCause cause = aggregateCause(causes);
+        return cause == RouteFailureCause.ROUTE_REJECTED ? null : cause;
+    }
+
+    private static String stationCode(List<StationReject> rejects) {
+        if (rejects == null || rejects.isEmpty()) return "";
+        for (StationReject reject : rejects) {
+            if (!Set.of("machine_group", "recipe_kind", "allowed_machine_id").contains(reject.field())) {
+                return "RTS-PLAN-005";
+            }
+        }
+        return "RTS-PLAN-004";
+    }
+
+    private static boolean hasCode(List<PlanDiagnostic> diagnostics, String code) {
+        for (PlanDiagnostic diagnostic : diagnostics) if (code.equals(diagnostic.code())) return true;
+        return false;
+    }
+
+    private static void addPortEvidence(List<PortConstraintEvidence> out, List<PlanDiagnostic> diagnostics,
+            Set<PortId> requiredPorts, List<BatchChain> chains, boolean feasible) {
+        PlanDiagnostic conflict = null;
+        for (PlanDiagnostic diagnostic : diagnostics) {
+            if (PlanCoreDiagnostics.SHARED_PORT.equals(diagnostic.code())) { conflict = diagnostic; break; }
+        }
+        boolean sharedChains = chains.stream().anyMatch(BatchChain::sharedPort);
+        if (conflict != null) {
+            Map<String, Object> args = conflict.args();
+            int capacity = intArg(args.get("capacity"));
+            int demand = intArg(args.get("demand"));
+            String reason = args.get("reason") instanceof String s && !s.isBlank() ? s : conflict.messageKey();
+            PortConstraintEvidence evidence = new PortConstraintEvidence(true, false,
+                    PlanCoreDiagnostics.SHARED_PORT, reason, requiredPorts, chains, capacity, demand);
+            if (!out.contains(evidence)) out.add(evidence);
+        } else if (feasible && sharedChains) {
+            PortConstraintEvidence evidence = new PortConstraintEvidence(true, true, "", "", requiredPorts,
+                    chains, -1, -1);
+            if (!out.contains(evidence)) out.add(evidence);
+        }
+    }
+
+    private static int intArg(Object value) {
+        if (value instanceof Number number && number.longValue() >= 0L && number.longValue() <= Integer.MAX_VALUE) {
+            return number.intValue();
+        }
+        return -1;
+    }
     private void restore(AllocationLedger.Snapshot snapshot,
             LinkedHashSet<ResourceKey> reservedSnapshot) {
         ledger.restore(snapshot);
