@@ -19,3 +19,7 @@ rts.ai.http.error.approvalMismatch=审批内容与本次操作不一致
 rts.ai.http.error.approvalUsed=审批已使用、已过期或不在待审批状态
 rts.ai.http.error.approvalDenied=审批已被拒绝
 rts.ai.http.error.toolUncertain=工具结果尚未确认成功
+rts.ai.http.error.providerNotConfigured=AI 供应商未配置
+rts.ai.http.error.providerAuth=AI 供应商身份验证失败
+rts.ai.http.error.providerTimeout=AI 供应商请求超时
+rts.ai.http.error.providerFailed=AI 供应商请求失败

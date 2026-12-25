@@ -12,17 +12,23 @@ import java.util.function.LongSupplier;
 
 /** Minimal real business bridge: P130 machine/approvals/gateway + explicit loopback HTTP routes. Chat remains unwired. */
 public final class AiHttpBackend implements AiHttpServer.Backend {
+    public interface ChatDelegate { AiHttpServer.Response chat(String bodyJson, String httpRequestId); }
     private static final Set<String> APPROVAL_FIELDS = Set.of("decision", "target", "quantity", "scope", "planHash", "argsHash");
     private final ToolRegistry registry; private final ToolRequestMachine machine; private final ApprovalService approvals;
     private final ToolGateway gateway; private final CancelService cancel; private final LongSupplier nowMs;
-    private final long approvalTtlMs; private final HttpAudit audit;
+    private final long approvalTtlMs; private final HttpAudit audit; private final ChatDelegate chat;
     public AiHttpBackend(ToolRegistry registry, ToolRequestMachine machine, ApprovalService approvals, ToolGateway gateway,
             LongSupplier nowMs, long approvalTtlMs, HttpAudit audit) {
+        this(registry, machine, approvals, gateway, nowMs, approvalTtlMs, audit, null);
+    }
+    public AiHttpBackend(ToolRegistry registry, ToolRequestMachine machine, ApprovalService approvals, ToolGateway gateway,
+            LongSupplier nowMs, long approvalTtlMs, HttpAudit audit, ChatDelegate chat) {
         this.registry = Objects.requireNonNull(registry, "registry"); this.machine = Objects.requireNonNull(machine, "machine");
         this.approvals = Objects.requireNonNull(approvals, "approvals"); this.gateway = Objects.requireNonNull(gateway, "gateway");
         this.cancel = new CancelService(machine); this.nowMs = Objects.requireNonNull(nowMs, "nowMs");
         if (approvalTtlMs <= 0) throw new IllegalArgumentException("approval ttl"); this.approvalTtlMs = approvalTtlMs;
         this.audit = audit;
+        this.chat = chat;
     }
     @Override public AiHttpServer.Response handle(String method, RouteTable.Match match, byte[] body, String requestId) {
         try {
@@ -33,6 +39,9 @@ public final class AiHttpBackend implements AiHttpServer.Backend {
                 case CANCEL -> cancel(parse(body));
                 case CALL -> callTool(parse(body), requestId);
                 case APPROVAL -> approve(match.parameter(), parse(body), requestId);
+                case CHAT -> { if (chat == null) throw new HttpApiError(501, HttpApiError.BAD_REQUEST, "rts.ai.http.error.notImplemented");
+                    String raw = new String(body, StandardCharsets.UTF_8); AiHttpServer.Response r = chat.chat(raw, requestId);
+                    yield new ResponseResult(r.status(), r.json()); }
                 default -> throw new HttpApiError(501, HttpApiError.BAD_REQUEST, "rts.ai.http.error.notImplemented");
             };
             audit(requestId, match.route().name(), result.code, result.status);

@@ -19,3 +19,7 @@ rts.ai.http.error.approvalMismatch=Approval does not match this action
 rts.ai.http.error.approvalUsed=Approval was already used, expired or is not pending
 rts.ai.http.error.approvalDenied=Approval was denied
 rts.ai.http.error.toolUncertain=Tool outcome is not a confirmed success
+rts.ai.http.error.providerNotConfigured=AI provider is not configured
+rts.ai.http.error.providerAuth=AI provider authentication failed
+rts.ai.http.error.providerTimeout=AI provider timed out
+rts.ai.http.error.providerFailed=AI provider request failed
