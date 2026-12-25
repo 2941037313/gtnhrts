@@ -1,6 +1,6 @@
 # P125 · 养蜂数据、物种路线与蜂箱模型 — 交接
 
-- 状态：**DONE_WITH_CAVEAT**（已提交、定向/整树自验全绿，待总控独立复核合入）
+- 状态：**DONE_WITH_CAVEAT · 已合入本地 `rewrite-v2` @ `a6f48bb`**（最终clean分支 `pkg/P125-bees-model @ 613feea`，基b89e1bc，提交 `8f3359b` feat / `b434948` test / `613feea` docs；2026-12-25 11:12 总控复核合入；最新含P117/P047/P056/P106/P052/P033/P131/P016 ArchUnit主线实际 `compileRtsAddonsJava r2Check --no-daemon` BUILD SUCCESSFUL 1m1s，**901 PASSED/0 FAILED** = 纯测试676（既有，160套件bad0）+ r2Test225（既有174 + P12551：model BeeCatalogVersion4/BeeMutationRules7/BeeRoutePlanner9/BeeHiveModel6/BeeSourceGuard7 + source ForestryAbsentDegrade6/OptionalModProbe6/ReflectionFailureDegrade6；全部bad0）；与面包旧基线602+150=752一致无回归。diff35路径=addons.bees.model24生产+en/zh lang2（42键配对）+src/test8类51+交接；只写本包无API/build/旧源。**总控裁决接受 Option B**：rtsPureTest classpath不含rtsAddons，5个纯模型测试类及source测试均放src/test由r2Test执行，未改构建，记真实NEED_SHARED_CHANGE留P001/P016另案；总控已在整树r2Check实际验证。caveat接受并披露：未实机/未打包/未推送；Forestry API/版本前缀/Gendustry槽位布局为公开资料计划值，基础Forestry tile槽位布局未实机冻结，readHive对未知句柄fail-closed UNKNOWN/PARTIAL+RTS-...102/103；Gendustry工业蜂箱当前只返回unknownSpecies单位+104、真实可用待P147；概率/周期不承诺；无独立reviewer仅总控复核；P126接缝见原交接)
 - 执行者：面包（dsh-4rxv8）
 - 分支 / worktree：`pkg/P125-bees-model` @ `.agents/worktrees/P125-bees-model`
 - 基线：`rewrite-v2 @ b89e1bc`（= 派工时 `8de1266` + 之后合入的 P033 4 个提交；代码树含 `efd587b`）
