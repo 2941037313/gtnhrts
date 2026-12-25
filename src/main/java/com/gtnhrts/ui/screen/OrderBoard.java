@@ -154,10 +154,18 @@ final class OrderBoard {
 
     private String timingTip(QueueEntrySnapshot item) {
         var plan = timedPlan(item);
-        return plan == null ? "" : "\n" + OrderTiming.summary(plan, time(item, plan), active(item));
+        String detail = plan == null ? "" : "\n" + OrderTiming.summary(plan, time(item, plan), active(item));
+        // Compact layouts may have no room for a separate total in the header.
+        return orders.size() > 1 ? detail + "\n" + queueTime().label() : detail;
     }
 
-    private void drawQueueTime(CommanderWidgets k, int w, int h, boolean over) {
+    private record QueueTime(long total, boolean partial) {
+        String label() {
+            return zhEn("队列", "Queue ") + OrderTiming.queue(total, partial, false);
+        }
+    }
+
+    private QueueTime queueTime() {
         long total = 0;
         boolean partial = false;
         for (var order : orders) {
@@ -167,9 +175,14 @@ final class OrderBoard {
             total = ProductionTimeline.add(total, schedule.remainingTicks());
             partial |= schedule.overdue();
         }
-        text(OrderTiming.queue(total, partial, w < 95), 0, 0, w, h, 11, k.colors.muted);
-        if (over) k.tooltip(zhEn("队列", "Queue ") + OrderTiming.queue(total, partial, false)
-                + (partial ? zhEn("\n仅统计已有估时的加工，部分任务尚待核对。", "\nOnly estimated work is included.") : "")
+        return new QueueTime(total, partial);
+    }
+
+    private void drawQueueTime(CommanderWidgets k, int w, int h, boolean over) {
+        var time = queueTime();
+        text(OrderTiming.queue(time.total, time.partial, w < 95), 0, 0, w, h, 11, k.colors.muted);
+        if (over) k.tooltip(time.label()
+                + (time.partial ? zhEn("\n仅统计已有估时的加工，部分任务尚待核对。", "\nOnly estimated work is included.") : "")
                 + zhEn("\n不含走路、缺电和网络等待。", "\nExcludes travel, power and network delays."));
     }
 
@@ -285,7 +298,7 @@ final class OrderBoard {
             if (over) {
                 String detail = item.lastPlan != null && state.issue() && !active(item)
                         ? OrderMaterials.issue(item.lastPlan) : "";
-                k.tooltip(item.displayName + (detail.isBlank() ? timingTip(item) : "\n" + detail));
+                k.tooltip(item.displayName + (detail.isBlank() ? "" : "\n" + detail) + timingTip(item));
             }
         }, (item, button) -> {
             var row = ProductionQueue.get().findByEntryId(item.entryId);

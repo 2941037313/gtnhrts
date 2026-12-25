@@ -42,8 +42,7 @@ public final class ProductionTimeline {
             var observation = observations == null ? null : observations.apply(i);
             var station = observation != null && observation.assigned != null ? observation.assigned : stage.station;
             int parallel = observation == null ? 1 : Math.max(1, observation.parallel);
-            long rounds = 1 + (Math.max(1, stage.batches) - 1L) / parallel;
-            long duration = rounds * WorldStation.estimateDurationTicksOn(station, stage.recipe, 1);
+            long duration = duration(stage, station, parallel);
             lanes[i] = lane(stage, station);
             if (observation == null) {
                 steps[i] = new Step(State.PENDING, 0, duration, duration, 0, false, 0);
@@ -108,6 +107,20 @@ public final class ProductionTimeline {
             if (longest < 0 || steps[i].remaining >= steps[longest].remaining) longest = i;
         }
         bottleneck = longest;
+    }
+
+    private static long duration(ProductionPlan.PlannedStage stage, WorldStation station, int parallel) {
+        var recipe = stage.recipe;
+        // Live crafting recipes use a one-tick placeholder. Search and merge already cap plain
+        // workbench stages at one grid fill. The 64-furnace order in
+        // ae2_workbench_e2e took 29–32 ticks for a single fill and Shift pickup.
+        if (recipe.kind == RecipeStep.Kind.CRAFTING_3X3 && recipe.durationTicks == 1
+                && !recipe.craftingGrid.isEmpty() && recipe.extraOutputs.isEmpty()
+                && recipe.inputs.stream().noneMatch(input -> input.nonConsumed || input.isProgrammedCircuit)) {
+            return 30;
+        }
+        long rounds = 1 + (Math.max(1, stage.batches) - 1L) / parallel;
+        return rounds * WorldStation.estimateDurationTicksOn(station, recipe, 1);
     }
 
     private static Object lane(ProductionPlan.PlannedStage stage, WorldStation station) {

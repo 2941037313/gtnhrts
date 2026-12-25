@@ -129,7 +129,7 @@ final class LiquidCommanderPages {
     private Tc4UiApi.Tc4StatusSnapshot cachedTc4Status;
 
     // 路由 8：OreSim 矿脉模拟 + SeedCracker 种子反推
-    private final ExplorationPreferences savedSearch = MiningConfig.exploration();
+    private ExplorationPreferences savedSearch = MiningConfig.exploration();
     String oreTab = savedSearch.tab();
     private final ExplorationPage exploration = new ExplorationPage();
     int oreRadiusChunks = savedSearch.chunks();
@@ -195,7 +195,10 @@ final class LiquidCommanderPages {
     void saveExploration() {
         if (inOreQuery != null && inOilQuery != null) {
             var current = exploration.snapshot(oreTab, inOreQuery.value, inOilQuery.value, oreRadiusChunks);
-            if (!current.equals(savedSearch)) MiningConfig.saveExploration(current);
+            if (!current.equals(savedSearch)) {
+                MiningConfig.saveExploration(current);
+                savedSearch = current;
+            }
         }
     }
     LiquidWidgets.TextInput inStructCx;

@@ -62,6 +62,23 @@ class ProductionTimelineTest {
         assertFalse(reassigned.step(1).estimated());
     }
 
+    @Test void aFullWorkbenchGridCountsAsOneFillAndPickupForTheBottleneck() {
+        var item = ItemKey.of("test:input");
+        var unit = new IngredientSpec(List.of(item), 1, false, false, -1, "");
+        var grid = java.util.Collections.nCopies(9, unit);
+        var recipe = new RecipeStep("craft:grid", RecipeStep.Kind.CRAFTING_3X3, "vanilla:crafting_table",
+                0, -1, 1, grid, grid, true, part, 1, List.of());
+        var full = new ProductionPlan.PlannedStage(1, recipe, null, 64, 64, Map.of(item, 576),
+                List.of(), Set.of(0));
+        var last = new ProductionPlan.PlannedStage(2, recipe, null, 1, 1, Map.of(item, 9),
+                List.of(), Set.of(0));
+        var schedule = order(step(0, first, 50), full, last).timeline();
+        assertEquals(110, schedule.remainingTicks());
+        assertEquals(30, schedule.step(1).duration());
+        assertEquals(schedule.step(1).duration(), schedule.step(2).duration());
+        assertEquals(0, schedule.bottleneck());
+    }
+
     @Test void anIdleMachineCanWorkWhileAnEarlierJobStillNeedsMaterials() {
         var plan = order(step(0, first, 140), step(1, second, 90, 0), step(2, second, 120));
         assertEquals(230, plan.timeline().remainingTicks());
