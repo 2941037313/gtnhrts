@@ -1,6 +1,6 @@
 # P032 · 转移规划器 — 交接
 
-- 状态：**DONE_WITH_CAVEAT · DONE_PENDING_MERGE**（完整 §3 实现、双语资源与纯测已提交自验，待总控复核合入；不自行合并）
+- 状态：**DONE_WITH_CAVEAT · 已合入本地 `rewrite-v2` @ `efd587b`**（最终clean分支 `pkg/P032-transfer-planner @ 51f8180`，基于79e1be9，提交 `a8850a2` feat / `1d90f33` test / `51f8180` docs；2026-12-25 10:09 总控复核合入；在最新含P131/P051/P141/P050/P031/P104/P130/P016 ArchUnit主线实际运行 `compileRtsAutoCoreJava r2Check --no-daemon` BUILD SUCCESSFUL 1m7s，**688 PASSED / 0 FAILED** = 纯测试589（既有P131后577 + P032新增12：TransferPlanTest12；141纯套件bad0，P016 ArchUnit/语言/守卫全绿）+ r2Test99（既有含P131/P051）；与桃酥定向12/12、合法基线79e1be9档案589+66=655一致无回归。diff 79e1be9..51f8180为12路径=7生产autocore.transfer.plan + en/zh automation.transferplan.lang各8键 +1纯测试+2docs；写集严格无他包/无构建修改。caveats接受：纯提案不执行/不点击/不预留/无收据；真实SlotLayout/玩家槽/GT/AE2/LP语义待P034-P037装配；P038双视图不折算，P042负责timeoutTicks/新鲜度/每步核账；非冻结detail tokens(capacity/wholeUnitCapacity/playerKeep/wholeStack/wholeContainer/maxSteps)及归并规则见交接；未实机/未打包/未联网)
 - 分支 / worktree：`pkg/P032-transfer-planner` @ `.agents/worktrees/P032-transfer-planner`
 - 合法基线：**`rewrite-v2@79e1be9`**（含 P031 合入 5faad54，以及最新 P104 整改/P050/P141/P130 等）
 - 提交：`a8850a2 feat(r2-transfer): add deterministic transfer planner`（7 生产 Java + 2 lang = 9 文件）；`1d90f33 test(r2-transfer): cover batch, stack, capacity, fluid and retention boundaries`（1 测试类）；docs 本交接/README。最终 HEAD 以分支 `git rev-parse --short HEAD` 为交回哈希。
