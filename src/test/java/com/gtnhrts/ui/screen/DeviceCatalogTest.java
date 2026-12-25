@@ -85,6 +85,22 @@ class DeviceCatalogTest {
         assertEquals(0, DeviceCatalog.group(all,true,false,new Filter(Category.CHEST,"","",""),null).count());
     }
 
+    @Test void failedFurnaceInspectionKeepsTheControllerVisibleWithoutGrantingAccess() {
+        var furnace = org.mockito.Mockito.spy(WorldStation.gtMultiblock(BASE, "gt.recipe.blastfurnace",
+                "工业高炉", 3, 1000, 0, false, List.of(), List.of(), List.of(), List.of(), List.of()));
+        org.mockito.Mockito.doReturn(true).when(furnace).inspectionFailed();
+        var fault = new Device(furnace, Category.machine(furnace), Access.UNKNOWN,
+                false, false, null, null, State.FAULT, "");
+        var missing = new Device(WorldStation.storage(BASE.up(), "设备未加载"), Category.STORAGE,
+                Access.UNKNOWN, false, false, null, null, State.REMOVED, "");
+        var filter = new Filter(Category.MULTI, "", "", "工业高炉");
+        var result = DeviceCatalog.group(List.of(fault, missing), false, false, filter, null);
+        assertSame(fault, result.find(BASE));
+        assertTrue(fault.identified());
+        assertFalse(fault.available());
+        assertFalse(missing.identified());
+    }
+
     @Test void completeCoordinatesAreExactEvenWhenAnotherAddressHasTheSamePrefixOrSuffix() {
         var devices = List.of(storage(BASE,null,null,true), storage(new BlockPos3(-12,68,860),null,null,true),
                 storage(new BlockPos3(12,68,86),null,null,true));

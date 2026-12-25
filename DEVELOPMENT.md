@@ -6,9 +6,12 @@
 
 [LiquidCommanderScreen](src/main/java/com/gtnhrts/ui/screen/LiquidCommanderScreen.java) 保留现有的游戏容器、背包点击和 NEI 事件入口。[CommanderWindow](src/main/java/com/gtnhrts/ui/screen/CommanderWindow.java) 在该容器内挂载客户端 ModularUI2 面板。库存和配方里的物品、流体是展示控件，点击时调用原有操作。不要给这些预览添加服务端槽位。输入法、合成树画布和专用工具通过同一个面板接入。世界框选仍由 WorldBinding 和建造视口负责。
 
-[主题索引](src/main/resources/assets/gtnhrts/themes.json) 注册深浅两套主题。修改 JSON 后用 [CommanderWidgetTest](src/minecraftTest/java/com/gtnhrts/ui/screen/CommanderWidgetTest.java) 检查 ModularUI2 加载结果、九列库存、列表边界和弹窗命中。测试配置里的 LWJGL、动画接口和集合库只用于在没有 Forge 启动器的测试进程里加载控件。
+[主题索引](src/main/resources/assets/gtnhrts/themes.json) 注册深浅两套主题。修改 JSON 后用 [CommanderWidgetTest](src/minecraftTest/java/com/gtnhrts/ui/screen/CommanderWidgetTest.java) 检查 ModularUI2 加载结果和弹窗命中。[InventoryGridTest](src/minecraftTest/java/com/gtnhrts/ui/screen/InventoryGridTest.java) 和 [DeviceGridTest](src/minecraftTest/java/com/gtnhrts/ui/screen/DeviceGridTest.java) 检查网格滚动和点击。库存列数随可用宽度变化，背包保留九列。
 
-开发客户端支持专用的 **ui_e2e** 检查。在独立的开发客户端工作目录写入名为 **gtnhrts-e2e.trigger** 的文本文件，内容为 **ui_e2e**。检查会新建临时测试世界，打开主面板、工具和弹窗，并验证搜索、任务数量、取消操作和书签。NEI 使用内存中的独立面板。执行结束后客户端退出，结果写入同目录的 **e2e_report.txt**。这项检查需要真实的图形环境，不会生成界面效果图。
+在独立的开发客户端工作目录写入 **gtnhrts-e2e.trigger**，文件内容选用下面一项。两项检查都需要图形环境，会新建临时存档，结束后将结果写入同目录的 **e2e_report.txt** 并退出客户端。
+
+- **ui_e2e** 检查主面板、搜索、订单数量、取消操作和书签。NEI 使用独立的内存面板。加载 GregTech 时还会核对铁制锻造锤配方和选材弹窗。
+- **ui_craft_e2e** 在生存模式中放置工作台，保持合成页面打开，使用 16 个圆石制作两个熔炉。检查后台工作台、实际收货、扣料和鼠标上是否留有物品。
 
 ## 跟一笔订单
 

@@ -4,7 +4,9 @@ import com.gtnhrts.RtsConfig;
 import com.gtnhrts.building.topdown.client.controller.ClientRtsController;
 import com.gtnhrts.ui.glass.AngelicaHudHook;
 import com.gtnhrts.ui.glass.UiPrewarmer;
+import com.gtnhrts.ui.island.MuoniumIslandBridge;
 import com.gtnhrts.ui.island.RtsDynamicIsland;
+import com.gtnhrts.ui.screen.Builder3DHud.GlobalToastBus;
 import cpw.mods.fml.common.gameevent.TickEvent;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.entity.EntityClientPlayerMP;
@@ -14,11 +16,34 @@ import net.minecraft.client.multiplayer.WorldClient;
 import net.minecraft.client.settings.GameSettings;
 import net.minecraftforge.client.event.GuiScreenEvent;
 import net.minecraftforge.client.event.RenderGameOverlayEvent;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import static org.mockito.Mockito.*;
 
 class HudRoutingTest {
+    @BeforeEach
+    @AfterEach
+    void clearPendingNotices() {
+        GlobalToastBus.clearForTest();
+    }
+
+    @Test
+    void pendingNoticeIsForwardedOnceAndAlreadyPublishedNoticesAreNotRepeated() {
+        try (var bridge = mockStatic(MuoniumIslandBridge.class);
+             var island = mockStatic(RtsDynamicIsland.class)) {
+            var view = mock(RtsDynamicIsland.class);
+            island.when(RtsDynamicIsland::get).thenReturn(view);
+            GlobalToastBus.post("正在检查库存");
+            RtsHudOverlay.drainGlobalToastToIsland(1000L);
+            RtsHudOverlay.drainGlobalToastToIsland(1010L);
+            GlobalToastBus.postWithMeta("正在检查库存", "info", true);
+            RtsHudOverlay.drainGlobalToastToIsland(1020L);
+            bridge.verify(() -> MuoniumIslandBridge.publishNotice("GTNH-RTS", "正在检查库存", "info"), times(1));
+        }
+    }
+
     @Test
     void eventHandlersDrawOnceAndRespectGuiBuilderAndHudSwitches() {
         var hud = new RtsHudOverlay();

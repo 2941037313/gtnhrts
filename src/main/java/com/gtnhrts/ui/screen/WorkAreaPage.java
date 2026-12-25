@@ -1042,7 +1042,7 @@ final class WorkAreaPage {
         int hero = Math.max(46, Math.min(84, b.h() / 5));
         int art = Math.min(hero - 8, b.w() / 5);
         var title = b.top(hero);
-        var stack = row.reason() == Access.UNKNOWN ? null : DeviceIcons.icon(device);
+        var stack = row.identified() ? DeviceIcons.icon(device) : null;
         if (stack != null) k.root.child(display(null, stack, art).pos(title.x(), title.cy() - art / 2));
         var info = (stack == null ? title : title.after(art + 8)).before(66);
         String name = row.name() + (row.tier().isEmpty() ? "" : " · " + row.tier());
@@ -1055,7 +1055,7 @@ final class WorkAreaPage {
             text(state, 0, 2 * h / 3, w, h / 3, 12, DeviceGrid.color(row.state(), p));
             if (over) ui.deferTooltip(name, location + " · " + state, mx, my);
         });
-        if (!WorldStation.isZeroWalkVirtualStorage(pos) && row.reason() != Access.UNKNOWN)
+        if (!WorldStation.isZeroWalkVirtualStorage(pos) && row.identified())
             k.icon(title.right(66).left(30), Icon.TARGET, zhEn("定位", "Locate"),
                     inThisWorld(() -> LineDiagram.locate(device.displayName, pos)));
         if (!removed) k.icon(title.right(30), Icon.MORE, zhEn("更多操作", "More"),

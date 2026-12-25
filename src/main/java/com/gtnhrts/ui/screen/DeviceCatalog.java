@@ -51,11 +51,14 @@ final class DeviceCatalog {
                   BlockPos3 partner, BlockPos3 network, State state, String alias) {
         boolean storage() { return station.type == StationType.STORAGE; }
         boolean removed() { return state == State.REMOVED; }
+        // A failed structure check blocks use, but the controller was identified and can still be located.
+        boolean identified() { return reason != Access.UNKNOWN || station.inspectionFailed(); }
         boolean available() { return storage() ? fetch || deposit : reason == Access.ALLOWED; }
         String name() { return alias.isBlank() ? station.displayName : alias + " · " + station.displayName; }
         boolean at(BlockPos3 pos) { return station.pos.equals(pos) || partner != null && partner.equals(pos); }
 
         String tier() {
+            if (station.blast != null && station.blast.voltage() <= 0) return "";
             if (station.isBronzeSteam()) return zhEn("低压蒸汽", "Steam");
             if (station.isHighPressureSteam()) return zhEn("高压蒸汽", "HP steam");
             if (category != Category.SINGLE && category != Category.MULTI) return "";

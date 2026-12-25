@@ -8,6 +8,7 @@ import org.junit.jupiter.api.Test;
 import static com.gtnhrts.navigation.control.InputOverrideHandler.Input.*;
 import static org.junit.jupiter.api.Assertions.*;
 
+/** Drives Minecraft's MovementInput so the bridge and in-game movement are checked together. */
 class FlightInputTest {
     @Test void cruiseBrakeAndStopReleaseAllEquipmentKeysAndRestoreWalkingScale() {
         var input = new InputOverrideHandler();

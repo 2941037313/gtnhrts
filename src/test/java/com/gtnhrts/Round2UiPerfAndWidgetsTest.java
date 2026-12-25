@@ -494,7 +494,8 @@ class Round2UiPerfAndWidgetsTest {
         assertTrue(scaleFrameSrc.contains("getDepth()"));
 
         String dockSrc = readUtf8("src/main/java/com/gtnhrts/ui/planner/UnifiedCommandDock.java");
-        assertTrue(dockSrc.contains("getEffectiveStationCount()"));
+        assertTrue(dockSrc.contains("getEffectiveDeviceCount()"),
+                "The dock should count devices without listing every natural water source");
 
         String commanderSrc = readUtf8("src/main/java/com/gtnhrts/ui/screen/LiquidCommanderScreen.java");
         assertTrue(commanderSrc.contains("NeiBridge.KeyRoutingPolicy.resolveCommanderKey("));

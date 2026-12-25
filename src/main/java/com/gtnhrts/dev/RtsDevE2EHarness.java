@@ -21,6 +21,7 @@ import com.gtnhrts.navigation.control.InputOverrideHandler;
 import com.gtnhrts.production.execution.HeadlessContainerHelper;
 import com.gtnhrts.production.execution.ProductionJob;
 import com.gtnhrts.production.execution.TaskManager;
+import com.gtnhrts.production.recipe.GtCraftTools;
 import com.gtnhrts.production.recipe.InGameRecipeSource;
 import com.gtnhrts.production.recipe.IngredientSpec;
 import com.gtnhrts.production.recipe.ItemKey;
@@ -96,6 +97,7 @@ public final class RtsDevE2EHarness {
         SMELTERY_TEST_E2E,
         I18N_ARC_TEST_E2E,
         COMMANDER_UI,
+        COMMANDER_CRAFT,
         PROJECTION_PLANNER_E2E,
         DRAWER_SANDBOX_GEN,
         TASKBOOK_ALL_E2E,
@@ -117,6 +119,9 @@ public final class RtsDevE2EHarness {
     private final boolean i18nArcTestMode;
     private boolean commanderUi;
     private LiquidCommanderScreen probe;
+    private int toolPickerCancellations;
+    private boolean checkWorkbench;
+    private boolean sawHiddenWorkbench;
     private final boolean projectionTestMode;
     private final boolean drawerSandboxMode;
     private final boolean taskBookAllMode;
@@ -226,6 +231,7 @@ public final class RtsDevE2EHarness {
         boolean smelteryMode = false;
         boolean i18nArcMode = false;
         boolean commanderUi = false;
+        boolean checkWorkbench = false;
         boolean projectionMode = false;
         boolean drawerSandbox = false;
         boolean taskBookAll = false;
@@ -245,9 +251,10 @@ public final class RtsDevE2EHarness {
                 } else if ("smeltery_e2e".equalsIgnoreCase(content)) {
                     enableCkpts = false;
                     smelteryMode = true;
-                } else if ("ui_e2e".equalsIgnoreCase(content)) {
+                } else if ("ui_e2e".equalsIgnoreCase(content) || "ui_craft_e2e".equalsIgnoreCase(content)) {
                     enableCkpts = false;
                     commanderUi = true;
+                    checkWorkbench = "ui_craft_e2e".equalsIgnoreCase(content);
                 } else if ("i18n_arc_e2e".equalsIgnoreCase(content)) {
                     enableCkpts = false;
                     i18nArcMode = true;
@@ -271,6 +278,7 @@ public final class RtsDevE2EHarness {
         }
         RtsDevE2EHarness harness = new RtsDevE2EHarness(resume, enableCkpts, keepOpen, rtsBuildMode, oresimMode, smelteryMode, i18nArcMode, projectionMode, drawerSandbox, taskBookAll);
         harness.commanderUi = commanderUi;
+        harness.checkWorkbench = checkWorkbench;
         if (commanderUi) GtnhRtsMod.LOG.info("[E2E] Running commander UI checks");
         FMLCommonHandler.instance().bus().register(harness);
         MinecraftForge.EVENT_BUS.register(harness);
@@ -365,7 +373,7 @@ public final class RtsDevE2EHarness {
             case WAIT_WORLD_READY: {
                 if (mc.theWorld != null && mc.thePlayer != null && mc.getIntegratedServer() != null && stageTicks > 40) {
                     if (commanderUi) {
-                        stage = Stage.COMMANDER_UI;
+                        stage = checkWorkbench ? Stage.COMMANDER_CRAFT : Stage.COMMANDER_UI;
                         stageTicks = 0;
                     } else if (oresimTestMode) {
                         stage = Stage.ORESIM_VERIFY_SIMULATION;
@@ -1225,6 +1233,10 @@ public final class RtsDevE2EHarness {
                 if (stageTicks % 20 == 0) checkCommander(mc, stageTicks / 20 - 1);
                 break;
             }
+            case COMMANDER_CRAFT: {
+                checkHiddenWorkbench(mc);
+                break;
+            }
             case I18N_ARC_TEST_E2E: {
                 advanceI18nArcE2E(mc);
                 break;
@@ -2009,6 +2021,46 @@ public final class RtsDevE2EHarness {
         }
     }
 
+    /** ui_craft_e2e runs in a fresh survival world and keeps the commander open throughout the order. */
+    private void checkHiddenWorkbench(Minecraft mc) {
+        if (stageTicks == 1) {
+            var bench = InputOverrideHandler.getPlayerFeet(mc.thePlayer).offset(2, 0, 0);
+            serverTasks.add(() -> {
+                var world = DimensionManager.getWorld(0);
+                world.setBlock(bench.x, bench.y, bench.z, Blocks.crafting_table);
+                var player = (EntityPlayerMP) world.playerEntities.get(0);
+                player.inventory.addItemStackToInventory(new ItemStack(Blocks.cobblestone, 16));
+                player.inventoryContainer.detectAndSendChanges();
+            });
+            return;
+        }
+        var tasks = TaskManager.get();
+        var stone = ItemKeyAdapter.fromStack(new ItemStack(Blocks.cobblestone));
+        if (stageTicks == 30) {
+            StationRegistry.get().scanAroundPlayer();
+            assertCheck(!StationRegistry.get().getStationsOfType(StationType.CRAFTING_STATION).isEmpty()
+                            && countMatchingInInventory(mc, stone) == 16,
+                    "Workbench and 16 cobblestone synchronized from the integrated server");
+            var furnace = new ItemStack(Blocks.furnace);
+            primaryTargetKey = ItemKeyAdapter.fromStack(furnace);
+            ProductionQueue.get().addOrIncrement(primaryTargetKey, furnace, 2);
+            probe = new LiquidCommanderScreen(LiquidCommanderScreen.Route.CRAFTING);
+            mc.displayGuiScreen(probe);
+        } else if (stageTicks == 45) {
+            assertCheck(tasks.startQueueEntry(0), "Started the two-furnace order");
+        } else if (stageTicks > 45) {
+            sawHiddenWorkbench |= mc.currentScreen == probe && HeadlessContainerHelper.getActiveHeadlessGui()
+                    instanceof net.minecraft.client.gui.inventory.GuiCrafting;
+            if (tasks.terminalBusy() && stageTicks < 645) return;
+            assertCheck(sawHiddenWorkbench && mc.currentScreen == probe, "Workbench remained behind the commander");
+            assertCheck(!tasks.terminalBusy() && countMatchingInInventory(mc, primaryTargetKey) == 2
+                            && countMatchingInInventory(mc, stone) == 0 && mc.thePlayer.inventory.getItemStack() == null,
+                    "Received two furnaces, consumed 16 cobblestone and left the cursor empty. " + tasks.getLastNotice());
+            mc.displayGuiScreen(null);
+            writeReportAndShutdown(mc);
+        }
+    }
+
     /** Real client smoke test. Run with ui_e2e in the development client's trigger file. */
     private void checkCommander(Minecraft mc, int step) {
         if (probe != null) {
@@ -2102,6 +2154,30 @@ public final class RtsDevE2EHarness {
                 return;
             }
             case 24 -> { probe.openCraftingSubTab("queue"); return; }
+            case 25 -> {
+                if (!GtMachineInspector.isGregTechLoaded()) return;
+                var hammer = GtCraftTools.Role.HARD_HAMMER;
+                var recipes = InGameRecipeSource.get().enabledProductionRecipes(hammer.key());
+                assertCheck(recipes.stream().anyMatch(recipe -> hammer.ordinary(recipe.primaryOutput)
+                                && recipe.isCraftingRecipe() && "Iron".equals(recipe.toolMaterial())
+                                && recipe.toolIcon() != null),
+                        "GregTech recipe index includes an iron forge hammer with an item icon");
+                assertCheck(LiquidCommanderScreen.chooseToolMaterial(mc, hammer, material -> {
+                    if (material == null) toolPickerCancellations++;
+                    return true;
+                }), "Tool material picker opens over the crafting queue");
+                return;
+            }
+            case 26 -> {
+                if (!GtMachineInspector.isGregTechLoaded()) return;
+                var rect = probe.getOverlayAvoidRectMc();
+                assertCheck(probe.isModalOpen() && rect != null && rect[2] > 0 && rect[3] > 0,
+                        "The tool material picker reserves space in NEI");
+                probe.handleModalKeyTyped((char) 0, org.lwjgl.input.Keyboard.KEY_ESCAPE);
+                assertCheck(!probe.isModalOpen() && toolPickerCancellations == 1 && ProductionQueue.get().size() == 2,
+                        "Escape cancels the material choice exactly once and leaves both orders intact");
+                return;
+            }
             default -> {
                 mc.displayGuiScreen(null);
                 probe = null;

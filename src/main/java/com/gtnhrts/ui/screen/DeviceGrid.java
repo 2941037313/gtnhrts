@@ -10,7 +10,6 @@ import com.gtnhrts.ui.glass.RtsIcons;
 import com.gtnhrts.ui.screen.DeviceCatalog.Group;
 import com.gtnhrts.ui.screen.DeviceCatalog.State;
 import com.gtnhrts.ui.theme.RtsTheme;
-import com.gtnhrts.world.StorageAccessConfig.Access;
 import net.minecraft.item.ItemStack;
 
 import java.util.List;
@@ -89,7 +88,7 @@ final class DeviceGrid extends Grid {
         void bind(Group next) {
             if (painted == next) return;
             painted = next;
-            stack = next == null || next.first().reason() == Access.UNKNOWN ? null : DeviceIcons.icon(next.first().station());
+            stack = next != null && next.first().identified() ? DeviceIcons.icon(next.first().station()) : null;
             if (next == null) return;
             state = next.first().state();
             for (var member : next.members()) {

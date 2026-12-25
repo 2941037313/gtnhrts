@@ -381,6 +381,7 @@ class WorkAreaPermissionsTest {
     @Test
     void shorelineNeverCrowdsOutAWorkbenchAndStillProvidesWaterForCrafting() {
         access.setMachineMode(MachineMode.BLACKLIST);
+        access.setFilterMode(StorageFilterMode.BLACKLIST);
         var bench = WorldStation.craftingStation(a.offset(8, 0, 0), "工作台");
         var reservoir = new WorldStation(a.offset(10,0,0), StationType.WATER_SOURCE,
                 "gtnhrts:water_source", "蓄水仓", 0,-1,-1);
@@ -390,6 +391,8 @@ class WorkAreaPermissionsTest {
         for (var device : List.of(bench, reservoir, tank)) registry.registerScannedTile(device, null, a);
         assertEquals(List.of(bench, reservoir, tank), registry.getWorkspaceDevices(a));
         assertEquals(List.of(bench, reservoir, tank), registry.getWorkspaceDevices(a.up()));
+        assertEquals(3, registry.getEffectiveDeviceCount());
+        assertEquals(3 + 13 * 13, registry.getEffectiveStationCount());
         assertTrue(registry.getPlanningStations(null, a).stream().anyMatch(st -> st.naturalWater));
         assertTrue(registry.getPlanningStations(null, a).contains(bench));
         assertFalse(reservoir.naturalWater);
