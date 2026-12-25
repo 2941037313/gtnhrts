@@ -91,4 +91,33 @@ final class AiHttpBackendTest {
             assertEquals(409, c.post("/api/v1/approvals/" + cancelAp, cbApproved).statusCode()); assertEquals(0, c.writes[0]); assertEquals(ToolRequestState.CANCELLED, c.machine.state("cancel1").orElseThrow());
         }
     }
+    @Test void legacyReadonlyGetUsesRegisteredGatewayAndWritesRequireApproval() throws Exception {
+        try (Case c = new Case()) {
+            var status = c.get("/tool/get_status"); assertEquals(200, status.statusCode(), status.body());
+            assertTrue(status.body().contains("\"state\":\"SUCCEEDED\"")); assertEquals(1, c.reads[0]); assertEquals(0, c.writes[0]);
+            var forbidden = c.get("/tool/start_craft"); assertEquals(405, forbidden.statusCode()); assertEquals(1, c.reads[0]); assertEquals(0, c.writes[0]);
+            var unknown = c.get("/tool/teleport_player"); assertEquals(404, unknown.statusCode()); assertTrue(unknown.body().contains("RTS-AI-013"));
+            var pending = c.post("/tool/start_craft", "{\"requestId\":\"legacy-write\",\"target\":\"assembler-1\",\"args\":{\"recipe\":\"gears\",\"quantity\":3}}");
+            assertEquals(202, pending.statusCode(), pending.body()); assertTrue(pending.body().contains("\"state\":\"PENDING\"")); assertEquals(0, c.writes[0]); assertEquals(1, c.reads[0]);
+            ToolCallRequest normalized = c.machine.requestOf("legacy-write").orElseThrow();
+            assertEquals("ai.write", normalized.tool()); assertEquals("3", normalized.args().get("quantity")); assertTrue(normalized.plan().containsValue("start_craft"));
+            ApprovalBinding b = c.approvals.binding("ap-" + ImportCodec.sha256("legacy-write".getBytes()).substring(0, 24)); assertNotNull(b);
+            String approval = "{\"decision\":\"APPROVED\",\"target\":\"assembler-1\",\"quantity\":1,\"scope\":\"global\",\"planHash\":\"" + b.planHash() + "\",\"argsHash\":\"" + b.argsHash() + "\"}";
+            var done = c.post("/api/v1/approvals/" + b.approvalId(), approval); assertEquals(200, done.statusCode(), done.body()); assertTrue(done.body().contains("SUCCEEDED")); assertEquals(1, c.writes[0]);
+        }
+    }
+    @Test void legacyToolCallDispatchesByNameAndRejectsInvalidArgumentsBeforeGateway() throws Exception {
+        try (Case c = new Case()) {
+            var read = c.post("/api/v1/tools/call", "{\"requestId\":\"legacy-read\",\"tool\":\"get_status\"}"); assertEquals(200, read.statusCode(), read.body()); assertEquals(1, c.reads[0]);
+            var missing = c.post("/api/v1/tools/call", "{\"tool\":\"search_items\",\"args\":{\"limit\":5}}"); assertEquals(400, missing.statusCode()); assertTrue(missing.body().contains("RTS-AI-014"));
+            var unknownField = c.post("/api/v1/tools/call", "{\"tool\":\"search_items\",\"args\":{\"query\":\"gear\",\"execute\":true}}"); assertEquals(400, unknownField.statusCode());
+            var wrongType = c.post("/api/v1/tools/call", "{\"tool\":\"plan_craft\",\"args\":{\"recipe\":\"gear\",\"quantity\":\"many\"}}"); assertEquals(400, wrongType.statusCode());
+            var badEnum = c.post("/api/v1/tools/call", "{\"tool\":\"crops_control\",\"args\":{\"action\":\"destroy_all\"}}"); assertEquals(400, badEnum.statusCode());
+            var badRange = c.post("/api/v1/tools/call", "{\"tool\":\"walk_to\",\"args\":{\"x\":1,\"y\":9999,\"z\":0}}"); assertEquals(400, badRange.statusCode());
+            assertEquals(0, c.writes[0]); assertEquals(1, c.reads[0]);
+            var write = c.post("/api/v1/tools/call", "{\"requestId\":\"legacy-walk\",\"tool\":\"walk_to\",\"target\":\"player\",\"args\":{\"x\":1,\"y\":64,\"z\":-3,\"range\":16}}");
+            assertEquals(202, write.statusCode(), write.body()); assertEquals(0, c.writes[0]);
+            assertEquals("64", c.machine.requestOf("legacy-walk").orElseThrow().args().get("y")); assertTrue(write.body().contains("\"state\":\"PENDING\""));
+        }
+    }
 }

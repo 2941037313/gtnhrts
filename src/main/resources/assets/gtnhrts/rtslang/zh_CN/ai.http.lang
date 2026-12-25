@@ -23,3 +23,4 @@ rts.ai.http.error.providerNotConfigured=AI 供应商未配置
 rts.ai.http.error.providerAuth=AI 供应商身份验证失败
 rts.ai.http.error.providerTimeout=AI 供应商请求超时
 rts.ai.http.error.providerFailed=AI 供应商请求失败
+rts.ai.http.error.toolArgsInvalid=工具参数缺失、未知或超出允许范围

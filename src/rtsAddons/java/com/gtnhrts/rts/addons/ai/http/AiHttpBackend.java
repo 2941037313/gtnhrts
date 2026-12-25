@@ -39,6 +39,7 @@ public final class AiHttpBackend implements AiHttpServer.Backend {
                 case CANCEL -> cancel(parse(body));
                 case CALL -> callTool(parse(body), requestId);
                 case APPROVAL -> approve(match.parameter(), parse(body), requestId);
+                case LEGACY_TOOL -> legacyTool(method, match.parameter(), body, requestId);
                 case CHAT -> { if (chat == null) throw new HttpApiError(501, HttpApiError.BAD_REQUEST, "rts.ai.http.error.notImplemented");
                     String raw = new String(body, StandardCharsets.UTF_8); AiHttpServer.Response r = chat.chat(raw, requestId);
                     yield new ResponseResult(r.status(), r.json()); }
@@ -65,13 +66,26 @@ public final class AiHttpBackend implements AiHttpServer.Backend {
     }
     private ResponseResult callTool(Json root, String httpRequestId) {
         Json.Obj obj = requireObject(root);
-        String tool = requiredString(obj, "tool"); String target = requiredString(obj, "target");
+        String tool = requiredString(obj, "tool");
+        AiToolSpec spec = registry.find(tool).orElse(null);
+        if (spec == null) {
+            LegacyToolRoutes.Mapping mapping = LegacyToolRoutes.find(tool).orElseThrow(() ->
+                    new HttpApiError(404, HttpApiError.TOOL_UNKNOWN, "rts.ai.http.error.toolUnknown"));
+            return callLegacy(mapping, obj, httpRequestId);
+        }
+        return callRegistered(obj, tool, spec, httpRequestId);
+    }
+    private ResponseResult callRegistered(Json.Obj obj, String tool, AiToolSpec spec, String httpRequestId) {
+        String target = requiredString(obj, "target");
         long quantity = quantity(obj); String scope = optionalString(obj, "scope", "global");
         Map<String, String> args = stringMap(obj.fields().get("args")); Map<String, String> plan = obj.fields().containsKey("plan") ? stringMap(obj.fields().get("plan")) : Map.of();
         String requestId = optionalString(obj, "requestId", "req-" + httpRequestId); String callId = optionalString(obj, "toolCallId", "call-" + requestId);
         if (!requestId.matches("[A-Za-z0-9._-]{1,64}") || !callId.matches("[A-Za-z0-9._-]{1,64}")) throw new HttpApiError(400, HttpApiError.ARGS, "rts.ai.http.error.badRequest");
-        AiToolSpec spec = registry.find(tool).orElseThrow(() -> new HttpApiError(404, HttpApiError.TOOL_UNKNOWN, "rts.ai.http.error.toolUnknown"));
         ToolCallRequest request = new ToolCallRequest(requestId, callId, tool, target, quantity, scope, args, plan, optionalString(obj, "playerId", "local-player"), optionalString(obj, "sessionId", "http-session"));
+        return dispatchTool(request, spec);
+    }
+    private ResponseResult dispatchTool(ToolCallRequest request, AiToolSpec spec) {
+        String requestId = request.requestId();
         if (machine.state(requestId).isPresent()) throw new HttpApiError(409, HttpApiError.APPROVAL_USED, "rts.ai.http.error.approvalUsed");
         if (spec.risk() == ToolRisk.MUTATING || spec.risk() == ToolRisk.DESTRUCTIVE) {
             String approvalId = "ap-" + hash(requestId).substring(0, 24);
@@ -85,6 +99,31 @@ public final class AiHttpBackend implements AiHttpServer.Backend {
         if (!done.accepted()) throw new HttpApiError(502, HttpApiError.UNCERTAIN, "rts.ai.http.error.toolUncertain");
         if (done.state() != ToolRequestState.SUCCEEDED) throw new HttpApiError(502, done.state() == ToolRequestState.FAILED ? HttpApiError.UNCERTAIN : HttpApiError.UNCERTAIN, "rts.ai.http.error.toolUncertain");
         return new ResponseResult(200, "{\"requestId\":\"" + requestId + "\",\"state\":\"SUCCEEDED\",\"code\":\"" + safeCode(done.code()) + "\"}");
+    }
+    private ResponseResult legacyTool(String method, String legacyName, byte[] body, String httpRequestId) {
+        LegacyToolRoutes.Mapping mapping = LegacyToolRoutes.find(legacyName).orElseThrow(() ->
+                new HttpApiError(404, HttpApiError.TOOL_UNKNOWN, "rts.ai.http.error.toolUnknown"));
+        if ("GET".equals(method) && !LegacyToolRoutes.getAllowed(mapping)) throw HttpApiError.route(405);
+        Json root = body.length == 0 ? new Json.Obj(Map.of()) : parse(body);
+        return callLegacy(mapping, requireObject(root), httpRequestId);
+    }
+    /** Common 30-tool path: strict legacy schema -> normalized CommandDTO -> registered P130 risk/Gateway route. */
+    private ResponseResult callLegacy(LegacyToolRoutes.Mapping mapping, Json.Obj obj, String httpRequestId) {
+        LegacyToolRoutes.CommandDto dto;
+        try { dto = mapping.dtoJson(obj.fields().get("args")); }
+        catch (IllegalArgumentException bad) { throw new HttpApiError(400, HttpApiError.ARGS, "rts.ai.http.error.toolArgsInvalid"); }
+        String registeredTool = registry.find("ai." + mapping.legacyName()).map(AiToolSpec::name).orElseGet(() -> switch (mapping.risk()) {
+            case READ_ONLY -> "ai.read"; case CONTROL -> "ai.control"; default -> "ai.write";
+        });
+        AiToolSpec spec = registry.find(registeredTool).orElseThrow(() -> new HttpApiError(404, HttpApiError.TOOL_UNKNOWN, "rts.ai.http.error.toolUnknown"));
+        String requestId = optionalString(obj, "requestId", "req-" + httpRequestId); String callId = optionalString(obj, "toolCallId", "call-" + requestId);
+        if (!requestId.matches("[A-Za-z0-9._-]{1,64}") || !callId.matches("[A-Za-z0-9._-]{1,64}")) throw new HttpApiError(400, HttpApiError.ARGS, "rts.ai.http.error.badRequest");
+        String target = optionalString(obj, "target", mapping.legacyName()); long quantity = quantity(obj);
+        Map<String, String> plan = new LinkedHashMap<>(); plan.put("legacyName", mapping.legacyName()); plan.put("command", mapping.targetCommand());
+        if (!mapping.taskKind().isEmpty()) plan.put("taskKind", mapping.taskKind());
+        ToolCallRequest request = new ToolCallRequest(requestId, callId, spec.name(), target, quantity, optionalString(obj, "scope", "global"),
+                dto.args(), plan, optionalString(obj, "playerId", "local-player"), optionalString(obj, "sessionId", "http-session"));
+        return dispatchTool(request, spec);
     }
     private ResponseResult approve(String approvalId, Json root, String httpRequestId) {
         ApprovalBinding binding = approvals.binding(approvalId);

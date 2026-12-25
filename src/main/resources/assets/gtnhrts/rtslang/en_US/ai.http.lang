@@ -23,3 +23,4 @@ rts.ai.http.error.providerNotConfigured=AI provider is not configured
 rts.ai.http.error.providerAuth=AI provider authentication failed
 rts.ai.http.error.providerTimeout=AI provider timed out
 rts.ai.http.error.providerFailed=AI provider request failed
+rts.ai.http.error.toolArgsInvalid=Tool arguments are missing, unknown, or outside the allowed schema

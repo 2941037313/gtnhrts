@@ -59,7 +59,20 @@ final class AiHttpPolicyTest {
     }
     @Test void legacyThirtyToolsExactlyMappedByRiskAndUnknownOrGetWriteRefused() {
         assertEquals(30, LegacyToolRoutes.all().size()); assertEquals(30, LegacyToolRoutes.all().stream().map(LegacyToolRoutes.Mapping::legacyName).distinct().count());
-        assertEquals(12, LegacyToolRoutes.count(ToolRisk.READ_ONLY)); assertEquals(17, LegacyToolRoutes.count(ToolRisk.MUTATING)); assertEquals(1, LegacyToolRoutes.count(ToolRisk.CONTROL));
+        assertEquals(12, LegacyToolRoutes.count(ToolRisk.READ_ONLY)); assertEquals(17, LegacyToolRoutes.count(ToolRisk.MUTATING) + LegacyToolRoutes.count(ToolRisk.DESTRUCTIVE)); assertEquals(1, LegacyToolRoutes.count(ToolRisk.CONTROL));
+        assertEquals(1, LegacyToolRoutes.count(ToolRisk.DESTRUCTIVE));
+        assertEquals(Map.of("query", "gear", "limit", "25"), LegacyToolRoutes.require("search_items").dto(Map.of("query", "gear", "limit", "25")).args());
+        assertEquals(ToolRisk.READ_ONLY, LegacyToolRoutes.require("get_status").risk()); assertEquals(ToolRisk.CONTROL, LegacyToolRoutes.require("stop_all").risk());
+        for (var mapping : LegacyToolRoutes.all()) {
+            assertNotNull(mapping.schema()); assertTrue(mapping.targetCommand().matches("[a-z][A-Za-z0-9_.:-]+"));
+            assertThrows(IllegalArgumentException.class, () -> mapping.dto(Map.of("unknownArgument", "x")), mapping.legacyName());
+        }
+        assertThrows(IllegalArgumentException.class, () -> LegacyToolRoutes.require("walk_to").dto(Map.of("x", "1", "y", "9999", "z", "0")));
+        assertThrows(IllegalArgumentException.class, () -> LegacyToolRoutes.require("walk_to").dto(Map.of("x", "1", "y", "64", "z", "0", "speed", "2")));
+        assertThrows(IllegalArgumentException.class, () -> LegacyToolRoutes.require("crops_control").dto(Map.of("action", "destroy_all")));
+        assertThrows(IllegalArgumentException.class, () -> LegacyToolRoutes.require("plan_craft").dto(Map.of("recipe", "gear", "quantity", "many")));
+        assertThrows(IllegalArgumentException.class, () -> LegacyToolRoutes.require("plan_craft").dto(Map.of("quantity", "2")));
+        assertEquals("true", LegacyToolRoutes.require("configure_storage").schema().normalize(new Json.Obj(Map.of("storage", new Json.Str("s1"), "enabled", new Json.Bool(true)))).get("enabled"));
         LegacyToolRoutes.Mapping plan = LegacyToolRoutes.require("plan_craft"); assertEquals("query.craft.preview", plan.targetCommand()); assertTrue(LegacyToolRoutes.getAllowed(plan));
         LegacyToolRoutes.Mapping resume = LegacyToolRoutes.require("resume_interrupted_job"); assertTrue(resume.taskKind().equals("resume_interrupted_job")); assertFalse(LegacyToolRoutes.getAllowed(resume));
         LegacyToolRoutes.Mapping stop = LegacyToolRoutes.require("stop_all"); assertTrue(stop.controlOnly()); assertEquals(ToolRisk.CONTROL, stop.risk()); assertFalse(LegacyToolRoutes.getAllowed(stop));
