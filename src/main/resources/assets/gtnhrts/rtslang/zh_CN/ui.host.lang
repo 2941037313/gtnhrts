@@ -1,0 +1,3 @@
+rts.ui.host.backendUnavailable=UI 后端不可用；核心快捷键照常工作。
+rts.ui.host.renderError=UI 帧渲染失败；保留上一有效帧。
+rts.ui.host.inputError=UI 输入回调失败；输入路由安全继续。
