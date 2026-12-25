@@ -1,0 +1,25 @@
+# P130 AI core language fragment.
+rts.ai.title=AI tools
+rts.ai.disabled=AI integration is disabled
+rts.ai.enabled=AI integration is enabled
+rts.ai.circuit.open=Tool paused after repeated failures; try again later
+rts.ai.store.saveFailed=Could not save AI state; previous data was kept
+rts.ai.store.loadFailed=Could not load AI state
+rts.ai.store.corruptRecordPreserved=Unreadable AI state was preserved for recovery
+rts.ai.approval.pending=Waiting for player approval
+rts.ai.approval.approved=Approved
+rts.ai.approval.denied=Denied by player
+rts.ai.approval.expired=Approval expired
+rts.ai.approval.mismatch=Approval does not match this action
+rts.ai.approval.consumed=Approval was already used
+rts.ai.tool.readOnly=Read-only tool
+rts.ai.tool.control=Player control tool
+rts.ai.tool.mutating=World-changing tool; approval required
+rts.ai.tool.destructive=Destructive tool; approval required
+rts.ai.tool.unauthorized=Tool registration was not authorized
+rts.ai.tool.unknown=Unknown or unavailable tool
+rts.ai.cancel.unsubmitted=Request cancelled before submission
+rts.ai.cancel.requested=Stop requested; already submitted actions are not withdrawn
+rts.ai.result.uncertain=Outcome is uncertain; check the receipt before trying again
+rts.ai.partial=Reply was interrupted; saved partial text is incomplete
+rts.ai.module.disabled=AI module disabled; unsubmitted work cancelled and submitted work requires reconciliation

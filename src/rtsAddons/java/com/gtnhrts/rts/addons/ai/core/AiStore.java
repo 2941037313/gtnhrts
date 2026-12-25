@@ -37,8 +37,9 @@ public final class AiStore {
         private String str(Json.Obj o, String key) { return ((Json.Str) o.fields().get(key)).value(); }
     };
     private final Map<String, StoredRequest> records = new LinkedHashMap<>();
-    private final Map<String, String> checksums = new LinkedHashMap<>();
-    private final Set<String> corruptNames = new LinkedHashSet<>();
+    private final Map<String, Long> nextVersions = new LinkedHashMap<>();
+    private final Set<String> corruptHashes = new LinkedHashSet<>();
+    private boolean unavailable;
     private final DataStore store;
     private final ScopeId scope;
     private final DiagnosticSink diagnostics;
@@ -50,34 +51,57 @@ public final class AiStore {
         this.store = Objects.requireNonNull(store, "store"); this.scope = Objects.requireNonNull(scope, "scope");
         this.diagnostics = Objects.requireNonNull(diagnostics, "diagnostics"); reload();
     }
-    private static String name(String requestId) { return "req-" + ApprovalService.hashCanonical(Map.of("id", requestId)).substring(0, 32); }
-    private DataKey key(String requestId) { return new DataKey(scope, DataKey.NO_DIMENSION, KIND, name(requestId)); }
+    private static String hash(String requestId) { return ApprovalService.hashCanonical(Map.of("id", requestId)).substring(0, 32); }
+    private static String versionName(String hash, long version) { return "req-" + hash + "-" + String.format("%08d", version); }
+    private DataKey key(String requestId, long version) { return new DataKey(scope, DataKey.NO_DIMENSION, KIND, versionName(hash(requestId), version)); }
     public synchronized void reload() {
-        records.clear(); checksums.clear(); corruptNames.clear();
+        records.clear(); nextVersions.clear(); corruptHashes.clear(); unavailable = false;
         if (store == null) return;
         try {
+            Map<String, Integer> loadedVersion = new HashMap<>();
+            Map<String, Long> maxVersion = new HashMap<>();
             for (DataKey k : store.list(scope, DataKey.NO_DIMENSION, KIND)) {
-                if (k == null || !KIND.equals(k.kind()) || k.name() == null || !k.name().startsWith("req-")) continue;
+                if (k == null || !KIND.equals(k.kind()) || k.name() == null || !k.name().matches("req-[0-9a-f]{32}-[0-9]{8}")) continue;
+                String name = k.name();
+                int split = name.lastIndexOf('-');
+                String h = name.substring(4, split);
+                long version;
+                try { version = Long.parseLong(name.substring(split + 1)); } catch (NumberFormatException bad) { continue; }
+                maxVersion.merge(h, version, Math::max);
                 try {
                     Optional<StoredRequest> loaded = store.handle(k, CODEC).load();
-                    if (loaded.isPresent()) records.put(loaded.get().requestId(), loaded.get());
-                    else corruptNames.add(k.name());
-                } catch (RuntimeException corrupt) { corruptNames.add(k.name()); }
+                    if (loaded.isEmpty() || !hash(loaded.get().requestId()).equals(h)) {
+                        corruptHashes.add(h);
+                        emit("RTS-AI-002", "rts.ai.store.corruptRecordPreserved", name);
+                        continue;
+                    }
+                    int known = loadedVersion.getOrDefault(h, 0);
+                    if (version >= known && !corruptHashes.contains(h)) {
+                        records.put(loaded.get().requestId(), loaded.get());
+                        loadedVersion.put(h, (int) version);
+                    }
+                } catch (RuntimeException corrupt) {
+                    corruptHashes.add(h);
+                    emit("RTS-AI-002", "rts.ai.store.corruptRecordPreserved", name);
+                }
             }
-        } catch (RuntimeException unavailable) { emit("RTS-AI-002", "rts.ai.store.loadFailed", null); }
+            for (Map.Entry<String, Long> e : maxVersion.entrySet()) nextVersions.put(e.getKey(), e.getValue() + 1);
+        } catch (RuntimeException failure) { unavailable = true; emit("RTS-AI-002", "rts.ai.store.loadFailed", null); }
     }
     public synchronized boolean save(ToolCallRequest request, ToolRequestState state) {
         Objects.requireNonNull(request, "request"); Objects.requireNonNull(state, "state");
         String requestId = request.requestId();
         if (store == null) { records.put(requestId, project(request, state)); return true; }
-        if (corruptNames.contains(name(requestId))) { emit("RTS-AI-003", "rts.ai.store.corruptRecordPreserved", name(requestId)); return false; }
+        String h = hash(requestId);
+        if (unavailable || corruptHashes.contains(h)) { emit("RTS-AI-003", "rts.ai.store.corruptRecordPreserved", h); return false; }
         StoredRequest next = project(request, state);
+        long version = nextVersions.getOrDefault(h, 1L);
         try {
-            StoreHandle<StoredRequest> handle = store.handle(key(requestId), CODEC);
-            String checksum = handle.save(next, checksums.get(requestId));
-            records.put(requestId, next); checksums.put(requestId, checksum); return true;
+            StoreHandle<StoredRequest> handle = store.handle(key(requestId, version), CODEC);
+            handle.save(next, null);
+            records.put(requestId, next); nextVersions.put(h, version + 1L); return true;
         } catch (RuntimeException failure) {
-            emit("RTS-AI-001", "rts.ai.store.saveFailed", name(requestId)); return false;
+            emit("RTS-AI-001", "rts.ai.store.saveFailed", h); return false;
         }
     }
     private static StoredRequest project(ToolCallRequest request, ToolRequestState state) {
@@ -94,5 +118,5 @@ public final class AiStore {
     }
     public synchronized List<StoredRequest> all() { return List.copyOf(records.values()); }
     public synchronized StoredRequest find(String requestId) { return records.get(requestId); }
-    public synchronized void clear() { records.clear(); checksums.clear(); corruptNames.clear(); }
+    public synchronized void clear() { records.clear(); nextVersions.clear(); corruptHashes.clear(); unavailable = false; }
 }

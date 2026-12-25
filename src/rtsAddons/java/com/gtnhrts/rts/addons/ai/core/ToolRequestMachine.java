@@ -17,13 +17,21 @@ public final class ToolRequestMachine {
         }
     }
     private final ToolRegistry registry; private final ApprovalService approvals;
+    private final AiStore store;
     private final Map<String, Record> records = new LinkedHashMap<>();
+    private boolean moduleEnabled = true;
     public ToolRequestMachine(ToolRegistry registry, ApprovalService approvals) {
-        this.registry = Objects.requireNonNull(registry, "registry"); this.approvals = Objects.requireNonNull(approvals, "approvals");
+        this(registry, approvals, null);
     }
+    public ToolRequestMachine(ToolRegistry registry, ApprovalService approvals, AiStore store) {
+        this.registry = Objects.requireNonNull(registry, "registry"); this.approvals = Objects.requireNonNull(approvals, "approvals");
+        this.store = store;
+    }
+    private void persist(Record r) { if (store != null) store.save(r.request, r.state); }
     public synchronized ToolRequestState request(ToolCallRequest req) { return requestWithApproval(req, null, 0L); }
     public synchronized ToolRequestState requestWithApproval(ToolCallRequest req, String approvalId, long expiresAtMs) {
         Objects.requireNonNull(req, "req");
+        if (!moduleEnabled) return ToolRequestState.CANCELLED;
         Record existing = records.get(req.requestId());
         if (existing != null) return existing.state;
         AiToolSpec spec = registry.find(req.tool()).orElseThrow(() -> new IllegalArgumentException("unknown or unauthorized tool"));
@@ -31,9 +39,11 @@ public final class ToolRequestMachine {
         if (needed) {
             if (approvalId == null || !approvals.createPending(approvalId, req, expiresAtMs)) throw new IllegalArgumentException("write tool requires fresh approval binding");
             records.put(req.requestId(), new Record(req, true, approvalId, ToolRequestState.PENDING));
+            persist(records.get(req.requestId()));
             return ToolRequestState.PENDING;
         }
         records.put(req.requestId(), new Record(req, false, null, ToolRequestState.APPROVED));
+        persist(records.get(req.requestId()));
         return ToolRequestState.APPROVED;
     }
     public synchronized Optional<ToolRequestState> state(String requestId) {
@@ -53,6 +63,7 @@ public final class ToolRequestMachine {
             return new Transition(false, outcome.code(), r.state);
         }
         r.state = ToolRequestState.APPROVED;
+        persist(r);
         return new Transition(true, "", r.state);
     }
     public synchronized Transition beginExecute(String requestId, String approvalId, long nowMs) {
@@ -65,6 +76,7 @@ public final class ToolRequestMachine {
             if (!outcome.allowed()) return new Transition(false, outcome.code(), r.state);
         }
         r.state = ToolRequestState.EXECUTING;
+        persist(r);
         return new Transition(true, "", r.state);
     }
     public synchronized Transition complete(String requestId, ToolRequestState terminal, long nowMs) {
@@ -75,6 +87,7 @@ public final class ToolRequestMachine {
             return new Transition(false, "INVALID_TERMINAL_RECEIPT", r.state);
         }
         r.state = terminal;
+        persist(r);
         return new Transition(true, "", r.state);
     }
     synchronized Transition cancelInternal(String requestId, long nowMs) {
@@ -82,10 +95,12 @@ public final class ToolRequestMachine {
         if (r == null) return new Transition(false, "REQUEST_UNKNOWN", null);
         if (r.state == ToolRequestState.PENDING || r.state == ToolRequestState.APPROVED) {
             r.state = ToolRequestState.CANCELLED; r.cancelRequested = true;
+            persist(r);
             return new Transition(true, "CANCELLED_UNSUBMITTED", r.state);
         }
         if (r.state == ToolRequestState.EXECUTING) {
             r.cancelRequested = true;
+            persist(r);
             return new Transition(true, "CANCEL_REQUESTED_EXECUTING", r.state);
         }
         if (r.state == ToolRequestState.CANCELLED) return new Transition(true, "ALREADY_CANCELLED", r.state);
@@ -94,6 +109,22 @@ public final class ToolRequestMachine {
     synchronized boolean cancelRequested(String requestId) {
         Record r = records.get(requestId); return r != null && r.cancelRequested;
     }
+    /** Module disable/unload: unsubmitted requests cancel; submitted ones become UNCERTAIN and are reconciliation-only. */
+    public synchronized Map<String, ToolRequestState> setModuleEnabled(boolean enabled) {
+        moduleEnabled = enabled;
+        if (!enabled) {
+            for (Record r : records.values()) {
+                if (r.state == ToolRequestState.PENDING || r.state == ToolRequestState.APPROVED) {
+                    r.state = ToolRequestState.CANCELLED; r.cancelRequested = true;
+                } else if (r.state == ToolRequestState.EXECUTING) {
+                    r.state = ToolRequestState.UNCERTAIN;
+                }
+                persist(r);
+            }
+        }
+        return states();
+    }
+    public synchronized boolean moduleEnabled() { return moduleEnabled; }
     public synchronized Map<String, ToolRequestState> states() {
         Map<String, ToolRequestState> out = new LinkedHashMap<>();
         for (Record r : records.values()) out.put(r.request.requestId(), r.state);

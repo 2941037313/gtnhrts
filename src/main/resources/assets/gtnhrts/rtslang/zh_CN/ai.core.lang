@@ -1,0 +1,25 @@
+# P130 AI 核心语言片段。
+rts.ai.title=AI 工具
+rts.ai.disabled=AI 集成已关闭
+rts.ai.enabled=AI 集成已启用
+rts.ai.circuit.open=工具连续失败，已暂时熔断，请稍后再试
+rts.ai.store.saveFailed=AI 状态保存失败，已保留上次数据
+rts.ai.store.loadFailed=AI 状态加载失败
+rts.ai.store.corruptRecordPreserved=无法读取的 AI 状态已保留以便恢复
+rts.ai.approval.pending=等待玩家确认
+rts.ai.approval.approved=已批准
+rts.ai.approval.denied=玩家已拒绝
+rts.ai.approval.expired=确认已过期
+rts.ai.approval.mismatch=确认内容与本次操作不一致
+rts.ai.approval.consumed=确认已被使用
+rts.ai.tool.readOnly=只读工具
+rts.ai.tool.control=玩家控制工具
+rts.ai.tool.mutating=会改变世界的工具，需要确认
+rts.ai.tool.destructive=破坏性工具，需要确认
+rts.ai.tool.unauthorized=工具注册未获授权
+rts.ai.tool.unknown=未知或不可用的工具
+rts.ai.cancel.unsubmitted=请求已在提交前取消
+rts.ai.cancel.requested=已请求停止；已提交的动作不会被撤回
+rts.ai.result.uncertain=结果不确定；重试前请先核对回执
+rts.ai.partial=回复中断；已保存的部分文本并不完整
+rts.ai.module.disabled=AI 模块已禁用；未提交的工作取消，已提交的工作需核对
