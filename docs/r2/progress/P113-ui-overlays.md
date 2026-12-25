@@ -2,7 +2,7 @@
 
 - 状态：**DONE_WITH_CAVEAT · NEED_SHARED_CHANGE(P107/P104/P026/P035/P087) · 未实机 · 待豆沙预复核/山楂终审**
 - 分支/worktree：`pkg/P113-ui-overlays` @ `.agents/worktrees/P113-ui-overlays`
-- 基线：从总控指定 `rewrite-v2@9e31ec0d`（代码 `6d96a188`，94包）新建；后 merge 最新主线 `rewrite-v2@35bf3ed8`（C05/P039/P041/P107/P142 等）于 `f0fff692`；最终 HEAD 见回执。
+- 基线：从总控指定 `rewrite-v2@9e31ec0d`（代码 `6d96a188`，94包）新建；后 merge 最新主线 `rewrite-v2@35bf3ed8`（C05/P039/P041/P107/P142 等）于 `f0fff692`，再 merge `rewrite-v2@f2b338cc`（P095 selection tools 等）于 `9a90f7e9`；最终 HEAD 见回执。
 - 执行者：年糕（dsh-3）；2026-12-25 22:36 开工，22:55 完成；不自行 merge/push。
 
 ## 写集（严格 §3，新增 22 文件 + 本交接 = 23）
@@ -48,7 +48,8 @@
 - 编译 `compileRtsUiJava --offline --console=plain --no-watch-fs`：**BUILD SUCCESSFUL 46s**（真实 P107/P104/P106 类型编译；P107 P108 场景缺失不影响编译）。
 - 定向 `r2Test --tests "com.gtnhrts.rts.ui.overlay.*" --offline --console=plain --no-watch-fs`：**BUILD SUCCESSFUL 31s，17/17 PASSED**（Host5/MapProjection4/Notification4/Input4；实际 P104/P106/P107 类型无 mock 业务）。
 - `r2Test --tests "com.gtnhrts.rts.ui.*" --offline --console=plain --no-watch-fs`：**BUILD SUCCESSFUL 28s**，P107原有 UI host/IME 与 P113 overlay 共绿（含 P016 ArchUnit/语言/源规则）。
-- 合并最新主线 `35bf3ed8` 后 `r2Check --offline --console=plain --no-watch-fs`：**BUILD SUCCESSFUL in 1m44s**；XML：纯 **1080/1080 PASSED**（251套件bad0；既有1076+P142等主线，P113不新增pure）+ `r2Test` **779/779 PASSED**（177类；基线755+P11317+主线更新7）=总 **1859/1859 PASSED**；P016全绿。基线9e31自验纯1076+r2Test772=1848/0（+P11317）亦绿；待总控 fresh 复核。
+- 合并最新主线 `35bf3ed8` 后 `r2Check --offline --console=plain --no-watch-fs`：BUILD SUCCESSFUL in 1m44s；XML：纯 1080/1080 PASSED（251套件bad0；既有1076+P142等主线，P113不新增pure）+ r2Test 779/779 PASSED（177类；基线755+P11317+主线更新7）=总 1859/1859 PASSED；P016全绿。基线9e31自验纯1076+r2Test772=1848/0（+P11317）亦绿。
+- **再 merge `rewrite-v2@f2b338cc`（P095 等）后最终 `r2Check --offline --console=plain --no-watch-fs`：BUILD SUCCESSFUL in 1m18s**；XML：纯 **1080/1080 PASSED**（251套件bad0）+ `r2Test` **800/800 PASSED**（181类）=总 **1880/1880 PASSED**；P113 17/17（Host5/MapProjection4/Notification4/Input4）、P016 ArchUnit/语言/源规则全绿；待总控 fresh 复核。相对当前主线有效diff **23路径全新增**（16生产+4测试+2语言+本交接；无API/P104/P107/build/CI/旧UI/他包/README修改）。
 
 ## 边界表覆盖（§6 10条）
 
