@@ -368,7 +368,8 @@ public final class TinkersSmelteryAction implements IExecutionStep {
             String flName = null;
             int flAmt = 0;
             IngredientSpec cSpec = null;
-            for (IngredientSpec sp : stage.recipe.inputs) {
+            // 携带清单省去了台面已有的铸模，实际浇筑仍须按原配方核对 0 号槽。
+            for (IngredientSpec sp : stage.recipe.physical().inputs) {
                 if (sp.isProgrammedCircuit || sp.alternatives.isEmpty()) continue;
                 if (sp.alternatives.get(0).isSmelteryFluid()) {
                     flName = sp.alternatives.get(0).getSmelteryFluidName();
@@ -929,6 +930,17 @@ public final class TinkersSmelteryAction implements IExecutionStep {
         return castFluidPerBatch - compatibleRemainder(mc.theWorld.getTileEntity(castingPos.x, castingPos.y, castingPos.z));
     }
 
+    private boolean usingInstalledCast() {
+        return castSpec != null && !consumeCast && !stage.recipe.supplied().isEmpty();
+    }
+
+    private boolean installedCastStillPresent(TileEntity table) {
+        if (!usingInstalledCast() || table instanceof IInventory inv && matchesSpec(inv.getStackInSlot(0), castSpec)) return true;
+        failureReason = RtsI18n.zhEn("台上的铸模已变更，需要 ", "Table cast changed, expected ")
+                + castSpec.label + " @" + castingPos;
+        return false;
+    }
+
     private Status tickCastCheckFluid(Minecraft mc) {
         if (smelteryPos == null || castingPos == null || faucetPos == null || castFluidName == null) {
             failureReason = "Invalid casting station linkage @" + station.pos;
@@ -1083,6 +1095,7 @@ public final class TinkersSmelteryAction implements IExecutionStep {
             }
             waitingForTableUpdate = false;
         }
+        if (!installedCastStillPresent(te)) return Status.FAILED;
         FluidStack curLiq = TinkersRecipeBridge.getCastingLiquid(te);
         if (curLiq != null && curLiq.amount > 0) {
             TileEntity faucetTe = faucetPos != null
@@ -1334,6 +1347,7 @@ public final class TinkersSmelteryAction implements IExecutionStep {
             resetWalk();
             return Status.RUNNING;
         }
+        if (!installedCastStillPresent(mc.theWorld.getTileEntity(castingPos.x, castingPos.y, castingPos.z))) return Status.FAILED;
         NavigationEngine.get().input().rightClickBlockNow(mc, hit);
         // 按本次动作目标批次数（兼容小型冶炼炉流式浇铸切片）记录开闸进度，并重置水龙头熄灭静置计时（FIX-015 / FIX-021）
         GtnhRtsMod.LOG.info("[SmelteryCast] Activated faucet@{} to cast {} ({}/{})",
@@ -1465,7 +1479,7 @@ public final class TinkersSmelteryAction implements IExecutionStep {
                 return Status.RUNNING;
             }
             // [FIX-015]：非最后一批流式浇铸切片保留铸模在台面上供后续波次复用，仅在常规模式或尾批切片结束时取回铸模
-            if (castSpec != null && !consumeCast && (!streamingCastSlice || retrieveCastOnSliceEnd)) {
+            if (castSpec != null && !consumeCast && !usingInstalledCast() && (!streamingCastSlice || retrieveCastOnSliceEnd)) {
                 waitTicks = 0;
                 retryCount = 0;
                 phase = Phase.CAST_RETRIEVE_CAST;

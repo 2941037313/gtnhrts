@@ -1574,7 +1574,9 @@ final class RecipeSearch {
         String note = RecipeTreeNode.productionNote(recipe, opt.station, batches, false);
         for (var supply : recipe.supplied().entrySet()) {
             boolean fluid = supply.getKey().isFluid();
-            note += (fluid ? RtsI18n.zhEn(" · 管道供应 ", " · Piped ") : RtsI18n.zhEn(" · 机内常驻 ", " · Installed "))
+            note += (fluid ? RtsI18n.zhEn(" · 管道供应 ", " · Piped ")
+                    : recipe.kind == RecipeStep.Kind.TIC_CASTING_TABLE ? RtsI18n.zhEn(" · 台上已有 ", " · On table ")
+                    : RtsI18n.zhEn(" · 机内常驻 ", " · Installed "))
                     + supply.getKey().displayName + " ×" + supply.getValue() + (fluid ? " L" : "");
         }
         for (var input : recipe.inputs) {

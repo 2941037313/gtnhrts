@@ -338,14 +338,17 @@ public final class RecipeStep {
     }
 
     public RecipeStep atStation(com.gtnhrts.world.WorldStation station) {
-        if (station == null || !isMachineRecipe() || physical != null || isTreeFarm()) return this;
+        if (station == null || physical != null || isTreeFarm()) return this;
+        boolean table = kind == Kind.TIC_CASTING_TABLE && station.type == com.gtnhrts.world.StationType.TIC_CASTING_TABLE;
+        if (!isMachineRecipe() && !table) return this;
         var filters = station.setup.filters();
         if (station.setup.supplies().isEmpty() && !filters.restrictsInputs()) return this;
         var external = new java.util.LinkedHashMap<ItemKey, Integer>();
         var carried = new java.util.ArrayList<IngredientSpec>();
         boolean narrowed = false;
         for (var input : inputs) {
-            var local = station.setup.provides(input);
+            // 浇筑台的 0 号槽只免去携带可复用的铸模。垫模样件和熔液仍按配方逐批扣除。
+            var local = table && !input.nonConsumed ? null : station.setup.provides(input);
             if (input == inventoryOnlyContainer()) carried.add(input);
             else if (local != null) external.merge(local, Math.max(1, input.count), Math::addExact);
             else if (!filters.restrictsInputs() || input.nonConsumed || input.isProgrammedCircuit) carried.add(input);

@@ -1,5 +1,6 @@
 package com.gtnhrts.production.recipe;
 
+import com.gtnhrts.production.lines.ProductionLine;
 import com.gtnhrts.world.BlockPos3;
 import com.gtnhrts.world.WorldStation;
 import org.junit.jupiter.api.BeforeAll;
@@ -54,6 +55,51 @@ class SmelteryFallbackTest {
                 target, amount, List.of());
         recipes.computeIfAbsent(target, ignored -> new ArrayList<>()).add(step);
         return step;
+    }
+
+    @Test
+    void installedIngotCastIsReusedAtItsOwnTableWithoutPlanningASecondCast() {
+        var other = TABLE.offset(6, 0, 0);
+        var equipped = WorldStation.ticCastingTable(other, CONTROLLER, other.up())
+                .withSetup(new ProductionLine.Setup(List.of(MOLD), List.of(), -1));
+        stations.add(equipped);
+        var brass = ItemKey.smelteryFluid("brass.molten", "熔融黄铜");
+        var brick = ItemKey.of("test:seared_brick");
+        add(RecipeStep.Kind.TIC_CASTING_TABLE, "tconstruct:casting_table", MOLD, 1,
+                consumed(brass, 144), consumed(brick, 1));
+        var pin = Map.of(IRON.canonicalKey(), PinnedRecipeSpec.encodeIndexedChoice(cast));
+        for (var stock : List.of(Map.of(METAL, 432), Map.of(METAL, 432, brass, 144, brick, 1))) {
+            var plan = ProductionPlanner.plan(IRON, 3, true, stock, stations, source, pin);
+            assertTrue(plan.success, plan.summary);
+            assertEquals(1, plan.stages.size(), plan.summary);
+            var stage = plan.stages.get(0);
+            assertEquals(other, stage.station.pos);
+            assertEquals(3, stage.batches);
+            assertTrue(stage.requiredTools.isEmpty());
+            assertEquals(Map.of(MOLD, 1), stage.recipe.supplied());
+            assertSame(cast, stage.recipe.physical());
+            assertEquals(2, stage.recipe.physical().inputs.size());
+            assertFalse(plan.baseResourcesUsed.containsKey(MOLD));
+            assertFalse(plan.baseResourcesUsed.containsKey(brick));
+        }
+        assertFalse(ProductionPlanner.plan(MOLD, 1, Map.of(), stations, source).success);
+        stations.remove(equipped);
+        assertFalse(ProductionPlanner.plan(IRON, 1, Map.of(METAL, 144), stations, source).success);
+    }
+
+    @Test
+    void installedCastCannotSupplyAnotherTableAnotherShapeOrASacrificialPattern() {
+        var local = stations.get(1).withSetup(
+                new ProductionLine.Setup(List.of(MOLD), List.of(), -1));
+        var variant = cast.atStation(local);
+        assertEquals(Map.of(MOLD, 1), variant.supplied());
+        assertFalse(StageMetrics.machineSlots(variant).fits(stations.get(1), variant));
+        var wrong = local.withSetup(new ProductionLine.Setup(
+                List.of(ItemKey.of(MOLD.registryId, 2)), List.of(), -1));
+        assertSame(cast, cast.atStation(wrong));
+        var sacrificial = add(RecipeStep.Kind.TIC_CASTING_TABLE, "tconstruct:casting_table",
+                ItemKey.of("test:new_cast"), 1, consumed(METAL, 144), consumed(MOLD, 1));
+        assertSame(sacrificial, sacrificial.atStation(local));
     }
 
     @Test

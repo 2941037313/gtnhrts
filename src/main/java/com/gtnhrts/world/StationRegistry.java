@@ -16,6 +16,7 @@ import com.gtnhrts.production.execution.ProductionInventory;
 import com.gtnhrts.production.execution.TankContainerFill;
 import com.gtnhrts.production.execution.actions.ChestIndexAction;
 import com.gtnhrts.production.execution.gui.ContainerSlotAdapter;
+import com.gtnhrts.production.lines.ProductionLine;
 import com.gtnhrts.production.lines.ProductionLineRecipeBridge;
 import com.gtnhrts.production.lines.ProductionLineStore;
 import com.gtnhrts.production.lines.VirtualMachineShadowManager;
@@ -541,6 +542,19 @@ public final class StationRegistry {
         if (world == null || feet == null) return snapshot;
         for (java.util.ListIterator<WorldStation> it = snapshot.listIterator(); it.hasNext();) {
             WorldStation station = it.next();
+            if (station.type == StationType.TIC_SMELTERY) {
+                // 先取站点、再合计库存的调用也必须看到同一座炉子的当前余量。
+                it.set(refreshSmelteryStock(world, station));
+                continue;
+            }
+            if (station.type == StationType.TIC_CASTING_TABLE) {
+                // 玩家可以在两次扫描之间换模。每次下单在客户端线程读取，不把模具并入公共库存。
+                BlockPos3 p = station.pos;
+                TileEntity tile = world.blockExists(p.x, p.y, p.z) ? world.getTileEntity(p.x, p.y, p.z) : null;
+                if (tile == null || tile.isInvalid() || !tile.getClass().getName().endsWith("CastingTableLogic")) it.remove();
+                else it.set(withTableCast(station, tile));
+                continue;
+            }
             if (station.type == StationType.GT_MULTIBLOCK && (!GtMachineInspector.bindingLive(world, station.pos)
                     || Boolean.FALSE.equals(GtMachineInspector.confirmedStructure(world, station.pos,
                             System.nanoTime() - 5_000_000_000L)))) {
@@ -557,6 +571,13 @@ public final class StationRegistry {
             }
         }
         return snapshot;
+    }
+
+    private static WorldStation withTableCast(WorldStation table, TileEntity tile) {
+        ItemStack stack = tile instanceof IInventory inv && inv.getSizeInventory() > 0 ? inv.getStackInSlot(0) : null;
+        ItemKey cast = stack == null || stack.stackSize <= 0 ? null : ItemKeyAdapter.fromStack(stack);
+        return table.withSetup(cast == null ? ProductionLine.Setup.AUTO
+                : new ProductionLine.Setup(List.of(cast), List.of(), -1));
     }
 
     private static WorldStation wirelessStorage(net.minecraft.entity.player.EntityPlayer player) {
@@ -1434,7 +1455,7 @@ public final class StationRegistry {
                 BlockPos3 smelteryPos = findLinkedSmelteryForFaucet(world, faucetPos);
                 if (smelteryPos != null) {
                     return clsName.endsWith("CastingTableLogic")
-                            ? WorldStation.ticCastingTable(pos, smelteryPos, faucetPos)
+                            ? withTableCast(WorldStation.ticCastingTable(pos, smelteryPos, faucetPos), te)
                             : WorldStation.ticCastingBasin(pos, smelteryPos, faucetPos);
                 }
             }
@@ -2683,14 +2704,7 @@ public final class StationRegistry {
             for (Map.Entry<BlockPos3, WorldStation> entry : new ArrayList<>(stations.entrySet())) {
                 WorldStation st = entry.getValue();
                 if (st == null || st.type != StationType.TIC_SMELTERY || !sac.isPublicStationPermitted(st, feet)) continue;
-                TileEntity te = effWorld.getTileEntity(st.pos.x, st.pos.y, st.pos.z);
-                // 实时刷新每座冶炼炉各自绑定的独立流体余量快照，供规划器与浇筑调度按炉缸精准选站
-                Map<ItemKey, Integer> tankFluids = readLiveSmelteryFluidStock(te);
-                WorldStation refreshed = WorldStation.ticSmeltery(st.pos, tankFluids);
-                stations.put(st.pos, refreshed);
-                if (allDiscoveredStations.containsKey(st.pos)) {
-                    allDiscoveredStations.put(st.pos, refreshed);
-                }
+                Map<ItemKey, Integer> tankFluids = refreshSmelteryStock(effWorld, st).getSmelteryFluids();
                 for (Map.Entry<ItemKey, Integer> fe : tankFluids.entrySet()) {
                     total.merge(fe.getKey(), fe.getValue(), (a, b) -> (int) Math.min(1_000_000_000L, (long) a + b));
                 }
@@ -2744,6 +2758,18 @@ public final class StationRegistry {
                     .getOrDefault(target, 0);
         }
         return (int) Math.min(Integer.MAX_VALUE, amount);
+    }
+
+    private WorldStation refreshSmelteryStock(World world, WorldStation station) {
+        BlockPos3 p = station.pos;
+        TileEntity te = world.blockExists(p.x, p.y, p.z) ? world.getTileEntity(p.x, p.y, p.z) : null;
+        var fluids = readLiveSmelteryFluidStock(te);
+        if (station.isSmelteryFluidInventoryKnown() && station.getSmelteryFluids().equals(fluids)) return station;
+        WorldStation refreshed = WorldStation.ticSmeltery(p, fluids);
+        stations.replace(p, refreshed);
+        allDiscoveredStations.replace(p, refreshed);
+        cachedAvailableStock = null;
+        return refreshed;
     }
 
     private static Map<ItemKey, Integer> readLiveSmelteryFluidStock(TileEntity te) {
