@@ -917,6 +917,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
         terminal.leave();
         terminal.returnHeld();
         extraPages.flushCropStats();
+        extraPages.saveExploration();
         terminal.cancelReview();
         recipeCanvas.release();
         ui.closePopup();
