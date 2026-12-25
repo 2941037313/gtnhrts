@@ -21,6 +21,7 @@ import com.gtnhrts.rts.autocore.plan.budget.GenerationVerdict;
 import com.gtnhrts.rts.autocore.plan.budget.PlanAttempt;
 import com.gtnhrts.rts.autocore.plan.budget.SubmitRecomputer;
 import com.gtnhrts.rts.autocore.plan.budget.SubmitVerdict;
+import com.gtnhrts.rts.autocore.plan.cost.PlanHashes;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -46,20 +47,31 @@ final class SubmitRecomputeTest {
                 Map.of(), List.of(), 0, Optional.empty(), Set.of(), Set.of());
     }
 
+    private static Plan build(String id, long generation, long worldRevision, PlanStatus status, Goal goal,
+            List<PlanStage> stages, List<PlanEdge> edges, Map<ResourceKey, Integer> base, String inputHash,
+            String policyHash, PlanId previewOf, List<PlanDiagnostic> diagnostics, long nodes, long elapsed) {
+        Plan placeholder = new Plan(new PlanId(id), generation, worldRevision, status, goal, inputHash, policyHash,
+                "placeholder", previewOf, stages, edges, base, List.of(), diagnostics, nodes, elapsed);
+        String planHash = PlanHashes.planHash(placeholder);
+        return new Plan(new PlanId(id), generation, worldRevision, status, goal, inputHash, policyHash, planHash,
+                previewOf, stages, edges, base, List.of(), diagnostics, nodes, elapsed);
+    }
+
     private static Plan plan(String id, PlanStatus status, Goal goal, List<PlanStage> stages, List<PlanEdge> edges,
-            Map<ResourceKey, Integer> base, String policyHash, PlanId previewOf, List<PlanDiagnostic> diagnostics) {
-        return new Plan(new PlanId(id), 1L, 1L, status, goal, "input-hash", policyHash, "plan-hash-" + id,
-                previewOf, stages, edges, base, List.of(), diagnostics, 1L, 1L);
+            Map<ResourceKey, Integer> base, String inputHash, String policyHash, PlanId previewOf,
+            List<PlanDiagnostic> diagnostics) {
+        return build(id, 1L, 1L, status, goal, stages, edges, base, inputHash, policyHash, previewOf,
+                diagnostics, 1L, 1L);
     }
 
     private static Plan preview(PlanRequest latest) {
         return plan("preview-1", PlanStatus.READY, OLD_GOAL, List.of(), List.of(), Map.of(),
-                PlanAttempt.policyHash(latest.policy(), latest.budget()), null, List.of());
+                PlanHashes.inputHash(latest), PlanAttempt.policyHash(latest.policy(), latest.budget()), null, List.of());
     }
 
     private static Plan recomputed(PlanRequest latest, PlanStatus status, Goal goal, List<PlanStage> stages,
             List<PlanEdge> edges, Map<ResourceKey, Integer> base, List<PlanDiagnostic> diagnostics) {
-        return plan("recomputed-2", status, goal, stages, edges, base,
+        return plan("recomputed-2", status, goal, stages, edges, base, PlanHashes.inputHash(latest),
                 PlanAttempt.policyHash(latest.policy(), latest.budget()), new PlanId("preview-1"), diagnostics);
     }
 
@@ -87,7 +99,8 @@ final class SubmitRecomputeTest {
         PlanRequest latest = request(OLD_GOAL);
         String hash = PlanAttempt.policyHash(latest.policy(), latest.budget());
         Plan preview = preview(latest);
-        Plan reused = plan("preview-1", PlanStatus.READY, OLD_GOAL, List.of(), List.of(), Map.of(), hash,
+        Plan reused = plan("preview-1", PlanStatus.READY, OLD_GOAL, List.of(), List.of(), Map.of(),
+                PlanHashes.inputHash(latest), hash,
                 new PlanId("preview-1"), List.of());
         SubmitVerdict reusedVerdict = SubmitRecomputer.evaluate(preview, reused, latest, 1L, 1L, hash);
         assertFalse(reusedVerdict.executable());
@@ -96,23 +109,24 @@ final class SubmitRecomputeTest {
         assertEquals(BudgetCodes.PLAN_STALE, reusedVerdict.code());
         assertTrue(reusedVerdict.reasons().contains("recomputedIdNotNew"));
 
-        Plan noPreviewOf = plan("recomputed-2", PlanStatus.READY, OLD_GOAL, List.of(), List.of(), Map.of(), hash,
+        Plan noPreviewOf = plan("recomputed-2", PlanStatus.READY, OLD_GOAL, List.of(), List.of(), Map.of(),
+                PlanHashes.inputHash(latest), hash,
                 null, List.of());
         assertTrue(SubmitRecomputer.evaluate(preview, noPreviewOf, latest, 1L, 1L, hash).reasons()
                 .contains("previewOfMismatch"));
         Plan wrongPreviewOf = plan("recomputed-2", PlanStatus.READY, OLD_GOAL, List.of(), List.of(), Map.of(),
-                hash, new PlanId("other-preview"), List.of());
+                PlanHashes.inputHash(latest), hash, new PlanId("other-preview"), List.of());
         assertTrue(SubmitRecomputer.evaluate(preview, wrongPreviewOf, latest, 1L, 1L, hash).reasons()
                 .contains("previewOfMismatch"));
 
-        Plan wrongGeneration = new Plan(new PlanId("recomputed-2"), 2L, 1L, PlanStatus.READY, OLD_GOAL, "in", hash,
-                "ph", new PlanId("preview-1"), List.of(), List.of(), Map.of(), List.of(), List.of(), 1L, 1L);
+        Plan wrongGeneration = build("recomputed-2", 2L, 1L, PlanStatus.READY, OLD_GOAL, List.of(), List.of(),
+                Map.of(), PlanHashes.inputHash(latest), hash, new PlanId("preview-1"), List.of(), 1L, 1L);
         SubmitVerdict gen = SubmitRecomputer.evaluate(preview, wrongGeneration, latest, 1L, 1L, hash);
         assertEquals(PlanStatus.STALE, gen.status());
         assertEquals(BudgetCodes.PLAN_STALE, gen.code());
         assertTrue(gen.reasons().contains("recomputedGenerationMismatch"));
-        Plan wrongRevision = new Plan(new PlanId("recomputed-2"), 1L, 2L, PlanStatus.READY, OLD_GOAL, "in", hash,
-                "ph", new PlanId("preview-1"), List.of(), List.of(), Map.of(), List.of(), List.of(), 1L, 1L);
+        Plan wrongRevision = build("recomputed-2", 1L, 2L, PlanStatus.READY, OLD_GOAL, List.of(), List.of(),
+                Map.of(), PlanHashes.inputHash(latest), hash, new PlanId("preview-1"), List.of(), 1L, 1L);
         assertTrue(SubmitRecomputer.evaluate(preview, wrongRevision, latest, 1L, 1L, hash).reasons()
                 .contains("recomputedWorldRevisionMismatch"));
 
@@ -144,23 +158,21 @@ final class SubmitRecomputeTest {
         assertEquals("", unchanged.code());
         assertTrue(unchanged.reasons().isEmpty());
 
-        // Nodes/elapsed/planHash/id differences that do not change plan values are not route changes.
-        Plan sameValuesDifferentEvidence = new Plan(new PlanId("recomputed-3"), 1L, 1L, PlanStatus.READY, OLD_GOAL,
-                "other-input", oldHash, "different-plan-hash", new PlanId("preview-1"), List.of(), List.of(), Map.of(),
-                List.of(), List.of(), 9999L, 9999L);
+        // Id/nodes/elapsed differences are excluded from P061 hashes and do not change route values.
+        Plan sameValuesDifferentEvidence = build("recomputed-3", 1L, 1L, PlanStatus.READY, OLD_GOAL,
+                List.of(), List.of(), Map.of(), PlanHashes.inputHash(oldLatest), oldHash,
+                new PlanId("preview-1"), List.of(), 9999L, 9999L);
         SubmitVerdict evidenceOnly = SubmitRecomputer.evaluate(oldPreview, sameValuesDifferentEvidence, oldLatest,
                 1L, 1L, oldHash);
         assertTrue(evidenceOnly.executable());
         assertFalse(evidenceOnly.changedRouteOrQuantity());
         assertEquals("", evidenceOnly.code());
 
-        PlanRequest newLatest = request(NEW_GOAL);
-        String newHash = PlanAttempt.policyHash(newLatest.policy(), newLatest.budget());
-        Plan newer = recomputed(newLatest, PlanStatus.READY, NEW_GOAL,
+        Plan newer = recomputed(oldLatest, PlanStatus.READY, NEW_GOAL,
                 List.of(stage("new_stage", NEW_GOAL.key(), PlanFixtures.item("result"))),
                 List.of(new PlanEdge(0, 0, NEW_GOAL.key(), 1, com.gtnhrts.rts.api.plan.EdgeKind.MATERIAL)),
                 Map.of(NEW_GOAL.key(), 1), List.of());
-        SubmitVerdict changed = SubmitRecomputer.evaluate(oldPreview, newer, newLatest, 1L, 1L, newHash);
+        SubmitVerdict changed = SubmitRecomputer.evaluate(oldPreview, newer, oldLatest, 1L, 1L, oldHash);
         assertTrue(changed.executable());
         assertTrue(changed.changedRouteOrQuantity());
         assertEquals(PlanStatus.READY, changed.status());
