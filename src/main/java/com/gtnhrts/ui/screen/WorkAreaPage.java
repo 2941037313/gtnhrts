@@ -662,8 +662,12 @@ final class WorkAreaPage {
         var selector = bar.after(39).before(end.w() + (showRules ? 43 : 7));
         String follow = zhEn("跟随玩家 · ", "Follow · ") + current.followRange().dimensions();
         boolean claims = current.usesClaims();
-        String label = claims ? zhEn("本队认领 · ", "Claims · ") + current.size() + zhEn(" 区块", " chunks") : follow;
+        String label = claims ? zhEn("本队认领 · ", "Claims · ") + current.size() + zhEn(" 区块", " chunks")
+                : current.productionOrigin() == null ? follow
+                : zhEn("开工位置 · ", "Order origin · ") + current.followRange().dimensions();
         String hint = claims ? ServerUtilitiesClaims.status(current)
+                : current.productionOrigin() != null ? zhEn("本轮以开工位置为中心 ", "Order centered at ") + current.productionOrigin()
+                + zhEn("，结束后重新跟随玩家", ". Follows the player again after production.")
                 : current.followRange().blockDimensions() + zhEn(" 格 · 可切换为本队认领区块", " blocks · Switch to your team's claims");
         k.button(selector, label, Icon.TARGET, Style.OUTLINE, hint, () -> {
             var options = new ArrayList<LiquidWidgets.MenuOption>();

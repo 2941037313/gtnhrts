@@ -18,22 +18,34 @@ public final class WorkChunks {
     }
 
     private final WorkRange follow;
+    private final BlockPos3 origin;
     private final Set<Cell> claims;
     private final List<Cell> ordered;
 
-    private WorkChunks(WorkRange follow, Collection<Cell> cells) {
+    private WorkChunks(WorkRange follow, BlockPos3 origin, Collection<Cell> cells) {
         this.follow = Objects.requireNonNull(follow);
+        this.origin = origin;
         claims = cells == null ? null : Set.copyOf(cells);
         ordered = claims == null ? List.of() : claims.stream()
                 .sorted(Comparator.comparingInt(Cell::x).thenComparingInt(Cell::z)).toList();
     }
 
-    public static WorkChunks following(WorkRange follow) { return new WorkChunks(follow, null); }
+    public static WorkChunks following(WorkRange follow) { return new WorkChunks(follow, null, null); }
+
+    /** 固定本轮生产的扫描中心。null 的查询只核对静态限制，不能因生产中的走位改变语义。 */
+    WorkChunks duringProduction(BlockPos3 start) {
+        return usesClaims() || origin != null ? this : new WorkChunks(follow, Objects.requireNonNull(start), null);
+    }
+
+    WorkChunks afterProduction() { return origin == null ? this : following(follow); }
+    WorkChunks resized(WorkRange range) { return new WorkChunks(range, origin, null); }
+    public BlockPos3 productionOrigin() { return origin; }
+    public BlockPos3 center(BlockPos3 feet) { return feet == null || origin == null ? feet : origin; }
 
     /** 零个已确认的认领区块就是空范围。不能退回到附近扫描。 */
     public WorkChunks withClaims(Set<Cell> cells) {
         if (cells.stream().anyMatch(c -> !c.valid())) throw new IllegalArgumentException("Invalid claim");
-        return cells.equals(claims) ? this : new WorkChunks(follow, cells);
+        return cells.equals(claims) ? this : new WorkChunks(follow, null, cells);
     }
 
     public boolean usesClaims() { return claims != null; }
@@ -41,15 +53,16 @@ public final class WorkChunks {
     public WorkRange followRange() { return follow; }
 
     public boolean contains(BlockPos3 feet, BlockPos3 pos) {
-        return usesClaims() ? pos != null && claims.contains(Cell.at(pos)) : follow.contains(feet, pos);
+        return usesClaims() ? pos != null && claims.contains(Cell.at(pos)) : follow.contains(center(feet), pos);
     }
 
     /** 直接枚举区块。相隔很远的领地不会触发中间空白区域的扫描。 */
     public List<Cell> cells(BlockPos3 feet) {
         if (usesClaims()) return ordered;
         var result = new ArrayList<Cell>(size());
-        int startX = follow.firstBlock(feet.x) >> 4;
-        int startZ = follow.firstBlock(feet.z) >> 4;
+        BlockPos3 center = center(feet);
+        int startX = follow.firstBlock(center.x) >> 4;
+        int startZ = follow.firstBlock(center.z) >> 4;
         for (int x = startX; x < startX + follow.side; x++) {
             for (int z = startZ; z < startZ + follow.side; z++) {
                 var cell = new Cell(x, z);

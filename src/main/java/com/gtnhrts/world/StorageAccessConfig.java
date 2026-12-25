@@ -529,6 +529,22 @@ public final class StorageAccessConfig {
 
     public synchronized WorkChunks workChunks() { return workChunks; }
 
+    /** 锁定范围只在本轮生产期间有效。保留玩家的筛选规则，自动重算和队列顺延不改变中心。 */
+    public synchronized void beginProductionRange(BlockPos3 start) {
+        ensureLoadedCurrent();
+        updateProductionRange(workChunks.duringProduction(start));
+    }
+
+    public synchronized void endProductionRange() {
+        updateProductionRange(workChunks.afterProduction());
+    }
+
+    private void updateProductionRange(WorkChunks next) {
+        if (next == workChunks) return;
+        workChunks = next;
+        revision++;
+    }
+
     /** 只记住是否跟随领地。断线、换维度或重进游戏后必须重新确认区块归属。 */
     public synchronized boolean setUseClaims(boolean enabled) {
         ensureLoadedCurrent();
@@ -555,7 +571,7 @@ public final class StorageAccessConfig {
 
     public synchronized void setWorkRange(WorkRange range) {
         ensureLoadedCurrent();
-        workChunks = WorkChunks.following(range);
+        workChunks = workChunks.resized(range);
         workRadius = 0;
         storageScanRadius = RtsConfig.DEFAULT_SCAN_RADIUS;
         saveCurrent();
@@ -563,7 +579,7 @@ public final class StorageAccessConfig {
 
     public synchronized boolean inMachineRange(BlockPos3 pos, BlockPos3 feet) {
         return workChunks.contains(feet, pos)
-                && (workChunks.usesClaims() || workRadius <= 0 || isWithinStorageRange(pos, feet, workRadius, 0));
+                && (workChunks.usesClaims() || workRadius <= 0 || isWithinStorageRange(pos, workChunks.center(feet), workRadius, 0));
     }
 
     /** 自动盘点只遍历本次扫描的区块。旧存档对指定远端容器的单独授权不扩张扫描范围。 */
@@ -1074,7 +1090,7 @@ public final class StorageAccessConfig {
             if (!inRange) return Access.OUT_OF_RANGE;
             inRange = WorldStation.isZeroWalkVirtualStorage(pos) || withinHeight(pos, feet);
         } else if (legacyLimit) {
-            inRange &= isWithinStorageRange(pos, feet, storageScanRadius, storageScanVerticalRadius);
+            inRange &= isWithinStorageRange(pos, workChunks.center(feet), storageScanRadius, storageScanVerticalRadius);
         }
         if (storagePolicyAllows(pos, inRange, filterMode, listed, false, hasWhite, whitelistRespectsRange, hybridIncludeInRange,
                 allowAe2WirelessInWhitelistMode)) return Access.ALLOWED;
@@ -1166,7 +1182,7 @@ public final class StorageAccessConfig {
         if (machineMode == MachineMode.WHITELIST) return Access.NOT_LISTED;
         if (machineMode == MachineMode.BLACKLIST) return Access.ALLOWED;
         boolean listed = whitelist.contains(pos);
-        boolean within = workChunks.usesClaims() ? withinHeight(pos, feet) : isWithinStorageRange(pos, feet,
+        boolean within = workChunks.usesClaims() ? withinHeight(pos, feet) : isWithinStorageRange(pos, workChunks.center(feet),
                 Math.max(storageScanRadius, RtsConfig.stationScanRadius), storageScanVerticalRadius);
         if (stationPolicyAllows(within, filterMode, listed, !whitelist.isEmpty() || whitelistCovered,
                 whitelistRespectsRange, hybridIncludeInRange)) return Access.ALLOWED;

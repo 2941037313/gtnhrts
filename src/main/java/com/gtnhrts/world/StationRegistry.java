@@ -1000,7 +1000,7 @@ public final class StationRegistry {
             clear();
             loadWorldStorageAndRoutes(mc, worldKey, dim);
         } else {
-            // 纯方块工作站只重新扫玩家上下 10 格，保留更高或更低、原坐标仍有效的记录。
+            // 纯方块工作站只重新扫工作中心上下 10 格，保留更高或更低、原坐标仍有效的记录。
             List<WorldStation> preservedNonTe = new ArrayList<>();
             for (WorldStation existing : allDiscoveredStations.values()) {
                 if (existing == null || WorldStation.isZeroWalkVirtualStorage(existing.pos)) continue;
@@ -1154,7 +1154,8 @@ public final class StationRegistry {
         }
 
         // 2. 方块扫描：发现无 TileEntity 的原版工作台、炼药锅以及可交互的无限水源/蓄水池
-        int minY = Math.max(1, feet.y - 10), maxY = Math.min(254, feet.y + 10);
+        int y = range.center(feet).y;
+        int minY = Math.max(1, y - 10), maxY = Math.min(254, y + 10);
         for (var cell : cells) {
             if (loadedStorageChunk(world, cell.blockX(), minY, cell.blockZ()) == null) continue;
             for (int column = 0; column < 256; column++) scanColumn(world, feet, cell, column, minY, maxY);
@@ -1221,8 +1222,9 @@ public final class StationRegistry {
                     refreshWireless(player, feet);
                     refreshVirtualCarriedBackpacks(player);
 
-                    minY = Math.max(1, feet.y - 10);
-                    maxY = Math.min(254, feet.y + 10);
+                    int y = range.center(feet).y;
+                    minY = Math.max(1, y - 10);
+                    maxY = Math.min(254, y + 10);
                     stage = 1;
                     if (System.nanoTime() >= deadlineNanos) {
                         return false;

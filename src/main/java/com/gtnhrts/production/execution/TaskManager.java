@@ -781,6 +781,7 @@ public final class TaskManager {
     }
 
     private boolean beginRecovery(Minecraft mc, JobRecoveryManager.RecoverySnapshot snap) {
+        StorageAccessConfig.get().beginProductionRange(InputOverrideHandler.getPlayerFeet(mc.thePlayer));
         stoppedReport.clear();
         if (HeadlessContainerHelper.shouldYieldContainerActions(mc) || mc.thePlayer.inventory.getItemStack() != null
                 || ManualDelivery.live().awaiting()) {
@@ -1339,6 +1340,7 @@ public final class TaskManager {
             return false;
         }
 
+        StorageAccessConfig.get().beginProductionRange(InputOverrideHandler.getPlayerFeet(mc.thePlayer));
         ProductionQueue.QueueEntry entry = ProductionQueue.get().getEntries().get(index);
         stoppedReport.clear();
         replanningReport = null;
@@ -1677,6 +1679,7 @@ public final class TaskManager {
             cancellingEntryId = this.pendingResumeSnapshot.entryId;
         }
         this.runningQueue = false;
+        StorageAccessConfig.get().endProductionRange();
         if (pendingPlan != null) pendingPlan.cancel();
         pendingPlan = null;
         activeQueueEntryIndex = -1;
@@ -1921,6 +1924,11 @@ public final class TaskManager {
             holdForReview(mc, hold.getMessage());
         } finally {
             ClickReceipts.leaveDispatch();
+            // 暂停、等待收货、自动盘点和顺延时仍要用原来的工作范围。
+            if (activeJob == null && pendingPlan == null && pendingResumeSnapshot == null
+                    && entryIdAfterStorageIndex == null && !runningQueue) {
+                StorageAccessConfig.get().endProductionRange();
+            }
         }
     }
 
@@ -2794,6 +2802,7 @@ public final class TaskManager {
         activeJobIsForProjection = true;
         resetOrderRetries();
         next.setStatus(GhostProjection.Status.CRAFTING, RtsI18n.zhEn("正在核对投影缺口", "Checking projection demand"));
+        StorageAccessConfig.get().beginProductionRange(InputOverrideHandler.getPlayerFeet(mc.thePlayer));
         pendingPlan = new PendingQueuePlan(mc, null, next, null, batchCap, true);
         setNotice(next.getStatusDetail());
     }

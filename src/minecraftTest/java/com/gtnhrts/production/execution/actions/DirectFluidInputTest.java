@@ -215,11 +215,15 @@ class DirectFluidInputTest {
             slot.setValue(fluid(12), false, false);
             assertTrue(MachineTransfer.leftByUs(tile, window, slot));
             assertFalse(MachineTransfer.leftByUs(other, window, slot));
+            assertFalse(MachineTransfer.hasFinishedRemainder(first, tile));
             assertNull(MachineTransfer.finishedRemainder(first, tile, window), "still producing");
             first.collectedOutput = 1;
+            assertTrue(MachineTransfer.hasFinishedRemainder(first, tile), "return to the machine after collecting from a chest");
+            assertFalse(MachineTransfer.hasFinishedRemainder(first, other));
             assertSame(slot, MachineTransfer.finishedRemainder(first, tile, window));
             assertNull(MachineTransfer.finishedRemainder(first, other, window));
             first.sharedFluidDemand.add("water");
+            assertFalse(MachineTransfer.hasFinishedRemainder(first, tile), "do not reopen for reserved fluid");
             assertNull(MachineTransfer.finishedRemainder(first, tile, window), "reserved for another stage");
             first.sharedFluidDemand.clear();
             var next = runWithEighteen();
@@ -232,6 +236,7 @@ class DirectFluidInputTest {
             // A foreign top-up voids the attribution even if the level matches again later.
             slot.setValue(fluid(7), false, false);
             assertNull(MachineTransfer.finishedRemainder(first, tile, window));
+            assertFalse(MachineTransfer.hasFinishedRemainder(first, tile), "a change in volume voids the return");
             assertFalse(MachineTransfer.leftByUs(tile, window, slot));
             slot.setValue(fluid(6), false, false);
             assertFalse(MachineTransfer.leftByUs(tile, window, slot));

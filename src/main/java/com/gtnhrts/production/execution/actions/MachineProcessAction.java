@@ -1896,7 +1896,9 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
                 if (run.outputBlockedByInventory) return closeForOffload();
                 // 空箱时回到原有的停机、概率配方和超时判断，不能每次开箱都重置等待时间。
                 boolean empty = run.collectedOutput == collectedBeforeChest;
-                if (empty || run.borrowedMb > 0 || AutoOutputHarvestPolicy.shouldReopenMachineAfterAutoOutputHarvest(
+                // 成品进了相邻箱子，输入槽里的本单余液仍需回原机核对并回收。
+                boolean recoverFluid = run.borrowedMb > 0 || MachineTransfer.hasFinishedRemainder(run, machineTile);
+                if (empty || recoverFluid || AutoOutputHarvestPolicy.shouldReopenMachineAfterAutoOutputHarvest(
                         run.isComplete(),
                         mode == Mode.FULL,
                         run.hasRemainingInputsToLoad(),
@@ -1979,8 +1981,11 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
                     return Status.RUNNING;
                 }
                 // 取完主产物后顺手收回本工序的余液，给下一种配方腾槽。没有现成容器就保留原来的复用记录。
-                if (station.type == StationType.GT_SINGLEBLOCK && drainZeroAttempts == 0 && !isStationWorking(te)) {
-                    var input = MachineTransfer.finishedRemainder(run, te, open);
+                if (station.type == StationType.GT_SINGLEBLOCK && drainZeroAttempts == 0
+                        && MachineTransfer.hasFinishedRemainder(run, te)) {
+                    // 开窗、产物、停机和输入槽的更新不一定在同一刻抵达。不能在工作中的机器上抽液。
+                    var input = isStationWorking(te) ? null : MachineTransfer.finishedRemainder(run, te, open);
+                    if (input == null && ++returnSyncWait <= FLUID_SYNC_TICKS) return Status.RUNNING;
                     if (input != null) {
                         FluidStack rest = input.getValue();
                         var fit = drainContainer(mc, slots, input, rest, true);
