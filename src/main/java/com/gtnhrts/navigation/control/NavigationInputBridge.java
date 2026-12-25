@@ -130,6 +130,10 @@ public final class NavigationInputBridge {
         return forcedSprint;
     }
 
+    public static boolean isBoostForced() {
+        return active && Boolean.TRUE.equals(forcedBoost);
+    }
+
     public static void setForcedSprint(Boolean value) {
         forcedSprint = value;
     }

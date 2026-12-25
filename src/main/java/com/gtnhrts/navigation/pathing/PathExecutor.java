@@ -173,6 +173,10 @@ public final class PathExecutor {
     }
 
     public void tick(Minecraft mc, InputOverrideHandler input) {
+        tick(mc, input, null);
+    }
+
+    public void tick(Minecraft mc, InputOverrideHandler input, AStarPathFinder.WalkArea walkArea) {
         if (finished || failed) return;
         tickNumber++;
         EntityPlayerSP player = mc.thePlayer;
@@ -203,9 +207,30 @@ public final class PathExecutor {
         double horizSpeed = Math.hypot(player.motionX, player.motionZ);
         boolean highSpeedMode = mob.hasHighSpeed || horizSpeed > 0.36;
         double feetY = player.boundingBox.minY;
+        boolean airborne = allowFlight && mob.canFlyOrJetpack && !player.onGround
+                && !player.isInWater() && !player.isOnLadder();
+        int flightEnd = index + 1;
+        if (airborne) {
+            FlightPath.Clearance space = (x, y, z) -> (walkArea == null || !walkArea.contains(x, y, z))
+                    && InputOverrideHandler.isFlightVantage(mc.theWorld, x, y, z)
+                    && (feetY <= y + 0.201 || mc.theWorld.isAirBlock(x, y + 2, z));
+            flightEnd = FlightPath.target(path, index, horizSpeed, space);
+            int reached = FlightPath.progress(path, index, flightEnd, player.posX, feet.y, player.posZ,
+                    player.motionX, player.motionZ);
+            if (reached > index) {
+                index = reached;
+                ticksOnStep = 0;
+                if (index == path.moves.size()) {
+                    finished = true;
+                    input.clearLookTarget();
+                    return;
+                }
+                if (index == flightEnd) flightEnd = FlightPath.target(path, index, horizSpeed, space);
+            }
+        }
 
         // 若玩家已到达或在平坦直线/45 度斜线上提前越过中间点，则推进下标（绝不跨越 >=90 度转角，严禁跳过门前压力板、闭合门节点或穿门出口完整格，FIX-066）
-        int maxLookAhead = MobilityMath.maxSafeLookAheadIndex(path, index);
+        int maxLookAhead = airborne ? index : MobilityMath.maxSafeLookAheadIndex(path, index);
         for (int k = index + 1; k <= maxLookAhead; k++) {
             BlockPos3 kp = path.positions.get(k);
             BlockPos3 prevKp = path.positions.get(k - 1);
@@ -309,8 +334,6 @@ public final class PathExecutor {
             return;
         }
 
-        boolean airborne = allowFlight && mob.canFlyOrJetpack && !player.onGround
-                && !player.isInWater() && !player.isOnLadder();
         if (airborne && flightProgress.stuck(index, Math.sqrt(distDstSq))) {
             failed = blockedWalkingStep = true;
             input.clearLookTarget();
@@ -325,14 +348,7 @@ public final class PathExecutor {
                 input.clearLookTarget();
                 return;
             }
-            if (feet.equals(dst)) {
-                index++;
-                ticksOnStep = 0;
-                if (index >= path.length() - 1) finished = true;
-                input.clearLookTarget();
-                return;
-            }
-            steerFlight(player, input, dst, mob, false);
+            steerFlight(player, input, path.positions.get(flightEnd), mob, true);
             return;
         }
 
@@ -429,6 +445,11 @@ public final class PathExecutor {
             return;
         }
 
+        if (airborne) {
+            steerFlight(player, input, path.positions.get(flightEnd), mob, move.dy != 0);
+            return;
+        }
+
         // 朝目标方块中心转向移动
         double targetX = dst.x + 0.5;
         double targetZ = dst.z + 0.5;
@@ -460,13 +481,6 @@ public final class PathExecutor {
             return;
         }
 
-        if (airborne) {
-            // 只在仍有同向后续步时加速，转角、垂直步和终点留出制动距离。
-            boolean cruising = !isFinalNode && move.dy == 0 && path.moves.get(index + 1) == move;
-            steerFlight(player, input, dst, mob, cruising);
-            return;
-        }
-
         float desiredYaw = (float) Math.toDegrees(Math.atan2(-dx, dz));
         float desiredPitch = (move == MoveType.PILLAR_UP) ? -25.0F : 0.0F;
         if (move == MoveType.PILLAR_UP) {
@@ -489,7 +503,7 @@ public final class PathExecutor {
         }
         input.setInput(Input.MOVE_FORWARD, true);
 
-        // 在平直走廊与水平飞行段保持连续疾跑（仅在临近终点节点末尾时松开，
+        // 在平直走廊保持连续疾跑（仅在临近终点节点末尾时松开，
         // 绝不在每个 1 格中间节点断疾跑！穿戴高速护甲/饰品过弯或走在耕地上时自动限制疾跑。）
         boolean nearFarmland = mc.theWorld.getBlock(feet.x, feet.y - 1, feet.z) == Blocks.farmland
                 || mc.theWorld.getBlock(dst.x, dst.y - 1, dst.z) == Blocks.farmland;
@@ -525,23 +539,25 @@ public final class PathExecutor {
     }
 
     private static void steerFlight(EntityPlayerSP player, InputOverrideHandler input, BlockPos3 dst,
-                                    GtnhMobilityInspector.MobilityProfile mob, boolean cruising) {
+                                    GtnhMobilityInspector.MobilityProfile mob, boolean vertical) {
         double dx = dst.x + 0.5 - player.posX, dz = dst.z + 0.5 - player.posZ;
-        double dy = dst.y + 0.12 - player.boundingBox.minY;
-        float yaw = cruising ? (float) Math.toDegrees(Math.atan2(-dx, dz))
-                : FlightMotion.steer(dx, dz, player.motionX, player.motionZ);
-        // 偏离高度时先校正再往前，避免在低于目标层时持续顶墙。
-        if (Float.isFinite(yaw) && (Math.abs(dy) < 0.8 || dx * dx + dz * dz < 0.5)) {
-            Rotation aim = new Rotation(yaw, 0.0F);
-            input.setWalkLookTarget(aim, aim, RtsConfig.freeLook);
-            input.setInput(Input.MOVE_FORWARD, true);
-            if (cruising && RtsConfig.allowSprint && player.getFoodStats().getFoodLevel() > 6) {
-                input.setInput(Input.SPRINT, true);
-            }
-        } else {
-            input.clearLookTarget();
+        double dy = dst.y + FlightMotion.HEIGHT_OFFSET - player.boundingBox.minY;
+        // 先回到通道高度再水平前进。下降前先收住横向惯性，防止撞上井沿。
+        if (!vertical && MobilityMath.computeFeetBlockY(player.boundingBox.minY, false) != dst.y) dx = dz = 0;
+        if (vertical && dy < 0 && !FlightMotion.centered(dx, dz, player.motionX, player.motionZ)) {
+            dy = 0;
         }
+        steerHorizontal(player, input, dx, dz, !vertical && Math.abs(dy) < 0.55 && !player.isCollidedHorizontally);
         applyLift(player, input, mob, dy, false);
+    }
+
+    public static void steerHorizontal(EntityPlayerSP player, InputOverrideHandler input, double dx, double dz,
+                                       boolean cruise) {
+        // 原版飞行覆盖 jumpMovementFactor，推力装备则仍使用玩家当前的空中移动系数。
+        double acceleration = player.capabilities.isFlying ? player.capabilities.getFlySpeed() : player.jumpMovementFactor;
+        var motion = FlightMotion.horizontal(dx, dz, player.motionX, player.motionZ, acceleration,
+                cruise && RtsConfig.allowSprint);
+        input.setFlightMovement(motion);
     }
 
     public static void applyLift(EntityPlayerSP player, InputOverrideHandler input,
@@ -549,7 +565,8 @@ public final class PathExecutor {
         // 没有声明悬停开关的背包也可能稳定滞空，此时只松开上升键无法下降。
         boolean canDescend = player.capabilities.isFlying || mob.isCopterPack || mob.isHoverMode
                 || mob.canJetpackFly && Math.abs(player.motionY) < 0.05;
-        FlightMotion.Lift lift = FlightMotion.vertical(dy, player.motionY, canDescend, landing);
+        FlightMotion.Lift lift = player.capabilities.isFlying ? FlightMotion.nativeLift(dy, player.motionY, landing)
+                : FlightMotion.vertical(dy, player.motionY, canDescend, landing);
         input.setInput(Input.JUMP, lift == FlightMotion.Lift.ASCEND);
         input.setInput(Input.SNEAK, lift == FlightMotion.Lift.DESCEND);
         if (lift == FlightMotion.Lift.DESCEND) input.setInput(Input.SPRINT, false);

@@ -379,19 +379,30 @@ public final class NavigationEngine {
             startPathCalculation(mc, feet, activeGoal);
             return;
         }
+        Goal.StopView stops = MinecraftWorldView.liveStops(mc.theWorld);
+        PathExecutor exec = currentExecutor;
         if (flightRoute != flying) {
             takeoffTicks = 0;
             flightRoute = flying;
+            if (mc.thePlayer.onGround && (exec == null ? activeGoal.canStopAt(stops, feet) : exec.hasReachedGoal(stops, feet))) {
+                finishAtGoal(mc, feet);
+                return;
+            }
             currentExecutor = null;
             input.stopAll(mc);
             if (!activeGoal.isInGoal(feet) && beginTakeoff(mc)) return;
             startPathCalculation(mc, feet, activeGoal);
             return;
         }
-        PathExecutor exec = currentExecutor;
         boolean stableHeight = flightRoute || mc.thePlayer.onGround
                 || mc.thePlayer.isInWater() || mc.thePlayer.isOnLadder();
-        Goal.StopView stops = MinecraftWorldView.liveStops(mc.theWorld);
+        if (flightRoute && requestLanding && settleTicks > 0) {
+            int x = feet.x, z = feet.z;
+            int layer = FlightMotion.landingLayer(mc.thePlayer.boundingBox.minY,
+                    y -> InputOverrideHandler.isStandableTile(mc.theWorld, x, y, z)
+                            ? InputOverrideHandler.resolveStandSurfaceY(mc.theWorld, x, y, z) : Double.NaN);
+            if (layer != feet.y) feet = new BlockPos3(x, layer, z);
+        }
         if (stableHeight && (exec == null || !exec.isOnStairStep())
                 && (exec == null ? activeGoal.canStopAt(stops, feet) : exec.hasReachedGoal(stops, feet))) {
             finishAtGoal(mc, feet);
@@ -408,7 +419,7 @@ public final class NavigationEngine {
 
         if (exec != null) {
             int previousIndex = exec.getIndex();
-            exec.tick(mc, input);
+            exec.tick(mc, input, walkArea);
             if (exec.getIndex() > previousIndex) recovery.reachedWaypoint(feet);
             if (exec.isFinished()) {
                 currentExecutor = null;
@@ -459,22 +470,22 @@ public final class NavigationEngine {
         inProgress = null;
         if (flightRoute && !player.onGround && !input.walkOnly()) {
             double speed = Math.hypot(player.motionX, player.motionZ);
+            double dx = feet.x + 0.5 - player.posX, dz = feet.z + 0.5 - player.posZ;
+            double dy = feet.y + FlightMotion.HEIGHT_OFFSET - player.boundingBox.minY;
+            boolean centered = FlightMotion.centered(dx, dz, player.motionX, player.motionZ);
             boolean landing = requestLanding && canLandAtGoal(mc, feet);
-            if (landing || !FlightMotion.settled(speed, player.motionY)) {
-                if (++settleTicks > 45) {
+            boolean correctingHeight = player.capabilities.isFlying
+                    && FlightMotion.nativeLift(dy, player.motionY, false) != FlightMotion.Lift.COAST;
+            if (landing || !centered || correctingHeight || !FlightMotion.settled(speed, player.motionY)) {
+                // 慢速悬停背包下降四格就可能用去 40 刻，另留对中与半砖着陆时间。
+                if (++settleTicks > (landing ? 75 : 45)) {
                     failSearch("Flight could not settle at " + feet);
                     return;
                 }
                 input.clearAllKeys();
-                input.clearLookTarget();
-                if (speed > 0.09) {
-                    float yaw = (float) Math.toDegrees(Math.atan2(player.motionX, -player.motionZ));
-                    var brake = new com.gtnhrts.navigation.api.Rotation(yaw, 0.0F);
-                    input.setWalkLookTarget(brake, brake, RtsConfig.freeLook);
-                    input.setInput(InputOverrideHandler.Input.MOVE_FORWARD, true);
-                }
+                PathExecutor.steerHorizontal(player, input, dx, dz, false);
                 PathExecutor.applyLift(player, input, GtnhMobilityInspector.inspect(player),
-                        feet.y + 0.12 - player.boundingBox.minY, landing && speed <= 0.09);
+                        landing && !centered ? 0 : dy, landing && centered);
                 applyMotion(mc);
                 return;
             }
