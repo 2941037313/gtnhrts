@@ -411,13 +411,6 @@ public final class RtsDevE2EHarness {
             case WAIT_WORLD_READY: {
                 if (mc.theWorld != null && mc.thePlayer != null && mc.getIntegratedServer() != null && stageTicks > 40) {
                     if (commanderUi) {
-                        // A random slime in the flat development world can end a modal interaction with a death screen.
-                        mc.gameSettings.difficulty = net.minecraft.world.EnumDifficulty.PEACEFUL;
-                        serverTasks.add(() -> {
-                            var world = DimensionManager.getWorld(0);
-                            world.difficultySetting = net.minecraft.world.EnumDifficulty.PEACEFUL;
-                            world.getGameRules().setOrCreateGameRule("doMobSpawning", "false");
-                        });
                         stage = checkWorkbench || assemblerCheck != null ? Stage.COMMANDER_CRAFT : Stage.COMMANDER_UI;
                         stageTicks = 0;
                     } else if (oresimTestMode) {
