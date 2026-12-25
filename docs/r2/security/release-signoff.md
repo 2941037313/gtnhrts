@@ -90,3 +90,9 @@
 - 杏仁受派P008/P009密钥ACL安全加固（worktree pkg/P008-secret-acl-fix，从c0814c02创建，无生产/测试/文档改动，无commit）后对当前受限低完整性Windows sandbox实测：JDK AclFileAttributeView存在但临时目录owner非当前用户/无WRITE_DAC，setAcl(原ACL或owner-only)均AccessDenied；F盘worktree目录setAcl成功但替换DACL移除当前受限进程依赖的restricted-token能力SID后，owner自己也无法create/delete/restore ACL（AccessDenied）；JDK AclFileAttributeView只能设DACL，不能设置/恢复SACL integrity label，硬编码环境专属SID不当；DPAPI需JNI/外部依赖被禁止。
 - **总控裁决：F-150-03 当前执行环境 BLOCKED，立即止损；不采用未验证的“生产代码仅静态验证”方案，不硬编码sandbox SID，不弱化ACL/权限，不伪称修复。** 原继承目录ACL条件风险继续未关闭；P150原NO-GO/非安全认证保持。后继需在真实medium-IL普通Windows用户进程/宿主权限下由合格owner设计显式owner-only DACL或DPAPI/凭据保护并独立验证，或由有权发布接受人书面接受风险；本记录不是接受。
 - 残留：仅worktree `pkg/P008-secret-acl-fix` 内sandbox探针生成的空目录`acl-probe-dir`被owner-only DACL锁出，git不跟踪/交付树clean、无真实密钥/外部路径；已停止权限操作，由宿主清理或接受，不影响主线。
+
+## Independent re-audit dispositions (P132/P010)（2026-12-25 21:24，总控接受；原NO-GO快照保持，非安全认证）
+
+- 复审者杏仁（未参与P132/P010修复），文档 `re-audit-p132-p010.md`（分支pkg/P150-reaudit-p132-p010@6b1d8977）已并入rewrite-v2@5e7ee77d；不改实现/原报告；独立fresh镜像整树1740/0，定向P132+LogRedaction33/33、diag8/8；另独立合成探针。
+- **Disposition**：F-150-07 VERIFIED_FIXED；F-150-08 VERIFIED_FIXED；F-150-05 PARTIALLY_REMEDIATED（元数据route/tool/risk/argsHash/duration已修并确认；保留Medium审计留存/导出/展示/非HttpApiError/前置拒绝残余）；F-150-06 NOT_FIXED(token强度；原字母表32字符反例仍被接受，Shannon估计非随机保证)/PARTIAL(failed-auth limit32/60s→429已修，单进程内存)；F-150-11 PARTIALLY_REMEDIATED（canonical P132主路径已修；legacy-only时P130状态另派P130-token-alias-fix，以最终验证为准）；F-150-01原报告确认向量VERIFIED_FIXED（复合键/主机名/泛型/编码探针已掩），残余heuristic Low（复合generic键prompt_text/input_text/response_body/raw_detail与嵌套userPrompt仍保留；未列TLD/单标签/IDN/多轮编码等不保证）；未发现此次修复引入新可用提权/未鉴权远程路径；未重新渗透/实机。
+- **发布建议继续维持NO-GO**（完整2.0/启用AI/对外HTTP/更新打包）；F-150-03仍BLOCKED未关闭，F-150-04残余未接受，F-150-02/09候选修复待面包复审P143后更新，F-150-10/12/13/14仍按原报告；不得将本复审或测试全绿当安全认证。
