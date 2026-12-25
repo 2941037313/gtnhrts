@@ -1,0 +1,7 @@
+rts.architect.wire.loadUnverified=已连线，负载待核实。
+rts.architect.wire.partial=布线仅部分完成。
+rts.architect.wire.materialShortage=布线材料不足。
+rts.architect.wire.uncertain=布线放置未确认，不会重放。
+rts.architect.wire.crossNotConnected=交叉线缆不应相连。
+rts.architect.wire.reused=已复用兼容的既有线缆。
+rts.architect.wire.loadVerified=负载容量已由显式证据核实。
