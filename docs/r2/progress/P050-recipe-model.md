@@ -1,8 +1,8 @@
 # P050 · 配方/配料/输出/条件模型与目录 — 交接
 
-- 状态：**DONE_WITH_CAVEAT · DONE_PENDING_MERGE**（纯模型实现/测试/整树门禁通过，待总控复核；不自行合并；实机未做）
+- 状态：**DONE_WITH_CAVEAT · 已合入本地 `rewrite-v2` @ `a3c6691`**（最终 clean 分支 `pkg/P050-recipe-model @ 29a7656`，提交 `1731bde` feat / `f196547` test / `29a7656` docs，基于合法最新 `366645e`；曾因消息交叉误删未提交worktree，经年糕TEMP自验镜像与总控rescue `r2-p050-rescue\src`完整恢复全部源码/测试/语言后重新提交，无内容损失；2026-12-25 09:42 总控复核合入；独立 ASCII 镜像实际 `compileRtsAutoCoreJava r2Check --no-daemon` BUILD SUCCESSFUL 1m21s，**591 PASSED / 0 FAILED** = 纯测试545（既有531含P10413 + P050新增14：RecipeCatalogBuildOrder5/RecipeCatalogModel3/RecipeModelValidation3/RecipeStableKeys3；133纯套件bad0，含P016 ArchUnit/语言守卫全绿）+ r2Test46（含P13017）；与年糕14/14、整树591/0一致无回归。无独立reviewer、纯模型未接P051-P053/P057/P019-P022、未实机/未打包/未改版本）
 - 分支 / worktree：`pkg/P050-recipe-model` @ `.agents/worktrees/P050-recipe-model`
-- 基线：从 `0c419b2` 新建并最终 rebase 到最新 `rewrite-v2@366645e`（含 P104 合入 `0c351ff`/P130/P141）
+- 基线：从 `0c419b2` 新建并最终 rebase 到最新 `rewrite-v2@366645e`（含 P104 合入 `0c351ff`/P130；**不含P141，P141为独立在途分支**）
 - 执行者：年糕（dsh-3）
 
 ## 实际写集（严格 §3，仅新增）
