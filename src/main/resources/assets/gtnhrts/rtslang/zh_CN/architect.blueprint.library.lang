@@ -1,0 +1,13 @@
+rts.architect.blueprint.library.nameInvalid=蓝图资产名称为空、过长或包含禁止字符。
+rts.architect.blueprint.library.nameConflict=已有其它活跃蓝图资产使用该名称。
+rts.architect.blueprint.library.quotaExceeded=超过蓝图库资产、标签、说明、版本或内容配额限制。
+rts.architect.blueprint.library.assetState=蓝图资产或版本不存在，或未处于要求的可操作状态。
+rts.architect.blueprint.library.recoveryFailed=请求的备份恢复无法通过校验或未成功应用。
+rts.architect.blueprint.library.revisionConflict=蓝图库已被并发修改，请重新读取后再重试。
+rts.architect.blueprint.library.editNotApplicable=当前状态下无法撤销或重做该编辑。
+rts.architect.blueprint.library.contentInvalid=蓝图内容未通过格式或模型校验。
+rts.architect.blueprint.library.deleted=蓝图资产已移入删除状态，其内容仍被保留。
+rts.architect.blueprint.library.restored=蓝图资产已恢复。
+rts.architect.blueprint.library.purged=蓝图资产索引项及内容文件已显式清除。
+rts.architect.blueprint.library.unreadable=蓝图资产内容缺失或不可读，请从显式备份恢复。
+rts.architect.blueprint.library.orphan=磁盘上仍存在未被索引引用的蓝图内容文件，未自动删除。

@@ -1,0 +1,13 @@
+rts.architect.blueprint.library.nameInvalid=The blueprint asset name is empty, too long or contains forbidden characters.
+rts.architect.blueprint.library.nameConflict=Another active blueprint asset already uses this name.
+rts.architect.blueprint.library.quotaExceeded=A blueprint library, tag, description, version or content quota was exceeded.
+rts.architect.blueprint.library.assetState=The blueprint asset or version is missing or not in the required state.
+rts.architect.blueprint.library.recoveryFailed=The requested backup recovery could not be verified or applied.
+rts.architect.blueprint.library.revisionConflict=The blueprint library changed concurrently; reload before retrying.
+rts.architect.blueprint.library.editNotApplicable=The edit cannot be undone or redone in the current state.
+rts.architect.blueprint.library.contentInvalid=The blueprint content failed format or model validation.
+rts.architect.blueprint.library.deleted=The blueprint asset was moved to deleted state; its content is retained.
+rts.architect.blueprint.library.restored=The blueprint asset was restored.
+rts.architect.blueprint.library.purged=The blueprint asset index entry and content files were explicitly purged.
+rts.architect.blueprint.library.unreadable=The blueprint asset content is missing or unreadable; restore it from an explicit backup.
+rts.architect.blueprint.library.orphan=An unreferenced blueprint content file remains on disk and was not deleted automatically.
