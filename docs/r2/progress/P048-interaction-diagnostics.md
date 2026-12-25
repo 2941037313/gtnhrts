@@ -42,7 +42,7 @@
 - `compileRtsAutomationJava compileTestJava --offline --console=plain --no-watch-fs`：BUILD SUCCESSFUL 1m29s（真实 API 编译）。
 - `r2Test --tests "com.gtnhrts.rts.automation.interact.diag.*" --offline --console=plain --no-watch-fs`：**18/18 PASSED**（WindowEvidenceBuilder4、Factory7、Recorder3、Boundary4；首次修口径/fixtures后最终 BUILD SUCCESSFUL in47s，targeted final）。
 - 合并最新主线 `920e2905` 后 `r2Check --offline --console=plain --no-watch-fs`：**BUILD SUCCESSFUL in 2m20s**；XML：纯 **1127/1127 PASSED**（260套件bad0）+ `r2Test` **845/845 PASSED**（191类；含P048 18）=总 **1972/1972 PASSED**；P016 ArchUnit/语言/源规则全绿。**关键修复**：首轮 full r2Test 发现 `InteractionDiagFacts.extra` 依赖 `Map.of` 迭代序导致 view 字段不决定；已固定 stage→code→attempt 归一化，重跑全绿。
-- 随后（若）merge P069 `6aeb379a` 后最终整树结果见最终回执；请以总控 fresh 复核为准。
+- **再 merge 最新主线 `rewrite-v2@6aeb379a`（P069 等）后最终 `r2Check --offline --console=plain --no-watch-fs`：BUILD SUCCESSFUL in 2m16s**；XML：纯 **1127/1127 PASSED**（260套件bad0）+ `r2Test` **862/862 PASSED**（194类；含P048 18）=总 **1989/1989 PASSED**；P016全绿；最终 HEAD `d826ddb7`（本交接更新随后 docs commit，最终见回执），相对主线最终 diff 仅 21新增路径（14生产+4测试+2语言+本交接）。
 
 ## 边界表覆盖（§6 12条）
 
