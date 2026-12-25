@@ -1,0 +1,7 @@
+rts.architect.wire.loadUnverified=Connected; load capacity is unverified.
+rts.architect.wire.partial=Wiring placement is partial.
+rts.architect.wire.materialShortage=Wiring materials are insufficient.
+rts.architect.wire.uncertain=Wiring placement could not be confirmed and will not be replayed.
+rts.architect.wire.crossNotConnected=Crossing wires must not be connected.
+rts.architect.wire.reused=Existing compatible wire was reused.
+rts.architect.wire.loadVerified=Load capacity is verified by explicit evidence.
