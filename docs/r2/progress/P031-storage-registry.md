@@ -1,8 +1,8 @@
 # P031 · 容器发现、分类、仓储目录与权限 — 交接
 
-- 状态：**DONE_WITH_CAVEAT · DONE_PENDING_MERGE**（分支已提交自验，待总控复核合入；不自行合并）
+- 状态：**DONE_WITH_CAVEAT · 已合入本地 `rewrite-v2` @ `5faad54`**（最终 clean 分支 `pkg/P031-storage-registry @ 6761aed`，已同步至合法最新代码基线 `42d82b7` 含 P050/P104/P130/P141；最终提交 `f0f1b5a` feat / `d360fa1` test / `6761aed` docs，取代较早fcba431上本地短链2f51178/3b2faee/bf75fed；2026-12-25 09:48 总控复核合入；`git diff 42d82b7..HEAD` 37路径=35 §3源码/测试+fakes+2docs(P031交接/README)，无P104/46ef历史/无lang；独立ASCII镜像在最新主线实际 `compileRtsAutoCoreJava compileRtsAutomationJava r2Check --no-daemon` BUILD SUCCESSFUL 2m15s，**643 PASSED/0 FAILED** = 纯测试577（既有P141后554 + P03123：CatalogPolicy5/CatalogAssembler6/StorageIdCodec5/StorageAccessEvaluator7；140纯套件bad0，P016 ArchUnit/语言/源码守卫全绿）+ r2Test66（既有50 + P03116：DiscoveryContract6/RegistryService4/AccessPolicy6；全部套件bad0）；与桃酥定向23/16一致无回归）。并发事故已审计收敛：年糕误写已叫停无commit，P031最终实现由桃酥唯一owner承担；P029 scope/UUID缺口等caveat保留交接待后继，非阻断。
 - 分支 / worktree：`pkg/P031-storage-registry` @ `.agents/worktrees/P031-storage-registry`
-- **合法基线：`rewrite-v2@fcba431`（代码树同 e300eb3；不包含错误试合的 P104/46ef2b6）**；最终分支历史仅 `fcba431` + P031 feat/test/docs commits，无 P104/合并提交带入。
+- **合法基线（最终同步）：`rewrite-v2@42d82b7`（已含 P050/P104/P130/P141 合入；最终diff只P031写集；无 P104/46ef2b6 试合历史）**。
 - 执行者：桃酥（dsh-4）；本包唯一 owner。
 - 提交：`2f51178 feat(r2-storage): add storage discovery, catalog, ids and access policy`（26 生产文件）、`3b2faee test(r2-storage): cover unknown read-only, stale catalog and snapshot validation`（7 测试类 + 2 fakes）、docs 本交接/README。
 - 最后更新：2026-12-25 09:42（Asia/Hong_Kong）
