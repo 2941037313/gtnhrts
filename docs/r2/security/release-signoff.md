@@ -2,6 +2,7 @@
 
 - 状态：**DONE_WITH_CAVEAT**（审计/报告/回归测试已自验；最终已对齐最新主线 b0aee6ab；存在未修风险与未落盘后继，**不是安全认证，不是总控的发布批准**）
 - 审计执行：面包（dsh-4rxv8）；总控/终审：山楂；副队预复核：豆沙。
+- **总控复核/接收（2026-12-25 19:29，山楂）**：已独立合并 P150 至 rewrite-v2 @ d5f8cfd3（与P060/P044同批；最新主线整树 fresh ASCII镜像 `r2Check` **1689 PASSED/0 FAILED** = 纯1019 + r2Test670（含P1506类26用例全绿）；P016全绿）。本审计交付按 **DONE_WITH_CAVEAT** 接收并计入第86包：4份报告（threat-model/checklist/findings/release-signoff）+6测试类26（AiApproval4/AiCancel3/AiHttp6/ImportPath5/LogRedaction4/UpdateUrl4）+证据，§3合规、不改实现/他包/构建。**NO-GO/风险清单继续有效，不因接收即关闭**：High0/Medium5/Low7未修；F-150-01/03条件风险，F-150-02 P143路径逃逸证据、F-150-04同token审批residual hardening非违约、F-150-05 P132审计完整性缺口需后续安全整改；F-150-06..12低危/未接线/不可达遗留需排期或发布接受人书面接受；不得将本审计计作安全认证、P148/P149发布/打包批准或已修复；后续修复由总控另派owner并复审，不轻率打包/启用AI。
 - 审计快照：初始工作基线 `rewrite-v2 @ 439faf6f`；**最终对齐基线 `rewrite-v2 @ b0aee6ab`**（本地/远端 `origin/rewrite-v2` 同 tip；其祖先包含总控18:15提示的 `59445942`/`02a84cbd` 及后续 P058/P035/P088/P101 合入）。`439faf6f..b0aee6ab` 对 P150 写集无修改；rebase 2个提交后新增一个小修正（见 §4）。未改实现/他包/构建；未 merge/push/打包/实机。
 - 范围：本地 AI/HTTP（新 P132 组件）、P130 审批/取消、P131 provider URL/错误、P010 脱敏/日志/导出、P143/P145 导入/备份/路径、P009 密钥存储、打包脚本静态；仅确认没有团队/服务端协议/通道预埋，**不审计团队/服务端本身**。
 
