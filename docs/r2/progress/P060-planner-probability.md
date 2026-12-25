@@ -2,7 +2,7 @@
 
 - 状态：**DONE_WITH_CAVEAT · DONE_PENDING_DEPUTY_PRE_REVIEW_AND_MERGE**（10 生产文件 + 4 纯测试类 **19 @Test** 全绿；纯模型、未实机）
 - 分支 / worktree：`pkg/P060-planner-probability` @ `.agents/worktrees/P060-planner-probability`
-- 基线：从 `rewrite-v2@210fce78`（代码 `970afec8`，81包）新建；最终 merge `rewrite-v2@2de86c5d`（代码 `592dcb4f`，含 P040/P101 等）；最终 HEAD 见回执
+- 基线：从 `rewrite-v2@210fce78`（代码 `970afec8`，81包）新建；最终 merge `rewrite-v2@dd8adcb6`（代码 `592dcb4f`，最新 docs tip，含 P040/P101 等）；最终 HEAD 见回执
 - 执行者：年糕（dsh-3）；**已按总控 a58 裁决实现并补测试**，最终先请豆沙预复核再报山楂终审。
 
 ## 写集（严格 §3，仅新增 14 文件）
@@ -11,7 +11,7 @@
   `package-info, ProbabilityCodes, ChanceProvisioning, ProbabilityInput, ToolStock, ToolProvision, FuelStock, FuelProvision, ProbabilityPlan, ProbabilityPlanPass`。
 - `src/rtsPureTest/java/com/gtnhrts/rts/test/autocore/plan/**` **4 纯测试类 19 @Test**：
   `ProbabilityExtrasPlanTest` 4、`ChancedConsumptionTest` 5、`ChancedTargetTest` 4、`ToolFuelProvisionTest` 6，合计 19。
-- 无新增语言/资源文件（§3 没有 `.lang` 路径；诊断 messageKey 使用 `rts.automation.plan.probability.diag.<reason>` 键，未新增语言片段，见 caveat）；仅本包交接；共享 `docs/r2/progress/README.md` 修改已按副队预复核撤回（恢复基线 `2de86c5d` 内容），未作为本包交付。未改 `rtsApi`/C04/C02/C05/P005/P050/P057/P058/P059/P061–P064/build/CI/旧代码/旧测试/其它 docs。生产只 import `api.plan`/`api.recipe`/`api.resource` + JDK；无 MC/Forge/Gson/旧 `com.gtnhrts.*`/随机/时钟/线程/IO/静态可变。
+- 无新增语言/资源文件（§3 没有 `.lang` 路径；诊断 messageKey 使用 `rts.automation.plan.probability.diag.<reason>` 键，未新增语言片段，见 caveat）；仅本包交接；已移除 P060 对共享 `docs/r2/progress/README.md` 的追加，README 与当前主线 `dd8adcb6` 内容一致；相对旧基线 `2de86c5d` 的 1 行差异是主线更新，非本包改动；相对当前主线有效 diff 为 15 新增（10生产+4测试19+本交接）。未改 `rtsApi`/C04/C02/C05/P005/P050/P057/P058/P059/P061–P064/build/CI/旧代码/旧测试/其它 docs。生产只 import `api.plan`/`api.recipe`/`api.resource` + JDK；无 MC/Forge/Gson/旧 `com.gtnhrts.*`/随机/时钟/线程/IO/静态可变。
 
 ## 总控口径（a58）执行结果
 
@@ -37,12 +37,12 @@
 - **`ProbabilityCodes`**：只用既有 `RTS-PLAN-002/007/008/009/013/014`；`error/warn/diagnostic` 固定 messageKey 前缀 `rts.automation.plan.probability.diag.<reason>`；args 仅 String/Integer/Long/Boolean 排序不可变；`sorted` 按 stageIndex→code→nodeKey(resource canonical)→messageKey→severity→argsCanonical 去重；`statusCode` 仅 ERROR，rank 002→014→008→009→013→007。无新码。
 - **确定性/边界**：所有 Map 按 canonical 排序输出、List 稳定；输入 Map/List 顺序不影响结果（tool stocks sorted、outputs recipe顺序固定、needs canonical、diagnostics sorted）；工具/燃料/材料计算全整数/long 边界检查；同输入同 plan equals。未读世界/容器/UI/NBT/注册表/文件；未建预留/收据/任务/网络/服务端。
 
-## 验证（最终合并基线 `rewrite-v2@2de86c5d`，代码 `592dcb4f`）
+## 验证（最终合并基线 `rewrite-v2@dd8adcb6`，代码 `592dcb4f`）
 
 - 环境：`%TEMP%\gtnhrts-p087-ascii` ASCII 镜像；JDK25.0.1；GRADLE_USER_HOME `%TEMP%\gtnhrts-gradle-home-clean`，offline。
 - 编译：`.\gradlew.bat compileRtsAutoCoreJava --offline --console=plain --no-watch-fs` → **BUILD SUCCESSFUL in 17s**（首次生产编译）。
 - 定向：`.\gradlew.bat rtsPureTest --tests "com.gtnhrts.rts.test.autocore.plan.ProbabilityExtrasPlanTest" --tests "com.gtnhrts.rts.test.autocore.plan.ChancedConsumptionTest" --tests "com.gtnhrts.rts.test.autocore.plan.ChancedTargetTest" --tests "com.gtnhrts.rts.test.autocore.plan.ToolFuelProvisionTest" --offline --console=plain --no-watch-fs` → **BUILD SUCCESSFUL in 29s**；**19/19 PASSED**（Extras4/Consumption5/Target4/ToolFuel6）。
-- 合并 `2de86c5d`（代码 `592dcb4f`）后整树：`.\gradlew.bat r2Check --offline --console=plain --no-watch-fs` → **BUILD SUCCESSFUL in 2m17s**；纯测试 **1019/1019 PASSED**（238 纯套件 bad0，含 P060 19）；`r2Test` **628/628 PASSED**（142 类）；总 **1647/1647 PASSED**。
+- 合并 `dd8adcb6`（代码 `592dcb4f`）后整树：`.\gradlew.bat r2Check --offline --console=plain --no-watch-fs` → **BUILD SUCCESSFUL in 2m17s**；纯测试 **1019/1019 PASSED**（238 纯套件 bad0，含 P060 19）；`r2Test` **628/628 PASSED**（142 类）；总 **1647/1647 PASSED**。
 - 生产10/测试4类19；无 lang/资源/错误码/API/他包修改；红线扫描无 MC/Forge/Gson/旧 `com.gtnhrts.*`/随机/墙钟/线程/IO/静态可变。
 
 ## 边界表 §7 12 条覆盖
