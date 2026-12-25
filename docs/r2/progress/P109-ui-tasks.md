@@ -2,7 +2,7 @@
 
 - 状态：**DONE_WITH_CAVEAT · NEED_SHARED_CHANGE(P026/P109, P015/P109) · 未实机 · 待山楂复核/终审**。
 - 分支/worktree：`pkg/P109-ui-tasks` @ `.agents/worktrees/P109-ui-tasks`；执行者年糕（dsh-3）；2026-12-26 00:10 开工，00:50 交付候选。
-- 基线：总控指定最新 `rewrite-v2@1ea8eba9`（代码 `33937629`，计入 P048 第103包）；代码提交 `857c0e42 feat(r2-ui): add tasks, queue, overview and diagnostics center page` + `68c6e20a test(r2-ui): cover tasks page layout, queue, actions and diagnostics`；merge 最新主线 `rewrite-v2@8b401803`（P115/P066 等）于 `3195d0cf`；本交接提交后的最终 HEAD 见回执。未自行 merge/push。
+- 基线：总控指定最新 `rewrite-v2@1ea8eba9`（代码 `33937629`，计入 P048 第103包）；代码提交 `857c0e42 feat(r2-ui): add tasks, queue, overview and diagnostics center page` + `68c6e20a test(r2-ui): cover tasks page layout, queue, actions and diagnostics`；先 merge `rewrite-v2@8b401803`（P115/P066 等）于 `3195d0cf`，再 merge 最新 `rewrite-v2@685ddc07`（P091 等）于 `e87432eb`；本交接 docs 提交后的最终 HEAD 见回执。未自行 merge/push。
 
 ## 实际写集（相对主线仅以下新增，无修改/删除）
 
@@ -73,7 +73,8 @@
 
 - 镜像：`%TEMP%\gtnhrts-p087-ascii`（robocopy 本 worktree `src` 全量，保留镜像 build 配置）；`JAVA_HOME=C:\Program Files\Java\jdk-25.0.1`；`GRADLE_USER_HOME=%TEMP%\gtnhrts-gradle-home-clean`。
 - 定向：`.\gradlew.bat r2Test --tests "com.gtnhrts.rts.ui.page.tasks.*" --offline --console=plain --no-watch-fs` → **BUILD SUCCESSFUL in 20s**（4 类 18/18 PASSED；最终仅新增 480×270 断言后重跑整树通过并读 XML 18/18）。XML 类读数：`TasksPageTest tests=5 failures=0 errors=0`、`TasksQueueTest 4/0/0`、`TasksActionsTest 6/0/0`、`DiagnosticsCenterTest 3/0/0`。
-- 合并最新主线 `rewrite-v2@8b401803` 后的整树：`.\gradlew.bat r2Check --offline --console=plain --no-watch-fs` → **BUILD SUCCESSFUL in 2m 9s**；`build/test-results/rtsPureTest/*.xml` 261 套件 `tests=1128 failures=0 errors=0 skipped=0`；`build/test-results/r2Test/*.xml` 214 套件 `tests=953 failures=0 errors=0`；**合计 2081 PASSED / 0 FAILED**。与当前主线基线 2030 相比新增 18 P109测试+他包合并新增（1128/953 未做逐包归因）；P016 ArchUnit/语言/源码规则全绿含本包（无 UI arch 例外修改）。
+- 合并主线 `rewrite-v2@8b401803` 后的整树：`.\gradlew.bat r2Check --offline --console=plain --no-watch-fs` → BUILD SUCCESSFUL in 2m 9s；纯 1128/0（261 套件）+ r2Test 953/0（214 类）= 2081/0。
+- **最终合并最新主线 `rewrite-v2@685ddc07`（P091 等）后的整树（clean HEAD `e87432eb`，本交接更新 docs 提交前）**：`.\gradlew.bat r2Check --offline --console=plain --no-watch-fs` → **BUILD SUCCESSFUL in 1m 13s**；`build/test-results/rtsPureTest/*.xml` 261 套件 `tests=1128 failures=0 errors=0 skipped=0`；`build/test-results/r2Test/*.xml` 217 套件 `tests=961 failures=0 errors=0`；**合计 2089 PASSED / 0 FAILED**，P109 4类18测全绿（TasksPageTest5/Queue4/Actions6/Diagnostics3）。与指定起点 2030 相比新增本包 18 与主线后续他包测试（不逐包归因）；P016 ArchUnit/语言/源码规则全绿含本包（无 UI arch 例外修改）。相对 `rewrite-v2@685ddc07` 本分支当时仅本交接等 19 路径全新增；docs 更新后最终 HEAD/diff 以正式回执为准。
 - 首次合并前基线 `rewrite-v2@1ea8eba9` 自验：整树 `r2Check --offline` SUCCESSFUL in 50s，纯 1127/0（260 套件）+ r2Test 921/0（208 类） = 2048/0；`P109` 18。后合并新增主线再跑如上。
 - 最终交接提交后（若）再 merge 文档 tip / 他包仅 docs 不改代码，最终 HEAD 及最后一次 XML 以正式回执为准。
 
