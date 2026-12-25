@@ -1,0 +1,9 @@
+rts.automation.policy.denied=已被仓储访问策略阻止。
+rts.automation.policy.unknown=策略无法核对该目标，刷新前按拒绝处理。
+rts.automation.policy.conflict=允许与拒绝规则冲突，采用更严格的规则。
+rts.automation.policy.readOnly=策略数据受保护并处于只读状态，修复前不会写回。
+rts.automation.policy.writeBlocked=策略已变化或保存失败，请重新读取后再试。
+rts.automation.policy.permissionDenied=没有编辑仓储策略规则的权限。
+rts.automation.policy.invalidRule=策略参数或规则无效。
+rts.automation.policy.unmappedLegacy=部分旧规则无法映射，未自动应用。
+rts.automation.policy.passiveProtected=该区域受被动保护区域保护。
