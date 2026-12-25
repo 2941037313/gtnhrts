@@ -1,5 +1,8 @@
 ﻿[CmdletBinding()]
-param()
+param(
+    [ValidatePattern('^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$')]
+    [string]$ReleaseVersion
+)
 
 $ErrorActionPreference = 'Stop'
 Push-Location -LiteralPath $PSScriptRoot
@@ -13,7 +16,11 @@ try {
         $current = [version]([IO.File]::ReadAllText($versionPath).Trim())
         # 新系列首包使用三段版本号，之后按第四段递增。VERSION 只记录成功交付的包。
         $series = [version]'0.1.8'
-        if ($current -lt $series) {
+        if ($ReleaseVersion) {
+            # 与发布标签使用相同的三段版本号，后续不传参数时仍递增第四段。
+            if ([version]$ReleaseVersion -lt $current) { throw "Cannot package $ReleaseVersion over $current" }
+            $next = $ReleaseVersion
+        } elseif ($current -lt $series) {
             $next = $series.ToString()
         } else {
             $revision = [Math]::Max(0, $current.Revision) + 1
