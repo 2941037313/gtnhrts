@@ -1,0 +1,11 @@
+rts.automation.interact.actions.invalidArgs=动作参数无效。
+rts.automation.interact.actions.unsupported=不支持此动作。
+rts.automation.interact.actions.targetChanged=目标或槽位已变化，动作已停止。
+rts.automation.interact.actions.toolRequired=需要合适的持有工具。
+rts.automation.interact.actions.toolUnsafe=持有工具不适用于此动作。
+rts.automation.interact.actions.rejected=动作被拒绝。
+rts.automation.interact.actions.unconfirmed=动作未确认，不会重放。
+rts.automation.interact.actions.windowUnusable=窗口或槽位无法配置。
+rts.automation.interact.actions.protectionDenied=保护拒绝或无法授权此动作。
+rts.automation.interact.actions.targetForbidden=此动作的目标被禁止。
+rts.automation.interact.actions.yielded=动作已让出控制，不会自动恢复。
