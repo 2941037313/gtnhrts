@@ -1,0 +1,27 @@
+# P128 optional puzzle solver UI/diagnostic strings. Research is disabled by default.
+rts.research.puzzle.title=Puzzle Solver
+rts.research.puzzle.disabled=Puzzle helper is disabled in research settings.
+rts.research.puzzle.noBoard=No supported puzzle board is open.
+rts.research.puzzle.hint.safeClick=Safe to reveal this cell
+rts.research.puzzle.hint.mineFlag=This cell is proven to be a mine
+rts.research.puzzle.hint.digitPlace=Place this digit
+rts.research.puzzle.hint.toggle=Toggle this light
+rts.research.puzzle.status.solved=Solved with proof
+rts.research.puzzle.status.progress=Proven next steps available
+rts.research.puzzle.status.ambiguous=Multiple possibilities; the helper will not guess
+rts.research.puzzle.status.noSolution=No solution exists
+rts.research.puzzle.status.unresolved=Search limit reached; result unknown
+rts.research.puzzle.status.unsupported=This puzzle layout or rule version is unsupported
+rts.research.puzzle.proof.neighbor=Every valid mine placement satisfies the neighbouring clues.
+rts.research.puzzle.proof.exactCombination=All small-component mine placements were enumerated.
+rts.research.puzzle.proof.nakedSingle=Only one candidate fits this cell.
+rts.research.puzzle.proof.hiddenSingle=This digit has only one possible cell in its unit.
+rts.research.puzzle.proof.branchCoverage=All search branches were covered; the completion is unique.
+rts.research.puzzle.proof.gf2=The solution satisfies the Lights Out linear equations over GF(2).
+rts.research.puzzle.proof.minimum=All valid solutions were compared for minimum clicks; this solution is not unique.
+rts.research.puzzle.auto.confirm=Execute this proved step?
+rts.research.puzzle.auto.stopped=Automatic puzzle steps stopped: %s
+rts.research.puzzle.auto.completed=The puzzle was completed using proved steps.
+rts.research.puzzle.auto.notConfirmed=The step was not confirmed and nothing was clicked.
+rts.research.puzzle.auto.changed=The player or puzzle window changed; automation stopped.
+rts.research.puzzle.auto.unchanged=The board did not change after the step; nothing was retried.
