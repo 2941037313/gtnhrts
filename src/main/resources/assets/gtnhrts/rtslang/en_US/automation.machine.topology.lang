@@ -1,0 +1,14 @@
+rts.automation.machine.topology.duplicatePort=Duplicate physical port identity was rejected.
+rts.automation.machine.topology.invalidCapacity=The port has an invalid capacity and cannot be planned.
+rts.automation.machine.topology.unknownOwners=The port owner is unknown; sharing is not inferred.
+rts.automation.machine.topology.duplicateGroup=A duplicate shared-port group identity was rejected.
+rts.automation.machine.topology.groupWithoutMembers=A shared-port group must name its member controllers.
+rts.automation.machine.topology.missingGroupPort=A shared group references a port that was not observed.
+rts.automation.machine.topology.kindConflict=A shared group category does not match the physical port kind.
+rts.automation.machine.topology.ownershipMismatch=Shared members and physical port owners disagree.
+rts.automation.machine.topology.duplicateSharedPort=A physical port cannot be shared twice or counted twice.
+rts.automation.machine.topology.sourceUnavailable=Topology evidence could not be read; no empty topology is assumed.
+rts.automation.machine.topology.truncated=The port scan exceeded its budget and is partial.
+rts.automation.machine.topology.cancelled=The topology scan was cancelled and is partial.
+rts.automation.machine.topology.partialCoverage=Topology evidence is incomplete; unobserved ports stay unknown.
+rts.automation.machine.topology.observationUnknown=The topology observation confidence is unknown.

@@ -1,0 +1,14 @@
+rts.automation.machine.topology.duplicatePort=物理端口身份重复，已拒绝重复计入。
+rts.automation.machine.topology.invalidCapacity=端口容量无效，不能进入默认规划。
+rts.automation.machine.topology.unknownOwners=端口所有者未知，不推断共享。
+rts.automation.machine.topology.duplicateGroup=共享端口组身份重复，已拒绝。
+rts.automation.machine.topology.groupWithoutMembers=共享端口组必须明确成员控制器。
+rts.automation.machine.topology.missingGroupPort=共享组引用了未观察到的端口。
+rts.automation.machine.topology.kindConflict=共享组类别与物理端口类型不符。
+rts.automation.machine.topology.ownershipMismatch=共享成员与物理端口所有者不一致。
+rts.automation.machine.topology.duplicateSharedPort=同一物理端口不能重复共享或重复计入。
+rts.automation.machine.topology.sourceUnavailable=无法读取拓扑证据，不当作空拓扑。
+rts.automation.machine.topology.truncated=端口扫描超出预算，结果为部分覆盖。
+rts.automation.machine.topology.cancelled=拓扑扫描已取消，结果为部分覆盖。
+rts.automation.machine.topology.partialCoverage=拓扑证据不完整，未观察端口保持未知。
+rts.automation.machine.topology.observationUnknown=拓扑观察置信度为未知。
