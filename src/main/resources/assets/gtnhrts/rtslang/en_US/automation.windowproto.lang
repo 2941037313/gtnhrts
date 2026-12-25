@@ -1,0 +1,9 @@
+rts.automation.windowproto.code.004=Window is not confirmed or opening timed out; retry with a new open sequence.
+rts.automation.windowproto.code.005=Window identity, layout or slot does not match this attempt.
+rts.automation.windowproto.code.006=The window was lost or is already closed.
+rts.automation.windowproto.code.007=The reading is stale or unsynced, or the slot or read barrier changed.
+rts.automation.windowproto.code.008=Local click preconditions are not satisfied.
+rts.automation.windowproto.code.010=Cursor items have no legal return slots within the step limit.
+rts.automation.windowproto.code.011=Control has already been yielded to the player.
+rts.automation.windowproto.code.016=Container type or layout has not been verified.
+rts.automation.windowproto.code.018=This operation id was already used or the click ledger is full.
