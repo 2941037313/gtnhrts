@@ -21,7 +21,7 @@ public record DemolitionImpact(String orderId, int dimension, List<DemolitionTar
         protections=List.copyOf(protections); dependents=List.copyOf(dependents); risks=List.copyOf(risks);
         blockers=List.copyOf(blockers); truncatedTargets=List.copyOf(truncatedTargets);
     }
-    public boolean executable() { return blockers.isEmpty() && complete && !stale && !repairRequired && !irreversible; }
+    public boolean executable() { return blockers.isEmpty() && complete && !stale && !repairRequired && !irreversible && !requiresConfirmation(); }
     public boolean requiresConfirmation() {
         return risks.contains(DemolitionRisk.UNCONFIRMED) || risks.contains(DemolitionRisk.CONTAINER_CONTENTS_PRESENT)
                 || risks.contains(DemolitionRisk.CHAIN_TRUNCATED);

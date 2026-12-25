@@ -36,7 +36,7 @@ class DemolitionRiskTest {
     @Test void containersListNonEmptyAndRequireConfirmationWhileUnknownOrInUseBlock(){
         ContainerFactsSource nonEmpty=(p,r)->Optional.of(new ContainerFacts(true,true,false,false,false,Confidence.CONFIRMED,r));
         DemolitionImpact contents=base(ALLOW,ProtectionPolicyTest.idleWip(),nonEmpty);
-        assertTrue(contents.executable()); assertTrue(contents.requiresConfirmation()); assertTrue(contents.risks().contains(DemolitionRisk.CONTAINER_CONTENTS_PRESENT));
+        assertFalse(contents.executable()); assertTrue(contents.requiresConfirmation()); assertTrue(contents.risks().contains(DemolitionRisk.CONTAINER_CONTENTS_PRESENT));
         assertEquals(List.of(T),contents.containers()); assertTrue(contents.blockers().isEmpty(),"confirmed order lists contents without silently extracting them");
         for(ContainerFacts cf:new ContainerFacts[]{ContainerFacts.unknown(1),new ContainerFacts(true,true,true,false,false,Confidence.ESTIMATED,1),new ContainerFacts(true,true,true,false,false,Confidence.CONFIRMED,0)}){
             DemolitionImpact u=base(ALLOW,ProtectionPolicyTest.idleWip(),(p,r)->Optional.of(cf));

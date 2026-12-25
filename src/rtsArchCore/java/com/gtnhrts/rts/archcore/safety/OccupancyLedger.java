@@ -72,11 +72,15 @@ public final class OccupancyLedger implements OccupancyView, ProtectionSourcePro
         List<Occupancy> out=new ArrayList<>(); for(OccupancyEntry e:entries.getOrDefault(pos,List.of())) out.add(e.occupancy()); return List.copyOf(out);
     }
     public synchronized List<Occupancy> recover(List<Occupancy> recovered) {
-        Objects.requireNonNull(recovered); entries.clear(); currentRevision=0L;
+        Objects.requireNonNull(recovered);
+        Map<GridPos,List<OccupancyEntry>> backup=new LinkedHashMap<>();
+        for(Map.Entry<GridPos,List<OccupancyEntry>> e:entries.entrySet()) backup.put(e.getKey(),new ArrayList<>(e.getValue()));
+        long backupRevision=currentRevision;
+        entries.clear(); currentRevision=0L;
         List<Occupancy> sorted=new ArrayList<>(recovered); sorted.sort(Comparator.comparingLong(Occupancy::revision));
         List<OccupancyConflict> conflicts=new ArrayList<>();
         for(Occupancy o:sorted) conflicts.addAll(declare(o));
-        if(!conflicts.isEmpty()) throw new IllegalArgumentException("recovery occupancy conflict: " + conflicts.size());
+        if(!conflicts.isEmpty()) { entries.clear(); entries.putAll(backup); currentRevision=backupRevision; throw new IllegalArgumentException("recovery occupancy conflict: " + conflicts.size()); }
         return List.copyOf(sorted);
     }
     @Override public synchronized List<Occupancy> at(GridPos worldPos) { return activeAt(worldPos); }
