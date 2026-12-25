@@ -26,7 +26,7 @@
   8. 田地：每轮仅 1 个动作、按可用田列表 **round-robin**（显式 fieldPriority→P121 FieldOrder）分配，顺序可预测；不超 `maxFields`，不并行在同一轮多田，因此不会在同一轮重复占同一亲本/种子；不建模 7×7 内部播种位置细节（per-field crop cells 仅结构/可用性判断，P121 evaluator 决定田是否有效）→见下 caveat。
   9. 循环：每步 usedNodes++/usedRounds=round；达到 maxRounds 或 maxNodes 仍未满足目标→**UNCERTAIN**，budget.exhausted=true，missing `budget:max-rounds|nodes`+BUDGET_EXHAUSTED 诊断，不当作无解；max 0→STOP。普通缺亲本/缺田/规则不可达→BLOCKED。READY 也可能带 uncertainties，明确只是尝试计划，不是保证结果/概率。
   10. 不自动开始：只读 P121 stock/fields/catalog 入参、不写任何入参/库存/世界/任务/预留、不写日志/网络/文件；无墙钟/随机/线程/静态可变。相同 request→equals 相同 plan（轮次、田、亲本引用、诊断顺序均稳定）。
-- **语言**：`crops.plan.lang` en_US/zh_CN 各 **16 键**（实际=title1+status4+diag4+uncertainty5+wait2?按文件实数16，无dup；行17为注释/格式，具体类别以实际键表为准，全部 `rts.crops.plan.*`，UTF-8 无 BOM）；不改其它语言/总表。
+- **语言**：`crops.plan.lang` en_US/zh_CN 各 **16 键**（title1/status4/diag5/uncertainty4/wait2=16，同键集无重复；文件第17行为注释/格式不计键；全部 `rts.crops.plan.*`，UTF-8 无 BOM）；不改其它语言/总表。
 
 ## 验证证据
 
