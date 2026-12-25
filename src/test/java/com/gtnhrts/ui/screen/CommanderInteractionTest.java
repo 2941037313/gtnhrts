@@ -1,5 +1,6 @@
 package com.gtnhrts.ui.screen;
 
+import com.gtnhrts.api.ui.CraftingUiApi.QueueEntrySnapshot;
 import com.gtnhrts.ui.screen.LiquidCommanderScreen.Route;
 import com.gtnhrts.production.lines.ProductionLine;
 import com.gtnhrts.production.lines.ProductionLine.PortBinding;
@@ -15,6 +16,16 @@ import java.util.List;
 import static org.junit.jupiter.api.Assertions.*;
 
 class CommanderInteractionTest {
+    @Test void dedicatedQueuePrefersTheActiveOrderThenTheSelectionWithinTheVisibleFilter() {
+        var first = new QueueEntrySnapshot(0, ItemKey.of("minecraft:stone"), 1, null, null, false);
+        var selected = new QueueEntrySnapshot(1, ItemKey.of("minecraft:glass"), 2, null, null, true);
+        var running = new QueueEntrySnapshot(2, ItemKey.of("minecraft:furnace"), 3, null, null, false);
+        assertSame(running, OrderBoard.initialOrder(List.of(first, selected, running), running));
+        assertSame(selected, OrderBoard.initialOrder(List.of(first, selected), running));
+        assertSame(first, OrderBoard.initialOrder(List.of(first), null));
+        assertNull(OrderBoard.initialOrder(List.of(), running));
+    }
+
     @Test void oneButtonClickIsOneStepEvenIfTheRequestedUnitIsABucket() {
         assertEquals(1000, OrderBoard.buttonStep(1000, 1000, false, false, true));
         assertEquals(-1000, OrderBoard.buttonStep(2000, -1, false, false, true));

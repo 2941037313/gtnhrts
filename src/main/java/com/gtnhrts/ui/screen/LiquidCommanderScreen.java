@@ -340,7 +340,8 @@ public final class LiquidCommanderScreen extends GuiContainer {
             if (next != route) navigate(next);
             else if (wasTree && !"tree".equals(subTab)) recipes.commit();
             terminal.cancelReview();
-            if (next == Route.CRAFTING || !wasTree && "queue".equals(subTab)) board.back();
+            if (!wasTree && "queue".equals(subTab) && RtsConfig.uiCombinedTerminal) board.showQueueDetails();
+            else if (next == Route.CRAFTING || !wasTree && "queue".equals(subTab)) board.back();
             this.craftSubTab = subTab;
             this.stageScroll = 0;
             if ("tree".equals(subTab)) {

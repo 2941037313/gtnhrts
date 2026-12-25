@@ -95,6 +95,20 @@ final class OrderBoard {
 
     Object layoutKey() { return List.of(model, issuesOnly); }
 
+    // Only expand on entry to the dedicated queue. Refreshes keep the player's expanded/collapsed state.
+    void showQueueDetails() {
+        var item = initialOrder(visible(), active);
+        viewedId = item == null ? null : item.entryId;
+        revealSelection = viewedId != null;
+    }
+
+    static QueueEntrySnapshot initialOrder(List<QueueEntrySnapshot> visible, QueueEntrySnapshot active) {
+        if (visible.isEmpty()) return null;
+        if (active != null && visible.contains(active)) return active;
+        for (var item : visible) if (item.selected) return item;
+        return visible.get(0);
+    }
+
     boolean back() {
         if (viewedId == null) return false;
         viewedId = null;
