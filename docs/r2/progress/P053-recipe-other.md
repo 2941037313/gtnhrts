@@ -5,7 +5,7 @@
 - 历史：从 `22e4dfd` 新建；原交付 `740ec73` 被山楂裁决为 WIP（四源仅 probe）。**未改写原提交历史**，追加整改提交并 merge 最新主线：
   - 原链：`5ceeecc` feat → `c07433e` test → `740ec73` docs
   - 整改追加：`c7c84fe feat(r2-recipe): implement reflective water, Railcraft, NASA and Tinkers extraction` → `89d0ccd test(r2-recipe): verify normal extraction and missing class or member states via injected port` → 本 docs commit
-  - 同步主线：merge `rewrite-v2@05b2b53`（含 P079、P125/P117/P106 等；merge 保留原提交历史）→ 最终 merge commit `c08badd` 后追加 docs commit（见 HEAD）。
+  - 同步主线：merge `rewrite-v2@05b2b53`（含 P079、P125/P117/P106 等；merge 保留原提交历史）→ merge commit `c08badd` → docs `143aa29` → 再 merge 最新 docs tip `rewrite-v2@5a12c6e`（代码同 `05b2b53`，仅进度文档）→ merge commit `c8027f4`（最终 HEAD；工作树 clean）。
 - 执行者：年糕（dsh-3）
 
 ## 实际写集（严格 §3，仅新增；整改仅修改本包已有文件）
@@ -50,7 +50,7 @@
 - `OtherRecipeMapper.map(ctx,snapshot)` 纯逻辑：按 sourceId 排序、raw 保 source 内原序；不可用源跳过并显式诊断；verification=`"verified"` 才发布否则 WARN `unverified`；输入/输出计数/替代/chance/PRIMARY<=1/条件/时长（railcraft 与 gt.* 除 cauldron 要求 >0；cauldron>=0）校验；`OtherChanceCodec`；`anyOf` 各自 canonical 去重；layoutHints 解析/未知键或越界→`unverified` 跳过；ID `<prefix>/<16hex>`（prefix tinkers:smeltery/railcraft:coke_oven/gt:cokeoven/gt:industrialcokeoven/nasa:workbench/chisel:industrial/cauldron:wash/water:fill）；P050 Builder 归一/去重/冲突拒绝/排序；每源/总量/输入/替代/诊断限额（per-source/total 整组不发布+ERROR limit_exceeded；maxInputs/maxAlternatives 单条 WARN limit_exceeded；maxIssues 同时约束 issues 与合并诊断）；issues 按 `(sourceId,messageKey,args)` 聚合/排序；diagnostics 仅 RTS-PLAN-002、stage -1、nodeKey=sourceId、args String/Integer；layouts 仅最终目录 recipeId；layoutIndex 不可变、layoutOf/all排序、重复 IAE、equals/hashCode。
 - `OtherRecipeReader.readAll/readSource/sources`：readSource 只接受 8 已知源（否则 IAE）；每次重扫无缓存；过滤该源 raw/status/issues（无 status 时合成 unavailable `provider_unavailable` 显式诊断）；sources 固定 8 `OtherRecipeSource(revision=ctx.revision, available=本次 status)`；不可用源 `read()` 空目录+显式诊断。
 
-## 验证证据（最终合并基线 `05b2b53`，含 P079）
+## 验证证据（最终代码树基线 `05b2b53` = 最新 `5a12c6e` 代码树，含 P079）
 
 - 定向：`.\gradlew.bat r2Test --tests "com.gtnhrts.rts.automation.recipe.other.*" --console=plain --no-watch-fs` → **BUILD SUCCESSFUL in 40s**；**25/25 PASSED**（Tinkers4/Railcraft3/GtSpecial4/Nasa4/Water3/Boundary7；0 failed/error/skipped）。
   - 其中新增的真实提取适配器测试（均注入 `FakePort` 走 `McOtherRecipeScanner(port).readSource → 提取 → OtherRawRecipe → OtherRecipeMapper → P050`）：
@@ -84,7 +84,7 @@
 ```text
 P053 recipe-other 整改回执（年糕，追加提交不改写原历史；非DONE，待山楂复核）
 - 整改前：740ec73 被裁 WIP（四源 probe-only）
-- 追加提交：c7c84fe feat(r2-recipe): implement reflective water, Railcraft, NASA and Tinkers extraction；89d0ccd test(r2-recipe): verify normal extraction and missing class or member states via injected port；+docs HEAD；merge rewrite-v2@05b2b53（P079）保留原历史
+- 追加提交：c7c84fe feat(r2-recipe): implement reflective water, Railcraft, NASA and Tinkers extraction；89d0ccd test(r2-recipe): verify normal extraction and missing class or member states via injected port；docs 143aa29；merge 05b2b53/c08badd 与 docs tip 5a12c6e/c8027f4（最终 HEAD）保留原历史
 - 整改：McOtherRecipeScanner.ReflectivePort/ReflectionPort/FakePort注入；water.fill/Railcraft/NASA/Tinkers 8源真实提取实现（registry枚举→校验→OtherRawRecipe→Mapper→P050），缺类provider_unavailable/缺成员api_mismatch/正常available三态；GT四特殊保留并端口化
 - 写集：22生产（未增文件）+6测试类25 @Test（Tinkers4/Railcraft3/GtSpecial4/Nasa4/Water3/Boundary7）+双语各22键+交接/README；严格§3
 - 验证：定向 r2Test other.* 25/25 PASSED（40s）；合并05b2b53后整树 r2Check BUILD SUCCESSFUL 2m18s；纯696/696（166类bad0）+r2Test250/250（57类）=总946/946；语言diff0；静态红线0命中
