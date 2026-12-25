@@ -7,6 +7,7 @@ import com.gtnhrts.compat.UnifiedStorageBridge;
 import com.gtnhrts.mixin.early.MixinPlayerControllerMP;
 import com.gtnhrts.navigation.NavigationEngine;
 import com.gtnhrts.navigation.api.Rotation;
+import com.gtnhrts.navigation.pathing.FlightMotion;
 import com.gtnhrts.navigation.pathing.MobilityMath;
 import com.gtnhrts.production.execution.TaskManager;
 import com.gtnhrts.world.BlockPos3;
@@ -40,6 +41,7 @@ public final class InputOverrideHandler {
     }
 
     private final Map<Input, Boolean> forcedInputs = new EnumMap<>(Input.class);
+    private float flightThrottle = 1;
     private Rotation lookTarget;
     private Rotation visualWalkTarget;
     private Rotation savedRotation;
@@ -221,8 +223,22 @@ public final class InputOverrideHandler {
 
     public void clearAllKeys() {
         expectedBreakTarget = null;
+        flightThrottle = 1;
         forcedInputs.clear();
         NavigationInputBridge.clearForcedKeys();
+    }
+
+    public void setFlightMovement(FlightMotion.Horizontal motion) {
+        flightThrottle = Math.min(1, Math.abs(motion.forward()));
+        setInput(Input.MOVE_FORWARD, motion.forward() > 0);
+        setInput(Input.MOVE_BACK, motion.forward() < 0);
+        setInput(Input.SPRINT, motion.sprint());
+        if (flightThrottle == 0) {
+            clearLookTarget();
+        } else {
+            Rotation aim = new Rotation(motion.yaw(), 0);
+            setWalkLookTarget(aim, aim, RtsConfig.freeLook);
+        }
     }
 
     public void aimToBreak(BlockPos3 pos, AimHit aim) {
@@ -274,8 +290,13 @@ public final class InputOverrideHandler {
         clearLookTarget();
         stopBreaking(mc);
         NavigationInputBridge.setActive(false);
-        if (mc != null && mc.thePlayer != null && mc.thePlayer.movementInput instanceof BotMovementInput) {
-            mc.thePlayer.movementInput = ((BotMovementInput) mc.thePlayer.movementInput).previous;
+        if (mc != null && mc.thePlayer != null) restoreMovement(mc.thePlayer);
+    }
+
+    private static void restoreMovement(EntityPlayerSP player) {
+        if (player.movementInput instanceof BotMovementInput bot) {
+            bot.releaseSprint(player);
+            player.movementInput = bot.previous;
         }
     }
 
@@ -952,31 +973,21 @@ public final class InputOverrideHandler {
             if (!(mc.thePlayer.movementInput instanceof BotMovementInput)) {
                 mc.thePlayer.movementInput = new BotMovementInput(this, mc.thePlayer.movementInput);
             }
-            boolean sprintForced = isForced(Input.SPRINT);
-            // 仅在疾跑时（直线奔跑 / 水平喷气背包飞行）启用 IC2/GraviSuite 的 boostKey，
-            // 而在单格跳跃上行时绝不启用（防止量子靴触发 9 格高跳撞上天花板！）
-            boolean boostForced = sprintForced && !isForced(Input.JUMP);
-            NavigationInputBridge.setForcedMovementKeys(
-                    isForced(Input.JUMP),
-                    isForced(Input.SNEAK),
-                    isForced(Input.MOVE_FORWARD),
-                    isForced(Input.MOVE_BACK),
-                    isForced(Input.MOVE_LEFT),
-                    isForced(Input.MOVE_RIGHT),
-                    sprintForced,
-                    boostForced
-            );
+            BotMovementInput bot = (BotMovementInput) mc.thePlayer.movementInput;
+            boolean sprintForced = publishMovementKeys(isForced(Input.SPRINT)
+                    && !mc.thePlayer.isCollidedHorizontally && !mc.thePlayer.isUsingItem()
+                    && !mc.thePlayer.isPotionActive(net.minecraft.potion.Potion.blindness)
+                    && (mc.thePlayer.capabilities.allowFlying || mc.thePlayer.getFoodStats().getFoodLevel() > 6));
             // 在第 1 tick 立即进入原版疾跑状态，无需等待双击或边沿触发
-            if (sprintForced && isForced(Input.MOVE_FORWARD) && !isForced(Input.SNEAK)
-                    && !mc.thePlayer.isSprinting() && !mc.thePlayer.isCollidedHorizontally
-                    && mc.thePlayer.getFoodStats().getFoodLevel() > 6) {
+            if (!sprintForced) {
+                bot.releaseSprint(mc.thePlayer);
+            } else if (!mc.thePlayer.isSprinting()) {
                 mc.thePlayer.setSprinting(true);
+                bot.startedSprint = true;
             }
         } else {
             NavigationInputBridge.clearForcedKeys();
-            if (mc.thePlayer.movementInput instanceof BotMovementInput) {
-                mc.thePlayer.movementInput = ((BotMovementInput) mc.thePlayer.movementInput).previous;
-            }
+            restoreMovement(mc.thePlayer);
         }
 
         // 使用玩家的真实瞄准方向执行左键挖掘或右键交互
@@ -1149,26 +1160,38 @@ public final class InputOverrideHandler {
     private static Object findIc2BoostKeyBinding(net.minecraft.client.settings.GameSettings gs) {
         if (gs == null || gs.keyBindings == null) return null;
         for (net.minecraft.client.settings.KeyBinding kb : gs.keyBindings) {
-            if (kb == null || kb == gs.keyBindSprint) continue;
-            String desc = kb.getKeyDescription();
-            if (desc != null) {
-                String dl = desc.toLowerCase(java.util.Locale.ROOT);
-                if (dl.contains("boost")) {
-                    return kb;
-                }
-            }
+            if (kb != null && "IC2".equalsIgnoreCase(kb.getKeyCategory())
+                    && "Boost Key".equalsIgnoreCase(kb.getKeyDescription())) return kb;
         }
         return null;
     }
 
-    private static final class BotMovementInput extends MovementInput {
+    boolean publishMovementKeys(boolean eligible) {
+        boolean sprint = eligible && RtsConfig.allowSprint && isForced(Input.SPRINT)
+                && isForced(Input.MOVE_FORWARD) && !isForced(Input.SNEAK);
+        // 跳跃时禁止加速，避免量子靴触发高跳。
+        NavigationInputBridge.setForcedMovementKeys(
+                isForced(Input.JUMP), isForced(Input.SNEAK),
+                isForced(Input.MOVE_FORWARD), isForced(Input.MOVE_BACK),
+                isForced(Input.MOVE_LEFT), isForced(Input.MOVE_RIGHT),
+                sprint, sprint && !isForced(Input.JUMP));
+        return sprint;
+    }
+
+    static final class BotMovementInput extends MovementInput {
         private final InputOverrideHandler handler;
 
         private final MovementInput previous;
+        private boolean startedSprint;
 
         BotMovementInput(InputOverrideHandler handler, MovementInput previous) {
             this.previous = previous;
             this.handler = handler;
+        }
+
+        void releaseSprint(EntityPlayerSP player) {
+            if (startedSprint && player.isSprinting()) player.setSprinting(false);
+            startedSprint = false;
         }
 
         @Override
@@ -1181,6 +1204,7 @@ public final class InputOverrideHandler {
             // 原版快速两次前进也能开启疾跑。步行任务把前进量保持在 0.8 触发线以下。
             if (handler.isForced(Input.MOVE_FORWARD)) this.moveForward += handler.walkOnly ? 0.79F : 1.0F;
             if (handler.isForced(Input.MOVE_BACK)) this.moveForward -= 1.0F;
+            this.moveForward *= handler.flightThrottle;
             if (handler.isForced(Input.MOVE_LEFT)) this.moveStrafe += 1.0F;
             if (handler.isForced(Input.MOVE_RIGHT)) this.moveStrafe -= 1.0F;
 

@@ -26,11 +26,65 @@ class FlightMotionTest {
         assertFalse(FlightMotion.settled(0.01, 0.35));
     }
 
+    @Test void finalDescentKeepsTheGoalLayerOnlyAboveARealSupport() {
+        for (double surface : new double[]{63.50, 63.875, 64}) {
+            double y = 64.9, v = 0;
+            for (int tick = 0; tick < 12 && y > surface; tick++) {
+                int layer = FlightMotion.landingLayer(y, h -> h == 64 ? surface : Double.NaN);
+                assertEquals(64, layer);
+                var lift = FlightMotion.nativeLift(layer - y, v, true);
+                if (lift == DESCEND) v -= .15;
+                y = Math.max(surface, y + v);
+                v *= .6;
+            }
+            assertEquals(surface, y);
+        }
+        assertEquals(63, FlightMotion.landingLayer(63.75, h -> Double.NaN));
+        assertEquals(63, FlightMotion.landingLayer(63.75, h -> 63.875));
+        assertEquals(63, FlightMotion.landingLayer(63.35, h -> 63.5));
+    }
+
     @Test void feetAlreadyCenteredDoNotTriggerForwardCircles() {
-        assertTrue(Float.isNaN(FlightMotion.steer(0, 0, 0, 0)));
-        assertTrue(Float.isNaN(FlightMotion.steer(.12, .05, .02, .01)));
-        assertEquals(-90f, FlightMotion.steer(1, 0, 0, 0));
-        assertEquals(90f, FlightMotion.steer(.10, 0, .32, 0));
+        assertEquals(0, FlightMotion.horizontal(0, 0, 0, 0, .05, true).forward());
+        assertEquals(0, FlightMotion.horizontal(.12, .05, .02, .01, .05, true).forward());
+        assertEquals(-90f, FlightMotion.horizontal(1, 0, 0, 0, .05, false).yaw());
+        var brake = FlightMotion.horizontal(.10, 0, .32, 0, .05, true);
+        assertEquals(-90f, brake.yaw());
+        assertEquals(-1f, brake.forward());
+        assertFalse(brake.sprint());
+    }
+
+    @Test void nativeFlightPredictsTheCoastWithoutAlternatingJumpAndSneak() {
+        assertEquals(COAST, FlightMotion.nativeLift(0.38, 0.15, false));
+        assertEquals(COAST, FlightMotion.nativeLift(-0.38, -0.15, false));
+        assertEquals(DESCEND, FlightMotion.nativeLift(0, 0, true));
+        assertEquals(COAST, FlightMotion.nativeLift(0, -0.2, true));
+        for (int direction : new int[]{1, -1}) {
+            double y = 0, v = 0;
+            int presses = 0;
+            boolean held = false;
+            for (int tick = 0; tick < 60; tick++) {
+                var lift = FlightMotion.nativeLift(12 * direction - y, v, false);
+                if (lift != COAST && !held) presses++;
+                held = lift != COAST;
+                v += lift == ASCEND ? .15 : lift == DESCEND ? -.15 : 0;
+                y += v;
+                v *= .6;
+            }
+            assertEquals(1, presses);
+            assertEquals(12 * direction, y, .2);
+        }
+    }
+
+    @Test void fastGearBrakesEarlierAndFallingThrustPackNeverCoastsIntoADive() {
+        assertTrue(FlightMotion.horizontal(5, 0, .35, 0, .05, true).sprint());
+        var fast = FlightMotion.horizontal(5, 0, 1.2, 0, .02, true);
+        assertFalse(fast.sprint());
+        assertTrue(fast.forward() < 0);
+        assertFalse(FlightMotion.horizontal(40, 0, .35, 0, .05, false).sprint());
+        assertEquals(ASCEND, FlightMotion.vertical(-5, -.33, false, false));
+        assertFalse(FlightMotion.settled(.08, 0));
+        assertFalse(FlightMotion.centered(.16, 0, -.024, 0));
     }
 
     @Test void aCircleCannotResetTheProgressTimer() {

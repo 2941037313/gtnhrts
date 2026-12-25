@@ -26,6 +26,7 @@ public abstract class MixinKeyboardClient extends Keyboard {
         for (Key key : sampled) keys.add(key);
         if (jump) keys.add(Key.jump);
         if (forward) keys.add(Key.forward);
+        if (forward && NavigationInputBridge.isBoostForced()) keys.add(Key.boost);
         return keys;
     }
 }
