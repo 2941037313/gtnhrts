@@ -1,6 +1,6 @@
 # P060 · 概率、必得副产物、工具耐久与燃料 — 交接
 
-- 状态：**DONE_WITH_CAVEAT · DONE_PENDING_DEPUTY_PRE_REVIEW_AND_MERGE**（10 生产文件 + 4 纯测试类 **20 @Test** 全绿；纯模型、未实机）
+- 状态：**DONE_WITH_CAVEAT · DONE_PENDING_DEPUTY_PRE_REVIEW_AND_MERGE**（10 生产文件 + 4 纯测试类 **19 @Test** 全绿；纯模型、未实机）
 - 分支 / worktree：`pkg/P060-planner-probability` @ `.agents/worktrees/P060-planner-probability`
 - 基线：从 `rewrite-v2@210fce78`（代码 `970afec8`，81包）新建；最终 merge `rewrite-v2@2de86c5d`（代码 `592dcb4f`，含 P040/P101 等）；最终 HEAD 见回执
 - 执行者：年糕（dsh-3）；**已按总控 a58 裁决实现并补测试**，最终先请豆沙预复核再报山楂终审。
@@ -9,8 +9,8 @@
 
 - `src/rtsAutoCore/java/com/gtnhrts/rts/autocore/plan/probability/**` **10 生产文件**：
   `package-info, ProbabilityCodes, ChanceProvisioning, ProbabilityInput, ToolStock, ToolProvision, FuelStock, FuelProvision, ProbabilityPlan, ProbabilityPlanPass`。
-- `src/rtsPureTest/java/com/gtnhrts/rts/test/autocore/plan/**` **4 纯测试类 20 @Test**：
-  `ProbabilityExtrasPlanTest` 4、`ChancedConsumptionTest` 5、`ChancedTargetTest` 4、`ToolFuelProvisionTest` 6。
+- `src/rtsPureTest/java/com/gtnhrts/rts/test/autocore/plan/**` **4 纯测试类 19 @Test**：
+  `ProbabilityExtrasPlanTest` 4、`ChancedConsumptionTest` 5、`ChancedTargetTest` 4、`ToolFuelProvisionTest` 6，合计 19。
 - 无新增语言/资源文件（§3 没有 `.lang` 路径；诊断 messageKey 使用 `rts.automation.plan.probability.diag.<reason>` 键，未新增语言片段，见 caveat）；仅本交接 + README。未改 `rtsApi`/C04/C02/C05/P005/P050/P057/P058/P059/P061–P064/build/CI/旧代码/旧测试/其它 docs。生产只 import `api.plan`/`api.recipe`/`api.resource` + JDK；无 MC/Forge/Gson/旧 `com.gtnhrts.*`/随机/时钟/线程/IO/静态可变。
 
 ## 总控口径（a58）执行结果
@@ -41,9 +41,9 @@
 
 - 环境：`%TEMP%\gtnhrts-p087-ascii` ASCII 镜像；JDK25.0.1；GRADLE_USER_HOME `%TEMP%\gtnhrts-gradle-home-clean`，offline。
 - 编译：`.\gradlew.bat compileRtsAutoCoreJava --offline --console=plain --no-watch-fs` → **BUILD SUCCESSFUL in 17s**（首次生产编译）。
-- 定向：`.\gradlew.bat rtsPureTest --tests "com.gtnhrts.rts.test.autocore.plan.ProbabilityExtrasPlanTest" --tests "com.gtnhrts.rts.test.autocore.plan.ChancedConsumptionTest" --tests "com.gtnhrts.rts.test.autocore.plan.ChancedTargetTest" --tests "com.gtnhrts.rts.test.autocore.plan.ToolFuelProvisionTest" --offline --console=plain --no-watch-fs` → **BUILD SUCCESSFUL in 29s**；**20/20 PASSED**（Extras4/Consumption5/Target4/ToolFuel6）。
-- 合并 `2de86c5d`（代码 `592dcb4f`）后整树：`.\gradlew.bat r2Check --offline --console=plain --no-watch-fs` → **BUILD SUCCESSFUL in 2m17s**；纯测试 **1019/1019 PASSED**（238 纯套件 bad0，含 P060 20）；`r2Test` **628/628 PASSED**（142 类）；总 **1647/1647 PASSED**。
-- 生产10/测试4类20；无 lang/资源/错误码/API/他包修改；红线扫描无 MC/Forge/Gson/旧 `com.gtnhrts.*`/随机/墙钟/线程/IO/静态可变。
+- 定向：`.\gradlew.bat rtsPureTest --tests "com.gtnhrts.rts.test.autocore.plan.ProbabilityExtrasPlanTest" --tests "com.gtnhrts.rts.test.autocore.plan.ChancedConsumptionTest" --tests "com.gtnhrts.rts.test.autocore.plan.ChancedTargetTest" --tests "com.gtnhrts.rts.test.autocore.plan.ToolFuelProvisionTest" --offline --console=plain --no-watch-fs` → **BUILD SUCCESSFUL in 29s**；**19/19 PASSED**（Extras4/Consumption5/Target4/ToolFuel6）。
+- 合并 `2de86c5d`（代码 `592dcb4f`）后整树：`.\gradlew.bat r2Check --offline --console=plain --no-watch-fs` → **BUILD SUCCESSFUL in 2m17s**；纯测试 **1019/1019 PASSED**（238 纯套件 bad0，含 P060 19）；`r2Test` **628/628 PASSED**（142 类）；总 **1647/1647 PASSED**。
+- 生产10/测试4类19；无 lang/资源/错误码/API/他包修改；红线扫描无 MC/Forge/Gson/旧 `com.gtnhrts.*`/随机/墙钟/线程/IO/静态可变。
 
 ## 边界表 §7 12 条覆盖
 
