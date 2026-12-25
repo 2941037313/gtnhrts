@@ -1,0 +1,27 @@
+# P131 OpenAI-compatible provider language fragment.
+rts.ai.provider.title=AI provider
+rts.ai.provider.state.completed=Completed
+rts.ai.provider.state.partial=Partial response
+rts.ai.provider.state.cancelled=Cancelled
+rts.ai.provider.state.failed=Failed
+rts.ai.provider.state.uncertain=Outcome uncertain
+rts.ai.provider.state.notConfigured=Provider not configured
+rts.ai.provider.error.notConfigured=Provider is disabled or has no endpoint
+rts.ai.provider.error.invalidConfig=Provider configuration is invalid
+rts.ai.provider.error.missingKey=Provider API key is not configured
+rts.ai.provider.error.auth=Provider authentication failed
+rts.ai.provider.error.rateLimit=Provider is busy; try again later
+rts.ai.provider.error.server=Provider service is temporarily unavailable
+rts.ai.provider.error.timeout=Provider request timed out
+rts.ai.provider.error.transport=Could not reach provider
+rts.ai.provider.error.badResponse=Provider returned an invalid response
+rts.ai.provider.error.upstream=Provider returned an error
+rts.ai.provider.error.streamTruncated=Response stream ended early
+rts.ai.provider.error.tooLarge=Response exceeded the size limit
+rts.ai.provider.error.cancelled=Request was cancelled
+rts.ai.provider.error.toolIncomplete=Tool call arguments were incomplete and were discarded
+rts.ai.provider.error.redirect=Provider redirect was refused
+rts.ai.provider.error.requestRejected=Provider rejected the request
+rts.ai.provider.stream.delta=Response is arriving
+rts.ai.provider.stream.end=Stream ended
+rts.ai.provider.stream.tool=Complete tool call received

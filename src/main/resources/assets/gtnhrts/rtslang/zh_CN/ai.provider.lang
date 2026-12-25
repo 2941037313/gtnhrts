@@ -1,0 +1,27 @@
+# P131 OpenAI 兼容供应商语言片段。
+rts.ai.provider.title=AI 供应商
+rts.ai.provider.state.completed=已完成
+rts.ai.provider.state.partial=回复不完整
+rts.ai.provider.state.cancelled=已取消
+rts.ai.provider.state.failed=失败
+rts.ai.provider.state.uncertain=结果不确定
+rts.ai.provider.state.notConfigured=供应商未配置
+rts.ai.provider.error.notConfigured=供应商已关闭或未设置地址
+rts.ai.provider.error.invalidConfig=供应商配置无效
+rts.ai.provider.error.missingKey=未配置供应商 API 密钥
+rts.ai.provider.error.auth=供应商身份验证失败
+rts.ai.provider.error.rateLimit=供应商繁忙，请稍后再试
+rts.ai.provider.error.server=供应商服务暂时不可用
+rts.ai.provider.error.timeout=供应商请求超时
+rts.ai.provider.error.transport=无法连接到供应商
+rts.ai.provider.error.badResponse=供应商返回了无效响应
+rts.ai.provider.error.upstream=供应商返回了错误
+rts.ai.provider.error.streamTruncated=响应流提前结束
+rts.ai.provider.error.tooLarge=响应超过大小限制
+rts.ai.provider.error.cancelled=请求已取消
+rts.ai.provider.error.toolIncomplete=工具调用参数不完整，已丢弃
+rts.ai.provider.error.redirect=已拒绝供应商重定向
+rts.ai.provider.error.requestRejected=供应商拒绝了请求
+rts.ai.provider.stream.delta=正在接收回复
+rts.ai.provider.stream.end=响应流已结束
+rts.ai.provider.stream.tool=已收到完整工具调用
