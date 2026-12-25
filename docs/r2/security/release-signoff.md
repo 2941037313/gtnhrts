@@ -67,3 +67,10 @@
 ## 6. 审计声明
 
 本文件是 P150 审计交付的安全建议，由面包（执行审计）生成并提交豆沙预复核/山楂终审；不是发布负责人签发的发布许可证。未实施任何修复、未自行合入或推送；最终状态以豆沙复核/山楂终审及后续修复包复测为准。所有报告仅使用合成探针数据/相对路径，不包含真实密钥、真实外部地址或玩家数据。
+
+---
+
+## Post-audit hardening status（2026-12-25 20:13，总控记录；不修改原审计基线结论）
+
+- P132 原owner豆沙已在同包兼容hotfix `pkg/P132-security-hardening @ 9637246d`（基86fb8d93，生产4+测试3）实施 F-150-05/06/07/08 与 F-150-11部分修复；总控独立复核合入 `rewrite-v2 @ fdf87268`（未新增包数）。fresh镜像整树 `r2Check` **1725 PASSED/0 FAILED**（纯1033 + r2Test692；P1326套件29/29含AiHttpSecurityHardeningTest5；P150 security26/26仍绿；P016全绿）。
+- **此条不是安全复审签核**：原 P150 报告基线 b0aee6ab 的 findings/NO-GO 快照保持；F-150-05/06/07/08/11 的修复状态待独立审计owner（面包）按新代码复核证据后更新 disposition；F-150-04 residual hardening（同token自批/decidedBy）未改且未接受、F-150-12遗留交P149、F01/02/03/09其他包待整改；F-150-11仅canonical `rts.ai.token`与legacy fallback，别名仅配置时P130 localTokenConfigured可能仍false→NEED_SHARED_CHANGE(P130)。失败限流单进程/不跨重启、审计仍内存环/不落盘、token强度仅估算非随机证明。P148/P149发布/打包/启用AI仍NO-GO，直到风险关闭/书面接受并复审。
