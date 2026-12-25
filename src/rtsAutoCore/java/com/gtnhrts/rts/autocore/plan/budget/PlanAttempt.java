@@ -7,18 +7,11 @@ import com.gtnhrts.rts.api.plan.PlanPolicy;
 import com.gtnhrts.rts.api.plan.PlanRequest;
 import com.gtnhrts.rts.api.plan.PlanSeverity;
 import com.gtnhrts.rts.api.plan.PlanStatus;
-import com.gtnhrts.rts.api.recipe.RecipeId;
-import com.gtnhrts.rts.api.resource.ResourceKey;
 import com.gtnhrts.rts.api.world.Confidence;
+import com.gtnhrts.rts.autocore.plan.cost.PlanHashes;
 import com.gtnhrts.rts.core.runtime.Clock;
 import com.gtnhrts.rts.core.runtime.Generation;
-import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
-import java.util.HexFormat;
-import java.util.Map;
 import java.util.Objects;
-import java.util.TreeMap;
 
 /**
  * One planning attempt bound to an immutable request, budget/clock/cancel token and live
@@ -33,6 +26,7 @@ public final class PlanAttempt {
     private final CancelToken cancelToken;
     private final PlanBudgetGuard guard;
     private final String policyHash;
+    private final String inputHash;
     private boolean stale;
     private String staleReason = "";
     private PlanStatus unsupportedStatus;
@@ -46,6 +40,7 @@ public final class PlanAttempt {
         this.cancelToken = cancelToken;
         this.guard = guard;
         this.policyHash = policyHash;
+        this.inputHash = PlanHashes.inputHash(request);
     }
 
     public static PlanAttempt start(PlanRequest request, PlanBudget budget, Clock clock, CancelToken cancelToken,
@@ -55,7 +50,7 @@ public final class PlanAttempt {
             throw new IllegalArgumentException("request, budget, clock, cancelToken and live values are required");
         }
         PlanBudgetGuard guard = PlanBudgetGuard.start(budget, clock, cancelToken);
-        String hash = policyHash(request.policy(), budget);
+        String hash = PlanHashes.policyHash(request.policy(), budget);
         PlanAttempt attempt = new PlanAttempt(request, budget, clock, cancelToken, guard, hash);
         if (request.generation() != liveGeneration) {
             attempt.markStale("generationMismatch");
@@ -98,6 +93,11 @@ public final class PlanAttempt {
         return policyHash;
     }
 
+    /** P061 canonical input fingerprint bound to this immutable request. */
+    public String inputHash() {
+        return inputHash;
+    }
+
     public PlanStatus abortStatus() {
         if (cancelToken.isCancelled() || guard.outcome() == BudgetOutcome.CANCELLED) {
             return PlanStatus.CANCELLED;
@@ -130,14 +130,22 @@ public final class PlanAttempt {
 
     /** Revalidates live generation, world revision and policy fingerprint during search. */
     public GenerationVerdict checkLive(Generation current, long liveWorldRevision, String livePolicyHash) {
-        if (current == null || livePolicyHash == null) {
-            throw new IllegalArgumentException("current generation and livePolicyHash are required");
+        return checkLive(current, liveWorldRevision, inputHash, livePolicyHash);
+    }
+
+    /** Revalidates P061 input/policy fingerprints as well as generation and world revision. */
+    public GenerationVerdict checkLive(Generation current, long liveWorldRevision, String liveInputHash,
+            String livePolicyHash) {
+        if (current == null || liveInputHash == null || livePolicyHash == null) {
+            throw new IllegalArgumentException("current generation, liveInputHash and livePolicyHash are required");
         }
         String reason = "";
         if (!current.matches(generation())) {
             reason = "generationMismatch";
         } else if (liveWorldRevision != request.worldRevision()) {
             reason = "worldRevisionMismatch";
+        } else if (!inputHash.equals(liveInputHash)) {
+            reason = "inputHashMismatch";
         } else if (!policyHash.equals(livePolicyHash)) {
             reason = "policyHashMismatch";
         }
@@ -183,54 +191,11 @@ public final class PlanAttempt {
         }
     }
 
-    /**
-     * Local deterministic fingerprint pending P061 PlanHashes availability on mainline. Covers all
-     * PlanPolicy fields and all six PlanBudget fields; no clocks/ids/process state.
-     */
+    /** P061 is the single hash authority; this helper only delegates and retains no second encoding. */
     public static String policyHash(PlanPolicy policy, PlanBudget budget) {
         if (policy == null || budget == null) {
             throw new IllegalArgumentException("policy and budget are required");
         }
-        StringBuilder data = new StringBuilder("rts.p062.policy.v1\n");
-        field(data, "mode", policy.mode().name());
-        TreeMap<String, String> pins = new TreeMap<>();
-        for (Map.Entry<ResourceKey, RecipeId> entry : policy.pins().entrySet()) {
-            pins.put(entry.getKey().canonical(), entry.getValue().canonical());
-        }
-        for (Map.Entry<String, String> entry : pins.entrySet()) {
-            field(data, "pin.key", entry.getKey());
-            field(data, "pin.recipe", entry.getValue());
-        }
-        field(data, "allowRecycle", Boolean.toString(policy.allowRecycle()));
-        field(data, "allowChancedTarget", Boolean.toString(policy.allowChancedTarget()));
-        field(data, "allowUnverifiedStation", Boolean.toString(policy.allowUnverifiedStation()));
-        for (var term : policy.costOrder()) {
-            field(data, "cost", term.name());
-        }
-        field(data, "tieBreakVersion", policy.tieBreakVersion());
-        number(data, "maxDepth", budget.maxDepth());
-        number(data, "maxNodes", budget.maxNodes());
-        number(data, "maxMillis", budget.maxMillis());
-        number(data, "maxStages", budget.maxStages());
-        number(data, "maxCandidatesPerNode", budget.maxCandidatesPerNode());
-        number(data, "maxAlternativesPerIngredient", budget.maxAlternativesPerIngredient());
-        return "sha256:" + hex(data.toString());
-    }
-
-    private static void field(StringBuilder data, String name, String value) {
-        data.append(name).append('=').append(value.length()).append(':').append(value).append('\n');
-    }
-
-    private static void number(StringBuilder data, String name, long value) {
-        field(data, name, Long.toString(value));
-    }
-
-    private static String hex(String text) {
-        try {
-            byte[] digest = MessageDigest.getInstance("SHA-256").digest(text.getBytes(StandardCharsets.UTF_8));
-            return HexFormat.of().formatHex(digest);
-        } catch (NoSuchAlgorithmException impossible) {
-            throw new IllegalStateException(impossible);
-        }
+        return PlanHashes.policyHash(policy, budget);
     }
 }
