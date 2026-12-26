@@ -21,7 +21,8 @@ import com.gtnhrts.api.ui.*;
 | `RtsUiApi.demolition()` | `DemolitionUiApi` | GTNH 安全 1x1 拆除队列、防 3x3 误拆、破后冷却、单格/区域/连锁拆除 |
 | `RtsUiApi.crops()` | `CropsUiApi` | CropsNH 目标育种、排田与种植条件预览、提属性（Gr/Ga/Re）、农田区管理 |
 | `RtsUiApi.bees()` | `BeesUiApi` | 林业 / Gendustry 自动育种、附近蜂箱扫描、突变表查询 |
-| `RtsUiApi.tc4()` | `Tc4UiApi` | 神秘时代 4（Thaumcraft 4）研究台自动解题 |
+| `RtsUiApi.tc4()` | `Tc4UiApi` | 神秘时代研究台、要素用料、坩埚与注魔 |
+| `RtsUiApi.botania()` | `BotaniaUiApi` | 植物魔法五类设备的独立任务 |
 | `RtsUiApi.oresim()` | `OreSimUiApi` | 存档种子管理、GTNH 矿脉/地下油田预测、ESP 渲染配置、种子引导自动挖矿 |
 | `RtsUiApi.lines()` | `ProductionLineUiApi` | 统一编辑机器、进出料、批次配方、持续供货与保护区域 |
 | `RtsUiApi.tinkers()` | `TinkersUiApi` | 匠魂（Tinkers' Construct）多部件定制工具与冶炼炉队列/合成 |
@@ -296,9 +297,23 @@ ai.executeToolAsync("start_craft", argsJson, resJson -> { /* client thread */ })
 - `startBreeding(String targetSpecies)` / `stop()`
 - `findNearbyApiaries(int radius)` / `getAllLiveMutations()`
 
-### 3. 神秘时代 4 研究台：`RtsUiApi.tc4()` (`Tc4UiApi`)
-- `isAvailable()` / `getStatus()` -> `Tc4StatusSnapshot`
-- `solveOpenResearchTable()`
+### 3. 农业与魔法中的附加功能
+
+#### 神秘时代 `RtsUiApi.tc4()`
+
+- `getAspectMaterials()` 读取当前玩家的要素注册表和可用库存。用 `snapshot.rows(tag)` 取得按单件含量降序排列的材料，`loading()` 表示还在分帧读取。没有库存的已选材料仍可取消。
+- `setAspectMaterial(tag, key, selected)` 只改变当前要素的勾选。坩埚和蒸馏共用选择，默认不授权。投料必须对应仍有缺口且已获准的要素，同件物品的其他产出一并抵扣。自动选料优先减少消耗件数，件数相同再比较剩余要素。
+- `getCrucibleRecipes(includeLocked)`、`scanNearbyCrucibles()`、`previewCrucibleFeed(recipe, count, pot)`、`startCrucible(recipe, count, pos)` 支持普通炼金和倍矿。达标后只用锅内现成的要素、水和背包或可用仓库中的催化剂加做整份，成品数可能大于目标。
+- `getInfusionRecipes(includeLocked)`、`scanNearbyMatrices()`、`previewInfusionFeed(recipe, pos)`、`startInfusion(recipe, count, pos)` 用于注魔。优先利用可用源质。蒸馏副产物可装进普通罐或每支 8 点的安瓿。补罐会检查实际配方、研究、工作台和法杖，临时补料期间 `getStatus().infusionActive` 保持为真。
+- `solveOpenResearchTable()` 处理已打开的研究台。坩埚与注魔分别支持暂停、继续和停止。
+
+#### 植物魔法 `RtsUiApi.botania()`
+
+入口为工具 → 农业与魔法 → 植物魔法。使用独立控制器，配方不写入终端或样板。
+
+- `isAvailable()`、`getRecipes(kind)` 和 `scanNearby(kind)` 查询当前模组和许可设备。支持花药台、魔力池注魔、符文祭坛、泰拉凝聚板、白雏菊净化。
+- `start(recipe, count, preferred)` 按目标成品数执行，传入 `null` 可自动选择设备。若指定了具体设备，设备失效时不会自动换台。
+- `getStatus()`、`pause()`、`resume()` 和 `stop()` 用于查询和控制任务。玩家需提前建好结构并为耗魔设备提供魔力。白雏菊仅采集本轮放置的材料转化出的方块，放水需要封闭空位，完整采集雪块或冰需要单格精准采集工具。
 
 ### 4. OreSim 矿脉/油田预测与自动挖矿：`RtsUiApi.oresim()` (`OreSimUiApi`)
 - `getStatus()` -> `OreSimStatusSnapshot`

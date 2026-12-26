@@ -266,7 +266,8 @@ public final class Tc4InfusionAutoController {
     private int walkTicks;
     private int cooldownTicks;
     private int waitTicks;
-    private int amountBeforeDistill = -1;
+    private final Tc4EssentiaRecovery recovery = new Tc4EssentiaRecovery();
+    private boolean fetchingFeed;
     private int retryClicks;
     private int invOutBeforeCollect;
     private boolean ownInfusionStarted;
@@ -282,7 +283,11 @@ public final class Tc4InfusionAutoController {
     }
 
     public boolean isActive() {
-        return phase != Phase.IDLE && phase != Phase.PAUSED;
+        return phase != Phase.IDLE && phase != Phase.PAUSED && !recovery.waitingForOrder();
+    }
+
+    public boolean isWaitingForOrder() {
+        return phase != Phase.IDLE && phase != Phase.PAUSED && recovery.waitingForOrder();
     }
 
     public boolean isPaused() {
@@ -310,7 +315,9 @@ public final class Tc4InfusionAutoController {
     }
 
     public String getStatusText() {
-        if ("__IDLE__".equals(statusText)) return RtsI18n.zhEn("未启动", "Idle");
+        if ("__IDLE__".equals(statusText)) return RtsI18n.zhEn(
+                "优先使用已有源质。只蒸馏「要素用料」中勾选的材料，回收余量时缺少容器会自动补单。",
+                "Uses existing essentia first. Only selected materials are distilled. Missing containers are ordered automatically.");
         if ("__STOPPED__".equals(statusText)) return RtsI18n.zhEn("已停止", "Stopped");
         return statusText;
     }
@@ -338,7 +345,7 @@ public final class Tc4InfusionAutoController {
 
     public boolean start(Minecraft mc, InfusionRecipeInfo recipe, int count, BlockPos3 preferredMatrix) {
         MagicTaskGuards.ConcurrencyDecision conc = MagicTaskGuards.checkStart(
-                isActive(), TaskManager.get().isAutoControlActive());
+                isActive() || isWaitingForOrder(), TaskManager.get().isAutoControlActive());
         if (conc == MagicTaskGuards.ConcurrencyDecision.REJECT_SELF_ALREADY_ACTIVE) {
             return rejectAction(RtsI18n.zhEn("注魔任务正在运行，请先暂停或停止后再重新启动",
                     "Infusion task is already running; pause or stop it before restarting"));
@@ -403,7 +410,7 @@ public final class Tc4InfusionAutoController {
         this.currentMissingAmount = 0;
         this.cooldownTicks = 0;
         this.waitTicks = 0;
-        this.amountBeforeDistill = -1;
+        recovery.reset(mc);
         this.retryClicks = 0;
         this.ownInfusionStarted = false;
         this.startedWorld = mc.theWorld;
@@ -416,10 +423,14 @@ public final class Tc4InfusionAutoController {
     }
 
     public void pause() {
-        if (!isActive()) return;
+        boolean controlsPlayer = isActive();
+        if (!controlsPlayer && !isWaitingForOrder()) return;
         pausedFromPhase = phase;
         phase = Phase.PAUSED;
-        cancelTransientActions(Minecraft.getMinecraft());
+        if (controlsPlayer) {
+            recovery.pause(Minecraft.getMinecraft());
+            cancelTransientActions(Minecraft.getMinecraft());
+        }
         lastActionError = "";
         statusText = RtsI18n.zhEn("已暂停 (", "Paused (") + completedCount + "/" + targetCount + ")";
     }
@@ -466,6 +477,8 @@ public final class Tc4InfusionAutoController {
         } else {
             clearOwnTransientStateOnly();
         }
+        recovery.reset(Minecraft.getMinecraft());
+        startedWorld = null;
         phase = Phase.IDLE;
         pausedFromPhase = Phase.IDLE;
         this.assignedPedestals.clear();
@@ -481,6 +494,8 @@ public final class Tc4InfusionAutoController {
 
     private void abortSafe(Minecraft mc, String reason) {
         cancelTransientActions(mc);
+        recovery.reset(Minecraft.getMinecraft());
+        startedWorld = null;
         phase = Phase.IDLE;
         pausedFromPhase = Phase.IDLE;
         ownInfusionStarted = false;
@@ -490,6 +505,7 @@ public final class Tc4InfusionAutoController {
     }
 
     private void clearOwnTransientStateOnly() {
+        fetchingFeed = false;
         fetchAction = null;
         furnaceOpenAction = null;
         clicker.clear();
@@ -500,6 +516,7 @@ public final class Tc4InfusionAutoController {
     }
 
     private void cancelTransientActions(Minecraft mc) {
+        fetchingFeed = false;
         if (fetchAction != null) {
             try { fetchAction.cancel(mc); } catch (Throwable ignored) {}
             fetchAction = null;
@@ -521,7 +538,7 @@ public final class Tc4InfusionAutoController {
     }
 
     public void tick(Minecraft mc) {
-        if (!isActive()) return;
+        if (!isActive() && !isWaitingForOrder()) return;
         if (mc == null || mc.thePlayer == null || mc.theWorld == null || activeRecipe == null || matrixPos == null
                 || (startedWorld != null && (mc.theWorld != startedWorld || mc.thePlayer.dimension != startedDim))) {
             stop();
@@ -529,6 +546,8 @@ public final class Tc4InfusionAutoController {
         }
         if (completedCount >= targetCount) {
             cancelTransientActions(mc);
+            recovery.reset(mc);
+            startedWorld = null;
             phase = Phase.IDLE;
             statusText = RtsI18n.zhEn("已完成注魔 ", "Completed infusion ") + activeRecipe.output.displayName
                     + " ×" + completedCount;
@@ -666,12 +685,28 @@ public final class Tc4InfusionAutoController {
     }
 
     private void tickPrepareEssentia(Minecraft mc, BlockPos3 feet) {
+        if (recovery.needsContainer() || recovery.waitingForOrder()) {
+            if (ensureJar(mc)) phase = Phase.CHECK_ALTAR;
+            return;
+        }
         if (fetchAction != null) {
+            if (fetchingFeed && !Tc4AspectMaterials.get().allows(mc, activeFetchKey, liveDemand(mc, feet).toDistill())) {
+                cancelTransientActions(mc);
+                phase = Phase.CHECK_ALTAR;
+                return;
+            }
             IExecutionStep.Status st = fetchAction.tick(mc);
+            boolean unsafeDelivery = st == IExecutionStep.Status.DONE && fetchingFeed
+                    && findSafeFeedSlot(mc, activeFetchKey) < 0;
+            if (st != IExecutionStep.Status.RUNNING) fetchingFeed = false;
             if (st == IExecutionStep.Status.DONE) {
+                if (unsafeDelivery) failedStorageFetchKeys.add(activeFetchKey);
                 fetchAction = null;
                 activeFetchKey = null;
-                lastFetchFailureReason = "";
+                lastFetchFailureReason = unsafeDelivery
+                        ? RtsI18n.zhEn("取到的材料受保护，已跳过", "Protected delivery skipped") : "";
+                cooldownTicks = MagicTaskGuards.AFTER_CONTAINER_TICKS;
+                return;
             } else if (st == IExecutionStep.Status.FAILED) {
                 String why = fetchAction.getFailureReason();
                 GtnhRtsMod.LOG.warn("[TC4-Infusion] Essentia fetch failed for {}: {} ({})",
@@ -700,29 +735,10 @@ public final class Tc4InfusionAutoController {
         List<AlembicSnapshot> alembics = ThaumcraftMagicBridge.scanPermittedAlembics(mc.theWorld, matrixPos, feet, 32);
         List<AlchemyFurnaceSnapshot> furnaces = ThaumcraftMagicBridge.scanPermittedAlchemyFurnaces(
                 mc.theWorld, matrixPos, feet, 32);
-        AlchemyFurnaceSnapshot furnace = furnaces.stream()
-                .filter(f -> InfusionPlanner.canDistillAt(f.pos, alembics, currentMissingAspect))
-                .findFirst().orElse(null);
-        boolean anyFurnaceWorking = furnace != null && (furnace.burning || furnace.bufferedVis > 0);
         for (AlembicSnapshot al : alembics) {
-            if (currentMissingAspect.equals(al.aspectTag)
-                    && InfusionPlanner.isAlembicReadyToDraw(al, currentMissingAmount, anyFurnaceWorking)) {
-                if (findEmptyJarSlot(mc) < 0) {
-                    ItemKey emptyJar = ItemKey.of(ThaumcraftMagicBridge.EMPTY_JAR_ID, 0, "Warded Jar");
-                    if (!failedStorageFetchKeys.contains(emptyJar)) {
-                        DirectFetchAction fa = new DirectFetchAction(emptyJar, 1);
-                        if (fa.start(mc)) {
-                            fetchAction = fa;
-                            activeFetchKey = emptyJar;
-                            statusText = RtsI18n.zhEn("正在取空源质罐…", "Fetching empty Warded Jar…");
-                            return;
-                        }
-                    }
-                    abortSafe(mc, RtsI18n.zhEn("需要空源质罐以从蒸馏器收取 ", "Need an empty Warded Jar to draw ")
-                            + currentMissingAspect
-                            + (lastFetchFailureReason.isEmpty() ? "" : " · " + lastFetchFailureReason));
-                    return;
-                }
+            if (currentMissingAspect.equals(al.aspectTag) && al.amount > 0
+                    && !recovery.shouldKeepPooling(al, currentMissingAmount, alembics)) {
+                if (!ensureJar(mc)) return;
                 activeAlembicPos = al.pos;
                 phase = Phase.COLLECT_ALEMBIC_JAR;
                 retryClicks = 0;
@@ -746,74 +762,92 @@ public final class Tc4InfusionAutoController {
                 lastFetchFailureReason = fa.getFailureReason();
             }
         }
-        // 4. 若附近有受允许的炼金炉 + 蒸馏器，自动投料蒸馏所需源质
-        if (furnace != null) {
-            if (findEmptyJarSlot(mc) < 0) {
-                ItemKey emptyJar = ItemKey.of(ThaumcraftMagicBridge.EMPTY_JAR_ID, 0, "Warded Jar");
-                if (!failedStorageFetchKeys.contains(emptyJar)) {
-                    DirectFetchAction fa = new DirectFetchAction(emptyJar, 1);
-                    if (fa.start(mc)) {
-                        fetchAction = fa;
-                        activeFetchKey = emptyJar;
-                        statusText = RtsI18n.zhEn("正在获取空罐用于蒸馏 ", "Fetching empty jar for distillation: ")
-                                + currentMissingAspect;
-                        return;
-                    }
-                }
-                abortSafe(mc, RtsI18n.zhEn("蒸馏缺少空源质罐（Thaumcraft:blockJar）", "Missing empty Warded Jar for distillation")
-                        + (lastFetchFailureReason.isEmpty() ? "" : " · " + lastFetchFailureReason));
-                return;
-            }
-            if (furnace.bufferedVis > 0 || amountBeforeDistill >= 0) {
-                activeFurnacePos = furnace.pos;
-                phase = Phase.WAIT_DISTILL;
-                waitTicks = 0;
-                return;
-            }
-            Map<String, Integer> needOne = Collections.singletonMap(currentMissingAspect, currentMissingAmount);
-            List<ItemKey> protectedItems = new ArrayList<>(activeRecipe.components);
-            protectedItems.add(activeRecipe.centralInput);
-            protectedItems.add(activeRecipe.output);
-            protectedItems.addAll(failedStorageFetchKeys);
-            Map<ItemKey, Integer> safeStock = Tc4CrucibleAutoController.collectSafeStorageFeedMap(mc);
-            List<ItemKey> feed = Tc4CrucibleAutoController.CruciblePlanner.selectAspectFeedItems(
-                    needOne, safeStock, k -> {
-                        ItemStack s = ItemKeyAdapter.toStack(k, 1);
-                        return s != null ? ThaumcraftMagicBridge.getItemAspects(s) : Collections.emptyMap();
-                    }, protectedItems);
-            if (!feed.isEmpty()) {
-                pendingDistillFeedItem = feed.get(0);
-                if (findSafeFeedSlot(mc, pendingDistillFeedItem) < 0) {
-                    if (!failedStorageFetchKeys.contains(pendingDistillFeedItem)) {
-                        DirectFetchAction fa = new DirectFetchAction(pendingDistillFeedItem, 1);
-                        if (fa.start(mc)) {
-                            fetchAction = fa;
-                            activeFetchKey = pendingDistillFeedItem;
-                            statusText = RtsI18n.zhEn("正在获取蒸馏原料：", "Fetching distillation item: ")
-                                    + pendingDistillFeedItem.displayName;
-                            return;
-                        }
-                        if (!fa.getFailureReason().isEmpty()) {
-                            lastFetchFailureReason = fa.getFailureReason();
-                        }
-                    }
-                    abortSafe(mc, RtsI18n.zhEn("无法从仓储获取蒸馏原料：", "Failed to fetch distillation item: ")
-                            + pendingDistillFeedItem.displayName
-                            + (lastFetchFailureReason.isEmpty() ? "" : " · " + lastFetchFailureReason));
+        // 4. 统一扣除所有已在场的罐、许可仓储中的成品罐、以及正汇集的各类源质。
+        var jars = ThaumcraftMagicBridge.scanNearbyJars(mc.theWorld, matrixPos, feet);
+        var altar = InfusionPlanner.computeEssentiaDeficit(activeRecipe.aspects, jars);
+        if (!altar.containsKey(currentMissingAspect)) {
+            phase = Phase.CHECK_ALTAR;
+            return;
+        }
+        var demand = DistillationDemand.from(altar, totalStock, failedStorageFetchKeys, alembics);
+        List<ItemKey> feed = planDistillation(mc, activeRecipe, demand, failedStorageFetchKeys, furnaces, alembics);
+        if (feed.isEmpty()) {
+            for (var furnace : furnaces) {
+                if (furnace.bufferedVis > 0 && InfusionPlanner.canDistillAt(furnace.pos, alembics, currentMissingAspect)) {
+                    activeFurnacePos = furnace.pos;
+                    phase = Phase.WAIT_DISTILL;
+                    waitTicks = 0;
                     return;
                 }
-                activeFurnacePos = furnace.pos;
-                furnaceOpenAction = new WalkAndOpenAction(activeFurnacePos, "Alchemical Furnace");
-                phase = Phase.LOAD_ALCHEMY_FURNACE;
+            }
+            abortSafe(mc, furnaces.isEmpty() || alembics.isEmpty()
+                    ? RtsI18n.zhEn("缺少可用的炼金炉或蒸馏器", "No available alchemical furnace or alembic")
+                    : RtsI18n.zhEn("勾选的蒸馏材料或蒸馏器不足，请检查「要素用料」：",
+                            "Check Aspect Sources and free alembics for ") + demand.toDistill()
+                        + (lastFetchFailureReason.isEmpty() ? "" : " · " + lastFetchFailureReason));
+            return;
+        }
+        pendingDistillFeedItem = feed.get(0);
+        if (!Tc4AspectMaterials.get().allows(mc, pendingDistillFeedItem, demand.toDistill())) {
+            phase = Phase.CHECK_ALTAR;
+            return;
+        }
+        // 只在确有获准的供体和可用炉子时补罐，不能因缺少授权凭空生成订单。
+        if (!ensureJar(mc)) return;
+        if (findSafeFeedSlot(mc, pendingDistillFeedItem) < 0) {
+            DirectFetchAction fa = new DirectFetchAction(pendingDistillFeedItem, 1);
+            if (fa.start(mc)) {
+                fetchAction = fa;
+                activeFetchKey = pendingDistillFeedItem;
+                fetchingFeed = true;
+                statusText = RtsI18n.zhEn("正在获取蒸馏原料：", "Fetching distillation item: ")
+                        + pendingDistillFeedItem.displayName;
                 return;
             }
+            failedStorageFetchKeys.add(pendingDistillFeedItem);
+            lastFetchFailureReason = fa.getFailureReason();
+            return;
         }
+        Map<String, Integer> yield = ThaumcraftMagicBridge.getItemAspects(ItemKeyAdapter.toStack(pendingDistillFeedItem, 1));
+        for (var furnace : furnaces) {
+            if (furnace.bufferedVis != 0 || !recovery.accepts(furnace.pos, alembics, yield)) continue;
+            activeFurnacePos = furnace.pos;
+            furnaceOpenAction = new WalkAndOpenAction(activeFurnacePos, "Alchemical Furnace");
+            phase = Phase.LOAD_ALCHEMY_FURNACE;
+            return;
+        }
+        abortSafe(mc, RtsI18n.zhEn("蒸馏器已变化，未投料", "Alembics changed before loading"));
+    }
 
-        abortSafe(mc, RtsI18n.zhEn("注魔缺少源质 ", "Missing infusion essentia ")
-                + currentMissingAspect + " ×" + currentMissingAmount
-                + (lastFetchFailureReason.isEmpty()
-                        ? RtsI18n.zhEn("（周围罐子、仓储与蒸馏炉均不足）", " (not found in jars, storage, or furnace)")
-                        : " · " + lastFetchFailureReason));
+    private boolean ensureJar(Minecraft mc) {
+        Tc4EssentiaRecovery.Status result = recovery.ensureJar(mc);
+        if (result == Tc4EssentiaRecovery.Status.READY) return true;
+        statusText = recovery.statusText();
+        if (result == Tc4EssentiaRecovery.Status.FAILED) abortSafe(mc, statusText);
+        return false;
+    }
+
+    private DistillationDemand liveDemand(Minecraft mc, BlockPos3 feet) {
+        var alembics = ThaumcraftMagicBridge.scanPermittedAlembics(mc.theWorld, matrixPos, feet, 32);
+        return liveDemand(mc, feet, alembics);
+    }
+
+    private DistillationDemand liveDemand(Minecraft mc, BlockPos3 feet, List<AlembicSnapshot> alembics) {
+        var jars = ThaumcraftMagicBridge.scanNearbyJars(mc.theWorld, matrixPos, feet);
+        var altar = InfusionPlanner.computeEssentiaDeficit(activeRecipe.aspects, jars);
+        return DistillationDemand.from(altar, StationRegistry.get().getAvailableStockReadOnly(mc.thePlayer),
+                failedStorageFetchKeys, alembics);
+    }
+
+    private List<ItemKey> planDistillation(Minecraft mc, InfusionRecipeInfo recipe, DistillationDemand demand,
+                                            Set<ItemKey> excluded, List<AlchemyFurnaceSnapshot> furnaces,
+                                            List<AlembicSnapshot> alembics) {
+        List<ItemKey> protectedItems = new ArrayList<>(recipe.components);
+        protectedItems.add(recipe.centralInput);
+        protectedItems.add(recipe.output);
+        protectedItems.addAll(excluded);
+        return Tc4AspectMaterials.get().plan(mc, demand.toDistill(), protectedItems, null, Map.of(),
+                aspects -> furnaces.stream().anyMatch(f -> f.bufferedVis == 0 && recovery.accepts(f.pos, alembics, aspects)));
     }
 
     private void tickLoadAlchemyFurnace(Minecraft mc) {
@@ -844,7 +878,7 @@ public final class Tc4InfusionAutoController {
         if (c == null || c != HeadlessContainerHelper.getOpenServerContainer(mc)) {
             clicker.clear();
             furnaceWindow = null;
-            phase = amountBeforeDistill >= 0 ? Phase.WAIT_DISTILL : Phase.PREPARE_ESSENTIA;
+            phase = recovery.hasPendingDose() ? Phase.WAIT_DISTILL : Phase.PREPARE_ESSENTIA;
             waitTicks = 0;
             return;
         }
@@ -880,7 +914,7 @@ public final class Tc4InfusionAutoController {
             Slot slot = c.getSlot(i);
             if (slot.inventory == mc.thePlayer.inventory && slot.getHasStack()
                     && !Tc4CrucibleAutoController.CruciblePlanner.isProtectedFeedStack(slot.getStack())
-                    && ItemKeyAdapter.stackMatches(slot.getStack(), pendingDistillFeedItem)) {
+                    && pendingDistillFeedItem.equals(ItemKeyAdapter.fromStack(slot.getStack()))) {
                 feed = slot;
                 break;
             }
@@ -890,8 +924,17 @@ public final class Tc4InfusionAutoController {
             return;
         }
         List<AlembicSnapshot> current = ThaumcraftMagicBridge.scanPermittedAlembics(mc.theWorld, matrixPos, feet, 32);
-        if (!InfusionPlanner.canDistillAt(activeFurnacePos, current, currentMissingAspect)) {
-            abortSafe(mc, RtsI18n.zhEn("缺少可接收所需源质的蒸馏器", "No alembic for the requested essentia"));
+        DistillationDemand demand = liveDemand(mc, feet, current);
+        if (!Tc4AspectMaterials.get().allows(mc, feed.getStack(), demand.toDistill())) {
+            HeadlessContainerHelper.closeServerContainerSafely(mc);
+            furnaceWindow = null;
+            pendingDistillFeedItem = null;
+            phase = Phase.CHECK_ALTAR;
+            return;
+        }
+        Map<String, Integer> yield = ThaumcraftMagicBridge.getItemAspects(feed.getStack());
+        if (snapshot.bufferedVis > 0 || !recovery.accepts(activeFurnacePos, current, yield)) {
+            abortSafe(mc, RtsI18n.zhEn("炼金炉或蒸馏器已变化，未投料", "Furnace or alembics changed before loading"));
             return;
         }
         // 先备燃料，避免把仅剩的一份煤同时当作原料和燃料。
@@ -908,7 +951,10 @@ public final class Tc4InfusionAutoController {
             }
             clicker.enqueueMoveExact(c, source, fuel, 1);
         } else {
-            amountBeforeDistill = InfusionPlanner.amountInAlembics(current, currentMissingAspect);
+            if (!recovery.begin(mc, activeFurnacePos, current, yield, demand.toBottle())) {
+                abortSafe(mc, recovery.statusText());
+                return;
+            }
             clicker.enqueueMoveExact(c, feed, input, 1);
             pendingDistillFeedItem = null;
         }
@@ -916,32 +962,24 @@ public final class Tc4InfusionAutoController {
     }
 
     private void tickWaitDistill(Minecraft mc, BlockPos3 feet) {
-        AlchemyFurnaceSnapshot fSnap = activeFurnacePos != null
-                ? ThaumcraftMagicBridge.readAlchemyFurnace(mc.theWorld, activeFurnacePos) : null;
-        List<AlembicSnapshot> alembics = ThaumcraftMagicBridge.scanPermittedAlembics(mc.theWorld, matrixPos, feet, 32);
-        for (AlembicSnapshot al : alembics) {
-            if (currentMissingAspect.equals(al.aspectTag)
-                    && InfusionPlanner.isAlembicReadyToDraw(al, currentMissingAmount, true)) {
-                activeAlembicPos = al.pos;
-                amountBeforeDistill = -1;
-                phase = Phase.COLLECT_ALEMBIC_JAR;
-                retryClicks = 0;
-                return;
-            }
-        }
-        if (fSnap != null && InfusionPlanner.readyForNextDose(fSnap.bufferedVis, amountBeforeDistill,
-                InfusionPlanner.amountInAlembics(alembics, currentMissingAspect))) {
-            amountBeforeDistill = -1;
-            phase = Phase.PREPARE_ESSENTIA;
+        if (recovery.hasPendingDose() || recovery.waitingForOrder()) {
+            Tc4EssentiaRecovery.Status result = recovery.tick(mc);
+            statusText = recovery.statusText();
+            if (result == Tc4EssentiaRecovery.Status.FAILED) abortSafe(mc, statusText);
+            else if (result == Tc4EssentiaRecovery.Status.READY) phase = Phase.CHECK_ALTAR;
             return;
         }
-        if (waitTicks > 600) {
-            abortSafe(mc, RtsI18n.zhEn("等待炼金蒸馏超时，请检查炼金炉燃料与蒸馏器：",
-                    "Timed out waiting for distillation of ") + currentMissingAspect);
-            return;
+        // 进场时炉内已有缓存，只等其排完，不将其记为本任务的投料。
+        var current = activeFurnacePos == null || !StorageAccessConfig.get().isStationPermitted(activeFurnacePos, feet)
+                ? null : ThaumcraftMagicBridge.readAlchemyFurnace(mc.theWorld, activeFurnacePos);
+        if (current == null || current.bufferedVis == 0) {
+            phase = Phase.CHECK_ALTAR;
+        } else if (waitTicks > 2400) {
+            abortSafe(mc, RtsI18n.zhEn("炼金炉中的源质无法排出，请检查蒸馏器", "Furnace blocked; check the alembics"));
+        } else {
+            cooldownTicks = 10;
+            statusText = RtsI18n.zhEn("等待炼金炉排出已有源质", "Waiting for the existing batch to drain");
         }
-        statusText = RtsI18n.zhEn("等待蒸馏器产出 ", "Waiting for alembic to distill ") + currentMissingAspect + "…";
-        cooldownTicks = 10;
     }
 
     private void tickCollectAlembicJar(Minecraft mc) {
@@ -962,9 +1000,13 @@ public final class Tc4InfusionAutoController {
             return;
         }
         if (!walkToBlock(mc, activeAlembicPos)) return;
-        int emptyJarSlot = findEmptyJarSlot(mc);
+        int emptyJarSlot = Tc4EssentiaRecovery.findEmptyJarSlot(mc);
         if (emptyJarSlot < 0) {
             phase = Phase.PREPARE_ESSENTIA;
+            return;
+        }
+        if (mc.thePlayer.inventory.getFirstEmptyStack() < 0) {
+            abortSafe(mc, RtsI18n.zhEn("请留一个背包空位收取源质罐", "Free one inventory slot for the filled jar"));
             return;
         }
         if (!selectHotbarSlot(mc, emptyJarSlot)) return;
@@ -1033,6 +1075,8 @@ public final class Tc4InfusionAutoController {
             IExecutionStep.Status st = fetchAction.tick(mc);
             if (st == IExecutionStep.Status.DONE) {
                 fetchAction = null;
+                cooldownTicks = MagicTaskGuards.AFTER_CONTAINER_TICKS;
+                return;
             } else if (st == IExecutionStep.Status.FAILED) {
                 String why = fetchAction.getFailureReason();
                 fetchAction = null;
@@ -1296,29 +1340,19 @@ public final class Tc4InfusionAutoController {
         if (deficit.isEmpty()) {
             return RtsI18n.zhEn("源质罐状态：附近罐子已足够，无需蒸馏", "Essentia jars: sufficient nearby");
         }
-        Map<ItemKey, Integer> allStock = StationRegistry.get().collectAvailableStock(mc.thePlayer);
-        boolean allCoveredByStoredJars = true;
-        for (Map.Entry<String, Integer> e : deficit.entrySet()) {
-            if (findBestFilledJarKeyInStock(allStock, e.getKey(), e.getValue()) == null) {
-                allCoveredByStoredJars = false;
-                break;
-            }
+        var alembics = ThaumcraftMagicBridge.scanPermittedAlembics(mc.theWorld, mat, feet, 32);
+        var furnaces = ThaumcraftMagicBridge.scanPermittedAlchemyFurnaces(mc.theWorld, mat, feet, 32);
+        var demand = DistillationDemand.from(deficit, StationRegistry.get().getAvailableStockReadOnly(mc.thePlayer),
+                Set.of(), alembics);
+        if (demand.toDistill().isEmpty()) {
+            return RtsI18n.zhEn("已有源质足够，将取罐或收取蒸馏器", "Enough essentia in jars or alembics");
         }
-        if (allCoveredByStoredJars) {
-            return RtsI18n.zhEn("源质罐状态：已许可仓储中有对应满罐，将自动搬运",
-                    "Essentia jars: matching filled jars found in permitted storage");
+        if (furnaces.isEmpty() || alembics.isEmpty()) {
+            return RtsI18n.zhEn("缺少可用的炼金炉或蒸馏器", "No available alchemical furnace or alembic");
         }
-        List<ItemKey> protectedItems = new ArrayList<>(recipe.components);
-        protectedItems.add(recipe.centralInput);
-        protectedItems.add(recipe.output);
-        Map<ItemKey, Integer> safeStock = Tc4CrucibleAutoController.collectSafeStorageFeedMap(mc);
-        List<ItemKey> feed = Tc4CrucibleAutoController.CruciblePlanner.selectAspectFeedItems(
-                deficit, safeStock, k -> {
-                    ItemStack s = ItemKeyAdapter.toStack(k, 1);
-                    return s != null ? ThaumcraftMagicBridge.getItemAspects(s) : Collections.emptyMap();
-                }, protectedItems);
+        List<ItemKey> feed = planDistillation(mc, recipe, demand, Set.of(), furnaces, alembics);
         if (feed.isEmpty()) {
-            return RtsI18n.zhEn("缺少源质：", "Missing essentia: ") + deficit;
+            return RtsI18n.zhEn("检查「要素用料」和蒸馏器：", "Check Aspect Sources and alembics: ") + demand.toDistill();
         }
         Map<String, Integer> counts = new LinkedHashMap<>();
         for (ItemKey k : feed) counts.merge(k.displayName, 1, Integer::sum);
@@ -1406,14 +1440,6 @@ public final class Tc4InfusionAutoController {
         return -1;
     }
 
-    private static int findEmptyJarSlot(Minecraft mc) {
-        ItemStack[] inv = mc.thePlayer.inventory.mainInventory;
-        for (int i = 0; i < inv.length; i++) {
-            if (ThaumcraftMagicBridge.isEmptyJar(inv[i])) return i;
-        }
-        return -1;
-    }
-
     public static ItemKey findBestFilledJarKeyInStock(Map<ItemKey, Integer> stock,
                                                       String wantedAspect,
                                                       int wantedAmount) {
@@ -1478,7 +1504,7 @@ public final class Tc4InfusionAutoController {
         for (int i = 0; i < inv.length; i++) {
             if (inv[i] != null
                     && !Tc4CrucibleAutoController.CruciblePlanner.isProtectedFeedStack(inv[i])
-                    && ItemKeyAdapter.stackMatches(inv[i], key)) {
+                    && key.equals(ItemKeyAdapter.fromStack(inv[i]))) {
                 return i;
             }
         }
@@ -1514,8 +1540,7 @@ public final class Tc4InfusionAutoController {
     }
 
     private boolean isSpareFuel(ItemKey key) {
-        if (key == null || !("minecraft:coal".equals(key.registryId)
-                || "Thaumcraft:ItemResource".equals(key.registryId) && key.meta == 0)) return false;
+        if (key == null || !"minecraft:coal".equals(key.registryId) || key.meta < 0 || key.meta > 1) return false;
         return !ThaumcraftMagicBridge.itemsOreEquivalent(key, activeRecipe.centralInput)
                 && !ThaumcraftMagicBridge.itemsOreEquivalent(key, activeRecipe.output)
                 && !Tc4CrucibleAutoController.CruciblePlanner.isProtectedFeedItem(key, activeRecipe.components);

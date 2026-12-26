@@ -807,6 +807,16 @@ public final class ItemKeyAdapter {
         } catch (RuntimeException | LinkageError unavailable) {
             // A mod may still be registering recipes. The recipe reader registers individual variants too.
         }
+        try {
+            com.gtnhrts.compat.botania.BotaniaBridge.prepareRecipeIdentities();
+        } catch (RuntimeException | LinkageError unavailable) {
+            // Botania is optional and can register flower variants after the first scan.
+        }
+    }
+
+    /** Only for known mod recipe stacks. Never register tags from a player's inventory or saved keys. */
+    public static boolean registerExactRecipeStacks(ItemStack... stacks) {
+        return ExactRecipeTags.register(stacks);
     }
 
     public static ItemKey fromStack(ItemStack stack) {

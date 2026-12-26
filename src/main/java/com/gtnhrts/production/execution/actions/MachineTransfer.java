@@ -178,9 +178,22 @@ final class MachineTransfer {
             }
             int sign = kind.loading ? 1 : -1;
             int moved = sign * (count(slot.getStack(), sample) - before);
-            if (moved != sign * (player - carried(mc.thePlayer.inventory, sample))) consistent = false;
+            InventoryPlayer inventory = mc.thePlayer.inventory;
+            int after = carried(inventory, sample);
+            if (moved != sign * (player - after)) consistent = false;
             witnessed += moved;
             if (moved != 0) attempted = true;
+            // 两端在派发时等量转移，整窗回包前机器可能已经吃掉原料。仅放宽目标格的减少。
+            if (kind == Kind.INPUT && consistent && moved > 0 && witnessed <= requested
+                    && playerBefore - after == witnessed && !ContainerSlotAdapter.isPlayerInventorySlot(slot)) {
+                int deposited = before + moved;
+                ClickReceipts.live().allowConsumedInput(open, machineSlot, () -> {
+                    if (open.getSlot(machineSlot) != slot || carried(inventory, sample) != after) return false;
+                    ItemStack rest = slot.getStack();
+                    return rest == null || ClickPrediction.sameKind(rest, sample)
+                            && rest.stackSize > 0 && rest.stackSize < deposited;
+                });
+            }
         }
 
         int received(InventoryPlayer inventory, Slot slot) {

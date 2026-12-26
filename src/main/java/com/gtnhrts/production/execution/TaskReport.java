@@ -142,6 +142,12 @@ public record TaskReport(State state, String task, String step, String reason, S
             reason = zhEn("等待储物容器打开超时", "Storage did not open in time");
             hint = zhEn("检查距离、遮挡和开箱权限，靠近容器后重试",
                     "Check reach, obstruction and permissions, then retry nearby");
+        } else if (contains(key, "输入槽无法接收", "input slot cannot accept")) {
+            hint = zhEn("检查输入槽的空间、过滤和锁定设置，排除堵塞后继续",
+                    "Check input space, filters and locks, then resume");
+        } else if (contains(key, "待补原料未到背包", "missing top-up in inventory")) {
+            hint = zhEn("检查剩余原料和仓储取出权限，补齐后继续",
+                    "Check available stock and storage access, then resupply and resume");
         } else if (key.contains("ae2") && contains(key, "wireless", "无线", "terminal", "终端")) {
             detail = join(detail, reason);
             reason = key.contains("missing linked")

@@ -1273,13 +1273,13 @@ public final class ProductionJob {
         ActiveMachineRun run;
         if (activeStep instanceof MultiblockProcessAction multi && multi.unreachableBeforeLoad()) {
             run = multi.getRun();
-        } else if (activeStep instanceof MachineProcessAction machine && machine.unreachableBeforeLoad()) {
+        } else if (activeStep instanceof MachineProcessAction machine && machine.canReassignBeforeLoad()) {
             run = machine.getRun();
         } else {
             return false;
         }
 
-        // 只有首次接近失败才能撤销空预留。短工序的 FULL 模式还未登记到 runningStages。
+        // 只有接近失败或持续拒收的空机才能撤销预留。短工序的 FULL 模式还未登记到 runningStages。
         if (runningStages.containsKey(activeStepStageIdx) && !runningStages.remove(activeStepStageIdx, run)) return false;
         if (!dispatch.excludeUnreachable(run, InputOverrideHandler.getPlayerFeet(mc.thePlayer),
                 StationRegistry.get().getStations(), com.gtnhrts.world.StorageAccessConfig.get())) {

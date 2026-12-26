@@ -45,6 +45,15 @@ public final class ClickPrediction {
             return predicted > 0 && predicted == sample.stackSize && gain >= predicted
                     && gain <= limit && gain <= sample.getMaxStackSize();
         }
+
+        // 收货和整窗同步之间可能又做完一批。新产物仍留在机器里，只核销背包实收。
+        private boolean matchesPickup(ItemStack sample, int gain, Slot source) {
+            if (!matchesPickup(sample, gain)) return false;
+            ItemStack next = source.getStack();
+            return next == null || sameKind(sample, next) && next.stackSize > 0
+                    && next.stackSize <= Math.min(next.getMaxStackSize(), source.getSlotStackLimit())
+                    && next.stackSize <= limit - gain;
+        }
     }
 
     void record(ClickReceipts receipts, MachineOutput output) {
@@ -58,9 +67,9 @@ public final class ClickPrediction {
                 output.predicted = sample.stackSize;
                 receipts.expect(-1, () -> player.getItemStack() == null, false);
                 receipts.expect(shiftSource, () -> {
-                    if (window.getSlot(shiftSource) != source || source.getHasStack()) return false;
+                    if (window.getSlot(shiftSource) != source) return false;
                     int gain = outputGain(sample);
-                    if (!output.matchesPickup(sample, gain)) return false;
+                    if (!output.matchesPickup(sample, gain, source)) return false;
                     output.received = gain;
                     return true;
                 }, true);

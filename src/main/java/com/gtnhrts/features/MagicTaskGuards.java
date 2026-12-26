@@ -5,7 +5,7 @@ import com.gtnhrts.world.BlockPos3;
 import java.util.List;
 
 /**
- * 专项魔法自动化（血魔法、TC4 坩埚、TC4 注魔）共用的纯 Java 守卫策略：
+ * 专项魔法自动化（血魔法、植物魔法、TC4 坩埚与注魔）共用的纯 Java 守卫策略：
  * <ol>
  *   <li>显式目标解析：仅当 {@code preferred == null} 时才自动匹配首台可用设备；显式指定不可用目标必须直接失败，绝不静默切换。</li>
  *   <li>并发互斥与状态隔离：{@code start} 与 {@code resume} 均强制互斥（含同类型重复启动）；拒绝或对空闲/暂停任务点停时绝不打断其他正在运行的任务、导航或容器。</li>
@@ -14,6 +14,9 @@ import java.util.List;
  */
 public final class MagicTaskGuards {
     private MagicTaskGuards() {}
+
+    /** 已完成容器点击，关窗后的玩家槽位数据仍可能在路上，等这次同步后再换快捷栏。 */
+    public static final int AFTER_CONTAINER_TICKS = 6;
 
     public enum TargetError {
         NONE,

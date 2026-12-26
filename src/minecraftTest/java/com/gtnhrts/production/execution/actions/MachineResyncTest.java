@@ -1,0 +1,172 @@
+package com.gtnhrts.production.execution.actions;
+
+import com.gtnhrts.production.execution.actions.MachineTransfer.Kind;
+import com.gtnhrts.production.execution.actions.MachineTransfer.Solid;
+import com.gtnhrts.production.execution.gui.ClickPrediction;
+import com.gtnhrts.production.execution.gui.ClickReceipts;
+import com.gtnhrts.production.execution.gui.GuiClickDriver;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.entity.EntityClientPlayerMP;
+import net.minecraft.client.multiplayer.PlayerControllerMP;
+import net.minecraft.client.network.NetHandlerPlayClient;
+import net.minecraft.entity.player.InventoryPlayer;
+import net.minecraft.inventory.ContainerChest;
+import net.minecraft.inventory.InventoryBasic;
+import net.minecraft.inventory.Slot;
+import net.minecraft.item.Item;
+import net.minecraft.item.ItemStack;
+import net.minecraft.nbt.NBTTagCompound;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+
+import static com.gtnhrts.production.execution.gui.ClickReceipts.Outcome.*;
+import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.*;
+
+/** Exercise the real click, prediction, full-window/cursor resync and machine ledger in order. */
+class MachineResyncTest {
+    private final Minecraft mc = mock(Minecraft.class);
+    private final EntityClientPlayerMP player = mock(EntityClientPlayerMP.class);
+    private final NetHandlerPlayClient link = mock(NetHandlerPlayClient.class);
+    private final InventoryPlayer bag = new InventoryPlayer(player);
+    private final InventoryBasic machine = new InventoryBasic("machine", false, 9);
+    private final ContainerChest window = new ContainerChest(bag, machine);
+    private final Slot slot = window.getSlot(0);
+    private final GuiClickDriver clicks = new GuiClickDriver();
+    private final ClickReceipts receipts = ClickReceipts.live();
+    private final Item item = new Item();
+    private short id;
+
+    @BeforeEach void start() {
+        receipts.reset();
+        mc.thePlayer = player;
+        player.inventory = bag;
+        player.openContainer = window;
+        window.windowId = 7;
+        when(mc.getNetHandler()).thenReturn(link);
+        mc.playerController = mock(PlayerControllerMP.class);
+        when(mc.playerController.windowClick(eq(7), anyInt(), anyInt(), anyInt(), same(player))).thenAnswer(call -> {
+            int index = call.getArgument(1), button = call.getArgument(2), mode = call.getArgument(3);
+            var result = window.slotClick(index, button, mode, player);
+            receipts.sent(link, 7, index, button, mode, ++id);
+            return result;
+        });
+        ClickReceipts.enterDispatch();
+    }
+
+    @AfterEach void finish() {
+        ClickReceipts.leaveDispatch();
+        receipts.reset();
+    }
+
+    private ClickReceipts.Outcome resync() {
+        assertEquals(1, id);
+        receipts.confirmed(link, 7, id, false);
+        receipts.windowApplied(link, window, 7);
+        assertEquals(PENDING, receipts.poll(link, window, 7));
+        receipts.cursorApplied(link, window);
+        var result = receipts.poll(link, window, 7);
+        assertEquals(1, id, "never replay a rejected click");
+        return result;
+    }
+
+    private Solid shiftFrames() {
+        bag.setInventorySlotContents(9, new ItemStack(item, 4));
+        slot.putStack(new ItemStack(item, 2));
+        var take = new Solid(bag, Kind.OUTPUT, slot, slot.getStack(), null, 2, 0);
+        take.output = new ClickPrediction.MachineOutput(11 - 4);
+        clicks.enqueueOutputPickup(window, 0, take.output);
+        take.dispatch(mc, window, clicks);
+        assertNull(slot.getStack());
+        assertEquals(6, bag.mainInventory[9].stackSize);
+        bag.setInventorySlotContents(9, new ItemStack(item, 7));
+        return take;
+    }
+
+    @ParameterizedTest @ValueSource(ints = {0, 1, 4})
+    void onlyTheThreeFramesActuallyReceivedCountTowardEleven(int refilled) {
+        var take = shiftFrames();
+        if (refilled > 0) slot.putStack(new ItemStack(item, refilled));
+        assertEquals(RESYNCED, resync());
+        assertEquals(0, take.received(bag, slot));
+        take.accepted();
+        assertEquals(3, take.received(bag, slot));
+        assertEquals(refilled, MachineTransfer.count(slot.getStack(), take.sample));
+        assertNull(bag.getItemStack());
+    }
+
+    @ParameterizedTest @ValueSource(strings = {"limit", "tag", "item", "slot", "cursor", "short"})
+    void cannotCreditAnUnexplainedRefill(String change) {
+        var take = shiftFrames();
+        slot.putStack(new ItemStack(item, 4));
+        switch (change) {
+            case "limit" -> slot.getStack().stackSize++;
+            case "tag" -> tag(slot.getStack());
+            case "item" -> slot.putStack(new ItemStack(new Item()));
+            case "slot" -> window.inventorySlots.set(0, new Slot(machine, 0, 0, 0));
+            case "cursor" -> bag.setItemStack(new ItemStack(item));
+            case "short" -> bag.mainInventory[9].stackSize = 5;
+        }
+        assertEquals(REJECTED, resync());
+        assertEquals(0, take.output.received());
+        assertEquals(0, take.received(bag, slot));
+    }
+
+    private Solid deposit(Kind kind, boolean split) {
+        bag.setItemStack(new ItemStack(item, 44));
+        var move = new Solid(bag, kind, slot, bag.getItemStack(), null, 44, 0);
+        if (split) clicks.enqueueRightClick(window, 0);
+        else clicks.enqueueLeftClick(window, 0);
+        move.dispatch(mc, window, clicks);
+        assertEquals(split ? 1 : 44, slot.getStack().stackSize);
+        return move;
+    }
+
+    @ParameterizedTest @ValueSource(ints = {0, 43, 44})
+    void inputCanBeConsumedBetweenDepositAndServerSnapshot(int remaining) {
+        var move = deposit(Kind.INPUT, false);
+        slot.putStack(remaining == 0 ? null : new ItemStack(item, remaining));
+        assertEquals(RESYNCED, resync());
+        move.accepted();
+        assertEquals(44, move.received(bag, slot));
+        assertNull(bag.getItemStack());
+    }
+
+    @Test void splitDepositRequiresThePredictedRemainderOnTheCursor() {
+        var move = deposit(Kind.INPUT, true);
+        slot.putStack(null);
+        assertEquals(RESYNCED, resync());
+        move.accepted();
+        assertEquals(1, move.received(bag, slot));
+        assertEquals(43, bag.getItemStack().stackSize);
+    }
+
+    @ParameterizedTest @ValueSource(strings = {"tool", "fuel", "gain", "tag", "item", "slot", "player", "cursor", "split"})
+    void consumptionDoesNotExcuseAnyOtherMismatch(String change) {
+        Kind kind = change.equals("tool") ? Kind.TOOL_IN : change.equals("fuel") ? Kind.FUEL : Kind.INPUT;
+        deposit(kind, change.equals("split"));
+        slot.putStack(new ItemStack(item, 43));
+        switch (change) {
+            case "gain" -> slot.getStack().stackSize = 45;
+            case "tag" -> tag(slot.getStack());
+            case "item" -> slot.putStack(new ItemStack(new Item()));
+            case "slot" -> window.inventorySlots.set(0, new Slot(machine, 0, 0, 0));
+            case "player" -> bag.setInventorySlotContents(9, new ItemStack(item));
+            case "cursor" -> bag.setItemStack(new ItemStack(new Item()));
+            case "split" -> {
+                slot.putStack(null);
+                bag.setInventorySlotContents(9, bag.getItemStack());
+                bag.setItemStack(null);
+            }
+        }
+        assertEquals(REJECTED, resync());
+    }
+
+    private static void tag(ItemStack stack) {
+        stack.setTagCompound(new NBTTagCompound());
+        stack.getTagCompound().setString("material", "different");
+    }
+}

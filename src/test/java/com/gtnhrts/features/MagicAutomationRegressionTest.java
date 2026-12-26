@@ -11,6 +11,7 @@ import com.gtnhrts.features.MagicTaskGuards;
 import com.gtnhrts.features.bloodmagic.BloodMagicAutoController.AltarSlotVerdict;
 import com.gtnhrts.features.bloodmagic.BloodMagicAutoController.SafetyAction;
 import com.gtnhrts.features.bloodmagic.BloodMagicAutoController.SafetyPolicy;
+import com.gtnhrts.features.thaumcraft.AspectFeedPlanner;
 import com.gtnhrts.features.thaumcraft.Tc4CrucibleAutoController.CruciblePlanner;
 import com.gtnhrts.features.thaumcraft.Tc4InfusionAutoController.InfusionPlanner;
 import com.gtnhrts.production.recipe.ItemKey;
@@ -141,9 +142,11 @@ class MagicAutomationRegressionTest {
         aspectTable.put(cobble, Map.of("metallum", 1, "terra", 4, "perditio", 4));
         aspectTable.put(ironIngot, Map.of("metallum", 4));
 
-        List<ItemKey> feed = CruciblePlanner.selectAspectFeedItems(
-                Map.of("metallum", 2), stock, k -> aspectTable.getOrDefault(k, Map.of()),
-                List.of(tcIronNugget, gtIronNugget));
+        assertTrue(CruciblePlanner.isProtectedFeedItem(tcIronNugget, List.of(tcIronNugget, gtIronNugget)));
+        assertTrue(AspectFeedPlanner.plan(Map.of("metallum", 2), stock, aspectTable, Map.of()).isEmpty(),
+                "an empty selection must never burn an item");
+        List<ItemKey> feed = AspectFeedPlanner.plan(
+                Map.of("metallum", 2), stock, aspectTable, Map.of("metallum", stock.keySet()));
         assertEquals(List.of(ironIngot), feed, "must pick clean iron ingot and never burn tools, containers, wand, diamond, or catalyst");
 
         // 同物嬗变（铁粒 1 -> 3）：期望净增 = 2；捡回自己丢出的催化剂（锅未扣水/源质）净增 = 0！
@@ -178,9 +181,11 @@ class MagicAutomationRegressionTest {
         dupAspects.put(ironIngotTagged, Map.of("metallum", 4));
         dupAspects.put(ironBlockTagged, Map.of("metallum", 16));
         dupAspects.put(tinDust, Map.of("metallum", 2, "perditio", 1, "vitreus", 1));
-        List<ItemKey> dupFeed = CruciblePlanner.selectAspectFeedItems(
-                Map.of("metallum", 2), dupStock, k -> dupAspects.getOrDefault(k, Map.of()),
-                List.of(tcIronNugget, gtIronNugget), dupIron);
+        Set<String> metals = CruciblePlanner.extractDuplicatedMetalNames(dupIron);
+        dupStock.keySet().removeIf(k -> CruciblePlanner.isProtectedFeedItem(k, List.of(tcIronNugget, gtIronNugget))
+                || CruciblePlanner.isSameMetalHighValueForm(k, metals));
+        List<ItemKey> dupFeed = AspectFeedPlanner.plan(
+                Map.of("metallum", 2), dupStock, dupAspects, Map.of("metallum", dupAspects.keySet()));
         assertEquals(List.of(tinDust), dupFeed,
                 "iron duplication must NEVER default to burning ingotIron/blockIron when cheap non-iron source exists");
 

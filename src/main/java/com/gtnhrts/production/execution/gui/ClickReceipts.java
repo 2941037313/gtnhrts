@@ -122,6 +122,13 @@ public final class ClickReceipts {
         changed |= moved;
     }
 
+    /** 只补充本次已点击的原料格。拆分光标和其余槽位仍各自精确核对。 */
+    public synchronized void allowConsumedInput(Object owner, int slot, BooleanSupplier consumed) {
+        if (!dispatching() || !owns(owner) || overlay || armed != null || slot < 0
+                || (state != Outcome.PENDING && state != Outcome.REJECTED)) return;
+        expected.computeIfPresent(slot, (index, exact) -> () -> exact.getAsBoolean() || consumed.getAsBoolean());
+    }
+
     // 1.7.10 runs slotClick before comparing the predicted result. On a mismatch
     // it sends S32(false), S30 (whole window), then S2F(-1, -1) (cursor).
     public synchronized void windowApplied(Object link, Object owner, int number) {

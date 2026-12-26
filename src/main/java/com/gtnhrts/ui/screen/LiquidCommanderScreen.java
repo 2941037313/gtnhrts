@@ -2994,7 +2994,10 @@ public final class LiquidCommanderScreen extends GuiContainer {
                 case "LINES":
                     return "产线 黑箱 被动 单机代理 外置 io 输入箱 输出箱 管道 漏斗 line lines production".contains(q);
                 case "SPECIAL":
-                    return "农业 作物 农田 养蜂 蜜蜂 神秘时代 研究 注魔 坩埚 炼金 倍矿 血魔法 血祭坛 献血 tc4 crops crop bee bees thaum thaumcraft research infusion crucible alchemy blood magic altar".contains(q);
+                    return ("农业 作物 农田 养蜂 蜜蜂 神秘时代 研究 坩埚 炼金 注魔 蒸馏 倍矿 要素用料 血魔法 血祭坛 "
+                            + "植物魔法 花药台 魔力池注魔 符文祭坛 泰拉凝聚板 白雏菊净化 tc4 crops crop bee bees thaum "
+                            + "thaumcraft research crucible infusion aspects blood magic altar botania apothecary mana runic "
+                            + "terra plate pure daisy").contains(q);
                 case "ORESIM":
                     return "矿脉 挖矿 油田 种子 反推 透视 esp ore ores vein veins oil radar seed".contains(q);
                 case "TINKERS":
