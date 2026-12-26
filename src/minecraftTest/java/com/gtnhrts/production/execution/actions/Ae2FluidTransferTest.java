@@ -38,6 +38,16 @@ class Ae2FluidTransferTest {
         assertTrue(confirmed(stock(Long.MAX_VALUE, 1), stock(Long.MAX_VALUE - 1, 2), rubber, 1, 1, -1, 1));
     }
 
+    @Test void readOnlyRecheckIsOnlyNeededForARejectionWithoutANewInventoryPacket() {
+        var same = stock(144, 6);
+        assertTrue(Ae2FluidTransfer.needsRecheck(same, stock(144, 6)));
+        assertFalse(Ae2FluidTransfer.needsRecheck(new Ae2Snapshot(Ae2Status.EMPTY, List.of(), 6), same));
+        assertFalse(Ae2FluidTransfer.needsRecheck(same, stock(144, 7)));
+        assertFalse(Ae2FluidTransfer.needsRecheck(same, stock(144, 5)));
+        assertFalse(Ae2FluidTransfer.needsRecheck(stock(144, 0), stock(144, 0)));
+        assertFalse(Ae2FluidTransfer.needsRecheck(same, new Ae2Snapshot(Ae2Status.EMPTY, List.of(), 6)));
+    }
+
     @Test void emptyIc2TagMayDisappearButAnyRealDataOrCountChangeStopsTheMove() {
         var cell = new ItemStack(new Item(), 1, 4);
         var other = cell.copy();

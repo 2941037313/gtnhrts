@@ -354,6 +354,7 @@ public final class StorageFetchAction implements IExecutionStep {
     private static final int AE2_SYNC_TIMEOUT_TICKS = Ae2SyncWindow.MAX_TICKS;
     private final Ae2WindowCache repository = new Ae2WindowCache();
     private Ae2FluidTransfer ae2Fluid;
+    private Ae2FluidTransfer.Recheck fluidRecheck;
     private Object wirelessLink;
     private int lastMoveAmount;
     private int ae2PacketsSent;
@@ -683,6 +684,7 @@ public final class StorageFetchAction implements IExecutionStep {
             failureReason = "Not in world";
             return Status.FAILED;
         }
+        if (fluidRecheck != null) return fluidRecheck.tick(mc);
         if (StationRegistry.AE2_WIRELESS_POS.equals(chestPos)) {
             Object selected = UnifiedStorageBridge.wirelessLinkIdentity(
                     UnifiedStorageBridge.findLinkedWirelessTerminalStack(mc.thePlayer));
@@ -1258,6 +1260,7 @@ public final class StorageFetchAction implements IExecutionStep {
                         fetchedAnything = true;
                     }
                     failureReason = ae2Fluid.failure();
+                    fluidRecheck = ae2Fluid.recheckAfterRejection(mc, chestPos);
                     if (!failureReason.isEmpty()) phase = Phase.CLOSING;
                     ae2Fluid = null;
                     ae2ReopensWithoutProgress = syncWaitTicks = 0;
@@ -2341,6 +2344,7 @@ public final class StorageFetchAction implements IExecutionStep {
 
     @Override
     public String getStatusText() {
+        if (fluidRecheck != null) return fluidRecheck.status();
         if (requestTable != null) return requestTable.status();
         if (ae2ReopensWithoutProgress > 0 && phase != Phase.CLOSING) {
             return com.gtnhrts.client.RtsI18n.zhEn("正在从原 AE2 终端续取 · ", "Resuming AE2 withdrawal · ")
@@ -2364,6 +2368,7 @@ public final class StorageFetchAction implements IExecutionStep {
 
     @Override
     public void cancel(Minecraft mc) {
+        if (fluidRecheck != null) fluidRecheck.cancel(mc);
         if (fluidDrawer != null) fluidDrawer.cancel(mc);
         if (hasPendingTransfer()) StationRegistry.get().invalidateStorageSnapshot(chestPos);
         if (requestTable != null) requestTable.cancel(mc);

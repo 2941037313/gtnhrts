@@ -129,6 +129,7 @@ public final class PutItemAction implements IExecutionStep {
     private FunctionalDrawerAction drawer;
     private UnifiedStorageBridge.FluidExchange drain;
     private Ae2FluidTransfer aeFluid;
+    private Ae2FluidTransfer.Recheck fluidRecheck;
     private boolean drainDrawer;
 
     public static PutItemAction drainContainer(BlockPos3 pos, ItemStack stack, int slot,
@@ -184,6 +185,7 @@ public final class PutItemAction implements IExecutionStep {
             failureReason = "Not in world";
             return Status.FAILED;
         }
+        if (fluidRecheck != null) return fluidRecheck.tick(mc);
         if ((drain == null || drainDrawer) && drawer == null && phase == Phase.WALK_AND_OPEN
                 && !WorldStation.isZeroWalkVirtualStorage(targetPos)) {
             TileEntity host = mc.theWorld.getTileEntity(targetPos.x, targetPos.y, targetPos.z);
@@ -257,6 +259,7 @@ public final class PutItemAction implements IExecutionStep {
                     }
                     if (!aeFluid.tick(mc, targetPos, network, clicker)) return Status.RUNNING;
                     failureReason = aeFluid.failure();
+                    fluidRecheck = aeFluid.recheckAfterRejection(mc, targetPos);
                     if (failureReason.isEmpty()) {
                         movedTotal = 1;
                         remainingCount = 0;
@@ -651,6 +654,7 @@ public final class PutItemAction implements IExecutionStep {
 
     @Override
     public String getStatusText() {
+        if (fluidRecheck != null) return fluidRecheck.status();
         if (drain != null) return (drainDrawer ? RtsI18n.zhEn("正在向抽屉存入 ", "Storing in drawer · ")
                 : RtsI18n.zhEn("正在向 ME 存入 ", "Storing in ME · "))
                 + itemKey.displayName + " " + drain.amount() + " mB";
@@ -674,6 +678,7 @@ public final class PutItemAction implements IExecutionStep {
 
     @Override
     public void cancel(Minecraft mc) {
+        if (fluidRecheck != null) fluidRecheck.cancel(mc);
         if (drawer != null) drawer.cancel(mc);
         walkAction.cancel(mc);
         clicker.clear();

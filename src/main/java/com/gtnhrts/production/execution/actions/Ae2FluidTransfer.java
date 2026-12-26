@@ -4,6 +4,7 @@ import com.gtnhrts.client.RtsI18n;
 import com.gtnhrts.compat.UnifiedStorageBridge;
 import com.gtnhrts.compat.UnifiedStorageBridge.FluidExchange;
 import com.gtnhrts.compat.UnifiedStorageBridge.Ae2Snapshot;
+import com.gtnhrts.production.execution.HeadlessContainerHelper;
 import com.gtnhrts.production.execution.ProductionInventory;
 import com.gtnhrts.production.execution.TaskManager;
 import com.gtnhrts.production.execution.gui.ClickPrediction;
@@ -13,6 +14,8 @@ import com.gtnhrts.production.execution.gui.GuiClickDriver;
 import com.gtnhrts.production.recipe.ItemKey;
 import com.gtnhrts.production.recipe.ItemKeyAdapter;
 import com.gtnhrts.world.BlockPos3;
+import com.gtnhrts.world.StationRegistry;
+import com.gtnhrts.world.WorldStation;
 import net.minecraft.client.Minecraft;
 import net.minecraft.inventory.Container;
 import net.minecraft.inventory.Slot;
@@ -33,6 +36,7 @@ final class Ae2FluidTransfer {
     private int outputs;
     private Phase phase;
     private Ae2Snapshot prior;
+    private boolean recheckNeeded;
     private int ticks;
     private boolean rejected;
 
@@ -131,6 +135,60 @@ final class Ae2FluidTransfer {
                 && heldDelta == delta && inputDelta == -1 && outputDelta == 1;
     }
 
+    /**
+     * 满盘时 ME 可能不下发任何新列表。仅在原容器已核实回位、网络无变化时，
+     * 关闭原窗并复用单站盘点读取新列表。此路径没有收发动作，原失败提示仍交给玩家。
+     */
+    static boolean needsRecheck(Ae2Snapshot prior, Ae2Snapshot after) {
+        return prior.available() && after.available() && prior.fluidChannel() && after.fluidChannel()
+                && prior.inventoryRevision() > 0 && prior.inventoryRevision() == after.inventoryRevision();
+    }
+
+    Recheck recheckAfterRejection(Minecraft mc, BlockPos3 pos) {
+        if (!recheckNeeded || HeadlessContainerHelper.isPlayerOwnedWindow(mc)) return null;
+        WorldStation station = StationRegistry.get().getStationAt(pos);
+        if (station == null) return null;
+        Object host = Recheck.host(mc, pos);
+        if (host == null) return null;
+        HeadlessContainerHelper.closeServerContainerSafely(mc);
+        return HeadlessContainerHelper.getOpenServerContainer(mc) == null ? new Recheck(station, host) : null;
+    }
+
+    static final class Recheck {
+        private final BlockPos3 pos;
+        private final Object original;
+        private final ChestIndexAction reader;
+
+        private Recheck(WorldStation station, Object original) {
+            this.pos = station.pos;
+            this.original = original;
+            reader = new ChestIndexAction(List.of(station));
+        }
+
+        private static Object host(Minecraft mc, BlockPos3 pos) {
+            if (WorldStation.AE2_WIRELESS_POS.equals(pos))
+                return UnifiedStorageBridge.wirelessLinkIdentity(UnifiedStorageBridge.findLinkedWirelessTerminalStack(mc.thePlayer));
+            var tile = mc.theWorld.getTileEntity(pos.x, pos.y, pos.z);
+            return tile != null && !tile.isInvalid() && UnifiedStorageBridge.isAe2TerminalOrChest(tile) ? tile : null;
+        }
+
+        IExecutionStep.Status tick(Minecraft mc) {
+            if (mc.thePlayer.inventory.getItemStack() != null || HeadlessContainerHelper.isPlayerOwnedWindow(mc)
+                    || !original.equals(host(mc, pos)) || StationRegistry.get().getStationAt(pos) == null) {
+                cancel(mc);
+                return IExecutionStep.Status.FAILED;
+            }
+            reader.tick(mc);
+            return reader.isDone() ? IExecutionStep.Status.FAILED : IExecutionStep.Status.RUNNING;
+        }
+
+        void cancel(Minecraft mc) { reader.cancel(mc); }
+
+        String status() {
+            return RtsI18n.zhEn("ME 未收发流体，正在核对库存", "No ME fluid transferred. Rechecking stock");
+        }
+    }
+
     /** 返回 true 表示已核对并收回容器。此时调用方检查 failure()，拒收或部分收发都不得重发。 */
     boolean tick(Minecraft mc, BlockPos3 pos, Ae2WindowCache repository, GuiClickDriver clicks) {
         if (mc.thePlayer.openContainer != window || !repository.matches(mc, window, pos))
@@ -193,7 +251,10 @@ final class Ae2FluidTransfer {
                             && prior.available() && after.available() && prior.fluidChannel() && after.fluidChannel()
                             && prior.fluids().getOrDefault(fluid(), 0L).equals(after.fluids().getOrDefault(fluid(), 0L))
                             && count(mc, exchange.input()) == inputs && count(mc, exchange.output()) == outputs
-                            && StorageFetchAction.countInPlayerMainInv(mc, fluid()) == held) return true;
+                            && StorageFetchAction.countInPlayerMainInv(mc, fluid()) == held) {
+                        recheckNeeded = needsRecheck(prior, after);
+                        return true;
+                    }
                     throw new ClickReceipts.Hold(RtsI18n.zhEn("ME 流体操作未确认，请核对网络和容器",
                             "Unconfirmed ME fluid transfer. Check the network and container"));
                 }
