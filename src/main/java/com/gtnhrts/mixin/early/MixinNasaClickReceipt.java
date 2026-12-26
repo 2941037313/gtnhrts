@@ -5,6 +5,7 @@ import com.gtnhrts.production.execution.actions.NasaClickReceipt;
 import com.gtnhrts.production.execution.HeadlessContainerHelper;
 import com.gtnhrts.production.execution.ManualDelivery;
 import com.gtnhrts.production.execution.gui.ClickReceipts;
+import com.gtnhrts.production.execution.gui.IntegratedMachineSync;
 import com.gtnhrts.production.execution.gui.InventoryReturnSync;
 import com.gtnhrts.production.execution.actions.PortClickReceipt;
 import net.minecraft.client.network.NetHandlerPlayClient;
@@ -57,6 +58,7 @@ public abstract class MixinNasaClickReceipt {
             if (window != null && window.windowId == number && window.inventorySlots.size() == size) {
                 if (number == 0) InventoryReturnSync.windowApplied(window);
                 ClickReceipts.live().windowApplied(this, window, number);
+                IntegratedMachineSync.windowApplied(this, window, number, packet);
             }
         }
     }
@@ -73,6 +75,7 @@ public abstract class MixinNasaClickReceipt {
                 InventoryReturnSync.slotApplied(mc.thePlayer.inventoryContainer, packet.func_149173_d());
             return;
         }
+        IntegratedMachineSync.cursorApplied(this, open, packet);
         ClickReceipts.live().cursorApplied(this, open == null || open.windowId == 0
                 ? mc.thePlayer.inventoryContainer : open);
     }

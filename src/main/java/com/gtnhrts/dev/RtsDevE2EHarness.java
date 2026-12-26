@@ -370,7 +370,11 @@ public final class RtsDevE2EHarness {
         stageTicks++;
 
         // 为包含 250 个阶段的 HV 产线造 IV 主机（含高炉/大化反/超净间）预留充裕的全局超时（约 40 分钟）
-        if (tickCounter > (enderIo != null ? 7200 : commanderUi ? 3600 : 48000) && stage != Stage.DONE) {
+        // One world now runs three inventory trials and two GT assembler trials. Each
+        // trial still has its own timeout using stageTicks.
+        int globalLimit = machineRefill != null && machineRefill.inCursorSuite() ? 12000
+                : enderIo != null ? 7200 : commanderUi ? 3600 : 48000;
+        if (tickCounter > globalLimit && stage != Stage.DONE) {
             fail("Global E2E timeout reached in stage " + stage);
             writeReportAndShutdown(mc);
             return;
@@ -1316,7 +1320,15 @@ public final class RtsDevE2EHarness {
                         }
                     }
                 } else if (machineRefill != null) {
-                    if (machineRefill.tick(mc, stageTicks, serverTasks, this::assertCheck)) writeReportAndShutdown(mc);
+                    if (machineRefill.tick(mc, stageTicks, serverTasks, this::assertCheck)) {
+                        var next = failures == 0 ? machineRefill.nextScenario() : null;
+                        if (next == null) writeReportAndShutdown(mc);
+                        else {
+                            mc.displayGuiScreen(null);
+                            machineRefill = next;
+                            stageTicks = 0;
+                        }
+                    }
                 } else if (steamMachines != null) {
                     if (steamMachines.tick(mc, stageTicks, serverTasks, this::assertCheck)) writeReportAndShutdown(mc);
                 } else if (infinityWorkbench != null) {

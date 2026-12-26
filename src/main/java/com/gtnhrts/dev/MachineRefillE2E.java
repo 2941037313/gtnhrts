@@ -2,6 +2,7 @@ package com.gtnhrts.dev;
 
 import com.gtnhrts.RtsConfig;
 import com.gtnhrts.navigation.control.InputOverrideHandler;
+import com.gtnhrts.production.execution.HeadlessContainerHelper;
 import com.gtnhrts.production.execution.TaskManager;
 import com.gtnhrts.production.recipe.InGameRecipeSource;
 import com.gtnhrts.production.recipe.ItemKey;
@@ -28,33 +29,53 @@ import net.minecraftforge.common.DimensionManager;
 import java.util.Queue;
 import java.util.function.BiConsumer;
 
-/** Only one input remains when the player reaches the machine. Check both sides of the first-batch threshold. */
+/** Exercise partial dispatches and two kinds of stale inventory prediction on a real GT machine. */
 final class MachineRefillE2E {
-    private final boolean assembler, resync;
-    private boolean stale, sawReturn;
+    private enum Trial { REFILL, PICKUP_CORRECTION, SILENT_DELIVERY }
+    private final Trial trial;
+    private final boolean assembler;
+    private boolean stale, sawReturn, sawMissingRod;
     private int savedCooldown = -1;
     private final ItemKey input, output;
     private final int carriedAtStart, requested;
     private BlockPos3 machine, chest;
-    private int next, idle;
+    private int readyAt, idle;
     private boolean scanned;
     private volatile boolean ordered;
     private volatile String error;
     private volatile Sample sample;
     // Accessed on the integrated server only.
     private int lastWindow, machineVisits, chestVisits;
-    private boolean removed, firstLoad, refreshed;
+    private boolean removed, firstLoad, refreshed, toppedUp;
 
     private record Sample(int inChest, int carried, int received, int visits, int chestVisits,
-                          boolean removed, boolean firstLoad, boolean cursorEmpty) {}
+                          boolean removed, boolean firstLoad, boolean toppedUp, boolean cursorEmpty, boolean closed) {}
 
     MachineRefillE2E(boolean assembler, boolean resync) {
+        this(assembler, resync ? Trial.PICKUP_CORRECTION : Trial.REFILL);
+    }
+
+    private MachineRefillE2E(boolean assembler, Trial trial) {
         this.assembler = assembler;
-        this.resync = resync;
+        this.trial = trial;
         input = invar(assembler ? OrePrefixes.stick : OrePrefixes.ingot);
         output = invar(assembler ? OrePrefixes.frameGt : OrePrefixes.stick);
         carriedAtStart = assembler ? 4 : 2;
         requested = assembler ? 1 : 2;
+    }
+
+    boolean inCursorSuite() {
+        return trial != Trial.REFILL;
+    }
+
+    MachineRefillE2E nextScenario() {
+        if (trial != Trial.PICKUP_CORRECTION) return null;
+        // Rebuild at the same coordinates even if the player moved. A second assembler or
+        // spare chest in the scanner's range could make the next order use the wrong one.
+        var next = new MachineRefillE2E(true, Trial.SILENT_DELIVERY);
+        next.machine = machine;
+        next.chest = chest;
+        return next;
     }
 
     private static ItemKey invar(OrePrefixes form) {
@@ -70,22 +91,24 @@ final class MachineRefillE2E {
         if (error != null) throw new IllegalStateException(error);
         if (tick > 2400) throw new IllegalStateException("Machine refill timed out " + sample + " " + tasks.getLastNotice());
         var recipes = InGameRecipeSource.get();
-        if (machine == null) {
-            var feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
-            machine = feet.offset(assembler ? -2 : 2, 0, 0);
-            chest = feet.offset(0, 0, 2);
+        if (readyAt == 0) {
+            if (machine == null) {
+                var feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
+                machine = feet.offset(assembler ? -2 : 2, 0, 0);
+                chest = feet.offset(0, 0, 2);
+            }
             server.add(this::prepare);
             recipes.triggerAsyncWarmup();
-            next = tick + 50;
+            readyAt = tick + 50;
             return false;
         }
         server.add(this::observe);
-        if (tick < next || sample == null) return false;
+        if (tick < readyAt || sample == null) return false;
         if (!scanned) {
             if (!recipes.isIndexed()) return false;
             mc.displayGuiScreen(new LiquidCommanderScreen(LiquidCommanderScreen.Route.CRAFTING));
             scanned = tasks.startStorageIndex(false);
-            check.accept(scanned, "Inspect the chest with 16 spare inputs");
+            check.accept(scanned, trial + " - Inspect the chest with 16 spare inputs");
             return !scanned;
         }
         if (!ordered) {
@@ -95,8 +118,11 @@ final class MachineRefillE2E {
                     .filter(r -> id.equals(r.machineId) && r.primaryOutputCount == 1
                             && r.inputs.stream().anyMatch(i -> i.accepts(input)))
                     .findFirst().orElseThrow(() -> new IllegalStateException("No recipe for " + output + " on " + id));
-            check.accept(count(mc.thePlayer, input) == carriedAtStart && sample.inChest == 16,
-                    "All " + carriedAtStart + " inputs in the bag before ordering");
+            Sample before = sample;
+            boolean ready = count(mc.thePlayer, input) == carriedAtStart && before.carried == carriedAtStart
+                    && count(mc.thePlayer, output) == 0 && before.received == 0 && before.inChest == 16;
+            check.accept(ready, "All " + carriedAtStart + " inputs and no leftover output before ordering " + before);
+            if (!ready) return true;
             int row = ProductionQueue.get().addNewEntryWithPinnedRecipe(output, ItemKeyAdapter.toStack(output),
                     requested, PinnedRecipeSpec.encodeIndexedChoice(recipe));
             ordered = tasks.startQueueEntry(row);
@@ -104,24 +130,32 @@ final class MachineRefillE2E {
             return !ordered;
         }
         var job = tasks.getActiveJob();
-        if (resync && job != null) {
+        if (inCursorSuite() && job != null) {
             var player = mc.thePlayer;
             var bag = player.inventory.mainInventory;
-            // Same four rods on both sides. Only the local view has them all in one
-            // stack. The server will send the actual window and three on the cursor.
+            // Same four rods on both sides. Only the local view has them all in one stack.
             if (!stale && player.openContainer != null && player.openContainer.windowId > 0
                     && !(player.openContainer instanceof ContainerChest) && bag[11] != null && bag[12] != null
                     && bag[11].stackSize == 3 && bag[12].stackSize == 1
                     && ItemKeyAdapter.stackMatches(bag[11], input) && ItemKeyAdapter.stackMatches(bag[12], input)) {
                 bag[11] = ItemKeyAdapter.toStack(input, 4);
                 bag[12] = null;
-                savedCooldown = RtsConfig.clickCooldownTicks;
-                RtsConfig.clickCooldownTicks = 5; // leave a server tick for the test fixture to send the correction
+                if (trial == Trial.PICKUP_CORRECTION) {
+                    savedCooldown = RtsConfig.clickCooldownTicks;
+                    RtsConfig.clickCooldownTicks = 5; // allow the fixture to correct the pickup before placement
+                }
                 stale = true;
             }
             ItemStack held = player.inventory.getItemStack();
             sawReturn |= job.isReturningCursor() && held != null && held.stackSize == 3
                     && ItemKeyAdapter.stackMatches(held, input);
+            Sample observed = sample;
+            if (trial == Trial.SILENT_DELIVERY && stale && !sawMissingRod && observed.firstLoad
+                    && !observed.toppedUp && observed.carried == 1 && observed.cursorEmpty
+                    && held == null && count(player, input) == 0) {
+                sawMissingRod = true;
+                check.accept(true, "Server sees 3 rods in the machine and 1 in the bag while the client sees none left");
+            }
         }
         if (job != null && job.isPausedOrSuspended()) {
             check.accept(false, "Machine order interrupted " + job.getFailureReason() + " " + sample);
@@ -133,7 +167,11 @@ final class MachineRefillE2E {
         }
         if (++idle < 20) return false;
         Sample actual = sample;
-        if (resync) {
+        if (inCursorSuite() && (!actual.closed || HeadlessContainerHelper.isServerContainerOpen(mc))) return false;
+        if (trial == Trial.SILENT_DELIVERY) {
+            check.accept(sawMissingRod && actual.toppedUp && actual.visits == 1 && actual.inChest == 16,
+                    "Silent delivery reached 4 rods in the same window without using spares " + actual);
+        } else if (trial == Trial.PICKUP_CORRECTION) {
             check.accept(stale && sawReturn && actual.inChest == 16,
                     "Three rods on cursor after server correction, no extra withdrawal " + actual);
         } else {
@@ -154,6 +192,9 @@ final class MachineRefillE2E {
         try {
             var world = DimensionManager.getWorld(0);
             var player = (EntityPlayer) world.playerEntities.get(0);
+            if (inCursorSuite() && (player.openContainer != player.inventoryContainer
+                    || player.inventory.getItemStack() != null))
+                throw new IllegalStateException("Previous order left an open window or held item");
             var item = assembler ? ItemList.Machine_LV_Assembler : ItemList.Machine_LV_Lathe;
             if (!GtE2EScenario.placeGtMachine(world, player, machine, item.get(1))) {
                 throw new IllegalStateException("Could not place " + item);
@@ -164,8 +205,8 @@ final class MachineRefillE2E {
                 ((IGregTechTileEntity) world.getTileEntity(machine.x, machine.y, machine.z)).disableWorking();
             }
             player.inventory.clearInventory(null, -1);
-            player.inventory.setInventorySlotContents(11, ItemKeyAdapter.toStack(input, resync ? 3 : carriedAtStart));
-            if (resync) player.inventory.setInventorySlotContents(12, ItemKeyAdapter.toStack(input, 1));
+            player.inventory.setInventorySlotContents(11, ItemKeyAdapter.toStack(input, inCursorSuite() ? 3 : carriedAtStart));
+            if (inCursorSuite()) player.inventory.setInventorySlotContents(12, ItemKeyAdapter.toStack(input, 1));
             player.inventoryContainer.detectAndSendChanges();
             world.setBlock(chest.x, chest.y, chest.z, Blocks.chest);
             var box = (IInventory) world.getTileEntity(chest.x, chest.y, chest.z);
@@ -185,7 +226,7 @@ final class MachineRefillE2E {
                 tile.increaseStoredEnergyUnits(tile.getEUCapacity() - tile.getStoredEU(), true);
             }
             var stack = ((IInventory) world.getTileEntity(chest.x, chest.y, chest.z)).getStackInSlot(2);
-            int balance = stack == null ? 0 : stack.stackSize;
+            int balance = stack != null && ItemKeyAdapter.stackMatches(stack, input) ? stack.stackSize : 0;
             var open = player.openContainer;
             if (open.windowId != lastWindow && open != player.inventoryContainer) {
                 if (open instanceof ContainerChest) {
@@ -194,7 +235,7 @@ final class MachineRefillE2E {
                     machineVisits++;
                     // Simulate a concurrent server-side inventory change after dispatch, before the first click.
                     var carried = player.inventory.getStackInSlot(11);
-                    if (!resync && machineVisits == 1 && carried != null && carried.stackSize == carriedAtStart
+                    if (trial == Trial.REFILL && machineVisits == 1 && carried != null && carried.stackSize == carriedAtStart
                             && ItemKeyAdapter.stackMatches(carried, input)) {
                         player.inventory.decrStackSize(11, carriedAtStart - 1);
                         player.inventory.markDirty();
@@ -207,12 +248,17 @@ final class MachineRefillE2E {
             lastWindow = open.windowId;
             // ModularUI can acknowledge PICKUP without comparing the stack. Exercise
             // a real full-window correction between pickup and delivery to the machine.
-            if (resync && !refreshed && machineVisits > 0 && player.inventory.getItemStack() != null
+            if (trial == Trial.PICKUP_CORRECTION && !refreshed && machineVisits > 0 && player.inventory.getItemStack() != null
                     && player.inventory.getItemStack().stackSize == 3
                     && ItemKeyAdapter.stackMatches(player.inventory.getItemStack(), input)) {
                 ((EntityPlayerMP) player).sendContainerToPlayer(open);
                 refreshed = true;
             }
+            int carried = count(player, input);
+            boolean cursorEmpty = player.inventory.getItemStack() == null;
+            if (trial == Trial.SILENT_DELIVERY && (balance != 16 || machineVisits > 1))
+                throw new IllegalStateException("Silent delivery used spares or reopened the machine: "
+                        + balance + " spare rods, " + machineVisits + " visits");
             if (assembler && !tile.isAllowedToWork()) {
                 var gt = (MTEBasicMachine) tile.getMetaTileEntity();
                 int rods = 0;
@@ -220,13 +266,18 @@ final class MachineRefillE2E {
                     ItemStack item = gt.getStackInSlot(i);
                     if (item != null && ItemKeyAdapter.stackMatches(item, input)) rods += item.stackSize;
                 }
-                firstLoad |= removed && balance == 16 && rods == 1;
+                if (trial == Trial.SILENT_DELIVERY) {
+                    // Observe the real deficit before enabling GT. Do not send packets or move
+                    // items here: only the live execution code can discover and deliver rod #4.
+                    firstLoad |= rods == 3 && carried == 1 && cursorEmpty;
+                    toppedUp |= firstLoad && rods == 4 && carried == 0 && cursorEmpty;
+                } else firstLoad |= removed && balance == 16 && rods == 1;
                 if (rods == carriedAtStart) tile.enableWorking();
             } else if (!assembler) {
                 firstLoad |= removed && balance == 16 && tile.isActive();
             }
-            sample = new Sample(balance, count(player, input), count(player, output), machineVisits, chestVisits,
-                    removed, firstLoad, player.inventory.getItemStack() == null);
+            sample = new Sample(balance, carried, count(player, output), machineVisits, chestVisits,
+                    removed, firstLoad, toppedUp, cursorEmpty, open == player.inventoryContainer);
         } catch (RuntimeException | LinkageError e) {
             error = "Machine observation failed " + e;
         }
