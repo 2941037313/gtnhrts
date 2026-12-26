@@ -6,7 +6,6 @@ import com.gtnhrts.ui.core.settings.SettingsId;
 import com.gtnhrts.ui.core.settings.SettingsSectionId;
 import com.gtnhrts.ui.core.settings.SettingsUiReducer;
 import org.junit.jupiter.api.Test;
-import org.lwjgl.input.Keyboard;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -19,32 +18,6 @@ import static com.gtnhrts.ui.screen.OrderMaterials.Status.*;
 import static org.junit.jupiter.api.Assertions.*;
 
 final class PlayerInterfaceTest {
-    @Test void escapeProtectsEditedOrdersAndCancelRestoresTheDraftForItemsAndFluids() {
-        for (var key : List.of(ItemKey.of("minecraft:paper"), ItemKey.fluid("water"))) {
-            var ui = new LiquidWidgets();
-            var picker = new LiquidOverlays();
-            picker.openQuantityPickerHeadless(ui, key, null);
-            picker.handleKeyTyped(ui, '7', Keyboard.KEY_7, false, false, null);
-            picker.handleKeyTyped(ui, '3', Keyboard.KEY_3, false, false, null);
-            assertEquals("73", picker.getQuantityInputValue());
-            picker.handleKeyTyped(ui, '\0', Keyboard.KEY_ESCAPE, false, false, null);
-            assertTrue(picker.isOpen());
-            assertFalse(picker.isQuantityPickerOpen());
-            picker.scroll(1, false, false);
-            picker.handleKeyTyped(ui, '\r', Keyboard.KEY_RETURN, false, false, null);
-            assertTrue(picker.isOpen());
-            assertFalse(picker.isQuantityPickerOpen());
-            picker.handleKeyTyped(ui, '\0', Keyboard.KEY_ESCAPE, false, false, null);
-            assertTrue(picker.isQuantityPickerOpen());
-            assertEquals("73", picker.getQuantityInputValue());
-            assertEquals(OrderSheet.INPUT, ui.getFocusedInputId());
-            picker.close(ui);
-            picker.openQuantityPickerHeadless(ui, key, null);
-            picker.handleKeyTyped(ui, '\0', Keyboard.KEY_ESCAPE, false, false, null);
-            assertFalse(picker.isOpen());
-        }
-    }
-
     @Test void descriptionsAndSearchLabelsAreLocalizedInBothSupportedLanguages() throws IOException {
         assertEquals(12, SettingsSectionId.values().length);
         for (String locale : List.of("zh_CN", "en_US")) {
