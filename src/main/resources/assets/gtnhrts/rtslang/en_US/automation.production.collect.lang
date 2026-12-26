@@ -1,0 +1,9 @@
+# P067 output collection, tailings and release diagnostics (UTF-8, no BOM).
+rts.automation.production.collect.complete=Outputs, tailings and release ports are collected and the machine was released.
+rts.automation.production.collect.blocker.008=Output observation or collection receipt is unconfirmed; do not count or replay it.
+rts.automation.production.collect.blocker.009=Output or tailings collection is partial; keep confirmed amounts and resolve the remainder.
+rts.automation.production.collect.blocker.010=Output baseline or receipt is stale; re-read both ends before deciding.
+rts.automation.production.collect.blocker.011=Required primary or guaranteed extras are incomplete, or the machine or output is blocked.
+rts.automation.production.collect.blocker.012=Output ownership is ambiguous or the shared output group has not been collected and confirmed empty by every member.
+rts.automation.production.collect.blocker.013=Tailings or catalysts are unresolved, or output ports are not confirmed empty.
+rts.automation.production.collect.blocker.other=Collection is blocked by another execution condition; inspect the receipt evidence.
