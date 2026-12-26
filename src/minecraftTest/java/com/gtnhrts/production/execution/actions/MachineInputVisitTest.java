@@ -375,6 +375,58 @@ class MachineInputVisitTest {
         verify(mc.playerController, times(4)).windowClick(eq(5), anyInt(), anyInt(), anyInt(), same(player));
     }
 
+    @ParameterizedTest @ValueSource(ints = {1, 5, 10})
+    void consumingAnItemWhileTheDepositIsSettlingIsNotAShortDelivery(int runningTicks) throws Exception {
+        allowed = true;
+        ingots.stackSize = 4;
+        var run = run(IngredientSpec.consumed(key, 1), Map.of(key, 4), 4);
+        var action = visit(run, Mode.LOAD_ONLY);
+        for (int t = 0; machine.getStackInSlot(0) == null && t < 20; t++) assertEquals(RUNNING, action.tick(mc));
+        assertEquals(4, machine.getStackInSlot(0).stackSize);
+        // The first item was consumed while we picked up a matching one. The machine
+        // is still processing it when we first look and briefly stops afterwards.
+        gt.when(() -> GtMachineInspector.isMachineActive(host)).thenReturn(true);
+        correct(3, 1);
+        var status = RUNNING;
+        for (int t = 0; t < 60 && status == RUNNING; t++) {
+            if (t == runningTicks) gt.when(() -> GtMachineInspector.isMachineActive(host)).thenReturn(false);
+            status = action.tick(mc);
+        }
+        assertEquals(DONE, status);
+        assertTrue(run.everSawActivity);
+        assertEquals(0, run.remainingItemsToLoad.get(key));
+        assertEquals(0, run.collectedOutput);
+        assertEquals(3, machine.getStackInSlot(0).stackSize);
+        assertEquals(1, bag.mainInventory[11].stackSize);
+        verify(mc.playerController, times(2)).windowClick(eq(5), anyInt(), anyInt(), anyInt(), same(player));
+    }
+
+    @ParameterizedTest @ValueSource(ints = {0, 1})
+    void aBriefStartDuringConfirmationRequiresAReceivedBatchBeforeTopUp(int received) throws Exception {
+        var run = rods(2);
+        var action = visit(run, Mode.FULL);
+        for (int t = 0; machine.getStackInSlot(0) == null && t < 20; t++) assertEquals(RUNNING, action.tick(mc));
+        assertEquals(8, machine.getStackInSlot(0).stackSize);
+        gt.when(() -> GtMachineInspector.isMachineActive(host)).thenReturn(true);
+        correct(4, 0);
+        assertEquals(RUNNING, action.tick(mc));
+        gt.when(() -> GtMachineInspector.isMachineActive(host)).thenReturn(false);
+        awaitLoad(action, run);
+        assertTrue(run.everSawActivity);
+        run.collectedOutput = received;
+        int carried = received == 1 ? 1 : 5;
+        try (var sync = mockStatic(IntegratedMachineSync.class)) {
+            snapshot(sync, () -> correct(3, carried));
+            for (int t = 0; t < 90; t++) assertEquals(RUNNING, action.tick(mc));
+            sync.verify(() -> IntegratedMachineSync.request(mc, window), times(1));
+        }
+        assertEquals(3 + received, machine.getStackInSlot(0).stackSize);
+        if (received == 1) assertNull(bag.mainInventory[11]);
+        else assertEquals(carried, bag.mainInventory[11].stackSize);
+        assertEquals(received, run.collectedOutput);
+        verify(mc.playerController, times(2 + 2 * received)).windowClick(eq(5), anyInt(), anyInt(), anyInt(), same(player));
+    }
+
     @Test void anEarlyBagOnlyCorrectionWaitsForTheOriginalMachineBeforeToppingUp() throws Exception {
         var run = rods(1);
         var action = visit(run, Mode.LOAD_ONLY);
