@@ -9,6 +9,7 @@ import com.gtnhrts.production.execution.HeadlessContainerHelper;
 import com.gtnhrts.production.execution.gui.ClickReceipts;
 import com.gtnhrts.production.execution.gui.ContainerSlotAdapter;
 import com.gtnhrts.production.execution.gui.GuiClickDriver;
+import com.gtnhrts.production.execution.gui.InventoryReturnSync;
 import com.gtnhrts.production.recipe.IngredientSpec;
 import com.gtnhrts.production.recipe.ItemKey;
 import com.gtnhrts.production.recipe.ItemKeyAdapter;
@@ -370,6 +371,7 @@ public final class CraftStationAction implements IExecutionStep {
                     HeadlessContainerHelper.closeServerContainerSafely(mc);
                     return Status.RUNNING;
                 }
+                if (station == null && InventoryReturnSync.waiting(mc.thePlayer)) return Status.RUNNING;
                 Container open = activeContainer(mc);
                 if (open == null) {
                     failureReason = "Crafting station GUI closed unexpectedly";
