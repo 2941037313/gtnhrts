@@ -95,6 +95,17 @@ public final class BloodMagicUiApi {
                 : UiActionResult.fail("BM_START_FAILED", c.getLastActionMessage());
     }
 
+    public MagicTaskTarget activeOrder() {
+        var c = BloodMagicAutoController.get();
+        var recipe = c.getActiveRecipe();
+        return recipe == null || !c.isActive() && !c.isPaused() ? null
+                : new MagicTaskTarget(recipe.id, recipe.output.displayName, c.getAltarPos());
+    }
+
+    public boolean disableSelfSacrifice() {
+        return BloodMagicAutoController.get().disableSelfSacrifice();
+    }
+
     public UiActionResult pause() {
         BloodMagicAutoController c = BloodMagicAutoController.get();
         c.pause();

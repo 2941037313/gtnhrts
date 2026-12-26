@@ -95,6 +95,12 @@ public final class MagicTaskGuards {
         return !availablePositions.contains(selectedPos);
     }
 
+    /** During an order, a filter that hides its recipe must not highlight a different one. */
+    public static String selectFilteredId(String currentId, List<String> filteredIds, String orderId) {
+        if (orderId == null) return selectFilteredId(currentId, filteredIds);
+        return filteredIds != null && filteredIds.contains(orderId) ? orderId : "";
+    }
+
     /** 仅在当前已过滤列表中维持或初始化选中项；过滤结果为空时必须清空选择，绝不保留先前隐藏条目。 */
     public static String selectFilteredId(String currentSelectedId, List<String> filteredIds) {
         if (filteredIds == null || filteredIds.isEmpty()) return "";

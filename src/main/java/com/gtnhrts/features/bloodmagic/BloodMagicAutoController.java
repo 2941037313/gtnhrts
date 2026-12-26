@@ -314,6 +314,14 @@ public final class BloodMagicAutoController {
         return allowSelfSacrifice;
     }
 
+    /** Applies to the current order, even while paused. Keep checking any click already sent. */
+    public boolean disableSelfSacrifice() {
+        if (phase == Phase.IDLE || !allowSelfSacrifice) return false;
+        allowSelfSacrifice = false;
+        waitingForHeal = false;
+        return true;
+    }
+
     public float getMinSafeHealth() {
         return minSafeHealth;
     }
@@ -865,6 +873,10 @@ public final class BloodMagicAutoController {
             return;
         }
         boolean craftingInProgress = verdict == AltarSlotVerdict.OWN_INPUT_CRAFTING;
+        if (!allowSelfSacrifice) {
+            phase = craftingInProgress ? Phase.WAIT_CRAFT : Phase.WALK_ALTAR;
+            return;
+        }
         // 合成中仅按实际消耗速率少量补血（一次少量即可回到等待合成，不凭空连切到 400 LP）
         int targetLp = craftingInProgress
                 ? SafetyPolicy.inCraftResumeLp(activeRecipe.consumptionRate, altar.capacity)

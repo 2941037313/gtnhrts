@@ -29,6 +29,17 @@ import static org.junit.jupiter.api.Assertions.*;
  */
 class MagicAutomationRegressionTest {
 
+    @Test
+    void reopeningAnActiveOrPausedOrderDoesNotHighlightAnUnrelatedRecipe() {
+        var all = List.of("bucket", "slate");
+        String selected = MagicTaskGuards.selectFilteredId("bucket", all, "slate");
+        assertEquals("slate", selected);
+        selected = MagicTaskGuards.selectFilteredId(selected, List.of("bucket"), "slate");
+        assertEquals("", selected);
+        assertEquals("slate", MagicTaskGuards.selectFilteredId(selected, all, "slate"));
+        assertEquals("bucket", MagicTaskGuards.selectFilteredId("", all, null));
+    }
+
     // -------------------------------------------------------------------------
     // Issue #36: Blood Magic Auto Self-Sacrifice & Altar Crafting
     // -------------------------------------------------------------------------

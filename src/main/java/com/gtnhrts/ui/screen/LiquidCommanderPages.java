@@ -5,6 +5,7 @@ import com.gtnhrts.api.ui.BeesUiApi;
 import com.gtnhrts.api.ui.BloodMagicUiApi;
 import com.gtnhrts.api.ui.CropsUiApi;
 import com.gtnhrts.api.ui.DemolitionUiApi;
+import com.gtnhrts.api.ui.MagicTaskTarget;
 import com.gtnhrts.api.ui.OreSimUiApi;
 import com.gtnhrts.api.ui.ProjectionUiApi;
 import com.gtnhrts.api.ui.RegionDrawDraft;
@@ -1167,6 +1168,70 @@ final class LiquidCommanderPages {
         }
     }
 
+    private static String selectMagicRecipe(LiquidWidgets ui, String list, List<String> ids, String previous,
+                                            MagicTaskTarget order) {
+        String selected = com.gtnhrts.features.MagicTaskGuards.selectFilteredId(
+                previous, ids, order == null ? null : order.recipeId());
+        if (order != null && !selected.isEmpty() && !selected.equals(previous))
+            ui.setScrollOffset(list, ids.indexOf(selected));
+        return selected;
+    }
+
+    private record MagicProgress(MagicTaskTarget order, String status, int done, int total, boolean paused,
+                                 Runnable togglePause, Runnable stop) {}
+
+    /** Show what is actually running, independent of the recipe list filter and of screen lifetime. */
+    private void renderMagicProgress(LiquidWidgets ui, int x, int y, int w, int h, int mx, int my,
+                                     MagicProgress task, BloodMagicUiApi.StatusSnapshot blood,
+                                     Consumer<String> toast) {
+        var pal = CommanderSkin.palette();
+        var title = RtsTrueTypeFont.bold(13f);
+        var text = RtsTrueTypeFont.regular(12f);
+        int left = x + 14, width = w - 28;
+        String product = task.order.product() + "  ·  " + task.order.station();
+        String name = title.trim(product, width);
+        title.draw(name, left, y + 42, pal.trmAccentText());
+        if (!name.equals(product) && mx >= left && mx < left + width && my >= y + 38 && my < y + 62)
+            ui.deferTooltip(product, mx, my);
+        text.draw(RtsI18n.zhEn("已完成 ", "Completed ") + task.done + " / " + task.total,
+                left, y + 68, pal.ink);
+        ui.drawProgressBar(left, y + 88, width, 6, task.done / (double) Math.max(1, task.total), pal.accent);
+        int lineY = y + 112;
+        if (blood != null) {
+            if (blood.allowSelfSacrifice) {
+                text.draw(text.trim(RtsI18n.zhEn("自动献血已开启", "Auto self-sacrifice on"), width - 50),
+                        left, lineY + 2, pal.trmWarn());
+                ui.drawSwitch("bm_live_sac", left + width - 38, lineY, true, () -> {
+                    if (RtsUiApi.bloodMagic().disableSelfSacrifice()) {
+                        bmAllowSelfSacrifice = false;
+                        lastBmCacheMs = 0L;
+                        toast.accept(RtsI18n.zhEn("本单已关闭自动献血，后续使用祭坛供血",
+                                "Self-sacrifice disabled for this order. The altar can receive LP externally."));
+                    }
+                });
+                lineY += 26;
+                String floor = RtsI18n.zhEn("最低血量 ", "HP floor ") + Math.round(blood.minSafeHealth)
+                        + (blood.waitForFullHealth ? RtsI18n.zhEn(" · 等待回满", " · Wait for full HP") : "");
+                text.draw(text.trim(floor, width), left, lineY, pal.muted);
+            } else {
+                text.draw(text.trim(RtsI18n.zhEn("自动献血已关闭", "Auto self-sacrifice off"), width), left, lineY, pal.muted);
+            }
+            lineY += 28;
+        }
+        int buttonY = y + h - 42;
+        int lines = Math.max(1, (buttonY - lineY - 6) / 17);
+        for (String line : text.wrap(task.status, width, lines)) {
+            text.draw(line, left, lineY, pal.ink);
+            lineY += 17;
+        }
+        int bw = (width - 8) / 2;
+        ui.drawIconTextButton(left, buttonY, bw, 30, task.paused ? RtsIcons.Icon.PLAY : RtsIcons.Icon.PAUSE,
+                task.paused ? RtsI18n.zhEn("继续", "Resume") : RtsI18n.zhEn("暂停", "Pause"),
+                task.paused ? "primary" : "ghost", mx, my, task.togglePause, null);
+        ui.drawIconTextButton(left + bw + 8, buttonY, width - bw - 8, 30, RtsIcons.Icon.STOP,
+                RtsI18n.zhEn("停止", "Stop"), "danger", mx, my, task.stop, null);
+    }
+
     private void renderTc4CrucibleSubTab(FontRenderer fr, LiquidWidgets ui, Tc4UiApi tc4, Tc4UiApi.Tc4StatusSnapshot ts,
                                          int x, int y, int w, int h, int mx, int my, long now,
                                          final Consumer<String> toast) {
@@ -1212,7 +1277,9 @@ final class LiquidCommanderPages {
         }
         List<String> filteredIds = new ArrayList<>(filtered.size());
         for (ThaumcraftMagicBridge.CrucibleRecipeInfo r : filtered) filteredIds.add(r.id);
-        tc4SelectedCrucibleId = com.gtnhrts.features.MagicTaskGuards.selectFilteredId(tc4SelectedCrucibleId, filteredIds);
+        var order = tc4.activeCrucibleOrder();
+        tc4SelectedCrucibleId = selectMagicRecipe(ui, "tc4_crucible_list",
+                filteredIds, tc4SelectedCrucibleId, order);
         ThaumcraftMagicBridge.CrucibleRecipeInfo selected = null;
         for (ThaumcraftMagicBridge.CrucibleRecipeInfo r : filtered) {
             if (r.id.equals(tc4SelectedCrucibleId)) {
@@ -1237,7 +1304,7 @@ final class LiquidCommanderPages {
                     x + 22, drawY + 3, sel ? pal.trmAccentText() : pal.ink);
             String catName = r.catalysts.isEmpty() ? "?" : r.catalysts.get(0).displayName;
             fSub.draw(fSub.trim(catName + " · " + r.aspectsSummary(), rowW - 18), x + 22, drawY + 18, pal.muted);
-            ui.addHit(x + 14, drawY, rowW, rowStep - 3, () -> tc4SelectedCrucibleId = r.id);
+            if (order == null) ui.addHit(x + 14, drawY, rowW, rowStep - 3, () -> tc4SelectedCrucibleId = r.id);
             drawY += rowStep;
         }
         ui.drawThinScrollBar(x + leftW - 14, listY + 2, listH - 4, scrollOff, vis, filtered.size());
@@ -1257,6 +1324,18 @@ final class LiquidCommanderPages {
         int chipW = (int) Math.ceil(RtsTrueTypeFont.bold(11f).width(chipText)) + 16;
         ui.drawChip(fr, rightX + rightW - 14 - chipW, y + 9, chipText,
                 ts.crucibleActive ? "accent" : (ts.cruciblePaused ? "warn" : "muted"));
+        if (order != null) {
+            var task = new MagicProgress(order,
+                    ts.crucibleStatus, ts.crucibleProduced, ts.crucibleTarget, ts.cruciblePaused, () -> {
+                toast.accept((ts.cruciblePaused ? tc4.resumeCrucible() : tc4.pauseCrucible()).message);
+                lastTc4CacheMs = 0L;
+            }, () -> {
+                toast.accept(tc4.stopCrucible().message);
+                lastTc4CacheMs = 0L;
+            });
+            renderMagicProgress(ui, rightX, y, rightW, h, mx, my, task, null, toast);
+            return;
+        }
 
         int infoY = y + 40;
         if (selected != null) {
@@ -1329,52 +1408,36 @@ final class LiquidCommanderPages {
 
         // 状态说明
         int stY = cntY + 46;
-        String stText = (crucibleSelectionInvalid && !ts.crucibleActive)
+        String stText = crucibleSelectionInvalid
                 ? RtsI18n.zhEn("已选坩埚已失效或无权限，请在下拉框显式重选可用坩埚（不会自动切换）。",
                         "Selected crucible is unavailable or denied; pick another explicitly.")
                 : (ts.crucibleStatus.isEmpty()
                         ? RtsI18n.zhEn("自动投源质、投催化剂、确认收货后法杖潜行清空并等待灌满。",
                                 "Throws aspects & catalyst, confirms pickup, sneak-wand empties, waits refill.")
                         : ts.crucibleStatus);
-        int stColor = (crucibleSelectionInvalid && !ts.crucibleActive) ? pal.trmDanger() : pal.muted;
+        int stColor = crucibleSelectionInvalid ? pal.trmDanger() : pal.muted;
         for (String ln : fSub.wrap(stText, rightW - 28, 3)) {
             fSub.draw(ln, rightX + 14, stY, stColor);
             stY += 15;
         }
 
-        // 底部操作按钮（开始 / 暂停恢复 / 停止）
-        int btnY = y + h - 42;
-        int bw = (rightW - 36) / 2;
-        final ThaumcraftMagicBridge.CrucibleRecipeInfo chosenRec = selected;
-        if (ts.crucibleActive) {
-            ui.drawIconTextButton(rightX + 14, btnY, bw, 30, null, RtsI18n.zhEn("暂停", "Pause"), "ghost", mx, my, () -> {
-                toast.accept(tc4.pauseCrucible().message);
-                lastTc4CacheMs = 0L;
-            }, null);
-        } else if (ts.cruciblePaused) {
-            ui.drawIconTextButton(rightX + 14, btnY, bw, 30, RtsIcons.Icon.PLAY, RtsI18n.zhEn("继续", "Resume"), "primary", mx, my, () -> {
-                toast.accept(tc4.resumeCrucible().message);
-                lastTc4CacheMs = 0L;
-            }, null);
-        } else {
-            boolean canStartCrucible = chosenRec != null && !crucibleSelectionInvalid;
-            ui.drawIconTextButton(rightX + 14, btnY, bw, 30, RtsIcons.Icon.PLAY, RtsI18n.zhEn("开始炼金", "Start"),
-                    canStartCrucible ? "primary" : "ghost", mx, my, () -> {
-                if (chosenRec == null) {
-                    toast.accept(RtsI18n.zhEn("当前无匹配配方，无法启动", "No matching recipe selected"));
-                    return;
-                }
-                UiActionResult r = tc4.startCrucible(chosenRec, tc4CrucibleCount, tc4SelectedCruciblePos);
-                if (r.ok) MuoniumIslandBridge.publishNotice(RtsI18n.zhEn("已开始坩埚炼金", "Crucible Started"), chosenRec.output.displayName, "ok");
-                toast.accept(r.message);
-                lastTc4CacheMs = 0L;
-            }, null);
-        }
-        ui.drawIconTextButton(rightX + 22 + bw, btnY, rightW - 36 - bw, 30, RtsIcons.Icon.STOP,
-                RtsI18n.zhEn("停止", "Stop"), "danger", mx, my, () -> {
-                    toast.accept(tc4.stopCrucible().message);
-                    lastTc4CacheMs = 0L;
-                }, null);
+        var chosenRec = selected;
+        boolean canStart = chosenRec != null && tc4SelectedCruciblePos != null && !crucibleSelectionInvalid;
+        ui.drawIconTextButton(rightX + 14, y + h - 42, rightW - 28, 30, RtsIcons.Icon.PLAY,
+                RtsI18n.zhEn("开始炼金", "Start"), canStart ? "primary" : "ghost", mx, my, () -> {
+            if (!canStart) {
+                toast.accept(chosenRec == null ? RtsI18n.zhEn("请选择可用配方", "Choose an available recipe")
+                        : RtsI18n.zhEn("请先选择工作范围内的可用设备", "Select an available station in the work area"));
+                return;
+            }
+            UiActionResult result = tc4.startCrucible(chosenRec, tc4CrucibleCount, tc4SelectedCruciblePos);
+            if (result.ok) {
+                MuoniumIslandBridge.publishNotice(RtsI18n.zhEn("已开始坩埚炼金", "Crucible Started"),
+                        chosenRec.output.displayName, "ok");
+            }
+            toast.accept(result.message);
+            lastTc4CacheMs = 0L;
+        }, null);
     }
 
     private void renderTc4InfusionSubTab(FontRenderer fr, LiquidWidgets ui, Tc4UiApi tc4, Tc4UiApi.Tc4StatusSnapshot ts,
@@ -1414,7 +1477,9 @@ final class LiquidCommanderPages {
         }
         List<String> filteredInfIds = new ArrayList<>(filtered.size());
         for (ThaumcraftMagicBridge.InfusionRecipeInfo r : filtered) filteredInfIds.add(r.id);
-        tc4SelectedInfusionId = com.gtnhrts.features.MagicTaskGuards.selectFilteredId(tc4SelectedInfusionId, filteredInfIds);
+        var order = tc4.activeInfusionOrder();
+        tc4SelectedInfusionId = selectMagicRecipe(ui, "tc4_infusion_list",
+                filteredInfIds, tc4SelectedInfusionId, order);
         ThaumcraftMagicBridge.InfusionRecipeInfo selected = null;
         for (ThaumcraftMagicBridge.InfusionRecipeInfo r : filtered) {
             if (r.id.equals(tc4SelectedInfusionId)) {
@@ -1438,7 +1503,7 @@ final class LiquidCommanderPages {
             fReg.draw(fReg.trim(r.output.displayName, rowW - 18), x + 22, drawY + 3, sel ? pal.trmAccentText() : pal.ink);
             fSub.draw(fSub.trim(r.centralInput.displayName + " +" + r.components.size() + " · " + r.aspectsSummary(), rowW - 18),
                     x + 22, drawY + 18, pal.muted);
-            ui.addHit(x + 14, drawY, rowW, rowStep - 3, () -> tc4SelectedInfusionId = r.id);
+            if (order == null) ui.addHit(x + 14, drawY, rowW, rowStep - 3, () -> tc4SelectedInfusionId = r.id);
             drawY += rowStep;
         }
         ui.drawThinScrollBar(x + leftW - 14, listY + 2, listH - 4, scrollOff, vis, filtered.size());
@@ -1458,6 +1523,18 @@ final class LiquidCommanderPages {
         int chipW = (int) Math.ceil(RtsTrueTypeFont.bold(11f).width(chipText)) + 16;
         ui.drawChip(fr, rightX + rightW - 14 - chipW, y + 9, chipText,
                 ts.infusionActive ? "accent" : (ts.infusionPaused ? "warn" : "muted"));
+        if (order != null) {
+            var task = new MagicProgress(order,
+                    ts.infusionStatus, ts.infusionCompleted, ts.infusionTarget, ts.infusionPaused, () -> {
+                toast.accept((ts.infusionPaused ? tc4.resumeInfusion() : tc4.pauseInfusion()).message);
+                lastTc4CacheMs = 0L;
+            }, () -> {
+                toast.accept(tc4.stopInfusion().message);
+                lastTc4CacheMs = 0L;
+            });
+            renderMagicProgress(ui, rightX, y, rightW, h, mx, my, task, null, toast);
+            return;
+        }
 
         int infoY = y + 40;
         if (selected != null) {
@@ -1531,51 +1608,36 @@ final class LiquidCommanderPages {
                 v -> tc4InfusionCount = Math.max(1, (int) Math.round(v)));
 
         int stY = cntY + 46;
-        String stText = (matrixSelectionInvalid && !ts.infusionActive)
+        String stText = matrixSelectionInvalid
                 ? RtsI18n.zhEn("已选注魔矩阵已失效或无权限，请在下拉框显式重选可用矩阵（不会自动切换）。",
                         "Selected infusion matrix is unavailable or denied; pick another explicitly.")
                 : (ts.infusionStatus.isEmpty()
                         ? RtsI18n.zhEn("自动收集/蒸馏搬运源质罐、对称摆放基座、法杖开启并等待收取。",
                                 "Gathers/distills jars, places pedestals symmetrically, activates & collects.")
                         : ts.infusionStatus);
-        int stColor = (matrixSelectionInvalid && !ts.infusionActive) ? pal.trmDanger() : pal.muted;
+        int stColor = matrixSelectionInvalid ? pal.trmDanger() : pal.muted;
         for (String ln : fSub.wrap(stText, rightW - 28, 3)) {
             fSub.draw(ln, rightX + 14, stY, stColor);
             stY += 15;
         }
 
-        int btnY = y + h - 42;
-        int bw = (rightW - 36) / 2;
-        final ThaumcraftMagicBridge.InfusionRecipeInfo chosenRec = selected;
-        if (ts.infusionActive) {
-            ui.drawIconTextButton(rightX + 14, btnY, bw, 30, null, RtsI18n.zhEn("暂停", "Pause"), "ghost", mx, my, () -> {
-                toast.accept(tc4.pauseInfusion().message);
-                lastTc4CacheMs = 0L;
-            }, null);
-        } else if (ts.infusionPaused) {
-            ui.drawIconTextButton(rightX + 14, btnY, bw, 30, RtsIcons.Icon.PLAY, RtsI18n.zhEn("继续", "Resume"), "primary", mx, my, () -> {
-                toast.accept(tc4.resumeInfusion().message);
-                lastTc4CacheMs = 0L;
-            }, null);
-        } else {
-            boolean canStartInfusion = chosenRec != null && !matrixSelectionInvalid;
-            ui.drawIconTextButton(rightX + 14, btnY, bw, 30, RtsIcons.Icon.PLAY, RtsI18n.zhEn("开始注魔", "Start"),
-                    canStartInfusion ? "primary" : "ghost", mx, my, () -> {
-                if (chosenRec == null) {
-                    toast.accept(RtsI18n.zhEn("当前无匹配配方，无法启动", "No matching recipe selected"));
-                    return;
-                }
-                UiActionResult r = tc4.startInfusion(chosenRec, tc4InfusionCount, tc4SelectedMatrixPos);
-                if (r.ok) MuoniumIslandBridge.publishNotice(RtsI18n.zhEn("已开始自动注魔", "Infusion Started"), chosenRec.output.displayName, "ok");
-                toast.accept(r.message);
-                lastTc4CacheMs = 0L;
-            }, null);
-        }
-        ui.drawIconTextButton(rightX + 22 + bw, btnY, rightW - 36 - bw, 30, RtsIcons.Icon.STOP,
-                RtsI18n.zhEn("停止", "Stop"), "danger", mx, my, () -> {
-                    toast.accept(tc4.stopInfusion().message);
-                    lastTc4CacheMs = 0L;
-                }, null);
+        var chosenRec = selected;
+        boolean canStart = chosenRec != null && tc4SelectedMatrixPos != null && !matrixSelectionInvalid;
+        ui.drawIconTextButton(rightX + 14, y + h - 42, rightW - 28, 30, RtsIcons.Icon.PLAY,
+                RtsI18n.zhEn("开始注魔", "Start"), canStart ? "primary" : "ghost", mx, my, () -> {
+            if (!canStart) {
+                toast.accept(chosenRec == null ? RtsI18n.zhEn("请选择可用配方", "Choose an available recipe")
+                        : RtsI18n.zhEn("请先选择工作范围内的可用设备", "Select an available station in the work area"));
+                return;
+            }
+            UiActionResult result = tc4.startInfusion(chosenRec, tc4InfusionCount, tc4SelectedMatrixPos);
+            if (result.ok) {
+                MuoniumIslandBridge.publishNotice(RtsI18n.zhEn("已开始自动注魔", "Infusion Started"),
+                        chosenRec.output.displayName, "ok");
+            }
+            toast.accept(result.message);
+            lastTc4CacheMs = 0L;
+        }, null);
     }
 
     private void renderBloodMagicTab(FontRenderer fr, LiquidWidgets ui, int x, int y, int w, int h, int mx, int my,
@@ -1620,7 +1682,9 @@ final class LiquidCommanderPages {
         }
         List<String> filteredBmIds = new ArrayList<>(filtered.size());
         for (BloodMagicBridge.AltarRecipeInfo r : filtered) filteredBmIds.add(r.id);
-        bmSelectedRecipeId = com.gtnhrts.features.MagicTaskGuards.selectFilteredId(bmSelectedRecipeId, filteredBmIds);
+        var order = bm.activeOrder();
+        bmSelectedRecipeId = selectMagicRecipe(ui, "bm_recipe_list",
+                filteredBmIds, bmSelectedRecipeId, order);
         BloodMagicBridge.AltarRecipeInfo selected = null;
         for (BloodMagicBridge.AltarRecipeInfo r : filtered) {
             if (r.id.equals(bmSelectedRecipeId)) {
@@ -1644,7 +1708,7 @@ final class LiquidCommanderPages {
             fReg.draw(fReg.trim(r.output.displayName, rowW - 18), x + 22, drawY + 3, sel ? pal.trmAccentText() : pal.ink);
             fSub.draw(fSub.trim(r.input.displayName + " · T" + r.minTier + " · " + r.liquidRequired + " LP", rowW - 18),
                     x + 22, drawY + 18, pal.muted);
-            ui.addHit(x + 14, drawY, rowW, rowStep - 3, () -> bmSelectedRecipeId = r.id);
+            if (order == null) ui.addHit(x + 14, drawY, rowW, rowStep - 3, () -> bmSelectedRecipeId = r.id);
             drawY += rowStep;
         }
         ui.drawThinScrollBar(x + leftW - 14, listY + 2, listH - 4, scrollOff, vis, filtered.size());
@@ -1664,6 +1728,18 @@ final class LiquidCommanderPages {
         int chipW = (int) Math.ceil(RtsTrueTypeFont.bold(11f).width(chipText)) + 16;
         ui.drawChip(fr, rightX + rightW - 14 - chipW, y + 9, chipText,
                 bs.active ? "accent" : (bs.paused ? "warn" : "muted"));
+        if (order != null) {
+            var task = new MagicProgress(order,
+                    bs.statusText, bs.completedCount, bs.targetCount, bs.paused, () -> {
+                toast.accept((bs.paused ? bm.resume() : bm.pause()).message);
+                lastBmCacheMs = 0L;
+            }, () -> {
+                toast.accept(bm.stop().message);
+                lastBmCacheMs = 0L;
+            });
+            renderMagicProgress(ui, rightX, y, rightW, h, mx, my, task, bs, toast);
+            return;
+        }
 
         int infoY = y + 38;
         if (selected != null) {
@@ -1741,52 +1817,38 @@ final class LiquidCommanderPages {
                 v -> bmMinSafeHealth = (float) Math.max(4.0, Math.round(v)));
 
         int stY = hpY + 40;
-        String stText = (altarSelectionInvalid && !bs.active)
+        String stText = altarSelectionInvalid
                 ? RtsI18n.zhEn("已选血祭坛已失效或无权限，请在下拉框显式重选可用祭坛（不会自动切换）。",
                         "Selected Blood Altar is unavailable or denied; pick another explicitly.")
                 : (bs.statusText.isEmpty()
                         ? RtsI18n.zhEn("检测到敌对怪、意外掉血或饥饿不足时将立即安全中止。",
                                 "Aborts on hostiles, unexpected damage, or low food.")
                         : bs.statusText);
-        int stColor = (altarSelectionInvalid && !bs.active) ? pal.trmDanger() : pal.muted;
+        int stColor = altarSelectionInvalid ? pal.trmDanger() : pal.muted;
         for (String ln : fSub.wrap(stText, rightW - 28, 2)) {
             fSub.draw(ln, rightX + 14, stY, stColor);
             stY += 14;
         }
 
-        int btnY = y + h - 40;
-        int bw = (rightW - 36) / 2;
-        final BloodMagicBridge.AltarRecipeInfo chosenRec = selected;
-        if (bs.active) {
-            ui.drawIconTextButton(rightX + 14, btnY, bw, 30, null, RtsI18n.zhEn("暂停", "Pause"), "ghost", mx, my, () -> {
-                toast.accept(bm.pause().message);
-                lastBmCacheMs = 0L;
-            }, null);
-        } else if (bs.paused) {
-            ui.drawIconTextButton(rightX + 14, btnY, bw, 30, RtsIcons.Icon.PLAY, RtsI18n.zhEn("继续", "Resume"), "primary", mx, my, () -> {
-                toast.accept(bm.resume().message);
-                lastBmCacheMs = 0L;
-            }, null);
-        } else {
-            boolean canStartBm = chosenRec != null && !altarSelectionInvalid;
-            ui.drawIconTextButton(rightX + 14, btnY, bw, 30, RtsIcons.Icon.PLAY, RtsI18n.zhEn("开始", "Start"),
-                    canStartBm ? "primary" : "ghost", mx, my, () -> {
-                if (chosenRec == null) {
-                    toast.accept(RtsI18n.zhEn("当前无匹配配方，无法启动", "No matching recipe selected"));
-                    return;
-                }
-                UiActionResult r = bm.start(chosenRec, bmTargetCount, bmSelectedAltarPos,
-                        bmAllowSelfSacrifice, bmMinSafeHealth, bmWaitForFullHealth);
-                if (r.ok) MuoniumIslandBridge.publishNotice(RtsI18n.zhEn("已开始血祭坛合成", "Blood Altar Started"), chosenRec.output.displayName, "ok");
-                toast.accept(r.message);
-                lastBmCacheMs = 0L;
-            }, null);
-        }
-        ui.drawIconTextButton(rightX + 22 + bw, btnY, rightW - 36 - bw, 30, RtsIcons.Icon.STOP,
-                RtsI18n.zhEn("停止", "Stop"), "danger", mx, my, () -> {
-                    toast.accept(bm.stop().message);
-                    lastBmCacheMs = 0L;
-                }, null);
+        var chosenRec = selected;
+        boolean canStart = chosenRec != null && bmSelectedAltarPos != null && !altarSelectionInvalid;
+        ui.drawIconTextButton(rightX + 14, y + h - 42, rightW - 28, 30, RtsIcons.Icon.PLAY,
+                RtsI18n.zhEn("开始", "Start"), canStart ? "primary" : "ghost", mx, my, () -> {
+            if (!canStart) {
+                toast.accept(chosenRec == null ? RtsI18n.zhEn("请选择可用配方", "Choose an available recipe")
+                        : RtsI18n.zhEn("请先选择工作范围内的可用设备", "Select an available station in the work area"));
+                return;
+            }
+            UiActionResult result = bm.start(chosenRec, bmTargetCount, bmSelectedAltarPos,
+                    bmAllowSelfSacrifice, bmMinSafeHealth, bmWaitForFullHealth);
+            if (result.ok) {
+                bmAllowSelfSacrifice = false;
+                MuoniumIslandBridge.publishNotice(RtsI18n.zhEn("已开始血祭坛合成", "Blood Altar Started"),
+                        chosenRec.output.displayName, "ok");
+            }
+            toast.accept(result.message);
+            lastBmCacheMs = 0L;
+        }, null);
     }
 
     // =========================================================================

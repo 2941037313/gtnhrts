@@ -41,16 +41,21 @@ final class PanelNotices {
         return pending.subList(0, Math.min(2, pending.size()));
     }
 
+    // Reserve the footer for Start, Pause, Resume and Stop, including on narrow windows.
+    static CommanderBounds bounds(CommanderBounds window, int width, int index) {
+        int bottom = window.bottom() - 64 - index * 36;
+        return new CommanderBounds(window.cx() - width / 2, bottom - 32, width, 32);
+    }
+
     void draw(LiquidWidgets ui, CommanderBounds window, int mx, int my, RtsTheme.Palette colors, boolean covered) {
         shown.clear();
         if (covered || pending.isEmpty()) return;
-        int bottom = window.bottom() - 10;
         var font = RtsTrueTypeFont.bold(13);
         for (var n : visible(System.currentTimeMillis())) {
             int max = Math.max(112, window.w() - 28);
             String text = font.trim(n.text, max - 56);
             int width = Math.min(max, (int) Math.ceil(font.width(text)) + 56);
-            var b = new CommanderBounds(window.cx() - width / 2, bottom - 32, width, 32);
+            var b = bounds(window, width, shown.size());
             var close = b.right(28);
             shown.add(new Painted(n, b));
             CommanderSkin.toastBox(colors, b.x(), b.y(), b.w(), b.h(),
@@ -64,7 +69,6 @@ final class PanelNotices {
                 if (close.contains(mx, my)) ui.deferTooltip(zhEn("关闭提示", "Dismiss"), mx, my);
                 else if (!n.text.equals(text)) ui.deferTooltip(n.text, mx, my);
             }
-            bottom -= 36;
         }
     }
 

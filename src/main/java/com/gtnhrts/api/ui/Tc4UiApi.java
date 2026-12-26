@@ -91,6 +91,20 @@ public final class Tc4UiApi {
                 inf.getTargetCount());
     }
 
+    public MagicTaskTarget activeCrucibleOrder() {
+        var c = Tc4CrucibleAutoController.get();
+        var recipe = c.getActiveRecipe();
+        return recipe == null || !c.isActive() && !c.isPaused() ? null
+                : new MagicTaskTarget(recipe.id, recipe.output.displayName, c.getCruciblePos());
+    }
+
+    public MagicTaskTarget activeInfusionOrder() {
+        var c = Tc4InfusionAutoController.get();
+        var recipe = c.getActiveRecipe();
+        return recipe == null || !c.isActive() && !c.isPaused() ? null
+                : new MagicTaskTarget(recipe.id, recipe.output.displayName, c.getMatrixPos());
+    }
+
     public UiActionResult solveOpenResearchTable() {
         Minecraft mc = Minecraft.getMinecraft();
         if (mc == null || mc.thePlayer == null) return UiActionResult.notInWorld();

@@ -147,6 +147,18 @@ final class PlayerInterfaceTest {
         assertEquals(1,notices.visible(900_001).size());
     }
 
+    @Test void feedbackNeverInterceptsTheFooterOrOverlapsAnotherNotice() {
+        var window = new CommanderBounds(155, 44, 590, 510);
+        var footer = window.bottom(60);
+        var first = PanelNotices.bounds(window, 291, 0);
+        var second = PanelNotices.bounds(window, 124, 1);
+        assertFalse(first.contains(544, 523), "Resume on the small blood altar page");
+        assertTrue(first.bottom() <= footer.y());
+        assertTrue(second.bottom() < first.y());
+        assertEquals(window.cx(), first.cx());
+        assertEquals(window.cx(), second.cx());
+    }
+
     @Test void orderReviewDifferentiatesUnavailableAndMissingIngredients() {
         var target = ItemKey.of("test:target");
         assertEquals(CHECKING,OrderMaterials.status(null,false));
