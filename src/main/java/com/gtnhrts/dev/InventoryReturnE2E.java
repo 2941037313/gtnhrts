@@ -1,0 +1,183 @@
+package com.gtnhrts.dev;
+
+import com.gtnhrts.navigation.control.InputOverrideHandler;
+import com.gtnhrts.production.execution.TaskManager;
+import com.gtnhrts.production.recipe.GtCraftTools;
+import com.gtnhrts.production.recipe.InGameRecipeSource;
+import com.gtnhrts.production.recipe.ItemKey;
+import com.gtnhrts.production.recipe.ItemKeyAdapter;
+import com.gtnhrts.production.recipe.PinnedRecipeSpec;
+import com.gtnhrts.production.recipe.ProductionQueue;
+import com.gtnhrts.ui.screen.LiquidCommanderScreen;
+import com.gtnhrts.world.BlockPos3;
+import gregtech.api.enums.Materials;
+import gregtech.api.enums.OrePrefixes;
+import gregtech.api.util.GTOreDictUnificator;
+import net.minecraft.client.Minecraft;
+import net.minecraft.entity.player.EntityPlayer;
+import net.minecraft.init.Blocks;
+import net.minecraft.init.Items;
+import net.minecraft.inventory.ContainerChest;
+import net.minecraft.inventory.IInventory;
+import net.minecraft.item.Item;
+import net.minecraft.item.ItemStack;
+import net.minecraftforge.common.DimensionManager;
+
+import java.util.Queue;
+import java.util.function.BiConsumer;
+
+/** One chest, no workbench. Use the same mortar again after pausing a one-item withdrawal. */
+final class InventoryReturnE2E {
+    private final ItemKey clay = ItemKeyAdapter.fromStack(new ItemStack(Blocks.clay));
+    private final ItemKey coal = ItemKeyAdapter.fromStack(new ItemStack(Items.coal));
+    private final ItemKey mortar = GtCraftTools.Role.MORTAR.key();
+    private final ItemKey clayDust = dust(Materials.Clay), coalDust = dust(Materials.Coal);
+    private int clayUnits, coalUnits;
+    private BlockPos3 chest;
+    private LiquidCommanderScreen screen;
+    private int order, next, pausedAt = -1;
+    private boolean scanned, submitted, sawChest, sawGrid, resumed;
+    private volatile String failure;
+    private volatile Receipt receipt;
+
+    private record Receipt(int storedTools, int storedCoal, int tool, int clay, int coal, int clayDust, int coalDust,
+                           boolean clear) {}
+
+    private static ItemKey dust(Materials material) {
+        return ItemKeyAdapter.fromStack(GTOreDictUnificator.get(OrePrefixes.dust, material, 1));
+    }
+
+    boolean tick(Minecraft mc, int tick, Queue<Runnable> server, BiConsumer<Boolean, String> check) {
+        var tasks = TaskManager.get();
+        if (failure != null) throw new IllegalStateException(failure);
+        if (tick > 1800) throw new IllegalStateException("Inventory order " + order + " " + tasks.getLastNotice() + " " + receipt);
+        if (tick < next) return false;
+        var source = InGameRecipeSource.get();
+        if (chest == null) {
+            chest = InputOverrideHandler.getPlayerFeet(mc.thePlayer).offset(0, 0, -2);
+            server.add(this::prepare);
+            source.triggerAsyncWarmup();
+            next = tick + 50;
+            return false;
+        }
+        if (!scanned) {
+            if (!source.isIndexed()) return false;
+            screen = new LiquidCommanderScreen(LiquidCommanderScreen.Route.CRAFTING);
+            mc.displayGuiScreen(screen);
+            scanned = tasks.startStorageIndex(false);
+            check.accept(scanned, "Inspect chest containing mortar and stack of 48 coal");
+            return !scanned;
+        }
+        if (!submitted) {
+            if (tasks.terminalBusy()) return false;
+            var item = order == 0 ? clay : coal;
+            var output = order == 0 ? clayDust : coalDust;
+            var recipes = source.enabledProductionRecipes(output);
+            var recipe = recipes.stream().filter(r -> r.isCraftingRecipe() && r.inputs.size() == 2
+                    && r.inputs.stream().anyMatch(i -> i.accepts(item)) && r.inputs.stream().anyMatch(i -> i.accepts(mortar)))
+                    .findFirst().orElseThrow(() -> new IllegalStateException("Missing mortar recipe " + output));
+            if (order == 0) clayUnits = recipe.primaryOutputCount;
+            else coalUnits = recipe.primaryOutputCount;
+            int row = ProductionQueue.get().addNewEntryWithPinnedRecipe(output, ItemKeyAdapter.toStack(output),
+                    recipe.primaryOutputCount, PinnedRecipeSpec.encodeMenuChoice(recipe, null));
+            submitted = tasks.startQueueEntry(row);
+            check.accept(submitted, "Order " + order + " starts " + recipe.kind + " " + recipe.recipeId);
+            return !submitted;
+        }
+        var player = mc.thePlayer;
+        var cursor = player.inventory.getItemStack();
+        var job = tasks.getActiveJob();
+        sawChest |= player.openContainer instanceof ContainerChest;
+        for (int i = 1; i <= 4; i++) sawGrid |= player.inventoryContainer.getSlot(i).getHasStack();
+        if (order == 1 && pausedAt < 0 && job != null && player.openContainer instanceof ContainerChest
+                && cursor != null && cursor.stackSize == 48 && ItemKeyAdapter.stackMatches(cursor, coal)) {
+            pausedAt = tick;
+            tasks.togglePauseOrStopFromHotkey();
+            check.accept(job.isUserPaused() && !tasks.isProductionControlActive(), "Pause key stops while 48 coal are on the cursor");
+            return false;
+        }
+        if (pausedAt >= 0 && !resumed) {
+            if (tick - pausedAt < 32) return false;
+            if (receipt == null) {
+                server.add(this::measure);
+                next = tick + 3;
+                return false;
+            }
+            boolean ready = job != null && job.isUserPaused() && cursor == null && count(player, coal) == 1
+                    && receipt.storedCoal == 47 && receipt.coal == 1 && receipt.coalDust == 0 && receipt.clear;
+            check.accept(ready, "Only the pending split finished while paused. " + receipt + " cursor=" + cursor);
+            if (!ready) return true;
+            tasks.togglePauseOrStopFromHotkey();
+            resumed = true;
+            receipt = null;
+            return false;
+        }
+        if (job != null && job.isUserPaused()) throw new IllegalStateException("Unexpected pause " + tasks.getLastNotice());
+        if (tasks.terminalBusy()) return false;
+        if (receipt == null) {
+            server.add(this::measure);
+            next = tick + 8;
+            return false;
+        }
+        var actual = receipt;
+        boolean ok = actual.storedTools == 0 && actual.tool == 1 && actual.storedCoal == 48 - order
+                && actual.clay == 0 && actual.coal == 0 && actual.clayDust == clayUnits && actual.coalDust == coalUnits
+                && actual.clear && cursor == null && mc.currentScreen == screen && (order == 0 || resumed)
+                && count(player, mortar) == 1 && count(player, clayDust) == clayUnits && count(player, coalDust) == coalUnits
+                && count(player, clay) == 0 && count(player, coal) == 0;
+        check.accept(ok, "Order " + order + " server " + actual + " and matching client, empty cursor. " + tasks.getLastNotice());
+        check.accept(sawChest && sawGrid, "Chest and inventory 2x2 grid both used behind the same screen");
+        if (!ok || ++order == 2) return true;
+        submitted = sawChest = sawGrid = false;
+        receipt = null;
+        next = tick + 8;
+        return false;
+    }
+
+    private void prepare() {
+        try {
+            var world = DimensionManager.getWorld(0);
+            var player = (EntityPlayer) world.playerEntities.get(0);
+            player.inventory.clearInventory(null, -1);
+            player.inventory.mainInventory[10] = new ItemStack(Blocks.clay);
+            player.inventoryContainer.detectAndSendChanges();
+            world.setBlock(chest.x, chest.y, chest.z, Blocks.chest);
+            var box = (IInventory) world.getTileEntity(chest.x, chest.y, chest.z);
+            // Access through the registered tool item. GT's tool class implements optional Forestry interfaces.
+            var item = Item.itemRegistry.getObject(mortar.registryId);
+            var create = item.getClass().getMethod("getToolWithStats", int.class, int.class,
+                    Materials.class, Materials.class, long[].class);
+            box.setInventorySlotContents(1, (ItemStack) create.invoke(item, mortar.meta, 1,
+                    Materials.Steel, Materials.Steel, null));
+            box.setInventorySlotContents(19, new ItemStack(Items.coal, 48));
+            box.markDirty();
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError e) {
+            failure = "Could not prepare inventory order " + e;
+        }
+    }
+
+    private void measure() {
+        try {
+            var world = DimensionManager.getWorld(0);
+            var player = (EntityPlayer) world.playerEntities.get(0);
+            var box = (IInventory) world.getTileEntity(chest.x, chest.y, chest.z);
+            int tools = 0, fuel = 0;
+            for (int i = 0; i < box.getSizeInventory(); i++) {
+                var stack = box.getStackInSlot(i);
+                if (stack != null && ItemKeyAdapter.stackMatches(stack, mortar)) tools += stack.stackSize;
+                if (stack != null && ItemKeyAdapter.stackMatches(stack, coal)) fuel += stack.stackSize;
+            }
+            receipt = new Receipt(tools, fuel, count(player, mortar), count(player, clay), count(player, coal),
+                    count(player, clayDust), count(player, coalDust), player.inventory.getItemStack() == null);
+        } catch (RuntimeException | LinkageError e) {
+            failure = "Could not check chest and inventory " + e;
+        }
+    }
+
+    private static int count(EntityPlayer player, ItemKey item) {
+        int total = 0;
+        for (ItemStack stack : player.inventory.mainInventory)
+            if (stack != null && ItemKeyAdapter.stackMatches(stack, item)) total += stack.stackSize;
+        return total;
+    }
+}

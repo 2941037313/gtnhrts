@@ -133,6 +133,7 @@ public final class RtsDevE2EHarness {
     private Ae2WorkbenchE2E ae2Workbench;
     private InfinityWorkbenchE2E infinityWorkbench;
     private SteamMachineE2E steamMachines;
+    private InventoryReturnE2E inventoryReturn;
     private DevWorldReloadE2E checkDifficulty;
     private boolean sawHiddenWorkbench;
     private final boolean projectionTestMode;
@@ -251,6 +252,7 @@ public final class RtsDevE2EHarness {
         boolean checkAe2Workbench = false;
         boolean checkInfinityWorkbench = false;
         boolean checkSteamMachines = false;
+        boolean checkInventoryReturn = false;
         boolean checkDifficulty = false;
         boolean projectionMode = false;
         boolean drawerSandbox = false;
@@ -274,6 +276,9 @@ public final class RtsDevE2EHarness {
                 } else if ("ae2_workbench_e2e".equalsIgnoreCase(content)) {
                     enableCkpts = false;
                     commanderUi = checkWorkbench = checkAe2Workbench = true;
+                } else if ("inventory_return_e2e".equalsIgnoreCase(content)) {
+                    enableCkpts = false;
+                    commanderUi = checkWorkbench = checkInventoryReturn = true;
                 } else if ("steam_machines_e2e".equalsIgnoreCase(content)) {
                     enableCkpts = false;
                     commanderUi = checkWorkbench = checkSteamMachines = true;
@@ -327,6 +332,7 @@ public final class RtsDevE2EHarness {
         if (checkAe2Workbench) harness.ae2Workbench = new Ae2WorkbenchE2E();
         if (checkInfinityWorkbench) harness.infinityWorkbench = new InfinityWorkbenchE2E();
         if (checkSteamMachines) harness.steamMachines = new SteamMachineE2E();
+        if (checkInventoryReturn) harness.inventoryReturn = new InventoryReturnE2E();
         if (checkDifficulty) harness.checkDifficulty = new DevWorldReloadE2E();
         if (commanderUi) GtnhRtsMod.LOG.info("[E2E] Running commander UI checks");
         FMLCommonHandler.instance().bus().register(harness);
@@ -1287,6 +1293,8 @@ public final class RtsDevE2EHarness {
                     if (assemblerCheck.tick(mc, stageTicks, serverTasks::add, this::assertCheck)) writeReportAndShutdown(mc);
                 } else if (checkDifficulty != null) {
                     if (checkDifficulty.tick(mc, stageTicks, serverTasks, this::assertCheck)) writeReportAndShutdown(mc);
+                } else if (inventoryReturn != null) {
+                    if (inventoryReturn.tick(mc, stageTicks, serverTasks, this::assertCheck)) writeReportAndShutdown(mc);
                 } else if (steamMachines != null) {
                     if (steamMachines.tick(mc, stageTicks, serverTasks, this::assertCheck)) writeReportAndShutdown(mc);
                 } else if (infinityWorkbench != null) {
