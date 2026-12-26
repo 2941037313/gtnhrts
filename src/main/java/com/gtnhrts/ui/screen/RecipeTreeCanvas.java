@@ -197,9 +197,15 @@ final class RecipeTreeCanvas {
     void preview(Minecraft mc, QueueEntry row, ProductionPlan displayed, Set<String> collapsed,
                  int x, int y, int w, int h, int mx, int my,
                  Consumer<RecipeTreeNode> pick, Consumer<RecipeTreeNode> process) {
+        preview(mc, row, displayed, collapsed, false, x, y, w, h, mx, my, pick, process);
+    }
+
+    void preview(Minecraft mc, QueueEntry row, ProductionPlan displayed, Set<String> collapsed, boolean checking,
+                 int x, int y, int w, int h, int mx, int my,
+                 Consumer<RecipeTreeNode> pick, Consumer<RecipeTreeNode> process) {
         preview = true;
         cycle = null;
-        draw(mc, row, displayed, collapsed, false, x, y, w, h, mx, my, false, pick, process);
+        draw(mc, row, displayed, collapsed, false, x, y, w, h, mx, my, checking, pick, process);
     }
 
     void draw(Minecraft mc, QueueEntry row, ProductionPlan displayed, Set<String> collapsed, boolean missingOnly,

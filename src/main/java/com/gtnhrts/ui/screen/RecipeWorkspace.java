@@ -23,8 +23,8 @@ import static com.gtnhrts.ui.screen.CommanderWidgets.*;
 
 /** A selected order owns both the graph and the bill of materials, including error previews. */
 final class RecipeWorkspace {
-    record View(QueueEntry order, ProductionPlan plan, boolean pending, boolean locked, boolean diagnostic,
-                boolean missingOnly, boolean showSummary, int count, boolean manual, boolean graph,
+    record View(QueueEntry order, ProductionPlan plan, boolean pending, boolean stalePlan, boolean locked,
+                boolean diagnostic, boolean missingOnly, boolean showSummary, int count, boolean manual, boolean graph,
                 Set<String> collapsed, boolean busy) {}
     private record BatchChange(QueueEntry entry, int original, int next, long updateAt) {}
     private final LiquidCommanderScreen host;
@@ -38,24 +38,46 @@ final class RecipeWorkspace {
 
     RecipeWorkspace(LiquidCommanderScreen host) { this.host = host; }
 
+    static boolean hasTree(ProductionPlan plan) {
+        return plan != null && plan.rootTree != null;
+    }
+
+    /** 保存样板或改配方重算期间，仅对同一订单保留上一帧只读树以避免空白页闪烁；不写回订单计划，也不允许执行旧计划。 */
+    static ProductionPlan resolveDisplayPlan(QueueEntry row, ProductionPlan draft, ProductionPlan livePlan,
+                                             boolean previewPending, QueueEntry previousOrder, ProductionPlan previousPlan) {
+        if (hasTree(draft)) return draft;
+        if (hasTree(livePlan)) return livePlan;
+        if (previewPending && row != null && previousOrder == row && hasTree(previousPlan)
+                && row.target != null && row.target.equals(previousPlan.target)) {
+            return previousPlan;
+        }
+        return livePlan;
+    }
+
     View view(boolean missingOnly, boolean graph, Set<String> collapsed) {
         var q = ProductionQueue.get();
+        var cr = CraftingUiApi.get();
+        boolean previewPending = cr.isPreviewPending();
         var row = q.getSelectedEntry();
         var issue = q.getLastDiagnosticEntry();
-        boolean diagnostic = issue != null && issue.getLastPlan() != null && issue.getLastPlan().rootTree != null
+        boolean diagnostic = issue != null
+                && (hasTree(issue.getLastPlan())
+                || (previewPending && current != null && current.order == issue && hasTree(current.plan)))
                 && (row == null || row.entryId.equals(issue.entryId)) && !q.requiresPatterns();
         if (diagnostic) row = issue;
-        var cr = CraftingUiApi.get();
         var draft = cr.previewTree(row);
-        var plan = draft != null && draft.rootTree != null ? draft : row == null ? null : row.getLastPlan();
+        ProductionPlan livePlan = row == null ? null : row.getLastPlan();
         if (row != null && TaskManager.get().isExecutingEntry(row) && TaskManager.get().getActiveJob() != null)
-            plan = TaskManager.get().getActiveJob().getPlan();
+            livePlan = TaskManager.get().getActiveJob().getPlan();
+        var plan = resolveDisplayPlan(row, draft, livePlan, previewPending,
+                current == null ? null : current.order, current == null ? null : current.plan);
+        boolean stalePlan = plan != null && plan != draft && plan != livePlan;
         if (current != null && (current.graph != graph || current.order != row)) {
             showSummary = false;
             blurBatches();
         }
         if (current != null && current.order != row) { batch = null; focusOnDraw = null; }
-        current = new View(row, plan, cr.isPreviewPending() || draft != null,
+        current = new View(row, plan, previewPending || draft != null, stalePlan,
                 row == null || row.isToolUpgrade() || TaskManager.get().isQuantityLocked(row),
                 diagnostic, missingOnly, showSummary, row == null ? 0 : row.getCount(), q.requiresPatterns(),
                 graph, graph ? Set.of() : Set.copyOf(collapsed), TaskManager.get().terminalBusy());

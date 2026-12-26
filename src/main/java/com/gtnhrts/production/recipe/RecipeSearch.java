@@ -1248,39 +1248,36 @@ final class RecipeSearch {
             }
 
             // 3) 可复用返还容器单波次上限：
-            // 若该配方会在 extraOutputs 中返还空容器（如 clayBucketFired / minecraft:bucket），
-            // 且消耗可通过 WATER_FILL 水源重灌的盛水容器（如 clayBucketWater / water_bucket），
-            // 则将每波次大小限制为当前实际拥有的物理桶数量，使 1-4 个桶即可循环跑完全程。
+            // 若该配方会在 extraOutputs 中返还非流体容器（如 clayBucketFired / minecraft:bucket），
+            // 则按该槽实际接受的容器材质池估算单波次上限；当上游工序（如混凝土桶同时占用另一只空桶）
+            // 仍需要更多并发桶位、或迫使上游多造本可循环复用的空桶时，波次循环会无损回滚并动态缩小单波次大小。
+            List<IngredientSpec> stackOneContainerInputs = null;
             if (!recipe.extraOutputs.isEmpty()) {
                 for (RecipeStep.ItemAmount ret : recipe.extraOutputs) {
-                    if (ret == null || ret.count <= 0 || ret.item.isFluid()) continue;
-                    int ownedEmpty = countMatching(ret.item);
-                    if ("minecraft:bucket".equals(ret.item.registryId)
-                            || "IguanaTweaksTConstruct:clayBucketFired".equals(ret.item.registryId)) {
-                        ownedEmpty = Math.max(ownedEmpty,
-                                countMatching(ItemKey.of("minecraft:bucket", 0, "Bucket"))
-                                        + countMatching(ItemKey.of("IguanaTweaksTConstruct:clayBucketFired", 0, "Clay Bucket")));
-                    }
+                    if (ret == null || ret.count <= 0 || ret.item.isFluid() || ret.item.isSmelteryFluid()) continue;
                     for (IngredientSpec spec : recipe.inputs) {
                         if (spec.isProgrammedCircuit || spec.nonConsumed || spec.alternatives.isEmpty()) continue;
                         ItemKey inKey = spec.alternatives.get(0);
-                        if (inKey.isFluid() || ProductionPlanner.estimateMaxStackSize(inKey) > 1) continue;
-                        int ownedFilled = countMatchingAny(spec, minBatches * spec.count);
+                        if (inKey.isFluid() || inKey.isSmelteryFluid() || ProductionPlanner.estimateMaxStackSize(inKey) > 1) continue;
                         int reqTotal = spec.count * minBatches;
+                        int ownedFilled = countMatchingAny(spec, reqTotal, visiting);
                         if (ownedFilled < reqTotal) {
+                            isReusableContainerWave = true;
+                            if (stackOneContainerInputs == null) stackOneContainerInputs = new ArrayList<>(2);
+                            if (!stackOneContainerInputs.contains(spec)) stackOneContainerInputs.add(spec);
+                            int ownedEmpty = countOwnedEmptyContainersForSpec(ret.item, spec, visiting);
                             int physicalPool = ownedFilled + ownedEmpty;
                             int cycleBatches = Math.max(1, physicalPool / Math.max(1, spec.count));
                             if (cycleBatches < maxChunkBatches) {
                                 maxChunkBatches = cycleBatches;
-                                isReusableContainerWave = true;
                             }
                         }
                     }
                 }
             }
 
-            if (maxChunkBatches < minBatches) {
-                int numChunks = 1 + (minBatches - 1) / maxChunkBatches;
+            if (maxChunkBatches < minBatches || (isReusableContainerWave && minBatches > 1)) {
+                int numChunks = 1 + (minBatches - 1) / Math.max(1, maxChunkBatches);
                 int maxStageCap = ProductionPlanner.MAX_RAW_STAGES;
                 if (numChunks > maxStageCap - stages.size()) {
                     stageLimitReached = sawBudgetAbort = true;
@@ -1295,10 +1292,45 @@ final class RecipeSearch {
                         return null;
                     }
                     int chunkBatches = Math.min(remainingBatches, maxChunkBatches);
-                    int chunkNeed = chunkBatches * recipe.primaryOutputCount;
+                    // 库存里已有部分现成满桶（如 1 桶混凝土 + 1 只空桶）时，先消化现有满桶释放空桶，再进入循环周转。
+                    if (isReusableContainerWave && stackOneContainerInputs != null) {
+                        for (IngredientSpec spec : stackOneContainerInputs) {
+                            int ownedFilled = countMatchingAny(spec, remainingBatches * spec.count, visiting);
+                            int stockedBatches = ownedFilled / Math.max(1, spec.count);
+                            if (stockedBatches > 0 && stockedBatches < chunkBatches) {
+                                chunkBatches = stockedBatches;
+                            }
+                        }
+                    }
                     int stageBefore = stages.size();
-                    RecipeTreeNode chunkNode = executeSingleBatchGroup(
-                            opt, chunkNeed, chunkBatches, chunkBatches, depth, visiting);
+                    RecipeTreeNode chunkNode;
+                    if (isReusableContainerWave && chunkBatches > 1) {
+                        Snapshot waveSnap = new Snapshot(this);
+                        chunkNode = null;
+                        int attempt = chunkBatches;
+                        while (attempt >= 1) {
+                            chunkNode = executeSingleBatchGroup(
+                                    opt, attempt * recipe.primaryOutputCount, attempt, attempt, depth, visiting);
+                            if (chunkNode != null) {
+                                if (attempt > 1 && craftedReturnedContainer(stageBefore, recipe)) {
+                                    // 多批并发迫使上游新造了本可循环复用的空容器，回退并缩小单波次规模以优先复用已有容器。
+                                    waveSnap.restore(this);
+                                    chunkNode = null;
+                                } else {
+                                    chunkBatches = attempt;
+                                    if (attempt < maxChunkBatches) maxChunkBatches = attempt;
+                                    break;
+                                }
+                            } else {
+                                waveSnap.restore(this);
+                            }
+                            if (attempt == 1) break;
+                            attempt = attempt <= 3 ? attempt - 1 : attempt / 2;
+                        }
+                    } else {
+                        chunkNode = executeSingleBatchGroup(
+                                opt, chunkBatches * recipe.primaryOutputCount, chunkBatches, chunkBatches, depth, visiting);
+                    }
                     if (chunkNode == null) {
                         return null;
                     }
@@ -1314,7 +1346,8 @@ final class RecipeSearch {
                             for (int j = stageBefore; j < waveMainStageIdx; j++) {
                                 RawStage supply = stages.get(j);
                                 if (supply.recipe.kind == RecipeStep.Kind.WATER_FILL
-                                        || supply.recipe.primaryOutput.isWaterOrConcreteBucket()) {
+                                        || supply.recipe.primaryOutput.isWaterOrConcreteBucket()
+                                        || (isReusableContainerWave && stageTouchesReturnedContainer(supply, waveMain))) {
                                     supply.keepUnmerged = true;
                                     supply.explicitDeps.add(prevWaveStageIdx);
                                 }
@@ -1565,12 +1598,9 @@ final class RecipeSearch {
                 ? Math.max(neededCount, minBatches * recipe.primaryOutputCount)
                 : batches * recipe.primaryOutputCount;
         creditProducedStock(recipe.primaryOutput, producedTotal, opt.station);
-        for (RecipeStep.ItemAmount extra : recipe.extraOutputs) {
-            if (extra.count > 0) {
-                ItemKey creditedKey = resolveActualReturnedContainer(extra.item, recipe.kind, consumedForStage);
-                if (creditedKey != null) {
-                    creditProducedStock(creditedKey, extra.count * batches, opt.station);
-                }
+        for (RecipeStep.ItemAmount actualExtra : resolveActualExtraOutputs(recipe, batches, consumedForStage)) {
+            if (actualExtra.count > 0) {
+                creditProducedStock(actualExtra.item, actualExtra.count, opt.station);
             }
         }
 
@@ -1605,47 +1635,194 @@ final class RecipeSearch {
         );
     }
 
-    private static ItemKey resolveActualReturnedContainer(ItemKey declaredReturn,
-                                                          RecipeStep.Kind kind,
-                                                          Map<ItemKey, Integer> consumedForStage) {
-        if (declaredReturn == null) return null;
-        if ((kind != RecipeStep.Kind.CRAFTING_2X2 && kind != RecipeStep.Kind.CRAFTING_3X3)
-                || consumedForStage == null || consumedForStage.isEmpty()) {
-            return declaredReturn;
+    private static final ItemKey IRON_EMPTY_BUCKET = ItemKey.of("minecraft:bucket", 0, "Bucket");
+    private static final ItemKey CLAY_EMPTY_BUCKET = ItemKey.of("IguanaTweaksTConstruct:clayBucketFired", 0, "Clay Bucket");
+
+    static boolean isEmptyBucketKey(ItemKey key) {
+        if (key == null || key.registryId == null) return false;
+        return "minecraft:bucket".equals(key.registryId)
+                || "IguanaTweaksTConstruct:clayBucketFired".equals(key.registryId);
+    }
+
+    static ItemKey filledBucketEmptyContainer(ItemKey key) {
+        if (key == null || key.registryId == null) return null;
+        String reg = key.registryId;
+        if ("minecraft:water_bucket".equals(reg)
+                || "minecraft:milk_bucket".equals(reg)
+                || "minecraft:lava_bucket".equals(reg)
+                || "dreamcraft:dreamcraft_Concrete_bucket".equals(reg)) {
+            return IRON_EMPTY_BUCKET;
         }
-        boolean isBucketReturn = "minecraft:bucket".equals(declaredReturn.registryId)
-                || "IguanaTweaksTConstruct:clayBucketFired".equals(declaredReturn.registryId);
-        if (!isBucketReturn) {
-            return declaredReturn;
+        if ("IguanaTweaksTConstruct:clayBucketWater".equals(reg)
+                || "IguanaTweaksTConstruct:clayBucketMilk".equals(reg)
+                || "dreamcraft:clayBucketConcrete".equals(reg)
+                || "IguanaTweaksTConstruct:clayBucketConcrete".equals(reg)) {
+            return CLAY_EMPTY_BUCKET;
         }
-        boolean usedVanillaWaterBucket = false;
-        boolean usedClayWaterBucket = false;
-        boolean usedNonContainerWater = false;
-        for (Map.Entry<ItemKey, Integer> e : consumedForStage.entrySet()) {
-            if (e.getKey() == null || e.getValue() == null || e.getValue() <= 0) continue;
-            String reg = e.getKey().registryId;
-            if ("minecraft:water_bucket".equals(reg) || "minecraft:milk_bucket".equals(reg) || "minecraft:lava_bucket".equals(reg)) {
-                usedVanillaWaterBucket = true;
-            } else if ("IguanaTweaksTConstruct:clayBucketWater".equals(reg) || "IguanaTweaksTConstruct:clayBucketMilk".equals(reg)) {
-                usedClayWaterBucket = true;
-            } else if (reg != null && reg.toLowerCase(Locale.ROOT).contains("freshwater")) {
-                usedNonContainerWater = true;
+        return null;
+    }
+
+    private static boolean isNonContainerWaterItem(ItemKey key) {
+        if (key == null || key.registryId == null) return false;
+        if (filledBucketEmptyContainer(key) != null) return false;
+        String lower = key.registryId.toLowerCase(Locale.ROOT);
+        return lower.contains("freshwater")
+                || (key.isFilledWaterBucket() && !isEmptyBucketKey(key));
+    }
+
+    /**
+     * 按本阶段实际消耗的桶材质解析真实返还副产物（例如聚合配方默认声明返还铁桶，但实际消耗陶混凝土桶或陶水桶时
+     * 必须按实际数量返还陶空桶；同一批混用铁/陶时按各自实耗数量分别返还；未声明返还的配方绝不虚增空桶）。
+     */
+    static List<RecipeStep.ItemAmount> resolveActualExtraOutputs(RecipeStep recipe,
+                                                                 int batches,
+                                                                 Map<ItemKey, Integer> consumedForStage) {
+        if (recipe == null || recipe.extraOutputs.isEmpty() || batches <= 0) {
+            return Collections.emptyList();
+        }
+        List<RecipeStep.ItemAmount> result = new ArrayList<>(recipe.extraOutputs.size());
+        if (!recipe.isCraftingRecipe() || consumedForStage == null || consumedForStage.isEmpty()) {
+            for (RecipeStep.ItemAmount extra : recipe.extraOutputs) {
+                if (extra != null && extra.count > 0) {
+                    result.add(new RecipeStep.ItemAmount(extra.item, extra.count * batches));
+                }
+            }
+            return result;
+        }
+
+        int declaredBucketTotal = 0;
+        int declaredIronBuckets = 0;
+        int declaredClayBuckets = 0;
+        ItemKey fallbackDeclaredBucket = null;
+        for (RecipeStep.ItemAmount extra : recipe.extraOutputs) {
+            if (extra == null || extra.count <= 0) continue;
+            int total = extra.count * batches;
+            if (isEmptyBucketKey(extra.item)) {
+                declaredBucketTotal += total;
+                if ("minecraft:bucket".equals(extra.item.registryId)) declaredIronBuckets += total;
+                else if ("IguanaTweaksTConstruct:clayBucketFired".equals(extra.item.registryId)) declaredClayBuckets += total;
+                if (fallbackDeclaredBucket == null) fallbackDeclaredBucket = extra.item;
+            } else {
+                result.add(new RecipeStep.ItemAmount(extra.item, total));
             }
         }
-        if (usedVanillaWaterBucket && !usedClayWaterBucket) {
-            return "minecraft:bucket".equals(declaredReturn.registryId)
-                    ? declaredReturn
-                    : ItemKey.of("minecraft:bucket", 0, "Bucket");
+        if (declaredBucketTotal <= 0) {
+            return result;
         }
-        if (usedClayWaterBucket && !usedVanillaWaterBucket) {
-            return "IguanaTweaksTConstruct:clayBucketFired".equals(declaredReturn.registryId)
-                    ? declaredReturn
-                    : ItemKey.of("IguanaTweaksTConstruct:clayBucketFired", 0, "Clay Bucket");
+
+        int ironFilled = 0;
+        int clayFilled = 0;
+        int nonContainerWater = 0;
+        for (Map.Entry<ItemKey, Integer> e : consumedForStage.entrySet()) {
+            if (e.getKey() == null || e.getValue() == null || e.getValue() <= 0) continue;
+            ItemKey container = filledBucketEmptyContainer(e.getKey());
+            if (IRON_EMPTY_BUCKET.equals(container)) {
+                ironFilled += e.getValue();
+            } else if (CLAY_EMPTY_BUCKET.equals(container)) {
+                clayFilled += e.getValue();
+            } else if (isNonContainerWaterItem(e.getKey())) {
+                nonContainerWater += e.getValue();
+            }
         }
-        if (usedNonContainerWater && !usedVanillaWaterBucket && !usedClayWaterBucket) {
-            return null;
+
+        int knownFilled = ironFilled + clayFilled;
+        if (knownFilled > 0) {
+            int emitIron;
+            int emitClay;
+            if (knownFilled <= declaredBucketTotal) {
+                emitIron = ironFilled;
+                emitClay = clayFilled;
+                int unallocated = declaredBucketTotal - knownFilled;
+                if (unallocated > 0 && nonContainerWater == 0 && fallbackDeclaredBucket != null) {
+                    if ("minecraft:bucket".equals(fallbackDeclaredBucket.registryId)) emitIron += unallocated;
+                    else emitClay += unallocated;
+                }
+            } else {
+                // 优先满足配方已显式声明的桶种，再按剩余返还名额分配给实际消耗的桶。
+                emitIron = Math.min(ironFilled, declaredIronBuckets);
+                emitClay = Math.min(clayFilled, declaredClayBuckets);
+                int rem = declaredBucketTotal - emitIron - emitClay;
+                if (rem > 0) {
+                    int addIron = Math.min(rem, ironFilled - emitIron);
+                    emitIron += addIron;
+                    rem -= addIron;
+                }
+                if (rem > 0) {
+                    int addClay = Math.min(rem, clayFilled - emitClay);
+                    emitClay += addClay;
+                }
+            }
+            if (emitIron > 0) result.add(new RecipeStep.ItemAmount(IRON_EMPTY_BUCKET, emitIron));
+            if (emitClay > 0) result.add(new RecipeStep.ItemAmount(CLAY_EMPTY_BUCKET, emitClay));
+        } else if (nonContainerWater == 0) {
+            if (declaredIronBuckets > 0) result.add(new RecipeStep.ItemAmount(IRON_EMPTY_BUCKET, declaredIronBuckets));
+            if (declaredClayBuckets > 0) result.add(new RecipeStep.ItemAmount(CLAY_EMPTY_BUCKET, declaredClayBuckets));
         }
-        return declaredReturn;
+        return result;
+    }
+
+    private int countOwnedEmptyContainersForSpec(ItemKey declaredReturn, IngredientSpec spec, Set<ItemKey> visiting) {
+        if (!isEmptyBucketKey(declaredReturn)) {
+            return countMatching(declaredReturn, visiting);
+        }
+        boolean acceptsIron = false;
+        boolean acceptsClay = false;
+        for (ItemKey alt : spec.alternatives) {
+            ItemKey empty = filledBucketEmptyContainer(alt);
+            if (IRON_EMPTY_BUCKET.equals(empty)) acceptsIron = true;
+            else if (CLAY_EMPTY_BUCKET.equals(empty)) acceptsClay = true;
+        }
+        if (!acceptsIron && !acceptsClay) {
+            return countMatching(declaredReturn, visiting);
+        }
+        int total = 0;
+        if (acceptsIron) total = addStock(total, countMatching(IRON_EMPTY_BUCKET, visiting));
+        if (acceptsClay) total = addStock(total, countMatching(CLAY_EMPTY_BUCKET, visiting));
+        return total;
+    }
+
+    private boolean craftedReturnedContainer(int stageBefore, RecipeStep parent) {
+        if (parent == null || parent.extraOutputs.isEmpty()) return false;
+        boolean returnsBucket = false;
+        for (RecipeStep.ItemAmount ret : parent.extraOutputs) {
+            if (ret != null && ret.count > 0 && isEmptyBucketKey(ret.item)) {
+                returnsBucket = true;
+                break;
+            }
+        }
+        for (int j = stageBefore; j < stages.size(); j++) {
+            RawStage st = stages.get(j);
+            if (st == null || st.recipe == null || st.recipe.primaryOutput == null) continue;
+            ItemKey out = st.recipe.primaryOutput;
+            if (returnsBucket && isEmptyBucketKey(out)) return true;
+            for (RecipeStep.ItemAmount ret : parent.extraOutputs) {
+                if (ret != null && ret.count > 0 && !ret.item.isFluid() && !ret.item.isSmelteryFluid()
+                        && (out.matches(ret.item) || ret.item.matches(out))) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private static boolean stageTouchesReturnedContainer(RawStage supply, RawStage waveMain) {
+        if (supply == null || waveMain == null || waveMain.recipe == null || waveMain.recipe.extraOutputs.isEmpty()) {
+            return false;
+        }
+        List<RecipeStep.ItemAmount> actualReturns = resolveActualExtraOutputs(
+                waveMain.recipe, waveMain.batches, waveMain.consumedInputs);
+        for (RecipeStep.ItemAmount ret : actualReturns) {
+            if (ret == null || ret.count <= 0 || ret.item.isFluid() || ret.item.isSmelteryFluid()) continue;
+            for (ItemKey in : supply.consumedInputs.keySet()) {
+                if (in != null && (in.matches(ret.item) || ret.item.matches(in))) return true;
+            }
+            for (RecipeStep.ItemAmount extra : resolveActualExtraOutputs(supply.recipe, supply.batches, supply.consumedInputs)) {
+                if (extra != null && extra.item != null && (extra.item.matches(ret.item) || ret.item.matches(extra.item))) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     /** 检查当前已生成的计划内阶段列表中是否已存在产出匹配 {@code spec} 流体的上游产液阶段。 */
@@ -2246,7 +2423,7 @@ final class RecipeSearch {
             diagMirroredContainers = inventory.mirrored;
             diagNodes++;
             RecipeTreeNode tree = routes.chooseRecipe(options, selected -> expandDiagnostic(target, neededCount,
-                    new HashSet<>(), false, inventory, routes, selected, pinned != null, 0));
+                    new HashSet<>(), false, inventory, routes, selected, pinned != null, null));
             boolean preferred = routes.consider(tree, inventory);
             diagTimeLimitMs = Math.min(diagTimeLimitMs, SHORT_SEARCH_TIME_MS);
             // 已有可行预览时，仅再给一次重放的时间比较其它可行链。缺料树仍保留原复核时间。
@@ -2309,9 +2486,133 @@ final class RecipeSearch {
         return applyStrictPinFilter(matching, pinned);
     }
 
+    /** 追踪祖先多批次合成在 1..(B-1) 批中返还、可供子分支循环复用的容器预算，严守总返还守恒与材质一致。 */
+    private static final class RecyclePool {
+        private final RecyclePool parent;
+        private final Map<ItemKey, Integer> available = new LinkedHashMap<>();
+        private final Map<ItemKey, Integer> consumed = new LinkedHashMap<>();
+        /** 尚未绑定铁/陶材质的多候选满桶返还额度；待满桶槽位选定具体材质后再转为对应空桶。 */
+        private int flexibleBucketBudget;
+
+        RecyclePool(RecyclePool parent) {
+            this.parent = parent;
+        }
+
+        void add(ItemKey item, int count) {
+            if (item == null || count <= 0 || item.isFluid() || item.isSmelteryFluid()) return;
+            available.merge(item, count, RecipeSearch::addStock);
+        }
+
+        void addFlexibleBucketBudget(int count) {
+            if (count > 0) flexibleBucketBudget = addStock(flexibleBucketBudget, count);
+        }
+
+        int flexibleBucketBudget() {
+            return flexibleBucketBudget;
+        }
+
+        int drawOwnFlexible(ItemKey concreteBucket, int maxTake) {
+            if (concreteBucket == null || maxTake <= 0 || flexibleBucketBudget <= 0) return 0;
+            int take = Math.min(flexibleBucketBudget, maxTake);
+            flexibleBucketBudget -= take;
+            consumed.merge(concreteBucket, take, RecipeSearch::addStock);
+            return take;
+        }
+
+        void materializeOwnFlexible(ItemKey concreteBucket, int maxAmount) {
+            if (concreteBucket == null || maxAmount <= 0 || flexibleBucketBudget <= 0) return;
+            int move = Math.min(flexibleBucketBudget, maxAmount);
+            flexibleBucketBudget -= move;
+            add(concreteBucket, move);
+        }
+
+        /** 优先消费外层祖先返还的容器，再消费本层返还的容器，防止跨层误占本层自有返还额度。 */
+        int draw(ItemKey item, int maxTake) {
+            if (item == null || maxTake <= 0 || item.isFluid() || item.isSmelteryFluid()) return 0;
+            int taken = parent == null ? 0 : parent.draw(item, maxTake);
+            if (taken < maxTake) taken += drawOwn(item, maxTake - taken);
+            return taken;
+        }
+
+        int drawOwn(ItemKey item, int maxTake) {
+            if (item == null || maxTake <= 0 || item.isFluid() || item.isSmelteryFluid()) return 0;
+            int taken = 0;
+            for (Map.Entry<ItemKey, Integer> e : available.entrySet()) {
+                if (taken >= maxTake) break;
+                int have = e.getValue() != null ? e.getValue() : 0;
+                if (have <= 0 || !e.getKey().matches(item)) continue;
+                int take = Math.min(have, maxTake - taken);
+                e.setValue(have - take);
+                consumed.merge(e.getKey(), take, RecipeSearch::addStock);
+                taken += take;
+            }
+            return taken;
+        }
+
+        private final Map<ItemKey, Integer> preCredited = new LinkedHashMap<>();
+
+        void recordPreCredited(ItemKey item, int count) {
+            if (item == null || count <= 0) return;
+            preCredited.merge(item, count, RecipeSearch::addStock);
+        }
+
+        boolean wasPreCreditedByOwnStage(ItemKey item) {
+            if (item == null || preCredited.isEmpty()) return false;
+            for (Map.Entry<ItemKey, Integer> e : preCredited.entrySet()) {
+                if (e.getValue() != null && e.getValue() > 0
+                        && (e.getKey().matches(item) || item.matches(e.getKey()))) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        int consumedOf(ItemKey item) {
+            if (item == null) return 0;
+            int sum = 0;
+            for (Map.Entry<ItemKey, Integer> e : consumed.entrySet()) {
+                if (e.getValue() != null && e.getValue() > 0 && e.getKey().matches(item)) {
+                    sum = addStock(sum, e.getValue());
+                }
+            }
+            return sum;
+        }
+    }
+
+    private static boolean hasMultiFamilyBucketInput(RecipeStep recipe) {
+        if (recipe == null || !recipe.isCraftingRecipe()) return false;
+        for (IngredientSpec sp : recipe.inputs) {
+            if (sp == null || sp.isProgrammedCircuit || sp.nonConsumed || sp.alternatives.size() < 2) continue;
+            boolean hasIron = false;
+            boolean hasClay = false;
+            for (ItemKey alt : sp.alternatives) {
+                ItemKey empty = filledBucketEmptyContainer(alt);
+                if (IRON_EMPTY_BUCKET.equals(empty)) hasIron = true;
+                else if (CLAY_EMPTY_BUCKET.equals(empty)) hasClay = true;
+            }
+            if (hasIron && hasClay) return true;
+        }
+        return false;
+    }
+
+    private static ItemKey singleKnownBucketReturnForRecipe(RecipeStep recipe, ItemKey declared) {
+        if (recipe == null || !recipe.isCraftingRecipe() || !isEmptyBucketKey(declared)) return declared;
+        ItemKey found = null;
+        for (IngredientSpec sp : recipe.inputs) {
+            if (sp == null || sp.isProgrammedCircuit || sp.nonConsumed) continue;
+            for (ItemKey alt : sp.alternatives) {
+                ItemKey empty = filledBucketEmptyContainer(alt);
+                if (empty == null) continue;
+                if (found == null) found = empty;
+                else if (!found.equals(empty)) return declared;
+            }
+        }
+        return found != null ? found : declared;
+    }
+
     private RecipeTreeNode diagnose(ItemKey target, int needed, Set<ItemKey> visiting, boolean catalyst,
-                                    boolean forbidChisel, ShortageInventory inventory, ShortageRoutes routes, int reuseLimit,
-                                    boolean replacement) {
+                                    boolean forbidChisel, ShortageInventory inventory, ShortageRoutes routes,
+                                    RecyclePool recyclePool, boolean replacement) {
         checkCancelled();
         diagNodes++;
         if (visiting.size() >= ProductionPlanner.MAX_DIAGNOSTIC_DEPTH
@@ -2358,7 +2659,7 @@ final class RecipeSearch {
         }
 
         return routes.chooseRecipe(options, selected -> expandDiagnostic(target, needed, visiting, catalyst,
-                inventory, routes, selected, pinned != null, reuseLimit));
+                inventory, routes, selected, pinned != null, recyclePool));
     }
 
     private RecipeStep stockedOreSmelt(ItemKey target, int needed, List<RecipeStep> matching,
@@ -2388,7 +2689,7 @@ final class RecipeSearch {
 
     private RecipeTreeNode expandDiagnostic(ItemKey target, int needed, Set<ItemKey> visiting, boolean catalyst,
                                             ShortageInventory inventory, ShortageRoutes routes,
-                                            CandidateOption selected, boolean pinned, int reuseLimit) {
+                                            CandidateOption selected, boolean pinned, RecyclePool parentRecycle) {
         RecipeStep recipe = selected.recipe;
         int batches = batchesFor(recipe, needed);
         BlockPos3 previous = activeSmelteryLock;
@@ -2405,9 +2706,24 @@ final class RecipeSearch {
         Set<ItemKey> siblings = new HashSet<>();
         Map<ItemKey, Integer> used = new LinkedHashMap<>();
         List<RecipeTreeNode> children = new ArrayList<>();
-        // 保留真实接水次数，只向上游索要首批空桶。已有满桶足够开工时，空桶来自前一轮。
-        int inputBatches = isBucketRefill(recipe) ? batches - reuseLimit : batches;
-        int reusedReturns = 0;
+        RecyclePool ownRecycle = new RecyclePool(parentRecycle);
+        if (batches > 1 && recipe.isCraftingRecipe() && recipe.outputChance == 10000 && !recipe.extraOutputs.isEmpty()) {
+            boolean flexibleBucket = hasMultiFamilyBucketInput(recipe);
+            for (RecipeStep.ItemAmount extra : recipe.extraOutputs) {
+                if (extra != null && extra.count > 0 && !extra.item.isFluid() && !extra.item.isSmelteryFluid()) {
+                    int budget = (int) Math.min(Integer.MAX_VALUE, (long) (batches - 1) * extra.count);
+                    if (isEmptyBucketKey(extra.item)) {
+                        if (flexibleBucket) {
+                            ownRecycle.addFlexibleBucketBudget(budget);
+                        } else {
+                            ownRecycle.add(singleKnownBucketReturnForRecipe(recipe, extra.item), budget);
+                        }
+                    } else {
+                        ownRecycle.add(extra.item, budget);
+                    }
+                }
+            }
+        }
         try {
             for (IngredientSpec spec : IngredientSpec.allocationOrder(recipe.inputs)) {
                 if (spec.isProgrammedCircuit || spec.count <= 0 && !spec.nonConsumed) continue;
@@ -2415,25 +2731,22 @@ final class RecipeSearch {
                 if (spec.nonConsumed) {
                     int uses = recipe.isCraftingRecipe() || recipe.isTreeFarm() ? batches : 0;
                     child = diagnosticTool(spec, visiting, siblings, inventory, routes, uses, recipe.isCraftingRecipe());
-                } else if (inputBatches == 0) {
-                    child = RecipeTreeNode.allocated(firstOrPlaceholder(spec), 1, 1, false);
                 } else {
-                    if (splitDiagnosticInput(recipe, inputBatches, spec, visiting, siblings, used, inventory, routes, children)) {
+                    if (splitDiagnosticInput(recipe, batches, spec, visiting, siblings, used, inventory, routes, ownRecycle, children)) {
                         continue;
                     }
-                    child = diagnosticIngredient(recipe, inputBatches, spec, visiting, siblings, used, inventory, routes);
-                    if (isBucketRefill(child.recipe)) {
-                        reusedReturns += reusableBucketCount(recipe, batches, spec, child.item, child.batches);
-                    }
+                    child = diagnosticIngredient(recipe, batches, spec, visiting, siblings, used, inventory, routes, ownRecycle);
                 }
                 children.add(child);
                 if (!spec.nonConsumed) siblings.add(child.item);
             }
             // 槽位顺序可能早于产出副产物的工序。只核销有确定来源且还没有被后续槽位取走的部分。
+            // 不能让同一配方的前序槽位反吃本层由后续槽位提前归还的返还空容器（否则会掩盖首批启动所缺的空桶）。
             for (int index = 0; index + 1 < children.size(); index++) {
                 var leaf = children.get(index);
                 if (!leaf.missing || leaf.recipe != null || leaf.catalyst || leaf.hasUnverifiedBranch
-                        || PlanDiagnostics.unavailablePinReason().equals(leaf.statusNote)) continue;
+                        || PlanDiagnostics.unavailablePinReason().equals(leaf.statusNote)
+                        || ownRecycle.wasPreCreditedByOwnStage(leaf.item)) continue;
                 int have = leaf.fromStockCount + leaf.fromEarlierStages;
                 int extra = inventory.takeSurplus(leaf.item, leaf.requiredCount - have, visiting);
                 if (extra == 0) continue;
@@ -2463,11 +2776,13 @@ final class RecipeSearch {
             // 即使缺原料，补齐后这批的余量和确定副产物仍能供后续工序使用。
             if (recipe.outputChance == 10000) {
                 inventory.credit(recipe.primaryOutput, produced - needed, selected.station);
-                for (RecipeStep.ItemAmount extra : recipe.extraOutputs) {
-                    ItemKey key = resolveActualReturnedContainer(extra.item, recipe.kind, used);
-                    // 循环使用过的返还桶不能再作为额外库存分给后续分支。
-                    int quantity = (int) Math.min(Integer.MAX_VALUE, (long) extra.count * batches - reusedReturns);
-                    inventory.credit(key, quantity, selected.station);
+                for (RecipeStep.ItemAmount actualExtra : resolveActualExtraOutputs(recipe, batches, used)) {
+                    // 循环使用过的返还桶（含提前兑现的现成满桶返还）不能再作为额外库存分给后续分支。
+                    int reused = ownRecycle.consumedOf(actualExtra.item);
+                    long remaining = (long) actualExtra.count - reused;
+                    if (remaining > 0) {
+                        inventory.credit(actualExtra.item, (int) Math.min(Integer.MAX_VALUE, remaining), selected.station);
+                    }
                 }
             }
         }
@@ -2507,41 +2822,15 @@ final class RecipeSearch {
         if (replacements != spec.alternatives) spec = IngredientSpec.tool(replacements, spec.label);
         ItemKey tool = selectDiagnosticAlternative(spec, 1, visiting, inventory.available, siblings, true, routes);
         if (tool == null) return shortage(firstOrPlaceholder(spec), 1, 0, true);
-        RecipeTreeNode child = diagnose(tool, 1, visiting, true, false, inventory, routes, 0, crafting);
+        RecipeTreeNode child = diagnose(tool, 1, visiting, true, false, inventory, routes, null, crafting);
         if (!child.hasUnverifiedBranch) inventory.reserveProducedTool(child.item);
         return child;
     }
 
-    private static boolean isBucketRefill(RecipeStep step) {
-        if (step == null || step.kind != RecipeStep.Kind.WATER_FILL || !step.primaryOutput.isFilledWaterBucket()
-                || step.primaryOutputCount != 1 || step.inputs.size() != 1) return false;
-        IngredientSpec input = step.inputs.get(0);
-        return !input.nonConsumed && input.count == 1 && input.alternatives.size() == 1
-                && input.alternatives.get(0).matches(emptyBucketFor(step.primaryOutput));
-    }
-
-    private static ItemKey emptyBucketFor(ItemKey filled) {
-        return "minecraft:water_bucket".equals(filled.registryId)
-                ? InGameRecipeSource.WaterContainer.BUCKET.empty : InGameRecipeSource.WaterContainer.CLAY_BUCKET.empty;
-    }
-
-    private static int reusableBucketCount(RecipeStep parent, int batches, IngredientSpec spec, ItemKey filled, int fills) {
-        if (batches <= 1 || !filled.isFilledWaterBucket() || !parent.isCraftingRecipe()
-                || parent.outputChance != 10000 || parent.extraOutputs.size() != 1) return 0;
-        RecipeStep.ItemAmount returned = parent.extraOutputs.get(0);
-        if (returned.count != spec.count || !emptyBucketFor(filled).matches(returned.item)
-                && !spec.alternatives.stream().anyMatch(key -> key.isFilledWaterBucket()
-                        && emptyBucketFor(key).matches(returned.item))) return 0;
-        return Math.min(fills, (batches - 1) * spec.count);
-    }
-
-    /**
-     * 工作台的一种材料允许混用多个可合成变体。按当前库存能做出的整批数选分界，
-     * 两段仍在同一次试算中扣料，并由真实搜索复核。机器单批、流体、钉选和已有成品沿用原路径。
-     */
     private boolean splitDiagnosticInput(RecipeStep parent, int batches, IngredientSpec spec,
                                          Set<ItemKey> visiting, Set<ItemKey> siblings, Map<ItemKey, Integer> used,
-                                         ShortageInventory inventory, ShortageRoutes routes, List<RecipeTreeNode> children) {
+                                         ShortageInventory inventory, ShortageRoutes routes,
+                                         RecyclePool recyclePool, List<RecipeTreeNode> children) {
         long total = (long) batches * spec.count;
         if (!parent.isCraftingRecipe() || total < 2 || total > Integer.MAX_VALUE || spec.consumptionChance < 10000
                 || spec.alternatives.size() < 2 || spec.alternatives.size() > ShortageRoutes.MAX_CHOICES
@@ -2577,7 +2866,7 @@ final class RecipeSearch {
         others.remove(first);
         for (var part : List.of(IngredientSpec.consumed(first, amount),
                 IngredientSpec.consumedAny(others, (int) total - amount, spec.label))) {
-            var child = diagnosticIngredient(parent, 1, part, visiting, siblings, used, inventory, routes);
+            var child = diagnosticIngredient(parent, 1, part, visiting, siblings, used, inventory, routes, recyclePool);
             children.add(child);
             siblings.add(child.item);
         }
@@ -2586,12 +2875,22 @@ final class RecipeSearch {
 
     private RecipeTreeNode diagnosticIngredient(RecipeStep parent, int batches, IngredientSpec spec,
                                                 Set<ItemKey> visiting, Set<ItemKey> siblings, Map<ItemKey, Integer> used,
-                                                ShortageInventory inventory, ShortageRoutes routes) {
+                                                ShortageInventory inventory, ShortageRoutes routes,
+                                                RecyclePool recyclePool) {
         ItemKey first = firstOrPlaceholder(spec);
         if ((long) spec.count * batches > Integer.MAX_VALUE) {
             return RecipeTreeNode.unverifiedLeaf(first, Integer.MAX_VALUE, 0, false);
         }
         int required = spec.plannedAmount(batches, 0, spec.consumptionChance < 10000 && parent.hasFixedConsumption());
+        // 多批循环复用的容器：第 2..B 批可直接复用前一批返还的容器，首批仍需实有或上游补足。
+        if (batches > 1 && recyclePool != null && spec.alternatives.size() == 1
+                && !first.isFluid() && !first.isSmelteryFluid()) {
+            int maxReusable = (int) Math.min(required - spec.count, (long) (batches - 1) * spec.count);
+            if (maxReusable > 0) {
+                int reused = recyclePool.draw(first, maxReusable);
+                required -= reused;
+            }
+        }
         int quantum = OreDictVariantQuantizationPolicy.computeBatchQuantumUnit(
                 parent.isMachineRecipe() || parent.isTinkersRecipe() || parent.isTinkersSmelteryRecipe(),
                 first.isFluid() || first.isSmelteryFluid(), spec.count);
@@ -2615,6 +2914,8 @@ final class RecipeSearch {
                 ordered = Collections.emptyList();
             }
         }
+        Map<ItemKey, Integer> usedBeforeTake = recyclePool != null && parent.isCraftingRecipe()
+                && !parent.extraOutputs.isEmpty() ? new LinkedHashMap<>(used) : null;
         ShortageInventory.Portion portion = inventory.take(ordered, required, quantum, visiting, activeSmelteryLock, used);
         if (portion.lastKey != null) siblings.add(portion.lastKey);
         if (portion.taken == required) {
@@ -2622,6 +2923,44 @@ final class RecipeSearch {
         }
 
         int remainder = required - portion.taken;
+        // 库存已有部分满桶（如 1 桶混凝土或 1 桶水）且本工序会返还空桶时，先用现有满桶完成对应批次，
+        // 把从本层返还额度中扣出的对应材质空桶提前归还库存，再选择余下批次的路线与缺口。
+        if (portion.taken > 0 && remainder > 0 && recyclePool != null && parent.isCraftingRecipe()
+                && parent.outputChance == 10000 && !parent.extraOutputs.isEmpty() && usedBeforeTake != null) {
+            boolean preCreditedBucket = false;
+            for (Map.Entry<ItemKey, Integer> e : used.entrySet()) {
+                int delta = e.getValue() - usedBeforeTake.getOrDefault(e.getKey(), 0);
+                if (delta <= 0) continue;
+                ItemKey emptyBucket = filledBucketEmptyContainer(e.getKey());
+                if (emptyBucket != null) {
+                    int preCredit = recyclePool.drawOwnFlexible(emptyBucket, delta);
+                    if (preCredit < delta) {
+                        preCredit += recyclePool.drawOwn(emptyBucket, delta - preCredit);
+                    }
+                    if (preCredit > 0) {
+                        inventory.credit(emptyBucket, preCredit, null);
+                        recyclePool.recordPreCredited(emptyBucket, preCredit);
+                        preCreditedBucket = true;
+                    }
+                }
+            }
+            if (!preCreditedBucket && !first.isFluid() && !first.isSmelteryFluid()
+                    && ProductionPlanner.estimateMaxStackSize(first) == 1) {
+                int stockedBatches = portion.taken / Math.max(1, spec.count);
+                if (stockedBatches > 0) {
+                    for (RecipeStep.ItemAmount extra : parent.extraOutputs) {
+                        if (extra == null || extra.count <= 0 || extra.item.isFluid() || extra.item.isSmelteryFluid()
+                                || isEmptyBucketKey(extra.item)) continue;
+                        int preCredit = recyclePool.drawOwn(extra.item, stockedBatches * extra.count);
+                        if (preCredit > 0) {
+                            inventory.credit(extra.item, preCredit, null);
+                            recyclePool.recordPreCredited(extra.item, preCredit);
+                        }
+                    }
+                }
+            }
+        }
+
         ItemKey chosen = selectDiagnosticAlternative(spec, remainder, visiting, inventory.available, siblings, false, routes);
         if (chosen == null) return RecipeTreeNode.unverifiedLeaf(first, required, portion.taken, false);
         // 机器的不同变体不能拼成一批。选定最后一种后，可把它的零头和同种补料合并。
@@ -2633,9 +2972,17 @@ final class RecipeSearch {
             remainder -= partial.taken;
             if (remainder == 0) return RecipeTreeNode.allocated(chosen, required, portion.fromEarlier, false);
         }
-        int reuseLimit = reusableBucketCount(parent, batches, spec, chosen, remainder);
+        // 多候选满桶槽位选定具体铁/陶材质后，将该层剩余返还额度绑定到对应空桶材质再下钻子配方。
+        if (recyclePool != null && parent.isCraftingRecipe() && parent.outputChance == 10000
+                && recyclePool.flexibleBucketBudget() > 0) {
+            ItemKey chosenEmpty = filledBucketEmptyContainer(chosen);
+            if (chosenEmpty != null) {
+                int maxRem = Math.max(0, remainder - spec.count);
+                recyclePool.materializeOwnFlexible(chosenEmpty, maxRem);
+            }
+        }
         RecipeTreeNode child = diagnose(chosen, remainder, visiting, false, parent.kind == RecipeStep.Kind.CHISEL,
-                inventory, routes, reuseLimit, false);
+                inventory, routes, recyclePool, false);
         used.merge(child.item, remainder, Integer::sum);
         return portion.taken == 0 ? child : child.withAllocatedInputs(required, portion.taken, portion.fromEarlier);
     }
@@ -2934,7 +3281,7 @@ final class RecipeSearch {
                                                      Set<ItemKey> visiting) {
         List<ItemKey> orderedAlts = new ArrayList<>(alternatives);
         if (reachability != null) {
-            orderedAlts.removeIf(alt -> !reachability.isReachable(alt));
+            orderedAlts.removeIf(alt -> !reachability.isReachable(alt) && !hasLiveCraftableRecipe(alt, visiting));
         }
         if (orderedAlts.size() <= 1) {
             return orderedAlts;
@@ -2947,16 +3294,32 @@ final class RecipeSearch {
                 .comparingInt((ItemKey alt) -> hasDirectPin(alt) ? 0 : 1)
                 .thenComparing(alt -> priorityByAlt.get(alt).fallback())
                 .thenComparingInt(RecipeSearch::refinementCost)
-                .thenComparingInt(alt -> reachability != null ? reachability.getDepth(alt) : 0)
+                .thenComparingInt(alt -> priorityByAlt.get(alt).readyFromStock() ? 0 : 1)
+                .thenComparingInt(alt -> reachability != null && reachability.isReachable(alt) ? reachability.getDepth(alt) : 1)
                 .thenComparingInt(alt -> -priorityByAlt.get(alt).score()));
         return orderedAlts;
     }
 
-    private record AlternativePriority(boolean fallback, int score) {
-        static final AlternativePriority UNAVAILABLE = new AlternativePriority(true, -10000);
+    private boolean hasLiveCraftableRecipe(ItemKey alt, Set<ItemKey> visiting) {
+        if (alt == null || RecipeSelection.matchesAnyVisiting(alt, visiting)) return false;
+        List<RecipeStep> recs = recipesFor(alt);
+        if (recs == null || recs.isEmpty()) return false;
+        List<RecipeStep> filtered = applyStrictPinFilter(recs, lookupPinned(alt));
+        for (RecipeStep r : filtered) {
+            if (r == null || r.isRecycle || !ProductionPlanner.matchesTargetOrToolFamily(r.primaryOutput, alt)) continue;
+            if (findBestStationFor(r) == null
+                    && r.kind != RecipeStep.Kind.CRAFTING_2X2
+                    && r.kind != RecipeStep.Kind.CHISEL) continue;
+            if (canUseNewOutputs(r, visiting)) return true;
+        }
+        return false;
     }
 
-    /** 同一矿辞下先选能用普通机器制作的材料，再比较库存、同材质偏好和加工深度。 */
+    private record AlternativePriority(boolean fallback, boolean readyFromStock, int score) {
+        static final AlternativePriority UNAVAILABLE = new AlternativePriority(true, false, -10000);
+    }
+
+    /** 同一矿辞下先选能用普通机器制作的材料，再比较实时现货直出、同材质偏好和加工深度。 */
     private AlternativePriority scoreAlternativeCraftPriority(ItemKey alt, int needed,
                                                               Map<ItemKey, Integer> siblingConsumed,
                                                               Set<ItemKey> visiting) {
@@ -2969,8 +3332,9 @@ final class RecipeSearch {
         int inspected = 0;
         for (RecipeStep r : filtered) {
             if (r.isRecycle || !ProductionPlanner.matchesTargetOrToolFamily(r.primaryOutput, alt)) continue;
-            if (reachability != null && reachability.getRecipeDepth(r) < 0) continue;
-            if (findBestStationFor(r) == null
+            if (reachability != null && reachability.getRecipeDepth(r) < 0 && !canUseNewOutputs(r, visiting)) continue;
+            WorldStation station = findBestStationFor(r);
+            if (station == null
                     && r.kind != RecipeStep.Kind.CRAFTING_2X2
                     && r.kind != RecipeStep.Kind.CHISEL) {
                 continue;
@@ -2982,6 +3346,9 @@ final class RecipeSearch {
             if (fallback && !best.fallback()) continue;
 
             int readiness = scoreStockReadiness(r, estBatches, visiting);
+            CandidateOption probe = new CandidateOption(r, station, estBatches, 0);
+            probe.stockReadiness = readiness;
+            boolean readyNow = canStartFromStock(probe, estBatches, stock, visiting);
             int specificStockBonus = 0;
             int affinityBonus = 0;
             for (IngredientSpec sp : r.inputs) {
@@ -3008,11 +3375,14 @@ final class RecipeSearch {
                     }
                 }
             }
-            int depthPenalty = reachability != null ? Math.max(0, reachability.getRecipeDepth(r)) * 50 : 0;
+            int depthPenalty = reachability != null && reachability.getRecipeDepth(r) >= 0
+                    ? Math.max(0, reachability.getRecipeDepth(r)) * 50 : 0;
             int chancePenalty = ChancedRecipePriorityPolicy.computeAlternativeChancePenalty(r.outputChance);
             int recScore = affinityBonus + specificStockBonus + readiness * 4 - depthPenalty - chancePenalty;
-            if (fallback != best.fallback() || recScore > best.score()) {
-                best = new AlternativePriority(fallback, recScore);
+            if (fallback != best.fallback()
+                    || (fallback == best.fallback() && readyNow != best.readyFromStock() && readyNow)
+                    || (fallback == best.fallback() && readyNow == best.readyFromStock() && recScore > best.score())) {
+                best = new AlternativePriority(fallback, readyNow, recScore);
             }
         }
         return best;

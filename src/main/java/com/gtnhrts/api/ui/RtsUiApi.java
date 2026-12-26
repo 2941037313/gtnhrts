@@ -166,6 +166,10 @@ public final class RtsUiApi {
         return Tc4UiApi.get();
     }
 
+    public static BloodMagicUiApi bloodMagic() {
+        return BloodMagicUiApi.get();
+    }
+
     public static OreSimUiApi oresim() {
         return OreSimUiApi.get();
     }

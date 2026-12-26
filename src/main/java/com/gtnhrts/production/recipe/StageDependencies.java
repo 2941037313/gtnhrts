@@ -175,20 +175,21 @@ final class StageDependencies {
             // A matching worn tool already in stock must not hide its planned replacement.
             if (wearLimited.contains(r.recipe.primaryOutput)) toolProducer.put(r.recipe.primaryOutput, i);
             else toolProducer.putIfAbsent(r.recipe.primaryOutput, i);
-            for (RecipeStep.ItemAmount extra : r.recipe.extraOutputs) {
+            List<RecipeStep.ItemAmount> actualExtras = RecipeSearch.resolveActualExtraOutputs(
+                    r.recipe, Math.max(1, r.batches), r.consumedInputs);
+            for (RecipeStep.ItemAmount extra : actualExtras) {
                 if (extra.count > 0) {
-                    int extraTotal = extra.count * Math.max(1, r.batches);
                     BlockPos3 extraSmeltery = extra.item.isSmelteryFluid() ? resolveRawStageSmelteryPos(r) : null;
                     lots.computeIfAbsent(extra.item, k -> new ArrayList<>())
-                            .add(new LotEntry(i, extraTotal, extraSmeltery));
+                            .add(new LotEntry(i, extra.count, extraSmeltery));
                     toolProducer.putIfAbsent(extra.item, i);
                 }
             }
 
             // 就近调度可能先跑所有就绪的打水工序。凡是重用桶位的生产者，都要等释放该格的消费者完成。
             int addedBuckets = r.recipe.primaryOutput.isWaterOrConcreteBucket() ? r.expectedOutputCount : 0;
-            for (RecipeStep.ItemAmount extra : r.recipe.extraOutputs) {
-                if (extra.item.isWaterOrConcreteBucket()) addedBuckets += extra.count * r.batches;
+            for (RecipeStep.ItemAmount extra : actualExtras) {
+                if (extra.item.isWaterOrConcreteBucket()) addedBuckets += extra.count;
             }
             for (Map.Entry<ItemKey, Integer> input : r.consumedInputs.entrySet()) {
                 if (input.getKey().isWaterOrConcreteBucket()) addedBuckets -= input.getValue();
@@ -246,11 +247,12 @@ final class StageDependencies {
                         && (ck.matches(out) || out.matches(ck))) {
                     totalProduced += Math.max(1, rs.expectedOutputCount);
                 }
-                for (RecipeStep.ItemAmount ex : rs.recipe.extraOutputs) {
+                for (RecipeStep.ItemAmount ex : RecipeSearch.resolveActualExtraOutputs(
+                        rs.recipe, Math.max(1, rs.batches), rs.consumedInputs)) {
                     if (ex != null && ex.item != null && ex.count > 0
                             && !ex.item.isFluid() && !ex.item.isSmelteryFluid()
                             && (ck.matches(ex.item) || ex.item.matches(ck))) {
-                        totalProduced += (long) ex.count * (long) Math.max(1, rs.batches);
+                        totalProduced += ex.count;
                     }
                 }
             }

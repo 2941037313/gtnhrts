@@ -149,6 +149,7 @@ public final class ItemKey {
     /** 前期打水、拌混凝土和砌耐火砖时共用的背包桶位。 */
     public boolean isWaterOrConcreteBucket() {
         return isFilledWaterBucket() || "dreamcraft:dreamcraft_Concrete_bucket".equals(registryId)
+                || "dreamcraft:clayBucketConcrete".equals(registryId)
                 || "IguanaTweaksTConstruct:clayBucketConcrete".equals(registryId);
     }
 

@@ -256,6 +256,10 @@ public final class PinnedRecipeSpec {
     }
 
     public static String encode(RecipeStep step) {
+        if (step == null) return "";
+        for (IngredientSpec in : step.inputs) {
+            if (selectable(in)) return encodeIndexedChoice(step);
+        }
         return encodeWithFocusedInputs(step, Collections.emptyList());
     }
 

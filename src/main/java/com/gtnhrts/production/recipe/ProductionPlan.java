@@ -51,6 +51,13 @@ public final class ProductionPlan {
         }
 
         /**
+         * 返回本阶段按实际消耗容器解析出的总副产物/返还物列表（已乘以 {@link #batches}，供依赖与仓储预留保持桶材质一致）。
+         */
+        public List<RecipeStep.ItemAmount> actualExtraOutputs() {
+            return RecipeSearch.resolveActualExtraOutputs(recipe, Math.max(1, batches), consumedInputs);
+        }
+
+        /**
          * 计入超频后的粗略运行耗时预估（单位：tick，供并行调度器决定是投料后异步离开，还是原地等待 1-2 秒）。
          */
         public int estimatedDurationTicks() {
