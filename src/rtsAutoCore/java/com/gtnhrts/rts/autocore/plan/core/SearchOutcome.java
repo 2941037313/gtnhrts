@@ -6,6 +6,8 @@ public enum SearchOutcome {
     EXHAUSTED,
     BUDGET,
     CANCELLED,
+    /** Search stopped with an incomplete deterministic frontier; never a shortage proof. */
+    TRUNCATED,
     UNSUPPORTED,
     WAITING_FOR_SELECTION
 }

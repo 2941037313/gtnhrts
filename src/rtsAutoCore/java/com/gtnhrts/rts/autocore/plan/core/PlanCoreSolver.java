@@ -69,22 +69,27 @@ public final class PlanCoreSolver {
         long nodes = resolver.nodesVisited();
         long elapsed = guard.elapsedMillis();
         if (guard.stopped()) {
-            SearchOutcome outcome = guard.outcome() == SearchOutcome.CANCELLED
-                    ? SearchOutcome.CANCELLED : SearchOutcome.BUDGET;
-            String reason = outcome == SearchOutcome.CANCELLED ? "cancelled" : "budget_exhausted";
+            SearchOutcome returned = guard.outcome();
+            SearchOutcome outcome = returned == SearchOutcome.CANCELLED ? SearchOutcome.CANCELLED
+                    : returned == SearchOutcome.TRUNCATED ? SearchOutcome.TRUNCATED : SearchOutcome.BUDGET;
+            String reason = outcome == SearchOutcome.CANCELLED ? "cancelled"
+                    : outcome == SearchOutcome.TRUNCATED ? "truncated" : "budget_exhausted";
             String code = outcome == SearchOutcome.CANCELLED
                     ? PlanCoreDiagnostics.CANCELLED : PlanCoreDiagnostics.BUDGET_EXHAUSTED;
             PlanSeverity severity = outcome == SearchOutcome.CANCELLED
                     ? PlanSeverity.WARN : PlanSeverity.ERROR;
             PlanDiagnostic diagnostic = PlanCoreDiagnostics.diagnostic(code, severity, reason,
                     request.goal().key().canonical(), Map.of());
-            return PlanCoreDraftAssembler.empty(outcome, List.of(), List.of(diagnostic), nodes,
-                    elapsed);
+            SearchTerminationEvidence terminal = outcome == SearchOutcome.CANCELLED
+                    ? SearchTerminationEvidence.cancelled(nodes, elapsed)
+                    : outcome == SearchOutcome.TRUNCATED ? SearchTerminationEvidence.truncated(nodes, elapsed)
+                    : SearchTerminationEvidence.budget(nodes, elapsed);
+            return PlanCoreDraftAssembler.empty(outcome, List.of(), List.of(diagnostic), nodes, elapsed, terminal);
         }
         if (solved) {
             return PlanCoreDraftAssembler.ready(ledger, resolver.diagnostics(), nodes, elapsed);
         }
         return PlanCoreDraftAssembler.empty(SearchOutcome.EXHAUSTED, resolver.failures(),
-                resolver.diagnostics(), nodes, elapsed);
+                resolver.diagnostics(), nodes, elapsed, SearchTerminationEvidence.exhausted(nodes, elapsed));
     }
 }

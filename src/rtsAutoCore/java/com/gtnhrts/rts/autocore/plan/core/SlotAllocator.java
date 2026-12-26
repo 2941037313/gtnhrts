@@ -8,7 +8,6 @@ import com.gtnhrts.rts.autocore.recipe.direction.AlternativeSlotOrder;
 import com.gtnhrts.rts.autocore.recipe.direction.SlotView;
 import java.util.ArrayList;
 import java.util.Collections;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -34,7 +33,15 @@ final class SlotAllocator {
             boolean quantumBlocked,
             int quantum,
             List<AltAttempt> attempts,
-            List<String> steps) {
+            List<String> steps,
+            List<SlotAllocationEvidence> slotEvidence) {
+        /** Backward-compatible legacy shape: typed slot details explicitly absent. */
+        public Result(boolean success, List<AllocationLedger.Held> holds, Map<ResourceKey, Integer> consumed,
+                ResourceKey missingResource, int required, int available, boolean quantumBlocked, int quantum,
+                List<AltAttempt> attempts, List<String> steps) {
+            this(success, holds, consumed, missingResource, required, available, quantumBlocked, quantum, attempts,
+                    steps, List.of());
+        }
     }
 
     private SlotAllocator() {
@@ -51,10 +58,14 @@ final class SlotAllocator {
         List<AllocationLedger.Held> holds = new ArrayList<>();
         List<AltAttempt> attempts = new ArrayList<>();
         List<String> steps = new ArrayList<>();
+        List<SlotAllocationEvidence> slotEvidence = new ArrayList<>();
         List<SlotView> slots = AlternativeSlotOrder.slots(recipe, ledger.availableForOrdering());
+        int slotOrdinal = 0;
         for (SlotView slot : slots) {
+            int attemptMark = attempts.size();
             Ingredient ingredient = recipe.inputs().get(slot.ingredientIndex());
             if (ingredient.use() != IngredientUse.CONSUME) {
+                slotOrdinal++;
                 continue;
             }
             List<ResourceKey> ordered = AlternativeSlotOrder.candidates(slot,
@@ -68,17 +79,22 @@ final class SlotAllocator {
                     / 10_000L;
             long requiredLong = provision * ingredient.count();
             if (requiredLong > Integer.MAX_VALUE) {
+                slotEvidence.add(new SlotAllocationEvidence(slotOrdinal, slot.ingredientIndex(), Integer.MAX_VALUE,
+                        rawAvailable, false, quantum > 1, quantum, List.of()));
                 return failure(holds, ledger, ordered.get(0), Integer.MAX_VALUE, rawAvailable,
-                        quantum > 1, quantum, attempts, steps);
+                        quantum > 1, quantum, attempts, steps, slotEvidence);
             }
             int required = (int) requiredLong;
             steps.add("slot:" + slot.ingredientIndex() + ":required=" + required
                     + ":available=" + rawAvailable);
             if (required % quantum != 0) {
+                slotEvidence.add(new SlotAllocationEvidence(slotOrdinal, slot.ingredientIndex(), required,
+                        rawAvailable, false, true, quantum, attempts.subList(attemptMark, attempts.size())));
                 return failure(holds, ledger, ordered.get(0), required, rawAvailable, true,
-                        quantum, attempts, steps);
+                        quantum, attempts, steps, slotEvidence);
             }
             int remaining = required;
+            int heldStockInSlot = 0;
             for (ResourceKey candidate : ordered) {
                 if (remaining <= 0) {
                     break;
@@ -87,7 +103,8 @@ final class SlotAllocator {
                 remaining -= held;
                 if (held > 0) {
                     steps.add("alt:" + candidate.canonical() + ":held=" + held);
-                    attempts.add(new AltAttempt(candidate, held, true, "allocated"));
+                    attempts.add(new AltAttempt(candidate, held, true, "allocated", AlternativeOutcome.STOCK_HELD));
+                    heldStockInSlot += held;
                 }
             }
             if (remaining > 0) {
@@ -108,10 +125,13 @@ final class SlotAllocator {
                         if (producedHeld > 0) {
                             steps.add("alt:" + candidate.canonical() + ":produced=" + producedHeld);
                             attempts.add(new AltAttempt(candidate, producedHeld, remaining == 0,
-                                    remaining == 0 ? "produced" : "insufficient_production"));
+                                    remaining == 0 ? "produced" : "insufficient_production",
+                                    remaining == 0 ? AlternativeOutcome.PLAN_PRODUCED
+                                            : AlternativeOutcome.PLAN_PRODUCTION_INSUFFICIENT));
                         }
                     } else {
-                        attempts.add(new AltAttempt(candidate, shortage, false, "production_failed"));
+                        attempts.add(new AltAttempt(candidate, shortage, false, "production_failed",
+                                AlternativeOutcome.PLAN_PRODUCTION_FAILED));
                     }
                     if (remaining > 0) {
                         ledger.restore(productionBase);
@@ -124,21 +144,30 @@ final class SlotAllocator {
             }
             if (remaining > 0) {
                 boolean quantumBlocked = quantum > 1;
+                boolean typedQuantumBlocked = quantum > 1 && heldStockInSlot > 0;
                 steps.add("sum:missing=" + remaining + ":quantum=" + quantum);
+                slotEvidence.add(new SlotAllocationEvidence(slotOrdinal, slot.ingredientIndex(), required,
+                        rawAvailable, false, typedQuantumBlocked, quantum,
+                        attempts.subList(attemptMark, attempts.size())));
                 return failure(holds, ledger, ordered.get(0), required, rawAvailable,
-                        quantumBlocked, quantum, attempts, steps);
+                        quantumBlocked, quantum, attempts, steps, slotEvidence);
             }
+            slotEvidence.add(new SlotAllocationEvidence(slotOrdinal, slot.ingredientIndex(), required,
+                    rawAvailable, true, false, quantum, attempts.subList(attemptMark, attempts.size())));
+            slotOrdinal++;
         }
         return new Result(true, Collections.unmodifiableList(new ArrayList<>(holds)),
                 ledger.consumedFrom(holds), null, 0, 0, false, quantum,
-                Collections.unmodifiableList(attempts), Collections.unmodifiableList(steps));
+                Collections.unmodifiableList(attempts), Collections.unmodifiableList(steps),
+                Collections.unmodifiableList(slotEvidence));
     }
 
     private static Result failure(List<AllocationLedger.Held> holds, AllocationLedger ledger,
             ResourceKey missing, int required, int available, boolean quantumBlocked, int quantum,
-            List<AltAttempt> attempts, List<String> steps) {
+            List<AltAttempt> attempts, List<String> steps, List<SlotAllocationEvidence> slotEvidence) {
         return new Result(false, Collections.unmodifiableList(new ArrayList<>(holds)),
                 ledger.consumedFrom(holds), missing, required, available, quantumBlocked, quantum,
-                Collections.unmodifiableList(attempts), Collections.unmodifiableList(steps));
+                Collections.unmodifiableList(attempts), Collections.unmodifiableList(steps),
+                Collections.unmodifiableList(slotEvidence));
     }
 }
