@@ -34,7 +34,6 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
-import java.util.function.Function;
 
 /**
  * 神秘时代 4（Thaumcraft 4）坩埚自动炼金与倍矿控制器（Issue #38）。
@@ -76,100 +75,7 @@ public final class Tc4CrucibleAutoController {
 
         public static Map<String, Integer> missingAspects(Map<String, Integer> required,
                                                           Map<String, Integer> currentInCrucible) {
-            Map<String, Integer> deficit = new LinkedHashMap<>();
-            if (required == null) return deficit;
-            for (Map.Entry<String, Integer> e : required.entrySet()) {
-                int need = e.getValue() != null ? e.getValue() : 0;
-                int have = currentInCrucible != null ? currentInCrucible.getOrDefault(e.getKey(), 0) : 0;
-                if (need > have) {
-                    deficit.put(e.getKey(), need - have);
-                }
-            }
-            return deficit;
-        }
-
-        /**
-         * 从可用库存中挑选源质供体物品以满足缺口要素，优先高命中且最少副产物（少咒波）的普通材料，
-         * 避免误消耗催化剂、法杖、源质罐或工具。
-         */
-        public static List<ItemKey> selectAspectFeedItems(Map<String, Integer> deficitAspects,
-                                                          Map<ItemKey, Integer> availableStock,
-                                                          Function<ItemKey, Map<String, Integer>> aspectLookup,
-                                                          List<ItemKey> protectedItems) {
-            return selectAspectFeedItems(deficitAspects, availableStock, aspectLookup, protectedItems, null);
-        }
-
-        /**
-         * 从可用库存中挑选源质供体物品以满足缺口要素，优先高命中且最少副产物（少咒波）的廉价材料：
-         * <ul>
-         *   <li>绝不误消耗催化剂、产物、法杖、源质罐、工具、设备或贵重物。</li>
-         *   <li>对倍矿/嬗变配方（如 {@code TRANSIRON} 铁粒倍矿），绝不默认烧毁正要倍增金属本身的高价值形态（如 {@code ingotIron} / {@code blockIron} / {@code plateIron} / {@code oreIron}）。</li>
-         * </ul>
-         */
-        public static List<ItemKey> selectAspectFeedItems(Map<String, Integer> deficitAspects,
-                                                          Map<ItemKey, Integer> availableStock,
-                                                          Function<ItemKey, Map<String, Integer>> aspectLookup,
-                                                          List<ItemKey> protectedItems,
-                                                          CrucibleRecipeInfo recipeContext) {
-            if (deficitAspects == null || deficitAspects.isEmpty() || availableStock == null || availableStock.isEmpty()) {
-                return Collections.emptyList();
-            }
-            Set<String> duplicatedMetals = extractDuplicatedMetalNames(recipeContext);
-            Map<String, Integer> rem = new LinkedHashMap<>(deficitAspects);
-            Map<ItemKey, Integer> stockCopy = new LinkedHashMap<>(availableStock);
-            List<ItemKey> throwsList = new ArrayList<>();
-
-            int guard = 0;
-            while (!rem.isEmpty() && guard++ < 64) {
-                ItemKey bestItem = null;
-                int bestScore = Integer.MIN_VALUE;
-                Map<String, Integer> bestAspects = null;
-
-                for (Map.Entry<ItemKey, Integer> e : stockCopy.entrySet()) {
-                    ItemKey item = e.getKey();
-                    int count = e.getValue() != null ? e.getValue() : 0;
-                    if (item == null || count <= 0 || item.isFluid() || item.isSmelteryFluid()) continue;
-                    if (isProtectedFeedItem(item, protectedItems)) continue;
-                    if (!duplicatedMetals.isEmpty() && isSameMetalHighValueForm(item, duplicatedMetals)) continue;
-                    Map<String, Integer> tags = aspectLookup.apply(item);
-                    if (tags == null || tags.isEmpty()) continue;
-
-                    int useful = 0;
-                    int waste = 0;
-                    for (Map.Entry<String, Integer> a : tags.entrySet()) {
-                        int amt = a.getValue() != null ? a.getValue() : 0;
-                        if (amt <= 0) continue;
-                        int want = rem.getOrDefault(a.getKey(), 0);
-                        int used = Math.min(want, amt);
-                        useful += used;
-                        waste += (amt - used);
-                    }
-                    if (useful <= 0) continue;
-                    // 优先纯净无浪费的供体，其次命中量多且库存充裕的材料
-                    int score = useful * 100 - waste * 35 + Math.min(count, 32);
-                    if (score > bestScore) {
-                        bestScore = score;
-                        bestItem = item;
-                        bestAspects = tags;
-                    }
-                }
-                if (bestItem == null || bestAspects == null) {
-                    return Collections.emptyList();
-                }
-                throwsList.add(bestItem);
-                stockCopy.put(bestItem, stockCopy.get(bestItem) - 1);
-                for (Map.Entry<String, Integer> a : bestAspects.entrySet()) {
-                    String tag = a.getKey();
-                    int amt = a.getValue() != null ? a.getValue() : 0;
-                    int want = rem.getOrDefault(tag, 0);
-                    if (want > 0) {
-                        int left = want - amt;
-                        if (left <= 0) rem.remove(tag);
-                        else rem.put(tag, left);
-                    }
-                }
-            }
-            return rem.isEmpty() ? throwsList : Collections.emptyList();
+            return CrucibleBatch.missing(required, currentInCrucible, 1);
         }
 
         private static final String[] HIGH_VALUE_METAL_ORE_PREFIXES = {
@@ -367,9 +273,12 @@ public final class Tc4CrucibleAutoController {
     private int aspectThrowsThisBatch;
     private int aspectMissRetries;
     private int waterBeforeEmpty;
-    private static final int MAX_ASPECT_THROWS_PER_BATCH = 16;
+    // 达标时即锁定追加预算。后续读锅只可调低，避免自动补液或外部投料无限延长任务。
+    private int extraCraftsRemaining = -1;
+    private ItemKey fetchingMaterial;
+    private final Set<ItemKey> unavailableFeed = new LinkedHashSet<>();
 
-    private final List<ItemKey> pendingAspectThrows = new ArrayList<>();
+    private ItemKey pendingAspectItem;
     private ItemKey currentThrowItem;
     private DirectFetchAction fetchAction;
     private boolean pathStarted;
@@ -422,7 +331,9 @@ public final class Tc4CrucibleAutoController {
     }
 
     public String getStatusText() {
-        if ("__IDLE__".equals(statusText)) return RtsI18n.zhEn("未启动", "Idle");
+        if ("__IDLE__".equals(statusText)) return RtsI18n.zhEn(
+                "在「要素用料」勾选可消耗的材料。达标后只用锅内余量和现有催化剂加做。",
+                "Choose materials in Aspect Sources. Extra crafts use only leftover aspects and catalysts in stock.");
         if ("__STOPPED__".equals(statusText)) return RtsI18n.zhEn("已停止", "Stopped");
         return statusText;
     }
@@ -501,12 +412,14 @@ public final class Tc4CrucibleAutoController {
         this.cruciblePos = chosen;
         this.targetCount = Math.max(1, Math.min(2048, count));
         this.producedCount = 0;
+        this.extraCraftsRemaining = -1;
+        unavailableFeed.clear();
         this.craftsSinceClean = 0;
         this.outputConfirmed = true;
         this.batchFeedingStarted = false;
         this.aspectThrowsThisBatch = 0;
         this.aspectMissRetries = 0;
-        this.pendingAspectThrows.clear();
+        this.pendingAspectItem = null;
         this.currentThrowItem = null;
         this.cooldownTicks = 0;
         this.waitTicks = 0;
@@ -572,9 +485,10 @@ public final class Tc4CrucibleAutoController {
         } else {
             clearOwnTransientStateOnly();
         }
+        startedWorld = null;
         phase = Phase.IDLE;
         pausedFromPhase = Phase.IDLE;
-        pendingAspectThrows.clear();
+        pendingAspectItem = null;
         currentThrowItem = null;
         cooldownTicks = 0;
         lastActionError = "";
@@ -583,6 +497,7 @@ public final class Tc4CrucibleAutoController {
 
     private void abortSafe(Minecraft mc, String reason) {
         cancelTransientActions(mc);
+        startedWorld = null;
         phase = Phase.IDLE;
         pausedFromPhase = Phase.IDLE;
         lastActionError = reason;
@@ -592,11 +507,13 @@ public final class Tc4CrucibleAutoController {
 
     private void clearOwnTransientStateOnly() {
         fetchAction = null;
+        fetchingMaterial = null;
         pathStarted = false;
         walkTicks = 0;
     }
 
     private void cancelTransientActions(Minecraft mc) {
+        fetchingMaterial = null;
         if (fetchAction != null) {
             try { fetchAction.cancel(mc); } catch (Throwable ignored) {}
             fetchAction = null;
@@ -662,66 +579,122 @@ public final class Tc4CrucibleAutoController {
     }
 
     private void tickPrepareItems(Minecraft mc, CrucibleSnapshot snap) {
+        boolean extra = producedCount >= targetCount;
+        Map<String, Integer> deficit = CruciblePlanner.missingAspects(activeRecipe.aspects, snap.aspects);
+        Tc4AspectMaterials materials = Tc4AspectMaterials.get();
         if (fetchAction != null) {
-            IExecutionStep.Status st = fetchAction.tick(mc);
-            if (st == IExecutionStep.Status.DONE) {
-                fetchAction = null;
-            } else if (st == IExecutionStep.Status.FAILED) {
-                String why = fetchAction.getFailureReason();
-                fetchAction = null;
-                abortSafe(mc, RtsI18n.zhEn("取料失败：", "Fetch failed: ") + why);
-                return;
-            } else {
+            if (fetchingMaterial != null && !materials.allows(mc, fetchingMaterial, deficit)) {
+                cancelTransientActions(mc);
+                phase = Phase.WALK_CRUCIBLE;
                 return;
             }
+            IExecutionStep.Status st = fetchAction.tick(mc);
+            if (st == IExecutionStep.Status.RUNNING) return;
+            String why = fetchAction.getFailureReason();
+            boolean catalyst = fetchingMaterial == null;
+            // 仓库索引可能合并改名、附魔等同 ID 的物品。取到受保护的那一件时不继续成批搬走。
+            if (st == IExecutionStep.Status.DONE && !catalyst && findSafeFeedSlot(mc, fetchingMaterial) < 0) {
+                unavailableFeed.add(fetchingMaterial);
+            }
+            fetchAction = null;
+            fetchingMaterial = null;
+            if (st != IExecutionStep.Status.DONE || catalyst && findCatalystSlot(mc) < 0) {
+                if (extra) finish(mc);
+                else abortSafe(mc, RtsI18n.zhEn("取料失败：", "Fetch failed: ") + why);
+                return;
+            }
+            cooldownTicks = MagicTaskGuards.AFTER_CONTAINER_TICKS;
+            return;
         }
-        // 1. 确保手头有至少 1 份催化剂
+        if (extra && !canMakeExtra(snap)) {
+            finish(mc);
+            return;
+        }
+        // 只取现货。加做不走下单、补料和清锅流程。
         if (findCatalystSlot(mc) < 0) {
-            for (ItemKey cat : activeRecipe.catalysts) {
-                DirectFetchAction fa = new DirectFetchAction(cat, 1);
+            Map<ItemKey, Integer> stock = StationRegistry.get().collectAvailableStock(mc.thePlayer);
+            for (ItemKey cat : stock.keySet()) {
+                if (stock.getOrDefault(cat, 0) <= 0 || !isCatalyst(cat)) continue;
+                int amount = 1;
+                if (extra) {
+                    int carried = 0;
+                    for (ItemStack stack : mc.thePlayer.inventory.mainInventory) {
+                        if (stack != null && cat.equals(ItemKeyAdapter.fromStack(stack))) carried += stack.stackSize;
+                    }
+                    amount = CrucibleBatch.catalystsToFetch(extraCraftsRemaining, stock.get(cat), carried);
+                    if (amount == 0) continue;
+                }
+                DirectFetchAction fa = new DirectFetchAction(cat, amount);
                 if (fa.start(mc)) {
                     fetchAction = fa;
+                    fetchingMaterial = null;
                     statusText = RtsI18n.zhEn("正在获取催化剂：", "Fetching catalyst: ") + cat.displayName;
                     return;
                 }
             }
-            abortSafe(mc, RtsI18n.zhEn("背包与仓储中缺少催化剂：", "Missing catalyst: ")
+            if (extra) finish(mc);
+            else abortSafe(mc, RtsI18n.zhEn("背包与仓储中缺少催化剂：", "Missing catalyst: ")
                     + activeRecipe.catalysts.get(0).displayName);
             return;
         }
-        // 2. 规划本轮所需的源质供体物品（与界面预览共用同一套选料规则）
-        Map<String, Integer> deficit = CruciblePlanner.missingAspects(activeRecipe.aspects, snap.aspects);
-        if (deficit.isEmpty()) {
-            pendingAspectThrows.clear();
+        if (deficit.isEmpty() || extra) {
+            pendingAspectItem = null;
             phase = Phase.WALK_CRUCIBLE;
             return;
         }
-        List<ItemKey> plan = planAspectFeedForRecipe(mc, activeRecipe, deficit);
+        List<ItemKey> plan = planAspectFeedForRecipe(mc, activeRecipe, snap, targetCount - producedCount, unavailableFeed);
         if (plan.isEmpty()) {
-            abortSafe(mc, RtsI18n.zhEn("未找到可安全提供所需源质的廉价材料（已保护工具、设备与被倍增金属的高价值形态）：",
-                    "No safe aspect-source items available for: ") + deficit);
+            abortSafe(mc, RtsI18n.zhEn("勾选的材料不足，请到「要素用料」检查：",
+                    "Check the selected materials in Aspect Sources: ") + deficit);
             return;
         }
-        for (ItemKey needItem : plan) {
-            if (findSafeFeedSlot(mc, needItem) < 0) {
-                DirectFetchAction fa = new DirectFetchAction(needItem, 1);
-                if (fa.start(mc)) {
-                    fetchAction = fa;
-                    statusText = RtsI18n.zhEn("正在获取源质材料：", "Fetching aspect item: ") + needItem.displayName;
-                    return;
-                }
-                abortSafe(mc, RtsI18n.zhEn("无法获取源质材料：", "Failed to fetch aspect item: ") + needItem.displayName);
+        ItemKey next = plan.get(0);
+        if (!materials.allows(mc, next, deficit)) {
+            abortSafe(mc, RtsI18n.zhEn("要素用料已改变，请重新选择", "Aspect sources changed; review your selection"));
+            return;
+        }
+        if (findSafeFeedSlot(mc, next) < 0) {
+            DirectFetchAction fa = new DirectFetchAction(next, 1);
+            if (fa.start(mc)) {
+                fetchAction = fa;
+                fetchingMaterial = next;
+                statusText = RtsI18n.zhEn("正在获取源质材料：", "Fetching aspect item: ") + next.displayName;
                 return;
             }
+            unavailableFeed.add(next);
+            statusText = RtsI18n.zhEn("重新选择可取的要素用料", "Choosing another available aspect source");
+            return;
         }
-        pendingAspectThrows.clear();
-        pendingAspectThrows.addAll(plan);
+        pendingAspectItem = next;
         phase = Phase.WALK_CRUCIBLE;
+    }
+
+    private void finish(Minecraft mc) {
+        cancelTransientActions(mc);
+        startedWorld = null;
+        phase = Phase.IDLE;
+        statusText = RtsI18n.zhEn("已完成 ", "Completed ") + activeRecipe.output.displayName + " ×" + producedCount;
+    }
+
+    private boolean canMakeExtra(CrucibleSnapshot snap) {
+        int available = CrucibleBatch.extraCrafts(activeRecipe.aspects, snap);
+        extraCraftsRemaining = extraCraftsRemaining < 0 ? available : Math.min(extraCraftsRemaining, available);
+        return extraCraftsRemaining > 0;
     }
 
     private void tickWalkCrucible(Minecraft mc, CrucibleSnapshot snap) {
         HeadlessContainerHelper.closeServerContainerSafely(mc);
         if (producedCount >= targetCount) {
+            if (canMakeExtra(snap)) {
+                pendingAspectItem = null;
+                if (findCatalystSlot(mc) < 0) {
+                    phase = Phase.PREPARE_ITEMS;
+                } else if (ensureAdjacentToCrucible(mc)) {
+                    phase = Phase.THROW_CATALYST;
+                    statusText = RtsI18n.zhEn("利用锅内余量继续合成", "Crafting with leftover aspects");
+                }
+                return;
+            }
             if (CruciblePlanner.shouldEmptyCrucible(snap, craftsSinceClean, 0, outputConfirmed, batchFeedingStarted)
                     && findWandSlot(mc) >= 0) {
                 waterBeforeEmpty = snap.waterMb;
@@ -729,19 +702,17 @@ public final class Tc4CrucibleAutoController {
                 emptyRetries = 0;
                 return;
             }
-            cancelTransientActions(mc);
-            phase = Phase.IDLE;
-            statusText = RtsI18n.zhEn("已完成 ", "Completed ") + activeRecipe.output.displayName
-                    + " ×" + producedCount;
+            finish(mc);
             return;
         }
         if (!ensureAdjacentToCrucible(mc)) return;
 
         // 仅在批次边界（未开始投下一批任何材料前）作清锅决定，绝不先投新料再清掉！
-        if (CruciblePlanner.shouldEmptyCrucible(snap, craftsSinceClean, targetCount - producedCount,
+        if (CrucibleBatch.extraCrafts(activeRecipe.aspects, snap) == 0
+                && CruciblePlanner.shouldEmptyCrucible(snap, craftsSinceClean, targetCount - producedCount,
                 outputConfirmed, batchFeedingStarted)) {
             if (findWandSlot(mc) >= 0) {
-                pendingAspectThrows.clear();
+                pendingAspectItem = null;
                 waterBeforeEmpty = snap.waterMb;
                 phase = Phase.EMPTY_CRUCIBLE;
                 emptyRetries = 0;
@@ -760,7 +731,7 @@ public final class Tc4CrucibleAutoController {
         }
         Map<String, Integer> deficit = CruciblePlanner.missingAspects(activeRecipe.aspects, snap.aspects);
         if (!deficit.isEmpty()) {
-            if (pendingAspectThrows.isEmpty()) {
+            if (pendingAspectItem == null) {
                 phase = Phase.PREPARE_ITEMS;
                 return;
             }
@@ -815,36 +786,44 @@ public final class Tc4CrucibleAutoController {
         }
         Map<String, Integer> deficit = CruciblePlanner.missingAspects(activeRecipe.aspects, snap.aspects);
         if (deficit.isEmpty()) {
-            pendingAspectThrows.clear();
+            pendingAspectItem = null;
             phase = Phase.THROW_CATALYST;
             return;
         }
-        if (pendingAspectThrows.isEmpty()) {
+        if (pendingAspectItem == null) {
             phase = Phase.PREPARE_ITEMS;
             return;
         }
         if (!ensureAdjacentToCrucible(mc)) return;
 
-        ItemKey next = pendingAspectThrows.get(0);
+        ItemKey next = pendingAspectItem;
         int slot = findSafeFeedSlot(mc, next);
         if (slot < 0) {
-            pendingAspectThrows.clear();
+            pendingAspectItem = null;
             phase = Phase.PREPARE_ITEMS;
             return;
         }
-        if (aspectThrowsThisBatch >= MAX_ASPECT_THROWS_PER_BATCH) {
-            abortSafe(mc, RtsI18n.zhEn("本轮源质投料次数达到上限仍未满足配方，已安全停止防止无限投料",
-                    "Exceeded per-batch aspect throw limit; stopped safely to prevent runaway throwing"));
+        // 每投入一件都要推进缺口。上限按配方总需求计算，避免大配方因固定 16 次上限中断。
+        long maxThrows = activeRecipe.aspects.values().stream().mapToLong(v -> Math.max(0, v)).sum() + 4;
+        if (aspectThrowsThisBatch >= maxThrows) {
+            abortSafe(mc, RtsI18n.zhEn("投料后要素仍不足，请检查坩埚", "Crucible still lacks aspects after feeding"));
             return;
         }
         if (!selectHotbarSlot(mc, slot)) return;
+        ItemStack held = mc.thePlayer.inventory.getCurrentItem();
+        if (producedCount >= targetCount || !next.equals(ItemKeyAdapter.fromStack(held))
+                || !Tc4AspectMaterials.get().allows(mc, held, deficit)) {
+            pendingAspectItem = null;
+            phase = Phase.WALK_CRUCIBLE;
+            return;
+        }
         aspectsBeforeThrow = snap.totalAspects();
         currentThrowItem = next;
         batchFeedingStarted = true;
         aspectThrowsThisBatch++;
         aimIntoCrucible(mc);
         mc.thePlayer.dropOneItem(false);
-        pendingAspectThrows.remove(0);
+        pendingAspectItem = null;
         waitTicks = 0;
         cooldownTicks = 4;
         phase = Phase.WAIT_ASPECT_ABSORB;
@@ -881,6 +860,10 @@ public final class Tc4CrucibleAutoController {
     }
 
     private void tickThrowCatalyst(Minecraft mc, CrucibleSnapshot snap) {
+        if (producedCount >= targetCount && !canMakeExtra(snap)) {
+            finish(mc);
+            return;
+        }
         if (!snap.isBoiling() || snap.waterMb < ThaumcraftMagicBridge.CRUCIBLE_WATER_PER_CRAFT_MB) {
             phase = Phase.WAIT_BOIL_AND_WATER;
             return;
@@ -896,6 +879,10 @@ public final class Tc4CrucibleAutoController {
         }
         if (!ensureAdjacentToCrucible(mc)) return;
         if (!selectHotbarSlot(mc, catSlot)) return;
+        if (producedCount >= targetCount && !canReceiveExtra(mc, catSlot)) {
+            finish(mc);
+            return;
+        }
 
         invBeforeCatalystThrow = countOreEquivalentInPlayerInv(mc, activeRecipe.output);
         waterBeforeCatalyst = snap.waterMb;
@@ -916,6 +903,7 @@ public final class Tc4CrucibleAutoController {
         int netGain = CruciblePlanner.confirmedNetGain(invBeforeCatalystThrow, nowOut, crucibleConsumed);
         int expectedNet = CruciblePlanner.expectedNetGainPerCraft(activeRecipe);
         if (netGain >= expectedNet) {
+            if (extraCraftsRemaining > 0) extraCraftsRemaining--;
             producedCount += netGain;
             craftsSinceClean++;
             catalystMissRetries = 0;
@@ -942,6 +930,7 @@ public final class Tc4CrucibleAutoController {
         }
         if (waitTicks > COLLECT_TIMEOUT_TICKS) {
             if (netGain > 0) {
+                if (extraCraftsRemaining > 0) extraCraftsRemaining--;
                 producedCount += netGain;
                 craftsSinceClean++;
                 catalystMissRetries = 0;
@@ -969,10 +958,7 @@ public final class Tc4CrucibleAutoController {
             aspectThrowsThisBatch = 0;
             emptyRetries = 0;
             if (remaining <= 0) {
-                cancelTransientActions(mc);
-                phase = Phase.IDLE;
-                statusText = RtsI18n.zhEn("已完成 ", "Completed ") + activeRecipe.output.displayName
-                        + " ×" + producedCount;
+                finish(mc);
                 return;
             }
             phase = (snap.waterMb >= ThaumcraftMagicBridge.CRUCIBLE_WATER_PER_CRAFT_MB && snap.isBoiling())
@@ -1093,40 +1079,73 @@ public final class Tc4CrucibleAutoController {
         return true;
     }
 
+    private boolean isCatalyst(ItemKey key) {
+        if (key == null) return false;
+        for (ItemKey cat : activeRecipe.catalysts) {
+            if (ThaumcraftMagicBridge.itemsOreEquivalent(key, cat)) return true;
+        }
+        return false;
+    }
+
     private int findCatalystSlot(Minecraft mc) {
         ItemStack[] inv = mc.thePlayer.inventory.mainInventory;
         for (int i = 0; i < inv.length; i++) {
-            if (inv[i] == null) continue;
-            ItemKey k = ItemKeyAdapter.fromStack(inv[i]);
-            if (k == null) continue;
-            for (ItemKey cat : activeRecipe.catalysts) {
-                if (ThaumcraftMagicBridge.itemsOreEquivalent(k, cat)) return i;
-            }
+            if (inv[i] == null || inv[i].stackSize <= 0) continue;
+            if (producedCount >= targetCount && (inv[i].isItemDamaged() || inv[i].isItemEnchanted()
+                    || inv[i].hasTagCompound() && !inv[i].getTagCompound().hasNoTags())) continue;
+            if (isCatalyst(ItemKeyAdapter.fromStack(inv[i]))) return i;
         }
         return -1;
     }
 
-    /** 统一的源质供体规划入口（界面预览与实际投料严格保持一致）。 */
-    private static List<ItemKey> planAspectFeedForRecipe(Minecraft mc, CrucibleRecipeInfo recipe,
-                                                         Map<String, Integer> deficit) {
-        if (mc == null || mc.thePlayer == null || recipe == null || deficit == null || deficit.isEmpty()) {
-            return Collections.emptyList();
+    private boolean canReceiveExtra(Minecraft mc, int catSlot) {
+        ItemStack sample = ItemKeyAdapter.toStack(activeRecipe.output, 1);
+        if (sample == null) return false;
+        int left = activeRecipe.outputCount;
+        ItemStack[] inv = mc.thePlayer.inventory.mainInventory;
+        for (int i = 0; i < inv.length; i++) {
+            ItemStack st = inv[i];
+            int count = st == null ? 0 : st.stackSize - (i == catSlot ? 1 : 0);
+            if (count <= 0) left -= sample.getMaxStackSize();
+            else if (st.isItemEqual(sample) && ItemStack.areItemStackTagsEqual(st, sample)) {
+                left -= Math.max(0, st.getMaxStackSize() - count);
+            }
+            if (left <= 0) return true;
         }
-        List<ItemKey> protectedKeys = new ArrayList<>(recipe.catalysts);
-        protectedKeys.add(recipe.output);
-        List<ItemKey> fromInv = CruciblePlanner.selectAspectFeedItems(
-                deficit, collectSafeFeedInventoryMap(mc), k -> lookupAspectForKey(mc, k), protectedKeys, recipe);
-        if (!fromInv.isEmpty()) return fromInv;
-        return CruciblePlanner.selectAspectFeedItems(
-                deficit, collectSafeStorageFeedMap(mc), k -> lookupAspectForKey(mc, k), protectedKeys, recipe);
+        return false;
     }
 
-    /** 启动前预览将被投入坩埚提供源质的材料，与实际执行选料完全一致。 */
+    private static List<ItemKey> planAspectFeedForRecipe(Minecraft mc, CrucibleRecipeInfo recipe,
+                                                        CrucibleSnapshot pot, int units, Set<ItemKey> unavailable) {
+        Map<String, Integer> current = pot == null ? Map.of() : pot.aspects;
+        Map<String, Integer> one = CrucibleBatch.missing(recipe.aspects, current, 1);
+        if (one.isEmpty() || units <= 0) return List.of();
+        List<ItemKey> protectedKeys = new ArrayList<>(recipe.catalysts);
+        protectedKeys.add(recipe.output);
+        protectedKeys.addAll(unavailable);
+        Tc4AspectMaterials materials = Tc4AspectMaterials.get();
+        int crafts = CrucibleBatch.plannedCrafts(units, CruciblePlanner.expectedNetGainPerCraft(recipe),
+                pot == null ? 1000 : pot.waterMb, MAX_CRAFTS_BEFORE_CLEAN);
+        if (crafts > 1) {
+            List<ItemKey> batch = materials.plan(mc, CrucibleBatch.missing(recipe.aspects, current, crafts),
+                    protectedKeys, recipe);
+            if (!batch.isEmpty() && materials.allows(mc, batch.get(0), one)) return batch;
+        }
+        return materials.plan(mc, one, protectedKeys, recipe);
+    }
+
     public String previewAspectFeedSummary(Minecraft mc, CrucibleRecipeInfo recipe) {
+        return previewAspectFeedSummary(mc, recipe, null, 1);
+    }
+
+    public String previewAspectFeedSummary(Minecraft mc, CrucibleRecipeInfo recipe, CrucibleSnapshot pot, int units) {
         if (mc == null || mc.thePlayer == null || recipe == null || recipe.aspects.isEmpty()) return "";
-        List<ItemKey> chosen = planAspectFeedForRecipe(mc, recipe, recipe.aspects);
+        if (pot != null && CruciblePlanner.missingAspects(recipe.aspects, pot.aspects).isEmpty()) {
+            return RtsI18n.zhEn("锅内要素足够，先用余量", "Using aspects already in the pot");
+        }
+        List<ItemKey> chosen = planAspectFeedForRecipe(mc, recipe, pot, units, Set.of());
         if (chosen.isEmpty()) {
-            return RtsI18n.zhEn("预计源质料：当前未找到安全廉价供体", "Aspect feed: no safe cheap source found");
+            return RtsI18n.zhEn("勾选的材料不足，请检查「要素用料」", "Check the materials in Aspect Sources");
         }
         Map<String, Integer> counts = new LinkedHashMap<>();
         for (ItemKey k : chosen) counts.merge(k.displayName, 1, Integer::sum);
@@ -1144,7 +1163,7 @@ public final class Tc4CrucibleAutoController {
         ItemStack[] inv = mc.thePlayer.inventory.mainInventory;
         for (int i = 0; i < inv.length; i++) {
             if (inv[i] != null && !CruciblePlanner.isProtectedFeedStack(inv[i])
-                    && ItemKeyAdapter.stackMatches(inv[i], key)) {
+                    && key.equals(ItemKeyAdapter.fromStack(inv[i]))) {
                 return i;
             }
         }
@@ -1180,40 +1199,6 @@ public final class Tc4CrucibleAutoController {
             }
         }
         return sum;
-    }
-
-    private static Map<ItemKey, Integer> collectSafeFeedInventoryMap(Minecraft mc) {
-        Map<ItemKey, Integer> map = new LinkedHashMap<>();
-        for (ItemStack st : mc.thePlayer.inventory.mainInventory) {
-            if (CruciblePlanner.isProtectedFeedStack(st)) continue;
-            ItemKey k = ItemKeyAdapter.fromStack(st);
-            if (k != null) map.merge(k, st.stackSize, Integer::sum);
-        }
-        return map;
-    }
-
-    public static Map<ItemKey, Integer> collectSafeStorageFeedMap(Minecraft mc) {
-        Map<ItemKey, Integer> raw = StationRegistry.get().collectAvailableStock(mc.thePlayer);
-        Map<ItemKey, Integer> safe = new LinkedHashMap<>();
-        for (Map.Entry<ItemKey, Integer> e : raw.entrySet()) {
-            if (e.getKey() == null || e.getValue() == null || e.getValue() <= 0) continue;
-            if (CruciblePlanner.isProtectedFeedItem(e.getKey(), null)) continue;
-            ItemStack sample = ItemKeyAdapter.toStack(e.getKey(), 1);
-            if (CruciblePlanner.isProtectedFeedStack(sample)) continue;
-            safe.put(e.getKey(), e.getValue());
-        }
-        return safe;
-    }
-
-    private static Map<String, Integer> lookupAspectForKey(Minecraft mc, ItemKey key) {
-        if (key == null) return Collections.emptyMap();
-        for (ItemStack st : mc.thePlayer.inventory.mainInventory) {
-            if (st != null && !CruciblePlanner.isProtectedFeedStack(st) && ItemKeyAdapter.stackMatches(st, key)) {
-                return ThaumcraftMagicBridge.getItemAspects(st);
-            }
-        }
-        ItemStack sample = ItemKeyAdapter.toStack(key, 1);
-        return sample != null ? ThaumcraftMagicBridge.getItemAspects(sample) : Collections.emptyMap();
     }
 
     @SuppressWarnings("unchecked")

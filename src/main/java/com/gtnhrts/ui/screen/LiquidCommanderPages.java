@@ -131,7 +131,9 @@ final class LiquidCommanderPages {
     private int cachedApiaryRadius = -1;
     private long lastTc4CacheMs = 0L;
     private Tc4UiApi.Tc4StatusSnapshot cachedTc4Status;
-    String tc4SubTab = "crucible"; // crucible | infusion | research
+    String tc4SubTab = "crucible";
+    private final AspectMaterialsPage aspectPage = new AspectMaterialsPage();
+    private final BotaniaPage botaniaPage = new BotaniaPage();
     boolean tc4CrucibleDupOnly = true;
     String tc4SelectedCrucibleId = "";
     int tc4CrucibleCount = 16;
@@ -258,6 +260,8 @@ final class LiquidCommanderPages {
         inTc4CrucibleSearch = ui.registerInput("tc4_crucible_search", "", "", 48);
         inTc4InfusionSearch = ui.registerInput("tc4_infusion_search", "", "", 48);
         inBmSearch = ui.registerInput("bm_recipe_search", "", "", 48);
+        aspectPage.register(ui);
+        botaniaPage.register(ui);
         inOreSeed = ui.registerInput("ore_seed", "", "", 40);
         inOreSeed.imeEnabled = false;
         exploration.register(ui, savedSearch);
@@ -400,14 +404,15 @@ final class LiquidCommanderPages {
         boolean compact = h < 414;
         if (!compact) drawHeading(RtsI18n.zhEn("农业与魔法", "Farming & Magic"), x, y, w);
         int ty = compact ? y : y + 36;
-        final String[] spKeys = { "crops", "bees", "tc4", "blood" };
+        final String[] spKeys = { "crops", "bees", "tc4", "blood", "botania" };
         String[] spLabels = {
                 RtsI18n.zhEn("作物杂交", "Crops"),
                 RtsI18n.zhEn("养蜂", "Bees"),
                 RtsI18n.zhEn("神秘时代", "Thaumcraft 4"),
-                RtsI18n.zhEn("血魔法", "Blood Magic")
+                RtsI18n.zhEn("血魔法", "Blood Magic"),
+                RtsI18n.zhEn("植物魔法", "Botania")
         };
-        int spIdx = "bees".equals(specialTab) ? 1 : ("tc4".equals(specialTab) ? 2 : ("blood".equals(specialTab) ? 3 : 0));
+        int spIdx = Math.max(0, java.util.Arrays.asList(spKeys).indexOf(specialTab));
         ui.drawTabs("special_tabs", x, ty, w, 32, spLabels, spIdx, mx, my, new IntConsumer() {
             @Override public void accept(int idx) { specialTab = spKeys[idx]; }
         });
@@ -420,6 +425,8 @@ final class LiquidCommanderPages {
             renderBeesTab(fr, ui, x, by, w, bh, mx, my, toast);
         } else if ("blood".equals(specialTab)) {
             renderBloodMagicTab(fr, ui, x, by, w, bh, mx, my, toast);
+        } else if ("botania".equals(specialTab)) {
+            botaniaPage.render(fr, ui, x, by, w, bh, mx, my, toast);
         } else {
             renderTc4Tab(fr, ui, x, by, w, bh, mx, my, toast);
         }
@@ -1112,17 +1119,25 @@ final class LiquidCommanderPages {
         RtsTrueTypeFont fReg = RtsTrueTypeFont.regular(12.0f);
         RtsTrueTypeFont fSub = RtsTrueTypeFont.regular(11.0f);
 
-        final String[] subKeys = { "crucible", "infusion", "research" };
+        final String[] subKeys = { "crucible", "infusion", "research", "materials" };
         String[] subLabels = {
                 RtsI18n.zhEn("坩埚炼金 / 倍矿", "Crucible / Dup"),
                 RtsI18n.zhEn("奥术注魔", "Infusion"),
-                RtsI18n.zhEn("研究台解谜", "Research")
+                RtsI18n.zhEn("研究台解谜", "Research"),
+                RtsI18n.zhEn("要素用料", "Aspect Sources")
         };
-        int subIdx = "infusion".equals(tc4SubTab) ? 1 : ("research".equals(tc4SubTab) ? 2 : 0);
-        ui.drawTabs("tc4_sub_tabs", x, y, w, 28, subLabels, subIdx, mx, my, idx -> tc4SubTab = subKeys[idx]);
+        int subIdx = Math.max(0, java.util.Arrays.asList(subKeys).indexOf(tc4SubTab));
+        ui.drawTabs("tc4_sub_tabs", x, y, w, 28, subLabels, subIdx, mx, my, idx -> {
+            tc4SubTab = subKeys[idx];
+            lastCrucibleFeedPreviewMs = lastInfusionFeedPreviewMs = 0L;
+        });
 
         int cy = y + 36;
         int ch = Math.max(160, h - 36);
+        if ("materials".equals(tc4SubTab)) {
+            aspectPage.render(fr, ui, x, cy, w, ch, mx, my, toast, ts.available);
+            return;
+        }
         if ("research".equals(tc4SubTab)) {
             ui.drawCard(x, cy, w, 108, false);
             fBold.draw(RtsI18n.zhEn("研究笔记自动连线", "Research Table Solver"), x + 16, cy + 14, pal.ink);
@@ -1170,25 +1185,35 @@ final class LiquidCommanderPages {
         ui.drawCard(x, y, leftW, h, false);
         fBold.draw(RtsI18n.zhEn("已解锁坩埚配方", "Unlocked Crucible Recipes"), x + 14, y + 12, pal.ink);
         String dupLabel = tc4CrucibleDupOnly ? RtsI18n.zhEn("仅倍矿/嬗变", "Dup Only") : RtsI18n.zhEn("全部炼金", "All");
+        String filterHint = tc4CrucibleDupOnly
+                ? RtsI18n.zhEn("点击「仅倍矿/嬗变」查看全部炼金配方", "Click Dup Only to show all recipes")
+                : RtsI18n.zhEn("点击「全部炼金」只看倍矿和嬗变", "Click All to show only duplication and transmutation");
         ui.drawIconTextButton(x + leftW - 108, y + 8, 96, 24, null, dupLabel,
                 tc4CrucibleDupOnly ? "primary" : "ghost", mx, my, () -> {
                     tc4CrucibleDupOnly = !tc4CrucibleDupOnly;
                     ui.setScrollOffset("tc4_crucible_list", 0);
                 }, null);
 
+        if (mx >= x + leftW - 108 && mx < x + leftW - 12 && my >= y + 8 && my < y + 32) {
+            ui.deferTooltip(dupLabel, filterHint, mx, my);
+        }
         inTc4CrucibleSearch.onChange = () -> ui.setScrollOffset("tc4_crucible_list", 0);
         ui.drawTextInputWithIcon(inTc4CrucibleSearch, x + 14, y + 38, leftW - 28, 28, RtsIcons.Icon.SEARCH);
 
         String q = inTc4CrucibleSearch.value.trim().toLowerCase(Locale.ROOT);
         List<ThaumcraftMagicBridge.CrucibleRecipeInfo> filtered = new ArrayList<>();
+        boolean hiddenByFilter = false;
         for (ThaumcraftMagicBridge.CrucibleRecipeInfo r : cachedCrucibleRecipes) {
-            if (tc4CrucibleDupOnly && !r.duplicationLike) continue;
             if (!q.isEmpty()) {
                 boolean hit = r.output.displayName.toLowerCase(Locale.ROOT).contains(q)
                         || r.output.registryId.toLowerCase(Locale.ROOT).contains(q)
                         || r.researchKey.toLowerCase(Locale.ROOT).contains(q)
                         || r.aspectsSummary().toLowerCase(Locale.ROOT).contains(q);
                 if (!hit) continue;
+            }
+            if (tc4CrucibleDupOnly && !r.duplicationLike) {
+                hiddenByFilter = true;
+                continue;
             }
             filtered.add(r);
         }
@@ -1226,6 +1251,7 @@ final class LiquidCommanderPages {
         if (filtered.isEmpty()) {
             fSub.draw(fSub.trim(!ts.available
                     ? RtsI18n.zhEn("未安装神秘时代 4", "Thaumcraft 4 missing")
+                    : hiddenByFilter ? filterHint
                     : RtsI18n.zhEn("未找到符合条件的已解锁坩埚配方", "No unlocked crucible recipes found"), leftW - 32),
                     x + 18, listY + 8, pal.muted);
         }
@@ -1242,10 +1268,14 @@ final class LiquidCommanderPages {
 
         int infoY = y + 40;
         if (selected != null) {
-            if (!selected.id.equals(cachedCrucibleFeedKey) || (now - lastCrucibleFeedPreviewMs) >= 1500L) {
-                cachedCrucibleFeedKey = selected.id;
+            String previewKey = selected.id + "/" + tc4CrucibleCount + "/" + tc4SelectedCruciblePos;
+            if (!previewKey.equals(cachedCrucibleFeedKey) || (now - lastCrucibleFeedPreviewMs) >= 1500L) {
+                cachedCrucibleFeedKey = previewKey;
                 lastCrucibleFeedPreviewMs = now;
-                cachedCrucibleFeedText = tc4.previewCrucibleFeed(selected);
+                var pot = cachedCrucibles.stream()
+                        .filter(c -> tc4SelectedCruciblePos == null || c.pos.equals(tc4SelectedCruciblePos))
+                        .findFirst().orElse(null);
+                cachedCrucibleFeedText = tc4.previewCrucibleFeed(selected, tc4CrucibleCount, pot);
             }
             fReg.draw(fReg.trim(RtsI18n.zhEn("目标：", "Target: ") + selected.output.displayName + " ×" + selected.outputCount, rightW - 28),
                     rightX + 14, infoY, pal.trmAccentText());
@@ -1305,7 +1335,9 @@ final class LiquidCommanderPages {
 
         // 目标净增数量
         int cntY = dropY + 38;
-        fSub.draw(RtsI18n.zhEn("目标净增数量：", "Target net gain: ") + tc4CrucibleCount, rightX + 14, cntY, pal.ink);
+        String gain = RtsI18n.zhEn("目标净增数量：", "Target net gain: ") + tc4CrucibleCount
+                + RtsI18n.zhEn(" · 余量够整份时加做", " · Extra crafts from leftovers");
+        fSub.draw(fSub.trim(gain, rightW - 28), rightX + 14, cntY, pal.ink);
         ui.drawSlider("tc4_crucible_cnt", rightX + 14, cntY + 16, rightW - 28, 1, 256, tc4CrucibleCount,
                 v -> tc4CrucibleCount = Math.max(1, (int) Math.round(v)));
 
@@ -1314,10 +1346,7 @@ final class LiquidCommanderPages {
         String stText = (crucibleSelectionInvalid && !ts.crucibleActive)
                 ? RtsI18n.zhEn("已选坩埚已失效或无权限，请在下拉框显式重选可用坩埚（不会自动切换）。",
                         "Selected crucible is unavailable or denied; pick another explicitly.")
-                : (ts.crucibleStatus.isEmpty()
-                        ? RtsI18n.zhEn("自动投源质、投催化剂、确认收货后法杖潜行清空并等待灌满。",
-                                "Throws aspects & catalyst, confirms pickup, sneak-wand empties, waits refill.")
-                        : ts.crucibleStatus);
+                : ts.crucibleStatus;
         int stColor = (crucibleSelectionInvalid && !ts.crucibleActive) ? pal.trmDanger() : pal.muted;
         for (String ln : fSub.wrap(stText, rightW - 28, 3)) {
             fSub.draw(ln, rightX + 14, stY, stColor);
@@ -1516,10 +1545,7 @@ final class LiquidCommanderPages {
         String stText = (matrixSelectionInvalid && !ts.infusionActive)
                 ? RtsI18n.zhEn("已选注魔矩阵已失效或无权限，请在下拉框显式重选可用矩阵（不会自动切换）。",
                         "Selected infusion matrix is unavailable or denied; pick another explicitly.")
-                : (ts.infusionStatus.isEmpty()
-                        ? RtsI18n.zhEn("自动收集/蒸馏搬运源质罐、对称摆放基座、法杖开启并等待收取。",
-                                "Gathers/distills jars, places pedestals symmetrically, activates & collects.")
-                        : ts.infusionStatus);
+                : ts.infusionStatus;
         int stColor = (matrixSelectionInvalid && !ts.infusionActive) ? pal.trmDanger() : pal.muted;
         for (String ln : fSub.wrap(stText, rightW - 28, 3)) {
             fSub.draw(ln, rightX + 14, stY, stColor);

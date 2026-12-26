@@ -12,7 +12,7 @@ import java.util.Base64;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
-/** Only tags declared by exact GT recipes are identities. Never deserialize data supplied by a saved key. */
+/** Only tags declared by exact mod recipes are identities. Never deserialize data supplied by a saved key. */
 final class ExactRecipeTags {
     static final String PREFIX = "#nbt=";
     private static final Map<Item, Map<Integer, Map<NBTTagCompound, String>>> variants = new ConcurrentHashMap<>();

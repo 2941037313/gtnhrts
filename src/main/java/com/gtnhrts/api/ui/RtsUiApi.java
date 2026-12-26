@@ -170,6 +170,10 @@ public final class RtsUiApi {
         return BloodMagicUiApi.get();
     }
 
+    public static BotaniaUiApi botania() {
+        return BotaniaUiApi.get();
+    }
+
     public static OreSimUiApi oresim() {
         return OreSimUiApi.get();
     }

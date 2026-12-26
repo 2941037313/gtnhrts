@@ -5,10 +5,12 @@ import com.gtnhrts.compat.thaumcraft.ThaumcraftMagicBridge.CrucibleRecipeInfo;
 import com.gtnhrts.compat.thaumcraft.ThaumcraftMagicBridge.CrucibleSnapshot;
 import com.gtnhrts.compat.thaumcraft.ThaumcraftMagicBridge.InfusionRecipeInfo;
 import com.gtnhrts.compat.thaumcraft.ThaumcraftMagicBridge.MatrixSnapshot;
+import com.gtnhrts.features.thaumcraft.Tc4AspectMaterials;
 import com.gtnhrts.features.thaumcraft.Tc4CrucibleAutoController;
 import com.gtnhrts.features.thaumcraft.Tc4InfusionAutoController;
 import com.gtnhrts.features.thaumcraft.Tc4ResearchAutoController;
 import com.gtnhrts.navigation.control.InputOverrideHandler;
+import com.gtnhrts.production.recipe.ItemKey;
 import com.gtnhrts.world.BlockPos3;
 import net.minecraft.client.Minecraft;
 
@@ -84,11 +86,20 @@ public final class Tc4UiApi {
                 cr.getStatusText(),
                 cr.getProducedCount(),
                 cr.getTargetCount(),
-                inf.isActive(),
+                inf.isActive() || inf.isWaitingForOrder(),
                 inf.isPaused(),
                 inf.getStatusText(),
                 inf.getCompletedCount(),
                 inf.getTargetCount());
+    }
+
+    /** 返回本存档当前玩家的要素目录和按单位含量排序的用料，仓库索引分帧更新。 */
+    public Tc4AspectMaterials.Snapshot getAspectMaterials() {
+        return Tc4AspectMaterials.get().snapshot(Minecraft.getMinecraft());
+    }
+
+    public boolean setAspectMaterial(String aspect, ItemKey material, boolean selected) {
+        return Tc4AspectMaterials.get().setSelected(Minecraft.getMinecraft(), aspect, material, selected);
     }
 
     public UiActionResult solveOpenResearchTable() {
@@ -117,6 +128,10 @@ public final class Tc4UiApi {
         Minecraft mc = Minecraft.getMinecraft();
         if (mc == null || mc.thePlayer == null || recipe == null) return "";
         return Tc4CrucibleAutoController.get().previewAspectFeedSummary(mc, recipe);
+    }
+
+    public String previewCrucibleFeed(CrucibleRecipeInfo recipe, int count, CrucibleSnapshot pot) {
+        return Tc4CrucibleAutoController.get().previewAspectFeedSummary(Minecraft.getMinecraft(), recipe, pot, count);
     }
 
     public UiActionResult startCrucible(CrucibleRecipeInfo recipe, int count, BlockPos3 preferredCrucible) {
