@@ -1,6 +1,7 @@
 package com.gtnhrts.production.execution.actions;
 
 import com.gtnhrts.navigation.world.ToolSet1710;
+import com.gtnhrts.production.execution.gui.ClickPrediction;
 import com.gtnhrts.production.execution.gui.ClickReceipts;
 import net.minecraft.inventory.Slot;
 import net.minecraft.item.ItemStack;
@@ -166,7 +167,7 @@ final class CraftResultPickup {
             } else if (same(input, now)) {
                 if (input.stackSize - now.stackSize != batches) return 0;
             } else if (input.stackSize != batches || !input.getItem().hasContainerItem(input)
-                    || !ItemStack.areItemStacksEqual(now, CraftGridBatch.containerOf(input))) {
+                    || !ClickPrediction.same(now, CraftGridBatch.containerOf(input))) {
                 return 0;
             }
         }
@@ -174,11 +175,14 @@ final class CraftResultPickup {
     }
 
     private static boolean same(ItemStack stack, ItemStack sample) {
-        return stack != null && stack.isItemEqual(sample) && ItemStack.areItemStackTagsEqual(stack, sample);
+        return ClickPrediction.sameKind(stack, sample);
     }
 
     static int space(Slot slot, ItemStack current, ItemStack output) {
-        if (!slot.isItemValid(output) || (current != null && !same(current, output))) return 0;
+        // Merge capacity follows vanilla's strict tag check, even when a receipt may
+        // tolerate a renderer adding an empty compound to an untagged item.
+        if (!slot.isItemValid(output) || current != null && (!current.isItemEqual(output)
+                || !ItemStack.areItemStackTagsEqual(current, output))) return 0;
         return Math.max(0, Math.min(slot.getSlotStackLimit(), output.getMaxStackSize())
                 - (current == null ? 0 : current.stackSize));
     }

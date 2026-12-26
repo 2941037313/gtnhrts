@@ -49,6 +49,8 @@ public final class GuiClickDriver {
         }
     }
 
+    private record ExactMove(Slot source, Slot target, ItemStack sample, int requested) {}
+
     private static final class ClickOp {
         final Container owner;
         final int windowId;
@@ -57,6 +59,8 @@ public final class GuiClickDriver {
         final int mode;
         ItemStack slotBefore;
         ClickPrediction.MachineOutput output;
+        ExactMove move;
+        boolean withdraw;
         boolean checkSlot;
 
         ClickOp(Container container, int slotNumber, int mouseButton, int mode) {
@@ -184,46 +188,94 @@ public final class GuiClickDriver {
         enqueue(op);
     }
 
-    /**
-     * 将从 {@code srcSlot} 向 {@code dstSlot} 移动 {@code amount} 个物品的确定性点击序列排入队列。
-     * 调用方需保证该序列开始执行前鼠标光标为空。
-     */
+    /** Only the pickup is known in advance. Bulk storage can display thousands of items
+     * and deliver just one stack (or less) per click. Never click the source with an
+     * empty cursor to "return" the difference between its counter and the request. */
     public void enqueueMoveExact(Container container, Slot srcSlot, Slot dstSlot, int amount) {
-        if (srcSlot == null || dstSlot == null || amount <= 0) return;
-        ItemStack srcStack = srcSlot.getStack();
-        if (srcStack == null || srcStack.stackSize <= 0) return;
-
-        int available = srcStack.stackSize;
-        int toMove = Math.min(amount, available);
-
+        if (srcSlot == null || dstSlot == null || srcSlot == dstSlot || amount <= 0) return;
+        ItemStack stack = srcSlot.getStack();
+        if (stack == null || stack.stackSize <= 0) return;
         if (queue.isEmpty()) {
             verifyCursor = true;
             expectedCursor = null;
         }
-        if (toMove >= available) {
-            // 左键整组拿起并左键放入目标槽位（共 2 次点击）
-            enqueueLeftClick(container, srcSlot.slotNumber);
-            enqueueLeftClick(container, dstSlot.slotNumber);
+        var pickup = new ClickOp(container, srcSlot.slotNumber, 0, MODE_PICKUP);
+        pickup.move = new ExactMove(srcSlot, dstSlot, stack.copy(), Math.min(amount, stack.stackSize));
+        pickup.withdraw = true;
+        enqueue(pickup);
+    }
+
+    private void prependPlacement(ClickOp pickup, Slot slot, int button) {
+        var put = new ClickOp(pickup.owner, slot.slotNumber, button, MODE_PICKUP);
+        put.move = pickup.move;
+        queue.addFirst(put);
+    }
+
+    private void dispatchQueued(Minecraft mc, ClickOp op) {
+        ExactMove move = op.move;
+        if (move == null) {
+            dispatch(mc, op);
             return;
         }
-
-        // 若需移动的数量超过半组：左键整组拿起，右键/分批将多余的 (available - toMove) 放回源槽，再把剩余部分左键放入目标槽！
-        int leave = available - toMove;
-        if (leave < toMove) {
-            enqueueLeftClick(container, srcSlot.slotNumber);
-            for (int i = 0; i < leave; i++) {
-                enqueueRightClick(container, srcSlot.slotNumber);
+        var inventory = mc.thePlayer.inventory;
+        var held = inventory.getItemStack();
+        if (op.owner.getSlot(move.source.slotNumber) != move.source
+                || op.owner.getSlot(move.target.slotNumber) != move.target) {
+            clear();
+            throw new ClickReceipts.Hold("取放物品的槽位已改变，请核对窗口");
+        }
+        if (!op.withdraw) {
+            if (held == null || !ClickPrediction.sameKind(held, move.sample)) {
+                clear();
+                throw new ClickReceipts.Hold("拆分时光标物品已改变，请核对持物");
             }
-            enqueueLeftClick(container, dstSlot.slotNumber);
+            var dest = op.owner.getSlot(op.slotNumber);
+            // A pipe or another pickup can fill the reserved slot between replies.
+            // Do not swap the cursor with its new contents. Return only to the original source.
+            if (!fits(move, dest, held, op.mouseButton == 0 ? held.stackSize : 1)) {
+                clear();
+                if (dest != move.source && move.source.isItemValid(held)
+                        && fits(move, move.source, held, held.stackSize)) {
+                    dispatch(mc, new ClickOp(op.owner, move.source.slotNumber, 0, MODE_PICKUP));
+                    return;
+                }
+                throw new ClickReceipts.Hold("放入槽位已被占用，请核对持物");
+            }
+            dispatch(mc, op);
             return;
         }
-
-        // 左键整组拿起，在目标槽位右键点击 `toMove` 次（每次放下 1 个），最后将剩余物品左键放回源槽
-        enqueueLeftClick(container, srcSlot.slotNumber);
-        for (int i = 0; i < toMove; i++) {
-            enqueueRightClick(container, dstSlot.slotNumber);
+        if (held != null || !ClickPrediction.sameKind(move.source.getStack(), move.sample)) {
+            clear();
+            throw new ClickReceipts.Hold("取物前来源或光标已变化，请核对持物");
         }
-        enqueueLeftClick(container, srcSlot.slotNumber);
+        dispatch(mc, op);
+        ItemStack picked = inventory.getItemStack();
+        if (picked == null || !ClickPrediction.sameKind(picked, move.sample) || picked.stackSize <= 0) {
+            clear(); // No verified stack to place. The caller still checks the transfer receipt.
+            return;
+        }
+        int take = Math.min(picked.stackSize, move.requested);
+        int remainder = picked.stackSize - take;
+        // Prepend in reverse so chained moves retain their original order.
+        if (remainder < take) {
+            prependPlacement(op, move.target, 0);
+            for (int i = 0; i < remainder; i++) prependPlacement(op, move.source, 1);
+        } else {
+            prependPlacement(op, move.source, 0);
+            for (int i = 0; i < take; i++) prependPlacement(op, move.target, 1);
+        }
+    }
+
+    private static boolean fits(ExactMove move, Slot slot, ItemStack held, int amount) {
+        ItemStack current = slot.getStack();
+        if (current != null && (!current.isItemEqual(held) || !ItemStack.areItemStackTagsEqual(current, held)))
+            return false;
+        int limit = slot.getSlotStackLimit();
+        if (ContainerSlotAdapter.isPlayerInventorySlot(slot)) limit = Math.min(limit, held.getMaxStackSize());
+        // Some bulk slots report a vanilla stack limit despite having held the whole
+        // count before our pickup. Returning up to that observed count is safe.
+        if (slot == move.source) limit = Math.max(limit, move.sample.stackSize);
+        return amount <= (long) limit - (current == null ? 0 : current.stackSize);
     }
 
     /**
@@ -354,7 +406,7 @@ public final class GuiClickDriver {
             mc.thePlayer.openContainer = mc.thePlayer.inventoryContainer;
         }
         try {
-            dispatch(mc, op);
+            dispatchQueued(mc, op);
             boolean allowBurst = !firstOpTouchedSensitive && ClickReceipts.live().allowBurst(mc.getNetHandler());
             if (fastBurstEnabled && allowBurst) {
                 // 对安全的无 NBT / 无耐久可堆叠普通物品启用类似 NEI 的快速摆格连点；
@@ -378,7 +430,7 @@ public final class GuiClickDriver {
                         break;
                     }
                     queue.pollFirst();
-                    dispatch(mc, next);
+                    dispatchQueued(mc, next);
                     burst++;
                 }
             } else if (allowBurst && op.mode == MODE_PICKUP && op.mouseButton == 1) {
@@ -392,7 +444,7 @@ public final class GuiClickDriver {
                         break;
                     }
                     queue.pollFirst();
-                    dispatch(mc, next);
+                    dispatchQueued(mc, next);
                     burst++;
                 }
             }

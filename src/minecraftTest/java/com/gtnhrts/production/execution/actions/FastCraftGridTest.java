@@ -97,7 +97,7 @@ class FastCraftGridTest {
                 });
     }
 
-    @Test void oneConfirmedFillAndOneConfirmedShiftCraftAStackOfFurnaces() {
+    private CraftStationAction furnaceAction() {
         for (int i = 9; i < 17; i++) bag.mainInventory[i] = new ItemStack(item, 64, 1);
         var input = ItemKeyAdapter.fromStack(bag.mainInventory[9]);
         var stone = IngredientSpec.consumed(input, 1);
@@ -106,7 +106,11 @@ class FastCraftGridTest {
                 Arrays.asList(stone, stone, stone, stone, null, stone, stone, stone, stone),
                 true, ItemKeyAdapter.fromStack(output), 1, List.of());
         var stage = new ProductionPlan.PlannedStage(0, recipe, table, 64, 64, Map.of(input, 512), List.of());
-        var action = new CraftStationAction(stage, true, true);
+        return new CraftStationAction(stage, true, true);
+    }
+
+    @Test void oneConfirmedFillAndOneConfirmedShiftCraftAStackOfFurnaces() {
+        var action = furnaceAction();
         var receipts = ClickReceipts.live();
         receipts.reset();
         ClickReceipts.enterDispatch();
@@ -137,6 +141,46 @@ class FastCraftGridTest {
             ClickReceipts.leaveDispatch();
             receipts.reset();
         }
+    }
+
+    @Test void rendererAddingEmptyTagsBetweenClicksDoesNotInterruptAStackOfFurnaces() throws Exception {
+        var action = slowFill();
+        bag.mainInventory[10].setTagCompound(new net.minecraft.nbt.NBTTagCompound());
+        assertEquals(RUNNING, action.tick(mc));
+        assertNull(bag.getItemStack());
+        window.grid.getStackInSlot(0).setTagCompound(new net.minecraft.nbt.NBTTagCompound());
+        for (int i = 0; i < 50 && clicks < 16; i++) assertEquals(RUNNING, action.tick(mc));
+        assertEquals(16, clicks);
+        assertNull(bag.getItemStack());
+        window.getSlot(0).putStack(output.copy());
+        assertEquals(RUNNING, action.tick(mc));
+        bag.mainInventory[20].setTagCompound(new net.minecraft.nbt.NBTTagCompound());
+        var result = RUNNING;
+        for (int i = 0; i < 12 && result == RUNNING; i++) result = action.tick(mc);
+        assertEquals(DONE, result);
+        assertEquals(64, action.confirmedOutput());
+        assertEquals(1, window.shifts);
+        assertNull(bag.getItemStack());
+    }
+
+    @Test void actualIngredientChangesStillStopTheBatchBeforeTheNextClick() throws Exception {
+        var action = slowFill();
+        bag.mainInventory[10].setStackDisplayName("different");
+        assertThrows(ClickReceipts.Hold.class, () -> action.tick(mc));
+        assertEquals(1, clicks);
+        assertEquals(64, bag.getItemStack().stackSize);
+        assertNull(window.grid.getStackInSlot(0));
+    }
+
+    private CraftStationAction slowFill() throws Exception {
+        var action = furnaceAction();
+        var field = CraftStationAction.class.getDeclaredField("clicker");
+        field.setAccessible(true);
+        ((GuiClickDriver) field.get(action)).setFastBurstEnabled(false);
+        assertEquals(RUNNING, action.tick(mc));
+        assertEquals(1, clicks);
+        assertEquals(64, bag.getItemStack().stackSize);
+        return action;
     }
 
     @Test void vanillaDragHalvesAndRemaindersPreserveExactQuantities() {

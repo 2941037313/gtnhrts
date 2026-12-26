@@ -6,6 +6,7 @@ import com.gtnhrts.compat.UnifiedStorageBridge;
 import com.gtnhrts.compat.nei.NeiCraftingOverlayHelper;
 import com.gtnhrts.navigation.world.ToolSet1710;
 import com.gtnhrts.production.execution.HeadlessContainerHelper;
+import com.gtnhrts.production.execution.gui.ClickPrediction;
 import com.gtnhrts.production.execution.gui.ClickReceipts;
 import com.gtnhrts.production.execution.gui.ContainerSlotAdapter;
 import com.gtnhrts.production.execution.gui.GuiClickDriver;
@@ -786,7 +787,7 @@ public final class CraftStationAction implements IExecutionStep {
 
     private static boolean fillMatches(Map<Slot, ItemStack> expected) {
         for (var entry : expected.entrySet()) {
-            if (!ItemStack.areItemStacksEqual(entry.getKey().getStack(), entry.getValue())) return false;
+            if (!ClickPrediction.same(entry.getKey().getStack(), entry.getValue())) return false;
         }
         return true;
     }

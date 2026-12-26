@@ -69,6 +69,93 @@ class ConcurrentStorageTransferTest {
         assertNull(bag.getItemStack());
     }
 
+    // Infinity Chest's counter is not a cursor stack. Left-click withdraws at most
+    // one real stack; another empty-hand click on the same slot withdraws another.
+    private void cappedPickup(int count, int limit) {
+        chest.setInventorySlotContents(0, new ItemStack(item, 1));
+        chest.getStackInSlot(0).stackSize = count;
+        doAnswer(call -> {
+            int button = call.getArgument(2);
+            ItemStack source = chest.getStackInSlot(0);
+            var before = source.copy();
+            var held = bag.getItemStack();
+            if (held == null) {
+                assertEquals(0, button);
+                bag.setItemStack(source.splitStack(Math.min(limit, source.stackSize)));
+            } else {
+                assertTrue(held.isItemEqual(source));
+                int put = button == 0 ? held.stackSize : 1;
+                source.stackSize += put;
+                held.stackSize -= put;
+                if (held.stackSize == 0) bag.setItemStack(null);
+            }
+            receipts.sent(link, 7, 0, button, 0, ++id);
+            return before;
+        }).when(mc.playerController).windowClick(eq(7), eq(0), anyInt(), eq(0), same(player));
+    }
+
+    @Test void repeatedCraftSupplyFromBulkStorageDoesNotPickUpTheNextStackOnReturn() {
+        cappedPickup(2816, 64);
+        int stock = 2816;
+        for (int take : new int[]{64, 64, 1, 17, 32, 47, 63, 64}) {
+            bag.mainInventory[9] = null;
+            var move = new StorageTransferBalance(window, chest, chest.getStackInSlot(0), take, storage, players);
+            clicks.enqueueMoveExact(window, storage.get(0), players.get(0), take);
+            short start = id;
+            settle(move, false);
+            assertEquals(stock -= take, chest.getStackInSlot(0).stackSize);
+            assertEquals(take, bag.mainInventory[9].stackSize);
+            assertEquals(take, move.moved(window, chest, storage, players, false));
+            if (take == 64) assertEquals(2, id - start);
+        }
+    }
+
+    @Test void actualPickupCountWinsEvenForASourceWithASmallerLimitThanTheItem() {
+        cappedPickup(1024, 16);
+        var move = new StorageTransferBalance(window, chest, chest.getStackInSlot(0), 16, storage, players);
+        clicks.enqueueMoveExact(window, storage.get(0), players.get(0), 16);
+        settle(move, false);
+        assertEquals(1008, chest.getStackInSlot(0).stackSize);
+        assertEquals(16, bag.mainInventory[9].stackSize);
+        assertEquals(16, move.moved(window, chest, storage, players, false));
+    }
+
+    @Test void itemPickedUpIntoTheDestinationBetweenClicksIsNeverSwappedOrSpent() {
+        for (boolean large : new boolean[]{false, true}) {
+            if (large) cappedPickup(2816, 64);
+            else chest.setInventorySlotContents(0, new ItemStack(item, 64));
+            bag.mainInventory[9] = null;
+            var move = new StorageTransferBalance(window, chest, chest.getStackInSlot(0), 64, storage, players);
+            clicks.enqueueMoveExact(window, storage.get(0), players.get(0), 64);
+            move.dispatch(mc, clicks, false);
+            receipts.confirmed(link, 7, id, true);
+            assertEquals(ClickReceipts.Outcome.CONFIRMED, receipts.poll(link, window, 7));
+            receipts.reset();
+            assertEquals(64, bag.getItemStack().stackSize);
+            // A magnet sends a different item into the bag slot reserved by the move.
+            var other = bag.mainInventory[9] = new ItemStack(new Item(), 3);
+            settle(move, false);
+            assertSame(other, bag.mainInventory[9]);
+            assertEquals(large ? 2816 : 64, chest.getStackInSlot(0).stackSize);
+            assertEquals(0, move.moved(window, chest, storage, players, false));
+        }
+    }
+
+    @Test void aPartlyFilledSlotThatLosesCapacityDoesNotStrandASplitStack() {
+        bag.mainInventory[9] = new ItemStack(item, 32);
+        chest.setInventorySlotContents(0, new ItemStack(item, 32));
+        var move = new StorageTransferBalance(window, chest, chest.getStackInSlot(0), 32, storage, players);
+        clicks.enqueueMoveExact(window, storage.get(0), players.get(0), 32);
+        move.dispatch(mc, clicks, false);
+        receipts.confirmed(link, 7, id, true);
+        assertEquals(ClickReceipts.Outcome.CONFIRMED, receipts.poll(link, window, 7));
+        receipts.reset();
+        bag.mainInventory[9].stackSize++;
+        settle(move, false);
+        assertEquals(33, bag.mainInventory[9].stackSize);
+        assertEquals(32, chest.getStackInSlot(0).stackSize);
+    }
+
     @Test void hopperEmptiesDepositBeforeTheNextActionTick() {
         var stack = new ItemStack(item, 12);
         bag.setInventorySlotContents(9, stack);
