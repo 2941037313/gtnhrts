@@ -386,7 +386,11 @@ public final class LiquidWidgets {
         }
 
         static MenuOption recipe(RecipeMenuRow row, boolean selected, Runnable onSelect) {
-            return new MenuOption("", "", null, selected, false, false, onSelect, row);
+            return recipe(row, selected, false, onSelect);
+        }
+
+        static MenuOption recipe(RecipeMenuRow row, boolean selected, boolean dividerBefore, Runnable onSelect) {
+            return new MenuOption("", "", null, selected, dividerBefore, false, onSelect, row);
         }
 
         private MenuOption(String label, String subLabel, RtsIcons.Icon icon, boolean selected,

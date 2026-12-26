@@ -1,6 +1,7 @@
 package com.gtnhrts.production.recipe;
 
 import com.gtnhrts.world.BlockPos3;
+import com.gtnhrts.world.StationType;
 import com.gtnhrts.world.WorldStation;
 
 import java.util.LinkedHashMap;
@@ -138,6 +139,19 @@ public final class StageMetrics {
                         && in.alternatives.stream().noneMatch(filters::acceptsInput)) return false;
             }
             return true;
+        }
+
+        /** 菜单与规划共享单台设备的匹配条件。只检查能力与设备配置，库存和跨工序约束由整单规划判断。 */
+        RecipeStep matchStation(WorldStation station, RecipeStep step) {
+            if (!station.supportsMachine(step.machineId, step.minTier, step.requiredHeat, step.requiresCleanroom)
+                    || !station.supportsCircuit(step.requiredCircuit)) return null;
+            if (step.isTreeFarm() && (station.inputBuses.size() != 1 || station.outputBuses.isEmpty())) return null;
+            if (step.kind == RecipeStep.Kind.WATER_FILL && station.type == StationType.STORAGE
+                    && !InGameRecipeSource.WaterContainer.canFillAtTank(step, station)) return null;
+            if (!fitsPhysical(station, step)) return null;
+            var local = step.physical().atStation(station);
+            if (local == null || step.physical() != step && !local.supplied().equals(step.supplied())) return null;
+            return local;
         }
 
         /** 初选时先核实完整配方需要的物理槽位，再按设备生成携带清单。 */

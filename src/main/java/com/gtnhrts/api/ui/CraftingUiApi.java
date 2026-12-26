@@ -384,6 +384,14 @@ public final class CraftingUiApi {
                 QuestRecipeHints.current(), ProductionQueue.get().disabledRecipes());
     }
 
+    /** 点击时取与预览相同的权限、工作范围和设备状态快照，不在绘图时重扫或试算整单。 */
+    public ProductionPlanner.StationChoices treeRecipeChoices(ItemKey item) {
+        Minecraft mc = Minecraft.getMinecraft();
+        List<WorldStation> stations = mc.thePlayer == null || mc.theWorld == null ? List.of()
+                : StationRegistry.get().getPlanningStations(mc.theWorld, InputOverrideHandler.getPlayerFeet(mc.thePlayer));
+        return ProductionPlanner.treeRecipeChoices(item, InGameRecipeSource.get(), stations);
+    }
+
     public void refreshChoiceStations() {
         Minecraft mc = Minecraft.getMinecraft();
         if (mc.thePlayer != null && !StationRegistry.get().hasRecentStationScan(InputOverrideHandler.getPlayerFeet(mc.thePlayer))) {

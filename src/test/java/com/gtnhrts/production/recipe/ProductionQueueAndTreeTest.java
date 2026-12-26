@@ -385,6 +385,48 @@ class ProductionQueueAndTreeTest {
     }
 
     @Test
+    void treeOrdersByInstalledEquipmentEvenWhenMaterialsAreMissingAndKeepsPins() {
+        IRecipeSource source = plateRecipes();
+        var original = ProductionPlanner.diagnosticRecipeChoices(BRONZE_PLATE, source);
+        var hammer = original.get(0);
+        var craft = original.get(1);
+        var pin = PinnedRecipeSpec.encodeMenuChoice(hammer, null);
+        var table = WorldStation.craftingStation(new BlockPos3(0, 64, 0), "Table");
+        var choices = ProductionPlanner.treeRecipeChoices(BRONZE_PLATE, source, List.of(table));
+        assertEquals(List.of(craft), choices.matching());
+        assertEquals(List.of(craft, hammer), choices.recipes());
+        assertTrue(PinnedRecipeSpec.matchesExactRecipe(choices.recipes().get(1), pin));
+        assertFalse(ProductionPlanner.plan(BRONZE_PLATE, 1, Map.of(), List.of(table), source).success);
+        assertEquals(original, ProductionPlanner.diagnosticRecipeChoices(BRONZE_PLATE, source));
+        var machine = WorldStation.gtMachine(new BlockPos3(1, 64, 0), hammer.machineId, "Hammer", 1, 102, -1);
+        assertEquals(original, ProductionPlanner.treeRecipeChoices(BRONZE_PLATE, source, List.of(table, machine)).matching());
+        var empty = ProductionPlanner.treeRecipeChoices(BRONZE_PLATE, source, List.of());
+        assertTrue(empty.matching().isEmpty());
+        assertEquals(original, empty.recipes());
+    }
+
+    @Test
+    void treeChecksTierCircuitAndSlotsWithinOneProcessAndAllowsHandCrafting() {
+        var hammer = ProductionPlanner.diagnosticRecipeChoices(BRONZE_PLATE, plateRecipes()).get(0);
+        var highTier = new RecipeStep("high", hammer.kind, hammer.machineId, 2, -1, 20,
+                List.of(IngredientSpec.consumed(BRONZE_INGOT, 4)), List.of(), false, BRONZE_PLATE, 1, List.of());
+        var circuit = new RecipeStep("circuit", hammer.kind, hammer.machineId, 1, 6, 20,
+                List.of(IngredientSpec.consumed(BRONZE_INGOT, 5)), List.of(), false, BRONZE_PLATE, 1, List.of());
+        var extraSlot = new RecipeStep("slots", hammer.kind, hammer.machineId, 1, -1, 20,
+                List.of(IngredientSpec.consumed(BRONZE_INGOT, 6), IngredientSpec.consumed(ItemKey.of("test:flux"), 1)),
+                List.of(), false, BRONZE_PLATE, 1, List.of());
+        var hand = new RecipeStep("hand", RecipeStep.Kind.CRAFTING_2X2, "workbench", 0, -1, 1,
+                List.of(IngredientSpec.consumed(BRONZE_INGOT, 2)), List.of(), false, BRONZE_PLATE, 1, List.of());
+        var machine = WorldStation.gtMachine(new BlockPos3(1, 64, 0), hammer.machineId, "Steam", 1, 102, -1)
+                .withExtraTag("gt:no_circuit").withExtraTag("gt:in_slots=1");
+        IRecipeSource source = key -> List.of(highTier, circuit, hammer, extraSlot, hand);
+        var choices = ProductionPlanner.treeRecipeChoices(BRONZE_PLATE, source, List.of(machine));
+        assertEquals(List.of(hammer, hand), choices.matching());
+        assertEquals(List.of(hammer, hand, highTier, circuit, extraSlot), choices.recipes());
+        assertEquals(List.of(hand), ProductionPlanner.treeRecipeChoices(BRONZE_PLATE, source, List.of()).matching());
+    }
+
+    @Test
     void diagnosticRecipeBelongsToOneOrderAndSurvivesRetry() {
         ProductionQueue queue = new ProductionQueue();
         IRecipeSource source = plateRecipes();

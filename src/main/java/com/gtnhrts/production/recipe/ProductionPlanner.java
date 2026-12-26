@@ -287,6 +287,24 @@ public final class ProductionPlanner {
         return ordered;
     }
 
+    /** 分组内保留原有推荐顺序和每一条可手选路线，背包合成不需要工作台。 */
+    public record StationChoices(List<RecipeStep> recipes, int matchingCount) {
+        public List<RecipeStep> matching() { return recipes.subList(0, matchingCount); }
+    }
+
+    public static StationChoices treeRecipeChoices(ItemKey item, IRecipeSource source, List<WorldStation> stations) {
+        List<RecipeStep> matching = new ArrayList<>(), missing = new ArrayList<>();
+        for (var recipe : diagnosticRecipeChoices(item, source)) {
+            var slots = StageMetrics.machineSlots(recipe);
+            boolean available = recipe.kind == RecipeStep.Kind.CRAFTING_2X2
+                    || stations.stream().anyMatch(st -> slots.matchStation(st, recipe) != null);
+            (available ? matching : missing).add(recipe);
+        }
+        int count = matching.size();
+        matching.addAll(missing);
+        return new StationChoices(List.copyOf(matching), count);
+    }
+
     private static BlockPos3 resolveLivePlayerOriginOrNull() {
         try {
             Minecraft mc = Minecraft.getMinecraft();

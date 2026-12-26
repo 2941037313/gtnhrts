@@ -666,7 +666,8 @@ public final class LiquidCommanderScreen extends GuiContainer {
             openDiagnosticChoices(choice, x, y);
             return;
         }
-        var groups = TreeProcess.counts(ProductionPlanner.diagnosticRecipeChoices(choice.item, source));
+        var choices = CraftingUiApi.get().treeRecipeChoices(choice.item);
+        var groups = TreeProcess.counts(choices.recipes());
         if (groups.size() < 2) {
             openDiagnosticChoices(choice, x, y);
             return;
@@ -674,9 +675,16 @@ public final class LiquidCommanderScreen extends GuiContainer {
         cancelRecipeChoices();
         var rows = new ArrayList<LiquidWidgets.MenuOption>();
         TreeProcess current = TreeProcess.of(choice.node.recipe);
-        groups.forEach((process, count) -> rows.add(new LiquidWidgets.MenuOption(process.name(),
-                zhEn(count + " 条配方", count + " recipes"), RecipeTreeCanvas.processIcon(process.kind()),
-                process.equals(current), false, false, () -> openDiagnosticChoices(choice, x, y, process))));
+        var matching = TreeProcess.counts(choices.matching());
+        groups.forEach((process, count) -> {
+            int found = matching.getOrDefault(process, 0);
+            String status = found == 0 ? zhEn("缺设备", "No matching station")
+                    : process.kind() == RecipeStep.Kind.CRAFTING_2X2 ? zhEn("随身合成", "By hand")
+                    : zhEn("设备匹配", "Matched") + " " + found + "/" + count;
+            rows.add(new LiquidWidgets.MenuOption(process.name(), zhEn(count + " 条配方", count + " recipes")
+                    + " · " + status, RecipeTreeCanvas.processIcon(process.kind()), process.equals(current),
+                    !matching.isEmpty() && rows.size() == matching.size(), false, () -> openDiagnosticChoices(choice, x, y, process)));
+        });
         rows.add(LiquidWidgets.MenuOption.action(zhEn("全部配方", "All recipes"), RtsIcons.Icon.LIST, false,
                 () -> openDiagnosticChoices(choice, x, y)));
         ui.openContextMenu("tree_processes", x, y, zhEn("选择工序 · ", "Process · ") + choice.item.displayName, rows);
@@ -716,15 +724,20 @@ public final class LiquidCommanderScreen extends GuiContainer {
             showToast(RtsI18n.zhEn("正在读取配方，请稍后再试", "Recipe index is loading, please try again shortly"));
             return;
         }
-        List<RecipeStep> indexed = ProductionPlanner.diagnosticRecipeChoices(item, source);
+        var indexed = CraftingUiApi.get().treeRecipeChoices(item);
         if (process != null) actions.add(0, LiquidWidgets.MenuOption.action(zhEn("更换工序", "Choose process"),
                 RtsIcons.Icon.CHEVRON_LEFT, false, () -> openProcessChoices(choice, x, y)));
-        for (RecipeStep step : indexed) {
+        boolean previousMatched = false;
+        for (int i = 0; i < indexed.recipes().size(); i++) {
+            RecipeStep step = indexed.recipes().get(i);
             if (process != null && !process.equals(TreeProcess.of(step))) continue;
+            boolean match = i < indexed.matchingCount();
+            var equipment = match ? RecipeMenuRow.Equipment.MATCHED : RecipeMenuRow.Equipment.MISSING;
             String pin = PinnedRecipeSpec.encodeMenuChoice(step, null);
-            options.add(LiquidWidgets.MenuOption.recipe(RecipeMenuRow.of(step, null),
-                    PinnedRecipeSpec.matchesExactRecipe(step, selected),
+            options.add(LiquidWidgets.MenuOption.recipe(RecipeMenuRow.of(step, null, equipment),
+                    PinnedRecipeSpec.matchesExactRecipe(step, selected), previousMatched && !match,
                     () -> pickRecipeChoice(choice, pin)));
+            previousMatched = match;
         }
         if (options.isEmpty()) options.add(LiquidWidgets.MenuOption.item(
                 RtsI18n.zhEn("没有可用的配方", "No enabled recipes for this item"), false, null));
@@ -1424,7 +1437,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
             showToast(zhEn("正在读取配方，请稍后再试", "Recipes are loading"));
             return;
         }
-        var available = ProductionPlanner.diagnosticRecipeChoices(choice.item, source);
+        var available = CraftingUiApi.get().treeRecipeChoices(choice.item).recipes();
         if (available.isEmpty()) {
             showToast(zhEn("没有其他配方", "No other recipes"));
             return;

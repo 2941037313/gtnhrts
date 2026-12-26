@@ -16,7 +16,15 @@ import java.util.function.Function;
 import static com.gtnhrts.client.RtsI18n.zhEn;
 
 /** 配方索引展示一次的用料，可制作列表展示本单已分配的实际材料与总产量。 */
-record RecipeMenuRow(RecipeStep.Kind kind, String station, String details, List<Cell> inputs, Cell output, boolean chance) {
+record RecipeMenuRow(RecipeStep.Kind kind, String station, String details, List<Cell> inputs, Cell output,
+                     boolean chance, Equipment equipment) {
+    enum Equipment { HIDDEN, MATCHED, MISSING }
+
+    private String equipmentLabel() {
+        if (equipment == Equipment.MISSING) return zhEn("缺设备", "No match");
+        if (kind == RecipeStep.Kind.CRAFTING_2X2) return zhEn("随身合成", "By hand");
+        return zhEn("设备匹配", "Matched");
+    }
     record Cell(ItemKey key, String badge, String tooltip) {
         static Cell item(ItemKey key, int count, boolean tool, String name) {
             boolean fluid = key != null && TerminalCatalog.fluid(key);
@@ -28,6 +36,10 @@ record RecipeMenuRow(RecipeStep.Kind kind, String station, String details, List<
     }
 
     static RecipeMenuRow of(RecipeStep step, ProductionPlan.PlannedStage stage) {
+        return of(step, stage, Equipment.HIDDEN);
+    }
+
+    static RecipeMenuRow of(RecipeStep step, ProductionPlan.PlannedStage stage, Equipment equipment) {
         List<Cell> inputs = new ArrayList<>();
         int circuit = step.requiredCircuit;
         if (stage == null) {
@@ -58,7 +70,8 @@ record RecipeMenuRow(RecipeStep.Kind kind, String station, String details, List<
         String details = machine + " · " + (stage != null && stage.batches > 1 ? stage.batches + " × " : "")
                 + step.durationTicks + " tick" + (chance ? " · " + step.outputChance / 100.0 + "%" : "");
         if (QuestRecipeHints.current().score(step) > 0) details += zhEn(" · 任务材料吻合", " · Quest materials match");
-        return new RecipeMenuRow(step.kind, machine, details, List.copyOf(inputs), output, chance);
+        if (equipment == Equipment.MISSING) details += zhEn(" · 工作区无匹配设备", " · No matching station in range");
+        return new RecipeMenuRow(step.kind, machine, details, List.copyOf(inputs), output, chance, equipment);
     }
 
     private static final int PITCH = 30;
@@ -76,11 +89,21 @@ record RecipeMenuRow(RecipeStep.Kind kind, String station, String details, List<
         var font = RtsTrueTypeFont.regular(11.5f);
         int center = y + height(width) / 2;
         int left = stationWidth(width);
-        int accent = RecipeTreeCanvas.processTint(pal);
+        int accent = switch (equipment) {
+            case HIDDEN -> RecipeTreeCanvas.processTint(pal);
+            case MATCHED -> pal.trmOk();
+            case MISSING -> pal.trmWarn();
+        };
         LiquidGlassRenderer.drawHexagon(x + 3, center - 12, 29, 24, 14.5, accent);
         LiquidGlassRenderer.drawHexagon(x + 5, center - 10, 25, 20, 12.5, pal.trmSurface());
         RtsIcons.draw(RecipeTreeCanvas.processIcon(kind), x + 17.5, center, 12, accent);
-        font.draw(font.trim(station, Math.max(1, left - 40)), x + 36, center - font.height() / 2, pal.ink);
+        boolean labeled = equipment != Equipment.HIDDEN;
+        int space = Math.max(1, left - 40);
+        font.draw(font.trim(station, space), x + 36, center - font.height() / 2 - (labeled ? 7 : 0), pal.ink);
+        if (labeled) {
+            var status = RtsTrueTypeFont.bold(10.5f);
+            status.draw(status.trim(equipmentLabel(), space), x + 36, center + 7 - status.height() / 2, accent);
+        }
         int cols = columns(width);
         String label = output.tooltip;
         for (int i = 0; i < inputs.size(); i++) {

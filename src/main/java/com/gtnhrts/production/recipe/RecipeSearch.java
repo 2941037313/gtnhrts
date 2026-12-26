@@ -4477,15 +4477,6 @@ final class RecipeSearch {
         WorldStation best = null;
         Map<StationInputs, StationChoice> supplied = null;
         for (WorldStation s : stations) {
-            if (!s.supportsMachine(step.machineId, step.minTier, step.requiredHeat, step.requiresCleanroom)) {
-                continue;
-            }
-            if (step.isTreeFarm() && (s.inputBuses.size() != 1 || s.outputBuses.isEmpty())) continue;
-            if (step.kind == RecipeStep.Kind.WATER_FILL && s.type == StationType.STORAGE
-                    && !InGameRecipeSource.WaterContainer.canFillAtTank(step, s)) continue;
-            if (!s.supportsCircuit(step.requiredCircuit)) {
-                continue;
-            }
             // 当下游浇铸台/浇铸盆或合金工序已锁定物理冶炼炉坐标时，严格将熔化/合金路由到该指定冶炼炉。
             if (isSmelteryCore && activeSmelteryLock != null && !activeSmelteryLock.equals(s.pos)) {
                 continue;
@@ -4494,10 +4485,8 @@ final class RecipeSearch {
                     && !activeSmelteryLock.equals(s.getLinkedSmelteryPos())) {
                 continue;
             }
-            // 统一执行物理流体储罐、固体输入槽与副产物输出槽位（如单输出槽 LV/MV/蒸汽研磨机拦截 primaryOutputSlotIndex >= 1）校验
-            if (!slots.fitsPhysical(s, step)) continue;
-            var local = step.physical().atStation(s);
-            if (local == null || step.physical() != step && !local.supplied().equals(step.supplied())) continue;
+            var local = slots.matchStation(s, step);
+            if (local == null) continue;
             if (local.physical() == local) {
                 if (best == null || isBetterStation(s, best, step)) best = s;
             } else {
