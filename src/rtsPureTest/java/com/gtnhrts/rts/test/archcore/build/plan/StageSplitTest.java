@@ -109,7 +109,7 @@ final class StageSplitTest {
         assertFalse(result.stale());
         assertTrue(result.deferredSteps().isEmpty());
         List<BuildStage> stages = result.stages();
-        assertEquals(List.of(StageKind.DEPENDENCY, StageKind.REGION, StageKind.PHASE, StageKind.REGION, StageKind.REGION),
+        assertEquals(List.of(StageKind.DEPENDENCY, StageKind.REGION, StageKind.PHASE, StageKind.DEPENDENCY, StageKind.DEPENDENCY),
                 stages.stream().map(BuildStage::kind).toList());
         assertEquals(List.of(List.of(0), List.of(2), List.of(3), List.of(1), List.of(4)),
                 stages.stream().map(BuildStage::stepIndexes).toList());

@@ -165,7 +165,6 @@ public final class StageSplitter {
 
         StagePolicy policy = request.stagePolicy();
         List<Draft> drafts = new ArrayList<>();
-        boolean anyStage = false;
         String lastRegion = null;
         for (List<BuildStep> layerSteps : layers.values()) {
             Map<String, List<BuildStep>> groups = new LinkedHashMap<>();
@@ -192,13 +191,12 @@ public final class StageSplitter {
                     }
                     if (current == null) {
                         StageKind kind;
-                        if (layerFirst && !anyStage) kind = StageKind.DEPENDENCY;
-                        else if (layerFirst || !Objects.equals(lastRegion, region)) kind = StageKind.REGION;
+                        if (layerFirst) kind = StageKind.DEPENDENCY;
+                        else if (!Objects.equals(lastRegion, region)) kind = StageKind.REGION;
                         else kind = StageKind.PHASE;
                         current = new Draft(kind, region, step.kind());
                         lastRegion = region;
                         layerFirst = false;
-                        anyStage = true;
                     }
                     current.steps.add(step.index());
                     current.cellCount += step.cells().size();

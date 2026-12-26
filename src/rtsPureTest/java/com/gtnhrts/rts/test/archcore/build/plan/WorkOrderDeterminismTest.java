@@ -57,7 +57,7 @@ final class WorkOrderDeterminismTest {
         assertEquals(first.stages(), second.stages());
         assertEquals(first.stages().stream().map(BuildStage::stageId).toList(),
                 second.stages().stream().map(BuildStage::stageId).toList());
-        assertEquals(List.of(StageKind.DEPENDENCY, StageKind.REGION), first.stages().stream().map(BuildStage::kind).toList());
+        assertEquals(List.of(StageKind.DEPENDENCY, StageKind.DEPENDENCY), first.stages().stream().map(BuildStage::kind).toList());
         assertEquals(List.of(0), first.stages().get(0).stepIndexes());
         assertEquals(List.of(1), first.stages().get(1).stepIndexes());
         assertEquals(Set.of(0), first.stages().get(1).dependsOn());
