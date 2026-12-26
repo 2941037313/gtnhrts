@@ -1,7 +1,7 @@
 # P049 · 转移中断、窗口丢失与崩溃后核对 — 交接
 
 - 状态：**DONE_WITH_CAVEAT · BLOCKED_MC_TEST_HARNESS · NEED_SHARED_CHANGE(P042/P043 durable recovery facts, P041 read-only Access adapter)**；待山楂终审，不自行 merge/push。
-- 执行者：豆沙；分支/worktree `pkg/P049-transfer-recovery` @ `.agents/worktrees/P049-transfer-recovery`，创建基线 `rewrite-v2 @ 97f40b03`（含 P042/P043/P048/P066/P068/P070 等）；实现/测试/文档提交见 git log 与最终回执。
+- 执行者：豆沙；分支/worktree `pkg/P049-transfer-recovery` @ `.agents/worktrees/P049-transfer-recovery`，创建基线 `rewrite-v2 @ 97f40b03`（含 P042/P043/P048/P066/P068/P070 等），实现已无冲突 rebase 至最终验证基线 `aa990ca6`（含 P063/P129）；实现/文档提交见 git log 与最终回执。
 - 写集严格按 P049 §3（31 新路径，无修改）：纯 `autocore.transfer.recovery` 12（Policy/Baseline/Record/Verdict/StepReconciliation/Status/NextAction/Request/Report/Diagnostic/Planner/package-info）；automation `automation.storage.recovery` 9（ReadStatus/ReadOutcome/Access/Phase/Outcome/Handle/Coordinator/RecoveryEvidenceMapper/package-info）；纯测4（Planner5、ReconciliationBaseline5、Decision5、Boundary6 = **21 @Test**）；r2测3（Coordinator5、Reopen5、NoReplay4 = **14 @Test**）；en_US/zh_CN `automation.storage.recovery.lang` 各5同键；本交接。不改 API/P042/P043/P048/P022/P041/P033/build/旧码/他包。
 
 ## 1. 已实现
@@ -30,7 +30,7 @@
 
 - 纯定向：`rtsPureTest --tests "com.gtnhrts.rts.test.autocore.transfer.recovery.*"`：Planner5+ReconciliationBaseline5+Decision5+Boundary6=**21/21 PASSED**。
 - r2定向：`r2Test --tests "com.gtnhrts.rts.automation.storage.recovery.*"`：Coordinator5+Reopen5+NoReplay4=**14/14 PASSED**（真实 P048 Recorder/Factory/Policy + fake Access，真实 P042 TransferReceipt 值）。
-- 整树（fresh ASCII镜像同步完整源，未实机/未打包）：`r2Check --no-daemon --console=plain` **BUILD SUCCESSFUL in 2m7s exit0**：`rtsPureTest` **288 suites / 1239 tests / 0/0/0**；`r2Test` **249 suites / 1143 tests / 0/0/0**；合计 **2382 PASSED / 0 FAILED**，相对基线2347/0净增35（纯21+r2 14），P016 ArchUnit/语言/源规则全绿。
+- 整树（fresh ASCII镜像同步完整源，未实机/未打包）：最终 rebase `aa990ca6` 后 `r2Check --no-daemon --console=plain` **BUILD SUCCESSFUL in 1m51s exit0**：`rtsPureTest` **292 suites / 1258 tests / 0/0/0**；`r2Test` **250 suites / 1157 tests / 0/0/0**；合计 **2415 PASSED / 0 FAILED**，相对最终 rebase 基线2380/0净增35（纯21+r2 14），P016 ArchUnit/语言/源规则全绿。中间 rebase `ca75f28b` 自验 **2399/0**（纯291套件1256+r2Test1143，2m31s）；创建基线 `97f40b03` 自验 **2382/0**（纯288套件1239+r2Test1143，2m7s），均一致无回归。
 
 ## 3. 如实缺口/偏离（必须知悉）
 
