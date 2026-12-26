@@ -1,0 +1,20 @@
+# P089 施工工单、阶段与材料生产衔接（UTF-8，无 BOM）。
+rts.architect.build.plan.title=施工工单
+rts.architect.build.plan.stage.dependency=依赖层边界
+rts.architect.build.plan.stage.region=区域边界
+rts.architect.build.plan.stage.phase=步骤类型或单元容量边界
+rts.architect.build.plan.material.known=投影已确认材料可用量。
+rts.architect.build.plan.material.unknown=材料可用量未知；不开启生产需求。
+rts.architect.build.plan.material.shortage=该施工工单缺少材料。
+rts.architect.build.plan.claim.pending=生产供给声明待交付，不是现货。
+rts.architect.build.plan.claim.available=生产供给声明可由父任务消费。
+rts.architect.build.plan.claim.consumed=已确认交付的声明数量已消费一次。
+rts.architect.build.plan.claim.released=未消费的生产供给声明已释放。
+rts.architect.build.plan.claim.lost=生产供给声明已丢失，不得视为到账。
+rts.architect.build.plan.error.015=计划、站点、世界与投影的维度不一致。
+rts.architect.build.plan.error.016=目标区块未加载。
+rts.architect.build.plan.error.017=保护策略拒绝目标格。
+rts.architect.build.plan.error.018=目标格保护状态未知。
+rts.architect.build.plan.error.032=目标格因占用、配置、校验或范围被阻塞。
+rts.architect.build.plan.error.033=材料不足或库存未知；需要生产或被阻塞。
+rts.architect.build.plan.error.035=计划过期、依赖图非法，或已被新计划取代。

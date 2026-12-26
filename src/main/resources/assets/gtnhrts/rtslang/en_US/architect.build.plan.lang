@@ -1,0 +1,20 @@
+# P089 build work orders, stages and material production links (UTF-8, no BOM).
+rts.architect.build.plan.title=Build work order
+rts.architect.build.plan.stage.dependency=Dependency layer boundary
+rts.architect.build.plan.stage.region=Region boundary
+rts.architect.build.plan.stage.phase=Step kind or cell-capacity boundary
+rts.architect.build.plan.material.known=Material availability is known from the projection.
+rts.architect.build.plan.material.unknown=Material availability is unknown; no production need is opened.
+rts.architect.build.plan.material.shortage=Missing material for this work order.
+rts.architect.build.plan.claim.pending=The production claim is pending delivery and is not stock.
+rts.architect.build.plan.claim.available=The production claim is available for the parent to consume.
+rts.architect.build.plan.claim.consumed=The confirmed delivered claim amount was consumed once.
+rts.architect.build.plan.claim.released=The unconsumed production claim was released.
+rts.architect.build.plan.claim.lost=The production claim was lost and must not be treated as delivered.
+rts.architect.build.plan.error.015=The plan, site, world and projection dimension do not match.
+rts.architect.build.plan.error.016=A target chunk is not loaded.
+rts.architect.build.plan.error.017=Protection denied the target cell.
+rts.architect.build.plan.error.018=Protection status is unknown for the target cell.
+rts.architect.build.plan.error.032=The target cell is blocked by occupancy, configuration, verification or range.
+rts.architect.build.plan.error.033=Material is missing or stock is unknown; production is required or blocked.
+rts.architect.build.plan.error.035=The plan is stale, has an invalid dependency graph or was superseded by a fresh plan.
