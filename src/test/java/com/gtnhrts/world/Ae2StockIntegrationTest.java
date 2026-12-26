@@ -22,6 +22,21 @@ class Ae2StockIntegrationTest {
         StorageAccessConfig.get().clearMemory();
     }
 
+    @Test void installedDisksNeverAppearAsLooseStockButTheSameItemStoredNormallyDoes() {
+        String type = "appeng.tile.storage.TileDrive";
+        var cell = ItemKey.of("ae2fc:fluid_storage1");
+        assertFalse(StationRegistry.StorageTilePolicy.isGenericStorageClassName(type));
+        assertTrue(StationRegistry.StorageTilePolicy.isGenericStorageClassName("appeng.tile.storage.TileSkyChest"));
+        assertTrue(StationRegistry.StorageTilePolicy.isMeDrive(type + "/appliedenergistics2:tile.BlockDrive"));
+        for (var source : StorageObservation.Source.values()) {
+            assertFalse(registry.cacheStorageSnapshot(a, null, Map.of(cell, 1), 9, 10, source,
+                    type + "/appliedenergistics2:tile.BlockDrive", Map.of()));
+        }
+        assertFalse(registry.hasCachedStorage(a));
+        registry.cacheStorageSnapshot(b, null, Map.of(cell, 3), 12, 11);
+        assertEquals(3, registry.terminalStock().get(cell));
+    }
+
     private void read(BlockPos3 pos, Object grid, int amount, long time) {
         registry.publishNetwork(pos, grid, amount > 0 ? Map.of(iron, amount) : Map.of(), Map.of(), "", time);
     }

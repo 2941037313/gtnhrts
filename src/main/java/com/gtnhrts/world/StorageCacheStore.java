@@ -313,6 +313,7 @@ public final class StorageCacheStore {
                     partner = pos.offset(dx, 0, dz);
                 }
                 StorageObservation state = new StorageObservation(source, cTag.getString("tile"), partner, true);
+                if (StationRegistry.StorageTilePolicy.isMeDrive(state.tile())) continue;
                 NBTTagList items = cTag.getTagList("i", Constants.NBT.TAG_COMPOUND);
                 if (items.tagCount() == 0 && needsChestRescan(pos, free, legacySlots)) continue;
                 Map<ItemKey, Integer> map = new LinkedHashMap<>();

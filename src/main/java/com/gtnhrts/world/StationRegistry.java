@@ -1547,8 +1547,15 @@ public final class StationRegistry {
     public static final class StorageTilePolicy {
         private StorageTilePolicy() {}
 
+        // 包名中的 storage 会命中通用箱子规则。驱动器里的元件是网络硬件，不能当作可取库存。
+        private static final String ME_DRIVE = "appeng.tile.storage.TileDrive";
+
+        static boolean isMeDrive(String classOrTileKey) {
+            return ME_DRIVE.equals(classOrTileKey) || classOrTileKey != null && classOrTileKey.startsWith(ME_DRIVE + "/");
+        }
+
         public static boolean isGenericStorageClassName(String clsName) {
-            if (clsName == null || clsName.isEmpty() || clsName.contains("FramingTable")) return false;
+            if (clsName == null || clsName.isEmpty() || clsName.contains("FramingTable") || isMeDrive(clsName)) return false;
             String lower = clsName.toLowerCase(java.util.Locale.ROOT);
             return lower.contains("chest") || lower.contains("barrel") || lower.contains("drawer")
                     || lower.contains("crate") || lower.contains("cabinet") || lower.contains("storage")
@@ -2167,7 +2174,8 @@ public final class StationRegistry {
     }
 
     private void reconcileStorageTile(World world, BlockPos3 pos, TileEntity te) {
-        if (UnifiedStorageBridge.isDrawerControllerOrSlave(te)) {
+        if (UnifiedStorageBridge.isDrawerControllerOrSlave(te)
+                || te != null && StorageTilePolicy.isMeDrive(te.getClass().getName())) {
             if (observations.containsKey(pos) || stations.containsKey(pos)) forgetRemovedStation(pos);
             return;
         }
@@ -2349,6 +2357,7 @@ public final class StationRegistry {
 
     boolean cacheStorageSnapshot(BlockPos3 pos, BlockPos3 paired, Map<ItemKey, Integer> counts, int freeSlots,
                                  long nowMs, Source source, String tile, Map<ItemKey, ItemStack> samples) {
+        if (StorageTilePolicy.isMeDrive(tile)) return false;
         if (source == Source.HOLO && (!acceptsPassive(pos, source) || !acceptsPassive(paired, source))) return false;
         StorageObservation old = observations.get(pos);
         if (old != null && !Objects.equals(old.partner(), paired)) invalidateStorageSnapshot(pos);
@@ -2518,7 +2527,8 @@ public final class StationRegistry {
         // （例如 Shift+右键打开的 ContainerDrawers 含有升级槽，且 SlotStorage 数量会被 S30 数据包有符号字节截断！）
         TileEntity liveStorageTe = (mc != null && mc.theWorld != null)
                 ? mc.theWorld.getTileEntity(pos.x, pos.y, pos.z) : null;
-        if (UnifiedStorageBridge.isDrawerControllerOrSlave(liveStorageTe)) return false;
+        if (UnifiedStorageBridge.isDrawerControllerOrSlave(liveStorageTe)
+                || liveStorageTe != null && StorageTilePolicy.isMeDrive(liveStorageTe.getClass().getName())) return false;
         if (StorageDrawerBridge.isClientSyncedStorage(liveStorageTe)
                 || container.getClass().getName().startsWith("com.jaquadro.minecraft.storagedrawers.")) {
             if (liveStorageTe != null && !liveStorageTe.isInvalid()) {

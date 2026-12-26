@@ -333,15 +333,19 @@ final class CraftTerminal {
                 k.root.child(button.pos(cell.x(), cell.y()));
             }
         } else if (RtsConfig.uiShowInventoryShortcuts && b.w() >= 172) {
-            String store = zhEn("Shift + 左键  存入", "Shift-click  Store");
+            String store = zhEn("Shift + 左键  存整叠", "Shift-click  Store stack");
+            String drain = zhEn("Ctrl + Shift + 左键  卸液一件", "Ctrl + Shift-click  Drain one");
             String order = zhEn("中键  选数量", "Middle-click  Amount");
             String recipes = zhEn("R  配方   ·   U  用途", "R  Recipes   ·   U  Uses");
             k.paint(b.before(26), (w, h, over) -> {
-                if (w >= 414) center(store + "   ·   " + order + "   ·   " + recipes,0,0,w,h,11,k.colors.muted);
-                else {
-                    text(store,4,0,w-8,h/3,11,k.colors.muted);
-                    text(order,4,h/3,w-8,h/3,11,k.colors.muted);
-                    text(recipes,4,2*h/3,w-8,h/3,11,k.colors.muted);
+                if (w >= 326) {
+                    center(store + "   ·   " + drain,0,h/2 - 20,w,20,11,k.colors.muted);
+                    center(order + "   ·   " + recipes,0,h/2,w,20,11,k.colors.muted);
+                } else {
+                    text(store,4,0,w-8,h/4,11,k.colors.muted);
+                    text(drain,4,h/4,w-8,h/4,11,k.colors.muted);
+                    text(order,4,h/2,w-8,h/4,11,k.colors.muted);
+                    text(recipes,4,3*h/4,w-8,h/4,11,k.colors.muted);
                 }
             });
             k.icon(b.right(24).top(24), RtsIcons.Icon.CLOSE, zhEn("隐藏快捷键提示", "Hide shortcuts"),
@@ -501,10 +505,14 @@ final class CraftTerminal {
         if (host.isModalOpen()) return;
         hovered = ItemKeyAdapter.fromStack(stack);
         String name = stack.getDisplayName() + (stack.stackSize > 1 ? " × " + stack.stackSize : "");
-        if (ItemKeyAdapter.getContainedFluid(stack.copy()) != null && (UnifiedStorageBridge.ae2FluidExchange(stack, null) != null
-                || FunctionalDrawer.exchange(stack, null) != null))
-            name += zhEn(" · Ctrl + Shift + 左键 卸液一件", " · Ctrl + Shift-click to drain one container");
-        ui.deferTooltip(name, host.pointerX(), host.pointerY());
+        var fluid = ItemKeyAdapter.getContainedFluid(stack.copy());
+        if (fluid != null && (UnifiedStorageBridge.ae2FluidExchange(stack, null) != null
+                || FunctionalDrawer.exchange(stack, null) != null)) {
+            ui.deferTooltip(name + " · " + fluid.amount + " mB",
+                    zhEn("Shift + 左键 存整叠  ·  Ctrl + Shift + 左键 卸液一件",
+                            "Shift-click to store the stack  ·  Ctrl + Shift-click to drain one"),
+                    host.pointerX(), host.pointerY());
+        } else ui.deferTooltip(name, host.pointerX(), host.pointerY());
     }
 
     private void pressStack(int index, int button) {
