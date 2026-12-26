@@ -14,10 +14,14 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.FontRenderer;
 import org.lwjgl.opengl.GL11;
 
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.function.Consumer;
 import java.util.stream.Collectors;
 
@@ -33,7 +37,38 @@ final class AspectMaterialsPage {
     private final Map<String, Integer> checked = new HashMap<>();
     private final Map<String, String> names = new HashMap<>();
     private String filterKey = "";
-    private List<Material> filtered = List.of();
+    private SourceRows sourceRows = new SourceRows(List.of(), Set.of());
+
+    record SourceRows(List<Material> rows, Set<String> showOrigin) {}
+
+    // A selected IC2 dust may have been unified to a GT dust with a different translation.
+    // Extend only the search results. Feeding still requires the exact item selected for this aspect.
+    static SourceRows filterSources(List<Material> rows, String query, boolean checkedOnly) {
+        String search = query.trim().toLowerCase(Locale.ROOT);
+        Set<String> seen = new HashSet<>(), origins = new HashSet<>(), related = new HashSet<>();
+        for (Material row : rows) {
+            String name = row.key().displayName;
+            if (!seen.add(name)) origins.add(name);
+            if (row.selected() && row.stock() == 0 && !search.isEmpty() && name.equalsIgnoreCase(search)) {
+                related.addAll(row.key().oreTags);
+                origins.add(name);
+            }
+        }
+        List<Material> matches = new ArrayList<>();
+        for (Material row : rows) {
+            if (checkedOnly && !row.selected()) continue;
+            var item = row.key();
+            if (!related.isEmpty() && !Collections.disjoint(item.oreTags, related)) {
+                origins.add(item.displayName);
+            } else if (!search.isEmpty() && !item.displayName.toLowerCase(Locale.ROOT).contains(search)
+                    && !item.registryId.toLowerCase(Locale.ROOT).contains(search)
+                    && item.oreTags.stream().noneMatch(t -> t != null && t.toLowerCase(Locale.ROOT).contains(search))) {
+                continue;
+            }
+            matches.add(row);
+        }
+        return new SourceRows(matches, origins);
+    }
 
     void register(LiquidWidgets ui) {
         aspectInput = ui.registerInput("tc4_aspect_search", "", "", 48);
@@ -112,7 +147,7 @@ final class AspectMaterialsPage {
         String progress = snapshot.loading() ? snapshot.scanned() + "/" + snapshot.total()
                 : zhEn("库存 ", "Stock ") + snapshot.total() + zhEn(" 种", " types");
         small.draw(progress, sx + sw - 12 - small.width(progress), y + 11, palette.muted);
-        materialInput.placeholder = zhEn("搜索材料或物品 ID", "Material or ID");
+        materialInput.placeholder = zhEn("搜索材料、物品 ID 或矿辞", "Material, ID or ore name");
         int toggleW = Math.min(96, Math.max(72, sw / 4));
         ui.drawTextInputWithIcon(materialInput, sx + 10, y + 33, sw - 26 - toggleW, 27, RtsIcons.Icon.SEARCH);
         ui.drawButton(fr, sx + sw - toggleW - 10, y + 33, toggleW, 27, zhEn("只看已选", "Selected"),
@@ -124,10 +159,9 @@ final class AspectMaterialsPage {
         String key = tag + "/" + checkedOnly + "/" + search;
         if (!key.equals(filterKey)) {
             filterKey = key;
-            filtered = snapshot.rows(tag).stream().filter(m -> (!checkedOnly || m.selected()) && (search.isEmpty()
-                    || m.key().displayName.toLowerCase(Locale.ROOT).contains(search)
-                    || m.key().registryId.toLowerCase(Locale.ROOT).contains(search))).toList();
+            sourceRows = filterSources(snapshot.rows(tag), search, checkedOnly);
         }
+        List<Material> filtered = sourceRows.rows();
         int bodyX = sx + 8, bodyW = sw - 24;
         int headY = y + 69;
         int unitX = bodyX + bodyW - (bodyW > 330 ? 158 : 136);
@@ -154,6 +188,12 @@ final class AspectMaterialsPage {
                     .collect(Collectors.joining(" · "));
             String note = !m.eligible() ? zhEn("受保护或已失效", "Protected or missing")
                     : m.stock() == 0 ? zhEn("暂无库存", "Out of stock") : others;
+            if (sourceRows.showOrigin().contains(m.key().displayName)) {
+                String id = m.key().registryId;
+                int split = id.indexOf(':');
+                String mod = split > 0 ? id.substring(0, split) : id;
+                note = note.isEmpty() ? mod : mod + " · " + note;
+            }
             normal.draw(normal.trim(m.key().displayName, nameW), textX, ry + (note.isEmpty() ? (rowH - 16) / 2 : 4),
                     m.eligible() ? palette.ink : palette.muted);
             if (!note.isEmpty()) small.draw(small.trim(note, nameW), textX, ry + 20, palette.muted);

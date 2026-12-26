@@ -69,6 +69,7 @@ final class BotaniaPage {
             return;
         }
         String[] labels = Arrays.stream(KINDS).map(k -> k.label).toArray(String[]::new);
+        if (w < 700) labels[Kind.TERRA_PLATE.ordinal()] = zhEn("泰拉凝聚板", "Terra Plate");
         ui.drawTabs("botania_kinds", x, y, w, 28, labels, kind.ordinal(), mx, my, i -> {
             if (kind == KINDS[i]) return;
             kind = KINDS[i];
@@ -154,7 +155,7 @@ final class BotaniaPage {
                 drawInputs(mc, fr, ui, selected, px, top + 51, width, infoH - 43, mx, my);
             }
             if (mx >= px && mx < px + width && my >= top && my < Math.min(top + 48, stationY)) {
-                ui.deferTooltip(selected.displaySummary(), ingredientsText(selected), mx, my);
+                ui.deferTooltip(selected.displaySummary(), selected.requirements + "\n" + ingredientsText(selected), mx, my);
             }
         } else {
             normal.draw(zhEn("请选择配方", "Select a recipe"), px, top + 12, pal.muted);

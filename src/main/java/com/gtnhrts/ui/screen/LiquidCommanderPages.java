@@ -1406,7 +1406,7 @@ final class LiquidCommanderPages {
             crucibleLabels[0] = RtsI18n.zhEn("⚠ 已失效/禁用: ", "⚠ Unavailable: ") + tc4SelectedCruciblePos;
             for (int i = 0; i < cachedCrucibles.size(); i++) {
                 ThaumcraftMagicBridge.CrucibleSnapshot c = cachedCrucibles.get(i);
-                crucibleLabels[1 + i] = c.pos + " (" + c.waterMb + "mB, " + (c.isBoiling() ? "沸腾" : "H=" + c.heat) + ")";
+                crucibleLabels[1 + i] = c.pos + " (" + c.waterMb + "mB, " + (c.isBoiling() ? RtsI18n.zhEn("沸腾", "boiling") : "H=" + c.heat) + ")";
             }
             cIdx = 0;
         } else if (cachedCrucibles.isEmpty()) {
@@ -1416,7 +1416,7 @@ final class LiquidCommanderPages {
             crucibleLabels = new String[cachedCrucibles.size()];
             for (int i = 0; i < cachedCrucibles.size(); i++) {
                 ThaumcraftMagicBridge.CrucibleSnapshot c = cachedCrucibles.get(i);
-                crucibleLabels[i] = c.pos + " (" + c.waterMb + "mB, " + (c.isBoiling() ? "沸腾" : "H=" + c.heat) + ")";
+                crucibleLabels[i] = c.pos + " (" + c.waterMb + "mB, " + (c.isBoiling() ? RtsI18n.zhEn("沸腾", "boiling") : "H=" + c.heat) + ")";
             }
             cIdx = Math.max(0, foundCrucibleIdx);
         }
@@ -1431,8 +1431,8 @@ final class LiquidCommanderPages {
 
         // 目标净增数量
         int cntY = dropY + 38;
-        String gain = RtsI18n.zhEn("目标净增数量：", "Target net gain: ") + tc4CrucibleCount
-                + RtsI18n.zhEn(" · 余量够整份时加做", " · Extra crafts from leftovers");
+        String gain = RtsI18n.zhEn("目标净增数量：", "Net target ") + tc4CrucibleCount
+                + RtsI18n.zhEn(" · 余量够整份时加做", " · Use spare aspects");
         fSub.draw(fSub.trim(gain, rightW - 28), rightX + 14, cntY, pal.ink);
         ui.drawSlider("tc4_crucible_cnt", rightX + 14, cntY + 16, rightW - 28, 1, 256, tc4CrucibleCount,
                 v -> tc4CrucibleCount = Math.max(1, (int) Math.round(v)));
