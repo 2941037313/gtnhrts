@@ -1,6 +1,7 @@
 package com.gtnhrts.production.execution.actions;
 
 import com.gtnhrts.production.execution.ActiveMachineRun;
+import com.gtnhrts.production.execution.ProductionJob;
 import com.gtnhrts.production.execution.TaskReport;
 import com.gtnhrts.production.execution.actions.MachineProcessAction.Mode;
 import com.gtnhrts.production.lines.ProductionLine;
@@ -230,17 +231,19 @@ class MachineInputVisitTest {
         assertEquals(1, run.collectedOutput);
     }
 
-    @Test void partialStockGoesBackForResupplyWithoutClaimingACompleteBatch() throws Exception {
+    @ParameterizedTest @EnumSource(value = Mode.class, names = {"LOAD_ONLY", "FULL"})
+    void partialStockGoesBackForResupplyWithoutClaimingACompleteBatch(Mode mode) throws Exception {
         var run = run(2);
         allowed = true;
         ingots.stackSize = 1;
-        var action = visit(run, Mode.LOAD_ONLY);
+        var action = visit(run, mode);
         assertEquals(DONE, finish(action), action.getFailureReason());
         assertEquals(43, run.remainingItemsToLoad.get(key));
         assertFalse(run.loadedOnce);
         assertEquals(1, machine.getStackInSlot(0).stackSize);
         assertTrue(action.mayHaveInputsInMachine());
         assertFalse(action.canReassignBeforeLoad());
+        assertTrue(ProductionJob.shouldPromoteIncompleteInlineMachineRun(run));
         assertEquals(Map.of(key, 43), run.getRemainingTopUpDeficits());
         bag.setInventorySlotContents(10, new ItemStack(ingots.getItem(), 43));
         var refill = visit(run, Mode.COLLECT_OR_TOPUP);
@@ -249,6 +252,20 @@ class MachineInputVisitTest {
         assertEquals(44, machine.getStackInSlot(0).stackSize);
         assertEquals(0, run.remainingItemsToLoad.get(key));
         assertNull(bag.mainInventory[10]);
+    }
+
+    @Test void aShortJobWithOneFullBatchAlsoFetchesTheRemainderInsteadOfPausing() throws Exception {
+        var run = run(2);
+        allowed = true;
+        ingots.stackSize = 2;
+        var action = visit(run, Mode.FULL);
+        assertEquals(DONE, finish(action), action.getFailureReason());
+        assertTrue(run.loadedOnce);
+        assertFalse(run.isComplete());
+        assertTrue(ProductionJob.shouldPromoteIncompleteInlineMachineRun(run));
+        assertEquals(Map.of(key, 42), run.getRemainingTopUpDeficits());
+        assertEquals(2, machine.getStackInSlot(0).stackSize);
+        assertNull(bag.getItemStack());
     }
 
     @Test void repeatedVisitsWithoutStockExplainTheMissingTopUp() throws Exception {

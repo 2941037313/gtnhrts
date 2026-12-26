@@ -1312,6 +1312,7 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
                     if (station.type == StationType.ENDER_IO && (feed == null || !feed.key().equals(key))) continue;
                     Slot src = findMatchingPlayerSlot(slots, key);
                     if (src == null && exhaustedSolidInputsThisVisit.contains(key)) continue;
+                    if (src != null) exhaustedSolidInputsThisVisit.remove(key);
                     // [FIX-007 / FIX-027]：焦炉桶装杂酚油或储罐灌装配方中，将专供输出流体槽灌装的空桶/空单元预留在玩家背包内
                     int holdBackForTankDrain = 0;
                     if (isCokeOvenBucketRecipe()) {
@@ -1338,9 +1339,10 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
                         int initialSolidNeed = stage.consumedInputs.getOrDefault(key, need);
                         int singleBatchSolid = Math.max(1, initialSolidNeed / Math.max(1, stage.batches));
                         boolean loadedAtLeastOneBatch = (initialSolidNeed - need) >= singleBatchSolid;
-                        if (mode == Mode.COLLECT_OR_TOPUP
-                                || (mode == Mode.LOAD_ONLY && (loadedAnythingThisVisit || loadedAtLeastOneBatch
-                                || station.type == StationType.GT_SINGLEBLOCK && !run.hasUntouchedInputs()))) {
+                        boolean partialDirectLoad = station.type == StationType.GT_SINGLEBLOCK
+                                && run.boundLine == null && !run.hasUntouchedInputs();
+                        if (mode == Mode.COLLECT_OR_TOPUP || partialDirectLoad
+                                || mode == Mode.LOAD_ONLY && (loadedAnythingThisVisit || loadedAtLeastOneBatch)) {
                             // 装不下的剩余补料物品将在机器运行期间于下次折返访问时提取并补投；continue 确保同次访问内其他不同输入继续装填！
                             missingInputSyncTicks = 0;
                             exhaustedSolidInputsThisVisit.add(key);
@@ -1517,6 +1519,8 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
                     }
                 }
 
+                // 短单出发时料齐，抵达时可能只剩一部分。交回同一个 run，调度器只补缺额。
+                boolean needsResupply = mode == Mode.FULL && !exhaustedSolidInputsThisVisit.isEmpty();
                 ShortInput shortage = shortInput(slots);
                 if (shortage != null && (!isStationWorking(te) || run.hasUntouchedInputs())) {
                     if (shortage.onHand) {
@@ -1524,7 +1528,7 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
                         if (++blockedInputTicks <= INPUT_SLOT_SYNC_TICKS) return Status.RUNNING;
                         inputRejected = true;
                         failureReason = inputProblem(shortage);
-                    } else if (mode == Mode.FULL) {
+                    } else if (mode == Mode.FULL && !needsResupply) {
                         failureReason = inputProblem(shortage);
                     } else if (mode == Mode.COLLECT_OR_TOPUP && !loadedAnythingThisVisit) {
                         // 回访没有进展时仍走原来的收料、取料和超时逻辑，避免无货时无限往返。
@@ -1532,7 +1536,7 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
                         return Status.RUNNING;
                     }
                     // 缺货时保留既有投料，让并行调度器按剩余数取料；不记成已经开工。
-                    phase = Phase.CLOSING;
+                    phase = inputRejected && isExtruder() ? Phase.RETRIEVE_AND_CLEANUP : Phase.CLOSING;
                     return Status.RUNNING;
                 }
                 if (missingForFirstExtruderBatch() > 0) {
@@ -1544,7 +1548,7 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
                 run.loadedOnce = true;
 
                 // 并行装填即走模式（LOAD-AND-LEAVE）：立即关闭 GUI，让机器在后台异步运转！
-                if (mode == Mode.LOAD_ONLY) {
+                if (mode == Mode.LOAD_ONLY || needsResupply) {
                     GtnhRtsMod.LOG.info("[MachineProcess] Loaded {} -> leaving to run asynchronously ({})",
                             station.displayName, stage);
                     phase = Phase.CLOSING;
