@@ -1,0 +1,9 @@
+rts.crops.exec.notPlannedTarget=目标不是计划内的作物、农田或允许的位置。
+rts.crops.exec.siteRequirement=土壤、水、光照或关键方块要求未满足。
+rts.crops.exec.materialUnavailable=所需种子、材料或工具不可用。
+rts.crops.exec.dangerousSite=场地危险、未加载或没有安全站位。
+rts.crops.exec.toolDurability=工具耐久不可读或不足，未开始破坏动作。
+rts.crops.exec.receiptUnconfirmed=动作收据未确认，不会重放。
+rts.crops.exec.dropsNotStored=收获产物仅部分入仓。
+rts.crops.exec.lastSourceProtected=最后的亲本种源受保护，未被消耗。
+rts.crops.exec.invalidArgs=作物动作参数无效。
