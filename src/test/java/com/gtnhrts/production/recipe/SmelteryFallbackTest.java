@@ -74,6 +74,9 @@ class SmelteryFallbackTest {
             assertEquals(1, plan.stages.size(), plan.summary);
             var stage = plan.stages.get(0);
             assertEquals(other, stage.station.pos);
+            var selected = com.gtnhrts.production.execution.ProductionJob.StationSelectionPolicy
+                    .selectNearestNonMachineStation(stations, stage, TABLE, null, Set.of());
+            assertEquals(other, selected.pos, "Execution must retain the mold selected by the planner");
             assertEquals(3, stage.batches);
             assertTrue(stage.requiredTools.isEmpty());
             assertEquals(Map.of(MOLD, 1), stage.recipe.supplied());

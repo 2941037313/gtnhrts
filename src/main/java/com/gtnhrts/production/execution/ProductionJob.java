@@ -3467,6 +3467,8 @@ public final class ProductionJob {
     }
 
     private void startStep(IExecutionStep step, int stageIdx, boolean isLoad, boolean isCollect, BlockPos3 highlight) {
+        if (step instanceof TinkersSmelteryAction cast && stageIdx >= 0 && cast.getCastFluidName() != null)
+            cast.reserveOtherWork(dispatch.reservedRunPorts(), reservations.playerReservationsExcluding(stageIdx));
         if (step instanceof ProductionLineAction line && stageIdx >= 0)
             line.withReservations(reservations.playerReservationsExcluding(stageIdx));
         if (step instanceof StorageFetchAction fetch) {
@@ -6265,6 +6267,8 @@ public final class ProductionJob {
             // 匠魂冶炼炉控制器的流体状态及自动化产线（ProductionLine）均与各自特定控制器/产线强绑定
             if (kind == RecipeStep.Kind.TIC_SMELTERY_MELT
                     || kind == RecipeStep.Kind.TIC_SMELTERY_ALLOY
+                    // A mold supplied by a specific table cannot be moved to a nearer empty table.
+                    || (kind == RecipeStep.Kind.TIC_CASTING_TABLE && !stage.recipe.supplied().isEmpty())
                     || kind == RecipeStep.Kind.CHISEL
                     || stage.recipe.isProductionLineRecipe()) {
                 return (occupiedPositions != null && occupiedPositions.contains(stage.station.pos)) ? null : stage.station;

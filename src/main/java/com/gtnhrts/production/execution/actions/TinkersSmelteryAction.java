@@ -1,6 +1,7 @@
 package com.gtnhrts.production.execution.actions;
 
 import com.gtnhrts.production.execution.ProductionInventory;
+import com.gtnhrts.production.execution.TaskManager;
 import com.gtnhrts.world.StorageAccessConfig;
 
 import com.gtnhrts.GtnhRtsMod;
@@ -160,6 +161,14 @@ public final class TinkersSmelteryAction implements IExecutionStep {
     private final IngredientSpec castSpec;
     private final boolean consumeCast;
     private int batchesDone = 0;
+    private java.util.Set<BlockPos3> reservedPorts = java.util.Set.of();
+    private java.util.Map<ItemKey, Integer> reservedItems = java.util.Map.of();
+    private boolean keepExistingMold;
+    private boolean checkedTables;
+    private boolean sharedSmeltery;
+    private int emptyPours;
+    private final List<TinkersSmelteryAction> tables = new ArrayList<>();
+    private TinkersSmelteryAction foreground;
     private boolean sawLiquidInTable = false;
     // [FIX-021]：水龙头熄灭静置计数与台面半满死锁残液拆装自愈状态
     private int faucetIdleSettleTicks = 0;
@@ -400,6 +409,7 @@ public final class TinkersSmelteryAction implements IExecutionStep {
     }
 
     public BlockPos3 getCurrentHighlightPos() {
+        if (foreground != null) return foreground.getCurrentHighlightPos();
         // 残液抽空寻路与点击核验期间高亮指向关联的冶炼炉排液口
         if (phase == Phase.DRAIN_WALK_AND_CLICK || phase == Phase.DRAIN_VERIFY) {
             return drainPos != null ? drainPos : smelteryPos;
@@ -427,6 +437,109 @@ public final class TinkersSmelteryAction implements IExecutionStep {
 
     @Override
     public Status tick(Minecraft mc) {
+        if (!checkedTables && phase == Phase.CAST_CHECK_FLUID && mc != null && mc.theWorld != null && mc.thePlayer != null) {
+            checkedTables = true;
+            startParallelTables(mc);
+        }
+        return tables.isEmpty() ? tickOne(mc) : tickTables(mc);
+    }
+
+    public void reserveOtherWork(java.util.Set<BlockPos3> ports, java.util.Map<ItemKey, Integer> items) {
+        reservedPorts = ports;
+        reservedItems = items;
+    }
+
+    private void startParallelTables(Minecraft mc) {
+        if (consumeCast || smelteryPos == null || castFluidName == null) return;
+        var tile = mc.theWorld.getTileEntity(castingPos.x, castingPos.y, castingPos.z);
+        boolean equipped = castSpec != null && tile instanceof IInventory inv && matchesSpec(inv.getStackInSlot(0), castSpec);
+        keepExistingMold = !streamingCastSlice && equipped;
+        if (targetCastBatches < 2 || usingInstalledCast() && !equipped) return;
+        int carried = castSpec == null ? 0 : usableCasts(mc);
+        var available = CastingTables.find(mc.theWorld, station, castSpec, carried, targetCastBatches,
+                InputOverrideHandler.getPlayerFeet(mc.thePlayer), reservedPorts);
+        if (available.isEmpty() || available.size() == 1 && available.get(0).station().pos.equals(castingPos)) return;
+        for (int i = 0; i < available.size(); i++) {
+            var table = available.get(i).liveStation();
+            // Keep the primary slice's ownership of a cast left by an earlier wave.
+            boolean primary = table.pos.equals(castingPos);
+            var recipe = primary && streamingCastSlice ? stage.recipe : stage.recipe.physical().atStation(table);
+            int count = CastingTables.share(targetCastBatches, available.size(), i);
+            var part = new ProductionPlan.PlannedStage(stage.stageIndex, recipe, table, count,
+                    count * recipe.primaryOutputCount, stage.consumedInputs, stage.requiredTools, stage.dependsOn);
+            var action = new TinkersSmelteryAction(part, false, null, streamingCastSlice, count,
+                    !primary || retrieveCastOnSliceEnd);
+            action.sharedSmeltery = true;
+            tables.add(action);
+        }
+        GtnhRtsMod.LOG.info("[SmelteryCast] Sharing {} batches across {} tables at {}",
+                targetCastBatches, tables.size(), smelteryPos);
+    }
+
+    private int usableCasts(Minecraft mc) {
+        // Do not make optional parallelism depend on freeing the player's protected hotbar.
+        int reserved = 0;
+        for (var entry : reservedItems.entrySet()) {
+            if (castSpec.accepts(entry.getKey())) reserved += entry.getValue();
+        }
+        int inHand = 0;
+        for (int slot = 0; slot < 9; slot++) {
+            var item = mc.thePlayer.inventory.mainInventory[slot];
+            if (item == null || !TaskManager.isReservedProductionHotbarSlot(slot))
+                return Math.max(0, countSpecInInventory(mc, castSpec) - reserved);
+            if (matchesSpec(item, castSpec)) inHand += item.stackSize;
+        }
+        return Math.max(0, inHand - reserved);
+    }
+
+    /** A player can only walk, pour or collect at one position at a time. A full table
+     * cools independently. Never start a second pour while the first is still filling. */
+    private Status tickTables(Minecraft mc) {
+        for (var table : tables) {
+            if (table == foreground || table.phase != Phase.CAST_WAIT_COOL) continue;
+            if (table.tickOne(mc) == Status.FAILED) {
+                failureReason = table.failureReason;
+                return Status.FAILED;
+            }
+        }
+        if (foreground == null) {
+            for (var table : tables) {
+                if (table.phase != Phase.CAST_WAIT_COOL) {
+                    foreground = table;
+                    break;
+                }
+            }
+            if (foreground == null) return Status.RUNNING;
+        }
+        int before = foreground.batchesDone;
+        Status result = foreground.tickOne(mc);
+        batchesDone += foreground.batchesDone - before;
+        if (result == Status.FAILED) {
+            failureReason = foreground.failureReason;
+            return result;
+        }
+        if (result == Status.DONE) {
+            tables.remove(foreground);
+            foreground = null;
+            return tables.isEmpty() ? Status.DONE : Status.RUNNING;
+        }
+        if (foreground.hasFullPour(mc)) {
+            tables.remove(foreground);
+            tables.add(foreground);
+            foreground = null;
+        }
+        return Status.RUNNING;
+    }
+
+    private boolean hasFullPour(Minecraft mc) {
+        if (phase != Phase.CAST_WAIT_COOL) return false;
+        TileEntity tile = mc.theWorld.getTileEntity(castingPos.x, castingPos.y, castingPos.z);
+        var liquid = TinkersRecipeBridge.getCastingLiquid(tile);
+        return liquid != null && liquid.amount >= castFluidPerBatch && liquid.getFluid() != null
+                && castFluidName.equalsIgnoreCase(liquid.getFluid().getName());
+    }
+
+    private Status tickOne(Minecraft mc) {
         if (!canInteract(StorageAccessConfig.get())) {
             failureReason = residualDrainOnly
                     ? RtsI18n.zhEn("冶炼炉或排液口受保护，停止抽取残液", "Smeltery or drain protected, stopped draining")
@@ -933,7 +1046,7 @@ public final class TinkersSmelteryAction implements IExecutionStep {
     }
 
     private boolean usingInstalledCast() {
-        return castSpec != null && !consumeCast && !stage.recipe.supplied().isEmpty();
+        return keepExistingMold || castSpec != null && !consumeCast && !stage.recipe.supplied().isEmpty();
     }
 
     private boolean installedCastStillPresent(TileEntity table) {
@@ -1098,6 +1211,7 @@ public final class TinkersSmelteryAction implements IExecutionStep {
             waitingForTableUpdate = false;
         }
         if (!installedCastStillPresent(te)) return Status.FAILED;
+        if (sharedSmeltery && !availableForParallelPour(mc, te, false)) return Status.FAILED;
         FluidStack curLiq = TinkersRecipeBridge.getCastingLiquid(te);
         if (curLiq != null && curLiq.amount > 0) {
             TileEntity faucetTe = faucetPos != null
@@ -1316,6 +1430,18 @@ public final class TinkersSmelteryAction implements IExecutionStep {
         return Status.RUNNING;
     }
 
+    private boolean availableForParallelPour(Minecraft mc, TileEntity tile, boolean pouring) {
+        if (tile instanceof IInventory inv && inv.getStackInSlot(1) == null
+                && TinkersRecipeBridge.getCastingLiquid(tile) == null
+                && TinkersRecipeBridge.feedsFromSmeltery(mc.theWorld, faucetPos, smelteryPos)) {
+            var mold = inv.getStackInSlot(0);
+            if (mold == null ? !pouring || castSpec == null : castSpec != null && matchesSpec(mold, castSpec))
+                return true;
+        }
+        failureReason = RtsI18n.zhEn("并行浇铸台或模具已变更", "Parallel casting table or mold changed") + " @" + castingPos;
+        return false;
+    }
+
     private Status tickCastPourFaucet(Minecraft mc) {
         // 右键打开浇注口放液前，再次核对水龙头完全静止且冶炼炉最底层流体名称与可用量均满足本批浇筑需求！
         // [FIX-021]：准备下一批浇铸前先确认水龙头上一波注液动画已完全静止，再核验底层流体名称与第 0 层可用液量
@@ -1349,7 +1475,9 @@ public final class TinkersSmelteryAction implements IExecutionStep {
             resetWalk();
             return Status.RUNNING;
         }
-        if (!installedCastStillPresent(mc.theWorld.getTileEntity(castingPos.x, castingPos.y, castingPos.z))) return Status.FAILED;
+        var table = mc.theWorld.getTileEntity(castingPos.x, castingPos.y, castingPos.z);
+        if (!installedCastStillPresent(table) || sharedSmeltery && !availableForParallelPour(mc, table, true))
+            return Status.FAILED;
         NavigationEngine.get().input().rightClickBlockNow(mc, hit);
         // 按本次动作目标批次数（兼容小型冶炼炉流式浇铸切片）记录开闸进度，并重置水龙头熄灭静置计时（FIX-015 / FIX-021）
         GtnhRtsMod.LOG.info("[SmelteryCast] Activated faucet@{} to cast {} ({}/{})",
@@ -1400,7 +1528,9 @@ public final class TinkersSmelteryAction implements IExecutionStep {
         if (CastingSafetyPolicy.isReadyToExtractCastedOutput(
                 hasTableLiquid, faucetPouring, outInSlot1 || outInSlot0, faucetIdleSettleTicks)) {
             resetPickup();
-            resetWalk();
+            // A different table may currently own the player's path.
+            if (walkGoalActive) resetWalk();
+            emptyPours = 0;
             waitTicks = 0;
             retryCount = 0;
             faucetIdleSettleTicks = 0;
@@ -1411,8 +1541,7 @@ public final class TinkersSmelteryAction implements IExecutionStep {
         // 仅当金属液根本未流入浇筑台时才重试点击水龙头（一旦冶炼炉液体已被放出绝不重复点击！）
         if (!sawLiquidInTable && waitTicks > 25 && (curLiq == null || curLiq.amount <= 0)
                 && !faucetPouring && !outInSlot1 && !outInSlot0) {
-            retryCount++;
-            if (retryCount > 4) {
+            if (++emptyPours > 4) {
                 failureReason = "Faucet @" + faucetPos + " failed to pour " + castFluidName
                         + " onto " + station.displayName + " @" + castingPos;
                 return Status.FAILED;
@@ -1884,8 +2013,9 @@ public final class TinkersSmelteryAction implements IExecutionStep {
         }
         for (int i = 9; i < 36; i++) {
             if (main[i] != null && matchesSpec(main[i], spec)) {
+                // Let the inventory transaction settle before using the held item in the world.
                 HeadlessContainerHelper.swapMainInventoryToHotbar(mc, i, targetHotbar);
-                return true;
+                return false;
             }
         }
         return false;
@@ -1964,8 +2094,9 @@ public final class TinkersSmelteryAction implements IExecutionStep {
             return com.gtnhrts.client.RtsI18n.trf("gtnhrts.action.smeltery_alloy",
                     "Smeltery Alloy -> %s", stage.recipe.primaryOutput.displayName);
         }
-        return station.displayName + " -> " + stage.recipe.primaryOutput.displayName
-                + " (" + batchesDone + "/" + stage.batches + ")";
+        String name = tables.size() > 1 ? station.displayName + " ×" + tables.size() : station.displayName;
+        return name + " -> " + stage.recipe.primaryOutput.displayName
+                + " (" + batchesDone + "/" + targetCastBatches + ")";
     }
 
     @Override
@@ -1975,6 +2106,7 @@ public final class TinkersSmelteryAction implements IExecutionStep {
 
     @Override
     public void cancel(Minecraft mc) {
+        if (foreground != null) foreground.cancel(mc);
         if (walkOpen != null) {
             walkOpen.cancel(mc);
             walkOpen = null;

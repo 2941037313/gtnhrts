@@ -2892,6 +2892,21 @@ public final class TinkersRecipeBridge {
         }
     }
 
+    public static boolean feedsFromSmeltery(net.minecraft.world.World world, BlockPos3 faucet, BlockPos3 controller) {
+        if (world == null || controller == null || faucet == null || !isSmelteryAvailable()) return false;
+        TileEntity tile = world.getTileEntity(faucet.x, faucet.y, faucet.z);
+        if (!clsFaucetLogic.isInstance(tile)) return false;
+        try {
+            // FaucetLogic draws from the block opposite the face, not just any nearby drain.
+            var face = (net.minecraftforge.common.util.ForgeDirection)
+                    clsFaucetLogic.getMethod("getForgeDirection").invoke(tile);
+            TileEntity drain = world.getTileEntity(faucet.x - face.offsetX, faucet.y - face.offsetY, faucet.z - face.offsetZ);
+            return isSmelteryDrain(drain) && controller.equals(getDrainMasterPos(drain));
+        } catch (ReflectiveOperationException | RuntimeException ignored) {
+            return false;
+        }
+    }
+
     public static boolean isFaucetActive(TileEntity faucetTe) {
         if (faucetTe == null || !isSmelteryAvailable() || !clsFaucetLogic.isInstance(faucetTe)) return false;
         try {
