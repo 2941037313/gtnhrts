@@ -1,6 +1,7 @@
 package com.gtnhrts.production.execution.actions;
 
 import com.gtnhrts.production.execution.gui.ClickReceipts;
+import com.gtnhrts.production.execution.gui.ChestWindowSync;
 import com.gtnhrts.production.execution.gui.GuiClickDriver;
 import java.util.List;
 import net.minecraft.client.Minecraft;
@@ -22,6 +23,10 @@ final class StorageTransferBalance {
     private boolean consistent = true;
     private boolean acknowledgements = true;
     private boolean depositing;
+    private record Split(Slot source, Slot target, int targetBefore) {}
+    private Split split;
+    private long heldAfter;
+    private boolean pausedSplit;
 
     StorageTransferBalance(Container window, Object host, ItemStack sample, int requested,
                            List<Slot> from, List<Slot> to) {
@@ -49,6 +54,41 @@ final class StorageTransferBalance {
                 && (reopened ? host != null : current == window && current.windowId == id);
     }
 
+    void trackSplit(Slot source, Slot target) {
+        if (host != null && requested > 0 && requested < item.stackSize)
+            split = new Split(source, target, MachineTransfer.count(target.getStack(), item));
+    }
+
+    void pauseSplit() {
+        if (split != null && !depositing && consistent && acknowledgements && lastClick != null && heldAfter > 0)
+            pausedSplit = true;
+    }
+
+    boolean pausedSplit() { return pausedSplit; }
+
+    private boolean matchesStack(ItemStack stack, long expected) {
+        return expected == 0 ? stack == null : expected > 0 && MachineTransfer.count(stack, item) == expected;
+    }
+
+    /** 每次只放行原队列的下一步。拿起整组时 witnessed 包含光标，归还余量时它会相应减少。 */
+    boolean canFinishSplit(Container open, Object liveHost, ItemStack cursor) {
+        if (!pausedSplit || !matches(open, liveHost, false) || !consistent || !settled() || heldAfter <= 0
+                || !matchesStack(cursor, heldAfter)) return false;
+        Slot source = split.source, target = split.target;
+        return open.getSlot(source.slotNumber) == source && open.getSlot(target.slotNumber) == target
+                && matchesStack(source.getStack(), item.stackSize - witnessed)
+                && matchesStack(target.getStack(), split.targetBefore + witnessed - heldAfter)
+                && source.isItemValid(item) && target.isItemValid(item);
+    }
+
+    /** 只认暂停前已确认拿起的数量。重新开箱后必须等整窗同步，避免将空占位槽误认成整组取出。 */
+    int recoveredSplit(Container open, Object liveHost, List<Slot> from, List<Slot> to) {
+        if (!pausedSplit || !matches(open, liveHost, true) || !consistent || !settled() || depositing
+                || (open != window && !ChestWindowSync.received(open))) return -1;
+        long debit = source - count(from);
+        return debit >= 0 && debit <= witnessed && debit == count(to) - destination ? (int) debit : -1;
+    }
+
     /** Count the cursor on the player side throughout a split. Only the change inside
      * each actual click counts. Intervening pipe traffic never contributes to the sum. */
     void dispatch(Minecraft mc, GuiClickDriver clicks, boolean deposit) {
@@ -65,6 +105,7 @@ final class StorageTransferBalance {
         depositing = deposit;
         lastClick = ClickReceipts.live().confirmation(window);
         held = MachineTransfer.count(inventory.getItemStack(), item);
+        heldAfter = held;
         long loss = beforeFrom - count(fromSlots) - (deposit ? held : 0);
         long gain = count(toSlots) + (deposit ? 0 : held) - beforeTo;
         if (lastClick == null) acknowledgements = false;
