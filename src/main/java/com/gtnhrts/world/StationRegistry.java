@@ -483,33 +483,44 @@ public final class StationRegistry {
 
     public List<WorldStation> getUncachedStorageStations(World world, BlockPos3 origin) {
         BlockPos3 feet = origin != null ? origin : currentPlayerFeet();
-        List<WorldStation> out = inspectionTargets(world, feet, false);
+        List<WorldStation> out = inspectionTargets(world, feet, false).targets();
         return feet != null && out.size() > 1 ? ChestIndexAction.Routing.sortNearestNeighborStations(out, feet, null) : out;
     }
 
     /** 显式检查会重读刚盘点过的实体箱。已直接同步的库存和随身背包仍按各自的刷新策略处理。 */
     public List<WorldStation> inspectionStations(World world, BlockPos3 feet) {
+        return planStorageInspection(world, feet).targets();
+    }
+
+    public record StorageInspection(List<WorldStation> targets, boolean hasSyncedStorage) {}
+
+    public StorageInspection planStorageInspection(World world, BlockPos3 feet) {
         return inspectionTargets(world, feet, true);
     }
 
-    private List<WorldStation> inspectionTargets(World world, BlockPos3 feet, boolean refreshPhysical) {
+    private StorageInspection inspectionTargets(World world, BlockPos3 feet, boolean refreshPhysical) {
         List<WorldStation> out = new ArrayList<>();
+        boolean synced = false;
         Set<BlockPos3> seen = new HashSet<>();
         StorageAccessConfig access = StorageAccessConfig.get();
         for (WorldStation s : allDiscoveredStations.values()) {
             if (s.type != StationType.STORAGE || seen.contains(s.pos) || !access.inStorageRange(s.pos, feet)
                     || !access.isStorageReadable(s.pos, feet)) continue;
             StorageObservation state = observations.get(s.pos);
-            if ((!refreshPhysical || WorldStation.isZeroWalkVirtualStorage(s.pos)
-                    || state != null && state.source() == Source.SYNCED) && !needsStorageInspection(s.pos)) continue;
             BlockPos3 partner = access.chestPartner(s.pos);
             if (partner != null && !access.isStorageReadable(partner, feet)) continue;
+            boolean direct = state != null && state.source() == Source.SYNCED;
+            boolean virtual = WorldStation.isZeroWalkVirtualStorage(s.pos);
+            if ((!refreshPhysical || virtual || direct) && !needsStorageInspection(s.pos)) {
+                synced |= direct && !virtual;
+                continue;
+            }
             // 排序和统计之前去掉本次不能开的箱子，实际到访时还会重新检查。
             if (skipChestInspection(world, s.pos)) continue;
             out.add(s);
             if (partner != null) seen.add(partner);
         }
-        return out;
+        return new StorageInspection(out, synced);
     }
 
     public List<WorldStation> getStations() {

@@ -644,13 +644,15 @@ final class WorkAreaPage {
         var world = mc.theWorld;
         var feet = com.gtnhrts.navigation.control.InputOverrideHandler.getPlayerFeet(mc.thePlayer);
         // The actual inspection repeats discovery at start. This count is a preview, never a list of authorized targets.
-        int known = StationRegistry.get().inspectionStations(world, feet).size();
-        String summary = known > 0 ? zhEn("范围内已发现 " + known + " 个容器", known + " known containers in range")
+        var inspection = StationRegistry.get().planStorageInspection(world, feet);
+        int known = inspection.targets().size();
+        String summary = known > 0 ? zhEn("需打开 " + known + " 个容器", "Containers to open · " + known)
+                : inspection.hasSyncedStorage() ? zhEn("已有库存同步，重新检查工作区", "Stock synced · Recheck work area")
                 : zhEn("检查工作范围内的容器", "Check containers in range");
         String key = com.gtnhrts.client.RtsKeyHandler.stopAllKeyLabel();
         if (!(mc.currentScreen instanceof LiquidCommanderScreen screen)) return;
         screen.confirm(new ActionConfirmation(summary,
-                zhEn("逐个走近开箱 · 按 " + key + " 停止", "Visit and open each · " + key + " to stop"),
+                zhEn("按需走近开箱 · 按 " + key + " 停止", "Open as needed · " + key + " to stop"),
                 zhEn("检查库存", "Check stock"), false, () -> {
             if (world != mc.theWorld || mc.thePlayer == null) return;
             if (TaskManager.get().terminalBusy()) {

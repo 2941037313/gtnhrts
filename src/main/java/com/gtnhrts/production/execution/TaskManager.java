@@ -3201,15 +3201,22 @@ public final class TaskManager {
     }
 
     public boolean startStorageIndex(boolean forceRefreshWireless) {
+        return checkStorage(forceRefreshWireless) == StockCheck.STARTED;
+    }
+
+    public enum StockCheck { STARTED, SYNCED, UNAVAILABLE }
+
+    public StockCheck checkStorage(boolean forceRefreshWireless) {
         Minecraft mc = Minecraft.getMinecraft();
-        if (mc == null || mc.thePlayer == null || mc.theWorld == null) return false;
+        if (mc == null || mc.thePlayer == null || mc.theWorld == null) return StockCheck.UNAVAILABLE;
         if (terminalBusy()) {
             setNotice(RtsI18n.zhEn("请等当前任务结束再检查库存", "Finish the current task before checking stock"));
-            return false;
+            return StockCheck.UNAVAILABLE;
         }
         StationRegistry.get().scanAroundPlayer();
         BlockPos3 feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
-        List<WorldStation> targets = StationRegistry.get().inspectionStations(mc.theWorld, feet);
+        var inspection = StationRegistry.get().planStorageInspection(mc.theWorld, feet);
+        List<WorldStation> targets = inspection.targets();
         if (forceRefreshWireless && StorageAccessConfig.get().isStorageReadable(StationRegistry.AE2_WIRELESS_POS, feet)
                 && UnifiedStorageBridge.hasLinkedWirelessTerminal(mc.thePlayer)
                 && targets.stream().noneMatch(ws -> StationRegistry.AE2_WIRELESS_POS.equals(ws.pos))) {
@@ -3217,12 +3224,16 @@ public final class TaskManager {
                     RtsI18n.zhEn("AE2 无线终端", "AE2 Wireless Terminal")));
         }
         if (targets.isEmpty()) {
+            if (inspection.hasSyncedStorage()) {
+                setNotice(RtsI18n.zhEn("库存已同步，无需开箱", "Stock synced. No containers need opening."));
+                return StockCheck.SYNCED;
+            }
             setNotice(RtsI18n.zhEn("附近没有需要开箱检查的容器", "No nearby containers need opening"));
-            return false;
+            return StockCheck.UNAVAILABLE;
         }
         activeChestIndex = ChestIndexAction.inspect(mc, targets);
         setNotice(activeChestIndex.getStatusText());
-        return true;
+        return StockCheck.STARTED;
     }
 
     /** 可无头测试的纯 Java 策略：决定触发箱子索引回退还是立即弹出缺料提示。 */

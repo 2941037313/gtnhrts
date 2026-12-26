@@ -169,6 +169,34 @@ class StationProtectionTest {
     }
 
     @Test
+    void inspectionDistinguishesSyncedDrawersFromMissingOrUnreadableStorage() {
+        assertFalse(registry.planStorageInspection(null, outside).hasSyncedStorage());
+        var drawer = WorldStation.storage(inside, "抽屉");
+        registry.registerScannedTile(drawer, null, outside);
+        registry.cacheStorageSnapshot(inside, null, Map.of(iron, 8), 0, 1L,
+                StorageObservation.Source.SYNCED, "drawer", Map.of());
+        var stale = registry.planStorageInspection(null, outside);
+        assertFalse(stale.hasSyncedStorage());
+        assertEquals(singletonList(drawer), stale.targets());
+
+        registry.cacheStorageSnapshot(inside, null, Map.of(), 0, System.currentTimeMillis(),
+                StorageObservation.Source.SYNCED, "drawer", Map.of());
+        var synced = registry.planStorageInspection(null, outside);
+        assertTrue(synced.hasSyncedStorage(), "An empty synced drawer is still a successful inspection");
+        assertTrue(synced.targets().isEmpty());
+
+        var chest = WorldStation.storage(inside.offset(2, 0, 0), "箱子");
+        registry.registerScannedTile(chest, null, outside);
+        var mixed = registry.planStorageInspection(null, outside);
+        assertTrue(mixed.hasSyncedStorage());
+        assertEquals(singletonList(chest), mixed.targets());
+        manual.addBlock(inside);
+        var blocked = registry.planStorageInspection(null, outside);
+        assertFalse(blocked.hasSyncedStorage());
+        assertEquals(singletonList(chest), blocked.targets());
+    }
+
+    @Test
     void reducingRangeKeepsHistoryButDropsTheFourthRingFromBothInspectionQueuesAndPlanning() {
         var fourthRing = outside.offset(64, 0, 0);
         var chest = WorldStation.storage(fourthRing, "箱子");

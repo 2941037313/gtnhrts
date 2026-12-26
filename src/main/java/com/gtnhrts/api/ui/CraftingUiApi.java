@@ -1144,10 +1144,12 @@ public final class CraftingUiApi {
     }
 
     public UiActionResult startStorageIndex(boolean forceRefreshWireless) {
-        boolean ok = TaskManager.get().startStorageIndex(forceRefreshWireless);
-        return ok
-                ? UiActionResult.ok(RtsI18n.zhEn("正在逐个开箱检查库存", "Checking stock in each nearby container"))
-                : UiActionResult.fail("INDEX_FAILED", TaskManager.get().getLastNotice());
+        TaskManager tasks = TaskManager.get();
+        return switch (tasks.checkStorage(forceRefreshWireless)) {
+            case STARTED -> UiActionResult.ok(RtsI18n.zhEn("正在逐个开箱检查库存", "Checking stock in each nearby container"));
+            case SYNCED -> UiActionResult.ok(tasks.getLastNotice());
+            case UNAVAILABLE -> UiActionResult.fail("INDEX_FAILED", tasks.getLastNotice());
+        };
     }
 
     public UiActionResult clearStorageCache(boolean deleteDiskFile) {
