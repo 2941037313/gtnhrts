@@ -41,6 +41,7 @@ final class CraftTerminal {
     private Sort sort = preference(RtsConfig.terminalSort, Sort.COUNT);
     private ItemKey hovered;
     private TerminalInventoryGrid inventoryGrid;
+    private CommanderBounds noticeArea;
     private int pickupIndex = -1;
     private long lastClick;
     private TerminalReview review;
@@ -78,6 +79,8 @@ final class CraftTerminal {
         }
         editor = new PatternEditor(ui, toast, host);
     }
+
+    CommanderBounds noticeArea() { return noticeArea; }
 
     void invalidate() {
         query = null;
@@ -181,6 +184,7 @@ final class CraftTerminal {
     void leave() {
         detachGrid();
         inventoryGrid = null;
+        noticeArea = null;
         hovered = null;
         search.leave();
     }
@@ -283,7 +287,11 @@ final class CraftTerminal {
                     : zhEn(total + " 项 · 显示 " + range, total + (total == 1 ? " item" : " items") + " · " + range);
             right(value, 0, 0, w - 2, h, 11, k.colors.muted);
         });
-        if (layout.bagPitch() > 0) besideBag(k, layout.besideBag().below(InventoryLayout.BAG_HEADER), board);
+        noticeArea = null;
+        if (layout.bagPitch() > 0) {
+            boolean free = besideBag(k, layout.besideBag().below(InventoryLayout.BAG_HEADER), board);
+            noticeArea = layout.noticeArea(free).move(k.window.x(), k.window.y());
+        }
     }
 
     private void introduction(CommanderWidgets k, CommanderBounds b) {
@@ -306,14 +314,13 @@ final class CraftTerminal {
                 () -> { if (!carrying()) { RtsConfig.uiShowTerminalTips = false; RtsConfig.save(); } });
     }
 
-    private void besideBag(CommanderWidgets k, CommanderBounds b, OrderBoard board) {
-        if (b.w() < 116 || b.h() < 28) return;
-        if (board.inventorySummary(k, b)) return;
+    private boolean besideBag(CommanderWidgets k, CommanderBounds b, OrderBoard board) {
+        if (b.w() < 116 || b.h() < 28 || board.inventorySummary(k, b)) return false;
         if (!patterns.isEmpty()) {
             k.button(b.top(24).left(135), zhEn("我的配方 ›", "My recipes ›"), Style.TEXT,
                     () -> host.openCraftingSubTab("patterns"));
             int size = Math.min(34, b.h() - 28);
-            if (size < 20) return;
+            if (size < 20) return false;
             int cols = b.w() / (size + 4), index = 0;
             for (var key : patterns.values()) {
                 if (index >= Math.min(cols, 12)) break;
@@ -332,12 +339,15 @@ final class CraftTerminal {
                 button.child(display(key, stack, size - 4).pos(2, 2));
                 k.root.child(button.pos(cell.x(), cell.y()));
             }
-        } else if (RtsConfig.uiShowInventoryShortcuts && b.w() >= 172) {
+            return false;
+        }
+        if (RtsConfig.uiShowInventoryShortcuts && b.w() >= 172) {
             String store = zhEn("Shift + 左键  存整叠", "Shift-click  Store stack");
             String drain = zhEn("Ctrl + Shift + 左键  卸液一件", "Ctrl + Shift-click  Drain one");
             String order = zhEn("中键  选数量", "Middle-click  Amount");
             String recipes = zhEn("R  配方   ·   U  用途", "R  Recipes   ·   U  Uses");
             k.paint(b.before(26), (w, h, over) -> {
+                if (host.hasPanelNotice()) return;
                 if (w >= 326) {
                     center(store + "   ·   " + drain,0,h/2 - 20,w,20,11,k.colors.muted);
                     center(order + "   ·   " + recipes,0,h/2,w,20,11,k.colors.muted);
@@ -351,6 +361,7 @@ final class CraftTerminal {
             k.icon(b.right(24).top(24), RtsIcons.Icon.CLOSE, zhEn("隐藏快捷键提示", "Hide shortcuts"),
                     () -> { RtsConfig.uiShowInventoryShortcuts = false; RtsConfig.save(); });
         }
+        return true;
     }
 
     private void empty(CommanderWidgets k, CommanderBounds grid, Empty state) {

@@ -1098,6 +1098,8 @@ public final class LiquidCommanderScreen extends GuiContainer {
         histIdx = history.size() - 1;
     }
 
+    boolean hasPanelNotice() { return notices.active(); }
+
     void showToast(String msg) {
         notices.add(msg, false, System.currentTimeMillis());
     }
@@ -1636,7 +1638,8 @@ public final class LiquidCommanderScreen extends GuiContainer {
                 @Override public void accept(String s) { showToast(s); }
             });
 
-            notices.draw(ui, new CommanderBounds(shellX, shellY, shellW, shellH), vmx, vmy, pal,
+            notices.draw(ui, new CommanderBounds(shellX, shellY, shellW, shellH),
+                    inventoryVisible ? terminal.noticeArea() : null, vmx, vmy, pal,
                     isModalOpen() || ui.isPopupOpen() || holdingTerminalStack()
                             || inGlobalSearch.id.equals(ui.getFocusedInputId()));
 

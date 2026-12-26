@@ -57,6 +57,15 @@ record InventoryLayout(CommanderBounds search, CommanderBounds filters, Commande
         return new CommanderBounds(left, bag.y(), filters.right() - left, bag.h());
     }
 
+    // Keep both feedback cards and their click targets clear of all four inventory rows.
+    CommanderBounds noticeArea(boolean freeBesideBag) {
+        if (bagPitch == 0) return null;
+        var side = besideBag().below(BAG_HEADER);
+        if (freeBesideBag && side.w() >= 172) return side.before(26);
+        return new CommanderBounds(search.x(), bag.y() - CommanderBounds.GAP - 68,
+                filters.right() - search.x(), 68);
+    }
+
     int firstVisible(int offset, int size) {
         if (size <= 0) return 0;
         return Math.min(size, 1 + Math.max(0, Math.min(offset, scrollLimit(size))) / rowPitch * columns);

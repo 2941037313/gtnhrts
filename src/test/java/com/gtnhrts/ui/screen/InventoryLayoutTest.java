@@ -7,6 +7,29 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 class InventoryLayoutTest {
+    @Test void feedbackNeverInterceptsAShiftClickEvenWithAMaximizedBackpack() {
+        for (int width : new int[]{236, 380, 620, 830, 1164}) {
+            for (int pitch : new int[]{0, 20, 36, 54, 64}) {
+                for (boolean free : new boolean[]{true, false}) {
+                    var layout = InventoryLayout.fitWithBag(new CommanderBounds(8, 42, width, 586), 24, false, pitch);
+                    var grid = layout.backpack(220, 43);
+                    var area = layout.noticeArea(free).move(220, 43);
+                    for (int count : new int[]{1, 2}) {
+                        for (int i = 0; i < count; i++) {
+                            var card = PanelNotices.inArea(area, area.w(), i, count);
+                            assertTrue(card.x() >= area.x() && card.right() <= area.right());
+                            assertTrue(card.y() >= area.y() && card.bottom() <= area.bottom());
+                            assertTrue(card.bottom() <= grid.top() - InventoryLayout.BAG_HEADER
+                                    || card.x() >= grid.left() + grid.width());
+                        }
+                    }
+                }
+            }
+        }
+        var folded = InventoryLayout.fit(new CommanderBounds(0, 0, 800, 530), 24, true);
+        assertNull(folded.noticeArea(true));
+    }
+
     @Test void defaultIsRoomyAcrossGuiScalesAndExistingChoicesKeepTheirIds() {
         int saved = RtsConfig.uiDensity;
         try {

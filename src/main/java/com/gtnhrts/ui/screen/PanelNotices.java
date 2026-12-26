@@ -47,15 +47,28 @@ final class PanelNotices {
         return new CommanderBounds(window.cx() - width / 2, bottom - 32, width, 32);
     }
 
-    void draw(LiquidWidgets ui, CommanderBounds window, int mx, int my, RtsTheme.Palette colors, boolean covered) {
+    static CommanderBounds inArea(CommanderBounds area, int width, int index, int count) {
+        int top = area.cy() - 16 + (count - 1) * 18 - index * 36;
+        return new CommanderBounds(area.cx() - width / 2, top, width, 32);
+    }
+
+    boolean active() {
+        if (!pending.isEmpty()) expire(System.currentTimeMillis());
+        return !pending.isEmpty();
+    }
+
+    void draw(LiquidWidgets ui, CommanderBounds window, CommanderBounds area, int mx, int my,
+              RtsTheme.Palette colors, boolean covered) {
         shown.clear();
         if (covered || pending.isEmpty()) return;
         var font = RtsTrueTypeFont.bold(13);
-        for (var n : visible(System.currentTimeMillis())) {
-            int max = Math.max(112, window.w() - 28);
+        var cards = visible(System.currentTimeMillis());
+        int max = area == null ? Math.max(112, window.w() - 28) : area.w();
+        for (var n : cards) {
             String text = font.trim(n.text, max - 56);
             int width = Math.min(max, (int) Math.ceil(font.width(text)) + 56);
-            var b = bounds(window, width, shown.size());
+            var b = area == null ? bounds(window, width, shown.size())
+                    : inArea(area, width, shown.size(), cards.size());
             var close = b.right(28);
             shown.add(new Painted(n, b));
             CommanderSkin.toastBox(colors, b.x(), b.y(), b.w(), b.h(),
