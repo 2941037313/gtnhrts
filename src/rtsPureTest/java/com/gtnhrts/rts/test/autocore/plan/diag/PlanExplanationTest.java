@@ -36,7 +36,7 @@ class PlanExplanationTest {
         assertEquals(PlanExplanation.ARG_KEYS.stream().filter(k->k.equals("resource")||k.equals("budgetField")||k.equals("elapsedMillis")||k.equals("truncatedSteps")).toList(),
                 List.of("resource","budgetField","elapsedMillis","truncatedSteps").stream().filter(PlanExplanation.ARG_KEYS::contains).toList());
     }
-    @Test void unknownArgsWrongTypesOrBadStageAreRejected(){ 
+    @Test void unknownArgsWrongTypesOrBadStageAreRejected(){
         assertThrows(IllegalArgumentException.class,()->new PlanExplanation("RTS-PLAN-007",PlanSeverity.ERROR,"plan.shortage.no_recipe",Map.of("portEvidence","x"),0,"n"));
         assertThrows(IllegalArgumentException.class,()->new PlanExplanation("RTS-PLAN-007",PlanSeverity.ERROR,"plan.shortage.no_recipe",Map.of("routes","gt:make"),0,"n"));
         assertThrows(IllegalArgumentException.class,()->new PlanExplanation("RTS-PLAN-007",PlanSeverity.ERROR,"plan.shortage.no_recipe",Map.of("routes",List.of(7)),0,"n"));
