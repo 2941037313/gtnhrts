@@ -131,6 +131,7 @@ public final class RtsDevE2EHarness {
     private boolean initialCombined;
     private EnderIoE2E enderIo;
     private Ae2WorkbenchE2E ae2Workbench;
+    private InfinityWorkbenchE2E infinityWorkbench;
     private DevWorldReloadE2E checkDifficulty;
     private boolean sawHiddenWorkbench;
     private final boolean projectionTestMode;
@@ -247,6 +248,7 @@ public final class RtsDevE2EHarness {
         AssemblerRemainderCheck checkAssembler = null;
         boolean checkEnderIo = false;
         boolean checkAe2Workbench = false;
+        boolean checkInfinityWorkbench = false;
         boolean checkDifficulty = false;
         boolean projectionMode = false;
         boolean drawerSandbox = false;
@@ -270,6 +272,9 @@ public final class RtsDevE2EHarness {
                 } else if ("ae2_workbench_e2e".equalsIgnoreCase(content)) {
                     enableCkpts = false;
                     commanderUi = checkWorkbench = checkAe2Workbench = true;
+                } else if ("infinity_workbench_e2e".equalsIgnoreCase(content)) {
+                    enableCkpts = false;
+                    commanderUi = checkWorkbench = checkInfinityWorkbench = true;
                 } else if ("peaceful_e2e".equalsIgnoreCase(content)) {
                     enableCkpts = false;
                     commanderUi = checkWorkbench = checkDifficulty = true;
@@ -315,6 +320,7 @@ public final class RtsDevE2EHarness {
         harness.assemblerCheck = checkAssembler;
         if (checkEnderIo) harness.enderIo = new EnderIoE2E();
         if (checkAe2Workbench) harness.ae2Workbench = new Ae2WorkbenchE2E();
+        if (checkInfinityWorkbench) harness.infinityWorkbench = new InfinityWorkbenchE2E();
         if (checkDifficulty) harness.checkDifficulty = new DevWorldReloadE2E();
         if (commanderUi) GtnhRtsMod.LOG.info("[E2E] Running commander UI checks");
         FMLCommonHandler.instance().bus().register(harness);
@@ -1275,6 +1281,8 @@ public final class RtsDevE2EHarness {
                     if (assemblerCheck.tick(mc, stageTicks, serverTasks::add, this::assertCheck)) writeReportAndShutdown(mc);
                 } else if (checkDifficulty != null) {
                     if (checkDifficulty.tick(mc, stageTicks, serverTasks, this::assertCheck)) writeReportAndShutdown(mc);
+                } else if (infinityWorkbench != null) {
+                    if (infinityWorkbench.tick(mc, stageTicks, serverTasks, this::assertCheck)) writeReportAndShutdown(mc);
                 } else if (ae2Workbench != null) {
                     if (ae2Workbench.tick(mc, stageTicks, serverTasks, this::assertCheck)) writeReportAndShutdown(mc);
                 } else if (enderIo != null) {
