@@ -1,5 +1,7 @@
 package com.gtnhrts.production.execution;
 
+import com.gtnhrts.compat.UnifiedStorageBridge;
+import com.gtnhrts.compat.FunctionalDrawer;
 import com.gtnhrts.production.execution.ProductionJob.EmptyDrainContainerPolicy;
 import com.gtnhrts.production.execution.ProductionJob.FluidContainerReservationPolicy;
 import com.gtnhrts.production.execution.actions.MachineProcessAction;
@@ -22,6 +24,7 @@ import net.minecraftforge.fluids.FluidStack;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.function.Function;
 
 final class FluidContainers {
     private FluidContainers() {}
@@ -195,6 +198,59 @@ final class FluidContainers {
             BlockPos3 tankPos,
             int tankFluidNeedMb,
             FluidStack fluid, boolean standaloneTank) {
+        return prefetchEmpty(chestSnap, rawChestSnap, globalSolidReserve, playerFeet, tankPos, tankFluidNeedMb,
+                fluid, standaloneTank, null);
+    }
+
+    /** 原生 ME 流体和流体抽屉都不自带容器。只预取能实际装液的空容器，保留实物预留和可达规则。 */
+    static StorageFetchAction prefetchForNativeFluid(Minecraft mc, Map<BlockPos3, Map<ItemKey, Integer>> chestSnap,
+            Map<BlockPos3, Map<ItemKey, Integer>> rawChestSnap, Map<ItemKey, Integer> globalReserve,
+            Map<ItemKey, Integer> playerReserve, BlockPos3 feet, BlockPos3 pos, Map<ItemKey, Integer> deficits,
+            java.util.function.Supplier<MultiblockBatch> batch) {
+        var nativeStock = StationRegistry.get().ae2Fluids(pos);
+        var tanks = WorldStation.isZeroWalkVirtualStorage(pos) || mc.theWorld == null ? null
+                : FunctionalDrawer.tanks(mc.theWorld.getTileEntity(pos.x, pos.y, pos.z));
+        if (nativeStock.isEmpty() && tanks == null) return null;
+        var group = batch.get();
+        for (var deficit : deficits.entrySet()) {
+            ItemKey key = deficit.getKey();
+            if (key == null || !key.isFluid() || deficit.getValue() == null || deficit.getValue() <= 0) continue;
+            int requested = group == null ? deficit.getValue() : Math.min(deficit.getValue(), group.portion(key));
+            int available = StorageCapacity.countMatching(chestSnap.get(pos), key);
+            if (requested <= 0 || available <= 0) continue;
+            long nativeAmount = tanks == null ? nativeStock.getOrDefault(key, 0L) : available;
+            if (nativeAmount <= 0 || available - nativeAmount >= requested) continue;
+            int need = (int) Math.min(requested, nativeAmount);
+            FluidStack request = ItemKeyAdapter.toFluidStack(key, need);
+            if (request == null) continue;
+            Function<ItemStack, UnifiedStorageBridge.FluidExchange> preview = stack -> {
+                if (tanks == null) return UnifiedStorageBridge.ae2FluidExchange(stack, request);
+                for (var tank : tanks.slots()) {
+                    if (!key.equals(tank.key()) || tank.amount() <= 0) continue;
+                    var exchange = FunctionalDrawer.exchange(stack, tank.offered());
+                    if (exchange != null) return exchange;
+                }
+                return null;
+            };
+            var pending = playerReserve == null ? null : new LinkedHashMap<>(playerReserve);
+            boolean carrying = false;
+            for (ItemStack stack : ProductionInventory.slots(mc.thePlayer.inventory.mainInventory)) {
+                if (ProductionInventory.availableInStack(stack, pending) > 0 && preview.apply(stack) != null) {
+                    carrying = true;
+                    break;
+                }
+            }
+            if (carrying) continue;
+            var prefetch = prefetchEmpty(chestSnap, rawChestSnap, globalReserve, feet, pos, need, request, false, preview);
+            if (prefetch != null) return prefetch;
+        }
+        return null;
+    }
+
+    private static StorageFetchAction prefetchEmpty(Map<BlockPos3, Map<ItemKey, Integer>> chestSnap,
+            Map<BlockPos3, Map<ItemKey, Integer>> rawChestSnap, Map<ItemKey, Integer> globalSolidReserve,
+            BlockPos3 playerFeet, BlockPos3 tankPos, int tankFluidNeedMb, FluidStack fluid,
+            boolean standaloneTank, Function<ItemStack, UnifiedStorageBridge.FluidExchange> preview) {
         if (chestSnap == null || chestSnap.isEmpty() || tankFluidNeedMb <= 0) return null;
         BlockPos3 bestChest = null;
         ItemKey bestEmptyKey = null;
@@ -206,7 +262,7 @@ final class FluidContainers {
         for (Map.Entry<BlockPos3, Map<ItemKey, Integer>> ce : chestSnap.entrySet()) {
             BlockPos3 cPos = ce.getKey();
             Map<ItemKey, Integer> stock = ce.getValue();
-            if (cPos == null || cPos.equals(tankPos) || stock == null || stock.isEmpty()) continue;
+            if (cPos == null || preview == null && cPos.equals(tankPos) || stock == null || stock.isEmpty()) continue;
             double distSq = WorldStation.effectiveStorageDistSq(cPos, playerFeet);
             Map<ItemKey, Integer> localReserve = null;
             for (Map.Entry<ItemKey, Integer> se : stock.entrySet()) {
@@ -223,11 +279,18 @@ final class FluidContainers {
                 }
                 ItemStack probe = ItemKeyAdapter.toStack(ck);
                 if (probe == null || probe.getItem() == null) continue;
-                int fill = TankContainerFill.bulkFillAmount(probe, fluid, tankFluidNeedMb, standaloneTank);
-                if (fill == 0 && TankContainerFill.check(probe, fluid, standaloneTank) == TankContainerFill.UNAVAILABLE) continue;
+                int fill;
+                if (preview != null) {
+                    var exchange = preview.apply(probe);
+                    if (exchange == null) continue;
+                    fill = exchange.amount();
+                } else {
+                    fill = TankContainerFill.bulkFillAmount(probe, fluid, tankFluidNeedMb, standaloneTank);
+                    if (fill == 0 && TankContainerFill.check(probe, fluid, standaloneTank) == TankContainerFill.UNAVAILABLE) continue;
+                }
                 boolean stackable = probe.getMaxStackSize() > 1;
-                int want = fill == 0 && stackable
-                        ? Math.min(avail, Math.min(64, 1 + (tankFluidNeedMb - 1) / 1000))
+                int want = (preview != null || fill == 0) && stackable
+                        ? Math.min(avail, Math.min(64, 1 + (tankFluidNeedMb - 1) / (preview != null ? fill : 1000)))
                         : 1;
                 boolean better = bestChest == null || fill > bestFill || (fill == bestFill && ((stackable && !bestStackable)
                         || (stackable == bestStackable && distSq < bestDistSq - 1.0E-6D)));

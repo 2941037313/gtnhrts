@@ -1,0 +1,173 @@
+package com.gtnhrts.compat;
+
+import com.gtnhrts.compat.FunctionalDrawer.Slot;
+import com.gtnhrts.compat.FunctionalDrawer.View;
+import net.minecraft.item.Item;
+import net.minecraft.item.ItemStack;
+import net.minecraft.nbt.NBTTagCompound;
+import net.minecraftforge.fluids.Fluid;
+import net.minecraftforge.fluids.FluidStack;
+import net.minecraftforge.fluids.IFluidContainerItem;
+import org.junit.jupiter.api.Test;
+
+import java.util.List;
+
+import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
+
+class FunctionalDrawerTest {
+    private static final String TILE = "com.hfstudio.functionalstorage.common.tile.";
+    private final Item item = new Item();
+    private static final Fluid WATER = new Fluid("water");
+
+    private static FluidStack water(int amount) {
+        var sample = mock(FluidStack.class);
+        sample.amount = amount;
+        when(sample.getFluid()).thenReturn(WATER);
+        when(sample.copy()).thenAnswer(call -> water(sample.amount));
+        when(sample.isFluidEqual(org.mockito.ArgumentMatchers.any(FluidStack.class)))
+                .thenAnswer(call -> ((FluidStack) call.getArgument(0)).getFluid() == WATER);
+        return sample;
+    }
+
+    private static class Cell extends Item implements IFluidContainerItem {
+        @Override public int getCapacity(ItemStack stack) { return 1000; }
+        @Override public FluidStack getFluid(ItemStack stack) {
+            return stack.hasTagCompound() ? water(stack.getTagCompound().getInteger("amount")) : null;
+        }
+        @Override public int fill(ItemStack stack, FluidStack resource, boolean commit) {
+            int amount = Math.min(getCapacity(stack), resource.amount);
+            if (commit) {
+                stack.setTagCompound(new NBTTagCompound());
+                stack.getTagCompound().setInteger("amount", amount);
+            }
+            return amount;
+        }
+        @Override public FluidStack drain(ItemStack stack, int amount, boolean commit) {
+            var fluid = getFluid(stack);
+            if (fluid == null || amount <= 0) return null;
+            int drained = Math.min(fluid.amount, amount);
+            if (commit) {
+                if (drained == fluid.amount) stack.setTagCompound(null);
+                else stack.getTagCompound().setInteger("amount", fluid.amount - drained);
+            }
+            return water(drained);
+        }
+    }
+
+    @Test void partialReturnMustReproduceTheExactCellIncludingAllNonFluidData() {
+        var original = new ItemStack(new Cell());
+        var fill = FunctionalDrawer.exchange(original, water(144));
+        var returned = FunctionalDrawer.exchange(original, water(44)).output();
+        var drain = FunctionalDrawer.exchange(fill.output(), null);
+        assertEquals(44, fill.partialResult(returned).amount());
+        assertEquals(100, drain.partialResult(returned).amount());
+        assertEquals(144, drain.input().getTagCompound().getInteger("amount"));
+        assertNull(drain.partialResult(fill.output()));
+        assertNull(drain.partialResult(original));
+        assertNull(drain.partialResult(FunctionalDrawer.exchange(original, water(145)).output()));
+        returned.stackSize = 2;
+        assertNull(drain.partialResult(returned));
+        returned.stackSize = 1;
+        returned.getTagCompound().setInteger("charge", 10);
+        assertNull(drain.partialResult(returned));
+        assertNull(fill.partialResult(returned));
+    }
+
+    @Test void drawerOffersItsRealBalanceAndOnlyAnEmptyCellMayWithdraw() {
+        var original = new ItemStack(new Cell(), 4);
+        var fill = FunctionalDrawer.exchange(original, water(144));
+        assertNotNull(fill);
+        assertEquals(144, fill.amount());
+        assertEquals(1, fill.output().stackSize);
+        assertEquals(4, original.stackSize);
+        assertFalse(original.hasTagCompound());
+        assertEquals(1000, FunctionalDrawer.exchange(original, water(1744)).amount());
+        assertNull(FunctionalDrawer.exchange(fill.output(), water(1000)));
+        var drain = FunctionalDrawer.exchange(fill.output(), null);
+        assertNotNull(drain);
+        assertEquals(144, drain.amount());
+        assertTrue(drain.deposit());
+        assertFalse(drain.output().hasTagCompound());
+        assertEquals(144, fill.output().getTagCompound().getInteger("amount"));
+        var lyingCell = new Cell() {
+            @Override public int fill(ItemStack stack, FluidStack resource, boolean commit) { return 144; }
+        };
+        assertNull(FunctionalDrawer.exchange(new ItemStack(lyingCell), water(144)));
+    }
+
+    @Test void aLockedEmptyFluidFilterDoesNotAddStockButCanReceiveItsResource() {
+        var filter = new FunctionalDrawer.Tank(0, water(1), 0, 5000, true);
+        var closed = new FunctionalDrawer.Tank(1, null, 0, 5000, true);
+        var full = new FunctionalDrawer.Tank(2, water(1), 3000, 3000, false);
+        var level = new FunctionalDrawer.Tank(3, water(1), 144, 1000, true);
+        var view = new FunctionalDrawer.Tanks(List.of(filter, closed, full, level), false, false);
+        var stock = new java.util.LinkedHashMap<com.gtnhrts.production.recipe.ItemKey, Integer>();
+        view.addStock(stock);
+        assertEquals(java.util.Map.of(filter.key(), 3144), stock);
+        assertSame(filter, view.destination(filter.key(), 1000));
+        assertNull(view.destination(com.gtnhrts.production.recipe.ItemKey.fluid("lava"), 1000));
+        assertNull(view.destination(filter.key(), 5001));
+        assertEquals(144, level.offered().amount);
+        assertEquals(1, level.template().amount);
+    }
+
+    @Test void repeatedDepositNeedsTwoFreshServerSamplesBeyondTheSweepWindowEvenUnderLag() {
+        var guard = new FunctionalDrawer.RepeatGuard(100);
+        assertFalse(guard.elapsed(Long.MIN_VALUE));
+        assertFalse(guard.elapsed(100));
+        assertFalse(guard.elapsed(120));
+        for (int i = 0; i < 80; i++) assertFalse(guard.elapsed(120));
+        assertFalse(guard.elapsed(130));
+        assertTrue(guard.elapsed(131));
+        assertFalse(guard.elapsed(3));
+        assertTrue(guard.elapsed(23));
+    }
+
+    @Test void recognizePhysicalFacesWithoutTreatingRoutedSlotsAsLocalStock() {
+        for (String face : List.of("WoodDrawerTile", "FramedDrawerTile", "EnderDrawerTile", "compact.CompactingDrawerTile"))
+            assertTrue(FunctionalDrawer.itemFace(TILE + face));
+        for (String proxy : List.of("controller.StorageControllerTile", "controller.ControllerExtensionTile", "AdaptiveDrawerTile")) {
+            assertTrue(FunctionalDrawer.networkView(TILE + proxy));
+            assertFalse(FunctionalDrawer.itemFace(TILE + proxy));
+        }
+        assertFalse(FunctionalDrawer.itemFace("com.jaquadro.minecraft.storagedrawers.block.tile.TileEntityDrawers"));
+        assertFalse(FunctionalDrawer.itemFace("mcp.mobius.betterbarrels.common.blocks.TileEntityBarrel"));
+    }
+
+    @Test void emptyLockedFilterIsNotFreeAndExactTagBeatsAnUnassignedSlot() {
+        var tagged = new ItemStack(item, 1, 5);
+        tagged.setTagCompound(new NBTTagCompound());
+        tagged.getTagCompound().setString("part", "wire");
+        Slot open = new Slot(0, null, 0, 512, false);
+        Slot filter = new Slot(1, tagged, 0, 512, true);
+        Slot locked = new Slot(2, null, 0, 512, true);
+        Slot full = new Slot(3, new ItemStack(item, 1, 3), 512, 512, false);
+        var view = new View(List.of(open, filter, locked, full), false, false, false);
+        assertEquals(1, view.freeSlots());
+        assertEquals(0, filter.count());
+        assertSame(filter, view.destination(tagged.copy()));
+        assertSame(open, view.destination(new ItemStack(item, 1, 5)));
+        assertSame(open, view.destination(new ItemStack(item, 1, 3)));
+        var onlyLocked = new View(List.of(filter, locked), false, false, false);
+        assertNull(onlyLocked.destination(new ItemStack(item, 1, 5)));
+        var different = tagged.copy();
+        different.getTagCompound().setString("part", "cable");
+        assertNull(onlyLocked.destination(different));
+        assertEquals(0, onlyLocked.freeSlots());
+    }
+
+    @Test void neverSendOverflowOrConfigureCompactingViewsAndKeepExactLargeBalances() {
+        var sample = new ItemStack(item);
+        var big = new Slot(0, sample, Long.MAX_VALUE - 2, Long.MAX_VALUE, false);
+        assertEquals(UnifiedStorageBridge.MAX_SAFE_READ_COUNT, big.count());
+        assertEquals(Long.MAX_VALUE - 2, big.amount());
+        var view = new View(List.of(big), false, false, false);
+        assertNull(view.destination(new ItemStack(item, 3)));
+        assertSame(big, view.destination(new ItemStack(item, 2)));
+        assertNull(new View(List.of(big), false, true, false).destination(sample));
+        assertNull(new View(List.of(big), true, false, false).destination(sample));
+        assertNull(new View(List.of(new Slot(0, null, 0, 512, false)), false, false, true).destination(sample));
+    }
+}

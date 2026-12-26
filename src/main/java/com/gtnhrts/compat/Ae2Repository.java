@@ -1,20 +1,25 @@
 package com.gtnhrts.compat;
 
 import appeng.api.implementations.tiles.IMEChest;
+import appeng.api.storage.data.IAEFluidStack;
 import appeng.api.storage.data.IAEItemStack;
 import appeng.client.gui.implementations.GuiMEMonitorable;
 import appeng.client.me.ItemRepo;
 import appeng.container.implementations.ContainerMEMonitorable;
 import appeng.parts.reporting.AbstractPartTerminal;
 import appeng.tile.networking.TileCableBus;
+import appeng.util.item.AEFluidStackType;
 import appeng.util.item.AEItemStack;
 import appeng.util.item.AEItemStackType;
+import appeng.util.item.FluidList;
 import appeng.util.item.IAEStackList;
 import appeng.util.item.ItemList;
 import com.gtnhrts.compat.UnifiedStorageBridge.Ae2Snapshot;
 import com.gtnhrts.compat.UnifiedStorageBridge.Ae2Status;
 import com.gtnhrts.compat.UnifiedStorageBridge.StoredEntry;
 import com.gtnhrts.production.execution.HeadlessContainerHelper;
+import com.gtnhrts.production.recipe.ItemKey;
+import com.gtnhrts.production.recipe.ItemKeyAdapter;
 import com.gtnhrts.world.BlockPos3;
 import com.gtnhrts.world.GtMachineInspector;
 import net.minecraft.client.Minecraft;
@@ -23,10 +28,12 @@ import net.minecraft.inventory.Container;
 import net.minecraft.item.ItemStack;
 import net.minecraft.tileentity.TileEntity;
 import net.minecraftforge.common.util.ForgeDirection;
+import net.minecraftforge.fluids.FluidStack;
 
 import java.lang.ref.WeakReference;
 import java.lang.reflect.Field;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -42,6 +49,7 @@ final class Ae2Repository {
         static final Field LIST = GtMachineInspector.ReflectionCache.findField(ItemRepo.class, "list");
         static final Field CHANNELS = GtMachineInspector.ReflectionCache.findField(IAEStackList.class, "lists");
         static final Field ITEMS = GtMachineInspector.ReflectionCache.findField(ItemList.class, "setRecords");
+        static final Field FLUIDS = GtMachineInspector.ReflectionCache.findField(FluidList.class, "records");
     }
 
     private Ae2Repository() {}
@@ -73,6 +81,8 @@ final class Ae2Repository {
         final int windowId;
         boolean observed;
         boolean lostPower;
+        boolean itemsEnabled;
+        boolean fluidsEnabled;
         WeakReference<Ae2Snapshot> cached = new WeakReference<>(null);
 
         Update(GuiContainer gui) {
@@ -104,13 +114,31 @@ final class Ae2Repository {
         return mc.currentScreen instanceof GuiContainer visible && visible.inventorySlots == open ? visible : null;
     }
 
-    /** 排序、搜索、暂停、置顶和流体显示行都不代表可取走的物品。只读原始物品通道。 */
-    private static Set<?> rows(ItemRepo repo) throws IllegalAccessException {
-        if (Fields.LIST == null || Fields.CHANNELS == null || Fields.ITEMS == null) return null;
+    static boolean itemsEnabled(Minecraft mc, Container open) {
+        if (!(active(mc, open) instanceof GuiMEMonitorable gui)) return false;
+        var filters = gui.getTypeFilter();
+        return filters == null || filters.getBoolean(AEItemStackType.ITEM_STACK_TYPE);
+    }
+
+    static boolean fluidsEnabled(Minecraft mc, Container open) {
+        if (!(active(mc, open) instanceof GuiMEMonitorable gui)) return false;
+        var filters = gui.getTypeFilter();
+        return filters == null || filters.getBoolean(AEFluidStackType.FLUID_STACK_TYPE);
+    }
+
+    /** 两个通道都只读底层记录。搜索结果、置顶图标、流体展示物品均不能代替实际库存。 */
+    private static Set<?> rows(ItemRepo repo, boolean fluid) throws IllegalAccessException {
+        if (Fields.LIST == null || Fields.CHANNELS == null) return null;
         Object list = Fields.LIST.get(repo);
         if (list instanceof IAEStackList && Fields.CHANNELS.get(list) instanceof Map<?, ?> channels)
-            list = channels.get(AEItemStackType.ITEM_STACK_TYPE);
-        return list instanceof ItemList && Fields.ITEMS.get(list) instanceof Set<?> items ? items : null;
+            list = channels.get(fluid ? AEFluidStackType.FLUID_STACK_TYPE : AEItemStackType.ITEM_STACK_TYPE);
+        if (fluid) {
+            if (list == null || list instanceof ItemList) return null;
+            if (list instanceof FluidList && Fields.FLUIDS != null && Fields.FLUIDS.get(list) instanceof Set<?> records)
+                return records;
+            throw new IllegalAccessException("Unsupported ME fluid list");
+        }
+        return list instanceof ItemList && Fields.ITEMS != null && Fields.ITEMS.get(list) instanceof Set<?> items ? items : null;
     }
 
     static Ae2Snapshot read(Minecraft mc, Container open) throws IllegalAccessException {
@@ -127,12 +155,21 @@ final class Ae2Repository {
         if (gui == mc.currentScreen && !repo.hasPower()) return UNPOWERED;
         if (update == null || !update.matches(gui, open) || update.lostPower) return UNSYNCED;
         Ae2Snapshot cached = update.cached.get();
-        if (cached != null) return cached;
-        Ae2Snapshot result = Rows.decode(rows(repo), update.revision, IAEItemStack.class,
+        boolean items = itemsEnabled(mc, open);
+        boolean fluids = fluidsEnabled(mc, open);
+        if (cached != null && update.itemsEnabled == items && update.fluidsEnabled == fluids) return cached;
+        Ae2Snapshot result = Rows.decode(items ? rows(repo, false) : Set.of(), update.revision, IAEItemStack.class,
                 IAEItemStack::getStackSize, Ae2Repository::template);
+        if (result.available() && fluids) {
+            Set<?> nativeRows = rows(repo, true);
+            if (nativeRows != null) result = Rows.withFluids(result, nativeRows, IAEFluidStack.class,
+                    IAEFluidStack::getStackSize, IAEFluidStack::getFluidStack);
+        }
         if (last != update || gui != active(mc, open)) return UNSYNCED;
         if (result.available()) {
             update.observed = true;
+            update.itemsEnabled = items;
+            update.fluidsEnabled = fluids;
             update.cached = new WeakReference<>(result);
         }
         return result;
@@ -165,9 +202,40 @@ final class Ae2Repository {
                 if (count <= 0) continue;
                 ItemStack template = readTemplate.apply(stack);
                 if (template == null) return UNAVAILABLE;
+                if (displayOnly(template)) continue;
                 items.add(new StoredEntry(template, (int) Math.min(UnifiedStorageBridge.MAX_SAFE_READ_COUNT, count)));
             }
             return new Ae2Snapshot(items.isEmpty() ? Ae2Status.EMPTY : Ae2Status.AVAILABLE, items, revision);
+        }
+
+        static boolean displayOnly(ItemStack template) {
+            return switch (template.getItem().getClass().getName()) {
+                case "com.glodblock.github.common.item.ItemFluidDrop",
+                     "com.glodblock.github.common.item.ItemFluidPacket",
+                     "appeng.items.misc.ItemMEStackPacket",
+                     "gregtech.common.items.ItemFluidDisplay" -> true;
+                default -> false;
+            };
+        }
+
+        static <T> Ae2Snapshot withFluids(Ae2Snapshot base, Set<?> rows, Class<T> type,
+                ToLongFunction<T> quantity, Function<T, FluidStack> sample) {
+            if (!base.available() || rows == null) return UNAVAILABLE;
+            Map<ItemKey, Long> fluids = new LinkedHashMap<>();
+            for (Object row : rows) {
+                if (!type.isInstance(row)) return UNAVAILABLE;
+                T stack = type.cast(row);
+                long count = quantity.applyAsLong(stack);
+                if (count <= 0) continue;
+                FluidStack fluid = sample.apply(stack);
+                if (fluid == null || fluid.getFluid() == null || fluid.amount <= 0) return UNAVAILABLE;
+                // 当前配方键只包含注册名。不能把带 NBT 的变种并到同名普通液体。
+                if (fluid.tag != null) continue;
+                ItemKey key = ItemKeyAdapter.fromFluid(fluid);
+                if (key == null || fluids.put(key, count) != null) return UNAVAILABLE;
+            }
+            return new Ae2Snapshot(fluids.isEmpty() ? base.status() : Ae2Status.AVAILABLE, base.entries(),
+                    base.inventoryRevision(), fluids, true);
         }
     }
 
@@ -176,15 +244,15 @@ final class Ae2Repository {
         Update update = last;
         if (read(mc, open).status() != Ae2Status.AVAILABLE) return null;
         GuiContainer gui = active(mc, open);
-        if (gui == null || update == null || !update.matches(gui, open)) return null;
-        Set<?> rows = rows((ItemRepo) Fields.REPO.get(gui));
+        if (gui == null || update == null || !update.matches(gui, open) || !itemsEnabled(mc, open)) return null;
+        Set<?> rows = rows((ItemRepo) Fields.REPO.get(gui), false);
         if (rows == null) return null;
         long bestScore = -1;
         IAEItemStack best = null;
         for (Object row : rows) {
             if (!(row instanceof IAEItemStack stack) || stack.getStackSize() <= 0) continue;
             ItemStack item = template(stack);
-            if (item == null) continue;
+            if (item == null || Rows.displayOnly(item)) continue;
             long value = score.applyAsLong(item);
             if (value > bestScore) {
                 bestScore = value;
@@ -197,4 +265,24 @@ final class Ae2Repository {
     }
 
     record Selection(Object target, ItemStack sample, long count) {}
+
+    /** 只从当前窗口已同步的流体记录复制本次目标。数量上限同时受背包容器和配方本批需求约束。 */
+    static IAEFluidStack selectFluid(Minecraft mc, Container open, Ae2Snapshot prior, ItemKey wanted, int amount)
+            throws IllegalAccessException {
+        Update update = last;
+        GuiContainer gui = active(mc, open);
+        if (gui == null || update == null || !update.matches(gui, open) || !prior.fluidChannel()
+                || update.revision != prior.inventoryRevision() || !fluidsEnabled(mc, open)
+                || amount <= 0 || amount > prior.fluids().getOrDefault(wanted, 0L)) return null;
+        var records = rows((ItemRepo) Fields.REPO.get(gui), true);
+        if (records == null) return null;
+        for (Object row : records) {
+            if (!(row instanceof IAEFluidStack stack) || stack.getStackSize() < amount) continue;
+            FluidStack fluid = stack.getFluidStack();
+            if (fluid == null || fluid.tag != null || !wanted.equals(ItemKeyAdapter.fromFluid(fluid))) continue;
+            if (last != update || gui != active(mc, open)) return null;
+            return stack.copy().setStackSize(amount);
+        }
+        return null;
+    }
 }

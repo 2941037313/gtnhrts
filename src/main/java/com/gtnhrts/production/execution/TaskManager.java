@@ -16,6 +16,7 @@ import com.gtnhrts.client.lifecycle.ClientWarmupManager;
 import com.gtnhrts.compat.BackpackStorageBridge;
 import com.gtnhrts.compat.GtStorageTank;
 import com.gtnhrts.compat.UnifiedStorageBridge;
+import com.gtnhrts.compat.FunctionalDrawer;
 import com.gtnhrts.compat.nei.RtsRecipeButton;
 import com.gtnhrts.features.bees.BeeBreedingAutoController;
 import com.gtnhrts.features.bloodmagic.BloodMagicAutoController;
@@ -910,6 +911,15 @@ public final class TaskManager {
 
     /** 终端只投递玩家点中的那一格，留给执行动作再次核对物品与仓储权限。 */
     public boolean depositTerminalSlot(int slot, ItemStack expected) {
+        return depositTerminalSlot(slot, expected, false);
+    }
+
+    /** 仅卸掉所选的一件容器中的流体，空容器留在玩家背包。 */
+    public boolean depositTerminalFluid(int slot, ItemStack expected) {
+        return depositTerminalSlot(slot, expected, true);
+    }
+
+    private boolean depositTerminalSlot(int slot, ItemStack expected, boolean drain) {
         Minecraft mc = Minecraft.getMinecraft();
         if (terminalBusy() || mc.thePlayer == null || mc.theWorld == null || slot < 0 || slot >= 36
                 || expected == null || !ItemStack.areItemStacksEqual(expected, mc.thePlayer.inventory.mainInventory[slot])) {
@@ -917,6 +927,11 @@ public final class TaskManager {
         }
         ItemKey item = ItemKeyAdapter.fromStack(expected);
         if (item == null) return false;
+        var exchange = drain ? UnifiedStorageBridge.ae2FluidExchange(expected, null) : null;
+        var drawerExchange = drain ? FunctionalDrawer.exchange(expected, null) : null;
+        if (drain && (exchange == null && drawerExchange == null || mc.thePlayer.inventory.getItemStack() != null
+                || HeadlessContainerHelper.isPlayerOwnedWindow(mc) || ClickReceipts.live().owns(mc.thePlayer.openContainer)))
+            return false;
         StationRegistry registry = StationRegistry.get();
         BlockPos3 feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
         registry.refreshWireless(mc.thePlayer, feet);
@@ -926,12 +941,32 @@ public final class TaskManager {
             BlockPos3 pos = storage.pos;
             if (!registry.acceptsTerminalDeposit(pos, feet) || BackpackStorageBridge.isVirtualBackpackPos(pos)
                     || registry.isAutomationBufferStorage(mc.theWorld, pos)) continue;
+            if (drain) {
+                boolean wireless = StationRegistry.AE2_WIRELESS_POS.equals(pos);
+                var tile = wireless ? null : mc.theWorld.getTileEntity(pos.x, pos.y, pos.z);
+                if (exchange != null && (wireless || UnifiedStorageBridge.isAe2TerminalOrChest(tile))) {
+                    choices.add(new StationRegistry.StorageSelector.DepositCandidate(pos, 9999,
+                            registry.ae2Fluids(pos).containsKey(exchange.fluid()) ? 1 : 0));
+                } else if (drawerExchange != null && FunctionalDrawer.isFluidDrawer(tile)) {
+                    var view = FunctionalDrawer.tanks(tile);
+                    var tank = view == null ? null : view.destination(drawerExchange.fluid(), drawerExchange.amount());
+                    if (tank != null) choices.add(new StationRegistry.StorageSelector.DepositCandidate(
+                            pos, 1, tank.template() == null ? 0 : 1));
+                }
+                continue;
+            }
             if (StationRegistry.AE2_WIRELESS_POS.equals(pos)) {
                 if (!UnifiedStorageBridge.isLinkedWirelessTerminal(expected))
                     choices.add(new StationRegistry.StorageSelector.DepositCandidate(pos, 9999, 0));
                 continue;
             }
             var tile = mc.theWorld.getTileEntity(pos.x, pos.y, pos.z);
+            if (FunctionalDrawer.isDrawer(tile)) {
+                var drawer = FunctionalDrawer.destination(tile, expected);
+                if (drawer != null)
+                    choices.add(new StationRegistry.StorageSelector.DepositCandidate(pos, 1, drawer.empty() ? 0 : 1));
+                continue;
+            }
             if (tile == null || UnifiedStorageBridge.isRestrictedNonDepositTile(tile)) continue;
             int matching = snapshot.containsKey(pos) ? snapshot.get(pos).getOrDefault(item, 0) : 0;
             int free = ProductionJob.StorageFullGuardPolicy.terminalDepositSlots(registry.getKnownFreeSlots(pos),
@@ -940,6 +975,13 @@ public final class TaskManager {
         }
         BlockPos3 dest = StationRegistry.StorageSelector.selectBestDeposit(choices, feet, 1);
         if (dest == null) return false;
+        if (drain) {
+            var host = StationRegistry.AE2_WIRELESS_POS.equals(dest) ? null : mc.theWorld.getTileEntity(dest.x, dest.y, dest.z);
+            boolean drawer = FunctionalDrawer.isFluidDrawer(host);
+            activeDirectPut = PutItemAction.drainContainer(dest, expected, slot, drawer ? drawerExchange : exchange, drawer);
+            setNotice(activeDirectPut.getStatusText());
+            return true;
+        }
         activeDirectPut = new PutItemAction(dest, item, expected, slot);
         setNotice(RtsI18n.zhEn("正在存入 ", "Storing ") + expected.getDisplayName() + " ×" + expected.stackSize);
         return true;
@@ -2178,7 +2220,7 @@ public final class TaskManager {
             setNotice(activeDirectPut.getStatusText());
             if (pst == IExecutionStep.Status.DONE || pst == IExecutionStep.Status.FAILED) {
                 setNotice(pst == IExecutionStep.Status.DONE
-                        ? RtsI18n.zhEn("装填完成", "Loading complete")
+                        ? activeDirectPut.completionText()
                         : (RtsI18n.zhEn("装填失败: ", "Loading failed: ") + activeDirectPut.getFailureReason()));
                 activeDirectPut = null;
             }

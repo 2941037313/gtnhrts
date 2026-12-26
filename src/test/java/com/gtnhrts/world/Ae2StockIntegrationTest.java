@@ -26,6 +26,41 @@ class Ae2StockIntegrationTest {
         registry.publishNetwork(pos, grid, amount > 0 ? Map.of(iron, amount) : Map.of(), Map.of(), "", time);
     }
 
+    @Test void physicalAndNativeFluidCombineOnceAndInvalidationAlsoDropsEachMirrorsNativeBalance() {
+        var grid = new Object();
+        var water = ItemKey.fluid("water");
+        var oil = ItemKey.fluid("oil");
+        var counts = new java.util.LinkedHashMap<>(Map.of(water, 1000));
+        var nativeOnly = Map.of(water, 144L, oil, Long.MAX_VALUE);
+        StationRegistry.mergeNetworkFluids(counts, nativeOnly);
+        registry.publishNetwork(a, grid, counts, Map.of(), nativeOnly, "", 5);
+        registry.publishNetwork(b, grid, Map.of(water, 2), Map.of(), Map.of(water, 2L), "", 2);
+        assertEquals(1144, registry.terminalStock().get(water));
+        assertEquals(1_000_000_000, registry.terminalStock().get(oil));
+        assertEquals(144L, registry.ae2Fluids(b).get(water));
+        assertEquals(Long.MAX_VALUE, registry.ae2Fluids(a).get(oil));
+        registry.publishNetwork(b, grid, Map.of(water, 1000), Map.of(), Map.of(), "", 7);
+        assertTrue(registry.ae2Fluids(a).isEmpty());
+        assertEquals(1000, registry.collectAvailableStock(null).get(water));
+        registry.publishNetwork(a, grid, counts, Map.of(), nativeOnly, "", 8);
+        registry.invalidateAe2Transfer(b);
+        assertTrue(registry.ae2Fluids(a).isEmpty());
+        assertTrue(registry.ae2Fluids(b).isEmpty());
+        assertTrue(registry.getStorageContentsSnapshot().isEmpty());
+    }
+
+    @Test void functionalEnderFrequenciesDeduplicateOnlyWithinTheSameFrequency() {
+        String name = "com.hfstudio.functionalstorage.common.tile.EnderDrawerTile#";
+        registry.cacheStorageSnapshot(a, null, Map.of(iron, 21), 0, 1, StorageObservation.Source.SYNCED, name + "one", Map.of());
+        registry.cacheStorageSnapshot(b, null, Map.of(iron, 21), 0, 2, StorageObservation.Source.SYNCED, name + "one", Map.of());
+        registry.cacheStorageSnapshot(c, null, Map.of(iron, 21), 0, 3, StorageObservation.Source.SYNCED, name + "two", Map.of());
+        assertEquals(42, registry.collectAvailableStock(null).get(iron));
+        assertEquals(42, registry.terminalStock().get(iron));
+        assertEquals(Set.of(a, c), registry.getFetchSnapshot(Map.of(iron, Set.of(b))).keySet());
+        StorageAccessConfig.get().addBlacklistBlock(a);
+        assertEquals(Set.of(c), registry.getFetchSnapshot(Map.of(iron, Set.of(b))).keySet());
+    }
+
     @Test void guiPlannerAndWithdrawalShareTheNewestStockAndDoNotResurrectAnEmptyPeer() {
         var grid = new Object();
         read(a, grid, 80, 11);

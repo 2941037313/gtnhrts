@@ -6,6 +6,7 @@ import com.gtnhrts.client.lifecycle.ClientWarmupManager;
 import com.gtnhrts.compat.BackpackStorageBridge;
 import com.gtnhrts.compat.GtItemHolder;
 import com.gtnhrts.compat.StorageDrawerBridge;
+import com.gtnhrts.compat.FunctionalDrawer;
 import com.gtnhrts.compat.UnifiedStorageBridge;
 import com.gtnhrts.compat.tinkers.TinkersRecipeBridge;
 import com.gtnhrts.features.crops.CropsFarmZoneStore;
@@ -79,6 +80,8 @@ public final class StationRegistry {
     private final Map<BlockPos3, Map<ItemKey, Integer>> storageContents = new LinkedHashMap<>();
     // 仅本次会话中亲自读到过相同快照的有线入口，不能将落盘的空快照当作同网证据。
     private final Map<BlockPos3, Object> observedAe2Grids = new LinkedHashMap<>();
+    // 仅保留本次会话已同步的原生流体通道。合并展示时不能把已装液的实物再当作原生库存。
+    private final Map<BlockPos3, Map<ItemKey, Long>> ae2Fluids = new LinkedHashMap<>();
     private final Map<BlockPos3, java.lang.ref.WeakReference<TileEntity>> wiredHosts = new HashMap<>();
     private Object wirelessLink;
     private int wirelessCheckTick = Integer.MIN_VALUE;
@@ -177,6 +180,7 @@ public final class StationRegistry {
         itemHolders.clear();
         storageContents.clear();
         observedAe2Grids.clear();
+        ae2Fluids.clear();
         wiredHosts.clear();
         wirelessLink = null;
         wirelessCheckTick = Integer.MIN_VALUE;
@@ -196,6 +200,7 @@ public final class StationRegistry {
         itemHolders.clear();
         storageContents.clear();
         observedAe2Grids.clear();
+        ae2Fluids.clear();
         wiredHosts.clear();
         wirelessLink = null;
         wirelessCheckTick = Integer.MIN_VALUE;
@@ -334,6 +339,7 @@ public final class StationRegistry {
 
     private boolean removeStorageEntry(BlockPos3 pos) {
         observedAe2Grids.remove(pos);
+        ae2Fluids.remove(pos);
         wiredHosts.remove(pos);
         observations.remove(pos);
         partialCells.remove(pos);
@@ -621,6 +627,10 @@ public final class StationRegistry {
         }
     }
 
+    public Map<ItemKey, Long> ae2Fluids(BlockPos3 pos) {
+        return ae2Fluids.getOrDefault(pos, Map.of());
+    }
+
     /** An uncertain transfer must not bring back an older view through a proven alias. */
     public void invalidateAe2Transfer(BlockPos3 pos) {
         Object grid = observedAe2Grids.get(pos);
@@ -850,7 +860,8 @@ public final class StationRegistry {
         WorldStation station = classifyTileEntity(world, tile, pos);
         if (station != null && station.type == StationType.STORAGE
                 && (!(tile instanceof IInventory) || UnifiedStorageBridge.isAe2TerminalOrChest(tile)
-                || StorageDrawerBridge.isStorageDrawer(tile) || UnifiedStorageBridge.isStandaloneFluidTank(tile)
+                || StorageDrawerBridge.isStorageDrawer(tile) || FunctionalDrawer.isFluidDrawer(tile)
+                || UnifiedStorageBridge.isStandaloneFluidTank(tile)
                 || UnifiedStorageBridge.isGtDigitalTank(tile))) return null;
         return station;
     }
@@ -944,12 +955,18 @@ public final class StationRegistry {
                                       java.util.function.BiConsumer<BlockPos3, Map<ItemKey, Integer>> visitor) {
         var access = StorageAccessConfig.get();
         var terminals = new ArrayList<Ae2MirrorPolicy.View>();
+        var ender = new ArrayList<Ae2MirrorPolicy.View>();
+        var frequencies = new HashMap<String, Object>();
         var restricted = new HashSet<BlockPos3>();
         for (var e : storageContents.entrySet()) {
             BlockPos3 pos = e.getKey();
             if (!access.isStorageReadable(pos, feet)) continue;
             boolean filter = access.hasRestrictedOutput(pos);
-            if (storageFreeSlots.getOrDefault(pos, -1) == 9999) {
+            StorageObservation observation = observations.get(pos);
+            if (observation != null && FunctionalDrawer.shared(observation.tile())) {
+                Object group = frequencies.computeIfAbsent(observation.tile(), ignored -> new Object());
+                ender.add(new Ae2MirrorPolicy.View(pos, group, storageLastUpdatedMs.getOrDefault(pos, 0L), e.getValue()));
+            } else if (storageFreeSlots.getOrDefault(pos, -1) == 9999) {
                 if (filter) restricted.add(pos);
                 terminals.add(new Ae2MirrorPolicy.View(pos, observedAe2Grids.get(pos),
                         storageLastUpdatedMs.getOrDefault(pos, 0L), e.getValue()));
@@ -961,6 +978,9 @@ public final class StationRegistry {
                 visitor.accept(pos, e.getValue());
             }
         }
+        // One physical Ender inventory per frequency. An exhausted access point can still have a reachable peer.
+        if (!ender.isEmpty()) Ae2MirrorPolicy.select(ender, exhausted == null ? Map.of() : exhausted,
+                (p,k) -> access.isStorageReadable(p, feet, k)).forEach(visitor);
         if (terminals.size() == 1 && restricted.isEmpty() && (exhausted == null || exhausted.isEmpty())) {
             var only = terminals.get(0);
             visitor.accept(only.pos(), only.items());
@@ -1479,10 +1499,10 @@ public final class StationRegistry {
 
         // 4. StorageDrawers 储物抽屉（跳过抽屉控制器/从机，防止与单个抽屉重复统计库存！）
         initClientCompatReflection();
-        if (iDrawerGroupClass != null && iDrawerGroupClass.isInstance(te)) {
-            if (UnifiedStorageBridge.isDrawerControllerOrSlave(te)) {
-                return null;
-            }
+        if (UnifiedStorageBridge.isDrawerControllerOrSlave(te)) return null;
+        if (FunctionalDrawer.isFluidDrawer(te))
+            return WorldStation.storage(pos, RtsI18n.zhEn("流体抽屉", "Fluid Drawer"));
+        if (StorageDrawerBridge.isDrawerGroup(te)) {
             String base = RtsI18n.tr("gtnhrts.station.storage_drawer", "Storage Drawer");
             String itemLbl = StorageDrawerBridge.getPrimaryItemDisplayName(te);
             return WorldStation.storage(pos, itemLbl.isEmpty() ? base : (base + " [" + itemLbl + "]"));
@@ -2129,6 +2149,8 @@ public final class StationRegistry {
 
     private static String storageTileKey(TileEntity te) {
         if (te == null) return "";
+        String frequency = FunctionalDrawer.sharedKey(te);
+        if (frequency != null) return frequency;
         // 普通箱和陷阱箱共用 TileEntityChest。朝向、开合状态等 metadata 变化不算替换。
         return te.getClass().getName() + "/" + Block.blockRegistry.getNameForObject(te.getBlockType());
     }
@@ -2145,6 +2167,10 @@ public final class StationRegistry {
     }
 
     private void reconcileStorageTile(World world, BlockPos3 pos, TileEntity te) {
+        if (UnifiedStorageBridge.isDrawerControllerOrSlave(te)) {
+            if (observations.containsKey(pos) || stations.containsKey(pos)) forgetRemovedStation(pos);
+            return;
+        }
         BlockPos3 paired = currentPartner(world, pos, te);
         StorageObservation old = observations.get(pos);
         if (old != null && (old.replaced(storageTileKey(te), paired)
@@ -2184,7 +2210,20 @@ public final class StationRegistry {
         Map<ItemKey, ItemStack> samples = new LinkedHashMap<>();
         int freeSlots = 0;
         Source source = Source.SYNCED;
-        if (UnifiedStorageBridge.isGtDigitalChest(te)) {
+        if (FunctionalDrawer.isFluidDrawer(te)) {
+            var tanks = FunctionalDrawer.tanks(te);
+            if (tanks == null) return false;
+            tanks.addStock(counts);
+        } else if (FunctionalDrawer.isDrawer(te)) {
+            var view = FunctionalDrawer.read(te);
+            if (view == null) return false;
+            freeSlots = view.freeSlots();
+            for (var slot : view.slots()) {
+                if (slot.amount() <= 0) continue;
+                addStackAndContainedFluid(counts, slot.template(), slot.count());
+                rememberPartial(samples, slot.template());
+            }
+        } else if (UnifiedStorageBridge.isGtDigitalChest(te)) {
             List<UnifiedStorageBridge.StoredEntry> entries = UnifiedStorageBridge.readGtDigitalChest(te);
             if (entries.isEmpty()) {
                 // 这里的空列表也可能表示 GT 尚未同步。撤销已失去依据的原生计数，允许独立的 Holo 预填。
@@ -2339,6 +2378,7 @@ public final class StationRegistry {
         if (freeSlots != 9999 && (changed || state.source() == Source.WINDOW)) cacheDirty = true;
         if (freeSlots != 9999) {
             observedAe2Grids.remove(pos);
+            ae2Fluids.remove(pos);
             wiredHosts.remove(pos);
         }
         return changed;
@@ -2383,7 +2423,8 @@ public final class StationRegistry {
             if (world != null) {
                 if (!world.blockExists(pos.x, pos.y, pos.z)) return;
                 te = world.getTileEntity(pos.x, pos.y, pos.z);
-                if (te == null || te.isInvalid() || UnifiedStorageBridge.isAe2TerminalOrChest(te)) return;
+                if (te == null || te.isInvalid() || UnifiedStorageBridge.isAe2TerminalOrChest(te)
+                        || UnifiedStorageBridge.isDrawerControllerOrSlave(te)) return;
                 if (StorageDrawerBridge.isClientSyncedStorage(te) && (!UnifiedStorageBridge.isGtDigitalChest(te)
                         || !UnifiedStorageBridge.readGtDigitalChest(te).isEmpty())) return;
             }
@@ -2477,6 +2518,7 @@ public final class StationRegistry {
         // （例如 Shift+右键打开的 ContainerDrawers 含有升级槽，且 SlotStorage 数量会被 S30 数据包有符号字节截断！）
         TileEntity liveStorageTe = (mc != null && mc.theWorld != null)
                 ? mc.theWorld.getTileEntity(pos.x, pos.y, pos.z) : null;
+        if (UnifiedStorageBridge.isDrawerControllerOrSlave(liveStorageTe)) return false;
         if (StorageDrawerBridge.isClientSyncedStorage(liveStorageTe)
                 || container.getClass().getName().startsWith("com.jaquadro.minecraft.storagedrawers.")) {
             if (liveStorageTe != null && !liveStorageTe.isInvalid()) {
@@ -2549,6 +2591,7 @@ public final class StationRegistry {
             addStackAndContainedFluid(counts, entry.template, entry.count);
             if (entry.count > 0) rememberPartial(partial, entry.template);
         }
+        mergeNetworkFluids(counts, live.fluids());
         if (!wireless) {
             VirtualMachineShadowManager.get().onRealOutputContainerObserved(pos, counts, null, 0);
             if (ProductionLineStore.get().isBlockedFromPublicStorageFetch(pos)) {
@@ -2556,7 +2599,7 @@ public final class StationRegistry {
                 return true;
             }
         }
-        publishNetwork(pos, UnifiedStorageBridge.clientGrid(open), counts, partial,
+        publishNetwork(pos, UnifiedStorageBridge.clientGrid(open), counts, partial, live.fluids(),
                 storageTileKey(tile), System.currentTimeMillis());
         if (tile != null) wiredHosts.put(pos, new java.lang.ref.WeakReference<>(tile));
         WorldStation ws = wireless ? wirelessStorage(mc.thePlayer) : WorldStation.aeTerminal(pos,
@@ -2568,8 +2611,20 @@ public final class StationRegistry {
         return true;
     }
 
+    static void mergeNetworkFluids(Map<ItemKey, Integer> counts, Map<ItemKey, Long> nativeFluids) {
+        nativeFluids.forEach((key, amount) -> {
+            if (key.isFluid() && amount > 0) counts.merge(key, (int) Math.min(1_000_000_000L, amount),
+                    (a, b) -> (int) Math.min(1_000_000_000L, (long) a + b));
+        });
+    }
+
     void publishNetwork(BlockPos3 pos, Object grid, Map<ItemKey, Integer> counts, Map<ItemKey, ItemStack> partial,
                         String tile, long sampled) {
+        publishNetwork(pos, grid, counts, partial, Map.of(), tile, sampled);
+    }
+
+    void publishNetwork(BlockPos3 pos, Object grid, Map<ItemKey, Integer> counts, Map<ItemKey, ItemStack> partial,
+                        Map<ItemKey, Long> fluids, String tile, long sampled) {
         // 保留每个入口自己的巡查时间和权限，但同一已知网络只保留一份最新的内容。
         // 最新入口失电、越界或被移除后，旧入口也不能把已经取空的材料重新交给规划器。
         if (grid != null) {
@@ -2581,16 +2636,19 @@ public final class StationRegistry {
                     newest = seen;
                     counts = storageContents.get(peer.getKey());
                     partial = partialCells.getOrDefault(peer.getKey(), Map.of());
+                    fluids = ae2Fluids(peer.getKey());
                 }
             }
         }
         cacheStorageSnapshot(pos, null, counts, 9999, sampled, Source.WINDOW, tile, partial);
+        ae2Fluids.put(pos, fluids);
         if (grid == null) observedAe2Grids.remove(pos);
         else {
             observedAe2Grids.put(pos, grid);
             for (var peer : observedAe2Grids.entrySet()) {
                 if (peer.getValue() != grid || peer.getKey().equals(pos)) continue;
                 storageContents.put(peer.getKey(), counts);
+                ae2Fluids.put(peer.getKey(), fluids);
                 if (partial.isEmpty()) partialCells.remove(peer.getKey());
                 else partialCells.put(peer.getKey(), partial);
             }
@@ -2679,10 +2737,7 @@ public final class StationRegistry {
         // 工作区边缘相差一格或上下楼层都会改变可取范围。
 
         World effWorld = world != null ? world : (player != null ? player.worldObj : null);
-        if (effWorld != null && (now - lastClientSyncedRefreshMs) >= CLIENT_SYNCED_REFRESH_TTL_MS) {
-            lastClientSyncedRefreshMs = now;
-            refreshNearbyClientSyncedStorages(effWorld, feet);
-        }
+        refreshSyncedStockIfDue(effWorld, feet, now);
 
         if (cachedAvailableStock != null
                 && (now - cachedAvailableStockAtMs) < STOCK_CACHE_TTL_MS
@@ -2730,10 +2785,19 @@ public final class StationRegistry {
         return stock;
     }
 
+    /** 自动化管道和木桶的同步包可能晚于背包到账。终端与合成共用原来的刷新间隔。 */
+    private void refreshSyncedStockIfDue(World world, BlockPos3 feet, long now) {
+        if (world == null || feet == null || now - lastClientSyncedRefreshMs < CLIENT_SYNCED_REFRESH_TTL_MS) return;
+        lastClientSyncedRefreshMs = now;
+        refreshNearbyClientSyncedStorages(world, feet);
+    }
+
     /** 终端与下方背包分开计数，只列出当前工作区允许取出的仓储。 */
     public Map<ItemKey, Integer> terminalStock() {
+        BlockPos3 feet = currentPlayerFeet();
+        if (feet != null) refreshSyncedStockIfDue(Minecraft.getMinecraft().theWorld, feet, System.currentTimeMillis());
         Map<ItemKey, Integer> result = new LinkedHashMap<>();
-        addReadableStorage(result, currentPlayerFeet());
+        addReadableStorage(result, feet);
         return result;
     }
 

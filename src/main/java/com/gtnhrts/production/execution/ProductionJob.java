@@ -4487,6 +4487,13 @@ public final class ProductionJob {
         }
         if (chosenChest == null) return null;
 
+        if (mandatoryDeficits.keySet().stream().anyMatch(k -> k != null && k.isFluid())) {
+            var empty = FluidContainers.prefetchForNativeFluid(mc, chestSnap, rawChestSnap, globalSolidReserve,
+                    reservations.playerReservationsForStage(primaryStage), feet, chosenChest, mandatoryDeficits,
+                    () -> groupForFetch(primaryStageIdx, feet));
+            if (empty != null) return empty.forStage(primaryStageIdx);
+        }
+
         // 若选定的取液目标为 GT 超级缸或独立世界储罐（ExtraUtilities 铁桶 / BuildCraft 流体储罐），
         // 且玩家随身尚未持有兼容的空流体单元或空桶，则优先从存有空容器的仓储中预取空容器后再前往储罐取液。
         if (!WorldStation.isZeroWalkVirtualStorage(chosenChest) && mc.theWorld != null) {

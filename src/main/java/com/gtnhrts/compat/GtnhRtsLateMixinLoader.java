@@ -39,6 +39,7 @@ public final class GtnhRtsLateMixinLoader implements ILateMixinLoader {
         }
         if (loadedMods.contains("appliedenergistics2")) {
             mixins.add("ae2.MixinPacketMEInventoryUpdate");
+            mixins.add("ae2.MixinPacketMonitorableTypeFilter");
         }
         if (loadedMods.contains("NotEnoughItems")) {
             mixins.add("nei.MixinFavoriteRecipes");

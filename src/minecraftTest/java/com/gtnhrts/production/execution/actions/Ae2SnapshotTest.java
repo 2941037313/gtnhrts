@@ -3,6 +3,7 @@ package com.gtnhrts.production.execution.actions;
 import com.gtnhrts.compat.UnifiedStorageBridge.Ae2Snapshot;
 import com.gtnhrts.compat.UnifiedStorageBridge.Ae2Status;
 import com.gtnhrts.compat.UnifiedStorageBridge.StoredEntry;
+import com.gtnhrts.production.recipe.ItemKey;
 import net.minecraft.entity.player.EntityPlayer;
 import net.minecraft.inventory.Container;
 import net.minecraft.item.Item;
@@ -11,6 +12,7 @@ import net.minecraft.nbt.NBTTagCompound;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -53,5 +55,25 @@ class Ae2SnapshotTest {
         assertFalse(sync.ready(28, window, changed));
         assertTrue(sync.ready(44, window, changed));
         assertThrows(UnsupportedOperationException.class, () -> changed.entries().clear());
+    }
+
+    @Test void changingNativeVolumeIsStableButAChannelToggleOrDifferentLiquidNeedsANewObservation() {
+        var sync = new Ae2SyncWindow();
+        window.windowId = 7;
+        var water = ItemKey.fluid("water");
+        for (int tick = 1; tick <= 25; tick++) {
+            var sample = new Ae2Snapshot(Ae2Status.AVAILABLE, List.of(), tick, Map.of(water, (long) tick), true);
+            assertEquals(tick == 25, sync.ready(tick, window, sample));
+        }
+        var rubber = new Ae2Snapshot(Ae2Status.AVAILABLE, List.of(), 26, Map.of(ItemKey.fluid("molten.rubber"), 144L), true);
+        assertFalse(sync.ready(26, window, rubber));
+        assertTrue(sync.ready(42, window, rubber));
+        var empty = new Ae2Snapshot(Ae2Status.EMPTY, List.of(), 27, Map.of(), true);
+        assertFalse(sync.ready(43, window, empty));
+        assertTrue(sync.ready(59, window, empty));
+        var filtered = new Ae2Snapshot(Ae2Status.EMPTY, List.of(), 27, Map.of(), false);
+        assertFalse(sync.ready(60, window, filtered));
+        assertTrue(sync.ready(76, window, filtered));
+        assertThrows(UnsupportedOperationException.class, () -> rubber.fluids().clear());
     }
 }

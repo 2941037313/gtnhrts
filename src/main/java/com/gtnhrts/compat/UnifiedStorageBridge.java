@@ -4,6 +4,7 @@ import com.gtnhrts.GtnhRtsMod;
 import com.gtnhrts.building.projection.StructureLibBridge;
 import com.gtnhrts.navigation.world.ToolSet1710;
 import com.gtnhrts.production.execution.HeadlessContainerHelper;
+import com.gtnhrts.production.execution.gui.ClickPrediction;
 import com.gtnhrts.production.execution.gui.ClickReceipts;
 import com.gtnhrts.production.execution.gui.GuiClickDriver;
 import com.gtnhrts.production.recipe.ItemKey;
@@ -16,6 +17,7 @@ import net.minecraft.item.ItemStack;
 import net.minecraft.tileentity.TileEntity;
 import net.minecraftforge.common.util.ForgeDirection;
 import net.minecraftforge.fluids.FluidStack;
+import net.minecraftforge.fluids.IFluidContainerItem;
 
 import com.gtnhrts.world.BlockPos3;
 import com.gtnhrts.world.GtMachineInspector;
@@ -26,6 +28,7 @@ import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
@@ -62,13 +65,20 @@ public final class UnifiedStorageBridge {
     /** EMPTY 也必须有本窗口的实收库存包，尚无包时只能报告 UNSYNCED。 */
     public enum Ae2Status { AVAILABLE, EMPTY, UNSYNCED, UNPOWERED, UNAVAILABLE }
 
-    public record Ae2Snapshot(Ae2Status status, List<StoredEntry> entries, long inventoryRevision) {
+    /** 物品通道中的装液容器与流体通道分开核算。原生 mB 保留 long，用于收发对账。 */
+    public record Ae2Snapshot(Ae2Status status, List<StoredEntry> entries, long inventoryRevision,
+                              Map<ItemKey, Long> fluids, boolean fluidChannel) {
+        public Ae2Snapshot(Ae2Status status, List<StoredEntry> entries, long inventoryRevision) {
+            this(status, entries, inventoryRevision, Map.of(), false);
+        }
+
         Ae2Snapshot(Ae2Status status, List<StoredEntry> entries) {
             this(status, entries, 0);
         }
 
         public Ae2Snapshot {
             entries = List.copyOf(entries);
+            fluids = Map.copyOf(fluids);
         }
 
         /** 已收到数据，可参与稳定观察。AE2 没有末包标志。 */
@@ -144,6 +154,7 @@ public final class UnifiedStorageBridge {
         if (te == null) return true;
         String n = te.getClass().getName();
         if (StorageDrawerBridge.isDrawerTile(te)
+                || FunctionalDrawer.isFluidDrawer(te)
                 || StorageDrawerBridge.isDrawerGroup(te)
                 || isDrawerControllerOrSlave(te)
                 || isJabbaBarrel(te)
@@ -918,7 +929,8 @@ public final class UnifiedStorageBridge {
                 String cn = part.getClass().getName();
                 if (cn.equals("appeng.parts.reporting.PartCraftingTerminal")) return dir;
                 if (!craftingOnly && fallback == null && (cn.contains("PartTerminal")
-                        || cn.contains("PartPatternTerminal") || cn.contains("PartFluidTerminal"))) {
+                        || cn.contains("PartPatternTerminal") || cn.contains("PartFluidTerminal")
+                        || cn.startsWith("com.glodblock.github.common.parts.PartFluidPatternTerminal"))) {
                     fallback = dir;
                 }
             }
@@ -931,13 +943,14 @@ public final class UnifiedStorageBridge {
     public static boolean canShiftToMeNetwork(Container open, ItemStack stack) {
         if (!isAe2MonitorableContainer(open) || stack == null || isLinkedWirelessTerminal(stack)) return false;
         try {
+            if (!Ae2Repository.itemsEnabled(Minecraft.getMinecraft(), open)) return false;
             Method destinations = clsContainerMonitorable.getMethod("getValidDestinationSlots", boolean.class, ItemStack.class);
             Object slots = destinations.invoke(open, true, stack);
             return slots instanceof List<?> list && list.isEmpty();
         } catch (NoSuchMethodException legacy) {
             // Older terminals lack this query. Do not risk shifting into a physical slot.
             return false;
-        } catch (ReflectiveOperationException | RuntimeException ignored) {
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError ignored) {
             return false;
         }
     }
@@ -1032,6 +1045,62 @@ public final class UnifiedStorageBridge {
             }
         }
         return new Ae2Snapshot(Ae2Status.UNAVAILABLE, List.of());
+    }
+
+    /** 一次只转换一件可回收容器。以转换后重新读出的装量核对容器 API 的返回值。 */
+    public record FluidExchange(ItemKey fluid, int amount, ItemStack input, ItemStack output, boolean deposit) {
+        static FluidExchange verified(ItemStack input, ItemStack output, FluidStack fluid, long amount, boolean deposit) {
+            if (fluid == null || fluid.tag != null || amount <= 0 || amount > fluid.amount
+                    || output == null || output.getItem() == null || output.stackSize != 1
+                    || !ItemKeyAdapter.canSupplyMachineFluid(output.copy())) return null;
+            FluidStack after = ItemKeyAdapter.getContainedFluid(output.copy());
+            if (deposit ? amount != fluid.amount || after != null
+                    : after == null || !fluid.isFluidEqual(after) || after.amount != amount) return null;
+            ItemKey key = ItemKeyAdapter.fromFluid(fluid);
+            return key == null ? null : new FluidExchange(key, (int) amount, input, output, deposit);
+        }
+
+        /** ME 在空间不足或并发取料时可能只收发一部分。只接受能从同一原件复现的实际回包。 */
+        public FluidExchange partialResult(ItemStack returned) {
+            if (returned == null || returned.stackSize != 1 || returned.getItem() != input.getItem()
+                    || !(input.getItem() instanceof IFluidContainerItem cell)) return null;
+            try {
+                FluidStack contents = cell.getFluid(returned.copy());
+                if (contents == null || contents.tag != null || contents.amount <= 0 || contents.amount >= amount
+                        || !fluid.equals(ItemKeyAdapter.fromFluid(contents))) return null;
+                int moved = deposit ? amount - contents.amount : contents.amount;
+                ItemStack copy = input.copy();
+                if (deposit) {
+                    FluidStack drained = cell.drain(copy, moved, true);
+                    if (drained == null || drained.amount != moved || !contents.isFluidEqual(drained)) return null;
+                } else if (cell.fill(copy, contents.copy(), true) != moved) return null;
+                return ClickPrediction.same(copy, returned) ? new FluidExchange(fluid, moved, input, copy, deposit) : null;
+            } catch (RuntimeException | LinkageError incompatible) {
+                return null;
+            }
+        }
+    }
+
+    /** request 为 null 时预演单个已装液容器的回存。预演不触碰背包里的原件。 */
+    public static FluidExchange ae2FluidExchange(ItemStack source, FluidStack request) {
+        if (source == null || source.getItem() == null || source.stackSize <= 0) return null;
+        initAe2();
+        if (!ae2Available) return null;
+        try {
+            return Ae2FluidContainers.preview(source, request);
+        } catch (RuntimeException | LinkageError incompatible) {
+            return null;
+        }
+    }
+
+    public static boolean sendAe2FluidExchange(Minecraft mc, Container open, Ae2Snapshot prior, FluidExchange exchange) {
+        if (!isAe2MonitorableContainer(open) || exchange == null || prior == null || !prior.fluidChannel()) return false;
+        try {
+            return Ae2FluidContainers.send(mc, open, prior, exchange);
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError incompatible) {
+            throw new ClickReceipts.Hold(com.gtnhrts.client.RtsI18n.zhEn("ME 流体操作未确认，请核对终端和手中容器",
+                    "Unconfirmed fluid transfer. Check the ME terminal and held container"));
+        }
     }
 
     public static List<StoredEntry> readOpenAe2GuiRepo(Minecraft mc) {
