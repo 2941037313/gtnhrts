@@ -1,8 +1,6 @@
 package com.gtnhrts.ui.screen;
 
-import com.cleanroommc.modularui.api.widget.IWidget;
 import com.gtnhrts.production.recipe.ItemKey;
-import com.gtnhrts.production.recipe.ItemKeyAdapter;
 import com.gtnhrts.production.recipe.ProductionPlan;
 import com.gtnhrts.ui.glass.RtsIcons;
 import net.minecraft.item.ItemStack;
@@ -28,6 +26,7 @@ final class OrderSheet {
 
     static final String INPUT = "overlay_qty_input";
     private CommanderBounds stepper;
+    private final WheelHint quantityHint = new WheelHint();
     private LiquidWidgets owner;
 
     void resetWheel() { stepper = null; owner = null; }
@@ -53,131 +52,154 @@ final class OrderSheet {
         if (timed) k.paint(heading.after(titleWidth), (w, h, over) -> {
             String estimate = w < 84 ? "≈" + OrderTiming.duration(plan.timeline().remainingTicks())
                     : OrderTiming.estimate(plan.timeline(), false);
-            right(estimate, 0, 0, w, h, 12, p.accent);
+            right(estimate, 0, 0, w, h, 11, p.accent);
             if (over) k.tooltip(OrderTiming.summary(plan, plan.timeline(), false));
         });
         k.icon(header.right(28), RtsIcons.Icon.CLOSE, zhEn("关闭", "Close"), events::close);
 
         boolean compact = b.h() < 368;
         int hero = compact ? 36 : Math.min(48, b.h() / 8);
-        int art = hero - 6;
+        int art = 32;
         var item = data.item;
-        k.root.child(display(item, stack, art).pos(b.x(), b.y() + 3));
-        var title = b.top(hero).after(hero + 4);
+        k.root.child(display(item, stack, art).pos(b.x(), b.y() + (hero - art) / 2));
+        var title = b.top(hero).after(art + 8);
         boolean canSave = data.lastRecipe != null;
         var name = canSave ? title.before(30) : title;
+        String source = OrderMaterials.source(item, data.pin, plan);
+        String hint = source + " · " + zhEn("可用 ", "Have ") + OrderMaterials.amount(item, data.stock);
         k.paint(name, (w, h, over) -> {
-            strong(item.displayName, 0, 0, w, h / 2 + 1, 14, p.ink);
-            String hint = OrderMaterials.recipePolicy() + " · " + (data.pin.isBlank()
-                    ? zhEn("可用 ", "Available ") + OrderMaterials.amount(item, data.stock)
-                    : zhEn("已指定 ", "Using ") + data.pin);
+            strong(item.displayName, 0, 0, w, h / 2 + 1, 13, p.ink);
             text(hint, 0, h / 2, w, h / 2, 11, p.muted);
-            if (over) k.tooltip(item.displayName + " · " + hint);
+            if (over) k.tooltip(item.displayName + " · " + hint + (data.pin.isBlank() ? ""
+                    : " · " + com.gtnhrts.client.RtsI18n.pinSummary(data.pin)));
         });
-        if (canSave) k.icon(title.right(28), RtsIcons.Icon.PIN,
-                zhEn("把上次的配方存为样板", "Save the last recipe as a pattern"), events::savePattern);
+        if (canSave) k.icon(title.right(28), RtsIcons.Icon.PATTERN,
+                zhEn("保存上次使用的配方", "Save the last recipe"), events::savePattern);
         b = b.below(hero + (compact ? 0 : 4));
         boolean fluid = TerminalCatalog.fluid(item);
         int hStep = compact ? 28 : 30;
         if (!compact) {
             k.paint(b.top(22), (w, h, over) -> {
-                text(fluid ? zhEn("合成数量（L）", "Amount (L)") : zhEn("合成数量", "Quantity"), 0, 0, w / 2, h, 12, p.ink);
-                if (INPUT.equals(k.ui.getFocusedInputId()))
-                    right(zhEn("滚轮调数", "Scroll to adjust"), w / 2, 0, w / 2, h, 11, p.accent);
+                text(fluid ? zhEn("合成数量（L）", "Amount (L)") : zhEn("合成数量", "Quantity"), 0, 0, w / 3, h, 13, p.ink);
+                right(OrderMaterials.recipePolicy(), w / 3, 0, w - w / 3, h, 11, p.muted);
             });
             b = b.below(22);
         }
         var row = b.top(hStep);
         owner = k.ui;
         stepper = row.move(k.window.x(), k.window.y());
-        k.content(row.inset(hStep + 5, 0), events::input);
+        k.content(row.inset(hStep + 5, 0), (x,y,w,h,mx,my) -> {
+            events.input(x,y,w,h,mx,my);
+            if (quantityHint.visible(acceptsWheel(mx,my), System.nanoTime())) {
+                com.gtnhrts.ui.glass.LiquidGlassRenderer.drawRoundedOutline(x,y,w,h,4,1,p.accent);
+                k.tooltip(zhEn("滚轮改数量", "Scroll to adjust quantity") + " · " + stepHint(fluid));
+            }
+        });
         String tip = stepHint(fluid);
         k.button(row.left(hStep), "", RtsIcons.Icon.MINUS, Style.OUTLINE, tip, () -> events.adjust(-1));
         k.button(row.right(hStep), "", RtsIcons.Icon.PLUS, Style.OUTLINE, tip, () -> events.adjust(1));
         int group = stack == null ? 1 : Math.max(1, stack.getMaxStackSize());
         var split = data.error.isEmpty() ? OrderMaterials.split(data.amount, group, fluid) : data.error;
         b = b.below(hStep);
-        k.paint(b.top(24), (w, h, over) -> {
-            boolean active = compact && INPUT.equals(k.ui.getFocusedInputId()) && data.error.isEmpty();
-            int hint = active ? 92 : 0;
-            center(split, 0, 0, w - hint, h, 12, data.error.isEmpty() ? p.muted : p.trmWarn());
-            if (active) right(zhEn("滚轮调数", "Scroll to adjust"), w - hint, 0, hint, h, 11, p.accent);
-            if (over) k.tooltip(split);
+        k.paint(b.top(22), (w,h,over) -> {
+            String label = data.error.isEmpty() ? "= " + split : data.error;
+            text(label, 2, 0, compact ? w / 2 : w - 4, h, 11, data.error.isEmpty() ? p.muted : p.trmWarn());
+            if (compact) right(OrderMaterials.recipePolicy(), w / 2,0,w - w / 2,h,11,p.muted);
+            if (over) k.tooltip(label + " · " + tip + " · " + OrderMaterials.recipePolicy());
         });
-        b = b.below(24);
+        b = b.below(22);
 
-        boolean stacked = !data.busy && b.w() < 256 && b.h() >= 184;
+        var lines = OrderMaterials.rows(plan);
+        var status = OrderMaterials.status(plan, data.unavailable || !data.error.isEmpty());
+        boolean ready = status == OrderMaterials.Status.READY;
+        String issue = OrderMaterials.issue(plan);
+        int shortages = (int) lines.stream().filter(line -> line.missing() > 0).count();
+        String outcome = switch (status) {
+            case READY -> zhEn("材料齐全", "Ready");
+            case CHECKING -> zhEn("正在核对材料和机器…", "Checking materials and machines…");
+            case NO_DEVICE -> issue.isBlank() ? zhEn("缺少设备", "Missing machine") : issue;
+            case SHORT -> shortages > 0 ? zhEn("缺 " + shortages + " 种材料",
+                    shortages + (shortages == 1 ? " material missing" : " materials missing")) : issue;
+            case UNAVAILABLE -> !data.error.isEmpty() ? data.error : !issue.isBlank() ? issue
+                    : zhEn("暂时无法预览，请重新检查", "Preview unavailable. Try again.");
+        };
+        var state = b.top(compact ? 26 : 30);
+        boolean retry = !ready && status != OrderMaterials.Status.CHECKING && data.amount > 0;
+        var info = retry ? state.before(32) : state;
+        k.paint(info, (w,h,over) -> {
+            int color = switch (status) {
+                case READY -> p.trmOk();
+                case SHORT -> p.trmWarn();
+                case NO_DEVICE -> p.trmDanger();
+                default -> p.muted;
+            };
+            rect(0,0,w,h,4,com.gtnhrts.ui.theme.RtsTheme.withAlpha(color, .13f));
+            drawSignal(status, 14, h / 2, color);
+            strong(outcome, 28, 0, w - 32, h, 13, color);
+            if (ready && w > 190) {
+                var batches = OrderMaterials.hint(plan);
+                String detail = batches != null && batches.remainder(data.amount) > 0
+                        ? batches.batches() + zhEn(" 批 · 产出 ", " batches · ") + OrderMaterials.amount(item, batches.produced())
+                        : plan.stages.size() > 1 ? plan.stages.size() + zhEn(" 道工序", " steps") : "";
+                right(detail, 112, 0, w-118, h, 11, p.ink);
+            }
+            if (over) k.tooltip(timed ? OrderTiming.summary(plan, plan.timeline(), false)
+                    : issue.isBlank() ? outcome : issue);
+        });
+        if (retry) k.icon(state.right(28), RtsIcons.Icon.REFRESH, zhEn("刷新设备并重新检查", "Refresh and check again"), events::retry);
+        b = b.below(state.h() + 4);
+        boolean valid = data.amount > 0 && data.error.isEmpty();
+        boolean stacked = b.w() < 256 && b.h() >= 156;
         int actionHeight = stacked ? 60 : compact ? 28 : 32;
-        var actions = b.bottom(actionHeight);
-        var state = b.above(actionHeight + 5).bottom(compact ? 22 : 30);
-        var links = b.above(actionHeight + state.h() + 7).bottom(compact ? 24 : 32);
-        var table = b.above(actionHeight + state.h() + links.h() + 11);
-        boolean ready = plan != null && plan.success;
-        boolean ownLine = timed && table.h() >= 76;
-        if (ownLine) {
+        int note = data.busy && b.h() > actionHeight + 118 ? 18 : 0;
+        var actions = b.above(note).bottom(actionHeight);
+        var rest = b.above(actionHeight + note + 4);
+        var links = rest.bottom(compact ? 24 : 28);
+        var table = rest.above(links.h() + 4);
+        if (timed && table.h() >= 90) {
             k.paint(table.top(21), (w,h,over) -> {
-                text(OrderTiming.bottleneck(plan, plan.timeline()), 0, 0, w, h, 11, p.trmWarn());
+                text(OrderTiming.bottleneck(plan, plan.timeline()), 0, 0, w, h, 11, p.muted);
                 if (over) k.tooltip(OrderTiming.summary(plan, plan.timeline(), false));
             });
             table = table.below(22);
         }
-        boolean blocked = plan != null && !plan.success;
-        var lines = OrderMaterials.rows(plan);
-        if (!lines.isEmpty() && table.h() > 40) {
-            k.paint(table.top(22), (w, h, over) -> {
-                text(zhEn("材料", "Materials"), 0, 0, w / 2, h, 12, p.muted);
-                right(zhEn("需要", "Need"), w / 2, 0, w / 4 - 6, h, 12, p.muted);
-                right(zhEn("可用", "Available"), w * 3 / 4, 0, w / 4 - 9, h, 12, p.muted);
-            });
-            int w = table.w() - 8;
-            int h = 28;
-            k.list(table.below(22), lines.size(), i -> line(k, lines.get(i), w, h));
-        } else if (!blocked && !ready && table.h() > 14 && data.error.isEmpty()) {
-            String summary = data.unavailable ? zhEn("暂时无法预览", "Preview unavailable") : zhEn("检查中…", "Checking…");
-            k.paint(table.top(24), (w, h, over) -> {
-                center(summary, 0, 0, w, h, 12, p.muted);
-                if (over) k.tooltip(summary);
-            });
+        if (!lines.isEmpty() && table.h() > 36) materials(k, table, lines);
+        else if (table.h() >= 22 && ready)
+            k.paint(table.top(26), (w,h,over) -> center(zhEn("无需额外材料", "No extra materials"),0,0,w,h,11,p.muted));
+        int half = Math.min(116, (links.w() - 4) / 2);
+        k.button(links.left(half), zhEn("核对用料", "Review"), RtsIcons.Icon.MATERIALS, Style.TEXT,
+                zhEn("只预览，不下单", "View materials without placing an order"), valid ? events::inspect : null);
+        k.button(links.after(half + 4).left(half), zhEn("选择配方", "Recipes"), RtsIcons.Icon.TREE, Style.TEXT,
+                zhEn("加入队列后选择配方", "Add to queue and choose recipes"), valid ? events::recipe : null);
+        var later = stacked ? actions.top(28) : actions.cell(0, 2, 4);
+        var start = stacked ? actions.bottom(28) : actions.cell(1, 2, 4);
+        k.button(later, zhEn("加入队列", "Add to queue"), RtsIcons.Icon.QUEUE_ADD, Style.OUTLINE,
+                zhEn("Ctrl + 回车 · 稍后手动开始", "Ctrl + Enter · Start later"), valid ? () -> events.submit(false) : null);
+        String caption = data.busy ? zhEn("排到下一项", "Craft next") : zhEn("开始合成", "Start crafting");
+        String next = zhEn("当前任务完成后开始", "Starts after the current task");
+        k.button(start, caption, data.busy ? RtsIcons.Icon.QUEUE_NEXT : RtsIcons.Icon.PLAY, Style.PRIMARY, ready ? data.busy ? next : zhEn("Shift + 回车", "Shift + Enter")
+                : !issue.isEmpty() ? issue : outcome, valid && ready ? () -> events.submit(true) : null);
+        if (note > 0) k.paint(b.bottom(note), (w,h,over) -> right(next, 0,0,w,h,11,p.muted));
+    }
+
+    private static void drawSignal(OrderMaterials.Status status, int x, int y, int color) {
+        var icon = switch (status) {
+            case READY -> RtsIcons.Icon.CHECK;
+            case CHECKING -> RtsIcons.Icon.REFRESH;
+            case NO_DEVICE -> RtsIcons.Icon.CLOSE;
+            case SHORT -> RtsIcons.Icon.WARNING;
+            case UNAVAILABLE -> RtsIcons.Icon.BAN;
+        };
+        if (status != OrderMaterials.Status.CHECKING || !com.gtnhrts.building.topdown.Config.isUiAnimationsEnabled()) {
+            RtsIcons.draw(icon, x, y, 16, color);
+            return;
         }
-        int reviewWidth = Math.min(links.w() - 78, Math.max(148, links.w() / 2));
-        k.button(links.left(reviewWidth), zhEn("核对用料（不下单）", "Review (no order)"), null, Style.TEXT,
-                zhEn("查看材料清单和合成树", "View materials and recipe tree"), data.amount > 0 ? events::inspect : null);
-        k.button(links.after(reviewWidth + 4), zhEn("选择配方", "Recipes"), null, Style.TEXT,
-                zhEn("加入队列后选择配方", "Add to queue and choose recipes"), data.amount > 0 ? events::recipe : null);
-        String issue = OrderMaterials.issue(plan);
-        var hint = OrderMaterials.hint(plan);
-        k.paint(state, (w, h, over) -> {
-            if (ready) {
-                strong(zhEn("材料齐全", "Ready"), 0, 0, w / 3, h, 12, p.trmOk());
-                if (timed && over) k.tooltip(OrderTiming.summary(plan, plan.timeline(), false));
-                if (timed && !ownLine && (hint == null || hint.produced() == data.amount)) {
-                    right(OrderTiming.bottleneck(plan, plan.timeline()), w / 3, 0, w * 2 / 3, h, 11, p.trmWarn());
-                    return;
-                }
-                if (hint == null ? plan.stages.size() < 2 : hint.produced() == data.amount) return;
-                String detail = hint == null ? plan.stages.size() + zhEn(" 道工序", plan.stages.size() == 1 ? " step" : " steps")
-                        : hint.batches() + zhEn(" 批 · 预计 ", hint.batches() == 1 ? " batch · " : " batches · ") + OrderMaterials.amount(item, hint.produced())
-                        + (fluid ? "" : zhEn(" 件", hint.produced() == 1 ? " item" : " items"));
-                right(detail, w / 3, 0, w * 2 / 3, h, 12, p.muted);
-            } else if (blocked) {
-                text(issue, 0, 0, w, h, 12, p.trmWarn());
-                if (over) k.tooltip(issue);
-            }
-        });
-        boolean valid = data.amount > 0;
-        if (data.busy) {
-            k.button(actions, zhEn("排入队列末尾", "Add to end of queue"), null, Style.PRIMARY,
-                    zhEn("当前任务结束后继续合成", "Craft after the current task"), valid ? () -> events.submit(true) : null);
-        } else {
-            var later = stacked ? actions.top(28) : actions.cell(0, 2, 4);
-            var start = stacked ? actions.bottom(28) : actions.cell(1, 2, 4);
-            k.button(later, zhEn("加入队列（暂不开始）", "Queue for later"), null, Style.OUTLINE,
-                    zhEn("Ctrl + 回车 · 稍后手动开始", "Ctrl + Enter · Start later"), valid ? () -> events.submit(false) : null);
-            boolean retry = blocked || data.unavailable;
-            String caption = retry ? zhEn("重新检查", "Recheck") : zhEn("立即开始合成", "Start crafting now");
-            k.button(start, caption, null, Style.PRIMARY, ready ? zhEn("Shift + 回车", "Shift + Enter") : null,
-                    !valid ? null : retry ? events::retry : ready ? () -> events.submit(true) : null);
-        }
+        org.lwjgl.opengl.GL11.glPushMatrix();
+        try {
+            org.lwjgl.opengl.GL11.glTranslatef(x, y, 0);
+            org.lwjgl.opengl.GL11.glRotatef(System.currentTimeMillis() % 1000 * .36f, 0, 0, 1);
+            RtsIcons.draw(icon, 0, 0, 16, color);
+        } finally { org.lwjgl.opengl.GL11.glPopMatrix(); }
     }
 
     static String stepHint(boolean fluid) {
@@ -185,27 +207,42 @@ final class OrderSheet {
                 : zhEn("每次 1 件 · Shift 调 10 件 · Ctrl 调 64 件", "1 item · Shift 10 · Ctrl 64");
     }
 
-    static IWidget line(CommanderWidgets k, OrderMaterials.Line line, int width, int height) {
+    private static void materials(CommanderWidgets k, CommanderBounds table, java.util.List<OrderMaterials.Line> lines) {
         var p = k.colors;
-        var key = line.key();
-        int icon = height - 7;
-        var button = k.action(width, height, (w, h, over) -> {
-            if (over) rect(0, 0, w, h, 4, p.hover);
-            rect(0, h - 1, w, 1, 0, p.trmHairline());
+        int column = Math.min(96, (table.w() - 9) / 5);
+        String[] labels = {zhEn("需要", "Need"), zhEn("可用", "Have"), zhEn("还缺", "Short")};
+        k.paint(table.top(22).before(9), (w,h,over) -> {
+            text(zhEn("材料", "Material"), 4,0,w - 3*column - 4,h,11,p.muted);
+            for (int i=0; i<3; i++) right(labels[i],w-(3-i)*column,0,column-4,h,11,p.muted);
+        });
+        int pitch = Math.min(UiDensity.current().line, Math.max(24,table.h() - 22));
+        int art = Math.min(24,pitch - 6);
+        k.virtualList("order_materials", table.below(22), lines.size(), pitch, art, i -> lines.get(i).key(), null, (i,w,h,over) -> {
+            var line = lines.get(i);
+            var key = line.key();
+            if (over) rect(0,0,w,h,4,p.hover);
+            rect(0,h-1,w,1,0,p.trmHairline());
             int ink = line.missing() > 0 ? p.trmWarn() : p.ink;
-            String needed = line.needed() > 0 ? OrderMaterials.amount(key, line.needed())
-                    : zhEn("合成 ", "Make ") + OrderMaterials.amount(key, line.making());
-            text(key.displayName, icon + 5, 0, w / 2 - icon - 5, h, 12, ink);
-            right(needed, w / 2, 0, w / 4 - 2, h, 12, ink);
-            right(OrderMaterials.amount(key, line.available()), w * 3 / 4, 0, w / 4, h, 12, ink);
+            int x = w - column * 3;
+            text(key.displayName, art + 9, 0, x - art - 12, h, 13, ink);
+            int need = line.needed() > 0 ? line.needed() : line.making();
+            right(number(key, need, column), x, 0, column-4,h,11,p.ink);
+            right(number(key, line.available(), column), x+column,0,column-4,h,11,p.ink);
+            right(line.missing() > 0 ? number(key,line.missing(),column) : "–", x+2*column,0,column-4,h,11,
+                    line.missing() > 0 ? p.trmWarn() : p.muted);
             if (over) {
-                String note = key.displayName + " · " + needed;
-                if (line.missing() > 0) note += zhEn(" · 还缺 ", " · Missing ") + OrderMaterials.amount(key, line.missing());
-                if (line.making() > 0 && line.needed() > 0)
-                    note += zhEn(" · 还要合成 ", " · Also craft ") + OrderMaterials.amount(key, line.making());
+                String note = key.displayName + zhEn(" · 需要 ", " · Need ") + OrderMaterials.amount(key,need)
+                        + zhEn(" · 可用 ", " · Have ") + OrderMaterials.amount(key, line.available());
+                if (line.missing() > 0) note += zhEn(" · 还缺 ", " · Short ") + OrderMaterials.amount(key,line.missing());
+                if (line.making() > 0) note += zhEn(" · 要合成 ", " · Make ") + OrderMaterials.amount(key,line.making());
                 k.tooltip(note);
             }
         }, null);
-        return button.child(display(key, ItemKeyAdapter.toStack(key), icon).pos(0, 3));
+    }
+
+    private static String number(ItemKey key, int count, int width) {
+        String label = OrderMaterials.amount(key, count);
+        return com.gtnhrts.ui.glass.RtsTrueTypeFont.regular(11).width(label) <= width - 4
+                ? label : TerminalCatalog.badge(key, count);
     }
 }

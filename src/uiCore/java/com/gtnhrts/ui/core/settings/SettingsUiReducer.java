@@ -5,6 +5,19 @@ public final class SettingsUiReducer {
     private SettingsUiReducer() {
     }
 
+    /** Index order in both preview selectors is ghost, wire, both, off. */
+    public static int effect(boolean ghost, boolean wire) {
+        return ghost ? (wire ? 2 : 0) : (wire ? 1 : 3);
+    }
+
+    /** Keep mixed legacy settings untouched until the player actually selects a replacement. */
+    public static int effect(boolean placeGhost, boolean placeWire, boolean breakGhost, boolean breakWire) {
+        return placeGhost == breakGhost && placeWire == breakWire ? effect(placeGhost, placeWire) : -1;
+    }
+
+    public static boolean ghost(int value) { return value == 0 || value == 2; }
+    public static boolean wire(int value) { return value == 1 || value == 2; }
+
     public static SettingsUiTransition apply(SettingsUiState state, SettingsUiAction action) {
         if (state == null || action == null) throw new IllegalArgumentException("state/action");
         switch (action.type) {

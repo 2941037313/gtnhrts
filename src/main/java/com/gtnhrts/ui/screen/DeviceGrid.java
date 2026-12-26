@@ -5,7 +5,11 @@ import com.cleanroommc.modularui.value.ObjectValue;
 import com.cleanroommc.modularui.widget.ParentWidget;
 import com.cleanroommc.modularui.widget.Widget;
 import com.cleanroommc.modularui.widgets.ItemDisplayWidget;
+import com.gtnhrts.ui.glass.CommanderSkin;
+import com.gtnhrts.ui.glass.LiquidGlassRenderer;
+import com.gtnhrts.ui.glass.LiquidGlassRenderer.LedState;
 import com.gtnhrts.ui.glass.RtsIcons;
+import com.gtnhrts.ui.screen.DeviceCatalog.Device;
 import com.gtnhrts.ui.screen.DeviceCatalog.Group;
 import com.gtnhrts.ui.screen.DeviceCatalog.State;
 import com.gtnhrts.ui.theme.RtsTheme;
@@ -15,20 +19,18 @@ import java.util.List;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 
-import static com.gtnhrts.ui.screen.CommanderWidgets.rect;
-
 /** Only visible rows plus one are mounted. Device tiles also need room for a status light. */
 final class DeviceGrid extends VirtualGrid<Group> {
-    static final int PITCH = 26;
+    static int pitch() { return UiDensity.current().station; }
 
     static TerminalCatalog.Grid layout(CommanderBounds box) {
-        return new TerminalCatalog.Grid(columns(box, PITCH),
-                box.h() / PITCH, PITCH);
+        int pitch = pitch();
+        return new TerminalCatalog.Grid(columns(box, pitch), box.h() / pitch, pitch);
     }
 
     DeviceGrid(CommanderWidgets k, CommanderBounds box, List<Group> entries, Position position, Group selected,
                Consumer<Group> hover, BiConsumer<Group, Integer> press) {
-        super(box, entries, position, PITCH, PITCH);
+        super(box, entries, position, pitch(), pitch());
         populate(cell -> tile(k, cell, selected, hover, press));
     }
 
@@ -36,13 +38,18 @@ final class DeviceGrid extends VirtualGrid<Group> {
         Group painted;
         ItemStack stack;
         State state;
+        int voltageColor;
         int paintedOffset = -1;
 
         void bind(Group next) {
             if (painted == next) return;
             painted = next;
             stack = next != null && next.first().identified() ? DeviceIcons.icon(next.first().station()) : null;
-            if (next == null) return;
+            if (next == null) {
+                voltageColor = 0;
+                return;
+            }
+            voltageColor = voltageColor(next.first());
             state = next.first().state();
             for (var member : next.members()) {
                 if (member.state() == State.FAULT) { state = State.FAULT; break; }
@@ -52,10 +59,29 @@ final class DeviceGrid extends VirtualGrid<Group> {
         }
     }
 
+    /** 直接读取 GT 自带的电压等级颜色常量；蒸汽、仓储或未知电压返回 0（不绘制色带）。 */
+    static int voltageColor(Device device) {
+        if (device == null || device.station() == null) return 0;
+        var st = device.station();
+        if (st.isBronzeSteam() || st.isHighPressureSteam() || device.tier().isEmpty()) return 0;
+        return RtsTheme.gtTierColor(st.tier);
+    }
+
+    static LedState ledState(State state) {
+        if (state == null) return LedState.UNKNOWN;
+        return switch (state) {
+            case RUNNING -> LedState.RUNNING;
+            case READY -> LedState.READY;
+            case RESTRICTED -> LedState.RESTRICTED;
+            case FAULT -> LedState.FAULT;
+            case UNKNOWN, REMOVED -> LedState.UNKNOWN;
+        };
+    }
+
     private IWidget tile(CommanderWidgets k, int cell, Group selected, Consumer<Group> hover,
                          BiConsumer<Group, Integer> press) {
         var current = new Cell();
-        int pitch = PITCH;
+        int pitch = pitch();
         var p = k.colors;
         var button = k.action(pitch, pitch, (w,h,over) -> {
             current.bind(at(cell));
@@ -63,9 +89,12 @@ final class DeviceGrid extends VirtualGrid<Group> {
             var tile = current.painted;
             if (tile == null) return;
             boolean chosen = selected == tile;
-            CommanderWidgets.tileBackground(p, 0, 0, w - 1, h - 1, over, chosen);
-            if (current.stack == null) RtsIcons.draw(tile.first().storage() ? RtsIcons.Icon.STORAGE
-                    : RtsIcons.Icon.CUBE_3D, w / 2d, h / 2d, w - 10, p.muted);
+            boolean removed = tile.first().removed();
+            CommanderSkin.deviceTile(p, 0, 0, w - 1, h - 1, over, chosen, removed, current.voltageColor);
+            if (current.stack == null) {
+                int icoCol = removed ? RtsTheme.withAlpha(p.muted, 0.50f) : p.muted;
+                RtsIcons.draw(placeholderIcon(tile.first()), w / 2d, h / 2d, w - 10, icoCol);
+            }
             if (over) hover.accept(tile);
         }, mouse -> {
             // Scroll animations can advance between the last draw and the press.
@@ -82,15 +111,36 @@ final class DeviceGrid extends VirtualGrid<Group> {
         layers.child(new Widget<>().size(pitch).invisible().overlay((ctx,x,y,w,h,theme) -> {
             var tile = current.painted;
             if (tile == null) return;
-            rect(1,1,7,7,3,p.surface);
-            rect(2,2,5,5,2,color(current.state, p));
+            var device = tile.first();
+            if (device.removed()) {
+                LiquidGlassRenderer.chamferFill(1, 1, w - 3, h - 3, CommanderSkin.SLOT_CUT,
+                        LiquidGlassRenderer.CORNERS_DIAG, RtsTheme.withAlpha(p.plate(), 0.50f));
+            }
+            CommanderSkin.led(p, 2, 2, 4, ledState(current.state));
             if (tile.single()) return;
             String text = tile.badge();
-            int width = Math.min(w - 1, text.length() * 6 + (tile.first().storage() ? 7 : 4));
-            rect(w - width - 1,h - 12,width,11,2,0xDC10151D);
-            CommanderWidgets.center(text,w - width - 1,h - 12,width,11,text.length() >= 4 ? 9 : 10,0xFFFFFFFF);
+            int width = Math.min(w - 2, text.length() * 6 + (device.storage() ? 7 : 4));
+            int y0 = h - (current.voltageColor != 0 && !device.removed() ? 14 : 12);
+            CommanderSkin.badge(p, w - width - 1, y0, width, 11, 0xDC10151D);
+            CommanderWidgets.center(text, w - width - 1, y0, width, 11, text.length() >= 4 ? 9 : 10, 0xFFFFFFFF);
         }));
         return button.child(layers);
+    }
+
+    private static RtsIcons.Icon placeholderIcon(Device device) {
+        return switch (device.category()) {
+            case SINGLE -> RtsIcons.Icon.MACHINE;
+            case MULTI -> RtsIcons.Icon.MULTIBLOCK;
+            case STEAM -> RtsIcons.Icon.STEAM;
+            case BENCH -> RtsIcons.Icon.CRAFT_TABLE;
+            case FURNACE -> RtsIcons.Icon.FURNACE;
+            case TANK -> RtsIcons.Icon.TANK;
+            case DRAWER -> RtsIcons.Icon.DRAWER;
+            case BARREL -> RtsIcons.Icon.BARREL;
+            case ME -> RtsIcons.Icon.ME_NETWORK;
+            case CHEST, STORAGE -> RtsIcons.Icon.STORAGE;
+            default -> RtsIcons.Icon.CUBE_3D;
+        };
     }
 
     static int color(State state, RtsTheme.Palette p) {

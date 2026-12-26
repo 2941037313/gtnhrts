@@ -11,7 +11,7 @@ final class TerminalCatalog {
     // STOCK retains its old configuration key. It is a separate switch in the current UI.
     enum Filter {
         ALL("全部", "All"), ITEMS("物品", "Items"), FLUIDS("流体", "Fluids"),
-        PATTERNS("有样板", "Patterned"), STOCK("只看仓库里有的", "In stock only");
+        PATTERNS("已存配方", "Saved"), STOCK("只看仓库里有的", "In stock only");
         private final String chinese, english;
         Filter(String chinese, String english) { this.chinese = chinese; this.english = english; }
         String label() { return RtsI18n.zhEn(chinese, english); }
@@ -59,10 +59,13 @@ final class TerminalCatalog {
     static boolean fluid(ItemKey key) { return key.isFluid() || key.isSmelteryFluid(); }
 
     static String badge(ItemKey item, int count) {
-        if (item == null || !fluid(item)) return compact(count);
-        if (count > 0 && count % 1000 == 0) return compact(count / 1000) + "B";
-        if (count < 10_000) return count + "L";
-        return compact(count) + "L";
+        return badge(item, count, InventoryLayout.PREFERRED_PITCH);
+    }
+
+    static String badge(ItemKey item, int count, int pitch) {
+        String amount = compact(count);
+        if (item == null || !fluid(item)) return amount;
+        return amount.replace('K', 'k').replace('B', 'G') + (pitch < 22 ? "" : "L");
     }
 
     static String compact(int count) {

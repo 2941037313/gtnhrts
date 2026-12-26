@@ -466,8 +466,8 @@ public final class RtsClientUiStateStore {
         public static final class StorageState {
             public boolean storageRefreshQuietEnabled = false;
             public boolean storageAutoRefreshEnabled = true;
-            public boolean showStorageReadyPopup = false;
-            public boolean showWorkflowPanel = true;
+            public boolean showStorageReadyPopup = true;
+            public boolean showWorkflowPanel = false;
         }
 
         /** 战斗 / 工具保护状态。 */

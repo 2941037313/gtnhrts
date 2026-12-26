@@ -7,7 +7,6 @@ import com.gtnhrts.building.topdown.client.record.StorageEntry;
 import com.gtnhrts.building.topdown.client.screen.standalone.RtsHomeScreen;
 import com.gtnhrts.building.topdown.client.util.RtsClientUiUtil;
 import com.gtnhrts.building.topdown.client.util.RtsCraftablesUiHelper;
-import com.gtnhrts.ui.kit.theme.ContainerOverlayStyle;
 import com.gtnhrts.building.topdown.compat.remote.RtsRemoteMenuCompat;
 import com.gtnhrts.building.topdown.network.RtsPayloadRegistrar;
 import com.gtnhrts.building.topdown.network.craft.C2SRtsCraftRefillPayload;
@@ -16,8 +15,6 @@ import com.gtnhrts.building.topdown.network.storage.C2SRtsLinkedPickupPayload;
 import com.gtnhrts.building.topdown.network.storage.C2SRtsLinkedQuickMovePayload;
 import com.gtnhrts.building.topdown.network.storage.C2SRtsReturnCarriedPayload;
 import net.minecraft.client.Minecraft;
-import net.minecraft.client.gui.FontRenderer;
-import net.minecraft.client.gui.Gui;
 import net.minecraft.client.gui.GuiScreen;
 import net.minecraft.client.gui.inventory.GuiContainer;
 import net.minecraft.client.gui.inventory.GuiCrafting;
@@ -471,37 +468,11 @@ public final class OverlayInteraction {
     //  背包 RTS 按钮
     // =========================================================================
 
-    public static void renderInventoryRtsButtons(FontRenderer font, GuiScreen screen,
-            double mouseX, double mouseY) {
-        if (!ClientRtsController.get().isProgressionEnabled()) {
-            return;
-        }
-        OverlayLayoutHelper.ButtonLayout home = inventoryHomeButton(screen);
-        Gui.drawRect(home.x(), home.y(), home.x() + home.w(), home.y() + home.h(),
-                ContainerOverlayStyle.INVENTORY_HOME_BACKGROUND.toArgb());
-        String label = I18n.format("screen.rtsbuilding.inventory.home_button");
-        font.drawString(label, home.x() + Math.max(2, (home.w() - font.getStringWidth(label)) / 2),
-                home.y() + Math.max(1, (home.h() - font.FONT_HEIGHT) / 2),
-                ContainerOverlayStyle.INVENTORY_HOME_TEXT.toArgb(), false);
-    }
-
     public static boolean handleInventoryRtsButtonClick(GuiScreen screen, double mouseX, double mouseY) {
-        if (!ClientRtsController.get().isProgressionEnabled()) {
-            return false;
-        }
-        Minecraft minecraft = Minecraft.getMinecraft();
-        OverlayLayoutHelper.ButtonLayout home = inventoryHomeButton(screen);
-        if (inside(mouseX, mouseY, home.x(), home.y(), home.w(), home.h())) {
-            minecraft.displayGuiScreen(new RtsHomeScreen(screen));
-            return true;
-        }
-        return false;
-    }
-
-    public static OverlayLayoutHelper.ButtonLayout inventoryHomeButton(GuiScreen screen) {
-        int x = Math.max(4, (screen.width - INVENTORY_RTS_BUTTON_W) / 2);
-        int y = 4;
-        return new OverlayLayoutHelper.ButtonLayout(x, y, INVENTORY_RTS_BUTTON_W, INVENTORY_RTS_BUTTON_H);
+        var home = ContainerTools.layout(screen).home();
+        if (home == null || !home.contains(mouseX, mouseY)) return false;
+        Minecraft.getMinecraft().displayGuiScreen(new RtsHomeScreen(screen));
+        return true;
     }
 
     // =========================================================================

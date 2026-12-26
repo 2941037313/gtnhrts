@@ -1,5 +1,6 @@
 package com.gtnhrts.ui.glass;
 
+import com.gtnhrts.ui.core.geometry.UiRect;
 import com.gtnhrts.ui.theme.RtsTheme;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.ScaledResolution;
@@ -414,6 +415,583 @@ public final class LiquidGlassRenderer {
         t.addVertexWithUV(x0, y0, 0.0, 0.0, 0.0);
         t.draw();
         GL11.glColor4f(1.0f, 1.0f, 1.0f, 1.0f);
+    }
+
+    // =========================================================================
+    //  GT 机房铭牌基础绘制原语（单 Tessellator GL_QUADS 批次，零每帧纹理分配）
+    // =========================================================================
+
+    public static final int CORNER_TL = 1;
+    public static final int CORNER_TR = 2;
+    public static final int CORNER_BR = 4;
+    public static final int CORNER_BL = 8;
+    public static final int CORNERS_DIAG = CORNER_TL | CORNER_BR;
+    public static final int CORNERS_ALL = CORNER_TL | CORNER_TR | CORNER_BR | CORNER_BL;
+
+    public enum LedState {
+        RUNNING, READY, RESTRICTED, FAULT, UNKNOWN
+    }
+
+    private static int blueprintGridTexId = 0;
+
+    private static void beginFlatQuadBatch() {
+        GL11.glDisable(GL11.GL_TEXTURE_2D);
+        GL11.glEnable(GL11.GL_BLEND);
+        GL11.glDisable(GL11.GL_ALPHA_TEST);
+        GL11.glDisable(GL11.GL_CULL_FACE);
+        GL11.glDisable(GL11.GL_LIGHTING);
+        OpenGlHelper.glBlendFunc(GL11.GL_SRC_ALPHA, GL11.GL_ONE_MINUS_SRC_ALPHA,
+                GL11.GL_ONE, GL11.GL_ONE_MINUS_SRC_ALPHA);
+    }
+
+    private static void endFlatQuadBatch() {
+        GL11.glEnable(GL11.GL_TEXTURE_2D);
+        GL11.glColor4f(1.0f, 1.0f, 1.0f, 1.0f);
+    }
+
+    private static void setTessColor(Tessellator t, int argb) {
+        t.setColorRGBA((argb >> 16) & 0xFF, (argb >> 8) & 0xFF, argb & 0xFF, (argb >>> 24) & 0xFF);
+    }
+
+    private static void emitRect(Tessellator t, double x, double y, double w, double h) {
+        if (w <= 0.0 || h <= 0.0) return;
+        t.addVertex(x, y + h, 0.0);
+        t.addVertex(x + w, y + h, 0.0);
+        t.addVertex(x + w, y, 0.0);
+        t.addVertex(x, y, 0.0);
+    }
+
+    private static void emitQuad(Tessellator t, double x0, double y0, double x1, double y1,
+                                 double x2, double y2, double x3, double y3) {
+        t.addVertex(x0, y0, 0.0);
+        t.addVertex(x1, y1, 0.0);
+        t.addVertex(x2, y2, 0.0);
+        t.addVertex(x3, y3, 0.0);
+    }
+
+    /** 45° 切角实心填充（单 Tessellator 批次）。 */
+    public static void chamferFill(double x, double y, double w, double h, double cut, int corners, int argb) {
+        if (w <= 0.0 || h <= 0.0 || activeAlpha <= 0.004f) return;
+        int col = modulateAlpha(argb);
+        if (((col >>> 24) & 0xFF) <= 1) return;
+        double c = Math.max(0.0, Math.min(cut, Math.min(w, h) * 0.5));
+        if (c <= 0.01 || corners == 0) {
+            drawSolidOrGradientQuad(x, y, w, h, col, col);
+            return;
+        }
+        beginFlatQuadBatch();
+        Tessellator t = Tessellator.instance;
+        t.startDrawingQuads();
+        setTessColor(t, col);
+        emitChamfer(t, x, y, w, h, c, corners);
+        t.draw();
+        endFlatQuadBatch();
+    }
+
+    /** One draw call for all visible inventory count plates. Null entries are empty cells. */
+    public static void chamferBatch(UiRect[] boxes, double cut, int corners, int argb) {
+        int col = modulateAlpha(argb);
+        if (activeAlpha <= 0.004f || col >>> 24 <= 1) return;
+        beginFlatQuadBatch();
+        Tessellator t = Tessellator.instance;
+        t.startDrawingQuads();
+        setTessColor(t, col);
+        for (UiRect box : boxes) {
+            if (box == null) continue;
+            double w = box.getWidth(), h = box.getHeight();
+            double c = Math.max(0, Math.min(cut, Math.min(w, h) * .5));
+            emitChamfer(t, box.getX(), box.getY(), w, h, c, corners);
+        }
+        t.draw();
+        endFlatQuadBatch();
+    }
+
+    private static void emitChamfer(Tessellator t, double x, double y, double w, double h, double c, int corners) {
+        double tl = (corners & CORNER_TL) != 0 ? c : 0.0;
+        double tr = (corners & CORNER_TR) != 0 ? c : 0.0;
+        double br = (corners & CORNER_BR) != 0 ? c : 0.0;
+        double bl = (corners & CORNER_BL) != 0 ? c : 0.0;
+        double topBand = Math.max(tl, tr);
+        double botBand = Math.max(bl, br);
+        if (topBand > 0.001) {
+            emitQuad(t, x, y + topBand, x + w, y + topBand, x + w - tr, y, x + tl, y);
+        }
+        double midH = h - topBand - botBand;
+        if (midH > 0.001) {
+            emitRect(t, x, y + topBand, w, midH);
+        }
+        if (botBand > 0.001) {
+            emitQuad(t, x + bl, y + h, x + w - br, y + h, x + w, y + h - botBand, x, y + h - botBand);
+        }
+    }
+
+    /** 带垂直渐变的 45° 切角填充（单 Tessellator 批次，供导航页签 accentSoft 渐隐使用）。 */
+    public static void chamferFillGradient(double x, double y, double w, double h, double cut, int corners,
+                                           int topArgb, int botArgb) {
+        if (w <= 0.0 || h <= 0.0 || activeAlpha <= 0.004f) return;
+        int topM = modulateAlpha(topArgb);
+        int botM = modulateAlpha(botArgb);
+        if (((topM >>> 24) & 0xFF) <= 1 && ((botM >>> 24) & 0xFF) <= 1) return;
+        if (topM == botM) {
+            chamferFill(x, y, w, h, cut, corners, topArgb);
+            return;
+        }
+        double c = Math.max(0.0, Math.min(cut, Math.min(w, h) * 0.5));
+        if (c <= 0.01 || corners == 0) {
+            drawSolidOrGradientQuad(x, y, w, h, topM, botM);
+            return;
+        }
+        double tl = (corners & CORNER_TL) != 0 ? c : 0.0;
+        double tr = (corners & CORNER_TR) != 0 ? c : 0.0;
+        double br = (corners & CORNER_BR) != 0 ? c : 0.0;
+        double bl = (corners & CORNER_BL) != 0 ? c : 0.0;
+        double topBand = Math.max(tl, tr);
+        double botBand = Math.max(bl, br);
+        int midTopCol = RtsTheme.blendColor(topM, botM, (float) (topBand / h));
+        int midBotCol = RtsTheme.blendColor(topM, botM, (float) ((h - botBand) / h));
+
+        beginFlatQuadBatch();
+        GL11.glShadeModel(GL11.GL_SMOOTH);
+        Tessellator t = Tessellator.instance;
+        t.startDrawingQuads();
+        if (topBand > 0.001) {
+            setTessColor(t, midTopCol);
+            t.addVertex(x, y + topBand, 0.0);
+            t.addVertex(x + w, y + topBand, 0.0);
+            setTessColor(t, topM);
+            t.addVertex(x + w - tr, y, 0.0);
+            t.addVertex(x + tl, y, 0.0);
+        }
+        double midH = h - topBand - botBand;
+        if (midH > 0.001) {
+            setTessColor(t, midBotCol);
+            t.addVertex(x, y + h - botBand, 0.0);
+            t.addVertex(x + w, y + h - botBand, 0.0);
+            setTessColor(t, midTopCol);
+            t.addVertex(x + w, y + topBand, 0.0);
+            t.addVertex(x, y + topBand, 0.0);
+        }
+        if (botBand > 0.001) {
+            setTessColor(t, botM);
+            t.addVertex(x + bl, y + h, 0.0);
+            t.addVertex(x + w - br, y + h, 0.0);
+            setTessColor(t, midBotCol);
+            t.addVertex(x + w, y + h - botBand, 0.0);
+            t.addVertex(x, y + h - botBand, 0.0);
+        }
+        t.draw();
+        GL11.glShadeModel(GL11.GL_FLAT);
+        endFlatQuadBatch();
+    }
+
+    private static void emitChamferRing(Tessellator t, double x, double y, double w, double h,
+                                        double cut, int corners, double thick, int hiCol, int loCol) {
+        if (w < thick * 2.0 || h < thick * 2.0) return;
+        double c = Math.max(0.0, Math.min(cut, Math.min(w, h) * 0.5));
+        double tl = (corners & CORNER_TL) != 0 ? c : 0.0;
+        double tr = (corners & CORNER_TR) != 0 ? c : 0.0;
+        double br = (corners & CORNER_BR) != 0 ? c : 0.0;
+        double bl = (corners & CORNER_BL) != 0 ? c : 0.0;
+        boolean hasHi = ((hiCol >>> 24) & 0xFF) > 1;
+        boolean hasLo = ((loCol >>> 24) & 0xFF) > 1;
+        if (hasHi) {
+            setTessColor(t, hiCol);
+            emitRect(t, x + tl, y, w - tl - tr, thick);
+            emitRect(t, x, y + tl, thick, h - tl - bl);
+            if (tl > 0.01) {
+                emitQuad(t, x, y + tl, x + thick, y + tl, x + tl, y + thick, x + tl, y);
+            }
+            if (tr > 0.01 && hiCol == loCol) {
+                emitQuad(t, x + w - tr, y, x + w - tr, y + thick, x + w - thick, y + tr, x + w, y + tr);
+            }
+        }
+        if (hasLo) {
+            setTessColor(t, loCol);
+            emitRect(t, x + bl, y + h - thick, w - bl - br, thick);
+            emitRect(t, x + w - thick, y + tr, thick, h - tr - br);
+            if (br > 0.01) {
+                emitQuad(t, x + w - br, y + h, x + w, y + h - br, x + w - thick, y + h - br, x + w - br, y + h - thick);
+            }
+            if (bl > 0.01) {
+                emitQuad(t, x, y + h - bl, x + bl, y + h, x + bl, y + h - thick, x + thick, y + h - bl);
+            }
+            if (tr > 0.01 && hiCol != loCol) {
+                emitQuad(t, x + w - tr, y, x + w - tr, y + thick, x + w - thick, y + tr, x + w, y + tr);
+            }
+        }
+    }
+
+    /** 浮雕双线切角边框：外侧 1px 暗线 + 内侧 1px 明暗斜面线（单 Tessellator 批次）。 */
+    public static void chamferFrame(double x, double y, double w, double h, double cut, int corners,
+                                    int outer, int bevelHi, int bevelLo, boolean raised) {
+        if (w < 3.0 || h < 3.0 || activeAlpha <= 0.004f) return;
+        int outM = modulateAlpha(outer);
+        int hiM = modulateAlpha(raised ? bevelHi : bevelLo);
+        int loM = modulateAlpha(raised ? bevelLo : bevelHi);
+        if (((outM >>> 24) & 0xFF) <= 1 && ((hiM >>> 24) & 0xFF) <= 1 && ((loM >>> 24) & 0xFF) <= 1) return;
+
+        beginFlatQuadBatch();
+        Tessellator t = Tessellator.instance;
+        t.startDrawingQuads();
+        if (((outM >>> 24) & 0xFF) > 1) {
+            emitChamferRing(t, x, y, w, h, cut, corners, 1.0, outM, outM);
+        }
+        if (w >= 5.0 && h >= 5.0 && (((hiM >>> 24) & 0xFF) > 1 || ((loM >>> 24) & 0xFF) > 1)) {
+            emitChamferRing(t, x + 1.0, y + 1.0, w - 2.0, h - 2.0, Math.max(0.0, cut - 1.0), corners, 1.0, hiM, loM);
+        }
+        t.draw();
+        endFlatQuadBatch();
+    }
+
+    /** 单线切角描边（用于外扩焦点光晕、悬停提示无斜面外框、拖放目标外线）。 */
+    public static void chamferOutline(double x, double y, double w, double h, double cut, int corners,
+                                      double thickness, int argb) {
+        if (w < 2.0 || h < 2.0 || thickness <= 0.0 || activeAlpha <= 0.004f) return;
+        int col = modulateAlpha(argb);
+        if (((col >>> 24) & 0xFF) <= 1) return;
+        beginFlatQuadBatch();
+        Tessellator t = Tessellator.instance;
+        t.startDrawingQuads();
+        emitChamferRing(t, x, y, w, h, cut, corners, thickness, col, col);
+        t.draw();
+        endFlatQuadBatch();
+    }
+
+    /** 取景角（统一选中语言）：四角 L 形强调角标，切角处沿 45° 折行（单 Tessellator 批次）。 */
+    public static void cornerBrackets(double x, double y, double w, double h,
+                                      double arm, double thickness, double cut, int argb) {
+        cornerBrackets(x, y, w, h, arm, thickness, cut, CORNERS_DIAG, argb);
+    }
+
+    public static void cornerBrackets(double x, double y, double w, double h,
+                                      double arm, double thickness, double cut, int corners, int argb) {
+        if (w < 4.0 || h < 4.0 || activeAlpha <= 0.004f) return;
+        int col = modulateAlpha(argb);
+        if (((col >>> 24) & 0xFF) <= 1) return;
+        double a = Math.max(3.0, Math.min(arm, Math.min(w, h) * 0.5));
+        double th = Math.max(1.0, thickness);
+        double c = Math.max(0.0, Math.min(cut, Math.min(w, h) * 0.45));
+        boolean tl = (corners & CORNER_TL) != 0 && c > 0.01;
+        boolean tr = (corners & CORNER_TR) != 0 && c > 0.01;
+        boolean br = (corners & CORNER_BR) != 0 && c > 0.01;
+        boolean bl = (corners & CORNER_BL) != 0 && c > 0.01;
+        double leg = Math.max(1.5, a - c * 0.5);
+
+        beginFlatQuadBatch();
+        Tessellator t = Tessellator.instance;
+        t.startDrawingQuads();
+        setTessColor(t, col);
+
+        // TL
+        if (tl) {
+            emitQuad(t, x, y + c, x + th, y + c, x + c, y + th, x + c, y);
+            emitRect(t, x + c, y, leg, th);
+            emitRect(t, x, y + c, th, leg);
+        } else {
+            emitRect(t, x, y, a, th);
+            emitRect(t, x, y, th, a);
+        }
+        // TR
+        if (tr) {
+            emitQuad(t, x + w - c, y, x + w - c, y + th, x + w - th, y + c, x + w, y + c);
+            emitRect(t, x + w - c - leg, y, leg, th);
+            emitRect(t, x + w - th, y + c, th, leg);
+        } else {
+            emitRect(t, x + w - a, y, a, th);
+            emitRect(t, x + w - th, y, th, a);
+        }
+        // BR
+        if (br) {
+            emitQuad(t, x + w - c, y + h, x + w, y + h - c, x + w - th, y + h - c, x + w - c, y + h - th);
+            emitRect(t, x + w - c - leg, y + h - th, leg, th);
+            emitRect(t, x + w - th, y + h - c - leg, th, leg);
+        } else {
+            emitRect(t, x + w - a, y + h - th, a, th);
+            emitRect(t, x + w - th, y + h - a, th, a);
+        }
+        // BL
+        if (bl) {
+            emitQuad(t, x, y + h - c, x + c, y + h, x + c, y + h - th, x + th, y + h - c);
+            emitRect(t, x + c, y + h - th, leg, th);
+            emitRect(t, x, y + h - c - leg, th, leg);
+        } else {
+            emitRect(t, x, y + h - th, a, th);
+            emitRect(t, x, y + h - a, th, a);
+        }
+
+        t.draw();
+        endFlatQuadBatch();
+    }
+
+    /** 警示斜纹：45° 方向 4px 宽交替条纹（单 Tessellator 批次，几何精确裁切到 [x, x+w]×[y, y+h]）。 */
+    public static void hazardStrip(double x, double y, double w, double h, int hazardA, int hazardB, float alpha) {
+        if (w <= 0.0 || h <= 0.0 || activeAlpha <= 0.004f) return;
+        int colA = modulateAlpha(RtsTheme.withAlpha(hazardA, alpha));
+        int colB = modulateAlpha(RtsTheme.withAlpha(hazardB, alpha));
+        if (((colA >>> 24) & 0xFF) <= 1 && ((colB >>> 24) & 0xFF) <= 1) return;
+
+        final double stripeW = 4.0;
+        final double period = stripeW * 2.0;
+        double start = -h;
+        double end = w + period;
+
+        beginFlatQuadBatch();
+        Tessellator t = Tessellator.instance;
+        t.startDrawingQuads();
+        // 先铺 B 底色，再按 45° 叠加 A 斜纹条（零锯齿，完全贴合任意宽度矩形）
+        if (((colB >>> 24) & 0xFF) > 1) {
+            setTessColor(t, colB);
+            emitRect(t, x, y, w, h);
+        }
+        if (((colA >>> 24) & 0xFF) > 1) {
+            setTessColor(t, colA);
+            double[] px = new double[8];
+            double[] py = new double[8];
+            double[] qx = new double[8];
+            double[] qy = new double[8];
+            for (double s = start; s < end; s += period) {
+                // 45° 平行四边形（局部坐标 [0..w]×[0..h]）
+                px[0] = s;            py[0] = 0.0;
+                px[1] = s + stripeW;  py[1] = 0.0;
+                px[2] = s + stripeW + h; py[2] = h;
+                px[3] = s + h;        py[3] = h;
+                int n = clipPolyX(px, py, 4, 0.0, true, qx, qy);
+                n = clipPolyX(qx, qy, n, w, false, px, py);
+                if (n < 3) continue;
+                if (n == 3) {
+                    emitQuad(t, x + px[0], y + py[0], x + px[1], y + py[1],
+                            x + px[2], y + py[2], x + px[2], y + py[2]);
+                } else if (n == 4) {
+                    emitQuad(t, x + px[0], y + py[0], x + px[1], y + py[1],
+                            x + px[2], y + py[2], x + px[3], y + py[3]);
+                } else {
+                    emitQuad(t, x + px[0], y + py[0], x + px[1], y + py[1],
+                            x + px[2], y + py[2], x + px[3], y + py[3]);
+                    emitQuad(t, x + px[0], y + py[0], x + px[3], y + py[3],
+                            x + px[4], y + py[4], x + px[n > 5 ? 5 : 4], y + py[n > 5 ? 5 : 4]);
+                }
+            }
+        }
+        t.draw();
+        endFlatQuadBatch();
+    }
+
+    private static int clipPolyX(double[] inX, double[] inY, int n, double edgeX, boolean keepGreater,
+                                 double[] outX, double[] outY) {
+        if (n == 0) return 0;
+        int outN = 0;
+        for (int i = 0; i < n; i++) {
+            int j = (i + 1) % n;
+            double x1 = inX[i], y1 = inY[i];
+            double x2 = inX[j], y2 = inY[j];
+            boolean in1 = keepGreater ? x1 >= edgeX : x1 <= edgeX;
+            boolean in2 = keepGreater ? x2 >= edgeX : x2 <= edgeX;
+            if (in1) {
+                outX[outN] = x1; outY[outN] = y1; outN++;
+            }
+            if (in1 != in2) {
+                double denom = x2 - x1;
+                double t = Math.abs(denom) < 1e-9 ? 0.0 : (edgeX - x1) / denom;
+                outX[outN] = edgeX;
+                outY[outN] = y1 + (y2 - y1) * t;
+                outN++;
+            }
+        }
+        return outN;
+    }
+
+    /**
+     * 信号灯（4×4 或 6×6）：形状直接区分状态，外加 1px {@code frameOuter} 暗环。
+     * <ul>
+     *   <li>RUNNING：青色圆（开启动画时 1.2s 周期 70%–100% 呼吸）</li>
+     *   <li>READY：绿色圆（常亮）</li>
+     *   <li>RESTRICTED：橙色方（常亮）</li>
+     *   <li>FAULT：红色三角（常亮，不闪烁）</li>
+     *   <li>UNKNOWN：灰色空心圆（常亮）</li>
+     * </ul>
+     */
+    public static void led(double x, double y, double size, LedState state,
+                           int outerArgb, int fillArgb, boolean animate) {
+        if (size < 3.0 || activeAlpha <= 0.004f) return;
+        int outCol = modulateAlpha(outerArgb);
+        int effFill = fillArgb;
+        if (state == LedState.RUNNING && animate) {
+            double phase = (System.currentTimeMillis() % 1200L) / 1200.0;
+            float breath = 0.70f + 0.30f * (float) (0.5 + 0.5 * Math.sin(phase * Math.PI * 2.0));
+            effFill = RtsTheme.withAlpha(fillArgb, breath);
+        }
+        int fillCol = modulateAlpha(effFill);
+        double cx = x + size * 0.5;
+        double cy = y + size * 0.5;
+
+        beginFlatQuadBatch();
+        Tessellator t = Tessellator.instance;
+        t.startDrawingQuads();
+
+        switch (state) {
+            case RESTRICTED -> {
+                setTessColor(t, outCol);
+                emitRect(t, x - 1.0, y - 1.0, size + 2.0, size + 2.0);
+                setTessColor(t, fillCol);
+                emitRect(t, x, y, size, size);
+            }
+            case FAULT -> {
+                // 向上尖角三角形 + 1px 外暗环（使用退化四边形绘制尖顶）
+                double pad = 1.0;
+                setTessColor(t, outCol);
+                emitQuad(t, x - pad - 0.5, y + size + pad, x + size + pad + 0.5, y + size + pad,
+                        cx + 0.4, y - pad - 0.4, cx - 0.4, y - pad - 0.4);
+                setTessColor(t, fillCol);
+                emitQuad(t, x - 0.3, y + size, x + size + 0.3, y + size,
+                        cx + 0.2, y, cx - 0.2, y);
+            }
+            case UNKNOWN -> {
+                // 空心圆（八边形暗环底 + 灰色外圈 + 中央暗芯）
+                emitOctagon(t, cx, cy, size * 0.5 + 1.0, outCol);
+                emitOctagon(t, cx, cy, size * 0.5, fillCol);
+                double innerR = Math.max(0.8, size * 0.5 - Math.max(1.0, size * 0.26));
+                emitOctagon(t, cx, cy, innerR, outCol);
+            }
+            case RUNNING, READY -> {
+                emitOctagon(t, cx, cy, size * 0.5 + 1.0, outCol);
+                emitOctagon(t, cx, cy, size * 0.5, fillCol);
+            }
+        }
+
+        t.draw();
+        endFlatQuadBatch();
+    }
+
+    private static void emitOctagon(Tessellator t, double cx, double cy, double r, int argb) {
+        if (r <= 0.1 || ((argb >>> 24) & 0xFF) <= 1) return;
+        double k = r * 0.41421356; // tan(22.5°)
+        setTessColor(t, argb);
+        // 上梯形 + 中矩形 + 下梯形 = 完整正八边形（圆灯）
+        emitQuad(t, cx - r, cy - k, cx + r, cy - k, cx + k, cy - r, cx - k, cy - r);
+        emitRect(t, cx - r, cy - k, r * 2.0, k * 2.0);
+        emitQuad(t, cx - k, cy + r, cx + k, cy + r, cx + r, cy + k, cx - r, cy + k);
+    }
+
+    /** 窗口与弹窗四角内侧的 2×2 铆点（距切角斜边 3px，单批次）。 */
+    public static void drawRivets(double x, double y, double w, double h, double cut, int argb) {
+        if (w < 24.0 || h < 24.0 || activeAlpha <= 0.004f) return;
+        int col = modulateAlpha(argb);
+        if (((col >>> 24) & 0xFF) <= 1) return;
+        double off = Math.max(4.0, cut * 0.5 + 3.0);
+        beginFlatQuadBatch();
+        Tessellator t = Tessellator.instance;
+        t.startDrawingQuads();
+        setTessColor(t, col);
+        emitRect(t, x + off, y + off, 2.0, 2.0);
+        emitRect(t, x + w - off - 2.0, y + off, 2.0, 2.0);
+        emitRect(t, x + w - off - 2.0, y + h - off - 2.0, 2.0, 2.0);
+        emitRect(t, x + off, y + h - off - 2.0, 2.0, 2.0);
+        t.draw();
+        endFlatQuadBatch();
+    }
+
+    /** 凹槽分隔线：1px 暗线 + 紧邻 1px 高光线（单批次）。 */
+    public static void drawGrooveLine(double x, double y, double length, boolean horizontal,
+                                      int darkArgb, int lightArgb) {
+        if (length <= 0.0 || activeAlpha <= 0.004f) return;
+        int d = modulateAlpha(darkArgb);
+        int l = modulateAlpha(lightArgb);
+        beginFlatQuadBatch();
+        Tessellator t = Tessellator.instance;
+        t.startDrawingQuads();
+        if (((d >>> 24) & 0xFF) > 1) {
+            setTessColor(t, d);
+            if (horizontal) emitRect(t, x, y, length, 1.0);
+            else emitRect(t, x, y, 1.0, length);
+        }
+        if (((l >>> 24) & 0xFF) > 1) {
+            setTessColor(t, l);
+            if (horizontal) emitRect(t, x, y + 1.0, length, 1.0);
+            else emitRect(t, x + 1.0, y, 1.0, length);
+        }
+        t.draw();
+        endFlatQuadBatch();
+    }
+
+    /** 两端 45° 切角的 3px 强调条（用于激活页签底条、选中列表行左侧条、Toast 左侧条）。 */
+    public static void drawChamferBar(double x, double y, double w, double h, boolean horizontal, int argb) {
+        if (w <= 0.0 || h <= 0.0 || activeAlpha <= 0.004f) return;
+        int col = modulateAlpha(argb);
+        if (((col >>> 24) & 0xFF) <= 1) return;
+        beginFlatQuadBatch();
+        Tessellator t = Tessellator.instance;
+        t.startDrawingQuads();
+        setTessColor(t, col);
+        if (horizontal) {
+            double c = Math.min(h, w * 0.25);
+            emitQuad(t, x, y + h, x + w, y + h, x + w - c, y, x + c, y);
+        } else {
+            double c = Math.min(w, h * 0.25);
+            emitQuad(t, x, y + h, x + w, y + h - c, x + w, y + c, x, y);
+        }
+        t.draw();
+        endFlatQuadBatch();
+    }
+
+    /** 窗口正文空白区的 8px 间距 1px 蓝图点阵（深色主题 3% 透明度，单四边形重复纹理）。 */
+    public static void drawBlueprintGrid(double x, double y, double w, double h, int dotArgb) {
+        if (w <= 8.0 || h <= 8.0 || activeAlpha <= 0.004f) return;
+        int col = modulateAlpha(dotArgb);
+        int alpha = (col >>> 24) & 0xFF;
+        if (alpha <= 0) return;
+
+        GL11.glEnable(GL11.GL_TEXTURE_2D);
+        if (blueprintGridTexId == 0) {
+            BufferedImage tile = new BufferedImage(8, 8, BufferedImage.TYPE_INT_ARGB);
+            tile.setRGB(0, 0, 0xFFFFFFFF);
+            blueprintGridTexId = TextureUtil.glGenTextures();
+            TextureUtil.uploadTextureImageAllocate(blueprintGridTexId, tile, false, false);
+            GL11.glBindTexture(GL11.GL_TEXTURE_2D, blueprintGridTexId);
+            GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_MIN_FILTER, GL11.GL_NEAREST);
+            GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_MAG_FILTER, GL11.GL_NEAREST);
+            GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_WRAP_S, GL11.GL_REPEAT);
+            GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_WRAP_T, GL11.GL_REPEAT);
+        } else {
+            GL11.glBindTexture(GL11.GL_TEXTURE_2D, blueprintGridTexId);
+        }
+        GL11.glDisable(GL11.GL_ALPHA_TEST);
+        GL11.glEnable(GL11.GL_BLEND);
+        GL11.glDisable(GL11.GL_CULL_FACE);
+        GL11.glDisable(GL11.GL_LIGHTING);
+        OpenGlHelper.glBlendFunc(GL11.GL_SRC_ALPHA, GL11.GL_ONE_MINUS_SRC_ALPHA,
+                GL11.GL_ONE, GL11.GL_ONE_MINUS_SRC_ALPHA);
+        GL11.glColor4f(((col >> 16) & 255) / 255f, ((col >> 8) & 255) / 255f, (col & 255) / 255f, alpha / 255f);
+        double u = w / 8.0, v = h / 8.0;
+        Tessellator t = Tessellator.instance;
+        t.startDrawingQuads();
+        t.addVertexWithUV(x, y + h, 0.0, 0.0, v);
+        t.addVertexWithUV(x + w, y + h, 0.0, u, v);
+        t.addVertexWithUV(x + w, y, 0.0, u, 0.0);
+        t.addVertexWithUV(x, y, 0.0, 0.0, 0.0);
+        t.draw();
+        GL11.glColor4f(1f, 1f, 1f, 1f);
+    }
+
+    /** 进度条 45° 扫光带（仅在动画开启且任务进行中时绘制）。 */
+    public static void drawProgressSheen(double x, double y, double w, double h, int argb, float phase01) {
+        if (w <= 4.0 || h <= 1.0 || activeAlpha <= 0.004f) return;
+        int col = modulateAlpha(argb);
+        if (((col >>> 24) & 0xFF) <= 1) return;
+        double bandW = Math.min(18.0, Math.max(6.0, h * 3.0));
+        double pos = -bandW - h + (w + bandW * 2.0 + h) * phase01;
+        double top0 = Math.max(0.0, Math.min(w, pos));
+        double top1 = Math.max(0.0, Math.min(w, pos + bandW));
+        double bot0 = Math.max(0.0, Math.min(w, pos + h));
+        double bot1 = Math.max(0.0, Math.min(w, pos + bandW + h));
+        if (top1 <= top0 && bot1 <= bot0) return;
+
+        beginFlatQuadBatch();
+        Tessellator t = Tessellator.instance;
+        t.startDrawingQuads();
+        setTessColor(t, col);
+        emitQuad(t, x + bot0, y + h, x + bot1, y + h, x + top1, y, x + top0, y);
+        t.draw();
+        endFlatQuadBatch();
     }
 
     private static final long FNV64_INIT = 0xcbf29ce484222325L;

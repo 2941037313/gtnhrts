@@ -658,7 +658,7 @@ public final class LiquidWidgets {
         if (tx + tw > vw - 8) tx = Math.max(8, deferredTooltipX - tw - 6);
         if (ty + th > vh - 8) ty = Math.max(8, deferredTooltipY - th - 6);
 
-        CommanderSkin.panel(pal, tx, ty, tw, th);
+        CommanderSkin.tooltipBox(pal, tx, ty, tw, th);
         int y = ty + 5;
         for (String title : titles) {
             fMain.draw(title, tx + 9, y, pal.ink);
@@ -921,12 +921,20 @@ public final class LiquidWidgets {
         boolean hovered = regionId != null
                 && lastKnownMouseX >= x - 6 && lastKnownMouseX <= x + 9
                 && lastKnownMouseY >= y - 2 && lastKnownMouseY <= y + h + 2;
-        double barW = (draggingThis || hovered) ? 5.0 : 3.5;
-        double drawX = (draggingThis || hovered) ? (x - 0.75) : x;
-        LiquidGlassRenderer.drawRoundedRect(drawX, y, barW, h, barW * 0.5, pal.trmHairline());
-        int thumbCol = draggingThis ? pal.accent
-                : (hovered ? RtsTheme.withAlpha(pal.ink, 0.78f) : RtsTheme.withAlpha(pal.muted, 0.72f));
-        LiquidGlassRenderer.drawRoundedRect(drawX, thumbY, barW, thumbH, barW * 0.5, thumbCol);
+        double barW = (draggingThis || hovered) ? 6.0 : 4.0;
+        double drawX = (draggingThis || hovered) ? (x - 1.0) : x;
+        if (!pal.isChamfer()) {
+            LiquidGlassRenderer.drawRoundedRect(drawX, y, barW, h, barW * 0.5, pal.trmHairline());
+            int thumbCol = draggingThis ? pal.accent
+                    : (hovered ? RtsTheme.withAlpha(pal.ink, 0.78f) : RtsTheme.withAlpha(pal.muted, 0.72f));
+            LiquidGlassRenderer.drawRoundedRect(drawX, thumbY, barW, thumbH, barW * 0.5, thumbCol);
+        } else {
+            // 轨道不画；滑块宽 4，悬停宽 6，对角切 2
+            int thumbCol = draggingThis ? pal.accent
+                    : (hovered ? RtsTheme.withAlpha(pal.ink, 0.80f) : RtsTheme.withAlpha(pal.muted, 0.72f));
+            LiquidGlassRenderer.chamferFill(drawX, thumbY, barW, thumbH, CommanderSkin.SLOT_CUT,
+                    LiquidGlassRenderer.CORNERS_DIAG, thumbCol);
+        }
         if (regionId != null) {
             scrollBars.add(new ScrollBarZone(regionId, x, y, h, thumbY, thumbH, maxSc, popupBar));
         }
@@ -1166,13 +1174,19 @@ public final class LiquidWidgets {
         int n = labels.length;
         int safeIdx = Math.max(0, Math.min(n - 1, selectedIdx));
 
-        // 内凹胶囊底槽轨道（常规模式使用 --rail，玻璃模式使用柔和半透明底槽）
-        double trackRad = 10.0;
-        int trackBg = theme.trueGlass
-                ? RtsTheme.withAlpha(pal.bg, 0.34f)
-                : pal.trmSegTrack();
-        LiquidGlassRenderer.drawSdfPanel(x, y, w, h, trackRad, trackBg, trackBg,
-                pal.trmHairline(), 1.0f, 0f, 0f, 0f, 0f, -1f);
+        // 内凹底槽（切角模式：整体一个对角切 3 凹槽；圆角模式回退旧逻辑）
+        if (pal.isChamfer()) {
+            LiquidGlassRenderer.chamferFill(x, y, w, h, CommanderSkin.BUTTON_CUT, LiquidGlassRenderer.CORNERS_DIAG, pal.well());
+            LiquidGlassRenderer.chamferFrame(x, y, w, h, CommanderSkin.BUTTON_CUT, LiquidGlassRenderer.CORNERS_DIAG,
+                    pal.frameOuter(), pal.bevelLight(), pal.bevelDark(), false);
+        } else {
+            double trackRad = 10.0;
+            int trackBg = theme.trueGlass
+                    ? RtsTheme.withAlpha(pal.bg, 0.34f)
+                    : pal.trmSegTrack();
+            LiquidGlassRenderer.drawSdfPanel(x, y, w, h, trackRad, trackBg, trackBg,
+                    pal.trmHairline(), 1.0f, 0f, 0f, 0f, 0f, -1f);
+        }
 
         int pad = 3;
         double innerW = Math.max(1.0, w - pad * 2.0);
@@ -1185,7 +1199,7 @@ public final class LiquidWidgets {
             anim = new SliderAnimState();
             sliderAnims.put(id, anim);
         }
-        if (!anim.initialized) {
+        if (!anim.initialized || !CommanderSkin.animationsEnabled()) {
             anim.curX = targetX;
             anim.curW = targetW;
             anim.initialized = true;
@@ -1201,22 +1215,37 @@ public final class LiquidWidgets {
             double sx = x + pad + i * segW;
             boolean hov = mx >= sx && mx < sx + segW && my >= y && my < y + h;
             if (hov && i != safeIdx) {
-                LiquidGlassRenderer.drawRoundedRect(sx + 1.0, thumbY, segW - 2.0, thumbH, 7.0, pal.trmInkHover());
+                if (pal.isChamfer()) {
+                    LiquidGlassRenderer.chamferFill(sx + 1.0, thumbY, segW - 2.0, thumbH,
+                            CommanderSkin.SLOT_CUT, LiquidGlassRenderer.CORNERS_DIAG, pal.trmInkHover());
+                } else {
+                    LiquidGlassRenderer.drawRoundedRect(sx + 1.0, thumbY, segW - 2.0, thumbH, 7.0, pal.trmInkHover());
+                }
             }
         }
 
-        // 平滑滑动的凸起 TRM-UI 选中滑块（--seg-thumb + 玻璃模式微光顶边内缘）
-        int thumbBg = theme.trueGlass
-                ? RtsTheme.withAlpha(pal.accent, 0.28f)
-                : pal.trmSegThumb();
-        int thumbBorder = theme.trueGlass
-                ? RtsTheme.withAlpha(pal.accent, 0.52f)
-                : (pal.dark ? RtsTheme.withAlpha(0xFFFFFFFF, 0.12f) : RtsTheme.withAlpha(0xFF000000, 0.08f));
-        LiquidGlassRenderer.drawSdfPanel(anim.curX, thumbY, anim.curW, thumbH, 7.5,
-                thumbBg, thumbBg, thumbBorder, 0.9f,
-                pal.dark ? 0.28f : 0.12f, 6.0f, 2.0f, 0f, -1f);
-        if (!pal.dark && !theme.trueGlass) {
-            LiquidGlassRenderer.drawRoundedRect(anim.curX + 6.0, thumbY + 0.6, Math.max(0.0, anim.curW - 12.0), 0.7, 0.35, 0x90FFFFFF);
+        // 选中段：凸起小铭牌（对角切 2，plateRaised 底，取景角臂长 3）
+        if (pal.isChamfer()) {
+            LiquidGlassRenderer.chamferFill(anim.curX, thumbY, anim.curW, thumbH,
+                    CommanderSkin.SLOT_CUT, LiquidGlassRenderer.CORNERS_DIAG, pal.plateRaised());
+            LiquidGlassRenderer.chamferFrame(anim.curX, thumbY, anim.curW, thumbH,
+                    CommanderSkin.SLOT_CUT, LiquidGlassRenderer.CORNERS_DIAG,
+                    pal.frameOuter(), pal.bevelLight(), pal.bevelDark(), true);
+            CommanderSkin.brackets(pal, anim.curX, thumbY, anim.curW, thumbH,
+                    CommanderSkin.SLOT_CUT, LiquidGlassRenderer.CORNERS_DIAG, 1.0, 3.0);
+        } else {
+            int thumbBg = theme.trueGlass
+                    ? RtsTheme.withAlpha(pal.accent, 0.28f)
+                    : pal.trmSegThumb();
+            int thumbBorder = theme.trueGlass
+                    ? RtsTheme.withAlpha(pal.accent, 0.52f)
+                    : (pal.dark ? RtsTheme.withAlpha(0xFFFFFFFF, 0.12f) : RtsTheme.withAlpha(0xFF000000, 0.08f));
+            LiquidGlassRenderer.drawSdfPanel(anim.curX, thumbY, anim.curW, thumbH, 7.5,
+                    thumbBg, thumbBg, thumbBorder, 0.9f,
+                    pal.dark ? 0.28f : 0.12f, 6.0f, 2.0f, 0f, -1f);
+            if (!pal.dark && !theme.trueGlass) {
+                LiquidGlassRenderer.drawRoundedRect(anim.curX + 6.0, thumbY + 0.6, Math.max(0.0, anim.curW - 12.0), 0.7, 0.35, 0x90FFFFFF);
+            }
         }
 
         // 绘制各分段的文本标签与前置图标
@@ -1227,7 +1256,7 @@ public final class LiquidWidgets {
             double sx = x + pad + i * segW;
             boolean active = i == safeIdx;
             boolean hov = mx >= sx && mx < sx + segW && my >= y && my < y + h;
-            int fg = active ? pal.ink : (hov ? pal.ink : pal.muted);
+            int fg = active ? (pal.isChamfer() ? pal.trmAccentText() : pal.ink) : (hov ? pal.ink : pal.muted);
             RtsTrueTypeFont font = active ? fActive : fIdle;
             RtsIcons.Icon ico = (icons != null && i < icons.length) ? icons[i] : null;
             String lbl = labels[i] != null ? labels[i] : "";
@@ -1267,8 +1296,8 @@ public final class LiquidWidgets {
         int n = labels.length;
         int safeIdx = Math.max(0, Math.min(n - 1, selectedIdx));
 
-        // 贯穿全宽的柔和底边细基线
-        LiquidGlassRenderer.drawRoundedRect(x, y + h - 1.0, w, 1.0, 0.5, pal.trmHairline());
+        // 贯穿全宽的凹槽分隔线
+        CommanderSkin.divider(pal, x, y + h - 1.0, w, true);
 
         RtsTrueTypeFont fActive = RtsTrueTypeFont.bold(13.0f);
         RtsTrueTypeFont fIdle = RtsTrueTypeFont.regular(13.0f);
@@ -1317,11 +1346,14 @@ public final class LiquidWidgets {
             double tw = tabW[i];
             boolean active = i == safeIdx;
             boolean hov = mx >= tx && mx < tx + tw && my >= y && my < y + h;
-            if (hov && !active) {
+            if (active && pal.isChamfer()) {
+                LiquidGlassRenderer.chamferFillGradient(tx, y + 1, tw, h - 3, 0, 0,
+                        RtsTheme.withAlpha(pal.accent, 0.0f), pal.accentSoft());
+            } else if (hov && !active && !pal.isChamfer()) {
                 LiquidGlassRenderer.drawRoundedRect(tx, y + 2, tw, h - 6, 7.0, pal.trmInkHover());
             }
             RtsTrueTypeFont font = active ? fActive : fIdle;
-            int fg = active ? pal.ink : (hov ? pal.ink : pal.muted);
+            int fg = active ? (pal.isChamfer() ? pal.trmAccentText() : pal.ink) : (hov ? pal.ink : pal.muted);
             String trimmed = font.trim(labels[i] != null ? labels[i] : "", (float) Math.max(12.0, tw - 8.0));
             font.drawCentered(trimmed, tx + tw * 0.5, y + (h - 3 - font.height()) * 0.5, fg);
             if (hov && !trimmed.equals(labels[i])) deferTooltip(labels[i], mx, my);
@@ -1334,8 +1366,12 @@ public final class LiquidWidgets {
             });
         }
 
-        // 贴合底边的清晰滑动强调色指示条
-        LiquidGlassRenderer.drawRoundedRect(anim.curX, y + h - 2.5, anim.curW, 2.5, 1.25, pal.accent);
+        // 贴合底边的 3px 45° 切角强调条
+        if (pal.isChamfer()) {
+            LiquidGlassRenderer.drawChamferBar(anim.curX, y + h - 3.0, anim.curW, 3.0, true, pal.accent);
+        } else {
+            LiquidGlassRenderer.drawRoundedRect(anim.curX, y + h - 2.5, anim.curW, 2.5, 1.25, pal.accent);
+        }
     }
 
     /**
@@ -1536,7 +1572,7 @@ public final class LiquidWidgets {
                                           int pad, int headerH, boolean hasHeader, RtsTheme.Palette pal,
                                           RtsTrueTypeFont fItem, RtsTrueTypeFont fItemBold, RtsTrueTypeFont fSub,
                                           int mx, int my) {
-        CommanderSkin.window(pal, px, py, popW, popH, hasHeader ? headerH + pad : 0);
+        CommanderSkin.dropdownBox(pal, px, py, popW, popH, hasHeader ? headerH + pad : 0);
 
         int cy = py + pad;
         if (hasHeader) {
@@ -1671,6 +1707,10 @@ public final class LiquidWidgets {
                         if (hov) setTooltip(label, opt.recipe.details(), mx, my);
                     } else {
                         double tx = rx + 10.0;
+                        if (opt.selected && pal.isChamfer()) {
+                            LiquidGlassRenderer.chamferFill(rx + 6.0, itemY + rowH * 0.5 - 2.0, 4.0, 4.0, 0, 0, pal.accent);
+                            tx = rx + 15.0;
+                        }
                         int fg = opt.danger ? pal.trmDanger() : (opt.selected ? pal.trmAccentText() : pal.ink);
                         if (opt.icon != null) {
                             RtsIcons.draw(opt.icon, tx + 6.5, itemY + rowH * 0.5, 13.0, opt.selected ? pal.trmAccentText() : (opt.danger ? pal.trmDanger() : pal.muted));
@@ -1726,14 +1766,25 @@ public final class LiquidWidgets {
     public void drawRow(int x, int y, int w, int h, boolean selected, boolean hovered) {
         if (w <= 0 || h <= 0) return;
         RtsTheme.Palette pal = CommanderSkin.palette();
-        if (!selected && !hovered) {
-            if (w > 32) LiquidGlassRenderer.drawRoundedRect(x + 10, y + h - 1, w - 20, 1, 0,
-                    RtsTheme.withAlpha(pal.ink, 0.07f));
+        if (!pal.isChamfer()) {
+            if (!selected && !hovered) {
+                if (w > 32) LiquidGlassRenderer.drawRoundedRect(x + 10, y + h - 1, w - 20, 1, 0,
+                        RtsTheme.withAlpha(pal.ink, 0.07f));
+                return;
+            }
+            LiquidGlassRenderer.drawRoundedRect(x, y, w, h, 5, selected
+                    ? RtsTheme.withAlpha(pal.accent, hovered ? 0.22f : 0.15f) : pal.trmInkHover());
+            if (selected && h >= 20) LiquidGlassRenderer.drawRoundedRect(x, y + 6, 3, h - 12, 1.5, pal.accent);
             return;
         }
-        LiquidGlassRenderer.drawRoundedRect(x, y, w, h, 8, selected
-                ? RtsTheme.withAlpha(pal.accent, hovered ? 0.22f : 0.15f) : pal.trmInkHover());
-        if (selected && h >= 20) LiquidGlassRenderer.drawRoundedRect(x, y + 6, 3, h - 12, 1.5, pal.accent);
+        if (selected) {
+            CommanderSkin.selected(pal, x, y, w, h, hovered, false);
+        } else if (hovered) {
+            LiquidGlassRenderer.chamferFill(x, y, w, h, 0, 0, pal.trmInkHover());
+        }
+        if (w > 16) {
+            LiquidGlassRenderer.chamferFill(x, y + h - 1, w, 1, 0, 0, RtsTheme.withAlpha(pal.frameOuter(), 0.50f));
+        }
     }
 
     /** 图标和提示共用同一块点击区域。 */
@@ -1757,7 +1808,7 @@ public final class LiquidWidgets {
         return drawIconTextButton(x, y, w, h, icon, "", variant, mx, my, onLeft, null);
     }
 
-    /** TRM-UI 按钮（圆角 r=8px --rs；清爽扁平填充与细线轮廓，零高光油腻渐变）。 */
+    /** 与主窗口共用按钮状态和圆角。 */
     public boolean drawIconTextButton(int x, int y, int w, int h, RtsIcons.Icon icon, String label, String variant,
                                       int mx, int my, Runnable onLeft, Runnable onRight) {
         RtsTheme.ThemeDef theme = RtsTheme.active();
@@ -1769,13 +1820,15 @@ public final class LiquidWidgets {
             CommanderSkin.primary(pal, x, y, w, h, hover);
             textCol = pal.onAccent();
         } else if ("on".equals(variant)) {
-            CommanderSkin.tile(pal, x, y, w, h, hover, true);
+            if (iconOnly) CommanderSkin.iconButton(pal, x, y, w, h, hover, true, true);
+            else CommanderSkin.tile(pal, x, y, w, h, hover, true);
             textCol = pal.trmAccentText();
         } else if ("danger".equals(variant)) {
-            LiquidGlassRenderer.drawRoundedRect(x, y, w, h, 5, hover ? pal.trmDangerFill() : pal.trmDangerSoft());
-            textCol = hover ? 0xFFFFFFFF : pal.trmDanger();
+            CommanderSkin.danger(pal, x, y, w, h, hover, true);
+            textCol = pal.trmDanger();
         } else if ("text".equals(variant) || iconOnly) {
-            if (hover) LiquidGlassRenderer.drawRoundedRect(x, y, w, h, 5, pal.hover);
+            if (iconOnly) CommanderSkin.iconButton(pal, x, y, w, h, hover, false, true);
+            else CommanderSkin.textButton(pal, x, y, w, h, hover, true);
             textCol = hover || iconOnly ? pal.ink : pal.muted;
         } else {
             CommanderSkin.outline(pal, x, y, w, h, hover);
@@ -1815,7 +1868,7 @@ public final class LiquidWidgets {
         return hover;
     }
 
-    /** 带平滑滑动圆点与轨道颜色过渡的 TRM-UI 拨动开关（36×20px）。 */
+    /** 与设置窗口共用开关，保留原来更大的点击区。 */
     public void drawSwitch(int x, int y, boolean on, Runnable onToggle) {
         drawSwitch("sw@" + x + ":" + y, x, y, on, onToggle);
     }
@@ -1828,40 +1881,21 @@ public final class LiquidWidgets {
         cur = approachF(cur, target, 20.0f);
         switchAnims.put(id, cur);
 
-        int offTrack = pal.dark ? RtsTheme.blendColor(pal.bg, pal.ink, 0.22f) : RtsTheme.blendColor(pal.bg, pal.ink, 0.22f);
-        int trackCol = RtsTheme.blendColor(offTrack, pal.accent, cur);
-        LiquidGlassRenderer.drawRoundedRect(x, y, w, h, h * 0.5, trackCol);
-
-        double knobD = 16.0;
-        double kx = x + 2.0 + (w - knobD - 4.0) * cur;
-        double ky = y + (h - knobD) * 0.5;
-        int knobFill = pal.dark ? 0xFFF4F7FB : 0xFFFFFFFF;
-        LiquidGlassRenderer.drawSdfPanel(kx, ky, knobD, knobD, knobD * 0.5,
-                knobFill, knobFill, RtsTheme.withAlpha(0xFF000000, 0.10f), 0.5f,
-                0.22f, 4.0f, 1.0f, 0f, -1f);
+        CommanderSkin.toggle(pal, x, y + h / 2d, cur, onToggle != null);
         if (onToggle != null) {
             addHit(x - 4, y - 4, w + 8, h + 8, onToggle);
         }
     }
 
-    /** 清晰的 TRM-UI 连续/步进滑块控件。 */
+    /** 清晰的 GT 铭牌连续/步进滑块控件。 */
     public void drawSlider(String id, int x, int y, int w, double min, double max, double value, DoubleConsumer onChange) {
         int h = 16;
         RtsTheme.Palette pal = CommanderSkin.palette();
         double frac = Math.max(0.0, Math.min(1.0, (value - min) / Math.max(1e-6, max - min)));
-        int trackY = y + 6;
-        int trackBg = pal.dark ? RtsTheme.blendColor(pal.bg, pal.ink, 0.16f) : RtsTheme.blendColor(pal.bg, pal.ink, 0.18f);
-        LiquidGlassRenderer.drawRoundedRect(x, trackY, w, 4.0, 2.0, trackBg);
-
-        double knobD = 14.0;
-        double kx = x + (w - knobD) * frac;
-        double fillW = Math.max(4.0, (kx + knobD * 0.5) - x);
-        LiquidGlassRenderer.drawRoundedRect(x, trackY, fillW, 4.0, 2.0, pal.accent);
-
-        int knobCol = pal.dark ? 0xFFEAF0F7 : 0xFFFFFFFF;
-        LiquidGlassRenderer.drawSdfPanel(kx, y + 1, knobD, knobD, knobD * 0.5,
-                knobCol, knobCol, RtsTheme.withAlpha(pal.accent, 0.85f), 1.4f,
-                pal.dark ? 0.34f : 0.18f, 5.0f, 1.5f, 0f, -1f);
+        boolean hovered = id != null && id.equals(draggingSliderId)
+                || (lastKnownMouseX >= x - 4 && lastKnownMouseX <= x + w + 4
+                && lastKnownMouseY >= y - 4 && lastKnownMouseY <= y + h + 4);
+        CommanderSkin.slider(pal, x, y, w, h, frac, hovered);
         if (onChange != null) {
             sliders.add(new SliderZone(id, x, y, w, h, min, max, onChange));
         }
@@ -1874,6 +1908,12 @@ public final class LiquidWidgets {
     /** 清晰的 TRM-UI 单行文本输入框（圆角 r=8px --rs，O(N) 光标视窗裁剪，支持右键清空与点击 × 图标清空）。 */
     public void drawTextInputWithIcon(TextInput input, int x, int y, int w, int h, RtsIcons.Icon leadingIcon) {
         drawTextInputInternal(input, x, y, w, h, leadingIcon, null);
+    }
+
+    void compositionAnchor(TextInput input, double caretX, double caretY, double width, double height) {
+        boolean enabled = input.isEffectiveImeEnabled();
+        imeBridge.setActive(enabled);
+        if (enabled) imeBridge.updateCandidateRectVirtual(caretX,caretY,width,height);
     }
 
     public void drawTextInputWithPixelIcon(TextInput input, int x, int y, int w, int h, RtsPixelIcons.PixelIcon pixelIcon) {
@@ -1893,8 +1933,9 @@ public final class LiquidWidgets {
         boolean showClearBtn = !empty && w >= 64;
         input.clearButtonVisible = showClearBtn;
 
-        LiquidGlassRenderer.drawRoundedRect(x, y, w, h, 5, focused ? pal.accent : pal.border);
-        LiquidGlassRenderer.drawRoundedRect(x + 1, y + 1, w - 2, h - 2, 4, pal.input);
+        boolean hovered = lastKnownMouseX >= x && lastKnownMouseX < x + w
+                && lastKnownMouseY >= y && lastKnownMouseY < y + h;
+        CommanderSkin.inputBox(pal, x, y, w, h, hovered, focused);
 
         double textX = x + 11.0;
         if (pixelIcon != null) {
@@ -1948,12 +1989,7 @@ public final class LiquidWidgets {
         }
 
         if (focused) {
-            boolean effIme = input.isEffectiveImeEnabled();
-            imeBridge.setActive(effIme);
-            if (effIme) {
-                double caretDrawX = textX + (empty ? 0.0 : caretOffsetPx) + 1.0;
-                imeBridge.updateCandidateRectVirtual(caretDrawX, ty, availW, font.height());
-            }
+            compositionAnchor(input, textX + (empty ? 0.0 : caretOffsetPx) + 1.0, ty, availW, font.height());
             if ((System.currentTimeMillis() / 520L) % 2L == 0L) {
                 double cx = textX + (empty ? 0.0 : caretOffsetPx) + 1.0;
                 if (cx < x + w - (showClearBtn ? 22.0 : 6.0)) {
@@ -1987,29 +2023,28 @@ public final class LiquidWidgets {
         RtsTrueTypeFont font = RtsTrueTypeFont.bold(11.0f);
         int w = (int) Math.ceil(font.width(label)) + 16;
         int h = 22;
-        LiquidGlassRenderer.drawRoundedRect(x, y, w, h, 7.0, bg);
+        CommanderSkin.badge(pal, x, y, w, h, bg);
         font.drawCentered(label, x + w * 0.5, y + (h - font.height()) * 0.5, fg);
         return w;
     }
 
     public int drawVoltageBadge(FontRenderer ignoredFr, int x, int y, int tierIdx) {
+        RtsTheme.Palette pal = CommanderSkin.palette();
         int idx = Math.max(0, Math.min(RtsTheme.GT_TIER_NAMES.length - 1, tierIdx));
         String name = RtsTheme.GT_TIER_NAMES[idx];
         RtsTrueTypeFont font = RtsTrueTypeFont.mono(10.5f, true);
         int w = (int) Math.ceil(font.width(name)) + 14;
         int h = 20;
-        LiquidGlassRenderer.drawRoundedRect(x, y, w, h, 6.0, RtsTheme.GT_TIER_BG[idx]);
-        font.drawCentered(name, x + w * 0.5, y + (h - font.height()) * 0.5, RtsTheme.GT_TIER_FG[idx]);
+        int gtCol = RtsTheme.gtTierColor(idx);
+        int bg = gtCol != 0 ? gtCol : RtsTheme.GT_TIER_BG[idx];
+        int fg = gtCol != 0 ? pal.onAccent() : RtsTheme.GT_TIER_FG[idx];
+        CommanderSkin.badge(pal, x, y, w, h, bg);
+        font.drawCentered(name, x + w * 0.5, y + (h - font.height()) * 0.5, fg);
         return w;
     }
 
     public void drawProgressBar(int x, int y, int w, int h, double ratio01, int fillArgb) {
-        RtsTheme.Palette pal = CommanderSkin.palette();
-        double f = Math.max(0.0, Math.min(1.0, ratio01));
-        LiquidGlassRenderer.drawRoundedRect(x, y, w, h, h * 0.5, pal.trmHairline());
-        if (f > 0.005) {
-            LiquidGlassRenderer.drawRoundedRect(x, y, Math.max(h, w * f), h, h * 0.5, fillArgb);
-        }
+        CommanderSkin.progressBar(CommanderSkin.palette(), x, y, w, h, ratio01, fillArgb, ratio01 > 0.005 && ratio01 < 0.999);
     }
 
     /** 将真实的 Minecraft ItemStack 干净缩放并渲染至 Hi-DPI 虚拟像素空间（24x24）。 */

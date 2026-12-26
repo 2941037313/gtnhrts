@@ -34,7 +34,8 @@ final class ToolMaterialPicker {
     private final boolean order;
     private Predicate<String> choose;
     static final String SEARCH_ID = "tool_material";
-    private static final int PITCH = 32;
+    private static final int PITCH = 40;
+    private Option selected;
     private static final List<String> COMMON = List.of("Iron", "Steel", "Bronze", "Copper", "Wood", "Rubber", "Flint", "Stone");
     private final VirtualGrid.Position position = new VirtualGrid.Position();
     private LiquidWidgets.TextInput search;
@@ -85,11 +86,11 @@ final class ToolMaterialPicker {
             byMaterial.merge(choice.material(), choice, (a, b) -> a.missing <= b.missing ? a : b);
         }
         // This is only the order of the buttons. Never substitute a material or change the saved pin.
-        return byMaterial.values().stream().sorted(Comparator.comparing((Option o) -> o.missing > 0)
+        return byMaterial.values().stream().sorted(Comparator.comparingInt(Option::missing)
                 .thenComparingInt(o -> {
                     int index = COMMON.indexOf(o.material());
                     return index < 0 ? COMMON.size() : index;
-                }).thenComparingInt(Option::missing)).toList();
+                })).toList();
     }
 
     static String name(String material) {
@@ -114,6 +115,12 @@ final class ToolMaterialPicker {
 
     String query() { return search == null ? "" : search.value.trim().toLowerCase(Locale.ROOT); }
 
+    String selection() { return selected == null ? "" : selected.material(); }
+
+    boolean applySelection() {
+        return selected != null && filter.equals(query()) && finish(selected.material());
+    }
+
     private static int columns(int width) {
         return Math.max(1, (width - InventoryLayout.SCROLLBAR) / 120);
     }
@@ -122,18 +129,31 @@ final class ToolMaterialPicker {
         int w = Math.min(options.size() > 3 ? 524 : 388, screenW - 24);
         int cols = columns(w - 12);
         int rows = Math.max(1, (options.size() + cols - 1) / cols);
-        int h = Math.min(screenH - 24, 42 + (options.size() > 16 ? 32 : 0) + Math.min(6, rows) * PITCH);
+        int h = Math.min(screenH - 24, 124 + (options.size() > 16 ? 32 : 0) + Math.min(6, rows) * PITCH);
         return new CommanderBounds((screenW - w) / 2, (screenH - h) / 2, w, h);
     }
 
     void build(CommanderWidgets k, Consumer<String> toast, Runnable close) {
         var head = k.header.inset(k.pad, 0);
-        int cancel = order ? 118 : 66;
         String title = zhEn(role.title() + "用什么材料？", "Material for " + role.title().toLowerCase(Locale.ROOT));
-        k.title(head.before(cancel + 4), title);
-        k.button(head.right(cancel).inset(0, 3), order ? zhEn("取消并暂停任务", "Cancel and pause") : zhEn("返回", "Back"),
-                Style.TEXT, close);
-        var body = k.body;
+        k.title(head, (order ? zhEn("首次补做 · ", "First replacement · ") : "") + title);
+        var foot = k.body.bottom(30);
+        k.button(foot.cell(0,2,6), order ? zhEn("取消（暂停任务）", "Cancel and pause") : zhEn("取消", "Cancel"),
+                Style.OUTLINE, close);
+        var body = k.body.above(36);
+        if (body.h() >= PITCH + (options.size() > 16 ? 32 : 0) + 38) {
+            String tip = order ? zhEn("选一次后记住，可在「设置 › 合成」中更改。", "Saved for next time. Change it in Settings › Crafting.")
+                    : zhEn("仅在缺少普通工具时补做。已有兼容工具仍会优先使用。", "Existing compatible tools are used before crafting replacements.");
+            k.paint(body.top(18), (w,h,over) -> {
+                text(tip, 3,0,w - 6,h,11,k.colors.muted);
+                if (over) k.tooltip(tip);
+            });
+            k.paint(body.below(18).top(18), (w,h,over) -> {
+                strong(zhEn("普通工具", "Standard tools"), 3,0,w / 2,h,11,k.colors.ink);
+                right(zhEn("按原料缺口从少到多", "Smallest shortages first"),w / 3,0,w - w / 3 - 4,h,11,k.colors.muted);
+            });
+            body = body.below(38);
+        }
         if (options.size() > 16) {
             if (search == null) {
                 search = k.ui.registerInput(SEARCH_ID, "", zhEn("搜材料", "Search materials"), 64);
@@ -150,6 +170,13 @@ final class ToolMaterialPicker {
         }
         var shown = options.stream().filter(o -> query.isEmpty() || DeviceCatalog.matches(name(o.material()), query)
                 || o.material().toLowerCase(Locale.ROOT).contains(query)).toList();
+        if (selected != null && !shown.contains(selected)) selected = null;
+        k.button(foot.cell(1,2,6), order ? zhEn("使用并继续", "Use and continue") : zhEn("保存选材", "Save material"),
+                null, Style.PRIMARY, selected == null ? zhEn("请先选择材料", "Select a material") : name(selection()),
+                selected == null ? null : () -> {
+                    if (applySelection()) close.run();
+                    else toast.accept(zhEn("保存失败，请重试", "Could not save. Try again."));
+                });
         if (shown.isEmpty()) {
             String message = options.isEmpty() ? zhEn("没有可用配方", "No recipes available")
                     : zhEn("没找到这种材料", "No matching materials");
@@ -157,17 +184,19 @@ final class ToolMaterialPicker {
             return;
         }
         int width = (body.w() - InventoryLayout.SCROLLBAR) / columns(body.w());
-        k.root.child(VirtualGrid.items(k, body, shown, position, width, PITCH, 22, 5, 5,
+        k.root.child(VirtualGrid.items(k, body, shown, position, width, PITCH, 24, 5, 8,
                 (icon, option) -> icon.show(option.recipe.primaryOutput, ignored -> option.recipe.toolIcon()),
                 (option, w, h, over) -> {
-                    CommanderWidgets.tileBackground(k.colors, 1, 1, w - 2, h - 2, over, false);
+                    boolean picked = selected == option;
+                    CommanderWidgets.tileBackground(k.colors, 1, 1, w - 2, h - 2, over, picked);
                     String label = name(option.material());
-                    strong(label, 32, 0, w - 36, h, 12, over ? k.colors.accent : k.colors.ink);
-                    if (over && com.gtnhrts.ui.glass.RtsTrueTypeFont.bold(12).width(label) > w - 36) k.tooltip(label);
+                    boolean ready = option.missing() == 0;
+                    String status = ready ? zhEn("原料齐全", "In stock") : zhEn("还缺 " + option.missing() + " 件", "Short " + option.missing());
+                    strong(label,33,2,w - 38,h/2,12,over || picked ? k.colors.accent : k.colors.ink);
+                    text(status,33,h/2,w - 38,h/2 - 2,11,ready ? k.colors.trmOk() : k.colors.trmWarn());
+                    if (over) k.tooltip(label + " · " + status);
                 }, (option, mouse) -> {
-                    if (mouse != 0 || !filter.equals(query())) return;
-                    if (finish(option.material())) close.run();
-                    else toast.accept(zhEn("保存失败，请重试", "Could not save. Try again."));
+                    if (mouse == 0 && filter.equals(query())) selected = option;
                 }));
     }
 }

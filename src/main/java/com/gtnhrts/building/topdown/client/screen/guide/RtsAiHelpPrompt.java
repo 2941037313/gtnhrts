@@ -43,7 +43,7 @@ public final class RtsAiHelpPrompt {
             appendInfo(text, "Minecraft 版本", minecraftVersion);
             appendInfo(text, "Forge 版本", loaderVersion);
             appendInfo(text, "游戏语言", language);
-            appendInfo(text, "当前 RTS 模式", mode);
+            appendInfo(text, "当前俯视建造模式", mode);
             text.append("\n求助链接：\n");
             appendLinks(text);
             text.append("\n以下是完整教程：\n\n").append(tutorial.trim());
@@ -68,7 +68,7 @@ public final class RtsAiHelpPrompt {
             appendInfo(text, "Minecraft version", minecraftVersion);
             appendInfo(text, "Forge version", loaderVersion);
             appendInfo(text, "Game language", language);
-            appendInfo(text, "Current RTS mode", mode);
+            appendInfo(text, "Current overhead build mode", mode);
             text.append("\nSupport links:\n");
             appendLinks(text);
             text.append("\nComplete tutorial:\n\n").append(tutorial.trim());

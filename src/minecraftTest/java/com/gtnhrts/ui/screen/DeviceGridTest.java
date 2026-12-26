@@ -74,7 +74,7 @@ class DeviceGridTest {
         var bounds = new CommanderBounds(77,24,622,410);
         var box = new CommanderBounds(11,79,600,309);
         var layout = DeviceGrid.layout(box);
-        assertEquals(26, layout.pitch());
+        assertEquals(UiDensity.current().station, layout.pitch());
         int pitch = layout.pitch(), cols = layout.columns();
         var tiles = IntStream.range(0, 2001).mapToObj(i -> {
             var chest = WorldStation.storage(new BlockPos3(i,65,2),"箱子");
@@ -91,6 +91,7 @@ class DeviceGridTest {
              var clock = Mockito.mockStatic(Minecraft.class);
              var sound = Mockito.mockStatic(Interactable.class);
              var drawing = Mockito.mockStatic(CommanderWidgets.class);
+             var skin = Mockito.mockStatic(com.gtnhrts.ui.glass.CommanderSkin.class);
              var icons = Mockito.mockStatic(RtsIcons.class)) {
             var grid = (DeviceGrid) screen.getMainPanel().getChildren().get(0);
             assertTrue(cols >= 18);

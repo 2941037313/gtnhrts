@@ -12,9 +12,9 @@ class CommanderLayoutTest {
     @Test
     void switchingLayoutMovesPatternsAndQueueWithoutCoveringContent() {
         var pages = LiquidCommanderScreen.Route.PRIMARY;
-        assertEquals(java.util.List.of("总览", "终端", "样板", "工作区", "工具"),
+        assertEquals(java.util.List.of("总览", "库存", "合成", "工作区", "工具"),
                 pages.stream().map(page -> page.label).toList());
-        assertEquals(java.util.List.of("Overview", "Terminal", "Queue", "Work areas", "Tools"),
+        assertEquals(java.util.List.of("Overview", "Inventory", "Craft queue", "Workspace", "Tools"),
                 LiquidCommanderScreen.Route.COMBINED.stream().map(page -> page.labelEn).toList());
         var terminal = LiquidCommanderScreen.Route.INVENTORY;
         var patterns = LiquidCommanderScreen.Route.CRAFTING;

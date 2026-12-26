@@ -2164,11 +2164,10 @@ public final class RtsDevE2EHarness {
             case 1 -> probe = new LiquidCommanderScreen(LiquidCommanderScreen.Route.INVENTORY);
             case 2 -> { probe.openQuantityPicker(item, stack); return; }
             case 3 -> {
-                probe.handleModalKeyTyped('0', org.lwjgl.input.Keyboard.KEY_0);
                 probe.handleModalKeyTyped((char) 0, org.lwjgl.input.Keyboard.KEY_ESCAPE);
                 assertCheck(!probe.isModalOpen() && ProductionQueue.get().size() == 1
                                 && ProductionQueue.get().getSelectedEntry().getCount() == 1,
-                        "Escape dismisses an edited quantity without changing the original task");
+                        "Escape dismisses an untouched quantity without changing the original task");
                 probe = new LiquidCommanderScreen(LiquidCommanderScreen.Route.CRAFTING);
             }
             case 4 -> { probe.openCraftingSubTab("tree"); return; }
@@ -2337,6 +2336,42 @@ public final class RtsDevE2EHarness {
                 return;
             }
             case 29 -> { probe.openCraftingSubTab("queue"); return; }
+            case 30 -> {
+                probe.openQuantityPicker(item, stack);
+                return;
+            }
+            case 31 -> {
+                probe.handleModalKeyTyped('7', org.lwjgl.input.Keyboard.KEY_7);
+                probe.handleModalKeyTyped((char) 0, org.lwjgl.input.Keyboard.KEY_ESCAPE);
+                assertCheck(probe.isModalOpen(), "Escape asks before discarding an edited order");
+                return;
+            }
+            case 32 -> {
+                int[] rect = probe.getOverlayAvoidRectMc();
+                assertCheck(rect != null && rect[2] > 0 && rect[3] > 0, "Discard confirmation reserves its NEI region");
+                probe.handleModalMouseClicked(0, 0, 0);
+                assertCheck(probe.isModalOpen(), "Outside click leaves the discard decision open");
+                probe.handleModalKeyTyped((char) 0, org.lwjgl.input.Keyboard.KEY_ESCAPE);
+                assertCheck(probe.isModalOpen(), "Canceling discard returns to the previous order");
+                return;
+            }
+            case 33 -> {
+                probe.handleModalKeyTyped((char) 0, org.lwjgl.input.Keyboard.KEY_ESCAPE);
+                assertCheck(probe.isModalOpen(), "Restored quantity is still marked as edited");
+                return;
+            }
+            case 34 -> {
+                var queue = ProductionQueue.get();
+                int count = queue.size();
+                var entry = queue.getSelectedEntry();
+                int amount = entry == null ? 0 : entry.getCount();
+                int[] rect = probe.getOverlayAvoidRectMc();
+                if (rect != null) probe.handleModalMouseClicked(rect[0] + rect[2] * 3 / 4, rect[1] + rect[3] * 5 / 6, 0);
+                assertCheck(!probe.isModalOpen() && queue.size() == count && queue.getSelectedEntry() == entry
+                                && (entry == null || entry.getCount() == amount),
+                        "Discarding a quantity never changes the selected order or adds a task");
+                return;
+            }
             default -> {
                 com.gtnhrts.RtsConfig.uiCombinedTerminal = initialCombined;
                 mc.displayGuiScreen(null);

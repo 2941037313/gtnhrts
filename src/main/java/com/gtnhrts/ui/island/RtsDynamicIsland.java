@@ -796,15 +796,30 @@ public final class RtsDynamicIsland {
     private RtsIcons.Icon statusIcon() {
         if (cachedSummary.report != null) return TaskIslandPanel.statusIcon(cachedSummary.report);
         if (cachedPaused) return RtsIcons.Icon.PAUSE;
-        if (cachedRunning) return RtsIcons.Icon.PLAY;
-        return RtsIcons.Icon.LIST;
+        if (cachedRunning) return RtsIcons.Icon.TASK;
+        return RtsIcons.Icon.TASK;
+    }
+
+    private LiquidGlassRenderer.LedState currentLedState(boolean showingNotice) {
+        if (showingNotice) {
+            return switch (noticeTone) {
+                case "err" -> LiquidGlassRenderer.LedState.FAULT;
+                case "warn" -> LiquidGlassRenderer.LedState.RESTRICTED;
+                case "ok" -> LiquidGlassRenderer.LedState.READY;
+                default -> LiquidGlassRenderer.LedState.RUNNING;
+            };
+        }
+        if (cachedSummary.report != null) return TaskIslandPanel.ledState(cachedSummary.report);
+        if (cachedPaused) return LiquidGlassRenderer.LedState.RESTRICTED;
+        if (cachedRunning) return LiquidGlassRenderer.LedState.RUNNING;
+        return LiquidGlassRenderer.LedState.READY;
     }
 
     private RtsIcons.Icon noticeIcon() {
         return switch (noticeTone) {
             case "warn", "err" -> RtsIcons.Icon.WARNING;
             case "ok" -> RtsIcons.Icon.CHECK;
-            default -> RtsIcons.Icon.ISLAND_DOT;
+            default -> RtsIcons.Icon.INFO;
         };
     }
 
@@ -822,23 +837,22 @@ public final class RtsDynamicIsland {
         var p = CommanderSkin.palette();
         boolean showingNotice = hasNotice && noticeAlpha > .25f;
         boolean status = page == MuoniumIslandBridge.RotationPage.STATUS;
+        boolean alert = showingNotice && ("warn".equals(noticeTone) || "err".equals(noticeTone));
         int accent = showingNotice ? toneColor(noticeTone, p) : p.trmAccentText();
-        if (style == STYLE_LIQUID_GLASS) {
-            CommanderSkin.window(p, x, y, w, h, 0);
-            LiquidGlassRenderer.drawRoundedRect(x + 9, y + 2, w - 18, 1, 0, RtsTheme.withAlpha(accent, .42f));
-        } else {
-            CommanderSkin.surface(p, x, y, w, h, style == STYLE_MUSIC_CAPSULE);
-            CommanderSkin.section(p, x, y, w, h);
-            if (style == STYLE_BOUNCE) LiquidGlassRenderer.drawRoundedOutline(x, y, w, h, 5, 1, p.muted);
-        }
+        CommanderSkin.island(p, x, y, w, h, 0, accent, alert, style == STYLE_LIQUID_GLASS);
         double d = Math.min(h - 6, style == STYLE_COMPACT ? 20 : 24);
         double cy = y + h * .5;
         double tx = x + Layout.pillTextLeftOffset(style, h);
         double cx = tx - 10 - d / 2;
         double available = Math.max(1, x + w - tx - pillTextRightMargin(style));
-        RtsIcons.Icon icon = showingNotice ? noticeIcon() : status ? RtsIcons.Icon.CLOCK : statusIcon();
-        LiquidGlassRenderer.drawRoundedRect(cx - d / 2, cy - d / 2, d, d, 4, RtsTheme.withAlpha(accent, .14f));
-        RtsIcons.draw(icon, cx, cy, d * .64, accent);
+        RtsIcons.Icon icon = showingNotice ? noticeIcon() : status ? (RtsConfig.uiIslandShowFps ? RtsIcons.Icon.FPS : RtsConfig.uiIslandShowPing ? RtsIcons.Icon.PING : RtsIcons.Icon.CLOCK) : statusIcon();
+        CommanderSkin.badge(p, cx - d / 2, cy - d / 2, d, d, RtsTheme.withAlpha(accent, .14f));
+        if (d >= 22) {
+            CommanderSkin.led(p, x + 7, cy - 3, 6, currentLedState(showingNotice));
+            RtsIcons.draw(icon, cx + 3, cy, d * .56, accent);
+        } else {
+            CommanderSkin.led(p, cx - 3, cy - 3, 6, currentLedState(showingNotice));
+        }
 
         var bold = RtsTrueTypeFont.bold(Layout.FONT_BOLD_SIZE);
         var body = RtsTrueTypeFont.regular(Layout.FONT_SUB_SIZE);
@@ -940,8 +954,7 @@ public final class RtsDynamicIsland {
     }
 
     private void progress(RtsTheme.Palette p, double x, double y, double w) {
-        LiquidGlassRenderer.drawRoundedRect(x, y, w, 2, 1, p.border);
-        if (cachedProgress > 0) LiquidGlassRenderer.drawRoundedRect(x, y, w * Math.min(1, cachedProgress), 2, 1, p.accent);
+        CommanderSkin.progressBar(p, x, y, w, 4, Math.min(1, cachedProgress), p.accent, cachedRunning && !cachedPaused);
     }
 
     private void renderExpandedCard(double x, double y, double w, boolean hasNotice, float noticeAlpha) {
@@ -949,7 +962,9 @@ public final class RtsDynamicIsland {
         var title = RtsTrueTypeFont.bold(13);
         var body = RtsTrueTypeFont.regular(11.5f);
         var small = RtsTrueTypeFont.regular(10.5f);
-        CommanderSkin.window(p, x, y, w, CARD_H, Layout.HEADER);
+        boolean alert = hasNotice && noticeAlpha > .25f && ("warn".equals(noticeTone) || "err".equals(noticeTone));
+        CommanderSkin.island(p, x, y, w, CARD_H, Layout.HEADER,
+                alert ? toneColor(noticeTone, p) : 0, alert, RtsConfig.uiIslandStyle == STYLE_LIQUID_GLASS);
         boolean narrow = w < 235;
         boolean active = cachedRunning && !cachedPaused;
         double start = x + (narrow ? 10 : 54);
@@ -1082,7 +1097,7 @@ public final class RtsDynamicIsland {
     }
 
     @SuppressWarnings("unchecked")
-    private void sampleTelemetry(Minecraft mc, long now) {
+    private void sampleIdleMetrics(Minecraft mc, long now) {
         cachedClock = CLOCK_FMT.format(new Date(now));
         cachedFps = readDebugFps();
         cachedFpsStr = String.valueOf(cachedFps);
@@ -1105,6 +1120,14 @@ public final class RtsDynamicIsland {
         cachedPingStr = cachedPing >= 0 ? String.valueOf(cachedPing) : "--";
         cachedFootLeft = Layout.statusLine(RtsConfig.uiIslandShowFps, RtsConfig.uiIslandShowPing,
                 RtsConfig.uiIslandShowClock, cachedFpsStr, cachedPingStr, cachedClock);
+    }
+
+    static boolean showIdleMetrics(MuoniumIslandBridge.RtsSummarySnapshot summary, boolean rotate) {
+        return rotate && summary.modeId == MuoniumIslandBridge.RtsSummarySnapshot.MODE_IDLE
+                && !summary.taskActive && !summary.taskPaused && summary.report == null;
+    }
+
+    private void sampleTelemetry(Minecraft mc, long now) {
         try {
             cachedProjStatus = RtsUiApi.projection().getStatus();
         } catch (Throwable ignored) {
@@ -1117,6 +1140,8 @@ public final class RtsDynamicIsland {
             cachedKeybindFooter = "";
         }
         cachedSummary = MuoniumIslandBridge.captureLiveRtsSummary();
+        if (!hasActiveNotice(now) && showIdleMetrics(cachedSummary, RtsConfig.uiIslandRotate)) sampleIdleMetrics(mc, now);
+        else cachedFootLeft = "";
         taskDetails = TaskHudDetails.capture(mc, cachedSummary, cachedProjStatus);
         cachedRunning = cachedSummary.taskActive;
         cachedPaused = cachedSummary.taskPaused;

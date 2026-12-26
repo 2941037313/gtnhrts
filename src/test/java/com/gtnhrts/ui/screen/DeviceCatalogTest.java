@@ -81,19 +81,21 @@ class DeviceCatalogTest {
         assertEquals(0, DeviceCatalog.group(devices, false, false, new Filter(null,"gt.recipe.lathe","",""), null).count());
     }
 
-    @Test void detailKeepsTwentyByNineteenAndFiltersStayOnOneLineAtDefaultSize() {
-        var body = new CommanderBounds(0, 0, 846, 656).body();
-        var left = WorkAreaPage.deviceList(body, true);
-        assertEquals(548, left.w());
-        var grid = DeviceBrowser.gridArea(left.above(30), true);
-        assertEquals(32, grid.y() - left.y());
-        var layout = DeviceGrid.layout(grid);
-        assertEquals(20, layout.columns());
-        assertEquals(19, layout.visible());
-        assertEquals(layout.visible() * layout.pitch(), grid.h());
-        assertEquals(26, layout.pitch());
-        assertEquals(32, DeviceBrowser.gridArea(left.left(480), true).y() - left.y());
-        assertEquals(62, DeviceBrowser.gridArea(left.left(479), true).y() - left.y());
+    @Test void summaryKeepsColumnsAndOnlyFullDetailsReserveDrawerWidth() {
+        for (int width : new int[]{600, 800, 830, 1230}) {
+            var body = new CommanderBounds(0, 0, width, 600);
+            var whole = WorkAreaPage.deviceList(body, false);
+            var left = WorkAreaPage.deviceList(body, true);
+            int expected = Math.max(304, Math.min(386, Math.round(width * .43f)));
+            assertEquals(expected, body.w() - left.w() - CommanderBounds.GAP);
+            var grid = DeviceBrowser.gridArea(whole.above(30), true);
+            var summaryGrid = DeviceBrowser.gridArea(whole.above(30).below(50), true);
+            assertEquals(DeviceGrid.layout(grid).columns(), DeviceGrid.layout(summaryGrid).columns());
+            assertEquals(UiDensity.current().station, DeviceGrid.layout(summaryGrid).pitch());
+            assertEquals(0, summaryGrid.h() % DeviceGrid.layout(summaryGrid).pitch());
+            assertEquals(32, DeviceBrowser.gridArea(whole.left(480), true).y() - whole.y());
+            assertEquals(62, DeviceBrowser.gridArea(whole.left(479), true).y() - whole.y());
+        }
     }
 
     @Test void modelOverviewCountsSharedPortsOnceBeforeDrillingDownToInvertedFurnaces() {

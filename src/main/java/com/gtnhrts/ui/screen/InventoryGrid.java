@@ -1,6 +1,7 @@
 package com.gtnhrts.ui.screen;
 
 import com.cleanroommc.modularui.api.widget.IWidget;
+import com.cleanroommc.modularui.screen.viewport.ModularGuiContext;
 import com.cleanroommc.modularui.utils.Alignment;
 import com.cleanroommc.modularui.value.ObjectValue;
 import com.cleanroommc.modularui.widget.ParentWidget;
@@ -14,6 +15,7 @@ import com.gtnhrts.production.recipe.ItemKeyAdapter;
 import com.gtnhrts.ui.glass.RtsIcons;
 import net.minecraft.item.ItemStack;
 import net.minecraftforge.fluids.FluidStack;
+import org.lwjgl.opengl.GL11;
 
 import java.util.List;
 import java.util.function.IntFunction;
@@ -31,6 +33,8 @@ final class InventoryGrid extends Grid {
         // Apply each wheel step immediately. A pending tween can move a new search or undo a thumb drag.
         @Override public void animateTo(ScrollArea area, int y) { scrollTo(area, y); }
     };
+    private final SlotBadge.Batch counts;
+    private final boolean[] pins;
     private int position;
 
     InventoryGrid(CommanderWidgets k, InventoryLayout layout, Supplier<List<Row>> rows, int offset,
@@ -46,6 +50,8 @@ final class InventoryGrid extends Grid {
         showScrollShadows(false);
         pos(box.x(), box.y()).size(box.w(), box.h());
         int activeRows = layout.poolRows(rows.get().size());
+        counts = new SlotBadge.Batch(columns, activeRows, pitch);
+        pins = new boolean[columns * activeRows];
         for (int r = 0; r < activeRows; r++) {
             IWidget[] cells = new IWidget[columns];
             for (int col = 0; col < columns; col++) {
@@ -90,7 +96,11 @@ final class InventoryGrid extends Grid {
         var icon = new CellIcon(pitch, InventoryLayout.iconInset(pitch));
         var button = k.action(pitch, pitch, (w, h, over) -> {
             var entry = at(cell);
-            icon.update(entry, items);
+            if (entry != icon.painted) {
+                icon.update(entry, items);
+                pins[cell] = entry != null && entry.pattern();
+                counts.update(cell, icon.count, entry != null && entry.count() > 0 ? 0xFFFFFFFF : 0xFF94D9FF);
+            }
             icon.paintedOffset = offset();
             if (entry == null) return;
             inventorySlot(k.colors, 1, 1, w - 2, h - 2, over, false);
@@ -104,22 +114,32 @@ final class InventoryGrid extends Grid {
             click.accept(live, mouse);
             return true;
         });
-        // MUI draws a parent's overlay before its children. Put the count last, over the actual item.
-        icon.child(new com.cleanroommc.modularui.widget.Widget<>().size(pitch).invisible()
-                .overlay((ctx,x,y,w,h,theme) -> {
-                    var entry = icon.painted;
-                    if (entry == null) return;
-                    if (entry.pattern()) {
-                        int pin = Math.min(9, pitch / 3);
-                        rect(0, 0, pin + 1, pin + 1, 2, k.colors.bg);
-                        RtsIcons.draw(RtsIcons.Icon.PIN, (pin + 1) / 2d, (pin + 1) / 2d, pin, k.colors.accent);
-                    }
-                    SlotBadge.draw(icon.count, 0, 0, w, entry.count() > 0 ? 0xFFFFFFFF : 0xFF94D9FF);
-                }));
         return button.child(icon);
     }
 
+    // The children have painted their real item/fluid sprites. Submit their labels as one clipped layer.
+    @Override public void postDraw(ModularGuiContext ctx, boolean transformed) {
+        if (!transformed) {
+            GL11.glPushMatrix();
+            try {
+                GL11.glTranslatef(0, -getScrollY(), 0);
+                var colors = com.gtnhrts.ui.glass.CommanderSkin.palette();
+                for (int i = 0; i < pins.length; i++) {
+                    if (!pins[i]) continue;
+                    int x = i % columns * pitch, y = i / columns * pitch;
+                    rect(x, y, 7, 7, 2, colors.bg);
+                    RtsIcons.draw(RtsIcons.Icon.PIN, x + 3.5, y + 3.5, 6, colors.accent);
+                }
+                counts.draw();
+            } finally {
+                GL11.glPopMatrix();
+            }
+        }
+        super.postDraw(ctx, transformed);
+    }
+
     static final class CellIcon extends ParentWidget<CellIcon> {
+        private final int pitch;
         private Row painted;
         private int paintedOffset = -1;
         private String count;
@@ -130,6 +150,7 @@ final class InventoryGrid extends Grid {
         CellIcon(int size) { this(size, 0); }
 
         CellIcon(int size, int inset) {
+            pitch = size;
             size(size);
             invisible();
             child(new ItemDisplayWidget().item(new ObjectValue.Dynamic<>(ItemStack.class, () -> stack, null))
@@ -141,7 +162,7 @@ final class InventoryGrid extends Grid {
         void update(Row next, java.util.function.Function<ItemKey, ItemStack> items) {
             if (painted == next) return;
             painted = next;
-            count = next == null ? "" : next.count() > 0 ? badge(next.key(), next.count())
+            count = next == null ? "" : next.count() > 0 ? badge(next.key(), next.count(), pitch)
                     : com.gtnhrts.client.RtsI18n.zhEn("合成", "Craft");
             show(next == null ? null : next.key(), items);
         }
@@ -176,8 +197,13 @@ final class InventoryGrid extends Grid {
                 int width = grid.slotWidth(c);
                 int art = Math.min(width, size - 2 * InventoryLayout.iconInset(size));
                 var button = k.action(width, grid.slotSize(), (w, h, over) -> {
-                    inventorySlot(k.colors, 0, 0, w, h, over, false);
                     var stack = source.apply(index);
+                    var player = net.minecraft.client.Minecraft.getMinecraft().thePlayer;
+                    var held = player == null ? null : player.inventory.getItemStack();
+                    boolean fits = over && held != null && (stack == null || !stack.isItemEqual(held)
+                            || !ItemStack.areItemStackTagsEqual(stack, held) || stack.stackSize < stack.getMaxStackSize());
+                    boolean currentHotbar = player != null && index == player.inventory.currentItem;
+                    backpackSlot(k.colors, 0, 0, w, h, over, currentHotbar, fits);
                     if (!ItemStack.areItemStacksEqual(stack, painted[0]))
                         painted[0] = stack == null ? null : stack.copy();
                     if (over && stack != null) hover.accept(stack);

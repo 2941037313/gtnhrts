@@ -1,5 +1,6 @@
 package com.gtnhrts.building.topdown.client.input;
 
+import com.gtnhrts.building.topdown.client.input.overlay.ContainerTools;
 import com.gtnhrts.ui.screen.ImeFocusBridge;
 import com.gtnhrts.building.topdown.client.controller.ClientRtsController;
 import com.gtnhrts.building.topdown.client.screen.standalone.BuilderScreen;
@@ -40,7 +41,7 @@ final class RtsClientInputRouter {
             return true;
         }
 
-        if (!overlaySearchFocused && !overlayCraftSearchFocused) {
+        if (!ContainerTools.expanded(screen) || !overlaySearchFocused && !overlayCraftSearchFocused) {
             return false;
         }
 
@@ -126,6 +127,7 @@ final class RtsClientInputRouter {
         overlayCraftScroll = 0;
         overlayLastCraftablesStorageRevision = -1;
         activeOverlayScreen = null;
+        ContainerTools.close();
         endShiftImportDrag();
         OVERLAY_CRAFT_DIALOG.close();
         clearPendingCraftRefill();

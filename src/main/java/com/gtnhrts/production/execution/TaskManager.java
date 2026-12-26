@@ -1585,7 +1585,7 @@ public final class TaskManager {
             String notice = plan.availabilitySummary();
             logPlanningFailure(request, notice, null, plan);
             setNotice(notice);
-            String problem = queue.requiresPatterns() ? RtsI18n.zhEn("请检查样板、手选配方和库存", "Review patterns, chosen recipes and stock")
+            String problem = queue.requiresPatterns() ? RtsI18n.zhEn("请检查已存配方、手选配方和库存", "Review saved recipes, chosen recipes and stock")
                     : plan.hasUnavailableOutputRecipe() ? RtsI18n.zhEn("未找到配方", "Recipe unavailable")
                     : RtsI18n.zhEn("当前无法生产", "Cannot craft");
             MuoniumIslandBridge.publishNotice(

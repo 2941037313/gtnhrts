@@ -171,7 +171,7 @@ class CommanderWidgetTest {
                     k -> new CommanderSettings().build(k, ignored -> {}, () -> {}, () -> {}));
             try {
                 assertTrue(all(panel.getMainPanel()).noneMatch(SliderWidget.class::isInstance));
-                assertEquals(3, all(panel.getMainPanel()).filter(ToggleButton.class::isInstance).count());
+                assertEquals(4, all(panel.getMainPanel()).filter(ToggleButton.class::isInstance).count());
             } finally { close(panel); }
         } finally {
             RtsConfig.uiLayoutLocked = before;
@@ -185,9 +185,10 @@ class CommanderWidgetTest {
                 k -> state.build(k, ignored -> {}, () -> {}, () -> {}));
         try {
             var controls = all(screen.getMainPanel()).toList();
-            assertEquals(3, controls.stream().filter(ToggleButton.class::isInstance).count());
+            assertEquals(4, controls.stream().filter(ToggleButton.class::isInstance).count());
             assertEquals(1, controls.stream().filter(SliderWidget.class::isInstance).count());
-            var list = (ListWidget<?,?>) controls.stream().filter(ListWidget.class::isInstance).findFirst().orElseThrow();
+            var list = (ListWidget<?,?>) controls.stream().filter(ListWidget.class::isInstance)
+                    .max(java.util.Comparator.comparingInt(w -> w.getArea().width)).orElseThrow();
             var data = list.getScrollData();
             data.scrollTo(list.getScrollArea(), 100000);
             assertEquals(Math.max(0, data.getScrollSize() - list.getArea().height), data.getScroll());
@@ -211,7 +212,9 @@ class CommanderWidgetTest {
         for (var theme : List.of("gtnhrts.light", "gtnhrts.dark")) {
             var calls = new java.util.ArrayList<String>();
             var state = new CommanderSettings();
-            state.openPicker(new ToolMaterialPicker(role, true, calls::add, options));
+            var picker = new ToolMaterialPicker(role, true, calls::add, options);
+            state.openPicker(picker);
+            var initial = state.view();
             var screen = CommanderWindow.mount(new GuiScreen(), new LiquidWidgets(), bounds, 396, 214, theme,
                     k -> state.build(k, message -> fail(message), state::closePicker, null));
             try (var loader = Mockito.mockStatic(Loader.class);
@@ -226,6 +229,10 @@ class CommanderWidgetTest {
                     tile.getBackground().draw(screen.getContext(), 0, 0, second.width, second.height, null);
                 }
                 click(screen, second.x + 65, second.y + 16);
+                assertTrue(calls.isEmpty(), "Choosing a tile must not immediately resume the job");
+                assertEquals("Bronze", picker.selection());
+                assertNotEquals(initial, state.view(), "Rebuild the confirm button after selection");
+                assertTrue(picker.applySelection());
                 state.closePicker();
                 assertEquals(List.of("Bronze"), calls);
             } finally { close(screen); }

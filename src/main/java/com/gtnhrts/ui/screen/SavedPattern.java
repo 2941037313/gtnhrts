@@ -37,9 +37,16 @@ final class SavedPattern {
     boolean preferred() { return pattern.preferred(); }
     boolean fromNei() { return pattern.fromNei(); }
 
+    static ActionConfirmation deletion(String name, boolean fromNei, Runnable accept) {
+        return new ActionConfirmation(zhEn("删除已存配方？", "Delete saved recipe?"), name + (fromNei
+                ? zhEn(" · 保留 NEI 爱心。重新收藏可再次生成", " · Keeps the NEI favorite. Favorite it again to regenerate.") : ""),
+                zhEn("删除配方", "Delete recipe"), true, accept);
+    }
+
+    String source() { return fromNei() ? zhEn("NEI 收藏", "NEI favorite") : zhEn("手动保存", "Saved manually"); }
+
     String description() {
-        String origin = fromNei() ? zhEn("NEI 自动生成", "From NEI") : zhEn("本地样板", "Local pattern");
-        return origin + (preferred() ? zhEn(" · 默认", " · Default") : "") + " · " + RtsI18n.pinSummary(recipePin());
+        return source() + (preferred() ? zhEn(" · 默认", " · Default") : "") + " · " + RtsI18n.pinSummary(recipePin());
     }
 
     boolean remove() { return ProductionQueue.get().removePattern(key, recipePin()); }

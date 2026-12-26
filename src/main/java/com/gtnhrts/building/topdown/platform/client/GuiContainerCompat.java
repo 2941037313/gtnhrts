@@ -19,7 +19,15 @@ public final class GuiContainerCompat {
     private static final Field GUI_TOP = ReflectionHelper.findField(
             GuiContainer.class, "guiTop", "field_147009_r");
 
+    private static final Field GUI_WIDTH = ReflectionHelper.findField(
+            GuiContainer.class, "xSize", "field_146999_f");
+    private static final Field GUI_HEIGHT = ReflectionHelper.findField(
+            GuiContainer.class, "ySize", "field_147000_g");
+
     private GuiContainerCompat() {}
+
+    public static int guiWidth(GuiContainer screen) { return readInt(GUI_WIDTH, screen); }
+    public static int guiHeight(GuiContainer screen) { return readInt(GUI_HEIGHT, screen); }
 
     public static int guiLeft(GuiContainer screen) {
         return readInt(GUI_LEFT, screen);

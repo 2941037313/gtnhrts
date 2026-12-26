@@ -79,7 +79,7 @@ final class TerminalReview {
         var area = b.below(59).above(narrow ? 80 : 43);
         boolean expanded = v.tree && hasTree;
         var rows = OrderMaterials.rows(plan);
-        int materialHeight = 25 + Math.max(rows.size(), 1) * 28;
+        int materialHeight = 25 + Math.max(rows.size(), 1) * UiDensity.current().line;
         boolean combined = !expanded && hasTree && materialHeight + 144 <= area.h();
         if (!expanded && plan != null) table(k, combined ? area.top(materialHeight) : area, plan, rows);
         if (expanded || combined) {
@@ -90,9 +90,9 @@ final class TerminalReview {
         k.button(actions.cell(0, narrow ? 2 : 3, 6), zhEn("取消", "Cancel"), Style.TEXT, cancel);
         k.button(actions.cell(1, narrow ? 2 : 3, 6), v.tree ? zhEn("材料清单", "Materials")
                         : combined ? zhEn("展开合成树", "Expand tree") : zhEn("查看合成树", "Recipe tree"),
-                v.tree ? Icon.LIST : Icon.TREE, Style.OUTLINE, null, hasTree ? () -> treeVisible = !v.tree : null);
+                v.tree ? Icon.MATERIALS : Icon.TREE, Style.OUTLINE, null, hasTree ? () -> treeVisible = !v.tree : null);
         k.button(narrow ? b.bottom(34) : actions.cell(2, 3, 6), v.busy ? zhEn("排入队列末尾", "Add to end of queue") : zhEn("立即开始合成", "Start crafting now"),
-                Style.PRIMARY, ready ? () -> {
+                v.busy ? Icon.QUEUE_ADD : Icon.PLAY, Style.PRIMARY, null, ready ? () -> {
                     if (v.busy == TaskManager.get().terminalBusy() && view.equals(v)) start.run();
                 } : null);
     }
@@ -107,7 +107,7 @@ final class TerminalReview {
         String[] columns = {zhEn("需要", "Need"), zhEn("可用", "Have"),
                 zhEn("合成", "Make"), zhEn("还缺", "Short")};
         int col = Math.min(108, (table.w() - 9) / 6);
-        int listHeight = 28;
+        int listHeight = UiDensity.current().line;
         k.paint(table.top(24).before(9), (w,h,over) -> {
             text(zhEn("材料", "Material"), 4, 0, w - 4 * col, h, 12, p.muted);
             for (int i = 0; i < columns.length; i++)

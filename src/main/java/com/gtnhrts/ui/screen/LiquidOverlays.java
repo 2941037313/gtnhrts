@@ -38,6 +38,7 @@ public final class LiquidOverlays {
     public enum Sheet {
         NONE,
         SETTINGS,
+        CONFIRM,
         QUANTITY_PICKER
     }
 
@@ -230,9 +231,39 @@ public final class LiquidOverlays {
     private long pinRevision;
     private boolean releaseWindow;
 
+    private ActionConfirmation confirmation;
+    private boolean resumeQuantity;
+
+    private void requestOrderClose(LiquidWidgets ui) {
+        if (!isQuantityPickerOpen()) return;
+        String initial = Integer.toString(QuantityMath.defaultQuantity(QuantityMath.isFluidUnit(qtyKey)));
+        if (qtyInput == null || initial.equals(qtyInput.value) || ui == null) {
+            close(ui);
+            return;
+        }
+        confirm(ui, new ActionConfirmation(RtsI18n.zhEn("放弃订单更改？", "Discard order changes?"),
+                qtyDisplayName + " × " + qtyInput.value, RtsI18n.zhEn("放弃更改", "Discard changes"), true, () -> {}));
+        resumeQuantity = true;
+    }
+
+    private void cancelDecision(LiquidWidgets ui) {
+        if (!resumeQuantity) { close(ui); return; }
+        confirmation = null;
+        open(Sheet.QUANTITY_PICKER);
+        if (ui != null && qtyInput != null) ui.setFocusedInputId(qtyInput.id);
+    }
+
+    void confirm(LiquidWidgets ui, ActionConfirmation decision) {
+        ui.closePopup();
+        ui.setFocusedInputId(null);
+        open(Sheet.CONFIRM);
+        confirmation = decision;
+    }
+
     private void cancelPreview() {
-        settings.saveWidth();
-        settings.closePicker();
+        resumeQuantity = false;
+        confirmation = null;
+        settings.finish();
         if (quantityPreview != null) quantityPreview.cancel(false);
         quantityPreview = null;
         previewCount = -1;
@@ -311,13 +342,24 @@ public final class LiquidOverlays {
         settings.openPicker(picker);
     }
 
+    void settingsMessage(String message) { settings.message(message); }
+
+    boolean settingsOpen() { return activeSheet == Sheet.SETTINGS; }
+
+    void openSettings(com.gtnhrts.ui.core.settings.SettingsSectionId section) {
+        open(Sheet.SETTINGS);
+        settings.open(section);
+    }
+
     public void open(Sheet sheet) {
         long t0 = System.nanoTime();
         Sheet next = sheet != null ? sheet : Sheet.NONE;
+        resumeQuantity = false;
         this.activeSheet = next;
         lastSheetW = lastSheetH = 0;
         modalWindow.invalidate();
         if (next == Sheet.SETTINGS) {
+            settings.open(com.gtnhrts.ui.core.settings.SettingsSectionId.DISPLAY);
             this.lastOpenInitNanos = System.nanoTime() - t0;
         }
     }
@@ -425,6 +467,8 @@ public final class LiquidOverlays {
         ui.closePopup();
         qtyInput = ui.registerInput(OrderSheet.INPUT, initial, fluid ? "1–1,000,000 L" : "1–9,999",
                 QuantityExpression.MAX_LENGTH);
+        qtyInput.placeholder = RtsI18n.zhEn("输入数量或滚轮调整", "Type or scroll to adjust");
+        ui.setScrollOffset("order_materials", 0);
         qtyInput.imeEnabled = false;
         qtyInput.commitEdit(new LiquidWidgets.TextEditPolicy.EditState(initial, initial.length(), true));
         ui.setFocusedInputId(qtyInput.id);
@@ -450,15 +494,17 @@ public final class LiquidOverlays {
 
     public boolean handleKeyTyped(LiquidWidgets ui, char typedChar, int keyCode,
                                   boolean shiftDown, boolean ctrlDown, Consumer<String> toast) {
+        if (activeSheet == Sheet.CONFIRM) {
+            if (keyCode == Keyboard.KEY_ESCAPE) cancelDecision(ui);
+            return true;
+        }
         if (activeSheet == Sheet.SETTINGS) {
-            if (keyCode == Keyboard.KEY_ESCAPE) close(ui);
-            else if (ui != null && ToolMaterialPicker.SEARCH_ID.equals(ui.getFocusedInputId()))
-                ui.handleKeyTyped(typedChar, keyCode, ctrlDown);
+            settings.handleKey(ui, typedChar, keyCode, ctrlDown, () -> close(ui));
             return true;
         }
         if (activeSheet != Sheet.QUANTITY_PICKER) return false;
         if (keyCode == Keyboard.KEY_ESCAPE) {
-            close(ui);
+            requestOrderClose(ui);
             return true;
         }
         if (keyCode == Keyboard.KEY_RETURN || keyCode == Keyboard.KEY_NUMPADENTER) {
@@ -593,8 +639,7 @@ public final class LiquidOverlays {
             return;
         }
         int qty = result.amount();
-        if (effectiveAction == QuantityMath.ConfirmAction.START_IMMEDIATELY
-                && !TaskManager.get().terminalBusy()) {
+        if (effectiveAction == QuantityMath.ConfirmAction.START_IMMEDIATELY) {
             var plan = planForAmount(qty);
             if (plan == null || !plan.success) {
                 if (toast != null) toast.accept(plan == null ? RtsI18n.zhEn("正在检查材料和机器…", "Checking supplies…")
@@ -712,13 +757,27 @@ public final class LiquidOverlays {
             drawOrder(fr, ui, vw, vh, mx, my, toast);
             return;
         }
+        if (activeSheet == Sheet.CONFIRM) {
+            var owner = Minecraft.getMinecraft().currentScreen;
+            var decision = confirmation;
+            if (owner == null || decision == null) return;
+            var bounds = decision.bounds(vw,vh);
+            LiquidGlassRenderer.drawRoundedRect(0, 0, vw, vh, 0, 0x80000000);
+            beginModal(ui,bounds);
+            modalWindow.render(owner,ui,bounds,decision,mx,my,0,k -> decision.build(k, () -> cancelDecision(ui), () -> {
+                if (confirmation != decision || activeSheet != Sheet.CONFIRM) return;
+                close(ui);
+                decision.accept().run();
+            }));
+            return;
+        }
         if (activeSheet != Sheet.SETTINGS) return;
         var owner = Minecraft.getMinecraft().currentScreen;
         if (owner == null) return;
         boolean first = !UiPerfTracker.hasLogged("SettingsModal");
         long start = first ? System.nanoTime() : 0;
         var bounds = settings.modalBounds(vw, vh);
-        LiquidGlassRenderer.drawRoundedRect(0, 0, vw, vh, 0, RtsTheme.withAlpha(0xFF0A0E14, 0.38f));
+        LiquidGlassRenderer.drawRoundedRect(0, 0, vw, vh, 0, 0x80000000);
         beginModal(ui, bounds);
         modalWindow.render(owner, ui, bounds, settings.view(), mx, my, 0, k -> settings.build(k, toast, () -> close(ui),
                 owner instanceof LiquidCommanderScreen screen ? () -> {
@@ -746,18 +805,18 @@ public final class LiquidOverlays {
         var plan = planForAmount(qty);
         int width = Math.min(454, vw - 24), height = Math.min(548, vh - 24);
         var bounds = dock != null ? dock : new CommanderBounds((vw - width) / 2, (vh - height) / 2, width, height);
-        if (dock == null) LiquidGlassRenderer.drawRoundedRect(0, 0, vw, vh, 0, RtsTheme.withAlpha(0xFF0A0E14, 0.42f));
+        if (dock == null) LiquidGlassRenderer.drawRoundedRect(0, 0, vw, vh, 0, 0x80000000);
         // An order opened with the screen can spend several frames behind the opening animation.
         // Only restore the initial focus on first display, never after a click into the material list.
         if (lastSheetW == 0 && !ui.hasFocusedInput()) ui.setFocusedInputId(qtyInput.id);
         beginModal(ui, bounds);
         var preview = new OrderSheet.Preview(qtyKey, qty, result.valid() ? "" : quantityError(result.error(), fluid),
                 plan, quantityPreview != null && quantityPreview.isCompletedExceptionally(), TaskManager.get().terminalBusy(),
-                qtyRecipePin.isEmpty() ? "" : RtsI18n.pinSummary(qtyRecipePin), qtyLastRecipe, qtyAvailableStock);
+                qtyRecipePin, qtyLastRecipe, qtyAvailableStock);
         var icon = qtyStackRaw instanceof ItemStack stack ? stack : null;
         modalWindow.render(owner, ui, bounds, preview, mx, my, 0, k ->
                 orderSheet.build(k, preview, icon, new OrderSheet.Events() {
-                    public void close() { LiquidOverlays.this.close(ui); }
+                    public void close() { requestOrderClose(ui); }
                     public void adjust(int direction) {
                         ui.setFocusedInputId(qtyInput.id);
                         adjustQuantity(direction, GuiScreen.isShiftKeyDown(), GuiScreen.isCtrlKeyDown(), fluid);
@@ -797,7 +856,7 @@ public final class LiquidOverlays {
                             RtsUiApi.crafting().requestQueuePreview();
                             if (qtyOnMutated != null) qtyOnMutated.run();
                         }
-                        if (toast != null) toast.accept(ok ? RtsI18n.zhEn("已保存样板", "Pattern saved")
+                        if (toast != null) toast.accept(ok ? RtsI18n.zhEn("已保存配方", "Recipe saved")
                                 : RtsI18n.zhEn("无法保存，请检查配方", "Check the recipe before saving"));
                     }
                     public void input(int x, int y, int w, int h, int mouseX, int mouseY) {
@@ -810,7 +869,8 @@ public final class LiquidOverlays {
 
     void click(LiquidWidgets ui, int mx, int my, int button) {
         if (ui.handleMouseClicked(mx, my, button)) return;
-        if (isOpen() && !modalWindow.press(mx, my, button) && button == 0) close(ui);
+        if (!isOpen() || modalWindow.press(mx, my, button)) return;
+        if (button == 0 && settingsOpen() && settings.canDismissOutside()) close(ui);
     }
 
     boolean drag(int x, int y, int button, long time) {

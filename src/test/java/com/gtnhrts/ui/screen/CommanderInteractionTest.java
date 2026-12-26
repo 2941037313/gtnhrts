@@ -203,9 +203,9 @@ class CommanderInteractionTest {
     @Test void referenceScreenHasRoomForMoreThanNineColumnsAndCanFoldTheBag() {
         var b = new CommanderBounds(11, 60, 690, 595);
         var dense = InventoryLayout.fit(b, 28, false);
-        assertEquals(22, dense.columns());
+        assertEquals(24, dense.columns());
         assertTrue(dense.visibleRows() >= 13);
-        assertEquals(30, dense.bagPitch());
+        assertEquals(28, dense.bagPitch());
         var folded = InventoryLayout.fit(b, 28, true);
         assertEquals(dense.columns(), folded.columns());
         assertTrue(folded.visibleRows() >= dense.visibleRows() + 4);

@@ -9,7 +9,7 @@ import com.gtnhrts.production.recipe.ItemKeyAdapter;
 import com.gtnhrts.production.recipe.PinnedRecipeSpec;
 import com.gtnhrts.production.recipe.ProductionQueue;
 import com.gtnhrts.production.recipe.RecipeStep;
-import com.gtnhrts.ui.glass.RtsPixelIcons;
+import com.gtnhrts.ui.glass.RtsIcons;
 import com.gtnhrts.ui.island.MuoniumIslandBridge;
 import com.gtnhrts.ui.screen.LiquidCommanderScreen;
 import com.gtnhrts.ui.screen.StandaloneQuantityPickerOverlay;
@@ -39,7 +39,7 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * 锤子按当前配方下单，绿勾为配方树中待选择的节点指定当前配方。按住 Alt 可从当前配方导入样板草稿。
+ * 锤子按当前配方下单，绿勾为配方树中待选择的节点指定当前配方。按住 Alt 可从当前配方导入配方草稿。
  */
 public final class RtsRecipeButton extends GuiRecipeButton {
     private static final int BUTTON_ID_OFFSET = 320;
@@ -78,18 +78,17 @@ public final class RtsRecipeButton extends GuiRecipeButton {
 
     @Override
     protected void drawContent(Minecraft mc, int mouseX, int mouseY, boolean mouseOver) {
-        if ("+".equals(displayString)) {
-            int x = xPosition + (width - mc.fontRenderer.getStringWidth("+")) / 2;
-            mc.fontRenderer.drawStringWithShadow("+", x, yPosition + (height - 8) / 2,
-                    mouseOver ? 0xFF66EEFF : 0xFF33C8F0);
-            return;
-        }
-        // Keep NEI's 12×12 hit target and background. Leave a margin like the adjacent native buttons.
+        // Preserve NEI's button chrome, tooltip and 12px hit target. The 24-unit glyph has its own margins.
+        boolean importing = "+".equals(displayString);
+        var icon = importing ? RtsIcons.Icon.PLUS : resolveMode ? RtsIcons.Icon.CHECK : RtsIcons.Icon.TINKERS;
+        int ink = !enabled ? 0x8BBABBBD : importing ? 0xFF6AEAFF : resolveMode ? 0xFF85FF9D
+                : mouseOver ? 0xFFFFFFFF : 0xFFE4F2FF;
         GL11.glPushAttrib(GL11.GL_ENABLE_BIT | GL11.GL_COLOR_BUFFER_BIT | GL11.GL_TEXTURE_BIT | GL11.GL_CURRENT_BIT);
         try {
-            RtsPixelIcons.draw(resolveMode ? RtsPixelIcons.PixelIcon.NEI_SELECT : RtsPixelIcons.PixelIcon.NEI_ORDER,
-                    xPosition + width * .5, yPosition + height * .5, 7, resolveMode ? 5.6 : 7,
-                    enabled ? 0xFFFFFFFF : 0x73BBBBBB);
+            double cx = xPosition + width * .5, cy = yPosition + height * .5;
+            int size = Math.max(1, Math.min(width, height) - 1);
+            RtsIcons.draw(icon, cx + .5, cy + .75, size, enabled ? 0xEE111822 : 0x70111822);
+            RtsIcons.draw(icon, cx, cy, size, ink);
         } finally {
             GL11.glPopAttrib();
         }
@@ -251,7 +250,7 @@ public final class RtsRecipeButton extends GuiRecipeButton {
     @Override
     public List<String> handleTooltip(List<String> currenttip) {
         if (showImport()) {
-            currenttip.add("\u00a7b" + RtsI18n.zhEn("导入样板草稿", "Import RTS pattern draft"));
+            currenttip.add("\u00a7b" + RtsI18n.zhEn("导入配方草稿", "Import RTS recipe draft"));
             return currenttip;
         }
         if (resolveMode) {
@@ -273,8 +272,8 @@ public final class RtsRecipeButton extends GuiRecipeButton {
                             RtsRecipeButtonHandler.ButtonPolicy.TOOLTIP_HINT_ZH,
                             RtsRecipeButtonHandler.ButtonPolicy.TOOLTIP_HINT_EN))));
         }
-        currenttip.add("\u00a77" + RtsI18n.zhEn("按住 Alt，点 ＋ 导入样板草稿",
-                "Hold Alt to show + and import an RTS pattern draft"));
+        currenttip.add("\u00a77" + RtsI18n.zhEn("按住 Alt，点 ＋ 导入配方草稿",
+                "Hold Alt to show + and import an RTS recipe draft"));
         return currenttip;
     }
 

@@ -8,7 +8,8 @@ import com.gtnhrts.building.topdown.platform.math.MathHelper;
  * <p>负责预设索引换算和设置状态，不采样输入、不求解运动，也不写持久化；
  * {@link CameraOrbitService} 仅在编排输入时读取缩放值。</p>
  */
-final class CameraSensitivitySettings {
+public final class CameraSensitivitySettings {
+    CameraSensitivitySettings() {}
     private static final float MIN_ROTATE = 1.00F;
     private static final float MAX_ROTATE = 10.00F;
     private static final float ROTATE_STEP = 0.50F;
@@ -64,7 +65,8 @@ final class CameraSensitivitySettings {
     void setInvertPanY(boolean value) { invertPanY = value; }
 
     private void setAll(int index) { input = index; pan = index; view = index; keyboard = index; wheel = index; }
-    private static String label(int index) { return String.format(java.util.Locale.ROOT, "x%.2f", PRESETS[sanitize(index)]); }
+    public static int count() { return PRESETS.length; }
+    public static String label(int index) { return String.format(java.util.Locale.ROOT, "x%.2f", PRESETS[sanitize(index)]); }
     private static int fromFraction(double fraction) {
         return sanitize((int) Math.round(MathHelper.clamp(fraction, 0.0D, 1.0D) * (PRESETS.length - 1)));
     }

@@ -1,6 +1,7 @@
 package com.gtnhrts.ui.island;
 
 import com.gtnhrts.production.execution.TaskReport;
+import com.gtnhrts.ui.island.MuoniumIslandBridge.RtsSummarySnapshot;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
@@ -87,5 +88,21 @@ class TaskPanelTextTest {
         assertTrue(panel.click(120, 158, 0));
         panel.hide();
         assertFalse(panel.click(120, 158, 0));
+    }
+
+    @Test void progressShowsOnlyWhenKnownAndMetricsRunOnlyAtIdle() {
+        var task = new RtsSummarySnapshot("job", "step", "", "", RtsSummarySnapshot.MODE_CRAFTING, true, .625);
+        assertEquals("63%", TaskIslandPanel.progressLabel(task));
+        assertFalse(RtsDynamicIsland.showIdleMetrics(task,true));
+        for (int mode : new int[]{RtsSummarySnapshot.MODE_IDLE, RtsSummarySnapshot.MODE_RECENT_NOTICE,
+                RtsSummarySnapshot.MODE_QUEUE, RtsSummarySnapshot.MODE_AI}) {
+            var status = new RtsSummarySnapshot("", "", "", "", mode, false, 0);
+            assertEquals("", TaskIslandPanel.progressLabel(status));
+            assertFalse(RtsDynamicIsland.showIdleMetrics(status,false));
+            assertEquals(mode == RtsSummarySnapshot.MODE_IDLE, RtsDynamicIsland.showIdleMetrics(status,true));
+        }
+        var paused = new RtsSummarySnapshot("job", "", "", "", RtsSummarySnapshot.MODE_IDLE, false, true, Double.NaN);
+        assertFalse(RtsDynamicIsland.showIdleMetrics(paused,true));
+        assertEquals("",TaskIslandPanel.progressLabel(paused));
     }
 }

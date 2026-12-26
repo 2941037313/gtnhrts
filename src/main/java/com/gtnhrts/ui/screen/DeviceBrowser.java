@@ -34,6 +34,7 @@ final class DeviceBrowser {
     private Result result;
     private List<Device> source;
     private BlockPos3 focused;
+    private boolean lastDrawer;
     private final Map<Category, String> categories = new EnumMap<>(Category.class);
     private final Map<String, String> models = new TreeMap<>();
     private final Map<String, String> tiers = new java.util.LinkedHashMap<>();
@@ -59,9 +60,9 @@ final class DeviceBrowser {
     }
 
     boolean doubleClick(Group group, long now) {
-        boolean twice = group.machineGroup() && group.key().equals(lastModel)
+        boolean twice = group.key().equals(lastModel)
                 && now >= lastModelClick && now - lastModelClick <= 350;
-        lastModel = !twice && group.machineGroup() ? group.key() : null;
+        lastModel = !twice ? group.key() : null;
         lastModelClick = now;
         return twice;
     }
@@ -108,17 +109,24 @@ final class DeviceBrowser {
     static CommanderBounds gridArea(CommanderBounds area, boolean machineFilters) {
         var grid = area.below(machineFilters && area.w() < 480 ? 62 : 32);
         // Leave the remainder above the footer so the last group's count is never cut in half at rest.
-        return grid.h() < DeviceGrid.PITCH ? grid : grid.above(grid.h() % DeviceGrid.PITCH);
+        int pitch = DeviceGrid.pitch();
+        return grid.h() < pitch ? grid : grid.above(grid.h() % pitch);
     }
 
-    void build(CommanderWidgets k, CommanderBounds area, LiquidWidgets.TextInput search, BlockPos3 selected,
+    void build(CommanderWidgets k, CommanderBounds area, LiquidWidgets.TextInput search, BlockPos3 selected, boolean drawer,
                Consumer<Group> hover, BiConsumer<Group, Integer> press, Runnable refresh) {
         var bar = area.top(28);
+        if (opened != null) {
+            String path = (storage ? zhEn("仓储", "Storage") : zhEn("机器", "Machines")) + "  ›  " + result.opened().title();
+            k.button(bar, path, Icon.CHEVRON_LEFT, Style.TEXT, path, this::back);
+            area = area.below(30);
+            bar = area.top(28);
+        }
         boolean machineFilters = !storage && opened == null;
         var grid = gridArea(area, machineFilters);
         boolean wrap = grid.y() - area.y() > 32;
         int issueWidth = storage || removed ? 0 : 70;
-        int controls = machineFilters ? Math.min(272 + issueWidth, bar.w() * 62 / 100)
+        int controls = opened != null ? issueWidth : machineFilters ? Math.min(272 + issueWidth, bar.w() * 62 / 100)
                 : Math.min(128 + issueWidth, bar.w() / 2);
         var actions = wrap ? area.below(32).top(26) : bar.right(controls);
         var filters = actions.before(issueWidth);
@@ -130,10 +138,7 @@ final class DeviceBrowser {
                     zhEn("只看故障或受限的机器", "Show faulty and restricted machines"),
                     () -> filter(filter.toggleIssues()));
         }
-        if (opened != null) {
-            k.button(filters, storage ? zhEn("返回仓储", "Back to storage") : zhEn("返回机型", "Back to models"),
-                    Icon.CHEVRON_LEFT, Style.OUTLINE, result.opened().title(), this::back);
-        } else {
+        if (opened == null) {
             choice(k, storage ? filters : filters.cell(0,3,4), zhEn("类别", "Category"),
                     categories, filter.category(), null, value -> filter(new Filter(value, "", "", filter.query(), filter.issues())));
             if (!storage) {
@@ -164,21 +169,21 @@ final class DeviceBrowser {
             }
             return;
         }
-        var split = opened == null ? splitRoot : splitMembers;
+        var position = drawer ? (opened == null ? splitRoot : splitMembers) : (opened == null ? root : members);
         Group chosen = null;
         if (selected != null) for (var tile : result.tiles()) {
             if (tile.member(selected) == null) continue;
             chosen = tile;
-            if (focused == null) split.startAt(result.tiles().indexOf(tile));
-            else if (!focused.equals(selected)) {
+            if (focused == null || !focused.equals(selected) || drawer != lastDrawer) {
                 var layout = DeviceGrid.layout(grid);
-                split.reveal(result.tiles().indexOf(tile), layout.columns(), layout.pitch(), grid.h());
+                position.reveal(result.tiles().indexOf(tile), layout.columns(), layout.pitch(), grid.h());
             }
             break;
         }
         focused = selected;
+        lastDrawer = drawer;
         if (grid.h() > 0) k.root.child(new DeviceGrid(k, grid, result.tiles(),
-                chosen != null ? split : opened == null ? root : members, chosen, hover, press));
+                position, chosen, hover, press));
     }
 
     private <T> void choice(CommanderWidgets k, CommanderBounds box, String title, Map<T,String> options,

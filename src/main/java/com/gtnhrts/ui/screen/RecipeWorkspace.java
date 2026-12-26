@@ -30,6 +30,8 @@ final class RecipeWorkspace {
     private final LiquidCommanderScreen host;
     private final NeiPlanExport export = new NeiPlanExport();
     private boolean showSummary;
+    private final Set<String> hiddenGroups = new java.util.HashSet<>();
+    private final WheelHint batchHint = new WheelHint();
     private BatchChange batch;
     private QueueEntry batchFocus;
 
@@ -54,7 +56,7 @@ final class RecipeWorkspace {
             showSummary = false;
             blurBatches();
         }
-        if (current != null && current.order != row) { batch = null; focusOnDraw = null; }
+        if (current != null && current.order != row) { batch = null; focusOnDraw = null; hiddenGroups.clear(); }
         current = new View(row, plan, cr.isPreviewPending() || draft != null,
                 row == null || row.isToolUpgrade() || TaskManager.get().isQuantityLocked(row),
                 diagnostic, missingOnly, showSummary, row == null ? 0 : row.getCount(), q.requiresPatterns(),
@@ -143,7 +145,7 @@ final class RecipeWorkspace {
             space = space.before(98);
         }
         if (compact) {
-            k.icon(space.right(29), showSummary ? Icon.TREE : Icon.LIST,
+            k.icon(space.right(29), showSummary ? Icon.TREE : Icon.MATERIALS,
                     showSummary ? zhEn("返回", "Back") : zhEn("查看用料", "Materials"), () -> {
                         showSummary = !showSummary;
                         host.refreshView();
@@ -201,7 +203,7 @@ final class RecipeWorkspace {
             int count = batch == null ? v.count : batch.next;
             var currentHint = OrderMaterials.hint(count, hint.perBatch());
             center(currentHint.batches() + zhEn(" 批", currentHint.batches() == 1 ? " batch" : " batches"), 1, 0, w - 2, h, 12, p.ink);
-            if (over) k.tooltip(focused
+            if (batchHint.visible(over, System.nanoTime())) k.tooltip(focused
                     ? zhEn("滚轮调 1 批 · Shift 调 16 批 · Ctrl 翻倍或减半", "Scroll 1 batch · Shift 16 · Ctrl double or halve")
                     : zhEn("点击批数后可用滚轮调整", "Click the batch count to enable scrolling"));
         }, mouse -> {
@@ -220,9 +222,10 @@ final class RecipeWorkspace {
     }
 
     private record SummaryLine(String group, ItemKey item, int amount, boolean alert) {}
-    private static void add(List<SummaryLine> lines, String name, Map<ItemKey, Integer> values, boolean alert) {
+    private void add(List<SummaryLine> lines, String name, Map<ItemKey, Integer> values, boolean alert) {
         if (values.isEmpty()) return;
-        lines.add(new SummaryLine(name, null, 0, alert));
+        lines.add(new SummaryLine(name, null, values.size(), alert));
+        if (hiddenGroups.contains(name)) return;
         values.forEach((key, value) -> lines.add(new SummaryLine(null, key, value, alert)));
     }
 
@@ -245,16 +248,25 @@ final class RecipeWorkspace {
             int color = line.alert ? p.trmWarn() : p.ink;
             if (item == null) return k.action(width, 26, (w,h,over) -> {
                 rect(0,0,w,1,0,p.trmHairline());
-                strong(line.group, 1, 0, w - 2, h, 12, line.alert ? color : p.muted);
-            }, null);
-            var row = k.action(width, 31, (w,h,over) -> {
+                int ink = over ? p.accent : line.alert ? color : p.muted;
+                com.gtnhrts.ui.glass.RtsIcons.draw(hiddenGroups.contains(line.group) ? Icon.CHEVRON_RIGHT
+                        : Icon.CHEVRON_DOWN, 9, h / 2d, 14, ink);
+                strong(line.group, 21, 0, w - 52, h, 12, ink);
+                right(Integer.toString(line.amount),w - 31,0,29,h,11,ink);
+            }, mouse -> {
+                if (mouse != 0) return;
+                if (!hiddenGroups.add(line.group)) hiddenGroups.remove(line.group);
+                host.refreshView();
+            });
+            int pitch = UiDensity.current().line;
+            var row = k.action(width, pitch, (w,h,over) -> {
                 if (over) rect(0,0,w,h,3,p.hover);
                 var amount = OrderMaterials.amount(item, line.amount);
                 text(item.displayName, 27, 0, w - 96, h, 12, color);
                 right(amount, w - 66, 0, 64, h, 11.5f, color);
                 if (over) k.tooltip(item.displayName + " × " + amount);
             }, mouse -> { if (mouse == 0) focus.accept(item); });
-            return row.child(display(item, ItemKeyAdapter.toStack(item), 23).pos(1,4));
+            return row.child(display(item, ItemKeyAdapter.toStack(item), 23).pos(1,(pitch - 23) / 2));
         });
         if (!NeiPlanExport.available()) return;
         var exportBox = body.bottom(32);

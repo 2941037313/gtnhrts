@@ -81,6 +81,11 @@ public final class RtsConfig {
     public static boolean uiShowBuilderNeiSidebars = false;
     public static int uiCommanderWidthPercent = 66;
     public static boolean uiLayoutLocked = false;
+    public static final int DEFAULT_UI_DENSITY = 0; // Roomy
+    public static int uiDensity = DEFAULT_UI_DENSITY;
+    public static boolean uiShowTerminalTips = true;
+    public static boolean uiShowInventoryShortcuts = true;
+    public static boolean uiUsePaletteOverrides = true;
     public static boolean uiCombinedTerminal = false;
     public static int uiTerminalSplit = 500;
     public static int uiBackpackPitch = 0;
@@ -248,6 +253,11 @@ public final class RtsConfig {
                     "Show GTNH 2.9.0 NEI sidebars in 3D top-down BuilderScreen (default off; toggleable via the NEI button).");
             uiCommanderWidthPercent = cfg.getInt("uiCommanderWidthPercent", "ui", 66, 44, 86,
                     "Preferred width percentage (44..86) of LiquidCommanderScreen when docked between native NEI sidebars.");
+            uiDensity = cfg.getInt("uiDensity", "ui", DEFAULT_UI_DENSITY, 0, 2,
+                    "Spacing: 0 roomy, 1 standard, 2 compact.");
+            uiShowTerminalTips = cfg.getBoolean("uiShowTerminalTips", "ui", true, "Show the terminal introduction.");
+            uiShowInventoryShortcuts = cfg.getBoolean("uiShowInventoryShortcuts", "ui", true, "Show inventory shortcuts.");
+            uiUsePaletteOverrides = cfg.getBoolean("uiUsePaletteOverrides", "ui", true, "Use saved custom theme colors.");
             uiLayoutLocked = cfg.getBoolean("uiLayoutLocked", "ui", false, "Lock the window and terminal dividers.");
             uiCombinedTerminal = cfg.getBoolean("uiCombinedTerminal", "ui", false, "Show inventory and patterns side by side.");
             uiTerminalSplit = cfg.getInt("uiTerminalSplit", "ui", 500, 0, 1000, "Inventory share of terminal width, in thousandths.");
@@ -334,6 +344,10 @@ public final class RtsConfig {
             cfg.get("ui", "uiShowBuilderNeiSidebars", false).set(uiShowBuilderNeiSidebars);
             cfg.get("ui", "uiCommanderWidthPercent", 66).set(Math.max(44, Math.min(86, uiCommanderWidthPercent)));
             cfg.get("ui", "uiLayoutLocked", false).set(uiLayoutLocked);
+            cfg.get("ui", "uiDensity", DEFAULT_UI_DENSITY).set(Math.max(0, Math.min(2, uiDensity)));
+            cfg.get("ui", "uiShowTerminalTips", true).set(uiShowTerminalTips);
+            cfg.get("ui", "uiShowInventoryShortcuts", true).set(uiShowInventoryShortcuts);
+            cfg.get("ui", "uiUsePaletteOverrides", true).set(uiUsePaletteOverrides);
             cfg.get("ui", "uiCombinedTerminal", false).set(uiCombinedTerminal);
             cfg.get("ui", "uiTerminalSplit", 500).set(uiTerminalSplit);
             cfg.get("ui", "uiBackpackPitch", 0).set(uiBackpackPitch);

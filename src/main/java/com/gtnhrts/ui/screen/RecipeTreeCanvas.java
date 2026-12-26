@@ -83,6 +83,7 @@ final class RecipeTreeCanvas {
         this.icons = icons;
     }
 
+    private final WheelHint zoomHint = new WheelHint();
     void beginFrame() { visible = false; }
     void release() { dragging = false; }
 
@@ -240,6 +241,7 @@ final class RecipeTreeCanvas {
         } finally {
             LiquidGlassRenderer.popClip();
         }
+        zoomHint.draw(inside(mx,my) && !ui.isPopupOpen() && !dragging, x,y,w,h,pal,zhEn("滚轮缩放", "Scroll to zoom"));
         if (footer > 0) drawSummary(mc, y + h + 6, pal, mx, my);
     }
 
@@ -283,7 +285,7 @@ final class RecipeTreeCanvas {
             color = pal.trmOk();
         } else if (ProductionQueue.get().requiresPatterns() && plan.rootTree.recipe == null && !entry.hasRoutePin(entry.target)
                 && ProductionQueue.get().patternFor(entry.target) == null) {
-            status = zhEn("缺少样板，点 ＋ 选择成品配方", "Missing pattern. Click + to pick a recipe");
+            status = zhEn("缺少已存配方，点 ＋ 选择成品配方", "Missing saved recipe. Click + to pick a recipe");
             color = pal.trmAccentText();
         } else if (!plan.routeStationShortfalls.isEmpty()) {
             status = plan.routeStationShortfalls;
@@ -357,7 +359,7 @@ final class RecipeTreeCanvas {
         var font = RtsTrueTypeFont.regular(10.5f);
         String[] labels = {
                 zhEn("物品", "Item"), zhEn("液体", "Liquid"), zhEn("气体", "Gas"), zhEn("工序", "Step"),
-                zhEn("本次", "Order"), zhEn("样板", "Pattern")
+                zhEn("本次", "Order"), zhEn("已存配方", "Saved")
         };
         for (int i = 0; i < labels.length; i++) {
             if (tx + 18 + font.width(labels[i]) > x + w - 78) break;
@@ -424,7 +426,8 @@ final class RecipeTreeCanvas {
         boolean pattern = !pinned && ProductionQueue.get().patternFor(data.item) != null;
         int markColor = pinned ? pal.accent : pattern ? pal.trmOk() : 0;
         boolean alert = data.isStationMissing() || data.missing;
-        int status = alert ? pal.trmDanger() : markColor != 0 ? markColor : tint;
+        int status = data.isStationMissing() ? pal.trmDanger() : data.missing ? pal.trmWarn()
+                : markColor != 0 ? markColor : tint;
         boolean focus = selected || hover;
         if (focus) shape(kind, nx - 3, ny - 3, nw + 6, nh + 6, RtsTheme.withAlpha(pal.accent, .45f));
         // 给本单手选/样板节点加粗独立框色，即使缩到极小（nh < 13）也能一眼区分默认与已钉选配方。
@@ -436,14 +439,6 @@ final class RecipeTreeCanvas {
             float fillAlpha = markColor != 0 ? (focus ? .28f : .16f) : (focus ? .22f : .09f);
             shape(kind, nx + inset, ny + inset, nw - inset * 2, nh - inset * 2,
                     RtsTheme.blendColor(pal.trmSurface(), fillTint, fillAlpha));
-        }
-        // 当已钉选/样板节点同时处于缺机器/缺料告警态时，在节点顶部画固定像素色条，避免红/橙边框盖掉锁定标记。
-        if (markColor != 0 && alert && nw >= 6) {
-            double barH = Math.max(2.2, Math.min(4.0, 2.8 * s));
-            double padX = kind == TreeMaterialKind.ITEM ? Math.max(2, 3 * s) : Math.max(3, nh * .25);
-            if (nw - padX * 2 > 2) {
-                drawRoundedRect(nx + padX, ny + 1, nw - padX * 2, barH, 1.0, markColor);
-            }
         }
         if (nh >= 13) {
             int side = (int) (24 * s);
@@ -460,13 +455,14 @@ final class RecipeTreeCanvas {
                         - data.fromStockCount - data.fromEarlierStages));
                 amount.draw(amount.trim(value, available), tx, ny + nh * .70 - amount.height() / 2, status);
             }
+            int badgeX = nx + nw - 6;
             if (markColor != 0) {
-                RtsIcons.Icon badge = pinned ? RtsIcons.Icon.PIN : RtsIcons.Icon.BLUEPRINTS;
-                RtsIcons.draw(badge, nx + 4, ny + 3, 12, markColor);
+                RtsIcons.draw(pinned ? RtsIcons.Icon.PIN : RtsIcons.Icon.BLUEPRINTS, badgeX, ny + 5, 8, markColor);
+                badgeX -= 9;
             }
-            if (repeated) RtsIcons.draw(RtsIcons.Icon.LINES, nx + nw - 4, ny + 2, 12, tint);
-        } else if (markColor != 0) {
-            LiquidGlassRenderer.drawCircle(nx + 2.5, ny + 2.5, 2.3, markColor);
+            if (repeated) RtsIcons.draw(RtsIcons.Icon.LINES, badgeX, ny + 5, 8, tint);
+        } else if (markColor != 0 && nh > 5) {
+            LiquidGlassRenderer.drawCircle(nx + nw - 3, ny + 3, 1.8, markColor);
         }
         Runnable pick = () -> {
             if (repeated && net.minecraft.client.gui.GuiScreen.isShiftKeyDown()) {
@@ -547,7 +543,7 @@ final class RecipeTreeCanvas {
         if (scale < .7) return;
         int start = iconX + side + 3, available = right - start - (cycle == null ? 4 : (int) (18 * scale));
         CommanderWidgets.strong(machineName(n.data), start, cy - half + 1, available, half, 11, pal.ink);
-        CommanderWidgets.text(n.data.batches + zhEn(" 批", " batches"), start, cy, available, half - 1, 10, ink);
+        CommanderWidgets.text(n.data.batches + zhEn(" 批", n.data.batches == 1 ? " batch" : " batches"), start, cy, available, half - 1, 10, ink);
     }
 
     /** Show one physical batch, independent of tree expansion, without touching queue pins. */
@@ -620,7 +616,7 @@ final class RecipeTreeCanvas {
         if (process && cycle != null) lines.add(zhEn("点右侧箭头换一种配方", "Use the arrow to cycle recipes"));
         ui.recipeTooltip((process ? machine : item)
                 + (pinned ? zhEn(" · 本次选择", " · Chosen")
-                : pattern ? zhEn(" · 样板", " · Pattern") : ""),
+                : pattern ? zhEn(" · 已存配方", " · Saved recipe") : ""),
                 String.join("\n", lines), mx, my, data.recipe == null ? null
                         : (x, y, width, pal) -> preview(mc, data.recipe.physical(), x, y, width, pal));
     }

@@ -1,5 +1,9 @@
 package com.gtnhrts.building.topdown.client.input;
 
+import com.gtnhrts.ui.glass.CommanderSkin;
+import com.gtnhrts.ui.glass.RtsIcons;
+import com.gtnhrts.ui.glass.RtsIcons.Icon;
+import com.gtnhrts.building.topdown.client.input.overlay.ContainerTools;
 
 import com.gtnhrts.building.topdown.BuildingModule;
 import com.gtnhrts.building.topdown.client.controller.ClientRtsController;
@@ -22,7 +26,6 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiScreen;
 import net.minecraft.client.gui.ScaledResolution;
 import net.minecraft.client.gui.inventory.GuiContainer;
-import net.minecraft.client.gui.inventory.GuiInventory;
 import net.minecraft.client.resources.I18n;
 import net.minecraft.item.ItemStack;
 import net.minecraftforge.client.event.GuiScreenEvent;
@@ -97,7 +100,11 @@ public final class RtsClientInputGate {
         }
 
         if (event.type == RenderGameOverlayEvent.ElementType.CROSSHAIRS
-                || event.type == RenderGameOverlayEvent.ElementType.HOTBAR) {
+                || event.type == RenderGameOverlayEvent.ElementType.HOTBAR
+                || !ClientRtsController.get().isPlayerStatusOverlayEnabled() && switch (event.type) {
+                    case HEALTH, FOOD, ARMOR, AIR, HEALTHMOUNT -> true;
+                    default -> false;
+                }) {
             event.setCanceled(true);
         }
     }
@@ -181,6 +188,11 @@ public final class RtsClientInputGate {
     }
 
     @SubscribeEvent
+    public void onScreenRenderPre(GuiScreenEvent.DrawScreenEvent.Pre event) {
+        ContainerTools.invalidate();
+    }
+
+    @SubscribeEvent
     public void onScreenRenderPost(GuiScreenEvent.DrawScreenEvent.Post event) {
         if (!RtsClientInputPolicy.isOverlayContainer(event.gui)) {
             return;
@@ -196,9 +208,7 @@ public final class RtsClientInputGate {
         Minecraft minecraft = Minecraft.getMinecraft();
         ScaledResolution resolution = new ScaledResolution(minecraft, minecraft.displayWidth, minecraft.displayHeight);
         LegacyGuiGraphics g = new LegacyGuiGraphics(minecraft, resolution.getScaledWidth(), resolution.getScaledHeight());
-        if (event.gui instanceof GuiInventory) {
-            renderInventoryRtsButtons(minecraft.fontRenderer, event.gui, event.mouseX, event.mouseY);
-        }
+        ContainerTools.draw(event.gui,event.mouseX,event.mouseY);
         if (!RtsClientUiStateStore.isContainerOverlayEnabled()) {
             clearOverlaySearchFocus();
             OVERLAY_CRAFT_DIALOG.close();
@@ -213,6 +223,7 @@ public final class RtsClientInputGate {
             requestOverlayBootstrap(event.gui, controller);
             return;
         }
+        if (!ContainerTools.expanded(event.gui)) return;
         syncOverlayScreen(event.gui, controller);
 
         double mouseX = toOverlayMouse(event.mouseX, profile);
@@ -225,30 +236,29 @@ public final class RtsClientInputGate {
         g.scale((float) profile.renderScale(), (float) profile.renderScale(), 1.0F);
 
         if (!layout.overlayCollapsed()) {
-            drawOverlayWindowFrame(g, minecraft.fontRenderer, layout.craftPanelX(),
+            drawOverlayWindowFrame(layout.craftPanelX(),
                     layout.craftPanelY(), layout.craftPanelW(), layout.craftPanelH());
             renderOverlayCraftablesPanel(g, minecraft.fontRenderer, mouseX, mouseY, layout, controller);
         }
 
-        drawOverlayWindowFrame(g, minecraft.fontRenderer, layout.storagePanelX(),
+        drawOverlayWindowFrame(layout.storagePanelX(),
                 layout.storagePanelY(), STORAGE_PANEL_W, layout.storagePanelH());
+        var skin = CommanderSkin.palette();
         drawMiniButton(g, minecraft.fontRenderer, layout.dragX(), layout.headerY(), OVERLAY_DRAG_W, OVERLAY_HEADER_H,
-                I18n.format("screen.rtsbuilding.overlay.drag_button"));
-        drawMiniButton(g, minecraft.fontRenderer, layout.sortX(), layout.headerY(), 12, OVERLAY_HEADER_H, sortShort(controller.getStorageSort()));
-        drawMiniButton(g, minecraft.fontRenderer, layout.dirX(), layout.headerY(), 12, OVERLAY_HEADER_H,
-                controller.isStorageSortAscending() ? "A" : "D");
+                I18n.format("screen.rtsbuilding.overlay.drag_button"),mouseX,mouseY);
+        drawMiniButton(g, minecraft.fontRenderer, layout.sortX(), layout.headerY(), 12, OVERLAY_HEADER_H,
+                sortShort(controller.getStorageSort()),mouseX,mouseY);
+        miniIcon(controller.isStorageSortAscending() ? Icon.CHEVRON_UP : Icon.CHEVRON_DOWN,
+                layout.dirX(),layout.headerY(),12,OVERLAY_HEADER_H,mouseX,mouseY,false);
 
-        drawPanelFrame(g, minecraft.fontRenderer, layout.searchX(), layout.headerY(),
-                layout.searchW(), OVERLAY_HEADER_H,
-                ContainerOverlayStyle.searchBackground(overlaySearchFocused),
-                ContainerOverlayStyle.SEARCH_BORDER_LIGHT,
-                ContainerOverlayStyle.SEARCH_BORDER_DARK);
-
+        CommanderSkin.inputBox(skin,layout.searchX(),layout.headerY(),layout.searchW(),OVERLAY_HEADER_H,
+                inside(mouseX,mouseY,layout.searchX(),layout.headerY(),layout.searchW(),OVERLAY_HEADER_H),
+                overlaySearchFocused);
         String searchText = overlaySearchDraft == null ? "" : overlaySearchDraft;
         String display = trimToWidth(minecraft.fontRenderer, searchText, Math.max(8, layout.searchW() - OVERLAY_SEARCH_CLEAR_W - 5));
         g.drawString(minecraft.fontRenderer, display, layout.searchX() + 2,
                 layout.headerY() + 2,
-                ContainerOverlayStyle.SEARCH_TEXT.toArgb(), false);
+                skin.ink, false);
         if (overlaySearchFocused) {
             int caretX = layout.searchX() + 2 + minecraft.fontRenderer.getStringWidth(display) + 1;
             com.gtnhrts.building.topdown.client.input.overlay.OverlayInputHandler.updateOverlayImeCandidateRect(
@@ -256,7 +266,7 @@ public final class RtsClientInputGate {
             if (UiBlink.caretVisible(SystemUiClock.INSTANCE)) {
                 g.fill(caretX, layout.headerY() + 2, caretX + 1,
                         layout.headerY() + OVERLAY_HEADER_H - 2,
-                        ContainerOverlayStyle.SEARCH_TEXT.toArgb());
+                        skin.ink);
             }
         } else if (overlayCraftSearchFocused && !layout.overlayCollapsed() && !layout.craftCollapsed()) {
             String craftText = overlayCraftSearchDraft == null ? "" : overlayCraftSearchDraft;
@@ -265,35 +275,16 @@ public final class RtsClientInputGate {
             com.gtnhrts.building.topdown.client.input.overlay.OverlayInputHandler.updateOverlayImeCandidateRect(
                     craftCaretX, layout.craftSearchY(), layout.craftSearchW(), CRAFT_SEARCH_H, profile.renderScale());
         }
-        g.fill(layout.clearX(), layout.headerY(),
-                layout.clearX() + OVERLAY_SEARCH_CLEAR_W,
-                layout.headerY() + OVERLAY_HEADER_H,
-                ContainerOverlayStyle.SEARCH_CLEAR_BACKGROUND.toArgb());
-        g.drawCenteredString(minecraft.fontRenderer, "x",
-                layout.clearX() + OVERLAY_SEARCH_CLEAR_W / 2, layout.headerY() + 2,
-                (searchText.isEmpty()
-                        ? ContainerOverlayStyle.SEARCH_CLEAR_EMPTY
-                        : ContainerOverlayStyle.BUTTON_TEXT).toArgb());
+        miniIcon(Icon.CLOSE,layout.clearX(),layout.headerY(),OVERLAY_SEARCH_CLEAR_W,OVERLAY_HEADER_H,
+                mouseX,mouseY,!searchText.isEmpty());
 
         if (!layout.overlayCollapsed()) {
-            g.fill(layout.pageX(), layout.pagePrevY(),
-                    layout.pageX() + PAGE_BUTTON_W,
-                    layout.pagePrevY() + PAGE_BUTTON_H,
-                    ContainerOverlayStyle.PAGE_BACKGROUND.toArgb());
-            g.drawCenteredString(minecraft.fontRenderer, "^",
-                    layout.pageX() + PAGE_BUTTON_W / 2, layout.pagePrevY() + 1,
-                    ContainerOverlayStyle.BUTTON_TEXT.toArgb());
+            miniIcon(Icon.CHEVRON_UP,layout.pageX(),layout.pagePrevY(),PAGE_BUTTON_W,PAGE_BUTTON_H,mouseX,mouseY,false);
             String pageText = (controller.getStoragePage() + 1) + "/" + controller.getStorageTotalPages();
             g.drawCenteredString(minecraft.fontRenderer, pageText,
                     layout.pageX() + PAGE_BUTTON_W / 2, layout.pageTextY(),
-                    ContainerOverlayStyle.PAGE_TEXT.toArgb());
-            g.fill(layout.pageX(), layout.pageNextY(),
-                    layout.pageX() + PAGE_BUTTON_W,
-                    layout.pageNextY() + PAGE_BUTTON_H,
-                    ContainerOverlayStyle.PAGE_BACKGROUND.toArgb());
-            g.drawCenteredString(minecraft.fontRenderer, "v",
-                    layout.pageX() + PAGE_BUTTON_W / 2, layout.pageNextY() + 1,
-                    ContainerOverlayStyle.BUTTON_TEXT.toArgb());
+                    skin.ink);
+            miniIcon(Icon.CHEVRON_DOWN,layout.pageX(),layout.pageNextY(),PAGE_BUTTON_W,PAGE_BUTTON_H,mouseX,mouseY,false);
         }
 
         if (!layout.overlayCollapsed()) {
@@ -307,8 +298,8 @@ public final class RtsClientInputGate {
         for (int i = 0; i < visibleStorageSlots; i++) {
             int cx = layout.gridX() + (i % STORAGE_COLS) * SLOT_PITCH;
             int cy = layout.gridY() + (i / STORAGE_COLS) * SLOT_PITCH;
-            g.fill(cx, cy, cx + SLOT_SIZE, cy + SLOT_SIZE,
-                    ContainerOverlayStyle.STORAGE_SLOT.toArgb());
+            CommanderSkin.backpackSlot(skin,cx,cy,SLOT_SIZE,SLOT_SIZE,
+                    inside(mouseX,mouseY,cx,cy,SLOT_SIZE,SLOT_SIZE),false,false);
             if (i < maxSlots) {
                 StorageEntry entry = entries.get(i);
                 g.renderItem(entry.stack(), cx + 1, cy + 1);
@@ -323,11 +314,9 @@ public final class RtsClientInputGate {
             for (int i = 0; i < RETURN_SLOTS; i++) {
                 int cx = layout.returnX() + i * SLOT_PITCH;
                 int cy = layout.returnY();
-                drawPanelFrame(g, minecraft.fontRenderer, cx, cy, SLOT_SIZE, SLOT_SIZE,
-                        ContainerOverlayStyle.RETURN_SLOT,
-                        ContainerOverlayStyle.RETURN_BORDER_LIGHT,
-                        ContainerOverlayStyle.RETURN_BORDER_DARK);
-
+                CommanderSkin.backpackSlot(skin,cx,cy,SLOT_SIZE,SLOT_SIZE,
+                        inside(mouseX,mouseY,cx,cy,SLOT_SIZE,SLOT_SIZE),false,
+                        minecraft.thePlayer.inventory.getItemStack() != null);
                 ItemStack preview = RETURN_QUEUE[i];
                 if (!com.gtnhrts.building.topdown.platform.storage.StackCompat.isEmpty(preview)) {
                     g.renderItem(preview, cx + 1, cy + 1);
@@ -335,12 +324,11 @@ public final class RtsClientInputGate {
                             RtsClientUiUtil.compactCount(preview.stackSize),
                             ContainerOverlayStyle.RETURN_COUNT);
                 } else {
-                    g.drawString(minecraft.fontRenderer, "+", cx + 6, cy + 5,
-                            ContainerOverlayStyle.RETURN_EMPTY_TEXT.toArgb(), false);
+                    RtsIcons.draw(Icon.PLUS,cx + SLOT_SIZE / 2d,cy + SLOT_SIZE / 2d,11,skin.muted);
                 }
             }
         }
-        renderOverlayBottomControls(g, minecraft.fontRenderer, layout);
+        renderOverlayBottomControls(g, minecraft.fontRenderer, layout, mouseX, mouseY);
         renderOverlayRefreshButton(g, minecraft.fontRenderer, layout, mouseX, mouseY, controller);
         renderOverlayInfoButton(g, minecraft.fontRenderer, layout, mouseX, mouseY);
         if (!layout.overlayCollapsed()) {

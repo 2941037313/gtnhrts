@@ -71,21 +71,21 @@ import java.util.function.Consumer;
 public final class Builder3DHud {
 
     public enum Tool {
-        SINGLE(RtsIcons.Icon.CUBE_3D, "投影", "Place",
+        SINGLE(RtsIcons.Icon.PROJECTION, "投影", "Place",
                 "放置方块或预览多方块结构", "Place a block or preview a multiblock"),
-        BOX(RtsIcons.Icon.BLUEPRINTS, "铺设", "Fill",
+        BOX(RtsIcons.Icon.SHAPE_SURFACE, "铺设", "Fill",
                 "铺设平面、直线、墙面或圆柱", "Fill a plane, line, wall or cylinder"),
-        BLUEPRINT(RtsIcons.Icon.LINES, "蓝图", "Blueprints",
+        BLUEPRINT(RtsIcons.Icon.BLUEPRINTS, "蓝图", "Blueprints",
                 "放置蓝图或框选建筑保存", "Place a blueprint or capture a build"),
-        CULLING(RtsIcons.Icon.ORESIM, "隐藏方块", "Visibility",
+        CULLING(RtsIcons.Icon.CULL, "隐藏方块", "Visibility",
                 "框选隐藏，Shift + 右键恢复整片", "Select to hide. Shift + right-click to restore"),
-        DEMOLISH(RtsIcons.Icon.STOP, "拆除", "Demolish",
+        DEMOLISH(RtsIcons.Icon.DEMOLISH, "拆除", "Demolish",
                 "标记单个方块或框选拆除范围", "Mark blocks or select a demolition area"),
-        WRENCH(RtsIcons.Icon.TINKERS, "扳手", "Wrench",
+        WRENCH(RtsIcons.Icon.WRENCH, "扳手", "Wrench",
                 "选择连接面，再点管道或线缆", "Select a face, then a pipe or cable"),
-        REGION(RtsIcons.Icon.STORAGE, "划区", "Regions",
+        REGION(RtsIcons.Icon.REGION, "划区", "Regions",
                 "移除或恢复设备、划定产线和保护区", "Remove or restore devices, mark lines and protected areas"),
-        NAV(RtsIcons.Icon.WORLD, "导航", "Navigate",
+        NAV(RtsIcons.Icon.NAVIGATE, "导航", "Navigate",
                 "前往目标位置或使用方块", "Walk to a destination or use a block");
 
         public final RtsIcons.Icon icon;
@@ -523,6 +523,21 @@ public final class Builder3DHud {
     }
 
     /** 当 {@link BuilderScreen} 关闭时释放当前激活的文本输入焦点与操作系统输入法（IME）会话。 */
+    public boolean settingsOpen() { return overlays.settingsOpen(); }
+
+    public void closeSettings() {
+        if (settingsOpen()) overlays.close(ui);
+    }
+
+    public void openSettings() {
+        if (overlays.isOpen()) return;
+        ui.closePopup();
+        ui.setFocusedInputId(null);
+        overlays.openSettings(com.gtnhrts.ui.core.settings.SettingsSectionId.CONTROLS);
+    }
+
+    public void tickOverlays() { overlays.tick(); }
+
     public int[] getOverlayAvoidRectMc() { return overlays.avoidRect(screen); }
 
     public void onClosed() {
@@ -1300,27 +1315,28 @@ public final class Builder3DHud {
             final ProjectionUiApi.ProjectionStatusSnapshot projSt = getProjStatusThrottled(projApi, now);
             final DemolitionUiApi.DemolitionStatusSnapshot demoSt = getDemoStatusThrottled(demoApi, now);
 
-            renderTopCapsule(leftEdge, rightEdge, centerMidX, topReserve, vmx, vmy, pal);
+            var hud = BuilderHudLayout.fit(leftEdge, rightEdge, vh, topReserve, bottomReserve);
+            renderTopCapsule(hud, centerMidX, vmx, vmy, pal, projSt);
 
-            // 2. 底部居中 6 槽位快捷栏 + 控制坞栏及动态快捷键提示行
             int bottomDockH = 54;
-            int bottomDockY = vh - bottomReserve - bottomDockH - 20;
-            renderBottomDock(mc, fr, leftEdge, rightEdge, centerMidX, bottomDockY, bottomDockH, vmx, vmy, pal, projApi, projSt);
+            int bottomDockY = hud.dock();
+            renderBottomDock(mc, fr, hud, bottomDockH, vmx, vmy, pal, projApi, projSt);
 
             RtsTrueTypeFont fWhisp = RtsTrueTypeFont.regular(10.5f);
             String whisp = toolHint();
-            String whispTrim = fWhisp.trim(whisp, centerW - 24);
+            String whispTrim = fWhisp.trim(whisp, hud.hintRight() - hud.hintLeft() - 18);
+            int hintMid = hud.hintMid();
             int whispW = (int) Math.ceil(fWhisp.width(whispTrim)) + 18;
             int whispY = bottomDockY + bottomDockH + 4;
-            drawCapsuleBg(centerMidX - whispW / 2, whispY - 1, whispW, 17, pal);
-            fWhisp.drawCentered(whispTrim, centerMidX, whispY + (15 - fWhisp.height()) * .5, pal.ink);
-            if (Math.abs(vmx - centerMidX) < whispW / 2 && vmy >= whispY - 1 && vmy < whispY + 16) {
+            drawCapsuleBg(hintMid - whispW / 2, whispY - 1, whispW, 17, pal);
+            fWhisp.drawCentered(whispTrim, hintMid, whispY + (15 - fWhisp.height()) * .5, pal.ink);
+            if (Math.abs(vmx - hintMid) < whispW / 2 && vmy >= whispY - 1 && vmy < whispY + 16) {
                 ui.deferTooltip(RtsI18n.zhEn("WASD 移动 · Ctrl + 鼠标旋转视角", "WASD pan · Ctrl + mouse orbit"),
                         RtsI18n.zhEn("1–6 切换栏位 · Ctrl + Z 撤销 · Esc 返回", "1–6 slots · Ctrl + Z undo · Esc back"), vmx, vmy);
             }
 
             // 当前工具的操作栏
-            int ctxY = bottomDockY - 44;
+            int ctxY = hud.actions();
             renderContextCapsule(fr, leftEdge, rightEdge, centerMidX, ctxY, vmx, vmy, pal, projApi, projSt, demoApi, demoSt);
 
             // 左侧工具和右侧抽屉
@@ -1329,7 +1345,7 @@ public final class Builder3DHud {
             var notice = IslandObstacles.vanillaNotice(mc);
             int rightTop = notice != null && notice.left() < rightEdge
                     ? Math.max(topReserve, (int) Math.ceil(notice.bottom()) + 10) : topReserve;
-            renderRightTriggersAndDrawer(mc, fr, rightEdge, centerW, rightTop, ctxY, vmx, vmy, pal, projApi, projSt, demoApi, demoSt);
+            renderRightTriggersAndDrawer(mc, fr, rightEdge, centerW, rightTop, hud.controlHeightLimit(), vmx, vmy, pal, projApi, projSt, demoApi, demoSt);
 
             // 6. 先绘制模态面板（设置 / 数量选择器，以注册模态层级遮挡边界），再绘制 Toast 提示，最后绘制下拉菜单
             overlays.render(fr, ui, vw, vh, vmx, vmy, new Consumer<String>() {
@@ -1348,8 +1364,7 @@ public final class Builder3DHud {
                 int ty = (int) Math.round((rightTop + 42) + (1.0f - te) * -8.0f);
                 LiquidGlassRenderer.pushAlpha(te);
                 try {
-                    CommanderSkin.panel(pal, tx, ty, tw, 30);
-                    LiquidGlassRenderer.drawRoundedRect(tx + 8, ty + 7, 3.0, 16.0, 1.5, pal.accent);
+                    CommanderSkin.toastBox(pal, tx, ty, tw, 30, pal.accent);
                     fT.draw(fT.trim(toastText, tw - 26), tx + 18, ty + (30 - fT.height()) * 0.5, pal.ink);
                 } finally {
                     LiquidGlassRenderer.popAlpha();
@@ -1487,18 +1502,52 @@ public final class Builder3DHud {
         return pal.trmOk();
     }
 
-    // ======================== 1. 顶部居中返回与模式胶囊 ========================
+    private String activeMode(ProjectionUiApi.ProjectionStatusSnapshot projection) {
+        var binding = WorldBinding.get().overheadDraft();
+        if (binding != null) return BindingHud.title(binding);
+        return switch (activeTool) {
+            case SINGLE -> hasPinnedMultiblock() ? RtsI18n.zhEn("多方块", "Multiblock")
+                    : projection.autoBuildEnabled ? RtsI18n.zhEn("自动建造", "Auto-build") : RtsI18n.zhEn("手动", "Manual");
+            case BOX -> screen.getShapeFillMode() == ShapeFillMode.HOLLOW
+                    ? RtsI18n.zhEn("空心", "Hollow") : RtsI18n.zhEn("实心", "Solid");
+            case BLUEPRINT -> bpCaptureBoxMode || BlueprintPanel.isCaptureModeActive()
+                    ? RtsI18n.zhEn("框选", "Capture") : RtsI18n.zhEn("放置", "Place");
+            case CULLING -> cullSingleRevealMode ? RtsI18n.zhEn("单格恢复", "Reveal") : RtsI18n.zhEn("框选", "Area");
+            case DEMOLISH -> switch (demoMode) {
+                case "BOX" -> RtsI18n.zhEn("框选", "Area");
+                case "CONNECTED" -> RtsI18n.zhEn("连锁", "Chain");
+                case "INSTANT" -> RtsI18n.zhEn("立即单拆", "Mine now");
+                default -> RtsI18n.zhEn("单格", "Single");
+            };
+            case WRENCH -> ProjectionManager.facingLabel(wrenchSide);
+            case REGION -> RegionDrawDraft.getActive() == null ? regionAction.label() : formatDraftKindLabel(RegionDrawDraft.getActive());
+            case NAV -> "walk".equals(navAction) ? RtsI18n.zhEn("前往", "Walk") : RtsI18n.zhEn("使用", "Use");
+        };
+    }
 
-    private void renderTopCapsule(int leftEdge, int rightEdge, int centerMidX, int topY, int mx, int my, RtsTheme.Palette pal) {
-        boolean dark = pal.dark;
+    private void renderTopCapsule(BuilderHudLayout hud, int centerMidX, int mx, int my, RtsTheme.Palette pal,
+                                  ProjectionUiApi.ProjectionStatusSnapshot projection) {
         boolean neiOn = RtsConfig.uiShowBuilderNeiSidebars;
         RtsTrueTypeFont font = RtsTrueTypeFont.bold(12);
-        String tool = activeTool.title();
-        int width = 126 + (int) Math.ceil(font.width(tool));
-        // 右上角的四个抽屉按钮固定占 148px。
-        int x = Math.max(leftEdge + 8, Math.min(centerMidX - width / 2, rightEdge - 168 - width));
-        drawCapsuleBg(x, topY, width, 36, pal);
-        ui.icon(x + 4, topY + 4, 28, RtsIcons.Icon.CHEVRON_LEFT, "text", RtsI18n.zhEn("返回", "Back"), mx, my, () -> {
+        String tool = activeTool.title() + " · " + activeMode(projection);
+        int width = hud.titleWidth(46 + (int) Math.ceil(font.width(tool)));
+        int x = centerMidX - width / 2, topY = hud.top();
+        recordPanel(x, topY, width, 36);
+        if (pal.isChamfer()) {
+            LiquidGlassRenderer.chamferFill(x, topY, width, 36, CommanderSkin.BUTTON_CUT,
+                    LiquidGlassRenderer.CORNERS_DIAG, pal.plate());
+            LiquidGlassRenderer.chamferFrame(x, topY, width, 36, CommanderSkin.BUTTON_CUT,
+                    LiquidGlassRenderer.CORNERS_DIAG, pal.frameOuter(), pal.bevelLight(), pal.bevelDark(), true);
+        } else {
+            CommanderSkin.panel(pal, x, topY, width, 36);
+        }
+        int ink = activeTool == Tool.DEMOLISH ? pal.trmDanger() : pal.ink;
+        RtsIcons.drawDual(activeTool.icon, x + 18, topY + 18, 18, ink, pal.accent);
+        font.draw(font.trimLabel(tool, width - 40), x + 32, topY + 18 - font.height() * .5, ink);
+        if (mx >= x && mx < x + width && my >= topY && my < topY + 36) ui.deferTooltip(tool, mx, my);
+        int start = hud.left() + 12;
+        drawCapsuleBg(start, topY, 82, 36, pal);
+        ui.icon(start + 4, topY + 4, 28, RtsIcons.Icon.BACK, "text", RtsI18n.zhEn("返回", "Back"), mx, my, () -> {
             RegionDrawDraft draft = RegionDrawDraft.getActive();
             if (draft != null) {
                 RegionDrawDraft.clear();
@@ -1507,21 +1556,13 @@ public final class Builder3DHud {
                 returnToCommander(LiquidCommanderScreen.Route.HOME);
             }
         });
-        font.draw(tool, x + 38, topY + 18 - font.height() * 0.5, activeTool == Tool.DEMOLISH ? pal.trmDanger() : pal.ink);
-        int end = x + width;
-        if (ui.drawIconTextButton(end - 78, topY + 4, 42, 28, null, "NEI", neiOn ? "on" : "text", mx, my, () -> {
+        if (ui.drawIconTextButton(start + 36, topY + 4, 42, 28, null, "NEI", neiOn ? "on" : "text", mx, my, () -> {
             RtsConfig.uiShowBuilderNeiSidebars = !RtsConfig.uiShowBuilderNeiSidebars;
             RtsConfig.save();
             NeiBridge.refreshLayout(screen);
         }, null)) {
             ui.deferTooltip(neiOn ? RtsI18n.zhEn("隐藏 NEI 侧栏", "Hide NEI") : RtsI18n.zhEn("显示 NEI 侧栏", "Show NEI"), mx, my);
         }
-        ui.icon(end - 32, topY + 4, 28, dark ? RtsIcons.Icon.MOON : RtsIcons.Icon.SUN, "text",
-                dark ? RtsI18n.zhEn("切换浅色", "Use light theme") : RtsI18n.zhEn("切换深色", "Use dark theme"),
-                mx, my, () -> {
-                    RtsTheme.select(dark ? "trm-light" : "trm-dark");
-                    LiquidGlassRenderer.triggerThemeWave(end - 18, topY + 18, CommanderSkin.palette().accent);
-                });
     }
 
     private void renderLeftToolRail(int leftEdge, int vh, int topReserve, int bottomReserve, int mx, int my,
@@ -1555,7 +1596,7 @@ public final class Builder3DHud {
         String undo = RtsI18n.zhEn("撤销", "Undo") + (totalUndo > 0 ? " (" + totalUndo + ")" : "") + " · Ctrl + Z";
         ui.icon(x + 6, cy, size, RtsIcons.Icon.RESUME, "text", undo, mx, my, this::performUnifiedUndo);
         ui.icon(x + 6, cy + step, size, RtsIcons.Icon.SETTINGS, "text", RtsI18n.zhEn("设置", "Settings"),
-                mx, my, () -> overlays.open(LiquidOverlays.Sheet.SETTINGS));
+                mx, my, this::openSettings);
     }
 
     public Tool getActiveTool() {
@@ -2771,27 +2812,46 @@ public final class Builder3DHud {
         return built;
     }
 
-    // ======================== 5. 底部居中 6 槽位快捷栏 + 控制坞栏 ========================
+    private void drawCoordinates(BuilderHudLayout hud, int mx, int my, RtsTheme.Palette p) {
+        int w = hud.coordinates(), h = hud.inlineCoordinates() ? 17 : 54;
+        int x = hud.right() - 10 - w, y = hud.dock() + (hud.inlineCoordinates() ? 57 : 0);
+        var hit = screen.pickBlockHit();
+        var pos = hit == null ? null : hit.getBlockPos();
+        String coordinates = pos == null ? "—" : pos.getX() + "  " + pos.getY() + "  " + pos.getZ();
+        String size = isAreaBoxModeActive() && areaBox.isReady()
+                ? areaBox.getWidth() + " × " + areaBox.getHeight() + " × " + areaBox.getDepth() : "";
+        String detail = !size.isEmpty() ? size : RtsI18n.zhEn("指向方块", "Target block");
+        drawCapsuleBg(x,y,w,h,p);
+        var font = RtsTrueTypeFont.mono(11, true);
+        if (hud.inlineCoordinates()) {
+            String label = size.isEmpty() ? coordinates : size;
+            font.drawCentered(font.trim(label, w - 12),x + w * .5,y + (h - font.height()) * .5,p.ink);
+        } else {
+            var caption = RtsTrueTypeFont.regular(11);
+            caption.drawCentered(caption.trim(detail,w - 12),x + w * .5,y + 16 - caption.height() * .5,
+                    size.isEmpty() ? p.muted : p.trmAccentText());
+            font.drawCentered(font.trim(coordinates,w - 12),x + w * .5,y + 36 - font.height() * .5,p.ink);
+        }
+        if (mx >= x && mx < x + w && my >= y && my < y + h)
+            ui.deferTooltip("XYZ   " + coordinates,detail,mx,my);
+    }
 
-    private void renderBottomDock(Minecraft mc, FontRenderer fr, int leftEdge, int rightEdge, int centerMidX,
-                                  int y, int h, int mx, int my, RtsTheme.Palette pal,
+    private void renderBottomDock(Minecraft mc, FontRenderer fr, BuilderHudLayout hud,
+                                  int h, int mx, int my, RtsTheme.Palette pal,
                                   final ProjectionUiApi projApi, final ProjectionUiApi.ProjectionStatusSnapshot projSt) {
-        int centerW = rightEdge - leftEdge;
-        boolean compact = centerW < 568;
-        int slotSz = compact ? 32 : 40;
+        int x = hud.left() + 10, y = hud.dock();
+        boolean compact = hud.compact();
+        int slotSz = compact ? 30 : 40;
         int slotGap = compact ? 3 : 5;
         int slotsW = hotbar.length * slotSz + (hotbar.length - 1) * slotGap;
-        int facW = compact ? 76 : 94;
+        int facW = compact ? 72 : 94;
         int size = compact ? 28 : 32;
         int ctlGap = compact ? 4 : 5;
-        int divPad = compact ? 6 : 10;
         int controlsW = facW + 4 * (ctlGap + size);
-        int totalW = 10 + slotsW + divPad + 1 + divPad + controlsW + 10;
-        int x = centerMidX - totalW / 2;
-        if (x < leftEdge + 6) x = leftEdge + 6;
-
+        int totalW = 10 + slotsW + 16 + controlsW + 10;
         recordPanel(x, y, totalW, h);
         CommanderSkin.window(pal, x, y, totalW, h, 0);
+        drawCoordinates(hud,mx,my,pal);
 
         // 6 个快捷栏槽位（左键切换选中槽位，空手右键清空该槽位！）
         int sx = x + 10;
@@ -2803,7 +2863,7 @@ public final class Builder3DHud {
             HotbarSlot slot = hotbar[i];
             boolean active = i == hotbarIdx;
             boolean hov = mx >= sx && mx < sx + slotSz && my >= sy && my < sy + slotSz;
-            CommanderSkin.tile(pal, sx, sy, slotSz, slotSz, hov, active);
+            CommanderSkin.backpackSlot(pal, sx, sy, slotSz, slotSz, hov, active, false);
             fNum.draw(String.valueOf(i + 1), sx + 4, sy + 2, active ? pal.trmAccentText() : pal.muted);
             if (slot.stack != null) {
                 LiquidWidgets.drawItemStack(mc, fr, slot.stack, sx + itemPad, sy + itemPad + 1);
@@ -2835,11 +2895,11 @@ public final class Builder3DHud {
         }
 
         // 细线分隔条
-        int divX = x + 10 + slotsW + divPad;
+        int divX = x + 10 + slotsW + 8;
         LiquidGlassRenderer.drawRoundedRect(divX, y + 12, 1.0, h - 24, 0.5, pal.trmHairline());
 
         // 功能控制胶囊组
-        int cx = divX + divPad + 1;
+        int cx = divX + 8;
         int by = y + (h - size) / 2;
 
         // 朝向选择器（向上展开 TRM 北/东/南/西菜单；菜单关闭时零对象分配！）

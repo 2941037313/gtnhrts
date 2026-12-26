@@ -191,19 +191,17 @@ final class BuilderScreenWindowActionOwner {
         }
 
     void closeGearMenu() {
-            screen.gearMenuPanel.close();
-        }
+        screen.builder3dHud.closeSettings();
+    }
 
     void toggleGearMenu() {
-            if (screen.gearMenuPanel.isOpen()) {
-                screen.gearMenuPanel.close();
-            } else {
-                if (screen.getUnifiedDock().isExpanded()) {
-                    screen.getUnifiedDock().collapseToWorld();
-                }
-                screen.gearMenuPanel.open();
-            }
+        if (screen.builder3dHud.settingsOpen()) {
+            closeGearMenu();
+        } else {
+            if (screen.getUnifiedDock().isExpanded()) screen.getUnifiedDock().collapseToWorld();
+            screen.builder3dHud.openSettings();
         }
+    }
 
     void toggleTopGuide(int x, int y) {
             if (screen.guidePanel.isOpen() && screen.guidePanel.getContext() == GuideUiContext.TOP) {

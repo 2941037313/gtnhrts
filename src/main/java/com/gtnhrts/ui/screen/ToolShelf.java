@@ -1,9 +1,9 @@
 package com.gtnhrts.ui.screen;
 
 import com.gtnhrts.RtsConfig;
+import com.gtnhrts.ui.glass.RtsBadges;
+import com.gtnhrts.ui.glass.RtsBadges.Badge;
 import com.gtnhrts.ui.glass.RtsIcons;
-import com.gtnhrts.ui.glass.RtsPixelIcons;
-import com.gtnhrts.ui.glass.RtsPixelIcons.PixelIcon;
 import com.gtnhrts.ui.screen.LiquidCommanderScreen.Route;
 
 import java.util.ArrayList;
@@ -47,7 +47,7 @@ final class ToolShelf {
         int gap = CommanderBounds.GAP;
         int title = CraftingLayout.HEADER;
         boolean split = b.w() >= 600 && b.h() >= 320 && !folded && !pins.isEmpty();
-        int tileH = Math.max(54, Math.min(96, b.h() / 4));
+        int tileH = 72;
         int stride = tileH + gap;
         var rest = TOOLS.stream().filter(tool -> !pins.contains(tool)).toList();
         if (!pins.isEmpty()) {
@@ -63,9 +63,16 @@ final class ToolShelf {
                 int pinSize = Math.min(30, cell.w() / 4);
                 k.hit(cell, (w, h, over) -> {
                     tileBackground(p, 0, 0, w, h, over, false);
-                    RtsPixelIcons.draw(sprite(tool), w / 2d, h * .36, Math.min(44, h * .43));
-                    if (over) k.tooltip(hint(tool));
-                    center(tool.label(), 4, h * 3 / 5, w - 8, h * 2 / 5, h > 85 ? 15 : 12, p.ink);
+                    if (w >= 188) {
+                        RtsBadges.drawFit(sprite(tool), 30, h / 2d, 40, 40, p.accent);
+                        strong(tool.label(), 58, 8, w - 58 - pinSize - 4, 26, 13, p.ink);
+                        text(hint(tool), 58, 34, w - 65, 24, 11, p.muted);
+                    } else {
+                        int box = Math.min(40, w - 2 * pinSize);
+                        RtsBadges.drawFit(sprite(tool), w / 2d, 23, box, box, p.accent);
+                        center(tool.label(), 4, 44, w - 8, 24, 12, p.ink);
+                    }
+                    if (over) k.tooltip(tool.label() + " · " + hint(tool));
                 }, button -> {
                     if (button == 0) go.accept(tool);
                     if (button == 1) toggle(tool, invalidate, toast);
@@ -78,9 +85,8 @@ final class ToolShelf {
         var toggle = b.top(title);
         boolean collapsed = folded && !pins.isEmpty();
         var list = b.below(title + CommanderBounds.TOOL_GAP);
-        int height = Math.min(split ? stride : 52, Math.max(38, (list.h() + (split ? gap : 0)) / rest.size()));
-        // Align rows on both sides and stop each frame at its last tile.
-        int used = height * rest.size() - (split ? gap : 0);
+        int height = 44;
+        int used = Math.min(list.h(), height * rest.size());
         k.section(collapsed ? toggle : b.top(title + CommanderBounds.TOOL_GAP + used));
         k.hit(toggle, (w, h, over) -> {
             RtsIcons.draw(RtsIcons.Icon.FOLDER, 9, h / 2d, 16, p.accent);
@@ -91,15 +97,15 @@ final class ToolShelf {
         if (collapsed) return;
         k.list(list, rest.size(), index -> {
             var tool = rest.get(index);
-            int size = Math.min(split ? 42 : 36, height - 18);
+            int size = 32;
             int width = list.w() - 10;
-            int cell = split ? height - gap : height;
-            int rowHeight = split && index == rest.size() - 1 ? cell : height;
-            var row = com.cleanroommc.modularui.widgets.layout.Flow.row().size(width, rowHeight);
+            int cell = height;
+            var row = com.cleanroommc.modularui.widgets.layout.Flow.row().size(width, cell);
             row.child(k.action(width - 40, cell, (w, h, over) -> {
-                tileBackground(p, 0, split ? 0 : 1, w, split ? h : h - 2, over, false);
-                RtsPixelIcons.draw(sprite(tool), 14 + size / 2.0, h / 2d, size);
-                strong(tool.label(), size + 27, 0, w - size - 33, h, 13, p.ink);
+                tileBackground(p, 0, 1, w, h - 2, over, false);
+                RtsBadges.drawFit(sprite(tool), 10 + size / 2.0, h / 2d, size, size, p.accent);
+                strong(tool.label(), size + 19, 2, w - size - 25, 21, 13, p.ink);
+                text(hint(tool), size + 19, 22, w - size - 25, 19, 11, p.muted);
                 if (over) k.tooltip(hint(tool));
             }, button -> {
                 if (button == 0) go.accept(tool);
@@ -113,26 +119,26 @@ final class ToolShelf {
         });
     }
 
-    private static PixelIcon sprite(Route tool) {
+    private static Badge sprite(Route tool) {
         return switch (tool) {
-            case WORLD -> PixelIcon.NAV_WORLD;
-            case BLUEPRINTS -> PixelIcon.NAV_BLUEPRINTS;
-            case ORESIM -> PixelIcon.NAV_ORESIM;
-            case SPECIAL -> PixelIcon.NAV_SPECIAL;
-            case TINKERS -> PixelIcon.NAV_TINKERS;
-            case AI -> PixelIcon.NAV_AI;
+            case WORLD -> Badge.TOOL_WORLD;
+            case BLUEPRINTS -> Badge.TOOL_BLUEPRINTS;
+            case ORESIM -> Badge.TOOL_ORESIM;
+            case SPECIAL -> Badge.TOOL_SPECIAL;
+            case TINKERS -> Badge.TOOL_TINKERS;
+            case AI -> Badge.TOOL_AI;
             default -> throw new IllegalArgumentException(tool.name());
         };
     }
 
     private static String hint(Route tool) {
         return switch (tool) {
-            case WORLD -> zhEn("建造、拆除和前往指定位置", "Build, dismantle or navigate");
-            case BLUEPRINTS -> zhEn("保存、预览和放置蓝图", "Capture, preview and place blueprints");
-            case ORESIM -> zhEn("查找矿脉和油田", "Find veins and oil fields");
-            case SPECIAL -> zhEn("作物育种、养蜂和神秘研究", "Crops, bees and research");
-            case TINKERS -> zhEn("制作工具或更换部件", "Assemble tools or replace parts");
-            case AI -> zhEn("查询配方和基地信息", "Look up recipes and base information");
+            case WORLD -> zhEn("投影建造、拆除、寻路", "Build, dismantle or navigate");
+            case BLUEPRINTS -> zhEn("保存、预览、放置建筑", "Capture, preview and place blueprints");
+            case ORESIM -> zhEn("矿脉、油田、结构", "Veins, oil and structures");
+            case SPECIAL -> zhEn("作物、养蜂、神秘时代", "Crops, bees and research");
+            case TINKERS -> zhEn("造工具、换部件", "Assemble tools or replace parts");
+            case AI -> zhEn("用对话下指令", "Give instructions in chat");
             default -> "";
         };
     }

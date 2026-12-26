@@ -4,6 +4,8 @@ package com.gtnhrts.ui.core.settings;
 public enum SettingsRowKind {
     SENSITIVITY,
     STEP_VALUE,
+    CHOICE,
+    ACTION,
     SIMPLE_TOGGLE,
     HINT_TOGGLE
 }

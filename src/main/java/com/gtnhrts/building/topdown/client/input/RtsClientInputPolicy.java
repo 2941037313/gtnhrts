@@ -13,11 +13,11 @@ import net.minecraft.client.gui.inventory.GuiContainer;
  * <p>策略只回答某个屏幕是否属于叠层输入域，不读取鼠标位置、不改变 UI 状态，
  * 更不执行库存或网络副作用。路由器必须先经过这里，避免各事件入口维护不同门禁。</p>
  */
-final class RtsClientInputPolicy {
+public final class RtsClientInputPolicy {
     private RtsClientInputPolicy() {
     }
 
-    static boolean isOverlayContainer(GuiScreen screen) {
+    public static boolean isOverlayContainer(GuiScreen screen) {
         if (!(screen instanceof GuiContainer)
                 || screen instanceof BuilderScreen
                 || screen instanceof RtsCraftTerminalScreen

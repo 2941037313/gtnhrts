@@ -1,62 +1,165 @@
 package com.gtnhrts.ui.glass;
 
+import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.OpenGlHelper;
 import net.minecraft.client.renderer.Tessellator;
+import net.minecraft.client.renderer.texture.TextureUtil;
+import net.minecraft.client.resources.IReloadableResourceManager;
+import net.minecraft.client.resources.IResource;
+import net.minecraft.client.resources.IResourceManager;
+import net.minecraft.util.ResourceLocation;
 import org.lwjgl.opengl.GL11;
 
+import javax.imageio.ImageIO;
 import java.awt.BasicStroke;
 import java.awt.Color;
 import java.awt.Graphics2D;
 import java.awt.RenderingHints;
-import java.awt.geom.Arc2D;
-import java.awt.geom.Ellipse2D;
 import java.awt.geom.Line2D;
 import java.awt.geom.Path2D;
 import java.awt.geom.Rectangle2D;
 import java.awt.image.BufferedImage;
+import java.io.InputStream;
 import java.util.EnumMap;
 import java.util.Iterator;
+import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * 基于 Java2D + Minecraft {@code TextureUtil} 构建、并以单个 {@link Tessellator#startDrawingQuads()} 精灵
- * 绘制的清晰 2x Hi-DPI 抗锯齿矢量图标缓存。
+ * GT 机房铭牌线性功能图标库（24×24 设计网格、20×20 安全区、64px 光栅化、GL_LINEAR 采样）。
  *
- * <p>100% 原生兼容 OpenGL 与 Angelica Vulkan（{@code SDL_GPU}），零 Skija/JNI 依赖，
- * 支持任意角度平滑旋转（例如 TRM-UI {@code 0° <-> 180°} 下拉箭头过渡）。</p>
+ * <p>规范要点：
+ * <ul>
+ *   <li>笔画 2 单位粗，平头端点（{@code CAP_BUTT}）、尖角连接（{@code JOIN_MITER}，limit 2），45° 斜切；</li>
+ *   <li>优先读取 {@code assets/gtnhrts/textures/gui/commander/<name>.png}（支持资源包 F3+T 热重载），
+ *       缺图时无声回退到 Java2D 程序绘制；</li>
+ *   <li>支持双层绘制 {@link #drawDual(Icon, double, double, double, int, int)}：强调层独立缓存为第二张纹理，
+ *       仅调用 {@link #draw} 时自动合并成单色画出。</li>
+ * </ul></p>
  */
 public final class RtsIcons {
 
     public enum Icon {
+        // 既有核心图标（保留原枚举名）
         HOME, AI_SPARK, CRAFTING, BLUEPRINTS, STORAGE, LINES,
         SPECIAL_LEAF, ORESIM, TINKERS, WORLD,
         PLAY, PAUSE, CLOCK, WARNING, FLUID, STOP, RESUME, BOLT, SEARCH,
         MENU, CHEVRON_LEFT, CHEVRON_RIGHT, CHEVRON_DOWN, SETTINGS, PALETTE, CUBE_3D,
         ISLAND_DOT, CLOSE, CHECK, PLUS, MINUS, MUSIC, SUN, MOON,
         TARGET, TRASH, EDIT, REFRESH, SAVE, FOLDER, FILTER, FIT, MORE, LOCK, UNLOCK,
-        TREE, LIST, SEND, COPY, DOCK, ROTATE, BAN, COLLAPSE, EXPAND, PIN, DOWNLOAD, HEART
+        TREE, LIST, SEND, COPY, DOCK, ROTATE, BAN, COLLAPSE, EXPAND, PIN, DOWNLOAD, HEART,
+
+        // 导航与顶栏新增
+        WORKAREA, TOOLBOX, SEARCH_GLOBAL, TASK, BACK, CHEVRON_UP,
+
+        // 动作新增
+        QUEUE_ADD, QUEUE_NEXT, SCAN_STORAGE, SORT, PATTERN,
+
+        // 视图与信息新增
+        STEPS, MATERIALS, ERROR, INFO, ITEM, EYE,
+
+        // 工作区与设备类型新增
+        MACHINE, MULTIBLOCK, STEAM, FURNACE, CRAFT_TABLE,
+        TANK, DRAWER, BARREL, ME_NETWORK, WORK_RANGE, CLAIM,
+        LINE_CONTINUOUS, LINE_AREA, WRENCH,
+
+        // 设置分组新增
+        ISLAND, ROUTE, SPEAKER, KEYBOARD, SERVER,
+
+        // 任务浮窗新增
+        FPS, PING,
+
+        // 俯视建造：模式、工具与顶栏
+        MODE_INTERACT, MODE_LINK, MODE_FUNNEL,
+        PROJECTION, CULL, DEMOLISH, REGION, NAVIGATE,
+        CHUNK_VIEW, DEVELOPER, FILTER_BLOCK, GUIDE, OPERATING_MODE, QUEST_DETECT, QUICK_BUILD, ULTIMINE,
+
+        // 俯视建造：13 种等轴线框形状
+        SHAPE_SINGLE, SHAPE_LINE, SHAPE_WALL, SHAPE_SURFACE, SHAPE_BOX,
+        SHAPE_ROUND, SHAPE_CYLINDER, SHAPE_BALL, SHAPE_CHAIN, SHAPE_STAIR,
+        SHAPE_TREE_FELL, SHAPE_FILL_LAKE, SHAPE_FILL_CAVE
     }
 
-    private static final int SPRITE_PX = 64;
-    private static final Map<Icon, Integer> ICON_TEXTURES = new EnumMap<>(Icon.class);
-    private static final ConcurrentHashMap<Icon, BufferedImage> CPU_IMAGES = new ConcurrentHashMap<>(32);
+    public static final int SPRITE_PX = 64;
+    private static final float STROKE_W = 2.0f;
+    private static final BasicStroke MAIN_STROKE = new BasicStroke(STROKE_W, BasicStroke.CAP_BUTT, BasicStroke.JOIN_MITER, 2.0f);
+    private static final BasicStroke THIN_STROKE = new BasicStroke(1.5f, BasicStroke.CAP_BUTT, BasicStroke.JOIN_MITER, 2.0f);
+    private static final BasicStroke DASH_STROKE = new BasicStroke(1.6f, BasicStroke.CAP_BUTT, BasicStroke.JOIN_MITER, 2.0f,
+            new float[] { 2.4f, 2.0f }, 0.0f);
+
+    private static final Map<Icon, Integer> MERGED_TEXTURES = new EnumMap<>(Icon.class);
+    private static final Map<Icon, Integer> BASE_TEXTURES = new EnumMap<>(Icon.class);
+    private static final Map<Icon, Integer> ACCENT_TEXTURES = new EnumMap<>(Icon.class);
+    private static final ConcurrentHashMap<Icon, BufferedImage> CPU_IMAGES = new ConcurrentHashMap<>(128);
+    private static boolean reloadListenerRegistered;
 
     private RtsIcons() {}
+
+    /** 清空所有缓存纹理（供资源包 F3+T 热重载调用）。 */
+    public static void clearCache() {
+        deleteTextureMap(MERGED_TEXTURES);
+        deleteTextureMap(BASE_TEXTURES);
+        deleteTextureMap(ACCENT_TEXTURES);
+        CPU_IMAGES.clear();
+    }
+
+    private static void deleteTextureMap(Map<Icon, Integer> map) {
+        for (Integer id : map.values()) {
+            if (id != null && id > 0) {
+                try { TextureUtil.deleteTexture(id); } catch (Throwable ignored) {}
+            }
+        }
+        map.clear();
+    }
+
+    private static void ensureReloadListener() {
+        if (reloadListenerRegistered) return;
+        try {
+            Minecraft mc = Minecraft.getMinecraft();
+            if (mc != null && mc.getResourceManager() instanceof IReloadableResourceManager) {
+                reloadListenerRegistered = true;
+                ((IReloadableResourceManager) mc.getResourceManager()).registerReloadListener(
+                        (IResourceManager mgr) -> clearCache());
+            }
+        } catch (Throwable ignored) {}
+    }
 
     public static void draw(Icon icon, double cx, double cy, double size, int argb) {
         drawRotated(icon, cx, cy, size, argb, 0.0f);
     }
 
-    /** 围绕中心顺时针旋转 {@code degrees} 度，绘制清晰的缓存矢量图标。 */
+    /** 双层着色绘制：基础层用 {@code baseArgb}，带信号点的强调层用 {@code accentArgb}。 */
+    public static void drawDual(Icon icon, double cx, double cy, double size, int baseArgb, int accentArgb) {
+        drawDualRotated(icon, cx, cy, size, baseArgb, accentArgb, 0.0f);
+    }
+
+    public static void drawDualRotated(Icon icon, double cx, double cy, double size,
+                                       int baseArgb, int accentArgb, float degrees) {
+        if (icon == null || size <= 1.0 || LiquidGlassRenderer.currentAlpha() <= 0.004f) return;
+        if (!hasAccentLayer(icon) || baseArgb == accentArgb) {
+            drawRotated(icon, cx, cy, size, baseArgb, degrees);
+            return;
+        }
+        ensureReloadListener();
+        int baseTex = getBaseTexture(icon);
+        if (baseTex > 0) drawSprite(baseTex, cx, cy, size, baseArgb, degrees);
+        int accentTex = getAccentTexture(icon);
+        if (accentTex > 0) drawSprite(accentTex, cx, cy, size, accentArgb, degrees);
+    }
+
+    /** 围绕中心顺时针旋转 {@code degrees} 度，绘制单色合并矢量图标。 */
     public static void drawRotated(Icon icon, double cx, double cy, double size, int argb, float degrees) {
         if (icon == null || size <= 1.0 || LiquidGlassRenderer.currentAlpha() <= 0.004f) return;
+        ensureReloadListener();
+        int texId = getMergedTexture(icon);
+        if (texId > 0) drawSprite(texId, cx, cy, size, argb, degrees);
+    }
+
+    private static void drawSprite(int texId, double cx, double cy, double size, int argb, float degrees) {
         int col = LiquidGlassRenderer.modulateAlpha(argb);
         int alpha = (col >>> 24) & 0xFF;
         if (alpha <= 1) return;
-
-        int texId = getIconTexture(icon);
-        if (texId == 0) return;
 
         float a = alpha / 255.0f;
         float r = ((col >> 16) & 0xFF) / 255.0f;
@@ -73,7 +176,6 @@ public final class RtsIcons {
         GL11.glBindTexture(GL11.GL_TEXTURE_2D, texId);
         GL11.glColor4f(r, g, b, a);
 
-        // 精灵画布在单位图标四周留有少量内边距，防止笔触端帽与旋转时发生裁切
         double half = size * 0.56;
         double cos = 1.0;
         double sin = 0.0;
@@ -83,7 +185,6 @@ public final class RtsIcons {
             sin = Math.sin(rad);
         }
 
-        // 屏幕空间（Y 轴向下，顺时针为正角度）下围绕 (cx, cy) 的四个顶点
         double dx0 = -half, dy0 = -half;
         double dx1 = half,  dy1 = -half;
         double dx2 = half,  dy2 = half;
@@ -105,7 +206,7 @@ public final class RtsIcons {
         GL11.glColor4f(1.0f, 1.0f, 1.0f, 1.0f);
     }
 
-    /** 在后台纯 CPU 预光栅化全部 31 个矢量图标（零 OpenGL 调用；线程安全且支持无头测试）。 */
+    /** 后台纯 CPU 预光栅化全部图标（零 OpenGL 调用，支持无头测试）。 */
     public static int prewarmAllCpu() {
         int count = 0;
         for (Icon icon : Icon.values()) {
@@ -117,12 +218,10 @@ public final class RtsIcons {
         return count;
     }
 
-    /** 当仍有预光栅化图标等待渲染线程按预算上传至 GPU 时返回 true。 */
     static boolean hasPendingGpuUploads() {
         return !CPU_IMAGES.isEmpty();
     }
 
-    /** 仅限渲染线程：在 {@code deadlineNs} 时间预算内将预光栅化矢量图标上传至 GL。 */
     static int uploadPendingBudgeted(long deadlineNs) {
         int uploaded = 0;
         for (Iterator<Map.Entry<Icon, BufferedImage>> it = CPU_IMAGES.entrySet().iterator(); it.hasNext(); ) {
@@ -130,431 +229,937 @@ public final class RtsIcons {
             Map.Entry<Icon, BufferedImage> e = it.next();
             Icon icon = e.getKey();
             BufferedImage img = CPU_IMAGES.remove(icon);
-            if (img != null && !ICON_TEXTURES.containsKey(icon)) {
+            if (img != null && !MERGED_TEXTURES.containsKey(icon)) {
                 int texId = LiquidGlassRenderer.uploadWhiteAlphaTexture(img);
-                ICON_TEXTURES.put(icon, texId);
+                MERGED_TEXTURES.put(icon, texId);
                 uploaded++;
             }
         }
         return uploaded;
     }
 
-    private static int getIconTexture(Icon icon) {
-        Integer existing = ICON_TEXTURES.get(icon);
+    private static int getMergedTexture(Icon icon) {
+        Integer existing = MERGED_TEXTURES.get(icon);
         if (existing != null) return existing;
-
         BufferedImage img = CPU_IMAGES.remove(icon);
-        if (img == null) {
-            img = rasterizeIcon(icon);
-        }
+        if (img == null) img = rasterizeIcon(icon);
         int texId = LiquidGlassRenderer.uploadWhiteAlphaTexture(img);
-        ICON_TEXTURES.put(icon, texId);
+        MERGED_TEXTURES.put(icon, texId);
         return texId;
     }
 
-    /** 光栅化清晰的透明底纯白 64×64 抗锯齿图标图像（同样可在无头测试中安全调用）。 */
-    static BufferedImage rasterizeIcon(Icon icon) {
-        // The supplied masks use the same white-alpha upload and theme tint as the built-in symbols.
-        String resource = "/assets/gtnhrts/textures/gui/commander/" + icon.name().toLowerCase(java.util.Locale.ROOT) + ".png";
-        try (var input = RtsIcons.class.getResourceAsStream(resource)) {
-            if (input != null) {
-                var sprite = javax.imageio.ImageIO.read(input);
-                if (sprite != null) return sprite;
-            }
-        } catch (java.io.IOException ignored) {
-            // Keep the vector fallback for a missing or unreadable sprite.
-        }
+    private static int getBaseTexture(Icon icon) {
+        Integer existing = BASE_TEXTURES.get(icon);
+        if (existing != null) return existing;
+        BufferedImage img = rasterizeLayer(icon, true, false);
+        int texId = LiquidGlassRenderer.uploadWhiteAlphaTexture(img);
+        BASE_TEXTURES.put(icon, texId);
+        return texId;
+    }
+
+    private static int getAccentTexture(Icon icon) {
+        Integer existing = ACCENT_TEXTURES.get(icon);
+        if (existing != null) return existing;
+        BufferedImage img = loadPngOverride(icon.name().toLowerCase(Locale.ROOT) + "_accent");
+        if (img == null) img = rasterizeLayer(icon, false, true);
+        int texId = LiquidGlassRenderer.uploadWhiteAlphaTexture(img);
+        ACCENT_TEXTURES.put(icon, texId);
+        return texId;
+    }
+
+    /** 是否包含独立强调信号点（★）层。 */
+    public static boolean hasAccentLayer(Icon icon) {
+        return switch (icon) {
+            case HOME, STORAGE, CRAFTING, WORKAREA, TOOLBOX,
+                    SEARCH_GLOBAL, TASK, QUEUE_NEXT, SCAN_STORAGE,
+                    TARGET, PATTERN, ISLAND, ISLAND_DOT, SERVER -> true;
+            default -> false;
+        };
+    }
+
+    /** 光栅化 64×64 纯白透明底合并图标（优先使用资源包/内置 PNG，缺图时回退 Java2D 矢量）。 */
+    public static BufferedImage rasterizeIcon(Icon icon) {
+        BufferedImage override = loadPngOverride(icon.name().toLowerCase(Locale.ROOT));
+        if (override != null) return override;
+        return rasterizeProcedural(icon);
+    }
+
+    /** 纯程序化光栅化（不读外部 PNG，供验证脚本、对照图与 PNG 导出工具使用）。 */
+    public static BufferedImage rasterizeProcedural(Icon icon) {
+        return rasterizeLayer(icon, true, true);
+    }
+
+    /** 按指定图层光栅化（用于单色合并、双层基础层、双层强调层及无头验收测试）。 */
+    public static BufferedImage rasterizeLayer(Icon icon, boolean drawBase, boolean drawAccent) {
         BufferedImage img = new BufferedImage(SPRITE_PX, SPRITE_PX, BufferedImage.TYPE_INT_ARGB);
         Graphics2D g = img.createGraphics();
         g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
         g.setRenderingHint(RenderingHints.KEY_RENDERING, RenderingHints.VALUE_RENDER_QUALITY);
         g.setRenderingHint(RenderingHints.KEY_STROKE_CONTROL, RenderingHints.VALUE_STROKE_PURE);
+        g.scale(SPRITE_PX / 24.0, SPRITE_PX / 24.0);
         g.setColor(Color.WHITE);
-
-        double cx = SPRITE_PX * 0.5;
-        double cy = SPRITE_PX * 0.5;
-        double s = SPRITE_PX * 0.42; // 留出干净边距，确保线条端帽与转角绝不触碰精灵贴图边缘
-        float sw = (float) (s * 0.21);
-        g.setStroke(new BasicStroke(sw, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
-
-        switch (icon) {
-            case TARGET, TRASH, EDIT, REFRESH, SAVE, FOLDER, FILTER, FIT, MORE, LOCK, UNLOCK,
-                    TREE, LIST, SEND, COPY, DOCK, ROTATE, BAN, COLLAPSE, EXPAND, PIN, DOWNLOAD, HEART -> {
-                g.scale(SPRITE_PX / 24.0, SPRITE_PX / 24.0);
-                g.setStroke(new BasicStroke(2f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
-                drawActionIcon(g, icon);
-            }
-            case FLUID -> {
-                var drop = new Path2D.Double();
-                drop.moveTo(cx, cy - s * .93);
-                drop.curveTo(cx - s * .2, cy - s * .46, cx - s * .69, cy - s * .02, cx - s * .69, cy + s * .26);
-                drop.curveTo(cx - s * .69, cy + s * 1.11, cx + s * .69, cy + s * 1.11, cx + s * .69, cy + s * .26);
-                drop.curveTo(cx + s * .69, cy - s * .02, cx + s * .2, cy - s * .46, cx, cy - s * .93);
-                g.draw(drop);
-            }
-            case WARNING -> {
-                var path = new Path2D.Double();
-                path.moveTo(cx, cy - s * .86);
-                path.lineTo(cx + s * .9, cy + s * .74);
-                path.lineTo(cx - s * .9, cy + s * .74);
-                path.closePath();
-                g.draw(path);
-                g.draw(new Line2D.Double(cx, cy - s * .22, cx, cy + s * .05));
-                g.fill(new java.awt.geom.Ellipse2D.Double(cx - sw / 2, cy + s * .24, sw, sw));
-            }
-            case HOME -> {
-                Path2D.Double p = new Path2D.Double();
-                p.moveTo(cx - s * 0.85, cy - s * 0.05);
-                p.lineTo(cx, cy - s * 0.85);
-                p.lineTo(cx + s * 0.85, cy - s * 0.05);
-                p.moveTo(cx - s * 0.62, cy - s * 0.15);
-                p.lineTo(cx - s * 0.62, cy + s * 0.78);
-                p.lineTo(cx + s * 0.62, cy + s * 0.78);
-                p.lineTo(cx + s * 0.62, cy - s * 0.15);
-                g.draw(p);
-            }
-            case AI_SPARK -> {
-                Path2D.Double p = new Path2D.Double();
-                p.moveTo(cx, cy - s * 0.92);
-                p.lineTo(cx + s * 0.24, cy - s * 0.24);
-                p.lineTo(cx + s * 0.92, cy);
-                p.lineTo(cx + s * 0.24, cy + s * 0.24);
-                p.lineTo(cx, cy + s * 0.92);
-                p.lineTo(cx - s * 0.24, cy + s * 0.24);
-                p.lineTo(cx - s * 0.92, cy);
-                p.lineTo(cx - s * 0.24, cy - s * 0.24);
-                p.closePath();
-                g.fill(p);
-            }
-            case CRAFTING -> {
-                for (int row = -1; row <= 1; row++) {
-                    for (int col = -1; col <= 1; col++) {
-                        g.fill(new Rectangle2D.Double(cx + (col * 0.62 - 0.22) * s,
-                                cy + (row * 0.62 - 0.22) * s, 0.44 * s, 0.44 * s));
-                    }
-                }
-            }
-            case MENU -> {
-                for (int i = -1; i <= 1; i++) {
-                    double ly = cy + i * s * 0.52;
-                    g.draw(new Line2D.Double(cx - s * 0.75, ly, cx + s * 0.75, ly));
-                }
-            }
-            case BLUEPRINTS -> {
-                g.draw(new Rectangle2D.Double(cx - s * 0.72, cy - s * 0.72, s * 1.44, s * 1.44));
-                g.draw(new Line2D.Double(cx - s * 0.72, cy - s * 0.15, cx + s * 0.72, cy - s * 0.15));
-                g.draw(new Line2D.Double(cx - s * 0.10, cy - s * 0.15, cx - s * 0.10, cy + s * 0.72));
-            }
-            case STORAGE -> {
-                g.draw(new Rectangle2D.Double(cx - s * 0.75, cy - s * 0.62, s * 1.50, s * 1.24));
-                g.draw(new Line2D.Double(cx - s * 0.75, cy - s * 0.12, cx + s * 0.75, cy - s * 0.12));
-                g.draw(new Line2D.Double(cx - s * 0.22, cy + s * 0.18, cx + s * 0.22, cy + s * 0.18));
-            }
-            case LINES -> {
-                drawCircle(g, cx - s * 0.55, cy - s * 0.45, s * 0.24, false);
-                drawCircle(g, cx + s * 0.55, cy - s * 0.45, s * 0.24, false);
-                drawCircle(g, cx, cy + s * 0.55, s * 0.24, false);
-                g.draw(new Line2D.Double(cx - s * 0.35, cy - s * 0.28, cx, cy + s * 0.30));
-                g.draw(new Line2D.Double(cx + s * 0.35, cy - s * 0.28, cx, cy + s * 0.30));
-            }
-            case SPECIAL_LEAF -> {
-                Path2D.Double p = new Path2D.Double();
-                p.moveTo(cx, cy - s * 0.85);
-                p.lineTo(cx + s * 0.65, cy - s * 0.15);
-                p.lineTo(cx + s * 0.45, cy + s * 0.58);
-                p.lineTo(cx, cy + s * 0.78);
-                p.lineTo(cx - s * 0.45, cy + s * 0.58);
-                p.lineTo(cx - s * 0.65, cy - s * 0.15);
-                p.closePath();
-                g.draw(p);
-                g.draw(new Line2D.Double(cx, cy - s * 0.38, cx, cy + s * 0.85));
-            }
-            case ORESIM -> {
-                drawCircle(g, cx, cy, s * 0.78, false);
-                drawCircle(g, cx, cy, s * 0.34, false);
-                g.draw(new Line2D.Double(cx, cy - s * 0.92, cx, cy - s * 0.52));
-                g.draw(new Line2D.Double(cx, cy + s * 0.52, cx, cy + s * 0.92));
-                g.draw(new Line2D.Double(cx - s * 0.92, cy, cx - s * 0.52, cy));
-                g.draw(new Line2D.Double(cx + s * 0.52, cy, cx + s * 0.92, cy));
-            }
-            case TINKERS -> {
-                g.draw(new Line2D.Double(cx - s * 0.65, cy + s * 0.65, cx + s * 0.35, cy - s * 0.35));
-                g.draw(new Line2D.Double(cx - s * 0.05, cy - s * 0.75, cx + s * 0.75, cy + s * 0.05));
-            }
-            case WORLD -> {
-                drawCircle(g, cx, cy, s * 0.78, false);
-                Path2D.Double p = new Path2D.Double();
-                p.moveTo(cx, cy - s * 0.56);
-                p.lineTo(cx + s * 0.24, cy + s * 0.06);
-                p.lineTo(cx - s * 0.24, cy + s * 0.06);
-                p.closePath();
-                g.fill(p);
-            }
-            case CLOCK -> {
-                g.draw(new Ellipse2D.Double(cx - s * .78, cy - s * .78, s * 1.56, s * 1.56));
-                Path2D.Double hands = new Path2D.Double();
-                hands.moveTo(cx, cy - s * .46);
-                hands.lineTo(cx, cy);
-                hands.lineTo(cx + s * .34, cy + s * .15);
-                g.draw(hands);
-            }
-            case PLAY -> {
-                Path2D.Double p = new Path2D.Double();
-                p.moveTo(cx - s * 0.38, cy - s * 0.62);
-                p.lineTo(cx - s * 0.38, cy + s * 0.62);
-                p.lineTo(cx + s * 0.64, cy);
-                p.closePath();
-                g.fill(p);
-            }
-            case PAUSE -> {
-                g.fill(new Rectangle2D.Double(cx - s * 0.52, cy - s * 0.58, s * 0.36, s * 1.16));
-                g.fill(new Rectangle2D.Double(cx + s * 0.16, cy - s * 0.58, s * 0.36, s * 1.16));
-            }
-            case STOP -> g.fill(new Rectangle2D.Double(cx - s * 0.48, cy - s * 0.48, s * 0.96, s * 0.96));
-            case RESUME -> {
-                g.draw(new Arc2D.Double(cx - s * 0.68, cy - s * 0.68, s * 1.36, s * 1.36, -45.0, -275.0, Arc2D.OPEN));
-                Path2D.Double p = new Path2D.Double();
-                p.moveTo(cx + s * 0.45, cy - s * 0.85);
-                p.lineTo(cx + s * 0.72, cy - s * 0.28);
-                p.lineTo(cx + s * 0.18, cy - s * 0.35);
-                p.closePath();
-                g.fill(p);
-            }
-            case BOLT -> {
-                Path2D.Double p = new Path2D.Double();
-                p.moveTo(cx + s * 0.18, cy - s * 0.82);
-                p.lineTo(cx - s * 0.42, cy + s * 0.05);
-                p.lineTo(cx + s * 0.06, cy + s * 0.05);
-                p.lineTo(cx - s * 0.18, cy + s * 0.82);
-                g.draw(p);
-            }
-            case SEARCH -> {
-                drawCircle(g, cx - s * 0.18, cy - s * 0.18, s * 0.54, false);
-                g.draw(new Line2D.Double(cx + s * 0.22, cy + s * 0.22, cx + s * 0.76, cy + s * 0.76));
-            }
-            case CHEVRON_LEFT -> {
-                Path2D.Double p = new Path2D.Double();
-                p.moveTo(cx + s * 0.28, cy - s * 0.56);
-                p.lineTo(cx - s * 0.28, cy);
-                p.lineTo(cx + s * 0.28, cy + s * 0.56);
-                g.draw(p);
-            }
-            case CHEVRON_RIGHT -> {
-                Path2D.Double p = new Path2D.Double();
-                p.moveTo(cx - s * 0.28, cy - s * 0.56);
-                p.lineTo(cx + s * 0.28, cy);
-                p.lineTo(cx - s * 0.28, cy + s * 0.56);
-                g.draw(p);
-            }
-            case CHEVRON_DOWN -> {
-                Path2D.Double p = new Path2D.Double();
-                p.moveTo(cx - s * 0.54, cy - s * 0.22);
-                p.lineTo(cx, cy + s * 0.34);
-                p.lineTo(cx + s * 0.54, cy - s * 0.22);
-                g.draw(p);
-            }
-            case SETTINGS -> {
-                drawCircle(g, cx, cy, s * 0.52, false);
-                for (int i = 0; i < 6; i++) {
-                    double ang = (Math.PI * 2.0 * i) / 6.0;
-                    g.draw(new Line2D.Double(
-                            cx + Math.cos(ang) * s * 0.56, cy + Math.sin(ang) * s * 0.56,
-                            cx + Math.cos(ang) * s * 0.88, cy + Math.sin(ang) * s * 0.88));
-                }
-            }
-            case PALETTE -> {
-                drawCircle(g, cx, cy, s * 0.74, false);
-                drawCircle(g, cx - s * 0.28, cy - s * 0.16, s * 0.14, true);
-                drawCircle(g, cx + s * 0.18, cy - s * 0.28, s * 0.14, true);
-                drawCircle(g, cx + s * 0.30, cy + s * 0.16, s * 0.14, true);
-            }
-            case CUBE_3D -> {
-                Path2D.Double p = new Path2D.Double();
-                p.moveTo(cx, cy - s * 0.82);
-                p.lineTo(cx + s * 0.74, cy - s * 0.38);
-                p.lineTo(cx + s * 0.74, cy + s * 0.38);
-                p.lineTo(cx, cy + s * 0.82);
-                p.lineTo(cx - s * 0.74, cy + s * 0.38);
-                p.lineTo(cx - s * 0.74, cy - s * 0.38);
-                p.closePath();
-                g.draw(p);
-                g.draw(new Line2D.Double(cx, cy, cx, cy + s * 0.82));
-                g.draw(new Line2D.Double(cx, cy, cx + s * 0.74, cy - s * 0.38));
-                g.draw(new Line2D.Double(cx, cy, cx - s * 0.74, cy - s * 0.38));
-            }
-            case ISLAND_DOT -> {
-                drawCircle(g, cx, cy, s * 0.65, false);
-                drawCircle(g, cx, cy, s * 0.24, true);
-            }
-            case CLOSE -> {
-                g.draw(new Line2D.Double(cx - s * 0.55, cy - s * 0.55, cx + s * 0.55, cy + s * 0.55));
-                g.draw(new Line2D.Double(cx + s * 0.55, cy - s * 0.55, cx - s * 0.55, cy + s * 0.55));
-            }
-            case CHECK -> {
-                Path2D.Double p = new Path2D.Double();
-                p.moveTo(cx - s * 0.62, cy + s * 0.04);
-                p.lineTo(cx - s * 0.14, cy + s * 0.54);
-                p.lineTo(cx + s * 0.68, cy - s * 0.48);
-                g.draw(p);
-            }
-            case PLUS -> {
-                g.draw(new Line2D.Double(cx - s * 0.58, cy, cx + s * 0.58, cy));
-                g.draw(new Line2D.Double(cx, cy - s * 0.58, cx, cy + s * 0.58));
-            }
-            case MINUS -> g.draw(new Line2D.Double(cx - s * 0.58, cy, cx + s * 0.58, cy));
-            case MUSIC -> {
-                Path2D.Double p = new Path2D.Double();
-                p.moveTo(cx - s * 0.28, cy + s * 0.52);
-                p.lineTo(cx - s * 0.28, cy - s * 0.58);
-                p.lineTo(cx + s * 0.56, cy - s * 0.74);
-                p.lineTo(cx + s * 0.56, cy + s * 0.34);
-                g.draw(p);
-                drawCircle(g, cx - s * 0.42, cy + s * 0.54, s * 0.20, true);
-                drawCircle(g, cx + s * 0.42, cy + s * 0.36, s * 0.20, true);
-            }
-            case SUN -> {
-                drawCircle(g, cx, cy, s * 0.40, false);
-                for (int i = 0; i < 8; i++) {
-                    double ang = (Math.PI * 2.0 * i) / 8.0;
-                    g.draw(new Line2D.Double(
-                            cx + Math.cos(ang) * s * 0.62, cy + Math.sin(ang) * s * 0.62,
-                            cx + Math.cos(ang) * s * 0.88, cy + Math.sin(ang) * s * 0.88));
-                }
-            }
-            case MOON -> {
-                g.draw(new Arc2D.Double(cx - s * 0.72, cy - s * 0.72, s * 1.44, s * 1.44, -45.0, -225.0, Arc2D.OPEN));
-                g.draw(new Arc2D.Double(cx - s * 0.26, cy - s * 0.68, s * 1.08, s * 1.08, -115.0, -140.0, Arc2D.OPEN));
-            }
-        }
+        g.setStroke(MAIN_STROKE);
+        if (drawBase) drawBaseGlyph(g, icon);
+        if (drawAccent) drawAccentGlyph(g, icon);
         g.dispose();
         return img;
     }
 
-    // 统一以 24 × 24 为画布，折线与圆弧只在首次生成图标时绘制。
-    private static void line(Graphics2D g, int... points) {
+    private static BufferedImage loadPngOverride(String fileName) {
+        String rel = "textures/gui/commander/" + fileName + ".png";
+        try {
+            Minecraft mc = Minecraft.getMinecraft();
+            if (mc != null && mc.getResourceManager() != null) {
+                IResource res = mc.getResourceManager().getResource(new ResourceLocation("gtnhrts", rel));
+                if (res != null) {
+                    try (InputStream in = res.getInputStream()) {
+                        if (in != null) {
+                            BufferedImage img = ImageIO.read(in);
+                            if (img != null) return img;
+                        }
+                    }
+                }
+            }
+        } catch (Throwable ignored) {}
+        try (InputStream in = RtsIcons.class.getResourceAsStream("/assets/gtnhrts/" + rel)) {
+            if (in != null) return ImageIO.read(in);
+        } catch (Throwable ignored) {}
+        return null;
+    }
+
+    // =========================================================================
+    //  24×24 网格几何绘制工具（全直线 + 45° 切角 + 平头端点）
+    // =========================================================================
+
+    private static void poly(Graphics2D g, boolean close, double... pts) {
         Path2D.Double p = new Path2D.Double();
-        p.moveTo(points[0], points[1]);
-        for (int i = 2; i < points.length; i += 2) p.lineTo(points[i], points[i + 1]);
+        p.moveTo(pts[0], pts[1]);
+        for (int i = 2; i < pts.length; i += 2) p.lineTo(pts[i], pts[i + 1]);
+        if (close) p.closePath();
         g.draw(p);
     }
 
-    private static void drawActionIcon(Graphics2D g, Icon icon) {
+    private static void fillPoly(Graphics2D g, double... pts) {
+        Path2D.Double p = new Path2D.Double();
+        p.moveTo(pts[0], pts[1]);
+        for (int i = 2; i < pts.length; i += 2) p.lineTo(pts[i], pts[i + 1]);
+        p.closePath();
+        g.fill(p);
+    }
+
+    private static void seg(Graphics2D g, double x1, double y1, double x2, double y2) {
+        g.draw(new Line2D.Double(x1, y1, x2, y2));
+    }
+
+    private static void chamferRect(Graphics2D g, double x, double y, double w, double h,
+                                    double tl, double tr, double br, double bl, boolean fill) {
+        double[] pts = {
+                x + tl, y,
+                x + w - tr, y,
+                x + w, y + tr,
+                x + w, y + h - br,
+                x + w - br, y + h,
+                x + bl, y + h,
+                x, y + h - bl,
+                x, y + tl
+        };
+        if (fill) fillPoly(g, pts);
+        else poly(g, true, pts);
+    }
+
+    private static void dot(Graphics2D g, double cx, double cy, double size) {
+        g.fill(new Rectangle2D.Double(cx - size * 0.5, cy - size * 0.5, size, size));
+    }
+
+    /** 绘制等轴线框单元立方体（以 (cx, cy) 为中心，单位半宽 r）。 */
+    private static void isoCube(Graphics2D g, double cx, double cy, double r) {
+        double dx = r * 0.866;
+        double dy = r * 0.5;
+        poly(g, true,
+                cx, cy - r,
+                cx + dx, cy - dy,
+                cx + dx, cy + dy,
+                cx, cy + r,
+                cx - dx, cy + dy,
+                cx - dx, cy - dy);
+        seg(g, cx, cy, cx, cy + r);
+        seg(g, cx, cy, cx + dx, cy - dy);
+        seg(g, cx, cy, cx - dx, cy - dy);
+    }
+
+    /** 绘制精简等轴 3 单位小立方体（供 13 种建造形状排列使用）。 */
+    private static void unitCube(Graphics2D g, double cx, double cy, double r) {
+        double dx = r * 0.866;
+        double dy = r * 0.5;
+        poly(g, true,
+                cx, cy - r,
+                cx + dx, cy - dy,
+                cx + dx, cy + dy,
+                cx, cy + r,
+                cx - dx, cy + dy,
+                cx - dx, cy - dy);
+    }
+
+    // =========================================================================
+    //  强调层（★ 3×3 信号点 / 强调部件）
+    // =========================================================================
+
+    private static void drawAccentGlyph(Graphics2D g, Icon icon) {
         switch (icon) {
-            case TARGET -> {
-                g.drawOval(5, 5, 14, 14);
-                g.fillOval(10, 10, 4, 4);
-                line(g, 2,12, 6,12);
-                line(g, 18,12, 22,12);
-                line(g, 12,2, 12,6);
-                line(g, 12,18, 12,22);
+            case HOME -> dot(g, 12, 16, 3.0);
+            case STORAGE -> dot(g, 12, 10.5, 3.0);
+            case CRAFTING -> fillPoly(g, 20.5, 19.0, 16.5, 16.5, 16.5, 21.5);
+            case WORKAREA -> fillPoly(g, 12, 8.2, 15.0, 10.0, 12, 11.8, 9.0, 10.0);
+            case TOOLBOX -> dot(g, 12, 13.5, 3.0);
+            case SEARCH_GLOBAL -> dot(g, 10.5, 10.5, 3.0);
+            case TASK -> dot(g, 19.5, 16.5, 3.0);
+            case QUEUE_NEXT -> fillPoly(g, 18.5, 12.0, 13.5, 9.0, 13.5, 15.0);
+            case SCAN_STORAGE -> dot(g, 17.5, 6.5, 3.0);
+            case TARGET -> dot(g, 12, 12, 3.2);
+            case PATTERN -> dot(g, 17.5, 6.5, 2.8);
+            case ISLAND, ISLAND_DOT -> dot(g, 16.5, 12.0, 3.0);
+            case SERVER -> {
+                dot(g, 16.8, 7.5, 2.4);
+                dot(g, 16.8, 16.5, 2.4);
             }
-            case TRASH -> {
-                line(g, 3,6, 21,6);
-                line(g, 9,5, 9,3, 15,3, 15,5);
-                line(g, 5,6, 7,21, 17,21, 19,6);
-                line(g, 10,10, 10,17);
-                line(g, 14,10, 14,17);
-            }
-            case EDIT -> {
-                line(g, 3,21, 4,16, 17,3, 21,7, 8,20, 3,21);
-                line(g, 14,6, 18,10);
-            }
-            case REFRESH -> {
-                g.drawArc(4,4,16,16, 35,125);
-                g.drawArc(4,4,16,16, 215,125);
-                line(g, 15,8, 20,8, 20,3);
-                line(g, 4,21, 4,16, 9,16);
-            }
-            case SAVE -> {
-                line(g, 4,3, 16,3, 21,8, 21,21, 3,21, 3,3, 4,3);
-                line(g, 8,4, 8,9, 15,9, 15,4);
-                line(g, 7,21, 7,14, 17,14, 17,21);
-            }
-            case FOLDER -> line(g, 3,5, 10,5, 13,8, 21,8, 21,19, 3,19, 3,5);
-            case FILTER -> line(g, 3,4, 21,4, 14,12, 14,19, 10,21, 10,12, 3,4);
-            case FIT -> {
-                for (int i = 0; i < 4; i++) {
-                    line(g, 9,4, 4,4, 4,9);
-                    g.rotate(Math.PI / 2, 12, 12);
-                }
-            }
-            case MORE -> {
-                for (int i = 3; i <= 17; i += 7) g.fillOval(i,10,4,4);
-            }
-            case LOCK, UNLOCK -> {
-                g.drawRoundRect(5,10,14,11,3,3);
-                g.drawArc(8,3,8,8,0,180);
-                line(g, 8,7, 8,10);
-                if (icon == Icon.LOCK) line(g, 16,7, 16,10);
-                line(g, 12,15, 12,17);
-            }
-            case TREE -> {
-                g.drawRect(9,3,6,5);
-                line(g, 12,8, 12,12);
-                line(g, 6,16, 6,12, 18,12, 18,16);
-                g.drawRect(3,16,6,5);
-                g.drawRect(15,16,6,5);
-            }
-            case LIST -> {
-                for (int i = 5; i <= 19; i += 7) {
-                    line(g, 4,i, 5,i);
-                    line(g, 10,i, 20,i);
-                }
-            }
-            case SEND -> {
-                line(g, 3,10, 21,3, 14,21, 11,13, 3,10);
-                line(g, 11,13, 20,4);
-            }
-            case COPY -> {
-                g.drawRoundRect(8,8,13,13,2,2);
-                line(g, 4,16, 3,16, 3,3, 16,3, 16,4);
-            }
-            case DOCK -> {
-                g.drawRoundRect(2,4,20,16,3,3);
-                line(g, 7,4, 7,20);
-                line(g, 17,4, 17,20);
-            }
-            case ROTATE -> {
-                g.drawArc(4,4,16,16, 0,310);
-                line(g, 16,9, 20,13, 23,9);
-            }
-            case BAN -> {
-                g.drawOval(3,3,18,18);
-                line(g, 6,6, 18,18);
-            }
-            case COLLAPSE, EXPAND -> {
-                int dy = icon == Icon.COLLAPSE ? 5 : -5;
-                line(g, 6,6-dy/2, 12,6+dy/2, 18,6-dy/2);
-                line(g, 6,18+dy/2, 12,18-dy/2, 18,18+dy/2);
-            }
-            case PIN -> {
-                line(g, 14,3, 21,10, 17,11, 14,15, 14,19, 5,10, 9,10, 13,7, 14,3);
-                line(g, 9,15, 3,21);
-            }
-            case DOWNLOAD -> {
-                line(g, 12,3, 12,15);
-                line(g, 7,10, 12,15, 17,10);
-                line(g, 3,16, 3,20, 21,20, 21,16);
-            }
-            case HEART -> {
-                Path2D.Double p = new Path2D.Double();
-                p.moveTo(12, 20);
-                p.curveTo(5, 15.2, 3, 11.4, 3, 8.2);
-                p.curveTo(3, 5.2, 5.4, 3.2, 8.2, 3.2);
-                p.curveTo(10, 3.2, 11.3, 4.2, 12, 5.6);
-                p.curveTo(12.7, 4.2, 14, 3.2, 15.8, 3.2);
-                p.curveTo(18.6, 3.2, 21, 5.2, 21, 8.2);
-                p.curveTo(21, 11.4, 19, 15.2, 12, 20);
-                p.closePath();
-                g.draw(p);
-            }
-            default -> throw new IllegalArgumentException(icon.name());
+            default -> {}
         }
     }
 
-    private static void drawCircle(Graphics2D g, double cx, double cy, double r, boolean fill) {
-        Ellipse2D.Double e = new Ellipse2D.Double(cx - r, cy - r, r * 2.0, r * 2.0);
-        if (fill) g.fill(e);
-        else g.draw(e);
+    // =========================================================================
+    //  基础层（全量 24×24 线性工业符号）
+    // =========================================================================
+
+    private static void drawBaseGlyph(Graphics2D g, Icon icon) {
+        switch (icon) {
+            // ---------------- 导航（5） ----------------
+            case HOME -> {
+                // 仪表盘：180° 多段切角弧（两端切平）+ 右上指针 + 底部基线刻度
+                poly(g, false, 3, 16, 3, 10.5, 7.5, 6, 16.5, 6, 21, 10.5, 21, 16);
+                seg(g, 12, 16, 17.5, 10.5);
+                seg(g, 3, 18.5, 6.5, 18.5);
+                seg(g, 17.5, 18.5, 21, 18.5);
+            }
+            case STORAGE -> {
+                // 正面储物箱：下两角 45° 斜切，上盖一道缝
+                chamferRect(g, 3, 4.5, 18, 15, 0, 0, 3, 3, false);
+                seg(g, 3, 10.5, 9.5, 10.5);
+                seg(g, 14.5, 10.5, 21, 10.5);
+            }
+            case CRAFTING -> {
+                // 3×3 空心合成格，右下格换箭头
+                g.setStroke(THIN_STROKE);
+                for (int r = 0; r < 3; r++) {
+                    for (int c = 0; c < 3; c++) {
+                        if (r == 2 && c == 2) continue;
+                        double x = 3.2 + c * 6.0;
+                        double y = 3.2 + r * 6.0;
+                        g.draw(new Rectangle2D.Double(x, y, 4.2, 4.2));
+                    }
+                }
+                g.setStroke(MAIN_STROKE);
+                seg(g, 14.2, 19.0, 17.5, 19.0);
+            }
+            case WORKAREA -> {
+                // 四个取景角围住一个等轴小方块
+                poly(g, false, 3, 7.5, 3, 3, 7.5, 3);
+                poly(g, false, 16.5, 3, 21, 3, 21, 7.5);
+                poly(g, false, 21, 16.5, 21, 21, 16.5, 21);
+                poly(g, false, 7.5, 21, 3, 21, 3, 16.5);
+                g.setStroke(THIN_STROKE);
+                isoCube(g, 12, 12, 4.5);
+            }
+            case TOOLBOX -> {
+                // 工具箱：梯形提手 + 箱体下角切角 + 中部横缝
+                poly(g, false, 8, 8, 9.5, 4.5, 14.5, 4.5, 16, 8);
+                chamferRect(g, 3, 8, 18, 11.5, 0, 0, 2.5, 2.5, false);
+                seg(g, 3, 13.5, 9.5, 13.5);
+                seg(g, 14.5, 13.5, 21, 13.5);
+            }
+
+            // ---------------- 顶栏和外壳 ----------------
+            case SEARCH -> {
+                // 方形透镜（对角切）+ 45° 斜柄
+                chamferRect(g, 3.5, 3.5, 12, 12, 3, 3, 3, 3, false);
+                seg(g, 14.2, 14.2, 20.5, 20.5);
+            }
+            case SEARCH_GLOBAL -> {
+                // 透镜里套经纬十字
+                chamferRect(g, 3, 3, 14.5, 14.5, 3.5, 3.5, 3.5, 3.5, false);
+                seg(g, 15.8, 15.8, 21, 21);
+                g.setStroke(THIN_STROKE);
+                seg(g, 3.8, 10.25, 16.7, 10.25);
+                seg(g, 10.25, 3.8, 10.25, 16.7);
+            }
+            case SETTINGS -> {
+                // 六齿梯形齿轮 + 中心方孔
+                g.setStroke(THIN_STROKE);
+                poly(g, true,
+                        9.5, 3, 14.5, 3, 15.2, 5.8, 17.5, 6.8, 20.0, 5.5, 21.8, 9.5,
+                        19.5, 11.2, 19.5, 12.8, 21.8, 14.5, 20.0, 18.5, 17.5, 17.2, 15.2, 18.2,
+                        14.5, 21, 9.5, 21, 8.8, 18.2, 6.5, 17.2, 4.0, 18.5, 2.2, 14.5,
+                        4.5, 12.8, 4.5, 11.2, 2.2, 9.5, 4.0, 5.5, 6.5, 6.8, 8.8, 5.8);
+                g.setStroke(MAIN_STROKE);
+                g.draw(new Rectangle2D.Double(9.5, 9.5, 5.0, 5.0));
+            }
+            case LOCK -> {
+                chamferRect(g, 4.5, 10.5, 15, 10, 2, 0, 2, 0, false);
+                poly(g, false, 8, 10.5, 8, 5.5, 10, 3.5, 14, 3.5, 16, 5.5, 16, 10.5);
+                seg(g, 12, 14, 12, 17.5);
+            }
+            case UNLOCK -> {
+                chamferRect(g, 4.5, 10.5, 15, 10, 2, 0, 2, 0, false);
+                poly(g, false, 8, 10.5, 8, 5.5, 10, 3.5, 14.5, 3.5, 16.5, 5.5, 16.5, 7.2);
+                seg(g, 12, 14, 12, 17.5);
+            }
+            case CLOSE -> {
+                seg(g, 5.5, 5.5, 18.5, 18.5);
+                seg(g, 18.5, 5.5, 5.5, 18.5);
+            }
+            case TASK -> {
+                // 播放三角外套 270° 切角进度弧
+                poly(g, false, 12, 3, 6.5, 3, 3, 6.5, 3, 17.5, 6.5, 21, 17.5, 21, 20.5, 18.0);
+                fillPoly(g, 9.5, 8.2, 9.5, 15.8, 15.8, 12.5, 15.8, 11.5);
+            }
+            case SUN -> {
+                chamferRect(g, 8.5, 8.5, 7, 7, 1.5, 1.5, 1.5, 1.5, false);
+                seg(g, 12, 2.5, 12, 5.5);
+                seg(g, 12, 18.5, 12, 21.5);
+                seg(g, 2.5, 12, 5.5, 12);
+                seg(g, 18.5, 12, 21.5, 12);
+                seg(g, 5.2, 5.2, 7.3, 7.3);
+                seg(g, 16.7, 16.7, 18.8, 18.8);
+                seg(g, 18.8, 5.2, 16.7, 7.3);
+                seg(g, 7.3, 16.7, 5.2, 18.8);
+            }
+            case MOON -> {
+                // 弯月：外侧多段切角，内侧折线
+                poly(g, true,
+                        15.5, 3.5, 9.5, 4.2, 5.2, 8.5, 5.2, 15.5, 9.5, 19.8, 16.5, 19.8, 19.5, 16.5,
+                        14.0, 16.2, 10.8, 13.0, 10.8, 9.2, 14.0, 6.2);
+            }
+            case DOCK -> {
+                chamferRect(g, 2.5, 4.5, 19, 15, 2, 0, 2, 0, false);
+                seg(g, 7.5, 4.5, 7.5, 19.5);
+                seg(g, 16.5, 4.5, 16.5, 19.5);
+                g.setStroke(THIN_STROKE);
+                seg(g, 4.5, 9.5, 6.0, 9.5);
+                seg(g, 4.5, 14.5, 6.0, 14.5);
+                seg(g, 18.0, 9.5, 19.5, 9.5);
+                seg(g, 18.0, 14.5, 19.5, 14.5);
+            }
+            case BACK -> {
+                poly(g, false, 11, 5.5, 4.5, 12, 11, 18.5);
+                seg(g, 5.5, 12, 20.5, 12);
+            }
+            case CHEVRON_LEFT -> poly(g, false, 15.5, 5.5, 9.0, 12, 15.5, 18.5);
+            case CHEVRON_RIGHT -> poly(g, false, 8.5, 5.5, 15.0, 12, 8.5, 18.5);
+            case CHEVRON_DOWN -> poly(g, false, 5.5, 8.5, 12, 15.0, 18.5, 8.5);
+            case CHEVRON_UP -> poly(g, false, 5.5, 15.5, 12, 9.0, 18.5, 15.5);
+            case MENU -> {
+                seg(g, 3.5, 6.5, 20.5, 6.5);
+                seg(g, 3.5, 12, 17.5, 12);
+                seg(g, 3.5, 17.5, 20.5, 17.5);
+            }
+
+            // ---------------- 动作 ----------------
+            case PLAY -> fillPoly(g, 6.5, 4.5, 6.5, 19.5, 19.0, 12.8, 19.0, 11.2);
+            case PAUSE -> {
+                fillPoly(g, 5.5, 6.5, 7.5, 4.5, 10.2, 4.5, 10.2, 19.5, 5.5, 19.5);
+                fillPoly(g, 13.8, 6.5, 15.8, 4.5, 18.5, 4.5, 18.5, 19.5, 13.8, 19.5);
+            }
+            case STOP -> chamferRect(g, 5.5, 5.5, 13, 13, 2.5, 0, 2.5, 0, true);
+            case RESUME -> {
+                // 逆时针切角弧箭头 + 中间小三角（与 REFRESH / ROTATE 一眼区分）
+                poly(g, false, 18.5, 9.5, 15.5, 5, 8.5, 5, 4.5, 9, 4.5, 15, 8.5, 19, 15.5, 19, 19.0, 15.5);
+                poly(g, false, 19.5, 5.0, 18.5, 9.8, 13.8, 9.0);
+                fillPoly(g, 10.0, 9.5, 10.0, 14.5, 14.2, 12.0);
+            }
+            case QUEUE_ADD -> {
+                seg(g, 3.5, 6.0, 20.5, 6.0);
+                seg(g, 3.5, 11.5, 20.5, 11.5);
+                seg(g, 3.5, 17.0, 12.0, 17.0);
+                seg(g, 14.5, 17.0, 21.0, 17.0);
+                seg(g, 17.75, 13.75, 17.75, 20.25);
+            }
+            case QUEUE_NEXT -> {
+                seg(g, 3.5, 6.0, 20.5, 6.0);
+                seg(g, 3.5, 12.0, 11.5, 12.0);
+                seg(g, 3.5, 18.0, 20.5, 18.0);
+            }
+            case CHECK -> poly(g, false, 4.0, 12.5, 9.5, 18.0, 20.0, 6.5);
+            case PLUS -> {
+                seg(g, 4.5, 12, 19.5, 12);
+                seg(g, 12, 4.5, 12, 19.5);
+            }
+            case MINUS -> seg(g, 4.5, 12, 19.5, 12);
+            case REFRESH -> {
+                // 两段互追弧箭头 + 中心小方块
+                poly(g, false, 5, 9.5, 8, 4.5, 16, 4.5, 19, 8.5);
+                poly(g, false, 15, 8.5, 19.2, 8.5, 19.2, 4.3);
+                poly(g, false, 19, 14.5, 16, 19.5, 8, 19.5, 5, 15.5);
+                poly(g, false, 9, 15.5, 4.8, 15.5, 4.8, 19.7);
+                dot(g, 12, 12, 2.8);
+            }
+            case SCAN_STORAGE -> {
+                // 箱子轮廓 + 右上角叠小透镜
+                poly(g, false, 11.5, 6.5, 3, 6.5, 3, 17.5, 5.5, 20, 16.5, 20, 19, 17.5, 19, 14);
+                seg(g, 3, 12, 12.5, 12);
+                chamferRect(g, 13.5, 2.5, 8, 8, 2, 2, 2, 2, false);
+                seg(g, 19.8, 9.2, 22, 11.5);
+            }
+            case TARGET -> {
+                // 方形准星：四段带缺口边框 + 四向刻度
+                poly(g, false, 5, 9.5, 5, 5, 9.5, 5);
+                poly(g, false, 14.5, 5, 19, 5, 19, 9.5);
+                poly(g, false, 19, 14.5, 19, 19, 14.5, 19);
+                poly(g, false, 9.5, 19, 5, 19, 5, 14.5);
+                seg(g, 12, 2, 12, 5.5);
+                seg(g, 12, 18.5, 12, 22);
+                seg(g, 2, 12, 5.5, 12);
+                seg(g, 18.5, 12, 22, 12);
+            }
+            case FILTER -> poly(g, true, 3.5, 4.5, 20.5, 4.5, 14, 12, 14, 18.5, 10, 20.5, 10, 12);
+            case SORT -> {
+                // 长中短三条横线 + 右侧下箭头
+                seg(g, 3, 6, 13.5, 6);
+                seg(g, 3, 12, 11.0, 12);
+                seg(g, 3, 18, 8.5, 18);
+                seg(g, 17.5, 5.5, 17.5, 18.5);
+                poly(g, false, 14.0, 15.0, 17.5, 18.8, 21.0, 15.0);
+            }
+            case MORE -> {
+                dot(g, 5.5, 12, 3.0);
+                dot(g, 12.0, 12, 3.0);
+                dot(g, 18.5, 12, 3.0);
+            }
+            case EDIT -> {
+                poly(g, true, 4, 20, 5, 15, 16.5, 3.5, 20.5, 7.5, 9, 19);
+                seg(g, 13.5, 6.5, 17.5, 10.5);
+            }
+            case SAVE -> {
+                chamferRect(g, 3.5, 3.5, 17, 17, 0, 4, 0, 0, false);
+                poly(g, false, 8, 3.5, 8, 9, 14.5, 9, 14.5, 3.5);
+                poly(g, false, 7, 20.5, 7, 14, 17, 14, 17, 20.5);
+            }
+            case COPY -> {
+                chamferRect(g, 8.5, 8.5, 12, 12, 2, 0, 2, 0, false);
+                poly(g, false, 6.5, 15.5, 3.5, 15.5, 3.5, 5.5, 5.5, 3.5, 15.5, 3.5, 15.5, 6.5);
+            }
+            case TRASH -> {
+                seg(g, 3.5, 6.5, 20.5, 6.5);
+                poly(g, false, 8.5, 6.5, 9.5, 3.5, 14.5, 3.5, 15.5, 6.5);
+                poly(g, false, 5.5, 6.5, 7.2, 20.5, 16.8, 20.5, 18.5, 6.5);
+                g.setStroke(THIN_STROKE);
+                seg(g, 10.2, 10, 10.6, 17);
+                seg(g, 13.8, 10, 13.4, 17);
+            }
+            case PIN -> {
+                poly(g, true, 13.5, 3.5, 20.5, 10.5, 17.5, 11.5, 14, 15, 14, 18.5, 5.5, 10, 9, 10, 12.5, 6.5);
+                seg(g, 9.5, 14.5, 3.5, 20.5);
+            }
+            case HEART -> {
+                // 直线与 45° 线段拼成的像素工业心
+                poly(g, true,
+                        12, 20.0, 4.0, 12.0, 4.0, 7.5, 6.8, 4.8, 10.0, 4.8,
+                        12, 7.0, 14.0, 4.8, 17.2, 4.8, 20.0, 7.5, 20.0, 12.0);
+            }
+            case PATTERN -> {
+                // 右上切角卡片 + 小合成格
+                chamferRect(g, 4, 3, 16, 18, 0, 4.5, 0, 0, false);
+                g.setStroke(THIN_STROKE);
+                g.draw(new Rectangle2D.Double(7.2, 9.5, 4.0, 4.0));
+                g.draw(new Rectangle2D.Double(12.2, 9.5, 4.0, 4.0));
+                g.draw(new Rectangle2D.Double(7.2, 14.5, 4.0, 4.0));
+                g.draw(new Rectangle2D.Double(12.2, 14.5, 4.0, 4.0));
+            }
+            case BAN -> {
+                chamferRect(g, 3.5, 3.5, 17, 17, 3.5, 3.5, 3.5, 3.5, false);
+                seg(g, 6.2, 6.2, 17.8, 17.8);
+            }
+            case DOWNLOAD -> {
+                seg(g, 12, 3.5, 12, 15.0);
+                poly(g, false, 7.2, 10.5, 12, 15.3, 16.8, 10.5);
+                poly(g, false, 3.5, 15.5, 3.5, 18.5, 5.5, 20.5, 18.5, 20.5, 20.5, 18.5, 20.5, 15.5);
+            }
+            case SEND -> {
+                poly(g, true, 3.5, 10.5, 20.5, 3.5, 14.0, 20.5, 11.0, 13.0);
+                seg(g, 11.0, 13.0, 19.5, 4.5);
+            }
+            case FOLDER -> poly(g, true, 3, 5.5, 9.5, 5.5, 12, 8, 21, 8, 21, 17, 19, 19, 3, 19);
+            case BOLT -> poly(g, false, 13.8, 3.0, 6.5, 12.2, 12.5, 12.2, 10.2, 21.0);
+
+            // ---------------- 视图和信息 ----------------
+            case TREE -> {
+                g.draw(new Rectangle2D.Double(9.5, 3.5, 5, 4.5));
+                seg(g, 12, 8.0, 12, 12.0);
+                poly(g, false, 6, 15.8, 6, 12.0, 18, 12.0, 18, 15.8);
+                g.draw(new Rectangle2D.Double(3.5, 16.0, 5, 4.5));
+                g.draw(new Rectangle2D.Double(15.5, 16.0, 5, 4.5));
+            }
+            case LIST -> {
+                for (double y : new double[] { 6.0, 12.0, 18.0 }) {
+                    dot(g, 4.8, y, 2.4);
+                    seg(g, 9.0, y, 20.5, y);
+                }
+            }
+            case STEPS -> {
+                seg(g, 7.5, 4.5, 7.5, 19.5);
+                for (double y : new double[] { 5.5, 12.0, 18.5 }) {
+                    dot(g, 7.5, y, 4.0);
+                    seg(g, 12.0, y, 20.0, y);
+                }
+            }
+            case MATERIALS -> {
+                g.setStroke(THIN_STROKE);
+                for (double y : new double[] { 4.2, 10.2, 16.2 }) {
+                    g.draw(new Rectangle2D.Double(3.5, y, 4.2, 4.2));
+                    seg(g, 10.5, y + 2.1, 20.5, y + 2.1);
+                }
+            }
+            case FIT -> {
+                poly(g, false, 3.5, 8.5, 3.5, 3.5, 8.5, 3.5);
+                poly(g, false, 15.5, 3.5, 20.5, 3.5, 20.5, 8.5);
+                poly(g, false, 20.5, 15.5, 20.5, 20.5, 15.5, 20.5);
+                poly(g, false, 8.5, 20.5, 3.5, 20.5, 3.5, 15.5);
+                dot(g, 12, 12, 3.0);
+            }
+            case EXPAND -> {
+                poly(g, false, 3.5, 9, 3.5, 3.5, 9, 3.5);
+                seg(g, 3.5, 3.5, 9.0, 9.0);
+                poly(g, false, 15, 3.5, 20.5, 3.5, 20.5, 9);
+                seg(g, 20.5, 3.5, 15.0, 9.0);
+                poly(g, false, 20.5, 15, 20.5, 20.5, 15, 20.5);
+                seg(g, 20.5, 20.5, 15.0, 15.0);
+                poly(g, false, 9, 20.5, 3.5, 20.5, 3.5, 15);
+                seg(g, 3.5, 20.5, 9.0, 15.0);
+            }
+            case COLLAPSE -> {
+                poly(g, false, 9.5, 4.0, 9.5, 9.5, 4.0, 9.5);
+                seg(g, 3.5, 3.5, 9.5, 9.5);
+                poly(g, false, 14.5, 4.0, 14.5, 9.5, 20.0, 9.5);
+                seg(g, 20.5, 3.5, 14.5, 9.5);
+                poly(g, false, 14.5, 20.0, 14.5, 14.5, 20.0, 14.5);
+                seg(g, 20.5, 20.5, 14.5, 14.5);
+                poly(g, false, 9.5, 20.0, 9.5, 14.5, 4.0, 14.5);
+                seg(g, 3.5, 20.5, 9.5, 14.5);
+            }
+            case CLOCK -> {
+                chamferRect(g, 3.5, 3.5, 17, 17, 4.8, 4.8, 4.8, 4.8, false);
+                poly(g, false, 12, 7.0, 12, 12.2, 16.2, 14.2);
+            }
+            case WARNING -> {
+                poly(g, true, 10.6, 4.0, 13.4, 4.0, 20.5, 19.5, 3.5, 19.5);
+                seg(g, 12, 8.5, 12, 13.8);
+                dot(g, 12, 16.5, 2.2);
+            }
+            case ERROR -> {
+                chamferRect(g, 3.5, 3.5, 17, 17, 4.8, 4.8, 4.8, 4.8, false);
+                seg(g, 8.5, 8.5, 15.5, 15.5);
+                seg(g, 15.5, 8.5, 8.5, 15.5);
+            }
+            case INFO -> {
+                chamferRect(g, 3.5, 3.5, 17, 17, 3, 0, 3, 0, false);
+                dot(g, 12, 7.6, 2.2);
+                seg(g, 12, 10.8, 12, 17.2);
+            }
+            case FLUID -> {
+                // 折线收口水滴
+                poly(g, true, 12, 3.2, 18.2, 11.8, 18.2, 16.0, 14.5, 20.2, 9.5, 20.2, 5.8, 16.0, 5.8, 11.8);
+                g.setStroke(THIN_STROKE);
+                seg(g, 9.0, 15.2, 11.2, 17.2);
+            }
+            case ITEM -> isoCube(g, 12, 12, 8.2);
+            case EYE -> {
+                poly(g, true, 2.5, 12, 8.0, 6.2, 16.0, 6.2, 21.5, 12, 16.0, 17.8, 8.0, 17.8);
+                dot(g, 12, 12, 4.4);
+            }
+
+            // ---------------- 工作区和设备类型 ----------------
+            case MACHINE -> {
+                chamferRect(g, 3.5, 3.5, 17, 17, 2, 0, 2, 0, false);
+                chamferRect(g, 8.2, 8.2, 7.6, 7.6, 2.2, 2.2, 2.2, 2.2, false);
+                dot(g, 6.2, 6.2, 1.6);
+                dot(g, 17.8, 6.2, 1.6);
+                dot(g, 17.8, 17.8, 1.6);
+                dot(g, 6.2, 17.8, 1.6);
+            }
+            case MULTIBLOCK -> {
+                g.setStroke(THIN_STROKE);
+                g.draw(new Rectangle2D.Double(3.5, 3.5, 7.8, 7.8));
+                g.draw(new Rectangle2D.Double(12.7, 3.5, 7.8, 7.8));
+                g.draw(new Rectangle2D.Double(3.5, 12.7, 7.8, 7.8));
+                g.draw(new Rectangle2D.Double(12.7, 12.7, 7.8, 7.8));
+                dot(g, 7.4, 7.4, 3.0); // 左上控制器带窗
+            }
+            case STEAM -> {
+                chamferRect(g, 4.0, 11.0, 16.0, 9.5, 2, 0, 2, 0, false);
+                g.setStroke(THIN_STROKE);
+                poly(g, false, 7.5, 9.2, 6.5, 6.5, 8.5, 3.5);
+                poly(g, false, 12.0, 9.2, 11.0, 6.5, 13.0, 3.5);
+                poly(g, false, 16.5, 9.2, 15.5, 6.5, 17.5, 3.5);
+            }
+            case FURNACE -> {
+                chamferRect(g, 3.5, 3.5, 17, 17, 2, 0, 2, 0, false);
+                poly(g, true, 7.2, 18.0, 8.8, 11.0, 15.2, 11.0, 16.8, 18.0);
+                fillPoly(g, 12.0, 12.5, 14.0, 16.8, 10.0, 16.8);
+            }
+            case CRAFT_TABLE -> {
+                chamferRect(g, 3.5, 3.5, 17, 17, 2, 2, 2, 2, false);
+                g.setStroke(THIN_STROKE);
+                seg(g, 9.2, 3.8, 9.2, 20.2);
+                seg(g, 14.8, 3.8, 14.8, 20.2);
+                seg(g, 3.8, 9.2, 20.2, 9.2);
+                seg(g, 3.8, 14.8, 20.2, 14.8);
+            }
+            case TANK -> {
+                chamferRect(g, 6.0, 3.0, 12.0, 18.0, 3, 3, 3, 3, false);
+                g.setStroke(THIN_STROKE);
+                seg(g, 13.5, 8.0, 17.5, 8.0);
+                seg(g, 12.0, 12.0, 17.5, 12.0);
+                seg(g, 13.5, 16.0, 17.5, 16.0);
+            }
+            case DRAWER -> {
+                chamferRect(g, 3.5, 3.5, 17, 17, 2, 0, 2, 0, false);
+                seg(g, 12.0, 3.5, 12.0, 20.5);
+                seg(g, 3.5, 12.0, 20.5, 12.0);
+                g.setStroke(THIN_STROKE);
+                seg(g, 6.2, 7.8, 9.3, 7.8);
+                seg(g, 14.7, 7.8, 17.8, 7.8);
+                seg(g, 6.2, 16.2, 9.3, 16.2);
+                seg(g, 14.7, 16.2, 17.8, 16.2);
+            }
+            case BARREL -> {
+                poly(g, true, 7.0, 3.5, 17.0, 3.5, 19.5, 8.0, 19.5, 16.0, 17.0, 20.5, 7.0, 20.5, 4.5, 16.0, 4.5, 8.0);
+                seg(g, 4.8, 9.0, 19.2, 9.0);
+                seg(g, 4.8, 15.0, 19.2, 15.0);
+            }
+            case ME_NETWORK -> {
+                poly(g, true, 12, 3.0, 19.8, 7.5, 19.8, 16.5, 12, 21.0, 4.2, 16.5, 4.2, 7.5);
+                dot(g, 12, 12, 3.4);
+                g.setStroke(THIN_STROKE);
+                seg(g, 12, 12, 12, 3.5);
+                seg(g, 12, 12, 19.2, 16.2);
+                seg(g, 12, 12, 4.8, 16.2);
+            }
+            case WORK_RANGE -> {
+                poly(g, false, 3.5, 10.5, 3.5, 3.5, 10.5, 3.5);
+                poly(g, false, 20.5, 13.5, 20.5, 20.5, 13.5, 20.5);
+                g.setStroke(DASH_STROKE);
+                seg(g, 6.5, 6.5, 17.5, 17.5);
+            }
+            case CLAIM -> {
+                seg(g, 6.0, 3.5, 6.0, 20.5);
+                poly(g, true, 6.0, 4.5, 19.5, 4.5, 16.5, 12.5, 6.0, 12.5);
+            }
+            case LINES -> {
+                g.draw(new Rectangle2D.Double(3.0, 4.0, 4.8, 4.8));
+                dot(g, 12.0, 12.0, 4.8);
+                g.draw(new Rectangle2D.Double(16.2, 15.2, 4.8, 4.8));
+                poly(g, false, 7.8, 6.4, 12.0, 6.4, 12.0, 9.6);
+                poly(g, false, 12.0, 14.4, 12.0, 17.6, 16.2, 17.6);
+            }
+            case LINE_CONTINUOUS -> {
+                poly(g, false, 4.5, 9.5, 4.5, 6.0, 7.0, 3.5, 17.0, 3.5, 19.5, 6.0, 19.5, 9.5);
+                poly(g, false, 16.5, 7.5, 19.5, 10.0, 21.5, 7.0);
+                poly(g, false, 19.5, 14.5, 19.5, 18.0, 17.0, 20.5, 7.0, 20.5, 4.5, 18.0, 4.5, 14.5);
+                poly(g, false, 7.5, 16.5, 4.5, 14.0, 2.5, 17.0);
+                g.draw(new Rectangle2D.Double(9.5, 9.5, 5.0, 5.0));
+            }
+            case LINE_AREA -> {
+                g.setStroke(DASH_STROKE);
+                g.draw(new Rectangle2D.Double(3.5, 3.5, 17, 17));
+                g.setStroke(MAIN_STROKE);
+                chamferRect(g, 8.5, 8.5, 7.0, 7.0, 1.5, 0, 1.5, 0, true);
+            }
+            case WRENCH -> {
+                // 45° 开口扳手（宽口 C 形颚，16px 仍清晰辨识）
+                poly(g, false, 15.2, 3.2, 12.2, 6.2, 14.5, 9.5, 17.8, 11.8, 20.8, 8.8);
+                poly(g, false, 15.2, 3.2, 12.2, 3.2, 9.8, 5.6, 9.8, 10.2, 13.8, 14.2, 18.4, 14.2, 20.8, 11.8, 20.8, 8.8);
+                seg(g, 11.2, 12.8, 4.0, 20.0);
+                seg(g, 3.2, 19.2, 4.8, 20.8);
+            }
+
+            // ---------------- 设置分组 ----------------
+            case PALETTE -> {
+                poly(g, true, 12, 3.5, 18.5, 5.5, 20.5, 11.5, 17.0, 15.0, 14.5, 15.0, 14.5, 18.5, 11.0, 20.5, 5.5, 18.0, 3.5, 11.5, 6.0, 5.5);
+                dot(g, 8.2, 9.5, 2.2);
+                dot(g, 13.5, 7.8, 2.2);
+                dot(g, 16.2, 11.5, 2.2);
+            }
+            case ISLAND, ISLAND_DOT -> {
+                chamferRect(g, 2.5, 7.5, 19, 9, 3, 3, 3, 3, false);
+                seg(g, 6.5, 12.0, 12.0, 12.0);
+            }
+            case ROUTE -> {
+                dot(g, 5.5, 18.5, 3.2);
+                g.draw(new Rectangle2D.Double(10.2, 9.8, 3.6, 3.6));
+                dot(g, 18.5, 5.5, 3.6);
+                poly(g, false, 7.0, 17.0, 12.0, 17.0, 12.0, 13.4);
+                poly(g, false, 12.0, 9.8, 12.0, 5.5, 16.5, 5.5);
+            }
+            case CUBE_3D -> isoCube(g, 12, 12, 8.2);
+            case SPEAKER -> {
+                poly(g, true, 3.5, 9.0, 8.0, 9.0, 13.5, 4.5, 13.5, 19.5, 8.0, 15.0, 3.5, 15.0);
+                g.setStroke(THIN_STROKE);
+                poly(g, false, 16.2, 9.0, 18.0, 11.0, 18.0, 13.0, 16.2, 15.0);
+                poly(g, false, 18.8, 6.5, 21.2, 9.5, 21.2, 14.5, 18.8, 17.5);
+            }
+            case KEYBOARD -> {
+                chamferRect(g, 3.5, 4.0, 17, 16, 2.5, 2.5, 2.5, 2.5, false);
+                g.setStroke(THIN_STROKE);
+                chamferRect(g, 6.5, 6.5, 11, 10, 1.5, 1.5, 1.5, 1.5, false);
+            }
+            case AI_SPARK -> {
+                fillPoly(g, 12, 3.0, 14.4, 9.6, 21.0, 12, 14.4, 14.4, 12, 21.0, 9.6, 14.4, 3.0, 12, 9.6, 9.6);
+                dot(g, 18.8, 5.2, 2.0);
+            }
+            case SERVER -> {
+                chamferRect(g, 3.5, 3.5, 17, 7.5, 2, 0, 2, 0, false);
+                chamferRect(g, 3.5, 13.0, 17, 7.5, 2, 0, 2, 0, false);
+                seg(g, 6.5, 7.25, 12.0, 7.25);
+                seg(g, 6.5, 16.75, 12.0, 16.75);
+            }
+
+            // ---------------- 任务浮窗 ----------------
+            case FPS -> {
+                chamferRect(g, 3.0, 4.5, 18, 15, 2.5, 0, 2.5, 0, false);
+                g.setStroke(THIN_STROKE);
+                poly(g, false, 5.0, 14.5, 8.2, 14.5, 10.2, 8.5, 13.0, 16.0, 15.5, 11.0, 19.0, 11.0);
+            }
+            case PING -> {
+                g.fill(new Rectangle2D.Double(4.0, 14.5, 3.5, 6.0));
+                g.fill(new Rectangle2D.Double(10.25, 9.5, 3.5, 11.0));
+                g.fill(new Rectangle2D.Double(16.5, 4.5, 3.5, 16.0));
+            }
+            case MUSIC -> {
+                poly(g, false, 8.5, 16.5, 8.5, 5.5, 18.5, 3.8, 18.5, 14.5);
+                dot(g, 6.8, 17.5, 4.0);
+                dot(g, 16.8, 15.5, 4.0);
+            }
+
+            // ---------------- 旧版工具线性图标（按 45° 规则重画） ----------------
+            case SPECIAL_LEAF -> {
+                poly(g, true, 12, 3.5, 18.5, 9.5, 16.8, 16.5, 12, 19.0, 7.2, 16.5, 5.5, 9.5);
+                seg(g, 12, 8.0, 12, 21.0);
+            }
+            case ORESIM -> {
+                chamferRect(g, 4, 4, 16, 16, 4.5, 4.5, 4.5, 4.5, false);
+                poly(g, true, 12, 8.2, 15.8, 12, 12, 15.8, 8.2, 12);
+                seg(g, 12, 2, 12, 5.2);
+                seg(g, 12, 18.8, 12, 22);
+                seg(g, 2, 12, 5.2, 12);
+                seg(g, 18.8, 12, 22, 12);
+            }
+            case TINKERS -> {
+                seg(g, 4.5, 19.5, 13.5, 10.5);
+                fillPoly(g, 9.5, 6.5, 13.5, 3.5, 20.5, 10.5, 17.5, 14.5);
+            }
+            case WORLD -> {
+                chamferRect(g, 3.5, 3.5, 17, 17, 4.5, 4.5, 4.5, 4.5, false);
+                fillPoly(g, 16.5, 7.5, 13.2, 13.2, 7.5, 16.5, 10.8, 10.8);
+            }
+
+            // ---------------- 俯视建造：模式 / 工具 / 顶栏 ----------------
+            case MODE_INTERACT -> {
+                // 手指点击方块
+                g.draw(new Rectangle2D.Double(4.0, 13.5, 8.5, 7.0));
+                poly(g, false, 11.5, 12.0, 11.5, 5.5, 14.5, 5.5, 14.5, 10.5, 19.5, 10.5, 19.5, 16.5, 15.5, 18.5);
+                seg(g, 6.5, 7.0, 9.0, 9.5);
+            }
+            case MODE_LINK -> {
+                // 链节连着箱子
+                chamferRect(g, 3.0, 4.5, 9.0, 6.0, 2, 2, 2, 2, false);
+                seg(g, 9.5, 7.5, 14.5, 12.5);
+                chamferRect(g, 11.5, 11.5, 9.5, 8.5, 0, 0, 2, 2, false);
+                seg(g, 11.5, 15.0, 21.0, 15.0);
+            }
+            case ROTATE -> {
+                // 弧箭头绕一个方块（与 REFRESH / RESUME 明显区分）
+                poly(g, false, 18.5, 7.5, 15.5, 4.0, 8.5, 4.0, 4.0, 8.5, 4.0, 15.5, 8.5, 20.0, 15.5, 20.0, 19.5, 16.0);
+                poly(g, false, 15.0, 7.5, 19.2, 7.5, 19.2, 3.3);
+                g.draw(new Rectangle2D.Double(9.5, 9.5, 5.0, 5.0));
+            }
+            case MODE_FUNNEL -> {
+                poly(g, true, 4.5, 3.5, 19.5, 3.5, 14.0, 10.5, 10.0, 10.5);
+                g.draw(new Rectangle2D.Double(8.0, 14.0, 8.0, 6.5));
+                seg(g, 12.0, 10.5, 12.0, 13.8);
+            }
+            case PROJECTION -> {
+                g.setStroke(DASH_STROKE);
+                isoCube(g, 12, 12, 8.2);
+            }
+            case BLUEPRINTS -> {
+                // 一卷半展开图纸，右边卷起，中间小线框方块
+                poly(g, false, 16.0, 5.5, 4.5, 5.5, 3.0, 7.0, 3.0, 18.5, 16.0, 18.5);
+                chamferRect(g, 16.0, 4.0, 4.5, 16.0, 1.5, 1.5, 1.5, 1.5, false);
+                g.setStroke(THIN_STROKE);
+                isoCube(g, 9.5, 12.0, 3.6);
+            }
+            case CULL -> {
+                // 方块被斜线切掉一半
+                poly(g, false, 4.5, 15.5, 4.5, 4.5, 15.5, 4.5);
+                seg(g, 3.5, 20.5, 20.5, 3.5);
+                g.setStroke(DASH_STROKE);
+                poly(g, false, 8.5, 19.5, 19.5, 19.5, 19.5, 8.5);
+            }
+            case DEMOLISH -> {
+                // 方块裂成两半
+                poly(g, true, 3.5, 5.0, 10.5, 5.0, 9.2, 10.5, 11.2, 14.0, 9.5, 19.5, 3.5, 19.5);
+                poly(g, true, 13.5, 4.5, 20.5, 4.5, 20.5, 19.0, 13.5, 19.0, 15.0, 13.8, 12.8, 10.2);
+            }
+            case REGION -> {
+                poly(g, true, 12, 5.0, 20.0, 12.0, 12, 19.0, 4.0, 12.0);
+                dot(g, 12, 5.0, 3.0);
+                dot(g, 20.0, 12.0, 3.0);
+                dot(g, 12, 19.0, 3.0);
+                dot(g, 4.0, 12.0, 3.0);
+            }
+            case NAVIGATE -> fillPoly(g, 19.5, 4.5, 12.5, 20.0, 10.5, 13.5, 4.0, 11.5);
+            case CHUNK_VIEW -> {
+                g.draw(new Rectangle2D.Double(4.0, 4.0, 16.0, 16.0));
+                seg(g, 12.0, 4.0, 12.0, 20.0);
+                seg(g, 4.0, 12.0, 20.0, 12.0);
+                seg(g, 2.0, 4.0, 4.0, 4.0);
+                seg(g, 20.0, 20.0, 22.0, 20.0);
+            }
+            case DEVELOPER -> {
+                poly(g, false, 8.0, 6.5, 3.0, 12.0, 8.0, 17.5);
+                poly(g, false, 16.0, 6.5, 21.0, 12.0, 16.0, 17.5);
+                seg(g, 13.8, 5.5, 10.2, 18.5);
+            }
+            case FILTER_BLOCK -> {
+                poly(g, true, 3.5, 3.5, 16.5, 3.5, 11.5, 10.0, 8.5, 10.0);
+                g.draw(new Rectangle2D.Double(13.0, 13.0, 7.5, 7.5));
+                seg(g, 10.0, 10.0, 10.0, 17.0);
+            }
+            case GUIDE -> {
+                poly(g, true, 3.0, 5.5, 11.5, 7.0, 11.5, 19.0, 3.0, 17.5);
+                poly(g, true, 21.0, 5.5, 12.5, 7.0, 12.5, 19.0, 21.0, 17.5);
+            }
+            case OPERATING_MODE -> {
+                chamferRect(g, 3.5, 14.5, 17.0, 6.0, 2, 2, 0, 0, false);
+                seg(g, 12.0, 14.5, 17.5, 5.5);
+                dot(g, 18.0, 5.0, 3.2);
+            }
+            case QUEST_DETECT -> {
+                chamferRect(g, 4.0, 3.5, 14.5, 17.0, 0, 2.5, 0, 0, false);
+                seg(g, 7.5, 3.5, 7.5, 20.5);
+                seg(g, 13.0, 7.5, 13.0, 13.2);
+                dot(g, 13.0, 16.2, 2.2);
+            }
+            case QUICK_BUILD -> {
+                g.setStroke(THIN_STROKE);
+                isoCube(g, 9.0, 13.5, 5.5);
+                g.setStroke(MAIN_STROKE);
+                poly(g, false, 18.0, 3.0, 13.8, 9.2, 17.8, 9.2, 15.2, 14.5);
+            }
+            case ULTIMINE -> {
+                // 镐头外套连锁弧
+                seg(g, 5.0, 19.0, 14.5, 9.5);
+                poly(g, false, 9.5, 5.5, 15.0, 6.5, 18.5, 12.0);
+                g.setStroke(THIN_STROKE);
+                poly(g, false, 16.0, 3.0, 20.5, 5.5, 21.0, 10.5);
+                poly(g, false, 3.0, 13.5, 3.5, 8.5, 7.5, 4.5);
+            }
+
+            // ---------------- 俯视建造：13 种等轴单元线框形状 ----------------
+            case SHAPE_SINGLE -> {
+                g.setStroke(THIN_STROKE);
+                isoCube(g, 12, 12, 6.5);
+            }
+            case SHAPE_LINE -> {
+                g.setStroke(THIN_STROKE);
+                for (int i = 0; i < 4; i++) {
+                    unitCube(g, 5.5 + i * 4.3, 16.5 - i * 3.0, 2.5);
+                }
+            }
+            case SHAPE_WALL -> {
+                g.setStroke(THIN_STROKE);
+                for (int c = 0; c < 4; c++) {
+                    for (int r = 0; r < 3; r++) {
+                        unitCube(g, 5.2 + c * 4.5, 6.2 + r * 4.2 + c * 1.1, 1.9);
+                    }
+                }
+            }
+            case SHAPE_SURFACE -> {
+                g.setStroke(THIN_STROKE);
+                for (int gx = 0; gx < 3; gx++) {
+                    for (int gz = 0; gz < 3; gz++) {
+                        double cx = 12.0 + (gx - gz) * 3.6;
+                        double cy = 7.5 + (gx + gz) * 2.1;
+                        unitCube(g, cx, cy, 2.0);
+                    }
+                }
+            }
+            case SHAPE_BOX -> {
+                g.setStroke(THIN_STROKE);
+                isoCube(g, 12, 12, 8.5);
+                // 边上单位刻度表达体块结构
+                seg(g, 12, 7.8, 15.7, 9.9);
+                seg(g, 12, 7.8, 8.3, 9.9);
+                seg(g, 8.3, 14.1, 12, 16.2);
+                seg(g, 15.7, 14.1, 12, 16.2);
+            }
+            case SHAPE_ROUND -> {
+                g.setStroke(THIN_STROKE);
+                for (int i = 0; i < 8; i++) {
+                    double ang = i * Math.PI / 4.0;
+                    unitCube(g, 12.0 + Math.cos(ang) * 7.2, 12.0 + Math.sin(ang) * 4.6, 1.9);
+                }
+            }
+            case SHAPE_CYLINDER -> {
+                g.setStroke(THIN_STROKE);
+                poly(g, true, 7.5, 5.0, 16.5, 5.0, 19.5, 7.5, 16.5, 10.0, 7.5, 10.0, 4.5, 7.5);
+                poly(g, true, 7.5, 14.0, 16.5, 14.0, 19.5, 16.5, 16.5, 19.0, 7.5, 19.0, 4.5, 16.5);
+                seg(g, 4.5, 7.5, 4.5, 16.5);
+                seg(g, 19.5, 7.5, 19.5, 16.5);
+                seg(g, 12.0, 10.0, 12.0, 19.0);
+            }
+            case SHAPE_BALL -> {
+                g.setStroke(THIN_STROKE);
+                chamferRect(g, 4.0, 4.0, 16.0, 16.0, 4.8, 4.8, 4.8, 4.8, false);
+                poly(g, true, 4.2, 12.0, 8.2, 9.2, 15.8, 9.2, 19.8, 12.0, 15.8, 14.8, 8.2, 14.8);
+                poly(g, true, 12.0, 4.2, 14.8, 8.2, 14.8, 15.8, 12.0, 19.8, 9.2, 15.8, 9.2, 8.2);
+            }
+            case SHAPE_CHAIN -> {
+                g.setStroke(THIN_STROKE);
+                unitCube(g, 6.0, 17.0, 2.4);
+                unitCube(g, 10.2, 12.5, 2.4);
+                unitCube(g, 14.0, 14.5, 2.4);
+                unitCube(g, 18.0, 7.5, 2.4);
+                seg(g, 11.8, 10.6, 16.2, 8.8);
+            }
+            case SHAPE_STAIR -> {
+                g.setStroke(THIN_STROKE);
+                unitCube(g, 6.2, 17.2, 2.4);
+                unitCube(g, 10.2, 14.2, 2.4);
+                unitCube(g, 10.2, 17.8, 2.4);
+                unitCube(g, 14.2, 11.2, 2.4);
+                unitCube(g, 14.2, 14.8, 2.4);
+                unitCube(g, 18.2, 8.2, 2.4);
+            }
+            case SHAPE_TREE_FELL -> {
+                g.setStroke(THIN_STROKE);
+                unitCube(g, 12.0, 17.5, 2.3);
+                unitCube(g, 12.0, 13.0, 2.3);
+                unitCube(g, 12.0, 7.2, 3.6);
+                g.setStroke(MAIN_STROKE);
+                seg(g, 5.5, 19.5, 18.5, 15.0);
+            }
+            case SHAPE_FILL_LAKE -> {
+                g.setStroke(THIN_STROKE);
+                poly(g, true, 3.5, 11.5, 8.5, 6.5, 16.5, 6.5, 20.5, 12.0, 16.0, 17.5, 7.5, 17.5);
+                poly(g, false, 6.5, 11.0, 9.5, 9.8, 12.5, 11.0, 15.5, 9.8, 17.5, 11.0);
+                poly(g, false, 7.5, 14.5, 10.5, 13.3, 13.5, 14.5, 16.5, 13.3);
+            }
+            case SHAPE_FILL_CAVE -> {
+                g.setStroke(THIN_STROKE);
+                poly(g, false, 3.5, 19.0, 3.5, 10.0, 8.5, 4.5, 15.5, 4.5, 20.5, 10.0, 20.5, 19.0);
+                unitCube(g, 9.5, 15.8, 2.3);
+                unitCube(g, 14.5, 15.8, 2.3);
+                unitCube(g, 12.0, 11.5, 2.3);
+            }
+        }
     }
 }

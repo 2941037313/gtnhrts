@@ -1,15 +1,14 @@
 package com.gtnhrts.building.topdown.client.input.overlay;
 
+import com.gtnhrts.ui.glass.CommanderSkin;
+import com.gtnhrts.ui.glass.RtsIcons;
+import com.gtnhrts.ui.glass.RtsIcons.Icon;
 import com.gtnhrts.building.topdown.client.controller.ClientRtsController;
-import com.gtnhrts.building.topdown.client.screen.canvas.MinecraftUiCanvas;
 import com.gtnhrts.building.topdown.client.screen.standalone.BuilderScreen;
 import com.gtnhrts.building.topdown.client.screen.standalone.RtsCraftTerminalScreen;
 import com.gtnhrts.building.topdown.client.util.RtsClientUiUtil;
 import com.gtnhrts.building.topdown.common.persist.RtsClientUiStateStore;
 import com.gtnhrts.ui.core.geometry.UiRect;
-import com.gtnhrts.ui.kit.canvas.UiCompactFrameRenderer;
-import com.gtnhrts.ui.kit.canvas.UiChromeRenderer;
-import com.gtnhrts.ui.kit.theme.ContainerOverlayStyle;
 import com.gtnhrts.ui.kit.theme.UiColor;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.FontRenderer;
@@ -75,9 +74,6 @@ public final class OverlayLayoutHelper {
     public static final int OVERLAY_SEARCH_MAX = 64;
     public static final int OVERLAY_DRAG_W = 32;
     public static final long RETURN_PREVIEW_MS = 2000L;
-    public static final int INVENTORY_RTS_BUTTON_W = 70;
-    public static final int INVENTORY_RTS_BUTTON_H = 14;
-    public static final int INVENTORY_RTS_BUTTON_GAP = 4;
 
     // =========================================================================
     //  数据记录类
@@ -99,27 +95,6 @@ public final class OverlayLayoutHelper {
 
         public Rectangle area() {
             return this.area == null ? null : new Rectangle(this.area);
-        }
-    }
-
-    public static final class ButtonLayout {
-        private final int x, y, w, h;
-        public ButtonLayout(int x, int y, int w, int h) {
-            this.x = x; this.y = y; this.w = w; this.h = h;
-        }
-        public int x() { return x; }
-        public int y() { return y; }
-        public int w() { return w; }
-        public int h() { return h; }
-        @Override public boolean equals(Object other) {
-            if (this == other) return true;
-            if (!(other instanceof ButtonLayout)) return false;
-            ButtonLayout value = (ButtonLayout) other;
-            return x == value.x && y == value.y && w == value.w && h == value.h;
-        }
-        @Override public int hashCode() { return Objects.hash(x, y, w, h); }
-        @Override public String toString() {
-            return "ButtonLayout[x=" + x + ", y=" + y + ", w=" + w + ", h=" + h + ']';
         }
     }
 
@@ -408,7 +383,7 @@ public final class OverlayLayoutHelper {
                 ? MathHelper.clamp(OVERLAY_TARGET_GUI_SCALE / guiScale, 0.45D, 1.0D)
                 : 1.0D;
         int rows = extremeScale ? 2 : highScale ? 3 : STORAGE_ROWS;
-        return new OverlayProfile(guiScale, renderScale, rows, highScale);
+        return ContainerTools.fitProfile(new OverlayProfile(guiScale, renderScale, rows, highScale), ContainerTools.panelSpace());
     }
 
     /**
@@ -455,16 +430,17 @@ public final class OverlayLayoutHelper {
         return new Rectangle(rx, ry, rw, rh);
     }
 
-    public static int resolveOverlayX(int screenWidth, OverlayProfile profile) {
-        int minX = OVERLAY_MARGIN;
-        int maxX = Math.max(minX, screenWidth - currentOverlayWidth(profile) - OVERLAY_MARGIN);
-        return minX + (int) Math.round((maxX - minX) * ClientRtsController.get().getStoragePanelXNormalized());
-    }
+    record Limits(int x0, int y0, int x1, int y1) {}
 
-    public static int resolveOverlayY(int screenHeight, OverlayProfile profile) {
-        int minY = OVERLAY_MARGIN;
-        int maxY = Math.max(minY, screenHeight - overlayHeight(profile) - OVERLAY_MARGIN);
-        return minY + (int) Math.round((maxY - minY) * ClientRtsController.get().getStoragePanelYNormalized());
+    static Limits dragLimits(int sw, int sh, OverlayProfile profile) {
+        var space = ContainerTools.panelSpace();
+        double scale = profile.renderScale();
+        int x0 = space == null ? OVERLAY_MARGIN : (int) Math.ceil(space.left() / scale);
+        int y0 = space == null ? OVERLAY_MARGIN : (int) Math.ceil(space.top() / scale);
+        int right = space == null ? sw - OVERLAY_MARGIN : (int) Math.floor(space.right() / scale);
+        int bottom = space == null ? sh - OVERLAY_MARGIN : (int) Math.floor(space.bottom() / scale);
+        return new Limits(x0, y0, Math.max(x0, right - currentOverlayWidth(profile)),
+                Math.max(y0, bottom - overlayHeight(profile)));
     }
 
     public static OverlayLayout resolveOverlayLayout(GuiScreen screen) {
@@ -472,7 +448,7 @@ public final class OverlayLayoutHelper {
     }
 
     public static VisibleOverlayLayout resolveVisibleOverlayLayout(GuiScreen screen) {
-        if (!shouldRenderContainerOverlay(screen)) {
+        if (!shouldRenderContainerOverlay(screen) || !ContainerTools.expanded(screen)) {
             return null;
         }
         OverlayProfile profile = overlayProfile();
@@ -495,8 +471,10 @@ public final class OverlayLayoutHelper {
         int sh = overlayVirtualHeight(profile);
         int panelW = currentOverlayWidth(profile);
         int panelH = overlayHeight(profile);
-        int panelX = MathHelper.clamp(resolveOverlayX(sw, profile), OVERLAY_MARGIN, Math.max(OVERLAY_MARGIN, sw - panelW - OVERLAY_MARGIN));
-        int panelY = MathHelper.clamp(resolveOverlayY(sh, profile), OVERLAY_MARGIN, Math.max(OVERLAY_MARGIN, sh - panelH - OVERLAY_MARGIN));
+        var limits = dragLimits(sw, sh, profile);
+        var controller = ClientRtsController.get();
+        int panelX = limits.x0 + (int) Math.round((limits.x1 - limits.x0) * controller.getStoragePanelXNormalized());
+        int panelY = limits.y0 + (int) Math.round((limits.y1 - limits.y0) * controller.getStoragePanelYNormalized());
         boolean stacked = profile.stackCraftBelow();
         boolean collapsed = overlayCollapsed;
         boolean craftCollapsed = collapsed || isCraftPanelCollapsed(profile);
@@ -600,25 +578,23 @@ public final class OverlayLayoutHelper {
     //  绘制辅助方法
     // =========================================================================
 
-    public static void drawPanelFrame(LegacyGuiGraphics g, FontRenderer font, int x, int y, int w, int h,
-                                      UiColor fillColor, UiColor light, UiColor dark) {
-        UiChromeRenderer.frame(new MinecraftUiCanvas(g, font), new UiRect(x, y, w, h),
-                1.0D, fillColor, light, dark);
+    public static void drawOverlayWindowFrame(int x, int y, int w, int h) {
+        CommanderSkin.window(CommanderSkin.palette(), x, y, w, h, Math.min(h,OVERLAY_WINDOW_TITLE_H));
     }
 
-    public static void drawOverlayWindowFrame(LegacyGuiGraphics g, FontRenderer font, int x, int y, int w, int h) {
-        drawPanelFrame(g, font, x, y, w, h, ContainerOverlayStyle.WINDOW_BACKGROUND,
-                ContainerOverlayStyle.WINDOW_BORDER_LIGHT, ContainerOverlayStyle.WINDOW_BORDER_DARK);
-        g.fill(x + 1, y + 1, x + w - 1, y + OVERLAY_WINDOW_TITLE_H,
-                ContainerOverlayStyle.WINDOW_TITLE.toArgb());
+    public static void drawMiniButton(LegacyGuiGraphics g, FontRenderer font, int x, int y, int w, int h,
+                                      String label, double mouseX, double mouseY) {
+        var p = CommanderSkin.palette();
+        CommanderSkin.tile(p,x,y,w,h,inside(mouseX,mouseY,x,y,w,h),false);
+        g.drawCenteredString(font, trimToWidth(font,label,w-2), x+w/2, y+(h-8)/2, p.ink);
     }
 
-    public static void drawMiniButton(LegacyGuiGraphics g, FontRenderer font, int x, int y, int w, int h, String label) {
-        UiCompactFrameRenderer.frame(new MinecraftUiCanvas(g, font), new UiRect(x, y, w, h),
-                ContainerOverlayStyle.MINI_BUTTON_BACKGROUND,
-                ContainerOverlayStyle.BUTTON_BORDER_LIGHT,
-                ContainerOverlayStyle.BUTTON_BORDER_DARK);
-        g.drawCenteredString(font, label, x + w / 2, y + 2, ContainerOverlayStyle.BUTTON_TEXT.toArgb());
+    public static void miniIcon(Icon icon, int x, int y, int w, int h, double mouseX, double mouseY, boolean selected) {
+        var p = CommanderSkin.palette();
+        boolean over = inside(mouseX,mouseY,x,y,w,h);
+        CommanderSkin.tile(p,x,y,w,h,over,selected);
+        RtsIcons.drawDual(icon,x+w/2d,y+h/2d,Math.max(8,Math.min(w,h)-2),
+                over || selected ? p.trmAccentText() : p.ink,p.trmAccentText());
     }
 
     public static void drawSlotCountOverlay(LegacyGuiGraphics g, FontRenderer font, int slotX, int slotY,

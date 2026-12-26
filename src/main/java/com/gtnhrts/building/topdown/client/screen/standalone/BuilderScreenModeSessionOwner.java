@@ -63,7 +63,7 @@ final class BuilderScreenModeSessionOwner {
         }
 
     boolean isGearMenuOpen() {
-            return screen.gearMenuPanel.isOpen();
+            return screen.builder3dHud.settingsOpen();
         }
 
     boolean isCraftQuantityDialogOpen() {

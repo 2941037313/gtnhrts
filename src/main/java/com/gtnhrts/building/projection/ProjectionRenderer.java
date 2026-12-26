@@ -16,6 +16,7 @@ import com.gtnhrts.building.topdown.platform.math.RayTraceResult;
 import com.gtnhrts.building.topdown.platform.math.Vec3d;
 import com.gtnhrts.production.lines.ProductionLine;
 import com.gtnhrts.production.lines.ProductionLineStore;
+import com.gtnhrts.ui.glass.CommanderSkin;
 import com.gtnhrts.ui.screen.Builder3DHud;
 import com.gtnhrts.ui.screen.WorldBinding;
 import com.gtnhrts.world.BlockPos3;
@@ -580,6 +581,9 @@ public final class ProjectionRenderer {
                     p.pos.x + pad, p.pos.y + pad, p.pos.z + pad,
                     p.pos.x + 1.0 - pad, p.pos.y + 1.0 - pad, p.pos.z + 1.0 - pad,
                     rgb[0], rgb[1], rgb[2], alpha);
+            if (isHovered || isActive) {
+                addAccentCornerBrackets3D(tess, p.pos.x, p.pos.y, p.pos.z, p.pos.x + 1.0, p.pos.y + 1.0, p.pos.z + 1.0);
+            }
 
             ForgeDirection facing = p.getDesiredFacing();
             if (isValidFacing(facing)) {
@@ -616,6 +620,8 @@ public final class ProjectionRenderer {
                     hoverPreviewPos.x + pad, hoverPreviewPos.y + pad, hoverPreviewPos.z + pad,
                     hoverPreviewPos.x + 1.0 - pad, hoverPreviewPos.y + 1.0 - pad, hoverPreviewPos.z + 1.0 - pad,
                     0.75F, 0.98F, 1.00F, 0.95F);
+            addAccentCornerBrackets3D(tess, hoverPreviewPos.x, hoverPreviewPos.y, hoverPreviewPos.z,
+                    hoverPreviewPos.x + 1.0, hoverPreviewPos.y + 1.0, hoverPreviewPos.z + 1.0);
             if (ProjectionMath.shouldRenderFacingArrow(toolPreviewKind) && isValidFacing(hoverPreviewFacing)) {
                 addFrontFacePointer(tess, hoverPreviewPos.x, hoverPreviewPos.y, hoverPreviewPos.z,
                         hoverPreviewFacing, 1.0F, 0.90F, 0.25F, 1.0F);
@@ -628,6 +634,10 @@ public final class ProjectionRenderer {
                         areaMinX - 0.015, areaMinY - 0.015, areaMinZ - 0.015,
                         areaMaxX + 1.015, areaMaxY + 1.015, areaMaxZ + 1.015,
                         rgb[0], rgb[1], rgb[2], 0.98F);
+                addBoxEdgeTicks(tess,
+                        areaMinX - 0.015, areaMinY - 0.015, areaMinZ - 0.015,
+                        areaMaxX + 1.015, areaMaxY + 1.015, areaMaxZ + 1.015,
+                        rgb[0], rgb[1], rgb[2], 0.95F);
                 // 当选区处于 READY 就绪态时在顶面绘制高亮内边框，使滚轮调节高度的视觉反馈一目了然！
                 if (areaIsReady) {
                     double ty = areaMaxY + 1.022;
@@ -647,11 +657,18 @@ public final class ProjectionRenderer {
                         toolHoverX - 0.03, toolHoverY - 0.03, toolHoverZ - 0.03,
                         toolHoverX + 1.03, toolHoverY + 1.03, toolHoverZ + 1.03,
                         1.0F, 1.0F, 1.0F, 0.96F);
+                addAccentCornerBrackets3D(tess, toolHoverX, toolHoverY, toolHoverZ,
+                        toolHoverX + 1.0, toolHoverY + 1.0, toolHoverZ + 1.0);
             } else if (hasToolHoverSolid) {
                 addWireBox(tess,
                         toolHoverX - 0.012, toolHoverY - 0.012, toolHoverZ - 0.012,
                         toolHoverX + 1.012, toolHoverY + 1.012, toolHoverZ + 1.012,
                         rgb[0], rgb[1], rgb[2], 0.96F);
+                if (toolPreviewKind != ProjectionMath.ToolPreviewKind.DEMOLISH_RED
+                        && toolPreviewKind != ProjectionMath.ToolPreviewKind.REGION_REMOVE_RED) {
+                    addAccentCornerBrackets3D(tess, toolHoverX, toolHoverY, toolHoverZ,
+                            toolHoverX + 1.0, toolHoverY + 1.0, toolHoverZ + 1.0);
+                }
             }
         }
         tess.draw();
@@ -815,11 +832,15 @@ public final class ProjectionRenderer {
                 if (area.isReady()) {
                     addWireBox(tess, area.getMinX() - 0.015, area.getMinY() - 0.015, area.getMinZ() - 0.015,
                             area.getMaxX() + 1.015, area.getMaxY() + 1.015, area.getMaxZ() + 1.015, mr, mg, mb, 0.98F);
+                    addBoxEdgeTicks(tess, area.getMinX() - 0.015, area.getMinY() - 0.015, area.getMinZ() - 0.015,
+                            area.getMaxX() + 1.015, area.getMaxY() + 1.015, area.getMaxZ() + 1.015, mr, mg, mb, 0.95F);
                 } else if (area.getCornerA() != null) {
                     BlockPos3 a = area.getCornerA();
                     BlockPos3 b = hover != null ? hover : a;
-                    addWireBox(tess, Math.min(a.x, b.x) - 0.015, Math.min(a.y, b.y) - 0.015, Math.min(a.z, b.z) - 0.015,
-                            Math.max(a.x, b.x) + 1.015, Math.max(a.y, b.y) + 1.015, Math.max(a.z, b.z) + 1.015, mr, mg, mb, 0.96F);
+                    double minX = Math.min(a.x, b.x) - 0.015, minY = Math.min(a.y, b.y) - 0.015, minZ = Math.min(a.z, b.z) - 0.015;
+                    double maxX = Math.max(a.x, b.x) + 1.015, maxY = Math.max(a.y, b.y) + 1.015, maxZ = Math.max(a.z, b.z) + 1.015;
+                    addWireBox(tess, minX, minY, minZ, maxX, maxY, maxZ, mr, mg, mb, 0.96F);
+                    addBoxEdgeTicks(tess, minX, minY, minZ, maxX, maxY, maxZ, mr, mg, mb, 0.92F);
                     addBlockWire(tess, a, 0xFFFFFF, 0.024, 0.95F);
                 } else if (hover != null) {
                     addBlockWire(tess, hover, modeRgb, 0.02, 0.95F);
@@ -856,6 +877,75 @@ public final class ProjectionRenderer {
         addWireBox(tess, pos.x - pad, pos.y - pad, pos.z - pad,
                 pos.x + 1.0 + pad, pos.y + 1.0 + pad, pos.z + 1.0 + pad,
                 ((rgb >> 16) & 255) / 255F, ((rgb >> 8) & 255) / 255F, (rgb & 255) / 255F, alpha);
+        addAccentCornerBrackets3D(tess, pos.x, pos.y, pos.z, pos.x + 1.0, pos.y + 1.0, pos.z + 1.0);
+    }
+
+    /** 3D 取景角：选中方块八角每条棱两端各画一段强调色短臂。 */
+    private static void addAccentCornerBrackets3D(Tessellator tess,
+                                                  double x1, double y1, double z1,
+                                                  double x2, double y2, double z2) {
+        int acc = CommanderSkin.palette().accent;
+        float r = ((acc >> 16) & 255) / 255F;
+        float g = ((acc >> 8) & 255) / 255F;
+        float b = (acc & 255) / 255F;
+        double pad = 0.028;
+        double ax1 = x1 - pad, ay1 = y1 - pad, az1 = z1 - pad;
+        double ax2 = x2 + pad, ay2 = y2 + pad, az2 = z2 + pad;
+        double armX = Math.min(0.24, (ax2 - ax1) * 0.25);
+        double armY = Math.min(0.24, (ay2 - ay1) * 0.25);
+        double armZ = Math.min(0.24, (az2 - az1) * 0.25);
+        tess.setColorRGBA_F(r, g, b, 1.0F);
+        double[] xs = { ax1, ax2 };
+        double[] ys = { ay1, ay2 };
+        double[] zs = { az1, az2 };
+        for (int ix = 0; ix < 2; ix++) {
+            double cx = xs[ix], dx = ix == 0 ? armX : -armX;
+            for (int iy = 0; iy < 2; iy++) {
+                double cy = ys[iy], dy = iy == 0 ? armY : -armY;
+                for (int iz = 0; iz < 2; iz++) {
+                    double cz = zs[iz], dz = iz == 0 ? armZ : -armZ;
+                    tess.addVertex(cx, cy, cz); tess.addVertex(cx + dx, cy, cz);
+                    tess.addVertex(cx, cy, cz); tess.addVertex(cx, cy + dy, cz);
+                    tess.addVertex(cx, cy, cz); tess.addVertex(cx, cy, cz + dz);
+                }
+            }
+        }
+    }
+
+    /** 选区盒棱上每 1 格画一个短刻度点（超大选区自动抽稀以保持帧率）。 */
+    private static void addBoxEdgeTicks(Tessellator tess,
+                                        double x1, double y1, double z1,
+                                        double x2, double y2, double z2,
+                                        float r, float g, float b, float a) {
+        int nx = (int) Math.round(x2 - x1);
+        int ny = (int) Math.round(y2 - y1);
+        int nz = (int) Math.round(z2 - z1);
+        int stepX = nx > 96 ? Math.max(1, nx / 64) : 1;
+        int stepY = ny > 96 ? Math.max(1, ny / 64) : 1;
+        int stepZ = nz > 96 ? Math.max(1, nz / 64) : 1;
+        double tk = 0.08;
+        tess.setColorRGBA_F(Math.min(1.0F, r + 0.15F), Math.min(1.0F, g + 0.15F), Math.min(1.0F, b + 0.15F), a);
+        for (int i = stepX; i < nx; i += stepX) {
+            double x = Math.floor(x1 + 0.5) + i;
+            tess.addVertex(x, y1, z1); tess.addVertex(x, y1 + tk, z1);
+            tess.addVertex(x, y1, z2); tess.addVertex(x, y1 + tk, z2);
+            tess.addVertex(x, y2, z1); tess.addVertex(x, y2 - tk, z1);
+            tess.addVertex(x, y2, z2); tess.addVertex(x, y2 - tk, z2);
+        }
+        for (int i = stepZ; i < nz; i += stepZ) {
+            double z = Math.floor(z1 + 0.5) + i;
+            tess.addVertex(x1, y1, z); tess.addVertex(x1, y1 + tk, z);
+            tess.addVertex(x2, y1, z); tess.addVertex(x2, y1 + tk, z);
+            tess.addVertex(x1, y2, z); tess.addVertex(x1, y2 - tk, z);
+            tess.addVertex(x2, y2, z); tess.addVertex(x2, y2 - tk, z);
+        }
+        for (int i = stepY; i < ny; i += stepY) {
+            double y = Math.floor(y1 + 0.5) + i;
+            tess.addVertex(x1, y, z1); tess.addVertex(x1 + tk, y, z1);
+            tess.addVertex(x2, y, z1); tess.addVertex(x2 - tk, y, z1);
+            tess.addVertex(x1, y, z2); tess.addVertex(x1 + tk, y, z2);
+            tess.addVertex(x2, y, z2); tess.addVertex(x2 - tk, y, z2);
+        }
     }
 
     private static float[] productionLineColor(ProductionLine.Mode mode) {

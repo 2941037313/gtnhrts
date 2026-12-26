@@ -63,16 +63,20 @@ class TerminalCatalogTest {
             assertTrue(grid.columns() > 0);
             assertEquals(0, grid.visible());
         }
-        assertEquals(0, Grid.fit(342, 35).visible());
-        assertEquals(1, Grid.fit(342, 36).visible());
+        assertEquals(0, Grid.fit(342, InventoryLayout.PREFERRED_PITCH - 1).visible());
+        assertEquals(1, Grid.fit(342, InventoryLayout.PREFERRED_PITCH).visible());
     }
 
     @Test void neverRoundsStockUp() {
         assertEquals("1.2M", badge(iron, 1200000));
         assertEquals("18L", badge(water, 18));
-        assertEquals("1B", badge(water, 1000));
-        assertEquals("16B", badge(water, 16000));
-        assertEquals("1999L", badge(water, 1999));
+        assertEquals("1kL", badge(water, 1000));
+        assertEquals("16kL", badge(water, 16000));
+        assertEquals("1.2kL", badge(water, 1200));
+        assertEquals("1.9kL", badge(water, 1999));
+        assertEquals("1.9k", badge(water, 1999, 20));
+        assertEquals("2GL", badge(water, 2000000000));
+        assertEquals("2B", badge(iron, 2000000000, 20));
         assertEquals("999", compact(999));
         assertEquals("1.2K", compact(1299));
         assertEquals("999K", compact(999999));
@@ -90,7 +94,12 @@ class TerminalCatalogTest {
         assertEquals(iron, rows(stock, patterns, List.of(), "@MineCraft tieding", Filter.ALL, Sort.NAME).get(0).key());
         assertTrue(rows(stock, patterns, List.of(iron), "@gt", Filter.STOCK, Sort.COUNT).isEmpty());
         assertEquals(circuit, rows(stock, patterns, List.of(), "@gt dl", Filter.ITEMS, Sort.NAME).get(0).key());
-        assertEquals(16, Grid.fit(600, 360).columns());
+    }
+
+    @Test void defaultGridIsRoomyAndOtherDensitiesStayAvailable() {
+        assertEquals(new Grid(24, 15, 24), Grid.fit(600, 360));
+        assertEquals(new Grid(26, 16, 22), Grid.fit(600, 360, UiDensity.STANDARD.slot));
+        assertEquals(new Grid(29, 18, 20), Grid.fit(600, 360, UiDensity.COMPACT.slot));
     }
 
     @Test void searchPresetsAreCumulativeAndReversible() {

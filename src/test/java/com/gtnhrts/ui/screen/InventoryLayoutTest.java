@@ -1,11 +1,32 @@
 package com.gtnhrts.ui.screen;
 
+import com.gtnhrts.RtsConfig;
 import com.gtnhrts.ui.glass.RtsTrueTypeFont;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.*;
 
 class InventoryLayoutTest {
+    @Test void defaultIsRoomyAcrossGuiScalesAndExistingChoicesKeepTheirIds() {
+        int saved = RtsConfig.uiDensity;
+        try {
+            RtsConfig.uiDensity = RtsConfig.DEFAULT_UI_DENSITY;
+            assertEquals(UiDensity.COMFORTABLE, UiDensity.current());
+            assertEquals(24, InventoryLayout.slotPitch(1280, 1280));
+            assertEquals(24, InventoryLayout.slotPitch(1280, 640));
+            var view = InventoryLayout.fit(new CommanderBounds(0, 0, 800, 530));
+            assertEquals(24, view.rowPitch());
+            assertEquals(24, view.bagPitch());
+            assertEquals(30, DeviceGrid.pitch());
+            RtsConfig.uiDensity = 1;
+            assertEquals(UiDensity.STANDARD, UiDensity.current());
+            RtsConfig.uiDensity = 2;
+            assertEquals(UiDensity.COMPACT, UiDensity.current());
+        } finally {
+            RtsConfig.uiDensity = saved;
+        }
+    }
+
     @Test void resultAndOrderCountsNeverMoveAnyOfThe36BackpackSlots() {
         for (var window : new CommanderBounds[]{new CommanderBounds(0, 0, 846, 656),
                 new CommanderBounds(0, 0, 562, 656), new CommanderBounds(0, 0, 1102, 656)}) {
@@ -19,7 +40,10 @@ class InventoryLayoutTest {
                     assertEquals(orders == 0, queueHeight == 0);
                     var view = InventoryLayout.fit(area, InventoryLayout.PREFERRED_PITCH, false);
                     assertEquals(fixed, view);
-                    assertTrue(Math.abs(area.cx() - view.bag().cx()) <= 1);
+                    assertTrue(Math.abs(view.grid().x() - view.bag().x()) <= view.rowPitch() / 2);
+                    assertTrue(view.bag().x() >= area.x());
+                    assertTrue(view.besideBag().x() >= view.bag().right());
+                    if (view.besideBag().w() > 0) assertEquals(area.right(), view.besideBag().right());
                     assertEquals(9 * view.bagPitch(), view.bag().w());
                     assertTrue(view.bag().right() <= area.right());
                     assertEquals(Math.min((count + view.columns() - 1) / view.columns(), view.visibleRows() + 1),
@@ -35,11 +59,17 @@ class InventoryLayoutTest {
         }
     }
 
-    @Test void aeStylePitchTracksGuiScaleWithALegibilityFloorAndNoStretching() {
-        assertEquals(30, InventoryLayout.slotPitch(1280, 960));
-        assertEquals(36, InventoryLayout.slotPitch(1280, 640));
-        assertEquals(48, InventoryLayout.slotPitch(1280, 480));
-        assertEquals(54, InventoryLayout.slotPitch(1280, 427));
+    @Test void standardTracksTheNearestNeiPitchWhileExplicitDensitiesStayFixed() {
+        assertEquals(20, UiDensity.slotPitch(1280, 1280, true, UiDensity.STANDARD));
+        assertEquals(22, UiDensity.slotPitch(1280, 1047, true, UiDensity.STANDARD));
+        assertEquals(24, UiDensity.slotPitch(1280, 427, true, UiDensity.STANDARD));
+        for (var density : UiDensity.values()) {
+            assertEquals(density.slot, UiDensity.slotPitch(1280, 640, false, density));
+            if (density != UiDensity.STANDARD) {
+                assertEquals(density.slot, UiDensity.slotPitch(1280, 640, true, density));
+                assertEquals(density.slot, UiDensity.slotPitch(1280, 1280, true, density));
+            }
+        }
         for (int gui : new int[]{1920, 1280, 960, 640, 480, 427, 320}) {
             int pitch = InventoryLayout.slotPitch(1280, gui);
             int sprite = pitch - 2 * (1 + InventoryLayout.iconInset(pitch));
@@ -86,6 +116,20 @@ class InventoryLayoutTest {
         }
     }
 
+    @Test void visibleRangeIncludesClippedRowsAndStopsAtTheLastResult() {
+        for (var density : UiDensity.values()) for (int width : new int[]{280, 639, 640, 1024}) {
+            var v = InventoryLayout.fit(new CommanderBounds(4, 21, width, 600), density.slot, false);
+            assertEquals(width >= 640, v.search().y() == v.filters().y());
+            if (width >= 640) assertTrue(v.search().w() - (v.search().h() + 4) * 2 >= 180);
+            assertEquals(0, v.firstVisible(0, 0));
+            assertEquals(1, v.firstVisible(0, 12));
+            assertEquals(12, v.lastVisible(1, 12));
+            assertEquals(1 + v.columns(), v.firstVisible(v.rowPitch(), 9999));
+            assertEquals(v.columns() * (v.visibleRows() + 1), v.lastVisible(3, 9999));
+            assertEquals(9999, v.lastVisible(v.scrollLimit(9999), 9999));
+        }
+    }
+
     @Test void resizingKeepsThePreviouslyVisibleItemOnTheFirstLine() {
         var area = new CommanderBounds(10, 40, 786, 452);
         var wide = InventoryLayout.fit(area, 27, false);
@@ -124,13 +168,17 @@ class InventoryLayoutTest {
     }
 
     @Test void largeCountsAndFluidUnitsStayInTheBottomHalfIncludingTheirShadow() {
-        for (int size : new int[]{14, 16, 18, 19, 22, 26, 30, 32, 36, 48, 54}) {
+        for (int size : new int[]{14, 16, 18, 19, 20, 22, 24, 26, 30, 32, 36, 48, 54}) {
             var font = RtsTrueTypeFont.bold(SlotBadge.fontSize(size));
-            for (String count : new String[]{"1", "64", "9999L", "999ML", "2.1BL", "合成", "Craft"}) {
+            for (String count : new String[]{"1", "64", "99K", "9999L", "999ML", "2.1GL", "合成", "Craft"}) {
                 float width = font.width(count), height = Math.min(font.height(), SlotBadge.fontSize(size));
                 float scale = SlotBadge.scale(size, width, height);
                 assertTrue(Math.ceil((width + 1) * scale) + 2 * SlotBadge.padding(size) <= size - 1);
                 assertTrue(Math.ceil((height + 1) * scale) + 2 <= Math.ceil(size / 2f));
+                if (size == 24 && count.equals("99K")) {
+                    assertTrue(height * scale >= 8);
+                    assertTrue(Math.ceil((height + 1) * scale) + 2 < size / 2f);
+                }
                 if (size >= 30 && count.equals("64")) assertTrue(height * scale >= 9.5);
                 if (size >= 36 && count.equals("64")) assertTrue(height * scale >= 12);
             }

@@ -68,6 +68,8 @@ public final class SettingsUiCatalog {
 
     private static UiControlRole role(SettingsRowKind kind) {
         switch (kind) {
+            case CHOICE: return UiControlRole.CHOICE;
+            case ACTION: return UiControlRole.COMMAND;
             case SENSITIVITY:
                 return UiControlRole.DRAG;
             case STEP_VALUE:
@@ -80,13 +82,6 @@ public final class SettingsUiCatalog {
     }
 
     private static String group(SettingsSectionId section) {
-        switch (section) {
-            case CONTROLS: return "a_controls";
-            case DISPLAY: return "b_display";
-            case HELPERS: return "c_helpers";
-            case SOUND: return "d_sound";
-            case ANIMATION: return "e_animation";
-            default: throw new IllegalArgumentException("unknown settings section: " + section);
-        }
+        return "settings_" + (char) ('a' + section.ordinal());
     }
 }

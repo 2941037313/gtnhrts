@@ -39,7 +39,7 @@ public final class RtsAiKnowledgeBase {
             appendInfo(text, "Minecraft 版本", cpw.mods.fml.common.Loader.MC_VERSION);
             appendInfo(text, "Forge 版本", ForgeVersion.getVersion());
             appendInfo(text, "语言", language);
-            appendInfo(text, "当前 RTS 模式", localizedMode(controller == null ? null : controller.getMode()));
+            appendInfo(text, "当前俯视建造模式", localizedMode(controller == null ? null : controller.getMode()));
             text.append("\n## 随当前版本发布的教程\n");
         } else {
             text.append("## Current game information\n");
@@ -47,7 +47,7 @@ public final class RtsAiKnowledgeBase {
             appendInfo(text, "Minecraft version", cpw.mods.fml.common.Loader.MC_VERSION);
             appendInfo(text, "Forge version", ForgeVersion.getVersion());
             appendInfo(text, "Language", language);
-            appendInfo(text, "Current RTS mode", localizedMode(controller == null ? null : controller.getMode()));
+            appendInfo(text, "Current overhead build mode", localizedMode(controller == null ? null : controller.getMode()));
             text.append("\n## Tutorials bundled with this version\n");
         }
 

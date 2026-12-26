@@ -289,10 +289,9 @@ final class FacilityEditor {
         var waste = line.setup.waste();
         if (waste != null && waste.trash() && (draft.previous == null || !waste.equals(draft.previous.setup.waste()))) {
             String target = String.join(", ",waste.fluids().stream().map(k -> k.displayName).toList());
-            ui.openContextMenu("waste_confirm",mx,my, zhEn("销毁这些副产物？", "Void these byproducts?"),List.of(
-                    LiquidWidgets.MenuOption.item(zhEn("返回", "Back"),false,() -> {}),
-                    new LiquidWidgets.MenuOption(zhEn("确认销毁", "Allow disposal"), target, Icon.TRASH, false, true, true,
-                            () -> publish(line))));
+            if (Minecraft.getMinecraft().currentScreen instanceof LiquidCommanderScreen screen)
+                screen.confirm(new ActionConfirmation(zhEn("销毁这些副产物？", "Void these byproducts?"),
+                        target, zhEn("允许销毁", "Allow disposal"), true, () -> publish(line)));
             return;
         }
         publish(line);
@@ -308,7 +307,7 @@ final class FacilityEditor {
         if (!result.ok) { toast.accept(result.message); return; }
         close();
         saved.run();
-        toast.accept(result.message);
+        toast.accept(zhEn("已保存，下次生产时生效", "Saved. Applies to the next production run."));
     }
 
     private void add(String title, String detail, Runnable select, Runnable remove) {
@@ -626,14 +625,42 @@ final class FacilityEditor {
         ui.setFocusedInputId(null);
         if (onItem != null) onItem = null;
         else if (recipe >= 0) recipe = -1;
-        else close();
+        else if (!confirmDiscard(null)) close();
         ui.setScrollOffset("line_config", 0);
         return true;
     }
 
+    /** Ordinary page switches retain the draft. Only ask before an action that actually replaces it. */
+    boolean confirmDiscard(Runnable after) {
+        if (!modified() || !(Minecraft.getMinecraft().currentScreen instanceof LiquidCommanderScreen screen)) return false;
+        FacilityDraft expected = draft;
+        screen.confirm(new ActionConfirmation(zhEn("放弃产线更改？", "Discard changes to the line?"), name.value,
+                zhEn("放弃更改", "Discard changes"), true, () -> {
+                    if (draft != expected) return;
+                    close();
+                    if (after != null) after.run();
+                }));
+        return true;
+    }
+
+    private boolean modified() {
+        if (draft == null) return false;
+        var original = draft.previous;
+        if (original == null || !name.value.equals(original.name) || !draft.corrections.isEmpty()) return true;
+        var setup = original.setup;
+        var waste = setup.waste();
+        return !java.util.Objects.equals(draft.region, original.region) || !draft.peers.equals(setup.peers())
+                || !draft.inputs.equals(original.inputPorts) || !draft.outputs.equals(original.outputPorts)
+                || !draft.recipes.equals(original.blackBoxRecipes) || !draft.supplies.equals(setup.supplies())
+                || !draft.products.equals(draft.machine == null ? original.passiveOutputs : setup.outputs())
+                || draft.circuit != setup.circuit()
+                || (waste == null ? draft.wastePos != null : !waste.destination().equals(draft.wastePos)
+                        || draft.trash != waste.trash() || !draft.wasteFluids.equals(waste.fluids()));
+    }
+
     private record EditView(FacilityDraft draft, int recipe, boolean advanced, Object picker, String query,
                             List<?> inputs, List<?> outputs, List<?> products, List<?> supplies, List<?> peers,
-                            List<?> recipes, Object region, int circuit, Object waste, List<?> fluids, Object changes,
+                            List<?> recipes, Object region, int circuit, Object waste, boolean trash, List<?> fluids, Object changes,
                             boolean map, boolean pending) {}
 
     private boolean diagram;
@@ -645,7 +672,7 @@ final class FacilityEditor {
         return new EditView(draft, recipe, advanced, onItem, onItem != null ? query.value : "",
                 List.copyOf(draft.inputs), List.copyOf(draft.outputs), List.copyOf(draft.products),
                 List.copyOf(draft.supplies), List.copyOf(draft.peers), List.copyOf(draft.recipes), draft.region,
-                draft.circuit, draft.wastePos, List.copyOf(draft.wasteFluids), java.util.Map.copyOf(draft.corrections),
+                draft.circuit, draft.wastePos, draft.trash, List.copyOf(draft.wasteFluids), java.util.Map.copyOf(draft.corrections),
                 diagram, com.gtnhrts.production.execution.TaskManager.get().hasWorkspaceOperations());
     }
 
@@ -662,6 +689,9 @@ final class FacilityEditor {
             k.content(bar.after(39).before(105), (x,y,w,h,mouseX,mouseY) -> ui.drawTextInput(null,name,x,y,w,h));
         } else k.title(bar.after(38).before(picking ? 4 : 99),
                 picking ? prompt : zhEn("每批用料和产出", "Batch recipe"));
+        if (detail) k.paint(bar.right(103).left(6), (w,h,over) -> {
+            if (modified()) rect(0,h/2 - 2,5,5,2,k.colors.accent);
+        });
         if (!picking) k.button(bar.right(96), detail ? zhEn("保存", "Save") : zhEn("完成", "Done"),
                 Style.PRIMARY, detail ? this::save : this::back);
         b = b.below(34 + k.pad);

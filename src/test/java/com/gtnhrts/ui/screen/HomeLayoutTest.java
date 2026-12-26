@@ -16,7 +16,7 @@ class HomeLayoutTest {
         var layout = HomeLayout.fit(new CommanderBounds(14, 52, 816, 410), false, 80);
         assertFalse(layout.tabbed());
         assertEquals(408 - 4, layout.queue().w());
-        assertEquals(60, layout.shortcuts().h());
+        assertEquals(52, layout.shortcuts().h());
         assertEquals(layout.queue().w(), layout.machines().w());
         assertEquals(6, layout.shortcutCount(80));
         assertEquals(2, layout.shortcutCount(2));
@@ -27,11 +27,11 @@ class HomeLayoutTest {
     void emptyShortcutBarAndSingleRowLeaveSpaceForTheOrders() {
         for (int width : new int[]{550, 830, 1086, 1164}) {
             var body = new CommanderBounds(0, 0, width, 604);
-            assertEquals(32, HomeLayout.fit(body, false, 0).shortcuts().h());
+            assertEquals(36, HomeLayout.fit(body, false, 0).shortcuts().h());
             for (int count = 1; count <= 6; count++) {
                 var layout = HomeLayout.fit(body, false, count);
                 assertEquals(count, layout.shortcutCount(count));
-                assertTrue(layout.shortcuts().h() >= 56 && layout.shortcuts().h() <= 60);
+                assertEquals(52, layout.shortcuts().h());
                 assertTrue(layout.queue().h() >= 500);
             }
         }
@@ -48,10 +48,10 @@ class HomeLayoutTest {
             var layout = HomeLayout.fit(new CommanderBounds(8, 44, width, 604), false, 3);
             var shelf = layout.shortcuts();
             var one = layout.queueCard(1, false, false);
-            assertEquals(84, one.h());
-            assertEquals(one.h(), layout.machineCard(0).h());
-            assertEquals(32, layout.queueCard(2, false, false).h() - one.h());
-            assertEquals(26, layout.machineCard(2).h() - layout.machineCard(1).h());
+            assertEquals(52 + UiDensity.current().order, one.h());
+            assertEquals(84, layout.machineCard(0).h());
+            assertEquals(UiDensity.current().order, layout.queueCard(2, false, false).h() - one.h());
+            assertEquals(UiDensity.current().line, layout.machineCard(2).h() - layout.machineCard(1).h());
             assertTrue(layout.queueCard(0, false, false).h() < 200);
             assertEquals(37, layout.queueCard(1, true, true).h() - layout.queueCard(1, true, false).h());
             assertEquals(layout.queue(), layout.queueCard(100, true, true));

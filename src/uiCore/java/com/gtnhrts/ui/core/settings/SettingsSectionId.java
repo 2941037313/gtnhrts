@@ -1,16 +1,10 @@
 package com.gtnhrts.ui.core.settings;
 
-/** 设置窗五个正式分类，顺序即主线显示顺序。 */
+import java.util.Locale;
+
+/** Order in the settings rail. Original identifiers stay stable for saved preferences. */
 public enum SettingsSectionId {
-    CONTROLS("screen.rtsbuilding.settings.category.controls"),
-    DISPLAY("screen.rtsbuilding.settings.category.display"),
-    HELPERS("screen.rtsbuilding.settings.category.helpers"),
-    SOUND("screen.rtsbuilding.settings.category.sound"),
-    ANIMATION("screen.rtsbuilding.settings.category.animation");
+    DISPLAY, ANIMATION, HUD, CRAFT, MOVEMENT, CONTROLS, HELPERS, SOUND, KEYS, AI, SERVER, ABOUT;
 
-    public final String titleKey;
-
-    SettingsSectionId(String titleKey) {
-        this.titleKey = titleKey;
-    }
+    public final String titleKey = "gtnhrts.settings.group." + name().toLowerCase(Locale.ROOT);
 }

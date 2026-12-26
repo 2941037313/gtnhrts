@@ -117,13 +117,12 @@ public BuilderScreen(ClientRtsController controller) {
         this.overlayRenderer = new RtsScreenOverlayRenderer(this, this.controller, this.cursorPicker, this.bottomPanel);
         this.playerStatusRenderer = new PlayerStatusRenderer(this);
         this.storageLinkDetailHandler = new StorageLinkDetailHandler(this, this.controller, this.topBarPanel, this.linkedStoragePanel);
-        // 精简后的浮动窗口层：仅保留蓝图弹窗（B3）、设置菜单（A11）、快速建造（A5/C1）
+        // 精简后的浮动窗口层：仅保留蓝图弹窗（B3）、快速建造（A5/C1）
         // 以及工作流面板（C4）。已移除旧版隐形剔除面板，确保绝不误吞世界点击与滚轮事件！
         this.floatingWindowLayer = new RtsFloatingWindowLayer(
                 this.blueprintWindowPanel,
                 this.blueprintMaterialWindowPanel,
                 this.blueprintNameWindowPanel,
-                this.gearMenuPanel,
                 this.quickBuildPanel,
                 this.workflowPanel);
         this.scrollRouter = new BuilderScreenScrollRouter(
@@ -135,7 +134,6 @@ public BuilderScreen(ClientRtsController controller) {
                 this.cullingManager,
                 this.shapeController,
                 this.bottomPanel);
-        this.uiStateManager.registerWindowPanel("settings", this.gearMenuPanel);
         this.uiStateManager.registerWindowPanel("blueprints", this.blueprintWindowPanel);
         this.uiStateManager.registerWindowPanel("guide", this.guidePanel);
         this.uiStateManager.registerWindowPanel("ai_chat", this.aiChatPanel);
@@ -153,7 +151,6 @@ public BuilderScreen(ClientRtsController controller) {
         this.storageLinkDetailHandler.init(this, this.controller);
         this.guidePanel.init(this, this.controller);
         this.aiChatPanel.init(this, this.controller);
-        this.gearMenuPanel.init(this, this.controller);
         this.blueprintWindowPanel.init(this, this.controller);
         this.blueprintNameWindowPanel.init(this, this.controller);
         this.blueprintMaterialWindowPanel.init(this, this.controller);
@@ -453,7 +450,7 @@ public GuiTextField getCraftSearchBox() {
         com.gtnhrts.production.execution.HeadlessContainerHelper.restorePlayerContainerOnRtsScreenClosed(this.mc, this.inventorySlots);
     }
     @Override
-    public void updateScreen() { super.updateScreen(); this.lifecycleOwner.tick(); }
+    public void updateScreen() { super.updateScreen(); this.lifecycleOwner.tick(); this.builder3dHud.tickOverlays(); }
     /*
       处理带 RTS GUI 缩放重映射的鼠标点击输入。按优先级将点击依次路由至：
       模态弹窗、蓝图框选、基地点选择、浮动窗口层、区域挖掘、左键面板及世界点击动作。

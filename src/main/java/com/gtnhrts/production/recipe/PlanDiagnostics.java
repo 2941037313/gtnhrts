@@ -271,7 +271,7 @@ final class PlanDiagnostics {
     }
 
     static String missingPatternReason() {
-        return RtsI18n.zhEn("缺少样板，可补库存或手选配方", "Missing pattern. Restock or pick a recipe.");
+        return RtsI18n.zhEn("缺少已存配方，可补库存或手选配方", "Missing saved recipe. Restock or pick a recipe.");
     }
 
     static String unavailablePinReason() {

@@ -8,7 +8,6 @@ import com.gtnhrts.building.topdown.client.screen.culling.RtsCullingClientState;
 import com.gtnhrts.building.topdown.client.screen.culling.RtsCullingManager;
 import com.gtnhrts.building.topdown.client.screen.culling.RtsCullingPanel;
 import com.gtnhrts.building.topdown.client.screen.funnel.FunnelBufferPanel;
-import com.gtnhrts.building.topdown.client.screen.gear.GearMenuPanel;
 import com.gtnhrts.building.topdown.client.screen.guide.GuidePanel;
 import com.gtnhrts.building.topdown.client.screen.guide.RtsAiChatPanel;
 import com.gtnhrts.building.topdown.client.screen.handler.ScreenCursorPicker;
@@ -66,7 +65,6 @@ abstract class BuilderScreenComponentState extends GuiContainer {
     final PlacementStateWheel placementStateWheel = new PlacementStateWheel();
     final GuidePanel guidePanel = new GuidePanel();
     final RtsAiChatPanel aiChatPanel = new RtsAiChatPanel();
-    final GearMenuPanel gearMenuPanel = new GearMenuPanel();
     RtsScreenUiStateManager uiStateManager;
     RtsGuiScaleCoordinator guiScaleCoordinator;
     BuilderScreenPointerClickRouter pointerClickRouter;

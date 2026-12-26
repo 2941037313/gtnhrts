@@ -1,9 +1,7 @@
 package com.gtnhrts.building.topdown.client.screen.mode;
 
 import com.gtnhrts.ui.glass.CommanderSkin;
-import com.gtnhrts.RtsConfig;
 import com.gtnhrts.client.RtsI18n;
-import com.gtnhrts.compat.nei.NeiBridge;
 import com.gtnhrts.building.projection.ProjectionManager;
 import com.gtnhrts.ui.glass.LiquidGlassRenderer;
 import com.gtnhrts.ui.glass.RtsIcons;
@@ -116,34 +114,7 @@ public final class BuilderModeWheel {
 
             LiquidGlassRenderer.pushAlpha(alpha);
             try {
-                // 1. 抗锯齿毛玻璃 TRM-UI 环形轨道与极细外边缘线
-                int trackCol = RtsTheme.withAlpha(pal.trmSurface(), pal.dark ? 0.62f : 0.78f);
-                int rimCol = RtsTheme.withAlpha(pal.trmLine(), pal.dark ? 0.85f : 0.90f);
-                double trackThick = Math.max(8.0, 10.0 * (scale / 2.0));
-                double ringDia = Math.max(28.0, vRingR * 2.0 + trackThick);
-                LiquidGlassRenderer.drawDonutRing(vcx - ringDia * 0.5, vcy - ringDia * 0.5, ringDia, trackThick, trackCol, null, null);
-                LiquidGlassRenderer.drawDonutRing(vcx - (ringDia + 1.5) * 0.5, vcy - (ringDia + 1.5) * 0.5, ringDia + 1.5, 1.3, rimCol, null, null);
-
-                // 2. 中心 TRM-UI 轮毂圆盘与方向指针指示器
-                double hubR = 13.0 + progress * 3.0;
-                int hubBg = RtsTheme.withAlpha(pal.trmSurface(), pal.dark ? 0.94f : 0.98f);
-                int hubEdge = hovered != null ? RtsTheme.withAlpha(pal.accent, 0.75f) : pal.trmHairline();
-                LiquidGlassRenderer.drawSdfPanel(vcx - hubR, vcy - hubR, hubR * 2.0, hubR * 2.0, hubR,
-                        hubBg, hubBg, hubEdge, hovered != null ? 1.4f : 1.0f,
-                        pal.dark ? 0.42f : 0.14f, 12.0f, 3.0f, 0f, -1f);
-
-                double dotR = 3.5;
-                int dotCol = hovered != null ? pal.accent : pal.muted;
-                LiquidGlassRenderer.drawRoundedRect(vcx - dotR, vcy - dotR, dotR * 2.0, dotR * 2.0, dotR, dotCol);
-                if (hovered != null) {
-                    int hdx = hovered == BuilderMode.LINK_STORAGE ? 1 : (hovered == BuilderMode.ROTATE ? -1 : 0);
-                    int hdy = hovered == BuilderMode.FUNNEL ? 1 : (hovered == BuilderMode.INTERACT ? -1 : 0);
-                    double px = vcx + hdx * (hubR - 4.5);
-                    double py = vcy + hdy * (hubR - 4.5);
-                    LiquidGlassRenderer.drawRoundedRect(px - 2.5, py - 2.5, 5.0, 5.0, 2.5, pal.accent);
-                }
-
-                // 3. 四个 Hi-DPI 圆形 TRM-UI 选项节点
+                WheelChrome.track(vcx, vcy, vDist, baseNodeR, progress, 4, index(currentMode), index(hovered), pal);
                 drawOption(BuilderMode.INTERACT, 0, -1, 0, vcx, vcy, vDist, baseNodeR,
                         currentMode, hovered, progress, pal, autoBuildOn);
                 drawOption(BuilderMode.LINK_STORAGE, 1, 0, 1, vcx, vcy, vDist, baseNodeR,
@@ -158,7 +129,7 @@ public final class BuilderModeWheel {
                 String title = modeTitle(shownMode);
                 String hint = RtsI18n.zhEn("松开 Alt 或左键确认 · 右键取消",
                         "Release Alt or L-Click confirm · R-Click cancel");
-                drawUnifiedInfoPill(vcx, vcy, vDist, baseNodeR * 1.12, vw, vh, title, hint, pal);
+                WheelChrome.caption(vcx, vcy, vDist, baseNodeR * 1.12, vw, vh, title, hint, pal);
             } finally {
                 LiquidGlassRenderer.popAlpha();
             }
@@ -179,44 +150,9 @@ public final class BuilderModeWheel {
         double nodeScale = (0.76 + openingProgress * 0.24) * (1.0 + hover * 0.11);
         double r = baseNodeR * nodeScale;
 
-        // 悬停时的柔和强调色外发光环
-        if (hover > 0.04f) {
-            double glowR = r + 4.0 * hover;
-            int glowCol = RtsTheme.withAlpha(pal.accent, 0.24f * hover);
-            LiquidGlassRenderer.drawRoundedRect(cx - glowR, cy - glowR, glowR * 2.0, glowR * 2.0, glowR, glowCol);
-        }
-
-        int bgCol, borderCol, fgCol, subCol;
-        float strokeW;
-        if (hovered) {
-            bgCol = pal.accent;
-            borderCol = pal.accent;
-            fgCol = pal.onAccent();
-            subCol = RtsTheme.withAlpha(pal.onAccent(), 0.90f);
-            strokeW = 1.5f;
-        } else if (current) {
-            bgCol = RtsTheme.withAlpha(pal.trmSurface(), pal.dark ? 0.96f : 0.99f);
-            borderCol = pal.accent;
-            fgCol = pal.trmAccentText();
-            subCol = pal.trmAccentText();
-            strokeW = 1.8f;
-        } else {
-            bgCol = RtsTheme.withAlpha(pal.trmSurface(), pal.dark ? 0.94f : 0.98f);
-            borderCol = pal.trmLine();
-            fgCol = pal.ink;
-            subCol = pal.muted;
-            strokeW = 1.0f;
-        }
-
-        LiquidGlassRenderer.drawSdfPanel(cx - r, cy - r, r * 2.0, r * 2.0, r,
-                bgCol, bgCol, borderCol, strokeW,
-                pal.dark ? 0.48f : 0.16f, 16.0f, 5.0f, 0f, -1f);
-        if (current && !hovered) {
-            double innerR = Math.max(4.0, r - 2.0);
-            LiquidGlassRenderer.drawRoundedRect(cx - innerR, cy - innerR, innerR * 2.0, innerR * 2.0, innerR, pal.trmAccentSoft());
-        }
-
-        // 圆形节点内清晰的 2x Hi-DPI 矢量图标与简短中文标签
+        WheelChrome.node(cx, cy, r, current, hovered, hover, pal);
+        int fgCol = hovered ? pal.onAccent() : current ? pal.trmAccentText() : pal.ink;
+        int subCol = hovered ? RtsTheme.withAlpha(pal.onAccent(), .90f) : current ? pal.trmAccentText() : pal.muted;
         double icoSz = Math.max(15.0, Math.min(20.0, r * 0.62));
         RtsIcons.draw(modeIcon(mode), cx, cy - r * 0.18, icoSz, fgCol);
 
@@ -232,29 +168,15 @@ public final class BuilderModeWheel {
         }
     }
 
-    private static void drawUnifiedInfoPill(double vcx, double vcy, double vDist, double maxNodeR,
-            double vw, double vh, String title, String hint, RtsTheme.Palette pal) {
-        RtsTrueTypeFont fTit = RtsTrueTypeFont.bold(12.5f);
-        RtsTrueTypeFont fHint = RtsTrueTypeFont.regular(10.5f);
-        double titW = fTit.width(title);
-        double hintW = fHint.width(hint);
-        double pillW = Math.max(168.0, Math.min(vw - 32.0, Math.max(titW, hintW) + 34.0));
-        double pillH = 40.0;
-
-        boolean neiOn = RtsConfig.uiShowBuilderNeiSidebars && NeiBridge.isNeiVisible();
-        double bottomHudTop = vh - (neiOn ? 52.0 : 24.0) - 122.0;
-        double belowY = vcy + vDist + maxNodeR + 12.0;
-        double py = (belowY + pillH <= bottomHudTop)
-                ? belowY
-                : Math.max(54.0, vcy - vDist - maxNodeR - 12.0 - pillH);
-        double px = Math.max(16.0, Math.min(vw - pillW - 16.0, vcx - pillW * 0.5));
-
-        CommanderSkin.panel(pal, px, py, pillW, pillH);
-        LiquidGlassRenderer.drawRoundedRect(px + 8.0, py + 9.0, 3.0, pillH - 18.0, 1.5, pal.accent);
-
-        double textCx = px + pillW * 0.5 + 3.0;
-        fTit.drawCentered(title, textCx, py + 5.0, pal.ink);
-        fHint.drawCentered(hint, textCx, py + 22.0, pal.muted);
+    private static int index(BuilderMode mode) {
+        if (mode == null) return -1;
+        return switch (mode) {
+            case INTERACT -> 0;
+            case LINK_STORAGE -> 1;
+            case FUNNEL -> 2;
+            case ROTATE -> 3;
+            default -> -1;
+        };
     }
 
     private void updateHoverAnimations(BuilderMode hoveredMode, float deltaSeconds) {
@@ -273,10 +195,10 @@ public final class BuilderModeWheel {
     }
 
     private static RtsIcons.Icon modeIcon(BuilderMode mode) {
-        if (mode == BuilderMode.LINK_STORAGE) return RtsIcons.Icon.BLUEPRINTS;
-        if (mode == BuilderMode.FUNNEL) return RtsIcons.Icon.BOLT;
-        if (mode == BuilderMode.ROTATE) return RtsIcons.Icon.RESUME;
-        return RtsIcons.Icon.CUBE_3D;
+        if (mode == BuilderMode.LINK_STORAGE) return RtsIcons.Icon.MODE_LINK;
+        if (mode == BuilderMode.FUNNEL) return RtsIcons.Icon.MODE_FUNNEL;
+        if (mode == BuilderMode.ROTATE) return RtsIcons.Icon.ROTATE;
+        return RtsIcons.Icon.MODE_INTERACT;
     }
 
     private static String modeShortTag(BuilderMode mode, boolean autoBuildOn) {

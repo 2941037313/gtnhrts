@@ -52,6 +52,7 @@ public final class RtsNeiGuiHandler extends INEIGuiAdapter {
 
     @Override
     public boolean hideItemPanelSlot(GuiContainer gui, int x, int y, int w, int h) {
+        if (com.gtnhrts.building.topdown.client.input.overlay.ContainerTools.excludes(gui, x, y, w, h)) return true;
         int[] overlay = com.gtnhrts.ui.screen.StandaloneQuantityPickerOverlay.get().avoidRect(gui);
         if (overlay != null && CommanderLayout.rectIntersects(x, y, w, h, overlay[0], overlay[1], overlay[2], overlay[3]))
             return true;

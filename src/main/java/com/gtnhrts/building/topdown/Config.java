@@ -283,6 +283,9 @@ public final class Config {
             this.value = defaultValue;
         }
 
+        public final T defaultValue() { return defaultValue; }
+        public final void save() { saveDomain(); }
+
         abstract void load(Configuration configuration);
 
         protected final void finishProperty() {
@@ -339,6 +342,8 @@ public final class Config {
         }
 
         public int getAsInt() { return value; }
+        public int minimum() { return min; }
+        public int maximum() { return max; }
         public Integer get() { return value; }
         public void set(int newValue) {
             value = clampInt(newValue, min, max);

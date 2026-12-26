@@ -60,6 +60,7 @@ final class StorageRefreshState {
     }
 
     boolean shouldRequestRefresh(boolean visible, boolean hasSnapshot) {
+        if (!RtsClientUiStateStore.isStorageAutoRefreshEnabled()) return false;
         long now = System.currentTimeMillis();
         if (viewDirty && viewDirtySinceMs <= 0L) viewDirtySinceMs = now;
         if (!RtsStorageDirtyRefreshPolicy.shouldRequest(viewDirty, visible, scanRunning, hasSnapshot,

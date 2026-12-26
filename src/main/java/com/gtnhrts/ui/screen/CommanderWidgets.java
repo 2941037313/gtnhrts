@@ -51,7 +51,38 @@ final class CommanderWidgets {
 
     static void rect(int x, int y, int w, int h, int radius, int color) {
         if (w <= 0 || h <= 0) return;
-        LiquidGlassRenderer.drawRoundedRect(x, y, w, h, radius, color);
+        var pal = CommanderSkin.palette();
+        if (radius > 0 && pal.isChamfer()) {
+            int cut = Math.min(radius, radius >= 5 ? CommanderSkin.CARD_CUT : radius >= 3 ? CommanderSkin.BUTTON_CUT : CommanderSkin.SLOT_CUT);
+            LiquidGlassRenderer.chamferFill(x, y, w, h, cut, LiquidGlassRenderer.CORNERS_DIAG, color);
+        } else {
+            LiquidGlassRenderer.drawRoundedRect(x, y, w, h, radius, color);
+        }
+    }
+
+    static void chamferFill(double x, double y, double w, double h, double cut, int corners, int argb) {
+        LiquidGlassRenderer.chamferFill(x, y, w, h, cut, corners, argb);
+    }
+
+    static void chamferFrame(double x, double y, double w, double h, double cut, int corners,
+                             int outer, int bevelHi, int bevelLo, boolean raised) {
+        LiquidGlassRenderer.chamferFrame(x, y, w, h, cut, corners, outer, bevelHi, bevelLo, raised);
+    }
+
+    static void cornerBrackets(double x, double y, double w, double h, double arm, double thickness, double cut, int argb) {
+        LiquidGlassRenderer.cornerBrackets(x, y, w, h, arm, thickness, cut, argb);
+    }
+
+    static void hazardStrip(RtsTheme.Palette p, double x, double y, double w, double h) {
+        CommanderSkin.hazardStrip(p, x, y, w, h);
+    }
+
+    static void led(RtsTheme.Palette p, double x, double y, double size, LiquidGlassRenderer.LedState state) {
+        CommanderSkin.led(p, x, y, size, state);
+    }
+
+    static void divider(RtsTheme.Palette p, double x, double y, double length, boolean horizontal) {
+        CommanderSkin.divider(p, x, y, length, horizontal);
     }
 
     static void label(String value, int x, int y, int w, int h, float size, int color, boolean bold, int align) {
@@ -93,15 +124,12 @@ final class CommanderWidgets {
         paint(area.inset(-2), (w, h, hover) -> CommanderSkin.section(colors, 0, 0, w, h));
     }
 
-    /** Keep the item slot's inset and rim separate from the sprite and quantity. */
     static void inventorySlot(RtsTheme.Palette p, int x, int y, int w, int h, boolean over, boolean selected) {
-        int fill = RtsTheme.blendColor(p.surface, p.ink, p.dark ? .085f : .135f);
-        if (over || selected) fill = RtsTheme.blendColor(fill, p.accent, over ? .32f : .18f);
-        int high = RtsTheme.blendColor(fill, 0xFFFFFFFF, p.dark ? .19f : .65f);
-        int low = RtsTheme.blendColor(fill, 0xFF000000, p.dark ? .64f : .26f);
-        rect(x, y, w, h, 0, over || selected ? p.accent : high);
-        if (!over && !selected) rect(x, y, w - 1, h - 1, 0, low);
-        rect(x + 1, y + 1, w - 2, h - 2, 0, fill);
+        CommanderSkin.inventorySlot(p, x, y, w, h, over, selected, false);
+    }
+
+    static void backpackSlot(RtsTheme.Palette p, int x, int y, int w, int h, boolean over, boolean selected, boolean dropTarget) {
+        CommanderSkin.backpackSlot(p, x, y, w, h, over, selected, dropTarget);
     }
 
     static void tileBackground(RtsTheme.Palette p, int x, int y, int w, int h, boolean over, boolean selected) {
@@ -113,12 +141,29 @@ final class CommanderWidgets {
         section(bounds);
     }
 
+    void dialog(boolean danger) {
+        root.background((ctx, x, y, w, h, t) -> CommanderSkin.dialog(colors, 0, 0, w, h, header.h(), danger));
+    }
+
     /** Use spare space only. An empty illustration never displaces text or actions. */
     void illustration(CommanderBounds space, com.gtnhrts.ui.glass.RtsPixelIcons.PixelIcon icon) {
+        var badge = com.gtnhrts.ui.glass.RtsBadges.fromPixelIcon(icon);
+        if (badge != null) {
+            illustration(space, badge);
+            return;
+        }
         int height = Math.min(64, Math.min(space.h(), space.w() * 2 / 3));
         if (height < 36) return;
         paint(space.bottom(height), (w, h, over) -> com.gtnhrts.ui.glass.RtsPixelIcons.draw(
                 icon, w / 2d, h / 2d, h * 1.5, h, 0xE6FFFFFF));
+    }
+
+    void illustration(CommanderBounds space, com.gtnhrts.ui.glass.RtsBadges.Badge badge) {
+        if (badge == null) return;
+        int height = Math.min(64, Math.min(space.h(), space.w() * 2 / 3));
+        if (height < 32) return;
+        paint(space.bottom(height), (w, h, over) -> com.gtnhrts.ui.glass.RtsBadges.drawFit(
+                badge, w / 2d, h / 2d, w, h, 0xE6FFFFFF, colors.muted));
     }
 
     void title(CommanderBounds b, String value, RtsIcons.Icon icon) {
@@ -129,7 +174,7 @@ final class CommanderWidgets {
     }
 
     void title(CommanderBounds b, String value) {
-        paint(b, (w, h, hovered) -> strong(value, 0, 0, w, h, 14, colors.ink));
+        paint(b, (w, h, hovered) -> strong(value, 0, 0, w, h, 15, colors.ink));
     }
 
     /** The existing IME fields and recipe/world canvases work in absolute host coordinates. */
@@ -187,32 +232,39 @@ final class CommanderWidgets {
         hit(b, (w, h, hovered) -> {
             boolean active = click != null;
             boolean primary = style == Style.PRIMARY && active;
-            int ink = !active ? colors.muted : primary ? colors.onAccent()
+            int ink = !active ? RtsTheme.withAlpha(colors.muted, .58f) : primary ? colors.onAccent()
                     : style == Style.DANGER ? colors.trmDanger() : colors.ink;
-            if (primary) CommanderSkin.primary(colors, 0, 0, w, h, hovered);
-            else if (style == Style.OUTLINE) CommanderSkin.outline(colors, 0, 0, w, h, hovered);
-            else if (hovered && active) rect(0, 0, w, h, 5, colors.hover);
-            boolean hidden = caption(title, icon, w, h, 12, ink);
+            if (style == Style.PRIMARY) CommanderSkin.primary(colors, 0, 0, w, h, hovered, active, false);
+            else if (style == Style.OUTLINE) CommanderSkin.outline(colors, 0, 0, w, h, hovered, active, false);
+            else if (style == Style.DANGER) CommanderSkin.danger(colors, 0, 0, w, h, hovered, active);
+            else CommanderSkin.textButton(colors, 0, 0, w, h, hovered, active);
+            boolean hidden = caption(title, icon, w, h, 13, ink,
+                    active && !primary && style != Style.DANGER ? colors.trmAccentText() : ink);
             if (hovered && (tip != null || hidden)) tooltip(tip == null ? title : tip);
         }, click == null ? null : mouse -> { if (mouse == 0) click.run(); });
     }
 
     /** Center icon and label together. Use just the symbol if there isn't room for the name. */
-    private static boolean caption(String name, RtsIcons.Icon icon, int w, int h, int font, int ink) {
+    private static boolean caption(String name, RtsIcons.Icon icon, int w, int h, int font, int ink, int accent) {
         if (icon == null) {
-            center(name, 3, 0, w - 6, h, font, ink);
-            return false;
+            boolean shrink = RtsTrueTypeFont.bold(font).width(name) > w - 6;
+            center(name, 3, 0, w - 6, h, shrink ? 11 : font, ink);
+            return shrink && RtsTrueTypeFont.bold(11).width(name) > w - 6;
         }
         boolean named = name != null && !name.isBlank();
         int textWidth = named ? (int) Math.ceil(RtsTrueTypeFont.bold(font).width(name)) : 0;
         int gap = 5;
         int size = Math.max(12, Math.min(Math.min(18, h - 10), w - textWidth - gap - 6));
         if (!named || textWidth + gap + size + 6 > w) {
-            RtsIcons.draw(icon, w / 2d, h / 2d, Math.min(18, Math.min(w, h) - 7), ink);
+            if (named && (font > 11 && RtsTrueTypeFont.bold(11).width(name) + 6 <= w)) {
+                center(name,3,0,w - 6,h,11,ink);
+                return false;
+            }
+            RtsIcons.drawDual(icon, w / 2d, h / 2d, Math.min(18, Math.min(w, h) - 7), ink, accent);
             return named;
         }
         int x = (w - size - gap - textWidth) / 2;
-        RtsIcons.draw(icon, x + size / 2d, h / 2d, size, ink);
+        RtsIcons.drawDual(icon, x + size / 2d, h / 2d, size, ink, accent);
         strong(name, x + size + gap, 0, textWidth + 1, h, font, ink);
         return false;
     }
@@ -226,38 +278,43 @@ final class CommanderWidgets {
         tabs(b, labels, null, selected, onSelect);
     }
 
-    // Don't mix labelled and unlabelled tabs when just one of the translated names is wider.
-    private static int tabFont(int width, int height, String[] labels, boolean icons) {
-        int preferred = height >= 32 && width >= 90 ? 13 : 12;
-        if (!icons) return preferred;
-        for (int font = preferred; font >= 11; font--) {
-            boolean fits = true;
-            for (String label : labels) {
-                if (RtsTrueTypeFont.bold(font).width(label) + 23 > width) {
-                    fits = false;
-                    break;
-                }
-            }
-            if (fits) return font;
-        }
-        return 0;
-    }
-
+    /** Reserve a readable name for the current destination before collapsing the other labels. */
     void tabs(CommanderBounds b, String[] labels, RtsIcons.Icon[] icons, int selected, IntConsumer onSelect) {
-        int width = Math.max(1, b.w() / labels.length);
-        int font = tabFont(width, b.h(), labels, icons != null);
+        if (labels.length == 0 || b.w() <= 0) return;
+        int width = b.w() / labels.length;
+        var font = RtsTrueTypeFont.bold(13);
+        int[] minimum = new int[labels.length];
+        int total = 0, widest = 0;
+        for (int i = 0; i < labels.length; i++) {
+            int required = (int)Math.ceil(font.width(labels[i])) + (icons == null ? 6 : 26);
+            minimum[i] = required;
+            total += required;
+            widest = Math.max(widest, required);
+        }
+        // A single long label (e.g. 已存配方) can borrow room from the shorter ones.
+        boolean distribute = total <= b.w() && widest > width;
+        boolean compact = icons != null && total > b.w();
+        int current = compact && selected >= 0 && selected < labels.length
+                ? Math.max(width, Math.min(b.w() - Math.min(24, width) * (labels.length - 1),
+                        minimum[selected])) : width;
+        int other = labels.length < 2 ? 0 : (b.w() - current) / (labels.length - 1);
         Flow row = Flow.row().pos(b.x(), b.y()).size(b.w(), b.h()).childPadding(0);
+        int left = b.w();
         for (int i = 0; i < labels.length; i++) {
             int index = i;
-            row.child(action(width, b.h(), (w, h, hovered) -> {
-                if (hovered || selected == index && icons != null)
-                    rect(1, 2, w - 2, h - 4, 4, hovered ? colors.hover : colors.trmAccentSoft());
-                int ink = selected == index ? colors.accent : colors.ink;
-                if (font == 0) {
-                    caption("", icons[index], w, h, 12, ink);
-                    if (hovered) tooltip(labels[index]);
-                } else caption(labels[index], icons == null ? null : icons[index], w, h, font, ink);
-                if (selected == index) rect(3, h - 3, w - 6, 3, 1, ink);
+            boolean active = selected == index;
+            int cell = i + 1 == labels.length ? left
+                    : distribute ? minimum[i] + (b.w() - total) / labels.length
+                    : active ? current : other;
+            left -= cell;
+            row.child(action(cell, b.h(), (w, h, hovered) -> {
+                if (active) CommanderSkin.selected(colors, 1, 1, w - 2, h - 2, hovered, true);
+                int ink = active ? colors.accent : (hovered ? colors.ink : colors.muted);
+                boolean iconOnly = compact && !active;
+                var icon = icons == null || active && font.width(labels[index]) + 24 > w ? null : icons[index];
+                boolean hidden = caption(iconOnly ? "" : labels[index], icon, w, h, 13, ink,
+                        active ? colors.ink : colors.trmAccentText());
+                if (hovered && (iconOnly || hidden)) tooltip(labels[index]);
             }, mouse -> { if (mouse == 0) onSelect.accept(index); }));
         }
         root.child(row);

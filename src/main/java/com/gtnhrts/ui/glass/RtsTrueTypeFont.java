@@ -913,6 +913,84 @@ public final class RtsTrueTypeFont {
         drawShadow(text, centerX - width(text) * 0.5, y, argb);
     }
 
+    private void prepareTextDraw() {
+        for (int pIdx = 0, pCount = pages.size(); pIdx < pCount; pIdx++) {
+            AtlasPage p = pages.get(pIdx);
+            if (p.dirty) flushDirtyPage(p);
+        }
+
+        GL11.glEnable(GL11.GL_TEXTURE_2D);
+        GL11.glEnable(GL11.GL_BLEND);
+        GL11.glDisable(GL11.GL_ALPHA_TEST);
+        GL11.glDisable(GL11.GL_CULL_FACE);
+        GL11.glDisable(GL11.GL_LIGHTING);
+        OpenGlHelper.glBlendFunc(GL11.GL_SRC_ALPHA, GL11.GL_ONE_MINUS_SRC_ALPHA,
+                GL11.GL_ONE, GL11.GL_ONE_MINUS_SRC_ALPHA);
+    }
+
+    private static void emitGlyph(Tessellator t, Glyph gl, double x, double y, float scale) {
+        double left = x + gl.drawXOff * scale;
+        double right = left + gl.w * scale;
+        double bottom = y + gl.h * scale;
+        t.addVertexWithUV(left, bottom, 0.0, gl.u0, gl.v1);
+        t.addVertexWithUV(right, bottom, 0.0, gl.u1, gl.v1);
+        t.addVertexWithUV(right, y, 0.0, gl.u1, gl.v0);
+        t.addVertexWithUV(left, y, 0.0, gl.u0, gl.v0);
+    }
+
+    /** A measured single-line label. Positions are in the same coordinate system as the containing grid. */
+    public record Label(String text, double x, double y, float scale, int color) {}
+
+    /** Draw adjacent shadow and foreground quads together, flushing only on an atlas page change. */
+    public void drawLabels(Label[] labels, int shadow) {
+        if (LiquidGlassRenderer.currentAlpha() <= 0.004f) return;
+        ensureInitialized();
+        // A resource reload can discard glyphs between the last layout and this draw.
+        for (Label label : labels) {
+            if (label == null) continue;
+            for (int i = 0; i < label.text.length(); i++) {
+                char ch = label.text.charAt(i);
+                if (lookupGlyph(ch) == null) ensureGlyph(ch);
+            }
+        }
+        prepareTextDraw();
+        GL11.glColor4f(1, 1, 1, 1);
+        Tessellator t = Tessellator.instance;
+        int boundPage = -1;
+        for (Label label : labels) {
+            if (label == null) continue;
+            for (int pass = 1; pass >= 0; pass--) {
+                int col = LiquidGlassRenderer.modulateAlpha(pass == 1 ? shadow : label.color);
+                if ((col >>> 24) <= 1) continue;
+                double x = label.x + pass * label.scale, y = label.y + pass * label.scale;
+                boolean tinted = false;
+                for (int i = 0; i < label.text.length(); i++) {
+                    Glyph gl = lookupGlyph(label.text.charAt(i));
+                    if (gl == null) continue;
+                    if (gl.w > 0 && gl.pageIdx != boundPage) {
+                        int texture = pages.get(gl.pageIdx).texId;
+                        if (texture == 0) { x += gl.advance * label.scale; continue; }
+                        if (boundPage >= 0) t.draw();
+                        GL11.glBindTexture(GL11.GL_TEXTURE_2D, texture);
+                        boundPage = gl.pageIdx;
+                        t.startDrawingQuads();
+                        tinted = false;
+                    }
+                    if (gl.w > 0) {
+                        if (!tinted) {
+                            t.setColorRGBA(col >> 16 & 255, col >> 8 & 255, col & 255, col >>> 24);
+                            tinted = true;
+                        }
+                        emitGlyph(t, gl, x, y, label.scale);
+                    }
+                    x += gl.advance * label.scale;
+                }
+            }
+        }
+        if (boundPage >= 0) t.draw();
+        GL11.glColor4f(1, 1, 1, 1);
+    }
+
     private void drawInternal(String text, double x, double y, int argb) {
         if (text == null || text.isEmpty() || LiquidGlassRenderer.currentAlpha() <= 0.004f) return;
         int col = LiquidGlassRenderer.modulateAlpha(argb);
@@ -945,18 +1023,7 @@ public final class RtsTrueTypeFont {
             }
             scratch[i] = gl;
         }
-        for (int pIdx = 0, pCount = pages.size(); pIdx < pCount; pIdx++) {
-            AtlasPage p = pages.get(pIdx);
-            if (p.dirty) flushDirtyPage(p);
-        }
-
-        GL11.glEnable(GL11.GL_TEXTURE_2D);
-        GL11.glEnable(GL11.GL_BLEND);
-        GL11.glDisable(GL11.GL_ALPHA_TEST);
-        GL11.glDisable(GL11.GL_CULL_FACE);
-        GL11.glDisable(GL11.GL_LIGHTING);
-        OpenGlHelper.glBlendFunc(GL11.GL_SRC_ALPHA, GL11.GL_ONE_MINUS_SRC_ALPHA,
-                GL11.GL_ONE, GL11.GL_ONE_MINUS_SRC_ALPHA);
+        prepareTextDraw();
         GL11.glColor4f(r, g, b, a);
 
         double penX = Math.floor(x * 2.0) * 0.5;
@@ -981,12 +1048,7 @@ public final class RtsTrueTypeFont {
                     t.startDrawingQuads();
                     drawing = true;
                 }
-                double gx = penX + gl.drawXOff;
-                double gy = penY;
-                t.addVertexWithUV(gx, gy + gl.h, 0.0, gl.u0, gl.v1);
-                t.addVertexWithUV(gx + gl.w, gy + gl.h, 0.0, gl.u1, gl.v1);
-                t.addVertexWithUV(gx + gl.w, gy, 0.0, gl.u1, gl.v0);
-                t.addVertexWithUV(gx, gy, 0.0, gl.u0, gl.v0);
+                emitGlyph(t, gl, penX, penY, 1);
             }
             penX += gl.advance;
         }

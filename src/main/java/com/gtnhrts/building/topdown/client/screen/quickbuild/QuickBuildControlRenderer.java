@@ -12,6 +12,8 @@ import com.gtnhrts.ui.core.quickbuild.QuickBuildUiMode;
 import com.gtnhrts.ui.core.quickbuild.QuickBuildUiShape;
 import com.gtnhrts.ui.core.quickbuild.QuickBuildUiShapeOption;
 import com.gtnhrts.ui.core.quickbuild.QuickBuildUiState;
+import com.gtnhrts.ui.glass.CommanderSkin;
+import com.gtnhrts.ui.glass.RtsIcons;
 import com.gtnhrts.ui.kit.animation.SystemUiClock;
 import com.gtnhrts.ui.kit.animation.UiEasing;
 import com.gtnhrts.ui.kit.animation.UiSelectionAnimationSet;
@@ -156,10 +158,21 @@ final class QuickBuildControlRenderer {
             int mouseX,
             int mouseY,
             float partialTick) {
+        var pal = CommanderSkin.palette();
+        int sz = QuickBuildWindowLayout.SHAPE_SLOT;
         for (int i = 0; i < controls.shapeButtonCount(); i++) {
             int slotX = layout.shapeX(i);
             int slotY = layout.shapeY(i);
             QuickBuildUiShapeOption option = state.shapes.get(i);
+            if (pal.isChamfer()) {
+                boolean hovered = mouseX >= slotX && mouseX < slotX + sz && mouseY >= slotY && mouseY < slotY + sz;
+                boolean selected = option.selected || (state.mode == QuickBuildUiMode.DESTROY
+                        && option.shape == QuickBuildUiShape.CHAIN && state.chainMode());
+                CommanderSkin.iconButton(pal, slotX, slotY, sz, sz, hovered && option.enabled, selected, option.enabled);
+                int fg = !option.enabled ? pal.muted : (selected ? pal.accent : (hovered ? pal.ink : pal.muted));
+                RtsIcons.draw(shapeIcon(option.shape), slotX + sz * 0.5, slotY + sz * 0.5, Math.max(12.0, sz * 0.68), fg);
+                continue;
+            }
             if (state.mode == QuickBuildUiMode.DESTROY
                     && option.shape == QuickBuildUiShape.CHAIN
                     && state.chainMode()) {
@@ -177,6 +190,21 @@ final class QuickBuildControlRenderer {
             }
             controls.shapeButton(i).render(graphics, mouseX, mouseY, partialTick);
         }
+    }
+
+    private static RtsIcons.Icon shapeIcon(QuickBuildUiShape shape) {
+        if (shape == null) return RtsIcons.Icon.SHAPE_SINGLE;
+        return switch (shape) {
+            case LINE -> RtsIcons.Icon.SHAPE_LINE;
+            case WALL -> RtsIcons.Icon.SHAPE_WALL;
+            case SQUARE -> RtsIcons.Icon.SHAPE_SURFACE;
+            case BOX -> RtsIcons.Icon.SHAPE_BOX;
+            case CIRCLE -> RtsIcons.Icon.SHAPE_ROUND;
+            case CYLINDER -> RtsIcons.Icon.SHAPE_CYLINDER;
+            case BALL -> RtsIcons.Icon.SHAPE_BALL;
+            case CHAIN -> RtsIcons.Icon.SHAPE_CHAIN;
+            case BLOCK -> RtsIcons.Icon.SHAPE_SINGLE;
+        };
     }
 
     private static void renderChainLimit(

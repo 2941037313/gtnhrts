@@ -186,10 +186,8 @@ public final class OverlayInputHandler {
     public static void updateOverlayDrag(GuiScreen screen, double mouseX, double mouseY, OverlayProfile profile) {
         int sw = overlayVirtualWidth(profile);
         int sh = overlayVirtualHeight(profile);
-        int minX = OVERLAY_MARGIN;
-        int maxX = Math.max(minX, sw - currentOverlayWidth(profile) - OVERLAY_MARGIN);
-        int minY = OVERLAY_MARGIN;
-        int maxY = Math.max(minY, sh - overlayHeight(profile) - OVERLAY_MARGIN);
+        var limits = dragLimits(sw, sh, profile);
+        int minX = limits.x0(), minY = limits.y0(), maxX = limits.x1(), maxY = limits.y1();
         int panelX = MathHelper.clamp((int) Math.round(mouseX - overlayDragOffsetX), minX, maxX);
         int panelY = MathHelper.clamp((int) Math.round(mouseY - overlayDragOffsetY), minY, maxY);
 
@@ -210,6 +208,7 @@ public final class OverlayInputHandler {
     // =========================================================================
 
     public static void disableContainerOverlay() {
+        ContainerTools.close();
         RtsClientUiStateStore.setContainerOverlayEnabled(false);
         overlayInfoOpen = false;
         overlayDragging = false;

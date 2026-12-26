@@ -53,8 +53,12 @@ record CraftingLayout(CommanderBounds inventory, CommanderBounds recipes, Comman
     }
 
     static int savedHeight(CommanderBounds grid, int count, int pitch) {
+        return savedHeight(grid, count, pitch, pitch);
+    }
+
+    static int savedHeight(CommanderBounds grid, int count, int width, int pitch) {
         if (count == 0) return 0;
-        int columns = VirtualGrid.columns(grid, pitch);
+        int columns = VirtualGrid.columns(grid, width);
         int rows = 1 + (count - 1) / columns;
         return Math.min(grid.h(), rows * pitch);
     }

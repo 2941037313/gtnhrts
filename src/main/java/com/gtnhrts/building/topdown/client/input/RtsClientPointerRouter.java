@@ -1,5 +1,6 @@
 package com.gtnhrts.building.topdown.client.input;
 
+import com.gtnhrts.building.topdown.client.input.overlay.ContainerTools;
 import com.gtnhrts.building.topdown.client.controller.ClientRtsController;
 import com.gtnhrts.building.topdown.client.input.overlay.OverlayInteraction;
 import com.gtnhrts.building.topdown.client.screen.standalone.BuilderScreen;
@@ -27,7 +28,7 @@ final class RtsClientPointerRouter {
     }
 
     static void onScreenMousePressed(RtsPointerEvent event) {
-        if (event.getButton() == 0
+        if (!OVERLAY_CRAFT_DIALOG.isOpen() && event.getButton() == 0
                 && event.getScreen() instanceof GuiInventory
                 && handleInventoryRtsButtonClick(event.getScreen(), event.getMouseX(), event.getMouseY())) {
             event.setCanceled(true);
@@ -67,7 +68,26 @@ final class RtsClientPointerRouter {
         double rawMy = event.getMouseY();
         double mx = toOverlayMouse(rawMx, profile);
         double my = toOverlayMouse(rawMy, profile);
+        if (event.getButton() == 0 && ContainerTools.toggleStorage(event.getScreen(), rawMx, rawMy)) {
+            captureLeftRelease = true;
+            event.setCanceled(true);
+            return;
+        }
         capturePendingCraftRefill((GuiContainer) event.getScreen(), rawMx, rawMy, event.getButton());
+        if (!ContainerTools.expanded(event.getScreen())) {
+            // Shift import belongs to the container, including when the side panel is folded.
+            if (GuiScreen.isShiftKeyDown() && RtsClientUiStateStore.isOverlayShiftImportEnabled()) {
+                GuiContainer gui = (GuiContainer) event.getScreen();
+                int button = event.getButton();
+                if ((button == 0 && tryStartShiftImportDrag(gui, rawMx, rawMy))
+                        || ((button == 0 || button == 1) && tryImportHoveredMenuSlot(gui, rawMx, rawMy, button))) {
+                    if (button == 0) captureLeftRelease = true;
+                    else captureRightRelease = true;
+                    event.setCanceled(true);
+                }
+            }
+            return;
+        }
         if (overlayInfoOpen) {
             OverlayInfoRect infoRect = resolveOverlayInfoRect(minecraft.fontRenderer, layout);
             if (inside(mx, my, infoRect.x(), infoRect.y(), infoRect.w(), infoRect.h())) {
@@ -440,6 +460,7 @@ final class RtsClientPointerRouter {
             return;
         }
 
+        if (!ContainerTools.expanded(event.getScreen())) return;
         OverlayProfile profile = overlayProfile();
         double mx = toOverlayMouse(event.getMouseX(), profile);
         double my = toOverlayMouse(event.getMouseY(), profile);

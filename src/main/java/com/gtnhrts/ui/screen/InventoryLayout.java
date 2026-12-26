@@ -5,17 +5,15 @@ record InventoryLayout(CommanderBounds search, CommanderBounds filters, Commande
                        int columns, int rowPitch, int bagPitch) {
     static final int SCROLLBAR = 7;
     static final int MIN_PITCH = 20; // smallest manually resized backpack cell
-    static final int MIN_GRID_PITCH = 30;
-    static final int PREFERRED_PITCH = 36;
-    static final int ONE_ROW_WIDTH = 680;
+    static final int MIN_GRID_PITCH = 20;
+    static final int PREFERRED_PITCH = UiDensity.DEFAULT.slot;
+    static final int ONE_ROW_WIDTH = 640;
     static final int MAX_PITCH = 54;
     static final int BAG_HEADER = 20;
     static final int HOTBAR_GAP = 5;
 
-    /** The AE2 grid uses an 18-unit square and a 16-unit sprite in Minecraft GUI coordinates. */
     static int slotPitch(int viewportWidth, int guiWidth) {
-        if (guiWidth <= 0) return PREFERRED_PITCH;
-        return Math.max(MIN_GRID_PITCH, Math.min(MAX_PITCH, Math.round(18f * viewportWidth / guiWidth)));
+        return UiDensity.slotPitch(viewportWidth, guiWidth, com.gtnhrts.RtsConfig.uiShowNeiSidebars, UiDensity.current());
     }
 
     // ItemDisplayWidget leaves a 1px border of its own. The fluid renderer uses the matching inset.
@@ -31,8 +29,8 @@ record InventoryLayout(CommanderBounds search, CommanderBounds filters, Commande
         boolean wide = area.w() >= ONE_ROW_WIDTH;
         int gap = CommanderBounds.TOOL_GAP;
         int height = area.h() < 180 ? 20 : wide ? 28 : 26;
-        // Leave room for the two search controls and the separate terminal’s queue shortcut.
-        int searchWidth = Math.min(250, 230 + (area.w() - ONE_ROW_WIDTH) / 4) + (height + gap) * 2;
+        // The mode selector and queue shortcut must never shrink a one-line search below 180.
+        int searchWidth = Math.min(352, 180 + (height + gap) * 2 + Math.max(0, area.w() - ONE_ROW_WIDTH) / 3);
         var search = wide ? area.top(height).left(searchWidth) : area.top(height);
         var filters = wide ? area.top(height).after(search.w() + gap) : area.below(height + gap).top(height);
         var content = area.below((height + gap) * (wide ? 1 : 2));
@@ -50,8 +48,23 @@ record InventoryLayout(CommanderBounds search, CommanderBounds filters, Commande
         var grid = aligned.left(width + SCROLLBAR).top(lines > 0 ? lines * pitch : room);
         // Keep all nine backpack columns square even on a full-width standalone terminal.
         int bagWidth = slot == 0 ? width : slot * 9;
-        var bag = content.after((content.w() - bagWidth) / 2).left(bagWidth).bottom(bagHeight);
+        var bag = content.after(Math.min(margin, content.w() - bagWidth)).left(bagWidth).bottom(bagHeight);
         return new InventoryLayout(search, filters, grid, bag, cells.columns(), pitch, slot);
+    }
+
+    CommanderBounds besideBag() {
+        int left = bag.right() + 14;
+        return new CommanderBounds(left, bag.y(), filters.right() - left, bag.h());
+    }
+
+    int firstVisible(int offset, int size) {
+        if (size <= 0) return 0;
+        return Math.min(size, 1 + Math.max(0, Math.min(offset, scrollLimit(size))) / rowPitch * columns);
+    }
+
+    int lastVisible(int offset, int size) {
+        int end = Math.max(0, Math.min(offset, scrollLimit(size))) + grid.h();
+        return Math.min(size, (end + rowPitch - 1) / rowPitch * columns);
     }
 
     private static int maxBagPitch(int height, int width, int pitch) {

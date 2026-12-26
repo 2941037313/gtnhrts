@@ -18,7 +18,7 @@ import java.util.function.Consumer;
  * Coordinates are converted once, at the host boundary, including input and hit testing.
  */
 final class CommanderWindow {
-    private record Layout(int width, int height, CommanderBounds bounds, String theme, Object page) {}
+    private record Layout(int width, int height, CommanderBounds bounds, String theme, Object palette, Object page) {}
     private ModularScreen screen;
     private Layout layout;
     private boolean pressed;
@@ -29,7 +29,7 @@ final class CommanderWindow {
                 int mx, int my, float partial, Consumer<CommanderWidgets> build) {
         int width = UiScaleFrame.widthInt(), height = UiScaleFrame.heightInt();
         String theme = CommanderSkin.themeId();
-        var key = new Layout(width, height, bounds, theme, page);
+        var key = new Layout(width, height, bounds, theme, CommanderSkin.palette(), page);
         if (!key.equals(layout)) {
             release();
             screen = mount(host, ui, bounds, width, height, theme, build);

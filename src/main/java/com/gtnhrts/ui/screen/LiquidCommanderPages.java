@@ -68,6 +68,10 @@ import java.util.function.IntConsumer;
  * </ul>
  */
 final class LiquidCommanderPages {
+    private final Runnable backToTools;
+
+    LiquidCommanderPages(Runnable backToTools) { this.backToTools = backToTools; }
+
 
     String activeGlobalFilter = "";
 
@@ -274,9 +278,15 @@ final class LiquidCommanderPages {
         cachedTicTools = Collections.emptyList();
     }
 
-    private static void drawHeading(String title, int x, int y, int width) {
-        RtsTrueTypeFont font = RtsTrueTypeFont.bold(18f);
-        font.draw(font.trim(title, Math.max(1, width)), x, y + 3, CommanderSkin.palette().ink);
+    void drawHeading(LiquidWidgets ui, String title, int x, int y, int width, int mx, int my) {
+        int back = width >= 162 ? 76 : 28;
+        ui.drawIconTextButton(x,y,back,28,RtsIcons.Icon.CHEVRON_LEFT,
+                back > 28 ? RtsI18n.zhEn("工具","Tools") : "", "text",mx,my,backToTools,null);
+        if (width < 82) return;
+        RtsTrueTypeFont font = RtsTrueTypeFont.bold(15f);
+        font.draw(font.trim("/  " + title, width - back - 4), x + back + 4, y + 14 - font.height() / 2, CommanderSkin.palette().ink);
+        if (mx >= x && mx < x + width && my >= y && my < y + 28 && width < 230)
+            ui.deferTooltip(RtsI18n.zhEn("工具 / ", "Tools / ") + title, mx, my);
     }
 
     // =========================================================================
@@ -332,18 +342,18 @@ final class LiquidCommanderPages {
     void startSelectedFarm(Consumer<String> toast) {
         CropPageState selected = cropSelection();
         CropsNhAutoController breeder = CropsNhAutoController.get();
-        if (breeder.isActive()) { toast.accept("请先停止当前育种任务"); return; }
-        if (selected.target.isEmpty()) { toast.accept("请先点选目标作物"); return; }
+        if (breeder.isActive()) { toast.accept(RtsI18n.zhEn("请先停止当前育种任务", "Stop the current breeding task first")); return; }
+        if (selected.target.isEmpty()) { toast.accept(RtsI18n.zhEn("请先点选目标作物", "Select a target crop first")); return; }
         List<CropsFarmZone> fields = selected.fields(CropsFarmZoneStore.get());
         if (fields.isEmpty()) {
             cropPanel = 0;
-            toast.accept("请先框选或勾选可用农田");
+            toast.accept(RtsI18n.zhEn("请先框选或勾选可用农田", "Draw or select a farm first"));
             return;
         }
         saveCropSelection();
         boolean ok = breeder.startOrder(fields,selected);
         if (ok) cropPanel = 1;
-        if (ok) MuoniumIslandBridge.publishNotice("已开始杂交", selected.target, "ok");
+        if (ok) MuoniumIslandBridge.publishNotice(RtsI18n.zhEn("已开始杂交", "Breeding started"), selected.target, "ok");
         lastCropsCacheMs = 0L;
         toast.accept(breeder.getStatusText());
     }
@@ -352,7 +362,7 @@ final class LiquidCommanderPages {
                        int scroll, final Consumer<String> toast, Runnable openFarmDraft, Runnable startBinding) {
         syncLanguageState();
         boolean compact = h < 414;
-        if (!compact) drawHeading(RtsI18n.zhEn("农业与研究", "Farming & Research"), x, y, w);
+        if (!compact) drawHeading(ui, RtsI18n.zhEn("农业与研究", "Farms & Research"), x, y, w, mx, my);
         int ty = compact ? y : y + 36;
         final String[] spKeys = { "crops", "bees", "tc4" };
         String[] spLabels = {
@@ -361,7 +371,9 @@ final class LiquidCommanderPages {
                 RtsI18n.zhEn("神秘时代研究", "Thaumcraft 4")
         };
         int spIdx = "bees".equals(specialTab) ? 1 : ("tc4".equals(specialTab) ? 2 : 0);
-        ui.drawTabs("special_tabs", x, ty, w, 32, spLabels, spIdx, mx, my, new IntConsumer() {
+        if (compact) drawHeading(ui, "", x, ty, 28, mx, my);
+        int inset = compact ? 32 : 0;
+        ui.drawTabs("special_tabs", x + inset, ty, w - inset, 32, spLabels, spIdx, mx, my, new IntConsumer() {
             @Override public void accept(int idx) { specialTab = spKeys[idx]; }
         });
 
@@ -596,18 +608,23 @@ final class LiquidCommanderPages {
         String planDesc = plan != null && plan.summaryText != null && !plan.summaryText.isEmpty()
                 ? plan.summaryText
                 : RtsI18n.zhEn("正在计算亲本和农田安排…", "Planning parents and fields…");
-        if (activeTarget.isEmpty()) planDesc = "点击上方作物选择目标";
+        if (activeTarget.isEmpty()) planDesc = RtsI18n.zhEn("点击上方作物选择目标", "Pick a target crop above");
         else ui.addHit(x + 14, prevY, leftW - 28, 42, () -> cropPanel = 1);
         fSub.draw(fSub.trim(cs.active ? cs.statusText : planDesc, leftW - 50), x + 22, prevY + 23, pal.muted);
 
         CropPageState.Mode[] modes = CropPageState.Mode.values();
         String[] labels = new String[modes.length];
-        for (int i=0; i<modes.length; i++) labels[i] = modes[i].label;
+        for (int i=0; i<modes.length; i++) labels[i] = RtsI18n.zhEn(modes[i].label, switch (modes[i]) {
+            case SEED -> "New variety";
+            case IMPROVE -> "Breed and improve";
+            case BULK -> "Bulk breeding";
+            case LEVEL -> "Improve stats";
+        });
         int modeW = Math.min(180, (leftW - 36) * 3 / 5);
-        ui.drawDropdown("crop_mode",x+14,prevY+48,modeW,28,mode.label,labels,mode.ordinal(),mx,my,
+        ui.drawDropdown("crop_mode",x+14,prevY+48,modeW,28,labels[mode.ordinal()],labels,mode.ordinal(),mx,my,
                 i -> { cropSelection.selectMode(modes[i]); saveCropSelection(); });
         int selectedCount = (cropSelection.main.isEmpty() ? 0 : 1) + cropSelection.parallel.size();
-        String chooseFields = selectedCount > 0 ? "已选 " + selectedCount + " 块田" : "选择农田";
+        String chooseFields = selectedCount > 0 ? RtsI18n.zhEn("已选 " + selectedCount + " 块田", selectedCount + " selected") : RtsI18n.zhEn("选择农田", "Pick farms");
         ui.drawIconTextButton(x+22+modeW,prevY+48,leftW-36-modeW,28,null,chooseFields,"ghost",mx,my,
                 () -> cropPanel = 0,null);
         int slY = prevY + 84;
@@ -631,7 +648,7 @@ final class LiquidCommanderPages {
                 @Override public void accept(double v) { cropSelection.resistance = (int) Math.round(v); changedStats = true; }
             });
         } else if (mode == CropPageState.Mode.BULK) {
-            fSub.draw("背包里要留的种子数  ×" + cropSelection.amount,x+14,slY,pal.ink);
+            fSub.draw(RtsI18n.zhEn("背包里要留的种子数  ×", "Seeds to keep  ×") + cropSelection.amount,x+14,slY,pal.ink);
             ui.drawSlider("c_amount",x+14,slY+16,leftW-28,1,64,cropSelection.amount,v -> {
                 cropSelection.amount = (int)Math.round(v);
                 changedStats = true;
@@ -641,23 +658,23 @@ final class LiquidCommanderPages {
         int b1w = (leftW - 36) * 2 / 3;
         boolean running = cs.active;
         ui.drawIconTextButton(x+14,btnY,b1w,32,running ? null : RtsIcons.Icon.PLAY,
-                running ? "暂停并保存" : "开始育种", "primary", mx,my, () -> {
+                running ? RtsI18n.zhEn("暂停并保存", "Pause and save") : RtsI18n.zhEn("开始育种", "Start breeding"), "primary", mx,my, () -> {
             if (breeder.isActive()) {
                 breeder.pauseBreeding();
                 lastCropsCacheMs = 0;
                 toast.accept(breeder.getStatusText());
             } else startSelectedFarm(toast);
         },null);
-        ui.drawIconTextButton(x+22+b1w,btnY,leftW-36-b1w,32,RtsIcons.Icon.STOP,"停止","danger",mx,my, () -> {
+        ui.drawIconTextButton(x+22+b1w,btnY,leftW-36-b1w,32,RtsIcons.Icon.STOP,RtsI18n.zhEn("停止", "Stop"),"danger",mx,my, () -> {
             crops.stop();
             lastCropsCacheMs = 0;
-            toast.accept("已停止育种");
+            toast.accept(RtsI18n.zhEn("已停止育种", "Breeding stopped"));
         },null);
 
         // ---- 右侧卡片：农田区域管理（支持滚动） ----
         ui.drawCard(rightX, y, rightW, h, false);
         int tabWidth = (rightW - 24) / 3;
-        String[] tabs = {"农田 " + selectedCount, "农田安排", "种子库"};
+        String[] tabs = {RtsI18n.zhEn("农田 ", "Farms ") + selectedCount, RtsI18n.zhEn("农田安排", "Plan"), RtsI18n.zhEn("种子库", "Seeds")};
         for (int tab = 0; tab < tabs.length; tab++) {
             final int choice = tab;
             int tx = rightX + 12 + tab * tabWidth;
@@ -667,15 +684,15 @@ final class LiquidCommanderPages {
         }
         if (!cs.active && breeder.hasCheckpoint()) {
             ui.drawIconTextButton(rightX+12,y+40,rightW-24,26,RtsIcons.Icon.PLAY,
-                    "恢复上次育种", "ghost", mx,my, () -> {
+                    RtsI18n.zhEn("恢复上次育种", "Resume breeding"), "ghost", mx,my, () -> {
                 breeder.resumeBreeding();
                 toast.accept(breeder.getStatusText());
                 lastCropsCacheMs = 0;
             },null);
         } else {
-            String hint = cropPanel == 0 ? "勾选要用的农田，点击名称设为优先"
-                    : cropPanel == 1 ? (cs.active ? "本轮进度 · 成熟后收种并补种" : "预计安排 · 根据收到的种子调整")
-                    : "历史属性不计入可用库存";
+            String hint = cropPanel == 0 ? RtsI18n.zhEn("勾选要用的农田，点击名称设为优先", "Select farms. Click a name to give it priority.")
+                    : cropPanel == 1 ? (cs.active ? RtsI18n.zhEn("本轮进度 · 成熟后收种并补种", "Current cycle · Collect and replant on maturity") : RtsI18n.zhEn("预计安排 · 根据收到的种子调整", "Plan adjusts as seeds arrive"))
+                    : RtsI18n.zhEn("历史属性不计入可用库存", "Past stats are excluded from stock");
             fSub.draw(fSub.trim(hint,rightW-30),rightX+14,y+46,pal.muted);
         }
         int zListY = y + 74;
@@ -698,7 +715,7 @@ final class LiquidCommanderPages {
                 if (!plan.warnings.isEmpty()) warn = lines.size();
                 for (String row : plan.details) wrapCropLine(lines,row,fSub,rightW-45);
                 if (lines.isEmpty()) wrapCropLine(lines,planDesc,fSub,rightW-45);
-            } else lines.add("请先在左侧选择目标作物");
+            } else lines.add(RtsI18n.zhEn("请先在左侧选择目标作物", "Select a target crop on the left"));
             int visible = Math.max(1,(h-86)/19);
             int offset = ui.registerScrollRegion("crop_info_" + cropPanel + activeTarget,rightX+10,zListY,rightW-20,h-86,lines.size(),visible);
             for (int i = offset; i < Math.min(lines.size(),offset+visible); i++)
@@ -724,14 +741,14 @@ final class LiquidCommanderPages {
             boolean hov = mx >= rightX + 12 && mx < rightX + 12 + zRowW && my >= zy && my < zy + 42;
             ui.drawRow(rightX + 12, zy, zRowW, 42, cropSelection.uses(z.id), hov);
             fBold.draw(fBold.trim(z.name + " (" + z.widthX() + "×" + z.lengthZ() + ")", zRowW - 96), rightX + 20, zy + 5, pal.ink);
-            fSub.draw(fSub.trim((sel ? "优先 " : "") + "Y=" + z.y + " · (" + z.minX + "," + z.minZ + ")", zRowW - 94), rightX + 20, zy + 22, pal.muted);
+            fSub.draw(fSub.trim((sel ? RtsI18n.zhEn("优先 ", "Primary ") : "") + "Y=" + z.y + " · (" + z.minX + "," + z.minZ + ")", zRowW - 94), rightX + 20, zy + 22, pal.muted);
             ui.drawSwitch("crop_extra_"+z.id, rightX + zRowW - 68, zy + 10, cropSelection.uses(z.id), () -> {
-                if (breeder.isActive()) { toast.accept("请先暂停育种"); return; }
+                if (breeder.isActive()) { toast.accept(RtsI18n.zhEn("请先暂停育种", "Pause breeding first")); return; }
                 cropSelection.toggle(z.id);
                 saveCropSelection();
             });
             ui.addHit(rightX + 12, zy, zRowW - 84, 42, () -> {
-                if (breeder.isActive()) { toast.accept("请先暂停育种"); return; }
+                if (breeder.isActive()) { toast.accept(RtsI18n.zhEn("请先暂停育种", "Pause breeding first")); return; }
                 if (!sel && !cropSelection.main.isEmpty()) cropSelection.parallel.add(cropSelection.main);
                 cropSelection.parallel.remove(z.id);
                 cropSelection.main = z.id;
@@ -741,7 +758,7 @@ final class LiquidCommanderPages {
                     RtsI18n.zhEn("移除农田", "Remove farm"), mx, my, new Runnable() {
                 @Override
                 public void run() {
-                    if (breeder.isActive()) { toast.accept("请先暂停育种"); return; }
+                    if (breeder.isActive()) { toast.accept(RtsI18n.zhEn("请先暂停育种", "Pause breeding first")); return; }
                     if (cropSelection.uses(z.id)) cropSelection.toggle(z.id);
                     crops.removeZone(z.id);
                     saveCropSelection();
@@ -1128,7 +1145,7 @@ final class LiquidCommanderPages {
         String badgeTone = !st.hasSeed || st.predictionBlocked || st.seedSource.oreOnly() ? "warn" : "ok";
         int badgeW = (int) Math.ceil(RtsTrueTypeFont.bold(11f).width(state)) + 16;
         int badgeX = x + w - badgeW;
-        drawHeading(RtsI18n.zhEn("世界探索", "Exploration"), x, y, w - badgeW - 12);
+        drawHeading(ui, RtsI18n.zhEn("世界探索", "Exploration"), x, y, w - badgeW - 12, mx, my);
         ui.drawChip(fr, badgeX, y + 2, state, badgeTone);
         if (mx >= badgeX && mx < x + w && my >= y && my < y + 26) {
             String source = formatSeedSourceLabel(st.seedSource) + (st.hasSeed ? " " + st.activeSeed : "");
@@ -1145,10 +1162,13 @@ final class LiquidCommanderPages {
                 RtsI18n.zhEn("种子反推", "Seed"),
                 RtsI18n.zhEn("透视设置", "Highlights")
         };
-        int activeTabIdx = java.util.Arrays.asList(oreKeys).indexOf(oreTab);
-        ui.drawTabs("oresim_main_tabs", x, ty, w, 32, oreLabels, activeTabIdx, mx, my, new IntConsumer() {
-            @Override public void accept(int idx) { oreTab = oreKeys[idx]; }
-        });
+        int activeTabIdx = Math.max(0, java.util.Arrays.asList(oreKeys).indexOf(oreTab));
+        IntConsumer switchTab = idx -> oreTab = oreKeys[idx];
+        int needed = 0;
+        for (String label : oreLabels) needed = Math.max(needed, (int) Math.ceil(RtsTrueTypeFont.bold(13).width(label)) + 28);
+        if (w < needed * oreLabels.length)
+            ui.drawDropdown("oresim_main_tabs", x, ty, w, 32, oreLabels[activeTabIdx], oreLabels, activeTabIdx, mx, my, switchTab);
+        else ui.drawTabs("oresim_main_tabs", x, ty, w, 32, oreLabels, activeTabIdx, mx, my, switchTab);
 
         int by = ty + 42;
         int bh = Math.max(160, (y + h) - by);
@@ -1815,7 +1835,7 @@ final class LiquidCommanderPages {
         }
         List<TinkersRecipeBridge.ToolSpec> allTools = cachedTicTools;
         List<TinkersRecipeBridge.MaterialSpec> allMats = cachedTicMats;
-        drawHeading(RtsI18n.zhEn("匠魂工坊", "Tinkers' Workshop"), x, y, allTools.isEmpty() ? w : w - 194);
+        drawHeading(ui, RtsI18n.zhEn("匠魂工坊", "Tinkers' Workshop"), x, y, allTools.isEmpty() ? w : w - 194, mx, my);
 
         if (allTools.isEmpty()) {
             ui.drawCard(x, y + 52, w, 72, false);
@@ -2226,7 +2246,7 @@ final class LiquidCommanderPages {
         RtsTrueTypeFont fReg = RtsTrueTypeFont.regular(12.5f);
         RtsTrueTypeFont fSub = RtsTrueTypeFont.regular(11.5f);
 
-        drawHeading(RtsI18n.zhEn("建造与导航", "Building & Navigation"), x, y, w - 36);
+        drawHeading(ui, RtsI18n.zhEn("建造与导航", "Build & Navigate"), x, y, w - 36, mx, my);
         ui.icon(x + w - 32, y, 30, RtsIcons.Icon.SETTINGS, "text",
                 RtsI18n.zhEn("建造与寻路权限", "Building and navigation permissions"), mx, my, () -> {
             var settings = RtsUiApi.config();
@@ -2326,8 +2346,8 @@ final class LiquidCommanderPages {
             if (list.isEmpty()) {
                 String bKey = RtsKeyHandler.builderKeyLabel();
                 List<String> eLines = fSub.wrap(RtsI18n.zhEn(
-                        "暂无投影。按 [" + bKey + "] 进入 3D 建造，或对准多方块控制器后点击方块图标。",
-                        "No projections. Press [" + bKey + "] for 3D building or aim at a controller and click the cube."),
+                        "暂无投影。按 [" + bKey + "] 进入俯视建造，或对准多方块控制器后点击方块图标。",
+                        "No projections. Press [" + bKey + "] for overhead building or aim at a controller and click the cube."),
                         Math.max(120, w - 36), 3);
                 int ey = listY + 10;
                 for (String ln : eLines) { fSub.draw(ln, x + 16, ey, pal.muted); ey += 16; }

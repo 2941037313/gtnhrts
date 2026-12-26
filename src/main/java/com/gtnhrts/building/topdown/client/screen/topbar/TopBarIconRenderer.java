@@ -3,6 +3,9 @@ package com.gtnhrts.building.topdown.client.screen.topbar;
 import com.gtnhrts.ui.core.topbar.TopBarUiButtonId;
 import com.gtnhrts.ui.core.topbar.TopBarUiCatalog;
 import com.gtnhrts.ui.core.topbar.TopBarUiContribution;
+import com.gtnhrts.ui.glass.CommanderSkin;
+import com.gtnhrts.ui.glass.RtsIcons;
+import com.gtnhrts.ui.theme.RtsTheme;
 import com.gtnhrts.building.topdown.client.input.overlay.LegacyGuiGraphics;
 import com.gtnhrts.ui.kit.animation.UiStateBlendAnimationSet;
 import net.minecraft.client.Minecraft;
@@ -50,6 +53,16 @@ public final class TopBarIconRenderer {
             UiStateBlendAnimationSet<TopBarTypes.TopBarButtonId, VisualState> transitions,
             boolean animationsEnabled) {
         transitions.update(id, target, animationsEnabled);
+        RtsTheme.Palette pal = CommanderSkin.palette();
+        RtsIcons.Icon icon = linearIcon(id);
+        if (icon != null && pal.isChamfer()) {
+            boolean active = target == VisualState.ACTIVE;
+            boolean hovered = target == VisualState.HOVER || target == VisualState.PRESSED;
+            CommanderSkin.iconButton(pal, x, y, size, size, hovered, active, true);
+            int fg = active ? pal.accent : (hovered ? pal.ink : pal.muted);
+            RtsIcons.draw(icon, x + size * 0.5, y + size * 0.5, Math.max(10.0, size * 0.62), fg);
+            return;
+        }
         boolean blendWasEnabled = GL11.glIsEnabled(GL11.GL_BLEND);
         GlStateManager.enableBlend();
         GlStateManager.tryBlendFuncSeparate(
@@ -76,6 +89,24 @@ public final class TopBarIconRenderer {
         } finally {
             GlStateManager.color(1.0F, 1.0F, 1.0F, 1.0F);
             if (!blendWasEnabled) GlStateManager.disableBlend();
+        }
+    }
+
+    public static RtsIcons.Icon linearIcon(TopBarTypes.TopBarButtonId id) {
+        if (id == null) return null;
+        switch (id) {
+            case INTERACT: return RtsIcons.Icon.MODE_INTERACT;
+            case LINK: return RtsIcons.Icon.MODE_LINK;
+            case FUNNEL: return RtsIcons.Icon.MODE_FUNNEL;
+            case ROTATE: return RtsIcons.Icon.ROTATE;
+            case QUICK_BUILD: return RtsIcons.Icon.QUICK_BUILD;
+            case QUEST_DETECT: return RtsIcons.Icon.QUEST_DETECT;
+            case CHUNK_VIEW: return RtsIcons.Icon.CHUNK_VIEW;
+            case RANGE_CULLING: return RtsIcons.Icon.CULL;
+            case GUIDE: return RtsIcons.Icon.GUIDE;
+            case DEVELOPER: return RtsIcons.Icon.DEVELOPER;
+            case GEAR: return RtsIcons.Icon.SETTINGS;
+            default: return null;
         }
     }
 

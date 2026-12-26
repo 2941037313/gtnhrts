@@ -33,7 +33,6 @@ public final class PlacementStateWheel {
     private static final int OPTION_START_DISTANCE = 24;
     private static final int OPTION_RADIUS = 15;
     private static final int OPTION_HIT_RADIUS = 20;
-    private static final int RING_RADIUS = 45;
     private static final int EDGE_PADDING = 118;
     private static final int PLACEMENT_PAGE_SIZE = 8;
     private static final int PLACEMENT_CHOICE_LIMIT = 128;
@@ -112,7 +111,7 @@ public final class PlacementStateWheel {
         if (animationProgress(timestamp) < 0.20F) return null;
         float distance = optionDistance(animationProgress(timestamp));
         for (int i = 0; i < COMPASS_DIRECTIONS.length; i++) {
-            double angle = optionAngle(i, 4);
+            double angle = WheelChrome.angle(i, 4);
             double x = this.centerX + Math.cos(angle) * distance;
             double y = this.centerY + Math.sin(angle) * distance;
             if (insideCircle(mouseX, mouseY, x, y, OPTION_HIT_RADIUS + 4)) {
@@ -247,24 +246,24 @@ public final class PlacementStateWheel {
             double vcx = this.centerX * sx;
             double vcy = this.centerY * sy;
             double vDist = distance * scale;
-            double vRingR = lerp(progress, 22.0F, RING_RADIUS) * scale;
             double baseR = Math.max(24.0, Math.min(34.0, (OPTION_RADIUS + 3) * scale * 1.05));
 
             com.gtnhrts.ui.theme.RtsTheme.Palette pal = CommanderSkin.palette();
             com.gtnhrts.ui.glass.LiquidGlassRenderer.pushAlpha(alpha);
             try {
-                drawTrmRadialTrack(vcx, vcy, vRingR, scale, hovered != null, pal);
+                WheelChrome.track(vcx, vcy, vDist, baseR, progress, 4,
+                        compassIndex(currentProjectionFacing), compassIndex(hovered), pal);
                 boolean zh = RtsI18n.isChinese();
                 for (int i = 0; i < 4; i++) {
                     net.minecraftforge.common.util.ForgeDirection dir = COMPASS_DIRECTIONS[i];
-                    double angle = optionAngle(i, 4);
+                    double angle = WheelChrome.angle(i, 4);
                     double vx = vcx + Math.cos(angle) * vDist;
                     double vy = vcy + Math.sin(angle) * vDist;
                     boolean current = dir == this.currentProjectionFacing;
                     boolean isHov = dir == hovered && !this.closing;
                     float hover = this.hoverProgress[i];
                     double r = baseR * (0.76 + progress * 0.24) * (1.0 + hover * 0.12);
-                    drawTrmCircleNode(vx, vy, r, current, isHov, hover, pal);
+                    WheelChrome.node(vx, vy, r, current, isHov, hover, pal);
 
                     int fg = isHov ? pal.onAccent() : (current ? pal.trmAccentText() : pal.ink);
                     int sub = isHov ? com.gtnhrts.ui.theme.RtsTheme.withAlpha(pal.onAccent(), 0.88f)
@@ -286,7 +285,7 @@ public final class PlacementStateWheel {
                         RtsI18n.zhEn("投影朝向：%s", "Projection Facing: %s"),
                         com.gtnhrts.building.projection.ProjectionManager.facingLabel(shown));
                 String hint = RtsI18n.zhEn("左键选择朝向 · 右键取消", "L-Click select facing · R-Click cancel");
-                drawTrmInfoPill(vcx, vcy, vDist, baseR * 1.12, vw, vh, label, hint, pal);
+                WheelChrome.caption(vcx, vcy, vDist, baseR * 1.12, vw, vh, label, hint, pal);
             } finally {
                 com.gtnhrts.ui.glass.LiquidGlassRenderer.popAlpha();
             }
@@ -312,7 +311,7 @@ public final class PlacementStateWheel {
         int[] itemYs = new int[optionCount];
         float[] itemScales = new float[optionCount];
         for (int localIndex = 0; localIndex < optionCount; localIndex++) {
-            double angle = optionAngle(localIndex, optionCount);
+            double angle = WheelChrome.angle(localIndex, optionCount);
             itemXs[localIndex] = this.centerX + (int) Math.round(Math.cos(angle) * distance);
             itemYs[localIndex] = this.centerY + (int) Math.round(Math.sin(angle) * distance);
             itemScales[localIndex] = (0.72F + progress * 0.28F) * (1.0F + this.hoverProgress[localIndex] * 0.12F);
@@ -329,13 +328,13 @@ public final class PlacementStateWheel {
             double vcx = this.centerX * sx;
             double vcy = this.centerY * sy;
             double vDist = distance * scale;
-            double vRingR = lerp(progress, 22.0F, RING_RADIUS) * scale;
             double baseR = Math.max(20.0, Math.min(30.0, OPTION_RADIUS * scale * 1.06));
 
             com.gtnhrts.ui.theme.RtsTheme.Palette pal = CommanderSkin.palette();
             com.gtnhrts.ui.glass.LiquidGlassRenderer.pushAlpha(alpha);
             try {
-                drawTrmRadialTrack(vcx, vcy, vRingR, scale, hoveredIndex >= 0, pal);
+                WheelChrome.track(vcx, vcy, vDist, baseR, progress, optionCount,
+                        pageStart == 0 ? 0 : -1, hoveredIndex < 0 ? -1 : hoveredIndex - pageStart, pal);
 
                 for (int localIndex = 0; localIndex < optionCount; localIndex++) {
                     int choiceIndex = pageStart + localIndex;
@@ -343,7 +342,7 @@ public final class PlacementStateWheel {
                     double vy = itemYs[localIndex] * sy;
                     float hover = this.hoverProgress[localIndex];
                     double r = baseR * itemScales[localIndex];
-                    drawTrmCircleNode(vx, vy, r, choiceIndex == 0, hoveredIndex == choiceIndex, hover, pal);
+                    WheelChrome.node(vx, vy, r, choiceIndex == 0, hoveredIndex == choiceIndex, hover, pal);
                 }
 
                 if (pageCount > 1) {
@@ -365,7 +364,7 @@ public final class PlacementStateWheel {
                 String hint = pageCount > 1
                         ? RtsI18n.zhEn("左键确认状态 · 滚轮翻页 · 右键取消", "L-Click confirm · Wheel page · R-Click cancel")
                         : RtsI18n.zhEn("左键确认状态 · 右键取消", "L-Click confirm · R-Click cancel");
-                drawTrmInfoPill(vcx, vcy, vDist, baseR * 1.12, vw, vh, label, hint, pal);
+                WheelChrome.caption(vcx, vcy, vDist, baseR * 1.12, vw, vh, label, hint, pal);
             } finally {
                 com.gtnhrts.ui.glass.LiquidGlassRenderer.popAlpha();
             }
@@ -399,51 +398,6 @@ public final class PlacementStateWheel {
         }
     }
 
-    private static void drawTrmRadialTrack(double vcx, double vcy, double vRingR, double scale,
-            boolean anyHovered, com.gtnhrts.ui.theme.RtsTheme.Palette pal) {
-        int trackCol = com.gtnhrts.ui.theme.RtsTheme.withAlpha(pal.trmSurface(), pal.dark ? 0.62f : 0.78f);
-        int rimCol = com.gtnhrts.ui.theme.RtsTheme.withAlpha(pal.trmLine(), pal.dark ? 0.85f : 0.90f);
-        double trackThick = Math.max(7.0, 9.0 * (scale / 2.0));
-        double ringDia = Math.max(28.0, vRingR * 2.0 + trackThick);
-        com.gtnhrts.ui.glass.LiquidGlassRenderer.drawDonutRing(
-                vcx - ringDia * 0.5, vcy - ringDia * 0.5, ringDia, trackThick, trackCol, null, null);
-        com.gtnhrts.ui.glass.LiquidGlassRenderer.drawDonutRing(
-                vcx - (ringDia + 1.5) * 0.5, vcy - (ringDia + 1.5) * 0.5, ringDia + 1.5, 1.3, rimCol, null, null);
-
-        double hubR = 14.0;
-        int hubBg = com.gtnhrts.ui.theme.RtsTheme.withAlpha(pal.trmSurface(), pal.dark ? 0.94f : 0.98f);
-        int hubEdge = anyHovered ? com.gtnhrts.ui.theme.RtsTheme.withAlpha(pal.accent, 0.72f) : pal.trmHairline();
-        com.gtnhrts.ui.glass.LiquidGlassRenderer.drawSdfPanel(
-                vcx - hubR, vcy - hubR, hubR * 2.0, hubR * 2.0, hubR,
-                hubBg, hubBg, hubEdge, anyHovered ? 1.4f : 1.0f,
-                pal.dark ? 0.40f : 0.14f, 12.0f, 3.0f, 0f, -1f);
-        com.gtnhrts.ui.glass.LiquidGlassRenderer.drawRoundedRect(
-                vcx - 3.5, vcy - 3.5, 7.0, 7.0, 3.5, anyHovered ? pal.accent : pal.muted);
-    }
-
-    private static void drawTrmCircleNode(double cx, double cy, double r, boolean current,
-            boolean hovered, float hover, com.gtnhrts.ui.theme.RtsTheme.Palette pal) {
-        if (hover > 0.04f) {
-            double glowR = r + 4.0 * hover;
-            com.gtnhrts.ui.glass.LiquidGlassRenderer.drawRoundedRect(
-                    cx - glowR, cy - glowR, glowR * 2.0, glowR * 2.0, glowR,
-                    com.gtnhrts.ui.theme.RtsTheme.withAlpha(pal.accent, 0.24f * hover));
-        }
-        int bgCol = hovered ? pal.accent
-                : com.gtnhrts.ui.theme.RtsTheme.withAlpha(pal.trmSurface(), pal.dark ? 0.95f : 0.99f);
-        int borderCol = hovered ? pal.accent : (current ? pal.accent : pal.trmLine());
-        float strokeW = hovered ? 1.5f : (current ? 1.8f : 1.0f);
-        com.gtnhrts.ui.glass.LiquidGlassRenderer.drawSdfPanel(
-                cx - r, cy - r, r * 2.0, r * 2.0, r,
-                bgCol, bgCol, borderCol, strokeW,
-                pal.dark ? 0.48f : 0.16f, 16.0f, 5.0f, 0f, -1f);
-        if (current && !hovered) {
-            double innerR = Math.max(4.0, r - 2.0);
-            com.gtnhrts.ui.glass.LiquidGlassRenderer.drawRoundedRect(
-                    cx - innerR, cy - innerR, innerR * 2.0, innerR * 2.0, innerR, pal.trmAccentSoft());
-        }
-    }
-
     private static void drawTrmPageButton(double cx, double cy, double r,
             com.gtnhrts.ui.glass.RtsIcons.Icon icon, boolean hovered,
             com.gtnhrts.ui.theme.RtsTheme.Palette pal) {
@@ -457,28 +411,9 @@ public final class PlacementStateWheel {
                 hovered ? pal.onAccent() : pal.ink);
     }
 
-    private static void drawTrmInfoPill(double vcx, double vcy, double vDist, double maxNodeR,
-            double vw, double vh, String title, String hint, com.gtnhrts.ui.theme.RtsTheme.Palette pal) {
-        com.gtnhrts.ui.glass.RtsTrueTypeFont fTit = com.gtnhrts.ui.glass.RtsTrueTypeFont.bold(12.5f);
-        com.gtnhrts.ui.glass.RtsTrueTypeFont fHint = com.gtnhrts.ui.glass.RtsTrueTypeFont.regular(10.5f);
-        String safeTit = fTit.trim(title == null ? "" : title, (float) Math.min(340.0, vw - 64.0));
-        double pillW = Math.max(176.0, Math.min(vw - 32.0, Math.max(fTit.width(safeTit), fHint.width(hint)) + 34.0));
-        double pillH = 40.0;
-
-        boolean neiOn = com.gtnhrts.RtsConfig.uiShowBuilderNeiSidebars && com.gtnhrts.compat.nei.NeiBridge.isNeiVisible();
-        double bottomHudTop = vh - (neiOn ? 52.0 : 24.0) - 122.0;
-        double belowY = vcy + vDist + maxNodeR + 12.0;
-        double py = (belowY + pillH <= bottomHudTop)
-                ? belowY
-                : Math.max(54.0, vcy - vDist - maxNodeR - 12.0 - pillH);
-        double px = Math.max(16.0, Math.min(vw - pillW - 16.0, vcx - pillW * 0.5));
-
-        CommanderSkin.panel(pal, px, py, pillW, pillH);
-        com.gtnhrts.ui.glass.LiquidGlassRenderer.drawRoundedRect(px + 8.0, py + 9.0, 3.0, pillH - 18.0, 1.5, pal.accent);
-
-        double textCx = px + pillW * 0.5 + 3.0;
-        fTit.drawCentered(safeTit, textCx, py + 5.0, pal.ink);
-        fHint.drawCentered(hint, textCx, py + 22.0, pal.muted);
+    private static int compassIndex(net.minecraftforge.common.util.ForgeDirection facing) {
+        for (int i = 0; i < COMPASS_DIRECTIONS.length; i++) if (COMPASS_DIRECTIONS[i] == facing) return i;
+        return -1;
     }
 
     private int hoveredPlacementIndex(double mouseX, double mouseY, long timestamp) {
@@ -487,7 +422,7 @@ public final class PlacementStateWheel {
         int count = placementPageSize();
         float distance = optionDistance(animationProgress(timestamp));
         for (int localIndex = 0; localIndex < count; localIndex++) {
-            double angle = optionAngle(localIndex, count);
+            double angle = WheelChrome.angle(localIndex, count);
             double x = this.centerX + Math.cos(angle) * distance;
             double y = this.centerY + Math.sin(angle) * distance;
             if (insideCircle(mouseX, mouseY, x, y, OPTION_HIT_RADIUS)) return pageStart + localIndex;
@@ -740,7 +675,6 @@ public final class PlacementStateWheel {
         return clamp((int) Math.round(coordinate), padding, size - padding);
     }
     private static float optionDistance(float progress) { return lerp(progress, OPTION_START_DISTANCE, OPTION_DISTANCE); }
-    private static double optionAngle(int index, int count) { return -Math.PI / 2.0D + Math.PI * 2.0D * index / count; }
     private static String tr(String key) { return I18n.format(key); }
     private static long now() { return System.currentTimeMillis(); }
     private static int floorMod(int value, int divisor) { int result = value % divisor; return result < 0 ? result + divisor : result; }

@@ -1,16 +1,24 @@
 package com.gtnhrts.ui.theme;
 
 import com.google.gson.Gson;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
 import com.google.gson.reflect.TypeToken;
 import com.gtnhrts.RtsConfig;
 import com.gtnhrts.client.RtsI18n;
 
 import java.awt.Color;
+import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.lang.reflect.Field;
 import java.lang.reflect.Type;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 
 /**
@@ -44,9 +52,17 @@ public final class RtsTheme {
         public final int nav;
         public final int border;
         public final boolean dark;
+        public final NameplateTokens tokens;
 
         public Palette(int bg, int surface, int hover, int ink, int muted,
                        int accent, int accentHover, int input, int nav, int border, boolean dark) {
+            this(bg, surface, hover, ink, muted, accent, accentHover, input, nav, border, dark,
+                    NameplateTokens.forTheme(dark));
+        }
+
+        public Palette(int bg, int surface, int hover, int ink, int muted,
+                       int accent, int accentHover, int input, int nav, int border, boolean dark,
+                       NameplateTokens tokens) {
             this.bg = bg;
             this.surface = surface;
             this.hover = hover;
@@ -58,7 +74,33 @@ public final class RtsTheme {
             this.nav = nav;
             this.border = border;
             this.dark = dark;
+            this.tokens = tokens != null ? tokens : NameplateTokens.forTheme(dark);
+            double luminance = .2126 * channel(accent >> 16) + .7152 * channel(accent >> 8) + .0722 * channel(accent);
+            this.contrastInk = luminance > .19 ? 0xFF0F1319 : 0xFFFFFFFF;
         }
+
+        /** GT 机房铭牌主题令牌（从 commander_dark.json / commander_light.json 加载）。 */
+        public boolean isChamfer() { return tokens.chamfer; }
+        public int frameOuter() { return tokens.frameOuter; }
+        public int bevelLight() { return tokens.bevelLight; }
+        public int bevelDark() { return tokens.bevelDark; }
+        public int plate() { return tokens.plate; }
+        public int plateRaised() { return tokens.plateRaised; }
+        public int well() { return tokens.well; }
+        public int rivet() { return tokens.rivet; }
+        public int accentSoft() {
+            int defaultAccent = dark ? 0xFF4AA3F0 : 0xFF0B6FC7;
+            if ((accent & 0x00FFFFFF) == (defaultAccent & 0x00FFFFFF)) return tokens.accentSoft;
+            return withAlpha(accent, dark ? 0.16f : 0.12f);
+        }
+        public int accentGlow() {
+            int defaultAccent = dark ? 0xFF4AA3F0 : 0xFF0B6FC7;
+            if ((accent & 0x00FFFFFF) == (defaultAccent & 0x00FFFFFF)) return tokens.accentGlow;
+            return withAlpha(accent, dark ? 0.30f : 0.22f);
+        }
+        public int hazardA() { return tokens.hazardA; }
+        public int hazardB() { return tokens.hazardB; }
+        public int gridDot() { return tokens.gridDot; }
 
         public int slot(String key) {
             if ("bg".equals(key)) return bg;
@@ -75,10 +117,15 @@ public final class RtsTheme {
         }
 
         public int onAccent() {
-            int r = (accent >> 16) & 0xFF;
-            int g = (accent >> 8) & 0xFF;
-            int b = accent & 0xFF;
-            return (0.299 * r + 0.587 * g + 0.114 * b) > 158.0 ? 0xFF0F1319 : 0xFFFFFFFF;
+            return contrastInk;
+        }
+
+        // Compute once, not per draw. Pick a legible foreground even on user-defined accents.
+        private final int contrastInk;
+
+        private static double channel(int value) {
+            double c = (value & 255) / 255d;
+            return c <= .04045 ? c / 12.92 : Math.pow((c + .055) / 1.055, 2.4);
         }
 
         // ---- TRM-UI 语义化设计变量（在深浅色模式及 Vulkan/OpenGL 后端下保持 100% 一致） ----
@@ -152,6 +199,214 @@ public final class RtsTheme {
         public int trmDangerFill() { return dark ? 0xFFD0533F : 0xFFB8432F; }
         public int trmDangerSoft() { return withAlpha(0xFFD0533F, dark ? 0.18f : 0.11f); }
         public int trmChipNeutralBg() { return blendColor(trmSurface(), ink, dark ? 0.10f : 0.075f); }
+    }
+
+    /** GT 机房铭牌视觉令牌，读取自 {@code commander_dark.json} / {@code commander_light.json}。 */
+    public static final class NameplateTokens {
+        public static final NameplateTokens DEFAULT_DARK = new NameplateTokens(
+                true, 0xFF0C0F14, 0x12FFFFFF, 0x59000000,
+                0xFF1E232C, 0xFF262D38, 0xFF12161C, 0xFF3A4454,
+                0x294AA3F0, 0x4D4AA3F0, 0xFFFFB240, 0xFF171B22, 0x08FFFFFF);
+        public static final NameplateTokens DEFAULT_LIGHT = new NameplateTokens(
+                true, 0xFFB7C0CA, 0xFFFFFFFF, 0x1A000000,
+                0xFFEEF1F4, 0xFFFFFFFF, 0xFFE3E8ED, 0xFFAEB8C3,
+                0x1F0B6FC7, 0x380B6FC7, 0xFF9A6200, 0xFFF4F6F8, 0x00000000);
+
+        private static volatile NameplateTokens cachedDark;
+        private static volatile NameplateTokens cachedLight;
+
+        public final boolean chamfer;
+        public final int frameOuter;
+        public final int bevelLight;
+        public final int bevelDark;
+        public final int plate;
+        public final int plateRaised;
+        public final int well;
+        public final int rivet;
+        public final int accentSoft;
+        public final int accentGlow;
+        public final int hazardA;
+        public final int hazardB;
+        public final int gridDot;
+
+        public NameplateTokens(boolean chamfer, int frameOuter, int bevelLight, int bevelDark,
+                               int plate, int plateRaised, int well, int rivet,
+                               int accentSoft, int accentGlow, int hazardA, int hazardB, int gridDot) {
+            this.chamfer = chamfer;
+            this.frameOuter = frameOuter;
+            this.bevelLight = bevelLight;
+            this.bevelDark = bevelDark;
+            this.plate = plate;
+            this.plateRaised = plateRaised;
+            this.well = well;
+            this.rivet = rivet;
+            this.accentSoft = accentSoft;
+            this.accentGlow = accentGlow;
+            this.hazardA = hazardA;
+            this.hazardB = hazardB;
+            this.gridDot = gridDot;
+        }
+
+        public static void invalidateCache() {
+            cachedDark = null;
+            cachedLight = null;
+        }
+
+        public static NameplateTokens forTheme(boolean dark) {
+            NameplateTokens cached = dark ? cachedDark : cachedLight;
+            if (cached != null) return cached;
+            NameplateTokens loaded = loadFromJson(dark);
+            if (dark) cachedDark = loaded;
+            else cachedLight = loaded;
+            return loaded;
+        }
+
+        private static NameplateTokens loadFromJson(boolean dark) {
+            NameplateTokens fallback = dark ? DEFAULT_DARK : DEFAULT_LIGHT;
+            String path = dark ? "themes/commander_dark.json" : "themes/commander_light.json";
+            JsonObject obj = readThemeJson(path);
+            if (obj == null) return fallback;
+            String style = readString(obj, "cornerStyle", "chamfer");
+            boolean chamfer = !"round".equalsIgnoreCase(style);
+            return new NameplateTokens(
+                    chamfer,
+                    readColor(obj, "frameOuter", fallback.frameOuter),
+                    readColor(obj, "bevelLight", fallback.bevelLight),
+                    readColor(obj, "bevelDark", fallback.bevelDark),
+                    readColor(obj, "plate", fallback.plate),
+                    readColor(obj, "plateRaised", fallback.plateRaised),
+                    readColor(obj, "well", fallback.well),
+                    readColor(obj, "rivet", fallback.rivet),
+                    readColor(obj, "accentSoft", fallback.accentSoft),
+                    readColor(obj, "accentGlow", fallback.accentGlow),
+                    readColor(obj, "hazardA", fallback.hazardA),
+                    readColor(obj, "hazardB", fallback.hazardB),
+                    readColor(obj, "gridDot", fallback.gridDot)
+            );
+        }
+
+        private static JsonObject readThemeJson(String relPath) {
+            try {
+                Class<?> mcClass = Class.forName("net.minecraft.client.Minecraft");
+                Object mc = mcClass.getMethod("getMinecraft").invoke(null);
+                if (mc != null) {
+                    Object mgr = mcClass.getMethod("getResourceManager").invoke(mc);
+                    if (mgr != null) {
+                        Class<?> rlClass = Class.forName("net.minecraft.util.ResourceLocation");
+                        Object loc = rlClass.getConstructor(String.class, String.class).newInstance("gtnhrts", relPath);
+                        Object res = mgr.getClass().getMethod("getResource", rlClass).invoke(mgr, loc);
+                        if (res != null) {
+                            try (InputStream in = (InputStream) res.getClass().getMethod("getInputStream").invoke(res)) {
+                                if (in != null) return parseObject(in);
+                            }
+                        }
+                    }
+                }
+            } catch (Throwable ignored) {}
+            try (InputStream in = RtsTheme.class.getResourceAsStream("/assets/gtnhrts/" + relPath)) {
+                if (in != null) return parseObject(in);
+            } catch (Throwable ignored) {}
+            return null;
+        }
+
+        private static JsonObject parseObject(InputStream in) {
+            try (InputStreamReader reader = new InputStreamReader(in, StandardCharsets.UTF_8)) {
+                JsonElement el = new JsonParser().parse(reader);
+                return el != null && el.isJsonObject() ? el.getAsJsonObject() : null;
+            } catch (Throwable ignored) {
+                return null;
+            }
+        }
+
+        private static String readString(JsonObject obj, String key, String fallback) {
+            JsonElement el = obj.get(key);
+            if (el != null && el.isJsonPrimitive()) {
+                String s = el.getAsString();
+                if (s != null && !s.isEmpty()) return s.trim();
+            }
+            return fallback;
+        }
+
+        private static int readColor(JsonObject obj, String key, int fallback) {
+            JsonElement el = obj.get(key);
+            if (el == null || !el.isJsonPrimitive()) return fallback;
+            try {
+                if (el.getAsJsonPrimitive().isNumber()) return el.getAsInt();
+                String s = el.getAsString().trim();
+                if (s.startsWith("0x") || s.startsWith("0X")) {
+                    return (int) Long.parseLong(s.substring(2), 16);
+                }
+                if (s.startsWith("#")) {
+                    String hex = s.substring(1);
+                    if (hex.length() == 6) return 0xFF000000 | (int) Long.parseLong(hex, 16);
+                    if (hex.length() == 8) return (int) Long.parseLong(hex, 16);
+                }
+                return (int) Long.parseLong(s, 16);
+            } catch (Throwable ignored) {
+                return fallback;
+            }
+        }
+    }
+
+    /**
+     * 直接读取 GT 自带的电压等级颜色常量 {@code gregtech.api.enums.GTValues.TIER_COLORS}，
+     * 返回不透明 ARGB；未知或无效电压等级返回 {@code 0}（不绘制电压色带）。
+     */
+    public static int gtTierColor(int tier) {
+        if (tier < 0) return 0;
+        String[] gtCodes = loadGtTierColors();
+        if (gtCodes == null || tier >= gtCodes.length) return 0;
+        String code = gtCodes[tier];
+        if (code == null || code.isEmpty()) return 0;
+        for (int i = 0; i + 1 < code.length(); i++) {
+            if (code.charAt(i) == '\u00A7') {
+                int argb = chatFormatCharToArgb(code.charAt(i + 1));
+                if (argb != 0) return argb;
+            }
+        }
+        return 0;
+    }
+
+    private static volatile String[] cachedGtTierColors;
+    private static volatile boolean gtTierColorsLoaded;
+
+    private static String[] loadGtTierColors() {
+        if (gtTierColorsLoaded) return cachedGtTierColors;
+        gtTierColorsLoaded = true;
+        try {
+            Class<?> gtValues = Class.forName("gregtech.api.enums.GTValues");
+            Field f = gtValues.getField("TIER_COLORS");
+            Object val = f.get(null);
+            if (val instanceof String[]) {
+                cachedGtTierColors = (String[]) val;
+            }
+        } catch (Throwable ignored) {
+            cachedGtTierColors = null;
+        }
+        return cachedGtTierColors;
+    }
+
+    /** 标准 Minecraft 16 色聊天格式码（§0..§f）对应的 RGB 常量。 */
+    private static int chatFormatCharToArgb(char c) {
+        return switch (Character.toLowerCase(c)) {
+            case '0' -> 0xFF000000;
+            case '1' -> 0xFF0000AA;
+            case '2' -> 0xFF00AA00;
+            case '3' -> 0xFF00AAAA;
+            case '4' -> 0xFFAA0000;
+            case '5' -> 0xFFAA00AA;
+            case '6' -> 0xFFFFAA00;
+            case '7' -> 0xFFAAAAAA;
+            case '8' -> 0xFF555555;
+            case '9' -> 0xFF5555FF;
+            case 'a' -> 0xFF55FF55;
+            case 'b' -> 0xFF55FFFF;
+            case 'c' -> 0xFFFF5555;
+            case 'd' -> 0xFFFF55FF;
+            case 'e' -> 0xFFFFFF55;
+            case 'f' -> 0xFFFFFFFF;
+            default -> 0;
+        };
     }
 
     public static final class ThemeDef {
@@ -335,7 +590,14 @@ public final class RtsTheme {
         return resolvedPalette(active());
     }
 
+    public static boolean hasCustomColors(String themeId) {
+        ensureOverridesLoaded();
+        var overrides = CUSTOM_OVERRIDES.get(themeId);
+        return overrides != null && !overrides.isEmpty();
+    }
+
     public static Palette resolvedPalette(ThemeDef t) {
+        if (!RtsConfig.uiUsePaletteOverrides) return t.base;
         ensureOverridesLoaded();
         Palette cached = RESOLVED_CACHE.get(t.id);
         if (cached != null) return cached;

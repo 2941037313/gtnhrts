@@ -2,6 +2,8 @@ package com.gtnhrts.ui.island;
 
 import com.gtnhrts.production.execution.TaskReport;
 import com.gtnhrts.ui.glass.CommanderSkin;
+import com.gtnhrts.ui.glass.LiquidGlassRenderer;
+import com.gtnhrts.ui.glass.LiquidGlassRenderer.LedState;
 import com.gtnhrts.ui.glass.RtsIcons;
 import com.gtnhrts.ui.glass.RtsTrueTypeFont;
 import com.gtnhrts.ui.theme.RtsTheme;
@@ -20,7 +22,7 @@ final class TaskIslandPanel {
     private double lastWidth;
     static final int MIN_HEIGHT = 74; // header + one line + footer
     private static final int HEADER = 31;
-    private boolean minimized, compact, visible;
+    private boolean minimized, compact, visible, preferCompact;
     private TaskHudDetails details = TaskHudDetails.EMPTY;
     private String stages = "";
     private String notice = "";
@@ -43,14 +45,16 @@ final class TaskIslandPanel {
         TaskReport current = summary.report;
         double w = slot.width(), available = slot.availableHeight();
         var font = RtsTrueTypeFont.regular(11.5f);
-        if (report == null || !current.task().equals(report.task()) || current.state() != report.state()) {
-            minimized = false;
+        boolean prefer = com.gtnhrts.RtsConfig.uiIslandStyle == RtsDynamicIsland.STYLE_COMPACT;
+        if (preferCompact != prefer || report == null || !current.task().equals(report.task()) || current.state() != report.state()) {
+            preferCompact = prefer;
+            minimized = prefer;
             page = 0;
         }
         compact = available < MIN_HEIGHT;
         if (currentDetails.inspection() != null) {
             if (details.inspection() == null || !currentDetails.inspection().location().equals(details.inspection().location()))
-                minimized = false;
+                minimized = prefer;
             details = currentDetails;
             report = current;
             page = 0;
@@ -67,12 +71,13 @@ final class TaskIslandPanel {
         noticeTone = tone;
         if (available < MIN_HEIGHT + 17 && !compact && !minimized) notice = "";
         int noticeHeight = notice.isEmpty() ? 0 : 17;
-        int limit = Math.max(1, Math.min(current.alert() ? 6 : 3, (int) ((available - HEADER - 26 - noticeHeight) / 17)));
+        int limit = Math.max(1, Math.min(current.reason().isBlank() ? 1 : 2, (int) ((available - HEADER - 26 - noticeHeight) / 17)));
         if (!current.equals(report) || !currentDetails.equals(details) || lastWidth != w || limit != maxLines
                 || !summary.stages.equals(stages)) {
             if (report != null && !report.step().equals(current.step())) page = 0;
             var extra = new ArrayList<>(currentDetails.lines());
-            double room = titleRoom(current, summary.stages, w);
+            String progress = progressLabel(summary);
+            double room = titleRoom(current, progress, w);
             if (RtsTrueTypeFont.bold(12.5f).width(current.task()) > room)
                 extra.add(0, new TaskPanelText.Line(TaskPanelText.Field.TARGET, current.task()));
             if (RtsTrueTypeFont.bold(10.5f).width(currentDetails.action()) > w - 110)
@@ -95,12 +100,27 @@ final class TaskIslandPanel {
 
     static RtsIcons.Icon statusIcon(TaskReport report) {
         return switch (report.state()) {
-            case WORKING -> RtsIcons.Icon.PLAY;
+            case WORKING -> RtsIcons.Icon.TASK;
             case PAUSED -> RtsIcons.Icon.PAUSE;
             case RETRYING -> RtsIcons.Icon.REFRESH;
             case WAITING -> RtsIcons.Icon.CLOCK;
             case HELD, FAILED -> RtsIcons.Icon.WARNING;
         };
+    }
+
+    static LedState ledState(TaskReport report) {
+        if (report == null) return LedState.READY;
+        return switch (report.state()) {
+            case WORKING -> LedState.RUNNING;
+            case PAUSED, WAITING, RETRYING -> LedState.RESTRICTED;
+            case HELD, FAILED -> LedState.FAULT;
+        };
+    }
+
+    static String progressLabel(MuoniumIslandBridge.RtsSummarySnapshot summary) {
+        if (!Double.isFinite(summary.progress) || summary.stages.endsWith("/0")
+                || summary.stages.isBlank() && summary.progress <= 0) return "";
+        return Math.round(summary.progress * 100) + "%";
     }
 
     private static double tagWidth(TaskReport report, double w) {
@@ -127,7 +147,11 @@ final class TaskIslandPanel {
         var pal = CommanderSkin.palette();
         boolean folded = minimized || compact;
         boolean inspection = details.inspection() != null;
-        CommanderSkin.window(pal, x, y, w, h, folded ? 0 : inspection ? 24 : HEADER);
+        int accent = report.stopped() ? pal.trmDanger() : report.alert() ? pal.trmWarn() : pal.trmOk();
+        boolean alert = report.alert() || report.stopped() || inspection;
+        boolean glass = com.gtnhrts.RtsConfig.uiIslandStyle == RtsDynamicIsland.STYLE_LIQUID_GLASS;
+        CommanderSkin.island(pal, x, y, w, h, folded ? 0 : inspection ? 24 : HEADER,
+                inspection ? pal.trmWarn() : accent, alert, glass);
         if (inspection) {
             drawInspection(pal, folded);
             return;
@@ -135,18 +159,17 @@ final class TaskIslandPanel {
         var title = RtsTrueTypeFont.bold(12.5f);
         var body = RtsTrueTypeFont.regular(11.5f);
         var small = RtsTrueTypeFont.bold(10.5f);
-        int accent = report.stopped() ? pal.trmDanger() : report.alert() ? pal.trmWarn() : pal.trmOk();
         double cy = y + (folded ? 19 : 16);
         double tag = tagWidth(report, w);
-        drawRoundedRect(x + 8, cy - 10, tag, 20, 4, RtsTheme.withAlpha(accent, .14f));
-        RtsIcons.draw(statusIcon(report), x + 18, cy, 12, accent);
+        CommanderSkin.badge(pal, x + 8, cy - 10, tag, 20, RtsTheme.withAlpha(accent, .14f));
+        CommanderSkin.led(pal, x + 15, cy - 3, 6, ledState(report));
         if (tag > 20) small.draw(report.state().label(), x + 28, cy - small.height() / 2, accent);
-        if (!summary.stages.isEmpty()) {
-            String stage = small.trim(summary.stages, (float) (stageWidth(summary.stages, w) - 7));
-            small.draw(stage, x + w - 33 - small.width(stage), cy - small.height() / 2, pal.muted);
+        String progress = progressLabel(summary);
+        if (!progress.isEmpty()) {
+            small.draw(progress, x + w - 33 - small.width(progress), cy - small.height() / 2, pal.ink);
         }
-        float room = (float) titleRoom(report, summary.stages, w);
-        String heading = folded && !notice.isEmpty() ? notice : report.task();
+        float room = (float) titleRoom(report, progress, w);
+        String heading = report.task();
         title.draw(title.trimLabel(heading, room), x + tag + 15, cy - title.height() / 2, pal.ink);
         foldButton(pal, folded, cy);
         if (folded) return;
@@ -170,9 +193,12 @@ final class TaskIslandPanel {
         double ty = y + h - 13 - small.height() / 2;
         small.draw(small.trim(details.action(), actionWidth), x + 12, ty, pal.muted);
         small.draw(next, x + w - 12 - small.width(next), ty, pal.trmAccentText());
-        drawRoundedRect(x + 10, y + h - 24, w - 20, 1, 0, pal.border);
-        if (!summary.stages.isBlank())
-            drawRoundedRect(x + 10, y + h - 24, (w - 20) * summary.progress, 2, 1, accent);
+        if (!progress.isEmpty()) {
+            CommanderSkin.progressBar(pal, x + 10, y + h - 25, w - 20, 4, summary.progress, accent,
+                    report.state() == TaskReport.State.WORKING);
+        } else {
+            CommanderSkin.divider(pal, x + 10, y + h - 24, w - 20, true);
+        }
     }
 
     /** Four lines inside the existing obstacle-aware slot, with a reserved column for coordinates. */

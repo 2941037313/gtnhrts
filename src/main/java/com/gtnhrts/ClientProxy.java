@@ -44,6 +44,8 @@ public class ClientProxy extends CommonProxy {
     @Override
     public void init(FMLInitializationEvent event) {
         super.init(event);
+        com.gtnhrts.ui.glass.UiScaleFrame.setPreferredScale(
+                com.gtnhrts.building.topdown.common.persist.RtsClientUiStateStore.load().camera.rtsGuiScale);
         GtnhRtsMod.LOG.info("GTNH RTS 正在加载中");
 
         // 先让游戏的按键设置显示 RTS 快捷键，再注册监听器处理按键、Tick、绘制等事件。

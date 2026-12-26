@@ -18,10 +18,17 @@ public final class UiScaleFrame {
     private static double virtualW = 1280.0;
     private static double virtualH = 720.0;
     private static double uiDpr = 1.0;
+    private static double preferredScale = 2.0;
     private static int physicalW = 1280;
     private static int physicalH = 720;
 
     private UiScaleFrame() {}
+
+    public static void setPreferredScale(double value) {
+        preferredScale = Double.isFinite(value) ? Math.max(1, Math.min(4, value)) : 2;
+    }
+
+    public static double preferredScale() { return preferredScale; }
 
     /** 根据物理帧缓冲分辨率计算当前的 Hi-DPI 虚拟视口尺寸。 */
     public static void update(Minecraft mc) {
@@ -30,16 +37,23 @@ public final class UiScaleFrame {
         int ph = Math.max(240, mc.displayHeight);
         physicalW = pw;
         physicalH = ph;
-        // 在 720p 下对齐约 1280x720 的目标 CSS 设计视口，并在 1080p/1440p/4K 下平滑缩放 DPR
+        uiDpr = pixelRatio(pw, ph, preferredScale);
+        virtualW = pw / uiDpr;
+        virtualH = ph / uiDpr;
+    }
+
+    /** Scale the shared virtual coordinate system only. Native Minecraft and NEI keep their own grid. */
+    static double pixelRatio(int pw, int ph, double preferred) {
         double scaleW = pw / 1280.0;
         double scaleH = ph / 720.0;
         double dpr = Math.min(scaleW, scaleH);
         if (dpr < 0.85) dpr = Math.max(0.65, dpr);
         else if (dpr < 1.12) dpr = 1.0;
         else dpr = Math.min(2.5, dpr);
-        uiDpr = dpr;
-        virtualW = pw / dpr;
-        virtualH = ph / dpr;
+        if (!Double.isFinite(preferred) || preferred == 2.0) return dpr;
+        // Preserve access to the controls on small displays and a readable lower bound for text.
+        double largest = Math.max(dpr, Math.min(pw / 900.0, ph / 520.0));
+        return Math.max(.65, Math.min(largest, dpr * Math.max(1, Math.min(4, preferred)) / 2));
     }
 
     /** 进入 Hi-DPI 虚拟 CSS 像素正交投影帧（支持重入；100% 原生兼容 OpenGL 与 Angelica Vulkan）。 */

@@ -30,7 +30,7 @@ class TerminalDividersTest {
         var routes = List.of(LiquidCommanderScreen.Route.INVENTORY, LiquidCommanderScreen.Route.CRAFTING,
                 LiquidCommanderScreen.Route.QUEUE);
         var terms = List.of(List.of("终端", "库存", "terminal", "inventory"),
-                List.of("样板", "配方", "patterns", "crafting"), List.of("队列", "合成", "queue", "orders"));
+                List.of("样板", "配方", "合成", "我的配方", "patterns", "crafting"), List.of("队列", "合成队列", "queue", "orders"));
         for (int i = 0; i < routes.size(); i++) {
             for (String term : terms.get(i)) {
                 var hits = routes.stream().filter(r -> LiquidCommanderScreen.GlobalSearchPolicy
@@ -103,7 +103,8 @@ class TerminalDividersTest {
         assertEquals(initial.maxBagPitch(), grip.value(-2000));
         for (int delta : new int[]{-32, 0, 12, 64}) {
             var result = InventoryLayout.fitWithBag(left, initial.rowPitch(), false, grip.value(delta));
-            assertEquals(initial.bag().y() + delta, result.bag().y());
+            assertEquals(initial.bag().y() + Math.min(delta, 4 * (initial.bagPitch() - InventoryLayout.MIN_PITCH)),
+                    result.bag().y());
             assertEquals(initial.grid().y(), result.grid().y());
             assertEquals(initial.bag().bottom(), result.bag().bottom());
         }
