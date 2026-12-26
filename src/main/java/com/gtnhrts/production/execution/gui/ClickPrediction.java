@@ -20,6 +20,7 @@ public final class ClickPrediction {
     ClickPrediction(InventoryPlayer player, Container window, int slot, int mode) {
         this.player = player;
         this.window = window;
+        InventoryReturnSync.beforeClick(window, player);
         cursor = ItemStack.copyItemStack(player.getItemStack());
         shiftSource = mode == GuiClickDriver.MODE_SHIFT_CLICK ? slot : -1;
         boolean pickup = mode == GuiClickDriver.MODE_PICKUP;

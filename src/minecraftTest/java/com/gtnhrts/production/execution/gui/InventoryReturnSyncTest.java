@@ -45,7 +45,7 @@ class InventoryReturnSyncTest {
         receipts.reset();
     }
 
-    private void fetch(int source) {
+    private ContainerChest openChest() {
         mc.theWorld = mock(WorldClient.class);
         mc.thePlayer = player;
         player.inventory = bag;
@@ -53,10 +53,6 @@ class InventoryReturnSyncTest {
         var chest = new ContainerChest(bag, new InventoryBasic("tools", false, 54));
         player.openContainer = chest;
         chest.windowId = 55;
-        chest.getSlot(1).putStack(mortar.copy());
-        bag.mainInventory[10] = clay.copy();
-        // 原版箱子 Shift 从快捷栏末尾开始反向搜索空槽。
-        for (int i = 44; i > source; i--) grid.getSlot(i).putStack(new ItemStack(clay.getItem(), 64, 3));
         mc.playerController = mock(PlayerControllerMP.class);
         when(mc.playerController.windowClick(anyInt(), anyInt(), anyInt(), anyInt(), same(player))).thenAnswer(call -> {
             int window = call.getArgument(0), slot = call.getArgument(1);
@@ -68,6 +64,15 @@ class InventoryReturnSyncTest {
             return result;
         });
         ClickReceipts.enterDispatch();
+        return chest;
+    }
+
+    private void fetch(int source) {
+        var chest = openChest();
+        chest.getSlot(1).putStack(mortar.copy());
+        bag.mainInventory[10] = clay.copy();
+        // 原版箱子 Shift 从快捷栏末尾开始反向搜索空槽。
+        for (int i = 44; i > source; i--) grid.getSlot(i).putStack(new ItemStack(clay.getItem(), 64, 3));
         var fetch = new GuiClickDriver();
         fetch.enqueueShiftClick(chest, 1);
         assertTrue(fetch.tick(mc));
@@ -79,9 +84,13 @@ class InventoryReturnSyncTest {
     }
 
     private CraftStationAction craft() {
+        return craft(false);
+    }
+
+    private CraftStationAction craft(boolean materialFirst) {
         var tool = IngredientSpec.tool(List.of(ItemKeyAdapter.fromStack(mortar)), "Mortar");
         var block = IngredientSpec.consumed(ItemKeyAdapter.fromStack(clay), 1);
-        var inputs = List.of(tool, block);
+        var inputs = materialFirst ? List.of(block, tool) : List.of(tool, block);
         var dust = ItemKeyAdapter.fromStack(new ItemStack(clay.getItem(), 4, 2805));
         var recipe = new RecipeStep("clay", RecipeStep.Kind.CRAFTING_2X2, "inventory", 0, -1, 1,
                 inputs, inputs, false, dust, 4, List.of());
@@ -90,6 +99,46 @@ class InventoryReturnSyncTest {
 
     @Test void mainInventoryTool() { delayedSlot(27, 3); }
     @Test void hotbarTool() { delayedSlot(43, 5); }
+
+    @Test void aPickupBetweenTwoChestClicksMustBeSyncedBeforeSplittingTheStackInWindowZero() {
+        var chest = openChest();
+        bag.mainInventory[10] = mortar.copy();
+        chest.getSlot(19).putStack(new ItemStack(clay.getItem(), 48, 2));
+        var driver = new GuiClickDriver();
+        driver.enqueueMoveExact(chest, chest.getSlot(19), chest.getSlotFromInventory(bag, 11), 1);
+        assertTrue(driver.tick(mc));
+        assertEquals(48, bag.getItemStack().stackSize);
+        assertEquals(ClickReceipts.Outcome.CONFIRMED, receipts.poll(null, chest, 55));
+        receipts.reset();
+        // The second click is a full return to the chest. Neither click touched slot 11.
+        bag.mainInventory[11] = new ItemStack(clay.getItem(), 64, 2);
+        for (int i = 0; i < 12 && bag.getItemStack() != null; i++) driver.tick(mc);
+        assertNull(bag.getItemStack());
+        assertEquals(48, chest.getSlot(19).getStack().stackSize);
+        assertEquals(ClickReceipts.Outcome.CONFIRMED, receipts.poll(null, chest, 55));
+        receipts.reset();
+        HeadlessContainerHelper.closeServerContainerSafely(mc);
+        player.openContainer = new RtsDummyContainer();
+        InventoryReturnSync.slotApplied(grid, 10);
+        var order = craft(true);
+        for (player.ticksExisted = 1; player.ticksExisted < 6; player.ticksExisted++)
+            assertEquals(IExecutionStep.Status.RUNNING, order.tick(mc));
+        verify(mc.playerController, never()).windowClick(eq(0), anyInt(), anyInt(), anyInt(), same(player));
+        grid.putStackInSlot(11, new ItemStack(clay.getItem(), 64, 2));
+        InventoryReturnSync.slotApplied(grid, 11);
+        assertFalse(InventoryReturnSync.waiting(player));
+        for (; player.ticksExisted < 25 && !grid.getSlot(2).getHasStack(); player.ticksExisted++) {
+            if (receipts.unsettled()) {
+                assertEquals(ClickReceipts.Outcome.CONFIRMED, receipts.poll(null, grid, 0));
+                receipts.reset();
+            }
+            assertEquals(IExecutionStep.Status.RUNNING, order.tick(mc));
+        }
+        assertEquals(63, bag.mainInventory[11].stackSize);
+        assertTrue(ClickPrediction.same(clay, grid.getSlot(1).getStack()));
+        assertTrue(ClickPrediction.same(mortar, grid.getSlot(2).getStack()));
+        assertNull(bag.getItemStack());
+    }
 
     private void delayedSlot(int source, int delay) {
         fetch(source);
@@ -121,6 +170,31 @@ class InventoryReturnSyncTest {
         InventoryReturnSync.windowApplied(new RtsDummyContainer());
         assertTrue(InventoryReturnSync.waiting(player));
         InventoryReturnSync.windowApplied(grid);
+        assertFalse(InventoryReturnSync.waiting(player));
+    }
+
+    @Test void onePickupMayTopUpASlotAndStartASecondStackInTheHotbar() {
+        var chest = openChest();
+        bag.mainInventory[11] = new ItemStack(clay.getItem(), 63, 2);
+        InventoryReturnSync.beforeClick(chest, bag);
+        bag.mainInventory[11].stackSize++;
+        bag.mainInventory[7] = new ItemStack(clay.getItem(), 63, 2);
+        InventoryReturnSync.beforeClick(chest, bag); // 归还点击不能覆盖开始取料时的背包。
+        InventoryReturnSync.closing(player, chest);
+        InventoryReturnSync.slotApplied(grid, 7); // 服务端发的是外部窗口槽号或装备槽，不能解除等待。
+        InventoryReturnSync.slotApplied(grid, 11);
+        InventoryReturnSync.slotApplied(grid, 11);
+        assertTrue(InventoryReturnSync.waiting(player));
+        InventoryReturnSync.slotApplied(grid, 43);
+        assertFalse(InventoryReturnSync.waiting(player));
+    }
+
+    @Test void anUnchangedInventoryDoesNotIntroduceAnExtraDelay() {
+        var chest = openChest();
+        bag.mainInventory[11] = new ItemStack(clay.getItem(), 63, 2);
+        InventoryReturnSync.beforeClick(chest, bag);
+        bag.mainInventory[11] = bag.mainInventory[11].copy();
+        InventoryReturnSync.closing(player, chest);
         assertFalse(InventoryReturnSync.waiting(player));
     }
 

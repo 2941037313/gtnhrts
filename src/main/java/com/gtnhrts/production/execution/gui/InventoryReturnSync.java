@@ -1,8 +1,10 @@
 package com.gtnhrts.production.execution.gui;
 
 import net.minecraft.entity.player.EntityPlayer;
+import net.minecraft.entity.player.InventoryPlayer;
 import net.minecraft.inventory.Container;
 import net.minecraft.inventory.Slot;
+import net.minecraft.item.ItemStack;
 
 import java.lang.ref.WeakReference;
 import java.util.BitSet;
@@ -16,6 +18,7 @@ public final class InventoryReturnSync {
     private static final int MAX_WAIT_TICKS = 20;
     // 点击和关窗都在客户端 tick 上执行。关窗后发布的 pending 还会被网络回调访问。
     private static WeakReference<Container> external = new WeakReference<>(null);
+    private static ItemStack[] before;
     private static final BitSet changedIndices = new BitSet();
     private static WeakReference<Container> inventory = new WeakReference<>(null);
     private static final BitSet pending = new BitSet();
@@ -23,18 +26,40 @@ public final class InventoryReturnSync {
 
     private InventoryReturnSync() {}
 
-    // 外部窗口与窗口 0 的槽号不同，先记 InventoryPlayer 下标。
-    static void changed(Container open, int index) {
+    private static void bind(Container open) {
         if (external.get() != open) {
             external = new WeakReference<>(open);
+            before = null;
             changedIndices.clear();
         }
+    }
+
+    // 每个外部窗口仅在首次点击前记录背包。拾取也会改变 RTS 没有点击过的槽。
+    static void beforeClick(Container open, InventoryPlayer player) {
+        if (open.windowId <= 0) return;
+        bind(open);
+        if (before != null) return;
+        var stacks = player.mainInventory;
+        before = new ItemStack[stacks.length];
+        for (int i = 0; i < stacks.length; i++) before[i] = ItemStack.copyItemStack(stacks[i]);
+    }
+
+    // 外部窗口与窗口 0 的槽号不同，先记 InventoryPlayer 下标。
+    static void changed(Container open, int index) {
+        bind(open);
         changedIndices.set(index);
     }
 
     public static void closing(EntityPlayer player, Container open) {
         Container bag = player.inventoryContainer;
         if (external.get() != open || bag == null || bag.windowId != 0) return;
+        if (before != null) {
+            var stacks = player.inventory.mainInventory;
+            for (int i = 0; i < Math.min(stacks.length, before.length); i++) {
+                if (!ClickPrediction.same(before[i], stacks[i])) changedIndices.set(i);
+            }
+            before = null;
+        }
         BitSet slots = new BitSet();
         for (int i = changedIndices.nextSetBit(0); i >= 0; i = changedIndices.nextSetBit(i + 1)) {
             Slot slot = bag.getSlotFromInventory(player.inventory, i);
