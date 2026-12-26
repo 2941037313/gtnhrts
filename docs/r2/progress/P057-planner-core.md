@@ -109,3 +109,8 @@
   3. typed port capacity/demand=-1表示真实上游未通过BatchDecision公开（可注入P058进一步透传，或P058后续将code设015）；diagnostic code015有真实reason/capacity args才填充，无则unknown -1。P058 `SlotBatchPlanner`代码注释仍等P057白名单，本次没改P058，只消费其现有diag015，可解冲突识别。
   4. 默认PlanBudgetGuard时间/取消仍只映射BUDGET/CANCELLED（既有），TRUNCATED需上层显式适配；根治需要P062提供独立截断原因。typed quantum是证据分类精度改善，不改旧quantumBlocked旗标值/求解决策/返回plan内容；旧消费者若继续读legacy boolean应知此区别。
   5. 无实机/无新API/无持久化/无并发/无性能索求；未改版本/打包/CI/其他文档；未独立reviewer仅总控复核；不自行merge/push。
+
+
+## P057 typed证据兼容扩展（2026-12-26 08:27，总控山楂复核合入；解锁P063）
+
+- 桃酥（原新会话6717无开工改派）分支 `pkg/P057-typed-failure-evidence @ 3f9828e3`（基2ba99d49；提交 `d7d568df` feat/`3f9828e3` test）；总控复核合入 `rewrite-v2 @9fd3592a`（非编号前置，不增包数）。相对基线19路径=autocore.plan.core17生产修改/新增+FailureEvidenceTypedTest8纯测+P057交接补记（原方案交接待补未在提交？以diff实际为准）；无C04/API/P063/build/旧码/他包修改。fresh整树实测 **2207/0**（纯1156含FailureEvidenceTypedTest8全绿；r2Test1051含P12731）；P016全绿。**接受DONE_WITH_CAVEAT前置**：向后兼容扩展FailureEvidence/AltAttempt/SlotAllocator/NeedResolver/PlanCoreDraft等typed证据：candidateRoutes真实成本序+typed outcome/cause/code/missingResource；rejected路线typed DISABLED等；typed anyOf alternatives、slot chosen/held/produced/typedQuantum、port约束typed、terminal typed（仅EXHAUSTED且exhaustive且failuresAuthoritative才可授权P063缺料）；legacy字段/构造保留，旧quantumBlocked旗标与typed量子精度差异披露（新消费者读typed字段）；BUDGET/CANCELLED/TRUNCATED仍空stages/failures不报缺料；真实P058 only diag015识别/capacity demand缺则-1不伪；P063尚未消费本typed字段，需杏仁恢复P063并独立复核；未实机/未打包/无独立reviewer仅总控复核。
