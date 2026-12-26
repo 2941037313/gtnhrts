@@ -512,6 +512,9 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
     private int dieSyncTicks;
     private final SolidifierFinish solidifierFinish = new SolidifierFinish();
     private int missingInputSyncTicks;
+    private static final int INPUT_SLOT_SYNC_TICKS = 20;
+    private int blockedInputTicks;
+    private boolean inputRejected;
     private static final int FLUID_SYNC_TICKS = 12;
     private static final int RECEIPT_TIMEOUT = 40;
     private String fluidSupplyDetail = "";
@@ -638,6 +641,48 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
         int total = stage.consumedInputs.get(input.getKey());
         int batch = 1 + (total - 1) / Math.max(1, stage.batches);
         return Math.max(0, batch - (total - input.getValue()));
+    }
+
+    private record ShortInput(ItemKey key, int loaded, int required, boolean onHand) {}
+
+    /** 看本单已确认的投料，不用会被机器随时消耗的当前槽量。可替代的矿辞材料合算一批。 */
+    private ShortInput shortInput(ContainerSlotAdapter slots) {
+        if (station.type != StationType.GT_SINGLEBLOCK || run.isComplete() || run.usesExternalInput()) return null;
+        int batches = Math.max(1, stage.batches);
+        int next = Math.min(batches, 1 + run.collectedOutput / Math.max(1, run.primaryPerBatch()));
+        var held = stage.recipe.inventoryOnlyContainer();
+        ShortInput missing = null;
+        for (var entry : run.remainingItemsToLoad.entrySet()) {
+            ItemKey key = entry.getKey();
+            if (entry.getValue() <= 0 || !run.directInput(key) || key.isSmelteryFluid()) continue;
+            if (held != null && held.accepts(key)) continue;
+            int spec = findConsumedSolidSpecIndex(key);
+            long total = 0, loaded = 0;
+            for (var other : run.remainingItemsToLoad.entrySet()) {
+                ItemKey material = other.getKey();
+                if (!key.equals(material) && (spec < 0 || findConsumedSolidSpecIndex(material) != spec)) continue;
+                int planned = stage.consumedInputs.getOrDefault(material, 0);
+                total += planned;
+                loaded += planned - other.getValue();
+            }
+            // 概率消耗原料可以连续用多批，不能按已收的产量反推其消耗量。
+            if (spec >= 0 && stage.recipe.inputs.get(spec).consumptionChance < 10000) {
+                if (loaded >= stage.recipe.inputs.get(spec).count) continue;
+            } else if (loaded * batches >= total * next) continue;
+            int planned = stage.consumedInputs.getOrDefault(key, entry.getValue());
+            var shortage = new ShortInput(key, planned - entry.getValue(), planned,
+                    findMatchingPlayerSlot(slots, key) != null);
+            if (shortage.onHand) return shortage;
+            if (missing == null) missing = shortage;
+        }
+        return missing;
+    }
+
+    private String inputProblem(ShortInput input) {
+        String why = input.onHand ? RtsI18n.zhEn("输入槽无法接收 ", "Input slot cannot accept ")
+                : RtsI18n.zhEn("待补原料未到背包 ", "Missing top-up in inventory ");
+        return why + input.key.displayName + RtsI18n.zhEn("，已投 ", ", loaded ")
+                + input.loaded + "/" + input.required + " @" + station.pos;
     }
 
     private boolean isMatchingDie(ItemStack stack) {
@@ -770,12 +815,12 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
         return Status.FAILED;
     }
 
-    /** 只有首次接近就失败才可换机。重开窗口和返程取料都必须认原来的机器。 */
-    public boolean unreachableBeforeLoad() {
-        return phase == Phase.WALK_AND_OPEN && walkAction.failedBeforeOpen()
-                && mode != Mode.COLLECT_OR_TOPUP && !openedMachine && resumePhase == null
-                && !mayHaveInputsInMachine()
-                && run.hasUntouchedInputs();
+    /** 首次接近失败或空机持续拒收时才能换机。已有抵扣、在途转移和绑定产线都不能改派。 */
+    public boolean canReassignBeforeLoad() {
+        boolean unreachable = phase == Phase.WALK_AND_OPEN && !openedMachine && walkAction.failedBeforeOpen();
+        return (unreachable || inputRejected) && run.boundLine == null && !hasPendingTransfer()
+                && mode != Mode.COLLECT_OR_TOPUP && resumePhase == null
+                && !mayHaveInputsInMachine() && run.hasUntouchedInputs();
     }
 
     public boolean occupiedBeforeLoad() {
@@ -1265,8 +1310,8 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
                     if (need <= 0) continue;
                     ItemKey key = entry.getKey();
                     if (station.type == StationType.ENDER_IO && (feed == null || !feed.key().equals(key))) continue;
-                    if (exhaustedSolidInputsThisVisit.contains(key)) continue;
                     Slot src = findMatchingPlayerSlot(slots, key);
+                    if (src == null && exhaustedSolidInputsThisVisit.contains(key)) continue;
                     // [FIX-007 / FIX-027]：焦炉桶装杂酚油或储罐灌装配方中，将专供输出流体槽灌装的空桶/空单元预留在玩家背包内
                     int holdBackForTankDrain = 0;
                     if (isCokeOvenBucketRecipe()) {
@@ -1294,29 +1339,31 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
                         int singleBatchSolid = Math.max(1, initialSolidNeed / Math.max(1, stage.batches));
                         boolean loadedAtLeastOneBatch = (initialSolidNeed - need) >= singleBatchSolid;
                         if (mode == Mode.COLLECT_OR_TOPUP
-                                || (mode == Mode.LOAD_ONLY && (loadedAnythingThisVisit || loadedAtLeastOneBatch))) {
+                                || (mode == Mode.LOAD_ONLY && (loadedAnythingThisVisit || loadedAtLeastOneBatch
+                                || station.type == StationType.GT_SINGLEBLOCK && !run.hasUntouchedInputs()))) {
                             // 装不下的剩余补料物品将在机器运行期间于下次折返访问时提取并补投；continue 确保同次访问内其他不同输入继续装填！
                             missingInputSyncTicks = 0;
                             exhaustedSolidInputsThisVisit.add(key);
                             continue;
                         }
-                        failureReason = "Missing input in inventory: " + need + "x " + key.displayName;
+                        failureReason = station.type == StationType.GT_SINGLEBLOCK
+                                ? inputProblem(new ShortInput(key, initialSolidNeed - need, initialSolidNeed, false))
+                                : "Missing input in inventory: " + need + "x " + key.displayName;
                         phase = Phase.CLOSING;
                         return Status.RUNNING;
                     }
-                    missingInputSyncTicks = 0;
                     int loadLimit = Math.max(1, need - holdBackForTankDrain);
                     // [FIX-028 / FIX-039]：高速运转机器优先挑选富余空输入槽，同时若同一矿辞配料槽已有另一变体进机，禁止挤占其余未进机配料的保底空槽
                     boolean workingNow = station.type == StationType.VANILLA_FURNACE
                             ? run.isWorkingInWorld(mc) : isStationWorking(te);
-                    boolean specAlreadyLoaded = isSameRecipeSpecAlreadyPresent(slots.machineInputSlots, key);
                     if (feed != null) loadLimit = Math.min(loadLimit, feed.amount());
-                    Slot dst = feed != null ? slots.machineInputSlots.get(feed.slot())
-                            : findFreeMachineInputSlot(slots, key, src.getStack(), countOtherUnloadedItemTypes(slots, key),
-                                    workingNow, loadLimit, specAlreadyLoaded);
-                    if (dst == null) {
+                    InputSlots pair = feed != null ? new InputSlots(src, slots.machineInputSlots.get(feed.slot()))
+                            : inputSlots(slots, key, src, workingNow, loadLimit);
+                    if (pair == null) {
                         continue; // 当前物品对应的输入槽已满；继续尝试装填配方所需的其他不同输入原料！
                     }
+                    src = pair.source;
+                    Slot dst = pair.target;
                     int curInDst = dst.getHasStack() ? dst.getStack().stackSize : 0;
                     int maxInDst = Math.min(dst.getSlotStackLimit(), src.getStack().getMaxStackSize());
                     int toMove = InputTopUpLogic.computeActivePartialTopUpAmount(
@@ -1332,6 +1379,7 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
                     }
                     GtnhRtsMod.LOG.info("[MachineProcess] Loading {}x {} into {} (slot {} -> {})",
                             toMove, key.displayName, station.displayName, src.slotNumber, dst.slotNumber);
+                    missingInputSyncTicks = blockedInputTicks = 0;
                     beginLoad(mc, open, src, dst, Kind.INPUT, key, toMove, holdBackForTankDrain);
                     return Status.RUNNING;
                 }
@@ -1469,6 +1517,24 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
                     }
                 }
 
+                ShortInput shortage = shortInput(slots);
+                if (shortage != null && (!isStationWorking(te) || run.hasUntouchedInputs())) {
+                    if (shortage.onHand) {
+                        // 槽位可能比窗口晚同步。只重读、重选，不重发已经执行的点击。
+                        if (++blockedInputTicks <= INPUT_SLOT_SYNC_TICKS) return Status.RUNNING;
+                        inputRejected = true;
+                        failureReason = inputProblem(shortage);
+                    } else if (mode == Mode.FULL) {
+                        failureReason = inputProblem(shortage);
+                    } else if (mode == Mode.COLLECT_OR_TOPUP && !loadedAnythingThisVisit) {
+                        // 回访没有进展时仍走原来的收料、取料和超时逻辑，避免无货时无限往返。
+                        phase = Phase.WAIT_AND_COLLECT;
+                        return Status.RUNNING;
+                    }
+                    // 缺货时保留既有投料，让并行调度器按剩余数取料；不记成已经开工。
+                    phase = Phase.CLOSING;
+                    return Status.RUNNING;
+                }
                 if (missingForFirstExtruderBatch() > 0) {
                     failureReason = RtsI18n.zhEn("压模机未收到首批原料 ", "Extruder did not receive first batch ")
                             + run.remainingItemsToLoad.keySet().iterator().next().displayName + " @" + station.pos;
@@ -1731,7 +1797,7 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
 
                 // 4. 若机器腾出了输入空间（包括满足安全余量阈值的半满同种堆叠槽位！），顺手补投剩余输入原料
                 if (run.hasRemainingInputsToLoad() && !triedTopUpThisVisit
-                        && (canInsertAnyRemainingSolid(slots, active) || hasRemainingFluids())) {
+                        && (shouldTrySolidTopUp(slots, active) || hasRemainingFluids())) {
                     triedTopUpThisVisit = true;
                     fluidTankFullThisPass = false;
                     phase = Phase.INSERT_INPUTS;
@@ -1875,7 +1941,8 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
                         return Status.RUNNING;
                     }
                     if (run.emptyCollectVisits >= maxEmptyVisits) {
-                        failureReason = stage.recipe.hasChancedInputs()
+                        ShortInput shortage = shortInput(slots);
+                        failureReason = shortage != null ? inputProblem(shortage) : stage.recipe.hasChancedInputs()
                                 ? station.displayName + " 未收齐产物，请核对概率消耗的原料 " + stage.recipe.inputs
                                         + " (" + run.collectedOutput + "/" + stage.expectedOutputCount + ")"
                                 : furnace != null ? furnaceStallReason(furnace)
@@ -1891,7 +1958,7 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
                 }
 
                 // 传统 Mode.FULL 原地等待循环
-                if (run.hasRemainingInputsToLoad() && (canInsertAnyRemainingSolid(slots, active)
+                if (run.hasRemainingInputsToLoad() && (shouldTrySolidTopUp(slots, active)
                         || (hasRemainingFluids() && totalWaitTicks % 20 == 0))) {
                     triedTopUpThisVisit = true;
                     fluidTankFullThisPass = false;
@@ -1938,7 +2005,9 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
                     return Status.RUNNING;
                 }
                 if (ticksSinceProgress > run.waitLimit(true)) {
+                    ShortInput shortage = shortInput(slots);
                     failureReason = run.inaccessibleOutputBox != null ? AdjacentOutput.denied(run.inaccessibleOutputBox)
+                            : shortage != null ? inputProblem(shortage)
                             : furnace != null ? furnaceStallReason(furnace)
                             : station.type == StationType.ENDER_IO ? enderIoStallReason()
                             : station.displayName + " stalled (check EU/steam, cleanroom, fluid, or circuit #"
@@ -2831,8 +2900,26 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
         return false;
     }
 
-    /** 检查当前机器是否存在可安全补投的空槽或满足 {@link InputTopUpLogic#computeActivePartialTopUpAmount} 阈值的半满输入槽（[FIX-028]）。 */
-    private boolean canInsertAnyRemainingSolid(ContainerSlotAdapter slots, boolean machineActivelyWorking) {
+    private record InputSlots(Slot source, Slot target) {}
+
+    /** 同一计划物品的第一叠可能有不同标签，不能与机器内的原料合并。继续找可用的背包格。 */
+    private InputSlots inputSlots(ContainerSlotAdapter slots, ItemKey key, Slot first, boolean active, int need) {
+        int reserve = countOtherUnloadedItemTypes(slots, key);
+        boolean present = isSameRecipeSpecAlreadyPresent(slots.machineInputSlots, key);
+        Slot target = findFreeMachineInputSlot(slots, key, first == null ? null : first.getStack(),
+                reserve, active, need, present);
+        if (target != null) return new InputSlots(first, target);
+        if (first == null || station.type != StationType.GT_SINGLEBLOCK) return null;
+        for (Slot other : slots.playerSlots) {
+            if (other == first || !other.getHasStack() || !ItemKeyAdapter.stackMatches(other.getStack(), key)) continue;
+            target = findFreeMachineInputSlot(slots, key, other.getStack(), reserve, active, need, present);
+            if (target != null) return new InputSlots(other, target);
+        }
+        return null;
+    }
+
+    /** 有可用槽就补料。停机且缺开工原料时，每次回访也给输入槽一次同步重试的机会。 */
+    private boolean shouldTrySolidTopUp(ContainerSlotAdapter slots, boolean machineActivelyWorking) {
         if (station.type == StationType.ENDER_IO)
             return EnderIoFeed.next(stage.recipe, slots, run.remainingItemsToLoad) != null;
         if (slots == null) return false;
@@ -2848,7 +2935,7 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
         }
         for (Map.Entry<ItemKey, Integer> e : run.remainingItemsToLoad.entrySet()) {
             int need = e.getValue();
-            if (need <= 0) continue;
+            if (need <= 0 || !run.directInput(e.getKey())) continue;
             ItemKey key = e.getKey();
             // COLLECT_OR_TOPUP 模式下若玩家手头根本未携带该原料则直接跳过；同时仅在半满槽满足安全补投批量阈值时才判为可补投（FIX-028）
             Slot src = findMatchingPlayerSlot(slots, key);
@@ -2858,11 +2945,10 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
             if (mode == Mode.COLLECT_OR_TOPUP && src == null) {
                 continue;
             }
-            if (findFreeMachineInputSlot(slots, key, src == null ? null : src.getStack(),
-                    countOtherUnloadedItemTypes(slots, key), machineActivelyWorking, need,
-                    isSameRecipeSpecAlreadyPresent(slots.machineInputSlots, key)) != null) return true;
+            if (inputSlots(slots, key, src, machineActivelyWorking, need) != null) return true;
         }
-        return false;
+        ShortInput shortage = !machineActivelyWorking && !triedTopUpThisVisit ? shortInput(slots) : null;
+        return shortage != null && shortage.onHand;
     }
 
     private static Slot findLoadedCatalystSlot(ContainerSlotAdapter slots, ItemKey cat) {
