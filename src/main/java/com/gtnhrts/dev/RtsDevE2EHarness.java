@@ -134,6 +134,7 @@ public final class RtsDevE2EHarness {
     private InfinityWorkbenchE2E infinityWorkbench;
     private SteamMachineE2E steamMachines;
     private InventoryReturnE2E inventoryReturn;
+    private MachineRefillE2E machineRefill;
     private DevWorldReloadE2E checkDifficulty;
     private boolean sawHiddenWorkbench;
     private final boolean projectionTestMode;
@@ -253,6 +254,8 @@ public final class RtsDevE2EHarness {
         boolean checkInfinityWorkbench = false;
         boolean checkSteamMachines = false;
         boolean checkInventoryReturn = false;
+        boolean checkMachineRefill = false;
+        boolean refillAssembler = false;
         boolean checkDifficulty = false;
         boolean projectionMode = false;
         boolean drawerSandbox = false;
@@ -279,6 +282,10 @@ public final class RtsDevE2EHarness {
                 } else if ("inventory_return_e2e".equalsIgnoreCase(content)) {
                     enableCkpts = false;
                     commanderUi = checkWorkbench = checkInventoryReturn = true;
+                } else if ("machine_refill_e2e".equalsIgnoreCase(content) || "assembler_refill_e2e".equalsIgnoreCase(content)) {
+                    refillAssembler = "assembler_refill_e2e".equalsIgnoreCase(content);
+                    enableCkpts = false;
+                    commanderUi = checkWorkbench = checkMachineRefill = true;
                 } else if ("steam_machines_e2e".equalsIgnoreCase(content)) {
                     enableCkpts = false;
                     commanderUi = checkWorkbench = checkSteamMachines = true;
@@ -333,6 +340,7 @@ public final class RtsDevE2EHarness {
         if (checkInfinityWorkbench) harness.infinityWorkbench = new InfinityWorkbenchE2E();
         if (checkSteamMachines) harness.steamMachines = new SteamMachineE2E();
         if (checkInventoryReturn) harness.inventoryReturn = new InventoryReturnE2E();
+        if (checkMachineRefill) harness.machineRefill = new MachineRefillE2E(refillAssembler);
         if (checkDifficulty) harness.checkDifficulty = new DevWorldReloadE2E();
         if (commanderUi) GtnhRtsMod.LOG.info("[E2E] Running commander UI checks");
         FMLCommonHandler.instance().bus().register(harness);
@@ -1295,6 +1303,8 @@ public final class RtsDevE2EHarness {
                     if (checkDifficulty.tick(mc, stageTicks, serverTasks, this::assertCheck)) writeReportAndShutdown(mc);
                 } else if (inventoryReturn != null) {
                     if (inventoryReturn.tick(mc, stageTicks, serverTasks, this::assertCheck)) writeReportAndShutdown(mc);
+                } else if (machineRefill != null) {
+                    if (machineRefill.tick(mc, stageTicks, serverTasks, this::assertCheck)) writeReportAndShutdown(mc);
                 } else if (steamMachines != null) {
                     if (steamMachines.tick(mc, stageTicks, serverTasks, this::assertCheck)) writeReportAndShutdown(mc);
                 } else if (infinityWorkbench != null) {
