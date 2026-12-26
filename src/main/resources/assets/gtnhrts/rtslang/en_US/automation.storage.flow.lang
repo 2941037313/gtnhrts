@@ -1,0 +1,8 @@
+# P043 storage flow instruction results and diagnostics (UTF-8, no BOM).
+rts.automation.storage.flow.result.running=Storage flow is running.
+rts.automation.storage.flow.result.completed=Storage flow completed for all requested amounts.
+rts.automation.storage.flow.result.partial=Storage flow partially completed; unconfirmed residual is preserved.
+rts.automation.storage.flow.result.failed=Storage flow failed without a confirmed completed transfer.
+rts.automation.storage.flow.result.cancelled=Storage flow was cancelled with no confirmed world change.
+rts.automation.storage.flow.result.uncertain=Storage flow outcome is uncertain; re-observe before any retry.
+rts.automation.storage.flow.progress=Storage flow step progress.

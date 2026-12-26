@@ -1,0 +1,8 @@
+# P043 存储流程结果与诊断（UTF-8，无 BOM）。
+rts.automation.storage.flow.result.running=存储流程正在执行。
+rts.automation.storage.flow.result.completed=存储流程已完成全部请求数量。
+rts.automation.storage.flow.result.partial=存储流程仅部分完成，未确认余量已保留。
+rts.automation.storage.flow.result.failed=存储流程失败，没有已确认完成的转移。
+rts.automation.storage.flow.result.cancelled=存储流程已取消，没有已确认的世界变化。
+rts.automation.storage.flow.result.uncertain=存储流程结果不确定；重试前须重新观察核对。
+rts.automation.storage.flow.progress=存储流程步骤进度。
