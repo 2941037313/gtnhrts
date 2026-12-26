@@ -287,16 +287,21 @@ public final class ProductionPlanner {
         return ordered;
     }
 
-    /** 分组内保留原有推荐顺序和每一条可手选路线，背包合成不需要工作台。 */
+    /** 分组内保留原有推荐顺序和每一条可手选路线。 */
     public record StationChoices(List<RecipeStep> recipes, int matchingCount) {
         public List<RecipeStep> matching() { return recipes.subList(0, matchingCount); }
+    }
+
+    /** 随身操作不需要世界中的设备。凿子等工具仍由整单规划检查。 */
+    public static boolean canRunByHand(RecipeStep.Kind kind) {
+        return kind == RecipeStep.Kind.CRAFTING_2X2 || kind == RecipeStep.Kind.CHISEL;
     }
 
     public static StationChoices treeRecipeChoices(ItemKey item, IRecipeSource source, List<WorldStation> stations) {
         List<RecipeStep> matching = new ArrayList<>(), missing = new ArrayList<>();
         for (var recipe : diagnosticRecipeChoices(item, source)) {
             var slots = StageMetrics.machineSlots(recipe);
-            boolean available = recipe.kind == RecipeStep.Kind.CRAFTING_2X2
+            boolean available = canRunByHand(recipe.kind)
                     || stations.stream().anyMatch(st -> slots.matchStation(st, recipe) != null);
             (available ? matching : missing).add(recipe);
         }

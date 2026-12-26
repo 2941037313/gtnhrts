@@ -679,7 +679,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
         groups.forEach((process, count) -> {
             int found = matching.getOrDefault(process, 0);
             String status = found == 0 ? zhEn("缺设备", "No matching station")
-                    : process.kind() == RecipeStep.Kind.CRAFTING_2X2 ? zhEn("随身合成", "By hand")
+                    : ProductionPlanner.canRunByHand(process.kind()) ? RecipeMenuRow.handLabel(process.kind())
                     : zhEn("设备匹配", "Matched") + " " + found + "/" + count;
             rows.add(new LiquidWidgets.MenuOption(process.name(), zhEn(count + " 条配方", count + " recipes")
                     + " · " + status, RecipeTreeCanvas.processIcon(process.kind()), process.equals(current),

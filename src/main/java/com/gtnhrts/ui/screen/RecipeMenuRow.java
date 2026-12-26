@@ -20,9 +20,13 @@ record RecipeMenuRow(RecipeStep.Kind kind, String station, String details, List<
                      boolean chance, Equipment equipment) {
     enum Equipment { HIDDEN, MATCHED, MISSING }
 
+    static String handLabel(RecipeStep.Kind kind) {
+        return kind == RecipeStep.Kind.CHISEL ? zhEn("随身雕刻", "By hand") : zhEn("随身合成", "By hand");
+    }
+
     private String equipmentLabel() {
         if (equipment == Equipment.MISSING) return zhEn("缺设备", "No match");
-        if (kind == RecipeStep.Kind.CRAFTING_2X2) return zhEn("随身合成", "By hand");
+        if (ProductionPlanner.canRunByHand(kind)) return handLabel(kind);
         return zhEn("设备匹配", "Matched");
     }
     record Cell(ItemKey key, String badge, String tooltip) {

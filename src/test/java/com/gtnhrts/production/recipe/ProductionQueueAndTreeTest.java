@@ -427,6 +427,31 @@ class ProductionQueueAndTreeTest {
     }
 
     @Test
+    void chiselNeedsItsToolButNoStationEvenWhenAnotherRecipeRequiresAWorkbench() {
+        var stone = ItemKey.of("minecraft:stone");
+        var chisel = ItemKey.of("chisel:chisel");
+        var carved = ItemKey.of("chisel:stonebrick", 1, "Carved Stone");
+        var hand = new RecipeStep("chisel:stone", RecipeStep.Kind.CHISEL, "chisel:chisel", 0, -1, 10,
+                List.of(IngredientSpec.consumed(stone, 1), IngredientSpec.tool(List.of(chisel), "Chisel")),
+                List.of(), false, carved, 1, List.of());
+        var table = new RecipeStep("craft:stone", RecipeStep.Kind.CRAFTING_3X3, "vanilla:crafting_table", 0, -1, 1,
+                List.of(IngredientSpec.consumed(stone, 9)), List.of(), false, carved, 1, List.of());
+        IRecipeSource source = item -> item.equals(carved) ? List.of(table, hand) : List.of();
+        var choices = ProductionPlanner.treeRecipeChoices(carved, source, List.of());
+        assertEquals(List.of(hand), choices.matching());
+        assertEquals(List.of(hand, table), choices.recipes());
+
+        var pin = Map.of(carved.canonicalKey(), PinnedRecipeSpec.encodeMenuChoice(hand, null));
+        var missing = ProductionPlanner.plan(carved, 1, true, Map.of(stone, 1), List.of(), source, pin);
+        assertFalse(missing.success);
+        assertFalse(missing.rootTree.isStationMissing());
+        assertTrue(missing.missing.stream().anyMatch(m -> chisel.equals(m.item) && !m.stationMissing));
+        var ready = ProductionPlanner.plan(carved, 1, true, Map.of(stone, 1, chisel, 1), List.of(), source, pin);
+        assertTrue(ready.success, ready.summary);
+        assertEquals(List.of(chisel), ready.stages.get(0).requiredTools);
+    }
+
+    @Test
     void diagnosticRecipeBelongsToOneOrderAndSurvivesRetry() {
         ProductionQueue queue = new ProductionQueue();
         IRecipeSource source = plateRecipes();
