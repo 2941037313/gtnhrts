@@ -79,7 +79,9 @@ public final class WorldStation {
         int overclocks = Math.min(4, Math.max(0, stationTier - Math.max(1, recipeMinTier)));
         int divisor = 1 << (overclocks + Math.min(heatOverclocks, overclocks));
         int perBatch = Math.max(1, base / divisor);
+        // GT5U 青铜蒸汽单方块的配方耗时为基础值的两倍，高压钢制机使用基础值。
         long total = (long) perBatch * Math.max(1, batches);
+        if (station != null && station.isBronzeSteam()) total *= 2L;
         return (int) Math.min(Integer.MAX_VALUE, total);
     }
 
@@ -474,6 +476,13 @@ public final class WorldStation {
 
     public boolean isUnderpowered() {
         return extraMachineIds.contains("gt:underpowered");
+    }
+
+    public boolean isSteamMultiblock() {
+        if (type != StationType.GT_MULTIBLOCK) return false;
+        if (metaTileId >= 31041 && metaTileId <= 31100) return true;
+        String name = displayName == null ? "" : displayName.toLowerCase(java.util.Locale.ROOT);
+        return name.contains("steam ") || name.contains("蒸汽");
     }
 
     public boolean isBronzeSteam() {

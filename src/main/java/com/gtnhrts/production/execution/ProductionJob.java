@@ -445,6 +445,10 @@ public final class ProductionJob {
         return furnaceSuspended;
     }
 
+    public boolean isSteamSuspended() {
+        return furnaceSuspended && runningStages.values().stream().anyMatch(ActiveMachineRun::isSteamProcess);
+    }
+
     public boolean isFurnaceReadyForResume() {
         return furnaceSuspended && furnaceReadyNotified;
     }
@@ -718,6 +722,9 @@ public final class ProductionJob {
                 if (rem > maxRemTicks) maxRemTicks = rem;
             }
             long secs = Math.max(1L, (maxRemTicks + 19L) / 20L);
+            if (isSteamSuspended()) return RtsI18n.zhEn(
+                    "蒸汽加工挂起中（约 " + secs + " 秒）· 按 [" + keyLbl + "] 继续",
+                    "Steam processing suspended (~" + secs + "s) · Press [" + keyLbl + "] to resume");
             return RtsI18n.zhEn(
                     "熔炉烧制挂起中（约 " + secs + " 秒）· 按 [" + keyLbl + "] 继续",
                     "Furnace smelting suspended (~" + secs + "s) · Press [" + keyLbl + "] to resume");
@@ -816,10 +823,9 @@ public final class ProductionJob {
                     return;
                 }
             }
-            // 处于用户暂停（F6）或等待熔炉烧制自动挂起期间，仅保留轻量级后台状态监控；
-            // 一旦检测到熔炉全部烧完（或预估耗时超时需开箱核验/补燃），立即自动解除挂起并无缝派发收料动作。
+            // 处于用户暂停（F6）或等待炉子、蒸汽机自动挂起期间，仅保留轻量级后台状态监控。
             if (userPaused || furnaceSuspended) {
-                monitorSuspendedFurnaces(mc);
+                monitorSuspendedMachines(mc);
                 if (userPaused || furnaceSuspended) {
                     return;
                 }
@@ -907,28 +913,19 @@ public final class ProductionJob {
                 } else if (!runningStages.isEmpty() && !pauseNewDispatches) {
                     idleZeroRunningTicks = 0;
                     boolean anyStillWorking = false;
-                    boolean anyFluidOutputStage = false;
-                    boolean anyFurnaceOrSmelter = false;
-                    boolean waitingForMachineIo = false;
+                    boolean canSuspend = activeSmelteryMelts.isEmpty() && waitingForProtection == null;
                     long maxRemainingTicks = 0L;
                     for (ActiveMachineRun r : runningStages.values()) {
                         boolean working = r.isWorkingInWorld(mc) || r.isProductionLineRun();
-                        waitingForMachineIo |= r.usesMachineIo();
-                        if (working) {
-                            anyStillWorking = true;
-                        }
-                        if (r.stage != null && r.stage.recipe.primaryOutput.isFluid()) {
-                            anyFluidOutputStage = true;
-                        }
-                        if (r.stage != null && (r.stage.recipe.kind == RecipeStep.Kind.SMELTING
-                                || (r.assignedStation != null && r.assignedStation.type == StationType.VANILLA_FURNACE))) {
-                            anyFurnaceOrSmelter = true;
-                            long rem = r.estimateRemainingTicks(jobTick);
-                            if (rem > maxRemainingTicks) maxRemainingTicks = rem;
-                        }
+                        anyStillWorking |= working;
+                        boolean furnace = r.stage.recipe.kind == RecipeStep.Kind.SMELTING
+                                || r.assignedStation != null && r.assignedStation.type == StationType.VANILLA_FURNACE;
+                        // 同时还有需添料、倒液、看护产线等工作时，不能只等最慢一台。
+                        if ((!furnace && !r.isSteamProcess()) || r.stage.recipe.primaryOutput.isFluid()
+                                || r.usesMachineIo() || r.outputBlockedByInventory) canSuspend = false;
+                        if (working) maxRemainingTicks = Math.max(maxRemainingTicks, r.estimateRemainingTicks(jobTick));
                     }
-                    // 仅剩慢速熔炉时可以临时释放视角。monitorSuspendedFurnaces 会在烧制结束或倒计时到期时恢复收料。
-                    if (anyFurnaceOrSmelter && anyStillWorking && !anyFluidOutputStage && !waitingForMachineIo) {
+                    if (canSuspend && anyStillWorking) {
                         furnaceWaitIdleTicks++;
                         if (FurnaceSuspendPolicy.shouldAutoSuspendSession(
                                 false, true, maxRemainingTicks, furnaceWaitIdleTicks,
@@ -939,11 +936,13 @@ public final class ProductionJob {
                             closeOpenCraftingStationIfAny(mc);
                             long secs = Math.max(1L, (maxRemainingTicks + 19L) / 20L);
                             String keyLbl = RtsKeyHandler.stopAllKeyLabel();
+                            boolean steam = isSteamSuspended();
+                            String title = steam ? RtsI18n.zhEn("蒸汽加工挂起", "Steam Processing Suspended")
+                                    : RtsI18n.zhEn("熔炉挂起", "Furnace Suspended");
                             String msg = RtsI18n.zhEn(
-                                    "熔炉烧制中（约 " + secs + " 秒），任务已挂起释放视角 · 烧好后提醒，按 [" + keyLbl + "] 可继续",
-                                    "Furnace smelting (~" + secs + "s); task suspended & camera released · Press [" + keyLbl + "] to resume");
-                            MuoniumIslandBridge.publishNotice(
-                                    RtsI18n.zhEn("熔炉挂起", "Furnace Suspended"),
+                                    (steam ? "蒸汽加工中" : "熔炉烧制中") + "（约 " + secs + " 秒），已释放视角 · 完成后自动收取，按 [" + keyLbl + "] 可继续",
+                                    (steam ? "Steam processing" : "Furnace smelting") + " (~" + secs + "s) · Camera released. Collecting automatically. Press [" + keyLbl + "] to resume");
+                            MuoniumIslandBridge.publishNotice(title,
                                     RtsI18n.zhEn("约 " + secs + " 秒 · 按[" + keyLbl + "]继续",
                                             "~" + secs + "s · Press [" + keyLbl + "] to resume"),
                                     "info");
@@ -1527,7 +1526,7 @@ public final class ProductionJob {
                     startDirectMachineLoad(run, true, check.getNextTargetHint());
                     return;
                 }
-                run.lastVisitTick = jobTick;
+                run.finishVisit(jobTick);
                 if (run.canReleaseStation()) {
                     markStageCompleted(idx);
                 }
@@ -1535,7 +1534,7 @@ public final class ProductionJob {
         } else if (wasCollect) {
             ActiveMachineRun run = runningStages.get(idx);
             if (run != null) {
-                run.lastVisitTick = jobTick;
+                run.finishVisit(jobTick);
                 if (run.canReleaseStation()) {
                     markStageCompleted(idx);
                 } else if (run.chancedShortfall) {
@@ -1547,7 +1546,7 @@ public final class ProductionJob {
             if (finished instanceof MachineProcessAction) {
                 ActiveMachineRun mpRun = ((MachineProcessAction) finished).getRun();
                 if (shouldPromoteIncompleteInlineMachineRun(mpRun)) {
-                    mpRun.lastVisitTick = jobTick;
+                    mpRun.finishVisit(jobTick);
                     runningStages.put(idx, mpRun);
                     GtnhRtsMod.LOG.info("[ParallelJob] Mode.FULL stage #{} returned incomplete ({}/{}) -> promoted to runningStages",
                             idx + 1, mpRun.collectedOutput, mpRun.stage.expectedOutputCount);
@@ -3383,13 +3382,13 @@ public final class ProductionJob {
         return bestChest;
     }
 
-    private void monitorSuspendedFurnaces(Minecraft mc) {
+    private void monitorSuspendedMachines(Minecraft mc) {
         if (userPaused || !furnaceSuspended) return;
         if (runningStages.isEmpty()) {
             resumeFromPause();
             return;
         }
-        // 每 10 tick（0.5 秒）轮询一次燃烧中的熔炉是否完成或预估耗时是否已满，全程不锁定玩家输入控制
+        // 每 10 tick 读取已同步的机器状态，不打开容器，不锁定玩家输入。
         if ((jobTick % 10L) != 0L) return;
         boolean anyStillWorking = false;
         boolean visitDue = false;
@@ -3397,9 +3396,9 @@ public final class ProductionJob {
         for (ActiveMachineRun r : runningStages.values()) {
             if (r == null) continue;
             boolean working = r.isWorkingInWorld(mc) || r.isProductionLineRun();
-            anyStillWorking |= working;
+            anyStillWorking |= working || r.steamStopPending(jobTick);
             if (!r.chancedShortfall && (r.furnaceWaveDue(jobTick)
-                    || !working && r.sawActive && r.isReadyForVisit(mc, jobTick))) visitDue = true;
+                    || (r.isSteamProcess() || !working && r.sawActive) && r.isReadyForVisit(mc, jobTick))) visitDue = true;
             long rem = r.estimateRemainingTicks(jobTick);
             if (rem > maxRemTicks) {
                 maxRemTicks = rem;
@@ -3413,22 +3412,22 @@ public final class ProductionJob {
         // A stopped furnace can be ready to refill while a sibling is still burning.
         if (visitDue || FurnaceSuspendPolicy.shouldAutoResumeSuspendedFurnace(
                 userPaused, furnaceSuspended, anyStillWorking, maxRemTicks, furnaceOvertimeSuspendedTicks)) {
+            boolean steam = isSteamSuspended();
             resumeFromPause();
-            String msg = RtsI18n.zhEn(
-                    "熔炉/机器烧制就绪，已自动继续收集产物",
-                    "Furnace/machine smelting ready; auto-resuming collection");
+            String msg = RtsI18n.zhEn("已自动继续，正在核对并收取产物", "Resuming to check and collect output");
             try {
                 if (mc != null && mc.thePlayer != null) {
                     mc.thePlayer.playSound("random.orb", 0.55F, 1.25F);
                 }
             } catch (Throwable ignored) {}
             MuoniumIslandBridge.publishNotice(
-                    RtsI18n.zhEn("烧制继续", "Smelting Resumed"),
+                    steam ? RtsI18n.zhEn("蒸汽加工继续", "Steam Processing Resumed")
+                            : RtsI18n.zhEn("烧制继续", "Smelting Resumed"),
                     msg,
                     "ok");
             Builder3DHud.postGlobalToast(msg);
             TaskManager.sendChat(EnumChatFormatting.GREEN + "[GTNH-RTS] " + msg);
-            GtnhRtsMod.LOG.info("[ParallelJob] Auto-resumed suspended furnace run(s) (anyStillWorking={}, maxRemTicks={}, overtimeTicks={})",
+            GtnhRtsMod.LOG.info("[ParallelJob] Auto-resumed suspended machine run(s) (anyStillWorking={}, maxRemTicks={}, overtimeTicks={})",
                     anyStillWorking, maxRemTicks, furnaceOvertimeSuspendedTicks);
         }
     }

@@ -132,6 +132,7 @@ public final class RtsDevE2EHarness {
     private EnderIoE2E enderIo;
     private Ae2WorkbenchE2E ae2Workbench;
     private InfinityWorkbenchE2E infinityWorkbench;
+    private SteamMachineE2E steamMachines;
     private DevWorldReloadE2E checkDifficulty;
     private boolean sawHiddenWorkbench;
     private final boolean projectionTestMode;
@@ -249,6 +250,7 @@ public final class RtsDevE2EHarness {
         boolean checkEnderIo = false;
         boolean checkAe2Workbench = false;
         boolean checkInfinityWorkbench = false;
+        boolean checkSteamMachines = false;
         boolean checkDifficulty = false;
         boolean projectionMode = false;
         boolean drawerSandbox = false;
@@ -272,6 +274,9 @@ public final class RtsDevE2EHarness {
                 } else if ("ae2_workbench_e2e".equalsIgnoreCase(content)) {
                     enableCkpts = false;
                     commanderUi = checkWorkbench = checkAe2Workbench = true;
+                } else if ("steam_machines_e2e".equalsIgnoreCase(content)) {
+                    enableCkpts = false;
+                    commanderUi = checkWorkbench = checkSteamMachines = true;
                 } else if ("infinity_workbench_e2e".equalsIgnoreCase(content)) {
                     enableCkpts = false;
                     commanderUi = checkWorkbench = checkInfinityWorkbench = true;
@@ -321,6 +326,7 @@ public final class RtsDevE2EHarness {
         if (checkEnderIo) harness.enderIo = new EnderIoE2E();
         if (checkAe2Workbench) harness.ae2Workbench = new Ae2WorkbenchE2E();
         if (checkInfinityWorkbench) harness.infinityWorkbench = new InfinityWorkbenchE2E();
+        if (checkSteamMachines) harness.steamMachines = new SteamMachineE2E();
         if (checkDifficulty) harness.checkDifficulty = new DevWorldReloadE2E();
         if (commanderUi) GtnhRtsMod.LOG.info("[E2E] Running commander UI checks");
         FMLCommonHandler.instance().bus().register(harness);
@@ -1281,6 +1287,8 @@ public final class RtsDevE2EHarness {
                     if (assemblerCheck.tick(mc, stageTicks, serverTasks::add, this::assertCheck)) writeReportAndShutdown(mc);
                 } else if (checkDifficulty != null) {
                     if (checkDifficulty.tick(mc, stageTicks, serverTasks, this::assertCheck)) writeReportAndShutdown(mc);
+                } else if (steamMachines != null) {
+                    if (steamMachines.tick(mc, stageTicks, serverTasks, this::assertCheck)) writeReportAndShutdown(mc);
                 } else if (infinityWorkbench != null) {
                     if (infinityWorkbench.tick(mc, stageTicks, serverTasks, this::assertCheck)) writeReportAndShutdown(mc);
                 } else if (ae2Workbench != null) {
@@ -2955,7 +2963,7 @@ public final class RtsDevE2EHarness {
         }
     }
 
-    private static void placeGtMetaMachine(WorldServer ws, int x, int y, int z, int metaTileId) {
+    static void placeGtMetaMachine(WorldServer ws, int x, int y, int z, int metaTileId) {
         try {
             ItemStack machineStack = new ItemStack(gregtech.api.GregTechAPI.sBlockMachines, 1, metaTileId);
             ws.setBlock(x, y, z, gregtech.api.GregTechAPI.sBlockMachines, 1, 3);

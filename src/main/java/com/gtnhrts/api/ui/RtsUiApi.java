@@ -251,7 +251,7 @@ public final class RtsUiApi {
             if (job.isFurnaceReadyForResume()) {
                 jobSummary = RtsI18n.zhEn("烧制完成，等待继续 · ", "Smelting ready to resume · ") + job.getCurrentStepText();
             } else if (job.isFurnaceSuspended()) {
-                jobSummary = RtsI18n.zhEn("等待烧制中 · ", "Waiting for smelting · ") + job.getCurrentStepText();
+                jobSummary = job.getCurrentStepText();
             } else if (job.isUserPaused()) {
                 jobSummary = RtsI18n.zhEn("已暂停 · ", "Paused · ") + job.getCurrentStepText();
             } else {

@@ -1706,10 +1706,7 @@ public final class GtMachineInspector {
     }
 
     public static boolean isSteamMultiblockStation(WorldStation st) {
-        if (st == null || st.type != StationType.GT_MULTIBLOCK) return false;
-        if (st.metaTileId >= 31041 && st.metaTileId <= 31100) return true;
-        String n = st.displayName != null ? st.displayName.toLowerCase(java.util.Locale.ROOT) : "";
-        return n.contains("steam ") || n.contains("蒸汽");
+        return st != null && st.isSteamMultiblock();
     }
 
     /** 估算电力 GT 工作站的持续 EU/t 功率需求（蒸汽/原始时代/原版方块返回 0）。 */

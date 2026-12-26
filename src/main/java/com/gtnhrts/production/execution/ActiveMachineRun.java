@@ -106,6 +106,7 @@ public final class ActiveMachineRun {
     int observedActiveControllers() { return activeControllers; }
     private long controllerStoppedAt = -1;
     private long firstOutputDue = -1;
+    private long steamWaveEnd = -1;
     /** [FIX-065]：本波次投料加工期间是否曾观测到机器运转或已实收部分产出（不受单次部分收料重置 {@link #sawActive} 影响，仅在概率重试新波次补投时复位）。 */
     public boolean everSawActivity;
     public boolean loadedOnce;
@@ -711,6 +712,8 @@ public final class ActiveMachineRun {
 
     void observeActivity(int count, long nowTick) {
         if (count < activeControllers) controllerStoppedAt = nowTick;
+        // 相邻两批之间可能短暂熄灯，重新启动后旧的停机时间不能触发整批验货。
+        if (steamWaveEnd >= 0 && count == controllerCount()) controllerStoppedAt = -1;
         activeControllers = count;
         // 投料可能远晚于创建任务。只从第一次确认投齐开始计时，开关窗口不能续期。
         if (firstOutputDue < 0 && loadedOnce && boundLine == null && assignedStation != null
@@ -751,9 +754,35 @@ public final class ActiveMachineRun {
                         + (stalled ? 100 : 1200) * factor));
     }
 
+    /** 蒸汽研磨和压缩用控制器状态等候。绑定外部输入输出的产线仍由各自的收货协议调度。 */
+    boolean isSteamProcess() {
+        if (boundLine != null || assignedStation == null || stage == null || stage.recipe.producesFluid()) return false;
+        String map = stage.recipe.machineId;
+        if (!"gt.recipe.macerator".equals(map) && !"gt.recipe.compressor".equals(map)) return false;
+        return assignedStation.isBronzeSteam() || assignedStation.isHighPressureSteam()
+                || assignedStation.isSteamMultiblock();
+    }
+
+    /** 只从本次已实投的批次推算下一次验货时刻，不能把未投的原料计入等待。 */
+    void finishVisit(long now) {
+        lastVisitTick = now;
+        if (!loadedOnce || !isSteamProcess()) return;
+        int fed = ProductionLineRecipeBridge.LineExecutionPolicy.computeFullyFedBatches(
+                stage.batches, stage.consumedInputs, remainingItemsToLoad, remainingFluidsToLoad);
+        int perBatch = Math.max(1, stage.recipe.primaryOutputCount);
+        int batches = fed - collectedOutput / perBatch;
+        if (assignedStation.type == StationType.GT_SINGLEBLOCK) {
+            batches = Math.min(batches, Math.max(1, 64 / perBatch));
+        }
+        int controllers = Math.max(1, controllerCount());
+        long rounds = (Math.max(0L, batches) + controllers - 1) / controllers;
+        steamWaveEnd = now + rounds * WorldStation.estimateDurationTicksOn(assignedStation, stage.recipe, 1);
+    }
+
     /** 估算熔炉/机器挂起倒计时所需的剩余加工 tick 数（Bug #15）。 */
     public long estimateRemainingTicks(long nowTick) {
         if (stage == null) return 0L;
+        if (steamWaveEnd >= 0) return Math.max(0L, steamWaveEnd - nowTick);
         long totalEst = estimatedAssignedDurationTicks();
         long elapsed = Math.max(0L, nowTick - loadedAtTick);
         return Math.max(0L, totalEst - elapsed);
@@ -766,6 +795,19 @@ public final class ActiveMachineRun {
         return stoppedAt > lastVisit ? Math.min(periodic, Math.max(lastVisit + 20, stoppedAt + 5)) : periodic;
     }
 
+    boolean steamStopPending(long now) {
+        return steamWaveEnd >= 0 && activeControllers == 0 && controllerStoppedAt > lastVisitTick
+                && now < controllerStoppedAt + 5;
+    }
+
+    private long outputCheckAt() {
+        // 蒸汽机在连续加工中无需每 5～15 秒重开窗口。停机、同组有机器先停、槽满仍可提前收取。
+        if (steamWaveEnd >= 0 && activeControllers > 0 && controllerStoppedAt <= lastVisitTick) {
+            return steamWaveEnd + ProductionJob.FurnaceSuspendPolicy.MAX_OVERTIME_VERIFY_TICKS;
+        }
+        return nextOutputCheck(lastVisitTick, controllerStoppedAt, estimatedAssignedDurationTicks(), controllerCount());
+    }
+
     private boolean checksMachineOutput() {
         return loadedOnce && boundLine == null && assignedStation != null
                 && (assignedStation.type == StationType.GT_SINGLEBLOCK || isMultiblock()
@@ -776,8 +818,9 @@ public final class ActiveMachineRun {
     long ticksToOutputCheck(long now) {
         if (!checksMachineOutput()) return -1;
         if (isComplete()) return 0;
+        if (steamStopPending(now)) return controllerStoppedAt + 5 - now;
         int estimate = estimatedAssignedDurationTicks();
-        long due = nextOutputCheck(lastVisitTick, controllerStoppedAt, estimate, controllerCount());
+        long due = outputCheckAt();
         if (activeControllers == 0) {
             long idleWait = sawActive ? 5L : Math.max(25L, Math.min(80L, (long) estimate + 10));
             due = Math.min(due, lastVisitTick + idleWait);
@@ -842,11 +885,9 @@ public final class ActiveMachineRun {
             sawActive = true;
             everSawActivity = true;
         }
+        if (steamStopPending(nowTick)) return false;
         long sinceVisit = nowTick - lastVisitTick;
-        if (checksMachineOutput()
-                && nowTick >= nextOutputCheck(lastVisitTick, controllerStoppedAt, estimatedAssignedDurationTicks(), controllerCount())) {
-            return true;
-        }
+        if (checksMachineOutput() && nowTick >= outputCheckAt()) return true;
 
         // 关闭容器后槽位可能未同步，到预计时间后重新开窗核对产物。
         if (loadedOnce && assignedStation != null && assignedStation.type == StationType.VANILLA_FURNACE
