@@ -45,7 +45,8 @@ public class ClientEventRegistrarTest {
         File source = new File("gtnhrts.jar");
         ModCandidate mod = new ModCandidate(source, source, ContainerType.JAR);
         ASMDataTable table = new ASMDataTable();
-        for (Class<?> type : List.of(Hello.class, Shared.class)) {
+        var localSync = com.gtnhrts.production.execution.gui.IntegratedMachineSync.class;
+        for (Class<?> type : List.of(Hello.class, Shared.class, localSync)) {
             // 无头环境没有 GTNH 对 Java 17 嵌套类的兼容补丁。只把测试监听方法的签名与注解
             // 写成旧版 Forge 能扫描的 Java 8 字节码，注册时仍实例化上面的真实测试类。
             ClassWriter writer = new ClassWriter(0);
@@ -75,7 +76,9 @@ public class ClientEventRegistrarTest {
             registrar.discover(table, source);
             registrar.registerAll((bus, listener) -> (bus == Bus.FML ? fml : forge).add(listener));
         }
-        assertEquals(List.of(Shared.get()), fml);
+        assertEquals(2, fml.size());
+        assertTrue(fml.contains(Shared.get()));
+        assertEquals(1, fml.stream().filter(localSync::isInstance).count());
         assertEquals(2, forge.size());
         assertTrue(forge.stream().anyMatch(Hello.class::isInstance));
         assertTrue(forge.contains(Shared.get()));

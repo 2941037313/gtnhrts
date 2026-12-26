@@ -4,6 +4,9 @@ import com.gtnhrts.production.execution.ActiveMachineRun;
 import com.gtnhrts.production.execution.ProductionJob;
 import com.gtnhrts.production.execution.TaskReport;
 import com.gtnhrts.production.execution.actions.MachineProcessAction.Mode;
+import com.gtnhrts.production.execution.gui.ChestWindowSync;
+import com.gtnhrts.production.execution.gui.ClickReceipts;
+import com.gtnhrts.production.execution.gui.IntegratedMachineSync;
 import com.gtnhrts.production.lines.ProductionLine;
 import com.gtnhrts.production.recipe.IngredientSpec;
 import com.gtnhrts.production.recipe.ItemKey;
@@ -23,6 +26,7 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.entity.EntityClientPlayerMP;
 import net.minecraft.client.multiplayer.PlayerControllerMP;
 import net.minecraft.client.multiplayer.WorldClient;
+import net.minecraft.client.network.NetHandlerPlayClient;
 import net.minecraft.entity.player.EntityPlayer;
 import net.minecraft.entity.player.InventoryPlayer;
 import net.minecraft.inventory.Container;
@@ -37,6 +41,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.MockedStatic;
 
 import static com.gtnhrts.production.execution.actions.IExecutionStep.Status.*;
@@ -45,6 +50,7 @@ import static org.mockito.Mockito.*;
 
 class MachineInputVisitTest {
     private final Minecraft mc = mock(Minecraft.class);
+    private final NetHandlerPlayClient link = mock(NetHandlerPlayClient.class);
     private final EntityClientPlayerMP player = mock(EntityClientPlayerMP.class);
     private final InventoryPlayer bag = new InventoryPlayer(player);
     private final BlockPos3 pos = new BlockPos3(1220, 106, -45);
@@ -63,6 +69,14 @@ class MachineInputVisitTest {
             for (int n = 0; n < 36; n++) addSlotToContainer(new Slot(bag, n, 0, 0));
         }
         @Override public boolean canInteractWith(EntityPlayer player) { return true; }
+        @Override public ItemStack transferStackInSlot(EntityPlayer player, int index) {
+            if (index != 1 || !getSlot(1).getHasStack()) return null;
+            var output = getSlot(1).getStack();
+            var before = output.copy();
+            if (!mergeItemStack(output, 2, inventorySlots.size(), false)) return null;
+            if (output.stackSize == 0) getSlot(1).putStack(null);
+            return before;
+        }
     };
     private final MockedStatic<Loader> loader = mockStatic(Loader.class);
     private final MockedStatic<StorageAccessConfig> access = mockStatic(StorageAccessConfig.class);
@@ -77,6 +91,7 @@ class MachineInputVisitTest {
         mc.theWorld = mock(WorldClient.class);
         when(mc.theWorld.getTileEntity(pos.x, pos.y, pos.z)).thenReturn(host);
         mc.thePlayer = player;
+        when(mc.getNetHandler()).thenReturn(link);
         player.inventory = bag;
         player.openContainer = window;
         window.windowId = 5;
@@ -110,7 +125,7 @@ class MachineInputVisitTest {
         var action = new MachineProcessAction(run, mode, true, Map.of());
         String phase = mode == Mode.COLLECT_OR_TOPUP ? "WAIT_AND_COLLECT" : "INSERT_INPUTS";
         for (var pair : Map.<String, Object>of("phase", phase, "machineWindow", window, "machineWindowId", 5,
-                "machineTile", host, "openedMachine", true).entrySet()) {
+                "machineTile", host, "machineConnection", link, "openedMachine", true).entrySet()) {
             var field = MachineProcessAction.class.getDeclaredField(pair.getKey());
             field.setAccessible(true);
             field.set(action, field.getType().isEnum() ? Arrays.stream(field.getType().getEnumConstants())
@@ -291,5 +306,368 @@ class MachineInputVisitTest {
         assertEquals(FAILED, action.tick(mc));
         assertFalse(action.canReassignBeforeLoad());
         verifyNoInteractions(mc.playerController);
+    }
+
+    private ActiveMachineRun rods(int batches) {
+        allowed = true;
+        ingots.stackSize = batches * 4;
+        return run(IngredientSpec.consumed(key, 4), Map.of(key, ingots.stackSize), batches);
+    }
+
+    private void awaitLoad(MachineProcessAction action, ActiveMachineRun run) {
+        for (int tick = 0; !run.loadedOnce && tick < 40; tick++) assertEquals(RUNNING, action.tick(mc));
+        assertTrue(run.loadedOnce, action.diagnosticDetail());
+        assertEquals(0, run.remainingItemsToLoad.get(key));
+        assertNull(bag.mainInventory[10]);
+        assertNull(bag.getItemStack());
+    }
+
+    private void correct(int inMachine, int carried) {
+        machine.setInventorySlotContents(0, inMachine == 0 ? null : new ItemStack(ingots.getItem(), inMachine));
+        bag.setInventorySlotContents(11, carried == 0 ? null : new ItemStack(ingots.getItem(), carried));
+    }
+
+    private IntegratedMachineSync.Request snapshot(MockedStatic<IntegratedMachineSync> sync, Runnable apply) {
+        var request = mock(IntegratedMachineSync.Request.class);
+        sync.when(() -> IntegratedMachineSync.request(mc, window)).thenReturn(request);
+        when(request.poll(mc)).thenReturn(IntegratedMachineSync.Status.WAITING).thenAnswer(call -> {
+            apply.run();
+            return IntegratedMachineSync.Status.APPLIED;
+        });
+        return request;
+    }
+
+    @ParameterizedTest @ValueSource(ints = {0, 1})
+    void acceptedButSilentDepositOnlyReplacesTheMissingRod(int collected) throws Exception {
+        var run = rods(1 + collected);
+        var action = visit(run, Mode.FULL);
+        awaitLoad(action, run);
+        if (collected > 0) {
+            gt.when(() -> GtMachineInspector.isMachineActive(host)).thenReturn(true);
+            assertEquals(RUNNING, action.tick(mc));
+            gt.when(() -> GtMachineInspector.isMachineActive(host)).thenReturn(false);
+        }
+        run.collectedOutput = collected;
+        try (var sync = mockStatic(IntegratedMachineSync.class)) {
+            snapshot(sync, () -> correct(3, 1));
+            for (int tick = 0; tick < 110; tick++) assertEquals(RUNNING, action.tick(mc));
+            sync.verify(() -> IntegratedMachineSync.request(mc, window), times(1));
+        }
+        assertEquals(4, machine.getStackInSlot(0).stackSize);
+        assertEquals(collected, run.collectedOutput);
+        assertNull(bag.mainInventory[11]);
+        assertNull(bag.getItemStack());
+        assertEquals(0, run.remainingItemsToLoad.get(key));
+        verify(mc.playerController, times(4)).windowClick(eq(5), anyInt(), anyInt(), anyInt(), same(player));
+    }
+
+    @Test void serverCorrectsBeforeThePredictedDepositSettles() throws Exception {
+        var run = rods(1);
+        var action = visit(run, Mode.LOAD_ONLY);
+        for (int t = 0; machine.getStackInSlot(0) == null && t < 20; t++) assertEquals(RUNNING, action.tick(mc));
+        assertEquals(4, machine.getStackInSlot(0).stackSize);
+        assertEquals(4, run.remainingItemsToLoad.get(key));
+        correct(3, 1);
+        assertEquals(DONE, finish(action));
+        assertEquals(4, machine.getStackInSlot(0).stackSize);
+        assertNull(bag.mainInventory[11]);
+        assertEquals(0, run.remainingItemsToLoad.get(key));
+        verify(mc.playerController, times(4)).windowClick(eq(5), anyInt(), anyInt(), anyInt(), same(player));
+    }
+
+    @Test void anEarlyBagOnlyCorrectionWaitsForTheOriginalMachineBeforeToppingUp() throws Exception {
+        var run = rods(1);
+        var action = visit(run, Mode.LOAD_ONLY);
+        for (int t = 0; machine.getStackInSlot(0) == null && t < 20; t++) assertEquals(RUNNING, action.tick(mc));
+        assertEquals(4, machine.getStackInSlot(0).stackSize);
+        correct(4, 1);
+        try (var sync = mockStatic(IntegratedMachineSync.class)) {
+            snapshot(sync, () -> {
+                verify(mc.playerController, times(2)).windowClick(eq(5), anyInt(), anyInt(), anyInt(), same(player));
+                correct(3, 1);
+            });
+            assertEquals(DONE, finish(action), action.getFailureReason());
+            sync.verify(() -> IntegratedMachineSync.request(mc, window), times(1));
+        }
+        assertEquals(4, machine.getStackInSlot(0).stackSize);
+        assertEquals(0, run.remainingItemsToLoad.get(key));
+        assertNull(bag.mainInventory[11]);
+        verify(mc.playerController, times(4)).windowClick(eq(5), anyInt(), anyInt(), anyInt(), same(player));
+    }
+
+    @Test void asynchronousVisitReconcilesThePreviousLoadBeforeAnotherEmptyVisit() throws Exception {
+        var run = rods(1);
+        assertEquals(DONE, finish(visit(run, Mode.LOAD_ONLY)));
+        correct(3, 1);
+        run.emptyCollectVisits = 3;
+        var revisit = visit(run, Mode.COLLECT_OR_TOPUP);
+        assertEquals(DONE, finish(revisit), revisit.getFailureReason());
+        assertEquals(4, machine.getStackInSlot(0).stackSize);
+        assertNull(bag.mainInventory[11]);
+        assertEquals(0, run.emptyCollectVisits);
+        assertEquals(0, run.remainingItemsToLoad.get(key));
+    }
+
+    @ParameterizedTest @ValueSource(strings = {"consumed", "oneSide", "added", "extra", "changedBag",
+            "changedSlot", "noPower", "invalid", "processing", "unrelatedReceipt"})
+    void neverRetryAnUnprovenDeposit(String reason) throws Exception {
+        var run = rods(1);
+        var action = visit(run, Mode.FULL);
+        awaitLoad(action, run);
+        try (var sync = mockStatic(IntegratedMachineSync.class)) {
+            var request = snapshot(sync, () -> {
+                switch (reason) {
+                    case "consumed" -> correct(0, 0);
+                    case "oneSide" -> correct(3, 0);
+                    case "added" -> correct(4, 1);
+                    case "extra" -> correct(3, 2);
+                    case "changedBag" -> {
+                        correct(3, 1);
+                        bag.mainInventory[11].setTagCompound(new NBTTagCompound());
+                    }
+                    case "changedSlot" -> {
+                        correct(3, 1);
+                        machine.getStackInSlot(0).setTagCompound(new NBTTagCompound());
+                    }
+                    case "processing" -> {
+                        correct(3, 1);
+                        gt.when(() -> GtMachineInspector.isMachineActive(host)).thenReturn(true);
+                    }
+                    case "unrelatedReceipt" -> {
+                        correct(3, 1);
+                        run.remainingItemsToLoad.put(key, 2);
+                        bag.mainInventory[11] = null;
+                    }
+                    case "noPower" -> { /* inputs still in the machine */ }
+                    default -> fail(reason);
+                }
+            });
+            if (reason.equals("invalid"))
+                doReturn(IntegratedMachineSync.Status.INVALID).when(request).poll(mc);
+            if (reason.equals("unrelatedReceipt")) {
+                assertEquals(DONE, finish(action));
+                assertEquals(2, run.remainingItemsToLoad.get(key), "preserve the live resupply request");
+            } else {
+                for (int t = 0; t < 125; t++) assertEquals(RUNNING, action.tick(mc));
+            }
+            sync.verify(() -> IntegratedMachineSync.request(mc, window), times(1));
+        }
+        verify(mc.playerController, times(2)).windowClick(eq(5), anyInt(), anyInt(), anyInt(), same(player));
+        if (!reason.equals("unrelatedReceipt")) verify(player, never()).closeScreen();
+        assertNull(bag.getItemStack());
+    }
+
+    @Test void aWorkingMachineNeverRequestsARefresh() throws Exception {
+        var run = rods(1);
+        var action = visit(run, Mode.FULL);
+        awaitLoad(action, run);
+        correct(0, 0);
+        gt.when(() -> GtMachineInspector.isMachineActive(host)).thenReturn(true);
+        try (var sync = mockStatic(IntegratedMachineSync.class)) {
+            for (int t = 0; t < 125; t++) assertEquals(RUNNING, action.tick(mc));
+            sync.verifyNoInteractions();
+        }
+        verify(player, never()).closeScreen();
+        verify(mc.playerController, times(2)).windowClick(eq(5), anyInt(), anyInt(), anyInt(), same(player));
+    }
+
+    @Test void multiplayerRefreshesTheOriginalMachineJustOnce() throws Exception {
+        var run = rods(1);
+        var action = visit(run, Mode.FULL);
+        awaitLoad(action, run);
+        doAnswer(invocation -> {
+            player.openContainer = null;
+            return null;
+        }).when(player).closeScreen();
+        for (int t = 0; t < 90 && player.openContainer != null; t++) assertEquals(RUNNING, action.tick(mc));
+        verify(player, times(1)).closeScreen();
+        var walk = mock(WalkAndOpenAction.class);
+        var field = MachineProcessAction.class.getDeclaredField("walkAction");
+        field.setAccessible(true);
+        field.set(action, walk);
+        when(walk.tick(mc)).thenAnswer(invocation -> {
+            player.openContainer = window;
+            window.windowId = 6;
+            return DONE;
+        });
+        when(mc.playerController.windowClick(eq(6), anyInt(), anyInt(), anyInt(), same(player)))
+                .thenAnswer(call -> window.slotClick(call.getArgument(1), call.getArgument(2), call.getArgument(3), player));
+        for (int t = 0; t < 6; t++) assertEquals(RUNNING, action.tick(mc));
+        verify(mc.playerController, never()).windowClick(eq(6), anyInt(), anyInt(), anyInt(), same(player));
+        correct(3, 1);
+        ChestWindowSync.applied(window, 6, window.inventorySlots.size());
+        for (int t = 0; t < 110; t++) assertEquals(RUNNING, action.tick(mc));
+        assertEquals(4, machine.getStackInSlot(0).stackSize);
+        assertNull(bag.mainInventory[11]);
+        assertEquals(0, run.remainingItemsToLoad.get(key));
+        verify(mc.playerController, times(2)).windowClick(eq(6), anyInt(), anyInt(), anyInt(), same(player));
+        verify(player, times(1)).closeScreen();
+    }
+
+    @Test void aHiddenRemainderOnTheCursorIsReturnedBeforeFeedingIt() throws Exception {
+        var run = rods(1);
+        var action = visit(run, Mode.FULL);
+        awaitLoad(action, run);
+        ClickReceipts receipts = ClickReceipts.live();
+        short[] id = {0};
+        when(mc.playerController.windowClick(eq(5), anyInt(), anyInt(), anyInt(), same(player)))
+                .thenAnswer(call -> {
+                    int slot = call.getArgument(1), button = call.getArgument(2), mode = call.getArgument(3);
+                    var result = window.slotClick(slot, button, mode, player);
+                    receipts.sent(link, 5, slot, button, mode, ++id[0]);
+                    return result;
+                });
+        receipts.reset();
+        ClickReceipts.enterDispatch();
+        try (var sync = mockStatic(IntegratedMachineSync.class)) {
+            snapshot(sync, () -> {
+                correct(3, 0);
+                bag.setItemStack(new ItemStack(ingots.getItem(), 1));
+            });
+            for (int t = 0; t < 100; t++) {
+                assertEquals(RUNNING, action.tick(mc));
+                if (receipts.unsettled()) {
+                    receipts.confirmed(link, 5, id[0], true);
+                    assertEquals(ClickReceipts.Outcome.CONFIRMED, receipts.poll(link, window, 5));
+                    receipts.reset();
+                }
+            }
+            assertEquals(3, id[0], "return once, then pick up and insert one item");
+            assertEquals(4, machine.getStackInSlot(0).stackSize);
+            assertNull(bag.getItemStack());
+        } finally {
+            ClickReceipts.leaveDispatch();
+            receipts.reset();
+        }
+    }
+
+    private ProductionJob currentJob(MachineProcessAction action) throws Exception {
+        var stage = action.getRun().stage;
+        var job = new ProductionJob(ProductionPlan.ok(stage.recipe.primaryOutput, stage.expectedOutputCount,
+                List.of(stage), Map.of(), Map.of(), null));
+        var step = ProductionJob.class.getDeclaredField("activeStep");
+        step.setAccessible(true);
+        step.set(job, action);
+        var index = ProductionJob.class.getDeclaredField("activeStepStageIdx");
+        index.setAccessible(true);
+        index.set(job, 0);
+        return job;
+    }
+
+    @ParameterizedTest @ValueSource(ints = {0, 3})
+    void pickedUpMaterialsAfterRunningAndPausingDoNotProveTheMachineReturnedThem(int left) throws Exception {
+        allowed = true;
+        ingots.stackSize = 4;
+        var run = run(IngredientSpec.consumed(key, 1), Map.of(key, 4), 4);
+        var action = visit(run, Mode.FULL);
+        awaitLoad(action, run);
+        gt.when(() -> GtMachineInspector.isMachineActive(host)).thenReturn(true);
+        assertEquals(RUNNING, action.tick(mc));
+        assertTrue(run.everSawActivity);
+        var job = currentJob(action);
+        job.pauseByUser(mc);
+        assertTrue(job.isUserPaused());
+        // A pipe took all output. Meanwhile the player picked up identical material.
+        gt.when(() -> GtMachineInspector.isMachineActive(host)).thenReturn(false);
+        correct(left, 4 - left);
+        for (int t = 0; t < 30; t++) job.tick(mc);
+        assertTrue(job.isUserPaused());
+        job.resumeFromPause();
+        player.openContainer = window;
+        var revisit = visit(run, Mode.COLLECT_OR_TOPUP);
+        assertEquals(DONE, finish(revisit));
+        assertEquals(4 - left, bag.mainInventory[11].stackSize);
+        assertEquals(0, run.remainingItemsToLoad.get(key));
+        assertEquals(0, run.collectedOutput);
+        verify(mc.playerController, times(2)).windowClick(eq(5), anyInt(), anyInt(), anyInt(), same(player));
+    }
+
+    @Test void manualPauseFreezesAnOutstandingRefresh() throws Exception {
+        var run = rods(1);
+        var action = visit(run, Mode.FULL);
+        awaitLoad(action, run);
+        var job = currentJob(action);
+        try (var sync = mockStatic(IntegratedMachineSync.class)) {
+            var request = snapshot(sync, () -> correct(3, 1));
+            for (int t = 0; t < 80 && !action.hasPendingTransfer(); t++) assertEquals(RUNNING, action.tick(mc));
+            assertTrue(action.hasPendingTransfer());
+            job.pauseByUser(mc);
+            for (int t = 0; t < 60; t++) job.tick(mc);
+            assertTrue(job.isUserPaused());
+            verify(request, never()).poll(mc);
+            verify(mc.playerController, times(2)).windowClick(eq(5), anyInt(), anyInt(), anyInt(), same(player));
+            job.resumeFromPause();
+            for (int t = 0; t < 30; t++) assertEquals(RUNNING, action.tick(mc));
+            assertEquals(4, machine.getStackInSlot(0).stackSize);
+            assertNull(bag.mainInventory[11]);
+            verify(mc.playerController, times(4)).windowClick(eq(5), anyInt(), anyInt(), anyInt(), same(player));
+        }
+    }
+
+    @Test void anOutputRevealedByRefreshIsCollectedBeforeConsideringMoreInput() throws Exception {
+        allowed = true;
+        ingots.stackSize = 4;
+        var frame = new ItemStack(ingots.getItem(), 1, 263);
+        var recipe = new RecipeStep("assembler", RecipeStep.Kind.GT_MACHINE, "gt.recipe.assembler", 1, -1, 20,
+                List.of(IngredientSpec.consumed(key, 4)), List.of(), false, ItemKeyAdapter.fromStack(frame), 1, List.of());
+        var run = new ActiveMachineRun(new ProductionPlan.PlannedStage(0, recipe, station, 1, 1,
+                Map.of(key, 4), List.of()), 0);
+        run.outputBoxesChecked = true;
+        var action = visit(run, Mode.FULL);
+        awaitLoad(action, run);
+        try (var sync = mockStatic(IntegratedMachineSync.class)) {
+            snapshot(sync, () -> {
+                correct(0, 0);
+                machine.setInventorySlotContents(1, frame.copy());
+            });
+            assertEquals(DONE, finish(action), action.getFailureReason());
+            sync.verify(() -> IntegratedMachineSync.request(mc, window), times(1));
+        }
+        assertEquals(1, run.collectedOutput);
+        assertEquals(0, run.remainingItemsToLoad.get(key));
+        assertNull(machine.getStackInSlot(0));
+        assertNull(machine.getStackInSlot(1));
+        assertNull(bag.getItemStack());
+        assertEquals(1, Arrays.stream(bag.mainInventory).mapToInt(s -> MachineTransfer.count(s, frame)).sum());
+        verify(mc.playerController, times(3)).windowClick(eq(5), anyInt(), anyInt(), anyInt(), same(player));
+    }
+
+    @Test void laterIngredientsDoNotEraseTheShortFirstDeposit() throws Exception {
+        gt.when(() -> GtMachineInspector.inspectSlotLayout(host))
+                .thenReturn(new GtMachineInspector.SlotLayout(0, 2, 2, 0, -1, -1));
+        allowed = true;
+        ingots.stackSize = 4;
+        ItemStack bolts = new ItemStack(ingots.getItem(), 2, 73);
+        ItemKey bolt = ItemKeyAdapter.fromStack(bolts);
+        bag.setInventorySlotContents(12, bolts);
+        var recipe = new RecipeStep("assembler", RecipeStep.Kind.GT_MACHINE, "gt.recipe.assembler", 1, -1, 20,
+                List.of(IngredientSpec.consumed(key, 4), IngredientSpec.consumed(bolt, 2)),
+                List.of(), false, ItemKey.of("demo:frame"), 1, List.of());
+        var needs = new java.util.LinkedHashMap<ItemKey, Integer>();
+        needs.put(key, 4);
+        needs.put(bolt, 2);
+        var run = new ActiveMachineRun(new ProductionPlan.PlannedStage(0, recipe, station, 1, 1,
+                needs, List.of()), 0);
+        run.outputBoxesChecked = true;
+        var action = visit(run, Mode.FULL);
+        awaitLoad(action, run);
+        assertEquals(4, MachineTransfer.count(machine.getStackInSlot(0), ingots));
+        assertEquals(2, MachineTransfer.count(machine.getStackInSlot(1), bolts));
+        var named = new ItemStack(ingots.getItem(), 1);
+        named.setTagCompound(new NBTTagCompound());
+        named.getTagCompound().setString("owner", "different");
+        try (var sync = mockStatic(IntegratedMachineSync.class)) {
+            snapshot(sync, () -> {
+                correct(3, 1);
+                bag.setInventorySlotContents(9, named);
+            });
+            for (int tick = 0; tick < 95; tick++) assertEquals(RUNNING, action.tick(mc));
+        }
+        assertSame(named, bag.mainInventory[9]);
+        assertNull(bag.mainInventory[11]);
+        assertEquals(4, MachineTransfer.count(machine.getStackInSlot(0), ingots));
+        assertEquals(2, MachineTransfer.count(machine.getStackInSlot(1), bolts));
+        assertNull(bag.getItemStack());
+        verify(mc.playerController, times(6)).windowClick(eq(5), anyInt(), anyInt(), anyInt(), same(player));
     }
 }

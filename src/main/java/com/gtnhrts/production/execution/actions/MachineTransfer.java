@@ -160,6 +160,18 @@ final class MachineTransfer {
             return consistent && attempted && !awaitingAck && amount > 0 && amount <= requested && witnessed == amount;
         }
 
+        /** A client overestimate can be corrected only by matching both sides of the move.
+         * An empty machine slot alone is normal when a recipe starts immediately. */
+        int correctedInput(InventoryPlayer inventory, Slot slot, int alreadyConsumed) {
+            if (kind != Kind.INPUT || !witnessedTransfer(witnessed) || reserved != 0
+                    || slot == null || slot.slotNumber != machineSlot || slot.getSlotIndex() != index
+                    || ContainerSlotAdapter.isPlayerInventorySlot(slot)
+                    || slot.getHasStack() && !MachineInputCheck.sameStack(sample, slot.getStack())) return -1;
+            int actual = playerBefore - carried(inventory, sample);
+            if (actual < 0 || actual >= witnessed || alreadyConsumed < 0) return -1;
+            return (long) count(slot.getStack(), sample) + alreadyConsumed == machineBefore + actual ? actual : -1;
+        }
+
         void dispatch(Minecraft mc, Container open, GuiClickDriver clicks) {
             Slot slot = open.getSlot(machineSlot);
             int before = count(slot.getStack(), sample);

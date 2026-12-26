@@ -3,6 +3,7 @@ package com.gtnhrts.production.execution;
 import com.gtnhrts.client.RtsI18n;
 import com.gtnhrts.compat.StorageDrawerBridge;
 import com.gtnhrts.production.execution.actions.MachineProcessAction;
+import com.gtnhrts.production.execution.actions.MachineInputCheck;
 import com.gtnhrts.production.lines.AdaptiveHarvestTracker;
 import com.gtnhrts.production.lines.MachineIoProgress;
 import com.gtnhrts.production.lines.ProductionLine;
@@ -37,6 +38,8 @@ public final class ActiveMachineRun {
     /** 动态分配的兼容世界工作站（可能是第 2/3 台空闲的同类型机器，用于并行负载均衡！）。 */
     public final WorldStation assignedStation;
     public final Map<ItemKey, Integer> remainingItemsToLoad = new LinkedHashMap<>();
+    /** Survives the handoff from loading to a later collection visit on the same machine. */
+    public final MachineInputCheck inputCheck = new MachineInputCheck();
     public final Map<ItemKey, Integer> remainingFluidsToLoad = new LinkedHashMap<>();
     public final List<ItemKey> catalystsToLoad = new ArrayList<>();
     public final List<ItemKey> catalystsLoaded = new ArrayList<>();

@@ -20,6 +20,7 @@ import com.gtnhrts.RtsConfig;
 import com.gtnhrts.production.execution.ActiveMachineRun;
 import com.gtnhrts.production.execution.DrainResupply;
 import com.gtnhrts.production.execution.actions.MachineTransfer.Kind;
+import com.gtnhrts.production.execution.gui.ChestWindowSync;
 import com.gtnhrts.production.execution.gui.ClickPrediction;
 import com.gtnhrts.production.execution.gui.ClickReceipts;
 import com.gtnhrts.production.execution.gui.ContainerSlotAdapter;
@@ -27,6 +28,7 @@ import com.gtnhrts.production.execution.gui.CursorReturn;
 import com.gtnhrts.production.execution.gui.FluidGuiHelper;
 import com.gtnhrts.production.execution.gui.GtCircuitHelper;
 import com.gtnhrts.production.execution.gui.GuiClickDriver;
+import com.gtnhrts.production.execution.gui.IntegratedMachineSync;
 import com.gtnhrts.production.recipe.ItemKey;
 import com.gtnhrts.production.recipe.ItemKeyAdapter;
 import com.gtnhrts.production.recipe.ProductionPlan;
@@ -476,6 +478,9 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
     private final WindowRecovery windowRecovery = new WindowRecovery();
     private int windowChangeTicks;
     private int reopenedSyncTicks;
+    private IntegratedMachineSync.Request localRefresh;
+    private CursorReturn refreshedCursor;
+    private boolean freshInventory, refreshingRemote;
     private boolean openedMachine;
     private MachineTransfer.Solid solid;
     private MachineTransfer.Fluid fluid;
@@ -836,7 +841,7 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
     }
 
     public boolean hasPendingTransfer() {
-        return run.interruptedTransfer != null || run.outputDrainReceipt != null
+        return localRefresh != null || refreshedCursor != null || run.interruptedTransfer != null || run.outputDrainReceipt != null
                 || solid != null && solid.attempted || fluid != null && fluid.sent > 0
                 || adjacentOutput.hasPendingTransfer() || oldOutputs.hasPendingTransfer();
     }
@@ -916,6 +921,7 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
         if (AutoOutputHarvestPolicy.requiresOpenMachineWindow(phase.name())) {
             Container open = HeadlessContainerHelper.getOpenServerContainer(mc);
             if (open != machineWindow || open == null || open.windowId != machineWindowId) {
+                if (localRefresh != null || refreshedCursor != null) throw unresolved("核对投料时机器窗口已变化");
                 boolean trackedTransfer = solid != null || fluid != null;
                 boolean busyWindow = open != null || mc.thePlayer.inventory.getItemStack() != null;
                 // 关窗回包期间光标物品可能还没归位。等待时完全不点击，也不接管别的窗口。
@@ -994,9 +1000,9 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
                     machineWindowId = machineWindow == null ? -1 : machineWindow.windowId;
                     BlockPos3 openedAt = station.getTelemetryPos();
                     TileEntity currentTile = mc.theWorld.getTileEntity(openedAt.x, openedAt.y, openedAt.z);
-                    if ((solid != null && solid.attempted || fluid != null && fluid.sent > 0)
+                    if ((refreshingRemote || solid != null && solid.attempted || fluid != null && fluid.sent > 0)
                             && (machineConnection != mc.getNetHandler()
-                            || (station.type == StationType.GT_SINGLEBLOCK || station.type == StationType.ENDER_IO)
+                            || (refreshingRemote || station.type == StationType.GT_SINGLEBLOCK || station.type == StationType.ENDER_IO)
                                     && currentTile != machineTile)) {
                         throw unresolved("重开时原机器或连接已更换，无法核对上次物料转移");
                     }
@@ -1572,6 +1578,7 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
                     failureReason = station.displayName + " GUI closed while waiting for processing";
                     return Status.FAILED;
                 }
+                if (pollMachineRefresh(mc, open)) return Status.RUNNING;
                 if (!clicker.isIdle() || !clicker.ensureCursorEmpty(mc, open)) {
                     clicker.tick(mc);
                     return Status.RUNNING;
@@ -1799,6 +1806,7 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
                 if (furnace != null) run.unlitFurnaceInputs = furnace.needsFuel() ? furnace.inputs() : 0;
                 lastObservedMachineActive = active;
                 lastObservedInputSlotsNonEmpty = hasAnyNonCatalystInputInSlots(slots.machineInputSlots);
+                if (checkIdleMachine(mc, open, slots, active)) return Status.RUNNING;
 
                 // 4. 若机器腾出了输入空间（包括满足安全余量阈值的半满同种堆叠槽位！），顺手补投剩余输入原料
                 if (run.hasRemainingInputsToLoad() && !triedTopUpThisVisit
@@ -2183,6 +2191,87 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
         return Status.RUNNING;
     }
 
+    /** While the two halves of a local refresh arrive, leave the container completely alone. */
+    private boolean pollMachineRefresh(Minecraft mc, Container open) {
+        if (localRefresh != null) {
+            var status = localRefresh.poll(mc);
+            if (status == IntegratedMachineSync.Status.WAITING) return true;
+            localRefresh = null;
+            if (!sameMachine(mc)) throw unresolved("核对投料时原机器或权限已变化");
+            freshInventory = status == IntegratedMachineSync.Status.APPLIED;
+            if (solid != null) {
+                // Still settling the original transfer. Its own receipt and cursor recovery
+                // have the pre-click baseline, so never add a second credit in the idle path.
+                if (!freshInventory) throw unresolved("上次投料未收到完整的机器和光标同步");
+                freshInventory = false;
+                if (mc.thePlayer.inventory.getItemStack() != null)
+                    throw new ClickReceipts.Hold("重新核对本次投料的光标余量");
+                return false;
+            }
+            if (mc.thePlayer.inventory.getItemStack() != null) {
+                if (!freshInventory || !run.inputCheck.ownsCursor(run, mc.thePlayer.inventory, open,
+                        ContainerSlotAdapter.inspect(open, station, machineTile), machineConnection, machineTile))
+                    throw unresolved("核对投料时无法确认光标物品来源");
+                refreshedCursor = CursorReturn.backpack(mc, open, () -> sameMachine(mc), () -> {});
+            }
+        }
+        if (refreshedCursor == null) return false;
+        if (refreshedCursor.tick(mc)) refreshedCursor = null;
+        return true;
+    }
+
+    /** Only idle visits need a second look. Give configured outputs and active machines priority.
+     * A normal asynchronous return already has a new window. Never reopen on every poll. */
+    private boolean checkIdleMachine(Minecraft mc, Container open, ContainerSlotAdapter slots, boolean active) {
+        boolean refreshed = freshInventory;
+        freshInventory = false;
+        if (active || run.isComplete() || !run.loadedOnce || run.boundLine != null
+                || run.parallel != null || sawOutputFluidWaitingForCells || run.outputDrainReceipt != null) {
+            refreshingRemote = false;
+            return false;
+        }
+        if (refreshingRemote) {
+            // Wait for the new inventory, not the empty placeholders constructed by the GUI.
+            if (!ChestWindowSync.received(open) && ++ticksSinceProgress < RECEIPT_TIMEOUT) return true;
+            refreshingRemote = false;
+            refreshed = true;
+        }
+        if (!refreshed && ticksSinceProgress < (mode == Mode.COLLECT_OR_TOPUP ? 10 : 40)) return false;
+        if (ClickReceipts.live().unsettled() || mc.thePlayer.inventory.getItemStack() != null || !clicker.isIdle())
+            return true;
+        if (!sameMachine(mc) || !refreshed && !run.inputCheck.beginRefresh(run.collectedOutput)) return false;
+        if (!refreshed) {
+            localRefresh = IntegratedMachineSync.request(mc, open);
+            if (localRefresh != null) return true;
+        }
+        int missing = run.inputCheck.reconcile(run, mc.thePlayer.inventory, open, slots, machineConnection, machineTile);
+        if (missing > 0) {
+            com.gtnhrts.FailureLog.event("核对机器短投 @" + station.pos + " 补投=" + missing
+                    + " 待投=" + run.remainingItemsToLoad);
+            GtnhRtsMod.LOG.info("[MachineProcess] Confirmed short input on {} at {}. Restoring {} item(s) to demand",
+                    station.displayName, station.pos, missing);
+            run.emptyCollectVisits = 0;
+            ticksSinceProgress = idleGraceTicks = blockedInputTicks = missingInputSyncTicks = 0;
+            triedTopUpThisVisit = false;
+            phase = Phase.INSERT_INPUTS;
+            return true;
+        }
+        // Multiplayer servers don't need to install RTS. Only a foreground visit can be
+        // holding a stale window indefinitely; a furnace already has its own refresh policy.
+        if (!refreshed && mode == Mode.FULL && station.type != StationType.VANILLA_FURNACE
+                && mc.getNetHandler() != null && !hasPendingTransfer() && windowRecovery.tryReopen()) {
+            HeadlessContainerHelper.closeServerContainerSafely(mc);
+            if (HeadlessContainerHelper.getOpenServerContainer(mc) == open) return false;
+            refreshingRemote = true;
+            ticksSinceProgress = 0;
+            resumePhase = Phase.WAIT_AND_COLLECT;
+            walkAction = new WalkAndOpenAction(station.pos, station.displayName, nextTargetHint);
+            phase = Phase.WALK_AND_OPEN;
+            return true;
+        }
+        return false;
+    }
+
     /** 异步回访也要在凑够目标时拔模。压模机等纯固体机器仍应先耗完机内原料。 */
     private boolean readyToPullCatalyst(ContainerSlotAdapter slots) {
         if (run.catalystsLoaded.isEmpty() || stage.recipe.primaryOutput.isFluid()
@@ -2533,6 +2622,7 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
 
     private boolean advanceSolid(Minecraft mc, Container open) {
         solid.accepted();
+        if (localRefresh != null && pollMachineRefresh(mc, open)) return true;
         if (!clicker.isIdle() || !clicker.ensureCursorEmpty(mc, open)) {
             solid.dispatch(mc, open, clicker);
             return true;
@@ -2551,6 +2641,25 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
             settleSolid(amount);
             return false;
         }
+        // A smaller real pickup can be reflected before the predicted move settles.
+        // Require both ends of the same accepted click, never retry a missing acknowledgement.
+        if (solid.wait >= 8 && MachineInputCheck.eligible(run, solid)
+                && run.inputCheck.allowCorrection(solid.key, run.collectedOutput) && sameMachine(mc)) {
+            var slots = ContainerSlotAdapter.inspect(open, station, machineTile);
+            int actual = solid.correctedInput(mc.thePlayer.inventory, slot, 0);
+            if (actual > 0 && !isStationWorking(machineTile) && solid.matches(slots, slot)
+                    && MachineInputCheck.canReplace(solid, slots, mc.thePlayer.inventory, solid.requested - actual)) {
+                run.inputCheck.corrected(solid, run.collectedOutput, run.remainingItemsToLoad.get(solid.key) - solid.requested);
+                settleSolid(actual);
+                return false;
+            }
+            if (solid.wait == 8 && !isStationWorking(machineTile)) {
+                // The bag can have received its correction while the machine still displays
+                // the predicted count. Ask once before declaring this transfer unresolved.
+                localRefresh = IntegratedMachineSync.request(mc, open);
+                if (localRefresh != null) return true;
+            }
+        }
         if (solid.wait <= (solid.kind == Kind.OUTPUT ? FLUID_SYNC_TICKS : RECEIPT_TIMEOUT)) return true;
         // 只有原版整笔接受、派发当刻与同步后两端均未移动的 Shift 才允许走原精确回退。
         if (solid.kind == Kind.OUTPUT && outputShiftAttempts <= 2 && solid.confirmedNoOp(mc, slot)) {
@@ -2568,6 +2677,7 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
             case INPUT -> {
                 int remaining = run.remainingItemsToLoad.get(move.key) - amount;
                 run.remainingItemsToLoad.put(move.key, remaining <= move.reserved ? 0 : remaining);
+                run.inputCheck.remember(run, move, amount, machineConnection, machineTile);
             }
             case TOOL_IN -> {
                 run.catalystsToLoad.remove(move.key);
@@ -2971,7 +3081,8 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
         if (target != null) return new InputSlots(first, target);
         if (first == null || station.type != StationType.GT_SINGLEBLOCK) return null;
         for (Slot other : slots.playerSlots) {
-            if (other == first || !other.getHasStack() || !ItemKeyAdapter.stackMatches(other.getStack(), key)) continue;
+            if (other == first || !other.getHasStack() || !ItemKeyAdapter.stackMatches(other.getStack(), key)
+                    || !run.inputCheck.canUse(key, run.remainingItemsToLoad.getOrDefault(key, 0), other.getStack())) continue;
             target = findFreeMachineInputSlot(slots, key, other.getStack(), reserve, active, need, present);
             if (target != null) return new InputSlots(other, target);
         }
@@ -3078,9 +3189,10 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
         return false;
     }
 
-    private static Slot findMatchingPlayerSlot(ContainerSlotAdapter slots, ItemKey key) {
+    private Slot findMatchingPlayerSlot(ContainerSlotAdapter slots, ItemKey key) {
         for (Slot s : slots.playerSlots) {
-            if (s.getHasStack() && ItemKeyAdapter.stackMatches(s.getStack(), key)) {
+            if (s.getHasStack() && ItemKeyAdapter.stackMatches(s.getStack(), key)
+                    && run.inputCheck.canUse(key, run.remainingItemsToLoad.getOrDefault(key, 0), s.getStack())) {
                 return s;
             }
         }
@@ -3197,7 +3309,7 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
             ItemStack st = s.getStack();
             // 配方允许的替代品不一定能叠在一起。MUI2 可能把不同标签的物品直接对调。
             if (st == null || !ItemKeyAdapter.stackMatches(st, key)
-                    || source != null && (MachineTransfer.count(st, source) == 0 || !s.isItemValid(source))) continue;
+                    || source != null && (!MachineInputCheck.sameStack(st, source) || !s.isItemValid(source))) continue;
             int limit = Math.min(st.getMaxStackSize(), s.getSlotStackLimit());
             if (InputTopUpLogic.computeActivePartialTopUpAmount(machineActivelyWorking,
                     st.stackSize, limit, neededCount, source == null ? 64 : source.stackSize) > 0) {
@@ -3403,6 +3515,9 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
 
     @Override
     public void cancel(Minecraft mc) {
+        if (localRefresh != null) localRefresh.cancel();
+        localRefresh = null;
+        refreshedCursor = null;
         if (run.interruptedTransfer == null && (solid != null && solid.attempted || fluid != null && fluid.sent > 0)) {
             run.interruptedTransfer = new InterruptedTransfer(this);
         }
