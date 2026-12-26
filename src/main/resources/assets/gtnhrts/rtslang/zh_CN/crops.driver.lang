@@ -1,0 +1,12 @@
+# P124 农业任务驱动诊断与等待/进度消息（UTF-8，无 BOM）。
+rts.crops.driver.progress=农业任务轮次进度。
+rts.crops.driver.wait.growth=等待观测到作物生长后再复查农田。
+rts.crops.driver.wait.replan=等待后再复查农田并重规划。
+rts.crops.driver.diag.201=农业任务参数无效。
+rts.crops.driver.diag.202=当前目标、亲本、种子或农田没有可行计划。
+rts.crops.driver.diag.203=未观测到目标前，轮次、等待或无进展预算已耗尽。
+rts.crops.driver.diag.204=有界重规划预算已耗尽。
+rts.crops.driver.diag.205=农田、槽位或亲本被占用，或与实测现场不符。
+rts.crops.driver.diag.206=农业运行记录或种子库数据损坏或版本过新；已只读隔离。
+rts.crops.driver.diag.207=最后亲本或种子来源受保护；须玩家明确确认。
+rts.crops.driver.diag.208=种子血缘与实际库存不一致；以实测库存为准。
