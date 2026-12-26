@@ -28,7 +28,7 @@ import java.util.function.BiConsumer;
 
 /** One chest, no workbench. Interrupt a one-item withdrawal by pausing or occupying its destination. */
 final class InventoryReturnE2E {
-    enum Interrupt { PAUSE, OCCUPIED, RESYNC }
+    enum Interrupt { PAUSE, OCCUPIED, RESYNC, PICKUP }
     private final Interrupt interruption;
     private int blockedSlot = -1;
     private boolean sawReturn;
@@ -40,7 +40,8 @@ final class InventoryReturnE2E {
     InventoryReturnE2E next() {
         return switch (interruption) {
             case OCCUPIED -> new InventoryReturnE2E(Interrupt.RESYNC);
-            case RESYNC -> new InventoryReturnE2E(Interrupt.PAUSE);
+            case RESYNC -> new InventoryReturnE2E(Interrupt.PICKUP);
+            case PICKUP -> new InventoryReturnE2E(Interrupt.PAUSE);
             case PAUSE -> null;
         };
     }
@@ -120,9 +121,10 @@ final class InventoryReturnE2E {
                         return false;
                     }
                     // Simulate a competing pickup in the reserved empty slot on both sides.
-                    player.inventory.mainInventory[i] = new ItemStack(Items.stick);
+                    player.inventory.mainInventory[i] = competingPickup();
                     server.add(this::occupySlot);
-                    check.accept(true, "Occupied the planned slot " + i + " with all 48 coal in flight");
+                    check.accept(true, (interruption == Interrupt.PICKUP ? "Picked up 64 coal into slot "
+                            : "Occupied the planned slot ") + i + " with all 48 coal in flight");
                     return false;
                 }
                 throw new IllegalStateException("No empty slot for competing pickup");
@@ -156,16 +158,19 @@ final class InventoryReturnE2E {
             return false;
         }
         var actual = receipt;
-        boolean ok = actual.storedTools == 0 && actual.tool == 1 && actual.storedCoal == 48 - order
-                && actual.clay == 0 && actual.coal == 0 && actual.clayDust == clayUnits && actual.coalDust == coalUnits
+        boolean pickedUp = interruption == Interrupt.PICKUP && order == 1;
+        int expectedCoal = pickedUp ? 63 : 0;
+        boolean ok = actual.storedTools == 0 && actual.tool == 1 && actual.storedCoal == (pickedUp ? 48 : 48 - order)
+                && actual.clay == 0 && actual.coal == expectedCoal && actual.clayDust == clayUnits && actual.coalDust == coalUnits
                 && actual.clear && cursor == null && mc.currentScreen == screen
                 && (order == 0 || switch (interruption) {
                     case PAUSE -> resumed;
                     case OCCUPIED -> sawReturn && stickIntact(player);
                     case RESYNC -> sawReturn;
+                    case PICKUP -> blockedSlot >= 0;
                 })
                 && count(player, mortar) == 1 && count(player, clayDust) == clayUnits && count(player, coalDust) == coalUnits
-                && count(player, clay) == 0 && count(player, coal) == 0;
+                && count(player, clay) == 0 && count(player, coal) == expectedCoal;
         check.accept(ok, "Order " + order + " server " + actual + " and matching client, empty cursor. " + tasks.getLastNotice());
         check.accept(sawChest && sawGrid, "Chest and inventory 2x2 grid both used behind the same screen");
         if (!ok || ++order == 2) return true;
@@ -197,13 +202,17 @@ final class InventoryReturnE2E {
         }
     }
 
+    private ItemStack competingPickup() {
+        return interruption == Interrupt.PICKUP ? new ItemStack(Items.coal, 64) : new ItemStack(Items.stick);
+    }
+
     private void occupySlot() {
         var player = (EntityPlayer) DimensionManager.getWorld(0).playerEntities.get(0);
         if (player.inventory.mainInventory[blockedSlot] != null) {
             failure = "Competing pickup would replace an occupied slot";
             return;
         }
-        player.inventory.mainInventory[blockedSlot] = new ItemStack(Items.stick);
+        player.inventory.mainInventory[blockedSlot] = competingPickup();
         player.openContainer.detectAndSendChanges();
     }
 

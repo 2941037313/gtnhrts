@@ -187,6 +187,24 @@ class ConcurrentStorageTransferTest {
         return move;
     }
 
+    @Test void aMagnetCannotStandInForTheReceiptOrForTheOriginalSourceStack() {
+        bag.mainInventory[9] = new ItemStack(item, 63);
+        var move = takeOneFromOutput();
+        bag.mainInventory[9].stackSize++;
+        for (int i = 0; i < 15 && id == 1; i++) move.dispatch(mc, clicks, false);
+        assertEquals(2, id);
+        assertNull(bag.getItemStack());
+        assertEquals(-1, move.splitAfterPickup(window, chest, 1));
+        ack();
+        assertEquals(0, move.splitAfterPickup(window, chest, 1));
+        assertEquals(-1, move.splitAfterPickup(window, new Object(), 1));
+        assertEquals(-1, move.splitAfterPickup(window, chest, 2));
+        var original = chest.getStackInSlot(0);
+        chest.setInventorySlotContents(1, original.copy());
+        original.setStackDisplayName("other");
+        assertEquals(-1, move.splitAfterPickup(window, chest, 1));
+    }
+
     @Test void interruptedOutputDoesNotCollectTheLinesPreexistingStock() {
         var move = takeOneFromOutput();
         bag.mainInventory[9] = new ItemStack(new Item());

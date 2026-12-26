@@ -1644,6 +1644,15 @@ public final class StorageFetchAction implements IExecutionStep {
                         int moved = pendingBalance.recoveredSplit(open, te, slots.storageSlots, slots.playerSlots);
                         return reconcilePausedSplit(moved, actual);
                     }
+                    if (!reconcileSolidMove && pendingBalance != null && actual > 0 && cursor == null) {
+                        int withdrawn = pendingBalance.splitAfterPickup(open, te, actual);
+                        if (withdrawn >= 0) {
+                            if (++windowSyncTicks < 3) return Status.RUNNING;
+                            // 拾取能满足本单的缺口，但不会增加箱子的实取数。
+                            finishSplit(withdrawn, actual);
+                            return Status.RUNNING;
+                        }
+                    }
                     int moved = pendingBalance == null ? -1
                             : pendingBalance.moved(open, te, slots.storageSlots, slots.playerSlots, reconcileSolidMove);
                     if (!lastSolidKey.isFluid() && moved > 0 && actual > moved) actual = moved;
@@ -1849,11 +1858,16 @@ public final class StorageFetchAction implements IExecutionStep {
     }
 
     private void finishSplit(int moved) {
-        remainingToTake.put(lastSolidKey, Math.max(0, demandBeforeSolidMove - moved));
+        finishSplit(moved, moved);
+    }
+
+    private void finishSplit(int moved, int available) {
+        remainingToTake.put(lastSolidKey, Math.max(0, demandBeforeSolidMove - available));
         totalFetchedCount += moved;
         fetchedAnything |= moved > 0;
         com.gtnhrts.FailureLog.event("中断取料已核对 " + chestPos + " " + lastSolidKey
-                + " 计划=" + lastSolidMoveSize + " 实收=" + moved + " 待取=" + remainingUnits(lastSolidKey));
+                + " 计划=" + lastSolidMoveSize + " 实收=" + moved + " 背包净增=" + available
+                + " 待取=" + remainingUnits(lastSolidKey));
         reconcileSolidMove = false;
         lastSolidKey = null;
         pendingBalance = null;

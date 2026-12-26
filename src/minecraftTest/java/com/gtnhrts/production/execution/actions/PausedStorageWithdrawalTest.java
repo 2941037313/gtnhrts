@@ -199,6 +199,94 @@ class PausedStorageWithdrawalTest {
         assertNull(bag.getItemStack());
     }
 
+    @Test void pickingUpTheLastCoalWhileSplittingDoesNotCountAsAChestWithdrawal() {
+        bag.mainInventory[9] = new ItemStack(coal.getItem(), 63);
+        pickup(1);
+        acknowledge();
+        // The magnet filled the very slot picked for the split before the placement click.
+        bag.mainInventory[9].stackSize++;
+        complete();
+        assertEquals(2, sent, "one pickup, one return to the same slot");
+        assertEquals(48, chest.getStackInSlot(19).stackSize);
+        assertEquals(64, bag.mainInventory[9].stackSize);
+        assertNull(bag.mainInventory[10]);
+        assertNull(bag.getItemStack());
+        assertFalse(fetch.hasPendingTransfer());
+        assertEquals(0, fetch.getTotalFetchedCount());
+        assertEquals(0, fetch.remainingUnits(key));
+    }
+
+    @Test void pickupDuringASplitOnlyLeavesTheUnfilledDemandForTheNextSlot() {
+        bag.mainInventory[9] = new ItemStack(coal.getItem(), 63);
+        pickup(3);
+        acknowledge();
+        bag.mainInventory[9].stackSize++;
+        complete();
+        assertEquals(46, chest.getStackInSlot(19).stackSize);
+        assertEquals(64, bag.mainInventory[9].stackSize);
+        assertEquals(2, bag.mainInventory[10].stackSize);
+        assertEquals(2, fetch.getTotalFetchedCount());
+        assertEquals(0, fetch.remainingUnits(key));
+        assertNull(bag.getItemStack());
+    }
+
+    @Test void pickupLeavingOnlyPartOfTheSpaceForALargeSplitReplansTheShortfall() {
+        bag.mainInventory[9] = new ItemStack(coal.getItem(), 17);
+        pickup(47);
+        acknowledge();
+        bag.mainInventory[9].stackSize++;
+        complete();
+        assertEquals(2, chest.getStackInSlot(19).stackSize);
+        assertEquals(64, bag.mainInventory[9].stackSize);
+        assertNull(bag.mainInventory[10]);
+        assertEquals(46, fetch.getTotalFetchedCount());
+        assertEquals(0, fetch.remainingUnits(key));
+        assertNull(bag.getItemStack());
+    }
+
+    @Test void pickupAndOneSuccessfulPlacementTogetherFillTheTarget() {
+        bag.mainInventory[9] = new ItemStack(coal.getItem(), 62);
+        pickup(2);
+        acknowledge();
+        bag.mainInventory[9].stackSize++;
+        complete();
+        assertEquals(47, chest.getStackInSlot(19).stackSize);
+        assertEquals(64, bag.mainInventory[9].stackSize);
+        assertNull(bag.mainInventory[10]);
+        assertEquals(1, fetch.getTotalFetchedCount());
+        assertEquals(0, fetch.remainingUnits(key));
+        assertNull(bag.getItemStack());
+    }
+
+    @Test void pickingUpTwoItemsCanFillTheLastSpaceAndStartAnotherStack() {
+        bag.mainInventory[9] = new ItemStack(coal.getItem(), 63);
+        pickup(1);
+        acknowledge();
+        bag.mainInventory[9].stackSize++;
+        bag.mainInventory[10] = new ItemStack(coal.getItem());
+        complete();
+        assertEquals(2, sent);
+        assertEquals(48, chest.getStackInSlot(19).stackSize);
+        assertEquals(64, bag.mainInventory[9].stackSize);
+        assertEquals(1, bag.mainInventory[10].stackSize);
+        assertEquals(0, fetch.getTotalFetchedCount());
+        assertEquals(0, fetch.remainingUnits(key));
+        assertNull(bag.getItemStack());
+    }
+
+    @Test void aWholeNewStackCanOccupyTheEmptySlotWhileTheChestStackIsInFlight() {
+        pickup(1);
+        acknowledge();
+        bag.mainInventory[9] = new ItemStack(coal.getItem(), 64);
+        complete();
+        assertEquals(2, sent);
+        assertEquals(48, chest.getStackInSlot(19).stackSize);
+        assertEquals(64, bag.mainInventory[9].stackSize);
+        assertEquals(0, fetch.getTotalFetchedCount());
+        assertEquals(0, fetch.remainingUnits(key));
+        assertNull(bag.getItemStack());
+    }
+
     private ProductionJob fetchingJob() throws Exception {
         var input = IngredientSpec.consumed(key, 1);
         var recipe = new RecipeStep("test", RecipeStep.Kind.CRAFTING_2X2, "inventory", 0, -1, 1,

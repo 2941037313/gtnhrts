@@ -29,6 +29,7 @@ final class StorageTransferBalance {
     private record Split(Slot source, Slot target, int targetBefore) {}
     private Split split;
     private long heldAfter;
+    private boolean returnedRemainder;
     private boolean pausedSplit;
 
     StorageTransferBalance(Container window, Object host, ItemStack sample, int requested,
@@ -161,6 +162,7 @@ final class StorageTransferBalance {
         long gain = count(toSlots) + (deposit ? 0 : held) - beforeTo;
         if (lastClick == null) acknowledgements = false;
         if (loss != gain) consistent = false;
+        returnedRemainder = loss < 0 && inventory.getItemStack() == null;
         witnessed += loss;
     }
 
@@ -170,6 +172,20 @@ final class StorageTransferBalance {
 
     boolean verified() {
         return consistent && settled() && witnessed > 0 && witnessed <= requested;
+    }
+
+    /** 拾取同种物品后原格放不下，余量已退回。只把点击净移出的数量记作出库。 */
+    int splitAfterPickup(Container open, Object liveHost, int actual) {
+        if (split == null || pausedSplit || depositing || !returnedRemainder || !consistent || !settled()
+                || !matches(open, liveHost, false) || witnessed < 0 || witnessed >= requested
+                || open.getSlot(split.source.slotNumber) != split.source
+                || open.getSlot(split.target.slotNumber) != split.target) return -1;
+        // 拾取可能横跨两格。原目标格必须确有额外增长，整个背包和原箱仍须分别对账。
+        int gainedHere = MachineTransfer.count(split.target.getStack(), item) - split.targetBefore;
+        if (gainedHere <= witnessed || gainedHere > actual || count(toSlots) - destination != actual
+                || source - count(fromSlots) != witnessed
+                || !matchesStack(split.source.getStack(), item.stackSize - witnessed)) return -1;
+        return (int) witnessed;
     }
 
     /** 0 表示双方都没有变化，-1 表示身份或数量不符（可能仍在同步）。 */
