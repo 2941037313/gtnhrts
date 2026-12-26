@@ -2037,8 +2037,10 @@ public final class ProductionJob {
             startStep(mb, s.stageIndex, false, true, mb.getCurrentHighlightPos());
         } else {
             Map<ItemKey, Integer> prot = reservations.playerReservationsExcluding(s.stageIndex);
-            MachineProcessAction mp = new MachineProcessAction(readyToCollect, MachineProcessAction.Mode.COLLECT_OR_TOPUP, hasOtherWork, prot)
-                    .withNextTargetHint(postCollectHint);
+            // 蒸汽机补完这一批就能关窗离开，无需在窗口内再守候 120 tick。
+            boolean releaseAfterRefill = readyToCollect.isSteamProcess() && readyToCollect.hasRemainingInputsToLoad();
+            MachineProcessAction mp = new MachineProcessAction(readyToCollect, MachineProcessAction.Mode.COLLECT_OR_TOPUP,
+                    hasOtherWork || releaseAfterRefill, prot).withNextTargetHint(postCollectHint);
             startStep(mp, s.stageIndex, false, true, mp.getStation().pos);
         }
     }
@@ -3414,6 +3416,8 @@ public final class ProductionJob {
                 userPaused, furnaceSuspended, anyStillWorking, maxRemTicks, furnaceOvertimeSuspendedTicks)) {
             boolean steam = isSteamSuspended();
             resumeFromPause();
+            // 自动收货后补投的下一批可以重新挂起。玩家手动恢复仍保留完整的控制宽限期。
+            if (steam && visitDue) postResumeGraceTicks = 0;
             String msg = RtsI18n.zhEn("已自动继续，正在核对并收取产物", "Resuming to check and collect output");
             try {
                 if (mc != null && mc.thePlayer != null) {
