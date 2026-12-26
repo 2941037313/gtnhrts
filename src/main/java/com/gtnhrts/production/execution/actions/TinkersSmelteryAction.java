@@ -172,6 +172,8 @@ public final class TinkersSmelteryAction implements IExecutionStep {
     private int invOutputCountBeforeExtract = 0;
     private int invCastCountBeforeRetrieve = 0;
     private int pendingExtractionSlot = -1;
+    private CastingPickup pendingPickup;
+    private int pickupAttempts;
     private boolean waitingForTableUpdate;
     private ItemStack tableSlot0BeforeClick;
     private ItemStack tableSlot1BeforeClick;
@@ -1397,9 +1399,7 @@ public final class TinkersSmelteryAction implements IExecutionStep {
 
         if (CastingSafetyPolicy.isReadyToExtractCastedOutput(
                 hasTableLiquid, faucetPouring, outInSlot1 || outInSlot0, faucetIdleSettleTicks)) {
-            invOutputCountBeforeExtract = countOutputInInventory(mc);
-            if (castSpec != null) invCastCountBeforeRetrieve = countSpecInInventory(mc, castSpec);
-            pendingExtractionSlot = -1;
+            resetPickup();
             resetWalk();
             waitTicks = 0;
             retryCount = 0;
@@ -1448,28 +1448,66 @@ public final class TinkersSmelteryAction implements IExecutionStep {
                 && (castSpec == null || !matchesSpec(slot0, castSpec));
 
         if (!outInSlot1 && !outInSlot0) {
+            if (pendingPickup == null) {
+                failureReason = RtsI18n.zhEn("取件前浇铸成品已移走", "Casting output removed before pickup") + " @" + castingPos;
+                return Status.FAILED;
+            }
+            resetPickup();
             waitTicks = 0;
             phase = Phase.CAST_SETTLE_PICKUP;
             return Status.RUNNING;
         }
 
-        // 匠魂每次右键优先取 1 号槽，再取 0 号槽。必须看到槽位变化后才可以发下一次点击。
+        // A new pattern is in slot 0, with its returned template in slot 1. TConstruct
+        // always returns slot 1 first. Take a new baseline only for the actual product.
         int nextSlot = slot1 != null ? 1 : 0;
-        if (pendingExtractionSlot != nextSlot && rightClickWorldBlock(mc, castingPos)) {
-            pendingExtractionSlot = nextSlot;
-            waitTicks = 0;
-        } else if (++waitTicks > CAST_RECEIPT_TIMEOUT) {
-            failureReason = "浇铸台未确认取出成品 " + stage.recipe.primaryOutput.displayName + " @" + castingPos;
+        if (pendingExtractionSlot != nextSlot) {
+            if (pendingExtractionSlot != -1 && (pendingExtractionSlot != 1 || nextSlot != 0 || !outInSlot0)) {
+                failureReason = RtsI18n.zhEn("取件时浇铸台发生变化", "Casting table changed during pickup") + " @" + castingPos;
+                return Status.FAILED;
+            }
+            if (pendingExtractionSlot == -1 && castSpec != null)
+                invCastCountBeforeRetrieve = countSpecInInventory(mc, castSpec);
+            if (outInSlot1 || nextSlot == 0) invOutputCountBeforeExtract = countOutputInInventory(mc);
+            resetPickup();
+        }
+        return requestTablePickup(mc, castingTe, inv, nextSlot);
+    }
+
+    private void resetPickup() {
+        pendingExtractionSlot = -1;
+        pendingPickup = null;
+        pickupAttempts = 0;
+    }
+
+    private Status requestTablePickup(Minecraft mc, TileEntity table, IInventory inv, int slot) {
+        ItemStack[] bag = mc.thePlayer.inventory.mainInventory;
+        boolean room = CastingPickup.fits(bag, inv.getStackInSlot(slot));
+        if (++waitTicks > CAST_RECEIPT_TIMEOUT) {
+            failureReason = (room ? RtsI18n.zhEn("浇铸台未确认取件，请核对台面和背包", "Casting pickup not confirmed, check table and inventory")
+                    : RtsI18n.zhEn("背包放不下浇铸台物品，请腾出空间", "Make room for the cast item"))
+                    + " · " + stage.recipe.primaryOutput.displayName + " @" + castingPos;
             return Status.FAILED;
         }
+        boolean idle = TinkersRecipeBridge.getCastingLiquid(table) == null
+                && !TinkersRecipeBridge.isFaucetActive(mc.theWorld.getTileEntity(faucetPos.x, faucetPos.y, faucetPos.z));
+        if (pendingPickup != null && (!pendingPickup.mayRetry(mc.getNetHandler(), inv, bag, idle)
+                || pickupAttempts >= CastingPickup.MAX_ATTEMPTS)) return Status.RUNNING;
+        if (!idle || !room || mc.thePlayer.inventory.getItemStack() != null) return Status.RUNNING;
+        var hit = InputOverrideHandler.findReachableBlockHit(mc, castingPos);
+        if (hit == null) return Status.RUNNING;
+        pendingPickup = new CastingPickup(mc.getNetHandler(), castingPos, hit.hit.sideHit, inv, bag);
+        pendingExtractionSlot = slot;
+        pickupAttempts++;
+        NavigationEngine.get().input().rightClickBlockNow(mc, hit);
         return Status.RUNNING;
     }
 
     private Status tickCastSettlePickup(Minecraft mc) {
         waitTicks++;
-        // 等待 AbilityHelper.spawnItemAtPlayer 生成的掉落物实体干净地飞入 player.inventory
+        // The inventory and table can sync in either order. Count the entire batch once.
         int nowCount = countOutputInInventory(mc);
-        if (nowCount > invOutputCountBeforeExtract) {
+        if (nowCount - invOutputCountBeforeExtract >= stage.recipe.primaryOutputCount) {
             batchesDone++;
             GtnhRtsMod.LOG.info("[SmelteryCast] Casted batch {}/{} of {} at {}",
                     batchesDone, targetCastBatches, stage.recipe.primaryOutput.displayName, station.displayName);
@@ -1511,11 +1549,11 @@ public final class TinkersSmelteryAction implements IExecutionStep {
             phase = Phase.CAST_SETTLE_CAST_PICKUP;
             return Status.RUNNING;
         }
-        if (rightClickWorldBlock(mc, castingPos)) {
-            waitTicks = 0;
-            phase = Phase.CAST_SETTLE_CAST_PICKUP;
+        if (inv.getStackInSlot(1) != null) {
+            failureReason = RtsI18n.zhEn("收模前浇铸台出现其他物品", "Table changed before cast retrieval") + " @" + castingPos;
+            return Status.FAILED;
         }
-        return Status.RUNNING;
+        return requestTablePickup(mc, castingTe, inv, 0);
     }
 
     private Status tickCastSettleCastPickup(Minecraft mc) {

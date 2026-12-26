@@ -1,5 +1,6 @@
 package com.gtnhrts.mixin.early;
 
+import com.gtnhrts.production.execution.actions.CastingPickup;
 import com.gtnhrts.production.execution.actions.NasaClickReceipt;
 import com.gtnhrts.production.execution.HeadlessContainerHelper;
 import com.gtnhrts.production.execution.ManualDelivery;
@@ -7,6 +8,7 @@ import com.gtnhrts.production.execution.gui.ClickReceipts;
 import com.gtnhrts.production.execution.actions.PortClickReceipt;
 import net.minecraft.client.network.NetHandlerPlayClient;
 import net.minecraft.client.Minecraft;
+import net.minecraft.network.play.server.S23PacketBlockChange;
 import net.minecraft.network.play.server.S2FPacketSetSlot;
 import net.minecraft.network.play.server.S30PacketWindowItems;
 import com.gtnhrts.production.execution.gui.ChestWindowSync;
@@ -64,6 +66,11 @@ public abstract class MixinNasaClickReceipt {
         var open = mc.thePlayer.openContainer;
         ClickReceipts.live().cursorApplied(this, open == null || open.windowId == 0
                 ? mc.thePlayer.inventoryContainer : open);
+    }
+
+    @Inject(method = "handleBlockChange", at = @At("RETURN"), require = 0)
+    private void gtnhrts$castingBlockChanged(S23PacketBlockChange packet, CallbackInfo ci) {
+        CastingPickup.blockChanged(this, packet.func_148879_d(), packet.func_148878_e(), packet.func_148877_f());
     }
 
     @Inject(method = "handleConfirmTransaction", at = @At("RETURN"))
