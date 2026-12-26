@@ -35,28 +35,28 @@ final class Ae2EmptyNetworkTest {
         return snapshot(Source.AE2_TERMINAL, Confidence.CONFIRMED, List.of(), List.of());
     }
 
-    static Ax2View view(StorageSnapshot snapshot) { return new Ax2View(snapshot); }
+    static TerminalFixture view(StorageSnapshot snapshot) { return new TerminalFixture(snapshot); }
 
     /** Mutable-to-immutable fixture builder for readable variation tests. */
-    static final class Ax2View {
+    static final class TerminalFixture {
         boolean terminalPresent = true, fullySynced = true, observationCurrent = true, ambiguous = false;
         String gridIdentity = "grid-1";
         boolean permissionAllowed = true, inRange = true, powerAvailable = true, accessPointReady = true;
         long stableSyncTicks = 16L, sinceSyncTicks = 25L;
         StorageSnapshot snapshot;
-        Ax2View(StorageSnapshot snapshot) { this.snapshot = snapshot; }
-        Ax2View terminal(boolean value) { terminalPresent = value; return this; }
-        Ax2View synced(boolean value) { fullySynced = value; return this; }
-        Ax2View current(boolean value) { observationCurrent = value; return this; }
-        Ax2View grid(String value) { gridIdentity = value; return this; }
-        Ax2View ambiguous(boolean value) { ambiguous = value; return this; }
-        Ax2View permission(boolean value) { permissionAllowed = value; return this; }
-        Ax2View inRange(boolean value) { inRange = value; return this; }
-        Ax2View power(boolean value) { powerAvailable = value; return this; }
-        Ax2View accessPoint(boolean value) { accessPointReady = value; return this; }
-        Ax2View stable(long value) { stableSyncTicks = value; return this; }
-        Ax2View since(long value) { sinceSyncTicks = value; return this; }
-        Ax2View snapshot(StorageSnapshot value) { snapshot = value; return this; }
+        TerminalFixture(StorageSnapshot snapshot) { this.snapshot = snapshot; }
+        TerminalFixture terminal(boolean value) { terminalPresent = value; return this; }
+        TerminalFixture synced(boolean value) { fullySynced = value; return this; }
+        TerminalFixture current(boolean value) { observationCurrent = value; return this; }
+        TerminalFixture grid(String value) { gridIdentity = value; return this; }
+        TerminalFixture ambiguous(boolean value) { ambiguous = value; return this; }
+        TerminalFixture permission(boolean value) { permissionAllowed = value; return this; }
+        TerminalFixture inRange(boolean value) { inRange = value; return this; }
+        TerminalFixture power(boolean value) { powerAvailable = value; return this; }
+        TerminalFixture accessPoint(boolean value) { accessPointReady = value; return this; }
+        TerminalFixture stable(long value) { stableSyncTicks = value; return this; }
+        TerminalFixture since(long value) { sinceSyncTicks = value; return this; }
+        TerminalFixture snapshot(StorageSnapshot value) { snapshot = value; return this; }
         Ae2NetworkGate.TerminalView build() {
             return new Ae2NetworkGate.TerminalView(terminalPresent, fullySynced, observationCurrent, gridIdentity,
                     ambiguous, permissionAllowed, inRange, powerAvailable, accessPointReady, stableSyncTicks,
@@ -65,7 +65,7 @@ final class Ae2EmptyNetworkTest {
     }
 
     static Ae2NetworkGate.TerminalView view(StorageSnapshot snapshot, long stable, long since) {
-        return new Ax2View(snapshot).stable(stable).since(since).build();
+        return new TerminalFixture(snapshot).stable(stable).since(since).build();
     }
 
     static Ae2Request draft(String id, Ae2RequestKind kind, int requested) {
@@ -96,7 +96,7 @@ final class Ae2EmptyNetworkTest {
         assertEquals("", empty.code());
         assertEquals("grid-1", empty.gridIdentity());
 
-        List<Ax2View> unknown = List.of(
+        List<TerminalFixture> unknown = List.of(
                 view(emptyConfirmed()).terminal(false),
                 view(emptyConfirmed()).synced(false),
                 view(emptyConfirmed()).current(false),
@@ -118,7 +118,7 @@ final class Ae2EmptyNetworkTest {
                 view(emptyConfirmed()).snapshot(snapshot(Source.AE2_TERMINAL, Confidence.CONFIRMED, List.of(), List.of("RTS-EXEC-019"))),
                 view(emptyConfirmed()).snapshot(snapshot(Source.AE2_TERMINAL, Confidence.CONFIRMED,
                         List.of(entry(IRON, 0L, Confidence.UNKNOWN)), List.of())));
-        for (Ax2View fixture : unknown) {
+        for (TerminalFixture fixture : unknown) {
             Ae2NetworkGate.Result result = Ae2NetworkGate.evaluate(fixture.build());
             assertEquals(Ae2NetworkGate.Status.UNKNOWN, result.status());
             assertEquals("RTS-EXEC-017", result.code());
@@ -156,7 +156,7 @@ final class Ae2EmptyNetworkTest {
 
     @Test
     void permissionRangePowerAndAccessPointFailExplicitlyAndTakePriorityOverSync() {
-        Ax2View base = view(emptyConfirmed()).synced(false);
+        TerminalFixture base = view(emptyConfirmed()).synced(false);
         Ae2NetworkGate.Result permission = Ae2NetworkGate.evaluate(base.permission(false).build());
         assertEquals(Ae2NetworkGate.Status.PERMISSION_DENIED, permission.status());
         assertEquals("RTS-EXEC-018", permission.code());

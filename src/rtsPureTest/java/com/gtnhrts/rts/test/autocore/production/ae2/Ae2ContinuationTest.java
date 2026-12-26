@@ -80,7 +80,7 @@ final class Ae2ContinuationTest {
     @Test
     void freshNetworkPermissionsIdentityAndCraftableGateControlContinuation() {
         Ae2Request original = partialWithdrawal();
-        Ae2NetworkGate.TerminalView wrongGrid = new Ax2View(stock(6)).grid("grid-other").build();
+        Ae2NetworkGate.TerminalView wrongGrid = new TerminalFixture(stock(6)).grid("grid-other").build();
         assertFailed(plan(original, 4, "c1", "terminal-1", false, wrongGrid, null),
                 "RTS-EXEC-017", "gridIdentityChanged");
         Ae2NetworkGate.TerminalView denied = view(stock(6)).permission(false).build();
@@ -136,7 +136,7 @@ final class Ae2ContinuationTest {
         assertEquals("terminal-2", automaticOtherTerminal.draft().terminalRef());
         assertEquals("grid-1", automaticOtherTerminal.draft().gridIdentity(), "never changes network identity");
         assertFailed(plan(original, 4, "auto-grid", "terminal-2", true,
-                new Ax2View(stock(6)).grid("grid-2").build(), null), "RTS-EXEC-017", "gridIdentityChanged");
+                new TerminalFixture(stock(6)).grid("grid-2").build(), null), "RTS-EXEC-017", "gridIdentityChanged");
         assertFailed(plan(original, 4, "auto-perm", "terminal-2", true,
                 view(stock(6)).permission(false).build(), null), "RTS-EXEC-018", "permissionOrRange");
         assertFailed(plan(original, 4, "auto-short", "terminal-2", true, fresh(5), null),
