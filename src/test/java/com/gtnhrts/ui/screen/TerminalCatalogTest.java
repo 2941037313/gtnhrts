@@ -24,6 +24,17 @@ class TerminalCatalogTest {
     private final Map<ItemKey,Integer> stock = Map.of(iron, 52, water, 4000);
     private final Map<String,ItemKey> patterns = Map.of(iron.canonicalKey(), iron, circuit.canonicalKey(), circuit);
 
+    @Test void queueRowsUseOneMultiplierForItemsAndUnitsForLiquids() {
+        assertEquals("×1", HomeStatus.queueCount(iron, 1));
+        assertEquals("×130", HomeStatus.queueCount(iron, 130));
+        assertEquals("×99999", HomeStatus.queueCount(iron, 99_999));
+        assertEquals("×100K", HomeStatus.queueCount(iron, 100_000));
+        assertEquals("×1.2M", HomeStatus.queueCount(iron, 1_200_000));
+        assertEquals("144 L", HomeStatus.queueCount(water, 144));
+        assertEquals("100kL", HomeStatus.queueCount(water, 100_000));
+        assertEquals("1.2ML", HomeStatus.queueCount(ItemKey.smelteryFluid("iron"), 1_200_000));
+    }
+
     @Test void mergesSlotsWithoutDoubleCounting() {
         var rows = rows(stock, patterns, List.of(iron, circuit), "", Filter.ALL, Sort.COUNT);
         assertEquals(List.of(new Row(water, 4000, false), new Row(iron, 52, true), new Row(circuit, 0, true)), rows);

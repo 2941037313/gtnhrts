@@ -225,8 +225,7 @@ final class OrderBoard {
         var p = k.colors;
         int ink = state.ink(p);
         int half = h / 2, start = 34;
-        String amount = "×" + (item.count >= 100000 ? TerminalCatalog.badge(item.target, item.count)
-                : HomeStatus.count(item.target, item.count));
+        String amount = HomeStatus.queueCount(item.target, item.count);
         int width = Math.min(w / 2, 6 + (int) Math.ceil(RtsTrueTypeFont.regular(11).width(amount)));
         strong(item.displayName, start, 0, w - start - width - 6, half, 13, p.ink);
         right(amount, w - width - 4, 0, width, half, 11, p.ink);

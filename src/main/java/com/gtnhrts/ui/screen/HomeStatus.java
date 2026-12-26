@@ -28,6 +28,12 @@ final class HomeStatus {
         return key != null && (key.isFluid() || key.isSmelteryFluid()) ? quantity + " L" : "×" + quantity;
     }
 
+    static String queueCount(ItemKey key, int quantity) {
+        if (quantity < 100_000) return count(key, quantity);
+        return key != null && TerminalCatalog.fluid(key)
+                ? TerminalCatalog.badge(key, quantity) : "×" + TerminalCatalog.compact(quantity);
+    }
+
     static int orderSize(ItemKey key) {
         return key.isFluid() || key.isSmelteryFluid() ? 1000 : 1;
     }
