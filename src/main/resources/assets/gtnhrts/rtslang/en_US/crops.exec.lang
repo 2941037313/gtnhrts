@@ -1,0 +1,9 @@
+rts.crops.exec.notPlannedTarget=The target is not a planned crop, field or permitted site.
+rts.crops.exec.siteRequirement=The soil, water, light or key block requirement is not met.
+rts.crops.exec.materialUnavailable=The required seed, material or tool is unavailable.
+rts.crops.exec.dangerousSite=The site is dangerous, unloaded or has no safe standing position.
+rts.crops.exec.toolDurability=The tool durability is unreadable or insufficient; no destructive action was started.
+rts.crops.exec.receiptUnconfirmed=The action receipt is unconfirmed; it will not be replayed.
+rts.crops.exec.dropsNotStored=Only part of the harvested output reached storage.
+rts.crops.exec.lastSourceProtected=The last parent seed source is protected and was not consumed.
+rts.crops.exec.invalidArgs=The crop action arguments are invalid.
