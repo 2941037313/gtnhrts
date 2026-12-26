@@ -1,0 +1,12 @@
+# P070 line/external IO collection and passive-line diagnostics (UTF-8, no BOM).
+rts.automation.production.line.complete=External output baseline increment is collected and ready for the release gate.
+rts.automation.production.line.blocker.008=A collect receipt is unconfirmed; it is not counted or replayed.
+rts.automation.production.line.blocker.009=A collect receipt is partial; only its confirmed amount is counted.
+rts.automation.production.line.blocker.010=A collect receipt is stale; outputs must be read again before any decision.
+rts.automation.production.line.blocker.011=Required primary or guaranteed extras are incomplete, or the output box is full/blocked.
+rts.automation.production.line.blocker.012=External output ownership is ambiguous or shared members have not all collected and confirmed empty.
+rts.automation.production.line.blocker.013=The output port/box is not confirmed empty or residual handling is unresolved.
+rts.automation.production.line.blocker.014=The line binding is disabled, invalid or its baseline/version is stale; rebuild it before collecting.
+rts.automation.production.line.blocker.015=The external output or collect observation is unknown, unstable, or disagrees with confirmed receipts.
+rts.automation.production.line.blocker.016=A passive line cannot supply stock, be planned as a batch or become a completion condition; only read-only observation is allowed.
+rts.automation.production.line.blocker.other=The external line operation is blocked by another execution condition.

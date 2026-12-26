@@ -1,0 +1,12 @@
+# P070 外置 IO/产线收料与被动线诊断（UTF-8，无 BOM）。
+rts.automation.production.line.complete=外置输出基线增量已收齐，可供释放闸门判定。
+rts.automation.production.line.blocker.008=收集收据未确认；不计数、不重放。
+rts.automation.production.line.blocker.009=收集收据仅部分确认；只计实收数量。
+rts.automation.production.line.blocker.010=收集收据已过期；须先重读输出才可决定。
+rts.automation.production.line.blocker.011=主产物或必得副产物未收齐，或输出箱已满/被阻塞。
+rts.automation.production.line.blocker.012=外置输出归属不明，或共享成员尚未全员收齐并逐口确认空。
+rts.automation.production.line.blocker.013=输出口/箱未确认空，或残料处理未决。
+rts.automation.production.line.blocker.014=产线绑定已停用、无效，或其基线/版本已过期；须先重建绑定基线再收料。
+rts.automation.production.line.blocker.015=外置输出观察未知、不稳定，或与已确认收据不一致。
+rts.automation.production.line.blocker.016=被动线不能作库存/供给/批次/完成条件；只允许只读观察。
+rts.automation.production.line.blocker.other=外置产线操作被其他执行条件阻塞。
