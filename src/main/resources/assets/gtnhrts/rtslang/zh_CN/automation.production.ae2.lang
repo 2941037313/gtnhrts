@@ -1,0 +1,21 @@
+# P071 AE2 请求诊断与状态（UTF-8，无 BOM）。
+rts.automation.production.ae2.state.draft=AE2 请求是草稿，尚未记账。
+rts.automation.production.ae2.state.recorded=AE2 请求已记账，等待唯一一次允许的发送。
+rts.automation.production.ae2.state.submitted=已尝试发送 AE2 请求，不会再次发送。
+rts.automation.production.ae2.state.awaiting=正在等待已确认的 AE2 收据。
+rts.automation.production.ae2.state.partial=AE2 收据已部分确认；只计入已确认数量。
+rts.automation.production.ae2.state.confirmed=AE2 请求已全部确认。
+rts.automation.production.ae2.state.timeout=AE2 请求在未确认到货的情况下超时。
+rts.automation.production.ae2.state.storage_unavailable=AE2 存储不可用；自动执行可申请偏离换仓，手动执行显式失败。
+rts.automation.production.ae2.state.permission_denied=AE2 终端拒绝权限或超出范围。
+rts.automation.production.ae2.state.window_interrupted=AE2 终端窗口已中断；任何续取前先核实在途请求。
+rts.automation.production.ae2.state.failed=AE2 请求显式失败，不会重试。
+rts.automation.production.ae2.diag.008=AE2 收据未确认或不一致；不计入数量。
+rts.automation.production.ae2.diag.009=AE2 收据仅部分确认；只计入已确认数量，余量需用新续取请求。
+rts.automation.production.ae2.diag.017=AE2 网络、同步、身份或已确认库存/可制作项未知。
+rts.automation.production.ae2.diag.018=AE2 权限、安全终端或范围拒绝了请求。
+rts.automation.production.ae2.diag.019=AE2 电量、接入点或存储不可用，或有界等待内未收到收据。
+rts.automation.production.ae2.diag.020=AE2 窗口丢失或中断；连续中断直接失败，不重试。
+rts.automation.production.ae2.evidence.empty_confirmed=仅确认该稳定网络此刻为空；其他网络与缓存不受影响。
+rts.automation.production.ae2.evidence.craftable_confirmed=发送代工请求前已确认终端可制作数量。
+rts.automation.production.ae2.evidence.receipt_recorded=请求状态、收据引用与供给预留均保留为稳定证据。

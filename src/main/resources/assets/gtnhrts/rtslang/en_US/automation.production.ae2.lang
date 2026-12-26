@@ -1,0 +1,21 @@
+# P071 AE2 request diagnostics and states (UTF-8, no BOM).
+rts.automation.production.ae2.state.draft=The AE2 request is a draft and has not been recorded.
+rts.automation.production.ae2.state.recorded=The AE2 request is recorded and awaits its one allowed dispatch.
+rts.automation.production.ae2.state.submitted=The AE2 request dispatch has been attempted; it will not be sent again.
+rts.automation.production.ae2.state.awaiting=Waiting for a confirmed AE2 receipt.
+rts.automation.production.ae2.state.partial=A partial AE2 receipt was confirmed; only the confirmed amount counts.
+rts.automation.production.ae2.state.confirmed=The AE2 request was fully confirmed.
+rts.automation.production.ae2.state.timeout=The AE2 request timed out without a confirmed delivery.
+rts.automation.production.ae2.state.storage_unavailable=AE2 storage is unavailable; an automatic execution may request a deviation while manual execution fails.
+rts.automation.production.ae2.state.permission_denied=The AE2 terminal denied permission or range.
+rts.automation.production.ae2.state.window_interrupted=The AE2 terminal window was interrupted; reconcile the in-flight request before any continuation.
+rts.automation.production.ae2.state.failed=The AE2 request failed explicitly and is not retried.
+rts.automation.production.ae2.diag.008=The AE2 receipt is unconfirmed or inconsistent; the amount is not counted.
+rts.automation.production.ae2.diag.009=The AE2 receipt is partial; only the confirmed amount is counted and the remainder needs a new continuation request.
+rts.automation.production.ae2.diag.017=The AE2 network, synchronization, identity or confirmed stock/craftable state is unknown.
+rts.automation.production.ae2.diag.018=AE2 permission, security terminal or range rejected the request.
+rts.automation.production.ae2.diag.019=AE2 power, access point or storage is unavailable, or no receipt arrived within the bounded wait.
+rts.automation.production.ae2.diag.020=The AE2 window was lost or interrupted; consecutive interruptions fail without retrying.
+rts.automation.production.ae2.evidence.empty_confirmed=Only this confirmed stable network was observed empty at this moment; other networks and caches are untouched.
+rts.automation.production.ae2.evidence.craftable_confirmed=The terminal craftable count was confirmed before a craft request.
+rts.automation.production.ae2.evidence.receipt_recorded=The request state, receipt reference and supply reservation are kept as stable evidence.
