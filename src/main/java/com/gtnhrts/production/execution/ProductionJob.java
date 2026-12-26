@@ -3588,11 +3588,10 @@ public final class ProductionJob {
                     : current.expectedOutputCount;
             projected.merge(current.recipe.primaryOutput, produced, StageSupplies::add);
         }
-        for (RecipeStep.ItemAmount ex : current.recipe.extraOutputs) {
+        for (RecipeStep.ItemAmount ex : current.actualExtraOutputs()) {
             if (ex != null && ex.item != null && ex.count > 0
                     && !ex.item.isFluid() && !ex.item.isSmelteryFluid()) {
-                int amount = (int) Math.min(Integer.MAX_VALUE, (long) ex.count * Math.max(1, current.batches));
-                projected.merge(ex.item, amount, StageSupplies::add);
+                projected.merge(ex.item, ex.count, StageSupplies::add);
             }
         }
         projected.entrySet().removeIf(e -> e.getValue() == null || e.getValue() <= 0);
@@ -4126,8 +4125,8 @@ public final class ProductionJob {
     /** 装水、拌混凝土、做砖共用桶位。输入桶可以在工作台上腾出自己的格子。 */
     static int bucketSlotGrowth(ProductionPlan.PlannedStage stage) {
         int outputs = stage.recipe.primaryOutput.isWaterOrConcreteBucket() ? stage.expectedOutputCount : 0;
-        for (RecipeStep.ItemAmount extra : stage.recipe.extraOutputs) {
-            if (extra.item.isWaterOrConcreteBucket()) outputs += extra.count * stage.batches;
+        for (RecipeStep.ItemAmount extra : stage.actualExtraOutputs()) {
+            if (extra.item.isWaterOrConcreteBucket()) outputs += extra.count;
         }
         int inputs = 0;
         for (Map.Entry<ItemKey, Integer> input : stage.consumedInputs.entrySet()) {

@@ -75,7 +75,10 @@ final class OrderBoard {
         states.clear();
         var problems = new ArrayList<QueueEntrySnapshot>();
         var keys = new ArrayList<RowKey>(orders.size());
+        boolean previewPending = crafting.isPreviewPending();
+        boolean viewedStillQueued = false;
         for (var item : orders) {
+            if (viewedId != null && viewedId.equals(item.entryId)) viewedStillQueued = true;
             var row = ProductionQueue.get().findByEntryId(item.entryId);
             boolean executing = tasks.isExecutingEntry(row);
             if (executing) active = item;
@@ -83,12 +86,13 @@ final class OrderBoard {
             boolean stale = plan != null && !plan.success && (crafting.showingPreviousSnapshot() || crafting.showPreviewLoading(plan));
             var state = state(executing, tasks.isQuantityLocked(row), job, report, stale ? null : plan);
             states.put(item.entryId, state);
-            if (state.issue()) problems.add(item);
+            if (state.issue() || (issuesOnly && previewPending && viewedId != null && viewedId.equals(item.entryId)))
+                problems.add(item);
             keys.add(new RowKey(item.entryId, item.count, item.selected, state, executing, plan));
         }
         issues = problems;
         if (orders.isEmpty()) issuesOnly = false;
-        if (viewedId != null && current() == null) viewedId = null;
+        if (viewedId != null && (!viewedStillQueued || (!previewPending && current() == null))) viewedId = null;
         model = new Model(keys, job != null && job.isPausedOrSuspended(), tasks.isRunningQueue(), job != null && job.active,
                 tasks.terminalBusy(), job == null ? null : job.plan);
     }
@@ -291,11 +295,17 @@ final class OrderBoard {
         if (row == null || !row.target.equals(item.target) || row.getCount() != item.count)
             return new Preview(null, null, false);
         if (active(item) && job != null && job.active) return new Preview(row, job.plan, false);
+        boolean pending = crafting.isPreviewPending();
         var draft = crafting.previewTree(row);
         var plan = draft != null && draft.rootTree != null ? draft : row.getLastPlan();
         if (plan != null && (!row.target.equals(plan.target)
                 || plan.targetCount != item.count && !tasks.isQuantityLocked(row))) plan = null;
-        return new Preview(row, plan, crafting.isPreviewPending() || draft != null);
+        if (plan == null && pending && preview != null && preview.row == row && preview.plan != null
+                && row.target.equals(preview.plan.target)
+                && (preview.plan.targetCount == item.count || tasks.isQuantityLocked(row))) {
+            plan = preview.plan;
+        }
+        return new Preview(row, plan, pending || draft != null);
     }
 
     private void grid(CommanderWidgets k, CommanderBounds area, List<QueueEntrySnapshot> items,
@@ -521,10 +531,11 @@ final class OrderBoard {
                         host.refreshView();
                     });
         } else if (!active) {
+            boolean waiting = preview != null && preview.checking;
             String caption = tasks.terminalBusy() ? zhEn("排到下一项", "Craft next")
                     : frozen ? zhEn("继续合成", "Resume") : zhEn("开始合成", "Start");
             k.button(actions.cell(1,2,4), caption, tasks.terminalBusy() ? Icon.QUEUE_NEXT : Icon.PLAY,
-                    Style.PRIMARY, null, () -> host.startEntry(item));
+                    Style.PRIMARY, null, waiting ? null : () -> host.startEntry(item));
         }
         var rest = area.below(wrap ? 64 : 34);
         if (active) {
@@ -589,7 +600,7 @@ final class OrderBoard {
                 k.icon(menu.right(60).left(28), Icon.FIT, zhEn("显示全图", "Fit to view"), host::fitQueueTree);
                 int summary = plan.stages.size() <= 2 && plan.rootTree.children.size() <= 3
                         ? Math.min(Math.min(2, materials.size()), Math.max(0, (content.h() - 88) / pitch)) * pitch : 0;
-                k.content(content.above(summary), (x,y,w,h,mx,my) -> host.drawQueueTree(view.row, plan, folded, x,y,w,h,mx,my));
+                k.content(content.above(summary), (x,y,w,h,mx,my) -> host.drawQueueTree(view.row, plan, folded, view.checking, x,y,w,h,mx,my));
                 if (summary > 0) materialRows(k, "preview_" + item.entryId, content.bottom(summary));
                 return;
             }

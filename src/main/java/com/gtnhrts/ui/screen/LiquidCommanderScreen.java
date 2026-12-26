@@ -86,7 +86,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
         BLUEPRINTS(RtsIcons.Icon.BLUEPRINTS, "蓝图库", "Blueprints", false),
         STORAGE(RtsIcons.Icon.WORKAREA, "工作区", "Workspace", false),
         LINES(RtsIcons.Icon.LINES, "产线管理", "Production Lines", false),
-        SPECIAL(RtsIcons.Icon.SPECIAL_LEAF, "农业与研究", "Farms & Research", true),
+        SPECIAL(RtsIcons.Icon.SPECIAL_LEAF, "农业与魔法", "Farming & Magic", true),
         ORESIM(RtsIcons.Icon.ORESIM, "世界探索", "Exploration", true),
         TINKERS(RtsIcons.Icon.TINKERS, "匠魂工坊", "Tinkers' Workshop", true),
         WORLD(RtsIcons.Icon.WORLD, "建造与导航", "Build & Navigate", true),
@@ -241,6 +241,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
     private int displayedChoices;
     private List<LiquidWidgets.MenuOption> recipeChoiceOptions;
     private RecipeChoiceContext recipeChoice;
+    private TreeProcess recipeChoiceProcess;
 
     // 跨控制台实时全局搜索状态（覆盖路由页面 + 站点 + 矿脉 + 可合成配方）
     private int globalSearchBoxX, globalSearchBoxY, globalSearchBoxW, globalSearchBoxH;
@@ -567,12 +568,14 @@ public final class LiquidCommanderScreen extends GuiContainer {
         displayedChoices = 0;
         recipeChoices = null;
         recipeChoice = null;
+        recipeChoiceProcess = null;
         recipeChoiceOptions = null;
     }
 
     private void openRecipeChoices(ProductionQueue.QueueEntry entry, ProductionPlan displayed, RecipeTreeNode node,
                                    int x, int y, boolean diagnostic) {
         if (entry == null || displayed == null || node == null || node.item == null) return;
+        recipeSaveMode = RecipeSaveMode.ORDER_ONLY;
         RecipeChoiceContext choice = new RecipeChoiceContext(entry, displayed, node);
         // 缺乙烯或化反时，整单可执行性筛选会隐藏全部聚合路线。先展示可按本单选用的实际配方。
         if (diagnostic || ProductionQueue.get().requiresPatterns() || ProductionPlanner.isMoltenPolyethylene(choice.item)) {
@@ -582,8 +585,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
         openFeasibleChoices(choice, x, y);
     }
 
-    private void attachRecipeModeBar(RecipeChoiceContext choice) {
-        recipeSaveMode = RecipeSaveMode.ORDER_ONLY;
+    private void attachRecipeModeBar(RecipeChoiceContext choice, int x, int y, TreeProcess process, boolean feasibleOnly) {
         RtsTheme.Palette pal = CommanderSkin.palette();
         String[] labels = { RtsI18n.zhEn("只用这次", "This order"), RtsI18n.zhEn("保存配方", "Save recipe") };
         RtsIcons.Icon[] icons = { RtsIcons.Icon.PIN, RtsIcons.Icon.PATTERN };
@@ -592,6 +594,13 @@ public final class LiquidCommanderScreen extends GuiContainer {
                 + RtsI18n.zhEn(" · Shift 点击只用这次", " · Shift-click for this order");
         ui.setRecipeMenuModeBar(labels, icons, colors, recipeSaveMode.ordinal(),
                 idx -> recipeSaveMode = RecipeSaveMode.values()[idx], hint);
+        String[] filterLabels = { RtsI18n.zhEn("全部配方", "All recipes"), RtsI18n.zhEn("当前可合成", "Craftable now") };
+        RtsIcons.Icon[] filterIcons = { RtsIcons.Icon.LIST, RtsIcons.Icon.FILTER };
+        int[] filterColors = { pal.accent, pal.trmOk() };
+        ui.setRecipeMenuFilterBar(filterLabels, filterIcons, filterColors, feasibleOnly ? 1 : 0, idx -> {
+            if (idx == 0 && feasibleOnly) openDiagnosticChoices(choice, x, y, process);
+            else if (idx == 1 && !feasibleOnly) openFeasibleChoices(choice, x, y, process);
+        });
     }
 
     private void pickRecipeChoice(RecipeChoiceContext choice, String pin) {
@@ -605,19 +614,42 @@ public final class LiquidCommanderScreen extends GuiContainer {
     }
 
     private void openFeasibleChoices(RecipeChoiceContext choice, int x, int y) {
+        openFeasibleChoices(choice, x, y, null);
+    }
+
+    private void openFeasibleChoices(RecipeChoiceContext choice, int x, int y, TreeProcess process) {
         if (!checkRecipeChoice(choice)) return;
         cancelRecipeChoices();
         recipeChoice = choice;
+        recipeChoiceProcess = process;
         recipeChoiceOptions = new ArrayList<>();
         List<LiquidWidgets.MenuOption> actions = new ArrayList<>();
         addPatternActions(actions, choice, x, y);
+        if (choice.entry.hasRoutePin(choice.item)) {
+            actions.add(LiquidWidgets.MenuOption.action(RtsI18n.zhEn("撤销本次选择", "Clear this choice"),
+                    RtsIcons.Icon.ROTATE, false, () -> applyDiagnosticChoice(choice, null)));
+        }
+        if (process != null) {
+            actions.add(0, LiquidWidgets.MenuOption.action(zhEn("更换工序", "Choose process"),
+                    RtsIcons.Icon.CHEVRON_LEFT, false, () -> openProcessChoices(choice, x, y)));
+        }
         actions.add(LiquidWidgets.MenuOption.action(RtsI18n.zhEn("全部配方", "All recipes"),
-                RtsIcons.Icon.LIST, false, () -> openDiagnosticChoices(choice, x, y)));
+                RtsIcons.Icon.LIST, false, () -> openDiagnosticChoices(choice, x, y, process)));
+        if (cpw.mods.fml.common.Loader.isModLoaded("NotEnoughItems")) {
+            actions.add(LiquidWidgets.MenuOption.action(
+                    RtsI18n.zhEn("在 NEI 查看用料，点绿勾选择配方", "Click the green check in NEI to use this recipe"),
+                    RtsIcons.Icon.SEARCH, false,
+                    () -> {
+                        if (!checkRecipeChoice(choice)) return;
+                        ui.closePopup();
+                        openOrderInNei(choice.entry, choice.item);
+                    }));
+        }
         addDisableAction(actions, choice);
         recipeChoiceOptions.add(LiquidWidgets.MenuOption.item(RtsI18n.zhEn("正在检查库存和机器…", "Checking stock and stations…"), false, null));
-        ui.openRecipeMenu(RECIPE_CHOICE_MENU, x, y, RtsI18n.zhEn("可制作 · ", "Available · ")
-                + choice.item.displayName, actions, recipeChoiceOptions);
-        attachRecipeModeBar(choice);
+        String title = (process == null ? RtsI18n.zhEn("当前可合成", "Craftable now") : process.name()) + " · " + choice.item.displayName;
+        ui.openRecipeMenu(RECIPE_CHOICE_MENU, x, y, title, actions, recipeChoiceOptions);
+        attachRecipeModeBar(choice, x, y, process, true);
         CraftingUiApi.get().refreshChoiceStations();
         if (ClientWarmupManager.get().isStationScanPending()) {
             recipeChoices = CraftingUiApi.get().previewRecipeChoices(choice.entry, choice.displayed, choice.node, true);
@@ -628,6 +660,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
 
     private void openProcessChoices(RecipeChoiceContext choice, int x, int y) {
         if (!checkRecipeChoice(choice)) return;
+        recipeSaveMode = RecipeSaveMode.ORDER_ONLY;
         var source = InGameRecipeSource.get();
         if (!source.isIndexed()) {
             openDiagnosticChoices(choice, x, y);
@@ -664,10 +697,8 @@ public final class LiquidCommanderScreen extends GuiContainer {
             actions.add(LiquidWidgets.MenuOption.action(RtsI18n.zhEn("撤销本次选择", "Clear this choice"),
                     RtsIcons.Icon.ROTATE, false, () -> applyDiagnosticChoice(choice, null)));
         }
-        if (!ProductionQueue.get().requiresPatterns()) {
-            actions.add(LiquidWidgets.MenuOption.action(RtsI18n.zhEn("只看能合成的", "Show feasible recipes"),
-                    RtsIcons.Icon.FILTER, false, () -> openFeasibleChoices(choice, x, y)));
-        }
+        actions.add(LiquidWidgets.MenuOption.action(RtsI18n.zhEn("只看当前可合成配方", "Show craftable recipes"),
+                RtsIcons.Icon.FILTER, false, () -> openFeasibleChoices(choice, x, y, process)));
         if (cpw.mods.fml.common.Loader.isModLoaded("NotEnoughItems")) {
             actions.add(LiquidWidgets.MenuOption.action(
                     RtsI18n.zhEn("在 NEI 查看用料，点绿勾选择配方", "Click the green check in NEI to use this recipe"),
@@ -700,7 +731,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
         addDisableAction(actions, choice);
         ui.openRecipeMenu("craft_diagnostic_choices", x, y,
                 (process == null ? zhEn("选择配方", "Recipe") : process.name()) + " · " + item.displayName, actions, options);
-        attachRecipeModeBar(choice);
+        attachRecipeModeBar(choice, x, y, process, false);
     }
 
     private void openOrderInNei(ProductionQueue.QueueEntry order, ItemKey item) {
@@ -838,6 +869,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
         boolean finished = recipeChoices.finished && !waitingForChoiceScan;
         while (displayedChoices < recipeChoices.ready.size()) {
             ProductionPlan.PlannedStage stage = recipeChoices.ready.get(displayedChoices++);
+            if (recipeChoiceProcess != null && !recipeChoiceProcess.equals(TreeProcess.of(stage.recipe))) continue;
             final String pin = PinnedRecipeSpec.encodeMenuChoice(stage.recipe, stage);
             boolean current = choice.node.recipe != null && PinnedRecipeSpec.matchesExactRecipe(choice.node.recipe, pin);
             recipeChoiceOptions.add(recipeChoiceOptions.size() - 1, LiquidWidgets.MenuOption.recipe(
@@ -845,7 +877,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
         }
         if (finished) {
             recipeChoiceOptions.remove(recipeChoiceOptions.size() - 1);
-            if (recipeChoices.failed || displayedChoices == 0) {
+            if (recipeChoices.failed || recipeChoiceOptions.isEmpty()) {
                 String message = recipeChoices.failed ? RtsI18n.zhEn("查询中断，请重新右键", "Search interrupted; reopen to retry")
                         : RtsI18n.zhEn("没有能用现有材料和机器合成的配方", "No feasible recipes with current stock and stations");
                 recipeChoiceOptions.add(LiquidWidgets.MenuOption.item(message, false, null));
@@ -1373,9 +1405,14 @@ public final class LiquidCommanderScreen extends GuiContainer {
         recipes.build(k, recipeCanvas, (x, y, width, height, mx, my) -> {
             recipeCanvas.options(width < k.body.w(), view.locked() || view.pending() ? null
                     : node -> cycleRecipe(new RecipeChoiceContext(row, plan, node)));
+            Consumer<RecipeTreeNode> pick = view.stalePlan()
+                    ? node -> showToast(zhEn("正在更新合成树，请稍候", "Updating recipe tree…"))
+                    : node -> openRecipeChoices(row, plan, node, mx, my, true);
+            Consumer<RecipeTreeNode> pickProcess = view.stalePlan()
+                    ? node -> showToast(zhEn("正在更新合成树，请稍候", "Updating recipe tree…"))
+                    : node -> openProcessChoices(new RecipeChoiceContext(row, plan, node), mx, my);
             recipeCanvas.draw(mc, row, plan, collapsedTreePaths, treeMissingOnly, x, y, width, height, mx, my,
-                    view.pending(), node -> openRecipeChoices(row, plan, node, mx, my, true),
-                    node -> openProcessChoices(new RecipeChoiceContext(row, plan, node), mx, my));
+                    view.pending(), pick, pickProcess);
         }, () -> openCraftingSubTab("queue"), () -> recipeActions(view), start);
     }
 
@@ -1428,7 +1465,8 @@ public final class LiquidCommanderScreen extends GuiContainer {
             }));
         }
         actions.add(LiquidWidgets.MenuOption.item(zhEn("刷新附近设备并重算队列", "Refresh devices and replan"), false, this::replanQueue));
-        if (!TaskManager.get().isExecutingEntry(row) && !row.isToolUpgrade() && plan != null && plan.rootTree != null) {
+        if (!view.pending() && !TaskManager.get().isExecutingEntry(row) && !row.isToolUpgrade()
+                && plan != null && plan.rootTree != null) {
             var choice = new RecipeChoiceContext(row, plan, plan.rootTree);
             actions.add(LiquidWidgets.MenuOption.item(zhEn("保存配方", "Save recipe"), false,
                     () -> savePattern(choice, null)));
@@ -2353,7 +2391,10 @@ public final class LiquidCommanderScreen extends GuiContainer {
             }, mouse -> {
                 if (key == null) return;
                 if (mouse == 0) openOrderInNei(view.order(), key);
-                else if (mouse == 1) openRecipeChoices(view.order(), plan, node, pointerX, pointerY, false);
+                else if (mouse == 1) {
+                    if (view.stalePlan()) showToast(zhEn("正在更新合成树，请稍候", "Updating recipe tree…"));
+                    else openRecipeChoices(view.order(), plan, node, pointerX, pointerY, false);
+                }
             });
             if (key != null) row.child(CommanderWidgets.display(key, resolveTreeIcon(key),27).pos(1,4));
             return line.child(row);
@@ -2378,10 +2419,15 @@ public final class LiquidCommanderScreen extends GuiContainer {
     void fitQueueTree() { recipeCanvas.fit(); }
 
     void drawQueueTree(ProductionQueue.QueueEntry row, ProductionPlan plan, java.util.Set<String> folded,
-                       int x, int y, int w, int h, int mx, int my) {
-        recipeCanvas.preview(mc, row, plan, folded, x, y, w, h, mx, my,
-                node -> openRecipeChoices(row, plan, node, mx, my, true),
-                node -> openProcessChoices(new RecipeChoiceContext(row, plan, node), mx, my));
+                       boolean checking, int x, int y, int w, int h, int mx, int my) {
+        boolean stale = checking && row.getLastPlan() == null && CraftingUiApi.get().previewTree(row) == null;
+        Consumer<RecipeTreeNode> pick = stale
+                ? node -> showToast(zhEn("正在更新合成树，请稍候", "Updating recipe tree…"))
+                : node -> openRecipeChoices(row, plan, node, mx, my, true);
+        Consumer<RecipeTreeNode> pickProcess = stale
+                ? node -> showToast(zhEn("正在更新合成树，请稍候", "Updating recipe tree…"))
+                : node -> openProcessChoices(new RecipeChoiceContext(row, plan, node), mx, my);
+        recipeCanvas.preview(mc, row, plan, folded, checking, x, y, w, h, mx, my, pick, pickProcess);
     }
 
     void drawReviewTree(ProductionQueue.QueueEntry draft, ProductionPlan plan, java.util.Set<String> folded,
@@ -2932,7 +2978,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
                 case "LINES":
                     return "产线 黑箱 被动 单机代理 外置 io 输入箱 输出箱 管道 漏斗 line lines production".contains(q);
                 case "SPECIAL":
-                    return "农业 作物 农田 养蜂 蜜蜂 神秘 tc4 crops crop bee bees thaum thaumcraft".contains(q);
+                    return "农业 作物 农田 养蜂 蜜蜂 神秘时代 研究 注魔 坩埚 炼金 倍矿 血魔法 血祭坛 献血 tc4 crops crop bee bees thaum thaumcraft research infusion crucible alchemy blood magic altar".contains(q);
                 case "ORESIM":
                     return "矿脉 挖矿 油田 种子 反推 透视 esp ore ores vein veins oil radar seed".contains(q);
                 case "TINKERS":

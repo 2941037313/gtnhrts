@@ -18,9 +18,12 @@ import com.gtnhrts.compat.GtStorageTank;
 import com.gtnhrts.compat.UnifiedStorageBridge;
 import com.gtnhrts.compat.nei.RtsRecipeButton;
 import com.gtnhrts.features.bees.BeeBreedingAutoController;
+import com.gtnhrts.features.bloodmagic.BloodMagicAutoController;
 import com.gtnhrts.features.crops.CropsNhAutoController;
 import com.gtnhrts.features.mining.MiningManager;
 import com.gtnhrts.features.lootgames.PuzzleController;
+import com.gtnhrts.features.thaumcraft.Tc4CrucibleAutoController;
+import com.gtnhrts.features.thaumcraft.Tc4InfusionAutoController;
 import com.gtnhrts.navigation.NavigationEngine;
 import com.gtnhrts.navigation.api.Goals;
 import com.gtnhrts.navigation.control.InputOverrideHandler;
@@ -231,6 +234,18 @@ public final class TaskManager {
             String step = nav.getState() == NavigationEngine.State.CALCULATING
                     ? RtsI18n.zhEn("计算路线", "Finding route") : RtsI18n.zhEn("前往目标", "Walking to target");
             return new TaskReport(TaskReport.State.WORKING, what, step, nav.routeDescription(), "", "");
+        }
+        if (BloodMagicAutoController.get().isActive()) {
+            return new TaskReport(TaskReport.State.WORKING, RtsI18n.zhEn("血魔法祭坛", "Blood Altar"),
+                    BloodMagicAutoController.get().getStatusText(), "", "", "");
+        }
+        if (Tc4CrucibleAutoController.get().isActive()) {
+            return new TaskReport(TaskReport.State.WORKING, RtsI18n.zhEn("坩埚炼金", "Crucible Alchemy"),
+                    Tc4CrucibleAutoController.get().getStatusText(), "", "", "");
+        }
+        if (Tc4InfusionAutoController.get().isActive()) {
+            return new TaskReport(TaskReport.State.WORKING, RtsI18n.zhEn("奥术注魔", "Arcane Infusion"),
+                    Tc4InfusionAutoController.get().getStatusText(), "", "", "");
         }
         if (MiningManager.get().getMiner().isActive() || CropsNhAutoController.get().isActive()
                 || BeeBreedingAutoController.get().isActive()) return null; // The live activity has its own island summary.
@@ -569,7 +584,10 @@ public final class TaskManager {
 
     boolean isContainerAutomationActive() {
         return isProductionControlActive() || isBlueprintConfigActive() || activeDirectFetch != null
-                || activeDirectDeposit != null || activeCleanupOrRecovery != null || activeDirectPut != null;
+                || activeDirectDeposit != null || activeCleanupOrRecovery != null || activeDirectPut != null
+                || BloodMagicAutoController.get().isActive()
+                || Tc4CrucibleAutoController.get().isActive()
+                || Tc4InfusionAutoController.get().isActive();
     }
 
     /** 当自动生产任务、投影建造、精准拆除、箱子索引扫描、恢复/清理、打草刷种或自动寻路任一处于运行态时返回 true。 */
@@ -590,6 +608,9 @@ public final class TaskManager {
                 || activeDirectStructureBuild != null
                 || CropsNhAutoController.get().isActive()
                 || BeeBreedingAutoController.get().isActive()
+                || BloodMagicAutoController.get().isActive()
+                || Tc4CrucibleAutoController.get().isActive()
+                || Tc4InfusionAutoController.get().isActive()
                 || MiningManager.get().getMiner().isActive()
                 || NavigationEngine.get().isBusy();
     }
@@ -1124,6 +1145,9 @@ public final class TaskManager {
         if (activeBlueprintRead != null) return "蓝图读取 " + activeBlueprintRead.diagnosticDetail();
         if (CropsNhAutoController.get().isActive()) return "作物杂交 " + CropsNhAutoController.get().diagnosticContext();
         if (BeeBreedingAutoController.get().isActive()) return "蜜蜂杂交 " + BeeBreedingAutoController.get().diagnosticContext();
+        if (BloodMagicAutoController.get().isActive()) return "血魔法 " + BloodMagicAutoController.get().diagnosticContext();
+        if (Tc4CrucibleAutoController.get().isActive()) return "坩埚炼金 " + Tc4CrucibleAutoController.get().diagnosticContext();
+        if (Tc4InfusionAutoController.get().isActive()) return "奥术注魔 " + Tc4InfusionAutoController.get().diagnosticContext();
         return "独立操作";
     }
 
@@ -1778,8 +1802,17 @@ public final class TaskManager {
                 JobRecoveryManager.get().clearForOrder(mc, cancellingEntryId, cancellingTarget);
             }
         }
-        if (notify) CropsNhAutoController.get().stop();
-        else CropsNhAutoController.get().pauseBreeding();
+        if (notify) {
+            CropsNhAutoController.get().stop();
+            BloodMagicAutoController.get().stop();
+            Tc4CrucibleAutoController.get().stop();
+            Tc4InfusionAutoController.get().stop();
+        } else {
+            CropsNhAutoController.get().pauseBreeding();
+            BloodMagicAutoController.get().pause();
+            Tc4CrucibleAutoController.get().pause();
+            Tc4InfusionAutoController.get().pause();
+        }
         BeeBreedingAutoController.get().stop();
         if (notify) {
             AiAgentController.get().cancelCurrentRequest();
@@ -2567,6 +2600,9 @@ public final class TaskManager {
         if (!MiningManager.get().getMiner().isActive()
                 && !CropsNhAutoController.get().isActive()
                 && !BeeBreedingAutoController.get().isActive()
+                && !BloodMagicAutoController.get().isActive()
+                && !Tc4CrucibleAutoController.get().isActive()
+                && !Tc4InfusionAutoController.get().isActive()
                 && projectionTickCounter % 5 == 0) {
             int activeDim = ProjectionManager.dimensionOf(mc.theWorld);
             if (ProjectionManager.get().isAutoBuildEnabled() && !ProjectionManager.get().isEmpty(activeDim)) {
@@ -2594,12 +2630,21 @@ public final class TaskManager {
             }
         }
 
-        // 6b. 若 CropsNH 自动杂交育种或林业蜜蜂自动育种处于开启状态，推进其执行
+        // 6b. 若 CropsNH、养蜂、血魔法祭坛、神秘坩埚或注魔处于开启状态，推进其执行
         if (CropsNhAutoController.get().isActive()) {
             CropsNhAutoController.get().tick(mc);
         }
         if (BeeBreedingAutoController.get().isActive()) {
             BeeBreedingAutoController.get().tick(mc);
+        }
+        if (BloodMagicAutoController.get().isActive()) {
+            BloodMagicAutoController.get().tick(mc);
+        }
+        if (Tc4CrucibleAutoController.get().isActive()) {
+            Tc4CrucibleAutoController.get().tick(mc);
+        }
+        if (Tc4InfusionAutoController.get().isActive()) {
+            Tc4InfusionAutoController.get().tick(mc);
         }
 
         // 6c. [FIX-030]：当投影放置 / 拆除 / 直接动作刚结束归于空闲，且排队队列（runningQueue）已有待启动订单时，立即自动唤醒生产！

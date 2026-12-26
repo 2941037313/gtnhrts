@@ -131,7 +131,9 @@ public final class RecipeTreeNode {
         if (sample.recipe != null && sample.recipe.kind == RecipeStep.Kind.WATER_FILL
                 && sample.item.isFilledWaterBucket() && sample.children.size() == 1) {
             ItemKey empty = sample.children.get(0).item;
-            refill = parent.extraOutputs.stream().anyMatch(ret -> ret.count > 0 && ret.item.matches(empty));
+            refill = parent.extraOutputs.stream().anyMatch(ret -> ret.count > 0
+                    && (ret.item.matches(empty)
+                    || (RecipeSearch.isEmptyBucketKey(ret.item) && RecipeSearch.isEmptyBucketKey(empty))));
         }
         String note = sample.recipe == null ? sample.statusNote : productionNote(sample.recipe, sample.station, runs, made.size() > 1);
         return new RecipeTreeNode(sample.item, required, stock, produced, sample.recipe, sample.station, runs,

@@ -792,6 +792,15 @@ public final class ItemKeyAdapter {
         return CropSeedKey.suffix(stack.getTagCompound());
     }
 
+    // TC4 满源质罐共用 Thaumcraft:BlockJarFilledItem@0，按真实 Aspects NBT 区分不同源质与数量，避免仓储缓存合并。
+    private static String filledJarSuffix(ItemStack stack, String registry) {
+        if (!stack.hasTagCompound()
+                || !com.gtnhrts.compat.thaumcraft.ThaumcraftMagicBridge.FILLED_JAR_ID.equalsIgnoreCase(registry)) {
+            return "";
+        }
+        return com.gtnhrts.compat.thaumcraft.ThaumcraftMagicBridge.filledJarKeySuffix(stack.getTagCompound());
+    }
+
     public static void prepareRecipeIdentities() {
         try {
             if (GtMachineInspector.isGregTechLoaded()) ExactRecipeTags.initialize();
@@ -812,6 +821,10 @@ public final class ItemKeyAdapter {
             return ItemKey.of(regName + exact, stack.getItemDamage(), display);
         }
         regName += cropSuffix(stack, regName);
+        String jarSuffix = filledJarSuffix(stack, regName);
+        if (!jarSuffix.isEmpty()) {
+            regName += jarSuffix;
+        }
         int meta = stack.getItemDamage();
         // Bug #114：Forge OreDictionary.WILDCARD_VALUE (32767)、负数通配 meta 以及可损耗工具统一按通配 meta 匹配
         meta = MatchLogic.normalizeMeta(meta, item.isDamageable() && !item.getHasSubtypes());
@@ -850,7 +863,14 @@ public final class ItemKeyAdapter {
         } catch (Throwable t) {
             displayName = regName;
         }
-        Set<String> oreTags = hasFluidSuffix
+        if (!jarSuffix.isEmpty()) {
+            String jarDesc = com.gtnhrts.compat.thaumcraft.ThaumcraftMagicBridge.formatFilledJarAspectsShort(
+                    com.gtnhrts.compat.thaumcraft.ThaumcraftMagicBridge.parseFilledJarKeySuffix(jarSuffix));
+            if (!jarDesc.isEmpty()) {
+                displayName = displayName + " (" + jarDesc + ")";
+            }
+        }
+        Set<String> oreTags = (hasFluidSuffix || !jarSuffix.isEmpty())
                 ? Collections.emptySet()
                 : getCachedOreTags(item, meta, stack);
         return new ItemKey(regName, meta, displayName, oreTags, true);
@@ -884,6 +904,17 @@ public final class ItemKeyAdapter {
         if (key.registryId.contains("#seed=")) {
             return key.registryId.equals(baseReg + cropSuffix(stack, baseReg))
                     && MatchLogic.metasMatch(stack.getItemDamage(), key.meta);
+        }
+        if (key.registryId.contains(com.gtnhrts.compat.thaumcraft.ThaumcraftMagicBridge.JAR_KEY_PREFIX)
+                || com.gtnhrts.compat.thaumcraft.ThaumcraftMagicBridge.FILLED_JAR_ID.equalsIgnoreCase(baseReg)) {
+            String actualJarSuffix = filledJarSuffix(stack, baseReg);
+            if (key.registryId.contains(com.gtnhrts.compat.thaumcraft.ThaumcraftMagicBridge.JAR_KEY_PREFIX)) {
+                return key.registryId.equals(baseReg + actualJarSuffix)
+                        && MatchLogic.metasMatch(stack.getItemDamage(), key.meta);
+            }
+            if (!actualJarSuffix.isEmpty()) {
+                return false;
+            }
         }
         String ticSig = null;
         if (stack.hasTagCompound()) {
@@ -1001,6 +1032,13 @@ public final class ItemKeyAdapter {
             }
             if (hashIdx > 0 && key.registryId.startsWith("#seed=", hashIdx) && reg.regionMatches(true, 0, "cropsnh:", 0, 8)) {
                 net.minecraft.nbt.NBTTagCompound tag = CropSeedKey.decode(key.registryId.substring(hashIdx));
+                if (tag == null) return null;
+                out.setTagCompound(tag);
+            }
+            if (hashIdx > 0 && key.registryId.startsWith(com.gtnhrts.compat.thaumcraft.ThaumcraftMagicBridge.JAR_KEY_PREFIX, hashIdx)
+                    && com.gtnhrts.compat.thaumcraft.ThaumcraftMagicBridge.FILLED_JAR_ID.equalsIgnoreCase(reg)) {
+                net.minecraft.nbt.NBTTagCompound tag = com.gtnhrts.compat.thaumcraft.ThaumcraftMagicBridge
+                        .buildFilledJarNbtFromSuffix(key.registryId.substring(hashIdx));
                 if (tag == null) return null;
                 out.setTagCompound(tag);
             }

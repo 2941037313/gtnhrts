@@ -184,11 +184,53 @@ public final class InputOverrideHandler {
         }
     }
 
-    public static void sendUseItemFacing(Minecraft mc, ItemStack stack, Rotation rotation) {
-        withInteractionLook(mc.thePlayer, rotation, () -> {
-            syncPlayerPosAndLookPacket(mc, rotation);
-            return mc.playerController.sendUseItem(mc.thePlayer, mc.theWorld, stack);
+    public static boolean rightClickBlockWithSneak(Minecraft mc, ItemStack held, AimHit aim, boolean forceSneak) {
+        if (mc == null || mc.thePlayer == null || aim == null || aim.hit == null) return false;
+        return withInteractionLook(mc.thePlayer, aim.rotation, () -> {
+            syncPlayerPosAndLookPacket(mc, aim.rotation);
+            return rightClickBlockWithSneak(mc, held, aim.hit.blockX, aim.hit.blockY, aim.hit.blockZ,
+                    aim.hit.sideHit, aim.hit.hitVec, forceSneak);
         });
+    }
+
+    public static void sendUseItemFacing(Minecraft mc, ItemStack stack, Rotation rotation) {
+        sendUseItemFacingWithSneak(mc, stack, rotation, false);
+    }
+
+    /** 原子化同步客户端与服务端潜行包（C0B 1/2）并执行右键使用物品（如 TC4 潜行用法杖清空坩埚）。 */
+    public static void sendUseItemFacingWithSneak(Minecraft mc, ItemStack stack, Rotation rotation, boolean forceSneak) {
+        if (mc == null || mc.thePlayer == null || mc.theWorld == null || mc.playerController == null) return;
+        EntityPlayerSP player = mc.thePlayer;
+        boolean prevMoveSneak = player.movementInput != null && player.movementInput.sneak;
+        boolean prevPlayerSneak = player.isSneaking();
+        boolean sendPackets = SneakRightClickPolicy.shouldSendSneakPackets(forceSneak, prevPlayerSneak);
+        try {
+            if (forceSneak) {
+                if (player.movementInput != null) {
+                    player.movementInput.sneak = SneakRightClickPolicy.effectiveClientSneakDuringClick(true, prevMoveSneak);
+                }
+                player.setSneaking(true);
+                if (sendPackets && mc.getNetHandler() != null) {
+                    mc.getNetHandler().addToSendQueue(
+                            new net.minecraft.network.play.client.C0BPacketEntityAction(player, 1));
+                }
+            }
+            withInteractionLook(player, rotation, () -> {
+                syncPlayerPosAndLookPacket(mc, rotation);
+                return mc.playerController.sendUseItem(player, mc.theWorld, stack);
+            });
+        } finally {
+            if (forceSneak) {
+                if (player.movementInput != null) {
+                    player.movementInput.sneak = SneakRightClickPolicy.restoredMovementSneakAfterClick(prevMoveSneak);
+                }
+                player.setSneaking(prevPlayerSneak);
+                if (sendPackets && mc.getNetHandler() != null) {
+                    mc.getNetHandler().addToSendQueue(
+                            new net.minecraft.network.play.client.C0BPacketEntityAction(player, 2));
+                }
+            }
+        }
     }
 
     public void setInput(Input input, boolean state) {

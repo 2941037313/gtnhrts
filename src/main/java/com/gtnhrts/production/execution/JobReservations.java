@@ -149,11 +149,10 @@ final class JobReservations {
             Map<ItemKey, Integer> products = new LinkedHashMap<>();
             if (!primary.isFluid() && !primary.isSmelteryFluid()) products.put(primary, stage.expectedOutputCount);
             if (stage.recipe.outputChance >= 10000) {
-                for (RecipeStep.ItemAmount extra : stage.recipe.extraOutputs) {
+                for (RecipeStep.ItemAmount extra : stage.actualExtraOutputs()) {
                     if (extra == null || extra.item == null || extra.count <= 0
                             || extra.item.isFluid() || extra.item.isSmelteryFluid()) continue;
-                    int amount = (int) Math.min(Integer.MAX_VALUE, (long) extra.count * stage.batches);
-                    products.merge(extra.item, amount, StageSupplies::add);
+                    products.merge(extra.item, extra.count, StageSupplies::add);
                 }
             }
             for (var product : products.entrySet()) {

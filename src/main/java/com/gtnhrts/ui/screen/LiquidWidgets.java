@@ -437,6 +437,11 @@ public final class LiquidWidgets {
         int[] recipeModeColors;
         int recipeModeSelected;
         java.util.function.IntConsumer onRecipeModeSelect;
+        String[] recipeFilterLabels;
+        RtsIcons.Icon[] recipeFilterIcons;
+        int[] recipeFilterColors;
+        int recipeFilterSelected;
+        java.util.function.IntConsumer onRecipeFilterSelect;
         String recipeFooterHint;
         String hoverLabel;
         String hoverDetails;
@@ -775,6 +780,17 @@ public final class LiquidWidgets {
         activePopup.recipeFooterHint = footerHint;
     }
 
+    /** 为当前打开的配方弹窗附加可见的范围筛选条（全部配方 / 当前可合成）。 */
+    void setRecipeMenuFilterBar(String[] labels, RtsIcons.Icon[] icons, int[] colors, int selected,
+                                java.util.function.IntConsumer onSelect) {
+        if (activePopup == null) return;
+        activePopup.recipeFilterLabels = labels;
+        activePopup.recipeFilterIcons = icons;
+        activePopup.recipeFilterColors = colors;
+        activePopup.recipeFilterSelected = selected;
+        activePopup.onRecipeFilterSelect = onSelect;
+    }
+
     void setRecipeMenuModeSelected(int selected) {
         if (activePopup != null) activePopup.recipeModeSelected = selected;
     }
@@ -995,11 +1011,13 @@ public final class LiquidWidgets {
             // 点击触发按钮自身时平滑收起菜单，避免当帧关闭后又立即重新展开
             boolean onTrigger = mx >= activePopup.anchorX && mx < activePopup.anchorX + activePopup.anchorW
                     && my >= activePopup.anchorY && my < activePopup.anchorY + activePopup.anchorH;
+            boolean consumeOutside = activePopup.recipeActions != null
+                    || (activePopup.anchorW == 0 && activePopup.anchorH == 0);
             activePopup.open = false;
-            if (onTrigger && button == 0) {
+            if (consumeOutside || (onTrigger && button == 0)) {
                 return true;
             }
-            // 点击弹窗外部时收起菜单并向下透传事件，让用户能直接一步操作页面控件
+            // 点击下拉框外部时收起菜单并向下透传事件，让用户能直接一步操作页面控件
         }
 
         if (isOverSearchOverlay(mx, my)) {
@@ -1518,8 +1536,9 @@ public final class LiquidWidgets {
         int popW = Math.max(168, Math.min(maxPopW, contentW));
         if (ps.recipeActions != null && popW < 116 + ps.recipeActions.size() * 26) headerH += 28;
         int modeBarH = (ps.recipeModeLabels != null && ps.recipeModeLabels.length > 0) ? 30 : 0;
+        int filterBarH = (ps.recipeFilterLabels != null && ps.recipeFilterLabels.length > 0) ? 28 : 0;
         int footerHintH = (ps.recipeFooterHint != null && !ps.recipeFooterHint.isEmpty()) ? 20 : 0;
-        headerH += modeBarH;
+        headerH += modeBarH + filterBarH;
         int listH = ps.options.isEmpty() ? 38 : 0;
         for (MenuOption opt : ps.options) {
             if (opt.dividerBefore) listH += 9;
@@ -1577,7 +1596,8 @@ public final class LiquidWidgets {
         int cy = py + pad;
         if (hasHeader) {
             int modeBarH = (ps.recipeModeLabels != null && ps.recipeModeLabels.length > 0) ? 30 : 0;
-            int topHeaderH = headerH - modeBarH;
+            int filterBarH = (ps.recipeFilterLabels != null && ps.recipeFilterLabels.length > 0) ? 28 : 0;
+            int topHeaderH = headerH - modeBarH - filterBarH;
             if (ps.recipeActions != null) {
                 int buttons = ps.recipeActions.size() * 26;
                 int titleW = popW - 24 - (topHeaderH > 34 ? 0 : buttons);
@@ -1598,44 +1618,23 @@ public final class LiquidWidgets {
                     ax += 26;
                 }
             } else fItemBold.draw(fItemBold.trim(ps.title, popW - 96), px + 12, cy + 7, pal.ink);
+            int segY = cy + topHeaderH - 2;
             if (modeBarH > 0) {
-                int barY = cy + topHeaderH - 2;
-                int n = ps.recipeModeLabels.length;
-                int barW = popW - 16;
-                int segW = barW / n;
-                LiquidGlassRenderer.drawRoundedRect(px + 8, barY, barW, 24, 6.0, pal.trmWorkspaceBg());
-                for (int i = 0; i < n; i++) {
-                    int sx = px + 8 + i * segW;
-                    int sw = (i == n - 1) ? (px + 8 + barW - sx) : segW;
-                    boolean sel = i == ps.recipeModeSelected;
-                    boolean hov = ps.open && mx >= sx && mx < sx + sw && my >= barY && my < barY + 24;
-                    int col = (ps.recipeModeColors != null && i < ps.recipeModeColors.length && ps.recipeModeColors[i] != 0)
-                            ? ps.recipeModeColors[i] : pal.accent;
-                    if (sel) {
-                        LiquidGlassRenderer.drawRoundedRect(sx + 1, barY + 1, sw - 2, 22, 5.0, RtsTheme.withAlpha(col, 0.24f));
-                        LiquidGlassRenderer.drawRoundedOutline(sx + 1, barY + 1, sw - 2, 22, 5.0, 1.0f, col);
-                    } else if (hov) {
-                        LiquidGlassRenderer.drawRoundedRect(sx + 1, barY + 1, sw - 2, 22, 5.0, pal.trmInkHover());
-                    }
-                    RtsIcons.Icon ic = (ps.recipeModeIcons != null && i < ps.recipeModeIcons.length) ? ps.recipeModeIcons[i] : null;
-                    String lbl = ps.recipeModeLabels[i];
-                    RtsTrueTypeFont mf = sel ? RtsTrueTypeFont.bold(11.0f) : RtsTrueTypeFont.regular(11.0f);
-                    double tw = mf.width(lbl) + (ic != null ? 15 : 0);
-                    double tx = sx + (sw - tw) * 0.5;
-                    int fg = sel ? col : (hov ? pal.ink : pal.muted);
-                    if (ic != null) {
-                        RtsIcons.draw(ic, tx + 5.5, barY + 12.0, 11.0, fg);
-                        tx += 15;
-                    }
-                    mf.draw(lbl, tx, barY + (24 - mf.height()) * 0.5, fg);
-                    if (ps.open && ps.onRecipeModeSelect != null) {
-                        final int idx = i;
-                        popupHits.add(new HitZone(sx, barY, sw, 24, () -> {
+                drawPopupSegmentBar(ps, px + 8, segY, popW - 16, 24,
+                        ps.recipeModeLabels, ps.recipeModeIcons, ps.recipeModeColors,
+                        ps.recipeModeSelected, idx -> {
                             ps.recipeModeSelected = idx;
-                            ps.onRecipeModeSelect.accept(idx);
-                        }, null));
-                    }
-                }
+                            if (ps.onRecipeModeSelect != null) ps.onRecipeModeSelect.accept(idx);
+                        }, pal, mx, my);
+                segY += modeBarH;
+            }
+            if (filterBarH > 0) {
+                drawPopupSegmentBar(ps, px + 8, segY, popW - 16, 22,
+                        ps.recipeFilterLabels, ps.recipeFilterIcons, ps.recipeFilterColors,
+                        ps.recipeFilterSelected, idx -> {
+                            ps.recipeFilterSelected = idx;
+                            if (ps.onRecipeFilterSelect != null) ps.onRecipeFilterSelect.accept(idx);
+                        }, pal, mx, my);
             }
             if (ps.headerActionLabel != null && !ps.headerActionLabel.isEmpty() && ps.onHeaderAction != null) {
                 RtsTrueTypeFont fAct = RtsTrueTypeFont.regular(11.5f);
@@ -1750,6 +1749,42 @@ public final class LiquidWidgets {
             int fy = py + popH - pad - footerHintH + 2;
             LiquidGlassRenderer.drawRoundedRect(px + 8, fy - 2, popW - 16, 1.0, 0.5, pal.trmHairline());
             fSub.drawCentered(fSub.trim(ps.recipeFooterHint, popW - 16), px + popW * 0.5, fy + 2, pal.muted);
+        }
+    }
+
+    private void drawPopupSegmentBar(PopupState ps, int barX, int barY, int barW, int barH,
+                                     String[] labels, RtsIcons.Icon[] icons, int[] colors, int selected,
+                                     IntConsumer onSelect, RtsTheme.Palette pal, int mx, int my) {
+        int n = labels.length;
+        int segW = barW / n;
+        LiquidGlassRenderer.drawRoundedRect(barX, barY, barW, barH, 6.0, pal.trmWorkspaceBg());
+        for (int i = 0; i < n; i++) {
+            int sx = barX + i * segW;
+            int sw = (i == n - 1) ? (barX + barW - sx) : segW;
+            boolean sel = i == selected;
+            boolean hov = ps.open && mx >= sx && mx < sx + sw && my >= barY && my < barY + barH;
+            int col = (colors != null && i < colors.length && colors[i] != 0) ? colors[i] : pal.accent;
+            if (sel) {
+                LiquidGlassRenderer.drawRoundedRect(sx + 1, barY + 1, sw - 2, barH - 2, 5.0, RtsTheme.withAlpha(col, 0.24f));
+                LiquidGlassRenderer.drawRoundedOutline(sx + 1, barY + 1, sw - 2, barH - 2, 5.0, 1.0f, col);
+            } else if (hov) {
+                LiquidGlassRenderer.drawRoundedRect(sx + 1, barY + 1, sw - 2, barH - 2, 5.0, pal.trmInkHover());
+            }
+            RtsIcons.Icon ic = (icons != null && i < icons.length) ? icons[i] : null;
+            String lbl = labels[i];
+            RtsTrueTypeFont mf = sel ? RtsTrueTypeFont.bold(11.0f) : RtsTrueTypeFont.regular(11.0f);
+            double tw = mf.width(lbl) + (ic != null ? 15 : 0);
+            double tx = sx + (sw - tw) * 0.5;
+            int fg = sel ? col : (hov ? pal.ink : pal.muted);
+            if (ic != null) {
+                RtsIcons.draw(ic, tx + 5.5, barY + barH * 0.5, 11.0, fg);
+                tx += 15;
+            }
+            mf.draw(lbl, tx, barY + (barH - mf.height()) * 0.5, fg);
+            if (ps.open && onSelect != null) {
+                final int idx = i;
+                popupHits.add(new HitZone(sx, barY, sw, barH, () -> onSelect.accept(idx), null));
+            }
         }
     }
 

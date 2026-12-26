@@ -444,27 +444,10 @@ public final class CraftingUiApi {
         }
         boolean submitted = ClientWarmupManager.runWorldAsync("ui-recipe-choices:" + (++recipeChoiceSerial), () -> {
             try {
-                InGameRecipeSource source = InGameRecipeSource.get();
-                Set<String> checked = new HashSet<>();
-                if (choices.cancelled) return;
-                for (RecipeStep step : ProductionPlanner.recipeChoiceCandidates(
-                        item, node.requiredCount, stock, stations, source, feet)) {
-                    if (choices.cancelled || generation != ClientWarmupManager.currentSessionGeneration()) break;
-                    String pin = PinnedRecipeSpec.encodeIndexedChoice(step);
-                    if (!checked.add(pin)) continue;
-                    Map<String, String> selected = new LinkedHashMap<>(pins);
-                    selected.put(item.canonicalKey(), pin);
-                    ProductionPlan preview = ProductionPlanner.planWithPreview(target, count, true, stock, stations, source,
-                            selected, fluidCell, feet, null, () -> choices.cancelled
-                                    || generation != ClientWarmupManager.currentSessionGeneration());
-                    if (!preview.success) continue;
-                    for (ProductionPlan.PlannedStage stage : preview.stages) {
-                        if (PinnedRecipeSpec.matchesExactRecipe(stage.recipe, pin)) {
-                            choices.ready.add(stage);
-                            break;
-                        }
-                    }
-                }
+                collectFeasibleStages(item, node.requiredCount, target, count, stock, stations,
+                        InGameRecipeSource.get(), pins, fluidCell, feet,
+                        () -> choices.cancelled || generation != ClientWarmupManager.currentSessionGeneration(),
+                        choices.ready::add);
             } catch (java.util.concurrent.CancellationException e) {
                 choices.cancelled = true;
             } catch (RuntimeException e) {
@@ -476,6 +459,33 @@ public final class CraftingUiApi {
         });
         if (!submitted) choices.failed = choices.finished = true;
         return choices;
+    }
+
+    /** 按当前库存、机器和既定样板规则（含强制使用样板）逐条验算当前可合成的候选配方。 */
+    public static void collectFeasibleStages(ItemKey item, int nodeRequired, ItemKey target, int count,
+                                      Map<ItemKey, Integer> stock, List<WorldStation> stations,
+                                      com.gtnhrts.production.recipe.IRecipeSource source,
+                                      Map<String, String> pins, ItemKey fluidCell, BlockPos3 feet,
+                                      java.util.function.BooleanSupplier cancelled,
+                                      java.util.function.Consumer<ProductionPlan.PlannedStage> onReady) {
+        if (cancelled.getAsBoolean()) return;
+        Set<String> checked = new HashSet<>();
+        for (RecipeStep step : ProductionPlanner.recipeChoiceCandidates(item, nodeRequired, stock, stations, source, feet)) {
+            if (cancelled.getAsBoolean()) break;
+            String pin = PinnedRecipeSpec.encodeIndexedChoice(step);
+            if (!checked.add(pin)) continue;
+            Map<String, String> selected = new LinkedHashMap<>(pins);
+            selected.put(item.canonicalKey(), pin);
+            ProductionPlan preview = ProductionPlanner.planWithPreview(target, count, true, stock, stations, source,
+                    selected, fluidCell, feet, null, cancelled);
+            if (!preview.success) continue;
+            for (ProductionPlan.PlannedStage stage : preview.stages) {
+                if (PinnedRecipeSpec.matchesExactRecipe(stage.recipe, pin)) {
+                    onReady.accept(stage);
+                    break;
+                }
+            }
+        }
     }
 
     /** 终端确认页只读试算，不提前写进生产队列。启动时仍由调度器重新核实。 */
