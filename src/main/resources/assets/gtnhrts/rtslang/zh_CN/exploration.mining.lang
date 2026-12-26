@@ -1,0 +1,23 @@
+# P118 可选实测矿自动挖矿消息（UTF-8，无 BOM）。
+rts.exploration.mining.title=实测矿自动开采
+rts.exploration.mining.progress=实测矿开采进度。
+rts.exploration.mining.invalid-task-params=挖矿任务参数无效。
+rts.exploration.mining.module-disabled=实测矿开采模块已禁用。
+rts.exploration.mining.blocked=缺少必需动作或回仓绑定，挖矿无法开始。
+rts.exploration.mining.uncertain=挖矿动作未确认；重试前须核对现场。
+rts.exploration.mining.action=挖矿动作回执。
+rts.exploration.mining.reason.no_measured_target=没有可供该任务使用的实测矿床。
+rts.exploration.mining.reason.deposit_stale=实测矿床或其维度/作用域已过期。
+rts.exploration.mining.reason.no_exposed_face=没有已加载、可见且可接近的实测矿面。
+rts.exploration.mining.reason.unreachable=目标矿面不在安全触达范围内。
+rts.exploration.mining.reason.no_safe_route=没有可行走的安全撤退路线；禁止挖路逃生。
+rts.exploration.mining.reason.hazard=危险、承重风险或未知邻块阻止安全开采。
+rts.exploration.mining.reason.tool_missing=没有可用的正确工具；不会自动合成或修理。
+rts.exploration.mining.reason.tool_low=正确工具的耐久不足或仅达到保留余量。
+rts.exploration.mining.reason.inventory_full=背包空位不足；须先回仓。
+rts.exploration.mining.reason.storage_blocked=存仓无法安全接收回仓物品；请保留物品并停止。
+rts.exploration.mining.reason.deposit_unconfirmed=矿床证据或动作结果未确认；不得计数或重放。
+rts.exploration.mining.reason.no_progress=连续窗口或任务上限内无已确认进展。
+rts.exploration.mining.reason.control_lost=自动控制或有效租约不可用；挖矿暂停。
+rts.exploration.mining.reason.cancelled=挖矿任务已取消。
+rts.exploration.mining.reason.depleted=实测矿床已标记耗尽。

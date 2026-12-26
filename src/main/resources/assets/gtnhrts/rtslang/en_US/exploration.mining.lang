@@ -1,0 +1,23 @@
+# P118 optional measured-ore mining driver messages (UTF-8, no BOM).
+rts.exploration.mining.title=Measured-ore mining
+rts.exploration.mining.progress=Mining measured ore progress.
+rts.exploration.mining.invalid-task-params=Mining task parameters are invalid.
+rts.exploration.mining.module-disabled=Measured-ore mining module is disabled.
+rts.exploration.mining.blocked=Mining cannot start because a required action or return binding is unavailable.
+rts.exploration.mining.uncertain=A mining action is unconfirmed; inspect the site before retrying.
+rts.exploration.mining.action=Mining action receipt.
+rts.exploration.mining.reason.no_measured_target=No directly measured deposit is available for this task.
+rts.exploration.mining.reason.deposit_stale=The measured deposit or its dimension/scope is stale.
+rts.exploration.mining.reason.no_exposed_face=No loaded, visible and approachable measured ore face exists.
+rts.exploration.mining.reason.unreachable=The target face is outside safe reach.
+rts.exploration.mining.reason.no_safe_route=No walkable safe retreat route exists; refuse to dig a route.
+rts.exploration.mining.reason.hazard=A hazard, support risk or unknown neighbour blocks safe mining.
+rts.exploration.mining.reason.tool_missing=No present correct tool is available; crafting or repair is not automatic.
+rts.exploration.mining.reason.tool_low=The correct tool durability is not above the reserve.
+rts.exploration.mining.reason.inventory_full=Inventory space is insufficient; return items before mining.
+rts.exploration.mining.reason.storage_blocked=Storage cannot accept returned items safely; keep items and stop.
+rts.exploration.mining.reason.deposit_unconfirmed=Deposit evidence or action outcome is unconfirmed; do not count or replay it.
+rts.exploration.mining.reason.no_progress=Repeated windows or task limit produced no confirmed progress.
+rts.exploration.mining.reason.control_lost=Auto control or its valid lease is unavailable; mining is suspended.
+rts.exploration.mining.reason.cancelled=Mining task was cancelled.
+rts.exploration.mining.reason.depleted=The measured deposit is marked depleted.
