@@ -1,0 +1,12 @@
+# P124 crop-driver diagnostics and wait/progress messages (UTF-8, no BOM).
+rts.crops.driver.progress=Crop task round progress.
+rts.crops.driver.wait.growth=Waiting for observed crop growth before reviewing the field again.
+rts.crops.driver.wait.replan=Waiting before reviewing fields and replanning.
+rts.crops.driver.diag.201=Crop task parameters are invalid.
+rts.crops.driver.diag.202=No feasible crop plan exists for the current targets, parents, seeds or fields.
+rts.crops.driver.diag.203=The round, wait or no-progress budget was exhausted before the target was observed.
+rts.crops.driver.diag.204=The bounded replanning budget was exhausted.
+rts.crops.driver.diag.205=A field, slot or parent is occupied or does not match the observed site.
+rts.crops.driver.diag.206=Crop run or seed-bank data is corrupt or too new; it is isolated read-only.
+rts.crops.driver.diag.207=The last parent or seed source is protected; explicit player confirmation is required.
+rts.crops.driver.diag.208=The seed lineage view disagrees with observed stock; observed stock is authoritative.
