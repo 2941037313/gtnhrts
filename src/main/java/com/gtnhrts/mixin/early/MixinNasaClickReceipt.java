@@ -5,6 +5,7 @@ import com.gtnhrts.production.execution.actions.NasaClickReceipt;
 import com.gtnhrts.production.execution.HeadlessContainerHelper;
 import com.gtnhrts.production.execution.ManualDelivery;
 import com.gtnhrts.production.execution.gui.ClickReceipts;
+import com.gtnhrts.production.execution.gui.InventoryReturnSync;
 import com.gtnhrts.production.execution.actions.PortClickReceipt;
 import net.minecraft.client.network.NetHandlerPlayClient;
 import net.minecraft.client.Minecraft;
@@ -53,17 +54,25 @@ public abstract class MixinNasaClickReceipt {
             var window = number == 0 ? mc.thePlayer.inventoryContainer : mc.thePlayer.openContainer;
             int size = packet.func_148910_d().length;
             ChestWindowSync.applied(window, number, size);
-            if (window != null && window.windowId == number && window.inventorySlots.size() == size)
+            if (window != null && window.windowId == number && window.inventorySlots.size() == size) {
+                if (number == 0) InventoryReturnSync.windowApplied(window);
                 ClickReceipts.live().windowApplied(this, window, number);
+            }
         }
     }
 
     @Inject(method = "handleSetSlot", at = @At("RETURN"))
-    private void gtnhrts$cursorReceived(S2FPacketSetSlot packet, CallbackInfo ci) {
-        if (packet.func_149175_c() != -1 || packet.func_149173_d() != -1) return;
+    private void gtnhrts$slotReceived(S2FPacketSetSlot packet, CallbackInfo ci) {
+        int number = packet.func_149175_c();
+        if (number != 0 && (number != -1 || packet.func_149173_d() != -1)) return;
         Minecraft mc = Minecraft.getMinecraft();
         if (mc.thePlayer == null || (Object) mc.getNetHandler() != this) return;
         var open = mc.thePlayer.openContainer;
+        if (number == 0) {
+            if (open != null && open.windowId == 0)
+                InventoryReturnSync.slotApplied(mc.thePlayer.inventoryContainer, packet.func_149173_d());
+            return;
+        }
         ClickReceipts.live().cursorApplied(this, open == null || open.windowId == 0
                 ? mc.thePlayer.inventoryContainer : open);
     }

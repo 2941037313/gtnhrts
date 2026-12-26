@@ -3,6 +3,7 @@ package com.gtnhrts.production.execution;
 import com.gtnhrts.GtnhRtsMod;
 import com.gtnhrts.production.execution.gui.ClickReceipts;
 import com.gtnhrts.production.execution.gui.GuiClickDriver;
+import com.gtnhrts.production.execution.gui.InventoryReturnSync;
 import com.gtnhrts.building.topdown.client.screen.standalone.BuilderScreen;
 import com.gtnhrts.client.AutoInputGuard;
 import com.gtnhrts.compat.UnifiedStorageBridge;
@@ -650,6 +651,7 @@ public final class HeadlessContainerHelper {
         }
 
         if (retainCursorWindow(open, mc.thePlayer.inventory)) return;
+        InventoryReturnSync.closing(mc.thePlayer, open);
         if (isHeadlessHostScreen(mc) || (activeHeadlessGui != null && activeHeadlessGui.inventorySlots == open)) {
             int wid = open.windowId;
             try {

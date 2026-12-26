@@ -8,7 +8,7 @@ import net.minecraft.item.ItemStack;
 import java.util.ArrayList;
 import java.util.List;
 
-/** Only used to decide whether a resynchronized click already took effect. Never replays clicks. */
+/** Tracks changed slots for resync checks and the return to window 0. Never replays clicks. */
 public final class ClickPrediction {
     private final InventoryPlayer player;
     private final Container window;
@@ -100,6 +100,11 @@ public final class ClickPrediction {
             ItemStack current = slot.getStack();
             boolean changed = !same(before.get(i), current);
             if (!changed && before.size() > 1) continue;
+            if (changed && window.windowId > 0 && slot.inventory == player) {
+                int bagIndex = slot.getSlotIndex();
+                if (bagIndex >= 0 && bagIndex < player.mainInventory.length)
+                    InventoryReturnSync.changed(window, bagIndex);
+            }
             ItemStack after = ItemStack.copyItemStack(current);
             receipts.expect(index, () -> window.getSlot(index) == slot && same(after, slot.getStack()), changed);
         }
