@@ -3,7 +3,9 @@ package com.gtnhrts.production.execution.actions;
 import com.gtnhrts.GtnhRtsMod;
 import com.gtnhrts.client.RtsI18n;
 import com.gtnhrts.compat.UnifiedStorageBridge;
+import com.gtnhrts.compat.FunctionalDrawer;
 import com.gtnhrts.production.execution.HeadlessContainerHelper;
+import com.gtnhrts.production.execution.gui.ClickReceipts;
 import com.gtnhrts.production.execution.gui.ContainerSlotAdapter;
 import com.gtnhrts.production.execution.gui.FluidGuiHelper;
 import com.gtnhrts.production.execution.gui.GuiClickDriver;
@@ -124,6 +126,19 @@ public final class PutItemAction implements IExecutionStep {
     private ItemStack terminalStack;
     private Container aeWindow;
     private final Ae2WindowCache network = new Ae2WindowCache();
+    private FunctionalDrawerAction drawer;
+    private UnifiedStorageBridge.FluidExchange drain;
+    private Ae2FluidTransfer aeFluid;
+    private boolean drainDrawer;
+
+    public static PutItemAction drainContainer(BlockPos3 pos, ItemStack stack, int slot,
+                                               UnifiedStorageBridge.FluidExchange exchange, boolean drawer) {
+        var action = new PutItemAction(pos, exchange.fluid(), stack, slot);
+        action.drain = exchange;
+        action.drainDrawer = drawer;
+        action.remainingCount = 1;
+        return action;
+    }
 
     public PutItemAction(BlockPos3 pos, ItemKey item, ItemStack stack, int slot) {
         this(pos, item, stack.stackSize);
@@ -169,9 +184,31 @@ public final class PutItemAction implements IExecutionStep {
             failureReason = "Not in world";
             return Status.FAILED;
         }
+        if ((drain == null || drainDrawer) && drawer == null && phase == Phase.WALK_AND_OPEN
+                && !WorldStation.isZeroWalkVirtualStorage(targetPos)) {
+            TileEntity host = mc.theWorld.getTileEntity(targetPos.x, targetPos.y, targetPos.z);
+            if (drainDrawer) {
+                var tanks = FunctionalDrawer.tanks(host);
+                var tank = tanks == null ? null : tanks.destination(drain.fluid(), drain.amount());
+                if (tank == null) {
+                    failureReason = RtsI18n.zhEn("流体抽屉或剩余容量已变化", "Fluid drawer or space changed");
+                    return Status.FAILED;
+                }
+                drawer = FunctionalDrawerAction.liquid(mc, targetPos, host, terminalSlot, terminalStack, clicker, tank, drain);
+            } else if (FunctionalDrawer.isDrawer(host))
+                drawer = new FunctionalDrawerAction(mc, targetPos, host, itemKey, remainingCount, terminalSlot, terminalStack, clicker);
+        }
+        if (drawer != null) {
+            Status result = drawer.tick(mc);
+            failureReason = drawer.failure();
+            return result;
+        }
         if (!StorageAccessConfig.get().canPutDirectly(targetPos)
+                || drain != null && StationRegistry.get().isAutomationBufferStorage(mc.theWorld, targetPos)
                 || (terminalSlot >= 0 && !StationRegistry.get().acceptsTerminalDeposit(targetPos,
                         com.gtnhrts.navigation.control.InputOverrideHandler.getPlayerFeet(mc.thePlayer)))) {
+            if (aeFluid != null) throw new ClickReceipts.Hold(RtsI18n.zhEn("ME 卸液权限已变化，请核对容器",
+                    "ME deposit access changed. Check the container"));
             failureReason = RtsI18n.zhEn("目标禁止存入物品 ", "Deposit disabled at ") + targetPos;
             cancel(mc);
             return Status.FAILED;
@@ -195,14 +232,38 @@ public final class PutItemAction implements IExecutionStep {
                 Container open = HeadlessContainerHelper.getOpenServerContainer(mc);
                 boolean ae = UnifiedStorageBridge.isAe2MonitorableContainer(open);
                 if ((aeWindow != null && (aeWindow != open || !network.matches(mc, open, targetPos)))
-                        || (WorldStation.AE2_WIRELESS_POS.equals(targetPos) && !ae)) {
+                        || ((drain != null || WorldStation.AE2_WIRELESS_POS.equals(targetPos)) && !ae)) {
                     StationRegistry.get().invalidateAe2Snapshot(targetPos);
+                    if (aeFluid != null) throw new ClickReceipts.Hold(RtsI18n.zhEn("ME 卸液时窗口已变化，请核对容器",
+                            "ME window changed during deposit. Check the container"));
                     failureReason = RtsI18n.zhEn("存入时 AE2 窗口已变化", "AE2 window changed during deposit");
                     return Status.FAILED;
                 }
                 if (open == null) {
                     if (terminalSlot >= 0) return terminalResult();
                     return movedTotal > 0 ? Status.DONE : Status.FAILED;
+                }
+                if (drain != null) {
+                    if (aeFluid == null) {
+                        if (!network.observe(mc, open, targetPos)) return Status.RUNNING;
+                        if (network.published() && UnifiedStorageBridge.readAe2Snapshot(mc, open).fluidChannel())
+                            aeFluid = Ae2FluidTransfer.drain(mc, open, clicker, terminalSlot, terminalStack);
+                        if (aeFluid == null) {
+                            failureReason = RtsI18n.zhEn("请检查 ME 流体通道、容器和背包空位",
+                                    "Check the ME fluid channel, container and inventory space");
+                            phase = Phase.CLOSING;
+                        }
+                        return Status.RUNNING;
+                    }
+                    if (!aeFluid.tick(mc, targetPos, network, clicker)) return Status.RUNNING;
+                    failureReason = aeFluid.failure();
+                    if (failureReason.isEmpty()) {
+                        movedTotal = 1;
+                        remainingCount = 0;
+                    }
+                    aeFluid = null;
+                    phase = Phase.CLOSING;
+                    return Status.RUNNING;
                 }
                 // Bug #111：按 tick 节拍推进的 ModularUI 流体槽倾倒状态机（拿起单元 -> 等待光标同步 -> 点击流体槽 -> 放回空容器 -> 实测核验）
                 if (pendingFluidTank != null) {
@@ -590,11 +651,20 @@ public final class PutItemAction implements IExecutionStep {
 
     @Override
     public String getStatusText() {
+        if (drain != null) return (drainDrawer ? RtsI18n.zhEn("正在向抽屉存入 ", "Storing in drawer · ")
+                : RtsI18n.zhEn("正在向 ME 存入 ", "Storing in ME · "))
+                + itemKey.displayName + " " + drain.amount() + " mB";
         if (WorldStation.AE2_WIRELESS_POS.equals(targetPos))
             return RtsI18n.zhEn("正在通过无线终端存入 ", "Storing via wireless terminal · ") + itemKey.displayName;
         return RtsI18n.zhEn(
                 "装填 " + itemKey.displayName + " -> @" + targetPos + " (已放入 " + movedTotal + ")",
                 "Loading " + itemKey.displayName + " -> @" + targetPos + " (inserted " + movedTotal + ")");
+    }
+
+    public String completionText() {
+        if (drain == null) return RtsI18n.zhEn("装填完成", "Loading complete");
+        return (drainDrawer ? RtsI18n.zhEn("已向抽屉存入 ", "Stored in drawer · ")
+                : RtsI18n.zhEn("已向 ME 存入 ", "Stored in ME · ")) + itemKey.displayName + " " + drain.amount() + " mB";
     }
 
     @Override
@@ -604,6 +674,7 @@ public final class PutItemAction implements IExecutionStep {
 
     @Override
     public void cancel(Minecraft mc) {
+        if (drawer != null) drawer.cancel(mc);
         walkAction.cancel(mc);
         clicker.clear();
         HeadlessContainerHelper.closeServerContainerSafely(mc);

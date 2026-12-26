@@ -141,7 +141,8 @@ public final class StorageDrawerBridge {
         Boolean cached = CTRL_OR_SLAVE_CLASS_CACHE.get(cls);
         if (cached != null) return cached;
         String n = cls.getName();
-        boolean match = n.contains("storagedrawers") && (n.contains("Controller") || n.contains("Slave"));
+        boolean match = FunctionalDrawer.networkView(n)
+                || n.contains("storagedrawers") && (n.contains("Controller") || n.contains("Slave"));
         CTRL_OR_SLAVE_CLASS_CACHE.putIfAbsent(cls, match);
         return match;
     }
@@ -212,6 +213,7 @@ public final class StorageDrawerBridge {
     /** 若 {@code te} 是 StorageDrawers 抽屉方块（可点击取物的抽屉 TileEntity，而非普通箱子），则返回 true。 */
     public static boolean isDrawerTile(TileEntity te) {
         if (te == null) return false;
+        if (FunctionalDrawer.isDrawer(te)) return true;
         init();
         if (!available) return false;
         return clsTileDrawers.isInstance(te);
@@ -228,7 +230,7 @@ public final class StorageDrawerBridge {
      */
     public static boolean isClientSyncedStorage(TileEntity te) {
         if (te == null) return false;
-        return isDrawerGroup(te)
+        return isDrawerGroup(te) || FunctionalDrawer.isFluidDrawer(te)
                 || UnifiedStorageBridge.isJabbaBarrel(te)
                 || UnifiedStorageBridge.isGtDigitalChest(te)
                 || UnifiedStorageBridge.isGtDigitalTank(te)
@@ -242,6 +244,19 @@ public final class StorageDrawerBridge {
     public static java.util.Map<ItemKey, Integer> readContents(TileEntity te) {
         java.util.Map<ItemKey, Integer> out = new java.util.LinkedHashMap<>();
         if (te == null) return out;
+        if (FunctionalDrawer.isFluidDrawer(te)) {
+            var tanks = FunctionalDrawer.tanks(te);
+            if (tanks != null) tanks.addStock(out);
+            return out;
+        }
+        if (FunctionalDrawer.isDrawer(te)) {
+            var view = FunctionalDrawer.read(te);
+            if (view != null) for (var slot : view.slots()) {
+                if (slot.count() > 0) com.gtnhrts.world.StationRegistry.addStackAndContainedFluid(out,
+                        slot.template(), slot.count());
+            }
+            return out;
+        }
         if (isDrawerGroup(te)) {
             try {
                 int count = (Integer) mGetDrawerCount.invoke(te);
@@ -301,6 +316,7 @@ public final class StorageDrawerBridge {
     /** 若 {@code te} 实现了 {@code IDrawerGroup}（普通抽屉、压缩抽屉、抽屉控制器/从机），则返回 true。 */
     public static boolean isDrawerGroup(TileEntity te) {
         if (te == null) return false;
+        if (FunctionalDrawer.isDrawer(te)) return true;
         init();
         if (!available) return false;
         return clsIDrawerGroup.isInstance(te);
@@ -308,6 +324,7 @@ public final class StorageDrawerBridge {
 
     /** 返回抽屉 TileEntity 正面的朝向索引（2=北 NORTH，3=南 SOUTH，4=西 WEST，5=东 EAST）。 */
     public static int getFrontSide(TileEntity te) {
+        if (FunctionalDrawer.isDrawer(te) || FunctionalDrawer.isFluidDrawer(te)) return FunctionalDrawer.front(te);
         if (!isDrawerTile(te)) return 3;
         try {
             return (Integer) mGetDirection.invoke(te);
@@ -327,6 +344,17 @@ public final class StorageDrawerBridge {
 
     /** 返回该抽屉内存储物品的摘要标签（例如单槽显示 {@code "橡木"}，多槽抽屉显示 {@code "橡木 +3"}）。 */
     public static String getPrimaryItemDisplayName(TileEntity te) {
+        if (FunctionalDrawer.isDrawer(te)) {
+            var view = FunctionalDrawer.read(te);
+            if (view == null) return "";
+            String label = "";
+            int populated = 0;
+            for (var slot : view.slots()) {
+                if (slot.amount() <= 0) continue;
+                if (populated++ == 0) label = slot.template().getDisplayName();
+            }
+            return populated > 1 ? label + " +" + (populated - 1) : label;
+        }
         if (!isDrawerGroup(te)) return "";
         try {
             int count = (Integer) mGetDrawerCount.invoke(te);
@@ -353,6 +381,10 @@ public final class StorageDrawerBridge {
 
     /** 返回 {@code IDrawerGroup} TileEntity 中已启用且为空的子槽位数量。 */
     public static int countEmptyDrawerSlots(TileEntity te) {
+        if (FunctionalDrawer.isDrawer(te)) {
+            var view = FunctionalDrawer.read(te);
+            return view == null ? 0 : view.freeSlots();
+        }
         if (!isDrawerGroup(te)) return 0;
         int free = 0;
         try {
@@ -374,6 +406,10 @@ public final class StorageDrawerBridge {
     /** 在 {@code te} 中查找第一个存有匹配 {@code wanted} 物品的抽屉槽位。 */
     public static SlotMatch findMatchingSlot(TileEntity te, ItemKey wanted) {
         if (wanted == null || !isDrawerTile(te)) return null;
+        if (FunctionalDrawer.isDrawer(te)) {
+            var view = FunctionalDrawer.read(te);
+            return view == null ? null : view.find(wanted);
+        }
         try {
             int count = (Integer) mGetDrawerCount.invoke(te);
             for (int i = 0; i < count; i++) {
@@ -436,6 +472,7 @@ public final class StorageDrawerBridge {
      * （{@code 1x2}、{@code 2x2}、{@code 压缩抽屉}）的象限中心。
      */
     public static float[] computeHitCoordsForSlot(World world, BlockPos3 pos, TileEntity te, int targetSlot) {
+        if (FunctionalDrawer.isDrawer(te)) return FunctionalDrawer.point(te, targetSlot);
         int side = getFrontSide(te);
         int rot = getRotation(te);
         Block block = world != null ? world.getBlock(pos.x, pos.y, pos.z) : null;
@@ -443,7 +480,7 @@ public final class StorageDrawerBridge {
         int slotCount = resolveDrawerSlotCount(block, te);
 
         float[] fallback = HitCoordMath.facePoint(side, 0.5F, 0.5F, halfDepth);
-        if (block == null || !clsBlockDrawers.isInstance(block) || mGetDrawerSlot == null) {
+        if (block == null || clsBlockDrawers == null || !clsBlockDrawers.isInstance(block) || mGetDrawerSlot == null) {
             return fallback;
         }
 
@@ -466,13 +503,15 @@ public final class StorageDrawerBridge {
      * 让玩家视角合法对准抽屉正面，挥动手臂，并发送 StorageDrawers 官方的
      * {@code BlockClickMessage} 以取出 1 个物品或整组物品。
      */
-    public static boolean sendTakeClick(Minecraft mc, BlockPos3 pos, int side,
-                                        float hx, float hy, float hz, boolean takeFullStack) {
+    public static boolean sendTakeClick(Minecraft mc, BlockPos3 pos, TileEntity tile, int slot, boolean takeFullStack) {
+        if (mc == null || mc.thePlayer == null || mc.theWorld == null || !isDrawerTile(tile) || tile.isInvalid()
+                || mc.theWorld.getTileEntity(pos.x, pos.y, pos.z) != tile) return false;
+        if (FunctionalDrawer.isDrawer(tile)) return FunctionalDrawer.take(mc, pos, tile, slot, takeFullStack);
         init();
-        if (!available || sdNetwork == null || ctorBlockClickMessage == null
-                || mc == null || mc.thePlayer == null) {
-            return false;
-        }
+        if (!available || sdNetwork == null || ctorBlockClickMessage == null) return false;
+        int side = getFrontSide(tile);
+        float[] hit = computeHitCoordsForSlot(mc.theWorld, pos, tile, slot);
+        float hx = hit[0], hy = hit[1], hz = hit[2];
         try {
             // 抽屉消息自带命中点，只有允许自动转向时才需要转动本地镜头。
             InputOverrideHandler input = NavigationEngine.get().input();

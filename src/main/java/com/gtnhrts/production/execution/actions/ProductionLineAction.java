@@ -740,8 +740,7 @@ public final class ProductionLineAction implements IExecutionStep {
                 StorageDrawerBridge.SlotMatch match = StorageDrawerBridge.findMatchingSlot(te, harvestItem());
                 int nowInv = countTargetInPlayerInv(mc);
                 if (drawerPickup != null) {
-                    var result = drawerPickup.check(nowInv, match == null ? -1 : match.slotIndex,
-                            match == null ? 0 : match.storedCount);
+                    var result = drawerPickup.check(mc, te, nowInv, match);
                     if (result == StorageFetchAction.DrawerReceipt.UNCERTAIN)
                         throw new ClickReceipts.Hold("产线抽屉未能确认收货，请检查背包 @" + activePortPos);
                     if (result != StorageFetchAction.DrawerReceipt.RECEIVED) return Status.RUNNING;
@@ -782,13 +781,11 @@ public final class ProductionLineAction implements IExecutionStep {
                     run.outputBlockedByInventory = true;
                     return finishHarvestAfterOptionalTopUp(mc);
                 }
-                int side = StorageDrawerBridge.getFrontSide(te);
-                float[] hit = StorageDrawerBridge.computeHitCoordsForSlot(mc.theWorld, activePortPos, te, match.slotIndex);
                 drawerHost = te;
                 transferLink = mc.getNetHandler();
-                drawerPickup = new StorageFetchAction.DrawerWithdrawal(harvestItem(), nowInv, match.slotIndex,
-                        match.storedCount, (takeStack ? count : 1) * perCellMb);
-                if (!StorageDrawerBridge.sendTakeClick(mc, activePortPos, side, hit[0], hit[1], hit[2], takeStack))
+                drawerPickup = StorageFetchAction.DrawerWithdrawal.begin(mc, te, harvestItem(), nowInv, match,
+                        takeStack ? count : 1, perCellMb, true);
+                if (!StorageDrawerBridge.sendTakeClick(mc, activePortPos, te, match.slotIndex, takeStack))
                     throw new ClickReceipts.Hold("产线抽屉取物结果不明 @" + activePortPos);
                 drawerCooldownTicks = 3;
                 return Status.RUNNING;

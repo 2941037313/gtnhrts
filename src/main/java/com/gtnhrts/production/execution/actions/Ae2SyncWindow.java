@@ -21,6 +21,7 @@ public final class Ae2SyncWindow {
     private int size;
     private long signature;
     private long revision;
+    private boolean fluidChannel;
 
     static long signature(List<StoredEntry> entries) {
         long result = 0;
@@ -48,8 +49,15 @@ public final class Ae2SyncWindow {
             reset();
             return false;
         }
-        long types = revision == snapshot.inventoryRevision() ? signature : signature(snapshot.entries());
-        boolean ready = observe(ticks, open, open.windowId, snapshot.entries().size(), types);
+        // 通道设置包可独立于库存包到达。通道改变时不能沿用同一库存版本的旧签名。
+        if (fluidChannel != snapshot.fluidChannel()) {
+            fluidChannel = snapshot.fluidChannel();
+            size = -1;
+            revision = 0;
+        }
+        long types = revision == snapshot.inventoryRevision() ? signature
+                : signature(snapshot.entries()) ^ (snapshot.fluids().keySet().hashCode() * 0x9e3779b97f4a7c15L);
+        boolean ready = observe(ticks, open, open.windowId, snapshot.entries().size() + snapshot.fluids().size(), types);
         revision = snapshot.inventoryRevision();
         return ready;
     }

@@ -3,6 +3,7 @@ package com.gtnhrts.ui.screen;
 import com.gtnhrts.RtsConfig;
 import com.gtnhrts.api.ui.CraftingUiApi;
 import com.gtnhrts.compat.UnifiedStorageBridge;
+import com.gtnhrts.compat.FunctionalDrawer;
 import com.gtnhrts.compat.nei.NeiBridge;
 import com.gtnhrts.production.execution.HeadlessContainerHelper;
 import com.gtnhrts.production.execution.TaskManager;
@@ -500,6 +501,9 @@ final class CraftTerminal {
         if (host.isModalOpen()) return;
         hovered = ItemKeyAdapter.fromStack(stack);
         String name = stack.getDisplayName() + (stack.stackSize > 1 ? " × " + stack.stackSize : "");
+        if (ItemKeyAdapter.getContainedFluid(stack.copy()) != null && (UnifiedStorageBridge.ae2FluidExchange(stack, null) != null
+                || FunctionalDrawer.exchange(stack, null) != null))
+            name += zhEn(" · Ctrl + Shift + 左键 卸液一件", " · Ctrl + Shift-click to drain one container");
         ui.deferTooltip(name, host.pointerX(), host.pointerY());
     }
 
@@ -512,6 +516,13 @@ final class CraftTerminal {
         }
         if (button == 1 || !GuiScreen.isShiftKeyDown()) { clickInventory(index, button); return; }
         if (stack == null || busy()) return;
+        if (GuiScreen.isCtrlKeyDown()) {
+            boolean stored = TaskManager.get().depositTerminalFluid(index, stack.copy());
+            toast.accept(stored ? TaskManager.get().getLastNotice()
+                    : zhEn("需要兼容的已装液容器和可写 ME 终端或流体抽屉",
+                            "Requires a filled container and writable ME terminal or fluid drawer"));
+            return;
+        }
         boolean ok = TaskManager.get().depositTerminalSlot(index, stack.copy());
         var player = Minecraft.getMinecraft().thePlayer;
         if (!ok && UnifiedStorageBridge.hasLinkedWirelessTerminal(player) && !UnifiedStorageBridge.canOpenWirelessStorage(player)) {

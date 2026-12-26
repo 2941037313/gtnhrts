@@ -109,7 +109,7 @@ public final class ClickPrediction {
 
     // IC2 and other renderers can attach an empty tag to an otherwise untagged stack.
     // Never ignore actual metadata, fluid contents, charge, tool state or named tags.
-    static boolean same(ItemStack a, ItemStack b) {
+    public static boolean same(ItemStack a, ItemStack b) {
         return a == b || a != null && b != null && a.stackSize == b.stackSize && sameKind(a, b);
     }
 
