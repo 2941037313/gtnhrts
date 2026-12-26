@@ -57,6 +57,12 @@ public final class ProductionPlan {
             return WorldStation.estimateDurationTicksOn(station, recipe, batches);
         }
 
+        /** These stages can keep processing after the player has left the station. */
+        public boolean runsIndependently() {
+            return recipe.isMachineRecipe() || recipe.isProductionLineRecipe()
+                    || recipe.kind == RecipeStep.Kind.TIC_SMELTERY_MELT;
+        }
+
         @Override
         public String toString() {
             String where = station != null ? station.displayName
@@ -153,6 +159,7 @@ public final class ProductionPlan {
     public final int fluidCellBootstrapStageIndex;
     /** 从每个阶段到最终目标产物的自底向上 DAG 关键路径耗时（单位：tick）。 */
     private final int[] criticalPathTicks;
+    private final int[] downstreamMachineTicks;
     private final int[] dependencyLayers;
     private transient volatile ProductionTimeline previewTimeline;
 
@@ -219,7 +226,8 @@ public final class ProductionPlan {
         }
         this.routeDiagnosticNote = note;
         this.fluidCellBootstrapStageIndex = fluidCellBootstrapStageIndex;
-        this.criticalPathTicks = computeCriticalPaths(this.stages);
+        this.downstreamMachineTicks = new int[this.stages.size()];
+        this.criticalPathTicks = computeCriticalPaths(this.stages, downstreamMachineTicks);
         this.dependencyLayers = new int[this.stages.size()];
         for (int i = 0; i < this.stages.size(); i++) {
             for (int dep : this.stages.get(i).dependsOn) {
@@ -259,7 +267,12 @@ public final class ProductionPlan {
         }
     }
 
-    private static int[] computeCriticalPaths(List<PlannedStage> stages) {
+    /** Longest individual machine operation this step helps unlock, excluding itself. */
+    public int downstreamMachineTicks(int index) {
+        return downstreamMachineTicks[index];
+    }
+
+    private static int[] computeCriticalPaths(List<PlannedStage> stages, int[] downstream) {
         int n = stages == null ? 0 : stages.size();
         int[] cp = new int[n];
         if (n == 0) return cp;
@@ -267,12 +280,14 @@ public final class ProductionPlan {
         int[] maxChild = new int[n];
         for (int i = n - 1; i >= 0; i--) {
             PlannedStage s = stages.get(i);
-            long total = (long) Math.max(1, s.estimatedDurationTicks()) + maxChild[i];
+            int duration = Math.max(1, s.estimatedDurationTicks());
+            long total = (long) duration + maxChild[i];
+            int machine = s.runsIndependently() ? Math.max(duration, downstream[i]) : downstream[i];
             cp[i] = (int) Math.min(Integer.MAX_VALUE, total);
             for (int dep : s.dependsOn) {
-                if (dep >= 0 && dep < i && cp[i] > maxChild[dep]) {
-                    maxChild[dep] = cp[i];
-                }
+                if (dep < 0 || dep >= i) continue;
+                maxChild[dep] = Math.max(maxChild[dep], cp[i]);
+                downstream[dep] = Math.max(downstream[dep], machine);
             }
         }
         return cp;

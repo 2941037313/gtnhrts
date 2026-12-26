@@ -2153,17 +2153,14 @@ public final class ProductionJob {
             }
         }
 
-        // 当前工作台可以连续合成时，先完成手头的材料，避免中途关窗。
+        // Reuse a settled workbench unless an idle, long-running machine can start now.
+        ProductionPlan.PlannedStage openCraftStage = null;
         if (!pauseNewDispatches && openCraftingStationPos != null) {
             if (retainedGrid == null || !retainedGrid.canHandOff(mc)) {
                 retainedGrid = null;
                 openCraftingStationPos = null;
             } else {
-                ProductionPlan.PlannedStage openCraftStage = findReadyInHandCraftForOpenStation(mc);
-                if (openCraftStage != null) {
-                    launchPendingStage(mc, openCraftStage, feet);
-                    return;
-                }
+                openCraftStage = findReadyInHandCraftForOpenStation(mc);
             }
         }
 
@@ -2193,6 +2190,29 @@ public final class ProductionJob {
                 launchPendingStage(mc, supply, feet);
                 return;
             }
+        }
+        boolean canLaunchMachine = !pauseNewDispatches && getRunningMachineCount() < MAX_CONCURRENT_MACHINES
+                && freeSlots > 4;
+        PendingChoice machine = canLaunchMachine ? choosePending(mc, feet, true, false) : null;
+        int startTicks = machine == null ? 0 : machine.priority.readyTicks();
+        int refillTicks = refillPriority(mc, readyToCollect);
+        // Never interrupt a transaction. This is a hand-off between two finished actions.
+        if (!pauseNewDispatches && !cellBootstrapPending() && stickyFetchStageIdx < 0
+                && (openCraftStage == null || bucketSlotGrowth(openCraftStage) >= 0)) {
+            if (refillTicks > 0 && refillTicks >= startTicks) {
+                executeReadyCollect(mc, readyToCollect);
+                return;
+            }
+            if (startTicks > 0 && machine.priority.bucketOrder() <= 0
+                    && (!machine.stage.recipe.producesFluid() || FluidContainers.stageConsumesFluid(machine.stage)
+                        || FluidContainers.countTotalEmptyUniversalCells(mc) >= cellTarget())) {
+                launchPendingStage(mc, machine.stage, feet);
+                return;
+            }
+        }
+        if (openCraftStage != null) {
+            launchPendingStage(mc, openCraftStage, feet);
+            return;
         }
         double readyCollectDist = computeCollectDistanceBlocks(readyToCollect, feet);
         boolean readyCollectNow = readyToCollect != null && readyToCollect.isReadyToCollectNow(mc, jobTick);
@@ -2226,9 +2246,9 @@ public final class ProductionJob {
         // 优先级 0：从第 0 tick 起优先启动慢速关键路径机器（如电解机产氧、工业高炉 EBF、LCR、高压釜）、
         // UFC 初始制作、可回收空单元的流体消费工序及固体机器——除非有一台零等待的已完工机器
         // 距离近得多（collectDist * 2.0 < pendingStageDist），此时顺路先收再走。
-        if (!pauseNewDispatches && getRunningMachineCount() < MAX_CONCURRENT_MACHINES && freeSlots > 4) {
+        if (canLaunchMachine) {
             int totalEmptyUfc = FluidContainers.countTotalEmptyUniversalCells(mc);
-            ProductionPlan.PlannedStage readyMachine = pickBestReadyPendingStage(mc, feet, true);
+            ProductionPlan.PlannedStage readyMachine = machine == null ? null : machine.stage;
             if (readyMachine != null) {
                 boolean pureFluidProducer = readyMachine.recipe.producesFluid() && !FluidContainers.stageConsumesFluid(readyMachine);
                 int cpTicks = plan.getCriticalPathTicks(readyMachine.stageIndex);
@@ -3372,12 +3392,14 @@ public final class ProductionJob {
         // 每 10 tick（0.5 秒）轮询一次燃烧中的熔炉是否完成或预估耗时是否已满，全程不锁定玩家输入控制
         if ((jobTick % 10L) != 0L) return;
         boolean anyStillWorking = false;
+        boolean visitDue = false;
         long maxRemTicks = 0L;
         for (ActiveMachineRun r : runningStages.values()) {
             if (r == null) continue;
-            if (r.isWorkingInWorld(mc) || r.isProductionLineRun()) {
-                anyStillWorking = true;
-            }
+            boolean working = r.isWorkingInWorld(mc) || r.isProductionLineRun();
+            anyStillWorking |= working;
+            if (!r.chancedShortfall && (r.furnaceWaveDue(jobTick)
+                    || !working && r.sawActive && r.isReadyForVisit(mc, jobTick))) visitDue = true;
             long rem = r.estimateRemainingTicks(jobTick);
             if (rem > maxRemTicks) {
                 maxRemTicks = rem;
@@ -3388,8 +3410,8 @@ public final class ProductionJob {
         } else {
             furnaceOvertimeSuspendedTicks = 0;
         }
-        // 一旦所有熔炉均已停火完工，或预估烧制耗时归零后超时满阈值，无需等待人工按键即自动唤醒继续收集产物
-        if (FurnaceSuspendPolicy.shouldAutoResumeSuspendedFurnace(
+        // A stopped furnace can be ready to refill while a sibling is still burning.
+        if (visitDue || FurnaceSuspendPolicy.shouldAutoResumeSuspendedFurnace(
                 userPaused, furnaceSuspended, anyStillWorking, maxRemTicks, furnaceOvertimeSuspendedTicks)) {
             resumeFromPause();
             String msg = RtsI18n.zhEn(
@@ -3635,6 +3657,7 @@ public final class ProductionJob {
         boolean forceUnblockIdle = idleFinishedRunningTicks >= 40;
         ActiveMachineRun best = null;
         double bestScore = Double.MAX_VALUE;
+        int bestRefill = 0;
         for (ActiveMachineRun run : runningStages.values()) {
             if (run.chancedShortfall) continue;
             if (!run.isReadyForVisit(mc, jobTick)) continue;
@@ -3704,7 +3727,9 @@ public final class ProductionJob {
                 }
             }
             score += (finished ? 0.0 : 120.0) + dist;
-            if (score < bestScore) {
+            int refill = ufcPending ? 0 : refillPriority(mc, run);
+            if (refill > bestRefill || refill == bestRefill && score < bestScore) {
+                bestRefill = refill;
                 bestScore = score;
                 best = run;
             }
@@ -3766,18 +3791,33 @@ public final class ProductionJob {
         return false;
     }
 
+    private int refillPriority(Minecraft mc, ActiveMachineRun run) {
+        if (run == null || !run.hasRemainingInputsToLoad() || run.isComplete() || run.outputBlockedByInventory
+                || run.safeFluidOnly || run.isWorkingInWorld(mc) || run.emptyCollectVisits > 0) return 0;
+        int left = StagePriority.remainingTicks(run.estimatedAssignedDurationTicks(), run.controllerCount(),
+                run.stage.expectedOutputCount, run.collectedOutput);
+        if (left < StagePriority.LONG_OPERATION) return 0;
+        var stock = reservations.playerStockForStage(mc, run.stage);
+        return hasCarriedTopUpPayloadForRun(stock, run) ? left : 0;
+    }
+
+    private record PendingChoice(ProductionPlan.PlannedStage stage, StagePriority priority) {}
+
     private ProductionPlan.PlannedStage pickBestReadyPendingStage(Minecraft mc, BlockPos3 feet, boolean machinesOnly) {
         return pickBestReadyPendingStage(mc, feet, machinesOnly, false);
     }
 
     private ProductionPlan.PlannedStage pickBestReadyPendingStage(Minecraft mc, BlockPos3 feet,
                                                                 boolean machinesOnly, boolean bootstrapOnly) {
+        var choice = choosePending(mc, feet, machinesOnly, bootstrapOnly);
+        return choice == null ? null : choice.stage;
+    }
+
+    private PendingChoice choosePending(Minecraft mc, BlockPos3 feet, boolean machinesOnly, boolean bootstrapOnly) {
         Map<ItemKey, Integer> playerInv = reservations.playerStock(mc);
         Map<ItemKey, Integer> totalAvail = reservations.availableStock(mc);
         int totalEmptyUfc = FluidContainers.countTotalEmptyUniversalCells(mc);
         boolean useBucketsFirst = hasBucketWaveInHand(playerInv);
-        int bestBucketPriority = Integer.MAX_VALUE;
-        int bestLayer = Integer.MAX_VALUE;
         int reserve = cellTarget();
         boolean lowOnEmptyCells = totalEmptyUfc < reserve;
         boolean veryLowOnEmptyCells = totalEmptyUfc < (reserve + 1) / 2;
@@ -3797,14 +3837,13 @@ public final class ProductionJob {
             runningEuT += demand.electric();
         }
 
-        ProductionPlan.PlannedStage best = null;
-        double bestScore = Double.MAX_VALUE;
+        PendingChoice best = null;
 
         for (int i = 0; i < plan.stages.size(); i++) {
             if (completedStages[i] || runningStages.containsKey(i) || activeSmelteryMelts.containsKey(i)) continue;
             ProductionPlan.PlannedStage s = plan.stages.get(i);
             if (bootstrapOnly && !isBootstrapStage(s)) break;
-            if (machinesOnly && !s.recipe.isMachineRecipe()) continue;
+            if (machinesOnly && !s.runsIndependently()) continue;
             if (!areDependenciesComplete(s)) continue;
             WorldStation freeStation = (s.station != null || (openCraftingStationPos != null && s.recipe.isCraftingRecipe()))
                     ? findFreeCompatibleStation(s, feet)
@@ -3890,7 +3929,7 @@ public final class ProductionJob {
             double dist = (freeStation != null && !usesOpenCraft) ? Math.sqrt(freeStation.pos.distSq(feet)) : 0.0;
 
             // 关键路径优先评分 + 粘性多箱连续取物与已打开工作站连续复用：
-            double criticalPathBonus = Math.min(1400.0, cpTicks * 0.25 + estTicks * 0.35);
+            double criticalPathBonus = cpTicks * 0.25 + estTicks * 0.35;
             double score = (isBoot ? -1600.0 : 0.0)
                     - criticalPathBonus
                     + (usesOpenCraft ? -1800.0 : 0.0)
@@ -3908,17 +3947,12 @@ public final class ProductionJob {
                 if (growth < 0 && alreadyInHand) bucketPriority = -1;
                 else if (growth > 0) bucketPriority = 1;
             }
-            // 在可投料的工序间优先集中准备同层原料。没有空闲机器或暂时缺料的
-            // 底层任务不能把其它机器卡住，已开窗口、周转紧张和连续取料优先。
-            int layer = isBoot || isSticky || usesOpenCraft || lowOnEmptyCells && consumesFluid
-                    ? -1 : plan.dependencyLayer(i);
-            if (bucketPriority < bestBucketPriority || bucketPriority == bestBucketPriority
-                    && (layer < bestLayer || layer == bestLayer && score < bestScore)) {
-                bestBucketPriority = bucketPriority;
-                bestLayer = layer;
-                bestScore = score;
-                best = s;
-            }
+            boolean urgentSupply = isBoot || lowOnEmptyCells && consumesFluid;
+            int layer = urgentSupply || isSticky || usesOpenCraft ? -1 : plan.dependencyLayer(i);
+            boolean canStart = alreadyInHand || s.runsIndependently() && estTicks >= StagePriority.LONG_OPERATION
+                    && canStreamCarriedWaveNow(mc, playerInv, s, null);
+            var priority = StagePriority.pending(plan, s, estTicks, canStart, bucketPriority, urgentSupply, layer, score);
+            if (priority.before(best == null ? null : best.priority)) best = new PendingChoice(s, priority);
         }
         return best;
     }

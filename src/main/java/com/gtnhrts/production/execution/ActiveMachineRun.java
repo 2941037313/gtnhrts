@@ -816,6 +816,22 @@ public final class ActiveMachineRun {
      *
      * <p>共用总线的机器可以先收取已完成的部分，其余机器按停机、补料或输出容量决定访问时间。
      */
+    // A furnace can only hold one stack. The full order can be hours longer than
+    // the wave actually loaded, and the fire can stay lit after the last item.
+    boolean furnaceWaveDue(long now) {
+        if (!loadedOnce || assignedStation == null || assignedStation.type != StationType.VANILLA_FURNACE
+                || stage.recipe.kind != RecipeStep.Kind.SMELTING || stage.consumedInputs.size() != 1
+                || boundLine != null || isComplete()) return false;
+        var input = stage.consumedInputs.entrySet().iterator().next();
+        long pending = Math.max(0, remainingItemsToLoad.getOrDefault(input.getKey(), 0));
+        long total = Math.max(1, input.getValue());
+        long unloaded = (pending * stage.batches + total - 1) / total;
+        long queued = stage.batches - unloaded - collectedOutput / Math.max(1, stage.recipe.primaryOutputCount);
+        if (queued <= 0) return false;
+        int perBatch = WorldStation.estimateDurationTicksOn(assignedStation, stage.recipe, 1);
+        return now - lastVisitTick >= Math.max(10L, queued * perBatch);
+    }
+
     public boolean isReadyForVisit(Minecraft mc, long nowTick) {
         if (lineOutputsComplete() || outputDrainReceipt != null || interruptedTransfer != null) return true;
         if (boundLine != null) {
@@ -834,7 +850,7 @@ public final class ActiveMachineRun {
 
         // 关闭容器后槽位可能未同步，到预计时间后重新开窗核对产物。
         if (loadedOnce && assignedStation != null && assignedStation.type == StationType.VANILLA_FURNACE
-                && estimateRemainingTicks(nowTick) == 0 && sinceVisit >= 10) {
+                && (furnaceWaveDue(nowTick) || estimateRemainingTicks(nowTick) == 0) && sinceVisit >= 10) {
             return true;
         }
         // 1. 机器此前处于运行态且刚刚彻底加工完毕 -> 立即收取！

@@ -71,6 +71,8 @@ public final class ProductionTimeline {
         for (int i = 0; i < n; i++) dependents.add(new ArrayList<>());
         var ready = new PriorityQueue<Integer>(Comparator.<Integer>comparingLong(i -> end[i])
                 .thenComparingInt(i -> steps[i].state == State.ACTIVE ? 0 : 1)
+                .thenComparingLong(i -> plan.stages.get(i).runsIndependently() ? -steps[i].remaining : 0)
+                .thenComparingInt(i -> -plan.downstreamMachineTicks(i))
                 .thenComparingInt(i -> i));
         for (int i = 0; i < n; i++) {
             if (steps[i].state == State.DONE) continue;
