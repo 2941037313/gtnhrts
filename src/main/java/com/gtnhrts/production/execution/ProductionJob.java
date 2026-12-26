@@ -28,6 +28,7 @@ import com.gtnhrts.production.execution.actions.TinkersCraftAction;
 import com.gtnhrts.production.execution.actions.TinkersSmelteryAction;
 import com.gtnhrts.production.execution.actions.WaterFillAction;
 import com.gtnhrts.production.execution.gui.ContainerSlotAdapter;
+import com.gtnhrts.production.execution.gui.CursorReturn;
 import com.gtnhrts.production.execution.gui.FluidGuiHelper;
 import com.gtnhrts.production.lines.ProductionLine;
 import com.gtnhrts.production.lines.ProductionLineStore;
@@ -152,6 +153,9 @@ public final class ProductionJob {
     private boolean loggedStuckDepositForCurrentStep;
 
     private IExecutionStep activeStep;
+    private CursorReturn cursorReturn;
+    private long lastCursorReturn;
+    private int cursorInterruptions;
     private int previousTargetGained;
 
     int takePreviousTargetGain() {
@@ -428,14 +432,16 @@ public final class ProductionJob {
 
     // 已投料的机器和冶炼炉必须继续原来的收料流程，不能再次派料。
     boolean canRefreshPausedPlan() {
-        return userPaused && !furnaceSuspended && activeSmelteryMelts.isEmpty()
+        return userPaused && cursorReturn == null && !furnaceSuspended && activeSmelteryMelts.isEmpty()
                 && (reviewBeforeRetry || interruptedLoad != null || canYieldBeforeDispatch());
     }
 
     boolean canYieldBeforeDispatch() {
         return state == State.RUNNING && runningStages.isEmpty() && activeSmelteryMelts.isEmpty()
-                && activeStep == null && stepToResume == null && offloadForFetchStage < 0 && !pauseNewDispatches;
+                && activeStep == null && cursorReturn == null && stepToResume == null && offloadForFetchStage < 0 && !pauseNewDispatches;
     }
+
+    public boolean isReturningCursor() { return cursorReturn != null; }
 
     public boolean isUserPaused() {
         return userPaused;
@@ -470,6 +476,20 @@ public final class ProductionJob {
 
     public void pauseByUser(Minecraft mc) { pause(mc, false); }
 
+    boolean recoverCursor(Minecraft mc) {
+        if (state != State.RUNNING || isPausedOrSuspended() || activeStep == null || cursorReturn != null
+                || mc.thePlayer.inventory.getItemStack() == null || HeadlessContainerHelper.shouldYieldContainerActions(mc))
+            return false;
+        // Do not let the same stuck action restart indefinitely.
+        if (jobTick - lastCursorReturn > 40) cursorInterruptions = 0;
+        if (cursorInterruptions >= 3) return false;
+        cursorReturn = activeStep.recoverCursor(mc);
+        if (cursorReturn == null) return false;
+        lastCursorReturn = jobTick;
+        cursorInterruptions++;
+        return true;
+    }
+
     void holdForReview(Minecraft mc, String reason) {
         // 取消动作会清掉工序下标和窗口，先保留本次点击所属的真实步骤。
         stopReport = JobReports.review(JobReports.target(plan), currentOperation(), activeStep, reason);
@@ -483,27 +503,8 @@ public final class ProductionJob {
                 RtsI18n.zhEn("按键继续或在控制台恢复", "Resume using the key or the console"), "");
         userPaused = true;
         offloadForFetchStage = -1;
-        boolean retain = false;
-        if (activeStep instanceof IExecutionStep.FluidCollector collector && collector.getRun().drainSupply.pending()) {
-            retain = !unresolved;
-            if (unresolved) reviewBeforeRetry = true;
-        } else if (activeStep instanceof CraftStationAction craft) {
-            CraftStationAction next = unresolved ? null : craft.resumeAfterPause();
-            // An outstanding grid transfer is tied to this window. Only a voluntary pause
-            // may continue that same action; a rejected click must never be replayed.
-            retain = !unresolved && next == null;
-            if (unresolved) reviewBeforeRetry = true;
-            else if (next != null && activeStepStageIdx >= 0)
-                stepToResume = new SuspendedStep(next, activeStepStageIdx, craft.getStation());
-        } else if (activeStep instanceof MultiblockProcessAction || activeStep instanceof StorageFetchAction
-                || activeStep instanceof StorageDepositAction || activeStep instanceof ProductionLineAction) {
-            retain = !unresolved && pendingTransfer(activeStep);
-            if (retain && activeStep instanceof StorageFetchAction fetch) fetch.pauseSplit();
-            if (unresolved) reviewBeforeRetry = true;
-        } else if (activeStep instanceof MachineProcessAction single && !unresolved && single.hasPendingTransfer()) {
-            // 外接输出与旧产物清理也可能在等待入包，两者都不能凭新的背包快照重建。
-            retain = true;
-        }
+        if (unresolved) cursorReturn = null;
+        boolean retain = retainStepOnPause(unresolved);
         if (activeStep != null && !retain) {
             interruptedLoad = unregisteredLoad();
             activeStep.cancel(mc);
@@ -529,6 +530,33 @@ public final class ProductionJob {
         try {
             NavigationEngine.get().cancel();
         } catch (Throwable ignored) {}
+    }
+
+    private boolean retainStepOnPause(boolean unresolved) {
+        // Keep the current step and its accounting frozen until an explicit resume.
+        if (cursorReturn != null) return true;
+        boolean retain = false;
+        if (activeStep instanceof IExecutionStep.FluidCollector collector && collector.getRun().drainSupply.pending()) {
+            retain = !unresolved;
+            if (unresolved) reviewBeforeRetry = true;
+        } else if (activeStep instanceof CraftStationAction craft) {
+            CraftStationAction next = unresolved ? null : craft.resumeAfterPause();
+            // An outstanding grid transfer is tied to this window. Only a voluntary pause
+            // may continue that same action; a rejected click must never be replayed.
+            retain = !unresolved && next == null;
+            if (unresolved) reviewBeforeRetry = true;
+            else if (next != null && activeStepStageIdx >= 0)
+                stepToResume = new SuspendedStep(next, activeStepStageIdx, craft.getStation());
+        } else if (activeStep instanceof MultiblockProcessAction || activeStep instanceof StorageFetchAction
+                || activeStep instanceof StorageDepositAction || activeStep instanceof ProductionLineAction) {
+            retain = !unresolved && pendingTransfer(activeStep);
+            if (retain && activeStep instanceof StorageFetchAction fetch) fetch.pauseSplit();
+            if (unresolved) reviewBeforeRetry = true;
+        } else if (activeStep instanceof MachineProcessAction single && !unresolved && single.hasPendingTransfer()) {
+            // 外接输出与旧产物清理也可能在等待入包，两者都不能凭新的背包快照重建。
+            retain = true;
+        }
+        return retain;
     }
 
     /** 从 F6 用户手动暂停或熔炉烧制后台自动挂起状态恢复运行。 */
@@ -710,6 +738,7 @@ public final class ProductionJob {
             String keyLbl = safeStopKeyLabel();
             return RtsI18n.zhEn("已暂停 · 按 [" + keyLbl + "] 继续", "Paused · Press [" + keyLbl + "] to resume");
         }
+        if (cursorReturn != null) return RtsI18n.zhEn("正在收好光标物品并核对进度", "Returning held items and checking progress");
         if (furnaceSuspended) {
             String keyLbl = safeStopKeyLabel();
             if (furnaceReadyNotified) {
@@ -780,6 +809,11 @@ public final class ProductionJob {
     public void tick(Minecraft mc) {
         if (state != State.RUNNING) return;
         if (mc == null || mc.thePlayer == null || mc.theWorld == null) return;
+        if (cursorReturn != null) {
+            if (!userPaused && !HeadlessContainerHelper.shouldYieldContainerActions(mc) && cursorReturn.tick(mc))
+                cursorReturn = null;
+            return;
+        }
         if (userPaused) {
             // 暂停期间不推进调度，只允许已拿到光标上的那一组按原计划拆分归还。
             if (activeStep instanceof StorageFetchAction fetch && !HeadlessContainerHelper.shouldYieldContainerActions(mc))
@@ -3539,6 +3573,7 @@ public final class ProductionJob {
         stepStartedAt = jobTick;
         loggedStuckDepositForCurrentStep = false;
         this.activeStep = step;
+        cursorInterruptions = 0;
         if (step instanceof IExecutionStep.FluidCollector collector) {
             ActiveMachineRun run = collector.getRun();
             reserveSiblingFluids(run);
@@ -4115,6 +4150,7 @@ public final class ProductionJob {
     }
 
     public void cancel(Minecraft mc) {
+        cursorReturn = null;
         if (activeStep != null) {
             activeStep.cancel(mc);
             activeStep = null;

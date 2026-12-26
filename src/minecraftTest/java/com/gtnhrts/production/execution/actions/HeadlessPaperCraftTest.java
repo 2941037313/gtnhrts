@@ -1,5 +1,6 @@
 package com.gtnhrts.production.execution.actions;
 
+import com.gtnhrts.production.execution.gui.ClickReceipts;
 import com.gtnhrts.production.recipe.IngredientSpec;
 import com.gtnhrts.production.recipe.ItemKeyAdapter;
 import com.gtnhrts.production.recipe.ProductionPlan;
@@ -11,6 +12,7 @@ import net.minecraft.client.entity.EntityClientPlayerMP;
 import net.minecraft.client.gui.inventory.GuiCrafting;
 import net.minecraft.client.multiplayer.PlayerControllerMP;
 import net.minecraft.client.multiplayer.WorldClient;
+import net.minecraft.client.network.NetHandlerPlayClient;
 import net.minecraft.entity.player.EntityPlayer;
 import net.minecraft.entity.player.InventoryPlayer;
 import net.minecraft.inventory.Container;
@@ -73,6 +75,14 @@ class HeadlessPaperCraftTest {
     }
 
     @Test void manualFillReclaimsEveryBucketBeforeHandingTheWindowToTheNextStage() {
+        craftFourTimes(false);
+    }
+
+    @Test void interruptedThirdFillKeepsTheFirstTwoCraftsAndReturnsAllBuckets() {
+        craftFourTimes(true);
+    }
+
+    private void craftFourTimes(boolean interrupt) {
         var mc = mock(Minecraft.class);
         mc.theWorld = mock(WorldClient.class);
         mc.thePlayer = mock(EntityClientPlayerMP.class);
@@ -85,9 +95,17 @@ class HeadlessPaperCraftTest {
         var gui = mock(GuiCrafting.class);
         gui.inventorySlots = window;
         mc.currentScreen = gui;
+        var link = mock(NetHandlerPlayClient.class);
+        when(mc.getNetHandler()).thenReturn(link);
+        var receipts = ClickReceipts.live();
         mc.playerController = mock(PlayerControllerMP.class);
         when(mc.playerController.windowClick(eq(7), anyInt(), anyInt(), anyInt(), same(mc.thePlayer)))
-                .thenAnswer(call -> window.slotClick(call.getArgument(1), call.getArgument(2), call.getArgument(3), mc.thePlayer));
+                .thenAnswer(call -> {
+                    int n = call.getArgument(1), button = call.getArgument(2), mode = call.getArgument(3);
+                    var result = window.slotClick(n, button, mode, mc.thePlayer);
+                    if (ClickReceipts.dispatching()) receipts.sent(link, 7, n, button, mode, (short) 1);
+                    return result;
+                });
 
         var wood = IngredientSpec.consumed(ItemKeyAdapter.fromStack(pulp), 1);
         var filled = IngredientSpec.consumed(ItemKeyAdapter.fromStack(bucket), 1);
@@ -99,11 +117,36 @@ class HeadlessPaperCraftTest {
                 Map.of(ItemKeyAdapter.fromStack(pulp), 32, ItemKeyAdapter.fromStack(bucket), 4), List.of());
         var craft = new CraftStationAction(stage, true, true);
         var status = RUNNING;
+        boolean recovered = false;
         for (int tick = 0; tick < 300 && status == RUNNING; tick++) {
             window.updatePreview();
             status = craft.tick(mc);
+            if (interrupt && !recovered && window.crafts == 2 && craft.confirmedOutput() == 4
+                    && window.grid.getStackInSlot(4) != null && bucket.isItemEqual(window.grid.getStackInSlot(4))
+                    && bag.getItemStack() == null) {
+                // Server correction after the third water bucket was picked up but
+                // before it landed in the middle. Leave all eight stacks of pulp alone.
+                window.slotClick(5, 0, 0, mc.thePlayer);
+                assertTrue(bucket.isItemEqual(bag.getItemStack()));
+                var recovery = craft.recoverCursor(mc);
+                assertNotNull(recovery, craft.diagnosticDetail());
+                try {
+                    ClickReceipts.enterDispatch();
+                    assertFalse(recovery.tick(mc));
+                    receipts.confirmed(link, 7, (short) 1, true);
+                    assertEquals(ClickReceipts.Outcome.CONFIRMED, receipts.poll(link, window, 7));
+                    receipts.reset();
+                    assertTrue(recovery.tick(mc));
+                    assertNull(bag.getItemStack());
+                    recovered = true;
+                } finally {
+                    ClickReceipts.leaveDispatch();
+                    receipts.reset();
+                }
+            }
             if (window.grid.getStackInSlot(4) != null) assertFalse(craft.canHandOff(mc));
         }
+        assertEquals(interrupt, recovered);
         assertEquals(DONE, status, craft.getFailureReason() + " " + craft.diagnosticDetail());
         assertEquals(4, window.crafts);
         assertEquals(8, craft.confirmedOutput());

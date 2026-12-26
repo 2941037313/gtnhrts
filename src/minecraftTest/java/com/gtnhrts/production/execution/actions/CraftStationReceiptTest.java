@@ -61,6 +61,37 @@ class CraftStationReceiptTest {
         return action.beginPickup(slots, CraftGridBatch.inspect(slots.craftGridSlots, pattern, true), output);
     }
 
+    @Test void onlyUnreceivedPartOfAResultIsOnTheCursorAndInputsMustHaveBeenConsumed() {
+        stage(null, 1, 1);
+        first.putStack(input(63, 3));
+        var batch = CraftGridBatch.inspect(slots.craftGridSlots, pattern, true);
+        var move = new CraftResultPickup(List.of(first, second), output, slots.craftGridSlots, batch, 1, true, false);
+        assertSame(first, move.nextDestination(output));
+        first.putStack(input(64, 3));
+        assertEquals(0, move.heldResult(input(1, 2)));
+        assertEquals(0, move.heldResult(output));
+        int expected = move.heldResult(input(1, 3));
+        assertEquals(2, expected);
+        second.putStack(input(1, 3));
+        move.returnedResult(expected);
+        assertEquals(0, move.received(null, false));
+        fill(0);
+        assertEquals(1, move.received(null, false));
+        assertNull(move.nextDestination(null));
+    }
+
+    @Test void aChangedResultAfterReturnCannotAuthorizeAnotherCraft() {
+        var action = stage(table, 4, 4);
+        var move = begin(action);
+        assertFalse(move.direct);
+        move.recordShift();
+        first.putStack(input(3, 3));
+        int expected = move.heldResult(input(1, 3));
+        assertEquals(4, expected);
+        second.putStack(input(3, 3));
+        assertThrows(ClickReceipts.Hold.class, () -> move.returnedResult(expected));
+    }
+
     @Test void eachReturnedBucketMustArriveEvenIfOneIsAlreadyInTheBag() {
         var empty = new Item();
         var water = new Item() {{ setMaxStackSize(1); setContainerItem(empty); }};

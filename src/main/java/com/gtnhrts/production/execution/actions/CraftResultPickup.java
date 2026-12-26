@@ -117,6 +117,28 @@ final class CraftResultPickup {
         shiftRecorded = true;
     }
 
+    /** After a resync part of a result may already be in the bag. Do not take
+     * another result. Rebuild only this receipt, then check the grid as usual. */
+    int heldResult(ItemStack held) {
+        if (!same(held, output) || held.stackSize <= 0 || !direct && !shiftRecorded) return 0;
+        long total = held.stackSize;
+        for (int i = 0; i < before.length; i++) {
+            int increase = count(players.get(i)) - before[i];
+            if (increase < 0 || blocked[i] && increase > 0) return 0;
+            total += increase;
+        }
+        return total <= (long) (direct ? 1 : limit) * output.stackSize && total % output.stackSize == 0
+                ? (int) total : 0;
+    }
+
+    void returnedResult(int expected) {
+        recordShift();
+        long total = 0;
+        for (int value : credited) total += value;
+        if (total != expected || !accountedFor()) throw new ClickReceipts.Hold("归位后成品数量变化，请核对背包和合成格");
+        outstanding = 0;
+    }
+
     private boolean accountedFor() {
         for (int i = 0; i < before.length; i++) {
             if (credited[i] < 0 || (blocked[i] && credited[i] > 0)

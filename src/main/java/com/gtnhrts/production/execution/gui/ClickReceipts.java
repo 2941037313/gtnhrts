@@ -212,6 +212,14 @@ public final class ClickReceipts {
         return overlay || state == Outcome.PENDING || state == Outcome.UNKNOWN || state == Outcome.REJECTED;
     }
 
+    /** A refusal is usable only after the original window AND its cursor were replaced by the server.
+     * Never treat a timeout or a local prediction as a withdrawal receipt. */
+    public synchronized boolean canReturnCursor(Object link, Object owner, int number) {
+        return !overlay && armed == null && (state == Outcome.NOT_SENT
+                || state == Outcome.REJECTED && windowApplied && cursorApplied
+                && connection == link && container == owner && window == number);
+    }
+
     public synchronized boolean owns(Object owner) {
         return owner != null && owner == container && state != Outcome.NOT_SENT;
     }

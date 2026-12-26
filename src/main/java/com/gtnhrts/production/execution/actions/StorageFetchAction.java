@@ -21,6 +21,7 @@ import com.gtnhrts.production.execution.HeadlessContainerHelper;
 import com.gtnhrts.production.execution.ProductionJob;
 import com.gtnhrts.production.execution.TankContainerFill;
 import com.gtnhrts.production.execution.gui.ContainerSlotAdapter;
+import com.gtnhrts.production.execution.gui.CursorReturn;
 import com.gtnhrts.production.execution.gui.GuiClickDriver;
 import com.gtnhrts.production.execution.gui.ClickReceipts;
 import com.gtnhrts.production.lines.ProductionLine;
@@ -433,6 +434,29 @@ public final class StorageFetchAction implements IExecutionStep {
     public void pauseSplit() {
         if (phase == Phase.FETCHING && !unconfirmed && !reconcileSolidMove
                 && pendingBalance != null && clicker.hasQueuedOps()) pendingBalance.pauseSplit();
+    }
+
+    @Override
+    public CursorReturn recoverCursor(Minecraft mc) {
+        if (phase != Phase.FETCHING || unconfirmed || reconcileSolidMove || pendingBalance == null
+                || lastSolidKey == null || directFetch || lastSolidKey.isFluid()) return null;
+        var open = HeadlessContainerHelper.getOpenServerContainer(mc);
+        var host = mc.theWorld.getTileEntity(chestPos.x, chestPos.y, chestPos.z);
+        var held = mc.thePlayer.inventory.getItemStack();
+        var move = pendingBalance;
+        if (open == null || open != fetchWindow || host == null || host.isInvalid()
+                || !readable(mc, null, lastSolidKey) || !permittedStack(lastSolidKey, held)) return null;
+        ItemStack sample = held.copy();
+        boolean writable = StorageAccessConfig.get().isStorageWritable(chestPos, null);
+        return move.recoverCursor(mc, open, host, clicker, false, writable,
+                () -> host == mc.theWorld.getTileEntity(chestPos.x, chestPos.y, chestPos.z) && !host.isInvalid()
+                        && readable(mc, null, lastSolidKey) && permittedStack(lastSolidKey, sample)
+                        && (!writable || StorageAccessConfig.get().isStorageWritable(chestPos, null)),
+                moved -> {
+                    if (moved != countInPlayerMainInv(mc, lastSolidKey) - stockBeforeSolidMove)
+                        throw new ClickReceipts.Hold("归位后原箱和背包数量不符，请核对 " + lastSolidKey.displayName);
+                    finishSplit(moved);
+                });
     }
 
     void bindFetchWindow(Container open) {
@@ -1267,6 +1291,8 @@ public final class StorageFetchAction implements IExecutionStep {
                     return Status.RUNNING;
                 }
                 if (!clicker.isIdle()) {
+                    if (pendingBalance != null && pendingBalance.blockedTarget(mc.thePlayer.inventory.getItemStack()))
+                        throw new ClickReceipts.Hold("原取料落点已被占用");
                     if (pendingBalance != null) pendingBalance.dispatch(mc, clicker, false);
                     else clicker.tick(mc);
                     return Status.RUNNING;
@@ -1818,16 +1844,20 @@ public final class StorageFetchAction implements IExecutionStep {
             if (++windowSyncTicks < 40) return Status.RUNNING;
             return unknown("取料来源、标签或背包增量不符，请核对 " + lastSolidKey.displayName);
         }
+        finishSplit(moved);
+        return Status.RUNNING;
+    }
+
+    private void finishSplit(int moved) {
         remainingToTake.put(lastSolidKey, Math.max(0, demandBeforeSolidMove - moved));
         totalFetchedCount += moved;
         fetchedAnything |= moved > 0;
-        com.gtnhrts.FailureLog.event("暂停取料已核对 " + chestPos + " " + lastSolidKey
+        com.gtnhrts.FailureLog.event("中断取料已核对 " + chestPos + " " + lastSolidKey
                 + " 计划=" + lastSolidMoveSize + " 实收=" + moved + " 待取=" + remainingUnits(lastSolidKey));
         reconcileSolidMove = false;
         lastSolidKey = null;
         pendingBalance = null;
         stableSplitTicks = windowSyncTicks = 0;
-        return Status.RUNNING;
     }
 
     /** The move is settled only after the click receipts and the actual inventory increase. */

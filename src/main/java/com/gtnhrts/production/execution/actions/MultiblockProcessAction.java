@@ -19,6 +19,7 @@ import com.gtnhrts.client.RtsI18n;
 import com.gtnhrts.production.execution.ActiveMachineRun;
 import com.gtnhrts.production.execution.DrainResupply;
 import com.gtnhrts.production.execution.gui.ContainerSlotAdapter;
+import com.gtnhrts.production.execution.gui.CursorReturn;
 import com.gtnhrts.production.execution.gui.FluidGuiHelper;
 import com.gtnhrts.production.execution.gui.GtCircuitHelper;
 import com.gtnhrts.production.execution.gui.GuiClickDriver;
@@ -510,11 +511,7 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
             }
             throw hold("共用端口的其他控制器已启动，请核对物料 @" + competing);
         }
-        if (!GtMachineInspector.bindingLive(mc.theWorld, station.pos)
-                || (run.parallel != null && run.parallel.members.stream().anyMatch(member ->
-                !GtMachineInspector.bindingLive(mc.theWorld, member.pos)
-                || !StorageAccessConfig.get().canOperateDirectly(member)
-                || !StorageAccessConfig.get().isPublicStationPermitted(member, playerFeet(mc))))) {
+        if (!liveBindings(mc)) {
             return invalidPort("手动绑定的控制器或仓室未加载或已更换，请检查工作区");
         }
         if (window != null && !window.valid(mc)) {
@@ -2030,6 +2027,45 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
         return sameStack(cursor, sample) ? count + cursor.stackSize : count;
     }
 
+    private boolean liveBindings(Minecraft mc) {
+        return GtMachineInspector.bindingLive(mc.theWorld, station.pos)
+                && (run.parallel == null || run.parallel.members.stream().allMatch(member ->
+                GtMachineInspector.bindingLive(mc.theWorld, member.pos)
+                && StorageAccessConfig.get().canOperateDirectly(member)
+                && StorageAccessConfig.get().isPublicStationPermitted(member, playerFeet(mc))));
+    }
+
+    private ContainerSlotAdapter busSlots() {
+        return ContainerSlotAdapter.inspect(window.container(), portOwner(activeHatchPos), window.tile());
+    }
+
+    @Override
+    public CursorReturn recoverCursor(Minecraft mc) {
+        var move = pendingBus;
+        if (move == null || window == null || !window.valid(mc)) return null;
+        var receipt = move.receipt();
+        var open = window.container();
+        int direction = move.loading() ? 1 : -1;
+        return receipt.recoverCursor(mc, open, clicker, () -> {
+            if (pendingBus != move || !run.directOperationPermitted() || !window.valid(mc)
+                    || !liveBindings(mc) || run.activeExternalController(mc.theWorld) != null) return false;
+            var slots = busSlots();
+            return receipt.matches(slots, open.getSlot(receipt.machineSlot))
+                    && (!move.loading() || stage.recipe.isTreeFarm()
+                    || circuitState(open, window.tile(), slots) == MultiblockTransfers.Circuit.READY);
+        }, amount -> {
+            var slots = busSlots();
+            int playerNow = inventoryStack(mc, move.sample());
+            int atBus = countStack(move.loading() ? slots.machineInputSlots : slots.machineOutputSlots, move.sample());
+            if (playerNow != countStack(slots.playerSlots, move.sample())
+                    || direction * (move.playerBefore() - playerNow) != amount
+                    || direction * (atBus - move.busBefore()) != amount)
+                throw hold("归位后背包和总线数量不符，请核对物料");
+            if (amount == 0) pendingBus = null;
+            else settleBusTransfer(slots, playerNow, amount);
+        });
+    }
+
     private void verifyDestination() {
         if (!clicker.hasQueuedOps()) return;
         Slot dst = pendingBus != null ? pendingBus.destination() : catalystMove.destination();
@@ -2099,6 +2135,12 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
             throw hold("总线收发未确认 " + move.key().displayName + "，请求 " + move.requested()
                     + "，背包变化 " + transferred + "，总线变化 " + atBus);
         }
+        settleBusTransfer(slots, playerNow, transferred);
+        return Status.RUNNING;
+    }
+
+    private void settleBusTransfer(ContainerSlotAdapter slots, int playerNow, int transferred) {
+        var move = pendingBus;
         if (move.loading()) {
             int need = run.remainingItemsToLoad.getOrDefault(move.key(), 0);
             if (run.parallel != null) need = run.parallel.limit(activeHatchPos, move.key(), need);
@@ -2116,7 +2158,6 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
             recordOutput(transferred);
         }
         pendingBus = null;
-        return Status.RUNNING;
     }
 
     private void recordOutput(int received) {

@@ -2016,7 +2016,7 @@ public final class TaskManager {
             tickAutomation(mc);
         } catch (ClickReceipts.Hold hold) {
             ClickReceipts.leaveDispatch();
-            holdForReview(mc, hold.getMessage());
+            if (!recoverHeldItem(mc, receipts, hold.getMessage())) holdForReview(mc, hold.getMessage());
         } finally {
             ClickReceipts.leaveDispatch();
             // 暂停、等待收货、自动盘点和顺延时仍要用原来的工作范围。
@@ -2034,6 +2034,25 @@ public final class TaskManager {
         if (expected > applied) setNotice(RtsI18n.zhEn("设备或配置已变化，请重新编辑产线 × ",
                 "Changed devices or settings. Review lines × ") + (expected - applied));
         else if (applied > 0) setNotice(RtsI18n.zhEn("产线更改已生效 × ", "Line changes applied × ") + applied);
+    }
+
+    private boolean recoverHeldItem(Minecraft mc, ClickReceipts receipts, String reason) {
+        if (activeJob == null || mc.thePlayer.inventory.getItemStack() == null) return false;
+        var open = mc.thePlayer.openContainer;
+        if (receipts.owns(mc.thePlayer.inventoryContainer) && (open == null || open.windowId == 0))
+            open = mc.thePlayer.inventoryContainer;
+        if (!receipts.canReturnCursor(mc.getNetHandler(), open, open == null ? -1 : open.windowId)) return false;
+        try {
+            if (!activeJob.recoverCursor(mc)) return false;
+        } catch (RuntimeException | LinkageError changed) {
+            FailureLog.record(mc, "无法确认光标来源", receipts.detail(), reason, changed);
+            return false;
+        }
+        NavigationEngine.get().input().stopAll(mc);
+        FailureLog.event("光标归位前保留当前工序 " + receipts.detail() + " " + reason);
+        receipts.reset();
+        setNotice(activeJob.getCurrentStepText());
+        return true;
     }
 
     private void holdForReview(Minecraft mc, String reason) {

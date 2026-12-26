@@ -2,8 +2,11 @@ package com.gtnhrts.production.execution.actions;
 
 import com.gtnhrts.production.execution.gui.ClickReceipts;
 import com.gtnhrts.production.execution.gui.ChestWindowSync;
+import com.gtnhrts.production.execution.gui.CursorReturn;
 import com.gtnhrts.production.execution.gui.GuiClickDriver;
 import java.util.List;
+import java.util.function.BooleanSupplier;
+import java.util.function.IntConsumer;
 import net.minecraft.client.Minecraft;
 import net.minecraft.inventory.Container;
 import net.minecraft.inventory.Slot;
@@ -55,8 +58,56 @@ final class StorageTransferBalance {
     }
 
     void trackSplit(Slot source, Slot target) {
-        if (host != null && requested > 0 && requested < item.stackSize)
+        if (host != null && requested > 0 && requested <= item.stackSize)
             split = new Split(source, target, MachineTransfer.count(target.getStack(), item));
+    }
+
+    boolean blockedTarget(ItemStack held) {
+        if (split == null || held == null || !matchesStack(held, heldAfter) || pausedSplit) return false;
+        long needed = requested - (count(toSlots) - destination);
+        if (needed <= 0) return false;
+        Slot target = split.target;
+        ItemStack in = target.getStack();
+        return window.getSlot(target.slotNumber) != target || !target.isItemValid(held)
+                || in != null && (!in.isItemEqual(held) || !ItemStack.areItemStackTagsEqual(in, held)
+                || Math.min(in.getMaxStackSize(), target.getSlotStackLimit()) - in.stackSize < needed);
+    }
+
+    /** Reconstruct the unfinished split from BOTH ends of the same window.
+     * An item in transit is not a receipt, and a full return is a legitimate zero. */
+    private int cursorCredit(Container open, Object liveHost, ItemStack held) {
+        if (split == null || lastClick == null || !consistent || !acknowledgements
+                || !matches(open, liveHost, false) || liveHost == null
+                || open.getSlot(split.source.slotNumber) != split.source
+                || open.getSlot(split.target.slotNumber) != split.target) return -1;
+        if (held != null && !lastClick.settled() && ClickReceipts.live().confirmation(open) != lastClick) return -1;
+        long debit = source - count(fromSlots);
+        long gain = count(toSlots) - destination;
+        if (gain < 0 || gain > requested || debit < gain || debit > item.stackSize
+                || !matchesStack(held, debit - gain)) return -1;
+        if (depositing) {
+            if (!matchesStack(split.target.getStack(), split.targetBefore + gain)) return -1;
+        } else if (!matchesStack(split.source.getStack(), item.stackSize - debit)) return -1;
+        return (int) gain;
+    }
+
+    CursorReturn recoverCursor(Minecraft mc, Container open, Object liveHost, GuiClickDriver clicks,
+                               boolean deposit, boolean allowReturn, BooleanSupplier permitted, IntConsumer settle) {
+        ItemStack held = mc.thePlayer.inventory.getItemStack();
+        if (depositing != deposit || held == null || !permitted.getAsBoolean()) return null;
+        int received = cursorCredit(open, liveHost, held);
+        if (received < 0) return null;
+        // A withdrawal can include pre-existing stock or the chest's whole source stack.
+        // Deposit leftovers already belong to the player, so all can go back into the bag.
+        int keep = deposit ? held.stackSize : requested - received;
+        Slot origin = !deposit && allowReturn ? split.source : null;
+        clicks.clear();
+        return new CursorReturn(mc, open, keep, origin, permitted, () -> {
+            int moved = cursorCredit(open, liveHost, null);
+            if (moved < received || deposit && moved != received)
+                throw new ClickReceipts.Hold("归位后来源和目标数量不符，请核对物品");
+            settle.accept(moved);
+        });
     }
 
     void pauseSplit() {

@@ -254,6 +254,7 @@ public final class RtsDevE2EHarness {
         boolean checkInfinityWorkbench = false;
         boolean checkSteamMachines = false;
         boolean checkInventoryReturn = false;
+        boolean checkCursorSuite = false;
         boolean checkMachineRefill = false;
         boolean refillAssembler = false;
         boolean checkDifficulty = false;
@@ -279,7 +280,8 @@ public final class RtsDevE2EHarness {
                 } else if ("ae2_workbench_e2e".equalsIgnoreCase(content)) {
                     enableCkpts = false;
                     commanderUi = checkWorkbench = checkAe2Workbench = true;
-                } else if ("inventory_return_e2e".equalsIgnoreCase(content)) {
+                } else if ("inventory_return_e2e".equalsIgnoreCase(content) || "cursor_suite_e2e".equalsIgnoreCase(content)) {
+                    checkCursorSuite = "cursor_suite_e2e".equalsIgnoreCase(content);
                     enableCkpts = false;
                     commanderUi = checkWorkbench = checkInventoryReturn = true;
                 } else if ("machine_refill_e2e".equalsIgnoreCase(content) || "assembler_refill_e2e".equalsIgnoreCase(content)) {
@@ -339,8 +341,10 @@ public final class RtsDevE2EHarness {
         if (checkAe2Workbench) harness.ae2Workbench = new Ae2WorkbenchE2E();
         if (checkInfinityWorkbench) harness.infinityWorkbench = new InfinityWorkbenchE2E();
         if (checkSteamMachines) harness.steamMachines = new SteamMachineE2E();
-        if (checkInventoryReturn) harness.inventoryReturn = new InventoryReturnE2E();
-        if (checkMachineRefill) harness.machineRefill = new MachineRefillE2E(refillAssembler);
+        if (checkInventoryReturn) harness.inventoryReturn = new InventoryReturnE2E(checkCursorSuite
+                ? InventoryReturnE2E.Interrupt.OCCUPIED : InventoryReturnE2E.Interrupt.PAUSE);
+        if (checkMachineRefill || checkCursorSuite)
+            harness.machineRefill = new MachineRefillE2E(refillAssembler || checkCursorSuite, checkCursorSuite);
         if (checkDifficulty) harness.checkDifficulty = new DevWorldReloadE2E();
         if (commanderUi) GtnhRtsMod.LOG.info("[E2E] Running commander UI checks");
         FMLCommonHandler.instance().bus().register(harness);
@@ -1302,7 +1306,15 @@ public final class RtsDevE2EHarness {
                 } else if (checkDifficulty != null) {
                     if (checkDifficulty.tick(mc, stageTicks, serverTasks, this::assertCheck)) writeReportAndShutdown(mc);
                 } else if (inventoryReturn != null) {
-                    if (inventoryReturn.tick(mc, stageTicks, serverTasks, this::assertCheck)) writeReportAndShutdown(mc);
+                    if (inventoryReturn.tick(mc, stageTicks, serverTasks, this::assertCheck)) {
+                        if (failures != 0 || machineRefill == null) writeReportAndShutdown(mc);
+                        else {
+                            // Keep this client and test world for all cursor scenarios, then run the assembler.
+                            mc.displayGuiScreen(null);
+                            inventoryReturn = inventoryReturn.next();
+                            stageTicks = 0;
+                        }
+                    }
                 } else if (machineRefill != null) {
                     if (machineRefill.tick(mc, stageTicks, serverTasks, this::assertCheck)) writeReportAndShutdown(mc);
                 } else if (steamMachines != null) {

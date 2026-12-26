@@ -23,6 +23,7 @@ import com.gtnhrts.production.execution.actions.MachineTransfer.Kind;
 import com.gtnhrts.production.execution.gui.ClickPrediction;
 import com.gtnhrts.production.execution.gui.ClickReceipts;
 import com.gtnhrts.production.execution.gui.ContainerSlotAdapter;
+import com.gtnhrts.production.execution.gui.CursorReturn;
 import com.gtnhrts.production.execution.gui.FluidGuiHelper;
 import com.gtnhrts.production.execution.gui.GtCircuitHelper;
 import com.gtnhrts.production.execution.gui.GuiClickDriver;
@@ -2473,6 +2474,61 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
         }
         // 快机可能下一刻就补上一批，读取来源和派发必须在同一刻。
         solid.dispatch(mc, open, clicker);
+    }
+
+    private boolean sameMachine(Minecraft mc) {
+        if (machineWindow == null || HeadlessContainerHelper.getOpenServerContainer(mc) != machineWindow
+                || machineWindow.windowId != machineWindowId || mc.getNetHandler() != machineConnection
+                || !run.directOperationPermitted() || machineTile == null || machineTile.isInvalid()) return false;
+        var pos = station.getTelemetryPos();
+        if (mc.theWorld.getTileEntity(pos.x, pos.y, pos.z) != machineTile
+                || !IdleOutputCleanup.matchesWindow(mc, machineWindow, pos)) return false;
+        if (station.type == StationType.GT_SINGLEBLOCK)
+            return machineTile instanceof gregtech.api.interfaces.tileentity.IGregTechTileEntity gt
+                    && gt.getMetaTileID() == station.metaTileId;
+        return station.type != StationType.ENDER_IO
+                || ContainerSlotAdapter.enderIoWindow(machineWindow, station, machineTile) != null;
+    }
+
+    @Override
+    public CursorReturn recoverCursor(Minecraft mc) {
+        if (!sameMachine(mc)) return null;
+        if (solid != null) {
+            var move = solid;
+            return move.recoverCursor(mc, machineWindow, clicker, () -> sameMachine(mc) && solid == move
+                            && move.matches(ContainerSlotAdapter.inspect(machineWindow, station, machineTile),
+                            machineWindow.getSlot(move.machineSlot)),
+                    amount -> {
+                        if (amount > 0) settleSolid(amount);
+                        else solid = null; // All unspent input was returned. The original demand remains.
+                    });
+        }
+        var move = fluid;
+        if (move == null || fluidTank == null || move.reopen(machineWindow) != fluidTank) return null;
+        ItemStack held = mc.thePlayer.inventory.getItemStack();
+        int amount = 0;
+        if (move.sent == 0) {
+            if (MachineTransfer.count(held, move.source) <= 0 || !move.before.equals(move.read(mc))) return null;
+        } else {
+            var content = ItemKeyAdapter.getContainedFluid(held);
+            if (MachineTransfer.count(held, move.source) <= 0
+                    && !move.converted(held, content == null ? 0 : content.amount)) return null;
+            amount = move.received(mc, fluidTank, !move.returningCursor);
+            if (amount <= 0 || amount != move.witnessed) return null;
+        }
+        int confirmed = amount;
+        clicker.clear();
+        return CursorReturn.backpack(mc, machineWindow, () -> sameMachine(mc) && fluid == move
+                && move.reopen(machineWindow) == fluidTank, () -> {
+            if (confirmed > 0) {
+                if (move.received(mc, fluidTank, false) != confirmed) throw unresolved("容器归位后液量变化");
+                settleFluid(mc, confirmed);
+            } else {
+                if (!move.before.equals(move.read(mc))) throw unresolved("原容器归位后数量不符");
+                fluid = null;
+                fluidTank = null;
+            }
+        });
     }
 
     private boolean advanceSolid(Minecraft mc, Container open) {

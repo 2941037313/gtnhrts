@@ -13,6 +13,7 @@ import com.gtnhrts.production.execution.HeadlessContainerHelper;
 import com.gtnhrts.production.execution.ProductionInventory;
 import com.gtnhrts.production.execution.gui.ChestWindowSync;
 import com.gtnhrts.production.execution.gui.ContainerSlotAdapter;
+import com.gtnhrts.production.execution.gui.CursorReturn;
 import com.gtnhrts.production.execution.gui.FluidGuiHelper;
 import com.gtnhrts.production.execution.gui.GuiClickDriver;
 import com.gtnhrts.production.execution.gui.ClickReceipts;
@@ -251,12 +252,16 @@ public final class ProductionLineAction implements IExecutionStep {
         return line.getAnchorPos();
     }
 
+    private boolean permittedPort(StorageAccessConfig access) {
+        return access.isLinePermitted(line) && (activePortPos == null || access.isLinePortPermitted(line, activePortPos))
+                && (!run.usesMachineIo() || run.assignedStation != null && line.ownsMachine(run.assignedStation.pos)
+                    && access.isPublicStationPermitted(run.assignedStation, null));
+    }
+
     @Override
     public Status tick(Minecraft mc) {
         StorageAccessConfig access = StorageAccessConfig.get();
-        if (!access.isLinePermitted(line) || (activePortPos != null && !access.isLinePortPermitted(line, activePortPos))
-                || (run.usesMachineIo() && (run.assignedStation == null || !line.ownsMachine(run.assignedStation.pos)
-                    || !access.isPublicStationPermitted(run.assignedStation, null)))) {
+        if (!permittedPort(access)) {
             failureReason = "产线或端口已禁用 " + line.name + " @" + activePortPos;
             return Status.FAILED;
         }
@@ -460,6 +465,7 @@ public final class ProductionLineAction implements IExecutionStep {
                     }
                     if (!src.canTakeStack(mc.thePlayer)) continue;
                     beginMove(mc, open, te, key, st, actualMove, perCellMb, slots.playerSlots, dstSlots);
+                    balance.trackSplit(src, dst);
                     clicker.enqueueMoveExact(open, src, dst, actualMove);
                     dispatchPortClick(mc, open);
                     movedAny = true;
@@ -792,9 +798,7 @@ public final class ProductionLineAction implements IExecutionStep {
             }
 
             case HARVEST_TAKE_ITEMS: {
-                if ((run.usesExternalOutput() || line.mode == ProductionLine.Mode.BLACK_BOX) && !activePortIsAe2
-                        && !outputChestMatches(run, activePortPos, access.chestPartner(activePortPos),
-                                StationRegistry.findPairedDoubleChestPos(mc.theWorld, activePortPos))) {
+                if (!sameOutputChest(mc)) {
                     failureReason = RtsI18n.zhEn("输出箱已拆分或合并，请核对已有成品 · ",
                             "Output chest changed. Check existing items · ") + activePortPos;
                     return Status.FAILED;
@@ -833,11 +837,7 @@ public final class ProductionLineAction implements IExecutionStep {
                 if (!moveSettled(mc, open)) return failureReason.isEmpty() ? Status.RUNNING : Status.FAILED;
                 if (pendingMove != null) {
                     int received = confirmMove(mc, open, false);
-                    if (received > 0) {
-                        pendingMove = null;
-                        windowAllowance -= received;
-                        recordCollected(received);
-                    }
+                    if (received > 0) confirmHarvest(received);
                     return Status.RUNNING;
                 }
 
@@ -1007,6 +1007,7 @@ public final class ProductionLineAction implements IExecutionStep {
                         takeItems = OutputPickup.amount(s, dst, takeItems);
                         if (takeItems <= 0) continue;
                         beginMove(mc, open, te, target, st, takeItems, perCellMb, srcSlots, slots.playerSlots);
+                        balance.trackSplit(s, dst);
                         OutputPickup.enqueue(clicker, open, s, dst, takeItems, false);
                         dispatchPortClick(mc, open);
                         tookAny = true;
@@ -1574,6 +1575,47 @@ public final class ProductionLineAction implements IExecutionStep {
         StationRegistry.get().invalidateStorageSnapshot(activePortPos);
     }
 
+    private boolean sameOutputChest(Minecraft mc) {
+        return activePortIsAe2 || !run.usesExternalOutput() && line.mode != ProductionLine.Mode.BLACK_BOX
+                || outputChestMatches(run, activePortPos, StorageAccessConfig.get().chestPartner(activePortPos),
+                StationRegistry.findPairedDoubleChestPos(mc.theWorld, activePortPos));
+    }
+
+    @Override
+    public CursorReturn recoverCursor(Minecraft mc) {
+        var move = pendingMove;
+        boolean feeding = phase == Phase.FEED_PUT_ITEMS;
+        if (move == null || balance == null || activePortPos == null
+                || !feeding && phase != Phase.HARVEST_TAKE_ITEMS) return null;
+        // An output binding grants withdrawal only. Returning its own surplus must
+        // additionally respect a player's explicit no-deposit restriction.
+        boolean writable = !feeding && StorageAccessConfig.get().isAvailableForPort(activePortPos, true);
+        return balance.recoverCursor(mc, move.window(), transferHost, clicker, feeding, writable,
+                () -> pendingMove == move && permittedPort(StorageAccessConfig.get()) && transferLink == mc.getNetHandler()
+                        && transferHost == portTile(mc) && !transferHost.isInvalid()
+                        && move.window() == HeadlessContainerHelper.getOpenServerContainer(mc)
+                        && move.window().windowId == transferWindowId
+                        && IdleOutputCleanup.matchesWindow(mc, move.window(), activePortPos)
+                        && (feeding || sameOutputChest(mc))
+                        && (!writable || StorageAccessConfig.get().isAvailableForPort(activePortPos, true)), moved -> {
+            int after = countPlayerUnits(mc, move.key());
+            int units = move.confirmed(after, moved, pendingUnit, feeding);
+            if (units == 0 && (moved != 0 || after != move.before())
+                    || !feeding && (units > windowAllowance || units > remainingToHarvest()))
+                throw new ClickReceipts.Hold("归位后产线端口与背包数量不符 @" + activePortPos);
+            balance = null;
+            if (units == 0) pendingMove = null;
+            else if (feeding) confirmFeed(units);
+            else confirmHarvest(units);
+        });
+    }
+
+    private void confirmHarvest(int received) {
+        pendingMove = null;
+        windowAllowance -= received;
+        recordCollected(received);
+    }
+
     private int confirmMove(Minecraft mc, Container open, boolean feeding) {
         var slots = ContainerSlotAdapter.inspect(open, null, transferHost);
         var port = !slots.storageSlots.isEmpty() ? slots.storageSlots
@@ -1612,6 +1654,8 @@ public final class ProductionLineAction implements IExecutionStep {
         }
         if (!clicker.isIdle() || !clicker.ensureCursorEmpty(mc, open, meTransfer != null)) {
             if (pendingMove != null) {
+                if (phase == Phase.HARVEST_TAKE_ITEMS && balance.blockedTarget(mc.thePlayer.inventory.getItemStack()))
+                    throw new ClickReceipts.Hold("产线收货落点已被占用");
                 dispatchPortClick(mc, open);
             } else {
                 clicker.tick(mc);

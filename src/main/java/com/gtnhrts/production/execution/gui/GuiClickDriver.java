@@ -559,26 +559,40 @@ public final class GuiClickDriver {
     }
 
     public static Slot cursorDestination(Container container, ItemStack held, int requiredSpace) {
+        return cursorSpace(container, held, requiredSpace).first();
+    }
+
+    static int room(Slot slot, ItemStack stack) {
+        if (!slot.isItemValid(stack)) return 0;
+        ItemStack in = slot.getStack();
+        if (in != null && (!in.isItemEqual(stack) || !ItemStack.areItemStackTagsEqual(in, stack))) return 0;
+        return Math.max(0, Math.min(stack.getMaxStackSize(), slot.getSlotStackLimit()) - (in == null ? 0 : in.stackSize));
+    }
+
+    record CursorSpace(Slot first, int capacity) {}
+
+    static CursorSpace cursorSpace(Container container, ItemStack held, int requiredSpace) {
         Slot empty = null, merge = null;
+        int capacity = 0;
+        long seen = 0;
         // 归还刚倒空的单元时，服务端可能仍区分空标签和无标签。优先落到实际空格。
         boolean preferEmpty = held.getItem() instanceof net.minecraftforge.fluids.IFluidContainerItem
                 && held.hasTagCompound() && held.getTagCompound().hasNoTags();
         for (Object obj : container.inventorySlots) {
             if (!(obj instanceof Slot s) || s.getSlotIndex() < 9 || s.getSlotIndex() >= 36
                     || !ContainerSlotAdapter.isPlayerInventorySlot(s)
-                    || ContainerSlotAdapter.isExcludedEquipmentSlot(s) || !s.isItemValid(held)) continue;
-            ItemStack st = s.getStack();
-            int limit = Math.min(held.getMaxStackSize(), s.getSlotStackLimit());
-            if (limit < requiredSpace) continue;
-            if (st == null) {
-                if (preferEmpty) return s;
+                    || ContainerSlotAdapter.isExcludedEquipmentSlot(s)) continue;
+            int room = room(s, held);
+            // Some modded windows expose a second view of the same inventory index.
+            long bit = 1L << s.getSlotIndex();
+            if (room < requiredSpace || (seen & bit) != 0) continue;
+            seen |= bit;
+            capacity += room;
+            if (!s.getHasStack()) {
                 if (empty == null) empty = s;
-            } else if (st.isItemEqual(held) && ItemStack.areItemStackTagsEqual(st, held)
-                    && st.stackSize <= limit - requiredSpace) {
-                if (!preferEmpty) return s;
-                if (merge == null) merge = s;
-            }
+            } else if (merge == null) merge = s;
+            if (capacity >= held.stackSize && (preferEmpty ? empty : merge) != null) break;
         }
-        return empty != null ? empty : merge;
+        return new CursorSpace(preferEmpty && empty != null || merge == null ? empty : merge, capacity);
     }
 }

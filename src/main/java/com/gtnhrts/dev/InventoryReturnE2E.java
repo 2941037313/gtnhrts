@@ -26,8 +26,25 @@ import net.minecraftforge.common.DimensionManager;
 import java.util.Queue;
 import java.util.function.BiConsumer;
 
-/** One chest, no workbench. Use the same mortar again after pausing a one-item withdrawal. */
+/** One chest, no workbench. Interrupt a one-item withdrawal by pausing or occupying its destination. */
 final class InventoryReturnE2E {
+    enum Interrupt { PAUSE, OCCUPIED, RESYNC }
+    private final Interrupt interruption;
+    private int blockedSlot = -1;
+    private boolean sawReturn;
+
+    InventoryReturnE2E(Interrupt interruption) {
+        this.interruption = interruption;
+    }
+
+    InventoryReturnE2E next() {
+        return switch (interruption) {
+            case OCCUPIED -> new InventoryReturnE2E(Interrupt.RESYNC);
+            case RESYNC -> new InventoryReturnE2E(Interrupt.PAUSE);
+            case PAUSE -> null;
+        };
+    }
+
     private final ItemKey clay = ItemKeyAdapter.fromStack(new ItemStack(Blocks.clay));
     private final ItemKey coal = ItemKeyAdapter.fromStack(new ItemStack(Items.coal));
     private final ItemKey mortar = GtCraftTools.Role.MORTAR.key();
@@ -65,7 +82,7 @@ final class InventoryReturnE2E {
             screen = new LiquidCommanderScreen(LiquidCommanderScreen.Route.CRAFTING);
             mc.displayGuiScreen(screen);
             scanned = tasks.startStorageIndex(false);
-            check.accept(scanned, "Inspect chest containing mortar and stack of 48 coal");
+            check.accept(scanned, interruption + " - inspect chest containing mortar and stack of 48 coal");
             return !scanned;
         }
         if (!submitted) {
@@ -89,8 +106,27 @@ final class InventoryReturnE2E {
         var job = tasks.getActiveJob();
         sawChest |= player.openContainer instanceof ContainerChest;
         for (int i = 1; i <= 4; i++) sawGrid |= player.inventoryContainer.getSlot(i).getHasStack();
-        if (order == 1 && pausedAt < 0 && job != null && player.openContainer instanceof ContainerChest
+        sawReturn |= job != null && job.isReturningCursor();
+        if (order == 1 && pausedAt < 0 && blockedSlot < 0 && job != null && player.openContainer instanceof ContainerChest
                 && cursor != null && cursor.stackSize == 48 && ItemKeyAdapter.stackMatches(cursor, coal)) {
+            if (interruption != Interrupt.PAUSE) {
+                for (int i = 9; i < 36; i++) if (player.inventory.mainInventory[i] == null) {
+                    blockedSlot = i;
+                    if (interruption == Interrupt.RESYNC) {
+                        // Only the client's prediction is stale. Vanilla processes one right-click,
+                        // rejects its predicted slot, then sends the real inventory and 47 on the cursor.
+                        player.inventory.mainInventory[i] = new ItemStack(Items.coal);
+                        check.accept(true, "Stale local count in slot " + i + " before first placement");
+                        return false;
+                    }
+                    // Simulate a competing pickup in the reserved empty slot on both sides.
+                    player.inventory.mainInventory[i] = new ItemStack(Items.stick);
+                    server.add(this::occupySlot);
+                    check.accept(true, "Occupied the planned slot " + i + " with all 48 coal in flight");
+                    return false;
+                }
+                throw new IllegalStateException("No empty slot for competing pickup");
+            }
             pausedAt = tick;
             tasks.togglePauseOrStopFromHotkey();
             check.accept(job.isUserPaused() && !tasks.isProductionControlActive(), "Pause key stops while 48 coal are on the cursor");
@@ -122,7 +158,12 @@ final class InventoryReturnE2E {
         var actual = receipt;
         boolean ok = actual.storedTools == 0 && actual.tool == 1 && actual.storedCoal == 48 - order
                 && actual.clay == 0 && actual.coal == 0 && actual.clayDust == clayUnits && actual.coalDust == coalUnits
-                && actual.clear && cursor == null && mc.currentScreen == screen && (order == 0 || resumed)
+                && actual.clear && cursor == null && mc.currentScreen == screen
+                && (order == 0 || switch (interruption) {
+                    case PAUSE -> resumed;
+                    case OCCUPIED -> sawReturn && stickIntact(player);
+                    case RESYNC -> sawReturn;
+                })
                 && count(player, mortar) == 1 && count(player, clayDust) == clayUnits && count(player, coalDust) == coalUnits
                 && count(player, clay) == 0 && count(player, coal) == 0;
         check.accept(ok, "Order " + order + " server " + actual + " and matching client, empty cursor. " + tasks.getLastNotice());
@@ -156,6 +197,21 @@ final class InventoryReturnE2E {
         }
     }
 
+    private void occupySlot() {
+        var player = (EntityPlayer) DimensionManager.getWorld(0).playerEntities.get(0);
+        if (player.inventory.mainInventory[blockedSlot] != null) {
+            failure = "Competing pickup would replace an occupied slot";
+            return;
+        }
+        player.inventory.mainInventory[blockedSlot] = new ItemStack(Items.stick);
+        player.openContainer.detectAndSendChanges();
+    }
+
+    private boolean stickIntact(EntityPlayer player) {
+        ItemStack stack = blockedSlot < 0 ? null : player.inventory.mainInventory[blockedSlot];
+        return stack != null && stack.getItem() == Items.stick && stack.stackSize == 1;
+    }
+
     private void measure() {
         try {
             var world = DimensionManager.getWorld(0);
@@ -167,6 +223,8 @@ final class InventoryReturnE2E {
                 if (stack != null && ItemKeyAdapter.stackMatches(stack, mortar)) tools += stack.stackSize;
                 if (stack != null && ItemKeyAdapter.stackMatches(stack, coal)) fuel += stack.stackSize;
             }
+            if (interruption == Interrupt.OCCUPIED && blockedSlot >= 0 && !stickIntact(player))
+                failure = "Server lost the competing pickup";
             receipt = new Receipt(tools, fuel, count(player, mortar), count(player, clay), count(player, coal),
                     count(player, clayDust), count(player, coalDust), player.inventory.getItemStack() == null);
         } catch (RuntimeException | LinkageError e) {

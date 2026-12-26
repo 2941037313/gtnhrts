@@ -13,6 +13,7 @@ import com.gtnhrts.navigation.world.ToolSet1710;
 import com.gtnhrts.production.execution.HeadlessContainerHelper;
 import com.gtnhrts.production.execution.TaskManager;
 import com.gtnhrts.production.execution.gui.ContainerSlotAdapter;
+import com.gtnhrts.production.execution.gui.CursorReturn;
 import com.gtnhrts.production.execution.gui.GuiClickDriver;
 import com.gtnhrts.production.recipe.ItemKey;
 import com.gtnhrts.production.recipe.ItemKeyAdapter;
@@ -736,8 +737,11 @@ public final class StorageDepositAction implements IExecutionStep {
                         int moveCount = TabbedDepositPolicy.computeDirectDepositMoveCount(st.stackSize, curDst, dstCap);
                         pendingMove = new DirectMove(open, bestSlot, directDest, st.copy(),
                                 countMatching(slots.playerSlots, st), curDst, moveCount);
-                        if (!isBinnieTabbed) depositBalance = new StorageTransferBalance(open, te, st, moveCount,
-                                slots.playerSlots, java.util.List.of(directDest));
+                        if (!isBinnieTabbed) {
+                            depositBalance = new StorageTransferBalance(open, te, st, moveCount,
+                                    slots.playerSlots, java.util.List.of(directDest));
+                            depositBalance.trackSplit(bestSlot, directDest);
+                        }
                         moveWait = 0;
                         cursorReturns = 0;
                         lastClickedPlayerSlot = -1;
@@ -937,6 +941,25 @@ public final class StorageDepositAction implements IExecutionStep {
         int total = 0;
         for (Slot slot : slots) if (sameStack(slot.getStack(), sample)) total += slot.getStack().stackSize;
         return total;
+    }
+
+    private boolean sameDirectMove(Minecraft mc, DirectMove move) {
+        var open = HeadlessContainerHelper.getOpenServerContainer(mc);
+        return pendingMove == move && move.window() == open && open == depositWindow && open.windowId == depositWindowId
+                && depositHost != null && depositHost == liveHost(mc) && !depositHost.isInvalid()
+                && StorageAccessConfig.get().isStorageWritable(chestPos, null)
+                && (!(waterFill || recovery) || StorageAccessConfig.get().isStorageReadable(chestPos, null))
+                && open.getSlot(move.source().slotNumber) == move.source()
+                && open.getSlot(move.destination().slotNumber) == move.destination();
+    }
+
+    @Override
+    public CursorReturn recoverCursor(Minecraft mc) {
+        var move = pendingMove;
+        if (move == null || depositBalance == null || !sameDirectMove(mc, move)) return null;
+        // confirmDirectMove still checks both sides before counting the deposit.
+        return depositBalance.recoverCursor(mc, move.window(), depositHost, clicker, true, false,
+                () -> sameDirectMove(mc, move), deposited -> moveWait = 0);
     }
 
     private Status confirmDirectMove(Minecraft mc, ContainerSlotAdapter slots) {

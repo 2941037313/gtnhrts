@@ -9,6 +9,7 @@ import com.gtnhrts.production.execution.HeadlessContainerHelper;
 import com.gtnhrts.production.execution.gui.ClickPrediction;
 import com.gtnhrts.production.execution.gui.ClickReceipts;
 import com.gtnhrts.production.execution.gui.ContainerSlotAdapter;
+import com.gtnhrts.production.execution.gui.CursorReturn;
 import com.gtnhrts.production.execution.gui.GuiClickDriver;
 import com.gtnhrts.production.execution.gui.InventoryReturnSync;
 import com.gtnhrts.production.recipe.IngredientSpec;
@@ -186,6 +187,50 @@ public final class CraftStationAction implements IExecutionStep {
     private boolean unsettled() {
         return pickup != null || neiPending || !expectedFill.isEmpty() || !clicker.isIdle()
                 || ClickReceipts.live().owns(window);
+    }
+
+    private boolean sameCraftWindow(Minecraft mc) {
+        return window != null && activeContainer(mc) == window && window.windowId == windowId
+                && (station == null || StorageAccessConfig.get().isPublicStationPermitted(station, null))
+                && (!aeGrid() || terminal.matches(mc, window, station.pos));
+    }
+
+    @Override
+    public CursorReturn recoverCursor(Minecraft mc) {
+        if (!sameCraftWindow(mc)) return null;
+        ItemStack held = mc.thePlayer.inventory.getItemStack();
+        if (pickup != null) {
+            int result = pickup.heldResult(held);
+            if (result == 0) return null;
+            clicker.clear();
+            return CursorReturn.backpack(mc, window, () -> sameCraftWindow(mc), () -> {
+                pickup.returnedResult(result);
+                pickupTicks = 0;
+                shiftConfirmation = null;
+            });
+        }
+        if (phase == Phase.FILL_GRID && !expectedFill.isEmpty()) {
+            // All these moves are before the result click. Even if the server stopped
+            // halfway through a burst, the touched slots plus the cursor must balance.
+            int missing = 0;
+            for (var entry : expectedFill.entrySet()) {
+                Slot slot = entry.getKey();
+                if (window.getSlot(slot.slotNumber) != slot) return null;
+                missing += MachineTransfer.count(entry.getValue(), held) - MachineTransfer.count(slot.getStack(), held);
+            }
+            if (missing != held.stackSize) return null;
+        } else if (phase == Phase.WALK_AND_OPEN || stage.recipe.inputs.stream().noneMatch(spec -> matchesSpec(held, spec))) {
+            return null;
+        }
+        clicker.clear();
+        return CursorReturn.backpack(mc, window, () -> sameCraftWindow(mc), () -> {
+            // Re-read the actual grid. Never replay the old queue or reset batchesCompleted.
+            beforeBurst.clear();
+            expectedFill.clear();
+            neiPending = false;
+            fillWait = 0;
+            if (phase == Phase.TAKE_RESULT) phase = Phase.FILL_GRID;
+        });
     }
 
     /** Keep an occupied grid or an unfinished transfer attached to the same action during a voluntary pause. */

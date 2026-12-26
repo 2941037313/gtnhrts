@@ -6,6 +6,7 @@ import com.gtnhrts.production.execution.ProductionInventory;
 import com.gtnhrts.production.execution.gui.ClickPrediction;
 import com.gtnhrts.production.execution.gui.ClickReceipts;
 import com.gtnhrts.production.execution.gui.ContainerSlotAdapter;
+import com.gtnhrts.production.execution.gui.CursorReturn;
 import com.gtnhrts.production.execution.gui.FluidGuiHelper;
 import com.gtnhrts.production.execution.gui.GuiClickDriver;
 import com.gtnhrts.production.recipe.ItemKey;
@@ -20,6 +21,9 @@ import net.minecraft.tileentity.TileEntity;
 import net.minecraftforge.fluids.FluidContainerRegistry;
 import net.minecraftforge.fluids.FluidStack;
 import net.minecraftforge.fluids.IFluidContainerItem;
+
+import java.util.function.BooleanSupplier;
+import java.util.function.IntConsumer;
 
 /** 一次实际移动的证据。只保存栈的副本和槽位标识，暂停时不保留旧窗口或点击队列。 */
 final class MachineTransfer {
@@ -194,6 +198,38 @@ final class MachineTransfer {
                             && rest.stackSize > 0 && rest.stackSize < deposited;
                 });
             }
+        }
+
+        /** The rejected prediction is not a receipt. Count the actual cursor on the player
+         * side, so returning unspent input can never count as feeding the machine twice. */
+        CursorReturn recoverCursor(Minecraft mc, Container open, GuiClickDriver clicks,
+                                   BooleanSupplier permitted, IntConsumer settle) {
+            if (machineSlot < 0 || machineSlot >= open.inventorySlots.size() || !permitted.getAsBoolean()) return null;
+            Slot slot = open.getSlot(machineSlot);
+            InventoryPlayer inventory = mc.thePlayer.inventory;
+            int held = count(inventory.getItemStack(), sample);
+            if (held <= 0 || slot.getSlotIndex() != index || ContainerSlotAdapter.isPlayerInventorySlot(slot)
+                    || slot.getHasStack() && count(slot.getStack(), sample) == 0) return null;
+            int sign = kind.loading ? 1 : -1;
+            int moved = sign * (playerBefore - carried(inventory, sample));
+            int machine = sign * (count(slot.getStack(), sample) - machineBefore);
+            if (moved < 0 || moved != machine || kind.loading && (moved > requested || moved + held > sample.stackSize)
+                    || !kind.loading && (moved < held || moved - held > requested || !attempted)) return null;
+
+            int keep = kind.loading ? held : requested - (moved - held);
+            Slot origin = kind == Kind.OUTPUT && slot.isItemValid(sample) ? slot : null;
+            clicks.clear();
+            return new CursorReturn(mc, open, keep, origin,
+                    () -> permitted.getAsBoolean() && open.getSlot(machineSlot) == slot, () -> {
+                int actual = sign * (playerBefore - carried(inventory, sample));
+                // The machine can start or make more while we're putting items away.
+                // Only a return to the machine itself can change the proven quantity.
+                if (actual < 0 || actual > requested || actual != moved && (origin == null
+                        || actual < moved - held || actual > moved
+                        || machineBefore - count(slot.getStack(), sample) != actual))
+                    throw new ClickReceipts.Hold("光标归位后机器与背包数量不符，请核对物料");
+                settle.accept(actual);
+            });
         }
 
         int received(InventoryPlayer inventory, Slot slot) {

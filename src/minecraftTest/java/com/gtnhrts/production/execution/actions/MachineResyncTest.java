@@ -4,6 +4,7 @@ import com.gtnhrts.production.execution.actions.MachineTransfer.Kind;
 import com.gtnhrts.production.execution.actions.MachineTransfer.Solid;
 import com.gtnhrts.production.execution.gui.ClickPrediction;
 import com.gtnhrts.production.execution.gui.ClickReceipts;
+import com.gtnhrts.production.execution.gui.CursorReturn;
 import com.gtnhrts.production.execution.gui.GuiClickDriver;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.entity.EntityClientPlayerMP;
@@ -39,6 +40,7 @@ class MachineResyncTest {
     private final ClickReceipts receipts = ClickReceipts.live();
     private final Item item = new Item();
     private short id;
+    private int settled = -1;
 
     @BeforeEach void start() {
         receipts.reset();
@@ -65,10 +67,16 @@ class MachineResyncTest {
     private ClickReceipts.Outcome resync() {
         assertEquals(1, id);
         receipts.confirmed(link, 7, id, false);
+        assertFalse(receipts.canReturnCursor(link, window, 7));
         receipts.windowApplied(link, window, 7);
         assertEquals(PENDING, receipts.poll(link, window, 7));
+        assertFalse(receipts.canReturnCursor(link, window, 7));
         receipts.cursorApplied(link, window);
         var result = receipts.poll(link, window, 7);
+        assertEquals(result == REJECTED, receipts.canReturnCursor(link, window, 7));
+        assertFalse(receipts.canReturnCursor(new Object(), window, 7));
+        assertFalse(receipts.canReturnCursor(link, window, 8));
+        assertFalse(receipts.canReturnCursor(link, new Object(), 7));
         assertEquals(1, id, "never replay a rejected click");
         return result;
     }
@@ -163,6 +171,146 @@ class MachineResyncTest {
             }
         }
         assertEquals(REJECTED, resync());
+    }
+
+    private CursorReturn recovery(Solid move) {
+        assertEquals(REJECTED, resync());
+        var result = move.recoverCursor(mc, window, clicks, () -> true, amount -> settled = amount);
+        receipts.reset();
+        return result;
+    }
+
+    private void finishReturn(CursorReturn recovery) {
+        assertNotNull(recovery);
+        for (int tick = 0; tick < 40; tick++) {
+            assertEquals(-1, settled, "nothing credited before the last server reply");
+            short before = id;
+            if (recovery.tick(mc)) {
+                assertNull(bag.getItemStack());
+                return;
+            }
+            if (id == before) continue;
+            assertFalse(recovery.tick(mc));
+            assertEquals(before + 1, id, "no second click during pending placement");
+            assertEquals(-1, settled);
+            receipts.confirmed(link, 7, id, true);
+            assertEquals(CONFIRMED, receipts.poll(link, window, 7));
+            receipts.reset();
+        }
+        fail("cursor return did not finish");
+    }
+
+    @ParameterizedTest @ValueSource(ints = {0, 1, 17, 43})
+    void countOnlyActualInputAndKeepTheRestAvailable(int accepted) {
+        var move = deposit(Kind.INPUT, false);
+        slot.putStack(accepted == 0 ? null : new ItemStack(item, accepted));
+        bag.setItemStack(new ItemStack(item, 44 - accepted));
+        finishReturn(recovery(move));
+        assertEquals(accepted, settled);
+        assertEquals(44 - accepted, bag.mainInventory[9].stackSize);
+        assertEquals(accepted, MachineTransfer.count(slot.getStack(), move.sample));
+    }
+
+    @Test void acknowledgedPickupCanStillBeCorrectedBeforeDelivery() {
+        bag.mainInventory[11] = new ItemStack(item, 4);
+        var move = new Solid(bag, Kind.INPUT, slot, bag.mainInventory[11], null, 4, 0);
+        clicks.enqueueMoveExact(window, window.getSlot(11), slot, 4);
+        move.dispatch(mc, window, clicks);
+        receipts.confirmed(link, 7, id, true);
+        assertEquals(CONFIRMED, receipts.poll(link, window, 7));
+        receipts.reset();
+        move.accepted();
+        // Server corrects the bag layout immediately after PICKUP.
+        bag.getItemStack().stackSize = 3;
+        bag.mainInventory[12] = new ItemStack(item);
+        assertThrows(ClickReceipts.Hold.class, () -> move.dispatch(mc, window, clicks));
+        finishReturn(move.recoverCursor(mc, window, clicks, () -> true, amount -> settled = amount));
+        assertEquals(0, settled);
+        assertEquals(4, bag.mainInventory[12].stackSize);
+        assertNull(slot.getStack());
+        assertTrue(clicks.isIdle());
+        assertEquals(2, id);
+    }
+
+    @Test void aLocalPlacementWithNoReplyCannotResumeTheJob() {
+        var move = deposit(Kind.INPUT, false);
+        slot.putStack(null);
+        bag.setItemStack(new ItemStack(item, 44));
+        var repair = recovery(move);
+        assertNotNull(repair);
+        assertFalse(repair.tick(mc));
+        assertNull(bag.getItemStack());
+        receipts.reset(); // lost connection before the server confirmed placement
+        assertThrows(ClickReceipts.Hold.class, () -> repair.tick(mc));
+        assertEquals(-1, settled);
+        assertEquals(2, id);
+    }
+
+    @Test void collectOnlyOnceWhenSomeFramesAreInTheBagAndSomeOnTheCursor() {
+        var move = shiftFrames();
+        bag.mainInventory[9].stackSize = 5; // 4 from previous visits and one already received
+        bag.setItemStack(new ItemStack(item, 1));
+        finishReturn(recovery(move));
+        assertEquals(2, settled);
+        assertEquals(6, bag.mainInventory[9].stackSize);
+        assertEquals(2, id);
+        assertNull(slot.getStack());
+    }
+
+    @Test void automergeBeforeUsingAnEmptySlotAndNeverTouchHotbarOrDifferentTags() {
+        bag.mainInventory[1] = new ItemStack(item, 4);
+        bag.mainInventory[10] = new ItemStack(item, 10);
+        tag(bag.mainInventory[10]);
+        bag.mainInventory[11] = new ItemStack(item, 62);
+        bag.mainInventory[35] = new ItemStack(item, 63);
+        var move = deposit(Kind.INPUT, false);
+        slot.putStack(new ItemStack(item, 37));
+        bag.setItemStack(new ItemStack(item, 7));
+        finishReturn(recovery(move));
+        assertEquals(37, settled);
+        assertEquals(4, bag.mainInventory[1].stackSize);
+        assertEquals(4, bag.mainInventory[9].stackSize);
+        assertEquals(10, bag.mainInventory[10].stackSize);
+        assertEquals(64, bag.mainInventory[11].stackSize);
+        assertEquals(64, bag.mainInventory[35].stackSize);
+        assertEquals(4, id);
+    }
+
+    @Test void nowhereToPutTheRestDoesNotSendAnyClickOrDropItems() {
+        for (int i = 9; i < 36; i++) bag.mainInventory[i] = new ItemStack(item, 64);
+        bag.mainInventory[10].stackSize = 63;
+        var move = deposit(Kind.INPUT, false);
+        slot.putStack(null);
+        bag.setItemStack(new ItemStack(item, 44));
+        var recovery = recovery(move);
+        assertNotNull(recovery);
+        assertThrows(ClickReceipts.Hold.class, () -> recovery.tick(mc));
+        assertEquals(44, bag.getItemStack().stackSize);
+        assertEquals(63, bag.mainInventory[10].stackSize);
+        assertNull(bag.mainInventory[0]);
+        assertEquals(1, id);
+        assertEquals(-1, settled);
+    }
+
+    @ParameterizedTest @ValueSource(strings = {"loss", "tag", "moved", "window"})
+    void doNotRecoverUnaccountedItemsOrAChangedWindow(String reason) {
+        var move = deposit(Kind.INPUT, false);
+        slot.putStack(new ItemStack(item, 17));
+        bag.setItemStack(new ItemStack(item, 27));
+        switch (reason) {
+            case "loss" -> bag.getItemStack().stackSize--;
+            case "tag" -> tag(bag.getItemStack());
+            case "moved" -> bag.mainInventory[13] = new ItemStack(item);
+        }
+        var recovery = recovery(move);
+        if (reason.equals("window")) {
+            assertNotNull(recovery);
+            player.openContainer = new ContainerChest(bag, machine);
+            player.openContainer.windowId = 7;
+            assertThrows(ClickReceipts.Hold.class, () -> recovery.tick(mc));
+        } else assertNull(recovery);
+        assertEquals(1, id);
+        assertEquals(-1, settled);
     }
 
     private static void tag(ItemStack stack) {

@@ -3,6 +3,7 @@ package com.gtnhrts.production.execution.actions;
 import com.gtnhrts.production.execution.ProductionJob;
 import com.gtnhrts.production.execution.gui.ChestWindowSync;
 import com.gtnhrts.production.execution.gui.ClickReceipts;
+import com.gtnhrts.production.execution.gui.CursorReturn;
 import com.gtnhrts.production.recipe.IngredientSpec;
 import com.gtnhrts.production.recipe.ItemKey;
 import com.gtnhrts.production.recipe.ItemKeyAdapter;
@@ -133,8 +134,72 @@ class PausedStorageWithdrawalTest {
         fail(fetch.diagnosticDetail());
     }
 
-    @Test void pauseBeforeFirstAckFinishesOnlyTheStartedSplit() throws Exception {
+    private void returnHeldItems() {
+        assertThrows(ClickReceipts.Hold.class, () -> fetch.tick(mc));
+        finishReturn(fetch.recoverCursor(mc));
+    }
+
+    private void finishReturn(CursorReturn recovery) {
+        assertNotNull(recovery);
+        for (int t = 0; t < 70; t++) {
+            acknowledge();
+            if (recovery.tick(mc)) return;
+        }
+        fail("Return did not finish");
+    }
+
+    @Test void serverCorrectedFirstPlacementReturnsOnly47WithoutRepeatingTheWithdrawal() {
         pickup(1);
+        acknowledge();
+        bag.mainInventory[9] = new ItemStack(coal.getItem());
+        for (int t = 0; t < 15 && sent == 1; t++) fetch.tick(mc);
+        assertEquals(2, sent);
+        assertEquals(2, bag.mainInventory[9].stackSize);
+        receipts.confirmed(link, 89, ++confirmed, false);
+        bag.mainInventory[9].stackSize = 1;
+        receipts.windowApplied(link, window, 89);
+        assertEquals(ClickReceipts.Outcome.PENDING, receipts.poll(link, window, 89));
+        assertFalse(receipts.canReturnCursor(link, window, 89));
+        receipts.cursorApplied(link, window);
+        assertEquals(ClickReceipts.Outcome.REJECTED, receipts.poll(link, window, 89));
+        assertTrue(receipts.canReturnCursor(link, window, 89));
+        var recovery = fetch.recoverCursor(mc);
+        receipts.reset();
+        finishReturn(recovery);
+        complete();
+        assertEquals(3, sent);
+        assertEquals(1, fetch.getTotalFetchedCount());
+        assertEquals(1, bag.mainInventory[9].stackSize);
+        assertEquals(47, chest.getStackInSlot(19).stackSize);
+        assertNull(bag.getItemStack());
+    }
+
+    @Test void anotherItemTakingTheEmptySlotDoesNotLoseTheWithdrawal() {
+        pickup(3);
+        acknowledge();
+        ItemStack other = new ItemStack(new Item(), 1, 7);
+        bag.mainInventory[9] = other;
+        returnHeldItems();
+        complete();
+        assertSame(other, bag.mainInventory[9]);
+        assertEquals(45, chest.getStackInSlot(19).stackSize);
+        assertEquals(3, fetch.getTotalFetchedCount());
+        assertNull(bag.getItemStack());
+    }
+
+    @Test void fullInventoryReturnsTheWholeStackWithoutCreditingTheOrder() {
+        pickup(1);
+        acknowledge();
+        for (int i = 0; i < 36; i++) bag.mainInventory[i] = new ItemStack(new Item(), 64, 7);
+        returnHeldItems();
+        assertFalse(fetch.hasPendingTransfer());
+        assertEquals(0, fetch.getTotalFetchedCount());
+        assertEquals(1, fetch.remainingUnits(key));
+        assertEquals(48, chest.getStackInSlot(19).stackSize);
+        assertNull(bag.getItemStack());
+    }
+
+    private ProductionJob fetchingJob() throws Exception {
         var input = IngredientSpec.consumed(key, 1);
         var recipe = new RecipeStep("test", RecipeStep.Kind.CRAFTING_2X2, "inventory", 0, -1, 1,
                 List.of(input), List.of(input), false, key, 1, List.of());
@@ -143,6 +208,81 @@ class PausedStorageWithdrawalTest {
         var step = ProductionJob.class.getDeclaredField("activeStep");
         step.setAccessible(true);
         step.set(job, fetch);
+        return job;
+    }
+
+    @Test void manualPauseDuringReturnFreezesTheNextClickUntilExplicitResume() throws Exception {
+        pickup(3);
+        acknowledge();
+        bag.mainInventory[9] = new ItemStack(new Item(), 1, 7);
+        assertThrows(ClickReceipts.Hold.class, () -> fetch.tick(mc));
+        var job = fetchingJob();
+        var recover = ProductionJob.class.getDeclaredMethod("recoverCursor", Minecraft.class);
+        recover.setAccessible(true);
+        assertEquals(true, recover.invoke(job, mc));
+        job.tick(mc);
+        assertEquals(2, sent);
+        job.pauseByUser(mc);
+        acknowledge();
+        for (int i = 0; i < 50; i++) job.tick(mc);
+        assertTrue(job.isUserPaused());
+        assertTrue(job.isReturningCursor());
+        assertEquals(2, sent);
+        assertEquals(47, bag.getItemStack().stackSize);
+        assertEquals(0, fetch.getTotalFetchedCount());
+        job.resumeFromPause();
+        for (int i = 0; i < 50 && job.isReturningCursor(); i++) {
+            acknowledge();
+            job.tick(mc);
+        }
+        assertFalse(job.isReturningCursor());
+        complete();
+        assertEquals(3, fetch.getTotalFetchedCount());
+        assertEquals(45, chest.getStackInSlot(19).stackSize);
+        assertNull(bag.getItemStack());
+    }
+
+    @Test void missingPickupReceiptCannotStartAnAutomaticReturn() {
+        pickup(1);
+        receipts.reset();
+        assertNull(fetch.recoverCursor(mc));
+        assertEquals(1, sent);
+        assertEquals(0, fetch.getTotalFetchedCount());
+    }
+
+    @Test void replacedChestDuringReturnDoesNotReceiveTheRemainder() {
+        pickup(1);
+        acknowledge();
+        var recovery = fetch.recoverCursor(mc);
+        assertNotNull(recovery);
+        assertFalse(recovery.tick(mc));
+        acknowledge();
+        when(mc.theWorld.getTileEntity(pos.x, pos.y, pos.z)).thenReturn(new TileEntityChest());
+        assertThrows(ClickReceipts.Hold.class, () -> recovery.tick(mc));
+        assertEquals(2, sent);
+        assertEquals(47, bag.getItemStack().stackSize);
+        assertEquals(0, fetch.getTotalFetchedCount());
+    }
+
+    @Test void resumedWithdrawalUsesThePartialReceiptOnce() {
+        pickup(7);
+        acknowledge();
+        for (int t = 0; t < 15 && sent == 1; t++) fetch.tick(mc);
+        acknowledge();
+        int received = StorageFetchAction.countInPlayerMainInv(mc, key);
+        assertTrue(received > 0 && received < 7);
+        finishReturn(fetch.recoverCursor(mc));
+        assertFalse(fetch.hasPendingTransfer());
+        complete();
+        assertEquals(7, fetch.getTotalFetchedCount());
+        assertEquals(7, StorageFetchAction.countInPlayerMainInv(mc, key));
+        assertEquals(41, chest.getStackInSlot(19).stackSize);
+        assertNull(bag.getItemStack());
+    }
+
+    @Test void pauseBeforeFirstAckFinishesOnlyTheStartedSplit() throws Exception {
+        pickup(1);
+        var job = fetchingJob();
         job.pauseByUser(mc);
         for (int i = 0; i < 10; i++) job.tick(mc);
         assertEquals(1, sent);

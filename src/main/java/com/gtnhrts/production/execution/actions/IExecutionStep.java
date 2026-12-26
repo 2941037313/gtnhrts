@@ -1,5 +1,6 @@
 package com.gtnhrts.production.execution.actions;
 
+import com.gtnhrts.production.execution.gui.CursorReturn;
 import net.minecraft.client.Minecraft;
 
 /**
@@ -19,6 +20,9 @@ public interface IExecutionStep {
     }
 
     Status tick(Minecraft mc);
+
+    /** Only a step with a matching item and a way to reconcile its original transfer may resume. */
+    default CursorReturn recoverCursor(Minecraft mc) { return null; }
 
     String getStatusText();
 

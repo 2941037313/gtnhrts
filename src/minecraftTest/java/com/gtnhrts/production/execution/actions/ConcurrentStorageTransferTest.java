@@ -156,6 +156,73 @@ class ConcurrentStorageTransferTest {
         assertEquals(32, chest.getStackInSlot(0).stackSize);
     }
 
+    private void ack() {
+        receipts.confirmed(link, 7, id, true);
+        assertEquals(ClickReceipts.Outcome.CONFIRMED, receipts.poll(link, window, 7));
+        receipts.reset();
+    }
+
+    private int finishReturn(StorageTransferBalance move, boolean feeding, boolean writable) {
+        var result = new java.util.concurrent.atomic.AtomicInteger(-1);
+        var repair = move.recoverCursor(mc, window, chest, clicks, feeding, writable, () -> true, result::set);
+        assertNotNull(repair);
+        for (int i = 0; i < 60; i++) {
+            short before = id;
+            if (repair.tick(mc)) return result.get();
+            if (id != before) ack();
+        }
+        fail("Cursor did not settle");
+        return -1;
+    }
+
+    private StorageTransferBalance takeOneFromOutput() {
+        var stack = new ItemStack(item, 48);
+        chest.setInventorySlotContents(0, stack);
+        var move = new StorageTransferBalance(window, chest, stack, 1, storage, players);
+        move.trackSplit(storage.get(0), players.get(0));
+        clicks.enqueueMoveExact(window, storage.get(0), players.get(0), 1);
+        move.dispatch(mc, clicks, false);
+        ack();
+        assertEquals(48, bag.getItemStack().stackSize);
+        return move;
+    }
+
+    @Test void interruptedOutputDoesNotCollectTheLinesPreexistingStock() {
+        var move = takeOneFromOutput();
+        bag.mainInventory[9] = new ItemStack(new Item());
+        assertTrue(move.blockedTarget(bag.getItemStack()));
+        assertEquals(1, finishReturn(move, false, true));
+        assertEquals(47, chest.getStackInSlot(0).stackSize);
+        assertEquals(1, bag.mainInventory[10].stackSize);
+        assertNull(bag.getItemStack());
+    }
+
+    @Test void readOnlyPortCannotReceiveSurplusEvenWhenTheSourceIsEmpty() {
+        var move = takeOneFromOutput();
+        assertThrows(ClickReceipts.Hold.class, () -> finishReturn(move, false, false));
+        assertEquals(1, id);
+        assertEquals(48, bag.getItemStack().stackSize);
+        assertNull(bag.mainInventory[9]);
+        assertNull(chest.getStackInSlot(0));
+    }
+
+    @Test void partialFeedReturnsUnspentInputToADifferentPlayerSlot() {
+        var stack = new ItemStack(item, 12);
+        bag.mainInventory[9] = stack;
+        var move = new StorageTransferBalance(window, chest, stack, 5, players, storage);
+        move.trackSplit(players.get(0), storage.get(0));
+        clicks.enqueueMoveExact(window, players.get(0), storage.get(0), 5);
+        move.dispatch(mc, clicks, true);
+        ack();
+        window.slotClick(0, 1, 0, player);
+        window.slotClick(0, 1, 0, player);
+        bag.mainInventory[9] = new ItemStack(new Item());
+        assertEquals(2, finishReturn(move, true, false));
+        assertEquals(2, chest.getStackInSlot(0).stackSize);
+        assertEquals(10, bag.mainInventory[10].stackSize);
+        assertNull(bag.getItemStack());
+    }
+
     @Test void hopperEmptiesDepositBeforeTheNextActionTick() {
         var stack = new ItemStack(item, 12);
         bag.setInventorySlotContents(9, stack);

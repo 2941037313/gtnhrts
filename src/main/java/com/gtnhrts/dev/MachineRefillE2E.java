@@ -1,5 +1,6 @@
 package com.gtnhrts.dev;
 
+import com.gtnhrts.RtsConfig;
 import com.gtnhrts.navigation.control.InputOverrideHandler;
 import com.gtnhrts.production.execution.TaskManager;
 import com.gtnhrts.production.recipe.InGameRecipeSource;
@@ -17,6 +18,7 @@ import gregtech.api.metatileentity.implementations.MTEBasicMachine;
 import gregtech.api.util.GTOreDictUnificator;
 import net.minecraft.client.Minecraft;
 import net.minecraft.entity.player.EntityPlayer;
+import net.minecraft.entity.player.EntityPlayerMP;
 import net.minecraft.init.Blocks;
 import net.minecraft.inventory.ContainerChest;
 import net.minecraft.inventory.IInventory;
@@ -28,7 +30,9 @@ import java.util.function.BiConsumer;
 
 /** Only one input remains when the player reaches the machine. Check both sides of the first-batch threshold. */
 final class MachineRefillE2E {
-    private final boolean assembler;
+    private final boolean assembler, resync;
+    private boolean stale, sawReturn;
+    private int savedCooldown = -1;
     private final ItemKey input, output;
     private final int carriedAtStart, requested;
     private BlockPos3 machine, chest;
@@ -39,13 +43,14 @@ final class MachineRefillE2E {
     private volatile Sample sample;
     // Accessed on the integrated server only.
     private int lastWindow, machineVisits, chestVisits;
-    private boolean removed, firstLoad;
+    private boolean removed, firstLoad, refreshed;
 
     private record Sample(int inChest, int carried, int received, int visits, int chestVisits,
                           boolean removed, boolean firstLoad, boolean cursorEmpty) {}
 
-    MachineRefillE2E(boolean assembler) {
+    MachineRefillE2E(boolean assembler, boolean resync) {
         this.assembler = assembler;
+        this.resync = resync;
         input = invar(assembler ? OrePrefixes.stick : OrePrefixes.ingot);
         output = invar(assembler ? OrePrefixes.frameGt : OrePrefixes.stick);
         carriedAtStart = assembler ? 4 : 2;
@@ -58,6 +63,10 @@ final class MachineRefillE2E {
 
     boolean tick(Minecraft mc, int tick, Queue<Runnable> server, BiConsumer<Boolean, String> check) {
         var tasks = TaskManager.get();
+        if (savedCooldown >= 0 && (sawReturn || !tasks.terminalBusy() || tick > 2400 || error != null)) {
+            RtsConfig.clickCooldownTicks = savedCooldown;
+            savedCooldown = -1;
+        }
         if (error != null) throw new IllegalStateException(error);
         if (tick > 2400) throw new IllegalStateException("Machine refill timed out " + sample + " " + tasks.getLastNotice());
         var recipes = InGameRecipeSource.get();
@@ -95,6 +104,25 @@ final class MachineRefillE2E {
             return !ordered;
         }
         var job = tasks.getActiveJob();
+        if (resync && job != null) {
+            var player = mc.thePlayer;
+            var bag = player.inventory.mainInventory;
+            // Same four rods on both sides. Only the local view has them all in one
+            // stack. The server will send the actual window and three on the cursor.
+            if (!stale && player.openContainer != null && player.openContainer.windowId > 0
+                    && !(player.openContainer instanceof ContainerChest) && bag[11] != null && bag[12] != null
+                    && bag[11].stackSize == 3 && bag[12].stackSize == 1
+                    && ItemKeyAdapter.stackMatches(bag[11], input) && ItemKeyAdapter.stackMatches(bag[12], input)) {
+                bag[11] = ItemKeyAdapter.toStack(input, 4);
+                bag[12] = null;
+                savedCooldown = RtsConfig.clickCooldownTicks;
+                RtsConfig.clickCooldownTicks = 5; // leave a server tick for the test fixture to send the correction
+                stale = true;
+            }
+            ItemStack held = player.inventory.getItemStack();
+            sawReturn |= job.isReturningCursor() && held != null && held.stackSize == 3
+                    && ItemKeyAdapter.stackMatches(held, input);
+        }
         if (job != null && job.isPausedOrSuspended()) {
             check.accept(false, "Machine order interrupted " + job.getFailureReason() + " " + sample);
             return true;
@@ -105,12 +133,17 @@ final class MachineRefillE2E {
         }
         if (++idle < 20) return false;
         Sample actual = sample;
-        check.accept(actual.removed && actual.firstLoad, assembler
-                ? "The single rod stayed in the assembler for the refill"
-                : "The lathe started the first batch before fetching more");
-        int missing = carriedAtStart - 1;
-        check.accept(actual.visits >= 2 && actual.chestVisits >= 2 && actual.inChest == 16 - missing,
-                "Revisited the same machine with exactly " + missing + " more inputs " + actual);
+        if (resync) {
+            check.accept(stale && sawReturn && actual.inChest == 16,
+                    "Three rods on cursor after server correction, no extra withdrawal " + actual);
+        } else {
+            check.accept(actual.removed && actual.firstLoad, assembler
+                    ? "The single rod stayed in the assembler for the refill"
+                    : "The lathe started the first batch before fetching more");
+            int missing = carriedAtStart - 1;
+            check.accept(actual.visits >= 2 && actual.chestVisits >= 2 && actual.inChest == 16 - missing,
+                    "Revisited the same machine with exactly " + missing + " more inputs " + actual);
+        }
         check.accept(actual.carried == 0 && actual.received == requested && count(mc.thePlayer, input) == 0
                 && count(mc.thePlayer, output) == requested, "Both inventories received exactly " + requested + " outputs");
         check.accept(actual.cursorEmpty && mc.thePlayer.inventory.getItemStack() == null, "Both cursors empty");
@@ -131,7 +164,8 @@ final class MachineRefillE2E {
                 ((IGregTechTileEntity) world.getTileEntity(machine.x, machine.y, machine.z)).disableWorking();
             }
             player.inventory.clearInventory(null, -1);
-            player.inventory.setInventorySlotContents(11, ItemKeyAdapter.toStack(input, carriedAtStart));
+            player.inventory.setInventorySlotContents(11, ItemKeyAdapter.toStack(input, resync ? 3 : carriedAtStart));
+            if (resync) player.inventory.setInventorySlotContents(12, ItemKeyAdapter.toStack(input, 1));
             player.inventoryContainer.detectAndSendChanges();
             world.setBlock(chest.x, chest.y, chest.z, Blocks.chest);
             var box = (IInventory) world.getTileEntity(chest.x, chest.y, chest.z);
@@ -160,7 +194,7 @@ final class MachineRefillE2E {
                     machineVisits++;
                     // Simulate a concurrent server-side inventory change after dispatch, before the first click.
                     var carried = player.inventory.getStackInSlot(11);
-                    if (machineVisits == 1 && carried != null && carried.stackSize == carriedAtStart
+                    if (!resync && machineVisits == 1 && carried != null && carried.stackSize == carriedAtStart
                             && ItemKeyAdapter.stackMatches(carried, input)) {
                         player.inventory.decrStackSize(11, carriedAtStart - 1);
                         player.inventory.markDirty();
@@ -171,6 +205,14 @@ final class MachineRefillE2E {
                 }
             }
             lastWindow = open.windowId;
+            // ModularUI can acknowledge PICKUP without comparing the stack. Exercise
+            // a real full-window correction between pickup and delivery to the machine.
+            if (resync && !refreshed && machineVisits > 0 && player.inventory.getItemStack() != null
+                    && player.inventory.getItemStack().stackSize == 3
+                    && ItemKeyAdapter.stackMatches(player.inventory.getItemStack(), input)) {
+                ((EntityPlayerMP) player).sendContainerToPlayer(open);
+                refreshed = true;
+            }
             if (assembler && !tile.isAllowedToWork()) {
                 var gt = (MTEBasicMachine) tile.getMetaTileEntity();
                 int rods = 0;
