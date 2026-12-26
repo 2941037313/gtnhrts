@@ -20,7 +20,6 @@ import gregtech.api.util.GTOreDictUnificator;
 import net.minecraft.client.Minecraft;
 import net.minecraft.entity.player.EntityPlayer;
 import net.minecraft.entity.player.EntityPlayerMP;
-import net.minecraft.init.Blocks;
 import net.minecraft.inventory.ContainerChest;
 import net.minecraft.inventory.IInventory;
 import net.minecraft.item.ItemStack;
@@ -208,8 +207,7 @@ final class MachineRefillE2E {
             player.inventory.setInventorySlotContents(11, ItemKeyAdapter.toStack(input, inCursorSuite() ? 3 : carriedAtStart));
             if (inCursorSuite()) player.inventory.setInventorySlotContents(12, ItemKeyAdapter.toStack(input, 1));
             player.inventoryContainer.detectAndSendChanges();
-            world.setBlock(chest.x, chest.y, chest.z, Blocks.chest);
-            var box = (IInventory) world.getTileEntity(chest.x, chest.y, chest.z);
+            var box = GtE2EScenario.resetTestChest(world, chest);
             box.setInventorySlotContents(2, ItemKeyAdapter.toStack(input, 16));
             box.markDirty();
         } catch (RuntimeException | LinkageError e) {

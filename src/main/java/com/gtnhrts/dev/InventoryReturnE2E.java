@@ -38,12 +38,14 @@ final class InventoryReturnE2E {
     }
 
     InventoryReturnE2E next() {
-        return switch (interruption) {
+        var scenario = switch (interruption) {
             case OCCUPIED -> new InventoryReturnE2E(Interrupt.RESYNC);
             case RESYNC -> new InventoryReturnE2E(Interrupt.PICKUP);
             case PICKUP -> new InventoryReturnE2E(Interrupt.PAUSE);
             case PAUSE -> null;
         };
+        if (scenario != null) scenario.chest = chest;
+        return scenario;
     }
 
     private final ItemKey clay = ItemKeyAdapter.fromStack(new ItemStack(Blocks.clay));
@@ -71,8 +73,8 @@ final class InventoryReturnE2E {
         if (tick > 1800) throw new IllegalStateException("Inventory order " + order + " " + tasks.getLastNotice() + " " + receipt);
         if (tick < next) return false;
         var source = InGameRecipeSource.get();
-        if (chest == null) {
-            chest = InputOverrideHandler.getPlayerFeet(mc.thePlayer).offset(0, 0, -2);
+        if (next == 0) {
+            if (chest == null) chest = InputOverrideHandler.getPlayerFeet(mc.thePlayer).offset(0, 0, -2);
             server.add(this::prepare);
             source.triggerAsyncWarmup();
             next = tick + 50;
@@ -184,11 +186,12 @@ final class InventoryReturnE2E {
         try {
             var world = DimensionManager.getWorld(0);
             var player = (EntityPlayer) world.playerEntities.get(0);
+            if (player.openContainer != player.inventoryContainer || player.inventory.getItemStack() != null)
+                throw new IllegalStateException("Previous order left an open window or held item");
             player.inventory.clearInventory(null, -1);
             player.inventory.mainInventory[10] = new ItemStack(Blocks.clay);
             player.inventoryContainer.detectAndSendChanges();
-            world.setBlock(chest.x, chest.y, chest.z, Blocks.chest);
-            var box = (IInventory) world.getTileEntity(chest.x, chest.y, chest.z);
+            var box = GtE2EScenario.resetTestChest(world, chest);
             // Access through the registered tool item. GT's tool class implements optional Forestry interfaces.
             var item = Item.itemRegistry.getObject(mortar.registryId);
             var create = item.getClass().getMethod("getToolWithStats", int.class, int.class,

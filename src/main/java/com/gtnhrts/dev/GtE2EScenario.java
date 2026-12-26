@@ -589,6 +589,21 @@ public final class GtE2EScenario {
         }
     }
 
+    /** Only for fresh fixtures in the temporary test world. Placing a chest over a rotated
+     * chest resets its metadata and calls breakBlock, scattering the previous test's stock. */
+    static TileEntityChest resetTestChest(WorldServer world, BlockPos3 pos) {
+        if (world.getBlock(pos.x, pos.y, pos.z) != Blocks.chest) {
+            world.setBlock(pos.x, pos.y, pos.z, Blocks.chest);
+        }
+        if (!(world.getTileEntity(pos.x, pos.y, pos.z) instanceof TileEntityChest box) || box.isInvalid()) {
+            throw new IllegalStateException("Missing test chest at " + pos);
+        }
+        for (int slot = 0; slot < box.getSizeInventory(); slot++) {
+            if (box.getStackInSlot(slot) != null) box.setInventorySlotContents(slot, null);
+        }
+        return box;
+    }
+
     static boolean placeGtMachine(WorldServer ws, EntityPlayer owner, BlockPos3 pos, ItemStack machineStack) {
         return placeGtMachineWithFacing(ws, owner, pos, machineStack, (byte) -1);
     }
