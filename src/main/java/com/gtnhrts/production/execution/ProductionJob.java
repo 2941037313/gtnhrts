@@ -498,6 +498,7 @@ public final class ProductionJob {
         } else if (activeStep instanceof MultiblockProcessAction || activeStep instanceof StorageFetchAction
                 || activeStep instanceof StorageDepositAction || activeStep instanceof ProductionLineAction) {
             retain = !unresolved && pendingTransfer(activeStep);
+            if (retain && activeStep instanceof StorageFetchAction fetch) fetch.pauseSplit();
             if (unresolved) reviewBeforeRetry = true;
         } else if (activeStep instanceof MachineProcessAction single && !unresolved && single.hasPendingTransfer()) {
             // 外接输出与旧产物清理也可能在等待入包，两者都不能凭新的背包快照重建。
@@ -777,8 +778,14 @@ public final class ProductionJob {
     }
 
     public void tick(Minecraft mc) {
-        if (state != State.RUNNING || userPaused) return;
+        if (state != State.RUNNING) return;
         if (mc == null || mc.thePlayer == null || mc.theWorld == null) return;
+        if (userPaused) {
+            // 暂停期间不推进调度，只允许已拿到光标上的那一组按原计划拆分归还。
+            if (activeStep instanceof StorageFetchAction fetch && !HeadlessContainerHelper.shouldYieldContainerActions(mc))
+                fetch.finishPausedSplit(mc);
+            return;
+        }
         if (supplyOrigin == null) supplyOrigin = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
         if (jobTick == 0) initialCellFluids.addAll(filledCellCounts(mc).keySet());
         jobTick++;

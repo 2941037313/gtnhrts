@@ -244,6 +244,7 @@ public final class StorageFetchAction implements IExecutionStep {
     private int lastSolidMoveSize;
     private boolean reconcileSolidMove;
     private int windowSyncTicks;
+    private int lastSplitGain = -1, stableSplitTicks;
 
     private final GuiClickDriver clicker = new GuiClickDriver();
     private Phase phase = Phase.INIT;
@@ -426,6 +427,29 @@ public final class StorageFetchAction implements IExecutionStep {
                 || pendingWithdrawal != null || drawerLastKey != null || ae2LastKey != null || ae2Fluid != null
                 || fluidDrawer != null && fluidDrawer.pending()
                 || lastSolidKey != null || tankPickup != null || tankInput != null || clicker.hasQueuedOps();
+    }
+
+    public void pauseSplit() {
+        if (phase == Phase.FETCHING && !unconfirmed && !reconcileSolidMove
+                && pendingBalance != null && clicker.hasQueuedOps()) pendingBalance.pauseSplit();
+    }
+
+    void bindFetchWindow(Container open) {
+        fetchWindow = open;
+        phase = Phase.FETCHING;
+        syncWaitTicks = 0;
+    }
+
+    /** 手动暂停只收尾原窗口中已经拿起的物品。不能开窗、取下一组或代玩家清理光标。 */
+    public void finishPausedSplit(Minecraft mc) {
+        if (pendingBalance == null || !pendingBalance.pausedSplit() || !clicker.hasQueuedOps()
+                || unconfirmed || reconcileSolidMove || !ClickReceipts.dispatching() || ClickReceipts.live().unsettled()
+                || HeadlessContainerHelper.isPlayerOwnedWindow(mc)) return;
+        Container open = HeadlessContainerHelper.getOpenServerContainer(mc);
+        if (open == null || open != fetchWindow || !readable(mc, null, lastSolidKey)) return;
+        TileEntity host = mc.theWorld.getTileEntity(chestPos.x, chestPos.y, chestPos.z);
+        if (host != null && !host.isInvalid() && pendingBalance.canFinishSplit(open, host, mc.thePlayer.inventory.getItemStack()))
+            pendingBalance.dispatch(mc, clicker, false);
     }
 
     boolean atPacketLimit() { return hitWithdrawPacketCap; }
@@ -777,9 +801,7 @@ public final class StorageFetchAction implements IExecutionStep {
             case WIRELESS_OPEN: {
                 Container open = HeadlessContainerHelper.getOpenServerContainer(mc);
                 if (UnifiedStorageBridge.isAe2MonitorableContainer(open)) {
-                    fetchWindow = open;
-                    phase = Phase.FETCHING;
-                    syncWaitTicks = 0;
+                    bindFetchWindow(open);
                     ae2CooldownTicks = 2;
                     return Status.RUNNING;
                 }
@@ -812,9 +834,7 @@ public final class StorageFetchAction implements IExecutionStep {
             case BACKPACK_OPEN: {
                 Container open = HeadlessContainerHelper.getOpenServerContainer(mc);
                 if (open != null) {
-                    fetchWindow = open;
-                    phase = Phase.FETCHING;
-                    syncWaitTicks = 0;
+                    bindFetchWindow(open);
                     return Status.RUNNING;
                 }
                 if (wirelessWaitTicks > 0) {
@@ -1162,8 +1182,7 @@ public final class StorageFetchAction implements IExecutionStep {
                     return Status.FAILED;
                 }
                 if (st == Status.DONE) {
-                    fetchWindow = HeadlessContainerHelper.getOpenServerContainer(mc);
-                    phase = Phase.FETCHING;
+                    bindFetchWindow(HeadlessContainerHelper.getOpenServerContainer(mc));
                 }
                 return Status.RUNNING;
             }
@@ -1184,6 +1203,7 @@ public final class StorageFetchAction implements IExecutionStep {
                             && !HeadlessContainerHelper.isPlayerOwnedWindow(mc)) {
                         reconcileSolidMove = lastSolidKey != null;
                         windowSyncTicks = 0;
+                        stableSplitTicks = 0;
                         reopenAttempts++;
                         clicker.clear();
                         syncWaitTicks = 0;
@@ -1203,6 +1223,18 @@ public final class StorageFetchAction implements IExecutionStep {
                     if (!pendingBalance.matches(open, host, reconcileSolidMove) || host != null && host.isInvalid()
                             || UnifiedStorageBridge.isAe2MonitorableContainer(open)
                             || UnifiedStorageBridge.isGtDigitalTank(host)) return unknown("取料未决时仓储已变化");
+                    if (pendingBalance.pausedSplit()) {
+                        ItemStack cursor = mc.thePlayer.inventory.getItemStack();
+                        if (clicker.hasQueuedOps() && cursor == null) {
+                            // 玩家在原窗口已经放下了整组，不再发送原计划中的右键和归还点击。
+                            clicker.clear();
+                            reconcileSolidMove = true;
+                            windowSyncTicks = stableSplitTicks = 0;
+                        } else if (cursor != null && (!clicker.hasQueuedOps()
+                                || !pendingBalance.canFinishSplit(open, host, cursor))) {
+                            return unknown("暂停后取料槽位或光标变化，请核对 " + lastSolidKey.displayName);
+                        }
+                    }
                 }
                 if (UnifiedStorageBridge.isAe2MonitorableContainer(open) && !repository.matches(mc, open, chestPos)) {
                     StationRegistry.get().invalidateAe2Snapshot(chestPos);
@@ -1579,6 +1611,10 @@ public final class StorageFetchAction implements IExecutionStep {
 
                 if (lastSolidKey != null) {
                     int actual = countInPlayerMainInv(mc, lastSolidKey) - stockBeforeSolidMove;
+                    if (reconcileSolidMove && pendingBalance != null && pendingBalance.pausedSplit()) {
+                        int moved = pendingBalance.recoveredSplit(open, te, slots.storageSlots, slots.playerSlots);
+                        return reconcilePausedSplit(moved, actual);
+                    }
                     int moved = pendingBalance == null ? -1
                             : pendingBalance.moved(open, te, slots.storageSlots, slots.playerSlots, reconcileSolidMove);
                     if (!lastSolidKey.isFluid() && moved > 0 && actual > moved) actual = moved;
@@ -1714,6 +1750,8 @@ public final class StorageFetchAction implements IExecutionStep {
                         } else {
                             GtnhRtsMod.LOG.info("[StorageFetch] Moving {}x {} (slot {} -> {}, dstSpace={}, satisfies {})",
                                     takeItems, key.displayName, s.slotNumber, dest.slotNumber, dstSpace, satisfiedAmount);
+                            if (!directFetch && !key.isFluid() && holderSide == null && cellFilter == null
+                                    && open instanceof ContainerChest) pendingBalance.trackSplit(s, dest);
                             clicker.enqueueMoveExact(open, s, dest, takeItems);
                         }
                         // Only a confirmed inventory increase consumes this request.
@@ -1766,6 +1804,27 @@ public final class StorageFetchAction implements IExecutionStep {
         lastSolidMoveSize = items;
         lastMoveAmount = units;
         windowSyncTicks = 0;
+    }
+
+    /** 以原箱净减少量和背包实收量重算缺口。全退时重新选料，超出需求的部分只留在背包。 */
+    private Status reconcilePausedSplit(int moved, int actual) {
+        if (moved < 0 || moved != actual) stableSplitTicks = 0;
+        else stableSplitTicks = moved == lastSplitGain ? stableSplitTicks + 1 : 1;
+        lastSplitGain = moved;
+        if (stableSplitTicks < 5) {
+            if (++windowSyncTicks < 40) return Status.RUNNING;
+            return unknown("取料来源、标签或背包增量不符，请核对 " + lastSolidKey.displayName);
+        }
+        remainingToTake.put(lastSolidKey, Math.max(0, demandBeforeSolidMove - moved));
+        totalFetchedCount += moved;
+        fetchedAnything |= moved > 0;
+        com.gtnhrts.FailureLog.event("暂停取料已核对 " + chestPos + " " + lastSolidKey
+                + " 计划=" + lastSolidMoveSize + " 实收=" + moved + " 待取=" + remainingUnits(lastSolidKey));
+        reconcileSolidMove = false;
+        lastSolidKey = null;
+        pendingBalance = null;
+        stableSplitTicks = windowSyncTicks = 0;
+        return Status.RUNNING;
     }
 
     /** The move is settled only after the click receipts and the actual inventory increase. */
