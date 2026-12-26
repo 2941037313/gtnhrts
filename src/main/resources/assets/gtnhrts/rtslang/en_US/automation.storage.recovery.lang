@@ -1,0 +1,5 @@
+rts.automation.storage.recovery.diag.unconfirmed=Transfer outcome could not be confirmed
+rts.automation.storage.recovery.diag.lost=Transfer recovery found an unaccounted loss
+rts.automation.storage.recovery.diag.recordLimit=Recovery record exceeds the step limit
+rts.automation.storage.recovery.diag.baselineMissing=Recovery baseline is unavailable
+rts.automation.storage.recovery.diag.readFailed=Read-only recovery reopen failed

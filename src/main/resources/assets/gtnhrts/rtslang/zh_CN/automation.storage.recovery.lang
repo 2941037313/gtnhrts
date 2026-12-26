@@ -1,0 +1,5 @@
+rts.automation.storage.recovery.diag.unconfirmed=转移结果无法确认
+rts.automation.storage.recovery.diag.lost=转移恢复发现未入账损失
+rts.automation.storage.recovery.diag.recordLimit=恢复记录超过步骤上限
+rts.automation.storage.recovery.diag.baselineMissing=恢复基线不可用
+rts.automation.storage.recovery.diag.readFailed=只读恢复重开失败
