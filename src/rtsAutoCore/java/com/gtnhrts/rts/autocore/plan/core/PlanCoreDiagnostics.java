@@ -19,6 +19,7 @@ public final class PlanCoreDiagnostics {
     public static final String BATCH_QUANTUM = "RTS-PLAN-010";
     public static final String CHANCED_TARGET = "RTS-PLAN-013";
     public static final String UNCREDITED_SUPPLY = "RTS-PLAN-014";
+    public static final String SHARED_PORT = "RTS-PLAN-015";
     public static final String BUDGET_EXHAUSTED = "RTS-PLAN-016";
     public static final String CANCELLED = "RTS-PLAN-017";
     public static final String STALE_PLAN = "RTS-PLAN-018";
