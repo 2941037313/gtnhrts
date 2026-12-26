@@ -2622,6 +2622,14 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
 
     private boolean advanceSolid(Minecraft mc, Container open) {
         solid.accepted();
+        // A fast machine can start and stop in the confirmation delay, before the first
+        // WAIT_AND_COLLECT tick. Keep that observation attached to the accepted deposit.
+        if (solid.kind == Kind.INPUT && !solid.startedDuringDeposit && solid.witnessedTransfer(solid.requested)
+                && MachineInputCheck.eligible(run, solid) && isStationWorking(machineTile)) {
+            solid.startedDuringDeposit = true;
+            run.sawActive = true;
+            run.everSawActivity = true;
+        }
         if (localRefresh != null && pollMachineRefresh(mc, open)) return true;
         if (!clicker.isIdle() || !clicker.ensureCursorEmpty(mc, open)) {
             solid.dispatch(mc, open, clicker);
@@ -2646,8 +2654,13 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
         if (solid.wait >= 8 && MachineInputCheck.eligible(run, solid)
                 && run.inputCheck.allowCorrection(solid.key, run.collectedOutput) && sameMachine(mc)) {
             var slots = ContainerSlotAdapter.inspect(open, station, machineTile);
-            int actual = solid.correctedInput(mc.thePlayer.inventory, slot, 0);
-            if (actual > 0 && !isStationWorking(machineTile) && solid.matches(slots, slot)
+            int actual = solid.matches(slots, slot) ? MachineInputCheck.verifiedInput(
+                    run, solid, run.collectedOutput, mc.thePlayer.inventory, slot, slots) : -1;
+            if (actual == solid.requested) {
+                settleSolid(actual);
+                return false;
+            }
+            if (actual > 0 && !isStationWorking(machineTile)
                     && MachineInputCheck.canReplace(solid, slots, mc.thePlayer.inventory, solid.requested - actual)) {
                 run.inputCheck.corrected(solid, run.collectedOutput, run.remainingItemsToLoad.get(solid.key) - solid.requested);
                 settleSolid(actual);

@@ -127,6 +127,7 @@ final class MachineTransfer {
         private boolean consistent = true;
         private boolean awaitingAck;
         boolean attempted;
+        boolean startedDuringDeposit;
         int wait;
 
         Solid(InventoryPlayer player, Kind kind, Slot machine, ItemStack stack, ItemKey key, int requested, int reserved) {

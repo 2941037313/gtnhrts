@@ -81,12 +81,9 @@ public final class MachineInputCheck {
         return run.stage.requiredTools.stream().noneMatch(tool -> tool.matches(move.key));
     }
 
-    /** An empty input and a stack picked up later are not evidence of a failed deposit.
-     * A live, incomplete batch can establish that the machine really is short of this input. */
-    private static int consumed(ActiveMachineRun run, Receipt receipt, ContainerSlotAdapter slots) {
+    private static int perBatch(ActiveMachineRun run, ItemKey key) {
         var stage = run.stage;
         if (stage.batches <= 0) return -1;
-        var key = receipt.move.key;
         int total = stage.consumedInputs.getOrDefault(key, 0);
         if (total <= 0 || total % stage.batches != 0) return -1;
         int count = 0;
@@ -96,20 +93,40 @@ public final class MachineInputCheck {
                 if (!key.equals(material) && input.accepts(material)) return -1;
             count += input.count;
         }
-        if (count != total / stage.batches) return -1;
-        int present = 0;
-        for (var slot : slots.machineInputSlots) {
-            if (slot != slots.circuitSlot && slot != slots.fuelSlot)
-                present += MachineTransfer.count(slot.getStack(), receipt.move.sample);
+        return count == total / stage.batches ? count : -1;
+    }
+
+    /** Apply the same proof before settlement and on later visits. An empty input, enough
+     * material for a complete batch or a pickup alone cannot establish a short delivery. */
+    static int verifiedInput(ActiveMachineRun run, MachineTransfer.Solid move, int collectedBefore,
+                             InventoryPlayer inventory, Slot slot, ContainerSlotAdapter slots) {
+        int count = perBatch(run, move.key);
+        if (count <= 0) return -1;
+        int produced = run.collectedOutput - collectedBefore;
+        int used = 0;
+        if (produced != 0) {
+            // Only complete, guaranteed batches received since this deposit can offset consumed items.
+            int output = run.primaryPerBatch();
+            if (produced < 0 || output <= 0 || produced % output != 0 || produced / output > run.stage.batches
+                    || run.stage.recipe.primaryOutput.isFluid() || run.collectedOutput % output != 0) return -1;
+            used = count * (produced / output);
         }
-        if (present <= 0 || present >= count) return -1;
-        int produced = run.collectedOutput - receipt.collected;
-        if (produced == 0) return run.collectedOutput == 0 && (run.sawActive || run.everSawActivity) ? -1 : 0;
-        // Only complete, guaranteed batches received since this deposit can offset consumed items.
-        int perBatch = run.primaryPerBatch();
-        if (produced < 0 || perBatch <= 0 || produced % perBatch != 0 || produced / perBatch > stage.batches
-                || stage.recipe.primaryOutput.isFluid() || run.collectedOutput % perBatch != 0) return -1;
-        return count * (produced / perBatch);
+        int actual = move.correctedInput(inventory, slot, used);
+        if (actual < 0) return -1;
+        if (produced == 0 && move.startedDuringDeposit) {
+            // The accepted click placed the whole stack and we saw this machine start.
+            // One batch disappearing alongside an unrelated pickup must not reopen demand.
+            // Keep the original witnessed deposit only. Output still requires real collection.
+            return move.machineBefore == 0 && move.witnessedTransfer(move.requested)
+                    && move.requested - actual == count ? move.requested : -1;
+        }
+        if (run.collectedOutput == 0 && (run.sawActive || run.everSawActivity)) return -1;
+        int present = 0;
+        for (var input : slots.machineInputSlots) {
+            if (input != slots.circuitSlot && input != slots.fuelSlot)
+                present += MachineTransfer.count(input.getStack(), move.sample);
+        }
+        return present > 0 && present < count ? actual : -1;
     }
 
     private int missing(ActiveMachineRun run, Receipt receipt, InventoryPlayer inventory, Container open,
@@ -121,7 +138,7 @@ public final class MachineInputCheck {
                 || move.machineSlot < 0 || move.machineSlot >= open.inventorySlots.size()) return 0;
         Slot slot = open.getSlot(move.machineSlot);
         if (!move.matches(slots, slot) || slot == slots.circuitSlot || slot == slots.fuelSlot) return 0;
-        int actual = move.correctedInput(inventory, slot, consumed(run, receipt, slots));
+        int actual = verifiedInput(run, move, receipt.collected, inventory, slot, slots);
         if (actual < 0 || actual >= receipt.credited) return 0;
         int deficit = receipt.credited - actual;
         if (deficit > run.stage.consumedInputs.getOrDefault(move.key, 0) - receipt.remaining) return 0;
