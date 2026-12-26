@@ -1,0 +1,9 @@
+# P067 产出收料、余料与释放诊断（UTF-8，无 BOM）。
+rts.automation.production.collect.complete=产出、余料和释放端口已收齐确认，机器已释放。
+rts.automation.production.collect.blocker.008=输出观察或收集收据未确认；不得计数或重放。
+rts.automation.production.collect.blocker.009=产出或余料仅部分收集；保留已确认量并处理余量。
+rts.automation.production.collect.blocker.010=输出基线或收据已过期；重读两端后再决定。
+rts.automation.production.collect.blocker.011=主产物或必得副产物未收齐，或机器/输出被阻塞。
+rts.automation.production.collect.blocker.012=输出归属不明，或共享输出组尚未由全员收齐并逐口确认空。
+rts.automation.production.collect.blocker.013=余料或催化剂未处理完成，或输出口未确认空。
+rts.automation.production.collect.blocker.other=收集被其他执行条件阻塞；请检查收据证据。
