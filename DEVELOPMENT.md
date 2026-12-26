@@ -164,9 +164,9 @@ RTS 自动测试存档、UI 临时世界和抽屉墙沙盒使用存档内的测�
 
 ## 发布版本
 
-GitHub 公开版本从标签读取。例如推送 `v0.1.7` 时，[发布流程](.github/workflows/release.yml)读取[该标签的更新说明](docs/releases/v0.1.7.md)，用 `-PrtsPackageVersion=0.1.7` 编译，并校验 JAR 中的 `mcmod.info`。每个新版本的说明放在 `docs/releases/<标签>.md`，比较范围从上一个公开标签开始。
+正式版使用三段版本号，如 `0.2.0`、`0.2.1`。在项目根目录运行 `.\package.ps1 -ReleaseVersion 0.2.0`，成功后核对 [VERSION](VERSION) 和脚本输出的 JAR。每个新版本的说明放在 `docs/releases/<标签>.md`，比较范围从上一个公开标签开始。
 
-本地运行 [package.ps1](package.ps1) 时，仍按 [VERSION](VERSION) 的四段编号继续递增。公开发布不改动本地打包计数。
+推送 `v0.2.0` 标签后，[发布流程](.github/workflows/release.yml)读取[该标签的更新说明](docs/releases/v0.2.0.md)，按标签中的版本编译并校验 JAR 内的 `mcmod.info`。本地测试包运行 [package.ps1](package.ps1) 时省略版本参数，脚本自动递增第四段。
 
 ## 种子反推的扫描记录
 
