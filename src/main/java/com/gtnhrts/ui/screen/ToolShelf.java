@@ -1,6 +1,7 @@
 package com.gtnhrts.ui.screen;
 
 import com.gtnhrts.RtsConfig;
+import com.gtnhrts.ui.glass.CommanderSkin;
 import com.gtnhrts.ui.glass.RtsBadges;
 import com.gtnhrts.ui.glass.RtsBadges.Badge;
 import com.gtnhrts.ui.glass.RtsIcons;
@@ -13,90 +14,88 @@ import java.util.function.Consumer;
 import static com.gtnhrts.client.RtsI18n.zhEn;
 import static com.gtnhrts.ui.screen.CommanderWidgets.*;
 
-/** Each tool has one entry. Pinning moves it, so a shortcut never duplicates a row. */
+/** The catalog stays stable while pinned shortcuts follow the primary tabs. */
 final class ToolShelf {
     static final List<Route> TOOLS = List.of(Route.WORLD, Route.BLUEPRINTS, Route.ORESIM, Route.SPECIAL, Route.TINKERS, Route.AI);
-    private boolean folded;
     private final List<Route> pins = decode(RtsConfig.pinnedTools);
 
     static List<Route> decode(String saved) {
         List<Route> out = new ArrayList<>();
         if (saved != null) for (String name : saved.split(",")) {
             for (var route : TOOLS) if (route.name().equals(name.trim()) && !out.contains(route)) out.add(route);
-            if (out.size() == 3) break;
         }
         return out;
     }
 
-    private void toggle(Route route, Runnable invalidate, Consumer<String> toast) {
-        if (!pins.remove(route)) {
-            if (pins.size() >= 3) {
-                toast.accept(zhEn("最多固定三个工具，请先取消一个", "Unpin a tool before adding another"));
-                return;
-            }
-            pins.add(route);
-        } else folded = false;
+    private void toggle(Route route, Runnable invalidate) {
+        if (!pins.remove(route)) pins.add(route);
         RtsConfig.pinnedTools = String.join(",", pins.stream().map(Enum::name).toList());
         RtsConfig.save();
         invalidate.run();
     }
 
-    void build(CommanderWidgets k, Consumer<Route> go, Runnable invalidate, Consumer<String> toast) {
+    record Header(int tabs, int size, int visible, boolean overflow) {
+        int slots() { return visible + (overflow ? 1 : 0); }
+    }
+
+    static Header layout(int width, int height, int count) {
+        int pages = Route.PRIMARY.size();
+        int cap = pages * 108;
+        int min = 24;
+        int space = width - 4 - pages * 34;
+        // If the navigation is already compact, keep one menu target before hiding shortcuts.
+        if (width >= pages * 21 + min + 4) space = Math.max(min, space);
+        if (count == 0 || space < min || height < min) return new Header(Math.min(width, cap), 0, 0, false);
+        int size = Math.min(Math.min(34, height), Math.max(min, space / count));
+        int slots = Math.min(count, space / size);
+        boolean overflow = slots < count;
+        return new Header(Math.min(cap, width - 4 - slots * size), size, overflow ? slots - 1 : slots, overflow);
+    }
+
+    Header buildShortcuts(CommanderWidgets k, CommanderBounds left, Route active, Consumer<Route> go, Runnable invalidate) {
+        var layout = layout(left.w(), left.h(), pins.size());
+        var p = k.colors;
+        int size = layout.size();
+        for (int i = 0; i < layout.slots(); i++) {
+            var box = new CommanderBounds(left.x() + layout.tabs() + 4 + i * size,
+                    left.y() + (left.h() - size) / 2, size, size);
+            if (i == layout.visible()) {
+                k.icon(box, RtsIcons.Icon.MORE, zhEn("更多已钉选的工具", "More pinned tools"), () -> {
+                    var options = pins.subList(layout.visible(), pins.size()).stream().map(tool ->
+                            LiquidWidgets.MenuOption.action(tool.label(), tool.icon, false, () -> {
+                                k.ui.closePopup();
+                                go.accept(tool);
+                            })).toList();
+                    k.ui.openContextMenu("pinned_tools", k.window.x() + box.x(), k.window.y() + box.bottom(),
+                            zhEn("已钉选的工具", "Pinned tools"), options);
+                });
+                continue;
+            }
+            var tool = pins.get(i);
+            k.hit(box, (w,h,over) -> {
+                CommanderSkin.tab(p, 1, 1, w - 2, h - 2, over, tool == active);
+                RtsBadges.drawFit(sprite(tool), w / 2d, h / 2d, w - 8, h - 8, p.accent);
+                if (over) k.tooltip(tool.label() + zhEn(" · 右键取消钉选", " · Right-click to unpin"));
+            }, mouse -> {
+                if (mouse == 0) go.accept(tool);
+                if (mouse == 1) toggle(tool, invalidate);
+            });
+        }
+        return layout;
+    }
+
+    void build(CommanderWidgets k, Consumer<Route> go, Runnable invalidate) {
         var b = k.body;
         var p = k.colors;
-        int gap = CommanderBounds.GAP;
         int title = CraftingLayout.HEADER;
-        boolean split = b.w() >= 600 && b.h() >= 320 && !folded && !pins.isEmpty();
-        int tileH = 72;
-        int stride = tileH + gap;
-        var rest = TOOLS.stream().filter(tool -> !pins.contains(tool)).toList();
-        if (!pins.isEmpty()) {
-            var shelf = split ? b.left(b.drawerWidth(216, 312)) : b;
-            k.section(shelf.top(split ? title + CommanderBounds.TOOL_GAP + pins.size() * stride - gap
-                    : title + CommanderBounds.TOOL_GAP + tileH));
-            k.title(shelf.top(title), zhEn("常用工具", "Pinned tools"), RtsIcons.Icon.PIN);
-            var group = shelf.below(title + CommanderBounds.TOOL_GAP);
-            for (int i = 0; i < pins.size(); i++) {
-                Route tool = pins.get(i);
-                var cell = split ? group.below(i * stride).top(tileH)
-                        : group.top(tileH).cell(i, pins.size(), gap);
-                int pinSize = Math.min(30, cell.w() / 4);
-                k.hit(cell, (w, h, over) -> {
-                    tileBackground(p, 0, 0, w, h, over, false);
-                    if (w >= 188) {
-                        RtsBadges.drawFit(sprite(tool), 30, h / 2d, 40, 40, p.accent);
-                        strong(tool.label(), 58, 8, w - 58 - pinSize - 4, 26, 13, p.ink);
-                        text(hint(tool), 58, 34, w - 65, 24, 11, p.muted);
-                    } else {
-                        int box = Math.min(40, w - 2 * pinSize);
-                        RtsBadges.drawFit(sprite(tool), w / 2d, 23, box, box, p.accent);
-                        center(tool.label(), 4, 44, w - 8, 24, 12, p.ink);
-                    }
-                    if (over) k.tooltip(tool.label() + " · " + hint(tool));
-                }, button -> {
-                    if (button == 0) go.accept(tool);
-                    if (button == 1) toggle(tool, invalidate, toast);
-                });
-                k.icon(cell.right(pinSize + 4).top(pinSize + 4).inset(2), RtsIcons.Icon.PIN,
-                        zhEn("取消固定", "Unpin"), () -> toggle(tool, invalidate, toast));
-            }
-            b = split ? b.after(shelf.w() + gap) : b.below(title + CommanderBounds.TOOL_GAP + tileH + gap);
-        }
-        var toggle = b.top(title);
-        boolean collapsed = folded && !pins.isEmpty();
         var list = b.below(title + CommanderBounds.TOOL_GAP);
         int height = 44;
-        int used = Math.min(list.h(), height * rest.size());
-        k.section(collapsed ? toggle : b.top(title + CommanderBounds.TOOL_GAP + used));
-        k.hit(toggle, (w, h, over) -> {
-            RtsIcons.draw(RtsIcons.Icon.FOLDER, 9, h / 2d, 16, p.accent);
-            strong(pins.isEmpty() ? zhEn("全部工具", "All tools") : zhEn("其他工具", "Other tools"),
-                    22, 0, w - 52, h, 13, over && !pins.isEmpty() ? p.accent : p.ink);
-            if (!pins.isEmpty()) RtsIcons.draw(folded ? RtsIcons.Icon.CHEVRON_RIGHT : RtsIcons.Icon.CHEVRON_DOWN, w - 16, h / 2d, 14, p.muted);
-        }, button -> { if (button == 0 && !pins.isEmpty()) { folded = !folded; invalidate.run(); } });
-        if (collapsed) return;
-        k.list(list, rest.size(), index -> {
-            var tool = rest.get(index);
+        int used = Math.min(list.h(), height * TOOLS.size());
+        k.section(b.top(title + CommanderBounds.TOOL_GAP + used));
+        k.title(b.top(title), zhEn("全部工具", "All tools"), RtsIcons.Icon.FOLDER);
+        k.list(list, TOOLS.size(), index -> {
+            var tool = TOOLS.get(index);
+            boolean pinned = pins.contains(tool);
             int size = 32;
             int width = list.w() - 10;
             int cell = height;
@@ -109,12 +108,13 @@ final class ToolShelf {
                 if (over) k.tooltip(hint(tool));
             }, button -> {
                 if (button == 0) go.accept(tool);
-                if (button == 1) toggle(tool, invalidate, toast);
+                if (button == 1) toggle(tool, invalidate);
             }));
             row.child(k.action(40, cell, (w, h, over) -> {
-                RtsIcons.draw(RtsIcons.Icon.PIN, w / 2d, h / 2d, 17, over ? p.accent : p.muted);
-                if (over) k.tooltip(zhEn("固定到常用工具", "Pin tool"));
-            }, button -> { if (button == 0) toggle(tool, invalidate, toast); }));
+                if (pinned) CommanderSkin.tab(p, 2, 4, w - 4, h - 8, over, true);
+                RtsIcons.draw(RtsIcons.Icon.PIN, w / 2d, h / 2d, 17, over || pinned ? p.accent : p.muted);
+                if (over) k.tooltip(pinned ? zhEn("取消钉选", "Unpin") : zhEn("钉选到顶栏", "Pin to top bar"));
+            }, button -> { if (button == 0) toggle(tool, invalidate); }));
             return row;
         });
     }

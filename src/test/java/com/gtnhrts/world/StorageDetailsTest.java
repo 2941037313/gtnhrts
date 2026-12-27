@@ -110,6 +110,21 @@ class StorageDetailsTest {
     }
 
     @Test
+    void fluidGridSkipsMixedAndNetworkStockAndHonorsReadAccessAndWorldChanges() {
+        long now = System.currentTimeMillis();
+        registry.cacheStorageSnapshot(a, null, Map.of(water, 1000, iron, 1), 0, now, Source.TILE, "mixed", Map.of());
+        assertTrue(registry.singleFluidDetails(a, a).contents().isEmpty());
+        registry.cacheStorageSnapshot(a, null, Map.of(water, 1000), 9999, now, Source.WINDOW, "network", Map.of());
+        assertTrue(registry.singleFluidDetails(a, a).contents().isEmpty());
+        registry.cacheStorageSnapshot(a, null, Map.of(water, 1000), 0, now, Source.WINDOW, "tank", Map.of());
+        assertEquals(Map.of(water, 1000), registry.singleFluidDetails(a, a).contents());
+        access.setTransferMode(a, StorageAccessConfig.TransferMode.DEPOSIT_ONLY);
+        assertTrue(registry.singleFluidDetails(a, a).contents().isEmpty());
+        access.ensureLoadedFor("other", 3);
+        assertTrue(registry.singleFluidDetails(a, a).contents().isEmpty());
+    }
+
+    @Test
     void largeTankReadingIsOnlyForDisplayAndIsReplacedOnEveryObservation() {
         int limit = 10_000_000;
         long now = System.currentTimeMillis();
@@ -120,6 +135,7 @@ class StorageDetailsTest {
             assertEquals(litres == limit, changed, "only the first reading changes planner stock");
             var details = registry.storageDetails(a, a);
             assertEquals(litres, details.contents().get(water));
+            assertEquals(details, registry.singleFluidDetails(a, a));
             assertFalse(details.lowerBound());
             assertEquals(limit, registry.getStorageContentsSnapshot().get(a).get(water));
         }

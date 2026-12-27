@@ -78,6 +78,13 @@ final class DeviceBrowser {
         return same;
     }
 
+    void selectTile(Group group) {
+        var selected = drawer.selected();
+        var member = group.member(selected);
+        if (selectAgain(group, selected)) open(group);
+        drawer.expand((member == null ? group.first() : member).station().pos);
+    }
+
     void clearGesture() { selectedGroup = null; }
 
     Device selection() {
@@ -142,7 +149,7 @@ final class DeviceBrowser {
         }
     }
 
-    /** A filtered-out selection must not move the tile between the two clicks that open a group. */
+    /** Keep space for the selection hint while the drawer is collapsed, even after filtering. */
     int summaryHeight(CommanderBounds area) {
         return !drawer.open() && result.count() > 0 && area.h() >= 146 ? 46 + CommanderBounds.TOOL_GAP : 0;
     }

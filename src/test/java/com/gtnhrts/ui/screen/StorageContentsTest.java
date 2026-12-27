@@ -19,6 +19,7 @@ class StorageContentsTest {
     private static void check(StorageDetails details, Status expected, boolean tank) {
         var status = Status.of(details);
         assertEquals(expected, status, details::toString);
+        assertEquals(tank, StorageContents.preview(details) != null, details::toString);
         assertEquals(tank, StorageContents.singleFluid(List.copyOf(details.contents().entrySet()), status),
                 details::toString);
     }
@@ -70,6 +71,17 @@ class StorageContentsTest {
             assertFalse(StorageContents.singleFluid(List.of(Map.entry(WATER, -1)), status));
             assertTrue(StorageContents.singleFluid(List.of(Map.entry(WATER, 10_000_000)), status));
         }
+    }
+
+    @Test
+    void gridKeepsTheFluidNameAndQualifiesHistoricalAndCappedAmounts() {
+        var oil = ItemKey.fluid("creosote", "杂酚油");
+        var current = StorageContents.preview(new StorageDetails(Map.of(oil, 301_272_350), false, false, false, false));
+        assertEquals("杂酚油 · 301,272,350 L", current.description());
+        var old = StorageContents.preview(new StorageDetails(Map.of(oil, 10_000_000), false, false, false, true, true));
+        assertTrue(old.historical());
+        assertTrue(old.description().endsWith("杂酚油 · ≥ 10,000,000 L"));
+        check(new StorageDetails(Map.of(oil, 5), false, true, false, false), Status.RESTRICTED, false);
     }
 
     @Test

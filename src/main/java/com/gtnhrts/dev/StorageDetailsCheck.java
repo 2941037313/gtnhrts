@@ -33,7 +33,7 @@ import java.util.Queue;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 
-/** 先显式盘点一次，再只通过仓储页的格子和详情按钮浏览已观测库存。 */
+/** 先显式盘点一次，再单击仓储格浏览已观测库存，验证浏览不会重新开箱。 */
 final class StorageDetailsCheck {
     private final StorageAndSleepProbe inspection = StorageAndSleepProbe.superTankOnly();
     private BlockPos3 tank, chest, empty;
@@ -102,14 +102,12 @@ final class StorageDetailsCheck {
                     require(narrow == (boolean) field(page, "narrow"),
                             "Expected " + (narrow ? "compact" : "split") + " layout at " + mc.displayWidth + "x"
                                     + mc.displayHeight + " root width " + root().getArea().width + ". Check NEI docking");
+                    require(!(boolean) call(page, "detailOpen"), "Initial highlight opened storage details");
+                    check.accept(true, "Single-fluid grid preview before selection: " + assertGridPreview());
+                    shot.accept("storage-details-summary.png");
                     click(tile(tank));
                 }
                 case 5 -> {
-                    assertSelection(tank, false);
-                    shot.accept("storage-details-summary.png");
-                    click(detailsButton());
-                }
-                case 6 -> {
                     var target = sequence().get(selected);
                     var contents = target.equals(tank) ? Map.of(water, 16_000)
                             : target.equals(chest) ? Map.of(iron, 23, gold, 7) : Map.<ItemKey, Integer>of();
@@ -128,28 +126,24 @@ final class StorageDetailsCheck {
                             step = 2;
                         } else {
                             server.add(() -> recordWindow(false));
-                            step = 9;
+                            step = 7;
                         }
                     } else if (narrow) {
                         // 单列详情会收起整个网格。上一台和下一台只能在同组内切换。
                         click(backButton());
-                        step = 7;
+                        step = 6;
                     } else {
                         click(tile(sequence().get(++selected)));
                     }
                     return false;
                 }
-                case 7 -> {
+                case 6 -> {
                     assertSelection(sequence().get(selected), false);
                     click(tile(sequence().get(++selected)));
-                }
-                case 8 -> {
-                    assertSelection(sequence().get(selected), false);
-                    click(detailsButton());
-                    step = 6;
+                    step = 5;
                     return false;
                 }
-                case 9 -> {
+                case 7 -> {
                     if (windowAfter < 0) return false;
                     require(windowBefore == windowAfter, "New server container opened " + windowBefore + " -> " + windowAfter);
                     check.accept(true, "Returned to the tank with no new server window or client storage job during browsing");
@@ -208,16 +202,6 @@ final class StorageDetailsCheck {
 
     private List<BlockPos3> sequence() { return List.of(tank, chest, empty, tank); }
 
-    private IWidget detailsButton() throws ReflectiveOperationException {
-        int top = tabs().getArea().y + tabs().getArea().height;
-        int gridY = grid().getArea().y;
-        return root().getChildren().stream().filter(ButtonWidget.class::isInstance)
-                .filter(w -> w.getArea().y > top && w.getArea().y < gridY && w.getArea().height == 30
-                        && (w.getArea().width == 86 || w.getArea().width == 58))
-                .min(Comparator.comparingInt(w -> w.getArea().y))
-                .orElseThrow(() -> new IllegalStateException("Missing Details button in selected device summary"));
-    }
-
     private IWidget backButton() throws ReflectiveOperationException {
         var bar = tabs().getArea();
         return root().getChildren().stream().filter(ButtonWidget.class::isInstance)
@@ -243,6 +227,25 @@ final class StorageDetailsCheck {
             require(icons.get(0).getArea().x >= list.x + list.width, "Tank icon did not appear in the right-hand details");
         }
         return status;
+    }
+
+    private String assertGridPreview() throws ReflectiveOperationException {
+        var grid = grid();
+        var at = grid.getClass().getSuperclass().getDeclaredMethod("at", int.class);
+        at.setAccessible(true);
+        String description = null;
+        for (int i = 0; i < grid.getChildren().size(); i++) {
+            var group = at.invoke(grid, i);
+            if (group == null) continue;
+            var device = call(group, "first");
+            var preview = call(device, "fluid");
+            if (preview == null) continue;
+            require(description == null && ((com.gtnhrts.world.WorldStation) call(device, "station")).pos.equals(tank)
+                    && water.equals(call(preview, "key")) && (int) call(preview, "amount") == 16_000, "Wrong fluid on device grid");
+            description = (String) call(preview, "description");
+        }
+        require(description != null && description.contains("16,000 L"), "Missing tank preview before opening details");
+        return description;
     }
 
     private IWidget grid() throws ReflectiveOperationException {

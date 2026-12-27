@@ -451,6 +451,17 @@ public final class StationRegistry {
         private static final StorageDetails BLOCKED = new StorageDetails(Map.of(), false, true, false, false);
     }
 
+    /** 网格只提示独立的单种流体仓储。先排除箱子与网络大库存，再沿用详情页的权限与观测校验。 */
+    public StorageDetails singleFluidDetails(BlockPos3 pos, BlockPos3 feet) {
+        if (pos == null || WorldStation.isZeroWalkVirtualStorage(pos) || storageFreeSlots.getOrDefault(pos, -1) == 9999)
+            return StorageDetails.UNKNOWN;
+        var contents = storageContents.get(pos);
+        if (contents == null || contents.size() != 1) return StorageDetails.UNKNOWN;
+        var key = contents.keySet().iterator().next();
+        if (key == null || !key.isFluid() && !key.isSmelteryFluid()) return StorageDetails.UNKNOWN;
+        return storageDetails(pos, feet);
+    }
+
     /** 只读现有缓存。取料快照会折叠网络入口，双箱也有空占位，均不能直接用来判空。 */
     public StorageDetails storageDetails(BlockPos3 pos, BlockPos3 feet) {
         var access = StorageAccessConfig.get();

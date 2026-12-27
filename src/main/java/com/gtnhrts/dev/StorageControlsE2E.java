@@ -104,6 +104,7 @@ final class StorageControlsE2E {
                     shot.accept("storage-controls-menu.png");
                     var labels = options().stream().map(o -> o.label).toList();
                     require(labels.stream().noneMatch(s -> s.matches(".*-?\\d+, *-?\\d+, *-?\\d+.*")
+                            || s.equals("查看库存") || s.equals("Show observed stock") || s.equals("详情") || s.equals("Details")
                             || s.contains("设为产线输出") || s.contains("Set as line output")
                             || s.contains("名单") || s.contains("Whitelist") || s.contains("Hybrid")
                             || s.contains("存取方式") || s.startsWith("Access · ") || s.startsWith("Deposit priority")),

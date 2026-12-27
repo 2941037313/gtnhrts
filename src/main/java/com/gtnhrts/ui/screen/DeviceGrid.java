@@ -4,6 +4,7 @@ import com.cleanroommc.modularui.api.widget.IWidget;
 import com.cleanroommc.modularui.value.ObjectValue;
 import com.cleanroommc.modularui.widget.ParentWidget;
 import com.cleanroommc.modularui.widget.Widget;
+import com.cleanroommc.modularui.widgets.FluidDisplayWidget;
 import com.cleanroommc.modularui.widgets.ItemDisplayWidget;
 import com.gtnhrts.ui.glass.CommanderSkin;
 import com.gtnhrts.ui.glass.LiquidGlassRenderer;
@@ -14,6 +15,7 @@ import com.gtnhrts.ui.screen.DeviceCatalog.Group;
 import com.gtnhrts.ui.screen.DeviceCatalog.State;
 import com.gtnhrts.ui.theme.RtsTheme;
 import net.minecraft.item.ItemStack;
+import net.minecraftforge.fluids.FluidStack;
 
 import java.util.List;
 import java.util.function.BiConsumer;
@@ -37,12 +39,14 @@ final class DeviceGrid extends VirtualGrid<Group> {
     DeviceGrid(CommanderWidgets k, CommanderBounds box, List<Group> entries, Position position, Group selected,
                Consumer<Group> hover, BiConsumer<Group, Integer> press, ToIntFunction<Group> checked) {
         super(box, entries, position, pitch(), pitch());
-        populate(cell -> tile(k, cell, selected, hover, press, checked));
+        boolean showFluids = entries.stream().anyMatch(g -> g.single() && g.first().fluid() != null);
+        populate(cell -> tile(k, cell, selected, hover, press, checked, showFluids));
     }
 
     private static final class Cell {
         Group painted;
         ItemStack stack;
+        FluidStack fluid;
         State state;
         int checked;
         int voltageColor;
@@ -51,6 +55,8 @@ final class DeviceGrid extends VirtualGrid<Group> {
         void bind(Group next) {
             if (painted == next) return;
             painted = next;
+            var preview = next != null && next.single() ? next.first().fluid() : null;
+            fluid = preview == null ? null : StorageContents.icon(preview.key());
             stack = next != null && next.first().identified() ? DeviceIcons.icon(next.first().station()) : null;
             if (next == null) {
                 voltageColor = 0;
@@ -86,7 +92,7 @@ final class DeviceGrid extends VirtualGrid<Group> {
     }
 
     private IWidget tile(CommanderWidgets k, int cell, Group selected, Consumer<Group> hover,
-                         BiConsumer<Group, Integer> press, ToIntFunction<Group> checked) {
+                         BiConsumer<Group, Integer> press, ToIntFunction<Group> checked, boolean showFluids) {
         var current = new Cell();
         int pitch = pitch();
         var p = k.colors;
@@ -132,6 +138,20 @@ final class DeviceGrid extends VirtualGrid<Group> {
             int offset = current.voltageColor != 0 && !device.removed() ? 3 : 1;
             SlotBadge.draw(tile.badge(), 0, -offset, w - 1, 0xFFFFFFFF);
         }));
+        // Share the tile's hit area. The top left remains available for status and multi-selection.
+        if (showFluids) {
+            int size = pitch / 2 - 1;
+            int start = pitch - size - 3;
+            layers.child(new Widget<>().size(pitch).invisible().overlay((ctx,x,y,w,h,theme) -> {
+                if (current.painted == null || !current.painted.single() || current.painted.first().fluid() == null) return;
+                CommanderSkin.badge(p, start, start, size, size, p.muted);
+                CommanderSkin.badge(p, start + 1, start + 1, size - 2, size - 2, p.plate());
+                if (current.fluid == null) RtsIcons.draw(RtsIcons.Icon.FLUID,
+                        start + size / 2d, start + size / 2d, size - 3, p.accent);
+            }));
+            layers.child(new FluidDisplayWidget().value(new ObjectValue.Dynamic<>(FluidStack.class, () -> current.fluid, null))
+                    .contentPadding(2).displayAmount(false).pos(start, start).size(size).invisible());
+        }
         return button.child(layers);
     }
 

@@ -29,6 +29,21 @@ final class StorageContents {
         }
     }
 
+    record FluidPreview(ItemKey key, String name, int amount, boolean lowerBound, boolean historical) {
+        String description() {
+            String prefix = historical ? com.gtnhrts.client.RtsI18n.zhEn("上次库存 · ", "Last stock · ") : "";
+            return prefix + name + " · " + litres(amount, lowerBound);
+        }
+    }
+
+    static FluidPreview preview(StorageDetails details) {
+        if (details.contents().size() != 1) return null;
+        var entry = details.contents().entrySet().iterator().next();
+        if (!singleFluid(List.of(entry), Status.of(details))) return null;
+        return new FluidPreview(entry.getKey(), RecipeLabels.name(entry.getKey()), entry.getValue(),
+                details.lowerBound(), details.historical());
+    }
+
     private StorageContents() {}
 
     static boolean singleFluid(List<Map.Entry<ItemKey, Integer>> stock, Status status) {
@@ -69,7 +84,7 @@ final class StorageContents {
         return size;
     }
 
-    private static FluidStack icon(ItemKey key) {
+    static FluidStack icon(ItemKey key) {
         try {
             var stack = ItemKeyAdapter.toFluidStack(key, 1000);
             if (stack == null) return null;

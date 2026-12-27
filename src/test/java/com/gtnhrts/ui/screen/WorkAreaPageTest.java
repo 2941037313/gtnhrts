@@ -1,6 +1,8 @@
 package com.gtnhrts.ui.screen;
 
 import com.gtnhrts.client.RtsI18n;
+import com.gtnhrts.production.lines.ProductionLine;
+import com.gtnhrts.ui.glass.RtsIcons.Icon;
 import com.gtnhrts.ui.screen.DeviceCatalog.Category;
 import com.gtnhrts.ui.screen.DeviceCatalog.Device;
 import com.gtnhrts.ui.screen.DeviceCatalog.Filter;
@@ -49,12 +51,64 @@ class WorkAreaPageTest {
         assertEquals(deviceHint, search.placeholder);
         page.switchTo(WorkAreaPage.Tab.STORAGE);
         page.registerInputs();
-        assertEquals(deviceHint, search.placeholder);
+        assertEquals(RtsI18n.zhEn("搜设备、流体或坐标", "Device, fluid or coordinates"), search.placeholder);
         page.switchTo(WorkAreaPage.Tab.AREAS);
         assertEquals(lineHint, search.placeholder);
     }
 
-    @Test void filteringOutTheSelectionKeepsTheGroupUnderTheCursorForBothClicks() {
+    @Test void fluidSearchFindsOnlyTheTankWithThatRecordedFluidAndDropsStaleResults() {
+        var oil = com.gtnhrts.production.recipe.ItemKey.fluid("creosote", "杂酚油");
+        var tank = WorldStation.storage(new BlockPos3(14, 64, 7), "Tank");
+        var filled = new Device(tank, Category.TANK, Access.ALLOWED, true, true, null, null, State.READY, "",
+                new StorageContents.FluidPreview(oil, "杂酚油", 301_272_350, false, false));
+        var empty = new Device(tank, Category.TANK, Access.ALLOWED, true, true, null, null, State.READY, "");
+        var browser = new DeviceBrowser(true, false);
+        browser.prepare(List.of(filled), "杂酚油");
+        assertSame(filled, browser.selection());
+        browser.prepare(List.of(filled), "zafenyou");
+        assertSame(filled, browser.selection());
+        browser.prepare(List.of(empty), "杂酚油");
+        assertTrue(browser.result().tiles().isEmpty());
+        assertNull(browser.selection());
+        browser.prepare(List.of(empty), "14,64,7");
+        assertEquals(1, browser.result().count());
+    }
+
+    @Test void lineMenuOffersOnlyRelevantActionsForRunningPausedAndDeletedLines() {
+        var page = new WorkAreaPage(new LiquidWidgets(), message -> fail(message), draft -> fail());
+        var line = ProductionLine.singleMachineProxy("heat", "Heat", new BlockPos3(3, 64, 4), List.of(), List.of(), null);
+        for (boolean enabled : new boolean[]{true, false}) {
+            var current = line.withEnabled(enabled);
+            var actions = page.lineActions(current, false);
+            assertEquals(List.of(Icon.EDIT, enabled ? Icon.PAUSE : Icon.RESUME, Icon.TRASH),
+                    actions.stream().map(a -> a.icon).toList());
+            assertEquals(enabled ? RtsI18n.zhEn("暂停产线", "Pause line") : RtsI18n.zhEn("恢复产线", "Resume line"),
+                    actions.get(1).label);
+            assertEquals(RtsI18n.zhEn("删除产线", "Delete line"), actions.get(2).label);
+            var deleted = page.lineActions(current, true);
+            assertEquals(List.of(RtsI18n.zhEn("还原产线", "Restore line")), deleted.stream().map(a -> a.label).toList());
+        }
+    }
+
+    @Test void automaticHighlightDoesNotCountAsTheFirstClickAndSwitchingTargetsStartsOver() {
+        var stations = List.of(machine(1, "crusher", 200), machine(2, "crusher", 200), machine(3, "mixer", 100));
+        var browser = new DeviceBrowser(false, false);
+        browser.prepare(stations, "");
+        var initial = browser.selection();
+        var crushers = browser.result().containing(initial.station().pos);
+        assertEquals(2, crushers.count());
+        assertFalse(browser.drawer.open());
+        browser.selectTile(crushers);
+        assertTrue(browser.drawer.open());
+        assertSame(crushers, browser.result().overview(browser.drawer.selected()));
+        browser.selectTile(browser.result().containing(stations.get(2).station().pos));
+        assertSame(stations.get(2), browser.selection());
+        assertTrue(browser.drawer.open());
+        browser.selectTile(crushers);
+        assertSame(crushers, browser.result().overview(browser.drawer.selected()));
+    }
+
+    @Test void firstClickExpandsDetailsAndOnlyASecondClickEntersTheGroupAfterFiltering() {
         for (boolean storage : new boolean[]{false, true}) {
             for (boolean removed : new boolean[]{false, true}) {
                 var machines = List.of(machine(1, "mixer", 100), machine(2, "crusher", 200), machine(3, "crusher", 200));
@@ -73,20 +127,23 @@ class WorkAreaPageTest {
                 assertEquals(2, group.count());
                 var narrow = new CommanderBounds(8, 72, 448, 305);
                 var wide = new CommanderBounds(8, 72, 812, 512);
-                var beforeNarrow = DeviceBrowser.gridArea(narrow.below(browser.summaryHeight(narrow)), !storage);
-                var beforeWide = DeviceBrowser.gridArea(wide.below(browser.summaryHeight(wide)), !storage);
                 assertEquals(50, browser.summaryHeight(narrow));
-                assertFalse(browser.selectAgain(group, browser.drawer.selected()));
-                browser.drawer.select(group.first().station().pos);
-                assertFalse(browser.drawer.open());
-                assertEquals(beforeNarrow, DeviceBrowser.gridArea(narrow.below(browser.summaryHeight(narrow)), !storage));
-                assertEquals(beforeWide, DeviceBrowser.gridArea(wide.below(browser.summaryHeight(wide)), !storage));
-                assertTrue(browser.selectAgain(group, browser.drawer.selected()));
-                browser.open(group);
+                browser.selectTile(group);
+                assertTrue(browser.drawer.open());
+                assertEquals(group.first().station().pos, browser.drawer.selected());
+                assertSame(group, browser.result().containing(browser.drawer.selected()));
+                assertNull(browser.result().opened(), "first click should not drill down");
+                assertEquals(0, browser.summaryHeight(wide), "expanded details replace the summary");
+                browser.selectTile(group);
                 browser.prepare(stations, "crusher");
                 assertEquals(2, browser.result().tiles().size());
-                browser.drawer.expand(group.first().station().pos);
-                assertEquals(0, browser.summaryHeight(wide), "expanded details replace the summary");
+                assertTrue(browser.drawer.open());
+                assertNull(browser.result().overview(browser.drawer.selected()));
+                browser.drawer.hide();
+                assertEquals(group.first().station().pos, browser.drawer.selected());
+                browser.selectTile(browser.result().tiles().get(1));
+                assertTrue(browser.drawer.open());
+                assertEquals(group.members().get(1).station().pos, browser.drawer.selected());
                 browser.drawer.hide();
                 assertEquals(0, browser.summaryHeight(narrow.top(100)), "short windows need grid space");
                 browser.prepare(stations, "missing");

@@ -48,7 +48,12 @@ final class DeviceCatalog {
     enum State { READY, RUNNING, FAULT, RESTRICTED, UNKNOWN, REMOVED }
 
     record Device(WorldStation station, Category category, Access reason, boolean fetch, boolean deposit,
-                  BlockPos3 partner, BlockPos3 network, State state, String alias) {
+                  BlockPos3 partner, BlockPos3 network, State state, String alias, StorageContents.FluidPreview fluid) {
+        Device(WorldStation station, Category category, Access reason, boolean fetch, boolean deposit,
+               BlockPos3 partner, BlockPos3 network, State state, String alias) {
+            this(station, category, reason, fetch, deposit, partner, network, state, alias, null);
+        }
+
         boolean storage() { return station.type == StationType.STORAGE; }
         boolean removed() { return state == State.REMOVED; }
         int priority() { return state == State.FAULT ? 0 : state == State.RESTRICTED ? 1 : 2; }
@@ -105,6 +110,7 @@ final class DeviceCatalog {
                     || !full && d.name().contains(query);
         }
         return d -> matches(d.name(), query) || matches(d.category.label(), query)
+                || d.fluid != null && matches(d.fluid.name(), query)
                 || d.station.machineId.toLowerCase(Locale.ROOT).contains(query)
                 || matches(d.tier(), query);
     }

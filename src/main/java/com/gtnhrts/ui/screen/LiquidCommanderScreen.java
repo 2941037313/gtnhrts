@@ -1173,7 +1173,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
             else if (layout != null) buildCrafting(k, layout);
             else if (route == Route.STORAGE || route == Route.LINES) workAreaPage.build(k);
             else if (page instanceof RecipeWorkspace.View tree) buildRecipeWorkspace(k, tree);
-            else if (route == Route.TOOLS) tools.build(k, this::navigate, commander::invalidate, this::showToast);
+            else if (route == Route.TOOLS) tools.build(k, this::navigate, commander::invalidate);
             else k.content(k.body, this::renderStage);
         });
     }
@@ -1354,11 +1354,9 @@ public final class LiquidCommanderScreen extends GuiContainer {
         int selected = pages.indexOf(route);
         if (selected < 0) selected = pages.indexOf(Route.TOOLS);
         var labels = pages.stream().map(Route::label).toArray(String[]::new);
-        int navWidth = Math.min(left.w(), pages.size() * 108);
+        var layout = tools.buildShortcuts(k, left, route, this::navigate, commander::invalidate);
         var icons = pages.stream().map(r -> r.icon).toArray(RtsIcons.Icon[]::new);
-        k.tabs(left.left(navWidth), labels, icons, selected, index -> {
-            openPage(pages.get(index));
-        });
+        k.tabs(left.left(layout.tabs()), labels, icons, selected, index -> openPage(pages.get(index)));
     }
 
     private void taskControls(int x, int y) {
@@ -2685,7 +2683,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
                 case "STORAGE":
                     return "工作区域 机器 权限 仓储 设备 箱子 基地 范围 拉黑 黑名单 解除拉黑 移除 恢复 产线 被动保护 黑箱 外置 io ae2 storage station stations chest blacklist unblock remove restore area machine line lines passive".contains(q);
                 case "LINES":
-                    return "产线 黑箱 被动 单机代理 外置 io 输入箱 输出箱 管道 漏斗 line lines production".contains(q);
+                    return "产线 编辑产线 暂停产线 恢复产线 删除产线 已删除 还原产线 批量删除 批量还原 黑箱 被动 单机代理 外置 io 输入箱 输出箱 管道 漏斗 line lines production pause resume delete deleted restore".contains(q);
                 case "SPECIAL":
                     return ("农业 作物 农田 养蜂 蜜蜂 神秘时代 研究 坩埚 炼金 注魔 蒸馏 倍矿 要素用料 血魔法 血祭坛 "
                             + "植物魔法 花药台 魔力池注魔 符文祭坛 泰拉凝聚板 白雏菊净化 tc4 crops crop bee bees thaum "
