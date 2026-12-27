@@ -1760,7 +1760,7 @@ public final class TaskManager {
                     notice);
             sendChat(EnumChatFormatting.RED + "[GTNH-RTS] " + notice);
             // 自动打开展示精确缺失原料与缺失机器站点的配方树界面（Bug #4）
-            RtsRecipeButton.openRtsRecipeTreeScreen(mc);
+            RtsRecipeButton.showOrderFailure(mc);
             return;
         }
 

@@ -1,5 +1,8 @@
 package com.gtnhrts.dev;
 
+import com.gtnhrts.api.ui.RecipeTreeSelection;
+import com.gtnhrts.production.recipe.ItemKey;
+import com.gtnhrts.production.recipe.ProductionQueue;
 import net.minecraft.client.Minecraft;
 import net.minecraft.world.EnumDifficulty;
 import net.minecraft.world.WorldSettings;
@@ -61,6 +64,11 @@ final class DevWorldReloadE2E {
             return false;
         }
         if (!done) return false;
+        if (stage == 5 || stage == 7) {
+            check.accept(RecipeTreeSelection.current().draft(ProductionQueue.get()) == null,
+                    stage == 5 ? "Same-save reconnect discarded the previous crafting tree"
+                            : "A different save cannot restore the last crafting tree");
+        }
         if (stage == 7 || stage == 9) {
             if (stage == 9) {
                 check.accept(ordinary && original == mc.gameSettings.difficulty
@@ -79,6 +87,9 @@ final class DevWorldReloadE2E {
                     default -> "Reopened the same save without a new trigger, peaceful and spawning off";
                 });
         if (stage == 3 || stage == 5) {
+            var tree = RecipeTreeSelection.current();
+            tree.remember(new ProductionQueue.QueueEntry(ItemKey.of("minecraft:chest"), null, 2), false);
+            check.accept(tree.draft(ProductionQueue.get()) != null, "An unsubmitted crafting tree exists before disconnect");
             mc.theWorld.sendQuittingDisconnectingPacket();
             mc.loadWorld(null);
             mc.displayGuiScreen(new net.minecraft.client.gui.GuiMainMenu());

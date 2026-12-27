@@ -1,6 +1,7 @@
 package com.gtnhrts.ui.screen;
 
 import com.gtnhrts.api.ui.CraftingUiApi;
+import com.gtnhrts.api.ui.RecipeTreeSelection;
 import com.gtnhrts.compat.nei.NeiPlanExport;
 import com.gtnhrts.production.execution.TaskManager;
 import com.gtnhrts.production.recipe.ItemKey;
@@ -32,6 +33,8 @@ final class RecipeWorkspace {
 
     void blurBatches() { batchFocus = null; }
     private View current;
+    private RecipeTreeSelection selection = RecipeTreeSelection.current();
+    private boolean temporaryDiagnosis;
 
     RecipeWorkspace(LiquidCommanderScreen host) { this.host = host; }
 
@@ -53,8 +56,8 @@ final class RecipeWorkspace {
 
     View view(boolean missingOnly, boolean graph, Set<String> collapsed) {
         var q = ProductionQueue.get();
-        var row = host.patternTree.entry();
-        boolean draft = row != null;
+        var row = resolveOrder(q);
+        boolean draft = row != null && row == host.patternTree.entry();
         boolean pending;
         boolean diagnostic = false;
         ProductionPlan preview = null;
@@ -64,7 +67,6 @@ final class RecipeWorkspace {
             pending = host.patternTree.pending();
             live = host.patternTree.plan();
         } else {
-            row = q.getSelectedEntry();
             var tasks = TaskManager.get();
             var job = tasks.getActiveJob();
             if (row != null && job != null && tasks.isExecutingEntry(row) && (row.target.equals(job.getPlan().target)
@@ -104,6 +106,61 @@ final class RecipeWorkspace {
         return current;
     }
 
+    // Explicit choices replace the remembered tree. An automatic shortage report is temporary.
+    void openDraft(QueueEntry row) {
+        leave();
+        selection.remember(row, false);
+        host.patternTree.open(row);
+    }
+
+    void selectOrder(QueueEntry row) {
+        leave();
+        selection.remember(row, true);
+    }
+
+    void diagnose() {
+        leave();
+        temporaryDiagnosis = true;
+    }
+
+    private QueueEntry resolveOrder(ProductionQueue queue) {
+        if (selection != RecipeTreeSelection.current()) leave();
+        if (temporaryDiagnosis) {
+            if (queue.getLastDiagnosticEntry() != null) return queue.getLastDiagnosticEntry();
+            temporaryDiagnosis = false;
+        }
+        if (host.patternTree.entry() != null) return host.patternTree.entry();
+        var order = selection.liveOrder(queue);
+        if (order != null) return order;
+        var draft = selection.draft(queue);
+        if (draft != null) {
+            host.patternTree.open(draft);
+            return draft;
+        }
+        var initial = queue.getSelectedEntry();
+        if (initial != null && initial != queue.getLastDiagnosticEntry()) selection.remember(initial, true);
+        return initial;
+    }
+
+    void leave() {
+        if (selection == RecipeTreeSelection.current()) {
+            commit(true);
+            if (!temporaryDiagnosis) {
+                var draft = host.patternTree.entry();
+                if (draft != null) selection.remember(draft, false);
+                else if (current != null && current.order != null && !current.diagnostic)
+                    selection.remember(current.order, true);
+            }
+        } else selection = RecipeTreeSelection.current();
+        host.patternTree.clear();
+        temporaryDiagnosis = false;
+        blurBatches();
+        batch = null;
+        current = null;
+        stepsExpanded = null;
+        focusOnDraw = null;
+    }
+
     void tick() {
         export.tick();
         if (batch != null && System.nanoTime() >= batch.updateAt) commit();
@@ -111,22 +168,26 @@ final class RecipeWorkspace {
 
     void close() {
         export.cancel();
-        blurBatches();
-        batch = null;
-        current = null;
-        stepsExpanded = null;
+        leave();
     }
 
     void commit() {
+        commit(false);
+    }
+
+    private void commit(boolean leaving) {
         BatchChange edit = batch;
         batch = null;
         var q = ProductionQueue.get();
-        if (edit == null || edit.entry.getCount() != edit.original || edit.original == edit.next) return;
+        if (selection != RecipeTreeSelection.current() || edit == null || edit.entry.getCount() != edit.original
+                || edit.original == edit.next) return;
         if (edit.entry == host.patternTree.entry()) {
-            host.patternTree.count(edit.next);
+            // Commit a last click even inside the debounce interval, but do not launch a preview we will discard.
+            if (leaving) edit.entry.setCount(edit.next);
+            else host.patternTree.count(edit.next);
             return;
         }
-        if (edit.entry != q.getSelectedEntry() || TaskManager.get().isQuantityLocked(edit.entry)
+        if (q.findByEntryId(edit.entry.entryId) != edit.entry || TaskManager.get().isQuantityLocked(edit.entry)
                 || edit.entry.isToolUpgrade()) return;
         int index = q.indexOfEntryId(edit.entry.entryId);
         if (index < 0) return;

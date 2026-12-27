@@ -211,6 +211,11 @@ public final class RtsRecipeButton extends GuiRecipeButton {
         return true;
     }
 
+    public static void showOrderFailure(Minecraft mc) {
+        var screen = openRtsRecipeTreeScreen(mc);
+        if (screen != null) screen.showTreeDiagnosis();
+    }
+
     public static LiquidCommanderScreen openRtsRecipeTreeScreen(Minecraft mc) {
         if (mc == null) return null;
         if (com.gtnhrts.building.topdown.client.controller.ClientRtsController.get().isEnabled()) {

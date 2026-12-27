@@ -1,6 +1,8 @@
 package com.gtnhrts.ui.screen;
 
+import com.gtnhrts.api.ui.RecipeTreeSelection;
 import com.gtnhrts.production.recipe.ItemKey;
+import com.gtnhrts.production.recipe.ProductionHistory;
 import com.gtnhrts.production.recipe.ProductionPlan;
 import com.gtnhrts.production.recipe.ProductionQueue;
 import com.gtnhrts.production.recipe.ProductionQueue.QueueEntry;
@@ -238,5 +240,83 @@ class PatternTreeDraftTest {
         assertEquals("bender", queue.getEffectivePinnedRecipes(draft).get(PLATE.canonicalKey()));
         assertSame(previousPlan, previous.getLastPlan());
         assertTrue(queue.patterns().isEmpty());
+    }
+
+    @Test void theLastDraftKeepsBothKindsOfPinsAndTheCountButRechecksStock() {
+        var memory = new RecipeTreeSelection();
+        queue.addOrIncrement(FRAME, null, 9);
+        var other = queue.getSelectedEntry();
+        draft.setRoutePin(PLATE, "bend");
+        draft.setLastPlan(ready(FRAME, 2));
+        memory.remember(draft, false);
+        draft.setCount(4);
+        draft.setRoutePin(PLATE, "roll");
+        var restored = memory.draft(queue);
+        assertNotEquals(draft.entryId, restored.entryId);
+        assertEquals(2, restored.getCount());
+        assertEquals("assemble", restored.getPinnedRecipeOverride());
+        assertEquals("bend", queue.getEffectivePinnedRecipes(restored).get(PLATE.canonicalKey()));
+        assertNull(restored.getLastPlan());
+        tree.open(restored);
+        assertTrue(tree.pending());
+        assertNull(tree.plan());
+        checks.get(0).complete(ready(FRAME, 2));
+        assertEquals(2, tree.plan().targetCount);
+        assertEquals(List.of(other), queue.getEntries());
+        assertSame(other, queue.getSelectedEntry());
+    }
+
+    @Test void queueSelectionAndAutoAdvanceCannotHijackTheLastExplicitOrder() {
+        var memory = new RecipeTreeSelection();
+        queue.enqueueDraft(draft);
+        memory.remember(draft, true);
+        var other = new QueueEntry(FRAME, null, 10, "other-machine");
+        queue.enqueueDraft(other);
+        assertSame(other, queue.getSelectedEntry());
+        assertSame(draft, memory.liveOrder(queue));
+        assertNull(memory.draft(queue));
+        draft.setCount(5);
+        draft.setRoutePin(PLATE, "cut");
+        queue.finishEntry(draft.entryId, ProductionHistory.Result.COMPLETED);
+        assertNull(memory.liveOrder(queue));
+        var readyToInspect = memory.draft(queue);
+        assertEquals(5, readyToInspect.getCount());
+        assertEquals("cut", queue.getEffectivePinnedRecipes(readyToInspect).get(PLATE.canonicalKey()));
+        assertNotEquals(draft.entryId, readyToInspect.entryId);
+        assertNull(readyToInspect.getLastPlan());
+        memory.remember(readyToInspect, false);
+        queue.history().forget(queue.history().rows().get(0));
+        assertEquals(5, memory.draft(queue).getCount());
+        assertSame(other, queue.getSelectedEntry());
+        assertEquals(List.of(other), queue.getEntries());
+    }
+
+    @Test void openingAnotherTreeReplacesThePreviousChoiceEvenForTheSameProduct() {
+        var memory = new RecipeTreeSelection();
+        memory.remember(draft, false);
+        var second = new QueueEntry(FRAME, null, 3, "press");
+        second.setRoutePin(PLATE, "flatten");
+        memory.remember(second, false);
+        var latest = memory.draft(queue);
+        assertEquals(3, latest.getCount());
+        assertEquals("press", latest.getPinnedRecipeOverride());
+        assertEquals("flatten", queue.getEffectivePinnedRecipes(latest).get(PLATE.canonicalKey()));
+        queue.enqueueDraft(latest);
+        memory.remember(latest, true);
+        queue.clear();
+        assertNotEquals(latest.entryId, memory.draft(queue).entryId);
+        assertEquals(3, memory.draft(queue).getCount());
+        assertTrue(queue.isEmpty());
+    }
+
+    @Test void oldWindowsCannotWriteIntoTheNextSession() {
+        var first = RecipeTreeSelection.current();
+        first.remember(draft, false);
+        RecipeTreeSelection.newSession();
+        var next = RecipeTreeSelection.current();
+        assertNotSame(first, next);
+        first.remember(new QueueEntry(PLATE, null, 68), false);
+        assertNull(next.liveOrder(queue));
+        assertNull(next.draft(queue));
     }
 }

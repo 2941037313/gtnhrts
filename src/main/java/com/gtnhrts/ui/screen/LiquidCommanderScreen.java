@@ -326,10 +326,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
             Route next = "tree".equals(subTab) ? Route.QUEUE : Route.CRAFTING;
             returnToHistory = false;
             if (next != route) navigate(next);
-            else if (wasTree) {
-                recipes.commit();
-                patternTree.clear();
-            }
+            else if (wasTree) recipes.commit();
             board.back();
             this.craftSubTab = subTab;
             this.stageScroll = 0;
@@ -708,17 +705,14 @@ public final class LiquidCommanderScreen extends GuiContainer {
             requestAnimatedClose();
         }
         recipes.tick();
-        patternTree.tick();
+        if (inTree()) patternTree.tick();
     }
 
     @Override
     public void onGuiClosed() {
-        boolean viewingDraft = patternTree.entry() != null;
-        lastLocation = new Location(viewingDraft ? Route.CRAFTING : route, aiSubTab,
-                viewingDraft ? "patterns" : craftSubTab, bpSubTab,
+        lastLocation = new Location(route, aiSubTab, craftSubTab, bpSubTab,
                 workAreaPage.selectedTab(), extraPages.specialTab, extraPages.oreTab,
                 extraPages.crackerObsTab, extraPages.worldSubTab);
-        recipes.commit();
         recipes.close();
         dividers.finish();
         commander.release();
@@ -730,7 +724,6 @@ public final class LiquidCommanderScreen extends GuiContainer {
         extraPages.saveExploration();
         recipeCanvas.release();
         ui.closePopup();
-        patternTree.suspend();
         super.onGuiClosed();
         // 关闭 RTS 指挥台界面时，若当前 openContainer 仍为虚拟 RtsDummyContainer，则安全恢复为原版 inventoryContainer，防止槽位错位
         HeadlessContainerHelper.restorePlayerContainerOnRtsScreenClosed(this.mc, this.inventorySlots);
@@ -883,7 +876,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
             target = Route.STORAGE;
         }
         if (target == route && target != Route.INVENTORY) return;
-        if (inTree()) { recipes.commit(); patternTree.clear(); returnToHistory = false; }
+        if (inTree()) { recipes.leave(); returnToHistory = false; }
         if (target == Route.QUEUE) craftSubTab = "tree";
         else if (target == Route.INVENTORY || target == Route.CRAFTING) craftSubTab = "patterns";
         ui.setFocusedInputId(null);
@@ -1189,7 +1182,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
         if (draft == null || draft.target == null || ProductionQueue.get().findByEntryId(draft.entryId) != null) return;
         openCraftingSubTab("tree");
         CraftingUiApi.get().refreshChoiceStations();
-        patternTree.open(draft);
+        recipes.openDraft(draft);
         recipeCanvas.fit();
         refreshView();
     }
@@ -1210,9 +1203,15 @@ public final class LiquidCommanderScreen extends GuiContainer {
             return;
         }
         var draft = patternTree.entry();
-        patternTree.clear();
         ProductionQueue.get().clearLastDiagnosticPlan();
-        showResult(RtsUiApi.crafting().enqueueDraftOrStart(draft));
+        var result = RtsUiApi.crafting().enqueueDraftOrStart(draft);
+        showResult(result);
+        // Dispatch can fail after insertion. Never leave an inserted row editable as a detached draft.
+        if (ProductionQueue.get().findByEntryId(draft.entryId) == draft) recipes.selectOrder(draft);
+        if (!result.ok) {
+            replanQueue();
+            return;
+        }
         navigate(Route.HOME);
         refreshView();
     }
@@ -1746,9 +1745,24 @@ public final class LiquidCommanderScreen extends GuiContainer {
     void showEntry(CraftingUiApi.QueueEntrySnapshot item) {
         int index = indexOfEntry(item);
         if (index < 0) return;
+        recipes.commit();
         ProductionQueue.get().clearLastDiagnosticPlan();
         RtsUiApi.crafting().setSelectedQueueIndex(index);
+        openSelectedOrderTree();
+    }
+
+    public void openSelectedOrderTree() {
         openCraftingSubTab("tree");
+        var order = ProductionQueue.get().getSelectedEntry();
+        if (order != null) recipes.selectOrder(order);
+        recipeCanvas.fit();
+        refreshView();
+    }
+
+    public void showTreeDiagnosis() {
+        recipes.diagnose();
+        recipeCanvas.fit();
+        refreshView();
     }
 
     // ======================== 主舞台路由分发器 ========================

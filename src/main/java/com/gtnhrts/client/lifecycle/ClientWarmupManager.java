@@ -1,6 +1,7 @@
 package com.gtnhrts.client.lifecycle;
 
 import com.gtnhrts.api.ui.CraftingUiApi;
+import com.gtnhrts.api.ui.RecipeTreeSelection;
 import com.gtnhrts.production.execution.JobRecoveryManager;
 
 import cpw.mods.fml.common.Loader;
@@ -225,6 +226,7 @@ public final class ClientWarmupManager {
     private final AtomicBoolean globalWarmupQueued = new AtomicBoolean(false);
     private boolean inWorld = false;
     private String activeWorldDimKey = "";
+    private String treeWorldKey;
     private int ticksInWorld = 0;
     private boolean worldWarmupQueued = false;
     private long lastWarmedOreSeed = Long.MIN_VALUE;
@@ -239,6 +241,7 @@ public final class ClientWarmupManager {
 
     @SubscribeEvent
     public void onServerConnection(FMLNetworkEvent.ClientConnectedToServerEvent event) {
+        RecipeTreeSelection.newSession();
         recipeReloadPending.set(true);
     }
 
@@ -305,6 +308,8 @@ public final class ClientWarmupManager {
     }
 
     public void onWorldUnload() {
+        RecipeTreeSelection.newSession();
+        treeWorldKey = null;
         ServerUtilitiesClaims.reset();
         resetQuestRecipes();
         NeiFavoriteRecipes.reset();
@@ -345,6 +350,9 @@ public final class ClientWarmupManager {
 
         int dim = mc.theWorld.provider != null ? mc.theWorld.provider.dimensionId : 0;
         String worldKey = StorageCacheStore.resolveCurrentWorldKey(mc);
+        // Keep player choices through dimension changes and recipe reloads, never through a world switch.
+        if (treeWorldKey != null && !treeWorldKey.equals(worldKey)) RecipeTreeSelection.newSession();
+        treeWorldKey = worldKey;
         String worldDimKey = worldKey + "#d" + dim;
         if (!inWorld || !worldDimKey.equals(activeWorldDimKey)) {
             StorageAccessConfig.get().ensureLoadedFor(worldKey, dim);
