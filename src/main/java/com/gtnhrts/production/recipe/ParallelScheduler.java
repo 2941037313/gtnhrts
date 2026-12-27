@@ -28,6 +28,15 @@ final class ParallelScheduler {
             List<ProductionPlan.PlannedStage> stages,
             List<WorldStation> availableStations,
             int[] remappedUfcIdxOut) {
+        return split(stages, availableStations, remappedUfcIdxOut, Map.of());
+    }
+
+    private static final ItemKey COAL = ItemKey.of("minecraft:coal", 0);
+    private static final ItemKey CHARCOAL = ItemKey.of("minecraft:coal", 1);
+
+    static List<ProductionPlan.PlannedStage> split(
+            List<ProductionPlan.PlannedStage> stages, List<WorldStation> availableStations,
+            int[] remappedUfcIdxOut, Map<ItemKey, Integer> unallocatedStock) {
         if (stages == null || stages.isEmpty() || availableStations == null || availableStations.size() < 2) {
             return stages;
         }
@@ -35,6 +44,7 @@ final class ParallelScheduler {
         Map<Integer, List<Integer>> oldToNew = new LinkedHashMap<>();
         var machines = new PhysicalMachines(availableStations);
         var alternatives = new HashMap<Integer, List<WorldStation>>();
+        boolean coal = unallocatedStock.getOrDefault(COAL, 0) > 0 || unallocatedStock.getOrDefault(CHARCOAL, 0) > 0;
 
         for (ProductionPlan.PlannedStage st : stages) {
             Set<Integer> mappedDeps = new LinkedHashSet<>();
@@ -48,6 +58,14 @@ final class ParallelScheduler {
             List<WorldStation> peers = !st.recipe.isTreeFarm()
                     ? findParallelPeerStations(st, availableStations, machines) : Collections.emptyList();
             int k = Math.min(peers.size(), st.batches);
+            // Each cold furnace needs its own fuel. Do not spend eight coal on sixteen ingots.
+            // This only sizes shards; execution accounts for real fuel values and existing fire.
+            int smeltsPerCoal = 0;
+            if (coal && k >= 2 && st.recipe.kind == RecipeStep.Kind.SMELTING
+                    && st.station.type == StationType.VANILLA_FURNACE && st.recipe.durationTicks > 0) {
+                smeltsPerCoal = 1600 / st.recipe.durationTicks;
+                if (smeltsPerCoal > 1) k = Math.min(k, 1 + (st.batches - 1) / smeltsPerCoal);
+            }
             boolean fluidPrimary = st.recipe.primaryOutput.isFluid();
             boolean evenlyOut = st.batches > 0 && (st.expectedOutputCount % st.batches == 0);
             if (fluidPrimary && evenlyOut && k >= 2) {
@@ -89,7 +107,8 @@ final class ParallelScheduler {
             }
 
             int outPerBatch = st.expectedOutputCount / st.batches;
-            int[] batchAlloc = allocateSpeedWeightedBatches(peers, k, st.batches);
+            int[] batchAlloc = smeltsPerCoal > 1 ? furnaceBatches(k, st.batches, smeltsPerCoal)
+                    : allocateSpeedWeightedBatches(peers, k, st.batches);
             List<Integer> siblingIndices = new ArrayList<>(k);
             for (int p = 0; p < k; p++) {
                 int subBatches = batchAlloc[p];
@@ -161,6 +180,21 @@ final class ParallelScheduler {
         }
         if (rank >= 15 && minRank <= 10) return 2; // 高压蒸汽机器速度 = 2 倍青铜蒸汽机器
         return 1;
+    }
+
+    /** Split whole fuel units first. Spread the partial unit over the longest queues. */
+    static int[] furnaceBatches(int ovens, int total, int perFuel) {
+        int units = 1 + (total - 1) / perFuel;
+        int extra = units % ovens;
+        int base = extra == 0 ? 0 : units / ovens * perFuel;
+        int share = extra == 0 ? ovens : extra;
+        int rest = total - base * ovens;
+        int[] batches = new int[ovens];
+        for (int i = 0; i < ovens; i++) {
+            batches[i] = base;
+            if (i < share) batches[i] += rest / share + (i < rest % share ? 1 : 0);
+        }
+        return batches;
     }
 
     private static int[] allocateSpeedWeightedBatches(List<WorldStation> peers, int k, int totalBatches) {

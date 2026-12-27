@@ -102,4 +102,25 @@ class StagePlanningTest {
         assertTrue(cancelled.get());
         assertEquals(Collections.singletonMap(ORE, 5), stock);
     }
+
+    @Test void coldFurnacesDoNotWasteCoalOnTinyShards() {
+        var ovens = java.util.stream.IntStream.range(0, 8)
+                .mapToObj(i -> WorldStation.vanillaFurnace(new BlockPos3(i, 4, 0))).toList();
+        for (int meta : new int[]{0, 1}) {
+            for (int count : new int[]{2, 8, 9, 16, 31, 61, 64, 65, 72, 79, 128, 513}) {
+                var stage = new PlannedStage(0, smelting(200), ovens.get(0), count, count,
+                        Map.of(ORE, count), List.of());
+                int fuels = (count + 7) / 8;
+                var steps = ParallelScheduler.split(List.of(stage), ovens, null, Map.of(ItemKey.of("minecraft:coal", meta), fuels));
+                assertEquals(Math.min(8, fuels), steps.size());
+                assertEquals(count, steps.stream().mapToInt(step -> step.consumedInputs.get(ORE)).sum());
+                assertEquals(count, steps.stream().mapToInt(step -> step.expectedOutputCount).sum());
+                assertEquals(fuels, steps.stream().mapToInt(step -> (step.batches + 7) / 8).sum());
+                assertEquals(steps.size(), steps.stream().map(step -> step.station.pos).distinct().count());
+            }
+        }
+        var fast = new PlannedStage(0, smelting(100), ovens.get(0), 32, 32, Map.of(ORE, 32), List.of());
+        var steps = ParallelScheduler.split(List.of(fast), ovens, null, Map.of(ItemKey.of("minecraft:coal", 0), 2));
+        assertEquals(List.of(16, 16), steps.stream().map(step -> step.batches).toList());
+    }
 }

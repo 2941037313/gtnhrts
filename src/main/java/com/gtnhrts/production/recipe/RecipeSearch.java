@@ -294,7 +294,7 @@ final class RecipeSearch {
         int[] bootstrapIndex = new int[]{prependedCellStages > 0 ? (prependedCellStages - 1) : -1};
         List<ProductionPlan.PlannedStage> scheduled = StageMerger.merge(
                 withDependencies, prependedCellStages, keepUnmerged, bootstrapIndex);
-        scheduled = ParallelScheduler.split(scheduled, availableStations, bootstrapIndex);
+        scheduled = ParallelScheduler.split(scheduled, availableStations, bootstrapIndex, stock);
         return ProductionPlan.ok(target, count, scheduled, baseUsed, initialCopy, solvedTree, bootstrapIndex[0],
                 (bootstrap < 0 ? RtsI18n.zhEn(" · 未能自动补做周转单元，请备好空容器。",
                         " · Could not make transport cells. Have empty containers ready.") : "")

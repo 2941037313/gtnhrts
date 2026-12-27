@@ -49,7 +49,7 @@ record StagePriority(int bucketOrder, boolean essential, boolean canLoadNow, lon
     static long refillTicks(ProductionPlan plan, ActiveMachineRun run, boolean working, long tick) {
         if (!run.hasRemainingInputsToLoad() || run.isComplete() || run.outputBlockedByInventory
                 || run.safeFluidOnly || retryingProbe(run, tick) || run.waitingForCellsVisits > 0
-                || working && !run.furnaceWaveDue(tick) && !lastFluidRound(run)) return 0;
+                || working && !run.furnaceWaveDue(tick) && !run.solidRefillDue(tick) && !lastFluidRound(run)) return 0;
         long duration = ProductionTimeline.duration(run.stage, run.assignedStation, run.controllerCount());
         long left = remainingTicks(duration, run.stage.expectedOutputCount, run.collectedOutput);
         long branch = plan.criticalPathTicks(run.stage.stageIndex, left);

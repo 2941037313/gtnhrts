@@ -3486,11 +3486,16 @@ public final class ProductionJob {
         if ((jobTick % 10L) != 0L) return;
         boolean anyStillWorking = false;
         boolean visitDue = false;
+        DispatchStock stock = null;
         long maxRemTicks = 0L;
         for (ActiveMachineRun r : runningStages.values()) {
             if (r == null) continue;
             boolean working = r.isWorkingInWorld(mc) || r.isProductionLineRun();
             anyStillWorking |= working || r.steamStopPending(jobTick);
+            if (working && r.solidRefillDue(jobTick) && !pauseNewDispatches && !cellBootstrapPending()) {
+                if (stock == null) stock = new DispatchStock();
+                visitDue |= hasTopUpPayload(stock.available(mc), r);
+            }
             if (!r.chancedShortfall && (r.furnaceWaveDue(jobTick)
                     || (r.isSteamProcess() || !working && r.sawActive) && r.isReadyForVisit(mc, jobTick))) visitDue = true;
             long rem = r.estimateRemainingTicks(jobTick);
@@ -3760,7 +3765,7 @@ public final class ProductionJob {
             if (refillTicks <= 0) return false;
             if (pending == null) return true;
             // An operating machine can wait for another ready machine to be switched on.
-            if (run.observedActiveControllers() > 0 && !run.furnaceWaveDue(tick)
+            if (run.observedActiveControllers() > 0 && !run.furnaceWaveDue(tick) && !run.solidRefillDue(tick)
                     && pending.machinePriority != null && pending.machinePriority.canLoadNow()) return false;
             return refillTicks >= pending.criticalTicks();
         }
@@ -3777,7 +3782,9 @@ public final class ProductionJob {
         boolean bestStoppedRefill = false;
         for (ActiveMachineRun run : runningStages.values()) {
             if (run.chancedShortfall) continue;
-            if (!run.isReadyForVisit(mc, jobTick)) continue;
+            if (!run.isReadyForVisit(mc, jobTick)
+                    && (ufcPending || pauseNewDispatches || !run.solidRefillDue(jobTick) || run.steamStopPending(jobTick)
+                        || !hasTopUpPayload(stock.available(mc), run))) continue;
             run.safeFluidOnly = false;
             if (!run.isComplete() && !HotItemSafetyHelper.isPlayerProtectedAgainst(mc.thePlayer, run.stage.recipe.primaryOutput)
                     && !hasImmediateHotDestination(mc, feet, run.stage.recipe.primaryOutput)) {
@@ -4857,6 +4864,30 @@ public final class ProductionJob {
                 || "IguanaTweaksTConstruct:clayBucketFired".equals(key.registryId);
     }
 
+    private Map<ItemKey, StageSupplies.FurnaceFuel> readyFurnaceFuel(Minecraft mc, int first) {
+        if (first < 0 || first >= plan.stages.size() || runningStages.containsKey(first) || completedStages[first])
+            return Map.of();
+        var selected = plan.stages.get(first);
+        if (selected.station == null || selected.station.type != StationType.VANILLA_FURNACE) return Map.of();
+        int limit = MAX_CONCURRENT_MACHINES - getRunningMachineCount();
+        if (limit < 2) return Map.of();
+        var wave = new ArrayList<ProductionPlan.PlannedStage>();
+        var occupied = new HashSet<BlockPos3>();
+        for (var run : runningStages.values()) if (run.assignedStation != null) occupied.add(run.assignedStation.pos);
+        wave.add(selected);
+        occupied.add(selected.station.pos);
+        for (int i = nextPendingIndex(0); i >= 0 && wave.size() < limit; i = nextPendingIndex(i + 1)) {
+            var other = plan.stages.get(i);
+            if (i == first || other.station == null || other.station.type != StationType.VANILLA_FURNACE
+                    || occupied.contains(other.station.pos)) continue;
+            var proxy = ProductionLineStore.get().findSingleMachineProxy(other.station.pos);
+            if (proxy != null && other.consumedInputs.keySet().stream().allMatch(proxy::routesInput)) continue;
+            occupied.add(other.station.pos);
+            wave.add(other);
+        }
+        return supplies.furnaceGroupFuel(mc, wave);
+    }
+
     private int populatePiggybackPreFetch(Minecraft mc,
                                           BlockPos3 storagePos,
                                           Map<ItemKey, Integer> inv,
@@ -4873,6 +4904,17 @@ public final class ProductionJob {
 
         Map<ItemKey, Integer> sameKeyFutureNeed = new LinkedHashMap<>();
         accumulateUpcomingDemandForExistingKeys(sameKeyFutureNeed, batchList.keySet(), chestStock);
+
+        // Bring fuel for other ready ovens along with the raw materials in this same chest.
+        for (var need : readyFurnaceFuel(mc, primaryStageIdx).entrySet()) {
+            var key = need.getKey();
+            if (StorageCapacity.countMatching(chestStock, key) <= 0) continue;
+            int carried = StorageCapacity.countMatching(inv, key);
+            int material = Math.max(nearReadyNeed.getOrDefault(key, 0), sameKeyFutureNeed.getOrDefault(key, 0));
+            int total = need.getValue().shoppingTarget(carried, material);
+            if (batchList.containsKey(key)) sameKeyFutureNeed.put(key, total);
+            else nearReadyNeed.put(key, total);
+        }
 
         // 阶段 A：合并已在取物清单中的物料的后续工序额外需求（固体上限 Math.min(256, actualUpcomingDemand)）
         for (Map.Entry<ItemKey, Integer> up : sameKeyFutureNeed.entrySet()) {

@@ -110,6 +110,9 @@ public final class ActiveMachineRun {
     private long controllerStoppedAt = -1;
     private long firstOutputDue = -1;
     private long steamWaveEnd = -1;
+    private long solidRefillAt = -1;
+    private long solidWaveEnd = -1;
+    private int lastFedBatches;
     /** [FIX-065]：本波次投料加工期间是否曾观测到机器运转或已实收部分产出（不受单次部分收料重置 {@link #sawActive} 影响，仅在概率重试新波次补投时复位）。 */
     public boolean everSawActivity;
     public boolean loadedOnce;
@@ -789,17 +792,55 @@ public final class ActiveMachineRun {
     /** 只从本次已实投的批次推算下一次验货时刻，不能把未投的原料计入等待。 */
     void finishVisit(long now) {
         lastVisitTick = now;
-        if (!loadedOnce || !isSteamProcess()) return;
+        long scheduled = solidRefillAt;
+        long previousEnd = solidWaveEnd;
+        solidRefillAt = solidWaveEnd = -1;
+        if (!loadedOnce || assignedStation == null || boundLine != null) return;
+        boolean steam = isSteamProcess();
+        // A deterministic solid input can be topped up before a slow machine runs dry. The
+        // clock is only a reason to bring stock. The container still confirms every movement.
+        boolean solid = assignedStation.type == StationType.GT_SINGLEBLOCK && stage.consumedInputs.size() == 1
+                && !stage.recipe.producesFluid() && !stage.recipe.hasChancedInputs() && stage.recipe.outputChance >= 10000;
+        boolean refill = solid && remainingItemsToLoad.values().stream().anyMatch(n -> n > 0);
+        if (!steam && !refill) return;
         int fed = ProductionLineRecipeBridge.LineExecutionPolicy.computeFullyFedBatches(
                 stage.batches, stage.consumedInputs, remainingItemsToLoad, remainingFluidsToLoad);
         int perBatch = Math.max(1, stage.recipe.primaryOutputCount);
-        int batches = fed - collectedOutput / perBatch;
+        int received = collectedOutput / perBatch;
+        int batches = fed - received;
         if (assignedStation.type == StationType.GT_SINGLEBLOCK) {
             batches = Math.min(batches, Math.max(1, 64 / perBatch));
         }
         int controllers = Math.max(1, controllerCount());
         long rounds = (Math.max(0L, batches) + controllers - 1) / controllers;
-        steamWaveEnd = now + rounds * WorldStation.estimateDurationTicksOn(assignedStation, stage.recipe, 1);
+        int cycle = WorldStation.estimateDurationTicksOn(assignedStation, stage.recipe, 1);
+        long wave = rounds * cycle;
+        if (solid && controllers == 1 && batches > 0 && batches == fed - received) {
+            // A top-up does not restart the batch already in the machine. Keep its remaining
+            // ticks only while the observed output agrees with the previous single-slot estimate.
+            long oldWork = (long) (lastFedBatches - received) * cycle;
+            long left = previousEnd - now;
+            if (activeControllers == 1 && fed >= lastFedBatches && left > 0
+                    && left <= oldWork && oldWork - left < cycle) {
+                wave -= oldWork - left;
+            }
+            solidWaveEnd = now + wave;
+        }
+        if (steam) steamWaveEnd = now + wave;
+        // Do not re-arm after a probe with no new confirmed input. Leave short jobs alone.
+        if (refill && fed > lastFedBatches && wave >= StagePriority.LONG_OPERATION) {
+            solidRefillAt = now + wave - Math.min(80, wave / 2);
+        } else if (refill && scheduled > now && fed == lastFedBatches && batches > 0) {
+            // An earlier output inspection did not consume or postpone the scheduled delivery.
+            solidRefillAt = scheduled;
+        }
+        lastFedBatches = fed;
+    }
+
+    boolean solidRefillDue(long tick) {
+        return solidRefillAt >= 0 && tick >= solidRefillAt && !isComplete() && !chancedShortfall
+                && !outputBlockedByInventory && interruptedTransfer == null && outputDrainReceipt == null
+                && emptyCollectVisits == 0 && waitingForCellsVisits == 0 && hasRemainingInputsToLoad();
     }
 
     /** 估算熔炉/机器挂起倒计时所需的剩余加工 tick 数（Bug #15）。 */

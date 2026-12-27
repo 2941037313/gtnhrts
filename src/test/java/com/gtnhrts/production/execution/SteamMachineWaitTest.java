@@ -79,4 +79,87 @@ class SteamMachineWaitTest {
         assertEquals(0, run.estimateRemainingTicks(2248));
         assertTrue(run.prioritizeOutputVisit(2308));
     }
+
+    @Test void bringTheNextStackWhileTheLastCompressorRoundIsRunning() {
+        var run = machine(PRESS, "gt:steam_bronze", 12);
+        start(run, 45, 100);
+        long pickup = 100 + 7 * 224 - 80;
+        var stage = run.stage;
+        var plan = ProductionPlan.ok(stage.recipe.primaryOutput, 12, List.of(stage), Map.of(), Map.of(), null);
+        assertFalse(run.solidRefillDue(pickup - 1));
+        assertTrue(run.solidRefillDue(pickup));
+        assertEquals(0, StagePriority.refillTicks(plan, run, true, pickup - 1));
+        long priority = StagePriority.refillTicks(plan, run, true, pickup);
+        assertEquals(12 * 224, priority);
+        assertFalse(ProductionJob.hasTopUpPayload(Map.of(), run));
+        assertTrue(ProductionJob.hasTopUpPayload(Map.of(IRON, 45), run));
+        var choice = new ProductionJob.ReadyVisit(run, priority, false);
+        var other = new ProductionJob.PendingWork();
+        other.consider(stage, StagePriority.pending(plan, stage, 240, true, 0, false, 0, 0));
+        assertTrue(choice.refillBefore(other, pickup));
+        other.consider(stage, StagePriority.pending(plan, stage, 4000, true, 0, false, 0, 0));
+        assertFalse(choice.refillBefore(other, pickup));
+        run.outputBlockedByInventory = true;
+        assertFalse(run.solidRefillDue(pickup));
+        run.outputBlockedByInventory = false;
+        run.finishVisit(pickup + 10);
+        assertFalse(run.solidRefillDue(10000), "A failed refill must not cause repeated visits");
+        run.collectedOutput = 7;
+        start(run, 0, 2100);
+        assertEquals(5 * 224, run.estimateRemainingTicks(2100));
+        assertFalse(run.solidRefillDue(10000));
+    }
+
+    @Test void runningTopUpsKeepProgressAcrossThreeStacksWithoutMovingTheDeadlineLater() {
+        var run = machine(PRESS, "gt:steam_bronze", 18);
+        long firstEnd = 100 + 7 * 224;
+        start(run, 98, 100);
+        run.collectedOutput = 6;
+        start(run, 35, firstEnd - 60);
+        long nextEnd = firstEnd + 7 * 224;
+        assertEquals(60 + 7 * 224, run.estimateRemainingTicks(firstEnd - 60));
+        assertFalse(run.solidRefillDue(nextEnd - 81));
+        assertTrue(run.solidRefillDue(nextEnd - 80));
+        run.collectedOutput = 13;
+        start(run, 0, nextEnd - 60);
+        assertEquals(60 + 4 * 224, run.estimateRemainingTicks(nextEnd - 60));
+        assertFalse(run.solidRefillDue(Long.MAX_VALUE));
+    }
+
+    @Test void aStoppedControllerOrAnUnexpectedOutputCountGetsAFreshEstimate() {
+        for (boolean stopped : new boolean[]{false, true}) {
+            var run = machine(PRESS, "gt:steam_bronze", 18);
+            start(run, 98, 100);
+            run.collectedOutput = stopped ? 6 : 4;
+            if (stopped) run.observeActivity(0, 1500);
+            start(run, 35, 1600);
+            assertEquals((14 - run.collectedOutput) * 224, run.estimateRemainingTicks(1600));
+        }
+    }
+
+    @Test void anEarlierInspectionKeepsTheOriginalDeliveryTimeButAFailedDeliveryDisarmsIt() {
+        var run = machine(PRESS, null, 12);
+        start(run, 45, 10);
+        long pickup = 10 + 7 * 112 - 80;
+        run.collectedOutput = 2;
+        run.finishVisit(310);
+        assertFalse(run.solidRefillDue(pickup - 1));
+        assertTrue(run.solidRefillDue(pickup));
+        run.finishVisit(pickup);
+        assertFalse(run.solidRefillDue(10000));
+    }
+
+    @Test void onlyAConfirmedLongSolidWaveRequestsAnEarlyDelivery() {
+        var small = machine(MILL, "gt:steam_hp", 80);
+        start(small, 79, 10);
+        assertFalse(small.solidRefillDue(9999));
+        var electric = machine(PRESS, null, 12);
+        start(electric, 45, 10);
+        assertTrue(electric.solidRefillDue(10 + 7 * 112 - 80));
+        electric.emptyCollectVisits++;
+        assertFalse(electric.solidRefillDue(10000));
+        var complete = machine(PRESS, "gt:steam_bronze", 2);
+        start(complete, 0, 0);
+        assertFalse(complete.solidRefillDue(10000));
+    }
 }
