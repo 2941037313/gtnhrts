@@ -153,6 +153,50 @@ final class ShortageInventory {
         int taken;
         int fromEarlier;
         ItemKey lastKey;
+        private record Share(int amount, int earlier) {}
+        // Only mixed slots need a breakdown. Keep the usual single-item case allocation-free.
+        private Map<ItemKey, Share> mixed;
+
+        private void add(ItemKey key, int amount, int earlier) {
+            if (lastKey != null && mixed == null && !lastKey.equals(key)) {
+                mixed = new LinkedHashMap<>();
+                mixed.put(lastKey, new Share(taken, fromEarlier));
+            }
+            if (mixed != null) {
+                mixed.merge(key, new Share(amount, earlier),
+                        (a, b) -> new Share(a.amount + b.amount, a.earlier + b.earlier));
+            }
+            taken += amount;
+            fromEarlier += earlier;
+            lastKey = key;
+        }
+
+        void include(Portion extra) {
+            if (extra.taken == 0) return;
+            if (extra.mixed == null) add(extra.lastKey, extra.taken, extra.fromEarlier);
+            else extra.mixed.forEach((key, share) -> add(key, share.amount, share.earlier));
+        }
+
+        /** Split materials only for display. The caller has already chosen the route and debited the stock. */
+        RecipeTreeNode display(int required, RecipeTreeNode remainder, List<RecipeTreeNode> inputs) {
+            if (taken == 0) return remainder;
+            ItemKey item = remainder == null ? lastKey : remainder.item;
+            int same = taken, earlier = fromEarlier;
+            if (mixed != null) {
+                for (var entry : mixed.entrySet()) {
+                    if (item.equals(entry.getKey())) continue;
+                    var share = entry.getValue();
+                    inputs.add(RecipeTreeNode.allocated(entry.getKey(), share.amount, share.earlier, false));
+                    same -= share.amount;
+                    earlier -= share.earlier;
+                }
+            } else if (!item.equals(lastKey)) {
+                inputs.add(RecipeTreeNode.allocated(lastKey, taken, fromEarlier, false));
+                return remainder;
+            }
+            if (remainder == null) return RecipeTreeNode.allocated(item, same, earlier, false);
+            return same == 0 ? remainder : remainder.withAllocatedInputs(required - taken + same, same, earlier);
+        }
     }
 
     Portion take(List<ItemKey> alternatives, int needed, int quantum, Set<ItemKey> ancestors,
@@ -166,10 +210,8 @@ final class ShortageInventory {
                 int amount = Math.min(needed - result.taken, usable(key, ancestors, smeltery));
                 if (amount < needed - result.taken && quantum > 1) amount -= amount % quantum;
                 if (amount == 0) continue;
-                result.fromEarlier += withdraw(key, amount, smeltery, false, ancestors);
+                result.add(key, amount, withdraw(key, amount, smeltery, false, ancestors));
                 used.merge(key, amount, ShortageInventory::add);
-                result.lastKey = key;
-                result.taken += amount;
                 if (result.taken >= needed) return result;
             }
         }

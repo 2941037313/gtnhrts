@@ -2783,7 +2783,7 @@ final class RecipeSearch {
                     if (splitDiagnosticInput(recipe, batches, spec, visiting, siblings, used, inventory, routes, ownRecycle, children)) {
                         continue;
                     }
-                    child = diagnosticIngredient(recipe, batches, spec, visiting, siblings, used, inventory, routes, ownRecycle);
+                    child = diagnosticIngredient(recipe, batches, spec, visiting, siblings, used, inventory, routes, ownRecycle, children);
                 }
                 children.add(child);
                 if (!spec.nonConsumed) siblings.add(child.item);
@@ -2914,7 +2914,7 @@ final class RecipeSearch {
         others.remove(first);
         for (var part : List.of(IngredientSpec.consumed(first, amount),
                 IngredientSpec.consumedAny(others, (int) total - amount, spec.label))) {
-            var child = diagnosticIngredient(parent, 1, part, visiting, siblings, used, inventory, routes, recyclePool);
+            var child = diagnosticIngredient(parent, 1, part, visiting, siblings, used, inventory, routes, recyclePool, children);
             children.add(child);
             siblings.add(child.item);
         }
@@ -2924,7 +2924,7 @@ final class RecipeSearch {
     private RecipeTreeNode diagnosticIngredient(RecipeStep parent, int batches, IngredientSpec spec,
                                                 Set<ItemKey> visiting, Set<ItemKey> siblings, Map<ItemKey, Integer> used,
                                                 ShortageInventory inventory, ShortageRoutes routes,
-                                                RecyclePool recyclePool) {
+                                                RecyclePool recyclePool, List<RecipeTreeNode> children) {
         ItemKey first = firstOrPlaceholder(spec);
         if ((long) spec.count * batches > Integer.MAX_VALUE) {
             return RecipeTreeNode.unverifiedLeaf(first, Integer.MAX_VALUE, 0, false);
@@ -2967,7 +2967,7 @@ final class RecipeSearch {
         ShortageInventory.Portion portion = inventory.take(ordered, required, quantum, visiting, activeSmelteryLock, used);
         if (portion.lastKey != null) siblings.add(portion.lastKey);
         if (portion.taken == required) {
-            return RecipeTreeNode.allocated(portion.lastKey, required, portion.fromEarlier, false);
+            return portion.display(required, null, children);
         }
 
         int remainder = required - portion.taken;
@@ -3010,15 +3010,15 @@ final class RecipeSearch {
         }
 
         ItemKey chosen = selectDiagnosticAlternative(spec, remainder, visiting, inventory.available, siblings, false, routes);
-        if (chosen == null) return RecipeTreeNode.unverifiedLeaf(first, required, portion.taken, false);
+        if (chosen == null) return portion.display(required,
+                RecipeTreeNode.unverifiedLeaf(first, remainder, 0, false), children);
         // 机器的不同变体不能拼成一批。选定最后一种后，可把它的零头和同种补料合并。
         if (quantum > 1 && chosen.meta != ItemKey.WILDCARD_META) {
             ShortageInventory.Portion partial = inventory.take(Collections.singletonList(chosen), remainder, 1,
                     visiting, activeSmelteryLock, used);
-            portion.taken += partial.taken;
-            portion.fromEarlier += partial.fromEarlier;
+            portion.include(partial);
             remainder -= partial.taken;
-            if (remainder == 0) return RecipeTreeNode.allocated(chosen, required, portion.fromEarlier, false);
+            if (remainder == 0) return portion.display(required, null, children);
         }
         // 多候选满桶槽位选定具体铁/陶材质后，将该层剩余返还额度绑定到对应空桶材质再下钻子配方。
         if (recyclePool != null && parent.isCraftingRecipe() && parent.outputChance == 10000
@@ -3032,7 +3032,7 @@ final class RecipeSearch {
         RecipeTreeNode child = diagnose(chosen, remainder, visiting, false, parent.kind == RecipeStep.Kind.CHISEL,
                 inventory, routes, recyclePool, false);
         used.merge(child.item, remainder, Integer::sum);
-        return portion.taken == 0 ? child : child.withAllocatedInputs(required, portion.taken, portion.fromEarlier);
+        return portion.display(required, child, children);
     }
 
     private static boolean hasStation(CandidateOption option) {
