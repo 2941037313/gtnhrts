@@ -1,8 +1,10 @@
 package com.gtnhrts.production.recipe;
 
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
@@ -32,15 +34,80 @@ public final class ItemKey {
     public final Set<String> oreTags;
     /** Total usable crafts observed in this stock entry, never part of recipe identity. */
     public final int remainingCraftUses;
+    // 只随本次背包观测传递，数量已经包含在 fluid:<name> 总数里。不影响物品身份或存档。
+    record CarriedCell(int amount, int count, boolean largeGt) {}
+    // 装量相同时先用普通单元，让后续工序仍有可控量的 GT 大单元。
+    private static final Comparator<CarriedCell> BY_AMOUNT = Comparator.comparingInt(CarriedCell::amount)
+            .thenComparingInt(cell -> cell.largeGt ? 1 : 0);
+    private final transient List<CarriedCell> carriedCells;
 
     public ItemKey withCraftUses(int uses) {
         return new ItemKey(registryId, meta, displayName, oreTags, Math.max(-1, uses));
     }
 
+    public ItemKey withCarriedGtCell(int amount) {
+        return withCarriedCell(amount, 1, true);
+    }
+
+    public ItemKey withCarriedCell(int amount, int count, boolean largeGt) {
+        if (!isFluid() || amount <= 0 || count <= 0 || largeGt && count != 1)
+            throw new IllegalArgumentException("Invalid carried fluid");
+        return new ItemKey(registryId, meta, displayName, oreTags, -1,
+                List.of(new CarriedCell(amount, count, largeGt)));
+    }
+
+    static Map<ItemKey, List<CarriedCell>> observedCells(Map<ItemKey, Integer> stock, Predicate<ItemKey> relevant) {
+        Map<ItemKey, List<CarriedCell>> cells = null;
+        for (ItemKey key : stock.keySet()) {
+            if (key == null || key.carriedCells == null || !relevant.test(key)) continue;
+            if (cells == null) cells = new HashMap<>();
+            cells.put(key, key.carriedCells);
+        }
+        return cells == null ? Collections.emptyMap() : cells;
+    }
+
+    /** 执行器选能一次供足的最小单元，不把多只小单元的读数相加。 */
+    private int supplyingCell(int required, int perBatch) {
+        if (carriedCells != null && required > 0) {
+            for (int i = 0; i < carriedCells.size(); i++) {
+                var cell = carriedCells.get(i);
+                if (cell.amount > SolidifierCycle.MAX_CELL_MB) break;
+                if (cell.amount < required) continue;
+                // 普通单元只能在现有控量工序里优先供足，余量不得再开一批。
+                if (cell.largeGt || cell.amount - required < perBatch) return i;
+            }
+        }
+        return -1;
+    }
+
+    boolean canMeterFromCell(int required) { return supplyingCell(required, 0) >= 0; }
+
+    /** 库存总数已由原有逻辑扣减。只更新可再次供料的单件装量，随搜索快照一起回滚。 */
+    ItemKey reserveCarriedFluid(Map<ItemKey, Integer> stock, int used, int perBatch) {
+        if (carriedCells == null || used <= 0) return this;
+        Integer remaining = stock.remove(this);
+        if (remaining == null) return this;
+        int index = supplyingCell(used, perBatch);
+        List<CarriedCell> after = null;
+        if (index >= 0 && remaining > 0) {
+            var cells = new java.util.ArrayList<>(carriedCells);
+            var selected = cells.remove(index);
+            if (selected.count > 1) cells.add(new CarriedCell(selected.amount, selected.count - 1, false));
+            int rest = selected.amount - used;
+            if (rest > 0) cells.add(new CarriedCell(rest, 1, selected.largeGt));
+            cells.sort(BY_AMOUNT);
+            if (!cells.isEmpty()) after = List.copyOf(cells);
+        }
+        var updated = new ItemKey(registryId, meta, displayName, oreTags, -1, after);
+        stock.put(updated, remaining);
+        return updated;
+    }
+
     /** Count equality alone misses a tool replaced or damaged in place. */
     public static boolean sameObservedStock(Map<ItemKey, Integer> current, Map<ItemKey, Integer> previous) {
         return current == previous || current != null && current.equals(previous)
-                && observedUses(current, key -> true).equals(observedUses(previous, key -> true));
+                && observedUses(current, key -> true).equals(observedUses(previous, key -> true))
+                && observedCells(current, key -> true).equals(observedCells(previous, key -> true));
     }
 
     // 耐久不参与配方匹配，但缓存或开工检查需要知道同一件工具还能使用多少次。
@@ -57,16 +124,26 @@ public final class ItemKey {
     public static void mergeStock(Map<ItemKey, Integer> counts, ItemKey key, int count) {
         if (count <= 0) return;
         int previous = counts.getOrDefault(key, 0);
-        if (previous > 0 && key.remainingCraftUses >= 0) {
+        if (previous > 0 && (key.remainingCraftUses >= 0 || key.carriedCells != null)) {
             for (ItemKey existing : counts.keySet()) {
                 if (!existing.equals(key)) continue;
+                if (key.carriedCells != null) {
+                    if (existing.carriedCells != null) {
+                        var cells = new java.util.ArrayList<>(existing.carriedCells);
+                        cells.addAll(key.carriedCells);
+                        cells.sort(BY_AMOUNT);
+                        key = new ItemKey(key.registryId, key.meta, key.displayName, key.oreTags, -1, List.copyOf(cells));
+                    }
+                    break;
+                }
                 key = key.withCraftUses(existing.remainingCraftUses < 0 ? -1 :
                         (int) Math.min(Integer.MAX_VALUE, (long) existing.remainingCraftUses + key.remainingCraftUses));
                 break;
             }
         }
         // 任意来源未提供总耐久时保持未知。普通 put 会保留第一个相等键上的旧耐久。
-        if (previous > 0) counts.remove(key);
+        // 仓储补入同名液体时只加总量，保留先放入的随身单元观测。
+        if (previous > 0 && (!key.isFluid() || key.carriedCells != null)) counts.remove(key);
         counts.put(key, (int) Math.min(1_000_000_000L, (long) previous + count));
     }
 
@@ -95,6 +172,12 @@ public final class ItemKey {
     }
 
     private ItemKey(String registryId, int meta, String displayName, Set<String> trustedImmutableOreTags, int uses) {
+        this(registryId, meta, displayName, trustedImmutableOreTags, uses, null);
+    }
+
+    private ItemKey(String registryId, int meta, String displayName, Set<String> trustedImmutableOreTags, int uses,
+                    List<CarriedCell> carriedCells) {
+        this.carriedCells = carriedCells;
         this.remainingCraftUses = uses;
         this.registryId = Objects.requireNonNull(registryId, "registryId");
         this.meta = meta;

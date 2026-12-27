@@ -24,6 +24,16 @@ import java.util.*;
 import static org.junit.jupiter.api.Assertions.*;
 
 class DirectFluidInputTest {
+    @Test void meteredCellReservesRoomForTheWholeOrderAndTheMold() {
+        assertFalse(MachineProcessAction.roomForCasting(1, 1, 64));
+        assertTrue(MachineProcessAction.roomForCasting(2, 64, 64));
+        assertFalse(MachineProcessAction.roomForCasting(2, 80, 64));
+        assertTrue(MachineProcessAction.roomForCasting(3, 80, 64));
+        assertFalse(MachineProcessAction.roomForCasting(3, 33, 16));
+        assertFalse(MachineProcessAction.roomForCasting(36, Integer.MAX_VALUE, 64));
+        assertFalse(MachineProcessAction.roomForCasting(3, 1, 0));
+    }
+
     private static final Fluid LIQUID = new Fluid("water");
 
     private static FluidStack fluid(int amount) {
@@ -193,6 +203,77 @@ class DirectFluidInputTest {
         run.recordInitialStandingInputFluid("water", 2);
         assertNull(FluidGuiHelper.selectPlayerSlotWithFluid(slots, "water", 16, Map.of(), run, tank));
         assertEquals(30, cell.getFluid(larger).amount);
+    }
+
+    @Test void preferACompleteSafePourToStrandingTheLastPartOfASolidifierBatch() {
+        var player = new InventoryPlayer(null);
+        var window = new ContainerChest(player, new InventoryBasic("chest", false, 27));
+        var slots = ContainerSlotAdapter.inspect(window, null, null);
+        var cell = new Cell();
+        var partial = new ItemStack(cell);
+        var enough = new ItemStack(cell);
+        var exact = new ItemStack(cell);
+        cell.fill(partial, fluid(14), true);
+        cell.fill(enough, fluid(30), true);
+        cell.fill(exact, fluid(18), true);
+        player.setInventorySlotContents(9, partial);
+        player.setInventorySlotContents(10, enough);
+        var tank = new FluidSlotSyncHandler(new FluidTank(8000)).canDrainSlot(true).canFillSlot(true);
+        var run = runWithEighteen();
+        var chosen = FluidGuiHelper.selectPlayerSlotWithFluid(slots, "water", 18, Map.of(), run, tank, true);
+        assertSame(enough, chosen.slot.getStack());
+        player.setInventorySlotContents(11, exact);
+        chosen = FluidGuiHelper.selectPlayerSlotWithFluid(slots, "water", 18, Map.of(), run, tank, true);
+        assertSame(exact, chosen.slot.getStack());
+    }
+
+    @Test void aRodMoldCanUseOneExactCellAndLeaveEightLitresInTheOriginalTank() {
+        var player = new InventoryPlayer(null);
+        var window = new ContainerChest(player, new InventoryBasic("chest", false, 27));
+        var slots = ContainerSlotAdapter.inspect(window, null, null);
+        var cell = new Cell();
+        var held = new ItemStack(cell);
+        cell.fill(held, fluid(144), true);
+        player.setInventorySlotContents(9, held);
+        var input = new FluidTank(1000);
+        input.setFluid(fluid(8));
+        var tank = new FluidSlotSyncHandler(input).canDrainSlot(true).canFillSlot(true);
+        tank.setValue(fluid(8), false, false);
+        var key = ItemKey.fluid("water");
+        var mold = ItemKey.of("test:rod_mold");
+        var machine = WorldStation.gtMachine(new BlockPos3(1, 2, 3), "gt.recipe.fluidsolidifier", "HV", 3, 1, -1);
+        var step = new RecipeStep("rod", RecipeStep.Kind.GT_MACHINE, machine.machineId, 1, -1, 10,
+                List.of(IngredientSpec.consumed(key, 72), IngredientSpec.nonConsumedCatalyst(mold)),
+                null, false, ItemKey.of("test:rod"), 1, List.of());
+        var run = new ActiveMachineRun(new PlannedStage(0, step, machine, 2, 2, Map.of(key, 144), List.of(mold)), 0);
+        run.recordInitialStandingInputFluid("water", 8);
+        assertEquals(136, run.creditStandingInput(key, 8));
+        var topUp = new ItemStack(cell);
+        cell.fill(topUp, fluid(136), true);
+        player.setInventorySlotContents(10, topUp);
+        var normal = FluidGuiHelper.selectPlayerSlotWithFluid(slots, "water", 136, Map.of(), run, tank, true);
+        assertSame(topUp, normal.slot.getStack());
+        player.setInventorySlotContents(10, null);
+        assertNull(FluidGuiHelper.selectPlayerSlotWithFluid(slots, "water", 136, Map.of(), run, tank, true));
+        assertNull(MachineProcessAction.exactSolidifierCell(run, slots, key, Map.of(ItemKeyAdapter.fromStack(held), 1), tank));
+        tank.setValue(fluid(9), false, false);
+        assertNull(MachineProcessAction.exactSolidifierCell(run, slots, key, Map.of(), tank));
+        tank.setValue(fluid(8), false, false);
+        held.getTagCompound().setInteger("amount", 152);
+        assertNull(MachineProcessAction.exactSolidifierCell(run, slots, key, Map.of(), tank));
+        assertEquals(136, run.remainingFluidsToLoad.get(key));
+        held.getTagCompound().setInteger("amount", 144);
+        var chosen = MachineProcessAction.exactSolidifierCell(run, slots, key, Map.of(), tank);
+        assertNotNull(chosen);
+        assertSame(held, chosen.slot.getStack());
+        assertEquals(1, chosen.maxPourableCount);
+        assertEquals(144, run.remainingFluidsToLoad.get(key));
+        assertEquals(144, cell.getFluid(held).amount);
+        assertEquals(8, tank.getValue().amount);
+        assertEquals(0, run.getPouredInputFluidMb("water"));
+        assertEquals(144, run.confirmFluidInput(machine.pos, key, 144, null, true));
+        assertFalse(run.hasFluidReturns());
+        assertFalse(run.canKeepInput("water"));
     }
 
     @Test void onlyTheVerifiedRemainderOnTheSameLiveTankCanBeReusedOrMoved() {

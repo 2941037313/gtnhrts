@@ -690,6 +690,7 @@ public final class TaskManager {
             return false;
         }
         if (!activeJob.isUserPaused()) {
+            if (waitForMoldBeforePause()) return true;
             if (activeJob.getState() == ProductionJob.State.RUNNING) {
                 FailureLog.record(mc, "手动暂停", FailureLog.describe(activeJob::diagnosticContext),
                         "用户暂停运行中任务（附当前状态快照）");
@@ -728,6 +729,7 @@ public final class TaskManager {
                 GtnhRtsMod.LOG.info("[GTNH-RTS] {}", msg);
                 return msg;
             } else {
+                if (waitForMoldBeforePause()) return getLastNotice();
                 if (activeJob.getState() == ProductionJob.State.RUNNING) {
                     FailureLog.record(mc, "手动暂停", FailureLog.describe(activeJob::diagnosticContext),
                             "用户快捷键暂停运行中任务（附当前状态快照）");
@@ -831,6 +833,14 @@ public final class TaskManager {
         activeJobChancedReplanCount = 0;
         activeJobGuiClosedReplanCount = 0;
         reviewedShortfalls.clear();
+    }
+
+    private boolean waitForMoldBeforePause() {
+        if (!activeJob.deferPauseForMold()) return false;
+        String msg = RtsI18n.zhEn("固化器正在按量加工，收回模具后暂停", "Will pause after retrieving the solidifier mold");
+        setNotice(msg);
+        com.gtnhrts.ui.screen.Builder3DHud.GlobalToastBus.postWithMeta(msg, "warn", true);
+        return true;
     }
 
     private boolean refreshPausedOrder(Minecraft mc) {
@@ -2403,6 +2413,7 @@ public final class TaskManager {
             ProductionHotbar.beginStep(mc);
             try {
                 activeJob.tick(mc);
+                if (activeJob.canFinishDeferredPause()) pauseActiveJob();
                 int previous = activeJob.takePreviousTargetGain();
                 if (previous > 0 && !activeJobIsForProjection && activeOrder != null) {
                     activeOrder = activeOrder.withPreviousOutput(previous);

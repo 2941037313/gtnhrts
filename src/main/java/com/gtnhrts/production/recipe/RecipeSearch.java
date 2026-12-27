@@ -88,7 +88,9 @@ final class RecipeSearch {
     private int maxDepth = MAX_DEPTH;
     private final BooleanSupplier cancelled;
     private final Map<ItemKey, List<RecipeStep>> recipesByTarget = new HashMap<>();
-    private record StationChoice(RecipeStep recipe, WorldStation station) {}
+    private record StationChoice(RecipeStep recipe, WorldStation station, WorldStation metered) {
+        StationChoice(RecipeStep recipe, WorldStation station) { this(recipe, station, null); }
+    }
     private record StationInputs(Map<ItemKey, Integer> supplied,
                                  com.gtnhrts.production.lines.ProductionLine.Filters filters) {}
     private final Map<RecipeStep, List<StationChoice>> staticStationChoices = new IdentityHashMap<>();
@@ -708,7 +710,8 @@ final class RecipeSearch {
             if (!exactPin && !canSatisfyStepWithoutAncestorCycle(step, estBatches, target, visiting, stock, false)) {
                 continue;
             }
-            CandidateOption option = new CandidateOption(step, assigned, estBatches, reachDepth);
+            CandidateOption option = new CandidateOption(step, stationFor(choice, estBatches, stock, visiting),
+                    estBatches, reachDepth);
             if (pinned == null && FluidSupply.needsStockedContainer(step)) {
                 option.stockReadiness = scoreStockReadiness(step, estBatches, visiting);
                 if (!canStartFromStock(option, estBatches, stock, visiting)) continue;
@@ -1411,11 +1414,12 @@ final class RecipeSearch {
         List<ItemKey> toolsForStage = new ArrayList<>();
         Set<Integer> explicitDepsForStage = new LinkedHashSet<>();
         List<RecipeTreeNode> childNodes = new ArrayList<>();
+        boolean metered = false;
 
         // 识别“纯流体输入 + 不消耗催化剂”的机器配方（例如带板模/锭模的流体固化机）：
         // 严格区分 144L 熔融金属单单元精确小批次与 >1000L 大宗整桶流体池：
         // 1) 若 totalRequired <= 1000L 且不存在 >1000L 大宗流体池 -> 按 1:1 精确计量，零浪费（标记为 keepUnmerged）。
-        // 2) 若 totalRequired <= 1000L 但已存在 >1000L 大宗流体池 -> 优先尝试拆分出一个专属的 <=1000L
+        // 2) 可控的直连固化器可按需使用背包中的 GT 大单元。其他大宗流体池优先尝试拆分出一个专属的 <=1000L
         //    上游小批次（例如单独熔化 1 个铂锭 -> 144L 装入 1 个精确非满单元，实现 0L 贵金属浪费）。
         // 3) 仅当从 >1000L 大宗流体池取液（或 totalRequired > 1000L）时 -> 按可整除固化的精确余量预留
         //    (maxPoured / batchFluid) * batchFluid（如 2160L -> 2880L，仅多预留 +720L 而非 +840L），并做精确 FIFO 批次追踪。
@@ -1540,7 +1544,17 @@ final class RecipeSearch {
                     isMachineOrTicRecipe, isFluidInput, spec.count);
             RecipeTreeNode childNode = null;
 
-            if (fluidOnlyWithCatalyst && isTankFluid && (totalRequired % 1000 != 0)) {
+            ItemKey carried = fluidOnlyWithCatalyst && isTankFluid && totalRequired <= SolidifierCycle.MAX_CELL_MB
+                    && SolidifierCycle.canMeter(opt.station, recipe)
+                    ? carriedFluid(spec, totalRequired, stock, visiting) : null;
+            if (carried != null) {
+                // 已核验单件和本分支可用量，按实机选取足够的最小单元，不混入其他流体。
+                metered = true;
+                int earlier = takeAvailable(carried, totalRequired, visiting, spec.count);
+                consumedForStage.merge(carried, totalRequired, Integer::sum);
+                reservedForStage.merge(carried, totalRequired, Integer::sum);
+                childNode = RecipeTreeNode.allocated(carried, totalRequired, earlier, false);
+            } else if (fluidOnlyWithCatalyst && isTankFluid && (totalRequired % 1000 != 0)) {
                 int batchFluid = Math.max(1, spec.count);
                 int existingFluidPool = countMatchingAny(spec, 1001);
 
@@ -1621,6 +1635,7 @@ final class RecipeSearch {
 
         RawStage raw = new RawStage(recipe, opt.station, batches, producedTotal,
                 consumedForStage, reservedForStage, toolsForStage, explicitDepsForStage);
+        raw.keepUnmerged = metered; // 每道工序都必须能由一只实装单元独立供应。
         raw.fallback = opt.fallback();
         stages.add(raw);
         String note = RecipeTreeNode.productionNote(recipe, opt.station, batches, false);
@@ -1853,6 +1868,17 @@ final class RecipeSearch {
             }
         }
         return false;
+    }
+
+    private ItemKey carriedFluid(IngredientSpec spec, int need, Map<ItemKey, Integer> pool, Set<ItemKey> visiting) {
+        for (ItemKey item : pool.keySet()) {
+            if (!item.canMeterFromCell(need) || !spec.accepts(item)
+                    || RecipeSelection.matchesAnyVisiting(item, visiting)) continue;
+            int available = pool == stock ? getAvailableStockForCurrentLock(item, visiting) - (isReservedTool(item) ? 1 : 0)
+                    : countAvailableInMap(pool, item, visiting);
+            if (available >= need) return item;
+        }
+        return null;
     }
 
     /**
@@ -2361,9 +2387,16 @@ final class RecipeSearch {
     }
 
     private int takeAvailable(ItemKey item, int count, Set<ItemKey> visiting) {
+        return takeAvailable(item, count, visiting, 0);
+    }
+
+    private int takeAvailable(ItemKey item, int count, Set<ItemKey> visiting, int perBatch) {
         int earlier = earlierSupply(null, item, count);
         consumeStockForCurrentLock(item, count, visiting);
-        if (count > earlier) baseUsed.merge(item, count - earlier, Integer::sum);
+        if (count > earlier) {
+            item.reserveCarriedFluid(stock, count - earlier, perBatch);
+            baseUsed.merge(item, count - earlier, Integer::sum);
+        }
         return earlier;
     }
 
@@ -3027,7 +3060,7 @@ final class RecipeSearch {
             int batches = orderBatches(recipe, needed);
             if (pinned == null && GtCraftTools.requiresDisposableProduction(recipe, batches, pool)) continue;
             int depth = reachability != null ? reachability.getRecipeDepth(recipe) : 0;
-            CandidateOption option = new CandidateOption(recipe, choice.station(),
+            CandidateOption option = new CandidateOption(recipe, stationFor(choice, batches, pool, ancestors),
                     batches, depth >= 0 ? depth : 999);
             option.stockReadiness = scoreDiagnosticStockReadiness(recipe, batches, pool);
             option.readyFromStock = canStartFromStock(option, batches, pool, ancestors);
@@ -4476,6 +4509,18 @@ final class RecipeSearch {
                 : staticStationChoices.computeIfAbsent(step, this::selectStations);
     }
 
+    // 站点能力可以缓存，每个分支是否还有一只足够的单元则要按当前库存判断。
+    private WorldStation stationFor(StationChoice choice, int batches, Map<ItemKey, Integer> pool, Set<ItemKey> visiting) {
+        if (choice.metered() == null || choice.metered() == choice.station()) return choice.station();
+        for (var input : choice.recipe().inputs) {
+            if (input.nonConsumed) continue;
+            long need = (long) input.count * batches;
+            if (need > 0 && need <= SolidifierCycle.MAX_CELL_MB
+                    && carriedFluid(input, (int) need, pool, visiting) != null) return choice.metered();
+        }
+        return choice.station();
+    }
+
     /** 同配方的常驻物料组合各保留一个候选，避免最近的机器缺料就放弃另一台能做的机器。 */
     private List<StationChoice> selectStations(RecipeStep step) {
         if (step.kind == RecipeStep.Kind.CRAFTING_2X2) {
@@ -4489,7 +4534,7 @@ final class RecipeSearch {
         boolean isSmelteryCast = (step.kind == RecipeStep.Kind.TIC_CASTING_TABLE
                 || step.kind == RecipeStep.Kind.TIC_CASTING_BASIN);
 
-        WorldStation best = null;
+        WorldStation best = null, metered = null;
         Map<StationInputs, StationChoice> supplied = null;
         for (WorldStation s : stations) {
             // 当下游浇铸台/浇铸盆或合金工序已锁定物理冶炼炉坐标时，严格将熔化/合金路由到该指定冶炼炉。
@@ -4504,6 +4549,9 @@ final class RecipeSearch {
             if (local == null) continue;
             if (local.physical() == local) {
                 if (best == null || isBetterStation(s, best, step)) best = s;
+                if (SolidifierCycle.canMeter(s, step) && (metered == null || isBetterStation(s, metered, step))) {
+                    metered = s;
+                }
             } else {
                 if (supplied == null) supplied = new LinkedHashMap<>();
                 var key = new StationInputs(local.supplied(), s.setup.filters());
@@ -4512,10 +4560,10 @@ final class RecipeSearch {
                     supplied.put(key, new StationChoice(local, s));
             }
         }
-        if (supplied == null) return List.of(new StationChoice(step, best));
+        if (supplied == null) return List.of(new StationChoice(step, best, metered));
         var result = new ArrayList<>(supplied.values());
         result.sort(Comparator.comparingInt(choice -> -choice.recipe().supplied().size()));
-        if (best != null) result.add(new StationChoice(step, best));
+        if (best != null) result.add(new StationChoice(step, best, metered));
         return result;
     }
 

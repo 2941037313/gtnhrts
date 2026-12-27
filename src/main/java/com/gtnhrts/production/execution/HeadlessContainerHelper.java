@@ -222,11 +222,23 @@ public final class HeadlessContainerHelper {
 
     private static boolean inspectingPlayerUse;
 
-    public static void beginPlayerUse(Minecraft mc) {
+    /** Do not start a competing use or its manual window timer during a metered pour.
+     * Existing player windows and explicit emergency stops always keep priority. */
+    public static boolean beginPlayerUse(Minecraft mc) {
+        var tasks = TaskManager.get();
+        var job = tasks.getActiveJob();
+        if (job != null && !job.isPausedOrSuspended() && job.meteringCell()
+                && isServerContainerOpen(mc) && !isPlayerOwnedWindow(mc)) {
+            inspectingPlayerUse = false;
+            tasks.setNotice(com.gtnhrts.client.RtsI18n.zhEn("固化器正在按量加工，收回模具后可继续交互",
+                    "Wait for the solidifier mold to return before interacting"));
+            return false;
+        }
         markManualContainerOpenRequested();
         inspectingPlayerUse = !isServerContainerOpen(mc);
         ManualDelivery.live().requested(null);
-        if (inspectingPlayerUse) TaskManager.get().inspectionClick(mc, null);
+        if (inspectingPlayerUse) tasks.inspectionClick(mc, null);
+        return true;
     }
 
     public static void endPlayerUse() { inspectingPlayerUse = false; }

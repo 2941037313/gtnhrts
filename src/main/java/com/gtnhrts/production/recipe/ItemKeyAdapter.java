@@ -430,10 +430,7 @@ public final class ItemKeyAdapter {
         if (MatchLogic.hasMatchingBaseRegistry("IC2:itemFluidCell", reg)) {
             return true;
         }
-        if (MatchLogic.hasMatchingBaseRegistry("gregtech:gt.metaitem.01", reg)
-                && key.meta >= 32405 && key.meta <= 32420) {
-            return true;
-        }
+        if (isGtLargeFluidCellKey(key)) return true;
         return reg.startsWith("gregtech:gt.Volumetric_Flask");
     }
 
@@ -471,7 +468,7 @@ public final class ItemKeyAdapter {
         }
         int hash = registryId.indexOf('#');
         String base = hash > 0 ? registryId.substring(0, hash) : registryId;
-        if ("gregtech:gt.metaitem.01".equalsIgnoreCase(base) && meta >= 32405 && meta <= 32420) {
+        if (isGtLargeFluidCell(base, meta)) {
             return true;
         }
         String lower = base.toLowerCase(Locale.ROOT);
@@ -481,13 +478,28 @@ public final class ItemKeyAdapter {
         return capacityMb > 1000;
     }
 
+    static boolean isGtLargeFluidCellKey(ItemKey key) {
+        return key.meta >= 32405 && key.meta <= 32420
+                && MatchLogic.hasMatchingBaseRegistry("gregtech:gt.metaitem.01", key.registryId);
+    }
+
+    public static boolean isGtLargeFluidCell(ItemStack stack) {
+        return stack != null && stack.getItem() instanceof IFluidContainerItem
+                && isGtLargeFluidCell(getCachedRegistryId(stack.getItem()), stack.getItemDamage())
+                && getContainerCapacity(stack) > 1000;
+    }
+
+    private static boolean isGtLargeFluidCell(String id, int meta) {
+        return "gregtech:gt.metaitem.01".equalsIgnoreCase(id) && meta >= 32405 && meta <= 32420;
+    }
+
     /** 只放行可双向装卸的储罐和大型单元。其他模组用单件副本验证装卸，不碰真实背包。 */
     public static boolean isBulkFluidCarrier(ItemStack stack) {
         if (stack == null
                 || !(stack.getItem() instanceof IFluidContainerItem) || getContainerCapacity(stack) <= 1000) return false;
         String id = getCachedRegistryId(stack.getItem());
         int meta = stack.getItemDamage();
-        if ("gregtech:gt.metaitem.01".equalsIgnoreCase(id) && meta >= 32405 && meta <= 32420) return true;
+        if (isGtLargeFluidCell(id, meta)) return true;
         if (id == null || isDedicatedModCanisterRegistryId(id)
                 || id.toLowerCase(Locale.ROOT).startsWith("gregtech:gt.volumetric_flask")) return false;
         try {

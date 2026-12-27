@@ -66,6 +66,109 @@ class FluidDeliveryTest {
         assertFalse(reserved.hasFluidReturns());
     }
 
+    @Test void aLargeCellRequiresOurRemovableMoldASingleInputAndAnAccurateBaseline() {
+        var run = new ActiveMachineRun(stage(2), 0);
+        String name = RUBBER.getFluidName();
+        assertFalse(run.canWatchMold(name, 36, 8000)); // not yet installed
+        run.catalystsLoaded.add(run.catalystsToLoad.remove(0));
+        assertTrue(run.canWatchMold(name, 36, 8000));
+        assertFalse(run.canWatchMold(name, 36, 8001));
+        assertFalse(run.canWatchMold(name, 36, 37)); // ordinary safe remainder, no active monitoring
+        assertFalse(run.canWatchMold("molten.tin", 36, 8000));
+        assertFalse(run.canWatchMold(name, 18, 8000));
+        run.recordInitialStandingInputFluid(name, 1);
+        assertFalse(run.canWatchMold(name, 36, 8000));
+        run = new ActiveMachineRun(stage(2), 0);
+        run.catalystsToLoad.clear(); // a preinstalled mold must stay where it was found
+        assertFalse(run.canWatchMold(name, 36, 8000));
+    }
+
+    @Test void aSubBatchCreditMustBeAlreadyDeductedAndCannotCoverAnotherOrdersDemand() {
+        var run = new ActiveMachineRun(stage(8), 0);
+        run.catalystsLoaded.add(run.catalystsToLoad.remove(0));
+        String name = RUBBER.getFluidName();
+        run.recordInitialStandingInputFluid(name, 8);
+        assertFalse(run.canWatchMold(name, 136, 8000));
+        assertEquals(136, run.creditStandingInput(RUBBER, 8));
+        assertFalse(run.canWatchMold(name, 144, 8000));
+        run.sharedFluidDemand.add(name);
+        assertFalse(run.canWatchMold(name, 136, 8000));
+        run.sharedFluidDemand.clear();
+        assertTrue(run.canWatchMold(name, 136, 8000));
+        assertEquals(136, run.confirmFluidInput(A, RUBBER, 8000, ItemKey.of("test:cell"), false));
+        assertEquals(7864, run.borrowedMb);
+        assertFalse(run.canKeepInput(name));
+        var full = new ActiveMachineRun(stage(8), 0);
+        full.catalystsLoaded.add(full.catalystsToLoad.remove(0));
+        full.recordInitialStandingInputFluid(name, 18);
+        assertEquals(126, full.creditStandingInput(RUBBER, 18));
+        assertFalse(full.canWatchMold(name, 126, 8000));
+    }
+
+    @Test void aMeteredCellMustBePaidBackEvenAfterTheOutputHasArrived() {
+        var run = new ActiveMachineRun(stage(2), 0);
+        run.catalystsLoaded.add(run.catalystsToLoad.remove(0));
+        var empty = ItemKey.of("test:largeCell");
+        assertEquals(36, run.confirmFluidInput(A, RUBBER, 8000, empty, false));
+        assertEquals(7964, run.borrowedMb);
+        assertEquals(empty, run.returnCarrier);
+        assertTrue(run.watchingMold());
+        assertFalse(run.canWatchMold(RUBBER.getFluidName(), 36, 8000)); // no second pour
+        run.catalystsLoaded.clear();
+        assertFalse(run.watchingMold());
+        run.solidifierSettled = true;
+        run.collectedOutput = 2;
+        assertFalse(run.canReleaseStation());
+        run.confirmReturn(7964);
+        assertNull(run.returnCarrier);
+        assertTrue(run.canReleaseStation());
+    }
+
+    @Test void exactWholeOrderPreservesTheStartingBalanceWithoutBorrowingOrClaimingIt() {
+        var run = new ActiveMachineRun(stage(8), 0);
+        String name = RUBBER.getFluidName();
+        run.recordInitialStandingInputFluid(name, 8);
+        assertEquals(136, run.creditStandingInput(RUBBER, 8));
+        assertFalse(run.preserveStandingInput(RUBBER, 8, 152));
+        assertFalse(run.preserveStandingInput(RUBBER, 7, 144));
+        assertEquals(136, run.remainingFluidsToLoad.get(RUBBER));
+        assertTrue(run.preserveStandingInput(RUBBER, 8, 144));
+        assertFalse(run.preserveStandingInput(RUBBER, 8, 144));
+        assertEquals(144, run.remainingFluidsToLoad.get(RUBBER));
+        assertEquals(144, run.confirmFluidInput(A, RUBBER, 144, null, true));
+        assertEquals(144, run.getPouredInputFluidMb(name));
+        assertEquals(8, run.getInitialStandingInputFluidMb(name));
+        assertFalse(run.canKeepInput(name));
+        assertFalse(run.hasFluidReturns());
+        var balance = JobRecoveryManager.balances(List.of(run)).get(0);
+        assertEquals(8, balance.initial());
+        assertEquals(144, balance.poured());
+        assertEquals(0, balance.due());
+        run.collectedOutput = 8;
+        run.solidifierSettled = true;
+        assertTrue(JobRecoveryManager.balances(List.of(run)).isEmpty());
+    }
+
+    @Test void aFullExtraBatchOrAnExistingReservationNeverPermitsReversingTheCredit() {
+        String name = RUBBER.getFluidName();
+        var full = new ActiveMachineRun(stage(8), 0);
+        full.recordInitialStandingInputFluid(name, 18);
+        assertEquals(126, full.creditStandingInput(RUBBER, 18));
+        assertFalse(full.preserveStandingInput(RUBBER, 18, 144));
+        var reserved = new ActiveMachineRun(stage(8), 0);
+        reserved.recordInitialStandingInputFluid(name, 8);
+        assertEquals(136, reserved.creditStandingInput(RUBBER, 8));
+        reserved.sharedFluidDemand.add(name);
+        assertFalse(reserved.preserveStandingInput(RUBBER, 8, 144));
+        reserved.sharedFluidDemand.clear();
+        reserved.sharedFluidDemandMb.put(name, 8);
+        assertFalse(reserved.preserveStandingInput(RUBBER, 8, 144));
+        reserved.sharedFluidDemandMb.clear();
+        reserved.recordPouredInputFluid(name, 1);
+        assertFalse(reserved.preserveStandingInput(RUBBER, 8, 144));
+        assertEquals(136, reserved.remainingFluidsToLoad.get(RUBBER));
+    }
+
     @Test void guardUsesOneBatchEvenForLongOrdersAndAlreadyCreditedLiquid() {
         var rule = FluidDelivery.forInput(stage(8), RUBBER.getFluidName());
         assertTrue(rule.withinBatch(144, 161));

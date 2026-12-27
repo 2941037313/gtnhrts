@@ -150,14 +150,16 @@ public final class PlanStock {
         return limits.getOrDefault(key, 0);
     }
 
-    private boolean toolUsesChanged(Map<ItemKey, Integer> before, Map<ItemKey, Integer> now) {
-        return watchesTools && !ItemKey.observedUses(before, key -> limit(key) > 0)
-                .equals(ItemKey.observedUses(now, key -> limit(key) > 0));
+    private boolean observationsChanged(Map<ItemKey, Integer> before, Map<ItemKey, Integer> now) {
+        if (watchesTools && !ItemKey.observedUses(before, key -> limit(key) > 0)
+                .equals(ItemKey.observedUses(now, key -> limit(key) > 0))) return true;
+        return !fluids.isEmpty() && !ItemKey.observedCells(before, key -> limit(key) > 0)
+                .equals(ItemKey.observedCells(now, key -> limit(key) > 0));
     }
 
     /** 只看需求是否跨过够用的界线，避免每增加一个原料就重新求整棵树。 */
     public boolean crossedThreshold(Map<ItemKey, Integer> before, Map<ItemKey, Integer> now) {
-        if (toolUsesChanged(before, now)) return true;
+        if (observationsChanged(before, now)) return true;
         for (Map.Entry<ItemKey, Integer> e : limits.entrySet()) {
             ItemKey key = e.getKey();
             int old = before.getOrDefault(key, 0), current = now.getOrDefault(key, 0);
@@ -184,7 +186,7 @@ public final class PlanStock {
     public boolean same(Map<ItemKey, Integer> before, Map<ItemKey, Integer> now) {
         if (before == now) return true;
         if (unknownDemand) return ItemKey.sameObservedStock(before, now);
-        if (toolUsesChanged(before, now)) return false;
+        if (observationsChanged(before, now)) return false;
         for (Map.Entry<ItemKey, Integer> e : before.entrySet()) {
             int old = e.getValue(), current = now.getOrDefault(e.getKey(), 0);
             if (old != current && Math.min(old, current) < limit(e.getKey())) return false;

@@ -100,9 +100,15 @@ final class FluidCellBootstrap {
             boolean portable = false;
             for (var held : stock.entrySet()) {
                 ItemKey key = held.getKey();
+                if (entry.getKey().equals(key) && entry.getValue() <= SolidifierCycle.MAX_CELL_MB
+                        && key.canMeterFromCell(entry.getValue().intValue())) {
+                    portable = true;
+                    break;
+                }
                 if (key == null || held.getValue() <= 0 || key.isFluid() || !key.registryId.contains("#fluid=")
                         || !name.equalsIgnoreCase(ItemKeyAdapter.MatchLogic.extractFluidNameFromKey(key))) continue;
                 if (ItemKeyAdapter.MatchLogic.hasMatchingBaseRegistry("IC2:itemFluidCell", key.registryId)
+                        || ItemKeyAdapter.isGtLargeFluidCellKey(key)
                         || ItemKeyAdapter.isBulkFluidCarrier(ItemKeyAdapter.toStack(key))) {
                     portable = true;
                     break;

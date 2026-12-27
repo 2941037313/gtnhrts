@@ -433,9 +433,16 @@ public final class FluidGuiHelper {
         /** 该槽位最多允许作为通用流体倾倒排空的容器个数（{@code 1..slot.getStack().stackSize}）。 */
         public final int maxPourableCount;
 
+        public final boolean watchMold;
+
         public SelectedFluidSlot(Slot slot, int maxPourableCount) {
+            this(slot, maxPourableCount, false);
+        }
+
+        private SelectedFluidSlot(Slot slot, int maxPourableCount, boolean watchMold) {
             this.slot = slot;
             this.maxPourableCount = maxPourableCount;
+            this.watchMold = watchMold;
         }
     }
 
@@ -547,6 +554,14 @@ public final class FluidGuiHelper {
 
         FluidDelivery delivery = run == null ? null : FluidDelivery.forInput(run.stage, fluidName);
         SelectedFluidSlot best = null;
+        SelectedFluidSlot metered = null;
+        int smallestCell = Integer.MAX_VALUE;
+        // Pouring a partial cell first can leave a tail that the next whole cell cannot safely cover.
+        boolean preferWhole = privateInput && run != null && run.isDirectSolidifier()
+                && run.getPouredInputFluidMb(fluidName) == 0;
+        int wholeAmount = Integer.MAX_VALUE;
+        boolean wholeIsLargeCell = false;
+        SelectedFluidSlot whole = null;
         long bestScore = -1;
         boolean bounded = run != null && run.hasSolidBatchLimit();
         boolean multipleFluids = run != null && run.stage.consumedInputs.keySet().stream().filter(ItemKey::isFluid).limit(2).count() > 1;
@@ -615,7 +630,30 @@ public final class FluidGuiHelper {
                         boolean safe = tank.canDrainSlot() && (privateInput && run.canKeepInput(fluidName)
                                 || initialAllowsReclaim
                                 && canRecover(slots, st, fs, transfer, transfer - needMb, reservedSolidItems, tank));
-                        if (!delivery.accepts(needMb, transfer, safe, !split || shared)) continue;
+                        if (!delivery.accepts(needMb, transfer, safe, !split || shared)) {
+                            // Only a confirmed, removable mold can stop a large cell from starting another batch.
+                            // Keep normal fluid-slot selection conservative for every other machine and container.
+                            if (privateInput && !delivery.withinBatch(needMb, transfer) && tank.canDrainSlot()
+                                    && tank.getFluidTank().getFluidAmount() == initialStanding
+                                    && (initialStanding == 0 || fs.isFluidEqual(tank.getValue()))
+                                    && fs.amount == transfer
+                                    && transfer < smallestCell && st.stackSize == 1
+                                    && ItemKeyAdapter.isGtLargeFluidCell(st)
+                                    && run.canWatchMold(fluidName, needMb, transfer)
+                                    && fitsOriginalCell(st, fs, transfer - needMb)) {
+                                metered = new SelectedFluidSlot(s, 1, true);
+                                smallestCell = transfer;
+                            }
+                            continue;
+                        }
+                    }
+                }
+                if (preferWhole && fs.amount >= needMb && room >= needMb && fs.amount <= wholeAmount) {
+                    boolean large = ItemKeyAdapter.isGtLargeFluidCell(st);
+                    if (whole == null || fs.amount < wholeAmount || (wholeIsLargeCell && !large)) {
+                        wholeAmount = fs.amount;
+                        wholeIsLargeCell = large;
+                        whole = new SelectedFluidSlot(s, maxPourable);
                     }
                 }
                 long score = ItemKeyAdapter.fluidSupplyScore(st, needMb);
@@ -625,25 +663,33 @@ public final class FluidGuiHelper {
                 }
             }
         }
-        return best;
+        if (whole != null) return whole;
+        return metered != null ? metered : best;
+    }
+
+    private static boolean fitsOriginalCell(ItemStack source, FluidStack held, int surplus) {
+        if (!(source.getItem() instanceof IFluidContainerItem container)) return false;
+        ItemStack sample = source.copy();
+        sample.stackSize = 1;
+        FluidStack rest = held.copy();
+        rest.amount = surplus;
+        try {
+            FluidStack drained = container.drain(sample, held.amount, true);
+            return drained != null && drained.amount == held.amount && drained.isFluidEqual(held)
+                    && ItemKeyAdapter.isEmptyFluidContainer(sample)
+                    && container.fill(sample, rest, true) == surplus;
+        } catch (LinkageError | RuntimeException ignored) {
+            return false;
+        }
     }
 
     /** 倾空后的原容器可以直接接回余液。部分倾倒时，另找能完成回收的空容器。 */
     private static boolean canRecover(ContainerSlotAdapter slots, ItemStack source, FluidStack held,
                                       int transfer, int surplus, Map<ItemKey, Integer> reserved,
                                       FluidSlotSyncHandler tank) {
+        if (transfer == held.amount && fitsOriginalCell(source, held, surplus)) return true;
         FluidStack rest = held.copy();
         rest.amount = surplus;
-        if (transfer == held.amount && source.getItem() instanceof IFluidContainerItem container) {
-            ItemStack sample = source.copy();
-            sample.stackSize = 1;
-            try {
-                FluidStack drained = container.drain(sample, transfer, true);
-                if (drained != null && drained.amount == transfer && drained.isFluidEqual(held)
-                        && ItemKeyAdapter.isEmptyFluidContainer(sample)
-                        && container.fill(sample, rest.copy(), true) == surplus) return true;
-            } catch (LinkageError | RuntimeException ignored) {}
-        }
         DrainFit spare = findDrainContainer(slots, rest, reserved, tank, true);
         return spare != null && ItemKeyAdapter.isEmptyFluidContainer(spare.source().getStack())
                 && (long) spare.unitMb() * spare.room() >= surplus

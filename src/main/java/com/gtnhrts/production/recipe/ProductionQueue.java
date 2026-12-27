@@ -1049,7 +1049,7 @@ public final class ProductionQueue {
     /** 队列预览和逐单规划共用一份余量。工具仍可复用，但不能把同几次耐久分给两个订单。 */
     public static void reservePlan(Map<ItemKey, Integer> workingStock, ProductionPlan plan) {
         if (plan == null || !plan.success || workingStock == null || workingStock.isEmpty()) return;
-        deductBaseResources(workingStock, plan.baseResourcesUsed);
+        deductBaseResources(workingStock, plan.baseResourcesUsed, plan.stages);
         reserveToolUses(workingStock, plan.stages);
     }
 
@@ -1076,6 +1076,11 @@ public final class ProductionQueue {
 
     /** 从虚拟库存中减去前序成功计划已占用的原料，供后续队列条目规划使用。 */
     public static void deductBaseResources(Map<ItemKey, Integer> workingStock, Map<ItemKey, Integer> baseUsed) {
+        deductBaseResources(workingStock, baseUsed, List.of());
+    }
+
+    private static void deductBaseResources(Map<ItemKey, Integer> workingStock, Map<ItemKey, Integer> baseUsed,
+                                            List<ProductionPlan.PlannedStage> stages) {
         if (workingStock == null || workingStock.isEmpty() || baseUsed == null || baseUsed.isEmpty()) {
             return;
         }
@@ -1098,6 +1103,25 @@ public final class ProductionQueue {
             if (exact != null && exact > 0) {
                 int take = Math.min(exact, rem);
                 workingStock.put(usedKey, exact - take);
+                if (usedKey.isFluid() && exact > take) {
+                    // 以当前订单开始前的实物分装为准，不能复用旧订单中同名流体的观测值。
+                    var current = workingStock.keySet().stream().filter(usedKey::equals).findFirst().orElse(usedKey);
+                    int left = take;
+                    // 两道工序可能分别选中不同单元，直接合计会让下一单看到错误的单件余量。
+                    if (!stages.isEmpty() && current.canMeterFromCell(1)) {
+                        for (var stage : stages) {
+                            int total = stage.consumedInputs.getOrDefault(usedKey, 0);
+                            int amount = Math.min(left, total);
+                            if (amount <= 0) continue;
+                            int perBatch = stage.batches > 0 && current.canMeterFromCell(total)
+                                    && SolidifierCycle.canMeter(stage.station, stage.recipe) ? total / stage.batches : 0;
+                            current = current.reserveCarriedFluid(workingStock, amount, perBatch);
+                            left -= amount;
+                            if (left == 0) break;
+                        }
+                    }
+                    current.reserveCarriedFluid(workingStock, left, 0);
+                }
                 ProductionPlanner.FluidContainerStockMirrorPolicy.applyMirroredConsumption(
                         workingStock, mirrored, usedKey, exact, take);
                 rem -= take;

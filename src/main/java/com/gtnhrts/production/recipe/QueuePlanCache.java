@@ -24,7 +24,8 @@ public final class QueuePlanCache {
     }
 
     public static List<?> stockKey(Map<ItemKey, Integer> stock) {
-        return List.of(new LinkedHashMap<>(stock), ItemKey.observedUses(stock, key -> true));
+        return List.of(new LinkedHashMap<>(stock), ItemKey.observedUses(stock, key -> true),
+                ItemKey.observedCells(stock, key -> true));
     }
 
     public static List<?> orderKey(List<?> context, ItemKey target, int count,

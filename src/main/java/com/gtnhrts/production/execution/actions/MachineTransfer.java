@@ -329,6 +329,7 @@ final class MachineTransfer {
         int sent, witnessed, wait, cooldown;
         boolean returningCursor;
         boolean standingSupply;
+        boolean watchMold;
         boolean reclaimingRemainder;
 
         Fluid(Minecraft mc, Container open, FluidSlotSyncHandler tank, ItemStack stack, FluidStack fluid,
@@ -360,7 +361,7 @@ final class MachineTransfer {
 
         int confirmInput(ActiveMachineRun run, BlockPos3 port, TileEntity tile, int amount, ItemKey empty,
                          boolean privateInput) {
-            boolean keep = privateInput && tile != null && drainable && run.canKeepInput(name);
+            boolean keep = !watchMold && privateInput && tile != null && drainable && run.canKeepInput(name);
             int credited = run.confirmFluidInput(port, input, amount, empty, keep);
             if (keep && amount > credited) {
                 FluidStack rest = fluid.copy();

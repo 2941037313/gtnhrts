@@ -815,7 +815,7 @@ public final class StationRegistry {
     private static WorldStation withLineSetup(WorldStation station) {
         var line = station.type == StationType.GT_SINGLEBLOCK || station.type == StationType.GT_MULTIBLOCK
                 || station.type == StationType.VANILLA_FURNACE ? ProductionLineStore.get().machineLine(station.pos) : null;
-        return line == null ? station : station.withSetup(line.setup);
+        return line == null ? station : station.withMachineLine(line);
     }
 
     /** 只读客户端已经加载的实体，不遍历白名单框中的空气，也不向服务器请求区块。 */
@@ -3090,12 +3090,8 @@ public final class StationRegistry {
             }
         }
         if (!changed) return false;
-        Map<ItemKey, Integer> counts = new LinkedHashMap<>();
-        for (ItemStack stack : inventorySlotsSnapshot) {
-            if (stack != null) addStackAndContainedFluid(counts, stack, stack.stackSize);
-        }
         // 即使物品种类和数量不变，背包换槽或内容 NBT 变化也要刷新虚拟仓库。
-        inventoryCounts = counts;
+        inventoryCounts = carriedStock(inventorySlotsSnapshot);
         return true;
     }
 
@@ -3143,17 +3139,36 @@ public final class StationRegistry {
     }
 
     public Map<ItemKey, Integer> collectPlayerInventoryStock(EntityPlayerSP player) {
+        return carriedStock(player == null ? null : player.inventory.mainInventory);
+    }
+
+    private static Map<ItemKey, Integer> carriedStock(ItemStack[] slots) {
+        int end = ProductionInventory.limit(slots);
+        // 普通库存无需分装信息。仅在背包里有实装 GT 大单元时，连同同液的普通单元一起记录。
+        Set<String> largeFluids = null;
+        for (int i = 0; i < end; i++) {
+            ItemStack stack = slots[i];
+            if (stack == null || stack.stackSize != 1 || !ItemKeyAdapter.isGtLargeFluidCell(stack)) continue;
+            var fluid = ItemKeyAdapter.getContainedFluid(stack);
+            if (fluid == null || fluid.getFluid() == null || fluid.amount <= 0
+                    || fluid.amount > ItemKeyAdapter.getContainerCapacity(stack)) continue;
+            if (largeFluids == null) largeFluids = new HashSet<>();
+            largeFluids.add(fluid.getFluid().getName());
+        }
         Map<ItemKey, Integer> inv = new LinkedHashMap<>();
-        if (player == null) return inv;
-        for (ItemStack st : ProductionInventory.slots(player.inventory.mainInventory)) {
-            if (st != null && st.stackSize > 0) {
-                addStackAndContainedFluid(inv, st, st.stackSize);
-            }
+        for (int i = 0; i < end; i++) {
+            ItemStack st = slots[i];
+            if (st != null) addStackAndContainedFluid(inv, st, st.stackSize, largeFluids);
         }
         return inv;
     }
 
     public static void addStackAndContainedFluid(Map<ItemKey, Integer> counts, ItemStack stack, int totalCount) {
+        addStackAndContainedFluid(counts, stack, totalCount, null);
+    }
+
+    private static void addStackAndContainedFluid(Map<ItemKey, Integer> counts, ItemStack stack, int totalCount,
+                                                 Set<String> largeFluids) {
         if (stack == null || totalCount <= 0) return;
         // Bug #10 & FIX-010：绝不将彻底无法完成 1 次合成的损坏工具（或濒临损坏的匠魂工具）计入可用库存，
         // 同时允许剩余 1..4 次单格合成寿命的普通 GT 元工具在单批保护下自然用尽，杜绝残血工具堆满背包！
@@ -3176,7 +3191,15 @@ public final class StationRegistry {
                 ItemKey fluidKey = ItemKeyAdapter.fromFluid(contained);
                 if (fluidKey != null) {
                     int flAmt = (int) Math.min(1_000_000_000L, (long) contained.amount * (long) totalCount);
-                    counts.merge(fluidKey, flAmt, (a, b) -> (int) Math.min(1_000_000_000L, (long) a + b));
+                    if (largeFluids != null && largeFluids.contains(contained.getFluid().getName())) {
+                        if (totalCount == 1 && ItemKeyAdapter.isGtLargeFluidCell(stack)
+                                && contained.amount <= ItemKeyAdapter.getContainerCapacity(stack)) {
+                            fluidKey = fluidKey.withCarriedGtCell(contained.amount);
+                        } else if (contained.amount <= 1000 && !ItemKeyAdapter.isDedicatedFluidComponentStack(stack)) {
+                            fluidKey = fluidKey.withCarriedCell(contained.amount, totalCount, false);
+                        }
+                    }
+                    ItemKey.mergeStock(counts, fluidKey, flAmt);
                 }
             }
         }

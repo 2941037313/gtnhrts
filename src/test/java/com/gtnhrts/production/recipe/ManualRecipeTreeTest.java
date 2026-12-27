@@ -372,6 +372,34 @@ class ManualRecipeTreeTest {
     }
 
     @Test
+    void savedBranchAddsOneMachineButPressesOnlyMissingPlates(@org.junit.jupiter.api.io.TempDir java.nio.file.Path dir) {
+        queue.useSuccessfulRecipeWorld(dir.resolve("server.json").toFile());
+        queue.addManualTreeEntry(MACHINE, null, 1, encodeIndexedChoice(ASSEMBLE));
+        var order = queue.getSelectedEntry();
+        order.setRoutePin(PLATE, encodeIndexedChoice(PRESS));
+        queue.replanAll(Map.of(INGOT, 2), List.of(), RECIPES);
+        assertTrue(order.getLastPlan().success, order.getLastPlan().summary);
+        assertEquals(2, queue.saveTreePatterns(order, order.getLastPlan().rootTree, MACHINE, null));
+        assertFalse(order.hasRoutePin(MACHINE));
+        assertFalse(order.hasRoutePin(PLATE));
+
+        // 已有成品不抵消增产订单。锭也备足，才能发现计划是否误把现成的板再压一遍。
+        for (int plates : List.of(2, 1)) {
+            queue.replanAll(Map.of(MACHINE, 1, PLATE, plates, INGOT, 2), List.of(), RECIPES);
+            var plan = order.getLastPlan();
+            assertTrue(plan.success, plan.summary);
+            assertEquals(plates == 2 ? List.of("assemble") : List.of("press", "assemble"),
+                    plan.stages.stream().map(stage -> stage.recipe.recipeId).toList());
+            assertEquals(1, plan.rootTree.craftedCount);
+            var input = plan.rootTree.children.get(0);
+            assertEquals(PLATE, input.item);
+            assertEquals(plates, input.fromStockCount);
+            assertEquals(2 - plates, input.craftedCount);
+            assertEquals(plates == 2 ? Map.of(PLATE, 2) : Map.of(PLATE, 1, INGOT, 1), plan.baseResourcesUsed);
+        }
+    }
+
+    @Test
     void exactMachineSlotCombinesOneStockedPlateWithThreePlannedPlates() {
         RecipeStep bender = new RecipeStep("bend", RecipeStep.Kind.GT_MACHINE, "gt.recipe.bender",
                 1, -1, 10, List.of(consumed(PLATE, 4)), List.of(), false, MACHINE, 1, List.of());

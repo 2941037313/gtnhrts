@@ -44,6 +44,7 @@ import com.gtnhrts.production.recipe.ProductionTimeline;
 import com.gtnhrts.production.recipe.ProductionPlanner;
 import com.gtnhrts.production.recipe.ProductionQueue;
 import com.gtnhrts.production.recipe.RecipeStep;
+import com.gtnhrts.production.recipe.SolidifierCycle;
 import com.gtnhrts.production.recipe.StageMetrics;
 import com.gtnhrts.ui.island.MuoniumIslandBridge;
 import com.gtnhrts.ui.screen.Builder3DHud;
@@ -181,6 +182,7 @@ public final class ProductionJob {
     private boolean pauseNewDispatches;
     /** 用户已通过 F6 / KEY_STOP_ALL 显式暂停（保持运行中熔炉不中断，再次按 F6 即可恢复）。 */
     private boolean userPaused;
+    private boolean pauseAfterMold;
     /** 纯等待熔炉/机器烧制期间自动挂起后台监控，将完整操作权交还给玩家直至加工就绪。 */
     private boolean furnaceSuspended;
     private boolean furnaceReadyNotified;
@@ -500,6 +502,21 @@ public final class ProductionJob {
                 || step instanceof ProductionLineAction line && line.hasPendingTransfer();
     }
 
+    /** A voluntary pause while a large cell is being metered must not leave the machine free to run on. */
+    boolean meteringCell() {
+        return activeStep instanceof MachineProcessAction machine && machine.meteringCell();
+    }
+
+    boolean deferPauseForMold() {
+        if (!meteringCell()) return false;
+        pauseAfterMold = true;
+        return true;
+    }
+
+    boolean canFinishDeferredPause() {
+        return pauseAfterMold && state == State.RUNNING && !userPaused && !meteringCell();
+    }
+
     public void pauseByUser(Minecraft mc) { pause(mc, false); }
 
     boolean recoverCursor(Minecraft mc) {
@@ -527,6 +544,7 @@ public final class ProductionJob {
         if (stopReport == null) stopReport = new TaskReport(TaskReport.State.PAUSED, JobReports.target(plan),
                 activeStep == null ? "" : currentOperation(), RtsI18n.zhEn("玩家暂停了合成", "Paused by player"),
                 RtsI18n.zhEn("按键继续或在控制台恢复", "Resume using the key or the console"), "");
+        pauseAfterMold = false;
         userPaused = true;
         offloadForFetchStage = -1;
         if (unresolved) cursorReturn = null;
@@ -869,7 +887,8 @@ public final class ProductionJob {
             timing.observe(foreground.stage.stageIndex, jobTick, foreground.assignedStation,
                     foreground.isWorkingInWorld(mc) ? 1 : 0, 1, foreground.collectedOutput);
         }
-        if (!updateActiveSmelteryMelts(mc)) {
+        // A different furnace's timeout must not cancel the visit while a live mold limits a large pour.
+        if (!meteringCell() && !updateActiveSmelteryMelts(mc)) {
             if (activeStep != null) {
                 activeStep.cancel(mc);
                 activeStep = null;
@@ -6608,6 +6627,7 @@ public final class ProductionJob {
                 return false;
             }
             if (stage.station != null && !stage.station.setup.equals(candidate.setup)) return false;
+            if (!SolidifierCycle.canSubstitute(stage, candidate)) return false;
             return StageMetrics.machineSlots(stage).fits(candidate, recipe);
         }
     }

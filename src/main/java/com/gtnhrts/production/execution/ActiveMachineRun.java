@@ -11,6 +11,7 @@ import com.gtnhrts.production.lines.ProductionLineRecipeBridge;
 import com.gtnhrts.production.lines.VirtualMachineShadow;
 import com.gtnhrts.production.lines.VirtualMachineShadowManager;
 import com.gtnhrts.production.recipe.ItemKey;
+import com.gtnhrts.production.recipe.SolidifierCycle;
 import com.gtnhrts.production.recipe.ItemKeyAdapter;
 import com.gtnhrts.production.recipe.ProductionPlan;
 import com.gtnhrts.production.recipe.RecipeStep;
@@ -372,6 +373,25 @@ public final class ActiveMachineRun {
         return remaining;
     }
 
+    /**
+     * 例如杆模两根共需 144 L，开局的 8 L 不足一炉，整只 144 L 倒入后仍只够两炉。
+     * 撤销这一次抵扣，让实收的 144 L 全额计入本单。原有 8 L 不登记为可回收余液。
+     */
+    public boolean preserveStandingInput(ItemKey input, int measuredMb, int cellMb) {
+        if (input == null || !input.isFluid() || !isDirectSolidifier() || parallel != null
+                || loadedOnce || everSawActivity || collectedOutput != 0
+                || stage.consumedInputs.size() != 1 || stage.requiredTools.size() != 1
+                || measuredMb <= 0 || cellMb != stage.consumedInputs.getOrDefault(input, 0)
+                || (long) remainingFluidsToLoad.getOrDefault(input, 0) + measuredMb != cellMb) return false;
+        String name = input.getFluidName().toLowerCase(java.util.Locale.ROOT);
+        if (getInitialStandingInputFluidMb(name) != measuredMb || getPouredInputFluidMb(name) != 0
+                || stage.recipe.piped(name) || reusedRemainders.contains(name)
+                || sharedFluidDemand.contains(name) || sharedFluidDemandMb.getOrDefault(name, 0) > 0
+                || measuredMb >= FluidDelivery.forInput(stage, name).perBatch()) return false;
+        remainingFluidsToLoad.put(input, cellMb);
+        return true;
+    }
+
     /** 未预留的少量余液可以留在独立输入槽，下次开机再按实测液位抵扣。 */
     public boolean canKeepInput(String name) {
         if (name == null || assignedStation == null || parallel != null || stage.recipe.piped(name)) return false;
@@ -589,6 +609,32 @@ public final class ActiveMachineRun {
     public boolean isDirectSolidifier() {
         return boundLine == null && assignedStation != null && assignedStation.type == StationType.GT_SINGLEBLOCK
                 && "gt.recipe.fluidsolidifier".equals(stage.recipe.machineId);
+    }
+
+    /** Only our own removable mold can limit a whole-cell pour. A small initial balance
+     * must have been credited in full and be consumed by the very first cycle. */
+    public boolean canWatchMold(String fluid, int need, int amount) {
+        if (!isDirectSolidifier() || parallel != null || !SolidifierCycle.canMeter(assignedStation, stage.recipe)
+                || stage.consumedInputs.size() != 1 || stage.requiredTools.size() != 1
+                || !catalystsToLoad.isEmpty() || !catalystsLoaded.equals(stage.requiredTools)
+                || loadedOnce || sawActive || everSawActivity || collectedOutput != 0 || hasFluidReturns()
+                || need <= 0 || amount <= need || amount > SolidifierCycle.MAX_CELL_MB
+                || getPouredInputFluidMb(fluid) != 0) return false;
+        var only = stage.consumedInputs.entrySet().iterator().next();
+        int perBatch = FluidDelivery.forInput(stage, fluid).perBatch();
+        int initial = getInitialStandingInputFluidMb(fluid);
+        if (initial > 0 && (sharedFluidDemand.contains(fluid) || sharedFluidDemandMb.getOrDefault(fluid, 0) > 0
+                || stage.recipe.piped(fluid))) return false;
+        return only.getKey().isFluid() && only.getKey().getFluidName().equalsIgnoreCase(fluid)
+                && only.getValue() - initial == need && remainingFluidsToLoad.getOrDefault(only.getKey(), 0) == need
+                && initial < perBatch && amount - need >= perBatch;
+    }
+
+    /** A full extra cycle worth of borrowed liquid requires continuous observation until the mold is out. */
+    public boolean watchingMold() {
+        if (!isDirectSolidifier() || borrowedMb <= 0 || borrowedFluid == null || catalystsLoaded.isEmpty()) return false;
+        int perBatch = FluidDelivery.forInput(stage, borrowedFluid).perBatch();
+        return perBatch > 0 && borrowedMb >= perBatch;
     }
 
     public boolean canReleaseStation() {
