@@ -118,6 +118,14 @@ public final class WorldFeatureScanner {
     private GtnhVeinObs lastChange;
     private final Set<BiomeObs> biomes = new LinkedHashSet<>();
     private final TerrainSurvey terrain = new TerrainSurvey();
+    private NaturalSurvey natural = new NaturalSurvey();
+    private final ArrayDeque<OreRecheck> oreRechecks = new ArrayDeque<>();
+    private record OreRecheck(int cx, int cz, int due) {}
+
+    synchronized NaturalSurvey.Prepared naturalSamples() { return natural.prepare(); }
+    public synchronized int originOres() { return natural.prepare().ores().originCount(); }
+    public synchronized int rockSamples() { return natural.rockCount(); }
+    public synchronized boolean supportsSmallOres() { return lastDimId == 0 && natural.supportsOres(); }
     private final Set<DungeonObs> dungeons = new LinkedHashSet<>();
 
     private int lastDimId = Integer.MIN_VALUE;
@@ -168,6 +176,7 @@ public final class WorldFeatureScanner {
                 data.radar.add(new SeedScanStore.RadarChunk(center, surfaceHeights.get(key))));
         data.tables = enchantingTables();
         terrain.copyTo(data);
+        natural.copyTo(data);
         return data;
     }
 
@@ -202,6 +211,7 @@ public final class WorldFeatureScanner {
             }
         }
         terrain.restore(data);
+        natural.restore(data);
         surveyRevision++;
         lastChange = null;
         veinRevision++;
@@ -228,6 +238,8 @@ public final class WorldFeatureScanner {
         veinRevision++;
         biomes.clear();
         terrain.clear();
+        natural = new NaturalSurvey();
+        oreRechecks.clear();
         dungeons.clear();
         scanCursor = 0;
         lastDimId = Integer.MIN_VALUE;
@@ -357,6 +369,7 @@ public final class WorldFeatureScanner {
             }
             lastDimId = dim;
             rules = DimensionStructures.load(dim, GtnhOreSimulator.getDimensionName(world));
+            if (dim == 0) natural.identify(world);
             scanCursor = 0;
         }
         terrain.identify(world);
@@ -409,6 +422,17 @@ public final class WorldFeatureScanner {
         int total = side * side;
 
         int scannedThisTick = 0;
+        // 部分服务器的小矿数据晚于方块到达。原点附近只补读一次，仍计入每帧扫描预算。
+        if (dimId == 0 && !oreRechecks.isEmpty() && oreRechecks.peekFirst().due <= scanTick) {
+            var retry = oreRechecks.removeFirst();
+            if (world.getChunkProvider().chunkExists(retry.cx, retry.cz)) {
+                Chunk loaded = world.getChunkFromChunkCoords(retry.cx, retry.cz);
+                if (loaded != null && loaded.isChunkLoaded && !loaded.isEmpty()) {
+                    surveyGround(world, loaded, retry.cx, retry.cz);
+                    scannedThisTick++;
+                } else scannedChunks.remove(GtnhOreSimMath.packChunkPos(retry.cx, retry.cz));
+            } else scannedChunks.remove(GtnhOreSimMath.packChunkPos(retry.cx, retry.cz));
+        }
         for (int tries = 0; tries < total && scannedThisTick < MAX_CHUNKS_PER_TICK; tries++) {
             int idx = scanCursor;
             scanCursor = (scanCursor + 1) % total;
@@ -425,8 +449,11 @@ public final class WorldFeatureScanner {
             Chunk chunk = world.getChunkFromChunkCoords(cx, cz);
             if (chunk == null || !chunk.isChunkLoaded || chunk.isEmpty()) continue;
             scannedThisTick++;
-            if (scanSingleChunk(world, dimId, chunk, cx, cz) && scansSurface()
-                    && VillageSurvey.start(cx, cz, resolveGtnhVillageGrid(), false).isValidRegionOffset()) {
+            if (!scanSingleChunk(world, dimId, chunk, cx, cz)) continue;
+            if (dimId == 0 && natural.supportsOres() && NaturalSurvey.nearOrigin(cx, cz)) {
+                oreRechecks.addLast(new OreRecheck(cx, cz, scanTick + 40));
+            }
+            if (scansSurface() && VillageSurvey.start(cx, cz, resolveGtnhVillageGrid(), false).isValidRegionOffset()) {
                 villageRechecks.addLast(new VillageRecheck(cx, cz, scanTick + 40));
             }
         }
@@ -447,6 +474,10 @@ public final class WorldFeatureScanner {
             }
         }
         return count;
+    }
+
+    private synchronized void surveyGround(World world, Chunk chunk, int cx, int cz) {
+        if (natural.observe(world, chunk, cx, cz)) surveyRevision++;
     }
 
     private boolean scanSingleChunk(World world, int dimId, Chunk chunk, int cx, int cz) {
@@ -491,6 +522,7 @@ public final class WorldFeatureScanner {
             if (surveyHistory.add(chunkKey)) surveyRevision++;
         }
 
+        if (dimId == 0) surveyGround(world, chunk, cx, cz);
         // 激活器是普通方块，只遍历 TileEntity 会漏掉已抽取玩法的地牢。
         inspectLootGame(world, chunk, cx, cz);
         if (scansSurface()) inspectEnchantRooms(chunk, cx, cz);

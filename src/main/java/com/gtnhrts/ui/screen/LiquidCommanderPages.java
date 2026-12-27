@@ -2205,18 +2205,20 @@ final class LiquidCommanderPages {
 
         // 左侧区分启动条件、核验样本和正在执行的任务。
         ui.drawCard(x, bodyY, leftW, bodyH, false);
-        String stLabel = sc.pendingOreSeed != null ? RtsI18n.zhEn("待确认", "Review")
+        boolean restored = st.savedSeed && st.hasSeed && !st.predictionBlocked && sc.status == GtnhSeedCracker.Status.IDLE;
+        String stLabel = restored ? RtsI18n.zhEn("已保存", "Saved")
+                : sc.pendingOreSeed != null ? RtsI18n.zhEn("待确认", "Review")
                 : sc.status == GtnhSeedCracker.Status.IDLE
                 ? (sc.canStartCrack ? RtsI18n.zhEn("可启动", "Ready") : RtsI18n.zhEn("暂不可用", "Not ready"))
                 : formatCrackerStatusLabel(sc.status);
         String stTone = switch (sc.status) {
             case CRACKED -> "ok";
             case CRACKING_48, LIFTING_64, ORE_ONLY -> "accent";
-            case IDLE -> sc.canStartCrack ? "ok" : "warn";
+            case IDLE -> restored || sc.canStartCrack ? "ok" : "warn";
             default -> "warn";
         };
         int stW = (int) Math.ceil(RtsTrueTypeFont.bold(11.0f).width(stLabel)) + 16;
-        fBold.draw(fBold.trim(RtsI18n.zhEn("结构反推", "Structure recovery"), Math.max(80, leftW - 36 - stW)), x + 14, bodyY + 10, pal.ink);
+        fBold.draw(fBold.trim(RtsI18n.zhEn("种子反推", "Seed recovery"), Math.max(80, leftW - 36 - stW)), x + 14, bodyY + 10, pal.ink);
         ui.drawChip(fr, x + leftW - 14 - stW, bodyY + 8, stLabel, stTone);
 
         // 自动扫描开关行
@@ -2229,27 +2231,40 @@ final class LiquidCommanderPages {
         });
 
         int statY = asY + (compact ? 30 : 36);
-        int statW = (leftW - 28) / 3;
-        String[][] stats = {
+        boolean geology = sc.originOres >= 0;
+        String[][] stats = geology ? new String[][] {
+                { RtsI18n.zhEn("原点小矿", "Ores"), String.valueOf(sc.originOres) },
+                { RtsI18n.zhEn("岩石", "Rocks"), String.valueOf(sc.rockSamples) },
+                { RtsI18n.zhEn("结构", "Sites"), String.valueOf(sc.structures.size()) },
+                { RtsI18n.zhEn("矿脉", "Veins"), String.valueOf(sc.usableVeins) }
+        } : new String[][] {
                 { RtsI18n.zhEn("有效结构", "Structures"), String.valueOf(sc.structures.size()) },
                 { RtsI18n.zhEn("核验矿点", "Vein checks"), String.valueOf(sc.usableVeins) },
                 { RtsI18n.zhEn("群系样本", "Biomes"), String.valueOf(sc.biomes.size()) }
         };
+        int statW = (leftW - 28) / stats.length;
         for (int i = 0; i < stats.length; i++) {
             int sx = x + 14 + i * statW;
             fSub.drawCentered(fSub.trim(stats[i][0], statW - 4), sx + statW * 0.5, statY + 4, pal.muted);
-            int color = i == 0 ? (sc.canStartCrack ? pal.trmOk() : pal.trmWarn()) : pal.ink;
+            int color = !geology && i == 0 ? (sc.canStartCrack ? pal.trmOk() : pal.trmWarn()) : pal.ink;
             fMono.drawCentered(stats[i][1], sx + statW * 0.5, statY + 19, color);
         }
         int hintY = statY + (compact ? 38 : 44);
         int hintH = compact ? 23 : 34;
         if (!compact) ui.drawRow(x + 14, hintY, leftW - 28, hintH, false, false);
         boolean failed = sc.status == GtnhSeedCracker.Status.FAILED;
-        String recoveryHint = sc.status == GtnhSeedCracker.Status.IDLE ? sc.guidance : sc.statusDetail;
+        String recoveryHint = restored
+                ? (st.seedSource.oreOnly() ? RtsI18n.zhEn("已载入矿脉种子 S48=", "Loaded ore seed S48=")
+                        : RtsI18n.zhEn("已载入世界种子 ", "Loaded world seed ")) + st.activeSeed
+                : sc.status == GtnhSeedCracker.Status.IDLE ? sc.guidance : sc.statusDetail;
         fReg.draw(fReg.trim(recoveryHint, leftW - 44), x + 22, hintY + (compact ? 3 : 9),
-                !failed && (sc.canStartCrack || sc.running) ? pal.ink : pal.trmWarn());
+                !failed && (restored || sc.canStartCrack || sc.running || sc.status == GtnhSeedCracker.Status.CRACKED)
+                        ? pal.ink : pal.trmWarn());
         if (mx >= x + 14 && mx < x + leftW - 14 && my >= statY && my < hintY + hintH) {
-            ui.deferTooltip(recoveryHint, RtsI18n.zhEnf("已扫 %d 个区块。矿点只作核验，刷怪笼地牢不算有效结构。",
+            ui.deferTooltip(recoveryHint, geology ? RtsI18n.zhEnf(
+                    "主世界 X=16、Z=16 附近可自动采集，无需挖矿。\n也可扫描村庄或神殿。已记录 %d 个区块、%d 个群系样本。",
+                    "Visit Overworld X=16, Z=16. No digging needed.\nVillages or temples also work. Recorded %d chunks and %d biomes.",
+                    sc.scannedChunks, sc.biomes.size()) : RtsI18n.zhEnf("已扫 %d 个区块。矿点只作核验，刷怪笼地牢不算有效结构。",
                     "Scanned %d chunks. Veins verify candidates. Spawner dungeons do not count.", sc.scannedChunks), mx, my);
         }
 
@@ -2264,7 +2279,7 @@ final class LiquidCommanderPages {
                 }
             });
         } else if (sc.canStartCrack) {
-            ui.icon(x + 50, actY, 30, RtsIcons.Icon.PLAY, "primary", RtsI18n.zhEn("按结构反推", "Recover from structures"),
+            ui.icon(x + 50, actY, 30, RtsIcons.Icon.PLAY, "primary", RtsI18n.zhEn("开始反推", "Recover seed"),
                     mx, my, () -> toast.accept(ore.startSeedCracker().message));
         } else {
             RtsIcons.draw(RtsIcons.Icon.PLAY, x + 65, actY + 15, 17, RtsTheme.withAlpha(pal.muted, 0.45f));
@@ -2407,7 +2422,8 @@ final class LiquidCommanderPages {
             }
             ui.drawThinScrollBar(rightX + rightW - 12, listY + 2, listH - 4, oScroll, vis, total);
             if (total == 0) {
-                String hint = st.dimensionId == 0 || "Overworld".equalsIgnoreCase(st.dimensionName)
+                String hint = geology ? RtsI18n.zhEn("结构可选，也能用小矿反推。", "Structures are optional. Small ores also work.")
+                        : st.dimensionId == 0 || "Overworld".equalsIgnoreCase(st.dimensionName)
                         ? RtsI18n.zhEn("请靠近村庄水井或村牌，点放大镜重扫。", "Rescan near the village well or town sign.")
                         : RtsI18n.zhEn("尚未识别结构，可手动添加起始区块。", "No structures yet. Add a start chunk manually.");
                 fSub.draw(fSub.trim(hint, Math.max(80, rightW - 32)), rightX + 16, listY + 12, pal.muted);

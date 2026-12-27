@@ -3,6 +3,7 @@ package com.gtnhrts.features.mining.seedcracker;
 import com.google.gson.Gson;
 import com.google.gson.JsonIOException;
 import com.gtnhrts.GtnhRtsMod;
+import com.gtnhrts.features.mining.SurveyServer;
 import com.gtnhrts.features.mining.seedcracker.SeedObservations.BiomeObs;
 import com.gtnhrts.features.mining.seedcracker.SeedObservations.DungeonObs;
 import com.gtnhrts.features.mining.seedcracker.SeedObservations.GtnhVeinObs;
@@ -84,6 +85,8 @@ final class SeedScanStore {
         // v1 旧文件无这两项，仍可恢复其余结构和矿点。
         List<RadarChunk> radar;
         List<BlockPos3> tables;
+        // 旧版没有地质样本，继续读取原来的扫描记录。
+        List<int[]> grains, rocks;
 
         void validate(int expectedDimension) {
             if (version != 1 || dimension != expectedDimension || structures == null || veins == null
@@ -108,6 +111,16 @@ final class SeedScanStore {
     static Path file(Path directory, String world, int dimension) {
         if (directory == null || world == null || world.length() <= 3 || "mp:unknown".equals(world)
                 || "sp:default".equals(world) || !(world.startsWith("mp:") || world.startsWith("sp:"))) return null;
+        Path current = scopedFile(directory, world, dimension);
+        String old = SurveyServer.legacy(world);
+        if (old != null && Files.notExists(current)) {
+            Path previous = scopedFile(directory, old, dimension);
+            if (Files.exists(previous)) return previous;
+        }
+        return current;
+    }
+
+    private static Path scopedFile(Path directory, String world, int dimension) {
         var id = UUID.nameUUIDFromBytes(world.getBytes(StandardCharsets.UTF_8));
         return directory.resolve(id + "_d" + dimension + ".json");
     }
@@ -165,7 +178,8 @@ final class SeedScanStore {
         try {
             if (data.chunks.isEmpty() && data.structures.isEmpty() && data.veins.isEmpty()
                     && data.biomes.isEmpty() && data.dungeons.isEmpty() && data.rwg.isEmpty() && data.rwg2.isEmpty()
-                    && data.radar.isEmpty() && data.tables.isEmpty()) {
+                    && data.radar.isEmpty() && data.tables.isEmpty()
+                    && data.grains.isEmpty() && data.rocks.isEmpty()) {
                 Files.deleteIfExists(path);
                 return revision;
             }

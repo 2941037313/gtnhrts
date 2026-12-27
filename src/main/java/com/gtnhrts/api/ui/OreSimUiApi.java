@@ -492,6 +492,8 @@ public final class OreSimUiApi {
         public final boolean autoScan;
         public final int scannedChunks;
         public final int dungeonCount;
+        public final int originOres;
+        public final int rockSamples;
         public final String guidance;
         public final int usableVeins;
         public final Long pendingOreSeed;
@@ -508,7 +510,7 @@ public final class OreSimUiApi {
                                    double progressFraction,
                                    boolean autoScan,
                                    int scannedChunks,
-                                   int dungeonCount,
+                                   int dungeonCount, int originOres, int rockSamples,
                                    String guidance,
                                    boolean canStartCrack, int usableVeins, Long pendingOreSeed,
                                    Long crackedSeed64,
@@ -523,6 +525,8 @@ public final class OreSimUiApi {
             this.autoScan = autoScan;
             this.scannedChunks = scannedChunks;
             this.dungeonCount = dungeonCount;
+            this.originOres = originOres;
+            this.rockSamples = rockSamples;
             this.guidance = guidance;
             this.usableVeins = usableVeins;
             this.pendingOreSeed = pendingOreSeed;
@@ -554,7 +558,7 @@ public final class OreSimUiApi {
                 cracker.getProgressFraction(),
                 MiningConfig.autoScanSeedFeatures,
                 scanner.getScannedChunkCount(),
-                scanner.getDungeons().size(),
+                scanner.getDungeons().size(), scanner.supportsSmallOres() ? scanner.originOres() : -1, scanner.rockSamples(),
                 guidance,
                 canStart, usable.size(), cracker.pendingOreSeed(),
                 cracker.getCrackedSeed64(),
@@ -619,6 +623,10 @@ public final class OreSimUiApi {
         int scanned = scanner.scanLoadedChunksNow(mc.theWorld, pcx, pcz, r);
         if (scanned > 0) scanner.saveObservations(false);
         MiningManager.get().refreshSurvey();
+        if (scanner.supportsSmallOres() && scanner.originOres() > 0 && Math.abs(pcx - 1) <= r && Math.abs(pcz - 1) <= r) {
+            return UiActionResult.ok(RtsI18n.zhEnf("已扫 %d 个区块，原点小矿 %d，岩石样本 %d。",
+                    "Scanned %d chunks, %d origin ores, %d rock samples.", scanned, scanner.originOres(), scanner.rockSamples()));
+        }
         for (var obs : scanner.getStructures()) {
             if ((obs.type == SeedObservations.StructureType.VILLAGE || obs.type == SeedObservations.StructureType.GTNH_VILLAGE)
                     && !scanner.manual(obs) && Math.abs(obs.chunkX - pcx) <= r && Math.abs(obs.chunkZ - pcz) <= r) {

@@ -195,6 +195,50 @@ class SeedScanStoreTest {
     }
 
     @Test
+    void smallOresAndRockSamplesSurviveDirectJoinAndRemainScopedToTheOverworld() {
+        String direct = "mp:example.invalid";
+        var scanner = open(WORLD, 0);
+        var data = scanner.snapshot(0);
+        int[] grain = {14, 20, 9, 123};
+        int[] edge = {24, 30, 17, 42};
+        int[] rock = {-32, 33, 48, 8};
+        data.grains = List.of(grain, edge, grain, new int[]{1600, 44, 16, 1}, new int[0]);
+        data.rocks = List.of(rock, rock, new int[]{10, -1, 14, 8}, new int[]{10, 11, 12, 45});
+        scanner.restore(data);
+        scanner.saveObservations(true);
+
+        var after = open(direct, 0);
+        assertEquals(1, after.rockSamples());
+        var restored = after.snapshot(0);
+        assertEquals(2, restored.grains.size());
+        assertArrayEquals(grain, restored.grains.get(0));
+        assertArrayEquals(edge, restored.grains.get(1));
+        assertArrayEquals(rock, restored.rocks.get(0));
+        assertTrue(open(direct, -1).snapshot(-1).grains.isEmpty());
+        assertEquals(0, open("mp:example.invalid:25566", 0).rockSamples());
+        assertEquals(0, open("mp:another.invalid", 0).rockSamples());
+        after.clear();
+        after.saveObservations(true);
+        assertFalse(Files.exists(SeedScanStore.file(directory, WORLD, 0)));
+        assertTrue(open(direct, 0).snapshot(0).grains.isEmpty());
+    }
+
+    @Test
+    void missingOrMalformedNewFieldsCannotInvalidateOlderStructureData() {
+        var scanner = open(WORLD, 0);
+        scanner.addManualStructure(village);
+        var data = scanner.snapshot(0);
+        data.rocks = null;
+        data.grains = java.util.Arrays.asList(null, new int[]{1}, new int[]{12, -3, 12, 90});
+        scanner.restore(data);
+        scanner.saveObservations(true);
+        var after = open(WORLD, 0);
+        assertEquals(List.of(village), after.getStructures());
+        assertTrue(after.snapshot(0).grains.isEmpty());
+        assertEquals(0, after.rockSamples());
+    }
+
+    @Test
     void invalidArchiveIsIsolatedWithoutPartiallyLoadingIt() throws Exception {
         var path = SeedScanStore.file(directory, WORLD, 0);
         Files.writeString(path, "{\"version\":1,\"structures\":[");

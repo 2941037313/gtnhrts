@@ -429,7 +429,7 @@ public final class MiningManager {
             deactivateSeed();
         }
         currentDimId = dimId;
-        seedKey = MiningSeed.dimensionKey(worldKey, dimId);
+        seedKey = MiningConfig.savedKey(worldKey, dimId);
         dimensionName = GtnhOreSimulator.getDimensionName(world);
         standardOrePlanet = GtnhOreSimulator.isStandardOrePlanet(world);
         seedCracker = dimensions.computeIfAbsent(dimId, ignored -> new GtnhSeedCracker());
@@ -453,8 +453,9 @@ public final class MiningManager {
         if (!MiningSeed.sharesOverworldSeed(currentDimId, provider, standardOrePlanet)) return;
         SessionSeed main = sessionSeeds.get(0);
         if (main != null && main.blocked()) return;
-        if (main == null && MiningConfig.recoveredOre(currentWorldKey)) return;
-        MiningSeed source = main == null ? MiningConfig.readSeed(currentWorldKey)
+        String overworldKey = MiningConfig.savedKey(currentWorldKey, 0);
+        if (main == null && MiningConfig.recoveredOre(overworldKey)) return;
+        MiningSeed source = main == null ? MiningConfig.readSeed(overworldKey)
                 : new MiningSeed(main.value(), main.source().oreOnly());
         MiningSeed shared = MiningSeed.sharedOres(currentWorldKey, source);
         if (shared != null) setWorldSeed(shared.value(), SeedSource.OVERWORLD_ORES, false);
@@ -480,9 +481,10 @@ public final class MiningManager {
         int dimId = world.provider.dimensionId;
         NetworkManager network = mc.getNetHandler() == null ? null : mc.getNetHandler().getNetworkManager();
         if (connection != null && network != null && connection != network) leaveServer();
-        String worldKey = resolveWorldKey(mc);
-        if ("mp:unknown".equals(worldKey) && connection != null && connection == network
-                && currentWorldKey.startsWith("mp:")) worldKey = currentWorldKey;
+        // 直连和部分启动器可能不保留 ServerData。进入同一连接的其他维度时沿用已识别的地址。
+        String worldKey = connection != null && network == connection && !mc.isSingleplayer()
+                && currentWorldKey.startsWith("mp:") && !SurveyServer.UNKNOWN.equals(currentWorldKey)
+                ? currentWorldKey : resolveWorldKey(mc, network);
         if (!worldKey.equals(currentWorldKey) || dimId != currentDimId) enterDimension(world, worldKey, dimId);
         if (network != null) connection = network;
 
@@ -592,7 +594,7 @@ public final class MiningManager {
         }
     }
 
-    private static String resolveWorldKey(Minecraft mc) {
+    static String resolveWorldKey(Minecraft mc, NetworkManager network) {
         if (mc.isSingleplayer()) {
             try {
                 if (mc.getIntegratedServer() != null && mc.getIntegratedServer().getFolderName() != null) {
@@ -606,9 +608,8 @@ public final class MiningManager {
             return "sp:default";
         }
         ServerData sd = mc.func_147104_D();
-        if (sd != null && sd.serverIP != null && !sd.serverIP.isEmpty()) {
-            return "mp:" + sd.serverIP.toLowerCase(java.util.Locale.ROOT);
-        }
-        return "mp:unknown";
+        String listed = sd == null ? null : sd.serverIP;
+        return SurveyServer.key(listed, (listed == null || listed.isBlank()) && network != null && network.isChannelOpen()
+                ? network.getSocketAddress() : null);
     }
 }

@@ -218,6 +218,16 @@ public final class MiningConfig {
         return saved == null ? null : saved.value();
     }
 
+    static synchronized String savedKey(String world, int dimension) {
+        String key = MiningSeed.dimensionKey(world, dimension);
+        String old = SurveyServer.legacy(world);
+        if (old != null && !savedSeeds.containsKey(key)) {
+            String previous = MiningSeed.dimensionKey(old, dimension);
+            if (savedSeeds.containsKey(previous)) return previous;
+        }
+        return key;
+    }
+
     static synchronized MiningSeed readSeed(String worldKey) {
         return MiningSeed.read(savedSeeds, worldKey);
     }
