@@ -19,35 +19,50 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
-/** 每个世界一份样板库。规划只读每个产物的首选做法，样板页还可以使用同产物的其他做法。 */
+/** 每个世界一份样板库。自动规划读取每种产物最近保存的做法，样板网格保留其他手选做法。 */
 final class RecipePatterns {
     private static final Gson JSON = new Gson();
     private static final Type PINS = new TypeToken<Map<String, String>>() {}.getType();
-    private static final int VERSION = 2;
+    private static final int VERSION = 3;
 
-    // 同一次原子替换保存手选、旧版同产物的另一种做法、NEI 快照和手动删除记录。
+    // 同一次原子替换保存手选、同产物的其他做法、NEI 快照和手动删除记录。
     // 旧 .pins.json 留作备份。只有旧格式才读取它，防止删掉的样板在重进世界时复活。
     private static final class Data {
         int version = VERSION;
         Map<String, String> local = new LinkedHashMap<>();
-        Map<String, String> alternatives = new LinkedHashMap<>();
+        Map<String, List<String>> alternatives = new LinkedHashMap<>();
         Map<String, String> nei = new LinkedHashMap<>();
         Map<String, String> dismissed = new LinkedHashMap<>();
 
         Data() {}
         Data(Data other) {
             local.putAll(other.local);
-            alternatives.putAll(other.alternatives);
+            other.alternatives.forEach((key, pins) -> alternatives.put(key, new ArrayList<>(pins)));
             nei.putAll(other.nei);
             dismissed.putAll(other.dismissed);
         }
 
         void put(String key, String pin) {
             String previous = local.put(key, pin);
-            if (same(pin, alternatives.get(key))) {
-                if (previous == null || same(pin, previous)) alternatives.remove(key);
-                else alternatives.put(key, previous);
+            var others = alternatives.get(key);
+            if (others == null) return;
+            if (others.removeIf(candidate -> same(pin, candidate)) && previous != null && !same(pin, previous)) {
+                others.add(0, previous);
             }
+            if (others.isEmpty()) alternatives.remove(key);
+        }
+
+        // 网格只编辑点中的那一格。新建或另存收藏时，保留原先可以自动调用的本地样板。
+        void edit(String key, String pin, String replaced) {
+            String previous = local.put(key, pin);
+            var others = alternatives.computeIfAbsent(key, unused -> new ArrayList<>());
+            others.removeIf(candidate -> candidate.equals(replaced) || same(pin, candidate));
+            if (previous != null && !previous.equals(replaced) && !same(pin, previous)) others.add(0, previous);
+            if (others.isEmpty()) alternatives.remove(key);
+        }
+
+        boolean hasOther(String key, String pin) {
+            return alternatives.getOrDefault(key, List.of()).stream().anyMatch(other -> same(pin, other));
         }
     }
 
@@ -72,10 +87,28 @@ final class RecipePatterns {
             try {
                 JsonObject saved = read(file);
                 if (saved.has("version")) {
+                    var version = saved.get("version");
+                    if (!version.isJsonPrimitive()) throw new IOException("Invalid pattern version");
+                    if ("2".equals(version.getAsString())) {
+                        // v2 每个产物至多有一张迁移来的备选样板。等实际写入时再升级文件。
+                        Map<String, String> old = saved.has("alternatives")
+                                ? JSON.fromJson(saved.get("alternatives"), PINS) : Map.of();
+                        validate(old);
+                        var migrated = new LinkedHashMap<String, List<String>>();
+                        old.forEach((key, pin) -> migrated.put(key, List.of(pin)));
+                        saved.add("alternatives", JSON.toJsonTree(migrated));
+                        saved.addProperty("version", VERSION);
+                    } else if (!Integer.toString(VERSION).equals(version.getAsString())) {
+                        throw new IOException("Unsupported pattern version " + version);
+                    }
                     Data stored = JSON.fromJson(saved, Data.class);
-                    if (stored.version != VERSION) throw new IOException("Unsupported pattern version " + stored.version);
                     validate(stored.local);
-                    validate(stored.alternatives);
+                    if (stored.alternatives == null) throw new IOException("Invalid pattern alternatives");
+                    for (var e : stored.alternatives.entrySet()) {
+                        if (!stored.local.containsKey(e.getKey()) || e.getValue() == null || e.getValue().isEmpty()
+                                || e.getValue().stream().anyMatch(pin -> !valid(e.getKey(), pin)))
+                            throw new IOException("Invalid pattern alternatives");
+                    }
                     validate(stored.nei);
                     validate(stored.dismissed);
                     next = stored;
@@ -86,7 +119,7 @@ final class RecipePatterns {
                         for (var entry : legacy(read(old)).entrySet()) {
                             String key = entry.getKey(), pin = entry.getValue();
                             String existing = next.local.putIfAbsent(key, pin);
-                            if (existing != null && !same(existing, pin)) next.alternatives.put(key, pin);
+                            if (existing != null && !same(existing, pin)) next.alternatives.put(key, List.of(pin));
                         }
                         SuccessfulRecipeRoutes.writeJson(file, next, Data.class);
                     }
@@ -127,7 +160,7 @@ final class RecipePatterns {
 
     // 同配方的不同选材需要保留。显示名和配方的临时序号可能在重启后改变。
     private static boolean same(String pin, String other) {
-        return pin != null && other != null && PinnedRecipeSpec.sameSuccessfulRecipe(pin, other)
+        return pin != null && other != null && PinnedRecipeSpec.sameSavedChoice(pin, other)
                 && PinnedRecipeSpec.inputSignatureOf(pin).equals(PinnedRecipeSpec.inputSignatureOf(other));
     }
 
@@ -138,13 +171,21 @@ final class RecipePatterns {
         return commit(next);
     }
 
+    boolean edit(String key, String pin, ProductionQueue.Pattern expected) {
+        if (!readable || expected != null && (!expected.key().equals(key) || !choices.contains(expected))) return false;
+        var next = new Data(data);
+        next.edit(key, pin, expected == null || expected.fromNei() ? null : expected.pin());
+        return next.local.equals(data.local) && next.alternatives.equals(data.alternatives) || commit(next);
+    }
+
     boolean remove(String key, String expected) {
         if (expected == null || choices.stream().noneMatch(p -> p.key().equals(key) && p.pin().equals(expected))) return false;
         Data next = new Data(data);
+        var others = next.alternatives.get(key);
         if (next.local.remove(key, expected)) {
-            String alternate = next.alternatives.remove(key);
-            if (alternate != null) next.local.put(key, alternate);
-        } else next.alternatives.remove(key, expected);
+            if (others != null) next.local.put(key, others.remove(0));
+        } else if (others != null) others.remove(expected);
+        if (others != null && others.isEmpty()) next.alternatives.remove(key);
         // 只在 RTS 删除，不反写 NEI。换收藏或取消再收藏后可以重新生成。
         if (same(expected, next.nei.get(key))) next.dismissed.put(key, next.nei.get(key));
         return commit(next);
@@ -181,10 +222,11 @@ final class RecipePatterns {
         var selected = new LinkedHashMap<>(next.local);
         var rows = new ArrayList<ProductionQueue.Pattern>();
         next.local.forEach((key, pin) -> rows.add(new ProductionQueue.Pattern(key, pin, false, true)));
-        next.alternatives.forEach((key, pin) -> rows.add(new ProductionQueue.Pattern(key, pin, false, false)));
+        next.alternatives.forEach((key, pins) -> pins.forEach(pin ->
+                rows.add(new ProductionQueue.Pattern(key, pin, false, false))));
         next.nei.forEach((key, pin) -> {
             if (same(pin, next.dismissed.get(key)) || same(pin, next.local.get(key))
-                    || same(pin, next.alternatives.get(key))) return;
+                    || next.hasOther(key, pin)) return;
             boolean preferred = selected.putIfAbsent(key, pin) == null;
             rows.add(new ProductionQueue.Pattern(key, pin, true, preferred));
         });

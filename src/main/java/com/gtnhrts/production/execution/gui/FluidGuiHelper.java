@@ -598,8 +598,22 @@ public final class FluidGuiHelper {
                     if (transfer > needMb) {
                         boolean split = run.parallel != null && run.parallel.hatches.size() > 1;
                         boolean shared = split && fitsHatchDemand(run, fluidName, needMb, room, fs.amount, totalPourableFluidMb);
+                        int stageTotalFluidNeed = 0;
+                        for (Map.Entry<ItemKey, Integer> reqEntry : run.stage.consumedInputs.entrySet()) {
+                            ItemKey rk = reqEntry.getKey();
+                            if (rk != null && rk.isFluid() && fluidName.equalsIgnoreCase(rk.getFluidName())
+                                    && reqEntry.getValue() != null && reqEntry.getValue() > 0) {
+                                stageTotalFluidNeed += reqEntry.getValue();
+                            }
+                        }
+                        int initialStanding = run.getInitialStandingInputFluidMb(fluidName);
+                        boolean initialAllowsReclaim = split
+                                ? initialStanding == 0
+                                : FluidDelivery.canReclaimOverfillWithInitialResidual(
+                                        run.stage.recipe.piped(fluidName), delivery.solidLimited(),
+                                        initialStanding, stageTotalFluidNeed);
                         boolean safe = tank.canDrainSlot() && (privateInput && run.canKeepInput(fluidName)
-                                || run.getInitialStandingInputFluidMb(fluidName) == 0
+                                || initialAllowsReclaim
                                 && canRecover(slots, st, fs, transfer, transfer - needMb, reservedSolidItems, tank));
                         if (!delivery.accepts(needMb, transfer, safe, !split || shared)) continue;
                     }

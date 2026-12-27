@@ -124,7 +124,9 @@ final class AspectMaterialsPage {
             int ry = top + (i - start) * step;
             boolean hover = inside(mx, my, x + 8, ry, rowW, step - 2);
             ui.drawRow(x + 8, ry, rowW, step - 2, current, hover);
-            drawAspect(mc, a, x + 15, ry + (step - 22) / 2);
+            int iconX = x + 15, iconY = ry + (step - 22) / 2;
+            CommanderSkin.inventorySlot(palette, iconX - 2, iconY - 2, 24, 24, hover, current, false);
+            drawAspect(mc, a, iconX, iconY);
             String count = checked.getOrDefault(a.tag(), 0) + "/" + snapshot.rows(a.tag()).size();
             int countW = (int) Math.ceil(small.width(count));
             normal.draw(normal.trim(a.name(), rowW - countW - 48), x + 42, ry + 3,
@@ -240,7 +242,6 @@ final class AspectMaterialsPage {
 
     private static void drawAspect(Minecraft mc, AspectInfo info, int x, int y) {
         int color = info.color();
-        LiquidGlassRenderer.drawRoundedRect(x - 2, y - 2, 24, 24, 5, 0xff252836);
         if (info.icon() == null) {
             LiquidGlassRenderer.drawCircle(x + 10, y + 10, 5, color | 0xff000000);
             return;

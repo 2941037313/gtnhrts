@@ -1,5 +1,7 @@
 package com.gtnhrts.ui.planner;
 
+import com.gtnhrts.production.recipe.ItemKey;
+import com.gtnhrts.production.recipe.RecipeStep;
 import com.gtnhrts.production.recipe.RecipeTreeNode;
 
 import java.util.ArrayList;
@@ -8,19 +10,17 @@ import java.util.List;
 import java.util.Set;
 
 /**
- * 改编自 NEI-RecipeTree TreeVolume 算法的同层无重叠水平树状布局。
+ * 改编自 NEI-RecipeTree TreeVolume 的分层树。成品在上，原料在下。
  * 纯几何计算类（无 OpenGL 调用），支持在无头（headless）环境下进行单元测试。
  */
 public final class RtsTreeLayout {
-    public static final int NODE_W = 112;
-    public static final int NODE_H = 40;
-    public static final int H_GAP = 14;
-    public static final int V_SPACING = 140;
-    public static final int PROCESS_RX = 27;
-    public static final int PROCESS_RY = 20;
-    public static final int PROCESS_WIDTH = 104;
-    private static final int MATERIAL_GAP = 46;
-    private static final int PROCESS_GAP = 28;
+    public static final int NODE_W = 40;
+    public static final int NODE_H = NODE_W;
+    public static final int H_GAP = 12;
+    public static final int LABEL_H = 16;
+    public static final int FOLD_RADIUS = 8;
+    private static final int LEVEL_GAP = LABEL_H + FOLD_RADIUS * 2 + 22;
+    public static final int V_SPACING = NODE_H + LEVEL_GAP;
 
     public static final class PositionedNode {
         public final RecipeTreeNode data;
@@ -33,7 +33,6 @@ public final class RtsTreeLayout {
         public final String path;
         public final boolean expandable;
         public final boolean collapsed;
-        private boolean horizontal;
 
         public PositionedNode(RecipeTreeNode data, PositionedNode parent, int x, int y, int width, int height, int depth) {
             this(data, parent, x, y, width, height, depth, "0", data != null && !data.children.isEmpty(), false);
@@ -62,22 +61,24 @@ public final class RtsTreeLayout {
         }
 
         public boolean hasProcess() {
-            return !collapsed && data != null && data.recipe != null;
+            return data != null && data.recipe != null;
         }
 
-        public int processY() { return horizontal ? y + height / 2 : bottomY() + 35; }
-        public int processX() { return horizontal ? x - PROCESS_GAP - PROCESS_WIDTH / 2 : centerX(); }
-        public int visualLeft() { return horizontal && hasProcess() ? processX() - PROCESS_WIDTH / 2 : x; }
+        // The station shares only the outer corner of the item frame. Pack both into the same row.
+        public int processRadius() { return Math.max(8, Math.round(width * .28f)); }
+        public int processY() { return y + processRadius(); }
+        public int processX() { return x - processRadius() + 3; }
+        public int visualLeft() { return hasProcess() ? processX() - processRadius() : x; }
+        public boolean hasToggle() { return expandable || data != null && data.missing && data.recipe == null; }
+        public int toggleY() { return bottomY() + LABEL_H + FOLD_RADIUS; }
 
         public int visualBottom() {
-            return !horizontal && hasProcess() ? processY() + PROCESS_RY + 16 : bottomY();
+            return hasToggle() ? toggleY() + FOLD_RADIUS : bottomY() + LABEL_H;
         }
 
         public boolean containsProcess(double wx, double wy) {
-            if (horizontal) return hasProcess() && Math.abs(wx - processX()) <= PROCESS_WIDTH / 2.0
-                    && Math.abs(wy - processY()) <= PROCESS_RY;
-            return hasProcess() && Math.abs(wx - centerX()) / PROCESS_RX
-                    + Math.abs(wy - processY()) / PROCESS_RY <= 1;
+            return hasProcess() && wx >= visualLeft() && wx < processX() + processRadius()
+                    && wy >= y && wy < processY() + processRadius();
         }
 
         public boolean contains(double wx, double wy) {
@@ -113,6 +114,44 @@ public final class RtsTreeLayout {
                 if (start.data.item.equals(other.data.item)) return other;
             }
             return null;
+        }
+
+        /** Stock and production may satisfy the same material on different branches. */
+        public PositionedNode find(ItemKey item, RecipeStep step) {
+            if (item == null) return null;
+            PositionedNode equivalent = null;
+            for (PositionedNode n : nodes) {
+                if (!matches(n.data, item, step)) continue;
+                if (step == null || n.data.recipe == step) return n;
+                if (equivalent == null) equivalent = n;
+            }
+            return equivalent;
+        }
+
+        private static boolean matches(RecipeTreeNode node, ItemKey item, RecipeStep step) {
+            if (step == null) return item.equals(node.item);
+            return node.recipe != null && node.recipe.recipeId.equals(step.recipeId)
+                    && node.recipe.primaryOutput.equals(step.primaryOutput);
+        }
+
+        /** Reveal the requested branch without disturbing other folds, including folds below the target. */
+        public boolean reveal(ItemKey item, RecipeStep step, Set<String> folds) {
+            if (nodes.isEmpty() || item == null || folds.isEmpty()) return false;
+            int previous = folds.size();
+            reveal(nodes.get(0).data, "0", item, step, folds);
+            return previous != folds.size();
+        }
+
+        private static boolean reveal(RecipeTreeNode node, String path, ItemKey item, RecipeStep step, Set<String> folds) {
+            if (matches(node, item, step)) return true;
+            for (int i = 0; i < node.children.size(); i++) {
+                var child = node.children.get(i);
+                if (child != null && reveal(child, path + "/" + i, item, step, folds)) {
+                    folds.remove(path);
+                    return true;
+                }
+            }
+            return false;
         }
 
         public int getDepth() {
@@ -183,7 +222,7 @@ public final class RtsTreeLayout {
 
         void addHead(PositionedNode head, int depth) {
             nodes.add(0, head);
-            updateBounds(depth, head.x, head.x + head.width);
+            updateBounds(depth, head.visualLeft(), head.x + head.width);
         }
 
         private void centerRoot() {
@@ -204,27 +243,16 @@ public final class RtsTreeLayout {
     }
 
     public static TreeVolume layout(RecipeTreeNode root, Set<String> collapsed, boolean missingOnly) {
+        return layout(root, collapsed, missingOnly, NODE_W);
+    }
+
+    public static TreeVolume layout(RecipeTreeNode root, Set<String> collapsed, boolean missingOnly, int slot) {
         if (root == null) return new TreeVolume();
         Set<RecipeTreeNode> missing = missingOnly ? new HashSet<>() : null;
         if (missingOnly) markMissing(root, missing);
-        TreeVolume vol = layoutRecursive(root, 0, "0", collapsed, missing);
+        TreeVolume vol = layoutRecursive(root, 0, "0", collapsed, missing, Math.max(24, slot));
         vol.centerRoot();
         return vol;
-    }
-
-    /** Reuse branch packing and stable paths. Materials flow from left to right via explicit processes. */
-    public static TreeVolume horizontal(RecipeTreeNode root, Set<String> collapsed, boolean missingOnly) {
-        var result = layout(root, collapsed, missingOnly);
-        int top = result.getMinLeft() + NODE_W / 2;
-        result.depthBounds.clear();
-        for (var node : result.nodes) {
-            int lane = node.centerX() - top;
-            node.x = -node.depth * (NODE_W + PROCESS_WIDTH + MATERIAL_GAP + PROCESS_GAP);
-            node.y = (int) Math.round(lane * (NODE_H + 24.0) / (NODE_W + H_GAP));
-            node.horizontal = true;
-            result.updateBounds(node.depth, node.visualLeft(), node.x + node.width);
-        }
-        return result;
     }
 
     public static boolean directLink(PositionedNode child, PositionedNode focus) {
@@ -242,7 +270,7 @@ public final class RtsTreeLayout {
     }
 
     private static TreeVolume layoutRecursive(RecipeTreeNode node, int depth, String path, Set<String> collapsed,
-                                              Set<RecipeTreeNode> missing) {
+                                              Set<RecipeTreeNode> missing, int slot) {
         boolean folded = collapsed != null && collapsed.contains(path);
         List<PositionedNode> children = new ArrayList<>();
         TreeVolume combined = null;
@@ -253,7 +281,7 @@ public final class RtsTreeLayout {
             expandable = true;
             if (folded) break;
             // 保留原始下标。切换“仅看缺料”后，折叠状态仍然对应原来的分支。
-            TreeVolume branch = layoutRecursive(child, depth + 1, path + "/" + i, collapsed, missing);
+            TreeVolume branch = layoutRecursive(child, depth + 1, path + "/" + i, collapsed, missing, slot);
             children.add(branch.nodes.get(0));
             if (combined == null) combined = branch;
             else combined.addToRight(branch, H_GAP);
@@ -265,7 +293,7 @@ public final class RtsTreeLayout {
             // 子树宽度可能差别很大。父节点放在两个最外侧的直接子节点中间，单子节点正好垂直相连。
             x = (children.get(0).x + children.get(children.size() - 1).x) / 2;
         }
-        PositionedNode head = new PositionedNode(node, null, x, depth * V_SPACING, NODE_W, NODE_H, depth,
+        PositionedNode head = new PositionedNode(node, null, x, depth * (slot + LEVEL_GAP), slot, slot, depth,
                 path, expandable, expandable && folded);
         for (PositionedNode child : children) child.parent = head;
         combined.addHead(head, depth);
@@ -282,13 +310,20 @@ public final class RtsTreeLayout {
         public void fit(TreeVolume tree, int width, int height) {
             int left = tree.getMinLeft();
             int right = tree.getMaxRight();
-            int bottom = tree.getMaxBottom() + 20; // 折叠按钮在图标下方
+            int bottom = tree.getMaxBottom();
             double scaleX = Math.max(1, width - 24) / (double) Math.max(1, right - left);
             double scaleY = Math.max(1, height - 24) / (double) bottom;
             scale = Math.min(1.25, Math.min(scaleX, scaleY));
             minScale = Math.min(0.25, scale);
             offsetX = (width - (left + right) * scale) / 2;
             offsetY = (height - bottom * scale) / 2;
+        }
+
+        /** Keep the root near the top when the entire tree would only fit as unreadable specks. */
+        public void showRoot(int width) {
+            scale = 1;
+            offsetX = width / 2.0;
+            offsetY = 12;
         }
 
         public void pan(double dx, double dy) {

@@ -108,9 +108,9 @@ class TerminalCatalogTest {
     }
 
     @Test void defaultGridIsRoomyAndOtherDensitiesStayAvailable() {
-        assertEquals(new Grid(24, 15, 24), Grid.fit(600, 360));
-        assertEquals(new Grid(26, 16, 22), Grid.fit(600, 360, UiDensity.STANDARD.slot));
-        assertEquals(new Grid(29, 18, 20), Grid.fit(600, 360, UiDensity.COMPACT.slot));
+        assertEquals(new Grid(17, 10, 34), Grid.fit(600, 360));
+        assertEquals(new Grid(19, 12, 30), Grid.fit(600, 360, UiDensity.STANDARD.slot));
+        assertEquals(new Grid(22, 13, 26), Grid.fit(600, 360, UiDensity.COMPACT.slot));
     }
 
     @Test void searchPresetsAreCumulativeAndReversible() {

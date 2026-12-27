@@ -63,4 +63,21 @@ class CraftResupplyTest {
         assertFalse(canReopenBeforeResultClick(3, 0, true));
         assertFalse(canReopenBeforeResultClick(-1, 0, false));
     }
+
+    @Test
+    void mechanicalGtToolsUseShiftBatchWhileElectricOrLeavingToolsStaySingle() {
+        assertFalse(requiresSinglePickupForTool(true, false, false));
+        assertFalse(requiresSinglePickupForTool(false, false, false));
+        assertTrue(requiresSinglePickupForTool(true, true, false));
+        assertTrue(requiresSinglePickupForTool(true, false, true));
+    }
+
+    @Test
+    void gtToolMayBreakOnlyWhenBatchExhaustsRemainingUses() {
+        assertFalse(mayGtToolBreakOnBatch(false, 1, 1));
+        assertFalse(mayGtToolBreakOnBatch(true, 10, 8));
+        assertTrue(mayGtToolBreakOnBatch(true, 10, 10));
+        assertTrue(mayGtToolBreakOnBatch(true, 1, 1));
+        assertFalse(mayGtToolBreakOnBatch(true, 0, 1));
+    }
 }

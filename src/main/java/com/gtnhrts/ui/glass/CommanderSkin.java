@@ -3,15 +3,14 @@ package com.gtnhrts.ui.glass;
 import com.cleanroommc.modularui.api.ITheme;
 import com.gtnhrts.building.topdown.Config;
 import com.gtnhrts.ui.glass.LiquidGlassRenderer.LedState;
+import com.gtnhrts.ui.kit.theme.CozyColors;
+import com.gtnhrts.ui.kit.theme.ForgePalette;
 import com.gtnhrts.ui.theme.RtsTheme;
 import com.gtnhrts.ui.theme.RtsTheme.Palette;
 
-import java.util.HashMap;
-import java.util.Iterator;
-import java.util.Map;
-
 import static com.gtnhrts.ui.glass.LiquidGlassRenderer.*;
 import static com.gtnhrts.ui.theme.RtsTheme.blendColor;
+import static com.gtnhrts.ui.theme.RtsTheme.isStoneborn;
 import static com.gtnhrts.ui.theme.RtsTheme.withAlpha;
 
 /** Shared by ModularUI panels, the world HUD and the builder. Coordinates stay in the caller's frame. */
@@ -20,10 +19,6 @@ public final class CommanderSkin {
 
     private static ITheme lastTheme;
     private static Palette lastBase, lastPalette;
-
-    // 120ms 取景角收拢动画轻量状态表（仅在开启过渡动画时使用）
-    private static final Map<Long, long[]> BRACKET_TIMERS = new HashMap<>(64);
-    private static long lastBracketPruneMs = 0L;
 
     public static String themeId() {
         return RtsTheme.resolvedPalette().dark ? "gtnhrts.dark" : "gtnhrts.light";
@@ -67,8 +62,12 @@ public final class CommanderSkin {
         }
     }
 
-    // ---- 基础绘制转发（供外部统一调用） ----
+    /** 客户端渲染线程调用。区分原版资源包实际生效和本地绘制的备用样式。 */
+    public static boolean usesStoneborn() {
+        return isStoneborn() && StonebornPack.external();
+    }
 
+    // 保留原布局和热区。像素风格采用整数描边，浅色风格保留柔和转角。
     public static void chamferFillRect(double x, double y, double w, double h, double cut, int corners, int argb) {
         chamferFill(x, y, w, h, cut, corners, argb);
     }
@@ -79,7 +78,7 @@ public final class CommanderSkin {
     }
 
     public static void hazardStrip(Palette p, double x, double y, double w, double h) {
-        LiquidGlassRenderer.hazardStrip(x, y, w, h, p.hazardA(), p.hazardB(), 0.35f);
+        drawRoundedRect(x, y, w, h, isStoneborn() ? 0 : MARK_RADIUS, p.trmDanger());
     }
 
     public static void led(Palette p, double x, double y, double size, LedState state) {
@@ -94,181 +93,81 @@ public final class CommanderSkin {
     }
 
     public static void divider(Palette p, double x, double y, double length, boolean horizontal) {
-        if (!p.isChamfer()) {
-            drawRoundedRect(x, y, horizontal ? length : 1, horizontal ? 1 : length, 0, p.trmHairline());
-            return;
-        }
-        drawGrooveLine(x, y, length, horizontal, p.frameOuter(), p.bevelLight());
+        drawRoundedRect(x, y, horizontal ? length : 1, horizontal ? 1 : length, 0, p.trmHairline());
     }
 
-    /** 统一取景角选中框（含可选 120ms 从外侧 2px 收拢动画）。 */
     public static void brackets(Palette p, double x, double y, double w, double h,
                                 double cut, int corners, double thickness, double arm) {
-        double expand = bracketExpandPx(x, y, w, h);
-        double effArm = arm > 0 ? arm : Math.max(3.0, Math.min(6.0, Math.min(w, h) * 0.25));
-        double effTh = thickness > 0 ? thickness : (Math.min(w, h) <= 30.0 ? 2.0 : 1.0);
-        cornerBrackets(x - expand, y - expand, w + expand * 2.0, h + expand * 2.0,
-                effArm, effTh, cut, corners, p.accent);
+        if (isStoneborn()) SkinSprite.SELECTOR.draw(x, y, w, h);
+        else CozyTextures.RING.draw(x, y, w, h, p.dark ? p.accentHover : p.accent, thickness > 1 ? .94 : .72);
     }
-
-    private static double bracketExpandPx(double x, double y, double w, double h) {
-        if (!animationsEnabled()) return 0.0;
-        long now = System.currentTimeMillis();
-        long key = (Math.round(x) & 0xFFFFL)
-                | ((Math.round(y) & 0xFFFFL) << 16)
-                | ((Math.round(w) & 0xFFFFL) << 32)
-                | ((Math.round(h) & 0xFFFFL) << 48);
-        long[] stamp = BRACKET_TIMERS.get(key);
-        if (stamp == null || now - stamp[1] > 140L) {
-            stamp = new long[] { now, now };
-            BRACKET_TIMERS.put(key, stamp);
-        } else {
-            stamp[1] = now;
-        }
-        if (now - lastBracketPruneMs > 5000L) {
-            lastBracketPruneMs = now;
-            for (Iterator<long[]> it = BRACKET_TIMERS.values().iterator(); it.hasNext(); ) {
-                if (now - it.next()[1] > 2000L) it.remove();
-            }
-        }
-        long elapsed = now - stamp[0];
-        if (elapsed >= 120L) return 0.0;
-        double t = 1.0 - (elapsed / 120.0);
-        return 2.0 * t * t;
-    }
-
-    // ---- 窗口、弹窗、卡片与浮层 ----
 
     public static void window(Palette p, double x, double y, double w, double h, double header) {
-        windowInternal(p, x, y, w, h, header, true, false);
+        windowInternal(p, x, y, w, h, header, 0, p.dark ? 0xFFC8DDF4 : 0xFFFFFFFF, 1.12);
     }
 
     public static void dialog(Palette p, double x, double y, double w, double h, double header, boolean danger) {
-        windowInternal(p, x, y, w, h, header, false, danger);
+        windowInternal(p, x, y, w, h, header, danger ? p.trmDanger() : 0, 0xFFFFFFFF, 1);
     }
 
     private static void windowInternal(Palette p, double x, double y, double w, double h,
-                                       double header, boolean showGrid, boolean dangerTop) {
-        if (w < 12 || h < 12) return;
-        if (!p.isChamfer()) {
-            drawRoundedRect(x, y, w, h, 8, p.bg);
-            double bar = Math.min(h - 2, Math.max(0, header));
-            if (bar > 4) {
-                drawRoundedRect(x, y, w, bar, 8, p.nav);
-                drawRoundedRect(x, y + bar / 2, w, bar / 2, 0, p.nav);
-                drawRoundedRect(x + 1, y + bar - 1, w - 2, 1, 0, p.border);
-            }
-            drawRoundedOutline(x, y, w, h, 8, 1, p.border);
-            return;
-        }
-        chamferFill(x, y, w, h, WINDOW_CUT, CORNERS_ALL, p.bg);
-        double bar = Math.min(h - 2, Math.max(0, header));
-        if (showGrid && p.dark && ((p.gridDot() >>> 24) & 0xFF) > 0) {
-            double gx = x + 6, gy = y + Math.max(6, bar + 2);
-            double gw = w - 12, gh = h - Math.max(6, bar + 2) - 6;
-            if (gw > 16 && gh > 16) drawBlueprintGrid(gx, gy, gw, gh, p.gridDot());
-        }
-        if (bar > 4) {
-            chamferFill(x + 1, y + 1, w - 2, bar - 1, Math.max(0, WINDOW_CUT - 1), CORNER_TL | CORNER_TR, p.plate());
-            drawGrooveLine(x + 2, y + bar - 1, w - 4, true, p.frameOuter(), p.bevelLight());
-        }
-        if (dangerTop) {
-            hazardStrip(p, x + WINDOW_CUT, y + 1, Math.max(0, w - WINDOW_CUT * 2), 3);
-        }
-        chamferFrame(x, y, w, h, WINDOW_CUT, CORNERS_ALL, p.frameOuter(), p.bevelLight(), p.bevelDark(), true);
-        drawRivets(x, y, w, h, WINDOW_CUT, p.rivet());
+                                       double header, int alert, int tint, double density) {
+        if (w < 8 || h < 8) return;
+        if (isStoneborn()) {
+            SkinSprite.WINDOW.draw(x, y, w, h, tint | 0xFFFFFF);
+            // 只压暗正文背景，保留外围金属、铆钉和四边中央雕花的原色。
+            if (usesStoneborn()) drawRoundedRect(x + 4, y + 4, w - 8, h - 8, 0, 0x480D0A07);
+        } else CozyTextures.panel(p.dark).draw(x, y, w, h, tint, density);
+        if (header > 4 && header < h - 4) divider(p, x + 4, y + header - 1, w - 8, true);
+        if (alert != 0 && w > 20) drawRoundedRect(x + 9, y + 2, w - 18, 2, isStoneborn() ? 0 : 1, alert);
     }
 
-    /** 任务浮窗铭牌：四角切 6、外线+凸斜面；告警时外线改语义色+顶边 2px 警示斜纹。 */
     public static void island(Palette p, double x, double y, double w, double h, double header,
                               int alertColor, boolean alert, boolean glass) {
-        if (w < 12 || h < 12) return;
-        if (!p.isChamfer()) {
-            window(p, x, y, w, h, header);
+        int tone = alert ? (alertColor != 0 ? alertColor : p.trmWarn()) : 0;
+        windowInternal(p, x, y, w, h, header, tone, glass ? 0xE8FFFFFF : 0xFFFFFFFF, .88);
+    }
+
+    private static void raisedPanel(Palette p, double x, double y, double w, double h) {
+        if (isStoneborn()) {
+            SkinSprite.PLATE.draw(x, y, w, h);
             return;
         }
-        int fill = glass ? withAlpha(p.plate(), p.dark ? 0.86f : 0.90f) : p.bg;
-        chamferFill(x, y, w, h, WINDOW_CUT, CORNERS_ALL, fill);
-        if (glass) {
-            chamferFillGradient(x + 1, y + 1, w - 2, Math.min(18, h * 0.45),
-                    Math.max(0, WINDOW_CUT - 1), CORNER_TL | CORNER_TR,
-                    withAlpha(0xFFFFFFFF, p.dark ? 0.08f : 0.35f), 0x00FFFFFF);
-        }
-        double bar = Math.min(h - 2, Math.max(0, header));
-        if (bar > 4) {
-            chamferFill(x + 1, y + 1, w - 2, bar - 1, Math.max(0, WINDOW_CUT - 1), CORNER_TL | CORNER_TR, p.plate());
-            drawGrooveLine(x + 2, y + bar - 1, w - 4, true, p.frameOuter(), p.bevelLight());
-        }
-        if (alert) {
-            hazardStrip(p, x + WINDOW_CUT, y + 1, Math.max(0, w - WINDOW_CUT * 2), 2);
-        }
-        int outer = alert && alertColor != 0 ? alertColor : p.frameOuter();
-        chamferFrame(x, y, w, h, WINDOW_CUT, CORNERS_ALL, outer, p.bevelLight(), p.bevelDark(), true);
+        CozyTextures.panel(p.dark).draw(x, y, w, h, 0xFFFFFFFF, .98);
+        if (w < 18 || h < 12) return;
+        // 使用包内的透明槽位高光，仅提亮正面，露出上边白线和下沿的暗投影。
+        CozyTextures.GLOW.draw(x + 2, y + 2, w - 4, h - 6,
+                p.dark ? 0x35D8E1FF : 0xEAFFFFFF, 1.18);
     }
 
     public static void surface(Palette p, double x, double y, double w, double h, boolean accent) {
-        if (w <= 0 || h <= 0) return;
-        if (!p.isChamfer()) {
-            drawRoundedRect(x, y, w, h, BUTTON_RADIUS,
-                    accent ? blendColor(p.surface, p.accent, .12f) : p.surface);
-            return;
-        }
-        int fill = accent ? blendColor(p.plate(), p.accent, .12f) : p.plate();
-        chamferFill(x, y, w, h, CARD_CUT, CORNERS_DIAG, fill);
+        raisedPanel(p, x, y, w, h);
+        if (accent) highlight(p, x, y, w, h, true);
     }
 
+    /** 只补内圈，不能覆盖底下已有的内容或槽位。 */
     public static void section(Palette p, double x, double y, double w, double h) {
-        if (w < 12 || h < 12) return;
-        if (!p.isChamfer()) {
-            drawRoundedOutline(x, y, w, h, BUTTON_RADIUS, 1, p.trmHairline());
-            return;
-        }
-        chamferFrame(x, y, w, h, CARD_CUT, CORNERS_DIAG, p.frameOuter(), p.bevelLight(), p.bevelDark(), true);
+        if (w < 6 || h < 6) return;
+        if (isStoneborn()) drawRoundedOutline(x, y, w, h, 0, 1, p.trmHairline());
+        else CozyTextures.RING.draw(x, y, w, h, p.dark ? 0x48FFFFFF : 0x50FFFFFF, .78);
     }
 
     public static void panel(Palette p, double x, double y, double w, double h) {
         surface(p, x, y, w, h, false);
-        section(p, x, y, w, h);
     }
 
-    /** 悬停提示：对角切 2，plate 底 + 外线，不加斜面。 */
     public static void tooltipBox(Palette p, double x, double y, double w, double h) {
-        if (w < 4 || h < 4) return;
-        if (!p.isChamfer()) {
-            panel(p, x, y, w, h);
-            return;
-        }
-        chamferFill(x, y, w, h, SLOT_CUT, CORNERS_DIAG, p.plate());
-        chamferOutline(x, y, w, h, SLOT_CUT, CORNERS_DIAG, 1.0, p.frameOuter());
+        if (isStoneborn()) SkinSprite.FIELD.draw(x, y, w, h);
+        else (p.dark ? CozyTextures.TOOLTIP : CozyTextures.WINDOW).draw(x, y, w, h, 0xFFFFFFFF, .72);
     }
 
-    /** 下拉菜单：对角切 3，外线 + 凸斜面，外扩 1px 阴影（黑 40%）。 */
     public static void dropdownBox(Palette p, double x, double y, double w, double h, double header) {
-        if (w < 8 || h < 8) return;
-        if (!p.isChamfer()) {
-            window(p, x, y, w, h, header);
-            return;
-        }
-        chamferFill(x - 1, y - 1, w + 2, h + 2, BUTTON_CUT + 1, CORNERS_DIAG, 0x66000000);
-        chamferFill(x, y, w, h, BUTTON_CUT, CORNERS_DIAG, p.plate());
-        double bar = Math.min(h - 2, Math.max(0, header));
-        if (bar > 4) {
-            drawGrooveLine(x + 2, y + bar - 1, w - 4, true, p.frameOuter(), p.bevelLight());
-        }
-        chamferFrame(x, y, w, h, BUTTON_CUT, CORNERS_DIAG, p.frameOuter(), p.bevelLight(), p.bevelDark(), true);
+        windowInternal(p, x, y, w, h, header, 0, 0xFFFFFFFF, 1);
     }
 
-    /** 提示条（toast）：对角切 3，凸；左边 3px 竖条用语义色，竖条两端切 45°。 */
     public static void toastBox(Palette p, double x, double y, double w, double h, int toneArgb) {
-        if (w < 8 || h < 8) return;
-        if (!p.isChamfer()) {
-            panel(p, x, y, w, h);
-            drawRoundedRect(x + 8, y + 9, 3, Math.max(4, h - 18), 1.5, toneArgb);
-            return;
-        }
-        chamferFill(x, y, w, h, BUTTON_CUT, CORNERS_DIAG, p.plateRaised());
-        chamferFrame(x, y, w, h, BUTTON_CUT, CORNERS_DIAG, p.frameOuter(), p.bevelLight(), p.bevelDark(), true);
-        drawChamferBar(x + 5, y + 6, 3, Math.max(4, h - 12), false, toneArgb);
+        panel(p, x, y, w, h);
+        if (w > 12 && h > 12) drawRoundedRect(x + 5, y + 5, 3, h - 11, isStoneborn() ? 0 : 1.5, toneArgb);
     }
 
     public static int hover(Palette p) {
@@ -279,7 +178,11 @@ public final class CommanderSkin {
         return org.lwjgl.input.Mouse.isCreated() && org.lwjgl.input.Mouse.isButtonDown(0);
     }
 
-    // ---- 按钮（主 / 次 / 文本 / 危险 / 图标） ----
+    /** 按实际按钮底图选择前景色。实心状态色的前景仍由 Palette 控制。 */
+    public static int buttonInk(boolean enabled) {
+        if (isStoneborn()) return enabled ? ForgePalette.BUTTON_INK : ForgePalette.DISABLED_TEXT;
+        return enabled ? CozyColors.BUTTON_INK : CozyColors.DISABLED_TEXT;
+    }
 
     public static void primary(Palette p, double x, double y, double w, double h, boolean over) {
         primary(p, x, y, w, h, over, true, false);
@@ -287,26 +190,7 @@ public final class CommanderSkin {
 
     public static void primary(Palette p, double x, double y, double w, double h,
                                boolean over, boolean enabled, boolean focused) {
-        if (w <= 0 || h <= 0) return;
-        if (!p.isChamfer()) {
-            int fill = !enabled ? p.surface : over ? pressed() ? blendColor(p.accent, p.ink, .12f) : p.accentHover : p.accent;
-            drawRoundedRect(x, y, w, h, BUTTON_RADIUS, fill);
-            return;
-        }
-        if (!enabled) {
-            chamferFill(x, y, w, h, BUTTON_CUT, CORNERS_DIAG, p.plate());
-            chamferOutline(x, y, w, h, BUTTON_CUT, CORNERS_DIAG, 1.0, p.frameOuter());
-            return;
-        }
-        boolean down = over && pressed();
-        double dy = down ? 1.0 : 0.0;
-        int fill = over ? (down ? blendColor(p.accent, 0xFF000000, .14f) : p.accentHover) : p.accent;
-        if (focused) {
-            chamferOutline(x - 1, y - 1 + dy, w + 2, h + 2, BUTTON_CUT + 1, CORNERS_DIAG, 1.0, p.accentGlow());
-        }
-        chamferFill(x, y + dy, w, h, BUTTON_CUT, CORNERS_DIAG, fill);
-        int topEdge = withAlpha(0xFFFFFFFF, 0.20f);
-        chamferFrame(x, y + dy, w, h, BUTTON_CUT, CORNERS_DIAG, p.frameOuter(), topEdge, p.bevelDark(), !down);
+        button(x, y, w, h, over, enabled, focused, true);
     }
 
     public static void outline(Palette p, double x, double y, double w, double h, boolean over) {
@@ -315,198 +199,192 @@ public final class CommanderSkin {
 
     public static void outline(Palette p, double x, double y, double w, double h,
                                boolean over, boolean enabled, boolean focused) {
+        button(x, y, w, h, over, enabled, focused, false);
+    }
+
+    private static void button(double x, double y, double w, double h, boolean over, boolean enabled,
+                               boolean focused, boolean primary) {
         if (w <= 0 || h <= 0) return;
-        if (!p.isChamfer()) {
-            drawRoundedRect(x, y, w, h, BUTTON_RADIUS, over && enabled ? hover(p) : p.surface);
-            drawRoundedOutline(x, y, w, h, BUTTON_RADIUS, 1, over && enabled ? p.accent : p.trmLine());
+        double press = enabled && over && pressed() && h > 6 ? 1 : 0;
+        if (isStoneborn()) {
+            var face = !enabled ? SkinSprite.BUTTON_DISABLED
+                    : primary || over || focused ? SkinSprite.BUTTON_ACTIVE : SkinSprite.BUTTON;
+            face.draw(x, y + press, w, h - press);
+            if (enabled && over) highlightMetal(x, y + press, w, h - press, press != 0);
+            if (enabled && focused) SkinSprite.SELECTOR.draw(x, y, w, h);
             return;
         }
-        boolean down = enabled && over && pressed();
-        int fill = !enabled ? p.plate() : (over ? hover(p) : p.plateRaised());
-        if (focused && enabled) {
-            chamferOutline(x - 1, y - 1, w + 2, h + 2, BUTTON_CUT + 1, CORNERS_DIAG, 1.0, p.accentGlow());
+        CozyTextures sprite = !enabled ? CozyTextures.DISABLED
+                : primary || over || focused ? CozyTextures.HIGHLIGHT : CozyTextures.BUTTON;
+        sprite.draw(x, y + press, w, h - press);
+        if (enabled && primary && over && press == 0) CozyTextures.GLOW.draw(x + 1, y + 1, w - 2, h - 4, 0x80FFFFFF, .9);
+        if (enabled && focused) CozyTextures.RING.draw(x, y, w, h, 0xFFFFFFFF, .8);
+    }
+
+    /** 警告按钮的文字颜色由调用方给出，底色始终与当前面板明度相符。 */
+    public static void danger(Palette p, double x, double y, double w, double h, boolean over, boolean enabled) {
+        if (isStoneborn()) {
+            (enabled ? SkinSprite.BUTTON : SkinSprite.BUTTON_DISABLED).draw(x, y, w, h);
+            if (enabled) {
+                drawRoundedRect(x + 1, y + 1, w - 2, h - 2, 0, withAlpha(ForgePalette.RED_FILL, over ? .88f : .56f));
+                drawRoundedOutline(x, y, w, h, 0, 1, p.trmDanger());
+            }
+            return;
         }
-        chamferFill(x, y, w, h, BUTTON_CUT, CORNERS_DIAG, fill);
+        raisedPanel(p, x, y, w, h);
         if (enabled) {
-            chamferFrame(x, y, w, h, BUTTON_CUT, CORNERS_DIAG, p.frameOuter(), p.bevelLight(), p.bevelDark(), !down);
-        } else {
-            chamferOutline(x, y, w, h, BUTTON_CUT, CORNERS_DIAG, 1.0, p.frameOuter());
+            if (over) CozyTextures.GLOW.draw(x, y, w, h, p.trmDanger(), .9);
+            CozyTextures.RING.draw(x, y, w, h, withAlpha(p.trmDanger(), over ? 1f : .66f), .75);
         }
     }
 
-    public static void danger(Palette p, double x, double y, double w, double h, boolean over, boolean enabled) {
-        if (w <= 0 || h <= 0) return;
-        if (!p.isChamfer()) {
-            drawRoundedRect(x, y, w, h, BUTTON_RADIUS, over && enabled ? p.trmDangerFill() : p.trmDangerSoft());
+    private static void highlightMetal(double x, double y, double w, double h, boolean down) {
+        if (w <= 2 || h <= 2) return;
+        drawRoundedRect(x + 1, y + 1, w - 2, h - 2, 0, down ? 0x6B130D08 : 0x20F0BD65);
+    }
+
+    private static void highlight(Palette p, double x, double y, double w, double h, boolean strong) {
+        if (isStoneborn()) {
+            drawRoundedRect(x, y, w, h, 0, withAlpha(p.accent, strong ? .19f : .10f));
             return;
         }
-        boolean down = enabled && over && pressed();
-        int fill = !enabled ? p.plate() : (over ? hover(p) : p.plateRaised());
-        chamferFill(x, y, w, h, BUTTON_CUT, CORNERS_DIAG, fill);
-        int outer = (enabled && over) ? p.trmDanger() : p.frameOuter();
-        if (enabled) {
-            chamferFrame(x, y, w, h, BUTTON_CUT, CORNERS_DIAG, outer, p.bevelLight(), p.bevelDark(), !down);
-            if (down && w > 8 && h > 8) {
-                hazardStrip(p, x + 2, y + h - 4, w - BUTTON_CUT - 2, 3);
-            }
-        } else {
-            chamferOutline(x, y, w, h, BUTTON_CUT, CORNERS_DIAG, 1.0, p.frameOuter());
-        }
+        int tone = p.dark ? CozyColors.LAVENDER_EDGE : CozyColors.BUTTON_HOVER_BASE;
+        CozyTextures.GLOW.draw(x, y, w, h, withAlpha(tone, strong ? .84f : .44f), .9);
     }
 
     public static void textButton(Palette p, double x, double y, double w, double h, boolean over, boolean enabled) {
-        if (!enabled || !over || w <= 0 || h <= 0) return;
-        outline(p, x, y, w, h, true, true, false);
+        if (enabled && over) highlight(p, x, y, w, h, pressed());
     }
 
     public static void iconButton(Palette p, double x, double y, double w, double h,
                                   boolean over, boolean open, boolean enabled) {
-        if (w <= 0 || h <= 0) return;
-        if (!p.isChamfer()) {
-            if (open) tile(p, x, y, w, h, over, true);
-            else if (over && enabled) drawRoundedRect(x, y, w, h, BUTTON_RADIUS, hover(p));
+        if (open) selected(p, x, y, w, h, over, false);
+        else textButton(p, x, y, w, h, over, enabled);
+    }
+
+    public static void tab(Palette p, double x, double y, double w, double h, boolean over, boolean selected) {
+        if (w < 4 || h < 4) return;
+        if (isStoneborn()) {
+            double offset = selected ? 0 : 2;
+            (selected || over ? SkinSprite.BUTTON_ACTIVE : SkinSprite.BUTTON).draw(x, y + offset, w, h - offset);
+            if (selected) SkinSprite.GOLD.draw(x + 2, y + h - 3, w - 4, 2);
+            if (over) highlightMetal(x, y + offset, w, h - offset, pressed());
             return;
         }
-        if (over && enabled) {
-            outline(p, x, y, w, h, true, true, false);
-        } else if (open) {
-            chamferFill(x, y, w, h, BUTTON_CUT, CORNERS_DIAG, p.accentSoft());
-        }
-        if (open) {
-            brackets(p, x, y, w, h, BUTTON_CUT, CORNERS_DIAG, Math.min(w, h) <= 30 ? 2.0 : 1.0, 0);
-        }
+        // JEI 的标签底边与面板平齐。选中时保留高光，普通标签稍低，文字基线与热区不动。
+        double lift = selected ? 0 : Math.min(2, h * .1);
+        int tint = p.dark ? (selected ? 0xFF494558 : 0xFF57525F) : (selected ? 0xFFFFFFFF : 0x70FFFFFF);
+        (selected ? CozyTextures.TAB_ACTIVE : CozyTextures.TAB).draw(x, y + lift, w, h - lift, tint, .95);
+        if (over || selected) highlight(p, x + 1, y + lift + 1, w - 2, h - lift - 2, over);
+        if (selected && w > 9) drawRoundedRect(x + 4, y + h - 3, w - 8, 2, 1, p.accent);
     }
 
     public static void selected(Palette p, double x, double y, double w, double h, boolean over, boolean tab) {
-        if (w < 4 || h < 4) return;
-        if (!p.isChamfer()) {
-            drawRoundedRect(x, y, w, h, BUTTON_RADIUS, over ? blendColor(hover(p), p.accent, .14f) : p.trmAccentSoft());
-            if (tab) drawRoundedRect(x + 2, y + h - 3, w - 4, 3, 1, p.accent);
-            else drawRoundedRect(x, y + 2, 3, h - 4, 1, p.accent);
-            return;
-        }
         if (tab) {
-            // 导航页签：无边框，底部 3px 45° 切角强调条 + accentSoft 渐隐底
-            int bot = over ? blendColor(p.accentSoft(), p.accent, .08f) : p.accentSoft();
-            chamferFillGradient(x, y, w, h, 0, 0, withAlpha(p.accent, 0.0f), bot);
-            drawChamferBar(x + 2, y + h - 3, w - 4, 3, true, p.accent);
+            tab(p, x, y, w, h, over, true);
         } else {
-            // 列表行：无边框，左侧 3px 45° 切角强调条 + accentSoft 底
-            int fill = over ? blendColor(hover(p), p.accent, .14f) : p.accentSoft();
-            chamferFill(x, y, w, h, 0, 0, fill);
-            drawChamferBar(x, y + 2, 3, h - 4, false, p.accent);
+            highlight(p, x, y, w, h, true);
+            if (h > 8) drawRoundedRect(x + 1, y + 3, 2, h - 6, isStoneborn() ? 0 : 1, p.accent);
         }
     }
 
-    /** 开关：轨道 35×18 对角切 3（凹），滑块 14×14 对角切 2（凸，开启时中间刻 1px 竖线）。 */
-    public static void toggle(Palette p, double x, double cy, double position, boolean enabled) {
-        if (!p.isChamfer()) {
-            int off = blendColor(p.surface, p.ink, .25f);
-            int track = blendColor(off, p.accent, (float) position);
-            int thumb = position > .5 ? p.onAccent() : p.ink;
-            drawRoundedRect(x, cy - 9, 35, 18, 9, enabled ? track : withAlpha(track, .5f));
-            drawRoundedRect(x + 2 + 17 * position, cy - 7, 14, 14, 7, enabled ? thumb : p.muted);
+    /** 调用方把已经按最小高度限幅的滑块长度除以轨道长度作为 visibleFraction。 */
+    public static void scrollbar(Palette p, double x, double y, double w, double h,
+                                 double fraction, double visibleFraction, boolean over) {
+        if (w <= 0 || h <= 0 || visibleFraction <= 0) return;
+        double length = h * Math.min(1, visibleFraction);
+        double thumbY = y + (h - length) * Math.max(0, Math.min(1, fraction));
+        if (isStoneborn()) {
+            SkinSprite.TRACK.draw(x, y, w, h);
+            SkinSprite.GOLD.draw(x, thumbY, w, length, over ? 0xFFFFFFFF : 0xFFD3CCBE);
             return;
         }
-        int track = blendColor(p.well(), p.accent, (float) position);
-        chamferFill(x, cy - 9, 35, 18, BUTTON_CUT, CORNERS_DIAG, enabled ? track : withAlpha(track, .5f));
-        chamferFrame(x, cy - 9, 35, 18, BUTTON_CUT, CORNERS_DIAG, p.frameOuter(), p.bevelLight(), p.bevelDark(), false);
-
-        double tx = x + 2 + 17 * position;
-        double ty = cy - 7;
-        int thumb = enabled ? (position > .5 ? p.onAccent() : p.plateRaised()) : p.plate();
-        chamferFill(tx, ty, 14, 14, SLOT_CUT, CORNERS_DIAG, thumb);
-        chamferFrame(tx, ty, 14, 14, SLOT_CUT, CORNERS_DIAG, p.frameOuter(), p.bevelLight(), p.bevelDark(), true);
-        if (position > 0.5) {
-            int groove = enabled ? p.accent : p.muted;
-            chamferFill(tx + 6.5, ty + 4, 1.0, 6.0, 0, 0, groove);
-        }
+        CozyTextures.SCROLL_TRACK.draw(x, y, w, h);
+        if (over) CozyTextures.HIGHLIGHT.draw(x, thumbY, w, length);
+        else CozyTextures.SCROLL_THUMB.draw(x, thumbY, w, length);
     }
 
-    /** 输入框 / 搜索框：对角切 3，外线 + 凹斜面，well 底；焦点外线改强调色 + 1px accentGlow。 */
+    /** 保留 35×18 的开关热区和连续位置。勾选图案来自原生复选框。 */
+    public static void toggle(Palette p, double x, double cy, double position, boolean enabled) {
+        double fraction = Math.max(0, Math.min(1, position));
+        int tint = enabled ? 0xFFFFFFFF : 0xA8FFFFFF;
+        if (isStoneborn()) {
+            SkinSprite.TRACK.draw(x, cy - 9, 35, 18, tint);
+            double thumb = x + 2 + Math.round(17 * fraction);
+            if (fraction >= .5) {
+                SkinSprite.CHECK.draw(x + 2, cy - 7, 14, 14, tint);
+                SkinSprite.GOLD.draw(thumb, cy - 7, 14, 14, tint);
+            } else SkinSprite.PLATE.draw(thumb, cy - 7, 14, 14, tint);
+            return;
+        }
+        CozyTextures.INPUT.draw(x, cy - 9, 35, 18, tint, .92);
+        if (enabled && fraction > 0) {
+            CozyTextures.GLOW.draw(x + 1, cy - 8, 33, 16, withAlpha(CozyColors.BUTTON_HOVER, (float) fraction), .95);
+        }
+        (fraction >= .5 ? CozyTextures.CHECK : CozyTextures.BUTTON)
+                .draw(x + 2 + 17 * fraction, cy - 7, 14, 14, tint, .72);
+    }
+
     public static void inputBox(Palette p, double x, double y, double w, double h, boolean hovered, boolean focused) {
         if (w <= 0 || h <= 0) return;
-        if (!p.isChamfer()) {
-            drawRoundedRect(x, y, w, h, 5, focused ? p.accent : p.border);
-            drawRoundedRect(x + 1, y + 1, w - 2, h - 2, 4, p.input);
+        if (isStoneborn()) {
+            SkinSprite.FIELD.draw(x, y, w, h);
+            if (hovered || focused) drawRoundedOutline(x, y, w, h, 0, 1, focused ? p.accent : ForgePalette.BORDER);
             return;
         }
-        if (focused) {
-            chamferOutline(x - 1, y - 1, w + 2, h + 2, BUTTON_CUT + 1, CORNERS_DIAG, 1.0, p.accentGlow());
-        }
-        chamferFill(x, y, w, h, BUTTON_CUT, CORNERS_DIAG, p.well());
-        int outer = focused ? p.accent : hovered ? blendColor(p.frameOuter(), p.ink, p.dark ? 0.22f : 0.16f) : p.frameOuter();
-        chamferFrame(x, y, w, h, BUTTON_CUT, CORNERS_DIAG, outer, p.bevelLight(), p.bevelDark(), false);
+        // 资源包仅含深底输入框。浅色主题先铺浅底，降低内凹阴影的强度，保留深色输入文字的对比度。
+        if (!p.dark) drawRoundedRect(x, y, w, h, BUTTON_RADIUS, CozyColors.LIGHT_INPUT);
+        (hovered || focused ? CozyTextures.INPUT_ACTIVE : CozyTextures.INPUT)
+                .draw(x, y, w, h, p.dark ? 0xFFFFFFFF : 0x30FFFFFF, 1);
+        if (focused) CozyTextures.RING.draw(x, y, w, h, p.accent, .92);
+        else if (!p.dark) CozyTextures.RING.draw(x, y, w, h, hovered ? withAlpha(p.accent, .56f) : 0x98FFFFFF, .85);
     }
 
-    /** 滑块：4px 凹槽，已填强调色；把手 8×14 竖向凸铭牌，中间刻一道 1px 竖线。 */
     public static void slider(Palette p, double x, double y, double w, double h, double frac, boolean hovered) {
-        if (w <= 4) return;
-        double f = Math.max(0.0, Math.min(1.0, frac));
-        double trackY = y + (h - 4.0) * 0.5;
-        if (!p.isChamfer()) {
-            int trackBg = p.dark ? blendColor(p.bg, p.ink, 0.16f) : blendColor(p.bg, p.ink, 0.18f);
-            drawRoundedRect(x, trackY, w, 4.0, 2.0, trackBg);
-            double knobD = 14.0;
-            double kx = x + (w - knobD) * f;
-            drawRoundedRect(x, trackY, Math.max(4.0, (kx + knobD * 0.5) - x), 4.0, 2.0, p.accent);
-            int knobCol = p.dark ? 0xFFEAF0F7 : 0xFFFFFFFF;
-            drawSdfPanel(kx, y + 1, knobD, knobD, knobD * 0.5,
-                    knobCol, knobCol, withAlpha(p.accent, 0.85f), 1.4f,
-                    p.dark ? 0.34f : 0.18f, 5.0f, 1.5f, 0f, -1f);
+        if (w <= 4 || h <= 0) return;
+        double f = Math.max(0, Math.min(1, frac));
+        double knobW = Math.min(w, 8), knobH = Math.min(h, 16);
+        double left = x + (w - knobW) * f;
+        double top = y + (h - knobH) * .5;
+        double trackH = Math.min(h, 8);
+        double trackY = y + (h - trackH) * .5;
+        if (isStoneborn()) {
+            SkinSprite.TRACK.draw(x, trackY, w, trackH);
+            if (f > 0 && trackH > 2) {
+                drawRoundedRect(x + 1, trackY + 1, left + knobW * .5 - x - 1, trackH - 2, 0, ForgePalette.GOLD);
+            }
+            SkinSprite.GOLD.draw(left, top, knobW, knobH);
+            if (hovered) drawRoundedOutline(left, top, knobW, knobH, 0, 1, ForgePalette.GOLD_HOVER);
             return;
         }
-        chamferFill(x, trackY, w, 4.0, 1.0, CORNERS_DIAG, p.well());
-        chamferFrame(x, trackY, w, 4.0, 1.0, CORNERS_DIAG, p.frameOuter(), p.bevelLight(), p.bevelDark(), false);
-        double handleW = 8.0, handleH = 14.0;
-        double hx = x + (w - handleW) * f;
-        double hy = y + (h - handleH) * 0.5;
-        double fillW = Math.max(0.0, (hx + handleW * 0.5) - (x + 1.0));
-        if (fillW > 1.0) {
-            chamferFill(x + 1.0, trackY + 1.0, Math.min(w - 2.0, fillW), 2.0, 0, 0, p.accent);
+        CozyTextures.SLIDER.draw(x, trackY, w, trackH);
+        if (f > 0 && trackH > 3) {
+            drawRoundedRect(x + 1.5, trackY + 1.5, left + knobW * .5 - x - 1.5, trackH - 3, 2, CozyColors.LAVENDER);
         }
-        int handleFill = hovered ? blendColor(p.plateRaised(), p.ink, p.dark ? 0.16f : 0.08f) : p.plateRaised();
-        chamferFill(hx, hy, handleW, handleH, SLOT_CUT, CORNERS_DIAG, handleFill);
-        chamferFrame(hx, hy, handleW, handleH, SLOT_CUT, CORNERS_DIAG, p.frameOuter(), p.bevelLight(), p.bevelDark(), true);
-        chamferFill(hx + handleW * 0.5 - 0.5, hy + 3.0, 1.0, handleH - 6.0, 0, 0, p.frameOuter());
+        if (hovered) {
+            int frame = animationsEnabled() ? CozyTextures.handleFrame(System.currentTimeMillis()) : 3;
+            drawCozy(CozyTextures.HANDLE_ACTIVE, left, top, knobW, knobH, 0xFFFFFFFF, 1, frame);
+        } else CozyTextures.HANDLE.draw(left, top, knobW, knobH);
     }
 
-    /** 进度条：凹槽高 4，已完成语义色；进行中且开启动画时 45° 光带扫过。 */
     public static void progressBar(Palette p, double x, double y, double w, double h,
                                    double ratio01, int fillArgb, boolean active) {
         if (w <= 2 || h <= 0) return;
-        double f = Math.max(0.0, Math.min(1.0, ratio01));
-        if (!p.isChamfer()) {
-            drawRoundedRect(x, y, w, h, h * 0.5, p.trmHairline());
-            if (f > 0.005) drawRoundedRect(x, y, Math.max(h, w * f), h, h * 0.5, fillArgb);
-            return;
-        }
-        chamferFill(x, y, w, h, Math.min(1.0, h * 0.25), CORNERS_DIAG, p.well());
-        if (h >= 4.0) {
-            chamferFrame(x, y, w, h, 1.0, CORNERS_DIAG, p.frameOuter(), p.bevelLight(), p.bevelDark(), false);
-        } else {
-            chamferOutline(x, y, w, h, 0, 0, 1.0, p.frameOuter());
-        }
-        if (f > 0.005) {
-            double pad = h >= 4.0 ? 1.0 : 0.0;
-            double fw = Math.max(2.0, (w - pad * 2.0) * f);
-            double fh = Math.max(1.0, h - pad * 2.0);
-            chamferFill(x + pad, y + pad, fw, fh, 0, 0, fillArgb);
-            if (active && animationsEnabled() && fw > 8.0) {
-                float phase = (System.currentTimeMillis() % 1800L) / 1800.0f;
-                drawProgressSheen(x + pad, y + pad, fw, fh, withAlpha(0xFFFFFFFF, 0.34f), phase);
-            }
+        if (isStoneborn()) SkinSprite.TRACK.draw(x, y, w, h);
+        else CozyTextures.SLIDER.draw(x, y, w, h);
+        double padding = h >= 5 ? 1 : 0;
+        double filled = (w - 2 * padding) * Math.max(0, Math.min(1, ratio01));
+        if (filled <= 0) return;
+        double innerH = h - 2 * padding;
+        drawRoundedRect(x + padding, y + padding, filled, innerH, isStoneborn() ? 0 : innerH * .5, fillArgb);
+        if (active && animationsEnabled() && filled > 8) {
+            float phase = System.currentTimeMillis() % 1800L / 1800f;
+            drawProgressSheen(x + padding, y + padding, filled, innerH, 0x56FFFFFF, phase);
         }
     }
 
-    /** 标记 / 角标：对角切 2，实心底。 */
     public static void badge(Palette p, double x, double y, double w, double h, int fillArgb) {
-        if (w <= 0 || h <= 0) return;
-        if (!p.isChamfer()) {
-            drawRoundedRect(x, y, w, h, MARK_RADIUS, fillArgb);
-            return;
-        }
-        chamferFill(x, y, w, h, MARK_CUT, CORNERS_DIAG, fillArgb);
+        drawRoundedRect(x, y, w, h, isStoneborn() ? 0 : MARK_RADIUS, fillArgb);
     }
 
     public static void centeredLabel(RtsTrueTypeFont font, RtsIcons.Icon icon, String text,
@@ -533,111 +411,66 @@ public final class CommanderSkin {
         if (available <= 10) return;
         String cap = font.trim(key, (float) available - 10);
         double width = Math.ceil(font.width(cap)) + 10;
-        if (!p.isChamfer()) {
-            drawRoundedRect(x, cy - 7.5, width, 15, 3, p.border);
-            drawRoundedRect(x + 1, cy - 6.5, width - 2, 12, 2, p.surface);
-        } else {
-            chamferFill(x, cy - 7.5, width, 15, SLOT_CUT, CORNERS_DIAG, p.plateRaised());
-            chamferFrame(x, cy - 7.5, width, 15, SLOT_CUT, CORNERS_DIAG, p.frameOuter(), p.bevelLight(), p.bevelDark(), true);
-        }
-        font.drawCentered(cap, x + width / 2, cy - font.height() / 2 - .5, p.ink);
+        if (isStoneborn()) SkinSprite.BUTTON.draw(x, cy - 7.5, width, 15);
+        else CozyTextures.BUTTON.draw(x, cy - 7.5, width, 15, 0xFFFFFFFF, .68);
+        font.drawCentered(cap, x + width / 2, cy - font.height() / 2 - .5, buttonInk(true));
         font.draw(font.trim(action, (float) (available - width - 4)), x + width + 4, cy - font.height() / 2, ink);
     }
 
-    /**
-     * 库存物品格：常态不画框（零额外绘制调用，保住千项库存性能与密度）。
-     * 悬停：对角切 2 凹底（well）；选中：取景角（2px，臂长 4）；拖动目标：1px 强调色外线。
-     */
+    private static CozyTextures slot(Palette p) {
+        return p.dark ? CozyTextures.SLOT_DARK : CozyTextures.SLOT;
+    }
+
+    public static void inventoryGrid(Palette p, int columns, int pitch, int count, int insetY) {
+        drawSlotGrid(columns, pitch, count, insetY);
+    }
+
+    public static void inventoryHover(double x, double y, double w, double h) {
+        if (isStoneborn()) highlightMetal(x, y, w, h, false);
+        else CozyTextures.GLOW.draw(x, y, w, h);
+    }
+
     public static void inventorySlot(Palette p, double x, double y, double w, double h,
                                      boolean over, boolean selected, boolean dropTarget) {
         if (w <= 0 || h <= 0) return;
-        if (!p.isChamfer()) {
-            int fill = blendColor(p.surface, p.ink, p.dark ? .085f : .095f);
-            drawRoundedRect(x, y, w, h, 3, over ? hover(p) : selected ? p.trmAccentSoft() : fill);
-            if (selected || dropTarget) drawRoundedOutline(x, y, w, h, 3, 1, p.accent);
+        if (isStoneborn()) {
+            SkinSprite.SLOT.draw(x, y, w, h);
+            if (over) inventoryHover(x, y, w, h);
+            if (selected) SkinSprite.SELECTOR.draw(x, y, w, h);
+            if (dropTarget) drawRoundedOutline(x, y, w, h, 0, 1, ForgePalette.TEAL);
             return;
         }
-        if (!over && !selected && !dropTarget) return;
-        if (selected) {
-            chamferFill(x, y, w, h, SLOT_CUT, CORNERS_DIAG, p.accentSoft());
-            brackets(p, x, y, w, h, SLOT_CUT, CORNERS_DIAG, 2.0, 4.0);
-        } else if (over) {
-            chamferFill(x, y, w, h, SLOT_CUT, CORNERS_DIAG, p.well());
-            chamferFrame(x, y, w, h, SLOT_CUT, CORNERS_DIAG, p.frameOuter(), p.bevelLight(), p.bevelDark(), false);
-        }
-        if (dropTarget) {
-            chamferOutline(x, y, w, h, SLOT_CUT, CORNERS_DIAG, 1.0, p.accent);
-        }
+        CozyTextures base = selected ? CozyTextures.SLOT_ACTIVE : slot(p);
+        base.draw(x, y, w, h, 0xFFFFFFFF, .85);
+        if (over) inventoryHover(x, y, w, h);
+        if (dropTarget) CozyTextures.RING.draw(x, y, w, h, CozyColors.TEAL, .95);
     }
 
-    /** 背包槽 / 快捷栏槽：对角切 2，凹斜面，well 底；当前槽画取景角。 */
     public static void backpackSlot(Palette p, double x, double y, double w, double h,
                                     boolean over, boolean selected, boolean dropTarget) {
-        if (w <= 0 || h <= 0) return;
-        if (!p.isChamfer()) {
-            int fill = blendColor(p.surface, p.ink, p.dark ? .085f : .095f);
-            drawRoundedRect(x, y, w, h, 3, over ? hover(p) : selected ? p.trmAccentSoft() : fill);
-            if (selected || dropTarget) drawRoundedOutline(x, y, w, h, 3, 1, p.accent);
-            return;
-        }
-        int fill = over ? blendColor(p.well(), p.ink, p.dark ? 0.10f : 0.06f) : p.well();
-        chamferFill(x, y, w, h, SLOT_CUT, CORNERS_DIAG, fill);
-        chamferFrame(x, y, w, h, SLOT_CUT, CORNERS_DIAG, p.frameOuter(), p.bevelLight(), p.bevelDark(), false);
-        if (selected) {
-            chamferFill(x + 1, y + 1, w - 2, h - 2, Math.max(0, SLOT_CUT - 1), CORNERS_DIAG, p.accentSoft());
-            brackets(p, x, y, w, h, SLOT_CUT, CORNERS_DIAG, Math.min(w, h) <= 30 ? 2.0 : 1.0, 4.0);
-        } else if (dropTarget) {
-            chamferOutline(x, y, w, h, SLOT_CUT, CORNERS_DIAG, 1.0, p.accent);
-        }
+        inventorySlot(p, x, y, w, h, over, selected, dropTarget);
     }
 
-    /** 设备格：对角切 2，凸，plateRaised 底；底边 2px GT 电压色带；选中取景角（2px）；已移除去斜面。 */
     public static void deviceTile(Palette p, double x, double y, double w, double h,
                                   boolean over, boolean selected, boolean removed, int voltageArgb) {
         if (w <= 0 || h <= 0) return;
-        if (!p.isChamfer()) {
-            tile(p, x, y, w, h, over, selected);
-            if (voltageArgb != 0) drawRoundedRect(x + 2, y + h - 2, w - 4, 2, 0, voltageArgb);
+        if (removed) {
+            if (isStoneborn()) SkinSprite.TRACK.draw(x, y, w, h);
+            else CozyTextures.SLOT_DARK.draw(x, y, w, h, p.dark ? 0xBBFFFFFF : 0x66FFFFFF, .78);
+            if (over) inventoryHover(x, y, w, h);
+            if (selected) brackets(p, x, y, w, h, SLOT_RADIUS, CORNERS_ALL, 2, 0);
             return;
         }
-        int fill = removed ? p.plate() : (over ? hover(p) : p.plateRaised());
-        chamferFill(x, y, w, h, SLOT_CUT, CORNERS_DIAG, fill);
-        if (removed) {
-            chamferOutline(x, y, w, h, SLOT_CUT, CORNERS_DIAG, 1.0, p.frameOuter());
-        } else {
-            int hi = over ? withAlpha(0xFFFFFFFF, p.dark ? 0.16f : 1.0f) : p.bevelLight();
-            int lo = over ? withAlpha(0xFF000000, p.dark ? 0.50f : 0.18f) : p.bevelDark();
-            chamferFrame(x, y, w, h, SLOT_CUT, CORNERS_DIAG, p.frameOuter(), hi, lo, true);
-        }
-        if (voltageArgb != 0 && !removed) {
-            chamferFill(x + 1, y + h - 3, Math.max(2, w - SLOT_CUT - 2), 2, 0, 0, voltageArgb);
-        }
-        if (selected) {
-            chamferFill(x + 1, y + 1, w - 2, h - 2, Math.max(0, SLOT_CUT - 1), CORNERS_DIAG, p.accentSoft());
-            brackets(p, x, y, w, h, SLOT_CUT, CORNERS_DIAG, 2.0, 0);
+        inventorySlot(p, x, y, w, h, over, selected, false);
+        if (voltageArgb != 0 && w > 7 && h > 5) {
+            drawRoundedRect(x + 3, y + h - 4, w - 6, 2, isStoneborn() ? 0 : 1, voltageArgb);
         }
     }
 
-    /** 通用可点击卡片 / 瓦片：对角切，凸斜面；选中时取景角 + accentSoft。 */
     public static void tile(Palette p, double x, double y, double w, double h, boolean over, boolean selected) {
         if (w <= 0 || h <= 0) return;
-        if (!p.isChamfer()) {
-            if (selected && w > 50) {
-                selected(p, x, y, w, h, over, false);
-                return;
-            }
-            int fill = selected ? blendColor(p.surface, p.accent, .18f) : over ? hover(p) : p.surface;
-            drawRoundedRect(x, y, w, h, SLOT_RADIUS, fill);
-            if (selected) drawRoundedOutline(x, y, w, h, SLOT_RADIUS, 1, p.accent);
-            return;
-        }
-        int cut = Math.min(w, h) >= 36 ? CARD_CUT : SLOT_CUT;
-        int fill = selected ? blendColor(p.plateRaised(), p.accent, p.dark ? .16f : .12f)
-                : (over ? hover(p) : p.plateRaised());
-        chamferFill(x, y, w, h, cut, CORNERS_DIAG, fill);
-        chamferFrame(x, y, w, h, cut, CORNERS_DIAG, p.frameOuter(), p.bevelLight(), p.bevelDark(), true);
-        if (selected) {
-            brackets(p, x, y, w, h, cut, CORNERS_DIAG, Math.min(w, h) <= 30 ? 2.0 : 1.0, 0);
-        }
+        raisedPanel(p, x, y, w, h);
+        if (selected || over) highlight(p, x + 1, y + 1, w - 2, h - 3, selected);
+        if (selected) brackets(p, x, y, w, h, SLOT_RADIUS, CORNERS_ALL, 1, 0);
     }
 }

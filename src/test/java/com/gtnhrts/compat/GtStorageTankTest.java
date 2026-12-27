@@ -44,4 +44,13 @@ class GtStorageTankTest {
         assertFalse(GtStorageTank.isContainerSlot(2));
         assertFalse(GtStorageTank.isContainerSlot(-1));
     }
+
+    @Test
+    void rejectsUnsyncedEmptyTankReadingsSoCachedFluidIsNotWiped() {
+        assertFalse(GtStorageTank.canAcceptSnapshot(false, false, false));
+        assertFalse(GtStorageTank.canAcceptSnapshot(true, false, false));
+        assertTrue(GtStorageTank.canAcceptSnapshot(true, true, false));
+        assertTrue(GtStorageTank.canAcceptSnapshot(false, false, true));
+        assertTrue(GtStorageTank.canAcceptSnapshot(true, false, true));
+    }
 }

@@ -8,14 +8,15 @@ package com.gtnhrts.ui.kit.theme;
  * 重新变成散落 ARGB 常量的主题孤岛。</p>
  */
 public final class AiChatStyle {
-    public static final UiColor LIMIT_TEXT = new UiColor(0xFF91A4B8);
-    public static final UiColor TRANSCRIPT_BACKGROUND = new UiColor(0xB8141B23);
-    public static final UiColor WELCOME_TEXT = new UiColor(0xFFB9C9D8);
-    public static final UiColor PLAYER_TEXT = new UiColor(0xFFE7C46A);
-    public static final UiColor AI_TEXT = new UiColor(0xFFE6EDF8);
-    public static final UiColor ERROR_TEXT = new UiColor(0xFFFF8D8D);
-    public static final UiColor WARNING_TEXT = new UiColor(0xFFFFC46A);
-    public static final UiColor SUCCESS_TEXT = new UiColor(0xFF8ED6A7);
+    public static final UiColor LIMIT_TEXT = UiTone.MUTED.color;
+    public static final UiColor TRANSCRIPT_BACKGROUND =
+            UiTone.WELL.color.withAlpha(0xB8);
+    public static final UiColor WELCOME_TEXT = UiTone.TEXT.color;
+    public static final UiColor PLAYER_TEXT = UiTone.ACCENT.color;
+    public static final UiColor AI_TEXT = UiTone.INFO.color;
+    public static final UiColor ERROR_TEXT = UiTone.DANGER.color;
+    public static final UiColor WARNING_TEXT = UiTone.WARN.color;
+    public static final UiColor SUCCESS_TEXT = UiTone.OK.color;
 
     private AiChatStyle() {
     }

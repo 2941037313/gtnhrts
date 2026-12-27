@@ -7,14 +7,14 @@ package com.gtnhrts.ui.kit.theme;
  * 这样窗口状态仍归 Core/生产管理器所有，而正式客户端和截图不会各自维护一套近似颜色。</p>
  */
 public final class CullingWindowStyle {
-    public static final UiColor PRIMARY_TEXT = new UiColor(0xFFE8E9EE);
-    public static final UiColor MUTED_TEXT = new UiColor(0xFF9A9CA4);
-    public static final UiColor PHASE_TEXT = new UiColor(0xFF22D3EE);
-    public static final UiColor DELETE_BACKGROUND = new UiColor(0xFF422226);
-    public static final UiColor DELETE_HOVER_BACKGROUND = new UiColor(0xFF582C32);
-    public static final UiColor DELETE_BORDER = new UiColor(0xFFE05252);
-    public static final UiColor DELETE_HOVER_BORDER = new UiColor(0xFFFF8888);
-    public static final UiColor DELETE_DARK_BORDER = new UiColor(0xFF111317);
+    public static final UiColor PRIMARY_TEXT = UiTone.TEXT.color;
+    public static final UiColor MUTED_TEXT = UiTone.MUTED.color;
+    public static final UiColor PHASE_TEXT = UiTone.INFO.color;
+    public static final UiColor DELETE_BACKGROUND = UiTone.DANGER_FILL.color;
+    public static final UiColor DELETE_HOVER_BACKGROUND = UiTone.DANGER_HOVER.color;
+    public static final UiColor DELETE_BORDER = UiTone.DANGER.color;
+    public static final UiColor DELETE_HOVER_BORDER = UiTone.DANGER.color;
+    public static final UiColor DELETE_DARK_BORDER = UiTone.SHADOW.color;
 
     private CullingWindowStyle() {
     }

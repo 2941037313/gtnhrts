@@ -1,12 +1,17 @@
 package com.gtnhrts.ui.glass;
 
 import com.gtnhrts.ui.core.geometry.UiRect;
+import com.gtnhrts.ui.kit.theme.ForgePalette;
 import com.gtnhrts.ui.theme.RtsTheme;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.ScaledResolution;
 import net.minecraft.client.renderer.OpenGlHelper;
 import net.minecraft.client.renderer.Tessellator;
+import net.minecraft.client.renderer.texture.AbstractTexture;
+import net.minecraft.client.renderer.texture.ITextureObject;
 import net.minecraft.client.renderer.texture.TextureUtil;
+import net.minecraft.client.resources.IResourceManager;
+import net.minecraft.util.ResourceLocation;
 import org.lwjgl.opengl.GL11;
 import org.lwjgl.opengl.GL12;
 
@@ -19,6 +24,7 @@ import java.awt.geom.Ellipse2D;
 import java.awt.geom.RoundRectangle2D;
 import java.awt.image.BufferedImage;
 import java.awt.image.DataBufferInt;
+import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.IntBuffer;
@@ -28,13 +34,10 @@ import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * 纯原生 OpenGL + Angelica Vulkan（{@code SDL_GPU}）兼容的 TRM-UI Hi-DPI 2D 矢量渲染器。
+ * 两套风格的贴图与可缩放的 HUD 几何图元，共用 OpenGL 和 Angelica Vulkan 的四边形提交路径。
  *
- * <p>采用 2x Hi-DPI Java2D 抗锯齿九宫格（9-slice）纹理，通过 Minecraft 自带的
- * {@link TextureUtil#uploadTextureImageAllocate} 上传，并严格以标准
- * {@link Tessellator#startDrawingQuads()} 批次绘制——零 Skija、零 JNI、零自定义着色器、
- * 零 {@code GL_TRIANGLE_FAN}/{@code GL_LINE_LOOP} 兼容性隐患，100% 兼容
- * OpenGL 与 Angelica 2.2+ {@code SDL_GPU} Vulkan。</p>
+ * <p>面板保留原图边角，几何图元使用缓存的抗锯齿纹理。两者都由
+ * {@link Tessellator#startDrawingQuads()} 批量绘制。</p>
  */
 public final class LiquidGlassRenderer {
 
@@ -68,6 +71,7 @@ public final class LiquidGlassRenderer {
     private static final ConcurrentHashMap<Integer, BufferedImage> FILL_CPU = new ConcurrentHashMap<>();
     private static final ConcurrentHashMap<Integer, BufferedImage> STROKE_CPU = new ConcurrentHashMap<>();
     private static final ConcurrentHashMap<Integer, BufferedImage> SHADOW_CPU = new ConcurrentHashMap<>();
+    private static final ConcurrentHashMap<ResourceLocation, CozyTextures.Pixels> SKIN_CPU = new ConcurrentHashMap<>();
     private static volatile BufferedImage circleRingCpuImg;
 
     // 仅限渲染线程复用的像素数组与直接缓冲区（消除 Minecraft TextureUtil 每次上传分配 16MB int[] 的开销！）
@@ -91,7 +95,7 @@ public final class LiquidGlassRenderer {
     // 轻量级主题切换圆环脉冲动效状态
     private static float waveOriginX;
     private static float waveOriginY;
-    private static int waveColor = 0xFF4AA3F0;
+    private static int waveColor = ForgePalette.GOLD;
     private static long waveStartMs;
 
     private LiquidGlassRenderer() {}
@@ -432,8 +436,6 @@ public final class LiquidGlassRenderer {
         RUNNING, READY, RESTRICTED, FAULT, UNKNOWN
     }
 
-    private static int blueprintGridTexId = 0;
-
     private static void beginFlatQuadBatch() {
         GL11.glDisable(GL11.GL_TEXTURE_2D);
         GL11.glEnable(GL11.GL_BLEND);
@@ -469,195 +471,44 @@ public final class LiquidGlassRenderer {
         t.addVertex(x3, y3, 0.0);
     }
 
-    /** 45° 切角实心填充（单 Tessellator 批次）。 */
+    /** 保留旧调用签名。像素样式的描边与槽位都使用直角。 */
     public static void chamferFill(double x, double y, double w, double h, double cut, int corners, int argb) {
-        if (w <= 0.0 || h <= 0.0 || activeAlpha <= 0.004f) return;
-        int col = modulateAlpha(argb);
-        if (((col >>> 24) & 0xFF) <= 1) return;
-        double c = Math.max(0.0, Math.min(cut, Math.min(w, h) * 0.5));
-        if (c <= 0.01 || corners == 0) {
-            drawSolidOrGradientQuad(x, y, w, h, col, col);
-            return;
-        }
-        beginFlatQuadBatch();
-        Tessellator t = Tessellator.instance;
-        t.startDrawingQuads();
-        setTessColor(t, col);
-        emitChamfer(t, x, y, w, h, c, corners);
-        t.draw();
-        endFlatQuadBatch();
+        drawRoundedRect(x, y, w, h, corners == 0 || RtsTheme.isStoneborn() ? 0 : cut, argb);
     }
 
-    /** One draw call for all visible inventory count plates. Null entries are empty cells. */
+    /** Compatibility entry for batched flat fills. Stack amounts use the text renderer directly. */
     public static void chamferBatch(UiRect[] boxes, double cut, int corners, int argb) {
-        int col = modulateAlpha(argb);
-        if (activeAlpha <= 0.004f || col >>> 24 <= 1) return;
+        int color = modulateAlpha(argb);
+        if (color >>> 24 <= 1) return;
         beginFlatQuadBatch();
         Tessellator t = Tessellator.instance;
         t.startDrawingQuads();
-        setTessColor(t, col);
+        setTessColor(t, color);
         for (UiRect box : boxes) {
-            if (box == null) continue;
-            double w = box.getWidth(), h = box.getHeight();
-            double c = Math.max(0, Math.min(cut, Math.min(w, h) * .5));
-            emitChamfer(t, box.getX(), box.getY(), w, h, c, corners);
+            if (box != null) emitRect(t, box.getX(), box.getY(), box.getWidth(), box.getHeight());
         }
         t.draw();
         endFlatQuadBatch();
     }
 
-    private static void emitChamfer(Tessellator t, double x, double y, double w, double h, double c, int corners) {
-        double tl = (corners & CORNER_TL) != 0 ? c : 0.0;
-        double tr = (corners & CORNER_TR) != 0 ? c : 0.0;
-        double br = (corners & CORNER_BR) != 0 ? c : 0.0;
-        double bl = (corners & CORNER_BL) != 0 ? c : 0.0;
-        double topBand = Math.max(tl, tr);
-        double botBand = Math.max(bl, br);
-        if (topBand > 0.001) {
-            emitQuad(t, x, y + topBand, x + w, y + topBand, x + w - tr, y, x + tl, y);
-        }
-        double midH = h - topBand - botBand;
-        if (midH > 0.001) {
-            emitRect(t, x, y + topBand, w, midH);
-        }
-        if (botBand > 0.001) {
-            emitQuad(t, x + bl, y + h, x + w - br, y + h, x + w, y + h - botBand, x, y + h - botBand);
-        }
-    }
-
-    /** 带垂直渐变的 45° 切角填充（单 Tessellator 批次，供导航页签 accentSoft 渐隐使用）。 */
     public static void chamferFillGradient(double x, double y, double w, double h, double cut, int corners,
                                            int topArgb, int botArgb) {
-        if (w <= 0.0 || h <= 0.0 || activeAlpha <= 0.004f) return;
-        int topM = modulateAlpha(topArgb);
-        int botM = modulateAlpha(botArgb);
-        if (((topM >>> 24) & 0xFF) <= 1 && ((botM >>> 24) & 0xFF) <= 1) return;
-        if (topM == botM) {
-            chamferFill(x, y, w, h, cut, corners, topArgb);
-            return;
-        }
-        double c = Math.max(0.0, Math.min(cut, Math.min(w, h) * 0.5));
-        if (c <= 0.01 || corners == 0) {
-            drawSolidOrGradientQuad(x, y, w, h, topM, botM);
-            return;
-        }
-        double tl = (corners & CORNER_TL) != 0 ? c : 0.0;
-        double tr = (corners & CORNER_TR) != 0 ? c : 0.0;
-        double br = (corners & CORNER_BR) != 0 ? c : 0.0;
-        double bl = (corners & CORNER_BL) != 0 ? c : 0.0;
-        double topBand = Math.max(tl, tr);
-        double botBand = Math.max(bl, br);
-        int midTopCol = RtsTheme.blendColor(topM, botM, (float) (topBand / h));
-        int midBotCol = RtsTheme.blendColor(topM, botM, (float) ((h - botBand) / h));
-
-        beginFlatQuadBatch();
-        GL11.glShadeModel(GL11.GL_SMOOTH);
-        Tessellator t = Tessellator.instance;
-        t.startDrawingQuads();
-        if (topBand > 0.001) {
-            setTessColor(t, midTopCol);
-            t.addVertex(x, y + topBand, 0.0);
-            t.addVertex(x + w, y + topBand, 0.0);
-            setTessColor(t, topM);
-            t.addVertex(x + w - tr, y, 0.0);
-            t.addVertex(x + tl, y, 0.0);
-        }
-        double midH = h - topBand - botBand;
-        if (midH > 0.001) {
-            setTessColor(t, midBotCol);
-            t.addVertex(x, y + h - botBand, 0.0);
-            t.addVertex(x + w, y + h - botBand, 0.0);
-            setTessColor(t, midTopCol);
-            t.addVertex(x + w, y + topBand, 0.0);
-            t.addVertex(x, y + topBand, 0.0);
-        }
-        if (botBand > 0.001) {
-            setTessColor(t, botM);
-            t.addVertex(x + bl, y + h, 0.0);
-            t.addVertex(x + w - br, y + h, 0.0);
-            setTessColor(t, midBotCol);
-            t.addVertex(x + w, y + h - botBand, 0.0);
-            t.addVertex(x, y + h - botBand, 0.0);
-        }
-        t.draw();
-        GL11.glShadeModel(GL11.GL_FLAT);
-        endFlatQuadBatch();
+        drawRoundedGradientRect(x, y, w, h, corners == 0 || RtsTheme.isStoneborn() ? 0 : cut, topArgb, botArgb);
     }
 
-    private static void emitChamferRing(Tessellator t, double x, double y, double w, double h,
-                                        double cut, int corners, double thick, int hiCol, int loCol) {
-        if (w < thick * 2.0 || h < thick * 2.0) return;
-        double c = Math.max(0.0, Math.min(cut, Math.min(w, h) * 0.5));
-        double tl = (corners & CORNER_TL) != 0 ? c : 0.0;
-        double tr = (corners & CORNER_TR) != 0 ? c : 0.0;
-        double br = (corners & CORNER_BR) != 0 ? c : 0.0;
-        double bl = (corners & CORNER_BL) != 0 ? c : 0.0;
-        boolean hasHi = ((hiCol >>> 24) & 0xFF) > 1;
-        boolean hasLo = ((loCol >>> 24) & 0xFF) > 1;
-        if (hasHi) {
-            setTessColor(t, hiCol);
-            emitRect(t, x + tl, y, w - tl - tr, thick);
-            emitRect(t, x, y + tl, thick, h - tl - bl);
-            if (tl > 0.01) {
-                emitQuad(t, x, y + tl, x + thick, y + tl, x + tl, y + thick, x + tl, y);
-            }
-            if (tr > 0.01 && hiCol == loCol) {
-                emitQuad(t, x + w - tr, y, x + w - tr, y + thick, x + w - thick, y + tr, x + w, y + tr);
-            }
-        }
-        if (hasLo) {
-            setTessColor(t, loCol);
-            emitRect(t, x + bl, y + h - thick, w - bl - br, thick);
-            emitRect(t, x + w - thick, y + tr, thick, h - tr - br);
-            if (br > 0.01) {
-                emitQuad(t, x + w - br, y + h, x + w, y + h - br, x + w - thick, y + h - br, x + w - br, y + h - thick);
-            }
-            if (bl > 0.01) {
-                emitQuad(t, x, y + h - bl, x + bl, y + h, x + bl, y + h - thick, x + thick, y + h - bl);
-            }
-            if (tr > 0.01 && hiCol != loCol) {
-                emitQuad(t, x + w - tr, y, x + w - tr, y + thick, x + w - thick, y + tr, x + w, y + tr);
-            }
-        }
-    }
-
-    /** 浮雕双线切角边框：外侧 1px 暗线 + 内侧 1px 明暗斜面线（单 Tessellator 批次）。 */
     public static void chamferFrame(double x, double y, double w, double h, double cut, int corners,
                                     int outer, int bevelHi, int bevelLo, boolean raised) {
-        if (w < 3.0 || h < 3.0 || activeAlpha <= 0.004f) return;
-        int outM = modulateAlpha(outer);
-        int hiM = modulateAlpha(raised ? bevelHi : bevelLo);
-        int loM = modulateAlpha(raised ? bevelLo : bevelHi);
-        if (((outM >>> 24) & 0xFF) <= 1 && ((hiM >>> 24) & 0xFF) <= 1 && ((loM >>> 24) & 0xFF) <= 1) return;
-
-        beginFlatQuadBatch();
-        Tessellator t = Tessellator.instance;
-        t.startDrawingQuads();
-        if (((outM >>> 24) & 0xFF) > 1) {
-            emitChamferRing(t, x, y, w, h, cut, corners, 1.0, outM, outM);
-        }
-        if (w >= 5.0 && h >= 5.0 && (((hiM >>> 24) & 0xFF) > 1 || ((loM >>> 24) & 0xFF) > 1)) {
-            emitChamferRing(t, x + 1.0, y + 1.0, w - 2.0, h - 2.0, Math.max(0.0, cut - 1.0), corners, 1.0, hiM, loM);
-        }
-        t.draw();
-        endFlatQuadBatch();
+        if (w < 3 || h < 3) return;
+        if (RtsTheme.isStoneborn()) cut = 0;
+        drawRoundedOutline(x, y, w, h, cut, 1, outer);
+        drawRoundedOutline(x + 1, y + 1, w - 2, h - 2, Math.max(0, cut - 1), 1, raised ? bevelHi : bevelLo);
     }
 
-    /** 单线切角描边（用于外扩焦点光晕、悬停提示无斜面外框、拖放目标外线）。 */
     public static void chamferOutline(double x, double y, double w, double h, double cut, int corners,
                                       double thickness, int argb) {
-        if (w < 2.0 || h < 2.0 || thickness <= 0.0 || activeAlpha <= 0.004f) return;
-        int col = modulateAlpha(argb);
-        if (((col >>> 24) & 0xFF) <= 1) return;
-        beginFlatQuadBatch();
-        Tessellator t = Tessellator.instance;
-        t.startDrawingQuads();
-        emitChamferRing(t, x, y, w, h, cut, corners, thickness, col, col);
-        t.draw();
-        endFlatQuadBatch();
+        drawRoundedOutline(x, y, w, h, RtsTheme.isStoneborn() ? 0 : cut, (float) thickness, argb);
     }
 
-    /** 取景角（统一选中语言）：四角 L 形强调角标，切角处沿 45° 折行（单 Tessellator 批次）。 */
     public static void cornerBrackets(double x, double y, double w, double h,
                                       double arm, double thickness, double cut, int argb) {
         cornerBrackets(x, y, w, h, arm, thickness, cut, CORNERS_DIAG, argb);
@@ -665,139 +516,12 @@ public final class LiquidGlassRenderer {
 
     public static void cornerBrackets(double x, double y, double w, double h,
                                       double arm, double thickness, double cut, int corners, int argb) {
-        if (w < 4.0 || h < 4.0 || activeAlpha <= 0.004f) return;
-        int col = modulateAlpha(argb);
-        if (((col >>> 24) & 0xFF) <= 1) return;
-        double a = Math.max(3.0, Math.min(arm, Math.min(w, h) * 0.5));
-        double th = Math.max(1.0, thickness);
-        double c = Math.max(0.0, Math.min(cut, Math.min(w, h) * 0.45));
-        boolean tl = (corners & CORNER_TL) != 0 && c > 0.01;
-        boolean tr = (corners & CORNER_TR) != 0 && c > 0.01;
-        boolean br = (corners & CORNER_BR) != 0 && c > 0.01;
-        boolean bl = (corners & CORNER_BL) != 0 && c > 0.01;
-        double leg = Math.max(1.5, a - c * 0.5);
-
-        beginFlatQuadBatch();
-        Tessellator t = Tessellator.instance;
-        t.startDrawingQuads();
-        setTessColor(t, col);
-
-        // TL
-        if (tl) {
-            emitQuad(t, x, y + c, x + th, y + c, x + c, y + th, x + c, y);
-            emitRect(t, x + c, y, leg, th);
-            emitRect(t, x, y + c, th, leg);
-        } else {
-            emitRect(t, x, y, a, th);
-            emitRect(t, x, y, th, a);
-        }
-        // TR
-        if (tr) {
-            emitQuad(t, x + w - c, y, x + w - c, y + th, x + w - th, y + c, x + w, y + c);
-            emitRect(t, x + w - c - leg, y, leg, th);
-            emitRect(t, x + w - th, y + c, th, leg);
-        } else {
-            emitRect(t, x + w - a, y, a, th);
-            emitRect(t, x + w - th, y, th, a);
-        }
-        // BR
-        if (br) {
-            emitQuad(t, x + w - c, y + h, x + w, y + h - c, x + w - th, y + h - c, x + w - c, y + h - th);
-            emitRect(t, x + w - c - leg, y + h - th, leg, th);
-            emitRect(t, x + w - th, y + h - c - leg, th, leg);
-        } else {
-            emitRect(t, x + w - a, y + h - th, a, th);
-            emitRect(t, x + w - th, y + h - a, th, a);
-        }
-        // BL
-        if (bl) {
-            emitQuad(t, x, y + h - c, x + c, y + h, x + c, y + h - th, x + th, y + h - c);
-            emitRect(t, x + c, y + h - th, leg, th);
-            emitRect(t, x, y + h - c - leg, th, leg);
-        } else {
-            emitRect(t, x, y + h - th, a, th);
-            emitRect(t, x, y + h - a, th, a);
-        }
-
-        t.draw();
-        endFlatQuadBatch();
+        if (RtsTheme.isStoneborn()) SkinSprite.SELECTOR.draw(x, y, w, h, argb);
+        else CozyTextures.RING.draw(x, y, w, h, argb, thickness > 1 ? 1 : .72);
     }
 
-    /** 警示斜纹：45° 方向 4px 宽交替条纹（单 Tessellator 批次，几何精确裁切到 [x, x+w]×[y, y+h]）。 */
     public static void hazardStrip(double x, double y, double w, double h, int hazardA, int hazardB, float alpha) {
-        if (w <= 0.0 || h <= 0.0 || activeAlpha <= 0.004f) return;
-        int colA = modulateAlpha(RtsTheme.withAlpha(hazardA, alpha));
-        int colB = modulateAlpha(RtsTheme.withAlpha(hazardB, alpha));
-        if (((colA >>> 24) & 0xFF) <= 1 && ((colB >>> 24) & 0xFF) <= 1) return;
-
-        final double stripeW = 4.0;
-        final double period = stripeW * 2.0;
-        double start = -h;
-        double end = w + period;
-
-        beginFlatQuadBatch();
-        Tessellator t = Tessellator.instance;
-        t.startDrawingQuads();
-        // 先铺 B 底色，再按 45° 叠加 A 斜纹条（零锯齿，完全贴合任意宽度矩形）
-        if (((colB >>> 24) & 0xFF) > 1) {
-            setTessColor(t, colB);
-            emitRect(t, x, y, w, h);
-        }
-        if (((colA >>> 24) & 0xFF) > 1) {
-            setTessColor(t, colA);
-            double[] px = new double[8];
-            double[] py = new double[8];
-            double[] qx = new double[8];
-            double[] qy = new double[8];
-            for (double s = start; s < end; s += period) {
-                // 45° 平行四边形（局部坐标 [0..w]×[0..h]）
-                px[0] = s;            py[0] = 0.0;
-                px[1] = s + stripeW;  py[1] = 0.0;
-                px[2] = s + stripeW + h; py[2] = h;
-                px[3] = s + h;        py[3] = h;
-                int n = clipPolyX(px, py, 4, 0.0, true, qx, qy);
-                n = clipPolyX(qx, qy, n, w, false, px, py);
-                if (n < 3) continue;
-                if (n == 3) {
-                    emitQuad(t, x + px[0], y + py[0], x + px[1], y + py[1],
-                            x + px[2], y + py[2], x + px[2], y + py[2]);
-                } else if (n == 4) {
-                    emitQuad(t, x + px[0], y + py[0], x + px[1], y + py[1],
-                            x + px[2], y + py[2], x + px[3], y + py[3]);
-                } else {
-                    emitQuad(t, x + px[0], y + py[0], x + px[1], y + py[1],
-                            x + px[2], y + py[2], x + px[3], y + py[3]);
-                    emitQuad(t, x + px[0], y + py[0], x + px[3], y + py[3],
-                            x + px[4], y + py[4], x + px[n > 5 ? 5 : 4], y + py[n > 5 ? 5 : 4]);
-                }
-            }
-        }
-        t.draw();
-        endFlatQuadBatch();
-    }
-
-    private static int clipPolyX(double[] inX, double[] inY, int n, double edgeX, boolean keepGreater,
-                                 double[] outX, double[] outY) {
-        if (n == 0) return 0;
-        int outN = 0;
-        for (int i = 0; i < n; i++) {
-            int j = (i + 1) % n;
-            double x1 = inX[i], y1 = inY[i];
-            double x2 = inX[j], y2 = inY[j];
-            boolean in1 = keepGreater ? x1 >= edgeX : x1 <= edgeX;
-            boolean in2 = keepGreater ? x2 >= edgeX : x2 <= edgeX;
-            if (in1) {
-                outX[outN] = x1; outY[outN] = y1; outN++;
-            }
-            if (in1 != in2) {
-                double denom = x2 - x1;
-                double t = Math.abs(denom) < 1e-9 ? 0.0 : (edgeX - x1) / denom;
-                outX[outN] = edgeX;
-                outY[outN] = y1 + (y2 - y1) * t;
-                outN++;
-            }
-        }
-        return outN;
+        drawRoundedRect(x, y, w, h, RtsTheme.isStoneborn() ? 0 : Math.min(w, h) * .5, RtsTheme.withAlpha(hazardA, alpha));
     }
 
     /**
@@ -872,104 +596,18 @@ public final class LiquidGlassRenderer {
         emitQuad(t, cx - k, cy + r, cx + k, cy + r, cx + r, cy + k, cx - r, cy + k);
     }
 
-    /** 窗口与弹窗四角内侧的 2×2 铆点（距切角斜边 3px，单批次）。 */
-    public static void drawRivets(double x, double y, double w, double h, double cut, int argb) {
-        if (w < 24.0 || h < 24.0 || activeAlpha <= 0.004f) return;
-        int col = modulateAlpha(argb);
-        if (((col >>> 24) & 0xFF) <= 1) return;
-        double off = Math.max(4.0, cut * 0.5 + 3.0);
-        beginFlatQuadBatch();
-        Tessellator t = Tessellator.instance;
-        t.startDrawingQuads();
-        setTessColor(t, col);
-        emitRect(t, x + off, y + off, 2.0, 2.0);
-        emitRect(t, x + w - off - 2.0, y + off, 2.0, 2.0);
-        emitRect(t, x + w - off - 2.0, y + h - off - 2.0, 2.0, 2.0);
-        emitRect(t, x + off, y + h - off - 2.0, 2.0, 2.0);
-        t.draw();
-        endFlatQuadBatch();
-    }
+    /** 旧版装饰入口。四角与装饰已包含在各自的图集内。 */
+    public static void drawRivets(double x, double y, double w, double h, double cut, int argb) {}
 
-    /** 凹槽分隔线：1px 暗线 + 紧邻 1px 高光线（单批次）。 */
+    public static void drawBlueprintGrid(double x, double y, double w, double h, int dotArgb) {}
+
     public static void drawGrooveLine(double x, double y, double length, boolean horizontal,
                                       int darkArgb, int lightArgb) {
-        if (length <= 0.0 || activeAlpha <= 0.004f) return;
-        int d = modulateAlpha(darkArgb);
-        int l = modulateAlpha(lightArgb);
-        beginFlatQuadBatch();
-        Tessellator t = Tessellator.instance;
-        t.startDrawingQuads();
-        if (((d >>> 24) & 0xFF) > 1) {
-            setTessColor(t, d);
-            if (horizontal) emitRect(t, x, y, length, 1.0);
-            else emitRect(t, x, y, 1.0, length);
-        }
-        if (((l >>> 24) & 0xFF) > 1) {
-            setTessColor(t, l);
-            if (horizontal) emitRect(t, x, y + 1.0, length, 1.0);
-            else emitRect(t, x + 1.0, y, 1.0, length);
-        }
-        t.draw();
-        endFlatQuadBatch();
+        drawRoundedRect(x, y, horizontal ? length : 1, horizontal ? 1 : length, 0, darkArgb);
     }
 
-    /** 两端 45° 切角的 3px 强调条（用于激活页签底条、选中列表行左侧条、Toast 左侧条）。 */
     public static void drawChamferBar(double x, double y, double w, double h, boolean horizontal, int argb) {
-        if (w <= 0.0 || h <= 0.0 || activeAlpha <= 0.004f) return;
-        int col = modulateAlpha(argb);
-        if (((col >>> 24) & 0xFF) <= 1) return;
-        beginFlatQuadBatch();
-        Tessellator t = Tessellator.instance;
-        t.startDrawingQuads();
-        setTessColor(t, col);
-        if (horizontal) {
-            double c = Math.min(h, w * 0.25);
-            emitQuad(t, x, y + h, x + w, y + h, x + w - c, y, x + c, y);
-        } else {
-            double c = Math.min(w, h * 0.25);
-            emitQuad(t, x, y + h, x + w, y + h - c, x + w, y + c, x, y);
-        }
-        t.draw();
-        endFlatQuadBatch();
-    }
-
-    /** 窗口正文空白区的 8px 间距 1px 蓝图点阵（深色主题 3% 透明度，单四边形重复纹理）。 */
-    public static void drawBlueprintGrid(double x, double y, double w, double h, int dotArgb) {
-        if (w <= 8.0 || h <= 8.0 || activeAlpha <= 0.004f) return;
-        int col = modulateAlpha(dotArgb);
-        int alpha = (col >>> 24) & 0xFF;
-        if (alpha <= 0) return;
-
-        GL11.glEnable(GL11.GL_TEXTURE_2D);
-        if (blueprintGridTexId == 0) {
-            BufferedImage tile = new BufferedImage(8, 8, BufferedImage.TYPE_INT_ARGB);
-            tile.setRGB(0, 0, 0xFFFFFFFF);
-            blueprintGridTexId = TextureUtil.glGenTextures();
-            TextureUtil.uploadTextureImageAllocate(blueprintGridTexId, tile, false, false);
-            GL11.glBindTexture(GL11.GL_TEXTURE_2D, blueprintGridTexId);
-            GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_MIN_FILTER, GL11.GL_NEAREST);
-            GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_MAG_FILTER, GL11.GL_NEAREST);
-            GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_WRAP_S, GL11.GL_REPEAT);
-            GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_WRAP_T, GL11.GL_REPEAT);
-        } else {
-            GL11.glBindTexture(GL11.GL_TEXTURE_2D, blueprintGridTexId);
-        }
-        GL11.glDisable(GL11.GL_ALPHA_TEST);
-        GL11.glEnable(GL11.GL_BLEND);
-        GL11.glDisable(GL11.GL_CULL_FACE);
-        GL11.glDisable(GL11.GL_LIGHTING);
-        OpenGlHelper.glBlendFunc(GL11.GL_SRC_ALPHA, GL11.GL_ONE_MINUS_SRC_ALPHA,
-                GL11.GL_ONE, GL11.GL_ONE_MINUS_SRC_ALPHA);
-        GL11.glColor4f(((col >> 16) & 255) / 255f, ((col >> 8) & 255) / 255f, (col & 255) / 255f, alpha / 255f);
-        double u = w / 8.0, v = h / 8.0;
-        Tessellator t = Tessellator.instance;
-        t.startDrawingQuads();
-        t.addVertexWithUV(x, y + h, 0.0, 0.0, v);
-        t.addVertexWithUV(x + w, y + h, 0.0, u, v);
-        t.addVertexWithUV(x + w, y, 0.0, u, 0.0);
-        t.addVertexWithUV(x, y, 0.0, 0.0, 0.0);
-        t.draw();
-        GL11.glColor4f(1f, 1f, 1f, 1f);
+        drawRoundedRect(x, y, w, h, Math.min(w, h) * .5, argb);
     }
 
     /** 进度条 45° 扫光带（仅在动画开启且任务进行中时绘制）。 */
@@ -1224,6 +862,154 @@ public final class LiquidGlassRenderer {
     // =========================================================================
     //  内部四边形与九宫格批处理辅助方法（纯 GL_QUADS，零 GL_TRIANGLE_FAN）
     // =========================================================================
+
+    /** 由原版 TextureManager 管理重载和释放。滤镜只在资源上传时设定，不在每个槽位重复修改。 */
+    private static final class SkinTexture extends AbstractTexture {
+        private final ResourceLocation path;
+
+        SkinTexture(ResourceLocation path) { this.path = path; }
+
+        @Override public void loadTexture(IResourceManager resources) throws IOException {
+            var prepared = SKIN_CPU.remove(path);
+            CozyTextures.Pixels data;
+            try (var stream = resources.getResource(path).getInputStream()) {
+                data = CozyTextures.Pixels.read(stream.readAllBytes(), prepared);
+            }
+            deleteGlTexture();
+            glTextureId = allocateLinearClampTexture(data.width(), data.height());
+            uploadSubImagePixels(glTextureId, 0, 0, data.width(), data.height(), data.argb());
+        }
+    }
+
+    private static ITextureObject skinTexture(ResourceLocation path) {
+        var manager = Minecraft.getMinecraft().getTextureManager();
+        var texture = manager.getTexture(path);
+        if (texture == null) {
+            manager.loadTexture(path, new SkinTexture(path));
+            texture = manager.getTexture(path);
+        }
+        return texture;
+    }
+
+    private static void beginSkin(int texture, int tint) {
+        beginTexturedState(texture);
+        GL11.glColor4f((tint >> 16 & 255) / 255f, (tint >> 8 & 255) / 255f, (tint & 255) / 255f, (tint >>> 24) / 255f);
+        Tessellator.instance.startDrawingQuads();
+    }
+
+    private static void endSkin() {
+        Tessellator.instance.draw();
+        GL11.glColor4f(1, 1, 1, 1);
+    }
+
+    /** 一次绑定、一次提交。非正方形素材、图集分区及多帧贴图各自计算 UV。 */
+    static void drawCozy(CozyTextures sprite, double x, double y, double w, double h,
+                         int tint, double density, int frame) {
+        int color = modulateAlpha(tint);
+        if (w <= 0 || h <= 0 || color >>> 24 <= 1) return;
+        beginSkin(skinTexture(sprite.resource).getGlTextureId(), color);
+        emitCozy(sprite, x, y, w, h, density, frame);
+        endSkin();
+    }
+
+    /** 两套风格都只计算一次库存底槽的 UV，每格一个四边形，全屏一次提交。 */
+    static void drawSlotGrid(int columns, int pitch, int count, int insetY) {
+        if (columns <= 0 || pitch <= 2 || count <= 0 || activeAlpha <= .004f) return;
+        int texture;
+        double u0, v0, u1, v1;
+        if (RtsTheme.isStoneborn()) {
+            var sprite = SkinSprite.SLOT;
+            texture = StonebornPack.texture(sprite);
+            var r = StonebornPack.external() ? sprite.external : sprite.local;
+            u0 = r.u(0);
+            v0 = r.v(0);
+            u1 = r.u(r.parts());
+            v1 = r.v(r.parts());
+        } else {
+            var sprite = CozyTextures.SLOT;
+            texture = skinTexture(sprite.resource).getGlTextureId();
+            u0 = sprite.u(0);
+            v0 = sprite.v(0, 0);
+            u1 = sprite.u(3);
+            v1 = sprite.v(3, 0);
+        }
+        Tessellator t = Tessellator.instance;
+        beginSkin(texture, modulateAlpha(0xFFFFFFFF));
+        for (int i = 0; i < count; i++) {
+            int x = i % columns * pitch + 1;
+            int y = i / columns * pitch + 1 - insetY;
+            emitRegion(t, x, y, x + pitch - 2, y + pitch - 2, u0, v0, u1, v1);
+        }
+        endSkin();
+    }
+
+    private static void emitCozy(CozyTextures sprite, double x, double y, double w, double h,
+                                 double density, int frame) {
+        Tessellator t = Tessellator.instance;
+        if (sprite.side == 0 || (w == h && (sprite == CozyTextures.SLOT || sprite == CozyTextures.SLOT_ACTIVE))) {
+            // 物品栏内的方形原图直接采样，避免密集库存每格多发八个四边形。
+            emitRegion(t, x, y, x + w, y + h, sprite.u(0), sprite.v(0, frame), sprite.u(3), sprite.v(3, frame));
+            return;
+        }
+        double scale = sprite.scale(w, h, density);
+        double side = scale * sprite.side;
+        double y0 = y, v0 = sprite.v(0, frame);
+        for (int row = 0; row < 3; row++) {
+            double y1 = row == 0 ? y + sprite.top * scale : row == 1 ? y + h - sprite.bottom * scale : y + h;
+            double v1 = sprite.v(row + 1, frame);
+            double x0 = x, u0 = sprite.u(0);
+            for (int col = 0; col < 3; col++) {
+                double x1 = col == 0 ? x + side : col == 1 ? x + w - side : x + w;
+                double u1 = sprite.u(col + 1);
+                emitRegion(t, x0, y0, x1, y1, u0, v0, u1, v1);
+                x0 = x1;
+                u0 = u1;
+            }
+            y0 = y1;
+            v0 = v1;
+        }
+    }
+
+    static void drawSkin(SkinSprite sprite, double x, double y, double w, double h, int tint) {
+        int color = modulateAlpha(tint);
+        if (w <= 0 || h <= 0 || color >>> 24 <= 1) return;
+        beginSkin(StonebornPack.texture(sprite), color);
+        emitSkin(sprite, x, y, w, h);
+        endSkin();
+    }
+
+    private static void emitSkin(SkinSprite sprite, double x, double y, double w, double h) {
+        Tessellator t = Tessellator.instance;
+        var r = StonebornPack.external() ? sprite.external : sprite.local;
+        int parts = r.parts();
+        if (parts == 1 || w == h && sprite == SkinSprite.SLOT) {
+            emitRegion(t, x, y, x + w, y + h, r.u(0), r.v(0), r.u(parts), r.v(parts));
+            return;
+        }
+        double y0 = y, v0 = r.v(0);
+        for (int row = 1; row <= parts; row++) {
+            double y1 = y + r.at(row, h, r.cap());
+            double v1 = r.v(row);
+            double x0 = x, u0 = r.u(0);
+            for (int col = 1; col <= parts; col++) {
+                double x1 = x + r.at(col, w, r.side());
+                double u1 = r.u(col);
+                if (x1 > x0 && y1 > y0) emitRegion(t, x0, y0, x1, y1, u0, v0, u1, v1);
+                x0 = x1;
+                u0 = u1;
+            }
+            y0 = y1;
+            v0 = v1;
+        }
+    }
+
+    private static void emitRegion(Tessellator t, double x0, double y0, double x1, double y1,
+                                   double u0, double v0, double u1, double v1) {
+        t.addVertexWithUV(x0, y1, 0, u0, v1);
+        t.addVertexWithUV(x1, y1, 0, u1, v1);
+        t.addVertexWithUV(x1, y0, 0, u1, v0);
+        t.addVertexWithUV(x0, y0, 0, u0, v0);
+    }
 
     private static void beginTexturedState(int texId) {
         GL11.glEnable(GL11.GL_TEXTURE_2D);
@@ -1529,12 +1315,30 @@ public final class LiquidGlassRenderer {
         return circleRingTexId;
     }
 
-    /**
-     * 在后台纯 CPU 预光栅化常用的 TRM-UI 九宫格填充、细线描边与三趟高斯阴影贴图块
-     * （零 OpenGL 调用；100% 线程安全且支持无头测试）。
-     */
-    static int prewarmCommonPatchesCpu() {
+    /** 在后台只准备当前风格。外置包的启用顺序和实际数据由渲染线程核对。 */
+    private static int prewarmSkinCpu() {
+        if (RtsTheme.isStoneborn()) {
+            StonebornPack.prewarm();
+            return 1;
+        }
         int count = 0;
+        for (var sprite : CozyTextures.values()) {
+            var path = sprite.resource;
+            if (SKIN_CPU.containsKey(path)) continue;
+            try (var input = CozyTextures.class.getResourceAsStream("/assets/gtnhrts/" + path.getResourcePath())) {
+                if (input == null) continue;
+                SKIN_CPU.put(path, CozyTextures.Pixels.read(input.readAllBytes(), null));
+                count++;
+            } catch (IOException ignored) {
+                // 开发环境或资源包可能只在 Minecraft 资源管理器中提供此图片，首次绘制时再载入。
+            }
+        }
+        return count;
+    }
+
+    /** 后台仅计算像素。所有纹理上传都在渲染线程进行。 */
+    static int prewarmCommonPatchesCpu() {
+        int count = prewarmSkinCpu();
         int[] fillRadii = { 1, 2, 3, 4, 6, 7, 8, 9, 10, 12, 14, 16, 18, 19, 20 };
         for (int r : fillRadii) {
             if (!FILL_CPU.containsKey(r)) {
@@ -1574,13 +1378,27 @@ public final class LiquidGlassRenderer {
 
     /** 当仍有预光栅化 CPU 贴图块等待渲染线程按预算上传至 GPU 时返回 true。 */
     static boolean hasPendingPatchUploads() {
-        return !FILL_CPU.isEmpty() || !STROKE_CPU.isEmpty() || !SHADOW_CPU.isEmpty()
+        return StonebornPack.pending() || !SKIN_CPU.isEmpty() || !FILL_CPU.isEmpty() || !STROKE_CPU.isEmpty() || !SHADOW_CPU.isEmpty()
                 || (circleRingCpuImg != null && circleRingTexId == 0);
     }
 
     /** 仅限渲染线程：在 {@code deadlineNs} 时间预算内将预光栅化九宫格贴图块上传至 GL。 */
     static int uploadPendingPatchesBudgeted(long deadlineNs) {
         int uploaded = 0;
+        if (RtsTheme.isStoneborn()) {
+            if (!SKIN_CPU.isEmpty()) SKIN_CPU.clear();
+            if (StonebornPack.pending()) {
+                StonebornPack.warmOnRenderThread();
+                uploaded++;
+            }
+        } else if (StonebornPack.pending()) StonebornPack.clearPending();
+        for (var path : SKIN_CPU.keySet()) {
+            if (uploaded > 0 && System.nanoTime() >= deadlineNs) return uploaded;
+            skinTexture(path);
+            // 若玩家比预热更早打开界面，该纹理已存在且不会经过 loadTexture。
+            SKIN_CPU.remove(path);
+            uploaded++;
+        }
         for (Iterator<Map.Entry<Integer, BufferedImage>> it = FILL_CPU.entrySet().iterator(); it.hasNext(); ) {
             if (uploaded > 0 && System.nanoTime() >= deadlineNs) return uploaded;
             Map.Entry<Integer, BufferedImage> e = it.next();
@@ -1683,11 +1501,15 @@ public final class LiquidGlassRenderer {
 
     /** 仅限渲染线程：一次性分配带线性过滤与边缘钳制（clamp-to-edge）的 2D RGBA 纹理。 */
     static int allocateLinearClampTexture(int width, int height) {
+        return allocateClampTexture(width, height, GL11.GL_LINEAR);
+    }
+
+    static int allocateClampTexture(int width, int height, int filter) {
         int texId = TextureUtil.glGenTextures();
         TextureUtil.allocateTexture(texId, width, height);
         GL11.glBindTexture(GL11.GL_TEXTURE_2D, texId);
-        GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_MIN_FILTER, GL11.GL_LINEAR);
-        GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_MAG_FILTER, GL11.GL_LINEAR);
+        GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_MIN_FILTER, filter);
+        GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_MAG_FILTER, filter);
         GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_WRAP_S, GL12.GL_CLAMP_TO_EDGE);
         GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_WRAP_T, GL12.GL_CLAMP_TO_EDGE);
         return texId;

@@ -1,13 +1,22 @@
 package com.gtnhrts.production.execution.actions;
 
+import com.gtnhrts.navigation.NavigationEngine;
+import com.gtnhrts.production.execution.HeadlessContainerHelper;
 import com.gtnhrts.production.execution.gui.ChestWindowSync;
 import com.gtnhrts.world.BlockPos3;
 import com.gtnhrts.world.StorageAccessConfig;
+import com.gtnhrts.world.WorkChunks;
+import com.gtnhrts.world.WorkRange;
 import com.gtnhrts.world.WorldStation;
 import net.minecraft.block.Block;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.entity.EntityClientPlayerMP;
+import net.minecraft.client.multiplayer.WorldClient;
 import net.minecraft.entity.player.InventoryPlayer;
 import net.minecraft.inventory.ContainerChest;
 import net.minecraft.inventory.InventoryBasic;
+import net.minecraft.item.ItemBlock;
+import net.minecraft.item.ItemStack;
 import net.minecraft.tileentity.TileEntityChest;
 import net.minecraft.world.World;
 import net.minecraft.world.chunk.Chunk;
@@ -17,6 +26,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.io.File;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.anyInt;
@@ -174,18 +184,102 @@ class InspectionVisitTest {
         var neighbor = mock(Chunk.class);
         neighbor.isChunkLoaded = true;
         when(world.getChunkFromChunkCoords(1, 0)).thenReturn(neighbor);
+        var walk = new WalkAndOpenAction(edge, "投料");
+        assertTrue(walk.canOpenChest(world, rules));
         var visit = InspectionVisit.start(world, edge, rules, edge);
         assertNotNull(visit);
         for (int i = 0; i < 5; i++) visit.tickExpired();
         neighbor.isChunkLoaded = false;
         assertTrue(world.blockExists(16, 64, 7));
+        assertFalse(walk.canOpenChest(world, rules));
         assertFalse(visit.valid(world, rules, edge));
         var empty = mock(EmptyChunk.class);
         empty.isChunkLoaded = true;
         when(world.getChunkFromChunkCoords(1, 0)).thenReturn(empty);
+        assertFalse(walk.canOpenChest(world, rules));
         assertFalse(visit.exclude(world, rules, edge));
         assertNull(InspectionVisit.start(world, edge, rules, edge));
         assertTrue(rules.removedPositions(true).isEmpty());
+    }
+
+    @Test void openingRechecksBothTheLivePairAndTeamRangeAfterWalking() {
+        var edge = new BlockPos3(15, 64, 7);
+        var far = edge.offset(1, 0, 0);
+        var chunk = mock(Chunk.class);
+        chunk.isChunkLoaded = true;
+        when(world.getChunkFromChunkCoords(1, 0)).thenReturn(chunk);
+        var block = mock(Block.class);
+        when(world.getBlock(edge.x, edge.y, edge.z)).thenReturn(block);
+        when(world.getTileEntity(edge.x, edge.y, edge.z)).thenReturn(chest);
+        var access = mock(StorageAccessConfig.class);
+        when(access.inStorageRange(edge, null)).thenReturn(true);
+        var walk = WalkAndOpenAction.storage(edge, "取料", null);
+        assertTrue(walk.canOpenChest(world, access));
+
+        // 出发时是单箱，抵达前跨区块拼箱。未重扫时，即使旧单箱仍在范围内也不能开。
+        when(world.getBlock(far.x, far.y, far.z)).thenReturn(block);
+        when(world.getTileEntity(far.x, far.y, far.z)).thenReturn(new TileEntityChest());
+        assertFalse(walk.canOpenChest(world, access));
+        when(access.chestPartner(edge)).thenReturn(far);
+        when(access.inStorageRange(edge, null)).thenReturn(false);
+        assertFalse(walk.canOpenChest(world, access));
+        when(access.inStorageRange(edge, null)).thenReturn(true);
+        assertTrue(walk.canOpenChest(world, access));
+        when(world.getTileEntity(far.x, far.y, far.z)).thenReturn(null);
+        assertFalse(walk.canOpenChest(world, access));
+    }
+
+    @Test void claimCheckAppliesOnlyToPhysicalAutomaticVisitsAndCancelsBeforeTheClick() throws Exception {
+        var access = mock(StorageAccessConfig.class);
+        var nearby = WorkChunks.following(WorkRange.THREE);
+        var claimed = nearby.withClaims(Set.of(WorkChunks.Cell.at(a)));
+        var storage = WalkAndOpenAction.storage(a, "ME", null);
+        var apiary = WalkAndOpenAction.automatic(a, "Apiary", null);
+        var mc = mock(Minecraft.class);
+        mc.thePlayer = mock(EntityClientPlayerMP.class);
+        mc.theWorld = mock(WorldClient.class);
+        var navigation = mock(NavigationEngine.class);
+        try (var config = mockStatic(StorageAccessConfig.class); var nav = mockStatic(NavigationEngine.class);
+             var windows = mockStatic(HeadlessContainerHelper.class)) {
+            config.when(StorageAccessConfig::get).thenReturn(access);
+            nav.when(NavigationEngine::get).thenReturn(navigation);
+            when(access.workChunks()).thenReturn(nearby);
+            assertTrue(WalkAndOpenAction.automatic(a.offset(512, 0, 0), "Apiary", null).hasTeamAccess());
+            when(access.workChunks()).thenReturn(claimed);
+            assertTrue(storage.hasTeamAccess());
+            assertTrue(apiary.hasTeamAccess());
+            assertFalse(WalkAndOpenAction.automatic(a.offset(16, 0, 0), "Apiary", null).hasTeamAccess());
+
+            // 快捷栏全是可放置方块。模拟借用 9 号空格，发右键前领地失效。
+            var bag = mc.thePlayer.inventory = new InventoryPlayer(mc.thePlayer);
+            var block = new ItemBlock(mock(Block.class));
+            for (int i = 0; i < 9; i++) bag.mainInventory[i] = new ItemStack(block);
+            windows.when(() -> HeadlessContainerHelper.swapMainInventoryToHotbar(mc, 9, 8)).thenAnswer(call -> {
+                bag.currentItem = 8;
+                bag.mainInventory[9] = bag.mainInventory[8];
+                bag.mainInventory[8] = null;
+                return true;
+            });
+            windows.when(() -> HeadlessContainerHelper.findPlayerInventoryContainerSlot(mc, 9)).thenReturn(9);
+            var select = WalkAndOpenAction.class.getDeclaredMethod("selectSafeInteractionHotbarSlot", Minecraft.class);
+            select.setAccessible(true);
+            assertEquals(Boolean.TRUE, select.invoke(apiary, mc));
+            when(access.workChunks()).thenReturn(nearby.withClaims(Set.of()));
+            assertTrue(new WalkAndOpenAction(a, "手动核验").hasTeamAccess());
+            assertTrue(WalkAndOpenAction.storage(WorldStation.AE2_WIRELESS_POS, "ME", null).hasTeamAccess());
+            assertTrue(WalkAndOpenAction.storage(new BlockPos3(1, WorldStation.VIRTUAL_BACKPACK_Y, 0),
+                    "背包", null).hasTeamAccess());
+            assertEquals(IExecutionStep.Status.FAILED, storage.tick(mc));
+            var phase = WalkAndOpenAction.class.getDeclaredField("phase");
+            phase.setAccessible(true);
+            phase.set(apiary, java.util.Arrays.stream(phase.getType().getEnumConstants())
+                    .filter(value -> value.toString().equals("OPENING")).findFirst().orElseThrow());
+            assertEquals(IExecutionStep.Status.FAILED, apiary.tick(mc));
+            verify(navigation).cancel();
+            verify(navigation, never()).input();
+            windows.verify(() -> HeadlessContainerHelper.closeServerContainerSafely(mc));
+            windows.verify(() -> HeadlessContainerHelper.playerInventoryWindowClick(mc, 9, 8, 2));
+        }
     }
 
     @Test void doubleChestAcceptsEitherHalfOnlyWhileThePairMatches() {

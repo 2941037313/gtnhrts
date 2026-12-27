@@ -18,7 +18,6 @@ class TerminalDividersTest {
                 assertEquals(body, inventory ? view.inventory() : view.recipes());
                 assertNull(inventory ? view.recipes() : view.inventory());
                 assertFalse(view.sideBySide());
-                assertNull(view.switcher());
                 assertNull(view.divider());
                 assertNull(view.orderPanel());
                 assertEquals(CraftingLayout.fit(body, 490, inventory), CraftingLayout.page(body, true, 490, inventory));
@@ -27,10 +26,13 @@ class TerminalDividersTest {
     }
 
     @Test void globalSearchSeparatesInventoryPatternsAndQueue() {
-        var routes = List.of(LiquidCommanderScreen.Route.INVENTORY, LiquidCommanderScreen.Route.CRAFTING,
-                LiquidCommanderScreen.Route.QUEUE);
-        var terms = List.of(List.of("终端", "库存", "terminal", "inventory"),
-                List.of("样板", "配方", "合成", "我的配方", "patterns", "crafting"), List.of("队列", "合成队列", "queue", "orders"));
+        var routes = List.of(LiquidCommanderScreen.Route.HOME, LiquidCommanderScreen.Route.INVENTORY,
+                LiquidCommanderScreen.Route.CRAFTING, LiquidCommanderScreen.Route.QUEUE);
+        var terms = List.of(
+                List.of("总览", "合成队列", "队列", "overview", "orders", "queue", "Crafting queue", "QUEuE"),
+                List.of("终端", "库存", "terminal", "inventory"),
+                List.of("样板", "配方", "合成", "我的配方", "patterns", "crafting"),
+                List.of("合成树", "tree", "craft tree"));
         for (int i = 0; i < routes.size(); i++) {
             for (String term : terms.get(i)) {
                 var hits = routes.stream().filter(r -> LiquidCommanderScreen.GlobalSearchPolicy
@@ -40,21 +42,19 @@ class TerminalDividersTest {
         }
     }
 
-    @Test void switcherReplacesTheColumnHandleOnlyBelowTheMinimumCombinedWidth() {
+    @Test void narrowCombinedModeUsesTheExistingPrimaryTabsAndTheEntirePage() {
         int threshold = CraftingLayout.MIN_INVENTORY + CommanderBounds.GAP + CraftingLayout.MIN_RECIPES;
         var tiny = BODY.left(threshold - 1);
         for (boolean inventory : new boolean[]{true, false}) {
             var layout = CraftingLayout.fit(tiny, 500, inventory);
-            assertEquals(tiny.top(CraftingLayout.HEADER), layout.switcher());
             assertNull(layout.divider());
             assertNull(layout.orderPanel());
             assertNull(inventory ? layout.recipes() : layout.inventory());
-            assertEquals(tiny.below(CraftingLayout.SEPARATION), inventory ? layout.inventory() : layout.recipes());
+            assertEquals(tiny, inventory ? layout.inventory() : layout.recipes());
         }
         var split = CraftingLayout.fit(BODY.left(threshold));
-        assertEquals(4, VirtualGrid.columns(split.recipes(), OrderBoard.TILE_WIDTH));
+        assertEquals(3, VirtualGrid.columns(split.recipes(), OrderBoard.TILE_WIDTH));
         assertNotNull(split.divider());
-        assertNull(split.switcher());
     }
 
     @Test void columnExtremesPreserveBothPanesAndAllBackpackHitBoxes() {

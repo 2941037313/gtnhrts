@@ -11,6 +11,7 @@ import com.gtnhrts.navigation.control.InputOverrideHandler;
 import com.gtnhrts.production.execution.GtnhToolMatchLogic;
 import com.gtnhrts.production.execution.HeadlessContainerHelper;
 import com.gtnhrts.production.execution.TankContainerFill;
+import com.gtnhrts.production.execution.gui.InventoryReturnSync;
 import com.gtnhrts.production.recipe.ItemKey;
 import com.gtnhrts.production.recipe.ItemKeyAdapter;
 import com.gtnhrts.production.recipe.ProductionPlan;
@@ -41,6 +42,10 @@ public final class WaterFillAction implements IExecutionStep {
     public static final class PacingPolicy {
         public static final int MIN_COOLDOWN_TICKS = 1;
         public static final int MAX_SETTLE_TICKS = 6;
+        // 2x2 无限水源再生需 5 个服务端 tick，叠加上行/下行回包延迟，水源重判等待应高于普通方块。
+        public static final int LIQUID_RETRY_TICKS = 12;
+        // 刚关闭工作台/储物箱或完成快捷栏换位后，允许服务端背包同步补发落地后再判定缺桶。
+        public static final int INITIAL_SYNC_TICKS = 20;
         // EnderIO 2.10 的再生蓄水池每 20 个服务端 tick 才补一桶。
         public static final int RESERVOIR_RETRY_TICKS = 30;
         public static final int INVENTORY_SYNC_TICKS = 40;
@@ -52,6 +57,36 @@ public final class WaterFillAction implements IExecutionStep {
         }
 
         private PacingPolicy() {}
+
+        public static boolean shouldWaitForMissingEmpty(int attempts, int missingEmptyTicks, boolean cursorOccupied) {
+            if (cursorOccupied && missingEmptyTicks < INVENTORY_SYNC_TICKS) {
+                return true;
+            }
+            int limit = attempts > 0 ? INVENTORY_SYNC_TICKS : INITIAL_SYNC_TICKS;
+            return missingEmptyTicks < limit;
+        }
+
+        public static int settleRetryTicks(boolean targetIsLiquid,
+                                           boolean enderReservoir,
+                                           boolean standaloneTank,
+                                           boolean emptyDecreased) {
+            if (standaloneTank || emptyDecreased) {
+                return INVENTORY_SYNC_TICKS;
+            }
+            if (enderReservoir) {
+                return RESERVOIR_RETRY_TICKS;
+            }
+            if (targetIsLiquid) {
+                return LIQUID_RETRY_TICKS;
+            }
+            return MAX_SETTLE_TICKS;
+        }
+
+        public static boolean isMissingEmptyContainerFailure(String reason) {
+            if (reason == null || reason.isEmpty()) return false;
+            return (reason.contains("本批打水已取得 ") && reason.contains("，背包还缺 "))
+                    || (reason.contains("Filled ") && reason.contains("; missing ") && reason.contains(" more "));
+        }
 
         public static StepDecision evaluateSettleTick(int settleTicksElapsed,
                                                       int countBeforeClick,
@@ -104,6 +139,7 @@ public final class WaterFillAction implements IExecutionStep {
     private int countBeforeClick;
     private int emptyBeforeClick;
     private int missingEmptyTicks;
+    private int swapFailTicks;
     private boolean openedTankGui;
     private int swapWaitTicks;
     private int waterRegenWaitTicks;
@@ -187,6 +223,16 @@ public final class WaterFillAction implements IExecutionStep {
 
     public WorldStation getStation() {
         return station;
+    }
+
+    public ItemKey getInputKey() {
+        return inputKey;
+    }
+
+    public int requiredEmptyBuckets() {
+        int remaining = Math.max(0, expectedOutputCount);
+        if (remaining <= 0) return 0;
+        return outputKey != null && outputKey.isFluid() ? 1 + (remaining - 1) / 1000 : remaining;
     }
 
     private WorldStation nextSource(Minecraft mc) {
@@ -349,11 +395,10 @@ public final class WaterFillAction implements IExecutionStep {
                     openedTankGui = true;
                     HeadlessContainerHelper.closeServerContainerSafely(mc);
                 }
-                int retryAfter = isEnderReservoir(targetBlock) ? PacingPolicy.RESERVOIR_RETRY_TICKS : PacingPolicy.MAX_SETTLE_TICKS;
                 boolean standalone = !targetIsLiquid && UnifiedStorageBridge.isStandaloneFluidTank(
                         mc.theWorld.getTileEntity(pos.x, pos.y, pos.z));
-                if (standalone) retryAfter = PacingPolicy.INVENTORY_SYNC_TICKS;
-                if (countEmptyInputs(mc) < emptyBeforeClick) retryAfter = PacingPolicy.INVENTORY_SYNC_TICKS;
+                int retryAfter = PacingPolicy.settleRetryTicks(
+                        targetIsLiquid, isEnderReservoir(targetBlock), standalone, countEmptyInputs(mc) < emptyBeforeClick);
                 PacingPolicy.StepDecision dec = PacingPolicy.evaluateSettleTick(
                         settleElapsedTicks, countBeforeClick, nowCount, initialOutputCount, expectedOutputCount, retryAfter);
                 if (dec == PacingPolicy.StepDecision.DONE) {
@@ -377,9 +422,9 @@ public final class WaterFillAction implements IExecutionStep {
                     return tryNextSource(mc);
                 }
                 phase = Phase.FILL_CONTAINER;
-                if (nowCount > countBeforeClick) {
-                    // 服务端已同步装满水的容器 -> 原地站定状态下立即触发下一次打水点击（仅需 2-3 tick/单元！）
-                    return performFillStep(mc, pos, targetBlock, targetIsLiquid);
+                if (nowCount > countBeforeClick && !targetIsLiquid) {
+                    // 非水源方块且服务端已同步装满水的容器 -> 原地站定状态下立即触发下一次打水点击
+                    return performFillStep(mc, pos, targetBlock, false);
                 }
                 return Status.RUNNING;
             }
@@ -397,9 +442,16 @@ public final class WaterFillAction implements IExecutionStep {
             swapWaitTicks--;
             return Status.RUNNING;
         }
+        if (InventoryReturnSync.waiting(mc.thePlayer)) {
+            return Status.RUNNING;
+        }
         int slot = findInputSlot(mc);
         if (slot < 0) {
-            if (attempts > 0 && ++missingEmptyTicks < PacingPolicy.INVENTORY_SYNC_TICKS) return Status.RUNNING;
+            boolean cursorOccupied = mc.thePlayer.inventory.getItemStack() != null;
+            if (PacingPolicy.shouldWaitForMissingEmpty(attempts, missingEmptyTicks, cursorOccupied)) {
+                missingEmptyTicks++;
+                return Status.RUNNING;
+            }
             failureReason = com.gtnhrts.client.RtsI18n.zhEn("本批打水已取得 " + getProducedCount(mc) + "/"
                     + expectedOutputCount + "，背包还缺 " + remainingBuckets(mc) + " 个" + inputKey.displayName,
                     "Filled " + getProducedCount(mc) + "/" + expectedOutputCount + "; missing " + remainingBuckets(mc)
@@ -413,10 +465,21 @@ public final class WaterFillAction implements IExecutionStep {
         }
         if (slot >= 9) {
             int targetHotbar = 8;
-            HeadlessContainerHelper.swapMainInventoryToHotbar(mc, slot, targetHotbar);
+            if (!HeadlessContainerHelper.swapMainInventoryToHotbar(mc, slot, targetHotbar)) {
+                if (++swapFailTicks <= PacingPolicy.INITIAL_SYNC_TICKS) {
+                    swapWaitTicks = 2;
+                    return Status.RUNNING;
+                }
+                failureReason = com.gtnhrts.client.RtsI18n.zhEn(
+                        "无法将" + inputKey.displayName + "移至快捷栏（请检查窗口或光标物品）",
+                        "Could not move " + inputKey.displayName + " to hotbar");
+                return Status.FAILED;
+            }
+            swapFailTicks = 0;
             swapWaitTicks = 2;
             return Status.RUNNING;
         }
+        swapFailTicks = 0;
         if (mc.thePlayer.inventory.currentItem != slot) {
             mc.thePlayer.inventory.currentItem = slot;
             mc.playerController.updateController();
@@ -476,7 +539,10 @@ public final class WaterFillAction implements IExecutionStep {
                 ? aim.rotation
                 : Rotation.lookAt(eye.xCoord, eye.yCoord, eye.zCoord,
                         pos.x + 0.5, pos.y + 0.5, pos.z + 0.5);
-        if (mc.getNetHandler() != null) {
+        boolean serverOnlyLiquidBucket = targetIsLiquid
+                && !(held.getItem() instanceof net.minecraftforge.fluids.IFluidContainerItem)
+                && mc.getNetHandler() != null;
+        if (!serverOnlyLiquidBucket && mc.getNetHandler() != null) {
             mc.getNetHandler().addToSendQueue(new net.minecraft.network.play.client.C03PacketPlayer.C05PacketPlayerLook(
                     rot.yaw, rot.pitch, mc.thePlayer.onGround));
         }
@@ -496,6 +562,14 @@ public final class WaterFillAction implements IExecutionStep {
                         && ItemKeyAdapter.getContainedFluid(after) == null) {
                     InputOverrideHandler.sendUseItemFacing(mc, after, rot);
                 }
+            } else if (serverOnlyLiquidBucket) {
+                // 原版/匠魂水桶走 sendUseItem 会触发客户端本地预测，立即扣减空桶并伪造满桶；
+                // 若 2x2 水源尚未再生或服务端射线未命中，连续发包会被服务端回包清零并误报“背包缺桶”。
+                // 直接发送精确位置朝向同步与标准右键包，由服务端真实回包推进下一桶。
+                InputOverrideHandler.syncPlayerPosAndLookPacket(mc, rot);
+                mc.playerController.updateController();
+                mc.getNetHandler().addToSendQueue(new net.minecraft.network.play.client.C08PacketPlayerBlockPlacement(
+                        -1, -1, -1, 255, held, 0.0F, 0.0F, 0.0F));
             } else {
                 InputOverrideHandler.sendUseItemFacing(mc, held, rot);
             }

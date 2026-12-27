@@ -329,6 +329,9 @@ public final class RecipeStep {
     /** 可选的可合成工具耐久/等级品质评分（例如 GT 元工具 / 铁路撬棍，Bug #9）。 */
     public final int toolQualityScore;
     private volatile String successfulRouteSignature;
+    // 执行副本中的流体槽已经收窄为单项，再次校验时需识别同一份局部选材。
+    private String appliedSlotSignature;
+    boolean hasAppliedSlots(String signature) { return signature.equals(appliedSlotSignature); }
     private RecipeStep beforeToolSplit;
     // 仅在为已选站点创建的副本上记录。全局配方索引、手选签名保留真实的完整输入。
     private java.util.Map<ItemKey, Integer> supplied = java.util.Map.of();
@@ -457,11 +460,36 @@ public final class RecipeStep {
 
     /** 手动指定矿辞材料只收窄本次取料。成功记录仍需能识别配方表里的原始配方。 */
     RecipeStep withPinnedInputs(List<IngredientSpec> narrowedInputs, List<IngredientSpec> narrowedGrid) {
+        return withPinnedInputs(narrowedInputs, narrowedGrid, null);
+    }
+
+    RecipeStep withPinnedInputs(List<IngredientSpec> narrowedInputs, List<IngredientSpec> narrowedGrid,
+                                String slotSignature) {
         RecipeStep copy = new RecipeStep(recipeId, kind, machineId, minTier, requiredCircuit,
                 requiredHeat, requiresCleanroom, isRecycle, outputChance, actualFluidOutputSlots,
                 primaryOutputSlotIndex, durationTicks, narrowedInputs, narrowedGrid, shaped,
                 primaryOutput, primaryOutputCount, extraOutputs, toolQualityScore);
         copy.successfulRouteSignature = successfulRouteSignature();
+        copy.appliedSlotSignature = slotSignature;
+        copy.enderIo = enderIo;
+        copy.controllerItems = controllerItems;
+        copy.toolMaterial = toolMaterial;
+        copy.toolIcon = toolIcon;
+        copy.beforeToolSplit = beforeToolSplit;
+        copy.supplied = supplied;
+        copy.physical = physical;
+        return copy;
+    }
+
+    /** 覆盖样板实际收货的主产物（如 NEI 显示 IC2 铁板但机器实际产出 GT 铁板）。保留原配方身份以便匹配。 */
+    RecipeStep withPinnedOutput(ItemKey pinnedOutput) {
+        if (pinnedOutput == null || pinnedOutput.equals(primaryOutput)) return this;
+        RecipeStep copy = new RecipeStep(recipeId, kind, machineId, minTier, requiredCircuit,
+                requiredHeat, requiresCleanroom, isRecycle, outputChance, actualFluidOutputSlots,
+                primaryOutputSlotIndex, durationTicks, inputs, craftingGrid, shaped,
+                pinnedOutput, primaryOutputCount, extraOutputs, toolQualityScore);
+        copy.successfulRouteSignature = successfulRouteSignature();
+        copy.appliedSlotSignature = appliedSlotSignature;
         copy.enderIo = enderIo;
         copy.controllerItems = controllerItems;
         copy.toolMaterial = toolMaterial;

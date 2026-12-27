@@ -7,24 +7,29 @@ package com.gtnhrts.ui.kit.theme;
  * 取得颜色，避免两条路径逐渐形成不同的选中、悬停与空槽视觉。</p>
  */
 public final class BottomPanelToolStyle {
-    public static final UiColor HOTBAR_IDLE_BACKGROUND = new UiColor(0xAA1B1E25);
-    public static final UiColor HOTBAR_SELECTED_BACKGROUND = new UiColor(0xCC3A6E57);
-    public static final UiColor EMPTY_HAND_IDLE_BACKGROUND = new UiColor(0xB06F5146);
-    public static final UiColor EMPTY_HAND_SELECTED_BACKGROUND = new UiColor(0xCC9B604B);
-    public static final UiColor HOTBAR_BORDER_LIGHT = new UiColor(0xFF5E6874);
-    public static final UiColor EMPTY_HAND_BORDER_LIGHT = new UiColor(0xFFFFD0B0);
-    public static final UiColor PIN_BORDER_LIGHT = new UiColor(0xFF67758A);
-    public static final UiColor BORDER_DARK = new UiColor(0xFF0C0D10);
-    public static final UiColor PIN_EMPTY_BACKGROUND = new UiColor(0xAA1A1A1A);
-    public static final UiColor PIN_FILLED_BACKGROUND = new UiColor(0xAA253043);
-    public static final UiColor PIN_PAGER_OVERLAY = new UiColor(0xAA2C3A26);
-    public static final UiColor SELECTED_OVERLAY = new UiColor(0x3340FF80);
-    public static final UiColor HOVER_OVERLAY = new UiColor(0x22FFFFFF);
-    public static final UiColor EMPTY_HAND_MARK = new UiColor(0xFFFFC3A3);
-    public static final UiColor PIN_PAGER_TEXT = new UiColor(0xFFE9F7DA);
-    public static final UiColor PIN_INDEX_TEXT = new UiColor(0x88D0D8E4);
-    public static final UiColor PIN_COUNT_AVAILABLE = new UiColor(0xFFF7E6A8);
-    public static final UiColor PIN_COUNT_EMPTY = new UiColor(0xFFB4B9C3);
+    public static final UiColor HOTBAR_IDLE_BACKGROUND =
+            UiTone.WELL.color.withAlpha(0xAA);
+    public static final UiColor HOTBAR_SELECTED_BACKGROUND =
+            UiTone.SELECTED.color.withAlpha(0xCC);
+    public static final UiColor EMPTY_HAND_IDLE_BACKGROUND =
+            UiTone.PANEL.color.withAlpha(0xB0);
+    public static final UiColor EMPTY_HAND_SELECTED_BACKGROUND =
+            UiTone.SELECTED.color.withAlpha(0xCC);
+    public static final UiColor HOTBAR_BORDER_LIGHT = UiTone.BORDER.color;
+    public static final UiColor EMPTY_HAND_BORDER_LIGHT = UiTone.BORDER.color;
+    public static final UiColor PIN_BORDER_LIGHT = UiTone.ACCENT_EDGE.color;
+    public static final UiColor BORDER_DARK = UiTone.SHADOW.color;
+    public static final UiColor PIN_EMPTY_BACKGROUND = UiTone.WELL.color.withAlpha(0xAA);
+    public static final UiColor PIN_FILLED_BACKGROUND =
+            UiTone.PANEL.color.withAlpha(0xAA);
+    public static final UiColor PIN_PAGER_OVERLAY = UiTone.SHADOW.color.withAlpha(0xAA);
+    public static final UiColor SELECTED_OVERLAY = UiTone.ACCENT.color.withAlpha(0x33);
+    public static final UiColor HOVER_OVERLAY = UiTone.WHITE.color.withAlpha(0x22);
+    public static final UiColor EMPTY_HAND_MARK = UiTone.MUTED.color;
+    public static final UiColor PIN_PAGER_TEXT = UiTone.TEXT.color;
+    public static final UiColor PIN_INDEX_TEXT = UiTone.MUTED.color;
+    public static final UiColor PIN_COUNT_AVAILABLE = UiTone.COUNT_OK.color;
+    public static final UiColor PIN_COUNT_EMPTY = UiTone.COUNT_DANGER.color;
 
     private BottomPanelToolStyle() {
     }

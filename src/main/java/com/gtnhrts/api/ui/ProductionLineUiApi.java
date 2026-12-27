@@ -13,7 +13,10 @@ import com.gtnhrts.world.WorldStation;
 import net.minecraft.client.Minecraft;
 import net.minecraft.world.World;
 
+import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -32,6 +35,12 @@ public final class ProductionLineUiApi {
     public List<ProductionLine> getAllLines() {
         ProductionLineStore.get().ensureLoadedCurrent();
         return ProductionLineStore.get().getAllLines();
+    }
+
+    public List<ProductionLine> getRemovedLines() {
+        var store = ProductionLineStore.get();
+        store.ensureLoadedCurrent();
+        return store.getRemovedLines();
     }
 
     public List<ProductionLine> getLinesByMode(ProductionLine.Mode mode) {
@@ -71,6 +80,8 @@ public final class ProductionLineUiApi {
         if (line == null) return UiActionResult.fail("INVALID_ARG", RtsI18n.zhEn("请先设置产线。", "Production line definition cannot be null."));
         var store = ProductionLineStore.get();
         store.ensureLoadedCurrent();
+        if (store.getRemovedLine(line.id) != null)
+            return UiActionResult.fail(RtsI18n.zhEn("请先从已移除列表恢复这条产线", "Restore this line before editing it"));
         if (store.pending(line.id))
             return UiActionResult.fail(RtsI18n.zhEn("已有更改待生效", "Changes are already pending"));
         if (!corrections.keySet().stream().allMatch(line::ownsMachine)
@@ -78,13 +89,7 @@ public final class ProductionLineUiApi {
             return UiActionResult.fail(RtsI18n.zhEn("请重新确认控制器和产线", "Review the controllers and line"));
         var previous = store.getLine(line.id);
         if (line.enabled || previous == null || previous.enabled == line.enabled) {
-            var rules = StorageAccessConfig.get();
-            rules.ensureLoadedCurrent();
-            var mc = Minecraft.getMinecraft();
-            var placement = FacilityDraft.checkPlacement(line, previous, store.forEditing(), pos -> {
-                var pair = mc == null || mc.theWorld == null ? null : StationRegistry.findPairedDoubleChestPos(mc.theWorld, pos);
-                return pair != null ? pair : rules.chestPartner(pos);
-            }, port -> rules.isAvailableForPort(port.pos, port.role == ProductionLine.PortRole.INPUT_PORT));
+            var placement = checkPlacement(line, previous, store.forEditing());
             if (!placement.ok) return placement;
         }
         if (inFlight()) {
@@ -98,6 +103,17 @@ public final class ProductionLineUiApi {
         }
         store.putLine(line);
         return UiActionResult.ok(RtsI18n.zhEn("已保存产线 · ", "Saved line · ") + line.name);
+    }
+
+    private static UiActionResult checkPlacement(ProductionLine line, ProductionLine previous,
+                                                 List<ProductionLine> others) {
+        var rules = StorageAccessConfig.get();
+        rules.ensureLoadedCurrent();
+        var mc = Minecraft.getMinecraft();
+        return FacilityDraft.checkPlacement(line, previous, others, pos -> {
+            var pair = mc == null || mc.theWorld == null ? null : StationRegistry.findPairedDoubleChestPos(mc.theWorld, pos);
+            return pair != null ? pair : rules.chestPartner(pos);
+        }, port -> rules.isAvailableForPort(port.pos, port.role == ProductionLine.PortRole.INPUT_PORT));
     }
 
     public UiActionResult pickMachineIo(BlockPos3 pos) {
@@ -283,6 +299,54 @@ public final class ProductionLineUiApi {
         ProductionLine cur = ProductionLineStore.get().getLine(id);
         if (cur == null) return UiActionResult.fail("NOT_FOUND", RtsI18n.zhEn("未找到产线: ", "Production line not found: ") + id);
         return setLineEnabled(id, !cur.enabled);
+    }
+
+    /** 保留原配置与启停状态。恢复时按当前世界重新核对端口，不能抢占其他产线。 */
+    public UiActionResult setLinesRemoved(Collection<ProductionLine> selected, boolean removed) {
+        var store = ProductionLineStore.get();
+        store.ensureLoadedCurrent();
+        if (inFlight()) return UiActionResult.fail(RtsI18n.zhEn("请等当前任务结束后再操作产线",
+                "Wait for the current task to finish"));
+        var revision = store.getRevision();
+        var candidates = new LinkedHashMap<String, ProductionLine>();
+        if (selected != null) for (var line : selected)
+            if (line != null) candidates.putIfAbsent(line.id, line);
+        if (candidates.isEmpty()) return UiActionResult.fail(RtsI18n.zhEn("请先选择产线", "Select lines first"));
+        var others = new ArrayList<>(store.forEditing());
+        var accepted = new ArrayList<ProductionLine>();
+        String reason = "";
+        for (var line : candidates.values()) {
+            var current = removed ? store.getLine(line.id) : store.getRemovedLine(line.id);
+            if (current != line || store.pending(line.id)) {
+                reason = RtsI18n.zhEn("产线已变化或有待生效的编辑", "Line changed or has pending edits");
+                continue;
+            }
+            if (!removed) {
+                var rules = StorageAccessConfig.get();
+                rules.ensureLoadedCurrent();
+                if ((line.machinePos != null && !rules.isStationPermitted(line.machinePos, null))
+                        || line.setup.peers().stream().anyMatch(pos -> !rules.isStationPermitted(pos, null))
+                        || (line.setup.waste() != null && !rules.isAvailableForLine(line.setup.waste().destination()))) {
+                    reason = RtsI18n.zhEn("设备不可用或不在可用区域", "Device unavailable or out of range");
+                    continue;
+                }
+                var placement = checkPlacement(line, null, others);
+                if (!placement.ok) {
+                    reason = placement.message;
+                    continue;
+                }
+                others.add(line);
+            }
+            accepted.add(line);
+        }
+        if (!accepted.isEmpty() && (inFlight() || !store.setLinesRemoved(accepted, removed, revision)))
+            return UiActionResult.fail(RtsI18n.zhEn("未能保存，产线未更改，请刷新后重试",
+                    "No lines changed. Refresh and retry."));
+        int skipped = candidates.size() - accepted.size();
+        String message = (removed ? RtsI18n.zhEn("已移除产线", "Lines removed") : RtsI18n.zhEn("已恢复产线", "Lines restored"))
+                + " × " + accepted.size();
+        if (skipped > 0) message += RtsI18n.zhEn(" · 跳过 ", " · Skipped ") + skipped + " · " + reason;
+        return accepted.isEmpty() ? UiActionResult.fail(message) : UiActionResult.ok(message);
     }
 
     public boolean removeLine(String id) {

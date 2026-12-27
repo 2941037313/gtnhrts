@@ -34,6 +34,19 @@ public record FluidDelivery(int perBatch, boolean solidLimited) {
         return transfer <= need || safeRemainder && independent;
     }
 
+    /**
+     * 非管道供液的输入槽开局已有少量残液时，若配方受固体原料限产（绝不会超产）且原有残液严格小于本工序总需求
+     * （必然会被本工序消耗干净），就允许超量倒入并在完工后精确抽回本次多倒的余液，避免把普通残液误判为外部供液管道。
+     */
+    public static boolean canReclaimOverfillWithInitialResidual(boolean piped,
+                                                                boolean solidLimited,
+                                                                int initialStandingMb,
+                                                                int stageTotalFluidNeedMb) {
+        if (piped) return false;
+        if (initialStandingMb <= 0) return true;
+        return solidLimited && initialStandingMb < stageTotalFluidNeedMb;
+    }
+
     /** 只认本次真正投入且未计入配方的量。相同流体在不同物理仓内分别归还。 */
     public static final class Returns {
         private final Map<BlockPos3, Map<String, Integer>> pending = new LinkedHashMap<>();

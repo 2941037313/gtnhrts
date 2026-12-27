@@ -23,7 +23,7 @@ final class PlanDiagnostics {
         }
         if (produceAdditional && diagTree != null && diagTree.missing && diagTree.recipe == null
                 && diagTree.isLeaf() && diagTree.fromStockCount >= needed) {
-            String reason = RtsI18n.zhEnf("未找到匹配的制造配方，库存已有 %d", "No matching production recipe; %d in stock",
+            String reason = RtsI18n.zhEnf("未找到匹配的做法，库存已有 %d", "No matching method. %d in stock",
                     diagTree.fromStockCount);
             RecipeTreeNode root = RecipeTreeNode.missingLeaf(target, needed, diagTree.fromStockCount, false, reason);
             return ProductionPlan.fail(target, count, initialCopy, Collections.emptyList(), root,
@@ -34,7 +34,7 @@ final class PlanDiagnostics {
         List<ProductionPlan.MissingRequirement> missing = collectLeafMissingRequirements(diagTree);
         if (missing.isEmpty()) {
             return ProductionPlan.fail(target, count, initialCopy, missing, diagTree,
-                    RtsI18n.zhEnf("%s 的配方链尚未核实，展开诊断查看中间件。", "Unverified recipe chain for %s; inspect its components.", target.displayName));
+                    RtsI18n.zhEnf("%s 的合成步骤尚未核实，展开诊断查看中间件。", "Steps for %s are unverified. Expand diagnostics to check its components.", target.displayName));
         }
         StringBuilder sb = new StringBuilder(RtsI18n.trf("gtnhrts.plan.cannot_produce_final",
                 "Cannot produce %dx %s — Shortfall for this route:", count, target.displayName)).append(' ');
@@ -264,18 +264,17 @@ final class PlanDiagnostics {
     private static String formatConciseMissingItem(ProductionPlan.MissingRequirement mr) {
         if (mr == null || mr.item == null) return "";
         String r = mr.reason != null ? mr.reason : "";
-        if (mr.stationMissing || r.equals(unavailablePinReason()) || mr.missingPattern()) {
+        if (mr.stationMissing || mr.unavailablePin() || mr.missingPattern()) {
             return mr.item.displayName + " (" + r + ")";
         }
         return mr.materialLabel();
     }
 
     static String missingPatternReason() {
-        return RtsI18n.zhEn("缺少已存配方，可补库存或手选配方", "Missing saved recipe. Restock or pick a recipe.");
+        return RtsI18n.zhEn("缺少样板，可补充库存或为本单选择做法", "Missing pattern. Restock or choose a method for this order.");
     }
 
     static String unavailablePinReason() {
-        return RtsI18n.zhEn("当前配方表找不到已固定的配方，请重新选择",
-                "Pinned recipe unavailable in the current recipe list; choose another recipe");
+        return RtsI18n.zhEn("指定的做法已不可用，请重新选择", "The selected method is unavailable. Choose another.");
     }
 }

@@ -11,14 +11,14 @@ import static com.gtnhrts.ui.screen.CommanderWidgets.*;
 /** The same order sheet is shown in the inventory split view and over NEI or a queue. */
 final class OrderSheet {
     record Preview(ItemKey item, int amount, String error, ProductionPlan plan, boolean unavailable, boolean busy,
-                   String pin, String lastRecipe, int stock) {}
+                   String pin, String lastRecipe, int stock, boolean editingQueue) {}
 
     interface Events {
         void close();
         void adjust(int direction);
-        void inspect();
-        void recipe();
-        void submit(boolean start);
+        void editPattern();
+        void openTree();
+        void submit();
         void retry();
         void savePattern();
         void input(int x, int y, int w, int h, int mx, int my);
@@ -48,12 +48,12 @@ final class OrderSheet {
         boolean timed = plan != null && plan.success && !plan.stages.isEmpty();
         var heading = header.before(35);
         int titleWidth = Math.min(112, heading.w() / 2);
-        k.title(timed ? heading.left(titleWidth) : heading, zhEn("合成预览", "Craft preview"));
-        if (timed) k.paint(heading.after(titleWidth), (w, h, over) -> {
-            String estimate = w < 84 ? "≈" + OrderTiming.duration(plan.timeline().remainingTicks())
-                    : OrderTiming.estimate(plan.timeline(), false);
-            right(estimate, 0, 0, w, h, 11, p.accent);
-            if (over) k.tooltip(OrderTiming.summary(plan, plan.timeline(), false));
+        k.title(heading.left(titleWidth), data.editingQueue ? zhEn("修改数量", "Edit quantity") : zhEn("合成预览", "Craft preview"));
+        k.paint(heading.after(titleWidth), (w, h, over) -> {
+            String estimate = !timed ? OrderTiming.awaitingEstimate(plan)
+                    : w < 84 ? OrderTiming.compact(plan.timeline()) : OrderTiming.estimate(plan.timeline(), false);
+            right(estimate, 0, 0, w, h, 11, timed ? p.accent : p.muted);
+            if (over) k.tooltip(timed ? OrderTiming.summary(plan, plan.timeline(), false) : estimate);
         });
         k.icon(header.right(28), RtsIcons.Icon.CLOSE, zhEn("关闭", "Close"), events::close);
 
@@ -65,24 +65,22 @@ final class OrderSheet {
         var title = b.top(hero).after(art + 8);
         boolean canSave = data.lastRecipe != null;
         var name = canSave ? title.before(30) : title;
-        String source = OrderMaterials.source(item, data.pin, plan);
-        String hint = source + " · " + zhEn("可用 ", "Have ") + OrderMaterials.amount(item, data.stock);
+        String hint = OrderMaterials.recipePolicy() + " · " + zhEn("可用 ", "Have ") + OrderMaterials.amount(item, data.stock);
+        String product = RecipeLabels.name(item, stack);
         k.paint(name, (w, h, over) -> {
-            strong(item.displayName, 0, 0, w, h / 2 + 1, 13, p.ink);
+            strong(product, 0, 0, w, h / 2 + 1, 13, p.ink);
             text(hint, 0, h / 2, w, h / 2, 11, p.muted);
-            if (over) k.tooltip(item.displayName + " · " + hint + (data.pin.isBlank() ? ""
+            if (over) k.tooltip(product + " · " + hint + (data.pin.isBlank() ? ""
                     : " · " + com.gtnhrts.client.RtsI18n.pinSummary(data.pin)));
         });
         if (canSave) k.icon(title.right(28), RtsIcons.Icon.PATTERN,
-                zhEn("保存上次使用的配方", "Save the last recipe"), events::savePattern);
+                zhEn("将上次的做法保存为样板", "Save the last method as a pattern"), events::savePattern);
         b = b.below(hero + (compact ? 0 : 4));
         boolean fluid = TerminalCatalog.fluid(item);
         int hStep = compact ? 28 : 30;
         if (!compact) {
-            k.paint(b.top(22), (w, h, over) -> {
-                text(fluid ? zhEn("合成数量（L）", "Amount (L)") : zhEn("合成数量", "Quantity"), 0, 0, w / 3, h, 13, p.ink);
-                right(OrderMaterials.recipePolicy(), w / 3, 0, w - w / 3, h, 11, p.muted);
-            });
+            k.paint(b.top(22), (w, h, over) -> text(
+                    fluid ? zhEn("合成数量（L）", "Amount (L)") : zhEn("合成数量", "Quantity"), 0, 0, w, h, 13, p.ink));
             b = b.below(22);
         }
         var row = b.top(hStep);
@@ -103,9 +101,8 @@ final class OrderSheet {
         b = b.below(hStep);
         k.paint(b.top(22), (w,h,over) -> {
             String label = data.error.isEmpty() ? "= " + split : data.error;
-            text(label, 2, 0, compact ? w / 2 : w - 4, h, 11, data.error.isEmpty() ? p.muted : p.trmWarn());
-            if (compact) right(OrderMaterials.recipePolicy(), w / 2,0,w - w / 2,h,11,p.muted);
-            if (over) k.tooltip(label + " · " + tip + " · " + OrderMaterials.recipePolicy());
+            text(label, 2, 0, w - 4, h, 11, data.error.isEmpty() ? p.muted : p.trmWarn());
+            if (over) k.tooltip(label + " · " + tip);
         });
         b = b.below(22);
 
@@ -136,12 +133,8 @@ final class OrderSheet {
             rect(0,0,w,h,4,com.gtnhrts.ui.theme.RtsTheme.withAlpha(color, .13f));
             drawSignal(status, 14, h / 2, color);
             strong(outcome, 28, 0, w - 32, h, 13, color);
-            if (ready && w > 190) {
-                var batches = OrderMaterials.hint(plan);
-                String detail = batches != null && batches.remainder(data.amount) > 0
-                        ? batches.batches() + zhEn(" 批 · 产出 ", " batches · ") + OrderMaterials.amount(item, batches.produced())
-                        : plan.stages.size() > 1 ? plan.stages.size() + zhEn(" 道工序", " steps") : "";
-                right(detail, 112, 0, w-118, h, 11, p.ink);
+            if (ready && w > 190 && plan.stages.size() > 1) {
+                right(plan.stages.size() + zhEn(" 道工序", " steps"), 112, 0, w - 118, h, 11, p.ink);
             }
             if (over) k.tooltip(timed ? OrderTiming.summary(plan, plan.timeline(), false)
                     : issue.isBlank() ? outcome : issue);
@@ -149,16 +142,13 @@ final class OrderSheet {
         if (retry) k.icon(state.right(28), RtsIcons.Icon.REFRESH, zhEn("刷新设备并重新检查", "Refresh and check again"), events::retry);
         b = b.below(state.h() + 4);
         boolean valid = data.amount > 0 && data.error.isEmpty();
-        boolean stacked = b.w() < 256 && b.h() >= 156;
-        int actionHeight = stacked ? 60 : compact ? 28 : 32;
-        int note = data.busy && b.h() > actionHeight + 118 ? 18 : 0;
-        var actions = b.above(note).bottom(actionHeight);
-        var rest = b.above(actionHeight + note + 4);
-        var links = rest.bottom(compact ? 24 : 28);
-        var table = rest.above(links.h() + 4);
-        if (timed && table.h() >= 90) {
+        boolean stacked = !data.editingQueue && b.w() < 320 && b.h() >= 140;
+        int actionHeight = stacked ? 62 : compact ? 30 : 34;
+        var actions = b.bottom(actionHeight);
+        var table = b.above(actionHeight + 6);
+        if (timed && table.h() >= 22 + 24 + UiDensity.current().line) {
             k.paint(table.top(21), (w,h,over) -> {
-                text(OrderTiming.bottleneck(plan, plan.timeline()), 0, 0, w, h, 11, p.muted);
+                text(OrderTiming.bottleneck(plan, plan.timeline()), 0, 0, w, h, 11, p.trmWarn());
                 if (over) k.tooltip(OrderTiming.summary(plan, plan.timeline(), false));
             });
             table = table.below(22);
@@ -166,20 +156,35 @@ final class OrderSheet {
         if (!lines.isEmpty() && table.h() > 36) materials(k, table, lines);
         else if (table.h() >= 22 && ready)
             k.paint(table.top(26), (w,h,over) -> center(zhEn("无需额外材料", "No extra materials"),0,0,w,h,11,p.muted));
-        int half = Math.min(116, (links.w() - 4) / 2);
-        k.button(links.left(half), zhEn("核对用料", "Review"), RtsIcons.Icon.MATERIALS, Style.TEXT,
-                zhEn("只预览，不下单", "View materials without placing an order"), valid ? events::inspect : null);
-        k.button(links.after(half + 4).left(half), zhEn("选择配方", "Recipes"), RtsIcons.Icon.TREE, Style.TEXT,
-                zhEn("加入队列后选择配方", "Add to queue and choose recipes"), valid ? events::recipe : null);
-        var later = stacked ? actions.top(28) : actions.cell(0, 2, 4);
-        var start = stacked ? actions.bottom(28) : actions.cell(1, 2, 4);
-        k.button(later, zhEn("加入队列", "Add to queue"), RtsIcons.Icon.QUEUE_ADD, Style.OUTLINE,
-                zhEn("Ctrl + 回车 · 稍后手动开始", "Ctrl + Enter · Start later"), valid ? () -> events.submit(false) : null);
-        String caption = data.busy ? zhEn("排到下一项", "Craft next") : zhEn("开始合成", "Start crafting");
-        String next = zhEn("当前任务完成后开始", "Starts after the current task");
-        k.button(start, caption, data.busy ? RtsIcons.Icon.QUEUE_NEXT : RtsIcons.Icon.PLAY, Style.PRIMARY, ready ? data.busy ? next : zhEn("Shift + 回车", "Shift + Enter")
-                : !issue.isEmpty() ? issue : outcome, valid && ready ? () -> events.submit(true) : null);
-        if (note > 0) k.paint(b.bottom(note), (w,h,over) -> right(next, 0,0,w,h,11,p.muted));
+
+        if (data.editingQueue) {
+            k.button(actions.cell(0, 2, 6), zhEn("取消", "Cancel"), Style.OUTLINE, events::close);
+            k.button(actions.cell(1, 2, 6), zhEn("确认修改", "Apply"), RtsIcons.Icon.CHECK, Style.PRIMARY,
+                    valid ? zhEn("更新该任务的数量", "Update queued order quantity") : data.error,
+                    valid ? events::submit : null);
+            return;
+        }
+        String startTip = !ready ? (!issue.isEmpty() ? issue : outcome)
+                : data.busy ? zhEn("队列已有任务，将自动排到队尾", "Queue busy; appends to the end of the queue")
+                : zhEn("立即开始合成", "Start crafting now");
+        if (stacked) {
+            var topRow = actions.top(28);
+            k.button(topRow.cell(0, 2, 6), zhEn("编辑样板", "Edit pattern"), RtsIcons.Icon.PATTERN, Style.OUTLINE,
+                    zhEn("指定当前做法和材料", "Edit method and materials for this item"), events::editPattern);
+            k.button(topRow.cell(1, 2, 6), zhEn("合成树", "Craft tree"), RtsIcons.Icon.TREE, Style.OUTLINE,
+                    zhEn("查看并调整整条合成链", "Open and adjust the full crafting tree"), valid ? events::openTree : null);
+            k.button(actions.bottom(30), zhEn("开始合成", "Start crafting"), RtsIcons.Icon.PLAY, Style.PRIMARY,
+                    startTip, valid && ready ? events::submit : null);
+        } else {
+            int editW = Math.min(108, Math.max(82, actions.w() * 27 / 100));
+            int treeW = Math.min(96, Math.max(74, actions.w() * 24 / 100));
+            k.button(actions.left(editW), zhEn("编辑样板", "Edit pattern"), RtsIcons.Icon.PATTERN, Style.OUTLINE,
+                    zhEn("指定当前做法和材料", "Edit method and materials for this item"), events::editPattern);
+            k.button(actions.after(editW + 6).left(treeW), zhEn("合成树", "Craft tree"), RtsIcons.Icon.TREE, Style.OUTLINE,
+                    zhEn("查看并调整整条合成链", "Open and adjust the full crafting tree"), valid ? events::openTree : null);
+            k.button(actions.after(editW + treeW + 12), zhEn("开始合成", "Start crafting"), RtsIcons.Icon.PLAY, Style.PRIMARY,
+                    startTip, valid && ready ? events::submit : null);
+        }
     }
 
     private static void drawSignal(OrderMaterials.Status status, int x, int y, int color) {
@@ -224,14 +229,14 @@ final class OrderSheet {
             rect(0,h-1,w,1,0,p.trmHairline());
             int ink = line.missing() > 0 ? p.trmWarn() : p.ink;
             int x = w - column * 3;
-            text(key.displayName, art + 9, 0, x - art - 12, h, 13, ink);
+            text(RecipeLabels.name(key), art + 9, 0, x - art - 12, h, 13, ink);
             int need = line.needed() > 0 ? line.needed() : line.making();
             right(number(key, need, column), x, 0, column-4,h,11,p.ink);
             right(number(key, line.available(), column), x+column,0,column-4,h,11,p.ink);
             right(line.missing() > 0 ? number(key,line.missing(),column) : "–", x+2*column,0,column-4,h,11,
                     line.missing() > 0 ? p.trmWarn() : p.muted);
             if (over) {
-                String note = key.displayName + zhEn(" · 需要 ", " · Need ") + OrderMaterials.amount(key,need)
+                String note = RecipeLabels.name(key) + zhEn(" · 需要 ", " · Need ") + OrderMaterials.amount(key,need)
                         + zhEn(" · 可用 ", " · Have ") + OrderMaterials.amount(key, line.available());
                 if (line.missing() > 0) note += zhEn(" · 还缺 ", " · Short ") + OrderMaterials.amount(key,line.missing());
                 if (line.making() > 0) note += zhEn(" · 要合成 ", " · Make ") + OrderMaterials.amount(key,line.making());

@@ -9,9 +9,9 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 @Pseudo
 @Mixin(targets = "serverutils.net.MessageNavigatorRequest", remap = false)
-public abstract class MixinClaimRequest {
+public abstract class MixinClaimRequest implements ServerUtilitiesClaims.Hooked {
     // 原生答复不带查询边界。记录请求的先后，区分地图平移、单格修改和工作范围刷新。
-    @Inject(method = "<init>(IIII)V", at = @At("RETURN"), remap = false, require = 0)
+    @Inject(method = "<init>(IIII)V", at = @At("RETURN"), remap = false, require = 1)
     private void gtnhrts$claimRequest(int minX, int maxX, int minZ, int maxZ, CallbackInfo ci) {
         ServerUtilitiesClaims.requested(minX, maxX, minZ, maxZ);
     }

@@ -32,6 +32,60 @@ class RecipePatternsTest {
         return queue;
     }
 
+    @Test void gridEditsOnlyTheChosenPatternAndPromotesTheMostRecentSave() {
+        var queue = open();
+        assertTrue(queue.saveEditedPattern(GEAR, LOCAL, null));
+        assertTrue(queue.saveEditedPattern(GEAR, OLD, null));
+        assertTrue(queue.saveEditedPattern(GEAR, NEI, null));
+        assertTrue(queue.saveEditedPattern(GEAR, NEI, null));
+        assertEquals(List.of(NEI, OLD, LOCAL), queue.patternChoices().stream().map(ProductionQueue.Pattern::pin).toList());
+        assertEquals(Map.of(KEY, NEI), queue.patterns());
+        var old = queue.patternChoices().get(1);
+        var modified = choice("hammer", GEAR);
+        assertTrue(queue.saveEditedPattern(GEAR, modified, old));
+        assertFalse(queue.saveEditedPattern(GEAR, OLD, old), "A stale edit must not resurrect the replaced pattern");
+        var reloaded = open();
+        assertEquals(List.of(modified, NEI, LOCAL), reloaded.patternChoices().stream().map(ProductionQueue.Pattern::pin).toList());
+        assertEquals(1, reloaded.patternChoices().stream().filter(ProductionQueue.Pattern::preferred).count());
+        assertEquals(modified, reloaded.patternFor(GEAR));
+        assertTrue(reloaded.removePattern(KEY, NEI));
+        assertFalse(reloaded.removePattern(KEY, OLD));
+        assertEquals(modified, reloaded.patternFor(GEAR));
+        assertTrue(reloaded.removePattern(KEY, modified));
+        assertEquals(LOCAL, open().patternFor(GEAR));
+    }
+
+    @Test void savingAFavoriteMakesALocalCopyWithoutDroppingOtherMethods() {
+        var queue = open();
+        assertTrue(queue.saveEditedPattern(GEAR, LOCAL, null));
+        assertTrue(queue.replaceNeiFavorites(Map.of(KEY, NEI)));
+        var favorite = queue.patternChoices().get(1);
+        assertTrue(favorite.fromNei());
+        assertTrue(queue.saveEditedPattern(GEAR, NEI, favorite));
+        assertFalse(queue.saveEditedPattern(GEAR, OLD, favorite));
+        assertEquals(2, queue.patternChoices().size());
+        assertTrue(queue.replaceNeiFavorites(Map.of()));
+        var reloaded = open();
+        assertEquals(List.of(NEI, LOCAL), reloaded.patternChoices().stream().map(ProductionQueue.Pattern::pin).toList());
+        assertTrue(reloaded.replaceNeiFavorites(Map.of(KEY, LOCAL)));
+        assertEquals(2, reloaded.patternChoices().size());
+        assertTrue(reloaded.removePattern(KEY, LOCAL));
+        assertEquals(1, open().patternChoices().size(), "Removing a saved copy must keep its duplicate favorite hidden");
+    }
+
+    @Test void upgradingV2KeepsLocalAlternativeAndFavoriteInOneAtomicFile() throws Exception {
+        var file = dir.resolve("world.json.patterns.json");
+        var v2 = new Gson().toJson(Map.of("version", 2, "local", Map.of(KEY, LOCAL),
+                "alternatives", Map.of(KEY, OLD), "nei", Map.of(KEY, NEI)));
+        Files.writeString(file, v2);
+        var queue = open();
+        assertEquals(v2, Files.readString(file));
+        assertEquals(List.of(LOCAL, OLD, NEI), queue.patternChoices().stream().map(ProductionQueue.Pattern::pin).toList());
+        var newest = choice("hammer", GEAR);
+        assertTrue(queue.saveEditedPattern(GEAR, newest, null));
+        assertEquals(List.of(newest, LOCAL, OLD, NEI), open().patternChoices().stream().map(ProductionQueue.Pattern::pin).toList());
+    }
+
     @Test void migratesOncePreservingDistinctChoicesAndLeavingOriginalFavoritesIntact() throws Exception {
         String plate = choice("hammer", PLATE);
         String backup = new Gson().toJson(Map.of(KEY, OLD, PLATE.canonicalKey(), plate));
@@ -125,11 +179,13 @@ class RecipePatternsTest {
     @Test void migrationAndAutoSyncDoNotOverwriteUnreadableOrFutureFiles() throws Exception {
         var file = dir.resolve("world.json.patterns.json");
         Files.writeString(dir.resolve("world.json.pins.json"), new Gson().toJson(Map.of(KEY, LOCAL)));
-        for (String bad : List.of("{", "null", "{\"version\":100}", "{\"version\":2,\"local\":null}")) {
+        for (String bad : List.of("{", "null", "{\"version\":100}", "{\"version\":2,\"local\":null}",
+                "{\"version\":2,\"alternatives\":null}", "{\"version\":3,\"alternatives\":{\"key\":[null]}}")) {
             Files.writeString(file, bad);
             var queue = open();
             assertFalse(queue.replaceNeiFavorites(Map.of(KEY, NEI)));
             assertFalse(queue.savePattern(GEAR, LOCAL));
+            assertFalse(queue.saveEditedPattern(GEAR, LOCAL, null));
             assertEquals(bad, Files.readString(file));
         }
     }

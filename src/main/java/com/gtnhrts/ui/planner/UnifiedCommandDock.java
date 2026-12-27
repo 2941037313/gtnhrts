@@ -4,19 +4,20 @@ import com.gtnhrts.building.projection.ProjectionManager;
 import com.gtnhrts.building.projection.RtsPlannerLinePanel;
 import com.gtnhrts.building.topdown.client.controller.ClientRtsController;
 import com.gtnhrts.building.topdown.client.input.overlay.LegacyGuiGraphics;
+import com.gtnhrts.building.topdown.client.rendering.util.RtsGuiRenderState;
 import com.gtnhrts.building.topdown.client.screen.blueprint.BlueprintPanel;
 import com.gtnhrts.building.topdown.client.screen.standalone.BuilderScreen;
 import com.gtnhrts.client.RtsI18n;
 import com.gtnhrts.compat.GtnhPlannerCompat;
 import com.gtnhrts.compat.tinkers.TinkersRecipeBridge;
-import com.gtnhrts.production.recipe.ProductionQueue;
+import com.gtnhrts.ui.glass.CommanderSkin;
 import com.gtnhrts.ui.glass.LiquidGlassRenderer;
+import com.gtnhrts.ui.glass.RtsIcons;
 import com.gtnhrts.ui.screen.LiquidCommanderScreen;
 import com.gtnhrts.ui.theme.RtsTheme;
 import com.gtnhrts.world.StationRegistry;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.FontRenderer;
-import net.minecraft.client.gui.Gui;
 import net.minecraft.item.ItemStack;
 import net.minecraftforge.common.util.ForgeDirection;
 
@@ -27,7 +28,7 @@ import java.util.List;
  * 位于中央 RTS 视口底部、可折叠/展开的统一指挥坞栏
  * （严格限定在左侧 NEI 书签栏与右侧 NEI 物品网格之间，并位于 NEI 底部搜索栏上方）。
  *
- * <p>将 RTS 投影控制、自动合成（{@link RtsCommanderGui} 队列 / 配方树 / 基地工作站 /
+ * <p>将 RTS 投影控制、自动合成（{@link LiquidCommanderScreen} 队列 / 合成树 / 基地工作站 /
  * 匠魂工具设计器）、蓝图（{@link BlueprintPanel}）以及 GTNH Planner 产线
  * （{@link RtsPlannerLinePanel}）无缝整合进统一的纯客户端界面中。</p>
  */
@@ -45,13 +46,6 @@ public final class UnifiedCommandDock {
 
     public static final int TAB_BAR_H = 22;
     public static final int NEI_SEARCH_BAR_CLEARANCE = 26;
-
-    private static final int COL_TEXT = PlannerTheme.INK;
-    private static final int COL_MUTED = PlannerTheme.MUTED;
-    private static final int COL_GOLD = PlannerTheme.GOLD;
-    private static final int COL_SELECTION = PlannerTheme.SELECTION;
-    private static final int COL_OK = PlannerTheme.OK_INK;
-    private static final int COL_ERR = PlannerTheme.RED_INK;
 
     private static final class TabChip {
         final DockTab tab;
@@ -123,11 +117,9 @@ public final class UnifiedCommandDock {
         } else if (tab == DockTab.TINKERS) {
             screen = new LiquidCommanderScreen(LiquidCommanderScreen.Route.TINKERS);
         } else if (tab == DockTab.RECIPE_TREE) {
-            screen = new LiquidCommanderScreen(LiquidCommanderScreen.Route.CRAFTING);
-            screen.openCraftingSubTab("tree");
+            screen = new LiquidCommanderScreen(LiquidCommanderScreen.Route.QUEUE);
         } else {
-            screen = new LiquidCommanderScreen(LiquidCommanderScreen.Route.CRAFTING);
-            screen.openCraftingSubTab("queue");
+            screen = new LiquidCommanderScreen(LiquidCommanderScreen.Route.HOME);
         }
         Minecraft.getMinecraft().displayGuiScreen(screen);
     }
@@ -159,11 +151,11 @@ public final class UnifiedCommandDock {
     }
 
     public void onQueueMutatedFromNei() {
-        // ProductionQueue 由 TRM-UI LiquidCommanderScreen 直接实时读取
+        // ProductionQueue 由 LiquidCommanderScreen 直接实时读取
     }
 
     public void onStorageSyncArrived() {
-        // 仓储快照由 TRM-UI LiquidCommanderScreen 直接实时读取
+        // 仓储快照由 LiquidCommanderScreen 直接实时读取
     }
 
     public void updateGeometry() {
@@ -216,40 +208,22 @@ public final class UnifiedCommandDock {
         FontRenderer font = screen.font();
         if (font == null) return;
 
-        // 贴合当前激活 RtsTheme 的简洁 TRM-UI 圆角坞栏表面
-        RtsTheme.Palette pal = RtsTheme.resolvedPalette();
-        int dockBg = RtsTheme.withAlpha(pal.trmSurface(), pal.dark ? 0.94f : 0.96f);
+        RtsTheme.Palette pal = CommanderSkin.palette();
         LiquidGlassRenderer.resetFrameState();
-        LiquidGlassRenderer.drawSdfPanel(
-                dockX, dockY, dockW, dockH, 6.0, dockBg, dockBg,
-                isExpanded() ? pal.trmLine() : pal.trmHairline(), 0.75f,
-                pal.dark ? 0.36f : 0.14f, 10.0f, 3.0f, 0f, -1f);
-        if (isExpanded()) {
-            LiquidGlassRenderer.drawRoundedRect(
-                    dockX + 4, dockY + TAB_BAR_H - 1, dockW - 8, 1.0, 0.5, pal.trmHairline());
+        try (var ignored = RtsGuiRenderState.preserveForExternalGuiCall()) {
+            CommanderSkin.window(pal, dockX, dockY, dockW, dockH, isExpanded() ? TAB_BAR_H : 0);
+            buildTabStrip(font);
+            for (TabChip chip : tabChips) {
+                boolean active = chip.tab == activeTab;
+                boolean hover = chip.contains(mouseX, mouseY);
+                CommanderSkin.tab(pal, chip.x, chip.y, chip.w, chip.h, hover, active);
+                int textCol = active ? pal.trmAccentText() : hover ? pal.ink : pal.muted;
+                int tx = chip.x + Math.max(2, (chip.w - font.getStringWidth(chip.label)) / 2);
+                int ty = chip.y + Math.max(1, (chip.h - font.FONT_HEIGHT) / 2);
+                font.drawString(chip.label, tx, ty, textCol);
+            }
+            renderRightStatusControls(g, font, pal, mouseX, mouseY);
         }
-
-        buildTabStrip(font);
-
-        // 绘制 TRM-UI 圆角胶囊标签页
-        for (TabChip chip : tabChips) {
-            boolean active = chip.tab == activeTab;
-            boolean hover = chip.contains(mouseX, mouseY);
-            int fill = active ? pal.accent : (hover ? pal.trmInkHover() : pal.trmGroupBg());
-            int edge = active ? pal.accent : (hover ? pal.trmLine() : pal.trmHairline());
-            LiquidGlassRenderer.drawSdfPanel(
-                    chip.x, chip.y, chip.w, chip.h, 4.0, fill, fill, edge, 0.7f, 0f, 0f, 0f, 0f, -1f);
-            org.lwjgl.opengl.GL11.glEnable(org.lwjgl.opengl.GL11.GL_TEXTURE_2D);
-            org.lwjgl.opengl.GL11.glEnable(org.lwjgl.opengl.GL11.GL_ALPHA_TEST);
-            org.lwjgl.opengl.GL11.glColor4f(1.0F, 1.0F, 1.0F, 1.0F);
-            int textCol = active ? pal.onAccent() : (hover ? pal.ink : pal.muted);
-            int tx = chip.x + Math.max(2, (chip.w - font.getStringWidth(chip.label)) / 2);
-            int ty = chip.y + Math.max(1, (chip.h - font.FONT_HEIGHT) / 2);
-            font.drawString(chip.label, tx, ty, textCol);
-        }
-
-        // 标签栏右侧：折叠切换按钮 + 朝向标签 + 当前选中投影预览
-        renderRightStatusControls(g, font, mouseX, mouseY);
 
         // 展开状态的抽屉主体区域
         if (isExpanded() && bodyH > 16) {
@@ -270,7 +244,7 @@ public final class UnifiedCommandDock {
     private long lastStationCountMs = 0L;
 
     public void renderTooltips(int drawX, int drawY) {
-        // 已移除旧版内嵌指挥台悬浮提示——由 TRM-UI LiquidCommanderScreen 自行渲染清晰提示框。
+        // 指挥台的提示由 LiquidCommanderScreen 渲染。
     }
 
     private void buildTabStrip(FontRenderer font) {
@@ -283,7 +257,6 @@ public final class UnifiedCommandDock {
         int gap = ultraCompact ? 1 : (compact ? 2 : 3);
         int pad = ultraCompact ? 4 : (compact ? 6 : 10);
 
-        int qSize = ProductionQueue.get().size();
         long now = System.currentTimeMillis();
         if (now - lastStationCountMs >= 250L) {
             lastStationCountMs = now;
@@ -294,10 +267,10 @@ public final class UnifiedCommandDock {
         x = addChip(font, x, y, h, pad, DockTab.WORLD,
                 RtsI18n.tr("gtnhrts.dock.tab.world", "World")) + gap;
         x = addChip(font, x, y, h, pad, DockTab.QUEUE,
-                RtsI18n.tr("gtnhrts.dock.tab.queue", "Queue") + (!ultraCompact && qSize > 0 ? "(" + qSize + ")" : "")) + gap;
+                RtsI18n.tr("gtnhrts.dock.tab.queue", "Overview")) + gap;
         x = addChip(font, x, y, h, pad, DockTab.RECIPE_TREE,
                 compact ? RtsI18n.tr("gui.gtnhrts.btn.tree_short", "Tree")
-                        : RtsI18n.tr("gtnhrts.dock.tab.tree", "Recipe Tree")) + gap;
+                        : RtsI18n.tr("gtnhrts.dock.tab.tree", "Craft tree")) + gap;
         x = addChip(font, x, y, h, pad, DockTab.STATIONS,
                 RtsI18n.tr("gtnhrts.dock.tab.stations", "Stations") + (compact ? "" : "(" + stCount + ")")) + gap;
         if (TinkersRecipeBridge.isAvailable()) {
@@ -321,7 +294,8 @@ public final class UnifiedCommandDock {
         return x + w;
     }
 
-    private void renderRightStatusControls(LegacyGuiGraphics g, FontRenderer font, int mouseX, int mouseY) {
+    private void renderRightStatusControls(LegacyGuiGraphics g, FontRenderer font, RtsTheme.Palette pal,
+                                           int mouseX, int mouseY) {
         consoleBtnW = 0;
         collapseBtnW = 0;
         facingBtnW = 0;
@@ -336,8 +310,7 @@ public final class UnifiedCommandDock {
         int y = dockY + 3;
         int h = TAB_BAR_H - 6;
 
-        // 0. 跳转至 TRM-UI 指挥台控制台的按钮
-        RtsTheme.Palette pal = RtsTheme.resolvedPalette();
+        // 0. 返回主面板
         String conLbl = dockW < 340 ? RtsI18n.zhEn("面板", "Panel") : RtsI18n.zhEn("主面板", "Main panel");
         int conW = font.getStringWidth(conLbl) + 10;
         if (rx - conW >= minLeft) {
@@ -347,20 +320,15 @@ public final class UnifiedCommandDock {
             consoleBtnW = conW;
             consoleBtnH = h;
             boolean hover = inRect(mouseX, mouseY, consoleBtnX, consoleBtnY, conW, h);
-            int cFill = hover ? pal.accentHover : pal.accent;
-            LiquidGlassRenderer.drawSdfPanel(
-                    consoleBtnX, consoleBtnY, conW, h, 4.0, cFill, cFill, pal.accent, 0.7f, 0f, 0f, 0f, 0f, -1f);
-            org.lwjgl.opengl.GL11.glEnable(org.lwjgl.opengl.GL11.GL_TEXTURE_2D);
-            org.lwjgl.opengl.GL11.glEnable(org.lwjgl.opengl.GL11.GL_ALPHA_TEST);
-            org.lwjgl.opengl.GL11.glColor4f(1.0F, 1.0F, 1.0F, 1.0F);
+            CommanderSkin.primary(pal, consoleBtnX, consoleBtnY, conW, h, hover);
             int tx = consoleBtnX + Math.max(2, (conW - font.getStringWidth(conLbl)) / 2);
-            font.drawString(conLbl, tx, consoleBtnY + Math.max(1, (h - font.FONT_HEIGHT) / 2), pal.onAccent());
+            font.drawString(conLbl, tx, consoleBtnY + Math.max(1, (h - font.FONT_HEIGHT) / 2),
+                    CommanderSkin.buttonInk(true));
             rx -= 3;
         }
 
         // 1. 最右侧的展开/折叠切换按键
         if (isExpanded()) {
-            String colLbl = "v";
             int cw = 16;
             if (rx - cw >= minLeft) {
                 rx -= cw;
@@ -369,13 +337,9 @@ public final class UnifiedCommandDock {
                 collapseBtnW = cw;
                 collapseBtnH = h;
                 boolean hover = inRect(mouseX, mouseY, collapseBtnX, collapseBtnY, cw, h);
-                int fBg = hover ? pal.trmInkHover() : pal.trmGroupBg();
-                LiquidGlassRenderer.drawSdfPanel(
-                        collapseBtnX, collapseBtnY, cw, h, 4.0, fBg, fBg, pal.trmHairline(), 0.7f, 0f, 0f, 0f, 0f, -1f);
-                org.lwjgl.opengl.GL11.glEnable(org.lwjgl.opengl.GL11.GL_TEXTURE_2D);
-                org.lwjgl.opengl.GL11.glEnable(org.lwjgl.opengl.GL11.GL_ALPHA_TEST);
-                org.lwjgl.opengl.GL11.glColor4f(1.0F, 1.0F, 1.0F, 1.0F);
-                font.drawString(colLbl, collapseBtnX + 5, collapseBtnY + Math.max(1, (h - font.FONT_HEIGHT) / 2), pal.ink);
+                CommanderSkin.iconButton(pal, collapseBtnX, collapseBtnY, cw, h, hover, false, true);
+                RtsIcons.draw(RtsIcons.Icon.CHEVRON_DOWN, collapseBtnX + cw / 2d, collapseBtnY + h / 2d, 12,
+                        hover ? pal.trmAccentText() : pal.ink);
                 rx -= 3;
             }
         }
@@ -396,18 +360,14 @@ public final class UnifiedCommandDock {
             facingBtnW = fw;
             facingBtnH = h;
             boolean hover = inRect(mouseX, mouseY, facingBtnX, facingBtnY, fw, h);
-            int fBg = hover ? pal.trmAccentSoft() : pal.trmGroupBg();
-            LiquidGlassRenderer.drawSdfPanel(
-                    facingBtnX, facingBtnY, fw, h, 4.0, fBg, fBg, hover ? pal.accent : pal.trmHairline(), 0.7f, 0f, 0f, 0f, 0f, -1f);
-            org.lwjgl.opengl.GL11.glEnable(org.lwjgl.opengl.GL11.GL_TEXTURE_2D);
-            org.lwjgl.opengl.GL11.glEnable(org.lwjgl.opengl.GL11.GL_ALPHA_TEST);
-            org.lwjgl.opengl.GL11.glColor4f(1.0F, 1.0F, 1.0F, 1.0F);
+            CommanderSkin.outline(pal, facingBtnX, facingBtnY, fw, h, hover);
             int tx = facingBtnX + Math.max(2, (fw - font.getStringWidth(facingLbl)) / 2);
-            font.drawString(facingLbl, tx, facingBtnY + Math.max(1, (h - font.FONT_HEIGHT) / 2), pal.trmAccentText());
+            font.drawString(facingLbl, tx, facingBtnY + Math.max(1, (h - font.FONT_HEIGHT) / 2),
+                    CommanderSkin.buttonInk(true));
             rx -= 4;
         }
 
-        // 3. 当前选中的投影物品标签（带 [x] 清除按键）
+        // 3. 所选投影及清除按钮
         ItemStack sel = controller != null ? controller.getSelectedItemPreview() : null;
         if (sel != null && sel.getItem() != null) {
             int xw = 14;
@@ -418,13 +378,8 @@ public final class UnifiedCommandDock {
                 clearSelBtnW = xw;
                 clearSelBtnH = h;
                 boolean hover = inRect(mouseX, mouseY, clearSelBtnX, clearSelBtnY, xw, h);
-                int xBg = hover ? pal.trmDanger() : RtsTheme.withAlpha(pal.trmDanger(), 0.22f);
-                LiquidGlassRenderer.drawSdfPanel(
-                        clearSelBtnX, clearSelBtnY, xw, h, 4.0, xBg, xBg, pal.trmDanger(), 0.7f, 0f, 0f, 0f, 0f, -1f);
-                org.lwjgl.opengl.GL11.glEnable(org.lwjgl.opengl.GL11.GL_TEXTURE_2D);
-                org.lwjgl.opengl.GL11.glEnable(org.lwjgl.opengl.GL11.GL_ALPHA_TEST);
-                org.lwjgl.opengl.GL11.glColor4f(1.0F, 1.0F, 1.0F, 1.0F);
-                font.drawString("x", clearSelBtnX + 4, clearSelBtnY + Math.max(1, (h - font.FONT_HEIGHT) / 2), hover ? 0xFFFFFFFF : pal.trmDanger());
+                CommanderSkin.iconButton(pal, clearSelBtnX, clearSelBtnY, xw, h, hover, false, true);
+                RtsIcons.draw(RtsIcons.Icon.CLOSE, clearSelBtnX + xw / 2d, clearSelBtnY + h / 2d, 12, pal.trmDanger());
                 rx -= 3;
             }
             int availForItem = rx - minLeft;
@@ -435,11 +390,7 @@ public final class UnifiedCommandDock {
                 String trimmed = nameMax >= 24 ? font.trimStringToWidth(name, nameMax) : "";
                 int nameW = trimmed.isEmpty() ? 0 : font.getStringWidth(trimmed);
                 int iconX = rx - nameW - 20;
-                LiquidGlassRenderer.drawSdfPanel(
-                        iconX, dockY + 2, 18, 18, 4.0, pal.trmGroupBg(), pal.trmGroupBg(), pal.trmHairline(), 0.7f, 0f, 0f, 0f, 0f, -1f);
-                org.lwjgl.opengl.GL11.glEnable(org.lwjgl.opengl.GL11.GL_TEXTURE_2D);
-                org.lwjgl.opengl.GL11.glEnable(org.lwjgl.opengl.GL11.GL_ALPHA_TEST);
-                org.lwjgl.opengl.GL11.glColor4f(1.0F, 1.0F, 1.0F, 1.0F);
+                CommanderSkin.inventorySlot(pal, iconX, dockY + 2, 18, 18, false, false, false);
                 g.renderItem(sel, iconX + 1, dockY + 3);
                 if (!trimmed.isEmpty()) {
                     font.drawString(trimmed, iconX + 20, dockY + 7, pal.trmOk());
@@ -567,13 +518,6 @@ public final class UnifiedCommandDock {
             return BlueprintPanel.charTyped(codePoint, controller);
         }
         return false;
-    }
-
-    private static void drawBorder(int x, int y, int w, int h, int color) {
-        Gui.drawRect(x, y, x + w, y + 1, color);
-        Gui.drawRect(x, y + h - 1, x + w, y + h, color);
-        Gui.drawRect(x, y, x + 1, y + h, color);
-        Gui.drawRect(x + w - 1, y, x + w, y + h, color);
     }
 
     private static boolean inRect(double mx, double my, int x, int y, int w, int h) {

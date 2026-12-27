@@ -8,22 +8,26 @@ package com.gtnhrts.ui.kit.theme;
  * 避免两个生产轮盘各自复制一套 ARGB 位运算。</p>
  */
 public final class ModeWheelStyle {
-    public static final UiColor TRACK_BACKGROUND = new UiColor(0x3626282D);
-    public static final UiColor TRACK_BORDER = new UiColor(0xB852545C);
-    public static final UiColor PLACEMENT_TRACK = new UiColor(0x9052545C);
-    public static final UiColor CENTER_DOT = new UiColor(0xFFFFD257);
-    public static final UiColor CENTER_BRACKET = new UiColor(0xCC9A9CA4);
+    public static final UiColor TRACK_BACKGROUND =
+            UiTone.BACKGROUND.color.withAlpha(0x36);
+    public static final UiColor TRACK_BORDER = UiTone.EDGE.color.withAlpha(0xB8);
+    public static final UiColor PLACEMENT_TRACK = UiTone.BORDER.color.withAlpha(0x90);
+    public static final UiColor CENTER_DOT = UiTone.ACCENT.color;
+    public static final UiColor CENTER_BRACKET = UiTone.MUTED.color.withAlpha(0xCC);
 
-    public static final UiColor OPTION_BORDER_IDLE = new UiColor(0xFF52545C);
-    public static final UiColor OPTION_BORDER_HOVER = new UiColor(0xFFFFD257);
-    public static final UiColor OPTION_BORDER_CURRENT = new UiColor(0xFF22D3EE);
-    public static final UiColor OPTION_BACKGROUND_IDLE = new UiColor(0xE026282D);
-    public static final UiColor OPTION_BACKGROUND_HOVER = new UiColor(0xEE3F3622);
-    public static final UiColor OPTION_BACKGROUND_CURRENT = new UiColor(0xE81D3840);
+    public static final UiColor OPTION_BORDER_IDLE = UiTone.BORDER.color;
+    public static final UiColor OPTION_BORDER_HOVER = UiTone.ACCENT.color;
+    public static final UiColor OPTION_BORDER_CURRENT = UiTone.OK.color;
+    public static final UiColor OPTION_BACKGROUND_IDLE =
+            UiTone.BACKGROUND.color.withAlpha(0xE0);
+    public static final UiColor OPTION_BACKGROUND_HOVER =
+            UiTone.SELECTED.color.withAlpha(0xEE);
+    public static final UiColor OPTION_BACKGROUND_CURRENT =
+            UiTone.OK_FILL.color.withAlpha(0xE8);
 
-    public static final UiColor LABEL_BACKGROUND = new UiColor(0xE826282D);
-    public static final UiColor LABEL_TEXT = new UiColor(0xFFE8E9EE);
-    public static final UiColor HINT_TEXT = new UiColor(0xFF9A9CA4);
+    public static final UiColor LABEL_BACKGROUND = UiTone.TITLE.color.withAlpha(0xE8);
+    public static final UiColor LABEL_TEXT = UiTone.TEXT.color;
+    public static final UiColor HINT_TEXT = UiTone.MUTED.color;
 
     public static UiColor optionBorder(boolean current, double hoverProgress) {
         if (hoverProgress > 0.01D) {

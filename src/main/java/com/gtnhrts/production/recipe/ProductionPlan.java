@@ -96,7 +96,8 @@ public final class ProductionPlan {
     }
 
     public String availabilitySummary() {
-        for (var gap : missing) if (gap.missingPattern()) return gap.item.displayName + " · " + gap.reason;
+        for (var gap : missing) if (gap.missingPattern())
+            return gap.item.displayName + " · " + gap.reason;
         var tool = GtCraftTools.missingTool(rootTree);
         if (tool != null) {
             String need = PlanDiagnostics.collectLeafMissingRequirements(tool).stream()
@@ -109,8 +110,8 @@ public final class ProductionPlan {
                             ". Restock and resume, or change the material in Settings.");
         }
         return hasFailedRoute() && (!missing.isEmpty() || !rootTree.hasUnverifiedBranch || summary == null || summary.isEmpty())
-                ? com.gtnhrts.client.RtsI18n.zhEnf("当前库存和工作站下，未找到制作 %s ×%d 的可行配方。",
-                        "No feasible recipe for %s ×%d with current stock and stations.", target.displayName, targetCount)
+                ? com.gtnhrts.client.RtsI18n.zhEnf("按当前库存和设备，未找到制作 %s ×%d 的可行做法。",
+                        "No feasible method for %s ×%d with current stock and stations.", target.displayName, targetCount)
                 : summary;
     }
 
@@ -165,6 +166,7 @@ public final class ProductionPlan {
     /** 完成前置通用流体单元合成的阶段下标（若无需合成则为 -1）。 */
     public final int fluidCellBootstrapStageIndex;
     /** 从每个阶段到最终目标产物的自底向上 DAG 关键路径耗时（单位：tick）。 */
+    private final long[] downstreamPathTicks;
     private final int[] criticalPathTicks;
     private final int[] downstreamMachineTicks;
     private final int[] dependencyLayers;
@@ -218,11 +220,11 @@ public final class ProductionPlan {
                     ? (materials.isEmpty() && stations.isEmpty()
                         ? com.gtnhrts.client.RtsI18n.zhEn("整单尚未通过复算，当前未确认缺料。", "Order not verified. No shortage confirmed.")
                         : com.gtnhrts.client.RtsI18n.zhEn("尚未核实补料后能否完成整条路线。", "This route has not been verified with the listed supplies."))
-                    : com.gtnhrts.client.RtsI18n.zhEn("仍需检查配方的部件：", "Components to inspect: ")
+                    : com.gtnhrts.client.RtsI18n.zhEn("待核实的部件 · ", "Components to check · ")
                             + String.join(", ", unresolved);
         } else if (hasFailedRoute() && materials.isEmpty() && stations.isEmpty()) {
-            note = com.gtnhrts.client.RtsI18n.zhEn("尚未定位缺口，可选定中间件的配方继续检查。",
-                    "Shortage unresolved. Select a component recipe to inspect.");
+            note = com.gtnhrts.client.RtsI18n.zhEn("尚未定位缺口，可为中间件选择做法后继续检查。",
+                    "Shortage unresolved. Choose a method for a component to continue.");
         }
         if (!steamGaps.isEmpty()) {
             String hint = com.gtnhrts.client.RtsI18n.zhEnf(
@@ -234,7 +236,8 @@ public final class ProductionPlan {
         this.routeDiagnosticNote = note;
         this.fluidCellBootstrapStageIndex = fluidCellBootstrapStageIndex;
         this.downstreamMachineTicks = new int[this.stages.size()];
-        this.criticalPathTicks = computeCriticalPaths(this.stages, downstreamMachineTicks);
+        this.downstreamPathTicks = new long[this.stages.size()];
+        this.criticalPathTicks = computeCriticalPaths(this.stages, downstreamMachineTicks, downstreamPathTicks);
         this.dependencyLayers = new int[this.stages.size()];
         for (int i = 0; i < this.stages.size(); i++) {
             for (int dep : this.stages.get(i).dependsOn) {
@@ -252,6 +255,12 @@ public final class ProductionPlan {
     public int getCriticalPathTicks(int stageIdx) {
         if (stageIdx < 0 || stageIdx >= criticalPathTicks.length) return 0;
         return criticalPathTicks[stageIdx];
+    }
+
+    /** 实机分派、补料和预览共用同一条下游链，当前步骤按实际机型及剩余批次数估时。 */
+    public long criticalPathTicks(int stageIndex, long ownTicks) {
+        if (stageIndex < 0 || stageIndex >= downstreamPathTicks.length) return 0;
+        return ProductionTimeline.add(Math.max(0L, ownTicks), downstreamPathTicks[stageIndex]);
     }
 
     /** 返回整份生产计划中的最长关键路径总耗时（单位：tick）。 */
@@ -279,21 +288,21 @@ public final class ProductionPlan {
         return downstreamMachineTicks[index];
     }
 
-    private static int[] computeCriticalPaths(List<PlannedStage> stages, int[] downstream) {
+    private static int[] computeCriticalPaths(List<PlannedStage> stages, int[] downstream, long[] maxChild) {
         int n = stages == null ? 0 : stages.size();
         int[] cp = new int[n];
         if (n == 0) return cp;
         // 各阶段已按拓扑序排列（deps < idx），因此逆序遍历即可在 O(V+E) 时间内算出精确的关键路径！
-        int[] maxChild = new int[n];
         for (int i = n - 1; i >= 0; i--) {
             PlannedStage s = stages.get(i);
-            int duration = Math.max(1, s.estimatedDurationTicks());
-            long total = (long) duration + maxChild[i];
+            long ticks = ProductionTimeline.duration(s, s.station, 1);
+            int duration = (int) Math.min(Integer.MAX_VALUE, ticks);
+            long total = ProductionTimeline.add(ticks, maxChild[i]);
             int machine = s.runsIndependently() ? Math.max(duration, downstream[i]) : downstream[i];
             cp[i] = (int) Math.min(Integer.MAX_VALUE, total);
             for (int dep : s.dependsOn) {
                 if (dep < 0 || dep >= i) continue;
-                maxChild[dep] = Math.max(maxChild[dep], cp[i]);
+                maxChild[dep] = Math.max(maxChild[dep], total);
                 downstream[dep] = Math.max(downstream[dep], machine);
             }
         }

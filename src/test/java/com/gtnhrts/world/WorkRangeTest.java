@@ -166,7 +166,7 @@ class WorkRangeTest {
         var home = new BlockPos3(1, 64, 1);
         var remote = home.offset(1024, 0, 0);
         rules.beginProductionRange(home);
-        assertTrue(rules.setUseClaims(true));
+        rules.initializeWorkRange(true);
         var waiting = rules.workChunks();
         rules.beginProductionRange(home);
         assertSame(waiting, rules.workChunks());

@@ -11,7 +11,7 @@ final class TerminalCatalog {
     // STOCK retains its old configuration key. It is a separate switch in the current UI.
     enum Filter {
         ALL("全部", "All"), ITEMS("物品", "Items"), FLUIDS("流体", "Fluids"),
-        PATTERNS("已存配方", "Saved"), STOCK("只看仓库里有的", "In stock only");
+        PATTERNS("样板", "Patterns"), STOCK("只看仓库里有的", "In stock only");
         private final String chinese, english;
         Filter(String chinese, String english) { this.chinese = chinese; this.english = english; }
         String label() { return RtsI18n.zhEn(chinese, english); }

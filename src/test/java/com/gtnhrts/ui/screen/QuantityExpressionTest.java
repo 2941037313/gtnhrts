@@ -7,7 +7,8 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 class QuantityExpressionTest {
-    private final LiquidOverlays picker = new LiquidOverlays();
+    private ProductionQueue.QueueEntry tree;
+    private final LiquidOverlays picker = new LiquidOverlays(draft -> tree = draft);
     private final LiquidWidgets ui = new LiquidWidgets();
 
     @Test
@@ -40,7 +41,20 @@ class QuantityExpressionTest {
     }
 
     @Test
-    void shiftedKeysAndNumpadCalculateBeforeQueueing() {
+    void neiModifierPrefillsWithoutSubmittingOrLeavingAnUnsavedEdit() {
+        int before = ProductionQueue.get().size();
+        picker.openQuantityPickerHeadless(ui, ItemKey.of("minecraft:paper"), null);
+        picker.prefillQuantity(64);
+        assertEquals("64", picker.getQuantityInputValue());
+        assertTrue(picker.isQuantityPickerOpen());
+        key('\0', 1, false, false);
+        assertFalse(picker.isOpen());
+        assertNull(tree);
+        assertEquals(before, ProductionQueue.get().size());
+    }
+
+    @Test
+    void shiftedKeysAndNumpadCalculateBeforeOpeningTheTree() {
         ProductionQueue queue = ProductionQueue.get();
         queue.clear();
         try {
@@ -57,7 +71,8 @@ class QuantityExpressionTest {
             assertEquals("(8+4)*3-4", picker.getQuantityInputValue());
             key('\r', 28, false, false);
             assertFalse(picker.isQuantityPickerOpen());
-            assertEquals(32, queue.getSelectedEntry().getCount());
+            assertEquals(32, tree.getCount());
+            assertTrue(queue.getEntries().isEmpty());
         } finally {
             queue.clear();
         }

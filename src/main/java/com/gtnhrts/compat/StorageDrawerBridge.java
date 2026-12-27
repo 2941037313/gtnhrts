@@ -226,14 +226,15 @@ public final class StorageDrawerBridge {
 
     /**
      * 纯客户端检查：若 {@code te} 原生向客户端同步精确的物品/流体存储数量
-     * （包括 StorageDrawers、JABBA 更好的木桶，或 GT 超级箱/量子箱与超级缸/量子缸 -> 支持 Tier 1 零开箱收割！），则返回 true。
+     * （包括 StorageDrawers、JABBA 更好的木桶、GT 超级箱/量子箱以及独立流体储罐 -> 支持 Tier 1 零开箱收割！），则返回 true。
+     * 注意：GT 超级缸/量子缸与 GT++ 分级储罐（{@code MTEDigitalTankBase} / {@code MTETieredTank}）在 GT5U 客户端
+     * 默认不主动同步 {@code mFluid}，必须通过开窗同步读取，故不纳入零开箱客户端同步容器。
      */
     public static boolean isClientSyncedStorage(TileEntity te) {
         if (te == null) return false;
         return isDrawerGroup(te) || FunctionalDrawer.isFluidDrawer(te)
                 || UnifiedStorageBridge.isJabbaBarrel(te)
                 || UnifiedStorageBridge.isGtDigitalChest(te)
-                || UnifiedStorageBridge.isGtDigitalTank(te)
                 || UnifiedStorageBridge.isStandaloneFluidTank(te);
     }
 

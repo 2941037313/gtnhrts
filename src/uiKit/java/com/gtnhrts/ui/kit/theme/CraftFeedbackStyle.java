@@ -7,12 +7,12 @@ package com.gtnhrts.ui.kit.theme;
  * Popup 的展示期限或内容。</p>
  */
 public final class CraftFeedbackStyle {
-    public static final UiColor PANEL = new UiColor(0xFF18222C);
-    public static final UiColor BORDER_LIGHT = new UiColor(0xFF6C839A);
-    public static final UiColor BORDER_DARK = new UiColor(0xFF0D1117);
-    public static final UiColor TEXT = new UiColor(0xFFF2F7FF);
-    public static final UiColor SECONDARY_TEXT = new UiColor(0xFFC9D8E6);
-    public static final UiColor ROW = new UiColor(0xFF22303C);
+    public static final UiColor PANEL = UiTone.PANEL.color;
+    public static final UiColor BORDER_LIGHT = UiTone.EDGE.color;
+    public static final UiColor BORDER_DARK = UiTone.SHADOW.color;
+    public static final UiColor TEXT = UiTone.TEXT.color;
+    public static final UiColor SECONDARY_TEXT = UiTone.SECONDARY.color;
+    public static final UiColor ROW = UiTone.RAISED.color;
 
     public static final int MIN_ALPHA = 84;
     public static final int MAX_ALPHA = 255;

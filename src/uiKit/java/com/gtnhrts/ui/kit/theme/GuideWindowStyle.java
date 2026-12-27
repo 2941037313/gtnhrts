@@ -2,18 +2,21 @@ package com.gtnhrts.ui.kit.theme;
 
 /** 指南主题行、正文、提示与滚动条的共享语义色板。 */
 public final class GuideWindowStyle {
-    public static final UiColor TOPIC_SELECTED_BACKGROUND = new UiColor(0xCC355A71);
-    public static final UiColor TOPIC_IDLE_BACKGROUND = new UiColor(0x88303A45);
-    public static final UiColor TOPIC_SELECTED_BORDER_LIGHT = new UiColor(0xFF8FB4D0);
-    public static final UiColor TOPIC_IDLE_BORDER_LIGHT = new UiColor(0xFF4A5665);
-    public static final UiColor TOPIC_BORDER_DARK = new UiColor(0xFF0D1218);
-    public static final UiColor TOPIC_SELECTED_CONTENT = new UiColor(0xFFF4FBFF);
-    public static final UiColor TOPIC_IDLE_CONTENT = new UiColor(0xFFB9C7D5);
+    public static final UiColor TOPIC_SELECTED_BACKGROUND =
+            UiTone.SELECTED.color.withAlpha(0xCC);
+    public static final UiColor TOPIC_IDLE_BACKGROUND =
+            UiTone.RAISED.color.withAlpha(0x88);
+    public static final UiColor TOPIC_SELECTED_BORDER_LIGHT = UiTone.ACCENT.color;
+    public static final UiColor TOPIC_IDLE_BORDER_LIGHT = UiTone.BORDER.color;
+    public static final UiColor TOPIC_BORDER_DARK = UiTone.SHADOW.color;
+    public static final UiColor TOPIC_SELECTED_CONTENT = UiTone.TEXT.color;
+    public static final UiColor TOPIC_IDLE_CONTENT = UiTone.SECONDARY.color;
     public static final UiColor TITLE_TEXT = RtsMainlineTheme.GUIDE_HINT;
-    public static final UiColor BODY_TEXT = new UiColor(0xFFE6EDF8);
+    public static final UiColor BODY_TEXT = UiTone.SECONDARY.color;
     public static final UiColor HINT_TEXT = RtsMainlineTheme.GUIDE_HINT;
-    public static final UiColor SCROLLBAR_TRACK = new UiColor(0x55303A45);
-    public static final UiColor SCROLLBAR_KNOB = new UiColor(0xCC8FB4D0);
+    public static final UiColor SCROLLBAR_TRACK = UiTone.SHADOW.color.withAlpha(0x55);
+    public static final UiColor SCROLLBAR_KNOB =
+            UiTone.ACCENT_EDGE.color.withAlpha(0xCC);
 
     private GuideWindowStyle() {
     }

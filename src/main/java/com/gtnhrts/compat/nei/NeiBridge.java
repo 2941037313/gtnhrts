@@ -55,7 +55,7 @@ import java.util.Set;
  * <ul>
  *   <li>注册 {@link RtsNeiGuiHandler}，使 NEI 左侧书签面板与右侧物品网格能干净地渲染在
  *       统一建造界面 {@link BuilderScreen}（以及独立界面 {@link RtsCommanderGui}）两侧。</li>
- *   <li>注册 {@link RtsRecipeButtonHandler}，为每个 NEI 配方页面注入 [R] / [S] RTS 按钮。</li>
+ *   <li>注册 {@link RtsRecipeButtonHandler}，为可识别的 NEI 配方添加预览或选方按钮。</li>
  *   <li>拦截 {@link BuilderScreen} 内对 NEI 物品网格与书签面板的左键点击，将其用于选择虚影投影方块/机器
  *       或加入自动合成生产队列（绝不发送任何 NEI 作弊刷物品数据包！）。</li>
  *   <li>支持在任意背包/NEI 界面内对鼠标悬停物品按下快捷键 [K]，直接将其加入 RTS 生产队列。</li>
@@ -157,8 +157,20 @@ public final class NeiBridge {
         }
     }
 
+    // GT builds this map lazily. Let the first population finish on the client thread before
+    // NEI fans out across recipe handlers, which can otherwise read the map mid-resize.
+    private static void prepareRecipeLookup() {
+        if (!com.gtnhrts.world.GtMachineInspector.isGregTechLoaded()) return;
+        try {
+            gregtech.api.util.GTOreDictUnificator.getNonUnifiedStacks(new ItemStack[0]);
+        } catch (LinkageError | RuntimeException e) {
+            GtnhRtsMod.LOG.debug("Could not prepare GregTech's NEI item alternatives", e);
+        }
+    }
+
     public static void openUsagesFor(ItemStack stack) {
         if (stack == null || !Loader.isModLoaded("NotEnoughItems")) return;
+        prepareRecipeLookup();
         try {
             GuiUsageRecipe.openRecipeGui(SidebarClickPolicy.rightClickRecipeMode(), stack.copy());
         } catch (LinkageError | RuntimeException e) {
@@ -172,6 +184,7 @@ public final class NeiBridge {
 
     public static void openRecipesFor(ItemKey key, ItemStack stack) {
         if ((key == null && stack == null) || !Loader.isModLoaded("NotEnoughItems")) return;
+        prepareRecipeLookup();
         try {
             NeiImpl.openRecipes(key, stack);
         } catch (LinkageError | RuntimeException e) {
@@ -700,7 +713,7 @@ public final class NeiBridge {
                 return false;
             }
 
-            // 样板页只导入草稿。Shift/Ctrl 快捷键也不能越过编辑器直接创建订单。
+            // 新建样板选成品时始终先打开 NEI 配方，快捷键不能跳过这一步直接下单。
             if (gui instanceof LiquidCommanderScreen screen && screen.isPatternEditor()) {
                 openRecipesFor(key, hovered);
                 return true;
@@ -834,7 +847,7 @@ public final class NeiBridge {
             if (action == SidebarClickPolicy.Action.OPEN_USAGE) {
                 // 右键点击 NEI 侧边栏物品时打开用途查询（"usage"），而非重复触发左键配方查询（"item"）！
                 ProductionQueue.get().clearPendingResolution();
-                GuiUsageRecipe.openRecipeGui(SidebarClickPolicy.rightClickRecipeMode(), stack.copy());
+                openUsagesFor(stack);
                 return;
             }
 

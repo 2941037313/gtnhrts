@@ -1,6 +1,7 @@
 package com.gtnhrts.ui.screen;
 
 import com.gtnhrts.client.RtsI18n;
+import com.gtnhrts.compat.ServerUtilitiesClaims;
 import com.gtnhrts.ui.glass.RtsIcons.Icon;
 import com.gtnhrts.ui.screen.DeviceCatalog.Category;
 import com.gtnhrts.ui.screen.DeviceCatalog.Device;
@@ -16,12 +17,14 @@ import java.util.Map;
 import java.util.TreeMap;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
+import java.util.function.ToIntFunction;
 
 import static com.gtnhrts.client.RtsI18n.zhEn;
 import static com.gtnhrts.ui.screen.CommanderWidgets.*;
 
 /** One browser per tab and removed view. Opening a group or a detail never overwrites its parent's scroll. */
 final class DeviceBrowser {
+    final DeviceDrawer<BlockPos3> drawer = new DeviceDrawer<>();
     private final boolean storage, removed;
     private final DeviceGrid.Position root = new DeviceGrid.Position();
     private final DeviceGrid.Position members = new DeviceGrid.Position();
@@ -29,12 +32,12 @@ final class DeviceBrowser {
     private final DeviceGrid.Position splitMembers = new DeviceGrid.Position();
     private Filter filter = Filter.ALL;
     private String opened;
-    private String lastModel;
-    private long lastModelClick;
+    private String selectedGroup;
     private Result result;
     private List<Device> source;
     private BlockPos3 focused;
     private boolean lastDrawer;
+    private boolean revealMember;
     private final Map<Category, String> categories = new EnumMap<>(Category.class);
     private final Map<String, String> models = new TreeMap<>();
     private final Map<String, String> tiers = new java.util.LinkedHashMap<>();
@@ -47,6 +50,15 @@ final class DeviceBrowser {
     Filter filter() { return filter; }
     Result result() { return result; }
 
+    /** A jump from another page should reveal one member without turning its address into a search. */
+    void locate(BlockPos3 target) {
+        back();
+        filter(Filter.ALL);
+        focused = null;
+        drawer.expand(target);
+        revealMember = true;
+    }
+
     void filter(Filter next) {
         if (next.equals(filter)) return;
         if (!filter.toggleIssues().equals(next)) {
@@ -54,21 +66,36 @@ final class DeviceBrowser {
             root.startAt(0);
         }
         filter = next;
-        lastModel = null;
+        selectedGroup = null;
         focused = null;
         result = null;
     }
 
-    boolean doubleClick(Group group, long now) {
-        boolean twice = group.key().equals(lastModel)
-                && now >= lastModelClick && now - lastModelClick <= 350;
-        lastModel = !twice ? group.key() : null;
-        lastModelClick = now;
-        return twice;
+    /** Only a second deliberate selection opens a group. An automatic initial highlight does not count. */
+    boolean selectAgain(Group group, BlockPos3 selected) {
+        boolean same = !group.single() && group.key().equals(selectedGroup) && group.member(selected) != null;
+        selectedGroup = group.single() || same ? null : group.key();
+        return same;
+    }
+
+    void clearGesture() { selectedGroup = null; }
+
+    Device selection() {
+        Device selected = result.find(drawer.selected());
+        if (selected == null && drawer.selected() != null) {
+            clearGesture();
+            drawer.clear();
+        }
+        if (drawer.initial()) {
+            selected = result.initial(null);
+            if (selected != null) drawer.select(selected.station().pos);
+        }
+        return selected;
     }
 
     void open(Group group) {
-        lastModel = null;
+        clearGesture();
+        focused = null;
         opened = group.key();
         result = null;
         members.startAt(0);
@@ -76,18 +103,27 @@ final class DeviceBrowser {
     }
 
     boolean back() {
-        lastModel = null;
+        clearGesture();
         if (opened == null) return false;
         opened = null;
+        focused = null;
         result = null;
         return true;
     }
 
     void prepare(List<Device> devices, String query) {
         filter(filter.search(query));
-        if (source == devices && result != null) return;
+        if (source == devices && result != null && !revealMember) return;
         source = devices;
         result = DeviceCatalog.group(devices, storage, removed, filter, opened);
+        if (revealMember) {
+            revealMember = false;
+            var target = result.containing(drawer.selected());
+            if (target != null && !target.single()) {
+                open(target);
+                result = DeviceCatalog.group(devices, storage, removed, filter, opened);
+            }
+        }
         if (result.opened() == null) opened = null;
         categories.clear();
         models.clear();
@@ -114,7 +150,7 @@ final class DeviceBrowser {
     }
 
     void build(CommanderWidgets k, CommanderBounds area, LiquidWidgets.TextInput search, BlockPos3 selected, boolean drawer,
-               Consumer<Group> hover, BiConsumer<Group, Integer> press, Runnable refresh) {
+               Consumer<Group> hover, BiConsumer<Group, Integer> press, ToIntFunction<Group> checked) {
         var bar = area.top(28);
         if (opened != null) {
             String path = (storage ? zhEn("仓储", "Storage") : zhEn("机器", "Machines")) + "  ›  " + result.opened().title();
@@ -153,19 +189,21 @@ final class DeviceBrowser {
             String hint = filtered ? zhEn("没有匹配的设备", "No matches")
                     : removed ? zhEn("没有已移除的设备", "No removed devices")
                     : storage ? zhEn("没找到仓储设备", "No storage found") : zhEn("没找到机器", "No machines found");
-            var state = grid.below(Math.max(0, (grid.h() - 56) / 2));
+            var state = grid.below(Math.max(0, (grid.h() - (filtered ? 56 : 24)) / 2));
             if (filtered) k.illustration(grid.top(state.y() - grid.y() - 8),
                     com.gtnhrts.ui.glass.RtsPixelIcons.PixelIcon.EMPTY_SEARCH);
-            k.paint(state.top(24), (w,h,over) -> center(hint,0,0,w,h,12,k.colors.muted));
-            if (filtered || !removed) {
+            k.paint(state.top(24), (w,h,over) -> {
+                String reason = filtered || removed ? "" : ServerUtilitiesClaims.blockedReason();
+                center(reason.isEmpty() ? hint : reason, 0,0,w,h,12,k.colors.muted);
+                if (over && !reason.isEmpty()) k.tooltip(reason);
+            });
+            if (filtered) {
                 var action = state.below(28).top(28).inset(Math.max(0, (state.w() - 150) / 2), 0);
-                if (filtered) k.button(action, zhEn("清除筛选", "Clear filters"), Style.OUTLINE, () -> {
+                k.button(action, zhEn("清除筛选", "Clear filters"), Style.OUTLINE, () -> {
                     search.value = "";
                     search.syncCaret();
                     filter(opened != null && filter.issues() ? filter.toggleIssues().search("") : Filter.ALL);
                 });
-                else k.button(action, zhEn("刷新附近设备", "Refresh nearby"), Icon.REFRESH, Style.OUTLINE,
-                        zhEn("原地查找机器和容器，不开箱", "Find nearby devices without walking or opening containers"), refresh);
             }
             return;
         }
@@ -183,7 +221,7 @@ final class DeviceBrowser {
         focused = selected;
         lastDrawer = drawer;
         if (grid.h() > 0) k.root.child(new DeviceGrid(k, grid, result.tiles(),
-                position, chosen, hover, press));
+                position, chosen, hover, press, checked));
     }
 
     private <T> void choice(CommanderWidgets k, CommanderBounds box, String title, Map<T,String> options,

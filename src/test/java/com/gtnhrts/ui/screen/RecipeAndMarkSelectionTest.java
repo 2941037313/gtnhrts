@@ -12,7 +12,8 @@ class RecipeAndMarkSelectionTest {
     @Test
     void manualAndQueuedOrdersKeepTheirOwnCardAndLeaveItemOrdersAutomatic() {
         var queue = ProductionQueue.get();
-        var picker = new LiquidOverlays();
+        var tree = new java.util.concurrent.atomic.AtomicReference<ProductionQueue.QueueEntry>();
+        var picker = new LiquidOverlays(tree::set);
         var widgets = new LiquidWidgets();
         var chest = ItemKey.of("minecraft:chest");
         String assembler = "gt.recipe.assembler||gt:chest||Planks||C-1;minecraft:planks@0x8";
@@ -20,8 +21,10 @@ class RecipeAndMarkSelectionTest {
         try {
             picker.openQuantityPickerHeadless(widgets, chest, assembler);
             assertTrue(picker.handleKeyTyped(widgets, '\r', 28, false, false, null));
-            var manual = queue.getSelectedEntry();
-            assertTrue(manual.isManualTree());
+            var manual = tree.get();
+            assertNotNull(manual);
+            assertNull(queue.getSelectedEntry());
+            assertEquals(0, queue.size());
             assertEquals(assembler, queue.getEffectivePinnedRecipes(manual).get(chest.canonicalKey()));
             picker.openQuantityPickerHeadless(widgets, chest, assembler);
             assertTrue(picker.handleKeyTyped(widgets, '\r', 28, false, true, null));
@@ -34,7 +37,7 @@ class RecipeAndMarkSelectionTest {
             picker.openQuantityPickerHeadless(widgets, chest, null);
             assertTrue(picker.handleKeyTyped(widgets, '\r', 28, false, true, null));
             assertNull(queue.getSelectedEntry().getPinnedRecipeOverride());
-            assertEquals(4, queue.size());
+            assertEquals(3, queue.size());
             assertEquals(assembler, queue.getEffectivePinnedRecipes(queued).get(chest.canonicalKey()));
             assertEquals(assembler, queue.getEffectivePinnedRecipes(manual).get(chest.canonicalKey()));
         } finally {

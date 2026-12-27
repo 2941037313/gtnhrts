@@ -16,6 +16,30 @@ class RecipeMenuTest {
             List.of(IngredientSpec.tool(List.of(hammer), "hammer"), IngredientSpec.consumed(stone, 1)),
             List.of(), false, gravel, 1, List.of());
 
+    @Test void machineGridDoesNotHideEitherSectionOrOverflowThePreviewAtAnyDensity() {
+        for (var density : UiDensity.values()) {
+            int pitch = density.station + 8;
+            for (int width : new int[]{149, 212, 413}) {
+                int columns = Math.max(1, width / pitch);
+                for (int height : new int[]{87, 150, 316}) {
+                    var both = RecipeChoiceGrid.fit(width, height, pitch, density.slot, columns, columns + 1, 100);
+                    assertEquals(columns, both.columns());
+                    assertEquals(23 + pitch, both.availableHeight());
+                    assertEquals(23 + pitch * 2, both.missingHeight());
+                    assertEquals(46 + pitch * 3, both.height());
+                    assertTrue(both.detail() + 23 + pitch <= height);
+                    assertTrue(both.rows() <= 3);
+                    var absent = RecipeChoiceGrid.fit(width, height, pitch, density.slot, 0, 1, 2);
+                    assertEquals(0, absent.availableHeight());
+                    assertEquals(23 + pitch, absent.height());
+                    var available = RecipeChoiceGrid.fit(width, height, pitch, density.slot, 1, 0, 2);
+                    assertEquals(0, available.missingHeight());
+                    assertEquals(23 + pitch, available.height());
+                }
+            }
+        }
+    }
+
     @Test void singleCraftAndPlannedBatchAreDistinct() {
         var row = RecipeMenuRow.of(step, null);
         assertEquals("◇", row.inputs().get(0).badge());
@@ -26,7 +50,7 @@ class RecipeMenuTest {
         assertEquals("9", batch.inputs().get(0).badge());
         assertEquals(hammer, batch.inputs().get(1).key());
         assertEquals("9", batch.output().badge());
-        assertTrue(batch.height(150) > batch.height(321));
+        assertTrue(batch.height(104) > batch.height(321));
     }
 
     @Test void platePreviewAndAutomaticIronChoiceAgreeWithoutReplacingExplicitMaterials() {

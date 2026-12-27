@@ -15,7 +15,7 @@ import static org.junit.jupiter.api.Assertions.*;
 /**
  * 回归测试：
  * ① 另存为样板刷新期间保持当前订单的只读展示树（不闪空帧、不误执行旧计划、切换订单不串树、菜单外点击不穿透）；
- * ② “当前可合成配方”筛选在普通模式与强制使用样板模式下均可过滤且不绕过样板限制，模式切换栏与筛选栏共存。
+ * ② 后台验算 API 继续遵守样板限制。玩家选方始终看到完整的设备分组和本单/保存模式。
  */
 class PatternSaveAndFeasibleFilterRegressionTest {
     private static final ItemKey IRON_ORE = ItemKey.of("minecraft:iron_ore", 0, "Iron Ore");
@@ -72,16 +72,11 @@ class PatternSaveAndFeasibleFilterRegressionTest {
                 0, -1, 100, List.of(IngredientSpec.consumed(IRON_ORE, 1)), List.of(), false, IRON_INGOT, 1, List.of());
         RecipeMenuRow row = RecipeMenuRow.of(smelt, null);
         boolean[] selected = {false};
-        boolean[] filterClicked = {false};
+        boolean[] editing = {false};
 
-        LiquidWidgets.MenuOption rowOpt = LiquidWidgets.MenuOption.recipe(row, false, () -> selected[0] = true);
-        widgets.openRecipeMenu("recipe_choices", 100, 100, "Iron Ingot", List.of(), List.of(rowOpt));
-        widgets.setRecipeMenuFilterBar(
-                new String[]{"全部配方", "当前可合成"},
-                new RtsIcons.Icon[]{RtsIcons.Icon.LIST, RtsIcons.Icon.CHECK},
-                new int[]{0xFF55AAFF, 0xFF55FF88},
-                0,
-                i -> filterClicked[0] = (i == 1));
+        var recipe = LiquidWidgets.MenuOption.recipe(row, false, () -> selected[0] = true);
+        var materials = LiquidWidgets.MenuOption.action("替换用料", RtsIcons.Icon.EDIT, false, () -> editing[0] = true);
+        widgets.openRecipeMenu("recipe_choices", 100, 100, "Iron Ingot", List.of(materials), List.of(recipe));
         assertTrue(widgets.isPopupOpen("recipe_choices"));
 
         // 菜单外点击关闭弹出层，并必须吞掉本次点击（返回 true）避免穿透到下方终端标签页
@@ -89,13 +84,45 @@ class PatternSaveAndFeasibleFilterRegressionTest {
         assertTrue(consumed, "outside click on recipe menu must be consumed to prevent click-through");
         assertFalse(widgets.isPopupOpen(), "outside click must close the recipe popup");
         assertFalse(selected[0], "outside click must not trigger a recipe row");
-        assertFalse(filterClicked[0], "outside click must not trigger the filter bar");
+        assertFalse(editing[0], "outside click must not open the material editor");
 
         // 无锚点上下文菜单同样吞掉外部点击
         widgets.openContextMenu("ctx", 120, 120, "Menu", List.of(LiquidWidgets.MenuOption.action("选项A", null, false, () -> {})));
         assertTrue(widgets.handleMouseClicked(5, 5, 0),
                 "outside click on context menu must also be consumed");
         assertFalse(widgets.isPopupOpen());
+    }
+
+    @Test
+    void materialMenuCarriesTheActualFluidItsVolumeAndSelection() {
+        ItemKey solder = ItemKey.fluid("molten.solderingalloy", "Soldering alloy");
+        boolean[] triggered = {false};
+        var option = LiquidWidgets.MenuOption.material(solder, "144 L", true, () -> triggered[0] = true);
+        assertSame(solder, option.material);
+        assertEquals(solder.displayName, option.label);
+        assertEquals("144 L", option.subLabel);
+        assertTrue(option.selected);
+        assertNull(option.recipe);
+        var widgets = new LiquidWidgets();
+        widgets.openContextMenu("editor_material", 100, 100, "Choose fluid", List.of(option));
+        assertTrue(widgets.handleMouseClicked(5, 5, 0));
+        assertFalse(triggered[0]);
+        assertFalse(widgets.isPopupOpen());
+    }
+
+    @Test
+    void inventoryPatternFilterKeepsRealStockAndNeverDuplicatesAProduct() {
+        var stock = Map.of(IRON_PLATE, 16, IRON_DUST, 32);
+        var patterns = Map.of(IRON_PLATE.canonicalKey(), IRON_PLATE, COPPER_INGOT.canonicalKey(), COPPER_INGOT);
+        var searchHits = List.of(IRON_ORE, IRON_PLATE, COPPER_INGOT);
+        var allPatterns = TerminalCatalog.rows(stock, patterns, searchHits, "", TerminalCatalog.Filter.PATTERNS,
+                TerminalCatalog.Sort.COUNT);
+        assertEquals(List.of(new TerminalCatalog.Row(IRON_PLATE, 16, true),
+                new TerminalCatalog.Row(COPPER_INGOT, 0, true)), allPatterns);
+        assertEquals(List.of(allPatterns.get(0)), TerminalCatalog.rows(stock, patterns, searchHits, "",
+                TerminalCatalog.Filter.PATTERNS, TerminalCatalog.Sort.COUNT, true, false));
+        assertTrue(TerminalCatalog.rows(stock, patterns, List.of(), "no-such-pattern",
+                TerminalCatalog.Filter.PATTERNS, TerminalCatalog.Sort.COUNT).isEmpty());
     }
 
     @Test

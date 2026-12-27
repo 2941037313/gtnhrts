@@ -975,7 +975,7 @@ public final class RtsDynamicIsland {
         }
         double home = Layout.homeX(x, w);
         CommanderSkin.outline(p, home - 14, y + 13, 28, 28, false);
-        RtsIcons.draw(RtsIcons.Icon.HOME, home, y + Layout.HEADER / 2, 16, p.ink);
+        RtsIcons.draw(RtsIcons.Icon.HOME, home, y + Layout.HEADER / 2, 16, CommanderSkin.buttonInk(true));
         float room = (float) (home - 22 - start);
         String text = title.trimLabel(cachedSummary.title, room);
         title.draw(text, start, y + 18 - title.height() / 2, p.ink);
@@ -1017,7 +1017,7 @@ public final class RtsDynamicIsland {
         double size = Layout.controlSize(w, index);
         if (index == 2) CommanderSkin.primary(p, cx - size / 2, cy - size / 2, size, size, false);
         else CommanderSkin.tile(p, cx - size / 2, cy - size / 2, size, size, false, selected);
-        int ink = index == 2 ? p.onAccent() : index == 3 ? p.trmDanger() : selected ? p.trmAccentText() : p.ink;
+        int ink = index == 2 ? CommanderSkin.buttonInk(true) : index == 3 ? p.trmDanger() : selected ? p.trmAccentText() : p.ink;
         RtsIcons.draw(icon, cx, cy, Math.min(18, size * .57), ink);
     }
 

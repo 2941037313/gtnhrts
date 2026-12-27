@@ -229,19 +229,24 @@ final class CommanderWidgets {
     }
 
     void button(CommanderBounds b, String title, RtsIcons.Icon icon, Style style, String tip, Runnable click) {
+        mouseButton(b, title, icon, style, tip, click == null ? null : mouse -> { if (mouse == 0) click.run(); });
+    }
+
+    void mouseButton(CommanderBounds b, String title, RtsIcons.Icon icon, Style style, String tip, IntConsumer click) {
         hit(b, (w, h, hovered) -> {
             boolean active = click != null;
-            boolean primary = style == Style.PRIMARY && active;
-            int ink = !active ? RtsTheme.withAlpha(colors.muted, .58f) : primary ? colors.onAccent()
+            boolean raised = style == Style.PRIMARY || style == Style.OUTLINE;
+            int ink = raised ? CommanderSkin.buttonInk(active)
+                    : !active ? RtsTheme.withAlpha(colors.muted, .58f)
                     : style == Style.DANGER ? colors.trmDanger() : colors.ink;
             if (style == Style.PRIMARY) CommanderSkin.primary(colors, 0, 0, w, h, hovered, active, false);
             else if (style == Style.OUTLINE) CommanderSkin.outline(colors, 0, 0, w, h, hovered, active, false);
             else if (style == Style.DANGER) CommanderSkin.danger(colors, 0, 0, w, h, hovered, active);
             else CommanderSkin.textButton(colors, 0, 0, w, h, hovered, active);
             boolean hidden = caption(title, icon, w, h, 13, ink,
-                    active && !primary && style != Style.DANGER ? colors.trmAccentText() : ink);
+                    active && style == Style.TEXT ? colors.trmAccentText() : ink);
             if (hovered && (tip != null || hidden)) tooltip(tip == null ? title : tip);
-        }, click == null ? null : mouse -> { if (mouse == 0) click.run(); });
+        }, click);
     }
 
     /** Center icon and label together. Use just the symbol if there isn't room for the name. */
@@ -291,7 +296,7 @@ final class CommanderWidgets {
             total += required;
             widest = Math.max(widest, required);
         }
-        // A single long label (e.g. 已存配方) can borrow room from the shorter ones.
+        // A longer label can use the spare width of its neighbors.
         boolean distribute = total <= b.w() && widest > width;
         boolean compact = icons != null && total > b.w();
         int current = compact && selected >= 0 && selected < labels.length
@@ -308,8 +313,8 @@ final class CommanderWidgets {
                     : active ? current : other;
             left -= cell;
             row.child(action(cell, b.h(), (w, h, hovered) -> {
-                if (active) CommanderSkin.selected(colors, 1, 1, w - 2, h - 2, hovered, true);
-                int ink = active ? colors.accent : (hovered ? colors.ink : colors.muted);
+                CommanderSkin.tab(colors, 1, 1, w - 2, h - 2, hovered, active);
+                int ink = active ? colors.trmAccentText() : (hovered ? colors.ink : colors.muted);
                 boolean iconOnly = compact && !active;
                 var icon = icons == null || active && font.width(labels[index]) + 24 > w ? null : icons[index];
                 boolean hidden = caption(iconOnly ? "" : labels[index], icon, w, h, 13, ink,

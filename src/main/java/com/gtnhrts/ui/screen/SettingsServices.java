@@ -240,9 +240,6 @@ final class SettingsServices {
         r.link(LOGS,"",() -> open("logs/gtnhrts"));
         r.link(CONFIG,"",() -> open("config"));
         r.link(TIPS,"",() -> {
-            RtsConfig.uiShowTerminalTips = true;
-            RtsConfig.uiShowInventoryShortcuts = true;
-            RtsConfig.save();
             var state = RtsClientUiStateStore.load();
             state.dismissedIntroReminderKeys.clear();
             RtsClientUiStateStore.cache().flush();

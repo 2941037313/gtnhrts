@@ -12,6 +12,7 @@ import com.cleanroommc.modularui.widgets.ItemDisplayWidget;
 import com.cleanroommc.modularui.widgets.layout.Grid;
 import com.gtnhrts.production.recipe.ItemKey;
 import com.gtnhrts.production.recipe.ItemKeyAdapter;
+import com.gtnhrts.ui.glass.CommanderSkin;
 import com.gtnhrts.ui.glass.RtsIcons;
 import net.minecraft.item.ItemStack;
 import net.minecraftforge.fluids.FluidStack;
@@ -28,6 +29,7 @@ import static com.gtnhrts.ui.screen.TerminalCatalog.*;
 final class InventoryGrid extends Grid {
     interface Click { void accept(Row row, int mouse); }
     private final Supplier<List<Row>> rows;
+    private final InventoryLayout layout;
     private final int columns, pitch;
     private final VerticalScrollData scroll = new VerticalScrollData(false, 5) {
         // Apply each wheel step immediately. A pending tween can move a new search or undo a thumb drag.
@@ -41,6 +43,7 @@ final class InventoryGrid extends Grid {
                   java.util.function.Function<ItemKey, ItemStack> items, java.util.function.Consumer<Row> onHover,
                   Click click) {
         this.rows = rows;
+        this.layout = layout;
         columns = layout.columns();
         pitch = layout.rowPitch();
         position = offset;
@@ -99,12 +102,14 @@ final class InventoryGrid extends Grid {
             if (entry != icon.painted) {
                 icon.update(entry, items);
                 pins[cell] = entry != null && entry.pattern();
-                counts.update(cell, icon.count, entry != null && entry.count() > 0 ? 0xFFFFFFFF : 0xFF94D9FF);
+                counts.update(cell, icon.count);
             }
             icon.paintedOffset = offset();
             if (entry == null) return;
-            inventorySlot(k.colors, 1, 1, w - 2, h - 2, over, false);
-            if (over) hover.accept(entry);
+            if (over) {
+                CommanderSkin.inventoryHover(1, 1, w - 2, h - 2);
+                hover.accept(entry);
+            }
         }, null);
         button.onMousePressed(mouse -> {
             // Even a sub-row scroll can put the pointer over a different icon between frames.
@@ -117,18 +122,33 @@ final class InventoryGrid extends Grid {
         return button.child(icon);
     }
 
+    static int visibleSlots(InventoryLayout layout, int offset, int entries, int capacity) {
+        int first = offset / layout.rowPitch() * layout.columns();
+        return Math.max(0, Math.min(capacity, layout.lastVisible(offset, entries) - first));
+    }
+
+    // MUI has established the viewport clip here. Match the item pool's partially scrolled first row.
+    @Override public void preDraw(ModularGuiContext ctx, boolean transformed) {
+        super.preDraw(ctx, transformed);
+        if (!transformed) {
+            int count = visibleSlots(layout, offset(), rows.get().size(), pins.length);
+            CommanderSkin.inventoryGrid(CommanderSkin.palette(), columns, pitch, count, getScrollY());
+        }
+    }
+
     // The children have painted their real item/fluid sprites. Submit their labels as one clipped layer.
     @Override public void postDraw(ModularGuiContext ctx, boolean transformed) {
         if (!transformed) {
             GL11.glPushMatrix();
             try {
                 GL11.glTranslatef(0, -getScrollY(), 0);
-                var colors = com.gtnhrts.ui.glass.CommanderSkin.palette();
+                var colors = CommanderSkin.palette();
                 for (int i = 0; i < pins.length; i++) {
                     if (!pins[i]) continue;
                     int x = i % columns * pitch, y = i / columns * pitch;
-                    rect(x, y, 7, 7, 2, colors.bg);
-                    RtsIcons.draw(RtsIcons.Icon.PIN, x + 3.5, y + 3.5, 6, colors.accent);
+                    int mark = Math.max(8, Math.min(12, pitch / 3));
+                    rect(x, y, mark, mark, 3, colors.bg);
+                    RtsIcons.draw(RtsIcons.Icon.PIN, x + mark * .5, y + mark * .5, mark - 1, colors.trmAccentText());
                 }
                 counts.draw();
             } finally {

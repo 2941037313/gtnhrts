@@ -34,6 +34,7 @@ class StationProtectionTest {
         registry.clear();
         lines.clearAllInMemory();
         manual.clearAllInMemory();
+        access.initializeWorkRange(false);
         access.clearMemory();
     }
 
@@ -212,8 +213,23 @@ class StationProtectionTest {
     }
 
     @Test
+    void claimModeOutlivesDisconnectButTheOldOwnerSnapshotDoesNot() {
+        access.initializeWorkRange(true);
+        assertTrue(access.updateClaims(access.workChunks(), java.util.Set.of(WorkChunks.Cell.at(inside))));
+        var previous = access.workChunks();
+        assertTrue(access.isStationPermitted(inside, inside));
+        access.clearMemory();
+        assertTrue(access.workChunks().usesClaims());
+        assertEquals(0, access.workChunks().size());
+        assertFalse(access.updateClaims(previous, java.util.Set.of(WorkChunks.Cell.at(inside))));
+        assertFalse(access.isStationPermitted(inside, inside));
+        assertFalse(access.canPutDirectly(inside));
+    }
+
+    @Test
     void teamClaimsDoNotSplitLinePortsOrUnprotectSavedLines(@org.junit.jupiter.api.io.TempDir java.nio.file.Path dir)
             throws Exception {
+        access.initializeWorkRange(true);
         var config = dir.resolve("work.properties");
         var edge = new BlockPos3(31, 64, 8);
         var far = edge.offset(1, 0, 0);
@@ -224,7 +240,7 @@ class StationProtectionTest {
         var furnace = WorldStation.gtMultiblock(inside, "gt.recipe.blastfurnace", "高炉", 3, 1000, 1801, false,
                 emptyList(), singletonList(far.offset(1,0,0)), singletonList(outside), emptyList(), emptyList());
         for (boolean linked : new boolean[]{false, true, false}) {
-            java.nio.file.Files.writeString(config, "serverUtilitiesClaims=true");
+            java.nio.file.Files.writeString(config, "serverUtilitiesClaims=false");
             access.loadFromFile(config.toFile());
             var cells = new java.util.HashSet<>(java.util.Set.of(new WorkChunks.Cell(0, 0), new WorkChunks.Cell(1, 0)));
             if (linked) cells.add(new WorkChunks.Cell(2, 0));

@@ -1,73 +1,71 @@
 package com.gtnhrts.ui.planner;
 
 import com.gtnhrts.building.topdown.client.input.overlay.LegacyGuiGraphics;
+import com.gtnhrts.ui.glass.CommanderSkin;
+import com.gtnhrts.ui.kit.theme.ForgePalette;
+import com.gtnhrts.ui.theme.RtsTheme.Palette;
 import net.minecraft.client.gui.FontRenderer;
 import net.minecraft.client.gui.Gui;
 
-/**
- * 完整复刻自 GTNH Planner {@code Hyb} 主题（{@code com.gtnhplanner.ui.theme.Hyb}）的视觉设计变量与绘制图元：
- * 暖黑石墨炭灰底色、带左上高光与右下暗部斜角的清晰 1px 外边框、深色机械按键、
- * 经典 GT 物品槽凹槽、黑曜石点阵画布、暖金激活强调色、青色选中高亮、
- * 纤细 5px 滚动条以及官方 GT 电压等级标签。
- */
+/** 投影与规划面板跟随当前主题，GT 电压标签仍沿用游戏中的等级色。 */
 public final class PlannerTheme {
 
-    // ======================== GTNH Planner (Hyb) 精确调色板 ========================
+    // 保留外部调用使用的旧常量。所有默认绘制方法都在调用时读取当前主题。
 
-    public static final int INK          = 0xFFE8E9EE;
-    public static final int MUTED        = 0xFF9A9CA4;
+    public static final int INK          = ForgePalette.TEXT;
+    public static final int MUTED        = ForgePalette.MUTED;
 
-    public static final int FRAME        = 0xFF3C3E45;
-    public static final int RING         = 0xFF52545C;
-    public static final int HIGHLIGHT    = 0xFF5A5C65;
-    public static final int SHADOW       = 0xFF1D1F23;
+    public static final int FRAME        = ForgePalette.PANEL;
+    public static final int RING         = ForgePalette.BORDER;
+    public static final int HIGHLIGHT    = ForgePalette.EDGE;
+    public static final int SHADOW       = ForgePalette.SHADOW;
 
-    public static final int TILE         = 0xFF36383F;
-    public static final int TILE_EDGE    = 0xFF25272C;
-    public static final int TILE_HI      = 0xFF4E5058;
+    public static final int TILE         = ForgePalette.RAISED;
+    public static final int TILE_EDGE    = ForgePalette.WELL;
+    public static final int TILE_HI      = ForgePalette.BORDER;
 
-    public static final int KEY          = 0xFF26282D;
-    public static final int KEY_HOVER    = 0xFF2D2F35;
-    public static final int KEY_EDGE     = 0xFF111317;
-    public static final int KEY_HI       = 0xFF4A4C54;
-    public static final int KEY_LO       = 0xFF17191D;
+    public static final int KEY          = ForgePalette.RAISED;
+    public static final int KEY_HOVER    = ForgePalette.SELECTED_HOVER;
+    public static final int KEY_EDGE     = ForgePalette.SHADOW;
+    public static final int KEY_HI       = ForgePalette.BORDER;
+    public static final int KEY_LO       = ForgePalette.WELL;
 
-    public static final int NAMEBAR      = 0xFF2D2F35;
-    public static final int WELL         = 0xFF4A4C54;
-    public static final int PICTURE      = 0xFF1A1C20;
-    public static final int CANVAS       = 0xFF141414;
-    public static final int CANVAS_DOT   = 0xFF26282D;
+    public static final int NAMEBAR      = ForgePalette.TITLE;
+    public static final int WELL         = ForgePalette.BORDER;
+    public static final int PICTURE      = ForgePalette.WELL;
+    public static final int CANVAS       = ForgePalette.CANVAS;
+    public static final int CANVAS_DOT   = ForgePalette.RAISED;
 
-    public static final int GOLD         = 0xFFFFD257;
-    public static final int SELECTION    = 0xFF22D3EE;
-    public static final int OK_INK       = 0xFF5EE9B5;
-    public static final int RED_INK      = 0xFFE05252;
-    public static final int AMBER_INK    = 0xFFE0A63A;
-    public static final int ENERGY       = 0xFFFCD34D;
-    public static final int SOURCE_INK   = 0xFF78B6F4;
-    public static final int PRODUCT_INK  = 0xFFF59A5C;
+    public static final int GOLD         = ForgePalette.GOLD;
+    public static final int SELECTION    = ForgePalette.AQUA;
+    public static final int OK_INK       = ForgePalette.TEAL;
+    public static final int RED_INK      = ForgePalette.RED;
+    public static final int AMBER_INK    = ForgePalette.AMBER;
+    public static final int ENERGY       = ForgePalette.AMBER;
+    public static final int SOURCE_INK   = ForgePalette.GOLD_HOVER;
+    public static final int PRODUCT_INK  = ForgePalette.AMBER;
 
-    public static final int SLOT_ITEM    = 0xFF8B8B8B;
-    public static final int SLOT_ITEM_TL = 0xFF373737;
-    public static final int SLOT_ITEM_BR = 0xFFFFFFFF;
-    public static final int SLOT_FLUID   = 0xFF2B2B2B;
-    public static final int SLOT_FLUID_TL = 0xFF151515;
-    public static final int SLOT_FLUID_BR = 0xFF5A5A5A;
+    public static final int SLOT_ITEM    = ForgePalette.SLOT;
+    public static final int SLOT_ITEM_TL = ForgePalette.SHADOW;
+    public static final int SLOT_ITEM_BR = ForgePalette.BRASS;
+    public static final int SLOT_FLUID   = ForgePalette.ALT_SLOT;
+    public static final int SLOT_FLUID_TL = ForgePalette.WELL;
+    public static final int SLOT_FLUID_BR = ForgePalette.EDGE;
 
     // 用于 3D RTS 叠加层的半透明颜色变体
-    public static final int SHELL_BG     = 0xF02B2D33;
-    public static final int TOPBAR_BG    = 0xE824262B;
-    public static final int HUD_BG       = 0xDC222429;
+    public static final int SHELL_BG     = 0xF0211C19;
+    public static final int TOPBAR_BG    = 0xE81F1008;
+    public static final int HUD_BG       = 0xDC1B1513;
 
-    // 语义化按钮填充色（契合 Hyb 炭灰工业风的低饱和色调）
-    public static final int KEY_GREEN    = 0xFF1F3C30;
-    public static final int KEY_GREEN_HV = 0xFF295040;
-    public static final int KEY_RED      = 0xFF422226;
-    public static final int KEY_RED_HV   = 0xFF582C32;
-    public static final int KEY_GOLD     = 0xFF3F3622;
-    public static final int KEY_GOLD_HV  = 0xFF52462B;
-    public static final int KEY_CYAN     = 0xFF1D3840;
-    public static final int KEY_CYAN_HV  = 0xFF254A54;
+    // 各类操作采用暗底，供投影面板使用浅色标签。
+    public static final int KEY_GREEN    = ForgePalette.TEAL_FILL;
+    public static final int KEY_GREEN_HV = ForgePalette.TEAL_HOVER;
+    public static final int KEY_RED      = ForgePalette.RED_FILL;
+    public static final int KEY_RED_HV   = ForgePalette.RED_HOVER;
+    public static final int KEY_GOLD     = ForgePalette.SELECTED;
+    public static final int KEY_GOLD_HV  = ForgePalette.SELECTED_HOVER;
+    public static final int KEY_CYAN     = ForgePalette.TEAL_FILL;
+    public static final int KEY_CYAN_HV  = ForgePalette.TEAL_HOVER;
 
     public static final int SCROLLBAR_W  = 5;
 
@@ -94,9 +92,9 @@ public final class PlannerTheme {
 
     // ======================== GTNH Planner 核心绘制图元 ========================
 
-    /** 绘制 GTNH Planner 标志性的凸起石墨卡片外框（1px 深色边缘 + RING/HIGHLIGHT/SHADOW 斜角）。 */
+    /** 绘制带高光和阴影的卡片外框。 */
     public static void drawCardFrame(int x, int y, int w, int h) {
-        drawCardFrame(x, y, w, h, FRAME, RING, HIGHLIGHT, SHADOW);
+        CommanderSkin.panel(CommanderSkin.palette(), x, y, w, h);
     }
 
     public static void drawCardFrame(int x, int y, int w, int h, int fill, int outerRim, int topLeft, int bottomRight) {
@@ -110,9 +108,10 @@ public final class PlannerTheme {
         Gui.drawRect(x + w - 2, y + 1, x + w - 1, y + h - 1, bottomRight);
     }
 
-    /** 绘制内凹深色容器槽（{@code Hyb.well}：PICTURE 内底、左上深色、右下浅色）。 */
+    /** 绘制左上暗、右下亮的内凹容器槽。 */
     public static void drawWell(int x, int y, int w, int h) {
-        drawWell(x, y, w, h, PICTURE, KEY_EDGE, WELL);
+        var p = CommanderSkin.palette();
+        drawWell(x, y, w, h, p.well(), p.bevelDark(), p.bevelLight());
     }
 
     public static void drawWell(int x, int y, int w, int h, int fill, int topLeft, int bottomRight) {
@@ -127,19 +126,13 @@ public final class PlannerTheme {
     /** 绘制边缘清晰且带可选选中强调条的 GTNH Planner 内部行/卡片。 */
     public static void drawTile(int x, int y, int w, int h, boolean selected, boolean hovered, int accentBar) {
         if (w <= 2 || h <= 2) return;
-        int fill = selected ? 0xFF3E424C : (hovered ? 0xFF3B3E47 : TILE);
-        int edge = selected ? accentBar : TILE_EDGE;
-        int hi = selected ? HIGHLIGHT : TILE_HI;
-        Gui.drawRect(x, y, x + w, y + h, edge);
-        Gui.drawRect(x + 1, y + 1, x + w - 1, y + h - 1, fill);
-        Gui.drawRect(x + 1, y + 1, x + w - 1, y + 2, hi);
-        Gui.drawRect(x + 1, y + h - 2, x + w - 1, y + h - 1, SHADOW);
+        CommanderSkin.tile(CommanderSkin.palette(), x, y, w, h, hovered, selected);
         if (selected && accentBar != 0) {
             Gui.drawRect(x + 1, y + 1, x + 3, y + h - 1, accentBar);
         }
     }
 
-    /** 绘制 GTNH Planner 机械按键（{@code Hyb.KEY} 斜角，带可选底部激活强调条）。 */
+    /** 绘制按钮及底部激活标记。 */
     public static void drawKey(int x, int y, int w, int h, int fill, int hi, int lo, int edge, int activeBar) {
         if (w <= 2 || h <= 2) return;
         Gui.drawRect(x, y, x + w, y + h, edge);
@@ -154,54 +147,46 @@ public final class PlannerTheme {
     }
 
     public static void drawKey(int x, int y, int w, int h, boolean active, boolean hovered) {
-        int fill = active ? TILE : (hovered ? KEY_HOVER : KEY);
-        int hi = active ? HIGHLIGHT : (hovered ? RING : KEY_HI);
-        int edge = active ? GOLD : (hovered ? RING : KEY_EDGE);
-        drawKey(x, y, w, h, fill, hi, KEY_LO, edge, active ? GOLD : 0);
+        var p = CommanderSkin.palette();
+        if (active) CommanderSkin.primary(p, x, y, w, h, hovered);
+        else CommanderSkin.outline(p, x, y, w, h, hovered);
     }
 
-    /** 绘制经典的 18x18 GT / GTNH Planner 斜角物品槽凹槽。 */
+    /** 保持原有的 18×18 物品槽大小。 */
     public static void drawItemSlot(int x, int y) {
-        drawWell(x, y, 18, 18, SLOT_ITEM, SLOT_ITEM_TL, SLOT_ITEM_BR);
+        CommanderSkin.inventorySlot(CommanderSkin.palette(), x, y, 18, 18, false, false, false);
     }
 
     public static void drawItemSlot(LegacyGuiGraphics g, int x, int y) {
-        g.fill(x, y, x + 18, y + 18, SLOT_ITEM);
-        g.fill(x, y, x + 18, y + 1, SLOT_ITEM_TL);
-        g.fill(x, y, x + 1, y + 18, SLOT_ITEM_TL);
-        g.fill(x, y + 17, x + 18, y + 18, SLOT_ITEM_BR);
-        g.fill(x + 17, y, x + 18, y + 18, SLOT_ITEM_BR);
+        drawItemSlot(x, y);
     }
 
-    /** 绘制 GTNH Planner 标志性的哑光黑曜石点阵流程图画布（随 panX/panY/zoom 平移缩放）。 */
+    /** 绘制点阵流程图画布（随 panX/panY/zoom 平移缩放）。 */
     public static void drawDottedCanvas(int x, int y, int w, int h, double panX, double panY, float zoom) {
-        Gui.drawRect(x, y, x + w, y + h, CANVAS);
+        var p = CommanderSkin.palette();
+        int dot = p.gridDot() != 0 ? p.gridDot() : p.trmHairline();
+        Gui.drawRect(x, y, x + w, y + h, p.well());
         int step = Math.max(8, Math.round(14.0F * Math.max(0.55F, Math.min(1.8F, zoom))));
         int offX = Math.floorMod((int) Math.round(panX), step);
         int offY = Math.floorMod((int) Math.round(panY), step);
         for (int gx = x + offX; gx < x + w - 1; gx += step) {
             for (int gy = y + offY; gy < y + h - 1; gy += step) {
-                Gui.drawRect(gx, gy, gx + 1, gy + 1, CANVAS_DOT);
+                Gui.drawRect(gx, gy, gx + 1, gy + 1, dot);
             }
         }
-        // 柔和的内凹内边框
-        Gui.drawRect(x, y, x + w, y + 1, KEY_EDGE);
-        Gui.drawRect(x, y, x + 1, y + h, KEY_EDGE);
-        Gui.drawRect(x, y + h - 1, x + w, y + h, WELL);
-        Gui.drawRect(x + w - 1, y, x + w, y + h, WELL);
+        CommanderSkin.section(p, x, y, w, h);
     }
 
-    /** 沿列表区域右侧边缘绘制 GTNH Planner 的 5px 细滚动条。 */
+    /** 统一投影与快速建造窗口中的 5px 细滚动条。 */
     public static void drawScrollBar(int x, int y, int h, int scroll, int maxScroll, int visible, int total) {
+        drawScrollBar(CommanderSkin.palette(), x, y, h, scroll, maxScroll, visible, total, false);
+    }
+
+    public static void drawScrollBar(Palette palette, int x, int y, int h, int scroll, int maxScroll,
+                                     int visible, int total, boolean hovered) {
         if (maxScroll <= 0 || h < 16 || total <= 0) return;
-        Gui.drawRect(x, y, x + SCROLLBAR_W, y + h, KEY_EDGE);
-        Gui.drawRect(x + 1, y + 1, x + SCROLLBAR_W - 1, y + h - 1, PICTURE);
-        int innerH = Math.max(8, h - 2);
-        int thumbH = Math.max(12, Math.min(innerH, (int) Math.round(innerH * (visible / (double) total))));
-        int trackSpan = Math.max(1, innerH - thumbH);
-        int thumbY = y + 1 + (int) Math.round(trackSpan * (Math.max(0, Math.min(scroll, maxScroll)) / (double) maxScroll));
-        Gui.drawRect(x + 1, thumbY, x + SCROLLBAR_W - 1, thumbY + thumbH, RING);
-        Gui.drawRect(x + 1, thumbY, x + SCROLLBAR_W - 1, thumbY + 1, HIGHLIGHT);
+        CommanderSkin.scrollbar(palette, x, y, SCROLLBAR_W, h, scroll / (double) maxScroll,
+                Math.max(12d / h, visible / (double) total), hovered);
     }
 
     /** 绘制官方 GTNH Planner 彩色电压等级标签（如 LV/MV/HV/EV/IV）并返回其像素宽度。 */
@@ -217,7 +202,8 @@ public final class PlannerTheme {
                 return drawChip(font, TIER_NAMES[i], TIER_BG[i], TIER_BORDER[i], TIER_TEXT[i], x, y);
             }
         }
-        return drawChip(font, tierName, KEY, RING, INK, x, y);
+        var p = CommanderSkin.palette();
+        return drawChip(font, tierName, p.surface, p.border, p.ink, x, y);
     }
 
     /** 绘制紧凑的 11px 高彩色徽章标签并返回其总像素宽度。 */
@@ -238,11 +224,7 @@ public final class PlannerTheme {
 
     // LegacyGuiGraphics 重载方法（供使用 LegacyGuiGraphics 的面板调用）
     public static void drawWell(LegacyGuiGraphics g, int x, int y, int w, int h) {
-        g.fill(x, y, x + w, y + h, PICTURE);
-        g.fill(x, y, x + w, y + 1, KEY_EDGE);
-        g.fill(x, y, x + 1, y + h, KEY_EDGE);
-        g.fill(x, y + h - 1, x + w, y + h, WELL);
-        g.fill(x + w - 1, y, x + w, y + h, WELL);
+        drawWell(x, y, w, h);
     }
 
     public static void drawKey(LegacyGuiGraphics g, int x, int y, int w, int h,

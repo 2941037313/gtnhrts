@@ -5,8 +5,10 @@ import com.gtnhrts.production.recipe.PlanStock;
 import com.gtnhrts.production.recipe.ProductionPlan;
 import com.gtnhrts.production.recipe.ProductionQueue;
 import com.gtnhrts.production.recipe.ProductionQueue.QueueEntry;
+import com.gtnhrts.production.recipe.QueuePlanCache;
 import com.gtnhrts.production.recipe.RecipeTreeNode;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.Isolated;
 
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -15,6 +17,7 @@ import java.util.Map;
 import static com.gtnhrts.api.ui.QueuePreviewBatch.Result.*;
 import static org.junit.jupiter.api.Assertions.*;
 
+@Isolated
 class QueuePreviewBatchTest {
     private static final ItemKey DISTILLERY = ItemKey.of("gregtech:gt.blockmachines", 531, "基础蒸馏室");
     private static final ItemKey PIPE = ItemKey.of("test:bronze_pipe");
@@ -28,6 +31,41 @@ class QueuePreviewBatchTest {
     private static ProductionPlan plan(int count) {
         return ProductionPlan.ok(DISTILLERY, count, List.of(), Map.of(), Map.of(),
                 RecipeTreeNode.fromStock(DISTILLERY, count, false));
+    }
+
+    @Test
+    void changingOneBranchInvalidatesPreviewExecutionAndRecipeChoiceCaches() {
+        var stock = Map.of(PIPE, 4);
+        QueueEntry row = add(1);
+        var pins = queue.getEffectivePinnedRecipes(row);
+        var context = QueuePlanCache.context(593, 2, 1, "zh_CN", null, null, List.of());
+        var order = QueuePlanCache.orderKey(context, DISTILLERY, 1, pins, stock);
+        try {
+            var result = plan(1);
+            var plans = List.of(result);
+            var published = new QueuePreviewBatch(queue);
+            assertEquals(CURRENT, published.finish(queue, plans, context, context, stock, stock, new PlanStock(plans, null)));
+            row.setLastPlan(result);
+            var pending = new QueuePreviewBatch(queue);
+            var choices = CraftingUiApi.choiceCacheKey(593, 2, 1, null, PIPE, 4, DISTILLERY, 1, null,
+                    stock, pins, List.of());
+            QueuePlanCache.remember(order, result);
+            assertTrue(published.skipAutomatic(queue, context, stock));
+            assertSame(result, QueuePlanCache.get(order));
+
+            row.setRoutePin(PIPE, "gt.recipe.extruder");
+            var updatedPins = queue.getEffectivePinnedRecipes(row);
+            assertNull(row.getLastPlan());
+            assertFalse(published.sameOrders(queue));
+            assertFalse(published.skipAutomatic(queue, context, stock));
+            assertEquals(ORDER_CHANGED, pending.finish(queue, plans, true));
+            assertNull(pending.snapshotFor(row));
+            assertNull(QueuePlanCache.get(QueuePlanCache.orderKey(context, DISTILLERY, 1, updatedPins, stock)));
+            assertNotEquals(choices, CraftingUiApi.choiceCacheKey(593, 2, 1, null, PIPE, 4, DISTILLERY, 1, null,
+                    stock, updatedPins, List.of()));
+        } finally {
+            QueuePlanCache.forget(order);
+        }
     }
 
     @Test

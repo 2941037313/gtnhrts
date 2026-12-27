@@ -9,48 +9,50 @@ import com.gtnhrts.ui.core.storage.StorageUiStatus;
  * EditBox 或网络副作用。</p>
  */
 public final class StorageWindowStyle {
-    public static final UiColor HEADER_TEXT = color(0xFFD8E3EE);
-    public static final UiColor COLUMN_TEXT = color(0xFF9FB3C8);
-    public static final UiColor ROW_LABEL_TEXT = color(0xFFEAF2FF);
+    public static final UiColor HEADER_TEXT = UiTone.TEXT.color;
+    public static final UiColor COLUMN_TEXT = UiTone.MUTED.color;
+    public static final UiColor ROW_LABEL_TEXT = UiTone.SECONDARY.color;
     public static final UiColor ROW_POSITION_TEXT = COLUMN_TEXT;
-    public static final UiColor STATUS_WARNING_TEXT = color(0xFFFFD480);
-    public static final UiColor STATUS_FAILED_TEXT = color(0xFFFF9AA8);
-    public static final UiColor STATUS_DETAIL_TEXT = color(0xFFBFD0E0);
+    public static final UiColor STATUS_WARNING_TEXT = UiTone.WARN.color;
+    public static final UiColor STATUS_FAILED_TEXT = UiTone.DANGER.color;
+    public static final UiColor STATUS_DETAIL_TEXT = UiTone.SECONDARY.color;
 
-    public static final UiColor ROW_BACKGROUND = color(0xAA1A222D);
-    public static final UiColor ROW_HOVER_BACKGROUND = color(0xCC243244);
-    public static final UiColor ROW_BORDER = color(0xFF566D83);
-    public static final UiColor ROW_DARK_BORDER = color(0xFF0D1117);
+    public static final UiColor ROW_BACKGROUND = UiTone.PANEL.color.withAlpha(0xAA);
+    public static final UiColor ROW_HOVER_BACKGROUND = UiTone.HOVER.color.withAlpha(0xCC);
+    public static final UiColor ROW_BORDER = UiTone.BORDER.color;
+    public static final UiColor ROW_DARK_BORDER = UiTone.SHADOW.color;
 
-    public static final UiColor PLACEHOLDER_BACKGROUND = color(0xAA101820);
+    public static final UiColor PLACEHOLDER_BACKGROUND = UiTone.WELL.color.withAlpha(0xAA);
     public static final UiColor PLACEHOLDER_BORDER = ROW_BORDER;
 
-    public static final UiColor PRIORITY_BACKGROUND = color(0xAA101820);
-    public static final UiColor PRIORITY_HOVER_BACKGROUND = color(0xCC26394A);
-    public static final UiColor PRIORITY_HOVER_BORDER = color(0xFF8EA9C4);
+    public static final UiColor PRIORITY_BACKGROUND = UiTone.RAISED.color.withAlpha(0xAA);
+    public static final UiColor PRIORITY_HOVER_BACKGROUND =
+            UiTone.SELECTED_HOVER.color.withAlpha(0xCC);
+    public static final UiColor PRIORITY_HOVER_BORDER = UiTone.ACCENT.color;
     public static final UiColor PRIORITY_TEXT = ROW_LABEL_TEXT;
 
     public static final UiColor EXTRACT_IDLE_BACKGROUND = ROW_BACKGROUND;
     public static final UiColor EXTRACT_IDLE_HOVER_BACKGROUND =
             PRIORITY_HOVER_BACKGROUND;
-    public static final UiColor EXTRACT_ACTIVE_BACKGROUND = color(0xFF4A253F);
+    public static final UiColor EXTRACT_ACTIVE_BACKGROUND = UiTone.EXTRACT_FILL.color;
     public static final UiColor EXTRACT_ACTIVE_HOVER_BACKGROUND =
-            color(0xFF5A2D50);
-    public static final UiColor EXTRACT_ACTIVE_BORDER = color(0xFFFF74C9);
+            UiTone.DANGER_HOVER.color;
+    public static final UiColor EXTRACT_ACTIVE_BORDER = UiTone.EXTRACT.color;
     public static final UiColor EXTRACT_ACTIVE_HOVER_BORDER =
-            color(0xFFFF9DDE);
-    public static final UiColor EXTRACT_IDLE_TEXT = color(0xFFCDE7D2);
-    public static final UiColor EXTRACT_ACTIVE_TEXT = color(0xFFFFECFA);
+            UiTone.EXTRACT.color;
+    public static final UiColor EXTRACT_IDLE_TEXT = UiTone.SECONDARY.color;
+    public static final UiColor EXTRACT_ACTIVE_TEXT = UiTone.EXTRACT.color;
 
-    public static final UiColor UNLINK_BACKGROUND = color(0xAA2A2228);
-    public static final UiColor UNLINK_HOVER_BACKGROUND = color(0xCC5A2B34);
-    public static final UiColor UNLINK_BORDER = color(0xFF7B5660);
-    public static final UiColor UNLINK_HOVER_BORDER = color(0xFFE28A96);
-    public static final UiColor UNLINK_DARK_BORDER = color(0xFF180B0E);
-    public static final UiColor UNLINK_TEXT = color(0xFFFFF0F0);
+    public static final UiColor UNLINK_BACKGROUND = UiTone.DANGER_FILL.color.withAlpha(0xAA);
+    public static final UiColor UNLINK_HOVER_BACKGROUND =
+            UiTone.DANGER_HOVER.color.withAlpha(0xCC);
+    public static final UiColor UNLINK_BORDER = UiTone.DANGER.color;
+    public static final UiColor UNLINK_HOVER_BORDER = UiTone.DANGER.color;
+    public static final UiColor UNLINK_DARK_BORDER = UiTone.SHADOW.color;
+    public static final UiColor UNLINK_TEXT = UiTone.DANGER.color;
 
     public static final UiColor SCROLLBAR_TRACK = PRIORITY_BACKGROUND;
-    public static final UiColor SCROLLBAR_INSET = color(0x88303B47);
+    public static final UiColor SCROLLBAR_INSET = UiTone.WELL.color.withAlpha(0x88);
     public static final UiColor SCROLLBAR_THUMB = PRIORITY_HOVER_BORDER;
 
     private StorageWindowStyle() {
@@ -109,10 +111,6 @@ public final class StorageWindowStyle {
                 hovered ? UNLINK_HOVER_BORDER : UNLINK_BORDER,
                 UNLINK_DARK_BORDER,
                 UNLINK_TEXT);
-    }
-
-    private static UiColor color(int argb) {
-        return new UiColor(argb);
     }
 
     public static final class FrameVisual {

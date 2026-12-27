@@ -89,9 +89,27 @@ class WholeRouteChoiceTest {
         assertEquals(ids(chosen), ids(plan(PRODUCT, 1, Map.of(LOG, 1))));
     }
 
-    @Test void aLongerChainCanSaveMaterialWhenManySticksAreRequested() {
+    @Test void largeOrdersHonorTheChosenSawRouteAndAllowPulpWhenWoodIsLimited() {
         wood();
-        var large = plan(PRODUCT, 16, Map.of(LOG, 64, INGOT, 4, SAW.withCraftUses(64), 1));
+        var stock = Map.of(LOG, 64, INGOT, 4, SAW.withCraftUses(64), 1);
+        var grid = recipes.get(STICK).stream().filter(r -> r.recipeId.equals("grid")).findFirst().orElseThrow();
+        var pins = Map.of(STICK.canonicalKey(), PinnedRecipeSpec.encodeIndexedChoice(grid));
+        var preview = new ArrayList<ProductionPlan>();
+        var large = ProductionPlanner.planWithPreview(PRODUCT, 16, true, stock, stations, source,
+                pins, null, null, preview::add, () -> false);
+        assertEquals(Map.of(LOG, 16), large.baseResourcesUsed);
+        assertTrue(ids(large).contains("grid"));
+        assertEquals("grid", preview.get(0).rootTree.children.get(0).recipe.recipeId);
+        var limited = ProductionPlanner.planWithPreview(PRODUCT, 16, true, Map.of(LOG, 11, SAW.withCraftUses(64), 1),
+                stations, source, Map.of(), null, null, null, () -> false);
+        assertEquals(Map.of(LOG, 11), limited.baseResourcesUsed);
+        assertTrue(ids(limited).contains("lathe"));
+    }
+
+    @Test void largeOrdersCanUseTheMoreMaterialEfficientPulpChain() {
+        wood();
+        var stock = Map.of(LOG, 64, INGOT, 4, SAW.withCraftUses(64), 1);
+        var large = plan(PRODUCT, 16, stock);
         assertEquals(Map.of(LOG, 11), large.baseResourcesUsed);
         assertTrue(ids(large).contains("lathe"));
     }

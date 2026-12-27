@@ -2,12 +2,12 @@ package com.gtnhrts.ui.kit.theme;
 
 /** RTS 浮窗文本框的共享语义色板。 */
 public final class WindowTextBoxStyle {
-    public static final UiColor TEXT = new UiColor(0xFFEAF2FF);
-    public static final UiColor TEXT_UNEDITABLE = new UiColor(0xFF777F8B);
-    public static final UiColor BACKGROUND = new UiColor(0xFF202832);
-    public static final UiColor BORDER = new UiColor(0xFF3A4555);
-    public static final UiColor BORDER_FOCUSED = new UiColor(0xFF6D7C90);
-    public static final UiColor PLACEHOLDER = new UiColor(0xFF68778A);
+    public static final UiColor TEXT = UiTone.TEXT.color;
+    public static final UiColor TEXT_UNEDITABLE = UiTone.DISABLED_TEXT.color;
+    public static final UiColor BACKGROUND = UiTone.INPUT.color;
+    public static final UiColor BORDER = UiTone.BORDER.color;
+    public static final UiColor BORDER_FOCUSED = UiTone.ACCENT.color;
+    public static final UiColor PLACEHOLDER = UiTone.MUTED.color;
 
     private WindowTextBoxStyle() {
     }

@@ -115,6 +115,22 @@ public final class CraftStationAction implements IExecutionStep {
                                                                           boolean serverContainerCurrentlyOpen) {
             return isInv2x2Stage && serverContainerCurrentlyOpen;
         }
+
+        /**
+         * 非电动 GT 工具（如锻造锤、研钵、锉刀等）在容器合成时留在原合成格内并按确定性损耗扣耐久，
+         * 可以安全使用 Shift 批量合成（上限由 {@code grid.toolUses()} 与 {@code safeBatchCap} 约束）。
+         * 仅对电动 GT 工具（可能因电量/模式切换提前失效）或会离开合成格的工具回退到逐批左键取货。
+         */
+        public static boolean requiresSinglePickupForTool(boolean hasGtWear,
+                                                          boolean electricGtTool,
+                                                          boolean leavesCraftingGrid) {
+            return hasGtWear && (electricGtTool || leavesCraftingGrid);
+        }
+
+        /** GT 工具在本批合成恰好耗尽其剩余可用次数时允许自然碎裂消失。 */
+        public static boolean mayGtToolBreakOnBatch(boolean hasGtWear, int toolUses, int batchLimit) {
+            return hasGtWear && toolUses > 0 && batchLimit >= toolUses;
+        }
     }
 
     private enum Phase {
@@ -629,7 +645,8 @@ public final class CraftStationAction implements IExecutionStep {
                         return Status.RUNNING; // 等待已排队的点击操作先同步完该槽位更新后的堆叠数量
                     }
                     boolean isNbtOrTool = spec.nonConsumed || srcStack.isItemStackDamageable()
-                            || srcStack.hasTagCompound() || srcStack.getMaxStackSize() <= 1;
+                            || srcStack.getMaxStackSize() <= 1
+                            || srcStack.getItem().hasContainerItem(srcStack);
                     if (!isNbtOrTool) {
                         // 收集所有需要放入同一种原料栈的空闲合成槽，实现一次拿起、多格分摊摆放！
                         java.util.List<Slot> matchingGridSlots = new java.util.ArrayList<>();
@@ -787,10 +804,13 @@ public final class CraftStationAction implements IExecutionStep {
         int cap = Math.min(remaining, grid.toolUses());
         for (int i = 0; i < grid.pattern().length; i++) {
             IngredientSpec spec = grid.pattern()[i];
-            // GT 工具可能回到背包、损坏或切换模式。每次只取一批，下一次重新读格子实物。
-            if (spec != null && spec.nonConsumed && ToolSet1710.hasGtWear(slots.craftGridSlots.get(i).getStack()))
+            ItemStack gridStack = slots.craftGridSlots.get(i).getStack();
+            if (spec != null && spec.nonConsumed && BatchSafetyPolicy.requiresSinglePickupForTool(
+                    ToolSet1710.hasGtWear(gridStack),
+                    ToolSet1710.isElectricGtTool(gridStack),
+                    gridStack.getItem().doesContainerItemLeaveCraftingGrid(gridStack)))
                 single = true;
-            if (spec != null && !spec.nonConsumed && slots.craftGridSlots.get(i).getStack().stackSize > cap)
+            if (spec != null && !spec.nonConsumed && gridStack.stackSize > cap)
                 single = true;
         }
         int limit = grid.pickupLimit(slots.craftGridSlots, slots.playerSlots, out, remaining, single);

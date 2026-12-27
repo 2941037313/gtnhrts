@@ -6,16 +6,12 @@ import com.gtnhrts.client.RtsI18n;
 import com.gtnhrts.production.execution.ActiveMachineRun;
 import com.gtnhrts.production.execution.TaskManager;
 import com.gtnhrts.production.execution.actions.MachineProcessAction;
-import com.gtnhrts.production.recipe.ItemKey;
-import com.gtnhrts.production.recipe.ProductionQueue;
-import com.gtnhrts.production.recipe.ItemKeyAdapter;
 import com.gtnhrts.ui.glass.RtsIcons;
 import com.gtnhrts.ui.glass.RtsIcons.Icon;
 import com.gtnhrts.world.WorldStation;
 import com.gtnhrts.world.BlockPos3;
 import com.gtnhrts.world.EnderIoMachine;
 import com.gtnhrts.world.GtMachineInspector;
-import com.gtnhrts.world.StationRegistry;
 import com.gtnhrts.world.StationType;
 import com.gtnhrts.world.StorageAccessConfig;
 import net.minecraft.client.Minecraft;
@@ -32,15 +28,13 @@ import java.util.function.Consumer;
 import static com.gtnhrts.client.RtsI18n.zhEn;
 import static com.gtnhrts.ui.screen.CommanderWidgets.*;
 
-/** Home side panels. Read world data on the station snapshot cadence, never from a draw loop. */
+/** Home side panels. Refresh the station list slowly and sample assigned machines with the task snapshot. */
 final class HomeDashboard {
-    record Pattern(ItemKey key, ItemStack icon, String pin, int stock, boolean used) {}
     private record MachineRow(StationSnapshot station, HomeStatus.Machine state, String order) {}
 
     private final LiquidWidgets ui;
     private final LiquidCommanderScreen host;
     private final Consumer<String> toast;
-    private final List<Pattern> patterns = new ArrayList<>();
     private final List<MachineRow> machines = new ArrayList<>();
     private int busy, idle, faults;
     private record MachineKey(BlockPos3 pos, StationType type, String id, int meta, String name) {
@@ -50,12 +44,11 @@ final class HomeDashboard {
                     && java.util.Objects.equals(id, st.machineId) && java.util.Objects.equals(name, st.displayName);
         }
     }
-    private record LayoutKey(List<MachineKey> positions, List<String> shortcuts, long revision, boolean machines, boolean resume) {}
+    private record LayoutKey(List<MachineKey> positions, boolean machines, boolean resume, boolean hasFaults) {}
     private LayoutKey layoutKey;
     private boolean showMachines;
     private boolean resume;
     private String recoveryText = "";
-    private long revision = -1;
     private Object world;
 
     HomeDashboard(LiquidWidgets ui, LiquidCommanderScreen host, Consumer<String> toast) {
@@ -64,55 +57,73 @@ final class HomeDashboard {
         this.toast = toast;
     }
 
+    void showOrders() { showMachines = false; }
 
     boolean stale(Minecraft mc) {
-        return world != mc.theWorld || revision != ProductionQueue.get().manualPinsRevision();
+        return world != mc.theWorld;
     }
 
     void refresh(Minecraft mc, List<StationSnapshot> stations, BlockPos3 feet) {
         world = mc.theWorld;
-        var queue = ProductionQueue.get();
-        revision = queue.manualPinsRevision();
-        patterns.clear();
         machines.clear();
         busy = idle = faults = 0;
         layoutKey = null;
         if (mc.theWorld == null || mc.thePlayer == null) return;
-        if (!queue.patterns().isEmpty()) {
-            var stock = StationRegistry.get().terminalStock();
-            for (var saved : SavedPattern.all()) {
-                if (!saved.preferred()) continue;
-                var key = ItemKey.fromCanonicalKey(saved.key);
-                if (key == null) continue;
-                if (saved.icon != null) key = ItemKey.of(key.registryId, key.meta, saved.icon.getDisplayName());
-                patterns.add(new Pattern(key, saved.icon, saved.recipePin(), stock.getOrDefault(key, 0),
-                        !queue.getSuccessfulRoute(key).isEmpty()));
-            }
-            // Stable order within each group. Do not reorder shortcuts on each click.
-            patterns.sort(Comparator.comparing(Pattern::used).reversed());
+        var assigned = assignments();
+        for (var station : stations) {
+            if (station.type != StationType.GT_SINGLEBLOCK && station.type != StationType.GT_MULTIBLOCK
+                    && station.type != StationType.VANILLA_FURNACE && station.type != StationType.RAILCRAFT_COKE_OVEN
+                    && station.type != StationType.ENDER_IO) continue;
+            machines.add(machine(mc, station, feet, assigned.get(station.pos)));
         }
+        sortAndCount();
+    }
+
+    /** A parallel member can start or stop between the slower station list refreshes. */
+    void refreshOrders(Minecraft mc, BlockPos3 feet) {
+        if (machines.isEmpty() || mc.theWorld == null || mc.thePlayer == null) return;
+        var assigned = assignments();
+        boolean changed = false;
+        for (int i = 0; i < machines.size(); i++) {
+            var row = machines.get(i);
+            var run = assigned.get(row.station.pos);
+            if (run == null && row.order.isEmpty()) continue;
+            var next = machine(mc, row.station, feet, run);
+            if (!next.equals(row)) machines.set(i, next);
+            changed |= next.state != row.state;
+        }
+        if (changed) sortAndCount();
+    }
+
+    private static Map<BlockPos3, ActiveMachineRun> assignments() {
         var job = TaskManager.get().getActiveJob();
         Map<BlockPos3, ActiveMachineRun> assigned = new HashMap<>();
         if (job != null) for (var run : job.getRunningRunsSnapshot()) {
             if (run.assignedStation != null) assigned.put(run.assignedStation.pos, run);
             if (run.parallel != null) for (var member : run.parallel.members) assigned.put(member.pos, run);
         }
-        for (var station : stations) {
-            if (station.type != StationType.GT_SINGLEBLOCK && station.type != StationType.GT_MULTIBLOCK
-                    && station.type != StationType.VANILLA_FURNACE && station.type != StationType.RAILCRAFT_COKE_OVEN
-                    && station.type != StationType.ENDER_IO) continue;
-            var run = assigned.get(station.pos);
-            var access = StorageAccessConfig.get().stationAccess(station.station, feet);
-            boolean allowed = access == StorageAccessConfig.Access.ALLOWED;
-            boolean fault = station.station.inspectionFailed() || access == StorageAccessConfig.Access.ATTACHMENT
-                    || allowed && station.station.isUnderpowered();
-            var state = fault ? HomeStatus.Machine.FAULT : HomeStatus.machine(activity(mc, station.station), run != null,
-                    run != null && run.hasRemainingInputsToLoad(),
-                    run != null && (run.outputBlockedByInventory || run.waitingForCellsVisits > 0),
-                    run != null && (run.sawActive || run.everSawActivity || run.collectedOutput > 0), allowed);
-            String product = run == null ? "" : run.stage.recipe.primaryOutput.displayName
-                    + "  " + run.collectedOutput + "/" + run.stage.expectedOutputCount;
-            machines.add(new MachineRow(station, state, product));
+        return assigned;
+    }
+
+    private static MachineRow machine(Minecraft mc, StationSnapshot station, BlockPos3 feet, ActiveMachineRun run) {
+        var access = StorageAccessConfig.get().stationAccess(station.station, feet);
+        boolean allowed = access == StorageAccessConfig.Access.ALLOWED;
+        boolean fault = station.station.inspectionFailed() || access == StorageAccessConfig.Access.ATTACHMENT
+                || allowed && station.station.isUnderpowered();
+        var state = fault ? HomeStatus.Machine.FAULT : HomeStatus.machine(activity(mc, station.station), run != null,
+                run != null && run.hasRemainingInputsToLoad(),
+                run != null && (run.outputBlockedByInventory || run.waitingForCellsVisits > 0),
+                run != null && (run.sawActive || run.everSawActivity || run.collectedOutput > 0), allowed);
+        String product = run == null ? "" : run.stage.recipe.primaryOutput.displayName
+                + "  " + run.collectedOutput + "/" + run.stage.expectedOutputCount;
+        return new MachineRow(station, state, product);
+    }
+
+    private void sortAndCount() {
+        layoutKey = null;
+        busy = idle = faults = 0;
+        for (var row : machines) {
+            var state = row.state;
             if (state.fault()) faults++;
             if (state.busy()) busy++;
             if (state == HomeStatus.Machine.IDLE) idle++;
@@ -142,7 +153,7 @@ final class HomeDashboard {
         if (layoutKey == null || recoverable != resume || showMachines != layoutKey.machines) {
             resume = recoverable;
             layoutKey = new LayoutKey(machines.stream().map(row -> new MachineKey(row.station)).toList(),
-                    patterns.stream().limit(6).map(row -> row.key.canonicalKey()).toList(), revision, showMachines, resume);
+                    showMachines, resume, faults > 0);
         }
         return layoutKey;
     }
@@ -150,7 +161,7 @@ final class HomeDashboard {
     void build(CommanderWidgets k, OrderBoard board, Consumer<StationSnapshot> locate, Runnable workArea, Runnable more) {
         var p = k.colors;
         int gap = CommanderBounds.GAP;
-        var layout = HomeLayout.fit(k.body, resume, patterns.size());
+        var layout = HomeLayout.fit(k.body, resume);
         boolean compact = layout.tabbed();
         if (compact) {
             var tabs = layout.tabs();
@@ -174,51 +185,6 @@ final class HomeDashboard {
             var equipment = layout.machineCard(machines.size());
             k.surface(equipment);
             equipment(k, equipment.inset(gap), locate, workArea, compact ? null : more);
-        }
-        if (layout.shortcuts().h() > 0) {
-            k.section(layout.shortcuts());
-            shortcuts(k, layout.shortcuts(), layout.shortcutCount(patterns.size()));
-        }
-    }
-
-    private void shortcuts(CommanderWidgets k, CommanderBounds area, int count) {
-        var p = k.colors;
-        Runnable open = () -> host.openCraftingSubTab("patterns");
-        if (count == 0) {
-            k.button(area.left(252), zhEn("从库存添加常用配方", "Add a recipe from inventory"), Icon.PLUS,
-                    Style.TEXT, null, () -> host.openCraftingSubTab("search"));
-            return;
-        }
-        var header = area.left(88);
-        k.title(header.top(26), zhEn("常用配方", "Quick recipes"), Icon.PATTERN);
-        k.button(header.bottom(26), zhEn("我的配方 ›", "View all ›"), Style.TEXT, open);
-        var shelf = area.after(92).left(count * 148);
-        for (int i = 0; i < count; i++) {
-            int index = i;
-            var shortcut = patterns.get(i);
-            var b = shelf.cell(i, count, 4);
-            int size = Math.min(32, b.h() - 8);
-            boolean named = b.w() >= 94;
-            var button = k.action(b.w(), b.h(), (w, h, over) -> {
-                tileBackground(p, 0, 0, w, h, over, false);
-                if (named) {
-                    text(shortcut.key.displayName, 42, 5, w - 46, 22, 13, p.ink);
-                    text(zhEn("库存 ", "Stock ") + HomeStatus.count(shortcut.key, shortcut.stock), 42, 25, w - 46, 19, 11, p.muted);
-                }
-                if (over && index < patterns.size()) k.tooltip(shortcut.key.displayName + " · "
-                        + zhEn("库存 ", "Stock ") + HomeStatus.count(shortcut.key, patterns.get(index).stock)
-                        + zhEn(" · 左键选数量，右键加入队列", " · Left for amount, right to queue"));
-            }, mouse -> {
-                if (!shortcut.pin.equals(ProductionQueue.get().patternFor(shortcut.key))) {
-                    toast.accept(zhEn("配方已变化，请重新选择", "The recipe changed. Select again."));
-                    return;
-                }
-                if (mouse == 0) host.openQuantityPicker(shortcut.key, shortcut.icon, shortcut.pin);
-                else if (mouse == 1) host.enqueuePattern(shortcut);
-            });
-            button.child(display(shortcut.key, shortcut.icon == null ? ItemKeyAdapter.toStack(shortcut.key) : shortcut.icon,
-                    size).pos(named ? 6 : (b.w() - size) / 2, (b.h() - size) / 2));
-            k.root.child(button.pos(b.x(), b.y()));
         }
     }
 
@@ -283,7 +249,7 @@ final class HomeDashboard {
             text(ref.displayName, start, 0, w - used - start - 4, h, 13, over ? p.accent : p.ink);
             right(message, w - used, 0, used - 4, h, 11, color);
             if (over) {
-                k.tooltip(ref.displayName + " · " + ref.pos + " · " + message + (row.order.isEmpty() ? "" : " · " + row.order));
+                k.tooltip(ref.displayName + " · " + message + (row.order.isEmpty() ? "" : " · " + row.order));
             }
         }, (i, mouse) -> {
             if (i >= machines.size()) return;

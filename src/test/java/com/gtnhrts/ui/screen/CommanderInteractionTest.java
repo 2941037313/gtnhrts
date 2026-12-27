@@ -49,11 +49,12 @@ class CommanderInteractionTest {
             assertEquals(right, split.orderPanel());
             assertTrue(InventoryLayout.fit(split.inventory()).bagPitch() >= 20);
             int columns = VirtualGrid.columns(right, OrderBoard.TILE_WIDTH);
-            assertTrue(columns >= 4);
+            // A queue tile has space for the item, its state and its estimated time on separate lines.
+            assertTrue(columns >= 3);
             assertEquals(0, CraftingLayout.orderHeight(right, 0));
-            assertEquals(82, CraftingLayout.orderHeight(right, 1));
-            assertEquals(82, CraftingLayout.orderHeight(right, columns));
-            assertEquals(124, CraftingLayout.orderHeight(right, columns + 1));
+            assertEquals(102, CraftingLayout.orderHeight(right, 1));
+            assertEquals(102, CraftingLayout.orderHeight(right, columns));
+            assertEquals(164, CraftingLayout.orderHeight(right, columns + 1));
             for (int count : new int[]{0, 1, 30, 100, 1000}) {
                 var library = right.below(CraftingLayout.orderHeight(right, count));
                 assertTrue(library.h() >= 320);
@@ -66,10 +67,9 @@ class CommanderInteractionTest {
         var tiny = new CommanderBounds(0, 0, 380, 315);
         assertNull(CraftingLayout.fit(tiny).inventory());
         var compact = CraftingLayout.fit(tiny);
-        assertEquals(tiny.below(CraftingLayout.SEPARATION), compact.recipes());
+        assertEquals(tiny, compact.recipes());
         var inventory = CraftingLayout.fit(tiny, 500, true);
         assertEquals(compact.recipes(), inventory.inventory());
-        assertEquals(compact.switcher(), inventory.switcher());
         assertNull(inventory.recipes());
         assertNull(CraftingLayout.fit(tiny).orderPanel());
     }
@@ -109,6 +109,13 @@ class CommanderInteractionTest {
         assertEquals(OrderBoard.State.SUPPLIES, missing);
         assertEquals(OrderBoard.State.PAUSED, paused);
         assertTrue(missing.issue() && paused.issue());
+        assertTrue(missing.fault());
+        assertTrue(OrderBoard.State.STATION.fault());
+        assertTrue(OrderBoard.State.BLOCKED.fault());
+        assertFalse(paused.fault());
+        assertFalse(OrderBoard.State.WAIT.fault());
+        assertFalse(OrderBoard.State.RUN.fault());
+        assertFalse(OrderBoard.State.QUEUED.fault());
         assertNotEquals(missing.icon, paused.icon);
         assertNotEquals(missing.label(), paused.label());
         assertFalse(OrderBoard.state(true, true, null, null, null).issue());

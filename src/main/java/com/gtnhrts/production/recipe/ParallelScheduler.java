@@ -1,12 +1,16 @@
 package com.gtnhrts.production.recipe;
 
+import com.gtnhrts.production.recipe.ProductionPlan.PlannedStage;
 import com.gtnhrts.production.recipe.ProductionPlanner.StationSelectionPolicy;
+import com.gtnhrts.world.BlockPos3;
 import com.gtnhrts.world.StationType;
 import com.gtnhrts.world.WorldStation;
 
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -29,6 +33,8 @@ final class ParallelScheduler {
         }
         List<ProductionPlan.PlannedStage> out = new ArrayList<>(stages.size());
         Map<Integer, List<Integer>> oldToNew = new LinkedHashMap<>();
+        var machines = new PhysicalMachines(availableStations);
+        var alternatives = new HashMap<Integer, List<WorldStation>>();
 
         for (ProductionPlan.PlannedStage st : stages) {
             Set<Integer> mappedDeps = new LinkedHashSet<>();
@@ -37,7 +43,10 @@ final class ParallelScheduler {
                 if (subs != null) mappedDeps.addAll(subs);
             }
 
-            List<WorldStation> peers = findParallelPeerStations(st, availableStations);
+            // Dispatch locks each carried catalyst by item until it is reclaimed. It cannot be
+            // attached to two shards. A station's own supplies are already covered by its setup.
+            List<WorldStation> peers = !st.recipe.isTreeFarm()
+                    ? findParallelPeerStations(st, availableStations, machines) : Collections.emptyList();
             int k = Math.min(peers.size(), st.batches);
             boolean fluidPrimary = st.recipe.primaryOutput.isFluid();
             boolean evenlyOut = st.batches > 0 && (st.expectedOutputCount % st.batches == 0);
@@ -50,7 +59,7 @@ final class ParallelScheduler {
                 k = maxFluidShards;
             }
             boolean multi = st.station != null && st.station.type == StationType.GT_MULTIBLOCK;
-            boolean canSplit = k >= 2 && !st.recipe.hasChancedInputs() && !st.recipe.isTreeFarm()
+            boolean canSplit = k >= 2 && st.requiredTools.isEmpty() && !st.recipe.hasChancedInputs()
                     && st.station != null
                     && st.batches >= 2
                     && (!fluidPrimary || st.expectedOutputCount >= 2000)
@@ -64,6 +73,17 @@ final class ParallelScheduler {
                 out.add(new ProductionPlan.PlannedStage(
                         newIdx, st.recipe, st.station, st.batches, st.expectedOutputCount,
                         st.consumedInputs, st.requiredTools, mappedDeps));
+                // Keep a whole step intact. A single batch can still overlap a different recipe
+                // on a second compatible machine.
+                if (peers.size() > 1) {
+                    var equivalent = peers.stream().filter(other -> other != st.station
+                            && other.type == st.station.type && other.machineId.equals(st.station.machineId)
+                            && other.tier == st.station.tier
+                            && other.getMachineSpeedRank() == st.station.getMachineSpeedRank()
+                            && ProductionTimeline.duration(st, other, 1) == ProductionTimeline.duration(st, st.station, 1))
+                            .toList();
+                    if (!equivalent.isEmpty()) alternatives.put(newIdx, equivalent);
+                }
                 oldToNew.put(st.stageIndex, Collections.singletonList(newIdx));
                 continue;
             }
@@ -94,7 +114,42 @@ final class ParallelScheduler {
             List<Integer> mapped = oldToNew.get(remappedUfcIdxOut[0]);
             remappedUfcIdxOut[0] = (mapped != null && !mapped.isEmpty()) ? mapped.get(mapped.size() - 1) : -1;
         }
+        if (!alternatives.isEmpty() && out.size() > 1) ProductionTimeline.assignIdlePeers(out, alternatives, machines);
         return out;
+    }
+
+    /** Several interaction blocks can identify one controller. Shared material ports also bind
+     * machines transitively, including a bus that is an input for one and an output for another. */
+    static final class PhysicalMachines {
+        private final Map<BlockPos3, BlockPos3> parent = new HashMap<>();
+
+        PhysicalMachines(List<WorldStation> stations) {
+            for (var station : stations) {
+                if (station == null) continue;
+                join(station.pos, station.getTelemetryPos());
+                if (station.type != StationType.GT_MULTIBLOCK) continue;
+                for (var bus : station.inputBuses) join(station.pos, bus);
+                for (var bus : station.outputBuses) join(station.pos, bus);
+                for (var hatch : station.inputHatches) join(station.pos, hatch);
+                for (var hatch : station.outputHatches) join(station.pos, hatch);
+            }
+        }
+
+        private void join(BlockPos3 controller, BlockPos3 port) {
+            if (port == null || controller.equals(port)) return;
+            BlockPos3 a = id(controller), b = id(port);
+            if (!a.equals(b)) parent.put(b, a);
+        }
+
+        BlockPos3 id(BlockPos3 pos) {
+            BlockPos3 next;
+            while ((next = parent.get(pos)) != null) {
+                var root = parent.getOrDefault(next, next);
+                if (!root.equals(next)) parent.put(pos, root);
+                pos = root;
+            }
+            return pos;
+        }
     }
 
     private static int peerRelativeSpeedWeight(WorldStation s, int minTier, int minRank) {
@@ -160,7 +215,8 @@ final class ParallelScheduler {
     }
 
     private static List<WorldStation> findParallelPeerStations(ProductionPlan.PlannedStage st,
-                                                               List<WorldStation> availableStations) {
+                                                               List<WorldStation> availableStations,
+                                                               PhysicalMachines machines) {
         if (st == null || st.station == null || st.recipe == null) return Collections.emptyList();
         if (!st.recipe.isMachineRecipe()) {
             return Collections.emptyList();
@@ -195,30 +251,10 @@ final class ParallelScheduler {
             }
         }
 
-        // A 与 B 共用输入，B 与 C 共用输出时，三台只有一个可独立派发的任务。
-        // 从实际候选中连通分组，避免因扫描顺序把 A 和 C 拆成互相等待的两单。
-        if (st.station.type == StationType.GT_MULTIBLOCK) {
-            List<WorldStation> candidates = new ArrayList<>(topPeers);
-            candidates.addAll(lowerAssistPeers);
-            Set<WorldStation> grouped = new LinkedHashSet<>();
-            for (var root : candidates) {
-                if (!grouped.add(root)) {
-                    topPeers.remove(root);
-                    lowerAssistPeers.remove(root);
-                    continue;
-                }
-                var queue = new java.util.ArrayDeque<WorldStation>();
-                queue.add(root);
-                while (!queue.isEmpty()) {
-                    WorldStation current = queue.remove();
-                    for (var next : candidates) {
-                        if (!grouped.contains(next) && current.sharesMaterialPortWith(next)) {
-                            grouped.add(next);
-                            queue.add(next);
-                        }
-                    }
-                }
-            }
+        if (topPeers.size() + lowerAssistPeers.size() > 1) {
+            var distinct = new HashSet<BlockPos3>();
+            topPeers.removeIf(s -> !distinct.add(machines.id(s.pos)));
+            lowerAssistPeers.removeIf(s -> !distinct.add(machines.id(s.pos)));
         }
         if (topPeers.size() > 2) {
             topPeers.subList(1, topPeers.size())

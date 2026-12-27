@@ -6,19 +6,19 @@ package com.gtnhrts.ui.kit.theme;
  * <p>颜色只表达统计、材料充足性和恢复策略，不拥有扫描结果或网络命令。</p>
  */
 public final class WorkflowResumeStyle {
-    public static final UiColor DIVIDER = color(0xFF405064);
-    public static final UiColor LABEL_TEXT = color(0xFFB0C0D0);
-    public static final UiColor PRIMARY_TEXT = color(0xFFEAF2FF);
-    public static final UiColor SECONDARY_TEXT = color(0xFF88BEF4);
-    public static final UiColor PROGRESS_TEXT = color(0xFFE7C46A);
-    public static final UiColor SUCCESS_TEXT = color(0xFF88F4BE);
-    public static final UiColor WARNING_TEXT = color(0xFFFFC070);
-    public static final UiColor ERROR_TEXT = color(0xFFFF7070);
-    public static final UiColor ITEM_TEXT = color(0xFFFFFFFF);
-    public static final UiColor DISABLED_TEXT = color(0xFF888888);
+    public static final UiColor DIVIDER = UiTone.BORDER.color;
+    public static final UiColor LABEL_TEXT = UiTone.SECONDARY.color;
+    public static final UiColor PRIMARY_TEXT = UiTone.TEXT.color;
+    public static final UiColor SECONDARY_TEXT = UiTone.ACCENT.color;
+    public static final UiColor PROGRESS_TEXT = UiTone.WARN.color;
+    public static final UiColor SUCCESS_TEXT = UiTone.OK.color;
+    public static final UiColor WARNING_TEXT = UiTone.WARN.color;
+    public static final UiColor ERROR_TEXT = UiTone.DANGER.color;
+    public static final UiColor ITEM_TEXT = UiTone.TEXT.color;
+    public static final UiColor DISABLED_TEXT = UiTone.DISABLED_TEXT.color;
 
-    public static final UiColor PLACEHOLDER_BACKGROUND = color(0xAA101820);
-    public static final UiColor PLACEHOLDER_BORDER = color(0xFF566D83);
+    public static final UiColor PLACEHOLDER_BACKGROUND = UiTone.WELL.color.withAlpha(0xAA);
+    public static final UiColor PLACEHOLDER_BORDER = UiTone.BORDER.color;
 
     private WorkflowResumeStyle() {
     }
@@ -29,37 +29,37 @@ public final class WorkflowResumeStyle {
             boolean hovered) {
         if (!enabled) {
             return new ActionVisual(
-                    color(0xCC444444),
-                    color(0xFF666666),
+                    UiTone.DISABLED.color.withAlpha(0xCC),
+                    UiTone.BORDER.color,
                     kind == ActionKind.OVERWRITE
-                            ? color(0xFF1A1A1A)
-                            : color(0xFF1A2A1A),
+                            ? UiTone.SHADOW.color
+                            : UiTone.SHADOW.color,
                     DISABLED_TEXT);
         }
         if (kind == ActionKind.OVERWRITE) {
             return new ActionVisual(
                     hovered
-                            ? color(0xCC6A4A2A)
-                            : color(0xCC4A3A1A),
+                            ? UiTone.WARN_HOVER.color.withAlpha(0xCC)
+                            : UiTone.WARN_FILL.color.withAlpha(0xCC),
                     PROGRESS_TEXT,
-                    color(0xFF2A1A0A),
+                    UiTone.SHADOW.color,
                     ITEM_TEXT);
         }
         if (kind == ActionKind.SKIP) {
             return new ActionVisual(
                     hovered
-                            ? color(0xCC3A6A3A)
-                            : color(0xCC2A4A2A),
-                    color(0xFF74E88C),
-                    color(0xFF1A2A1A),
+                            ? UiTone.SELECTED_HOVER.color.withAlpha(0xCC)
+                            : UiTone.SELECTED.color.withAlpha(0xCC),
+                    UiTone.ACCENT.color,
+                    UiTone.SHADOW.color,
                     ITEM_TEXT);
         }
         return new ActionVisual(
                 hovered
-                        ? color(0xCC3AA156)
-                        : color(0xCC2C873F),
-                color(0xFF74E88C),
-                color(0xFF1A2A1A),
+                        ? UiTone.OK_HOVER.color.withAlpha(0xCC)
+                        : UiTone.OK_FILL.color.withAlpha(0xCC),
+                UiTone.OK_EDGE.color,
+                UiTone.SHADOW.color,
                 ITEM_TEXT);
     }
 
@@ -87,7 +87,4 @@ public final class WorkflowResumeStyle {
         }
     }
 
-    private static UiColor color(int argb) {
-        return new UiColor(argb);
-    }
 }

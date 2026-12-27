@@ -25,25 +25,29 @@ class WorkChunksTest {
         return StorageAccessConfig.createIsolatedForTest(dir.resolve("access.properties").toFile());
     }
 
-    @Test void resyncsTeamClaimsOnReloadAndRestoresSavedSevenChunkRange() throws Exception {
-        Files.writeString(dir.resolve("access.properties"), "workChunks=7\nworkRadius=8\nradius=8\n");
+    @Test void installedModOverridesOldFollowChoiceAndKeepsNearbyBoundsForAnUninstall() throws Exception {
+        var file = dir.resolve("access.properties");
+        Files.writeString(file, "serverUtilitiesClaims=false\nworkChunks=7\nworkRadius=8\nradius=8\n");
         var rules = rules();
         var initial = rules.workChunks();
         assertFalse(initial.usesClaims());
         assertEquals(new Cell(-1, -2), here);
         assertEquals(49, initial.cells(feet).size());
         assertFalse(initial.cells(far).contains(here));
-        assertTrue(rules.setUseClaims(true));
+        rules.initializeWorkRange(true);
         assertFalse(rules.updateClaims(initial, Set.of(here)));
         Set<Cell> draft = new HashSet<>(List.of(there, here));
         assertTrue(rules.updateClaims(rules.workChunks(), draft));
         draft.clear();
         assertEquals(List.of(here, there), rules.workChunks().cells(far));
-        rules = rules();
+        var oldSession = rules.workChunks();
+        rules.loadFromFile(file.toFile());
+        assertFalse(rules.updateClaims(oldSession, Set.of(here)));
         assertTrue(rules.workChunks().usesClaims());
         assertEquals(0, rules.workChunks().size());
         assertFalse(rules.isStorageReadable(feet, feet));
         assertFalse(rules.isStationPermitted(feet, null));
+        assertFalse(rules.canPutDirectly(feet));
         assertTrue(rules.updateClaims(rules.workChunks(), Set.of(here, there)));
         int revision = rules.getRevision();
         assertFalse(rules.updateClaims(rules.workChunks(), Set.of(here, there)));
@@ -60,13 +64,34 @@ class WorkChunksTest {
             assertFalse(rules.isMachinePartPermitted(gap));
         }
         var selected = rules.workChunks();
-        assertTrue(rules.setUseClaims(false));
-        assertFalse(rules.updateClaims(selected, Set.of(here)));
+        rules.setWorkRange(WorkRange.NINE);
+        assertSame(selected, rules.workChunks());
+        assertTrue(rules.saveToFile(file.toFile()));
+        assertFalse(Files.readString(file).contains("serverUtilitiesClaims"));
         rules = rules();
+        assertFalse(rules.updateClaims(selected, Set.of(here)));
         assertFalse(rules.workChunks().usesClaims());
         assertEquals(WorkRange.SEVEN, rules.workRange());
         assertFalse(rules.isStorageReadable(feet.offset(-12,0,0), feet));
         assertFalse(rules.isStationPermitted(far, feet));
+    }
+
+    @Test void freshWorldWaitsAndUninstalledModIgnoresOldClaimsFlag() throws Exception {
+        var file = dir.resolve("access.properties");
+        var fresh = rules();
+        fresh.initializeWorkRange(true);
+        assertTrue(fresh.workChunks().usesClaims());
+        assertTrue(fresh.workChunks().cells(feet).isEmpty());
+        assertFalse(fresh.isStorageReadable(feet, feet));
+        assertFalse(fresh.isStationPermitted(feet, feet));
+        assertTrue(fresh.updateClaims(fresh.workChunks(), Set.of(here)));
+        assertTrue(fresh.canPutDirectly(feet));
+        Files.writeString(file, "serverUtilitiesClaims=true\nworkChunks=3\n");
+        var noMod = rules();
+        assertFalse(noMod.workChunks().usesClaims());
+        assertTrue(noMod.isStationPermitted(feet, feet));
+        assertFalse(noMod.isStationPermitted(far, feet));
+        assertEquals(WorkRange.THREE, noMod.workRange());
     }
 
     @Test void remoteGrantsHeightAndBothChestHalvesStillRespectTeamClaims() {
@@ -78,10 +103,11 @@ class WorkChunksTest {
         assertTrue(rules.isStorageReadable(far, feet));
         var border = feet.offset(1,0,0);
         rules.rememberChestPartner(feet, border);
-        assertTrue(rules.setUseClaims(true));
+        rules.initializeWorkRange(true);
         assertTrue(rules.updateClaims(rules.workChunks(), Set.of(here)));
         assertFalse(rules.isStorageReadable(far, null));
         assertFalse(rules.isStorageReadable(feet, null));
+        assertFalse(rules.canPutDirectly(feet));
         assertFalse(rules.isAvailableForPort(feet, false));
         assertTrue(rules.isStorageReadable(WorldStation.AE2_WIRELESS_POS, feet));
         assertTrue(rules.isInStorageWhitelist(far));
@@ -98,7 +124,7 @@ class WorkChunksTest {
 
     @Test void unclaimAllDoesNotRestoreNearbyAccessOrReuseAStaleReply() {
         var rules = rules();
-        assertTrue(rules.setUseClaims(true));
+        rules.initializeWorkRange(true);
         assertTrue(rules.updateClaims(rules.workChunks(), Set.of(here, there)));
         var old = rules.workChunks();
         assertTrue(rules.updateClaims(old, Set.of()));

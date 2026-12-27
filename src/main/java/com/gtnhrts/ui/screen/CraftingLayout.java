@@ -1,7 +1,7 @@
 package com.gtnhrts.ui.screen;
 
 /** Inventory and patterns use the entire page separately or share the same resizable desk. */
-record CraftingLayout(CommanderBounds inventory, CommanderBounds recipes, CommanderBounds switcher) {
+record CraftingLayout(CommanderBounds inventory, CommanderBounds recipes) {
     static final int MIN_INVENTORY = 218;
     static final int MIN_RECIPES = 264;
     static final int HEADER = 28;
@@ -9,7 +9,7 @@ record CraftingLayout(CommanderBounds inventory, CommanderBounds recipes, Comman
 
     static CraftingLayout page(CommanderBounds body, boolean combined, int share, boolean showInventory) {
         if (combined) return fit(body, share, showInventory);
-        return showInventory ? new CraftingLayout(body, null, null) : new CraftingLayout(null, body, null);
+        return showInventory ? new CraftingLayout(body, null) : new CraftingLayout(null, body);
     }
 
     boolean sideBySide() { return inventory != null && recipes != null; }
@@ -19,11 +19,11 @@ record CraftingLayout(CommanderBounds inventory, CommanderBounds recipes, Comman
     static CraftingLayout fit(CommanderBounds body, int share, boolean showInventory) {
         int width = body.w() - CommanderBounds.GAP;
         if (width < MIN_INVENTORY + MIN_RECIPES) {
-            var content = body.below(SEPARATION);
-            return new CraftingLayout(showInventory ? content : null, showInventory ? null : content, body.top(HEADER));
+            // The two primary tabs already switch pages. Keep the full height on narrow screens.
+            return page(body, false, share, showInventory);
         }
         int left = Math.max(MIN_INVENTORY, Math.min(width - MIN_RECIPES, Math.round(width * share / 1000f)));
-        return new CraftingLayout(body.left(left), body.after(left + CommanderBounds.GAP), null);
+        return new CraftingLayout(body.left(left), body.after(left + CommanderBounds.GAP));
     }
 
     CommanderBounds divider() {

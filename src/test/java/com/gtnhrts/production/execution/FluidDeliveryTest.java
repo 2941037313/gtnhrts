@@ -119,6 +119,19 @@ class FluidDeliveryTest {
         assertFalse(run.hasFluidReturns());
     }
 
+    @Test void nonPipedInitialResidualSmallerThanStageDemandStillAllowsOverfillReclaim() {
+        // 受固体限产的配方：槽内原有 92 L 熔融聚乙烯，本工序共需 144 L（还差 52 L），非管道供液时允许倒入 1000 L 并在完工后抽回 948 L。
+        assertTrue(FluidDelivery.canReclaimOverfillWithInitialResidual(false, true, 92, 144));
+        assertTrue(FluidDelivery.canReclaimOverfillWithInitialResidual(false, false, 0, 144));
+        // 纯流体不受固体限产的配方（如流体固化机）若槽内已有未知存量，仍保持保守拒绝超量。
+        assertFalse(FluidDelivery.canReclaimOverfillWithInitialResidual(false, false, 2, 18));
+        // 管道常备供液或原有液体已 >= 本工序总需求时仍禁止超量回抽，防止抽走外部管网/存量液体。
+        assertFalse(FluidDelivery.canReclaimOverfillWithInitialResidual(true, true, 92, 144));
+        assertFalse(FluidDelivery.canReclaimOverfillWithInitialResidual(true, true, 0, 144));
+        assertFalse(FluidDelivery.canReclaimOverfillWithInitialResidual(false, true, 144, 144));
+        assertFalse(FluidDelivery.canReclaimOverfillWithInitialResidual(false, true, 200, 144));
+    }
+
     @Test void offlineRecoveryChecksActualPortMachineAndAmount(@org.junit.jupiter.api.io.TempDir java.nio.file.Path dir) {
         var run = new ActiveMachineRun(stage(1), 0);
         run.borrowedFluid = RUBBER.getFluidName();

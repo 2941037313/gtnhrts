@@ -1,5 +1,6 @@
 package com.gtnhrts.ui.glass;
 
+import com.gtnhrts.ui.theme.RtsTheme;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.OpenGlHelper;
 import net.minecraft.client.renderer.Tessellator;
@@ -21,15 +22,13 @@ import java.awt.geom.Rectangle2D;
 import java.awt.image.BufferedImage;
 import java.io.InputStream;
 import java.util.EnumMap;
-import java.util.Iterator;
 import java.util.Locale;
 import java.util.Map;
-import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * GT 机房铭牌线性功能图标库（24×24 设计网格、20×20 安全区、64px 光栅化、GL_LINEAR 采样）。
+ * 由当前风格选择独立的像素图集或 CozyUI+ 原图，支持 F3+T 热重载。
  *
- * <p>规范要点：
+ * <p>当原图缺失或无法上传时，保留原有的单色与双层线性图标：
  * <ul>
  *   <li>笔画 2 单位粗，平头端点（{@code CAP_BUTT}）、尖角连接（{@code JOIN_MITER}，limit 2），45° 斜切；</li>
  *   <li>优先读取 {@code assets/gtnhrts/textures/gui/commander/<name>.png}（支持资源包 F3+T 热重载），
@@ -91,7 +90,6 @@ public final class RtsIcons {
     private static final Map<Icon, Integer> MERGED_TEXTURES = new EnumMap<>(Icon.class);
     private static final Map<Icon, Integer> BASE_TEXTURES = new EnumMap<>(Icon.class);
     private static final Map<Icon, Integer> ACCENT_TEXTURES = new EnumMap<>(Icon.class);
-    private static final ConcurrentHashMap<Icon, BufferedImage> CPU_IMAGES = new ConcurrentHashMap<>(128);
     private static boolean reloadListenerRegistered;
 
     private RtsIcons() {}
@@ -101,7 +99,8 @@ public final class RtsIcons {
         deleteTextureMap(MERGED_TEXTURES);
         deleteTextureMap(BASE_TEXTURES);
         deleteTextureMap(ACCENT_TEXTURES);
-        CPU_IMAGES.clear();
+        CozyIcons.clear();
+        ForgeIcons.clear();
     }
 
     private static void deleteTextureMap(Map<Icon, Integer> map) {
@@ -113,14 +112,17 @@ public final class RtsIcons {
         map.clear();
     }
 
-    private static void ensureReloadListener() {
+    static void ensureReloadListener() {
         if (reloadListenerRegistered) return;
         try {
             Minecraft mc = Minecraft.getMinecraft();
             if (mc != null && mc.getResourceManager() instanceof IReloadableResourceManager) {
-                reloadListenerRegistered = true;
                 ((IReloadableResourceManager) mc.getResourceManager()).registerReloadListener(
-                        (IResourceManager mgr) -> clearCache());
+                        (IResourceManager mgr) -> {
+                            // 注册时立即回调一次，不能在此时丢弃后台刚刚预热的图集。
+                            if (reloadListenerRegistered) clearCache();
+                        });
+                reloadListenerRegistered = true;
             }
         } catch (Throwable ignored) {}
     }
@@ -141,6 +143,11 @@ public final class RtsIcons {
             drawRotated(icon, cx, cy, size, baseArgb, degrees);
             return;
         }
+        if (RtsTheme.isStoneborn()) {
+            ForgeIcons.draw(icon, cx, cy, size, baseArgb, degrees);
+            return;
+        }
+        if (CozyIcons.draw(CozyIcons.sprite(icon), cx, cy, size, baseArgb, degrees)) return;
         ensureReloadListener();
         int baseTex = getBaseTexture(icon);
         if (baseTex > 0) drawSprite(baseTex, cx, cy, size, baseArgb, degrees);
@@ -148,15 +155,25 @@ public final class RtsIcons {
         if (accentTex > 0) drawSprite(accentTex, cx, cy, size, accentArgb, degrees);
     }
 
-    /** 围绕中心顺时针旋转 {@code degrees} 度，绘制单色合并矢量图标。 */
+    /** 围绕中心顺时针旋转 {@code degrees} 度。 */
     public static void drawRotated(Icon icon, double cx, double cy, double size, int argb, float degrees) {
         if (icon == null || size <= 1.0 || LiquidGlassRenderer.currentAlpha() <= 0.004f) return;
+        if (RtsTheme.isStoneborn()) {
+            ForgeIcons.draw(icon, cx, cy, size, argb, degrees);
+            return;
+        }
+        if (CozyIcons.draw(CozyIcons.sprite(icon), cx, cy, size, argb, degrees)) return;
         ensureReloadListener();
         int texId = getMergedTexture(icon);
         if (texId > 0) drawSprite(texId, cx, cy, size, argb, degrees);
     }
 
     private static void drawSprite(int texId, double cx, double cy, double size, int argb, float degrees) {
+        drawSprite(texId, cx, cy, size * 1.12, size * 1.12, argb, degrees, 0, 0, 1, 1);
+    }
+
+    static void drawSprite(int texId, double cx, double cy, double width, double height, int argb, float degrees,
+                           double u0, double v0, double u1, double v1) {
         int col = LiquidGlassRenderer.modulateAlpha(argb);
         int alpha = (col >>> 24) & 0xFF;
         if (alpha <= 1) return;
@@ -176,7 +193,7 @@ public final class RtsIcons {
         GL11.glBindTexture(GL11.GL_TEXTURE_2D, texId);
         GL11.glColor4f(r, g, b, a);
 
-        double half = size * 0.56;
+        double halfWidth = width * 0.5, halfHeight = height * 0.5;
         double cos = 1.0;
         double sin = 0.0;
         if (Math.abs(degrees) > 0.25f) {
@@ -185,10 +202,10 @@ public final class RtsIcons {
             sin = Math.sin(rad);
         }
 
-        double dx0 = -half, dy0 = -half;
-        double dx1 = half,  dy1 = -half;
-        double dx2 = half,  dy2 = half;
-        double dx3 = -half, dy3 = half;
+        double dx0 = -halfWidth, dy0 = -halfHeight;
+        double dx1 = halfWidth,  dy1 = -halfHeight;
+        double dx2 = halfWidth,  dy2 = halfHeight;
+        double dx3 = -halfWidth, dy3 = halfHeight;
 
         double x0 = cx + dx0 * cos - dy0 * sin, y0 = cy + dx0 * sin + dy0 * cos;
         double x1 = cx + dx1 * cos - dy1 * sin, y1 = cy + dx1 * sin + dy1 * cos;
@@ -197,52 +214,37 @@ public final class RtsIcons {
 
         Tessellator t = Tessellator.instance;
         t.startDrawingQuads();
-        t.addVertexWithUV(x3, y3, 0.0, 0.0, 1.0);
-        t.addVertexWithUV(x2, y2, 0.0, 1.0, 1.0);
-        t.addVertexWithUV(x1, y1, 0.0, 1.0, 0.0);
-        t.addVertexWithUV(x0, y0, 0.0, 0.0, 0.0);
+        t.addVertexWithUV(x3, y3, 0.0, u0, v1);
+        t.addVertexWithUV(x2, y2, 0.0, u1, v1);
+        t.addVertexWithUV(x1, y1, 0.0, u1, v0);
+        t.addVertexWithUV(x0, y0, 0.0, u0, v0);
         t.draw();
 
         GL11.glColor4f(1.0f, 1.0f, 1.0f, 1.0f);
     }
 
-    /** 后台纯 CPU 预光栅化全部图标（零 OpenGL 调用，支持无头测试）。 */
+    /** 返回已就绪的图标种数。每个主题只预热其自身使用的纹理。 */
     public static int prewarmAllCpu() {
-        int count = 0;
-        for (Icon icon : Icon.values()) {
-            if (!CPU_IMAGES.containsKey(icon)) {
-                CPU_IMAGES.put(icon, rasterizeIcon(icon));
-                count++;
-            }
-        }
-        return count;
+        if (RtsTheme.isStoneborn()) ForgeIcons.prepared();
+        else CozyIcons.prewarm();
+        return Icon.values().length;
     }
 
     static boolean hasPendingGpuUploads() {
-        return !CPU_IMAGES.isEmpty();
+        return ForgeIcons.hasPending() || CozyIcons.hasPending();
     }
 
     static int uploadPendingBudgeted(long deadlineNs) {
-        int uploaded = 0;
-        for (Iterator<Map.Entry<Icon, BufferedImage>> it = CPU_IMAGES.entrySet().iterator(); it.hasNext(); ) {
-            if (uploaded > 0 && System.nanoTime() >= deadlineNs) return uploaded;
-            Map.Entry<Icon, BufferedImage> e = it.next();
-            Icon icon = e.getKey();
-            BufferedImage img = CPU_IMAGES.remove(icon);
-            if (img != null && !MERGED_TEXTURES.containsKey(icon)) {
-                int texId = LiquidGlassRenderer.uploadWhiteAlphaTexture(img);
-                MERGED_TEXTURES.put(icon, texId);
-                uploaded++;
-            }
-        }
-        return uploaded;
+        ensureReloadListener();
+        int uploaded = ForgeIcons.upload();
+        if (uploaded > 0 && System.nanoTime() >= deadlineNs) return uploaded;
+        return uploaded + CozyIcons.uploadPending(deadlineNs);
     }
 
     private static int getMergedTexture(Icon icon) {
         Integer existing = MERGED_TEXTURES.get(icon);
         if (existing != null) return existing;
-        BufferedImage img = CPU_IMAGES.remove(icon);
-        if (img == null) img = rasterizeIcon(icon);
+        BufferedImage img = rasterizeIcon(icon);
         int texId = LiquidGlassRenderer.uploadWhiteAlphaTexture(img);
         MERGED_TEXTURES.put(icon, texId);
         return texId;

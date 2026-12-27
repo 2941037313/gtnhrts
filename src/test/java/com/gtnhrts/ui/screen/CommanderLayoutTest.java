@@ -10,19 +10,12 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class CommanderLayoutTest {
     @Test
-    void switchingLayoutMovesPatternsAndQueueWithoutCoveringContent() {
+    void allSixPrimaryTabsFitAboveThePage() {
         var pages = LiquidCommanderScreen.Route.PRIMARY;
-        assertEquals(java.util.List.of("总览", "库存", "合成", "工作区", "工具"),
+        assertEquals(java.util.List.of("总览", "库存", "样板", "合成树", "工作区", "工具"),
                 pages.stream().map(page -> page.label).toList());
-        assertEquals(java.util.List.of("Overview", "Inventory", "Craft queue", "Workspace", "Tools"),
-                LiquidCommanderScreen.Route.COMBINED.stream().map(page -> page.labelEn).toList());
-        var terminal = LiquidCommanderScreen.Route.INVENTORY;
-        var patterns = LiquidCommanderScreen.Route.CRAFTING;
-        var queue = LiquidCommanderScreen.Route.QUEUE;
-        assertEquals(patterns, queue.tab(false));
-        assertEquals(patterns, patterns.tab(false));
-        assertEquals(terminal, patterns.tab(true));
-        assertEquals(queue, queue.tab(true));
+        assertEquals(java.util.List.of("Overview", "Inventory", "Patterns", "Craft tree", "Workspace", "Tools"),
+                pages.stream().map(page -> page.labelEn).toList());
         for (int width : new int[]{320, 560, 640, 735, 736, 868, 1140, 1180}) {
             for (int height : new int[]{240, 480, 654, 720}) {
                 var window = new CommanderBounds(0, 0, width, height);
@@ -31,7 +24,7 @@ class CommanderLayoutTest {
                 assertTrue(header.bottom() <= content.y());
                 assertTrue(content.right() < width && content.bottom() < height);
                 var nav = header.before(6 * (Math.min(34, width / 14) + Math.max(1, window.pad() / 3)) + window.pad());
-                assertTrue(nav.w() / pages.size() >= 30);
+                assertTrue(nav.w() / pages.size() >= 24);
                 for (int index = 1; index < pages.size(); index++)
                     assertTrue(nav.cell(index - 1, pages.size(), 0).right() <= nav.cell(index, pages.size(), 0).x());
             }

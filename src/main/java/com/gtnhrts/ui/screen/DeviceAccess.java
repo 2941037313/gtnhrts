@@ -9,8 +9,10 @@ import com.gtnhrts.world.StorageAccessConfig.StorageFilterMode;
 import com.gtnhrts.world.WorldStation;
 
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.function.Function;
+import java.util.function.Predicate;
 
 import static com.gtnhrts.client.RtsI18n.zhEn;
 
@@ -84,9 +86,56 @@ enum DeviceAccess {
         return rules.allowUnlisted(stations, feet);
     }
 
-    static boolean toggleRemoved(StorageAccessConfig rules, BlockPos3 pos, boolean storage, boolean removed) {
-        if (rules.isRemovedHere(pos, storage) != removed) return false;
-        rules.setRemoved(java.util.List.of(pos), storage, !removed);
-        return true;
+    static boolean sameDevice(Device row, WorldStation current, BlockPos3 partner, BlockPos3 network) {
+        var old = row.station();
+        return current != null && !current.naturalWater && old.pos.equals(current.pos) && old.type == current.type
+                && old.metaTileId == current.metaTileId && old.machineId.equals(current.machineId)
+                // Storage kinds all use storage:chest, including tanks, drawers and terminals.
+                && (!row.storage() || old.displayName.equals(current.displayName)
+                        && old.extraMachineIds.equals(current.extraMachineIds))
+                && old.tier == current.tier && Objects.equals(row.partner(), partner)
+                && Objects.equals(row.network(), network);
+    }
+
+    record Changes(int changed, int stale, int busy, int restricted) {}
+
+    /** Validate again when confirming. Both halves of a chest count as one, each ME entrance has its own rules. */
+    static Changes changeRemoved(StorageAccessConfig rules, List<Device> rows, boolean storage, boolean remove, BlockPos3 feet,
+                                 Function<BlockPos3, WorldStation> lookup, Map<BlockPos3, BlockPos3> networks,
+                                 Predicate<BlockPos3> inUse) {
+        var seen = new java.util.HashSet<BlockPos3>();
+        var changed = new java.util.ArrayList<BlockPos3>();
+        int stale = 0, busy = 0;
+        for (var row : rows) {
+            var pos = row.station().pos;
+            if (seen.contains(pos)) continue;
+            var partner = storage ? rules.chestPartner(pos) : null;
+            var current = lookup.apply(pos);
+            // An unloaded placeholder can clear its own saved exclusion, never a newly placed device.
+            boolean placeholder = !remove && current == null && !row.identified() && rules.removed(pos, storage)
+                    && Objects.equals(row.partner(), partner);
+            if (row.storage() != storage || row.removed() == remove || WorldStation.isVirtualBackpackPos(pos)
+                    || rules.isRemovedHere(pos, storage) == remove || !placeholder
+                    && !sameDevice(row, current, partner, storage ? networks.get(pos) : null)) {
+                stale++;
+                continue;
+            }
+            seen.add(pos);
+            if (partner != null) seen.add(partner);
+            if (inUse.test(pos) || partner != null && inUse.test(partner)) {
+                busy++;
+                continue;
+            }
+            changed.add(pos);
+        }
+        if (!changed.isEmpty()) rules.setRemoved(changed, storage, remove);
+        int restricted = 0;
+        if (!remove) for (var pos : changed) {
+            // Removing an exclusion and granting permission are separate operations.
+            var station = lookup.apply(pos);
+            if (rules.isRemovedHere(pos, storage) || station != null && (rules.stationAccess(station, feet) != Access.ALLOWED
+                    || storage && !rules.isStorageReadable(pos, feet) && !rules.isStorageWritable(pos, feet))) restricted++;
+        }
+        return new Changes(changed.size(), stale, busy, restricted);
     }
 }

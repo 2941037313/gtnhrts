@@ -7,12 +7,12 @@ package com.gtnhrts.ui.kit.theme;
  * 不拥有可见性桥接区域或点击后的窗口打开逻辑。</p>
  */
 public final class StorageLinkDetailStyle {
-    public static final UiColor IDLE_BACKGROUND = new UiColor(0xF817212D);
-    public static final UiColor HOVER_BACKGROUND = new UiColor(0xFF26394A);
+    public static final UiColor IDLE_BACKGROUND = UiTone.TITLE.color.withAlpha(0xF8);
+    public static final UiColor HOVER_BACKGROUND = UiTone.HOVER.color;
     public static final UiColor IDLE_BORDER = RtsMainlineTheme.WINDOW_BORDER_LIGHT;
-    public static final UiColor HOVER_BORDER = new UiColor(0xFFB7D2EC);
+    public static final UiColor HOVER_BORDER = UiTone.ACCENT.color;
     public static final UiColor BORDER_DARK = RtsMainlineTheme.WINDOW_BORDER_DARK;
-    public static final UiColor TEXT = new UiColor(0xFFF4FAFF);
+    public static final UiColor TEXT = UiTone.TEXT.color;
 
     public static UiColor background(boolean hovered) {
         return hovered ? HOVER_BACKGROUND : IDLE_BACKGROUND;

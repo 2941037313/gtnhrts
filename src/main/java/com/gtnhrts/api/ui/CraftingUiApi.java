@@ -92,6 +92,9 @@ public final class CraftingUiApi {
         public final String entryId;
         public final int index;
         public final ItemKey target;
+        /** 本单实际指定的产物只用于绘制。操作仍按 entryId 定位，规划仍使用 target。 */
+        public final ItemKey displayTarget;
+        public final ItemStack displayIconStack;
         public final String displayName;
         public final int count;
         public final ItemStack iconStack;
@@ -100,15 +103,17 @@ public final class CraftingUiApi {
 
         public QueueEntrySnapshot(int index, ItemKey target, int count, ItemStack iconStack,
                                   ProductionPlan lastPlan, boolean selected) {
-            this(null, index, target, count, iconStack, lastPlan, selected);
+            this(null, index, target, count, iconStack, lastPlan, selected, target);
         }
 
         private QueueEntrySnapshot(String entryId, int index, ItemKey target, int count, ItemStack iconStack,
-                                   ProductionPlan lastPlan, boolean selected) {
+                                   ProductionPlan lastPlan, boolean selected, ItemKey displayTarget) {
             this.entryId = entryId;
             this.index = index;
             this.target = target;
-            this.displayName = target != null ? target.displayName : "";
+            this.displayTarget = displayTarget;
+            this.displayIconStack = displayTarget == target ? iconStack : safeStack(displayTarget);
+            this.displayName = displayTarget != null ? displayTarget.displayName : "";
             this.count = count;
             this.iconStack = iconStack;
             this.lastPlan = lastPlan;
@@ -502,14 +507,20 @@ public final class CraftingUiApi {
     }
 
     public java.util.concurrent.CompletableFuture<ProductionPlan> previewTerminalOrder(ItemKey target, int count, String pinned) {
+        return previewTerminalOrder(new ProductionQueue.QueueEntry(target, null, count, pinned));
+    }
+
+    /** Capture every branch of the draft on the client thread before submitting the read-only preview. */
+    public java.util.concurrent.CompletableFuture<ProductionPlan> previewTerminalOrder(ProductionQueue.QueueEntry draft) {
+        ItemKey target = draft.target;
+        int count = draft.getCount();
         var future = new java.util.concurrent.CompletableFuture<ProductionPlan>();
         Minecraft mc = Minecraft.getMinecraft();
         StationRegistry registry = StationRegistry.get();
         BlockPos3 feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
         List<WorldStation> stations = new ArrayList<>(registry.getPlanningStations(mc.theWorld, feet));
         Map<ItemKey, Integer> stock = new LinkedHashMap<>(registry.collectAvailableStock(mc.thePlayer));
-        Map<String, String> pins = new LinkedHashMap<>(ProductionQueue.get().getEffectivePinnedRecipes(target, count));
-        if (pinned != null && !pinned.isBlank()) pins.put(target.canonicalKey(), pinned);
+        Map<String, String> pins = new LinkedHashMap<>(ProductionQueue.get().getEffectivePinnedRecipes(draft));
         ItemKey cell = ItemKeyAdapter.getUniversalFluidCellKey();
         int generation = ClientWarmupManager.currentSessionGeneration();
         boolean submitted = ClientWarmupManager.runWorldAsync("terminal-order:" + (++recipeChoiceSerial), () -> {
@@ -626,7 +637,8 @@ public final class CraftingUiApi {
         List<QueueEntrySnapshot> out = new ArrayList<>(raw.size());
         for (int i = 0; i < raw.size(); i++) {
             ProductionQueue.QueueEntry e = raw.get(i);
-            out.add(new QueueEntrySnapshot(e.entryId, i, e.target, e.getCount(), e.getIconStack(), e.getLastPlan(), i == sel));
+            out.add(new QueueEntrySnapshot(e.entryId, i, e.target, e.getCount(), e.getIconStack(), e.getLastPlan(),
+                    i == sel, e.displayTarget()));
         }
         return Collections.unmodifiableList(out);
     }
@@ -648,7 +660,27 @@ public final class CraftingUiApi {
     }
 
     public void adjustQueueCount(int index, int delta) {
-        ProductionQueue.get().adjustCount(index, delta);
+        var queue = ProductionQueue.get();
+        if (index < 0 || index >= queue.size()) return;
+        var entry = queue.getEntries().get(index);
+        int previous = entry.getCount();
+        queue.adjustCount(index, delta);
+        if (previous != entry.getCount()) requestQueuePreview();
+    }
+
+    public boolean setQueueEntryCount(String entryId, int count) {
+        boolean ok = ProductionQueue.get().setCountByEntryId(entryId, count);
+        if (ok) requestQueuePreview();
+        return ok;
+    }
+
+    public boolean moveQueueEntry(String entryId, int delta) {
+        ProductionQueue queue = ProductionQueue.get();
+        int index = queue.indexOfEntryId(entryId);
+        if (index < 0) return false;
+        boolean ok = queue.moveEntry(index, index + delta);
+        if (ok) requestQueuePreview();
+        return ok;
     }
 
     public void removeQueueEntry(int index) {
@@ -658,6 +690,7 @@ public final class CraftingUiApi {
 
     public void removeQueueEntry(String entryId) {
         TaskManager.get().discardProductionEntry(entryId);
+        if (!ProductionQueue.get().isEmpty()) requestQueuePreview();
     }
 
     public void clearQueue() {
@@ -746,7 +779,7 @@ public final class CraftingUiApi {
 
     public void requestQueuePreview(boolean rescan) {
         Minecraft mc = Minecraft.getMinecraft();
-        if (mc.thePlayer == null || mc.theWorld == null) return;
+        if (mc == null || mc.thePlayer == null || mc.theWorld == null) return;
         previewSerial++;
         previewGeneration = ClientWarmupManager.currentSessionGeneration();
         // 改配方后立刻停止展示旧选择，避免在下一次客户端 tick 前又点到上一条路线。
@@ -955,6 +988,8 @@ public final class CraftingUiApi {
             }
             snapshotBatch = null;
             for (int i = 0; i < rows.size(); i++) {
+                // 修改队尾也会触发整队预览，当前任务继续使用派工时确认的计划。
+                if (TaskManager.get().isExecutingEntry(rows.get(i))) continue;
                 ProductionPlan plan = plans.get(i);
                 rows.get(i).setLastPlan(plan);
                 // 仅记录已显示的新失败或手动重扫，避免每次库存刷新都刷屏。
@@ -1009,14 +1044,17 @@ public final class CraftingUiApi {
     }
 
     public UiActionResult enqueueOrStart(ItemKey target, net.minecraft.item.ItemStack iconStack, int count, String pinnedMachineId) {
-        boolean wasBusy = TaskManager.get().isAutoControlActive() || TaskManager.get().hasPausedOrSuspendedJob();
-        boolean ok = TaskManager.get().enqueueOrStart(target, iconStack, count, pinnedMachineId);
-        if (!ok) {
-            return UiActionResult.fail("QUEUE_ENQUEUE_FAILED", TaskManager.get().getLastNotice());
-        }
-        return UiActionResult.ok(wasBusy
-                ? RtsI18n.zhEn("已加入队列，当前任务结束后继续合成", "Appended to production queue; will continue automatically after current job.")
-                : TaskManager.get().getLastNotice());
+        return orderResult(TaskManager.get().enqueueOrStart(target, iconStack, count, pinnedMachineId));
+    }
+
+    public UiActionResult enqueueDraftOrStart(ProductionQueue.QueueEntry draft) {
+        return orderResult(TaskManager.get().enqueueDraftOrStart(draft));
+    }
+
+    private UiActionResult orderResult(boolean ok) {
+        if (!ok) return UiActionResult.fail("QUEUE_ENQUEUE_FAILED", TaskManager.get().getLastNotice());
+        requestQueuePreview();
+        return UiActionResult.ok(TaskManager.get().getLastNotice());
     }
 
     public void pinRecipe(ItemKey item, String machineOrRecipeId) {

@@ -108,7 +108,7 @@ class ManualRecipeTreeTest {
     }
 
     @Test
-    void autoSaveAtStartIgnoresAutomaticRoutesAndOneTimeChoices(@org.junit.jupiter.api.io.TempDir java.nio.file.Path dir) {
+    void planningAnOrderDoesNotConvertAutomaticChoicesOrFavoritesIntoPatterns(@org.junit.jupiter.api.io.TempDir java.nio.file.Path dir) {
         queue.setRequirePatterns(false);
         queue.useSuccessfulRecipeWorld(dir.resolve("server.json").toFile());
         queue.addManualTreeEntry(MACHINE, null, 1, null);
@@ -121,7 +121,6 @@ class ManualRecipeTreeTest {
         queue.replaceNeiFavorites(Map.of(PLATE.canonicalKey(), encodeIndexedChoice(PRESS)));
         queue.replanAll(Map.of(INGOT, 10), List.of(), RECIPES);
         for (var entry : List.of(automatic, temporary, generated)) assertTrue(entry.getLastPlan().success);
-        assertTrue(queue.saveChosenOutputsOnStart(queue.getEntries()));
         assertTrue(queue.manualPins().isEmpty());
         queue.replaceNeiFavorites(Map.of());
         assertTrue(queue.patternChoices().isEmpty());
@@ -129,7 +128,7 @@ class ManualRecipeTreeTest {
     }
 
     @Test
-    void autoSaveAtStartKeepsExplicitOutputsWithoutPromotingTemporaryInputs(@org.junit.jupiter.api.io.TempDir java.nio.file.Path dir) {
+    void onlyExplicitSaveWritesTheSelectedBranchAndLeavesOtherOrdersAlone(@org.junit.jupiter.api.io.TempDir java.nio.file.Path dir) {
         queue.useSuccessfulRecipeWorld(dir.resolve("server.json").toFile());
         queue.addManualTreeEntry(MACHINE, null, 1, encodeIndexedChoice(ASSEMBLE));
         var order = queue.getSelectedEntry();
@@ -140,11 +139,16 @@ class ManualRecipeTreeTest {
         queue.replanAll(Map.of(INGOT, 3), List.of(), recipes(ASSEMBLE, PRESS, form));
         assertTrue(order.getLastPlan().success);
         assertTrue(queue.getSelectedEntry().getLastPlan().success);
-        assertTrue(queue.saveChosenOutputsOnStart(queue.getEntries()));
-        assertEquals(Map.of(MACHINE.canonicalKey(), encodeIndexedChoice(ASSEMBLE),
-                gear.canonicalKey(), encodeIndexedChoice(form)), queue.manualPins());
-        assertTrue(order.hasRoutePin(PLATE));
+        assertTrue(queue.manualPins().isEmpty());
+        var plateNode = order.getLastPlan().rootTree.children.get(0);
+        assertEquals(1, queue.saveTreePatterns(order, plateNode, PLATE, null));
+        assertEquals(Map.of(PLATE.canonicalKey(), encodeIndexedChoice(PRESS)), queue.manualPins());
+        assertFalse(order.hasRoutePin(PLATE));
         assertTrue(order.hasRoutePin(MACHINE));
+        assertTrue(queue.getSelectedEntry().hasRoutePin(gear));
+        var fresh = new ProductionQueue();
+        fresh.useSuccessfulRecipeWorld(dir.resolve("server.json").toFile());
+        assertEquals(queue.manualPins(), fresh.manualPins());
     }
 
     @Test
@@ -162,7 +166,7 @@ class ManualRecipeTreeTest {
         queue.replanAll(Map.of(ore, 2), List.of(), recipes(ASSEMBLE, PRESS, smelt));
         assertTrue(entry.getLastPlan().success, entry.getLastPlan().summary);
         var root = entry.getLastPlan().rootTree;
-        assertEquals(2, queue.saveTreePatterns(entry, root, MACHINE, null, true));
+        assertEquals(2, queue.saveTreePatterns(entry, root, MACHINE, null));
         assertEquals(Map.of(MACHINE.canonicalKey(), encodeIndexedChoice(ASSEMBLE),
                 INGOT.canonicalKey(), encodeIndexedChoice(smelt)), queue.manualPins());
         assertNull(queue.patternFor(PLATE), "Automatic step between hand-picked steps must not be saved");
@@ -175,7 +179,7 @@ class ManualRecipeTreeTest {
     }
 
     @Test
-    void treeSaveExcludesAutomaticAndNeiInputsAndRespectsTheSwitch(@org.junit.jupiter.api.io.TempDir java.nio.file.Path dir) {
+    void treeSaveExcludesAutomaticAndNeiInputsAndDiscardedBranches(@org.junit.jupiter.api.io.TempDir java.nio.file.Path dir) {
         queue.useSuccessfulRecipeWorld(dir.resolve("server.json").toFile());
         queue.setRequirePatterns(false);
         queue.addNewEntryWithPinnedRecipe(MACHINE, null, 1, encodeIndexedChoice(ASSEMBLE));
@@ -184,14 +188,11 @@ class ManualRecipeTreeTest {
         queue.replaceNeiFavorites(Map.of(PLATE.canonicalKey(), press));
         queue.replanAll(Map.of(INGOT, 2), List.of(), RECIPES);
         var root = entry.getLastPlan().rootTree;
-        assertEquals(1, queue.saveTreePatterns(entry, root, MACHINE, null, true));
+        assertEquals(1, queue.saveTreePatterns(entry, root, MACHINE, null));
         queue.replaceNeiFavorites(Map.of());
         assertNull(queue.patternFor(PLATE));
         entry.setRoutePin(PLATE, press);
-        assertEquals(1, queue.saveTreePatterns(entry, root, MACHINE, null, false));
-        assertTrue(entry.hasRoutePin(PLATE));
-        assertNull(queue.patternFor(PLATE));
-        assertEquals(1, queue.saveTreePatterns(entry, root, MACHINE, encodeIndexedChoice(DIRECT), true));
+        assertEquals(1, queue.saveTreePatterns(entry, root, MACHINE, encodeIndexedChoice(DIRECT)));
         assertTrue(entry.hasRoutePin(PLATE), "A different parent must not save the discarded subtree");
         assertNull(queue.patternFor(PLATE));
         assertEquals(encodeIndexedChoice(DIRECT), queue.patternFor(MACHINE));
@@ -204,7 +205,7 @@ class ManualRecipeTreeTest {
         entry.setRoutePin(PLATE, encodeIndexedChoice(PRESS));
         queue.replanAll(Map.of(INGOT, 2), List.of(), RECIPES);
         var root = entry.getLastPlan().rootTree;
-        assertEquals(0, queue.saveTreePatterns(entry, root, MACHINE, null, true), "World storage is unavailable");
+        assertEquals(0, queue.saveTreePatterns(entry, root, MACHINE, null), "World storage is unavailable");
         assertTrue(entry.hasRoutePin(MACHINE));
         assertTrue(entry.hasRoutePin(PLATE));
         assertTrue(queue.patterns().isEmpty());

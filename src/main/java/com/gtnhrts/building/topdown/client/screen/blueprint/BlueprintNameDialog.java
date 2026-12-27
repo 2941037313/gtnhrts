@@ -40,7 +40,7 @@ final class BlueprintNameDialog {
         label.draw(text("screen.rtsbuilding.blueprints.name_dialog_label"), left,
                 layout.inputY - label.height() - 1, p.muted);
         int h = BlueprintWindowLayout.NAME_INPUT_H;
-        CommanderSkin.outline(p, left, layout.inputY, layout.inputW, h, true);
+        CommanderSkin.inputBox(p, left, layout.inputY, layout.inputW, h, false, true);
         int padding = BlueprintWindowLayout.NAME_INPUT_TEXT_INSET;
         String value = state.nameDraft;
         int maxWidth = layout.inputW - 2 * padding - 2;
@@ -85,11 +85,11 @@ final class BlueprintNameDialog {
         var font = RtsTrueTypeFont.bold(9);
         String confirm = text(delete ? "screen.rtsbuilding.blueprints.delete" : "screen.rtsbuilding.blueprints.name_dialog_confirm");
         CommanderSkin.centeredLabel(font, delete ? RtsIcons.Icon.TRASH : RtsIcons.Icon.CHECK, confirm,
-                layout.confirmX + confirmW * .5, y + h * .5, confirmW - 4, delete ? 0xFFFFFFFF : p.onAccent());
+                layout.confirmX + confirmW * .5, y + h * .5, confirmW - 4, delete ? 0xFFFFFFFF : CommanderSkin.buttonInk(true));
         CommanderSkin.outline(p, layout.cancelX, y, cancelW, h,
                 UiRect.contains(layout.cancelX, y, cancelW, h, mouseX, mouseY));
         CommanderSkin.centeredLabel(font, null, text("screen.rtsbuilding.blueprints.name_dialog_cancel"),
-                layout.cancelX + cancelW * .5, y + h * .5, cancelW - 4, p.ink);
+                layout.cancelX + cancelW * .5, y + h * .5, cancelW - 4, CommanderSkin.buttonInk(true));
     }
 
     static ClickResult clickContent(double mouseX, double mouseY, int x, int y, int w, int h) {

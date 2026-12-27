@@ -7,50 +7,50 @@ package com.gtnhrts.ui.kit.theme;
  * 文件 IO、真实 ItemStack 或蓝图选择状态机。</p>
  */
 public final class BlueprintLibraryStyle {
-    public static final UiColor FRAME_BACKGROUND = color(0xFF1A1C20);
-    public static final UiColor FRAME_BORDER = color(0xFF4A4C54);
-    public static final UiColor FRAME_DARK_BORDER = color(0xFF111317);
+    public static final UiColor FRAME_BACKGROUND = UiTone.BACKGROUND.color;
+    public static final UiColor FRAME_BORDER = UiTone.BORDER.color;
+    public static final UiColor FRAME_DARK_BORDER = UiTone.SHADOW.color;
 
-    public static final UiColor BUTTON_BACKGROUND = color(0xFF26282D);
-    public static final UiColor BUTTON_HOVER_BACKGROUND = color(0xFF2D2F35);
-    public static final UiColor BUTTON_ACTIVE_BACKGROUND = color(0xFF3F3622);
-    public static final UiColor BUTTON_BORDER = color(0xFF4A4C54);
-    public static final UiColor BUTTON_DARK_BORDER = color(0xFF111317);
-    public static final UiColor BUTTON_TEXT = color(0xFFE8E9EE);
+    public static final UiColor BUTTON_BACKGROUND = UiTone.RAISED.color;
+    public static final UiColor BUTTON_HOVER_BACKGROUND = UiTone.HOVER.color;
+    public static final UiColor BUTTON_ACTIVE_BACKGROUND = UiTone.SELECTED.color;
+    public static final UiColor BUTTON_BORDER = UiTone.BORDER.color;
+    public static final UiColor BUTTON_DARK_BORDER = UiTone.SHADOW.color;
+    public static final UiColor BUTTON_TEXT = UiTone.TEXT.color;
 
-    public static final UiColor SEARCH_BACKGROUND = color(0xFF1A1C20);
-    public static final UiColor SEARCH_FOCUSED_BACKGROUND = color(0xFF141414);
-    public static final UiColor SEARCH_BORDER = color(0xFF52545C);
-    public static final UiColor SEARCH_DARK_BORDER = color(0xFF111317);
-    public static final UiColor SEARCH_PLACEHOLDER_TEXT = color(0xFF9A9CA4);
+    public static final UiColor SEARCH_BACKGROUND = UiTone.INPUT.color;
+    public static final UiColor SEARCH_FOCUSED_BACKGROUND = UiTone.FOCUSED_INPUT.color;
+    public static final UiColor SEARCH_BORDER = UiTone.BORDER.color;
+    public static final UiColor SEARCH_DARK_BORDER = UiTone.SHADOW.color;
+    public static final UiColor SEARCH_PLACEHOLDER_TEXT = UiTone.MUTED.color;
     public static final UiColor SEARCH_TEXT = BUTTON_TEXT;
 
-    public static final UiColor ROW_IDLE_BACKGROUND = color(0xFF2B2D33);
-    public static final UiColor ROW_READY_BACKGROUND = color(0xFF24332C);
-    public static final UiColor ROW_HOVER_BACKGROUND = color(0xFF36383F);
-    public static final UiColor ROW_SELECTED_BACKGROUND = color(0xFF3F3622);
-    public static final UiColor ROW_INVALID_BACKGROUND = color(0xFF3A2427);
-    public static final UiColor ROW_INVALID_SELECTED_BACKGROUND = color(0xFF4F2B30);
+    public static final UiColor ROW_IDLE_BACKGROUND = UiTone.PANEL.color;
+    public static final UiColor ROW_READY_BACKGROUND = UiTone.OK_FILL.color;
+    public static final UiColor ROW_HOVER_BACKGROUND = UiTone.HOVER.color;
+    public static final UiColor ROW_SELECTED_BACKGROUND = UiTone.SELECTED.color;
+    public static final UiColor ROW_INVALID_BACKGROUND = UiTone.DANGER_FILL.color;
+    public static final UiColor ROW_INVALID_SELECTED_BACKGROUND = UiTone.DANGER_HOVER.color;
     public static final UiColor ROW_NAME_TEXT = BUTTON_TEXT;
-    public static final UiColor ROW_INVALID_TEXT = color(0xFFE05252);
-    public static final UiColor ROW_SIZE_TEXT = color(0xFF9A9CA4);
-    public static final UiColor ROW_PERCENT_READY_TEXT = color(0xFF5EE9B5);
-    public static final UiColor ROW_PERCENT_TEXT = color(0xFF9A9CA4);
+    public static final UiColor ROW_INVALID_TEXT = UiTone.DANGER.color;
+    public static final UiColor ROW_SIZE_TEXT = UiTone.SECONDARY.color;
+    public static final UiColor ROW_PERCENT_READY_TEXT = UiTone.OK.color;
+    public static final UiColor ROW_PERCENT_TEXT = UiTone.WARN.color;
 
-    public static final UiColor PROGRESS_TRACK = color(0xFF141414);
-    public static final UiColor PROGRESS_READY = color(0xFF5EE9B5);
-    public static final UiColor PROGRESS_PARTIAL = color(0xFFE0A63A);
+    public static final UiColor PROGRESS_TRACK = UiTone.WELL.color;
+    public static final UiColor PROGRESS_READY = UiTone.OK.color;
+    public static final UiColor PROGRESS_PARTIAL = UiTone.WARN.color;
 
     public static final UiColor PRIMARY_TEXT = BUTTON_TEXT;
-    public static final UiColor SECONDARY_TEXT = color(0xFF9A9CA4);
-    public static final UiColor INVALID_TEXT = color(0xFFE05252);
-    public static final UiColor READY_TEXT = color(0xFF5EE9B5);
-    public static final UiColor WARNING_TEXT = color(0xFFFFD257);
-    public static final UiColor STATUS_DEFAULT_TEXT = color(0xFF9A9CA4);
-    public static final UiColor STATUS_SUCCESS_TEXT = color(0xFF5EE9B5);
-    public static final UiColor STATUS_ERROR_TEXT = color(0xFFE05252);
+    public static final UiColor SECONDARY_TEXT = UiTone.SECONDARY.color;
+    public static final UiColor INVALID_TEXT = UiTone.DANGER.color;
+    public static final UiColor READY_TEXT = UiTone.OK.color;
+    public static final UiColor WARNING_TEXT = UiTone.WARN.color;
+    public static final UiColor STATUS_DEFAULT_TEXT = UiTone.MUTED.color;
+    public static final UiColor STATUS_SUCCESS_TEXT = UiTone.OK.color;
+    public static final UiColor STATUS_ERROR_TEXT = UiTone.DANGER.color;
     public static final UiColor CAPTURE_WARNING_TEXT = WARNING_TEXT;
-    public static final UiColor PREVIEW_SLOT_BACKGROUND = color(0xFF8B8B8B);
+    public static final UiColor PREVIEW_SLOT_BACKGROUND = UiTone.WELL.color;
 
     private BlueprintLibraryStyle() {
     }
@@ -100,10 +100,6 @@ public final class BlueprintLibraryStyle {
 
     public static UiColor progress(boolean ready) {
         return ready ? PROGRESS_READY : PROGRESS_PARTIAL;
-    }
-
-    private static UiColor color(int argb) {
-        return new UiColor(argb);
     }
 
     public static final class FrameVisual {

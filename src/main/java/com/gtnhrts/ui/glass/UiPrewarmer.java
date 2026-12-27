@@ -247,6 +247,7 @@ public final class UiPrewarmer {
                 fonts++;
             }
             glyphs += RtsTrueTypeFont.mono(10.0f, false).prewarmChars(monoChars);
+            CozyGlyphs.prewarm();
             fonts++;
         } catch (Throwable t) {
             LOG.warn("[GTNH-RTS][Perf] uiPrewarm cpu warning: {}", t.getMessage());

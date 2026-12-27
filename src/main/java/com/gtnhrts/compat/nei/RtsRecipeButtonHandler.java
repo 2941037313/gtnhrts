@@ -22,7 +22,7 @@ import java.lang.reflect.Method;
 import java.util.List;
 
 /**
- * 在每张 NEI 配方卡片的按钮栏添加 R（下单）或 S（指定配方）。
+ * 在 NEI 配方卡片旁加入“＋”打开合成预览。从合成树进入选方时改为勾选当前做法。
  *
  * <p>此外，每当玩家离开 {@link GuiRecipe}（按 Esc、返回世界或切到非配方界面），或在 NEI 内跳转到
  * 完全无关且所有标签页均不产出待解析目标的物品时，自动清理过期的 {@link ProductionQueue#getPendingResolutionKey()}。</p>
@@ -58,9 +58,9 @@ public final class RtsRecipeButtonHandler {
     /** 按钮点击范围与快捷合成数量。 */
     public static final class ButtonPolicy {
         public static final String TOOLTIP_HINT_ZH =
-                "左键选数量 · Shift+左键合成一个 · Ctrl+左键合成一组";
+                "左键预览 · Shift 预填 1 个 · Ctrl 预填 1 组";
         public static final String TOOLTIP_HINT_EN =
-                "L-Click: Pick Qty & Tree | Shift+L: Craft 1 (1000L) | Ctrl+L: Craft Stack";
+                "Click to preview · Shift fills 1 item · Ctrl fills 1 stack";
 
         private ButtonPolicy() {}
 
@@ -100,18 +100,10 @@ public final class RtsRecipeButtonHandler {
         }
     }
 
-    private boolean importingPattern;
-
-    private static boolean fromPatternEditor() {
-        return net.minecraft.client.Minecraft.getMinecraft().currentScreen
-                instanceof com.gtnhrts.ui.screen.LiquidCommanderScreen screen && screen.isPatternEditor();
-    }
-
     @SubscribeEvent
     public void onGuiOpen(GuiOpenEvent event) {
         if (event == null) return;
         boolean isRecipeGui = event.gui instanceof GuiRecipe;
-        importingPattern = isRecipeGui && (fromPatternEditor() || importingPattern);
         ProductionQueue.get().onGuiChanged(isRecipeGui);
     }
 
@@ -129,7 +121,7 @@ public final class RtsRecipeButtonHandler {
             }
         }
         if (ref == null || ref.handler == null) return;
-        // 绝不在 BlockRenderer6343 的 3D 多方块结构预览标签页上注入 [R]/[S] 按钮
+        // 绝不在 BlockRenderer6343 的 3D 多方块结构预览标签页上注入按钮
         // （MultiblockHandler.onPostOverlay 会清空配方按钮，且其 getResultStack() 返回 DUMMY_STACK）。
         if (RtsRecipeButton.isBlockRendererMultiblockHandler(ref.handler)) {
             return;
@@ -141,7 +133,7 @@ public final class RtsRecipeButtonHandler {
 
         boolean resolving = ProductionQueue.get().isResolvingRecipe();
         if (!resolving) {
-            event.buttonList.add(new RtsRecipeButton(ref, x, y, false, importingPattern || fromPatternEditor()));
+            event.buttonList.add(new RtsRecipeButton(ref, x, y, false));
             return;
         }
 

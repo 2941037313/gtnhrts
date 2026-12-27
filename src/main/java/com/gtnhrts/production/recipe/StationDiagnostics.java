@@ -83,7 +83,7 @@ public final class StationDiagnostics {
                 if (st.tier > bestTier || st.tier == bestTier && st.heatCapacity > bestHeat) {
                     bestTier = st.tier;
                     bestHeat = st.heatCapacity;
-                    String needs = zhEn("配方需 ", "Recipe needs ") + tier(recipe.minTier)
+                    String needs = zhEn("该做法需 ", "Method requires ") + tier(recipe.minTier)
                             + (recipe.requiredHeat > 0 ? " · " + heat(recipe.requiredHeat) : "");
                     capacity = needs + "\n" + st.pos + zhEn(" 供电 ", " Power ") + tier(st.tier) + " · " + furnace(st);
                 }
@@ -118,7 +118,7 @@ public final class StationDiagnostics {
         }
         if (incompatible != null) return incompatible;
         if (capacity != null) return blocked == null ? capacity : capacity + "\n" + blocked;
-        if (bestTier >= 0) return zhEn("配方需 ", "Recipe needs ") + tier(recipe.minTier)
+        if (bestTier >= 0) return zhEn("该做法需 ", "Method requires ") + tier(recipe.minTier)
                 + zhEn("，可用同类机器最高 ", ", highest accessible tier ") + tier(bestTier);
         if (blocked != null) return blocked;
         return "gt.recipe.blastfurnace".equals(recipe.machineId)

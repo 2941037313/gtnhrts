@@ -18,6 +18,7 @@ import net.minecraft.item.ItemStack;
 import java.util.List;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
+import java.util.function.ToIntFunction;
 
 /** Only visible rows plus one are mounted. Device tiles also need room for a status light. */
 final class DeviceGrid extends VirtualGrid<Group> {
@@ -30,14 +31,20 @@ final class DeviceGrid extends VirtualGrid<Group> {
 
     DeviceGrid(CommanderWidgets k, CommanderBounds box, List<Group> entries, Position position, Group selected,
                Consumer<Group> hover, BiConsumer<Group, Integer> press) {
+        this(k, box, entries, position, selected, hover, press, null);
+    }
+
+    DeviceGrid(CommanderWidgets k, CommanderBounds box, List<Group> entries, Position position, Group selected,
+               Consumer<Group> hover, BiConsumer<Group, Integer> press, ToIntFunction<Group> checked) {
         super(box, entries, position, pitch(), pitch());
-        populate(cell -> tile(k, cell, selected, hover, press));
+        populate(cell -> tile(k, cell, selected, hover, press, checked));
     }
 
     private static final class Cell {
         Group painted;
         ItemStack stack;
         State state;
+        int checked;
         int voltageColor;
         int paintedOffset = -1;
 
@@ -79,7 +86,7 @@ final class DeviceGrid extends VirtualGrid<Group> {
     }
 
     private IWidget tile(CommanderWidgets k, int cell, Group selected, Consumer<Group> hover,
-                         BiConsumer<Group, Integer> press) {
+                         BiConsumer<Group, Integer> press, ToIntFunction<Group> checked) {
         var current = new Cell();
         int pitch = pitch();
         var p = k.colors;
@@ -88,7 +95,8 @@ final class DeviceGrid extends VirtualGrid<Group> {
             current.paintedOffset = offset();
             var tile = current.painted;
             if (tile == null) return;
-            boolean chosen = selected == tile;
+            current.checked = checked == null ? 0 : checked.applyAsInt(tile);
+            boolean chosen = checked == null ? selected == tile : current.checked > 0;
             boolean removed = tile.first().removed();
             CommanderSkin.deviceTile(p, 0, 0, w - 1, h - 1, over, chosen, removed, current.voltageColor);
             if (current.stack == null) {
@@ -113,21 +121,21 @@ final class DeviceGrid extends VirtualGrid<Group> {
             if (tile == null) return;
             var device = tile.first();
             if (device.removed()) {
-                LiquidGlassRenderer.chamferFill(1, 1, w - 3, h - 3, CommanderSkin.SLOT_CUT,
-                        LiquidGlassRenderer.CORNERS_DIAG, RtsTheme.withAlpha(p.plate(), 0.50f));
+                CommanderSkin.badge(p, 1, 1, w - 3, h - 3, RtsTheme.withAlpha(p.plate(), .50f));
             }
-            CommanderSkin.led(p, 2, 2, 4, ledState(current.state));
+            if (current.checked > 0) {
+                CommanderSkin.badge(p, 1, 1, 11, 11, p.accent);
+                RtsIcons.draw(current.checked == tile.count() ? RtsIcons.Icon.CHECK : RtsIcons.Icon.MINUS,
+                        6.5, 6.5, 10, p.onAccent());
+            } else CommanderSkin.led(p, 2, 2, 4, ledState(current.state));
             if (tile.single()) return;
-            String text = tile.badge();
-            int width = Math.min(w - 2, text.length() * 6 + (device.storage() ? 7 : 4));
-            int y0 = h - (current.voltageColor != 0 && !device.removed() ? 14 : 12);
-            CommanderSkin.badge(p, w - width - 1, y0, width, 11, 0xDC10151D);
-            CommanderWidgets.center(text, w - width - 1, y0, width, 11, text.length() >= 4 ? 9 : 10, 0xFFFFFFFF);
+            int offset = current.voltageColor != 0 && !device.removed() ? 3 : 1;
+            SlotBadge.draw(tile.badge(), 0, -offset, w - 1, 0xFFFFFFFF);
         }));
         return button.child(layers);
     }
 
-    private static RtsIcons.Icon placeholderIcon(Device device) {
+    static RtsIcons.Icon placeholderIcon(Device device) {
         return switch (device.category()) {
             case SINGLE -> RtsIcons.Icon.MACHINE;
             case MULTI -> RtsIcons.Icon.MULTIBLOCK;

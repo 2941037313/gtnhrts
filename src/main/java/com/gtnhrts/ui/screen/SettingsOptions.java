@@ -18,7 +18,6 @@ import com.gtnhrts.ui.island.MuoniumIslandBridge;
 import com.gtnhrts.ui.island.RtsDynamicIsland;
 import com.gtnhrts.ui.island.TaskHudPreview;
 import com.gtnhrts.ui.theme.RtsTheme;
-import com.gtnhrts.world.StorageAccessConfig;
 
 import java.util.function.Consumer;
 
@@ -30,12 +29,12 @@ import static com.gtnhrts.ui.screen.SettingsRows.title;
 final class SettingsOptions {
     private SettingsOptions() {}
 
-    static void build(SettingsRows r, SettingsSectionId section, Runnable workArea, Consumer<String> toast) {
+    static void build(SettingsRows r, SettingsSectionId section, Consumer<String> toast) {
         switch (section) {
             case DISPLAY -> appearance(r);
             case ANIMATION -> world(r);
             case HUD -> hud(r);
-            case CRAFT -> crafting(r, workArea, toast);
+            case CRAFT -> crafting(r, toast);
             case MOVEMENT -> movement(r);
             case CONTROLS -> BuilderPreferences.camera(r);
             case HELPERS -> BuilderPreferences.storage(r);
@@ -48,16 +47,23 @@ final class SettingsOptions {
     }
 
     private static void appearance(SettingsRows r) {
-        String dark = "trm-dark", light = "trm-light";
-        boolean custom = RtsTheme.hasCustomColors(dark) || RtsTheme.hasCustomColors(light);
-        boolean usingCustom = RtsConfig.uiUsePaletteOverrides && RtsTheme.hasCustomColors(RtsConfig.uiThemeId);
-        var labels = new String[]{zhEn("深色","Dark"),zhEn("浅色","Light"),zhEn("自定义","Custom")};
-        r.choice(THEME, custom ? labels : java.util.Arrays.copyOf(labels, 2),
-                usingCustom ? 2 : RtsTheme.active().base.dark ? 0 : 1, 0, i -> {
-                    RtsConfig.uiUsePaletteOverrides = i == 2;
-                    RtsTheme.select(i == 2 ? RtsTheme.hasCustomColors(RtsConfig.uiThemeId) ? RtsConfig.uiThemeId
-                            : RtsTheme.hasCustomColors(dark) ? dark : light : i == 1 ? light : dark);
-                });
+        var choices = new java.util.ArrayList<RtsTheme.ThemeDef>(RtsTheme.all());
+        int presets = choices.size();
+        for (var theme : RtsTheme.all()) {
+            if (RtsTheme.hasCustomColors(theme.id)) choices.add(theme);
+        }
+        var labels = new String[choices.size()];
+        int selected = 0;
+        for (int i = 0; i < choices.size(); i++) {
+            var theme = choices.get(i);
+            boolean custom = i >= presets;
+            labels[i] = theme.style.displayName + (custom ? zhEn(" · 自定义", " · Custom") : "");
+            if (theme == RtsTheme.active() && (!custom || RtsConfig.uiUsePaletteOverrides)) selected = i;
+        }
+        r.themeChoice(THEME, labels, selected, i -> {
+            RtsConfig.uiUsePaletteOverrides = i >= presets;
+            RtsTheme.select(choices.get(i).id);
+        });
         BuilderPreferences.scale(r);
         r.choice(DENSITY, new String[]{zhEn("宽松","Roomy"),zhEn("标准","Standard"),zhEn("紧凑","Compact")},
                 UiDensity.current().ordinal(), RtsConfig.DEFAULT_UI_DENSITY, i -> { RtsConfig.uiDensity = i; RtsConfig.save(); });
@@ -127,26 +133,23 @@ final class SettingsOptions {
         r.warning(false);
         r.toggle(PATH_PLACE,false,() -> RtsConfig.allowPathPlaceBlocks,cfg::setAllowPathPlaceBlocks);
         r.toggle(KEEP_MINING,false,() -> RtsConfig.continueMiningWhenFull,v -> { RtsConfig.continueMiningWhenFull = v; RtsConfig.save(); });
+        r.toggle(AUTO_SLEEP,false,() -> RtsConfig.autoSleepAtNight,cfg::setAutoSleepAtNight);
     }
 
-    private static void crafting(SettingsRows r, Runnable workArea, Consumer<String> toast) {
-        String detail = zhEn("在主面板中修改", "Edit in main panel");
-        if (workArea != null && net.minecraft.client.Minecraft.getMinecraft() != null) {
-            var range = StorageAccessConfig.get().workChunks();
-            detail = range.usesClaims() ? zhEn("本队认领 ", "Team claims ") + range.size() + zhEn(" 区块"," chunks")
-                    : range.productionOrigin() != null ? zhEn("开工位置 ", "Order origin ") + range.productionOrigin()
-                    : zhEn("跟随玩家 ", "Follow ") + range.followRange().dimensions();
-        }
-        r.link(WORK_AREA,detail,workArea);
-        r.toggle(REQUIRE_PATTERNS,false,() -> RtsConfig.requirePatterns, required -> {
-            RtsConfig.requirePatterns = required;
-            RtsConfig.save();
-            ProductionQueue.get().setRequirePatterns(required);
-            RtsUiApi.crafting().requestQueuePreview();
-        });
-        r.toggle(SAVE_CHILDREN,true,() -> RtsConfig.saveManualSubpatterns,v -> { RtsConfig.saveManualSubpatterns = v; RtsConfig.save(); });
-        r.toggle(SAVE_OUTPUT,false,() -> RtsConfig.autoSaveManualTreePatternOnStart,
-                v -> { RtsConfig.autoSaveManualTreePatternOnStart = v; RtsConfig.save(); });
+    private static void crafting(SettingsRows r, Consumer<String> toast) {
+        r.heading(zhEn("样板与合成","Patterns and crafting"));
+        r.choice(PATTERN_POLICY,
+                new String[]{zhEn("样板", "Patterns"), zhEn("样板优先", "Prefer patterns")},
+                ProductionQueue.get().requiresPatterns() ? 0 : 1,
+                0,
+                i -> {
+                    boolean required = i == 0;
+                    if (ProductionQueue.get().requiresPatterns() == required) return;
+                    RtsConfig.requirePatterns = required;
+                    RtsConfig.save();
+                    ProductionQueue.get().setRequirePatterns(required);
+                    com.gtnhrts.api.ui.CraftingUiApi.get().requestQueuePreview();
+                });
         r.heading(zhEn("工具补做","Replacement tools"));
         r.number(DURABILITY,RtsConfig.toolMinDurability,0,100,5,RtsUiApi.config()::setToolMinDurability);
         var queue = ProductionQueue.get();

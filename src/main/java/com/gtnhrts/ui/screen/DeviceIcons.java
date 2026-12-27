@@ -15,6 +15,7 @@ import net.minecraft.item.Item;
 import net.minecraft.item.ItemStack;
 import net.minecraft.tileentity.TileEntity;
 import net.minecraft.world.World;
+import net.minecraftforge.common.util.ForgeDirection;
 
 import java.util.Locale;
 
@@ -54,10 +55,19 @@ final class DeviceIcons {
             return mc == null || mc.thePlayer == null ? null : UnifiedStorageBridge.findLinkedWirelessTerminalStack(mc.thePlayer);
         if (WorldStation.isVirtualBackpackPos(pos)) return null;
         var world = mc == null ? null : mc.theWorld;
-        if (world == null || !world.blockExists(pos.x, pos.y, pos.z))
+        boolean crafting = station.extraMachineIds.contains("ae2:crafting_terminal");
+        if (world == null || !world.blockExists(pos.x, pos.y, pos.z)) {
+            if (crafting) return terminalIcon(null, null, true);
             return ItemKeyAdapter.toStack(gtKey(-1, station.metaTileId));
+        }
         var block = world.getBlock(pos.x, pos.y, pos.z);
-        int model = gtModel(world.getTileEntity(pos.x, pos.y, pos.z));
+        var tile = world.getTileEntity(pos.x, pos.y, pos.z);
+        if (crafting || station.type == StationType.STORAGE) {
+            var side = UnifiedStorageBridge.findTerminalPartDirection(tile);
+            // The cable bus has no standalone icon. Draw the actual terminal on the selected face.
+            if (side != null || crafting) return terminalIcon(tile, side, crafting);
+        }
+        int model = gtModel(tile);
         // Some client chunk providers report an unloaded position as air. Use the same scanned
         // model as the unavailable-chunk branch, without changing the station's actual status.
         if (model > 0 || GT_MACHINES.equals(Block.blockRegistry.getNameForObject(block))
@@ -67,6 +77,29 @@ final class DeviceIcons {
         }
         var item = Item.getItemFromBlock(block);
         return item == null ? null : new ItemStack(item, 1, world.getBlockMetadata(pos.x, pos.y, pos.z));
+    }
+
+    static ItemStack terminalIcon(TileEntity tile, ForgeDirection side, boolean crafting) {
+        try {
+            return AeTerminalIcon.stack(tile, side, crafting);
+        } catch (RuntimeException | LinkageError ignored) {
+            return null; // The ME network glyph is also used if an optional part cannot be resolved.
+        }
+    }
+
+    /** Keep optional AE2 types out of the generic device renderer's class loading path. */
+    static final class AeTerminalIcon {
+        static ItemStack stack(TileEntity tile, ForgeDirection side, boolean crafting) {
+            if (side != null && tile instanceof appeng.api.parts.IPartHost host) {
+                var part = host.getPart(side);
+                if (part != null) {
+                    var stack = part.getItemStack(appeng.api.parts.PartItemStack.Pick);
+                    if (stack != null && stack.getItem() != null) return stack.copy();
+                }
+            }
+            var parts = appeng.api.AEApi.instance().definitions().parts();
+            return (crafting ? parts.craftingTerminal() : parts.terminal()).maybeStack(1).orNull();
+        }
     }
 
     private static int gtModel(TileEntity tile) {

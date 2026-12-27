@@ -1307,7 +1307,7 @@ public final class Builder3DHud {
             final RtsTheme.Palette pal = CommanderSkin.palette();
 
             // 完整保留玩家原生 NEI 样式与控件，不再覆盖自定义液态玻璃皮肤
-            renderAreaHandles(mc, vw, vh, leftEdge, rightEdge, vh - bottomReserve, vmx, vmy);
+            renderAreaHandles(mc, pal, vw, vh, leftEdge, rightEdge, vh - bottomReserve, vmx, vmy);
 
             final long now = System.currentTimeMillis();
             final ProjectionUiApi projApi = RtsUiApi.projection();
@@ -1382,7 +1382,7 @@ public final class Builder3DHud {
         }
     }
 
-    private void renderAreaHandles(Minecraft mc, int width, int height, int left, int right, int bottom,
+    private void renderAreaHandles(Minecraft mc, RtsTheme.Palette pal, int width, int height, int left, int right, int bottom,
                                    int mx, int my) {
         if (!isAreaBoxModeActive() || !areaBox.isReady() || overlays.isOpen() || ui.isPopupOpen()) {
             areaHandles.clear();
@@ -1402,9 +1402,9 @@ public final class Builder3DHud {
                 EnumFacing face = handle.face();
                 boolean highlighted = areaHandles.activeFace() == null ? handle == hover : face == areaHandles.activeFace();
                 int accent = switch (face.getAxis()) {
-                    case X -> 0xffff9687;
-                    case Y -> 0xff78edb2;
-                    case Z -> 0xff80c5ff;
+                    case X -> pal.trmDanger();
+                    case Y -> pal.trmOk();
+                    case Z -> pal.accent;
                 };
                 String label = switch (face) {
                     case DOWN -> RtsI18n.zhEn("下", "D");
@@ -1418,8 +1418,9 @@ public final class Builder3DHud {
                 int radius = AreaBoxHandles.RADIUS;
                 LiquidGlassRenderer.drawCircle(x - handle.dx() * 16, y - handle.dy() * 16, 2, accent);
                 LiquidGlassRenderer.drawCircle(x, y, radius + 1, accent);
-                if (!highlighted) LiquidGlassRenderer.drawCircle(x, y, radius, 0xf21a2533);
-                font.drawCentered(label, x, y - font.height() * 0.5, highlighted ? 0xff101923 : 0xffffffff);
+                if (!highlighted) LiquidGlassRenderer.drawCircle(x, y, radius, pal.trmShellBg());
+                int activeInk = face.getAxis() == EnumFacing.Axis.Z ? pal.onAccent() : pal.trmShellBg();
+                font.drawCentered(label, x, y - font.height() * 0.5, highlighted ? activeInk : pal.ink);
             }
         } finally {
             LiquidGlassRenderer.popClip();
@@ -1533,14 +1534,7 @@ public final class Builder3DHud {
         int width = hud.titleWidth(46 + (int) Math.ceil(font.width(tool)));
         int x = centerMidX - width / 2, topY = hud.top();
         recordPanel(x, topY, width, 36);
-        if (pal.isChamfer()) {
-            LiquidGlassRenderer.chamferFill(x, topY, width, 36, CommanderSkin.BUTTON_CUT,
-                    LiquidGlassRenderer.CORNERS_DIAG, pal.plate());
-            LiquidGlassRenderer.chamferFrame(x, topY, width, 36, CommanderSkin.BUTTON_CUT,
-                    LiquidGlassRenderer.CORNERS_DIAG, pal.frameOuter(), pal.bevelLight(), pal.bevelDark(), true);
-        } else {
-            CommanderSkin.panel(pal, x, topY, width, 36);
-        }
+        CommanderSkin.panel(pal, x, topY, width, 36);
         int ink = activeTool == Tool.DEMOLISH ? pal.trmDanger() : pal.ink;
         RtsIcons.drawDual(activeTool.icon, x + 18, topY + 18, 18, ink, pal.accent);
         font.draw(font.trimLabel(tool, width - 40), x + 32, topY + 18 - font.height() * .5, ink);
@@ -3288,7 +3282,7 @@ public final class Builder3DHud {
             performUnifiedUndo();
             return true;
         }
-        // Ctrl+[ / Ctrl+] 切换 TRM 深浅色主题（裸按 [ / ] 保持绑定为 BuilderScreen 相机移速调节！）
+        // Ctrl+[ / Ctrl+] 切换材质风格，单独按方括号仍然调整相机移速。
         if (HudLogic.shouldCycleThemeOnBracketKey(typedChar, keyCode, GuiScreen.isCtrlKeyDown())) {
             RtsTheme.ThemeDef next = RtsTheme.cycle(HudLogic.themeCycleDirection(typedChar, keyCode));
             showToast(RtsI18n.zhEn("已切换主题：", "Theme switched: ") + next.shortName());

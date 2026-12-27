@@ -1,55 +1,55 @@
 {
   "parent": "DEFAULT",
-  "color": "0xFF171B22",
-  "textColor": "0xFFE4E9EF",
+  "color": "0xFF211C19",
+  "textColor": "0xFFF8E4BE",
   "textShadow": false,
   "cornerStyle": "chamfer",
-  "frameOuter": "0xFF0C0F14",
-  "bevelLight": "0x12FFFFFF",
-  "bevelDark": "0x59000000",
-  "plate": "0xFF1E232C",
-  "plateRaised": "0xFF262D38",
-  "well": "0xFF12161C",
-  "rivet": "0xFF3A4454",
-  "accentSoft": "0x294AA3F0",
-  "accentGlow": "0x4D4AA3F0",
-  "hazardA": "0xFFFFB240",
-  "hazardB": "0xFF171B22",
-  "gridDot": "0x08FFFFFF",
+  "frameOuter": "0xFF130D08",
+  "bevelLight": "0xFFB7822A",
+  "bevelDark": "0xA0130D08",
+  "plate": "0xFF30231D",
+  "plateRaised": "0xFF392B20",
+  "well": "0xFF190F0A",
+  "rivet": "0xFF865324",
+  "accentSoft": "0x20F0BD65",
+  "accentGlow": "0x4DF0BD65",
+  "hazardA": "0xFFFFCA75",
+  "hazardB": "0xFF211C19",
+  "gridDot": "0x0FF8E4BE",
   "panel": {
-    "color": "0xFF171B22",
-    "textColor": "0xFFE4E9EF",
-    "iconColor": "0xFF98A3AF"
+    "color": "0xFF211C19",
+    "textColor": "0xFFF8E4BE",
+    "iconColor": "0xFFDEBF91"
   },
   "button": {
-    "color": "0xFF232933",
-    "textColor": "0xFFE4E9EF",
-    "iconColor": "0xFF4AA3F0"
+    "color": "0xFF30231D",
+    "textColor": "0xFFF8E4BE",
+    "iconColor": "0xFFF0BD65"
   },
   "button:hover": {
-    "color": "0xFF2B323E",
-    "textColor": "0xFFE4E9EF",
-    "iconColor": "0xFF63B0F4"
+    "color": "0xFF422D1B",
+    "textColor": "0xFFF8E4BE",
+    "iconColor": "0xFFFFDA90"
   },
   "itemSlot": {
-    "color": "0xFF232933",
-    "slotHoverColor": "0xFF2B323E"
+    "color": "0xFF190F0A",
+    "slotHoverColor": "0xFF422D1B"
   },
   "fluidSlot": {
-    "color": "0xFF232933",
-    "slotHoverColor": "0xFF2B323E"
+    "color": "0xFF190F0A",
+    "slotHoverColor": "0xFF422D1B"
   },
   "textField": {
-    "color": "0xFF1A1F27",
-    "textColor": "0xFFE4E9EF"
+    "color": "0xFF190F0A",
+    "textColor": "0xFFF8E4BE"
   },
   "scrollbar": {
-    "color": "0xFF394352",
-    "textColor": "0xFF98A3AF"
+    "color": "0xFF85623D",
+    "textColor": "0xFFDEBF91"
   },
   "toggleButton": {
-    "color": "0xFF1F242D",
-    "textColor": "0xFFE4E9EF",
-    "iconColor": "0xFF4AA3F0"
+    "color": "0xFF1F1008",
+    "textColor": "0xFFF8E4BE",
+    "iconColor": "0xFFF0BD65"
   }
 }

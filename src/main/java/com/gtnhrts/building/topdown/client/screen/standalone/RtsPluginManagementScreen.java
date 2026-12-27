@@ -310,7 +310,7 @@ public final class RtsPluginManagementScreen extends GuiScreen {
         boolean refreshed = refreshFeedbackTicks > 0;
         CommanderSkin.centeredLabel(RtsTrueTypeFont.bold(9), refreshed ? Icon.CHECK : Icon.REFRESH,
                 I18n.format("screen.rtsbuilding.plugins.refresh"), refreshX + refreshW * .5,
-                refreshY + refreshH * .5, refreshW - 5, refreshed ? p.trmOk() : p.ink);
+                refreshY + refreshH * .5, refreshW - 5, CommanderSkin.buttonInk(true));
         var title = RtsTrueTypeFont.bold(10);
         String area = I18n.format("screen.rtsbuilding.plugins.install_area");
         int left = x + PluginManagementLayout.CONTENT_TEXT_X;

@@ -2,6 +2,7 @@ package com.gtnhrts.features.bees;
 
 import com.gtnhrts.GtnhRtsMod;
 import com.gtnhrts.client.RtsI18n;
+import com.gtnhrts.compat.ServerUtilitiesClaims;
 import com.gtnhrts.navigation.control.InputOverrideHandler;
 import com.gtnhrts.production.execution.HeadlessContainerHelper;
 import com.gtnhrts.production.execution.TaskManager;
@@ -11,6 +12,7 @@ import com.gtnhrts.production.execution.gui.ContainerSlotAdapter;
 import com.gtnhrts.production.execution.gui.GuiClickDriver;
 import com.gtnhrts.world.BlockPos3;
 import com.gtnhrts.world.PassiveBlacklistStore;
+import com.gtnhrts.world.StorageAccessConfig;
 import net.minecraft.client.Minecraft;
 import net.minecraft.inventory.Container;
 import net.minecraft.inventory.Slot;
@@ -197,6 +199,11 @@ public final class BeeBreedingAutoController {
             return false;
         }
         stop();
+        String blocked = ServerUtilitiesClaims.blockedReason();
+        if (!blocked.isEmpty()) {
+            statusText = blocked;
+            return false;
+        }
         this.targetSpecies = speciesName.trim();
         this.homeAnchor = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
         this.apiaryCooldownUntilMs.clear();
@@ -230,6 +237,19 @@ public final class BeeBreedingAutoController {
 
     public void tick(Minecraft mc) {
         if (phase == Phase.IDLE || mc == null || mc.thePlayer == null || mc.theWorld == null) return;
+        // 关窗只处理已发生的操作。其他阶段若失去领地，先撤销寻路、待发点击及本次自动窗口。
+        if (phase != Phase.CLOSING) {
+            var access = StorageAccessConfig.get();
+            var range = access.workChunks();
+            if (range.usesClaims() && (range.size() == 0 || phase != Phase.SCAN_AND_PICK_APIARY
+                    && !access.isStationPermitted(activeApiaryPos, InputOverrideHandler.getPlayerFeet(mc.thePlayer)))) {
+                stop();
+                String blocked = ServerUtilitiesClaims.blockedReason();
+                statusText = blocked.isEmpty() ? RtsI18n.zhEn("蜂箱已不在允许范围内，已停止养蜂",
+                        "Apiary access changed. Bee breeding stopped.") : blocked;
+                return;
+            }
+        }
 
         switch (phase) {
             case SCAN_AND_PICK_APIARY: {
@@ -266,7 +286,7 @@ public final class BeeBreedingAutoController {
                         nextHint = cand;
                     }
                 }
-                walkAction = new WalkAndOpenAction(activeApiaryPos, "Apiary", nextHint);
+                walkAction = WalkAndOpenAction.automatic(activeApiaryPos, "Apiary", nextHint);
                 attemptedOutputSlots.clear();
                 phase = Phase.WALK_AND_OPEN;
                 statusText = RtsI18n.zhEn("前往蜂箱 @", "Walking to Apiary @") + activeApiaryPos;
@@ -465,6 +485,9 @@ public final class BeeBreedingAutoController {
 
     public static List<BlockPos3> findNearbyApiaries(World world, BlockPos3 center, int radius, BlockPos3 referenceFeet) {
         if (world == null || center == null || world.getChunkProvider() == null) return Collections.emptyList();
+        var access = StorageAccessConfig.get();
+        var range = access.workChunks();
+        if (range.size() == 0) return Collections.emptyList();
         List<BlockPos3> singleApiaries = new ArrayList<>();
         List<BlockPos3> alvearyBlocks = new ArrayList<>();
         int minCx = (center.x - radius) >> 4;
@@ -473,6 +496,7 @@ public final class BeeBreedingAutoController {
         int maxCz = (center.z + radius) >> 4;
         for (int cx = minCx; cx <= maxCx; cx++) {
             for (int cz = minCz; cz <= maxCz; cz++) {
+                if (range.usesClaims() && !range.contains(null, new BlockPos3(cx << 4, center.y, cz << 4))) continue;
                 if (!world.getChunkProvider().chunkExists(cx, cz)) continue;
                 net.minecraft.world.chunk.Chunk chunk = world.getChunkFromChunkCoords(cx, cz);
                 if (chunk == null || !chunk.isChunkLoaded || chunk.chunkTileEntityMap == null) continue;
@@ -486,14 +510,13 @@ public final class BeeBreedingAutoController {
                         continue;
                     }
                     String cn = te.getClass().getName();
+                    boolean alveary = cn.contains("TileAlveary");
+                    if (!alveary && !cn.contains("TileApiary") && !cn.contains("TileBeeHouse")
+                            && !cn.contains("gendustry.machines.apiary")) continue;
                     BlockPos3 p = new BlockPos3(te.xCoord, te.yCoord, te.zCoord);
-                    if (PassiveBlacklistStore.get().isBlacklisted(p)) continue;
-                    if (cn.contains("TileAlveary")) {
-                        alvearyBlocks.add(p);
-                    } else if (cn.contains("TileApiary") || cn.contains("TileBeeHouse")
-                            || cn.contains("gendustry.machines.apiary")) {
-                        singleApiaries.add(p);
-                    }
+                    if (range.usesClaims() ? !access.isStationPermitted(p, referenceFeet)
+                            : PassiveBlacklistStore.get().isBlacklisted(p)) continue;
+                    (alveary ? alvearyBlocks : singleApiaries).add(p);
                 }
             }
         }

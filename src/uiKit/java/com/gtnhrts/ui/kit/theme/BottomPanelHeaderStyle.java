@@ -4,30 +4,40 @@ package com.gtnhrts.ui.kit.theme;
  * 底栏整体框体、页签、状态文字及右侧入口共享的语义色板。
  */
 public final class BottomPanelHeaderStyle {
-    public static final UiColor PANEL_BACKGROUND = new UiColor(0xD014151A);
-    public static final UiColor PANEL_BORDER_LIGHT = new UiColor(0xFF64788E);
-    public static final UiColor PANEL_BORDER_DARK = new UiColor(0xFF0D1015);
-    public static final UiColor HEADER_BACKGROUND = new UiColor(0xCC1C242F);
-    public static final UiColor LOGO_TEXT = new UiColor(0xFFF2F6FB);
-    public static final UiColor TAB_IDLE_BACKGROUND = new UiColor(0x8826303B);
-    public static final UiColor TAB_HOVER_BACKGROUND = new UiColor(0xAA334052);
-    public static final UiColor TAB_ACTIVE_BACKGROUND = new UiColor(0xCC355B4C);
-    public static final UiColor TAB_IDLE_BORDER = new UiColor(0xFF536679);
-    public static final UiColor TAB_ACTIVE_BORDER = new UiColor(0xFF7CCB93);
-    public static final UiColor TAB_IDLE_TEXT = new UiColor(0xFFD8E2EE);
-    public static final UiColor TAB_ACTIVE_TEXT = new UiColor(0xFFFFFFFF);
-    public static final UiColor STATUS_TEXT = new UiColor(0xFFD8E2EE);
-    public static final UiColor ACTION_IDLE_BACKGROUND = new UiColor(0xAA2B3542);
-    public static final UiColor ACTION_HOVER_BACKGROUND = new UiColor(0xCC41576F);
-    public static final UiColor ACTION_BORDER = new UiColor(0xFF5D7287);
-    public static final UiColor ACTION_TEXT = new UiColor(0xFFEAF4FF);
-    public static final UiColor REFRESH_SCANNING_BACKGROUND = new UiColor(0xCC3F627E);
-    public static final UiColor REFRESH_DIRTY_BACKGROUND = new UiColor(0xCC248C3A);
-    public static final UiColor REFRESH_DIRTY_HOVER_BACKGROUND = new UiColor(0xDD2FAF49);
-    public static final UiColor REFRESH_DIRTY_BORDER = new UiColor(0xFF92F7A0);
-    public static final UiColor PLUGIN_IDLE_BACKGROUND = new UiColor(0xAA273441);
-    public static final UiColor PLUGIN_HOVER_BACKGROUND = new UiColor(0xCC3A4D60);
-    public static final UiColor PLUGIN_TEXT = new UiColor(0xFFEAF2FF);
+    public static final UiColor PANEL_BACKGROUND =
+            UiTone.BACKGROUND.color.withAlpha(0xD0);
+    public static final UiColor PANEL_BORDER_LIGHT = UiTone.EDGE.color;
+    public static final UiColor PANEL_BORDER_DARK = UiTone.SHADOW.color;
+    public static final UiColor HEADER_BACKGROUND = UiTone.TITLE.color.withAlpha(0xCC);
+    public static final UiColor LOGO_TEXT = UiTone.TEXT.color;
+    public static final UiColor TAB_IDLE_BACKGROUND = UiTone.PANEL.color.withAlpha(0x88);
+    public static final UiColor TAB_HOVER_BACKGROUND =
+            UiTone.HOVER.color.withAlpha(0xAA);
+    public static final UiColor TAB_ACTIVE_BACKGROUND =
+            UiTone.SELECTED.color.withAlpha(0xCC);
+    public static final UiColor TAB_IDLE_BORDER = UiTone.BORDER.color;
+    public static final UiColor TAB_ACTIVE_BORDER = UiTone.ACCENT.color;
+    public static final UiColor TAB_IDLE_TEXT = UiTone.SECONDARY.color;
+    public static final UiColor TAB_ACTIVE_TEXT = UiTone.TEXT.color;
+    public static final UiColor STATUS_TEXT = UiTone.SECONDARY.color;
+    public static final UiColor ACTION_IDLE_BACKGROUND =
+            UiTone.RAISED.color.withAlpha(0xAA);
+    public static final UiColor ACTION_HOVER_BACKGROUND =
+            UiTone.HOVER.color.withAlpha(0xCC);
+    public static final UiColor ACTION_BORDER = UiTone.BORDER.color;
+    public static final UiColor ACTION_TEXT = UiTone.TEXT.color;
+    public static final UiColor REFRESH_SCANNING_BACKGROUND =
+            UiTone.SELECTED.color.withAlpha(0xCC);
+    public static final UiColor REFRESH_DIRTY_BACKGROUND =
+            UiTone.OK_FILL.color.withAlpha(0xCC);
+    public static final UiColor REFRESH_DIRTY_HOVER_BACKGROUND =
+            UiTone.OK_HOVER.color.withAlpha(0xDD);
+    public static final UiColor REFRESH_DIRTY_BORDER = UiTone.OK_EDGE.color;
+    public static final UiColor PLUGIN_IDLE_BACKGROUND =
+            UiTone.RAISED.color.withAlpha(0xAA);
+    public static final UiColor PLUGIN_HOVER_BACKGROUND =
+            UiTone.SELECTED_HOVER.color.withAlpha(0xCC);
+    public static final UiColor PLUGIN_TEXT = UiTone.TEXT.color;
     public static final UiColor TAB_ANIMATION_OVERLAY =
             RtsMainlineTheme.SELECTION_ANIMATION_OVERLAY;
     public static final UiColor TRANSPARENT = RtsMainlineTheme.TRANSPARENT;

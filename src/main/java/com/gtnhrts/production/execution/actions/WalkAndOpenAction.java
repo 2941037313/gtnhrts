@@ -18,10 +18,13 @@ import com.gtnhrts.production.execution.NativeGuiOpenAttempt;
 import com.gtnhrts.production.recipe.ItemKeyAdapter;
 import com.gtnhrts.world.BlockPos3;
 import com.gtnhrts.world.GtMachineInspector;
+import com.gtnhrts.world.StorageAccessConfig;
 import net.minecraft.client.Minecraft;
 import net.minecraft.item.ItemBlock;
 import net.minecraft.item.ItemStack;
 import net.minecraft.tileentity.TileEntity;
+import net.minecraft.tileentity.TileEntityChest;
+import net.minecraft.world.World;
 import net.minecraftforge.common.util.ForgeDirection;
 import net.minecraftforge.fluids.FluidContainerRegistry;
 import net.minecraftforge.fluids.IFluidContainerItem;
@@ -47,7 +50,7 @@ public final class WalkAndOpenAction implements IExecutionStep {
     private BlueprintMachineConfig.InitialSync machineSync;
     private int borrowedSlot = -1, parkedSlot = -1;
     private int handSettle;
-    private ItemStack parkedStack;
+    private ItemStack parkedStack, borrowedStack;
     private BlockPos3 nextTargetHint;
     private Phase phase = Phase.INIT;
     private int waitTicks;
@@ -75,6 +78,7 @@ public final class WalkAndOpenAction implements IExecutionStep {
     private String failureReason = "";
     private boolean approachFailed;
     private boolean inspection;
+    private boolean checkTeamClaim;
 
     /** 盘点不会为了靠近未知容器而掘进、搭桥或执行未到终点的半段路线。 */
     void requireReachableStand() {
@@ -133,8 +137,15 @@ public final class WalkAndOpenAction implements IExecutionStep {
         this(targetPos, label, nextTargetHint, null);
     }
 
-    static WalkAndOpenAction storage(BlockPos3 targetPos, String label, BlockPos3 nextTargetHint) {
+    /** 自动访问实体设备时持续核对领地。蓝图核验和手动操作沿用各自的授权路径。 */
+    public static WalkAndOpenAction automatic(BlockPos3 targetPos, String label, BlockPos3 nextTargetHint) {
         WalkAndOpenAction action = new WalkAndOpenAction(targetPos, label, nextTargetHint);
+        action.checkTeamClaim = !WorldStation.isZeroWalkVirtualStorage(targetPos);
+        return action;
+    }
+
+    static WalkAndOpenAction storage(BlockPos3 targetPos, String label, BlockPos3 nextTargetHint) {
+        WalkAndOpenAction action = automatic(targetPos, label, nextTargetHint);
         if (!WorldStation.isZeroWalkVirtualStorage(targetPos)) {
             action.storage = new StorageOpenPolicy(RtsConfig.storageOpenTimeoutTicks, RtsConfig.storageOpenRetries);
             action.storageAttempt = new NativeGuiOpenAttempt<>((gui, window) -> action.matchesStorage(window));
@@ -149,7 +160,7 @@ public final class WalkAndOpenAction implements IExecutionStep {
             return data.getTileEntity() == requestedStorage;
         }
         // 原版箱子回包只带窗口类型和大小，无法从客户端还原坐标。
-        if (requestedStorage instanceof net.minecraft.tileentity.TileEntityChest) {
+        if (requestedStorage instanceof TileEntityChest) {
             return window instanceof net.minecraft.inventory.ContainerChest;
         }
         return !UnifiedStorageBridge.isAe2TerminalOrChest(requestedStorage)
@@ -158,6 +169,17 @@ public final class WalkAndOpenAction implements IExecutionStep {
 
     private int waitBudget() {
         return storage == null ? HeadlessContainerHelper.MACHINE_OPEN_TICKS : storage.timeout(openRetries);
+    }
+
+    /** 走近途中单箱可能刚拼成双箱。每次发右键前按实物核对，避免沿用旧单箱的授权。 */
+    boolean canOpenChest(World world, StorageAccessConfig access) {
+        return access.inStorageRange(targetPos, null)
+                && InspectionVisit.chestMatches(world, targetPos, access.chestPartner(targetPos));
+    }
+
+    boolean hasTeamAccess() {
+        // null 只校验静态领地，未安装 ServerUtilities 时仍由原操作决定附近范围和中心。
+        return !checkTeamClaim || StorageAccessConfig.get().workChunks().contains(null, targetPos);
     }
 
     WalkAndOpenAction(BlockPos3 targetPos, String label, BlockPos3 nextTargetHint,
@@ -194,6 +216,12 @@ public final class WalkAndOpenAction implements IExecutionStep {
         }
 
         if (WorldStation.AE2_WIRELESS_POS.equals(targetPos)) return openWireless(mc);
+        if (!hasTeamAccess()) {
+            failureReason = RtsI18n.zhEn("目标不在已同步的本队领地内，已停止访问",
+                    "Target outside synced team claims. Access stopped.");
+            if (phase != Phase.INIT) cancel(mc);
+            return Status.FAILED;
+        }
         if (storage != null) {
             if (HeadlessContainerHelper.isPlayerOwnedWindow(mc)) return Status.RUNNING;
             if (requestedStorage != null && (requestedStorage.isInvalid() || requestedStorage !=
@@ -318,6 +346,13 @@ public final class WalkAndOpenAction implements IExecutionStep {
                     TileEntity openingTe = mc.theWorld.getTileEntity(targetPos.x, targetPos.y, targetPos.z);
                     if (storage != null && (openingTe == null || openingTe.isInvalid())) {
                         failureReason = RtsI18n.zhEn("开箱目标不可用 ", "Storage is unavailable ") + targetPos;
+                        return Status.FAILED;
+                    }
+                    if (openingTe instanceof TileEntityChest && (openingTe.isInvalid()
+                            || !canOpenChest(mc.theWorld, StorageAccessConfig.get()))) {
+                        failureReason = RtsI18n.zhEn("无法确认箱子范围或配对，请刷新设备后重试",
+                                "Cannot verify chest access or pairing. Refresh devices and retry.");
+                        cancel(mc);
                         return Status.FAILED;
                     }
                     lastTileName = openingTe != null ? openingTe.getClass().getSimpleName() : "none";
@@ -513,7 +548,7 @@ public final class WalkAndOpenAction implements IExecutionStep {
             HeadlessContainerHelper.suppressLateAutoContainerOpens(1500L);
         }
         HeadlessContainerHelper.closeServerContainerSafely(mc);
-        restoreCoverHand(mc);
+        restoreBorrowedHand(mc);
     }
 
     private Status openWireless(Minecraft mc) {
@@ -567,12 +602,13 @@ public final class WalkAndOpenAction implements IExecutionStep {
         return false;
     }
 
-    /** 只还原这次借用的空格，玩家期间动过任一格就不再碰它。 */
-    private void restoreCoverHand(Minecraft mc) {
+    /** 只还原本次借位，玩家期间动过任一格就不再碰它。 */
+    private void restoreBorrowedHand(Minecraft mc) {
         if (borrowedSlot < 0 || parkedStack == null || mc == null || mc.thePlayer == null
                 || mc.thePlayer.inventory.getItemStack() != null || HeadlessContainerHelper.isServerContainerOpen(mc)) return;
         ItemStack[] slots = mc.thePlayer.inventory.mainInventory;
-        if (slots[borrowedSlot] == null && ItemStack.areItemStacksEqual(parkedStack, slots[parkedSlot])) {
+        if (ItemStack.areItemStacksEqual(borrowedStack, slots[borrowedSlot])
+                && ItemStack.areItemStacksEqual(parkedStack, slots[parkedSlot])) {
             int slot = HeadlessContainerHelper.findPlayerInventoryContainerSlot(mc, parkedSlot);
             if (slot >= 0) HeadlessContainerHelper.playerInventoryWindowClick(mc, slot, borrowedSlot, 2);
         }
@@ -611,10 +647,18 @@ public final class WalkAndOpenAction implements IExecutionStep {
         }
         // Bug #100：若快捷栏全部 9 个槽位都拿着高风险工具/方块，从主背包（9..35）把安全物品或空槽交换到 8 号槽！
         if (bestSlot < 0) {
+            if (borrowedSlot >= 0) return false;
             for (int i = 9; i < 36; i++) {
                 ItemStack st = mc.thePlayer.inventory.mainInventory[i];
                 if (st == null || !isRiskyRightClickItem(st)) {
                     if (!HeadlessContainerHelper.swapMainInventoryToHotbar(mc, i, 8)) return false;
+                    if (checkTeamClaim && StorageAccessConfig.get().workChunks().usesClaims()
+                            && ItemStack.areItemStacksEqual(st, mc.thePlayer.inventory.getCurrentItem())) {
+                        borrowedSlot = mc.thePlayer.inventory.currentItem;
+                        parkedSlot = i;
+                        borrowedStack = ItemStack.copyItemStack(st);
+                        parkedStack = ItemStack.copyItemStack(mc.thePlayer.inventory.mainInventory[i]);
+                    }
                     // 先在背包窗口完成这笔换位，下一次进入开机动作时再核对手持物。
                     handSettle = 3;
                     return !isRiskyRightClickItem(mc.thePlayer.inventory.getCurrentItem());

@@ -543,6 +543,10 @@ public final class ToolSet1710 {
                 && !stack.getTagCompound().hasKey("InfiTool");
     }
 
+    public static boolean isElectricGtTool(ItemStack stack) {
+        return hasGtWear(stack) && stack.getTagCompound().getCompoundTag("GT.ToolStats").getBoolean("Electric");
+    }
+
     /** Whole inventory estimate. A non-wearing item has no durability budget. */
     public static int remainingCraftUses(ItemStack stack) {
         if (stack == null || stack.getItem() == null) return -1;

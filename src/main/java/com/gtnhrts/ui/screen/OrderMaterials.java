@@ -77,7 +77,7 @@ final class OrderMaterials {
 
     static String recipePolicy() {
         return ProductionQueue.get().requiresPatterns()
-                ? zhEn("只用已存配方", "Saved recipes only") : zhEn("已存配方优先", "Prefer saved recipes");
+                ? zhEn("样板", "Patterns") : zhEn("样板优先", "Prefer patterns");
     }
 
     enum Status { CHECKING, READY, SHORT, NO_DEVICE, UNAVAILABLE }
@@ -86,30 +86,19 @@ final class OrderMaterials {
         if (plan == null) return unavailable ? Status.UNAVAILABLE : Status.CHECKING;
         if (plan.success) return Status.READY;
         if (!plan.routeStationShortfalls.isBlank() || plan.missing.stream().anyMatch(g -> g.stationMissing)) return Status.NO_DEVICE;
-        if (plan.missing.stream().anyMatch(g -> g.missingPattern() || g.unavailablePin())) return Status.UNAVAILABLE;
+        if (plan.missing.stream().anyMatch(g -> g.missingPattern() || g.unavailablePin()))
+            return Status.UNAVAILABLE;
         return plan.missing.stream().anyMatch(g -> g.item != null && g.missingCount > 0) ? Status.SHORT : Status.UNAVAILABLE;
-    }
-
-    static String source(ItemKey item, String pin, ProductionPlan plan) {
-        var queue = ProductionQueue.get();
-        if (pin != null && !pin.isBlank()) {
-            boolean saved = queue.patternChoices().stream().anyMatch(p -> p.key().equals(item.canonicalKey())
-                    && com.gtnhrts.production.recipe.PinnedRecipeSpec.sameSavedChoice(p.pin(), pin));
-            return saved ? zhEn("用已存配方", "Saved recipe") : zhEn("手选", "Manual");
-        }
-        if (plan != null && plan.rootTree != null && plan.rootTree.recipe != null) {
-            if (queue.usesPattern(plan.rootTree.recipe)) return zhEn("用已存配方", "Saved recipe");
-        } else if (queue.patternFor(item) != null) return zhEn("用已存配方", "Saved recipe");
-        return queue.requiresPatterns() ? zhEn("未指定", "Unspecified") : zhEn("自动选择", "Automatic");
     }
 
     static String issue(ProductionPlan plan) {
         if (plan == null || plan.success) return "";
         if (!plan.routeStationShortfalls.isBlank()) return plan.routeStationShortfalls;
         for (var gap : plan.missing) if (gap.stationMissing || gap.item == null) return gap.reason;
-        for (var gap : plan.missing) if (gap.missingPattern()) return gap.item.displayName + " · " + gap.reason;
+        for (var gap : plan.missing) if (gap.missingPattern() || gap.unavailablePin())
+            return RecipeLabels.name(gap.item) + " · " + gap.reason;
         for (var gap : plan.missing) if (gap.missingCount > 0)
-            return zhEn("还缺 ", "Need ") + gap.item.displayName + " " + amount(gap.item, gap.missingCount);
+            return zhEn("还缺 ", "Need ") + RecipeLabels.name(gap.item) + " " + amount(gap.item, gap.missingCount);
         return plan.availabilitySummary();
     }
 

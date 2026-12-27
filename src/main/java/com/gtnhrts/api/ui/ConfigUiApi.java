@@ -21,6 +21,7 @@ public final class ConfigUiApi {
         public final boolean allowPathPlaceBlocks;
         public final boolean automationCamera = RtsConfig.automationCamera;
         public final boolean autoTakeoff = RtsConfig.autoTakeoff;
+        public final boolean autoSleepAtNight = RtsConfig.autoSleepAtNight;
         public final boolean allowSprint;
         public final boolean freeLook;
         public final boolean showHud;
@@ -142,6 +143,11 @@ public final class ConfigUiApi {
 
     public void setAutoTakeoff(boolean enabled) {
         RtsConfig.autoTakeoff = enabled;
+        RtsConfig.save();
+    }
+
+    public void setAutoSleepAtNight(boolean enabled) {
+        RtsConfig.autoSleepAtNight = enabled;
         RtsConfig.save();
     }
 

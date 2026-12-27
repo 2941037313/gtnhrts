@@ -8,12 +8,12 @@ package com.gtnhrts.ui.kit.theme;
  * 避免蓝图窗、快速建造窗和预览图各自维护近似颜色。</p>
  */
 public final class WindowButtonStyle {
-    public static final UiColor TEXT = new UiColor(0xFFD8E3EE);
-    public static final UiColor TEXT_DISABLED = new UiColor(0xFF556677);
-    public static final UiColor BACKGROUND = new UiColor(0xDD1A232E);
-    public static final UiColor HOVER_BACKGROUND = new UiColor(0xDD2A3442);
-    public static final UiColor BORDER_LIGHT = new UiColor(0xFF647B92);
-    public static final UiColor BORDER_DARK = new UiColor(0xFF0D1117);
+    public static final UiColor TEXT = UiTone.TEXT.color;
+    public static final UiColor TEXT_DISABLED = UiTone.DISABLED_TEXT.color;
+    public static final UiColor BACKGROUND = UiTone.RAISED.color;
+    public static final UiColor HOVER_BACKGROUND = UiTone.SELECTED_HOVER.color;
+    public static final UiColor BORDER_LIGHT = UiTone.EDGE.color;
+    public static final UiColor BORDER_DARK = UiTone.SHADOW.color;
     public static final UiColor MISSING_TEXTURE = new UiColor(0xFFFF0000);
 
     private WindowButtonStyle() {

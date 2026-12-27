@@ -50,10 +50,15 @@ public final class StandaloneQuantityPickerOverlay {
     }
 
     public void open(ItemKey key, ItemStack stack, String recipePin) {
+        open(key, stack, recipePin, 0);
+    }
+
+    public void open(ItemKey key, ItemStack stack, String recipePin, int initialQuantity) {
         Minecraft mc = Minecraft.getMinecraft();
         if (mc == null || mc.currentScreen == null || key == null) return;
         this.ownerScreen = mc.currentScreen;
         this.overlays.openQuantityPicker(this.ui, key, stack, recipePin, null);
+        this.overlays.prefillQuantity(initialQuantity);
     }
 
     public int[] avoidRect(GuiScreen owner) {

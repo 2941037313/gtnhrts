@@ -448,7 +448,7 @@ public final class StationRegistry {
         StorageAccessConfig access = StorageAccessConfig.get();
         BlockPos3 partner = access.chestPartner(pos);
         if (blockedLid(world, pos) || partner != null && blockedLid(world, partner)) return true;
-        // 1.7.10 的箱子没有生成来源字段。只把刷怪笼和地牢地板同时出现的未认领单箱视为战利品箱。
+        // 1.7.10 的箱子没有生成来源字段。用刷怪笼和地牢地板识别可能的战利品单箱，本队领地内也要检查。
         if (partner != null || block != Blocks.chest || pos.y < 1) return false;
         Block floor = world.getBlock(pos.x, pos.y - 1, pos.z);
         if (floor != Blocks.mossy_cobblestone && floor != Blocks.cobblestone) return false;
@@ -2128,7 +2128,8 @@ public final class StationRegistry {
 
             for (TileEntity te : tileSnapshot(chunk)) {
                 if (te == null || te.isInvalid()) continue;
-                if (!StorageDrawerBridge.isClientSyncedStorage(te)) continue;
+                boolean gtDigitalTank = UnifiedStorageBridge.isGtDigitalTank(te);
+                if (!StorageDrawerBridge.isClientSyncedStorage(te) && !gtDigitalTank) continue;
                 if (UnifiedStorageBridge.isDrawerControllerOrSlave(te)) continue;
 
                 BlockPos3 pos = new BlockPos3(te.xCoord, te.yCoord, te.zCoord);
@@ -2142,7 +2143,9 @@ public final class StationRegistry {
                     continue;
                 }
 
-                changed |= tryImportClientSyncedStorageTile(pos, te);
+                if (!gtDigitalTank) {
+                    changed |= tryImportClientSyncedStorageTile(pos, te);
+                }
 
                 WorldStation ws = classifyTileEntity(world, te, pos);
                 if (ws != null && ws.type == StationType.STORAGE) {
@@ -2259,9 +2262,26 @@ public final class StationRegistry {
                 addStackAndContainedFluid(counts, entry.template, entry.count);
                 rememberPartial(samples, entry.template);
             }
-        } else if (UnifiedStorageBridge.isGtDigitalTank(te) || UnifiedStorageBridge.isStandaloneFluidTank(te)) {
-            net.minecraftforge.fluids.FluidStack fs = UnifiedStorageBridge.isGtDigitalTank(te)
-                    ? UnifiedStorageBridge.readGtDigitalTank(te) : UnifiedStorageBridge.readStandaloneFluidTank(te);
+        } else if (UnifiedStorageBridge.isGtDigitalTank(te)) {
+            UnifiedStorageBridge.TankReading reading = UnifiedStorageBridge.readTank(te);
+            if (!reading.known()) return false;
+            net.minecraftforge.fluids.FluidStack fs = reading.contents();
+            boolean hasFluid = fs != null && fs.getFluid() != null && fs.amount > 0;
+            Minecraft mc = Minecraft.getMinecraft();
+            Container open = mc != null && mc.thePlayer != null ? mc.thePlayer.openContainer : null;
+            boolean tankOpen = open != null && open.windowId > 0
+                    && com.gtnhrts.compat.GtStorageTank.matchesWindow(open, te)
+                    && (com.gtnhrts.compat.GtStorageTank.openedTank(open) == te
+                    || !(open instanceof com.cleanroommc.modularui.screen.ModularContainer));
+            boolean synced = tankOpen && com.gtnhrts.production.execution.gui.ChestWindowSync.received(open);
+            if (!com.gtnhrts.compat.GtStorageTank.canAcceptSnapshot(tankOpen, synced, hasFluid)) return false;
+            if (hasFluid) {
+                ItemKey fk = ItemKeyAdapter.fromFluid(fs);
+                if (fk != null) counts.put(fk, Math.min(UnifiedStorageBridge.MAX_SAFE_READ_COUNT, fs.amount));
+            }
+            source = tankOpen ? Source.WINDOW : Source.TILE;
+        } else if (UnifiedStorageBridge.isStandaloneFluidTank(te)) {
+            net.minecraftforge.fluids.FluidStack fs = UnifiedStorageBridge.readStandaloneFluidTank(te);
             if (fs != null && fs.getFluid() != null && fs.amount > 0) {
                 ItemKey fk = ItemKeyAdapter.fromFluid(fs);
                 if (fk != null) counts.put(fk, Math.min(UnifiedStorageBridge.MAX_SAFE_READ_COUNT, fs.amount));
@@ -2312,7 +2332,8 @@ public final class StationRegistry {
         }
         VirtualMachineShadowManager.get().onRealOutputContainerObserved(pos, counts, null, 0);
         if (ProductionLineStore.get().isBlockedFromPublicStorageFetch(pos)) return false;
-        return cacheStorageSnapshot(pos, null, counts, freeSlots, source == Source.SYNCED ? System.currentTimeMillis() : 0L,
+        return cacheStorageSnapshot(pos, null, counts, freeSlots,
+                (source == Source.SYNCED || source == Source.WINDOW) ? System.currentTimeMillis() : 0L,
                 source, storageTileKey(te), samples);
     }
 
@@ -2444,7 +2465,8 @@ public final class StationRegistry {
                 if (!world.blockExists(pos.x, pos.y, pos.z)) return;
                 te = world.getTileEntity(pos.x, pos.y, pos.z);
                 if (te == null || te.isInvalid() || UnifiedStorageBridge.isAe2TerminalOrChest(te)
-                        || UnifiedStorageBridge.isDrawerControllerOrSlave(te)) return;
+                        || UnifiedStorageBridge.isDrawerControllerOrSlave(te)
+                        || UnifiedStorageBridge.isGtDigitalTank(te)) return;
                 if (StorageDrawerBridge.isClientSyncedStorage(te) && (!UnifiedStorageBridge.isGtDigitalChest(te)
                         || !UnifiedStorageBridge.readGtDigitalChest(te).isEmpty())) return;
             }
@@ -2540,6 +2562,31 @@ public final class StationRegistry {
                 ? mc.theWorld.getTileEntity(pos.x, pos.y, pos.z) : null;
         if (UnifiedStorageBridge.isDrawerControllerOrSlave(liveStorageTe)
                 || liveStorageTe != null && StorageTilePolicy.isMeDrive(liveStorageTe.getClass().getName())) return false;
+        if (UnifiedStorageBridge.isGtDigitalTank(liveStorageTe)) {
+            if (!com.gtnhrts.compat.GtStorageTank.matchesWindow(container, liveStorageTe)) return false;
+            UnifiedStorageBridge.TankReading reading = UnifiedStorageBridge.readTank(liveStorageTe);
+            if (!reading.known()) return false;
+            net.minecraftforge.fluids.FluidStack fs = reading.contents();
+            boolean hasFluid = fs != null && fs.getFluid() != null && fs.amount > 0;
+            boolean synced = com.gtnhrts.production.execution.gui.ChestWindowSync.received(container);
+            if (!com.gtnhrts.compat.GtStorageTank.canAcceptSnapshot(true, synced, hasFluid)) return false;
+            Map<ItemKey, Integer> tankCounts = new LinkedHashMap<>();
+            if (hasFluid) {
+                ItemKey fk = ItemKeyAdapter.fromFluid(fs);
+                if (fk != null) tankCounts.put(fk, Math.min(UnifiedStorageBridge.MAX_SAFE_READ_COUNT, fs.amount));
+            }
+            VirtualMachineShadowManager.get().onRealOutputContainerObserved(pos, tankCounts, null, 0);
+            if (ProductionLineStore.get().isBlockedFromPublicStorageFetch(pos)) return false;
+            cacheStorageSnapshot(pos, null, tankCounts, 0, System.currentTimeMillis(),
+                    Source.WINDOW, storageTileKey(liveStorageTe), Collections.emptyMap());
+            if (!stations.containsKey(pos) && !allDiscoveredStations.containsKey(pos)) {
+                WorldStation ws = WorldStation.storage(pos, UnifiedStorageBridge.getGtDigitalStorageName(liveStorageTe));
+                stations.put(pos, ws);
+                allDiscoveredStations.putIfAbsent(pos, ws);
+            }
+            flushStorageCacheIfNeeded(false);
+            return true;
+        }
         if (StorageDrawerBridge.isClientSyncedStorage(liveStorageTe)
                 || container.getClass().getName().startsWith("com.jaquadro.minecraft.storagedrawers.")) {
             if (liveStorageTe != null && !liveStorageTe.isInvalid()) {

@@ -63,6 +63,7 @@ final class RecipeSearch {
     private final List<WorldStation> stations;
     private IRecipeSource recipeSource;
     private final Map<String, String> pinnedRecipes;
+    private Map<String, String> replayPins;
     private final GtCraftTools craftTools;
     private final ReachabilityMap reachability;
     private ReachabilityMap materialReachability;
@@ -209,8 +210,8 @@ final class RecipeSearch {
 
     String limitReason() {
         if (stageLimitReached) return RtsI18n.zhEnf("订单分块超过 %d 个工序，请拆单。", "Order exceeds %d stages. Split the order.", ProductionPlanner.MAX_RAW_STAGES);
-        if (timedOut) return RtsI18n.zhEn("配方搜索超时，请指定中间配方。", "Recipe search timed out. Pin intermediate recipes.");
-        if (sawBudgetAbort || candidateLimitReached) return RtsI18n.zhEn("配方搜索达到上限，部分路线尚未检查。", "Recipe search limit reached. Some routes remain unchecked.");
+        if (timedOut) return RtsI18n.zhEn("查找做法超时，请为中间件指定做法。", "Search timed out. Choose methods for the components.");
+        if (sawBudgetAbort || candidateLimitReached) return RtsI18n.zhEn("搜索达到上限，部分路线尚未检查。", "Search limit reached. Some routes remain unchecked.");
         return wornToolReason;
     }
 
@@ -243,16 +244,31 @@ final class RecipeSearch {
         return false;
     }
 
-    /** 复算已选路线时直接核对每个槽位，避免再用初始库存的可达图剪掉中途产生的材料。 */
-    RecipeTreeNode solveSelectedRoute(ItemKey target, int needed) {
-        deadlineMs = System.currentTimeMillis() + SHORT_SEARCH_TIME_MS;
-        return replaySelected(target, needed);
+    /** 沿用原订单中的玩家选择和工具偏好，不把自动提示登记成手选。 */
+    RecipeSearch forReplay(PlanDiagnostics.Replay selection) {
+        return new RecipeSearch(initialStock, stations, selection, pinnedRecipes, null, origin, cancelled);
     }
 
-    private RecipeTreeNode replaySelected(ItemKey target, int needed) {
+    /** 复算已选路线时直接核对每个槽位，避免再用初始库存的可达图剪掉中途产生的材料。 */
+    RecipeTreeNode solveSelectedRoute(ItemKey target, int needed) {
+        return solveSelectedRoute(target, needed, pinnedRecipes);
+    }
+
+    RecipeTreeNode solveSelectedRoute(ItemKey target, int needed, Map<String, String> guidedPins) {
+        deadlineMs = System.currentTimeMillis() + SHORT_SEARCH_TIME_MS;
+        return replaySelected(target, needed, guidedPins);
+    }
+
+    private RecipeTreeNode replaySelected(ItemKey target, int needed, Map<String, String> guidedPins) {
         localIntrinsicInitialized = true;
         activeBranchNodeLimit = DiagnosticBudgetPolicy.MAX_DIAGNOSTIC_NODES;
-        return solve(target, needed);
+        // 只在这棵树内固定预览选中的工序。之后补做周转单元时须以玩家原有的手选和样板重新选方。
+        replayPins = guidedPins;
+        try {
+            return solve(target, needed);
+        } finally {
+            replayPins = null;
+        }
     }
 
     ProductionPlan finishPlan(ItemKey target, int count, RecipeTreeNode solvedTree, ItemKey autoFluidCellKey,
@@ -437,7 +453,7 @@ final class RecipeSearch {
             latest = new Point(position, selected + 1, alternative < candidates.size() ? alternative : -1, latest);
         }
 
-        // 已可完成整单时，从每个仍可替换的节点各取一个候选，防止一个矿辞吃掉所有比较机会。
+        // 只有整单仍然可行才能替换，避免抢走兄弟节点唯一的原料。
         boolean compareNext() {
             for (Point p = latest; p != null && proposed.size() < MAX_ROUTE_REPLAYS; p = p.prior) {
                 if (p.alternative < 0) continue;
@@ -765,8 +781,8 @@ final class RecipeSearch {
                     if (searchNodes >= comparisonLimit || searchMillis() >= deadlineMs) break;
                     if (RecipeSelection.redundantAfterSuccess(winningOption, opt)) continue;
                     // 中间件只继续找普通工序。整单也已有普通路线时，跳过浇铸及其前置。
-                    if (opt.cost.usesSmeltery && (!compareRootCosts || !bestCost.usesSmeltery)) continue;
-                    if (opt.recipe.isRecycle != winningOption.recipe.isRecycle
+                    if (opt.cost.usesSmeltery && (!compareRootCosts || !bestCost.usesSmeltery)
+                            || opt.recipe.isRecycle != winningOption.recipe.isRecycle
                             || opt.recipe.outputChance < winningOption.recipe.outputChance
                             || opt.backwardRank > winningOption.backwardRank
                             || opt.recipe.kind == RecipeStep.Kind.CHISEL && winningOption.recipe.kind != RecipeStep.Kind.CHISEL) continue;
@@ -803,7 +819,6 @@ final class RecipeSearch {
                 }
                 if (node != null) {
                     if (winningTree == null && i + 1 == diverse.size()) return node;
-                    // 工作台配方也可能要先浇铸部件。中间件只有遇到这种间接路线才继续比较。
                     if (!compareRootCosts && (!checkUpstream || opt.recipe.isTinkersSmelteryRecipe()
                             || !usedAutomaticSmeltery(snap.stageCount, pinnedRecipes))) return node;
                     OrderCost actual = chainCost(snap);
@@ -2455,10 +2470,10 @@ final class RecipeSearch {
         PlanDiagnostics.collectDiagnosticGuidedPins(tree, pins);
         // 补料会改变可达性，不能复用原库存的不可达结论。只重放所选配方，结果不会进入执行队列。
         PlanDiagnostics.Replay selected = PlanDiagnostics.replaySource(tree);
-        RecipeSearch replay = new RecipeSearch(supplied, stations, selected, pins, null, origin, cancelled);
+        RecipeSearch replay = new RecipeSearch(supplied, stations, selected, pinnedRecipes, null, origin, cancelled);
         replay.replayClock = diagnosticClock;
         replay.deadlineMs = replayDeadline;
-        if (replay.replaySelected(target, needed) == null) return false;
+        if (replay.replaySelected(target, needed, pins) == null) return false;
         RefillRoutes refills = recipeSource.refillRoutes();
         if (refills != null) {
             // 复算用的是补齐后的快照。下次沿用该路线前，必须先确认这些缺口确实补齐。
@@ -4568,11 +4583,11 @@ final class RecipeSearch {
     }
 
     private String lookupPinned(ItemKey target) {
-        return ProductionQueue.lookupPinnedValue(pinnedRecipes, target);
+        return ProductionQueue.lookupPinnedValue(replayPins != null ? replayPins : pinnedRecipes, target);
     }
 
     private boolean hasDirectPin(ItemKey alt) {
-        return ProductionQueue.hasDirectPinForAlternative(pinnedRecipes, alt);
+        return ProductionQueue.hasDirectPinForAlternative(replayPins != null ? replayPins : pinnedRecipes, alt);
     }
 
     private static boolean matchesPinned(RecipeStep step, String pinned) {

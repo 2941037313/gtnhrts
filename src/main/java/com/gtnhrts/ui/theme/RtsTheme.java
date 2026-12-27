@@ -7,6 +7,9 @@ import com.google.gson.JsonParser;
 import com.google.gson.reflect.TypeToken;
 import com.gtnhrts.RtsConfig;
 import com.gtnhrts.client.RtsI18n;
+import com.gtnhrts.ui.kit.theme.CozyColors;
+import com.gtnhrts.ui.kit.theme.ForgePalette;
+import com.gtnhrts.ui.kit.theme.UiTone;
 
 import java.awt.Color;
 import java.io.InputStream;
@@ -20,18 +23,27 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.function.ToIntFunction;
 
 /**
- * 完整主题注册表与 10 槽位 HSB 自定义调色板系统。
- *
- * <p>严格移植自两份参考视觉规范：
- * <ul>
- *   <li>MuoniumPlayer v2.7.1-gtnh.3（3 套光学液态玻璃配置 + 14 套 NCMTheme 纯色/釉面预设）</li>
- *   <li>iOSMusic（glass.fsh 5x5 采样 + 14px RGB 色散边缘光学配置）</li>
- * </ul>
- * 同时提供精确的 {@code GlassLook.java} 双层玻璃染色不透明度计算公式，以及 GTNH 官方 15 级电压配色。</p>
+ * STONEBORN 深铁、CozyUI+ 浅色与 10 槽位 HSB 自定义调色板。
+ * 保留已有主题 ID、渲染接口和 GT 电压色，旧存档的自定义颜色仍按原 ID 生效。
  */
 public final class RtsTheme {
+
+    /** A resource pack's art style is independent of any saved palette overrides. */
+    public enum UiStyle {
+        STONEBORN("STONEBORN", UiTone::stoneborn),
+        COZY("CozyUI+", UiTone::cozy);
+
+        public final String displayName;
+        private final ToIntFunction<UiTone> colors;
+
+        UiStyle(String displayName, ToIntFunction<UiTone> colors) {
+            this.displayName = displayName;
+            this.colors = colors;
+        }
+    }
 
     public enum GlassEngineMode {
         TRM,
@@ -51,6 +63,7 @@ public final class RtsTheme {
         public final int input;
         public final int nav;
         public final int border;
+        /** Foreground contrast and resource variant, independent of the active pack's name. */
         public final boolean dark;
         public final NameplateTokens tokens;
 
@@ -76,25 +89,33 @@ public final class RtsTheme {
             this.dark = dark;
             this.tokens = tokens != null ? tokens : NameplateTokens.forTheme(dark);
             double luminance = .2126 * channel(accent >> 16) + .7152 * channel(accent >> 8) + .0722 * channel(accent);
-            this.contrastInk = luminance > .19 ? 0xFF0F1319 : 0xFFFFFFFF;
+            // For midtone custom accents there is a narrow band where only pure black reaches 4.5:1.
+            this.contrastInk = luminance <= 1.05 / 4.5 - .05 ? ForgePalette.WHITE
+                    : luminance < .21 ? 0xFF000000 : dark ? ForgePalette.ON_GOLD : CozyColors.BUTTON_INK;
         }
 
-        /** GT 机房铭牌主题令牌（从 commander_dark.json / commander_light.json 加载）。 */
+        /** 资源包可覆盖默认材质色，手动修改的面板、悬停和输入框颜色优先。 */
         public boolean isChamfer() { return tokens.chamfer; }
         public int frameOuter() { return tokens.frameOuter; }
         public int bevelLight() { return tokens.bevelLight; }
         public int bevelDark() { return tokens.bevelDark; }
-        public int plate() { return tokens.plate; }
-        public int plateRaised() { return tokens.plateRaised; }
-        public int well() { return tokens.well; }
+        public int plate() {
+            return surface == (dark ? ForgePalette.PANEL : CozyColors.LIGHT_PANEL) ? tokens.plate : surface;
+        }
+        public int plateRaised() {
+            return hover == (dark ? ForgePalette.HOVER : CozyColors.LIGHT_HOVER) ? tokens.plateRaised : hover;
+        }
+        public int well() {
+            return input == (dark ? ForgePalette.INPUT : CozyColors.LIGHT_INPUT) ? tokens.well : input;
+        }
         public int rivet() { return tokens.rivet; }
         public int accentSoft() {
-            int defaultAccent = dark ? 0xFF4AA3F0 : 0xFF0B6FC7;
+            int defaultAccent = dark ? ForgePalette.GOLD : CozyColors.LIGHT_ACCENT;
             if ((accent & 0x00FFFFFF) == (defaultAccent & 0x00FFFFFF)) return tokens.accentSoft;
             return withAlpha(accent, dark ? 0.16f : 0.12f);
         }
         public int accentGlow() {
-            int defaultAccent = dark ? 0xFF4AA3F0 : 0xFF0B6FC7;
+            int defaultAccent = dark ? ForgePalette.GOLD : CozyColors.LIGHT_ACCENT;
             if ((accent & 0x00FFFFFF) == (defaultAccent & 0x00FFFFFF)) return tokens.accentGlow;
             return withAlpha(accent, dark ? 0.30f : 0.22f);
         }
@@ -128,7 +149,7 @@ public final class RtsTheme {
             return c <= .04045 ? c / 12.92 : Math.pow((c + .055) / 1.055, 2.4);
         }
 
-        // ---- TRM-UI 语义化设计变量（在深浅色模式及 Vulkan/OpenGL 后端下保持 100% 一致） ----
+        // 兼容现有界面调用的语义颜色。
 
         /** 外层主窗口外壳背景色（--shell-bg：侧边栏、顶栏、底栏与气泡窗）。 */
         public int trmShellBg() {
@@ -147,7 +168,7 @@ public final class RtsTheme {
 
         /** 悬浮菜单、气泡窗与模态面板表面色（--surface）。 */
         public int trmSurface() {
-            return dark ? nav : 0xFFFFFFFF;
+            return dark || nav != CozyColors.LIGHT_TITLE ? nav : CozyColors.WHITE;
         }
 
         /** 水平分段控制器 SegmentControl 的内凹轨道底色（--rail）。 */
@@ -157,7 +178,7 @@ public final class RtsTheme {
 
         /** 分段控制器 SegmentControl 内部平滑滑动的激活滑块色（--seg-thumb）。 */
         public int trmSegThumb() {
-            return dark ? hover : 0xFFFFFFFF;
+            return dark ? hover : CozyColors.WHITE;
         }
 
         /** 1px 柔和细线描边色（--hairline：用于卡片外框与内部分隔线）。 */
@@ -182,7 +203,7 @@ public final class RtsTheme {
 
         /** 柔和的强调色选中态背景填充（--accent-soft）。 */
         public int trmAccentSoft() {
-            return withAlpha(accent, dark ? 0.16f : 0.11f);
+            return accentSoft();
         }
 
         /** 高对比度可读的强调色文本颜色（--accent-text）。 */
@@ -190,27 +211,27 @@ public final class RtsTheme {
             return dark ? accentHover : accent;
         }
 
-        /** 与 TRM-UI tokens.css 对齐的语义化状态颜色。 */
-        public int trmOk() { return dark ? 0xFF3FD08B : 0xFF1F7D51; }
-        public int trmOkSoft() { return withAlpha(0xFF2F9E6A, dark ? 0.18f : 0.12f); }
-        public int trmWarn() { return dark ? 0xFFFFB240 : 0xFF9A6200; }
-        public int trmWarnSoft() { return withAlpha(0xFFFF9500, dark ? 0.18f : 0.12f); }
-        public int trmDanger() { return dark ? 0xFFF18C7D : 0xFFB8432F; }
-        public int trmDangerFill() { return dark ? 0xFFD0533F : 0xFFB8432F; }
-        public int trmDangerSoft() { return withAlpha(0xFFD0533F, dark ? 0.18f : 0.11f); }
+        /** 成功、警告、错误与选中态各用独立颜色。 */
+        public int trmOk() { return dark ? ForgePalette.TEAL : CozyColors.LIGHT_TEAL; }
+        public int trmOkSoft() { return withAlpha(trmOk(), dark ? 0.11f : 0.08f); }
+        public int trmWarn() { return dark ? ForgePalette.AMBER : CozyColors.LIGHT_AMBER; }
+        public int trmWarnSoft() { return withAlpha(trmWarn(), dark ? 0.11f : 0.08f); }
+        public int trmDanger() { return dark ? ForgePalette.RED : CozyColors.LIGHT_RED; }
+        public int trmDangerFill() { return dark ? ForgePalette.DANGER_BUTTON : CozyColors.LIGHT_RED; }
+        public int trmDangerSoft() { return withAlpha(trmDanger(), dark ? 0.11f : 0.08f); }
         public int trmChipNeutralBg() { return blendColor(trmSurface(), ink, dark ? 0.10f : 0.075f); }
     }
 
-    /** GT 机房铭牌视觉令牌，读取自 {@code commander_dark.json} / {@code commander_light.json}。 */
+    /** 与 {@code commander_dark.json} / {@code commander_light.json} 保持一致的资源缺失回退色。 */
     public static final class NameplateTokens {
         public static final NameplateTokens DEFAULT_DARK = new NameplateTokens(
-                true, 0xFF0C0F14, 0x12FFFFFF, 0x59000000,
-                0xFF1E232C, 0xFF262D38, 0xFF12161C, 0xFF3A4454,
-                0x294AA3F0, 0x4D4AA3F0, 0xFFFFB240, 0xFF171B22, 0x08FFFFFF);
+                true, ForgePalette.SHADOW, ForgePalette.BRASS, 0xA0130D08,
+                ForgePalette.PANEL, ForgePalette.RAISED, ForgePalette.INPUT, ForgePalette.BRONZE,
+                0x20F0BD65, 0x4DF0BD65, ForgePalette.AMBER, ForgePalette.BACKGROUND, 0x0FF8E4BE);
         public static final NameplateTokens DEFAULT_LIGHT = new NameplateTokens(
-                true, 0xFFB7C0CA, 0xFFFFFFFF, 0x1A000000,
-                0xFFEEF1F4, 0xFFFFFFFF, 0xFFE3E8ED, 0xFFAEB8C3,
-                0x1F0B6FC7, 0x380B6FC7, 0xFF9A6200, 0xFFF4F6F8, 0x00000000);
+                true, CozyColors.ALT_SLOT, CozyColors.WHITE, 0x42000000,
+                CozyColors.LIGHT_PANEL, CozyColors.LIGHT_HOVER, CozyColors.LIGHT_WELL, CozyColors.LIGHT_BORDER,
+                0x1940357A, 0x3840357A, CozyColors.LIGHT_AMBER, CozyColors.LIGHT_BACKGROUND, 0x00000000);
 
         private static volatile NameplateTokens cachedDark;
         private static volatile NameplateTokens cachedLight;
@@ -386,8 +407,8 @@ public final class RtsTheme {
         return cachedGtTierColors;
     }
 
-    /** 标准 Minecraft 16 色聊天格式码（§0..§f）对应的 RGB 常量。 */
-    private static int chatFormatCharToArgb(char c) {
+    /** GT 电压和界面文字共用 Minecraft 的 §0..§f 颜色。非颜色格式码返回 0。 */
+    public static int chatFormatCharToArgb(char c) {
         return switch (Character.toLowerCase(c)) {
             case '0' -> 0xFF000000;
             case '1' -> 0xFF0000AA;
@@ -410,6 +431,7 @@ public final class RtsTheme {
     }
 
     public static final class ThemeDef {
+        public final UiStyle style;
         public final String id;
         public final String name;
         public final String nameEn;
@@ -439,6 +461,15 @@ public final class RtsTheme {
                         GlassEngineMode engine, boolean trueGlass,
                         float defaultSigma, float defaultTint, float defaultEdgeGlow, float defaultBloom,
                         Palette base) {
+            this(base.dark ? UiStyle.STONEBORN : UiStyle.COZY, id, name, nameEn, shortName, shortNameEn,
+                    badge, badgeEn, engine, trueGlass, defaultSigma, defaultTint, defaultEdgeGlow, defaultBloom, base);
+        }
+
+        public ThemeDef(UiStyle style, String id, String name, String nameEn,
+                        String shortName, String shortNameEn, String badge, String badgeEn,
+                        GlassEngineMode engine, boolean trueGlass, float defaultSigma, float defaultTint,
+                        float defaultEdgeGlow, float defaultBloom, Palette base) {
+            this.style = style;
             this.id = id;
             this.name = name;
             this.nameEn = nameEn;
@@ -521,23 +552,21 @@ public final class RtsTheme {
     private static boolean overridesLoaded;
 
     static {
-        // 官方 Turing-Mirror TRM-UI 设计变量（深色与浅色双主题 —— 100% 原生兼容 OpenGL 与 Angelica Vulkan）
-        // --bg/#171b22（工作区）、--surface/#1f242d（外壳/气泡窗）、--group/#242a34（卡片）、--seg-thumb/#2b323e（分段滑块）
-        THEMES.add(new ThemeDef("trm-dark",
-                "TRM UI · 深色", "TRM UI · Dark",
-                "TRM 深色", "TRM Dark",
-                "TRM-UI 深色", "TRM-UI Dark",
+        // 保留存档及自定义色使用的 ID，材质选择由风格字段决定。
+        THEMES.add(new ThemeDef(UiStyle.STONEBORN, "trm-dark",
+                "STONEBORN · 深铁", "STONEBORN · Dark Iron",
+                "STONEBORN", "STONEBORN", "STONEBORN 深铁", "STONEBORN Dark Iron",
                 GlassEngineMode.TRM, false, 0f, 1f, 0f, 0f,
-                new Palette(0xFF171B22, 0xFF232933, 0xFF2B323E, 0xFFE4E9EF, 0xFF98A3AF,
-                        0xFF4AA3F0, 0xFF63B0F4, 0xFF1A1F27, 0xFF1F242D, 0xFF394352, true)));
-        // --bg/#f4f6f8（工作区）、--surface/#ffffff（外壳/气泡窗）、--group/#fafbfd（卡片）
-        THEMES.add(new ThemeDef("trm-light",
-                "TRM UI · 浅色", "TRM UI · Light",
-                "TRM 浅色", "TRM Light",
-                "TRM-UI 浅色", "TRM-UI Light",
+                new Palette(ForgePalette.BACKGROUND, ForgePalette.PANEL, ForgePalette.HOVER, ForgePalette.TEXT, ForgePalette.MUTED,
+                        ForgePalette.GOLD, ForgePalette.GOLD_HOVER, ForgePalette.INPUT, ForgePalette.TITLE, ForgePalette.BORDER, true)));
+        THEMES.add(new ThemeDef(UiStyle.COZY, "trm-light",
+                "CozyUI+ · 浅色", "CozyUI+ · Light",
+                "CozyUI+", "CozyUI+", "CozyUI+ 浅色", "CozyUI+ Light",
                 GlassEngineMode.TRM, false, 0f, 1f, 0f, 0f,
-                new Palette(0xFFF4F6F8, 0xFFFAFBFD, 0xFFE9EEF3, 0xFF1E242B, 0xFF5D6874,
-                        0xFF0B6FC7, 0xFF1289F0, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFD0D7DF, false)));
+                new Palette(CozyColors.LIGHT_BACKGROUND, CozyColors.LIGHT_PANEL, CozyColors.LIGHT_HOVER,
+                        CozyColors.LIGHT_TEXT, CozyColors.LIGHT_MUTED, CozyColors.LIGHT_ACCENT, CozyColors.LIGHT_ACCENT_HOVER,
+                        CozyColors.LIGHT_INPUT, CozyColors.LIGHT_TITLE, CozyColors.LIGHT_BORDER, false)));
+        UiTone.setResolver(RtsTheme::resolveTone);
     }
 
     private RtsTheme() {}
@@ -557,6 +586,36 @@ public final class RtsTheme {
 
     public static ThemeDef active() {
         return byId(RtsConfig.uiThemeId);
+    }
+
+    public static UiStyle style() {
+        return active().style;
+    }
+
+    public static boolean isStoneborn() {
+        return style() == UiStyle.STONEBORN;
+    }
+
+    private static int resolveTone(UiTone tone) {
+        ThemeDef theme = active();
+        Palette p = resolvedPalette(theme);
+        if (p != theme.base) {
+            switch (tone) {
+                case BACKGROUND: return p.bg;
+                case TITLE: return p.nav;
+                case PANEL: return p.surface;
+                case RAISED: return p.plateRaised();
+                case HOVER: return p.hover;
+                case INPUT, FOCUSED_INPUT: return p.input;
+                case WELL: return p.well();
+                case BORDER: return p.border;
+                case TEXT: return p.ink;
+                case MUTED: return p.muted;
+                case ACCENT: return p.accent;
+                case ACCENT_EDGE: return p.accentHover;
+            }
+        }
+        return theme.style.colors.applyAsInt(tone);
     }
 
     public static void select(String id) {

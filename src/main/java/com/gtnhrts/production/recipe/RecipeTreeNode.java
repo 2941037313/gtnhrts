@@ -159,8 +159,8 @@ public final class RecipeTreeNode {
 
     static RecipeTreeNode unverifiedLeaf(ItemKey item, int count, int have, boolean catalyst) {
         return new RecipeTreeNode(item, count, have, 0, null, null, 0, catalyst, true,
-                com.gtnhrts.client.RtsI18n.zhEn("这个分支尚未核实，可单独查看配方",
-                        "Branch not fully checked; inspect its recipe"), Collections.emptyList(), true, 0);
+                com.gtnhrts.client.RtsI18n.zhEn("这个分支尚未核实，可单独查看做法",
+                        "Branch not fully checked. Review its method separately."), Collections.emptyList(), true, 0);
     }
 
     RecipeTreeNode unverifiedRoute() {

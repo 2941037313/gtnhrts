@@ -56,13 +56,13 @@ final class PlayerInterfaceTest {
 
     @Test void savedDensityOverridesTheNeiSizeExceptOnTheStandardPreset() {
         for (int w : new int[]{344,480,720,1280,1600}) {
-            assertEquals(20,UiDensity.slotPitch(1280,w,true,UiDensity.COMPACT));
-            assertEquals(24,UiDensity.slotPitch(1280,w,true,UiDensity.COMFORTABLE));
-            assertEquals(22,UiDensity.slotPitch(1280,w,false,UiDensity.STANDARD));
+            assertEquals(26,UiDensity.slotPitch(1280,w,true,UiDensity.COMPACT));
+            assertEquals(34,UiDensity.slotPitch(1280,w,true,UiDensity.COMFORTABLE));
+            assertEquals(30,UiDensity.slotPitch(1280,w,false,UiDensity.STANDARD));
         }
-        assertEquals(24,UiDensity.slotPitch(1280,640,true,UiDensity.STANDARD));
-        assertEquals(22,UiDensity.slotPitch(1280,1048,true,UiDensity.STANDARD));
-        assertEquals(20,UiDensity.slotPitch(1280,1280,true,UiDensity.STANDARD));
+        assertEquals(32,UiDensity.slotPitch(1280,640,true,UiDensity.STANDARD));
+        assertEquals(30,UiDensity.slotPitch(1280,1048,true,UiDensity.STANDARD));
+        assertEquals(28,UiDensity.slotPitch(1280,1280,true,UiDensity.STANDARD));
     }
 
     @Test void builderTitleAndCoordinatesClearSidebarsAndTheAimPoint() {

@@ -48,4 +48,13 @@ public final class GtStorageTank {
     public static boolean isContainerSlot(int slot) {
         return slot == INPUT || slot == OUTPUT;
     }
+
+    /**
+     * GT 超级缸/量子缸及分级储罐在客户端不会主动同步液量，未开窗时客户端 mFluid 默认为 null。
+     * 只有打开储罐界面并确认同步后，空读数才可作为空罐写入缓存；关窗后的空读数绝不能覆盖已有缓存。
+     */
+    public static boolean canAcceptSnapshot(boolean windowOpen, boolean windowSynced, boolean hasFluid) {
+        if (hasFluid) return true;
+        return windowOpen && windowSynced;
+    }
 }

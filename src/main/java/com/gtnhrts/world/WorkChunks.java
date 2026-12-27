@@ -32,13 +32,17 @@ public final class WorkChunks {
 
     public static WorkChunks following(WorkRange follow) { return new WorkChunks(follow, null, null); }
 
+    static WorkChunks forSession(WorkRange follow, boolean requireClaims) {
+        return new WorkChunks(follow, null, requireClaims ? Set.of() : null);
+    }
+
     /** 固定本轮生产的扫描中心。null 的查询只核对静态限制，不能因生产中的走位改变语义。 */
     WorkChunks duringProduction(BlockPos3 start) {
         return usesClaims() || origin != null ? this : new WorkChunks(follow, Objects.requireNonNull(start), null);
     }
 
     WorkChunks afterProduction() { return origin == null ? this : following(follow); }
-    WorkChunks resized(WorkRange range) { return new WorkChunks(range, origin, null); }
+    WorkChunks resized(WorkRange range) { return usesClaims() ? this : new WorkChunks(range, origin, null); }
     public BlockPos3 productionOrigin() { return origin; }
     public BlockPos3 center(BlockPos3 feet) { return feet == null || origin == null ? feet : origin; }
 

@@ -39,22 +39,15 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * 锤子按当前配方下单，绿勾为配方树中待选择的节点指定当前配方。按住 Alt 可从当前配方导入配方草稿。
+ * NEI 配方卡片上的「+」按钮：点击打开合成预览；在合成树选配方模式下显示勾号。
  */
 public final class RtsRecipeButton extends GuiRecipeButton {
     private static final int BUTTON_ID_OFFSET = 320;
     private final boolean resolveMode;
-    private final boolean importPattern;
     private boolean resolveMismatch;
-    private boolean importOnPress;
 
     public RtsRecipeButton(RecipeHandlerRef handlerRef, int x, int y, boolean resolveMode) {
-        this(handlerRef, x, y, resolveMode, false);
-    }
-
-    RtsRecipeButton(RecipeHandlerRef handlerRef, int x, int y, boolean resolveMode, boolean importPattern) {
-        super(handlerRef, x, y, BUTTON_ID_OFFSET + handlerRef.recipeIndex, importPattern ? "+" : "");
-        this.importPattern = importPattern;
+        super(handlerRef, x, y, BUTTON_ID_OFFSET + handlerRef.recipeIndex, "");
         this.resolveMode = resolveMode;
     }
 
@@ -63,31 +56,22 @@ public final class RtsRecipeButton extends GuiRecipeButton {
         enabled = false;
     }
 
-    private boolean showImport() {
-        return importPattern || (Keyboard.isCreated()
-                && (Keyboard.isKeyDown(Keyboard.KEY_LMENU) || Keyboard.isKeyDown(Keyboard.KEY_RMENU)));
-    }
-
     @Override
     public void drawButton(Minecraft mc, int mouseX, int mouseY) {
-        boolean importing = showImport();
-        if (resolveMismatch) enabled = importing;
-        displayString = importing ? "+" : "";
+        if (resolveMismatch) enabled = false;
+        displayString = "";
         super.drawButton(mc, mouseX, mouseY);
     }
 
     @Override
     protected void drawContent(Minecraft mc, int mouseX, int mouseY, boolean mouseOver) {
-        // Preserve NEI's button chrome, tooltip and 12px hit target. The 24-unit glyph has its own margins.
-        boolean importing = "+".equals(displayString);
-        var icon = importing ? RtsIcons.Icon.PLUS : resolveMode ? RtsIcons.Icon.CHECK : RtsIcons.Icon.TINKERS;
-        int ink = !enabled ? 0x8BBABBBD : importing ? 0xFF6AEAFF : resolveMode ? 0xFF85FF9D
-                : mouseOver ? 0xFFFFFFFF : 0xFFE4F2FF;
+        // Keep NEI's 12px hit target. An extra, subpixel copy blurs the pixel outline.
+        var icon = resolveMode ? RtsIcons.Icon.CHECK : RtsIcons.Icon.PLUS;
+        int ink = !enabled ? 0x809C9286 : mouseOver ? 0xFFFFFFFF : 0xFFFFE3A0;
         GL11.glPushAttrib(GL11.GL_ENABLE_BIT | GL11.GL_COLOR_BUFFER_BIT | GL11.GL_TEXTURE_BIT | GL11.GL_CURRENT_BIT);
         try {
             double cx = xPosition + width * .5, cy = yPosition + height * .5;
             int size = Math.max(1, Math.min(width, height) - 1);
-            RtsIcons.draw(icon, cx + .5, cy + .75, size, enabled ? 0xEE111822 : 0x70111822);
             RtsIcons.draw(icon, cx, cy, size, ink);
         } finally {
             GL11.glPopAttrib();
@@ -96,19 +80,13 @@ public final class RtsRecipeButton extends GuiRecipeButton {
 
     @Override
     public boolean mousePressed(Minecraft mc, int mouseX, int mouseY) {
-        boolean importing = showImport();
-        if (resolveMismatch) enabled = importing;
-        boolean pressed = super.mousePressed(mc, mouseX, mouseY);
-        importOnPress = pressed && importing;
-        return pressed;
+        if (resolveMismatch) enabled = false;
+        return super.mousePressed(mc, mouseX, mouseY);
     }
 
     @Override
     public void mouseReleased(int mouseX, int mouseY) {
-        // 点击 + 后即使先松开 Alt 也不能误下单或改动正在手选的配方。
-        boolean importing = importOnPress || showImport();
-        importOnPress = false;
-        if (resolveMismatch) enabled = importing;
+        if (resolveMismatch) enabled = false;
         if (!this.enabled || !this.visible || handlerRef == null || handlerRef.handler == null) return;
         if (!RtsRecipeButtonHandler.ButtonPolicy.isInsideBounds(
                 mouseX, mouseY, this.xPosition, this.yPosition, this.width, this.height)) {
@@ -128,15 +106,6 @@ public final class RtsRecipeButton extends GuiRecipeButton {
         }
         if ("tconstruct:smeltery".equals(machineId) && cardOutKey != null && cardOutKey.isFluid()) {
             cardOutKey = ItemKey.smelteryFluid(cardOutKey.getFluidName(), cardOutKey.displayName);
-        }
-
-        if (importing) {
-            String pin = selectPin(handlerRef, machineId, cardOutKey, null, true);
-            if (pin == null) return;
-            LiquidCommanderScreen editor = new LiquidCommanderScreen(LiquidCommanderScreen.Route.CRAFTING);
-            mc.displayGuiScreen(editor);
-            editor.editPattern(cardOutKey, pin);
-            return;
         }
 
         if (resolveMode) {
@@ -161,8 +130,13 @@ public final class RtsRecipeButton extends GuiRecipeButton {
                     && ItemKeyAdapter.MatchLogic.matchesRecipeOutput(cardOutKey, pending))
                     ? resolvePinSpec(handlerRef, machineId, cardOutKey, pending)
                     : null;
+            var draft = ProductionQueue.get().pendingDraft();
             ProductionQueue.get().pinRecipeResolution(pending, cardOutKey, pinForPending, pinForCard);
             ProductionQueue.get().clearPendingResolution();
+            if (draft != null) {
+                openRtsRecipeTreeScreen(mc).openPatternTree(draft);
+                return;
+            }
             try { RtsUiApi.crafting().requestQueuePreview(); } catch (Throwable ignored) {}
             openRtsRecipeTreeScreen(mc);
             return;
@@ -172,16 +146,18 @@ public final class RtsRecipeButton extends GuiRecipeButton {
         if (outStack == null) {
             outStack = ItemKeyAdapter.toStack(cardOutKey);
         }
-        orderFromCard(handlerRef, machineId, cardOutKey, outStack);
+        orderFromCard(handlerRef, machineId, cardOutKey, outStack, false);
     }
 
     // 本单固定配方，配方内允许替换的材料仍按库存选取。
-    private static void orderFromCard(RecipeHandlerRef ref, String machineId, ItemKey key, ItemStack stack) {
+    private static void orderFromCard(RecipeHandlerRef ref, String machineId, ItemKey key, ItemStack stack,
+                                      boolean fromHotkey) {
         String pin = selectPin(ref, machineId, key, null, false);
         if (pin == null) return;
-        int quickCount = quickCount(key, stack);
-        if (quickCount > 0) quickCraft(key, stack, quickCount, pin);
-        else StandaloneQuantityPickerOverlay.get().open(key, stack, pin);
+        int count = quickCount(key, stack);
+        // The + button always opens a preview. Only the dedicated craft hotkey may submit immediately.
+        if (fromHotkey && count > 0) quickCraft(key, stack, count, pin);
+        else StandaloneQuantityPickerOverlay.get().open(key, stack, pin, count);
     }
 
     static int quickCount(ItemKey key, ItemStack stack) {
@@ -189,10 +165,10 @@ public final class RtsRecipeButton extends GuiRecipeButton {
                 GuiScreen.isCtrlKeyDown(), stack != null ? stack.getMaxStackSize() : 64, key.isFluid() || key.isSmelteryFluid());
     }
 
-    /** Keep the recipe button and the hovered-item hotkey consistent, including rejected requests. */
+    /** Report the outcome of an explicit quick-craft hotkey, including rejected requests. */
     static String quickCraft(ItemKey key, ItemStack outStack, int quickCount, String pin) {
         var tasks = TaskManager.get();
-        boolean busy = tasks.terminalBusy();
+        boolean busy = tasks.willAppendOrder();
         boolean ok = tasks.enqueueOrStart(key, outStack, quickCount, pin);
         String status = !ok ? RtsI18n.zhEn("无法合成", "Could not start")
                 : busy ? RtsI18n.zhEn("已加入队列", "Queued") : RtsI18n.zhEn("已开始合成", "Crafting");
@@ -227,7 +203,7 @@ public final class RtsRecipeButton extends GuiRecipeButton {
         if ("tconstruct:smeltery".equals(machine) && key.isFluid()) {
             key = ItemKey.smelteryFluid(key.getFluidName(), key.displayName);
         }
-        orderFromCard(card, machine, key, stack);
+        orderFromCard(card, machine, key, stack, true);
         return true;
     }
 
@@ -249,10 +225,6 @@ public final class RtsRecipeButton extends GuiRecipeButton {
 
     @Override
     public List<String> handleTooltip(List<String> currenttip) {
-        if (showImport()) {
-            currenttip.add("\u00a7b" + RtsI18n.zhEn("导入配方草稿", "Import RTS recipe draft"));
-            return currenttip;
-        }
         if (resolveMode) {
             currenttip.add("\u00a7a" + tr("gui.gtnhrts.nei_btn.select_title", "Select Recipe for RTS Tree"));
             if (!this.enabled) {
@@ -264,16 +236,12 @@ public final class RtsRecipeButton extends GuiRecipeButton {
             ItemStack result = extractPrimaryOutput(handlerRef);
             ItemKey key = result == null ? null : ItemKeyAdapter.fromRecipeOrNeiStack(result);
             boolean fluid = key != null && (key.isFluid() || key.isSmelteryFluid());
-            currenttip.add("\u00a7b" + tr("gui.gtnhrts.nei_btn.add_title", "Craft with this recipe"));
+            currenttip.add("\u00a7b" + tr("gui.gtnhrts.nei_btn.add_title", "Craft preview"));
             currenttip.add("\u00a77" + (fluid
-                    ? RtsI18n.zhEn("左键选数量 · Shift 合成 1 桶 · Ctrl 合成 16 桶",
-                            "Click to choose amount · Shift 1 bucket · Ctrl 16 buckets")
-                    : tr("gui.gtnhrts.nei_btn.add_desc", RtsI18n.zhEn(
-                            RtsRecipeButtonHandler.ButtonPolicy.TOOLTIP_HINT_ZH,
-                            RtsRecipeButtonHandler.ButtonPolicy.TOOLTIP_HINT_EN))));
+                    ? RtsI18n.zhEn("左键预览 · Shift 预填 1 桶 · Ctrl 预填 16 桶",
+                            "Click to preview · Shift fills 1 bucket · Ctrl fills 16 buckets")
+                    : tr("gui.gtnhrts.nei_btn.add_desc", RtsRecipeButtonHandler.ButtonPolicy.TOOLTIP_HINT_EN)));
         }
-        currenttip.add("\u00a77" + RtsI18n.zhEn("按住 Alt，点 ＋ 导入配方草稿",
-                "Hold Alt to show + and import an RTS recipe draft"));
         return currenttip;
     }
 

@@ -67,7 +67,7 @@ final class PlanDiagnostics {
             text.append(missing.stationMissing ? "缺少工作站 " : "缺料 ").append(item(missing.item))
                     .append(" ×").append(missing.missingCount).append(" ").append(missing.reason).append('\n');
         }
-        text.append(plan.success ? "配方树" : "诊断配方树（未执行）")
+        text.append(plan.success ? "合成树" : "诊断合成树（未执行）")
                 .append("（节点号、父节点、需求、库存抵扣、前序供给、本次生产）\n");
         var stack = new ArrayDeque<Node>();
         if (plan.rootTree == null) text.append("  当前计划没有生成树，见工序与缺料记录\n");

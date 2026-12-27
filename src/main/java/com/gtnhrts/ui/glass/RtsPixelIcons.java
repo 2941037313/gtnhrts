@@ -1,5 +1,6 @@
 package com.gtnhrts.ui.glass;
 
+import com.gtnhrts.ui.theme.RtsTheme;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.OpenGlHelper;
 import net.minecraft.client.renderer.Tessellator;
@@ -18,7 +19,7 @@ import java.util.EnumMap;
 import java.util.Map;
 
 /**
- * 面向液态玻璃 × Minecraft 原生容器风格前端的像素图标贴图加载与渲染器。
+ * 像素入口与功能图标按当前风格选择图集，资源不可用时保留独立图标。
  *
  * <p>每个槽位固定映射到 {@code assets/gtnhrts/textures/gui/pixel_icons/<fileName>.png}，
  * 支持 16×16 / 32×32 透明底 PNG，使用 {@code GL_NEAREST} 最近邻采样确保高分屏下像素边缘锐利不发虚。
@@ -103,6 +104,11 @@ public final class RtsPixelIcons {
 
     public static void draw(PixelIcon icon, double cx, double cy, double width, double height, int argbTint) {
         if (icon == null || Math.min(width, height) <= 1.0 || LiquidGlassRenderer.currentAlpha() <= 0.004f) return;
+        if (RtsTheme.isStoneborn()) {
+            ForgeIcons.draw(icon, cx, cy, width, height, argbTint);
+            return;
+        }
+        if (CozyIcons.draw(CozyIcons.sprite(icon), cx, cy, Math.min(width, height), argbTint, 0)) return;
         int col = LiquidGlassRenderer.modulateAlpha(argbTint);
         int alpha = (col >>> 24) & 0xFF;
         if (alpha <= 1) return;

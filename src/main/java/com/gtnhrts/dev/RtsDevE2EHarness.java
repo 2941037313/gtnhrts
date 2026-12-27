@@ -124,15 +124,23 @@ public final class RtsDevE2EHarness {
     private boolean commanderUi;
     private LiquidCommanderScreen probe;
     private int toolPickerCancellations;
+    private int beforeTree;
+    private ProductionQueue.QueueEntry editedOrder;
+    private ProductionQueue.QueueEntry woodOrder;
+    private RecipeStep chestRecipe;
+    private ProductionQueue.QueueEntry beforeTreeSelection;
     private boolean checkWorkbench;
     private boolean checkPatternPolicy;
     private boolean retriedWithChoice;
+    private int activePreviewTicks;
     private AssemblerRemainderCheck assemblerCheck;
     private boolean initialCombined;
     private EnderIoE2E enderIo;
     private Ae2WorkbenchE2E ae2Workbench;
     private InfinityWorkbenchE2E infinityWorkbench;
     private SteamMachineE2E steamMachines;
+    private ParallelMachineE2E parallelMachines;
+    private StorageAndSleepProbe storageSleep;
     private InventoryReturnE2E inventoryReturn;
     private MachineRefillE2E machineRefill;
     private DevWorldReloadE2E checkDifficulty;
@@ -253,6 +261,8 @@ public final class RtsDevE2EHarness {
         boolean checkAe2Workbench = false;
         boolean checkInfinityWorkbench = false;
         boolean checkSteamMachines = false;
+        boolean checkParallelMachines = false;
+        boolean checkStorageSleep = false;
         boolean checkInventoryReturn = false;
         boolean checkCursorSuite = false;
         boolean checkMachineRefill = false;
@@ -288,6 +298,12 @@ public final class RtsDevE2EHarness {
                     refillAssembler = "assembler_refill_e2e".equalsIgnoreCase(content);
                     enableCkpts = false;
                     commanderUi = checkWorkbench = checkMachineRefill = true;
+                } else if ("storage_sleep_e2e".equalsIgnoreCase(content)) {
+                    enableCkpts = false;
+                    commanderUi = checkWorkbench = checkStorageSleep = true;
+                } else if ("parallel_machines_e2e".equalsIgnoreCase(content)) {
+                    enableCkpts = false;
+                    commanderUi = checkWorkbench = checkParallelMachines = true;
                 } else if ("steam_machines_e2e".equalsIgnoreCase(content)) {
                     enableCkpts = false;
                     commanderUi = checkWorkbench = checkSteamMachines = true;
@@ -341,6 +357,8 @@ public final class RtsDevE2EHarness {
         if (checkAe2Workbench) harness.ae2Workbench = new Ae2WorkbenchE2E();
         if (checkInfinityWorkbench) harness.infinityWorkbench = new InfinityWorkbenchE2E();
         if (checkSteamMachines) harness.steamMachines = new SteamMachineE2E();
+        if (checkParallelMachines) harness.parallelMachines = new ParallelMachineE2E();
+        if (checkStorageSleep) harness.storageSleep = new StorageAndSleepProbe();
         if (checkInventoryReturn) harness.inventoryReturn = new InventoryReturnE2E(checkCursorSuite
                 ? InventoryReturnE2E.Interrupt.OCCUPIED : InventoryReturnE2E.Interrupt.PAUSE);
         if (checkMachineRefill || checkCursorSuite)
@@ -1329,6 +1347,18 @@ public final class RtsDevE2EHarness {
                             stageTicks = 0;
                         }
                     }
+                } else if (storageSleep != null) {
+                    if (storageSleep.tick(mc, stageTicks, serverTasks, this::assertCheck)) writeReportAndShutdown(mc);
+                } else if (parallelMachines != null) {
+                    var job = TaskManager.get().getActiveJob();
+                    if (job != null && job.timeline().activeCount() == 2
+                            && mc.currentScreen instanceof LiquidCommanderScreen screen) {
+                        if (++activePreviewTicks == 45) {
+                            takeShot(mc, "commander-parallel-overview.png");
+                            screen.openCraftingSubTab("tree");
+                        } else if (activePreviewTicks == 108) takeShot(mc, "commander-parallel-tree.png");
+                    }
+                    if (parallelMachines.tick(mc, stageTicks, serverTasks, this::assertCheck)) writeReportAndShutdown(mc);
                 } else if (steamMachines != null) {
                     if (steamMachines.tick(mc, stageTicks, serverTasks, this::assertCheck)) writeReportAndShutdown(mc);
                 } else if (infinityWorkbench != null) {
@@ -1982,7 +2012,7 @@ public final class RtsDevE2EHarness {
     /**
      * GTNH 2.9.0 简体中文（zh_CN）界面视觉与电弧炉配方实机验证：
      * 验证非回收类电弧炉合成配方（铁 + 氧气 -> 锻铁）正常可用而废料回收配方被准确过滤，
-     * 并在 zh_CN 语言环境下抓拍全部模组界面的实机截图（指挥官队列/配方树/工作站/匠魂页、
+     * 并在 zh_CN 语言环境下抓拍全部模组界面的实机截图（指挥官队列/合成树/工作站/匠魂页、
      * OreSim 找矿/透视/种子反推页，以及原版上游 Hcrab/RTSbuilding 面板）。
      */
     private void advanceI18nArcE2E(Minecraft mc) {
@@ -2057,7 +2087,7 @@ public final class RtsDevE2EHarness {
                                 "Stage 1 uses gt.recipe.arcfurnace (" + arcPlan.stages.get(0).station.displayName + ")");
                     }
 
-                    // 在 RTS 指挥官界面中将锻铁锭加入队列，使队列与配方树截图展示鲜活的中文节点！
+                    // 在 RTS 指挥官界面中将锻铁锭加入队列，检查队列与合成树的中文节点。
                     ProductionQueue.get().clear();
                     ProductionQueue.get().addOrIncrement(wiKey, wroughtIron, 4);
                 }
@@ -2147,14 +2177,50 @@ public final class RtsDevE2EHarness {
             primaryTargetKey = ItemKeyAdapter.fromStack(furnace);
             ProductionQueue.get().setRequirePatterns(checkPatternPolicy);
             ProductionQueue.get().addOrIncrement(primaryTargetKey, furnace, 2);
+            initialCombined = com.gtnhrts.RtsConfig.uiCombinedTerminal;
+            com.gtnhrts.RtsConfig.uiCombinedTerminal = true;
             probe = new LiquidCommanderScreen(LiquidCommanderScreen.Route.CRAFTING);
             mc.displayGuiScreen(probe);
-        } else if (stageTicks == 45) {
+        } else if (stageTicks == 65) {
+            var recipe = InGameRecipeSource.get().enabledProductionRecipes(primaryTargetKey).stream()
+                    .filter(step -> step.isCraftingRecipe() && step.primaryOutputCount == 1
+                            && step.inputs.stream().allMatch(input -> input.accepts(stone)))
+                    .findFirst().orElseThrow();
+            probe.openPatternTree(new ProductionQueue.QueueEntry(primaryTargetKey, new ItemStack(Blocks.furnace),
+                    2, PinnedRecipeSpec.encodeIndexedChoice(recipe)));
+        } else if (stageTicks == 95) {
+            takeShot(mc, "commander-ready-tree.png");
+            if (!checkPatternPolicy) TreeMaterialE2E.check(this::assertCheck);
+            var methods = com.gtnhrts.api.ui.CraftingUiApi.get().treeRecipeChoices(primaryTargetKey);
+            assertCheck(methods.matchingCount() > 0 && methods.recipes().get(0).isCraftingRecipe(),
+                    "A workbench comes before recipes without a matching machine");
+            clickTreeProduct();
+        } else if (stageTicks == 115) {
+            takeShot(mc, "commander-ready-choices.png");
+            var ui = commanderWidgets();
+            var machine = commanderHits(ui, "popupHits").stream()
+                    .filter(hit -> hit.w >= 30 && hit.w == hit.h).findFirst().orElse(null);
+            if (machine != null) ui.handleMouseClicked(machine.x + machine.w / 2, machine.y + machine.h / 2, 0);
+            assertCheck(machine != null && !ui.isPopupOpen() && ProductionQueue.get().size() == 1
+                            && ProductionQueue.get().patternFor(primaryTargetKey) == null && !tasks.terminalBusy(),
+                    "Choosing a workbench tile only changes the draft");
+        } else if (stageTicks == 135) {
+            probe.openCraftingSubTab("patterns");
+            var recipe = com.gtnhrts.api.ui.CraftingUiApi.get().treeRecipeChoices(primaryTargetKey).recipes().get(0);
+            probe.openQuantityPicker(primaryTargetKey, new ItemStack(Blocks.furnace), PinnedRecipeSpec.encodeIndexedChoice(recipe));
+        } else if (stageTicks == 165) {
+            takeShot(mc, "commander-ready-preview.png");
+            probe.handleModalKeyTyped((char) 0, org.lwjgl.input.Keyboard.KEY_ESCAPE);
+            assertCheck(!probe.isModalOpen() && ProductionQueue.get().size() == 1 && !tasks.terminalBusy(),
+                    "Closing a ready preview leaves the queue and stock untouched");
+            probe.openCraftingSubTab("queue");
+        } else if (stageTicks == 185) {
+            takeShot(mc, "commander-ready-queue.png");
             assertCheck(tasks.startQueueEntry(0), "Requested the two-furnace order");
-        } else if (stageTicks > 45 && checkPatternPolicy && !retriedWithChoice) {
+        } else if (stageTicks > 185 && checkPatternPolicy && !retriedWithChoice) {
             var queue = ProductionQueue.get();
             var entry = queue.getSelectedEntry();
-            if ((tasks.terminalBusy() || queue.getLastDiagnosticEntry() == null) && stageTicks < 345) return;
+            if ((tasks.terminalBusy() || queue.getLastDiagnosticEntry() == null) && stageTicks < 485) return;
             boolean refused = entry != null && queue.getLastDiagnosticEntry() == entry && !tasks.terminalBusy()
                     && entry.getLastPlan() != null && !entry.getLastPlan().success
                     && countMatchingInInventory(mc, stone) == 16 && countMatchingInInventory(mc, primaryTargetKey) == 0;
@@ -2172,10 +2238,14 @@ public final class RtsDevE2EHarness {
             entry.setRoutePin(primaryTargetKey, PinnedRecipeSpec.encodeIndexedChoice(recipe));
             retriedWithChoice = true;
             assertCheck(tasks.startQueueEntry(0), "Retried the same order using a one-time choice");
-        } else if (stageTicks > 45) {
+        } else if (stageTicks > 185) {
+            if (tasks.getActiveJob() != null && tasks.getActiveJob().timeline().activeCount() > 0
+                    && ++activePreviewTicks == 10) {
+                takeShot(mc, checkPatternPolicy ? "commander-running-tree.png" : "commander-running-steps.png");
+            }
             sawHiddenWorkbench |= mc.currentScreen == probe && HeadlessContainerHelper.getActiveHeadlessGui()
                     instanceof net.minecraft.client.gui.inventory.GuiCrafting;
-            if (tasks.terminalBusy() && stageTicks < 645) return;
+            if (tasks.terminalBusy() && stageTicks < 785) return;
             assertCheck(sawHiddenWorkbench && mc.currentScreen == probe, "Workbench remained behind the commander");
             assertCheck(!tasks.terminalBusy() && countMatchingInInventory(mc, primaryTargetKey) == 2
                             && countMatchingInInventory(mc, stone) == 0 && mc.thePlayer.inventory.getItemStack() == null,
@@ -2183,6 +2253,7 @@ public final class RtsDevE2EHarness {
             if (checkPatternPolicy) assertCheck(ProductionQueue.get().patternFor(primaryTargetKey) == null,
                     "One-time choice did not silently become a pattern");
             ProductionQueue.get().setRequirePatterns(com.gtnhrts.RtsConfig.requirePatterns);
+            com.gtnhrts.RtsConfig.uiCombinedTerminal = initialCombined;
             mc.displayGuiScreen(null);
             writeReportAndShutdown(mc);
         }
@@ -2196,11 +2267,27 @@ public final class RtsDevE2EHarness {
                     && panel[0] + panel[2] <= probe.width && panel[1] + panel[3] <= probe.height,
                     "Commander view " + (step - 1) + " stayed open within the game window");
             String shot = switch (step) {
+                case 1 -> "home";
                 case 2 -> "terminal";
+                case 3 -> "preview";
                 case 4 -> "patterns";
                 case 5 -> "tree";
+                case 7 -> "machines";
+                case 8 -> "storage";
+                case 9 -> "lines";
                 case 29 -> "combined";
                 case 30 -> "queue";
+                case 36 -> "pattern-draft";
+                case 37 -> "recipe-choices";
+                case 38 -> "recipe-materials";
+                case 44 -> "order-menu";
+                case 45 -> "edit-quantity";
+                case 55 -> "queue-tree";
+                case 57 -> "input-choices";
+                case 58 -> "stock-choices";
+                case 62 -> "stock-search";
+                case 63 -> "wood-selected";
+                case 64 -> "wood-tree";
                 default -> null;
             };
             if (shot != null) takeShot(mc, "commander-" + shot + ".png");
@@ -2229,13 +2316,16 @@ public final class RtsDevE2EHarness {
                 probe = new LiquidCommanderScreen(LiquidCommanderScreen.Route.CRAFTING);
             }
             case 4 -> { probe.openCraftingSubTab("tree"); return; }
-            case 5 -> { probe.openCraftingSubTab("pinned"); return; }
+            case 5 -> { probe.openCraftingSubTab("patterns"); return; }
             case 6 -> {
                 if (com.gtnhrts.compat.nei.NeiPlanExport.available()) {
                     int[] panel = probe.getPanelBoundsMc();
                     var queue = ProductionQueue.get();
                     var original = queue.getSelectedEntry();
                     int count = original.getCount();
+                    // Click the same New pattern button the player uses, including after a tree visit.
+                    clickCommander(-22, 59, 0);
+                    assertCheck(probe.isPatternEditor(), "The New pattern button enters target selection");
                     boolean handled = probe.isPatternEditor() && new com.gtnhrts.compat.nei.RtsNeiGuiHandler()
                             .handleDragNDrop(probe, panel[0] + panel[2] / 2, panel[1] + panel[3] / 2, stack.copy(), 0);
                     assertCheck(handled && mc.currentScreen instanceof codechicken.nei.recipe.GuiRecipe<?>
@@ -2269,12 +2359,23 @@ public final class RtsDevE2EHarness {
                 probe.handleModalKeyTyped('1', org.lwjgl.input.Keyboard.KEY_1);
                 probe.handleModalKeyTyped('3', org.lwjgl.input.Keyboard.KEY_3);
                 probe.handleModalKeyTyped('0', org.lwjgl.input.Keyboard.KEY_0);
+                var queue = ProductionQueue.get();
+                var selected = queue.getSelectedEntry();
                 var rect = probe.getOverlayAvoidRectMc();
-                if (rect != null) probe.handleModalMouseClicked(rect[0] + rect[2] / 4, rect[1] + rect[3] - rect[3] / 20, 0);
-                var queued = ProductionQueue.get().getSelectedEntry();
-                assertCheck(!probe.isModalOpen() && queued != null && queued.getCount() == 130
-                                && ProductionQueue.get().size() == 2 && !TaskManager.get().terminalBusy(),
-                        "Quantity input and Add to queue append exactly 130 items without starting a task");
+                if (rect != null) probe.handleModalMouseClicked(rect[0] + rect[2] * 37 / 100, rect[1] + rect[3] - rect[3] / 20, 0);
+                assertCheck(!probe.isModalOpen() && queue.getSelectedEntry() == selected && queue.size() == 1,
+                        "Crafting tree button inspects 130 sticks without submitting a new order");
+                var sticks = new ItemStack(Items.stick);
+                var picker = StandaloneQuantityPickerOverlay.get();
+                picker.open(ItemKeyAdapter.fromStack(sticks), sticks, null);
+                picker.handleKeyTyped('1', org.lwjgl.input.Keyboard.KEY_1, false, false);
+                picker.handleKeyTyped('3', org.lwjgl.input.Keyboard.KEY_3, false, false);
+                picker.handleKeyTyped('0', org.lwjgl.input.Keyboard.KEY_0, false, false);
+                picker.handleKeyTyped('\r', org.lwjgl.input.Keyboard.KEY_RETURN, false, true);
+                var queued = queue.getSelectedEntry();
+                assertCheck(!StandaloneQuantityPickerOverlay.isOpen() && queued != null && queued.getCount() == 130
+                                && queue.size() == 2 && queue.getEntries().get(0) == selected && !TaskManager.get().terminalBusy(),
+                        "Ctrl+Enter appends exactly 130 items without starting or replacing a task");
                 probe.navigate(LiquidCommanderScreen.Route.CRAFTING);
                 return;
             }
@@ -2300,7 +2401,7 @@ public final class RtsDevE2EHarness {
             case 23 -> {
                 probe.handleModalKeyTyped('\r', org.lwjgl.input.Keyboard.KEY_RETURN);
                 assertCheck(!probe.isModalOpen() && ProductionQueue.get().size() == 2,
-                        "Opening the materials review does not submit the request");
+                        "Enter opens the detached crafting tree without submitting the request");
                 return;
             }
             case 24 -> { probe.openCraftingSubTab("queue"); return; }
@@ -2343,10 +2444,10 @@ public final class RtsDevE2EHarness {
                     var ref = codechicken.nei.recipe.RecipeHandlerRef.of(handler, 0);
                     new RtsRecipeButton(ref, 20, 20, true).mouseReleased(22, 22);
                     assertCheck(!StandaloneQuantityPickerOverlay.isOpen() && before == queue.size(),
-                            "An expired NEI S button cannot start a new order on " + machine);
+                            "An expired NEI selection cannot start a new order on " + machine);
                     if (StandaloneQuantityPickerOverlay.isOpen()) StandaloneQuantityPickerOverlay.get().close();
                     new RtsRecipeButton(ref, 20, 20, false).mouseReleased(22, 22);
-                    assertCheck(StandaloneQuantityPickerOverlay.isOpen(), "R opens the quantity picker for " + machine);
+                    assertCheck(StandaloneQuantityPickerOverlay.isOpen(), "NEI plus opens a preview for " + machine);
                     boolean assembler = "gt.recipe.assembler".equals(machine);
                     var picker = StandaloneQuantityPickerOverlay.get();
                     picker.handleKeyTyped('\0', org.lwjgl.input.Keyboard.KEY_UP, !assembler, assembler);
@@ -2368,11 +2469,11 @@ public final class RtsDevE2EHarness {
                         try {
                             new RtsRecipeButton(ref, 20, 20, false).mouseReleased(22, 22);
                             assertCheck(!StandaloneQuantityPickerOverlay.isOpen() && queue.recipeForRepeat(order) == null,
-                                    "Disabled recipes cannot be reused via R or a repeat order");
+                                    "Disabled recipes cannot be reused via the plus button or a repeat order");
                             queue.beginRecipeResolution(order, key, chest);
                             new RtsRecipeButton(ref, 20, 20, true).mouseReleased(22, 22);
                             assertCheck(queue.isResolvingRecipe() && pin.equals(order.getPinnedRecipeOverride()),
-                                    "A disabled NEI recipe cannot replace the original choice through S");
+                                    "A disabled NEI recipe cannot replace the original choice in the tree");
                         } finally {
                             queue.clearPendingResolution();
                             queue.restoreRecipe(PinnedRecipeSpec.recipeIdentityOf(pin));
@@ -2383,9 +2484,10 @@ public final class RtsDevE2EHarness {
                         assertCheck(!queue.isResolvingRecipe() && queue.size() == before + 1
                                         && order.getPinnedRecipeOverride() == null
                                         && PinnedRecipeSpec.matchesExactRecipe(selected, queue.recipeForRepeat(order)),
-                                "S applies the restored recipe to the existing order without starting a new one");
+                                "Confirming applies the restored recipe to the existing order without starting a new one");
                     }
                 }
+                if (probe.isModalOpen()) probe.handleModalKeyTyped((char) 0, org.lwjgl.input.Keyboard.KEY_ESCAPE);
                 return;
             }
             case 28 -> {
@@ -2430,6 +2532,184 @@ public final class RtsDevE2EHarness {
                         "Discarding a quantity never changes the selected order or adds a task");
                 return;
             }
+            case 35 -> {
+                var queue = ProductionQueue.get();
+                beforeTree = queue.size();
+                beforeTreeSelection = queue.getSelectedEntry();
+                var furnace = InGameRecipeSource.get().enabledProductionRecipes(item).stream()
+                        .filter(recipe -> recipe.isCraftingRecipe() && recipe.primaryOutputCount == 1).findFirst();
+                String pin = furnace.map(PinnedRecipeSpec::encodeIndexedChoice).orElse(null);
+                probe.openQuantityPicker(item, stack, pin);
+                probe.handleModalKeyTyped('2', org.lwjgl.input.Keyboard.KEY_2);
+                probe.handleModalKeyTyped('\r', org.lwjgl.input.Keyboard.KEY_RETURN);
+                assertCheck(!probe.isModalOpen() && queue.size() == beforeTree && queue.getSelectedEntry() == beforeTreeSelection,
+                        "Preview Enter opens a pinned tree without adding or selecting an order");
+                return;
+            }
+            case 36 -> {
+                clickTreeProduct();
+                return;
+            }
+            case 37 -> {
+                var ui = commanderWidgets();
+                var actions = commanderHits(ui, "popupHits").stream().filter(hit -> hit.h == 26).toList();
+                var materials = actions.stream().filter(hit -> hit.w > 26).findFirst().orElse(null);
+                assertCheck(materials != null && actions.size() == (cpw.mods.fml.common.Loader.isModLoaded("NotEnoughItems") ? 2 : 1),
+                        "The product offers material editing and NEI without a filter or automatic preferences");
+                if (materials != null) ui.handleMouseClicked(materials.x + materials.w / 2, materials.y + 13, 0);
+                assertCheck(probe.isModalOpen(), "The material action opens the pattern editor");
+                return;
+            }
+            case 38 -> {
+                int[] rect = probe.getOverlayAvoidRectMc();
+                assertCheck(rect != null && Math.abs(2 * rect[0] + rect[2] - probe.width) <= 3
+                                && Math.abs(2 * rect[1] + rect[3] - probe.height) <= 3,
+                        "The pattern editor is centered and reports its bounds to NEI");
+                probe.handleModalKeyTyped((char) 0, org.lwjgl.input.Keyboard.KEY_ESCAPE);
+                assertCheck(!probe.isModalOpen(), "Escape returns to the same tree");
+                return;
+            }
+            case 39 -> {
+                if (cpw.mods.fml.common.Loader.isModLoaded("NotEnoughItems")) clickTreeProduct();
+                return;
+            }
+            case 40 -> {
+                if (cpw.mods.fml.common.Loader.isModLoaded("NotEnoughItems")) {
+                    var ui = commanderWidgets();
+                    var recipes = commanderHits(ui, "popupHits").stream()
+                            .filter(hit -> hit.w == 26 && hit.h == 26).findFirst().orElse(null);
+                    if (recipes != null) ui.handleMouseClicked(recipes.x + 13, recipes.y + 13, 0);
+                    var draft = ProductionQueue.get().pendingDraft();
+                    assertCheck(mc.currentScreen instanceof codechicken.nei.recipe.GuiCraftingRecipe
+                                    && draft != null && draft.target.equals(item) && draft.getCount() == 2,
+                            "NEI header opens recipes for the draft output, not its usages");
+                    ProductionQueue.get().clearPendingResolution();
+                    if (mc.currentScreen != probe) mc.displayGuiScreen(probe);
+                }
+                return;
+            }
+            case 41 -> {
+                probe.openCraftingSubTab("patterns");
+                return;
+            }
+            case 42 -> {
+                var queue = ProductionQueue.get();
+                assertCheck(queue.size() == beforeTree && queue.getSelectedEntry() == beforeTreeSelection
+                                && !TaskManager.get().terminalBusy(),
+                        "Viewing a different quantity and returning from the pattern tree leaves the queue unchanged");
+                probe.openCraftingSubTab("queue");
+                editedOrder = queue.getEntries().get(0);
+                return;
+            }
+            case 43, 46, 48, 52 -> {
+                clickCommander(72, homeRowY(0), 1);
+                assertCheck(commanderWidgets().isPopupOpen("home_order_menu"), "Right-click on an overview order opens its menu");
+                return;
+            }
+            case 44 -> { clickOrderCommand(0); return; } // Edit exact quantity
+            case 45 -> {
+                assertCheck(probe.isModalOpen(), "Quantity editor is open on the first order");
+                probe.handleModalKeyTyped('4', org.lwjgl.input.Keyboard.KEY_4);
+                probe.handleModalKeyTyped('\r', org.lwjgl.input.Keyboard.KEY_RETURN);
+                assertCheck(editedOrder.getCount() == 4 && !probe.isModalOpen() && ProductionQueue.get().size() == beforeTree,
+                        "Editing the quantity updates the original row in place");
+                return;
+            }
+            case 47 -> {
+                clickOrderCommand(1); // +1
+                assertCheck(editedOrder.getCount() == 5, "An additional unit goes to the same order");
+                return;
+            }
+            case 49 -> {
+                clickOrderCommand(2); // The first row has only Move down.
+                assertCheck(ProductionQueue.get().getEntries().get(1) == editedOrder, "Move down preserves order identity");
+                return;
+            }
+            case 50 -> { clickCommander(72, homeRowY(1), 1); return; }
+            case 51 -> {
+                clickOrderCommand(2); // Move up
+                assertCheck(ProductionQueue.get().getEntries().get(0) == editedOrder, "Move up restores the previous position");
+                return;
+            }
+            case 53 -> {
+                clickOrderCommand(-1);
+                var queue = ProductionQueue.get();
+                assertCheck(queue.size() == beforeTree - 1 && queue.findByEntryId(editedOrder.entryId) == null,
+                        "Remove deletes the chosen order only");
+                return;
+            }
+            case 54 -> {
+                clickCommander(72, homeRowY(0), 0);
+                var queue = ProductionQueue.get();
+                assertCheck(queue.getSelectedEntry() == queue.getEntries().get(0) && !commanderWidgets().isPopupOpen()
+                                && !probe.isModalOpen(), "Left-click opens the selected order directly");
+                return;
+            }
+            case 55 -> {
+                var chest = new ItemStack(Blocks.chest);
+                var output = ItemKeyAdapter.fromStack(chest);
+                var recipe = InGameRecipeSource.get().enabledProductionRecipes(output).stream()
+                        .filter(r -> r.isCraftingRecipe() && r.inputs.stream().anyMatch(i ->
+                                i.alternatives.stream().anyMatch(k -> k.registryId.equals("minecraft:planks"))))
+                        .findFirst().orElseThrow();
+                chestRecipe = recipe;
+                woodOrder = new ProductionQueue.QueueEntry(output, chest, 2, PinnedRecipeSpec.encodeIndexedChoice(recipe));
+                probe.openPatternTree(woodOrder);
+                return;
+            }
+            case 56, 59 -> {
+                var ui = commanderWidgets();
+                // This scene may also plan logs below the planks. The second product row is the chest's input.
+                var nodes = commanderHits(ui, "hits").stream()
+                        .filter(hit -> hit.onRightClick != null && hit.w >= 24 && Math.abs(hit.w - hit.h) <= 1).toList();
+                int productWidth = nodes.stream().mapToInt(hit -> hit.w).max().orElse(0);
+                var child = nodes.stream().filter(hit -> hit.w == productWidth)
+                        .sorted(java.util.Comparator.comparingInt(hit -> hit.y)).skip(1).findFirst().orElse(null);
+                if (child != null) ui.handleMouseClicked(child.x + child.w / 2, child.y + child.h / 2, 0);
+                assertCheck(ui.isPopupOpen("craft_diagnostic_choices"), "A plank in a chest tree opens material and recipe options");
+                return;
+            }
+            case 57, 60 -> {
+                var ui = commanderWidgets();
+                var material = commanderHits(ui, "popupHits").stream()
+                        .filter(hit -> hit.h == 26 && hit.w > 26).findFirst().orElse(null);
+                if (material != null) ui.handleMouseClicked(material.x + 10, material.y + 13, 0);
+                assertCheck(probe.isModalOpen(), "Replace input opens the parent material slot directly");
+                return;
+            }
+            case 58 -> {
+                probe.handleModalKeyTyped((char) 0, org.lwjgl.input.Keyboard.KEY_ESCAPE);
+                assertCheck(probe.isModalOpen(), "Going back from the input picker returns to the chest recipe");
+                probe.handleModalKeyTyped((char) 0, org.lwjgl.input.Keyboard.KEY_ESCAPE);
+                assertCheck(!probe.isModalOpen() && ProductionQueue.get().size() == beforeTree - 1,
+                        "Abandoning a material change leaves the queue untouched");
+                return;
+            }
+            case 61 -> {
+                String name = new ItemStack(Blocks.planks, 1, 2).getDisplayName();
+                for (char c : name.toCharArray()) probe.handleModalKeyTyped(c, 0);
+                assertCheck(probe.isModalOpen(), "Typing the local birch name keeps material search active");
+                return;
+            }
+            case 62 -> {
+                clickPatternEditor(0.36, 96);
+                assertCheck(probe.isModalOpen(), "Choosing a search result returns to the material editor");
+                return;
+            }
+            case 63 -> {
+                clickPatternEditor(0.75, -23);
+                var queue = ProductionQueue.get();
+                String pin = ProductionQueue.lookupPinnedValue(queue.getEffectivePinnedRecipes(woodOrder), woodOrder.target);
+                var stepWithWood = PinnedRecipeSpec.narrowStepToPinnedInputs(chestRecipe, pin);
+                ItemKey birch = ItemKeyAdapter.fromStack(new ItemStack(Blocks.planks, 1, 2));
+                assertCheck(!probe.isModalOpen() && stepWithWood.inputs.stream()
+                                .filter(input -> input.alternatives.equals(List.of(birch)))
+                                .mapToInt(input -> input.count).sum() == 8,
+                        "Applying the searched wood locks all eight chest planks to birch");
+                assertCheck(woodOrder.getCount() == 2 && queue.size() == beforeTree - 1,
+                        "Applying the ingredient keeps the requested quantity without submitting the order");
+                return;
+            }
             default -> {
                 com.gtnhrts.RtsConfig.uiCombinedTerminal = initialCombined;
                 mc.displayGuiScreen(null);
@@ -2440,6 +2720,87 @@ public final class RtsDevE2EHarness {
             }
         }
         mc.displayGuiScreen(probe);
+    }
+
+    private int homeRowY(int index) {
+        int[] box = probe.getPanelBoundsMc();
+        int w = com.gtnhrts.ui.glass.UiScaleFrame.fromMcGuiX(box[2], probe.width);
+        int h = com.gtnhrts.ui.glass.UiScaleFrame.fromMcGuiY(box[3], probe.height);
+        return Math.max(30, Math.min(38, h / 18)) + (w < 604 || h < 379 ? 34 : 0) + 68 + index * 44;
+    }
+
+    private void clickPatternEditor(double column, int fromTop) {
+        int[] box = probe.getOverlayAvoidRectMc();
+        if (box == null) {
+            assertCheck(false, "Expected to click an open material editor");
+            return;
+        }
+        int x = box[0] + (int) (column * box[2]);
+        int y = box[1] + (fromTop < 0 ? box[3] : 0)
+                + com.gtnhrts.ui.glass.UiScaleFrame.toMcGuiY(fromTop, probe.height);
+        clickCommanderAt(x, y, 0);
+    }
+
+    /** Uses the actual Minecraft screen event path and virtual GUI scale, including releases. */
+    private void clickCommander(int fromLeft, int fromTop, int button) {
+        int[] box = probe.getPanelBoundsMc();
+        int x = box[0] + (fromLeft < 0 ? box[2] : 0) + com.gtnhrts.ui.glass.UiScaleFrame.toMcGuiX(fromLeft, probe.width);
+        int y = box[1] + com.gtnhrts.ui.glass.UiScaleFrame.toMcGuiY(fromTop, probe.height);
+        clickCommanderAt(x, y, button);
+    }
+
+    private void clickCommanderAt(int x, int y, int button) {
+        try {
+            for (String name : List.of("mouseClicked", "mouseMovedOrUp")) {
+                var event = LiquidCommanderScreen.class.getDeclaredMethod(name, int.class, int.class, int.class);
+                event.setAccessible(true);
+                event.invoke(probe, x, y, button);
+            }
+        } catch (ReflectiveOperationException e) {
+            throw new IllegalStateException("Cannot exercise the commander mouse handler", e);
+        }
+    }
+
+    private void clickOrderCommand(int index) {
+        var ui = commanderWidgets();
+        var commands = commanderHits(ui, "popupHits");
+        int selected = index < 0 ? commands.size() - 1 : index;
+        if (selected >= 0 && selected < commands.size()) {
+            var row = commands.get(selected);
+            ui.handleMouseClicked(row.x + row.w / 2, row.y + row.h / 2, 0);
+        }
+        assertCheck(!commands.isEmpty() && !ui.isPopupOpen(), "The selected order action dismisses its menu");
+    }
+
+    private void clickTreeProduct() {
+        var ui = commanderWidgets();
+        var root = commanderHits(ui, "hits").stream()
+                .filter(hit -> hit.onRightClick != null && hit.w >= 20 && Math.abs(hit.w - hit.h) <= 1)
+                .min(java.util.Comparator.comparingInt(hit -> hit.y)).orElse(null);
+        if (root != null) ui.handleMouseClicked(root.x + root.w / 2, root.y + root.h / 2, 0);
+        assertCheck(ui.isPopupOpen("craft_diagnostic_choices"),
+                "The product tile in a detached pattern tree opens recipe choices");
+    }
+
+    private LiquidWidgets commanderWidgets() {
+        try {
+            var field = LiquidCommanderScreen.class.getDeclaredField("ui");
+            field.setAccessible(true);
+            return (LiquidWidgets) field.get(probe);
+        } catch (ReflectiveOperationException e) {
+            throw new IllegalStateException("Cannot inspect commander widgets", e);
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private static List<LiquidWidgets.HitZone> commanderHits(LiquidWidgets ui, String fieldName) {
+        try {
+            var field = LiquidWidgets.class.getDeclaredField(fieldName);
+            field.setAccessible(true);
+            return List.copyOf((List<LiquidWidgets.HitZone>) field.get(ui));
+        } catch (ReflectiveOperationException e) {
+            throw new IllegalStateException("Cannot inspect commander hit areas", e);
+        }
     }
 
     private void checkExplorationReopen(Minecraft mc) {
@@ -2760,7 +3121,7 @@ public final class RtsDevE2EHarness {
                 bs.getUnifiedDock().setActiveTab(UnifiedCommandDock.DockTab.STATIONS);
             } else if (stageTicks == 52) {
                 takeShot(mc, "e2e_proj_02b_unified_dock_stations.png");
-                // 使用真实的铁块生产方案预览配方树标签页（GTNH Planner 点阵黑曜石画布 + 物料清单 BoM！）
+                // 使用真实的铁块生产方案预览合成树和材料清单。
                 BuilderScreen bs = (BuilderScreen) mc.currentScreen;
                 ItemStack ironBlockSt = new ItemStack(Blocks.iron_block, 1, 0);
                 ProductionQueue.get().clear();

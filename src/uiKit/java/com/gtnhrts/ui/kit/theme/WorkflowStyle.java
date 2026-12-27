@@ -7,54 +7,54 @@ package com.gtnhrts.ui.kit.theme;
  * 生产和离屏 renderer 共用这些结果，避免同一条工作流在两侧形成不同的警告层级。</p>
  */
 public final class WorkflowStyle {
-    public static final UiColor ACTIVE_BACKGROUND = new UiColor(0xFF26282D);
-    public static final UiColor ACTIVE_HOVER_BACKGROUND = new UiColor(0xFF2D2F35);
-    public static final UiColor ACTIVE_BORDER = new UiColor(0xFF52545C);
-    public static final UiColor ACTIVE_TEXT = new UiColor(0xFFE8E9EE);
-    public static final UiColor ACTIVE_PROGRESS_TRACK = new UiColor(0xFF1A1C20);
-    public static final UiColor ACTIVE_PROGRESS_FILL = new UiColor(0xFF22D3EE);
-    public static final UiColor ACTIVE_PROGRESS_BORDER = new UiColor(0xFF4A4C54);
-    public static final UiColor ACTIVE_DARK_BORDER = new UiColor(0xFF111317);
-    public static final UiColor ACTIVE_PROGRESS_DARK_BORDER = new UiColor(0xFF111317);
-    public static final UiColor ACTIVE_PROGRESS_TEXT = new UiColor(0xFFE8E9EE);
+    public static final UiColor ACTIVE_BACKGROUND = UiTone.PANEL.color;
+    public static final UiColor ACTIVE_HOVER_BACKGROUND = UiTone.HOVER.color;
+    public static final UiColor ACTIVE_BORDER = UiTone.BORDER.color;
+    public static final UiColor ACTIVE_TEXT = UiTone.TEXT.color;
+    public static final UiColor ACTIVE_PROGRESS_TRACK = UiTone.INPUT.color;
+    public static final UiColor ACTIVE_PROGRESS_FILL = UiTone.OK_HOVER.color;
+    public static final UiColor ACTIVE_PROGRESS_BORDER = UiTone.OK_EDGE.color;
+    public static final UiColor ACTIVE_DARK_BORDER = UiTone.SHADOW.color;
+    public static final UiColor ACTIVE_PROGRESS_DARK_BORDER = UiTone.SHADOW.color;
+    public static final UiColor ACTIVE_PROGRESS_TEXT = UiTone.TEXT.color;
 
-    public static final UiColor SUSPENDED_BACKGROUND = new UiColor(0xFF2C2A24);
-    public static final UiColor SUSPENDED_HOVER_BACKGROUND = new UiColor(0xFF3A3528);
-    public static final UiColor SUSPENDED_BORDER = new UiColor(0xFFE0A63A);
-    public static final UiColor SUSPENDED_TEXT = new UiColor(0xFFFFD257);
-    public static final UiColor SUSPENDED_PROGRESS_TRACK = new UiColor(0xFF1A1C20);
-    public static final UiColor SUSPENDED_PROGRESS_FILL = new UiColor(0xFFE0A63A);
-    public static final UiColor SUSPENDED_PROGRESS_BORDER = new UiColor(0xFF52462B);
-    public static final UiColor SUSPENDED_DARK_BORDER = new UiColor(0xFF111317);
-    public static final UiColor SUSPENDED_PROGRESS_DARK_BORDER = new UiColor(0xFF111317);
-    public static final UiColor SUSPENDED_PROGRESS_TEXT = new UiColor(0xFFE8E9EE);
+    public static final UiColor SUSPENDED_BACKGROUND = UiTone.WARN_FILL.color;
+    public static final UiColor SUSPENDED_HOVER_BACKGROUND = UiTone.WARN_HOVER.color;
+    public static final UiColor SUSPENDED_BORDER = UiTone.WARN.color;
+    public static final UiColor SUSPENDED_TEXT = UiTone.WARN.color;
+    public static final UiColor SUSPENDED_PROGRESS_TRACK = UiTone.INPUT.color;
+    public static final UiColor SUSPENDED_PROGRESS_FILL = UiTone.WARN_HOVER.color;
+    public static final UiColor SUSPENDED_PROGRESS_BORDER = UiTone.WARN.color;
+    public static final UiColor SUSPENDED_DARK_BORDER = UiTone.SHADOW.color;
+    public static final UiColor SUSPENDED_PROGRESS_DARK_BORDER = UiTone.SHADOW.color;
+    public static final UiColor SUSPENDED_PROGRESS_TEXT = UiTone.TEXT.color;
 
-    public static final UiColor PROTECTED_BACKGROUND = new UiColor(0xFF26383E);
-    public static final UiColor PROTECTED_HOVER_BACKGROUND = new UiColor(0xFF2E4750);
-    public static final UiColor PROTECTED_BORDER = new UiColor(0xFF22D3EE);
-    public static final UiColor PROTECTED_TEXT = new UiColor(0xFFE8E9EE);
-    public static final UiColor PROTECTED_PROGRESS_FILL = new UiColor(0xFF22D3EE);
-    public static final UiColor PROTECTED_PROGRESS_BORDER = new UiColor(0xFF4A4C54);
+    public static final UiColor PROTECTED_BACKGROUND = UiTone.SELECTED.color;
+    public static final UiColor PROTECTED_HOVER_BACKGROUND = UiTone.SELECTED_HOVER.color;
+    public static final UiColor PROTECTED_BORDER = UiTone.ACCENT_EDGE.color;
+    public static final UiColor PROTECTED_TEXT = UiTone.ACCENT.color;
+    public static final UiColor PROTECTED_PROGRESS_FILL = UiTone.ACCENT_FILL.color;
+    public static final UiColor PROTECTED_PROGRESS_BORDER = UiTone.ACCENT_EDGE.color;
 
-    public static final UiColor PROTECT_IDLE_BACKGROUND = new UiColor(0xFF26282D);
-    public static final UiColor PROTECT_IDLE_HOVER_BACKGROUND = new UiColor(0xFF36383F);
-    public static final UiColor PROTECT_ACTIVE_BACKGROUND = new UiColor(0xFF1D3840);
-    public static final UiColor PROTECT_ACTIVE_HOVER_BACKGROUND = new UiColor(0xFF254A54);
-    public static final UiColor PROTECT_IDLE_TEXT = new UiColor(0xFF9A9CA4);
-    public static final UiColor BUTTON_TEXT = new UiColor(0xFFE8E9EE);
+    public static final UiColor PROTECT_IDLE_BACKGROUND = UiTone.RAISED.color;
+    public static final UiColor PROTECT_IDLE_HOVER_BACKGROUND = UiTone.HOVER.color;
+    public static final UiColor PROTECT_ACTIVE_BACKGROUND = UiTone.SELECTED.color;
+    public static final UiColor PROTECT_ACTIVE_HOVER_BACKGROUND = UiTone.SELECTED_HOVER.color;
+    public static final UiColor PROTECT_IDLE_TEXT = UiTone.SECONDARY.color;
+    public static final UiColor BUTTON_TEXT = UiTone.TEXT.color;
 
-    public static final UiColor RESUME_BACKGROUND = new UiColor(0xFF1F3C30);
-    public static final UiColor RESUME_HOVER_BACKGROUND = new UiColor(0xFF295040);
-    public static final UiColor RESUME_BORDER = new UiColor(0xFF5EE9B5);
-    public static final UiColor RESUME_DARK_BORDER = new UiColor(0xFF111317);
-    public static final UiColor SUSPENDED_RESUME_DARK_BORDER = new UiColor(0xFF111317);
-    public static final UiColor PAUSE_BACKGROUND = new UiColor(0xFF3F3622);
-    public static final UiColor PAUSE_HOVER_BACKGROUND = new UiColor(0xFF52462B);
-    public static final UiColor PAUSE_BORDER = new UiColor(0xFFFFD257);
-    public static final UiColor DELETE_BACKGROUND = new UiColor(0xFF422226);
-    public static final UiColor DELETE_HOVER_BACKGROUND = new UiColor(0xFF582C32);
-    public static final UiColor DELETE_BORDER = new UiColor(0xFFE05252);
-    public static final UiColor DELETE_DARK_BORDER = new UiColor(0xFF111317);
+    public static final UiColor RESUME_BACKGROUND = UiTone.OK_FILL.color;
+    public static final UiColor RESUME_HOVER_BACKGROUND = UiTone.OK_HOVER.color;
+    public static final UiColor RESUME_BORDER = UiTone.OK_EDGE.color;
+    public static final UiColor RESUME_DARK_BORDER = UiTone.SHADOW.color;
+    public static final UiColor SUSPENDED_RESUME_DARK_BORDER = UiTone.SHADOW.color;
+    public static final UiColor PAUSE_BACKGROUND = UiTone.WARN_FILL.color;
+    public static final UiColor PAUSE_HOVER_BACKGROUND = UiTone.WARN_HOVER.color;
+    public static final UiColor PAUSE_BORDER = UiTone.WARN.color;
+    public static final UiColor DELETE_BACKGROUND = UiTone.DANGER_FILL.color;
+    public static final UiColor DELETE_HOVER_BACKGROUND = UiTone.DANGER_HOVER.color;
+    public static final UiColor DELETE_BORDER = UiTone.DANGER.color;
+    public static final UiColor DELETE_DARK_BORDER = UiTone.SHADOW.color;
 
     private WorkflowStyle() {
     }

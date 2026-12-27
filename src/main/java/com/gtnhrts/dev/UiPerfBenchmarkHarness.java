@@ -142,7 +142,7 @@ public final class UiPerfBenchmarkHarness {
                 mc.displayGuiScreen(new LiquidCommanderScreen(LiquidCommanderScreen.Route.SPECIAL));
             }
         }));
-        scenarios.add(new Scenario("S6_CONSOLE_TRM_CRAFTING", "控制台 · TRM-UI 深色 合成队列页", "ui_perf_05_trm_dark_crafting.png", new Runnable() {
+        scenarios.add(new Scenario("S6_CONSOLE_TRM_CRAFTING", "控制台 · TRM-UI 深色 样板页", "ui_perf_05_trm_dark_crafting.png", new Runnable() {
             @Override
             public void run() {
                 RtsConfig.showHud = true;

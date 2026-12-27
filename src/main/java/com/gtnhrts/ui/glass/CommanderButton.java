@@ -21,10 +21,9 @@ public final class CommanderButton extends GuiButton {
                 && mouseX < xPosition + width && mouseY < yPosition + height;
         var p = CommanderSkin.palette();
         boolean hover = enabled && field_146123_n;
-        if (primary && enabled) CommanderSkin.primary(p, xPosition, yPosition, width, height, hover);
-        else CommanderSkin.outline(p, xPosition, yPosition, width, height, hover);
-        int color = !enabled ? p.muted : primary ? p.onAccent() : hover ? p.trmAccentText() : p.ink;
+        if (primary) CommanderSkin.primary(p, xPosition, yPosition, width, height, hover, enabled, false);
+        else CommanderSkin.outline(p, xPosition, yPosition, width, height, hover, enabled, false);
         CommanderSkin.centeredLabel(RtsTrueTypeFont.bold(10), icon, displayString,
-                xPosition + width * .5, yPosition + height * .5, width - 8, color);
+                xPosition + width * .5, yPosition + height * .5 - .5, width - 8, CommanderSkin.buttonInk(enabled));
     }
 }

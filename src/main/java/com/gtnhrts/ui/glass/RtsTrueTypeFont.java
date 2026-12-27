@@ -77,8 +77,8 @@ public final class RtsTrueTypeFont {
     private static final boolean[] UNICODE_PAGE_PROBED = new boolean[256];
 
     private static final Object TABLE_LOCK = new Object();
-    // 槽位 0..3 = primaryFamily（字形样式 0..3），槽位 4..7 = monoFamily（字形样式 0..3）
-    private static final RtsTrueTypeFont[][] FAST_TABLE = new RtsTrueTypeFont[8][MAX_FAST_SIZE_KEY + 1];
+    // 两套主题共用字形。0..3 正文，4..7 等宽，8 为格子内数量。
+    private static final RtsTrueTypeFont[][] FAST_TABLE = new RtsTrueTypeFont[9][MAX_FAST_SIZE_KEY + 1];
     private static final ConcurrentHashMap<String, RtsTrueTypeFont> FALLBACK_CACHE = new ConcurrentHashMap<>(16);
     private static final CopyOnWriteArrayList<RtsTrueTypeFont> ALL_FONTS = new CopyOnWriteArrayList<>();
 
@@ -91,6 +91,10 @@ public final class RtsTrueTypeFont {
 
     public static RtsTrueTypeFont bold(float cssSize) {
         return getFast(Font.BOLD, Font.BOLD, cssSize, false);
+    }
+
+    public static RtsTrueTypeFont quantity(float cssSize) {
+        return getFast(8, Font.PLAIN, cssSize, false);
     }
 
     public static RtsTrueTypeFont mono(float cssSize, boolean bold) {
@@ -303,7 +307,7 @@ public final class RtsTrueTypeFont {
                 inst = FAST_TABLE[slot][sizeKey];
                 if (inst == null) {
                     String fam = isMono ? monoFamily() : primaryFamily();
-                    inst = new RtsTrueTypeFont(fam, style, sizeKey * 0.5f, isMono);
+                    inst = new RtsTrueTypeFont(fam, style, sizeKey * 0.5f, isMono, slot == 8, true);
                     ALL_FONTS.add(inst);
                     FAST_TABLE[slot][sizeKey] = inst;
                 }
@@ -327,7 +331,7 @@ public final class RtsTrueTypeFont {
         String key = family + "|" + style + "|" + sizeKey + (isMono ? "|m" : "");
         RtsTrueTypeFont inst = FALLBACK_CACHE.get(key);
         if (inst == null) {
-            RtsTrueTypeFont created = new RtsTrueTypeFont(family, style, sizeKey * 0.5f, isMono);
+            RtsTrueTypeFont created = new RtsTrueTypeFont(family, style, sizeKey * 0.5f, isMono, false, true);
             RtsTrueTypeFont prev = FALLBACK_CACHE.putIfAbsent(key, created);
             if (prev != null) {
                 inst = prev;
@@ -379,6 +383,7 @@ public final class RtsTrueTypeFont {
             this.g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
             this.g.setRenderingHint(RenderingHints.KEY_FRACTIONALMETRICS, RenderingHints.VALUE_FRACTIONALMETRICS_ON);
             this.g.setRenderingHint(RenderingHints.KEY_RENDERING, RenderingHints.VALUE_RENDER_QUALITY);
+            this.g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR);
             this.g.setColor(Color.WHITE);
         }
 
@@ -400,6 +405,8 @@ public final class RtsTrueTypeFont {
     private final int style;
     private final float cssSize;
     private final boolean mono;
+    private final boolean quantity;
+    private final boolean packGlyphs;
     private final int atlasSize;
     private final Object rasterLock = new Object();
     private final Object widthCacheLock = new Object();
@@ -423,7 +430,9 @@ public final class RtsTrueTypeFont {
     private volatile ConcurrentHashMap<String, Float> widthGenCurrent = new ConcurrentHashMap<>(256);
     private volatile ConcurrentHashMap<String, Float> widthGenPrev = new ConcurrentHashMap<>(16);
 
-    private RtsTrueTypeFont(String family, int style, float cssSize, boolean mono) {
+    private RtsTrueTypeFont(String family, int style, float cssSize, boolean mono, boolean quantity, boolean packGlyphs) {
+        this.quantity = quantity;
+        this.packGlyphs = packGlyphs;
         this.family = family;
         this.style = style;
         this.cssSize = cssSize;
@@ -454,8 +463,8 @@ public final class RtsTrueTypeFont {
             AtlasPage first = new AtlasPage(atlasSize);
             first.g.setFont(this.awtFont);
             FontMetrics fm = first.g.getFontMetrics();
-            this.ascentPx = Math.max(2, fm.getAscent());
-            this.cellHeightPx = Math.max(px + 6, fm.getHeight() + 4);
+            this.ascentPx = Math.max(2, Math.round(px * 1.08f));
+            this.cellHeightPx = Math.round(px * 1.4f);
             this.lineHeight = this.cellHeightPx / OVERSAMPLE;
             pages.add(first);
             initialized = true;
@@ -577,7 +586,7 @@ public final class RtsTrueTypeFont {
      * 第 4 层 {@code unicode_page_XX.png} 位图兜底逻辑。
      */
     public static RtsTrueTypeFont createForcedFallbackFontForTest(Font forcedLatinFont, float cssSize) {
-        RtsTrueTypeFont inst = new RtsTrueTypeFont(forcedLatinFont.getFamily(), forcedLatinFont.getStyle(), cssSize, false);
+        RtsTrueTypeFont inst = new RtsTrueTypeFont(forcedLatinFont.getFamily(), forcedLatinFont.getStyle(), cssSize, false, false, false);
         synchronized (inst.rasterLock) {
             int px = Math.max(16, Math.round(cssSize * OVERSAMPLE));
             Font sized = forcedLatinFont.deriveFont(forcedLatinFont.getStyle(), (float) px);
@@ -962,7 +971,7 @@ public final class RtsTrueTypeFont {
             for (int pass = 1; pass >= 0; pass--) {
                 int col = LiquidGlassRenderer.modulateAlpha(pass == 1 ? shadow : label.color);
                 if ((col >>> 24) <= 1) continue;
-                double x = label.x + pass * label.scale, y = label.y + pass * label.scale;
+                double x = label.x + pass, y = label.y + pass;
                 boolean tinted = false;
                 for (int i = 0; i < label.text.length(); i++) {
                     Glyph gl = lookupGlyph(label.text.charAt(i));
@@ -1246,7 +1255,9 @@ public final class RtsTrueTypeFont {
             int pageIdx = pages.size() - 1;
             AtlasPage page = pages.get(pageIdx);
             int px = Math.max(16, Math.round(cssSize * OVERSAMPLE));
-            Font chosen = chooseDisplayableFontLocked(ch);
+            boolean smallDigit = quantity && CozyGlyphs.hasSmallDigit(ch);
+            CozyGlyphs.Cell cozy = packGlyphs && !smallDigit ? CozyGlyphs.cell(ch) : null;
+            Font chosen = smallDigit || cozy != null ? awtFont : chooseDisplayableFontLocked(ch);
             boolean useUnicodeBitmap = (chosen == null);
             Font metricFont = chosen != null ? chosen : awtFont;
             page.g.setFont(metricFont);
@@ -1254,7 +1265,11 @@ public final class RtsTrueTypeFont {
             String s = String.valueOf(ch);
 
             int advPx;
-            if (useUnicodeBitmap) {
+            if (smallDigit) {
+                advPx = CozyGlyphs.digitWidth(px) + Math.max(1, Math.round(px * .10f));
+            } else if (cozy != null) {
+                advPx = cozy.advance(px, mono);
+            } else if (useUnicodeBitmap) {
                 int bmpAdv = measureUnicodeBitmapAdvancePx(px, ch);
                 if (bmpAdv > 0) {
                     advPx = bmpAdv;
@@ -1267,7 +1282,7 @@ public final class RtsTrueTypeFont {
             } else {
                 advPx = Math.max(2, fm.charWidth(ch));
             }
-            int drawW = useUnicodeBitmap
+            int drawW = cozy != null ? Math.max(px, advPx) + 4 : smallDigit || useUnicodeBitmap
                     ? (advPx + 4)
                     : Math.max(advPx + 4, fm.stringWidth(s) + 4);
             int drawH = cellHeightPx;
@@ -1294,7 +1309,13 @@ public final class RtsTrueTypeFont {
             int gx = page.cursorX;
             int gy = page.cursorY;
             boolean renderedBitmap = false;
-            if (useUnicodeBitmap) {
+            if (smallDigit) {
+                CozyGlyphs.drawDigit(page.g, ch, gx + 2, gy, px, drawH);
+                renderedBitmap = true;
+            } else if (cozy != null) {
+                cozy.draw(page.g, gx + 2, gy, px, drawH);
+                renderedBitmap = true;
+            } else if (useUnicodeBitmap) {
                 renderedBitmap = renderUnicodeBitmapGlyph(page.img, gx + 2, gy, drawH, px, style, ch);
             }
             if (!renderedBitmap) {

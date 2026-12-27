@@ -1,0 +1,242 @@
+package com.gtnhrts.ui.screen;
+
+import com.gtnhrts.production.recipe.ItemKey;
+import com.gtnhrts.production.recipe.ProductionPlan;
+import com.gtnhrts.production.recipe.ProductionQueue;
+import com.gtnhrts.production.recipe.ProductionQueue.QueueEntry;
+import com.gtnhrts.production.recipe.RecipeTreeNode;
+import org.junit.jupiter.api.Test;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.CompletableFuture;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+class PatternTreeDraftTest {
+    private static final ItemKey FRAME = ItemKey.of("test:frame");
+    private static final ItemKey PLATE = ItemKey.of("test:plate");
+    private final ProductionQueue queue = new ProductionQueue();
+    private final QueueEntry draft = new QueueEntry(FRAME, null, 2, "assemble");
+    private final List<CompletableFuture<ProductionPlan>> checks = new ArrayList<>();
+    private final PatternTreeDraft tree = new PatternTreeDraft(queue, row -> {
+        var result = new CompletableFuture<ProductionPlan>();
+        checks.add(result);
+        return result;
+    });
+
+    private static ProductionPlan ready(ItemKey target, int count) {
+        return ProductionPlan.ok(target, count, List.of(), Map.of(), Map.of(),
+                RecipeTreeNode.fromStock(target, count, false));
+    }
+
+    @Test void openingAndReturningCannotSelectMergeOrReserveAnOrder() {
+        queue.addOrIncrement(FRAME, null, 5);
+        var previous = queue.getSelectedEntry();
+        var previousPlan = ready(FRAME, 5);
+        previous.setLastPlan(previousPlan);
+        tree.open(draft);
+        assertSame(draft, tree.entry());
+        assertTrue(tree.pending());
+        assertEquals(-1, tree.confirm(false));
+        assertEquals(-1, tree.confirm(true));
+        assertSame(previous, queue.getSelectedEntry());
+        assertEquals(1, queue.size());
+        tree.clear();
+        tree.tick();
+        assertTrue(checks.get(0).isCancelled());
+        assertNull(tree.entry());
+        assertNull(tree.plan());
+        assertFalse(tree.pending());
+        assertEquals(1, checks.size());
+        assertEquals(List.of(previous), queue.getEntries());
+        assertEquals(5, previous.getCount());
+        assertSame(previousPlan, previous.getLastPlan());
+        tree.open(previous);
+        assertNull(tree.entry());
+        assertEquals(1, checks.size());
+    }
+
+    @Test void quantityChangeRetiresTheOldPlanAndChecksTheExactNewTargetAndAmount() {
+        tree.open(draft);
+        checks.get(0).complete(ready(FRAME, 2));
+        tree.count(2);
+        assertEquals(1, checks.size());
+        tree.count(7);
+        assertEquals(7, draft.getCount());
+        assertTrue(tree.pending());
+        assertNull(tree.plan());
+        assertEquals(-1, tree.confirm(true));
+        checks.get(1).complete(ready(FRAME, 2));
+        assertNull(tree.plan());
+        tree.refresh();
+        checks.get(2).complete(ready(PLATE, 7));
+        assertNull(tree.plan());
+        assertEquals(-1, tree.confirm(false));
+        tree.refresh();
+        var expected = ready(FRAME, 7);
+        checks.get(3).complete(expected);
+        assertSame(expected, tree.plan());
+        assertTrue(queue.isEmpty());
+        tree.clear();
+        assertTrue(queue.isEmpty());
+    }
+
+    @Test void lateCheckCannotReplaceTheCurrentResultEvenForTheSameTargetAndQuantity() {
+        var late = new CompletableFuture<ProductionPlan>() {
+            @Override public boolean cancel(boolean interrupt) { return false; }
+        };
+        var current = new CompletableFuture<ProductionPlan>();
+        var replacement = new QueueEntry(FRAME, null, 2, "alternative");
+        var view = new PatternTreeDraft(queue, row -> row == draft ? late : current);
+        view.open(draft);
+        view.open(replacement);
+        var expected = ready(FRAME, 2);
+        current.complete(expected);
+        assertTrue(late.complete(ready(FRAME, 2)));
+        assertSame(replacement, view.entry());
+        assertSame(expected, view.plan());
+        assertTrue(queue.isEmpty());
+    }
+
+    @Test void patternChangesBlockStaleConfirmationAndRequestOneFreshCheck() {
+        tree.open(draft);
+        checks.get(0).complete(ready(FRAME, 2));
+        queue.setRequirePatterns(!queue.requiresPatterns());
+        assertTrue(tree.pending());
+        assertNull(tree.plan());
+        assertEquals(-1, tree.confirm(false));
+        tree.tick();
+        tree.tick();
+        assertEquals(2, checks.size());
+        checks.get(1).completeExceptionally(new IllegalStateException("check interrupted"));
+        assertFalse(tree.pending());
+        assertNull(tree.plan());
+        assertEquals(-1, tree.confirm(true));
+        tree.refresh();
+        var fresh = ready(FRAME, 2);
+        checks.get(2).complete(fresh);
+        assertSame(fresh, tree.plan());
+    }
+
+    @Test void waitForStationScansAndIgnoreSupersededWorldInputs() {
+        var inputs = new java.util.concurrent.atomic.AtomicReference<>(new PatternTreeDraft.Environment(5, 7, 9, true));
+        var view = new PatternTreeDraft(queue, row -> {
+            var result = new CompletableFuture<ProductionPlan>();
+            checks.add(result);
+            return result;
+        }, inputs::get);
+        view.open(draft);
+        view.tick();
+        assertTrue(view.pending());
+        assertTrue(checks.isEmpty());
+        inputs.set(new PatternTreeDraft.Environment(5, 7, 9, false));
+        view.tick();
+        checks.get(0).complete(ready(FRAME, 2));
+        assertFalse(view.pending());
+        inputs.set(new PatternTreeDraft.Environment(6, 7, 9, false));
+        assertTrue(view.pending());
+        assertEquals(-1, view.confirm(true));
+        view.tick();
+        inputs.set(new PatternTreeDraft.Environment(6, 8, 9, false));
+        view.tick();
+        assertTrue(checks.get(1).isCancelled());
+        inputs.set(new PatternTreeDraft.Environment(6, 8, 10, false));
+        view.tick();
+        assertTrue(checks.get(2).isCancelled());
+        checks.get(3).complete(ready(FRAME, 2));
+        assertEquals(0, view.confirm(true));
+        assertEquals(1, queue.size());
+    }
+
+    @Test void temporaryChoicesSurviveConfirmationOnlyOnTheNewOrder() {
+        queue.replaceNeiFavorites(Map.of(PLATE.canonicalKey(), "hammer"));
+        queue.addOrIncrement(FRAME, null, 3);
+        var original = queue.getSelectedEntry();
+        var saved = Map.copyOf(queue.patterns());
+        long revision = queue.manualPinsRevision();
+        tree.open(draft);
+        draft.setRoutePin(PLATE, "bender");
+        draft.setRoutePin(FRAME, "weld");
+        tree.refresh();
+        assertTrue(checks.get(0).isCancelled());
+        checks.get(1).complete(ready(FRAME, 2));
+        assertEquals("bender", queue.getEffectivePinnedRecipes(draft).get(PLATE.canonicalKey()));
+        assertEquals("hammer", queue.getEffectivePinnedRecipes(original).get(PLATE.canonicalKey()));
+        assertEquals("weld", queue.recipeForRepeat(draft));
+        assertEquals(1, queue.size());
+        assertEquals(1, tree.confirm(true));
+        assertNull(tree.entry());
+        assertNull(tree.plan());
+        assertSame(draft, queue.getSelectedEntry());
+        assertTrue(draft.isManualTree());
+        assertNull(draft.getLastPlan());
+        assertEquals(2, draft.getCount());
+        assertEquals("bender", queue.getEffectivePinnedRecipes(queue.getSelectedEntry()).get(PLATE.canonicalKey()));
+        assertEquals("weld", queue.recipeForRepeat(queue.getSelectedEntry()));
+        assertEquals(3, original.getCount());
+        assertFalse(original.hasRoutePin(PLATE));
+        assertFalse(original.hasRoutePin(FRAME));
+        assertEquals(saved, queue.patterns());
+        assertEquals(revision, queue.manualPinsRevision());
+        assertEquals(-1, tree.confirm(false));
+        assertEquals(-1, queue.enqueueDraft(draft));
+        assertEquals(2, queue.size());
+    }
+
+    @Test void missingMaterialsAllowQueueingButDoNotAllowStarting() {
+        tree.open(draft);
+        var shortage = ProductionPlan.fail(FRAME, 2, Map.of(),
+                List.of(new ProductionPlan.MissingRequirement(PLATE, 4, "stock")),
+                RecipeTreeNode.missingLeaf(FRAME, 2, 0, false, "stock"), "stock");
+        checks.get(0).complete(shortage);
+        assertSame(shortage, tree.plan());
+        assertEquals(-1, tree.confirm(true));
+        assertTrue(queue.isEmpty());
+        assertEquals(0, tree.confirm(false));
+        assertSame(draft, queue.getSelectedEntry());
+        assertNull(draft.getLastPlan());
+    }
+
+    @Test void neiChoiceIsScopedToTheDetachedTreeEvenWhenTheQueueHasTheSameTarget() {
+        queue.addOrIncrement(FRAME, null, 2);
+        var previous = queue.getSelectedEntry();
+        previous.setRoutePin(PLATE, "press");
+        var previousPlan = ready(FRAME, 2);
+        previous.setLastPlan(previousPlan);
+        tree.open(draft);
+        checks.get(0).complete(ready(FRAME, 2));
+        queue.beginDraftResolution(draft, PLATE, null);
+        tree.suspend();
+        assertTrue(tree.pending());
+        assertNull(tree.plan());
+        assertEquals(-1, tree.confirm(true));
+        assertSame(draft, queue.pendingDraft());
+        assertEquals(PLATE, queue.getPendingResolutionKey());
+        queue.pinRecipeResolution(FRAME, FRAME, "unrelated", null);
+        assertEquals("assemble", queue.recipeForRepeat(draft));
+        var actual = ItemKey.of("test:plate", 3);
+        queue.pinRecipeResolution(PLATE, actual, "bender", "variant");
+        var returned = queue.pendingDraft();
+        queue.clearPendingResolution();
+        assertNull(queue.pendingDraft());
+        assertFalse(queue.isResolvingRecipe());
+        assertTrue(draft.hasRoutePin(PLATE));
+        assertFalse(draft.hasRoutePin(actual));
+        assertEquals("bender", queue.getEffectivePinnedRecipes(draft).get(PLATE.canonicalKey()));
+        assertEquals("press", queue.getEffectivePinnedRecipes(previous).get(PLATE.canonicalKey()));
+        assertSame(previousPlan, previous.getLastPlan());
+        assertSame(previous, queue.getSelectedEntry());
+        assertTrue(queue.patterns().isEmpty());
+        tree.open(returned);
+        assertTrue(tree.pending());
+        assertEquals(2, checks.size());
+        checks.get(1).complete(ready(FRAME, 2));
+        assertEquals(1, tree.confirm(false));
+        assertSame(draft, queue.getSelectedEntry());
+        assertEquals("bender", queue.getEffectivePinnedRecipes(draft).get(PLATE.canonicalKey()));
+        assertSame(previousPlan, previous.getLastPlan());
+        assertTrue(queue.patterns().isEmpty());
+    }
+}

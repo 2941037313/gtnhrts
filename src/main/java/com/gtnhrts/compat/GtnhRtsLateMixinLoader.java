@@ -23,16 +23,22 @@ public final class GtnhRtsLateMixinLoader implements ILateMixinLoader {
 
     @Override
     public List<String> getMixins(Set<String> loadedMods) {
+        return selectMixins(loadedMods, FMLLaunchHandler.side());
+    }
+
+    static List<String> selectMixins(Set<String> loadedMods, Side side) {
         List<String> mixins = new ArrayList<>();
         if (loadedMods == null || loadedMods.isEmpty()) return mixins;
         if (loadedMods.contains("muonium")) {
             mixins.add("muonium.MixinMuoniumIslandAmbientStatus");
         }
         // 启动环境尚未确定时，不加载依赖客户端类的库存与配方钩子。
-        if (FMLLaunchHandler.side() != Side.CLIENT) return mixins;
-        if (loadedMods.contains("serverutilities") && loadedMods.contains("navigator")) {
+        if (side != Side.CLIENT) return mixins;
+        if (loadedMods.contains("serverutilities")) {
             mixins.add("claims.MixinClaimRequest");
             mixins.add("claims.MixinClaimUpdate");
+            mixins.add("claims.MixinClaimMarker");
+            mixins.add("claims.MixinClaimChange");
         }
         if (loadedMods.contains("gregtech")) {
             mixins.add("gt.MixinControllerStatus");

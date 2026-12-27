@@ -36,27 +36,28 @@ public class LiquidGlassUiTest {
 
     @Test
     public void officialThemeCatalogAndGlassLookMath() {
-        assertEquals(2, RtsTheme.all().size(), "Must expose only TRM-UI Dark and TRM-UI Light themes");
+        assertEquals(2, RtsTheme.all().size(), "Expose both pack styles under the existing IDs");
         assertEquals("trm-dark", RtsTheme.byId("trm-dark").id);
         assertEquals("trm-light", RtsTheme.byId("trm-light").id);
-        assertEquals("trm-dark", RtsTheme.byId("unknown-legacy-id").id, "Legacy theme IDs must fall back to TRM Dark");
+        assertEquals("trm-dark", RtsTheme.byId("unknown-legacy-id").id, "Unknown IDs must fall back to dark iron");
         assertEquals(RtsTheme.GlassEngineMode.TRM, RtsTheme.byId("trm-dark").engine);
         assertEquals(RtsTheme.GlassEngineMode.TRM, RtsTheme.byId("trm-light").engine);
         assertFalse(RtsTheme.byId("trm-dark").trueGlass);
         assertFalse(RtsTheme.byId("trm-light").trueGlass);
         assertTrue(RtsTheme.byId("trm-dark").base.dark);
         assertFalse(RtsTheme.byId("trm-light").base.dark);
-        assertEquals("trm-dark", RtsConfig.uiThemeId, "Default UI theme should be Vulkan-safe TRM-UI Dark");
+        assertEquals("trm-dark", RtsConfig.uiThemeId, "Dark iron is the default palette");
 
-        // TRM-UI 语义化颜色令牌在亮色与暗色主题下均保持清晰区分度
+        // 保留旧 ID 与明暗方向，弹层也必须跟随对应材质风格。
         RtsTheme.Palette darkPal = RtsTheme.byId("trm-dark").base;
         RtsTheme.Palette lightPal = RtsTheme.byId("trm-light").base;
         assertNotEquals(darkPal.trmShellBg(), darkPal.trmWorkspaceBg());
         assertNotEquals(lightPal.trmShellBg(), lightPal.trmWorkspaceBg());
         assertEquals(0xFFFFFFFF, lightPal.trmSurface());
+        assertEquals(0xFF1F1008, darkPal.trmSurface());
         assertNotEquals(darkPal.trmOk(), lightPal.trmOk());
 
-        // 主题切换在 TRM 暗色与 TRM 亮色之间循环回绕
+        // 两套预设循环切换后应回到原来的 ID。
         String prevTheme = RtsConfig.uiThemeId;
         try {
             RtsConfig.uiThemeId = "trm-dark";
@@ -283,7 +284,7 @@ public class LiquidGlassUiTest {
         overlays.close();
         assertFalse(overlays.isOpen());
 
-        // 4. TRM 亮色与暗色语义化令牌均保持前景文字与背景面板的高对比度
+        // 4. CozyUI+ 使用浅色底板，实心紫色标记上的文字使用白色。
         RtsTheme.Palette light = RtsTheme.byId("trm-light").base;
         RtsTheme.Palette dark = RtsTheme.byId("trm-dark").base;
         assertNotEquals(light.trmSurface(), light.ink);

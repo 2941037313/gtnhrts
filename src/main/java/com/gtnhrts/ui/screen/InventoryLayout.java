@@ -29,8 +29,8 @@ record InventoryLayout(CommanderBounds search, CommanderBounds filters, Commande
         boolean wide = area.w() >= ONE_ROW_WIDTH;
         int gap = CommanderBounds.TOOL_GAP;
         int height = area.h() < 180 ? 20 : wide ? 28 : 26;
-        // The mode selector and queue shortcut must never shrink a one-line search below 180.
-        int searchWidth = Math.min(352, 180 + (height + gap) * 2 + Math.max(0, area.w() - ONE_ROW_WIDTH) / 3);
+        // Reserve the mode selector beside a search field at least 180 units wide.
+        int searchWidth = Math.min(352, 180 + height + gap + Math.max(0, area.w() - ONE_ROW_WIDTH) / 3);
         var search = wide ? area.top(height).left(searchWidth) : area.top(height);
         var filters = wide ? area.top(height).after(search.w() + gap) : area.below(height + gap).top(height);
         var content = area.below((height + gap) * (wide ? 1 : 2));

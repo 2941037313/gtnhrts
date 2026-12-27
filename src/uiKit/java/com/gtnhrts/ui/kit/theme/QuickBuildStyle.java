@@ -8,35 +8,35 @@ package com.gtnhrts.ui.kit.theme;
  * 与截图中展示的按钮长期长成两套视觉。</p>
  */
 public final class QuickBuildStyle {
-    public static final UiColor MODE_IDLE_BACKGROUND = new UiColor(0xFF26282D);
-    public static final UiColor MODE_HOVER_BACKGROUND = new UiColor(0xFF2D2F35);
-    public static final UiColor MODE_ACTIVE_BACKGROUND = new UiColor(0xFF3F3622);
-    public static final UiColor MODE_DISABLED_BACKGROUND = new UiColor(0xFF1A1C20);
-    public static final UiColor MODE_IDLE_BORDER = new UiColor(0xFF4A4C54);
-    public static final UiColor MODE_HOVER_BORDER = new UiColor(0xFF5A5C65);
-    public static final UiColor MODE_ACTIVE_BORDER = new UiColor(0xFFFFD257);
-    public static final UiColor MODE_DISABLED_BORDER = new UiColor(0xFF25272C);
-    public static final UiColor MODE_TEXT = new UiColor(0xFFE8E9EE);
-    public static final UiColor MODE_ACTIVE_TEXT = new UiColor(0xFFFFD257);
-    public static final UiColor MODE_DISABLED_TEXT = new UiColor(0xFF6E7078);
+    public static final UiColor MODE_IDLE_BACKGROUND = UiTone.RAISED.color;
+    public static final UiColor MODE_HOVER_BACKGROUND = UiTone.HOVER.color;
+    public static final UiColor MODE_ACTIVE_BACKGROUND = UiTone.SELECTED.color;
+    public static final UiColor MODE_DISABLED_BACKGROUND = UiTone.DISABLED.color;
+    public static final UiColor MODE_IDLE_BORDER = UiTone.BORDER.color;
+    public static final UiColor MODE_HOVER_BORDER = UiTone.EDGE.color;
+    public static final UiColor MODE_ACTIVE_BORDER = UiTone.ACCENT.color;
+    public static final UiColor MODE_DISABLED_BORDER = UiTone.BORDER.color;
+    public static final UiColor MODE_TEXT = UiTone.TEXT.color;
+    public static final UiColor MODE_ACTIVE_TEXT = UiTone.ACCENT.color;
+    public static final UiColor MODE_DISABLED_TEXT = UiTone.DISABLED_TEXT.color;
     public static final UiColor MODE_ANIMATION_OVERLAY =
             RtsMainlineTheme.SELECTION_ANIMATION_OVERLAY;
     public static final UiColor TRANSPARENT = RtsMainlineTheme.TRANSPARENT;
 
-    public static final UiColor SECTION_TEXT = new UiColor(0xFF9A9CA4);
-    public static final UiColor VALUE_TEXT = new UiColor(0xFFE8E9EE);
-    public static final UiColor CHAIN_SELECTED_BORDER = new UiColor(0xFFFFD257);
-    public static final UiColor CHAIN_SELECTED_BACKGROUND = new UiColor(0xFF3F3622);
-    public static final UiColor DIVIDER = new UiColor(0xFF52545C);
-    public static final UiColor PROGRESS_TRACK = new UiColor(0xFF1A1C20);
-    public static final UiColor PROGRESS_FILL = new UiColor(0xFFFFD257);
-    public static final UiColor PROGRESS_IDLE_TICK = new UiColor(0xFF4A4C54);
-    public static final UiColor SUCCESS_TEXT = new UiColor(0xFF5EE9B5);
-    public static final UiColor ERROR_TEXT = new UiColor(0xFFE05252);
-    public static final UiColor HINT_TEXT = new UiColor(0xFF9A9CA4);
-    public static final UiColor DIMENSION_TEXT = new UiColor(0xFF22D3EE);
+    public static final UiColor SECTION_TEXT = UiTone.SECONDARY.color;
+    public static final UiColor VALUE_TEXT = UiTone.INFO.color;
+    public static final UiColor CHAIN_SELECTED_BORDER = UiTone.ACCENT.color;
+    public static final UiColor CHAIN_SELECTED_BACKGROUND = UiTone.SELECTED.color;
+    public static final UiColor DIVIDER = UiTone.BORDER.color;
+    public static final UiColor PROGRESS_TRACK = UiTone.WELL.color;
+    public static final UiColor PROGRESS_FILL = UiTone.OK.color;
+    public static final UiColor PROGRESS_IDLE_TICK = UiTone.BORDER.color;
+    public static final UiColor SUCCESS_TEXT = UiTone.OK.color;
+    public static final UiColor ERROR_TEXT = UiTone.DANGER.color;
+    public static final UiColor HINT_TEXT = UiTone.MUTED.color;
+    public static final UiColor DIMENSION_TEXT = UiTone.INFO.color;
     /** 正式模式圆点贴图不额外染色。 */
-    public static final UiColor ICON_TINT = new UiColor(0xFFFFFFFF);
+    public static final UiColor ICON_TINT = UiTone.WHITE.color;
     public static final UiColor TOOLTIP_BACKGROUND = RtsMainlineTheme.TOOLTIP_BACKGROUND;
     public static final UiColor TOOLTIP_BORDER = RtsMainlineTheme.TOOLTIP_BORDER;
     public static final UiColor TOOLTIP_TEXT = RtsMainlineTheme.BUTTON_TEXT;

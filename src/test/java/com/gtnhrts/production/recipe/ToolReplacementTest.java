@@ -67,6 +67,10 @@ class ToolReplacementTest {
         assertEquals(1, queue.addOrIncrement(NEW, null, 2));
         assertEquals(1, queue.setOrAdd(NEW, null, 3));
         var upgrade = queue.getEntries().get(0);
+        assertFalse(queue.setCountByEntryId(upgrade.entryId, 2));
+        queue.adjustCount(0, 1);
+        assertEquals(1, upgrade.previewWithCount(8).getCount());
+        assertEquals(PINS, queue.getEffectivePinnedRecipes(upgrade.previewWithCount(8)));
         upgrade.setCount(64);
         upgrade.setRoutePin(NEW, "assemble");
         assertEquals(1, upgrade.getCount());

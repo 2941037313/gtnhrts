@@ -394,12 +394,19 @@ class ProductionQueueAndTreeTest {
         var table = WorldStation.craftingStation(new BlockPos3(0, 64, 0), "Table");
         var choices = ProductionPlanner.treeRecipeChoices(BRONZE_PLATE, source, List.of(table));
         assertEquals(List.of(craft), choices.matching());
+        assertSame(table, choices.station(craft));
+        assertNull(choices.station(hammer));
         assertEquals(List.of(craft, hammer), choices.recipes());
         assertTrue(PinnedRecipeSpec.matchesExactRecipe(choices.recipes().get(1), pin));
         assertFalse(ProductionPlanner.plan(BRONZE_PLATE, 1, Map.of(), List.of(table), source).success);
         assertEquals(original, ProductionPlanner.diagnosticRecipeChoices(BRONZE_PLATE, source));
         var machine = WorldStation.gtMachine(new BlockPos3(1, 64, 0), hammer.machineId, "Hammer", 1, 102, -1);
-        assertEquals(original, ProductionPlanner.treeRecipeChoices(BRONZE_PLATE, source, List.of(table, machine)).matching());
+        var peer = WorldStation.gtMachine(new BlockPos3(2, 64, 0), hammer.machineId, "Other", 1, 102, -1);
+        var installed = ProductionPlanner.treeRecipeChoices(BRONZE_PLATE, source, List.of(table, machine, peer));
+        assertEquals(original, installed.matching());
+        assertSame(machine, installed.station(hammer));
+        assertThrows(UnsupportedOperationException.class, () -> installed.stations().clear());
+        assertNull(new ProductionPlanner.StationChoices(original, 2).station(craft));
         var empty = ProductionPlanner.treeRecipeChoices(BRONZE_PLATE, source, List.of());
         assertTrue(empty.matching().isEmpty());
         assertEquals(original, empty.recipes());
@@ -422,6 +429,11 @@ class ProductionQueueAndTreeTest {
         IRecipeSource source = key -> List.of(highTier, circuit, hammer, extraSlot, hand);
         var choices = ProductionPlanner.treeRecipeChoices(BRONZE_PLATE, source, List.of(machine));
         assertEquals(List.of(hammer, hand), choices.matching());
+        assertSame(machine, choices.station(hammer));
+        assertNull(choices.station(hand));
+        assertNull(choices.station(highTier));
+        assertNull(choices.station(circuit));
+        assertNull(choices.station(extraSlot));
         assertEquals(List.of(hammer, hand, highTier, circuit, extraSlot), choices.recipes());
         assertEquals(List.of(hand), ProductionPlanner.treeRecipeChoices(BRONZE_PLATE, source, List.of()).matching());
     }

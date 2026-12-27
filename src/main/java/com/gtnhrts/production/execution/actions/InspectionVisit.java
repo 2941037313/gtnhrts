@@ -81,16 +81,17 @@ final class InspectionVisit {
                 || !access.isStorageReadable(pos, feet)) return false;
         if (partner != null && (loaded(world, partner) != other || !pos.equals(access.chestPartner(partner))
                 || !access.isStorageReadable(partner, feet))) return false;
-        if (tile instanceof TileEntityChest) {
-            // 区块边界之外可能是受保护的另一半。无法确认时保留原记录，等区块重新加载。
-            if (loadedStorageChunk(world, pos.x - 1, pos.y, pos.z) == null
-                    || loadedStorageChunk(world, pos.x + 1, pos.y, pos.z) == null
-                    || loadedStorageChunk(world, pos.x, pos.y, pos.z - 1) == null
-                    || loadedStorageChunk(world, pos.x, pos.y, pos.z + 1) == null)
-                return false;
-            return Objects.equals(StationRegistry.findPairedDoubleChestPos(world, pos), partner);
-        }
-        return partner == null;
+        return tile instanceof TileEntityChest ? chestMatches(world, pos, partner) : partner == null;
+    }
+
+    /** 巡查和实际开箱共用。区块边界之外可能是受保护的另一半，无法确认时保留原记录。 */
+    static boolean chestMatches(World world, BlockPos3 pos, BlockPos3 partner) {
+        if (loadedStorageChunk(world, pos.x - 1, pos.y, pos.z) == null
+                || loadedStorageChunk(world, pos.x + 1, pos.y, pos.z) == null
+                || loadedStorageChunk(world, pos.x, pos.y, pos.z - 1) == null
+                || loadedStorageChunk(world, pos.x, pos.y, pos.z + 1) == null)
+            return false;
+        return Objects.equals(StationRegistry.findPairedDoubleChestPos(world, pos), partner);
     }
 
     void recordProgress() { lastProgress = ticks; }

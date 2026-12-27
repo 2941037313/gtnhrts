@@ -7,21 +7,24 @@ package com.gtnhrts.ui.kit.theme;
  * 共同读取这些状态，不再各自复制 ARGB；本类不决定布局、文本或点击动作。</p>
  */
 public final class BottomPanelCraftDockStyle {
-    public static final UiColor CRAFT_IDLE = new UiColor(0xAA24303A);
-    public static final UiColor CRAFT_HOVER = new UiColor(0xCC385465);
-    public static final UiColor CRAFT_BORDER_LIGHT = new UiColor(0xFF6E8799);
-    public static final UiColor CRAFT_BORDER_DARK = new UiColor(0xFF111821);
+    public static final UiColor CRAFT_IDLE = UiTone.RAISED.color.withAlpha(0xAA);
+    public static final UiColor CRAFT_HOVER =
+            UiTone.SELECTED_HOVER.color.withAlpha(0xCC);
+    public static final UiColor CRAFT_BORDER_LIGHT = UiTone.BORDER.color;
+    public static final UiColor CRAFT_BORDER_DARK = UiTone.SHADOW.color;
 
-    public static final UiColor SLOT_EMPTY = new UiColor(0xAA202731);
-    public static final UiColor SLOT_BOUND = new UiColor(0xAA23384A);
-    public static final UiColor SLOT_PENDING = new UiColor(0xCC2D6B47);
-    public static final UiColor SLOT_EMPTY_HOVER = new UiColor(0xBB29323D);
-    public static final UiColor SLOT_BOUND_HOVER = new UiColor(0xBB2C4760);
-    public static final UiColor SLOT_PENDING_HOVER = new UiColor(0xDD377F53);
-    public static final UiColor SLOT_BORDER_LIGHT = new UiColor(0xFF698097);
-    public static final UiColor SLOT_BORDER_DARK = new UiColor(0xFF0F151C);
-    public static final UiColor BIND_CURSOR_BORDER_LIGHT = new UiColor(0xFF78B28C);
-    public static final UiColor TEXT = new UiColor(0xFFFFFFFF);
+    public static final UiColor SLOT_EMPTY = UiTone.WELL.color.withAlpha(0xAA);
+    public static final UiColor SLOT_BOUND = UiTone.OK_FILL.color.withAlpha(0xAA);
+    public static final UiColor SLOT_PENDING = UiTone.WARN_FILL.color.withAlpha(0xCC);
+    public static final UiColor SLOT_EMPTY_HOVER = UiTone.HOVER.color.withAlpha(0xBB);
+    public static final UiColor SLOT_BOUND_HOVER =
+            UiTone.OK_HOVER.color.withAlpha(0xBB);
+    public static final UiColor SLOT_PENDING_HOVER =
+            UiTone.WARN_HOVER.color.withAlpha(0xDD);
+    public static final UiColor SLOT_BORDER_LIGHT = UiTone.BORDER.color;
+    public static final UiColor SLOT_BORDER_DARK = UiTone.SHADOW.color;
+    public static final UiColor BIND_CURSOR_BORDER_LIGHT = UiTone.ACCENT.color;
+    public static final UiColor TEXT = UiTone.TEXT.color;
 
     private BottomPanelCraftDockStyle() {
     }

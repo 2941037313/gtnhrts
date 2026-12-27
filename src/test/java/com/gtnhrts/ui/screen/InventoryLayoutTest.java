@@ -35,12 +35,12 @@ class InventoryLayoutTest {
         try {
             RtsConfig.uiDensity = RtsConfig.DEFAULT_UI_DENSITY;
             assertEquals(UiDensity.COMFORTABLE, UiDensity.current());
-            assertEquals(24, InventoryLayout.slotPitch(1280, 1280));
-            assertEquals(24, InventoryLayout.slotPitch(1280, 640));
+            assertEquals(34, InventoryLayout.slotPitch(1280, 1280));
+            assertEquals(34, InventoryLayout.slotPitch(1280, 640));
             var view = InventoryLayout.fit(new CommanderBounds(0, 0, 800, 530));
-            assertEquals(24, view.rowPitch());
-            assertEquals(24, view.bagPitch());
-            assertEquals(30, DeviceGrid.pitch());
+            assertEquals(34, view.rowPitch());
+            assertEquals(34, view.bagPitch());
+            assertEquals(40, DeviceGrid.pitch());
             RtsConfig.uiDensity = 1;
             assertEquals(UiDensity.STANDARD, UiDensity.current());
             RtsConfig.uiDensity = 2;
@@ -83,9 +83,9 @@ class InventoryLayoutTest {
     }
 
     @Test void standardTracksTheNearestNeiPitchWhileExplicitDensitiesStayFixed() {
-        assertEquals(20, UiDensity.slotPitch(1280, 1280, true, UiDensity.STANDARD));
-        assertEquals(22, UiDensity.slotPitch(1280, 1047, true, UiDensity.STANDARD));
-        assertEquals(24, UiDensity.slotPitch(1280, 427, true, UiDensity.STANDARD));
+        assertEquals(28, UiDensity.slotPitch(1280, 1280, true, UiDensity.STANDARD));
+        assertEquals(30, UiDensity.slotPitch(1280, 1047, true, UiDensity.STANDARD));
+        assertEquals(32, UiDensity.slotPitch(1280, 427, true, UiDensity.STANDARD));
         for (var density : UiDensity.values()) {
             assertEquals(density.slot, UiDensity.slotPitch(1280, 640, false, density));
             if (density != UiDensity.STANDARD) {
@@ -143,7 +143,8 @@ class InventoryLayoutTest {
         for (var density : UiDensity.values()) for (int width : new int[]{280, 639, 640, 1024}) {
             var v = InventoryLayout.fit(new CommanderBounds(4, 21, width, 600), density.slot, false);
             assertEquals(width >= 640, v.search().y() == v.filters().y());
-            if (width >= 640) assertTrue(v.search().w() - (v.search().h() + 4) * 2 >= 180);
+            if (width >= 640) assertTrue(v.search().w() - v.search().h() - 4 >= 180);
+            if (width == 640) assertEquals(180 + v.search().h() + 4, v.search().w());
             assertEquals(0, v.firstVisible(0, 0));
             assertEquals(1, v.firstVisible(0, 12));
             assertEquals(12, v.lastVisible(1, 12));
@@ -190,20 +191,45 @@ class InventoryLayoutTest {
         }
     }
 
-    @Test void largeCountsAndFluidUnitsStayInTheBottomHalfIncludingTheirShadow() {
-        for (int size : new int[]{14, 16, 18, 19, 20, 22, 24, 26, 30, 32, 36, 48, 54}) {
-            var font = RtsTrueTypeFont.bold(SlotBadge.fontSize(size));
-            for (String count : new String[]{"1", "64", "99K", "9999L", "999ML", "2.1GL", "合成", "Craft"}) {
+    @Test void bothStylesUseTheSameWhiteCountsAndSingleShadow() {
+        String previous = RtsConfig.uiThemeId;
+        try {
+            assertEquals(0xFFFFFFFF, SlotBadge.INK);
+            assertEquals(0xFF, SlotBadge.SHADOW >>> 24);
+            assertTrue((SlotBadge.SHADOW & 0xFF) < 0x40);
+            RtsConfig.uiThemeId = "trm-dark";
+            var dark = RtsTrueTypeFont.quantity(SlotBadge.fontSize(34));
+            var first = SlotBadge.measure(dark, "287ML", 0, 0, 34, SlotBadge.INK);
+            checkCountSizes();
+            RtsConfig.uiThemeId = "trm-light";
+            var light = RtsTrueTypeFont.quantity(SlotBadge.fontSize(34));
+            assertEquals(first, SlotBadge.measure(light, "287ML", 0, 0, 34, SlotBadge.INK));
+            checkCountSizes();
+        } finally {
+            RtsConfig.uiThemeId = previous;
+        }
+    }
+
+    private static void checkCountSizes() {
+        for (int size : new int[]{14, 16, 18, 19, 20, 22, 24, 26, 28, 30, 32, 34, 36, 40, 48, 54}) {
+            var font = RtsTrueTypeFont.quantity(SlotBadge.fontSize(size));
+            for (String count : new String[]{"1", "64", "128", "99K", "287ML", "9999L", "999ML", "2.1GL", "合成", "Craft"}) {
+                String description = size + "px " + count;
+                var label = SlotBadge.measure(font, count, 17, 23, size, SlotBadge.INK);
                 float width = font.width(count), height = Math.min(font.height(), SlotBadge.fontSize(size));
-                float scale = SlotBadge.scale(size, width, height);
-                assertTrue(Math.ceil((width + 1) * scale) + 2 * SlotBadge.padding(size) <= size - 1);
-                assertTrue(Math.ceil((height + 1) * scale) + 2 <= Math.ceil(size / 2f));
-                if (size == 24 && count.equals("99K")) {
-                    assertTrue(height * scale >= 8);
-                    assertTrue(Math.ceil((height + 1) * scale) + 2 < size / 2f);
-                }
-                if (size >= 30 && count.equals("64")) assertTrue(height * scale >= 9.5);
-                if (size >= 36 && count.equals("64")) assertTrue(height * scale >= 12);
+                float scale = label.scale();
+                assertTrue(scale > 0 && scale <= 1, description);
+                double top = label.y() - 23 + (font.height() - height) * scale / 2;
+                double left = label.x() - 17;
+                assertTrue(left >= 1, description);
+                assertTrue(top >= Math.floor(size / 2d) - .001, description);
+                // The same one-pixel shadow is used for short counts and compressed fluid units.
+                assertEquals(size - 1, left + Math.ceil(width * scale) + 1, .001, description);
+                assertEquals(size - 1, top + Math.ceil(height * scale) + 1, .001, description);
+                if (count.equals("64")) assertTrue(height * scale >= Math.min(14, size * .32), description);
+                if (count.equals("128")) assertTrue(height * scale >= Math.min(12, size * .28), description);
+                if (count.equals("287ML") && size >= 24) assertTrue(height * scale >= 6, description);
+                if (count.equals("99K") && size == 24) assertTrue(height * scale >= 8, description);
             }
         }
     }

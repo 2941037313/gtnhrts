@@ -2085,7 +2085,7 @@ public final class RtsCommanderBridge {
             }
 
             case "OPEN_UI": {
-                if (parts.length < 2) return "USAGE: OPEN_UI <HOME|AI|CRAFTING|BLUEPRINTS|STORAGE|LINES|SPECIAL|ORESIM|TINKERS|WORLD|3D|CLOSE>";
+                if (parts.length < 2) return "USAGE: OPEN_UI <HOME|INVENTORY|PATTERNS|TREE|STORAGE|TOOLS|AI|BLUEPRINTS|LINES|SPECIAL|ORESIM|TINKERS|WORLD|3D|CLOSE> (ORDERS=HOME, CRAFTING=PATTERNS, QUEUE=TREE)";
                 String targetUi = parts[1].trim().toUpperCase(Locale.ROOT);
                 if ("CLOSE".equals(targetUi)) {
                     if (com.gtnhrts.building.topdown.client.controller.ClientRtsController.get().isEnabled()) {
@@ -2098,8 +2098,12 @@ public final class RtsCommanderBridge {
                     com.gtnhrts.building.topdown.client.controller.ClientRtsController.get().setLocalCameraEnabled(true, true);
                     return "OPEN_UI 3D screen=" + (mc.currentScreen != null ? mc.currentScreen.getClass().getSimpleName() : "none");
                 }
-                LiquidCommanderScreen.Route route =
-                        LiquidCommanderScreen.Route.valueOf(targetUi);
+                LiquidCommanderScreen.Route route = switch (targetUi) {
+                    case "PATTERNS" -> LiquidCommanderScreen.Route.CRAFTING;
+                    case "TREE" -> LiquidCommanderScreen.Route.QUEUE;
+                    case "ORDERS" -> LiquidCommanderScreen.Route.HOME;
+                    default -> LiquidCommanderScreen.Route.valueOf(targetUi);
+                };
                 mc.displayGuiScreen(new LiquidCommanderScreen(route));
                 return "OPEN_UI route=" + route + " label=[" + route.label() + "]";
             }
@@ -2494,7 +2498,7 @@ public final class RtsCommanderBridge {
             }
 
             case "OPEN_CRAFT_SUBTAB": {
-                String sub = parts.length >= 2 ? parts[1].trim() : "tree";
+                String sub = parts.length >= 2 ? parts[1].trim().toLowerCase(Locale.ROOT) : "tree";
                 LiquidCommanderScreen scr;
                 if (mc.currentScreen instanceof LiquidCommanderScreen) {
                     scr = (LiquidCommanderScreen) mc.currentScreen;

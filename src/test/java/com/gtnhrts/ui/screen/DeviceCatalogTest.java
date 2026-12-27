@@ -22,13 +22,13 @@ class DeviceCatalogTest {
     private static final BlockPos3 BASE = new BlockPos3(-12, 68, 86);
 
     @Test void escapePassesThroughToCloseTheWindowEvenWhenADeviceDrawerIsOpen() {
-        var page = new WorkAreaPage(new LiquidWidgets(), message -> fail(message), () -> fail(), draft -> fail());
+        var page = new WorkAreaPage(new LiquidWidgets(), message -> fail(message), draft -> fail());
         page.registerInputs();
         page.locate(WorldStation.storage(BASE, "抽屉"));
         assertFalse(page.back());
         page.locate(WorldStation.gtMachine(BASE.up(), "gt.recipe.mixer", "搅拌机", 2, 998, -1));
         assertFalse(page.back());
-        page.openRangeSettings();
+        page.open("lists");
         assertTrue(page.back());
         assertFalse(page.back());
     }
@@ -98,6 +98,131 @@ class DeviceCatalogTest {
         }
     }
 
+    @Test void detailsFollowSelectionAndHidingKeepsTheCurrentMemberEvenAcrossRefresh() {
+        var a = machine(WorldStation.gtMachine(BASE, "gt.recipe.mixer", "搅拌机", 2, 100, -1), State.READY);
+        var b = machine(WorldStation.gtMachine(BASE.up(), "gt.recipe.mixer", "搅拌机", 2, 100, -1), State.READY);
+        var browser = new DeviceBrowser(false, false);
+        browser.prepare(List.of(a,b), "");
+        assertSame(a, browser.selection());
+        assertFalse(browser.drawer.open());
+        browser.drawer.expand(BASE);
+        browser.drawer.select(BASE.up());
+        assertTrue(browser.drawer.open());
+        assertSame(b, browser.selection());
+        browser.drawer.hide();
+        browser.prepare(List.of(b,a), "");
+        assertSame(b, browser.selection());
+        assertFalse(browser.drawer.open());
+        browser.drawer.select(BASE);
+        assertFalse(browser.drawer.open());
+        browser.drawer.expand(BASE);
+        browser.prepare(List.of(b), "");
+        assertNull(browser.selection(), "never silently target another device after a refresh");
+        assertFalse(browser.drawer.open());
+        browser.drawer.select(BASE.up());
+        assertTrue(browser.drawer.open(), "the user never hid the expanded details");
+    }
+
+    @Test void lineAndArchiveStartCollapsedAndKeepSeparateSelections() {
+        var active = new DeviceDrawer<String>();
+        var removed = new DeviceDrawer<String>();
+        assertFalse(active.open());
+        active.select("line-1");
+        assertFalse(active.open());
+        active.expand("line-1");
+        active.select("line-2");
+        assertTrue(active.open());
+        removed.select("line-3");
+        assertFalse(removed.open());
+        active.hide();
+        assertEquals("line-2", active.selected());
+        assertEquals("line-3", removed.selected());
+        assertFalse(active.open());
+    }
+
+    @Test void selectingAgainFollowsGroupIdentityAcrossRefreshButNeverReusesAnotherSelection() {
+        var a = machine(WorldStation.gtMachine(BASE, "gt.recipe.mixer", "搅拌机", 2, 100, -1), State.READY);
+        var b = machine(WorldStation.gtMachine(BASE.up(), "gt.recipe.mixer", "搅拌机", 2, 100, -1), State.READY);
+        var c = machine(WorldStation.gtMachine(BASE.up(2), "gt.recipe.mixer", "搅拌机", 3, 110, -1), State.READY);
+        var d = machine(WorldStation.gtMachine(BASE.up(3), "gt.recipe.mixer", "搅拌机", 3, 110, -1), State.READY);
+        var browser = new DeviceBrowser(false, false);
+        browser.prepare(List.of(a,b,c,d), "");
+        var mv = browser.result().tiles().get(0);
+        var hv = browser.result().tiles().get(1);
+        assertFalse(browser.selectAgain(mv, BASE), "an initial summary does not count as a click");
+        browser.prepare(List.of(d,c,b,a), "");
+        assertTrue(browser.selectAgain(browser.result().tiles().get(1), BASE), "no time limit, no grid index identity");
+        assertFalse(browser.selectAgain(mv, BASE));
+        assertFalse(browser.selectAgain(hv, BASE));
+        assertFalse(browser.selectAgain(mv, BASE.up(2)));
+        browser.filter(Filter.ALL.search("mixer"));
+        assertFalse(browser.selectAgain(mv, BASE));
+        var single = new Group(a.key(), List.of(a));
+        assertFalse(browser.selectAgain(single, BASE));
+        assertFalse(browser.selectAgain(single, BASE));
+        assertFalse(browser.selectAgain(mv, BASE));
+        browser.clearGesture();
+        assertFalse(browser.selectAgain(mv, BASE), "right click or batch mode clears the drill-down gesture");
+    }
+
+    @Test void selectingAThreeUnitGroupPlusOneCountsFourAndRetainsOnlyCurrentTargets() {
+        var list = new ArrayList<Device>();
+        for (int i = 0; i < 4; i++) list.add(machine(WorldStation.gtMachine(BASE.up(i),
+                "gt.recipe.mixer", "搅拌机", 2, i == 0 ? 99 : 100, -1), State.REMOVED));
+        var result = DeviceCatalog.group(list, false, true, Filter.ALL, null);
+        var checked = new DeviceSelection();
+        var three = result.tiles().get(1);
+        checked.toggle(three);
+        assertTrue(checked.checked(three));
+        assertEquals(3, checked.size());
+        checked.toggle(result.tiles().get(0));
+        assertEquals(4, checked.size());
+        checked.toggle(three);
+        assertFalse(checked.checked(three));
+        assertEquals(1, checked.size());
+        checked.selectDevices(result.tiles());
+        assertEquals(4, checked.size());
+        var members = DeviceCatalog.group(list, false, true, Filter.ALL, three.key());
+        checked.retainDevices(members.tiles());
+        assertEquals(3, checked.size());
+        checked.toggle(members.tiles().get(0));
+        assertEquals(2, checked.size());
+        assertEquals(2, checked.selectedCount(three), "show partial group selection after going back");
+        assertFalse(checked.checked(three));
+        var replacement = machine(WorldStation.gtMachine(BASE.up(2), "gt.recipe.mixer", "搅拌机", 2, 212, -1), State.REMOVED);
+        list.set(2, replacement);
+        checked.retainDevices(DeviceCatalog.group(list, false, true, Filter.ALL, null).tiles());
+        assertEquals(List.of(list.get(3)), checked.devices(), "a replacement must be selected again");
+    }
+
+    @Test void batchLinesUseStableIdsAndNeverConfirmAnEditedConfiguration() {
+        var first = com.gtnhrts.production.lines.ProductionLine.singleMachineProxy(
+                "a", "搅拌机 " + BASE, BASE, List.of(), List.of(), null);
+        var second = com.gtnhrts.production.lines.ProductionLine.singleMachineProxy(
+                "b", "二号线", BASE.up(), List.of(), List.of(), null);
+        var replacement = com.gtnhrts.production.lines.ProductionLine.singleMachineProxy(
+                "a", "重配", BASE, List.of(), List.of(), null);
+        assertEquals("搅拌机", WorkAreaPage.lineTitle(first));
+        assertEquals("二号线", WorkAreaPage.lineTitle(second));
+        var selection = new DeviceSelection();
+        selection.selectLines(List.of(first, second, first));
+        assertEquals(2, selection.size());
+        assertTrue(selection.checked(first));
+        selection.retainLines(List.of(second));
+        assertFalse(selection.checked(first), "a hidden line cannot be confirmed");
+        selection.retainLines(List.of(first, second));
+        assertEquals(1, selection.size(), "clearing the filter does not restore hidden selections");
+        selection.toggle(first);
+        selection.retainLines(List.of(replacement, second));
+        assertEquals(List.of(second), selection.lines());
+        selection.toggle(second);
+        assertEquals(0, selection.size());
+        selection.toggle(replacement);
+        assertTrue(selection.checked(replacement));
+        selection.retainLines(List.of());
+        assertEquals(0, selection.size());
+    }
+
     @Test void modelOverviewCountsSharedPortsOnceBeforeDrillingDownToInvertedFurnaces() {
         var hub = new BlockPos3(14, 68, 73);
         var devices = new ArrayList<Device>();
@@ -116,9 +241,8 @@ class DeviceCatalogTest {
         assertEquals(2, group.ports(s -> s.outputBuses).size());
         assertEquals(2, group.ports(s -> s.inputHatches).size());
         assertEquals(List.of(hub.down(3)), group.ports(s -> s.outputHatches));
-        assertFalse(b.doubleClick(group, 100));
-        assertFalse(b.doubleClick(group, 650));
-        assertTrue(b.doubleClick(group, 740));
+        assertFalse(b.selectAgain(group, pos));
+        assertTrue(b.selectAgain(group, pos));
         b.open(group);
         b.prepare(devices, "");
         assertNull(b.result().overview(pos));

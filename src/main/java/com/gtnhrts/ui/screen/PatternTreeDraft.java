@@ -1,0 +1,106 @@
+package com.gtnhrts.ui.screen;
+
+import com.gtnhrts.api.ui.CraftingUiApi;
+import com.gtnhrts.client.lifecycle.ClientWarmupManager;
+import com.gtnhrts.production.lines.ProductionLineStore;
+import com.gtnhrts.production.recipe.InGameRecipeSource;
+import com.gtnhrts.production.recipe.ProductionPlan;
+import com.gtnhrts.production.recipe.ProductionQueue;
+import com.gtnhrts.production.recipe.ProductionQueue.QueueEntry;
+import com.gtnhrts.world.StorageAccessConfig;
+
+import java.util.concurrent.CompletableFuture;
+import java.util.function.Function;
+import java.util.function.Supplier;
+
+/** Left-click previews an editable order without selecting, reserving, or persisting a queue entry. */
+final class PatternTreeDraft {
+    record Environment(int access, long lines, long recipes, boolean scanning) {
+        static Environment current() {
+            return new Environment(StorageAccessConfig.get().getRevision(), ProductionLineStore.get().getRevision(),
+                    InGameRecipeSource.get().getIndexRevision(), ClientWarmupManager.get().isStationScanPending());
+        }
+    }
+
+    private final Supplier<Environment> environment;
+    private Environment captured;
+    private final ProductionQueue queue;
+    private final Function<QueueEntry, CompletableFuture<ProductionPlan>> preview;
+    private QueueEntry entry;
+    private CompletableFuture<ProductionPlan> work;
+    private long revision;
+
+    PatternTreeDraft() {
+        this(ProductionQueue.get(), row -> CraftingUiApi.get().previewTerminalOrder(row), Environment::current);
+    }
+
+    PatternTreeDraft(ProductionQueue queue, Function<QueueEntry, CompletableFuture<ProductionPlan>> preview) {
+        this(queue, preview, () -> new Environment(0, 0, 0, false));
+    }
+
+    PatternTreeDraft(ProductionQueue queue, Function<QueueEntry, CompletableFuture<ProductionPlan>> preview,
+                     Supplier<Environment> environment) {
+        this.environment = environment;
+        this.queue = queue;
+        this.preview = preview;
+    }
+
+    void open(QueueEntry row) {
+        if (row == null || row.target == null || queue.findByEntryId(row.entryId) != null) return;
+        entry = row;
+        refresh();
+    }
+
+    QueueEntry entry() { return entry; }
+
+    void count(int count) {
+        if (entry == null || entry.getCount() == count) return;
+        entry.setCount(count);
+        refresh();
+    }
+
+    void refresh() {
+        if (entry == null) return;
+        suspend();
+        revision = queue.manualPinsRevision();
+        captured = environment.get();
+        if (!captured.scanning()) work = preview.apply(entry);
+    }
+
+    private boolean stale() {
+        return revision != queue.manualPinsRevision() || !environment.get().equals(captured);
+    }
+
+    void tick() {
+        if (entry != null && (stale() || work == null && !captured.scanning())) refresh();
+    }
+
+    boolean pending() {
+        return entry != null && (work == null || !work.isDone() || stale());
+    }
+
+    ProductionPlan plan() {
+        if (entry == null || pending() || work.isCompletedExceptionally()) return null;
+        var plan = work.getNow(null);
+        return plan != null && plan.targetCount == entry.getCount() && entry.target.equals(plan.target) ? plan : null;
+    }
+
+    int confirm(boolean start) {
+        ProductionPlan plan = plan();
+        if (plan == null || start && !plan.success) return -1;
+        int index = queue.enqueueDraft(entry);
+        if (index >= 0) clear();
+        return index;
+    }
+
+    // NEI may return to the same screen. Retain the user's choices, never an old stock snapshot.
+    void suspend() {
+        if (work != null) work.cancel(false);
+        work = null;
+    }
+
+    void clear() {
+        suspend();
+        entry = null;
+    }
+}

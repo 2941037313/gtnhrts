@@ -17,6 +17,7 @@ import java.io.FileInputStream;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -35,6 +36,8 @@ public final class ProductionLineStore {
     private static final ProductionLineStore INSTANCE = new ProductionLineStore();
 
     private final Map<String, ProductionLine> linesById = new LinkedHashMap<>();
+    // 与可调度列表分开，避免旧任务、机器代理和公共端口查询误用已移除产线。
+    private final Map<String, ProductionLine> removedById = new LinkedHashMap<>();
     private record Pending(ProductionLine before, ProductionLine after, Map<BlockPos3, MultiblockBinding.Change> corrections) {}
     private final Map<String, Pending> pending = new LinkedHashMap<>();
 
@@ -44,6 +47,7 @@ public final class ProductionLineStore {
     }
 
     public synchronized void defer(ProductionLine line, Map<BlockPos3, MultiblockBinding.Change> corrections) {
+        if (removedById.containsKey(line.id)) return;
         pending.put(line.id, new Pending(linesById.get(line.id), line, Map.copyOf(corrections)));
     }
     public synchronized int pendingCount() { return pending.size(); }
@@ -122,6 +126,7 @@ public final class ProductionLineStore {
         boolean hadAny = !linesById.isEmpty();
         pending.clear();
         linesById.clear();
+        removedById.clear();
         learnedCycleTicks.clear();
         loadedWorldKey = "";
         loadedDim = Integer.MIN_VALUE;
@@ -140,11 +145,12 @@ public final class ProductionLineStore {
         loadedDim = dim;
         pending.clear();
         linesById.clear();
+        removedById.clear();
         learnedCycleTicks.clear();
         VirtualMachineShadowManager.get().clearAll();
         File f = resolveFile(worldKey, dim);
         if (f != null && f.isFile()) {
-            loadFromFile(f, linesById, learnedCycleTicks);
+            loadFromFile(f, linesById, learnedCycleTicks, removedById);
         }
         onLinesMutated();
     }
@@ -161,7 +167,7 @@ public final class ProductionLineStore {
     }
 
     public synchronized void putLine(ProductionLine line) {
-        if (line == null || line.id.isEmpty()) return;
+        if (line == null || line.id.isEmpty() || removedById.containsKey(line.id)) return;
         pending.remove(line.id);
         linesById.put(line.id, line);
         VirtualMachineShadowManager.get().invalidateForLineUpdate(line);
@@ -169,6 +175,39 @@ public final class ProductionLineStore {
         onLinesMutated();
     }
 
+    public synchronized List<ProductionLine> getRemovedLines() {
+        return List.copyOf(removedById.values());
+    }
+
+    public synchronized ProductionLine getRemovedLine(String id) {
+        return removedById.get(id);
+    }
+
+    /** 调用方在锁外校验位置和权限。再次核对版本、对象和暂存编辑，整批写成功后才替换内存。 */
+    public synchronized boolean setLinesRemoved(Collection<ProductionLine> selected, boolean remove, long expectedRevision) {
+        if (selected == null || selected.isEmpty() || revision.get() != expectedRevision) return false;
+        var active = new LinkedHashMap<>(linesById);
+        var archived = new LinkedHashMap<>(removedById);
+        var from = remove ? active : archived;
+        var to = remove ? archived : active;
+        for (var line : selected) {
+            if (line == null || pending.containsKey(line.id) || from.get(line.id) != line || to.containsKey(line.id))
+                return false;
+            from.remove(line.id);
+            to.put(line.id, line);
+        }
+        if (!loadedWorldKey.isEmpty() && !saveToFile(resolveFile(loadedWorldKey, loadedDim),
+                active, learnedCycleTicks, archived)) return false;
+        linesById.clear();
+        linesById.putAll(active);
+        removedById.clear();
+        removedById.putAll(archived);
+        for (var line : selected) VirtualMachineShadowManager.get().removeByLineId(line.id);
+        onLinesMutated();
+        return true;
+    }
+
+    /** 永久删除仅用于明确的清理操作，工作区列表使用 setLinesRemoved。 */
     public synchronized boolean removeLine(String id) {
         if (id == null) return false;
         pending.remove(id);
@@ -205,7 +244,7 @@ public final class ProductionLineStore {
         String p = (prefix == null || prefix.trim().isEmpty()) ? "line" : prefix.trim();
         for (int i = 1; i < 10000; i++) {
             String cand = p + "_" + i;
-            if (!linesById.containsKey(cand) && !pending.containsKey(cand)) return cand;
+            if (!linesById.containsKey(cand) && !removedById.containsKey(cand) && !pending.containsKey(cand)) return cand;
         }
         return p + "_" + System.currentTimeMillis();
     }
@@ -342,7 +381,7 @@ public final class ProductionLineStore {
         if (loadedWorldKey == null || loadedWorldKey.isEmpty() || loadedDim == Integer.MIN_VALUE) return;
         File f = resolveFile(loadedWorldKey, loadedDim);
         if (f != null) {
-            saveToFile(f, linesById, learnedCycleTicks);
+            saveToFile(f, linesById, learnedCycleTicks, removedById);
         }
     }
 
@@ -360,13 +399,40 @@ public final class ProductionLineStore {
     }
 
     public static void saveToFile(File file, Map<String, ProductionLine> lines, Map<String, Double> learnedCycles) {
-        if (file == null) return;
+        saveToFile(file, lines, learnedCycles, Map.of());
+    }
+
+    static boolean saveToFile(File file, Map<String, ProductionLine> lines, Map<String, Double> learnedCycles,
+                              Map<String, ProductionLine> removed) {
+        if (file == null) return false;
         Properties p = new Properties();
+        writeLines(p, "line", lines);
+        writeLines(p, "removed", removed);
+        if (learnedCycles != null && !learnedCycles.isEmpty()) {
+            int idx = 0;
+            for (Map.Entry<String, Double> e : learnedCycles.entrySet()) {
+                p.setProperty("cycle." + idx + ".key", e.getKey());
+                p.setProperty("cycle." + idx + ".ticks", String.format(java.util.Locale.ROOT, "%.2f", e.getValue()));
+                idx++;
+            }
+            p.setProperty("cycleCount", Integer.toString(idx));
+        }
+
+        try {
+            com.gtnhrts.world.WorkspaceFiles.store(file, p, "GTNH-RTS Production Lines");
+            return true;
+        } catch (java.io.IOException | RuntimeException t) {
+            GtnhRtsMod.LOG.warn("[ProductionLines] Save failed: {}", t.toString());
+            return false;
+        }
+    }
+
+    private static void writeLines(Properties p, String prefix, Map<String, ProductionLine> lines) {
         List<ProductionLine> list = new ArrayList<>(lines.values());
-        p.setProperty("lineCount", Integer.toString(list.size()));
+        p.setProperty(prefix + "Count", Integer.toString(list.size()));
         for (int i = 0; i < list.size(); i++) {
             ProductionLine l = list.get(i);
-            String pre = "line." + i + ".";
+            String pre = prefix + "." + i + ".";
             p.setProperty(pre + "id", l.id);
             p.setProperty(pre + "name", l.name);
             p.setProperty(pre + "mode", l.mode.name());
@@ -405,87 +471,21 @@ public final class ProductionLineStore {
             }
             p.setProperty(pre + "passiveOutputs", encodeItemKeys(l.passiveOutputs));
         }
-        if (learnedCycles != null && !learnedCycles.isEmpty()) {
-            int idx = 0;
-            for (Map.Entry<String, Double> e : learnedCycles.entrySet()) {
-                p.setProperty("cycle." + idx + ".key", e.getKey());
-                p.setProperty("cycle." + idx + ".ticks", String.format(java.util.Locale.ROOT, "%.2f", e.getValue()));
-                idx++;
-            }
-            p.setProperty("cycleCount", Integer.toString(idx));
-        }
-
-        try {
-            com.gtnhrts.world.WorkspaceFiles.store(file, p, "GTNH-RTS Production Lines");
-        } catch (Throwable t) {
-            GtnhRtsMod.LOG.warn("[ProductionLines] Save failed: {}", t.toString());
-        }
     }
 
     public static void loadFromFile(File file, Map<String, ProductionLine> outLines, Map<String, Double> outCycles) {
+        loadFromFile(file, outLines, outCycles, new LinkedHashMap<>());
+    }
+
+    static void loadFromFile(File file, Map<String, ProductionLine> outLines, Map<String, Double> outCycles,
+                             Map<String, ProductionLine> removed) {
         if (file == null || !file.isFile()) return;
         Properties p = new Properties();
         try (InputStreamReader r = new InputStreamReader(new FileInputStream(file), StandardCharsets.UTF_8)) {
             p.load(r);
-            int lc = Integer.parseInt(p.getProperty("lineCount", "0").trim());
-            for (int i = 0; i < lc; i++) {
-                String pre = "line." + i + ".";
-                String id = p.getProperty(pre + "id", "").trim();
-                if (id.isEmpty()) continue;
-                String name = p.getProperty(pre + "name", id).trim();
-                ProductionLine.Mode mode;
-                try {
-                    mode = ProductionLine.Mode.valueOf(p.getProperty(pre + "mode", "BLACK_BOX").trim());
-                } catch (IllegalArgumentException e) {
-                    continue;
-                }
-                boolean enabled = Boolean.parseBoolean(p.getProperty(pre + "enabled", "true").trim());
-                BlockPos3 machinePos = decodePos(p.getProperty(pre + "machinePos", ""));
-                PassiveBlacklistStore.Region region = null;
-                String rBox = p.getProperty(pre + "regionBox", "").trim();
-                if (!rBox.isEmpty()) {
-                    String[] c = rBox.split(",");
-                    if (c.length == 6) {
-                        region = new PassiveBlacklistStore.Region(
-                                p.getProperty(pre + "regionLabel", name),
-                                Integer.parseInt(c[0].trim()), Integer.parseInt(c[1].trim()), Integer.parseInt(c[2].trim()),
-                                Integer.parseInt(c[3].trim()), Integer.parseInt(c[4].trim()), Integer.parseInt(c[5].trim()));
-                    }
-                }
-                int inCnt = Integer.parseInt(p.getProperty(pre + "inPortCount", "0").trim());
-                List<ProductionLine.PortBinding> inPorts = new ArrayList<>();
-                for (int j = 0; j < inCnt; j++) {
-                    ProductionLine.PortBinding pb = readPort(p, pre + "inPort." + j + ".", ProductionLine.PortRole.INPUT_PORT);
-                    if (pb != null) inPorts.add(pb);
-                }
-                int outCnt = Integer.parseInt(p.getProperty(pre + "outPortCount", "0").trim());
-                List<ProductionLine.PortBinding> outPorts = new ArrayList<>();
-                for (int j = 0; j < outCnt; j++) {
-                    ProductionLine.PortBinding pb = readPort(p, pre + "outPort." + j + ".", ProductionLine.PortRole.OUTPUT_PORT);
-                    if (pb != null) outPorts.add(pb);
-                }
-                int recCnt = Integer.parseInt(p.getProperty(pre + "recipeCount", "0").trim());
-                List<ProductionLine.LineRecipe> recipes = new ArrayList<>();
-                for (int j = 0; j < recCnt; j++) {
-                    String rid = p.getProperty(pre + "recipe." + j + ".id", "r" + j);
-                    List<RecipeStep.ItemAmount> ins = decodeItemAmounts(p.getProperty(pre + "recipe." + j + ".inputs", ""));
-                    List<RecipeStep.ItemAmount> outs = decodeItemAmounts(p.getProperty(pre + "recipe." + j + ".outputs", ""));
-                    if (!outs.isEmpty()) {
-                        recipes.add(new ProductionLine.LineRecipe(rid, ins, outs));
-                    }
-                }
-                List<ItemKey> passiveOuts = decodeItemKeys(p.getProperty(pre + "passiveOutputs", ""));
-                var peers = java.util.Arrays.stream(p.getProperty(pre + "peers", "").split(";"))
-                        .map(ProductionLineStore::decodePos).filter(java.util.Objects::nonNull).distinct().toList();
-                var waste = decodePos(p.getProperty(pre + "waste"));
-                var sink = waste == null ? null : new ProductionLine.Waste(waste,
-                        Boolean.parseBoolean(p.getProperty(pre + "trash")), decodeItemKeys(p.getProperty(pre + "wasteFluids")));
-                outLines.put(id, new ProductionLine(id, name, mode, region, machinePos,
-                        inPorts, outPorts, recipes, passiveOuts, enabled,
-                        new ProductionLine.Setup(decodeItemKeys(p.getProperty(pre + "supplies", "")),
-                                decodeItemKeys(p.getProperty(pre + "outputs", "")),
-                                Integer.parseInt(p.getProperty(pre + "circuit", "-1")), sink, peers)));
-            }
+            readLines(p, "line", outLines);
+            readLines(p, "removed", removed);
+            removed.keySet().removeAll(outLines.keySet());
             if (outCycles != null) {
                 int cc = Integer.parseInt(p.getProperty("cycleCount", "0").trim());
                 for (int i = 0; i < cc; i++) {
@@ -500,6 +500,68 @@ public final class ProductionLineStore {
             }
         } catch (Throwable t) {
             GtnhRtsMod.LOG.warn("[ProductionLines] Load failed: {}", t.toString());
+        }
+    }
+
+    private static void readLines(Properties p, String prefix, Map<String, ProductionLine> outLines) {
+        int lc = Integer.parseInt(p.getProperty(prefix + "Count", "0").trim());
+        for (int i = 0; i < lc; i++) {
+            String pre = prefix + "." + i + ".";
+            String id = p.getProperty(pre + "id", "").trim();
+            if (id.isEmpty()) continue;
+            String name = p.getProperty(pre + "name", id).trim();
+            ProductionLine.Mode mode;
+            try {
+                mode = ProductionLine.Mode.valueOf(p.getProperty(pre + "mode", "BLACK_BOX").trim());
+            } catch (IllegalArgumentException e) {
+                continue;
+            }
+            boolean enabled = Boolean.parseBoolean(p.getProperty(pre + "enabled", "true").trim());
+            BlockPos3 machinePos = decodePos(p.getProperty(pre + "machinePos", ""));
+            PassiveBlacklistStore.Region region = null;
+            String rBox = p.getProperty(pre + "regionBox", "").trim();
+            if (!rBox.isEmpty()) {
+                String[] c = rBox.split(",");
+                if (c.length == 6) {
+                    region = new PassiveBlacklistStore.Region(
+                            p.getProperty(pre + "regionLabel", name),
+                            Integer.parseInt(c[0].trim()), Integer.parseInt(c[1].trim()), Integer.parseInt(c[2].trim()),
+                            Integer.parseInt(c[3].trim()), Integer.parseInt(c[4].trim()), Integer.parseInt(c[5].trim()));
+                }
+            }
+            int inCnt = Integer.parseInt(p.getProperty(pre + "inPortCount", "0").trim());
+            List<ProductionLine.PortBinding> inPorts = new ArrayList<>();
+            for (int j = 0; j < inCnt; j++) {
+                ProductionLine.PortBinding pb = readPort(p, pre + "inPort." + j + ".", ProductionLine.PortRole.INPUT_PORT);
+                if (pb != null) inPorts.add(pb);
+            }
+            int outCnt = Integer.parseInt(p.getProperty(pre + "outPortCount", "0").trim());
+            List<ProductionLine.PortBinding> outPorts = new ArrayList<>();
+            for (int j = 0; j < outCnt; j++) {
+                ProductionLine.PortBinding pb = readPort(p, pre + "outPort." + j + ".", ProductionLine.PortRole.OUTPUT_PORT);
+                if (pb != null) outPorts.add(pb);
+            }
+            int recCnt = Integer.parseInt(p.getProperty(pre + "recipeCount", "0").trim());
+            List<ProductionLine.LineRecipe> recipes = new ArrayList<>();
+            for (int j = 0; j < recCnt; j++) {
+                String rid = p.getProperty(pre + "recipe." + j + ".id", "r" + j);
+                List<RecipeStep.ItemAmount> ins = decodeItemAmounts(p.getProperty(pre + "recipe." + j + ".inputs", ""));
+                List<RecipeStep.ItemAmount> outs = decodeItemAmounts(p.getProperty(pre + "recipe." + j + ".outputs", ""));
+                if (!outs.isEmpty()) {
+                    recipes.add(new ProductionLine.LineRecipe(rid, ins, outs));
+                }
+            }
+            List<ItemKey> passiveOuts = decodeItemKeys(p.getProperty(pre + "passiveOutputs", ""));
+            var peers = java.util.Arrays.stream(p.getProperty(pre + "peers", "").split(";"))
+                    .map(ProductionLineStore::decodePos).filter(java.util.Objects::nonNull).distinct().toList();
+            var waste = decodePos(p.getProperty(pre + "waste"));
+            var sink = waste == null ? null : new ProductionLine.Waste(waste,
+                    Boolean.parseBoolean(p.getProperty(pre + "trash")), decodeItemKeys(p.getProperty(pre + "wasteFluids")));
+            outLines.put(id, new ProductionLine(id, name, mode, region, machinePos,
+                    inPorts, outPorts, recipes, passiveOuts, enabled,
+                    new ProductionLine.Setup(decodeItemKeys(p.getProperty(pre + "supplies", "")),
+                            decodeItemKeys(p.getProperty(pre + "outputs", "")),
+                            Integer.parseInt(p.getProperty(pre + "circuit", "-1")), sink, peers)));
         }
     }
 

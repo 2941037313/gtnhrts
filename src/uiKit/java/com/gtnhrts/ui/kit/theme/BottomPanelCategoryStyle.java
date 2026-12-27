@@ -7,14 +7,16 @@ package com.gtnhrts.ui.kit.theme;
  * 点击动作，避免分类栏再次出现一套生产色值和一套截图色值。</p>
  */
 public final class BottomPanelCategoryStyle {
-    public static final UiColor PANEL_BACKGROUND = new UiColor(0x8820222A);
-    public static final UiColor SCROLL_BUTTON_BACKGROUND = new UiColor(0xAA2A2A2A);
-    public static final UiColor ROW_IDLE_BACKGROUND = new UiColor(0x66343A47);
-    public static final UiColor ROW_SELECTED_BACKGROUND = new UiColor(0xFF335E4C);
-    public static final UiColor TOGGLE_BACKGROUND = new UiColor(0xAA2A313B);
-    public static final UiColor TITLE_TEXT = new UiColor(0xFFFFFFFF);
-    public static final UiColor ROW_TEXT = new UiColor(0xFFE0E0E0);
-    public static final UiColor ROW_SELECTED_TEXT = new UiColor(0xFFFFFFFF);
+    public static final UiColor PANEL_BACKGROUND = UiTone.PANEL.color.withAlpha(0x88);
+    public static final UiColor SCROLL_BUTTON_BACKGROUND =
+            UiTone.RAISED.color.withAlpha(0xAA);
+    public static final UiColor ROW_IDLE_BACKGROUND =
+            UiTone.BACKGROUND.color.withAlpha(0x66);
+    public static final UiColor ROW_SELECTED_BACKGROUND = UiTone.SELECTED.color;
+    public static final UiColor TOGGLE_BACKGROUND = UiTone.RAISED.color.withAlpha(0xAA);
+    public static final UiColor TITLE_TEXT = UiTone.TEXT.color;
+    public static final UiColor ROW_TEXT = UiTone.SECONDARY.color;
+    public static final UiColor ROW_SELECTED_TEXT = UiTone.ACCENT.color;
 
     private BottomPanelCategoryStyle() {
     }

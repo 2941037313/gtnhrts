@@ -8,29 +8,30 @@ package com.gtnhrts.ui.kit.theme;
  * 进度条可以统一换肤，同时不会把游戏状态带进 Kit。</p>
  */
 public final class OverlayStyle {
-    public static final UiColor HOME_BACKGROUND = new UiColor(0xCC101820);
-    public static final UiColor HOME_BORDER_LIGHT = new UiColor(0xFF6E8799);
-    public static final UiColor HOME_BORDER_DARK = new UiColor(0xFF0D1218);
+    public static final UiColor HOME_BACKGROUND =
+            UiTone.BACKGROUND.color.withAlpha(0xCC);
+    public static final UiColor HOME_BORDER_LIGHT = UiTone.BORDER.color;
+    public static final UiColor HOME_BORDER_DARK = UiTone.SHADOW.color;
     public static final UiColor HOME_TITLE = RtsMainlineTheme.BUTTON_TEXT;
-    public static final UiColor HOME_AREA = new UiColor(0xFFD8E6F5);
-    public static final UiColor HOME_CONFIRM = new UiColor(0xFFBFD2E6);
+    public static final UiColor HOME_AREA = UiTone.TEXT.color;
+    public static final UiColor HOME_CONFIRM = UiTone.OK.color;
     public static final UiColor HOME_GUIDE = RtsMainlineTheme.GUIDE_HINT;
 
-    public static final UiColor POPUP_BACKGROUND = new UiColor(0xEE151A22);
+    public static final UiColor POPUP_BACKGROUND = UiTone.PANEL.color.withAlpha(0xEE);
     public static final UiColor POPUP_BORDER_LIGHT = RtsMainlineTheme.INPUT_BORDER_LIGHT;
     public static final UiColor POPUP_BORDER_DARK = RtsMainlineTheme.WINDOW_BORDER_DARK;
     public static final UiColor POPUP_TITLE = RtsMainlineTheme.WINDOW_TITLE_TEXT;
-    public static final UiColor STATUS_NORMAL = new UiColor(0xFFCFE3F7);
+    public static final UiColor STATUS_NORMAL = UiTone.SECONDARY.color;
     public static final UiColor STATUS_UNAVAILABLE = RtsMainlineTheme.GUIDE_HINT;
-    public static final UiColor STATUS_ERROR = new UiColor(0xFFFFB0B0);
+    public static final UiColor STATUS_ERROR = UiTone.DANGER.color;
 
-    public static final UiColor PROGRESS_TRACK = new UiColor(0xAA202832);
-    public static final UiColor PROGRESS_RUNNING = new UiColor(0xFF88BEF4);
-    public static final UiColor PROGRESS_COMPLETE = new UiColor(0xFF78B28C);
-    public static final UiColor PROGRESS_ERROR = new UiColor(0xFFE07070);
-    public static final UiColor PROGRESS_BORDER_LIGHT = new UiColor(0xFF405064);
-    public static final UiColor PROGRESS_BORDER_DARK = new UiColor(0xFF0A0D12);
-    public static final UiColor CURSOR_LINE = new UiColor(0xFFFFFFFF);
+    public static final UiColor PROGRESS_TRACK = UiTone.WELL.color.withAlpha(0xAA);
+    public static final UiColor PROGRESS_RUNNING = UiTone.ACCENT.color;
+    public static final UiColor PROGRESS_COMPLETE = UiTone.OK.color;
+    public static final UiColor PROGRESS_ERROR = UiTone.DANGER.color;
+    public static final UiColor PROGRESS_BORDER_LIGHT = UiTone.BORDER.color;
+    public static final UiColor PROGRESS_BORDER_DARK = UiTone.SHADOW.color;
+    public static final UiColor CURSOR_LINE = UiTone.TEXT.color;
     public static final UiColor CURSOR_TRANSPARENT = RtsMainlineTheme.TRANSPARENT;
 
     public static UiColor questStatus(boolean error, boolean unavailable) {

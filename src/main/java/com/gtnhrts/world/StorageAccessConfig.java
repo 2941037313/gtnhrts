@@ -6,6 +6,7 @@ import com.gtnhrts.client.RtsI18n;
 import com.gtnhrts.production.lines.ProductionLine;
 import com.gtnhrts.production.lines.ProductionLineStore;
 import com.gtnhrts.production.recipe.ItemKey;
+import cpw.mods.fml.common.Loader;
 import net.minecraft.client.Minecraft;
 
 import java.io.File;
@@ -80,7 +81,7 @@ public final class StorageAccessConfig {
     private final StorageMarks removedMachines = new StorageMarks();
     private final StorageMarks removedStorage = new StorageMarks();
     private WorkChunks workChunks = WorkChunks.following(WorkRange.DEFAULT);
-    // 保存过的自定义方块半径在玩家首次选择区块大小前仍是额外限制。
+    // 未安装领地模组时，继续遵守旧存档自定义的附近扫描半径。
     private int workRadius = legacyMachineRadius();
     private final StorageMarks machineWhitelist = new StorageMarks();
     private final StorageMarks machineBlacklist = new StorageMarks();
@@ -122,6 +123,17 @@ public final class StorageAccessConfig {
         return INSTANCE;
     }
 
+    /** 客户端完成模组发现后确定一次范围策略。没有答复和没有安装是两个不同的状态。 */
+    public void initializeWorkRange() {
+        initializeWorkRange(Loader.isModLoaded("serverutilities"));
+    }
+
+    synchronized void initializeWorkRange(boolean serverUtilitiesInstalled) {
+        if (workChunks.usesClaims() == serverUtilitiesInstalled) return;
+        workChunks = WorkChunks.forSession(workRange(), serverUtilitiesInstalled);
+        revision++;
+    }
+
     /** 手工禁区、产线和仓储名单中任一项变更都要立即作废库存和规划缓存。 */
     public int getRevision() {
         return isolatedTestFile != null ? revision : revision + PassiveBlacklistStore.get().getRevision()
@@ -160,7 +172,7 @@ public final class StorageAccessConfig {
         workAreas.clear();
         removedMachines.clear();
         removedStorage.clear();
-        workChunks = WorkChunks.following(WorkRange.DEFAULT);
+        workChunks = WorkChunks.forSession(WorkRange.DEFAULT, workChunks.usesClaims());
         workRadius = legacyMachineRadius();
         machineMode = MachineMode.LINKED;
         bindings.clear();
@@ -575,17 +587,7 @@ public final class StorageAccessConfig {
         revision++;
     }
 
-    /** 只记住是否跟随领地。断线、换维度或重进游戏后必须重新确认区块归属。 */
-    public synchronized boolean setUseClaims(boolean enabled) {
-        ensureLoadedCurrent();
-        if (enabled == workChunks.usesClaims()) return true;
-        WorkChunks previous = workChunks;
-        workChunks = enabled ? previous.withClaims(Set.of()) : WorkChunks.following(workRange());
-        if (saveCurrent()) return true;
-        workChunks = previous;
-        return false;
-    }
-
+    /** 换世界、换维度或范围已更新后，旧答复不得覆盖现有快照。 */
     public synchronized boolean updateClaims(WorkChunks expected, Set<WorkChunks.Cell> cells) {
         if (expected != workChunks || !workChunks.usesClaims()) return false;
         WorkChunks next = workChunks.withClaims(cells);
@@ -601,6 +603,7 @@ public final class StorageAccessConfig {
 
     public synchronized void setWorkRange(WorkRange range) {
         ensureLoadedCurrent();
+        if (workChunks.usesClaims()) return;
         workChunks = workChunks.resized(range);
         workRadius = 0;
         storageScanRadius = RtsConfig.DEFAULT_SCAN_RADIUS;
@@ -1137,9 +1140,10 @@ public final class StorageAccessConfig {
         return lines.isBlockedFromPublicDeposit(pos) || lines.isBlockedFromPublicDeposit(chestPartners.get(pos));
     }
 
-    /** 玩家明确指定目标时仍要遵守该位置的禁存设置。锅炉、机器等非仓储目标不套用箱子扫描范围。 */
+    /** 手动指定的目标仍受领地和禁存限制。锅炉、机器等非仓储目标不套用箱子扫描半径。 */
     public synchronized boolean canPutDirectly(BlockPos3 pos) {
-        return pos != null && !restricted(noDeposit, pos) && !isManuallyBlocked(pos) && !hasRestrictedOutput(pos);
+        return pos != null && inStorageRange(pos, null) && !restricted(noDeposit, pos)
+                && !isManuallyBlocked(pos) && !hasRestrictedOutput(pos);
     }
 
     public synchronized boolean isStorageWritable(BlockPos3 pos, BlockPos3 playerFeet) {
@@ -1415,7 +1419,6 @@ public final class StorageAccessConfig {
         saveMarks(p, "removedMachines", "removedMachines", removedMachines);
         saveMarks(p, "removedStorage", "removedStorage", removedStorage);
         p.setProperty("workChunks", Integer.toString(workRange().side));
-        if (workChunks.usesClaims()) p.setProperty("serverUtilitiesClaims", "true");
         if (workRadius > 0) p.setProperty("workRadius", Integer.toString(workRadius));
         p.setProperty("mode", filterMode.name());
         p.setProperty("machineMode", machineMode.name());
@@ -1457,8 +1460,8 @@ public final class StorageAccessConfig {
             bindings.clear();
             portOwners.clear();
             WorkRange follow = WorkRange.fromSaved(parseInt(p.getProperty("workChunks"), WorkRange.DEFAULT.side));
-            workChunks = WorkChunks.following(follow);
-            if (Boolean.parseBoolean(p.getProperty("serverUtilitiesClaims"))) workChunks = workChunks.withClaims(Set.of());
+            // 旧版 serverUtilitiesClaims 只是玩家的模式选择，不能作为本次会话的权限依据。
+            workChunks = WorkChunks.forSession(follow, workChunks.usesClaims());
             int fallbackRadius = p.containsKey("workChunks") ? 0 : legacyMachineRadius();
             workRadius = Math.max(0, Math.min(256, parseInt(p.getProperty("workRadius"), fallbackRadius)));
             loadMarks(p, "removedMachines", "removedMachines", removedMachines, "Machines");

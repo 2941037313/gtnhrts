@@ -14,6 +14,8 @@ import com.gtnhrts.world.WorldStation;
 import cpw.mods.fml.common.Loader;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiScreen;
+import net.minecraft.item.Item;
+import net.minecraft.item.ItemStack;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
 
@@ -24,6 +26,46 @@ import java.util.stream.IntStream;
 import static org.junit.jupiter.api.Assertions.*;
 
 class DeviceGridTest {
+    @Test void craftingTerminalUsesThePartIconProviderAndProvidesAnMeFallbackGlyph() {
+        var station = WorldStation.aeTerminal(new BlockPos3(1, 52, 1), "AE2", true);
+        var original = new ItemStack(new Item(), 1, 41);
+        try (var minecraft = Mockito.mockStatic(Minecraft.class);
+             var terminal = Mockito.mockStatic(DeviceIcons.AeTerminalIcon.class)) {
+            terminal.when(() -> DeviceIcons.AeTerminalIcon.stack(null, null, true)).thenReturn(original)
+                    .thenThrow(new NoClassDefFoundError("optional AE2"));
+            assertSame(original, DeviceIcons.icon(station));
+            assertNull(DeviceIcons.icon(station));
+        }
+        var row = new Device(station, DeviceIcons.category(station, null, null, null),
+                Access.ALLOWED, true, true, null, null, State.READY, "");
+        assertEquals(RtsIcons.Icon.ME_NETWORK, DeviceGrid.placeholderIcon(row));
+    }
+
+    @Test void dualButtonPassesThroughTheActualMouseButtonAndOrdinaryButtonsIgnoreRightClick() {
+        var bounds = new CommanderBounds(77,24,622,410);
+        var pressed = new java.util.ArrayList<Integer>();
+        var screen = CommanderWindow.mount(new GuiScreen(), new LiquidWidgets(), bounds, 780, 480, "gtnhrts.dark", k -> {
+            k.mouseButton(k.body.top(28).left(80), "A", RtsIcons.Icon.REFRESH, CommanderWidgets.Style.TEXT,
+                    "Refresh or inspect", pressed::add);
+            k.button(k.body.below(32).top(28).left(80), "B", CommanderWidgets.Style.OUTLINE, () -> pressed.add(9));
+        });
+        try (var loader = Mockito.mockStatic(Loader.class);
+             var player = Mockito.mockStatic(MCHelper.class);
+             var clock = Mockito.mockStatic(Minecraft.class);
+             var sound = Mockito.mockStatic(Interactable.class)) {
+            for (var button : screen.getMainPanel().getChildren()) {
+                screen.getContext().updateState(button.getArea().x + 6, button.getArea().y + 4, 0);
+                screen.onFrameUpdate();
+                screen.onMousePressed(0);
+                screen.onMousePressed(1);
+            }
+            assertEquals(List.of(0, 1, 9), pressed);
+        } finally {
+            screen.getPanelManager().closeAll();
+            screen.getPanelManager().dispose();
+        }
+    }
+
     @Test void orderAndRecipeTilesRejectReplacementsAndSubRowScrollUntilPainted() {
         for (int width : new int[]{OrderBoard.TILE_WIDTH, 30, 36, 54}) {
             int pitch = width == OrderBoard.TILE_WIDTH ? OrderBoard.TILE_HEIGHT : width;
@@ -70,6 +112,41 @@ class DeviceGridTest {
         }
     }
 
+    @Test void jumpingToTheSameOffscreenChestAgainRevealsItAfterManualScrolling() {
+        var ui = new LiquidWidgets();
+        var input = ui.registerInput("wa_search", "", "", 60);
+        var bounds = new CommanderBounds(77, 24, 622, 410);
+        var box = new CommanderBounds(11, 79, 288, 208);
+        var layout = DeviceGrid.layout(DeviceBrowser.gridArea(box, false));
+        var browser = new DeviceBrowser(true, false);
+        var devices = IntStream.range(0, 300).mapToObj(i -> {
+            var chest = WorldStation.storage(new BlockPos3(i, 65, 2), "箱子");
+            return new Device(chest, Category.CHEST, Access.ALLOWED, true, true, null, null, State.READY, "");
+        }).toList();
+        int index = 278;
+        var target = devices.get(index);
+        for (int jump = 0; jump < 2; jump++) {
+            browser.locate(target.station().pos);
+            browser.prepare(devices, "");
+            assertSame(target, browser.selection());
+            var screen = CommanderWindow.mount(new GuiScreen(), ui, bounds, 780, 480, "gtnhrts.dark",
+                    k -> browser.build(k, box, input, browser.drawer.selected(), true, g -> {}, (g, button) -> {}, null));
+            try {
+                var grid = screen.getMainPanel().getChildren().stream().filter(DeviceGrid.class::isInstance)
+                        .map(DeviceGrid.class::cast).findFirst().orElseThrow();
+                int y = index / layout.columns() * layout.pitch() - grid.offset();
+                assertTrue(y >= 0 && y + layout.pitch() <= grid.getArea().height, "target must be fully visible");
+                var area = grid.getScrollArea();
+                area.getScrollY().scrollTo(area, 0);
+                grid.remember();
+                assertEquals(0, grid.offset());
+            } finally {
+                screen.getPanelManager().closeAll();
+                screen.getPanelManager().dispose();
+            }
+        }
+    }
+
     @Test void mountedGridReusesVisibleCellsAndClicksOnlyTheLastDrawnAddressAfterScrolling() {
         var bounds = new CommanderBounds(77,24,622,410);
         var box = new CommanderBounds(11,79,600,309);
@@ -94,7 +171,8 @@ class DeviceGridTest {
              var skin = Mockito.mockStatic(com.gtnhrts.ui.glass.CommanderSkin.class);
              var icons = Mockito.mockStatic(RtsIcons.class)) {
             var grid = (DeviceGrid) screen.getMainPanel().getChildren().get(0);
-            assertTrue(cols >= 18);
+            assertEquals((box.w() - InventoryLayout.SCROLLBAR) / pitch, cols);
+            assertEquals(pitch, grid.getChildren().get(0).getArea().width);
             assertEquals(((box.h() + pitch - 1) / pitch + 1) * cols, grid.getChildren().size());
             var cell = (Widget<?>) grid.getChildren().get(cols + 2);
             assertEquals(1, cell.getChildren().size());

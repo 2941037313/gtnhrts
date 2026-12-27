@@ -1,5 +1,6 @@
 package com.gtnhrts.ui.glass;
 
+import com.gtnhrts.ui.theme.RtsTheme;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.OpenGlHelper;
 import net.minecraft.client.renderer.Tessellator;
@@ -18,9 +19,9 @@ import java.util.EnumMap;
 import java.util.Map;
 
 /**
- * 彩色像素徽章与空状态插图渲染器（{@code assets/gtnhrts/textures/gui/badge/}）。
+ * 工具徽章与空状态插图按当前风格选择图集，资源不可用时保留独立徽章。
  *
- * <p>严格遵循以下规格：
+ * <p>备用徽章规格：
  * <ul>
  *   <li>32×32 工具/标题徽章与 48×32 空状态插图，限定 16 色色板，{@code GL_NEAREST} 最近邻采样；</li>
  *   <li>坐标对齐整数像素；仅允许整数倍缩放（32/64 或 48/96），放不下整数倍时自动回退到对应线性图标；</li>
@@ -78,6 +79,13 @@ public final class RtsBadges {
     public static void drawFit(Badge badge, double cx, double cy, double maxW, double maxH,
                                int spriteTint, int fallbackTint) {
         if (badge == null || maxW <= 1.0 || maxH <= 1.0 || LiquidGlassRenderer.currentAlpha() <= 0.004f) return;
+        if (RtsTheme.isStoneborn()) {
+            ForgeIcons.draw(badge, cx, cy, maxW, maxH, spriteTint);
+            return;
+        }
+        var artwork = CozyIcons.sprite(badge);
+        int tint = artwork.tint() ? (spriteTint & 0xFF000000) | (fallbackTint & 0x00FFFFFF) : spriteTint;
+        if (CozyIcons.draw(artwork, cx, cy, Math.min(maxW, maxH), tint, 0)) return;
         int scale = Math.min((int) Math.floor(maxW / badge.nativeWidth),
                 (int) Math.floor(maxH / badge.nativeHeight));
         if (scale < 1) {

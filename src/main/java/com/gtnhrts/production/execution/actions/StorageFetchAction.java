@@ -1556,7 +1556,7 @@ public final class StorageFetchAction implements IExecutionStep {
                             clicker.enqueueShiftClick(open, inSlot.slotNumber);
                             return Status.RUNNING;
                         }
-                        StationRegistry.get().refreshClientSyncedStorageAt(mc.theWorld, chestPos);
+                        StationRegistry.get().recordOpenStorageContainer(chestPos, open);
                         phase = Phase.CLOSING;
                         return Status.RUNNING;
                     }
@@ -1564,7 +1564,13 @@ public final class StorageFetchAction implements IExecutionStep {
                             UnifiedStorageBridge.readGtDigitalTank(te);
                     boolean wrongFluid = tankFs != null && tankFs.getFluid() != null && tankFs.amount > 0
                             && !tankFs.getFluid().getName().equalsIgnoreCase(nextFluidKey.getFluidName());
+                    if (!inSlot.getHasStack() && directFetch && (tankFs == null || tankFs.amount <= 0)
+                            && !com.gtnhrts.production.execution.gui.ChestWindowSync.received(open)
+                            && ++digitalTankWaitTicks < 10) {
+                        return Status.RUNNING;
+                    }
                     if (!inSlot.getHasStack() && (wrongFluid || directFetch && (tankFs == null || tankFs.amount <= 0))) {
+                        StationRegistry.get().recordOpenStorageContainer(chestPos, open);
                         phase = Phase.CLOSING;
                         return Status.RUNNING;
                     }

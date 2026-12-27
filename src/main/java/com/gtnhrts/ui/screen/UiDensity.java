@@ -4,9 +4,9 @@ import com.gtnhrts.RtsConfig;
 
 /** Logical dimensions, independent of the player's Minecraft GUI scale. */
 enum UiDensity {
-    COMFORTABLE(24, 30, 44, 44),
-    STANDARD(22, 28, 36, 38),
-    COMPACT(20, 26, 30, 32);
+    COMFORTABLE(34, 40, 48, 48),
+    STANDARD(30, 36, 42, 42),
+    COMPACT(26, 32, 36, 36);
 
     // The settings selector saves its option index, so keep these IDs stable.
     private static final UiDensity[] BY_ID = values();
@@ -29,6 +29,7 @@ enum UiDensity {
     static int slotPitch(int viewport, int guiWidth, boolean nei, UiDensity density) {
         if (!nei || density != STANDARD || guiWidth <= 0 || viewport <= 0) return density.slot;
         int target = Math.round(18f * viewport / guiWidth);
-        return target < 21 ? COMPACT.slot : target > 23 ? COMFORTABLE.slot : STANDARD.slot;
+        // Keep a perceptible step between all three choices even when NEI is at a scale extreme.
+        return Math.max(COMPACT.slot + 2, Math.min(COMFORTABLE.slot - 2, target + 8));
     }
 }

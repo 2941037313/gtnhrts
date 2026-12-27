@@ -178,10 +178,10 @@ public final class RtsCraftTerminalScreen extends GuiContainer {
         if (held) CommanderSkin.primary(p, storeX, storeY, CARRIED_IMPORT_W, CARRIED_IMPORT_H, over);
         else CommanderSkin.tile(p, storeX, storeY, CARRIED_IMPORT_W, CARRIED_IMPORT_H, false, false);
         CommanderSkin.centeredLabel(font, Icon.DOWNLOAD, zhEn("存入", "Store"), storeX + CARRIED_IMPORT_W / 2.0,
-                storeY + CARRIED_IMPORT_H / 2.0, CARRIED_IMPORT_W - 4, held ? 0xFFFFFFFF : p.muted);
+                storeY + CARRIED_IMPORT_H / 2.0, CARRIED_IMPORT_W - 4, held ? CommanderSkin.buttonInk(true) : p.muted);
 
         int searchX = panelX + LINK_SEARCH_X_OFF, searchY = panelY + LINK_SEARCH_Y_OFF;
-        CommanderSkin.outline(p, searchX, searchY, LINK_GRID_W, LINK_SEARCH_H, searchBox != null && searchBox.isFocused());
+        CommanderSkin.inputBox(p, searchX, searchY, LINK_GRID_W, LINK_SEARCH_H, false, searchBox != null && searchBox.isFocused());
         int clearX = searchX + LINK_GRID_W - LINK_SEARCH_CLEAR_W;
         boolean hasQuery = searchBox != null && !searchBox.getText().isEmpty();
         RtsIcons.draw(hasQuery ? Icon.CLOSE : Icon.SEARCH, clearX + LINK_SEARCH_CLEAR_W / 2.0,

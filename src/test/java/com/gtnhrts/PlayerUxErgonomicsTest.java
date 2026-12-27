@@ -212,7 +212,7 @@ public class PlayerUxErgonomicsTest {
         assertTrue(neiSrc.contains("GuiUsageRecipe.openRecipeGui("),
                 "NeiBridge.onMouseUp right-click must call GuiUsageRecipe.openRecipeGui");
 
-        // 2. RtsRecipeButton 点击边界判定、Shift=1 个 / Ctrl=1 组快捷合成，以及悬浮提示本地化
+        // 2. RtsRecipeButton 点击边界判定、Shift=1 个 / Ctrl=1 组预填数量，以及悬浮提示本地化
         assertTrue(RtsRecipeButtonHandler.ButtonPolicy.isInsideBounds(100, 50, 100, 50, 12, 12));
         assertTrue(RtsRecipeButtonHandler.ButtonPolicy.isInsideBounds(111, 61, 100, 50, 12, 12));
         assertFalse(RtsRecipeButtonHandler.ButtonPolicy.isInsideBounds(99, 50, 100, 50, 12, 12));
@@ -236,7 +236,7 @@ public class PlayerUxErgonomicsTest {
         assertEquals(16, RtsRecipeButtonHandler.ButtonPolicy.dragCount(false, true, 16, false));
         assertEquals(16, RtsRecipeButtonHandler.ButtonPolicy.dragCount(true, false, 64, false));
         assertEquals(64000, RtsRecipeButtonHandler.ButtonPolicy.dragCount(false, true, 1, true));
-        assertEquals("左键选数量 · Shift+左键合成一个 · Ctrl+左键合成一组",
+        assertEquals("左键预览 · Shift 预填 1 个 · Ctrl 预填 1 组",
                 RtsRecipeButtonHandler.ButtonPolicy.TOOLTIP_HINT_ZH);
 
         String zhLang = readUtf8("src/main/resources/assets/gtnhrts/lang/zh_CN.lang");
@@ -285,7 +285,9 @@ public class PlayerUxErgonomicsTest {
         assertEquals("1", overlays.getQuantityInputValue());
         overlays.close(ui);
 
-        // 4. End-to-end headless check: typing quantity + pressing plain Enter queues item, selects it, pins machine, & closes modal
+        // 4. Enter opens the detached tree with the requested amount and machine.
+        var opened = new java.util.concurrent.atomic.AtomicReference<ProductionQueue.QueueEntry>();
+        overlays = new LiquidOverlays(opened::set);
         ProductionQueue.get().clear();
         ProductionQueue.get().clearPinnedRecipes();
         ItemKey rodKey = ItemKey.of("gregtech:gt.metaitem.01", 23305, "钢杆");
@@ -296,11 +298,11 @@ public class PlayerUxErgonomicsTest {
         String[] toastCapture = { "" };
         overlays.handleKeyTyped(ui, '\r', 28, false, false, s -> toastCapture[0] = s);
         assertFalse(overlays.isQuantityPickerOpen(), "Quantity Picker must close on Enter");
-        assertEquals(1, ProductionQueue.get().size());
-        assertEquals(0, ProductionQueue.get().getSelectedIndex());
-        assertEquals(16, ProductionQueue.get().getSelectedEntry().getCount());
-        ProductionQueue.QueueEntry manual = ProductionQueue.get().getSelectedEntry();
-        assertTrue(manual.isManualTree());
+        assertEquals(0, ProductionQueue.get().size());
+        assertNull(ProductionQueue.get().getSelectedEntry());
+        ProductionQueue.QueueEntry manual = opened.get();
+        assertNotNull(manual);
+        assertEquals(16, manual.getCount());
         assertTrue(manual.hasRoutePin(rodKey));
         assertEquals("gt.recipe.extruder", ProductionQueue.get().getEffectivePinnedRecipes(manual).get(rodKey.canonicalKey()));
         assertFalse(ProductionQueue.get().manualPins().containsKey(rodKey.canonicalKey()));

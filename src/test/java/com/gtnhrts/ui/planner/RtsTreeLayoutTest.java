@@ -81,24 +81,29 @@ class RtsTreeLayoutTest {
     }
 
     @Test
-    void processHasItsOwnDiamondHitAndFitBoundsEvenWhenIngredientsAreFiltered() {
+    void squareStationHasItsOwnHitAndStaysVisibleWhenFoldedOrFiltered() {
         var plate = ItemKey.of("test:plate");
         var press = new RecipeStep("plates", RecipeStep.Kind.GT_MACHINE, "press", 1, -1, 20,
                 List.of(), List.of(), false, plate, 1, List.of());
         var root = new RecipeTreeNode(plate, 1, 0, 1, press, null, 1, false, false, "", List.of(node("ingot")));
         TreeVolume tree = RtsTreeLayout.layout(root);
         var head = tree.nodes.get(0);
-        assertTrue(head.processY() - RtsTreeLayout.PROCESS_RY > head.bottomY());
+        assertEquals(head.width, head.height);
+        assertEquals(head.visualLeft(), tree.getMinLeft());
+        assertTrue(head.processX() < head.x);
+        assertTrue(head.processY() < head.bottomY());
         assertTrue(head.visualBottom() < tree.nodes.get(1).y);
-        assertTrue(head.containsProcess(head.centerX(), head.processY()));
-        assertFalse(head.containsProcess(head.centerX() + RtsTreeLayout.PROCESS_RX, head.processY() + 1));
+        assertTrue(head.containsProcess(head.processX(), head.processY()));
+        assertFalse(head.containsProcess(head.centerX(), head.processY()));
+        assertFalse(head.containsProcess(head.processX() + head.processRadius(), head.processY() + 1));
         var view = new Viewport();
         view.fit(tree, 210, 145);
-        assertSame(head, view.hit(tree, view.screenX(head.centerX()), view.screenY(head.processY())));
-        assertFalse(RtsTreeLayout.layout(root, Set.of("0"), false).nodes.get(0).hasProcess());
+        assertSame(head, view.hit(tree, view.screenX(head.processX()), view.screenY(head.processY())));
+        assertTrue(RtsTreeLayout.layout(root, Set.of("0"), false).nodes.get(0).hasProcess());
         TreeVolume filtered = RtsTreeLayout.layout(root, Set.of(), true);
         assertEquals(1, filtered.nodes.size());
-        assertEquals(head.visualBottom(), filtered.getMaxBottom());
+        assertEquals(head.bottomY() + RtsTreeLayout.LABEL_H, filtered.getMaxBottom());
+        assertFalse(filtered.nodes.get(0).hasToggle());
     }
 
     @Test
@@ -135,7 +140,7 @@ class RtsTreeLayoutTest {
         view.fit(tree, 120, 96);
         assertTrue(view.screenX(tree.getMinLeft()) >= 0);
         assertTrue(view.screenX(tree.getMaxRight()) <= 120);
-        assertTrue(view.screenY(tree.getMaxBottom() + 20) <= 96);
+        assertTrue(view.screenY(tree.getMaxBottom()) <= 96);
         PositionedNode target = tree.nodes.get(2);
         int x = view.screenX(target.centerX());
         int y = view.screenY(target.y + target.height / 2);
@@ -149,20 +154,65 @@ class RtsTreeLayoutTest {
         assertNull(view.hit(tree, x - 12, view.screenY(target.bottomY() + 10)));
     }
 
-    @Test void horizontalMaterialsFlowIntoTheirOwnParentAndHighlightOnlyNeighbours() {
+    @Test void ingredientsAreBelowTheirOwnParentAndHighlightOnlyNeighbours() {
         var product = node("board", node("wire", node("ingot", node("ore"))), node("plate"), node("resin"));
-        var tree = RtsTreeLayout.horizontal(product, Set.of(), false);
+        var tree = RtsTreeLayout.layout(product, Set.of(), false);
         var view = new Viewport();
         view.fit(tree, 900, 560);
         var wire = tree.nodes.stream().filter(n -> n.data.item.registryId.equals("test:wire")).findFirst().orElseThrow();
         for (var n : tree.nodes) {
-            if (n.parent != null) assertTrue(n.x + n.width < n.parent.visualLeft());
+            if (n.parent != null) assertTrue(n.parent.visualBottom() < n.y);
             assertSame(n, view.hit(tree, view.screenX(n.centerX()), view.screenY(n.y + n.height / 2)));
             assertTrue(view.screenY(n.y) >= 0);
         }
         assertEquals(2, tree.nodes.stream().filter(n -> RtsTreeLayout.directLink(n, wire)).count());
-        var folded = RtsTreeLayout.horizontal(product, Set.of(wire.path), false);
+        var folded = RtsTreeLayout.layout(product, Set.of(wire.path), false);
         assertEquals(tree.nodes.size() - 2, folded.nodes.size());
         assertTrue(folded.nodes.stream().anyMatch(n -> n.path.equals(wire.path) && n.collapsed));
+    }
+
+    @Test void stationsLabelsAndFoldControlsStayClearAtEveryDensity() {
+        var key = ItemKey.of("test:plate");
+        var step = new RecipeStep("plates", RecipeStep.Kind.GT_MACHINE, "press", 1, -1, 20,
+                List.of(), List.of(), false, key, 1, List.of());
+        var pressed = new RecipeTreeNode(key, 1, 0, 1, step, null, 1, false, false, "", List.of(node("ingot")));
+        var product = node("device", pressed, node("stock"), pressed, node("nested", pressed, pressed), pressed);
+        for (int side : new int[]{26, 32, 36, 40, 54}) {
+            var tree = RtsTreeLayout.layout(product, Set.of(), false, side);
+            var view = new Viewport();
+            view.fit(tree, 360, 165);
+            assertEquals(tree.nodes.stream().mapToInt(PositionedNode::visualLeft).min().orElseThrow(), tree.getMinLeft());
+            for (var n : tree.nodes) {
+                assertEquals(side, n.width);
+                assertEquals(side, n.height);
+                if (n.hasToggle()) assertTrue(n.toggleY() - RtsTreeLayout.FOLD_RADIUS >= n.bottomY() + RtsTreeLayout.LABEL_H);
+                if (n.hasProcess()) {
+                    assertFalse(n.contains(n.processX(), n.processY()));
+                    assertSame(n, view.hit(tree, view.screenX(n.processX()), view.screenY(n.processY())));
+                }
+                for (var other : tree.nodes) {
+                    if (other.depth == n.depth && other.x > n.x)
+                        assertTrue(other.visualLeft() >= n.x + n.width + RtsTreeLayout.H_GAP);
+                }
+            }
+            view.showRoot(360);
+            assertEquals(180, view.screenX(tree.nodes.get(0).centerX()));
+            assertEquals(12, view.screenY(0));
+            assertEquals(1, view.scale());
+        }
+    }
+
+    @Test void selectingAStationOrBottleneckSkipsAlreadyStockedOccurrences() {
+        var oxygen = ItemKey.fluid("oxygen");
+        var recipe = new RecipeStep("oxygen", RecipeStep.Kind.GT_MACHINE, "electrolyzer", 1, -1, 400,
+                List.of(), List.of(), false, oxygen, 1000, List.of());
+        var stock = RecipeTreeNode.fromStock(oxygen, 500, false);
+        var make = new RecipeTreeNode(oxygen, 1000, 0, 1000, recipe, null, 1, false, false, "", List.of());
+        var root = node("target", stock, node("mix", make));
+        var all = RtsTreeLayout.layout(root);
+        assertSame(stock, all.find(oxygen, null).data);
+        assertSame(make, all.find(oxygen, recipe).data);
+        var folded = RtsTreeLayout.layout(root, Set.of("0/1"), false);
+        assertNull(folded.find(oxygen, recipe));
     }
 }

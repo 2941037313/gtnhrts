@@ -21,6 +21,7 @@ public final class RtsConfig {
     public static int pathPrimaryTimeoutMs = 1500;
     public static int pathFailureTimeoutMs = 4000;
     public static boolean autoTakeoff = false;
+    public static boolean autoSleepAtNight = false;
     /** 允许自动化任务转动玩家镜头。关闭时仍可按目标方向行走和交互。 */
     public static boolean automationCamera = false;
     public static boolean showAccessOverlay = true;
@@ -37,8 +38,6 @@ public final class RtsConfig {
     public static boolean puzzleHints = true;
     public static boolean renderPath = true;
     public static int toolMinDurability = 5;
-    public static boolean autoSaveManualTreePatternOnStart = false;
-    public static boolean saveManualSubpatterns = true;
     public static boolean requirePatterns = false;
     public static boolean useAe2DirectPickBlock = true;
     public static boolean useStructureLibAutoBuild = true;
@@ -83,8 +82,6 @@ public final class RtsConfig {
     public static boolean uiLayoutLocked = false;
     public static final int DEFAULT_UI_DENSITY = 0; // Roomy
     public static int uiDensity = DEFAULT_UI_DENSITY;
-    public static boolean uiShowTerminalTips = true;
-    public static boolean uiShowInventoryShortcuts = true;
     public static boolean uiUsePaletteOverrides = true;
     public static boolean uiCombinedTerminal = false;
     public static int uiTerminalSplit = 500;
@@ -168,6 +165,7 @@ public final class RtsConfig {
             automationCamera = cfg.getBoolean("automationCamera", "ui", false,
                     "Allow automation to turn the player camera. Disabled keeps manual mouse look.");
             autoTakeoff = cfg.getBoolean("autoTakeoff", NAVIGATION, false, "Take off automatically when navigating with usable flight equipment or flight permission.");
+            autoSleepAtNight = cfg.getBoolean("autoSleepAtNight", NAVIGATION, false, "Automatically find a nearby bed and sleep at night or during thunderstorms.");
             allowPathBreakBlocks = cfg.getBoolean("allowPathBreakBlocks", NAVIGATION, false,
                     "Whether base-navigation pathing may break blocks (disabled by default to protect base builds).");
             allowPathPlaceBlocks = cfg.getBoolean("allowPathPlaceBlocks", NAVIGATION, false,
@@ -185,12 +183,8 @@ public final class RtsConfig {
                     "Render the active navigation path and target station outline in world.");
             toolMinDurability = cfg.getInt("toolMinDurability", "crafting", 5, 0, 100,
                     "Minimum remaining durability required for GT crafting tools.");
-            autoSaveManualTreePatternOnStart = cfg.getBoolean("autoSaveManualTreePatternOnStart", "crafting", false,
-                    "Automatically save the root product as a pattern when starting a manually configured recipe tree.");
             requirePatterns = cfg.getBoolean("requirePatterns", "crafting", false,
                     "Only use saved patterns or recipes explicitly selected for this order. Stock is still usable.");
-            saveManualSubpatterns = cfg.getBoolean("saveManualSubpatterns", "crafting", true,
-                    "When saving a pattern, also save recipes explicitly selected for its inputs.");
             aiApiEnabled = cfg.getBoolean("aiApiEnabled", "ai", true,
                     "Enable the built-in OpenAI-compatible AI agent client (driven via UI API / local HTTP API).");
             aiApiBaseUrl = cfg.getString("aiApiBaseUrl", "ai", "https://api.openai.com/v1",
@@ -222,7 +216,7 @@ public final class RtsConfig {
             inventoryLastQuery = cfg.getString("inventoryLastQuery", "ui", "", "Remembered search text");
             pinnedTools = cfg.getString("pinnedTools", "ui", "WORLD,BLUEPRINTS,ORESIM", "Pinned tools in display order");
             uiThemeId = cfg.getString("uiThemeId", "ui", "trm-dark",
-                    "Active TRM-UI / MuoniumPlayer theme ID.");
+                    "Active interface style. trm-dark = STONEBORN, trm-light = CozyUI+.");
             uiGlassBlurSigma = cfg.getFloat("uiGlassBlurSigma", "ui", 0.75f, 0.0f, 12.0f,
                     "MuoniumPlayer GlassLiquidSurface blur sigma.");
             uiGlassTintStrength = cfg.getFloat("uiGlassTintStrength", "ui", 0.12f, 0.0f, 1.0f,
@@ -255,8 +249,6 @@ public final class RtsConfig {
                     "Preferred width percentage (44..86) of LiquidCommanderScreen when docked between native NEI sidebars.");
             uiDensity = cfg.getInt("uiDensity", "ui", DEFAULT_UI_DENSITY, 0, 2,
                     "Spacing: 0 roomy, 1 standard, 2 compact.");
-            uiShowTerminalTips = cfg.getBoolean("uiShowTerminalTips", "ui", true, "Show the terminal introduction.");
-            uiShowInventoryShortcuts = cfg.getBoolean("uiShowInventoryShortcuts", "ui", true, "Show inventory shortcuts.");
             uiUsePaletteOverrides = cfg.getBoolean("uiUsePaletteOverrides", "ui", true, "Use saved custom theme colors.");
             uiLayoutLocked = cfg.getBoolean("uiLayoutLocked", "ui", false, "Lock the window and terminal dividers.");
             uiCombinedTerminal = cfg.getBoolean("uiCombinedTerminal", "ui", false, "Show inventory and patterns side by side.");
@@ -298,6 +290,7 @@ public final class RtsConfig {
             cfg.get("ui", "showAccessOverlay", true).set(showAccessOverlay);
             cfg.get("ui", "automationCamera", false).set(automationCamera);
             cfg.get(NAVIGATION, "autoTakeoff", false).set(autoTakeoff);
+            cfg.get(NAVIGATION, "autoSleepAtNight", false).set(autoSleepAtNight);
             cfg.get(NAVIGATION, "allowPathBreakBlocks", false).set(allowPathBreakBlocks);
             cfg.get(NAVIGATION, "allowPathPlaceBlocks", false).set(allowPathPlaceBlocks);
             cfg.get(NAVIGATION, "allowSprint", true).set(allowSprint);
@@ -307,8 +300,6 @@ public final class RtsConfig {
             cfg.get("ui", "puzzleHints", true).set(puzzleHints);
             cfg.get("ui", "renderPath", true).set(renderPath);
             cfg.get("crafting", "toolMinDurability", 5).set(Math.max(0, Math.min(100, toolMinDurability)));
-            cfg.get("crafting", "autoSaveManualTreePatternOnStart", false).set(autoSaveManualTreePatternOnStart);
-            cfg.get("crafting", "saveManualSubpatterns", true).set(saveManualSubpatterns);
             cfg.get("crafting", "requirePatterns", false).set(requirePatterns);
             cfg.get("ai", "aiApiEnabled", true).set(aiApiEnabled);
             cfg.get("ai", "aiApiBaseUrl", "https://api.openai.com/v1").set(
@@ -345,8 +336,6 @@ public final class RtsConfig {
             cfg.get("ui", "uiCommanderWidthPercent", 66).set(Math.max(44, Math.min(86, uiCommanderWidthPercent)));
             cfg.get("ui", "uiLayoutLocked", false).set(uiLayoutLocked);
             cfg.get("ui", "uiDensity", DEFAULT_UI_DENSITY).set(Math.max(0, Math.min(2, uiDensity)));
-            cfg.get("ui", "uiShowTerminalTips", true).set(uiShowTerminalTips);
-            cfg.get("ui", "uiShowInventoryShortcuts", true).set(uiShowInventoryShortcuts);
             cfg.get("ui", "uiUsePaletteOverrides", true).set(uiUsePaletteOverrides);
             cfg.get("ui", "uiCombinedTerminal", false).set(uiCombinedTerminal);
             cfg.get("ui", "uiTerminalSplit", 500).set(uiTerminalSplit);

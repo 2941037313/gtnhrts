@@ -11,6 +11,7 @@ import com.gtnhrts.ui.core.topbar.TopBarUiAction;
 import com.gtnhrts.ui.core.topbar.TopBarUiButton;
 import com.gtnhrts.ui.core.topbar.TopBarUiButtonId;
 import com.gtnhrts.ui.core.topbar.TopBarUiState;
+import com.gtnhrts.ui.glass.CommanderSkin;
 import com.gtnhrts.ui.kit.animation.SystemUiClock;
 import com.gtnhrts.ui.kit.animation.UiEasing;
 import com.gtnhrts.ui.kit.animation.UiStateBlendAnimationSet;
@@ -199,9 +200,8 @@ public final class TopBarPanel {
         int wAuto = screen.font().getStringWidth(autoLbl) + pad;
         if (rightCursor - wAuto >= minLeft) {
             rightCursor -= wAuto;
-            drawPill(g, rightCursor, y, wAuto, h, autoLbl, autoOn,
-                    UiRect.contains(rightCursor, y, wAuto, h, mouseX, mouseY),
-                    com.gtnhrts.ui.planner.PlannerTheme.KEY_GREEN, com.gtnhrts.ui.planner.PlannerTheme.OK_INK);
+            drawPill(g, rightCursor, y, wAuto, h, autoLbl, autoOn, false,
+                    UiRect.contains(rightCursor, y, wAuto, h, mouseX, mouseY));
             rightCursor -= gap;
         }
 
@@ -212,9 +212,8 @@ public final class TopBarPanel {
             int wUndo = screen.font().getStringWidth(undoLbl) + pad;
             if (rightCursor - wUndo >= minLeft) {
                 rightCursor -= wUndo;
-                drawPill(g, rightCursor, y, wUndo, h, undoLbl, false,
-                        UiRect.contains(rightCursor, y, wUndo, h, mouseX, mouseY),
-                        com.gtnhrts.ui.planner.PlannerTheme.KEY_GOLD, com.gtnhrts.ui.planner.PlannerTheme.GOLD);
+                drawPill(g, rightCursor, y, wUndo, h, undoLbl, false, false,
+                        UiRect.contains(rightCursor, y, wUndo, h, mouseX, mouseY));
                 rightCursor -= gap;
             }
         }
@@ -226,9 +225,8 @@ public final class TopBarPanel {
             int wClear = screen.font().getStringWidth(clearLbl) + pad;
             if (rightCursor - wClear >= minLeft) {
                 rightCursor -= wClear;
-                drawPill(g, rightCursor, y, wClear, h, clearLbl, false,
-                        UiRect.contains(rightCursor, y, wClear, h, mouseX, mouseY),
-                        com.gtnhrts.ui.planner.PlannerTheme.KEY_RED, com.gtnhrts.ui.planner.PlannerTheme.RED_INK);
+                drawPill(g, rightCursor, y, wClear, h, clearLbl, false, true,
+                        UiRect.contains(rightCursor, y, wClear, h, mouseX, mouseY));
             }
         }
     }
@@ -299,19 +297,17 @@ public final class TopBarPanel {
     }
 
     private void drawPill(LegacyGuiGraphics g, int x, int y, int w, int h, String label,
-                          boolean active, boolean hovered, int activeBg, int accentColor) {
-        com.gtnhrts.ui.theme.RtsTheme.Palette pal = com.gtnhrts.ui.theme.RtsTheme.resolvedPalette();
-        int fill = active ? pal.accent
-                : (hovered ? pal.trmInkHover() : pal.trmGroupBg());
-        int edge = active ? pal.accent : (hovered ? pal.trmLine() : pal.trmHairline());
-        com.gtnhrts.ui.glass.LiquidGlassRenderer.drawSdfPanel(
-                x, y, w, h, 4.5, fill, fill, edge, 0.75f, 0f, 0f, 0f, 0f, -1f);
+                          boolean active, boolean destructive, boolean hovered) {
+        var pal = CommanderSkin.palette();
+        if (destructive) CommanderSkin.danger(pal, x, y, w, h, hovered, true);
+        else if (active) CommanderSkin.primary(pal, x, y, w, h, hovered);
+        else CommanderSkin.outline(pal, x, y, w, h, hovered);
         org.lwjgl.opengl.GL11.glEnable(org.lwjgl.opengl.GL11.GL_TEXTURE_2D);
         org.lwjgl.opengl.GL11.glEnable(org.lwjgl.opengl.GL11.GL_ALPHA_TEST);
         org.lwjgl.opengl.GL11.glColor4f(1.0F, 1.0F, 1.0F, 1.0F);
         int tx = x + Math.max(3, (w - screen.font().getStringWidth(label)) / 2);
         int ty = y + Math.max(2, (h - screen.font().FONT_HEIGHT) / 2);
-        g.drawString(screen.font(), label, tx, ty, active ? pal.onAccent() : pal.ink, false);
+        g.drawString(screen.font(), label, tx, ty, destructive ? pal.trmDanger() : CommanderSkin.buttonInk(true), false);
     }
 
     /**

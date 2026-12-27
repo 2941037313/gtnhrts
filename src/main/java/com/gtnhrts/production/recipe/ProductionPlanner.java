@@ -126,11 +126,10 @@ public final class ProductionPlanner {
         RefillRoutes.Hint hint = refills == null ? null
                 : refills.lookup(target, needed, pinnedRecipes, initialCopy, availableStations);
         if (hint != null && hint.replay.stillAvailable(recipeSource)) {
-            RecipeSearch guided = new RecipeSearch(initialCopy, availableStations, hint.replay, hint.choices,
-                    null, origin, cancelled);
-            RecipeTreeNode filled = guided.solveSelectedRoute(target, needed);
+            RecipeSearch guided = state.forReplay(hint.replay);
+            RecipeTreeNode filled = guided.solveSelectedRoute(target, needed, hint.choices);
             if (filled != null) {
-                // 补料后可能已经能用普通炉或耐用工具，限时复查自动选中的备用路线。
+                // 补料后可能已有普通炉或耐用工具，限时复查自动选中的备用路线。
                 // 仍不可行时保留原来通过验证的方案。
                 if (guided.usedAutomaticFallback(pinnedRecipes)) {
                     RecipeTreeNode alternative = state.solveShortRoute(target, needed);
@@ -179,10 +178,8 @@ public final class ProductionPlanner {
                     guidedPins.putAll(pinnedRecipes);
                 }
                 PlanDiagnostics.collectDiagnosticGuidedPins(precomputedDiagTree, guidedPins);
-                RecipeSearch rescueState = new RecipeSearch(
-                        initialCopy, availableStations, PlanDiagnostics.replaySource(precomputedDiagTree),
-                        guidedPins, null, origin, cancelled);
-                RecipeTreeNode rescued = rescueState.solveSelectedRoute(target, needed);
+                RecipeSearch rescueState = state.forReplay(PlanDiagnostics.replaySource(precomputedDiagTree));
+                RecipeTreeNode rescued = rescueState.solveSelectedRoute(target, needed, guidedPins);
                 if (rescued != null) {
                     state = rescueState;
                     solvedTree = rescued;
@@ -203,7 +200,7 @@ public final class ProductionPlanner {
 
     /** 空白树只提供选配方的入口。未选成品时没有实际用料，不把成品本身列为缺料。 */
     static ProductionPlan waitingForSelection(ItemKey target, int count, int needed, Map<ItemKey, Integer> stock) {
-        String prompt = RtsI18n.zhEnf("%s 缺少已存配方，点「＋」手选配方。", "Missing saved recipe for %s. Use + to pick a recipe.", target.displayName);
+        String prompt = RtsI18n.zhEnf("%s 缺少样板，点「＋」为本单选择做法。", "No pattern for %s. Use + to choose a method for this order.", target.displayName);
         return ProductionPlan.fail(target, count, stock, List.of(),
                 RecipeTreeNode.missingLeaf(target, needed, 0, false, prompt), prompt);
     }
@@ -288,8 +285,18 @@ public final class ProductionPlanner {
     }
 
     /** 分组内保留原有推荐顺序和每一条可手选路线。 */
-    public record StationChoices(List<RecipeStep> recipes, int matchingCount) {
+    public record StationChoices(List<RecipeStep> recipes, int matchingCount, Map<RecipeStep, WorldStation> stations) {
+        public StationChoices {
+            recipes = List.copyOf(recipes);
+            stations = Map.copyOf(stations);
+        }
+
+        public StationChoices(List<RecipeStep> recipes, int matchingCount) {
+            this(recipes, matchingCount, Map.of());
+        }
+
         public List<RecipeStep> matching() { return recipes.subList(0, matchingCount); }
+        public WorldStation station(RecipeStep step) { return step == null ? null : stations.get(step); }
     }
 
     /** 随身操作不需要世界中的设备。凿子等工具仍由整单规划检查。 */
@@ -299,15 +306,23 @@ public final class ProductionPlanner {
 
     public static StationChoices treeRecipeChoices(ItemKey item, IRecipeSource source, List<WorldStation> stations) {
         List<RecipeStep> matching = new ArrayList<>(), missing = new ArrayList<>();
+        Map<RecipeStep, WorldStation> installed = new LinkedHashMap<>();
         for (var recipe : diagnosticRecipeChoices(item, source)) {
+            if (canRunByHand(recipe.kind)) {
+                matching.add(recipe);
+                continue;
+            }
             var slots = StageMetrics.machineSlots(recipe);
-            boolean available = canRunByHand(recipe.kind)
-                    || stations.stream().anyMatch(st -> slots.matchStation(st, recipe) != null);
-            (available ? matching : missing).add(recipe);
+            for (WorldStation station : stations) {
+                if (slots.matchStation(station, recipe) == null) continue;
+                installed.put(recipe, station);
+                break;
+            }
+            (installed.containsKey(recipe) ? matching : missing).add(recipe);
         }
         int count = matching.size();
         matching.addAll(missing);
-        return new StationChoices(List.copyOf(matching), count);
+        return new StationChoices(matching, count, installed);
     }
 
     private static BlockPos3 resolveLivePlayerOriginOrNull() {

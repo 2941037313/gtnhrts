@@ -2,13 +2,17 @@ package com.gtnhrts.ui.planner;
 
 import com.gtnhrts.production.recipe.ItemKey;
 import com.gtnhrts.production.recipe.ProductionPlan;
+import com.gtnhrts.production.recipe.ProductionPlanner;
 import com.gtnhrts.production.recipe.RecipeStep;
 import com.gtnhrts.production.recipe.RecipeTreeNode;
+import com.gtnhrts.world.BlockPos3;
+import com.gtnhrts.world.WorldStation;
 
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
@@ -24,6 +28,30 @@ public final class RecipeTreeSummary {
     public final Map<ItemKey, Integer> missing;
     /** 各类工作站的加工批数。 */
     public final Map<String, Integer> machines;
+    /** 同型号机器汇总到一个格子。台数按实际站点去重，不把加工批数当成台数。 */
+    public final List<StationUse> stations;
+
+    public record StationUse(RecipeStep recipe, WorldStation station, int count, int batches) {
+        public boolean missing() { return station == null && !ProductionPlanner.canRunByHand(recipe.kind); }
+    }
+
+    private record Model(String map, int tier, int meta, String name) {}
+    private static final class Uses {
+        final Map<String, Integer> runs = new LinkedHashMap<>();
+        final Map<Model, StationUse> models = new LinkedHashMap<>();
+        final Map<Model, Set<BlockPos3>> locations = new HashMap<>();
+
+        void include(RecipeStep recipe, WorldStation station, int batches) {
+            add(runs, recipe.machineId, batches);
+            var key = station == null ? new Model(recipe.machineId, recipe.minTier, -1, null)
+                    : new Model(station.machineId, station.tier, station.metaTileId, station.displayName);
+            int count = station != null && locations.computeIfAbsent(key, ignored -> new HashSet<>())
+                    .add(station.getTelemetryPos()) ? 1 : 0;
+            models.merge(key, new StationUse(recipe, station, count, batches), (a, b) ->
+                    new StationUse(a.recipe, a.station, a.count + b.count,
+                            (int) Math.min(Integer.MAX_VALUE, (long) a.batches + b.batches)));
+        }
+    }
 
     public static RecipeTreeSummary from(ProductionPlan plan) {
         return new RecipeTreeSummary(plan);
@@ -33,7 +61,7 @@ public final class RecipeTreeSummary {
         Map<ItemKey, Integer> inputs = new LinkedHashMap<>();
         Map<ItemKey, Integer> parts = new LinkedHashMap<>();
         Map<ItemKey, Integer> gaps = new LinkedHashMap<>();
-        Map<String, Integer> runs = new LinkedHashMap<>();
+        var uses = new Uses();
         if (plan.success) {
             // 按实际工序的执行顺序抵扣前序产物和返还容器。
             Map<ItemKey, Integer> produced = new HashMap<>();
@@ -45,7 +73,7 @@ public final class RecipeTreeSummary {
                 }
                 stage.consumedInputs.forEach((item, count) -> require(inputs, produced, item, count));
                 RecipeStep step = stage.recipe;
-                add(runs, step.machineId, stage.batches);
+                uses.include(step, stage.station, stage.batches);
                 if (!step.primaryOutput.equals(output)) add(parts, step.primaryOutput, stage.expectedOutputCount);
                 add(produced, step.primaryOutput, stage.expectedOutputCount);
                 // 概率配方可能多备了几批原料，副产物只按计划产量折算。
@@ -55,7 +83,7 @@ public final class RecipeTreeSummary {
                 }
             }
         } else {
-            collectRoute(plan.rootTree, true, inputs, parts, runs);
+            collectRoute(plan.rootTree, true, inputs, parts, uses);
             // 缺料诊断已经扣除了前序余料，并把多个工序共用的工具合并为一件。
             for (ProductionPlan.MissingRequirement gap : plan.missing) {
                 if (gap.stationMissing || gap.item == null) continue;
@@ -67,18 +95,19 @@ public final class RecipeTreeSummary {
         this.intermediates = Collections.unmodifiableMap(parts);
         this.products = Map.of(plan.target, plan.targetCount);
         this.missing = Collections.unmodifiableMap(gaps);
-        this.machines = Collections.unmodifiableMap(runs);
+        this.machines = Collections.unmodifiableMap(uses.runs);
+        this.stations = List.copyOf(uses.models.values());
     }
 
     private static void collectRoute(RecipeTreeNode node, boolean root, Map<ItemKey, Integer> inputs,
-                                     Map<ItemKey, Integer> parts, Map<String, Integer> runs) {
+                                     Map<ItemKey, Integer> parts, Uses uses) {
         if (node == null) return;
         if (!root) {
             add(inputs, node.item, node.fromStockCount);
             add(parts, node.item, node.craftedCount);
         }
-        if (node.recipe != null) add(runs, node.recipe.machineId, node.batches);
-        for (RecipeTreeNode child : node.children) collectRoute(child, false, inputs, parts, runs);
+        if (node.recipe != null) uses.include(node.recipe, node.station, node.batches);
+        for (RecipeTreeNode child : node.children) collectRoute(child, false, inputs, parts, uses);
     }
 
     // 先用已完成工序的产物和返还容器。后面才产出的东西不能抵扣前面开工时的用量。

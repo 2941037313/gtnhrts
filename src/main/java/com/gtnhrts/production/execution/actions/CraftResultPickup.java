@@ -53,8 +53,9 @@ final class CraftResultPickup {
                 inputs[i] = input;
                 if (!ae && input.getItem().hasContainerItem(input))
                     expectContainer(CraftGridBatch.containerOf(input));
-            } else if (!(CraftGridBatch.toolUses(input) == 1 && ToolSet1710.canCompleteSingleGtContainerCraft(input))) {
-                // A GT tool on its last legal use may break. Other tools must return to the grid or bag.
+            } else if (!CraftStationAction.BatchSafetyPolicy.mayGtToolBreakOnBatch(
+                    ToolSet1710.hasGtWear(input), CraftGridBatch.toolUses(input), limit)) {
+                // A GT tool whose remaining durability is exhausted by this batch may break cleanly.
                 tools.add(new ToolReturn(input, toolCount(input)));
             }
         }

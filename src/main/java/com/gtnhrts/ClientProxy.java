@@ -12,6 +12,7 @@ import com.gtnhrts.dev.UiPerfBenchmarkHarness;
 import com.gtnhrts.features.mining.MiningConfig;
 import com.gtnhrts.ui.glass.AngelicaHudHook;
 import com.gtnhrts.ui.hud.RtsHudOverlay;
+import com.gtnhrts.world.StorageAccessConfig;
 import cpw.mods.fml.common.event.FMLInitializationEvent;
 import cpw.mods.fml.common.event.FMLPostInitializationEvent;
 import cpw.mods.fml.common.event.FMLPreInitializationEvent;
@@ -33,6 +34,7 @@ public class ClientProxy extends CommonProxy {
         super.preInit(event);
         // 两套配置共用一个目录，分别管理 RTS 功能和矿脉模拟。
         RtsConfig.load(event.getModConfigurationDirectory());
+        StorageAccessConfig.get().initializeWorkRange();
         com.gtnhrts.production.recipe.ProductionQueue.get().setRequirePatterns(RtsConfig.requirePatterns);
         MiningConfig.load(event.getModConfigurationDirectory());
 
