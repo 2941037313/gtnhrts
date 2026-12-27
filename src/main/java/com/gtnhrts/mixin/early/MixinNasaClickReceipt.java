@@ -28,8 +28,8 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 public abstract class MixinNasaClickReceipt {
     @Inject(method = "addToSendQueue", at = @At("HEAD"))
     private void gtnhrts$nasaSent(Packet packet, CallbackInfo ci) {
-        if (packet instanceof C08PacketPlayerBlockPlacement use && !ClickReceipts.dispatching()) {
-            HeadlessContainerHelper.observePlayerUse(this, use);
+        if (packet instanceof C08PacketPlayerBlockPlacement use) {
+            HeadlessContainerHelper.observeBlockUse(this, use);
         }
         if (!(packet instanceof C0EPacketClickWindow)) return;
         C0EPacketClickWindow click = (C0EPacketClickWindow) packet;
@@ -82,7 +82,9 @@ public abstract class MixinNasaClickReceipt {
 
     @Inject(method = "handleBlockChange", at = @At("RETURN"), require = 0)
     private void gtnhrts$castingBlockChanged(S23PacketBlockChange packet, CallbackInfo ci) {
-        CastingPickup.blockChanged(this, packet.func_148879_d(), packet.func_148878_e(), packet.func_148877_f());
+        int x = packet.func_148879_d(), y = packet.func_148878_e(), z = packet.func_148877_f();
+        CastingPickup.blockChanged(this, x, y, z);
+        HeadlessContainerHelper.blockChanged(this, x, y, z);
     }
 
     @Inject(method = "handleConfirmTransaction", at = @At("RETURN"))

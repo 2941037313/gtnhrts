@@ -1,5 +1,6 @@
 package com.gtnhrts.production.execution;
 
+import com.gtnhrts.world.BlockPos3;
 import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 import static com.gtnhrts.production.execution.NativeGuiOpenAttempt.Event.*;
@@ -60,5 +61,76 @@ class NativeGuiOpenAttemptTest {
         assertEquals(SERVER_CANDIDATE, a.observe("T1", serverOnly, false));
         a.beginUse();
         assertFalse(a.accepted(serverOnly));
+    }
+
+    @Test void aSlowFirstOpenRemainsTheOnlyCandidateEvenAfterMultipleTimeouts() {
+        var a = target();
+        var link = new Object();
+        a.trackBlockUse(link, new BlockPos3(377, 70, 2));
+        a.beginUse();
+        a.sentBlockUse(link, 377, 70, 2, 1);
+        a.endUse();
+        for (int timeouts = 0; timeouts < 3; timeouts++) {
+            assertTrue(a.awaitingBlockWindow());
+            assertFalse(a.canRepeatBlockUse(link));
+        }
+        var chest = new Window(377);
+        assertEquals(SERVER_CANDIDATE, a.observe("T1", chest, true));
+        a.blockChanged(link, 377, 70, 2);
+        a.blockChanged(link, 377, 71, 2);
+        assertTrue(a.accepted(chest));
+        assertFalse(a.awaitingBlockWindow());
+        assertFalse(a.canRepeatBlockUse(link));
+        assertEquals(FOREIGN, a.observe("T1", new Window(377), true));
+    }
+
+    @Test void onlyTheObservedClickAndItsOrderedPairOnTheSameConnectionCanUnlockRetry() {
+        var a = target();
+        var link = new Object();
+        var other = new Object();
+        a.trackBlockUse(link, new BlockPos3(377, 70, 2));
+        a.beginUse();
+        a.sentBlockUse(link, 377, 70, 2, 4);
+        a.endUse();
+        a.blockChanged(link, 376, 70, 2);
+        a.blockChanged(other, 377, 70, 2);
+        a.blockChanged(other, 376, 70, 2);
+        assertFalse(a.canRepeatBlockUse(link));
+        a.blockChanged(link, 377, 70, 2);
+        a.blockChanged(link, 378, 70, 2);
+        a.blockChanged(link, 376, 70, 2);
+        assertFalse(a.canRepeatBlockUse(link));
+        a.blockChanged(link, 377, 70, 2);
+        a.blockChanged(link, 376, 70, 2);
+        assertTrue(a.canRepeatBlockUse(link));
+        assertFalse(a.canRepeatBlockUse(other));
+        a.beginUse();
+        a.sentBlockUse(link, 377, 70, 2, 2);
+        a.endUse();
+        a.blockChanged(link, 377, 70, 2);
+        a.blockChanged(link, 376, 70, 2);
+        assertFalse(a.canRepeatBlockUse(link));
+        a.blockChanged(link, 377, 70, 2);
+        a.blockChanged(link, 377, 70, 1);
+        assertTrue(a.canRepeatBlockUse(link));
+    }
+
+    @Test void localPreviewsOtherClicksAndUnrelatedWindowsCannotAuthorizeABlockRetry() {
+        var a = target();
+        var link = new Object();
+        a.trackBlockUse(link, new BlockPos3(377, 70, 2));
+        a.beginUse();
+        assertEquals(LOCAL_PREVIEW, a.observe("T1", new Window(377), true));
+        a.sentBlockUse(link, 378, 70, 2, 1);
+        a.sentBlockUse(link, 377, 70, 2, 255);
+        a.endUse();
+        a.sentBlockUse(link, 377, 70, 2, 1);
+        a.blockChanged(link, 377, 70, 2);
+        a.blockChanged(link, 377, 71, 2);
+        assertFalse(a.canRepeatBlockUse(link));
+        assertEquals(FOREIGN, a.observe("Other", new Window(378), false));
+        assertFalse(a.awaitingBlockWindow());
+        assertFalse(a.canRepeatBlockUse(link));
+        assertTrue(target().canRepeatBlockUse(link)); // mod-specific opens keep their own timing
     }
 }

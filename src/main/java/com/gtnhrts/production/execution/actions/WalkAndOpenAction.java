@@ -24,6 +24,7 @@ import net.minecraft.item.ItemBlock;
 import net.minecraft.item.ItemStack;
 import net.minecraft.tileentity.TileEntity;
 import net.minecraft.tileentity.TileEntityChest;
+import net.minecraft.tileentity.TileEntityFurnace;
 import net.minecraft.world.World;
 import net.minecraftforge.common.util.ForgeDirection;
 import net.minecraftforge.fluids.FluidContainerRegistry;
@@ -57,9 +58,9 @@ public final class WalkAndOpenAction implements IExecutionStep {
     private int openSettleTicks;
     private int openRetries;
     private StorageOpenPolicy storage;
-    private NativeGuiOpenAttempt<net.minecraft.inventory.Container> storageAttempt;
+    private NativeGuiOpenAttempt<net.minecraft.inventory.Container> trackedOpen;
     private net.minecraft.inventory.Container receivedWindow;
-    private TileEntity requestedStorage;
+    private TileEntity requestedTile;
     private int reservedSlot = -1;
 
     void reservePlayerSlot(int slot) {
@@ -148,22 +149,25 @@ public final class WalkAndOpenAction implements IExecutionStep {
         WalkAndOpenAction action = automatic(targetPos, label, nextTargetHint);
         if (!WorldStation.isZeroWalkVirtualStorage(targetPos)) {
             action.storage = new StorageOpenPolicy(RtsConfig.storageOpenTimeoutTicks, RtsConfig.storageOpenRetries);
-            action.storageAttempt = new NativeGuiOpenAttempt<>((gui, window) -> action.matchesStorage(window));
+            action.trackedOpen = new NativeGuiOpenAttempt<>((gui, window) -> action.matchesTargetWindow(window));
         }
         return action;
     }
 
-    private boolean matchesStorage(net.minecraft.inventory.Container window) {
-        if (requestedStorage == null || requestedStorage.isInvalid()) return false;
+    private boolean matchesTargetWindow(net.minecraft.inventory.Container window) {
+        if (requestedTile == null || requestedTile.isInvalid()) return false;
         if (window instanceof com.cleanroommc.modularui.screen.ModularContainer modular
                 && modular.getGuiData() instanceof com.cleanroommc.modularui.factory.PosGuiData data) {
-            return data.getTileEntity() == requestedStorage;
+            return data.getTileEntity() == requestedTile;
         }
         // 原版箱子回包只带窗口类型和大小，无法从客户端还原坐标。
-        if (requestedStorage instanceof TileEntityChest) {
+        if (requestedTile instanceof TileEntityFurnace) {
+            return window instanceof net.minecraft.inventory.ContainerFurnace;
+        }
+        if (requestedTile instanceof TileEntityChest) {
             return window instanceof net.minecraft.inventory.ContainerChest;
         }
-        return !UnifiedStorageBridge.isAe2TerminalOrChest(requestedStorage)
+        return !UnifiedStorageBridge.isAe2TerminalOrChest(requestedTile)
                 || UnifiedStorageBridge.isAe2MonitorableContainer(window);
     }
 
@@ -205,7 +209,7 @@ public final class WalkAndOpenAction implements IExecutionStep {
     @Override
     public Status tick(Minecraft mc) {
         Status result = advance(mc);
-        if (result != Status.RUNNING) HeadlessContainerHelper.retireStorageOpen(storageAttempt);
+        if (result != Status.RUNNING) HeadlessContainerHelper.retireStorageOpen(trackedOpen);
         return result;
     }
 
@@ -222,20 +226,20 @@ public final class WalkAndOpenAction implements IExecutionStep {
             if (phase != Phase.INIT) cancel(mc);
             return Status.FAILED;
         }
-        if (storage != null) {
+        if (trackedOpen != null) {
             if (HeadlessContainerHelper.isPlayerOwnedWindow(mc)) return Status.RUNNING;
-            if (requestedStorage != null && (requestedStorage.isInvalid() || requestedStorage !=
+            if (requestedTile != null && (requestedTile.isInvalid() || requestedTile !=
                     mc.theWorld.getTileEntity(targetPos.x, targetPos.y, targetPos.z))) {
-                failureReason = RtsI18n.zhEn("开箱期间容器被替换或卸载 ", "Storage replaced or unloaded ") + targetPos;
+                failureReason = RtsI18n.zhEn("开窗期间容器被替换或卸载 ", "Container replaced or unloaded ") + targetPos;
                 return Status.FAILED;
             }
             var window = HeadlessContainerHelper.getOpenServerContainer(mc);
-            if (window != null && phase != Phase.INIT && !storageAttempt.accepted(window)) {
-                failureReason = RtsI18n.zhEn("收到与本次请求不符的储物窗口 ", "Unexpected storage window ") + targetPos;
+            if (window != null && phase != Phase.INIT && !trackedOpen.accepted(window)) {
+                failureReason = RtsI18n.zhEn("收到与本次请求不符的容器窗口 ", "Unexpected container window ") + targetPos;
                 return Status.FAILED;
             }
             if (receivedWindow != null && window != receivedWindow) {
-                failureReason = "Storage GUI closed or replaced while synchronizing @" + targetPos;
+                failureReason = "Container closed or replaced while synchronizing @" + targetPos;
                 return Status.FAILED;
             }
             // 首次请求的回包可能在换站位或下一次右键前到达。沿用该窗口，避免第二次打开覆盖它。
@@ -367,10 +371,17 @@ public final class WalkAndOpenAction implements IExecutionStep {
                                     aim.hit.sideHit, aim.hit.hitVec, true);
                         }
                     };
-                    if (storage == null) HeadlessContainerHelper.runAutoContainerOpen(exactOpen, open);
+                    // A late response to the first right click must never compete with a second one.
+                    // Keep mod-specific workbenches, covers, terminals and wireless access on their own protocols.
+                    if (exactOpen == null && openingTe != null && (openingTe.getClass() == TileEntityChest.class
+                            || openingTe.getClass() == TileEntityFurnace.class)) {
+                        if (trackedOpen == null) trackedOpen = new NativeGuiOpenAttempt<>((gui, window) -> matchesTargetWindow(window));
+                        trackedOpen.trackBlockUse(mc.getNetHandler(), targetPos);
+                    }
+                    if (trackedOpen == null) HeadlessContainerHelper.runAutoContainerOpen(exactOpen, open);
                     else {
-                        requestedStorage = openingTe;
-                        HeadlessContainerHelper.runStorageOpen(storageAttempt, waitBudget(), open);
+                        requestedTile = openingTe;
+                        HeadlessContainerHelper.runStorageOpen(trackedOpen, waitBudget(), open);
                     }
                 } finally {
                     if (mc.thePlayer.inventory.currentItem != playerSelection) {
@@ -388,7 +399,7 @@ public final class WalkAndOpenAction implements IExecutionStep {
                 if (HeadlessContainerHelper.isServerContainerOpen(mc)) {
                     net.minecraft.inventory.Container open =
                             HeadlessContainerHelper.getOpenServerContainer(mc);
-                    if (storage != null) receivedWindow = open;
+                    if (trackedOpen != null) receivedWindow = open;
                     if (machineSync != null) {
                         if (!machineSync.attempt.accepted(open)) {
                             failureReason = "未打开本次请求的 GT 机器界面 " + targetPos;
@@ -424,12 +435,20 @@ public final class WalkAndOpenAction implements IExecutionStep {
                     String curContainer = mc.thePlayer.openContainer == null ? "null"
                             : mc.thePlayer.openContainer.getClass().getSimpleName() + "#" + mc.thePlayer.openContainer.windowId;
                     boolean retry = storage == null ? openRetries < 3 : storage.retry(openRetries, receivedWindow != null);
-                    com.gtnhrts.FailureLog.event((retry ? "打开超时重试 #" : "打开超时停止 #") + openRetries + " " + label + "@" + targetPos
+                    boolean waitForFirst = retry && trackedOpen != null && !trackedOpen.canRepeatBlockUse(mc.getNetHandler());
+                    com.gtnhrts.FailureLog.event((waitForFirst ? "继续等待原开窗 #" : retry ? "打开超时重试 #" : "打开超时停止 #")
+                            + openRetries + " " + label + "@" + targetPos
                             + " wait=" + waitTicks + " tile=" + lastTileName + " curContainer=" + curContainer);
                     if (!retry) {
                         failureReason = "Timed out opening GUI of " + label + " @" + targetPos
                                 + (storage == null ? "" : " (" + openRetries + RtsI18n.zhEn(" 次尝试)", " attempts)"));
                         return Status.FAILED;
+                    }
+                    if (waitForFirst) {
+                        // Spend the next bounded retry interval waiting for the original response.
+                        // A server that omits block updates can still open normally, but gets no blind repeat.
+                        waitTicks = 0;
+                        return Status.RUNNING;
                     }
                     if (storage != null && openRetries == 1 && findAim(mc) != null) {
                         phase = Phase.OPENING;
@@ -542,8 +561,8 @@ public final class WalkAndOpenAction implements IExecutionStep {
     @Override
     public void cancel(Minecraft mc) {
         NavigationEngine.get().cancel();
-        if (storageAttempt != null) {
-            HeadlessContainerHelper.retireStorageOpen(storageAttempt);
+        if (trackedOpen != null) {
+            HeadlessContainerHelper.retireStorageOpen(trackedOpen);
         } else if (phase == Phase.WAITING_GUI || phase == Phase.OPENING) {
             HeadlessContainerHelper.suppressLateAutoContainerOpens(1500L);
         }

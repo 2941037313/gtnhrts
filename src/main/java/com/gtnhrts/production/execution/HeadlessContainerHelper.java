@@ -169,7 +169,7 @@ public final class HeadlessContainerHelper {
     private static long manualOpenUntilMs;
     private static long lastAutoOpenRequestMs;
     private static long autoOpenCorrelationMs = AUTO_OPEN_CORRELATION_MS;
-    private static NativeGuiOpenAttempt<Container> exactAutoOpen;
+    private static volatile NativeGuiOpenAttempt<Container> exactAutoOpen;
     private static long suppressLateAutoContainerUntilMs;
     /** 非开窗类自动化右键（如放置方块、贴覆盖板）期间开启的意外容器弹窗抑制截止时间戳。 */
     private static long suppressUnintendedAutoGuiUntilMs;
@@ -191,6 +191,10 @@ public final class HeadlessContainerHelper {
     }
 
     private static boolean awaitingAutoOpen(long now) {
+        // The client's tick budget can outlast the wall-clock estimate, especially during a lag spike.
+        // The exact request is retired by the owning action on completion, cancellation or manual use.
+        var request = exactAutoOpen;
+        if (request != null && request.awaitingBlockWindow() && TaskManager.get().isAutoControlActive()) return true;
         return LatePopupPolicy.isPending(lastAutoOpenRequestMs, now, autoOpenCorrelationMs);
     }
 
@@ -243,9 +247,17 @@ public final class HeadlessContainerHelper {
 
     public static void endPlayerUse() { inspectingPlayerUse = false; }
 
-    /** 只关联原版使用键调用期间实际发出的方块包，不采信准星指向。 */
-    public static void observePlayerUse(Object connection, C08PacketPlayerBlockPlacement use) {
-        if (!inspectingPlayerUse || use.func_149568_f() == 255) return;
+    public static void blockChanged(Object connection, int x, int y, int z) {
+        var request = exactAutoOpen;
+        if (request != null) request.blockChanged(connection, x, y, z);
+    }
+
+    /** 只关联右键期间实际发出的方块包，不采信准星指向。 */
+    public static void observeBlockUse(Object connection, C08PacketPlayerBlockPlacement use) {
+        var request = exactAutoOpen;
+        if (request != null) request.sentBlockUse(connection, use.func_149576_c(), use.func_149571_d(),
+                use.func_149570_e(), use.func_149568_f());
+        if (ClickReceipts.dispatching() || !inspectingPlayerUse || use.func_149568_f() == 255) return;
         Minecraft mc = Minecraft.getMinecraft();
         if (mc != null && connection == mc.getNetHandler()) {
             var pos = new BlockPos3(use.func_149576_c(), use.func_149571_d(), use.func_149570_e());

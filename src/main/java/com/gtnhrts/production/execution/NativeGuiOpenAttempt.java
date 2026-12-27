@@ -1,5 +1,7 @@
 package com.gtnhrts.production.execution;
 
+import com.gtnhrts.world.BlockPos3;
+
 import java.util.function.BiPredicate;
 
 /**
@@ -12,10 +14,52 @@ public final class NativeGuiOpenAttempt<T> {
     private final BiPredicate<String, T> target;
     private boolean withinUse, waiting;
     private T preview, accepted;
+    private Object connection;
+    private BlockPos3 targetBlock, neighbour;
+    private boolean sawTarget;
+    private volatile boolean answered;
 
     public NativeGuiOpenAttempt(BiPredicate<String, T> target) { this.target = target; }
 
+    /** Vanilla chests and furnaces open synchronously on the server, before the two block updates.
+     * This is evidence for retrying an open only. It never acknowledges an inventory click. */
+    public void trackBlockUse(Object link, BlockPos3 block) {
+        connection = link;
+        targetBlock = block;
+    }
+
+    void sentBlockUse(Object link, int x, int y, int z, int face) {
+        if (!withinUse || link == null || link != connection || !matches(targetBlock, x, y, z)) return;
+        neighbour = switch (face) {
+            case 0 -> targetBlock.down();
+            case 1 -> targetBlock.up();
+            case 2 -> targetBlock.offset(0, 0, -1);
+            case 3 -> targetBlock.offset(0, 0, 1);
+            case 4 -> targetBlock.offset(-1, 0, 0);
+            case 5 -> targetBlock.offset(1, 0, 0);
+            default -> null;
+        };
+    }
+
+    private static boolean matches(BlockPos3 block, int x, int y, int z) {
+        return block != null && block.x == x && block.y == y && block.z == z;
+    }
+
+    void blockChanged(Object link, int x, int y, int z) {
+        if (link == null || link != connection || neighbour == null || !waiting || answered) return;
+        if (sawTarget && matches(neighbour, x, y, z)) answered = true;
+        sawTarget = matches(targetBlock, x, y, z);
+    }
+
+    boolean awaitingBlockWindow() { return targetBlock != null && waiting; }
+
+    public boolean canRepeatBlockUse(Object link) {
+        return targetBlock == null || waiting && link == connection && answered;
+    }
+
     void beginUse() {
+        neighbour = null;
+        sawTarget = answered = false;
         withinUse = waiting = true;
         preview = accepted = null;
     }
