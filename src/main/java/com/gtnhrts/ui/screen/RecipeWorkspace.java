@@ -2,6 +2,7 @@ package com.gtnhrts.ui.screen;
 
 import com.gtnhrts.api.ui.CraftingUiApi;
 import com.gtnhrts.api.ui.RecipeTreeSelection;
+import com.gtnhrts.compat.ServerUtilitiesClaims;
 import com.gtnhrts.compat.nei.NeiPlanExport;
 import com.gtnhrts.production.execution.TaskManager;
 import com.gtnhrts.production.recipe.ItemKey;
@@ -260,6 +261,8 @@ final class RecipeWorkspace {
                 zhEn("返回合成记录", "Back to history"), host::leaveTree);
         var center = body.below(24);
         String title = view.order == null ? zhEn("还没有打开合成树", "No crafting tree open")
+                : ServerUtilitiesClaims.checkingStations() && !ServerUtilitiesClaims.workspaceStatus().isEmpty()
+                        ? ServerUtilitiesClaims.workspaceStatus()
                 : view.pending ? zhEn("正在检查材料和机器…", "Checking materials and machines…")
                 : view.plan != null && !view.plan.success ? OrderMaterials.issue(view.plan)
                 : zhEn("暂时无法显示合成树", "Recipe tree unavailable");

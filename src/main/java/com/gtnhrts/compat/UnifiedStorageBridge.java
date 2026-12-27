@@ -803,6 +803,10 @@ public final class UnifiedStorageBridge {
         return null;
     }
 
+    public static String wirelessCacheTag(Object identity) {
+        return Ae2TerminalLocation.cacheTag(identity);
+    }
+
     public static Object openedWirelessLink(Container open) {
         if (!isAe2MonitorableContainer(open) || clsGuiItemObject == null) return null;
         try {

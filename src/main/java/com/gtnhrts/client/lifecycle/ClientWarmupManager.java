@@ -241,6 +241,7 @@ public final class ClientWarmupManager {
 
     @SubscribeEvent
     public void onServerConnection(FMLNetworkEvent.ClientConnectedToServerEvent event) {
+        ServerUtilitiesClaims.newConnection();
         RecipeTreeSelection.newSession();
         recipeReloadPending.set(true);
     }

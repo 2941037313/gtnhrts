@@ -20,13 +20,56 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 
 /**
- * 按存档/服务器隔离的实体容器本地缓存。AE2 网络和随身背包仅在当前会话内有效。
+ * 按玩家、存档/服务器及维度分开的库存记录。随身背包从登录后的物品栏重新读取。
  *
- * <p>保存在 {@code config/gtnhrts/storage_cache/<worldKey>_d<dim>.dat}。无论是玩家手动打开还是自动化读取过的
+ * <p>保存在 {@code config/gtnhrts/storage_cache/<player>/<worldKey>_d<dim>.dat}。无论是玩家手动打开还是自动化读取过的
  * 每个箱子、抽屉或木桶都会连同观测来源、时间和大箱配对信息一起保存。</p>
  */
 public final class StorageCacheStore {
     private StorageCacheStore() {}
+
+    /** 入口只记录本次存档内的分组号。不能靠物品数量相同来认定两个终端属于同一张网。 */
+    static final class Networks {
+        final Map<BlockPos3, Object> grids;
+        final Map<BlockPos3, Map<ItemKey, Long>> fluids;
+        String wireless = "";
+        private Entry pending;
+        boolean waitingForTerminal() { return pending != null; }
+        private Object pendingGrid;
+        private Map<ItemKey, Long> pendingFluids;
+
+        Networks(Map<BlockPos3, Object> grids, Map<BlockPos3, Map<ItemKey, Long>> fluids) {
+            this.grids = grids;
+            this.fluids = fluids;
+        }
+
+        boolean attach(String tag, Map<BlockPos3, Map<ItemKey, Integer>> contents, Map<BlockPos3, Integer> slots,
+                       Map<BlockPos3, Long> times, Map<BlockPos3, StorageObservation> observations) {
+            boolean matched = pending != null && !tag.isEmpty() && tag.equals(wireless);
+            if (matched) {
+                var pos = WorldStation.AE2_WIRELESS_POS;
+                contents.put(pos, pending.counts);
+                slots.put(pos, pending.free);
+                times.put(pos, pending.timestamp);
+                observations.put(pos, pending.state);
+                if (pendingGrid != null) grids.put(pos, pendingGrid);
+                fluids.put(pos, pendingFluids);
+            }
+            pending = null;
+            pendingGrid = null;
+            pendingFluids = null;
+            wireless = tag;
+            return matched;
+        }
+    }
+
+    /** 只在本地合并同网的上次读数，第一次重新观测后由实时网络取代。 */
+    static final class RememberedGrid {}
+
+    static File playerFile(String worldKey, int dimension, java.util.UUID player) {
+        File file = cacheFile(worldKey, dimension);
+        return new File(new File(file.getParentFile(), player.toString()), file.getName());
+    }
 
     public static String resolveCurrentWorldKey(Minecraft mc) {
         if (mc == null) return "unknown";
@@ -141,6 +184,12 @@ public final class StorageCacheStore {
                               Map<BlockPos3, Integer> freeSlots,
                               Map<BlockPos3, Long> lastUpdatedMs,
                               Map<BlockPos3, StorageObservation> observations) {
+        return saveToFile(file, contents, freeSlots, lastUpdatedMs, observations, null);
+    }
+
+    static boolean saveToFile(File file, Map<BlockPos3, Map<ItemKey, Integer>> contents,
+                              Map<BlockPos3, Integer> freeSlots, Map<BlockPos3, Long> lastUpdatedMs,
+                              Map<BlockPos3, StorageObservation> observations, Networks networks) {
         if (file == null) return false;
         File parent = file.getParentFile();
         if (parent != null && !parent.exists()) {
@@ -148,15 +197,25 @@ public final class StorageCacheStore {
         }
         long nowMs = System.currentTimeMillis();
         NBTTagCompound root = new NBTTagCompound();
-        root.setInteger("v", 5);
+        root.setInteger("v", 6);
+        var groupIds = new java.util.IdentityHashMap<Object, Integer>();
         root.setLong("savedAt", nowMs);
         NBTTagList chests = new NBTTagList();
         for (Map.Entry<BlockPos3, Map<ItemKey, Integer>> e : contents.entrySet()) {
             BlockPos3 pos = e.getKey();
-            if (pos == null || WorldStation.isZeroWalkVirtualStorage(pos)) continue;
+            if (pos == null || WorldStation.isVirtualBackpackPos(pos)) continue;
             int free = freeSlots != null ? freeSlots.getOrDefault(pos, -1) : -1;
-            if (free == 9999) continue;
+            boolean wireless = WorldStation.AE2_WIRELESS_POS.equals(pos);
+            if (wireless && (free != 9999 || networks == null || networks.wireless.isEmpty())) continue;
             NBTTagCompound cTag = new NBTTagCompound();
+            Map<ItemKey, Long> nativeFluids = Map.of();
+            if (free == 9999) {
+                if (networks == null) continue;
+                if (wireless) cTag.setString("linkTag", networks.wireless);
+                Object grid = networks.grids.get(pos);
+                if (grid != null) cTag.setInteger("net", groupIds.computeIfAbsent(grid, g -> groupIds.size() + 1));
+                nativeFluids = networks.fluids.getOrDefault(pos, Map.of());
+            }
             cTag.setInteger("x", pos.x);
             cTag.setInteger("y", pos.y);
             cTag.setInteger("z", pos.z);
@@ -168,6 +227,8 @@ public final class StorageCacheStore {
             if (state != null) {
                 cTag.setString("source", state.source().name());
                 cTag.setString("tile", state.tile());
+                if (!state.complete()) cTag.setBoolean("partial", true);
+                if (state.tankAmount() != null) cTag.setInteger("litres", state.tankAmount().amount());
                 if (state.partner() != null) {
                     cTag.setInteger("dx", state.partner().x - pos.x);
                     cTag.setInteger("dz", state.partner().z - pos.z);
@@ -183,6 +244,8 @@ public final class StorageCacheStore {
                     iTag.setInteger("m", ie.getKey().meta);
                     iTag.setString("d", ie.getKey().displayName != null ? ie.getKey().displayName : "");
                     iTag.setInteger("c", ie.getValue());
+                    Long fluid = nativeFluids.get(ie.getKey());
+                    if (fluid != null && fluid > 0) iTag.setLong("fluid", fluid);
                     if (ie.getKey().remainingCraftUses >= 0) iTag.setInteger("uses", ie.getKey().remainingCraftUses);
                     if (!ie.getKey().oreTags.isEmpty()) {
                         NBTTagList oreList = new NBTTagList();
@@ -272,11 +335,18 @@ public final class StorageCacheStore {
                             Map<BlockPos3, Integer> freeSlotsOut,
                             Map<BlockPos3, Long> lastUpdatedMsOut,
                             Map<BlockPos3, StorageObservation> observationsOut) {
+        return loadFromFile(file, contentsOut, freeSlotsOut, lastUpdatedMsOut, observationsOut, null);
+    }
+
+    static int loadFromFile(File file, Map<BlockPos3, Map<ItemKey, Integer>> contentsOut,
+                            Map<BlockPos3, Integer> freeSlotsOut, Map<BlockPos3, Long> lastUpdatedMsOut,
+                            Map<BlockPos3, StorageObservation> observationsOut, Networks networks) {
         if (file == null || !file.isFile()) return 0;
         try (FileInputStream fis = new FileInputStream(file)) {
             NBTTagCompound root = CompressedStreamTools.readCompressed(fis);
             if (root == null) return 0;
             long nowMs = System.currentTimeMillis();
+            Map<Integer, RememberedGrid> groups = new HashMap<>();
             NBTTagList chests = root.getTagList("chests", Constants.NBT.TAG_COMPOUND);
             // 旧版开大箱会把相邻陷阱箱也存成空占位。只让疑似复制的空记录重新参与索引。
             Map<BlockPos3, Integer> legacySlots = new HashMap<>();
@@ -295,7 +365,11 @@ public final class StorageCacheStore {
                         || !cTag.hasKey("i", Constants.NBT.TAG_LIST)) continue;
                 BlockPos3 pos = new BlockPos3(cTag.getInteger("x"), cTag.getInteger("y"), cTag.getInteger("z"));
                 int free = cTag.hasKey("f") ? cTag.getInteger("f") : -1;
-                if (WorldStation.isZeroWalkVirtualStorage(pos) || free == 9999) continue;
+                if (WorldStation.isVirtualBackpackPos(pos)) continue;
+                boolean wireless = WorldStation.AE2_WIRELESS_POS.equals(pos);
+                if (free == 9999 && (networks == null || root.getInteger("v") < 6)) continue;
+                if (wireless && (free != 9999 || cTag.getString("linkTag").isEmpty())) continue;
+                Map<ItemKey, Long> nativeFluids = free == 9999 ? new HashMap<>() : null;
                 long chestTs = cTag.getLong("t");
                 if (chestTs < 0 || chestTs > nowMs) chestTs = 0;
                 StorageObservation.Source source = StorageObservation.Source.LEGACY;
@@ -338,10 +412,31 @@ public final class StorageCacheStore {
                         ItemKey k = hydrateItemKeyWithFallback(id, meta, disp, persistedOres);
                         if (iTag.hasKey("uses", Constants.NBT.TAG_INT)) k = k.withCraftUses(iTag.getInteger("uses"));
                         ItemKey.mergeStock(map, k, count);
+                        if (nativeFluids != null && k != null && k.isFluid() && iTag.getLong("fluid") > 0)
+                            nativeFluids.put(k, iTag.getLong("fluid"));
                     }
                 }
                 if (items.tagCount() != 0 && map.isEmpty()) continue;
-                pending.put(pos, new Entry(map, free, chestTs, state));
+                int litres = cTag.getInteger("litres");
+                ItemKey tank = litres > 0 && map.size() == 1 ? map.keySet().iterator().next() : null;
+                var exact = tank != null && tank.isFluid() ? new StorageObservation.TankAmount(tank, litres) : null;
+                state = new StorageObservation(source, state.tile(), partner, true, !cTag.getBoolean("partial"), exact);
+                Entry entry = new Entry(map, free, chestTs, state);
+                if (free == 9999) {
+                    int id = cTag.getInteger("net");
+                    var group = id <= 0 ? null : groups.computeIfAbsent(id, ignored -> new RememberedGrid());
+                    if (wireless) {
+                        // 登录时玩家槽位可能晚于世界数据到达，只有同一个无线终端出现才挂接。
+                        networks.wireless = cTag.getString("linkTag");
+                        networks.pending = entry;
+                        networks.pendingGrid = group;
+                        networks.pendingFluids = nativeFluids;
+                        continue;
+                    }
+                    if (group != null) networks.grids.put(pos, group);
+                    networks.fluids.put(pos, nativeFluids);
+                }
+                pending.put(pos, entry);
             }
             int loaded = 0;
             for (var entry : pending.entrySet()) {

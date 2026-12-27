@@ -4,6 +4,7 @@ import com.gtnhrts.api.ui.CraftingUiApi;
 import com.gtnhrts.api.ui.CraftingUiApi.ActiveJobSnapshot;
 import com.gtnhrts.api.ui.CraftingUiApi.QueueEntrySnapshot;
 import com.gtnhrts.building.projection.ProjectionRenderer;
+import com.gtnhrts.compat.ServerUtilitiesClaims;
 import com.gtnhrts.production.execution.TaskManager;
 import com.gtnhrts.production.execution.TaskReport;
 import com.gtnhrts.production.recipe.ItemKey;
@@ -85,6 +86,8 @@ final class OrderBoard {
             var plan = item.lastPlan;
             boolean stale = plan != null && !plan.success && (crafting.showingPreviousSnapshot() || crafting.showPreviewLoading(plan));
             var state = state(executing, tasks.isQuantityLocked(row), job, report, stale ? null : plan);
+            if (!executing && (plan == null || !plan.success) && state != State.PAUSED
+                    && ServerUtilitiesClaims.checkingStations()) state = State.WAIT;
             states.put(item.entryId, state);
             if (state.fault()) problems.add(item);
             keys.add(new RowKey(item.entryId, item.displayTarget, item.count, item.selected, state, executing, plan));
@@ -200,6 +203,9 @@ final class OrderBoard {
         var plan = timedPlan(item);
         if (plan != null) description += " · " + OrderTiming.estimate(time(item, plan), active(item));
         if (active(item) && report != null) description += " · " + report.subtitle();
+        else if (state == State.WAIT && ServerUtilitiesClaims.checkingStations())
+            description = ServerUtilitiesClaims.workspaceStatus().isEmpty() ? zhEn("核对设备", "Checking stations")
+                    : ServerUtilitiesClaims.workspaceStatus();
         else if (item.lastPlan != null && state.issue() && !item.lastPlan.success)
             description += " · " + OrderMaterials.issue(item.lastPlan);
         text(description, start + 16, half - 1, w - start - 20, h - half, 11, ink);

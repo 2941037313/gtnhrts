@@ -7,17 +7,17 @@ import java.util.Objects;
 /** 库存的来源和物理归属。重新读盘、读取渲染缓存都不是一次新的开箱观测。 */
 record StorageObservation(Source source, String tile, BlockPos3 partner, boolean restored,
                           boolean complete, TankAmount tankAmount) {
-    /** 仅和当前读数一起使用，不写进旧版库存缓存，也不改变参与规划的限额。 */
+    /** 记录单一储罐的实际升数，仅用于详情，不改变参与规划的限额。 */
     record TankAmount(ItemKey fluid, int amount) {}
 
-    /** complete 仅说明本次读数是否完整，供详情判空。巡查时机和持久化仍采用原规则。 */
+    /** complete 仅说明本次读数是否完整，供详情判空。 */
     StorageObservation(Source source, String tile, BlockPos3 partner, boolean restored) {
         this(source, tile, partner, restored, true, null);
     }
 
     enum Source { WINDOW, SYNCED, HOLO, TILE, LEGACY }
 
-    /** 详情专用的完整性和大罐读数不改变可规划的数量，也不需要重写磁盘缓存。 */
+    /** 展示用的精确升数、完整性只影响存盘，不改变可规划的数量。 */
     boolean sameCacheSource(StorageObservation previous) {
         return previous != null && source == previous.source && restored == previous.restored
                 && Objects.equals(tile, previous.tile) && Objects.equals(partner, previous.partner);

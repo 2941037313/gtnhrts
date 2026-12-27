@@ -34,6 +34,38 @@ class StorageObservationTest {
     private final BlockPos3 c = b.offset(1, 0, 0);
     private final ItemKey iron = ItemKey.of("minecraft:iron_ingot");
 
+    @Test void restoredNetworkFeedsPreviewOnceAndRequiresMatchingWirelessLink(@TempDir File dir) {
+        var file = new File(dir, "network.dat");
+        var radio = WorldStation.AE2_WIRELESS_POS;
+        var fluid = ItemKey.fluid("water", "Water");
+        var items = Map.of(iron, 13, fluid, 8000);
+        var grid = new Object();
+        var saved = new StorageCacheStore.Networks(Map.of(a, grid, b, grid, radio, grid),
+                Map.of(a, Map.of(fluid, 8000L), radio, Map.of(fluid, 8000L)));
+        saved.wireless = "matched";
+        assertTrue(StorageCacheStore.saveToFile(file, Map.of(a, items, b, items, radio, items),
+                Map.of(a, 9999, b, 9999, radio, 9999), Map.of(), Map.of(), saved));
+        var loaded = new StorageCacheStore.Networks(new LinkedHashMap<>(), new LinkedHashMap<>());
+        var contents = new LinkedHashMap<BlockPos3, Map<ItemKey, Integer>>();
+        var slots = new LinkedHashMap<BlockPos3, Integer>();
+        var times = new LinkedHashMap<BlockPos3, Long>();
+        var states = new LinkedHashMap<BlockPos3, StorageObservation>();
+        assertEquals(2, StorageCacheStore.loadFromFile(file, contents, slots, times, states, loaded));
+        assertFalse(contents.containsKey(radio));
+        assertEquals(items, contents.get(a));
+        assertEquals(8000L, loaded.fluids.get(a).get(fluid));
+        assertTrue(loaded.attach("matched", contents, slots, times, states));
+        assertSame(loaded.grids.get(a), loaded.grids.get(b));
+        assertSame(loaded.grids.get(a), loaded.grids.get(radio));
+        var views = contents.entrySet().stream().map(e -> new Ae2MirrorPolicy.View(e.getKey(),
+                loaded.grids.get(e.getKey()), 0, e.getValue())).toList();
+        assertEquals(List.of(items), List.copyOf(Ae2MirrorPolicy.select(views, Map.of(), (p,k) -> true).values()));
+        contents.clear();
+        StorageCacheStore.loadFromFile(file, contents, slots, times, states, loaded);
+        assertFalse(loaded.attach("other", contents, slots, times, states));
+        assertFalse(contents.containsKey(radio));
+    }
+
     @BeforeEach
     @AfterEach
     void reset() {

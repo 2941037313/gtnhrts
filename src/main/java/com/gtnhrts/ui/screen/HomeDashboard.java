@@ -3,6 +3,7 @@ package com.gtnhrts.ui.screen;
 import com.gtnhrts.api.ui.CraftingUiApi.StationSnapshot;
 import com.gtnhrts.api.ui.RtsUiApi;
 import com.gtnhrts.client.RtsI18n;
+import com.gtnhrts.compat.ServerUtilitiesClaims;
 import com.gtnhrts.production.execution.ActiveMachineRun;
 import com.gtnhrts.production.execution.TaskManager;
 import com.gtnhrts.production.execution.actions.MachineProcessAction;
@@ -44,7 +45,7 @@ final class HomeDashboard {
                     && java.util.Objects.equals(id, st.machineId) && java.util.Objects.equals(name, st.displayName);
         }
     }
-    private record LayoutKey(List<MachineKey> positions, boolean machines, boolean resume, boolean hasFaults) {}
+    private record LayoutKey(List<MachineKey> positions, boolean machines, boolean resume, boolean hasFaults, String claims) {}
     private LayoutKey layoutKey;
     private boolean showMachines;
     private boolean resume;
@@ -150,10 +151,12 @@ final class HomeDashboard {
 
     Object layoutKey(boolean recoverable, String summary) {
         recoveryText = summary == null ? "" : summary;
-        if (layoutKey == null || recoverable != resume || showMachines != layoutKey.machines) {
+        String claims = ServerUtilitiesClaims.workspaceStatus();
+        if (layoutKey == null || recoverable != resume || showMachines != layoutKey.machines
+                || !claims.equals(layoutKey.claims)) {
             resume = recoverable;
             layoutKey = new LayoutKey(machines.stream().map(row -> new MachineKey(row.station)).toList(),
-                    showMachines, resume, faults > 0);
+                    showMachines, resume, faults > 0, claims);
         }
         return layoutKey;
     }
@@ -200,6 +203,13 @@ final class HomeDashboard {
         });
         k.button(header.right(more != null ? 116 : 82).left(82), zhEn("工作区", "Workspace"), Icon.WORKAREA, Style.TEXT, null, browse);
         if (more != null) k.icon(header.right(30), Icon.MORE, zhEn("更多操作", "More actions"), more);
+        String claims = ServerUtilitiesClaims.workspaceStatus();
+        if (!claims.isEmpty() && (machines.isEmpty() || ServerUtilitiesClaims.waitingForSync())) {
+            String hint = ServerUtilitiesClaims.waitingForSync() && !ServerUtilitiesClaims.lastDevices().isEmpty()
+                    ? zhEn(" · 查看上次记录", " · Last seen") : "";
+            k.button(area.below(36).top(32), claims + hint, Style.OUTLINE, browse);
+            return;
+        }
         if (machines.isEmpty()) {
             k.button(area.below(36).top(32), zhEn("查找附近的机器", "Scan for machines"), Style.OUTLINE, host::rescanHome);
             return;

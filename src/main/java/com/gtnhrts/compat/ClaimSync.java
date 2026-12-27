@@ -10,6 +10,8 @@ import java.util.function.Predicate;
 
 /** ServerUtilities 的领地答复只有各队的区块，没有请求编号或查询范围。 */
 final class ClaimSync {
+    // 慢连接的请求可以等待更久。一次确认的使用时间仍然很短，且不能越过请求的硬截止点。
+    static final long REQUEST_TIMEOUT_MS = 30_000;
     static final long MAX_AGE_MS = 10_000;
     private static final long REFRESH_MS = 5_000;
     private static final long MIN_INTERVAL_MS = 2_000;
@@ -26,12 +28,12 @@ final class ClaimSync {
     }
 
     static final class Snapshot {
-        final WorkChunks source;
+        private WorkChunks source;
         final Window window;
         final Set<Cell> cells = new HashSet<>();
         private final Set<Cell> loaded = new HashSet<>();
         private boolean checked;
-        private long requestedAt;
+        private long requestedAt, receivedAt;
 
         Snapshot(WorkChunks source, Window window) {
             this.source = source;
@@ -44,8 +46,10 @@ final class ClaimSync {
             if (cell.valid()) cells.add(cell);
         }
 
+        WorkChunks source() { return source; }
+
         boolean expired(long now) {
-            return now - requestedAt >= MAX_AGE_MS;
+            return now - receivedAt >= MAX_AGE_MS || now - requestedAt >= REQUEST_TIMEOUT_MS;
         }
 
         /** 服务器的强加载标记不能代替客户端的区块加载状态。首次或实际可用集合变化时才发布。 */
@@ -103,7 +107,7 @@ final class ClaimSync {
     }
 
     private void expire(long now) {
-        if (!pending.isEmpty() && now - pending.peek().time >= MAX_AGE_MS) loseOrder();
+        if (!pending.isEmpty() && now - pending.peek().time >= REQUEST_TIMEOUT_MS) loseOrder();
     }
 
     private void loseOrder() {
@@ -116,7 +120,7 @@ final class ClaimSync {
 
     /** 每次等待最多发一次查询，服务端不答复时不累积请求。 */
     int nextMarker(long now) {
-        if (!recovering || markerSent && now - markerTime < MAX_AGE_MS) return 0;
+        if (!recovering || markerSent && now - markerTime < REQUEST_TIMEOUT_MS) return 0;
         pending.clear();
         markerSent = true;
         markerTime = now;
@@ -136,7 +140,23 @@ final class ClaimSync {
     Snapshot receive(long now) {
         if (recovering) return null;
         Request request = pending.poll();
-        return request == null || now - request.time() >= MAX_AGE_MS ? null : request.snapshot();
+        if (request == null || request.snapshot == null || now - request.time >= REQUEST_TIMEOUT_MS) return null;
+        request.snapshot.receivedAt = now;
+        return request.snapshot;
+    }
+
+    /** 同一连接内，区块装卸或前次确认过期会换掉不可变的范围对象。仍在路上的本轮查询依然有效。 */
+    void advanceRange(WorkChunks before, WorkChunks after) {
+        for (Request request : pending) {
+            if (request.snapshot != null && request.snapshot.source == before) request.snapshot.source = after;
+        }
+    }
+
+    /** 真正建立新连接后，旧服务器不可能再按原顺序回包。不能让旧占位吞掉新连接的首次答复。 */
+    void newConnection() {
+        pending.clear();
+        recovering = markerSent = false;
+        reset();
     }
 
     /** 保留在途请求的顺序，避免更改领地前的答复被误当成下一次扫描。 */

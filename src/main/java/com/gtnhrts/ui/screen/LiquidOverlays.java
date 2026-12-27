@@ -318,7 +318,8 @@ public final class LiquidOverlays {
             previewAfter = now + 180_000_000L;
         }
         if (amount <= 0 || now < previewAfter) return null;
-        if (quantityPreview == null && !ClientWarmupManager.get().isStationScanPending()) {
+        if (quantityPreview == null && (!ClientWarmupManager.get().isStationScanPending()
+                || com.gtnhrts.compat.ServerUtilitiesClaims.previewArea() != null)) {
             var editing = editQueueEntryId == null ? null : ProductionQueue.get().findByEntryId(editQueueEntryId);
             if (editQueueEntryId != null && editing == null) return null;
             quantityPreview = editing == null

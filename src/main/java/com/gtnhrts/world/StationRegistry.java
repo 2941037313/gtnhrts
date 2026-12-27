@@ -7,6 +7,7 @@ import com.gtnhrts.GtnhRtsMod;
 import com.gtnhrts.client.RtsI18n;
 import com.gtnhrts.client.lifecycle.ClientWarmupManager;
 import com.gtnhrts.compat.BackpackStorageBridge;
+import com.gtnhrts.compat.ServerUtilitiesClaims;
 import com.gtnhrts.compat.GtItemHolder;
 import com.gtnhrts.compat.StorageDrawerBridge;
 import com.gtnhrts.compat.FunctionalDrawer;
@@ -115,6 +116,8 @@ public final class StationRegistry {
     private int lastDimension = Integer.MIN_VALUE;
     private String lastWorldKey = "";
     private boolean cacheDirty;
+    private File playerCache;
+    private StorageCacheStore.Networks networks = new StorageCacheStore.Networks(observedAe2Grids, ae2Fluids);
     private long lastCacheSaveMs;
     private GtMachineInspector.PowerBudget lastPowerBudget = GtMachineInspector.PowerBudget.empty();
 
@@ -133,7 +136,9 @@ public final class StationRegistry {
                 && System.nanoTime() - lastStationScanNanos < 2_000_000_000L;
     }
 
-    private void recordStationScan(BlockPos3 feet) {
+    private void recordStationScan(BlockPos3 feet, WorkChunks range) {
+        if (range.usesClaims() && range.size() > 0)
+            ServerUtilitiesClaims.scanned(range, allDiscoveredStations.values());
         lastStationScanFeet = feet;
         lastStationScanNanos = System.nanoTime();
         lastStationScanAccessRev = StorageAccessConfig.get().getRevision();
@@ -175,6 +180,8 @@ public final class StationRegistry {
     }
 
     public void clear() {
+        playerCache = null;
+        networks = new StorageCacheStore.Networks(observedAe2Grids, ae2Fluids);
         lastStationScanFeet = null;
         lastMachineCheckNanos = 0;
         controllerCursor = 0;
@@ -200,6 +207,7 @@ public final class StationRegistry {
 
     /** 仅清空已缓存的存储内容（保留已发现的工作站列表），并按需将空缓存持久化落盘。 */
     public void clearStorageCache(boolean deleteDiskFile) {
+        networks = new StorageCacheStore.Networks(observedAe2Grids, ae2Fluids);
         itemHolders.clear();
         storageContents.clear();
         observedAe2Grids.clear();
@@ -217,10 +225,9 @@ public final class StationRegistry {
         cacheDirty = false;
         bumpStorageRevision();
         if (deleteDiskFile && lastWorldKey != null && !lastWorldKey.isEmpty() && lastDimension != Integer.MIN_VALUE) {
-            java.io.File f = StorageCacheStore.cacheFile(lastWorldKey, lastDimension);
-            if (f != null && f.isFile()) {
-                f.delete();
-            }
+            // 空记录也要覆盖新版文件，避免下次登录又从旧版共享文件导入。
+            cacheDirty = true;
+            flushStorageCacheIfNeeded(true);
         }
     }
 
@@ -230,14 +237,9 @@ public final class StationRegistry {
         int dim = mc.theWorld.provider != null ? mc.theWorld.provider.dimensionId : 0;
         String worldKey = StorageCacheStore.resolveCurrentWorldKey(mc);
         ensureAccessLoaded(worldKey, dim);
-        if (mc.thePlayer != null && wirelessLink != null && mc.thePlayer.ticksExisted != wirelessCheckTick) {
-            wirelessCheckTick = mc.thePlayer.ticksExisted;
-            if (storageContents.containsKey(AE2_WIRELESS_POS)) {
-                ItemStack selected = UnifiedStorageBridge.findLinkedWirelessTerminalStack(mc.thePlayer);
-                checkWirelessLink(UnifiedStorageBridge.wirelessLinkIdentity(selected));
-            }
-        }
-        if (dim != lastDimension || !worldKey.equals(lastWorldKey)) {
+        if (mc.thePlayer == null) return;
+        if (dim != lastDimension || !worldKey.equals(lastWorldKey)
+                || playerCache == null && !worldKey.contains("gtnhrts-e2e-")) {
             flushStorageCacheIfNeeded(true);
             clear();
             loadWorldStorageAndRoutes(mc, worldKey, dim);
@@ -258,7 +260,9 @@ public final class StationRegistry {
                         }
                     }
                 } else {
-                    WorldStation ws = WorldStation.storage(cachedPos, RtsI18n.tr("gtnhrts.station.storage", "Storage"));
+                    WorldStation ws = storageFreeSlots.getOrDefault(cachedPos, -1) == 9999
+                            ? WorldStation.aeTerminal(cachedPos, RtsI18n.zhEn("AE2 终端", "AE2 Terminal"), false)
+                            : WorldStation.storage(cachedPos, RtsI18n.tr("gtnhrts.station.storage", "Storage"));
                     allDiscoveredStations.putIfAbsent(cachedPos, ws);
                     if (StorageAccessConfig.get().isStorageReadable(cachedPos, feet)) {
                         stations.putIfAbsent(cachedPos, ws);
@@ -269,6 +273,13 @@ public final class StationRegistry {
                 refreshVirtualCarriedBackpacks(mc.thePlayer);
             }
             bumpStorageRevision();
+        }
+        if (mc.thePlayer.ticksExisted != wirelessCheckTick
+                && (networks.waitingForTerminal() || storageContents.containsKey(AE2_WIRELESS_POS))) {
+            wirelessCheckTick = mc.thePlayer.ticksExisted;
+            if (networks.waitingForTerminal()) refreshWireless(mc.thePlayer, currentPlayerFeet());
+            else checkWirelessLink(UnifiedStorageBridge.wirelessLinkIdentity(
+                    UnifiedStorageBridge.findLinkedWirelessTerminalStack(mc.thePlayer)));
         }
     }
 
@@ -282,7 +293,16 @@ public final class StationRegistry {
         lastDimension = dim;
         lastWorldKey = worldKey;
         ItemKeyAdapter.prepareRecipeIdentities();
-        StorageCacheStore.load(worldKey, dim, storageContents, storageFreeSlots, storageLastUpdatedMs, observations);
+        if (!worldKey.contains("gtnhrts-e2e-") && mc.thePlayer != null) {
+            playerCache = StorageCacheStore.playerFile(worldKey, dim, mc.thePlayer.getUniqueID());
+            if (playerCache.isFile()) {
+                StorageCacheStore.loadFromFile(playerCache, storageContents, storageFreeSlots, storageLastUpdatedMs,
+                        observations, networks);
+            } else {
+                cacheDirty = StorageCacheStore.load(worldKey, dim, storageContents, storageFreeSlots, storageLastUpdatedMs,
+                        observations) > 0;
+            }
+        }
         observations.forEach((pos, state) -> {
             if (state.partner() != null) StorageAccessConfig.get().rememberChestPartner(pos, state.partner());
         });
@@ -351,7 +371,7 @@ public final class StationRegistry {
         readOnlyDepositStorages.remove(pos);
         ignoreCurrentHoloPacket(pos);
         boolean removed = storageContents.remove(pos) != null;
-        if (removed && !AE2_WIRELESS_POS.equals(pos)) cacheDirty = true;
+        if (removed && !WorldStation.isVirtualBackpackPos(pos)) cacheDirty = true;
         return removed;
     }
 
@@ -555,7 +575,7 @@ public final class StationRegistry {
             var measured = observation.tankAmount();
             if (key.isFluid() && cached == UnifiedStorageBridge.MAX_SAFE_READ_COUNT
                     && storageFreeSlots.getOrDefault(source, -1) != 9999) {
-                if (measured != null && counts.size() == 1 && key.equals(measured.fluid()) && !observation.restored())
+                if (measured != null && counts.size() == 1 && key.equals(measured.fluid()))
                     entry.setValue(measured.amount());
                 else lowerBound = true;
             } else if (key.isFluid() && cached == 1_000_000_000) {
@@ -680,6 +700,25 @@ public final class StationRegistry {
         if (due) refreshLoadedMachines(world, feet, true);
     }
 
+    /** 给合成树估算设备。不写回 stations，执行前仍用当前连接的真实站点重新规划。 */
+    public List<WorldStation> previewStations(World world, BlockPos3 feet) {
+        List<WorldStation> live = getPlanningStations(world, feet);
+        var estimate = ServerUtilitiesClaims.previewArea();
+        if (estimate == null) return live;
+        var seen = new HashSet<BlockPos3>();
+        for (WorldStation station : live) seen.add(station.pos);
+        var rules = StorageAccessConfig.get();
+        for (var old : ServerUtilitiesClaims.previewDevices()) {
+            if (seen.contains(old.pos)) continue;
+            if (old.type == StationType.STORAGE) {
+                if (!rules.previewReadable(old.pos, feet, null, estimate)) continue;
+                WorldStation crafting = old.craftingView();
+                if (crafting != null) live.add(crafting);
+            } else if (rules.previewMachine(old.pos, feet, estimate)) live.add(old);
+        }
+        return live;
+    }
+
     /** 主线程创建合成快照时剔除已卸载、失效或放不出一桶水的旧记录。 */
     public List<WorldStation> getPlanningStations(World world, BlockPos3 feet) {
         refreshSyncedMachines(world, feet, true);
@@ -752,13 +791,15 @@ public final class StationRegistry {
         invalidateStorageSnapshot(AE2_WIRELESS_POS);
     }
 
-    /** The synthetic wireless coordinate is not a network identity. No link data goes to disk. */
+    /** The coordinate is not a network identity. Compare the binding before publishing restored counts. */
     void checkWirelessLink(Object selected) {
         if (Objects.equals(wirelessLink, selected)) return;
         wirelessLink = selected;
         invalidateStorageSnapshot(AE2_WIRELESS_POS);
         stations.remove(AE2_WIRELESS_POS);
         allDiscoveredStations.remove(AE2_WIRELESS_POS);
+        if (networks.attach(UnifiedStorageBridge.wirelessCacheTag(selected), storageContents, storageFreeSlots,
+                storageLastUpdatedMs, observations)) bumpStorageRevision();
     }
 
     public void invalidateAe2Snapshot(BlockPos3 pos) {
@@ -1088,11 +1129,11 @@ public final class StationRegistry {
     /** The terminal, order planner and fetcher consume the same physical/network projection. */
     public Map<BlockPos3, Map<ItemKey, Integer>> getFetchSnapshot(Map<ItemKey, Set<BlockPos3>> exhausted) {
         Map<BlockPos3, Map<ItemKey, Integer>> copy = new LinkedHashMap<>();
-        visitReadableStorage(currentPlayerFeet(), exhausted, (pos, items) -> copy.put(pos, new LinkedHashMap<>(items)));
+        visitReadableStorage(currentPlayerFeet(), null, exhausted, (pos, items) -> copy.put(pos, new LinkedHashMap<>(items)));
         return copy;
     }
 
-    private void visitReadableStorage(BlockPos3 feet, Map<ItemKey, Set<BlockPos3>> exhausted,
+    private void visitReadableStorage(BlockPos3 feet, WorkChunks estimate, Map<ItemKey, Set<BlockPos3>> exhausted,
                                       java.util.function.BiConsumer<BlockPos3, Map<ItemKey, Integer>> visitor) {
         var access = StorageAccessConfig.get();
         var terminals = new ArrayList<Ae2MirrorPolicy.View>();
@@ -1101,7 +1142,7 @@ public final class StationRegistry {
         var restricted = new HashSet<BlockPos3>();
         for (var e : storageContents.entrySet()) {
             BlockPos3 pos = e.getKey();
-            if (!access.isStorageReadable(pos, feet)) continue;
+            if (!access.previewReadable(pos, feet, null, estimate)) continue;
             boolean filter = access.hasRestrictedOutput(pos);
             StorageObservation observation = observations.get(pos);
             if (observation != null && FunctionalDrawer.shared(observation.tile())) {
@@ -1113,7 +1154,7 @@ public final class StationRegistry {
                         storageLastUpdatedMs.getOrDefault(pos, 0L), e.getValue()));
             } else if (filter) {
                 var visible = new LinkedHashMap<>(e.getValue());
-                visible.keySet().removeIf(k -> !access.isStorageReadable(pos, feet, k));
+                visible.keySet().removeIf(k -> !access.previewReadable(pos, feet, k, estimate));
                 visitor.accept(pos, visible);
             } else {
                 visitor.accept(pos, e.getValue());
@@ -1121,13 +1162,13 @@ public final class StationRegistry {
         }
         // One physical Ender inventory per frequency. An exhausted access point can still have a reachable peer.
         if (!ender.isEmpty()) Ae2MirrorPolicy.select(ender, exhausted == null ? Map.of() : exhausted,
-                (p,k) -> access.isStorageReadable(p, feet, k)).forEach(visitor);
+                (p,k) -> access.previewReadable(p, feet, k, estimate)).forEach(visitor);
         if (terminals.size() == 1 && restricted.isEmpty() && (exhausted == null || exhausted.isEmpty())) {
             var only = terminals.get(0);
             visitor.accept(only.pos(), only.items());
         } else if (!terminals.isEmpty()) {
             Ae2MirrorPolicy.select(terminals, exhausted == null ? Map.of() : exhausted,
-                    (p,k) -> !restricted.contains(p) || access.isStorageReadable(p, feet, k)).forEach(visitor);
+                    (p,k) -> !restricted.contains(p) || access.previewReadable(p, feet, k, estimate)).forEach(visitor);
         }
         forEachReadableHolder(feet, visitor);
     }
@@ -1329,7 +1370,7 @@ public final class StationRegistry {
 
         flushStorageCacheIfNeeded(false);
         bumpStorageRevision();
-        recordStationScan(feet);
+        recordStationScan(feet, range);
         return getEffectiveStationCount();
     }
 
@@ -1470,7 +1511,7 @@ public final class StationRegistry {
                 flushStorageCacheIfNeeded(false);
                 bumpStorageRevision();
 
-                recordStationScan(feet);
+                recordStationScan(feet, range);
                 long elapsedMs = Math.max(0L, (System.nanoTime() - startNanos) / 1_000_000L);
                 com.gtnhrts.client.lifecycle.ClientWarmupManager.logPerf("station_initial_scan", elapsedMs,
                         "stations=" + stations.size() + " storages=" + storageContents.size() + " ticks=" + ticksSpent);
@@ -1538,8 +1579,8 @@ public final class StationRegistry {
         long now = System.currentTimeMillis();
         if (!force && now >= lastCacheSaveMs && now - lastCacheSaveMs < 3000L) return;
         lastCacheSaveMs = now;
-        cacheDirty = !StorageCacheStore.save(lastWorldKey, lastDimension, storageContents, storageFreeSlots,
-                storageLastUpdatedMs, observations);
+        if (playerCache != null) cacheDirty = !StorageCacheStore.saveToFile(playerCache, storageContents,
+                storageFreeSlots, storageLastUpdatedMs, observations, networks);
     }
 
     private WorldStation classifyTileEntity(World world, TileEntity te, BlockPos3 pos) {
@@ -2383,7 +2424,7 @@ public final class StationRegistry {
             if (entries.isEmpty()) {
                 // 这里的空列表也可能表示 GT 尚未同步。撤销已失去依据的原生计数，允许独立的 Holo 预填。
                 StorageObservation previous = observations.get(pos);
-                if (previous != null && previous.source() == Source.HOLO) return false;
+                if (previous != null && (previous.restored() || previous.source() == Source.HOLO)) return false;
                 if (previous != null && !previous.restored() && previous.source() == Source.SYNCED) {
                     // 同一会话刚从非空变为零，不能让取出前留下的渲染快照又把物品补回去。
                     ignoreCurrentHoloPacket(pos);
@@ -2476,6 +2517,9 @@ public final class StationRegistry {
                 return false;
             }
         }
+        // 抽屉和木桶可能先同步一个空外壳，读取不完整时保留上次已知数量。
+        if ((!complete || source == Source.TILE) && counts.isEmpty() && observations.containsKey(pos)
+                && observations.get(pos).restored()) return false;
         VirtualMachineShadowManager.get().onRealOutputContainerObserved(pos, counts, null, 0);
         if (ProductionLineStore.get().isBlockedFromPublicStorageFetch(pos)) return false;
         return cacheStorageSnapshot(pos, null, counts, freeSlots,
@@ -2575,12 +2619,16 @@ public final class StationRegistry {
                                     StorageObservation state, Map<ItemKey, ItemStack> samples) {
         boolean changed = !ItemKey.sameObservedStock(counts, storageContents.put(pos, counts));
         changed |= !Objects.equals(freeSlots, storageFreeSlots.put(pos, freeSlots));
-        changed |= !state.sameCacheSource(observations.put(pos, state));
+        StorageObservation previous = observations.put(pos, state);
+        changed |= !state.sameCacheSource(previous);
+        boolean detailsChanged = previous != null && (previous.complete() != state.complete()
+                || !Objects.equals(previous.tankAmount(), state.tankAmount()));
         storageLastUpdatedMs.put(pos, observedMs);
         if (samples.isEmpty()) partialCells.remove(pos);
         else partialCells.put(pos, samples);
         // 直接同步源每半秒轮询一次。相同库存无需反复压缩整份缓存。
-        if (freeSlots != 9999 && (changed || state.source() == Source.WINDOW)) cacheDirty = true;
+        if (!WorldStation.isVirtualBackpackPos(pos) && (changed || detailsChanged || state.source() == Source.WINDOW))
+            cacheDirty = true;
         if (freeSlots != 9999) {
             observedAe2Grids.remove(pos);
             ae2Fluids.remove(pos);
@@ -2886,6 +2934,12 @@ public final class StationRegistry {
 
     void publishNetwork(BlockPos3 pos, Object grid, Map<ItemKey, Integer> counts, Map<ItemKey, ItemStack> partial,
                         Map<ItemKey, Long> fluids, String tile, long sampled) {
+        // 旧分组不能证明当前连线。第一个实时读数取代旧组，避免旧入口把已耗尽的材料再算一次。
+        Object oldGrid = observedAe2Grids.get(pos);
+        if (oldGrid instanceof StorageCacheStore.RememberedGrid) {
+            for (var peer : new ArrayList<>(observedAe2Grids.keySet()))
+                if (!pos.equals(peer) && observedAe2Grids.get(peer) == oldGrid) invalidateAe2Snapshot(peer);
+        }
         // 保留每个入口自己的巡查时间和权限，但同一已知网络只保留一份最新的内容。
         // 最新入口失电、越界或被移除后，旧入口也不能把已经取空的材料重新交给规划器。
         if (grid != null) {
@@ -3066,12 +3120,26 @@ public final class StationRegistry {
         BlockPos3 feet = currentPlayerFeet();
         if (feet != null) refreshSyncedStockIfDue(Minecraft.getMinecraft().theWorld, feet, System.currentTimeMillis());
         Map<ItemKey, Integer> result = new LinkedHashMap<>();
-        addReadableStorage(result, feet);
+        addReadableStorage(result, feet, ServerUtilitiesClaims.previewArea());
         return result;
     }
 
+    /** 只供界面显示。仍然经过双箱、名单、产线、存取开关和网络去重，与实时库存二选一。 */
+    public Map<ItemKey, Integer> previewStock(EntityPlayerSP player) {
+        var live = getAvailableStockReadOnly(player);
+        var estimate = ServerUtilitiesClaims.previewArea();
+        if (estimate == null || player == null) return live;
+        Map<ItemKey, Integer> total = new LinkedHashMap<>(inventoryCounts);
+        addReadableStorage(total, InputOverrideHandler.getPlayerFeet(player), estimate);
+        return Collections.unmodifiableMap(total);
+    }
+
     private void addReadableStorage(Map<ItemKey, Integer> total, BlockPos3 feet) {
-        visitReadableStorage(feet, Map.of(), (pos, items) ->
+        addReadableStorage(total, feet, null);
+    }
+
+    private void addReadableStorage(Map<ItemKey, Integer> total, BlockPos3 feet, WorkChunks estimate) {
+        visitReadableStorage(feet, estimate, Map.of(), (pos, items) ->
                 items.forEach((key, count) -> ItemKey.mergeStock(total, key, count)));
     }
 
@@ -3603,7 +3671,7 @@ public final class StationRegistry {
     public List<BlockPos3> findStoragesContaining(ItemKey wanted) {
         BlockPos3 feet = currentPlayerFeet();
         List<BlockPos3> result = new ArrayList<>();
-        visitReadableStorage(feet, Map.of(), (pos, items) -> {
+        visitReadableStorage(feet, null, Map.of(), (pos, items) -> {
             if (countMatchingInMap(items, wanted) > 0) result.add(pos);
         });
         if (feet != null && result.size() > 1) {

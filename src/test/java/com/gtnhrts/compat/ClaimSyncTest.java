@@ -45,7 +45,7 @@ class ClaimSyncTest {
         sync.end();
         assertFalse(sync.requested(-12, 6, -2, 16, 3));
         assertNull(sync.receive(4));
-        assertSame(source, sync.receive(5).source);
+        assertSame(source, sync.receive(5).source());
         assertNull(sync.receive(6));
         assertNull(sync.receive(7));
     }
@@ -68,7 +68,7 @@ class ClaimSyncTest {
         send(2);
         assertNull(sync.receive(3));
         assertNull(sync.receive(4));
-        assertSame(source, sync.receive(5).source);
+        assertSame(source, sync.receive(5).source());
     }
 
     @Test void onlyLoadedCellsStayUsableAndUnloadingDoesNotRequireAnotherPacket() {
@@ -94,26 +94,26 @@ class ClaimSyncTest {
         assertTrue(sync.due(view, 0));
         send(1);
         assertFalse(sync.due(moved, 5_500));
-        assertFalse(sync.due(view, ClaimSync.MAX_AGE_MS));
-        assertFalse(sync.due(view, ClaimSync.MAX_AGE_MS + 1));
+        assertFalse(sync.due(view, ClaimSync.REQUEST_TIMEOUT_MS));
+        assertFalse(sync.due(view, ClaimSync.REQUEST_TIMEOUT_MS + 1));
         assertTrue(sync.waitingForMarker());
-        int marker = sync.nextMarker(10_001);
+        int marker = sync.nextMarker(30_001);
         assertNotEquals(0, marker);
-        assertNull(sync.receive(10_002));
-        assertNull(sync.receive(10_003));
-        assertEquals(0, sync.nextMarker(20_000));
-        int replacement = sync.nextMarker(20_001);
+        assertNull(sync.receive(30_002));
+        assertNull(sync.receive(30_003));
+        assertEquals(0, sync.nextMarker(60_000));
+        int replacement = sync.nextMarker(60_001);
         assertNotEquals(marker, replacement);
         assertTrue(sync.confirmMarker(ClaimSync.MARKER_X, marker));
         assertTrue(sync.waitingForMarker());
         assertFalse(sync.confirmMarker(13, replacement));
         assertFalse(sync.confirmMarker(ClaimSync.MARKER_X, replacement + 1));
-        assertFalse(sync.due(view, 20_002));
+        assertFalse(sync.due(view, 60_002));
         assertTrue(sync.confirmMarker(ClaimSync.MARKER_X, replacement));
         assertFalse(sync.waitingForMarker());
-        assertTrue(sync.due(view, 20_003));
-        send(20_003);
-        assertSame(source, sync.receive(20_004).source);
+        assertTrue(sync.due(view, 60_003));
+        send(60_003);
+        assertSame(source, sync.receive(60_004).source());
     }
 
     @Test void twoEditsAndATimeoutCannotTurnALateReplyIntoANewAuthorization() {
@@ -122,18 +122,18 @@ class ClaimSyncTest {
         send(2_000);
         sync.invalidate();
         send(4_000);
-        assertFalse(sync.due(view, 10_000));
-        int marker = sync.nextMarker(10_000);
+        assertFalse(sync.due(view, 30_000));
+        int marker = sync.nextMarker(30_000);
         assertNotEquals(0, marker);
-        assertNull(sync.receive(10_001));
-        assertNull(sync.receive(10_002)); // 第二个旧答复也不能被错当作第三个请求的答复。
-        assertNull(sync.receive(10_003));
-        assertFalse(sync.requested(1, 1, 1, 1, 10_004)); // 标记之后的地图平移。
+        assertNull(sync.receive(30_001));
+        assertNull(sync.receive(30_002)); // 第二个旧答复也不能被错当作第三个请求的答复。
+        assertNull(sync.receive(30_003));
+        assertFalse(sync.requested(1, 1, 1, 1, 30_004)); // 标记之后的地图平移。
         assertTrue(sync.confirmMarker(ClaimSync.MARKER_X, marker));
-        assertTrue(sync.due(view, 10_005));
-        send(10_005);
-        assertNull(sync.receive(10_006));
-        assertSame(source, sync.receive(10_007).source);
+        assertTrue(sync.due(view, 30_005));
+        send(30_005);
+        assertNull(sync.receive(30_006));
+        assertSame(source, sync.receive(30_007).source());
     }
 
     @Test void excessUnansweredMapRequestsCannotShiftNewRepliesOrAccumulate() {
@@ -145,11 +145,11 @@ class ClaimSyncTest {
         assertTrue(sync.confirmMarker(ClaimSync.MARKER_X, marker));
         assertTrue(sync.due(view, 302));
         send(302);
-        assertSame(source, sync.receive(303).source);
+        assertSame(source, sync.receive(303).source());
         assertEquals(0, sync.nextMarker(30_000));
     }
 
-    @Test void movementRespectsMinimumIntervalAndReceiptCannotExtendALatePacketsLifetime() {
+    @Test void movementIsRateLimitedAndAReplyExpiresTenSecondsAfterReceipt() {
         var moved = new ClaimSync.Window(-1, -4, 7, 9);
         send(12_000);
         var reply = sync.receive(12_120);
@@ -159,7 +159,8 @@ class ClaimSyncTest {
         assertFalse(sync.due(view, 14_000));
         assertTrue(sync.due(view, 17_000));
         assertFalse(reply.expired(21_999));
-        assertTrue(reply.expired(22_000));
+        assertFalse(reply.expired(22_119));
+        assertTrue(reply.expired(22_120));
     }
 
     @Test void editingClaimsDiscardsOldRepliesAndResyncsWithoutWaitingForTheNextPeriodicRefresh() {
@@ -172,7 +173,42 @@ class ClaimSyncTest {
         send(2_001);
         assertNull(sync.receive(2_002));
         assertNull(sync.receive(2_003));
-        assertSame(source, sync.receive(2_004).source);
+        assertSame(source, sync.receive(2_004).source());
+    }
+
+    @Test void newConnectionDropsOldRequestsAndAbandonedMarkersButDimensionSwitchesDoNot() {
+        send(1);
+        sync.newConnection();
+        send(2);
+        assertSame(source, sync.receive(3).source());
+        send(4);
+        assertFalse(sync.due(view, 31_000));
+        int marker = sync.nextMarker(31_000);
+        sync.newConnection();
+        assertTrue(sync.due(view, 31_001));
+        send(31_001);
+        assertTrue(sync.confirmMarker(ClaimSync.MARKER_X, marker));
+        assertSame(source, sync.receive(31_002).source());
+        assertNull(sync.receive(31_003));
+    }
+
+    @Test void slowResponsesSurviveLocalChunkChangesAndRemainBoundedByTheRequestDeadline() {
+        send(0);
+        WorkChunks populated = source.withClaims(Set.of(new WorkChunks.Cell(-3, 7)));
+        sync.advanceRange(source, populated);
+        assertFalse(sync.due(view, 12_000));
+        assertFalse(sync.waitingForMarker());
+        var reply = sync.receive(12_000);
+        assertSame(populated, reply.source());
+        assertFalse(reply.expired(21_999));
+        assertTrue(reply.expired(22_000));
+        send(22_000);
+        sync.advanceRange(source, populated);
+        sync.advanceRange(populated, source);
+        var late = sync.receive(50_000);
+        assertSame(source, late.source());
+        assertFalse(late.expired(51_999));
+        assertTrue(late.expired(52_000));
     }
 
     private void send(long now) {

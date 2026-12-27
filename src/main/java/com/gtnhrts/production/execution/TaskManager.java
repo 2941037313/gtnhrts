@@ -142,7 +142,7 @@ public final class TaskManager {
         final int cap;
         final boolean allowIndexFallback;
         CompletableFuture<ProductionPlan> result;
-        boolean choosingTool;
+        boolean choosingTool, waitingForArea;
         int count, retries, stationCount;
         String previousInputStall;
         Map<String, String> pins;
@@ -215,13 +215,24 @@ public final class TaskManager {
                 RtsI18n.zhEn("关闭背包或容器界面，稍后自动继续", "Close the inventory or container to resume automatically"), "");
     }
 
+    private static TaskReport waitingForArea(ItemKey target, int count) {
+        String status = ServerUtilitiesClaims.workspaceStatus();
+        if (status.isEmpty()) status = RtsI18n.zhEn("正在核对设备", "Checking stations");
+        return new TaskReport(TaskReport.State.WAITING, target.displayName + " ×" + count, status,
+                ServerUtilitiesClaims.blockedReason(),
+                RtsI18n.zhEn("核对后自动继续原订单", "The same order will resume after verification"), "");
+    }
+
     private TaskReport currentTaskReport() {
         if (AutoSleepController.get().isActive()) {
             return new TaskReport(TaskReport.State.WORKING, RtsI18n.zhEn("夜间自动睡眠", "Auto sleep"),
                     AutoSleepController.get().getStatusText(), "", "", "");
         }
         if (activeJob != null) return activeJob.taskReport();
+        if (pendingResumeSnapshot != null && activeCleanupOrRecovery == null && ServerUtilitiesClaims.checkingStations())
+            return waitingForArea(pendingResumeSnapshot.target, pendingResumeSnapshot.originalCount);
         if (pendingPlan != null) {
+            if (pendingPlan.waitingForArea) return waitingForArea(pendingPlan.target, pendingPlan.count);
             if (replanningReport != null) return replanningReport;
             var request = pendingPlan;
             String task = request.target == null ? RtsI18n.zhEn("合成规划", "Craft plan") : request.target.displayName;
@@ -893,6 +904,18 @@ public final class TaskManager {
             pendingResumeSnapshot = snap;
             setNotice(RtsI18n.zhEn("等待玩家完成容器操作后继续核对", "Waiting for inventory interaction to finish"));
             return true;
+        }
+        // 不在重连的空范围里核销交付、回收在途产物或改写原单。
+        if (ServerUtilitiesClaims.checkingStations() || StorageAccessConfig.get().workChunks().usesClaims()
+                && ClientWarmupManager.get().isStationScanPending()) {
+            pendingResumeSnapshot = snap;
+            setNotice(waitingForArea(snap.target, snap.originalCount).step());
+            return true;
+        }
+        if ((!snap.pendingDeliveries.isEmpty() || !snap.inFlightMachines.isEmpty() || snap.hasPendingReturns())
+                && !ServerUtilitiesClaims.blockedReason().isEmpty()) {
+            holdForArea(mc, snap, snap.target, snap.originalCount, snap.entryId);
+            return false;
         }
         for (var delivery : snap.pendingDeliveries) {
             int missing = delivery.missing(JobRecoveryManager.countTargetInInventory(mc, delivery.item()),
@@ -1594,6 +1617,24 @@ public final class TaskManager {
                         + (plan == null ? "中断时尚未生成合成树" : PlanDiagnostics.describe(plan, null, java.util.Set.of())));
     }
 
+    /** 领地确认为空需要玩家处理。保留原单，不记录为合成失败或伪造缺料、缺机器。 */
+    private void holdForArea(Minecraft mc, JobRecoveryManager.RecoverySnapshot saved, ItemKey target, int count, String id) {
+        String reason = ServerUtilitiesClaims.blockedReason();
+        if (activeJobIsForProjection) {
+            releaseCraftProjection(reason);
+            return;
+        }
+        if (saved != null) rememberOrder(mc, saved);
+        activeQueueEntryId = null;
+        activeQueueEntryIndex = -1;
+        runningQueue = false;
+        stoppedReport.remember(new TaskReport(TaskReport.State.HELD, target.displayName + " ×" + count,
+                RtsI18n.zhEn("已保留原订单", "Order retained"), reason,
+                RtsI18n.zhEn("回到本队领地后继续", "Return to team claims and resume"), ""), id, System.currentTimeMillis());
+        setNotice(reason);
+        sendChat(EnumChatFormatting.YELLOW + "[GTNH-RTS] " + reason);
+    }
+
     private void tickQueuePlanning(Minecraft mc) {
         PendingQueuePlan request = pendingPlan;
         ProductionQueue queue = ProductionQueue.get();
@@ -1616,6 +1657,10 @@ public final class TaskManager {
         }
         if (request.choosingTool || request.result != null && !request.result.isDone()) return;
         if (ClientWarmupManager.get().isStationScanPending()) return;
+        if (request.waitingForArea) {
+            if (ServerUtilitiesClaims.checkingStations()) return;
+            request.waitingForArea = false;
+        }
         BlockPos3 feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
         StationRegistry registry = StationRegistry.get();
         List<WorldStation> stations = registry.getPlanningStations(mc.theWorld, feet);
@@ -1702,6 +1747,23 @@ public final class TaskManager {
             request.result = CraftPlanning.submit(++planSerial, request.target, needed, ghost != null,
                     request.stock, List.copyOf(stations), request.pins, cell, request.origin, context);
             return;
+        }
+        // 背包内能做的仍然可以做。领地或区块未到时，不把暂时看不见的设备记作缺失。
+        if (!plan.success && !plan.hasUnavailableOutputRecipe()
+                && plan.missing.stream().noneMatch(gap -> gap.missingPattern() || gap.unavailablePin())) {
+            if (ServerUtilitiesClaims.checkingStations()) {
+                request.waitingForArea = true;
+                request.result = null;
+                request.retries = 0;
+                setNotice(waitingForArea(request.target, request.count).step());
+                return;
+            }
+            if (!ServerUtilitiesClaims.blockedReason().isEmpty() && ghost == null) {
+                pendingPlan = null;
+                holdForArea(mc, request.recovery, request.target, request.count,
+                        request.entry == null ? null : request.entry.entryId);
+                return;
+            }
         }
         var choice = queue.toolPreferences().firstChoice(plan, pins);
         if (choice != null) {

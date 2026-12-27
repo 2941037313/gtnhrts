@@ -83,7 +83,7 @@ final class WorkAreaPage {
     private String worldId, lastFilter;
     private int revision, locateRevision;
     private long refreshAt, scanAfter;
-    private boolean scanning;
+    private boolean scanning, showingRecords;
     private int mx, my;
     private DeviceDrawer<String> activeLine = new DeviceDrawer<>(), removedLine = new DeviceDrawer<>();
     private DeviceSelection batch;
@@ -99,7 +99,7 @@ final class WorkAreaPage {
                          Object selected, Object overrides, int revision) {}
     private record AreaView(View view, Object areas, Object counts, Object restrictions, StorageListRow rename, int revision) {}
     private record PageKey(Tab tab, View view, String query, Object displayed, Object selected, int revision, int locateRevision,
-                           boolean detailOpen, int checked, int archived, boolean scanning, Object draft) {}
+                           boolean detailOpen, int checked, int archived, boolean scanning, String claims, Object draft) {}
 
     WorkAreaPage(LiquidWidgets ui, Consumer<String> toast,
                  Consumer<UnifiedBindDraft> startUnifiedBinding) {
@@ -205,7 +205,7 @@ final class WorkAreaPage {
     }
 
     private boolean detailOpen() {
-        return batch == null && drawer().open();
+        return !showingRecords && batch == null && drawer().open();
     }
 
     private void hideDetail() {
@@ -260,9 +260,17 @@ final class WorkAreaPage {
         lineStates.clear();
         stationNames.clear();
         var registry = StationRegistry.get();
-        var discovered = new ArrayList<>(registry.getWorkspaceDevices(feet));
+        boolean records = tab != Tab.AREAS && view == View.DEVICES && ServerUtilitiesClaims.waitingForSync();
+        if (records && !showingRecords) {
+            batch = null;
+            clearStock();
+            ui.closePopup();
+        }
+        showingRecords = records;
+        // 历史行只进入展示模型，不注册为设备或仓储入口。
+        var discovered = new ArrayList<>(records ? ServerUtilitiesClaims.lastDevices() : registry.getWorkspaceDevices(feet));
         WorldStation wireless = registry.discoveredAt(WorldStation.AE2_WIRELESS_POS);
-        if (wireless != null) discovered.add(wireless);
+        if (!records && wireless != null) discovered.add(wireless);
         var networks = registry.networkEntrances();
         var mc = Minecraft.getMinecraft();
         var rows = new ArrayList<Device>();
@@ -271,6 +279,12 @@ final class WorkAreaPage {
             var pos = station.pos;
             stationNames.put(pos, station.displayName);
             boolean box = station.type == StationType.STORAGE;
+            if (records) {
+                if (!rules.isRemovedHere(pos, box))
+                    rows.add(new Device(station, DeviceIcons.category(station, null, null, null), Access.OUT_OF_RANGE,
+                            false, false, null, null, State.UNKNOWN, ""));
+                continue;
+            }
             var partner = box ? rules.chestPartner(pos) : null;
             var network = box ? networks.get(pos) : null;
             Access access = rules.stationAccess(station, feet);
@@ -384,7 +398,7 @@ final class WorkAreaPage {
                 ? List.of(browser().result(), browser().filter(), stock, stockStatus, stockLowerBound) : found;
         return new PageKey(tab, view, q, displayed,
                 drawer().selected(), revision, locateRevision, detailOpen(), batch == null ? -1 : batch.revision(),
-                removedLines.size(), scanning, draft);
+                removedLines.size(), scanning, ServerUtilitiesClaims.workspaceStatus(), draft);
     }
 
     private void clearStock() {
@@ -470,6 +484,13 @@ final class WorkAreaPage {
                 zhEn("产线", "Lines")}, new Icon[]{Icon.MACHINE, Icon.STORAGE, Icon.LINES}, tab.ordinal(),
                 i -> { if (i != tab.ordinal()) switchTo(Tab.values()[i]); });
         var actions = bar.right(slots);
+        if (showingRecords) {
+            k.paint(actions, (w,h,over) -> {
+                center(ServerUtilitiesClaims.workspaceStatus(), 0, 0, w, h, 12, k.colors.trmWarn());
+                if (over) k.tooltip(ServerUtilitiesClaims.blockedReason());
+            });
+            return;
+        }
         k.mouseButton(actions.left(32), "", Icon.REFRESH, Style.TEXT,
                 (scanning ? zhEn("正在查找设备 · ", "Scanning · ") : "")
                         + zhEn("左键原地刷新设备，不开箱 · 右键检查库存，可能走近开箱",
@@ -561,7 +582,7 @@ final class WorkAreaPage {
                 }
             } else {
                 var grid = batch == null ? column.above(26 + CommanderBounds.TOOL_GAP) : column;
-                int header = batch == null ? browser().summaryHeight(grid) : 0;
+                int header = batch == null && !showingRecords ? browser().summaryHeight(grid) : 0;
                 if (header > 0) {
                     summary(k, grid.top(header - CommanderBounds.TOOL_GAP), browser().result().find(selectedDevice));
                     grid = grid.below(header);
@@ -1198,6 +1219,11 @@ final class WorkAreaPage {
 
     private void deviceFooter(CommanderWidgets k, CommanderBounds bar, boolean boxes, boolean removed) {
         var result = browser().result();
+        if (showingRecords) {
+            if (result.count() > 0) k.paint(bar, (w,h,over) -> text(
+                    zhEn("上次记录 · 只读", "Last seen · Read only") + " ×" + result.count(), 2, 0, w - 4, h, 12, k.colors.muted));
+            return;
+        }
         var regions = rules.removedAreas(boxes);
         var mode = DeviceAccess.restriction(rules, boxes);
         boolean showRemoved = removed || result.removedCount() > 0 || !regions.isEmpty();
@@ -1256,6 +1282,10 @@ final class WorkAreaPage {
     private void describe(Group group) {
         var d = group.first();
         String title = group.title();
+        if (showingRecords) {
+            ui.deferTooltip(title, zhEn("上次记录 · ", "Last seen · ") + ServerUtilitiesClaims.workspaceStatus(), mx, my);
+            return;
+        }
         if (!d.tier().isEmpty() && !title.contains("(" + d.tier() + ")")) title += " · " + d.tier();
         String sub;
         if (batch != null) {
@@ -1282,7 +1312,7 @@ final class WorkAreaPage {
     }
 
     private void select(Group group, int mouse) {
-        if (mouse > 1) return;
+        if (showingRecords || mouse > 1) return;
         inThisWorld(() -> {
             if (batch != null) {
                 if (mouse == 0) batch.toggle(group);
@@ -1687,7 +1717,7 @@ final class WorkAreaPage {
     private IWidget lineRow(CommanderWidgets k, ProductionLine line, int width, int height) {
         var p = k.colors;
         int art = Math.min(34, height - 8);
-        var machine = line.machinePos == null ? null : StationRegistry.get().discoveredAt(line.machinePos);
+        var machine = LineDiagram.displayAt(line.machinePos);
         ItemKey item = line.passiveOutputs.isEmpty() ? null : line.passiveOutputs.get(0);
         if (item == null && !line.blackBoxRecipes.isEmpty() && !line.blackBoxRecipes.get(0).outputs.isEmpty())
             item = line.blackBoxRecipes.get(0).outputs.get(0).item;
@@ -1711,7 +1741,9 @@ final class WorkAreaPage {
             if (batch != null && chosen) com.gtnhrts.ui.glass.RtsIcons.draw(Icon.CHECK, w - 14, h / 4d, 14, p.accent);
             strong(title, x, 3, w - x - 27, h / 2, 13, p.ink);
             text(lineMode(line), x, h / 2, w - x - 86, h / 2 - 1, 11, p.muted);
-            right(status, w - 83, h / 2, 79, h / 2 - 1, 11, !removed && line.enabled ? p.accent : p.muted);
+            int ink = removed || !line.enabled ? p.muted
+                    : status.equals(ServerUtilitiesClaims.workspaceStatus()) ? p.trmWarn() : p.accent;
+            right(status, w - 83, h / 2, 79, h / 2 - 1, 11, ink);
             if (over) k.tooltip(title + " · " + lineMode(line) + " · " + status);
         }, mouse -> {
             if (mouse == 0) press.run();
@@ -1753,7 +1785,8 @@ final class WorkAreaPage {
         k.title(title.before(116), lineTitle(line));
         k.paint(title.right(112), (w,h,over) -> right(removed ? zhEn("已删除", "Deleted")
                         : lineStates.computeIfAbsent(line.id, ignored -> LineDiagram.status(line)), 0, 0, w, h, 12,
-                pending ? p.trmWarn() : !removed && line.enabled ? p.accent : p.muted));
+                pending || !removed && line.enabled && ServerUtilitiesClaims.waitingForSync()
+                        ? p.trmWarn() : !removed && line.enabled ? p.accent : p.muted));
         var footer = b.bottom(32);
         if (removed) {
             k.button(footer.right(118), lineRemovalLabel(false), Style.PRIMARY,
@@ -1807,6 +1840,8 @@ final class WorkAreaPage {
     }
 
     private String deviceState(Device row) {
+        if (ServerUtilitiesClaims.loadingChunks() && (row.reason() == Access.ATTACHMENT || row.reason() == Access.OUT_OF_RANGE))
+            return ServerUtilitiesClaims.workspaceStatus();
         String state = switch (row.state()) {
             case REMOVED -> zhEn("已拉黑", "Blacklisted");
             case RUNNING -> zhEn("运行中", "Running");

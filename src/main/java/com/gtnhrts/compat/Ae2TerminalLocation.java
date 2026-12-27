@@ -16,6 +16,17 @@ final class Ae2TerminalLocation {
         return key == null || key.isEmpty() ? null : new Link(key);
     }
 
+    /** 本地缓存只比较终端是否仍绑定到同一个网络，不保存连接键。 */
+    static String cacheTag(Object identity) {
+        if (!(identity instanceof Link link)) return "";
+        try {
+            byte[] bytes = link.key.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            return java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(bytes));
+        } catch (java.security.NoSuchAlgorithmException unavailable) {
+            return "";
+        }
+    }
+
     private record Link(String key) {
         @Override public String toString() { return "AE2 wireless link"; }
     }

@@ -3,6 +3,7 @@ package com.gtnhrts.api.ui;
 import com.gtnhrts.ai.AiToolSchema;
 import com.gtnhrts.client.RtsI18n;
 import com.gtnhrts.client.lifecycle.ClientWarmupManager;
+import com.gtnhrts.compat.ServerUtilitiesClaims;
 import com.gtnhrts.compat.UnifiedStorageBridge;
 import com.gtnhrts.navigation.control.InputOverrideHandler;
 import com.gtnhrts.production.execution.ProductionJob;
@@ -262,7 +263,7 @@ public final class CraftingUiApi {
         int cap = Math.max(1, Math.min(100, limit));
         InventoryQuery search = InventoryQuery.parse(query);
         if (search.empty()) return Collections.emptyList();
-        Map<ItemKey, Integer> stock = StationRegistry.get().collectAvailableStock(mc.thePlayer);
+        Map<ItemKey, Integer> stock = StationRegistry.get().previewStock(mc.thePlayer);
         Map<String, Integer> stockByCanon = new LinkedHashMap<>(Math.max(16, stock.size() * 2));
         for (Map.Entry<ItemKey, Integer> e : stock.entrySet()) {
             if (e.getKey() != null && e.getValue() != null && e.getValue() > 0) {
@@ -322,7 +323,7 @@ public final class CraftingUiApi {
         if (mc == null || mc.thePlayer == null) return Collections.emptyList();
         int cap = Math.max(1, Math.min(200, limit));
         String q = filterQuery != null ? filterQuery.trim() : "";
-        Map<ItemKey, Integer> stock = StationRegistry.get().collectAvailableStock(mc.thePlayer);
+        Map<ItemKey, Integer> stock = StationRegistry.get().previewStock(mc.thePlayer);
         List<Map.Entry<ItemKey, Integer>> rows = new ArrayList<>();
         for (Map.Entry<ItemKey, Integer> e : stock.entrySet()) {
             if (e.getKey() == null || e.getValue() == null || e.getValue() <= 0) continue;
@@ -345,7 +346,7 @@ public final class CraftingUiApi {
     public Map<ItemKey, Integer> getAvailableStockMap() {
         Minecraft mc = Minecraft.getMinecraft();
         if (mc == null || mc.thePlayer == null) return Collections.emptyMap();
-        return Collections.unmodifiableMap(StationRegistry.get().collectAvailableStock(mc.thePlayer));
+        return Collections.unmodifiableMap(StationRegistry.get().previewStock(mc.thePlayer));
     }
 
     // =========================================================================
@@ -393,7 +394,7 @@ public final class CraftingUiApi {
     public ProductionPlanner.StationChoices treeRecipeChoices(ItemKey item) {
         Minecraft mc = Minecraft.getMinecraft();
         List<WorldStation> stations = mc.thePlayer == null || mc.theWorld == null ? List.of()
-                : StationRegistry.get().getPlanningStations(mc.theWorld, InputOverrideHandler.getPlayerFeet(mc.thePlayer));
+                : StationRegistry.get().previewStations(mc.theWorld, InputOverrideHandler.getPlayerFeet(mc.thePlayer));
         return ProductionPlanner.treeRecipeChoices(item, InGameRecipeSource.get(), stations);
     }
 
@@ -424,8 +425,8 @@ public final class CraftingUiApi {
         ProductionQueue queue = ProductionQueue.get();
         StationRegistry registry = StationRegistry.get();
         BlockPos3 feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
-        List<WorldStation> stations = new ArrayList<>(registry.getPlanningStations(mc.theWorld, feet));
-        Map<ItemKey, Integer> stock = new LinkedHashMap<>(registry.collectAvailableStock(mc.thePlayer));
+        List<WorldStation> stations = new ArrayList<>(registry.previewStations(mc.theWorld, feet));
+        Map<ItemKey, Integer> stock = new LinkedHashMap<>(registry.previewStock(mc.thePlayer));
         // 右键时屏幕上的树可能是只读预览，前序订单必须按同一批次预留，不能重复使用材料。
         if (snapshotBatch != null && snapshotBatch.snapshotFor(entry) == displayed) {
             QueuePreviewBatch.reserveEarlier(queue, entry, stock, snapshotBatch::snapshotFor);
@@ -525,8 +526,8 @@ public final class CraftingUiApi {
         Minecraft mc = Minecraft.getMinecraft();
         StationRegistry registry = StationRegistry.get();
         BlockPos3 feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
-        List<WorldStation> stations = new ArrayList<>(registry.getPlanningStations(mc.theWorld, feet));
-        Map<ItemKey, Integer> stock = new LinkedHashMap<>(registry.collectAvailableStock(mc.thePlayer));
+        List<WorldStation> stations = new ArrayList<>(registry.previewStations(mc.theWorld, feet));
+        Map<ItemKey, Integer> stock = new LinkedHashMap<>(registry.previewStock(mc.thePlayer));
         Map<String, String> pins = new LinkedHashMap<>(ProductionQueue.get().getEffectivePinnedRecipes(draft));
         ItemKey cell = ItemKeyAdapter.getUniversalFluidCellKey();
         int generation = ClientWarmupManager.currentSessionGeneration();
@@ -555,7 +556,7 @@ public final class CraftingUiApi {
                 || mc == null || mc.theWorld == null || mc.thePlayer == null)
             return java.util.concurrent.CompletableFuture.completedFuture(0);
         var feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
-        var stations = new ArrayList<>(StationRegistry.get().getPlanningStations(mc.theWorld, feet));
+        var stations = new ArrayList<>(StationRegistry.get().previewStations(mc.theWorld, feet));
         var pins = new LinkedHashMap<>(ProductionQueue.get().getEffectivePinnedRecipes(row));
         var cell = ItemKeyAdapter.getUniversalFluidCellKey();
         int generation = ClientWarmupManager.currentSessionGeneration();
@@ -880,12 +881,13 @@ public final class CraftingUiApi {
             }
             nextCheckNanos = now + QueuePreviewState.CHECK_INTERVAL_NANOS;
         } else if (!isPreviewPending()) return;
-        if (warmup.isStationScanPending()) return;
+        boolean estimate = ServerUtilitiesClaims.previewArea() != null;
+        if (!estimate && (warmup.isStationScanPending() || ServerUtilitiesClaims.checkingStations())) return;
         waitingForScan = false;
         final int generation = ClientWarmupManager.currentSessionGeneration();
         // 迟到的机型同步可能替换同坐标旧箱子，先核对站点再取得本次订单库存。
-        List<WorldStation> stations = new ArrayList<>(registry.getPlanningStations(mc.theWorld, feet));
-        Map<ItemKey, Integer> stock = registry.getAvailableStockReadOnly(mc.thePlayer);
+        List<WorldStation> stations = new ArrayList<>(registry.previewStations(mc.theWorld, feet));
+        Map<ItemKey, Integer> stock = registry.previewStock(mc.thePlayer);
         ItemKey cell = ItemKeyAdapter.getUniversalFluidCellKey();
         List<?> context = previewContext(generation, feet, cell, stations);
         if (automatic && lastPreview != null && lastPreview.skipAutomatic(queue, context, stock)) return;
@@ -1004,9 +1006,11 @@ public final class CraftingUiApi {
             if (automatic && busy) return;
             BlockPos3 liveFeet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
             List<?> liveContext = previewContext(generation, liveFeet, ItemKeyAdapter.getUniversalFluidCellKey(),
-                    registry.getPlanningStations(mc.theWorld, liveFeet));
-            QueuePreviewBatch.Result result = batch.finish(queue, plans, context, liveContext,
-                    stock, registry.getAvailableStockReadOnly(mc.thePlayer), demand);
+                    registry.previewStations(mc.theWorld, liveFeet));
+            // 领地未到时即可查看整棵树。估算只供显示，不发布为可执行的队列计划。
+            QueuePreviewBatch.Result result = estimate || ServerUtilitiesClaims.checkingStations()
+                    ? batch.finish(queue, plans, false)
+                    : batch.finish(queue, plans, context, liveContext, stock, registry.previewStock(mc.thePlayer), demand);
             if (result == QueuePreviewBatch.Result.SUPERSEDED) return;
             if (result == QueuePreviewBatch.Result.ORDER_CHANGED) {
                 snapshotBatch = null;

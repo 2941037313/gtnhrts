@@ -1,6 +1,7 @@
 package com.gtnhrts.ui.screen;
 
 import com.gtnhrts.building.projection.ProjectionRenderer;
+import com.gtnhrts.compat.ServerUtilitiesClaims;
 import com.gtnhrts.production.execution.TaskManager;
 import com.gtnhrts.production.lines.ProductionLine;
 import com.gtnhrts.production.lines.ProductionLineStore;
@@ -92,11 +93,20 @@ final class LineDiagram {
         return new Node(input ? Kind.INPUT : Kind.OUTPUT, port.pos, null, title, detail);
     }
 
+    static WorldStation displayAt(BlockPos3 pos) {
+        if (pos == null) return null;
+        var station = StationRegistry.get().discoveredAt(pos);
+        return station != null ? station : ServerUtilitiesClaims.lastDeviceAt(pos);
+    }
+
     static String status(ProductionLine line) {
         if (ProductionLineStore.get().pending(line.id)) return zhEn("等待生效", "Pending");
         if (!line.enabled) return zhEn("已暂停", "Paused");
         if (line.machinePos == null && line.outputPorts.isEmpty()) return zhEn("区域保护", "Protected");
-        if (!StorageAccessConfig.get().isLinePermitted(line)) return zhEn("设备不可用", "Unavailable");
+        if (!StorageAccessConfig.get().isLinePermitted(line)) {
+            String claims = ServerUtilitiesClaims.workspaceStatus();
+            return claims.isEmpty() ? zhEn("设备不可用", "Unavailable") : claims;
+        }
         var active = TaskManager.get().getActiveJob();
         if (active != null) {
             var target = active.getHighlightedTarget();
@@ -195,7 +205,7 @@ final class LineDiagram {
     }
 
     private static void node(CommanderWidgets k, CommanderBounds b, Node node, Consumer<Node> select) {
-        var st = node.pos == null ? null : StationRegistry.get().discoveredAt(node.pos);
+        var st = displayAt(node.pos);
         var stack = node.material != null ? ItemKeyAdapter.toStack(node.material) : HomeDashboard.deviceIcon(st);
         boolean machine = node.kind == Kind.MACHINE;
         var p = k.colors;

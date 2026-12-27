@@ -1298,7 +1298,16 @@ public final class StorageAccessConfig {
         return feet == null || storageScanVerticalRadius <= 0 || Math.abs((long) pos.y - feet.y) <= storageScanVerticalRadius;
     }
 
+    synchronized boolean previewReadable(BlockPos3 pos, BlockPos3 feet, ItemKey item, WorkChunks estimate) {
+        return pos != null && !pos.equals(disposalTank) && !restricted(noFetch, pos)
+                && storageAccess(pos, feet, item, estimate) == Access.ALLOWED;
+    }
+
     private Access storageAccess(BlockPos3 pos, BlockPos3 feet, ItemKey item) {
+        return storageAccess(pos, feet, item, null);
+    }
+
+    private Access storageAccess(BlockPos3 pos, BlockPos3 feet, ItemKey item, WorkChunks estimate) {
         if (pos == null) return Access.UNKNOWN;
         if (removed(pos, true)) return Access.STORAGE_DENIED;
         if (!withinStorageArea(pos)) return Access.OUTSIDE_AREA;
@@ -1316,7 +1325,9 @@ public final class StorageAccessConfig {
                 || whitelist.contains(partner));
         boolean hasWhite = !whitelist.isEmpty() || whitelistCovered;
         boolean legacyLimit = workRadius > 0 || storageScanRadius != RtsConfig.DEFAULT_SCAN_RADIUS || storageScanVerticalRadius > 0;
-        boolean inRange = inStorageRange(pos, feet);
+        boolean inRange = estimate == null ? inStorageRange(pos, feet)
+                : WorldStation.isZeroWalkVirtualStorage(pos) || estimate.contains(feet, pos)
+                        && (partner == null || estimate.contains(feet, partner));
         if (workChunks.usesClaims()) {
             // 旧版远程授权不能越出本队领地的水平边界，原有高度过滤继续生效。
             if (!inRange) return Access.OUT_OF_RANGE;
@@ -1418,10 +1429,18 @@ public final class StorageAccessConfig {
         return machineAccess(pos, playerFeet) == Access.ALLOWED;
     }
 
+    synchronized boolean previewMachine(BlockPos3 pos, BlockPos3 feet, WorkChunks estimate) {
+        return machineAccess(pos, feet, estimate) == Access.ALLOWED;
+    }
+
     private Access machineAccess(BlockPos3 pos, BlockPos3 feet) {
-        Access veto = machineVeto(pos);
+        return machineAccess(pos, feet, null);
+    }
+
+    private Access machineAccess(BlockPos3 pos, BlockPos3 feet, WorkChunks estimate) {
+        Access veto = machineVeto(pos, null, estimate == null ? workChunks : estimate);
         if (veto != Access.ALLOWED) return veto;
-        if (!inMachineRange(pos, feet)) return Access.OUT_OF_RANGE;
+        if (estimate == null && !inMachineRange(pos, feet)) return Access.OUT_OF_RANGE;
         if (machineWhitelist.contains(pos)) return Access.ALLOWED;
         if (machineMode == MachineMode.WHITELIST) return Access.NOT_LISTED;
         if (machineMode == MachineMode.BLACKLIST || linkedMachineListDisabled) return Access.ALLOWED;
@@ -1446,8 +1465,12 @@ public final class StorageAccessConfig {
     private Access machineVeto(BlockPos3 pos) { return machineVeto(pos, null); }
 
     private Access machineVeto(BlockPos3 pos, BlockPos3 controller) {
+        return machineVeto(pos, controller, workChunks);
+    }
+
+    private Access machineVeto(BlockPos3 pos, BlockPos3 controller, WorkChunks area) {
         if (pos == null) return Access.UNKNOWN;
-        if (!workChunks.contains(null, pos)) return Access.OUT_OF_RANGE;
+        if (!area.contains(null, pos)) return Access.OUT_OF_RANGE;
         if (!withinArea(pos, AreaScope.MACHINES)) return Access.OUTSIDE_AREA;
         if (removedMachines.contains(pos) || machineBlacklist.contains(pos)) return Access.MACHINE_DENIED;
         if (machineMode == MachineMode.LINKED && blacklist.contains(pos)) return Access.STORAGE_DENIED;
