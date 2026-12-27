@@ -332,6 +332,7 @@ final class MachineTransfer {
         boolean standingSupply;
         boolean watchMold;
         boolean reclaimingRemainder;
+        boolean keepSharedRemainder;
 
         Fluid(Minecraft mc, Container open, FluidSlotSyncHandler tank, ItemStack stack, FluidStack fluid,
               ItemKey input, ItemStack filled, int unitMb, int limit, boolean batch, boolean strict, boolean returnExcess) {
@@ -362,16 +363,22 @@ final class MachineTransfer {
 
         int confirmInput(ActiveMachineRun run, BlockPos3 port, TileEntity tile, int amount, ItemKey empty,
                          boolean privateInput) {
-            boolean keep = !watchMold && privateInput && tile != null && drainable && run.canKeepInput(name);
-            int credited = run.confirmFluidInput(port, input, amount, empty, keep);
-            if (keep && amount > credited) {
+            return confirmInput(run, port, tile, amount, empty, privateInput, -1L);
+        }
+
+        int confirmInput(ActiveMachineRun run, BlockPos3 port, TileEntity tile, int amount, ItemKey empty,
+                         boolean privateInput, long remainingUnreservedInventoryMb) {
+            boolean keep = !watchMold && privateInput && tile != null && drainable;
+            var receipt = run.confirmFluidInput(port, input, amount, empty, keep,
+                    keepSharedRemainder ? remainingUnreservedInventoryMb : -1L);
+            if (receipt.retained() > 0) {
                 FluidStack rest = fluid.copy();
-                rest.amount = amount - credited;
+                rest.amount = receipt.retained();
                 remainders.computeIfAbsent(tile, k -> new java.util.HashMap<>()).put(tankIndex, rest);
             } else if (remainders.containsKey(tile)) {
                 remainders.get(tile).remove(tankIndex);
             }
-            return credited;
+            return receipt.credited();
         }
 
         void confirmDrain(TileEntity tile, int amount) {

@@ -24,6 +24,12 @@ final class MultiblockFluidClick {
     MultiblockFluidClick(Minecraft mc, GuiClickDriver clicks, MultiblockWindow window,
                          FluidSlotSyncHandler tank, Slot slot, FluidStack fluid, ItemStack filled,
                          int unit, boolean wholeStack, int batchSize, boolean shared) {
+        this(mc, clicks, window, tank, slot, fluid, filled, unit, wholeStack, batchSize, shared, false);
+    }
+
+    MultiblockFluidClick(Minecraft mc, GuiClickDriver clicks, MultiblockWindow window,
+                         FluidSlotSyncHandler tank, Slot slot, FluidStack fluid, ItemStack filled,
+                         int unit, boolean wholeStack, int batchSize, boolean shared, boolean keepSharedRemainder) {
         this.window = window;
         this.tank = tank;
         this.batchSize = batchSize;
@@ -38,15 +44,23 @@ final class MultiblockFluidClick {
         ItemKey input = filled == null ? ItemKey.fluid(fluid.getFluid().getName()) : null;
         receipt = new MachineTransfer.Fluid(mc, window.container(), tank, stack, fluid, input, filled,
                 unit, units, wholeStack, batchSize <= 0, false);
+        receipt.keepSharedRemainder = keepSharedRemainder;
         clicks.enqueueLeftClick(window.container(), slot.slotNumber);
     }
 
     String name() { return receipt.name; }
     boolean pouring() { return receipt.input != null; }
+    boolean keepSharedRemainder() { return receipt.keepSharedRemainder; }
     int confirmInput(com.gtnhrts.production.execution.ActiveMachineRun run, int poured) {
+        return confirmInput(run, poured, -1L);
+    }
+
+    int confirmInput(com.gtnhrts.production.execution.ActiveMachineRun run, int poured,
+                     long remainingUnreservedInventoryMb) {
         var empty = poured == receipt.sourceMb && ItemKeyAdapter.isEmptyFluidContainer(receipt.result)
                 ? ItemKeyAdapter.fromStack(receipt.result) : null;
-        return receipt.confirmInput(run, window.pos(), window.tile(), poured, empty, !shared);
+        return receipt.confirmInput(run, window.pos(), window.tile(), poured, empty, !shared,
+                remainingUnreservedInventoryMb);
     }
 
     private ClickReceipts.Hold hold(String why) {

@@ -394,13 +394,35 @@ public final class ActiveMachineRun {
         return true;
     }
 
-    /** 未预留的少量余液可以留在独立输入槽，下次开机再按实测液位抵扣。 */
-    public boolean canKeepInput(String name) {
+    /** 独立槽位本身不接管道、未混入不可核销的外部存量时，本单多倒出的余液才归本机暂留。 */
+    public boolean canOwnInputRemainder(String name) {
         if (name == null || assignedStation == null || parallel != null || stage.recipe.piped(name)) return false;
         String key = name.toLowerCase(java.util.Locale.ROOT);
-        return (getInitialStandingInputFluidMb(key) == 0 || reusedRemainders.contains(key)
-                || boundLine == null && spentStandingInput.contains(key))
-                && !sharedFluidDemand.contains(key) && sharedFluidDemandMb.getOrDefault(key, 0) == 0;
+        return getInitialStandingInputFluidMb(key) == 0 || reusedRemainders.contains(key)
+                || boundLine == null && spentStandingInput.contains(key);
+    }
+
+    /** 未预留的少量余液可以留在独立输入槽，下次开机再按实测液位抵扣。 */
+    public boolean canKeepInput(String name) {
+        if (!canOwnInputRemainder(name)) return false;
+        String key = name.toLowerCase(java.util.Locale.ROOT);
+        return !sharedFluidDemand.contains(key) && sharedFluidDemandMb.getOrDefault(key, 0) == 0;
+    }
+
+    /**
+     * 同订单其他工序仍需相同流体时，只有已知其余待投总量且本次倒入后背包仍余有足量未预留液体，
+     * 才允许把整只定量容器无法分装的尾数暂留在独立输入槽内。
+     */
+    public boolean canKeepInputWithSpareSupply(String name, long remainingUnreservedInventoryMb, long extraLocalNeedMb) {
+        if (!canOwnInputRemainder(name) || remainingUnreservedInventoryMb < 0L || extraLocalNeedMb < 0L) return false;
+        String key = name.toLowerCase(java.util.Locale.ROOT);
+        int siblingNeed = sharedFluidDemandMb.getOrDefault(key, 0);
+        if (siblingNeed <= 0) return !sharedFluidDemand.contains(key) && remainingUnreservedInventoryMb >= extraLocalNeedMb;
+        return remainingUnreservedInventoryMb - extraLocalNeedMb >= siblingNeed;
+    }
+
+    public boolean canKeepInputWithSpareSupply(String name, long remainingUnreservedInventoryMb) {
+        return canKeepInputWithSpareSupply(name, remainingUnreservedInventoryMb, 0L);
     }
 
     /** 只有已被槽位与背包回执证实的数量才可冲减需求、建立退液义务。 */
@@ -409,15 +431,27 @@ public final class ActiveMachineRun {
     }
 
     public int confirmFluidInput(BlockPos3 port, ItemKey input, int amount, ItemKey emptyCarrier, boolean keepRemainder) {
+        return confirmFluidInput(port, input, amount, emptyCarrier, keepRemainder, -1L).credited();
+    }
+
+    /** 退液记录和槽内残液缓存必须共用同一次回执的判定，避免同一份余液重复记账。 */
+    public record FluidCredit(int credited, int retained) {}
+
+    public FluidCredit confirmFluidInput(BlockPos3 port, ItemKey input, int amount, ItemKey emptyCarrier,
+                                         boolean keepRemainder, long remainingUnreservedInventoryMb) {
         int need = remainingFluidsToLoad.getOrDefault(input, 0);
         if (need <= 0 || amount <= 0 || input == null || !input.isFluid())
             throw new com.gtnhrts.production.execution.gui.ClickReceipts.Hold("未找到对应的流体投料需求");
         String name = input.getFluidName().toLowerCase(java.util.Locale.ROOT);
         int credited = parallel == null ? Math.min(amount, need) : parallel.confirmPour(port, input, need, amount);
         if (credited <= 0) throw new com.gtnhrts.production.execution.gui.ClickReceipts.Hold("仓室配额已变化 @" + port);
-        remainingFluidsToLoad.put(input, need - credited);
+        int remainingStageNeed = need - credited;
+        remainingFluidsToLoad.put(input, remainingStageNeed);
         recordPouredInputFluid(name, amount);
-        boolean keep = keepRemainder && amount > credited && canKeepInput(name);
+        boolean keep = keepRemainder && amount > credited
+                && (remainingUnreservedInventoryMb >= 0L
+                        ? canKeepInputWithSpareSupply(name, remainingUnreservedInventoryMb, remainingStageNeed)
+                        : canKeepInput(name));
         if (isMultiblock()) {
             pouredHatchFluids.computeIfAbsent(port, ignored -> new LinkedHashMap<>()).merge(name, amount, Math::addExact);
             if (!keep && (parallel == null || !parallel.canShareFeed(input) || parallel.hatches.size() == 1))
@@ -433,7 +467,7 @@ public final class ActiveMachineRun {
             returnCarriers.add(emptyCarrier);
         }
         lastFluidLoadStoppedByTankFull = false;
-        return credited;
+        return new FluidCredit(credited, keep ? amount - credited : 0);
     }
 
     public void confirmReturn(int amount) {

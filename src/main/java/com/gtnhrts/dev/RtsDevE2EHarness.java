@@ -138,6 +138,7 @@ public final class RtsDevE2EHarness {
     private boolean retriedWithChoice;
     private int activePreviewTicks;
     private AssemblerRemainderCheck assemblerCheck;
+    private WorkstationOrderCheck workstationOrder;
     private SteelRodCheck steelRod;
     private TinRotorCheck tinRotor;
     private boolean initialCombined;
@@ -277,6 +278,7 @@ public final class RtsDevE2EHarness {
         boolean checkPatternPolicy = false;
         boolean checkThemes = false;
         AssemblerRemainderCheck checkAssembler = null;
+        WorkstationOrderCheck checkWorkstation = null;
         boolean checkSteelRod = false;
         TinRotorCheck checkTinRotor = null;
         boolean checkEnderIo = false;
@@ -401,6 +403,10 @@ public final class RtsDevE2EHarness {
                     enableCkpts = false;
                     commanderUi = true;
                     checkAssembler = new AssemblerRemainderCheck(content);
+                } else if ("workstation_order_e2e".equalsIgnoreCase(content)) {
+                    enableCkpts = false;
+                    commanderUi = true;
+                    checkWorkstation = new WorkstationOrderCheck();
                 } else if ("i18n_arc_e2e".equalsIgnoreCase(content)) {
                     enableCkpts = false;
                     i18nArcMode = true;
@@ -430,6 +436,7 @@ public final class RtsDevE2EHarness {
         harness.assemblerCheck = checkAssembler;
         if (checkSteelRod) harness.steelRod = new SteelRodCheck();
         harness.tinRotor = checkTinRotor;
+        harness.workstationOrder = checkWorkstation;
         if (copperMode) harness.copperCheck = new SmelteryCopperCheck();
         if (checkEnderIo) harness.enderIo = new EnderIoE2E();
         if (checkAe2Workbench) harness.ae2Workbench = new Ae2WorkbenchE2E(checkAe2Search);
@@ -556,6 +563,7 @@ public final class RtsDevE2EHarness {
                 if (mc.theWorld != null && mc.thePlayer != null && mc.getIntegratedServer() != null && stageTicks > 40) {
                     if (commanderUi) {
                         stage = checkWorkbench || assemblerCheck != null || steelRod != null || tinRotor != null
+                                || workstationOrder != null
                                 ? Stage.COMMANDER_CRAFT : Stage.COMMANDER_UI;
                         stageTicks = 0;
                     } else if (oresimTestMode) {
@@ -1470,6 +1478,8 @@ public final class RtsDevE2EHarness {
                     if (tinRotor.tick(mc, stageTicks, serverTasks::add, this::assertCheck)) writeReportAndShutdown(mc);
                 } else if (steelRod != null) {
                     if (steelRod.tick(mc, stageTicks, serverTasks::add, this::assertCheck)) writeReportAndShutdown(mc);
+                } else if (workstationOrder != null) {
+                    if (workstationOrder.tick(mc, stageTicks, serverTasks::add, this::assertCheck)) writeReportAndShutdown(mc);
                 } else if (assemblerCheck != null) {
                     if (assemblerCheck.tick(mc, stageTicks, serverTasks::add, this::assertCheck)) writeReportAndShutdown(mc);
                 } else if (checkDifficulty != null) {

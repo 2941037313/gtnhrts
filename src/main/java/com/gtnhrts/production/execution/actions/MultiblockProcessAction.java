@@ -1248,7 +1248,8 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
                         boolean whole = plan[0] != 0 && (long) fs.amount * cellSlot.getStack().stackSize <= room;
                         pendingFluidInputEntry = req;
                         pendingFluid = new MultiblockFluidClick(mc, clicker, window, tank, cellSlot,
-                                fs, null, fs.amount, whole, inputBatchSize(fluidKey), sharedPort(Port.INPUT_HATCH));
+                                fs, null, fs.amount, whole, inputBatchSize(fluidKey), sharedPort(Port.INPUT_HATCH),
+                                selectedCell.keepSharedRemainder);
                         return Status.RUNNING;
                     }
                 }
@@ -2381,7 +2382,10 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
         if (pendingFluid.pouring()) {
             ItemKey input = pendingFluidInputEntry.getKey();
             int remaining = pendingFluidInputEntry.getValue();
-            int credited = pendingFluid.confirmInput(run, amount);
+            long remainingFluidMb = pendingFluid.keepSharedRemainder()
+                    ? FluidGuiHelper.countUnreservedFluidMb(mc, name, buildLiveReservedSolidItems())
+                    : -1L;
+            int credited = pendingFluid.confirmInput(run, amount, remainingFluidMb);
             remaining -= credited;
             loadedAnythingThisVisit = true;
             if (run.parallel != null && remaining > 0 && run.parallel.limit(activeHatchPos, input, remaining) == 0)

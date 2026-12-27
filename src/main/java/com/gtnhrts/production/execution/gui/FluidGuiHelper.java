@@ -435,14 +435,21 @@ public final class FluidGuiHelper {
 
         public final boolean watchMold;
 
+        public final boolean keepSharedRemainder;
+
         public SelectedFluidSlot(Slot slot, int maxPourableCount) {
-            this(slot, maxPourableCount, false);
+            this(slot, maxPourableCount, false, false);
         }
 
         private SelectedFluidSlot(Slot slot, int maxPourableCount, boolean watchMold) {
+            this(slot, maxPourableCount, watchMold, false);
+        }
+
+        private SelectedFluidSlot(Slot slot, int maxPourableCount, boolean watchMold, boolean keepSharedRemainder) {
             this.slot = slot;
             this.maxPourableCount = maxPourableCount;
             this.watchMold = watchMold;
+            this.keepSharedRemainder = keepSharedRemainder;
         }
     }
 
@@ -508,11 +515,12 @@ public final class FluidGuiHelper {
         int transfer = Math.min(roomMb, carrierMb);
         boolean multiple = run.stage.consumedInputs.keySet().stream().filter(ItemKey::isFluid).limit(2).count() > 1;
         return fitsHatchReserve(carrierMb <= needMb, run.hasSolidBatchLimit(), multiple, needMb,
-                roomMb, carrierMb, availableMb, remainingOtherFluidDemandMb(run, fluidName, needMb, transfer));
+                roomMb, carrierMb, availableMb, remainingOtherHatchesNeedMb(run, fluidName, needMb, transfer)
+                        + Math.max(0, run.sharedFluidDemandMb.getOrDefault(fluidName.toLowerCase(java.util.Locale.ROOT), 0)));
     }
 
     /** 只扣除本仓能代做的整批需求。其他工序的预留必须始终留在背包中。 */
-    private static long remainingOtherFluidDemandMb(ActiveMachineRun run, String fluidName,
+    private static long remainingOtherHatchesNeedMb(ActiveMachineRun run, String fluidName,
                                                      int currentHatchNeedMb, int transferMb) {
         if (run == null || fluidName == null) return 0L;
         String lower = fluidName.toLowerCase(java.util.Locale.ROOT);
@@ -526,14 +534,53 @@ public final class FluidGuiHelper {
                 if (run.parallel != null) shareable = run.parallel.shareableExtra(key, currentHatchNeedMb, transferMb);
             }
         }
-        long otherHatches = Math.max(0L, stageTotal - Math.max(0, currentHatchNeedMb) - shareable);
-        long otherStages = Math.max(0, run.sharedFluidDemandMb.getOrDefault(lower, 0));
-        return otherHatches + otherStages;
+        return Math.max(0L, stageTotal - Math.max(0, currentHatchNeedMb) - shareable);
     }
 
     public static SelectedFluidSlot selectPlayerSlotWithFluid(ContainerSlotAdapter slots, String fluidName,
             int needMb, Map<ItemKey, Integer> reservedSolidItems, ActiveMachineRun run, FluidSlotSyncHandler tank) {
         return selectPlayerSlotWithFluid(slots, fluidName, needMb, reservedSolidItems, run, tank, false);
+    }
+
+    /** 统计扣除实体物品预留后，背包中可用于给机器供液的指定流体总量（mB），避免拆堆重复记账。 */
+    public static long countUnreservedFluidMb(Iterable<ItemStack> stacks, String fluidName,
+                                              Map<ItemKey, Integer> reservedSolidItems) {
+        if (stacks == null || fluidName == null || fluidName.isEmpty()) return 0L;
+        List<ItemStack> matching = new ArrayList<>();
+        for (ItemStack pst : stacks) {
+            if (pst == null || pst.stackSize <= 0 || !ItemKeyAdapter.canSupplyMachineFluid(pst)) continue;
+            FluidStack pfs = ItemKeyAdapter.getContainedFluid(pst);
+            if (pfs == null || pfs.getFluid() == null || pfs.amount <= 0
+                    || !pfs.getFluid().getName().equalsIgnoreCase(fluidName)) continue;
+            matching.add(pst);
+        }
+        if (matching.isEmpty()) return 0L;
+        if (reservedSolidItems != null && !reservedSolidItems.isEmpty() && matching.size() > 1) {
+            matching.sort((a, b) -> {
+                FluidStack fa = ItemKeyAdapter.getContainedFluid(a);
+                FluidStack fb = ItemKeyAdapter.getContainedFluid(b);
+                return Integer.compare(fb == null ? 0 : fb.amount, fa == null ? 0 : fa.amount);
+            });
+        }
+        Map<ItemKey, Integer> pending = reservedSolidItems == null || reservedSolidItems.isEmpty()
+                ? null : new java.util.LinkedHashMap<>(reservedSolidItems);
+        long total = 0L;
+        for (ItemStack pst : matching) {
+            int usable = ProductionInventory.availableInStack(pst, pending);
+            if (usable <= 0) continue;
+            FluidStack pfs = ItemKeyAdapter.getContainedFluid(pst);
+            if (pfs != null && pfs.amount > 0) {
+                total += (long) pfs.amount * usable;
+            }
+        }
+        return total;
+    }
+
+    public static long countUnreservedFluidMb(Minecraft mc, String fluidName,
+                                              Map<ItemKey, Integer> reservedSolidItems) {
+        if (mc == null || mc.thePlayer == null || mc.thePlayer.inventory == null) return 0L;
+        return countUnreservedFluidMb(ProductionInventory.slots(mc.thePlayer.inventory.mainInventory),
+                fluidName, reservedSolidItems);
     }
 
     public static SelectedFluidSlot selectPlayerSlotWithFluid(ContainerSlotAdapter slots, String fluidName,
@@ -563,28 +610,9 @@ public final class FluidGuiHelper {
         boolean wholeIsLargeCell = false;
         SelectedFluidSlot whole = null;
         long bestScore = -1;
-        boolean bounded = run != null && run.hasSolidBatchLimit();
-        boolean multipleFluids = run != null && run.stage.consumedInputs.keySet().stream().filter(ItemKey::isFluid).limit(2).count() > 1;
         int room = tank == null || tank.getFluidTank() == null ? 0
                 : Math.max(0, tank.getFluidTank().getCapacity() - tank.getFluidTank().getFluidAmount());
-        long totalPourableFluidMb = 0L;
-        if (run != null && bounded && !multipleFluids && room > 0) {
-            for (Slot ps : slots.playerSlots) {
-                ItemStack pst = ps.getStack();
-                if (pst == null || pst.stackSize <= 0 || !ItemKeyAdapter.canSupplyMachineFluid(pst)) continue;
-                FluidStack pfs = ItemKeyAdapter.getContainedFluid(pst);
-                if (pfs == null || pfs.getFluid() == null || pfs.amount <= 0
-                        || !pfs.getFluid().getName().equalsIgnoreCase(fluidName)) continue;
-                int usable = pst.stackSize;
-                if (!invTotals.isEmpty()) {
-                    ItemKey pk = ItemKeyAdapter.fromStack(pst);
-                    usable = ProductionJob.FluidContainerReservationPolicy.computeMaxPourableFromSlot(
-                            pst.stackSize, countMatchingItemsInMap(invTotals, pk),
-                            ProductionJob.FluidContainerReservationPolicy.countMatchingSolidReservation(reservedSolidItems, pk));
-                }
-                if (usable > 0) totalPourableFluidMb += (long) pfs.amount * usable;
-            }
-        }
+        long totalPourableFluidMb = -1L;
         for (Slot s : slots.playerSlots) {
             ItemStack st = s.getStack();
             if (st == null || st.stackSize <= 0) continue;
@@ -605,6 +633,7 @@ public final class FluidGuiHelper {
                 if (maxPourable <= 0) {
                     continue;
                 }
+                boolean keepShared = false;
                 if (run != null) {
                     // 先投不超过需求的整只容器，尾数另做一次判断，防止一串连点绕过限产。
                     maxPourable = Math.min(maxPourable, Math.max(1, needMb / fs.amount));
@@ -612,6 +641,10 @@ public final class FluidGuiHelper {
                     int transfer = Math.min(room, fs.amount);
                     if (transfer > needMb) {
                         boolean split = run.parallel != null && run.parallel.hatches.size() > 1;
+                        if (totalPourableFluidMb < 0 && (split || privateInput && !run.canKeepInput(fluidName))) {
+                            totalPourableFluidMb = countUnreservedFluidMb(
+                                    slots.playerSlots.stream().map(Slot::getStack).toList(), fluidName, reservedSolidItems);
+                        }
                         boolean shared = split && fitsHatchDemand(run, fluidName, needMb, room, fs.amount, totalPourableFluidMb);
                         int stageTotalFluidNeed = 0;
                         for (Map.Entry<ItemKey, Integer> reqEntry : run.stage.consumedInputs.entrySet()) {
@@ -627,9 +660,13 @@ public final class FluidGuiHelper {
                                 : FluidDelivery.canReclaimOverfillWithInitialResidual(
                                         run.stage.recipe.piped(fluidName), delivery.solidLimited(),
                                         initialStanding, stageTotalFluidNeed);
-                        boolean safe = tank.canDrainSlot() && (privateInput && run.canKeepInput(fluidName)
-                                || initialAllowsReclaim
-                                && canRecover(slots, st, fs, transfer, transfer - needMb, reservedSolidItems, tank));
+                        boolean keepPrivate = privateInput && run.canKeepInput(fluidName);
+                        boolean recoverable = !keepPrivate && initialAllowsReclaim
+                                && canRecover(slots, st, fs, transfer, transfer - needMb, reservedSolidItems, tank);
+                        keepShared = !keepPrivate && !recoverable && privateInput && !split && !bulk && transfer == fs.amount
+                                && run.canKeepInputWithSpareSupply(fluidName, totalPourableFluidMb - transfer,
+                                        remainingOtherHatchesNeedMb(run, fluidName, needMb, transfer));
+                        boolean safe = tank.canDrainSlot() && (keepPrivate || recoverable || keepShared);
                         if (!delivery.accepts(needMb, transfer, safe, !split || shared)) {
                             // Only a confirmed, removable mold can stop a large cell from starting another batch.
                             // Keep normal fluid-slot selection conservative for every other machine and container.
@@ -653,13 +690,13 @@ public final class FluidGuiHelper {
                     if (whole == null || fs.amount < wholeAmount || (wholeIsLargeCell && !large)) {
                         wholeAmount = fs.amount;
                         wholeIsLargeCell = large;
-                        whole = new SelectedFluidSlot(s, maxPourable);
+                        whole = new SelectedFluidSlot(s, maxPourable, false, keepShared);
                     }
                 }
                 long score = ItemKeyAdapter.fluidSupplyScore(st, needMb);
                 if (score > bestScore) {
                     bestScore = score;
-                    best = new SelectedFluidSlot(s, maxPourable);
+                    best = new SelectedFluidSlot(s, maxPourable, false, keepShared);
                 }
             }
         }

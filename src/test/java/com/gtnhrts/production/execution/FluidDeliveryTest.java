@@ -294,6 +294,79 @@ class FluidDeliveryTest {
         assertFalse(run.hasFluidReturns());
     }
 
+    @Test void sharedPolymerAllowsIndivisibleRemainderOnlyWhenSpareInventoryCoversSiblings() {
+        var polymer = ItemKey.fluid("molten.plastic");
+        var name = polymer.getFluidName();
+        var diode = ItemKey.of("test:diode");
+        var wire = ItemKey.of("test:fine_wire");
+        var machine = WorldStation.gtMachine(A, "gt.recipe.assembler", "Assembler", 3, 1, -1);
+        var step = new RecipeStep("diode", RecipeStep.Kind.GT_MACHINE, machine.machineId, 1, -1, 200,
+                List.of(IngredientSpec.consumed(polymer, 144), IngredientSpec.consumed(wire, 4)),
+                null, false, diode, 4, List.of());
+        var diodeStage = new PlannedStage(0, step, machine, 4, 16,
+                Map.of(polymer, 576, wire, 16), List.of(), Set.of());
+
+        var run = new ActiveMachineRun(diodeStage, 0);
+        run.sharedFluidDemand.add(name);
+        run.sharedFluidDemandMb.put(name, 576);
+        run.recordInitialStandingInputFluid(name, 524);
+        assertEquals(52, run.creditStandingInput(polymer, 524));
+        assertFalse(run.canKeepInput(name));
+        assertTrue(run.canOwnInputRemainder(name));
+        assertFalse(run.canKeepInputWithSpareSupply(name, 575));
+        assertTrue(run.canKeepInputWithSpareSupply(name, 576));
+        assertFalse(run.canKeepInputWithSpareSupply(name, 576, 1));
+        assertFalse(run.canKeepInputWithSpareSupply(name, Long.MAX_VALUE, Long.MAX_VALUE));
+        assertEquals(new ActiveMachineRun.FluidCredit(52, 92),
+                run.confirmFluidInput(A, polymer, 144, ItemKey.of("test:empty_cell"), true, 22L * 144));
+        assertEquals(0, run.remainingFluidsToLoad.get(polymer));
+        assertEquals(144, run.getPouredInputFluidMb(name));
+        assertFalse(run.hasFluidReturns());
+        assertNull(run.returnCarrier);
+        var inFlight = JobRecoveryManager.balances(List.of(run));
+        assertEquals(1, inFlight.size());
+        assertEquals(0, inFlight.get(0).due());
+        run.collectedOutput = diodeStage.expectedOutputCount;
+        assertTrue(run.canReleaseStation());
+        assertTrue(JobRecoveryManager.balances(List.of(run)).isEmpty());
+
+        // 确认瞬间若背包剩余量已跌破后续工序需求，必须仍按借液追回，不得擅自放弃余液。
+        var shortRun = new ActiveMachineRun(diodeStage, 0);
+        shortRun.sharedFluidDemand.add(name);
+        shortRun.sharedFluidDemandMb.put(name, 576);
+        shortRun.recordInitialStandingInputFluid(name, 524);
+        assertEquals(52, shortRun.creditStandingInput(polymer, 524));
+        assertEquals(new ActiveMachineRun.FluidCredit(52, 0),
+                shortRun.confirmFluidInput(A, polymer, 144, ItemKey.of("test:empty_cell"), true, 575L));
+        assertEquals(92, shortRun.borrowedMb);
+        assertFalse(shortRun.canReleaseStation());
+    }
+
+    @Test void unknownSiblingDemandOrUncreditedStandingFluidCannotKeepSpareRemainder() {
+        var polymer = ItemKey.fluid("molten.plastic");
+        var name = polymer.getFluidName();
+        var unknown = new ActiveMachineRun(workstations(polymer), 0);
+        unknown.recordInitialStandingInputFluid(name, 92);
+        assertEquals(52, unknown.creditStandingInput(polymer, 92));
+        unknown.sharedFluidDemand.add(name);
+        assertFalse(unknown.canKeepInputWithSpareSupply(name, 100_000));
+
+        var uncredited = new ActiveMachineRun(workstations(polymer), 0);
+        uncredited.recordInitialStandingInputFluid(name, 92);
+        uncredited.sharedFluidDemand.add(name);
+        uncredited.sharedFluidDemandMb.put(name, 100);
+        assertFalse(uncredited.canOwnInputRemainder(name));
+        assertFalse(uncredited.canKeepInputWithSpareSupply(name, 100_000));
+
+        var solidifier = new ActiveMachineRun(stage(8), 0);
+        solidifier.recordInitialStandingInputFluid(RUBBER.getFluidName(), 8);
+        assertEquals(136, solidifier.creditStandingInput(RUBBER, 8));
+        solidifier.sharedFluidDemand.add(RUBBER.getFluidName());
+        solidifier.sharedFluidDemandMb.put(RUBBER.getFluidName(), 144);
+        assertFalse(solidifier.canOwnInputRemainder(RUBBER.getFluidName()));
+        assertFalse(solidifier.canKeepInputWithSpareSupply(RUBBER.getFluidName(), 100_000));
+    }
+
     @Test void repeatedFourWorkstationOrdersDeductThe92LitresOnlyOncePerOrder() {
         var polymer = ItemKey.fluid("molten.plastic");
         var name = polymer.getFluidName();

@@ -1533,6 +1533,7 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
                                 cellMb > needMb || preserveStanding);
                         fluid.standingSupply = run.getInitialStandingInputFluidMb(fnLower) > 0;
                         fluid.watchMold = selectedCell.watchMold;
+                        fluid.keepSharedRemainder = selectedCell.keepSharedRemainder;
                         fluidSupplyDetail = com.gtnhrts.FailureLog.describe(() -> "容器=" + ItemKeyAdapter.fromStack(cellSlot.getStack())
                                 + " slot=" + cellSlot.slotNumber + " amount=" + cellMb + "L ×" + stackCount
                                 + " capacity=" + ItemKeyAdapter.getContainerCapacity(cellSlot.getStack()) + "L");
@@ -3083,7 +3084,11 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
         if (move.input != null) {
             var empty = move.returnExcess && amount == move.sourceMb && ItemKeyAdapter.isEmptyFluidContainer(move.result)
                     ? ItemKeyAdapter.fromStack(move.result) : null;
-            move.confirmInput(run, station.pos, machineTile, amount, empty, station.type == StationType.GT_SINGLEBLOCK);
+            long remainingFluidMb = move.keepSharedRemainder
+                    ? FluidGuiHelper.countUnreservedFluidMb(mc, move.name, buildLiveReservedSolidItems())
+                    : -1L;
+            move.confirmInput(run, station.pos, machineTile, amount, empty,
+                    station.type == StationType.GT_SINGLEBLOCK, remainingFluidMb);
             if (move.watchMold && run.mountedMold != null && run.catalystsLoaded.isEmpty()) {
                 run.catalystsLoaded.add(stage.requiredTools.get(0));
             }

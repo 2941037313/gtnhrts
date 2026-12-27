@@ -385,4 +385,118 @@ class DirectFluidInputTest {
         original.getTagCompound().setInteger("amount",36);
         assertNull(FluidGuiHelper.selectPlayerSlotWithFluid(slots,"water",18,Map.of(),run,handler.canDrainSlot(true)));
     }
+
+    private static ActiveMachineRun diodeRunWithStandingPolymer() {
+        var polymer = ItemKey.fluid("water");
+        var wire = ItemKey.of("test:fine_wire");
+        var diode = ItemKey.of("test:diode");
+        var machine = WorldStation.gtMachine(new BlockPos3(3581, 100, 659), "gt.recipe.assembler", "HV Assembler", 3, 1, -1);
+        var recipe = new RecipeStep("diode", RecipeStep.Kind.GT_MACHINE, machine.machineId, 1, -1, 200,
+                List.of(IngredientSpec.consumed(polymer, 144), IngredientSpec.consumed(wire, 4)),
+                List.of(), false, diode, 4, List.of());
+        var run = new ActiveMachineRun(new PlannedStage(0, recipe, machine, 4, 16,
+                Map.of(polymer, 576, wire, 16), List.of()), 0);
+        run.recordInitialStandingInputFluid("water", 524);
+        assertEquals(52, run.creditStandingInput(polymer, 524));
+        return run;
+    }
+
+    @Test void workstationFixedCellsFinishTheLast52LitresWhileProtectingSiblingDemandAndSolidReservations() {
+        var mc = org.mockito.Mockito.mock(net.minecraft.client.Minecraft.class);
+        mc.thePlayer = org.mockito.Mockito.mock(net.minecraft.client.entity.EntityClientPlayerMP.class);
+        var player = mc.thePlayer.inventory = new InventoryPlayer(mc.thePlayer);
+        var window = new ContainerChest(player, new InventoryBasic("chest", false, 27));
+        // 定量单元：只能装满 144 L，无法回收 92 L 尾数。
+        var fixedCell = new Cell() {
+            @Override public int getCapacity(ItemStack s) { return 144; }
+            @Override public int fill(ItemStack s, FluidStack f, boolean commit) {
+                return f.amount == 144 ? super.fill(s, f, commit) : 0;
+            }
+        };
+        var full23 = new ItemStack(fixedCell, 23);
+        fixedCell.fill(full23, fluid(144), true);
+        var empty20 = new ItemStack(fixedCell, 20);
+        player.setInventorySlotContents(9, full23);
+        player.setInventorySlotContents(10, empty20);
+
+        var slots = ContainerSlotAdapter.inspect(window, null, null);
+        var backing = new FluidTank(32000);
+        backing.setFluid(fluid(524));
+        var tank = new FluidSlotSyncHandler(backing).canDrainSlot(true).canFillSlot(true);
+        tank.setValue(fluid(524), false, false);
+
+        var run = diodeRunWithStandingPolymer();
+        run.sharedFluidDemand.add("water");
+        run.sharedFluidDemandMb.put("water", 576);
+
+        // #77 回归：背包有 23 只 144 L 定量单元和 20 只空定量单元，倒入 1 只后仍余 3168 L >= 576 L。
+        var chosen = FluidGuiHelper.selectPlayerSlotWithFluid(slots, "water", 52, Map.of(), run, tank, true);
+        assertNotNull(chosen);
+        assertSame(full23, chosen.slot.getStack());
+        assertEquals(1, chosen.maxPourableCount);
+        assertTrue(chosen.keepSharedRemainder);
+
+        // 模拟真实倾倒 1 只单元，核对入账不欠借液且登记本机 92 L 余液。
+        var tile = org.mockito.Mockito.mock(net.minecraft.tileentity.TileEntity.class);
+        try (var gui = org.mockito.Mockito.mockStatic(FluidGuiHelper.class, org.mockito.Mockito.CALLS_REAL_METHODS)) {
+            gui.when(() -> FluidGuiHelper.findFluidHandlers(window)).thenReturn(List.of(tank));
+            var receipt = new MachineTransfer.Fluid(mc, window, tank, full23, fluid(144), ItemKey.fluid("water"),
+                    new ItemStack(fixedCell), 144, 1, false, false, true);
+            receipt.keepSharedRemainder = chosen.keepSharedRemainder;
+            full23.stackSize = 22;
+            long liveRemaining = FluidGuiHelper.countUnreservedFluidMb(mc, "water", Map.of());
+            assertEquals(22L * 144, liveRemaining);
+            assertEquals(52, receipt.confirmInput(run, run.assignedStation.pos, tile, 144,
+                    ItemKeyAdapter.fromStack(empty20), true, liveRemaining));
+            assertEquals(0, run.borrowedMb);
+            assertFalse(run.hasFluidReturns());
+            tank.setValue(fluid(92), false, false);
+            assertTrue(MachineTransfer.leftByUs(tile, window, tank));
+        }
+
+        // 背包余量不足后续工序需求时必须拒绝，严禁挪用后续工序预留。
+        var tightRun = diodeRunWithStandingPolymer();
+        tightRun.sharedFluidDemand.add("water");
+        tightRun.sharedFluidDemandMb.put("water", 576);
+        full23.stackSize = 4; // 4 * 144 = 576，倒完 1 只后仅剩 432 < 576
+        assertNull(FluidGuiHelper.selectPlayerSlotWithFluid(slots, "water", 52, Map.of(), tightRun, tank, true));
+
+        // 拆堆容器叠合实体预留时禁止重复记账：2 格各 3 只共 6 只，预留 2 只作物品后仅余 4 只（576 L），倒 1 只剩 432 < 576 必拒。
+        var stackA = new ItemStack(fixedCell, 3);
+        var stackB = new ItemStack(fixedCell, 3);
+        fixedCell.fill(stackA, fluid(144), true);
+        fixedCell.fill(stackB, fluid(144), true);
+        player.setInventorySlotContents(9, stackA);
+        player.setInventorySlotContents(10, stackB);
+        var cellKey = ItemKeyAdapter.fromStack(stackA);
+        assertEquals(4L * 144, FluidGuiHelper.countUnreservedFluidMb(mc, "water", Map.of(cellKey, 2)));
+        assertNull(FluidGuiHelper.selectPlayerSlotWithFluid(slots, "water", 52, Map.of(cellKey, 2), tightRun, tank, true));
+        // 仅预留 1 只作物品时，未预留 5 只（720 L），倒 1 只剩 576 L == 576 L，允许且仅倒 1 只。
+        var exactSpare = FluidGuiHelper.selectPlayerSlotWithFluid(slots, "water", 52, Map.of(cellKey, 1), tightRun, tank, true);
+        assertNotNull(exactSpare);
+        assertEquals(1, exactSpare.maxPourableCount);
+        assertTrue(exactSpare.keepSharedRemainder);
+
+        // 若背包有可分装的通用空单元，仍优先走原回收路径（keepSharedRemainder == false），不把可回收余液留在机内。
+        player.setInventorySlotContents(11, new ItemStack(new Cell()));
+        var recoverable = FluidGuiHelper.selectPlayerSlotWithFluid(slots, "water", 52, Map.of(cellKey, 1), tightRun, tank, true);
+        assertNotNull(recoverable);
+        assertFalse(recoverable.keepSharedRemainder);
+
+        // 非固体限产的固化器遇到会多开工的大定量单元（1000 L 对 18 L 配方）仍必须拒绝。
+        var solidifier = runWithEighteen();
+        solidifier.sharedFluidDemand.add("water");
+        solidifier.sharedFluidDemandMb.put("water", 18);
+        var bigFixed = new Cell() {
+            @Override public int fill(ItemStack s, FluidStack f, boolean commit) {
+                return f.amount == 1000 ? super.fill(s, f, commit) : 0;
+            }
+        };
+        var bigCells = new ItemStack(bigFixed, 4);
+        bigFixed.fill(bigCells, fluid(1000), true);
+        player.setInventorySlotContents(9, bigCells);
+        player.setInventorySlotContents(10, null);
+        player.setInventorySlotContents(11, null);
+        assertNull(FluidGuiHelper.selectPlayerSlotWithFluid(slots, "water", 18, Map.of(), solidifier, tank, true));
+    }
 }
