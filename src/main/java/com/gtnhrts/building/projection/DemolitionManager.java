@@ -8,6 +8,7 @@ import com.gtnhrts.production.execution.TaskManager;
 import com.gtnhrts.world.BlockPos3;
 import com.gtnhrts.world.PassiveBlacklistStore;
 import net.minecraft.block.Block;
+import net.minecraft.init.Blocks;
 import net.minecraft.util.EnumChatFormatting;
 import net.minecraft.world.World;
 
@@ -103,6 +104,12 @@ public final class DemolitionManager {
 
     /** 方块注册 ID、世界 meta 和 GT 机型都要相同。不能把同一机器方块的不同机型当成一类。 */
     record BlockIdentity(int id, int meta, int machine) {
+        // 仅在执行拆除时接受普通泥土长草。连锁选区、去重仍比较完整的原方块身份。
+        boolean grewGrass(BlockIdentity current, int dirtId, int grassId) {
+            return current != null && id == dirtId && meta == 0 && machine == -1
+                    && current.id == grassId && current.meta == 0 && current.machine == -1;
+        }
+
         static BlockIdentity read(World world, BlockPos3 pos) {
             if (world == null || pos == null || !world.blockExists(pos.x, pos.y, pos.z)) return null;
             Block block = world.getBlock(pos.x, pos.y, pos.z);
@@ -139,8 +146,12 @@ public final class DemolitionManager {
         }
 
         public boolean validIn(World world) {
-            return original != null && dimensionId == dimensionOf(world)
-                    && original.equals(BlockIdentity.read(world, pos)) && isDemolishableWorldBlock(world, pos);
+            if (original == null || dimensionId != dimensionOf(world)) return false;
+            BlockIdentity current = BlockIdentity.read(world, pos);
+            boolean matches = original.equals(current)
+                    || original.grewGrass(current, Block.getIdFromBlock(Blocks.dirt), Block.getIdFromBlock(Blocks.grass))
+                    && world.getTileEntity(pos.x, pos.y, pos.z) == null;
+            return matches && isDemolishableWorldBlock(world, pos);
         }
 
         public Status getStatus() {

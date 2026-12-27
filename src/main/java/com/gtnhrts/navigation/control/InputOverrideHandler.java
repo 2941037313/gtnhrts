@@ -9,6 +9,7 @@ import com.gtnhrts.navigation.NavigationEngine;
 import com.gtnhrts.navigation.api.Rotation;
 import com.gtnhrts.navigation.pathing.FlightMotion;
 import com.gtnhrts.navigation.pathing.MobilityMath;
+import com.gtnhrts.navigation.world.ToolSet1710;
 import com.gtnhrts.production.execution.TaskManager;
 import com.gtnhrts.world.BlockPos3;
 import net.minecraft.client.Minecraft;
@@ -298,6 +299,26 @@ public final class InputOverrideHandler {
         expectedBreakTarget = pos;
         setLookTarget(aim.rotation, false);
         setInput(Input.CLICK_LEFT, true);
+    }
+
+    public void aimToMine(BlockPos3 pos, AimHit aim, EntityPlayerSP player) {
+        aimToMine(pos, aim, ToolSet1710.miningUse(player.getHeldItem()), player.isSneaking());
+    }
+
+    void aimToMine(BlockPos3 pos, AimHit aim, ToolSet1710.MiningUse use, boolean sneaking) {
+        if (use == ToolSet1710.MiningUse.SNEAK) {
+            setInput(Input.SNEAK, true);
+            // 先让原版玩家更新发出潜行状态，再发首次挖掘。中途失去潜行也立即松开左键。
+            if (!sneaking) {
+                setInput(Input.CLICK_LEFT, false);
+                return;
+            }
+        }
+        if (use == ToolSet1710.MiningUse.REJECT) {
+            setInput(Input.CLICK_LEFT, false);
+            return;
+        }
+        aimToBreak(pos, aim);
     }
 
     public void setLookTarget(Rotation target, boolean silent) {

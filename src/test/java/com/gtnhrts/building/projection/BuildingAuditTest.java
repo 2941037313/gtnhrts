@@ -23,6 +23,23 @@ class BuildingAuditTest {
         assertNotEquals(original, new DemolitionManager.BlockIdentity(11, 1, 42));
     }
 
+    @Test void onlyOrdinaryDirtMayGrowIntoVanillaGrassDuringDemolition() {
+        int dirt = 37, grass = 61;
+        var plain = new DemolitionManager.BlockIdentity(dirt, 0, -1);
+        var grown = new DemolitionManager.BlockIdentity(grass, 0, -1);
+        assertTrue(plain.grewGrass(grown, dirt, grass));
+        assertNotEquals(plain, grown, "Selection and deduplication still distinguish dirt and grass");
+        assertFalse(grown.grewGrass(plain, dirt, grass));
+        assertFalse(plain.grewGrass(null, dirt, grass));
+        assertFalse(plain.grewGrass(new DemolitionManager.BlockIdentity(72, 0, -1), dirt, grass));
+        assertFalse(plain.grewGrass(new DemolitionManager.BlockIdentity(grass, 1, -1), dirt, grass));
+        assertFalse(plain.grewGrass(new DemolitionManager.BlockIdentity(grass, 0, 42), dirt, grass));
+        assertFalse(new DemolitionManager.BlockIdentity(dirt, 0, 42).grewGrass(grown, dirt, grass));
+        for (int meta : new int[]{1, 2}) {
+            assertFalse(new DemolitionManager.BlockIdentity(dirt, meta, -1).grewGrass(grown, dirt, grass));
+        }
+    }
+
     @Test void oldUndoCannotDeleteNewTargetAtSameCoordinates() {
         var dm = DemolitionManager.get();
         var pos = new BlockPos3(1, 70, 3);

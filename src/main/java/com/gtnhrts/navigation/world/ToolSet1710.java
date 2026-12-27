@@ -29,6 +29,39 @@ public final class ToolSet1710 {
     }
 
     public static int getBestHotbarSlot(EntityPlayerSP player, World world, int x, int y, int z, boolean singleBlock) {
+        return getBestHotbarSlot(player, world, x, y, z, singleBlock, false);
+    }
+
+    public static int getMiningHotbarSlot(EntityPlayerSP player, World world, int x, int y, int z) {
+        return getBestHotbarSlot(player, world, x, y, z, true, true);
+    }
+
+    public enum MiningUse {
+        SINGLE, SNEAK, REJECT;
+
+        public static MiningUse forTool(String itemClass, boolean areaTool, int extraArea) {
+            if (extraArea > 0) return REJECT;
+            // GTNH 匠魂 AOEHarvestTool 仅在服务端确认潜行时才退回单格采掘。
+            // 其他模组同名锤子、子类和额外范围改造不能按这个约定放行。
+            if ("tconstruct.items.tools.Hammer".equals(itemClass)) return SNEAK;
+            return areaTool ? REJECT : SINGLE;
+        }
+    }
+
+    public static MiningUse miningUse(ItemStack stack) {
+        if (stack == null || stack.getItem() == null) return MiningUse.SINGLE;
+        return MiningUse.forTool(stack.getItem().getClass().getName(), GtnhToolMatcher.isAreaOfEffectTool(stack),
+                stack.hasTagCompound() ? stack.getTagCompound().getInteger("DigAOE") : 0);
+    }
+
+    private static boolean unsafeTool(ItemStack stack, boolean singleBlock, boolean mining) {
+        if (isBrokenOrNearBreaking(stack)) return true;
+        if (mining) return miningUse(stack) == MiningUse.REJECT;
+        return singleBlock && GtnhToolMatcher.isAreaOfEffectTool(stack);
+    }
+
+    private static int getBestHotbarSlot(EntityPlayerSP player, World world, int x, int y, int z,
+                                         boolean singleBlock, boolean mining) {
         if (player == null || player.inventory == null || world == null) return 0;
         Block block = world.getBlock(x, y, z);
         if (block == null) return player.inventory.currentItem;
@@ -53,7 +86,7 @@ public final class ToolSet1710 {
                     if (stack != null && stack.getItem() instanceof ItemSword) {
                         continue;
                     }
-                    if (isBrokenOrNearBreaking(stack) || (singleBlock && GtnhToolMatcher.isAreaOfEffectTool(stack))) {
+                    if (unsafeTool(stack, singleBlock, mining)) {
                         continue;
                     }
                     player.inventory.currentItem = slot;
@@ -78,7 +111,7 @@ public final class ToolSet1710 {
                 if (stack != null && stack.getItem() instanceof ItemSword) {
                     continue;
                 }
-                if (isBrokenOrNearBreaking(stack) || (singleBlock && GtnhToolMatcher.isAreaOfEffectTool(stack))) {
+                if (unsafeTool(stack, singleBlock, mining)) {
                     continue;
                 }
                 boolean canHarvest = canStackHarvestBlockReadOnly(block, meta, stack);

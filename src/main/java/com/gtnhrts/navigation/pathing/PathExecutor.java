@@ -938,7 +938,9 @@ public final class PathExecutor {
                 InputOverrideHandler.AimHit aim = InputOverrideHandler.findReachableBlockHit(mc, p);
                 if (aim != null) {
                     boolean miningArea = MiningManager.get().getMiner().isActive();
-                    int slot = ToolSet1710.getBestHotbarSlot(mc.thePlayer, mc.theWorld, p.x, p.y, p.z, miningArea);
+                    int slot = miningArea
+                            ? ToolSet1710.getMiningHotbarSlot(mc.thePlayer, mc.theWorld, p.x, p.y, p.z)
+                            : ToolSet1710.getBestHotbarSlot(mc.thePlayer, mc.theWorld, p.x, p.y, p.z);
                     if (slot < 0) {
                         failed = blockedWalkingStep = true;
                         input.clearLookTarget();
@@ -951,7 +953,8 @@ public final class PathExecutor {
                         }
                     }
                     fallingBlocks.beforeBreak(mc.theWorld, p);
-                    input.aimToBreak(p, aim);
+                    if (miningArea) input.aimToMine(p, aim, mc.thePlayer);
+                    else input.aimToBreak(p, aim);
                     return true;
                 }
                 if (b instanceof net.minecraft.block.BlockFalling

@@ -12,7 +12,6 @@ import com.gtnhrts.navigation.control.InputOverrideHandler;
 import com.gtnhrts.navigation.world.FallingBlockWait;
 import com.gtnhrts.navigation.world.MinecraftWorldView;
 import com.gtnhrts.navigation.world.ToolSet1710;
-import com.gtnhrts.production.execution.GtnhToolMatcher;
 import com.gtnhrts.production.execution.HeadlessContainerHelper;
 import com.gtnhrts.world.BlockPos3;
 import net.minecraft.block.BlockFalling;
@@ -721,8 +720,8 @@ public final class OreMiningController {
             return;
         }
 
-        // 若快捷栏中没有可用的镐或电钻，确保自动将主背包（槽位 9..35）中的可用挖掘工具换入快捷栏
-        ensureMiningPickaxeInHotbar(mc, world);
+        // 开路只需采石工具，真正开采时按矿石的采收等级重新检查。
+        if (!isActivelyBreakingBlock()) ensureMiningToolInHotbar(mc, Blocks.stone, 0, false);
 
         // 1. 若当前正在挖掘触及范围内的目标方块，持续按住左键直至方块破损
         if (state == State.MINING_BLOCK && miningTarget != null) {
@@ -1214,7 +1213,10 @@ public final class OreMiningController {
             return;
         }
 
-        int bestSlot = ToolSet1710.getBestHotbarSlot(mc.thePlayer, world, pos.x, pos.y, pos.z, true);
+        int bestSlot = ToolSet1710.getMiningHotbarSlot(mc.thePlayer, world, pos.x, pos.y, pos.z);
+        if (bestSlot < 0 && ensureMiningToolInHotbar(mc, b, world.getBlockMetadata(pos.x, pos.y, pos.z), true)) {
+            bestSlot = ToolSet1710.getMiningHotbarSlot(mc.thePlayer, world, pos.x, pos.y, pos.z);
+        }
         if (bestSlot < 0) {
             logFailure("缺少可采收的单格工具 " + pos);
             stop(false);
@@ -1230,7 +1232,7 @@ public final class OreMiningController {
         InputOverrideHandler input = NavigationEngine.get().input();
         fallingBlocks.beforeBreak(world, pos);
         input.clearAllKeys();
-        input.aimToBreak(pos, aim);
+        input.aimToMine(pos, aim, mc.thePlayer);
         input.tick(mc, true);
     }
 
@@ -1384,20 +1386,15 @@ public final class OreMiningController {
         return false;
     }
 
-    private static void ensureMiningPickaxeInHotbar(Minecraft mc, World world) {
-        if (mc == null || mc.thePlayer == null || world == null) return;
-        if (mc.thePlayer.openContainer != null && mc.thePlayer.openContainer.windowId != 0) return;
-        for (int i = 0; i < 9; i++) {
+    private static boolean ensureMiningToolInHotbar(Minecraft mc, Block block, int meta, boolean checkedHotbar) {
+        if (mc == null || mc.thePlayer == null || block == null) return false;
+        if (mc.thePlayer.openContainer != null && mc.thePlayer.openContainer.windowId != 0) return false;
+        for (int i = checkedHotbar ? 9 : 0; i < 36; i++) {
             ItemStack st = mc.thePlayer.inventory.mainInventory[i];
-            if (st != null && !ToolSet1710.isBrokenOrNearBreaking(st) && !GtnhToolMatcher.isAreaOfEffectTool(st)
-                    && ToolSet1710.canStackHarvestBlock(Blocks.stone, 0, st)) {
-                return;
-            }
-        }
-        for (int i = 9; i < 36; i++) {
-            ItemStack st = mc.thePlayer.inventory.mainInventory[i];
-            if (st != null && !ToolSet1710.isBrokenOrNearBreaking(st) && !GtnhToolMatcher.isAreaOfEffectTool(st)
-                    && ToolSet1710.canStackHarvestBlock(Blocks.stone, 0, st)) {
+            if (st != null && !ToolSet1710.isBrokenOrNearBreaking(st)
+                    && ToolSet1710.miningUse(st) != ToolSet1710.MiningUse.REJECT
+                    && ToolSet1710.canStackHarvestBlock(block, meta, st)) {
+                if (i < 9) return false;
                 int dstHotbar = 8;
                 for (int h = 8; h >= 0; h--) {
                     if (mc.thePlayer.inventory.mainInventory[h] == null) {
@@ -1405,10 +1402,10 @@ public final class OreMiningController {
                         break;
                     }
                 }
-                HeadlessContainerHelper.swapMainInventoryToHotbar(mc, i, dstHotbar);
-                return;
+                return HeadlessContainerHelper.swapMainInventoryToHotbar(mc, i, dstHotbar);
             }
         }
+        return false;
     }
 
     private static boolean hasAdjacentLava(World world, BlockPos3 pos) {
