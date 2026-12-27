@@ -10,6 +10,10 @@ version = rtsVersion
 
 tasks.processResources { inputs.property("rtsPackageVersion", rtsVersion) }
 
+tasks.withType<org.gradle.language.jvm.tasks.ProcessResources>().configureEach {
+    filteringCharset = "UTF-8"
+}
+
 sourceSets {
     // 物品栈和 NBT 兼容性测试单独存放，仍由同一个 test 任务编译并运行。
     named("test") {
@@ -28,6 +32,7 @@ sourceSets {
 }
 
 tasks.withType<org.gradle.api.tasks.compile.JavaCompile>().configureEach {
+    options.encoding = "UTF-8"
     options.compilerArgs.addAll(listOf("-Xmaxerrs", "500"))
 }
 

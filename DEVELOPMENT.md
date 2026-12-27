@@ -180,6 +180,8 @@ RTS 自动测试存档、UI 临时世界和抽屉墙沙盒使用存档内的测�
 
 仓库的 Gradle 守护进程使用 [Java 25](gradle/gradle-daemon-jvm.properties)，项目的 [编译工具链](gradle.properties) 和 [测试进程](addon.gradle) 使用 Java 17。首次运行需要下载构建插件、Minecraft 和模组依赖。
 
+在 Windows 上，只要系统代码页能表示完整路径，项目和 Gradle 缓存就可以放在含中文和空格的目录。Java 17 启动器按系统代码页读取测试进程的参数文件，Gradle 守护进程通过 `-Dfile.encoding=COMPAT` 使用相同编码。[编译和资源处理](build.gradle.kts) 仍明确使用 UTF-8。无需复制类路径或设置全局环境变量。在 Windows PowerShell 5.1 中检查源码或文档时，用 `Get-Content -LiteralPath '文件路径' -Encoding UTF8`，避免把文件内容误读为本地编码。
+
 普通单测放在 [src/test/java](src/test/java)。直接使用 Minecraft 物品栈、NBT 的兼容性测试放在 [src/minecraftTest/java](src/minecraftTest/java)。Gradle 的 `test` 任务会运行这两组测试，无需启动游戏。
 
 在 Windows 项目根目录运行以下命令。Linux 和 macOS 可将 `.\gradlew.bat` 换成 `./gradlew`。

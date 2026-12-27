@@ -27,7 +27,8 @@ try {
             $next = [version]::new($current.Major, $current.Minor, $current.Build, $revision).ToString()
         }
 
-        & .\gradlew.bat "-PrtsPackageVersion=$next" reobfJar --console=plain
+        # 只重建主程序及资源，避免旧字体和已经移除的类混入交付包。保留以前的构建产物。
+        & .\gradlew.bat "-PrtsPackageVersion=$next" cleanCompileJava cleanProcessResources reobfJar --console=plain
         if ($LASTEXITCODE -ne 0) { throw "Gradle failed to package $next (exit $LASTEXITCODE)" }
         $jar = Get-Item -LiteralPath "build/libs/gtnhrts-$next.jar"
         Add-Type -AssemblyName System.IO.Compression.FileSystem
