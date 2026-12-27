@@ -186,6 +186,7 @@ public final class ProductionLineAction implements IExecutionStep {
     private StorageFetchAction.DrawerWithdrawal drawerPickup;
     private TileEntity drawerHost;
     private String failureReason = "";
+    private AdjacentOutput adjacentOutput;
 
     public ProductionLineAction(ActiveMachineRun run, ProductionLine line, Mode mode) {
         this.run = run;
@@ -205,7 +206,8 @@ public final class ProductionLineAction implements IExecutionStep {
     }
 
     public boolean hasPendingTransfer() {
-        return tankFeed != null && tankFeed.pendingLineClick() || tankHarvest != null && tankHarvest.hasPendingTransfer()
+        return adjacentOutput != null && adjacentOutput.hasPendingTransfer()
+                || tankFeed != null && tankFeed.pendingLineClick() || tankHarvest != null && tankHarvest.hasPendingTransfer()
                 || pendingMove != null || drawerPickup != null || ae2LastInvCount >= 0
                 || activeAe2Pick != null && activeAe2Pick.pendingTransfer() || clicker.hasQueuedOps();
     }
@@ -292,6 +294,13 @@ public final class ProductionLineAction implements IExecutionStep {
         }
         switch (phase) {
             case INIT: {
+                if (!run.loadedOnce && !run.outputBoxesChecked && AdjacentOutput.inputProxy(run)) {
+                    if (adjacentOutput == null) adjacentOutput = new AdjacentOutput();
+                    Status status = adjacentOutput.prepare(mc, run);
+                    if (status == Status.FAILED) failureReason = adjacentOutput.failure;
+                    if (status != Status.DONE) return status;
+                    adjacentOutput = null;
+                }
                 visitCollected = 0;
                 unitsFedThisVisit = 0;
                 sawFullInputPort = false;
@@ -1731,6 +1740,7 @@ public final class ProductionLineAction implements IExecutionStep {
 
     @Override
     public void cancel(Minecraft mc) {
+        if (adjacentOutput != null) adjacentOutput.cancel(mc);
         if (furnaceCheck != null) furnaceCheck.cancel(mc);
         if (tankFeed != null) tankFeed.cancel(mc);
         if (tankHarvest != null) tankHarvest.cancel(mc);

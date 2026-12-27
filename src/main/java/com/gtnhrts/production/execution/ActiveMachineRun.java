@@ -350,11 +350,31 @@ public final class ActiveMachineRun {
         return name.equalsIgnoreCase(borrowedFluid) ? borrowedMb : furtherReturns.getOrDefault(name, 0);
     }
 
+    private final java.util.Set<String> spentStandingInput = new java.util.HashSet<>();
+
+    /** Deduct the initial tank reading exactly once. Only this order's later excess may remain in a private tank. */
+    public int creditStandingInput(ItemKey input, int measuredMb) {
+        int need = remainingFluidsToLoad.getOrDefault(input, 0);
+        if (measuredMb <= 0 || need <= 0 || need != stage.consumedInputs.getOrDefault(input, 0)) return need;
+        String name = input.getFluidName().toLowerCase(java.util.Locale.ROOT);
+        if (getPouredInputFluidMb(name) != 0) return need;
+        int remaining = Math.max(0, need - measuredMb);
+        remainingFluidsToLoad.put(input, remaining);
+        if (assignedStation != null && assignedStation.type == StationType.GT_SINGLEBLOCK && boundLine == null
+                && measuredMb == getInitialStandingInputFluidMb(name)
+                && FluidDelivery.canReclaimOverfillWithInitialResidual(stage.recipe.piped(name),
+                        FluidDelivery.forInput(stage, name).solidLimited(), measuredMb, need)) {
+            spentStandingInput.add(name);
+        }
+        return remaining;
+    }
+
     /** 未预留的少量余液可以留在独立输入槽，下次开机再按实测液位抵扣。 */
     public boolean canKeepInput(String name) {
         if (name == null || assignedStation == null || parallel != null || stage.recipe.piped(name)) return false;
         String key = name.toLowerCase(java.util.Locale.ROOT);
-        return (getInitialStandingInputFluidMb(key) == 0 || reusedRemainders.contains(key))
+        return (getInitialStandingInputFluidMb(key) == 0 || reusedRemainders.contains(key)
+                || boundLine == null && spentStandingInput.contains(key))
                 && !sharedFluidDemand.contains(key) && sharedFluidDemandMb.getOrDefault(key, 0) == 0;
     }
 

@@ -20,6 +20,9 @@ import gregtech.api.metatileentity.implementations.MTEHatchMaintenance;
 import gregtech.api.metatileentity.implementations.MTEHatchOutput;
 import gregtech.api.metatileentity.implementations.MTEHatchOutputBus;
 import gregtech.api.metatileentity.implementations.MTEMultiBlockBase;
+import gregtech.common.covers.CoverArm;
+import gregtech.common.covers.CoverConveyor;
+import gregtech.common.covers.modes.TransferMode;
 import gregtech.api.recipe.RecipeMap;
 import gregtech.common.tileentities.machines.multi.MTECleanroom;
 import gregtech.common.tileentities.machines.multi.MTEElectricBlastFurnace;
@@ -27,6 +30,7 @@ import net.minecraft.block.Block;
 import net.minecraft.item.ItemStack;
 import net.minecraft.tileentity.TileEntity;
 import net.minecraft.world.World;
+import net.minecraftforge.common.util.ForgeDirection;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
@@ -1224,40 +1228,75 @@ public final class GtMachineInspector {
         return others;
     }
 
-    /** 返回 GT 机器或物品输出总线正对的实体箱子。是否到货由实际开箱前后的数量判断。 */
-    public static BlockPos3 getAutoOutputAdjacentInventoryPos(World world, BlockPos3 machinePos) {
-        if (!GT_LOADED || world == null || machinePos == null) return null;
+    static final class OutputFaces {
+        private OutputFaces() {}
+
+        // 方块同步只包含朝向。未知开关仅供端口预留，不能授权开箱。
+        static boolean exports(ForgeDirection side, ForgeDirection front, ForgeDirection panel,
+                               boolean enabled, boolean candidate, Boolean coverExport) {
+            if (side == null || side == ForgeDirection.UNKNOWN) return false;
+            if (coverExport != null) return coverExport;
+            return side == front && (enabled || candidate && side != panel);
+        }
+
+        static boolean box(String type) {
+            String id = type.toLowerCase(java.util.Locale.ROOT);
+            if (id.startsWith("appeng.") || id.contains("enderchest") || id.contains("enderstorage")
+                    || id.contains("patternchest") || id.contains("decayableschest")) return false;
+            return id.contains("chest") || id.contains("crate") || id.contains("strongbox")
+                    || id.contains("cabinet") || id.contains("locker");
+        }
+    }
+
+    /** 尚未打开机器时的候选输出面。只用于预留端口和判断是否需要读取机器开关。 */
+    public static List<BlockPos3> candidateOutputBoxes(World world, BlockPos3 machinePos) {
+        return outputBoxes(world, machinePos, false, true);
+    }
+
+    /** 开箱前必须传入实际窗口同步的物品导出开关。带导出覆盖板的面和输出总线独立判断。 */
+    public static List<BlockPos3> autoOutputBoxes(World world, BlockPos3 machinePos, boolean itemTransfer) {
+        return outputBoxes(world, machinePos, itemTransfer, false);
+    }
+
+    private static List<BlockPos3> outputBoxes(World world, BlockPos3 machinePos, boolean itemTransfer, boolean scan) {
+        if (!GT_LOADED || world == null || machinePos == null
+                || !world.blockExists(machinePos.x, machinePos.y, machinePos.z)) return List.of();
         try {
             TileEntity te = world.getTileEntity(machinePos.x, machinePos.y, machinePos.z);
-            if (!(te instanceof IGregTechTileEntity)) return null;
-            IGregTechTileEntity gte = (IGregTechTileEntity) te;
-            IMetaTileEntity mte = gte.getMetaTileEntity();
-            // 远程客户端不一定同步 mItemTransfer。只考察实际输出面，并以投料后的箱内增量确认出货。
-            net.minecraftforge.common.util.ForgeDirection outSide = gte.getFrontFacing();
-            if (mte instanceof MTEBasicMachine bm) {
-                if (!bm.mItemTransfer && (!world.isRemote || outSide == bm.mMainFacing)) return null;
-            } else if (!(mte instanceof MTEHatchOutputBus)
-                    && (mte == null || !mte.getClass().getSimpleName().contains("SteamBusOutput"))) return null;
-            if (outSide == null || outSide == net.minecraftforge.common.util.ForgeDirection.UNKNOWN) return null;
-            BlockPos3 adj = new BlockPos3(
-                    machinePos.x + outSide.offsetX,
-                    machinePos.y + outSide.offsetY,
-                    machinePos.z + outSide.offsetZ);
-            if (!world.blockExists(adj.x, adj.y, adj.z)) return null;
-            TileEntity adjTe = world.getTileEntity(adj.x, adj.y, adj.z);
-            if (!(adjTe instanceof net.minecraft.inventory.IInventory) || adjTe.isInvalid()
-                    || adjTe instanceof IGregTechTileEntity
-                    || adjTe instanceof net.minecraft.tileentity.TileEntityHopper
-                    || adjTe instanceof net.minecraft.tileentity.TileEntityFurnace) {
-                return null;
+            if (!(te instanceof IGregTechTileEntity gt) || te.isInvalid()) return List.of();
+            IMetaTileEntity meta = gt.getMetaTileEntity();
+            var machine = meta instanceof MTEBasicMachine basic ? basic : null;
+            if (machine == null && !(meta instanceof MTEHatchOutputBus)
+                    && (meta == null || !meta.getClass().getSimpleName().contains("SteamBusOutput"))) return List.of();
+            var front = gt.getFrontFacing();
+            var panel = machine == null ? null : machine.mMainFacing;
+            boolean enabled = machine == null || (world.isRemote ? itemTransfer : machine.doesAutoOutput());
+            boolean candidate = machine != null && world.isRemote && scan && !machine.isSteampowered();
+            var boxes = new ArrayList<BlockPos3>(1);
+            for (var side : ForgeDirection.VALID_DIRECTIONS) {
+                Boolean coverExport = null;
+                if (gt.hasCoverAtSide(side)) {
+                    var cover = gt.getCoverAtSide(side);
+                    if (cover instanceof CoverConveyor belt) coverExport = belt.getIOMode() == TransferMode.EXPORT;
+                    else if (cover instanceof CoverArm arm) coverExport = arm.isExport();
+                }
+                if (!OutputFaces.exports(side, front, panel, enabled, candidate, coverExport)) continue;
+                var pos = machinePos.offset(side.offsetX, side.offsetY, side.offsetZ);
+                if (!world.blockExists(pos.x, pos.y, pos.z)) continue;
+                var target = world.getTileEntity(pos.x, pos.y, pos.z);
+                if (!(target instanceof net.minecraft.inventory.IInventory) || target.isInvalid()
+                        || target instanceof IGregTechTileEntity
+                        || target instanceof net.minecraft.tileentity.TileEntityHopper
+                        || target instanceof net.minecraft.tileentity.TileEntityFurnace) continue;
+                // 投掷器可在实体方块下侧开。仅作机器明确指向的输出缓存，不纳入普通仓储扫描。
+                if (target instanceof net.minecraft.tileentity.TileEntityChest
+                        || target instanceof net.minecraft.tileentity.TileEntityDropper
+                            && world.getBlock(pos.x, pos.y, pos.z) == net.minecraft.init.Blocks.dropper
+                        || OutputFaces.box(target.getClass().getName())) boxes.add(pos);
             }
-            String type = adjTe.getClass().getName().toLowerCase(java.util.Locale.ROOT);
-            if (!(adjTe instanceof net.minecraft.tileentity.TileEntityChest)
-                    && (type.startsWith("appeng.") || type.contains("enderchest")
-                    || !(type.contains("chest") || type.contains("crate")))) return null;
-            return adj;
-        } catch (Throwable ignored) {
-            return null;
+            return boxes;
+        } catch (RuntimeException | LinkageError ignored) {
+            return List.of();
         }
     }
 
@@ -1296,8 +1335,8 @@ public final class GtMachineInspector {
                 }
                 if (mte instanceof MTEBasicMachine) {
                     MTEBasicMachine bm = (MTEBasicMachine) mte;
-                    if (gte.getFrontFacing() == sideToChest && (bm.mItemTransfer
-                            || chestPos.equals(getAutoOutputAdjacentInventoryPos(world, neighborPos)))) {
+                    if (gte.getFrontFacing() == sideToChest && (bm.doesAutoOutput()
+                            || candidateOutputBoxes(world, neighborPos).contains(chestPos))) {
                         return true;
                     }
                 }

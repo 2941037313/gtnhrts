@@ -1,5 +1,10 @@
 package com.gtnhrts.production.execution.actions;
 
+import com.gtnhrts.production.execution.ActiveMachineRun;
+import com.gtnhrts.production.lines.ProductionLine;
+import com.gtnhrts.production.recipe.ItemKey;
+import com.gtnhrts.production.recipe.ProductionPlan;
+import com.gtnhrts.production.recipe.RecipeStep;
 import com.gtnhrts.world.BlockPos3;
 import com.gtnhrts.world.StorageAccessConfig;
 import com.gtnhrts.world.WorldStation;
@@ -13,6 +18,23 @@ import java.util.Map;
 import static org.junit.jupiter.api.Assertions.*;
 
 class AdjacentOutputTest {
+    @Test void inputOnlyMachineTakesABaselineBeforeLoadingButAnExplicitOutputWins() {
+        var box = new BlockPos3(20, 74, 30);
+        var station = WorldStation.gtMachine(box.up(), "gt.recipe.assembler", "Assembler", 1, 1, -1);
+        var recipe = new RecipeStep("cable", RecipeStep.Kind.GT_MACHINE, station.machineId, 1, -1, 20,
+                List.of(), List.of(), false, ItemKey.of("test:cable"), 1, List.of());
+        var run = new ActiveMachineRun(new ProductionPlan.PlannedStage(0, recipe, station, 1, 1, Map.of(), List.of()), 0);
+        var input = ProductionLine.PortBinding.generic(box.offset(1, 1, 0), ProductionLine.PortRole.INPUT_PORT);
+        var output = ProductionLine.PortBinding.generic(box.offset(-1, 1, 0), ProductionLine.PortRole.OUTPUT_PORT);
+        run.boundLine = ProductionLine.singleMachineProxy("a", "Assembler", station.pos, List.of(input), List.of(), null);
+        assertTrue(AdjacentOutput.inputProxy(run));
+        assertEquals(0, AdjacentOutput.available(2, 2, 1, 0));
+        assertEquals(1, AdjacentOutput.available(3, 2, 1, 0));
+        assertEquals(0, AdjacentOutput.available(3, 2, 1, 1));
+        run.boundLine = ProductionLine.singleMachineProxy("a", "Assembler", station.pos, List.of(input), List.of(output), null);
+        assertFalse(AdjacentOutput.inputProxy(run));
+    }
+
     @Test void stockAlreadyPresentIsExcludedBeforeCheckingTheRemainingYield() {
         assertEquals(3, AdjacentOutput.available(43, 40, 16, 13));
         assertEquals(3, AdjacentOutput.available(44, 40, 16, 13));

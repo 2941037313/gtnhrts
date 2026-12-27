@@ -140,6 +140,8 @@ public final class MachineRecoveryHarvestAction implements IExecutionStep {
     private int recoveryWindowId, openTicks, settledTicks;
     private Object recoveryConnection;
     private TileEntity recoveryTile;
+    private int reopens;
+    private boolean reopening;
     private Slot pickupSource;
     private ItemStack pickupStack;
     private int pickupBefore, pickupWait;
@@ -147,6 +149,18 @@ public final class MachineRecoveryHarvestAction implements IExecutionStep {
     static int received(int sourceBefore, int sourceNow, int inventoryBefore, int inventoryNow) {
         int gained = inventoryNow - inventoryBefore;
         return gained > 0 && gained == sourceBefore - sourceNow ? gained : 0;
+    }
+
+    static boolean canReinspect(int attempts, boolean pending, boolean cursorEmpty,
+                                Object link, Object currentLink, Object tile, Object currentTile) {
+        return attempts < 2 && !pending && cursorEmpty && link != null && link == currentLink
+                && tile != null && tile == currentTile;
+    }
+
+    private boolean sameTarget(Minecraft mc) {
+        return recoveryConnection != null && recoveryConnection == mc.getNetHandler()
+                && recoveryTile != null && !recoveryTile.isInvalid()
+                && recoveryTile == mc.theWorld.getTileEntity(currentPos.x, currentPos.y, currentPos.z);
     }
 
     private int countExact(Minecraft mc) {
@@ -260,8 +274,7 @@ public final class MachineRecoveryHarvestAction implements IExecutionStep {
     private boolean windowMatches(Minecraft mc, Container open) {
         return MultiblockTransfers.sameWindow(recoveryConnection, mc.getNetHandler(), recoveryWindow, open,
                 recoveryWindowId, open.windowId, HeadlessContainerHelper.isPlayerOwnedWindow(mc))
-                && recoveryTile != null && !recoveryTile.isInvalid()
-                && recoveryTile == mc.theWorld.getTileEntity(currentPos.x, currentPos.y, currentPos.z)
+                && sameTarget(mc)
                 && (boundPort == null || boundPort.valid(mc))
                 && IdleOutputCleanup.matchesWindow(mc, open, currentPos);
     }
@@ -326,6 +339,8 @@ public final class MachineRecoveryHarvestAction implements IExecutionStep {
                     }
                     if (te != null) {
                         currentPos = cand;
+                        reopens = 0;
+                        reopening = false;
                         openCurrentMachine(mc);
                         drainAttempts = 0;
                         drainSupply.resetAttempts();
@@ -344,6 +359,8 @@ public final class MachineRecoveryHarvestAction implements IExecutionStep {
             }
 
             case WALK_AND_OPEN: {
+                if (reopening && !sameTarget(mc))
+                    return blocked("重新核对时原机器或连接已变化", "Recovery target changed", currentPos);
                 Status st = walkAction.tick(mc);
                 if (st == Status.FAILED) {
                     // 清理可以跳过，恢复时必须保留未能核实的在途任务。
@@ -353,6 +370,7 @@ public final class MachineRecoveryHarvestAction implements IExecutionStep {
                     return Status.RUNNING;
                 }
                 if (st == Status.DONE) {
+                    reopening = false;
                     recoveryWindow = HeadlessContainerHelper.getOpenServerContainer(mc);
                     recoveryConnection = mc.getNetHandler();
                     recoveryWindowId = recoveryWindow == null ? -1 : recoveryWindow.windowId;
@@ -379,6 +397,22 @@ public final class MachineRecoveryHarvestAction implements IExecutionStep {
             case CLEAN_OPEN_GUI: {
                 Container open = HeadlessContainerHelper.getOpenServerContainer(mc);
                 if (open == null) {
+                    // A background GUI may disappear when the commander closes. Keep already credited
+                    // pickups and inspect only the original block. Never replay an in-flight click or drain.
+                    boolean pending = pickupSource != null || pendingDrainTank != null || recoveryDrain != null
+                            || clicker.hasQueuedOps() || ClickReceipts.live().unsettled() || !failureReason.isEmpty();
+                    if (harvestOutputsOnlyIfWorking && recoveryTile != null && !recoveryTile.isInvalid()
+                            && canReinspect(reopens, pending, mc.thePlayer.inventory.getItemStack() == null,
+                            recoveryConnection, mc.getNetHandler(), recoveryTile,
+                            mc.theWorld.getTileEntity(currentPos.x, currentPos.y, currentPos.z))) {
+                        reopens++;
+                        reopening = true;
+                        clicker.clear();
+                        com.gtnhrts.FailureLog.event("RECOVERY_REOPEN " + currentPos + " attempt=" + reopens
+                                + " extracted=" + itemsExtracted);
+                        openCurrentMachine(mc);
+                        return Status.RUNNING;
+                    }
                     if (harvestOutputsOnlyIfWorking || pickupSource != null) return blocked("回收时界面关闭", "Window closed", currentPos);
                     phase = Phase.NEXT_TARGET;
                     return Status.RUNNING;

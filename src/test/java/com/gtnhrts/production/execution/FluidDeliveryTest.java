@@ -54,6 +54,7 @@ class FluidDeliveryTest {
     @Test void existingSupplyAndReservedFluidCannotBecomePrivateRemainders() {
         var run = new ActiveMachineRun(stage(1), 0);
         run.recordInitialStandingInputFluid("molten.rubber", 1);
+        assertEquals(17, run.creditStandingInput(RUBBER, 1));
         assertFalse(run.canKeepInput("molten.rubber"));
         var reserved = new ActiveMachineRun(stage(1), 0);
         reserved.sharedFluidDemand.add("molten.rubber");
@@ -130,6 +131,85 @@ class FluidDeliveryTest {
         assertFalse(FluidDelivery.canReclaimOverfillWithInitialResidual(true, true, 0, 144));
         assertFalse(FluidDelivery.canReclaimOverfillWithInitialResidual(false, true, 144, 144));
         assertFalse(FluidDelivery.canReclaimOverfillWithInitialResidual(false, true, 200, 144));
+    }
+
+    private static PlannedStage workstations(ItemKey polymer) {
+        var circuit = ItemKey.of("test:circuit");
+        var machine = WorldStation.gtMachine(A, "gt.recipe.assembler", "Assembler", 1, 1, -1);
+        var step = new RecipeStep("workstation", RecipeStep.Kind.GT_MACHINE, machine.machineId, 1, -1, 20,
+                List.of(IngredientSpec.consumed(polymer, 36), IngredientSpec.consumed(circuit, 1)),
+                null, false, ItemKey.of("test:workstation"), 1, List.of());
+        return new PlannedStage(0, step, machine, 4, 4, Map.of(polymer, 144, circuit, 4), List.of(), Set.of());
+    }
+
+    @Test void ordinaryCellCanFinishTheLast52LitresWithoutCreditingAnyExtraInventory() {
+        var polymer = ItemKey.fluid("molten.plastic");
+        var name = polymer.getFluidName();
+        var stage = workstations(polymer);
+        var run = new ActiveMachineRun(stage, 0);
+        run.recordInitialStandingInputFluid(name, 92);
+        assertFalse(run.canKeepInput(name)); // observing a tank is not a credit
+        assertEquals(52, run.creditStandingInput(polymer, 92));
+        assertEquals(52, run.creditStandingInput(polymer, 92)); // reopen
+        assertTrue(FluidDelivery.forInput(stage, name).accepts(52, 1000, run.canKeepInput(name), true));
+        assertEquals(52, run.confirmFluidInput(A, polymer, 1000, ItemKey.of("test:empty_cell"), true));
+        assertEquals(0, run.remainingFluidsToLoad.get(polymer));
+        assertEquals(1000, run.getPouredInputFluidMb(name));
+        assertFalse(run.hasFluidReturns());
+        assertNull(run.returnCarrier);
+        // 在途订单仍需保留投料证据。没有归还欠量，收齐成品后才清除这条记录。
+        var balances = JobRecoveryManager.balances(List.of(run));
+        assertEquals(1, balances.size());
+        var inFlight = balances.get(0);
+        assertEquals(92, inFlight.initial());
+        assertEquals(1000, inFlight.poured());
+        assertEquals(0, inFlight.due());
+        assertFalse(inFlight.pending());
+        run.collectedOutput = stage.expectedOutputCount;
+        assertTrue(JobRecoveryManager.balances(List.of(run)).isEmpty());
+
+        // A new order reads the live 948 L in the machine. No second cell has been poured.
+        var next = new ActiveMachineRun(stage, 0);
+        next.recordInitialStandingInputFluid(name, 948);
+        assertEquals(0, next.creditStandingInput(polymer, 948));
+        assertEquals(0, next.getPouredInputFluidMb(name));
+        assertFalse(next.canKeepInput(name)); // no ownership of the other 804 L from this reading alone
+        assertFalse(next.hasFluidReturns());
+    }
+
+    @Test void sharedPolymerStillOwesTheMeasuredExcessToOtherStages() {
+        var polymer = ItemKey.fluid("molten.plastic");
+        var name = polymer.getFluidName();
+        var run = new ActiveMachineRun(workstations(polymer), 0);
+        run.sharedFluidDemandMb.put(name, 100);
+        run.recordInitialStandingInputFluid(name, 92);
+        assertEquals(52, run.creditStandingInput(polymer, 92));
+        assertFalse(run.canKeepInput(name));
+        assertEquals(52, run.confirmFluidInput(A, polymer, 1000, null, true));
+        assertEquals(948, run.borrowedMb);
+        run.confirmReturn(948);
+        assertFalse(run.hasFluidReturns());
+    }
+
+    @Test void repeatedFourWorkstationOrdersDeductThe92LitresOnlyOncePerOrder() {
+        var polymer = ItemKey.fluid("molten.plastic");
+        var name = polymer.getFluidName();
+        var stage = workstations(polymer);
+        int tank = 92;
+        int stock = 3 * 144;
+        for (int order = 0; order < 2; order++) {
+            var run = new ActiveMachineRun(stage, order);
+            run.recordInitialStandingInputFluid(name, tank);
+            assertEquals(52, run.creditStandingInput(polymer, tank));
+            assertTrue(run.canKeepInput(name));
+            assertEquals(52, run.confirmFluidInput(A, polymer, 144, ItemKey.of("test:cell"), true));
+            stock -= run.getPouredInputFluidMb(name);
+            tank += run.getPouredInputFluidMb(name) - stage.consumedInputs.get(polymer);
+            assertEquals(92, tank);
+            assertEquals(0, run.creditStandingInput(polymer, tank));
+            assertFalse(run.hasFluidReturns());
+        }
+        assertEquals(144, stock);
     }
 
     @Test void offlineRecoveryChecksActualPortMachineAndAmount(@org.junit.jupiter.api.io.TempDir java.nio.file.Path dir) {

@@ -1,5 +1,8 @@
 package com.gtnhrts.production.execution.actions;
 
+import com.cleanroommc.modularui.factory.PosGuiData;
+import com.cleanroommc.modularui.screen.ModularContainer;
+import com.cleanroommc.modularui.value.sync.BooleanSyncValue;
 import com.gtnhrts.production.execution.ActiveMachineRun;
 import com.gtnhrts.production.execution.HeadlessContainerHelper;
 import com.gtnhrts.production.execution.HotItemSafetyHelper;
@@ -16,9 +19,14 @@ import com.gtnhrts.world.StationType;
 import com.gtnhrts.world.StorageAccessConfig;
 import com.gtnhrts.world.WorldStation;
 import net.minecraft.client.Minecraft;
+import net.minecraft.init.Blocks;
 import net.minecraft.inventory.Container;
+import net.minecraft.inventory.ContainerDispenser;
 import net.minecraft.inventory.Slot;
 import net.minecraft.tileentity.TileEntityChest;
+import net.minecraft.tileentity.TileEntityDropper;
+import net.minecraft.world.World;
+import net.minecraftforge.common.util.ForgeDirection;
 
 import java.util.ArrayDeque;
 import java.util.Collection;
@@ -43,6 +51,8 @@ final class AdjacentOutput {
         return finishing ? queue.peek() : null;
     }
     private WalkAndOpenAction walk;
+    private Container inspectedMachine;
+    private boolean itemTransfer;
     private Container window;
     private int wait, windowId;
     private MultiblockWindow busWindow;
@@ -117,6 +127,14 @@ final class AdjacentOutput {
         return "未收齐成品，输出面旁的箱子不可取 @" + box + "，请检查仓储范围、名单和取物权限";
     }
 
+    /** 与原版 BlockChest 的开盖限制一致。模组箱子沿用各自的开窗逻辑。 */
+    private static boolean lidBlocked(World world, BlockPos3 box) {
+        if (box == null) return false;
+        var block = world.getBlock(box.x, box.y, box.z);
+        return (block == Blocks.chest || block == Blocks.trapped_chest)
+                && world.isSideSolid(box.x, box.y + 1, box.z, ForgeDirection.DOWN);
+    }
+
     private static boolean readable(Minecraft mc, ActiveMachineRun run, BlockPos3 pos, BlockPos3 other) {
         var player = mc.thePlayer;
         var feet = new BlockPos3((int) Math.floor(player.posX), (int) Math.floor(player.posY + 0.52),
@@ -154,9 +172,59 @@ final class AdjacentOutput {
                 && GtMachineInspector.bindingLive(mc.theWorld, controller);
     }
 
+    /** 仅代理投料的单机仍由机器自身收货，必须在向输入箱投料前采样。 */
+    static boolean inputProxy(ActiveMachineRun run) {
+        return run.usesMachineIo() && run.assignedStation != null
+                && run.assignedStation.type == StationType.GT_SINGLEBLOCK
+                && run.boundLine.outputPorts.isEmpty() && !run.stage.recipe.primaryOutput.isFluid();
+    }
+
+    private static boolean exportsItems(Minecraft mc, BlockPos3 pos, Container open) {
+        if (!(open instanceof ModularContainer gui) || !(gui.getGuiData() instanceof PosGuiData data)
+                || data.getTileEntity() != mc.theWorld.getTileEntity(pos.x, pos.y, pos.z)
+                || !gui.getSyncManager().isOpen() || HeadlessContainerHelper.isPlayerOwnedWindow(mc)) return false;
+        var panel = gui.getSyncManager().getMainPSM();
+        if (panel == null || !panel.isInitialised()) return false;
+        var toggle = panel.findSyncHandlerNullable("itemAutoOutput", BooleanSyncValue.class);
+        return toggle != null && toggle.getBoolValue();
+    }
+
+    /** 只对有候选箱子的单机等候本次开窗的初始同步。关闭导出时让普通投料继续使用原窗口。 */
+    private Status checkMachine(Minecraft mc, ActiveMachineRun run) {
+        var station = run.assignedStation;
+        if (run.loadedOnce || station.type != StationType.GT_SINGLEBLOCK || run.stage.recipe.primaryOutput.isFluid()
+                || run.boundLine != null && !inputProxy(run)) return Status.DONE;
+        var pos = station.getTelemetryPos();
+        if (walk == null) {
+            var candidates = GtMachineInspector.candidateOutputBoxes(mc.theWorld, pos);
+            if (candidates.isEmpty() || candidates.equals(GtMachineInspector.autoOutputBoxes(mc.theWorld, pos, false)))
+                return Status.DONE;
+            walk = WalkAndOpenAction.blueprintMachine(pos, station.displayName);
+        }
+        if (!run.directOperationPermitted()) return fail(mc, "机器权限已变化 @" + pos);
+        Status status = walk.tick(mc);
+        if (status == Status.FAILED) return fail(mc, walk.getFailureReason());
+        if (status != Status.DONE) return status;
+        walk = null;
+        var open = HeadlessContainerHelper.getOpenServerContainer(mc);
+        itemTransfer = exportsItems(mc, pos, open);
+        if (run.boundLine == null && GtMachineInspector.autoOutputBoxes(mc.theWorld, pos, itemTransfer).isEmpty())
+            inspectedMachine = open;
+        else HeadlessContainerHelper.closeServerContainerSafely(mc);
+        return Status.DONE;
+    }
+
+    boolean takeInspectedMachine(Minecraft mc) {
+        var open = inspectedMachine;
+        inspectedMachine = null;
+        return open != null && open == HeadlessContainerHelper.getOpenServerContainer(mc);
+    }
+
     Status prepare(Minecraft mc, ActiveMachineRun run) {
         if (run.outputBoxesChecked) return Status.DONE;
         if (!started) {
+            Status inspected = checkMachine(mc, run);
+            if (inspected != Status.DONE) return inspected;
             started = true;
             run.outputBoxes.clear();
             run.sharedFurnaceBuses.clear();
@@ -169,7 +237,7 @@ final class AdjacentOutput {
                 }
                 queue.addAll(preflightBuses.keySet());
             }
-            if (!run.loadedOnce && run.boundLine == null && (!run.stage.recipe.primaryOutput.isFluid()
+            if (!run.loadedOnce && (run.boundLine == null || inputProxy(run)) && (!run.stage.recipe.primaryOutput.isFluid()
                     || (station.type == StationType.GT_MULTIBLOCK && !run.expectedSolidByproducts().isEmpty()))) {
                 Collection<BlockPos3> sources = station.type == StationType.GT_MULTIBLOCK ? station.outputBuses
                         : station.type == StationType.GT_SINGLEBLOCK ? List.of(station.getTelemetryPos()) : List.of();
@@ -190,18 +258,19 @@ final class AdjacentOutput {
                         run.outputBoxes.put(source, new ActiveMachineRun.OutputBox(source, null, -1));
                         if (!preflightBuses.containsKey(source)) queue.add(source);
                     }
-                    var box = GtMachineInspector.getAutoOutputAdjacentInventoryPos(mc.theWorld, source);
-                    if (box == null || run.outputBoxes.containsKey(box) || preflightBuses.containsKey(box)) continue;
-                    var partner = StationRegistry.findPairedDoubleChestPos(mc.theWorld, box);
-                    if (partner != null && run.outputBoxes.containsKey(partner)) continue;
-                    if (run.otherRunPorts.contains(box) || (partner != null && run.otherRunPorts.contains(partner)))
-                        return fail(mc, "输出箱仍由其他工序使用 @" + box);
-                    if (!readable(mc, run, box, partner)) {
-                        run.inaccessibleOutputBox = box;
-                        continue;
+                    for (var box : GtMachineInspector.autoOutputBoxes(mc.theWorld, source, itemTransfer)) {
+                        if (run.outputBoxes.containsKey(box) || preflightBuses.containsKey(box)) continue;
+                        var partner = StationRegistry.findPairedDoubleChestPos(mc.theWorld, box);
+                        if (partner != null && run.outputBoxes.containsKey(partner)) continue;
+                        if (run.otherRunPorts.contains(box) || (partner != null && run.otherRunPorts.contains(partner)))
+                            return fail(mc, "输出箱仍由其他工序使用 @" + box);
+                        if (!readable(mc, run, box, partner)) {
+                            run.inaccessibleOutputBox = box;
+                            continue;
+                        }
+                        run.outputBoxes.put(box, new ActiveMachineRun.OutputBox(source, partner, -1));
+                        queue.add(box);
                     }
-                    run.outputBoxes.put(box, new ActiveMachineRun.OutputBox(source, partner, -1));
-                    queue.add(box);
                 }
             }
         }
@@ -213,6 +282,14 @@ final class AdjacentOutput {
     void collect(ActiveMachineRun run) {
         queue.clear();
         queue.addAll(run.outputBoxes.keySet());
+    }
+
+    boolean collectMachine(Minecraft mc, ActiveMachineRun run, Container open) {
+        var source = run.assignedStation.getTelemetryPos();
+        itemTransfer = exportsItems(mc, source, open);
+        collect(run);
+        queue.retainAll(GtMachineInspector.autoOutputBoxes(mc.theWorld, source, itemTransfer));
+        return !queue.isEmpty();
     }
 
     Status finishBuses(Minecraft mc, ActiveMachineRun run) {
@@ -250,14 +327,17 @@ final class AdjacentOutput {
         if (owner == null && controller != null && !stillLinked(mc, run, info.source(), controller)) {
             return fail(mc, "并联控制器或总线权限已变化 @" + info.source());
         }
-        if (!bus && (!box.equals(GtMachineInspector.getAutoOutputAdjacentInventoryPos(mc.theWorld, info.source()))
+        if (!bus && (!GtMachineInspector.autoOutputBoxes(mc.theWorld, info.source(), itemTransfer).contains(box)
                 || !Objects.equals(info.partner(), StationRegistry.findPairedDoubleChestPos(mc.theWorld, box))
                 || !readable(mc, run, box, info.partner()))) {
             return fail(mc, "输出面、箱子或仓储权限已变化 @" + box);
         }
         if (window == null) {
-            if (walk == null) walk = new WalkAndOpenAction(box,
-                bus ? "核对机器输出总线" : sampling ? "核对输出箱库存" : "收取自动输出", bus ? controller : info.source());
+            if (!bus && (lidBlocked(mc.theWorld, box) || lidBlocked(mc.theWorld, info.partner()))) {
+                return fail(mc, "输出箱 @" + box + " 的箱盖被上方方块挡住，请把箱子移到机器侧面并调整输出方向，或换成能在下方打开的容器");
+            }
+            if (walk == null) walk = bus ? new WalkAndOpenAction(box, "核对机器输出总线", controller)
+                    : WalkAndOpenAction.storage(box, sampling ? "核对输出箱库存" : "收取自动输出", info.source());
             Status status = walk.tick(mc);
             if (status == Status.FAILED) return fail(mc, walk.getFailureReason());
             if (status != Status.DONE) return Status.RUNNING;
@@ -292,14 +372,16 @@ final class AdjacentOutput {
             return Status.RUNNING;
         }
         if (++wait < 4 || HeadlessContainerHelper.isAsyncSlotSyncPending(window, wait)) return Status.RUNNING;
-        if (ChestWindowSync.waiting(window)) {
+        var tile = mc.theWorld.getTileEntity(box.x, box.y, box.z);
+        boolean dropper = !bus && tile instanceof TileEntityDropper;
+        if (ChestWindowSync.waiting(window) || dropper && !ChestWindowSync.received(window)) {
             if (wait < 80) return Status.RUNNING;
             return fail(mc, "输出箱尚未同步 @" + box);
         }
-        var tile = mc.theWorld.getTileEntity(box.x, box.y, box.z);
         var slots = ContainerSlotAdapter.inspect(window, null, tile);
         List<Slot> outputs = bus ? slots.machineOutputSlots : slots.storageSlots;
         if (outputs.isEmpty() || slots.craftResultSlot != null
+                || dropper && (!(window instanceof ContainerDispenser) || outputs.size() != 9)
                 || (!bus && tile instanceof TileEntityChest && outputs.size() != (info.partner() == null ? 27 : 54)))
             return fail(mc, "无法核对输出槽位 @" + box);
         if (finishing) {
@@ -359,7 +441,8 @@ final class AdjacentOutput {
             int need = available(count, info.initialCount(), run.stage.expectedOutputCount, run.collectedOutput);
             if (run.hasSolidBatchLimit() && !run.isDirectSolidifier())
                 need = Math.min(need, Math.max(0, run.maximumOutput(run.primaryPerBatch()) - run.collectedOutput));
-            if (need == 0 && !run.isComplete() && wait < 10) return Status.RUNNING;
+            // 传送带与自动输出可能略晚于停机回包。在同一窗口只读等待，不重新点击或重开。
+            if (need == 0 && !run.isComplete() && wait < (bus ? 10 : 30)) return Status.RUNNING;
             if (source != null && need > 0) {
                 var stack = source.getStack();
                 var dest = MachineProcessAction.findPlayerDestinationSlot(slots, stack);

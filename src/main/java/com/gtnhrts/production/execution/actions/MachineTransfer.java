@@ -117,6 +117,12 @@ final class MachineTransfer {
         return dynamic && accepted && witnessed == player && machine < player ? player : 0;
     }
 
+    // S32 确认了点击，但背包可能又被较早的同步包覆盖。只对确实移空的整组在第 20 刻重读一次。
+    static boolean rereadOutput(int wait, int requested, int witnessed, int removed, int gained, boolean accepted) {
+        return wait == 20 && accepted && requested > 0 && witnessed == requested && removed == requested
+                && gained >= 0 && gained < requested;
+    }
+
     static final class Solid {
         final Kind kind;
         final ItemKey key;
@@ -128,6 +134,7 @@ final class MachineTransfer {
         private boolean awaitingAck;
         boolean attempted;
         boolean startedDuringDeposit;
+        boolean awaitingOutputSnapshot;
         int wait;
 
         Solid(InventoryPlayer player, Kind kind, Slot machine, ItemStack stack, ItemKey key, int requested, int reserved) {
@@ -245,14 +252,23 @@ final class MachineTransfer {
             });
         }
 
+        int gain(InventoryPlayer inventory) {
+            return carried(inventory, sample) - playerBefore;
+        }
+
+        boolean needsOutputSnapshot(InventoryPlayer inventory, Slot slot) {
+            return kind == Kind.OUTPUT && output != null && !awaitingOutputSnapshot
+                    && inventory.getItemStack() == null && !slot.getHasStack()
+                    && rereadOutput(wait, requested, witnessed, machineBefore, gain(inventory), witnessedTransfer(witnessed));
+        }
+
         int received(InventoryPlayer inventory, Slot slot) {
             int sign = kind.loading ? 1 : -1;
-            int player = sign * (playerBefore - carried(inventory, sample));
+            int player = -sign * gain(inventory);
             if (kind == Kind.OUTPUT && output != null && output.received() > 0) {
                 return attempted && !awaitingAck && consistent && player == output.received() ? player : 0;
             }
             int machine = sign * (count(slot.getStack(), sample) - machineBefore);
-            if (kind == Kind.OUTPUT && witnessedTransfer(witnessed) && player >= witnessed) return witnessed;
             boolean dynamic = kind != Kind.TOOL_IN && kind != Kind.TOOL_OUT && kind != Kind.RESIDUE;
             return solidAmount(requested, player, machine, witnessed, consistent && !awaitingAck, dynamic);
         }
@@ -261,7 +277,7 @@ final class MachineTransfer {
             // 旧窗口的回执不会再到。只对已见整组 Shift 的主产物，重新按空来源和背包净增量核账。
             if (kind == Kind.OUTPUT && output != null && attempted && consistent && witnessed == machineBefore
                     && inventory.getItemStack() == null && !slot.getHasStack()) {
-                int gain = carried(inventory, sample) - playerBefore;
+                int gain = gain(inventory);
                 if (output.matchesPickup(sample, gain)) return gain;
             }
             return received(inventory, slot);

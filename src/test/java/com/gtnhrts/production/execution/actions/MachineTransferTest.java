@@ -9,6 +9,32 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class MachineTransferTest {
     @Test
+    void secondFurnaceNeedsItsOwnInventoryGainEvenAfterShiftAcceptance() {
+        int previous = solidAmount(2, 2, 2, 2, true, true);
+        assertEquals(2, previous);
+        int bag = 2;
+        for (int tick = 1; tick <= 40; tick++) {
+            assertEquals(0, solidAmount(1, bag - previous, 1, 1, true, true));
+            assertEquals(tick == 20, MachineTransfer.rereadOutput(tick, 1, 1, 1, bag - previous, true));
+        }
+        bag = 3;
+        assertFalse(MachineTransfer.rereadOutput(20, 1, 1, 1, bag - previous, true));
+        assertEquals(1, solidAmount(1, bag - previous, 1, 1, true, true));
+        assertEquals(0, solidAmount(1, 2, 1, 1, true, true));
+    }
+
+    @Test
+    void reinspectionIsOnlyForAConfirmedWholeOutputWithAMissingBagUpdate() {
+        assertTrue(MachineTransfer.rereadOutput(20, 4, 4, 4, 2, true));
+        assertFalse(MachineTransfer.rereadOutput(20, 4, 4, 4, 0, false));
+        assertFalse(MachineTransfer.rereadOutput(20, 4, 0, 0, 0, true));
+        assertFalse(MachineTransfer.rereadOutput(20, 4, 2, 4, 0, true));
+        assertFalse(MachineTransfer.rereadOutput(20, 4, 4, 3, 0, true));
+        assertFalse(MachineTransfer.rereadOutput(20, 4, 4, 4, -1, true));
+        assertFalse(MachineTransfer.rereadOutput(20, 4, 4, 4, 5, true));
+    }
+
+    @Test
     void neitherOneEndpointNorAnOversizedGainCreditsAnItem() {
         // A different source put the same product in the bag. The clicked output did not change.
         assertEquals(0, solidAmount(8, 8, 0, 0, true, true));

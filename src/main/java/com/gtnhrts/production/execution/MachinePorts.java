@@ -87,7 +87,9 @@ final class MachinePorts {
             if (world == null || station.type == StationType.VANILLA_FURNACE) return;
             var sources = station.type == StationType.GT_SINGLEBLOCK
                     ? List.of(station.getTelemetryPos()) : station.outputBuses;
-            for (var source : sources) addBox(world, GtMachineInspector.getAutoOutputAdjacentInventoryPos(world, source), ports);
+            for (var source : sources) {
+                for (var box : GtMachineInspector.candidateOutputBoxes(world, source)) addBox(world, box, ports);
+            }
         } else if (station.type == StationType.PRODUCTION_LINE) {
             for (var line : ProductionLineStore.get().getAllLines()) {
                 if (line.enabled && station.machineId.equals(line.virtualStationMachineId())) addLine(world, line, ports);
