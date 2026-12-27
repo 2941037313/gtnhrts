@@ -361,15 +361,22 @@ public final class StorageFetchAction implements IExecutionStep {
     private int ae2PacketsSent;
     private int totalFetchedCount;
     private java.util.function.ObjIntConsumer<ItemKey> solidReceipt;
+    private java.util.function.ObjIntConsumer<ItemKey> meltReceipt;
 
     /** Production orders track only settled withdrawals. GUI requests and fluid containers are not tool loans. */
     public void onSolidReceipt(java.util.function.ObjIntConsumer<ItemKey> observer) {
         solidReceipt = observer;
+        if (observer == null) meltReceipt = null;
+    }
+
+    void onMeltReceipt(java.util.function.ObjIntConsumer<ItemKey> observer) {
+        meltReceipt = observer;
     }
 
     private void receivedSolid(ItemKey key, int count) {
-        if (solidReceipt != null && count > 0 && !key.isFluid() && !key.isSmelteryFluid())
-            solidReceipt.accept(key, count);
+        if (count <= 0 || key.isFluid() || key.isSmelteryFluid()) return;
+        if (solidReceipt != null) solidReceipt.accept(key, count);
+        if (meltReceipt != null) meltReceipt.accept(key, count);
     }
     private int digitalTankWaitTicks;
     private Map<ItemKey, Integer> digitalTankInitialInvCounts;

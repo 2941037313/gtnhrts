@@ -93,6 +93,8 @@ public final class TinkersSmelteryAction implements IExecutionStep {
     private WalkAndOpenAction walkOpen;
     private BlockPos3 nextTargetHint;
     private String allowedAlloyOutput;
+    private SmelteryIngotReceipts ingotReceipts;
+    private int pendingMeltPlayerSlot = -1;
 
     private Phase phase;
     private int waitTicks = 0;
@@ -312,6 +314,11 @@ public final class TinkersSmelteryAction implements IExecutionStep {
 
     public BlockPos3 getNextTargetHint() {
         return nextTargetHint;
+    }
+
+    public TinkersSmelteryAction withIngotReceipts(SmelteryIngotReceipts receipts) {
+        ingotReceipts = receipts;
+        return this;
     }
 
     public TinkersSmelteryAction withAllowedAlloyOutput(String allowedAlloyOutput) {
@@ -755,6 +762,7 @@ public final class TinkersSmelteryAction implements IExecutionStep {
             if (++pendingMeltTicks < 4) return Status.RUNNING;
             int stock = countMeltItem(mc, pendingMeltItem);
             if (stockBeforeMelt - stock == 1) {
+                if (ingotReceipts != null) ingotReceipts.consumed(pendingMeltPlayerSlot);
                 if (pendingMeltSpec != null) {
                     pendingMeltSpec.loadedThisVisit++;
                     batchLoadedAny++;
@@ -805,7 +813,8 @@ public final class TinkersSmelteryAction implements IExecutionStep {
                             Math.max(0, spec.stage.batches - (spec.alreadyLoaded + spec.loadedThisVisit)));
                     if (need <= 0) continue;
                     IngredientSpec inputSpec = spec.stage.recipe.inputs.get(0);
-                    Slot src = findPlayerSlotMatching(open, inputSpec);
+                    Slot src = ingotReceipts == null ? null : ingotReceipts.convertedSlot(mc, open, spec.stage);
+                    if (src == null) src = findPlayerSlotMatching(open, inputSpec);
                     if (src == null) continue;
                     enqueueMeltInput(mc, open, src, emptySmelterySlots, spec);
                     return Status.RUNNING;
@@ -919,6 +928,7 @@ public final class TinkersSmelteryAction implements IExecutionStep {
             }
         }
         lastMeltSlot = dst.slotNumber;
+        pendingMeltPlayerSlot = src.getSlotIndex();
         pendingMeltItem = src.getStack().copy();
         stockBeforeMelt = countMeltItem(mc, pendingMeltItem);
         recheckedMeltWindow = false;

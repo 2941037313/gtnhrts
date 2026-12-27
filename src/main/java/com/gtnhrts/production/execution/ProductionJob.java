@@ -27,6 +27,7 @@ import com.gtnhrts.production.execution.actions.PutItemAction;
 import com.gtnhrts.production.execution.actions.StorageFetchAction;
 import com.gtnhrts.production.execution.actions.TinkersCraftAction;
 import com.gtnhrts.production.execution.actions.TinkersSmelteryAction;
+import com.gtnhrts.production.execution.actions.SmelteryIngotReceipts;
 import com.gtnhrts.production.execution.actions.WaterFillAction;
 import com.gtnhrts.production.execution.gui.ContainerSlotAdapter;
 import com.gtnhrts.production.execution.gui.CursorReturn;
@@ -108,6 +109,7 @@ public final class ProductionJob {
     private final Map<Integer, ActiveMachineRun> runningStages = new LinkedHashMap<>();
     /** 当前正在匠魂冶炼炉槽内并行熔化中的异步多物品熔炼任务列表。 */
     private final Map<Integer, ActiveSmelteryMelt> activeSmelteryMelts = new LinkedHashMap<>();
+    private final SmelteryIngotReceipts meltIngots;
     /** 小型匠魂冶炼炉（如 1x1x1 容量 1440 mB）流式分批浇铸已提前完成的批次数（stageIndex -> batchesDone）。 */
     private final Map<Integer, Integer> streamingCastBatchesDone = new LinkedHashMap<>();
     private final Set<BlockPos3> fullDepositChests = new HashSet<>();
@@ -392,6 +394,7 @@ public final class ProductionJob {
 
     ProductionJob(ProductionPlan plan, Map<String, String> previouslyConfirmed, OrderStorageReturns returns) {
         orderReturns = returns;
+        meltIngots = new SmelteryIngotReceipts(plan.stages);
         this.confirmedRecipes.putAll(previouslyConfirmed);
         this.completedStages = new boolean[plan.stages.size()];
         this.timing = new JobTiming(plan.stages.size());
@@ -2581,7 +2584,8 @@ public final class ProductionJob {
             for (Map.Entry<ItemKey, Integer> req : s.consumedInputs.entrySet()) {
                 if (req.getKey().isSmelteryFluid() || req.getValue() <= 0) continue;
                 int perBatch = Math.max(1, req.getValue() / Math.max(1, s.batches));
-                combinedNeed.merge(req.getKey(), perBatch * remainingBatches, Integer::sum);
+                int outstanding = meltIngots.outstanding(s, req.getKey(), perBatch * remainingBatches);
+                if (outstanding > 0) combinedNeed.merge(req.getKey(), outstanding, Integer::sum);
             }
         }
         // 按流式多波次模式（streamableMachineOrCollect = true）估算本轮合并投炉所需的输入槽位上限
@@ -2627,6 +2631,7 @@ public final class ProductionJob {
         }
         TinkersSmelteryAction loader =
                 TinkersSmelteryAction.createParallelMeltLoader(primary, specs)
+                        .withIngotReceipts(meltIngots)
                         .withNextTargetHint(resolvePostStageTargetHint(mc, primary));
         startStep(loader, primary.stageIndex, true, false, smelteryPos);
     }
@@ -3657,6 +3662,7 @@ public final class ProductionJob {
         stepStartedAt = jobTick;
         loggedStuckDepositForCurrentStep = false;
         orderReturns.begin(step, plan);
+        if (step instanceof StorageFetchAction fetch) meltIngots.watch(fetch);
         if (step instanceof StorageDepositAction deposit && orderReturns.hasReceipts())
             deposit.protectBorrowedTools(orderReturns::protects);
         this.activeStep = step;
@@ -4267,8 +4273,10 @@ public final class ProductionJob {
         return cachedStandingFluidCredits;
     }
 
-    /** 计算待启动工序 {@code stage} 在抵扣其目标单方块机器输入槽常备同种流体后的真实净需取料量。 */
+    /** 按本工序的实际可用量，扣除已统一的实收锭或机器输入槽中的常备流体。 */
     private int computeNetRequiredAmountAfterStandingTank(ProductionPlan.PlannedStage stage, ItemKey key, int rawNeed) {
+        if (rawNeed > 0 && stage != null && stage.recipe.kind == RecipeStep.Kind.TIC_SMELTERY_MELT)
+            return meltIngots.outstanding(stage, key, rawNeed);
         if (rawNeed <= 0 || stage == null || key == null || !key.isFluid()) {
             return Math.max(0, rawNeed);
         }
@@ -4841,8 +4849,9 @@ public final class ProductionJob {
     private Set<ItemKey> collectAllUpcomingMissingKeys(Minecraft mc, Map<ItemKey, Integer> inv) {
         Set<ItemKey> allUpcomingKeys = new HashSet<>();
         boolean anyUncoveredFluidWork = false;
+        // 已投炉的原料不再参与顺路预取。后续波次由冶炼炉按尚未投料的数量补齐。
         for (int i = 0; i < plan.stages.size(); i++) {
-            if (completedStages[i] || runningStages.containsKey(i)) continue;
+            if (completedStages[i] || isStageRunning(i)) continue;
             ProductionPlan.PlannedStage ps = plan.stages.get(i);
             if (ps.recipe.producesFluid()) {
                 anyUncoveredFluidWork = true;
@@ -5187,7 +5196,7 @@ public final class ProductionJob {
     private void accumulateUpcomingDemandForExistingKeys(Map<ItemKey, Integer> out, Set<ItemKey> existingKeys,
                                                          Map<ItemKey, Integer> chestStock) {
         for (int i = 0; i < plan.stages.size(); i++) {
-            if (completedStages[i] || runningStages.containsKey(i)) continue;
+            if (completedStages[i] || isStageRunning(i)) continue;
             ProductionPlan.PlannedStage s = plan.stages.get(i);
             for (Map.Entry<ItemKey, Integer> req : s.consumedInputs.entrySet()) {
                 if (req.getValue() <= 0) continue;
@@ -5207,7 +5216,7 @@ public final class ProductionJob {
                                           int primaryStageIdx, boolean readyOrRunningDepsOnly) {
         int stagesAdded = 0;
         for (int i = 0; i < plan.stages.size(); i++) {
-            if (completedStages[i] || runningStages.containsKey(i)) continue;
+            if (completedStages[i] || isStageRunning(i)) continue;
             ProductionPlan.PlannedStage s = plan.stages.get(i);
             boolean nearReady = true;
             for (int dep : s.dependsOn) {
