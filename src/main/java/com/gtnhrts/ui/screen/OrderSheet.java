@@ -16,6 +16,7 @@ final class OrderSheet {
     interface Events {
         void close();
         void adjust(int direction);
+        void preset(int amount);
         void editPattern();
         void openTree();
         void submit();
@@ -39,6 +40,22 @@ final class OrderSheet {
     }
 
     boolean onStepper(int x, int y) { return stepper != null && stepper.contains(x, y); }
+
+    /** 数量输入、加减和四个定值在同一行。返回左侧可滚轮调整的范围。 */
+    static CommanderBounds presets(CommanderWidgets k, CommanderBounds area, boolean fluid, int selected,
+                                   java.util.function.IntConsumer apply) {
+        int shortcutWidth = Math.min(244, Math.min(area.w() - 120, area.w() / 2));
+        if (shortcutWidth < 104) return area;
+        var buttons = area.right(shortcutWidth);
+        for (int i = 0; i < 4; i++) {
+            int value = 8 << i;
+            String label = Integer.toString(value);
+            String hint = zhEn("设为 ", "Set to ") + label + (fluid ? " L" : "");
+            k.button(buttons.cell(i, 4, 3), label, null, selected == value ? Style.PRIMARY : Style.OUTLINE,
+                    hint, () -> apply.accept(value));
+        }
+        return area.before(shortcutWidth + 6);
+    }
 
     void build(CommanderWidgets k, Preview data, ItemStack stack, Events events) {
         var p = k.colors;
@@ -83,7 +100,7 @@ final class OrderSheet {
                     fluid ? zhEn("合成数量（L）", "Amount (L)") : zhEn("合成数量", "Quantity"), 0, 0, w, h, 13, p.ink));
             b = b.below(22);
         }
-        var row = b.top(hStep);
+        var row = presets(k, b.top(hStep), fluid, data.error.isEmpty() ? data.amount : 0, events::preset);
         owner = k.ui;
         stepper = row.move(k.window.x(), k.window.y());
         k.content(row.inset(hStep + 5, 0), (x,y,w,h,mx,my) -> {

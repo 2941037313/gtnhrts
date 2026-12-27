@@ -75,7 +75,7 @@ class PatternSaveAndFeasibleFilterRegressionTest {
         boolean[] editing = {false};
 
         var recipe = LiquidWidgets.MenuOption.recipe(row, false, () -> selected[0] = true);
-        var materials = LiquidWidgets.MenuOption.action("替换用料", RtsIcons.Icon.EDIT, false, () -> editing[0] = true);
+        var materials = LiquidWidgets.MenuOption.action("改用料", RtsIcons.Icon.EDIT, false, () -> editing[0] = true);
         widgets.openRecipeMenu("recipe_choices", 100, 100, "Iron Ingot", List.of(materials), List.of(recipe));
         assertTrue(widgets.isPopupOpen("recipe_choices"));
 

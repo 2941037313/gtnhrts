@@ -4,16 +4,18 @@ import com.gtnhrts.api.ui.CraftingUiApi;
 import com.gtnhrts.client.lifecycle.ClientWarmupManager;
 import com.gtnhrts.production.lines.ProductionLineStore;
 import com.gtnhrts.production.recipe.InGameRecipeSource;
+import com.gtnhrts.production.recipe.ItemKey;
 import com.gtnhrts.production.recipe.ProductionPlan;
 import com.gtnhrts.production.recipe.ProductionQueue;
 import com.gtnhrts.production.recipe.ProductionQueue.QueueEntry;
 import com.gtnhrts.world.StorageAccessConfig;
 
+import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.Function;
 import java.util.function.Supplier;
 
-/** Left-click previews an editable order without selecting, reserving, or persisting a queue entry. */
+/** An editable draft never selects, reserves, or persists a queue entry. */
 final class PatternTreeDraft {
     record Environment(int access, long lines, long recipes, boolean scanning) {
         static Environment current() {
@@ -24,6 +26,8 @@ final class PatternTreeDraft {
 
     private final Supplier<Environment> environment;
     private Environment captured;
+    private final Supplier<Map<ItemKey, Integer>> stock;
+    private int untilCheck;
     private final ProductionQueue queue;
     private final Function<QueueEntry, CompletableFuture<ProductionPlan>> preview;
     private QueueEntry entry;
@@ -31,7 +35,8 @@ final class PatternTreeDraft {
     private long revision;
 
     PatternTreeDraft() {
-        this(ProductionQueue.get(), row -> CraftingUiApi.get().previewTerminalOrder(row), Environment::current);
+        this(ProductionQueue.get(), row -> CraftingUiApi.get().previewTerminalOrder(row), Environment::current,
+                () -> CraftingUiApi.get().getAvailableStockMap());
     }
 
     PatternTreeDraft(ProductionQueue queue, Function<QueueEntry, CompletableFuture<ProductionPlan>> preview) {
@@ -40,6 +45,12 @@ final class PatternTreeDraft {
 
     PatternTreeDraft(ProductionQueue queue, Function<QueueEntry, CompletableFuture<ProductionPlan>> preview,
                      Supplier<Environment> environment) {
+        this(queue, preview, environment, null);
+    }
+
+    PatternTreeDraft(ProductionQueue queue, Function<QueueEntry, CompletableFuture<ProductionPlan>> preview,
+                     Supplier<Environment> environment, Supplier<Map<ItemKey, Integer>> stock) {
+        this.stock = stock;
         this.environment = environment;
         this.queue = queue;
         this.preview = preview;
@@ -62,6 +73,7 @@ final class PatternTreeDraft {
     void refresh() {
         if (entry == null) return;
         suspend();
+        untilCheck = 20;
         revision = queue.manualPinsRevision();
         captured = environment.get();
         if (!captured.scanning()) work = preview.apply(entry);
@@ -72,7 +84,14 @@ final class PatternTreeDraft {
     }
 
     void tick() {
-        if (entry != null && (stale() || work == null && !captured.scanning())) refresh();
+        if (entry == null) return;
+        if (stale() || work == null && !captured.scanning()) refresh();
+        // ME 同步可能晚于首次预览。仅在库存确实变化时重算，保留本单数量、手选和现货限制。
+        else if (stock != null && --untilCheck <= 0) {
+            untilCheck = 20;
+            ProductionPlan shown = plan();
+            if (shown != null && !ItemKey.sameObservedStock(stock.get(), shown.initialStockSnapshot)) refresh();
+        }
     }
 
     boolean pending() {

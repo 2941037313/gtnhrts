@@ -658,7 +658,13 @@ public final class ProductionJob {
         if (rootPin == null || !PinnedRecipeSpec.matchesExactRecipe(plan.rootTree.recipe, rootPin)) {
             return Collections.emptyMap();
         }
-        return getConfirmedRecipes();
+        // “保存上次做法”应锁定上次用过的材料。断点恢复仍使用原工序记录。
+        String actual = PinnedRecipeSpec.patternFromTree(plan.rootTree, rootPin);
+        if (actual == null) return Collections.emptyMap();
+        if (rootPin.equals(actual)) return getConfirmedRecipes();
+        var saved = new java.util.LinkedHashMap<>(confirmedRecipes);
+        saved.put(plan.target.canonicalKey(), actual);
+        return Collections.unmodifiableMap(saved);
     }
 
     /** 返回已完成工序数量（用于向后兼容进度指示器显示）。 */

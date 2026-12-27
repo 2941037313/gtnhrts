@@ -60,6 +60,36 @@ class PatternTreeDraftTest {
         assertEquals(1, checks.size());
     }
 
+    @Test void aLateNetworkSnapshotRefreshesTheOpenTreeWithoutOverwritingQuantityOrStockRules() {
+        var inventory = new java.util.HashMap<ItemKey, Integer>();
+        var active = new PatternTreeDraft(queue, row -> {
+            var result = new CompletableFuture<ProductionPlan>();
+            checks.add(result);
+            return result;
+        }, () -> new PatternTreeDraft.Environment(0, 0, 0, false), () -> Map.copyOf(inventory));
+        draft.setStockOnly(PLATE, true);
+        active.open(draft);
+        checks.get(0).complete(ready(FRAME, 2));
+        for (int i = 0; i < 40; i++) active.tick();
+        assertEquals(1, checks.size(), "An unchanged network must not repeatedly restart the planner");
+        inventory.put(PLATE, 512);
+        for (int i = 0; i < 40; i++) active.tick();
+        assertEquals(2, checks.size(), "Wait for the new preview rather than scheduling duplicates");
+        assertTrue(active.pending());
+        assertSame(draft, active.entry());
+        assertEquals(2, active.entry().getCount());
+        assertTrue(ProductionQueue.stockOnly(queue.getEffectivePinnedRecipes(draft), PLATE));
+        checks.get(1).complete(ProductionPlan.ok(FRAME, 2, List.of(), Map.of(), Map.copyOf(inventory),
+                RecipeTreeNode.fromStock(FRAME, 2, false)));
+        for (int i = 0; i < 40; i++) active.tick();
+        assertEquals(2, checks.size());
+        assertEquals(512, active.plan().initialStockSnapshot.get(PLATE));
+        inventory.clear();
+        for (int i = 0; i < 20; i++) active.tick();
+        assertEquals(3, checks.size(), "Removed stock cannot remain available");
+        assertEquals(0, queue.size());
+    }
+
     @Test void quantityChangeRetiresTheOldPlanAndChecksTheExactNewTargetAndAmount() {
         tree.open(draft);
         checks.get(0).complete(ready(FRAME, 2));

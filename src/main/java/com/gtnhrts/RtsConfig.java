@@ -43,6 +43,7 @@ public final class RtsConfig {
     public static boolean renderPath = true;
     public static int toolMinDurability = 5;
     public static boolean requirePatterns = false;
+    public static boolean deleteStockOnlyPatterns = false;
     public static boolean useAe2DirectPickBlock = true;
     public static boolean useStructureLibAutoBuild = true;
     public static boolean avoidAoEToolsForDemolition = true;
@@ -219,6 +220,8 @@ public final class RtsConfig {
                     "Render the active navigation path and target station outline in world.");
             toolMinDurability = cfg.getInt("toolMinDurability", "crafting", 5, 0, 100,
                     "Minimum remaining durability required for GT crafting tools.");
+            deleteStockOnlyPatterns = cfg.getBoolean("deleteStockOnlyPatterns", "crafting", false,
+                    "Remember the last checkbox choice when reviewing patterns switched to stock only. Always show the list before deleting.");
             requirePatterns = cfg.getBoolean("requirePatterns", "crafting", false,
                     "Only use saved patterns or recipes explicitly selected for this order. Stock is still usable.");
             aiApiEnabled = cfg.getBoolean("aiApiEnabled", "ai", true,
@@ -339,6 +342,7 @@ public final class RtsConfig {
             cfg.get("ui", "renderPath", true).set(renderPath);
             cfg.get("crafting", "toolMinDurability", 5).set(Math.max(0, Math.min(100, toolMinDurability)));
             cfg.get("crafting", "requirePatterns", false).set(requirePatterns);
+            cfg.get("crafting", "deleteStockOnlyPatterns", false).set(deleteStockOnlyPatterns);
             cfg.get("ai", "aiApiEnabled", true).set(aiApiEnabled);
             cfg.get("ai", "aiApiBaseUrl", "https://api.openai.com/v1").set(
                     aiApiBaseUrl != null ? aiApiBaseUrl : "https://api.openai.com/v1");

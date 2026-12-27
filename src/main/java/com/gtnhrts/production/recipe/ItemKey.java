@@ -30,6 +30,12 @@ public final class ItemKey {
 
     public final String registryId;
     public final int meta;
+    // 耐久和品种在旧版 MC 共用损伤值。只用于解释索引的通配值，不改变物品匹配、哈希和存档。
+    private final transient boolean damageOnly;
+
+    public boolean hasVariantWildcard() {
+        return meta == WILDCARD_META && !damageOnly;
+    }
     public final String displayName;
     public final Set<String> oreTags;
     /** Total usable crafts observed in this stock entry, never part of recipe identity. */
@@ -42,7 +48,7 @@ public final class ItemKey {
     private final transient List<CarriedCell> carriedCells;
 
     public ItemKey withCraftUses(int uses) {
-        return new ItemKey(registryId, meta, displayName, oreTags, Math.max(-1, uses));
+        return new ItemKey(registryId, meta, displayName, oreTags, Math.max(-1, uses), null, damageOnly);
     }
 
     public ItemKey withCarriedGtCell(int amount) {
@@ -155,7 +161,7 @@ public final class ItemKey {
     public ItemKey(String registryId, int meta) {
         this(registryId, meta,
                 registryId != null && meta != 0 && meta != WILDCARD_META ? (registryId + ":" + meta) : registryId,
-                Collections.emptySet(), true);
+                Collections.emptySet(), false);
     }
 
     public ItemKey(String registryId, int meta, String displayName, Set<String> oreTags) {
@@ -163,20 +169,22 @@ public final class ItemKey {
                 oreTags == null || oreTags.isEmpty()
                         ? Collections.emptySet()
                         : Collections.unmodifiableSet(new LinkedHashSet<>(oreTags)),
-                true);
+                false);
     }
 
-    /** 包级私有构造器：直接接收来自 {@link ItemKeyAdapter} 的不可变 {@code oreTags} 集合。 */
-    ItemKey(String registryId, int meta, String displayName, Set<String> trustedImmutableOreTags, boolean trusted) {
-        this(registryId, meta, displayName, trustedImmutableOreTags, -1);
-    }
-
-    private ItemKey(String registryId, int meta, String displayName, Set<String> trustedImmutableOreTags, int uses) {
-        this(registryId, meta, displayName, trustedImmutableOreTags, uses, null);
+    /** 接收来自 {@link ItemKeyAdapter} 的不可变标签。只有无子类型的耐久物品按型号展示。 */
+    ItemKey(String registryId, int meta, String displayName, Set<String> trustedImmutableOreTags, boolean damageOnly) {
+        this(registryId, meta, displayName, trustedImmutableOreTags, -1, null, damageOnly);
     }
 
     private ItemKey(String registryId, int meta, String displayName, Set<String> trustedImmutableOreTags, int uses,
                     List<CarriedCell> carriedCells) {
+        this(registryId, meta, displayName, trustedImmutableOreTags, uses, carriedCells, false);
+    }
+
+    private ItemKey(String registryId, int meta, String displayName, Set<String> trustedImmutableOreTags, int uses,
+                    List<CarriedCell> carriedCells, boolean damageOnly) {
+        this.damageOnly = damageOnly;
         this.carriedCells = carriedCells;
         this.remainingCraftUses = uses;
         this.registryId = Objects.requireNonNull(registryId, "registryId");
@@ -198,7 +206,7 @@ public final class ItemKey {
     }
 
     public static ItemKey of(String registryId, int meta, String displayName) {
-        return new ItemKey(registryId, meta, displayName, Collections.emptySet(), true);
+        return new ItemKey(registryId, meta, displayName, Collections.emptySet(), false);
     }
 
     public static ItemKey of(String registryId, int meta) {
@@ -213,7 +221,7 @@ public final class ItemKey {
         String norm = Objects.requireNonNull(fluidName, "fluidName").toLowerCase(Locale.ROOT);
         return new ItemKey(FLUID_PREFIX + norm, 0,
                 displayName != null && !displayName.isEmpty() ? displayName : fluidName,
-                Collections.emptySet(), true);
+                Collections.emptySet(), false);
     }
 
     public static ItemKey fluid(String fluidName) {
@@ -244,7 +252,7 @@ public final class ItemKey {
         String norm = Objects.requireNonNull(fluidName, "fluidName").toLowerCase(Locale.ROOT);
         return new ItemKey(SMELTERY_FLUID_PREFIX + norm, 0,
                 displayName != null && !displayName.isEmpty() ? displayName : fluidName,
-                Collections.emptySet(), true);
+                Collections.emptySet(), false);
     }
 
     public static ItemKey smelteryFluid(String fluidName) {

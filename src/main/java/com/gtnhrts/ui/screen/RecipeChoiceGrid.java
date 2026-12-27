@@ -8,6 +8,7 @@ import com.gtnhrts.ui.screen.LiquidWidgets.HitZone;
 import com.gtnhrts.ui.screen.LiquidWidgets.MenuOption;
 import net.minecraft.item.ItemStack;
 
+import java.util.Comparator;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
@@ -26,11 +27,19 @@ final class RecipeChoiceGrid {
     private int page;
     private Layout layout;
 
-    record Layout(int width, int columns, int pitch, int availableHeight, int missingHeight, int rows, int detail) {
+    record Layout(int width, int columns, int pitch, int rowPitch, int availableHeight, int missingHeight, int rows, int detail) {
         int height() { return availableHeight + missingHeight; }
     }
 
     record Hint(String title, String details) {}
+
+    // 保留设备分组和组内原有顺序，不挪动选中标记和点击回调。
+    static List<MenuOption> ordered(List<MenuOption> options) {
+        return options.stream().sorted(Comparator
+                .comparing((MenuOption o) -> o.recipe.equipment() == RecipeMenuRow.Equipment.MISSING)
+                .thenComparing(o -> o.recipe.bill() == null ? RecipeStock.Supply.NONE : o.recipe.bill().supply()))
+                .toList();
+    }
 
     RecipeChoiceGrid(List<MenuOption> options) {
         this.options = options;
@@ -47,14 +56,16 @@ final class RecipeChoiceGrid {
 
     static Layout fit(int width, int height, int pitch, int slot, int matched, int missing, int maxInputs) {
         int columns = Math.max(1, width / pitch);
-        int available = groupHeight(matched, columns, pitch);
-        int absent = groupHeight(missing, columns, pitch);
+        int rowPitch = pitch + RecipeMenuRow.QUANTITY_HEIGHT;
+        int inputPitch = slot + RecipeMenuRow.QUANTITY_HEIGHT;
+        int available = groupHeight(matched, columns, rowPitch);
+        int absent = groupHeight(missing, columns, rowPitch);
         int itemsPerRow = Math.max(1, (width - slot - 28) / slot);
         int desired = Math.max(1, (maxInputs + itemsPerRow - 1) / itemsPerRow);
         // Footprint is stable while hovering. Leave space for at least one visible machine.
-        int rows = Math.min(Math.min(3, desired), Math.max(0, (height - pitch - HEADER - 26) / slot));
-        int detail = rows > 0 ? 26 + rows * slot : 0;
-        return new Layout(width, columns, pitch, available, absent, rows, detail);
+        int rows = Math.min(Math.min(3, desired), Math.max(0, (height - rowPitch - HEADER - 26) / inputPitch));
+        int detail = rows > 0 ? 26 + rows * inputPitch : 0;
+        return new Layout(width, columns, pitch, rowPitch, available, absent, rows, detail);
     }
 
     private static int groupHeight(int count, int columns, int pitch) {
@@ -99,18 +110,21 @@ final class RecipeChoiceGrid {
             RtsIcons.draw(missing ? RtsIcons.Icon.WARNING : RtsIcons.Icon.CHECK, x + 10, y + 11, 13, color);
             var title = missing ? zhEn("缺少设备", "Missing machine") : zhEn("设备匹配", "Equipment available");
             var font = RtsTrueTypeFont.bold(11);
-            font.draw(font.trim(title + " · " + (limit - start), layout.width - 23), x + 22,
-                    y + (HEADER - font.height()) / 2, color);
+            String hint = zhEn("现有 / 需要", "Have / Need");
+            int legend = layout.width > 200 ? (int) Math.ceil(font.width(hint)) + 6 : 0;
+            double labelY = y + (HEADER - font.height()) / 2;
+            font.draw(font.trim(title + " · " + (limit - start), layout.width - 23 - legend), x + 22, labelY, color);
+            if (legend > 0) font.draw(hint, x + layout.width - legend, labelY, p.muted);
         }
         int pitch = layout.pitch, side = pitch - 4;
         int originY = y + HEADER;
-        int first = Math.max(0, (top - originY) / pitch);
-        int last = Math.max(0, (bottom - originY + pitch - 1) / pitch);
+        int first = Math.max(0, (top - originY) / layout.rowPitch);
+        int last = Math.max(0, (bottom - originY + layout.rowPitch - 1) / layout.rowPitch);
         int hover = -1;
         for (int i = start + first * layout.columns; i < Math.min(limit, start + last * layout.columns); i++) {
             int tx = x + (i - start) % layout.columns * pitch + 2;
-            int ty = originY + (i - start) / layout.columns * pitch + 2;
-            int clipTop = Math.max(ty, top), clipBottom = Math.min(ty + side, bottom);
+            int ty = originY + (i - start) / layout.columns * layout.rowPitch + 2;
+            int clipTop = Math.max(ty, top), clipBottom = Math.min(ty + layout.rowPitch - 4, bottom);
             if (clipTop >= clipBottom) continue;
             var option = options.get(i);
             boolean over = mx >= tx && mx < tx + side && my >= clipTop && my < clipBottom;

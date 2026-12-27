@@ -849,7 +849,8 @@ public final class ItemKeyAdapter {
         }
         int meta = stack.getItemDamage();
         // Bug #114：Forge OreDictionary.WILDCARD_VALUE (32767)、负数通配 meta 以及可损耗工具统一按通配 meta 匹配
-        meta = MatchLogic.normalizeMeta(meta, item.isDamageable() && !item.getHasSubtypes());
+        boolean damageOnly = item.isDamageable() && !item.getHasSubtypes();
+        meta = MatchLogic.normalizeMeta(meta, damageOnly);
         // 按 InfiTool 部件材质（#tic=head,handle[,acc][,extra]）精确区分不同的匠魂工具！
         if (stack.hasTagCompound() && stack.getTagCompound().hasKey("InfiTool")) {
             net.minecraft.nbt.NBTTagCompound infi = stack.getTagCompound().getCompoundTag("InfiTool");
@@ -895,7 +896,7 @@ public final class ItemKeyAdapter {
         Set<String> oreTags = (hasFluidSuffix || !jarSuffix.isEmpty())
                 ? Collections.emptySet()
                 : getCachedOreTags(item, meta, stack);
-        return new ItemKey(regName, meta, displayName, oreTags, true);
+        return new ItemKey(regName, meta, displayName, oreTags, damageOnly);
     }
 
     /**

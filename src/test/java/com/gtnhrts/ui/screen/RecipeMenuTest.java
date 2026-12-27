@@ -18,26 +18,81 @@ class RecipeMenuTest {
 
     @Test void machineGridDoesNotHideEitherSectionOrOverflowThePreviewAtAnyDensity() {
         for (var density : UiDensity.values()) {
-            int pitch = density.station + 8;
+            int pitch = density.station + 8, row = pitch + RecipeMenuRow.QUANTITY_HEIGHT;
             for (int width : new int[]{149, 212, 413}) {
                 int columns = Math.max(1, width / pitch);
-                for (int height : new int[]{87, 150, 316}) {
+                for (int height : new int[]{91, 150, 316}) {
                     var both = RecipeChoiceGrid.fit(width, height, pitch, density.slot, columns, columns + 1, 100);
                     assertEquals(columns, both.columns());
-                    assertEquals(23 + pitch, both.availableHeight());
-                    assertEquals(23 + pitch * 2, both.missingHeight());
-                    assertEquals(46 + pitch * 3, both.height());
-                    assertTrue(both.detail() + 23 + pitch <= height);
+                    assertEquals(23 + row, both.availableHeight());
+                    assertEquals(23 + row * 2, both.missingHeight());
+                    assertEquals(46 + row * 3, both.height());
+                    assertTrue(both.detail() + 23 + row <= height);
                     assertTrue(both.rows() <= 3);
                     var absent = RecipeChoiceGrid.fit(width, height, pitch, density.slot, 0, 1, 2);
                     assertEquals(0, absent.availableHeight());
-                    assertEquals(23 + pitch, absent.height());
+                    assertEquals(23 + row, absent.height());
                     var available = RecipeChoiceGrid.fit(width, height, pitch, density.slot, 1, 0, 2);
                     assertEquals(0, available.missingHeight());
-                    assertEquals(23 + pitch, available.height());
+                    assertEquals(23 + row, available.height());
                 }
             }
         }
+    }
+
+    @Test void stockForNineGarnetsMeansFiveMissingAndTwoOfFiveOreInStock() {
+        var node = new RecipeTreeNode(gravel, 9, 4, 5, step, null, 5, false, false, "", List.of());
+        var snapshot = Map.of(stone, 2, hammer, 1, gravel, 4);
+        var row = RecipeMenuRow.compare(step, RecipeMenuRow.Equipment.MATCHED, null,
+                new RecipeStock(snapshot), RecipeStock.demand(node, false));
+        assertEquals(9, RecipeStock.demand(node, true), "Ordering more products must not count old products");
+        assertEquals(5, row.bill().batches());
+        assertEquals("2/5", row.bill().preview().quantity());
+        assertEquals(stone, row.bill().preview().key(), "The ore takes precedence over the tool");
+        assertEquals("1/1", row.inputs().get(0).material().quantity());
+        assertEquals(RecipeStock.Supply.PARTIAL, row.bill().supply());
+        assertEquals("5", row.output().badge());
+        assertEquals(64, RecipeStock.count(Map.of(stone, 64), RecipeTreeNode.fromStock(stone, 1, false).item));
+        assertEquals("64/1", new RecipeStock(Map.of(stone, 64)).bill(step, 1).preview().quantity());
+    }
+
+    @Test void listUsesWholeBatchesAndNeverSpendsTheSameMaterialTwice() {
+        var liquid = ItemKey.fluid("glass", "Glass");
+        var recipe = new RecipeStep("slab", RecipeStep.Kind.GT_MACHINE, "press", 0, 2, 1,
+                List.of(IngredientSpec.circuit(2), IngredientSpec.consumedAny(List.of(gravel, stone), 1, "stone"),
+                        IngredientSpec.consumed(gravel, 1), IngredientSpec.consumed(liquid, 36)),
+                List.of(), false, ItemKey.of("test:slab"), 2, List.of());
+        var bill = new RecipeStock(Map.of(stone, 2, gravel, 3, liquid, 108)).bill(recipe, 5);
+        assertEquals(3, bill.batches());
+        assertEquals(3, bill.inputs().size());
+        assertEquals(stone, bill.preview().key());
+        assertEquals("2/3", bill.inputs().get(0).quantity());
+        assertEquals("3/3", bill.inputs().get(1).quantity());
+        assertEquals("108/108L", bill.inputs().get(2).quantity());
+        assertEquals(RecipeStock.Supply.PARTIAL, bill.supply());
+        var exact = new RecipeStock(Map.of(gravel, 6, liquid, 108)).bill(recipe, 5);
+        assertEquals(RecipeStock.Supply.ENOUGH, exact.supply());
+        assertEquals(Integer.MAX_VALUE, RecipeStock.multiply(1000, 3_000_000));
+    }
+
+    @Test void equipmentAndMaterialsSortWithoutChangingTheChosenRecipeOrItsAction() {
+        var matched = RecipeMenuRow.Equipment.MATCHED;
+        var unavailable = RecipeMenuRow.Equipment.MISSING;
+        var full = new RecipeStock(Map.of(stone, 5, hammer, 1));
+        var some = new RecipeStock(Map.of(stone, 2));
+        var none = new RecipeStock(Map.of());
+        boolean[] called = {false};
+        var absent = LiquidWidgets.MenuOption.recipe(RecipeMenuRow.compare(step, unavailable, null, full, 5), false, () -> {});
+        var empty = LiquidWidgets.MenuOption.recipe(RecipeMenuRow.compare(step, matched, null, none, 5), false, () -> {});
+        var chosen = LiquidWidgets.MenuOption.recipe(RecipeMenuRow.compare(step, matched, null, some, 5), true, () -> called[0] = true);
+        var ready = LiquidWidgets.MenuOption.recipe(RecipeMenuRow.compare(step, matched, null, full, 5), false, () -> {});
+        var tie = LiquidWidgets.MenuOption.recipe(RecipeMenuRow.compare(step, matched, null, full, 5), false, () -> {});
+        var rows = RecipeChoiceGrid.ordered(List.of(empty, chosen, ready, tie, absent));
+        assertEquals(List.of(ready, tie, chosen, empty, absent), rows);
+        assertTrue(rows.get(2).selected);
+        assertFalse(called[0]);
+        rows.get(2).onSelect.run();
+        assertTrue(called[0]);
     }
 
     @Test void singleCraftAndPlannedBatchAreDistinct() {

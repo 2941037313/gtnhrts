@@ -614,8 +614,8 @@ public final class LiquidWidgets {
 
     /** 在视口边界 {@code (vw, vh)} 内干净地绘制延迟排入的悬停提示框。 */
     public void renderDeferredTooltip(int vw, int vh) {
-        if (isPopupOpen() && activePopup.recipeActions != null) {
-            // 扫过多行时不让说明框追着鼠标遮住下一条配方。
+        if (isPopupOpen() && activePopup.recipeActions != null && !isPopupOpen("craft_diagnostic_choices")) {
+            // 合成树里需要扫过多个相似做法对比用料，直接显示当前格。样板编辑器保留停留延迟。
             if (deferredTooltipText == null || !deferredTooltipText.equals(activePopup.hoverLabel)
                     || !deferredTooltipSub.equals(activePopup.hoverDetails)) {
                 activePopup.hoverLabel = deferredTooltipText;
@@ -766,7 +766,8 @@ public final class LiquidWidgets {
         openContextMenu(id, x, y, title, rows);
         activePopup.recipeActions = actions;
         if (!rows.isEmpty() && rows.stream().allMatch(option -> option.recipe != null)) {
-            activePopup.grid = new RecipeChoiceGrid(rows);
+            activePopup.options = RecipeChoiceGrid.ordered(rows);
+            activePopup.grid = new RecipeChoiceGrid(activePopup.options);
             activePopup.minWidth = 432;
         }
     }

@@ -33,6 +33,7 @@ final class RecipePatterns {
         Map<String, List<String>> alternatives = new LinkedHashMap<>();
         Map<String, String> nei = new LinkedHashMap<>();
         Map<String, String> dismissed = new LinkedHashMap<>();
+        Map<String, List<String>> paused = new LinkedHashMap<>();
 
         Data() {}
         Data(Data other) {
@@ -40,6 +41,24 @@ final class RecipePatterns {
             other.alternatives.forEach((key, pins) -> alternatives.put(key, new ArrayList<>(pins)));
             nei.putAll(other.nei);
             dismissed.putAll(other.dismissed);
+            other.paused.forEach((key, pins) -> paused.put(key, new ArrayList<>(pins)));
+        }
+
+        boolean paused(String key, String pin) {
+            return paused.getOrDefault(key, List.of()).stream().anyMatch(p -> same(pin, p));
+        }
+
+        void pause(String key, String pin, boolean value) {
+            var pins = paused.computeIfAbsent(key, ignored -> new ArrayList<>());
+            pins.removeIf(p -> same(pin, p));
+            if (value) pins.add(pin);
+            if (pins.isEmpty()) paused.remove(key);
+        }
+
+        void prunePauses() {
+            paused.forEach((key, pins) -> pins.removeIf(pin -> !same(pin, local.get(key)) && !hasOther(key, pin)
+                    && (!same(pin, nei.get(key)) || same(pin, dismissed.get(key)))));
+            paused.values().removeIf(List::isEmpty);
         }
 
         void put(String key, String pin) {
@@ -71,12 +90,14 @@ final class RecipePatterns {
     private Data data = new Data();
     private Map<String, String> defaults = Map.of();
     private List<ProductionQueue.Pattern> choices = List.of();
+    private java.util.Set<String> pausedProducts = java.util.Set.of();
     private final Runnable changed;
 
     RecipePatterns(Runnable changed) { this.changed = changed; }
 
     Map<String, String> defaults() { return defaults; }
     List<ProductionQueue.Pattern> choices() { return choices; }
+    java.util.Set<String> pausedProducts() { return pausedProducts; }
     Map<String, String> local() { return Collections.unmodifiableMap(data.local); }
     Map<String, String> nei() { return Collections.unmodifiableMap(data.nei); }
     File file() { return file; }
@@ -124,6 +145,12 @@ final class RecipePatterns {
                     }
                     validate(stored.nei);
                     validate(stored.dismissed);
+                if (stored.paused == null) throw new IOException("Invalid paused patterns");
+                for (var e : stored.paused.entrySet()) {
+                    if (e.getValue() == null || e.getValue().stream().anyMatch(pin -> !valid(e.getKey(), pin)))
+                        throw new IOException("Invalid paused pattern");
+                }
+                stored.prunePauses();
                     next = stored;
                 } else {
                     next.local.putAll(legacy(saved));
@@ -178,8 +205,16 @@ final class RecipePatterns {
     }
 
     boolean save(Map<String, String> batch) {
-        if (data.local.entrySet().containsAll(batch.entrySet())) return true;
+        return save(batch, Map.of());
+    }
+
+    /** 删除和保存要么一起落盘，要么保留原样。只删除确认时列出的那张，保留同产物的其他做法。 */
+    boolean save(Map<String, String> batch, Map<String, String> remove) {
+        if (remove.isEmpty() && data.local.entrySet().containsAll(batch.entrySet())) return true;
+        if (!defaults.entrySet().containsAll(remove.entrySet())
+                || !Collections.disjoint(batch.keySet(), remove.keySet())) return false;
         Data next = new Data(data);
+        remove.forEach((key, pin) -> removeFrom(next, key, pin));
         batch.forEach(next::put);
         return commit(next);
     }
@@ -188,12 +223,26 @@ final class RecipePatterns {
         if (!readable || expected != null && (!expected.key().equals(key) || !choices.contains(expected))) return false;
         var next = new Data(data);
         next.edit(key, pin, expected == null || expected.fromNei() ? null : expected.pin());
+        if (expected != null && expected.paused()) next.pause(key, pin, true);
         return next.local.equals(data.local) && next.alternatives.equals(data.alternatives) || commit(next);
+    }
+
+    boolean pause(ProductionQueue.Pattern expected, boolean pause) {
+        if (!readable || expected == null || !choices.contains(expected)) return false;
+        if (expected.paused() == pause) return true;
+        var next = new Data(data);
+        next.pause(expected.key(), expected.pin(), pause);
+        return commit(next);
     }
 
     boolean remove(String key, String expected) {
         if (expected == null || choices.stream().noneMatch(p -> p.key().equals(key) && p.pin().equals(expected))) return false;
         Data next = new Data(data);
+        removeFrom(next, key, expected);
+        return commit(next);
+    }
+
+    private static void removeFrom(Data next, String key, String expected) {
         var others = next.alternatives.get(key);
         if (next.local.remove(key, expected)) {
             if (others != null) next.local.put(key, others.remove(0));
@@ -201,7 +250,6 @@ final class RecipePatterns {
         if (others != null && others.isEmpty()) next.alternatives.remove(key);
         // 只在 RTS 删除，不反写 NEI。换收藏或取消再收藏后可以重新生成。
         if (same(expected, next.nei.get(key))) next.dismissed.put(key, next.nei.get(key));
-        return commit(next);
     }
 
     void clearLocal() {
@@ -224,6 +272,7 @@ final class RecipePatterns {
     }
 
     private boolean commit(Data next) {
+        next.prunePauses();
         // 独立的试算队列没有世界文件，仅保留内存中的选择。
         if (!readable || file != null && !SuccessfulRecipeRoutes.writeJson(file, next, Data.class)) return false;
         publish(next);
@@ -234,15 +283,20 @@ final class RecipePatterns {
         data = next;
         var selected = new LinkedHashMap<>(next.local);
         var rows = new ArrayList<ProductionQueue.Pattern>();
-        next.local.forEach((key, pin) -> rows.add(new ProductionQueue.Pattern(key, pin, false, true)));
+        next.local.forEach((key, pin) -> rows.add(new ProductionQueue.Pattern(key, pin, false, true, next.paused(key, pin))));
         next.alternatives.forEach((key, pins) -> pins.forEach(pin ->
-                rows.add(new ProductionQueue.Pattern(key, pin, false, false))));
+                rows.add(new ProductionQueue.Pattern(key, pin, false, false, next.paused(key, pin)))));
         next.nei.forEach((key, pin) -> {
             if (same(pin, next.dismissed.get(key)) || same(pin, next.local.get(key))
                     || next.hasOther(key, pin)) return;
             boolean preferred = selected.putIfAbsent(key, pin) == null;
-            rows.add(new ProductionQueue.Pattern(key, pin, true, preferred));
+            rows.add(new ProductionQueue.Pattern(key, pin, true, preferred, next.paused(key, pin)));
         });
+        // 暂停当前供自动合成调用的样板时，不把同产物的其他做法偷偷顶上来。
+        var blocked = new java.util.LinkedHashSet<String>();
+        selected.forEach((key, pin) -> { if (next.paused(key, pin)) blocked.add(key); });
+        selected.keySet().removeAll(blocked);
+        pausedProducts = java.util.Set.copyOf(blocked);
         defaults = Collections.unmodifiableMap(selected);
         choices = List.copyOf(rows);
         changed.run();

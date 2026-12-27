@@ -22,7 +22,7 @@ import static com.gtnhrts.ui.screen.CommanderWidgets.*;
 final class RecipeWorkspace {
     record View(QueueEntry order, ProductionPlan plan, boolean pending, boolean stalePlan, boolean locked,
                 boolean diagnostic, boolean missingOnly, boolean draft, int count, boolean manual, boolean busy,
-                boolean showSteps, int active, int done) {}
+                boolean showSteps, int active, int done, int smaller) {}
     private record BatchChange(QueueEntry entry, int original, int next, long updateAt) {}
     private final LiquidCommanderScreen host;
     private final NeiPlanExport export = new NeiPlanExport();
@@ -33,6 +33,43 @@ final class RecipeWorkspace {
 
     void blurBatches() { batchFocus = null; }
     private View current;
+    private ProductionPlan shortage;
+    private QueueEntry shortageRow;
+    private java.util.concurrent.CompletableFuture<Integer> smallerWork;
+    private long shortageRevision;
+
+    private void cancelSmaller() {
+        if (smallerWork != null) smallerWork.cancel(false);
+        smallerWork = null;
+        shortage = null;
+        shortageRow = null;
+    }
+
+    /** -1 正在核对，0 没有能保证完成的成品。试算始终属于当前订单的这次预览。 */
+    private int smaller(QueueEntry row, ProductionPlan plan, boolean unavailable) {
+        if (unavailable || batch != null || row == null || plan == null || plan.success || plan.rootTree == null
+                || plan.targetCount <= 1 || plan.targetCount != row.getCount() || row.isToolUpgrade()) {
+            cancelSmaller();
+            return 0;
+        }
+        long revision = ProductionQueue.get().manualPinsRevision();
+        if (shortage != plan || shortageRow != row || shortageRevision != revision) {
+            cancelSmaller();
+            shortage = plan;
+            shortageRow = row;
+            shortageRevision = revision;
+            smallerWork = CraftingUiApi.get().previewSmallerOrder(row, plan);
+        }
+        if (!smallerWork.isDone()) return -1;
+        return smallerWork.isCompletedExceptionally() ? 0 : smallerWork.getNow(0);
+    }
+
+    private void startSmaller(View view) {
+        if (!view.equals(current) || batch != null || view.smaller <= 0 || view.smaller >= view.count
+                || view.order != shortageRow || view.plan != shortage || view.order.getCount() != view.count
+                || shortageRevision != ProductionQueue.get().manualPinsRevision()) return;
+        host.submitSmallerOrder(view);
+    }
     private RecipeTreeSelection selection = RecipeTreeSelection.current();
     private boolean temporaryDiagnosis;
 
@@ -98,11 +135,12 @@ final class RecipeWorkspace {
         boolean liveSteps = plan != null && !plan.stages.isEmpty() && OrderTiming.live(plan);
         boolean showSteps = stepsExpanded == null ? liveSteps : stepsExpanded;
         var time = liveSteps && showSteps ? OrderTiming.timeline(plan) : null;
-        current = new View(row, plan, pending || preview != null, stalePlan,
-                row == null || !draft && (row.isToolUpgrade() || TaskManager.get().isQuantityLocked(row)),
+        boolean locked = row == null || !draft && (row.isToolUpgrade() || TaskManager.get().isQuantityLocked(row));
+        current = new View(row, plan, pending || preview != null, stalePlan, locked,
                 diagnostic, missingOnly, draft, row == null ? 0 : row.getCount(), q.requiresPatterns(),
                 draft ? TaskManager.get().willAppendOrder() : TaskManager.get().terminalBusy(),
-                showSteps, time == null ? -1 : time.activeCount(), time == null ? -1 : time.doneCount());
+                showSteps, time == null ? -1 : time.activeCount(), time == null ? -1 : time.doneCount(),
+                smaller(row, plan, locked || pending || preview != null || stalePlan));
         return current;
     }
 
@@ -152,6 +190,7 @@ final class RecipeWorkspace {
                     selection.remember(current.order, true);
             }
         } else selection = RecipeTreeSelection.current();
+        cancelSmaller();
         host.patternTree.clear();
         temporaryDiagnosis = false;
         blurBatches();
@@ -204,8 +243,13 @@ final class RecipeWorkspace {
                 GuiScreen.isShiftKeyDown(), GuiScreen.isCtrlKeyDown(), fluid);
         int max = QueueEntry.maxAllowedCount(v.order.target);
         int next = Math.max(1, Math.min(max, count + delta));
-        if (next <= 0 || next > max || next == count) return;
-        batch = new BatchChange(v.order, v.count, next, System.nanoTime() + 180_000_000L);
+        setAmount(v, next);
+    }
+
+    private void setAmount(View v, int next) {
+        if (!v.equals(current) || v.locked || v.diagnostic || v.pending
+                || next == (batch == null ? v.count : batch.next)) return;
+        batch = next == v.count ? null : new BatchChange(v.order, v.count, next, System.nanoTime() + 180_000_000L);
     }
 
     private ItemKey focusOnDraw;
@@ -263,7 +307,18 @@ final class RecipeWorkspace {
                     () -> exportMenu(k, v.plan));
             space = space.before(32);
         }
-        if (v.draft) {
+        if (v.smaller != 0) {
+            boolean available = v.smaller > 0;
+            String amount = v.smaller + (TerminalCatalog.fluid(v.order.target) ? " L" : zhEn(" 个", ""));
+            String label = available ? zhEn("先做 ", "Make ") + amount : zhEn("试算中…", "Checking…");
+            String tip = available ? zhEn("只下单 ", "Order only ") + amount
+                    + zhEn("，剩下的不排队", ". The rest will not be queued.") + "\n" + OrderMaterials.issue(v.plan)
+                    : zhEn("正在核对当前能完成的数量", "Checking how many can be completed now");
+            int action = Math.min(Math.max(86, space.w() - 72), Math.max(102,
+                    37 + (int) Math.ceil(com.gtnhrts.ui.glass.RtsTrueTypeFont.bold(12).width(label))));
+            k.button(space.right(action), label, Icon.PLAY, Style.PRIMARY, tip, available ? () -> startSmaller(v) : null);
+            space = space.before(action + 5);
+        } else if (v.draft) {
             boolean ready = !v.pending && !v.stalePlan && v.plan.success;
             String startLabel = zhEn("开始合成", "Start");
             int action = space.w() < 222 ? 33 : 92;
@@ -288,11 +343,11 @@ final class RecipeWorkspace {
             space = space.before(saveW + 6);
         }
         if (!v.locked && !v.diagnostic && !v.pending) {
-            if (space.w() < 320) {
-                header = b.below(35).top(29);
+            if (space.w() < 440) {
+                header = b.below(35).top(29).left(510);
                 b = b.below(33);
             } else {
-                header = space.right(Math.min(186, Math.max(146, space.w() / 2)));
+                header = space.right(Math.min(388, space.w() - 150));
                 space = space.before(header.w() + 5);
             }
             quantityControls(k, header, v);
@@ -352,6 +407,7 @@ final class RecipeWorkspace {
     private void quantityControls(CommanderWidgets k, CommanderBounds b, View v) {
         var p = k.colors;
         boolean fluid = TerminalCatalog.fluid(v.order.target);
+        b = OrderSheet.presets(k, b, fluid, v.count, next -> setAmount(v, next));
         var value = b.inset(28, 0);
         var control = k.action(value.w(), value.h(), (w,h,over) -> {
             boolean focused = batchFocus == v.order;

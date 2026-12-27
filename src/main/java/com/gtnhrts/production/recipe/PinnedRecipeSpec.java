@@ -22,6 +22,52 @@ public final class PinnedRecipeSpec {
     private static final String SUCCESSFUL_SIGNATURE = "route-v1:";
     private static final String SELECTED_INPUTS = "slots-v1:";
     private static final String DISPLAY_INPUT = SEP + "display-v1:";
+    private static final String ALLOW_ORES = SEP + "ores=1";
+    private static final String STOCK_INPUTS = SEP + "stock-v1:";
+
+    /** 只用库存是这张成品样板的用料选择。独立字段不参与配方匹配，最后一段仍是原配方身份。 */
+    public static java.util.Set<String> stockOnlyInputs(String pin) {
+        int start = pin == null ? -1 : pin.indexOf(STOCK_INPUTS);
+        if (start < 0) return java.util.Set.of();
+        start += STOCK_INPUTS.length();
+        int end = pin.indexOf(SEP, start);
+        if (end <= start) return java.util.Set.of();
+        var result = new java.util.LinkedHashSet<String>();
+        for (String token : pin.substring(start, end).split(",")) {
+            try {
+                String value = new String(Base64.getUrlDecoder().decode(token), StandardCharsets.UTF_8);
+                var item = ItemKey.fromCanonicalKey(value);
+                if (item != null && value.equals(item.canonicalKey())) result.add(value);
+            } catch (IllegalArgumentException ignored) {
+                // A bad entry cannot turn into a different material or a recipe.
+            }
+        }
+        return Collections.unmodifiableSet(result);
+    }
+
+    public static String withStockOnlyInputs(String pin, java.util.Set<String> keys) {
+        if (pin == null || stockOnlyInputs(pin).equals(keys)) return pin;
+        int old = pin.indexOf(STOCK_INPUTS);
+        if (old >= 0) {
+            int end = pin.indexOf(SEP, old + STOCK_INPUTS.length());
+            if (end < 0) return null;
+            pin = pin.substring(0, old) + pin.substring(end);
+        }
+        if (keys.isEmpty()) return pin;
+        int tail = pin.lastIndexOf(SEP);
+        if (tail < 0 || recipeIdentityOf(pin).isEmpty()) return null;
+        String encoded = keys.stream().sorted()
+                .map(s -> Base64.getUrlEncoder().withoutPadding().encodeToString(s.getBytes(StandardCharsets.UTF_8)))
+                .collect(java.util.stream.Collectors.joining(","));
+        // 仅指定做法时，第四段同时是原料签名，保留它的位置。
+        String head = pin.split("\\|\\|", 5).length == 4 ? pin : pin.substring(0, tail);
+        return head + STOCK_INPUTS + encoded + pin.substring(tail);
+    }
+
+    /** 默认锁定。旧样板只有在主动允许替代时才会另存显示用料。 */
+    public static boolean allowsOreSubstitution(String pin) {
+        return pin != null && (pin.contains(ALLOW_ORES + SEP) || pin.contains(DISPLAY_INPUT));
+    }
 
     /** 从 NEI 配方卡片单个输入槽提取出的无头槽位表示（第 0 项为玩家当前聚焦展示的具体物品变体）。 */
     public static final class SlotInput {
@@ -161,13 +207,15 @@ public final class PinnedRecipeSpec {
                                              ItemKey outputOverride) {
         List<IngredientSpec> inputs = new ArrayList<>(step.inputs);
         List<String> locks = new ArrayList<>();
-        StringBuilder display = new StringBuilder();
+        // 原料签名只负责约束配方。即使所选项是第一项，也要独立记住玩家开启过替代。
+        StringBuilder display = new StringBuilder(allowOres ? ALLOW_ORES : "");
         for (int i = 0; i < inputs.size(); i++) {
             IngredientSpec source = inputs.get(i);
             if (!selectable(source) || source.isProgrammedCircuit) continue;
             ItemKey item = selected.get(i);
-            if (item == null || item.meta == ItemKey.WILDCARD_META) continue;
+            if (item == null || item.hasVariantWildcard()) continue;
             if (!source.accepts(item)) return null;
+            if (source.alternatives.size() == 1 && item.equals(source.alternatives.get(0))) continue;
             if (allowOres && !item.isFluid() && !item.isSmelteryFluid()) {
                 // 玩家仍能在重开样板后取消勾选，恢复之前指定过的物品。显示信息不参与规划约束或去重。
                 if (!item.equals(source.displayAlternative()))
@@ -250,7 +298,17 @@ public final class PinnedRecipeSpec {
                 }
             }
         }
-        return input.displayAlternative();
+        return defaultPatternItem(input);
+    }
+
+    // 遵循编辑器实际展示的物品。纯通配品种显示的是 meta 0，耐久物品则按注册名固定型号。
+    static ItemKey defaultPatternItem(IngredientSpec input) {
+        ItemKey item = input.displayAlternative();
+        if (item == null || !item.hasVariantWildcard()) return item;
+        for (ItemKey other : input.alternatives) {
+            if (other != null && !other.hasVariantWildcard()) return other;
+        }
+        return new ItemKey(item.registryId, 0, item.displayName, item.oreTags);
     }
 
     /** Keep the grade shown in the menu without fixing unrelated ore-dictionary inputs or tools. */
@@ -285,6 +343,37 @@ public final class PinnedRecipeSpec {
         String sig = SELECTED_INPUTS + "C" + step.requiredCircuit + ";" + String.join(";", locks);
         return encode(step.machineId, step.recipeId, buildSummaryHint(focused), sig)
                 + SEP + step.successfulRouteSignature() + "/" + step.primaryOutputCount;
+    }
+
+    /** 树上直接保存时按实际分配顺序还原槽位。已锁定的样板或明确放开的样板原样保留。 */
+    public static String patternFromTree(RecipeTreeNode node, String pin) {
+        if (node.recipe == null || allowsOreSubstitution(pin)) return pin;
+        RecipeStep step = node.recipe.physical();
+        List<Integer> slots = new ArrayList<>();
+        boolean flexible = false;
+        for (int i = 0; i < node.recipe.inputs.size(); i++) {
+            IngredientSpec input = node.recipe.inputs.get(i);
+            if (input == null || input.isProgrammedCircuit || !input.nonConsumed && input.count <= 0) continue;
+            slots.add(i);
+            flexible |= input.alternatives.size() > 1 || input.alternatives.size() == 1
+                    && input.alternatives.get(0).hasVariantWildcard();
+        }
+        if (!flexible) return pin;
+        // 分波混用了几种材料时，没有一个单一的指定值。不能悄悄放开替代，也不能覆盖原样板。
+        if (slots.size() != node.children.size()) return null;
+        slots.sort(java.util.Comparator.comparingInt(i -> node.recipe.inputs.get(i).allocationPriority()));
+        var chosen = new LinkedHashMap<Integer, ItemKey>();
+        for (int i = 0; i < slots.size(); i++) {
+            int slot = slots.get(i);
+            IngredientSpec input = node.recipe.inputs.get(slot);
+            if (!selectable(input)) continue;
+            ItemKey item = node.children.get(i).item;
+            if (!input.accepts(item)) return null;
+            if (step != node.recipe) slot = step.inputs.indexOf(input);
+            if (slot < 0) return null;
+            chosen.put(slot, item.hasVariantWildcard() ? defaultPatternItem(input) : item);
+        }
+        return encodePatternChoice(step, chosen, false, pinnedOutputOverride(pin));
     }
 
     /** 编号随配方表的加载顺序而变。记录编号方便显示，重新匹配时只认可配方内容。 */
@@ -485,7 +574,7 @@ public final class PinnedRecipeSpec {
     }
 
     private static IngredientSpec lockMaterial(IngredientSpec input, ItemKey key) {
-        if (!selectable(input) || key == null || key.meta == ItemKey.WILDCARD_META) return input;
+        if (!selectable(input) || key == null) return input;
         if (!input.accepts(key)) {
             key = fluidChoice(input, ItemKeyAdapter.MatchLogic.extractFluidNameFromKey(key));
             if (key == null) return input;
@@ -496,6 +585,9 @@ public final class PinnedRecipeSpec {
                 break;
             }
         }
+        // 反序列化的键没有耐久信息。先匹配回索引原物品，才能区分同型号耐久和任意子类型。
+        if (key.hasVariantWildcard() || input.alternatives.size() == 1 && key.equals(input.alternatives.get(0)))
+            return input;
         return new IngredientSpec(List.of(key), input.count, input.nonConsumed,
                 input.isProgrammedCircuit, input.circuitNumber, key.displayName).withConsumptionChance(input.consumptionChance);
     }

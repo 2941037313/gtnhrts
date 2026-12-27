@@ -8,13 +8,13 @@ import static com.gtnhrts.client.RtsI18n.zhEn;
 import static com.gtnhrts.ui.screen.CommanderWidgets.*;
 
 /** A decision stays open until a button or Escape is pressed. Callers revalidate the target on acceptance. */
-record ActionConfirmation(String title, String message, String action, boolean danger, Runnable accept) {
-    CommanderBounds bounds(int w, int h) {
+record ActionConfirmation(String title, String message, String action, boolean danger, Runnable accept) implements LiquidOverlays.Decision {
+    public CommanderBounds bounds(int w, int h) {
         int width = Math.min(460, w - 16), height = Math.min(156, h - 16);
         return new CommanderBounds((w - width) / 2, (h - height) / 2, width, height);
     }
 
-    void build(CommanderWidgets k, Runnable cancel, Runnable proceed) {
+    public void build(CommanderWidgets k, Runnable cancel, Runnable proceed) {
         k.dialog(danger);
         var header = k.header.inset(k.pad, 0);
         k.title(header.before(32), title, danger ? Icon.WARNING : Icon.CHECK);

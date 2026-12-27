@@ -82,6 +82,7 @@ final class RecipeTreeCanvas {
     private final Map<ItemKey, String> names = new HashMap<>();
     private final Map<String, List<Integer>> steps = new HashMap<>();
     private QueueEntry entry;
+    private Map<String, String> displayedPins = Map.of();
     private ProductionPlan plan;
     private Set<String> folded = Set.of();
     private boolean filtered, visible, dragging, moved;
@@ -184,6 +185,7 @@ final class RecipeTreeCanvas {
         }
         matchIndex = -1;
         entry = row;
+        displayedPins = row == null ? Map.of() : ProductionQueue.get().getEffectivePinnedRecipes(row);
         w = width;
         h = height;
         filtered = missingOnly;
@@ -493,8 +495,9 @@ final class RecipeTreeCanvas {
         int nw = x + view.screenX(n.x + n.width) - nx, nh = y + view.screenY(n.bottomY()) - ny;
         int cx = x + view.screenX(n.centerX());
         boolean repeated = occurrences.get(data.item) > 1;
-        boolean pinned = entry.hasRoutePin(data.item);
-        boolean pattern = !pinned && ProductionQueue.get().patternFor(data.item) != null;
+        boolean stockOnly = ProductionQueue.stockOnly(displayedPins, data.item);
+        boolean pinned = !stockOnly && entry.hasRoutePin(data.item);
+        boolean pattern = !stockOnly && !pinned && ProductionQueue.get().patternFor(data.item) != null;
         boolean missing = data.isStationMissing() || select;
         int status = missing ? pal.trmDanger() : data.missing ? pal.trmWarn() : pal.ink;
         boolean focus = selected || hover;
@@ -516,8 +519,9 @@ final class RecipeTreeCanvas {
                         ? TerminalCatalog.compact(stock) + "/" + needed : needed;
                 int room = nw + Math.max(0, (int) (RtsTreeLayout.H_GAP * s) - 2);
                 quantity(value, needed, cx, ny + nh, room, amountHeight, status);
-                if (pinned || pattern || repeated) {
-                    var badge = pinned ? RtsIcons.Icon.PIN : pattern ? RtsIcons.Icon.PATTERN : RtsIcons.Icon.LINES;
+                if (stockOnly || pinned || pattern || repeated) {
+                    var badge = stockOnly ? RtsIcons.Icon.STORAGE : pinned ? RtsIcons.Icon.PIN
+                            : pattern ? RtsIcons.Icon.PATTERN : RtsIcons.Icon.LINES;
                     int mark = Math.max(8, Math.min(14, (int) (11 * s)));
                     corner(pal, badge, nx + nw, ny + mark / 2, mark, pinned ? pal.accent : pal.muted);
                 }
@@ -690,18 +694,27 @@ final class RecipeTreeCanvas {
                 }
             }
         }
-        if (!data.statusNote.isEmpty()) lines.add(data.statusNote);
-        if (data.fromStockCount > 0 || data.fromEarlierStages > 0)
-            lines.add(zhEn("库存 ", "Stock ") + kind.quantity(data.fromStockCount)
-                    + zhEn(" · 已合成 ", " · Prior steps ") + kind.quantity(data.fromEarlierStages));
+        boolean stockLeaf = data.recipe == null && !data.catalyst && !data.missing
+                && data.fromStockCount >= data.requiredCount;
+        if (!stockLeaf && !data.statusNote.isEmpty()) lines.add(data.statusNote);
+        int total = RecipeStock.count(plan.initialStockSnapshot, data.item);
+        lines.add((running ? zhEn("开工前库存 ", "Stock at start ") : zhEn("可用库存 ", "Available stock "))
+                + kind.quantity(total));
+        if (data.fromStockCount > 0 || data.fromEarlierStages > 0) {
+            String source = data.fromStockCount > 0
+                    ? zhEn("本步取用 ", "From stock ") + kind.quantity(data.fromStockCount) : "";
+            if (data.fromEarlierStages > 0) source += (source.isEmpty() ? "" : " · ")
+                    + zhEn("前序提供 ", "Prior steps ") + kind.quantity(data.fromEarlierStages);
+            lines.add(source);
+        }
         if (!running && editable) lines.add(process ? zhEn("左键切换工序", "Click to change process")
-                : data == plan.rootTree ? zhEn("左键选做法", "Click to change recipe")
-                : zhEn("左键替换用料或选做法", "Click to replace this input or choose its recipe"));
+                : zhEn("左键选做法", "Click to choose a recipe"));
         if (!data.children.isEmpty()) lines.add(zhEn("右键展开或收起", "Right-click to fold/unfold"));
         if (repeated && !process) lines.add(zhEn("Shift + 左键查找下一个相同物品", "Shift-click to find next occurrence"));
         if (process && cycle != null) lines.add(zhEn("Shift + 左键切换到下一种做法", "Shift-click to cycle recipes"));
         ui.recipeTooltip((process ? machine : item)
-                + (pinned ? zhEn(" · 本次选择", " · Chosen")
+                + (ProductionQueue.stockOnly(displayedPins, data.item) ? zhEn(" · 只用库存", " · Stock only")
+                : pinned ? zhEn(" · 本次选择", " · Chosen")
                 : pattern ? zhEn(" · 样板", " · Pattern") : ""),
                 String.join("\n", lines), mx, my, data.recipe == null ? null
                         : (x, y, width, pal) -> preview(data.recipe.physical(), x, y, width, pal));

@@ -2,12 +2,14 @@ package com.gtnhrts.ui.screen;
 
 import com.cleanroommc.modularui.api.widget.IWidget;
 import com.cleanroommc.modularui.widget.scroll.VerticalScrollData;
+import com.cleanroommc.modularui.widgets.ButtonWidget;
 import com.cleanroommc.modularui.widgets.layout.Grid;
 import com.gtnhrts.api.ui.CraftingUiApi;
 import com.gtnhrts.api.ui.InventoryQuery;
 import com.gtnhrts.client.RtsI18n;
 import com.gtnhrts.compat.nei.NeiBridge;
 import com.gtnhrts.production.recipe.*;
+import com.gtnhrts.ui.glass.CommanderSkin;
 import com.gtnhrts.ui.glass.LiquidGlassRenderer;
 import com.gtnhrts.ui.glass.RtsIcons;
 import com.gtnhrts.ui.glass.RtsIcons.Icon;
@@ -26,7 +28,7 @@ import static com.gtnhrts.ui.screen.CommanderWidgets.*;
 
 /**
  * 样板库 + 居中置顶「编辑样板」模态窗。
- * 支持输入槽与输出槽选材（带搜索框 + 已有库存置顶 + 身上物品直接点槽位指定）。
+ * 支持输入槽与输出槽选材（带搜索框 + 已有库存置顶 + 可替换的背包物品直接拖入槽位）。
  */
 final class PatternEditor {
     private static final int PICK_NONE = -1;
@@ -64,7 +66,9 @@ final class PatternEditor {
     private long revision;
     private Consumer<String> treeCommit;
     private int pickingSlot = PICK_NONE;
-    private ItemKey stampItem;
+    private final Map<ButtonWidget<?>, Integer> dropSlots = new LinkedHashMap<>();
+    private record Drag(ItemKey item, ItemStack icon, PatternInputs source) {}
+    private Drag dragging;
     private int bagStart;
     private String lastMaterialQuery = "";
     private List<BagEntry> bagSnapshot = List.of();
@@ -77,7 +81,7 @@ final class PatternEditor {
     private record View(List<SavedPattern> saved, String query, boolean creating, List<ItemKey> targets,
                         long targetRevision, int pitch) {}
     private record ModalView(ItemKey target, PatternInputs draft, SavedPattern editing, boolean treeMode,
-                             int pickingSlot, String materialQuery, ItemKey stampItem, List<BagEntry> bag, int bagStart) {}
+                             int pickingSlot, String materialQuery, List<BagEntry> bag, int bagStart) {}
 
     PatternEditor(LiquidWidgets ui, Consumer<String> toast, LiquidCommanderScreen host) {
         this.ui = ui;
@@ -117,19 +121,14 @@ final class PatternEditor {
 
     void load(ItemKey item, String requested) {
         SavedPattern existing = findSaved(item, requested);
-        load(item, requested, existing, null);
+        load(item, existing == null ? requested : existing.recipePin(), existing, null);
     }
 
     void openForTreeNode(ItemKey item, String requested, Consumer<String> onApply) {
         load(item, requested, null, onApply);
-    }
-
-    void openForTreeNode(ItemKey item, String requested, ItemKey material, Consumer<String> onApply) {
-        load(item, requested, null, onApply);
         if (draft == null || treeCommit != onApply) return;
-        int slot = draft.editableInputFor(material);
+        int slot = draft.onlyEditableInput();
         if (slot >= 0) openPicker(slot);
-        else toast.accept(zhEn("这个槽位的材料固定，需更换生产方式", "This ingredient is fixed by the recipe"));
     }
 
     private SavedPattern findSaved(ItemKey item, String requested) {
@@ -157,7 +156,7 @@ final class PatternEditor {
         target = item;
         treeCommit = onTreeApply;
         pickingSlot = PICK_NONE;
-        stampItem = null;
+        dragging = null;
         bagStart = 0;
         bagSnapshot = readBackpackItems();
         resetSearch(materialSearch);
@@ -188,7 +187,9 @@ final class PatternEditor {
         }
     }
 
-    private void submit(boolean order) {
+    private enum Destination { SAVE, PREVIEW, TREE }
+
+    private void submit(Destination destination) {
         if (draft == null || revision != InGameRecipeSource.get().getIndexRevision()) {
             toast.accept(zhEn("请重新选择做法", "Choose a method again"));
             return;
@@ -204,11 +205,13 @@ final class PatternEditor {
             commit.accept(selected);
             return;
         }
-        if (order) {
+        if (destination != Destination.SAVE) {
             ItemKey orderTarget = target;
             ItemStack icon = ItemKeyAdapter.toStack(draft.output());
             clear();
-            host.openQuantityPicker(orderTarget, icon, selected);
+            if (destination == Destination.TREE) {
+                host.openPatternTree(new ProductionQueue.QueueEntry(orderTarget, icon, 1, selected));
+            } else host.openQuantityPicker(orderTarget, icon, selected);
             return;
         }
         if (!ProductionQueue.get().saveEditedPattern(target, selected, editing == null ? null : editing.snapshot())) {
@@ -227,11 +230,13 @@ final class PatternEditor {
         List<LiquidWidgets.MenuOption> options = new ArrayList<>();
         var indexed = CraftingUiApi.get().treeRecipeChoices(target);
         String current = draft == null ? null : PinnedRecipeSpec.encodeIndexedChoice(draft.step);
+        var stock = new RecipeStock(CraftingUiApi.get().getAvailableStockMap());
         for (int i = 0; i < indexed.recipes().size(); i++) {
             RecipeStep step = indexed.recipes().get(i);
             var availability = i < indexed.matchingCount() ? RecipeMenuRow.Equipment.MATCHED : RecipeMenuRow.Equipment.MISSING;
-            boolean active = PinnedRecipeSpec.matchesExactRecipe(step, current);
-            options.add(LiquidWidgets.MenuOption.recipe(RecipeMenuRow.of(step, null, availability, indexed.station(step)),
+            boolean active = draft != null && PinnedRecipeSpec.matchesExactRecipe(step, current);
+            var shown = active ? PinnedRecipeSpec.narrowStepToPinnedInputs(step, draft.pin()) : step;
+            options.add(LiquidWidgets.MenuOption.recipe(RecipeMenuRow.compare(shown, availability, indexed.station(step), stock, 0),
                     active, i > 0 && i == indexed.matchingCount(),
                     () -> {
                         ui.closePopup();
@@ -268,7 +273,7 @@ final class PatternEditor {
         modalWindow.invalidate();
     }
 
-    private ItemKey activeCursorOrStampItem() {
+    private ItemKey cursorItem() {
         Minecraft mc = Minecraft.getMinecraft();
         if (mc != null && mc.thePlayer != null && mc.thePlayer.inventory != null) {
             ItemStack held = mc.thePlayer.inventory.getItemStack();
@@ -277,17 +282,17 @@ final class PatternEditor {
                 if (heldKey != null) return heldKey;
             }
         }
-        return stampItem;
+        return null;
     }
 
     private void clickInputSlot(int inputIndex) {
         if (draft == null) return;
-        ItemKey direct = activeCursorOrStampItem();
+        ItemKey direct = cursorItem();
         if (direct != null) {
             PatternInputs next = draft.chooseItemDirect(inputIndex, direct, recipes);
             if (next != null) {
                 draft = next;
-                stampItem = null;
+                dragging = null;
                 modalWindow.invalidate();
                 toast.accept(zhEn("已指定材料 · ", "Set input · ") + RecipeLabels.name(direct));
                 return;
@@ -308,12 +313,12 @@ final class PatternEditor {
             }
             return;
         }
-        ItemKey direct = activeCursorOrStampItem();
+        ItemKey direct = cursorItem();
         if (direct != null) {
             PatternInputs next = draft.chooseOutput(direct);
             if (next != null) {
                 draft = next;
-                stampItem = null;
+                dragging = null;
                 modalWindow.invalidate();
                 toast.accept(zhEn("已指定实际输出 · ", "Set output · ") + RecipeLabels.name(direct));
                 return;
@@ -325,9 +330,14 @@ final class PatternEditor {
     }
 
     private void openSaved(SavedPattern saved, boolean tree) {
+        ui.closePopup();
         String chosen = saved.recipePin();
         if (saved.item == null || chosen == null || chosen.isBlank() || live(saved) == null) {
             toast.accept(zhEn("样板已变化，请重新选择", "Pattern changed. Choose again."));
+            return;
+        }
+        if (saved.paused() && !tree) {
+            toast.accept(zhEn("样板已暂停，右键可恢复", "Pattern paused. Right-click to resume."));
             return;
         }
         if (tree) host.openPatternTree(new ProductionQueue.QueueEntry(saved.item, saved.icon, 1, chosen));
@@ -398,8 +408,8 @@ final class PatternEditor {
             closePicker();
             return true;
         }
-        if (stampItem != null) {
-            stampItem = null;
+        if (dragging != null) {
+            dragging = null;
             modalWindow.invalidate();
             return true;
         }
@@ -414,11 +424,12 @@ final class PatternEditor {
         creating = false;
         target = null;
         editing = null;
+        dropSlots.clear();
         recipes = List.of();
         draft = null;
         treeCommit = null;
         pickingSlot = PICK_NONE;
-        stampItem = null;
+        dragging = null;
         pickerStock = Map.of();
         pickerVariants = List.of();
         bagSnapshot = List.of();
@@ -483,19 +494,22 @@ final class PatternEditor {
             ui.setScrollOffset("pattern_picker_list", 0);
         }
         var view = new ModalView(target, draft, editing, treeCommit != null, pickingSlot,
-                query, stampItem, bag, bagStart);
+                query, bag, bagStart);
         modalWindow.render(owner, ui, bounds, view, mx, my, 0, k -> buildModalContent(k, bag));
+        if (dragging != null) {
+            var mc = Minecraft.getMinecraft();
+            LiquidWidgets.drawItemStack(mc, mc.fontRenderer, dragging.icon, mx - 12, my - 12);
+        }
     }
 
     boolean modalClick(int mx, int my, int button) {
         if (!hasModal()) return false;
-        if (ui.handleMouseClicked(mx, my, button)) return true;
-        if (modalWindow.press(mx, my, button)) return true;
-        if (button == 1 && stampItem != null) {
-            stampItem = null;
-            modalWindow.invalidate();
+        if (dragging != null) {
+            if (button == 1) dragging = null;
             return true;
         }
+        if (ui.handleMouseClicked(mx, my, button)) return true;
+        if (modalWindow.press(mx, my, button)) return true;
         if (button == 0 && (mx < modalX || mx >= modalX + modalW || my < modalY || my >= modalY + modalH)) {
             if (pickingSlot != PICK_NONE) closePicker();
             else clear();
@@ -504,16 +518,39 @@ final class PatternEditor {
     }
 
     boolean modalDrag(int x, int y, int button, long time) {
-        return hasModal() && modalWindow.drag(x, y, button, time);
+        return hasModal() && (dragging != null || modalWindow.drag(x, y, button, time));
     }
 
     boolean modalRelease(int x, int y, int button) {
-        return hasModal() && modalWindow.up(x, y, button);
+        if (!hasModal()) return false;
+        boolean handled = modalWindow.up(x, y, button);
+        if (button != 0 || dragging == null) return handled;
+        Drag drop = dragging;
+        dragging = null;
+        if (!handled || draft != drop.source || pickingSlot != PICK_NONE || ui.isPopupOpen()
+                || revision != InGameRecipeSource.get().getIndexRevision()
+                || readBackpackItems().stream().noneMatch(e -> e.key.equals(drop.item))) return true;
+        // 由 MUI 刷新鼠标下的实际控件，滚动或缩放后也只能放入可见的有效槽位。
+        for (var slot : dropSlots.entrySet()) {
+            if (!slot.getKey().isBelowMouse() || !canDrop(drop.item, slot.getValue())) continue;
+            var next = slot.getValue() == PICK_OUTPUT ? draft.chooseOutput(drop.item)
+                    : draft.chooseItemDirect(slot.getValue(), drop.item, recipes);
+            if (next != null) {
+                draft = next;
+                modalWindow.invalidate();
+            }
+            break;
+        }
+        return true;
+    }
+
+    private boolean canDrop(ItemKey item, int slot) {
+        return slot == PICK_OUTPUT ? draft.changesOutput(item) : draft.changesInput(slot, item);
     }
 
     boolean modalScroll(int x, int y, int delta) {
         if (!hasModal()) return false;
-        modalWindow.wheel(x, y, delta);
+        if (dragging == null) modalWindow.wheel(x, y, delta);
         return true;
     }
 
@@ -535,15 +572,18 @@ final class PatternEditor {
         var p = k.colors;
         var header = k.header.inset(k.pad, 0);
         var b = k.body;
+        dropSlots.clear();
         var recipe = draft == null ? null : draft.step;
         var saved = editing;
         boolean picking = pickingSlot != PICK_NONE;
 
         if (picking) {
-            k.icon(header.left(28), Icon.BACK, zhEn("返回样板", "Back to pattern"), this::closePicker);
+            k.icon(header.left(28), Icon.BACK, treeCommit == null ? zhEn("返回样板", "Back to pattern")
+                    : zhEn("返回用料", "Back to inputs"), this::closePicker);
             String title = pickingSlot == PICK_OUTPUT
                     ? zhEn("指定实际输出", "Choose actual output")
-                    : zhEn("指定输入材料", "Choose input material");
+                    : treeCommit == null ? zhEn("指定输入材料", "Choose input material")
+                    : zhEn("改用料 · ", "Edit inputs · ") + RecipeLabels.name(target);
             k.title(header.after(32).before(32), title);
             k.icon(header.right(28), Icon.CLOSE, zhEn("关闭", "Close"), this::clear);
             buildMaterialPicker(k, b, bag);
@@ -551,7 +591,7 @@ final class PatternEditor {
         }
 
         String itemName = recipe == null ? RecipeLabels.name(target) : RecipeLabels.name(draft.output());
-        String heading = (treeCommit != null ? zhEn("指定材料与产物 · ", "Edit materials and output · ")
+        String heading = (treeCommit != null ? zhEn("改用料 · ", "Edit inputs · ")
                 : zhEn("编辑样板 · ", "Edit pattern · ")) + itemName;
         var titleArea = header.before(saved == null ? 32 : 66);
         k.hit(titleArea, (w, h, over) -> {
@@ -574,19 +614,22 @@ final class PatternEditor {
         if (treeCommit != null) {
             k.button(actions.cell(0, 2, 8), zhEn("取消", "Cancel"), Style.OUTLINE, this::clear);
             k.button(actions.cell(1, 2, 8), zhEn("应用到本节点", "Apply to node"), Icon.CHECK, Style.PRIMARY,
-                    null, () -> submit(false));
+                    null, () -> submit(Destination.SAVE));
         } else {
-            k.button(actions.cell(0, 2, 8), zhEn("保存样板", "Save pattern"), Icon.SAVE, Style.PRIMARY,
-                    null, () -> submit(false));
-            k.button(actions.cell(1, 2, 8), zhEn("去合成预览", "Craft preview"), Icon.PLAY, Style.OUTLINE,
-                    null, () -> submit(true));
+            k.button(actions.cell(0, 3, 6), zhEn("保存样板", "Save pattern"), Icon.SAVE, Style.PRIMARY,
+                    null, () -> submit(Destination.SAVE));
+            k.button(actions.cell(1, 3, 6), zhEn("去合成树", "Crafting tree"), Icon.TREE, Style.OUTLINE,
+                    zhEn("带上当前用料，不保存也不下单", "Use these materials without saving or ordering"),
+                    () -> submit(Destination.TREE));
+            k.button(actions.cell(2, 3, 6), zhEn("去合成预览", "Craft preview"), Icon.PLAY, Style.OUTLINE,
+                    null, () -> submit(Destination.PREVIEW));
         }
 
         var space = b.below(36).above(40);
-        // 底部背包快选栏（像 AE 样板终端一样从身上点物品再点槽位指定）
-        if (!bag.isEmpty() && space.h() >= 156) {
-            int bagH = 58;
-            buildBagStrip(k, space.bottom(bagH), bag);
+        var replacements = bag.stream().filter(e -> draft.canReplace(e.key)).toList();
+        if (!replacements.isEmpty() && space.h() >= 132) {
+            int bagH = space.h() >= 156 ? 58 : 44;
+            buildBagStrip(k, space.bottom(bagH), replacements);
             space = space.above(bagH + 6);
         }
 
@@ -601,8 +644,8 @@ final class PatternEditor {
                 if (selected.allowOres) RtsIcons.draw(Icon.CHECK, x + 8, y + 8, 13, p.onAccent());
                 else rect(x + 1, y + 1, 14, 14, 2, p.trmSurface());
                 text(label, x + 22, 0, w - x - 22, h, 12, over ? p.accent : p.ink);
-                if (over) k.tooltip(zhEn("取消勾选后严格走绝对匹配，只用你指定的具体材料",
-                        "Uncheck for exact matching using only the chosen materials."));
+                if (over) k.tooltip(zhEn("默认只用样板中显示的物品。勾选后可自动使用同一做法接受的其他物品。",
+                        "Use the items shown. Check to allow equivalent items accepted by this recipe."));
             }, mouse -> {
                 if (mouse == 0 && draft == selected) {
                     draft = selected.toggleOres();
@@ -617,15 +660,9 @@ final class PatternEditor {
 
     private void buildBagStrip(CommanderWidgets k, CommanderBounds area, List<BagEntry> bag) {
         var p = k.colors;
-        String headerText = stampItem != null
-                ? zhEn("已选中身上物品：", "Selected: ") + RecipeLabels.name(stampItem)
-                  + zhEn(" · 点击上方槽位直接指定（右键取消）", " · Click a slot above to assign (right-click to cancel)")
-                : zhEn("从身上直接指定（点选背包物品，再点上方输入/输出槽位）",
-                        "Assign from inventory (click an item, then click an input/output slot)");
-        k.paint(area.top(18), (w, h, over) -> {
-            text(headerText, 2, 0, w - 4, h, 11, stampItem != null ? p.accent : p.muted);
-            if (over) k.tooltip(headerText);
-        });
+        String headerText = zhEn("把背包物品拖到上方对应的格子里", "Drag an inventory item to a matching slot above");
+        k.paint(area.top(18), (w, h, over) -> text(headerText, 2, 0, w - 4, h, 11,
+                dragging != null ? p.accent : p.muted));
         var strip = area.below(20);
         int cell = Math.min(34, Math.max(26, strip.h()));
         boolean paged = bag.size() * cell > strip.w();
@@ -643,19 +680,13 @@ final class PatternEditor {
         for (int i = 0; i < count; i++) {
             BagEntry entry = bag.get(start + i);
             ItemStack stack = ItemKeyAdapter.toStack(entry.key);
-            boolean active = entry.key.equals(stampItem);
             var btn = k.action(cell, cell, (w, h, over) -> {
-                inventorySlot(p, 1, 1, w - 2, h - 2, over, active);
-                if (over) k.tooltip(RecipeLabels.name(entry.key, stack) + " × " + entry.count
-                        + zhEn("\n点击选中，再点上方槽位指定（不消耗物品）", "\nClick to select, then click a slot above"));
+                inventorySlot(p, 1, 1, w - 2, h - 2, over, dragging != null && entry.key.equals(dragging.item));
+                if (over && dragging == null) k.tooltip(RecipeLabels.name(entry.key, stack) + " × " + entry.count
+                        + zhEn("\n拖到高亮格子，不会消耗物品", "\nDrag onto a highlighted slot. No items are consumed."));
             }, mouse -> {
-                if (mouse == 0) {
-                    stampItem = active ? null : entry.key;
-                    modalWindow.invalidate();
-                } else if (mouse == 1 && stampItem != null) {
-                    stampItem = null;
-                    modalWindow.invalidate();
-                }
+                if (mouse == 0 && stack != null && draft != null && draft.canReplace(entry.key))
+                    dragging = new Drag(entry.key, stack, draft);
             });
             int inset = InventoryLayout.iconInset(cell);
             var icon = display(entry.key, stack, cell - 2 * inset).pos(inset, inset);
@@ -846,7 +877,7 @@ final class PatternEditor {
                     else if (mouse == 1) host.openPatternTree(new ProductionQueue.QueueEntry(item, ItemKeyAdapter.toStack(item), 1, null));
                     else if (mouse == 0) {
                         host.focusRecipe();
-                        load(item, null);
+                        load(item, null, null, null);
                         if (target != null && draft == null) chooseRecipe(host.pointerX(), host.pointerY());
                     }
                 }));
@@ -862,15 +893,22 @@ final class PatternEditor {
                         RtsIcons.draw(Icon.WARNING, w / 2d, h / 2d, Math.min(18, w - 4), k.colors.trmWarn());
                     if (over && !host.isModalOpen()) {
                         hovered = saved.output;
-                        String controls = zhEn("左键编辑样板 · 右键看合成树 · 中键下单预览",
-                                "Left: edit pattern · Right: crafting tree · Middle: craft preview");
+                        String controls = saved.paused()
+                                ? zhEn("已暂停 · 左键编辑 · 右键恢复或管理", "Paused · Left: edit · Right: resume or manage")
+                                : zhEn("左键编辑 · 中键下单预览 · 右键管理",
+                                        "Left: edit · Middle: craft preview · Right: manage");
                         ui.deferTooltip(saved.displayName(), saved.description() + "\n" + controls, host.pointerX(), host.pointerY());
                     }
+                }, (saved, w, h, over) -> {
+                    if (!saved.paused()) return;
+                    int size = Math.min(15, w / 2);
+                    CommanderSkin.badge(k.colors, 1, 1, size, size, k.colors.plate());
+                    RtsIcons.draw(Icon.PAUSE, 1 + size / 2d, 1 + size / 2d, size - 1, k.colors.trmWarn());
                 }, (saved, mouse) -> {
                     if (creating || !search.value.trim().equals(lastSearch) || lastLibrary != SavedPattern.all()
                             || shown != filtered) return;
                     if (mouse == 2) openSaved(saved, false);
-                    else if (mouse == 1) openSaved(saved, true);
+                    else if (mouse == 1) patternMenu(saved);
                     else if (mouse == 0) {
                         if (saved.item == null) {
                             confirmRemove(saved);
@@ -881,15 +919,41 @@ final class PatternEditor {
                 }));
     }
 
+    private void patternMenu(SavedPattern saved) {
+        var options = new ArrayList<LiquidWidgets.MenuOption>();
+        if (saved.item != null) {
+            options.add(LiquidWidgets.MenuOption.action(zhEn("编辑合成树", "Edit crafting tree"), Icon.TREE,
+                    false, () -> openSaved(saved, true)));
+            boolean paused = saved.paused();
+            options.add(new LiquidWidgets.MenuOption(
+                    paused ? zhEn("恢复样板", "Resume pattern") : zhEn("暂停样板", "Pause pattern"),
+                    paused ? zhEn("允许其他订单补做", "Allow other orders to craft it")
+                            : zhEn("保留样板，其他订单只用现货", "Keep pattern. Other orders use existing stock."),
+                    paused ? Icon.RESUME : Icon.PAUSE, false, false, false, () -> {
+                        ui.closePopup();
+                        if (live(saved) == null || !ProductionQueue.get().setPatternPaused(saved.snapshot(), !paused)) {
+                            toast.accept(zhEn("未能更新样板，请重新选择", "Could not update pattern. Select it again."));
+                            return;
+                        }
+                        CraftingUiApi.get().requestQueuePreview();
+                        toast.accept((paused ? zhEn("已恢复样板 · ", "Resumed · ") : zhEn("已暂停样板 · ", "Paused · "))
+                                + saved.displayName());
+                    }));
+        }
+        options.add(new LiquidWidgets.MenuOption(zhEn("删除样板", "Delete pattern"), "", Icon.TRASH,
+                false, true, true, () -> confirmRemove(saved)));
+        ui.openContextMenu("pattern_actions", host.pointerX(), host.pointerY(), saved.displayName(), options);
+    }
+
     private static SavedPattern live(SavedPattern saved) {
         for (var current : SavedPattern.all()) {
-            if (current.key.equals(saved.key) && current.fromNei() == saved.fromNei()
-                    && Objects.equals(current.recipePin(), saved.recipePin())) return current;
+            if (current.snapshot().equals(saved.snapshot())) return current;
         }
         return null;
     }
 
     private void confirmRemove(SavedPattern saved) {
+        ui.closePopup();
         host.confirm(SavedPattern.deletion(saved.displayName(), saved.fromNei(), () -> remove(saved)));
     }
 
@@ -945,10 +1009,10 @@ final class PatternEditor {
                         : spec.nonConsumed ? "◇" : spec.count > 1 || item != null && TerminalCatalog.fluid(item) ? TerminalCatalog.badge(item, spec.count) : "";
                 String tip = spec == null ? null : item == null ? spec.label : RecipeLabels.name(item)
                         + (spec.nonConsumed ? zhEn(" · 不消耗", " · Reusable") : " × " + OrderMaterials.amount(item, spec.count));
-                if (editable) tip += zhEn("\n点击搜索替换，或先选身上物品再点此指定",
-                        "\nClick to search or assign from inventory");
+                if (editable) tip += zhEn("\n点击更换材料",
+                        "\nClick to change material");
                 final int inputIdx = match;
-                slots[c] = slot(k, item, cellPitch, count, tip, editable,
+                slots[c] = slot(k, item, cellPitch, count, tip, editable, inputIdx,
                         editable ? mouse -> { if (mouse == 0) clickInputSlot(inputIdx); } : null);
             }
             grid.row(slots);
@@ -964,18 +1028,24 @@ final class PatternEditor {
                 : zhEn("\n点击可改实际输出（防跨模组产物不一致卡单）",
                 "\nClick to override actual output item"));
         var result = slot(k, outItem, cellPitch, TerminalCatalog.badge(outItem, recipe.primaryOutputCount),
-                outTip, true, this::clickOutputSlot);
+                outTip, true, PICK_OUTPUT, this::clickOutputSlot);
         k.root.child(result.pos(left + gridWidth + cellPitch, b.cy() - cellPitch / 2));
     }
 
-    private com.cleanroommc.modularui.widgets.ButtonWidget<?> slot(CommanderWidgets k, ItemKey item, int size,
-                                                                 String amount, String hint, boolean editable,
+    private ButtonWidget<?> slot(CommanderWidgets k, ItemKey item, int size,
+                                                                 String amount, String hint, boolean editable, int slot,
                                                                  java.util.function.IntConsumer onMouse) {
         var p = k.colors;
         var button = k.action(size, size, (w,h,over) -> {
-            inventorySlot(p, 1, 1, w - 2, h - 2, over, editable);
-            if (over && hint != null) k.tooltip(hint);
+            if (dragging == null) {
+                inventorySlot(p, 1, 1, w - 2, h - 2, over, editable);
+                if (over && hint != null) k.tooltip(hint);
+            } else {
+                boolean accepts = editable && canDrop(dragging.item, slot);
+                backpackSlot(p, 1, 1, w - 2, h - 2, over && accepts, accepts, accepts);
+            }
         }, onMouse);
+        if (editable) dropSlots.put(button, slot);
         if (item != null) {
             int inset = InventoryLayout.iconInset(size);
             var icon = display(item, ItemKeyAdapter.toStack(item), size - 2 * inset).pos(inset, inset);

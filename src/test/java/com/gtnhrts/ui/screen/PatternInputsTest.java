@@ -44,7 +44,7 @@ class PatternInputsTest {
     void oreCheckboxOnlyReleasesSolidSlotsAndExactChoicesSurviveReopening() {
         var original = new PatternInputs(ASSEMBLE, METHODS, null);
         assertTrue(original.hasOreChoices);
-        assertTrue(original.allowOres);
+        assertFalse(original.allowOres);
         assertTrue(original.editable(0));
         assertTrue(original.editable(1));
         var capacitors = original.choose(0, original.choices(0).get(1), METHODS);
@@ -119,7 +119,7 @@ class PatternInputsTest {
     @Test
     void aConcreteFluidIsPreservedAcrossBranchSaveDiskReloadAndPlanning(@TempDir Path dir) {
         var opened = new PatternInputs(ASSEMBLE, METHODS, null);
-        String chosen = opened.choose(1, opened.choices(1).get(1), METHODS).pin();
+        String chosen = opened.toggleOres().choose(1, opened.choices(1).get(1), METHODS).pin();
         var file = dir.resolve("world.json").toFile();
         var stations = List.of(WorldStation.gtMachine(new BlockPos3(1, 64, 0), MACHINE, "MV", 2, 1, -1));
         var queue = new ProductionQueue();
@@ -222,7 +222,7 @@ class PatternInputsTest {
         assertEquals(gtPlate, PinnedRecipeSpec.pinnedOutputOverride(pin));
         assertFalse(matchesExactRecipe(bender, pin.replace("outOre=plateIron", "outOre=plateCopper")));
         assertFalse(matchesExactRecipe(bender, pin.replace("outOre=plateIron", "outOre=plankWood")));
-        String onlyOutput = draft.chooseOutput(gtPlate).pin();
+        String onlyOutput = draft.toggleOres().chooseOutput(gtPlate).pin();
         assertTrue(matchesExactRecipe(bender, onlyOutput));
         assertEquals(gtPlate, narrowStepToPinnedInputs(bender, onlyOutput).primaryOutput);
         assertEquals(CAPS.alternatives, narrowStepToPinnedInputs(bender, onlyOutput).inputs.get(0).alternatives);
@@ -315,15 +315,17 @@ class PatternInputsTest {
                 true, chest, 1, List.of());
         var methods = List.of(step);
         var initial = new PatternInputs(step, methods, PinnedRecipeSpec.encodeIndexedChoice(step));
-        assertTrue(initial.allowOres);
-        assertEquals(0, initial.editableInputFor(log));
-        assertEquals(1, initial.editableInputFor(planks));
-        assertEquals(-1, initial.editableInputFor(flint));
+        assertFalse(initial.allowOres);
+        assertTrue(initial.hasEditableInput());
+        assertEquals(-1, initial.onlyEditableInput(), "Two editable inputs must not preselect the wrong slot");
+        assertFalse(initial.editable(2));
         assertNull(initial.chooseItemDirect(0, planks, methods));
         assertNull(initial.chooseItemDirect(0, logs, methods));
         var available = initial.choices(0, List.of(log, log, logs, otherLog, oak, flint));
-        assertEquals(List.of(log, otherLog), available.stream().map(PatternInputs.Choice::item).toList());
-        var selected = initial.choose(0, available.get(0), methods).chooseItemDirect(1, planks, methods);
+        assertEquals(ItemKey.of("test:log", 0), initial.get(0));
+        assertEquals(List.of(initial.get(0), log, otherLog), available.stream().map(PatternInputs.Choice::item).toList());
+        assertEquals(List.of(initial.get(0)), narrowStepToPinnedInputs(step, initial.pin()).inputs.get(0).alternatives);
+        var selected = initial.choose(0, available.get(1), methods).chooseItemDirect(1, planks, methods);
         assertFalse(selected.allowOres);
         assertEquals(log, selected.get(0));
         assertEquals(planks, selected.get(1));
@@ -362,6 +364,115 @@ class PatternInputsTest {
         assertEquals(Map.of(log, 4, planks, 4, flint, 1), order.getLastPlan().stages.get(0).consumedInputs);
         restored.replanAll(Map.of(otherLog, 8, planks, 4, oak, 8, flint, 1), stations,
                 key -> chest.equals(key) ? methods : List.of());
+        assertFalse(order.getLastPlan().success);
+    }
+
+    @Test
+    void firstItemIsStrictUntilExplicitlyEnabledAndTogglingOffSurvivesDiskReload(@TempDir Path dir) {
+        var step = method("gt:first", MACHINE, -1, CAPS);
+        var methods = List.of(step);
+        var draft = new PatternInputs(step, methods, null);
+        String indexed = PinnedRecipeSpec.encodeIndexedChoice(step);
+        assertFalse(draft.allowOres);
+        assertEquals(SMD, draft.get(0));
+        assertEquals(List.of(SMD), narrowStepToPinnedInputs(step, draft.pin()).inputs.get(0).alternatives);
+        assertEquals(draft.pin(), new PatternInputs(step, methods, indexed).pin());
+        assertSame(step, narrowStepToPinnedInputs(step, indexed), "A temporary method selection stays flexible");
+
+        var file = dir.resolve("world.json").toFile();
+        var stations = List.of(WorldStation.gtMachine(new BlockPos3(1, 64, 0), MACHINE, "MV", 2, 1, -1));
+        var queue = new ProductionQueue();
+        queue.useSuccessfulRecipeWorld(file);
+        for (boolean allow : List.of(false, true, false)) {
+            if (draft.allowOres != allow) draft = draft.toggleOres();
+            var before = queue.patternChoices().isEmpty() ? null : queue.patternChoices().get(0);
+            assertTrue(queue.saveEditedPattern(BOARD, draft.pin(), before));
+            queue = new ProductionQueue();
+            queue.useSuccessfulRecipeWorld(file);
+            assertEquals(1, queue.patternChoices().size());
+            draft = new PatternInputs(step, methods, queue.patternFor(BOARD));
+            assertEquals(allow, draft.allowOres);
+            assertEquals(SMD, draft.get(0));
+            assertTrue(matchesExactRecipe(step, draft.pin()));
+            assertEquals(PinnedRecipeSpec.recipeIdentityOf(indexed), PinnedRecipeSpec.recipeIdentityOf(draft.pin()));
+            queue.addManualTreeEntry(BOARD, null, 1, null);
+            var order = queue.getSelectedEntry();
+            queue.replanAll(Map.of(CAP, 2), stations, k -> BOARD.equals(k) ? methods : List.of());
+            assertEquals(allow, order.getLastPlan().success);
+            queue.replanAll(Map.of(SMD, 2), stations, k -> BOARD.equals(k) ? methods : List.of());
+            assertTrue(order.getLastPlan().success);
+        }
+    }
+
+    @Test
+    void wildcardOnlyPatternDoesNotTurnOnSubstitutionWhenReopened() {
+        var log = ItemKey.of("test:tree", ItemKey.WILDCARD_META);
+        var step = method("gt:log", MACHINE, -1, consumed(log, 1));
+        var methods = List.of(step);
+        var open = new PatternInputs(step, methods, null);
+        var strict = new PatternInputs(step, methods, open.toggleOres().pin()).toggleOres();
+        var after = new PatternInputs(step, methods, strict.pin());
+        assertFalse(after.allowOres);
+        assertEquals(ItemKey.of("test:tree"), after.get(0));
+        assertFalse(narrowStepToPinnedInputs(step, strict.pin()).inputs.get(0).accepts(ItemKey.of("test:tree", 2)));
+        assertTrue(narrowStepToPinnedInputs(step, after.toggleOres().pin()).inputs.get(0).accepts(ItemKey.of("test:tree", 2)));
+    }
+
+    @Test
+    void onlySingleSlotMachineVariantsAreListedEvenWithoutStockAndTheySwitchTheWholeRecipe() {
+        ItemKey helium = ItemKey.of("test:helium");
+        ItemKey nak = ItemKey.of("test:nak");
+        IngredientSpec pump = consumed(ItemKey.of("test:pump"), 1);
+        var a = method("gt:0", MACHINE, -1, CAPS, consumed(helium, 1), pump);
+        var b = method("gt:1", MACHINE, -1, CAPS, consumed(nak, 1), pump);
+        IngredientSpec invalid = consumed(ItemKey.of("test:other"), 1);
+        var variants = List.of(a, b, b,
+                method("gt:2", "gt.recipe.mixer", -1, CAPS, invalid, pump),
+                method("gt:3", MACHINE, 6, CAPS, invalid, pump),
+                method("gt:4", MACHINE, -1, consumed(SMD, 2), invalid, pump),
+                method("gt:5", MACHINE, -1, CAPS, consumed(TIN, 1), pump),
+                method("gt:6", MACHINE, -1, CAPS, consumed(ItemKey.of("test:two"), 2), pump),
+                method("gt:7", MACHINE, -1, CAPS, invalid.withConsumptionChance(8000), pump),
+                new RecipeStep("gt:8", RecipeStep.Kind.GT_MACHINE, MACHINE, 2, -1, 40,
+                        List.of(CAPS, invalid, pump), List.of(), false, BOARD, 1,
+                        List.of(new RecipeStep.ItemAmount(nak, 1))));
+        var first = new PatternInputs(a, variants, null).chooseItemDirect(0, CAP, variants);
+        assertFalse(first.canReplace(helium), "Do not offer a drag that changes nothing");
+        assertFalse(first.canReplace(ItemKey.of("test:other")), "No compatible slot");
+        assertFalse(first.canReplace(BOARD), "The displayed output is not a replacement");
+        assertTrue(first.canReplace(nak));
+        assertFalse(first.changesInput(0, nak));
+        assertTrue(first.changesInput(1, nak));
+        var choices = first.choices(1, List.of());
+        assertEquals(List.of(helium, nak), choices.stream().map(PatternInputs.Choice::item).toList());
+        var switched = first.choose(1, choices.get(1), variants);
+        assertSame(b, switched.step);
+        assertEquals(CAP, switched.get(0));
+        assertFalse(matchesExactRecipe(a, switched.pin()));
+        assertTrue(matchesExactRecipe(b, switched.pin()));
+        assertFalse(switched.allowOres);
+        assertNull(switched.chooseItemDirect(1, ItemKey.of("test:other"), variants));
+        var restored = new PatternInputs(b, variants, switched.pin());
+        assertEquals(nak, restored.get(1));
+        assertSame(a, restored.chooseItemDirect(1, helium, variants).step);
+        assertEquals(CAP, restored.get(0));
+    }
+
+    @Test
+    void treeSaveLocksTheChosenStockNotTheFirstOption(@TempDir Path dir) {
+        var step = method("gt:stock", MACHINE, -1, CAPS, consumed(TIN, 144));
+        var stations = List.of(WorldStation.gtMachine(new BlockPos3(1, 64, 0), MACHINE, "MV", 2, 1, -1));
+        var queue = new ProductionQueue();
+        queue.useSuccessfulRecipeWorld(dir.resolve("world.json").toFile());
+        queue.addManualTreeEntry(BOARD, null, 1, PinnedRecipeSpec.encodeIndexedChoice(step));
+        var order = queue.getSelectedEntry();
+        queue.replanAll(Map.of(CAP, 2, TIN, 144), stations, k -> BOARD.equals(k) ? List.of(step) : List.of());
+        assertTrue(order.getLastPlan().success);
+        assertEquals(1, queue.saveTreePatterns(order, order.getLastPlan().rootTree, BOARD, null));
+        String pin = queue.patternFor(BOARD);
+        assertEquals(List.of(CAP), narrowStepToPinnedInputs(step, pin).inputs.get(0).alternatives);
+        assertFalse(new PatternInputs(step, List.of(step), pin).allowOres);
+        queue.replanAll(Map.of(SMD, 2, TIN, 144), stations, k -> BOARD.equals(k) ? List.of(step) : List.of());
         assertFalse(order.getLastPlan().success);
     }
 }

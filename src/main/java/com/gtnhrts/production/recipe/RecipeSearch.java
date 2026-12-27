@@ -114,6 +114,8 @@ final class RecipeSearch {
     private List<RecipeStep> recipesFor(ItemKey item) {
         checkCancelled();
         return recipesByTarget.computeIfAbsent(item, key -> {
+            // 只有工序候选被限制。此前的真实库存、工具及前序产出仍照常扣用。
+            if (ProductionQueue.stockOnly(pinnedRecipes, key)) return List.of();
             List<RecipeStep> recipes = recipeSource.enabledProductionRecipes(key);
             return key.isFluid() && lookupPinned(key) == null ? FluidSupply.automaticSources(key, recipes) : recipes;
         });
@@ -2850,6 +2852,11 @@ final class RecipeSearch {
     }
 
     private RecipeTreeNode shortage(ItemKey target, int needed, int have, boolean catalyst) {
+        if (ProductionQueue.stockOnly(pinnedRecipes, target)) {
+            return RecipeTreeNode.missingLeaf(target, needed, have, catalyst,
+                    RtsI18n.zhEn("只用库存，缺少 ", "Stock only, short by ") + Math.max(0, needed - have)
+                            + (target.isFluid() ? " L" : ""));
+        }
         if (pinnedRecipes.containsKey(ProductionQueue.MANUAL_TREE_KEY) && lookupPinned(target) == null) {
             return RecipeTreeNode.missingLeaf(target, needed, have, catalyst, PlanDiagnostics.missingPatternReason());
         }

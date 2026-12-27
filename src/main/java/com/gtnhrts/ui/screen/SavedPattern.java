@@ -51,7 +51,8 @@ final class SavedPattern {
 
     String recipePin() { return pattern.pin(); }
     ProductionQueue.Pattern snapshot() { return pattern; }
-    boolean preferred() { return pattern.preferred(); }
+    boolean preferred() { return pattern.preferred() && !pattern.paused(); }
+    boolean paused() { return pattern.paused(); }
     boolean fromNei() { return pattern.fromNei(); }
 
     static ActionConfirmation deletion(String name, boolean fromNei, Runnable accept) {

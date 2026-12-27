@@ -198,6 +198,22 @@ public final class ProductionPlanner {
         return PlanDiagnostics.failure(target, count, needed, produceAdditional, initialCopy, precomputedDiagTree);
     }
 
+    /**
+     * 整单缺料时按同一份库存、做法和设备重新试算。不能拿某一项原料的比例去缩放整棵树，
+     * 多道工序可能共用材料或整批产出。只提供已完整通过规划的数量，开工时照常复核。
+     */
+    public static int smallerOrder(int requested, java.util.function.IntPredicate canMake, BooleanSupplier cancelled) {
+        if (requested <= 1 || cancelled.getAsBoolean() || !canMake.test(1)) return 0;
+        int possible = 1, upper = requested;
+        while (possible + 1 < upper) {
+            if (cancelled.getAsBoolean()) return 0;
+            int middle = possible + (upper - possible) / 2;
+            if (canMake.test(middle)) possible = middle;
+            else upper = middle;
+        }
+        return cancelled.getAsBoolean() ? 0 : possible;
+    }
+
     /** 空白树只提供选配方的入口。未选成品时没有实际用料，不把成品本身列为缺料。 */
     static ProductionPlan waitingForSelection(ItemKey target, int count, int needed, Map<ItemKey, Integer> stock) {
         String prompt = RtsI18n.zhEnf("%s 缺少样板，点「＋」为本单选择做法。", "No pattern for %s. Use + to choose a method for this order.", target.displayName);

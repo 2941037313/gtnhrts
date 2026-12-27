@@ -18,6 +18,18 @@ public final class ProductionQueue {
     // 物品键都以 @数字 结尾。把全局模式放入规划快照，防止缓存和后台任务混用两种规则。
     private boolean requirePatterns;
     static final String MANUAL_TREE_KEY = "gtnhrts.manual-tree";
+    private static final String STOCK_ONLY = "gtnhrts.stock-only/";
+    private static final String PAUSED = "gtnhrts.paused/";
+
+    public static boolean stockOnly(Map<String, String> pins, ItemKey item) {
+        if (pins == null || item == null) return false;
+        return stockRule(pins, item.canonicalKey()) || item.meta != ItemKey.WILDCARD_META
+                && stockRule(pins, item.registryId + "@" + ItemKey.WILDCARD_META);
+    }
+
+    private static boolean stockRule(Map<String, String> pins, String key) {
+        return "1".equals(pins.get(STOCK_ONLY + key)) || "1".equals(pins.get(PAUSED + key));
+    }
 
     public static final class QueueEntry {
         public final String entryId;
@@ -128,6 +140,14 @@ public final class ProductionQueue {
             return (pinnedRecipeOverride != null && item.equals(target)) || routePins.containsKey(item.canonicalKey());
         }
 
+        /** 1 强制用现货，0 临时解除成品样板中的现货限制。与做法一起随草稿及队列保存。 */
+        public void setStockOnly(ItemKey item, boolean enabled) {
+            if (item == null || item.equals(target) || isToolUpgrade()) return;
+            routePins.remove(item.canonicalKey());
+            routePins.put(STOCK_ONLY + item.canonicalKey(), enabled ? "1" : "0");
+            lastPlan = null;
+        }
+
         /** 同一订单中，同种物品共用一条手选路线。清除后按当前模式决定是否自动补全。 */
         public void setRoutePin(ItemKey item, String pin) {
             // 改选或撤销成品配方时，同时替换从下单入口带来的选择。
@@ -135,7 +155,7 @@ public final class ProductionQueue {
             String key = item.canonicalKey();
             pin = normalizePin(pin);
             String previous = pin == null ? routePins.remove(key) : routePins.put(key, pin);
-            if (!java.util.Objects.equals(previous, pin)) lastPlan = null;
+            if (routePins.remove(STOCK_ONLY + key) != null || !java.util.Objects.equals(previous, pin)) lastPlan = null;
         }
 
         public void setLastPlan(ProductionPlan plan) {
@@ -270,7 +290,21 @@ public final class ProductionQueue {
     public void protectExecutingEntries(java.util.function.Predicate<QueueEntry> predicate) {
         executing = java.util.Objects.requireNonNull(predicate);
     }
-    public record Pattern(String key, String pin, boolean fromNei, boolean preferred) {}
+    public record Pattern(String key, String pin, boolean fromNei, boolean preferred, boolean paused) {
+        public Pattern(String key, String pin, boolean fromNei, boolean preferred) {
+            this(key, pin, fromNei, preferred, false);
+        }
+    }
+
+    public boolean setPatternPaused(Pattern expected, boolean paused) {
+        return recipeWorld != null && library.pause(expected, paused);
+    }
+
+    public boolean isPatternPaused(ItemKey item) {
+        var keys = library.pausedProducts();
+        return item != null && !keys.isEmpty() && (keys.contains(item.canonicalKey())
+                || keys.contains(item.registryId + "@" + ItemKey.WILDCARD_META));
+    }
     private final RecipePatterns library = new RecipePatterns(this::patternsChanged);
     private File recipeWorld;
     private File toolFile;
@@ -334,14 +368,20 @@ public final class ProductionQueue {
     }
 
     public boolean savePatterns(Map<ItemKey, String> batch) {
-        if (batch == null || batch.isEmpty()) return true;
+        return savePatterns(batch, Map.of());
+    }
+
+    private boolean savePatterns(Map<ItemKey, String> batch, Map<ItemKey, String> remove) {
+        if (batch == null || batch.isEmpty()) return remove.isEmpty();
         Map<String, String> selected = new LinkedHashMap<>();
         for (var e : batch.entrySet()) {
             String pin = e.getValue();
             if (e.getKey() == null || !savablePattern(pin)) return false;
             selected.put(e.getKey().canonicalKey(), pin);
         }
-        return recipeWorld != null && library.save(selected);
+        Map<String, String> deletes = new LinkedHashMap<>();
+        remove.forEach((item, pin) -> deletes.put(item.canonicalKey(), pin));
+        return recipeWorld != null && library.save(selected, deletes);
     }
 
     private boolean savablePattern(String pin) {
@@ -366,7 +406,40 @@ public final class ProductionQueue {
 
     /** 显式保存当前节点和这条分支中本单手选的步骤，成功后才解除对应的临时选择。 */
     public int saveTreePatterns(QueueEntry entry, RecipeTreeNode node, ItemKey target, String selected) {
-        if (entry == null || node == null || target == null) return 0;
+        return saveTreePatterns(entry, node, target, selected, Map.of());
+    }
+
+    /** 确认框只列这次改成现货、有单独样板、且仍在当前分支上的材料。 */
+    public Map<ItemKey, String> stockOnlyDeletions(QueueEntry entry, RecipeTreeNode node) {
+        Map<ItemKey, String> result = new LinkedHashMap<>();
+        if (entry != null && node != null) {
+            var existing = PinnedRecipeSpec.stockOnlyInputs(patternFor(node.item));
+            for (var item : editedStockInputs(entry, node)) {
+                if (existing.contains(item.canonicalKey())) continue;
+                String pin = patternFor(item);
+                if ("1".equals(entry.routePins.get(STOCK_ONLY + item.canonicalKey())) && pin != null) result.put(item, pin);
+            }
+        }
+        return Collections.unmodifiableMap(result);
+    }
+
+    private static java.util.Set<ItemKey> editedStockInputs(QueueEntry entry, RecipeTreeNode node) {
+        var inputs = new java.util.LinkedHashSet<ItemKey>();
+        if (entry.routePins.isEmpty()) return inputs;
+        var pending = new java.util.ArrayDeque<>(node.children);
+        while (!pending.isEmpty()) {
+            var child = pending.removeFirst();
+            if (child.item == null || child.item.equals(entry.target)) continue;
+            String key = child.item.canonicalKey();
+            if (entry.routePins.containsKey(STOCK_ONLY + key) || entry.routePins.containsKey(key)) inputs.add(child.item);
+            pending.addAll(child.children);
+        }
+        return inputs;
+    }
+
+    public int saveTreePatterns(QueueEntry entry, RecipeTreeNode node, ItemKey target, String selected,
+                                Map<ItemKey, String> confirmedDeletes) {
+        if (entry == null || node == null || target == null || confirmedDeletes == null) return 0;
         if (selected == null) {
             if (node.recipe == null) return 0;
             String current = lookupPinnedValue(getEffectivePinnedRecipes(entry), target);
@@ -375,25 +448,41 @@ public final class ProductionQueue {
                     ? current : PinnedRecipeSpec.encodeIndexedChoice(node.recipe);
         }
         Map<ItemKey, String> batch = new LinkedHashMap<>();
-        batch.put(target, selected);
-        // 从选方菜单改成另一张配方时，画面仍然显示旧分支，不能把它的材料做法一并写入。
-        if (PinnedRecipeSpec.matchesExactRecipe(node.recipe, selected)) {
-            collectManualInputs(entry, node, batch);
+        // 换成另一条做法时，画面仍然显示旧分支，不能把旧用料一并写入。
+        boolean current = PinnedRecipeSpec.matchesExactRecipe(node.recipe, selected);
+        var edited = current ? editedStockInputs(entry, node) : java.util.Set.<ItemKey>of();
+        var only = new java.util.LinkedHashSet<>(PinnedRecipeSpec.stockOnlyInputs(selected));
+        for (var material : edited) {
+            String key = material.canonicalKey();
+            if ("1".equals(entry.routePins.get(STOCK_ONLY + key))) only.add(key);
+            else only.remove(key);
         }
-        if (!savePatterns(batch)) return 0;
+        if (!confirmedDeletes.isEmpty() && (!current || !stockOnlyDeletions(entry, node).equals(confirmedDeletes)))
+            return 0;
+        String pattern = current ? PinnedRecipeSpec.patternFromTree(node, selected) : selected;
+        batch.put(target, PinnedRecipeSpec.withStockOnlyInputs(pattern, only));
+        if (current && !collectManualInputs(entry, node, batch)) return 0;
+        if (!savePatterns(batch, confirmedDeletes)) return 0;
         for (ItemKey item : batch.keySet()) entry.setRoutePin(item, null);
+        for (ItemKey item : edited) entry.routePins.remove(STOCK_ONLY + item.canonicalKey());
+        entry.setLastPlan(null);
         return batch.size();
     }
 
-    private void collectManualInputs(QueueEntry entry, RecipeTreeNode parent, Map<ItemKey, String> batch) {
+    private boolean collectManualInputs(QueueEntry entry, RecipeTreeNode parent, Map<ItemKey, String> batch) {
         for (RecipeTreeNode child : parent.children) {
             if (child == null || child.item == null) continue;
             String choice = entry.routePins.get(child.item.canonicalKey());
             if (choice != null && child.recipe != null && !PinnedRecipeSpec.matchesExactRecipe(child.recipe, choice))
                 continue; // 改过做法但尚未复算，不能继续保存旧分支下面的手选步骤。
-            if (savablePattern(choice)) batch.putIfAbsent(child.item, choice);
-            collectManualInputs(entry, child, batch);
+            if (savablePattern(choice)) {
+                String pattern = PinnedRecipeSpec.patternFromTree(child, choice);
+                if (pattern == null) return false;
+                batch.putIfAbsent(child.item, pattern);
+            }
+            if (!collectManualInputs(entry, child, batch)) return false;
         }
+        return true;
     }
 
     public boolean removePattern(String key, String expected) {
@@ -674,16 +763,32 @@ public final class ProductionQueue {
     }
 
     public Map<String, String> getEffectivePinnedRecipes(ItemKey target, int orderCount) {
-        return getEffectivePinnedRecipes(null);
+        return planningPins(target == null ? patterns() : withStockRules(patterns(), target, Map.of()));
     }
 
     public Map<String, String> getEffectivePinnedRecipes(QueueEntry entry) {
-        return planningPins(entry == null ? patterns() : manualPinsFor(entry));
+        return planningPins(entry == null ? patterns() : manualPinsFor(entry),
+                entry != null && entry.target != null && entry.hasRoutePin(entry.target) ? entry.target : null);
     }
 
     /** 旧断点可能带有上次的开关状态。保留原来的指定配方，按当前设置重新检查。 */
     public Map<String, String> planningPins(Map<String, String> chosen) {
+        return planningPins(chosen, null);
+    }
+
+    private Map<String, String> planningPins(Map<String, String> chosen, ItemKey explicitProduct) {
         Map<String, String> pins = disabledRecipes.activePins(chosen);
+        var paused = library.pausedProducts();
+        if (!paused.isEmpty() || pins.keySet().stream().anyMatch(k -> k.startsWith(PAUSED))) {
+            pins = new LinkedHashMap<>(pins);
+            // 断点重算要以世界当前状态为准。主动编辑成品本身时仍可查看它的树。
+            pins.keySet().removeIf(k -> k.startsWith(PAUSED));
+            for (String key : paused) {
+                if (explicitProduct != null && key.equals(explicitProduct.canonicalKey())) continue;
+                pins.remove(key);
+                pins.put(PAUSED + key, "1");
+            }
+        }
         if (pins.containsKey(MANUAL_TREE_KEY) != requirePatterns) {
             pins = new LinkedHashMap<>(pins);
             if (requirePatterns) pins.put(MANUAL_TREE_KEY, "1");
@@ -699,15 +804,36 @@ public final class ProductionQueue {
     }
 
     private Map<String, String> manualPinsFor(QueueEntry entry) {
-        if (!entry.isToolUpgrade() && entry.pinnedRecipeOverride == null && entry.routePins.isEmpty()) return patterns();
+        if (!entry.isToolUpgrade() && entry.pinnedRecipeOverride == null && entry.routePins.isEmpty())
+            return withStockRules(patterns(), entry.target, Map.of());
         // 自动和手动树使用同一套样板。本单手选只覆盖当前订单。
         Map<String, String> manual = new LinkedHashMap<>(patterns());
         if (entry.target != null && entry.pinnedRecipeOverride != null) {
             manual.put(entry.target.canonicalKey(), entry.pinnedRecipeOverride);
         }
-        manual.putAll(entry.routePins);
+        entry.routePins.forEach((key, value) -> { if (!key.startsWith(STOCK_ONLY)) manual.put(key, value); });
         for (ToolReplacement step : entry.replacements) manual.put(step.result().canonicalKey(), step.recipeId());
-        return manual;
+        return withStockRules(manual, entry.target, entry.routePins);
+    }
+
+    private static Map<String, String> withStockRules(Map<String, String> pins, ItemKey target, Map<String, String> edits) {
+        if (target == null) return pins;
+        var saved = PinnedRecipeSpec.stockOnlyInputs(lookupPinnedValue(pins, target));
+        if (saved.isEmpty() && edits.keySet().stream().noneMatch(key -> key.startsWith(STOCK_ONLY))) return pins;
+        var keys = new java.util.LinkedHashSet<>(saved);
+        edits.forEach((key, value) -> {
+            if (!key.startsWith(STOCK_ONLY)) keys.remove(key);
+            else if ("1".equals(value)) keys.add(key.substring(STOCK_ONLY.length()));
+            else keys.remove(key.substring(STOCK_ONLY.length()));
+        });
+        keys.remove(target.canonicalKey());
+        if (keys.isEmpty()) return pins;
+        var result = new LinkedHashMap<>(pins);
+        for (String key : keys) {
+            result.remove(key);
+            result.put(STOCK_ONLY + key, "1");
+        }
+        return result;
     }
 
     public int indexOfEntryId(String entryId) {
@@ -850,7 +976,7 @@ public final class ProductionQueue {
     }
 
     public static String lookupPinnedValue(Map<String, String> pins, ItemKey target) {
-        if (pins == null || pins.isEmpty() || target == null) return null;
+        if (pins == null || pins.isEmpty() || target == null || stockOnly(pins, target)) return null;
         String exact = pins.get(target.canonicalKey());
         if (exact != null && !exact.isEmpty()) return exact;
 

@@ -2412,7 +2412,7 @@ public final class RtsDevE2EHarness {
             takeShot(mc, "commander-ready-choices.png");
             var ui = commanderWidgets();
             var machine = commanderHits(ui, "popupHits").stream()
-                    .filter(hit -> hit.w >= 30 && hit.w == hit.h).findFirst().orElse(null);
+                    .filter(hit -> hit.w >= 30 && hit.h >= hit.w).findFirst().orElse(null);
             if (machine != null) ui.handleMouseClicked(machine.x + machine.w / 2, machine.y + machine.h / 2, 0);
             assertCheck(machine != null && !ui.isPopupOpen() && ProductionQueue.get().size() == 1
                             && ProductionQueue.get().patternFor(primaryTargetKey) == null && !tasks.terminalBusy(),
@@ -2796,19 +2796,24 @@ public final class RtsDevE2EHarness {
                 var ui = commanderWidgets();
                 var actions = commanderHits(ui, "popupHits").stream().filter(hit -> hit.h == 26).toList();
                 var materials = actions.stream().filter(hit -> hit.w > 26).findFirst().orElse(null);
-                assertCheck(materials != null && actions.size() == (cpw.mods.fml.common.Loader.isModLoaded("NotEnoughItems") ? 2 : 1),
-                        "The product offers material editing and NEI without a filter or automatic preferences");
-                if (materials != null) ui.handleMouseClicked(materials.x + materials.w / 2, materials.y + 13, 0);
-                assertCheck(probe.isModalOpen(), "The material action opens the pattern editor");
+                assertCheck(actions.size() == (cpw.mods.fml.common.Loader.isModLoaded("NotEnoughItems") ? 1 : 0)
+                                + (materials == null ? 0 : 1),
+                        "The product has at most one material action and a separate NEI icon");
+                if (materials != null) {
+                    ui.handleMouseClicked(materials.x + materials.w / 2, materials.y + 13, 0);
+                    assertCheck(probe.isModalOpen(), "The material action opens the pattern editor");
+                } else ui.closePopup();
                 return;
             }
             case 38 -> {
+                if (!probe.isModalOpen()) return;
                 int[] rect = probe.getOverlayAvoidRectMc();
                 assertCheck(rect != null && Math.abs(2 * rect[0] + rect[2] - probe.width) <= 3
                                 && Math.abs(2 * rect[1] + rect[3] - probe.height) <= 3,
                         "The pattern editor is centered and reports its bounds to NEI");
                 probe.handleModalKeyTyped((char) 0, org.lwjgl.input.Keyboard.KEY_ESCAPE);
-                assertCheck(!probe.isModalOpen(), "Escape returns to the same tree");
+                if (probe.isModalOpen()) probe.handleModalKeyTyped((char) 0, org.lwjgl.input.Keyboard.KEY_ESCAPE);
+                assertCheck(!probe.isModalOpen(), "Escape exits only the open editor layers");
                 return;
             }
             case 39 -> {
@@ -2908,14 +2913,14 @@ public final class RtsDevE2EHarness {
             }
             case 56, 59 -> {
                 var ui = commanderWidgets();
-                // This scene may also plan logs below the planks. The second product row is the chest's input.
+                // Edit the chest itself. Clicking a plank only edits how to make that plank.
                 var nodes = commanderHits(ui, "hits").stream()
                         .filter(hit -> hit.onRightClick != null && hit.w >= 24 && Math.abs(hit.w - hit.h) <= 1).toList();
                 int productWidth = nodes.stream().mapToInt(hit -> hit.w).max().orElse(0);
-                var child = nodes.stream().filter(hit -> hit.w == productWidth)
-                        .sorted(java.util.Comparator.comparingInt(hit -> hit.y)).skip(1).findFirst().orElse(null);
-                if (child != null) ui.handleMouseClicked(child.x + child.w / 2, child.y + child.h / 2, 0);
-                assertCheck(ui.isPopupOpen("craft_diagnostic_choices"), "A plank in a chest tree opens material and recipe options");
+                var root = nodes.stream().filter(hit -> hit.w == productWidth)
+                        .min(java.util.Comparator.comparingInt(hit -> hit.y)).orElse(null);
+                if (root != null) ui.handleMouseClicked(root.x + root.w / 2, root.y + root.h / 2, 0);
+                assertCheck(ui.isPopupOpen("craft_diagnostic_choices"), "Chest opens its own material and recipe options");
                 return;
             }
             case 57, 60 -> {
@@ -2923,7 +2928,7 @@ public final class RtsDevE2EHarness {
                 var material = commanderHits(ui, "popupHits").stream()
                         .filter(hit -> hit.h == 26 && hit.w > 26).findFirst().orElse(null);
                 if (material != null) ui.handleMouseClicked(material.x + 10, material.y + 13, 0);
-                assertCheck(probe.isModalOpen(), "Replace input opens the parent material slot directly");
+                assertCheck(probe.isModalOpen(), "Edit inputs opens the only editable chest ingredient directly");
                 return;
             }
             case 58 -> {

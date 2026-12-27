@@ -278,6 +278,27 @@ class CommanderWidgetTest {
         }
     }
 
+    @Test void patternBadgeDoesNotReplaceTheItemOrFluidDisplayInSingleChildButtons() {
+        var bounds = new CommanderBounds(50, 30, 462, 360);
+        var screen = CommanderWindow.mount(new GuiScreen(), new LiquidWidgets(), bounds, 880, 600,
+                "gtnhrts.dark", k -> k.root.child(VirtualGrid.items(k, k.body, List.of("paused"),
+                        new VirtualGrid.Position(), 34, 34, 30, 2, 2, (icon, saved) -> {},
+                        (saved, w, h, over) -> {}, (saved, w, h, over) -> {}, (saved, button) -> {})));
+        try {
+            var grid = screen.getMainPanel().getChildren().get(0);
+            var button = grid.getChildren().get(0);
+            assertEquals(1, button.getChildren().size());
+            var icon = assertInstanceOf(InventoryGrid.CellIcon.class, button.getChildren().get(0));
+            var layers = icon.getChildren();
+            assertEquals(3, layers.size());
+            assertInstanceOf(com.cleanroommc.modularui.widgets.ItemDisplayWidget.class, layers.get(0));
+            assertInstanceOf(com.cleanroommc.modularui.widgets.FluidDisplayWidget.class, layers.get(1));
+            assertEquals(30, layers.get(2).getArea().width);
+        } finally {
+            close(screen);
+        }
+    }
+
     @Test void orderButtonsAndScrollAreasStaySeparateOnNarrowAndDockedPreviews() {
         try (var loader = Mockito.mockStatic(Loader.class);
              var player = Mockito.mockStatic(MCHelper.class);
@@ -299,20 +320,32 @@ class CommanderWidgetTest {
                 var screen = CommanderWindow.mount(new GuiScreen(), fields, bounds, 1180, 640,
                         "gtnhrts.dark", k -> dialog.build(k, preview, null, events));
                 try {
+                    int start = bounds.x() + bounds.pad(), end = bounds.right() - bounds.pad();
                     int stepY = bounds.y();
-                    while (stepY < bounds.bottom() && !dialog.onStepper(bounds.cx(), stepY)) stepY++;
+                    while (stepY < bounds.bottom() && !dialog.onStepper(start + 12, stepY)) stepY++;
                     assertTrue(stepY > bounds.y() && stepY < bounds.cy());
-                    assertFalse(dialog.onStepper(bounds.cx(), bounds.bottom() - 16));
-                    assertFalse(dialog.acceptsWheel(bounds.cx(), stepY + 10));
-                    assertTrue(dialog.acceptsWheel(bounds.x() + bounds.pad() + 12, stepY + 10));
-                    assertTrue(dialog.acceptsWheel(bounds.right() - bounds.pad() - 12, stepY + 10));
+                    int plus = start + 12;
+                    while (plus < end && dialog.onStepper(plus, stepY)) plus++;
+                    int middle = (start + plus) / 2;
+                    assertTrue(plus - start >= 110, "Leave room for value and both buttons");
+                    assertTrue(end - plus >= 104, "Four presets beside the input on every tested width");
+                    assertFalse(dialog.onStepper(middle, bounds.bottom() - 16));
+                    assertFalse(dialog.acceptsWheel(middle, stepY + 10));
+                    assertTrue(dialog.acceptsWheel(start + 12, stepY + 10));
+                    assertTrue(dialog.acceptsWheel(plus - 12, stepY + 10));
                     fields.registerInput(OrderSheet.INPUT, "1", "", 12);
                     fields.setFocusedInputId(OrderSheet.INPUT);
-                    assertTrue(dialog.acceptsWheel(bounds.cx(), stepY + 10));
-                    assertFalse(dialog.acceptsWheel(bounds.cx(), stepY + 85));
-                    assertFalse(dialog.acceptsWheel(bounds.x() + bounds.pad() + 31, stepY + 10));
-                    click(screen, bounds.x() + bounds.pad() + 14, stepY + 14);
-                    click(screen, bounds.right() - bounds.pad() - 14, stepY + 14);
+                    assertTrue(dialog.acceptsWheel(middle, stepY + 10));
+                    assertFalse(dialog.acceptsWheel(middle, stepY + 85));
+                    assertFalse(dialog.acceptsWheel(start + 31, stepY + 10));
+                    click(screen, start + 14, stepY + 14);
+                    click(screen, plus - 14, stepY + 14);
+                    for (int i = 0; i < 4; i++) {
+                        int x = plus + (2 * i + 1) * (end - plus) / 8;
+                        assertFalse(dialog.acceptsWheel(x, stepY + 10));
+                        click(screen, x, stepY + 14);
+                        Mockito.verify(events).preset(8 << i);
+                    }
                     Mockito.verify(events).adjust(-1);
                     Mockito.verify(events).adjust(1);
                     int bodyW = bounds.w() - 2 * bounds.pad();

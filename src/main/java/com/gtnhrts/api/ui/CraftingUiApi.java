@@ -538,6 +538,37 @@ public final class CraftingUiApi {
         return future;
     }
 
+    /** 仅供合成树上当前选中的失败订单使用。后台试算不占库存，不写入订单或样板。 */
+    public java.util.concurrent.CompletableFuture<Integer> previewSmallerOrder(ProductionQueue.QueueEntry row,
+                                                                             ProductionPlan failed) {
+        var future = new java.util.concurrent.CompletableFuture<Integer>();
+        var mc = Minecraft.getMinecraft();
+        if (row == null || failed == null || failed.success || failed.targetCount < 2 || row.isToolUpgrade()
+                || failed.targetCount != row.getCount() || !failed.target.equals(row.target)
+                || mc == null || mc.theWorld == null || mc.thePlayer == null)
+            return java.util.concurrent.CompletableFuture.completedFuture(0);
+        var feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
+        var stations = new ArrayList<>(StationRegistry.get().getPlanningStations(mc.theWorld, feet));
+        var pins = new LinkedHashMap<>(ProductionQueue.get().getEffectivePinnedRecipes(row));
+        var cell = ItemKeyAdapter.getUniversalFluidCellKey();
+        int generation = ClientWarmupManager.currentSessionGeneration();
+        java.util.function.BooleanSupplier cancelled = () -> future.isCancelled()
+                || generation != ClientWarmupManager.currentSessionGeneration();
+        boolean submitted = ClientWarmupManager.runWorldAsync("smaller-order:" + (++recipeChoiceSerial), () -> {
+            try {
+                int available = ProductionPlanner.smallerOrder(failed.targetCount, quantity ->
+                        ProductionPlanner.planWithPreview(failed.target, quantity, true, failed.initialStockSnapshot,
+                                stations, InGameRecipeSource.get(), pins, cell, feet, null, cancelled).success, cancelled);
+                if (cancelled.getAsBoolean()) future.cancel(false);
+                else future.complete(available);
+            } catch (RuntimeException | LinkageError error) {
+                future.completeExceptionally(error);
+            }
+        });
+        if (!submitted) future.cancel(false);
+        return future;
+    }
+
     public ProductionPlan planCraft(ItemKey target, int count) {
         Minecraft mc = Minecraft.getMinecraft();
         if (mc == null || mc.thePlayer == null || target == null) return null;

@@ -251,7 +251,13 @@ public final class LiquidOverlays {
     private long pinRevision;
     private boolean releaseWindow;
 
-    private ActionConfirmation confirmation;
+    interface Decision {
+        CommanderBounds bounds(int w, int h);
+        void build(CommanderWidgets k, Runnable cancel, Runnable proceed);
+        Runnable accept();
+    }
+
+    private Decision confirmation;
     private boolean resumeQuantity;
 
     private void requestOrderClose(LiquidWidgets ui) {
@@ -273,7 +279,7 @@ public final class LiquidOverlays {
         if (ui != null && qtyInput != null) ui.setFocusedInputId(qtyInput.id);
     }
 
-    void confirm(LiquidWidgets ui, ActionConfirmation decision) {
+    void confirm(LiquidWidgets ui, Decision decision) {
         ui.closePopup();
         ui.setFocusedInputId(null);
         open(Sheet.CONFIRM);
@@ -842,6 +848,10 @@ public final class LiquidOverlays {
         modalWindow.render(owner, ui, bounds, preview, mx, my, 0, k ->
                 orderSheet.build(k, preview, icon, new OrderSheet.Events() {
                     public void close() { requestOrderClose(ui); }
+                    public void preset(int amount) {
+                        setQuantity(amount);
+                        ui.setFocusedInputId(qtyInput.id);
+                    }
                     public void adjust(int direction) {
                         ui.setFocusedInputId(qtyInput.id);
                         adjustQuantity(direction, GuiScreen.isShiftKeyDown(), GuiScreen.isCtrlKeyDown(), fluid);

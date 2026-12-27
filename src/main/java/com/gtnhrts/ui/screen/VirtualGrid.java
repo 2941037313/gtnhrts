@@ -1,6 +1,7 @@
 package com.gtnhrts.ui.screen;
 
 import com.cleanroommc.modularui.api.widget.IWidget;
+import com.cleanroommc.modularui.widget.Widget;
 import com.cleanroommc.modularui.widget.scroll.VerticalScrollData;
 import com.cleanroommc.modularui.widgets.layout.Grid;
 
@@ -91,6 +92,13 @@ class VirtualGrid<T> extends Grid {
                                     int width, int height, int iconSize, int x, int y,
                                     BiConsumer<InventoryGrid.CellIcon, T> bind, Paint<T> paint,
                                     BiConsumer<T, Integer> press) {
+        return items(k, box, entries, position, width, height, iconSize, x, y, bind, paint, null, press);
+    }
+
+    static <T> VirtualGrid<T> items(CommanderWidgets k, CommanderBounds box, List<T> entries, Position position,
+                                    int width, int height, int iconSize, int x, int y,
+                                    BiConsumer<InventoryGrid.CellIcon, T> bind, Paint<T> paint, Paint<T> foreground,
+                                    BiConsumer<T, Integer> press) {
         var grid = new VirtualGrid<>(box, entries, position, width, height);
         grid.populate(cell -> {
             class Tile {
@@ -116,7 +124,13 @@ class VirtualGrid<T> extends Grid {
                 }
             }
             var tile = new Tile();
-            return k.action(width, height, tile::draw, tile::click).child(tile.icon.pos(x, y));
+            var button = k.action(width, height, tile::draw, tile::click).child(tile.icon.pos(x, y));
+            // ButtonWidget 只容纳一个子控件。角标和物品都挂在同一个 CellIcon 上，后画角标。
+            if (foreground != null) tile.icon.child(new Widget<>().size(iconSize).invisible()
+                    .overlay((ctx, left, top, w, h, theme) -> {
+                        if (tile.painted != null) foreground.draw(tile.painted, w, h, button.isHovering());
+                    }));
+            return button;
         });
         return grid;
     }
