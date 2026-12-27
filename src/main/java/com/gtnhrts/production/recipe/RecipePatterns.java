@@ -78,6 +78,8 @@ final class RecipePatterns {
     Map<String, String> defaults() { return defaults; }
     List<ProductionQueue.Pattern> choices() { return choices; }
     Map<String, String> local() { return Collections.unmodifiableMap(data.local); }
+    Map<String, String> nei() { return Collections.unmodifiableMap(data.nei); }
+    File file() { return file; }
 
     void load(File world) {
         file = world == null ? null : new File(world.getParentFile(), world.getName() + ".patterns.json");

@@ -297,6 +297,36 @@ public final class ProductionQueue {
     /** 样板按世界、产物保存。订单里的临时选择优先，不写回样板。 */
     public Map<String, String> patterns() { return library.defaults(); }
     public List<Pattern> patternChoices() { return library.choices(); }
+    public Map<String, String> neiFavorites() { return library.nei(); }
+    public java.io.File patternsFile() { return library.file(); }
+
+    /** 不重进世界重新读取磁盘 *.patterns.json，并清空所有队列与诊断规划的缓存。 */
+    public Map<String, String> reloadPatterns() { return reloadPatterns(false); }
+
+    /** 同上；rebuildRecipes=true 时同步清空游戏内配方索引缓存，使替代材料排序/映射立即生效。 */
+    public Map<String, String> reloadPatterns(boolean rebuildRecipes) {
+        java.io.File file = patternsFile();
+        Map<String, String> before = new LinkedHashMap<>(patterns());
+        if (recipeWorld != null) {
+            library.load(recipeWorld);
+            loadToolPreferences(recipeWorld);
+        }
+        invalidateFrom(0);
+        if (lastDiagnosticEntry != null) lastDiagnosticEntry.setLastPlan(null);
+        if (rebuildRecipes) InGameRecipeSource.get().clearCache();
+        com.gtnhrts.GtnhRtsMod.LOG.info("[RTS] Reloaded {} patterns from {} (rebuildRecipes={})",
+                patterns().size(), file, rebuildRecipes);
+        Map<String, String> diff = new LinkedHashMap<>();
+        for (Map.Entry<String, String> e : patterns().entrySet()) {
+            if (!java.util.Objects.equals(e.getValue(), before.get(e.getKey()))) {
+                diff.put("+" + e.getKey(), e.getValue());
+            }
+        }
+        for (Map.Entry<String, String> e : before.entrySet()) {
+            if (!patterns().containsKey(e.getKey())) diff.put("-" + e.getKey(), e.getValue());
+        }
+        return diff;
+    }
 
     public String patternFor(ItemKey item) {
         return item == null ? null : patterns().get(item.canonicalKey());

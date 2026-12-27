@@ -37,6 +37,7 @@ public final class AiLocalApiServer {
     private final Backend backend;
     private HttpServer server;
     private ExecutorService executor;
+    private AiMcpHandler mcpHandler;
     private volatile int boundPort = -1;
     private volatile String authToken = "";
 
@@ -55,6 +56,11 @@ public final class AiLocalApiServer {
         hs.createContext("/api/v1/status", this::handleStatus);
         hs.createContext("/api/v1/chat", this::handleChat);
 
+        // 内置 MCP（Streamable HTTP / JSON-RPC 2.0）。与 REST 共用端口、鉴权与线程池，
+        // WorkBuddy 只需把 mcp.json 指向 http://127.0.0.1:<port>/mcp 即可直连。
+        mcpHandler = new AiMcpHandler(backend, this.authToken);
+        hs.createContext("/mcp", mcpHandler);
+
         ExecutorService pool = Executors.newFixedThreadPool(4, r -> {
             Thread t = new Thread(r, "gtnhrts-ai-http");
             t.setDaemon(true);
@@ -70,6 +76,10 @@ public final class AiLocalApiServer {
     }
 
     public synchronized void stop() {
+        if (mcpHandler != null) {
+            try { mcpHandler.close(); } catch (Throwable ignored) {}
+            mcpHandler = null;
+        }
         if (server != null) {
             try {
                 server.stop(0);
@@ -100,6 +110,7 @@ public final class AiLocalApiServer {
         out.addProperty("inWorld", backend != null && backend.isInWorld());
         out.addProperty("port", boundPort);
         out.addProperty("authRequired", !authToken.isEmpty());
+        out.addProperty("mcpEndpoint", "/mcp");
         sendJson(ex, 200, out.toString());
     }
 
