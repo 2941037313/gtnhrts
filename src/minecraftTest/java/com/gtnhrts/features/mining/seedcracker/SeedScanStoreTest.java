@@ -1,5 +1,6 @@
 package com.gtnhrts.features.mining.seedcracker;
 
+import com.google.gson.Gson;
 import com.gtnhrts.features.mining.seedcracker.SeedObservations.*;
 import com.gtnhrts.world.BlockPos3;
 import org.junit.jupiter.api.Test;
@@ -21,6 +22,77 @@ class SeedScanStoreTest {
         var scanner = new WorldFeatureScanner();
         scanner.openObservations(directory, key, dimension);
         return scanner;
+    }
+
+    @Test
+    void nonVanillaRecoveryExplainsMissingVerificationInsteadOfPromisingAResult() {
+        var none = GtnhSeedCracker.verificationCheck(false, 1, true, 0);
+        var one = GtnhSeedCracker.verificationCheck(false, 1, true, 1);
+        assertFalse(none.ready());
+        assertTrue(none.guidance().contains("2"));
+        assertFalse(one.ready());
+        assertTrue(one.guidance().contains("1"));
+        assertFalse(GtnhSeedCracker.verificationCheck(false, 1, false, 0).ready());
+        assertTrue(GtnhSeedCracker.verificationCheck(false, 0, true, 2).ready());
+        assertTrue(GtnhSeedCracker.verificationCheck(true, 1, false, 0).ready());
+    }
+
+    @Test
+    void ordinaryTerrainCanUseAvailableVeinsOrRequestNearbyBiomeSamples() {
+        var noSamples = GtnhSeedCracker.verificationCheck(true, 0, true, 0);
+        assertFalse(noSamples.ready());
+        assertEquals(noSamples, GtnhSeedCracker.verificationCheck(true, 0, false, 0));
+        assertNotEquals(noSamples, GtnhSeedCracker.verificationCheck(false, 0, true, 0));
+        assertTrue(GtnhSeedCracker.verificationCheck(true, 0, true, 2).ready());
+    }
+
+    @Test
+    void radarSurvivesReconnectWithoutAddingSolverInputsOrSharingAcrossDimensions() {
+        var scanner = open(WORLD, 0);
+        var data = scanner.snapshot(0);
+        var center = new BiomeObs(-8, 24, 129);
+        var heights = new byte[256];
+        heights[15 * 16 + 2] = (byte) 245;
+        var sample = new SeedScanStore.RadarChunk(center, heights);
+        var table = new BlockPos3(-14, 40, 31);
+        data.radar = List.of(sample);
+        data.tables = List.of(table);
+        scanner.restore(data);
+        scanner.saveObservations(true);
+        var after = open(WORLD, 0);
+        assertEquals(center, after.exploredAt(-1, 1));
+        assertEquals(245, after.surfaceAt(-14, 31));
+        assertEquals(-1, after.surfaceAt(-14, 30));
+        assertEquals(List.of(table), after.enchantingTables());
+        assertTrue(after.getBiomes().isEmpty());
+        assertTrue(open(WORLD, -1).exploredBiomes().isEmpty());
+        assertTrue(open("mp:another.invalid", 0).enchantingTables().isEmpty());
+        after.clear();
+        after.saveObservations(true);
+        assertFalse(Files.exists(SeedScanStore.file(directory, WORLD, 0)));
+    }
+
+    @Test
+    void olderArchivesAndIncompleteHeightTablesKeepTheirSolverEvidence() throws Exception {
+        var scanner = open(WORLD, 0);
+        scanner.addManualStructure(village);
+        var legacy = scanner.snapshot(0);
+        legacy.radar = null;
+        legacy.tables = null;
+        var path = SeedScanStore.file(directory, WORLD, 0);
+        var json = new Gson();
+        Files.writeString(path, json.toJson(legacy));
+        var restored = open(WORLD, 0);
+        assertTrue(restored.manual(village));
+        assertTrue(restored.exploredBiomes().isEmpty());
+        var sample = new SeedScanStore.RadarChunk(new BiomeObs(8, 8, 32), new byte[256]);
+        sample.heights = "!".repeat(344);
+        legacy.radar = List.of(sample);
+        Files.writeString(path, json.toJson(legacy));
+        restored = open(WORLD, 0);
+        assertEquals(32, restored.exploredAt(0, 0).biomeId);
+        assertEquals(-1, restored.surfaceAt(8, 8));
+        assertTrue(restored.manual(village));
     }
 
     @Test

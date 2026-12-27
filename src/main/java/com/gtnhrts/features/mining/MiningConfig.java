@@ -6,6 +6,11 @@ import com.gtnhrts.client.RtsI18n;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
+import java.io.IOException;
+import java.nio.file.AtomicMoveNotSupportedException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.Properties;
@@ -41,6 +46,7 @@ public final class MiningConfig {
     private static File configDir;
     private static File cfgFile;
     private static File seedFile;
+    private static boolean seedsOnDisk;
     private static volatile ExplorationPreferences exploration = ExplorationPreferences.DEFAULT;
 
     public static ExplorationPreferences exploration() { return exploration; }
@@ -122,9 +128,11 @@ public final class MiningConfig {
         }
 
         savedSeeds.clear();
+        seedsOnDisk = false;
         if (seedFile.exists()) {
             try (FileInputStream in = new FileInputStream(seedFile)) {
                 savedSeeds.load(in);
+                seedsOnDisk = true;
             } catch (Exception e) {
                 GtnhRtsMod.LOG.warn("Failed to load oresim_seeds.properties: {}", e.getMessage());
             }
@@ -214,6 +222,20 @@ public final class MiningConfig {
         return MiningSeed.read(savedSeeds, worldKey);
     }
 
+    static synchronized boolean recoveredOre(String key) {
+        return MiningSeed.recoveredOre(savedSeeds, key);
+    }
+
+    static synchronized boolean saved(String key, long value, boolean oreOnly) {
+        if (!seedsOnDisk || key.isEmpty()) return false;
+        var saved = MiningSeed.read(savedSeeds, key);
+        return saved != null && saved.value() == value && saved.oreOnly() == oreOnly;
+    }
+
+    static synchronized void saveRecovered(String key, long value, boolean full) {
+        if (MiningSeed.storeRecovered(savedSeeds, key, value, full)) flushSeeds();
+    }
+
     public static synchronized void saveSeed(String worldKey, long seed) {
         if (worldKey == null || worldKey.isEmpty()) return;
         MiningSeed.storeWorldSeed(savedSeeds, worldKey, seed);
@@ -234,11 +256,31 @@ public final class MiningConfig {
     }
 
     private static void flushSeeds() {
+        seedsOnDisk = false;
         if (seedFile == null) return;
-        try (FileOutputStream out = new FileOutputStream(seedFile)) {
-            savedSeeds.store(out, "GTNH RTS OreSim Saved World Seeds");
+        try {
+            writeSeeds(seedFile.toPath(), savedSeeds);
+            seedsOnDisk = true;
         } catch (Exception e) {
             GtnhRtsMod.LOG.warn("Failed to save oresim_seeds.properties: {}", e.getMessage());
+        }
+    }
+
+    static void writeSeeds(Path path, Properties seeds) throws IOException {
+        Path directory = path.toAbsolutePath().getParent();
+        Files.createDirectories(directory);
+        Path tmp = Files.createTempFile(directory, "oresim-", ".tmp");
+        try {
+            try (var out = Files.newOutputStream(tmp)) {
+                seeds.store(out, "GTNH RTS OreSim Saved World Seeds");
+            }
+            try {
+                Files.move(tmp, path, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+            } catch (AtomicMoveNotSupportedException unsupported) {
+                Files.move(tmp, path, StandardCopyOption.REPLACE_EXISTING);
+            }
+        } finally {
+            Files.deleteIfExists(tmp);
         }
     }
 

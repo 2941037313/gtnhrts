@@ -131,11 +131,41 @@ public final class GtnhSeedCracker {
             return RtsI18n.zhEn("缺少可定位的结构，可手填本维度种子。", "No anchor structure. Enter this dimension’s seed.");
         }
         return switch (state) {
-            case NEED_ANCHOR -> RtsI18n.zhEn("请找村庄水井、雪屋或柳条人。", "Find a village well, igloo or wicker man.");
-            case NEED_MORE -> RtsI18n.zhEn("请再找一处村庄、神殿或 AE2 陨石。", "Find another village, temple or AE2 meteorite.");
+            case NEED_ANCHOR -> RtsI18n.zhEn("靠近村庄水井、雪屋或柳条人，再扫描。", "Scan near a village well, igloo or wicker man.");
+            case NEED_MORE -> RtsI18n.zhEn("换个地点扫描另一座村庄、神殿或 AE2 陨石。", "Scan a different village, temple or AE2 meteorite.");
             case READY -> RtsI18n.zhEn("结构样本已足够，可以开始反推。", "Enough structures to start recovery.");
             case TERRAIN_CONFLICT -> terrainConflictMessage();
         };
+    }
+
+    public record StartCheck(boolean ready, String guidance) {}
+
+    /** 和执行时的核验条件保持一致，避免非原版地形只有结构样本却一直显示“可启动”。 */
+    public StartCheck checkStart(World world, List<StructureObs> structures, int biomeCount,
+                                 DimensionVeinPool pool, int usable) {
+        if (world == null || world.provider == null) {
+            return new StartCheck(false, RtsI18n.zhEn("请先进入世界。", "Enter a world first."));
+        }
+        var terrain = scanner.getTerrain();
+        var state = GtnhSeedCrackerMath.readiness(structures, terrain.conflict());
+        if (state != GtnhSeedCrackerMath.Readiness.READY) return new StartCheck(false, guidance(state));
+        WorldType type = world.getWorldInfo() == null ? null : world.getWorldInfo().getTerrainType();
+        boolean vanilla = scanner.dimensionId() == 0 && terrain.allowsVanillaCheck() && usesVanillaBiomes(type);
+        return verificationCheck(vanilla, biomeCount, pool != null && pool.totalWeight > 0, usable);
+    }
+
+    static StartCheck verificationCheck(boolean vanilla, int biomeCount, boolean hasPool, int usable) {
+        if (vanilla && biomeCount > 0) {
+            return new StartCheck(true, RtsI18n.zhEn("结构已足够，可用群系核验。", "Ready for biome verification."));
+        }
+        int missing = VeinEvidence.requiredMatches(0) - usable;
+        if (vanilla && (!hasPool || missing > 0)) {
+            return new StartCheck(false, RtsI18n.zhEn("请扫描附近区块，补充群系样本。", "Scan nearby chunks for biome samples."));
+        }
+        if (!hasPool) return new StartCheck(false, RtsI18n.zhEn("当前维度无法核验矿点，请填入种子。",
+                "No vein data for this dimension. Enter a seed."));
+        if (missing > 0) return new StartCheck(false, RtsI18n.zhEnf("还需扫描 %d 个不同矿点核验。", "Scan %d more distinct veins.", missing));
+        return new StartCheck(true, RtsI18n.zhEn("可核验矿脉，油田仍需完整种子。", "Ready for ores. Oil needs a full seed."));
     }
 
     public boolean isRunning() {
@@ -210,15 +240,15 @@ public final class GtnhSeedCracker {
         }
 
         List<StructureObs> structs = GtnhSeedCrackerMath.validStructures(scanner.getStructures());
-        var readiness = GtnhSeedCrackerMath.readiness(structs, terrain.conflict());
-        if (readiness != GtnhSeedCrackerMath.Readiness.READY) {
-            status = Status.IDLE;
-            statusDetail = guidance(readiness);
-            return false;
-        }
         DimensionVeinPool pool = GtnhOreSimulator.getDimensionPool(world, GtnhOreSimulator.getDimensionName(world));
         List<GtnhVeinObs> veins = usableVeins(pool);
         List<BiomeObs> biomes = scanner.getBiomes();
+        var start = checkStart(world, structs, biomes.size(), pool, veins.size());
+        if (!start.ready()) {
+            status = Status.IDLE;
+            statusDetail = start.guidance();
+            return false;
+        }
         WorldType wt = world.getWorldInfo() == null ? null : world.getWorldInfo().getTerrainType();
 
         Search run = current;

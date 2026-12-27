@@ -2149,7 +2149,7 @@ final class LiquidCommanderPages {
         // 顶部通栏世界种子管理卡片（64 位完整种子 / 48 位底层状态 S48）
         int topH = 66;
         ui.drawCard(x, y, w, topH, false);
-        String info = terrainLabel(st);
+        String info = st.hasSeed ? formatSeedSourceLabel(st.seedSource) + " · " + terrainLabel(st) : terrainLabel(st);
         if (st.evidence.checked() > 0) {
             info += RtsI18n.zhEn(" · 矿脉吻合 ", " · Vein matches ") + st.evidence.matched() + "/" + st.evidence.checked();
             if (st.evidence.predictionRule() == PlacementRule.GT_284) {
@@ -2163,6 +2163,9 @@ final class LiquidCommanderPages {
                 ? RtsI18n.zhEn(" · S48 矿脉预测", " · S48 for ores") : "";
         fBold.draw(fBold.trim(info, w - 28), x + 14, y + 8, st.predictionBlocked ? pal.trmWarn() : pal.ink);
         int inputW = w - 28 - 3 * 34;
+        inOreSeed.placeholder = !st.hasSeed ? RtsI18n.zhEn("完整种子或 S48=数值…", "World seed or S48=value…")
+                : st.savedSeed ? RtsI18n.zhEn("已载入保存的种子，输入可更换…", "Saved seed loaded. Enter another to replace it…")
+                : RtsI18n.zhEn("种子已载入，输入可更换…", "Seed loaded. Enter another to replace it…");
         ui.drawTextInputWithIcon(inOreSeed, x + 14, y + 29, inputW, 28, RtsIcons.Icon.ORESIM);
         int bx = x + 20 + inputW;
         ui.icon(bx, y + 29, 28, RtsIcons.Icon.CHECK, "primary", RtsI18n.zhEn("应用种子", "Apply seed"), mx, my, new Runnable() {
@@ -2242,12 +2245,12 @@ final class LiquidCommanderPages {
         int hintH = compact ? 23 : 34;
         if (!compact) ui.drawRow(x + 14, hintY, leftW - 28, hintH, false, false);
         boolean failed = sc.status == GtnhSeedCracker.Status.FAILED;
-        String recoveryHint = sc.running || failed ? sc.statusDetail : sc.guidance;
+        String recoveryHint = sc.status == GtnhSeedCracker.Status.IDLE ? sc.guidance : sc.statusDetail;
         fReg.draw(fReg.trim(recoveryHint, leftW - 44), x + 22, hintY + (compact ? 3 : 9),
                 !failed && (sc.canStartCrack || sc.running) ? pal.ink : pal.trmWarn());
         if (mx >= x + 14 && mx < x + leftW - 14 && my >= statY && my < hintY + hintH) {
-            ui.deferTooltip(recoveryHint, RtsI18n.zhEn("矿脉仅用于核验候选种子。刷怪笼地牢不参与反推。",
-                    "Veins verify candidates only. Spawner dungeons do not contribute."), mx, my);
+            ui.deferTooltip(recoveryHint, RtsI18n.zhEnf("已扫 %d 个区块。矿点只作核验，刷怪笼地牢不算有效结构。",
+                    "Scanned %d chunks. Veins verify candidates. Spawner dungeons do not count.", sc.scannedChunks), mx, my);
         }
 
         int actY = hintY + hintH + (compact ? 2 : 8);
@@ -2293,9 +2296,9 @@ final class LiquidCommanderPages {
             ui.drawProgressBar(x + 22, progY + 20, leftW - 44, 6, sc.progressFraction, pal.accent);
         } else if (progH >= 16) {
             boolean idle = sc.status == GtnhSeedCracker.Status.IDLE;
-            String detail = idle
+            String detail = idle || sc.status == GtnhSeedCracker.Status.CRACKED || sc.status == GtnhSeedCracker.Status.ORE_ONLY
                     ? RtsI18n.zhEn("已扫区块 ", "Chunks ") + sc.scannedChunks + RtsI18n.zhEn(" · 刷怪笼地牢 ", " · Spawners ") + sc.dungeonCount
-                    : failed ? RtsI18n.zhEn("样本已保留，可核对后重新反推。", "Samples kept. Check them and retry.") : sc.statusDetail;
+                    : failed ? RtsI18n.zhEn("样本已保留，可核对后重新反推。", "Samples kept. Check them and retry.") : sc.guidance;
             fSub.draw(fSub.trim(detail, leftW - 44), x + 22, progY + 3, idle ? pal.muted : pal.ink);
             if (sc.pendingOreSeed != null && progH >= 36)
                 fMono.draw(fMono.trim("S48=" + sc.pendingOreSeed, leftW - 44), x + 22, progY + 20, pal.trmAccentText());

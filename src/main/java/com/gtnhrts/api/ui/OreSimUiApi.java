@@ -37,6 +37,7 @@ public final class OreSimUiApi {
         public final VeinEvidence evidence;
         public final boolean predictionBlocked;
         public final boolean hasSeed;
+        public final boolean savedSeed;
         public final long activeSeed;
         public final MiningManager.SeedSource seedSource;
         public final boolean minerActive;
@@ -70,6 +71,7 @@ public final class OreSimUiApi {
             this.evidence = mgr.getVeinEvidence();
             this.predictionBlocked = mgr.isPredictionBlocked();
             this.hasSeed = hasSeed;
+            this.savedSeed = mgr.hasSavedSeed();
             this.activeSeed = activeSeed;
             this.seedSource = seedSource;
             this.minerActive = minerActive;
@@ -542,9 +544,9 @@ public final class OreSimUiApi {
         var world = Minecraft.getMinecraft().theWorld;
         var pool = world == null ? null : GtnhOreSimulator.getDimensionPool(world, GtnhOreSimulator.getDimensionName(world));
         var usable = cracker.usableVeins(pool);
-        var readiness = GtnhSeedCrackerMath.readiness(structs, scanner.getTerrain().conflict());
-        boolean canStart = readiness == GtnhSeedCrackerMath.Readiness.READY;
-        String guidance = cracker.guidance(readiness);
+        var readiness = cracker.checkStart(world, structs, biomes.size(), pool, usable.size());
+        boolean canStart = readiness.ready();
+        String guidance = readiness.guidance();
         return new SeedCrackerSnapshot(
                 cracker.getStatus(),
                 cracker.getStatus() == GtnhSeedCracker.Status.IDLE ? guidance : cracker.getStatusDetail(),
@@ -576,6 +578,10 @@ public final class OreSimUiApi {
                     "种子数值无效。请检查 64 位整数或 S48 的范围。", "Invalid seed. Check the 64-bit integer or S48 range."));
         }
         if (!applyManualSeed(seed.value(), seed.oreOnly(), persist)) return seedMismatch();
+        if (persist && !MiningManager.get().hasSavedSeed()) {
+            return UiActionResult.ok(RtsI18n.zhEn("种子仅本次生效。请检查服务器地址和配置目录写入权限。",
+                    "Seed applied for this session only. Check the server address and config folder permissions."));
+        }
         if (seed.oreOnly()) {
             return UiActionResult.ok(RtsI18n.zhEn("已为当前维度应用 S48。", "Applied S48 to this dimension."));
         }
@@ -611,6 +617,7 @@ public final class OreSimUiApi {
         int r = Math.max(1, Math.min(8, radiusChunks));
         WorldFeatureScanner scanner = MiningManager.get().getSeedCracker().getScanner();
         int scanned = scanner.scanLoadedChunksNow(mc.theWorld, pcx, pcz, r);
+        if (scanned > 0) scanner.saveObservations(false);
         MiningManager.get().refreshSurvey();
         for (var obs : scanner.getStructures()) {
             if ((obs.type == SeedObservations.StructureType.VILLAGE || obs.type == SeedObservations.StructureType.GTNH_VILLAGE)

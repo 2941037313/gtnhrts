@@ -163,12 +163,21 @@ public final class MiningManager {
         return seedSource;
     }
 
+    public synchronized boolean hasSavedSeed() {
+        return hasSeed && seedSource != SeedSource.OVERWORLD_ORES
+                && MiningConfig.saved(seedKey, activeSeed, seedSource.oreOnly());
+    }
+
     public synchronized void setWorldSeed(long seed, SeedSource source, boolean persist) {
+        activateSeed(seed, source, persist, false);
+    }
+
+    private void activateSeed(long seed, SeedSource source, boolean persist, boolean recovered) {
         seedRevision++;
         this.activeSeed = seed;
         this.hasSeed = true;
         this.seedSource = source != null ? source : SeedSource.MANUAL;
-        recoveredLowBits = false;
+        recoveredLowBits = recovered;
         lastVeinRevision = -1;
         invalidateSimulationCaches();
         refreshSurvey();
@@ -209,11 +218,12 @@ public final class MiningManager {
         VeinEvidence latest = checkVeins(result.seed());
         if (latest.contradictsSeed() || (!full && !latest.supportsSeed())) return false;
 
-        // 老文件未区分手填和自动保存。即使中途使用过临时低位，也保留已有文件中的数值。
-        boolean persist = full && MiningConfig.getSavedSeed(seedKey) == null;
-        setWorldSeed(result.seed(), full ? SeedSource.CRACKED : SeedSource.ORE_ONLY, persist);
-        recoveredLowBits = !full;
-        refreshSurvey();
+        activateSeed(result.seed(), full ? SeedSource.CRACKED : SeedSource.ORE_ONLY, false, !full);
+        if (hasSeed()) {
+            // 连同核验依据一起落盘。重进若证据不足仍暂停预测，不能将自动低位当成手填种子。
+            seedCracker.getScanner().saveObservations(true);
+            MiningConfig.saveRecovered(seedKey, result.seed(), full);
+        }
         return hasSeed();
     }
 
@@ -428,12 +438,12 @@ public final class MiningManager {
         ticksUntilSave = 200;
         SessionSeed previous = sessionSeeds.remove(dimId);
         if (previous != null) {
-            setWorldSeed(previous.value(), previous.source(), false);
-            recoveredLowBits = previous.recovered();
+            activateSeed(previous.value(), previous.source(), false, previous.recovered());
         } else {
             MiningSeed saved = MiningConfig.readSeed(seedKey);
             if (worldKey.startsWith("sp:") && (dimId == 0 || saved == null) && tryAutoDetectSingleplayerSeed()) return;
-            if (saved != null) setWorldSeed(saved.value(), saved.oreOnly() ? SeedSource.ORE_ONLY : SeedSource.SAVED, false);
+            if (saved != null) activateSeed(saved.value(), saved.oreOnly() ? SeedSource.ORE_ONLY : SeedSource.SAVED,
+                    false, MiningConfig.recoveredOre(seedKey));
             else useOverworldOres(world);
         }
     }
@@ -443,6 +453,7 @@ public final class MiningManager {
         if (!MiningSeed.sharesOverworldSeed(currentDimId, provider, standardOrePlanet)) return;
         SessionSeed main = sessionSeeds.get(0);
         if (main != null && main.blocked()) return;
+        if (main == null && MiningConfig.recoveredOre(currentWorldKey)) return;
         MiningSeed source = main == null ? MiningConfig.readSeed(currentWorldKey)
                 : new MiningSeed(main.value(), main.source().oreOnly());
         MiningSeed shared = MiningSeed.sharedOres(currentWorldKey, source);

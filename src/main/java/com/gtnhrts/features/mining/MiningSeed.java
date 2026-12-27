@@ -6,6 +6,7 @@ import java.util.Properties;
 public record MiningSeed(long value, boolean oreOnly) {
     private static final long MASK_48 = (1L << 48) - 1L;
     private static final String CONFIRMED_PREFIX = "confirmed.";
+    private static final String RECOVERED_ORE_PREFIX = "verifiedOre.";
 
     static final String TWILIGHT_PROVIDER = "twilightforest.world.WorldProviderTwilightForest";
 
@@ -44,12 +45,39 @@ public record MiningSeed(long value, boolean oreOnly) {
 
     /** 保留旧版主世界键。维度编号只在同一存档或服务器内唯一。 */
     static String dimensionKey(String world, int dimension) {
-        return dimension == 0 || world.isEmpty() ? world : "dim:" + dimension + ":" + world;
+        if (world == null || world.isEmpty() || "mp:unknown".equals(world) || "sp:default".equals(world)) return "";
+        return dimension == 0 ? world : "dim:" + dimension + ":" + world;
     }
 
     static void remove(Properties saved, String key) {
         saved.remove(key);
         saved.remove(CONFIRMED_PREFIX + key);
+        saved.remove(RECOVERED_ORE_PREFIX + key);
+    }
+
+    static boolean recoveredOre(Properties saved, String key) {
+        String raw = saved.getProperty(key);
+        return raw != null && raw.startsWith("S48=") && raw.equals(saved.getProperty(RECOVERED_ORE_PREFIX + key));
+    }
+
+    /** 仅存已通过矿点核验的自动结果。旧记录、手填值和待人工核对的候选不参加自动替换。 */
+    static boolean storeRecovered(Properties saved, String key, long seed, boolean full) {
+        if (key == null || key.isEmpty()) return false;
+        if (saved.containsKey(key)) {
+            if (!full || !recoveredOre(saved, key)) return false;
+            MiningSeed previous = read(saved, key);
+            if (previous == null || previous.value() != (seed & MASK_48)) return false;
+        }
+        if (full) {
+            storeWorldSeed(saved, key, seed);
+        } else {
+            if ((seed & ~MASK_48) != 0) return false;
+            remove(saved, key);
+            String value = "S48=" + seed;
+            saved.setProperty(key, value);
+            saved.setProperty(RECOVERED_ORE_PREFIX + key, value);
+        }
+        return true;
     }
 
     static MiningSeed read(Properties saved, String key) {
@@ -70,6 +98,7 @@ public record MiningSeed(long value, boolean oreOnly) {
     }
 
     static void storeWorldSeed(Properties saved, String key, long seed) {
+        saved.remove(RECOVERED_ORE_PREFIX + key);
         String value = Long.toString(seed);
         saved.setProperty(key, value);
         if (key.startsWith("mp:") && (seed & ~MASK_48) == 0) {

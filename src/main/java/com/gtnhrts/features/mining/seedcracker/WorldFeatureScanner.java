@@ -52,6 +52,7 @@ import java.util.Set;
 public final class WorldFeatureScanner {
     private static final int MAX_CHUNKS_PER_TICK = 2;
     static final int MAX_BIOME_SAMPLES = 32;
+    private static final int MAX_RADAR_CHUNKS = 8192;
 
     /** 懒加载缓存的客户端模组结构网格参数（VillageNames / Witchery），避免重复反射。 */
     private static volatile int[] cachedVnVillageGrid;
@@ -162,6 +163,10 @@ public final class WorldFeatureScanner {
         data.veins = getGtnhVeins();
         data.biomes = getBiomes();
         data.dungeons = getDungeons();
+        data.radar = new ArrayList<>(exploredBiomes.size());
+        exploredBiomes.forEach((key, center) ->
+                data.radar.add(new SeedScanStore.RadarChunk(center, surfaceHeights.get(key))));
+        data.tables = enchantingTables();
         terrain.copyTo(data);
         return data;
     }
@@ -179,6 +184,23 @@ public final class WorldFeatureScanner {
         for (var v : data.veins) gtnhVeins.put(new VeinCell(v.dimId, v.oreseedX, v.oreseedZ), v);
         biomes.addAll(data.biomes);
         dungeons.addAll(data.dungeons);
+        if (data.radar != null) {
+            for (int i = Math.max(0, data.radar.size() - MAX_RADAR_CHUNKS); i < data.radar.size(); i++) {
+                var sample = data.radar.get(i);
+                if (sample == null || sample.center == null) continue;
+                long key = GtnhOreSimMath.packChunkPos(sample.center.blockX >> 4, sample.center.blockZ >> 4);
+                exploredBiomes.put(key, sample.center);
+                byte[] heights = sample.columns();
+                if (heights != null) surfaceHeights.put(key, heights);
+            }
+        }
+        if (data.tables != null) {
+            for (BlockPos3 table : data.tables) {
+                if (table == null || table.y < 0 || table.y > 255) continue;
+                long key = GtnhOreSimMath.packChunkPos(table.x >> 4, table.z >> 4);
+                enchantRooms.computeIfAbsent(key, ignored -> new ArrayList<>()).add(table);
+            }
+        }
         terrain.restore(data);
         surveyRevision++;
         lastChange = null;
@@ -443,7 +465,7 @@ public final class WorldFeatureScanner {
                 BiomeObs previous = exploredBiomes.get(key);
                 if (previous == null || previous.biomeId != center.biomeID) {
                     exploredBiomes.put(key, new BiomeObs(cx * 16 + 8, cz * 16 + 8, center.biomeID));
-                    if (exploredBiomes.size() > 8192) {
+                    if (exploredBiomes.size() > MAX_RADAR_CHUNKS) {
                         long oldest = exploredBiomes.keySet().iterator().next();
                         exploredBiomes.remove(oldest);
                         surfaceHeights.remove(oldest);

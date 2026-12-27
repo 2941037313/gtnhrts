@@ -3,15 +3,60 @@ package com.gtnhrts.features.mining;
 import com.gtnhrts.features.mining.math.GtnhOreSimMath;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.Properties;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 import static org.junit.jupiter.api.Assertions.*;
 
 class MiningSeedTest {
     private static final String SERVER = "mp:test:25565";
     private static final long LOW_MASK = (1L << 48) - 1;
+
+    @Test
+    void recoveredOreSeedSurvivesRestartAndOnlyItsMatchingFullResultCanUpgradeIt(@TempDir Path dir) throws Exception {
+        var file = dir.resolve("中文 存档/oresim_seeds.properties");
+        var saved = new Properties();
+        assertTrue(MiningSeed.storeRecovered(saved, SERVER, 17, false));
+        MiningConfig.writeSeeds(file, saved);
+        var restart = new Properties();
+        try (var in = Files.newInputStream(file)) {
+            restart.load(in);
+        }
+        assertEquals(new MiningSeed(17, true), MiningSeed.read(restart, SERVER));
+        assertTrue(MiningSeed.recoveredOre(restart, SERVER));
+        assertFalse(MiningSeed.storeRecovered(restart, SERVER, 18, false));
+        assertFalse(MiningSeed.storeRecovered(restart, SERVER, 18, true));
+        long full = (1L << 52) | 17L;
+        assertTrue(MiningSeed.storeRecovered(restart, SERVER, full, true));
+        assertFalse(MiningSeed.recoveredOre(restart, SERVER));
+        MiningConfig.writeSeeds(file, restart);
+        restart.clear();
+        try (var in = Files.newInputStream(file)) {
+            restart.load(in);
+        }
+        assertEquals(new MiningSeed(full, false), MiningSeed.read(restart, SERVER));
+        assertFalse(MiningSeed.storeRecovered(restart, SERVER, 17, false));
+        assertFalse(MiningSeed.storeRecovered(restart, SERVER, 17, true));
+    }
+
+    @Test
+    void manualOreSeedsAndUnknownWorldsDoNotBecomeAutomaticRecords() {
+        var saved = new Properties();
+        assertFalse(MiningSeed.storeRecovered(saved, MiningSeed.dimensionKey("mp:unknown", -1), 0, true));
+        assertFalse(MiningSeed.storeRecovered(saved, MiningSeed.dimensionKey("sp:default", 0), 0, false));
+        assertFalse(MiningSeed.storeRecovered(saved, SERVER, -1, false));
+        assertTrue(MiningSeed.storeRecovered(saved, SERVER, 0, false));
+        MiningSeed.remove(saved, SERVER);
+        assertTrue(saved.isEmpty());
+        saved.setProperty(SERVER, "S48=0");
+        assertFalse(MiningSeed.storeRecovered(saved, SERVER, 0, true));
+        assertFalse(MiningSeed.recoveredOre(saved, SERVER));
+        assertEquals(new MiningSeed(0, true), MiningSeed.read(saved, SERVER));
+    }
 
     @Test
     void acceptsFullNegativeSeedsAndExplicitPartialValuesWithoutHashingNumbers() {

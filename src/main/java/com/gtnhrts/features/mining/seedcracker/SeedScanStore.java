@@ -17,6 +17,7 @@ import java.nio.file.Files;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.util.Base64;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
@@ -51,6 +52,27 @@ final class SeedScanStore {
         }
     }
 
+    /** 仅供雷达展示的近期区块，和用于核验种子的少量独立样本分开保存。 */
+    static final class RadarChunk {
+        BiomeObs center;
+        String heights;
+
+        RadarChunk(BiomeObs center, byte[] columns) {
+            this.center = center;
+            if (columns != null) heights = Base64.getEncoder().encodeToString(columns);
+        }
+
+        byte[] columns() {
+            if (heights == null || heights.length() != 344) return null;
+            try {
+                byte[] columns = Base64.getDecoder().decode(heights);
+                return columns.length == 256 ? columns : null;
+            } catch (IllegalArgumentException invalid) {
+                return null; // 一处高度损坏不能使整份核验记录失效。
+            }
+        }
+    }
+
     static final class Data {
         int version;
         int dimension;
@@ -59,6 +81,9 @@ final class SeedScanStore {
         List<BiomeObs> biomes;
         List<DungeonObs> dungeons;
         List<Long> chunks, rwg, rwg2;
+        // v1 旧文件无这两项，仍可恢复其余结构和矿点。
+        List<RadarChunk> radar;
+        List<BlockPos3> tables;
 
         void validate(int expectedDimension) {
             if (version != 1 || dimension != expectedDimension || structures == null || veins == null
@@ -139,7 +164,8 @@ final class SeedScanStore {
     private long write(Data data, long revision) {
         try {
             if (data.chunks.isEmpty() && data.structures.isEmpty() && data.veins.isEmpty()
-                    && data.biomes.isEmpty() && data.dungeons.isEmpty() && data.rwg.isEmpty() && data.rwg2.isEmpty()) {
+                    && data.biomes.isEmpty() && data.dungeons.isEmpty() && data.rwg.isEmpty() && data.rwg2.isEmpty()
+                    && data.radar.isEmpty() && data.tables.isEmpty()) {
                 Files.deleteIfExists(path);
                 return revision;
             }
