@@ -1,0 +1,4 @@
+# Keep unmodified upstream assets and notices byte-for-byte, including their original line endings.
+src/main/resources/assets/gtnhrts/textures/cozy/**/*.png -text
+src/main/resources/assets/gtnhrts/textures/cozy/font/default.json -text whitespace=cr-at-eol
+src/main/resources/META-INF/licenses/cozyui/LICENSE*.txt -text whitespace=cr-at-eol
