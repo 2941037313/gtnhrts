@@ -1,5 +1,6 @@
 package com.gtnhrts.production.execution.actions;
 
+import com.gtnhrts.production.execution.ProductionRecorder;
 import com.gtnhrts.production.execution.ProductionInventory;
 import com.gtnhrts.world.StorageAccessConfig;
 
@@ -920,6 +921,7 @@ public final class StorageFetchAction implements IExecutionStep {
                         return unknown("抽屉实收超出请求，请核对 " + key.displayName);
                     pendingWithdrawal = null;
                     remainingToTake.computeIfPresent(key, (k, need) -> Math.max(0, need - gained));
+                    recordReceipt(key, gained);
                     totalFetchedCount += key.isFluid() ? 1 + (gained - 1) / 1000 : gained;
                     fetchedAnything = true;
                 }
@@ -1021,6 +1023,7 @@ public final class StorageFetchAction implements IExecutionStep {
                     if (result == Status.FAILED) return unavailable(fluidDrawer.failure());
                     ItemKey fluid = fluidDrawer.fluid();
                     remainingToTake.put(fluid, Math.max(0, remainingUnits(fluid) - fluidDrawer.amount()));
+                    recordReceipt(fluid, fluidDrawer.amount());
                     totalFetchedCount += 1 + (fluidDrawer.amount() - 1) / 1000;
                     fetchedAnything = true;
                     fluidDrawer = null;
@@ -1085,6 +1088,7 @@ public final class StorageFetchAction implements IExecutionStep {
                         int prevNeed = remainingToTake.getOrDefault(drawerLastKey, 0);
                         if (directFetch && gained > prevNeed) return unknown("储罐实收超出请求，请核对 " + drawerLastKey.displayName);
                         remainingToTake.put(drawerLastKey, Math.max(0, prevNeed - gained));
+                        recordReceipt(drawerLastKey, gained);
                         totalFetchedCount += 1 + (gained - 1) / 1000;
                         drawerPendingSyncTicks = 0;
                         fetchedAnything = true;
@@ -2049,7 +2053,14 @@ public final class StorageFetchAction implements IExecutionStep {
     }
 
     private void recordWithdrawal(ItemKey key, int amount) {
-        if (amount > 0) confirmedWithdrawals.merge(key, amount, Integer::sum);
+        if (amount <= 0) return;
+        confirmedWithdrawals.merge(key, amount, Integer::sum);
+        recordReceipt(key, amount);
+    }
+
+    // 共用确认时刻，避免在关窗、恢复和重新开窗时再统计同一笔物品。
+    private void recordReceipt(ItemKey key, int amount) {
+        ProductionRecorder.observe(r -> r.transfer("FETCH", chestPos, key, amount));
     }
 
     private ItemKey confirmedStorageKey() {
@@ -2241,6 +2252,7 @@ public final class StorageFetchAction implements IExecutionStep {
             if (directFetch && (gain != expectedBarrelUnits || gain > remainingToTake.getOrDefault(drawerLastKey, 0)))
                 return unknown("木桶实收与请求不符，请核对 " + drawerLastKey.displayName);
             remainingToTake.computeIfPresent(drawerLastKey, (key, need) -> Math.max(0, need - gain));
+            recordReceipt(drawerLastKey, gain);
             totalFetchedCount += drawerLastKey.isFluid() ? 1 : gain;
             fetchedAnything = true;
             drawerLastKey = null;

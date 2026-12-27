@@ -2,6 +2,7 @@ package com.gtnhrts;
 
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
+import com.gtnhrts.production.execution.ProductionRecorder;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -20,11 +21,13 @@ import java.util.zip.GZIPOutputStream;
 /** Flow-style local world and task timelines. Only values cross the writer boundary. */
 final class BlackBox implements AutoCloseable {
     record Fault(String type, String location, String context, String reason, String trace, String details, String snapshot) {}
-    private record Entry(long seq, ZonedDateTime time, String world, String task, String kind, String message, Fault fault) {}
+    private interface Pending {}
+    private record Production(ProductionRecorder.Event value) implements Pending {}
+    private record Entry(long seq, ZonedDateTime time, String world, String task, String kind, String message, Fault fault) implements Pending {}
     private record Line(long sequence, String time, String world, String task, String kind, String message) {}
     private static final DateTimeFormatter NAME = DateTimeFormatter.ofPattern("yyyyMMdd_HHmmssSSS");
     private static final Gson JSON = new GsonBuilder().disableHtmlEscaping().create();
-    private final ArrayBlockingQueue<Entry> inbox;
+    private final ArrayBlockingQueue<Pending> inbox;
     private final AtomicLong lost = new AtomicLong();
     private final Path root;
     private final FailureLog.Sink legacy;
@@ -71,6 +74,14 @@ final class BlackBox implements AutoCloseable {
     synchronized void event(String text) { offer("TRACE", text, null); }
     synchronized void fault(Fault value) { offer("FAULT", value.type + " " + value.reason, value); }
 
+    // Separate sequence space. A production event must not create a gap in timeline.jsonl.
+    synchronized boolean production(ProductionRecorder.Event value) {
+        if (closing) return false;
+        if (inbox.offer(new Production(value))) return true;
+        gap();
+        return false;
+    }
+
     private void offer(String kind, String message, Fault fault) {
         if (closing) return;
         if (!inbox.offer(new Entry(++seq, ZonedDateTime.now(), world, task, kind, message, fault))) gap();
@@ -83,11 +94,12 @@ final class BlackBox implements AutoCloseable {
     private void drain() {
         while (!closing || !inbox.isEmpty()) {
             try {
-                Entry e = inbox.poll(150, TimeUnit.MILLISECONDS);
+                Pending e = inbox.poll(150, TimeUnit.MILLISECONDS);
                 if (e != null) {
                     long missing = lost.getAndSet(0);
                     if (missing > 0) writeGap(missing);
-                    write(e);
+                    if (e instanceof Production event) writeProduction(event.value());
+                    else write((Entry) e);
                 }
             } catch (InterruptedException stop) {
                 Thread.currentThread().interrupt();
@@ -103,6 +115,21 @@ final class BlackBox implements AutoCloseable {
         long missing = lost.getAndSet(0);
         if (missing > 0) try { writeGap(missing); }
         catch (IOException error) { warn.accept("诊断结束时仍有 " + missing + " 条未写入"); }
+    }
+
+    private void writeProduction(ProductionRecorder.Event event) throws IOException {
+        Path dir = root.resolve("production").resolve(event.order().toString()).resolve(event.run().toString());
+        Path path = dir.resolve(event.file().path(event.sequence()));
+        if (path.toString().endsWith(".jsonl")) {
+            append(path, JSON.toJson(event));
+            return;
+        }
+        Files.createDirectories(path.getParent());
+        try (var stream = Files.newOutputStream(path);
+             var writer = new java.io.OutputStreamWriter(path.toString().endsWith(".gz")
+                     ? new GZIPOutputStream(stream) : stream, StandardCharsets.UTF_8)) {
+            JSON.toJson(event, writer);
+        }
     }
 
     private void writeGap(long count) throws IOException {

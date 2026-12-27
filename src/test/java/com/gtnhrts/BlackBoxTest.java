@@ -1,6 +1,9 @@
 package com.gtnhrts;
 
 import com.google.gson.JsonParser;
+import com.gtnhrts.production.execution.ProductionRecorder;
+import java.util.Map;
+import java.util.UUID;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -70,6 +73,38 @@ class BlackBoxTest {
                 assertFalse(content.contains("reconnected"));
             }
         }
+    }
+
+    @Test void productionArchiveIsOrderedCompressedAndIndependentFromWorldTimeline() throws Exception {
+        UUID order = UUID.randomUUID(), run = UUID.randomUUID();
+        Path archive = dir.resolve("production").resolve(order.toString()).resolve(run.toString());
+        var warnings = new ArrayList<String>();
+        try (var box = new BlackBox(dir, 32, warnings::add)) {
+            box.startWorld(0);
+            long seq = 0;
+            for (var file : ProductionRecorder.File.values()) {
+                assertTrue(box.production(new ProductionRecorder.Event(order, run, ++seq, 10, 20, 30, 40, 0, 1, 0,
+                        file, "TEST", Map.of("target", "耐火砖块"), 0)));
+            }
+            box.event("after");
+        }
+        assertTrue(warnings.isEmpty());
+        long seq = 0;
+        for (var file : ProductionRecorder.File.values()) {
+            Path path = archive.resolve(file.path(++seq));
+            String text;
+            if (path.toString().endsWith(".gz")) {
+                try (var gz = new GZIPInputStream(Files.newInputStream(path))) {
+                    text = new String(gz.readAllBytes(), StandardCharsets.UTF_8);
+                }
+            } else text = Files.readString(path);
+            var event = new JsonParser().parse(text).getAsJsonObject();
+            assertEquals(seq, event.get("sequence").getAsLong());
+            assertEquals("耐火砖块", event.getAsJsonObject("data").get("target").getAsString());
+        }
+        var lines = Files.readAllLines(only(dir.resolve("world-sessions")).resolve("timeline.jsonl"));
+        assertEquals(3, lines.size());
+        assertEquals(2, new JsonParser().parse(lines.get(1)).getAsJsonObject().get("sequence").getAsLong());
     }
 
     @Test void storageFailureWarnsWithoutThrowingOnGameThread() throws Exception {

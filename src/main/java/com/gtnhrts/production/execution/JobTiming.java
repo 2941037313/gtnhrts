@@ -42,6 +42,7 @@ final class JobTiming {
     void received(int index, int count) {
         if (index < 0 || index >= receipts.length || count <= receipts[index]) return;
         receipts[index] = count;
+        ProductionRecorder.observe(r -> r.received(index, count));
         cached = null;
     }
 

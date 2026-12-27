@@ -1,5 +1,6 @@
 package com.gtnhrts.production.execution.actions;
 
+import com.gtnhrts.production.execution.ProductionRecorder;
 import com.gtnhrts.production.execution.ProductionInventory;
 
 import com.gtnhrts.client.RtsI18n;
@@ -2719,6 +2720,7 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
             default -> { }
         }
         solid = null;
+        ProductionRecorder.observe(r -> r.machineTransfer(run, move.kind.name(), ItemKeyAdapter.fromStack(move.sample), amount));
         com.gtnhrts.FailureLog.event("机器已核对 @" + station.pos + " " + move + " count=" + amount);
     }
 
@@ -2899,6 +2901,8 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
         }
         fluid = null;
         fluidTank = null;
+        ProductionRecorder.observe(r -> r.machineTransfer(run, move.input == null ? "FLUID_OUT" : "FLUID_IN",
+                ItemKey.fluid(move.name), amount));
         com.gtnhrts.FailureLog.event("机器流体已核对 @" + station.pos + " " + move + " mb=" + amount);
     }
     /** 判断当前工序是否为通过空桶/空单元从焦炉或储罐输出流体槽直接灌装满容器的特殊配方（[FIX-007 / FIX-027]）。 */

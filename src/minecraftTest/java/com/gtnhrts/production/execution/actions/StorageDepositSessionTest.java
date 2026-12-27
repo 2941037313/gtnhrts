@@ -5,6 +5,8 @@ import com.gtnhrts.interaction.click.ClickReceipts;
 import com.gtnhrts.interaction.click.GuiClickDriver;
 import com.gtnhrts.interaction.open.IBlockOpener;
 import com.gtnhrts.interaction.session.ContainerInteractionSession;
+import com.gtnhrts.production.execution.RecordedTransfer;
+import com.gtnhrts.production.recipe.ItemKeyAdapter;
 import com.gtnhrts.world.BlockPos3;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.entity.EntityClientPlayerMP;
@@ -22,6 +24,8 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import java.util.Collections;
+import java.util.List;
 import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -104,20 +108,24 @@ class StorageDepositSessionTest {
         var action = new StorageDepositAction(CHEST_POS, Set.of(), 30, instantOpener(window), runtime);
         assertEquals(ContainerInteractionSession.Phase.OPENING, action.sessionPhase());
 
-        IExecutionStep.Status finalStatus = IExecutionStep.Status.RUNNING;
-        for (int tick = 0; tick < 80 && finalStatus == IExecutionStep.Status.RUNNING; tick++) {
-            short before = txId;
-            finalStatus = action.tick(mc);
-            while (before < txId) {
-                receipts.confirmed(link, 9, ++before, true);
+        var transfers = RecordedTransfer.capture(() -> {
+            IExecutionStep.Status finalStatus = IExecutionStep.Status.RUNNING;
+            for (int tick = 0; tick < 80 && finalStatus == IExecutionStep.Status.RUNNING; tick++) {
+                short before = txId;
+                finalStatus = action.tick(mc);
+                while (before < txId) {
+                    receipts.confirmed(link, 9, ++before, true);
+                }
+                if (receipts.unsettled()) {
+                    assertEquals(ClickReceipts.Outcome.CONFIRMED, receipts.poll(link, window, 9));
+                    receipts.reset();
+                }
             }
-            if (receipts.unsettled()) {
-                assertEquals(ClickReceipts.Outcome.CONFIRMED, receipts.poll(link, window, 9));
-                receipts.reset();
-            }
-        }
 
-        assertEquals(IExecutionStep.Status.DONE, finalStatus, "Expected DONE, failure=" + action.getFailureReason());
+            assertEquals(IExecutionStep.Status.DONE, finalStatus, "Expected DONE, failure=" + action.getFailureReason());
+        });
+        String key = ItemKeyAdapter.fromStack(chestInv.getStackInSlot(0)).canonicalKey();
+        assertEquals(Collections.nCopies(action.getDepositedCount(), new RecordedTransfer("DEPOSIT", key, 64, "item")), transfers);
         assertEquals(ContainerInteractionSession.Phase.FINISHED, action.sessionPhase());
         assertTrue(runtime.closedCalled, "Session must close container safely on completion");
         assertTrue(action.getDepositedCount() >= 4, "Should deposit at least 4 stacks to reach 30 free slots, got " + action.getDepositedCount());
@@ -181,17 +189,21 @@ class StorageDepositSessionTest {
         for (int i = 9; i < 19; i++) bag.setInventorySlotContents(i, new ItemStack(item, 64));
         var runtime = new TestRuntime();
         var action = new StorageDepositAction(CHEST_POS, Set.of(), 30, instantOpener(window), runtime);
-        for (int tick = 0; tick < 30 && action.getDepositedCount() == 0; tick++) {
-            assertEquals(IExecutionStep.Status.RUNNING, action.tick(mc));
-            if (receipts.unsettled()) {
-                receipts.confirmed(link, 9, txId, true);
-                assertEquals(ClickReceipts.Outcome.CONFIRMED, receipts.poll(link, window, 9));
-                receipts.reset();
+        var transfers = RecordedTransfer.capture(() -> {
+            for (int tick = 0; tick < 30 && action.getDepositedCount() == 0; tick++) {
+                assertEquals(IExecutionStep.Status.RUNNING, action.tick(mc));
+                if (receipts.unsettled()) {
+                    receipts.confirmed(link, 9, txId, true);
+                    assertEquals(ClickReceipts.Outcome.CONFIRMED, receipts.poll(link, window, 9));
+                    receipts.reset();
+                }
             }
-        }
-        assertEquals(1, action.getDepositedCount());
-        runtime.windowValid = false;
-        assertThrows(ClickReceipts.Hold.class, () -> action.tick(mc));
+            assertEquals(1, action.getDepositedCount());
+            runtime.windowValid = false;
+            assertThrows(ClickReceipts.Hold.class, () -> action.tick(mc));
+        });
+        String key = ItemKeyAdapter.fromStack(chestInv.getStackInSlot(0)).canonicalKey();
+        assertEquals(List.of(new RecordedTransfer("DEPOSIT", key, 64, "item")), transfers);
         assertFalse(action.sessionResult().isOk());
         assertEquals(64, action.sessionResult().itemsPutIntoTarget().values().stream().mapToInt(Integer::intValue).sum());
     }

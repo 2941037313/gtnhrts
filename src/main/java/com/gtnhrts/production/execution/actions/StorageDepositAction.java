@@ -9,6 +9,7 @@ import com.gtnhrts.interaction.open.IBlockOpener;
 import com.gtnhrts.interaction.session.ContainerInteractionScript;
 import com.gtnhrts.interaction.session.ContainerInteractionSession;
 import com.gtnhrts.production.execution.HotItemSafetyHelper;
+import com.gtnhrts.production.execution.ProductionRecorder;
 import com.gtnhrts.production.execution.ProductionInventory;
 import com.gtnhrts.world.StorageAccessConfig;
 
@@ -617,7 +618,7 @@ public final class StorageDepositAction implements IExecutionStep {
                     com.gtnhrts.FailureLog.event("存仓Shift被拒 @" + chestPos + " " + lastClickedItemDesc);
                 } else {
                     depositedCount++;
-                    confirmedDeposits.merge(depositBalance.itemKey(), moved, Integer::sum);
+                    recordDeposit(depositBalance.itemKey(), moved);
                     addBounded(depositedItems, lastClickedItemDesc + "(-" + moved + ")", 10);
                 }
                 depositBalance = null;
@@ -951,6 +952,7 @@ public final class StorageDepositAction implements IExecutionStep {
             if (current >= barrelBefore && ++barrelTicks < 40) return Status.RUNNING;
             depositedCount = Math.max(0, barrelBefore - current);
             if (depositedCount > 0) {
+                ProductionRecorder.observe(r -> r.transfer("DEPOSIT", chestPos, ItemKeyAdapter.fromStack(barrelItem), depositedCount));
                 addBounded(depositedItems, formatStack(barrelItem) + "(桶-" + depositedCount + ")", 10);
                 exitReason = "JABBA桶已存入";
             } else {
@@ -1031,6 +1033,11 @@ public final class StorageDepositAction implements IExecutionStep {
         return total;
     }
 
+    private void recordDeposit(ItemKey key, int amount) {
+        confirmedDeposits.merge(key, amount, Integer::sum);
+        ProductionRecorder.observe(r -> r.transfer("DEPOSIT", chestPos, key, amount));
+    }
+
     private boolean sameDirectMove(Minecraft mc, DirectMove move) {
         var open = HeadlessContainerHelper.getOpenServerContainer(mc);
         return pendingMove == move && move.window() == open && open == depositWindow && open.windowId == depositWindowId
@@ -1074,7 +1081,7 @@ public final class StorageDepositAction implements IExecutionStep {
                 || depositBalance != null && decrease > 0 && decrease == depositBalance.moved(move.window(),
                 depositHost, slots.playerSlots, java.util.List.of(move.destination()), false)) {
             depositedCount++;
-            confirmedDeposits.merge(ItemKeyAdapter.fromStack(move.sample()), decrease, Integer::sum);
+            recordDeposit(ItemKeyAdapter.fromStack(move.sample()), decrease);
             addBounded(depositedItems, formatStack(move.sample()) + "(直搬-" + decrease + ")", 10);
         } else {
             if (moveWait < 12) return ContainerInteractionScript.StepState.CONTINUE;

@@ -1,6 +1,7 @@
 package com.gtnhrts.production.execution.actions;
 
 import com.gtnhrts.production.execution.ProductionJob;
+import com.gtnhrts.production.execution.RecordedTransfer;
 import com.gtnhrts.interaction.window.ChestWindowSync;
 import com.gtnhrts.interaction.click.ClickReceipts;
 import com.gtnhrts.interaction.click.CursorReturn;
@@ -394,13 +395,16 @@ class PausedStorageWithdrawalTest {
     }
 
     @Test void wholeStackInBagAfterReopenIsCreditedOnceAfterSync() {
-        pickup(1);
-        fetch.pauseSplit();
-        reopen(48);
-        for (int i = 0; i < 8; i++) assertEquals(RUNNING, fetch.tick(mc));
-        assertEquals(1, fetch.remainingUnits(key));
-        ChestWindowSync.applied(window, 91, 90);
-        complete();
+        var transfers = RecordedTransfer.capture(() -> {
+            pickup(1);
+            fetch.pauseSplit();
+            reopen(48);
+            for (int i = 0; i < 8; i++) assertEquals(RUNNING, fetch.tick(mc));
+            assertEquals(1, fetch.remainingUnits(key));
+            ChestWindowSync.applied(window, 91, 90);
+            complete();
+        });
+        assertEquals(List.of(new RecordedTransfer("FETCH", key.canonicalKey(), 48, "item")), transfers);
         assertEquals(0, fetch.remainingUnits(key));
         assertEquals(48, fetch.getTotalFetchedCount());
         assertEquals(Map.of(key, 48), fetch.sessionResult().itemsTakenFromTarget());
@@ -525,12 +529,15 @@ class PausedStorageWithdrawalTest {
         var water = ItemKey.fluid("water");
         fetch = new StorageFetchAction(pos, Map.of(water, 1500, key, 3));
         open(89);
-        fetch.beginStorageMove(water, 500, 2, 1500);
-        assertEquals(RUNNING, fetch.confirmStorageMove(2000));
-        assertEquals(RUNNING, fetch.confirmStorageMove(2000));
-        assertEquals(DONE, fetch.confirmStorageMove(2000));
-        fetch.beginStorageMove(key, 0, 3, 3);
-        fetch.cancel(mc);
+        var transfers = RecordedTransfer.capture(() -> {
+            fetch.beginStorageMove(water, 500, 2, 1500);
+            assertEquals(RUNNING, fetch.confirmStorageMove(2000));
+            assertEquals(RUNNING, fetch.confirmStorageMove(2000));
+            assertEquals(DONE, fetch.confirmStorageMove(2000));
+            fetch.beginStorageMove(key, 0, 3, 3);
+            fetch.cancel(mc);
+        });
+        assertEquals(List.of(new RecordedTransfer("FETCH", water.canonicalKey(), 1500, "mB")), transfers);
         var result = fetch.sessionResult();
         assertFalse(result.isOk());
         assertEquals(Map.of("water", 1500), result.fluidsDrainedMb());

@@ -1,5 +1,6 @@
 package com.gtnhrts.production.execution.actions;
 
+import com.gtnhrts.production.execution.ProductionRecorder;
 import com.gtnhrts.RtsConfig;
 import com.gtnhrts.compat.StorageDrawerBridge;
 import com.gtnhrts.interaction.window.HeadlessContainerHelper;
@@ -272,6 +273,7 @@ final class RequestTableFetch {
                 return fail("到货记录未更新，请核对 " + key.displayName);
             }
         }
+        ProductionRecorder.observe(r -> r.transfer("FETCH", pos, key, gain));
         received = gain;
         remaining.put(key, need - gain);
         if (need == gain) key = null;

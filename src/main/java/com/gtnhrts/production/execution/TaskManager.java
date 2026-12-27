@@ -144,6 +144,7 @@ public final class TaskManager {
         CompletableFuture<ProductionPlan> result;
         boolean choosingTool;
         int count, retries, stationCount;
+        List<WorldStation> plannedStations = List.of();
         String previousInputStall;
         Map<String, String> pins;
         Map<ItemKey, Integer> stock;
@@ -856,6 +857,7 @@ public final class TaskManager {
         JobRecoveryManager.RecoverySnapshot snap = checkpointJob();
         if (!activeJobIsForProjection) rememberOrder(mc, snap);
         else if (activeProjection != null && snap.needsHarvest()) pendingHarvests.put(activeProjection, snap);
+        activeJob.closeRecording(mc, "REPLANNED");
         activeJob.cancel(mc);
         activeJob = null;
         NavigationEngine.get().cancel();
@@ -946,6 +948,8 @@ public final class TaskManager {
         replanningReport = null;
         activeJob = new ProductionJob(plan, activeOrder.confirmedRecipes);
         activeJob.setPlanSource(planSource(request));
+        activeJob.recordProduction(mc, activeOrder.entryId, activeOrder.originalCount, request.plannedStations,
+                request.recovery != null, request.projection != null);
         rememberOrder(mc, checkpointJob());
         String msg = RtsI18n.trf("gtnhrts.recovery.resumed",
                 "Resumed %s: %d/%d remaining (%d stages replanned)",
@@ -1658,8 +1662,9 @@ public final class TaskManager {
             GtnhRtsMod.LOG.info("[CraftPlan] {} {} x{} stations={} refresh={}",
                     ghost != null ? "projection" : request.recovery == null ? "order" : "recovery",
                     request.target.canonicalKey(), needed, stations.size(), request.retries);
+            request.plannedStations = List.copyOf(stations);
             request.result = CraftPlanning.submit(++planSerial, request.target, needed, ghost != null,
-                    request.stock, List.copyOf(stations), request.pins, cell, request.origin, context);
+                    request.stock, request.plannedStations, request.pins, cell, request.origin, context);
             return;
         }
         var choice = queue.toolPreferences().firstChoice(plan, pins);
@@ -1768,6 +1773,8 @@ public final class TaskManager {
                 request.pins).bind(entry.entryId);
         activeJob = new ProductionJob(plan);
         activeJob.setPlanSource(planSource(request));
+        activeJob.recordProduction(mc, activeOrder.entryId, activeOrder.originalCount, request.plannedStations,
+                request.recovery != null, request.projection != null);
         JobRecoveryManager.get().saveActiveProgress(mc, activeOrder, runningQueue, activeJob);
         setNotice(plan.summary);
         sendChat(EnumChatFormatting.GREEN + RtsI18n.trf("chat.gtnhrts.starting_job",
@@ -1926,6 +1933,7 @@ public final class TaskManager {
                 if (sameWorld) rememberOrder(mc, saved);
                 else JobRecoveryManager.get().saveBeforeWorldChange(saved);
             }
+            if (!notify) activeJob.closeRecording(mc, "INTERRUPTED");
             activeJob.cancel(mc);
             activeJob = null;
         }
@@ -3047,6 +3055,8 @@ public final class TaskManager {
         stoppedReport.clear();
         activeJob = new ProductionJob(plan, request.recovery == null ? Collections.emptyMap() : request.recovery.confirmedRecipes);
         activeJob.setPlanSource(planSource(request));
+        activeJob.recordProduction(mc, activeOrder.entryId, activeOrder.originalCount, request.plannedStations,
+                request.recovery != null, request.projection != null);
         next.setStatus(GhostProjection.Status.CRAFTING, RtsI18n.tr("gtnhrts.projection.status.crafting", "Auto-crafting"));
         setNotice(plan.summary);
         sendChat(EnumChatFormatting.GREEN + RtsI18n.trf("chat.gtnhrts.projection.crafting",
