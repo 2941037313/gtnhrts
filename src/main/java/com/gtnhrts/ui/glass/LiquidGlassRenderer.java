@@ -1,17 +1,12 @@
 package com.gtnhrts.ui.glass;
 
 import com.gtnhrts.ui.core.geometry.UiRect;
-import com.gtnhrts.ui.kit.theme.ForgePalette;
 import com.gtnhrts.ui.theme.RtsTheme;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.ScaledResolution;
 import net.minecraft.client.renderer.OpenGlHelper;
 import net.minecraft.client.renderer.Tessellator;
-import net.minecraft.client.renderer.texture.AbstractTexture;
-import net.minecraft.client.renderer.texture.ITextureObject;
 import net.minecraft.client.renderer.texture.TextureUtil;
-import net.minecraft.client.resources.IResourceManager;
-import net.minecraft.util.ResourceLocation;
 import org.lwjgl.opengl.GL11;
 import org.lwjgl.opengl.GL12;
 
@@ -24,7 +19,6 @@ import java.awt.geom.Ellipse2D;
 import java.awt.geom.RoundRectangle2D;
 import java.awt.image.BufferedImage;
 import java.awt.image.DataBufferInt;
-import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.IntBuffer;
@@ -34,9 +28,9 @@ import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * 两套风格的贴图与可缩放的 HUD 几何图元，共用 OpenGL 和 Angelica Vulkan 的四边形提交路径。
+ * 通用像素控件与可缩放的 HUD 几何图元，共用 OpenGL 和 Angelica Vulkan 的四边形提交路径。
  *
- * <p>面板保留原图边角，几何图元使用缓存的抗锯齿纹理。两者都由
+ * <p>面板共用方形压边，几何图元使用缓存的抗锯齿纹理。两者都由
  * {@link Tessellator#startDrawingQuads()} 批量绘制。</p>
  */
 public final class LiquidGlassRenderer {
@@ -71,7 +65,6 @@ public final class LiquidGlassRenderer {
     private static final ConcurrentHashMap<Integer, BufferedImage> FILL_CPU = new ConcurrentHashMap<>();
     private static final ConcurrentHashMap<Integer, BufferedImage> STROKE_CPU = new ConcurrentHashMap<>();
     private static final ConcurrentHashMap<Integer, BufferedImage> SHADOW_CPU = new ConcurrentHashMap<>();
-    private static final ConcurrentHashMap<ResourceLocation, CozyTextures.Pixels> SKIN_CPU = new ConcurrentHashMap<>();
     private static volatile BufferedImage circleRingCpuImg;
 
     // 仅限渲染线程复用的像素数组与直接缓冲区（消除 Minecraft TextureUtil 每次上传分配 16MB int[] 的开销！）
@@ -95,7 +88,7 @@ public final class LiquidGlassRenderer {
     // 轻量级主题切换圆环脉冲动效状态
     private static float waveOriginX;
     private static float waveOriginY;
-    private static int waveColor = ForgePalette.GOLD;
+    private static int waveColor = 0xFF4AA3F0;
     private static long waveStartMs;
 
     private LiquidGlassRenderer() {}
@@ -473,7 +466,7 @@ public final class LiquidGlassRenderer {
 
     /** 保留旧调用签名。像素样式的描边与槽位都使用直角。 */
     public static void chamferFill(double x, double y, double w, double h, double cut, int corners, int argb) {
-        drawRoundedRect(x, y, w, h, corners == 0 || RtsTheme.isStoneborn() ? 0 : cut, argb);
+        drawRoundedRect(x, y, w, h, 0, argb);
     }
 
     /** Compatibility entry for batched flat fills. Stack amounts use the text renderer directly. */
@@ -493,20 +486,19 @@ public final class LiquidGlassRenderer {
 
     public static void chamferFillGradient(double x, double y, double w, double h, double cut, int corners,
                                            int topArgb, int botArgb) {
-        drawRoundedGradientRect(x, y, w, h, corners == 0 || RtsTheme.isStoneborn() ? 0 : cut, topArgb, botArgb);
+        drawRoundedGradientRect(x, y, w, h, 0, topArgb, botArgb);
     }
 
     public static void chamferFrame(double x, double y, double w, double h, double cut, int corners,
                                     int outer, int bevelHi, int bevelLo, boolean raised) {
         if (w < 3 || h < 3) return;
-        if (RtsTheme.isStoneborn()) cut = 0;
-        drawRoundedOutline(x, y, w, h, cut, 1, outer);
-        drawRoundedOutline(x + 1, y + 1, w - 2, h - 2, Math.max(0, cut - 1), 1, raised ? bevelHi : bevelLo);
+        drawRoundedOutline(x, y, w, h, 0, 1, outer);
+        drawRoundedOutline(x + 1, y + 1, w - 2, h - 2, 0, 1, raised ? bevelHi : bevelLo);
     }
 
     public static void chamferOutline(double x, double y, double w, double h, double cut, int corners,
                                       double thickness, int argb) {
-        drawRoundedOutline(x, y, w, h, RtsTheme.isStoneborn() ? 0 : cut, (float) thickness, argb);
+        drawRoundedOutline(x, y, w, h, 0, (float) thickness, argb);
     }
 
     public static void cornerBrackets(double x, double y, double w, double h,
@@ -516,12 +508,11 @@ public final class LiquidGlassRenderer {
 
     public static void cornerBrackets(double x, double y, double w, double h,
                                       double arm, double thickness, double cut, int corners, int argb) {
-        if (RtsTheme.isStoneborn()) SkinSprite.SELECTOR.draw(x, y, w, h, argb);
-        else CozyTextures.RING.draw(x, y, w, h, argb, thickness > 1 ? 1 : .72);
+        SkinSprite.SELECTOR.draw(x, y, w, h, argb | 0xFFFFFF);
     }
 
     public static void hazardStrip(double x, double y, double w, double h, int hazardA, int hazardB, float alpha) {
-        drawRoundedRect(x, y, w, h, RtsTheme.isStoneborn() ? 0 : Math.min(w, h) * .5, RtsTheme.withAlpha(hazardA, alpha));
+        drawRoundedRect(x, y, w, h, 0, RtsTheme.withAlpha(hazardA, alpha));
     }
 
     /**
@@ -863,34 +854,6 @@ public final class LiquidGlassRenderer {
     //  内部四边形与九宫格批处理辅助方法（纯 GL_QUADS，零 GL_TRIANGLE_FAN）
     // =========================================================================
 
-    /** 由原版 TextureManager 管理重载和释放。滤镜只在资源上传时设定，不在每个槽位重复修改。 */
-    private static final class SkinTexture extends AbstractTexture {
-        private final ResourceLocation path;
-
-        SkinTexture(ResourceLocation path) { this.path = path; }
-
-        @Override public void loadTexture(IResourceManager resources) throws IOException {
-            var prepared = SKIN_CPU.remove(path);
-            CozyTextures.Pixels data;
-            try (var stream = resources.getResource(path).getInputStream()) {
-                data = CozyTextures.Pixels.read(stream.readAllBytes(), prepared);
-            }
-            deleteGlTexture();
-            glTextureId = allocateLinearClampTexture(data.width(), data.height());
-            uploadSubImagePixels(glTextureId, 0, 0, data.width(), data.height(), data.argb());
-        }
-    }
-
-    private static ITextureObject skinTexture(ResourceLocation path) {
-        var manager = Minecraft.getMinecraft().getTextureManager();
-        var texture = manager.getTexture(path);
-        if (texture == null) {
-            manager.loadTexture(path, new SkinTexture(path));
-            texture = manager.getTexture(path);
-        }
-        return texture;
-    }
-
     private static void beginSkin(int texture, int tint) {
         beginTexturedState(texture);
         GL11.glColor4f((tint >> 16 & 255) / 255f, (tint >> 8 & 255) / 255f, (tint & 255) / 255f, (tint >>> 24) / 255f);
@@ -902,39 +865,13 @@ public final class LiquidGlassRenderer {
         GL11.glColor4f(1, 1, 1, 1);
     }
 
-    /** 一次绑定、一次提交。非正方形素材、图集分区及多帧贴图各自计算 UV。 */
-    static void drawCozy(CozyTextures sprite, double x, double y, double w, double h,
-                         int tint, double density, int frame) {
-        int color = modulateAlpha(tint);
-        if (w <= 0 || h <= 0 || color >>> 24 <= 1) return;
-        beginSkin(skinTexture(sprite.resource).getGlTextureId(), color);
-        emitCozy(sprite, x, y, w, h, density, frame);
-        endSkin();
-    }
-
-    /** 两套风格都只计算一次库存底槽的 UV，每格一个四边形，全屏一次提交。 */
+    /** 密集库存和单格使用相同的 UV，视口内的所有底槽只提交一批。 */
     static void drawSlotGrid(int columns, int pitch, int count, int insetY) {
         if (columns <= 0 || pitch <= 2 || count <= 0 || activeAlpha <= .004f) return;
-        int texture;
-        double u0, v0, u1, v1;
-        if (RtsTheme.isStoneborn()) {
-            var sprite = SkinSprite.SLOT;
-            texture = StonebornPack.texture(sprite);
-            var r = StonebornPack.external() ? sprite.external : sprite.local;
-            u0 = r.u(0);
-            v0 = r.v(0);
-            u1 = r.u(r.parts());
-            v1 = r.v(r.parts());
-        } else {
-            var sprite = CozyTextures.SLOT;
-            texture = skinTexture(sprite.resource).getGlTextureId();
-            u0 = sprite.u(0);
-            v0 = sprite.v(0, 0);
-            u1 = sprite.u(3);
-            v1 = sprite.v(3, 0);
-        }
+        var region = SkinSprite.SLOT.local;
+        double u0 = region.u(0), v0 = region.v(0), u1 = region.u(region.parts()), v1 = region.v(region.parts());
         Tessellator t = Tessellator.instance;
-        beginSkin(texture, modulateAlpha(0xFFFFFFFF));
+        beginSkin(SkinAtlas.active().getGlTextureId(), modulateAlpha(0xFFFFFFFF));
         for (int i = 0; i < count; i++) {
             int x = i % columns * pitch + 1;
             int y = i / columns * pitch + 1 - insetY;
@@ -943,44 +880,17 @@ public final class LiquidGlassRenderer {
         endSkin();
     }
 
-    private static void emitCozy(CozyTextures sprite, double x, double y, double w, double h,
-                                 double density, int frame) {
-        Tessellator t = Tessellator.instance;
-        if (sprite.side == 0 || (w == h && (sprite == CozyTextures.SLOT || sprite == CozyTextures.SLOT_ACTIVE))) {
-            // 物品栏内的方形原图直接采样，避免密集库存每格多发八个四边形。
-            emitRegion(t, x, y, x + w, y + h, sprite.u(0), sprite.v(0, frame), sprite.u(3), sprite.v(3, frame));
-            return;
-        }
-        double scale = sprite.scale(w, h, density);
-        double side = scale * sprite.side;
-        double y0 = y, v0 = sprite.v(0, frame);
-        for (int row = 0; row < 3; row++) {
-            double y1 = row == 0 ? y + sprite.top * scale : row == 1 ? y + h - sprite.bottom * scale : y + h;
-            double v1 = sprite.v(row + 1, frame);
-            double x0 = x, u0 = sprite.u(0);
-            for (int col = 0; col < 3; col++) {
-                double x1 = col == 0 ? x + side : col == 1 ? x + w - side : x + w;
-                double u1 = sprite.u(col + 1);
-                emitRegion(t, x0, y0, x1, y1, u0, v0, u1, v1);
-                x0 = x1;
-                u0 = u1;
-            }
-            y0 = y1;
-            v0 = v1;
-        }
-    }
-
     static void drawSkin(SkinSprite sprite, double x, double y, double w, double h, int tint) {
         int color = modulateAlpha(tint);
         if (w <= 0 || h <= 0 || color >>> 24 <= 1) return;
-        beginSkin(StonebornPack.texture(sprite), color);
+        beginSkin(SkinAtlas.active().getGlTextureId(), color);
         emitSkin(sprite, x, y, w, h);
         endSkin();
     }
 
     private static void emitSkin(SkinSprite sprite, double x, double y, double w, double h) {
         Tessellator t = Tessellator.instance;
-        var r = StonebornPack.external() ? sprite.external : sprite.local;
+        var r = sprite.local;
         int parts = r.parts();
         if (parts == 1 || w == h && sprite == SkinSprite.SLOT) {
             emitRegion(t, x, y, x + w, y + h, r.u(0), r.v(0), r.u(parts), r.v(parts));
@@ -1315,30 +1225,9 @@ public final class LiquidGlassRenderer {
         return circleRingTexId;
     }
 
-    /** 在后台只准备当前风格。外置包的启用顺序和实际数据由渲染线程核对。 */
-    private static int prewarmSkinCpu() {
-        if (RtsTheme.isStoneborn()) {
-            StonebornPack.prewarm();
-            return 1;
-        }
-        int count = 0;
-        for (var sprite : CozyTextures.values()) {
-            var path = sprite.resource;
-            if (SKIN_CPU.containsKey(path)) continue;
-            try (var input = CozyTextures.class.getResourceAsStream("/assets/gtnhrts/" + path.getResourcePath())) {
-                if (input == null) continue;
-                SKIN_CPU.put(path, CozyTextures.Pixels.read(input.readAllBytes(), null));
-                count++;
-            } catch (IOException ignored) {
-                // 开发环境或资源包可能只在 Minecraft 资源管理器中提供此图片，首次绘制时再载入。
-            }
-        }
-        return count;
-    }
-
     /** 后台仅计算像素。所有纹理上传都在渲染线程进行。 */
     static int prewarmCommonPatchesCpu() {
-        int count = prewarmSkinCpu();
+        int count = SkinAtlas.prewarm();
         int[] fillRadii = { 1, 2, 3, 4, 6, 7, 8, 9, 10, 12, 14, 16, 18, 19, 20 };
         for (int r : fillRadii) {
             if (!FILL_CPU.containsKey(r)) {
@@ -1378,27 +1267,13 @@ public final class LiquidGlassRenderer {
 
     /** 当仍有预光栅化 CPU 贴图块等待渲染线程按预算上传至 GPU 时返回 true。 */
     static boolean hasPendingPatchUploads() {
-        return StonebornPack.pending() || !SKIN_CPU.isEmpty() || !FILL_CPU.isEmpty() || !STROKE_CPU.isEmpty() || !SHADOW_CPU.isEmpty()
+        return SkinAtlas.pending() || !FILL_CPU.isEmpty() || !STROKE_CPU.isEmpty() || !SHADOW_CPU.isEmpty()
                 || (circleRingCpuImg != null && circleRingTexId == 0);
     }
 
     /** 仅限渲染线程：在 {@code deadlineNs} 时间预算内将预光栅化九宫格贴图块上传至 GL。 */
     static int uploadPendingPatchesBudgeted(long deadlineNs) {
-        int uploaded = 0;
-        if (RtsTheme.isStoneborn()) {
-            if (!SKIN_CPU.isEmpty()) SKIN_CPU.clear();
-            if (StonebornPack.pending()) {
-                StonebornPack.warmOnRenderThread();
-                uploaded++;
-            }
-        } else if (StonebornPack.pending()) StonebornPack.clearPending();
-        for (var path : SKIN_CPU.keySet()) {
-            if (uploaded > 0 && System.nanoTime() >= deadlineNs) return uploaded;
-            skinTexture(path);
-            // 若玩家比预热更早打开界面，该纹理已存在且不会经过 loadTexture。
-            SKIN_CPU.remove(path);
-            uploaded++;
-        }
+        int uploaded = SkinAtlas.uploadPending();
         for (Iterator<Map.Entry<Integer, BufferedImage>> it = FILL_CPU.entrySet().iterator(); it.hasNext(); ) {
             if (uploaded > 0 && System.nanoTime() >= deadlineNs) return uploaded;
             Map.Entry<Integer, BufferedImage> e = it.next();

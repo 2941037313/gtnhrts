@@ -671,7 +671,8 @@ public final class ProductionJob {
         return null;
     }
 
-    List<ActiveMachineRun> recoveryRuns() {
+    /** 已登记的在途工序及投料中断后仍须核账的机器。列表为快照，调用方不得修改工序。 */
+    public List<ActiveMachineRun> recoveryRuns() {
         List<ActiveMachineRun> runs = getRunningRunsSnapshot();
         ActiveMachineRun extra = interruptedLoad != null ? interruptedLoad : unregisteredLoad();
         if (extra != null && !runs.contains(extra)) runs.add(extra);

@@ -37,6 +37,8 @@ tasks.withType<org.gradle.api.tasks.compile.JavaCompile>().configureEach {
 }
 
 tasks.named<org.gradle.jvm.tasks.Jar>("jar") {
+    // 旧版图标只留在源码中。打包时也排除增量构建残留的旧资源。
+    exclude("assets/gtnhrts/textures/cozy/icons/**", "assets/gtnhrts/textures/gui/commander/**")
     manifest {
         attributes["MixinConfigs"] = "mixins.gtnhrts.json,mixins.rtsbuilding_gtnh_early.json"
     }

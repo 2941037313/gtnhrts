@@ -142,6 +142,11 @@ final class DeviceBrowser {
         }
     }
 
+    /** A filtered-out selection must not move the tile between the two clicks that open a group. */
+    int summaryHeight(CommanderBounds area) {
+        return !drawer.open() && result.count() > 0 && area.h() >= 146 ? 46 + CommanderBounds.TOOL_GAP : 0;
+    }
+
     static CommanderBounds gridArea(CommanderBounds area, boolean machineFilters) {
         var grid = area.below(machineFilters && area.w() < 480 ? 62 : 32);
         // Leave the remainder above the footer so the last group's count is never cut in half at rest.

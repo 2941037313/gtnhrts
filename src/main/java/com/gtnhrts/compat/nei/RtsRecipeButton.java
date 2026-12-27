@@ -67,7 +67,10 @@ public final class RtsRecipeButton extends GuiRecipeButton {
     protected void drawContent(Minecraft mc, int mouseX, int mouseY, boolean mouseOver) {
         // Keep NEI's 12px hit target. An extra, subpixel copy blurs the pixel outline.
         var icon = resolveMode ? RtsIcons.Icon.CHECK : RtsIcons.Icon.PLUS;
-        int ink = !enabled ? 0x809C9286 : mouseOver ? 0xFFFFFFFF : 0xFFFFE3A0;
+        var palette = com.gtnhrts.ui.theme.RtsTheme.resolvedPalette();
+        int ink = !enabled ? com.gtnhrts.ui.theme.RtsTheme.withAlpha(
+                com.gtnhrts.ui.kit.theme.UiTone.DISABLED_TEXT.color.toArgb(), .55f)
+                : mouseOver ? palette.accentHover : palette.ink;
         GL11.glPushAttrib(GL11.GL_ENABLE_BIT | GL11.GL_COLOR_BUFFER_BIT | GL11.GL_TEXTURE_BIT | GL11.GL_CURRENT_BIT);
         try {
             double cx = xPosition + width * .5, cy = yPosition + height * .5;

@@ -1,5 +1,11 @@
 package com.gtnhrts.ui.screen;
 
+import com.gtnhrts.production.execution.ActiveMachineRun;
+import com.gtnhrts.production.execution.ProductionJob;
+import com.gtnhrts.production.lines.ProductionLine;
+import com.gtnhrts.production.recipe.ItemKey;
+import com.gtnhrts.production.recipe.ProductionPlan;
+import com.gtnhrts.production.recipe.RecipeStep;
 import com.gtnhrts.world.BlockPos3;
 import com.gtnhrts.world.StorageAccessConfig;
 import com.gtnhrts.world.StorageAccessConfig.Access;
@@ -14,6 +20,7 @@ import org.junit.jupiter.api.io.TempDir;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -139,6 +146,88 @@ class DeviceAccessTest {
         var restore = List.of(row(machine, true), row(fourth, true));
         assertEquals(2, DeviceAccess.changeRemoved(saved, restore, false, false, here, live::get, Map.of(), p -> false).changed());
         assertTrue(StorageAccessConfig.createIsolatedForTest(file).removedPositions(false).isEmpty());
+    }
+
+    private ActiveMachineRun loadedMachine() {
+        var output = ItemKey.of("minecraft:iron_ingot");
+        var recipe = new RecipeStep("test:mixer", RecipeStep.Kind.GT_MACHINE, machine.machineId,
+                1, -1, 100, List.of(), List.of(), false, output, 1, List.of());
+        var stage = new ProductionPlan.PlannedStage(0, recipe, machine, 1, 1, Map.of(), List.of());
+        var run = new ActiveMachineRun(stage, 0);
+        run.loadedOnce = true;
+        return run;
+    }
+
+    @Test void pausedLoadProtectsTheSameDeviceInTheGridAndTheWorld(@TempDir Path dir) throws Exception {
+        var rules = StorageAccessConfig.createIsolatedForTest(dir.resolve("picked.properties").toFile());
+        var run = loadedMachine();
+        var job = new ProductionJob(ProductionPlan.ok(run.stage.recipe.primaryOutput, 1,
+                List.of(run.stage), Map.of(), Map.of(), null));
+        job.pauseByUser(null);
+        // A transfer can be interrupted before the normal running-stage registration.
+        var interrupted = ProductionJob.class.getDeclaredField("interruptedLoad");
+        interrupted.setAccessible(true);
+        interrupted.set(job, run);
+        assertTrue(job.isPausedOrSuspended());
+        assertTrue(job.getRunningRunsSnapshot().isEmpty());
+        assertNull(job.getHighlightedTarget());
+        var busy = DeviceAccess.occupied(rules, false, null, job.recoveryRuns());
+        assertEquals(Set.of(here), busy);
+        var live = Map.of(here, machine, peer.pos, peer);
+        int revision = rules.getRevision();
+        assertEquals(1, DeviceAccess.changeRemoved(rules, List.of(row(machine, false)), false, true,
+                here, live::get, Map.of(), busy::contains).busy());
+        var blocked = DeviceAccess.changePicked(rules, RegionAction.REMOVE_MACHINE, false, List.of(here), live::get, busy);
+        assertFalse(blocked.ok);
+        assertEquals("DEVICE_BUSY", blocked.code);
+        assertEquals(revision, rules.getRevision());
+        var mixed = DeviceAccess.changePicked(rules, RegionAction.REMOVE_MACHINE, false,
+                List.of(here, peer.pos), live::get, busy);
+        assertTrue(mixed.ok);
+        assertTrue(mixed.message.contains("× 1"));
+        assertEquals(Set.of(peer.pos), rules.removedPositions(false));
+        assertEquals(revision + 1, rules.getRevision());
+    }
+
+    @Test void aPersistentAreaNeverPartiallyExcludesAnInFlightMachineOrOutputChest(@TempDir Path dir) {
+        var rules = StorageAccessConfig.createIsolatedForTest(dir.resolve("working-area.properties").toFile());
+        var run = loadedMachine();
+        var partner = chest.pos.offset(1,0,0);
+        var lineOutput = chest.pos.offset(8,0,0);
+        var reserved = chest.pos.offset(12,0,0);
+        var sharedBus = chest.pos.offset(-2,0,0);
+        var sharedController = sharedBus.down();
+        run.reservedDestinations.add(reserved);
+        run.sharedFurnaceBuses.put(sharedBus, sharedController);
+        run.outputBoxes.put(chest.pos, new ActiveMachineRun.OutputBox(here, partner, 0));
+        run.boundLine = ProductionLine.singleMachineProxy("bound", "line", here, List.of(),
+                List.of(ProductionLine.PortBinding.generic(lineOutput, ProductionLine.PortRole.OUTPUT_PORT)), null);
+        var machines = DeviceAccess.occupied(rules, false, null, List.of(run));
+        var storage = DeviceAccess.occupied(rules, true, null, List.of(run));
+        assertEquals(Set.of(here, sharedController), machines);
+        assertEquals(Set.of(chest.pos, partner, lineOutput, reserved, sharedBus), storage);
+        int revision = rules.getRevision();
+        var hit = DeviceAccess.changePicked(rules, RegionAction.REMOVE_MACHINE, true,
+                List.of(peer.pos, here), pos -> null, machines);
+        assertFalse(hit.ok);
+        assertFalse(rules.isRemovedHere(peer.pos, false), "a rejected rectangle must not mark its other end");
+        assertFalse(DeviceAccess.changePicked(rules, RegionAction.REMOVE_STORAGE, true,
+                List.of(partner.up(), partner), pos -> null, storage).ok);
+        assertFalse(DeviceAccess.changePicked(rules, RegionAction.REMOVE_STORAGE, true,
+                List.of(lineOutput, lineOutput.up()), pos -> null, storage).ok);
+        assertEquals(revision, rules.getRevision());
+        assertTrue(rules.removedAreas(false).isEmpty());
+        assertTrue(rules.removedAreas(true).isEmpty());
+        // No broad ban on the other device class, adjacent devices, or restoring an exclusion.
+        assertTrue(DeviceAccess.changePicked(rules, RegionAction.REMOVE_STORAGE, true,
+                List.of(here, peer.pos), pos -> null, storage).ok);
+        assertTrue(DeviceAccess.changePicked(rules, RegionAction.REMOVE_MACHINE, true,
+                List.of(peer.pos, chest.pos), pos -> null, machines).ok);
+        assertTrue(rules.isRemovedHere(peer.pos, false));
+        assertFalse(rules.isRemovedHere(here, false));
+        assertTrue(DeviceAccess.changePicked(rules, RegionAction.RESTORE_MACHINE, true,
+                List.of(here, chest.pos), pos -> null, machines).ok);
+        assertFalse(rules.isRemovedHere(peer.pos, false));
     }
 
     @Test void aDoubleChestCountsOnceAndEitherHalfCanBlockTheChange() {

@@ -18,7 +18,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * <p>彻底消除在 OpenGL 与 Angelica Vulkan（{@code SDL_GPU}）下首次打开 UI 时的卡顿：
  * <ol>
  *   <li><b>后台守护线程（100% 纯 CPU / Java2D，零 OpenGL 调用）</b>：
- *       一次性解析操作系统字体族，光栅化全部 31 个 {@link RtsIcons}，光栅化常用的
+ *       一次性解析操作系统字体族，生成共用的像素图标图集，光栅化常用的
  *       {@link LiquidGlassRenderer} 九宫格填充/描边/三趟高斯阴影贴图块，并将高频 ASCII + 中文 UI 字形
  *       （收集自 {@code zh_CN.lang} 以及控制台/建造器/灵动岛核心界面文本）预光栅化至 CPU {@code BufferedImage} 图集页。</li>
  *   <li><b>主渲染线程（HUD 帧期间每帧 {@code <= 1.5ms} 时间预算）</b>：
@@ -215,7 +215,7 @@ public final class UiPrewarmer {
             // 1. 操作系统 FontManager 字体族扫描发现（冷启动时开销最大的 AWT 操作）
             RtsTrueTypeFont.prewarmFontFamilies();
 
-            // 2. 全部 31 个 Hi-DPI 矢量图标（64x64）
+            // 2. 动作、徽章与 NEI 共用一张图集，配色在上传时按当前主题确定。
             icons = RtsIcons.prewarmAllCpu();
 
             // 3. 常用九宫格填充、细线描边与三趟高斯阴影贴图块

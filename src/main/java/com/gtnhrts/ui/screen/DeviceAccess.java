@@ -1,16 +1,23 @@
 package com.gtnhrts.ui.screen;
 
-import com.gtnhrts.world.BlockPos3;
+import com.gtnhrts.api.ui.UiActionResult;
+import com.gtnhrts.production.execution.ActiveMachineRun;
 import com.gtnhrts.ui.screen.DeviceCatalog.Device;
+import com.gtnhrts.world.BlockPos3;
+import com.gtnhrts.world.PassiveBlacklistStore.Region;
+import com.gtnhrts.world.StationType;
 import com.gtnhrts.world.StorageAccessConfig;
 import com.gtnhrts.world.StorageAccessConfig.Access;
 import com.gtnhrts.world.StorageAccessConfig.MachineMode;
 import com.gtnhrts.world.StorageAccessConfig.StorageFilterMode;
 import com.gtnhrts.world.WorldStation;
 
+import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.function.Function;
 import java.util.function.Predicate;
 
@@ -98,6 +105,102 @@ enum DeviceAccess {
     }
 
     record Changes(int changed, int stale, int busy, int restricted) {}
+
+    /** Snapshot only the current operation's kind of device. A virtual line anchor is not a physical machine. */
+    static Set<BlockPos3> occupied(StorageAccessConfig rules, boolean storage, WorldStation target,
+                                  List<ActiveMachineRun> running) {
+        Set<BlockPos3> used = new HashSet<>();
+        if (target != null && !target.naturalWater && target.type != StationType.PRODUCTION_LINE
+                && storage == (target.type == StationType.STORAGE || target.isAeCraftingStation())) used.add(target.pos);
+        for (var run : running) {
+            addStation(used, storage, run.assignedStation);
+            if (run.parallel != null) {
+                for (var member : run.parallel.members) addStation(used, storage, member);
+            }
+            if (storage) {
+                // Dispatch reserves these before the first collection visit records an output baseline.
+                used.addAll(run.reservedDestinations);
+                used.addAll(run.sharedFurnaceBuses.keySet());
+                // Adjacent outputs can be used without an explicit production line. Keep both observed halves.
+                run.outputBoxes.forEach((box, info) -> {
+                    used.add(box);
+                    if (info.partner() != null) used.add(info.partner());
+                });
+                used.addAll(run.baselineOutputSnapshot.keySet());
+                run.baselineChestPartners.forEach((box, partner) -> {
+                    used.add(box);
+                    if (partner != null) used.add(partner);
+                });
+            } else used.addAll(run.sharedFurnaceBuses.values());
+            var line = run.boundLine;
+            if (line == null) continue;
+            if (storage) {
+                for (var port : line.inputPorts) used.add(port.pos);
+                for (var port : line.outputPorts) used.add(port.pos);
+            } else if (line.machinePos != null) {
+                used.add(line.machinePos);
+                used.addAll(line.setup.peers());
+            }
+            var waste = line.setup.waste();
+            if (waste != null && waste.trash() != storage) used.add(waste.destination());
+        }
+        if (storage) {
+            // A region can hit only the opposite half of a chest.
+            for (var pos : List.copyOf(used)) {
+                var partner = rules.chestPartner(pos);
+                if (partner != null) used.add(partner);
+            }
+        }
+        return used;
+    }
+
+    private static void addStation(Set<BlockPos3> used, boolean storage, WorldStation station) {
+        if (station == null || station.naturalWater || station.type == StationType.PRODUCTION_LINE) return;
+        if (station.type == StationType.STORAGE || station.isAeCraftingStation()) {
+            if (storage) used.add(station.pos);
+        } else if (storage) {
+            used.addAll(station.inputBuses);
+            used.addAll(station.outputBuses);
+            used.addAll(station.inputHatches);
+            used.addAll(station.outputHatches);
+        } else {
+            used.add(station.pos);
+            used.add(station.getTelemetryPos());
+        }
+    }
+
+    static UiActionResult changePicked(StorageAccessConfig rules, RegionAction operation, boolean area,
+                                       List<BlockPos3> positions, Function<BlockPos3, WorldStation> lookup,
+                                       Set<BlockPos3> occupied) {
+        boolean storage = !operation.machines(), remove = operation.removing();
+        if (area) {
+            var a = positions.get(0);
+            var b = positions.get(1);
+            var region = new Region(operation.label(), a.x, a.y, a.z, b.x, b.y, b.z);
+            // The exclusion also applies to future blocks, so never carve silent exceptions into it.
+            if (remove && occupied.stream().anyMatch(region::contains))
+                return UiActionResult.fail("DEVICE_BUSY", zhEn("区域内有使用中的设备，未移除任何设备",
+                        "Area contains devices in use. Nothing was removed."));
+            rules.setRemovedArea(region, storage, remove);
+            return UiActionResult.ok(zhEn("区域已更新", "Area updated"));
+        }
+        var targets = new LinkedHashSet<BlockPos3>();
+        for (var pos : positions) {
+            var device = lookup.apply(pos);
+            if ((device == null || device.naturalWater || (device.type == StationType.STORAGE) != storage)
+                    && (remove || !rules.isRemovedHere(pos, storage)))
+                return UiActionResult.fail(zhEn("设备类型不符，请重新选择", "Wrong device type. Select again."));
+            if (!storage || !targets.contains(rules.chestPartner(pos))) targets.add(pos);
+        }
+        int selected = targets.size();
+        if (remove) targets.removeAll(occupied);
+        if (targets.isEmpty())
+            return UiActionResult.fail("DEVICE_BUSY", zhEn("设备使用中，未移除", "Devices in use. Nothing was removed."));
+        rules.setRemoved(targets, storage, remove);
+        String message = operation.label() + " × " + targets.size();
+        if (selected > targets.size()) message += zhEn(" · 使用中，已跳过 ", " · In use, skipped ") + (selected - targets.size());
+        return UiActionResult.ok(message);
+    }
 
     /** Validate again when confirming. Both halves of a chest count as one, each ME entrance has its own rules. */
     static Changes changeRemoved(StorageAccessConfig rules, List<Device> rows, boolean storage, boolean remove, BlockPos3 feet,

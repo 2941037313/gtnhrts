@@ -74,20 +74,6 @@ class NameplateThemeAndIconsTest {
         assertNotEquals(lv, mv);
     }
 
-    @Test void allLinearIconsAndDualLayersRasterizeCleanly() {
-        for (RtsIcons.Icon icon : RtsIcons.Icon.values()) {
-            BufferedImage merged = RtsIcons.rasterizeProcedural(icon);
-            assertEquals(64, merged.getWidth(), icon.name());
-            assertEquals(64, merged.getHeight(), icon.name());
-            assertTrue(hasOpaquePixel(merged), "Blank icon: " + icon.name());
-            assertTrue(hasTransparentPixel(merged), "No transparency: " + icon.name());
-            if (RtsIcons.hasAccentLayer(icon)) {
-                assertTrue(hasOpaquePixel(RtsIcons.rasterizeLayer(icon, true, false)), "Blank base: " + icon.name());
-                assertTrue(hasOpaquePixel(RtsIcons.rasterizeLayer(icon, false, true)), "Blank accent: " + icon.name());
-            }
-        }
-    }
-
     @Test void allPixelBadgesObeyDimensionsAndStrict16ColorPalette() throws Exception {
         for (RtsBadges.Badge badge : RtsBadges.Badge.values()) {
             String path = "/" + badge.assetPath();
@@ -144,21 +130,4 @@ class NameplateThemeAndIconsTest {
         assertTrue(fills.get() > 20);
     }
 
-    private static boolean hasOpaquePixel(BufferedImage img) {
-        for (int y = 0; y < img.getHeight(); y++) {
-            for (int x = 0; x < img.getWidth(); x++) {
-                if (((img.getRGB(x, y) >>> 24) & 0xFF) > 128) return true;
-            }
-        }
-        return false;
-    }
-
-    private static boolean hasTransparentPixel(BufferedImage img) {
-        for (int y = 0; y < img.getHeight(); y++) {
-            for (int x = 0; x < img.getWidth(); x++) {
-                if (((img.getRGB(x, y) >>> 24) & 0xFF) == 0) return true;
-            }
-        }
-        return false;
-    }
 }

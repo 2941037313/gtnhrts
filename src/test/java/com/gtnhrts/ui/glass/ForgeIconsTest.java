@@ -1,9 +1,14 @@
 package com.gtnhrts.ui.glass;
 
+import com.gtnhrts.ui.glass.ForgeIcons.State;
 import com.gtnhrts.ui.glass.RtsBadges.Badge;
 import com.gtnhrts.ui.glass.RtsIcons.Icon;
 import com.gtnhrts.ui.glass.RtsPixelIcons.PixelIcon;
 import com.gtnhrts.ui.kit.theme.ForgePalette;
+import com.gtnhrts.ui.kit.theme.UiTone;
+import com.gtnhrts.ui.theme.RtsTheme;
+import com.gtnhrts.ui.theme.RtsTheme.Palette;
+import com.gtnhrts.ui.theme.RtsTheme.UiStyle;
 import org.junit.jupiter.api.Test;
 
 import java.util.Arrays;
@@ -90,6 +95,131 @@ class ForgeIconsTest {
             var badge = RtsBadges.fromPixelIcon(icon);
             if (badge != null) assertEquals(atlas.select(badge, 96, 64), atlas.select(icon, 96, 64));
         }
+    }
+
+    @Test
+    void allStatesRecolorTheSamePixelsWithoutLosingContrastOrWarnings() {
+        var atlas = new ForgeIcons.Atlas();
+        int[] pixels = new int[atlas.argb.length];
+        Set<Integer> themes = new HashSet<>();
+        for (var theme : RtsTheme.all()) {
+            var p = theme.base;
+            assertEquals(State.NORMAL, State.resolve(p, p.ink));
+            assertEquals(State.ACTIVE, State.resolve(p, p.accent));
+            assertEquals(State.ACTIVE, State.resolve(p, p.accentHover));
+            assertEquals(State.MUTED, State.resolve(p, RtsTheme.withAlpha(p.muted, .55f)));
+            int disabled = switch (theme.style) {
+                case CLASSIC -> UiTone.DISABLED_TEXT.classic();
+                case STONEBORN -> UiTone.DISABLED_TEXT.stoneborn();
+                case COZY -> UiTone.DISABLED_TEXT.cozy();
+            };
+            assertEquals(State.DISABLED, State.resolve(p, RtsTheme.withAlpha(disabled, .55f)));
+            assertEquals(State.SUCCESS, State.resolve(p, p.trmOk()));
+            assertEquals(State.WARNING, State.resolve(p, p.trmWarn()));
+            assertEquals(State.DANGER, State.resolve(p, p.trmDanger()));
+            assertEquals(State.DANGER, State.resolve(p, p.trmDangerFill()));
+            assertEquals(State.HOVER, State.resolve(p, 0xFFFFFFFF));
+            Set<Integer> states = new HashSet<>();
+            for (var state : State.values()) {
+                var ramp = state.ramp(theme, p);
+                ramp.paint(atlas.argb, pixels, p.dark);
+                for (int i = 0; i < pixels.length; i++) {
+                    if (atlas.argb[i] >>> 24 != pixels[i] >>> 24) fail(theme.id + " " + state + " pixel " + i);
+                    if (atlas.argb[i] == ForgePalette.RED || atlas.argb[i] == ForgePalette.RED_FILL) {
+                        assertTrue((pixels[i] >> 16 & 255) > (pixels[i] & 255));
+                    }
+                }
+                assertTrue(states.add(Arrays.hashCode(pixels)), theme.id + " " + state);
+            }
+            var normal = State.NORMAL.ramp(theme, p);
+            assertTrue(themes.add(normal.face()));
+            switch (theme.style) {
+                case CLASSIC -> {
+                    assertEquals(0xFFB9D9F2, normal.face());
+                    assertEquals(0xFF4AA3F0, State.ACTIVE.ramp(theme, p).face());
+                }
+                case STONEBORN -> assertEquals(ForgePalette.GOLD, normal.face());
+                case COZY -> {
+                    assertEquals(0xFF19132D, normal.outline());
+                    assertTrue((normal.face() & 255) > (normal.face() >> 16 & 255));
+                }
+            }
+        }
+        assertEquals(UiStyle.values().length, themes.size());
+    }
+
+    @Test
+    void emptyQueueSearchPatternsAndLinesHaveDifferentArtwork() {
+        var atlas = new ForgeIcons.Atlas();
+        Set<Integer> hashes = new HashSet<>();
+        for (var badge : new Badge[]{Badge.HOME_EMPTY_QUEUE, Badge.EMPTY_SEARCH, Badge.EMPTY_PATTERNS, Badge.EMPTY_LINES}) {
+            var tile = atlas.select(badge, 96, 64);
+            int[] pixels = new int[tile.width() * tile.height()];
+            for (int row = 0; row < tile.height(); row++) {
+                System.arraycopy(atlas.argb, (tile.y() + row) * ForgeIcons.SIDE + tile.x(),
+                        pixels, row * tile.width(), tile.width());
+            }
+            assertTrue(hashes.add(Arrays.hashCode(pixels)), badge.name());
+        }
+    }
+
+    /** 不需要 OpenGL，记录真实图集的上传次数、内容和资源释放。 */
+    private static final class RecordingSheet extends ForgeIcons.Sheet {
+        int allocated, writes, released, activeHash;
+        boolean failUpload;
+
+        @Override void allocate() { texture = ++allocated; }
+        @Override void write(int x, int y, int[] pixels) {
+            if (failUpload) throw new IllegalStateException("upload failed");
+            int index = writes++ % State.values().length;
+            assertEquals(index % 2 * ForgeIcons.SIDE, x);
+            assertEquals(index / 2 * ForgeIcons.SIDE, y);
+            if (index == State.ACTIVE.ordinal()) activeHash = Arrays.hashCode(pixels);
+        }
+        @Override void release() { released++; }
+    }
+
+    @Test
+    void prewarmThemeChangesAndReloadReuseExactlyOneTexture() {
+        RtsIcons.clearCache();
+        assertEquals(Icon.values().length, RtsIcons.prewarmAllCpu());
+        var atlas = ForgeIcons.prepared();
+        var sheet = new RecordingSheet();
+        for (var theme : RtsTheme.all()) {
+            var p = theme.base;
+            assertTrue(sheet.pending(p));
+            assertEquals(1, sheet.upload(atlas, theme, p));
+            assertFalse(sheet.pending(p));
+            assertEquals(0, sheet.upload(atlas, theme, p));
+            int original = sheet.activeHash;
+            var custom = new Palette(p.bg, p.surface, p.hover, p.ink, p.muted, 0xFFD433BC,
+                    p.accentHover, p.input, p.nav, p.border, p.dark, p.tokens);
+            assertEquals(State.ACTIVE, State.resolve(custom, custom.accent));
+            assertEquals(1, sheet.upload(atlas, theme, custom));
+            assertNotEquals(original, sheet.activeHash);
+            assertEquals(1, sheet.upload(atlas, theme, p));
+            assertEquals(original, sheet.activeHash);
+        }
+        assertEquals(1, sheet.allocated);
+        assertEquals(3 * State.values().length * RtsTheme.all().size(), sheet.writes);
+        sheet.clear();
+        sheet.clear();
+        assertEquals(1, sheet.released);
+        var theme = RtsTheme.all().get(0);
+        sheet.failUpload = true;
+        assertEquals(0, sheet.upload(atlas, theme, theme.base));
+        assertEquals(2, sheet.released);
+        assertFalse(sheet.pending(theme.base));
+        sheet.clear();
+        sheet.failUpload = false;
+        assertEquals(1, sheet.upload(atlas, theme, theme.base));
+        assertEquals(3, sheet.allocated);
+        sheet.clear();
+        assertEquals(3, sheet.released);
+        assertSame(atlas, ForgeIcons.prepared());
+        RtsIcons.clearCache();
+        assertNotSame(atlas, ForgeIcons.prepared());
+        RtsIcons.clearCache();
     }
 
     @Test

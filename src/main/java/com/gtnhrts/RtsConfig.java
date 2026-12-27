@@ -1,5 +1,6 @@
 package com.gtnhrts;
 
+import com.gtnhrts.ui.theme.SavedPalettes;
 import net.minecraftforge.common.config.ConfigCategory;
 import net.minecraftforge.common.config.Configuration;
 
@@ -56,7 +57,8 @@ public final class RtsConfig {
     public static String aiLocalServerToken = "";
 
     // TRM-UI / 液态玻璃 UI 与无缝灵动岛配置
-    public static String uiThemeId = "trm-dark";
+    public static final String DEFAULT_UI_THEME_ID = "classic-dark";
+    public static String uiThemeId = DEFAULT_UI_THEME_ID;
     public static String terminalFilter = "ALL";
     public static String terminalSort = "COUNT";
     public static boolean terminalStockOnly;
@@ -92,6 +94,7 @@ public final class RtsConfig {
     private static File configFile;
 
     private static final String NAVIGATION = "navigation";
+    private static final String THEME_VERSION = "uiThemeVersion";
 
     private RtsConfig() {}
 
@@ -119,6 +122,30 @@ public final class RtsConfig {
             }
         }
         if (previous.isEmpty() && previous.getChildren().isEmpty()) cfg.removeCategory(previous);
+    }
+
+    /** 旧版默认开启自定义开关，只有实际保存过深铁颜色时才保留原选择。 */
+    static String readUiTheme(Configuration cfg) {
+        String saved = cfg.getString("uiThemeId", "ui", DEFAULT_UI_THEME_ID,
+                "Active interface style. classic-dark = Classic Dark, trm-dark = STONEBORN, trm-light = CozyUI+.");
+        String id = knownTheme(saved);
+        boolean firstLoad = !cfg.hasKey("ui", THEME_VERSION);
+        if (firstLoad && "trm-dark".equals(id) && (!cfg.hasKey("ui", "uiCustomPaletteJson")
+                || !SavedPalettes.hasColors(cfg.get("ui", "uiCustomPaletteJson", "").getString(), id))) {
+            id = DEFAULT_UI_THEME_ID;
+        }
+        if (firstLoad || !id.equals(saved)) writeUiTheme(cfg, id);
+        return id;
+    }
+
+    static void writeUiTheme(Configuration cfg, String id) {
+        cfg.get("ui", "uiThemeId", DEFAULT_UI_THEME_ID).set(knownTheme(id));
+        // 新安装也记录版本，之后玩家主动选择深铁时不能再套用旧默认值迁移。
+        cfg.get("ui", THEME_VERSION, 1, "Saved theme selection format.");
+    }
+
+    private static String knownTheme(String id) {
+        return "trm-dark".equals(id) || "trm-light".equals(id) ? id : DEFAULT_UI_THEME_ID;
     }
 
     public static void load(File configDir) {
@@ -215,8 +242,7 @@ public final class RtsConfig {
             inventorySearchMode = cfg.getString("inventorySearchMode", "ui", "NORMAL", "Inventory search preset");
             inventoryLastQuery = cfg.getString("inventoryLastQuery", "ui", "", "Remembered search text");
             pinnedTools = cfg.getString("pinnedTools", "ui", "WORLD,BLUEPRINTS,ORESIM", "Pinned tools in display order");
-            uiThemeId = cfg.getString("uiThemeId", "ui", "trm-dark",
-                    "Active interface style. trm-dark = STONEBORN, trm-light = CozyUI+.");
+            uiThemeId = readUiTheme(cfg);
             uiGlassBlurSigma = cfg.getFloat("uiGlassBlurSigma", "ui", 0.75f, 0.0f, 12.0f,
                     "MuoniumPlayer GlassLiquidSurface blur sigma.");
             uiGlassTintStrength = cfg.getFloat("uiGlassTintStrength", "ui", 0.12f, 0.0f, 1.0f,
@@ -311,7 +337,7 @@ public final class RtsConfig {
             cfg.get("ai", "aiLocalServerEnabled", true).set(aiLocalServerEnabled);
             cfg.get("ai", "aiLocalServerPort", 25575).set(Math.max(1024, Math.min(65535, aiLocalServerPort)));
             cfg.get("ai", "aiLocalServerToken", "").set(aiLocalServerToken != null ? aiLocalServerToken : "");
-            cfg.get("ui", "uiThemeId", "trm-dark").set(uiThemeId != null ? uiThemeId : "trm-dark");
+            writeUiTheme(cfg, uiThemeId);
             cfg.get("ui", "terminalFilter", "ALL").set(terminalFilter);
             cfg.get("ui", "terminalSort", "COUNT").set(terminalSort);
             cfg.get("ui", "terminalStockOnly", false).set(terminalStockOnly);

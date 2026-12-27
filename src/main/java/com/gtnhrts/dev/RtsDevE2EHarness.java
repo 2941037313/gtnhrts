@@ -131,6 +131,7 @@ public final class RtsDevE2EHarness {
     private ProductionQueue.QueueEntry beforeTreeSelection;
     private boolean checkWorkbench;
     private boolean checkPatternPolicy;
+    private CommanderThemesE2E themes;
     private boolean retriedWithChoice;
     private int activePreviewTicks;
     private AssemblerRemainderCheck assemblerCheck;
@@ -256,6 +257,7 @@ public final class RtsDevE2EHarness {
         boolean commanderUi = false;
         boolean checkWorkbench = false;
         boolean checkPatternPolicy = false;
+        boolean checkThemes = false;
         AssemblerRemainderCheck checkAssembler = null;
         boolean checkEnderIo = false;
         boolean checkAe2Workbench = false;
@@ -316,6 +318,9 @@ public final class RtsDevE2EHarness {
                 } else if ("ender_io_e2e".equalsIgnoreCase(content)) {
                     enableCkpts = false;
                     commanderUi = checkWorkbench = checkEnderIo = true;
+                } else if ("ui_themes_e2e".equalsIgnoreCase(content)) {
+                    enableCkpts = false;
+                    commanderUi = checkThemes = true;
                 } else if ("ui_e2e".equalsIgnoreCase(content) || "ui_craft_e2e".equalsIgnoreCase(content)
                         || "ui_patterns_e2e".equalsIgnoreCase(content)) {
                     enableCkpts = false;
@@ -352,6 +357,7 @@ public final class RtsDevE2EHarness {
         harness.commanderUi = commanderUi;
         harness.checkWorkbench = checkWorkbench;
         harness.checkPatternPolicy = checkPatternPolicy;
+        if (checkThemes) harness.themes = new CommanderThemesE2E();
         harness.assemblerCheck = checkAssembler;
         if (checkEnderIo) harness.enderIo = new EnderIoE2E();
         if (checkAe2Workbench) harness.ae2Workbench = new Ae2WorkbenchE2E();
@@ -1319,7 +1325,9 @@ public final class RtsDevE2EHarness {
             }
 
             case COMMANDER_UI: {
-                if (stageTicks % 20 == 0) checkCommander(mc, stageTicks / 20 - 1);
+                if (themes != null) {
+                    if (themes.tick(mc, stageTicks, serverTasks, this::pass)) writeReportAndShutdown(mc);
+                } else if (stageTicks % 20 == 0) checkCommander(mc, stageTicks / 20 - 1);
                 break;
             }
             case COMMANDER_CRAFT: {
@@ -2387,8 +2395,9 @@ public final class RtsDevE2EHarness {
             case 20 -> { probe.navigate(LiquidCommanderScreen.Route.AI); return; }
             case 21 -> {
                 var api = com.cleanroommc.modularui.api.IThemeApi.get();
-                assertCheck(api.hasTheme("gtnhrts.dark") && api.hasTheme("gtnhrts.light"),
-                        "Both commander theme resources loaded through ModularUI2");
+                for (var theme : com.gtnhrts.ui.theme.RtsTheme.all()) {
+                    assertCheck(api.hasTheme(theme.modularId()), "ModularUI2 loaded " + theme.modularId());
+                }
                 var stock = com.gtnhrts.api.ui.CraftingUiApi.get().searchItems("@minecraft furnace", 100);
                 assertCheck(stock.stream().anyMatch(match -> item.equals(match.key)),
                         "Inventory search applies the mod filter before limiting the matches");
@@ -3400,6 +3409,7 @@ public final class RtsDevE2EHarness {
 
     private void writeReportAndShutdown(Minecraft mc) {
         stage = Stage.DONE;
+        if (themes != null) themes.restore(mc);
         File report = new File(mc.mcDataDir, "e2e_report.txt");
         try (PrintWriter pw = new PrintWriter(new FileWriter(report))) {
             pw.println("STATUS=" + (failures == 0 ? "PASS" : "FAIL"));

@@ -8,10 +8,11 @@
 
 [LiquidCommanderScreen](src/main/java/com/gtnhrts/ui/screen/LiquidCommanderScreen.java) 保留现有的游戏容器、背包点击和 NEI 事件入口。[CommanderWindow](src/main/java/com/gtnhrts/ui/screen/CommanderWindow.java) 在该容器内挂载客户端 ModularUI2 面板。库存和样板里的物品、流体是展示控件，点击时调用原有操作。不要给这些预览添加服务端槽位。输入法、合成树画布和专用工具通过同一个面板接入。世界框选仍由 WorldBinding 和建造视口负责。
 
-[主题索引](src/main/resources/assets/gtnhrts/themes.json) 注册深浅两套主题。修改 JSON 后用 [CommanderWidgetTest](src/minecraftTest/java/com/gtnhrts/ui/screen/CommanderWidgetTest.java) 检查 ModularUI2 加载结果和弹窗命中。[InventoryGridTest](src/minecraftTest/java/com/gtnhrts/ui/screen/InventoryGridTest.java) 和 [DeviceGridTest](src/minecraftTest/java/com/gtnhrts/ui/screen/DeviceGridTest.java) 检查网格滚动和点击。库存列数随可用宽度变化，背包保留九列。
+[主题索引](src/main/resources/assets/gtnhrts/themes.json) 为经典暗色、STONEBORN 和 CozyUI+ 分别注册独立的 ModularUI2 主题。修改 JSON 后用 [CommanderWidgetTest](src/minecraftTest/java/com/gtnhrts/ui/screen/CommanderWidgetTest.java) 检查 ModularUI2 加载结果和弹窗命中。[InventoryGridTest](src/minecraftTest/java/com/gtnhrts/ui/screen/InventoryGridTest.java) 和 [DeviceGridTest](src/minecraftTest/java/com/gtnhrts/ui/screen/DeviceGridTest.java) 检查网格滚动和点击。库存列数随可用宽度变化，背包保留九列。
 
 在独立的开发客户端工作目录写入 **gtnhrts-e2e.trigger**，文件内容选用下面一项。这些检查都需要图形环境，会新建临时存档，结束后将结果写入同目录的 **e2e_report.txt** 并退出客户端。
 
+- **ui_themes_e2e** 在独立的单人测试存档里盘点箱子并保存工作台样板。通过设置页实际点击三个主题，检查总览、库存、样板、外观的控件位置及面板颜色。依次验证库存筛选和复原、搜索结果拦截点击、取消删除样板时保留草稿，以及按 Esc 逐层返回。保存 12 张截图到 `screenshots`，最后恢复原来的主题和库存偏好。
 - **ui_e2e** 从实际的新建样板按钮进入目标选择，验证 NEI 拖入、分开和合并布局、搜索与书签同步。点下单预览里的 **合成树** 应保留数量和做法，不应提交订单。在总览连续修改数量、加一、移位、移除，再左键打开剩余订单的树。用箱子检查进入木板替换、返回上级和放弃编辑，搜索白桦木板，应用后核对八格木板都已指定。截图存入 screenshots。还会核对世界探索的 LootGames 搜索与主动清空。NEI 书签使用独立的内存面板。加载 GregTech 时还会核对铁制锻造锤配方和选材弹窗。没有手动爱心的临时存档还会检查 LV 泵、7 号电路和组装机的 144 L 熔融橡胶线缆配方。
 - **ui_craft_e2e** 在生存模式中放置工作台，保持指挥官界面打开，使用 16 个圆石制作两个熔炉。检查后台工作台、实际收货、扣料和鼠标上是否留有物品。另用实际索引中的箱子配方和受控库存，分别检查指定白桦和允许矿辞替代时的木板用量。
 - **ui_patterns_e2e** 用同一套材料检查 **样板** 模式。无样板时订单必须保留且不得扣料，本单手选后能做出两个熔炉，完成后不写入样板。

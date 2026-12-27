@@ -140,7 +140,7 @@ final class SettingsRows {
         reset(row, h, changed, () -> set.accept(def), l.enabled());
     }
 
-    /** Pack names need the full row, including when both packs have saved custom colors. */
+    /** Keep the presets together, even if the player has a separate row of custom palettes. */
     void themeChoice(SettingsId id, String[] labels, int selected, IntConsumer set) {
         var l = label(id, "");
         if (!accept(id, l.title, String.join(" ", labels))) return;
@@ -159,7 +159,7 @@ final class SettingsRows {
         var font = RtsTrueTypeFont.regular(13);
         int widest = 0;
         for (var caption : labels) widest = Math.max(widest, (int) Math.ceil(font.width(caption)));
-        int columns = width >= 2 * (widest + 20) ? 2 : 1;
+        int columns = Math.max(1, Math.min(RtsTheme.all().size(), width / (widest + 20)));
         for (int start = 0; start < labels.length; start += columns) {
             int count = Math.min(columns, labels.length - start);
             var row = Flow.row().size(width, 32);

@@ -3,7 +3,6 @@ package com.gtnhrts.ui.screen;
 import com.gtnhrts.api.ui.ProductionLineUiApi;
 import com.gtnhrts.api.ui.RtsUiApi;
 import com.gtnhrts.api.ui.StorageUiApi;
-import com.gtnhrts.api.ui.UiActionResult;
 import com.gtnhrts.api.ui.UnifiedBindDraft;
 import com.gtnhrts.building.projection.ProjectionRenderer;
 import com.gtnhrts.client.lifecycle.ClientWarmupManager;
@@ -12,7 +11,6 @@ import com.gtnhrts.production.execution.TaskManager;
 import com.gtnhrts.production.recipe.ItemKey;
 import com.gtnhrts.production.recipe.ItemKeyAdapter;
 import com.gtnhrts.production.recipe.StationDiagnostics;
-import com.gtnhrts.world.PassiveBlacklistStore.Region;
 import com.cleanroommc.modularui.api.widget.IWidget;
 import com.cleanroommc.modularui.widgets.layout.Flow;
 import com.gtnhrts.production.lines.ProductionLineStore;
@@ -42,6 +40,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.function.Consumer;
 
 import static com.gtnhrts.client.RtsI18n.zhEn;
@@ -121,11 +120,12 @@ final class WorkAreaPage {
         editor.registerInputs();
         rename = ui.registerInput("wa_rename", "", zhEn("规则名称", "Rule name"), 36);
         rename.onEnter = this::saveRename;
-        search = ui.registerInput("wa_search", "", deviceHint(), 60);
+        search = ui.registerInput("wa_search", "", searchHint(), 60);
     }
 
-    private static String deviceHint() {
-        return zhEn("搜设备或坐标", "Device or coordinates");
+    private String searchHint() {
+        return tab == Tab.AREAS ? zhEn("搜产线名 / 拼音 / 坐标", "Line / pinyin / position")
+                : zhEn("搜设备或坐标", "Device or coordinates");
     }
 
     boolean confirmDiscard(Runnable after) { return editor.confirmDiscard(after); }
@@ -180,7 +180,7 @@ final class WorkAreaPage {
 
     private void restoreSearch() {
         if (search == null) return;
-        search.placeholder = tab == Tab.AREAS ? zhEn("搜产线名 / 拼音 / 坐标", "Line / pinyin / position") : deviceHint();
+        search.placeholder = searchHint();
         search.value = tab == Tab.AREAS ? "" : browser().filter().query();
         search.syncCaret();
         ui.setFocusedInputId(null);
@@ -518,9 +518,10 @@ final class WorkAreaPage {
                 }
             } else {
                 var grid = batch == null ? column.above(26 + CommanderBounds.TOOL_GAP) : column;
-                if (batch == null && !detailOpen && selectedDevice != null && grid.h() >= 146) {
-                    summary(k, grid.top(46), browser().result().find(selectedDevice));
-                    grid = grid.below(50);
+                int header = batch == null ? browser().summaryHeight(grid) : 0;
+                if (header > 0) {
+                    summary(k, grid.top(header - CommanderBounds.TOOL_GAP), browser().result().find(selectedDevice));
+                    grid = grid.below(header);
                 }
                 browser().build(k, grid, search, batch == null ? selectedDevice : null, detailOpen,
                         this::describe, this::select, batch == null ? null : batch::selectedCount);
@@ -550,7 +551,22 @@ final class WorkAreaPage {
     }
 
     private void summary(CommanderWidgets k, CommanderBounds area, Device row) {
-        if (row == null) return;
+        if (row == null) {
+            boolean boxes = tab == Tab.STORAGE;
+            String title = boxes ? zhEn("选择仓储", "Select storage") : zhEn("选择机器", "Select a machine");
+            String hint = view == View.REMOVED ? zhEn("右键恢复，或多选后批量恢复", "Right-click to restore or select multiple")
+                    : browser().result().tiles().stream().anyMatch(group -> !group.single())
+                    ? zhEn("再次点击同一组查看单台", "Select the same group again to view individual devices")
+                    : zhEn("点击查看状态，右键打开菜单", "Click for status, right-click for actions");
+            k.paint(area, (w,h,over) -> {
+                com.gtnhrts.ui.glass.RtsIcons.draw(boxes ? Icon.STORAGE : Icon.MACHINE, 20, h / 2d, 26, k.colors.muted);
+                strong(title, 42, 2, w - 42, 22, 13, k.colors.ink);
+                text(hint, 42, 22, w - 42, 20, 11, k.colors.muted);
+                rect(0, h - 1, w, 1, 0, k.colors.trmHairline());
+                if (over) ui.deferTooltip(title, hint, mx, my);
+            });
+            return;
+        }
         var station = row.station();
         var pos = station.pos;
         var group = browser().result().containing(pos);
@@ -730,26 +746,9 @@ final class WorkAreaPage {
     }
 
     private void pickDevices(RegionAction operation, boolean area) {
-        boolean boxes = !operation.machines();
-        boolean remove = operation.removing();
-        beginPick(operation.pickDevices(area, positions -> {
-            if (area) {
-                var a = positions.get(0);
-                var b = positions.get(1);
-                rules.setRemovedArea(new Region(operation.label(), a.x, a.y, a.z, b.x, b.y, b.z), boxes, remove);
-                return UiActionResult.ok(zhEn("区域已更新", "Area updated"));
-            }
-            var targets = new java.util.LinkedHashSet<BlockPos3>();
-            for (var pos : positions) {
-                var device = StationRegistry.get().discoveredAt(pos);
-                if ((device == null || device.naturalWater || (device.type == StationType.STORAGE) != boxes)
-                        && (remove || !rules.isRemovedHere(pos, boxes)))
-                    return UiActionResult.fail(zhEn("设备类型不符，请重新选择", "Wrong device type. Select again."));
-                if (!boxes || !targets.contains(rules.chestPartner(pos))) targets.add(pos);
-            }
-            rules.setRemoved(targets, boxes, remove);
-            return UiActionResult.ok(operation.label() + " × " + targets.size());
-        }));
+        // UnifiedBindDraft checks the world and dimension before calling us. Sample current runs at confirmation.
+        beginPick(operation.pickDevices(area, positions -> DeviceAccess.changePicked(rules, operation, area, positions,
+                StationRegistry.get()::discoveredAt, operation.removing() ? occupiedDevices(!operation.machines()) : Set.of())));
     }
 
     private void confirmAllow(List<Device> selected) {
@@ -1719,20 +1718,26 @@ final class WorkAreaPage {
                 remove ? Icon.TRASH : Icon.BACK, () -> changeDevices(devices, remove));
     }
 
-    private void changeDevices(List<Device> devices, boolean remove) {
-        var registry = StationRegistry.get();
+    private Set<BlockPos3> occupiedDevices(boolean storage) {
         var manager = TaskManager.get();
         var active = manager.getActiveJob();
         var target = manager.getHighlightedTarget();
-        var running = active == null ? List.<com.gtnhrts.production.execution.ActiveMachineRun>of()
-                : active.getRunningRunsSnapshot();
+        var projection = manager.getActiveProjection();
+        var demolition = manager.getActiveDemolition();
+        if (projection != null || demolition != null) {
+            var player = Minecraft.getMinecraft().thePlayer;
+            int dimension = projection != null ? projection.dimensionId : demolition.dimensionId;
+            if (player == null || player.dimension != dimension) target = null;
+        }
+        var station = target == null ? null : StationRegistry.get().discoveredAt(target);
+        return DeviceAccess.occupied(rules, storage, station, active == null ? List.of() : active.recoveryRuns());
+    }
+
+    private void changeDevices(List<Device> devices, boolean remove) {
+        var registry = StationRegistry.get();
         boolean boxes = devices.get(0).storage();
         var result = DeviceAccess.changeRemoved(rules, devices, boxes, remove, RtsUiApi.world().getPlayerFeet(), registry::discoveredAt,
-                boxes ? registry.networkEntrances() : Map.of(), pos -> pos.equals(target) || running.stream().anyMatch(run ->
-                        run.assignedStation != null && pos.equals(run.assignedStation.pos)
-                        || run.parallel != null && run.parallel.members.stream().anyMatch(st -> pos.equals(st.pos))
-                        || run.boundLine != null && (run.boundLine.ownsMachine(pos) || run.boundLine.isInputPort(pos)
-                            || run.boundLine.isOutputPort(pos) || run.boundLine.isWastePort(pos))));
+                boxes ? registry.networkEntrances() : Map.of(), occupiedDevices(boxes)::contains);
         String message = (remove ? zhEn("已移除", "Removed") : zhEn("已恢复", "Restored")) + " × " + result.changed();
         if (result.stale() > 0) message += zhEn(" · 设备有变化，已跳过 ", " · Changed, skipped ") + result.stale();
         if (result.busy() > 0) message += zhEn(" · 使用中，已跳过 ", " · In use, skipped ") + result.busy();

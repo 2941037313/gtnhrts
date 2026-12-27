@@ -3,7 +3,13 @@ package com.gtnhrts.ui.glass;
 import com.gtnhrts.ui.glass.RtsBadges.Badge;
 import com.gtnhrts.ui.glass.RtsIcons.Icon;
 import com.gtnhrts.ui.glass.RtsPixelIcons.PixelIcon;
+import com.gtnhrts.ui.kit.theme.ClassicColors;
+import com.gtnhrts.ui.kit.theme.CozyColors;
 import com.gtnhrts.ui.kit.theme.ForgePalette;
+import com.gtnhrts.ui.theme.RtsTheme;
+import com.gtnhrts.ui.theme.RtsTheme.Palette;
+import com.gtnhrts.ui.theme.RtsTheme.ThemeDef;
+import com.gtnhrts.ui.theme.RtsTheme.UiStyle;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.texture.TextureUtil;
 import net.minecraft.util.ResourceLocation;
@@ -15,11 +21,13 @@ import java.awt.image.BufferedImage;
 import java.io.IOException;
 import java.io.InputStream;
 
-/** STONEBORN 的功能图标始终使用铜金像素画。物品、流体和机器本身仍由游戏渲染。 */
+import static com.gtnhrts.ui.theme.RtsTheme.blendColor;
+
+/** 三种风格共享像素图集、采样和缩放。物品、流体和机器仍由游戏渲染。 */
 final class ForgeIcons {
     static final int SIDE = 256;
     private static volatile Atlas atlas;
-    private static int texture;
+    private static final Sheet SHEET = new Sheet();
 
     private ForgeIcons() {}
 
@@ -88,7 +96,7 @@ final class ForgeIcons {
         }
     }
 
-    /** 项目既有像素画按明暗映射到统一金属色阶。 */
+    /** 把原 PNG 和小尺寸手绘字形都编码成相同的六档明暗和两档警示色。 */
     private static int metal(int color) {
         int red = color >> 16 & 255, green = color >> 8 & 255, blue = color & 255;
         int light = (red * 3 + green * 6 + blue) / 10;
@@ -99,6 +107,90 @@ final class ForgeIcons {
         if (light < 170) return ForgePalette.GOLD;
         if (light < 206) return ForgePalette.GOLD_HOVER;
         return ForgePalette.TEXT;
+    }
+
+    /** 每种状态的像素轮廓与间隔完全相同，只对不透明色重新映射。 */
+    record Ramp(int outline, int shadow, int shade, int face, int light, int shine) {
+        static Ramp tinted(int color, boolean dark) {
+            int outline = dark ? 0xFF0C1019 : 0xFF19132D;
+            int face = color | 0xFF000000;
+            int value = ((face >> 16 & 255) * 3 + (face >> 8 & 255) * 6 + (face & 255)) / 10;
+            // 自定义强调色很暗或很浅时，至少保留一档与底板分离的主色。
+            if (dark && value < 116) face = blendColor(face, 0xFFFFFFFF, (116f - value) / (255 - value));
+            if (!dark && value > 119) face = blendColor(face, outline, (value - 119f) / (value - 24));
+            return new Ramp(outline, blendColor(outline, face, .37f), blendColor(outline, face, .72f),
+                    face, blendColor(face, 0xFFFFFFFF, .36f), blendColor(face, 0xFFFFFFFF, .82f));
+        }
+
+        void paint(int[] source, int[] pixels, boolean dark) {
+            for (int i = 0; i < source.length; i++) pixels[i] = switch (source[i]) {
+                case ForgePalette.SHADOW -> outline;
+                case ForgePalette.BRONZE -> shadow;
+                case ForgePalette.BRASS -> shade;
+                case ForgePalette.GOLD -> face;
+                case ForgePalette.GOLD_HOVER -> light;
+                case ForgePalette.TEXT -> shine;
+                case ForgePalette.RED -> dark ? 0xFFFFA297 : 0xFFEA6C61;
+                case ForgePalette.RED_FILL -> dark ? 0xFFB4413D : 0xFF962932;
+                default -> 0;
+            };
+        }
+    }
+
+    /** 经典暗色采用实机样张中的八组色阶。状态由调用方当前配色决定，不依赖主题 ID。 */
+    enum State {
+        NORMAL(new Ramp(0xFF0C1019, 0xFF3D536B, 0xFF7899B7, 0xFFB9D9F2, ClassicColors.TEXT, 0xFFFFFFFF)),
+        ACTIVE(new Ramp(0xFF071421, 0xFF174A78, 0xFF267FCD, ClassicColors.ACCENT, 0xFF84CFFF, 0xFFE2F6FF)),
+        MUTED(new Ramp(0xFF0D121A, 0xFF3B4B61, 0xFF657B91, 0xFF98A8BA, 0xFFBDCCDD, 0xFFDFE7F2)),
+        DANGER(new Ramp(0xFF250C13, 0xFF73282D, 0xFFB54144, ClassicColors.DANGER, 0xFFFFAD9E, 0xFFFFE1DA)),
+        WARNING(new Ramp(0xFF241506, 0xFF784215, 0xFFD98220, ClassicColors.WARN, 0xFFFFD986, 0xFFFFF1CE)),
+        SUCCESS(new Ramp(0xFF081E18, 0xFF17583B, 0xFF2F9E6A, ClassicColors.OK, 0xFF94F1BD, 0xFFE3FFF0)),
+        DISABLED(new Ramp(0xFF0E1217, 0xFF333F4B, 0xFF505D68, 0xFF687683, 0xFF8696A6, ClassicColors.DISABLED_TEXT)),
+        HOVER(new Ramp(0xFF0B1421, 0xFF497EA6, 0xFF99CDFA, 0xFFD9EEFF, 0xFFE8F6FF, 0xFFFFFFFF));
+
+        private final Ramp classic;
+        State(Ramp classic) { this.classic = classic; }
+
+        static State resolve(Palette p, int tint) {
+            int color = tint | 0xFF000000;
+            if (color == p.trmDanger() || color == p.trmDangerFill()) return DANGER;
+            if (color == p.trmWarn()) return WARNING;
+            if (color == p.trmOk()) return SUCCESS;
+            if (color == p.accent || color == p.accentHover) return ACTIVE;
+            if (color == p.muted) return MUTED;
+            if (color == p.ink) return NORMAL;
+            if (color == ClassicColors.DISABLED_TEXT || color == ForgePalette.DISABLED_TEXT
+                    || color == CozyColors.DISABLED_TEXT || color == CozyColors.LIGHT_DISABLED_TEXT) return DISABLED;
+            return color == 0xFFFFFFFF ? HOVER : NORMAL;
+        }
+
+        Ramp ramp(ThemeDef theme, Palette p) {
+            if (this == ACTIVE && p.accent != theme.base.accent) return Ramp.tinted(p.accent, p.dark);
+            if (this == NORMAL && p.ink != theme.base.ink) return Ramp.tinted(p.ink, p.dark);
+            if (this == MUTED && p.muted != theme.base.muted) return Ramp.tinted(p.muted, p.dark);
+            if (theme.style == UiStyle.CLASSIC) return classic;
+            if (theme.style == UiStyle.STONEBORN) {
+                return switch (this) {
+                    case NORMAL -> new Ramp(ForgePalette.SHADOW, ForgePalette.BRONZE, ForgePalette.BRASS,
+                            ForgePalette.GOLD, ForgePalette.GOLD_HOVER, ForgePalette.TEXT);
+                    case ACTIVE -> new Ramp(ForgePalette.SHADOW, ForgePalette.BRASS, ForgePalette.GOLD_EDGE,
+                            ForgePalette.GOLD_HOVER, ForgePalette.TEXT, ForgePalette.WHITE);
+                    case MUTED -> Ramp.tinted(p.muted, true);
+                    case HOVER -> Ramp.tinted(ForgePalette.TEXT, true);
+                    default -> classic;
+                };
+            }
+            return switch (this) {
+                case NORMAL -> new Ramp(0xFF19132D, 0xFF332861, 0xFF4E4291, 0xFF695AB2, 0xFFB5ABED, 0xFFF2EEFF);
+                case ACTIVE -> Ramp.tinted(p.accent, false);
+                case MUTED -> Ramp.tinted(0xFF625E76, false);
+                case HOVER -> Ramp.tinted(0xFF5148BC, false);
+                case DISABLED -> Ramp.tinted(0xFF787482, false);
+                case DANGER -> Ramp.tinted(p.trmDanger(), false);
+                case SUCCESS -> Ramp.tinted(0xFF16654E, false);
+                case WARNING -> Ramp.tinted(0xFF924A06, false);
+            };
+        }
     }
 
     /** 所有图标共用一张纹理，每图留一像素透明间隔，避免旋转采样到相邻图案。 */
@@ -212,31 +304,68 @@ final class ForgeIcons {
         }
     }
 
-    static boolean hasPending() { return atlas != null && texture == 0; }
+    /** 所有状态分成两列，换色只更新像素，纹理在资源重载前一直复用。 */
+    static class Sheet {
+        private static final State[] STATES = State.values();
+        private static final int COLUMNS = 2, ROWS = (STATES.length + COLUMNS - 1) / COLUMNS;
+        int texture;
+        private Palette uploaded;
 
-    static int upload() {
-        if (!hasPending()) return 0;
-        int id = TextureUtil.glGenTextures();
-        try {
-            TextureUtil.allocateTexture(id, SIDE, SIDE);
-            GL11.glBindTexture(GL11.GL_TEXTURE_2D, id);
+        boolean pending(Palette palette) {
+            return texture >= 0 && uploaded != palette;
+        }
+
+        int upload(Atlas source, ThemeDef theme, Palette palette) {
+            if (!pending(palette)) return 0;
+            try {
+                if (texture == 0) allocate();
+                int[] pixels = new int[SIDE * SIDE];
+                for (State state : STATES) {
+                    state.ramp(theme, palette).paint(source.argb, pixels, palette.dark);
+                    write(state.ordinal() % COLUMNS * SIDE, state.ordinal() / COLUMNS * SIDE, pixels);
+                }
+                uploaded = palette;
+                return 1;
+            } catch (RuntimeException | LinkageError error) {
+                clear();
+                texture = -1;
+                return 0;
+            }
+        }
+
+        void clear() {
+            if (texture > 0) release();
+            texture = 0;
+            uploaded = null;
+        }
+
+        void allocate() {
+            texture = TextureUtil.glGenTextures();
+            TextureUtil.allocateTexture(texture, SIDE * COLUMNS, SIDE * ROWS);
+            GL11.glBindTexture(GL11.GL_TEXTURE_2D, texture);
             GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_MIN_FILTER, GL11.GL_NEAREST);
             GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_MAG_FILTER, GL11.GL_NEAREST);
             GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_WRAP_S, GL12.GL_CLAMP_TO_EDGE);
             GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_WRAP_T, GL12.GL_CLAMP_TO_EDGE);
-            LiquidGlassRenderer.uploadSubImagePixels(id, 0, 0, SIDE, SIDE, atlas.argb);
-            texture = id;
-            return 1;
-        } catch (RuntimeException | LinkageError error) {
-            TextureUtil.deleteTexture(id);
-            texture = -1;
-            return 0;
         }
+
+        void write(int x, int y, int[] pixels) {
+            LiquidGlassRenderer.uploadSubImagePixels(texture, x, y, SIDE, SIDE, pixels);
+        }
+
+        void release() { TextureUtil.deleteTexture(texture); }
+    }
+
+    static boolean hasPending() { return atlas != null && SHEET.pending(RtsTheme.resolvedPalette()); }
+
+    static int upload() {
+        if (atlas == null) return 0;
+        var theme = RtsTheme.active();
+        return SHEET.upload(atlas, theme, RtsTheme.resolvedPalette(theme));
     }
 
     static synchronized void clear() {
-        if (texture > 0) TextureUtil.deleteTexture(texture);
-        texture = 0;
+        SHEET.clear();
         atlas = null;
     }
 
@@ -256,14 +385,19 @@ final class ForgeIcons {
     static void draw(Tile tile, double cx, double cy, int w, int h, double scale, int argb, float degrees) {
         if ((argb >>> 24) <= 1) return;
         RtsIcons.ensureReloadListener();
-        if (texture == 0) upload();
-        if (texture <= 0) return;
+        var theme = RtsTheme.active();
+        var palette = RtsTheme.resolvedPalette(theme);
+        if (SHEET.pending(palette)) SHEET.upload(prepared(), theme, palette);
+        if (SHEET.texture <= 0) return;
         int pw = fitWidth(tile, w, h);
         int ph = pw * tile.height / tile.width;
         double x = (Math.round(cx * scale - pw * .5) + pw * .5) / scale;
         double y = (Math.round(cy * scale - ph * .5) + ph * .5) / scale;
-        RtsIcons.drawSprite(texture, x, y, pw / scale, ph / scale, argb | 0x00FFFFFF, degrees,
-                tile.u0(), tile.v0(), tile.u1(), tile.v1());
+        int state = State.resolve(palette, argb).ordinal();
+        int col = state % Sheet.COLUMNS, row = state / Sheet.COLUMNS;
+        RtsIcons.drawSprite(SHEET.texture, x, y, pw / scale, ph / scale, argb | 0x00FFFFFF, degrees,
+                (col + tile.u0()) / Sheet.COLUMNS, (row + tile.v0()) / Sheet.ROWS,
+                (col + tile.u1()) / Sheet.COLUMNS, (row + tile.v1()) / Sheet.ROWS);
     }
 
     static void draw(Icon icon, double cx, double cy, double size, int argb, float degrees) {
@@ -278,9 +412,13 @@ final class ForgeIcons {
         draw(prepared().select(icon, w, h), cx, cy, w, h, ratio, argb, 0);
     }
 
-    static void draw(Badge badge, double cx, double cy, double width, double height, int argb) {
+    static void draw(Badge badge, double cx, double cy, double width, double height, int spriteTint, int fallbackTint) {
         double ratio = scale();
         int w = room(width, ratio), h = room(height, ratio);
-        draw(prepared().select(badge, w, h), cx, cy, w, h, ratio, argb, 0);
+        var tiles = prepared();
+        var tile = tiles.select(badge, w, h);
+        int tint = tile == tiles.badges[badge.ordinal()] ? spriteTint
+                : (fallbackTint & 0xFFFFFF) | (((spriteTint >>> 24) * (fallbackTint >>> 24) + 127) / 255 << 24);
+        draw(tile, cx, cy, w, h, ratio, tint, 0);
     }
 }

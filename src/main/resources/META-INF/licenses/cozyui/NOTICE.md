@@ -6,7 +6,7 @@ The SHA-256 of the original `CozyUI+_v1.11.zip` archive is `152721fcdac28192f047
 
 ## Included files
 
-[`SOURCES.tsv`](SOURCES.tsv) lists each file's SHA-256, original archive path and repository path. Its scope is limited to the files under `src/main/resources/assets/gtnhrts/textures/cozy/`. Both commander themes use the CozyUI+ font sheets, including the small digits from the pack's Overflowing Bars textures.
+[`SOURCES.tsv`](SOURCES.tsv) lists each file's SHA-256, original archive path and repository path. Its scope is limited to the files under `src/main/resources/assets/gtnhrts/textures/cozy/`. The standalone icons under `textures/cozy/icons/` are retained in the source tree only. All commander themes use the CozyUI+ font sheets, including the small digits from the pack's Overflowing Bars textures.
 
 ## Upstream notices
 

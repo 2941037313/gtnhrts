@@ -1,24 +1,21 @@
 package com.gtnhrts.ui.glass;
 
 import net.minecraft.client.Minecraft;
-import net.minecraft.client.renderer.texture.AbstractTexture;
-import net.minecraft.client.renderer.texture.ITextureObject;
-import net.minecraft.client.renderer.texture.SimpleTexture;
-import net.minecraft.client.renderer.texture.TextureUtil;
-import net.minecraft.client.resources.IReloadableResourceManager;
 import net.minecraft.client.resources.IResourceManager;
 import net.minecraft.util.ResourceLocation;
-import org.lwjgl.opengl.GL11;
 
+import javax.imageio.ImageIO;
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.util.EnumMap;
 import java.util.HexFormat;
 import java.util.Locale;
-import java.util.concurrent.atomic.AtomicReference;
+import java.util.Map;
 
-/** 仅在客户端渲染线程解析当前的资源优先级。原版图集直接复用游戏已有的纹理。 */
+/** 只读取玩家启用并且四张图集都生效的 STONEBORN 资源。 */
 final class StonebornPack {
     private StonebornPack() {}
 
@@ -39,44 +36,16 @@ final class StonebornPack {
             this.digest = digest;
         }
 
-        boolean matches(InputStream stream) throws IOException {
-            byte[] raw = stream.readNBytes(bytes + 1);
-            if (raw.length != bytes) return false;
+        byte[] readVerified(InputStream stream) throws IOException {
+            var raw = stream.readNBytes(bytes + 1);
+            if (raw.length != bytes) return null;
             try {
-                return digest.equals(HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(raw)));
+                var hash = MessageDigest.getInstance("SHA-256").digest(raw);
+                return digest.equals(HexFormat.of().formatHex(hash)) ? raw : null;
             } catch (NoSuchAlgorithmException ignored) {
-                return false;
+                return null;
             }
         }
-    }
-
-    private static final AtomicReference<int[]> PREPARED = new AtomicReference<>();
-    private static IResourceManager observed;
-    private static ITextureObject[] sheets;
-    private static ITextureObject local;
-    private static boolean resolved;
-
-    static void prewarm() {
-        if (PREPARED.get() == null) PREPARED.compareAndSet(null, SkinSprite.fallbackAtlas());
-    }
-
-    static boolean pending() { return PREPARED.get() != null; }
-
-    static void clearPending() { PREPARED.set(null); }
-
-    static boolean external() {
-        if (!resolved) resolve();
-        return sheets != null;
-    }
-
-    static int texture(SkinSprite sprite) {
-        if (external()) return sheets[sprite.sheet.ordinal()].getGlTextureId();
-        return local.getGlTextureId();
-    }
-
-    static void warmOnRenderThread() {
-        external();
-        PREPARED.set(null);
     }
 
     static boolean isCandidate(String name, String description) {
@@ -84,75 +53,32 @@ final class StonebornPack {
                 && description.contains("Tolkien-inspired Dwarven-Fantasy UI overhaul");
     }
 
-    private static void invalidate(IResourceManager manager) {
-        // 注册时也会立即收到一次回调，保留本次首次上传尚未使用的预热像素。
-        if (manager != observed || !resolved) return;
-        // TextureManager 正在遍历已加载的纹理，留到下一个绘制点再读取新的资源栈。
-        resolved = false;
-        sheets = null;
-        local = null;
-        PREPARED.set(null);
-    }
-
-    private static void resolve() {
-        Minecraft client = Minecraft.getMinecraft();
-        if (client == null || client.getTextureManager() == null || client.getResourceManager() == null) return;
-        IResourceManager resources = client.getResourceManager();
-        if (observed != resources && resources instanceof IReloadableResourceManager reloadable) {
-            observed = resources;
-            reloadable.registerReloadListener(StonebornPack::invalidate);
-        }
+    static Map<SkinSprite, SkinSprite.Surface> materials(IResourceManager resources) {
         try {
-            if (client.getResourcePackRepository().getRepositoryEntries().stream()
-                    .anyMatch(e -> isCandidate(e.getResourcePackName(), e.getTexturePackDescription()))) {
-                sheets = resolveSheets(client, resources);
+            if (Minecraft.getMinecraft().getResourcePackRepository().getRepositoryEntries().stream()
+                    .noneMatch(e -> isCandidate(e.getResourcePackName(), e.getTexturePackDescription()))) return Map.of();
+            var surfaces = new EnumMap<SkinSprite, SkinSprite.Surface>(SkinSprite.class);
+            for (var sheet : Sheet.values()) {
+                byte[] bytes;
+                try (var in = resources.getResource(new ResourceLocation("minecraft", sheet.path)).getInputStream()) {
+                    bytes = sheet.readVerified(in);
+                }
+                if (bytes == null) return Map.of();
+                var image = ImageIO.read(new ByteArrayInputStream(bytes));
+                if (image == null || image.getWidth() != 256 || image.getHeight() != 256) return Map.of();
+                var pixels = image.getRGB(0, 0, 256, 256, null, 0, 256);
+                for (var sprite : SkinSprite.values()) {
+                    if (sprite.sheet != sheet || sprite == SkinSprite.SELECTOR || sprite == SkinSprite.CHECK) continue;
+                    var r = sprite.external;
+                    // 保留青铜、铁板和原生凹槽的材质。避开按钮两侧雕花与窗沿。
+                    surfaces.put(sprite, SkinSprite.Surface.from(pixels, 256,
+                            r.x() + r.side(), r.y() + r.cap(), r.w() - r.side() * 2, r.h() - r.cap() * 2,
+                            sprite == SkinSprite.WINDOW ? .55f : .72f));
+                }
             }
+            return surfaces;
         } catch (IOException | RuntimeException ignored) {
-            // 文件损坏、卸载和第三方资源管理器异常均使用本地绘制的铁板。
-            sheets = null;
-        }
-        if (sheets == null) {
-            var manager = client.getTextureManager();
-            var path = new ResourceLocation("gtnhrts", "dynamic/iron_plate");
-            local = manager.getTexture(path);
-            if (!(local instanceof IronPlate)) {
-                local = new IronPlate();
-                manager.loadTexture(path, local);
-            }
-        }
-        PREPARED.set(null);
-        resolved = true;
-    }
-
-    private static ITextureObject[] resolveSheets(Minecraft client, IResourceManager resources) throws IOException {
-        Sheet[] all = Sheet.values();
-        ResourceLocation[] paths = new ResourceLocation[all.length];
-        for (Sheet sheet : all) {
-            var path = new ResourceLocation("minecraft", sheet.path);
-            try (var stream = resources.getResource(path).getInputStream()) {
-                if (!sheet.matches(stream)) return null;
-            }
-            paths[sheet.ordinal()] = path;
-        }
-        var manager = client.getTextureManager();
-        ITextureObject[] result = new ITextureObject[paths.length];
-        for (int i = 0; i < paths.length; i++) {
-            ResourceLocation path = paths[i];
-            if (manager.getTexture(path) == null && !manager.loadTexture(path, new SimpleTexture(path))) return null;
-            result[i] = manager.getTexture(path);
-            if (result[i] == null || result[i] == TextureUtil.missingTexture) return null;
-        }
-        return result;
-    }
-
-    private static final class IronPlate extends AbstractTexture {
-        @Override public void loadTexture(IResourceManager resources) {
-            int[] pixels = PREPARED.getAndSet(null);
-            if (pixels == null) pixels = SkinSprite.fallbackAtlas();
-            deleteGlTexture();
-            int n = SkinSprite.ATLAS_SIZE;
-            glTextureId = LiquidGlassRenderer.allocateClampTexture(n, n, GL11.GL_NEAREST);
-            LiquidGlassRenderer.uploadSubImagePixels(glTextureId, 0, 0, n, n, pixels);
+            return Map.of();
         }
     }
 }

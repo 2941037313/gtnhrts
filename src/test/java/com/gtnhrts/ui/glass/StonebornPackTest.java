@@ -3,10 +3,12 @@ package com.gtnhrts.ui.glass;
 import com.gtnhrts.RtsConfig;
 import com.gtnhrts.ui.kit.theme.CozyColors;
 import com.gtnhrts.ui.kit.theme.ForgePalette;
+import com.gtnhrts.ui.theme.RtsTheme;
 import org.junit.jupiter.api.Test;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -24,10 +26,10 @@ class StonebornPackTest {
     @Test void unsupportedOrOverriddenSheetsCannotActivateTheUvs() throws IOException {
         for (var sheet : StonebornPack.Sheet.values()) {
             assertTrue(sheet.path.startsWith("textures/gui/"));
-            assertFalse(sheet.matches(new ByteArrayInputStream(new byte[sheet.bytes - 1])));
-            assertFalse(sheet.matches(new ByteArrayInputStream(new byte[sheet.bytes])));
+            assertNull(sheet.readVerified(new ByteArrayInputStream(new byte[sheet.bytes - 1])));
+            assertNull(sheet.readVerified(new ByteArrayInputStream(new byte[sheet.bytes])));
             var longFile = new ByteArrayInputStream(new byte[sheet.bytes + 1024]);
-            assertFalse(sheet.matches(longFile));
+            assertNull(sheet.readVerified(longFile));
             assertEquals(1023, longFile.available(), "read only one byte beyond the supported size");
         }
     }
@@ -53,18 +55,19 @@ class StonebornPackTest {
         }
     }
 
-    @Test void centerAndCornersOfTheWindowStayAtNativeScale() {
-        var r = SkinSprite.WINDOW.external;
-        assertEquals(5, r.parts());
+    @Test void windowKeepsTheSameRivetWidthWhenStretched() {
+        var r = SkinSprite.WINDOW.local;
+        assertEquals(3, r.parts());
         for (int width : new int[]{120, 248, 486, 851}) {
-            assertEquals(12, r.at(1, width, r.side()));
-            assertEquals(24, r.at(3, width, r.side()) - r.at(2, width, r.side()));
-            assertEquals(12, width - r.at(4, width, r.side()));
+            assertEquals(7, r.at(1, width, r.side()));
+            assertEquals(width - 14, r.at(2, width, r.side()) - r.at(1, width, r.side()));
+            assertEquals(7, width - r.at(2, width, r.side()));
         }
     }
 
     @Test void offlineAtlasHasDarkOpaqueFacesAndTransparentSelectionCenter() {
-        int[] pixels = SkinSprite.fallbackAtlas();
+        var iron = RtsTheme.byId("trm-dark");
+        int[] pixels = SkinSprite.atlas(iron.style, iron.base, Map.of());
         assertEquals(SkinSprite.ATLAS_SIZE * SkinSprite.ATLAS_SIZE, pixels.length);
         for (var sprite : SkinSprite.values()) {
             if (sprite == SkinSprite.SELECTOR || sprite == SkinSprite.CHECK) continue;
@@ -80,7 +83,7 @@ class StonebornPackTest {
         assertEquals(ForgePalette.BUTTON_HOVER, center(pixels, SkinSprite.BUTTON_ACTIVE));
         assertEquals(ForgePalette.INPUT, center(pixels, SkinSprite.FIELD));
         assertEquals(ForgePalette.SLOT, center(pixels, SkinSprite.SLOT));
-        assertArrayEquals(pixels, SkinSprite.fallbackAtlas());
+        assertArrayEquals(pixels, SkinSprite.atlas(iron.style, iron.base, Map.of()));
     }
 
     private static int center(int[] atlas, SkinSprite sprite) {
@@ -106,13 +109,16 @@ class StonebornPackTest {
     }
 
     @Test void pendingAtlasCanBeDiscardedWhenThemeChangesDuringPrewarm() {
+        var old = RtsConfig.uiThemeId;
         try {
-            StonebornPack.prewarm();
-            assertTrue(StonebornPack.pending());
-            StonebornPack.clearPending();
-            assertFalse(StonebornPack.pending());
+            RtsConfig.uiThemeId = "trm-dark";
+            SkinAtlas.prewarm();
+            assertTrue(SkinAtlas.pending());
+            RtsConfig.uiThemeId = "classic-dark";
+            assertEquals(0, SkinAtlas.uploadPending());
+            assertFalse(SkinAtlas.pending());
         } finally {
-            StonebornPack.clearPending();
+            RtsConfig.uiThemeId = old;
         }
     }
 }

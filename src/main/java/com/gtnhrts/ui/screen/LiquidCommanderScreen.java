@@ -280,8 +280,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
         boolean opened = mc.currentScreen == null;
         if (!opened && !(mc.currentScreen instanceof LiquidCommanderScreen)) return false;
         var screen = opened ? new LiquidCommanderScreen(Route.CRAFTING) : (LiquidCommanderScreen) mc.currentScreen;
-        if (screen.closing || screen.overlays.isOpen()
-                || screen.holdingTerminalStack() || screen.ui.isPopupOpen()) return false;
+        if (screen.closing || screen.isModalOpen() || screen.ui.isPopupOpen()) return false;
         if (opened) mc.displayGuiScreen(screen);
         if (mc.currentScreen != screen) return false;
         screen.ui.setFocusedInputId(null);
@@ -825,16 +824,9 @@ public final class LiquidCommanderScreen extends GuiContainer {
                 terminal.returnHeld();
             return true;
         }
-        if (terminal.patterns().hasModal()) {
-            return terminal.patterns().modalKey(typedChar, keyCode);
-        }
-        if (!overlays.isOpen()) return false;
-        if (overlays.handleKeyTyped(ui, typedChar, keyCode, new Consumer<String>() {
-            @Override public void accept(String s) { showToast(s); }
-        })) {
-            return true;
-        }
-        if (keyCode == Keyboard.KEY_ESCAPE) {
+        // 与鼠标和绘制次序一致。样板编辑器上方的删除确认必须先收到 Esc。
+        if (!overlays.isOpen()) return terminal.patterns().modalKey(typedChar, keyCode);
+        if (!overlays.handleKeyTyped(ui, typedChar, keyCode, this::showToast) && keyCode == Keyboard.KEY_ESCAPE) {
             overlays.close(ui);
         }
         return true;
@@ -2772,8 +2764,8 @@ public final class LiquidCommanderScreen extends GuiContainer {
             return;
         }
 
-        if (inventoryVisible && button == 0
-                && !overlays.isOpen() && !ui.isPopupOpen() && inCraftSearch.contains(vmx, vmy)) terminal.clickSearch();
+        if (inventoryVisible && button == 0 && !ui.isPopupOpen() && !ui.isOverSearchOverlay(vmx, vmy)
+                && inCraftSearch.contains(vmx, vmy)) terminal.clickSearch();
         if (button == 3 || button == 4) {
             int next = histIdx + (button == 3 ? -1 : 1);
             if (next >= 0 && next < history.size() && !overlays.isOpen()) {
@@ -2841,17 +2833,14 @@ public final class LiquidCommanderScreen extends GuiContainer {
         if (wheel != 0 && !dividers.dragging()) {
             int mcMx = Mouse.getEventX() * this.width / Math.max(1, this.mc.displayWidth);
             int mcMy = this.height - Mouse.getEventY() * this.height / Math.max(1, this.mc.displayHeight) - 1;
+            UiScaleFrame.update(this.mc);
+            int vmx = UiScaleFrame.fromMcGuiX(mcMx, this.width);
+            int vmy = UiScaleFrame.fromMcGuiY(mcMy, this.height);
             if (overlays.isOpen()) {
-                overlays.scrollAt(UiScaleFrame.fromMcGuiX(mcMx, width), UiScaleFrame.fromMcGuiY(mcMy, height), wheel);
+                if (!ui.handleMouseWheel(vmx, vmy, wheel)) overlays.scrollAt(vmx, vmy, wheel);
             } else if (terminal.patterns().hasModal()) {
-                UiScaleFrame.update(this.mc);
-                int vmx = UiScaleFrame.fromMcGuiX(mcMx, this.width);
-                int vmy = UiScaleFrame.fromMcGuiY(mcMy, this.height);
                 if (!ui.handleMouseWheel(vmx, vmy, wheel)) terminal.patterns().modalScroll(vmx, vmy, wheel);
             } else {
-                UiScaleFrame.update(this.mc);
-                int vmx = UiScaleFrame.fromMcGuiX(mcMx, this.width);
-                int vmy = UiScaleFrame.fromMcGuiY(mcMy, this.height);
                 if (!ui.isPopupOpen() && !ui.isOverSearchOverlay(vmx, vmy) && recipeCanvas.wheel(vmx, vmy, wheel)) return;
                 if (!ui.handleMouseWheel(vmx, vmy, wheel) && !ui.isPopupOpen() && !commander.wheel(vmx, vmy, wheel)
                         && isPointInRtsPanel(mcMx, mcMy)) {
@@ -2878,19 +2867,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
 
     @Override
     protected void keyTyped(char typedChar, int keyCode) {
-        if (holdingTerminalStack()) {
-            handleModalKeyTyped(typedChar, keyCode);
-            return;
-        }
-        if (overlays.handleKeyTyped(ui, typedChar, keyCode, new Consumer<String>() {
-            @Override public void accept(String s) { showToast(s); }
-        })) {
-            return;
-        }
-        if (terminal.patterns().hasModal()) {
-            terminal.patterns().modalKey(typedChar, keyCode);
-            return;
-        }
+        if (handleModalKeyTyped(typedChar, keyCode)) return;
         if (ui.handleKeyTyped(typedChar, keyCode)) return;
         if (!NeiBridge.isAnyTextFieldFocused() && !ui.isPopupOpen()) {
             if (keyCode == Keyboard.KEY_ESCAPE && ToolShelf.TOOLS.contains(route)) { navigate(Route.TOOLS); return; }

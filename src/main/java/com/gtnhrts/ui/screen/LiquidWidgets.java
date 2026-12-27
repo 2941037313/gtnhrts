@@ -524,13 +524,7 @@ public final class LiquidWidgets {
         deferredTooltipText = null;
         deferredTooltipSub = null;
         tooltipPreview = null;
-        if (focusedInputId != null && !focusChangedSinceLastFrame) {
-            TextInput focused = findInput(focusedInputId);
-            if (focused == null || !focused.visibleThisFrame || focused.blockedByModal) {
-                focusedInputId = null;
-                imeBridge.setActive(false);
-            }
-        }
+        if (!focusChangedSinceLastFrame) clearHiddenFocus();
         focusChangedSinceLastFrame = false;
         for (TextInput ti : inputs) {
             ti.visibleThisFrame = false;
@@ -573,7 +567,7 @@ public final class LiquidWidgets {
         for (TextInput ti : inputs) {
             ti.blockedByModal = true;
         }
-        syncImeFocus();
+        // 本层稍后会重新登记自己的输入框。在此停用 IME 会每帧打断尚未上屏的拼音。
     }
 
     /** 结果面板只拦截自身范围内的输入。搜索框仍可继续编辑，随后登记的结果行优先响应。 */
@@ -717,6 +711,14 @@ public final class LiquidWidgets {
         boolean shouldEnable = ti != null && ti.isEffectiveImeEnabled() && !ti.blockedByModal;
         imeBridge.setActive(shouldEnable);
     }
+
+    private void clearHiddenFocus() {
+        if (focusedInputId == null) return;
+        var input = findInput(focusedInputId);
+        if (input == null || !input.visibleThisFrame || input.blockedByModal) setFocusedInputId(null);
+    }
+
+    boolean hasImeFocus() { return imeBridge.isActive(); }
 
     public String getFocusedInputId() { return focusedInputId; }
     public void setFocusedInputId(String id) {
@@ -1378,6 +1380,8 @@ public final class LiquidWidgets {
      * 带平滑缩放、纵向微移与淡入淡出动效。必须在 {@code drawScreen} 末尾调用。
      */
     public void renderPopups(int vw, int vh, int mx, int my) {
+        // 所有页面和模态窗的输入框都已登记。隐藏或被盖住的输入框须在本帧结束前释放焦点。
+        clearHiddenFocus();
         lastKnownMouseX = mx;
         lastKnownMouseY = my;
         if (activePopup == null || activePopup.progress <= 0.004f) return;

@@ -36,17 +36,19 @@ public class LiquidGlassUiTest {
 
     @Test
     public void officialThemeCatalogAndGlassLookMath() {
-        assertEquals(2, RtsTheme.all().size(), "Expose both pack styles under the existing IDs");
-        assertEquals("trm-dark", RtsTheme.byId("trm-dark").id);
-        assertEquals("trm-light", RtsTheme.byId("trm-light").id);
-        assertEquals("trm-dark", RtsTheme.byId("unknown-legacy-id").id, "Unknown IDs must fall back to dark iron");
-        assertEquals(RtsTheme.GlassEngineMode.TRM, RtsTheme.byId("trm-dark").engine);
-        assertEquals(RtsTheme.GlassEngineMode.TRM, RtsTheme.byId("trm-light").engine);
-        assertFalse(RtsTheme.byId("trm-dark").trueGlass);
-        assertFalse(RtsTheme.byId("trm-light").trueGlass);
+        assertEquals(List.of("classic-dark", "trm-dark", "trm-light"),
+                RtsTheme.all().stream().map(theme -> theme.id).toList());
+        assertEquals("classic-dark", RtsConfig.DEFAULT_UI_THEME_ID);
+        assertEquals(RtsConfig.DEFAULT_UI_THEME_ID, RtsTheme.byId("unknown-legacy-id").id);
+        assertEquals(RtsConfig.DEFAULT_UI_THEME_ID, RtsTheme.byId(null).id);
+        for (var theme : RtsTheme.all()) {
+            assertSame(theme, RtsTheme.byId(theme.id));
+            assertEquals(RtsTheme.GlassEngineMode.TRM, theme.engine);
+            assertFalse(theme.trueGlass);
+        }
+        assertTrue(RtsTheme.byId("classic-dark").base.dark);
         assertTrue(RtsTheme.byId("trm-dark").base.dark);
         assertFalse(RtsTheme.byId("trm-light").base.dark);
-        assertEquals("trm-dark", RtsConfig.uiThemeId, "Dark iron is the default palette");
 
         // 保留旧 ID 与明暗方向，弹层也必须跟随对应材质风格。
         RtsTheme.Palette darkPal = RtsTheme.byId("trm-dark").base;
@@ -57,15 +59,17 @@ public class LiquidGlassUiTest {
         assertEquals(0xFF1F1008, darkPal.trmSurface());
         assertNotEquals(darkPal.trmOk(), lightPal.trmOk());
 
-        // 两套预设循环切换后应回到原来的 ID。
+        // 循环切换时两个深色主题也要分别重新绑定 ModularUI 资源。
         String prevTheme = RtsConfig.uiThemeId;
         try {
             RtsConfig.uiThemeId = "trm-dark";
-            RtsTheme.ThemeDef first = RtsTheme.active();
+            var loaded = new HashSet<String>();
             for (int i = 0; i < RtsTheme.all().size(); i++) {
+                loaded.add(com.gtnhrts.ui.glass.CommanderSkin.themeId());
                 RtsTheme.cycle(1);
             }
-            assertEquals(first.id, RtsTheme.active().id);
+            assertEquals(Set.of("gtnhrts.dark", "gtnhrts.light", "gtnhrts.classic"), loaded);
+            assertEquals("trm-dark", RtsTheme.active().id);
         } finally {
             RtsConfig.uiThemeId = prevTheme;
         }

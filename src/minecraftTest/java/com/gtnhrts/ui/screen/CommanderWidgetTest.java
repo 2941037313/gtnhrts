@@ -79,13 +79,13 @@ class CommanderWidgetTest {
                 return resource(location.getResourcePath());
             });
             ThemeManager.reload();
-            var dark = IThemeApi.get().getTheme("gtnhrts.dark");
-            var light = IThemeApi.get().getTheme("gtnhrts.light");
-            assertEquals("gtnhrts.dark", dark.getId());
-            assertEquals("gtnhrts.light", light.getId());
-            // CommanderSkin reads these ten slots from ModularUI, or from the matching defaults if unavailable.
-            for (var theme : List.of(dark, light)) {
-                var palette = com.gtnhrts.ui.theme.RtsTheme.byId(theme == dark ? "trm-dark" : "trm-light").base;
+            // A palette's luminance alone cannot select between the two dark materials.
+            var colors = new java.util.HashSet<Integer>();
+            for (var def : com.gtnhrts.ui.theme.RtsTheme.all()) {
+                var theme = IThemeApi.get().getTheme(def.modularId());
+                assertEquals(def.modularId(), theme.getId());
+                var palette = def.base;
+                assertTrue(colors.add(palette.bg), def.id);
                 var panel = theme.getPanelTheme().getTheme();
                 var button = theme.getButtonTheme().getTheme();
                 var hover = theme.getButtonTheme().getHoverTheme();
@@ -100,17 +100,15 @@ class CommanderWidgetTest {
                 assertEquals(palette.nav, theme.getToggleButtonTheme().getTheme().getColor());
                 assertEquals(palette.border, theme.getScrollbarTheme().getTheme().getColor());
             }
-            assertNotEquals(dark.getPanelTheme().getTheme().getColor(), light.getPanelTheme().getTheme().getColor());
         }
     }
 
     @Test void bundledIconsHaveTheirIntendedBoundsAndTransparency() throws Exception {
-        for (String mask : List.of("search", "target", "refresh", "filter", "list", "tree", "pin", "heart",
-                "settings", "sun", "moon", "more", "edit", "save", "copy", "trash", "storage", "cube_3d",
-                "lines", "dock", "fit", "lock", "unlock", "ban", "folder", "download", "send", "bolt")) {
-            var icon = com.gtnhrts.ui.glass.RtsIcons.Icon.valueOf(mask.toUpperCase(java.util.Locale.ROOT));
-            image("commander/" + icon.name().toLowerCase(java.util.Locale.ROOT), 64, 64);
+        for (var badge : com.gtnhrts.ui.glass.RtsBadges.Badge.values()) {
+            image("badge/" + badge.fileName, badge.nativeWidth, badge.nativeHeight);
         }
+        for (String icon : List.of("nav_home", "nav_crafting", "hdr_search", "ctrl_settings", "act_queue"))
+            image("pixel_icons/" + icon, 16, 16);
         for (String tool : List.of("world", "blueprints", "ai", "special", "tinkers", "oresim"))
             image("pixel_icons/nav_" + tool, 64, 64);
         for (String section : List.of("queue", "lines", "patterns", "search"))
@@ -250,7 +248,7 @@ class CommanderWidgetTest {
         var options = ToolMaterialPicker.options(role, List.of(GtCraftToolsTest.IRON_TOOL, GtCraftToolsTest.BRONZE_TOOL),
                 java.util.Map.of());
         var bounds = CommanderSettings.bounds(396, 214);
-        for (var theme : List.of("gtnhrts.light", "gtnhrts.dark")) {
+        for (var theme : List.of("gtnhrts.classic", "gtnhrts.light", "gtnhrts.dark")) {
             var calls = new java.util.ArrayList<String>();
             var state = new CommanderSettings();
             var picker = new ToolMaterialPicker(role, true, calls::add, options);

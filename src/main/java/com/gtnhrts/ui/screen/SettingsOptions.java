@@ -57,7 +57,7 @@ final class SettingsOptions {
         for (int i = 0; i < choices.size(); i++) {
             var theme = choices.get(i);
             boolean custom = i >= presets;
-            labels[i] = theme.style.displayName + (custom ? zhEn(" · 自定义", " · Custom") : "");
+            labels[i] = theme.shortName() + (custom ? zhEn(" · 自定义", " · Custom") : "");
             if (theme == RtsTheme.active() && (!custom || RtsConfig.uiUsePaletteOverrides)) selected = i;
         }
         r.themeChoice(THEME, labels, selected, i -> {
