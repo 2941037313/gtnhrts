@@ -80,6 +80,7 @@ public final class WalkAndOpenAction implements IExecutionStep {
     private String failureReason = "";
     private boolean approachFailed;
     private boolean inspection;
+    private boolean sessionManagesWindow;
     private boolean checkTeamClaim;
 
     /** 盘点不会为了靠近未知容器而掘进、搭桥或执行未到终点的半段路线。 */
@@ -541,6 +542,11 @@ public final class WalkAndOpenAction implements IExecutionStep {
         return failureReason;
     }
 
+    /** 作为会话开窗器时只撤销导航、请求和临时借位。由持有原窗口的会话决定是否关窗。 */
+    void delegateWindowClosingToSession() {
+        sessionManagesWindow = true;
+    }
+
     @Override
     public void cancel(Minecraft mc) {
         NavigationEngine.get().cancel();
@@ -549,7 +555,7 @@ public final class WalkAndOpenAction implements IExecutionStep {
         } else if (phase == Phase.WAITING_GUI || phase == Phase.OPENING) {
             HeadlessContainerHelper.suppressLateAutoContainerOpens(1500L);
         }
-        HeadlessContainerHelper.closeServerContainerSafely(mc);
+        if (!sessionManagesWindow) HeadlessContainerHelper.closeServerContainerSafely(mc);
         restoreBorrowedHand(mc);
     }
 

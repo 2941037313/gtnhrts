@@ -126,6 +126,8 @@ class StorageDepositSessionTest {
             ItemStack st = chestInv.getStackInSlot(i);
             if (st != null) inChest += st.stackSize;
         }
+        assertTrue(action.sessionResult().hasAnyPhysicalTransfer());
+        assertEquals(inChest, action.sessionResult().itemsPutIntoTarget().values().stream().mapToInt(Integer::intValue).sum());
         assertEquals(action.getDepositedCount() * 64, inChest);
     }
 
@@ -172,5 +174,31 @@ class StorageDepositSessionTest {
         runtime.windowValid = false;
         assertThrows(ClickReceipts.Hold.class, () -> action.tick(mc));
         assertFalse(runtime.closedCalled, "Must not auto-close uncertain window");
+    }
+
+    @Test void failureKeepsOnlyAlreadyConfirmedDeposits() {
+        Item item = new Item();
+        for (int i = 9; i < 19; i++) bag.setInventorySlotContents(i, new ItemStack(item, 64));
+        var runtime = new TestRuntime();
+        var action = new StorageDepositAction(CHEST_POS, Set.of(), 30, instantOpener(window), runtime);
+        for (int tick = 0; tick < 30 && action.getDepositedCount() == 0; tick++) {
+            assertEquals(IExecutionStep.Status.RUNNING, action.tick(mc));
+            if (receipts.unsettled()) {
+                receipts.confirmed(link, 9, txId, true);
+                assertEquals(ClickReceipts.Outcome.CONFIRMED, receipts.poll(link, window, 9));
+                receipts.reset();
+            }
+        }
+        assertEquals(1, action.getDepositedCount());
+        runtime.windowValid = false;
+        assertThrows(ClickReceipts.Hold.class, () -> action.tick(mc));
+        assertFalse(action.sessionResult().isOk());
+        assertEquals(64, action.sessionResult().itemsPutIntoTarget().values().stream().mapToInt(Integer::intValue).sum());
+    }
+
+    @Test void cancelBeforeDepositOpensDoesNotCloseAnUnrelatedContainer() {
+        var action = new StorageDepositAction(CHEST_POS, Set.of(), 30);
+        action.cancel(mc);
+        verify(player, never()).closeScreen();
     }
 }

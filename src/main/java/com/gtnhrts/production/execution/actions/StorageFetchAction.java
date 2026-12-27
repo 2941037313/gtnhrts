@@ -372,6 +372,9 @@ public final class StorageFetchAction implements IExecutionStep {
     private Object wirelessLink;
     private int lastMoveAmount;
     private int ae2PacketsSent;
+    // 仅暂存已对账且尚未写入会话结果的实收量。流体按 mB，物品按件计。
+    private final Map<ItemKey, Integer> confirmedWithdrawals = new LinkedHashMap<>();
+
     private int totalFetchedCount;
     private int digitalTankWaitTicks;
     private Map<ItemKey, Integer> digitalTankInitialInvCounts;
@@ -1428,6 +1431,7 @@ public final class StorageFetchAction implements IExecutionStep {
                 int amount = ae2Fluid.amount();
                 ItemKey key = ae2Fluid.fluid();
                 if (amount > 0) {
+                    recordWithdrawal(key, amount);
                     remainingToTake.put(key, remainingUnits(key) - amount);
                     totalFetchedCount += 1 + (amount - 1) / 1000;
                     fetchedAnything = true;
@@ -1477,9 +1481,22 @@ public final class StorageFetchAction implements IExecutionStep {
 
         @Override
         public InteractionResult buildSuccessResult(BlockPos3 targetPos) {
-            return InteractionResult.success(targetPos)
-                    .detail("fetched=" + totalFetchedCount)
-                    .build();
+            return withWithdrawals(InteractionResult.success(targetPos).detail("fetched=" + totalFetchedCount));
+        }
+
+        @Override
+        public InteractionResult buildFailureResult(BlockPos3 targetPos, InteractionFailure failure, String detail) {
+            return withWithdrawals(InteractionResult.fail(failure, targetPos, detail));
+        }
+
+        private InteractionResult withWithdrawals(InteractionResult.Builder result) {
+            confirmedWithdrawals.forEach((key, amount) -> {
+                if (key.isFluid()) result.drainedFluid(key.getFluidName(), amount);
+                else result.took(key, amount);
+            });
+            // 重新开窗后只计新确认的转移，包括归还光标后才核实的拆分。
+            confirmedWithdrawals.clear();
+            return result.build();
         }
 
         @Override
@@ -1667,6 +1684,7 @@ public final class StorageFetchAction implements IExecutionStep {
                             if (++digitalTankWaitTicks < 40) return Status.RUNNING;
                             return unknown("储罐输出与背包实收不符，已停止取液");
                         }
+                        recordWithdrawal(tankPickup.key(), tankPickup.amount());
                         totalFetchedCount += tankPickup.cells();
                         fetchedAnything = true;
                         if (directFetch) remainingToTake.put(tankPickup.key(), remainingUnits(tankPickup.key()) - tankPickup.amount());
@@ -2030,12 +2048,21 @@ public final class StorageFetchAction implements IExecutionStep {
         return Status.RUNNING;
     }
 
+    private void recordWithdrawal(ItemKey key, int amount) {
+        if (amount > 0) confirmedWithdrawals.merge(key, amount, Integer::sum);
+    }
+
+    private ItemKey confirmedStorageKey() {
+        return lastSolidKey.isFluid() || pendingBalance == null ? lastSolidKey : pendingBalance.itemKey();
+    }
+
     private void finishSplit(int moved) {
         finishSplit(moved, moved);
     }
 
     private void finishSplit(int moved, int available) {
         remainingToTake.put(lastSolidKey, Math.max(0, demandBeforeSolidMove - available));
+        recordWithdrawal(confirmedStorageKey(), moved);
         totalFetchedCount += moved;
         fetchedAnything |= moved > 0;
         com.gtnhrts.FailureLog.event("中断取料已核对 " + chestPos + " " + lastSolidKey
@@ -2058,6 +2085,7 @@ public final class StorageFetchAction implements IExecutionStep {
             return unknown("仓储实收与本次移动不符，请核对 " + lastSolidKey.displayName);
         gained = Math.min(lastMoveAmount, gained);
         remainingToTake.put(lastSolidKey, Math.max(0, demandBeforeSolidMove - gained));
+        recordWithdrawal(confirmedStorageKey(), gained);
         totalFetchedCount += (int) Math.min(lastSolidMoveSize,
                 ((long) gained * lastSolidMoveSize + lastMoveAmount - 1) / lastMoveAmount);
         fetchedAnything = true;
@@ -2146,6 +2174,7 @@ public final class StorageFetchAction implements IExecutionStep {
             }
             com.gtnhrts.FailureLog.event("AE2_CONFIRMED " + chestPos + " gained=" + gained + " requested=" + need);
             remainingToTake.put(ae2LastKey, Math.max(0, need - gained));
+            recordWithdrawal(ae2LastKey, gained);
             totalFetchedCount += ae2LastKey.isFluid() ? 1 + (gained - 1) / 1000 : gained;
             fetchedAnything = true;
         } else {
@@ -2584,6 +2613,11 @@ public final class StorageFetchAction implements IExecutionStep {
         return com.gtnhrts.client.RtsI18n.trf("gtnhrts.action.fetching", "Fetching materials from Storage @%s", chestPos);
     }
 
+    /** 当前容器会话结束后冻结的实移结果，进行中返回 null。 */
+    InteractionResult sessionResult() {
+        return containerSession == null ? null : containerSession.result();
+    }
+
     @Override
     public String getFailureReason() {
         return failureReason;
@@ -2600,6 +2634,6 @@ public final class StorageFetchAction implements IExecutionStep {
         NavigationEngine.get().cancel();
         clicker.clear();
         HeadlessContainerHelper.suppressLateAutoContainerOpens(1500L);
-        HeadlessContainerHelper.closeServerContainerSafely(mc);
+        if (containerSession == null) HeadlessContainerHelper.closeServerContainerSafely(mc);
     }
 }

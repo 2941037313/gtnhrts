@@ -74,15 +74,32 @@ class HeadlessPaperCraftTest {
         }
     }
 
+    private enum Scenario { NORMAL, RETURN_CURSOR, RETURN_AFTER_HOLD, LOST_BEFORE_RESULT, LOST_AFTER_CLICK }
+
     @Test void manualFillReclaimsEveryBucketBeforeHandingTheWindowToTheNextStage() {
-        craftFourTimes(false);
+        runTable(Scenario.NORMAL);
     }
 
     @Test void interruptedThirdFillKeepsTheFirstTwoCraftsAndReturnsAllBuckets() {
-        craftFourTimes(true);
+        runTable(Scenario.RETURN_CURSOR);
     }
 
-    private void craftFourTimes(boolean interrupt) {
+    @Test void thirdFillHoldResumesOnlyAfterCursorReturnIsConfirmed() {
+        runTable(Scenario.RETURN_AFTER_HOLD);
+    }
+
+    @Test void lossBeforeResultClickCanReopenWithoutReplayingAnOutput() {
+        runTable(Scenario.LOST_BEFORE_RESULT);
+    }
+
+    @Test void windowLossAfterResultClickMustNotReplayTheCraft() {
+        runTable(Scenario.LOST_AFTER_CLICK);
+    }
+
+    private void runTable(Scenario scenario) {
+        boolean triggerHold = scenario == Scenario.RETURN_AFTER_HOLD;
+        boolean interrupt = triggerHold || scenario == Scenario.RETURN_CURSOR;
+        boolean loseWindow = scenario == Scenario.LOST_BEFORE_RESULT;
         var mc = mock(Minecraft.class);
         mc.theWorld = mock(WorldClient.class);
         mc.thePlayer = mock(EntityClientPlayerMP.class);
@@ -119,8 +136,26 @@ class HeadlessPaperCraftTest {
         var status = RUNNING;
         boolean recovered = false;
         for (int tick = 0; tick < 300 && status == RUNNING; tick++) {
-            window.updatePreview();
+            if (!loseWindow) window.updatePreview();
             status = craft.tick(mc);
+            if (scenario == Scenario.LOST_AFTER_CLICK && window.crafts == 1) {
+                mc.thePlayer.openContainer = null;
+                mc.currentScreen = null;
+                assertThrows(ClickReceipts.Hold.class, () -> craft.tick(mc));
+                assertEquals(1, window.crafts);
+                assertFalse(craft.sessionResult().hasAnyPhysicalTransfer());
+                return;
+            }
+            if (loseWindow && craft.diagnosticDetail().contains("phase=TAKE_RESULT")) {
+                assertEquals(0, window.crafts);
+                assertNull(bag.getItemStack());
+                mc.thePlayer.openContainer = null;
+                mc.currentScreen = null;
+                assertEquals(RUNNING, craft.tick(mc));
+                assertTrue(craft.diagnosticDetail().contains("session=OPENING"));
+                assertEquals(0, craft.confirmedOutput());
+                return;
+            }
             if (interrupt && !recovered && window.crafts == 2 && craft.confirmedOutput() == 4
                     && window.grid.getStackInSlot(4) != null && bucket.isItemEqual(window.grid.getStackInSlot(4))
                     && bag.getItemStack() == null) {
@@ -128,6 +163,15 @@ class HeadlessPaperCraftTest {
                 // before it landed in the middle. Leave all eight stacks of pulp alone.
                 window.slotClick(5, 0, 0, mc.thePlayer);
                 assertTrue(bucket.isItemEqual(bag.getItemStack()));
+                if (triggerHold) {
+                    // Exercise the session's Hold handler before TaskManager asks for recovery.
+                    assertThrows(ClickReceipts.Hold.class, () -> {
+                        for (int wait = 0; wait < 35; wait++) craft.tick(mc);
+                    });
+                    assertTrue(receipts.canReturnCursor(link, window, 7));
+                    assertFalse(craft.sessionResult().isOk());
+                    assertEquals(4, craft.sessionResult().craftedItems());
+                }
                 var recovery = craft.recoverCursor(mc);
                 assertNotNull(recovery, craft.diagnosticDetail());
                 try {
@@ -146,10 +190,14 @@ class HeadlessPaperCraftTest {
             }
             if (window.grid.getStackInSlot(4) != null) assertFalse(craft.canHandOff(mc));
         }
+        assertNotEquals(Scenario.LOST_AFTER_CLICK, scenario, "Never reached the first result click");
+        assertFalse(loseWindow, "Never reached the idle result wait");
         assertEquals(interrupt, recovered);
         assertEquals(DONE, status, craft.getFailureReason() + " " + craft.diagnosticDetail());
         assertEquals(4, window.crafts);
         assertEquals(8, craft.confirmedOutput());
+        assertEquals(triggerHold ? 4 : 8, craft.sessionResult().craftedItems());
+        assertTrue(craft.sessionResult().itemsTakenFromTarget().isEmpty());
         assertEquals(11, bag.mainInventory[9].stackSize);
         assertNull(bag.getItemStack());
         int returned = 0;

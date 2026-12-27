@@ -446,9 +446,11 @@ public final class ChestIndexAction {
     public void cancel(Minecraft mc) {
         done = true;
         if (currentSession != null || currentOpen != null) cancelCurrentSession(mc);
-        else NavigationEngine.get().cancel();
+        else {
+            NavigationEngine.get().cancel();
+            if (wirelessOpening) HeadlessContainerHelper.closeServerContainerSafely(mc);
+        }
         HeadlessContainerHelper.suppressLateAutoContainerOpens(1500L);
-        HeadlessContainerHelper.closeServerContainerSafely(mc);
         StationRegistry.get().flushStorageCacheIfNeeded(true);
     }
 

@@ -34,6 +34,8 @@ import net.minecraft.inventory.Slot;
 import net.minecraft.item.ItemStack;
 import net.minecraft.tileentity.TileEntity;
 
+import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.Set;
 import java.util.function.Function;
 
@@ -212,6 +214,7 @@ public final class StorageDepositAction implements IExecutionStep {
     private final WalkAndOpenAction walkAction;
     private final WalkAndOpenOpener opener;
     private final ContainerInteractionSession session;
+    private final Map<ItemKey, Integer> confirmedDeposits = new LinkedHashMap<>();
     private int depositedCount;
     private int depositAttempts;
     private int syncWaitTicks;
@@ -614,6 +617,7 @@ public final class StorageDepositAction implements IExecutionStep {
                     com.gtnhrts.FailureLog.event("存仓Shift被拒 @" + chestPos + " " + lastClickedItemDesc);
                 } else {
                     depositedCount++;
+                    confirmedDeposits.merge(depositBalance.itemKey(), moved, Integer::sum);
                     addBounded(depositedItems, lastClickedItemDesc + "(-" + moved + ")", 10);
                 }
                 depositBalance = null;
@@ -862,9 +866,18 @@ public final class StorageDepositAction implements IExecutionStep {
 
         @Override
         public InteractionResult buildSuccessResult(BlockPos3 targetPos) {
-            return InteractionResult.success(targetPos)
-                    .detail(exitReason.isEmpty() ? "存入完成(" + depositedCount + ")" : exitReason)
-                    .build();
+            return withDeposits(InteractionResult.success(targetPos)
+                    .detail(exitReason.isEmpty() ? "存入完成(" + depositedCount + ")" : exitReason));
+        }
+
+        @Override
+        public InteractionResult buildFailureResult(BlockPos3 targetPos, InteractionFailure failure, String detail) {
+            return withDeposits(InteractionResult.fail(failure, targetPos, detail));
+        }
+
+        private InteractionResult withDeposits(InteractionResult.Builder result) {
+            confirmedDeposits.forEach(result::put);
+            return result.build();
         }
 
         @Override
@@ -1061,6 +1074,7 @@ public final class StorageDepositAction implements IExecutionStep {
                 || depositBalance != null && decrease > 0 && decrease == depositBalance.moved(move.window(),
                 depositHost, slots.playerSlots, java.util.List.of(move.destination()), false)) {
             depositedCount++;
+            confirmedDeposits.merge(ItemKeyAdapter.fromStack(move.sample()), decrease, Integer::sum);
             addBounded(depositedItems, formatStack(move.sample()) + "(直搬-" + decrease + ")", 10);
         } else {
             if (moveWait < 12) return ContainerInteractionScript.StepState.CONTINUE;
@@ -1145,6 +1159,11 @@ public final class StorageDepositAction implements IExecutionStep {
             return currentItemLabel.isEmpty() ? base + " · " + depositModeLabel() : base + " · " + currentItemLabel;
         }
         return session.statusText();
+    }
+
+    /** 当前容器会话结束后冻结的实移结果，进行中返回 null。 */
+    InteractionResult sessionResult() {
+        return session.result();
     }
 
     @Override

@@ -87,6 +87,10 @@ public final class GuiClickDriver {
         return queue.isEmpty() && cooldown <= 0;
     }
 
+    public boolean isCoolingDown() {
+        return cooldown > 0;
+    }
+
     public boolean hasQueuedOps() {
         return !queue.isEmpty();
     }

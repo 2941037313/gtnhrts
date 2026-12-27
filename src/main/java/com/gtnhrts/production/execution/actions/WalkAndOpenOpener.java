@@ -20,6 +20,7 @@ public final class WalkAndOpenOpener implements IBlockOpener {
 
     public WalkAndOpenOpener(WalkAndOpenAction walkAction) {
         this.walkAction = Objects.requireNonNull(walkAction, "walkAction");
+        this.walkAction.delegateWindowClosingToSession();
     }
 
     public static WalkAndOpenOpener of(WalkAndOpenAction walkAction) {

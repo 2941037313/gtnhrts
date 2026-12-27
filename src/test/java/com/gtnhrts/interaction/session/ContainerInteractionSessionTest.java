@@ -59,7 +59,7 @@ class ContainerInteractionSessionTest {
         @Override public boolean isWaitingWindowSync(Container window) { return waitingSync; }
         @Override public boolean hasUnsettledReceipts() { return unsettledReceipts; }
         @Override public boolean hasCursorItem(Minecraft mc) { return cursorHasItem; }
-        @Override public boolean tickClicks(Minecraft mc, GuiClickDriver clicks) { return true; }
+        @Override public boolean tickClicks(Minecraft mc, GuiClickDriver clicks) { return clicks.tick(mc); }
         @Override public void closeWindowSafely(Minecraft mc) { closedCalled = true; }
     }
 
@@ -276,5 +276,63 @@ class ContainerInteractionSessionTest {
         assertTrue(cancelNotified[0]);
         assertEquals(InteractionFailure.CANCELED, session.result().failure());
         assertTrue(runtime.closedCalled);
+    }
+
+    private ContainerInteractionSession newSession(StubRuntime runtime, boolean finishWithCooldown) {
+        var opener = new StubOpener();
+        opener.opened = fakeWindow();
+        var script = new ContainerInteractionScript() {
+            @Override public StepState tickOpen(Minecraft mc, Container window, GuiClickDriver clicks) {
+                if (finishWithCooldown) clicks.setCooldown(2);
+                return StepState.COMPLETE;
+            }
+            @Override public InteractionResult buildSuccessResult(BlockPos3 targetPos) {
+                return InteractionResult.success(targetPos).build();
+            }
+        };
+        var session = new ContainerInteractionSession(CHEST_POS, opener, script, runtime, 10, 10);
+        session.tick(null);
+        session.tick(null);
+        assertEquals(ContainerInteractionSession.Phase.OPERATING, session.phase());
+        return session;
+    }
+
+    @Test void normalAndFinalCooldownDoNotCountAsFailedClicks() {
+        var runtime = new StubRuntime();
+        var session = newSession(runtime, true);
+        session.clicks().setCooldown(2);
+        for (int i = 0; i < 2; i++) assertEquals(IInteractionSession.State.RUNNING, session.tick(null));
+        assertTrue(session.clicks().isIdle());
+        session.tick(null);
+        assertEquals(ContainerInteractionSession.Phase.SETTLING_RECEIPTS, session.phase());
+        for (int i = 0; i < 4; i++) session.tick(null);
+        assertTrue(session.result().isOk());
+        assertTrue(runtime.closedCalled);
+    }
+
+    @Test void queuedClickSurvivesCooldownButActualDispatchFailureStillStops() {
+        var session = newSession(new StubRuntime(), false);
+        session.clicks().enqueueLeftClick(session.window(), 0);
+        session.clicks().setCooldown(1);
+        assertEquals(IInteractionSession.State.RUNNING, session.tick(null));
+        assertTrue(session.clicks().hasQueuedOps());
+        // No Minecraft client is attached, so a real dispatch must fail.
+        assertEquals(IInteractionSession.State.FINISHED, session.tick(null));
+        assertEquals(InteractionFailure.RECEIPT_UNCERTAIN, session.result().failure());
+    }
+
+    @Test void cancelDoesNotCloseAReplacementWindowOrReusedWindowObject() {
+        var runtime = new StubRuntime();
+        var session = newSession(runtime, false);
+        runtime.windowValid = false;
+        session.cancel(null);
+        assertFalse(runtime.closedCalled);
+        assertEquals(InteractionFailure.CANCELED, session.result().failure());
+
+        runtime.windowValid = true;
+        session = newSession(runtime, false);
+        session.window().windowId++;
+        session.cancel(null);
+        assertFalse(runtime.closedCalled);
     }
 }

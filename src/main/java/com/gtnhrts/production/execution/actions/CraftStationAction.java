@@ -229,6 +229,7 @@ public final class CraftStationAction implements IExecutionStep {
                 pickup.returnedResult(result);
                 pickupTicks = 0;
                 shiftConfirmation = null;
+                resumeAfterCursorReturn();
             });
         }
         if (phase == Phase.FILL_GRID && !expectedFill.isEmpty()) {
@@ -253,7 +254,16 @@ public final class CraftStationAction implements IExecutionStep {
             neiPending = false;
             fillWait = 0;
             if (phase == Phase.TAKE_RESULT) phase = Phase.FILL_GRID;
+            resumeAfterCursorReturn();
         });
+    }
+
+    // 只有 CursorReturn 已核对同一窗口、空光标和落点后才会进入这里。
+    // 已结束会话的回执保持不变，后续会话不能重放原队列或再次点击已取过的结果。
+    private void resumeAfterCursorReturn() {
+        if (session.result() != null && session.result().failure() == InteractionFailure.RECEIPT_UNCERTAIN) {
+            session = createSession();
+        }
     }
 
     /** Keep an occupied grid or an unfinished transfer attached to the same action during a voluntary pause. */
@@ -383,7 +393,7 @@ public final class CraftStationAction implements IExecutionStep {
         }
         InteractionFailure code = res != null && res.failure() != null ? res.failure() : InteractionFailure.INTERNAL_ERROR;
         String detail = res != null && !res.detail().isEmpty() ? res.detail() : failureReason;
-        if (code == InteractionFailure.WINDOW_CHANGED && window != null && canReopenOnWindowLoss(mc)) {
+        if (code == InteractionFailure.WINDOW_CHANGED && session.window() != null && canReopenOnWindowLoss(mc)) {
             gridReopens++;
             window = null;
             phase = Phase.CLEAR_GRID;
@@ -510,10 +520,18 @@ public final class CraftStationAction implements IExecutionStep {
 
     /** 合成业务脚本：把窗口生命周期托管给 {@link ContainerInteractionSession}，自身专注摆格、取成品与回执核对。 */
     private final class CraftScript implements ContainerInteractionScript {
+        private int initialBatches = -1;
+
         @Override
         public void onWindowReady(Minecraft mc, Container open, GuiClickDriver clicks) {
             if (window == null) bindWindow(open);
-            phase = Phase.CLEAR_GRID;
+            // 归位后继续核对原有 pickup / 填格阶段，不能将待核实的成品当成清格余料。
+            initialBatches = batchesCompleted;
+        }
+
+        private int craftedInSession() {
+            if (initialBatches < 0) return 0;
+            return (int) Math.min(Integer.MAX_VALUE, (long) (batchesCompleted - initialBatches) * stage.recipe.primaryOutputCount);
         }
 
         @Override
@@ -528,7 +546,7 @@ public final class CraftStationAction implements IExecutionStep {
 
         @Override
         public boolean hasPendingTransfer() {
-            return true;
+            return unsettled();
         }
 
         @Override
@@ -616,9 +634,12 @@ public final class CraftStationAction implements IExecutionStep {
 
         @Override
         public InteractionResult buildSuccessResult(BlockPos3 targetPos) {
-            return InteractionResult.success(targetPos)
-                    .took(stage.recipe.primaryOutput, confirmedOutput())
-                    .build();
+            return InteractionResult.success(targetPos).crafted(craftedInSession()).build();
+        }
+
+        @Override
+        public InteractionResult buildFailureResult(BlockPos3 targetPos, InteractionFailure failure, String detail) {
+            return InteractionResult.fail(failure, targetPos, detail).crafted(craftedInSession()).build();
         }
 
         @Override
@@ -1293,6 +1314,11 @@ public final class CraftStationAction implements IExecutionStep {
     @Override
     public String getStatusText() {
         return session.statusText();
+    }
+
+    /** 当前容器会话结束后冻结的实移结果，进行中返回 null。 */
+    InteractionResult sessionResult() {
+        return session.result();
     }
 
     @Override
