@@ -1,0 +1,176 @@
+package com.gtnhrts.production.execution.actions;
+
+import com.gtnhrts.interaction.InteractionFailure;
+import com.gtnhrts.interaction.click.ClickReceipts;
+import com.gtnhrts.interaction.click.GuiClickDriver;
+import com.gtnhrts.interaction.open.IBlockOpener;
+import com.gtnhrts.interaction.session.ContainerInteractionSession;
+import com.gtnhrts.world.BlockPos3;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.entity.EntityClientPlayerMP;
+import net.minecraft.client.multiplayer.PlayerControllerMP;
+import net.minecraft.client.multiplayer.WorldClient;
+import net.minecraft.client.network.NetHandlerPlayClient;
+import net.minecraft.entity.player.InventoryPlayer;
+import net.minecraft.inventory.Container;
+import net.minecraft.inventory.ContainerChest;
+import net.minecraft.inventory.InventoryBasic;
+import net.minecraft.item.Item;
+import net.minecraft.item.ItemStack;
+import net.minecraft.tileentity.TileEntityChest;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+
+import java.util.Set;
+
+import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.ArgumentMatchers.*;
+import static org.mockito.Mockito.*;
+
+/** 验证 {@link StorageDepositAction} 在 {@link ContainerInteractionSession} 驱动下的完整存仓生命周期与异常保护。 */
+class StorageDepositSessionTest {
+    private static final BlockPos3 CHEST_POS = new BlockPos3(10, 64, 12);
+
+    private final Minecraft mc = mock(Minecraft.class);
+    private final WorldClient world = mock(WorldClient.class);
+    private final NetHandlerPlayClient link = mock(NetHandlerPlayClient.class);
+    private final EntityClientPlayerMP player = mock(EntityClientPlayerMP.class);
+    private final InventoryPlayer bag = new InventoryPlayer(player);
+    private final InventoryBasic chestInv = new InventoryBasic("deposit_box", false, 27);
+    private final ContainerChest window = new ContainerChest(bag, chestInv);
+    private final TileEntityChest tile = mock(TileEntityChest.class);
+    private final ClickReceipts receipts = ClickReceipts.live();
+    private short txId;
+
+    @BeforeEach
+    void setUp() {
+        receipts.reset();
+        mc.thePlayer = player;
+        mc.theWorld = world;
+        player.inventory = bag;
+        player.openContainer = window;
+        window.windowId = 9;
+        when(mc.getNetHandler()).thenReturn(link);
+        when(world.getTileEntity(CHEST_POS.x, CHEST_POS.y, CHEST_POS.z)).thenReturn(tile);
+        when(tile.isInvalid()).thenReturn(false);
+        mc.playerController = mock(PlayerControllerMP.class);
+        when(mc.playerController.windowClick(eq(9), anyInt(), anyInt(), anyInt(), same(player))).thenAnswer(call -> {
+            int slot = call.getArgument(1), button = call.getArgument(2), mode = call.getArgument(3);
+            ItemStack result = window.slotClick(slot, button, mode, player);
+            receipts.sent(link, 9, slot, button, mode, ++txId);
+            return result;
+        });
+        ClickReceipts.enterDispatch();
+    }
+
+    @AfterEach
+    void tearDown() {
+        ClickReceipts.leaveDispatch();
+        receipts.reset();
+    }
+
+    private static final class TestRuntime implements ContainerInteractionSession.RuntimeBridge {
+        boolean windowValid = true;
+        boolean closedCalled = false;
+
+        @Override public boolean isWindowStillValid(Minecraft mc, Container expected) { return windowValid; }
+        @Override public boolean isWaitingWindowSync(Container window) { return false; }
+        @Override public boolean hasUnsettledReceipts() { return ClickReceipts.live().unsettled(); }
+        @Override public boolean hasCursorItem(Minecraft mc) { return mc.thePlayer.inventory.getItemStack() != null; }
+        @Override public boolean tickClicks(Minecraft mc, GuiClickDriver clicks) { return clicks.tick(mc); }
+        @Override public void closeWindowSafely(Minecraft mc) { closedCalled = true; }
+    }
+
+    private IBlockOpener instantOpener(Container opened) {
+        return new IBlockOpener() {
+            @Override public Status tick(Minecraft mc) { return Status.OPENED; }
+            @Override public Container openedContainer(Minecraft mc) { return opened; }
+            @Override public InteractionFailure failure() { return null; }
+            @Override public String failureDetail() { return ""; }
+            @Override public String statusText() { return "open chest"; }
+        };
+    }
+
+    @Test
+    void sessionDrivesEndToEndChestDepositAndClosesCleanly() {
+        // Fill bag with 10 stacks of an unprotected stackable item (targetFreeSlots = 30 -> needs to deposit at least 4 slots)
+        Item cobble = new Item();
+        for (int i = 9; i < 19; i++) {
+            bag.setInventorySlotContents(i, new ItemStack(cobble, 64));
+        }
+
+        var runtime = new TestRuntime();
+        var action = new StorageDepositAction(CHEST_POS, Set.of(), 30, instantOpener(window), runtime);
+        assertEquals(ContainerInteractionSession.Phase.OPENING, action.sessionPhase());
+
+        IExecutionStep.Status finalStatus = IExecutionStep.Status.RUNNING;
+        for (int tick = 0; tick < 80 && finalStatus == IExecutionStep.Status.RUNNING; tick++) {
+            short before = txId;
+            finalStatus = action.tick(mc);
+            while (before < txId) {
+                receipts.confirmed(link, 9, ++before, true);
+            }
+            if (receipts.unsettled()) {
+                assertEquals(ClickReceipts.Outcome.CONFIRMED, receipts.poll(link, window, 9));
+                receipts.reset();
+            }
+        }
+
+        assertEquals(IExecutionStep.Status.DONE, finalStatus, "Expected DONE, failure=" + action.getFailureReason());
+        assertEquals(ContainerInteractionSession.Phase.FINISHED, action.sessionPhase());
+        assertTrue(runtime.closedCalled, "Session must close container safely on completion");
+        assertTrue(action.getDepositedCount() >= 4, "Should deposit at least 4 stacks to reach 30 free slots, got " + action.getDepositedCount());
+        int inChest = 0;
+        for (int i = 0; i < chestInv.getSizeInventory(); i++) {
+            ItemStack st = chestInv.getStackInSlot(i);
+            if (st != null) inChest += st.stackSize;
+        }
+        assertEquals(action.getDepositedCount() * 64, inChest);
+    }
+
+    @Test
+    void openerFailurePropagatesCleanlyWithoutClosingOrHolding() {
+        IBlockOpener failingOpener = new IBlockOpener() {
+            @Override public Status tick(Minecraft mc) { return Status.FAILED; }
+            @Override public Container openedContainer(Minecraft mc) { return null; }
+            @Override public InteractionFailure failure() { return InteractionFailure.APPROACH_UNREACHABLE; }
+            @Override public String failureDetail() { return "无法到达箱子"; }
+            @Override public String statusText() { return "walking"; }
+        };
+
+        var runtime = new TestRuntime();
+        var action = new StorageDepositAction(CHEST_POS, Set.of(), 30, failingOpener, runtime);
+        assertEquals(IExecutionStep.Status.FAILED, action.tick(mc));
+        assertEquals("无法到达箱子", action.getFailureReason());
+        assertFalse(runtime.closedCalled);
+    }
+
+    @Test
+    void windowReplacedMidDepositThrowsClickReceiptsHoldWithoutClosing() {
+        Item cobble = new Item();
+        for (int i = 9; i < 19; i++) {
+            bag.setInventorySlotContents(i, new ItemStack(cobble, 64));
+        }
+
+        var runtime = new TestRuntime();
+        var action = new StorageDepositAction(CHEST_POS, Set.of(), 30, instantOpener(window), runtime);
+
+        // Advance until first click is dispatched so action.hasPendingTransfer() is true
+        for (int tick = 0; tick < 10 && !action.hasPendingTransfer(); tick++) {
+            assertEquals(IExecutionStep.Status.RUNNING, action.tick(mc));
+            short before = txId;
+            while (before > 0 && receipts.unsettled()) {
+                receipts.confirmed(link, 9, before, true);
+                receipts.poll(link, window, 9);
+                receipts.reset();
+            }
+        }
+        assertTrue(action.hasPendingTransfer(), "Deposit should have pending transfer after queuing first click");
+
+        // Simulate window unexpectedly changing while transfer is pending
+        runtime.windowValid = false;
+        assertThrows(ClickReceipts.Hold.class, () -> action.tick(mc));
+        assertFalse(runtime.closedCalled, "Must not auto-close uncertain window");
+    }
+}

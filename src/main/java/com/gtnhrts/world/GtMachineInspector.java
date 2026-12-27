@@ -45,7 +45,15 @@ import java.util.concurrent.ConcurrentHashMap;
  * 纯客户端三维结构仓室/总线自动发现、EBF 线圈炉温计算以及超净间（Cleanroom）检测。
  */
 public final class GtMachineInspector {
-    private static final boolean GT_LOADED = Loader.isModLoaded("gregtech");
+    private static final boolean GT_LOADED = detectGtLoaded();
+
+    private static boolean detectGtLoaded() {
+        try {
+            return Loader.isModLoaded("gregtech");
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
     private static final int[][] DIRS6 = {
             {1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}
     };

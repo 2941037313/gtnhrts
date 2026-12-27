@@ -189,4 +189,92 @@ class ContainerInteractionSessionTest {
         assertTrue(session.result().failure().retryable());
         assertTrue(runtime.closedCalled);
     }
+
+    @Test
+    void targetInvalidatedMidPendingTransferEscalatesToReceiptUncertainWithoutClosing() {
+        var opener = new StubOpener();
+        opener.opened = fakeWindow();
+        var runtime = new StubRuntime();
+        boolean[] targetValid = {true};
+        boolean[] pendingTransfer = {true};
+
+        ContainerInteractionScript script = new ContainerInteractionScript() {
+            @Override public boolean isTargetStillValid(Minecraft mc, Container window) { return targetValid[0]; }
+            @Override public boolean hasPendingTransfer() { return pendingTransfer[0]; }
+            @Override public StepState tickOpen(Minecraft mc, Container window, GuiClickDriver clicks) { return StepState.CONTINUE; }
+            @Override public InteractionResult buildSuccessResult(BlockPos3 targetPos) { return InteractionResult.success(targetPos).build(); }
+        };
+
+        var session = new ContainerInteractionSession(CHEST_POS, opener, script, runtime, 10, 10);
+        session.tick(null); // OPENING -> WAITING_SYNC
+        session.tick(null); // WAITING_SYNC -> OPERATING
+        targetValid[0] = false;
+        assertEquals(IInteractionSession.State.FINISHED, session.tick(null));
+        assertEquals(InteractionFailure.RECEIPT_UNCERTAIN, session.result().failure());
+        assertTrue(session.result().failure().requiresManualCheck());
+        assertFalse(runtime.closedCalled);
+    }
+
+    @Test
+    void prepareCloseCanWaitMultipleTicksBeforeClosingWindow() {
+        var opener = new StubOpener();
+        opener.opened = fakeWindow();
+        var runtime = new StubRuntime();
+        int[] closeWaits = {2};
+
+        ContainerInteractionScript script = new ContainerInteractionScript() {
+            @Override public StepState tickOpen(Minecraft mc, Container window, GuiClickDriver clicks) { return StepState.COMPLETE; }
+            @Override
+            public StepState prepareClose(Minecraft mc, Container window, GuiClickDriver clicks) {
+                return --closeWaits[0] > 0 ? StepState.CONTINUE : StepState.COMPLETE;
+            }
+            @Override public InteractionResult buildSuccessResult(BlockPos3 targetPos) { return InteractionResult.success(targetPos).build(); }
+        };
+
+        var session = new ContainerInteractionSession(CHEST_POS, opener, script, runtime, 10, 10);
+        session.tick(null); // OPENING -> WAITING_SYNC
+        session.tick(null); // WAITING_SYNC -> OPERATING
+        session.tick(null); // OPERATING -> SETTLING_RECEIPTS
+        session.tick(null); // SETTLING_RECEIPTS -> CLOSING
+        assertEquals(ContainerInteractionSession.Phase.CLOSING, session.phase());
+        assertEquals(IInteractionSession.State.RUNNING, session.tick(null)); // prepareClose returns CONTINUE
+        assertFalse(runtime.closedCalled);
+        assertEquals(IInteractionSession.State.FINISHED, session.tick(null)); // prepareClose returns COMPLETE
+        assertTrue(runtime.closedCalled);
+        assertTrue(session.result().isOk());
+    }
+
+    @Test
+    void customClickDispatchHookCanConsumeTicksAndCancelNotifiesScript() {
+        var opener = new StubOpener();
+        opener.opened = fakeWindow();
+        var runtime = new StubRuntime();
+        int[] tickOpenCalls = {0};
+        boolean[] cancelNotified = {false};
+
+        ContainerInteractionScript script = new ContainerInteractionScript() {
+            @Override
+            public ClickDispatch handlePendingClicks(Minecraft mc, Container window, GuiClickDriver clicks) {
+                return ClickDispatch.CONSUMED;
+            }
+            @Override
+            public StepState tickOpen(Minecraft mc, Container window, GuiClickDriver clicks) {
+                tickOpenCalls[0]++;
+                return StepState.COMPLETE;
+            }
+            @Override public void onCancel(Minecraft mc) { cancelNotified[0] = true; }
+            @Override public InteractionResult buildSuccessResult(BlockPos3 targetPos) { return InteractionResult.success(targetPos).build(); }
+        };
+
+        var session = new ContainerInteractionSession(CHEST_POS, opener, script, runtime, 10, 10);
+        session.tick(null); // -> WAITING_SYNC
+        session.tick(null); // -> OPERATING
+        assertEquals(IInteractionSession.State.RUNNING, session.tick(null));
+        assertEquals(0, tickOpenCalls[0], "CONSUMED click dispatch must pause tickOpen for that tick");
+
+        session.cancel(null);
+        assertTrue(cancelNotified[0]);
+        assertEquals(InteractionFailure.CANCELED, session.result().failure());
+        assertTrue(runtime.closedCalled);
+    }
 }

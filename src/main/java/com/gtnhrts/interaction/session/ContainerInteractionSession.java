@@ -15,15 +15,15 @@ import net.minecraft.inventory.Container;
 import java.util.Objects;
 
 /**
- * 统一的容器交互会话骨架。
+ * 统一的容器交互会话引擎。
  *
- * <p>把所有容器类操作（箱子取料、箱子存料、单方块机器装收、工作台合成）共用的 6 段生命周期收口在一处：
+ * <p>把所有容器类操作（箱子存料、箱子取料、单方块机器装收、工作台合成）共用的 6 段生命周期收口在一处：
  * <ol>
  *   <li>{@link Phase#OPENING}：委托 {@link IBlockOpener} 走近并打开目标容器；</li>
  *   <li>{@link Phase#WAITING_SYNC}：等待箱子/容器初始同步包（{@link ChestWindowSync}），超时报 {@link InteractionFailure#OPEN_TIMEOUT}；</li>
  *   <li>{@link Phase#OPERATING}：在窗口有效且点击回执屏障空闲时，推进 {@link ContainerInteractionScript} 与 {@link GuiClickDriver}；</li>
- *   <li>{@link Phase#SETTLING_RECEIPTS}：等待最后一笔点击回执确认并核实光标已清空；</li>
- *   <li>{@link Phase#CLOSING}：安全关闭服务端容器（若脚本未要求保持打开）；</li>
+ *   <li>{@link Phase#SETTLING_RECEIPTS}：等待最后一笔点击回执确认并尽量清空光标；</li>
+ *   <li>{@link Phase#CLOSING}：执行脚本收尾（如写回缓存 / 等待终端刷新）并安全关闭服务端容器；</li>
  *   <li>{@link Phase#FINISHED}：输出不可变 {@link InteractionResult}。</li>
  * </ol>
  */
@@ -68,6 +68,16 @@ public final class ContainerInteractionSession implements IInteractionSession {
             }
 
             @Override
+            public boolean tryReturnCursorItem(Minecraft mc, Container window, GuiClickDriver clicks) {
+                if (mc == null || window == null) return false;
+                if (!clicks.ensureCursorEmpty(mc, window)) {
+                    clicks.tick(mc);
+                    return true;
+                }
+                return false;
+            }
+
+            @Override
             public void closeWindowSafely(Minecraft mc) {
                 HeadlessContainerHelper.closeServerContainerSafely(mc);
             }
@@ -78,6 +88,7 @@ public final class ContainerInteractionSession implements IInteractionSession {
         boolean hasUnsettledReceipts();
         boolean hasCursorItem(Minecraft mc);
         boolean tickClicks(Minecraft mc, GuiClickDriver clicks);
+        default boolean tryReturnCursorItem(Minecraft mc, Container window, GuiClickDriver clicks) { return false; }
         void closeWindowSafely(Minecraft mc);
     }
 
@@ -113,6 +124,18 @@ public final class ContainerInteractionSession implements IInteractionSession {
 
     public Phase phase() {
         return phase;
+    }
+
+    public Container window() {
+        return window;
+    }
+
+    public GuiClickDriver clicks() {
+        return clicks;
+    }
+
+    public boolean hasActiveClicks() {
+        return clicks.hasQueuedOps();
     }
 
     @Override
@@ -168,14 +191,23 @@ public final class ContainerInteractionSession implements IInteractionSession {
     }
 
     private void tickOperating(Minecraft mc) {
-        if (!runtime.isWindowStillValid(mc, window)) {
+        if (!isWindowAndTargetValid(mc)) {
             clicks.clear();
-            finishFail(InteractionFailure.WINDOW_CHANGED, "Container changed during interaction");
+            failWindowOrTargetChanged("Container or target changed during interaction");
             return;
         }
         if (runtime.hasUnsettledReceipts()) return;
 
         try {
+            ContainerInteractionScript.ClickDispatch dispatch = script.handlePendingClicks(mc, window, clicks);
+            if (dispatch == ContainerInteractionScript.ClickDispatch.CONSUMED) {
+                return;
+            }
+            if (dispatch == ContainerInteractionScript.ClickDispatch.FAILED) {
+                abortWithScriptFailure(mc);
+                return;
+            }
+
             if (!clicks.isIdle()) {
                 if (!runtime.tickClicks(mc, clicks)) {
                     clicks.clear();
@@ -186,7 +218,11 @@ public final class ContainerInteractionSession implements IInteractionSession {
             ContainerInteractionScript.StepState step = script.tickOpen(mc, window, clicks);
             if (step == ContainerInteractionScript.StepState.CONTINUE) {
                 if (!clicks.isIdle()) {
-                    if (!runtime.tickClicks(mc, clicks)) {
+                    ContainerInteractionScript.ClickDispatch immediate = script.handlePendingClicks(mc, window, clicks);
+                    if (immediate == ContainerInteractionScript.ClickDispatch.FAILED) {
+                        abortWithScriptFailure(mc);
+                    } else if (immediate == ContainerInteractionScript.ClickDispatch.UNHANDLED
+                            && !runtime.tickClicks(mc, clicks)) {
                         clicks.clear();
                         finishFail(InteractionFailure.RECEIPT_UNCERTAIN, "Click dispatch aborted");
                     }
@@ -194,13 +230,7 @@ public final class ContainerInteractionSession implements IInteractionSession {
             } else if (step == ContainerInteractionScript.StepState.COMPLETE) {
                 enter(Phase.SETTLING_RECEIPTS);
             } else {
-                clicks.clear();
-                InteractionFailure code = script.scriptFailure() != null
-                        ? script.scriptFailure() : InteractionFailure.INTERNAL_ERROR;
-                if (!code.requiresManualCheck() && !runtime.hasCursorItem(mc)) {
-                    runtime.closeWindowSafely(mc);
-                }
-                finishFail(code, script.scriptFailureDetail());
+                abortWithScriptFailure(mc);
             }
         } catch (ClickReceipts.Hold hold) {
             clicks.clear();
@@ -209,6 +239,11 @@ public final class ContainerInteractionSession implements IInteractionSession {
     }
 
     private void tickSettling(Minecraft mc) {
+        if (!isWindowAndTargetValid(mc)) {
+            clicks.clear();
+            failWindowOrTargetChanged("Container or target changed while settling receipts");
+            return;
+        }
         if (runtime.hasUnsettledReceipts()) {
             if (phaseTicks >= settleTimeoutTicks) {
                 finishFail(InteractionFailure.RECEIPT_UNCERTAIN, "Timed out waiting for final click receipt");
@@ -217,7 +252,13 @@ public final class ContainerInteractionSession implements IInteractionSession {
         }
         if (!clicks.isIdle()) {
             try {
-                if (!runtime.tickClicks(mc, clicks)) {
+                ContainerInteractionScript.ClickDispatch dispatch = script.handlePendingClicks(mc, window, clicks);
+                if (dispatch == ContainerInteractionScript.ClickDispatch.FAILED) {
+                    abortWithScriptFailure(mc);
+                    return;
+                }
+                if (dispatch == ContainerInteractionScript.ClickDispatch.UNHANDLED
+                        && !runtime.tickClicks(mc, clicks)) {
                     clicks.clear();
                     finishFail(InteractionFailure.RECEIPT_UNCERTAIN, "Final click dispatch aborted");
                 }
@@ -228,6 +269,9 @@ public final class ContainerInteractionSession implements IInteractionSession {
             return;
         }
         if (runtime.hasCursorItem(mc)) {
+            if (phaseTicks < settleTimeoutTicks && runtime.tryReturnCursorItem(mc, window, clicks)) {
+                return;
+            }
             finishFail(InteractionFailure.CURSOR_STUCK, "Item remained on cursor after container interaction");
             return;
         }
@@ -235,11 +279,54 @@ public final class ContainerInteractionSession implements IInteractionSession {
     }
 
     private void tickClosing(Minecraft mc) {
+        if (!isWindowAndTargetValid(mc)) {
+            clicks.clear();
+            failWindowOrTargetChanged("Container or target changed before closing");
+            return;
+        }
+        try {
+            ContainerInteractionScript.StepState prep = script.prepareClose(mc, window, clicks);
+            if (prep == ContainerInteractionScript.StepState.CONTINUE) {
+                if (!clicks.isIdle()) {
+                    runtime.tickClicks(mc, clicks);
+                }
+                return;
+            }
+            if (prep == ContainerInteractionScript.StepState.FAILED) {
+                abortWithScriptFailure(mc);
+                return;
+            }
+        } catch (ClickReceipts.Hold hold) {
+            clicks.clear();
+            finishFail(InteractionFailure.RECEIPT_UNCERTAIN, hold.getMessage());
+            return;
+        }
         if (!script.keepWindowOpenOnSuccess()) {
             runtime.closeWindowSafely(mc);
         }
         finalResult = script.buildSuccessResult(targetPos);
         enter(Phase.FINISHED);
+    }
+
+    private boolean isWindowAndTargetValid(Minecraft mc) {
+        return runtime.isWindowStillValid(mc, window) && script.isTargetStillValid(mc, window);
+    }
+
+    private void failWindowOrTargetChanged(String detail) {
+        InteractionFailure code = script.hasPendingTransfer()
+                ? InteractionFailure.RECEIPT_UNCERTAIN
+                : InteractionFailure.WINDOW_CHANGED;
+        finishFail(code, detail);
+    }
+
+    private void abortWithScriptFailure(Minecraft mc) {
+        clicks.clear();
+        InteractionFailure code = script.scriptFailure() != null
+                ? script.scriptFailure() : InteractionFailure.INTERNAL_ERROR;
+        if (!code.requiresManualCheck() && !runtime.hasCursorItem(mc)) {
+            runtime.closeWindowSafely(mc);
+        }
+        finishFail(code, script.scriptFailureDetail());
     }
 
     private void enter(Phase next) {
@@ -276,6 +363,7 @@ public final class ContainerInteractionSession implements IInteractionSession {
     public void cancel(Minecraft mc) {
         if (phase == Phase.FINISHED) return;
         if (phase == Phase.OPENING) opener.cancel(mc);
+        script.onCancel(mc);
         clicks.clear();
         if (!runtime.hasCursorItem(mc) && !runtime.hasUnsettledReceipts()) {
             runtime.closeWindowSafely(mc);
