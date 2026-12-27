@@ -102,7 +102,7 @@ public final class AiToolSchema {
         return sb.toString();
     }
 
-    /** 构建暴露全部 41 个 GTNH-RTS 工具的兼容 OpenAI {@code tools} JSON 数组。 */
+    /** 构建暴露全部 40 个 GTNH-RTS 工具的兼容 OpenAI {@code tools} JSON 数组。 */
     public static JsonArray buildOpenAiToolsJson() {
         JsonArray tools = new JsonArray();
 
