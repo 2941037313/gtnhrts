@@ -56,6 +56,7 @@ import com.gtnhrts.production.recipe.ItemKey;
 import com.gtnhrts.production.recipe.ItemKeyAdapter;
 import com.gtnhrts.production.recipe.ProductionPlan;
 import com.gtnhrts.production.recipe.ProductionPlanner;
+import com.gtnhrts.production.recipe.ProductionHistory;
 import com.gtnhrts.production.recipe.ProductionQueue;
 import com.gtnhrts.production.recipe.QueuePlanCache;
 import com.gtnhrts.production.recipe.StationDiagnostics;
@@ -1411,7 +1412,9 @@ public final class TaskManager {
 
     public void clearProductionQueue() {
         nextRequestedEntryId = null;
-        ProductionQueue.get().clear();
+        var queue = ProductionQueue.get();
+        for (var row : queue.getEntries()) queue.history().record(row, ProductionHistory.Result.CANCELLED);
+        queue.clear();
         runningQueue = false;
         cancelDiscardedProduction(null);
     }
@@ -1476,14 +1479,11 @@ public final class TaskManager {
         return cancelled;
     }
 
-    private static void removeQueueEntry(String entryId, int fallbackIndex) {
-        if (entryId != null) {
-            ProductionQueue.get().removeByEntryId(entryId);
-            return;
-        }
-        if (fallbackIndex >= 0 && fallbackIndex < ProductionQueue.get().size()) {
-            ProductionQueue.get().remove(fallbackIndex);
-        }
+    private static void finishQueueEntry(String entryId, int fallbackIndex, ProductionHistory.Result result) {
+        var queue = ProductionQueue.get();
+        int index = entryId == null ? fallbackIndex : queue.indexOfEntryId(entryId);
+        if (index < 0 || index >= queue.size()) return;
+        queue.finishEntry(queue.getEntries().get(index).entryId, result);
     }
 
     private boolean launchQueueEntry(int index, boolean allowAutoIndexFallback) {
@@ -1528,6 +1528,7 @@ public final class TaskManager {
         logPlanningFailure(request, reason, error, plan);
         if (request.projection != null) releaseCraftProjection(reason);
         else {
+            ProductionQueue.get().history().record(request.entry, ProductionHistory.Result.FAILED);
             runningQueue = false;
             reason = RtsI18n.zhEn("已暂停合成，任务还在队列里。", "Order retained. Production paused. ") + reason;
         }
@@ -1615,7 +1616,7 @@ public final class TaskManager {
                 JobRecoveryManager.get().clearForOrder(mc, id, request.target);
                 if (request.entry != null) {
                     heldOrders.remove(request.entry.entryId);
-                    queue.discardEntry(request.entry.entryId);
+                    queue.finishEntry(request.entry.entryId, ProductionHistory.Result.COMPLETED);
                 }
                 activeQueueEntryIndex = -1;
                 activeQueueEntryId = null;
@@ -1732,7 +1733,8 @@ public final class TaskManager {
             GtnhRtsMod.LOG.info("[CraftPlan] Order {} for {} x{} failed with {} stations: {}",
                     entry.entryId, entry.target.canonicalKey(), request.count, request.stationCount, plan.summary);
             // 保留原订单、数量、钉选和诊断，不再把缺料单当成已完成项移除。
-            ProductionQueue.get().setLastDiagnosticPlan(entry, plan);
+            queue.history().record(entry, ProductionHistory.Result.FAILED);
+            queue.setLastDiagnosticPlan(entry, plan);
             ProductionQueue.get().setSelectedIndex(index);
             if (QueueDispatchLogic.shouldPauseForShortage(plan.success, false)) runningQueue = false;
             activeQueueEntryIndex = -1;
@@ -1931,7 +1933,7 @@ public final class TaskManager {
         if (StopAndRecoveryPolicy.shouldCancelActiveOrderOnStop(notify, wasJobForProjection)) {
             if (cancellingEntryId != null || cancellingEntryIdx >= 0) {
                 heldOrders.remove(cancellingEntryId);
-                removeQueueEntry(cancellingEntryId, cancellingEntryIdx);
+                finishQueueEntry(cancellingEntryId, cancellingEntryIdx, ProductionHistory.Result.CANCELLED);
             }
             if (cancellingTarget != null) {
                 JobRecoveryManager.get().clearForOrder(mc, cancellingEntryId, cancellingTarget);
@@ -2466,7 +2468,7 @@ public final class TaskManager {
                     }
                 } else {
                     heldOrders.remove(finishedEntryId);
-                    removeQueueEntry(finishedEntryId, finishedIdx);
+                    finishQueueEntry(finishedEntryId, finishedIdx, ProductionHistory.Result.COMPLETED);
                     if (QueueDispatchLogic.shouldAutoAdvanceAfterCompletion(runningQueue, ProductionQueue.get().size())) {
                         launchQueueEntry(nextQueuedIndex(finishedIdx), true);
                     } else {
@@ -2527,6 +2529,7 @@ public final class TaskManager {
                 } else {
                     rememberOrder(mc, checkpointJob());
                     ProductionQueue queue = ProductionQueue.get();
+                    queue.history().record(queue.findByEntryId(activeQueueEntryId), ProductionHistory.Result.FAILED);
                     int failedIndex = queue.indexOfEntryId(activeQueueEntryId);
                     if (failedIndex >= 0) queue.setSelectedIndex(failedIndex);
                     failMsg = RtsI18n.zhEn("合成已暂停。解决问题后，点“继续合成”。", "Order retained. Fix the issue and resume. ") + failMsg;

@@ -2233,6 +2233,10 @@ public final class RtsDevE2EHarness {
                     && entry.getLastPlan() != null && !entry.getLastPlan().success
                     && countMatchingInInventory(mc, stone) == 16 && countMatchingInInventory(mc, primaryTargetKey) == 0;
             assertCheck(refused, "Missing pattern leaves the order editable without consuming stock or crafting");
+            assertCheck(queue.history().rows().stream().anyMatch(row ->
+                            row.result() == com.gtnhrts.production.recipe.ProductionHistory.Result.FAILED
+                            && queue.findByEntryId(row.entryId()) == entry && row.count() == 2),
+                    "An unsuccessful order keeps a single resumable history entry");
             var recipe = InGameRecipeSource.get().enabledProductionRecipes(primaryTargetKey).stream()
                     .filter(step -> step.isCraftingRecipe() && step.primaryOutputCount == 1
                             && step.inputs.stream().allMatch(input -> input.accepts(stone)))
@@ -2258,6 +2262,12 @@ public final class RtsDevE2EHarness {
             assertCheck(!tasks.terminalBusy() && countMatchingInInventory(mc, primaryTargetKey) == 2
                             && countMatchingInInventory(mc, stone) == 0 && mc.thePlayer.inventory.getItemStack() == null,
                     "Received two furnaces, consumed 16 cobblestone and left the cursor empty. " + tasks.getLastNotice());
+            var history = ProductionQueue.get().history().rows().stream()
+                    .filter(row -> primaryTargetKey.equals(row.target())).toList();
+            assertCheck(history.size() == 1 && history.get(0).count() == 2
+                            && history.get(0).result() == com.gtnhrts.production.recipe.ProductionHistory.Result.COMPLETED
+                            && ProductionQueue.get().findByEntryId(history.get(0).entryId()) == null,
+                    "Completion updates the same history record and removes only the live order");
             if (checkPatternPolicy) assertCheck(ProductionQueue.get().patternFor(primaryTargetKey) == null,
                     "One-time choice did not silently become a pattern");
             ProductionQueue.get().setRequirePatterns(com.gtnhrts.RtsConfig.requirePatterns);
@@ -2296,6 +2306,9 @@ public final class RtsDevE2EHarness {
                 case 62 -> "stock-search";
                 case 63 -> "wood-selected";
                 case 64 -> "wood-tree";
+                case 66 -> "craft-history";
+                case 67 -> "history-preview";
+                case 68 -> "history-return";
                 default -> null;
             };
             if (shot != null) takeShot(mc, "commander-" + shot + ".png");
@@ -2645,6 +2658,9 @@ public final class RtsDevE2EHarness {
                 var queue = ProductionQueue.get();
                 assertCheck(queue.size() == beforeTree - 1 && queue.findByEntryId(editedOrder.entryId) == null,
                         "Remove deletes the chosen order only");
+                assertCheck(queue.history().rows().stream().anyMatch(row -> row.entryId().equals(editedOrder.entryId)
+                        && row.result() == com.gtnhrts.production.recipe.ProductionHistory.Result.CANCELLED
+                        && row.count() == 5), "Cancelling leaves the exact edited quantity in history");
                 return;
             }
             case 54 -> {
@@ -2719,6 +2735,51 @@ public final class RtsDevE2EHarness {
                         "Applying the ingredient keeps the requested quantity without submitting the order");
                 return;
             }
+            case 64 -> {
+                assertCheck(!commanderFlag(probe, "recipesVisible") && !commanderFlag(probe, "inventoryVisible"),
+                        "Tree uses the whole workspace with no terminal or pattern library below");
+                probe.openCraftingSubTab("queue");
+                return;
+            }
+            case 65 -> {
+                assertCheck(!commanderFlag(probe, "recipesVisible") && !commanderFlag(probe, "inventoryVisible"),
+                        "Overview queue has no second pattern panel");
+                int[] box = probe.getPanelBoundsMc();
+                int w = com.gtnhrts.ui.glass.UiScaleFrame.fromMcGuiX(box[2], probe.width);
+                int h = com.gtnhrts.ui.glass.UiScaleFrame.fromMcGuiY(box[3], probe.height);
+                clickCommander(w < 604 || h < 379 ? w - 28 : w / 2 - 26, homeRowY(0) - 36, 0);
+                return;
+            }
+            case 66 -> {
+                assertCheck(commanderFlag(commanderField(probe, "board"), "showHistory"),
+                        "Real click opens order history in place");
+                clickCommander(72, homeRowY(0), 0);
+                return;
+            }
+            case 67 -> {
+                var draft = (ProductionQueue.QueueEntry) commanderField(commanderField(probe, "patternTree"), "entry");
+                assertCheck(draft != null && draft.target.equals(editedOrder.target) && draft.getCount() == 5
+                                && !draft.entryId.equals(editedOrder.entryId)
+                                && ProductionQueue.get().size() == beforeTree - 1 && !TaskManager.get().terminalBusy(),
+                        "Cancelled order opens a fresh draft with five items and does not submit a duplicate");
+                clickCommander(22, homeRowY(0) - 44 - (homeRowY(0) > 110 ? 34 : 0), 0);
+                return;
+            }
+            case 68 -> {
+                assertCheck(commanderFlag(commanderField(probe, "board"), "showHistory")
+                                && ProductionQueue.get().size() == beforeTree - 1,
+                        "Returning from the draft preserves history and the original queue");
+                clickCommander(72, homeRowY(0), 1);
+                assertCheck(commanderWidgets().isPopupOpen("order_history_actions"), "History has a separate remove command");
+                return;
+            }
+            case 69 -> {
+                clickOrderCommand(0);
+                assertCheck(ProductionQueue.get().size() == beforeTree - 1
+                                && ProductionQueue.get().history().rows().stream().noneMatch(row -> row.entryId().equals(editedOrder.entryId)),
+                        "Deleting a history entry cannot remove a queued order");
+                return;
+            }
             default -> {
                 com.gtnhrts.RtsConfig.uiCombinedTerminal = initialCombined;
                 mc.displayGuiScreen(null);
@@ -2791,14 +2852,22 @@ public final class RtsDevE2EHarness {
                 "The product tile in a detached pattern tree opens recipe choices");
     }
 
-    private LiquidWidgets commanderWidgets() {
+    private static Object commanderField(Object owner, String name) {
         try {
-            var field = LiquidCommanderScreen.class.getDeclaredField("ui");
+            var field = owner.getClass().getDeclaredField(name);
             field.setAccessible(true);
-            return (LiquidWidgets) field.get(probe);
+            return field.get(owner);
         } catch (ReflectiveOperationException e) {
-            throw new IllegalStateException("Cannot inspect commander widgets", e);
+            throw new IllegalStateException("Cannot inspect " + name, e);
         }
+    }
+
+    private static boolean commanderFlag(Object owner, String name) {
+        return (Boolean) commanderField(owner, name);
+    }
+
+    private LiquidWidgets commanderWidgets() {
+        return (LiquidWidgets) commanderField(probe, "ui");
     }
 
     @SuppressWarnings("unchecked")

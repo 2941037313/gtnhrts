@@ -151,6 +151,8 @@ final class RecipeWorkspace {
 
     void empty(CommanderWidgets k, View view) {
         var body = k.body;
+        if (host.returnToHistory) k.icon(body.top(33).left(30), Icon.CHEVRON_LEFT,
+                zhEn("返回合成记录", "Back to history"), host::leaveTree);
         var center = body.below(24);
         String title = view.order == null ? zhEn("还没有打开合成树", "No crafting tree open")
                 : view.pending ? zhEn("正在检查材料和机器…", "Checking materials and machines…")
@@ -179,7 +181,8 @@ final class RecipeWorkspace {
         var p = k.colors;
         var b = k.body;
         var header = b.top(33);
-        k.icon(header.left(30), Icon.CHEVRON_LEFT, v.draft ? zhEn("返回样板", "Back to patterns")
+        k.icon(header.left(30), Icon.CHEVRON_LEFT, host.returnToHistory ? zhEn("返回合成记录", "Back to history")
+                : v.draft ? zhEn("返回样板", "Back to patterns")
                 : zhEn("返回总览", "Back to overview"), back);
         k.icon(header.right(30), Icon.MORE, zhEn("显示和刷新选项", "Display and refresh options"), more);
         var space = header.after(34).before(36);

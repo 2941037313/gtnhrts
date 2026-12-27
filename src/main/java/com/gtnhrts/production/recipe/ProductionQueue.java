@@ -152,6 +152,10 @@ public final class ProductionQueue {
     private static final ProductionQueue INSTANCE = new ProductionQueue();
 
     private final List<QueueEntry> entries = new ArrayList<>();
+    private final ProductionHistory history = new ProductionHistory();
+
+    public ProductionHistory history() { return history; }
+
     private File queueFile;
     private com.google.gson.JsonElement lastSavedQueue;
     private static final com.google.gson.Gson QUEUE_JSON = new com.google.gson.Gson();
@@ -161,9 +165,10 @@ public final class ProductionQueue {
         int version = 1;
         int selected;
         List<SavedEntry> rows = new ArrayList<>();
+        com.google.gson.JsonElement history;
     }
 
-    private static final class SavedEntry {
+    static final class SavedEntry {
         String id, target, display, override;
         java.util.Set<String> tags;
         int count;
@@ -214,6 +219,7 @@ public final class ProductionQueue {
         if (java.util.Objects.equals(queueFile, file)) return;
         flushQueue();
         queueFile = null;
+        history.load(null);
         clear();
         queueFile = file;
         lastSavedQueue = null;
@@ -232,6 +238,7 @@ public final class ProductionQueue {
                     com.gtnhrts.GtnhRtsMod.LOG.warn("Skipped invalid production queue row in {}", file, invalidRow);
                 }
             }
+            history.load(saved.history);
             setSelectedIndex(saved.selected);
             lastSavedQueue = snapshotQueue();
         } catch (java.io.IOException | RuntimeException invalid) {
@@ -244,12 +251,13 @@ public final class ProductionQueue {
     private com.google.gson.JsonElement snapshotQueue() {
         var snapshot = new SavedQueue();
         snapshot.selected = selectedIndex;
+        snapshot.history = history.snapshot();
         for (var row : entries) snapshot.rows.add(new SavedEntry(row));
         return QUEUE_JSON.toJsonTree(snapshot);
     }
 
     public void flushQueue() {
-        if (queueFile == null || (lastSavedQueue == null && entries.isEmpty())) return;
+        if (queueFile == null || (lastSavedQueue == null && entries.isEmpty() && history.rows().isEmpty())) return;
         var current = snapshotQueue();
         if (!current.equals(lastSavedQueue)
                 && SuccessfulRecipeRoutes.writeJson(queueFile, current, com.google.gson.JsonElement.class)) {
@@ -774,8 +782,13 @@ public final class ProductionQueue {
 
     /** 显式删除订单时一并丢弃对应诊断。执行器正常移走缺料单时仍可保留诊断。 */
     public void discardEntry(String entryId) {
+        finishEntry(entryId, ProductionHistory.Result.CANCELLED);
+    }
+
+    public void finishEntry(String entryId, ProductionHistory.Result result) {
         QueueEntry entry = findByEntryId(entryId);
         if (entry == null) return;
+        history.record(entry, result);
         removeByEntryId(entryId);
         if (lastDiagnosticEntry == entry || (lastDiagnosticEntry != null
                 && lastDiagnosticEntry.target.equals(entry.target) && !hasQueuedTarget(entry.target))) {

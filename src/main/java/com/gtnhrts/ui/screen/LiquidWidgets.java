@@ -743,6 +743,11 @@ public final class LiquidWidgets {
         return activePopup != null && activePopup.open && id != null && id.equals(activePopup.id);
     }
 
+    /** Use the position dispatched with this click, which can differ from the last rendered frame. */
+    void openPointerMenu(String id, String title, List<MenuOption> options) {
+        openContextMenu(id, lastKnownMouseX, lastKnownMouseY, title, options);
+    }
+
     /** 在右键位置打开菜单。条目由界面线程逐步填入。 */
     public void openContextMenu(String id, int x, int y, String title, List<MenuOption> options) {
         PopupState popup = new PopupState();

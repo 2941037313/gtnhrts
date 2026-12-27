@@ -220,6 +220,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
     private enum RecipeSaveMode { ORDER_ONLY, PATTERN }
     private RecipeSaveMode recipeSaveMode = RecipeSaveMode.ORDER_ONLY;
     final PatternTreeDraft patternTree = new PatternTreeDraft();
+    boolean returnToHistory;
     private boolean treeMissingOnly = false;
     private final java.util.Set<String> collapsedTreePaths = new java.util.HashSet<>();
     private final java.util.Map<ItemKey, ItemStack> treeIconCache = new java.util.HashMap<>();
@@ -317,6 +318,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
             }
             boolean wasTree = inTree();
             Route next = "tree".equals(subTab) ? Route.QUEUE : Route.CRAFTING;
+            returnToHistory = false;
             if (next != route) navigate(next);
             else if (wasTree) {
                 recipes.commit();
@@ -875,7 +877,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
             target = Route.STORAGE;
         }
         if (target == route && target != Route.INVENTORY) return;
-        if (inTree()) { recipes.commit(); patternTree.clear(); }
+        if (inTree()) { recipes.commit(); patternTree.clear(); returnToHistory = false; }
         if (target == Route.QUEUE) craftSubTab = "tree";
         else if (target == Route.INVENTORY || target == Route.CRAFTING) craftSubTab = "patterns";
         ui.setFocusedInputId(null);
@@ -1187,7 +1189,10 @@ public final class LiquidCommanderScreen extends GuiContainer {
     }
 
     void leaveTree() {
-        openCraftingSubTab(patternTree.entry() == null ? "queue" : "patterns");
+        if (returnToHistory) {
+            focusQueue();
+            board.openHistory();
+        } else openCraftingSubTab(patternTree.entry() == null ? "queue" : "patterns");
     }
 
     void submitPatternTree() {
