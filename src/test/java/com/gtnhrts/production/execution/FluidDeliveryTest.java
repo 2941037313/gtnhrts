@@ -72,7 +72,8 @@ class FluidDeliveryTest {
         assertFalse(run.canWatchMold(name, 36, 8000)); // not yet installed
         run.catalystsLoaded.add(run.catalystsToLoad.remove(0));
         assertTrue(run.canWatchMold(name, 36, 8000));
-        assertFalse(run.canWatchMold(name, 36, 8001));
+        assertTrue(run.canWatchMold(name, 36, 16_000));
+        assertFalse(run.canWatchMold(name, 36, 16_001));
         assertFalse(run.canWatchMold(name, 36, 37)); // ordinary safe remainder, no active monitoring
         assertFalse(run.canWatchMold("molten.tin", 36, 8000));
         assertFalse(run.canWatchMold(name, 18, 8000));
@@ -83,6 +84,17 @@ class FluidDeliveryTest {
         assertFalse(run.canWatchMold(name, 36, 8000));
     }
 
+    @Test void sharedFluidRefillsStopOnStaleStockButAllowProgressAcrossManyChests() {
+        var run = new ActiveMachineRun(stage(2), 0);
+        for (int missing = 12; missing > 0; --missing) assertTrue(run.canFetchSharedInput(missing));
+        for (int repeat = 0; repeat < 7; repeat++) assertTrue(run.canFetchSharedInput(1));
+        assertFalse(run.canFetchSharedInput(1));
+        assertFalse(run.canFetchSharedInput(2));
+        run.resetSharedInputProgress();
+        assertTrue(run.canFetchSharedInput(1));
+        assertFalse(run.canFetchSharedInput(0));
+    }
+
     @Test void aSubBatchCreditMustBeAlreadyDeductedAndCannotCoverAnotherOrdersDemand() {
         var run = new ActiveMachineRun(stage(8), 0);
         run.catalystsLoaded.add(run.catalystsToLoad.remove(0));
@@ -90,6 +102,8 @@ class FluidDeliveryTest {
         run.recordInitialStandingInputFluid(name, 8);
         assertFalse(run.canWatchMold(name, 136, 8000));
         assertEquals(136, run.creditStandingInput(RUBBER, 8));
+        assertFalse(run.canWatchMold(name, 136, 16_000));
+        assertTrue(run.canWatchMold(name, 136, 15_992));
         assertFalse(run.canWatchMold(name, 144, 8000));
         run.sharedFluidDemand.add(name);
         assertFalse(run.canWatchMold(name, 136, 8000));
@@ -103,6 +117,57 @@ class FluidDeliveryTest {
         full.recordInitialStandingInputFluid(name, 18);
         assertEquals(126, full.creditStandingInput(RUBBER, 18));
         assertFalse(full.canWatchMold(name, 126, 8000));
+    }
+
+    private static ActiveMachineRun delayedCast(int poured) {
+        var run = new ActiveMachineRun(stage(2), 0);
+        run.catalystsLoaded.add(run.catalystsToLoad.remove(0));
+        String name = RUBBER.getFluidName();
+        run.recordInitialStandingInputFluid(name, 8);
+        assertEquals(28, run.creditStandingInput(RUBBER, 8));
+        assertTrue(run.canWatchMold(name, 28, poured));
+        assertEquals(28, run.confirmFluidInput(A, RUBBER, poured, ItemKey.of("test:cell"), false));
+        run.meteredCast = true;
+        run.catalystsLoaded.clear();
+        return run;
+    }
+
+    @Test void onlyAPairedSurplusItemAndOneExtraChargeCanReduceTheReturn() {
+        var run = delayedCast(8_000);
+        assertEquals(7_972, run.borrowedMb);
+        run.collectedOutput = 3;
+        assertFalse(run.reconcileExtraCast(7_954)); // still working
+        run.solidifierSettled = true;
+        run.collectedOutput = 2;
+        assertFalse(run.reconcileExtraCast(7_954)); // reduced tank level alone
+        run.collectedOutput = 3;
+        assertFalse(run.reconcileExtraCast(7_972)); // extra item alone
+        assertFalse(run.reconcileExtraCast(7_953));
+        assertFalse(run.reconcileExtraCast(-1));
+        run.collectedOutput = 4;
+        assertFalse(run.reconcileExtraCast(7_936)); // outside the one-cycle allowance
+        assertEquals(7_972, run.borrowedMb);
+        run.collectedOutput = 3;
+        assertTrue(run.reconcileExtraCast(7_954));
+        assertFalse(run.reconcileExtraCast(7_936)); // no double booking
+        assertEquals(7_954, run.borrowedMb);
+        assertFalse(run.canReleaseStation());
+        run.confirmReturn(7_954);
+        assertTrue(run.canReleaseStation());
+    }
+
+    @Test void theExtraCastMayUseTheLastDropButOnlyForAMeteredTransfer() {
+        var run = delayedCast(46); // 8 L in the machine + 46 L poured = 3 x 18 L
+        run.collectedOutput = 3;
+        run.solidifierSettled = true;
+        run.meteredCast = false;
+        assertFalse(run.reconcileExtraCast(0));
+        run.meteredCast = true;
+        assertTrue(run.reconcileExtraCast(0));
+        assertFalse(run.hasFluidReturns());
+        assertNull(run.borrowedFluid);
+        assertNull(run.returnCarrier);
+        assertTrue(run.canReleaseStation());
     }
 
     @Test void aMeteredCellMustBePaidBackEvenAfterTheOutputHasArrived() {

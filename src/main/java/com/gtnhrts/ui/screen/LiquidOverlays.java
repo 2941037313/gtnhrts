@@ -323,7 +323,7 @@ public final class LiquidOverlays {
             if (editQueueEntryId != null && editing == null) return null;
             quantityPreview = editing == null
                     ? RtsUiApi.crafting().previewTerminalOrder(qtyKey, amount, qtyRecipePin)
-                    : RtsUiApi.crafting().previewTerminalOrder(editing.previewWithCount(amount));
+                    : RtsUiApi.crafting().previewTerminalOrder(editing, amount);
         }
         if (quantityPreview == null || !quantityPreview.isDone() || quantityPreview.isCompletedExceptionally()) return null;
         return quantityPreview.getNow(null);

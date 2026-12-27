@@ -25,13 +25,16 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class DirectFluidInputTest {
     @Test void meteredCellReservesRoomForTheWholeOrderAndTheMold() {
-        assertFalse(MachineProcessAction.roomForCasting(1, 1, 64));
-        assertTrue(MachineProcessAction.roomForCasting(2, 64, 64));
-        assertFalse(MachineProcessAction.roomForCasting(2, 80, 64));
-        assertTrue(MachineProcessAction.roomForCasting(3, 80, 64));
-        assertFalse(MachineProcessAction.roomForCasting(3, 33, 16));
-        assertFalse(MachineProcessAction.roomForCasting(36, Integer.MAX_VALUE, 64));
-        assertFalse(MachineProcessAction.roomForCasting(3, 1, 0));
+        assertTrue(MachineProcessAction.roomForCasting(1, 64, 64, true));
+        assertFalse(MachineProcessAction.roomForCasting(1, 65, 64, true));
+        assertFalse(MachineProcessAction.roomForCasting(0, 1, 64, true));
+        assertFalse(MachineProcessAction.roomForCasting(1, 1, 64, false));
+        assertTrue(MachineProcessAction.roomForCasting(2, 64, 64, false));
+        assertFalse(MachineProcessAction.roomForCasting(2, 80, 64, false));
+        assertTrue(MachineProcessAction.roomForCasting(3, 80, 64, false));
+        assertFalse(MachineProcessAction.roomForCasting(3, 33, 16, false));
+        assertFalse(MachineProcessAction.roomForCasting(36, Integer.MAX_VALUE, 64, false));
+        assertFalse(MachineProcessAction.roomForCasting(3, 1, 0, false));
     }
 
     private static final Fluid LIQUID = new Fluid("water");
@@ -304,8 +307,9 @@ class DirectFluidInputTest {
             assertSame(slot, MachineTransfer.finishedRemainder(first, tile, window));
             assertNull(MachineTransfer.finishedRemainder(first, other, window));
             first.sharedFluidDemand.add("water");
-            assertFalse(MachineTransfer.hasFinishedRemainder(first, tile), "do not reopen for reserved fluid");
-            assertNull(MachineTransfer.finishedRemainder(first, tile, window), "reserved for another stage");
+            assertFalse(first.canKeepInput("water"), "another stage still needs this water");
+            assertTrue(MachineTransfer.hasFinishedRemainder(first, tile), "reclaim the verified remainder for that stage");
+            assertSame(slot, MachineTransfer.finishedRemainder(first, tile, window));
             first.sharedFluidDemand.clear();
             var next = runWithEighteen();
             next.recordInitialStandingInputFluid("water", 12);
@@ -460,6 +464,13 @@ class DirectFluidInputTest {
         tightRun.sharedFluidDemandMb.put("water", 576);
         full23.stackSize = 4; // 4 * 144 = 576，倒完 1 只后仅剩 432 < 576
         assertNull(FluidGuiHelper.selectPlayerSlotWithFluid(slots, "water", 52, Map.of(), tightRun, tank, true));
+        var resupply = FluidGuiHelper.sharedSupplyForWholePour(
+                slots, ItemKey.fluid("water"), 52, Map.of(), tightRun, tank);
+        assertNotNull(resupply);
+        assertEquals(144, resupply.missing(576));
+        assertEquals(576, resupply.missing(144));
+        assertEquals(0, resupply.missing(720));
+        assertEquals(0, resupply.missing(2_147_483_648L));
 
         // 拆堆容器叠合实体预留时禁止重复记账：2 格各 3 只共 6 只，预留 2 只作物品后仅余 4 只（576 L），倒 1 只剩 432 < 576 必拒。
         var stackA = new ItemStack(fixedCell, 3);
@@ -498,5 +509,65 @@ class DirectFluidInputTest {
         player.setInventorySlotContents(10, null);
         player.setInventorySlotContents(11, null);
         assertNull(FluidGuiHelper.selectPlayerSlotWithFluid(slots, "water", 18, Map.of(), solidifier, tank, true));
+        assertNull(FluidGuiHelper.sharedSupplyForWholePour(
+                slots, ItemKey.fluid("water"), 18, Map.of(), solidifier, tank));
+    }
+
+    @Test void wholeBulkTankRequiresSpareSupplyAndVerifiedRemainderBeforeTheReturnTrip() {
+        var mc = org.mockito.Mockito.mock(net.minecraft.client.Minecraft.class);
+        mc.thePlayer = org.mockito.Mockito.mock(net.minecraft.client.entity.EntityClientPlayerMP.class);
+        var player = mc.thePlayer.inventory = new InventoryPlayer(mc.thePlayer);
+        var window = new ContainerChest(player, new InventoryBasic("chest", false, 27));
+        // 只能整罐装卸，无法原样接回 31,948 L，必须等工序结束后另取容器。
+        var bulk = new Cell() {
+            @Override public int getCapacity(ItemStack s) { return 32_000; }
+            @Override public int fill(ItemStack s, FluidStack f, boolean commit) {
+                return f.amount == getCapacity(s) ? super.fill(s, f, commit) : 0;
+            }
+        };
+        var full = new ItemStack(bulk);
+        assertEquals(32_000, bulk.fill(full, fluid(32_000), true));
+        player.setInventorySlotContents(9, full);
+        var slots = ContainerSlotAdapter.inspect(window, null, null);
+        var backing = new FluidTank(64_000);
+        backing.setFluid(fluid(524));
+        var tank = new FluidSlotSyncHandler(backing).canDrainSlot(true).canFillSlot(true);
+        tank.setValue(fluid(524), false, false);
+        var run = diodeRunWithStandingPolymer();
+        run.sharedFluidDemand.add("water");
+        run.sharedFluidDemandMb.put("water", 576);
+        var tile = org.mockito.Mockito.mock(net.minecraft.tileentity.TileEntity.class);
+        try (var adapter = org.mockito.Mockito.mockStatic(ItemKeyAdapter.class, org.mockito.Mockito.CALLS_REAL_METHODS);
+             var gui = org.mockito.Mockito.mockStatic(FluidGuiHelper.class, org.mockito.Mockito.CALLS_REAL_METHODS)) {
+            adapter.when(() -> ItemKeyAdapter.isBulkFluidCarrier(full)).thenReturn(true);
+            gui.when(() -> FluidGuiHelper.findFluidHandlers(window)).thenReturn(List.of(tank));
+            assertNull(FluidGuiHelper.selectPlayerSlotWithFluid(slots, "water", 52, Map.of(), run, tank, true));
+            var supply = FluidGuiHelper.sharedSupplyForWholePour(
+                    slots, ItemKey.fluid("water"), 52, Map.of(), run, tank);
+            assertNotNull(supply);
+            assertEquals(576, supply.missing(32_000));
+
+            // 另一只不可拆分的同型罐覆盖后续工序，本台只投一只。
+            var second = full.copy();
+            player.setInventorySlotContents(10, second);
+            adapter.when(() -> ItemKeyAdapter.isBulkFluidCarrier(second)).thenReturn(true);
+            var selected = FluidGuiHelper.selectPlayerSlotWithFluid(slots, "water", 52, Map.of(), run, tank, true);
+            assertNotNull(selected);
+            assertEquals(1, selected.maxPourableCount);
+            assertTrue(selected.keepSharedRemainder);
+            var move = new MachineTransfer.Fluid(mc, window, tank, full, fluid(32_000), ItemKey.fluid("water"),
+                    new ItemStack(bulk), 32_000, 1, false, false, true);
+            move.keepSharedRemainder = true;
+            assertEquals(52, move.confirmInput(run, run.assignedStation.pos, tile, 32_000, null, true, 32_000L));
+            run.remainingItemsToLoad.clear();
+            run.collectedOutput = 16;
+            tank.setValue(fluid(31_948), false, false);
+            assertSame(tank, MachineTransfer.finishedRemainder(run, tile, window));
+            assertNull(MachineTransfer.retainedInput(run, org.mockito.Mockito.mock(net.minecraft.tileentity.TileEntity.class)));
+            // 同一台机器被别人补过液，也绝不按旧数回抽。
+            tank.setValue(fluid(31_949), false, false);
+            assertNull(MachineTransfer.finishedRemainder(run, tile, window));
+            assertNull(MachineTransfer.retainedInput(run, tile));
+        }
     }
 }

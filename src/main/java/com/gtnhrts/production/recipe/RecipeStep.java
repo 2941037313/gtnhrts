@@ -349,6 +349,12 @@ public final class RecipeStep {
     public java.util.Map<ItemKey, Integer> supplied() { return supplied; }
     public RecipeStep physical() { return physical == null ? this : physical; }
 
+    /** 返回未受站点外部供料或工具拆分改写的原始索引配方，供跨重试分支锁定时还原同一配方身份。 */
+    public RecipeStep canonicalIndexedRecipe() {
+        RecipeStep base = physical();
+        return base.beforeToolSplit != null ? base.beforeToolSplit : base;
+    }
+
     public boolean resident(net.minecraft.item.ItemStack stack) {
         for (var key : supplied.keySet()) if (!key.isFluid() && ItemKeyAdapter.stackMatches(stack, key)) return true;
         return false;

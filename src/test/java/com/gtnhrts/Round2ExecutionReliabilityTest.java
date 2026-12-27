@@ -29,11 +29,11 @@ import static org.junit.jupiter.api.Assertions.*;
 class Round2ExecutionReliabilityTest {
 
     @Test
-    void productionOnlyBorrowsUnreservedHotbarSlots() {
+    void productionPrefersAnEmptyOrUnreservedSlotBeforeTemporarilySwapping() {
         boolean[] occupied = new boolean[9];
         Arrays.fill(occupied, true);
         int allNine = 0x1ff;
-        assertEquals(-1, HeadlessContainerHelper.HotbarSwapPolicy.chooseProductionSlot(8, occupied, allNine));
+        assertEquals(8, HeadlessContainerHelper.HotbarSwapPolicy.chooseProductionSlot(8, occupied, allNine));
         assertEquals(2, HeadlessContainerHelper.HotbarSwapPolicy.chooseProductionSlot(8, occupied, allNine ^ (1 << 2)));
         occupied[4] = false;
         assertEquals(4, HeadlessContainerHelper.HotbarSwapPolicy.chooseProductionSlot(8, occupied, allNine));

@@ -188,6 +188,26 @@ class CarriedSolidifierTest {
     }
 
     @Test
+    void latencyPrefersTheSwitchWithoutRejectingACast() {
+        assertTrue(SolidifierCycle.preferSwitch(8, 0));
+        assertTrue(SolidifierCycle.preferSwitch(8, 250));
+        assertTrue(SolidifierCycle.preferSwitch(20, -1));
+        assertTrue(SolidifierCycle.preferSwitch(20, 1_000));
+        assertFalse(SolidifierCycle.preferSwitch(20, 60));
+    }
+
+    @Test
+    void aFullAluminiumCellCanSupplyARotorWithoutMeltingExtraIngots() {
+        var inventory = stock(32_000);
+        var solidifier = WorldStation.gtMachine(new BlockPos3(1, 64, 0), SOLIDIFIER, "HV", 3, 1, -1);
+        var result = planOn(ROTOR, 1, inventory, 160, List.of(solidifier, MACHINES.get(1)));
+        assertTrue(result.success, result.summary);
+        assertEquals(Map.of(TIN, 612), result.baseResourcesUsed);
+        ProductionQueue.reservePlan(inventory, result);
+        assertEquals(31_388, inventory.get(TIN));
+    }
+
+    @Test
     void unmeteredSourcesAndFastMachinesKeepTheDedicatedMelt() {
         var split = stock(400, 400);
         ItemKey.mergeStock(split, TIN, 7200);
@@ -195,7 +215,7 @@ class CarriedSolidifierTest {
         ItemKey.mergeStock(other, TIN, 8000);
         ItemKey.mergeStock(other, STEEL.withCarriedGtCell(8000), 8000);
         for (var plan : List.of(plan(ROTOR, 1, split, 80), plan(ROTOR, 1, other, 80),
-                plan(ROTOR, 1, stock(8001), 80), plan(ROTOR, 1, stock(8000), 10))) {
+                plan(ROTOR, 1, stock(16_001), 80), plan(ROTOR, 1, stock(8000), 7))) {
             assertEquals(MELTER, plan.stages.get(0).recipe.machineId);
             assertEquals(720, plan.stages.get(0).expectedOutputCount);
             assertEquals(5, plan.baseResourcesUsed.get(INGOT));
@@ -228,7 +248,7 @@ class CarriedSolidifierTest {
     @Test
     void stockAndDiagnosticTreeChooseDirectMachineInsteadOfFasterOrProxiedPeers() {
         var direct = MACHINES.get(0);
-        var fast = WorldStation.gtMachine(new BlockPos3(3, 64, 0), SOLIDIFIER, "Too fast", 4, 3, -1);
+        var fast = WorldStation.gtMachine(new BlockPos3(3, 64, 0), SOLIDIFIER, "Too fast", 5, 3, -1);
         var other = WorldStation.gtMachine(new BlockPos3(4, 64, 0), SOLIDIFIER, "Output box", 2, 4, -1);
         var proxy = other.withMachineLine(ProductionLine.singleMachineProxy("box", "Box", other.pos, List.of(),
                 List.of(ProductionLine.PortBinding.generic(other.pos.up(), ProductionLine.PortRole.OUTPUT_PORT)), null));

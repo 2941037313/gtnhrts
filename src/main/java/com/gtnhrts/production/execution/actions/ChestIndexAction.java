@@ -570,9 +570,10 @@ public final class ChestIndexAction {
             if (UnifiedStorageBridge.isAe2MonitorableContainer(open) || UnifiedStorageBridge.isAe2TerminalOrChest(liveTe)) {
                 tickAe2Sync(mc, target.pos, open);
             } else if (++holdTicks >= 4 && !HeadlessContainerHelper.isAsyncSlotSyncPending(open, holdTicks)) {
+                int syncLimit = CompartmentProxyHelper.isBinnieContainer(open) ? 70 : 40;
                 if ((visit != null && !visit.inventoryReady(open))
                         || !StationRegistry.get().recordInspectedInventory(target.pos, open)) {
-                    if (holdTicks >= 40) handOffOrSkip(mc);
+                    if (holdTicks >= syncLimit) handOffOrSkip(mc);
                     return;
                 }
                 readCount++;

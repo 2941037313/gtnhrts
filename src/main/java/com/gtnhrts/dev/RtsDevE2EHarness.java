@@ -150,6 +150,7 @@ public final class RtsDevE2EHarness {
     private ParallelMachineE2E parallelMachines;
     private HammerDemolitionCheck hammerDemolition;
     private OrderStorageE2E orderStorage;
+    private InventoryOverflowCheck overflow;
     private StorageControlsE2E storageControls;
     private StorageScopeCheck storageScope;
     private FurnaceBatchE2E furnaceBatch;
@@ -291,6 +292,7 @@ public final class RtsDevE2EHarness {
         boolean checkParallelMachines = false;
         boolean checkHammerDemolition = false;
         boolean checkOrderStorage = false;
+        boolean checkOverflow = false;
         boolean checkStorageControls = false;
         boolean checkStorageScope = false;
         String furnaceScenario = null;
@@ -342,6 +344,9 @@ public final class RtsDevE2EHarness {
                 } else if ("storage_controls_e2e".equalsIgnoreCase(content)) {
                     enableCkpts = false;
                     commanderUi = checkWorkbench = checkStorageControls = true;
+                } else if ("inventory_overflow_e2e".equalsIgnoreCase(content)) {
+                    enableCkpts = false;
+                    commanderUi = checkWorkbench = checkOverflow = true;
                 } else if ("order_storage_e2e".equalsIgnoreCase(content)) {
                     enableCkpts = false;
                     commanderUi = checkWorkbench = checkOrderStorage = true;
@@ -403,10 +408,12 @@ public final class RtsDevE2EHarness {
                     enableCkpts = false;
                     commanderUi = true;
                     checkAssembler = new AssemblerRemainderCheck(content);
-                } else if ("workstation_order_e2e".equalsIgnoreCase(content)) {
+                } else if ("workstation_order_e2e".equalsIgnoreCase(content)
+                        || "workstation_stock_e2e".equalsIgnoreCase(content)
+                    || "workstation_bulk_e2e".equalsIgnoreCase(content)) {
                     enableCkpts = false;
                     commanderUi = true;
-                    checkWorkstation = new WorkstationOrderCheck();
+                    checkWorkstation = new WorkstationOrderCheck(content);
                 } else if ("i18n_arc_e2e".equalsIgnoreCase(content)) {
                     enableCkpts = false;
                     i18nArcMode = true;
@@ -445,6 +452,7 @@ public final class RtsDevE2EHarness {
         if (checkSteamRecovery) harness.steamRecovery = new SteamRecoveryE2E();
         if (checkParallelMachines) harness.parallelMachines = new ParallelMachineE2E();
         if (checkHammerDemolition) harness.hammerDemolition = new HammerDemolitionCheck();
+        if (checkOverflow) harness.overflow = new InventoryOverflowCheck();
         if (checkOrderStorage) harness.orderStorage = new OrderStorageE2E();
         if (checkStorageControls) harness.storageControls = new StorageControlsE2E();
         if (checkStorageScope) harness.storageScope = new StorageScopeCheck();
@@ -1512,6 +1520,8 @@ public final class RtsDevE2EHarness {
                 } else if (storageControls != null) {
                     if (storageControls.tick(mc, stageTicks, serverTasks, this::assertCheck, name -> takeShot(mc, name)))
                         writeReportAndShutdown(mc);
+                } else if (overflow != null) {
+                    if (overflow.tick(mc, stageTicks, serverTasks::add, this::assertCheck)) writeReportAndShutdown(mc);
                 } else if (orderStorage != null) {
                     if (orderStorage.tick(mc, stageTicks, serverTasks, this::assertCheck)) writeReportAndShutdown(mc);
                 } else if (furnaceBatch != null) {

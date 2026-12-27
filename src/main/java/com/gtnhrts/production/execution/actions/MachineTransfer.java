@@ -50,16 +50,23 @@ final class MachineTransfer {
     private static boolean reclaimable(ActiveMachineRun run, FluidStack fluid) {
         if (fluid == null || fluid.amount <= 0 || fluid.getFluid() == null) return false;
         String name = fluid.getFluid().getName().toLowerCase(java.util.Locale.ROOT);
-        return (run.getPouredInputFluidMb(name) > 0 || run.reusedRemainders.contains(name)) && run.canKeepInput(name);
+        // 已经核对过入机数量。此处只判断余液是否属于本单，不再用未投料时的供给条件阻止回收。
+        return (run.getPouredInputFluidMb(name) > 0 || run.reusedRemainders.contains(name))
+                && run.canOwnInputRemainder(name);
     }
 
     /** 箱子收货时只判断是否值得回访。实际取液仍要在原机窗口核对液位和槽位。 */
     static boolean hasFinishedRemainder(ActiveMachineRun run, TileEntity tile) {
-        if (tile == null || tile.isInvalid() || !run.isComplete() || run.hasRemainingInputsToLoad()) return false;
+        return retainedInput(run, tile) != null;
+    }
+
+    static FluidStack retainedInput(ActiveMachineRun run, TileEntity tile) {
+        if (tile == null || tile.isInvalid() || !run.isComplete() || run.hasRemainingInputsToLoad()) return null;
         var remembered = remainders.get(tile);
-        if (remembered == null) return false;
-        for (var rest : remembered.values()) if (reclaimable(run, rest)) return true;
-        return false;
+        if (remembered != null) {
+            for (var rest : remembered.values()) if (reclaimable(run, rest)) return rest;
+        }
+        return null;
     }
 
     static FluidSlotSyncHandler finishedRemainder(ActiveMachineRun run, TileEntity tile, Container open) {

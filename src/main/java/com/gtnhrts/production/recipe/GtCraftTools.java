@@ -24,6 +24,10 @@ public final class GtCraftTools {
     private static final String OPTION = "$craftTool/";
     private static final Type FORMAT = new TypeToken<Map<String, String>>() {}.getType();
 
+    static boolean isPlanningKey(String key) {
+        return key != null && key.startsWith(OPTION);
+    }
+
     // GT5U IDMetaTool01。其它模式只用来识别用途、阻止递归，绝不向配方添加替代物。
     public enum Role {
         SCREWDRIVER("螺丝刀", "Screwdriver", 22, 150, 152, 154, 190),

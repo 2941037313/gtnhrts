@@ -663,13 +663,13 @@ public final class FluidGuiHelper {
                         boolean keepPrivate = privateInput && run.canKeepInput(fluidName);
                         boolean recoverable = !keepPrivate && initialAllowsReclaim
                                 && canRecover(slots, st, fs, transfer, transfer - needMb, reservedSolidItems, tank);
-                        keepShared = !keepPrivate && !recoverable && privateInput && !split && !bulk && transfer == fs.amount
+                        keepShared = !keepPrivate && !recoverable && privateInput && !split && transfer == fs.amount
                                 && run.canKeepInputWithSpareSupply(fluidName, totalPourableFluidMb - transfer,
                                         remainingOtherHatchesNeedMb(run, fluidName, needMb, transfer));
                         boolean safe = tank.canDrainSlot() && (keepPrivate || recoverable || keepShared);
                         if (!delivery.accepts(needMb, transfer, safe, !split || shared)) {
-                            // Only a confirmed, removable mold can stop a large cell from starting another batch.
-                            // Keep normal fluid-slot selection conservative for every other machine and container.
+                            // 大单元可能额外开工。限于有准确液位、可核实模具和回收容器的独立固化器。
+                            // 在实际投液前再次确认工作开关或取模条件。
                             if (privateInput && !delivery.withinBatch(needMb, transfer) && tank.canDrainSlot()
                                     && tank.getFluidTank().getFluidAmount() == initialStanding
                                     && (initialStanding == 0 || fs.isFluidEqual(tank.getValue()))
@@ -718,6 +718,34 @@ public final class FluidGuiHelper {
         } catch (LinkageError | RuntimeException ignored) {
             return false;
         }
+    }
+
+    /** 当唯一障碍是其他工序要用同种流体时，按能整只倒下的最小容器计算需随身携带的总量。 */
+    public static ActiveMachineRun.SharedInputSupply sharedSupplyForWholePour(
+            ContainerSlotAdapter slots, ItemKey key, int need, Map<ItemKey, Integer> reserved,
+            ActiveMachineRun run, FluidSlotSyncHandler tank) {
+        String name = key.getFluidName().toLowerCase(java.util.Locale.ROOT);
+        int sibling = run.sharedFluidDemandMb.getOrDefault(name, 0);
+        if (sibling <= 0 || need <= 0 || run.isMultiblock() || !run.canOwnInputRemainder(name)
+                || tank == null || !tank.canFillSlot() || !tank.canDrainSlot() || tank.getFluidTank() == null) return null;
+        int room = tank.getFluidTank().getCapacity() - tank.getFluidTank().getFluidAmount();
+        if (room <= need) return null;
+        FluidDelivery delivery = FluidDelivery.forInput(run.stage, name);
+        Map<ItemKey, Integer> pending = new java.util.LinkedHashMap<>(reserved);
+        int smallest = Integer.MAX_VALUE;
+        for (Slot slot : slots.playerSlots) {
+            ItemStack stack = slot.getStack();
+            if (stack == null || stack.stackSize <= 0 || !ItemKeyAdapter.canSupplyMachineFluid(stack)) continue;
+            FluidStack held = ItemKeyAdapter.getContainedFluid(stack);
+            if (held == null || held.getFluid() == null || !name.equalsIgnoreCase(held.getFluid().getName())
+                    || ProductionInventory.availableInStack(stack, pending) <= 0) continue;
+            if (held.amount > need && held.amount <= room && delivery.withinBatch(need, held.amount))
+                smallest = Math.min(smallest, held.amount);
+        }
+        if (smallest == Integer.MAX_VALUE) return null;
+        var request = new ActiveMachineRun.SharedInputSupply(key, (long) smallest + sibling);
+        long onHand = countUnreservedFluidMb(slots.playerSlots.stream().map(Slot::getStack).toList(), name, reserved);
+        return request.missing(onHand) > 0 ? request : null;
     }
 
     /** 倾空后的原容器可以直接接回余液。部分倾倒时，另找能完成回收的空容器。 */

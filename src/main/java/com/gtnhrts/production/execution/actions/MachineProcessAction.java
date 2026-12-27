@@ -8,12 +8,16 @@ import com.gtnhrts.production.execution.HeadlessContainerHelper;
 import com.gtnhrts.production.execution.HotItemSafetyHelper;
 import com.gtnhrts.production.execution.MachineCleanupHelper;
 import com.gtnhrts.production.execution.ProductionJob;
+import com.gtnhrts.production.execution.TaskManager;
 import com.gtnhrts.production.recipe.InGameRecipeSource;
 import com.gtnhrts.production.recipe.IngredientSpec;
 import com.gtnhrts.production.recipe.RecipeStep;
+import com.gtnhrts.production.recipe.SolidifierCycle;
 import com.gtnhrts.production.recipe.RockBreakerRecipes;
 import com.gtnhrts.world.BlockPos3;
 
+import com.cleanroommc.modularui.screen.ModularContainer;
+import com.cleanroommc.modularui.value.sync.BooleanSyncValue;
 import com.cleanroommc.modularui.value.sync.FluidSlotSyncHandler;
 import com.gtnhrts.GtnhRtsMod;
 import com.gtnhrts.RtsConfig;
@@ -63,7 +67,8 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
     public enum Mode {
         FULL,
         LOAD_ONLY,
-        COLLECT_OR_TOPUP
+        COLLECT_OR_TOPUP,
+        RECLAIM_REMAINDER
     }
 
     /**
@@ -843,22 +848,94 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
                 || fluid != null && fluid.input != null;
     }
 
-    /** Leave space for every output stack and the mold before exposing a large cell to a running machine. */
-    static boolean roomForCasting(int free, int count, int maxStackSize) {
-        if (count <= 0 || maxStackSize <= 0 || free < 2) return false;
-        return (long) (free - 1) * Math.min(64, maxStackSize) >= count;
+    /** 留足整批成品的空间。只有确实会从机器取出的模具才需要背包格。 */
+    static boolean roomForCasting(int free, int count, int maxStackSize, boolean moldStays) {
+        if (count <= 0 || maxStackSize <= 0 || free <= 0) return false;
+        int outputSlots = moldStays ? free : free - 1;
+        return (long) outputSlots * Math.min(64, maxStackSize) >= count;
     }
 
-    private boolean roomForCasting(ContainerSlotAdapter slots, boolean cellOnCursor) {
+    private boolean roomForCasting(ContainerSlotAdapter slots, boolean cellOnCursor, boolean moldStays) {
         ItemStack output = ItemKeyAdapter.toStack(stage.recipe.primaryOutput);
         // The slot just vacated by the full cell is already reserved for the empty one.
         int free = FluidGuiHelper.countFreePlayerSlots(slots) - (cellOnCursor ? 1 : 0);
-        return output != null && roomForCasting(free, stage.expectedOutputCount, output.getMaxStackSize());
+        return output != null && roomForCasting(free, stage.expectedOutputCount, output.getMaxStackSize(), moldStays);
     }
 
-    /** A server can keep cycling after the client stops. Stay until our mold leaves the input slot. */
+    /** 仅跟踪本单亲自操作的工作开关，不能把别人的停机当成自己的。 */
+    public static final class CastingSwitch {
+        private final TileEntity tile;
+        private final String name;
+        private final int surplus;
+        private boolean stopped;
+
+        private CastingSwitch(TileEntity tile, String name, int surplus) {
+            this.tile = tile;
+            this.name = name;
+            this.surplus = surplus;
+        }
+    }
+
+    private static BooleanSyncValue powerSwitch(Container open) {
+        if (!(open instanceof ModularContainer gui) || gui.getSyncManager() == null) return null;
+        var panel = gui.getSyncManager().getMainPSM();
+        return panel == null ? null : panel.findSyncHandlerNullable("powerSwitch", BooleanSyncValue.class);
+    }
+
+    private boolean switchNeeded() {
+        return SolidifierCycle.needsSwitch(station, stage.recipe);
+    }
+
+    private static int serverPing(Minecraft mc) {
+        if (mc.isIntegratedServerRunning()) return 0;
+        var net = mc.getNetHandler();
+        if (net == null || net.playerInfoList == null) return -1;
+        String self = mc.thePlayer.getCommandSenderName();
+        for (Object entry : net.playerInfoList) {
+            if (entry instanceof net.minecraft.client.gui.GuiPlayerInfo info && self.equals(info.name))
+                return info.responseTime > 0 ? info.responseTime : -1;
+        }
+        return -1;
+    }
+
+    private boolean controlReady(BooleanSyncValue power) {
+        return power == null ? !switchNeeded() : power.getBoolValue();
+    }
+
+    /** 与开窗时的模具、输入槽和实际累积扣液量绑定。先关工作开关，然后才处理光标和成品。 */
+    private void watchCastingSwitch(Container open) {
+        var control = run.castingSwitch;
+        if (control == null) return;
+        var power = powerSwitch(open);
+        if (machineTile != control.tile || power == null) throw unresolved("固化器工作开关已变化");
+        if (control.stopped) return;
+        var input = FluidGuiHelper.findInputTankFor(open, control.name);
+        int left = input == null ? 0 : FluidGuiHelper.getFluidAmountInTank(input, control.name);
+        if (left > control.surplus) return;
+        // 开窗的旧液位不能当作末批已扣液。若延迟后只剩零头，等实际收货再认这一读数。
+        if (left <= run.getInitialStandingInputFluidMb(control.name) && !run.isComplete()) return;
+        if (input == null && !emptyMoldTank(open)) return;
+        if (!power.getBoolValue()) throw unresolved("固化器被外部关闭，请核对开关和余液");
+        power.setBoolValue(false);
+        control.stopped = true;
+        GtnhRtsMod.LOG.info("[CastingSwitch] Stopped {} with {} L, expected {} L", station.pos, left, control.surplus);
+    }
+
+    private void restoreCastingSwitch(Minecraft mc, Container open, ContainerSlotAdapter slots) {
+        var control = run.castingSwitch;
+        var power = powerSwitch(open);
+        if (power == null || !control.stopped || control.tile != machineTile || !sameMachine(mc)
+                || !run.solidifierSettled || !run.isComplete() || run.hasFluidReturns()
+                || !emptyMoldTank(open) || isStationWorking(machineTile)) throw unresolved("未核实清空，不恢复固化器开关");
+        if (run.mountedMold != null && !removableMold(mc, slots))
+            throw unresolved("原机模具已变化，不恢复固化器开关");
+        if (!power.getBoolValue()) power.setBoolValue(true);
+        run.castingSwitch = null;
+        GtnhRtsMod.LOG.info("[CastingSwitch] Restored {} after collecting output and draining fluid", station.pos);
+    }
+
     public boolean meteringCell() {
-        return run.watchingMold() || fluid != null && fluid.watchMold && fluid.sent > 0;
+        return run.castingSwitch != null || run.watchingMold() || fluid != null && fluid.watchMold && fluid.sent > 0;
     }
 
     public boolean hasPendingTransfer() {
@@ -933,7 +1010,7 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
         if (!openedMachine && run.interruptedTransfer == null && run.outputDrainReceipt != null) {
             return pollOutputDrain();
         }
-        if (!run.outputBoxesChecked) {
+        if (mode != Mode.RECLAIM_REMAINDER && !run.outputBoxesChecked) {
             Status status = adjacentOutput.prepare(mc, run);
             if (status == Status.FAILED) failureReason = adjacentOutput.failure;
             if (status != Status.DONE) return status;
@@ -1005,6 +1082,7 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
                 reopenedSyncTicks = 0;
                 run.interruptedTransfer = null;
             }
+            watchCastingSwitch(open);
             if (solid != null && advanceSolid(mc, open)) return Status.RUNNING;
             if (fluid != null && advanceFluid(mc, open)) return Status.RUNNING;
             windowRecovery.onSyncedTick();
@@ -1039,7 +1117,11 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
                         resumePhase = null;
                         return Status.RUNNING;
                     }
-                    phase = (mode == Mode.COLLECT_OR_TOPUP) ? Phase.WAIT_AND_COLLECT : Phase.CONFIGURE_CIRCUIT;
+                    phase = switch (mode) {
+                        case RECLAIM_REMAINDER -> Phase.RETRIEVE_AND_CLEANUP;
+                        case COLLECT_OR_TOPUP -> Phase.WAIT_AND_COLLECT;
+                        default -> Phase.CONFIGURE_CIRCUIT;
+                    };
                 }
                 return Status.RUNNING;
             }
@@ -1485,8 +1567,20 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
                                 }
                             }
                             if (missingFluidSyncTicks++ < FLUID_SYNC_TICKS) return Status.RUNNING;
-                        fluidSupplyDetail = com.gtnhrts.FailureLog.describe(() -> supplyDetail(slots, fluidKey.getFluidName()));
+                            fluidSupplyDetail = com.gtnhrts.FailureLog.describe(() -> supplyDetail(slots, fluidKey.getFluidName()));
                             if (FluidGuiHelper.onlyOversized(slots, fluidKey.getFluidName(), needMb, tank)) {
+                                if (station.type == StationType.GT_SINGLEBLOCK) {
+                                    var supply = FluidGuiHelper.sharedSupplyForWholePour(
+                                            slots, fluidKey, needMb, reserved, run, tank);
+                                    if (supply != null) {
+                                        if (hasPendingTransfer() || !clicker.isIdle())
+                                            throw unresolved("投料尚未确认，不能离开机器补取流体");
+                                        run.loadedOnce |= loadedAnythingThisVisit;
+                                        run.sharedInputSupply = supply;
+                                        phase = Phase.CLOSING;
+                                        return Status.RUNNING;
+                                    }
+                                }
                                 failureReason = FluidGuiHelper.excessMessage(fluidKey, needMb, stage, station.pos);
                                 phase = rejectedPour(te, fnLower);
                                 return Status.RUNNING;
@@ -1511,13 +1605,22 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
                         if (fs == null || fs.amount <= 0) throw unresolved("投料前容器内液体已变化");
                         int cellMb = fs.amount;
                         int stackCount = cellSlot.getStack().stackSize;
-                        if (selectedCell.watchMold && (isStationWorking(te)
-                                || !HotItemSafetyHelper.isPlayerProtectedAgainst(mc.thePlayer, cellSlot.getStack())
-                                || !roomForCasting(slots, false))) {
-                            failureReason = RtsI18n.zhEn("大单元固化需要空闲机器、防护，并给模具和整批成品留出背包空间",
-                                    "Large-cell casting needs an idle machine, protection and room for the mold and all outputs");
-                            phase = rejectedPour(te, fnLower);
-                            return Status.RUNNING;
+                        if (selectedCell.watchMold) {
+                            var power = powerSwitch(open);
+                            if (!controlReady(power)) {
+                                failureReason = RtsI18n.zhEn("固化器已停机或开关未同步，未投液 ",
+                                        "Solidifier disabled or switch unavailable, no fluid transferred ") + station.pos;
+                                phase = rejectedPour(te, fnLower);
+                                return Status.RUNNING;
+                            }
+                            if (isStationWorking(te)
+                                    || !HotItemSafetyHelper.isPlayerProtectedAgainst(mc.thePlayer, cellSlot.getStack())
+                                    || !roomForCasting(slots, false, run.mountedMold != null && power != null)) {
+                                failureReason = RtsI18n.zhEn("请确认固化器空闲、防烫有效，并为收货留出背包空间",
+                                        "Large-cell casting needs an idle machine, heat protection and space for collection");
+                                phase = rejectedPour(te, fnLower);
+                                return Status.RUNNING;
+                            }
                         }
                         // FIX-040：当槽位混有受实体预留保护的满流体单元时，禁用整叠 batchAll 并截断连续点击上限，严防偷倒下游实体水单元
                         int[] clickPlan = ProductionJob.FluidContainerReservationPolicy.computePourClickPlan(
@@ -2130,6 +2233,12 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
                 TileEntity te = mc.theWorld.getTileEntity(tpos.x, tpos.y, tpos.z);
                 ContainerSlotAdapter slots = ContainerSlotAdapter.inspect(open, station, te);
 
+                if (mode == Mode.RECLAIM_REMAINDER) {
+                    // 回访只认本单留在原槽的余液，不碰电路、模具、产物和其他物品。
+                    if (sameMachine(mc) && tryReclaimInput(mc, te, open, slots)) return Status.RUNNING;
+                    phase = Phase.CLOSING;
+                    return Status.RUNNING;
+                }
                 if (!run.catalystsLoaded.isEmpty()) return retrieveCatalyst(mc, open, slots);
 
                 if (run.isDirectSolidifier() && run.isComplete()) {
@@ -2143,8 +2252,8 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
                         case WAIT:
                             return Status.RUNNING;
                         case TIMEOUT:
-                            failureReason = RtsI18n.zhEn("固化器拔模后仍在加工，请检查机器 ",
-                                    "Solidifier still running after mold removal at ") + station.pos;
+                            failureReason = RtsI18n.zhEn("固化器仍在加工，请检查机器 ",
+                                    "Solidifier still running at ") + station.pos;
                             return Status.FAILED;
                         case CLEAR:
                             run.solidifierSettled = true;
@@ -2162,6 +2271,15 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
                     // 只回收本次超出配方的量。不能拿半满容器点击未满的双向槽。
                     var input = FluidGuiHelper.findInputTankFor(open, run.borrowedFluid);
                     int current = input == null ? 0 : FluidGuiHelper.getFluidAmountInTank(input, run.borrowedFluid);
+                    if (current != run.borrowedMb && (current > 0 || emptyMoldTank(open))
+                            && sameMachine(mc) && (run.castingSwitch == null || run.castingSwitch.stopped)
+                            && run.reconcileExtraCast(current)) {
+                        String product = stage.recipe.primaryOutput.displayName;
+                        TaskManager.sendChat(RtsI18n.zhEn("可能因服务器延迟，「" + product + "」多做了 1 件，已收下",
+                                "Collected one extra " + product + " (possible server delay)."));
+                        returnSyncWait = 0;
+                        return Status.RUNNING;
+                    }
                     if (current != run.borrowedMb && ++returnSyncWait <= FLUID_SYNC_TICKS) return Status.RUNNING;
                     if (input == null || !input.canDrainSlot() || current != run.borrowedMb || drainZeroAttempts >= 3) {
                         failureReason = "无法确认输入槽余液 " + run.borrowedFluid + "，预计 " + run.borrowedMb
@@ -2178,27 +2296,11 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
                     returnSyncWait = 0;
                     return Status.RUNNING;
                 }
+                if (run.castingSwitch != null) restoreCastingSwitch(mc, open, slots);
                 if (run.mountedMold != null && run.mountedMold.held()) {
                     return restoreMountedMold(mc, open, slots);
                 }
-                // 取完主产物后顺手收回本工序的余液，给下一种配方腾槽。没有现成容器就保留原来的复用记录。
-                if (station.type == StationType.GT_SINGLEBLOCK && drainZeroAttempts == 0
-                        && MachineTransfer.hasFinishedRemainder(run, te)) {
-                    // 开窗、产物、停机和输入槽的更新不一定在同一刻抵达。不能在工作中的机器上抽液。
-                    var input = isStationWorking(te) ? null : MachineTransfer.finishedRemainder(run, te, open);
-                    if (input == null && ++returnSyncWait <= FLUID_SYNC_TICKS) return Status.RUNNING;
-                    if (input != null) {
-                        FluidStack rest = input.getValue();
-                        var fit = drainContainer(mc, slots, input, rest, true);
-                        if (fit != null && fit.unitMb() == rest.amount
-                                && (fit.source().getSlotIndex() >= 9 || GuiClickDriver.cursorDestination(open, fit.filled()) != null)
-                                && HotItemSafetyHelper.isPlayerProtectedAgainst(mc.thePlayer, fit.filled())
-                                && beginFluidDrainClick(mc, open, fit, input, rest, rest.amount)) {
-                            fluid.reclaimingRemainder = true;
-                            return Status.RUNNING;
-                        }
-                    }
-                }
+                if (tryReclaimInput(mc, te, open, slots)) return Status.RUNNING;
                 // 只顺带收配方明确列出的副产液。主产物已够量时不为清空液槽再拆一只容器。
                 if (cleanupDrainAttempts < 8 && drainZeroAttempts < 3 && !stage.recipe.extraOutputs.isEmpty()) {
                     var out = FluidGuiHelper.findSingleblockOutputTankWith(open, null);
@@ -2331,6 +2433,34 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
         return false;
     }
 
+    /** 只返回携带容器的依据。实际抽取须等原窗口同步并核对槽位、流体和液位。 */
+    public static FluidStack retainedInput(Minecraft mc, ActiveMachineRun run) {
+        if (mc == null || mc.theWorld == null || run == null
+                || run.pouredByRunInputFluidMb.isEmpty() && run.reusedRemainders.isEmpty()) return null;
+        var station = run.assignedStation;
+        if (station == null || station.type != StationType.GT_SINGLEBLOCK || !run.directOperationPermitted()) return null;
+        var pos = station.getTelemetryPos();
+        var tile = mc.theWorld.getTileEntity(pos.x, pos.y, pos.z);
+        var rest = MachineTransfer.retainedInput(run, tile);
+        return rest == null ? null : rest.copy();
+    }
+
+    private boolean tryReclaimInput(Minecraft mc, TileEntity te, Container open, ContainerSlotAdapter slots) {
+        if (station.type != StationType.GT_SINGLEBLOCK || drainZeroAttempts != 0
+                || !MachineTransfer.hasFinishedRemainder(run, te)) return false;
+        // 开窗、产物、停机和输入槽更新不一定在同一刻抵达。工作中不得抽取。
+        var input = isStationWorking(te) ? null : MachineTransfer.finishedRemainder(run, te, open);
+        if (input == null) return ++returnSyncWait <= FLUID_SYNC_TICKS;
+        FluidStack rest = input.getValue();
+        var fit = drainContainer(mc, slots, input, rest, true);
+        if (fit == null || fit.unitMb() <= 0 || fit.unitMb() > rest.amount
+                || fit.source().getSlotIndex() < 9 && GuiClickDriver.cursorDestination(open, fit.filled()) == null
+                || !HotItemSafetyHelper.isPlayerProtectedAgainst(mc.thePlayer, fit.filled())
+                || !beginFluidDrainClick(mc, open, fit, input, rest, rest.amount)) return false;
+        fluid.reclaimingRemainder = true;
+        return true;
+    }
+
     private Phase rejectedPour(TileEntity tile, String fluidName) {
         return run.isDirectSolidifier() && !run.catalystsLoaded.isEmpty() && !isStationWorking(tile)
                 && run.getPouredInputFluidMb(fluidName) == 0 && run.collectedOutput == 0
@@ -2341,6 +2471,7 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
     private boolean readyToPullCatalyst(Container open, ContainerSlotAdapter slots) {
         if (run.catalystsLoaded.isEmpty() || stage.recipe.primaryOutput.isFluid()
                 || !stage.recipe.hasFluidInputs() || (mode != Mode.FULL && !run.isDirectSolidifier())) return false;
+        if (run.castingSwitch != null) return false;
         if (run.watchingMold()) {
             var input = FluidGuiHelper.findInputTankFor(open, run.borrowedFluid);
             int remaining = input == null ? 0 : FluidGuiHelper.getFluidAmountInTank(input, run.borrowedFluid);
@@ -3032,9 +3163,18 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
             throw unresolved("光标上的流体容器已变化");
         }
 
+        CastingSwitch control = null;
         if (fluid.watchMold && fluid.sent == 0) {
+            var power = powerSwitch(open);
+            if (!controlReady(power)) throw unresolved("固化器开关状态已变化，停止投液");
+            int cycle = WorldStation.estimateDurationTicksOn(station, stage.recipe, 1);
+            if (power != null && (run.mountedMold != null || SolidifierCycle.preferSwitch(cycle, serverPing(mc)))) {
+                int remaining = run.remainingFluidsToLoad.getOrDefault(fluid.input, 0);
+                control = new CastingSwitch(machineTile, fluid.name, fluid.sourceMb - remaining);
+            }
             var slots = ContainerSlotAdapter.inspect(open, station, machineTile);
-            if (!roomForCasting(slots, true) || !removableMold(mc, slots)
+            if (!roomForCasting(slots, true, run.mountedMold != null && control != null)
+                    || !removableMold(mc, slots)
                     || isStationWorking(machineTile) || !fluidTank.canDrainSlot()
                     || fluid.tankBefore != run.getInitialStandingInputFluidMb(fluid.name)
                     || fluidTank.getFluidTank().getFluidAmount() != fluid.tankBefore)
@@ -3063,6 +3203,8 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
         if (!FluidGuiHelper.clickFluidSlot(fluidTank, fluid.batch)) {
             fluid.sent = previous;
             fluid.returningCursor = true;
+        } else if (control != null) {
+            run.castingSwitch = control;
         }
         fluid.wait = 0;
         fluid.cooldown = fluid.batch || fluid.sent >= fluid.limit ? 2 : 1;
@@ -3089,7 +3231,8 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
                     : -1L;
             move.confirmInput(run, station.pos, machineTile, amount, empty,
                     station.type == StationType.GT_SINGLEBLOCK, remainingFluidMb);
-            if (move.watchMold && run.mountedMold != null && run.catalystsLoaded.isEmpty()) {
+            if (move.watchMold) run.meteredCast = true;
+            if (move.watchMold && run.castingSwitch == null && run.mountedMold != null && run.catalystsLoaded.isEmpty()) {
                 run.catalystsLoaded.add(stage.requiredTools.get(0));
             }
             loadedAnythingThisVisit = true;
@@ -3750,6 +3893,8 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
     public String getStatusText() {
         if (adjacentOutput.status() != null) return adjacentOutput.status();
         if (phase == Phase.WALK_AND_OPEN) return walkAction.getStatusText();
+        if (mode == Mode.RECLAIM_REMAINDER)
+            return RtsI18n.zhEn("回收余液 · ", "Recovering remaining fluid · ") + station.displayName;
         String verb = mode == Mode.LOAD_ONLY
                 ? com.gtnhrts.client.RtsI18n.tr("gtnhrts.action.loading", "Loading ")
                 : (mode == Mode.COLLECT_OR_TOPUP

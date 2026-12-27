@@ -1,5 +1,8 @@
 package com.gtnhrts.world;
 
+import com.gtnhrts.production.execution.actions.CompartmentProxyHelper;
+import com.gtnhrts.production.execution.gui.ChestWindowSync;
+
 import com.gtnhrts.GtnhRtsMod;
 import com.gtnhrts.client.RtsI18n;
 import com.gtnhrts.client.lifecycle.ClientWarmupManager;
@@ -1704,7 +1707,7 @@ public final class StationRegistry {
         }
     }
 
-    private static boolean isBinnieCompartmentTile(TileEntity te) {
+    public static boolean isBinnieCompartmentTile(TileEntity te) {
         if (te == null || !"binnie.core.machines.TileEntityMachine".equals(te.getClass().getName())) {
             return false;
         }
@@ -2403,7 +2406,7 @@ public final class StationRegistry {
                     && com.gtnhrts.compat.GtStorageTank.matchesWindow(open, te)
                     && (com.gtnhrts.compat.GtStorageTank.openedTank(open) == te
                     || !(open instanceof com.cleanroommc.modularui.screen.ModularContainer));
-            boolean synced = tankOpen && com.gtnhrts.production.execution.gui.ChestWindowSync.received(open);
+            boolean synced = tankOpen && ChestWindowSync.received(open);
             if (!com.gtnhrts.compat.GtStorageTank.canAcceptSnapshot(tankOpen, synced, hasFluid)) return false;
             if (hasFluid) {
                 tankAmount = fs.amount;
@@ -2698,7 +2701,7 @@ public final class StationRegistry {
 
     /** 只有本次开窗实际写入快照才算完成。已有缓存、部分同步和无有效储物格都不能代替本次盘点。 */
     public boolean recordInspectedInventory(BlockPos3 pos, Container container) {
-        return com.gtnhrts.production.execution.gui.ChestWindowSync.received(container)
+        return ChestWindowSync.received(container)
                 && recordWindow(pos, container, false);
     }
 
@@ -2729,7 +2732,7 @@ public final class StationRegistry {
             if (!reading.known()) return false;
             net.minecraftforge.fluids.FluidStack fs = reading.contents();
             boolean hasFluid = fs != null && fs.getFluid() != null && fs.amount > 0;
-            boolean synced = com.gtnhrts.production.execution.gui.ChestWindowSync.received(container);
+            boolean synced = ChestWindowSync.received(container);
             if (!com.gtnhrts.compat.GtStorageTank.canAcceptSnapshot(true, synced, hasFluid)) return false;
             Map<ItemKey, Integer> tankCounts = new LinkedHashMap<>();
             if (hasFluid) {
@@ -2758,14 +2761,23 @@ public final class StationRegistry {
             }
             return false;
         }
+        if (CompartmentProxyHelper.isBinnieContainer(container)
+                && (!ChestWindowSync.received(container)
+                || !CompartmentProxyHelper.matchesBinnieTargetTile(container, liveStorageTe))) return false;
+        List<Slot> verifiedProxySlots = null;
+        if (CompartmentProxyHelper.isCraftingStationContainer(container)) {
+            verifiedProxySlots = CompartmentProxyHelper.verifyProxyWindowForRecord(container, liveStorageTe);
+            if (verifiedProxySlots == null) return false;
+        }
         Map<ItemKey, Integer> counts = new LinkedHashMap<>();
         int freeSlots = 0;
         int totalStorageSlots = 0;
         Map<ItemKey, ItemStack> partial = new LinkedHashMap<>();
-        for (Object obj : container.inventorySlots) {
+        Iterable<?> slotSource = verifiedProxySlots != null ? verifiedProxySlots : container.inventorySlots;
+        for (Object obj : slotSource) {
             if (!(obj instanceof Slot)) continue;
             Slot slot = (Slot) obj;
-            if (!ContainerSlotAdapter.isCountableStorageSlot(slot)) {
+            if (verifiedProxySlots == null && !ContainerSlotAdapter.isCountableStorageSlot(slot)) {
                 continue;
             }
             totalStorageSlots++;
@@ -2778,7 +2790,7 @@ public final class StationRegistry {
             }
         }
         if (totalStorageSlots == 0) return false;
-        if (counts.isEmpty() && com.gtnhrts.production.execution.gui.ChestWindowSync.waiting(container)) return false;
+        if (counts.isEmpty() && ChestWindowSync.waiting(container)) return false;
         BlockPos3 paired = liveStorageTe == null ? null : currentPartner(mc.theWorld, pos, liveStorageTe);
         if (paired != null && totalStorageSlots <= 27) return false;
         if (liveStorageTe != null && liveStorageTe.getClass() == net.minecraft.tileentity.TileEntityChest.class

@@ -43,7 +43,8 @@ final class SolidifierSurplus {
         if (form == null) return;
         // 以实际投液量为上限，避免把背包原有库存或机器常驻供液算作本单多做的数量。
         int funded = run.getPouredInputFluidMb(form.fluid().getFluidName()) / form.perItem();
-        int surplus = Math.min(run.collectedOutput, funded) - expected;
+        // 机内几升底液也可能凑够额外一炉。只有收货数与扣液量同时核实才能计入。
+        int surplus = run.extraCastConfirmed ? 1 : Math.min(run.collectedOutput, funded) - expected;
         if (surplus > 0) extra.merge(form, surplus, Integer::sum);
     }
 

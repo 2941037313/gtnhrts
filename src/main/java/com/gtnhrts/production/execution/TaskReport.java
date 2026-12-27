@@ -76,6 +76,20 @@ public record TaskReport(State state, String task, String step, String reason, S
         return "#" + (stage.stageIndex + 1) + "/" + total + " " + product + " · " + where;
     }
 
+    private static String gapText(ProductionPlan.MissingRequirement gap) {
+        if (gap.stationMissing || gap.item == null) return gap.reason;
+        if (gap.unavailablePin() || gap.missingPattern()) return join(gap.item.displayName, gap.reason);
+        return zhEn("缺 ", "Missing ") + amount(gap.item, gap.missingCount);
+    }
+
+    /** 恢复时显示这单实际缺的材料或机器，不把其他尝试过的路线当成确定缺口。 */
+    static String resumeBlocker(ProductionPlan plan) {
+        if (!plan.hasFailedRoute() || plan.missing.isEmpty()) return plan.availabilitySummary();
+        String first = gapText(plan.missing.get(0));
+        if (first == null || first.isBlank()) return plan.availabilitySummary();
+        return join(amount(plan.target, plan.targetCount), first);
+    }
+
     static TaskReport planning(ItemKey target, int count, ProductionPlan plan, String fallback, boolean retained,
                                Function<RecipeStep, String> stationHint) {
         String title = amount(target, count);
@@ -91,9 +105,7 @@ public record TaskReport(State state, String task, String step, String reason, S
         }
         var distinct = new LinkedHashSet<String>();
         for (var gap : plan.missing) {
-            String text = gap.stationMissing || gap.item == null ? gap.reason
-                    : gap.unavailablePin() ? join(gap.item.displayName, gap.reason)
-                    : zhEn("缺 ", "Missing ") + amount(gap.item, gap.missingCount);
+            String text = gapText(gap);
             if (text != null && !text.isBlank()) distinct.add(text);
         }
         var gaps = new ArrayList<>(distinct);

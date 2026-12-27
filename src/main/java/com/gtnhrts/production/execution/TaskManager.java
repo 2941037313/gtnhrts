@@ -170,8 +170,7 @@ public final class TaskManager {
     private TaskReport replanningReport;
     private IExecutionStep liveAction;
     private String liveActionName;
-    private enum PlayerWait { CONTAINER, HOTBAR }
-    private PlayerWait waitingForPlayer;
+    private boolean waitingForPlayer;
     private Object tracedWorld, tracedPlayer;
     private int tracedDimension;
     private Object tracedAction;
@@ -207,16 +206,13 @@ public final class TaskManager {
     /** Called on the client thread by the island and the commander's status bar. */
     public TaskReport taskReport() {
         TaskReport current = currentTaskReport();
-        if (waitingForPlayer == null || current != null && (current.stopped() || current.state() == TaskReport.State.PAUSED))
+        if (!waitingForPlayer || current != null && (current.stopped() || current.state() == TaskReport.State.PAUSED))
             return current;
-        boolean hotbar = waitingForPlayer == PlayerWait.HOTBAR;
         return new TaskReport(TaskReport.State.WAITING,
                 current == null ? RtsI18n.zhEn("自动操作", "Automation") : current.task(),
                 current == null ? "" : current.step(),
-                hotbar ? RtsI18n.zhEn("没有空的快捷栏格子可临时使用工具", "No hotbar slot available for the tool")
-                        : RtsI18n.zhEn("正在等待玩家结束容器交互", "Waiting for player inventory interaction"),
-                hotbar ? RtsI18n.zhEn("腾出一个快捷栏格子后自动继续", "Free one hotbar slot to continue")
-                        : RtsI18n.zhEn("关闭背包或容器界面，稍后自动继续", "Close the inventory or container to resume automatically"), "");
+                RtsI18n.zhEn("正在等待玩家结束容器交互", "Waiting for player inventory interaction"),
+                RtsI18n.zhEn("关闭背包或容器界面，稍后自动继续", "Close the inventory or container to resume automatically"), "");
     }
 
     private TaskReport currentTaskReport() {
@@ -563,6 +559,23 @@ public final class TaskManager {
 
     private TaskManager() {
         ProductionQueue.get().protectExecutingEntries(this::isQuantityLocked);
+        ProductionQueue.get().bindRecoveryContext(this::recoveryPinContextFor);
+    }
+
+    private ProductionQueue.RecoveryPinContext recoveryPinContextFor(ProductionQueue.QueueEntry row) {
+        if (row == null) return null;
+        JobRecoveryManager.RecoverySnapshot snap = heldOrders.get(row.entryId);
+        if (snap == null) {
+            Minecraft mc = Minecraft.getMinecraft();
+            if (mc != null && mc.theWorld != null) {
+                JobRecoveryManager.RecoverySnapshot disk = JobRecoveryManager.get().load(mc);
+                if (disk != null && row.entryId.equals(disk.entryId) && row.target.equals(disk.target)) {
+                    snap = disk;
+                }
+            }
+        }
+        if (snap == null || !row.target.equals(snap.target)) return null;
+        return new ProductionQueue.RecoveryPinContext(snap.recipePins, snap.confirmedRecipes, snap.committedRecipes);
     }
 
     public static TaskManager get() {
@@ -837,7 +850,7 @@ public final class TaskManager {
 
     private boolean waitForMoldBeforePause() {
         if (!activeJob.deferPauseForMold()) return false;
-        String msg = RtsI18n.zhEn("固化器正在按量加工，收回模具后暂停", "Will pause after retrieving the solidifier mold");
+        String msg = RtsI18n.zhEn("固化器正在按量加工，安全停机后暂停", "Will pause once casting can safely stop");
         setNotice(msg);
         com.gtnhrts.ui.screen.Builder3DHud.GlobalToastBus.postWithMeta(msg, "warn", true);
         return true;
@@ -938,8 +951,8 @@ public final class TaskManager {
                 ProductionQueue.get().setSelectedIndex(index);
                 ProductionQueue.get().setLastDiagnosticPlan(request.entry, plan);
             }
-            // 复算的候选路线可能不同，只把实际停下时的物料和模具缺口标为历史原因。
-            String reason = plan.availabilitySummary();
+            String reason = request.recovery.committedRecipes.isEmpty()
+                    ? plan.availabilitySummary() : TaskReport.resumeBlocker(plan);
             if (request.previousInputStall != null) {
                 reason += RtsI18n.zhEn(" 上次中断时，", " At the last interruption, ") + request.previousInputStall;
             }
@@ -949,8 +962,19 @@ public final class TaskManager {
         activeQueueEntryIndex = index;
         activeQueueEntryId = request.entry == null ? null : request.entry.entryId;
         activeJobIsForProjection = false;
+        java.util.Set<String> clearedKeys = request.entry == null
+                ? Collections.emptySet() : request.entry.clearedRouteKeys();
+        Map<String, String> committed = JobRecoveryManager.mergeCommittedRecipes(
+                request.recovery.committedRecipes,
+                JobRecoveryManager.collectPlanBranchPins(plan, request.pins),
+                request.pins,
+                clearedKeys);
         activeOrder = request.recovery.forEntry(request.entry == null ? request.recovery.originalCount
-                : request.entry.getCount(), request.pins);
+                : request.entry.getCount(), request.pins, committed);
+        if (request.entry != null && !clearedKeys.isEmpty()) {
+            request.entry.clearRouteClearMarks();
+            ProductionQueue.get().flushQueue();
+        }
         if (request.entry != null && ProductionQueue.get().getLastDiagnosticEntry() == request.entry)
             ProductionQueue.get().clearLastDiagnosticPlan();
         replanningReport = null;
@@ -1596,8 +1620,10 @@ public final class TaskManager {
         StationRegistry registry = StationRegistry.get();
         List<WorldStation> stations = registry.getPlanningStations(mc.theWorld, feet);
         Map<ItemKey, Integer> stock = registry.collectAvailableStock(mc.thePlayer);
-        Map<String, String> pins = request.entry == null && request.recovery != null && request.recovery.recipePins != null
-                ? queue.planningPins(request.recovery.recipePins) : queue.getEffectivePinnedRecipes(request.entry);
+        Map<String, String> pins = request.recovery != null
+                ? queue.resolveRecoveryPins(request.entry, request.recovery.recipePins,
+                        request.recovery.confirmedRecipes, request.recovery.committedRecipes)
+                : queue.getEffectivePinnedRecipes(request.entry);
         int needed;
         if (ToolReplacement.isReplacement(pins.get(request.target.canonicalKey()))) {
             needed = TinkersUpgrade.remaining(mc.thePlayer.inventory, stock, request.target, pins, request.recovery != null);
@@ -1779,9 +1805,11 @@ public final class TaskManager {
         if (ProductionQueue.get().getLastDiagnosticEntry() == entry) ProductionQueue.get().clearLastDiagnosticPlan();
         activeJobIsForProjection = false;
         resetOrderRetries();
+        Map<String, String> committed = JobRecoveryManager.collectPlanBranchPins(plan, request.pins);
+        entry.clearRouteClearMarks();
         ProductionQueue.get().flushQueue();
         activeOrder = JobRecoveryManager.RecoverySnapshot.beginOrder(mc, entry.target, entry.getCount(), runningQueue,
-                request.pins).bind(entry.entryId);
+                request.pins, committed).bind(entry.entryId);
         activeJob = new ProductionJob(plan, Collections.emptyMap(), activeOrder.returns);
         activeJob.setPlanSource(planSource(request));
         JobRecoveryManager.get().saveActiveProgress(mc, activeOrder, runningQueue, activeJob);
@@ -1820,7 +1848,7 @@ public final class TaskManager {
     public void stopAll(boolean notify) {
         stoppedReport.clear();
         replanningReport = null;
-        waitingForPlayer = null;
+        waitingForPlayer = false;
         liveAction = null;
         nextRequestedEntryId = null;
         Minecraft mc = Minecraft.getMinecraft();
@@ -2091,7 +2119,7 @@ public final class TaskManager {
         }
         wasInWorld = true;
         traceSession(mc);
-        waitingForPlayer = null;
+        waitingForPlayer = false;
         var receipts = ClickReceipts.live();
         try {
             var open = mc.thePlayer.openContainer;
@@ -2227,7 +2255,7 @@ public final class TaskManager {
         }
         if (isContainerAutomationActive() && HeadlessContainerHelper.shouldYieldContainerActions(mc)) {
             NavigationEngine.get().input().stopAll(mc);
-            waitingForPlayer = PlayerWait.CONTAINER;
+            waitingForPlayer = true;
             setNotice(RtsI18n.zhEn("等待玩家完成容器交互", "Waiting for player container interaction"));
             return;
         }
@@ -2419,12 +2447,6 @@ public final class TaskManager {
                     activeOrder = activeOrder.withPreviousOutput(previous);
                     rememberOrder(mc, checkpointJob());
                 }
-            } catch (ProductionHotbar.SlotNeeded wait) {
-                waitingForPlayer = PlayerWait.HOTBAR;
-                NavigationEngine.get().input().stopAll(mc);
-                setNotice(RtsI18n.zhEn("请腾出一个快捷栏格子以临时使用工具，随后自动继续",
-                        "Free a hotbar slot to use a tool; production will resume"));
-                return;
             } catch (RuntimeException | LinkageError error) {
                 if (error instanceof ClickReceipts.Hold) throw error;
                 FailureLog.record(mc, "合成异常", FailureLog.describe(activeJob::diagnosticContext), error.getMessage(), error);
@@ -3060,7 +3082,13 @@ public final class TaskManager {
             Builder3DHud.postGlobalToast(notice);
             return;
         }
-        activeOrder = JobRecoveryManager.RecoverySnapshot.beginOrder(mc, plan.target, plan.targetCount, false, request.pins);
+        Map<String, String> committed = JobRecoveryManager.collectPlanBranchPins(plan, request.pins);
+        if (request.recovery != null) {
+            committed = JobRecoveryManager.mergeCommittedRecipes(
+                    request.recovery.committedRecipes, committed, request.pins, Collections.emptySet());
+        }
+        activeOrder = JobRecoveryManager.RecoverySnapshot.beginOrder(mc, plan.target, plan.targetCount, false,
+                request.pins, committed);
         replanningReport = null;
         stoppedReport.clear();
         if (request.recovery != null) activeOrder = activeOrder.withReturns(request.recovery.returns);

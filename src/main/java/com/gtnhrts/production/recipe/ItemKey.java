@@ -88,6 +88,11 @@ public final class ItemKey {
 
     boolean canMeterFromCell(int required) { return supplyingCell(required, 0) >= 0; }
 
+    boolean canMeterFromCell(int required, int capacity) {
+        int index = supplyingCell(required, 0);
+        return index >= 0 && carriedCells.get(index).amount <= capacity;
+    }
+
     /** 库存总数已由原有逻辑扣减。只更新可再次供料的单件装量，随搜索快照一起回滚。 */
     ItemKey reserveCarriedFluid(Map<ItemKey, Integer> stock, int used, int perBatch) {
         if (carriedCells == null || used <= 0) return this;

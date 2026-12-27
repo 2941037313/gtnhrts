@@ -512,8 +512,15 @@ public final class CraftingUiApi {
 
     /** Capture every branch of the draft on the client thread before submitting the read-only preview. */
     public java.util.concurrent.CompletableFuture<ProductionPlan> previewTerminalOrder(ProductionQueue.QueueEntry draft) {
+        return previewTerminalOrder(draft, draft.getCount());
+    }
+
+    /** 变更数量不生成新订单 ID。续单的预览和实际开工要读取同一份分支选择。 */
+    public java.util.concurrent.CompletableFuture<ProductionPlan> previewTerminalOrder(ProductionQueue.QueueEntry draft,
+                                                                                   int requested) {
         ItemKey target = draft.target;
-        int count = draft.getCount();
+        int count = draft.isToolUpgrade() ? 1
+                : Math.max(1, Math.min(ProductionQueue.QueueEntry.maxAllowedCount(target), requested));
         var future = new java.util.concurrent.CompletableFuture<ProductionPlan>();
         Minecraft mc = Minecraft.getMinecraft();
         StationRegistry registry = StationRegistry.get();

@@ -1548,7 +1548,7 @@ final class RecipeSearch {
 
             ItemKey carried = fluidOnlyWithCatalyst && isTankFluid && totalRequired <= SolidifierCycle.MAX_CELL_MB
                     && SolidifierCycle.canMeter(opt.station, recipe)
-                    ? carriedFluid(spec, totalRequired, stock, visiting) : null;
+                    ? carriedFluid(spec, totalRequired, stock, visiting, opt.station) : null;
             if (carried != null) {
                 // 已核验单件和本分支可用量，按实机选取足够的最小单元，不混入其他流体。
                 metered = true;
@@ -1872,9 +1872,11 @@ final class RecipeSearch {
         return false;
     }
 
-    private ItemKey carriedFluid(IngredientSpec spec, int need, Map<ItemKey, Integer> pool, Set<ItemKey> visiting) {
+    private ItemKey carriedFluid(IngredientSpec spec, int need, Map<ItemKey, Integer> pool, Set<ItemKey> visiting,
+                                WorldStation machine) {
+        int capacity = SolidifierCycle.standardCapacity(machine);
         for (ItemKey item : pool.keySet()) {
-            if (!item.canMeterFromCell(need) || !spec.accepts(item)
+            if (!item.canMeterFromCell(need, capacity) || !spec.accepts(item)
                     || RecipeSelection.matchesAnyVisiting(item, visiting)) continue;
             int available = pool == stock ? getAvailableStockForCurrentLock(item, visiting) - (isReservedTool(item) ? 1 : 0)
                     : countAvailableInMap(pool, item, visiting);
@@ -4523,7 +4525,7 @@ final class RecipeSearch {
             if (input.nonConsumed) continue;
             long need = (long) input.count * batches;
             if (need > 0 && need <= SolidifierCycle.MAX_CELL_MB
-                    && carriedFluid(input, (int) need, pool, visiting) != null) return choice.metered();
+                    && carriedFluid(input, (int) need, pool, visiting, choice.metered()) != null) return choice.metered();
         }
         return choice.station();
     }

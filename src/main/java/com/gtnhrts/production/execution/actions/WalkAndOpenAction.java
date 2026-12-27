@@ -55,6 +55,7 @@ public final class WalkAndOpenAction implements IExecutionStep {
     private BlockPos3 nextTargetHint;
     private Phase phase = Phase.INIT;
     private int waitTicks;
+    private int asyncSyncWaitTicks;
     private int openSettleTicks;
     private int openRetries;
     private StorageOpenPolicy storage;
@@ -166,6 +167,14 @@ public final class WalkAndOpenAction implements IExecutionStep {
         }
         if (requestedTile instanceof TileEntityChest) {
             return window instanceof net.minecraft.inventory.ContainerChest;
+        }
+        if (CompartmentProxyHelper.isCraftingStationTile(requestedTile)
+                || CompartmentProxyHelper.isCraftingStationContainer(window)) {
+            return CompartmentProxyHelper.matchesCraftingStationTile(window, requestedTile);
+        }
+        if (CompartmentProxyHelper.isBinnieContainer(window)
+                || com.gtnhrts.world.StationRegistry.isBinnieCompartmentTile(requestedTile)) {
+            return CompartmentProxyHelper.matchesBinnieTargetTile(window, requestedTile);
         }
         return !UnifiedStorageBridge.isAe2TerminalOrChest(requestedTile)
                 || UnifiedStorageBridge.isAe2MonitorableContainer(window);
@@ -390,6 +399,7 @@ public final class WalkAndOpenAction implements IExecutionStep {
                     }
                 }
                 waitTicks = 0;
+                asyncSyncWaitTicks = 0;
                 openSettleTicks = 0;
                 phase = Phase.WAITING_GUI;
                 return Status.RUNNING;
@@ -411,8 +421,8 @@ public final class WalkAndOpenAction implements IExecutionStep {
                             return Status.FAILED;
                         }
                     }
-                    if (HeadlessContainerHelper.isAsyncSlotSyncPending(open, waitTicks)) {
-                        waitTicks++;
+                    if (HeadlessContainerHelper.isAsyncSlotSyncPending(open, asyncSyncWaitTicks)) {
+                        asyncSyncWaitTicks++;
                         openSettleTicks = 0;
                         return Status.RUNNING;
                     }
@@ -681,6 +691,23 @@ public final class WalkAndOpenAction implements IExecutionStep {
                     // 先在背包窗口完成这笔换位，下一次进入开机动作时再核对手持物。
                     handSettle = 3;
                     return !isRiskyRightClickItem(mc.thePlayer.inventory.getCurrentItem());
+                }
+            }
+        }
+        // 36 格全是方块也可以打开普通箱子。原版箱子在非潜行时优先处理右键，
+        // 仅接受没有额外使用行为的原版 ItemBlock，绝不把这个例外用于机器、覆盖板或模组容器。
+        if (storage != null && !mc.thePlayer.isSneaking()) {
+            TileEntity tile = mc.theWorld.getTileEntity(targetPos.x, targetPos.y, targetPos.z);
+            if (tile == null || tile.getClass() != TileEntityChest.class || tile.isInvalid()) return false;
+            var block = mc.theWorld.getBlock(targetPos.x, targetPos.y, targetPos.z);
+            if (block != net.minecraft.init.Blocks.chest && block != net.minecraft.init.Blocks.trapped_chest) return false;
+            for (int i = 0; i < 9; ++i) {
+                ItemStack stack = mc.thePlayer.inventory.mainInventory[i];
+                if (stack != null && stack.getItem().getClass() == ItemBlock.class
+                        && ItemKeyAdapter.getCachedRegistryId(stack.getItem()).startsWith("minecraft:")) {
+                    mc.thePlayer.inventory.currentItem = i;
+                    mc.playerController.updateController();
+                    return true;
                 }
             }
         }

@@ -38,13 +38,13 @@ import java.util.function.Consumer;
  * 隔离开发场景：复现并验收 #77 普通工作站（Circuit_Data）×4 整单。
  *
  * <p>组装机内已有熔融聚乙烯使二极管工序恰好还差 52 L，同时同一订单内另有工序（塑料基板链的聚乙烯板）
- * 同样消耗熔融聚乙烯；玩家背包携带 23 只定量聚乙烯单元与 20 只空定量单元（无通用流体单元）。
+ * 同样消耗熔融聚乙烯。分别验证背包定量单元、仓储分开存放和共用大型罐这三种供料方式。
  * 核对整单产出 4 个工作站、无多开工、客户端与服务端光标清空且熔融聚乙烯总量严格守恒。
  */
 final class WorkstationOrderCheck {
     private static final int WORKSTATIONS = 4;
     private static final int MISSING_PLASTIC = 52;
-    private static final int INITIAL_PLASTIC_CELLS = 23;
+    private final int initialCells;
     private static final int INITIAL_EMPTY_CELLS = 20;
     private static final String PLASTIC = "molten.plastic";
     private static final String SOLDER = "molten.solderingalloy";
@@ -53,10 +53,13 @@ final class WorkstationOrderCheck {
     private static final String CHEM_REACTOR = "gt.recipe.chemicalreactor";
     private static final String CIRCUIT_ASSEMBLER = "gt.recipe.circuitassembler";
 
-    private record Receipt(int workstations, int diodes, int playerPlastic, int machinesPlastic,
+    private record Receipt(int workstations, int diodes, int playerPlastic, int machinesPlastic, int chestPlastic,
                            boolean allIdle, boolean cursorClear) {}
 
-    private BlockPos3 assemblerPos, solidifierPos, chemReactorPos, circuitAssemblerPos;
+    private final boolean fromChest, bulk;
+    private volatile boolean sawFullSurplus, stoppedDuringBatch, restoredEarly, restoredEmpty;
+    private boolean indexed;
+    private BlockPos3 assemblerPos, solidifierPos, chemReactorPos, circuitAssemblerPos, chestPos;
     private ItemKey workstationKey, diodeKey, advCircuitKey, advBoardKey, plasticBoardKey, plasticPlateKey, ramKey;
     private RecipeStep workstationRecipe, diodeRecipe, advBoardRecipe, plasticBoardRecipe, plasticPlateRecipe;
     private int cellVolume, initialTankPlastic, plannedPlasticConsumed;
@@ -67,7 +70,10 @@ final class WorkstationOrderCheck {
     private volatile String setup;
     private volatile Receipt measured;
 
-    WorkstationOrderCheck() {
+    WorkstationOrderCheck(String scenario) {
+        fromChest = "workstation_stock_e2e".equalsIgnoreCase(scenario);
+        bulk = "workstation_bulk_e2e".equalsIgnoreCase(scenario);
+        initialCells = bulk ? 1 : 23;
         WorkstationTestRecipes.prepare();
     }
 
@@ -78,11 +84,12 @@ final class WorkstationOrderCheck {
             circuitAssemblerPos = feet.offset(0, 0, -2);
             chemReactorPos = feet.offset(0, 0, 2);
             solidifierPos = feet.offset(-4, 0, 0);
+            chestPos = feet.offset(0, 0, 4);
             server.accept(this::placeMachines);
             readyAt = tick + 40;
             return false;
         }
-        if (machinesPlaced && tick % 20 == 0) {
+        if (machinesPlaced && (bulk || tick % 20 == 0)) {
             server.accept(this::topUpEnergy);
         }
         if (tick < readyAt) return false;
@@ -118,12 +125,27 @@ final class WorkstationOrderCheck {
 
         var tasks = TaskManager.get();
         if (startedAt == 0) {
-            StationRegistry.get().scanAroundPlayer();
+            var registry = StationRegistry.get();
+            if (fromChest) {
+                if (!indexed) {
+                    registry.scanAroundPlayer();
+                    indexed = tasks.startStorageIndex(false);
+                    check.accept(indexed, "Index the supply chest before ordering");
+                    readyAt = tick + 6;
+                    return !indexed;
+                }
+                if (tasks.terminalBusy()) return false;
+                int stored = registry.getStoredCountIn(chestPos, ItemKey.fluid(PLASTIC));
+                boolean counted = stored == (initialCells - 1) * cellVolume;
+                check.accept(counted, "Polyethylene in supply chest: " + stored + " L");
+                if (!counted) return true;
+            } else registry.scanAroundPlayer();
             int heldPlastic = heldFluid(mc.thePlayer, PLASTIC);
-            int expectedHeld = INITIAL_PLASTIC_CELLS * cellVolume;
+            int bagCells = fromChest ? 1 : initialCells;
+            int expectedHeld = bagCells * cellVolume;
             boolean okInv = heldPlastic == expectedHeld && mc.thePlayer.inventory.getItemStack() == null
-                    && initialTankPlastic == 524 && cellVolume == 144 && countItem(mc.thePlayer, diodeKey) == 0;
-            check.accept(okInv, "Seeded workstation x4 inputs with " + INITIAL_PLASTIC_CELLS + " fixed "
+                    && initialTankPlastic == 524 && cellVolume == (bulk ? 32_000 : 144) && countItem(mc.thePlayer, diodeKey) == 0;
+            check.accept(okInv, "Seeded workstation x4 inputs with " + bagCells + (bulk ? " large GT " : " fixed ")
                     + cellVolume + " L molten.plastic cells (" + heldPlastic + "/" + expectedHeld + " L), "
                     + INITIAL_EMPTY_CELLS + " empty cells, and " + initialTankPlastic
                     + " L pre-filled in assembler (shortfall " + MISSING_PLASTIC + " L)");
@@ -187,19 +209,27 @@ final class WorkstationOrderCheck {
                 && result != null && result.workstations == WORKSTATIONS && clientWorkstations == WORKSTATIONS
                 && result.diodes == 0 && clientDiodes == 0
                 && result.allIdle && result.cursorClear && mc.thePlayer.inventory.getItemStack() == null;
+        if (bulk) {
+            check.accept(sawFullSurplus, "Assembler short by 52 L had 31,948 L after the last batch started");
+            check.accept(stoppedDuringBatch && !restoredEarly && restoredEmpty,
+                    "Solidifier disabled during the last cast, restored after reclaim: stopped="
+                            + stoppedDuringBatch + ", early=" + restoredEarly + ", restored=" + restoredEmpty);
+        }
         check.accept(delivered, "Delivered exact " + WORKSTATIONS + " workstations with 0 spare diodes, idle machines and clear cursors: "
                 + "clientWorkstations=" + clientWorkstations + ", clientDiodes=" + clientDiodes
                 + ", server=" + result + ", notice=" + tasks.getLastNotice());
         if (result != null) {
-            int expectedTotalPlastic = initialTankPlastic + INITIAL_PLASTIC_CELLS * cellVolume - plannedPlasticConsumed;
-            int actualTotalPlastic = result.playerPlastic + result.machinesPlastic;
+            int expectedTotalPlastic = initialTankPlastic + initialCells * cellVolume - plannedPlasticConsumed;
+            int actualTotalPlastic = result.playerPlastic + result.machinesPlastic + result.chestPlastic;
             boolean conserved = actualTotalPlastic == expectedTotalPlastic && clientPlastic == result.playerPlastic
-                    && result.machinesPlastic == 92 && result.playerPlastic == 18 * 144;
+                    && (bulk ? result.machinesPlastic == 0 && result.playerPlastic == 31_372
+                        : fromChest ? result.machinesPlastic == 0 && result.playerPlastic % cellVolume == 92
+                        : result.machinesPlastic == 92 && result.playerPlastic == 18 * 144);
             check.accept(conserved, "Molten polyethylene conserved: expected=" + expectedTotalPlastic
-                    + " L (initTank=" + initialTankPlastic + " + cells=" + (INITIAL_PLASTIC_CELLS * cellVolume)
+                    + " L (initTank=" + initialTankPlastic + " + cells=" + (initialCells * cellVolume)
                     + " - consumed=" + plannedPlasticConsumed + "), actual=" + actualTotalPlastic
                     + " L (bag=" + result.playerPlastic + " L, machines=" + result.machinesPlastic
-                    + " L, clientBag=" + clientPlastic + " L)");
+                    + " L, chest=" + result.chestPlastic + " L, clientBag=" + clientPlastic + " L)");
         }
         return true;
     }
@@ -271,7 +301,8 @@ final class WorkstationOrderCheck {
         var world = DimensionManager.getWorld(0);
         var player = (EntityPlayerMP) world.playerEntities.get(0);
         // 让普通二极管成为耗时最长的分支，先给组装机投料，板材工序仍保有未投的聚乙烯需求。
-        if (!GtE2EScenario.placeGtMachine(world, player, assemblerPos, ItemList.Machine_MV_Assembler.get(1))
+        var assembler = bulk ? ItemList.Machine_HV_Assembler : ItemList.Machine_MV_Assembler;
+        if (!GtE2EScenario.placeGtMachine(world, player, assemblerPos, assembler.get(1))
                 || !GtE2EScenario.placeGtMachine(world, player, circuitAssemblerPos, ItemList.Machine_EV_CircuitAssembler.get(1))
                 || !GtE2EScenario.placeGtMachine(world, player, chemReactorPos, ItemList.Machine_IV_ChemicalReactor.get(1))
                 || !GtE2EScenario.placeGtMachine(world, player, solidifierPos, ItemList.Machine_HV_FluidSolidifier.get(1))) {
@@ -291,15 +322,33 @@ final class WorkstationOrderCheck {
         asmMachine.setFillableStack(FluidRegistry.getFluidStack(PLASTIC, initialTankPlastic));
         world.markBlockForUpdate(assemblerPos.x, assemblerPos.y, assemblerPos.z);
 
-        var filledPlasticCell = FluidContainerRegistry.fillFluidContainer(
-                FluidRegistry.getFluidStack(PLASTIC, 1000), ItemList.Cell_Empty.get(1));
+        ItemStack filledPlasticCell;
+        if (bulk) {
+            filledPlasticCell = ItemList.Large_Fluid_Cell_Aluminium.get(1);
+            if (filledPlasticCell == null || !(filledPlasticCell.getItem() instanceof net.minecraftforge.fluids.IFluidContainerItem carrier)
+                    || carrier.fill(filledPlasticCell, FluidRegistry.getFluidStack(PLASTIC, 32_000), true) != 32_000) {
+                setup = "Cannot fill the 32,000 L aluminium cell";
+                return;
+            }
+        } else {
+            filledPlasticCell = FluidContainerRegistry.fillFluidContainer(
+                    FluidRegistry.getFluidStack(PLASTIC, 1000), ItemList.Cell_Empty.get(1));
+        }
         var plasticContents = ItemKeyAdapter.getContainedFluid(filledPlasticCell);
         if (filledPlasticCell == null || plasticContents == null || plasticContents.amount <= MISSING_PLASTIC) {
-            setup = "No fixed molten.plastic cell";
+            setup = "No molten.plastic cell";
             return;
         }
         cellVolume = plasticContents.amount;
-        filledPlasticCell.stackSize = INITIAL_PLASTIC_CELLS;
+        filledPlasticCell.stackSize = fromChest ? 1 : initialCells;
+        if (fromChest) {
+            var chest = GtE2EScenario.resetTestChest(world, chestPos);
+            var spare = filledPlasticCell.copy();
+            spare.stackSize = initialCells - 1;
+            chest.setInventorySlotContents(7, spare);
+            chest.setInventorySlotContents(18, ItemList.Large_Fluid_Cell_Steel.get(1));
+            chest.markDirty();
+        }
 
         // 只给叶节点原料。不给贴片二极管或可分装容器，避免旁路补液判断。
         Map<ItemKey, Integer> solids = new LinkedHashMap<>();
@@ -324,6 +373,7 @@ final class WorkstationOrderCheck {
         }
         Arrays.fill(player.inventory.mainInventory, null);
         List<ItemStack> stacks = new ArrayList<>();
+        // 大罐场景只给一只铝单元，必须先从组装机回收 31,948 L 才能做后续板材。
         stacks.add(filledPlasticCell);
         stacks.add(ItemList.Cell_Empty.get(INITIAL_EMPTY_CELLS));
         for (var e : fluids.entrySet()) {
@@ -376,6 +426,18 @@ final class WorkstationOrderCheck {
         for (BlockPos3 pos : Arrays.asList(assemblerPos, circuitAssemblerPos, chemReactorPos, solidifierPos)) {
             if (pos != null && world.getTileEntity(pos.x, pos.y, pos.z) instanceof IGregTechTileEntity tile) {
                 tile.increaseStoredEnergyUnits(tile.getEUCapacity(), true);
+                if (bulk && (pos.equals(assemblerPos) || pos.equals(solidifierPos))) {
+                    var remaining = ((MTEBasicMachine) tile.getMetaTileEntity()).getFillableStack();
+                    int amount = remaining == null ? 0 : remaining.amount;
+                    if (pos.equals(assemblerPos)) {
+                        sawFullSurplus |= tile.isActive() && amount == 32_000 - MISSING_PLASTIC;
+                    } else if (!tile.isAllowedToWork() && tile.isActive() && amount == 31_372) {
+                        stoppedDuringBatch = true;
+                    } else if (stoppedDuringBatch && tile.isAllowedToWork()) {
+                        if (tile.isActive() || amount != 0) restoredEarly = true;
+                        else restoredEmpty = true;
+                    }
+                }
             }
         }
     }
@@ -392,11 +454,19 @@ final class WorkstationOrderCheck {
             FluidStack in = mte.getFillableStack();
             if (in != null && in.getFluid() == FluidRegistry.getFluid(PLASTIC)) machinesPlastic += in.amount;
         }
+        int chestPlastic = 0;
+        if (fromChest && world.getTileEntity(chestPos.x, chestPos.y, chestPos.z) instanceof net.minecraft.inventory.IInventory chest) {
+            for (int i = 0; i < chest.getSizeInventory(); i++) {
+                var stack = chest.getStackInSlot(i);
+                FluidStack held = stack == null ? null : ItemKeyAdapter.getContainedFluid(stack);
+                if (held != null && held.getFluid() == FluidRegistry.getFluid(PLASTIC)) chestPlastic += held.amount * stack.stackSize;
+            }
+        }
         measured = new Receipt(
                 countItem(player, workstationKey),
                 countItem(player, diodeKey),
                 heldFluid(player, PLASTIC),
-                machinesPlastic,
+                machinesPlastic, chestPlastic,
                 allIdle,
                 player.inventory.getItemStack() == null);
     }

@@ -20,6 +20,8 @@ public final class ProductionQueue {
     static final String MANUAL_TREE_KEY = "gtnhrts.manual-tree";
     private static final String STOCK_ONLY = "gtnhrts.stock-only/";
     private static final String PAUSED = "gtnhrts.paused/";
+    /** 本单开工时直接取用的库存。只用于恢复，不能写回玩家的样板。 */
+    public static final String ORDER_STOCK = "gtnhrts.order-stock";
 
     public static boolean stockOnly(Map<String, String> pins, ItemKey item) {
         if (pins == null || item == null) return false;
@@ -28,8 +30,14 @@ public final class ProductionQueue {
     }
 
     private static boolean stockRule(Map<String, String> pins, String key) {
-        return "1".equals(pins.get(STOCK_ONLY + key)) || "1".equals(pins.get(PAUSED + key));
+        String rule = pins.get(STOCK_ONLY + key);
+        return "1".equals(rule) || ORDER_STOCK.equals(rule) || "1".equals(pins.get(PAUSED + key));
     }
+
+    /** 供队列预览与恢复规划共享的在途/暂停订单分支上下文（零 Minecraft 依赖）。 */
+    public record RecoveryPinContext(Map<String, String> savedPins,
+                                     Map<String, String> confirmedRecipes,
+                                     Map<String, String> committedRecipes) {}
 
     public static final class QueueEntry {
         public final String entryId;
@@ -40,6 +48,7 @@ public final class ProductionQueue {
         private boolean manualTree;
         private List<ToolReplacement> replacements = List.of();
         private final Map<String, String> routePins = new LinkedHashMap<>();
+        private final java.util.Set<String> clearedRouteKeys = new java.util.LinkedHashSet<>();
         private volatile ProductionPlan lastPlan;
 
         public static final int MAX_SOLID_COUNT = 9999;
@@ -76,6 +85,7 @@ public final class ProductionQueue {
             preview.manualTree = manualTree;
             preview.replacements = replacements;
             preview.routePins.putAll(routePins);
+            preview.clearedRouteKeys.addAll(clearedRouteKeys);
             return preview;
         }
 
@@ -127,6 +137,10 @@ public final class ProductionQueue {
 
         public void setPinnedRecipeOverride(String machineOrRecipeId) {
             String next = normalizePin(machineOrRecipeId);
+            if (target != null) {
+                if (next == null && pinnedRecipeOverride != null) clearedRouteKeys.add(target.canonicalKey());
+                else if (next != null) clearedRouteKeys.remove(target.canonicalKey());
+            }
             if (java.util.Objects.equals(next, pinnedRecipeOverride)) return;
             pinnedRecipeOverride = next;
             lastPlan = null;
@@ -143,8 +157,10 @@ public final class ProductionQueue {
         /** 1 强制用现货，0 临时解除成品样板中的现货限制。与做法一起随草稿及队列保存。 */
         public void setStockOnly(ItemKey item, boolean enabled) {
             if (item == null || item.equals(target) || isToolUpgrade()) return;
-            routePins.remove(item.canonicalKey());
-            routePins.put(STOCK_ONLY + item.canonicalKey(), enabled ? "1" : "0");
+            String key = item.canonicalKey();
+            clearedRouteKeys.remove(key);
+            routePins.remove(key);
+            routePins.put(STOCK_ONLY + key, enabled ? "1" : "0");
             lastPlan = null;
         }
 
@@ -154,8 +170,27 @@ public final class ProductionQueue {
             if (item.equals(target)) setPinnedRecipeOverride(null);
             String key = item.canonicalKey();
             pin = normalizePin(pin);
-            String previous = pin == null ? routePins.remove(key) : routePins.put(key, pin);
-            if (routePins.remove(STOCK_ONLY + key) != null || !java.util.Objects.equals(previous, pin)) lastPlan = null;
+            boolean hadCleared = clearedRouteKeys.contains(key);
+            String previous;
+            if (pin == null) {
+                previous = routePins.remove(key);
+                clearedRouteKeys.add(key);
+            } else {
+                previous = routePins.put(key, pin);
+                clearedRouteKeys.remove(key);
+            }
+            if (routePins.remove(STOCK_ONLY + key) != null || !java.util.Objects.equals(previous, pin)
+                    || (pin == null && !hadCleared)) {
+                lastPlan = null;
+            }
+        }
+
+        public java.util.Set<String> clearedRouteKeys() {
+            return Collections.unmodifiableSet(clearedRouteKeys);
+        }
+
+        public void clearRouteClearMarks() {
+            clearedRouteKeys.clear();
         }
 
         public void setLastPlan(ProductionPlan plan) {
@@ -194,6 +229,7 @@ public final class ProductionQueue {
         int count;
         boolean manual;
         Map<String, String> pins = new LinkedHashMap<>();
+        List<String> cleared;
         List<String> results = new ArrayList<>(), upgrades = new ArrayList<>();
 
         SavedEntry() {}
@@ -207,6 +243,7 @@ public final class ProductionQueue {
             manual = entry.manualTree;
             override = entry.pinnedRecipeOverride;
             pins.putAll(entry.routePins);
+            if (!entry.clearedRouteKeys.isEmpty()) cleared = new ArrayList<>(entry.clearedRouteKeys);
             for (var replacement : entry.replacements) {
                 results.add(replacement.result().canonicalKey());
                 upgrades.add(replacement.recipeId());
@@ -220,7 +257,12 @@ public final class ProductionQueue {
                     || upgrades.size() > 4 || upgrades.size() != results.size()) return null;
             var entry = new QueueEntry(id, new ItemKey(key.registryId, key.meta, display, tags), null, count, override);
             entry.manualTree = manual;
-            pins.forEach((k, v) -> { if (k != null && normalizePin(v) != null) entry.routePins.put(k, v); });
+            if (pins != null) pins.forEach((k, v) -> { if (k != null && normalizePin(v) != null) entry.routePins.put(k, v); });
+            if (cleared != null) {
+                for (String ck : cleared) {
+                    if (ck != null && !ck.isBlank()) entry.clearedRouteKeys.add(ck);
+                }
+            }
             List<ToolReplacement> steps = new ArrayList<>();
             for (int i = 0; i < upgrades.size(); i++) {
                 var result = ItemKey.fromCanonicalKey(results.get(i));
@@ -285,10 +327,16 @@ public final class ProductionQueue {
         }
     }
     private java.util.function.Predicate<QueueEntry> executing = row -> false;
+    private java.util.function.Function<QueueEntry, RecoveryPinContext> recoveryContext = row -> null;
 
     /** 只在客户端队列绑定执行器。临时预览队列仍可独立使用。 */
     public void protectExecutingEntries(java.util.function.Predicate<QueueEntry> predicate) {
         executing = java.util.Objects.requireNonNull(predicate);
+    }
+
+    /** 只在客户端队列绑定执行器，使暂停/受阻订单的合成树预览与恢复规划共享同一已承诺分支。 */
+    public void bindRecoveryContext(java.util.function.Function<QueueEntry, RecoveryPinContext> provider) {
+        recoveryContext = java.util.Objects.requireNonNull(provider);
     }
     public record Pattern(String key, String pin, boolean fromNei, boolean preferred, boolean paused) {
         public Pattern(String key, String pin, boolean fromNei, boolean preferred) {
@@ -767,8 +815,132 @@ public final class ProductionQueue {
     }
 
     public Map<String, String> getEffectivePinnedRecipes(QueueEntry entry) {
+        if (entry != null) {
+            RecoveryPinContext recovery = recoveryContext.apply(entry);
+            if (recovery != null) {
+                return resolveRecoveryPins(entry, recovery.savedPins(),
+                        recovery.confirmedRecipes(), recovery.committedRecipes());
+            }
+        }
         return planningPins(entry == null ? patterns() : manualPinsFor(entry),
                 entry != null && entry.target != null && entry.hasRoutePin(entry.target) ? entry.target : null);
+    }
+
+    /**
+     * 为进行中受阻重试、暂停继续或重启恢复的订单解析有效配方约束：
+     * 保留开工时承诺的合成树分支与只用库存约束，同时确保玩家在暂停后的明确手动重选、
+     * 样板重存、只用库存切换或清除操作立即覆盖旧分支。
+     */
+    public Map<String, String> resolveRecoveryPins(QueueEntry entry,
+                                                   Map<String, String> savedPins,
+                                                   Map<String, String> confirmedRecipes,
+                                                   Map<String, String> committedRecipes) {
+        Map<String, String> merged = new LinkedHashMap<>();
+        if (savedPins != null) {
+            for (Map.Entry<String, String> e : savedPins.entrySet()) {
+                String k = e.getKey();
+                String v = e.getValue();
+                if (k == null || v == null || MANUAL_TREE_KEY.equals(k) || k.startsWith(PAUSED)
+                        || ORDER_STOCK.equals(v)
+                        || GtCraftTools.isPlanningKey(k)) {
+                    continue;
+                }
+                merged.put(k, v);
+            }
+        } else {
+            merged.putAll(patterns());
+        }
+
+        overlayRecoveryBranchPins(merged, confirmedRecipes);
+        overlayRecoveryBranchPins(merged, committedRecipes);
+
+        ItemKey explicitProduct = null;
+        if (entry != null) {
+            String targetKey = entry.target == null ? null : entry.target.canonicalKey();
+            boolean targetReplaced = targetKey != null
+                    && (entry.clearedRouteKeys.contains(targetKey)
+                    || entry.pinnedRecipeOverride != null
+                    || entry.routePins.containsKey(targetKey));
+            if (targetReplaced && savedPins != null) {
+                String oldTargetPin = lookupPinnedValue(savedPins, entry.target);
+                for (String oldStockKey : PinnedRecipeSpec.stockOnlyInputs(oldTargetPin)) {
+                    merged.remove(STOCK_ONLY + oldStockKey);
+                }
+            }
+            for (String key : entry.clearedRouteKeys) {
+                merged.remove(key);
+                merged.remove(STOCK_ONLY + key);
+                String livePattern = patterns().get(key);
+                if (livePattern != null && !stockRule(merged, key)) {
+                    merged.put(key, livePattern);
+                }
+            }
+            if (entry.target != null && entry.pinnedRecipeOverride != null) {
+                merged.remove(STOCK_ONLY + targetKey);
+                merged.put(targetKey, entry.pinnedRecipeOverride);
+            }
+            for (Map.Entry<String, String> e : entry.routePins.entrySet()) {
+                String k = e.getKey();
+                String v = e.getValue();
+                if (k == null || v == null) continue;
+                if (k.startsWith(STOCK_ONLY)) {
+                    String itemKey = k.substring(STOCK_ONLY.length());
+                    if ("1".equals(v)) {
+                        merged.remove(itemKey);
+                        merged.put(k, "1");
+                    } else {
+                        merged.remove(k);
+                    }
+                } else {
+                    merged.remove(STOCK_ONLY + k);
+                    merged.put(k, v);
+                }
+            }
+            for (ToolReplacement step : entry.replacements) {
+                String resultKey = step.result().canonicalKey();
+                merged.remove(STOCK_ONLY + resultKey);
+                merged.put(resultKey, step.recipeId());
+            }
+            if (entry.target != null) {
+                merged = withStockRules(merged, entry.target, entry.routePins);
+                if (entry.hasRoutePin(entry.target)) {
+                    explicitProduct = entry.target;
+                }
+            }
+        }
+        // 玩家禁用这单已定下的做法后，不能由 activePins 删除约束再暗中改走其他做法。
+        var disabled = disabledRecipes.entries();
+        if (!disabled.isEmpty() && committedRecipes != null) {
+            for (String key : committedRecipes.keySet()) {
+                String pin = merged.get(key);
+                if (pin != null && disabled.containsKey(PinnedRecipeSpec.recipeIdentityOf(pin))) {
+                    merged.remove(key);
+                    merged.put(STOCK_ONLY + key, ORDER_STOCK);
+                }
+            }
+        }
+        return planningPins(merged, explicitProduct);
+    }
+
+    private static void overlayRecoveryBranchPins(Map<String, String> target, Map<String, String> branchPins) {
+        if (branchPins == null || branchPins.isEmpty()) return;
+        for (Map.Entry<String, String> e : branchPins.entrySet()) {
+            String k = e.getKey();
+            String v = e.getValue();
+            if (k == null || v == null || v.isBlank() || k.startsWith(STOCK_ONLY) || k.startsWith(PAUSED)
+                    || MANUAL_TREE_KEY.equals(k) || GtCraftTools.isPlanningKey(k)) {
+                continue;
+            }
+            if (stockRule(target, k)) continue;
+            ItemKey parsed = ItemKey.fromCanonicalKey(k);
+            if (parsed != null && stockOnly(target, parsed)) continue;
+            if (ORDER_STOCK.equals(v)) {
+                target.remove(k);
+                target.put(STOCK_ONLY + k, ORDER_STOCK);
+            } else {
+                target.put(k, v);
+            }
+        }
     }
 
     /** 旧断点可能带有上次的开关状态。保留原来的指定配方，按当前设置重新检查。 */
@@ -913,7 +1085,10 @@ public final class ProductionQueue {
     /** 前一单换了配方，后续订单能用的库存也可能不同。 */
     public void invalidateAfter(QueueEntry entry) {
         int index = entries.indexOf(entry);
-        if (index >= 0) invalidateFrom(index + 1);
+        if (index >= 0) {
+            invalidateFrom(index + 1);
+            flushQueue();
+        }
     }
 
     public void remove(int index) {
@@ -1262,7 +1437,8 @@ public final class ProductionQueue {
                             int total = stage.consumedInputs.getOrDefault(usedKey, 0);
                             int amount = Math.min(left, total);
                             if (amount <= 0) continue;
-                            int perBatch = stage.batches > 0 && current.canMeterFromCell(total)
+                            int perBatch = stage.batches > 0
+                                    && current.canMeterFromCell(total, SolidifierCycle.standardCapacity(stage.station))
                                     && SolidifierCycle.canMeter(stage.station, stage.recipe) ? total / stage.batches : 0;
                             current = current.reserveCarriedFluid(workingStock, amount, perBatch);
                             left -= amount;

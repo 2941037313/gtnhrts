@@ -1,10 +1,12 @@
 package com.gtnhrts.production.execution.gui;
 
+import com.gtnhrts.production.execution.actions.CompartmentProxyHelper.BinnieSyncPolicy;
+
 import java.lang.ref.WeakReference;
 import net.minecraft.inventory.Container;
 import net.minecraft.inventory.ContainerChest;
 
-/** A newly constructed vanilla chest is full of empty placeholders until S30 is applied.
+/** Fresh chests, paged compartments and linked workbenches may have placeholder slots until the last S30.
  * This only qualifies a cache observation. It never grants click or window ownership. */
 public final class ChestWindowSync {
     private static volatile ChestWindowSync last;
@@ -17,17 +19,21 @@ public final class ChestWindowSync {
         size = slots;
     }
 
-    private static boolean vanilla(Container open) {
-        return open != null && open.getClass() == ContainerChest.class;
+    private static boolean requiresFullSync(Container open) {
+        if (open == null) return false;
+        if (open.getClass() == ContainerChest.class) return true;
+        String name = open.getClass().getName();
+        return BinnieSyncPolicy.isBinnieContainerClass(name)
+                || BinnieSyncPolicy.isCraftingStationContainerClass(name);
     }
 
     public static void applied(Container open, int number, int slots) {
-        if (open != null && number > 0 && open.windowId == number && slots == open.inventorySlots.size())
+        if (open != null && number > 0 && slots > 0 && open.windowId == number && slots == open.inventorySlots.size())
             last = new ChestWindowSync(open, slots);
     }
 
     public static boolean waiting(Container open) {
-        return vanilla(open) && !received(open);
+        return requiresFullSync(open) && !received(open);
     }
 
     /** Explicit inspections also require a full inventory for modded slot windows. */

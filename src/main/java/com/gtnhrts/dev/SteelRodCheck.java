@@ -36,11 +36,11 @@ final class SteelRodCheck {
     private enum Case {
         EXACT(0, 144), CELL(0, 152), TANK(8, 144), BULK(0, 8000), PAUSE(0, 8000),
         CREDIT(8, 8000), MIXED(8, 144), INSTALLED(8, 144),
-        MOUNTED(8, 8000), BORROWED(0, 8000);
+        MOUNTED(8, 32_000), BORROWED(0, 8000);
         final int initial, carried;
         Case(int initial, int carried) { this.initial = initial; this.carried = carried; }
     }
-    private record Receipt(int rods, int mold, int liquid, int tank, boolean clear, boolean stopped) {}
+    private record Receipt(int rods, int mold, int liquid, int tank, boolean clear, boolean stopped, boolean hotbarIntact) {}
     private enum LoanStep { IN_CHEST, TAKEN, CASTING, RECOVERED, RETURNED }
     private record Loan(int source, int preferred, LoanStep step, boolean misdirected) {}
     private BlockPos3 source, preferred;
@@ -56,7 +56,7 @@ final class SteelRodCheck {
     private volatile String setup;
     private volatile Receipt serverState;
     private volatile boolean inputIntact;
-    private volatile boolean pulledMounted, returnedMounted, prematureReturn;
+    private volatile boolean moldDisturbed, stoppedDuringFinalCycle, resumedEmpty, resumedTooSoon;
     private static final String STAMP = "gtnhrtsE2eRodMold";
 
     boolean tick(Minecraft mc, int tick, Consumer<Runnable> server, BiConsumer<Boolean, String> check) {
@@ -173,9 +173,12 @@ final class SteelRodCheck {
                 && measured.tank == expectedTank && measured.liquid == expected - expectedTank
                 && local.rods == measured.rods && local.mold == bagMolds && local.liquid == measured.liquid && local.clear;
         if (trial == Case.MOUNTED) {
-            boolean restored = pulledMounted && returnedMounted && !prematureReturn;
-            check.accept(restored, "Metered cast takes the stamped mold, then returns it to the same empty machine "
-                    + "after draining. Pulled=" + pulledMounted + ", returned=" + returnedMounted + ", early=" + prematureReturn);
+            check.accept(measured != null && measured.hotbarIntact && local.hotbarIntact,
+                    "All nine original hotbar stacks restored on both sides, one free main slot at start");
+            boolean restored = stoppedDuringFinalCycle && resumedEmpty && !moldDisturbed && !resumedTooSoon;
+            check.accept(restored, "One free slot: server saw the final cycle complete with the switch off and the stamped mold in place. "
+                    + "Stopped=" + stoppedDuringFinalCycle + ", restored empty=" + resumedEmpty
+                    + ", early=" + resumedTooSoon + ", mold disturbed=" + moldDisturbed);
             valid &= restored;
         }
         if (trial == Case.BORROWED) {
@@ -234,6 +237,10 @@ final class SteelRodCheck {
                 && indexed.values().stream().mapToInt(stock -> stock.getOrDefault(mold, 0)).sum() == 1;
     }
 
+    private static ItemStack hotbarStack(int slot) {
+        return new ItemStack(net.minecraft.init.Blocks.cobblestone, 64).setStackDisplayName("Slot " + slot);
+    }
+
     private Receipt receipt(net.minecraft.entity.player.EntityPlayer player, int tank, boolean stopped) {
         int rods = 0, molds = 0, liquid = 0;
         for (ItemStack s : player.inventory.mainInventory) {
@@ -243,7 +250,10 @@ final class SteelRodCheck {
             var fluid = ItemKeyAdapter.getContainedFluid(s);
             if (fluid != null && fluid.isFluidEqual(Materials.Steel.getMolten(1))) liquid += fluid.amount * s.stackSize;
         }
-        return new Receipt(rods, molds, liquid, tank, player.inventory.getItemStack() == null, stopped);
+        boolean intact = true;
+        for (int i = 0; i < 9 && trial == Case.MOUNTED; i++)
+            intact &= ItemStack.areItemStacksEqual(hotbarStack(i), player.inventory.mainInventory[i]);
+        return new Receipt(rods, molds, liquid, tank, player.inventory.getItemStack() == null, stopped, intact);
     }
 
     private int chestMolds(BlockPos3 chest) {
@@ -295,10 +305,12 @@ final class SteelRodCheck {
                 : fluid.isFluidEqual(Materials.Steel.getMolten(1)) ? fluid.amount : -1, !tile.isActive());
         if (observed == Case.MOUNTED) {
             inputIntact &= input != null && input.hasTagCompound() && input.getTagCompound().getBoolean(STAMP);
-            if (input == null && bag.mold == 2 && bag.tank > 0) pulledMounted = true;
-            if (pulledMounted && input != null) {
-                prematureReturn |= !bag.stopped || bag.tank != 0 || bag.liquid != 7864 || bag.rods != 2;
-                returnedMounted = inputIntact && bag.mold == 1 && tile.getStackInSlot(machine.getOutputSlot()) == null;
+            moldDisturbed |= !inputIntact || bag.mold != 1;
+            int remaining = observed.initial + observed.carried - 2 * COST;
+            if (!tile.isAllowedToWork() && tile.isActive() && bag.tank == remaining) stoppedDuringFinalCycle = true;
+            if (stoppedDuringFinalCycle && tile.isAllowedToWork()) {
+                resumedTooSoon |= !bag.stopped || bag.tank != 0 || bag.liquid != remaining || bag.rods != 2;
+                resumedEmpty = inputIntact && tile.getStackInSlot(machine.getOutputSlot()) == null;
             }
         }
         if (observed == Case.BORROWED) {
@@ -333,10 +345,10 @@ final class SteelRodCheck {
         world.markBlockForUpdate(pos.x, pos.y, pos.z);
         java.util.Arrays.fill(player.inventory.mainInventory, null);
         player.addPotionEffect(new net.minecraft.potion.PotionEffect(net.minecraft.potion.Potion.fireResistance.id, 3600));
-        var cell = ItemList.Large_Fluid_Cell_Steel.get(1);
-        if (!(cell.getItem() instanceof IFluidContainerItem carrier) || carrier.getCapacity(cell) != 8000
+        var cell = (trial == Case.MOUNTED ? ItemList.Large_Fluid_Cell_Aluminium : ItemList.Large_Fluid_Cell_Steel).get(1);
+        if (!(cell.getItem() instanceof IFluidContainerItem carrier) || carrier.getCapacity(cell) < trial.carried
                 || carrier.fill(cell, Materials.Steel.getMolten(trial.carried), true) != trial.carried) {
-            setup = "Missing 8,000 L steel cell";
+            setup = "Cannot prepare large GT cell with " + trial.carried + " L";
             return;
         }
         if (trial == Case.BORROWED) {
@@ -365,6 +377,14 @@ final class SteelRodCheck {
             player.inventory.setInventorySlotContents(9, small);
         }
         player.inventory.setInventorySlotContents(11, cell);
+        if (trial == Case.MOUNTED) {
+            // 只给两根钢杆保留一个背包格，常驻模具不能被拔下来再放回。
+            for (int i = 0; i < player.inventory.mainInventory.length; ++i) {
+                if (i < 9) player.inventory.setInventorySlotContents(i, hotbarStack(i));
+                else if (i != 9 && player.inventory.mainInventory[i] == null)
+                    player.inventory.setInventorySlotContents(i, new ItemStack(net.minecraft.init.Blocks.cobblestone, 64));
+            }
+        }
         player.inventory.markDirty();
         player.inventoryContainer.detectAndSendChanges();
         if (trial == Case.BORROWED) observe(trial);

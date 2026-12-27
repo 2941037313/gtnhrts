@@ -4,7 +4,12 @@ import com.gtnhrts.GtnhRtsMod;
 import com.gtnhrts.production.execution.gui.FluidGuiHelper;
 import com.gtnhrts.production.lines.ProductionLine;
 import com.gtnhrts.production.lines.ProductionLineRecipeBridge;
+import com.gtnhrts.production.recipe.PinnedRecipeSpec;
 import com.gtnhrts.production.recipe.ProductionPlan;
+import com.gtnhrts.production.recipe.ProductionQueue;
+import com.gtnhrts.production.recipe.RecipeStep;
+import com.gtnhrts.production.recipe.RecipeTreeNode;
+import com.gtnhrts.production.recipe.ToolReplacement;
 import com.gtnhrts.production.recipe.ItemKey;
 import com.gtnhrts.production.recipe.ItemKeyAdapter;
 import com.gtnhrts.world.BlockPos3;
@@ -171,54 +176,72 @@ public final class JobRecoveryManager {
         /** null 仅供兼容没有保存钉选的旧快照；空表表示本单启动时未钉选。 */
         public final Map<String, String> recipePins;
         public final Map<String, String> confirmedRecipes;
+        /** 开工/恢复规划时该订单已承诺的合成树分支配方；兼容旧存档时默认为空表。 */
+        public final Map<String, String> committedRecipes;
         /** Live receipts refer to this world's actual containers. Never reconstruct them from a disk snapshot. */
         final transient OrderStorageReturns returns;
 
         public RecoverySnapshot(ItemKey target, int originalCount, int baselineInvCount,
                                 boolean queueMode, List<BlockPos3> inFlightMachines, long savedAtMs) {
-            this(target, originalCount, baselineInvCount, queueMode, inFlightMachines, savedAtMs, null, Collections.emptyMap());
+            this(target, originalCount, baselineInvCount, queueMode, inFlightMachines, savedAtMs,
+                    null, Collections.emptyMap(), Collections.emptyMap());
         }
 
         public RecoverySnapshot(ItemKey target, int originalCount, int baselineInvCount, boolean queueMode,
                                 List<BlockPos3> inFlightMachines, long savedAtMs, Map<String, String> recipePins,
                                 Map<String, String> confirmedRecipes) {
-            this(target, originalCount, baselineInvCount, queueMode, inFlightMachines, savedAtMs, recipePins, confirmedRecipes, null);
+            this(target, originalCount, baselineInvCount, queueMode, inFlightMachines, savedAtMs,
+                    recipePins, confirmedRecipes, Collections.emptyMap());
+        }
+
+        public RecoverySnapshot(ItemKey target, int originalCount, int baselineInvCount, boolean queueMode,
+                                List<BlockPos3> inFlightMachines, long savedAtMs, Map<String, String> recipePins,
+                                Map<String, String> confirmedRecipes, Map<String, String> committedRecipes) {
+            this(target, originalCount, baselineInvCount, queueMode, inFlightMachines, savedAtMs,
+                    recipePins, confirmedRecipes, committedRecipes, null);
         }
 
         private RecoverySnapshot(ItemKey target, int originalCount, int baselineInvCount, boolean queueMode,
                                  List<BlockPos3> inFlightMachines, long savedAtMs, Map<String, String> recipePins,
-                                 Map<String, String> confirmedRecipes, String entryId) {
+                                 Map<String, String> confirmedRecipes, Map<String, String> committedRecipes, String entryId) {
             this(target, originalCount, baselineInvCount, queueMode, inFlightMachines, savedAtMs, recipePins,
-                    confirmedRecipes, entryId, 0, List.of());
+                    confirmedRecipes, committedRecipes, entryId, 0, List.of());
         }
 
         private RecoverySnapshot(ItemKey target, int originalCount, int baselineInvCount, boolean queueMode,
                                  List<BlockPos3> inFlightMachines, long savedAtMs, Map<String, String> recipePins,
-                                 Map<String, String> confirmedRecipes, String entryId, int confirmedOutput,
-                                 List<Delivery> pendingDeliveries) {
+                                 Map<String, String> confirmedRecipes, Map<String, String> committedRecipes, String entryId,
+                                 int confirmedOutput, List<Delivery> pendingDeliveries) {
             this(target, originalCount, baselineInvCount, queueMode, inFlightMachines, savedAtMs, recipePins,
-                    confirmedRecipes, entryId, confirmedOutput, pendingDeliveries, List.of());
+                    confirmedRecipes, committedRecipes, entryId, confirmedOutput, pendingDeliveries, List.of());
         }
 
         private RecoverySnapshot(ItemKey target, int originalCount, int baselineInvCount, boolean queueMode,
                                  List<BlockPos3> inFlightMachines, long savedAtMs, Map<String, String> recipePins,
-                                 Map<String, String> confirmedRecipes, String entryId, int confirmedOutput,
-                                 List<Delivery> pendingDeliveries, List<FluidBalance> balances) {
+                                 Map<String, String> confirmedRecipes, Map<String, String> committedRecipes, String entryId,
+                                 int confirmedOutput, List<Delivery> pendingDeliveries, List<FluidBalance> balances) {
             this(target, originalCount, baselineInvCount, queueMode, inFlightMachines, savedAtMs, recipePins,
-                    confirmedRecipes, entryId, confirmedOutput, pendingDeliveries, balances, new OrderStorageReturns());
+                    confirmedRecipes, committedRecipes, entryId, confirmedOutput, pendingDeliveries, balances,
+                    new OrderStorageReturns());
         }
 
         private RecoverySnapshot(ItemKey target, int originalCount, int baselineInvCount, boolean queueMode,
                                  List<BlockPos3> inFlightMachines, long savedAtMs, Map<String, String> recipePins,
-                                 Map<String, String> confirmedRecipes, String entryId, int confirmedOutput,
-                                 List<Delivery> pendingDeliveries, List<FluidBalance> balances, OrderStorageReturns returns) {
+                                 Map<String, String> confirmedRecipes, Map<String, String> committedRecipes, String entryId,
+                                 int confirmedOutput, List<Delivery> pendingDeliveries, List<FluidBalance> balances,
+                                 OrderStorageReturns returns) {
             this.returns = returns;
             this.fluidBalances = List.copyOf(balances);
             this.confirmedOutput = Math.min(Math.max(0, originalCount), Math.max(0, confirmedOutput));
             this.pendingDeliveries = List.copyOf(pendingDeliveries);
             this.entryId = entryId;
             this.recipePins = recipePins == null ? null : Collections.unmodifiableMap(new LinkedHashMap<>(recipePins));
-            this.confirmedRecipes = Collections.unmodifiableMap(new LinkedHashMap<>(confirmedRecipes));
+            this.confirmedRecipes = confirmedRecipes == null
+                    ? Collections.emptyMap()
+                    : Collections.unmodifiableMap(new LinkedHashMap<>(confirmedRecipes));
+            this.committedRecipes = committedRecipes == null
+                    ? Collections.emptyMap()
+                    : Collections.unmodifiableMap(new LinkedHashMap<>(committedRecipes));
             this.target = target;
             this.originalCount = Math.max(1, originalCount);
             this.baselineInvCount = Math.max(0, baselineInvCount);
@@ -231,20 +254,28 @@ public final class JobRecoveryManager {
 
         static RecoverySnapshot beginOrder(Minecraft mc, ItemKey target, int count, boolean queueMode,
                                            Map<String, String> recipePins) {
+            return beginOrder(mc, target, count, queueMode, recipePins, Collections.emptyMap());
+        }
+
+        static RecoverySnapshot beginOrder(Minecraft mc, ItemKey target, int count, boolean queueMode,
+                                           Map<String, String> recipePins, Map<String, String> committedRecipes) {
             return new RecoverySnapshot(target, count, countTargetInInventory(mc, target), queueMode,
-                    Collections.emptyList(), System.currentTimeMillis(), recipePins, Collections.emptyMap());
+                    Collections.emptyList(), System.currentTimeMillis(), recipePins,
+                    Collections.emptyMap(), committedRecipes);
         }
 
         public RecoverySnapshot bind(String id) {
             return new RecoverySnapshot(target, originalCount, baselineInvCount, queueMode, inFlightMachines,
-                    savedAtMs, recipePins, confirmedRecipes, id, confirmedOutput, pendingDeliveries, fluidBalances, returns);
+                    savedAtMs, recipePins, confirmedRecipes, committedRecipes, id, confirmedOutput, pendingDeliveries,
+                    fluidBalances, returns);
         }
 
         RecoverySnapshot withPreviousOutput(int received) {
             if (received <= 0) return this;
             int baseline = (int) Math.min(Integer.MAX_VALUE, (long) baselineInvCount + received);
             return new RecoverySnapshot(target, originalCount, baseline, queueMode, inFlightMachines, savedAtMs,
-                    recipePins, confirmedRecipes, entryId, confirmedOutput, pendingDeliveries, fluidBalances, returns);
+                    recipePins, confirmedRecipes, committedRecipes, entryId, confirmedOutput, pendingDeliveries,
+                    fluidBalances, returns);
         }
 
         /** 重规划只更新机器清单。初始库存和原订单数量必须始终成对保存。 */
@@ -255,12 +286,18 @@ public final class JobRecoveryManager {
         RecoverySnapshot checkpoint(boolean queueMode, List<BlockPos3> machines, long savedAtMs,
                                             Map<String, String> confirmed) {
             return new RecoverySnapshot(target, originalCount, baselineInvCount, queueMode, machines, savedAtMs,
-                    recipePins, confirmed, entryId, confirmedOutput, pendingDeliveries, fluidBalances, returns);
+                    recipePins, confirmed, committedRecipes, entryId, confirmedOutput, pendingDeliveries,
+                    fluidBalances, returns);
         }
 
         RecoverySnapshot forEntry(int requested, Map<String, String> pins) {
+            return forEntry(requested, pins, committedRecipes);
+        }
+
+        RecoverySnapshot forEntry(int requested, Map<String, String> pins, Map<String, String> committed) {
             return new RecoverySnapshot(target, requested, baselineInvCount, queueMode, inFlightMachines, savedAtMs,
-                    pins, confirmedRecipes, entryId, confirmedOutput, pendingDeliveries, fluidBalances, returns);
+                    pins, confirmedRecipes, committed, entryId, confirmedOutput, pendingDeliveries,
+                    fluidBalances, returns);
         }
 
         RecoverySnapshot checkpointJob(Minecraft mc, boolean runningQueue, ProductionJob job) {
@@ -309,24 +346,28 @@ public final class JobRecoveryManager {
             outstanding.forEach((item, count) -> deliveries.add(new Delivery(item,
                     add(inBag.applyAsInt(item), count), count, lines.get(item))));
             return new RecoverySnapshot(target, originalCount, baselineInvCount, queueMode, inFlightMachines, savedAtMs,
-                    recipePins, confirmedRecipes, entryId, (int) Math.max(confirmedOutput, Math.min(originalCount, received)),
+                    recipePins, confirmedRecipes, committedRecipes, entryId,
+                    (int) Math.max(confirmedOutput, Math.min(originalCount, received)),
                     deliveries, balances(runs), returns);
         }
 
         RecoverySnapshot withFluidBalances(List<FluidBalance> current) {
             return new RecoverySnapshot(target, originalCount, baselineInvCount, queueMode, inFlightMachines, savedAtMs,
-                    recipePins, confirmedRecipes, entryId, confirmedOutput, pendingDeliveries, current, returns);
+                    recipePins, confirmedRecipes, committedRecipes, entryId, confirmedOutput, pendingDeliveries,
+                    current, returns);
         }
 
         RecoverySnapshot withReturns(OrderStorageReturns live) {
             return new RecoverySnapshot(target, originalCount, baselineInvCount, queueMode, inFlightMachines, savedAtMs,
-                    recipePins, confirmedRecipes, entryId, confirmedOutput, pendingDeliveries, fluidBalances, live);
+                    recipePins, confirmedRecipes, committedRecipes, entryId, confirmedOutput, pendingDeliveries,
+                    fluidBalances, live);
         }
 
         RecoverySnapshot withDeliveries(List<Delivery> pending) {
             if (pending.equals(pendingDeliveries)) return this;
             return new RecoverySnapshot(target, originalCount, baselineInvCount, queueMode, inFlightMachines, savedAtMs,
-                    recipePins, confirmedRecipes, entryId, confirmedOutput, pending, fluidBalances, returns);
+                    recipePins, confirmedRecipes, committedRecipes, entryId, confirmedOutput, pending,
+                    fluidBalances, returns);
         }
 
         /** A paused job may be checkpointed again after its player has already started
@@ -351,13 +392,15 @@ public final class JobRecoveryManager {
                 if (delivery.item.matches(target)) delivered = add(delivered, delivery.quantity);
             }
             return new RecoverySnapshot(target, originalCount, baselineInvCount, queueMode, inFlightMachines, savedAtMs,
-                    recipePins, confirmedRecipes, entryId, delivered, List.of(), fluidBalances, returns);
+                    recipePins, confirmedRecipes, committedRecipes, entryId, delivered, List.of(),
+                    fluidBalances, returns);
         }
 
         RecoverySnapshot receivedTarget(int quantity) {
             if (quantity <= 0) return this;
             return new RecoverySnapshot(target, originalCount, baselineInvCount, queueMode, inFlightMachines, savedAtMs,
-                    recipePins, confirmedRecipes, entryId, add(confirmedOutput, quantity), pendingDeliveries, fluidBalances, returns);
+                    recipePins, confirmedRecipes, committedRecipes, entryId, add(confirmedOutput, quantity),
+                    pendingDeliveries, fluidBalances, returns);
         }
 
         RecoverySnapshot afterHarvest(int inventory) {
@@ -367,7 +410,8 @@ public final class JobRecoveryManager {
                     delivered = add(delivered, delivery.quantity);
             }
             return new RecoverySnapshot(target, originalCount, baselineInvCount, queueMode, List.of(), savedAtMs,
-                    recipePins, confirmedRecipes, entryId, Math.max(delivered, originalCount - computeRemaining(inventory)),
+                    recipePins, confirmedRecipes, committedRecipes, entryId,
+                    Math.max(delivered, originalCount - computeRemaining(inventory)),
                     List.of(), List.of(), returns);
         }
 
@@ -395,7 +439,8 @@ public final class JobRecoveryManager {
                     && fluidBalances.equals(previous.fluidBalances)
                     && confirmedOutput == previous.confirmedOutput && pendingDeliveries.equals(previous.pendingDeliveries)
                     && queueMode == previous.queueMode && inFlightMachines.equals(previous.inFlightMachines)
-                    && Objects.equals(recipePins, previous.recipePins) && confirmedRecipes.equals(previous.confirmedRecipes);
+                    && Objects.equals(recipePins, previous.recipePins) && confirmedRecipes.equals(previous.confirmedRecipes)
+                    && committedRecipes.equals(previous.committedRecipes);
         }
     }
 
@@ -514,7 +559,8 @@ public final class JobRecoveryManager {
             }
             snapshot = new RecoverySnapshot(snapshot.target, snapshot.originalCount, snapshot.baselineInvCount,
                     snapshot.queueMode, snapshot.inFlightMachines, snapshot.savedAtMs, snapshot.recipePins,
-                    snapshot.confirmedRecipes, snapshot.entryId, snapshot.confirmedOutput, pending, snapshot.fluidBalances, snapshot.returns)
+                    snapshot.confirmedRecipes, snapshot.committedRecipes, snapshot.entryId, snapshot.confirmedOutput,
+                    pending, snapshot.fluidBalances, snapshot.returns)
                     .preserveDeliveries(memorySnapshot);
         }
         if (!snapshotSavedToDisk || !snapshot.hasSameProgress(memorySnapshot)) tryWriteSnapshot(lastSnapshotFile, snapshot);
@@ -597,6 +643,112 @@ public final class JobRecoveryManager {
         return new File(dir, key + ".properties");
     }
 
+    /**
+     * 从成功规划的 {@link ProductionPlan} 提取本单已承诺的合成树分支配方，供受阻重试/重启恢复保真使用。
+     */
+    public static Map<String, String> collectPlanBranchPins(ProductionPlan plan, Map<String, String> activePins) {
+        if (plan == null || !plan.success) return Collections.emptyMap();
+        Map<String, String> collected = new LinkedHashMap<>();
+        Set<String> conflicted = new LinkedHashSet<>();
+        if (plan.rootTree != null) {
+            collectTreeBranchPins(plan.rootTree, activePins, collected, conflicted);
+        }
+        if (plan.stages != null) {
+            for (ProductionPlan.PlannedStage stage : plan.stages) {
+                if (stage == null || stage.recipe == null) continue;
+                if (stage.stageIndex <= plan.fluidCellBootstrapStageIndex) continue;
+                recordBranchStep(stage.recipe.primaryOutput, stage.recipe, activePins, collected, conflicted);
+            }
+        }
+        return collected.isEmpty() ? Collections.emptyMap() : Collections.unmodifiableMap(collected);
+    }
+
+    private static void collectTreeBranchPins(RecipeTreeNode node,
+                                              Map<String, String> activePins,
+                                              Map<String, String> collected,
+                                              Set<String> conflicted) {
+        if (node == null) return;
+        if (node.item != null && node.recipe != null) {
+            recordBranchStep(node.item, node.recipe, activePins, collected, conflicted);
+        } else if (node.item != null && node.fromStockCount > 0 && !node.catalyst && !node.missing
+                && ProductionQueue.lookupPinnedValue(activePins, node.item) == null
+                && !conflicted.contains(node.item.canonicalKey())) {
+            // 原树里直接取用的原料一旦断供，应报该原料的缺口，不额外展开一条生产链。
+            // 同一种物料若还要补做，实际生产步骤始终优先于库存叶节点。
+            collected.putIfAbsent(node.item.canonicalKey(), ProductionQueue.ORDER_STOCK);
+        }
+        for (RecipeTreeNode child : node.children) {
+            collectTreeBranchPins(child, activePins, collected, conflicted);
+        }
+    }
+
+    private static void recordBranchStep(ItemKey item,
+                                         RecipeStep step,
+                                         Map<String, String> activePins,
+                                         Map<String, String> collected,
+                                         Set<String> conflicted) {
+        if (item == null || step == null) return;
+        RecipeStep physical = step.canonicalIndexedRecipe();
+        if (physical == null || ToolReplacement.isReplacement(physical.recipeId)
+                || ToolReplacement.isReplacement(step.recipeId)) {
+            return;
+        }
+        if (ProductionQueue.stockOnly(activePins, item)) {
+            return;
+        }
+        String key = item.canonicalKey();
+        if (conflicted.contains(key)) return;
+        String existing = ProductionQueue.lookupPinnedValue(activePins, item);
+        String pin = (existing != null && !existing.isBlank() && PinnedRecipeSpec.matchesExactRecipe(physical, existing))
+                ? existing
+                : PinnedRecipeSpec.encodeIndexedChoice(physical);
+        if (pin == null || pin.isBlank()) return;
+        String prev = collected.get(key);
+        if (prev == null || ProductionQueue.ORDER_STOCK.equals(prev)) {
+            collected.put(key, pin);
+        } else if (!prev.equals(pin)) {
+            String prevId = PinnedRecipeSpec.recipeIdentityOf(prev);
+            String curId = PinnedRecipeSpec.recipeIdentityOf(pin);
+            if (prevId.isEmpty() || !prevId.equals(curId)) {
+                collected.remove(key);
+                conflicted.add(key);
+            }
+        }
+    }
+
+    /**
+     * 合并先前波次已承诺的分支与本次重规划新承诺的分支：
+     * 已显式清除或改为只用库存的物品从旧分支移除，本次新选中的分支覆盖旧记录，未重算到的早先子分支继续保留。
+     */
+    public static Map<String, String> mergeCommittedRecipes(Map<String, String> previousCommitted,
+                                                            Map<String, String> newPlanCommitted,
+                                                            Map<String, String> activePins,
+                                                            Set<String> clearedKeys) {
+        Map<String, String> merged = new LinkedHashMap<>();
+        if (previousCommitted != null) {
+            for (Map.Entry<String, String> e : previousCommitted.entrySet()) {
+                String k = e.getKey();
+                String v = e.getValue();
+                if (k == null || v == null || v.isBlank()) continue;
+                if (clearedKeys != null && clearedKeys.contains(k)) continue;
+                ItemKey item = ItemKey.fromCanonicalKey(k);
+                if (item != null && ProductionQueue.stockOnly(activePins, item)
+                        && !ProductionQueue.ORDER_STOCK.equals(v)) continue;
+                if (item != null && ProductionQueue.ORDER_STOCK.equals(v)
+                        && !ProductionQueue.stockOnly(activePins, item)) continue;
+                merged.put(k, v);
+            }
+        }
+        if (newPlanCommitted != null) {
+            for (Map.Entry<String, String> e : newPlanCommitted.entrySet()) {
+                if (e.getKey() != null && e.getValue() != null && !e.getValue().isBlank()) {
+                    merged.put(e.getKey(), e.getValue());
+                }
+            }
+        }
+        return merged.isEmpty() ? Collections.emptyMap() : Collections.unmodifiableMap(merged);
+    }
+
     public static void writeSnapshot(File file, RecoverySnapshot snap) {
         if (file == null || snap == null) return;
         tryWriteSnapshot(file, snap);
@@ -644,6 +796,7 @@ public final class JobRecoveryManager {
             snap.recipePins.forEach((item, pin) -> p.setProperty("pin." + item, pin));
         }
         snap.confirmedRecipes.forEach((item, pin) -> p.setProperty("confirmed." + item, pin));
+        snap.committedRecipes.forEach((item, pin) -> p.setProperty("committed." + item, pin));
         StringBuilder mb = new StringBuilder();
         for (BlockPos3 pos : snap.inFlightMachines) {
             if (mb.length() > 0) mb.append(';');
@@ -699,9 +852,11 @@ public final class JobRecoveryManager {
             }
             Map<String, String> pins = new LinkedHashMap<>();
             Map<String, String> confirmed = new LinkedHashMap<>();
+            Map<String, String> committed = new LinkedHashMap<>();
             for (String key : p.stringPropertyNames()) {
                 if (key.startsWith("pin.")) pins.put(key.substring("pin.".length()), p.getProperty(key));
                 if (key.startsWith("confirmed.")) confirmed.put(key.substring("confirmed.".length()), p.getProperty(key));
+                if (key.startsWith("committed.")) committed.put(key.substring("committed.".length()), p.getProperty(key));
             }
             int done = Integer.parseInt(p.getProperty("confirmedOutput", "0"));
             int count = Integer.parseInt(p.getProperty("deliveries", "0"));
@@ -745,8 +900,8 @@ public final class JobRecoveryManager {
                         v[6],row[10],v[7],v[8],v[9], p.getProperty("fluidLine." + i, ""), shared));
             }
             return new RecoverySnapshot(ItemKey.fromSavedTarget(reg, meta, name), orig, base, qMode, machines, savedAt,
-                    Boolean.parseBoolean(p.getProperty("hasRecipePins")) ? pins : null, confirmed, p.getProperty("entryId"),
-                    done, deliveries, balances);
+                    Boolean.parseBoolean(p.getProperty("hasRecipePins")) ? pins : null, confirmed, committed,
+                    p.getProperty("entryId"), done, deliveries, balances);
         } catch (Throwable t) {
             GtnhRtsMod.LOG.warn("[JobRecovery] Failed to read recovery snapshot: {}", t.toString());
             return null;

@@ -1,6 +1,8 @@
 package com.gtnhrts.production.execution;
 
 import com.gtnhrts.compat.tinkers.TinkersUpgrade;
+import com.gtnhrts.production.execution.gui.ClickReceipts;
+import com.gtnhrts.production.execution.gui.InventoryReturnSync;
 import com.gtnhrts.production.recipe.ToolReplacement;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.entity.EntityClientPlayerMP;
@@ -18,12 +20,14 @@ final class ProductionHotbar {
     private static final int RESTORE_DELAY_TICKS = 4;
     private static int restoreDelay;
 
-    static final class SlotNeeded extends RuntimeException {
-        private SlotNeeded() { super(null, null, false, false); }
-    }
+    // 快捷栏九格都由玩家占用时，借一格。原物品留在交换的主背包格，不能当作杂物卸走。
+    private record Loan(int hotbar, int main, ItemStack parked) {}
+    private static Loan loan;
+    private static int restoreNotBefore;
 
     static void beginStep(Minecraft mc) {
         if (owner != mc.thePlayer) {
+            loan = null;
             owner = mc.thePlayer;
             for (int i = 0; i < 9; i++) original[i] = ItemStack.copyItemStack(owner.inventory.mainInventory[i]);
             selected = owner.inventory.currentItem;
@@ -41,7 +45,12 @@ final class ProductionHotbar {
     }
 
     static boolean isReserved(int slot) {
-        return inStep && slot >= 0 && slot < 9 && original[slot] != null;
+        if (!inStep || slot < 0) return false;
+        if (loan != null && sameItem(owner.inventory.mainInventory[loan.main], loan.parked)) {
+            if (slot == loan.main) return true;
+            if (slot == loan.hotbar) return false;
+        }
+        return slot < 9 && original[slot] != null;
     }
 
     static int chooseSwapSlot(int preferred, boolean[] occupied) {
@@ -49,13 +58,41 @@ final class ProductionHotbar {
         for (int i = 0; i < 9; i++) {
             if (isReserved(i)) reserved |= 1 << i;
         }
-        int candidate = HeadlessContainerHelper.HotbarSwapPolicy.chooseProductionSlot(preferred, occupied, reserved);
-        if (candidate >= 0) return candidate;
-        // 在公共换槽入口中止本 tick，外层保留当前工序，防止调用方继续拿错误的物品右键。
-        throw new SlotNeeded();
+        return HeadlessContainerHelper.HotbarSwapPolicy.chooseProductionSlot(preferred, occupied, reserved);
+    }
+
+    static void recordSwap(int main, int hotbar, ItemStack displaced) {
+        if (!inStep || main < 9 || original[hotbar] == null || displaced == null) return;
+        if (loan != null && sameItem(owner.inventory.mainInventory[loan.main], loan.parked)) return;
+        if (sameItem(displaced, original[hotbar]) && sameItem(owner.inventory.mainInventory[main], displaced)) {
+            loan = new Loan(hotbar, main, displaced);
+            restoreNotBefore = -1;
+        }
+    }
+
+    /** 操作结束后从原格换回。借位上即使收到了成品，也会在这一次交换中回到主背包。 */
+    static boolean restoreLoan(Minecraft mc) {
+        if (loan == null || owner == null || owner != mc.thePlayer || mc.playerController == null
+                || owner.openContainer != owner.inventoryContainer || owner.inventory.getItemStack() != null
+                || HeadlessContainerHelper.shouldYieldContainerActions(mc)) return false;
+        // 等关窗后的窗口 0 槽位更新。太早交换会使迟到的成品包覆盖客户端刚还原的快捷栏。
+        if (restoreNotBefore < 0) restoreNotBefore = owner.ticksExisted + RESTORE_DELAY_TICKS;
+        if (owner.ticksExisted < restoreNotBefore || ClickReceipts.live().unsettled()
+                || InventoryReturnSync.waiting(owner)) return true;
+        Loan saved = loan;
+        if (!sameItem(owner.inventory.mainInventory[saved.main], saved.parked)) {
+            loan = null; // 已由动作还原，或原物品已被玩家移动。不要搜索并换走同款备用品。
+            return false;
+        }
+        int source = HeadlessContainerHelper.findPlayerInventoryContainerSlot(mc, saved.main);
+        if (source < 0) return false;
+        HeadlessContainerHelper.playerInventoryWindowClick(mc, source, saved.hotbar, 2);
+        loan = null;
+        return true;
     }
 
     static void forget() {
+        loan = null;
         owner = null;
         inStep = false;
         watchingInventory = false;
@@ -68,6 +105,7 @@ final class ProductionHotbar {
             for (int i = 0; i < 9; i++) {
                 ItemStack stack = owner.inventory.mainInventory[i];
                 if (watchingInventory && !ItemStack.areItemStacksEqual(lastVisible[i], stack)) {
+                    if (loan != null && i == loan.hotbar) loan = null;
                     original[i] = ItemStack.copyItemStack(stack);
                 }
                 lastVisible[i] = ItemStack.copyItemStack(stack);
@@ -95,6 +133,7 @@ final class ProductionHotbar {
             restoreDelay--;
             return;
         }
+        if (restoreLoan(mc)) return;
         if (owner.inventory.currentItem == lastSelected && lastSelected != selected) {
             owner.inventory.currentItem = selected;
             lastSelected = selected;
